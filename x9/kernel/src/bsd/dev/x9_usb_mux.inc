@@ -38,6 +38,46 @@ static int mux_glue_tx(void *ctx, const uint8_t *bytes, uint32_t n)
     return (int)n;
 }
 
+static socket_t mux_connect_loopback(uint16_t port)
+{
+    socket_t so = NULL;
+    if (sock_socket(PF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, NULL, &so) || !so)
+        return NULL;
+    struct timeval tv = {0, 200000};
+    sock_setsockopt(so, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    sock_setsockopt(so, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sin = {sizeof(sin), AF_INET, htons(port), {0},
+        {0, 0, 0, 0, 0, 0, 0, 0}};
+    sin.sin_addr.s_addr = htonl(0x7f000001u);
+    if (sock_connect(so, (struct sockaddr *)&sin, 0)) {
+        sock_close(so);
+        return NULL;
+    }
+    return so;
+}
+
+static void mux_wait_for_lockdownd(void)
+{
+    /* Finder probes on USB attach. Give the original launchd listener a
+     * bounded head start, while preserving EP0 recovery on a slow boot. */
+    const uint64_t started_ms = mux_now_ms();
+    const uint64_t expires_ms = started_ms + 20000;
+    do {
+        socket_t listener = mux_connect_loopback(62078);
+        if (listener) {
+            sock_close(listener);
+            printf("X9 USB MUX: lockdownd listener reached before USB attach (%llu ms)\n",
+                mux_now_ms() - started_ms);
+            return;
+        }
+        uint64_t deadline;
+        clock_interval_to_deadline(200, NSEC_PER_MSEC, &deadline);
+        if (assert_wait_deadline(&channel, THREAD_UNINT, deadline) == THREAD_WAITING)
+            thread_block(THREAD_CONTINUE_NULL);
+    } while (mux_now_ms() < expires_ms);
+    printf("X9 USB MUX: lockdownd listener wait expired; enabling USB for diagnostics\n");
+}
+
 static int mux_glue_open(void *ctx, uint16_t dport)
 {
     (void)ctx;
@@ -46,19 +86,9 @@ static int mux_glue_open(void *ctx, uint16_t dport)
         if (!mux_socks[i]) { slot = (int)i; break; }
     if (slot < 0)
         return -1;
-    socket_t so = NULL;
-    if (sock_socket(PF_INET, SOCK_STREAM, IPPROTO_TCP, NULL, NULL, &so) || !so)
+    socket_t so = mux_connect_loopback(dport);
+    if (!so)
         return -1;
-    struct timeval tv = {0, 200000};
-    sock_setsockopt(so, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
-    sock_setsockopt(so, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-    struct sockaddr_in sin = {sizeof(sin), AF_INET, htons(dport), {0},
-        {0, 0, 0, 0, 0, 0, 0, 0}};
-    sin.sin_addr.s_addr = htonl(0x7f000001u);
-    if (sock_connect(so, (struct sockaddr *)&sin, 0)) {
-        sock_close(so);
-        return -1;
-    }
     mux_socks[slot] = so;
     if (!mux_open_logged) {
         mux_open_logged = 1;

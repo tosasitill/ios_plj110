@@ -898,6 +898,7 @@ static void worker(void *arg, wait_result_t why)
     W(0x780,0xffffffff); W(0x790,0xffffffff); W(0x7a0,0xffffffff);
     W(0x700,0xffffffff); W(0x710,0xffffffff);
     W(0x2418,BIT(0)|BIT(1)|BIT(2)|BIT(4)|BIT(5)); maxpacket=64;
+    if (mux_profile) mux_wait_for_lockdownd();
     lck_mtx_lock(&usb_lock); st.state=X9_USB_READY; lck_mtx_unlock(&usb_lock);
     W(0x2404,R(0x2404)|BIT(6));
     printf("X9 USB: MTU3 USB2 ECM%s ready, GIC INTID533 polled, QMU36 version=%#x; EP0 log retained\n",st.raw_enabled?"+private bulk":"",version);

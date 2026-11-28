@@ -9,8 +9,8 @@ A real kernel must include the appended X9 board-isolation patch. A stub only
 exercises the loader ABI. UEFI, UniXNU and the reference workspaces are unused.
 """
 import argparse
-import re
 import json
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -21,6 +21,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 from shared import adt, load
 import mkadt
+from product_identity import COMPATIBILITY_BOARD_ID
 import mkpayload
 import bootctl
 import x9_boot_defaults
@@ -113,6 +114,7 @@ def main():
             ap.error('expected the device’s 40-character lockdownd UniqueDeviceID')
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('x9-usb-lockdown-udid', 0, udid + b'\0'))
+        chosen.props.append(('board-id', 0, mkadt.u32(COMPATIBILITY_BOARD_ID)))
     if a.microphone_mode is not None:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('x9-microphone-mode', 0, a.microphone_mode.to_bytes(4, 'little')))

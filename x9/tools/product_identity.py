@@ -12,6 +12,7 @@ DISPLAY_NAME = 'iPhone20'
 SERIAL_NUMBER = 'ST0RMYN0E'
 COMPATIBILITY_PRODUCT = 'iPhone10,3'
 COMPATIBILITY_BOARD = 'D22AP'
+COMPATIBILITY_BOARD_ID = 0x06  # D22AP ApBoardID in the signed 20H392 BuildManifest
 MODEL_NUMBER = 'PLJ110'
 REGION_INFO = 'CN/A'  # software display suffix, not Apple factory data
 PRODUCT_ID = bytes.fromhex('fd079b298144a7deb4d7c87fef3eb474d8f0e7eb')

@@ -886,6 +886,19 @@ lockdownd `UniqueDeviceID` 是不同的 40 位十六进制串。Mac 报短标识
 `UniqueDeviceID`，比对二者相等后再测 Trust 和 TLS。未给该输入的 mode 3
 仍可验证枚举和 QueryType。镜像内含设备标识，使用私有输出目录。
 
+481 在开机时进入 Mac 的设备发现回调，62078 尚未接受连接。拔插后能通过
+QueryType 和读原生配对记录。配对候选的 Apple USB worker 现在先尝试连接
+本机 62078，再拉起 USB，最多等 20 秒，超时也会提供 USB 和 EP0 日志。
+连到监听器只证明 TCP 可达。Finder 的实际握手仍以主机查询和显示结果验收。
+
+481 的 Mac 更新器报告 Board ID 0、ChipID 0x8015，未能识别注册类别，而且
+没有找到匹配的推荐产品。原厂 20H392 清单为 D22AP 指定板号 0x06。
+有私有 UDID 输入时，配对候选在 ADT 的 `/chosen/board-id` 补该兼容值。
+上机需核对真实 `GetValue(BoardId)` 和 MobileDeviceUpdater 的识别结果。
+同轮 Mac 的原生记录使用旧式 RSA-SHA1 证书，现有 Python TLS 校验返回
+code 18。保留证书核验和精确 pin，分别验收 Finder 与工具会话。
+
+
 **usb3 首轮实测（rev288）两处根因（2026-11-27 晚修复，未上机复验）**：
 ① `bsd_init` 的 worker 分发只认 `x9_usb==1||==2`，mode 3 静默落进 EP0
 日志 worker（1209:0001）——device worker 根本没启动，故日志通道活、PHY
