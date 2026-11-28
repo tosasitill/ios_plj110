@@ -96,6 +96,72 @@ def align_prelink_info(path):
     return new
 
 
+APFS_ROOTRW_MSG = b'%s:%d: %s Updating mount to read/write mode is not allowed\n\0'
+
+
+def patch_apfs_root_rw_update(path):
+    """rd=x9apfs PID1 install window (468): stock 20H392 APFS apfs_vfsop_mount
+    refuses MNT_UPDATE to read-write when the mount has MNT_ROOTFS (vfs_flags
+    bit 14) with EPERM. NOP exactly that one tbnz: the unique tbnz #14 whose
+    target is the error block (5 instructions before the message adrp). Refuses
+    to patch unless every match is unique; returns the patched VA."""
+    d = bytearray(Path(path).read_bytes())
+    segs = []
+    for name, off, va, vs in segments(bytes(d)):
+        fo, fs = struct.unpack_from('<QQ', d, off + 40)
+        if fs:
+            segs.append((fo, va, fs))
+    def f2v(o):
+        for fo, va, fs in segs:
+            if fo <= o < fo + fs:
+                return va + o - fo
+    def v2f(a):
+        for fo, va, fs in segs:
+            if va <= a < va + fs:
+                return a - va + fo
+    i = d.find(APFS_ROOTRW_MSG)
+    if i < 0 or d.find(APFS_ROOTRW_MSG, i + 1) >= 0:
+        sys.exit('APFS root rw: message not unique')
+    target = f2v(i)
+    xrefs = []
+    for fo, va, fs in segs:
+        for o in range(fo, fo + fs - 24, 4):
+            ins = int.from_bytes(d[o:o + 4], 'little')
+            if ins & 0x9f000000 != 0x90000000:
+                continue
+            imm = ((ins >> 29) & 3) | (((ins >> 5) & 0x7ffff) << 2)
+            if imm & (1 << 20):
+                imm -= 1 << 21
+            pc = va + o - fo
+            if (pc & ~0xfff) + (imm << 12) != target & ~0xfff:
+                continue
+            rd = ins & 31
+            for j in range(1, 6):
+                n = int.from_bytes(d[o + 4 * j:o + 4 * j + 4], 'little')
+                if n & 0xffc00000 == 0x91000000 and (n >> 5) & 31 == rd and (n & 31) == rd \
+                        and (pc & ~0xfff) + (imm << 12) + ((n >> 10) & 0xfff) == target:
+                    xrefs.append(pc)
+    if len(xrefs) != 1:
+        sys.exit(f'APFS root rw: {len(xrefs)} message xrefs')
+    block = xrefs[0] - 0x14  # adrp x8 / add / mov w9 / stp / str, then adrp x0 (the xref)
+    hits = []
+    for a in range(block - 0x2000, block, 4):
+        ins = int.from_bytes(d[v2f(a):v2f(a) + 4], 'little')
+        # tbnz w?, #14, label   (b5=0, op=1, b40=14)
+        if ins & 0xfff80000 == 0x37700000:
+            off = (ins >> 5) & 0x3fff
+            if off & 0x2000:
+                off -= 0x4000
+            if a + off * 4 == block:
+                hits.append(a)
+    if len(hits) != 1:
+        sys.exit(f'APFS root rw: {len(hits)} MNT_ROOTFS branches')
+    o = v2f(hits[0])
+    d[o:o + 4] = (0xd503201f).to_bytes(4, 'little')
+    Path(path).write_bytes(bytes(d))
+    return hits[0]
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser(usage=__doc__)
@@ -154,6 +220,8 @@ def main():
                     *root_args,
                     f'--slide={hex(prelink_base - KC_BASE)}', '--output', str(prelinked)])
     print('__PRELINK_INFO at', hex(align_prelink_info(prelinked)), flush=True)
+    if a.apfs:
+        print('APFS root rw update allowed: NOP at', hex(patch_apfs_root_rw_update(prelinked)), flush=True)
     # build.py boot expects the kernel output's sidecar metadata next to the kernel.
     for p in (ROOT / 'x9/out' / kname).glob('*.json'):
         (out / p.name).write_bytes(p.read_bytes())
