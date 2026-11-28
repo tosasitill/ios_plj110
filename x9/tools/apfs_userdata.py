@@ -202,6 +202,72 @@ def build_image(out, size_mib, data_role):
     return report
 
 
+def seed_data(image, source):
+    """Stage B, option (a): copy the stock /private/var seed (OS.dmg's
+    private/var, what restore lays into the Data volume) into the image's
+    Data-role volume with owners/modes/xattrs/ACLs preserved. Needs root."""
+    if os.geteuid() != 0:
+        raise ValueError('seed must run as root (sudo) to preserve owners')
+    report = json.loads(Path(str(image) + '.json').read_text())
+    if not report.get('data_role') or report.get('seeded'):
+        raise ValueError('image needs an unseeded Data-role volume')
+    source = source.resolve()
+    info = plistlib.loads(run(['diskutil', 'info', '-plist', str(source)]).encode())
+    src_dev = info['DeviceIdentifier']
+    if info.get('WritableVolume'):
+        raise ValueError('seed source must be a read-only mount')
+    run(['diskutil', 'enableOwnership', src_dev])
+    if os.stat(source / 'mobile').st_uid != 501:
+        # ownership is only honoured after a remount
+        mp = info['MountPoint']
+        run(['diskutil', 'unmount', src_dev])
+        run(['diskutil', 'mount', 'readOnly', '-mountPoint', mp, src_dev])
+        if os.stat(source / 'mobile').st_uid != 501:
+            raise ValueError('source ownership not visible (mobile is not uid 501)')
+    attach = run(['hdiutil', 'attach', '-nomount', '-imagekey', 'diskimage-class=CRawDiskImage', str(image)])
+    whole = attach.split()[0]
+    target = Path(run(['mktemp', '-d', '/tmp/x9data.XXXX']).strip())
+    data_dev = None
+    try:
+        listing = plistlib.loads(run(['diskutil', 'apfs', 'list', '-plist']).encode())
+        stores = [c for c in listing.get('Containers', [])
+                  if any(s.get('DeviceIdentifier') == whole.removeprefix('/dev/')
+                         for s in c.get('PhysicalStores', []))]
+        vols = [v for c in stores for v in c.get('Volumes', []) if 'Data' in v.get('Roles', [])]
+        if len(vols) != 1:
+            raise RuntimeError('could not identify the Data-role volume')
+        data_dev = vols[0]['DeviceIdentifier']
+        run(['diskutil', 'enableOwnership', data_dev])
+        run(['diskutil', 'mount', '-mountOptions', 'nobrowse', '-mountPoint', str(target), data_dev])
+        extra = [p.name for p in target.iterdir() if p.name not in ('.fseventsd',)]
+        if extra:
+            raise ValueError('Data volume is not empty: ' + ', '.join(extra[:5]))
+        (target / '.fseventsd').mkdir(exist_ok=True)
+        (target / '.fseventsd' / 'no_log').touch()
+        run(['ditto', '--rsrc', '--extattr', '--acl', str(source), str(target)])
+        if os.stat(target / 'mobile').st_uid != 501:
+            raise ValueError('copied tree lost ownership')
+        entries = sum(1 for _ in target.rglob('*'))
+        for junk in ('.fseventsd', '.Spotlight-V100', '.Trashes', '.DS_Store'):
+            subprocess.run(['rm', '-rf', str(target / junk)], check=True)
+    finally:
+        if data_dev:
+            subprocess.run(['diskutil', 'unmount', data_dev], capture_output=True)
+        subprocess.run(['hdiutil', 'detach', whole], capture_output=True)
+        subprocess.run(['rmdir', str(target)], capture_output=True)
+    new = inspect(image, True)
+    new.update({'built': report['built'], 'host': report['host'],
+                'seeded': {'source': 'OS.dmg private/var (20H392 restore seed)',
+                           'source_device': src_dev, 'entries': entries, 'at': now()}})
+    out = Path(str(image) + '.json')
+    save(out, new)
+    uid, gid = int(os.environ.get('SUDO_UID', 0)), int(os.environ.get('SUDO_GID', 0))
+    if uid:
+        for p in (image, out):
+            os.chown(p, uid, gid)
+    return new
+
+
 # ---------------------------------------------------------------- device
 
 class Device:
@@ -344,7 +410,7 @@ def provision(a, rewrite=False):
     if not state_dir.is_relative_to((ROOT / '.local').resolve()):
         raise ValueError('private state must be inside the gitignored .local directory')
     report = json.loads(Path(str(a.image) + '.json').read_text())
-    if inspect(a.image, report['data_role']) != {k: report[k] for k in report if k not in ('built', 'host')}:
+    if inspect(a.image, report['data_role']) != {k: report[k] for k in report if k not in ('built', 'host', 'seeded')}:
         raise ValueError('image no longer matches its sidecar report')
     size, chunks = report['bytes'], report['write_chunks']
     state_file = state_dir / 'provisioning.json'
@@ -451,6 +517,9 @@ def main():
     p = sub.add_parser('inspect')
     p.add_argument('image', type=Path)
     p.add_argument('--data-role', action='store_true')
+    p = sub.add_parser('seed', help='sudo: copy the stock var seed into the Data volume')
+    p.add_argument('image', type=Path)
+    p.add_argument('--source', type=Path, required=True, help="mounted OS.dmg's private/var")
     for name in ('provision', 'rewrite'):
         p = sub.add_parser(name)
         if name == 'provision':
@@ -464,6 +533,8 @@ def main():
         r = build_image(a.out, a.size_mib, a.data_role)
     elif a.cmd == 'inspect':
         r = inspect(a.image, a.data_role)
+    elif a.cmd == 'seed':
+        r = seed_data(a.image, a.source)
     else:
         provision(a, rewrite=a.cmd == 'rewrite')
         return
