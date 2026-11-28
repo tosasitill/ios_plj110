@@ -124,6 +124,7 @@ PATH=/opt/homebrew/opt/llvm@22/bin:$PATH \
 
 - **APFS / 通话探针（2026-11-28，已合入，默认关，未上机）**：APFS 走 userdata 内 pinned 容器文件 + 第二 IOMedia 窗口（`x9_apfs=1`，需带 apfs extents 的私有 root manifest 重建），设计与回滚见 [APFS 设计](docs/2026-11-28_apfs-userdata-design.md)；通话音频探针 `x9_call_probe=1`（CCCI ch4、USIP EMI 签名、AFE 软件态），见 [通话音频链](docs/call-voice-audio-chain-20261127.md) 末节。boot-args 余量 27 B。
 - **2026-11-28 上机（449–452）**：449 a2 corecrypto 拒绝 PRNG 注册后 pc=0；450 a4 shim 内 `read_random` 时内核 `prng_ctx/prng_funcs` 为 0（内核 PRNG 在 kext 启动时未装，原因未查）；451 a5（`read_frandom` 取种）**进桌面**：apfs 2142.140.9 启动、窗口 8192 MiB 读写、nx_mount 找到 checkpoint xid 2、`mount -P` 走 APFS（无 Data 卷）、usermanagerd 认 `UserVolumeAPFSNative` 但 `Failed to update userdata volume device (disk1)`、AKS sel125/120→0xe00002c7；另 driverkitd 崩 4 次。451（a5）与 452（r1，仅 `x9_call_probe=1`）均一点拨号即整机卡死，无 panic、日志停止，且**无 VOICE20/CallList46/CALLPROBE 行**——探针通话入口未执行；用户判断探针有问题，未区分（下一轮先跑同源不带 `x9_call_probe` 的对照）。用户要求：剩余未测项（skywalk、BT 194 s 修复、GPU acelite/coherent A/B、传感器极性/自动亮度、SIM2 MT SMS、ECPI129/CS）下次上机全部测完。
+- **453（`allfix-20261128-r1`，main 52a67234，无探针/无 APFS）**：拨号仍整机卡死，**排除探针**。本轮拨号走得更远：86.766 s VOICE20 txn5 SIM2 → 0901 → CNF result 0 → 4901 ev130 → CallList46 state=1 发布（InCallService 起），之后约 3 s 日志在 89.756 s 中断，无 panic。卡死前 SpringBoard 打开 AppleM2ScalerCSCDriver、backboardd 渲染内存 ~0.8 GB 未失控，均非确证。与 445（同样拨号卡死、未见 VOICE20）同类，属既有间歇问题，447/448 曾正常。下一步：卡死后先取 pstore/console mirror 与 prior reset 原因，再定位。
 
 ## 6. 历史与交接
 
