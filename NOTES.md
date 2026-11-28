@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **安装器 R2 实机预检**（`c35d9d27`）：`adb devices -l` 确认唯一设备，`adb -d shell getprop` 的型号、槽位及启动完成三项为 `PLJ110`、`_b`、`1`，两条命令 exit 0。候选仍为 17,805,312 B，最新旧日志为 477，下轮拟用 `~/478.txt`。尚未重启或刷写，等待本轮明确授权。
+
 - **477 / X9 安装器（2026-11-28）**：基线 `af78ab86`，USB 8.009 s 内嵌安装器 6 文件写入，27.222 s 注册成功。用 474 UUIDText/DSC 解码 `.local/x9/apfs/logs-477/a.logarchive`，22:58:38.614、22:58:53.267 两个本地 IPA 请求均在 `MIClientConnection` 第 498 行拒绝，`lsd` 回报 `MIInstallerErrorDomain(25)`，缺 `CFBundleIdentifier`。22:58:16.452 的 StreamingUnzipService 写入 EFAULT 属独立下载事务。修复让 1.1 从 IPA 副本读取主应用 plist 并传入标识。APFS PID 1 先写入并校验完整签名包，再原子发布，更新时保留旧包。主机使用 macOS clang + libarchive 测试真实解析函数，11/11。设备未操作，下一轮待验旧包升级、同一 IPA 安装与启动。见 [AppSync README](x9/appsync/README.md#x9-安装器全-apfs-根)。
 
   修复源码 `1790ad3c`。工作树中下列构建命令均 exit 0，产物已迁回主工作树的 `x9/out/`。`apfs-installer-477-r2/boot.img` 17,805,312 B，预链接内核 71,430,144 B，签名安装器可执行文件 122,016 B，内嵌 6 文件共 126,791 B。首次 R1 内核编译因缺 `<sys/stdio.h>` 的 rename 标志失败，R2 已修复。沿用 477 的 APFS extent manifest、启动参数和已装 v6 runtime，设备无需为此候选另备 mailbox。没有推送或设备写入。
