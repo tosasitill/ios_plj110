@@ -36,7 +36,7 @@ static int x9_bbfw_directory(proc_t p,user_addr_t scratch,user_addr_t end,const 
  return 0;
 }
 
-static int x9_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size)
+static int x9_bbfw_equal_mode(const char *path,const uint8_t digest[32],uint32_t size,mode_t mode)
 {
  vnode_t vp=NULLVP;vfs_context_t ctx=vfs_context_kernel();
  int error=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,ctx);if(error)return error;
@@ -45,7 +45,7 @@ static int x9_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size
  VATTR_WANTED(&attributes,va_data_size);VATTR_WANTED(&attributes,va_mode);
  VATTR_WANTED(&attributes,va_uid);VATTR_WANTED(&attributes,va_gid);
  error=vnode_getattr(vp,&attributes,ctx);
- if(!error&&(attributes.va_data_size!=size||(attributes.va_mode&07777)!=0644||attributes.va_uid||attributes.va_gid))error=EEXIST;
+ if(!error&&(attributes.va_data_size!=size||(attributes.va_mode&07777)!=mode||attributes.va_uid||attributes.va_gid))error=EEXIST;
  /* Heap, not stack: PID1 -> vn_rdwr -> APFS -> container block I/O overflowed 16 KiB (465). */
  SHA256_CTX hash;uint8_t sum[32];const size_t chunk=4096;uint8_t *buffer=error?NULL:kalloc_data(chunk,Z_WAITOK);
  if(!error&&!buffer)error=ENOMEM;SHA256_Init(&hash);
@@ -57,6 +57,11 @@ static int x9_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size
  }
  SHA256_Final(sum,&hash);if(buffer)kfree_data(buffer,chunk);if(!error&&memcmp(sum,digest,32))error=EEXIST;
  vnode_put(vp);return error;
+}
+
+static int x9_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size)
+{
+ return x9_bbfw_equal_mode(path,digest,size,0644);
 }
 
 /* An existing different file or symlink is a conflict, not permission to

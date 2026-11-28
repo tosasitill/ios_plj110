@@ -96,6 +96,8 @@
 #include <sys/vnode_internal.h>
 #include <sys/file_internal.h>
 #include <sys/stat.h>
+#include <sys/stdio.h>
+
 #include <sys/uio_internal.h>
 #include <sys/acct.h>
 #include <sys/exec.h>
@@ -7274,38 +7276,90 @@ x9_hal_direct(proc_t p,user_addr_t scratch,user_addr_t end,const char *label,con
  return e;
 }
 
-/* The APFS System volume has no /Applications/X9Installer.app (the HFS root
- * got it from the plugin package). Write the embedded signed bundle while
- * the PID1 window has the root RW; AppSync's SpringBoard hook then registers
- * it with x9-jbctl --register. Existing identical files are left alone.
- * x9_installer_app=0 skips. */
+/* Publish a complete signed bundle before SpringBoard registers it. The
+ * digest-named staging directory stays outside LaunchServices' .app scan.
+ * Swapping an existing bundle keeps the previous version at the staging path. */
 #if __has_include("../../../generated/x9_installer_app.inc")
 #include "../../../generated/x9_installer_app.inc"
-static void
-sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end)
+#ifndef X9_INSTALLER_APP_ID
+/* Old generated inputs remain usable until the installer table is regenerated. */
+#define X9_INSTALLER_APP_ID "legacy"
+#endif
+static int
+x9_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
+    const char *root, bool create, unsigned *created)
 {
- static const char root[]="/Applications/X9Installer.app";
- if(!sweet_x9_apfs_root()||!sweet_x9_apfs_root_rw||!sweet_x9_arg("x9_installer_app",1))return;
- unsigned created=0;int e=0;
- for(unsigned i=0;i<sizeof(x9_installer_files)/sizeof(x9_installer_files[0])&&!e;i++){
-  const struct x9_installer_file *f=&x9_installer_files[i];
-  char path[320],parent[320];
-  int n=snprintf(path,sizeof(path),"%s/%s",root,f->name);
-  if(n<0||(size_t)n>=sizeof(path)){e=E2BIG;break;}
-  strlcpy(parent,path,sizeof(parent));*strrchr(parent,'/')=0;
-  e=x9_bbfw_directory(p,scratch,end,parent);if(e)break;
-  /* x9_bbfw_equal verifies 0644 files: drop a previous boot's 0755 first. */
-  size_t pn=strlen(path)+1;
-  if(scratch>end||pn+4096>end-scratch){e=E2BIG;break;}
-  if(f->mode!=0644&&!copyout(path,scratch,pn)){
-   struct chmod_args m={.path=scratch,.mode=0644};int32_t rv=0;(void)chmod(p,&m,&rv);}
-  int made=0;e=x9_bbfw_write(p,scratch,end,path,f->data,f->bytes,f->sha,&made);
-  created+=(unsigned)made;
-  if(!e&&f->mode!=0644&&!(e=copyout(path,scratch,pn))){
-   struct chmod_args m={.path=scratch,.mode=f->mode};int32_t rv=0;e=chmod(p,&m,&rv);}
+ for (unsigned i = 0; i < sizeof(x9_installer_files) / sizeof(x9_installer_files[0]); i++) {
+  const struct x9_installer_file *f = &x9_installer_files[i];
+  char path[256], parent[256];
+  int n = snprintf(path, sizeof(path), "%s/%s", root, f->name);
+  if (n < 0 || (size_t)n >= sizeof(path)) return E2BIG;
+  int error = x9_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
+  if (!error) continue;
+  if (!create || (error != ENOENT && error != EEXIST)) return error;
+
+  strlcpy(parent, path, sizeof(parent));
+  *strrchr(parent, '/') = 0;
+  error = x9_bbfw_directory(p, scratch, end, parent);
+  if (error) return error;
+  int made = 0;
+  error = x9_bbfw_write(p, scratch, end, path, f->data, f->bytes, f->sha, &made);
+  if (error) return error;
+  if (f->mode != 0644) {
+   if (scratch > end || (size_t)n + 1 > end - scratch) return E2BIG;
+   error = copyout(path, scratch, (size_t)n + 1);
+   if (error) return error;
+   int32_t rv = 0;
+   struct chmod_args m = { .path = scratch, .mode = f->mode };
+   error = chmod(p, &m, &rv);
+   if (error) return error;
+  }
+  error = x9_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
+  if (error) return error;
+  *created += (unsigned)made;
  }
- printf("X9 INSTALLER APP: %s files=%u created=%u errno=%d\n",root,
-  (unsigned)(sizeof(x9_installer_files)/sizeof(x9_installer_files[0])),created,e);
+ return 0;
+}
+
+static int
+x9_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigned *created)
+{
+ static const char root[] = "/Applications/X9Installer.app";
+ static const char stage[] = "/Applications/.x9-installer-" X9_INSTALLER_APP_ID;
+ vnode_t vp = NULLVP;
+ int error = vnode_lookup(root, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel());
+ bool replace = error == 0;
+ if (replace) {
+  bool directory = vnode_isdir(vp);
+  vnode_put(vp);
+  if (!directory) return EEXIST;
+  error = x9_installer_files_at(p, scratch, end, root, false, created);
+  if (!error) return 0;
+ }
+ if (error != ENOENT && error != EEXIST) return error;
+
+ error = x9_installer_files_at(p, scratch, end, stage, true, created);
+ if (error) return error;
+ if (scratch > end || sizeof(stage) + sizeof(root) > end - scratch) return E2BIG;
+ error = copyout(stage, scratch, sizeof(stage));
+ if (!error) error = copyout(root, scratch + sizeof(stage), sizeof(root));
+ if (error) return error;
+ int32_t rv = 0;
+ struct renameatx_np_args request = {
+  .fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD, .to = scratch + sizeof(stage),
+  .flags = replace ? RENAME_SWAP : RENAME_EXCL
+ };
+ return renameatx_np(p, &request, &rv);
+}
+
+static void
+sweet_x9_installer_app(proc_t p, user_addr_t scratch, user_addr_t end)
+{
+ if (!sweet_x9_apfs_root() || !sweet_x9_apfs_root_rw || !sweet_x9_arg("x9_installer_app", 1)) return;
+ unsigned created = 0;
+ int error = x9_publish_installer_app(p, scratch, end, &created);
+ printf("X9 INSTALLER APP: /Applications/X9Installer.app files=%u created=%u errno=%d\n",
+     (unsigned)(sizeof(x9_installer_files) / sizeof(x9_installer_files[0])), created, error);
 }
 #else
 static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}

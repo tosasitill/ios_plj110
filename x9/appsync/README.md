@@ -25,10 +25,28 @@ arm64e/PAC、SPTM、trust-cache-v2、DWC3 或全局 vtable 补丁。
   当前 AMFI/Sandbox 策略。避免把 sheng 的工程 trust cache 方案叠到现有策略上。
 - exec 环境只注入三个目标 executable；两个运行库必须与构建 manifest
   的大小/SHA256 完全一致。不存在、改变或已有 DYLD 注入链时不追加。
-  **内核不安装任何文件**。
+  这些注入库由 Data 卷提供。全 APFS 的内嵌安装器单独发布，见下节。
 - `x9-appinst` 使用原生 LSApplicationWorkspace，先复制 IPA，避免原安装器
   消耗调用者原件。`x9-jbctl --status` 只报告 AMFI 和工具文件是否存在，
   不伪造越狱成功、hook 加载、USB/Trust 或 root 权限。
+
+## X9 安装器（全 APFS 根）
+
+477 启动时 PID 1 将签名包写入 `/Applications/X9Installer.app`，SpringBoard
+随后通过 `x9-jbctl` 注册。使用 474 的 UUIDText/DSC 解码 477 统一日志后，
+两次本地 IPA 请求均在 `MIClientConnection _installURL:…` 第 498 行因缺少
+`CFBundleIdentifier` 返回 `MIInstallerErrorDomain(25)`。另一个下载事务的
+`StreamingUnzipService` 写入报 `NSPOSIXErrorDomain(14)`，走独立的流式解包链。
+
+安装器从临时 IPA 副本的 `Payload/<App>.app/Info.plist` 读取唯一主应用的
+`CFBundleIdentifier`，随后连同 `ApplicationType=User` 提交给
+`LSApplicationWorkspace`。它只读取该 plist，系统继续负责解包和安装。
+
+`x9/build/scripts/gen-installer-app.py` 将签名 App 生成内核内嵌表。全 APFS 根
+启动时，`x9_installer_app=1`（默认）在 PID 1 写入窗口校验现有文件。需要更新时，
+先在 `/Applications/.x9-installer-<摘要>` 写齐并校验新包，再交换整个目录。
+上一版保留在该隐藏目录。既有设备上需确认 `X9 INSTALLER APP: … errno=0`，
+然后重试同一 IPA，检查 installd 完成安装并验证应用可启动。
 
 ## 本地存储（文件 App「我的 iPhone」/ Safari 下载）
 

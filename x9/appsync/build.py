@@ -127,13 +127,14 @@ def build_installer(root, install, flags, run):
     by SpringBoard through x9-jbctl --register (see installer/main.m)."""
     app = root / 'Applications/X9Installer.app'
     app.mkdir(parents=True)
-    run(flags + ['-framework', 'UIKit', '-framework', 'UniformTypeIdentifiers', HERE / 'installer/main.m', '-o', app / 'X9Installer'])
+    run(flags + ['-framework', 'UIKit', '-framework', 'UniformTypeIdentifiers', '-larchive',
+                 HERE / 'installer/main.m', HERE / 'installer/IPAInfo.m', '-o', app / 'X9Installer'])
     for scale in (2, 3):
         (app / f'AppIcon60x60@{scale}x.png').write_bytes(png(60 * scale))
     info = {
         'CFBundleIdentifier': 'org.x9.installer', 'CFBundleExecutable': 'X9Installer',
         'CFBundleName': 'X9Installer', 'CFBundleDisplayName': 'X9 安装器',
-        'CFBundlePackageType': 'APPL', 'CFBundleVersion': '1', 'CFBundleShortVersionString': '1.0',
+        'CFBundlePackageType': 'APPL', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '1.1',
         'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleDevelopmentRegion': 'zh_CN',
         'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': '16.0', 'DTPlatformName': 'iphoneos',
         'LSRequiresIPhoneOS': True, 'UIDeviceFamily': [1], 'UIRequiredDeviceCapabilities': ['arm64'],

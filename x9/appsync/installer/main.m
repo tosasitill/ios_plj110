@@ -10,6 +10,7 @@
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
+#import "IPAInfo.h"
 
 @interface NSObject (X9Install)
 + (id)defaultWorkspace;
@@ -39,9 +40,13 @@ static BOOL installIPA(NSString *ipa, NSString **message) {
     NSString *copy = [dir stringByAppendingPathComponent:@"install.ipa"];
     BOOL ok = NO;
     @try {
-        if ([fm copyItemAtPath:ipa toPath:copy error:&error])
-            ok = [ws installApplication:[NSURL fileURLWithPath:copy]
-                            withOptions:@{@"ApplicationType": @"User"} error:&error];
+        if ([fm copyItemAtPath:ipa toPath:copy error:&error]) {
+            NSString *bundleID = X9IPABundleIdentifier(copy, &error);
+            if (bundleID)
+                ok = [ws installApplication:[NSURL fileURLWithPath:copy]
+                    withOptions:@{@"ApplicationType": @"User", @"CFBundleIdentifier": bundleID}
+                    error:&error];
+        }
     } @catch (NSException *e) {
         error = [NSError errorWithDomain:@"X9Installer" code:1 userInfo:@{NSLocalizedDescriptionKey: e.reason ?: e.name}];
     } @finally {

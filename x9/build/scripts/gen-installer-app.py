@@ -23,6 +23,7 @@ def main():
     lines = ['/* Generated signed X9Installer.app. Do not commit. */',
              'struct x9_installer_file { const char *name; uint32_t bytes; const uint8_t *data; uint8_t sha[32]; uint16_t mode; };']
     table = []
+    identity = hashlib.sha256()
     for i, f in enumerate(files):
         data = f.read_bytes()
         rel = f.relative_to(app).as_posix()
@@ -36,6 +37,7 @@ def main():
     lines.append('static const struct x9_installer_file x9_installer_files[] = {')
     lines += table
     lines.append('};')
+    lines.append(f'#define X9_INSTALLER_APP_ID "{identity.hexdigest()[:24]}"')
     OUT.write_text('\n'.join(lines) + '\n')
     print(f'{OUT}: {len(files)} files, {sum(f.stat().st_size for f in files)} bytes')
 
