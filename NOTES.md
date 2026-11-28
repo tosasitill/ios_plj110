@@ -4,7 +4,18 @@
 
 ## 1. 当前状态
 
-- **479 / 通话音频和 Mac 配对实机**（`b08d08e1`）：经授权封存 478（2,774,265 B），用 `python3 -u x9/tools/ios-reboot-bootloader-usb` 收到回执并成功检测 fastboot，exit 0。独立确认唯一 bootloader、b 槽和 64 MiB `boot_b`。启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt`（会话 14908）。`fastboot -s "$fb_id" flash boot_b x9/out/apfs-call-mac-pair-r1/boot.img`（17,805,312 B）和 `fastboot -s "$fb_id" reboot` 均 exit 0。479 在 1.109 s 启用 USB mux，1.117 s 为 480 Mbps，1.149 s 设置配置，APFS Data 与 SpringBoard 启动。Mac 枚举为 iPhone，`pairing.py --list` 为 1 台，`pairing.py --query-type --device-id 4` exit 0，设备 14.460 s 开通回环 62078。只读 GetValue 证实 USB 端标识长 9，lockdownd UniqueDeviceID 为不同的 40 位十六进制串。Mac 对短标识报配对记录路径错误，两个标识的 ReadPairRecord 均未取到记录。未发 Pair。双卡 50.136/50.143 s 获 IMS bearer ACK。用户确认 Finder 无 Trust 提示。通话待复测。
+- **479 / 通话音频和 Mac 配对实机**（`b08d08e1`）：经授权封存 478（2,774,265 B），用 `python3 -u x9/tools/ios-reboot-bootloader-usb` 收到回执并成功检测 fastboot，exit 0。独立确认唯一 bootloader、b 槽和 64 MiB `boot_b`。启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt`（会话 14908）。`fastboot -s "$fb_id" flash boot_b x9/out/apfs-call-mac-pair-r1/boot.img`（17,805,312 B）和 `fastboot -s "$fb_id" reboot` 均 exit 0。479 在 1.109 s 启用 USB mux，1.117 s 为 480 Mbps，1.149 s 设置配置，APFS Data 与 SpringBoard 启动。Mac 枚举为 iPhone，`pairing.py --list` 为 1 台，`pairing.py --query-type --device-id 4` exit 0，设备 14.460 s 开通回环 62078。只读 GetValue 证实 USB 端标识长 9，lockdownd UniqueDeviceID 为不同的 40 位十六进制串。Mac 对短标识报配对记录路径错误，两个标识的 ReadPairRecord 均未取到记录。未发 Pair。双卡 50.136/50.143 s 获 IMS bearer ACK。用户确认 Finder 无 Trust 提示。用户报告 SIM2 一拨即卡，479 在 153.531 s 记录 InCallService 后中断（2,331,932 B）。末段无 VOICE20/CallList46/CALLPROBE 或 panic，通话未接通，未取得 PCM 证据。用户手动进 fastboot，主机只读确认唯一 bootloader、b 槽。未自动重启。
+
+  **USB 标识修正**（`be841c90`）：mode 3 可由私有 `--usb-mux-udid-file` 将实测 40 位 lockdownd ID 放入 ADT `/chosen/x9-usb-lockdown-udid`，只改 USB iSerial。日志报告标识来源和长度。主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/usb/test_platform_serial.py` 4/4 exit 0，`git diff --check` exit 0。下列命令用无 UDID 输入的枚举配置验证构建链，kernel/prelink/boot 均 exit 0，镜像 17,805,312 B，仅为构建验证。尚缺本机原始 UDID，未生成实机配对候选。经授权从当前 fastboot 重启现有 479 镜像后，先采 prior reset/pstore 与实测 UDID（私有 0600 文件），再打包配对候选。下一次拨号前先确认日志链畅通。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-usb-lockdown-enum-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/call-mac-pair-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3
+  ```
+
 
 - **通话音频 / Mac 配对诊断候选**（基线 `99e4952e`，主机采集改动 `a73bcecb`）：478 日志选择器核对，14.018 s 媒体麦克风采得 48,224 帧，50.826/50.832 s 双卡 IMS data call accepted，未见通话 CallList/PCM 证据。Mac `python3 -I x9/usb/pairing.py --list` exit 0、0 台 native USB，`ioreg -p IOUSB -w0` 当时未枚举手机。478 boot-args 未启用 mode 3。已构建 `x9/out/apfs-call-mac-pair-r1/boot.img` 17,805,312 B，预链接内核 71,430,144 B。沿用 478 APFS 映射、内嵌安装器与 v6 runtime，启用 `x9_usb=3 x9_call_probe=1`，省略已由板级默认提供的 `x9_wifi_power=6 x9pl=1`，boot-args 594/607 B。内核、预链接、打包全 exit 0。刷写、重启、配对均未执行。
 
