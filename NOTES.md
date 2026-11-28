@@ -4,7 +4,7 @@
 
 ## 1. 当前状态
 
-- **安装器 R2 实机预检**（`c35d9d27`）：`adb devices -l` 确认唯一设备，`adb -d shell getprop` 的型号、槽位及启动完成三项为 `PLJ110`、`_b`、`1`，两条命令 exit 0。候选仍为 17,805,312 B，最新旧日志为 477，下轮拟用 `~/478.txt`。尚未重启或刷写，等待本轮明确授权。
+- **478 / 安装器 R2 实机**（`cfb7d551`）：经授权，ADB 唯一 PLJ110、`_b` 且启动完成。执行 `adb -d reboot bootloader`，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --quiet --output ~/478.txt`（会话 70738），随后 `fastboot -s "$fb_id" flash boot_b x9/out/apfs-installer-477-r2/boot.img`（17,805,312 B）及 `fastboot -s "$fb_id" reboot`，三条设备命令均 exit 0。478 在 7.893 s 内嵌安装器 6 文件发布成功，8.498 s APFS Data 挂载，10.667 s SpringBoard adapter active，18.982 s 启动检查发现安装器已注册。USB 采集间歇超时，验收时日志 1,749,599 B，采集进程保留。57.764/57.820 s 分别为 installd 和 Helper 追加 AppSync 环境，83.366 s 记录拼多多进程，83.429 s 创建 IOSurface。用户确认通过 X9 安装器重试 477 的同一个 IPA，安装及启动成功。设备保持 iOS。
 
 - **477 / X9 安装器（2026-11-28）**：基线 `af78ab86`，USB 8.009 s 内嵌安装器 6 文件写入，27.222 s 注册成功。用 474 UUIDText/DSC 解码 `.local/x9/apfs/logs-477/a.logarchive`，22:58:38.614、22:58:53.267 两个本地 IPA 请求均在 `MIClientConnection` 第 498 行拒绝，`lsd` 回报 `MIInstallerErrorDomain(25)`，缺 `CFBundleIdentifier`。22:58:16.452 的 StreamingUnzipService 写入 EFAULT 属独立下载事务。修复让 1.1 从 IPA 副本读取主应用 plist 并传入标识。APFS PID 1 先写入并校验完整签名包，再原子发布，更新时保留旧包。主机使用 macOS clang + libarchive 测试真实解析函数，11/11。设备未操作，下一轮待验旧包升级、同一 IPA 安装与启动。见 [AppSync README](x9/appsync/README.md#x9-安装器全-apfs-根)。
 
