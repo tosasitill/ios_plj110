@@ -82,6 +82,14 @@ class ApfsUserdataTests(unittest.TestCase):
         vols = au.scan_volumes(lambda i: blocks.get(i, bytes(4096)), 8)
         self.assertEqual([(v['role'], v['name']) for v in vols], [(0x40, 'Renamed')])
 
+    def test_reclassify_removes_only_own_blocks(self):
+        r = lambda p, n: {'partition_block': p, 'blocks': n}
+        protected = [r(100, 50), r(300, 10), r(500, 20)]
+        own = [r(120, 10), r(300, 10), r(1000, 5)]
+        after = au.reclassify(protected, own)
+        self.assertEqual(after, [r(100, 20), r(130, 20), r(500, 20)])
+        self.assertEqual(au.reclassify(protected, []), protected)
+
 
 if __name__ == '__main__':
     unittest.main()

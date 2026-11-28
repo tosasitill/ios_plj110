@@ -304,6 +304,27 @@ class Device:
             raise ValueError('APFS file identity changed during staging')
 
 
+def uncovered(start, count, covers):
+    left = [(start, start + count)]
+    for e in covers:
+        p, end = e['partition_block'], e['partition_block'] + e['blocks']
+        left = [seg for x, y in left for seg in
+                ([(x, y)] if y <= p or end <= x else [(x, min(y, p))] * (x < p) + [(max(x, end), y)] * (end < y))]
+        if not left:
+            break
+    return left
+
+
+def reclassify(protected, own):
+    """Remove exactly the blocks of `own` from `protected`; the union of the
+    old exclusions must stay covered by protected_after + own."""
+    after = [{'partition_block': x, 'blocks': y - x} for e in protected
+             for x, y in uncovered(e['partition_block'], e['blocks'], own)]
+    if any(uncovered(e['partition_block'], e['blocks'], after + own) for e in protected):
+        raise ValueError('reclassification would lose an existing exclusion')
+    return after
+
+
 def adb_serial(serial):
     if serial:
         return serial
@@ -329,8 +350,10 @@ def provision(a, rewrite=False):
     state_file = state_dir / 'provisioning.json'
     if rewrite:
         state = json.loads(state_file.read_text())
-        if state.get('phase') != 'complete':
-            raise ValueError('rewrite needs a completed provisioning state')
+        # 'allocated-unvalidated': allocation done, nothing written yet
+        # (resume after a pre-write validation stop).
+        if state.get('phase') not in ('complete', 'allocated-unvalidated'):
+            raise ValueError('rewrite needs an allocated or completed provisioning state')
         m = load(state['root_manifest'], native=True)
         if m.get('apfs_policy') or digest(Path(state['root_manifest']).read_bytes()) != state['binding']['root_manifest_sha256']:
             raise ValueError('rewrite base manifest changed')
@@ -375,8 +398,24 @@ def provision(a, rewrite=False):
         policy = {'version': 1, 'kind': 'dedicated-apfs-container', 'pinned': True, 'immutable': True,
                   **identity, 'image_sha256': report['sha256'], 'data_role': report['data_role'],
                   'initial_content_verified': True}
+        if rewrite and dev.capture(path) != identity:
+            raise ValueError('allocated APFS file identity changed')
         result = copy.deepcopy(m)
         result['apfs_policy'] = policy
+        # Historical reservations (owners undocumented) may cover blocks f2fs
+        # handed to this newly created, immutable file. Allocation to a live
+        # file we own proves no live owner remains for exactly those blocks;
+        # only that intersection leaves protected_extents (adt_protected adds
+        # the APFS extents back). User-approved 2026-11-28.
+        protected = m['write_policy']['protected_extents']
+        protected_after = reclassify(protected, identity['extents'])
+        moved = sum(e['blocks'] for e in protected) - sum(e['blocks'] for e in protected_after)
+        result['write_policy']['protected_extents'] = protected_after
+        save(state_dir / ('reservation-reclassification' + ('-rewrite' if rewrite else '') + '.json'),
+             {'proof': 'blocks allocated by f2fs to the newly created immutable container file',
+              'container_inode': identity.get('inode'), 'reclassified_blocks': moved,
+              'protected_before': len(protected), 'protected_after': len(protected_after),
+              'old_exclusion_union_preserved': True})
         validate(result, native=True)   # overlap/bounds BEFORE any write
         reserved = [e for f in before.values() for e in f['extents']]
         for e in identity['extents']:
