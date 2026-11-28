@@ -6910,6 +6910,63 @@ sweet_x9_apfs_skip(const char *stage)
  return 0;
 }
 
+/* rd=x9apfs PID1 install window (2026-11-28, 466: BT ROOT/CCGATE/CBN/MGWIPE/
+ * JOBS all errno 30). For the pre-launchd installers only: update the System
+ * root to read-write and mount the Data volume (same container, s1 -> s2) on
+ * /private/var, exactly as imageboot mounts APFS (kernel_mount, char ** fspec).
+ * Closed again before execve: Data unmounted (launchd mount-phase-2 mounts it
+ * per fstab) and the root downgraded to read-only. Failures are logged only;
+ * the old skip behaviour applies when Data is not mounted. x9_apfs_window=0
+ * disables. */
+static bool sweet_x9_apfs_root_rw, sweet_x9_apfs_data_mounted;
+static char sweet_x9_apfs_root_dev[MNAMELEN], sweet_x9_apfs_data_dev[MNAMELEN];
+static int
+sweet_x9_apfs_mount(const char *dev,const char *on,int flags)
+{
+ char *fspec=(char *)(uintptr_t)dev;
+ return kernel_mount("apfs",NULLVP,NULLVP,on,&fspec,0,flags,KERNEL_MOUNT_NOAUTH,vfs_context_kernel());
+}
+static void
+sweet_x9_apfs_window_open(void)
+{
+ if(!sweet_x9_apfs_root()||sweet_x9_arg("x9_apfs_window",1)!=1)return;
+ vnode_t root=vfs_rootvnode();if(root==NULLVP){printf("X9 APFS WINDOW: no root vnode\n");return;}
+ mount_t mp=vnode_mount(root);
+ strlcpy(sweet_x9_apfs_root_dev,vfs_statfs(mp)->f_mntfromname,sizeof(sweet_x9_apfs_root_dev));
+ bool apfs=!strncmp(vfs_statfs(mp)->f_fstypename,"apfs",MFSNAMELEN),rdonly=vfs_isrdonly(mp);
+ vnode_put(root);
+ size_t n=strlen(sweet_x9_apfs_root_dev);
+ if(!apfs||n<3||strcmp(sweet_x9_apfs_root_dev+n-2,"s1")){printf("X9 APFS WINDOW: root %s is not an APFS s1 volume; closed\n",sweet_x9_apfs_root_dev);return;}
+ int rw=0;
+ if(rdonly){rw=sweet_x9_apfs_mount(sweet_x9_apfs_root_dev,"/",MNT_UPDATE);sweet_x9_apfs_root_rw=!rw;}
+ strlcpy(sweet_x9_apfs_data_dev,sweet_x9_apfs_root_dev,sizeof(sweet_x9_apfs_data_dev));
+ sweet_x9_apfs_data_dev[n-1]='2';
+ int data=sweet_x9_apfs_mount(sweet_x9_apfs_data_dev,"/private/var",MNT_NOATIME);
+ sweet_x9_apfs_data_mounted=!data;
+ printf("X9 APFS WINDOW: open root %s rw errno=%d, data %s on /private/var errno=%d\n",
+  sweet_x9_apfs_root_dev,rw,sweet_x9_apfs_data_dev,data);
+}
+static void
+sweet_x9_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
+{
+ int data=0,ro=0;
+ if(sweet_x9_apfs_data_mounted){
+  static const char point[]="/private/var";
+  if(scratch>end||sizeof(point)>end-scratch)data=E2BIG;
+  else if(!(data=copyout(point,scratch,sizeof(point)))){
+   struct unmount_args request={.path=scratch,.flags=0};int32_t rv=0;
+   data=unmount(p,&request,&rv);
+   if(data){request.flags=MNT_FORCE;data=unmount(p,&request,&rv);}
+  }
+  if(!data)sweet_x9_apfs_data_mounted=false;
+ }
+ if(sweet_x9_apfs_root_rw){
+  ro=sweet_x9_apfs_mount(sweet_x9_apfs_root_dev,"/",MNT_UPDATE|MNT_RDONLY);
+  if(!ro)sweet_x9_apfs_root_rw=false;
+ }
+ if(sweet_x9_apfs_root())printf("X9 APFS WINDOW: closed, data unmount errno=%d root read-only errno=%d\n",data,ro);
+}
+
 static int
 sweet_x9_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
 {
@@ -9233,6 +9290,7 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	init_exec_args.envp = USER_ADDR_NULL;
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 	{
+	 sweet_x9_apfs_window_open();
 	 extern void x9_audio_handoff_report(void);
 	 x9_audio_handoff_report();
 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
@@ -9264,15 +9322,15 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(wallpaper_error)printf("X9 Wallpaper: fallback unavailable errno=%d; continuing boot\n",wallpaper_error);
 	}
 	sweet_x9_init_stage="keybags";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_prepare_keybags(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="migration";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="springboard";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_springboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	{
@@ -9334,21 +9392,22 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(baseband_error)printf("X9 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
 	}
 	sweet_x9_init_stage="frontboard";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_frontboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="purplebuddy";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="purplebuddy-notbackedup";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="managedconfiguration";
-	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
+	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	/* argv occupies three words; place env strings and its vector after it. */
 	sweet_x9_init_stage="cache-env";
 	error = sweet_x9_init_cache_env(p, scratch_addr + 3 * sizeof(user64_addr_t),
