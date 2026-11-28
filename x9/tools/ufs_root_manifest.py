@@ -214,5 +214,24 @@ def add_native_adt(tree,manifest):
         props += [('x9-ufs-apfs-bytes',struct.pack('<Q',apfs['bytes'])),
                   ('x9-ufs-apfs-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in apfs['extents']))]
     for name,value in props:chosen.props.append((name,0,value))
+    if data.get('apfs_policy'):
+        # 20H392 /sbin/mount -P (mount-phase-1) first looks up
+        # IODeviceTree:/filesystems/fstab and reads os_env_type from it; when
+        # the node is absent it prints "failed to get filesystem info" and
+        # never calls APFSContainerGetBootDevice, so the Data-role volume is
+        # never looked up (log 454). The Data volume is then found by role,
+        # not via the DT, so the node needs no children. os_env_type 0 = the
+        # value mount already reported ("env: 0").
+        from shared import adt
+        def phandles(n):
+            for k,_,v in n.props:
+                if k=='AAPL,phandle':yield struct.unpack('<I',v[:4])[0]
+            for c in n.children:yield from phandles(c)
+        nxt=max(phandles(tree),default=0)+1
+        def mk(name,props,children=()):
+            n=adt.Node();n.props=[('name',0,name.encode()+b'\0')]+[(k,0,v) for k,v in props]
+            n.children=list(children);return n
+        fstab=mk('fstab',[('AAPL,phandle',struct.pack('<I',nxt+1)),('os_env_type',struct.pack('<I',0))])
+        tree.children.append(mk('filesystems',[('AAPL,phandle',struct.pack('<I',nxt))],[fstab]))
     return tree
 
