@@ -94,7 +94,7 @@ _Static_assert(__builtin_offsetof(struct sweet_cckprng_funcs, init_with_getentro
 
 #define SWEET_KPRNG_NGENS 8u            /* MAX_CPUS as passed by prng_random.o */
 
-extern void read_random(void *buffer, u_int numBytes);
+extern void read_frandom(void *buffer, u_int numBytes);
 extern uint64_t ml_get_timebase(void);
 
 static int32_t
@@ -121,10 +121,20 @@ sweet_prelink_decline_prng(void *ctx, const void *funcs_)
 		return;
 	}
 	foreign_ctx = ctx;
-	read_random(seed, sizeof(seed));
+	/*
+	 * Log 450: read_random() faulted here with prng_ctx == prng_funcs == 0.
+	 * read_frandom() checks prng_ready first: if the kernel PRNG is not
+	 * installed it uses the early boot DRBG (seed obtained -> "seed ok"); if it
+	 * is installed but zeroed, it faults in read_random_generate instead.
+	 */
+	printf("SWEET PRELINK: kprng shim enter ctx=%p funcs=%p; seed via read_frandom\n",
+	    ctx, funcs_);
+	read_frandom(seed, sizeof(seed));
+	printf("SWEET PRELINK: kprng seed ok\n");
 	uint64_t nonce = ml_get_timebase();
 	funcs->init_with_getentropy(ctx, SWEET_KPRNG_NGENS, sizeof(seed), seed,
 	    sizeof(nonce), &nonce, sweet_prelink_no_entropy, NULL);
+	printf("SWEET PRELINK: kprng init_with_getentropy ok\n");
 	for (unsigned i = 0; i < SWEET_KPRNG_NGENS; i++) {
 		funcs->initgen(ctx, i);
 	}
