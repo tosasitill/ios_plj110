@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Ask X9 iOS to reboot into MT6993 fastboot over the local USB log device."""
+import argparse
 import ctypes as C
 import subprocess
 import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / "usb-live"))
+from usb_log import APPLE_MUX_USB, REQ, SHIM_USB, SIZE, parse
 
 LIB = "/opt/homebrew/lib/libusb-1.0.dylib"
 
 
-def open_configured_device():
+def open_configured_device(identity, verify_x9):
     u = C.CDLL(LIB)
     ctx = C.c_void_p()
     u.libusb_init.argtypes = [C.POINTER(C.c_void_p)]
@@ -30,15 +35,28 @@ def open_configured_device():
     u.libusb_exit.argtypes = [C.c_void_p]
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        handle = u.libusb_open_device_with_vid_pid(ctx, 0x1209, 1)
+        handle = u.libusb_open_device_with_vid_pid(ctx, *identity)
         if handle:
             config = C.c_int()
             if u.libusb_get_configuration(handle, C.byref(config)) == 0 and config.value:
-                return u, ctx, handle
+                if not verify_x9:
+                    return u, ctx, handle
+                frame = (C.c_ubyte * SIZE)()
+                size = u.libusb_control_transfer(handle, 0xc0, REQ, 0xffff,
+                                                0xffff, frame, SIZE, 1500)
+                if size >= 0:
+                    try:
+                        parse(bytes(frame[:size]), SIZE)
+                    except ValueError:
+                        pass
+                    else:
+                        print("USB: X9 log protocol verified on Apple mux profile")
+                        return u, ctx, handle
             u.libusb_close(handle)
         time.sleep(0.25)
     u.libusb_exit(ctx)
-    raise RuntimeError("configured 1209:0001 absent for 60s")
+    vid, pid = identity
+    raise RuntimeError(f"configured X9 {vid:04x}:{pid:04x} absent for 60s")
 
 
 def fastboot_ready():
@@ -49,7 +67,12 @@ def fastboot_ready():
 
 
 def main():
-    u, ctx, handle = open_configured_device()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--apple-mux", action="store_true",
+                        help="use 05ac:12a8 only after verifying its X9 log endpoint")
+    args = parser.parse_args()
+    identity = APPLE_MUX_USB if args.apple_mux else SHIM_USB
+    u, ctx, handle = open_configured_device(identity, args.apple_mux)
     try:
         sent = False
         try:
