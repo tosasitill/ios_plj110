@@ -66,8 +66,8 @@ sweet_sample_thread(__unused void *arg, __unused wait_result_t wr)
 	static int chan;
 	printf("SWEET SAMPLE: thread started\n");
 	if (!PE_parse_boot_argn("sweetsample", sweet_sample_names, sizeof(sweet_sample_names))) {
-		/* 2026-11-28 (469): Settings white + No Service on the APFS root. */
-		strlcpy(sweet_sample_names, "Preferences,CommCenter,SpringBoard", sizeof(sweet_sample_names));
+		/* 2026-11-28 (470): no audio/haptics (mediaserverd) + MT SMS ACK (CommCenter). */
+		strlcpy(sweet_sample_names, "mediaserverd,CommCenter,SpringBoard", sizeof(sweet_sample_names));
 	}
 	if (sweet_sample_names[0] == '-') {
 		return;
