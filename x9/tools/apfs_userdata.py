@@ -239,8 +239,23 @@ def seed_data(image, source):
         if len(vols) != 1:
             raise RuntimeError('could not identify the Data-role volume')
         data_dev = vols[0]['DeviceIdentifier']
+        mount = ['diskutil', 'mount', '-mountOptions', 'nobrowse', '-mountPoint', str(target), data_dev]
+        run(mount)
+        # enableOwnership needs a mounted volume and only takes effect on remount
         run(['diskutil', 'enableOwnership', data_dev])
-        run(['diskutil', 'mount', '-mountOptions', 'nobrowse', '-mountPoint', str(target), data_dev])
+        probe = target / '.x9-owner-probe'
+
+        def owners_ok():
+            probe.touch()
+            os.chown(probe, 501, 501)
+            ok = os.stat(probe).st_uid == 501
+            probe.unlink()
+            return ok
+        if not owners_ok():
+            run(['diskutil', 'unmount', data_dev])
+            run(mount)
+            if not owners_ok():
+                raise ValueError('Data volume ignores ownership after enableOwnership')
         extra = [p.name for p in target.iterdir() if p.name not in ('.fseventsd',)]
         if extra:
             raise ValueError('Data volume is not empty: ' + ', '.join(extra[:5]))
