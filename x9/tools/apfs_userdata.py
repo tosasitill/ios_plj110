@@ -212,7 +212,9 @@ def seed_data(image, source):
     if not report.get('data_role') or report.get('seeded'):
         raise ValueError('image needs an unseeded Data-role volume')
     source = source.resolve()
-    info = plistlib.loads(run(['diskutil', 'info', '-plist', str(source)]).encode())
+    # diskutil info wants the volume (mount point), not a directory inside it
+    volume = run(['df', '-P', str(source)]).splitlines()[-1].split(None, 5)[5]
+    info = plistlib.loads(run(['diskutil', 'info', '-plist', volume]).encode())
     src_dev = info['DeviceIdentifier']
     if info.get('WritableVolume'):
         raise ValueError('seed source must be a read-only mount')
