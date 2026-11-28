@@ -9426,6 +9426,8 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	{ /* The X9 UFS paths never reach sweet_ufs.c's sampler start; start it here (idempotent). */
+	 extern void sweet_sample_start(void); sweet_sample_start(); }
 	/* argv occupies three words; place env strings and its vector after it. */
 	sweet_x9_init_stage="cache-env";
 	error = sweet_x9_init_cache_env(p, scratch_addr + 3 * sizeof(user64_addr_t),

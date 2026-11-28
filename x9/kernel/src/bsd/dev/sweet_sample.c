@@ -66,7 +66,8 @@ sweet_sample_thread(__unused void *arg, __unused wait_result_t wr)
 	static int chan;
 	printf("SWEET SAMPLE: thread started\n");
 	if (!PE_parse_boot_argn("sweetsample", sweet_sample_names, sizeof(sweet_sample_names))) {
-		strlcpy(sweet_sample_names, "launchd,dyld,init,SpringBoard,backboardd", sizeof(sweet_sample_names));
+		/* 2026-11-28 (469): Settings white + No Service on the APFS root. */
+		strlcpy(sweet_sample_names, "Preferences,CommCenter,SpringBoard", sizeof(sweet_sample_names));
 	}
 	if (sweet_sample_names[0] == '-') {
 		return;
@@ -86,7 +87,11 @@ sweet_sample_thread(__unused void *arg, __unused wait_result_t wr)
 void
 sweet_sample_start(void)
 {
+	static int started;
 	thread_t thread;
+	if (__sync_lock_test_and_set(&started, 1)) {
+		return;
+	}
 	if (kernel_thread_start(sweet_sample_thread, NULL, &thread) == KERN_SUCCESS) {
 		thread_deallocate(thread);
 	}
