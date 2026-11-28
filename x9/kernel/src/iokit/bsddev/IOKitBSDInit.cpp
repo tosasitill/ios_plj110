@@ -822,6 +822,47 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 			panic("IOFindBSDRoot: X9 APFS backing UFS unavailable: %d", error);
 		}
 		IOService::startDeferredMatches();
+		/* 461: nothing in the 20H392 kernelcache publishes the
+		 * "boot-uuid-media" resource (iOS never roots via rd=uuid), so
+		 * waiting on IOUUIDMatching() times out although apfs probed the
+		 * container. Find the AppleAPFSVolume whose UUID equals /chosen
+		 * boot-uuid directly, and wait until IOMediaBSDClient named it. */
+		OSSafeReleaseNULL(matching);
+		mediaProperty = NULL;
+		service = NULL;
+		X9_ROOT_LOG("X9 root: APFS root waits for AppleAPFSVolume UUID %s with a BSD name\n", uuidStr);
+		for (int tick = 0; tick < 600 && !service; tick++) {
+			OSDictionary *volumes = IOService::serviceMatching("AppleAPFSVolume");
+			OSIterator *it = volumes ? IOService::getMatchingServices(volumes) : NULL;
+			OSSafeReleaseNULL(volumes);
+			if (it) {
+				OSObject *obj;
+				while (!service && (obj = it->getNextObject())) {
+					IOService *volume = OSDynamicCast(IOService, obj);
+					OSString *uuid = volume ? OSDynamicCast(OSString, volume->getProperty("UUID")) : NULL;
+					if (uuid && strcasecmp(uuid->getCStringNoCopy(), uuidStr) == 0) {
+						if (volume->getProperty(kIOBSDNameKey) && volume->getProperty(kIOBSDMajorKey) &&
+						    volume->getProperty(kIOBSDMinorKey)) {
+							service = volume;
+						} else if (tick % 50 == 0) {
+							X9_ROOT_LOG("X9 root: APFS volume %s present, BSD name pending\n", uuidStr);
+						}
+					}
+				}
+				it->release();
+			}
+			if (!service) {
+				if (tick % 50 == 49) {
+					X9_ROOT_LOG("X9 root: APFS volume %s not found yet (%d s)\n", uuidStr, (tick + 1) / 10);
+				}
+				IOSleep(100);
+			}
+		}
+		if (!service) {
+			panic("IOFindBSDRoot: X9 APFS volume %s not published within 60 s", uuidStr);
+		}
+		X9_ROOT_LOG("X9 root: APFS root volume matched\n");
+		goto x9_apfs_root_matched;
 	}
 #endif
 
@@ -978,6 +1019,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		service = (IOService *)service->getProperty(mediaProperty);
 	}
 #if defined(ARM64_BOARD_CONFIG_SWEET)
+x9_apfs_root_matched:
 	if (apfsRoot && (!service || !service->metaCast("AppleAPFSVolume") ||
 	    !service->getProperty(kIOBSDNameKey) || !service->getProperty(kIOBSDMajorKey) ||
 	    !service->getProperty(kIOBSDMinorKey))) {
