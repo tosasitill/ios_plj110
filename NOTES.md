@@ -4,6 +4,20 @@
 
 ## 1. 当前状态
 
+- **477 / X9 安装器（2026-11-28）**：基线 `af78ab86`，USB 8.009 s 内嵌安装器 6 文件写入，27.222 s 注册成功。用 474 UUIDText/DSC 解码 `.local/x9/apfs/logs-477/a.logarchive`，22:58:38.614、22:58:53.267 两个本地 IPA 请求均在 `MIClientConnection` 第 498 行拒绝，`lsd` 回报 `MIInstallerErrorDomain(25)`，缺 `CFBundleIdentifier`。22:58:16.452 的 StreamingUnzipService 写入 EFAULT 属独立下载事务。修复让 1.1 从 IPA 副本读取主应用 plist 并传入标识。APFS PID 1 先写入并校验完整签名包，再原子发布，更新时保留旧包。主机使用 macOS clang + libarchive 测试真实解析函数，11/11。设备未操作，下一轮待验旧包升级、同一 IPA 安装与启动。见 [AppSync README](x9/appsync/README.md#x9-安装器全-apfs-根)。
+
+  修复源码 `1790ad3c`。工作树中下列构建命令均 exit 0，产物已迁回主工作树的 `x9/out/`。`apfs-installer-477-r2/boot.img` 17,805,312 B，预链接内核 71,430,144 B，签名安装器可执行文件 122,016 B，内嵌 6 文件共 126,791 B。首次 R1 内核编译因缺 `<sys/stdio.h>` 的 rename 标志失败，R2 已修复。沿用 477 的 APFS extent manifest、启动参数和已装 v6 runtime，设备无需为此候选另备 mailbox。没有推送或设备写入。
+
+  ```sh
+  python3 -I x9/appsync/build.py --out x9/out/installer-477-runtime-v2
+  python3 -I x9/build/scripts/gen-installer-app.py x9/out/installer-477-runtime-v2/root/Applications/X9Installer.app
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-installer-477-r2 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/installer-477-evidence/boot-device.json --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1
+  ```
+
+
 - **2026-11-28 全 APFS 根候选 `apfs-ims-bt-r1`（未刷写）**：`x9/out/apfs-ims-bt-r1/boot.img` 17,764,352 B（sha256 前缀 `9efd2aee`），`main` `0a6293b6` 加 BT payload 重生成。`rd=x9apfs x9_apfs=1 x9_bt_root=1`，boot-uuid = System `236033E5-…`，ADT 4,048 个 APFS extents 与私有清单 `.local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json` 逐项一致。三项内容：
   - **APFS 容器改为设备侧写入**（`x9/tools/apfs_device_install.sh` + `apfs_userdata.py adopt`）：旧 `iosapfs-container-1.img`（B7）与写到一半的 `iosapfs-system-data-1.img` 已删除；新 16 GiB pinned+immutable 文件经 gzip 单次 push（7.58 GB，244 s）后在设备本地 `pinfile rawwrite`（201 s）写入，写入流、`rawhash` 读回、`adopt` 二次读回三处 sha256 均为 `88e99126…`，写后预检通过。**旧 B4–B7 与 `apfs-full-root-code-r1` 等映射旧容器的启动镜像禁止再刷**；纯 HFSX 无 `x9_apfs` 的镜像不受影响。`provision-20261128/full-system-r1` 状态目录作废。
   - **IMS ACT 时序修复**（`x9_factory_act_wait`，默认开）：460 磁盘日志显示 stage-4 IMS ACT 在 23.78 s 发出，早于 CommCenter DMS ONLINE（27.77 s EFUN=3），042f voice RAT 仍为 0；MD 6 ms 内拒绝（`0x150102`）后 fx 整轮 held，无 IMS PDN/注册，对应 MT 不振铃、IMS 短信不入站。现改为等该卡 042f 非零再发 ACT（120 s 上限后照发），ACT CNF 被拒时 15 s 间隔重试 4 次。`=0` 恢复旧行为。属推断修复，待实机看 `X9 FACTORY: SIMn in service … IMS ACT follows` 与 `IMS data call accepted`。
