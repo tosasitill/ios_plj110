@@ -4,6 +4,18 @@
 
 ## 1. 当前状态
 
+- **Mac Finder 连接修复候选 R1**（基线 `057b2608`，源码 `0f10a516`）：481 的两处问题。Mac attach 早于本机 62078，mode 3 现等待本地监听再拉起 USB，20 s 超时照常开启 EP0 和 mux。Mac 更新器同时报未知 DeviceRegistrationClass、Board ID 0，原厂 20H392 D22AP ApBoardID=0x06，原厂 lockdownd 任务表可见 BoardId/kMGQBoardId，配对专用 ADT 增加 `/chosen/board-id=0x06`，该属性能否经 MobileGestalt 到 Finder 待实测。主机只读取旧配对记录，三张证书均为 RSA 2048 / SHA-1，并用保存的根公钥验证三张原始签名成功，证书链形态与 code 18 独立跟踪，未降低 TLS 校验。Mac 当前没有枚举手机。无设备操作。
+
+  `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/usb/test_mux_engine.py` 1/1，`git diff --check` exit 0。下列构建 kernel/prelink/boot 均 exit 0。已移动镜像到 `x9/out/apfs-finder-connect-r1/boot.img` 17,805,312 B，预链接内核 71,430,144 B。沿用 481 私有 UDID（0600）和 APFS extent 清单，未刷写。下一轮验收首插自动枚举、BoardId、无更新门控、Finder 信任和 TLS，证书接受仍待原厂会话或单独授权的 SHA-256 配对验证。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-finder-connect-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/finder-connect-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3
+  ```
+
 - **481 / Mac 配对候选上机**（`aecc9f1b`）：经授权，从 480 唯一 Apple USB 设备进入 bootloader。主机 helper 新增 `--apple-mux`，先通过只读 EP0 帧确认 X9 再发命令。`python3 -u x9/tools/ios-reboot-bootloader-usb --apple-mux` 收到回执且检测到 fastboot，exit 0。封存 480（3,179,943 B），独立确认唯一 bootloader、b 槽及 64 MiB `boot_b`。启动 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/481.txt`（会话 43078）。`fastboot -s "$fb_id" flash boot_b x9/out/apfs-usb-pairing-480-r1/boot.img`（17,805,312 B）及 `fastboot -s "$fb_id" reboot` 均 exit 0。481 在 1.107 s 报 USB identity source=lockdownd length=40，4.547 s Apple USB 配置，10.109 s 连通回环 62078，10.159 s SpringBoard adapter active。Mac 最初列出 USB device-id 6；只读 QueryType exit 0，USB iSerial、lockdownd 实际值和私有构建输入三者相同。Finder 仍未显示手机，早期 Mac AMPDeviceDiscoveryAgent 的接入处理在 lockdownd 就绪前报 kAMDMuxConnectError。首次枚举期间主机无配对记录。用户拔插后，148.016 s 再配置，usbmuxd 分配 7；QueryType exit 0，随后读取到原生配对记录，`pairing.py --session --device-id 7` 到 StartSession TLS 后 exit 1。重试捕获 OpenSSL verify code 18（self-signed）；临时把记录的 DeviceCertificate 同时加入信任库后在设备 8 仍为 18，撤回临时改动，保留校验。用户报告 Mac 提示下载连接更新、随后安装失败。主机 MobileDeviceUpdater 记录 DeviceRegistrationClass 未知，Board ID 0 / ChipID 0x8015，并报没有匹配的推荐产品和 SUSoftwareUpdateErrorDomain 102。设备 GetValue 确认 iPhone10,3/D22AP/16.7.16/20H392/ChipID 0x8015；BoardId 和 DeviceRegistrationClass 查询被拒。原厂 20H392 BuildManifest 中 D22AP 的 ApBoardID=0x06、ApChipID=0x8015。板号差异是下一条调查线索，尚未证实它决定 Finder 更新门控。481 记录至 4,379,090 B，iOS 和 logger 保留。
 
 - **480 / 酷安闪退**（f83be84d，只读）：rg 和 xcrun swift-demangle 均 exit 0。480 在 30.045–38.534 s 记录 9 次同型 dyld SIGABRT。CoolMarket 为 iOS 17.0 构建，要求 20H392 的 PhotosUI 未提供的 Swift 符号 _$s8PhotosUI30PHPickerViewControllerDelegateMp，即 PhotosUI.PHPickerViewControllerDelegate 的 protocol descriptor。安装已进入可执行文件加载阶段，该应用需兼容 iOS 16 的构建。未改系统框架或操作设备。
