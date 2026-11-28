@@ -15,10 +15,12 @@ LIB = '/opt/homebrew/lib/libusb-1.0.dylib'
 MAGIC = 0x474f4c58
 REQ, SIZE = 0x46, 64
 BATCH_REQ, BATCH_SIZE = 0x47, 4096
+SHIM_USB = (0x1209, 0x0001)
+APPLE_MUX_USB = (0x05AC, 0x12A8)
 
 
 class USB:
-    def __init__(self, batch=True):
+    def __init__(self, batch=True, apple_mux=False):
         self.u = C.CDLL(LIB)
         u = self.u
         self.ctx = C.c_void_p()
@@ -34,6 +36,7 @@ class USB:
             C.c_uint16, C.c_uint16, C.POINTER(C.c_ubyte), C.c_uint16, C.c_uint]
         u.libusb_control_transfer.restype = C.c_int
         self.handle = None
+        self.identities = (APPLE_MUX_USB, SHIM_USB) if apple_mux else (SHIM_USB,)
         self.buffer = (C.c_ubyte * BATCH_SIZE)()
         self.prefer_batch = batch
         self.batch = None if batch else False
@@ -42,7 +45,10 @@ class USB:
 
     def open(self):
         if not self.handle:
-            self.handle = self.u.libusb_open_device_with_vid_pid(self.ctx, 0x1209, 1)
+            for identity in self.identities:
+                self.handle = self.u.libusb_open_device_with_vid_pid(self.ctx, *identity)
+                if self.handle:
+                    break
         return bool(self.handle)
 
     def close_handle(self):
@@ -201,6 +207,8 @@ def main():
         help='rate/backlog report interval on stderr,0 disables (default:5s)')
     a.add_argument('--no-batch', action='store_true',
         help='force the legacy64-byte protocol for compatibility')
+    a.add_argument('--apple-mux', action='store_true',
+        help='follow the shim into the x9_usb=3 device profile (05ac:12a8)')
     opt = a.parse_args()
     if not .02 <= opt.interval <= 10:
         a.error('--interval must be0.02..10 seconds')
@@ -208,13 +216,14 @@ def main():
         a.error('--stats must be0 or1..3600 seconds')
     if opt.quiet and not opt.output:
         a.error('--quiet requires --output')
-    u = USB(batch=not opt.no_batch)
+    u = USB(batch=not opt.no_batch, apple_mux=opt.apple_mux)
     cursor = 0xffffffff if opt.tail else 0
     epoch = None
     output = Output(opt.output, opt.hide_lk_records, opt.quiet)
     stats = Statistics(opt.stats)
     connected = False
-    print('[waiting for USB device1209:0001]', file=sys.stderr, flush=True)
+    targets = ', '.join(f'{vid:04x}:{pid:04x}' for vid, pid in u.identities)
+    print(f'[waiting for USB device {targets}]', file=sys.stderr, flush=True)
     try:
         while True:
             output.flush()

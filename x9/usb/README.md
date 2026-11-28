@@ -902,9 +902,13 @@ HostID、SystemBUID、HostCertificate、HostPrivateKey 等键，且 DeviceCertif
 的 Pair 流程生成一半，另一半（设备证书）只能取自设备。是否齐全上机时先验
 原生对话框，此路仅作后备，且往 Lockdown 目录写文件需单独授权。
 
-**与日志命脉的关系**：modes 0/1/2 字节级不变；mode 3 下 EP0 厂商日志请求
-走同一 setup 路径仍可达，但 `usb_log.py` 按 `1209:0001` 找设备，mode 3 下
-需按 `05AC:12A8` 定位——mode 3 是显式选择的新画像，不影响既有抓取流程。
+mode 3 保留 EP0 日志请求。启动该候选前，用同一个采集进程跟踪 shim 的
+`1209:0001` 和内核 USB 的 `05ac:12a8`。先断开其他 Apple 移动设备，避免同
+VID/PID 的设备被选中。未指定 `--apple-mux` 时采集器只查 `1209:0001`。
+
+```sh
+python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt
+```
 
 ### 上机验证清单（本轮未碰真机）
 
