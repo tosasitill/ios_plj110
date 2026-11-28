@@ -1397,6 +1397,38 @@ static void x9m_del(unsigned slot){
  /* No successful auto-ACK on client loss. Commands remain bound to the old
   * generation, so a reused port/SIM cannot acknowledge someone else's SMS. */
 }
+
+/* x9_sms_synth=<mask> (2026-11-28, docs/2026-11-28_sms-mt-commcenter-completion-plan.md
+ * step 2; default off, diagnostic only): 5 s after SIMn host-ready, inject ONE
+ * textbook SMS-DELIVER (SMSC +8613800250500, OA +8613800138000, GSM7 "hello",
+ * no UDH) through x9m_deliver's no-ack indication path: same frame build and
+ * host-queue admission as a real MT, bit31 host token, no MD reply owed.
+ * Verdict from the existing lines: "no-ack indication host ACK accepted" =
+ * CommCenter ACKs a clean PDU (real PDU content is the gap); "host ACK still
+ * absent" = independent of content (core response layer). */
+static void x9m_synth_poll(){
+ static int mask=-1;static uint64_t ready_at[2];static bool done[2];
+ if(mask<0)mask=sweet_x9_arg("x9_sms_synth",0)&3;
+ if(!mask)return;
+ static const uint8_t pdu[]={0x07,0x91,0x68,0x31,0x08,0x20,0x05,0x05,0xF0,
+  0x04,0x0D,0x91,0x68,0x31,0x08,0x10,0x83,0x00,0xF0,0x00,0x00,
+  0x62,0x11,0x82,0x21,0x00,0x00,0x23,0x05,0xE8,0x32,0x9B,0xFD,0x06};
+ uint64_t now=x9q_ms();
+ for(unsigned sim=0;sim<x9_md_sim_count()&&sim<2;sim++){
+  if(!(mask&(1u<<sim))||done[sim]||!x9m_sims[sim].ready)continue;
+  if(!ready_at[sim]){ready_at[sim]=now;continue;}
+  if(now<ready_at[sim]+5000)continue;
+  done[sim]=true;
+  if(!x9m_pdu(pdu,sizeof(pdu),0)){printf("X9 SMS SYNTH: SIM%u textbook PDU rejected by x9m_pdu; not injected\n",sim+1);continue;}
+  for(x9m_incoming &in:x9m_incoming_sms)if(!in.token){
+   static uint32_t seq;
+   bzero(&in,sizeof(in));in.token=0x80000000u|0x2000000u|(++seq&0xffffffu);in.ind=true;in.sim=sim;
+   in.len=sizeof(pdu);memcpy(in.pdu,pdu,sizeof(pdu));
+   printf("X9 SMS SYNTH: SIM%u textbook SMS-DELIVER token %u (%u B) -> no-ack indication path\n",sim+1,in.token,in.len);
+   x9m_deliver(in,0);break;
+  }
+ }
+}
 static void x9m_poll(){
  static uint8_t p[X9_MIPC_FRAME_MAX];uint64_t now=x9q_ms();
  if(!x9w_control_ready||!x9_md_mipc_message_online())x9m_init_transport_loss();
@@ -1517,6 +1549,7 @@ static void x9m_poll(){
  x9m_ind_poll(p,sizeof(p));
  x9m_init_poll(p,sizeof(p)); // Consume pending readiness INDs before submitting config.
  x9m_mem_status_poll(p,sizeof(p));
+ x9m_synth_poll();
  for(x9m_incoming &in:x9m_incoming_sms)if(in.token&&!in.held){
   if(in.delivered){
    if(!in.replying&&in.ack_wait&&now>=in.ack_wait){in.ack_wait=0;
