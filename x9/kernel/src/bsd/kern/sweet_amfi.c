@@ -561,6 +561,50 @@ sweet_sandbox_extension_consume(user_addr_t arg)
 	return copyout(&handle, (user_addr_t)a[2], sizeof(handle));
 }
 
+/*
+ * Op 2 = sandbox_check(). libsystem_sandbox (20H392 sandbox_check_common)
+ * passes {[0] user pointer to a 64-bit result, [1] target pid, [2] operation
+ * name or NULL, ...}; after a successful syscall it returns (*result != 0),
+ * i.e. nonzero result = "denied". sandbox_check(pid, NULL, 0) with no
+ * operation is the "is this process sandboxed" idiom and answers 1 only for
+ * a sandboxed target. SWEET has no sandbox, so everything reads as
+ * unsandboxed -- and MessagesBlastDoorService (BlastDoor/Sandbox.swift)
+ * fatalErrors "BlastDoor cannot run unsandboxed." at launch (475), so imagent
+ * cannot parse any incoming message and SMS never reach sms.db. Report
+ * BlastDoor processes as sandboxed for the NULL-operation query only; every
+ * real operation check still answers allowed. x9_bd_sandboxed=0 disables.
+ */
+static int
+sweet_sandbox_check(user_addr_t arg)
+{
+	struct {
+		uint64_t result;
+		int64_t  pid;
+		uint64_t operation;
+	} a;
+	char name[32];
+
+	if (!sweet_x9_arg("x9_bd_sandboxed", 1) || copyin(arg, &a, sizeof(a))) {
+		return 0;
+	}
+	if (a.operation != 0 || a.result == 0 || a.pid <= 0 || a.pid > INT32_MAX) {
+		return 0;
+	}
+	name[0] = '\0';
+	proc_name((int)a.pid, name, sizeof(name));
+	if (strnstr(name, "BlastDoo", sizeof(name)) == NULL) {
+		return 0;
+	}
+	uint64_t sandboxed = 1;
+	int e = copyout(&sandboxed, (user_addr_t)a.result, sizeof(sandboxed));
+	static int logged;
+	if (logged++ < 4) {
+		printf("SWEET Sandbox: %s[%d] reported sandboxed to sandbox_check(NULL) errno=%d\n",
+		    name, (int)a.pid, e);
+	}
+	return 0;
+}
+
 static int
 sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 {
@@ -611,6 +655,9 @@ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 	case 0x43:      /* container expected: iOS 16.7 tolerates the error */
 		ret = ENOENT;
 		sweet_sandbox_op_log(p, call, ret);
+		break;
+	case 2:         /* sandbox_check */
+		ret = sweet_sandbox_check(arg);
 		break;
 	default:
 		ret = 0;
