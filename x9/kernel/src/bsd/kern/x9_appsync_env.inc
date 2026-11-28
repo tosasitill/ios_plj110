@@ -32,16 +32,20 @@ x9_appsync_file_equal(const char *path, const uint8_t digest[32], uint32_t size)
     VATTR_WANTED(&va, va_uid); VATTR_WANTED(&va, va_gid);
     error = vnode_getattr(vp, &va, ctx);
     if (!error && (va.va_data_size != size || (va.va_mode & 07022) || va.va_uid || va.va_gid)) error = EPERM;
-    SHA256_CTX hash; uint8_t buffer[4096], sum[32];
+    /* Heap, not stack: PID1 -> vn_rdwr -> APFS -> container block I/O overflows 16 KiB (465). */
+    SHA256_CTX hash; uint8_t sum[32]; const size_t chunk = 4096;
+    uint8_t *buffer = error ? NULL : kalloc_data(chunk, Z_WAITOK);
+    if (!error && !buffer) error = ENOMEM;
     SHA256_Init(&hash);
     for (uint32_t off = 0; !error && off < size;) {
-        int n = (int)((size - off) < sizeof(buffer) ? size - off : sizeof(buffer)), resid = 0;
+        int n = (int)((size - off) < chunk ? size - off : chunk), resid = 0;
         error = vn_rdwr(UIO_READ, vp, (caddr_t)buffer, n, off, UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, current_proc());
         if (!error && resid) error = EIO;
         if (!error) SHA256_Update(&hash, buffer, n);
         off += (uint32_t)n;
     }
     SHA256_Final(sum, &hash);
+    if (buffer) kfree_data(buffer, chunk);
     if (!error && memcmp(sum, digest, 32)) error = EEXIST;
     vnode_put(vp);
     return error;

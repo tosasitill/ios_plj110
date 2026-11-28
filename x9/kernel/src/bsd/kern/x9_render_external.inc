@@ -16,14 +16,15 @@ static int x9_render_external_check(const struct X9ExternalFile *file) {
  if(!vnode_isreg(vp)){vnode_put(vp);return EINVAL;}
  off_t bytes=0;error=vnode_size(vp,&bytes,ctx);
  if(!error&&(bytes<0||(uint64_t)bytes!=file->bytes))error=EINVAL;
- SHA256_CTX state;uint8_t digest[SHA256_DIGEST_LENGTH],buf[4096];SHA256_Init(&state);
+ SHA256_CTX state;uint8_t digest[SHA256_DIGEST_LENGTH];const size_t chunk=4096;SHA256_Init(&state);
+ uint8_t *buf=error?NULL:kalloc_data(chunk,Z_WAITOK);if(!error&&!buf)error=ENOMEM; /* heap: APFS stack depth (465) */
  for(uint64_t off=0;!error&&off<file->bytes;) {
-  int count=(int)((file->bytes-off)<sizeof(buf)?file->bytes-off:sizeof(buf)),resid=0;
+  int count=(int)((file->bytes-off)<chunk?file->bytes-off:chunk),resid=0;
   error=vn_rdwr(UIO_READ,vp,(caddr_t)buf,count,(off_t)off,UIO_SYSSPACE,0,vfs_context_ucred(ctx),&resid,current_proc());
   if(!error&&resid)error=EIO;
   if(!error)SHA256_Update(&state,buf,count);off+=count;
  }
- SHA256_Final(digest,&state);if(!error&&memcmp(digest,file->sha256,sizeof(digest)))error=EINVAL;
+ SHA256_Final(digest,&state);if(buf)kfree_data(buf,chunk);if(!error&&memcmp(digest,file->sha256,sizeof(digest)))error=EINVAL;
  vnode_put(vp);return error;
 }
 static int sweet_x9_render_external_ready(void) {

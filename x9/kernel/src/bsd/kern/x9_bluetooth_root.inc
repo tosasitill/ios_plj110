@@ -59,17 +59,19 @@ static int x9_btr_stat(const char *path,uint8_t sum[32],uint64_t *size,uint32_t 
  struct vnode_attr a;VATTR_INIT(&a);
  VATTR_WANTED(&a,va_mode);VATTR_WANTED(&a,va_uid);VATTR_WANTED(&a,va_gid);
  e=vnode_getattr(vp,&a,ctx);
- SHA256_CTX h;SHA256_Init(&h);uint8_t buffer[4096];uint64_t off=0;
+ SHA256_CTX h;SHA256_Init(&h);const size_t chunk=4096;uint64_t off=0;
+ uint8_t *buffer=e?NULL:kalloc_data(chunk,Z_WAITOK);if(!e&&!buffer)e=ENOMEM; /* heap: APFS stack depth (465) */
  while(!e){
   int resid=0;
-  e=vn_rdwr(UIO_READ,vp,(caddr_t)buffer,(int)sizeof(buffer),(off_t)off,UIO_SYSSPACE,0,
+  e=vn_rdwr(UIO_READ,vp,(caddr_t)buffer,(int)chunk,(off_t)off,UIO_SYSSPACE,0,
             vfs_context_ucred(ctx),&resid,current_proc());
   if(e)break;
-  uint32_t got=(uint32_t)(sizeof(buffer)-(size_t)resid);
+  uint32_t got=(uint32_t)(chunk-(size_t)resid);
   SHA256_Update(&h,buffer,got);off+=got;
   if(off>X9_BTR_READ_LIMIT){e=EEXIST;break;}
-  if(got<sizeof(buffer))break;
+  if(got<chunk)break;
  }
+ if(buffer)kfree_data(buffer,chunk);
  SHA256_Final(sum,&h);vnode_put(vp);
  if(!e){*size=off;*mode=a.va_mode;*uid=a.va_uid;*gid=a.va_gid;}
  return e;

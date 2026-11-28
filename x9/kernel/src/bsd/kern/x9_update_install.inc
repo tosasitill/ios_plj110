@@ -72,14 +72,15 @@ static int x9_update_file(proc_t p,user_addr_t scratch,user_addr_t end,const str
  struct open_args o={.path=scratch,.flags=O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,.mode=f->mode};
  e=open(p,&o,&rv);if(e)return e;int fd=rv;
  struct fchmod_args chmod_request={.fd=fd,.mode=f->mode};e=fchmod(p,&chmod_request,&rv);
- uint8_t b[4096];
+ const size_t chunk=4096;uint8_t *b=e?NULL:kalloc_data(chunk,Z_WAITOK);if(!e&&!b)e=ENOMEM; /* heap: APFS stack depth (465) */
  for(uint64_t off=0;!e&&off<f->bytes;) {
-  size_t count=f->bytes-off<sizeof(b)?(size_t)(f->bytes-off):sizeof(b);
+  size_t count=f->bytes-off<chunk?(size_t)(f->bytes-off):chunk;
   e=sweet_x9_update_read(f->offset+off,b,count);if(e)break;
   e=copyout(b,scratch+n,count);if(e)break;user_ssize_t wrote=0;
   struct write_args wr={.fd=fd,.cbuf=scratch+n,.nbyte=count};e=write(p,&wr,&wrote);
   if(!e&&wrote!=(user_ssize_t)count)e=EIO;off+=count;
  }
+ if(b)kfree_data(b,chunk);
  if(!e){struct fsync_args sync_request={.fd=fd};e=fsync(p,&sync_request,&rv);}
  struct close_args close_request={.fd=fd};int close_error=sys_close(p,&close_request,&rv);if(!e)e=close_error;
  if(e)return e;
