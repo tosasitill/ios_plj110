@@ -6889,6 +6889,27 @@ extern void commpage_update_dyld_flags(uint64_t);
 /* Prepare only the missing data directory. Original keybagd creates its own
  * plist/keybag via the existing no-effaceable-storage path; never fabricate
  * a keybag, change the executable or overwrite persistent user data here. */
+/* rd=x9apfs (2026-11-28, 463/464): the APFS System volume is mounted
+ * read-only like stock iOS and launchd mounts the Data volume over
+ * /private/var at mount-phase-2, so PID1's pre-launchd /private/var seeds
+ * (keybags, migration, SpringBoard/FrontBoard, Setup, MC) would either hit
+ * EROFS (fatal: "stage=keybags errno 30") or be hidden under the Data mount.
+ * The Data volume seed (apfs_userdata.py seed --skip-migration --skip-setup)
+ * carries them instead. */
+static bool
+sweet_x9_apfs_root(void)
+{
+ static int cached=-1;
+ if(cached<0){char rd[16]={0};cached=PE_parse_boot_argn("rd",rd,sizeof(rd))&&!strcmp(rd,"x9apfs");}
+ return cached==1;
+}
+static int
+sweet_x9_apfs_skip(const char *stage)
+{
+ printf("X9 bootstrap: %s seed skipped on APFS root; Data volume seed owns /private/var\n",stage);
+ return 0;
+}
+
 static int
 sweet_x9_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
 {
@@ -9243,13 +9264,16 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(wallpaper_error)printf("X9 Wallpaper: fallback unavailable errno=%d; continuing boot\n",wallpaper_error);
 	}
 	sweet_x9_init_stage="keybags";
-	error=sweet_x9_prepare_keybags(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_prepare_keybags(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="migration";
-	error=sweet_x9_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="springboard";
-	error=sweet_x9_seed_springboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_springboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	{
 	 int external_error=sweet_x9_render_external_ready();
@@ -9310,16 +9334,20 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(baseband_error)printf("X9 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
 	}
 	sweet_x9_init_stage="frontboard";
-	error=sweet_x9_seed_frontboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_frontboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="purplebuddy";
-	error=sweet_x9_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="purplebuddy-notbackedup";
-	error=sweet_x9_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_init_stage="managedconfiguration";
-	error=sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	error=sweet_x9_apfs_root()?sweet_x9_apfs_skip(sweet_x9_init_stage):
+	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	/* argv occupies three words; place env strings and its vector after it. */
 	sweet_x9_init_stage="cache-env";
