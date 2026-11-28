@@ -7221,6 +7221,35 @@ sweet_x9_prepare_wallpaper_collections(proc_t p,user_addr_t scratch,user_addr_t 
 #include "x9_hevc_install.inc"
 #include "x9_appsync_env.inc"
 #include "x9_ui_install.inc"
+/* rd=x9apfs HAL publication (2026-11-28, 471: no speaker/mic/haptics). The
+ * bindfs union sources live under /private/var/x9, which during the PID1
+ * install window is the temporary Data mount; closing the window unmounts it
+ * and leaves the unions over /System/Library/Audio/Plug-Ins/HAL pointing at
+ * a dead mount, so CoreAudio sees no X9 driver. On the APFS root the System
+ * volume is writable in the window: publish the same signed bundle as plain
+ * new files in the HAL directory (never replacing a different existing file;
+ * x9_bbfw_write refuses), then verify the visible bundle in place. */
+struct x9_hal_file_view { const char *name; uint32_t bytes; const uint8_t *data; uint8_t sha[32]; };
+static int
+x9_hal_direct(proc_t p,user_addr_t scratch,user_addr_t end,const char *label,const char *point,
+    const char *driver,const void *table,unsigned count,int (*equal)(const char *))
+{
+ const struct x9_hal_file_view *files=(const struct x9_hal_file_view *)table;
+ unsigned created=0;int e=0;
+ for(unsigned i=0;i<count&&!e;i++){
+  char path[320],parent[320];
+  int n=snprintf(path,sizeof(path),"%s/%s/%s",point,driver,files[i].name);
+  if(n<0||(size_t)n>=sizeof(path)){e=E2BIG;break;}
+  strlcpy(parent,path,sizeof(parent));*strrchr(parent,'/')=0;
+  e=x9_bbfw_directory(p,scratch,end,parent);if(e)break;
+  int made=0;e=x9_bbfw_write(p,scratch,end,path,files[i].data,files[i].bytes,files[i].sha,&made);
+  created+=(unsigned)made;
+ }
+ if(!e)e=equal(point);
+ printf("X9 %s HAL: APFS root direct bundle %s/%s created=%u verify errno=%d (no union)\n",label,point,driver,created,e);
+ return e;
+}
+
 #include "x9_microphone_install.inc"
 #include "x9_haptic_install.inc"
 #include "x9_speaker_install.inc"

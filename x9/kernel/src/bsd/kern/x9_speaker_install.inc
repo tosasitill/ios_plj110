@@ -102,6 +102,11 @@ static int x9_speaker_install(proc_t p,user_addr_t scratch,user_addr_t end)
     /* Check names, every resource and the content-addressed source identity
      * before any root write. This is not DSP/profile/PA readiness. */
     e=x9_speaker_manifest();if(e)goto out;
+    if(sweet_x9_apfs_root()){
+        e=x9_hal_direct(p,scratch,end,"SPEAKER",X9_SPEAKER_HAL_POINT,"X9Audio.driver",x9_speaker_hal_files,
+            X9_SPEAKER_HAL_FILES,x9_speaker_bundle_equal);
+        goto out;
+    }
     e=x9_native_hal_capture(X9_SPEAKER_HAL_POINT,&lower);if(e)goto out;
     char path[256];int n=snprintf(path,sizeof(path),"%s/X9Audio.driver",X9_SPEAKER_HAL_POINT);
     if(n<0 || (size_t)n>=sizeof(path)){e=E2BIG;goto out;}

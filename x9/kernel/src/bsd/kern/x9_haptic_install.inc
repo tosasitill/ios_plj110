@@ -80,6 +80,12 @@ static int x9_haptic_install(proc_t p,user_addr_t scratch,user_addr_t end)
     if(!sweet_early_is_x9() || proc_getpid(p)!=1 || sweet_x9_haptic_mode()<2)return 0;
     if(x9_haptic_hal_mounted)return 0;
     if(!proc_is64bit(p) || !sweet_x9_ufs_root_active() || !sweet_x9_ufs_root_writable())return EROFS;
+    if(sweet_x9_apfs_root()){
+        int de=x9_hal_direct(p,scratch,end,"HAPTIC",X9_HAPTIC_HAL_POINT,"X9Haptic.driver",x9_haptic_hal_files,
+            sizeof(x9_haptic_hal_files)/sizeof(x9_haptic_hal_files[0]),x9_haptic_bundle_equal);
+        if(!de)x9_haptic_hal_mounted=true;
+        return de;
+    }
     struct x9_native_hal_view *lower=NULL;vfs_context_t ctx=vfs_context_kernel();
     int e=x9_native_hal_capture(X9_HAPTIC_HAL_POINT,&lower);
     if(e){printf("X9 HAPTIC HAL: native view capture errno=%d\n",e);return e;}
