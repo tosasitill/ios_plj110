@@ -70,3 +70,4 @@ acp-*.jsonl
 
 # feature worktrees (git worktree add .worktrees/<topic>)
 .worktrees/
+x9/kernel/generated/x9_installer_app.inc

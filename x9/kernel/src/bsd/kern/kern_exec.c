@@ -7274,6 +7274,43 @@ x9_hal_direct(proc_t p,user_addr_t scratch,user_addr_t end,const char *label,con
  return e;
 }
 
+/* The APFS System volume has no /Applications/X9Installer.app (the HFS root
+ * got it from the plugin package). Write the embedded signed bundle while
+ * the PID1 window has the root RW; AppSync's SpringBoard hook then registers
+ * it with x9-jbctl --register. Existing identical files are left alone.
+ * x9_installer_app=0 skips. */
+#if __has_include("../../../generated/x9_installer_app.inc")
+#include "../../../generated/x9_installer_app.inc"
+static void
+sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end)
+{
+ static const char root[]="/Applications/X9Installer.app";
+ if(!sweet_x9_apfs_root()||!sweet_x9_apfs_root_rw||!sweet_x9_arg("x9_installer_app",1))return;
+ unsigned created=0;int e=0;
+ for(unsigned i=0;i<sizeof(x9_installer_files)/sizeof(x9_installer_files[0])&&!e;i++){
+  const struct x9_installer_file *f=&x9_installer_files[i];
+  char path[320],parent[320];
+  int n=snprintf(path,sizeof(path),"%s/%s",root,f->name);
+  if(n<0||(size_t)n>=sizeof(path)){e=E2BIG;break;}
+  strlcpy(parent,path,sizeof(parent));*strrchr(parent,'/')=0;
+  e=x9_bbfw_directory(p,scratch,end,parent);if(e)break;
+  /* x9_bbfw_equal verifies 0644 files: drop a previous boot's 0755 first. */
+  size_t pn=strlen(path)+1;
+  if(scratch>end||pn+4096>end-scratch){e=E2BIG;break;}
+  if(f->mode!=0644&&!copyout(path,scratch,pn)){
+   struct chmod_args m={.path=scratch,.mode=0644};int32_t rv=0;(void)chmod(p,&m,&rv);}
+  int made=0;e=x9_bbfw_write(p,scratch,end,path,f->data,f->bytes,f->sha,&made);
+  created+=(unsigned)made;
+  if(!e&&f->mode!=0644&&!(e=copyout(path,scratch,pn))){
+   struct chmod_args m={.path=scratch,.mode=f->mode};int32_t rv=0;e=chmod(p,&m,&rv);}
+ }
+ printf("X9 INSTALLER APP: %s files=%u created=%u errno=%d\n",root,
+  (unsigned)(sizeof(x9_installer_files)/sizeof(x9_installer_files[0])),created,e);
+}
+#else
+static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
+#endif
+
 #include "x9_microphone_install.inc"
 #include "x9_haptic_install.inc"
 #include "x9_speaker_install.inc"
@@ -9479,6 +9516,7 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	sweet_x9_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	sweet_x9_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	{ /* The X9 UFS paths never reach sweet_ufs.c's sampler start; start it here (idempotent). */
 	 extern void sweet_sample_start(void); sweet_sample_start(); }
