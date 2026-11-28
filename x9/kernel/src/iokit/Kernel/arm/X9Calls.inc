@@ -912,6 +912,12 @@ static void x9c_mt_observe(const struct x9cw_inbound_state &in){
  * provider returns no technology.
  * docs 495-506 forbid rat2->LTE4 and Unknown placeholders; a real queried
  * networkType mapped by x9cw_calltechnology is the only admitted source. */
+/* Factory IMS ACT gate (X9Messages.inc x9m_factory_act_wait): the SIM has
+ * a queried, non-zero voice RAT, i.e. it is in service. */
+static bool x9c_sim_camped(unsigned sim,unsigned *networkType){
+ if(sim>=2||!x9c_voice_rat[sim].valid||!x9c_voice_rat[sim].networkType)return false;
+ *networkType=x9c_voice_rat[sim].networkType;return true;
+}
 static int x9c_call_technology(unsigned sim,unsigned *technology){
  if(sim>=2||!x9c_voice_rat[sim].valid)return 0;
  return x9cw_calltechnology(x9c_voice_rat[sim].networkType,technology);

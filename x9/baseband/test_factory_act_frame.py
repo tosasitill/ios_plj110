@@ -51,7 +51,7 @@ static const unsigned X9_MIPC_FRAME_MAX=4096;
 struct x9q_view { const uint8_t *p; unsigned n; };
 uint64_t x9_md_mipc_submit(const uint8_t *p,uint32_t n);
 ''' + wds[w0:w1] + r'''
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; };
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
 x9m_sim x9m_sims[2];
 struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
 x9w_pcscf_list x9w_pcscf_lists[2];
@@ -60,6 +60,9 @@ bool x9w_control_ready=true;
 bool x9m_factory_enabled(){return true;}
 bool x9m_factory_cfg211(){return true;}
 bool x9m_factory_act_barrier(){return false;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
 bool x9m_factory_dds_cfg(){return false;}
 bool x9m_factory_data_act_first(){return false;}
 bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}

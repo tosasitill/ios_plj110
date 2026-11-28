@@ -30,6 +30,10 @@ static bool sip_diagnostic_enabled;
 static int sweet_x9_arg(const char *name,int){
  return strcmp(name,"x9_call_sip_diag")?1:sip_diagnostic_enabled;
 }
+/* x9_mipc_messages.inc reads x9_sms_ind directly: absent = default. */
+static int PE_parse_boot_argn(const char *,void *,int){return 0;}
+/* Gated call-audio probe (x9_modem.inc, default off): no hardware here. */
+void x9_md_call_probe(unsigned,unsigned,unsigned){}
 static uint64_t fake_ms;
 static uint64_t mach_absolute_time(){return fake_ms*1000000;}
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *ns){*ns=t;}
@@ -152,7 +156,8 @@ static void dial_owner_fixture(){
 static void calllist_fixture(){
  dial_owner_fixture();assert(x9c_calllist_announced);
  x9c_voice_rat[1].valid=true;x9c_voice_rat[1].networkType=4096;
- x9_mc_outbound={};x9_mc_outbound.epoch=1;x9_mc_outbound.revision=1;
+ x9_mc_outbound={};x9_mc_outbound.sim=1; /* epoch owner (22b14768) */
+ x9_mc_outbound.epoch=1;x9_mc_outbound.revision=1;
  x9_mc_outbound.native_id=7;x9_mc_outbound.seen=1;x9_mc_outbound.ios_state=1;
  struct x9c_client &c=x9c_clients[1];c.bound=c.registered=true;c.sim=1;
  c.generation=x9q_clients[1].generation;c.bridge_generation=call_bridge_generation[1];
@@ -381,7 +386,10 @@ static void dial_golden(){
  assert(!x9cw_dial(q,n,p,sizeof(p),NULL,0));
  struct x9cw_dial_profile wrong=measured_route;wrong.domain=5;
  assert(!x9cw_dial(q,n,p,sizeof(p),&wrong,0));
- wrong=measured_route;wrong.sim=0;assert(!x9cw_dial(q,n,p,sizeof(p),&wrong,0));
+ /* 22b14768: SIM1 is admitted with the same measured scalars; its frame
+  * carries mask 1. A SIM index past the two slots stays rejected. */
+ wrong=measured_route;wrong.sim=0;assert(x9cw_dial(q,n,p,sizeof(p),&wrong,0)==72&&p[8]==1);
+ wrong=measured_route;wrong.sim=2;assert(!x9cw_dial(q,n,p,sizeof(p),&wrong,0));
  /* Preserve already-owned explicit Android CLIR, without interpreting an
   * Apple privacy byte or choosing a vendor/network default. Only108 changes. */
  for(unsigned clir=1;clir<=2;clir++){
@@ -1347,16 +1355,16 @@ static void register_transition(){
 }
 static void dial_ims_snapshot(){
  uint8_t frame[X9_MIPC_FRAME_MAX];dial_owner_fixture();
- x9c_dial_ims_submit(99);assert(!x9_mi_next);
+ x9c_dial_ims_submit(99,1);assert(!x9_mi_next);
  sip_diagnostic_enabled=true;
- x9c_dial_ims_submit(99);x9c_dial_ims_submit(100);x9mi_tick();
+ x9c_dial_ims_submit(99,1);x9c_dial_ims_submit(100,1);x9mi_tick();
  assert(writes==1&&last_length==24&&last_frame[8]==2&&x9cw_u16(last_frame+10)==0xa04);
  assert(x9c_dial_ims_diag.dial_token==99&&x9c_dial_ims_diag.token==1);
  uint8_t cnf[40];x9cw_header(cnf,sizeof(cnf),0xa05,2,1);
  x9cw_scalar(cnf+16,0,0,4);x9cw_scalar(cnf+24,0x100,0,1);x9cw_scalar(cnf+32,0x101,2,1);
  x9mi_rx(cnf,sizeof(cnf));x9c_dial_ims_poll(frame);
  assert(!x9c_dial_ims_diag.token&&!x9_mi_slots[0].state&&!x9c_dial_job.used);
- x9c_dial_ims_submit(101);x9mi_tick();fake_ms+=10000;x9c_dial_ims_poll(frame);
+ x9c_dial_ims_submit(101,1);x9mi_tick();fake_ms+=10000;x9c_dial_ims_poll(frame);
  assert(writes==2&&!x9c_dial_ims_diag.token&&!x9_mi_slots[0].state&&!x9c_dial_job.used);
 }
 static void sip_diagnostic_isolation(){

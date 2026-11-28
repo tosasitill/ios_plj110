@@ -79,6 +79,7 @@ struct x9m_sim {
  unsigned fx_stage; uint64_t fx_token,fx_deadline; bool fx_hold,fx_pre,fx_cfg,fx_dds,fx_data;
  bool fx_act_open,fx_barrier_noted;
  uint64_t fx_local_since; bool fx_local_noted;
+ uint64_t fx_act_next,fx_wait_since; unsigned fx_act_tries; bool fx_wait_noted,fx_camp_noted,fx_wait_over;
  bool mem_sent,mem_hold; uint64_t mem_token,mem_deadline;
  unsigned ind_stage; uint64_t ind_token,ind_deadline; bool ind_hold;
 };
@@ -329,6 +330,22 @@ static bool x9m_fx_dds_sim(unsigned sim){
 static bool x9m_fx_dds_pending(const x9m_sim &s,unsigned sim){
  return x9m_factory_dds_cfg()&&!s.fx_dds&&x9m_fx_dds_sim(sim);
 }
+static bool x9m_factory_act_wait(){
+ /* Default on (2026-11-28, 460): the stage-4 IMS ACT went out at 23.78 s,
+  * before CommCenter's DMS ONLINE (EFUN=3 at 27.77 s) and with the voice
+  * RAT still networkType 0 (first non-zero at 33.76 s / 48.35 s); the MD
+  * refused both SIMs' ACT within 6 ms (0x150102) and fx held for the
+  * boot, so no IMS PDN, registration, MT ring or IMS SMS could follow.
+  * The factory RIL only sets up the IMS bearer once the SIM is in
+  * service. With this gate the ACT waits until the SIM's 042f voice RAT
+  * cache is non-zero (bounded at 120 s, then sent anyway, as before),
+  * and a modem CNF rejection of the IMS ACT is retried up to 4 times,
+  * 15 s apart, instead of holding at once. x9_factory_act_wait=0
+  * restores the old send-once behaviour for A/B. */
+ static int enabled=-1;if(enabled<0)enabled=sweet_x9_arg("x9_factory_act_wait",1)!=0;
+ return enabled!=0;
+}
+static bool x9c_sim_camped(unsigned sim,unsigned *networkType); /* X9Calls.inc */
 static bool x9m_factory_act_barrier(){
  /* Default off: the factory RIL provisions the two SIMs on separate
   * sender threads, interleaved in time (radio-baseline.txt 2026-11-15:
@@ -697,6 +714,11 @@ static void x9m_factory_poll(uint8_t *p,unsigned room){
     else printf("X9 FACTORY: SIM%u data call rejected known %u result %u; IMS ACT follows anyway\n",sim+1,known?1:0,result);
     bzero(p,room);continue;
    }
+   if(known&&result&&s.fx_stage==4&&s.fx_pre&&!x9m_fx_dds_pending(s,sim)&&
+      (s.fx_cfg||!x9m_factory_cfg211())&&x9m_factory_act_wait()&&s.fx_act_tries<4){
+    s.fx_act_tries++;s.fx_act_next=now+15000;
+    printf("X9 FACTORY: SIM%u IMS ACT rejected result 0x%x; retry %u/4 in 15 s\n",sim+1,result,s.fx_act_tries);
+    bzero(p,room);continue;}
    if(!known||result){s.fx_hold=true;
     printf("X9 FACTORY: SIM%u stage %u rejected known %u result %u; held\n",sim+1,s.fx_stage,known?1:0,result);
     bzero(p,room);continue;}
@@ -736,6 +758,22 @@ static void x9m_factory_poll(uint8_t *p,unsigned room){
   /* Start only after the boot IMS snapshot concluded for this SIM. */
   if(!s.fx_stage&&!(s.ims_stage>=4||s.ims_hold))continue;
   if(!s.fx_stage)s.fx_stage=sim?2:1; /* 0a1c observed on SIM1 only. */
+  if(s.fx_stage==4&&s.fx_pre&&!x9m_fx_dds_pending(s,sim)&&x9m_factory_act_wait()){
+   if(now<s.fx_act_next)continue;
+   unsigned rat=0;
+   if(!s.fx_wait_over&&!x9c_sim_camped(sim,&rat)){
+    if(!s.fx_wait_since)s.fx_wait_since=now;
+    if(now-s.fx_wait_since<120000){
+     if(!s.fx_wait_noted){s.fx_wait_noted=true;
+      printf("X9 FACTORY: SIM%u IMS ACT waits for network service (042f voice RAT)\n",sim+1);}
+     continue;
+    }
+    s.fx_wait_over=true;
+    printf("X9 FACTORY: SIM%u no network service after 120 s; IMS ACT sent anyway\n",sim+1);
+   }else if(!s.fx_camp_noted){s.fx_camp_noted=true;
+    if(rat)printf("X9 FACTORY: SIM%u in service networkType %u after %llu ms wait; IMS ACT follows\n",
+     sim+1,rat,(unsigned long long)(s.fx_wait_since?now-s.fx_wait_since:0));}
+  }
   uint64_t token=0;
   if(s.fx_stage==1){x9w_frame f(0xa1c,1u<<sim);uint8_t z[64]={};f.tlv(0x100,z,sizeof(z));token=f.submit();}
   else if(s.fx_stage==2){x9w_frame f(0xa18,1u<<sim);f.byte(0x100,0);token=f.submit();}

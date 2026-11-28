@@ -28,7 +28,7 @@ class FactoryInit(unittest.TestCase):
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; };
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
 x9m_sim x9m_sims[2];
 struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
 x9w_pcscf_list x9w_pcscf_lists[2];
@@ -37,6 +37,9 @@ bool x9m_factory_enabled(){return factory_on;}
 bool cfg211_on=true; bool barrier_on=false;
 bool x9m_factory_cfg211(){return cfg211_on;}
 bool x9m_factory_act_barrier(){return barrier_on;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
 bool x9m_factory_dds_cfg(){return false;}
 bool x9m_factory_data_act_first(){return false;}
 bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
@@ -108,7 +111,7 @@ assert(x9m_sims[0].fx_stage==6&&x9m_sims[1].fx_stage==6);
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; };
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
 x9m_sim x9m_sims[2];
 struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
 x9w_pcscf_list x9w_pcscf_lists[2];
@@ -117,6 +120,9 @@ bool x9m_factory_enabled(){return factory_on;}
 bool cfg211_on=true; bool barrier_on=false;
 bool x9m_factory_cfg211(){return cfg211_on;}
 bool x9m_factory_act_barrier(){return barrier_on;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
 bool x9m_factory_dds_cfg(){return false;}
 bool x9m_factory_data_act_first(){return false;}
 bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
@@ -188,7 +194,7 @@ int main(){uint8_t p[64]={};
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; };
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
 x9m_sim x9m_sims[2];
 struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
 x9w_pcscf_list x9w_pcscf_lists[2];
@@ -197,6 +203,9 @@ bool x9m_factory_enabled(){return factory_on;}
 bool cfg211_on=true; bool barrier_on=false;
 bool x9m_factory_cfg211(){return cfg211_on;}
 bool x9m_factory_act_barrier(){return barrier_on;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
 bool x9m_factory_dds_cfg(){return false;}
 bool x9m_factory_data_act_first(){return false;}
 bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
@@ -239,6 +248,116 @@ int main(){uint8_t p[64]={};
         self.assertIn('retry-timer-reject ok', out)
         self.assertIn('X9 FACTORY: SIM1 stage 4 rejected known 1 result 1; held', out)
 
+    def test_act_waits_for_service_and_retries(self):
+        source = SOURCE.read_text()
+        b0 = source.index('static void x9m_factory_ims_bytes(')
+        b1 = source.index('static bool x9m_diag_storage_busy(', b0)
+        code = r'''
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <strings.h>
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
+x9m_sim x9m_sims[2];
+struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
+x9w_pcscf_list x9w_pcscf_lists[2];
+void x9w_pcscf_publish(unsigned, const uint8_t*, unsigned){} bool x9w_control_ready=true; bool factory_on=true; uint64_t clock_ms=1, next_token=1;
+bool x9m_factory_enabled(){return factory_on;}
+bool cfg211_on=true; bool barrier_on=false;
+bool x9m_factory_cfg211(){return cfg211_on;}
+bool x9m_factory_act_barrier(){return barrier_on;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
+bool x9m_factory_dds_cfg(){return false;}
+bool x9m_factory_data_act_first(){return false;}
+bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
+static char x9w_last_dnn[2][101];
+bool x9w_apn(const uint8_t*,unsigned){return true;}
+unsigned x9_md_sim_count(){return 2;} bool x9_md_mipc_online(){return true;} uint64_t x9q_ms(){return clock_ms;}
+struct Rec { unsigned id=0, mask=0, tag102[6]={}, has102=0, word100=99, byte100=99, tlv100len=0; unsigned word102=99, byte10a=99, byte101=99, byte103=99, tlv10dlen=0; uint8_t td_head[8]={}; unsigned tlv101len=0; uint8_t apn101[8]={}; };
+Rec recs[64]; unsigned count=0; uint64_t tok_req[256]={}; unsigned tok_sim[256]={}; int reject_sim=-1; unsigned reject_id=0; int fail_sim=-1; unsigned fail_id=0; int fail_times=0;
+int withhold_sim=-1; unsigned withhold_id=0; int withhold_left=0;
+struct x9w_frame { unsigned id, mask; Rec *r;
+ x9w_frame(unsigned i, unsigned m):id(i),mask(m){r=&recs[count];r->id=i;r->mask=m;}
+ void tlv(unsigned tag, const void *v, unsigned len){ if(tag==0x102&&len==6){r->has102=1;memcpy(r->tag102,v,6);} if(tag==0x100)r->tlv100len=len; if(tag==0x101){r->tlv101len=len;memcpy(r->apn101,v,len<8?len:8);} if(tag==0x10d){r->tlv10dlen=len;memcpy(r->td_head,v,8);} }
+ void byte(unsigned tag, uint8_t v){ if(tag==0x100)r->byte100=v; if(tag==0x101)r->byte101=v; if(tag==0x103)r->byte103=v; if(tag==0x10a)r->byte10a=v; }
+ void word(unsigned tag, uint32_t v){ if(tag==0x100)r->word100=v; if(tag==0x102)r->word102=v; }
+ uint64_t submit(){ if(fail_times>0&&fail_sim==(int)((mask==1)?0:1)&&fail_id==id){fail_times--;count++;return 0;} count++; uint64_t t=next_token++; tok_req[t]=id; tok_sim[t]=(mask==1)?0:1; return t; } };
+uint8_t answer[64]; unsigned answer_for=0;
+int x9_md_mipc_take(uint64_t token, uint8_t *p, unsigned, unsigned *n){
+ unsigned req=tok_req[token]; unsigned sim=tok_sim[token];
+ if(withhold_left>0&&withhold_sim==(int)sim&&withhold_id==req){withhold_left--;return 0;}
+ memset(answer,0,sizeof(answer));
+ answer[8]=(uint8_t)(1u<<sim); unsigned cnf=req+1; answer[10]=(uint8_t)cnf; answer[11]=(uint8_t)(cnf>>8);
+ answer[2]=(reject_sim==(int)sim&&reject_id==req)?1:0;
+ memcpy(p,answer,32); *n=32; return 1; }
+bool x9w_wire(const uint8_t*, unsigned){return true;}
+unsigned x9q_u16(const uint8_t *p){return p[0]|(p[1]<<8);}
+bool x9w_word(const uint8_t *p, unsigned, unsigned, unsigned &v){v=p[2];return true;}
+struct x9q_view {const uint8_t *p; unsigned n;};
+uint8_t cache[6]={3,3,0,0,1,1};
+x9q_view x9w_tlv(const uint8_t*, unsigned, unsigned tag){return tag==0x100?x9q_view{cache,6}:x9q_view{nullptr,0};}
+''' + source[b0:b1] + r'''
+static void reset_all(){count=0; memset(recs,0,sizeof(recs)); memset(tok_req,0,sizeof(tok_req)); memset(tok_sim,0,sizeof(tok_sim));
+ x9m_sims[0]=x9m_sim{}; x9m_sims[1]=x9m_sim{}; x9m_sims[0].ims_stage=4; x9m_sims[1].ims_stage=4;
+ reject_sim=-1; reject_id=0; fail_times=0; withhold_sim=-1; withhold_id=0; withhold_left=0;
+ cfg211_on=true; barrier_on=false; clock_ms=1; act_wait_on=true; camped=true;}
+static unsigned submitted(unsigned id, unsigned mask){unsigned k=0; for(unsigned i=0;i<count;i++)if(recs[i].id==id&&recs[i].mask==mask)k++; return k;}
+int main(){uint8_t p[64]={};
+ /* A: not in service -> every prelude completes but no ACT is built
+  * until the SIM is camped; then exactly one ACT per SIM. */
+ reset_all(); camped=false;
+ for(int i=0;i<24;i++){clock_ms+=1000;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==0&&submitted(0x201,2)==0);
+ assert(x9m_sims[0].fx_pre&&x9m_sims[1].fx_pre&&!x9m_sims[0].fx_hold);
+ camped=true;
+ for(int i=0;i<8;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==1&&submitted(0x201,2)==1);
+ assert(x9m_sims[0].fx_stage==6&&x9m_sims[1].fx_stage==6);
+ printf("wait-for-service ok\n");
+ /* B: never in service -> after 120 s the ACT is sent anyway. */
+ reset_all(); camped=false;
+ for(int i=0;i<24;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==0&&x9m_sims[0].fx_wait_since&&x9m_sims[1].fx_wait_since);
+ clock_ms+=121000;
+ for(int i=0;i<8;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==1&&x9m_sims[0].fx_stage==6);
+ printf("wait-budget ok\n");
+ /* C: a modem rejection of the IMS ACT is retried 4 times 15 s apart,
+  * never sooner, then holds; the other SIM is unaffected. */
+ reset_all(); reject_sim=0; reject_id=0x201;
+ for(int i=0;i<16;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==1&&!x9m_sims[0].fx_hold&&x9m_sims[0].fx_act_tries==1);
+ clock_ms+=14000; for(int i=0;i<4;i++)x9m_factory_poll(p,sizeof(p));
+ assert(submitted(0x201,1)==1);
+ for(int k=2;k<=5;k++){clock_ms+=15001; for(int i=0;i<4;i++)x9m_factory_poll(p,sizeof(p));
+  assert(submitted(0x201,1)==(unsigned)k);}
+ assert(x9m_sims[0].fx_hold&&x9m_sims[0].fx_stage==4&&x9m_sims[0].fx_act_tries==4);
+ assert(x9m_sims[1].fx_stage==6);
+ printf("act-retry ok\n");
+ /* D: a rejection accepted on retry proceeds to stage 5/6. */
+ reset_all(); reject_sim=1; reject_id=0x201;
+ for(int i=0;i<16;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(x9m_sims[1].fx_act_tries==1); reject_sim=-1;
+ clock_ms+=15001; for(int i=0;i<8;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,2)==2&&x9m_sims[1].fx_stage==6&&!x9m_sims[1].fx_hold);
+ printf("act-retry-accept ok\n");
+ /* E: x9_factory_act_wait=0 keeps the old send-once-and-hold. */
+ reset_all(); act_wait_on=false; camped=false; reject_sim=0; reject_id=0x201;
+ for(int i=0;i<16;i++){clock_ms+=10;x9m_factory_poll(p,sizeof(p));}
+ assert(submitted(0x201,1)==1&&x9m_sims[0].fx_hold);
+ printf("optout ok\n");
+ return 0;}
+'''
+        out = self.compile_run(code)
+        for tag in ('wait-for-service', 'wait-budget', 'act-retry', 'act-retry-accept', 'optout'):
+            self.assertIn(tag + ' ok', out)
+        self.assertIn('X9 FACTORY: SIM1 IMS ACT waits for network service (042f voice RAT)', out)
+        self.assertIn('X9 FACTORY: SIM1 no network service after 120 s; IMS ACT sent anyway', out)
+        self.assertIn('X9 FACTORY: SIM1 IMS ACT rejected result 0x1; retry 4/4 in 15 s', out)
+
     def test_cfg211_and_act_barrier(self):
         source = SOURCE.read_text()
         b0 = source.index('static void x9m_factory_ims_bytes(')
@@ -249,7 +368,7 @@ int main(){uint8_t p[64]={};
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; };
+struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
 x9m_sim x9m_sims[2];
 struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
 x9w_pcscf_list x9w_pcscf_lists[2];
@@ -258,6 +377,9 @@ bool x9m_factory_enabled(){return factory_on;}
 bool cfg211_on=true; bool barrier_on=false;
 bool x9m_factory_cfg211(){return cfg211_on;}
 bool x9m_factory_act_barrier(){return barrier_on;}
+bool act_wait_on=false; bool camped=true;
+bool x9m_factory_act_wait(){return act_wait_on;}
+bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
 bool x9m_factory_dds_cfg(){return false;}
 bool x9m_factory_data_act_first(){return false;}
 bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
