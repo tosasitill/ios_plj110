@@ -984,10 +984,20 @@ static void x9m_deliver(x9m_incoming &in,unsigned mti){
    }
    return;
   }
+  /* WMS transfer-route MT (TLV 0x11) GW raw data is the bare TPDU: unlike
+   * stored-message raw reads it carries no SMSC address (ModemManager parses
+   * these without SMSC too). CommCenter's CTParserService rejected every
+   * SMSC-prefixed delivery -- real and textbook alike -- as "Decoding 3GPP
+   * SMS failed" (470/471 unified log), so no ACK ever followed. in.pdu keeps
+   * SMSC+TPDU for classification; strip only on the wire. x9_sms_smsc=1
+   * restores the old SMSC-prefixed framing for comparison. */
+  unsigned skip=sweet_x9_arg("x9_sms_smsc",0)?0:1u+in.pdu[0];
+  if(skip>=in.len)skip=0;
+  const unsigned tl=in.len-skip;
   uint8_t req[7]={},v[8+255]={};v[0]=0;
   v[1]=(uint8_t)in.token;v[2]=(uint8_t)(in.token>>8);v[3]=(uint8_t)(in.token>>16);v[4]=(uint8_t)(in.token>>24);
-  v[5]=6;v[6]=(uint8_t)in.len;v[7]=(uint8_t)(in.len>>8);memcpy(v+8,in.pdu,in.len);
-  x9q_packet p(req);p.tlv(0x11,v,8+in.len);x9m_number(p,0x12,1,1);x9m_number(p,0x16,0,1);
+  v[5]=6;v[6]=(uint8_t)tl;v[7]=(uint8_t)(tl>>8);memcpy(v+8,in.pdu+skip,tl);
+  x9q_packet p(req);p.tlv(0x11,v,8+tl);x9m_number(p,0x12,1,1);x9m_number(p,0x16,0,1);
   /* Serialize this indication without the response result TLV. The legacy
    * QRTR API returns port recognition, not enqueue success. Keep the PDU
    * and retry only admission (never MD ACK) if the actual host queue is full. */
@@ -1003,7 +1013,8 @@ static void x9m_deliver(x9m_incoming &in,unsigned mti){
   if(!admitted){in.next_delivery=x9q_ms()+100;return;}
   in.delivered=true;in.slot=i;in.generation=x9q_clients[i].generation;in.ack_wait=x9q_ms()+30000;
   bzero(in.pdu,sizeof(in.pdu));
-  printf("X9 SMS: incoming GSM %s SIM%u command token %u; waiting for host ACK\n",mti==2?"status report":"message",in.sim+1,in.token);
+  printf("X9 SMS: incoming GSM %s SIM%u command token %u TPDU %u B (SMSC %u stripped); waiting for host ACK\n",
+   mti==2?"status report":"message",in.sim+1,in.token,tl,skip);
   return;
  }
 }
