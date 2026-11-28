@@ -6984,6 +6984,30 @@ sweet_x9_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
  }
  if(sweet_x9_apfs_root())printf("X9 APFS WINDOW: closed, data unmount errno=%d root read-only errno=%d\n",data,ro);
 }
+/* MobileSMS SIGSEGVs in Jet (SpriteKit's Metal backend) under
+ * DigitalTouchShared when a transcript opens (474: NULL Metal resource from
+ * the partial GPU driver). Park the Digital Touch balloon plugin under a
+ * reversible name on the RW APFS root so Messages never loads it.
+ * x9_dt_off=0 restores the original name on the next boot. */
+static void
+sweet_x9_digital_touch(proc_t p,user_addr_t scratch,user_addr_t end)
+{
+ static const char on[]="/System/Library/Messages/iMessageBalloons/DigitalTouchBalloonProvider.bundle";
+ static const char off[]="/System/Library/Messages/iMessageBalloons/DigitalTouchBalloonProvider.bundle.x9off";
+ if(!sweet_x9_apfs_root()||!sweet_x9_apfs_root_rw)return;
+ const bool disable=sweet_x9_arg("x9_dt_off",1)!=0;
+ const char *from=disable?on:off,*to=disable?off:on;
+ vnode_t vp=NULLVP;
+ if(vnode_lookup(from,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel())){
+  printf("X9 DIGITAL TOUCH: %s already in place\n",disable?"disabled":"enabled");return;}
+ vnode_put(vp);
+ const size_t a=(sizeof(off)+15)&~(size_t)15;
+ if(scratch>end||2*a>end-scratch){printf("X9 DIGITAL TOUCH: scratch too small\n");return;}
+ int e=copyout(from,scratch,strlen(from)+1);
+ if(!e)e=copyout(to,scratch+a,strlen(to)+1);
+ if(!e){struct rename_args r={.from=scratch,.to=scratch+a};int32_t rv=0;e=rename(p,&r,&rv);}
+ printf("X9 DIGITAL TOUCH: balloon plugin %s errno=%d\n",disable?"parked (.x9off)":"restored",e);
+}
 
 static int
 sweet_x9_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
@@ -9454,6 +9478,7 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
 	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
+	sweet_x9_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	{ /* The X9 UFS paths never reach sweet_ufs.c's sampler start; start it here (idempotent). */
 	 extern void sweet_sample_start(void); sweet_sample_start(); }

@@ -969,8 +969,10 @@ static void x9m_deliver(x9m_incoming &in,unsigned mti){
  if(!x9w_control_ready||x9q_ms()<in.next_delivery||!x9_md_mipc_message_online())return;
  unsigned cls=mti==2?4:x9ms_pdu_class(in.pdu,in.len);
  if(cls>5)return;
+ bool routed=false;
  for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++){
   x9m_client &c=x9m_clients[i];
+  if(c.events&&c.routes&&x9q_clients[i].sim_slot==in.sim)routed=true;
   if(!c.events||!c.routes||x9q_clients[i].sim_slot!=in.sim||(mti==2&&!c.status_reports))continue;
   if(!(c.route_mask&(1u<<cls)))continue;
   /* One client owns the command, even when multiple clients subscribe. */
@@ -1016,6 +1018,20 @@ static void x9m_deliver(x9m_incoming &in,unsigned mti){
   printf("X9 SMS: incoming GSM %s SIM%u command token %u TPDU %u B (SMSC %u stripped); waiting for host ACK\n",
    mti==2?"status report":"message",in.sim+1,in.token,tl,skip);
   return;
+ }
+ /* A routed client exists but none asked for status reports (CommCenter's
+  * WMS 0x32 omits TLV 0x10). QMI then leaves the report to the modem, which
+  * acknowledges it itself. Without that RP-ACK the MD re-sends the report
+  * (474: 8603 tokens 11..18) and the network holds every further MT on the
+  * link -- only 1 of 4 concatenated segments ever arrived. ACK it locally;
+  * the poll loop retires the slot once the reply TX completes. */
+ if(mti==2&&routed&&!in.replying){
+  if(in.ind){bzero(&in,sizeof(in));return;}
+  if(x9_md_mipc_message_reply(in.token,1,0)==1){
+   in.replying=true;
+   printf("X9 SMS: SIM%u status report token %u not routed to host; local success ACK queued\n",in.sim+1,in.token);
+   bzero(in.pdu,sizeof(in.pdu));
+  }else in.next_delivery=x9q_ms()+1000;
  }
 }
 static void x9m_event(uint8_t *p,unsigned n,uint32_t token){
