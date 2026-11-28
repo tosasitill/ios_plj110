@@ -6920,14 +6920,32 @@ sweet_x9_apfs_skip(const char *stage)
  * disables. */
 static bool sweet_x9_apfs_root_rw, sweet_x9_apfs_data_mounted;
 static char sweet_x9_apfs_root_dev[MNAMELEN], sweet_x9_apfs_data_dev[MNAMELEN];
+/* APFS mount(2) args as built by stock 20H392 mount_apfs (disassembly of
+ * its main: zeroed 0x150-byte block at sp+0x1700): +0 fspec (NULL for
+ * MNT_UPDATE), +8 mount flags, +0x10 u16 mode (1 = plain volume mount; not
+ * set for updates), +0x144 = -1, +0x148 owner uid (0; 99 when ignoring
+ * ownership). 467: kernel_mount with a bare char ** gave EFAULT (update of a
+ * non-kernel mount copyins from user space) and EINVAL (short args). So go
+ * through PID1's mount(2) with the block in PID1's scratch page. */
 static int
-sweet_x9_apfs_mount(const char *dev,const char *on,int flags)
+sweet_x9_apfs_mount(proc_t p,user_addr_t scratch,user_addr_t end,const char *dev,const char *on,int flags)
 {
- char *fspec=(char *)(uintptr_t)dev;
- return kernel_mount("apfs",NULLVP,NULLVP,on,&fspec,0,flags,KERNEL_MOUNT_NOAUTH,vfs_context_kernel());
+ uint8_t args[0x150];memset(args,0,sizeof(args));
+ size_t dn=strlen(dev)+1,on_n=strlen(on)+1;
+ user_addr_t a_args=scratch,a_dev=a_args+sizeof(args),a_on=a_dev+dn,a_type=a_on+on_n;
+ if(scratch>end||sizeof(args)+dn+on_n+5>end-scratch)return E2BIG;
+ uint64_t fspec=(flags&MNT_UPDATE)?0:(uint64_t)a_dev,mflags=(uint64_t)(uint32_t)flags;
+ memcpy(args+0x00,&fspec,8);memcpy(args+0x08,&mflags,8);
+ if(!(flags&MNT_UPDATE)){uint16_t mode=1;memcpy(args+0x10,&mode,2);}
+ uint32_t minus=0xffffffffu,uid=0;memcpy(args+0x144,&minus,4);memcpy(args+0x148,&uid,4);
+ int error;
+ if((error=copyout(args,a_args,sizeof(args)))||(error=copyout(dev,a_dev,dn))||
+  (error=copyout(on,a_on,on_n))||(error=copyout("apfs",a_type,5)))return error;
+ struct mount_args request={.type=a_type,.path=a_on,.flags=flags,.data=a_args};int32_t rv=0;
+ return mount(p,&request,&rv);
 }
 static void
-sweet_x9_apfs_window_open(void)
+sweet_x9_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  if(!sweet_x9_apfs_root()||sweet_x9_arg("x9_apfs_window",1)!=1)return;
  vnode_t root=vfs_rootvnode();if(root==NULLVP){printf("X9 APFS WINDOW: no root vnode\n");return;}
@@ -6938,10 +6956,10 @@ sweet_x9_apfs_window_open(void)
  size_t n=strlen(sweet_x9_apfs_root_dev);
  if(!apfs||n<3||strcmp(sweet_x9_apfs_root_dev+n-2,"s1")){printf("X9 APFS WINDOW: root %s is not an APFS s1 volume; closed\n",sweet_x9_apfs_root_dev);return;}
  int rw=0;
- if(rdonly){rw=sweet_x9_apfs_mount(sweet_x9_apfs_root_dev,"/",MNT_UPDATE);sweet_x9_apfs_root_rw=!rw;}
+ if(rdonly){rw=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_root_dev,"/",MNT_UPDATE);sweet_x9_apfs_root_rw=!rw;}
  strlcpy(sweet_x9_apfs_data_dev,sweet_x9_apfs_root_dev,sizeof(sweet_x9_apfs_data_dev));
  sweet_x9_apfs_data_dev[n-1]='2';
- int data=sweet_x9_apfs_mount(sweet_x9_apfs_data_dev,"/private/var",MNT_NOATIME);
+ int data=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_data_dev,"/private/var",MNT_NOATIME);
  sweet_x9_apfs_data_mounted=!data;
  printf("X9 APFS WINDOW: open root %s rw errno=%d, data %s on /private/var errno=%d\n",
   sweet_x9_apfs_root_dev,rw,sweet_x9_apfs_data_dev,data);
@@ -6961,7 +6979,7 @@ sweet_x9_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
   if(!data)sweet_x9_apfs_data_mounted=false;
  }
  if(sweet_x9_apfs_root_rw){
-  ro=sweet_x9_apfs_mount(sweet_x9_apfs_root_dev,"/",MNT_UPDATE|MNT_RDONLY);
+  ro=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_root_dev,"/",MNT_UPDATE|MNT_RDONLY);
   if(!ro)sweet_x9_apfs_root_rw=false;
  }
  if(sweet_x9_apfs_root())printf("X9 APFS WINDOW: closed, data unmount errno=%d root read-only errno=%d\n",data,ro);
@@ -9290,7 +9308,7 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	init_exec_args.envp = USER_ADDR_NULL;
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 	{
-	 sweet_x9_apfs_window_open();
+	 sweet_x9_apfs_window_open(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 extern void x9_audio_handoff_report(void);
 	 x9_audio_handoff_report();
 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
