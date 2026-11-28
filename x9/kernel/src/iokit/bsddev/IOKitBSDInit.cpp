@@ -715,6 +715,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		rdBootVar[0] = 0;
 	}
 	X9_ROOT_LOG("X9 root: rd=%s root-selection attempt=%d\n", rdBootVar[0] ? rdBootVar : "<automatic>", mountAttempts);
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	const bool apfsRoot = sweet_early_is_x9() && strcmp(rdBootVar, "x9apfs") == 0;
+#endif
 
 	if ((regEntry = IORegistryEntry::fromPath( "/chosen", gIODTPlane ))) {
 		do {
@@ -805,6 +808,20 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		IOLog("BSD root: %s, major %d, minor %d\n", rootName, major(*root), minor(*root));
 		*oflags = 0;
 		goto iofrootx;
+	}
+	if (apfsRoot) {
+		int publishAPFS = 0;
+		if (!matching || !mediaProperty || strcmp(mediaProperty, "boot-uuid-media") ||
+		    !PE_parse_boot_argn("x9_apfs", &publishAPFS, sizeof(publishAPFS)) || publishAPFS != 1) {
+			panic("IOFindBSDRoot: X9 APFS root requires boot-uuid and x9_apfs=1");
+		}
+		extern int sweet_ufs_rootdev(dev_t *dev);
+		dev_t backingDevice;
+		const int error = sweet_ufs_rootdev(&backingDevice);
+		if (error) {
+			panic("IOFindBSDRoot: X9 APFS backing UFS unavailable: %d", error);
+		}
+		IOService::startDeferredMatches();
 	}
 #endif
 
@@ -960,6 +977,13 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	if (service && mediaProperty) {
 		service = (IOService *)service->getProperty(mediaProperty);
 	}
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	if (apfsRoot && (!service || !service->metaCast("AppleAPFSVolume") ||
+	    !service->getProperty(kIOBSDNameKey) || !service->getProperty(kIOBSDMajorKey) ||
+	    !service->getProperty(kIOBSDMinorKey))) {
+		panic("IOFindBSDRoot: X9 APFS UUID did not resolve to a BSD APFS volume");
+	}
+#endif
 
 	mjr = 0;
 	mnr = 0;

@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -110,6 +111,16 @@ def main():
         add_native_adt(tree,root_info)
         if b'X9 UFS NATIVE ROOT:' not in a.kernel.read_bytes():
             ap.error('native root requires kernel patch0196')
+    if 'rd=x9apfs' in bargs:
+        if (not a.ufs_native_manifest or 'x9_apfs=1' not in bargs
+                or b'X9 APFS backing UFS unavailable' not in a.kernel.read_bytes()):
+            ap.error('APFS root needs a native manifest, x9_apfs=1, and an APFS-root kernel')
+        try:
+            system_uuid = UUID(root_info['apfs_policy']['system_volume_uuid'])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            ap.error('APFS root needs a staged System volume UUID in the native manifest')
+        chosen = next(node for node in tree.children if node.prop('name') == b'chosen\0')
+        chosen.props.append(('boot-uuid', 0, str(system_uuid).upper().encode() + b'\0'))
     tree_path = out / 'x9.adt' 
     tree_path.write_bytes(adt.serialize(tree))
     if a.stub:

@@ -36,6 +36,7 @@ import os
 from pathlib import Path
 import plistlib
 import shlex
+import stat
 import struct
 import subprocess
 import sys
@@ -45,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 ROOT = Path(__file__).resolve().parents[2]
 DEVICE = '/dev/block/sdc100'
 NAME = 'iosapfs-container-1.img'
+SYSTEM_NAME = 'iosapfs-system-data-1.img'
 BLOCK = 4096
 CHUNK = 256 * 1024
 NEWFS = '/System/Library/Filesystems/apfs.fs/Contents/Resources/newfs_apfs'
@@ -202,7 +204,211 @@ def build_image(out, size_mib, data_role):
     return report
 
 
-def seed_data(image, source):
+VAR_PREFIX = '/private/var/'
+APPSYNC_PREFIX = VAR_PREFIX + 'x9/jailbreak/20H392'
+APPSYNC_REQUIRED = ('lib/UniXNUAppSync.dylib', 'lib/libunixnu-ldid.dylib',
+                    'bin/x9-appinst', 'bin/x9-jbctl')
+
+
+def seed_runtime_files(appsync, display):
+    files = {}
+    if appsync:
+        manifest = json.loads(appsync.read_text())
+        if (manifest.get('abi'), manifest.get('build'), manifest.get('target'),
+                manifest.get('prefix')) != (1, '20H392', 'arm64-apple-ios16.0', APPSYNC_PREFIX):
+            raise ValueError('AppSync runtime identity mismatch')
+        entries = manifest['files']
+        for name in APPSYNC_REQUIRED:
+            if APPSYNC_PREFIX + '/' + name not in entries:
+                raise ValueError('AppSync runtime is missing ' + name)
+        for path, entry in entries.items():
+            if path.startswith(APPSYNC_PREFIX + '/'):
+                files[path] = (appsync.parent / 'root' / path.lstrip('/'),
+                               entry['size'], entry['sha256'], entry['mode'])
+    if display:
+        manifest = json.loads(display.read_text())
+        sha = manifest['sha256']
+        path = VAR_PREFIX + f'x9/display/libx9-statusbar-{sha[:16]}.dylib'
+        if manifest.get('ios_build') != '20H392' or manifest.get('ios_path') != path:
+            raise ValueError('status bar runtime identity mismatch')
+        files[path] = (display.parent / 'libx9-statusbar.dylib', manifest['bytes'], sha, '0644')
+    verified = {}
+    for path, (source, size, sha, mode) in files.items():
+        relative = Path(path.removeprefix(VAR_PREFIX))
+        if '..' in relative.parts or relative.is_absolute() or mode not in ('0644', '0755'):
+            raise ValueError('invalid Data seed runtime entry: ' + path)
+        if source.is_symlink() or not source.is_file():
+            raise ValueError('missing Data seed runtime input: ' + str(source))
+        contents = source.read_bytes()
+        if len(contents) != size or digest(contents) != sha:
+            raise ValueError('Data seed runtime hash or size mismatch: ' + path)
+        verified[relative] = (contents, int(mode, 8))
+    return verified
+
+
+def install_data_seed_files(target, files):
+    keybags = target / 'keybags'
+    keybags.mkdir(mode=0o700, exist_ok=True)
+    info = keybags.lstat()
+    if not stat.S_ISDIR(info.st_mode) or (info.st_uid, info.st_gid) != (0, 0):
+        raise ValueError('invalid keybags directory in Data seed')
+    keybags.chmod(0o700)
+    for relative, (contents, mode) in files.items():
+        directory = target
+        for component in relative.parts[:-1]:
+            directory /= component
+            directory.mkdir(mode=0o755, exist_ok=True)
+            if directory.is_symlink() or not directory.is_dir():
+                raise ValueError('invalid Data seed runtime directory: ' + str(directory))
+        destination = target / relative
+        with destination.open('xb') as stream:
+            os.fchown(stream.fileno(), 0, 0)
+            os.fchmod(stream.fileno(), mode)
+            stream.write(contents)
+
+
+def attach_apfs(image):
+    attached = plistlib.loads(run(['hdiutil', 'attach', '-plist', '-nomount',
+                                   '-imagekey', 'diskimage-class=CRawDiskImage',
+                                   str(image)]).encode())
+    devices = [entry['dev-entry'] for entry in attached['system-entities']
+               if 'dev-entry' in entry]
+    try:
+        listing = plistlib.loads(run(['diskutil', 'apfs', 'list', '-plist']).encode())
+        matches = [(device, container['Volumes']) for container in listing['Containers']
+                   for store in container['PhysicalStores'] for device in devices
+                   if store['DeviceIdentifier'] == device.removeprefix('/dev/')]
+        if len(matches) != 1:
+            raise ValueError('could not identify the attached APFS physical store')
+        return matches[0]
+    except Exception:
+        for device in reversed(devices):
+            subprocess.run(['hdiutil', 'detach', device], capture_output=True)
+        raise
+
+
+def seed_system(image, source, bootstrap_var=None):
+    if os.geteuid() != 0:
+        raise ValueError('seed-system must run as root to preserve owners')
+    sidecar = image.with_suffix(image.suffix + '.json')
+    report = json.loads(sidecar.read_text())
+    seeded = report.get('system_seeded')
+    if seeded and (not bootstrap_var or seeded.get('bootstrap_var')):
+        raise ValueError('System volume is already seeded')
+    source = source.resolve()
+    info = plistlib.loads(run(['diskutil', 'info', '-plist', str(source)]).encode())
+    if info.get('MountPoint') != str(source) or info.get('WritableVolume') != False:
+        raise ValueError('System source must be the root of a read-only mounted volume')
+    required = ('sbin/launchd', 'usr/lib/dyld', 'private/preboot/Cryptexes/OS',
+                'private/preboot/Cryptexes/App')
+    if any(not (source / name).exists() for name in required):
+        raise ValueError('System source is missing launchd, dyld or Cryptexes')
+    if bootstrap_var:
+        bootstrap_var = bootstrap_var.resolve()
+        mount_point = run(['df', '-P', str(bootstrap_var)]).splitlines()[-1].split(None, 5)[5]
+        info = plistlib.loads(run(['diskutil', 'info', '-plist', mount_point]).encode())
+        if info.get('WritableVolume') != False or (bootstrap_var / 'mobile').stat().st_uid != 501:
+            raise ValueError('bootstrap var must come from a read-only volume with visible ownership')
+    whole, attached_volumes = attach_apfs(image)
+    import tempfile
+    try:
+        volumes = [volume for volume in attached_volumes if 'System' in volume['Roles']]
+        if len(volumes) != 1:
+            raise ValueError('expected exactly one System-role volume in the image')
+        device = volumes[0]['DeviceIdentifier']
+        volume_uuid = volumes[0]['APFSVolumeUUID']
+        with tempfile.TemporaryDirectory(prefix='x9system-') as directory:
+            target = Path(directory)
+            mount = ['diskutil', 'mount', '-mountOptions', 'nobrowse',
+                     '-mountPoint', directory, device]
+            run(mount)
+            try:
+                run(['diskutil', 'enableOwnership', device])
+                run(['diskutil', 'unmount', device])
+                run(mount)
+                var = target / 'private/var'
+                if seeded:
+                    if seeded['uuid'] != volume_uuid:
+                        raise ValueError('System UUID differs from the seeded image')
+                else:
+                    if any(path.name != '.fseventsd' for path in target.iterdir()):
+                        raise ValueError('System volume is not empty')
+                    (target / '.fseventsd').mkdir(exist_ok=True)
+                    (target / '.fseventsd/no_log').touch()
+                    with subprocess.Popen(['/usr/bin/tar', '--exclude', './private/var',
+                                           '-cf', '-', '-C', str(source), '.'],
+                                          stdout=subprocess.PIPE) as archive:
+                        try:
+                            subprocess.run(['/usr/bin/tar', '-xpf', '-', '-C', directory],
+                                           stdin=archive.stdout, check=True)
+                        finally:
+                            archive.stdout.close()
+                        if archive.wait():
+                            raise RuntimeError('System archive copy failed')
+                    var.mkdir(mode=0o755)
+                if bootstrap_var:
+                    if var.is_symlink() or any(var.iterdir()):
+                        raise ValueError('System bootstrap var is not empty')
+                    run(['ditto', '--rsrc', '--extattr', '--acl', str(bootstrap_var), str(var)])
+                    if (var / 'mobile').stat().st_uid != 501:
+                        raise ValueError('System bootstrap var lost ownership')
+                for name in required:
+                    if not (target / name).exists():
+                        raise ValueError('System copy missing ' + name)
+                if (target / 'sbin/launchd').stat().st_uid != 0:
+                    raise ValueError('System copy lost launchd ownership')
+            finally:
+                run(['diskutil', 'unmount', device])
+    finally:
+        run(['hdiutil', 'detach', whole])
+    result = inspect(image, report['data_role'])
+    result.update({key: report[key] for key in ('built', 'host', 'seeded') if key in report})
+    result['system_seeded'] = {'uuid': volume_uuid, 'at': now(), 'bootstrap_var': bool(bootstrap_var)}
+    save(sidecar, result)
+    if 'SUDO_UID' in os.environ:
+        os.chown(sidecar, int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID']))
+    return result
+
+
+def seed_mobile_preferences(target, skip_migration, skip_setup):
+    directory = target
+    for component in ('mobile', 'Library', 'Preferences'):
+        directory /= component
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError('invalid mobile preferences directory: ' + str(directory))
+    preferences = {}
+    if skip_migration:
+        preferences['com.apple.migration.plist'] = {
+            'LastSystemVersion': '20H392',
+            'DMLastMigrationResults': {'success': True, 'buildVersion': '20H392'},
+        }
+    if skip_setup:
+        preferences.update({
+            'com.apple.purplebuddy.plist': {
+                'SetupDone': True, 'SetupFinishedAllSteps': True,
+                'SetupVersion': 11, 'daemonizeNeedsToRun': False,
+            },
+            'com.apple.purplebuddy.notbackedup.plist': {
+                'ShouldRunDiagnosticsMiniBuddy': False,
+                'ShouldRunHSA2MiniBuddy': False,
+                'ShouldRunKeychainSyncMiniBuddy': False,
+                'ShouldRunMesaMiniBuddy': False,
+                'ShouldRunPaymentMiniBuddy': False,
+                'ShouldRunStandardMiniBuddy': False,
+                'SilentICDPUpgrade': False,
+            },
+            'com.apple.managedconfiguration.notbackedup.plist': {
+                'LockdownActivationIndicatesCloudConfigurationAvailable': False,
+            },
+        })
+    for name, values in preferences.items():
+        with (directory / name).open('xb') as stream:
+            os.fchown(stream.fileno(), 501, 501)
+            os.fchmod(stream.fileno(), 0o600)
+            plistlib.dump(values, stream)
+
+
+def seed_data(image, source, appsync=None, display=None, *, skip_migration=False, skip_setup=False):
     """Stage B, option (a): copy the stock /private/var seed (OS.dmg's
     private/var, what restore lays into the Data volume) into the image's
     Data-role volume with owners/modes/xattrs/ACLs preserved. Needs root."""
@@ -211,6 +417,7 @@ def seed_data(image, source):
     report = json.loads(Path(str(image) + '.json').read_text())
     if not report.get('data_role') or report.get('seeded'):
         raise ValueError('image needs an unseeded Data-role volume')
+    runtime_files = seed_runtime_files(appsync, display)
     source = source.resolve()
     # diskutil info wants the volume (mount point), not a directory inside it
     volume = run(['df', '-P', str(source)]).splitlines()[-1].split(None, 5)[5]
@@ -226,16 +433,11 @@ def seed_data(image, source):
         run(['diskutil', 'mount', 'readOnly', '-mountPoint', mp, src_dev])
         if os.stat(source / 'mobile').st_uid != 501:
             raise ValueError('source ownership not visible (mobile is not uid 501)')
-    attach = run(['hdiutil', 'attach', '-nomount', '-imagekey', 'diskimage-class=CRawDiskImage', str(image)])
-    whole = attach.split()[0]
+    whole, attached_volumes = attach_apfs(image)
     target = Path(run(['mktemp', '-d', '/tmp/x9data.XXXX']).strip())
     data_dev = None
     try:
-        listing = plistlib.loads(run(['diskutil', 'apfs', 'list', '-plist']).encode())
-        stores = [c for c in listing.get('Containers', [])
-                  if any(s.get('DeviceIdentifier') == whole.removeprefix('/dev/')
-                         for s in c.get('PhysicalStores', []))]
-        vols = [v for c in stores for v in c.get('Volumes', []) if 'Data' in v.get('Roles', [])]
+        vols = [volume for volume in attached_volumes if 'Data' in volume['Roles']]
         if len(vols) != 1:
             raise RuntimeError('could not identify the Data-role volume')
         data_dev = vols[0]['DeviceIdentifier']
@@ -264,6 +466,9 @@ def seed_data(image, source):
         run(['ditto', '--rsrc', '--extattr', '--acl', str(source), str(target)])
         if os.stat(target / 'mobile').st_uid != 501:
             raise ValueError('copied tree lost ownership')
+        install_data_seed_files(target, runtime_files)
+        if skip_migration or skip_setup:
+            seed_mobile_preferences(target, skip_migration, skip_setup)
         entries = sum(1 for _ in target.rglob('*'))
         for junk in ('.fseventsd', '.Spotlight-V100', '.Trashes', '.DS_Store'):
             subprocess.run(['rm', '-rf', str(target / junk)], check=True)
@@ -275,7 +480,12 @@ def seed_data(image, source):
     new = inspect(image, True)
     new.update({'built': report['built'], 'host': report['host'],
                 'seeded': {'source': 'OS.dmg private/var (20H392 restore seed)',
-                           'source_device': src_dev, 'entries': entries, 'at': now()}})
+                           'source_device': src_dev, 'entries': entries, 'at': now(),
+                           'runtime_files': len(runtime_files),
+                           'migration_marked_complete': skip_migration,
+                           'setup_marked_complete': skip_setup}})
+    if 'system_seeded' in report:
+        new['system_seeded'] = report['system_seeded']
     out = Path(str(image) + '.json')
     save(out, new)
     uid, gid = int(os.environ.get('SUDO_UID', 0)), int(os.environ.get('SUDO_GID', 0))
@@ -418,7 +628,9 @@ def adb_serial(serial):
     return found[0]
 
 
-def provision(a, rewrite=False):
+def provision(a, rewrite=False, adopt=False):
+    """adopt: the container file was created and written on the device by
+    apfs_device_install.sh; only capture, verify (raw hash) and publish."""
     from ufs_root_manifest import load, validate
     if not a.yes:
         raise ValueError('explicit user approval and --yes are required')
@@ -427,7 +639,7 @@ def provision(a, rewrite=False):
     if not state_dir.is_relative_to((ROOT / '.local').resolve()):
         raise ValueError('private state must be inside the gitignored .local directory')
     report = json.loads(Path(str(a.image) + '.json').read_text())
-    if inspect(a.image, report['data_role']) != {k: report[k] for k in report if k not in ('built', 'host', 'seeded')}:
+    if inspect(a.image, report['data_role']) != {k: report[k] for k in report if k not in ('built', 'host', 'seeded', 'system_seeded')}:
         raise ValueError('image no longer matches its sidecar report')
     size, chunks = report['bytes'], report['write_chunks']
     state_file = state_dir / 'provisioning.json'
@@ -454,15 +666,29 @@ def provision(a, rewrite=False):
     if size != state['binding']['bytes']:
         raise ValueError('image size differs from the allocated file')
     dev = Device(m, serial, state_dir)
-    path = str(Path(m['device_file']).parent / NAME)
+    system_seed = report.get('system_seeded')
+    if system_seed and not system_seed.get('bootstrap_var'):
+        raise ValueError('System image requires a bootstrap var seed before device staging')
+    directory = Path(m['device_file']).parent
+    path = str(directory / (SYSTEM_NAME if system_seed else NAME))
     q = dev.q
     try:
         dev.preflight(Path(state['root_manifest']), 'preflight-before.log')
         root_before = dev.root_header()
-        before = {f: dev.capture(f) for f in dev.existing_files()}
+        existing = dev.existing_files()
+        old = str(directory / NAME)
+        if system_seed and dev.adb('test -e ' + q(old) + ' && echo yes || true').strip() == b'yes':
+            existing.append(old)
+        before = {f: dev.capture(f) for f in existing}
         save(state_dir / ('existing-files-before' + ('-rewrite' if rewrite else '') + '.json'), before)
         if rewrite:
             identity = state['identity']
+        elif adopt:
+            identity = dev.capture(path)
+            if identity['bytes'] != size:
+                raise ValueError('device container size differs from the image')
+            state.update({'identity': identity, 'phase': 'adopted-unverified'})
+            save(state_file, state)
         else:
             directory = str(Path(path).parent)
             if dev.free_kib(directory) < size // 1024 + 4 * 1024 * 1024:
@@ -481,6 +707,8 @@ def provision(a, rewrite=False):
         policy = {'version': 1, 'kind': 'dedicated-apfs-container', 'pinned': True, 'immutable': True,
                   **identity, 'image_sha256': report['sha256'], 'data_role': report['data_role'],
                   'initial_content_verified': True}
+        if 'system_seeded' in report:
+            policy['system_volume_uuid'] = report['system_seeded']['uuid']
         if rewrite and dev.capture(path) != identity:
             raise ValueError('allocated APFS file identity changed')
         result = copy.deepcopy(m)
@@ -505,9 +733,19 @@ def provision(a, rewrite=False):
             for o in reserved:
                 if e['partition_block'] < o['partition_block'] + o['blocks'] and o['partition_block'] < e['partition_block'] + e['blocks']:
                     raise ValueError('APFS file overlaps a live root/plugin/log/firmware file')
-        state['phase'] = 'staging'
-        save(state_file, state)
-        dev.write_chunks(path, identity, a.image, chunks, size)
+        if adopt:
+            print('Verifying raw content on device (pinfile rawhash)...', flush=True)
+            got = dev.adb(q(dev.tool) + ' rawhash ' + q(path) + ' ' + DEVICE, timeout=3600).decode()
+            # pinfile prints its layout-check lines before the hash line
+            if not any(line.startswith(report['sha256'] + '  ') and line.endswith(f'first {size} bytes')
+                       for line in got.splitlines()):
+                raise ValueError('device raw content does not match the image: ' + got.strip())
+            if dev.capture(path) != identity:
+                raise ValueError('APFS file identity changed during verification')
+        else:
+            state['phase'] = 'staging'
+            save(state_file, state)
+            dev.write_chunks(path, identity, a.image, chunks, size)
         after = {f: dev.capture(f) for f in before}
         if after != before or dev.root_header() != root_before:
             raise ValueError('existing identity/map or root header changed during staging')
@@ -515,7 +753,8 @@ def provision(a, rewrite=False):
         save(manifest, result)
         dev.preflight(manifest, 'preflight-after.log')
         state.update({'phase': 'complete', 'completed': now(), 'published_manifest': str(manifest),
-                      'image_sha256': report['sha256'], 'chunks_written': len(chunks)})
+                      'image_sha256': report['sha256'], 'chunks_written': 0 if adopt else len(chunks),
+                      **({'adopted': 'apfs_device_install.sh'} if adopt else {})})
         save(state_file, state)
         print(f'APFS container staged: {size >> 20} MiB file, {len(identity["extents"])} extents, '
               f'{len(chunks)} chunks; Android files unchanged.', flush=True)
@@ -537,9 +776,20 @@ def main():
     p = sub.add_parser('seed', help='sudo: copy the stock var seed into the Data volume')
     p.add_argument('image', type=Path)
     p.add_argument('--source', type=Path, required=True, help="mounted OS.dmg's private/var")
-    for name in ('provision', 'rewrite'):
-        p = sub.add_parser(name)
-        if name == 'provision':
+    p.add_argument('--appsync-runtime', type=Path, help='matching AppSync runtime.json')
+    p.add_argument('--display-build', type=Path, help='matching display-build.json')
+    p.add_argument('--skip-migration', action='store_true',
+                   help='seed the 20H392 migration-complete preference on Data')
+    p.add_argument('--skip-setup', action='store_true',
+                   help='seed the existing 20H392 Setup Assistant preferences on Data')
+    p = sub.add_parser('seed-system', help='sudo: populate the APFS System volume from a read-only root')
+    p.add_argument('image', type=Path)
+    p.add_argument('--source', type=Path, required=True)
+    p.add_argument('--bootstrap-var', type=Path, help='stock var tree for pre-mount PID 1 preparation')
+    for name in ('provision', 'rewrite', 'adopt'):
+        p = sub.add_parser(name, help='adopt: verify + publish a container written on-device by '
+                           'apfs_device_install.sh' if name == 'adopt' else None)
+        if name != 'rewrite':
             p.add_argument('--root-manifest', type=Path, required=True)
         p.add_argument('--state-dir', type=Path, required=True)
         p.add_argument('--image', type=Path, required=True)
@@ -551,9 +801,12 @@ def main():
     elif a.cmd == 'inspect':
         r = inspect(a.image, a.data_role)
     elif a.cmd == 'seed':
-        r = seed_data(a.image, a.source)
+        r = seed_data(a.image, a.source, a.appsync_runtime, a.display_build,
+                      skip_migration=a.skip_migration, skip_setup=a.skip_setup)
+    elif a.cmd == 'seed-system':
+        r = seed_system(a.image, a.source, a.bootstrap_var)
     else:
-        provision(a, rewrite=a.cmd == 'rewrite')
+        provision(a, rewrite=a.cmd == 'rewrite', adopt=a.cmd == 'adopt')
         return
     print(json.dumps({k: v for k, v in r.items() if k != 'write_chunks'}, indent=1))
     print('write chunks:', len(r['write_chunks']), f'({r["write_bytes"] >> 10} KiB)')

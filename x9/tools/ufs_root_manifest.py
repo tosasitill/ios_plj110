@@ -215,13 +215,12 @@ def add_native_adt(tree,manifest):
                   ('x9-ufs-apfs-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in apfs['extents']))]
     for name,value in props:chosen.props.append((name,0,value))
     if data.get('apfs_policy'):
-        # 20H392 /sbin/mount -P (mount-phase-1) first looks up
-        # IODeviceTree:/filesystems/fstab and reads os_env_type from it; when
-        # the node is absent it prints "failed to get filesystem info" and
-        # never calls APFSContainerGetBootDevice, so the Data-role volume is
-        # never looked up (log 454). The Data volume is then found by role,
-        # not via the DT, so the node needs no children. os_env_type 0 = the
-        # value mount already reported ("env: 0").
+        # 20H392 /sbin/mount -P queries getfsent() -> sysctl
+        # vfs.generic.apfs.edt_fstab -> apfs.kext DT_get_fstab_entries on
+        # IODeviceTree:/filesystems/fstab. DT_get_fstab_entries requires
+        # os_env_type (u32 0), max_fs_entries (u32 1), and a child entry with
+        # vol.fs_file, vol.fs_type, vol.fs_mntopts, vol.fs_passno (u32 2 for
+        # mount-phase-2), and vol.fs_role (u16 0x40 = Data volume).
         from shared import adt
         def phandles(n):
             for k,_,v in n.props:
@@ -231,7 +230,22 @@ def add_native_adt(tree,manifest):
         def mk(name,props,children=()):
             n=adt.Node();n.props=[('name',0,name.encode()+b'\0')]+[(k,0,v) for k,v in props]
             n.children=list(children);return n
-        fstab=mk('fstab',[('AAPL,phandle',struct.pack('<I',nxt+1)),('os_env_type',struct.pack('<I',0))])
-        tree.children.append(mk('filesystems',[('AAPL,phandle',struct.pack('<I',nxt))],[fstab]))
+        data_fs=mk('data',[
+            ('AAPL,phandle',struct.pack('<I',nxt+2)),
+            ('vol.fs_file',b'/private/var\0'),
+            ('vol.fs_type',b'rw\0'),
+            ('vol.fs_mntopts',b'rw\0'),
+            ('vol.fs_passno',struct.pack('<I',2)),
+            ('vol.fs_role',struct.pack('<H',0x40)),
+        ])
+        fstab=mk('fstab',[
+            ('AAPL,phandle',struct.pack('<I',nxt+1)),
+            ('os_env_type',struct.pack('<I',0)),
+            ('max_fs_entries',struct.pack('<I',1)),
+        ],[data_fs])
+        tree.children.append(mk('filesystems',[
+            ('AAPL,phandle',struct.pack('<I',nxt)),
+            ('DoNotUseSEP',struct.pack('<I',1)),
+        ],[fstab]))
     return tree
 
