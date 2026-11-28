@@ -4,6 +4,18 @@
 
 ## 1. 当前状态
 
+- **通话音频 / Mac 配对诊断候选**（基线 `99e4952e`，主机采集改动 `a73bcecb`）：478 日志选择器核对，14.018 s 媒体麦克风采得 48,224 帧，50.826/50.832 s 双卡 IMS data call accepted，未见通话 CallList/PCM 证据。Mac `python3 -I x9/usb/pairing.py --list` exit 0、0 台 native USB，`ioreg -p IOUSB -w0` 当时未枚举手机。478 boot-args 未启用 mode 3。已构建 `x9/out/apfs-call-mac-pair-r1/boot.img` 17,805,312 B，预链接内核 71,430,144 B。沿用 478 APFS 映射、内嵌安装器与 v6 runtime，启用 `x9_usb=3 x9_call_probe=1`，省略已由板级默认提供的 `x9_wifi_power=6 x9pl=1`，boot-args 594/607 B。内核、预链接、打包全 exit 0。刷写、重启、配对均未执行。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-call-mac-pair-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/call-mac-pair-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 --boot-arg x9_call_probe=1
+  ```
+
+  主机 `PYTHONPATH=x9/tools/usb-live python3 -m unittest discover -s x9/tools/usb-live -p test_usb_log.py -q` 2/2，`SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/usb/test_mux_engine.py` 与同 SDK 下 `python3 -I x9/baseband/test_call_probe.py` 各 1/1，均 exit 0。下轮先用 `usb_log.py --apple-mux --quiet --output ~/479.txt` 保留 shim 与 Apple USB 日志，再依次确认 Mac 枚举、usbmux 握手、lockdownd QueryType。真实配对以 Trust 和 TLS 会话验收。通话先核对接通状态，再看 CCCI ch4、USIP 与双向听感。探针只读，语音 PCM provider 尚未接通。
+
 - **478 / 安装器 R2 实机**（`cfb7d551`）：经授权，ADB 唯一 PLJ110、`_b` 且启动完成。执行 `adb -d reboot bootloader`，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --quiet --output ~/478.txt`（会话 70738），随后 `fastboot -s "$fb_id" flash boot_b x9/out/apfs-installer-477-r2/boot.img`（17,805,312 B）及 `fastboot -s "$fb_id" reboot`，三条设备命令均 exit 0。478 在 7.893 s 内嵌安装器 6 文件发布成功，8.498 s APFS Data 挂载，10.667 s SpringBoard adapter active，18.982 s 启动检查发现安装器已注册。USB 采集间歇超时，验收时日志 1,749,599 B，采集进程保留。57.764/57.820 s 分别为 installd 和 Helper 追加 AppSync 环境，83.366 s 记录拼多多进程，83.429 s 创建 IOSurface。用户确认通过 X9 安装器重试 477 的同一个 IPA，安装及启动成功。设备保持 iOS。
 
 - **477 / X9 安装器（2026-11-28）**：基线 `af78ab86`，USB 8.009 s 内嵌安装器 6 文件写入，27.222 s 注册成功。用 474 UUIDText/DSC 解码 `.local/x9/apfs/logs-477/a.logarchive`，22:58:38.614、22:58:53.267 两个本地 IPA 请求均在 `MIClientConnection` 第 498 行拒绝，`lsd` 回报 `MIInstallerErrorDomain(25)`，缺 `CFBundleIdentifier`。22:58:16.452 的 StreamingUnzipService 写入 EFAULT 属独立下载事务。修复让 1.1 从 IPA 副本读取主应用 plist 并传入标识。APFS PID 1 先写入并校验完整签名包，再原子发布，更新时保留旧包。主机使用 macOS clang + libarchive 测试真实解析函数，11/11。设备未操作，下一轮待验旧包升级、同一 IPA 安装与启动。见 [AppSync README](x9/appsync/README.md#x9-安装器全-apfs-根)。
