@@ -9,6 +9,7 @@ A real kernel must include the appended X9 board-isolation patch. A stub only
 exercises the loader ABI. UEFI, UniXNU and the reference workspaces are unused.
 """
 import argparse
+import re
 import json
 from pathlib import Path
 import subprocess
@@ -54,6 +55,8 @@ def main():
     ap.add_argument('--console-base', type=lambda s: int(s, 0), default=0)
     ap.add_argument('--console-size', type=lambda s: int(s, 0), default=0)
     ap.add_argument('--boot-control', type=Path, help='optional existing 32-byte A/B snapshot; no device IO')
+    ap.add_argument('--usb-mux-udid-file', type=Path,
+                    help='private file containing the device’s observed lockdownd UniqueDeviceID (x9_usb=3)')
     ap.add_argument('--slot', choices=['a', 'b'], default='a')
     ap.add_argument('--diag-only', action='store_true',
                     help='shim validates and logs, then halts without copying or jumping')
@@ -99,6 +102,17 @@ def main():
                        als=x9_boot_defaults.value(bargs, 'x9_als') == 3,
                        island=x9_boot_defaults.value(bargs, 'x9_ui') == 1,
                        haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('x9_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
+    if a.usb_mux_udid_file:
+        if 'x9_usb=3' not in bargs:
+            ap.error('--usb-mux-udid-file requires x9_usb=3')
+        try:
+            udid = a.usb_mux_udid_file.read_bytes().strip()
+        except OSError:
+            ap.error('could not read the USB mux UDID input')
+        if not re.fullmatch(rb'[0-9a-fA-F]{40}', udid):
+            ap.error('expected the device’s 40-character lockdownd UniqueDeviceID')
+        chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
+        chosen.props.append(('x9-usb-lockdown-udid', 0, udid + b'\0'))
     if a.microphone_mode is not None:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('x9-microphone-mode', 0, a.microphone_mode.to_bytes(4, 'little')))

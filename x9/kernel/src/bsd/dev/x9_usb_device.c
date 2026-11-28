@@ -73,6 +73,7 @@ static int channel;
 static int bus_channel;
 enum { COMMAND_DESCRIPTION = X9_USB_BUS_CYCLE + 1 };
 static unsigned mux_profile; /* x9_usb=3: Apple usbmux profile */
+static const char *mux_id_source;
 static void x9_mux_glue_rx(const uint8_t *bytes, unsigned n);
 static struct x9_usb_description description = {
     .version = X9_USB_DESCRIPTION_ABI, .vendor_id = 0x1209, .product_id = 1,
@@ -900,7 +901,7 @@ static void worker(void *arg, wait_result_t why)
     lck_mtx_lock(&usb_lock); st.state=X9_USB_READY; lck_mtx_unlock(&usb_lock);
     W(0x2404,R(0x2404)|BIT(6));
     printf("X9 USB: MTU3 USB2 ECM%s ready, GIC INTID533 polled, QMU36 version=%#x; EP0 log retained\n",st.raw_enabled?"+private bulk":"",version);
-    if (mux_profile) printf("X9 USB MUX: usbmux profile armed (x9_usb=3); no ue0 in this profile; usb serial=%s\n", description.serial);
+    if (mux_profile) printf("X9 USB MUX: usbmux profile armed (x9_usb=3); no ue0; USB identity source=%s length=%zu\n", mux_id_source, strlen(description.serial));
     for (;;) {
         bus_poll(); /* completes even if the hardware was isolated */
         lck_mtx_lock(&usb_lock); unsigned off = st.reserved & X9_USB_BUS_FORCED_OFF; lck_mtx_unlock(&usb_lock);
@@ -937,13 +938,6 @@ void x9_usb_start(void)
     started=1; st.mode=(uint32_t)sweet_x9_arg("x9_usb",0); st.raw_enabled=st.mode==2;
     mux_profile = st.mode == 3;
     if (mux_profile) {
-        /* Apple identity for the usbmux profile. Unlike every other
-         * identity field, the USB serial must NOT stay synthetic: usbmuxd
-         * adopts it as the UDID while lockdownd answers with
-         * IOPlatformSerialNumber, so the two must be the same string or
-         * pairing records can never line up. Take the hardware serial now
-         * (never the oplusboot.serialno cmdline value, a different
-         * identifier); the description flow remains a manual override. */
         description.vendor_id = 0x5ac; description.product_id = 0x12a8;
         description.device_id = 0x100; description.bcd_usb = 0x200;
         description.device_class = 0; description.device_subclass = 0;
@@ -951,11 +945,15 @@ void x9_usb_start(void)
         memcpy(description.manufacturer, "Apple Inc.", sizeof("Apple Inc."));
         memcpy(description.product, "iPhone", sizeof("iPhone"));
         char serial[X9_USB_STRING_CAPACITY];
-        if (!x9_platform_serial(serial, sizeof(serial)))
+        if (!x9_usb_lockdown_udid(serial, sizeof(serial))) {
             memcpy(description.serial, serial, strlen(serial) + 1);
-        else
-            printf("X9 USB MUX: platform serial unavailable; synthetic USB "
-                "serial retained -- usbmux UDID will not match lockdownd\n");
+            mux_id_source = "lockdownd";
+        } else if (!x9_platform_serial(serial, sizeof(serial))) {
+            memcpy(description.serial, serial, strlen(serial) + 1);
+            mux_id_source = "platform-serial";
+        } else {
+            mux_id_source = "default";
+        }
     }
     st.state=X9_USB_INITIALIZING; st.generation=1; lck_mtx_unlock(&usb_lock);
     thread_t t; int error=kernel_thread_start(worker,NULL,&t);

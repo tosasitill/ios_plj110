@@ -49,16 +49,33 @@ extern "C" int x9_usb_dma_alloc(void **va, uint64_t *pa)
     return 0;
 }
 
-/* The usbmux profile's USB serial string must equal IOPlatformSerialNumber:
- * usbmuxd adopts the USB serial as the UDID while lockdownd answers with the
- * platform value, so a synthetic serial could enumerate but never pair.
- * XNU publishes that key on the platform expert's PROVIDER (the device-tree
- * root nub), not on the platform expert object itself:
- * IOPlatformExpertDevice::configureDefaults and
- * IOPlatformExpert::publishPlatformUUIDAndSerial both setProperty it on the
- * provider, so both objects are consulted here. Fall back to the raw
- * device-tree serial-number bytes (the very input of
- * createSystemSerialNumberString) if the property is not reachable. */
+/* Read the real lockdownd UDID captured for this device. Its USB string
+ * descriptor is separate from IOPlatformSerialNumber. */
+extern "C" int x9_usb_lockdown_udid(char *out, unsigned capacity)
+{
+    constexpr unsigned length = 40;
+    if (!out || capacity <= length) return EINVAL;
+    auto *entry = IORegistryEntry::fromPath("IODeviceTree:/chosen");
+    if (!entry) return ENOENT;
+    auto *data = OSDynamicCast(OSData, entry->getProperty("x9-usb-lockdown-udid"));
+    int error = ENOENT;
+    if (data && data->getLength() == length + 1) {
+        const char *value = static_cast<const char *>(data->getBytesNoCopy());
+        error = value[length] ? EINVAL : 0;
+        for (unsigned i = 0; !error && i < length; i++) {
+            char ch = value[i];
+            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                  (ch >= 'A' && ch <= 'F')))
+                error = EINVAL;
+        }
+        if (!error) memcpy(out, value, length + 1);
+    }
+    entry->release();
+    return error;
+}
+
+/* Hardware serial fallback for an enumeration-only mux candidate. The
+ * platform expert publishes it on its provider or on the ADT root. */
 extern "C" int x9_platform_serial(char *out, unsigned capacity)
 {
     if (!out || capacity < 2) return EINVAL;
