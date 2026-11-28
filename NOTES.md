@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **480 / 酷安闪退**（f83be84d，只读）：rg 和 xcrun swift-demangle 均 exit 0。480 在 30.045–38.534 s 记录 9 次同型 dyld SIGABRT。CoolMarket 为 iOS 17.0 构建，要求 20H392 的 PhotosUI 未提供的 Swift 符号 _$s8PhotosUI30PHPickerViewControllerDelegateMp，即 PhotosUI.PHPickerViewControllerDelegate 的 protocol descriptor。安装已进入可执行文件加载阶段，该应用需兼容 iOS 16 的构建。未改系统框架或操作设备。
+
 - **480 / 复位证据与实测配对标识**（`bda38617`）：经授权确认唯一 bootloader fastboot、b 槽，封存 479（2,331,932 B），启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/480.txt`（会话 21538）。`fastboot -s "$fb_id" reboot` exit 0，沿用已刷 479，未刷写。TOPRGU `STA=0`、`NONRST=0`、`NONRST2=0x40002000` 与 479 开头一致，shim 的旧 console tail 输出处于禁用状态，本轮无可归因的旧 panic/pstore 尾部。480 采集到 1,253,499 B，USB 1.147 s 配置为 Apple mux，11.249 s 连通 62078，12.244 s SpringBoard adapter active。通过唯一 usbmuxd 连接读取原厂 `GetValue(UniqueDeviceID)` exit 0，验证 40 位十六进制并以 0600 保存在私有输入目录，实际标识不入 Git。
 
   配对专用 `x9/out/apfs-usb-pairing-480-r1/boot.img` 17,805,312 B。使用 `be841c90` 的已预链接内核与同一 APFS 清单，打包时从实测标识文件注入 ADT，仅开 `x9_usb=3`，CallProbe 使用默认关闭。以下命令 exit 0。镜像待实机验收，未发起 Pair，已启动的现有 iOS 保留。下次经授权刷入后先确认 USB iSerial 与 lockdownd UDID 一致，再验 Finder Trust 和 TLS。
