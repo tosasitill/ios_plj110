@@ -54,6 +54,11 @@
 
   **泄漏分类候选 `apfs-leakshape-r1`**（同日，用户选择先查来源）：内核 LIVE 报告在资源数 ≥1,024 或发生拒绝时，追加一行 `X9 RENDER LIVE-SHAPE`。该行把存活的原生（非导入）资源按大小分为 ≤16K/64K/256K/1M/4M/>4M 六档，再按可执行（着色器或命令内存）、CPU 可见（曾映射给用户态，即 PanVK 私有池或主机可见块）、纯 GPU 三类分开，每格输出 live(old30s)。只记日志，不改策略。参数与 488 相同，不带测量开关，预算恢复默认 1 GiB，`x9sched` 默认 15。插件仍为 r290。内核/预链接/打包 exit 0，新代码无新增告警，render 12/12、sched 1/1，`git diff --check` exit 0。`boot.img` 17,797,120 B。复现方法：开机后打开拼多多，看爆发窗口里哪一格暴涨且 old30s 不降。
 
+  **490 实机**（同日，`36a8c1b6`）：经授权，用户手动进入 fastboot，核对三项后封存 `~/489.txt`（6,496,260 B）。启动唯一 logger `~/490.txt`（会话 88686），`fastboot flash boot_b x9/out/apfs-leakshape-r1/boot.img` 及 reboot exit 0。用户打开拼多多后卡死。94.812 s LIVE-SHAPE：`le64K=0/3309/0(0/1934/0)`，即 16–64 KiB、CPU 可见、非可执行的原生 BO 存活 3,309 个，其中 1,934 个超过 30 s；其他格基本不变。93.962 s 映射表 3,968/4,096，map-headroom 拒绝了一次 `X9 PANVK PRIV: alloc size=16384 flags=40`（0x40 = `PAN_KMOD_BO_FLAG_WB_MMAP`，errno=12），随即 `texture refused: DeviceLost`，没有 PANVK FAILED。也就是说 PanVK 把私有分配失败直接上升为设备丢失。
+  **根因（读源码确认）**：PanVK 的 `panvk_pool_reset` 把命令缓冲用过的私有 BO 放回 command pool 的 cs/desc/varying/tls/tls_big 空闲链表，永不归还；`vkTrimCommandPool` 未实现，RESET_RELEASE 只清 tls_big，metal2vulkan 也从不销毁或 trim 命令池。一次峰值（拼多多）之后，slab 永久占住映射表。
+  **修复 `14-panvk-bo-pool-trim.patch`**：reset 时每条空闲链表最多保留 32 个，其余 `panvk_priv_bo_unref`，走现有的“解除 VA 映射再释放”路径。补丁已加入两个 PanVK 构建脚本，完整构建脚本顺带补上缺失的 13。
+  **构建（均 exit 0）**：插件 r291，payload 53,420,032 B，identity `d11ff353…` 与 allowlist 一致；补丁“Applied”且 `panvk_mempool.c` 无新告警，runtime diffstat 不变。候选 `x9/out/apfs-boptrim-r291-r1/boot.img` 17,797,120 B，参数同 490（含 LIVE-SHAPE 诊断、默认 1 GiB、x9sched 15）。render 12/12、heap aging 6/6、limits 2/2、sched 1/1、lockup 1/1。**mailbox 仍为 r290**，上机须先回 Android 写入 r291 mailbox，否则 GPU 关闭。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

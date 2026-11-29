@@ -248,3 +248,22 @@ removed on 2026-11-03; recover them with `git show ca5b8d5:x9/legacy/<path>` and
 read `x9/legacy/README.md` there before using any of them. The original generated
 `check-root.sh` is absent from the supplied workspace. Mailbox updates now
 require an explicit `--root-check` script; the check is never bypassed.
+
+## 14-panvk-bo-pool-trim (2026-11-29)
+
+PanVK command pools keep the BOs a command buffer releases on free lists
+(cs, desc, varying, tls, tls_big) for reuse. Nothing ever returns them:
+`vkTrimCommandPool` is not implemented, the reset-release flag only drops
+`tls_big`, and metal2vulkan never destroys its pools.
+
+Boot 490 (`X9 RENDER LIVE-SHAPE`) recorded backboardd holding 3,309
+CPU-mapped 16–64 KiB BOs, 1,934 of them older than 30 s. They filled the
+per-client 4,096-entry native map table. A 16 KiB private allocation was
+then refused at that ceiling, and the device was lost.
+
+`panvk_pool_reset` now keeps at most 32 free BOs per list. The surplus is
+unreferenced, which unmaps it and frees it to the kernel. This is the same
+path pools without a BO pool already take on every reset.
+
+Both `build-panvk-incremental.py` and `build-panvk-native-ios.py` apply the
+patch; the latter also gained the missing `13-panvk-pad-guard`.
