@@ -88,6 +88,8 @@
 
   **Android 解码驱动原件**（同日，用户授权只读 ADB 获取这两个模块）：唯一 adb，PLJ110，`_b`，指纹 `OPPO/PLJ110/OP5E17L1:17/CP2A.260605.016/B.46c413f-20895a6-20bdbdd:user/release-keys`。shell 用户无权读 `/vendor_dlkm`，改用 `adb exec-out su -c cat` 只读拷出。`mtk-vcodec-dec.ko` 607,352 B，sha256 `4de1ff25…`，Build ID `a5f63a89…`；`mtk-vcodec-common.ko` 172,288 B，sha256 `de863471…`，Build ID `aca80985…`。本地 sha256 与设备一致，两个模块在 `/proc/modules` 中均为 Live，vermagic 为 6.12.69-android16-6。符号未剥离，含 `vdec_vcp_reset/decode/init/deinit/ipi_send`、`vcp_dec_ipi_handler` 等。原件与 `evidence.json` 存放在 `.local/x9/hevc/android-vcodec-20261129/`（0600，已 gitignore），未做其他设备写入。
 
+  **494 实机**（同日，`4f1bbc5f`）：经授权，唯一 adb（PLJ110/`_b`/boot_completed=1）`adb reboot bootloader` exit 0，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 logger `~/494.txt`（会话 98347），`fastboot flash boot_b x9/out/apfs-vcp-p0-r293/boot.img` 及 reboot 均 exit 0。日志只有 shim 段（61,523 B），最后几行为 `phys base=0x100000000 / mem size=0x27fa00000 / entry va=0xfffffe000817e488`，之后没有任何 XNU 行，USB 上 2 min 以上无设备。493 的三次启动都进入了 XNU。该候选相对 493 只新增 GPU 调频滞回（只改频率计算，且在用户态之后才运行）和 `x9_vcp_probe=20`。探针在 `sweet_x9_ufs` 原生根盘初始化阶段运行，早于 XNU USB worker；它会读 HWV、`0x1c00d04c`（语义未证实）以及 VCP 保留 DRAM `0xbd200000`（可能受 EMI MPU 保护）。**推断**：探针读取导致早期挂死，尚无证据。XNU 控制台会镜像到 pstore，回 Android 后读 `/sys/fs/pstore` 可确认停止位置（先例 `.local/pstore-453`），该读取需要授权。GPU 滞回的上机验证因此未进行。设备挂死，logger 仍在运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
