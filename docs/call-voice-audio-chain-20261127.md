@@ -27,8 +27,8 @@
 - REG_DMA 布局已闭合：header 128B，AP_TO_DSP / DSP_TO_AP 两 entry 在 +128/+512，
   每 entry 384B（offset+0、size+4、read_idx+128、write_idx+256）；两条 65536B
   region **没有被证明是 MD voice PCM 的 UL/DL 环**，禁止据此补造 PCM 地址/节拍。
-- scene0 的物理 core 由 runtime task-info 决定（参考实现 core_total>1 时选
-  HiFi3_B），不能用静态常量或 Aurisys core_type 猜。
+- 原厂 AP 内核根据注册的 core 数生成 task-info。双核 PLJ110 的 scene 0 选
+  ADSP core B，scene 19 选 core A。两项仍需各自的运行时 transport 和 READY。
 - 状态：**完全没有**（生产侧）。另外固定输入缺同版 `audio_dsp` 固件 payload
   （OTA 分区列表有此名，现有 .local 分区备份/modem 原件/vendor 文件中没有），
   DSP consumer 无从谈起。媒体侧 ADSP handoff 曾因启动回归被回退
@@ -271,7 +271,7 @@ modem 原件与已捕获 vendor 文件里都没有这份 payload；树内现有�
 ## 第三轮：L2 材料到位——audio_dsp 固件已归档（2026-11-28，仅取证）
 
 L2 材料清单（见第二轮 L2 节）所缺的同版 `audio_dsp` payload 已从本机
-Android 侧只读提取并归档：`x9/out/voice-audio-dsp-stage/audio_dsp_a.img`
+Android 侧只读提取并归档：`x9/out/retained-worktree-artifacts-20261128/main-call-integration/voice-audio-dsp-stage/audio_dsp_a.img`
 （+ORIGIN.md，含完整证据链）。要点：
 
 - **同版判定**：设备 modem_a 分区与本桥固定输入 `modem_a.img` 全量
@@ -340,3 +340,30 @@ Android 侧只读提取并归档：`x9/out/voice-audio-dsp-stage/audio_dsp_a.img
 - **L6**：同时记录媒体 AFE 的软件状态（prepared/running/memif），不读寄存器。
 - 日志前缀 `X9 CALLPROBE:`。boot-args 只剩 27 字节余量：`x9_apfs=1 x9_call_probe=1`
   合起来正好 606/607 字节。
+
+
+## 2026-11-29 双核邮箱和语音路由
+
+原厂 `audio_ipi/common/audio_ipi.c` 的 `audio_ipi_init()` 生成
+`g_audio_task_info[]`，HAL 的 ioctl 读取这张 AP 表。原厂
+`audio_ipi/v4/audio_ipi_platform.c` 在双 ADSP core 时将
+`TASK_SCENE_PHONE_CALL`（0）路由到 core B，将
+`TASK_SCENE_PHONE_CALL_SUB`（19）路由到 core A。场景编号不表达 SIM 槽位。
+
+原厂 `adsp/v3/adsp_driver_v3.c` 使用 core 节点的前两个 `mboxes` specifier
+作为发送、接收通道。shim 在现有两遍 FDT 采集中检查当前根树的 provider、
+`#mbox-cells=1`、通道 A 0/1 与 B 2/3，并在第二遍确认 provider phandle
+唯一。缺字段或不匹配会撤回语音邮箱资格。既有媒体 AFE 和共享区域资格仍按
+原有条件判定。
+
+通过 `x9_voice_diag=1`，XNU 在 Audio 服务初始化后记录实际邮箱地址、
+IPI DMA carveout、所选核的缓存 transport 状态、generation 与 READY 计数。
+481/482 的历史 FDT 日志只证基础 ADSP 布局。此版本待实机确认两组邮箱链接，
+其 IPI 区块用于交换描述符，未取得通话 PCM 数据。
+
+现有 MT6993 board owner 只启动 core A，且早期日志 253–277 已记录启动后
+硬挂。原厂 `adsp_system_bootup()` 逐核初始化、启动并等 READY，随后做
+`after_bootup`，其中包含 SLB 生命周期和 awake 收尾。下一步需要先补两核
+共用电源之下的 core B mailbox/READY 所有权及原厂启动必需的资源回调，
+再将 scene 0 的 IPI DMA 交给真实 voice owner。479 在 CallList 发布之前
+卡死，挂死位置与语音 PCM 资格仍需独立验证。

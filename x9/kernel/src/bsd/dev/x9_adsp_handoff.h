@@ -11,6 +11,7 @@
 #define X9_ADSP_I2S4_VERIFIED 2u
 #define X9_ADSP_PA_RESET_VERIFIED 4u /* SID3 GPIO10/11, active-low, metadata ONLY */
 #define X9_ADSP_PA_LEFT_VDD_VERIFIED 8u /* SID5 LNC0_8, LEFT only; not a rail lease */
+#define X9_ADSP_CORE_MBOX_VERIFIED 16u /* live FDT links, not a mailbox lease */
 #define X9_ADSP_I2S4_PINS 0x6f6e6d6cu
 #define X9_ADSP_I2S4_MODES 0x05050505u
 #define X9_ADSP_MEM_COUNT 15u
@@ -39,7 +40,7 @@ static inline int x9_adsp_handoff_valid(const struct x9_adsp_handoff *h)
         0x400,0x80000,0x80000,0x100000,0x400,0,0x40000,0,0,0x80000,0x852000};
     if(!h)return 0;
     if(h->version!=1 || !(h->flags&X9_ADSP_LAYOUT_VERIFIED) ||
-       (h->flags&~(X9_ADSP_LAYOUT_VERIFIED|X9_ADSP_I2S4_VERIFIED|X9_ADSP_PA_RESET_VERIFIED|X9_ADSP_PA_LEFT_VDD_VERIFIED)) || h->cores!=2 ||
+       (h->flags&~(X9_ADSP_LAYOUT_VERIFIED|X9_ADSP_I2S4_VERIFIED|X9_ADSP_PA_RESET_VERIFIED|X9_ADSP_PA_LEFT_VDD_VERIFIED|X9_ADSP_CORE_MBOX_VERIFIED)) || h->cores!=2 ||
        ((h->flags&X9_ADSP_PA_LEFT_VDD_VERIFIED)&&!(h->flags&X9_ADSP_PA_RESET_VERIFIED)) ||
        ((h->flags&X9_ADSP_I2S4_VERIFIED)?
         (h->i2s4_pins!=X9_ADSP_I2S4_PINS || h->i2s4_modes!=X9_ADSP_I2S4_MODES):
@@ -65,6 +66,35 @@ static inline int x9_adsp_handoff_valid(const struct x9_adsp_handoff *h)
         if(h->mbox[i].base!=base || h->mbox[i].set!=base+0x100 ||
            h->mbox[i].clear!=base+0x10c || h->mbox[i].reserved)return 0;
     }
+    return 1;
+}
+/* OPPO audio_ipi/v4: PHONE_CALL uses B on the two-core board;
+ * PHONE_CALL_SUB uses A regardless of the SIM. IPI_A/B are descriptor
+ * pools and do not describe the path or buffers of voice PCM. */
+enum { X9ADSPPhoneCall = 0, X9ADSPPhoneCallSub = 19 };
+struct x9_adsp_voice_route {
+    uint32_t core, tx_mailbox, rx_mailbox, ipi_bytes;
+    uint64_t ipi_base;
+};
+
+static inline int
+x9_adsp_voice_route(const struct x9_adsp_handoff *h, uint32_t scene,
+    struct x9_adsp_voice_route *route)
+{
+    if (!route || !x9_adsp_handoff_valid(h) ||
+        !(h->flags & X9_ADSP_CORE_MBOX_VERIFIED) ||
+        (scene != X9ADSPPhoneCall && scene != X9ADSPPhoneCallSub))
+        return 0;
+    uint32_t core = scene == X9ADSPPhoneCall ? 1 : 0;
+    const struct x9_adsp_mem_block *block =
+        &h->block[core ? X9ADSPMemIPIB : X9ADSPMemIPIA];
+    *route = (struct x9_adsp_voice_route){
+        .core = core,
+        .tx_mailbox = h->mbox[core * 2].base,
+        .rx_mailbox = h->mbox[core * 2 + 1].base,
+        .ipi_base = h->reserve_base + block->offset,
+        .ipi_bytes = block->bytes,
+    };
     return 1;
 }
 #endif

@@ -362,6 +362,7 @@ bool X9Audio::start(IOService *p)
     if (sweet_x9_arg("x9_audio", 0) == 2) {
         int boardError = x9_adsp_mt6993_init();
         setProperty("X9AudioBoardInitError", boardError, 32);
+        if (sweet_x9_arg("x9_voice_diag", 0) == 1) x9_adsp_voice_report();
         int probeDelay = sweet_x9_arg("x9_dsp_probe", 0);
         if (probeDelay) {
             x9_adsp_mt6993_inherited_report("start");

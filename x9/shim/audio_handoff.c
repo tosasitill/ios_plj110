@@ -123,6 +123,7 @@ int fdt_audio_patch_adt(uintptr_t dt,void *adt,size_t size)
 
     int granted=0;
     if(layout) {
+        if(features&AF_CORE_MBOX)h.flags|=X9_ADSP_CORE_MBOX_VERIFIED;
         if(features&AF_I2S4){h.flags|=X9_ADSP_I2S4_VERIFIED;h.i2s4_pins=X9_ADSP_I2S4_PINS;h.i2s4_modes=X9_ADSP_I2S4_MODES;}
         if(features&AF_PA_RESET)h.flags|=X9_ADSP_PA_RESET_VERIFIED;
         if(features&AF_LEFT_VDD)h.flags|=X9_ADSP_PA_LEFT_VDD_VERIFIED;
@@ -132,6 +133,8 @@ int fdt_audio_patch_adt(uintptr_t dt,void *adt,size_t size)
                 copy(slot[SlotIRQ],&q,sizeof(q));
                 plog_str("X9 ADSP FDT: core-A AUDIO SPI570 level-high topology; IRQ not armed\n");
             }
+            if(h.flags&X9_ADSP_CORE_MBOX_VERIFIED)
+                plog_str("X9 ADSP FDT: core A mailbox links 0/1 and core B links 2/3 verified\n");
             plog_str("X9 ADSP FDT: common pool and mailbox layout qualified; EMI/firmware not yet ready\n");
             if(h.flags&X9_ADSP_I2S4_VERIFIED)plog_str("X9 ADSP FDT: I2SIN4/OUT4 pinctrl metadata qualified; pads not owned\n");
             if(h.flags&X9_ADSP_PA_RESET_VERIFIED)plog_str("X9 ADSP FDT: SID3 dual active-low PA reset topology; no rail/reset lease\n");

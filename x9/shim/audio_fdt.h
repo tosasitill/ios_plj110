@@ -10,7 +10,7 @@ enum { AN_ROOT, AN_SOC, AN_ADSPSYS, AN_CORE0, AN_CORE1, AN_GIC,
        AN_PA_L, AN_PA_R, AN_GPIO_L, AN_GPIO_L_PIN, AN_GPIO_R, AN_GPIO_R_PIN,
        AN_PMIC5, AN_REG5, AN_LNC08, AN_COUNT };
 /* Feature bits whose qualification depends on phandle uniqueness. */
-enum { AF_IRQ=1u, AF_I2S4=2u, AF_PA_RESET=4u, AF_LEFT_VDD=8u };
+enum { AF_IRQ=1u, AF_I2S4=2u, AF_PA_RESET=4u, AF_LEFT_VDD=8u, AF_CORE_MBOX=16u };
 
 struct audio_fdt {
     struct fdt_collect c;

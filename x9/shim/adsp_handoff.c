@@ -89,6 +89,25 @@ static int qualify_audio_irq(struct audio_fdt *a,struct x9_adsp_audio_irq_layout
     if(!x9_adsp_audio_irq_layout_valid(q))return 0;
     return audio_fdt_need(a,ph,AN_GIC,AF_IRQ);
 }
+/* The reference driver parses these as TX and RX channel indexes. The
+ * only supported PLJ110 mailbox map is A: 0/1, B: 2/3. Qualify the shared
+ * provider phandle independently in the second complete-tree walk. */
+static int qualify_core_mailboxes(struct audio_fdt *a)
+{
+    uint32_t provider;
+    if (!word(a, AN_ADSPSYS, "phandle", &provider, 0) ||
+        !value(a, AN_ADSPSYS, "#mbox-cells", 1)) return 0;
+    for (unsigned core = 0; core < 2; core++) {
+        const uint8_t *cells;
+        size_t bytes;
+        if (!get(a, AN_CORE0 + core, "mboxes", &cells, &bytes) || bytes != 16 ||
+            be(cells) != provider || be(cells + 4) != core * 2 ||
+            be(cells + 8) != provider || be(cells + 12) != core * 2 + 1)
+            return 0;
+    }
+    return audio_fdt_need(a, provider, AN_ADSPSYS, AF_CORE_MBOX);
+}
+
 static int qualify_layout(const struct audio_fdt *a,struct x9_adsp_handoff *h)
 {
     static const char mem[][24]={"adsp-rsv-logger-a","adsp-rsv-dbg-dump-a","adsp-rsv-ipidma-a",
@@ -155,6 +174,7 @@ int adsp_qualify(struct audio_fdt *a,struct x9_adsp_handoff *h,struct x9_adsp_au
     *features=0;
     if(!qualify_layout(a,h))return 0;
     h->version=1;h->flags=X9_ADSP_LAYOUT_VERIFIED;h->cores=2;
+    if(qualify_core_mailboxes(a))*features|=AF_CORE_MBOX;
     if(qualify_audio_irq(a,q))*features|=AF_IRQ;
     else *q=(struct x9_adsp_audio_irq_layout){0};
     if(qualify_i2s4(a))*features|=AF_I2S4;

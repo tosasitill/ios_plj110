@@ -765,6 +765,31 @@ int x9_adsp_mt6993_copy_handoff(struct x9_adsp_handoff *h)
     if(!e)*h=layout;
     lck_mtx_unlock(&board_lock);return e;
 }
+void x9_adsp_voice_report(void)
+{
+    struct x9_adsp_handoff handoff;
+    if (x9_adsp_mt6993_copy_handoff(&handoff)) {
+        printf("X9 VOICE: ADSP handoff unavailable\n");
+        return;
+    }
+
+    const uint32_t scenes[] = {X9ADSPPhoneCall, X9ADSPPhoneCallSub};
+    for (unsigned i = 0; i < sizeof(scenes) / sizeof(scenes[0]); i++) {
+        struct x9_adsp_voice_route route;
+        if (!x9_adsp_voice_route(&handoff, scenes[i], &route)) {
+            printf("X9 VOICE: ADSP core mailbox links not qualified\n");
+            return;
+        }
+        X9AudioDSPStatus dsp = {0};
+        int error = x9_adsp_status(route.core, &dsp);
+        printf("X9 VOICE: scene=%u core=%u mailbox=%x/%x IPI_DMA=%llx+%x "
+            "transport=%u generation=%u ready_events=%llu errno=%d (metadata only)\n",
+            scenes[i], route.core, route.tx_mailbox, route.rx_mailbox,
+            (unsigned long long)route.ipi_base, route.ipi_bytes,
+            dsp.state, dsp.generation, (unsigned long long)dsp.ready_count,
+            error ? error : (int)dsp.error);
+    }
+}
 /* Read-only boot report of the shim's three /chosen audio slots. The shim
  * log after "LK display" never reaches the USB receiver (XNU takes over the
  * gadget), so this line is the per-boot evidence of the bounded FDT result.
