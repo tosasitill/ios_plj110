@@ -48,6 +48,10 @@
   **488 实机**（同日，`f774b00f`）：经授权，用户手动进入 fastboot，主机核对三项后封存 `~/487.txt`（17,893,286 B）。启动唯一 logger `~/488.txt`（会话 86976），`fastboot flash boot_b x9/out/apfs-map-headroom-r1/boot.img` 及 reboot 均 exit 0。用户报告“还是卡”。日志显示：49.175 s backboardd 首次触发软预算（893 MiB，soft=9），此后 2 s 窗口内分别新增 900 次（247 MiB）和 1,336 次（369 MiB）分配，映射数 1,948→3,968。51.037 s 起 map-headroom 拒绝（tables_free=666，瓶颈是映射表而非页表）。此后所有 LIVE 窗口均为 `alloc=0 rel=0`：既分配不到也不释放，old30s 87→595 MiB；帧率由 57 降到 0（56–75 s 只有零星帧）。全程无 DeviceLost/PANVK FAILED，即 headroom 修复把致命失败变成了停滞。
   推断：软预算只拒 ≥4 MiB 的块，迫使 metal2vulkan 改为逐资源小分配，几秒内打满 4,096 项映射表。下一个单变量候选是 `apfs-budget2g-r1`：488 内核源码不变，boot-args 改为加 `x9_gpu_client_mb=2048`，并去掉 `x9t x9gt=1`（600/607 B），`boot.img` 17,797,120 B，exit 0。iOS 可用 RAM 为 `0x26f2a0000`（约 9.7 GiB）。用来验证 backboardd 的工作集是否在 2 GiB 以内封顶。logger 保持运行。
 
+  **489 实机**（同日，`a7eeea67`）：经授权，用户手动进入 fastboot，核对三项后封存 `~/488.txt`（8,803,670 B）。启动唯一 logger `~/489.txt`（会话 87716），`fastboot flash boot_b x9/out/apfs-budget2g-r1/boot.img` 及 reboot exit 0，`budget=2048MiB` 生效。用户报告“还是卡”。**这次预算从未触发**（soft=0），但 52.695→54.710 s（拼多多启动）backboardd 原生资源（wc）由 1,302 增至 2,864；该窗口新增分配 1,747 次（161 MiB，平均约 92 KiB，≥4 MiB 的只有 4 次），释放 95 次。此后每 2 s 净增约 270–280，old30s 由 86 升到 802 个。60.761 s 映射 3,968/4,096，触发 map-headroom（累计 8,774 次），之后 `alloc=0 rel=0`，帧率在 67 s 后降到 0–19。无 DeviceLost。
+  结论：卡死的直接原因是 **小块 GPU 分配只增不减，打满每进程 4,096 项映射表**，与字节预算无关，2 GiB 无效。PanVK 对普通图像/缓冲的 `requiresDedicatedAllocation` 为 false，metal2vulkan 会把它们池化到 4–64 MiB 块里（`memory.rs` 中 dedicated 只在 `Fit::Apart` 或大于半块时成立），所以这些小块更可能是 PanVK 私有 BO（命令流或描述符 slab）未被回收（推断）。
+  下一步二选一或同时做：①内核 LIVE 行按尺寸和 BO flags（EXEC/NO_MMAP/WB_MMAP）统计窗口分配，确认来源（仅改内核）；②把映射上限从 4,096 提到 16,384（内核、PanVK 表和页表池同时提高，需要插件 r291 与 mailbox，有线性扫描的性能代价），只能延后撞墙。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
