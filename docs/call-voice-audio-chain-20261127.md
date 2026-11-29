@@ -367,3 +367,21 @@ IPI DMA carveout、所选核的缓存 transport 状态、generation 与 READY �
 共用电源之下的 core B mailbox/READY 所有权及原厂启动必需的资源回调，
 再将 scene 0 的 IPI DMA 交给真实 voice owner。479 在 CallList 发布之前
 卡死，挂死位置与语音 PCM 资格仍需独立验证。
+
+## 2026-11-29 core B 管理员生命周期
+
+`x9_dsp_dual=1` 在 `x9_audio=2` 下根据本次 LK 的语音路由注册 core B
+邮箱。必须通过两遍 FDT 邮箱资格检查，B 使用 mbox2 TX 和 mbox3 RX。每核
+transport 独立维护事件、代际和 READY 状态。只有发自本核邮箱、携带本核 ID
+的 IPI13 且落在启动等待期限内，才进入在线。注册本身只建立映射。
+
+既有 `audioctl dsp-boot` 管理员入口在双核模式下先等 A 的真实 READY，再
+允许 B 借用 A 持有的共享电源票据并启动。B 只提交 `CORE_START(1)` 和
+`CORE_STOP(1)`，共享 `SYS_CLEAR` 和 `RELOAD` 由 A 在启动 B 之前负责。
+`dsp-stop` 必须先确认 B 停机并退还其共享电源引用，随后才能关闭 A。
+B 启动失败时，如果 STOP 失败，保留两核相关电源所有权供显式恢复。
+
+试验候选禁用媒体扬声器后端和开机麦克风自检，使管理员路径可以独占板级资源。
+DSP 仍由管理员显式启动。SLB、awake 等完整原厂启动配套仍待实现，早期候选
+启动后曾出现整机硬挂。此候选只验证两核控制生命周期。后续语音传输、AFE
+Hostless_Speech 和 iOS PCM provider 各自需要实机验收。

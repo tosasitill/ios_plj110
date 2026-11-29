@@ -1,5 +1,6 @@
 /* Independent implementation of OPPO clk-mt6993-pd/hwccf_api/adsp_core v3.
- * Only core A is owned. Cold takeover requires TOP+INFRA globally OFF;
+ * Core A owns the shared votes. Core B can join the explicit dual-core
+ * admin session after A READY. Cold takeover requires TOP+INFRA globally OFF;
  * inherited AO votes are preserved. Never reset a running foreign system.
  * Secure RELOAD is the firmware source, NOT a made-up request_firmware/ELF
  * loader. Its return is not firmware-ready: transport still requires IPI13.
@@ -25,6 +26,8 @@ LCK_MTX_DECLARE(board_control_lock,&board_group);
 LCK_MTX_DECLARE(board_lock,&board_group);
 static volatile uint32_t *hwv,*cfg,*cfg2;
 static bool registered,exclusive,reset_done,started,wake;
+static bool core_b_registered,core_b_admitted,core_b_wake_held;
+static enum { CoreBDetached, CoreBStopped, CoreBStartIssued, CoreBStarted } core_b_state;
 /* Set BEFORE RELOAD or CORE_START, cleared only by successful CORE_STOP.
  * Even a loader error can leave secure effects; neither a monitor error nor
  * started=false proves a never-launched cold core. Exclusive is minted only
@@ -510,7 +513,7 @@ static int power_on(void *unused)
         if(!e && ((rd(hwv,PD_EN)|rd(hwv,PD_ALL)|rd(hwv,PD_BUSY))&(TOP|INFRA)))e=adopt_inherited();
         if(!e) {
             /* Proven off TOP+INFRA, or adopted idle LK votes: neither core is
-             * executing. The provider owns both reset domains, starts only A. */
+             * executing. The provider owns both reset domains. */
             exclusive=true;status.flags|=X9BoardExclusive;
             e=chain_on();
             if(e) {
@@ -531,7 +534,12 @@ static int power_on(void *unused)
 }
 static int reset(void *unused)
 {
-    (void)unused;lck_mtx_lock(&board_lock);begin_control();int e=exclusive?0:ENXIO;
+    (void)unused;lck_mtx_lock(&board_lock);
+    if (core_b_state != CoreBDetached) {
+        lck_mtx_unlock(&board_lock);
+        return EBUSY;
+    }
+    begin_control();int e=exclusive?0:ENXIO;
     if(!e && (audio_sem_state!=AudioSemIdle || (irq_child_lease && !irq_child_quiesced)))e=EBUSY;
     if(!e && access_error)e=access_error;
     if(!e) {
@@ -589,7 +597,7 @@ static int core_start(void *unused)
 static int power_off(void *unused)
 {
     (void)unused;lck_mtx_lock(&board_lock);int e=0;
-    if(started || launch_issued || wake || !reset_done || audio_sem_state!=AudioSemIdle || shared_child_lease || ipi_child_lease || clock_child_lease || irq_child_lease)e=EBUSY;
+    if(core_b_state != CoreBDetached || started || launch_issued || wake || !reset_done || audio_sem_state!=AudioSemIdle || shared_child_lease || ipi_child_lease || clock_child_lease || irq_child_lease)e=EBUSY;
     else if(exclusive) {
         e=qualify();
         if(!e && (rd(cfg,AUDIO_SEM_REG)&AUDIO_SEM_BIT))e=EBUSY;
@@ -617,6 +625,33 @@ static int wake_unlock(void *unused)
     (void)unused;lck_mtx_lock(&board_lock);int e=wake?0:EINVAL;
     wake=false;status.flags&=~X9BoardWake;lck_mtx_unlock(&board_lock);return e;
 }
+#include "x9_adsp_core_b.inc"
+
+static int
+register_core_b(void)
+{
+    struct x9_adsp_handoff handoff;
+    struct x9_adsp_voice_route route;
+    if (x9_adsp_mt6993_copy_handoff(&handoff) ||
+        !x9_adsp_voice_route(&handoff, X9ADSPPhoneCall, &route) || route.core != 1)
+        return ENXIO;
+
+    static volatile uint32_t *tx, *rx;
+    if (!tx) tx = (volatile uint32_t *)ml_io_map(route.tx_mailbox, 0x1000);
+    if (!rx) rx = (volatile uint32_t *)ml_io_map(route.rx_mailbox, 0x1000);
+    if (!tx || !rx)
+        return ENOMEM;
+
+    const struct x9_adsp_platform platform = {
+        .version = X9_ADSP_PLATFORM_VERSION, .core = 1, .tx = tx, .rx = rx,
+        .power_on = core_b_power_on, .power_off = core_b_power_off,
+        .stop_and_reset = core_b_reset, .core_start = core_b_start,
+        .wake_lock = core_b_wake_lock, .wake_unlock = core_b_wake_unlock,
+        .power_held = core_b_power_held, .validate = core_b_validate,
+    };
+    return x9_adsp_register_transport(&platform);
+}
+
 int x9_adsp_mt6993_init(void)
 {
     if(!sweet_early_is_x9() || sweet_x9_arg("x9_audio",0)!=2)return ENXIO;
@@ -644,6 +679,11 @@ int x9_adsp_mt6993_init(void)
                 if(!e){registered=true;status.version=X9_AUDIO_BOARD_STATUS_VERSION;status.flags=X9BoardRegistered;}
             }
         }
+    }
+    if (!e && !core_b_registered && sweet_x9_arg("x9_dsp_dual", 0) == 1) {
+        int core_error = register_core_b();
+        core_b_registered = !core_error;
+        printf("X9 ADSP: core B mailbox registration errno=%d\n", core_error);
     }
     lck_mtx_unlock(&board_control_lock);return e;
 }
@@ -684,14 +724,17 @@ int x9_adsp_mt6993_control(uint32_t op)
 {
     if(sweet_x9_arg("x9_audio",0)!=2)return ENXIO;
     if(op>1)return EINVAL;
+    bool dual = sweet_x9_arg("x9_dsp_dual", 0) == 1;
     lck_mtx_lock(&board_control_lock);
     lck_mtx_lock(&board_lock);
-    int e=!registered?ENXIO:borrowed_ticket?EBUSY:0;
+    int e=!registered || (dual && !core_b_registered)?ENXIO:borrowed_ticket?EBUSY:0;
     if(!e)new_control=true;
     lck_mtx_unlock(&board_lock);
-    if(!e)e=op?x9_adsp_shutdown(0):x9_adsp_boot(0);
+    if (!e)
+        e = dual ? control_dual(op) : op ? x9_adsp_shutdown(0) : x9_adsp_boot(0);
     lck_mtx_unlock(&board_control_lock);return e;
 }
+
 /* op 3: AP-only hold (power_on only: adopt LK votes / vote chain, exclusive;
  * no SYS_CLEAR, RELOAD or CORE_START). op 4: release it after AFE/pad/clock
  * teardown; withdraws only TOP/INFRA votes this driver itself set. */

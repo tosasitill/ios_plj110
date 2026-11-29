@@ -172,7 +172,7 @@ int x9_adsp_register_transport(const struct x9_adsp_platform *p)
 {
     int mode=sweet_x9_arg("x9_audio",0);
     if(!sweet_early_is_x9() || (mode!=1 && mode!=2))return ENXIO;
-    if(mode==2 && p && p->core!=0)return ENXIO;
+    if(mode==2 && p && p->core==1 && sweet_x9_arg("x9_dsp_dual",0)!=1)return ENXIO;
     if(!p || p->version!=X9_ADSP_PLATFORM_VERSION || p->core>=2 || !p->tx || !p->rx || p->tx==p->rx ||
        ((uintptr_t)p->tx&3) || ((uintptr_t)p->rx&3) || !p->power_on || !p->power_off ||
        !p->stop_and_reset || !p->core_start || !p->wake_lock || !p->wake_unlock ||
@@ -256,6 +256,8 @@ int x9_adsp_boot(uint32_t core)
             } else if(t->powered)t->status.cleanup_error=(uint32_t)(t->access_error?t->access_error:e);
         }
     }
+    if (!e)
+        printf("X9 ADSP: core %u READY generation=%u\n", core, t->status.generation);
     lck_mtx_unlock(locks[core]); return e;
 }
 static void discard_events(struct transport *t)
