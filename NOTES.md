@@ -43,6 +43,8 @@
   ④ PanVK 的 `call()` 只把 Allocate/ImportHost 的 ENOMEM 视为可恢复，于是 `X9 PANVK FAILED: line=281` 把整个设备标记为失败，此后所有调用返回 EIO（errno=5），最终 DeviceLost。
   即使放大页表池，映射表（4,070/4,096）也会紧接着耗尽。GPU 提频是否加快了这次分配爆发无法单独区分（486 被拒 1,454 次但没有触发 DeviceLost）。logger 保持运行。
 
+  **映射余量修复候选 `apfs-map-headroom-r1`**（同日，基线 `c063fa42`，用户要求“查完直接刷”）：内核在分配和导入时，若 `mapping_count+128 ≥ 4096` 或空闲页表 `< 64`（新增 `x9_render_vm_tables_free`），就以可恢复的 `kIOReturnNoMemory` 拒绝，记录 `X9 RENDER MEM: map-headroom … tables_free=`，LIVE 行加 `headroom=`，可用 `x9_gpu_map_headroom=0` 关闭。这样失败停在 PanVK 已经当作可恢复处理的分配阶段，不会再走到会导致致命失败的 Map。已知局限：常驻（attached）地址空间仍不回收空页表，一旦触到页表余量线，之后的新分配可能长期被拒（可恢复，但会画不全）。根治需要在 TLB 失效保护下做常驻回收，或让 PanVK 在批内首个 Map 失败时按可恢复处理，均未做。压力通知改为默认关（`x9_gpu_pressure=1` 才开启），因为 487 证明送不到。GPU 交互提频与 `x9sched=15` 保持不变。render 套件 12/12（压力通知断言改为 opt-in，新增 headroom 断言），sched/heap aging/limits/lockup 均通过，`git diff --check` exit 0。`x9/out/apfs-map-headroom-r1/boot.img` 17,797,120 B，内核/预链接/打包 exit 0，新代码无新增告警，参数与 487 相同，插件仍为 r290。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

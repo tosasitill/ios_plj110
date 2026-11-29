@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 #include "X9RenderKernel.h"
 #include "SweetSurface.h"
+#include "X9RenderPageTable.h"
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -338,10 +339,11 @@ class SweetX9RenderUserClient : public IOUserClient {
   * sends CRITICAL (at most every 5 s). Delivery uses the targeted
   * kern.memorystatus_vm_pressure_send sysctl from a kernel thread (root
   * credential), which only marks that pid's EVFILT_MEMORYSTATUS knotes.
-  * x9_gpu_pressure=0 disables. */
+  * 487: all four notes returned 1 ("none registered": backboardd holds no
+  * EVFILT_MEMORYSTATUS knote), so the notes are opt-in (x9_gpu_pressure=1). */
  static bool pressure_notes_enabled() {
   static int enabled=-1;
-  if(enabled<0){int arg=1;PE_parse_boot_argn("x9_gpu_pressure",&arg,sizeof(arg));enabled=arg!=0;}
+  if(enabled<0){int arg=0;PE_parse_boot_argn("x9_gpu_pressure",&arg,sizeof(arg));enabled=arg!=0;}
   return enabled!=0;
  }
  static void pressure_worker(thread_call_param_t,thread_call_param_t param) {
@@ -370,6 +372,11 @@ class SweetX9RenderUserClient : public IOUserClient {
   const uint64_t value=(uint64_t)(uint32_t)pid|((uint64_t)(critical?4u:2u)<<32);
   thread_call_enter1(worker,(thread_call_param_t)(uintptr_t)value);
  }
+ static bool map_headroom_enabled() {
+  static int enabled=-1;
+  if(enabled<0){int arg=1;PE_parse_boot_argn("x9_gpu_map_headroom",&arg,sizeof(arg));enabled=arg!=0;}
+  return enabled!=0;
+ }
  static bool write_combined_bos() {
   static int enabled=-1;
   if(enabled<0){int arg=1;PE_parse_boot_argn("x9_bo_wc",&arg,sizeof(arg));enabled=arg!=0;}
@@ -392,10 +399,10 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(r.bytes>=(8u<<20))big++;
   }
   IOLog("X9 RENDER LIVE: pid=%d why=%s resources=%u MiB=%llu wc=%u/%lluMiB imported=%u/%lluMiB big8M=%u old30s=%u/%lluMiB "
-   "window alloc=%u/%lluMiB release=%u/%lluMiB mappings=%u budget=%lluMiB soft=%u pressure=%u\n",
+   "window alloc=%u/%lluMiB release=%u/%lluMiB mappings=%u budget=%lluMiB soft=%u pressure=%u headroom=%u\n",
    pid_from_task(context->owner),why,count,bytes>>20,wc,wc_bytes>>20,imported,imported_bytes>>20,big,aged,aged_bytes>>20,
    context->window_allocs,context->window_alloc_bytes>>20,context->window_releases,context->window_release_bytes>>20,
-   context->mapping_count,client_budget()>>20,context->soft_refusals,context->pressure_notes);
+   context->mapping_count,client_budget()>>20,context->soft_refusals,context->pressure_notes,context->headroom_refusals);
   context->window_allocs=context->window_releases=0;context->window_alloc_bytes=context->window_release_bytes=0;
  }
  X9RenderResource *resource(uint32_t handle) {
@@ -481,6 +488,24 @@ class SweetX9RenderUserClient : public IOUserClient {
      (unsigned long long)request.bytes,(unsigned long long)context->allocated_bytes,(unsigned long long)client_budget());
     live_report("budget",true);
     return kIOReturnNoMemory;
+   }
+   // Map headroom (487, 2026-11-29): under the soft line the frontend fell
+   // back to ~1,720 64-KiB slabs in 2 s; mappings reached 4,070/4,096 and the
+   // next live Map found no free page table (table_limit 1152, never pruned
+   // while attached) and returned NoMemory. PanVK treats a Map failure as
+   // fatal (device poisoned -> EIO -> backboardd DeviceLost). Refuse the
+   // allocation or import instead, which PanVK and the frontend already
+   // handle as a recoverable OutOfMemory. x9_gpu_map_headroom=0 disables.
+   if(map_headroom_enabled()) {
+    const unsigned tables_free=context->page_table?x9_render_vm_tables_free(context->page_table):X9_RENDER_TABLE_HEADROOM;
+    if(context->mapping_count+X9_RENDER_MAPPING_HEADROOM>=X9_RENDER_KERNEL_MAPPINGS||tables_free<X9_RENDER_TABLE_HEADROOM) {
+     if(context->headroom_refusals<4||context->headroom_refusals%128==0)
+      IOLog("X9 RENDER MEM: map-headroom size=%llu mappings=%u/%u tables_free=%u;no handle published,recoverable\n",
+       (unsigned long long)request.bytes,context->mapping_count,X9_RENDER_KERNEL_MAPPINGS,tables_free);
+     context->headroom_refusals++;
+     live_report("map-headroom",false);
+     return kIOReturnNoMemory;
+    }
    }
    unsigned slot=0;while(slot<X9_RENDER_KERNEL_MAPPINGS&&context->resources[slot].memory)slot++;
    if(slot==X9_RENDER_KERNEL_MAPPINGS||context->next_handle==UINT32_MAX) {

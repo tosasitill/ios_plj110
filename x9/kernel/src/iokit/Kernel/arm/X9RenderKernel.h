@@ -12,6 +12,10 @@
  * BOs, many small private ones, plus ~200 IOSurface imports) and lost the
  * device. A plugin built with a larger table can now use up to this many. */
 #define X9_RENDER_KERNEL_MAPPINGS 4096u
+/* Allocation/import refuses (recoverable NoMemory) before a later Map could
+ * fail fatally: keep this many mapping entries and page tables free (487). */
+#define X9_RENDER_MAPPING_HEADROOM 128u
+#define X9_RENDER_TABLE_HEADROOM 64u
 struct X9RenderResource {
  IOMemoryDescriptor *memory;
  uint64_t bytes;
@@ -70,6 +74,7 @@ struct X9RenderContext {
  uint32_t soft_refusals;   /* staged (soft) budget refusals, cumulative */
  uint64_t pressure_at;     /* last memory-pressure note to the owner (mach abs) */
  uint32_t pressure_notes;  /* memory-pressure notes sent, cumulative */
+ uint32_t headroom_refusals; /* allocations refused to keep map headroom, cumulative */
  X9RenderPageTable *page_table;
  void *engine_private;
  bool exposed,disabled,engine_open;

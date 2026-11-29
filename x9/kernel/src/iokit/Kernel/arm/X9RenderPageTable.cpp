@@ -88,6 +88,11 @@ static uint64_t attrs(uint32_t flags) {
  return 0x403ULL|((flags&2)?(1ULL<<6):(3ULL<<6))|((flags&4)?0:(1ULL<<54))|
   (x9_gpu_acelite_active?(2ULL<<8):0);
 }
+unsigned x9_render_vm_tables_free(const X9RenderPageTable *vm) {
+ if(!vm)return 0;
+ unsigned used=0;for(unsigned i=0;i<vm->count;i++)if(vm->tables[i].memory)used++;
+ return used<table_limit?table_limit-used:0;
+}
 X9RenderPageTable *x9_render_vm_create() {
  auto *vm=(X9RenderPageTable *)IOMallocZero(sizeof(X9RenderPageTable));
  if(vm&&allocate_table(vm)<0){IOFree(vm,sizeof(*vm));return nullptr;}return vm;

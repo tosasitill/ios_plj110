@@ -14,6 +14,9 @@ IOReturn x9_render_vm_unmap_live(X9RenderPageTable *,const X9RenderVMEntry *);
 uint64_t x9_render_vm_publish_live(X9RenderPageTable *);
 void x9_render_vm_mark_detached(X9RenderPageTable *);
 bool x9_render_vm_destroy(X9RenderPageTable *);
+/* Tables still available to this address space (table_limit minus the live
+ * ones). Read-only; the caller holds the context lock that serializes map. */
+unsigned x9_render_vm_tables_free(const X9RenderPageTable *);
 
 /* Kernel-owned ring/body/fence mappings below the user VA window. Never
  * reachable through user-client Map: resource.handle must be0 and executable

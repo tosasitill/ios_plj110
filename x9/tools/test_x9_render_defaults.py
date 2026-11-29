@@ -131,19 +131,32 @@ class RenderScopePreFixTests(unittest.TestCase):
         self.assertIn('cache-scope-hold', src)
 
 
-    def test_pressure_notes_default_on(self):
-        """2026-11-29: the client gets NOTE_MEMORYSTATUS_PRESSURE_WARN at 3/4
-        of its budget and CRITICAL on a soft refusal, through the targeted
-        memorystatus sysctl from a kernel thread; x9_gpu_pressure=0 is the
-        exit. Rate limits are 10 s (warn) / 5 s (critical)."""
+    def test_pressure_notes_opt_in(self):
+        """Memory-pressure notes landed default-on on 2026-11-29, but on boot
+        487 all four returned 1 ("none registered": backboardd holds no
+        EVFILT_MEMORYSTATUS knote), so they are opt-in (x9_gpu_pressure=1).
+        Delivery path and rate limits are unchanged."""
         src = SERVICE.read_text()
-        self.assertIn('PE_parse_boot_argn("x9_gpu_pressure",&arg,sizeof(arg));enabled=arg!=0;', src)
-        self.assertIn('int arg=1;PE_parse_boot_argn("x9_gpu_pressure"', src)
+        self.assertIn('int arg=0;PE_parse_boot_argn("x9_gpu_pressure"', src)
+        self.assertNotIn('int arg=1;PE_parse_boot_argn("x9_gpu_pressure"', src)
         self.assertIn('kernel_sysctlbyname("kern.memorystatus_vm_pressure_send"', src)
-        self.assertIn('context->soft_refusals++;\n     pressure_note(true);', src)
-        self.assertIn('context->allocated_bytes>=client_budget()*3/4)pressure_note(false);', src)
         self.assertIn('critical?5000000000ULL:10000000000ULL', src)
-        self.assertIn('(critical?4u:2u)<<32', src)
+
+    def test_map_headroom_refuses_allocation(self):
+        """487: a live Map with no free page table returned NoMemory, which
+        PanVK treats as fatal (DeviceLost). Allocation/import now refuse
+        (recoverable NoMemory) while fewer than 128 mapping entries or 64
+        page tables remain; x9_gpu_map_headroom=0 is the exit."""
+        src = SERVICE.read_text()
+        hdr = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9RenderKernel.h').read_text()
+        self.assertIn('#define X9_RENDER_MAPPING_HEADROOM 128u', hdr)
+        self.assertIn('#define X9_RENDER_TABLE_HEADROOM 64u', hdr)
+        self.assertIn('int arg=1;PE_parse_boot_argn("x9_gpu_map_headroom"', src)
+        self.assertIn('context->mapping_count+X9_RENDER_MAPPING_HEADROOM>=X9_RENDER_KERNEL_MAPPINGS||tables_free<X9_RENDER_TABLE_HEADROOM', src)
+        refuse = src.index('X9 RENDER MEM: map-headroom')
+        slot = src.index('unsigned slot=0;while(slot<X9_RENDER_KERNEL_MAPPINGS&&context->resources[slot].memory)slot++;')
+        self.assertLess(refuse, slot, 'headroom check must run before a handle is published')
+        self.assertIn('return kIOReturnNoMemory;', src[refuse:slot])
 
 if __name__ == '__main__':
     unittest.main()
