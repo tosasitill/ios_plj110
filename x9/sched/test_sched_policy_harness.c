@@ -292,6 +292,57 @@ static void test_gpu_target(void)
 	CHECK(858000u * 55 / x9sched_gpu_target_pct(X9SCENE_INTERACT, 1, 1) > 1150000u, "interact ramps");
 }
 
+static uint32_t
+pick_opp(uint32_t khz)
+{
+	/* 26 MHz-ish steps between the 858 MHz floor and 1716 MHz, like the
+	 * MT6993 virtual OPP table the governor rounds up into. */
+	uint32_t f = 858000;
+	if (khz <= f)
+		return f;
+	while (f < khz && f < 1716000)
+		f += 26000;
+	return f > 1716000 ? 1716000 : f;
+}
+
+static void test_gpu_band(void)
+{
+	/* Inside 25..55% the interact request is the current clock. */
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 40) == 1180000, "mid holds");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 54) == 1180000, "below hi holds");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 26) == 1180000, "above lo holds");
+	/* Outside it, the clock that puts util at 40%. */
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 858000, 60) == 1287000, "up to mid");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1534000, 20) == 767000, "down to mid");
+	/* Bit 8 off and every other scene: the old proportional request. */
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 0, 858000, 55) == 858000u * 55 / 80, "bit8 off legacy");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_LIGHT, 1, 1, 858000, 55) == 858000u * 55 / 80, "light legacy");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_LOAD, 1, 1, 858000, 55) == 858000u * 55 / 70, "load 70");
+
+	/* 485/486-like noisy interact load: busy share at the 858 MHz floor
+	 * jumping 44..64% around the measured ~54% mean (scroll windows read
+	 * util 54-59% at 858 MHz):
+	 * count clock changes over 40 ticks for the old plain 40% target and
+	 * for the band. */
+	static const unsigned busy858[8] = {58, 44, 64, 48, 62, 46, 60, 50};
+	uint32_t old_f = 858000, band_f = 858000;
+	unsigned old_changes = 0, band_changes = 0;
+	for (int t = 0; t < 40; t++) {
+		unsigned b = busy858[t % 8];
+		unsigned u_old = (unsigned)((uint64_t)b * 858000 / old_f);
+		unsigned u_band = (unsigned)((uint64_t)b * 858000 / band_f);
+		uint32_t n_old = pick_opp((uint32_t)((uint64_t)old_f * u_old / 40));
+		uint32_t n_band = pick_opp(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, band_f, u_band));
+		old_changes += n_old != old_f;
+		band_changes += n_band != band_f;
+		old_f = n_old;
+		band_f = n_band;
+	}
+	CHECK(old_changes >= 15, "plain target flaps (%u changes)", old_changes);
+	CHECK(band_changes <= 2, "band settles (%u changes)", band_changes);
+	CHECK(band_f > 858000, "band still leaves the floor (%u kHz)", band_f);
+}
+
 int main(void)
 {
 	test_opp_helpers();
@@ -303,6 +354,7 @@ int main(void)
 	test_domain_down_rules();
 	test_domain_peak_decay();
 	test_gpu_target();
+	test_gpu_band();
 	printf("sched policy harness: %d checks, %d failures\n", checks, failures);
 	printf("RESULT %s\n", failures ? "FAIL" : "PASS");
 	return failures ? 1 : 0;

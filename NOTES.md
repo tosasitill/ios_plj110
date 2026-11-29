@@ -80,6 +80,9 @@
 
   **回 Android**（同日，用户要求“先回安卓”）：用户手动进入 fastboot。停止 logger 并封存 `~/493.txt`（12,243,800 B）。核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000` 后，执行 `fastboot -s "$id" flash boot_b /Users/tosasitill/boot.img` 及 reboot，均 exit 0。等待约 3.5 min，USB 上没有任何设备（adb、fastboot、ioreg 均为空），网络 adb `10.20.0.1:38551` 也找不到。Android 启动未确认，没有重试或其他设备操作，待用户查看屏幕。`apfs-map8k-sched7` 对照尚未上机。
 
+  **用户已连上 Android；要求以 Android 端为参考，继续修 GPU 调频与 HEVC/HEIF 解码。**
+  **GPU 调频滞回 `apfs-gpuband-r293-r1`**：参考 OPPO mt6993 GED loading-based 策略（`.local/references/oppo-modules-dt-mt6993/kernel/kernel_device_modules-6.12/drivers/gpu/mediatek/ged/src/ged_dvfs.c` 第 456–480 行与 3355–3432 行：high=100-margin(30)，low=high×f[i+1]/f[i]，区间内保持，≥95 升 5 档，<20 降 2 档）。新增 `x9sched_gpu_wanted_khz`：bit8 的 interact 场景下利用率在 25–55% 时保持，超出时按 util=40% 请求频率；其他场景及 bit8 关闭时行为不变。sched harness 共 124 项断言，用 485/486 风格的抖动负载模拟：旧逻辑 40 tick 切换 40 次，新逻辑 1 次，稳定在 1248 MHz。render 13/13，`git diff --check` exit 0。仅改内核，插件仍为 r293（mailbox 已是 r293）。`boot.img` 17,797,120 B，参数同 493（默认 x9sched=15），exit 0。尚未上机。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

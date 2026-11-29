@@ -614,9 +614,11 @@ static unsigned cpu_govern(int touch,int temp,int dark) {
  *          window also covers the camera scene;
  *   bit 4: CPU/GPU coordination: in load/camera scenes the GPU governor
  *          targets 70% instead of 80% util.
- *   bit 8: interact GPU target: in the interact scene the GPU governor
- *          targets 40% util, so the clock leaves the 858 MHz floor while
- *          the UI animates (x9sched_gpu_target_pct).
+ *   bit 8: interact GPU band: in the interact scene the GPU governor
+ *          holds while util is within 25..55% and otherwise requests the
+ *          clock for 40% (x9sched_gpu_wanted_khz, GED-style hysteresis;
+ *          boot 493's plain 40% target oscillated), so the clock leaves the
+ *          858 MHz floor while the UI animates without flapping.
  * Layered on the x9g bit-32 governor: with bit 32 off (or the cpufreq
  * hardware not MCUPM-enabled) everything here is inert, exactly like v1.
  * Observable via the periodic X9 SCHED line and per-domain counters.
@@ -1096,7 +1098,7 @@ static void gov_thread(void *arg,wait_result_t result) {
    uint32_t base=st.cur_fgpu;
    if(st.cur_fstack>base)base=st.cur_fstack;
    if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
-   uint32_t wanted=(uint32_t)((uint64_t)base*util/x9sched_gpu_target_pct(sched_scene,sched_bit(4),sched_bit(8)));
+   uint32_t wanted=x9sched_gpu_wanted_khz(sched_scene,sched_bit(4),sched_bit(8),base,util);
    if(delta&&!dark&&wanted<opp_khz[gov_floor])wanted=opp_khz[gov_floor];
    int target=gpu_opp_at_least(wanted);
    if(!delta&&(dark||idle_ns>=250000000ull))target=slowest;

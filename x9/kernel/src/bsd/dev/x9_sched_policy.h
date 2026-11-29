@@ -369,4 +369,34 @@ x9sched_gpu_target_pct(int scene, int coord_load, int coord_interact)
 	return 80;
 }
 
+/*
+ * GPU governor request with hysteresis (x9sched bit 8, interact scene).
+ * Boot 493 hung twice while bit 8's plain 40% target made the governor
+ * commit 26-30 OPP changes in 4 s (858 <-> 1716 MHz): every upshift dropped
+ * util below the target, so the next tick stepped down again. The vendor
+ * policy (OPPO mt6993 ged_dvfs.c, loading-based) never moves while util sits
+ * between its low and high bounds; this keeps that shape with a wider band
+ * suited to a 50 ms tick: above `hi` or below `lo` the request is the clock
+ * that would put util at `mid`; inside the band it is the current clock.
+ * Interact: hi 55, mid 40, lo 25. Every other scene (and bit 8 off) keeps
+ * the plain proportional request with x9sched_gpu_target_pct().
+ */
+#define X9SCHED_GPU_BAND_HI  55u
+#define X9SCHED_GPU_BAND_MID 40u
+#define X9SCHED_GPU_BAND_LO  25u
+
+static inline uint32_t
+x9sched_gpu_wanted_khz(int scene, int coord_load, int coord_interact,
+    uint32_t base_khz, unsigned util)
+{
+	if (coord_interact && scene == X9SCENE_INTERACT) {
+		if (util >= X9SCHED_GPU_BAND_HI || util <= X9SCHED_GPU_BAND_LO) {
+			return (uint32_t)((uint64_t)base_khz * util / X9SCHED_GPU_BAND_MID);
+		}
+		return base_khz;
+	}
+	return (uint32_t)((uint64_t)base_khz * util /
+	    x9sched_gpu_target_pct(scene, coord_load, 0));
+}
+
 #endif /* X9_SCHED_POLICY_H */

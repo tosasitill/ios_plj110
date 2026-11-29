@@ -84,7 +84,7 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   cpu0+big+prime（0xf1），其余 = 全部（0xff）；interact/camera 同时打开
   bit128 的 prime 绑核窗口。调度器自有饥饿 failsafe 不受影响。
 - bit4 CPU/GPU 协同：load/camera 场景 GPU governor 目标 80% → 70%。
-- bit8 交互 GPU 目标（2026-11-29）：interact 场景 GPU governor 目标 80% → 40%（`x9sched_gpu_target_pct`）。485/486 滑动时 util 54–59%，但 858×55/80 低于 858 MHz 下限，GPU 始终停在下限，每帧 GPU 执行约 12.3 ms；目标 40% 时同样负载应稳定在约 1.18 GHz。属推断，尚未上机。
+- bit8 交互 GPU 滞回带（2026-11-29）：interact 场景下 GPU 利用率在 25–55% 之间保持当前频率；超出这个区间时，按 util=40% 计算所需频率（`x9sched_gpu_wanted_khz`）。最初的纯 40% 目标在 493 上造成振荡：挂死前 4 s 内提交 26–30 次 OPP 切换，在 858↔1716 MHz 之间来回跳，两次挂死均发生在此期间。形态参考 OPPO mt6993 GED loading-based 策略（`ged_dvfs.c`，high=100-margin(30)、low=high×f[i+1]/f[i]，区间内保持，≥95 升 5 档，<20 降 2 档）。由于本 governor 的周期是 50 ms，区间取得更宽。主机模拟使用 485/486 实测的抖动负载：旧目标 40 个 tick 内切换 40 次，新滞回带只切换 1 次，稳定在 1248 MHz。属推断修复，尚未上机。
 - 默认值：bit1/2/4 在 486 实测（滑动帧率中位数 32.8→43.7），2026-11-29 起默认开启；`x9sched=7` 复现 486，`x9sched=0` 逐字回旧行为。尚未完成 10 分钟重度使用稳定性验收。已知缺口：interact 场景的 CPU 下限只覆盖小核（1300 MHz），大核和超大核没有下限。
 - 相机场景经 `sweet_x9_sched_camera_active()` 提示进入；当前无调用方
   （预定接入点是 `sweet_x9_camera.c` 的会话起止，本分支未动相机文件
