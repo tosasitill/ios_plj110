@@ -7,28 +7,37 @@ plugins r289, source `bd6e676c`), **CODE** = read from the tree,
 
 ## Verdict
 
-**Revised after boot 485 (labelled scenes, encode timing): go by the
-pre-registered criterion, with one control before Phase 1.**
+**Final (486 control): no-go for now.** With scheduler policy v2 on
+(`x9sched=7`), translation falls to 41% (scroll) and 47% (app open) of the
+measured serial chain. That is no longer the majority. In scroll it is tied
+with GPU execution (40%).
 
-Translation (encode inside metal2vulkan calls + commit→vkQueueSubmit) is the
-largest single item of the measured serial chain:
+The same single boot-arg change cut encode per command buffer by about 35–40%
+and raised scroll fps more than a native path could be expected to:
 
-- 49% in desktop scrolling (17.7 of 36.3 ms)
-- 55% in app open/close (14.6 of 26.4 ms)
+| Scene | Encode per cb | Median fps | Min fps |
+|---|---|---|---|
+| scroll | 15.5 → 10.2 ms | 32.8 → 43.7 | 20.4 → 29.4 |
+| app open | 11.1 → 6.5 ms | 29.2 → 36.3 | — |
 
-Encode per command buffer measured 15.5 ms and 11.1 ms. The Phase 0
-threshold was 10.1 ms, so both scenes pass. The static desktop produced only
-4 command buffers in 46 s, so it carries no weight either way.
+Cheaper levers come first, and the native path is re-measured after them:
 
-The control is needed because the measurement ran with the CPU governor
-parked at 500 MHz on the big and prime clusters. Translation is pure CPU
-work, so it scales with clock. If encode falls below ~10 ms per command
-buffer with scheduler policy v2 on (`x9sched=7`, a single-variable boot-arg
-change), translation stops being the majority and the case for a native
-path weakens accordingly.
+1. **CPU policy.** Make `x9sched=7` the default after a stability run.
+2. **GPU clock.** During interaction the GPU stays at 858 MHz (ceiling
+   1716 MHz): util ~55% is below the governor's 80% target, so it never
+   ramps. GPU execution is 12.3 ms per job in scroll, on the frame's
+   critical path.
+3. **Memory.** backboardd's GPU memory retention: 1,454 texture refusals
+   during 25 s of app open/close in 486.
 
-The first verdict below (no-go, 484) was wrong in direction because the
-encode phase was unmeasured. It is kept for the record.
+If translation is still the largest item after these, Phase 1 starts from
+the 486 numbers.
+
+### Intermediate verdict (485, superseded by 486)
+
+Go by the pre-registered criterion. Translation was 49% in scroll and 55% in
+app open, with encode per cb 15.5 and 11.1 ms. That run had the big and
+prime CPU clusters parked at 500 MHz.
 
 ### First verdict (484, superseded)
 
@@ -250,3 +259,51 @@ and plugins.
 
 - Encode per cb still above ~10 ms with real clocks: Phase 1 proceeds.
 - Encode well below that: re-rank before building anything.
+
+## Control, boot 486 (2026-11-29): `x9sched=7`
+
+**Setup.** DEVICE `~/486.txt`, candidate `apfs-phase0-r290-sched7`. It is
+485's image plus `x9sched=7`; kernel source and plugins are unchanged.
+The banner reads `X9 SCHED: x9sched=7 cpu_policy2=1 scene_steer=1 gpu_coord=1`.
+
+**Scenes** (announced in chat, as in 485):
+
+| Scene | Device time |
+|---|---|
+| static | 40.4–107.2 s |
+| scroll | 107.2–133.3 s |
+| app open ×5 | 133.3–158.0 s |
+
+| per command buffer / job | static* | scroll (485 → 486) | app open (485 → 486) |
+|---|---|---|---|
+| command buffers/s | 16.6 | 29.4 → 26.6 | 28.0 → 39.8 |
+| encode calls per cb | 484 | 535 → 472 | 446 → 366 |
+| **encode inside runtime calls** | 8.7 ms | **15.5 → 10.2 ms** | **11.1 → 6.5 ms** |
+| creation→commit wall | 12.3 ms | 19.8 → 12.7 ms | 18.1 → 11.6 ms |
+| commit→vkQueueSubmit | 2.1 ms | 2.2 → 2.5 ms | 3.5 → 3.5 ms |
+| GPU execution | 9.0 ms | 12.1 → 12.3 ms | 5.8 → 6.0 ms |
+| cache maintenance | 1.6 ms | 2.9 → 2.3 ms | 2.6 → 2.3 ms |
+| display CPU copy | 2.6 ms | 3.3 → 3.0 ms | 3.1 → 2.5 ms |
+| presented fps median (min) | 32.0 | 32.8 (20.4) → **43.7 (29.4)** | 29.2 (13.4) → **36.3 (15.4)** |
+| swap→present latency avg / max | 7.9 / 41.6 ms | 18.0 / 44.1 → 11.4 / 24.6 ms | 13.4 / 39.5 → 10.5 / 52.2 ms |
+| texture OutOfMemory refusals | 0 | 17 → 0 | 634 → 1,454 |
+
+\* The 486 "static" window was not idle: 16.6 command buffers/s against 0.1
+in 485, so the two static rows are not comparable.
+
+**Shares of the serial chain:**
+
+| Scene | Chain | Translation | GPU execution | Cache maintenance | Display copy |
+|---|---|---|---|---|---|
+| scroll | 30.7 ms | 41% | 40% | 8% | 10% |
+| app open | 21.1 ms | 47% | 28% | 11% | 12% |
+
+**GPU clock.** In the scroll windows the GPU governor reported `actual=858000`
+at util 54–59% in both boots (485 had one window at 936 MHz). The governor
+(`active-floor=858000 ceiling=1716000 target=80%`) does not ramp below its
+target. GPU execution therefore did not change between 485 and 486, and it
+is now as large as translation in scroll.
+
+**Stability.** No LOCKUP line other than `armed`, and no
+DeviceLost/panic/submission-uncertain, through 158 s. The app-open scene
+was ~25 s, so this is not a 10-minute churn.
