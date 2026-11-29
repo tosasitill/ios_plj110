@@ -19,10 +19,16 @@ Checks, without a device:
     survive, the curve lands complete, and a pre-existing
     DisplayPreferences dict is not duplicated); a binary plist falls
     back to backup (.x9-before-seed) + replace, per the keyboard
-    dictation seed's in-tree pattern.
+    dictation seed's in-tree pattern;
+  * force mode updates real XML and binary plist buffers using the
+    kernel helpers, including shared binary boolean objects.
 """
+import ctypes
+import errno
 import plistlib
 import re
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -195,6 +201,90 @@ class TestCoreBrightnessSeed(unittest.TestCase):
                               curve["Lux2"], curve["Backlight2"], FACTORY[0])
             worst = max(worst, abs(got - want))
         self.assertLessEqual(worst, 0.05, f"worst fit error {worst}")
+
+
+class TestCoreBrightnessForce(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        library = Path(temp.name) / "force.dylib"
+        source = """
+#include <errno.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+#include "x9_cb_force_auto.inc"
+
+int force_binary(uint8_t *buffer, size_t *length, size_t capacity, bool *added)
+{
+    static const char key[] = "DisplayBrightnessAuto";
+    return x9_cb_force_binary(buffer, length, capacity, key, sizeof(key) - 1, added);
+}
+
+int force_xml(char *buffer, size_t length)
+{
+    return x9_cb_force_xml(buffer, length);
+}
+"""
+        subprocess.run(
+            ["clang", "-std=c11", "-Wall", "-Wextra", "-Werror", "-dynamiclib",
+             "-I", str(ROOT / "x9/kernel/src/bsd/kern"), "-x", "c", "-",
+             "-o", str(library)],
+            input=source, text=True, check=True,
+        )
+        cls.force = ctypes.CDLL(str(library))
+        cls.force.force_binary.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_size_t), ctypes.c_size_t,
+            ctypes.POINTER(ctypes.c_bool),
+        ]
+        cls.force.force_xml.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+
+    def binary(self, original):
+        buffer = ctypes.create_string_buffer(original, 8192)
+        length = ctypes.c_size_t(len(original))
+        added = ctypes.c_bool()
+        status = self.force.force_binary(buffer, ctypes.byref(length), len(buffer),
+                                         ctypes.byref(added))
+        return status, added.value, buffer.raw[:length.value]
+
+    def test_binary_preserves_other_references_to_false(self):
+        before = {"DisplayBrightnessAuto": False, "NightShift": False,
+                  "DisplayPreferences": {"panel": {"Learned": False}}}
+        original = plistlib.dumps(before, fmt=plistlib.FMT_BINARY)
+        status, added, updated = self.binary(original)
+        self.assertEqual((status, added), (0, False))
+        self.assertEqual(plistlib.loads(updated), dict(before, DisplayBrightnessAuto=True))
+        self.assertEqual(self.binary(updated), (errno.EALREADY, False, updated))
+
+    def test_binary_inserts_missing_key_and_keeps_nested_keys(self):
+        for count in (0, 14, 65, 130):
+            with self.subTest(count=count):
+                before = {f"key{i}": i for i in range(count)}
+                if count:
+                    before["DisplayPreferences"] = {"DisplayBrightnessAuto": False}
+                original = plistlib.dumps(before, fmt=plistlib.FMT_BINARY)
+                status, added, updated = self.binary(original)
+                self.assertEqual((status, added), (0, True))
+                self.assertEqual(plistlib.loads(updated), dict(before, DisplayBrightnessAuto=True))
+
+    def test_binary_rejects_invalid_trailer_and_wrong_value_type(self):
+        original = plistlib.dumps({"DisplayBrightnessAuto": "false"}, fmt=plistlib.FMT_BINARY)
+        for data in (original, original[:-1]):
+            self.assertEqual(self.binary(data), (errno.EINVAL, False, data))
+
+    def test_xml_preserves_nested_key_and_other_booleans(self):
+        before = {"DisplayBrightnessAuto": False, "DisplayPreferences": {
+            "DisplayBrightnessAuto": False, "NightShift": False}}
+        original = plistlib.dumps(before)
+        buffer = ctypes.create_string_buffer(original)
+        self.assertEqual(self.force.force_xml(buffer, len(original)), 0)
+        self.assertEqual(plistlib.loads(buffer.raw[:-1]), dict(before, DisplayBrightnessAuto=True))
+        self.assertEqual(self.force.force_xml(buffer, len(original)), errno.EALREADY)
+        original = plistlib.dumps({"DisplayPreferences": before})
+        buffer = ctypes.create_string_buffer(original)
+        self.assertEqual(self.force.force_xml(buffer, len(original)), errno.ENOENT)
+        self.assertEqual(buffer.raw[:-1], original)
 
 
 if __name__ == "__main__":

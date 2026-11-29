@@ -9141,8 +9141,8 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  * following the keyboard-dictation seed's read-modify-write pattern in
  * this file. The whole file is read (X9_CB_PREFS_MAX cap; a larger file
  * is left alone) and searched for the state key -- the old probe only
- * covered the first 2048 bytes. A file that already carries
- * DisplayBrightnessAuto is left byte-identical. An XML file missing the
+ * covered the first 2048 bytes. In the default seed mode, a file that
+ * already carries DisplayBrightnessAuto is left byte-identical. An XML file missing the
  * key gets the state key inserted before the root </dict> (plus the
  * fitted curve under DisplayPreferences, unless that dict already
  * exists), so every other key survives. A binary plist cannot be
@@ -9159,9 +9159,11 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  * fusion lux read ~1.1x higher on the one captured sample pair, inside
  * this fit's error. Debounce/hysteresis have no CB preference
  * counterpart (AAB-internal constants), so none is seeded. Opt out with
- * x9_cb_seed=0; the caller treats every failure as non-fatal.
+ * x9_cb_seed=0. Mode 2 forces the root preference to true before launchd,
+ * preserving unrelated settings. The caller treats failures as non-fatal.
  */
 #define X9_CB_PREFS_MAX 8192
+#include "x9_cb_force_auto.inc"
 static int
 sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
 {
@@ -9174,10 +9176,13 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
  static const char frag_full[]="\t<key>DisplayBrightnessAuto</key>\n\t<true/>\n\t<key>DisplayPreferences</key>\n\t<dict>\n\t\t<key>7C9E6993-1102-4A5B-8C7D-202611270001</key>\n\t\t<dict>\n\t\t\t<key>AutoBrightnessCurve</key>\n\t\t\t<dict>\n\t\t\t\t<key>Version</key>\n\t\t\t\t<integer>1</integer>\n\t\t\t\t<key>Lux1</key>\n\t\t\t\t<real>256.0</real>\n\t\t\t\t<key>Backlight1</key>\n\t\t\t\t<real>0.3718</real>\n\t\t\t\t<key>Lux2</key>\n\t\t\t\t<real>4096.0</real>\n\t\t\t\t<key>Backlight2</key>\n\t\t\t\t<real>1.0</real>\n\t\t\t</dict>\n\t\t</dict>\n\t</dict>\n";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>DisplayBrightnessAuto</key>\n\t<true/>\n\t<key>DisplayPreferences</key>\n\t<dict>\n\t\t<key>7C9E6993-1102-4A5B-8C7D-202611270001</key>\n\t\t<dict>\n\t\t\t<key>AutoBrightnessCurve</key>\n\t\t\t<dict>\n\t\t\t\t<key>Version</key>\n\t\t\t\t<integer>1</integer>\n\t\t\t\t<key>Lux1</key>\n\t\t\t\t<real>256.0</real>\n\t\t\t\t<key>Backlight1</key>\n\t\t\t\t<real>0.3718</real>\n\t\t\t\t<key>Lux2</key>\n\t\t\t\t<real>4096.0</real>\n\t\t\t\t<key>Backlight2</key>\n\t\t\t\t<real>1.0</real>\n\t\t\t</dict>\n\t\t</dict>\n\t</dict>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- char *src=NULL; size_t srclen=0,ins=0,bodylen=0; int replaced=0,curve_skipped=0;
+ char *src=NULL; size_t srclen=0,capacity=0,ins=0,bodylen=0; int replaced=0,curve_skipped=0;
+ bool forced=false, added=false;
  const char *frag=NULL; size_t fraglen=0;
  extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_cb_seed",1))!=1)return 0;
+ enabled=sweet_x9_arg("x9_cb_seed",1);
+ if(enabled!=1&&enabled!=2)return 0;
+ if(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)return ENXIO;
  if(!sweet_x9_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end)return E2BIG;
  error=vnode_lookup(target,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
@@ -9193,7 +9198,8 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
       va.va_data_size>(off_t)(X9_CB_PREFS_MAX-sizeof(frag_full)))
    {vnode_put(vp);printf("X9 CB SEED: existing com.apple.CoreBrightness.plist too large to merge; left alone\n");return 0;}
   srclen=(size_t)va.va_data_size;
-  src=kalloc_data(srclen,Z_WAITOK);
+  capacity=enabled==2?X9_CB_PREFS_MAX:srclen;
+  src=kalloc_data(capacity,Z_WAITOK);
   if(src==NULL){vnode_put(vp);return ENOMEM;}
   auio=uio_create(1,0,UIO_SYSSPACE,UIO_READ);
   if(auio==NULL||uio_addiov(auio,CAST_USER_ADDR_T(src),srclen)!=0||
@@ -9201,12 +9207,25 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   else{ left=uio_resid(auio); got=left<0?0:srclen-(size_t)left; if(got!=srclen)error=EIO; }
   if(auio!=NULL)uio_free(auio);
   vnode_put(vp);
-  if(error){kfree_data(src,srclen);return error;}
-  if(x9_local_storage_contains(src,(unsigned)srclen,probe,sizeof(probe)-1)){
+  if(error)goto out;
+  bool binary=srclen>=8&&!memcmp(src,"bplist00",8);
+  if(enabled==2){
+   error=binary?x9_cb_force_binary((uint8_t *)src,&srclen,capacity,probe,sizeof(probe)-1,&added):
+       x9_cb_force_xml(src,srclen);
+   if(error==EALREADY){
+    printf("X9 CB SEED: DisplayBrightnessAuto already true\n");
+    error=0;
+    goto out;
+   }
+   if(error!=0&&error!=ENOENT)goto out;
+   forced=error==0;
+  }else if(x9_local_storage_contains(src,(unsigned)srclen,probe,sizeof(probe)-1)){
    printf("X9 CB SEED: existing com.apple.CoreBrightness.plist already has DisplayBrightnessAuto; not modified\n");
-   kfree_data(src,srclen);return 0;
+   goto out;
   }
-  if(srclen>=8&&!memcmp(src,"bplist00",8)){
+  if(forced){
+   bodylen=srclen;
+  }else if(binary){
    /* A binary plist cannot be key-merged from PID1; like the keyboard
     * seed's bplist case, fall through with replaced=1: the common path
     * hard-links the original to .x9-before-seed and renames the XML
@@ -9220,7 +9239,8 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
    }
    if(ins==(size_t)-1){
     printf("X9 CB SEED: no </dict> in the existing com.apple.CoreBrightness.plist; left alone\n");
-    kfree_data(src,srclen);return 0;
+    error=0;
+    goto out;
    }
    if(x9_local_storage_contains(src,(unsigned)srclen,dp_probe,sizeof(dp_probe)-1)){
     frag=frag_auto;fraglen=sizeof(frag_auto)-1;curve_skipped=1;
@@ -9232,14 +9252,18 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
  }
  if(src==NULL||replaced)bodylen=sizeof(body)-1;
  if((size_t)(end-scratch)<sizeof(target)+sizeof(backup)+sizeof(temp)+bodylen){
-  if(src!=NULL)kfree_data(src,srclen);return E2BIG;
+  error=E2BIG;
+  goto out;
  }
  {
   user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
   error=0;
   if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp))))goto out;
   if(src==NULL||replaced){
-   error=copyout(body,data,sizeof(body));
+   error=copyout(body,data,bodylen);
+   if(error)goto out;
+  }else if(forced){
+   error=copyout(src,data,bodylen);
    if(error)goto out;
   }else{
    if(ins>0&&(error=copyout(src,data,ins)))goto out;
@@ -9260,13 +9284,15 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
   if(src==NULL)
    printf("X9 CB SEED: com.apple.CoreBrightness seed written errno=%d (DisplayBrightnessAuto=1, factory curve for display 7C9E6993-1102-4A5B-8C7D-202611270001)\n",error);
+  else if(forced)
+   printf("X9 CB SEED: DisplayBrightnessAuto previous=%s target=true errno=%d\n",added?"missing":"false",error);
   else if(replaced)
    printf("X9 CB SEED: existing com.apple.CoreBrightness.plist is a binary plist (%zu bytes) without DisplayBrightnessAuto; replaced with XML seed errno=%d; original backed up\n",srclen,error);
   else
    printf("X9 CB SEED: existing com.apple.CoreBrightness.plist merged (DisplayBrightnessAuto added%s; %zu existing bytes preserved) errno=%d; original backed up\n",curve_skipped?"":" + factory curve",srclen,error);
  }
 out:
- if(src!=NULL)kfree_data(src,srclen);
+ if(src!=NULL)kfree_data(src,capacity);
  return error;
 }
 
