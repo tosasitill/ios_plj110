@@ -78,6 +78,8 @@
   推断：GPU 忙时频繁 DVFS 可能卡死整颗 SoC。但 479（GPU 未启用）同样挂死过，所以不可能是全部原因。
   单变量对照候选 `apfs-map8k-sched7`：内核源码和插件与 493 相同，只在 boot-args 加 `x9sched=7`（关闭 bit8），588/607 B，`boot.img` 17,797,120 B，exit 0。mailbox 维持 r293，无需重写。
 
+  **回 Android**（同日，用户要求“先回安卓”）：用户手动进入 fastboot。停止 logger 并封存 `~/493.txt`（12,243,800 B）。核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000` 后，执行 `fastboot -s "$id" flash boot_b /Users/tosasitill/boot.img` 及 reboot，均 exit 0。等待约 3.5 min，USB 上没有任何设备（adb、fastboot、ioreg 均为空），网络 adb `10.20.0.1:38551` 也找不到。Android 启动未确认，没有重试或其他设备操作，待用户查看屏幕。`apfs-map8k-sched7` 对照尚未上机。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
