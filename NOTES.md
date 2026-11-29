@@ -34,6 +34,15 @@
   构建：候选 `x9/out/apfs-sched15-pressure-r1/boot.img` 17,797,120 B，内核、预链接、打包均 exit 0，新代码无新增告警。参数为 486 去掉 `x9sched=7`（走默认值 15）并保留 `x9t x9gt=1`。插件仍为 r290，无需写 mailbox。无设备操作。
   上机看点：`X9 SCHED: x9sched=15 … gpu_interact=1`；滑动时 `X9 GPU GOV actual` 高于 858000、GPUTS exec 下降；出现 `pressure note … errno=0` 后，LIVE 的 used/old30s 是否回落，OutOfMemory 拒绝次数是否下降。
 
+  **487 实机**（同日，`7d761552`）：经授权，用户手动进入 fastboot，主机核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。封存 `~/486.txt`（11,976,039 B），全程只有 armed 一条 LOCKUP 行。启动唯一 logger `~/487.txt`（会话 85846），`fastboot flash boot_b x9/out/apfs-sched15-pressure-r1/boot.img` 及 reboot 均 exit 0。6.952 s 打印 `x9sched=15 … gpu_interact=1`。分段：静置 37.5–79.8 s，滑动 79.8–132.9 s，开 App 自 132.9 s 起。滑动时 GPU 调频升到 idx 7 = 1534 MHz，被固件热限制 `limits=7` 封顶（486 时停在 858 MHz），温度 79–80 °C。
+  **压力通知无效**：4 次全部 `errno=1`。该 sysctl 在找不到目标 pid 的 EVFILT_MEMORYSTATUS knote 时返回 1（“none registered”），也就是 backboardd 没有注册可以通知的 knote，CA 的清理回调没有被触发。
+  **用户报告冻结**：149.7 s 起 backboardd 连续出现 DeviceLost。系统本身仍在运行（日志持续到 182 s 以上），属于界面 GPU 失效，不是内核挂死。因果链如下：
+  ① 143.5 s 打开 CoolMarket，backboardd 顶在软预算线，used 942 MB，16/8 MiB 分配被拒（errno=12，可恢复）。
+  ② 146–149 s 出现 18 次 “failed GPU command retained … ownership uncertain”。LIVE 的资源数为 1,981（145.6 s）→ 2,408 → 4,070（149.659 s），最后 2 s 内分配 1,720 次，合计 109 MiB，平均 64 KiB，与 PanVK 私有 slab（flags 0x40 WB_MMAP）大小一致；mappings=4,070，上限 `X9_RENDER_KERNEL_MAPPINGS`=4096。
+  ③ 149.707 s 一次 98,304 B 的 bind，X9RenderMap 返回 `kIOReturnNoMemory`（0xe00002bd）。来源是 `X9RenderPageTable.cpp` 预检阶段 `leaf()` 分配不到页表，表池 `table_limit`=1152；常驻（attached）地址空间按设计从不回收空表，所以表数只增不减。预检失败时没有写入任何叶子项，内核侧可以干净恢复。
+  ④ PanVK 的 `call()` 只把 Allocate/ImportHost 的 ENOMEM 视为可恢复，于是 `X9 PANVK FAILED: line=281` 把整个设备标记为失败，此后所有调用返回 EIO（errno=5），最终 DeviceLost。
+  即使放大页表池，映射表（4,070/4,096）也会紧接着耗尽。GPU 提频是否加快了这次分配爆发无法单独区分（486 被拒 1,454 次但没有触发 DeviceLost）。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
