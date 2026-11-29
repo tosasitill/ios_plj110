@@ -6,6 +6,19 @@
 
 - **APFS 根下 GPU 未启用（卡顿主因）**（2026-11-29，只读复核 478–482 日志，源码 HEAD `7d750298`）：五次 APFS 启动均报 `X9 RENDER EXTERNAL: missing/mismatched path=/System/Library/Extensions/X9GeneralMetal284.bundle/Info.plist errno=2; discovery disabled` 和 `X9 UPDATE: install result errno=2`。482 全程 `X9 GPU GOV util_avg=0%`、GPU 停在 390 MHz，`gpu_done_presents=0`，界面全部由 CPU 合成，`X9 DISPLAY cadence` 显示 copies 约 13–18 次/s，单次 copy_avg 3.1–3.8 ms。CPU 多数时间请求 500 MHz（触摸下限仅小核 1300 MHz）。源码链：新 APFS System 卷由不含插件的 clone 复制，PID 1 在 APFS 窗口内调用 `x9_update_install`。errno=2 只可能来自 `x9_update_install.inc` 的头部 magic/identity 不符（`sweet_x9_update_read` 只返回 EINVAL/EIO）。main 内核 allowlist 仍为 rev 284（identity `be9cd3a1…`），11-27/28 构建过 r286/r287/r288（含 round2/round3）插件包。推断 mailbox 现存的是其中某一版，未读设备确认。修复需要一对匹配的插件包与内核 allowlist：从 main 重建插件，重新生成 allowlist，打包 APFS 候选，在 Android 下用 `x9/mailbox/update.py` 写入 mailbox 后再刷写。该组合未上机，也是 soft-budget（`c4f8b79e`）、heap aging（`92f82b4d`）与 round3 scope 修复（`cd3cb578`）首次合并验收。无设备操作。
 
+  **r289 修复候选与 mailbox 已写入**（同日，基线 `79f4efbd`）：PanVK 构建目录此前由已删除的 `.worktrees/main-call-integration` 配置，增量构建因找不到该处的 `build-env/bin/python3.13` 失败（失败日志移到 `x9/out/gpu-plugins-r289-fail-ninja/`）。改用 `--panvk full` 在主检出路径下 `meson --reconfigure` 后完整重编 601 步，runtime 采用 `metal2vulkan-963f-gpu-m3`，35 个补丁（含 0105 heap aging），stamp ok。前端含 priming 代码和 primelist。插件包 11 个文件，payload 53,403,648 B，identity `2e4a3ef5…`，与重新生成的内核 allowlist 一致。APFS 候选使用与 482 相同的参数，只把插件版本换成 289。内核、预链接、打包均 exit 0，`x9/out/apfs-gpu-r289-r1/boot.img` 17,813,504 B，预链接 71,430,144 B。经用户授权，经网络 adb `10.20.0.1:38551`（PLJ110、`_b`、boot_completed=1、root）执行 `python3 -u x9/mailbox/update.py --serial 10.20.0.1:38551 x9/out/gpu-plugins-r289`，exit 0。root、扩展盘与 BBFW preflight 均通过，物理 userdata 为 `/dev/block/sdc100`。先失效标记，写入全部 53,403,648 B 并逐段读回，再提交标记。设备停在 Android，尚未刷写 boot。上机验收依次看：`X9 UPDATE: payload installed`、`X9 RENDER EXTERNAL: active plugin=X9GeneralMetal289` / `native discovery armed`、`X9 GPU GOV util_avg` 非零、`gpu_done_presents` 增长，以及有无 DeviceLost、`submission uncertain`、`RENDER MEM: soft-budget`、`x9-prime: begin`。
+
+  ```sh
+  env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/build.py plugins --revision 289 --panvk full \
+    --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r289
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-gpu-r289-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/finder-connect-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3
+  ```
+
 - **强制自动亮度候选 R1**（2026-11-29，基线 `e0a36342`，源码 `10eb94cd`）：482 的 APFS Data 在 2.658 s 临时挂载成功，3.966 s 旧 seed 只确认键存在，未读取其布尔值。新增 `x9_cb_seed=2`，PID 1 在 Data 已挂载的窗口将标准 XML 或二进制 CoreBrightness plist 的根键 `DisplayBrightnessAuto` 设为 true。二进制修改保留其他键和共享布尔对象，沿用原文件备份和原子替换，已为 true 仅记日志。默认模式同前，`=0` 禁用。CoreBrightness 的 MobileGestalt ALS 能力门控独立存在，482 未证实实际取值。下轮先核对 `X9 CB SEED: DisplayBrightnessAuto` 的原值和结果，再对照遮挡/照射时的 ALS lux 与面板背光。
 
   `python3 -I x9/display/test_autobright_seed.py` 15/15，`git diff --check` exit 0。沿用 482 Finder 配置和 APFS 清单，内核、预链接、打包均 exit 0。镜像 `x9/out/apfs-force-auto-brightness-r1/boot.img` 17,813,504 B，预链接 71,430,144 B。无设备操作。
