@@ -100,6 +100,16 @@
   **496 实机**（同日，`a5c41a6a`）：经授权，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`，启动唯一 logger `~/496.txt`（会话 224），`fastboot flash boot_b x9/out/apfs-vcp-p0-r293-r3/boot.img` 及 reboot 均 exit 0。日志仍只有 shim 段（61,523 B），logger 已停止。用户屏幕显示 `panic(cpu 0 caller 0xfffffe0008ac8ccc): Synchronous exception taken while SP1 selected at pc 0xfffffe000830de0c, lr 0xfffffe000830dde4`，esr 0x9782008a（EC 0x25，同级数据中止），far 0xfffffe7941ca4000，x10=0xbd200008，x9=0x1000。用 r3 预链接内核的 llvm-nm 对照，pc 与 lr 都在 `_report`（0xfffffe000830d5e0 起）内：HWV 与 `0x1c00d04c` 已读过，`ml_io_map(0xbd200000)` 成功，但第一次读取 VCP 保留 DRAM 就中止。推断这块 tinysys 保留区受 EMI MPU 保护，AP 不可读。
   **修复 r4**：VCP DRAM 读取默认关闭，需显式加 `x9_vcp_probe_dram=1` 才读。不读 DRAM 时，结论只按两核 halt 状态给出（running → A；均 halted → B 或 C），不再在无证据时判为 C。候选 `x9/out/apfs-vcp-p0-r293-r4/boot.img` 17,801,216 B，exit 0，新代码无新增告警。cfg/mbox/SMMU 的读取仍只在 HWV 证明 MM_INFRA ON 时进行，SRAM 仍需显式开启。
 
+  **497 实机 / HEVC P0 首次取得数据**（同日，`bd1a1c47`）：经授权，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 logger `~/497.txt`（会话 1052），`fastboot flash boot_b x9/out/apfs-vcp-p0-r293-r4/boot.img` 及 reboot 均 exit 0。用户确认系统正常；5.544 s r293 active，7.786 s `x9sched=15`，11.668 s SpringBoard，至 56 s 无 DeviceLost。
+  探针两次报告一致（1.547 s init，21.339 s delayed）：
+  - **HWV**：ack=e3fc0000、sta=0、backup1=0，MM_INFRA ON+idle。
+  - **vcp_pwr_ack(1c00d04c)**：0x80f0010c，语义未证实。
+  - **cfg 寄存器**：cfg0 +70=0，cfg1 +70=4（H1 halt）；两核 GPR1/2/3（+44/48/4c）全为 0。
+  - **mailbox**：vcp0/1/2 与 mmup0/1 的 recv(+10c) 全为 0，没有 READY 锁存。
+  - **MM SMMU**：idr0=80f363f、cr0=0、strtab=0、cmdq=0，AP 侧看不到已初始化的 owner。
+  **解读**：探针最后一行按 halt 位判为“A: running”，但这一判定缺乏支持。Android `reset_vcp` 在 op6/op3 释放前必须写 GPR1/2/3（reserved 基址/大小/logger），而本次 GPR 全为 0，mailbox 也没有 READY。推断 LK 没有按 Android 流程释放 VCP，固件没有在运行；core 处于复位前或复位中时，+70 的 halt 位不代表运行。DRAM 不可读，所以 B（已装、停住）与 C（未装）仍无法区分。下一步按设计 §5 是只读探测 TCM（`x9_vcp_probe_tcm=1`），或改为 DRAM 复制路径；任何写入、SMC、复位都需要单独取证和授权。
+  GPU 滞回在 15–56 s 的 9 个窗口内 commits 由 5 增至 31（idx 44/53 之间），属于开机期，交互验证待用户使用后统计。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
