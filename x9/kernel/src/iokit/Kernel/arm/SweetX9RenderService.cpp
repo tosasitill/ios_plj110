@@ -404,6 +404,33 @@ class SweetX9RenderUserClient : public IOUserClient {
    context->window_allocs,context->window_alloc_bytes>>20,context->window_releases,context->window_release_bytes>>20,
    context->mapping_count,client_budget()>>20,context->soft_refusals,context->pressure_notes,context->headroom_refusals);
   context->window_allocs=context->window_releases=0;context->window_alloc_bytes=context->window_release_bytes=0;
+  if(count>=1024||strcmp(why,"periodic"))live_shape(now,old);
+ }
+ /* 489 diagnosis: backboardd leaked ~1,600 small native BOs in 2 s (avg ~92
+  * KiB) and filled the 4,096-entry map table with no byte-budget pressure.
+  * Classify every live native (non-imported) resource by size and by what
+  * the kernel can tell about its owner: GPU-executable (shader/command
+  * memory), CPU-exposed (mapped to userspace at least once: PanVK private
+  * pools, host-visible runtime blocks) or GPU-only. Each cell prints
+  * live(old30s). Log only, no policy. */
+ void live_shape(uint64_t now,uint64_t old) {
+  static const uint64_t limit[6]={16384ULL,65536ULL,262144ULL,1ULL<<20,4ULL<<20,~0ULL};
+  uint32_t live[6][3]={},aged[6][3]={};
+  for(auto &r:context->resources)if(r.memory&&!r.imported) {
+   unsigned b=0;while(b<5&&r.bytes>limit[b])b++;
+   const unsigned k=(r.flags&X9RenderGPUExecute)?0:r.cpu_exposed?1:2;
+   live[b][k]++;if(r.created&&now-r.created>=old)aged[b][k]++;
+  }
+  IOLog("X9 RENDER LIVE-SHAPE: pid=%d exec/cpu/gpu live(old30s) "
+   "le16K=%u/%u/%u(%u/%u/%u) le64K=%u/%u/%u(%u/%u/%u) le256K=%u/%u/%u(%u/%u/%u) "
+   "le1M=%u/%u/%u(%u/%u/%u) le4M=%u/%u/%u(%u/%u/%u) gt4M=%u/%u/%u(%u/%u/%u)\n",
+   pid_from_task(context->owner),
+   live[0][0],live[0][1],live[0][2],aged[0][0],aged[0][1],aged[0][2],
+   live[1][0],live[1][1],live[1][2],aged[1][0],aged[1][1],aged[1][2],
+   live[2][0],live[2][1],live[2][2],aged[2][0],aged[2][1],aged[2][2],
+   live[3][0],live[3][1],live[3][2],aged[3][0],aged[3][1],aged[3][2],
+   live[4][0],live[4][1],live[4][2],aged[4][0],aged[4][1],aged[4][2],
+   live[5][0],live[5][1],live[5][2],aged[5][0],aged[5][1],aged[5][2]);
  }
  X9RenderResource *resource(uint32_t handle) {
   for(auto &r:context->resources)if(r.memory&&r.handle==handle)return &r;

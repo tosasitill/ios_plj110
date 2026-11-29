@@ -52,6 +52,8 @@
   结论：卡死的直接原因是 **小块 GPU 分配只增不减，打满每进程 4,096 项映射表**，与字节预算无关，2 GiB 无效。PanVK 对普通图像/缓冲的 `requiresDedicatedAllocation` 为 false，metal2vulkan 会把它们池化到 4–64 MiB 块里（`memory.rs` 中 dedicated 只在 `Fit::Apart` 或大于半块时成立），所以这些小块更可能是 PanVK 私有 BO（命令流或描述符 slab）未被回收（推断）。
   下一步二选一或同时做：①内核 LIVE 行按尺寸和 BO flags（EXEC/NO_MMAP/WB_MMAP）统计窗口分配，确认来源（仅改内核）；②把映射上限从 4,096 提到 16,384（内核、PanVK 表和页表池同时提高，需要插件 r291 与 mailbox，有线性扫描的性能代价），只能延后撞墙。logger 保持运行。
 
+  **泄漏分类候选 `apfs-leakshape-r1`**（同日，用户选择先查来源）：内核 LIVE 报告在资源数 ≥1,024 或发生拒绝时，追加一行 `X9 RENDER LIVE-SHAPE`。该行把存活的原生（非导入）资源按大小分为 ≤16K/64K/256K/1M/4M/>4M 六档，再按可执行（着色器或命令内存）、CPU 可见（曾映射给用户态，即 PanVK 私有池或主机可见块）、纯 GPU 三类分开，每格输出 live(old30s)。只记日志，不改策略。参数与 488 相同，不带测量开关，预算恢复默认 1 GiB，`x9sched` 默认 15。插件仍为 r290。内核/预链接/打包 exit 0，新代码无新增告警，render 12/12、sched 1/1，`git diff --check` exit 0。`boot.img` 17,797,120 B。复现方法：开机后打开拼多多，看爆发窗口里哪一格暴涨且 old30s 不降。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
