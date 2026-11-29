@@ -110,6 +110,9 @@
   **解读**：探针最后一行按 halt 位判为“A: running”，但这一判定缺乏支持。Android `reset_vcp` 在 op6/op3 释放前必须写 GPR1/2/3（reserved 基址/大小/logger），而本次 GPR 全为 0，mailbox 也没有 READY。推断 LK 没有按 Android 流程释放 VCP，固件没有在运行；core 处于复位前或复位中时，+70 的 halt 位不代表运行。DRAM 不可读，所以 B（已装、停住）与 C（未装）仍无法区分。下一步按设计 §5 是只读探测 TCM（`x9_vcp_probe_tcm=1`），或改为 DRAM 复制路径；任何写入、SMC、复位都需要单独取证和授权。
   GPU 滞回在 15–56 s 的 9 个窗口内 commits 由 5 增至 31（idx 44/53 之间），属于开机期，交互验证待用户使用后统计。logger 保持运行。
 
+  **497 整机挂死**：用户报告卡死。日志停在 136.915 s，之后 USB 请求 libusb -7，lockup 检测器无报告。全程无 DeviceLost、PANVK FAILED 或 backboardd CRASH；backboardd 为 1,949 个映射、769 MiB，soft=0。挂死前帧率 57.3/53.3，最后一个窗口降到 3.5；**GPU 已空闲**（134.9→136.9 s util 0%，390 MHz）。122–137 s 每 2 s 的 commits 增量为 2–9，493 挂死前约 15/2 s，说明滞回带确实减少了振荡。最后 0.3 s：AegirPoster[355] SIGABRT，pid 356 重启后反复打开和关闭渲染上下文，日志随即停止。在 483、493（两次）、479 挂死前 2.5 s 内都找不到渲染上下文开关或 CRASH，所以 AegirPoster 不是共同诱因。
+  **结论**：GPU DVFS 振荡不是挂死的（唯一）原因。挂死时 GPU 空闲，滞回后仍会挂死，479 在 GPU 未启用时也挂死过。前文“频繁 DVFS 卡死 SoC”的推断被削弱。这类挂死已出现 9 次以上，lockup 检测器从未送出报告，说明所有 CPU 都停止处理中断，或者 mux 模式下的应急 EP0 送不出数据。下一步回到看门狗复位加 lastpc 取证。设备挂死，logger 仍在运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
