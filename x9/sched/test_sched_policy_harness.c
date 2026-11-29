@@ -273,6 +273,25 @@ static void test_domain_peak_decay(void)
 	}
 }
 
+static void test_gpu_target(void)
+{
+	/* Legacy: every scene 80 with no coordination bit. */
+	for (int sc = 0; sc < X9SCENE_COUNT; sc++)
+		CHECK(x9sched_gpu_target_pct(sc, 0, 0) == 80, "legacy scene %d", sc);
+	CHECK(x9sched_gpu_target_pct(X9SCENE_LOAD, 1, 0) == 70, "load 70");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_CAMERA, 1, 0) == 70, "camera 70");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_INTERACT, 1, 0) == 80, "bit4 alone leaves interact");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_INTERACT, 0, 1) == 40, "interact 40");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_INTERACT, 1, 1) == 40, "both bits interact 40");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_LIGHT, 1, 1) == 80, "light stays 80");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_IDLE, 1, 1) == 80, "idle stays 80");
+	CHECK(x9sched_gpu_target_pct(X9SCENE_LOAD, 0, 1) == 80, "bit8 alone leaves load");
+	/* 485/486 scroll: 858 MHz at 55% util. Legacy wants 590 MHz (below the
+	 * floor, so no ramp); interact wants ~1180 MHz. */
+	CHECK(858000u * 55 / x9sched_gpu_target_pct(X9SCENE_INTERACT, 1, 0) < 858000u, "legacy stays pinned");
+	CHECK(858000u * 55 / x9sched_gpu_target_pct(X9SCENE_INTERACT, 1, 1) > 1150000u, "interact ramps");
+}
+
 int main(void)
 {
 	test_opp_helpers();
@@ -283,6 +302,7 @@ int main(void)
 	test_domain_thermal();
 	test_domain_down_rules();
 	test_domain_peak_decay();
+	test_gpu_target();
 	printf("sched policy harness: %d checks, %d failures\n", checks, failures);
 	printf("RESULT %s\n", failures ? "FAIL" : "PASS");
 	return failures ? 1 : 0;

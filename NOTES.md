@@ -24,6 +24,16 @@
 
   **486 实机 / `x9sched=7` 对照**（同日，`8b567e60`）：经授权，唯一 adb PLJ110/`_b`/boot_completed=1，`adb reboot bootloader` exit 0。核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 logger `~/486.txt`（会话 84000），`fastboot flash boot_b x9/out/apfs-phase0-r290-sched7/boot.img` 及 reboot exit 0。7.722 s 出现 `X9 SCHED: x9sched=7 cpu_policy2=1 scene_steer=1 gpu_coord=1`。用户分三段操作，设备时间为：静置 40.4–107.2 s（本轮静置段并不空闲，命令缓冲 16.6/s，不能与 485 对比），滑动 107.2–133.3 s，开 App 5 次 133.3–158.0 s。与 485 对比，滑动的编码耗时 15.5→10.2 ms/cb，帧率中位数 32.8→43.7（最低 20.4→29.4），平均延迟 18.0→11.4 ms；开 App 的编码 11.1→6.5 ms，帧率 29.2→36.3。GPU 执行时间不变（12.3 / 6.0 ms）。翻译层在串行链中的占比降为 41%（滑动，与 GPU 执行的 40% 持平）和 47%（开 App），已不过半，**Phase 0 最终结论 no-go（暂缓）**。先做更便宜的三项：①`x9sched=7` 经稳定性验证后改为默认开；②GPU 调频在交互时停在 858 MHz（上限 1716），利用率约 55%，低于 80% 目标所以不升频；③backboardd 显存滞留，开 App 段被拒 1,454 次。做完后再复测翻译层占比。至 158 s 只有 armed 一条 LOCKUP 行，无 DeviceLost/panic/uncertain。logger 保持运行。见 [Phase 0 报告](docs/graphics/native-fastpath-phase0-20261129.md)。
 
+  **sched 默认、交互 GPU 提频与显存压力通知候选**（同日，基线 `f15df6dc`，用户指示“1 默认开，然后做 2 和 3”）：
+  ① `x9sched` 默认改为 15。bit1/2/4 已在 486 实测；`x9sched=7` 复现 486，`=0` 逐字回到旧行为。尚未做 10 分钟重度使用稳定性验收。
+  ② 新增 bit8，见 `x9sched_gpu_target_pct`：interact 场景下 GPU 调频的目标利用率由 80% 改为 40%。485/486 滑动时利用率 54–59%，但 858×55/80 低于 858 MHz 下限，GPU 始终停在下限，每帧 GPU 执行约 12.3 ms。推断改后会稳定在约 1.18 GHz，尚未上机。主机 sched harness 新增 11 项断言，通过。
+  ③ backboardd 显存滞留。486 中 pid 58 的原生对象约 2,700 个，其中约 2,650 个超过 30 s，合计 600–700 MiB；被拒的多为 16/8 MiB 堆块，共 4,889 + 2,746 次。heap aging 只回收空块，所以收不回来。
+  20H392 QuartzCore 导入了 `_dispatch_source_type_memorypressure`，但每进程 1 GiB 的预算是本驱动自己定的，系统层面不会出现内存压力，CA 的清理回调一直没有被触发（属推断）。
+  修改：内核渲染服务在用量达到预算 3/4 时给 owner 发 `NOTE_MEMORYSTATUS_PRESSURE_WARN`（≥10 s 一次），软预算拒绝时发 CRITICAL（≥5 s 一次）。发送由 thread_call 内核线程用 root 凭据调用 `kernel_sysctlbyname("kern.memorystatus_vm_pressure_send")` 完成，只作用于该 pid 的 EVFILT_MEMORYSTATUS knote。新增日志 `X9 RENDER MEM: pressure note pid= level= errno=`，LIVE 行新增 `pressure=` 字段。`x9_gpu_pressure=0` 关闭。
+  验证：render 套件 11/11（新增 1 项源码断言），heap aging 6/6、limits 2/2、lockup 1/1、sched 1/1 均通过，`git diff --check` exit 0。
+  构建：候选 `x9/out/apfs-sched15-pressure-r1/boot.img` 17,797,120 B，内核、预链接、打包均 exit 0，新代码无新增告警。参数为 486 去掉 `x9sched=7`（走默认值 15）并保留 `x9t x9gt=1`。插件仍为 r290，无需写 mailbox。无设备操作。
+  上机看点：`X9 SCHED: x9sched=15 … gpu_interact=1`；滑动时 `X9 GPU GOV actual` 高于 858000、GPUTS exec 下降；出现 `pressure note … errno=0` 后，LIVE 的 used/old30s 是否回落，OutOfMemory 拒绝次数是否下降。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

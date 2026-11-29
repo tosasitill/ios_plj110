@@ -68,6 +68,8 @@ struct X9RenderContext {
  uint64_t live_report_at,window_alloc_bytes,window_release_bytes;
  uint32_t window_allocs,window_releases;
  uint32_t soft_refusals;   /* staged (soft) budget refusals, cumulative */
+ uint64_t pressure_at;     /* last memory-pressure note to the owner (mach abs) */
+ uint32_t pressure_notes;  /* memory-pressure notes sent, cumulative */
  X9RenderPageTable *page_table;
  void *engine_private;
  bool exposed,disabled,engine_open;

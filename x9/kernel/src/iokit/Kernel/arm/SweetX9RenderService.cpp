@@ -6,6 +6,8 @@
 #include <IOKit/IOLib.h>
 #include <kern/task.h>
 #include <kern/thread.h>
+#include <kern/thread_call.h>
+extern "C" int kernel_sysctlbyname(const char *name,void *oldp,size_t *oldlenp,void *newp,size_t newlen);
 extern "C" int sweet_x9_arg(const char *name, int def);
 #include <kern/clock.h>
 #include <mach/mach_vm.h>
@@ -326,6 +328,48 @@ class SweetX9RenderUserClient : public IOUserClient {
   if(enabled<0){int arg=1;PE_parse_boot_argn("x9_gpu_soft_budget",&arg,sizeof(arg));enabled=arg!=0;}
   return enabled!=0;
  }
+ /* Memory-pressure notes (2026-11-29). backboardd's GPU set grows until the
+  * soft line and stays there (484: old30s 868 MiB, 3,256 OutOfMemory texture
+  * refusals; 486: 1,454 in 25 s of app open/close), because the budget is
+  * this driver's own policy and the system never reaches memory pressure,
+  * so QuartzCore's DISPATCH_SOURCE_TYPE_MEMORYPRESSURE handler (imported by
+  * 20H392 QuartzCore) never runs. At 3/4 of the budget the owner gets
+  * NOTE_MEMORYSTATUS_PRESSURE_WARN (at most every 10 s); a soft refusal
+  * sends CRITICAL (at most every 5 s). Delivery uses the targeted
+  * kern.memorystatus_vm_pressure_send sysctl from a kernel thread (root
+  * credential), which only marks that pid's EVFILT_MEMORYSTATUS knotes.
+  * x9_gpu_pressure=0 disables. */
+ static bool pressure_notes_enabled() {
+  static int enabled=-1;
+  if(enabled<0){int arg=1;PE_parse_boot_argn("x9_gpu_pressure",&arg,sizeof(arg));enabled=arg!=0;}
+  return enabled!=0;
+ }
+ static void pressure_worker(thread_call_param_t,thread_call_param_t param) {
+  uint64_t value=(uint64_t)(uintptr_t)param;
+  int error=kernel_sysctlbyname("kern.memorystatus_vm_pressure_send",nullptr,nullptr,&value,sizeof(value));
+  IOLog("X9 RENDER MEM: pressure note pid=%d level=%s errno=%d\n",(int)(value&0xffffffffu),
+   (value>>32)==4?"critical":"warn",error);
+ }
+ void pressure_note(bool critical) {
+  if(!pressure_notes_enabled()||!context->owner)return;
+  static thread_call_t call;
+  thread_call_t worker=__atomic_load_n(&call,__ATOMIC_ACQUIRE);
+  if(!worker) {
+   thread_call_t made=thread_call_allocate_with_options(&pressure_worker,nullptr,THREAD_CALL_PRIORITY_KERNEL,0);
+   if(!made)return;
+   thread_call_t expected=nullptr;
+   if(!__atomic_compare_exchange_n(&call,&expected,made,false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE)){thread_call_free(made);worker=expected;}
+   else worker=made;
+  }
+  uint64_t now=mach_absolute_time(),gap=0;
+  nanoseconds_to_absolutetime(critical?5000000000ULL:10000000000ULL,&gap);
+  if(context->pressure_at&&now-context->pressure_at<gap)return;
+  context->pressure_at=now;context->pressure_notes++;
+  const int pid=pid_from_task(context->owner);
+  if(pid<=0)return;
+  const uint64_t value=(uint64_t)(uint32_t)pid|((uint64_t)(critical?4u:2u)<<32);
+  thread_call_enter1(worker,(thread_call_param_t)(uintptr_t)value);
+ }
  static bool write_combined_bos() {
   static int enabled=-1;
   if(enabled<0){int arg=1;PE_parse_boot_argn("x9_bo_wc",&arg,sizeof(arg));enabled=arg!=0;}
@@ -348,10 +392,10 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(r.bytes>=(8u<<20))big++;
   }
   IOLog("X9 RENDER LIVE: pid=%d why=%s resources=%u MiB=%llu wc=%u/%lluMiB imported=%u/%lluMiB big8M=%u old30s=%u/%lluMiB "
-   "window alloc=%u/%lluMiB release=%u/%lluMiB mappings=%u budget=%lluMiB soft=%u\n",
+   "window alloc=%u/%lluMiB release=%u/%lluMiB mappings=%u budget=%lluMiB soft=%u pressure=%u\n",
    pid_from_task(context->owner),why,count,bytes>>20,wc,wc_bytes>>20,imported,imported_bytes>>20,big,aged,aged_bytes>>20,
    context->window_allocs,context->window_alloc_bytes>>20,context->window_releases,context->window_release_bytes>>20,
-   context->mapping_count,client_budget()>>20,context->soft_refusals);
+   context->mapping_count,client_budget()>>20,context->soft_refusals,context->pressure_notes);
   context->window_allocs=context->window_releases=0;context->window_alloc_bytes=context->window_release_bytes=0;
  }
  X9RenderResource *resource(uint32_t handle) {
@@ -425,6 +469,7 @@ class SweetX9RenderUserClient : public IOUserClient {
       IOLog("X9 RENDER MEM: soft-budget size=%llu used=%llu soft=%llu limit=%llu;no handle published,recoverable\n",
        (unsigned long long)request.bytes,(unsigned long long)context->allocated_bytes,(unsigned long long)soft,(unsigned long long)client_budget());
      context->soft_refusals++;
+     pressure_note(true);
      live_report("soft-budget",false);
      return kIOReturnNoMemory;
     }
@@ -526,6 +571,7 @@ class SweetX9RenderUserClient : public IOUserClient {
    }
    context->allocated_bytes+=request.bytes;
    context->window_allocs++;context->window_alloc_bytes+=request.bytes;
+   if(selector==X9RenderAllocate&&context->allocated_bytes>=client_budget()*3/4)pressure_note(false);
    live_report("periodic",false);
    if(request.bytes>=(4u<<20))footprint(selector==X9RenderImportHost?"import":"allocate");
    X9RenderBuffer reply={X9_RENDER_ABI,handle,handle,request.flags,request.bytes};

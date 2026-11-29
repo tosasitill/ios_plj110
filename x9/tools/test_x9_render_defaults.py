@@ -131,5 +131,19 @@ class RenderScopePreFixTests(unittest.TestCase):
         self.assertIn('cache-scope-hold', src)
 
 
+    def test_pressure_notes_default_on(self):
+        """2026-11-29: the client gets NOTE_MEMORYSTATUS_PRESSURE_WARN at 3/4
+        of its budget and CRITICAL on a soft refusal, through the targeted
+        memorystatus sysctl from a kernel thread; x9_gpu_pressure=0 is the
+        exit. Rate limits are 10 s (warn) / 5 s (critical)."""
+        src = SERVICE.read_text()
+        self.assertIn('PE_parse_boot_argn("x9_gpu_pressure",&arg,sizeof(arg));enabled=arg!=0;', src)
+        self.assertIn('int arg=1;PE_parse_boot_argn("x9_gpu_pressure"', src)
+        self.assertIn('kernel_sysctlbyname("kern.memorystatus_vm_pressure_send"', src)
+        self.assertIn('context->soft_refusals++;\n     pressure_note(true);', src)
+        self.assertIn('context->allocated_bytes>=client_budget()*3/4)pressure_note(false);', src)
+        self.assertIn('critical?5000000000ULL:10000000000ULL', src)
+        self.assertIn('(critical?4u:2u)<<32', src)
+
 if __name__ == '__main__':
     unittest.main()

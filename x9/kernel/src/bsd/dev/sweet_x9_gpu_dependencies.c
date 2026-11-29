@@ -604,8 +604,8 @@ static unsigned cpu_govern(int touch,int temp,int dark) {
  return peak;
 }
 /*
- * Scheduler policy v2 glue (boot arg x9sched, default 0 = legacy v1
- * behaviour everywhere):
+ * Scheduler policy v2 glue (boot arg x9sched, default 15 = all bits;
+ * x9sched=0 = legacy v1 behaviour everywhere):
  *   bit 1: cpu_govern2() replaces the v1 per-domain decision with
  *          x9_sched_policy.h (scene targets/floors, peak-decayed util,
  *          70..95C smooth thermal cap, geometric down-steps);
@@ -614,6 +614,9 @@ static unsigned cpu_govern(int touch,int temp,int dark) {
  *          window also covers the camera scene;
  *   bit 4: CPU/GPU coordination: in load/camera scenes the GPU governor
  *          targets 70% instead of 80% util.
+ *   bit 8: interact GPU target: in the interact scene the GPU governor
+ *          targets 40% util, so the clock leaves the 858 MHz floor while
+ *          the UI animates (x9sched_gpu_target_pct).
  * Layered on the x9g bit-32 governor: with bit 32 off (or the cpufreq
  * hardware not MCUPM-enabled) everything here is inert, exactly like v1.
  * Observable via the periodic X9 SCHED line and per-domain counters.
@@ -630,7 +633,10 @@ static int sched_govern2_dark;
 
 static int sched_bit(unsigned bit) {
  if (sched_mask < 0) {
-  int v = 0;
+  /* Default 15 since 2026-11-29: bits 1/2/4 measured on boot 486 (scroll
+   * fps 32.8 -> 43.7), bit 8 the interact GPU target (not yet on device).
+   * x9sched=7 reproduces 486; x9sched=0 restores legacy v1 exactly. */
+  int v = 15;
   PE_parse_boot_argn("x9sched", &v, sizeof(v));
   sched_mask = v;
  }
@@ -651,7 +657,7 @@ void sweet_x9_sched_camera_active(int active) {
 }
 
 static void sched_setup(void) {
- if (!sched_bit(1) && !sched_bit(2) && !sched_bit(4)) {
+ if (!sched_bit(1) && !sched_bit(2) && !sched_bit(4) && !sched_bit(8)) {
   return;
  }
  for (unsigned d = 0; d < X9_NCLUSTER; d++) {
@@ -667,8 +673,8 @@ static void sched_setup(void) {
  sched_last_swap_count = __atomic_load_n(&sweet_x9_ui_swaps,
      __ATOMIC_RELAXED);
  printf("X9 SCHED: x9sched=%d cpu_policy2=%d scene_steer=%d gpu_coord=%d "
-     "(0 = legacy v1)\n", sched_mask, !!sched_bit(1), !!sched_bit(2),
-     !!sched_bit(4));
+     "gpu_interact=%d (0 = legacy v1)\n", sched_mask, !!sched_bit(1),
+     !!sched_bit(2), !!sched_bit(4), !!sched_bit(8));
 }
 
 static int sched_update_scene(int dark, int touch, unsigned gpu_util,
@@ -1090,7 +1096,7 @@ static void gov_thread(void *arg,wait_result_t result) {
    uint32_t base=st.cur_fgpu;
    if(st.cur_fstack>base)base=st.cur_fstack;
    if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
-   uint32_t wanted=(uint32_t)((uint64_t)base*util/((sched_bit(4)&&(sched_scene==X9SCENE_LOAD||sched_scene==X9SCENE_CAMERA))?70:80));
+   uint32_t wanted=(uint32_t)((uint64_t)base*util/x9sched_gpu_target_pct(sched_scene,sched_bit(4),sched_bit(8)));
    if(delta&&!dark&&wanted<opp_khz[gov_floor])wanted=opp_khz[gov_floor];
    int target=gpu_opp_at_least(wanted);
    if(!delta&&(dark||idle_ns>=250000000ull))target=slowest;
@@ -1125,7 +1131,7 @@ static void gov_thread(void *arg,wait_result_t result) {
     cpud[0].util,cpud[1].util,cpud[2].util,cpud[0].mhz[cpud[0].cur],cpud[1].mhz[cpud[1].cur],cpud[2].mhz[cpud[2].cur],
     boost_ticks,ui_ticks,cpu_mode_name(cpu_mode),dark);
    cpuoff_stat_line(now);
-   if(sched_bit(1)||sched_bit(2)||sched_bit(4))printf("X9 SCHED: scene=%s resid=%u/%u/%u/%u/%u up=%u/%u/%u down=%u/%u/%u capped=%u/%u/%u steer_mask=%d\n",
+   if(sched_bit(1)||sched_bit(2)||sched_bit(4)||sched_bit(8))printf("X9 SCHED: scene=%s resid=%u/%u/%u/%u/%u up=%u/%u/%u down=%u/%u/%u capped=%u/%u/%u steer_mask=%d\n",
     x9sched_scene_name(sched_scene),sched_scene_residency[0],sched_scene_residency[1],sched_scene_residency[2],sched_scene_residency[3],sched_scene_residency[4],
     sched_d[0].up_commits,sched_d[1].up_commits,sched_d[2].up_commits,
     sched_d[0].down_commits,sched_d[1].down_commits,sched_d[2].down_commits,

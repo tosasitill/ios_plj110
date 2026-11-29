@@ -347,4 +347,26 @@ x9sched_domain_decide(struct x9sched_domain *d,
 	return next;
 }
 
+/*
+ * GPU governor util target (divisor, percent) per scene. The governor asks
+ * for current_khz * util / target, so a lower target buys headroom: the
+ * clock settles where busy time = target. 80 is the legacy value.
+ *   coord_load (x9sched bit 4):     LOAD/CAMERA 70.
+ *   coord_interact (x9sched bit 8): INTERACT 40. Boots 485/486 scrolled at
+ *     util 54-59% pinned at the 858 MHz floor (858*55/80 is below it), with
+ *     12.3 ms of GPU execution per frame on the critical path; at 40 the
+ *     same load settles near 1.18 GHz.
+ */
+static inline unsigned
+x9sched_gpu_target_pct(int scene, int coord_load, int coord_interact)
+{
+	if (coord_load && (scene == X9SCENE_LOAD || scene == X9SCENE_CAMERA)) {
+		return 70;
+	}
+	if (coord_interact && scene == X9SCENE_INTERACT) {
+		return 40;
+	}
+	return 80;
+}
+
 #endif /* X9_SCHED_POLICY_H */

@@ -72,7 +72,7 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
 | PPM / 热管理 | 温度分级 cap，提前收敛（ppm_v3、thermal） | 85°C 起收敛，未知温度 = 开机频率 | v2：70°C 起线性收到 idle OPP（95°C）；未知温度维持开机频率 fail-safe（与 v1 一致） |
 | cpufreq-hw / FDVFS | MCUPM 管电压，内核写频率请求 | v1 已按原厂方式实现 | 不变 |
 
-## 3. 本分支落地（boot arg `x9sched`，默认 0 = 全部旧行为）
+## 3. 本分支落地（boot arg `x9sched`，2026-11-29 起默认 15；`x9sched=0` = 全部旧行为）
 
 - bit1 CPU 策略 v2：纯策略头 `x9/kernel/src/bsd/dev/x9_sched_policy.h`
   （场景目标/下限、峰值衰减 util、70–95°C 平滑热 cap、几何降频），
@@ -84,6 +84,8 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   cpu0+big+prime（0xf1），其余 = 全部（0xff）；interact/camera 同时打开
   bit128 的 prime 绑核窗口。调度器自有饥饿 failsafe 不受影响。
 - bit4 CPU/GPU 协同：load/camera 场景 GPU governor 目标 80% → 70%。
+- bit8 交互 GPU 目标（2026-11-29）：interact 场景 GPU governor 目标 80% → 40%（`x9sched_gpu_target_pct`）。485/486 滑动时 util 54–59%，但 858×55/80 低于 858 MHz 下限，GPU 始终停在下限，每帧 GPU 执行约 12.3 ms；目标 40% 时同样负载应稳定在约 1.18 GHz。属推断，尚未上机。
+- 默认值：bit1/2/4 在 486 实测（滑动帧率中位数 32.8→43.7），2026-11-29 起默认开启；`x9sched=7` 复现 486，`x9sched=0` 逐字回旧行为。尚未完成 10 分钟重度使用稳定性验收。已知缺口：interact 场景的 CPU 下限只覆盖小核（1300 MHz），大核和超大核没有下限。
 - 相机场景经 `sweet_x9_sched_camera_active()` 提示进入；当前无调用方
   （预定接入点是 `sweet_x9_camera.c` 的会话起止，本分支未动相机文件
   以免与并行相机工作冲突），接入前 camera 场景不可达，其余场景不受
@@ -96,7 +98,7 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
 
 ## 4. 上机验证清单
 
-同一候选分别以 `x9sched=0` 与 `x9sched=7` 启动对照：
+同一候选分别以 `x9sched=0`、`x9sched=7` 与默认值（15）启动对照：
 
 1. 桌面滑动 60 s：日志 scene=interact、steer_mask=0xf1；对比
    `X9 CPUFREQ:` 的 request 分布与帧时间（既有 frame 日志）。
