@@ -68,6 +68,11 @@
   **结果**：常驻泄漏减半，`le64K` 的 old30s 稳定在约 1,475（491 为 2,785）。但 268–270.5 s 出现突发：新增 1,320 个 64 KiB slab，映射数到 3,835；270.7 s 达到 3,968，触发 map-headroom，PRIV 64K/16K 分配被拒，随后 DeviceLost。突发期间这些 slab 都在使用中（不是缓存），即在途命令缓冲数 × 每个命令缓冲的 slab 数。
   **候选 `apfs-map8k-r293-r1`**：内核 `X9_RENDER_KERNEL_MAPPINGS` 与 PanVK `X9_PANVK_MAX_MAPPINGS` 均由 4096 改为 8192，页表 `table_limit` 由 1152 改为 2304（backing 上限约 36 MiB）。context 与 `RenderKernelContext` 均为堆分配（IOMallocZero），每进程约多占 1 MB。render 套件新增“两侧上限一致”断言，现为 13/13。插件 r293（runtime 用 r292 树，36 补丁）payload 53,440,512 B，identity `8c148c9c…` 与 allowlist 一致，镜像 17,797,120 B，构建均 exit 0。mailbox 须写入 r293。logger 保持运行。
 
+  **493 实机**（同日，`a3573c61`）：经授权，用户手动进入 fastboot，核对三项后封存 `~/492.txt`（16,127,821 B）。刷 Android、写入 r293 mailbox（53,440,512 B 逐段读回）、回 bootloader 并再次核对三项，启动唯一 logger `~/493.txt`（会话 94177），刷入 `apfs-map8k-r293-r1` 并 reboot，以上均 exit 0。6.747 s r293 激活。用户报告卡死。
+  **GPU 内存线已稳住**：全程无 DeviceLost、无 backboardd CRASH、无 PANVK FAILED。231.3 s 时 backboardd 映射 3,879/8,192，887 MiB，soft=13，`le64K=0/3026/0(0/2942/0)`。挂死前 10 s 帧率 49–58 fps。
+  **卡死是内核级整机挂死**：日志停在 231.998 s，之后 USB 日志请求报 libusb -7，主机判定 disconnected，Mac 仍枚举为 iPhone。等待 20 s 无新数据，**lockup 检测器没有任何报告送出**（只有 armed 一行），说明当时可能没有 CPU 在处理定时器中断，或者应急 EP0 在 mux 模式下无法送出。与 445/451–453/479/483 同型。挂死前最后 1 s 的子系统各次不同（493 为 CELL WDS 与 PANVK，483 为 WIFI RADIO，479 只有 TOUCH），没有共同诱因。
+  推断：TOPRGU 启动时 MODE=0x17d，其中 bit3（IRQ 模式）置位，超时只产生中断而不复位，所以挂死后设备永不自动重启。下一步建议让 TOPRGU 进入复位模式，挂死后自动复位，回 Android 读取 MTK lastpc/pstore（slide=0，PC 可直接对照符号）。设备保持挂死状态，logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
