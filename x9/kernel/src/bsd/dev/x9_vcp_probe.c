@@ -1,6 +1,7 @@
 /* P0 read-only VCP residency + MM-SMMU owner probe (hevc-ios-bridge.md §5.1/§9).
  * x9_vcp_probe=<1..600>: report at init and once more after <N> seconds.
- * x9_vcp_probe_tcm=1 additionally reads VCP SRAM (default off: SRAM access
+ * x9_vcp_probe_dram=1 reads the VCP DRAM carveout (default off: the AP
+ * aborts on it, boot 496). x9_vcp_probe_tcm=1 additionally reads VCP SRAM (default off: SRAM access
  * while the tinysys domain state is unproven is the one untested bus class).
  * NEVER writes a register, votes power, issues SMC/HVC, resets or clears a
  * mailbox bit. Every mapping is transient and unmapped after the report.
@@ -122,7 +123,7 @@ static void report(const char *when)
     uint32_t ack[2], sta[2], backup[2], pwr, gpr[2][3][2], halt[2][2];
     uint32_t mbox[5], smmu[15];
     int have_h = handoff(&h) == 0, tcm_ok = 0;
-    int dram_match, mm_on, cfg_sane = 0;
+    int dram_match, dram_read, mm_on, cfg_sane = 0;
     vm_offset_t m;
     lck_mtx_lock(&vcp_probe_lock);
     printf("X9 VCP PROBE %s: read-only; no writes/votes/SMC/reset; handoff=%s tcm_optin=%d\n",
@@ -148,18 +149,27 @@ static void report(const char *when)
         printf("X9 VCP PROBE %s: vcp_pwr_ack(%llx)=%x (raw, semantics unproven)\n",
             when, (unsigned long long)VCP_PWR_ACK_PA, pwr);
     } else pwr = 0;
-    /* Reserved no-map DRAM: normal memory, safe regardless of MM state. */
-    m = probe_map(VCP_DRAM_CARVEOUT, 0x1000);
-    if (m) { words16(m, 0, dram_base); probe_unmap(m, 0x1000); }
-    else memset(dram_base, 0, sizeof(dram_base));
-    m = probe_map(VCP_DRAM_CARVEOUT + VCP_DRAM_STAGING, 0x1000);
-    if (m) { words16(m, 0, dram_pay); probe_unmap(m, 0x1000); }
-    else memset(dram_pay, 0, sizeof(dram_pay));
-    dram_match = match16(dram_pay, sig_dram);
-    log16(when, "dram@bd200000", dram_base);
-    log16(when, "dram@bd400000", dram_pay);
-    printf("X9 VCP PROBE %s: dram payload signature %s\n", when,
-        dram_match ? "MATCH (RV55_A_dram 200294bc...)" : "MISMATCH/absent");
+    /* VCP reserved DRAM is NOT readable from the AP: boot 496 took a
+     * synchronous data abort inside report() on the first load from the
+     * ml_io_map window of 0xbd200000 (x10=0xbd200008, far=the window),
+     * consistent with EMI MPU protection of the tinysys carveout. Opt-in
+     * only (x9_vcp_probe_dram=1); by default the verdict uses core state. */
+    dram_read = sweet_x9_arg("x9_vcp_probe_dram", 0) == 1;
+    memset(dram_base, 0, sizeof(dram_base));
+    memset(dram_pay, 0, sizeof(dram_pay));
+    dram_match = 0;
+    if (dram_read) {
+        m = probe_map(VCP_DRAM_CARVEOUT, 0x1000);
+        if (m) words16(m, 0, dram_base);
+        m = probe_map(VCP_DRAM_CARVEOUT + VCP_DRAM_STAGING, 0x1000);
+        if (m) words16(m, 0, dram_pay);
+        dram_match = match16(dram_pay, sig_dram);
+        log16(when, "dram@bd200000", dram_base);
+        log16(when, "dram@bd400000", dram_pay);
+        printf("X9 VCP PROBE %s: dram payload signature %s\n", when,
+            dram_match ? "MATCH (RV55_A_dram 200294bc...)" : "MISMATCH/absent");
+    } else
+        printf("X9 VCP PROBE %s: dram not read (AP access aborts; opt-in x9_vcp_probe_dram=1)\n", when);
     memset(tcm, 0, sizeof(tcm));
     memset(mbox, 0, sizeof(mbox));
     memset(smmu, 0, sizeof(smmu));
@@ -245,7 +255,14 @@ static void report(const char *when)
      * the primary discriminator; TCM is corroboration only when opted in. */
     if (!mm_on || !have_h)
         printf("X9 VCP PROBE %s: residency UNKNOWN (VCP bus not read)\n", when);
-    else if (!dram_match)
+    else if (!dram_read) {
+        const char *cores = core_halted(halt[0][0], halt[0][1], h.twohart[0]) &&
+            core_halted(halt[1][0], halt[1][1], h.twohart[1]) ? "both cores halted/in-reset (B or C)" :
+            core_running(halt[0][0], halt[0][1], h.twohart[0]) ||
+            core_running(halt[1][0], halt[1][1], h.twohart[1]) ? "a core is not halted (A: running)" :
+            "core state indeterminate";
+        printf("X9 VCP PROBE %s: residency by core state only: %s; DRAM payload unread\n", when, cores);
+    } else if (!dram_match)
         printf("X9 VCP PROBE %s: residency state C: DRAM payload absent/mismatch (not loaded, or overwritten)\n", when);
     else if (core_halted(halt[0][0], halt[0][1], h.twohart[0]) &&
              core_halted(halt[1][0], halt[1][1], h.twohart[1]))
