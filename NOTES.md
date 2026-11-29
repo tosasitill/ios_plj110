@@ -45,6 +45,9 @@
 
   **映射余量修复候选 `apfs-map-headroom-r1`**（同日，基线 `c063fa42`，用户要求“查完直接刷”）：内核在分配和导入时，若 `mapping_count+128 ≥ 4096` 或空闲页表 `< 64`（新增 `x9_render_vm_tables_free`），就以可恢复的 `kIOReturnNoMemory` 拒绝，记录 `X9 RENDER MEM: map-headroom … tables_free=`，LIVE 行加 `headroom=`，可用 `x9_gpu_map_headroom=0` 关闭。这样失败停在 PanVK 已经当作可恢复处理的分配阶段，不会再走到会导致致命失败的 Map。已知局限：常驻（attached）地址空间仍不回收空页表，一旦触到页表余量线，之后的新分配可能长期被拒（可恢复，但会画不全）。根治需要在 TLB 失效保护下做常驻回收，或让 PanVK 在批内首个 Map 失败时按可恢复处理，均未做。压力通知改为默认关（`x9_gpu_pressure=1` 才开启），因为 487 证明送不到。GPU 交互提频与 `x9sched=15` 保持不变。render 套件 12/12（压力通知断言改为 opt-in，新增 headroom 断言），sched/heap aging/limits/lockup 均通过，`git diff --check` exit 0。`x9/out/apfs-map-headroom-r1/boot.img` 17,797,120 B，内核/预链接/打包 exit 0，新代码无新增告警，参数与 487 相同，插件仍为 r290。
 
+  **488 实机**（同日，`f774b00f`）：经授权，用户手动进入 fastboot，主机核对三项后封存 `~/487.txt`（17,893,286 B）。启动唯一 logger `~/488.txt`（会话 86976），`fastboot flash boot_b x9/out/apfs-map-headroom-r1/boot.img` 及 reboot 均 exit 0。用户报告“还是卡”。日志显示：49.175 s backboardd 首次触发软预算（893 MiB，soft=9），此后 2 s 窗口内分别新增 900 次（247 MiB）和 1,336 次（369 MiB）分配，映射数 1,948→3,968。51.037 s 起 map-headroom 拒绝（tables_free=666，瓶颈是映射表而非页表）。此后所有 LIVE 窗口均为 `alloc=0 rel=0`：既分配不到也不释放，old30s 87→595 MiB；帧率由 57 降到 0（56–75 s 只有零星帧）。全程无 DeviceLost/PANVK FAILED，即 headroom 修复把致命失败变成了停滞。
+  推断：软预算只拒 ≥4 MiB 的块，迫使 metal2vulkan 改为逐资源小分配，几秒内打满 4,096 项映射表。下一个单变量候选是 `apfs-budget2g-r1`：488 内核源码不变，boot-args 改为加 `x9_gpu_client_mb=2048`，并去掉 `x9t x9gt=1`（600/607 B），`boot.img` 17,797,120 B，exit 0。iOS 可用 RAM 为 `0x26f2a0000`（约 9.7 GiB）。用来验证 backboardd 的工作集是否在 2 GiB 以内封顶。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
