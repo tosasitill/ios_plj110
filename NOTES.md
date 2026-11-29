@@ -4,6 +4,18 @@
 
 ## 1. 当前状态
 
+- **强制自动亮度候选 R1**（2026-11-29，基线 `e0a36342`，源码 `10eb94cd`）：482 的 APFS Data 在 2.658 s 临时挂载成功，3.966 s 旧 seed 只确认键存在，未读取其布尔值。新增 `x9_cb_seed=2`，PID 1 在 Data 已挂载的窗口将标准 XML 或二进制 CoreBrightness plist 的根键 `DisplayBrightnessAuto` 设为 true。二进制修改保留其他键和共享布尔对象，沿用原文件备份和原子替换，已为 true 仅记日志。默认模式同前，`=0` 禁用。CoreBrightness 的 MobileGestalt ALS 能力门控独立存在，482 未证实实际取值。下轮先核对 `X9 CB SEED: DisplayBrightnessAuto` 的原值和结果，再对照遮挡/照射时的 ALS lux 与面板背光。
+
+  `python3 -I x9/display/test_autobright_seed.py` 15/15，`git diff --check` exit 0。沿用 482 Finder 配置和 APFS 清单，内核、预链接、打包均 exit 0。镜像 `x9/out/apfs-force-auto-brightness-r1/boot.img` 17,813,504 B，预链接 71,430,144 B。无设备操作。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-force-auto-brightness-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/finder-connect-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 --boot-arg x9_cb_seed=2
+  ```
+
 - **482 / 环境光传感器复核**（2026-11-29，源码 HEAD `32851dce`，实机镜像源码 `0f10a516`）：只读 `rg -ni 'TCS3720|X9 ALS|X9 PROX|ambient-light|DetectionMode|CoreBrightness|X9 CB SEED|X9 MGWIPE|SCP.*READY' ~/482.txt` exit 0，采集快照 3,371,717 B，末尾 231.764 s。1.256 s 注册 ALS IOHID 服务，4.175 s SCP READY，4.801 s 枚举 AMS TCS3720 type 116，4.842 s ENABLE 成功，4.895–6.854 s 向 IOHID 派发 MTK 实测 45、4、3、18、3、0 lux。源码确认派发日志按序号和照度跳变限频，末条记录不能判定停报。CoreBrightness 偏好含 `DisplayBrightnessAuto` 键，现有日志未验证其值、用户态消费、开关显示或背光随照度变化。无设备操作。
 
 - **Core B 生命周期候选**（2026-11-29，基线 `6fb8cd57`，源码 `1d80207d`）：按原厂双核顺序，新增 `x9_dsp_dual=1` Gate。FDT 资格通过才注册 B mbox2/3，现有管理员 `dsp-boot` 在 A 真 READY 后借共享票据启动 B。B 独立校验 READY/core ID/代际，仅提交 core-local START/STOP，B 停止和退还引用之前 A 不 reset/off。B STOP 失败保留票据。SLB 与完整固件运行时仍未接齐，不能用 READY 推断 PCM。开启 Gate 不会自动启动 DSP，试验镜像关闭媒体扬声器和开机麦克风自检供管理员操作，去掉 Gate 保持原 A 路径。
