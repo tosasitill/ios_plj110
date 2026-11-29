@@ -7,6 +7,32 @@ plugins r289, source `bd6e676c`), **CODE** = read from the tree,
 
 ## Verdict
 
+**Revised after boot 485 (labelled scenes, encode timing): go by the
+pre-registered criterion, with one control before Phase 1.**
+
+Translation (encode inside metal2vulkan calls + commit→vkQueueSubmit) is the
+largest single item of the measured serial chain:
+
+- 49% in desktop scrolling (17.7 of 36.3 ms)
+- 55% in app open/close (14.6 of 26.4 ms)
+
+Encode per command buffer measured 15.5 ms and 11.1 ms. The Phase 0
+threshold was 10.1 ms, so both scenes pass. The static desktop produced only
+4 command buffers in 46 s, so it carries no weight either way.
+
+The control is needed because the measurement ran with the CPU governor
+parked at 500 MHz on the big and prime clusters. Translation is pure CPU
+work, so it scales with clock. If encode falls below ~10 ms per command
+buffer with scheduler policy v2 on (`x9sched=7`, a single-variable boot-arg
+change), translation stops being the majority and the case for a native
+path weakens accordingly.
+
+The first verdict below (no-go, 484) was wrong in direction because the
+encode phase was unmeasured. It is kept for the record.
+
+### First verdict (484, superseded)
+
+
 **No-go for now.** In the measured part of the per-frame chain, the
 translation layer accounts for about 14% (2.0 of 14.1 ms). The largest items
 are elsewhere: the wait for GPU completion, CPU cache maintenance and the CPU
@@ -152,3 +178,75 @@ source in what was read.
 3. **Scenes were not labelled.** The brief's three scenes (static desktop,
    desktop scroll, app-open animation) need a session where the user performs
    each at announced times. The touch split above is only an approximation.
+
+## Remeasurement, boot 485 (2026-11-29)
+
+**Setup.** DEVICE `~/485.txt`, candidate `apfs-phase0-r290-r1` (plugins r290,
+source `0e400275`). Boot-args were 484's plus `x9t x9gt=1`.
+
+- New counter `X9 FRONTEND encode`: wall time inside the frontend's 42
+  runtime encode call sites, plus command buffer creation→commit.
+- `x9gt=1` splits kernel `wait` into GPU pickup / execution / notice.
+
+**Scenes.** The user announced each scene in chat. Device time was read from
+the live log at each message:
+
+| Scene | Device time |
+|---|---|
+| static | 180.3–226.0 s |
+| scroll | 226.0–270.8 s |
+| app open/close | 270.8–291.4 s |
+
+The app scene is about 20 s. 2-s window lines are assigned to the window
+they close.
+
+| per command buffer / job | static | scroll | app open |
+|---|---|---|---|
+| command buffers/s (backboardd) | 0.1 | 29.4 | 28.0 |
+| encode calls per cb | 151 | 535 | 446 |
+| **encode inside runtime calls** | 6.9 ms | **15.5 ms** | **11.1 ms** |
+| creation→commit wall | 23.5 ms | 19.8 ms | 18.1 ms |
+| commit→vkQueueSubmit | 2.7 ms | 2.2 ms | 3.5 ms |
+| encode CPU per second | 1 ms | 456 ms | 311 ms |
+| kernel pre+post cache | 0.4 ms | 2.9 ms | 2.6 ms |
+| kernel wait | 0.7 ms | 12.2 ms | 5.9 ms |
+| of which GPU execution (GPUTS) | 0.7 ms | 12.1 ms | 5.8 ms |
+| GPU pickup / notice | 23 / 37 µs | 24 / 93 µs | 28 / 77 µs |
+| display CPU copy | 4.5 ms | 3.3 ms | 3.1 ms |
+| presented fps median (min) | 2.4 | 32.8 (20.4) | 29.2 (13.4) |
+| swap→present latency avg / max | 1.2 / 25.7 ms | 18.0 / 44.1 ms | 13.4 / 39.5 ms |
+| texture OutOfMemory refusals | 1 | 17 | 634 |
+
+**Shares of the serial chain** (encode + submit + kernel job + copy):
+
+| Scene | Chain | Translation | GPU execution | Cache maintenance | Display copy |
+|---|---|---|---|---|---|
+| scroll | 36.3 ms | 49% | 33% | 8% | 9% |
+| app open | 26.4 ms | 55% | 22% | 10% | 12% |
+
+**Readings.**
+
+- Nearly all of the kernel's `wait` is real GPU execution: pickup and notice
+  stay under 0.1 ms. The completion poll is not a cost.
+- The per-call cost averages ~29 µs in scroll: 535 calls in 15.5 ms. The CPU
+  requests in these windows were mostly 500–1300 MHz on the little cluster
+  and 500 MHz on big/prime.
+- Creation→commit exceeds the encode time by 2–8 ms. That is CoreAnimation's
+  own CPU between calls.
+- The instrumentation adds two clock reads per call, about 1,070 reads per
+  scroll cb, well under 0.1 ms.
+
+**Limits.**
+
+- The chain is a serial sum. The frontend overlaps encode of frame N+1 with
+  GPU work of frame N, so the shares rank costs but do not add up to the
+  frame interval: 34 ms at 29.4 cb/s.
+- The GPU execution share would also shrink with a higher GPU clock.
+  The governor ran at idx 44 (858 MHz) in most windows.
+
+**Next.** Boot the same candidate with `x9sched=7` added, then repeat the
+three scenes. This is a boot-arg-only change: 599/607 B, same kernel source
+and plugins.
+
+- Encode per cb still above ~10 ms with real clocks: Phase 1 proceeds.
+- Encode well below that: re-rank before building anything.
