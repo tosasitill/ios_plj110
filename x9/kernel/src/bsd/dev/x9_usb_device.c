@@ -708,9 +708,8 @@ static int halt_endpoint(struct endpoint *e, unsigned halt)
     W(csr0(e), value); e->halted = halt;
     return 0;
 }
-static void setup(void)
+static void setup_packet(const uint8_t s[8])
 {
-    uint8_t s[8]; x9_mtu3_fifo_read(s, 8);
     unsigned type=s[0], req=s[1], value=s[2]|(unsigned)s[3]<<8,
              index=s[4]|(unsigned)s[5]<<8, n=s[6]|(unsigned)s[7]<<8, count=0;
     phase = CTRL_IDLE; sent = 0; wanted = n;
@@ -772,6 +771,43 @@ static void setup(void)
     if (error) { fault(error,0); stall(n ? 0 : SETUP); return; }
     if (!n) { W(EP0,epcsr()|SETUP|DATAEND); return; }
     length=count<n ? count:n; W(EP0,epcsr()|SETUP|BIT(20)); phase=CTRL_IN; transmit();
+}
+static void setup(void) { uint8_t s[8]; x9_mtu3_fifo_read(s, 8); setup_packet(s); }
+
+/* Lockup detector support (osfmk/arm64/x9_lockup.inc, x9/lockup/README.md).
+ * The worker stores its loop time here; the detector reads it from timer
+ * interrupt context. When the worker has not looped for seconds the detector
+ * calls emergency_pump(): a lock-free EP0 subset that keeps the host's log
+ * requests answered so its report can leave the device. Only descriptor,
+ * GET_STATUS/GET_CONFIGURATION and log-frame requests are served; every other
+ * request (SET_*, bootloader, halts) stalls, and no data endpoint, DMA or
+ * mutex is touched. Bus resets only rearm EP0. */
+extern void x9_lockup_usb_attach(volatile uint64_t *, void (*)(uint64_t));
+static volatile uint64_t worker_beat;
+static void emergency_setup(void)
+{
+    uint8_t s[8]; x9_mtu3_fifo_read(s, 8);
+    unsigned type=s[0], req=s[1], n=s[6]|(unsigned)s[7]<<8;
+    int ok = (type == 0x80 && (req == 6 || req == 8 || req == 0)) ||
+        (type == 0xc0 && ((req == X9LOG_BATCH_REQ && n == X9LOG_BATCH_FRAME) || (req == X9LOG_REQ && n == 64)));
+    if (!ok) { phase = CTRL_IDLE; stall(n ? 0 : SETUP); return; }
+    setup_packet(s);
+}
+static void emergency_pump(uint64_t deadline)
+{
+    while (mach_absolute_time() < deadline) {
+        uint32_t common=R(0x241c); if (common) W(0x241c,common);
+        if (common & (BIT(2)|BIT(5))) { phase=CTRL_IDLE; sent=0; W(0x800,R(0x800)&~(0x7fu<<24)); W(EP0,64); }
+        uint32_t isr=R(0x80);
+        if (!(isr & 0x10001u)) continue;
+        W(0x80,isr & 0x10001u); uint32_t csr=R(EP0);
+        if (isr & BIT(16)) { phase=CTRL_IDLE; sent=0; }
+        if (csr & SENTSTALL) { W(EP0,(csr & ~(EP0_W1C|STALL))|SENTSTALL); phase=CTRL_IDLE; csr=R(EP0); }
+        if (csr & SETUP) { if (R(0x108)!=8) stall(SETUP); else emergency_setup(); }
+        else if ((phase==CTRL_IN || phase==CTRL_IN_END) && !(csr & TX)) {
+            if (phase==CTRL_IN_END) { W(EP0,epcsr()|DATAEND); phase=CTRL_IDLE; } else transmit();
+        }
+    }
 }
 static void poll(void)
 {
@@ -903,7 +939,9 @@ static void worker(void *arg, wait_result_t why)
     W(0x2404,R(0x2404)|BIT(6));
     printf("X9 USB: MTU3 USB2 ECM%s ready, GIC INTID533 polled, QMU36 version=%#x; EP0 log retained\n",st.raw_enabled?"+private bulk":"",version);
     if (mux_profile) printf("X9 USB MUX: usbmux profile armed (x9_usb=3); no ue0; USB identity source=%s length=%zu\n", mux_id_source, strlen(description.serial));
+    x9_lockup_usb_attach(&worker_beat, emergency_pump);
     for (;;) {
+        worker_beat = mach_absolute_time();
         bus_poll(); /* completes even if the hardware was isolated */
         lck_mtx_lock(&usb_lock); unsigned off = st.reserved & X9_USB_BUS_FORCED_OFF; lck_mtx_unlock(&usb_lock);
         if (!failed && !off) poll();

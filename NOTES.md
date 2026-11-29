@@ -12,6 +12,16 @@
 
   **483 整机卡死**：用户报告卡死，日志在 269.042 s 中断，此前最后一条事件为 268.858 s backboardd 13 MB 分配成功。最后一个窗口 268.405–268.409 s 显示 GPU 66 个作业、failed=0、29.5 fps、0 丢帧、enqueued=completed=6794，温度 65 °C。全程无 panic、DeviceLost、submission uncertain、CSF/MMU fault 或硬预算拒绝。此时 CoolMarket 在运行，软预算累计 528 次（可恢复），old30s 达 707 MiB。之后设备仍以 iPhone 身份枚举，但 USB 日志请求 libusb -7/-1 超时，usbmuxd 0 台，判断为内核级挂死。与 445/451/452/453/479 的无 panic 整机挂死同型，其中 479 GPU 未启用，因此现有证据不能归因于 GPU。现有手段无法取证：SweetWatchdog 只接受签到、从不复位；shim 读取上次启动 console 尾部的代码已 `#if 0`（diag8 判定不可靠），设备不会自行复位，也不会留下现场。用户手动进入 fastboot，主机只读确认唯一 fastboot、`is-userspace: no`、`current-slot: b`，停止 logger 并封存 `~/483.txt` 5,995,426 B，未重启。下一步要补挂死取证：软 lockup 检测（定时打印各核 PC 与持锁）或启用硬件看门狗，使挂死能复位并留下 TOPRGU/pstore 记录。
 
+  **lockup 检测候选 R1**（同日，分支 `feat/lockup-detector`，基线 `3dea08d0`）：新增 `x9/kernel/src/osfmk/arm64/x9_lockup.inc`，由 `sleh.c` 包含；纯判定头为 `x9_lockup_policy.h`。每次中断记录本核最后中断时间。定时器中断还记录被中断的 PC/LR、模式、线程和栈（最多 12 帧，只在本线程内核栈内回溯）。每核有 500 ms 的 `TIMER_CALL_LOCAL` 心跳。判定规则：其他核 ≥3 s 无中断报 HARD，附该核最后一次采样并补发 no-op IPI；同一非 idle 线程连续 ≥4 s 在内核态且未切换报 SOFT；USB 日志线程 ≥3 s 未循环报 USB，附其保存栈和 wait_event。之后由中断上下文提供无锁 EP0 应急服务，只答描述符、GET_STATUS/GET_CONFIGURATION 和日志帧，其余一律 STALL。mode 3/0 两个 worker 均已接入，mode 0 应急时屏蔽重启进 bootloader 的请求。输出绕过 printf 锁直接写日志环，并镜像到 pstore。`x9_lockup` 默认 3（bit1 检测，bit2 应急泵），`=0` 全部关闭，不占 boot-args 空间。主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/lockup/test_lockup_policy.py` 1/1（判定头），`git diff --check` exit 0。中断路径和 EP0 应急泵只能实机验证。下列命令内核、预链接、打包均 exit 0，新代码无新增告警。插件 allowlist 仍为 r289，无需写 mailbox。镜像 `x9/out/apfs-lockup-r1/boot.img` 17,817,600 B，预链接 71,430,144 B，参数与 483 相同。无设备操作。上机先看 `X9 LOCKUP: armed`，卡死后看 HARD/SOFT/USB 行及各核表，读法见 [lockup README](x9/lockup/README.md)。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-lockup-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/finder-connect-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3
+  ```
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
     x9/build/build.py plugins --revision 289 --panvk full \
