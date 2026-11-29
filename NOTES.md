@@ -64,6 +64,10 @@
   **修复 `0106-x9-bound-spare-command-pools.patch`**：备用池最多 16 个，超出的最旧池走拆设备时同一条 `release_in_section` 路径销毁，PanVK 随之释放其全部 BO。`build-general-metal.py` 的补丁序列加入 0106。用 `cp -cR` 克隆 gpu-m3 树得到 `metal2vulkan-963f-r292`，校验原戳为 35 补丁后打上 0106，并按脚本算法写入 36 补丁戳。
   **构建（均 exit 0）**：插件 r292，payload 53,440,512 B，identity `be6800f5…` 与 allowlist 一致，“36 patches (stamp ok)”。候选 `x9/out/apfs-spares-r292-r1/boot.img` 17,797,120 B，参数同 491。render 12/12、heap aging 6/6。mailbox 须写入 r292。
 
+  **492 实机**（同日，`88a6721e`）：经授权，用户手动进入 fastboot，核对三项后封存 `~/491.txt`（16,546,219 B），随后刷 Android、写入 r292 mailbox（53,440,512 B 逐段读回）、`adb reboot bootloader`、核对三项、启动唯一 logger `~/492.txt`（会话 91907）并刷入 `apfs-spares-r292-r1`，以上均 exit 0。8.485 s 显示 r292 已激活。用户报告卡死。
+  **结果**：常驻泄漏减半，`le64K` 的 old30s 稳定在约 1,475（491 为 2,785）。但 268–270.5 s 出现突发：新增 1,320 个 64 KiB slab，映射数到 3,835；270.7 s 达到 3,968，触发 map-headroom，PRIV 64K/16K 分配被拒，随后 DeviceLost。突发期间这些 slab 都在使用中（不是缓存），即在途命令缓冲数 × 每个命令缓冲的 slab 数。
+  **候选 `apfs-map8k-r293-r1`**：内核 `X9_RENDER_KERNEL_MAPPINGS` 与 PanVK `X9_PANVK_MAX_MAPPINGS` 均由 4096 改为 8192，页表 `table_limit` 由 1152 改为 2304（backing 上限约 36 MiB）。context 与 `RenderKernelContext` 均为堆分配（IOMallocZero），每进程约多占 1 MB。render 套件新增“两侧上限一致”断言，现为 13/13。插件 r293（runtime 用 r292 树，36 补丁）payload 53,440,512 B，identity `8c148c9c…` 与 allowlist 一致，镜像 17,797,120 B，构建均 exit 0。mailbox 须写入 r293。logger 保持运行。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

@@ -14,7 +14,7 @@ void x9_sync_drain(struct util_sync_provider *);   /* X9PanVKSync.c */
  * X9_RENDER_KERNEL_MAPPINGS (4096). With 1024, backboardd filled this table
  * after a minute of animations and the whole device was failed (DeviceLost).
  * Against an older kernel the kernel's own limit still refuses cleanly. */
-#define X9_PANVK_MAX_MAPPINGS 4096u
+#define X9_PANVK_MAX_MAPPINGS 8192u /* matches X9_RENDER_KERNEL_MAPPINGS since 2026-11-29 (boot 492) */
 struct x9_dev {
  struct pan_kmod_dev base;
  struct X9RenderConnection *connection;

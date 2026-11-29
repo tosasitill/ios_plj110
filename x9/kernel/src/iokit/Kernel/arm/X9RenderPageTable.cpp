@@ -7,7 +7,7 @@
 namespace {
 /* Same table/leaf descriptor contract as pan168 SweetX9CSF.cpp. */
 constexpr uint64_t pa_mask=0x000000fffffff000ULL;
-constexpr unsigned table_limit=1152; /* bounded sparse tables; backing <=18MiB */
+constexpr unsigned table_limit=2304; /* bounded sparse tables; backing <=36MiB (doubled with the 8192 map table, 492) */
 struct Table { IOBufferMemoryDescriptor *memory; uint64_t *entries,pa; bool dirty; };
 }
 struct X9RenderPageTable { Table tables[table_limit]; unsigned count; bool attached; };

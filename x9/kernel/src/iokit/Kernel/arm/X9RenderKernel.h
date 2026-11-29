@@ -11,7 +11,12 @@
  * 1024, backboardd's PanVK filled its table at 65 s (~900 BOs: write-combined
  * BOs, many small private ones, plus ~200 IOSurface imports) and lost the
  * device. A plugin built with a larger table can now use up to this many. */
-#define X9_RENDER_KERNEL_MAPPINGS 4096u
+/* 8192 since 2026-11-29 (boot 492): even with PanVK free-list trimming and
+ * bounded metal2vulkan spare pools, backboardd kept ~2,400 live mappings and a
+ * burst of in-flight command buffers added 1,320 CPU-mapped 64-KiB PanVK slabs
+ * in 2 s, reaching the 4,096 ceiling; a refused private slab then lost the
+ * device. PanVK (X9_PANVK_MAX_MAPPINGS) must match. */
+#define X9_RENDER_KERNEL_MAPPINGS 8192u
 /* Allocation/import refuses (recoverable NoMemory) before a later Map could
  * fail fatally: keep this many mapping entries and page tables free (487). */
 #define X9_RENDER_MAPPING_HEADROOM 128u

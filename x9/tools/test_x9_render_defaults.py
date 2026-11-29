@@ -158,5 +158,18 @@ class RenderScopePreFixTests(unittest.TestCase):
         self.assertLess(refuse, slot, 'headroom check must run before a handle is published')
         self.assertIn('return kIOReturnNoMemory;', src[refuse:slot])
 
+    def test_map_table_limits_match(self):
+        """492: the kernel map table and PanVK's own table must be the same
+        size (8192); page tables doubled with them (2304)."""
+        import re
+        hdr = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9RenderKernel.h').read_text()
+        pvk = (ROOT / 'x9/metal/General/panvk/X9PanVKMemory.c').read_text()
+        pt = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9RenderPageTable.cpp').read_text()
+        k = int(re.search(r'#define X9_RENDER_KERNEL_MAPPINGS (\d+)u', hdr).group(1))
+        p = int(re.search(r'#define X9_PANVK_MAX_MAPPINGS (\d+)u', pvk).group(1))
+        self.assertEqual(k, 8192)
+        self.assertEqual(k, p)
+        self.assertIn('constexpr unsigned table_limit=2304;', pt)
+
 if __name__ == '__main__':
     unittest.main()
