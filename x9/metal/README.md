@@ -9,7 +9,7 @@ sessions, CSG slots, parked render groups, async submission, live map/unmap and
 IOSurface-lock-driven CPU cache maintenance.
 
 Plugins ship through the [`../mailbox/README.md`](../mailbox/README.md); the current
-generated allowlist is revision **291** (2026-11-29: x9t encode timing + PanVK BO-pool trim; not yet staged).
+generated allowlist is revision **292** (2026-11-29: x9t encode timing, PanVK BO-pool trim, bounded spare command pools).
 Historical 17–22 fps, fixed
 1716 MHz and 6–15 ms per-job figures belong to older captures and must not be
 presented as current performance.

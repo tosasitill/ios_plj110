@@ -1,0 +1,37 @@
+diff --git a/crates/metal2vulkan-runtime/src/spares.rs b/crates/metal2vulkan-runtime/src/spares.rs
+--- a/crates/metal2vulkan-runtime/src/spares.rs
++++ b/crates/metal2vulkan-runtime/src/spares.rs
+@@ -345,7 +345,22 @@
+     ) {
+         pool.recording = !settled;
+         pool.stock(device);
+-        keep_command_pool(&mut lock(&self.command_pools), pool);
++        // X9 (boot 491): spare pools are never reset as they are given back, so each keeps
++        // every PanVK private BO its largest command buffer recorded. backboardd held 2,785
++        // CPU-mapped 16-64 KiB BOs, all older than 30 s, which filled the X9 kernel's 4,096-entry
++        // per-client map table and its 1 GiB budget. Keep at most `X9_SPARE_COMMAND_POOLS`
++        // spares and release the oldest past them (as at teardown): PanVK frees a destroyed
++        // pool's BOs. The NVIDIA destroy hang that removed the old bound does not apply here.
++        let past: Vec<vk::CommandPool> = {
++            let mut pools = lock(&self.command_pools);
++            keep_command_pool(&mut pools, pool);
++            let over = pools.len().saturating_sub(X9_SPARE_COMMAND_POOLS);
++            pools.drain(..over).map(|pool| pool.raw).collect()
++        };
++        for raw in past {
++            // SAFETY: a spare: nothing of it is pending, and nothing else holds it.
++            unsafe { release_in_section(device, raw) };
++        }
+     }
+ 
+     /// Begin a primary ahead in the spare command pool `raw` of `device`, where it is still a
+@@ -475,6 +490,9 @@
+ 
+ /// Keep `pool` among the spare command pools `pools`, newest last: every one, however many
+ /// command buffers it made and however many spares there are (the module docs).
++/// The most spare command pools a device keeps (X9; [`Spares::give_command_pool`]).
++pub(super) const X9_SPARE_COMMAND_POOLS: usize = 16;
++
+ pub(super) fn keep_command_pool(pools: &mut Vec<CommandPool>, pool: CommandPool) {
+     pools.push(pool);
+ }

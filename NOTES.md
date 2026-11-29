@@ -59,6 +59,11 @@
   **修复 `14-panvk-bo-pool-trim.patch`**：reset 时每条空闲链表最多保留 32 个，其余 `panvk_priv_bo_unref`，走现有的“解除 VA 映射再释放”路径。补丁已加入两个 PanVK 构建脚本，完整构建脚本顺带补上缺失的 13。
   **构建（均 exit 0）**：插件 r291，payload 53,420,032 B，identity `d11ff353…` 与 allowlist 一致；补丁“Applied”且 `panvk_mempool.c` 无新告警，runtime diffstat 不变。候选 `x9/out/apfs-boptrim-r291-r1/boot.img` 17,797,120 B，参数同 490（含 LIVE-SHAPE 诊断、默认 1 GiB、x9sched 15）。render 12/12、heap aging 6/6、limits 2/2、sched 1/1、lockup 1/1。**mailbox 仍为 r290**，上机须先回 Android 写入 r291 mailbox，否则 GPU 关闭。logger 保持运行。
 
+  **491 实机**（同日，`28bc5dc2`）：经授权，用户手动进入 fastboot，主机核对三项后封存 `~/490.txt`（9,598,118 B）。刷 Android 恢复镜像并重启，exit 0。确认 PLJ110/`_b`/boot_completed=1/root 后，`update.py` 写入 r291（53,420,032 B，逐段读回），exit 0。`adb reboot bootloader` 后再次核对三项，启动唯一 logger `~/491.txt`（会话 90189），刷入 `apfs-boptrim-r291-r1` 并 reboot，exit 0。5.739 s 显示 r291 安装完成，native discovery armed。用户反馈“没卡死，但帧率太低”。33.226 s 一次 64 KiB PRIV 分配被拒后，backboardd 发生 SIGSEGV（far 0），随后以 pid 278 重启（此前 485–490 均无 backboardd CRASH）。pid 278 的 `le64K=0/2785/0(0/2785/0)`：2,785 个 CPU 可见的 16–64 KiB BO 全部超过 30 s。之后持续在 1 GiB 硬预算附近被拒（累计 21,067 次，纹理被拒 1,388 次）。各 20 s 平均帧率为 17–46。
+  **说明 PanVK 的空闲链表上限只是部分修复**：读 metal2vulkan `spares.rs` 可知，命令池“在设备存活期间永不释放”，归还时不 reset，只在被重新取用时 reset。每个备用池都保留其最大一次录制所用的 PanVK 私有 BO，空闲链表上限因此不会生效。上游当初删除备用池上限，是为了规避 NVIDIA 驱动 615.71 在 destroy 时挂起，与 PanVK 无关。
+  **修复 `0106-x9-bound-spare-command-pools.patch`**：备用池最多 16 个，超出的最旧池走拆设备时同一条 `release_in_section` 路径销毁，PanVK 随之释放其全部 BO。`build-general-metal.py` 的补丁序列加入 0106。用 `cp -cR` 克隆 gpu-m3 树得到 `metal2vulkan-963f-r292`，校验原戳为 35 补丁后打上 0106，并按脚本算法写入 36 补丁戳。
+  **构建（均 exit 0）**：插件 r292，payload 53,440,512 B，identity `be6800f5…` 与 allowlist 一致，“36 patches (stamp ok)”。候选 `x9/out/apfs-spares-r292-r1/boot.img` 17,797,120 B，参数同 491。render 12/12、heap aging 6/6。mailbox 须写入 r292。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
