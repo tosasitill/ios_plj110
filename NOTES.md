@@ -4,6 +4,19 @@
 
 ## 1. 当前状态
 
+- **通话音频双核路由**（2026-11-29，基线 `77955401`，源码 `6bac2f6e`）：原厂 AP 内核生成 task-info，双核主通话 scene 0 选 B，SUB scene 19 选 A。shim 两遍校验本次 LK 的 provider phandle、A 0/1、B 2/3。XNU 在 `x9_voice_diag=1` 下报告真实布局与选中核的缓存 transport/READY 状态。当前只有 core A owner，未开启 DSP launch、SpeechOn 或 PCM。已找到同版 DSP 原件归档，见 [通话音频链](docs/call-voice-audio-chain-20261127.md)。下一步为 core B 电源/邮箱与 READY owner 以及原厂启动资源回调，需考量早期 DSP 启动硬挂。479 拨号卡死仍无进入采样点证据。
+
+  主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" clang -std=c11 -Wall -Wextra -Werror -include string.h -I x9/shim -Wl,-dead_strip x9/out/voice-adsp-route-input/check-route.c -o x9/out/voice-adsp-route-input/check-route` 和运行 harness 均 exit 0，覆盖 FDT 正例、错通道、错 phandle、短记录、错 cell 数、场景 A/B 与缺资格拒绝。初次未指定 SDK 的链接器报 SDK 27.2 tapi 不识别 arch，指定 SDK 已通过。现有 `test_voice_usip.py`、`test_call_probe.py` 各 1/1，`git diff --check` exit 0。boot-args 599/607 B，沿用 482 Finder 配对输入，省略板级默认 `x9_torch=3`。内核、预链接和打包全 exit 0。`x9/out/apfs-voice-adsp-route-r1/boot.img` 17,809,408 B，预链接 71,430,144 B。未执行设备操作。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-voice-adsp-route-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/voice-adsp-route-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 \
+    --boot-arg x9_voice_diag=1 --boot-arg x9_call_probe=1
+  ```
+
 - **482 / Finder 连接修复 R1 实机**（`4ccea8c7`）：经授权，设备已在 fastboot。确认唯一 bootloader、b 槽、64 MiB `boot_b`，封存 481（5,503,828 B），启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/482.txt`（会话 17667）。执行 `fastboot -s "$fb_id" flash boot_b x9/out/apfs-finder-connect-r1/boot.img`（17,805,312 B）及 `fastboot -s "$fb_id" reboot`，均 exit 0。482 在 8.322 s 先连通本机 lockdownd 监听（等待 7,438 ms），8.607 s 配置 Apple USB，8.692 s 第一条 Mac 回环连接，9.897 s SpringBoard adapter active。Mac QueryType exit 0，USB iSerial 和实际 UDID 一致，实测 GetValue(BoardId)=6、ChipID=0x8015、D22AP/20H392。过程中 Mac 曾对 62078 和 installation_proxy 报连接拒绝，后续 QueryType 再次 exit 0。用户确认 Finder 连接正常。单独的 Python `pairing.py --session` 仍返回 SSLCertVerificationError，未改证书配置。最终采集 2,172,120 B，设备保持 iOS，logger 保留。
 
 - **Mac Finder 连接修复候选 R1**（基线 `057b2608`，源码 `0f10a516`）：481 的两处问题。Mac attach 早于本机 62078，mode 3 现等待本地监听再拉起 USB，20 s 超时照常开启 EP0 和 mux。Mac 更新器同时报未知 DeviceRegistrationClass、Board ID 0，原厂 20H392 D22AP ApBoardID=0x06，原厂 lockdownd 任务表可见 BoardId/kMGQBoardId，配对专用 ADT 增加 `/chosen/board-id=0x06`，该属性能否经 MobileGestalt 到 Finder 待实测。主机只读取旧配对记录，三张证书均为 RSA 2048 / SHA-1，并用保存的根公钥验证三张原始签名成功，证书链形态与 code 18 独立跟踪，未降低 TLS 校验。Mac 当前没有枚举手机。无设备操作。
