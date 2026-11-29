@@ -73,6 +73,11 @@
   **卡死是内核级整机挂死**：日志停在 231.998 s，之后 USB 日志请求报 libusb -7，主机判定 disconnected，Mac 仍枚举为 iPhone。等待 20 s 无新数据，**lockup 检测器没有任何报告送出**（只有 armed 一行），说明当时可能没有 CPU 在处理定时器中断，或者应急 EP0 在 mux 模式下无法送出。与 445/451–453/479/483 同型。挂死前最后 1 s 的子系统各次不同（493 为 CELL WDS 与 PANVK，483 为 WIFI RADIO，479 只有 TOUCH），没有共同诱因。
   推断：TOPRGU 启动时 MODE=0x17d，其中 bit3（IRQ 模式）置位，超时只产生中断而不复位，所以挂死后设备永不自动重启。下一步建议让 TOPRGU 进入复位模式，挂死后自动复位，回 Android 读取 MTK lastpc/pstore（slide=0，PC 可直接对照符号）。设备保持挂死状态，logger 保持运行。
 
+  **493 续**：`~/493.txt` 中共有三次启动。第 1 次在 231.998 s 挂死。第 2 次（shim 段在第 34193 行，TOPRGU STA=0，非看门狗复位）运行到 328.328 s 再次挂死，挂死前帧率 56–60，无 DeviceLost。第 3 次只有 shim 段，之后 USB 上不再出现设备。
+  两次挂死前 GPU 调频都在密集提交：第 1 次 226→230 s 的 commits 302→332，频率在 1066/1430/858 MHz 间切换；第 2 次 324→328 s 的 commits 396→422，频率在 858↔1716 MHz 间切换。这是 bit8 交互目标 40% 造成的振荡（升频后利用率跌破目标又降频）。486（未开 bit8，GPU 基本停在 858 MHz）运行 670 s 无挂死。
+  推断：GPU 忙时频繁 DVFS 可能卡死整颗 SoC。但 479（GPU 未启用）同样挂死过，所以不可能是全部原因。
+  单变量对照候选 `apfs-map8k-sched7`：内核源码和插件与 493 相同，只在 boot-args 加 `x9sched=7`（关闭 bit8），588/607 B，`boot.img` 17,797,120 B，exit 0。mailbox 维持 r293，无需重写。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
