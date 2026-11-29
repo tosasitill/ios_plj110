@@ -90,6 +90,10 @@
 
   **494 实机**（同日，`4f1bbc5f`）：经授权，唯一 adb（PLJ110/`_b`/boot_completed=1）`adb reboot bootloader` exit 0，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 logger `~/494.txt`（会话 98347），`fastboot flash boot_b x9/out/apfs-vcp-p0-r293/boot.img` 及 reboot 均 exit 0。日志只有 shim 段（61,523 B），最后几行为 `phys base=0x100000000 / mem size=0x27fa00000 / entry va=0xfffffe000817e488`，之后没有任何 XNU 行，USB 上 2 min 以上无设备。493 的三次启动都进入了 XNU。该候选相对 493 只新增 GPU 调频滞回（只改频率计算，且在用户态之后才运行）和 `x9_vcp_probe=20`。探针在 `sweet_x9_ufs` 原生根盘初始化阶段运行，早于 XNU USB worker；它会读 HWV、`0x1c00d04c`（语义未证实）以及 VCP 保留 DRAM `0xbd200000`（可能受 EMI MPU 保护）。**推断**：探针读取导致早期挂死，尚无证据。XNU 控制台会镜像到 pstore，回 Android 后读 `/sys/fs/pstore` 可确认停止位置（先例 `.local/pstore-453`），该读取需要授权。GPU 滞回的上机验证因此未进行。设备挂死，logger 仍在运行。
 
+  **494 根因（用户屏幕 panic，已确认）**：屏幕显示 `panic(cpu 0 caller 0xfffffe0008159378): pmap_remove_options(): pmap 0xfffffe000…5730 start 0xfffffe3b6e95c000 end 0xfffffe3b6e97e000 @pmap.c:4357`，发生在 bsd_init 的 dlil_init 期间。这段范围的长度恰为 0x22000，即探针 `ml_io_map(0x31c00000, 0x22000)` 之后的 `ml_io_unmap(m, 0x22000)`。原因：XNU 的 `ml_io_unmap` 把参数原样交给 `pmap_remove/kmem_free`，而 `io_map` 映射的是整 16 KiB 页并返回 base+页内偏移，0x22000/0x1000/0x200 都不是页的整数倍，结束地址落在页中间就 panic。panic 出在 unmap 而不是读，所以 HWV 读取本身没有挂住总线（推断前文的“读取导致挂死”被否定）。
+  **修复**：新增 `probe_unmap`，用页对齐后的 base 和页取整后的 len 解除映射，替换探针内全部 8 处 `ml_io_unmap`。树内其他调用点：`X9_DSP_SHARED_MAP_BYTES`=0x44000，是 17 页，无问题；`x9_ipi_dma` 的 `map_bytes` 在运行时计算，未改，留待核对。
+  候选 `apfs-vcp-p0-r293-r2`：参数同 494，`boot.img` 17,797,120 B，exit 0，新代码无新增告警。pstore 已不需要读取。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290

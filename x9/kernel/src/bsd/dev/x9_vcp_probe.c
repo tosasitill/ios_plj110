@@ -20,6 +20,19 @@ extern int sweet_early_is_x9(void);
 extern int sweet_x9_arg(const char *, int);
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void ml_io_unmap(vm_offset_t, vm_size_t);
+/* Boot 494 panicked in pmap_remove_options (pmap.c:4357) unmapping the HWV
+ * window: ml_io_map rounds the mapping out to whole 16 KiB kernel pages and
+ * returns base + the physical page offset, but ml_io_unmap hands its
+ * arguments straight to pmap_remove/kmem_free. 0x22000, 0x1000 and 0x200 are
+ * not page multiples, and an unaligned physical base offsets the address.
+ * Unmap exactly the pages ml_io_map allocated. */
+#define X9_VCP_PROBE_PAGE 16384u
+static void probe_unmap(vm_offset_t m, vm_size_t size)
+{
+    vm_offset_t base = m & ~(vm_offset_t)(X9_VCP_PROBE_PAGE - 1);
+    vm_size_t len = (m - base + size + X9_VCP_PROBE_PAGE - 1) & ~(vm_size_t)(X9_VCP_PROBE_PAGE - 1);
+    ml_io_unmap(base, len);
+}
 extern void IOSleep(unsigned int);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 LCK_GRP_DECLARE(vcp_probe_group, "x9-vcp-probe");
@@ -114,7 +127,7 @@ static void report(const char *when)
     ack[0] = rd(m, 0x12900); sta[0] = rd(m, 0x1131c); backup[0] = rd(m, 0x1135c);
     __asm__ volatile("dsb sy" : : : "memory");
     ack[1] = rd(m, 0x12900); sta[1] = rd(m, 0x1131c); backup[1] = rd(m, 0x1135c);
-    ml_io_unmap(m, 0x22000);
+    probe_unmap(m, 0x22000);
     mm_on = !((ack[0] ^ ack[1]) & MM_INFRA_BITS) &&
         !((sta[0] | sta[1]) & MM_INFRA_BITS) &&
         (ack[0] & MM_INFRA_BITS) == MM_INFRA_BITS &&
@@ -125,16 +138,16 @@ static void report(const char *when)
     /* vcp-pwr-status from saved LK FDT; raw value only, bit semantics not
      * proven by any captured source, never used as a gate. */
     m = ml_io_map(VCP_PWR_ACK_PA & ~0xfffull, 0x1000);
-    if (m) { pwr = rd(m, VCP_PWR_ACK_PA & 0xfff); ml_io_unmap(m, 0x1000);
+    if (m) { pwr = rd(m, VCP_PWR_ACK_PA & 0xfff); probe_unmap(m, 0x1000);
         printf("X9 VCP PROBE %s: vcp_pwr_ack(%llx)=%x (raw, semantics unproven)\n",
             when, (unsigned long long)VCP_PWR_ACK_PA, pwr);
     } else pwr = 0;
     /* Reserved no-map DRAM: normal memory, safe regardless of MM state. */
     m = ml_io_map(VCP_DRAM_CARVEOUT, 0x1000);
-    if (m) { words16(m, 0, dram_base); ml_io_unmap(m, 0x1000); }
+    if (m) { words16(m, 0, dram_base); probe_unmap(m, 0x1000); }
     else memset(dram_base, 0, sizeof(dram_base));
     m = ml_io_map(VCP_DRAM_CARVEOUT + VCP_DRAM_STAGING, 0x1000);
-    if (m) { words16(m, 0, dram_pay); ml_io_unmap(m, 0x1000); }
+    if (m) { words16(m, 0, dram_pay); probe_unmap(m, 0x1000); }
     else memset(dram_pay, 0, sizeof(dram_pay));
     dram_match = match16(dram_pay, sig_dram);
     log16(when, "dram@bd200000", dram_base);
@@ -155,7 +168,7 @@ static void report(const char *when)
             halt[core][1] = rd(m, 0x70);
             gpr[core][0][1] = rd(m, 0x44); gpr[core][1][1] = rd(m, 0x48);
             gpr[core][2][1] = rd(m, 0x4c);
-            ml_io_unmap(m, 0x1000);
+            probe_unmap(m, 0x1000);
             printf("X9 VCP PROBE %s: cfg%d halt(+70)=%x/%x gpr1(+44)=%x/%x gpr2(+48)=%x/%x gpr3(+4c)=%x/%x -> %s\n",
                 when, core, halt[core][0], halt[core][1],
                 gpr[core][0][0], gpr[core][0][1], gpr[core][1][0], gpr[core][1][1],
@@ -168,7 +181,7 @@ static void report(const char *when)
             halt[1][0] != 0xffffffff && halt[1][1] != 0xffffffff;
         for (unsigned i = 0; i < X9_VCP_MBOX_COUNT; i++) {
             m = ml_io_map(h.mbox[i].base, 0x200);
-            if (m) { mbox[i] = rd(m, 0x10c); ml_io_unmap(m, 0x200); }
+            if (m) { mbox[i] = rd(m, 0x10c); probe_unmap(m, 0x200); }
             else mbox[i] = 0xffffffff;
         }
         printf("X9 VCP PROBE %s: mbox recv(+10c) vcp0=%x vcp1=%x vcp2=%x mmup0=%x mmup1=%x (bit7=READY pin latch, transport only)\n",
@@ -186,7 +199,7 @@ static void report(const char *when)
             smmu[8] = rd(m, 0x88); smmu[9] = rd(m, 0x98); smmu[10] = rd(m, 0x9c);
             smmu[11] = rd(m, 0xa8); smmu[12] = rd(m, 0xac);
             uint64_t stb = rd64(m, 0x80), cqb = rd64(m, 0x90), eqb = rd64(m, 0xa0);
-            ml_io_unmap(m, 0x20000);
+            probe_unmap(m, 0x20000);
             printf("X9 VCP PROBE %s: smmu idr0=%x idr1=%x idr5=%x cr0=%x cr0ack=%x gbpa=%x gerror=%x/%x\n",
                 when, smmu[0], smmu[1], smmu[2], smmu[3], smmu[4], smmu[5], smmu[6], smmu[7]);
             printf("X9 VCP PROBE %s: smmu strtab=%llx cfg=%x cmdq=%llx prod=%x cons=%x evtq=%llx prod=%x cons=%x\n",
@@ -204,7 +217,7 @@ static void report(const char *when)
             m = ml_io_map(VCP_SRAM_BASE, 0x80000);
             if (m) {
                 for (unsigned i = 0; i < 4; i++) words16(m, off[i], tcm[i]);
-                ml_io_unmap(m, 0x80000);
+                probe_unmap(m, 0x80000);
                 for (unsigned i = 0; i < 4; i++) {
                     char name[24];
                     snprintf(name, sizeof(name), "sram@+%x", off[i]);
