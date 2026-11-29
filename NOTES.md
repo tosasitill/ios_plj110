@@ -16,6 +16,8 @@
 
   **484 实机**（同日，`bd6e676c`）：经授权，主机确认唯一 fastboot `3B15A200HFQ00000`、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。启动唯一 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/484.txt`（会话 80144），`fastboot -s "$id" flash boot_b x9/out/apfs-lockup-r1/boot.img`（17,817,600 B）及 `fastboot -s "$id" reboot` 均 exit 0。0.645 s `X9 LOCKUP: armed mode=3 … pump=on slide=0x0 stext=0xfffffe0007004000 cpus=8`；slide 为 0，报告中的地址可直接对照未滑动内核。5.695 s `native discovery armed`（插件已在卷上，未重新安装）。11.427 s SpringBoard adapter active。至约 60 s，除 armed 外无 LOCKUP 行，无 DeviceLost/panic。armed 行前缀与另一核未完成的行交错，显示为 `X9X9 LOCKUP`，原因是日志环跨核不保证整行原子，属外观问题。待用户复现卡死，logger 保持运行。
 
+  **原生 Metal 快速路径 Phase 0**（同日，只读分析 484 的 0–348 s，未写驱动代码）：结论暂为 no-go，见 [Phase 0 报告](docs/graphics/native-fastpath-phase0-20261129.md)。交互窗口实测串行链共 14.1 ms，构成如下：翻译层 commit→vkQueueSubmit 2.0 ms（14%），CPU 缓存维护 3.3 ms（23%），GPU 完成等待 5.0 ms（36%），显示 CPU 拷贝 3.6 ms（25%）。呈现帧率中位数 32.5、p10 13.4。commit 之前的编码时间未测，编码超过 10.1 ms/cb 时翻译层才占多数。补测需要：前端最小计数（默认关，需 r290 插件加 mailbox），boot-arg `x9t x9gt=1`（加后 589/607 B），以及按三场景分段的会话。同时观察到，用户说的“还是很卡”有两个与翻译层无关的实测原因：backboardd 自约 88 s 起卡在软预算线（880–944 MiB，old30s 升到 868 MiB），纹理创建被拒 3,256 次（OutOfMemory），15 个命令缓冲 endEncoding 失败；交互时大核和超大核几乎一直请求 500 MHz（`x9sched` 默认 0）。上游 steelbrain/metal2vulkan 已领先我们的 `963f0e64` 共 7,961 个提交。brunostjohn 公开文档未描述原生 Tegra Metal 驱动，也未发布帧率数据。仓库内 `gpu/no_fallback_test.py` 写明 fallback 已删除，与文档矛盾。
+
   ```sh
   env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
     x9/build/scripts/build-usb-prelink.py apfs-lockup-r1 --apfs \
