@@ -83,6 +83,9 @@
   **用户已连上 Android；要求以 Android 端为参考，继续修 GPU 调频与 HEVC/HEIF 解码。**
   **GPU 调频滞回 `apfs-gpuband-r293-r1`**：参考 OPPO mt6993 GED loading-based 策略（`.local/references/oppo-modules-dt-mt6993/kernel/kernel_device_modules-6.12/drivers/gpu/mediatek/ged/src/ged_dvfs.c` 第 456–480 行与 3355–3432 行：high=100-margin(30)，low=high×f[i+1]/f[i]，区间内保持，≥95 升 5 档，<20 降 2 档）。新增 `x9sched_gpu_wanted_khz`：bit8 的 interact 场景下利用率在 25–55% 时保持，超出时按 util=40% 请求频率；其他场景及 bit8 关闭时行为不变。sched harness 共 124 项断言，用 485/486 风格的抖动负载模拟：旧逻辑 40 tick 切换 40 次，新逻辑 1 次，稳定在 1248 MHz。render 13/13，`git diff --check` exit 0。仅改内核，插件仍为 r293（mailbox 已是 r293）。`boot.img` 17,797,120 B，参数同 493（默认 x9sched=15），exit 0。尚未上机。
 
+  **HEVC/HEIF 现状复核**（同日）：493 日志里只有 `X9 VCP FDT: … layout qualified (not READY)`，以及相机桥注册的软件 HEVC（`software HEVC registration=0`）；硬解链路未启用。`docs/hevc-ios-bridge.md` 的分阶段计划卡在 P0（VCP residency 只读探针），P0 之前的候选从未上机。冷启动 owner 的三个回调仍按设计 fail-closed（`docs/hevc-cold-owner-todo-20261127.md`）。HEVC 原生路径另需 Android 同版 `/vendor_dlkm/lib/modules/mtk-vcodec-dec.ko` 与 `mtk-vcodec-common.ko` 原件，历史交接要求单独授权只读 ADB 获取，其他任务的授权不沿用。
+  **P0 候选 `apfs-vcp-p0-r293`**：基于当前 main（含 GPU 滞回带，插件 r293），boot-args 加 `x9_vcp_probe=20`（init 时报告一次，20 s 后再报告一次；零写入、零 SMC），`boot.img` 17,797,120 B，exit 0。上机需重写 mailbox 为 r293，当前 mailbox 已是 r293，因此只需刷 boot。尚未上机。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
