@@ -20,19 +20,25 @@ extern int sweet_early_is_x9(void);
 extern int sweet_x9_arg(const char *, int);
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void ml_io_unmap(vm_offset_t, vm_size_t);
-/* Boot 494 panicked in pmap_remove_options (pmap.c:4357) unmapping the HWV
- * window: ml_io_map rounds the mapping out to whole 16 KiB kernel pages and
- * returns base + the physical page offset, but ml_io_unmap hands its
- * arguments straight to pmap_remove/kmem_free. 0x22000, 0x1000 and 0x200 are
- * not page multiples, and an unaligned physical base offsets the address.
- * Unmap exactly the pages ml_io_map allocated. */
-#define X9_VCP_PROBE_PAGE 16384u
-static void probe_unmap(vm_offset_t m, vm_size_t size)
+/* Never unmap. Boot 494 panicked in pmap_remove_options unmapping the HWV
+ * window with a non-page size; boot 495, with the size page-aligned, panicked
+ * in vm_map_delete: "Attempting to remove permanent VM map entry" -- this
+ * kernel's early ml_io_map windows come from the permanent io_map region and
+ * ml_io_unmap cannot free them. Every other X9 driver maps once and keeps the
+ * window; the probe does the same: each (pa, size) is mapped on first use and
+ * reused by the delayed report. Callers hold vcp_probe_lock. */
+static struct { vm_offset_t pa, va; vm_size_t size; } probe_maps[16];
+static vm_offset_t probe_map(vm_offset_t pa, vm_size_t size)
 {
-    vm_offset_t base = m & ~(vm_offset_t)(X9_VCP_PROBE_PAGE - 1);
-    vm_size_t len = (m - base + size + X9_VCP_PROBE_PAGE - 1) & ~(vm_size_t)(X9_VCP_PROBE_PAGE - 1);
-    ml_io_unmap(base, len);
+    unsigned i;
+    for (i = 0; i < sizeof(probe_maps) / sizeof(probe_maps[0]) && probe_maps[i].va; i++)
+        if (probe_maps[i].pa == pa && probe_maps[i].size == size) return probe_maps[i].va;
+    if (i == sizeof(probe_maps) / sizeof(probe_maps[0])) return 0;
+    vm_offset_t va = ml_io_map(pa, size);
+    if (va) { probe_maps[i].pa = pa; probe_maps[i].size = size; probe_maps[i].va = va; }
+    return va;
 }
+static void probe_unmap(vm_offset_t m, vm_size_t size) { (void)m; (void)size; }
 extern void IOSleep(unsigned int);
 extern kern_return_t kernel_thread_start(thread_continue_t, void *, thread_t *);
 LCK_GRP_DECLARE(vcp_probe_group, "x9-vcp-probe");
@@ -122,7 +128,7 @@ static void report(const char *when)
     printf("X9 VCP PROBE %s: read-only; no writes/votes/SMC/reset; handoff=%s tcm_optin=%d\n",
         when, have_h ? "valid" : "ABSENT", sweet_x9_arg("x9_vcp_probe_tcm", 0) == 1);
     /* AP/AO HWV: always accessible (x9_mm_power.c mm_live register class). */
-    m = ml_io_map(0x31c00000, 0x22000);
+    m = probe_map(0x31c00000, 0x22000);
     if (!m) { printf("X9 VCP PROBE %s: HWV map failed\n", when); goto out; }
     ack[0] = rd(m, 0x12900); sta[0] = rd(m, 0x1131c); backup[0] = rd(m, 0x1135c);
     __asm__ volatile("dsb sy" : : : "memory");
@@ -137,16 +143,16 @@ static void report(const char *when)
         mm_on ? "ON+idle" : "not proven ON/idle");
     /* vcp-pwr-status from saved LK FDT; raw value only, bit semantics not
      * proven by any captured source, never used as a gate. */
-    m = ml_io_map(VCP_PWR_ACK_PA & ~0xfffull, 0x1000);
+    m = probe_map(VCP_PWR_ACK_PA & ~0xfffull, 0x1000);
     if (m) { pwr = rd(m, VCP_PWR_ACK_PA & 0xfff); probe_unmap(m, 0x1000);
         printf("X9 VCP PROBE %s: vcp_pwr_ack(%llx)=%x (raw, semantics unproven)\n",
             when, (unsigned long long)VCP_PWR_ACK_PA, pwr);
     } else pwr = 0;
     /* Reserved no-map DRAM: normal memory, safe regardless of MM state. */
-    m = ml_io_map(VCP_DRAM_CARVEOUT, 0x1000);
+    m = probe_map(VCP_DRAM_CARVEOUT, 0x1000);
     if (m) { words16(m, 0, dram_base); probe_unmap(m, 0x1000); }
     else memset(dram_base, 0, sizeof(dram_base));
-    m = ml_io_map(VCP_DRAM_CARVEOUT + VCP_DRAM_STAGING, 0x1000);
+    m = probe_map(VCP_DRAM_CARVEOUT + VCP_DRAM_STAGING, 0x1000);
     if (m) { words16(m, 0, dram_pay); probe_unmap(m, 0x1000); }
     else memset(dram_pay, 0, sizeof(dram_pay));
     dram_match = match16(dram_pay, sig_dram);
@@ -159,7 +165,7 @@ static void report(const char *when)
     memset(smmu, 0, sizeof(smmu));
     if (mm_on && have_h) {
         for (unsigned core = 0; core < 2; core++) {
-            m = ml_io_map(h.cfg_base[core], 0x1000);
+            m = probe_map(h.cfg_base[core], 0x1000);
             if (!m) { halt[core][0] = halt[core][1] = 0xffffffff; continue; }
             halt[core][0] = rd(m, 0x70);
             gpr[core][0][0] = rd(m, 0x44); gpr[core][1][0] = rd(m, 0x48);
@@ -180,7 +186,7 @@ static void report(const char *when)
         cfg_sane = halt[0][0] != 0xffffffff && halt[0][1] != 0xffffffff &&
             halt[1][0] != 0xffffffff && halt[1][1] != 0xffffffff;
         for (unsigned i = 0; i < X9_VCP_MBOX_COUNT; i++) {
-            m = ml_io_map(h.mbox[i].base, 0x200);
+            m = probe_map(h.mbox[i].base, 0x200);
             if (m) { mbox[i] = rd(m, 0x10c); probe_unmap(m, 0x200); }
             else mbox[i] = 0xffffffff;
         }
@@ -191,7 +197,7 @@ static void report(const char *when)
          * are AP-visible: if a pKVM protected handler were installed they
          * could be shadows (NOTES 2026-11-16 EL2 share evidence); equality
          * or init state here is NOT physical-bank or NS-delegation proof. */
-        m = ml_io_map(MM_SMMU_PA, 0x20000);
+        m = probe_map(MM_SMMU_PA, 0x20000);
         if (m) {
             smmu[0] = rd(m, 0x00); smmu[1] = rd(m, 0x04); smmu[2] = rd(m, 0x14);
             smmu[3] = rd(m, 0x20); smmu[4] = rd(m, 0x24); smmu[5] = rd(m, 0x28);
@@ -214,7 +220,7 @@ static void report(const char *when)
         } else printf("X9 VCP PROBE %s: smmu map failed\n", when);
         if (sweet_x9_arg("x9_vcp_probe_tcm", 0) == 1 && cfg_sane) {
             static const uint32_t off[4] = {0, 0x2000, 0x2d000, 0x30000};
-            m = ml_io_map(VCP_SRAM_BASE, 0x80000);
+            m = probe_map(VCP_SRAM_BASE, 0x80000);
             if (m) {
                 for (unsigned i = 0; i < 4; i++) words16(m, off[i], tcm[i]);
                 probe_unmap(m, 0x80000);

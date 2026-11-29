@@ -94,6 +94,9 @@
   **修复**：新增 `probe_unmap`，用页对齐后的 base 和页取整后的 len 解除映射，替换探针内全部 8 处 `ml_io_unmap`。树内其他调用点：`X9_DSP_SHARED_MAP_BYTES`=0x44000，是 17 页，无问题；`x9_ipi_dma` 的 `map_bytes` 在运行时计算，未改，留待核对。
   候选 `apfs-vcp-p0-r293-r2`：参数同 494，`boot.img` 17,797,120 B，exit 0，新代码无新增告警。pstore 已不需要读取。
 
+  **495 实机**（同日，`7fa9f8ea`）：经授权，核对唯一 fastboot、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`，封存 `~/494.txt`（71,928 B）。启动唯一 logger `~/495.txt`（会话 99473），`fastboot flash boot_b x9/out/apfs-vcp-p0-r293-r2/boot.img` 及 reboot 均 exit 0。日志仍只有 shim 段（61,373 B）。用户屏幕显示 `panic(cpu 0 caller 0xfffffe0008ab1cc4): vm_map_delete(…, 0xfffffe300013c000, 0xfffffe3000160000): Attempting to remove permanent VM map entry … [0xfffffe300002c000:0xfffffe300402c000] @vm_map.c:7948`。该范围长 0x24000，即 HWV 窗口 0x22000 取整后的大小：页对齐修复已生效，但启动早期 `ml_io_map` 的窗口位于永久 io_map 区（64 MiB 永久条目），`ml_io_unmap` 根本无法释放。树内其他 X9 驱动都是映射后常驻。
+  **修复 r3**：探针改为 `probe_map` 缓存，每个 (pa,size) 只映射一次，最多 16 项，实际 13 项，供延迟报告复用，不再 unmap（`probe_unmap` 为空操作）。`x9_vcp_bus.c`/`x9_dsp_shared.c`/`x9_ipi_dma.c` 也调用 `ml_io_unmap`，若其映射同样来自启动早期的 io_map 区，存在同类风险，未改、待核对。用户在 logger 运行中中断了后续工具调用，logger 已停止，`~/495.txt` 封存为 61,373 B。候选 `x9/out/apfs-vcp-p0-r293-r3/boot.img` 17,801,216 B，exit 0，新代码无新增告警。设备状态待用户确认。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
