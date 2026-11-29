@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **482 / 环境光传感器复核**（2026-11-29，源码 HEAD `32851dce`，实机镜像源码 `0f10a516`）：只读 `rg -ni 'TCS3720|X9 ALS|X9 PROX|ambient-light|DetectionMode|CoreBrightness|X9 CB SEED|X9 MGWIPE|SCP.*READY' ~/482.txt` exit 0，采集快照 3,371,717 B，末尾 231.764 s。1.256 s 注册 ALS IOHID 服务，4.175 s SCP READY，4.801 s 枚举 AMS TCS3720 type 116，4.842 s ENABLE 成功，4.895–6.854 s 向 IOHID 派发 MTK 实测 45、4、3、18、3、0 lux。源码确认派发日志按序号和照度跳变限频，末条记录不能判定停报。CoreBrightness 偏好含 `DisplayBrightnessAuto` 键，现有日志未验证其值、用户态消费、开关显示或背光随照度变化。无设备操作。
+
 - **Core B 生命周期候选**（2026-11-29，基线 `6fb8cd57`，源码 `1d80207d`）：按原厂双核顺序，新增 `x9_dsp_dual=1` Gate。FDT 资格通过才注册 B mbox2/3，现有管理员 `dsp-boot` 在 A 真 READY 后借共享票据启动 B。B 独立校验 READY/core ID/代际，仅提交 core-local START/STOP，B 停止和退还引用之前 A 不 reset/off。B STOP 失败保留票据。SLB 与完整固件运行时仍未接齐，不能用 READY 推断 PCM。开启 Gate 不会自动启动 DSP，试验镜像关闭媒体扬声器和开机麦克风自检供管理员操作，去掉 Gate 保持原 A 路径。
 
   主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/audio/test_adsp_core_b.py` 1/1 exit 0，覆盖 A/B 顺序、A READY 超时、B READY 超时、B START/STOP 失败、唤醒与共享票据保留；`git diff --check` exit 0。沿用 482 Finder UDID 与同一 APFS 清单，删掉板级默认 ALS/Prox 显式值，boot-args 606/607 B。内核、预链接和打包全 exit 0。`x9/out/apfs-voice-adsp-core-b-r1/boot.img` 17,809,408 B，预链接 71,430,144 B。无设备操作。待上机先确认 B 注册，再用已授权的管理员入口记录 A/B READY 和反序停机。历史 DSP 启动硬挂仍需判别。
