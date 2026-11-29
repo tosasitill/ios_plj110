@@ -352,6 +352,9 @@ sweet_kprof_sample(arm_saved_state_t *state)
 	}
 }
 #endif
+#if defined(SWEET)
+#include "x9_lockup.inc"
+#endif
 
 static arm_saved_state64_t *original_faulting_state = NULL;
 
@@ -2054,6 +2057,7 @@ sleh_irq(arm_saved_state_t *state)
 		return; /* spurious */
 	}
 	sweet_irq_total++;
+	x9_lockup_irq(state, intid == sweet_vtimer_intid ? 1 : intid < 16 ? 2 : 0);
 	if (intid == sweet_vtimer_intid) {
 		sweet_watchdog_pet();
 		sweet_irq_timer++;
@@ -2063,6 +2067,7 @@ sleh_irq(arm_saved_state_t *state)
 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
 		rtclock_intr(TRUE);
 		INTERRUPT_MASKED_DEBUG_END();
+		x9_lockup_timer_tail();
 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
 	} else if (intid < 16) {
 		sweet_irq_ipi++;

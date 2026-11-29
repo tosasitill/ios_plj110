@@ -35,6 +35,7 @@ static volatile uint32_t *mac,*ippc,*phy;
 static int channel;
 static uint8_t data[X9LOG_BATCH_FRAME];static unsigned sent,length,want,configured;
 static enum {X9USB_IDLE,X9USB_SEND,X9USB_SEND_END} phase;
+static volatile int in_emergency;
 static uint32_t rr(unsigned off){return mac[off/4];}
 static void wr(unsigned off,uint32_t value){mac[off/4]=value;__asm__ volatile("dsb sy":::"memory");}
 static uint32_t epcsr(void){return rr(EP0)&~W1C;}
@@ -63,6 +64,7 @@ static void setup(void)
  else if(type==0xc0&&req==X9_REBOOT_BOOTLOADER_REQ&&value==X9_REBOOT_BOOTLOADER_VALUE&&index==X9_REBOOT_BOOTLOADER_INDEX&&n==1&&configured){
   /* Default x9_usb=0 runs this EP0 log worker, not x9_usb_device.c, so the
    * bootloader request must be answered here too (logs 416-418 STALL). */
+  if(in_emergency){stall(0);return;} /* creates a thread: never from interrupt context */
   printf("X9 BOOTLOADER: USB request 0x48 received (log worker)\n");
   int e=sweet_x9_reboot_bootloader_request();
   printf("X9 BOOTLOADER: USB request returned %d\n",e);
@@ -130,5 +132,10 @@ void x9_mtu3_write(unsigned off,uint32_t v){wr(off,v);}
 uint32_t x9_mtu3_ip_read(unsigned off){return ippc[(0xe00+off)/4];}
 void x9_mtu3_fifo_read(uint8_t *p,unsigned n){fifo_read(p,n);}
 void x9_mtu3_fifo_write(const uint8_t *p,unsigned n){fifo_write(p,n);}
-static void thread_main(void *arg,wait_result_t why){(void)arg;(void)why;int e=x9_mtu3_init(1);if(e){printf("X9 USB LOG init failed %d\n",e);thread_terminate_self();return;}printf("X9 USB LOG polling active; batch4096 poll1ms\n");for(;;){poll();uint64_t deadline;clock_interval_to_deadline(1,NSEC_PER_MSEC,&deadline);(void)assert_wait_deadline(&channel,THREAD_UNINT,deadline);thread_block(THREAD_CONTINUE_NULL);}}
+/* Lockup detector (osfmk/arm64/x9_lockup.inc): poll() is lock-free, so the
+ * detector may run it from timer-interrupt context once this worker stalls. */
+extern void x9_lockup_usb_attach(volatile uint64_t *,void (*)(uint64_t));
+static volatile uint64_t worker_beat;
+static void emergency_pump(uint64_t deadline){in_emergency=1;while(mach_absolute_time()<deadline)poll();in_emergency=0;}
+static void thread_main(void *arg,wait_result_t why){(void)arg;(void)why;int e=x9_mtu3_init(1);if(e){printf("X9 USB LOG init failed %d\n",e);thread_terminate_self();return;}printf("X9 USB LOG polling active; batch4096 poll1ms\n");x9_lockup_usb_attach(&worker_beat,emergency_pump);for(;;){worker_beat=mach_absolute_time();poll();uint64_t deadline;clock_interval_to_deadline(1,NSEC_PER_MSEC,&deadline);(void)assert_wait_deadline(&channel,THREAD_UNINT,deadline);thread_block(THREAD_CONTINUE_NULL);}}
 void x9_usb_log_start(void){thread_t thread;if(kernel_thread_start(thread_main,NULL,&thread)==KERN_SUCCESS)thread_deallocate(thread);else printf("X9 USB LOG thread unavailable\n");}
