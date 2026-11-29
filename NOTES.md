@@ -86,6 +86,8 @@
   **HEVC/HEIF 现状复核**（同日）：493 日志里只有 `X9 VCP FDT: … layout qualified (not READY)`，以及相机桥注册的软件 HEVC（`software HEVC registration=0`）；硬解链路未启用。`docs/hevc-ios-bridge.md` 的分阶段计划卡在 P0（VCP residency 只读探针），P0 之前的候选从未上机。冷启动 owner 的三个回调仍按设计 fail-closed（`docs/hevc-cold-owner-todo-20261127.md`）。HEVC 原生路径另需 Android 同版 `/vendor_dlkm/lib/modules/mtk-vcodec-dec.ko` 与 `mtk-vcodec-common.ko` 原件，历史交接要求单独授权只读 ADB 获取，其他任务的授权不沿用。
   **P0 候选 `apfs-vcp-p0-r293`**：基于当前 main（含 GPU 滞回带，插件 r293），boot-args 加 `x9_vcp_probe=20`（init 时报告一次，20 s 后再报告一次；零写入、零 SMC），`boot.img` 17,797,120 B，exit 0。上机需重写 mailbox 为 r293，当前 mailbox 已是 r293，因此只需刷 boot。尚未上机。
 
+  **Android 解码驱动原件**（同日，用户授权只读 ADB 获取这两个模块）：唯一 adb，PLJ110，`_b`，指纹 `OPPO/PLJ110/OP5E17L1:17/CP2A.260605.016/B.46c413f-20895a6-20bdbdd:user/release-keys`。shell 用户无权读 `/vendor_dlkm`，改用 `adb exec-out su -c cat` 只读拷出。`mtk-vcodec-dec.ko` 607,352 B，sha256 `4de1ff25…`，Build ID `a5f63a89…`；`mtk-vcodec-common.ko` 172,288 B，sha256 `de863471…`，Build ID `aca80985…`。本地 sha256 与设备一致，两个模块在 `/proc/modules` 中均为 Live，vermagic 为 6.12.69-android16-6。符号未剥离，含 `vdec_vcp_reset/decode/init/deinit/ipi_send`、`vcp_dec_ipi_handler` 等。原件与 `evidence.json` 存放在 `.local/x9/hevc/android-vcodec-20261129/`（0600，已 gitignore），未做其他设备写入。
+
   ```sh
   env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
     x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
