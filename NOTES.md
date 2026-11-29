@@ -4,6 +4,19 @@
 
 ## 1. 当前状态
 
+- **Core B 生命周期候选**（2026-11-29，基线 `6fb8cd57`，源码 `1d80207d`）：按原厂双核顺序，新增 `x9_dsp_dual=1` Gate。FDT 资格通过才注册 B mbox2/3，现有管理员 `dsp-boot` 在 A 真 READY 后借共享票据启动 B。B 独立校验 READY/core ID/代际，仅提交 core-local START/STOP，B 停止和退还引用之前 A 不 reset/off。B STOP 失败保留票据。SLB 与完整固件运行时仍未接齐，不能用 READY 推断 PCM。开启 Gate 不会自动启动 DSP，试验镜像关闭媒体扬声器和开机麦克风自检供管理员操作，去掉 Gate 保持原 A 路径。
+
+  主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/audio/test_adsp_core_b.py` 1/1 exit 0，覆盖 A/B 顺序、A READY 超时、B READY 超时、B START/STOP 失败、唤醒与共享票据保留；`git diff --check` exit 0。沿用 482 Finder UDID 与同一 APFS 清单，删掉板级默认 ALS/Prox 显式值，boot-args 606/607 B。内核、预链接和打包全 exit 0。`x9/out/apfs-voice-adsp-core-b-r1/boot.img` 17,809,408 B，预链接 71,430,144 B。无设备操作。待上机先确认 B 注册，再用已授权的管理员入口记录 A/B READY 和反序停机。历史 DSP 启动硬挂仍需判别。
+
+  ```sh
+  env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
+    x9/build/scripts/build-usb-prelink.py apfs-voice-adsp-core-b-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/voice-adsp-core-b-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 --boot-arg x9_voice_diag=1 \
+    --boot-arg x9_dsp_dual=1 --boot-arg x9_spk_boot=0 --boot-arg x9_mic_boot=0
+  ```
+
 - **通话音频双核路由**（2026-11-29，基线 `77955401`，源码 `6bac2f6e`）：原厂 AP 内核生成 task-info，双核主通话 scene 0 选 B，SUB scene 19 选 A。shim 两遍校验本次 LK 的 provider phandle、A 0/1、B 2/3。XNU 在 `x9_voice_diag=1` 下报告真实布局与选中核的缓存 transport/READY 状态。当前只有 core A owner，未开启 DSP launch、SpeechOn 或 PCM。已找到同版 DSP 原件归档，见 [通话音频链](docs/call-voice-audio-chain-20261127.md)。下一步为 core B 电源/邮箱与 READY owner 以及原厂启动资源回调，需考量早期 DSP 启动硬挂。479 拨号卡死仍无进入采样点证据。
 
   主机 `SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" clang -std=c11 -Wall -Wextra -Werror -include string.h -I x9/shim -Wl,-dead_strip x9/out/voice-adsp-route-input/check-route.c -o x9/out/voice-adsp-route-input/check-route` 和运行 harness 均 exit 0，覆盖 FDT 正例、错通道、错 phandle、短记录、错 cell 数、场景 A/B 与缺资格拒绝。初次未指定 SDK 的链接器报 SDK 27.2 tapi 不识别 arch，指定 SDK 已通过。现有 `test_voice_usip.py`、`test_call_probe.py` 各 1/1，`git diff --check` exit 0。boot-args 599/607 B，沿用 482 Finder 配对输入，省略板级默认 `x9_torch=3`。内核、预链接和打包全 exit 0。`x9/out/apfs-voice-adsp-route-r1/boot.img` 17,809,408 B，预链接 71,430,144 B。未执行设备操作。
