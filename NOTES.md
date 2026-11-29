@@ -18,6 +18,17 @@
 
   **原生 Metal 快速路径 Phase 0**（同日，只读分析 484 的 0–348 s，未写驱动代码）：结论暂为 no-go，见 [Phase 0 报告](docs/graphics/native-fastpath-phase0-20261129.md)。交互窗口实测串行链共 14.1 ms，构成如下：翻译层 commit→vkQueueSubmit 2.0 ms（14%），CPU 缓存维护 3.3 ms（23%），GPU 完成等待 5.0 ms（36%），显示 CPU 拷贝 3.6 ms（25%）。呈现帧率中位数 32.5、p10 13.4。commit 之前的编码时间未测，编码超过 10.1 ms/cb 时翻译层才占多数。补测需要：前端最小计数（默认关，需 r290 插件加 mailbox），boot-arg `x9t x9gt=1`（加后 589/607 B），以及按三场景分段的会话。同时观察到，用户说的“还是很卡”有两个与翻译层无关的实测原因：backboardd 自约 88 s 起卡在软预算线（880–944 MiB，old30s 升到 868 MiB），纹理创建被拒 3,256 次（OutOfMemory），15 个命令缓冲 endEncoding 失败；交互时大核和超大核几乎一直请求 500 MHz（`x9sched` 默认 0）。上游 steelbrain/metal2vulkan 已领先我们的 `963f0e64` 共 7,961 个提交。brunostjohn 公开文档未描述原生 Tegra Metal 驱动，也未发布帧率数据。仓库内 `gpu/no_fallback_test.py` 写明 fallback 已删除，与文档矛盾。
 
+  **Phase 0 补测候选 r290**（同日，用户选择补测）：已确认 metal2vulkan 在每次编码调用时立即录制 Vulkan 命令，runtime `recorder/mod.rs` 注释原文为 “The encoders record … at each call, on the program's thread”，所以 commit→submit 只覆盖了很少一部分翻译 CPU。前端新增 `X9ENC()`：在四个编码器类和创建编码器的 42 处 `nmb_*` 调用上计时，同时统计命令缓冲从创建到 commit 的墙钟时间。每 2 s 输出一行 `X9 FRONTEND encode: … encode_us per_cb_us max_call_us open_avg_us`。该计数只在 `x9t` 打开时生效，关闭时每次调用只多一次静态 bool 判断。构建前 render 套件 `test_x9_render_defaults.py` 10/10，heap aging 6/6，limits 2/2，构建后复跑相同，lockup 1/1，`git diff --check` exit 0。`x9/kernel/generated/x9_bt_root.inc` 是 11-28 的 APFS 蓝牙 payload，482–484 均带它构建，为保持单变量予以保留。下列命令使用 Homebrew python3.15，均 exit 0。插件 r290 的 payload 为 53,420,032 B，identity `138d1f68…` 与内核 allowlist 一致。前端无新增告警，runtime 树构建前后 diffstat 相同（124 个文件，35 个补丁，stamp ok）。启动镜像为 `x9/out/apfs-phase0-r290-r1/boot.img`，17,797,120 B，预链接 71,430,144 B，参数为 484 加 `x9t x9gt=1`，boot-args 589/607 B。**mailbox 目前仍为 r289，main allowlist 已改为 r290**：此后从 main 打的候选必须先写入 r290 mailbox，否则 GPU 会关闭。无设备操作。
+
+  ```sh
+  env PATH=/opt/homebrew/opt/llvm@22/bin:$PATH X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
+    x9/build/build.py plugins --revision 290 --runtime-source .local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3 --name gpu-plugins-r290
+  env X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I x9/build/scripts/build-usb-prelink.py apfs-phase0-r290-r1 --apfs \
+    --root-manifest .local/x9/apfs/provision-20261128/full-system-r1-adopt/root-manifest.json \
+    --boot-config x9/out/finder-connect-input/boot-device.json \
+    --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 --boot-arg x9t --boot-arg x9gt=1
+  ```
+
   ```sh
   env X9_HOMEBREW=/opt/homebrew /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 -I \
     x9/build/scripts/build-usb-prelink.py apfs-lockup-r1 --apfs \

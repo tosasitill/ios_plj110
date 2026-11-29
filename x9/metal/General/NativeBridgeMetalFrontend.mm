@@ -54,6 +54,20 @@ static std::atomic<uint64_t> gPasses,gDraws,gPassPixels,gDispatches,gBlits,gBigg
 // Where the time goes on the CPU side of the bridge: pipeline, library and function creation (count, total and slowest, in microseconds), and the
 // last commits with what each held and how long the GPU took (commit to completion).
 static uint64_t nowUs() {return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;}
+// Phase 0 encode timing (x9t only; docs/graphics/native-fastpath-phase0-20261129.md).
+// metal2vulkan records Vulkan commands inside each encode call on the caller's thread, so
+// commit->submit misses most translation CPU. X9ENC() sums wall time spent inside the
+// runtime's encode/draw/set/blit/end calls per process; off it is one static bool test.
+static bool x9TelemetryEnabled();
+static std::atomic<uint64_t> gEncNs{0},gEncCalls{0},gEncMaxNs{0},gOpenUs{0},gOpenCbs{0},gOpenMaxUs{0};
+static void x9EncMax(std::atomic<uint64_t> &m,uint64_t v){uint64_t c=m.load(std::memory_order_relaxed);while(v>c&&!m.compare_exchange_weak(c,v,std::memory_order_relaxed)){}}
+struct X9EncScope {
+ uint64_t t=0;bool on;
+ X9EncScope():on(x9TelemetryEnabled()){if(on)t=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
+ ~X9EncScope(){if(!on)return;const uint64_t d=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-t;
+  gEncNs.fetch_add(d,std::memory_order_relaxed);gEncCalls.fetch_add(1,std::memory_order_relaxed);x9EncMax(gEncMaxNs,d);}
+};
+#define X9ENC(e) ([&]{X9EncScope x9enc_scope_;return (e);}())
 // Diagnostic state must not retain resources, copy setBytes, format render
 // graphs or add GPU readbacks on the normal path. Opt in at boot, once per
 // process; pixel readback is a separate, explicitly intrusive option.
@@ -834,7 +848,7 @@ static void waitForResource(id resource) {
  }
  return self;
 }
-- (void)dealloc {if(_handle)nmb_encoder_discard(_handle);}
+- (void)dealloc {if(_handle)X9ENC(nmb_encoder_discard(_handle));}
 - (bool)check:(bool)ok what:(const char *)what {
  if(!ok)[_commandBuffer refuse:[NSString stringWithFormat:@"%s: %@",what,lastError()]];
  return ok;
@@ -842,7 +856,7 @@ static void waitForResource(id resource) {
 - (void)endEncoding {
  NmbEncoder *handle=_handle;_handle=nullptr;
  if(!handle){[_commandBuffer refuse:@"endEncoding twice"];return;}
- [self check:nmb_encoder_end(handle) what:"endEncoding"];
+ [self check:X9ENC(nmb_encoder_end(handle)) what:"endEncoding"];
 }
 - (void)insertDebugSignpost:(NSString *)s {(void)s;}
 - (void)pushDebugGroup:(NSString *)s {(void)s;}
@@ -852,27 +866,27 @@ static void waitForResource(id resource) {
  if(buffer && ![(id)buffer isKindOfClass:[NBBuffer class]]){[_commandBuffer refuse:@"foreign buffer"];return;}
  if(buffer)[_commandBuffer own:buffer];
  if(stage==1&&index<31){_padBuf[index]=(NBBuffer *)buffer;_padOff[index]=offset;_padBytes[index]=nil;}
- [self check:nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index) what:"setBuffer"];
+ [self check:X9ENC(nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index)) what:"setBuffer"];
 }
 - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage {
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer own:texture];
  if(texture && [(NBTexture *)texture surface])[_commandBuffer.surfaces addObject:texture];
- [self check:nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index) what:"setTexture"];
+ [self check:X9ENC(nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index)) what:"setTexture"];
 }
 - (void)sampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(uint32_t)stage {
  graphSampler(self,sampler,index,stage,@"lod=descriptor");
  if(sampler && ![(id)sampler isKindOfClass:[NBSampler class]]){[_commandBuffer refuse:@"foreign sampler"];return;}
- [self check:nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index) what:"setSamplerState"];
+ [self check:X9ENC(nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index)) what:"setSamplerState"];
 }
 - (void)bytes:(const void *)bytes length:(NSUInteger)length index:(NSUInteger)index stage:(uint32_t)stage {
  if(stage==1&&index<31){_padBuf[index]=nil;_padOff[index]=0;_padBytes[index]=bytes&&length<=4096?[NSData dataWithBytes:bytes length:length]:nil;}
- [self check:nmb_encoder_set_bytes(_handle,stage,bytes,length,(uint32_t)index) what:"setBytes"];
+ [self check:X9ENC(nmb_encoder_set_bytes(_handle,stage,bytes,length,(uint32_t)index)) what:"setBytes"];
 }
 - (void)fence:(id<MTLFence>)fence stages:(uint64_t)stages update:(bool)update {
  if(![(id)fence isKindOfClass:[NBFence class]]){[_commandBuffer refuse:@"foreign fence"];return;}
  NmbFence *handle=[(NBFence *)fence handle];
- [self check:update?nmb_encoder_update_fence(_handle,handle,stages):nmb_encoder_wait_fence(_handle,handle,stages) what:update?"updateFence":"waitForFence"];
+ [self check:update?X9ENC(nmb_encoder_update_fence(_handle,handle,stages)):X9ENC(nmb_encoder_wait_fence(_handle,handle,stages)) what:update?"updateFence":"waitForFence"];
 }
 - (void)updateFence:(id<MTLFence>)fence {[self fence:fence stages:0 update:true];}
 - (void)waitForFence:(id<MTLFence>)fence {[self fence:fence stages:0 update:false];}
@@ -880,7 +894,7 @@ static void waitForResource(id resource) {
  // ArgumentTable::set_buffer_offset invalidates inline bytes even at offset
  // zero. Do not resurrect the old setVertexBytes data during padding/restore.
  if(stage==1&&index<31){_padOff[index]=offset;_padBytes[index]=nil;}
- [self check:nmb_encoder_set_buffer_offset(_handle,stage,offset,(uint32_t)index) what:"setBufferOffset"];
+ [self check:X9ENC(nmb_encoder_set_buffer_offset(_handle,stage,offset,(uint32_t)index)) what:"setBufferOffset"];
 }
 @end
 
@@ -890,7 +904,7 @@ static void waitForResource(id resource) {
 - (MTLDispatchType)dispatchType {return MTLDispatchTypeSerial;}
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
  if(![(id)state isKindOfClass:[NBComputePipeline class]]){[self.commandBuffer refuse:@"foreign compute pipeline"];return;}
- [self check:nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle]) what:"setComputePipelineState"];
+ [self check:X9ENC(nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle])) what:"setComputePipelineState"];
 }
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:0];}
 - (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {[self offset:o index:i stage:0];}
@@ -904,17 +918,17 @@ static void waitForResource(id resource) {
 }
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self sampler:s index:i stage:0];}
 - (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i {
- [self check:nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i) what:"setThreadgroupMemoryLength"];
+ [self check:X9ENC(nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i)) what:"setThreadgroupMemoryLength"];
 }
 - (void)dispatch:(MTLSize)size group:(MTLSize)group threads:(bool)threads {
  gDispatches++;self.commandBuffer->encodedWork.dispatches++;
  const uint64_t s[3]={size.width,size.height,size.depth},g[3]={group.width,group.height,group.depth};
- [self check:nmb_compute_dispatch(self.handle,s,g,threads) what:"dispatch"];
+ [self check:X9ENC(nmb_compute_dispatch(self.handle,s,g,threads)) what:"dispatch"];
 }
 - (void)dispatchThreads:(MTLSize)t threadsPerThreadgroup:(MTLSize)g {[self dispatch:t group:g threads:true];}
 - (void)dispatchThreadgroups:(MTLSize)t threadsPerThreadgroup:(MTLSize)g {[self dispatch:t group:g threads:false];}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {[self residentResource:r usage:u stages:0];}
-- (void)memoryBarrierWithScope:(MTLBarrierScope)s {[self check:nmb_compute_barrier(self.handle,s) what:"memoryBarrierWithScope"];}
+- (void)memoryBarrierWithScope:(MTLBarrierScope)s {[self check:X9ENC(nmb_compute_barrier(self.handle,s)) what:"memoryBarrierWithScope"];}
 @end
 
 @interface NBRenderEncoder : NBEncoder
@@ -947,7 +961,7 @@ static void waitForResource(id resource) {
  if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
  if(captureOptions().inputs||captureOptions().tracksGeometry())self.tracePipeline=(NBRenderPipeline *)state;
  self.padPipeline=(NBRenderPipeline *)state;
- [self check:nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle]) what:"setRenderPipelineState"];
+ [self check:X9ENC(nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle])) what:"setRenderPipelineState"];
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
 - (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:2];}
@@ -970,32 +984,32 @@ static void waitForResource(id resource) {
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self sampler:s index:i stage:2];}
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state {
  if(state && ![(id)state isKindOfClass:[NBDepthStencil class]]){[self.commandBuffer refuse:@"foreign depth/stencil state"];return;}
- [self check:nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr) what:"setDepthStencilState"];
+ [self check:X9ENC(nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr)) what:"setDepthStencilState"];
 }
 - (void)setViewport:(MTLViewport)v {
  if(captureOptions().tracksGeometry()){self.traceViewport=v;self.traceViewportSet=YES;}
  const double values[6]={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
- [self check:nmb_render_set_viewport(self.handle,values) what:"setViewport"];
+ [self check:X9ENC(nmb_render_set_viewport(self.handle,values)) what:"setViewport"];
 }
 - (void)setScissorRect:(MTLScissorRect)r {
  if(captureOptions().tracksGeometry()){self.traceScissor=r;self.traceScissorSet=YES;}
  const uint64_t values[4]={r.x,r.y,r.width,r.height};
- [self check:nmb_render_set_scissor(self.handle,values) what:"setScissorRect"];
+ [self check:X9ENC(nmb_render_set_scissor(self.handle,values)) what:"setScissorRect"];
 }
 // The runtime takes cull mode, winding and fill mode together; this encoder keeps Metal's defaults until each is set.
 - (void)raster {
  NSNumber *cull=objc_getAssociatedObject(self,"cull"),*winding=objc_getAssociatedObject(self,"winding"),*fill=objc_getAssociatedObject(self,"fill");
- [self check:nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue) what:"raster state"];
+ [self check:X9ENC(nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue)) what:"raster state"];
 }
 - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setFrontFacingWinding:(MTLWinding)w {objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
- [self check:nmb_render_set_depth_bias(self.handle,bias,slope,clamp) what:"setDepthBias"];
+ [self check:X9ENC(nmb_render_set_depth_bias(self.handle,bias,slope,clamp)) what:"setDepthBias"];
 }
-- (void)setLineWidth:(float)width {[self check:nmb_render_set_line_width(self.handle,width) what:"setLineWidth"];}
+- (void)setLineWidth:(float)width {[self check:X9ENC(nmb_render_set_line_width(self.handle,width)) what:"setLineWidth"];}
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
- [self check:nmb_render_set_visibility_mode(self.handle,mode,offset) what:"setVisibilityResultMode"];
+ [self check:X9ENC(nmb_render_set_visibility_mode(self.handle,mode,offset)) what:"setVisibilityResultMode"];
 }
 - (void)setFragmentTexture:(id<MTLTexture>)t atTextureIndex:(NSUInteger)ti samplerState:(id<MTLSamplerState>)s atSamplerIndex:(NSUInteger)si {
  [self texture:t index:ti stage:2];[self sampler:s index:si stage:2];
@@ -1008,12 +1022,12 @@ static void waitForResource(id resource) {
 - (void)setTileBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {(void)p;(void)n;(void)i;[self.commandBuffer refuse:@"tile shaders are not supported"];}
 - (void)dispatchThreadsPerTile:(MTLSize)size {(void)size;[self.commandBuffer refuse:@"tile shaders are not supported"];}
 - (void)dispatchThreadsPerTile:(MTLSize)size inRegion:(MTLRegion)region {(void)size;(void)region;[self.commandBuffer refuse:@"tile shaders are not supported"];}
-- (void)setStencilReferenceValue:(uint32_t)v {[self check:nmb_render_set_stencil_reference(self.handle,v,v) what:"setStencilReferenceValue"];}
+- (void)setStencilReferenceValue:(uint32_t)v {[self check:X9ENC(nmb_render_set_stencil_reference(self.handle,v,v)) what:"setStencilReferenceValue"];}
 - (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b {
- [self check:nmb_render_set_stencil_reference(self.handle,f,b) what:"setStencilReferenceValues"];
+ [self check:X9ENC(nmb_render_set_stencil_reference(self.handle,f,b)) what:"setStencilReferenceValues"];
 }
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a {
- const float c[4]={r,g,b,a};[self check:nmb_render_set_blend_color(self.handle,c) what:"setBlendColor"];
+ const float c[4]={r,g,b,a};[self check:X9ENC(nmb_render_set_blend_color(self.handle,c)) what:"setBlendColor"];
 }
 // Partial final IDVS vertex group workaround (CPU snapshot by default,
 // x9p0 disables, x9p2 explicitly opts into experimental indices).
@@ -1168,8 +1182,8 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
   NBBuffer *indices=x9PadIndices(n,padded);
   if(!indices){gPadSkipped++;return false;}
   [self.commandBuffer own:indices];
-  if(![self check:nmb_render_draw_indexed(self.handle,t,(uint32_t)padded,MTLIndexTypeUInt32,indices.handle,0,
-     (uint32_t)i,(int32_t)s,(uint32_t)b) what:"drawPrimitives (index padded)"])return true;
+  if(![self check:X9ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)padded,MTLIndexTypeUInt32,indices.handle,0,
+     (uint32_t)i,(int32_t)s,(uint32_t)b)) what:"drawPrimitives (index padded)"])return true;
   const uint64_t done=++gPadDone;
   const bool large=n>96&&++gPadLarge==1,started=s&&++gPadStarted==1,instanced=i>1&&++gPadInstanced==1;
   if(done==1||!(done&16383)||large||started||instanced)
@@ -1240,13 +1254,13 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  for(unsigned k=0;k<31;k++)if(data[k]&&ok) {
   if(scratch[k]) {
    [self.commandBuffer own:scratch[k]];
-   ok=[self check:nmb_encoder_set_buffer(self.handle,1,scratch[k].handle,0,k) what:"pad vertex scratch binding"];
-  } else ok=[self check:nmb_encoder_set_bytes(self.handle,1,data[k].bytes,data[k].length,k) what:"pad vertex binding"];
+   ok=[self check:X9ENC(nmb_encoder_set_buffer(self.handle,1,scratch[k].handle,0,k)) what:"pad vertex scratch binding"];
+  } else ok=[self check:X9ENC(nmb_encoder_set_bytes(self.handle,1,data[k].bytes,data[k].length,k)) what:"pad vertex binding"];
  }
- if(ok)ok=[self check:nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)padN,(uint32_t)i,(uint32_t)b) what:"drawPrimitives (padded)"];
+ if(ok)ok=[self check:X9ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)padN,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives (padded)"];
  for(unsigned k=0;k<31;k++)if(data[k]) {
-  const bool restored=_padBuf[k]?nmb_encoder_set_buffer(self.handle,1,[_padBuf[k] handle],_padOff[k],k):
-   nmb_encoder_set_bytes(self.handle,1,_padBytes[k].bytes,_padBytes[k].length,k);
+  const bool restored=_padBuf[k]?X9ENC(nmb_encoder_set_buffer(self.handle,1,[_padBuf[k] handle],_padOff[k],k)):
+   X9ENC(nmb_encoder_set_bytes(self.handle,1,_padBytes[k].bytes,_padBytes[k].length,k));
   // Restore every binding even after a failure; never submit a later draw
   // with stale padded data just because the restore error was ignored.
   if(![self check:restored what:"restore padded vertex binding"])ok=false;
@@ -1267,7 +1281,7 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  [self traceDraw:t start:s count:n indices:nil offset:0 indexType:MTLIndexTypeUInt16 baseVertex:0 instances:i baseInstance:b];
  gDraws++;self.commandBuffer->encodedWork.draws++;
  if(!self.commandBuffer.traceFrameReplaying&&[self x9PadDraw:t start:s count:n instances:i baseInstance:b])return;
- [self check:nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)n,(uint32_t)i,(uint32_t)b) what:"drawPrimitives"];
+ [self check:X9ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)n,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives"];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i {
  [self drawPrimitives:t vertexStart:s vertexCount:n instanceCount:i baseInstance:0];
@@ -1281,7 +1295,7 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  [self.commandBuffer own:b];
  [self traceDraw:t start:0 count:n indices:(NBBuffer *)b offset:o indexType:k baseVertex:v instances:i baseInstance:bi];
  gDraws++;self.commandBuffer->encodedWork.draws++;
- [self check:nmb_render_draw_indexed(self.handle,t,(uint32_t)n,k,[(NBBuffer *)b handle],o,(uint32_t)i,(int32_t)v,(uint32_t)bi) what:"drawIndexedPrimitives"];
+ [self check:X9ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)n,k,[(NBBuffer *)b handle],o,(uint32_t)i,(int32_t)v,(uint32_t)bi)) what:"drawIndexedPrimitives"];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)i {
@@ -1317,17 +1331,17 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dO size:(NSUInteger)n {
  if(![self buffers:NB_OBJECTS(s,d) count:2])return;
- [self check:nmb_blit_copy_buffer(self.handle,[(NBBuffer *)s handle],so,[(NBBuffer *)d handle],dO,n) what:"copyFromBuffer:toBuffer:"];
+ [self check:X9ENC(nmb_blit_copy_buffer(self.handle,[(NBBuffer *)s handle],so,[(NBBuffer *)d handle],dO,n)) what:"copyFromBuffer:toBuffer:"];
 }
 - (void)fillBuffer:(id<MTLBuffer>)b range:(NSRange)r value:(uint8_t)v {
  if(![self buffers:NB_OBJECTS(b) count:1])return;
- [self check:nmb_blit_fill_buffer(self.handle,[(NBBuffer *)b handle],r.location,r.location+r.length,v) what:"fillBuffer"];
+ [self check:X9ENC(nmb_blit_fill_buffer(self.handle,[(NBBuffer *)b handle],r.location,r.location+r.length,v)) what:"fillBuffer"];
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
- const bool copied=[self check:nmb_blit_copy_texture(self.handle,[(NBTexture *)s handle],ss,sl,a,size,[(NBTexture *)d handle],ds,dl,b) what:"copyFromTexture:toTexture:"];
+ const bool copied=[self check:X9ENC(nmb_blit_copy_texture(self.handle,[(NBTexture *)s handle],ss,sl,a,size,[(NBTexture *)d handle],ds,dl,b)) what:"copyFromTexture:toTexture:"];
  {NmbTextureDescriptor td=[(NBTexture *)d descriptor];x9tp_upload("blit-texture-to-texture(dst)",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,0,0,copied);
   NmbTextureDescriptor ts=[(NBTexture *)s descriptor];x9tp_upload("blit-texture-to-texture(src)",&ts,[(NBTexture *)s handle],so.x,so.y,z.width,z.height,0,0,copied);}
 }
@@ -1345,25 +1359,25 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
      destinationOrigin:(MTLOrigin)dO {
  if(![self buffers:NB_OBJECTS(s) count:1] || ![self textures:NB_OBJECTS(d) count:1])return;
  const uint64_t size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
- const bool copied=[self check:nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size,[(NBTexture *)d handle],slice,level,b) what:"copyFromBuffer:toTexture:"];
+ const bool copied=[self check:X9ENC(nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size,[(NBTexture *)d handle],slice,level,b)) what:"copyFromBuffer:toTexture:"];
  {NmbTextureDescriptor td=[(NBTexture *)d descriptor];x9tp_upload("blit-buffer-to-texture",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,row,o,copied);}
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
                toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image {
  if(![self textures:NB_OBJECTS(s) count:1] || ![self buffers:NB_OBJECTS(d) count:1])return;
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth};
- [self check:nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a,size,[(NBBuffer *)d handle],o,row,image) what:"copyFromTexture:toBuffer:"];
+ [self check:X9ENC(nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a,size,[(NBBuffer *)d handle],o,row,image)) what:"copyFromTexture:toBuffer:"];
 }
 - (void)generateMipmapsForTexture:(id<MTLTexture>)t {
  if(![self textures:NB_OBJECTS(t) count:1])return;
- [self check:nmb_blit_generate_mipmaps(self.handle,[(NBTexture *)t handle]) what:"generateMipmapsForTexture"];
+ [self check:X9ENC(nmb_blit_generate_mipmaps(self.handle,[(NBTexture *)t handle])) what:"generateMipmapsForTexture"];
 }
 - (void)synchronizeResource:(id<MTLResource>)r {
  NmbBuffer *b=nullptr;NmbTexture *t=nullptr;
  if([(id)r isKindOfClass:[NBBuffer class]])b=[(NBBuffer *)r handle];
  else if([(id)r isKindOfClass:[NBTexture class]])t=[(NBTexture *)r handle];
  else{[self.commandBuffer refuse:@"foreign synchronization resource"];return;}
- [self.commandBuffer own:r];[self check:nmb_blit_synchronize_resource(self.handle,b,t) what:"synchronizeResource"];
+ [self.commandBuffer own:r];[self check:X9ENC(nmb_blit_synchronize_resource(self.handle,b,t)) what:"synchronizeResource"];
 }
 @end
 
@@ -1451,7 +1465,7 @@ static char kUserDictionaryKey;
  encoder.handle=handle;encoder.commandBuffer=self;return encoder;
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
- return [self encoder:[NBComputeEncoder new] handle:self.committed?nullptr:nmb_compute_encoder_new(_handle) what:@"computeCommandEncoder"];
+ return [self encoder:[NBComputeEncoder new] handle:self.committed?nullptr:X9ENC(nmb_compute_encoder_new(_handle)) what:@"computeCommandEncoder"];
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
  if(type!=MTLDispatchTypeSerial){[self refuse:@"concurrent compute dispatch"];return nil;}
@@ -1459,7 +1473,7 @@ static char kUserDictionaryKey;
 }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
  gBlits++;encodedWork.blits++;
- return [self encoder:[NBBlitEncoder new] handle:self.committed?nullptr:nmb_blit_encoder_new(_handle) what:@"blitCommandEncoder"];
+ return [self encoder:[NBBlitEncoder new] handle:self.committed?nullptr:X9ENC(nmb_blit_encoder_new(_handle)) what:@"blitCommandEncoder"];
 }
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
  if(!d){[self refuse:@"nil render pass descriptor"];return nil;}
@@ -1508,7 +1522,7 @@ static char kUserDictionaryKey;
   [self own:d.visibilityResultBuffer];
   pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
  }
- NBRenderEncoder *encoder=[self encoder:[NBRenderEncoder new] handle:self.committed?nullptr:nmb_render_encoder_new(_handle,&pass) what:@"renderCommandEncoder"];
+ NBRenderEncoder *encoder=[self encoder:[NBRenderEncoder new] handle:self.committed?nullptr:X9ENC(nmb_render_encoder_new(_handle,&pass)) what:@"renderCommandEncoder"];
  if(captureOptions().inputs||captureOptions().tracksGeometry()) {
  NSMutableString *trace=[NSMutableString stringWithFormat:@"requested=%llux%llu",(unsigned long long)pass.width,(unsigned long long)pass.height];
  for(unsigned i=0;i<8;i++)if(d.colorAttachments[i].texture) {
@@ -1718,9 +1732,17 @@ static void x9SubmitTimingLog(void) {
  x9SurfaceUseLog((now-prev)/1000);
  NBLOG(@"X9 FRONTEND commit->submit: window_ms=%llu command_buffers=%llu avg_us=%llu max_us=%llu;commit to vkQueueSubmit return of the batch ending each command buffer, per process",
   (unsigned long long)((now-prev)/1000),(unsigned long long)cbs,(unsigned long long)(cbs?sum/cbs/1000:0),(unsigned long long)(max/1000));
+ if(x9TelemetryEnabled()) {
+  const uint64_t ns=gEncNs.exchange(0),calls=gEncCalls.exchange(0),mx=gEncMaxNs.exchange(0);
+  const uint64_t ou=gOpenUs.exchange(0),oc=gOpenCbs.exchange(0),om=gOpenMaxUs.exchange(0);
+  NBLOG(@"X9 FRONTEND encode: window_ms=%llu cbs=%llu calls=%llu encode_us=%llu per_cb_us=%llu max_call_us=%llu open_avg_us=%llu open_max_us=%llu;CPU inside runtime encode calls, and command buffer creation->commit wall time (x9t)",
+   (unsigned long long)((now-prev)/1000),(unsigned long long)oc,(unsigned long long)calls,(unsigned long long)(ns/1000),
+   (unsigned long long)(oc?ns/oc/1000:0),(unsigned long long)(mx/1000),(unsigned long long)(oc?ou/oc:0),(unsigned long long)om);
+ }
 }
 - (void)commit {
  if(self.committed){NBLOG(@"native-metal: commit twice");return;}
+ if(x9TelemetryEnabled() && createdUs) {const uint64_t open=nowUs()-createdUs;gOpenUs.fetch_add(open,std::memory_order_relaxed);gOpenCbs.fetch_add(1,std::memory_order_relaxed);x9EncMax(gOpenMaxUs,open);}
  if(self.traceFrameReplays.count)x9FrameReplay(self);
  if(self.traceFrame)x9FrameFlush(self);
  self.committed=YES;
