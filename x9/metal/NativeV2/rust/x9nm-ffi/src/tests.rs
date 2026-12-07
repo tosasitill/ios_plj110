@@ -11,7 +11,7 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 
 #[derive(Default)]
-struct Mock {
+pub(crate) struct Mock {
     async_submit: bool,
     v2: bool,
     buffers: HashMap<u32, Vec<u8>>,
@@ -21,8 +21,8 @@ struct Mock {
     groups: Vec<u32>,
     next_submission: u64,
     completed: u64,
-    streams: Vec<Vec<u64>>,
-    cache_ops: Vec<(u32, u32, u64, u64)>,
+    pub(crate) streams: Vec<Vec<u64>>,
+    pub(crate) cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
     imports: u32,
@@ -251,7 +251,7 @@ fn ops(m: &'static Mutex<Mock>) -> X9nmBackendOps {
     }
 }
 
-fn open(mock: Mock) -> (&'static Mutex<Mock>, *mut X9nmDevice) {
+pub(crate) fn open(mock: Mock) -> (&'static Mutex<Mock>, *mut X9nmDevice) {
     let m: &'static Mutex<Mock> = Box::leak(Box::new(Mutex::new(mock)));
     let o = ops(m);
     let mut dev = core::ptr::null_mut();

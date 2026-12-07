@@ -333,6 +333,105 @@ pub unsafe extern "C" fn x9nm_batch_commit(batch: *mut X9nmBatch, out_fence: *mu
     })
 }
 
+// ---- R: recorded commit (contract section 1; objc/x9nm_record.h) ----
+/// Mirror of the C `X9nmRecorder` (objc/x9nm_record.h). The frontend owns the arrays; this side only reads them.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X9nmRecorder {
+    pub cmds: *const X9nmCommand,
+    pub cmd_count: u32,
+    pub cmd_cap: u32,
+    pub payload: *const u8,
+    pub payload_bytes: u32,
+    pub payload_cap: u32,
+    pub resources: *const X9nmResourceToken,
+    pub resource_count: u32,
+    pub resource_cap: u32,
+    pub ranges: *const X9nmPhysRange,
+    pub range_count: u32,
+    pub range_cap: u32,
+    pub pass_id: u32,
+    pub error: i32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmRecorder>() == 72);
+
+/// Views `n` entries at `p` after checking the count against the recorder's capacity and the batch limit.
+unsafe fn recorded_table<'a, T>(p: *const T, n: u32, cap: u32, max: u64) -> Result<&'a [T]> {
+    if n > cap || u64::from(n) > max {
+        return Err(Error::new(ERR_INVALID_ARG, "recorder: count exceeds capacity or batch limit"));
+    }
+    if n == 0 {
+        return Ok(&[]);
+    }
+    if p.is_null() {
+        return Err(Error::new(ERR_INVALID_ARG, "recorder: null table"));
+    }
+    Ok(unsafe { core::slice::from_raw_parts(p, n as usize) })
+}
+
+/// Serializes a recorder into a builder. Every table is checked against its count and capacity; every
+/// command's payload must lie inside the arena and start on an 8-byte boundary.
+fn builder_from_recorded(r: &X9nmRecorder, deps: *const X9nmFenceDependency, dep_count: u32, flags: u32) -> Result<BatchBuilder> {
+    const KNOWN_FLAGS: u32 = x9nm_batch_flags::HAS_PRESENT | x9nm_batch_flags::NEEDS_TILER | x9nm_batch_flags::NEEDS_FRAGMENT | x9nm_batch_flags::NEEDS_COMPUTE;
+    if r.error != 0 {
+        return Err(Error::new(r.error, "recorder failed while recording (sticky error)"));
+    }
+    if flags & !KNOWN_FLAGS != 0 {
+        return Err(Error::new(ERR_INVALID_ARG, "recorder: unknown batch flags"));
+    }
+    let cmds = unsafe { recorded_table(r.cmds, r.cmd_count, r.cmd_cap, X9NM_BATCH_MAX_COMMANDS)? };
+    let arena = unsafe { recorded_table(r.payload, r.payload_bytes, r.payload_cap, X9NM_BATCH_MAX_BYTES / 2)? };
+    let resources = unsafe { recorded_table(r.resources, r.resource_count, r.resource_cap, X9NM_BATCH_MAX_RESOURCES)? };
+    let ranges = unsafe { recorded_table(r.ranges, r.range_count, r.range_cap, X9NM_BATCH_MAX_RANGES)? };
+    let deps = unsafe { recorded_table(deps, dep_count, dep_count, X9NM_BATCH_MAX_DEPENDENCIES)? };
+    let mut b = BatchBuilder::new();
+    for c in cmds {
+        let end = u64::from(c.payload_offset) + u64::from(c.payload_bytes);
+        if end > u64::from(r.payload_bytes) || (c.payload_bytes != 0 && c.payload_offset % 8 != 0) {
+            return Err(Error::new(ERR_PLAN, "recorder: command payload outside the arena or misaligned"));
+        }
+        b.push_recorded(c.opcode, c.flags, c.pass_id, &arena[c.payload_offset as usize..end as usize]).map_err(Error::from)?;
+    }
+    for t in resources {
+        b.add_resource(X9nmResourceDescriptor { token: *t, ..Default::default() }).map_err(Error::from)?;
+    }
+    for g in ranges {
+        b.add_range(*g).map_err(Error::from)?;
+    }
+    for d in deps {
+        b.add_dependency(*d).map_err(Error::from)?;
+    }
+    b.set_flags(flags);
+    Ok(b)
+}
+
+/// Commits a recorder as one batch: the same finish + commit path as x9nm_batch_commit. rec is only read.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_batch_commit_recorded(dev: *const X9nmDevice, queue: u32, rec: *const X9nmRecorder, deps: *const X9nmFenceDependency, dep_count: u32, flags: u32, out_fence: *mut X9nmFenceToken) -> i32 {
+    guard(|| {
+        let (Some(d), Some(r)) = (unsafe { dev.as_ref() }, unsafe { rec.as_ref() }) else { return ERR_INVALID_ARG };
+        if out_fence.is_null() || queue == 0 {
+            return ERR_INVALID_ARG;
+        }
+        let dev = &d.0;
+        let mut b = match builder_from_recorded(r, deps, dep_count, flags) {
+            Ok(b) => b,
+            Err(e) => return record(dev, e),
+        };
+        let bytes = match b.finish(0, dev.generation(), queue) {
+            Ok(v) => v,
+            Err(e) => return record(dev, e.into()),
+        };
+        match dev.commit(queue, &bytes) {
+            Ok(t) => {
+                unsafe { *out_fence = t };
+                OK
+            }
+            Err(e) => record(dev, e),
+        }
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn x9nm_fence_status(dev: *const X9nmDevice, fence: X9nmFenceToken) -> u32 {
     if dev.is_null() {
@@ -753,3 +852,5 @@ mod present_tests;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod record_tests;

@@ -8,25 +8,13 @@
 #include "../schema/include/x9nm/resource_contract.h"
 #include "../schema/include/x9nm/fence_contract.h"
 #include "../schema/include/x9nm/command_batch.h"
+#include "x9nm_record.h" /* X9NM_ERR_* status codes and the X9nmRecorder arena (contract section 1) */
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define X9NM_ABI_VERSION 0u
 #define X9NM_BACKEND_OPS_ABI 1u
-
-enum {
-    X9NM_OK = 0,
-    X9NM_ERR_INVALID_ARG = -1,
-    X9NM_ERR_BACKEND = -2,
-    X9NM_ERR_PLAN = -3,
-    X9NM_ERR_UNSUPPORTED = -5,
-    X9NM_ERR_FAULT = -6,
-    X9NM_ERR_NO_MEMORY = -7,
-    X9NM_ERR_TIMEOUT = -10,
-    X9NM_ERR_LOST = -11,
-    X9NM_ERR_PANIC = -99,
-};
 
 typedef struct X9nmDevice X9nmDevice;
 typedef struct X9nmBatch X9nmBatch;
@@ -86,6 +74,11 @@ int32_t x9nm_batch_signal_event(X9nmBatch *batch, uint32_t event, uint64_t value
 int32_t x9nm_batch_fence(X9nmBatch *batch, uint32_t fence_id, uint32_t update, uint32_t stages);
 /* Consumes the batch whatever the outcome. */
 int32_t x9nm_batch_commit(X9nmBatch *batch, X9nmFenceToken *out_fence);
+/* Commits a recorder as one batch (same commit path as above). rec is only read: reset or free it after.
+ * deps may be NULL when dep_count is 0. */
+int32_t x9nm_batch_commit_recorded(const X9nmDevice *dev, uint32_t queue, const X9nmRecorder *rec,
+                                   const X9nmFenceDependency *deps, uint32_t dep_count, uint32_t flags,
+                                   X9nmFenceToken *out_fence);
 
 uint32_t x9nm_fence_status(const X9nmDevice *dev, X9nmFenceToken fence);
 /* timeout_ms 0 = device policy: 30 s, NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS clamped to 1..120 s. */

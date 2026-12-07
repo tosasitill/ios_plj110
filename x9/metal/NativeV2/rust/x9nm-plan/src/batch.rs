@@ -65,6 +65,30 @@ impl BatchBuilder {
         Ok(())
     }
 
+    /// Appends a command recorded by the frontend (objc/x9nm_record.h): the payload bytes are copied
+    /// 8-byte aligned and the recorder's pass_id is kept as recorded (it is not recounted here).
+    pub fn push_recorded(&mut self, opcode: u16, flags: u16, pass_id: u32, payload: &[u8]) -> Result<(), PlanError> {
+        if self.commands.len() >= X9NM_BATCH_MAX_COMMANDS as usize {
+            return Err(PlanError::Exhausted("command table"));
+        }
+        let (payload_offset, payload_bytes) = if payload.is_empty() {
+            (0, 0)
+        } else {
+            let at = align8(self.payload.len());
+            self.payload.resize(at, 0);
+            self.payload.extend_from_slice(payload);
+            (at as u32, payload.len() as u32)
+        };
+        if self.payload.len() > X9NM_BATCH_MAX_BYTES as usize / 2 {
+            return Err(PlanError::Exhausted("payload arena"));
+        }
+        if opcode == x9nm_opcode::PRESENT_DRAWABLE {
+            self.flags |= x9nm_batch_flags::HAS_PRESENT;
+        }
+        self.commands.push(X9nmCommand { opcode, flags, payload_offset, payload_bytes, pass_id });
+        Ok(())
+    }
+
     pub fn add_resource(&mut self, d: X9nmResourceDescriptor) -> Result<u32, PlanError> {
         if d.token.id == 0 {
             return Err(PlanError::InvalidArgument("resource token id 0"));
