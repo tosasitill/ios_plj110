@@ -751,6 +751,226 @@ pub unsafe extern "C" fn x9nm_ycbcr_planes(fourcc: u32, width: u32, height: u32,
     })
 }
 
+// ---------------------------------------------------------------- Phase 4: descriptor objects (contract section 3)
+// Owner R; declared in objc/x9nm.h "Phase 4". Descriptor words come from x9nm_plan::desc; the heaps
+// and the handle table live in device/objects.rs.
+
+use x9nm_plan::desc as plan_desc;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmSamplerDesc {
+    pub min_filter: u32,
+    pub mag_filter: u32,
+    pub mip_filter: u32,
+    pub s: u32,
+    pub t: u32,
+    pub r: u32,
+    pub border_color: u32,
+    pub compare: u32,
+    pub max_anisotropy: u32,
+    pub normalized: u32,
+    pub lod_average: u32,
+    pub support_argument_buffers: u32,
+    pub lod_min: f32,
+    pub lod_max: f32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmSamplerDesc>() == 56);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmStencilDesc {
+    pub compare: u32,
+    pub fail: u32,
+    pub depth_fail: u32,
+    pub pass: u32,
+    pub read_mask: u32,
+    pub write_mask: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmStencilDesc>() == 24);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmDepthStencilDesc {
+    pub depth_compare: u32,
+    pub depth_write: u32,
+    pub stencil_enabled: u32,
+    pub reserved: u32,
+    pub front: X9nmStencilDesc,
+    pub back: X9nmStencilDesc,
+}
+const _: () = assert!(core::mem::size_of::<X9nmDepthStencilDesc>() == 64);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X9nmTextureViewDesc {
+    pub resource: u64,
+    pub byte_offset: u64,
+    pub texture: X9nmTextureDesc,
+    pub pixel_format: u32,
+    pub texture_type: u32,
+    pub base_level: u32,
+    pub level_count: u32,
+    pub base_layer: u32,
+    pub layer_count: u32,
+    pub swizzle: [u8; 4],
+    pub usage: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmTextureViewDesc>() == 88);
+
+fn plan_sampler(s: &X9nmSamplerDesc) -> plan_desc::SamplerDesc {
+    plan_desc::SamplerDesc {
+        min_filter: s.min_filter,
+        mag_filter: s.mag_filter,
+        mip_filter: s.mip_filter,
+        address_s: s.s,
+        address_t: s.t,
+        address_r: s.r,
+        border_color: s.border_color,
+        compare: s.compare,
+        max_anisotropy: s.max_anisotropy,
+        normalized: s.normalized != 0,
+        lod_average: s.lod_average != 0,
+        lod_min: s.lod_min,
+        lod_max: s.lod_max,
+    }
+}
+
+fn plan_stencil(s: &X9nmStencilDesc) -> plan_desc::StencilFace {
+    plan_desc::StencilFace { compare: s.compare, fail: s.fail, depth_fail: s.depth_fail, pass: s.pass, read_mask: s.read_mask, write_mask: s.write_mask }
+}
+
+fn plan_depth_stencil(d: &X9nmDepthStencilDesc) -> plan_desc::DepthStencilDesc {
+    plan_desc::DepthStencilDesc { depth_compare: d.depth_compare, depth_write: d.depth_write != 0, stencil_enabled: d.stencil_enabled != 0, front: plan_stencil(&d.front), back: plan_stencil(&d.back) }
+}
+
+fn plan_texture_view(v: &X9nmTextureViewDesc) -> Option<plan_desc::TextureViewDesc> {
+    let t = v.texture;
+    Some(plan_desc::TextureViewDesc {
+        texture: res::TextureDesc { format: t.pixel_format, width: t.width, height: t.height, depth: t.depth, layers: t.layers, levels: t.levels, samples: t.samples, layout: u16::try_from(t.layout).ok()?, row_stride: t.row_stride },
+        byte_offset: v.byte_offset,
+        pixel_format: v.pixel_format,
+        texture_type: v.texture_type,
+        base_level: v.base_level,
+        level_count: v.level_count,
+        base_layer: v.base_layer,
+        layer_count: v.layer_count,
+        swizzle: v.swizzle,
+        usage: v.usage,
+    })
+}
+
+/// Creates a sampler: takes a SAMPLER heap slot (resource id = slot) and writes its 32-byte descriptor.
+/// support_argument_buffers has no descriptor bits and is accepted for the Metal call shape.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_sampler_create(dev: *const X9nmDevice, desc: *const X9nmSamplerDesc, out: *mut u64, descriptor_out: *mut u8) -> i32 {
+    guard(|| {
+        if dev.is_null() || desc.is_null() || out.is_null() || descriptor_out.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let d = unsafe { &(*dev).0 };
+        let s = plan_sampler(unsafe { &*desc });
+        match d.sampler_create(&s) {
+            Ok((h, bytes)) => {
+                unsafe {
+                    out.write(h);
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), descriptor_out, bytes.len());
+                }
+                OK
+            }
+            Err(e) => record(d, e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_sampler_destroy(dev: *const X9nmDevice, sampler: u64) {
+    let _ = guard(|| {
+        if !dev.is_null() {
+            unsafe { (*dev).0.sampler_destroy(sampler) };
+        }
+        OK
+    });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_sampler_resource_id(dev: *const X9nmDevice, sampler: u64, out_id: *mut u64) -> i32 {
+    with_dev(dev, out_id, |d| d.sampler_resource_id(sampler))
+}
+
+/// Creates a depth/stencil state (no heap slot; the encoder carries the stencil reference values).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_depth_stencil_create(dev: *const X9nmDevice, desc: *const X9nmDepthStencilDesc, out: *mut u64) -> i32 {
+    if desc.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let s = plan_depth_stencil(unsafe { &*desc });
+    with_dev(dev, out, |d| d.depth_stencil_create(&s))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_depth_stencil_destroy(dev: *const X9nmDevice, state: u64) {
+    let _ = guard(|| {
+        if !dev.is_null() {
+            unsafe { (*dev).0.depth_stencil_destroy(state) };
+        }
+        OK
+    });
+}
+
+/// Creates a texture view over a live resource: takes a TEXTURE heap slot (resource id = slot), writes
+/// the 32-byte TEXTURE descriptor and its plane array. The resource must outlive the view.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_texture_view_create(dev: *const X9nmDevice, desc: *const X9nmTextureViewDesc, out: *mut u64, descriptor_out: *mut u8) -> i32 {
+    guard(|| {
+        if dev.is_null() || desc.is_null() || out.is_null() || descriptor_out.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let d = unsafe { &(*dev).0 };
+        let v = unsafe { &*desc };
+        let Some(view) = plan_texture_view(v) else {
+            return record(d, Error::new(ERR_INVALID_ARG, "texture layout"));
+        };
+        match d.texture_view_create(v.resource, &view) {
+            Ok((h, bytes)) => {
+                unsafe {
+                    out.write(h);
+                    core::ptr::copy_nonoverlapping(bytes.as_ptr(), descriptor_out, bytes.len());
+                }
+                OK
+            }
+            Err(e) => record(d, e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_texture_view_destroy(dev: *const X9nmDevice, view: u64) {
+    let _ = guard(|| {
+        if !dev.is_null() {
+            unsafe { (*dev).0.texture_view_destroy(view) };
+        }
+        OK
+    });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_texture_view_resource_id(dev: *const X9nmDevice, view: u64, out_id: *mut u64) -> i32 {
+    with_dev(dev, out_id, |d| d.texture_view_resource_id(view))
+}
+
+/// out = {texture_table_va, sampler_table_va, texture_cap, sampler_cap}.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_descriptor_heap_info(dev: *const X9nmDevice, out: *mut [u64; 4]) -> i32 {
+    if out.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    with_dev(dev, out, |d| d.descriptor_heap_info())
+}
+
+#[cfg(test)]
+mod objects_tests;
+
 // ---- KP: Phase 5 present / scan-out exports (device/present.rs; docs/present.md) ----
 #[path = "device/present.rs"]
 mod present;

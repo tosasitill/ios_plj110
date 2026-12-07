@@ -19,6 +19,7 @@
 pub mod batch;
 pub mod cs;
 pub mod csf;
+pub mod desc;
 pub mod emit;
 pub mod fence;
 pub mod formats;

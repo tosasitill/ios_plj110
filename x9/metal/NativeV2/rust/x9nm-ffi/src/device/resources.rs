@@ -143,7 +143,7 @@ impl Device {
     }
 
     /// Commit seq completed (no entry left) and did not fail.
-    fn seq_done(g: &Inner, seq: u64) -> bool {
+    pub(super) fn seq_done(g: &Inner, seq: u64) -> bool {
         seq == 0 || !g.commits.contains_key(&seq)
     }
     fn seq_failed(g: &Inner, seq: u64) -> bool {
@@ -174,7 +174,7 @@ impl Device {
     }
 
     /// New kernel BO of exactly bytes (host-page multiple), CPU-mapped and GPU-mapped.
-    fn bo_new(&self, g: &mut Inner, bytes: u64, va_fixed: Option<u64>) -> Result<Bo> {
+    pub(super) fn bo_new(&self, g: &mut Inner, bytes: u64, va_fixed: Option<u64>) -> Result<Bo> {
         if bytes == 0 || bytes > g.caps.max_buffer_bytes.max(v1::BUFFER_LIMIT) {
             return Err(Error::new(ERR_INVALID_ARG, "buffer size"));
         }
@@ -230,7 +230,7 @@ impl Device {
     }
 
     /// Unmap + release. keep_va: the range stays reserved (purgeable re-backing).
-    fn bo_free(&self, g: &mut Inner, bo: Bo, keep_va: bool) {
+    pub(super) fn bo_free(&self, g: &mut Inner, bo: Bo, keep_va: bool) {
         let map = v1::Mapping { abi: v1::ABI, handle: bo.handle, flags: v1::GPU_READ | v1::GPU_WRITE, reserved: 0, buffer_offset: 0, gpu_address: bo.va, bytes: bo.bytes };
         let unmapped = self.ops.call::<_, ()>(v1::OP_UNMAP, Some(&map), None) == 0;
         if !bo.imported && !bo.cpu.is_null() {
@@ -344,11 +344,21 @@ impl Device {
         }
     }
 
-    fn check_live(g: &Inner) -> Result<()> {
+    pub(super) fn check_live(g: &Inner) -> Result<()> {
         if g.closed || g.failed {
             return Err(Error::new(ERR_LOST, "device lost"));
         }
         Ok(())
+    }
+
+    /// GPU address and size of a live resource (descriptor objects that read it).
+    pub(super) fn live_gpu_range(g: &Inner, id: u64) -> Result<(u64, u64)> {
+        match g.res.resources.get(&id) {
+            Some(r) if !r.released => {}
+            _ => return Err(Error::new(ERR_INVALID_ARG, "resource id")),
+        }
+        let info = Self::info_locked(g, id).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
+        Ok((info.gpu_va, info.bytes))
     }
 
     // ------------------------------------------------------------ public resource API

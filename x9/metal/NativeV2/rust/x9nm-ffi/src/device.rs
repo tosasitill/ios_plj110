@@ -5,6 +5,9 @@
 
 use crate::v1;
 
+mod objects;
+#[cfg(test)]
+pub(crate) use objects::{SAMPLER_HEAP_CAP, TEXTURE_HEAP_CAP};
 mod resources;
 pub use resources::{X9nmMemoryStats, X9nmResourceInfo};
 use std::collections::{BTreeMap, VecDeque};
@@ -150,6 +153,7 @@ struct Inner {
     next_seq: u64,
     held: VecDeque<Held>,
     res: resources::ResState,
+    objects: objects::ObjectState,
     failed: bool,
     closed: bool,
 }
@@ -216,6 +220,7 @@ impl Device {
                 next_seq: 0,
                 held: VecDeque::new(),
                 res: resources::ResState::default(),
+                objects: objects::ObjectState::default(),
                 failed: false,
                 closed: false,
             }),
@@ -285,6 +290,7 @@ impl Device {
     }
 
     fn teardown(&self, g: &mut Inner) {
+        self.objects_teardown(g);
         self.teardown_resources(g);
         if g.group != 0 {
             let h = v1::Handle { abi: v1::ABI, handle: g.group };

@@ -191,6 +191,32 @@ int32_t x9nm_iosurface_writeback(const X9nmDevice *dev, uint64_t root, uint32_t 
 int32_t x9nm_texture_layout(const X9nmTextureDesc *desc, X9nmTextureLayout *out);
 int32_t x9nm_ycbcr_planes(uint32_t fourcc, uint32_t width, uint32_t height, X9nmPlaneFormat out[4], uint32_t *out_count);
 
+/* ---- Phase 4 (R): descriptor objects (rust/x9nm-plan/src/desc.rs, rust/x9nm-ffi/src/device/objects.rs; contract section 3) ---- */
+typedef struct X9nmSamplerDesc { uint32_t min_filter, mag_filter, mip_filter, s, t, r; uint32_t border_color, compare, max_anisotropy, normalized, lod_average, support_argument_buffers; float lod_min, lod_max; } X9nmSamplerDesc;
+typedef struct X9nmStencilDesc { uint32_t compare, fail, depth_fail, pass, read_mask, write_mask; } X9nmStencilDesc;
+typedef struct X9nmDepthStencilDesc { uint32_t depth_compare, depth_write, stencil_enabled, reserved; X9nmStencilDesc front, back; } X9nmDepthStencilDesc;
+typedef struct X9nmTextureViewDesc {
+    uint64_t resource;          /* texture resource id (x9nm_buffer_create / heap_alloc / iosurface plane root) */
+    uint64_t byte_offset;       /* into the resource */
+    X9nmTextureDesc texture;    /* geometry of the underlying texture */
+    uint32_t pixel_format, texture_type /*MTLTextureType*/;
+    uint32_t base_level, level_count, base_layer, layer_count;
+    uint8_t  swizzle[4];        /* MTLTextureSwizzle */
+    uint32_t usage;             /* MTLTextureUsage */
+} X9nmTextureViewDesc;
+/* descriptor_out: the packed 32-byte Mali v14 SAMPLER descriptor; the object's resource id is its SAMPLER heap slot. */
+int32_t x9nm_sampler_create(const X9nmDevice *dev, const X9nmSamplerDesc *desc, uint64_t *out, uint8_t descriptor_out[32]);
+void    x9nm_sampler_destroy(const X9nmDevice *dev, uint64_t sampler);
+int32_t x9nm_sampler_resource_id(const X9nmDevice *dev, uint64_t sampler, uint64_t *out_id);
+int32_t x9nm_depth_stencil_create(const X9nmDevice *dev, const X9nmDepthStencilDesc *desc, uint64_t *out);
+void    x9nm_depth_stencil_destroy(const X9nmDevice *dev, uint64_t state);
+/* descriptor_out: the packed 32-byte Mali v14 TEXTURE descriptor; the object's resource id is its TEXTURE heap slot. */
+int32_t x9nm_texture_view_create(const X9nmDevice *dev, const X9nmTextureViewDesc *desc, uint64_t *out, uint8_t descriptor_out[32]);
+void    x9nm_texture_view_destroy(const X9nmDevice *dev, uint64_t view);
+int32_t x9nm_texture_view_resource_id(const X9nmDevice *dev, uint64_t view, uint64_t *out_id);
+/* out = {texture_table_va, sampler_table_va, texture_cap (4096), sampler_cap (2048)}: device-global descriptor heaps. */
+int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
+
 /* ---- Phase 5 (KP): scan-out and present (rust/x9nm-ffi/src/device/present.rs, docs/present.md) ---- */
 typedef struct X9nmScanoutInfo { uint64_t id, gpu_va, bytes; uint32_t kernel_handle, slot, width, height, stride, pixel_format; } X9nmScanoutInfo;
 typedef struct X9nmPresentCaps { uint32_t scanout_count, width, height, stride, pixel_format, display_hz, cpu_copy, afbc_scanout; uint64_t scanout_bytes; } X9nmPresentCaps;
