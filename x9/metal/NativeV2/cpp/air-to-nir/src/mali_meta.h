@@ -25,7 +25,12 @@ enum nm_meta_kind {
    NM_META_COPY_IMAGE_TO_BUFFER = 4,
    NM_META_COPY_IMAGE = 5,
    NM_META_DOWNSAMPLE_IMAGE = 6,
+   NM_META_PRELOAD_COLOR = 7, /* fragment: colour output 0 <- TEXTURE 0 texel fetch */
+   NM_META_PRELOAD_ZS = 8,    /* fragment: depth <- TEXTURE 0, stencil <- TEXTURE 1 (flags) */
 };
+
+#define NM_META_PRELOAD_DEPTH 1u   /* == X9NMC_META_FLAG_PRELOAD_DEPTH */
+#define NM_META_PRELOAD_STENCIL 2u /* == X9NMC_META_FLAG_PRELOAD_STENCIL */
 
 enum nm_meta_cls {
    NM_META_CLS_FLOAT = 0,
@@ -53,6 +58,8 @@ struct nm_meta_layout {
    uint32_t bytes_per_texel;
    uint32_t raw_view_format; /* MTLPixelFormat the planner must use for raw copy views, 0 = typed */
    bool src_texture, src_sampler, dst_image;
+   bool src_stencil;  /* PRELOAD_ZS stencil source: TEXTURE 1 */
+   bool fragment;     /* fragment stage (PRELOAD_*), else compute */
 };
 
 bool nm_meta_pixel_format_info(uint32_t mtl_pixel_format, struct nm_meta_format *out);

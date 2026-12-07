@@ -261,7 +261,7 @@ fn meta_provider_builds_once_per_key_and_releases_each_build() {
     assert_ne!(a, c);
     assert_eq!((f.builds.load(Ordering::SeqCst), f.releases.load(Ordering::SeqCst)), (2, 2));
     assert_eq!(d.meta_shader(0, 70, 1, 0).unwrap_err().code, ERR_INVALID_ARG, "kind 0");
-    assert_eq!(d.meta_shader(7, 70, 1, 0).unwrap_err().code, ERR_INVALID_ARG, "kind 7");
+    assert_eq!(d.meta_shader(9, 70, 1, 0).unwrap_err().code, ERR_INVALID_ARG, "kind 9");
     assert_eq!(d.meta_shader(1, 70, 5, 0).unwrap_err().code, ERR_INVALID_ARG, "dimension 5");
     assert_eq!(f.builds.load(Ordering::SeqCst), 2, "refused keys do not build");
     let (bo, _, _, _) = unsafe { (*dev).0.shader_probe(a) }.map_err(|e| e.message).unwrap();

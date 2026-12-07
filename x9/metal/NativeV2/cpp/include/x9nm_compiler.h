@@ -419,9 +419,16 @@ typedef enum X9nmcMetaKind {
     X9NMC_META_COPY_IMAGE_TO_BUFFER = 4,
     X9NMC_META_COPY_IMAGE           = 5,
     X9NMC_META_DOWNSAMPLE_IMAGE     = 6, /* mip level n-1 -> n, linear filter, 2x2 box for integer formats */
+    /* Fragment shaders (LOAD preload, contract section 4): texel fetch at frag_coord.xy, no parameters.
+     * PRELOAD_COLOR: TEXTURE 0 -> colour output 0, alu type from key.pixel_format (dim ignored).
+     * PRELOAD_ZS:    TEXTURE 0 -> depth (flag DEPTH), TEXTURE 1 -> stencil (flag STENCIL); key.pixel_format ignored. */
+    X9NMC_META_PRELOAD_COLOR        = 7,
+    X9NMC_META_PRELOAD_ZS           = 8,
 } X9nmcMetaKind;
 enum X9nmcMetaFlags {
     X9NMC_META_FLAG_NONE = 0,
+    X9NMC_META_FLAG_PRELOAD_DEPTH = 1,   /* PRELOAD_ZS: write depth from TEXTURE 0 */
+    X9NMC_META_FLAG_PRELOAD_STENCIL = 2, /* PRELOAD_ZS: write stencil from TEXTURE 1 */
 };
 typedef struct X9nmcMetaKey {
     uint32_t kind;          /* X9nmcMetaKind */

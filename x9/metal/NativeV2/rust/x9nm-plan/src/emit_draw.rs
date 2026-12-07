@@ -124,7 +124,7 @@ pub(super) fn batch_is_ordered(batch: &BatchView<'_>) -> bool {
 }
 
 /// A zeroed LOCAL_STORAGE descriptor (TLS and WLS are refused for render stages).
-fn empty_local_storage() -> Result<[u8; 32], PlanError> {
+pub(super) fn empty_local_storage() -> Result<[u8; 32], PlanError> {
     dispatch::pack_local_storage(&LocalStorageInfo { tls_shift: 0, tls_ptr: 0, wls_instances: 0, wls_scale: 0, wls_ptr: 0 })
 }
 

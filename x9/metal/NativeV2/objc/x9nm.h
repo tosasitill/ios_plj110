@@ -219,6 +219,13 @@ int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
 
 /* ---- Phase 4b (R): shaders, pipelines, meta provider (rust/x9nm-plan/src/pipeline.rs, rust/x9nm-ffi/src/device/pipelines.rs; contract sections 3-4) ---- */
 #define X9NM_META_OPS_ABI 1u
+/* Meta kinds the render path requests for LOAD (preserve) attachments: fragment shaders (contract section 4).
+ * PRELOAD_COLOR (7): colour output 0 <- TEXTURE 0 texel fetch at frag_coord.xy (pixel_format = the target's format).
+ * PRELOAD_ZS (8): depth <- TEXTURE 0 and/or stencil <- TEXTURE 1; flags bit 0 depth, bit 1 stencil. dim is ignored. */
+#define X9NM_META_KIND_PRELOAD_COLOR 7u
+#define X9NM_META_KIND_PRELOAD_ZS 8u
+#define X9NM_META_PRELOAD_DEPTH 1u
+#define X9NM_META_PRELOAD_STENCIL 2u
 
 /* Compiler reflection, frontend-filled (cpp/include/x9nm_compiler.h X9nmReflection). fau_consts: fau_const_count words, copied. */
 typedef struct X9nmShaderSysval { uint32_t id, fau_offset, size; } X9nmShaderSysval;

@@ -9,8 +9,9 @@
 //! framebuffer's tiler pointer is 0 (clear jobs in PanVK do the same). Clears are clean-tile writes:
 //! the tile buffer is filled with the clear colour by the fragment job itself.
 //!
-//! Refused (PlanError::Unsupported, the whole batch): LOAD (preserve) because the preload shader is
-//! not a meta kind of contract section 4; multisampled attachments; layered targets; the combined
+//! LOAD (preserve) lowers to the preload fragment shaders of PanVK v14 (pre-frame DCDs, see [`preload_needs`]).
+//! Refused (PlanError::Unsupported, the whole batch): LOAD on a colour attachment other than 0 or on more than one
+//! colour attachment (one preload shader writes output 0); multisampled attachments; layered targets; the combined
 //! Depth32Float_Stencil8 format (see [`encode_pass`]); STORE_AND_MULTISAMPLE_RESOLVE; explicit tile sizes.
 //! Depth and stencil attachments may be separate planes (Depth32Float / Depth16Unorm with Stencil8), and a
 //! stencil-only pass has the S target alone (PanVK panvk_vX_cmd_draw.c: s_format without z_format).
@@ -268,6 +269,8 @@ pub struct FragmentRegs {
     pub dbd: u64,
     /// TILER_DESCRIPTOR_POINTER: the pass's TILER_CONTEXT (0 for a pass without draws).
     pub tiler: u64,
+    /// FRAME_SHADER_DCD_POINTER: the layer state's frame shader DCD array (0 without frame shaders).
+    pub frame_dcd: u64,
 }
 
 /// The encoded framebuffer descriptor of a pass (one layer) and its fragment job registers.
@@ -341,7 +344,8 @@ fn load_clear(load_action: u32) -> Result<bool, PlanError> {
     match load_action {
         load::DONT_CARE => Ok(false),
         load::CLEAR => Ok(true),
-        load::LOAD => Err(PlanError::Unsupported("LOAD needs a preload shader: no meta kind for it in contract section 4")),
+        // Preserved contents: no clean tile. The preload shader (see preload_needs) fills the tile buffer.
+        load::LOAD => Ok(false),
         _ => Err(PlanError::Unsupported("load action")),
     }
 }
@@ -357,9 +361,146 @@ fn store_write(store_action: u32) -> Result<bool, PlanError> {
     }
 }
 
+/// Pre-frame shader slots of the frame shader DCD array (PanVK cmd_get_frame_shaders): the colour preload at
+/// index 0 (pre_frame_0), the depth/stencil preload at index 1 (pre_frame_1); index 2 is the post-frame slot.
+pub const PRELOAD_COLOR_SLOT: u64 = 0;
+pub const PRELOAD_ZS_SLOT: u64 = 1;
+/// Bytes of one DRAW descriptor of the frame shader array (32 words, 64-byte aligned).
+pub const DRAW_DESC_BYTES: u64 = 128;
+/// Key flags of the depth/stencil preload meta shader (contract section 4, PRELOAD_ZS).
+pub const PRELOAD_FLAG_DEPTH: u32 = 1;
+pub const PRELOAD_FLAG_STENCIL: u32 = 2;
+
+/// Frame shader state of a pass: the pre-frame 0/1 and post-frame modes (MALI_PRE_POST_FRAME_SHADER_MODE) and the
+/// DCD array the layer state points at (0 when the pass has no frame shaders).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameShaders {
+    pub modes: [u32; 3],
+    pub dcd_pointer: u64,
+}
+
+/// The attachments of a pass that need the preload: LOAD with a store that writes the attachment back. A discarded
+/// attachment (DONT_CARE load, or a discard store) needs none. The colour preload shader writes output 0 only, so
+/// colour attachment 0 is the only one that may load, and only one colour target is preloaded per pass.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PreloadNeeds {
+    pub color: bool,
+    pub depth: bool,
+    pub stencil: bool,
+}
+
+impl PreloadNeeds {
+    pub fn zs(&self) -> bool {
+        self.depth || self.stencil
+    }
+    pub fn any(&self) -> bool {
+        self.color || self.zs()
+    }
+}
+
+/// Which attachments of a pass are preloaded (see [`PreloadNeeds`]). Refused: LOAD on colour attachment N > 0.
+pub fn preload_needs(p: &PassIn) -> Result<PreloadNeeds, PlanError> {
+    let mut n = PreloadNeeds::default();
+    for (i, c) in p.color.iter().enumerate() {
+        if c.plane.is_some() && c.load == load::LOAD && store_write(c.store)? {
+            if i != 0 {
+                return Err(PlanError::Unsupported("LOAD preload only for colour attachment 0 (the preload shader writes output 0)"));
+            }
+            n.color = true;
+        }
+    }
+    if let Some(d) = p.depth {
+        n.depth = d.load == load::LOAD && store_write(d.store)?;
+    }
+    if let Some(s) = p.stencil {
+        n.stencil = s.load == load::LOAD && store_write(s.store)?;
+    }
+    Ok(n)
+}
+
+/// True when the pass clears an attachment it writes back: a clean tile write (PanVK force_clean_tile).
+pub fn clean_tile_any(p: &PassIn) -> bool {
+    let clean = |load_action: u32, store_action: u32| load_action == load::CLEAR && store_write(store_action).unwrap_or(false);
+    p.color.iter().any(|c| c.plane.is_some() && clean(c.load, c.store))
+        || p.depth.is_some_and(|d| clean(d.load, d.store))
+        || p.stencil.is_some_and(|s| clean(s.load, s.store))
+}
+
+/// PanVK pan_fix_frame_shader_mode: an INTERSECT pre-frame shader runs ALWAYS when the pass cleans tiles.
+pub fn fix_frame_mode(mode: u32, force_clean_tile: bool) -> u32 {
+    if force_clean_tile && mode == pre_post_frame_shader_mode::INTERSECT {
+        pre_post_frame_shader_mode::ALWAYS
+    } else {
+        mode
+    }
+}
+
+/// Inputs of one preload DRAW descriptor (PanVK cmd_emit_dcd). The emitter resolves the shader and its tables.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreloadDrawIn {
+    /// Colour preload (true) or depth/stencil preload.
+    pub color: bool,
+    /// SHADER_PROGRAM of the preload fragment shader.
+    pub spd: u64,
+    /// Fragment resource table word (address | count), FAU block address and its 64-bit word count.
+    pub srt: u64,
+    pub fau: u64,
+    pub fau_words: u32,
+    /// Thread storage (LOCAL_STORAGE of an empty stage).
+    pub tsd: u64,
+    /// DEPTH_STENCIL descriptor (always set, as PanVK does for colour preloads too).
+    pub depth_stencil: u64,
+    /// BLEND descriptor of the colour target (colour preload only).
+    pub blend: u64,
+}
+
+/// The preload DRAW descriptor (128 bytes). Colour: pixels may be forwarded to the kill path, early ZS, one target
+/// written. Depth/stencil: late ZS updates (the shader writes them), no colour writes.
+pub fn preload_draw(i: &PreloadDrawIn) -> Result<[u8; 128], PlanError> {
+    let kill = if i.color { pixel_kill::FORCE_EARLY } else { pixel_kill::FORCE_LATE };
+    let mut d = Draw::default();
+    d.flags_0 = DCDFlags0 {
+        allow_forward_pixel_to_kill: i.color,
+        allow_forward_pixel_to_be_killed: true,
+        pixel_kill_operation: kill,
+        zs_update_operation: kill,
+        clean_fragment_write: true,
+        ..DCDFlags0::default()
+    };
+    d.flags_1 = DCDFlags1 { sample_mask: 0xffff, render_target_mask: u32::from(i.color) };
+    d.flags_2 = DCDFlags2 {
+        write_mask: u32::from(i.color),
+        read_mask: 0,
+        no_shader_depth_read: true,
+        no_shader_stencil_read: true,
+        ..DCDFlags2::default()
+    };
+    if i.color {
+        d.blend_count = 1;
+        d.blend = i.blend;
+    }
+    d.depth_stencil = i.depth_stencil;
+    d.fragment_resources = i.srt;
+    d.fragment_shader = i.spd;
+    d.thread_storage = i.tsd;
+    d.fragment_fau = FAUPointer { pointer: i.fau, count: i.fau_words };
+    let mut w = [0u32; 32];
+    d.pack_into(&mut w).map_err(|e| PlanError::InvalidArgument(e.field))?;
+    let mut out = [0u8; 128];
+    for (k, v) in w.iter().enumerate() {
+        out[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
+}
+
 /// Encodes a render pass without draws for a framebuffer whose layer state lives at `fbd_va`
-/// (64-byte aligned). Pure: the same input gives the same descriptors.
+/// (64-byte aligned). Pure: the same input gives the same descriptors. No frame shaders.
 pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEncoding, PlanError> {
+    encode_pass_with(p, fbd_va, budget, FrameShaders::default())
+}
+
+/// [`encode_pass`] with the pass's frame shaders (the preload modes and the DCD array of its LOAD attachments).
+pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: FrameShaders) -> Result<PassEncoding, PlanError> {
     if p.layers > 1 {
         return Err(PlanError::Unsupported("layered render target (renderTargetArrayLength > 1)"));
     }
@@ -534,7 +675,17 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
     let dbd = if has_zs { zs_va } else { 0 };
     let rtd = zs_va + if has_zs { DESC_BYTES } else { 0 };
 
-    let flags0 = word0(|w| FragmentFlags0 { hsr_prepass_filter_enable: true, hsr_hierarchical_optimizations_enable: true, ..Default::default() }.pack_into(w))?;
+    let flags0 = word0(|w| {
+        FragmentFlags0 {
+            pre_frame_0: frames.modes[0],
+            pre_frame_1: frames.modes[1],
+            post_frame: frames.modes[2],
+            hsr_prepass_filter_enable: true,
+            hsr_hierarchical_optimizations_enable: true,
+            ..Default::default()
+        }
+        .pack_into(w)
+    })?;
     let flags2 = word0(|w| {
         FragmentFlags2 {
             s_clear,
@@ -565,6 +716,7 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
     layer[16..20].copy_from_slice(&flags0.to_le_bytes());
     layer[20..24].copy_from_slice(&flags2.to_le_bytes());
     layer[24..28].copy_from_slice(&z_clear.to_le_bytes());
+    layer[32..40].copy_from_slice(&frames.dcd_pointer.to_le_bytes());
     layer[40..48].copy_from_slice(&dbd.to_le_bytes());
     layer[48..56].copy_from_slice(&rtd.to_le_bytes());
     fbd.extend_from_slice(&layer);
@@ -578,7 +730,7 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
 
     Ok(PassEncoding {
         fbd,
-        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd, tiler: 0 },
+        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd, tiler: 0, frame_dcd: frames.dcd_pointer },
         tile,
         rt_count,
     })
@@ -608,7 +760,7 @@ pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
     cs.move64(sr::RTD_POINTER, f.rtd)?;
     cs.move64(sr::DBD_POINTER, f.dbd)?;
     cs.move64(sr::FRAME_ARG, 0)?;
-    cs.move64(sr::FRAME_SHADER_DCD_POINTER, 0)?;
+    cs.move64(sr::FRAME_SHADER_DCD_POINTER, f.frame_dcd)?;
     cs.run_fragment2(tile_render_order::Z_ORDER)?;
     cs.wait(SB_MASK_ITER0)?;
     cs.flush_all()
@@ -726,8 +878,8 @@ mod tests {
 
     #[test]
     fn refusals_name_their_reason() {
-        let load_refused = pass(vec![color(80, load::LOAD, store::STORE, [0.0; 4])]);
-        assert!(matches!(encode_pass(&load_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(s)) if s.contains("LOAD")));
+        let load_refused = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4]), color(80, load::LOAD, store::STORE, [0.0; 4])]);
+        assert!(matches!(preload_needs(&load_refused), Err(PlanError::Unsupported(s)) if s.contains("preload")));
         let resolve_refused = pass(vec![color(80, load::CLEAR, store::STORE_AND_MULTISAMPLE_RESOLVE, [0.0; 4])]);
         assert!(matches!(encode_pass(&resolve_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
         let mut msaa = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);

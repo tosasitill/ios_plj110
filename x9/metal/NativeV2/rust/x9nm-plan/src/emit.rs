@@ -61,6 +61,10 @@ pub const META_COPY_BUFFER_TO_IMAGE: u32 = 3;
 pub const META_COPY_IMAGE_TO_BUFFER: u32 = 4;
 pub const META_COPY_IMAGE: u32 = 5;
 pub const META_DOWNSAMPLE_IMAGE: u32 = 6;
+/// LOAD preload fragment shaders (contract section 4): colour output 0 <- TEXTURE 0; depth <- TEXTURE 0 and
+/// stencil <- TEXTURE 1 by the PRELOAD_FLAG_* key flags.
+pub const META_PRELOAD_COLOR: u32 = 7;
+pub const META_PRELOAD_ZS: u32 = 8;
 
 /// One GPU buffer range: the address and its size in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +154,10 @@ pub trait Resolver {
     fn linear_sampler(&mut self) -> Result<[u8; DESC_BYTES], PlanError>;
     /// The meta shader for a kind, pixel format, dimension (1, 2, 3, or 4 = 2D array) and flags.
     fn meta_shader(&mut self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> Result<ComputeShader, PlanError>;
+    /// A LOAD preload fragment shader (META_PRELOAD_COLOR / META_PRELOAD_ZS) as a render stage. Unknown provider: Unsupported.
+    fn preload_shader(&mut self, _kind: u32, _pixel_format: u32, _flags: u32) -> Result<GfxShader, PlanError> {
+        Err(PlanError::Unsupported("LOAD needs the device resolver (preload shaders)"))
+    }
     /// A render pipeline's shaders, blend state and attachment formats. Unknown handle: Malformed.
     fn render_pipeline(&mut self, _pipeline: u64) -> Result<RenderPipeline, PlanError> {
         Err(PlanError::Unsupported("render pipelines need the device resolver"))
@@ -692,6 +700,11 @@ fn image_dim(d: &TextureViewDesc) -> Result<u32, PlanError> {
 /// Encodes a view (optionally narrowed to one level and slice) into a TEXTURE descriptor. The plane
 /// array goes into the upload window.
 fn encode_image(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>) -> Result<[u8; DESC_BYTES], PlanError> {
+    encode_image_with(up, img, at, false)
+}
+
+/// [encode_image]; `zs_sampled` encodes a depth or stencil view as a sampled texture (LOAD preload).
+fn encode_image_with(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>, zs_sampled: bool) -> Result<[u8; DESC_BYTES], PlanError> {
     let mut v = img.desc.clone();
     if let Some((level, slice)) = at {
         v.base_level = level;
@@ -700,9 +713,9 @@ fn encode_image(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>) -> Res
         v.layer_count = 1;
     }
     let base = img.resource_va + v.byte_offset;
-    let plane_bytes = desc::texture_payload_bytes(&v)?;
+    let plane_bytes = if zs_sampled { desc::texture_payload_bytes_zs_sampled(&v)? } else { desc::texture_payload_bytes(&v)? };
     let payload = up.alloc(plane_bytes.max(DESC_BYTES as u64), DESC_BYTES as u64)?;
-    let enc = desc::texture(&v, base, payload)?;
+    let enc = if zs_sampled { desc::texture_zs_sampled(&v, base, payload)? } else { desc::texture(&v, base, payload)? };
     up.write(payload, &enc.planes)?;
     Ok(enc.descriptor)
 }
@@ -830,6 +843,84 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(())
     }
 
+    /// The frame shaders of a pass with LOAD attachments (PanVK cmd_get_frame_shaders). The colour preload is DRAW slot 0
+    /// (pre_frame_0), the depth/stencil preload slot 1 (pre_frame_1); each runs its preload fragment shader over the
+    /// attachment's current contents (a texture of that attachment). A pass with draws preloads the tiles its primitives
+    /// cover (INTERSECT, as PanVK does); a pass without draws has no primitives, so every tile is preloaded (ALWAYS).
+    fn preload_frames(&mut self, p: &X9nmRenderPassPayload, pass: &PassIn, needs: render::PreloadNeeds, has_draws: bool) -> Result<render::FrameShaders, PlanError> {
+        use crate::mali_v14::enums::pre_post_frame_shader_mode as mode;
+        if !needs.any() {
+            return Ok(render::FrameShaders::default());
+        }
+        let force_clean = render::clean_tile_any(pass);
+        let slot = |s: u64| (s * render::DRAW_DESC_BYTES) as usize;
+        let dcd_va = self.up.alloc(3 * render::DRAW_DESC_BYTES, 64)?;
+        let mut dcds = vec![0u8; 3 * render::DRAW_DESC_BYTES as usize];
+        let mut frames = render::FrameShaders { modes: [0; 3], dcd_pointer: dcd_va };
+        let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
+        if needs.color {
+            let plane = pass.color[0].plane.ok_or(PlanError::Malformed("preload of a null colour attachment"))?;
+            let a = p.color[0];
+            let img = self.r.image(a.view)?;
+            let tex = encode_image(self.up, &img, Some((a.level, a.slice)))?;
+            let gfx = self.r.preload_shader(META_PRELOAD_COLOR, plane.format.mtl, 0)?;
+            let (srt, fau, fau_words) = self.preload_tables(&gfx, vec![(0, tex)])?;
+            let blend = pipeline::blend_state(
+                &pipeline::BlendTarget { pixel_format: plane.format.mtl, write_mask: pipeline::mtl::color_write_mask::ALL, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 },
+                Some(&plane.format),
+                0,
+            )?;
+            let bds = self.up.put(&draw_emit::words_bytes(&blend.words), 64)?;
+            let zsd = self.up.put(&desc::preload_depth_stencil(false, false)?, 64)?;
+            let d = render::preload_draw(&render::PreloadDrawIn { color: true, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: bds })?;
+            dcds[slot(render::PRELOAD_COLOR_SLOT)..][..d.len()].copy_from_slice(&d);
+            let m = if has_draws { mode::INTERSECT } else { mode::ALWAYS };
+            frames.modes[0] = render::fix_frame_mode(m, force_clean);
+        }
+        if needs.zs() {
+            let mut tex = Vec::new();
+            let mut flags = 0;
+            if needs.depth {
+                let a = p.depth;
+                let img = self.r.image(a.view)?;
+                tex.push((0, encode_image_with(self.up, &img, Some((a.level, a.slice)), true)?));
+                flags |= render::PRELOAD_FLAG_DEPTH;
+            }
+            if needs.stencil {
+                let a = p.stencil;
+                let img = self.r.image(a.view)?;
+                tex.push((1, encode_image_with(self.up, &img, Some((a.level, a.slice)), true)?));
+                flags |= render::PRELOAD_FLAG_STENCIL;
+            }
+            let gfx = self.r.preload_shader(META_PRELOAD_ZS, 0, flags)?;
+            let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
+            let zsd = self.up.put(&desc::preload_depth_stencil(needs.depth, needs.stencil)?, 64)?;
+            let d = render::preload_draw(&render::PreloadDrawIn { color: false, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: 0 })?;
+            dcds[slot(render::PRELOAD_ZS_SLOT)..][..d.len()].copy_from_slice(&d);
+            frames.modes[1] = mode::PREPASS_ALWAYS;
+        }
+        self.up.write(dcd_va, &dcds)?;
+        Ok(frames)
+    }
+
+    /// The fragment resource table and FAU block of a preload shader. Returns (SRT word, FAU address, FAU words).
+    fn preload_tables(&mut self, gfx: &GfxShader, tex: Vec<(u32, [u8; DESC_BYTES])>) -> Result<(u64, u64, u32), PlanError> {
+        let sh = &gfx.sh;
+        if gfx.ld_var {
+            return Err(PlanError::Unsupported("preload shader reads varyings through descriptors (LD_VAR)"));
+        }
+        if sh.tls_size > 0 || sh.wls_size > 0 {
+            return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
+        }
+        if !sh.sysvals.is_empty() {
+            return Err(PlanError::Unsupported("preload shader with system values"));
+        }
+        let srt = self.resource_tables(sh, tex, Vec::new())?;
+        let fau = vec![0u8; fau_bytes(sh)];
+        let va = self.up.put(&fau, 16)?;
+        Ok((srt, va, (fau.len() / 8) as u32))
+    }
+
     /// Ends a render pass: a draw pass first finishes tiling and signals the tiler-done counter; the
     /// fragment stream waits for it, runs the pass's fragment job and signals the fragment-done counter.
     fn end_pass(&mut self) -> Result<(), PlanError> {
@@ -851,8 +942,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
             None => self.resolve_pass(&p)?,
         };
         let has_zs = pass.depth.is_some() || pass.stencil.is_some();
+        let needs = render::preload_needs(&pass)?;
+        let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
         let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
-        let mut enc = render::encode_pass(&pass, va, render::TileBudget::UNVERIFIED)?;
+        let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::UNVERIFIED, frames)?;
         self.up.write(va, &enc.fbd)?;
         if let Some(d) = draw.as_ref() {
             enc.fragment.tiler = d.tiler;

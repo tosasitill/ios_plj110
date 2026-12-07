@@ -11,7 +11,7 @@
 use super::*;
 use x9nm_plan::desc::{self, DepthStencilDesc, SamplerDesc, DESC_BYTES};
 use x9nm_plan::dispatch::ComputeProps;
-use x9nm_plan::emit::{self, ComputeShader, GpuRange, ImageView, RenderPipeline, Resolver};
+use x9nm_plan::emit::{self, ComputeShader, GfxShader, GpuRange, ImageView, RenderPipeline, Resolver};
 use x9nm_plan::ring::UploadRing;
 use x9nm_plan::upload::{ScratchPool, Upload};
 use x9nm_plan::PlanError;
@@ -142,6 +142,11 @@ impl Resolver for DeviceResolver<'_> {
     fn meta_shader(&mut self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> std::result::Result<ComputeShader, PlanError> {
         let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, dim, flags).map_err(plan_err)?;
         Device::compute_shader_of(self.g, shader).map_err(plan_err)
+    }
+
+    fn preload_shader(&mut self, kind: u32, pixel_format: u32, flags: u32) -> std::result::Result<GfxShader, PlanError> {
+        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, 1, flags).map_err(plan_err)?;
+        Device::fragment_meta_view(self.g, shader).map_err(plan_err)
     }
 
     fn props(&self) -> ComputeProps {

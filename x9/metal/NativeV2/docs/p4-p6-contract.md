@@ -195,6 +195,12 @@ Meta ABI (all compute, workgroup 64×1×1 for buffers, 8×8×1 for images, refle
   - COPY_BUFFER_TO_IMAGE / IMAGE_TO_BUFFER: `u64 buffer_va; u32 bytes_per_row; u32 bytes_per_image; u32 origin[3]; u32 size[3]`; image = TEXTURE table entry 0 (read) or the image binding the reflection reports (write)
   - COPY_IMAGE: `u32 src_origin[3]; u32 dst_origin[3]; u32 size[3]`; src TEXTURE entry 0, dst image binding 1
   - DOWNSAMPLE_IMAGE: `u32 dst_size[3]; u32 src_level; u32 dst_level`; src TEXTURE 0 + SAMPLER 0, dst image binding 1
+- Fragment meta shaders (LOAD preload, kinds 7 and 8; no dispatch, reflection stage fragment): params are none.
+  PRELOAD_COLOR (7): `texelFetch(TEXTURE 0, frag_coord.xy)` written to colour output 0, alu type from `pixel_format`
+  (float for unorm/snorm/float/sRGB, int/uint for integer formats); `dim` is ignored.
+  PRELOAD_ZS (8): depth output <- TEXTURE 0 (flag bit 0 = X9NMC_META_FLAG_PRELOAD_DEPTH) and stencil output <- TEXTURE 1
+  (flag bit 1 = X9NMC_META_FLAG_PRELOAD_STENCIL); `pixel_format` is 0. The render path consumes them through
+  `Resolver::preload_shader` (planner) and `X9NM_META_KIND_PRELOAD_*` (objc/x9nm.h).
 - grid = ceil(size / workgroup); shaders bound-check.
 
 The Rust device gets binaries through a provider the frontend installs once:

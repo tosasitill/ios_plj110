@@ -27,7 +27,7 @@ pub const SHADER_MAX_BYTES: u64 = 4 << 20;
 /// Largest FAU constant block accepted (32-bit words).
 const FAU_CONST_MAX_WORDS: u32 = 1024;
 /// Meta-shader kinds 1..=6 (contract section 4, X9nmcMetaKind).
-const META_KIND_MAX: u32 = 6;
+const META_KIND_MAX: u32 = 8;
 const SPD_BYTES: u64 = 32;
 
 struct ShaderEntry {
@@ -437,6 +437,22 @@ impl Device {
     /// The GPU address of one SHADER_PROGRAM role of a shader.
     fn program_va(s: &ShaderEntry, role: ProgramRole) -> Option<u64> {
         s.programs.iter().find(|(r, _)| *r == role).map(|(_, va)| *va)
+    }
+
+    /// The emitter's view of a fragment meta shader (a LOAD preload, meta kinds 7 and 8): its SHADER_PROGRAM and reflection.
+    pub(super) fn fragment_meta_view(g: &Inner, h: u64) -> Result<GfxShader> {
+        let fs = g.pipes.shaders.get(&h).ok_or_else(|| Error::new(ERR_INVALID_ARG, "shader handle"))?;
+        if fs.info.stage != pipeline::stage::FRAGMENT {
+            return Err(Error::new(ERR_BACKEND, "meta provider returned a non-fragment shader for a preload kind"));
+        }
+        let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
+        Ok(GfxShader {
+            sh: Self::shader_view(fs, main),
+            points_spd_va: 0,
+            varying_size: 0,
+            secondary: false,
+            ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
+        })
     }
 
     /// The emitter's view of a shader with `spd_va` as its main program.

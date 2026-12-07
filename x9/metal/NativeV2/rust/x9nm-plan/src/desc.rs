@@ -315,6 +315,35 @@ pub fn depth_stencil(d: &DepthStencilDesc) -> Result<[u8; DESC_BYTES], PlanError
     Ok(bytes_of(depth_stencil_fields(d)?.pack().map_err(pack_err)?))
 }
 
+/// The DEPTH_STENCIL descriptor of a preload draw (PanVK cmd_emit_dcd): ALWAYS compares, REPLACE ops, full masks.
+/// A depth preload writes depth from the shader (depth_source SHADER); a stencil preload writes stencil from it.
+pub fn preload_depth_stencil(depth: bool, stencil: bool) -> Result<[u8; DESC_BYTES], PlanError> {
+    use crate::mali_v14::enums::{depth_source, stencil_op};
+    let always = compare_func(mtl::COMPARE_ALWAYS)?;
+    let replace = stencil_op::REPLACE;
+    let fields = DepthStencil {
+        depth_function: always,
+        depth_write_enable: depth,
+        depth_source: if depth { depth_source::SHADER } else { depth_source::MINIMUM },
+        stencil_test_enable: stencil,
+        stencil_from_shader: stencil,
+        front_compare_function: always,
+        front_stencil_fail: replace,
+        front_depth_fail: replace,
+        front_depth_pass: replace,
+        back_compare_function: always,
+        back_stencil_fail: replace,
+        back_depth_fail: replace,
+        back_depth_pass: replace,
+        front_write_mask: 0xff,
+        back_write_mask: 0xff,
+        front_value_mask: 0xff,
+        back_value_mask: 0xff,
+        ..DepthStencil::default()
+    };
+    Ok(bytes_of(fields.pack().map_err(pack_err)?))
+}
+
 /// The DEPTH_STENCIL descriptor of a state with the encoder's stencil references and depth bias
 /// (SET_DEPTH_STENCIL_STATE and SET_DEPTH_BIAS are folded into it for each draw). Bias enable is set
 /// when any of the three bias values is non-zero.
@@ -377,10 +406,15 @@ impl View {
 }
 
 fn resolve(v: &TextureViewDesc) -> Result<View, PlanError> {
+    resolve_view(v, false)
+}
+
+/// [resolve]; `zs_sampled` admits depth and stencil views (the LOAD preload samples the attachment's contents).
+fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError> {
     let t = &v.texture;
     let tex = texture_layout(t)?;
     let f = formats::lookup(v.pixel_format).ok_or(PlanError::Unsupported("view pixel format"))?;
-    if f.is_depth() || f.is_stencil() {
+    if (f.is_depth() || f.is_stencil()) && !zs_sampled {
         return Err(PlanError::Unsupported("depth/stencil texture views"));
     }
     if f.is_compressed() {
@@ -507,7 +541,22 @@ pub struct TextureEncoding {
 /// 64-byte aligned. payload_va: GPU address the plane array will live at (32-byte aligned,
 /// texture_payload_bytes long); the descriptor surfaces field points there.
 pub fn texture(v: &TextureViewDesc, base_va: u64, payload_va: u64) -> Result<TextureEncoding, PlanError> {
-    let g = resolve(v)?;
+    texture_with(v, base_va, payload_va, false)
+}
+
+/// [texture] of a depth or stencil view read as a sampled texture (the LOAD preload of a depth/stencil attachment).
+/// The hardware format is the format table's (unverified on X9).
+pub fn texture_zs_sampled(v: &TextureViewDesc, base_va: u64, payload_va: u64) -> Result<TextureEncoding, PlanError> {
+    texture_with(v, base_va, payload_va, true)
+}
+
+/// Bytes of the plane array of [texture_zs_sampled].
+pub fn texture_payload_bytes_zs_sampled(v: &TextureViewDesc) -> Result<u64, PlanError> {
+    Ok(resolve_view(v, true)?.plane_count() * DESC_BYTES as u64)
+}
+
+fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: bool) -> Result<TextureEncoding, PlanError> {
+    let g = resolve_view(v, zs_sampled)?;
     if base_va % SLICE_ALIGN != 0 {
         return Err(PlanError::InvalidArgument("texture base alignment"));
     }

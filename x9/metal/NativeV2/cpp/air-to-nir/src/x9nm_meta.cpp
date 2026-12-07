@@ -50,7 +50,8 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
     nm_meta_request rq{key->kind, key->pixel_format, key->dim, key->flags};
     nm_meta_layout lay{};
     char err[256] = {0};
-    nir_shader *nir = nm_meta_build(&rq, nm::air::target_nir_options(target, MESA_SHADER_COMPUTE), &lay, err, sizeof(err));
+    const bool preload = key->kind == NM_META_PRELOAD_COLOR || key->kind == NM_META_PRELOAD_ZS;
+    nir_shader *nir = nm_meta_build(&rq, nm::air::target_nir_options(target, preload ? MESA_SHADER_FRAGMENT : MESA_SHADER_COMPUTE), &lay, err, sizeof(err));
     if (!nir) {
         const bool bad_arg = std::strstr(err, "unknown") != nullptr || std::strstr(err, "dim ") != nullptr;
         return finish(bad_arg ? X9NMC_ERR_INVALID_ARGUMENT : X9NMC_ERR_UNSUPPORTED_FEATURE, err);
@@ -58,7 +59,8 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
 
     nm::air::LoweredReflectionMeta meta;
     for (int i = 0; i < 3; ++i) meta.local_size[i] = lay.local_size[i];
-    const uint32_t dim = key->dim;
+    // Preload shaders read 2D textures (their dim key is ignored); compute kinds use the key's dim.
+    const uint32_t dim = preload ? 2u : key->dim;
     char nm_buf[64];
     if (lay.src_texture) {
         std::snprintf(nm_buf, sizeof(nm_buf), "meta_src%s", lay.raw_view_format ? "_raw" : "");
@@ -68,6 +70,16 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
     if (lay.src_sampler)
         meta.bindings.push_back(meta_binding(NM_AIR_BIND_SAMPLER, 0, nm::air::slots::kSamplerBase + 0, NM_AIR_ACCESS_READ,
                                              0, 0, "meta_linear_sampler"));
+    if (lay.src_stencil) {
+        meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, 1, nm::air::slots::kTextureBase + 1, NM_AIR_ACCESS_READ,
+                                             dim, 1, "meta_stencil_src"));
+    }
+    if (lay.fragment && lay.src_texture && key->kind == NM_META_PRELOAD_COLOR)
+        meta.output_compmask_by_slot[FRAG_RESULT_DATA0] = 0xf;
+    if (lay.fragment && (key->flags & NM_META_PRELOAD_DEPTH))
+        meta.output_compmask_by_slot[FRAG_RESULT_DEPTH] = 0x1;
+    if (lay.fragment && (key->flags & NM_META_PRELOAD_STENCIL))
+        meta.output_compmask_by_slot[FRAG_RESULT_STENCIL] = 0x1;
     if (lay.dst_image) {
         std::snprintf(nm_buf, sizeof(nm_buf), "meta_dst%s", lay.raw_view_format ? "_raw" : "");
         meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, 1, nm::air::slots::kTextureBase + 1, NM_AIR_ACCESS_WRITE,
@@ -78,7 +90,8 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
     nm::air::MaliCompileParams params;
     params.sample_count = 1;
     const auto t0 = std::chrono::steady_clock::now();
-    nm::air::LoweringResult res = nm::air::compile_nir_mali(nir, nm::air::AirStage::Compute, std::move(meta), opts, params);
+    nm::air::LoweringResult res = nm::air::compile_nir_mali(
+        nir, preload ? nm::air::AirStage::Fragment : nm::air::AirStage::Compute, std::move(meta), opts, params);
     x9nmc::stats_note_backend(res.status == NM_AIR_OK,
                               static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                                         std::chrono::steady_clock::now() - t0).count()));

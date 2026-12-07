@@ -335,3 +335,45 @@ fn render_then_compute_commits_three_streams_in_one_submission() {
     drop(mm);
     unsafe { x9nm_device_close(dev) };
 }
+
+/// A preload meta provider: fragment shaders for the LOAD kinds, one texture (two for depth/stencil).
+static PRELOAD_BIN: [u8; 128] = [0x5a; 128];
+static PRELOAD_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+unsafe extern "C" fn preload_build(_ctx: *mut std::ffi::c_void, kind: u32, _pf: u32, _dim: u32, _flags: u32, out: *mut X9nmMetaBlob) -> i32 {
+    PRELOAD_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let texture_count = if kind == 8 { 2 } else { 1 }; // X9NM_META_KIND_PRELOAD_ZS
+    unsafe {
+        (*out).binary = PRELOAD_BIN.as_ptr();
+        (*out).size = PRELOAD_BIN.len() as u64;
+        (*out).info = X9nmShaderInfo { stage: stage::FRAGMENT, work_reg_count: 16, texture_table: 1, texture_count, ..Default::default() };
+    }
+    0
+}
+
+unsafe extern "C" fn preload_release(_ctx: *mut std::ffi::c_void, _blob: *mut X9nmMetaBlob) {}
+
+/// A LOAD (preserve) colour pass commits once the device has the preload provider: the preload shader is built
+/// for the colour kind and the fragment stream runs on the fragment subqueue.
+#[test]
+fn load_pass_commits_with_the_preload_provider() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release) };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let mut p = clear_pass(color, 0);
+    p.color[0].load_action = load::LOAD;
+    let mut rec = Built::default();
+    rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&p));
+    rec.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    assert_eq!(PRELOAD_BUILDS.load(std::sync::atomic::Ordering::SeqCst), 1, "one preload shader built (colour kind)");
+    let mm = m.lock().unwrap();
+    assert_eq!(mm.indices, vec![SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT], "main stream then fragment stream in one submission");
+    assert!(mm.streams[1].iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2), "RUN_FRAGMENT2 reached the GPU");
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}

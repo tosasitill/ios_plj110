@@ -37,6 +37,7 @@ Each dispatch ends with a wait on its iterator scoreboard (`SB_ITER0`), so dispa
 | `max_thread_count` | `pan_compute_max_thread_count` (lib/pan_props.c) |
 | `pack_local_storage` | `pan_emit_tls` (packed TLS, base pointer = address >> 8) |
 | SPD value | `pan_shader_get_spd_addr` (address | register allocation, v14 compute) |
+| LOAD preload DRAWs, frame shader modes | `cmd_get_frame_shaders`, `cmd_preload_color_attachments`, `cmd_preload_zs_attachments`, `cmd_emit_dcd` (panvk_vX_cmd_frame_shaders.c); `pan_fix_frame_shader_mode` (pan_desc.h) |
 
 Packing uses the generated `mali_v14.rs` packers only; no field offsets are written by hand.
 
@@ -65,7 +66,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
 - Pipeline colour formats that differ from the pass attachments.
-- Render passes with a LOAD (preserve) action: no preload meta kind exists in contract section 4.
+- LOAD (preserve) on colour attachment N > 0, or on more than one colour attachment: the colour preload shader writes output 0 only (see "LOAD (preserve) attachments").
 - Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
   (single-sample MultisampleResolve is an identity write-back).
 - Depth32Float_Stencil8 attachments (combined): the split into the zs and s planes needs the storage layout of the
@@ -122,6 +123,30 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Planner entry points: `render::select_tile`, `render::encode_pass`, `render::emit_fragment`, and in
   `emit_draw.rs`: `emit_idvs`, `viewport_regs`, `dcd_flags`, `primitive_flags`, `tiler_context`,
   `tiler_heap`, `depth_stencil_with`, `emit_indirect_args`.
+
+## LOAD (preserve) attachments
+
+- A render pass with a LOAD colour attachment 0 (written back) or a LOAD depth and/or stencil attachment (written back)
+  runs the preload fragment shaders of contract section 4 (meta kinds 7 and 8) before its fragment job, as PanVK v14 does.
+  A discarded attachment (DONT_CARE load or discard store) needs no preload.
+- The frame shader DCD array holds three DRAW descriptors (128 bytes each): slot 0 the colour preload (`pre_frame_0`),
+  slot 1 the depth/stencil preload (`pre_frame_1`, PREPASS_ALWAYS), slot 2 the post-frame slot (unused). The layer state
+  holds the modes (Fragment Flags 0 at byte 16) and the array pointer (`dcd_pointer`, byte 32); the fragment job loads
+  FRAME_SHADER_DCD_POINTER from the same value (PanVK panvk_cmd_buffer.h).
+- Colour mode: ALWAYS in a pass without draws (no primitive covers the tiles, so every tile is preloaded); INTERSECT in
+  a pass with draws (only the tiles the primitives cover, PanVK). `fix_frame_mode` turns INTERSECT into ALWAYS when the
+  pass clears a written attachment (pan_fix_frame_shader_mode).
+- Each preload DRAW reads the attachment's current contents: a TEXTURE descriptor of the attachment view (texel 0 of its
+  level and slice) in the resource table of the preload shader (texture entry 0 colour, 0 depth and 1 stencil). The
+  colour DRAW has one blend descriptor with every channel written; the depth/stencil DRAW writes depth from the shader
+  (`depth_source` SHADER) and stencil from the shader, with ALWAYS compares.
+- Depth and stencil views are sampled as TEXTURE descriptors with the format table's hardware formats
+  (`desc::texture_zs_sampled`); this path is unverified on X9. Other depth/stencil texture views stay refused.
+- Refused: LOAD on colour attachment N > 0 or on more than one colour attachment (one shader writes output 0).
+- Unverified on hardware: the sampled depth/stencil hardware formats, the INTERSECT coverage of draw passes, and the
+  depth preload mode (PREPASS_ALWAYS, as PanVK uses on v13 and later).
+- Planner entry points: `render::preload_needs`, `render::encode_pass_with`, `render::preload_draw`, and in
+  `emit.rs`: `Lower::preload_frames`, `Lower::preload_tables`.
 
 ## Vertex shaders with varyings
 

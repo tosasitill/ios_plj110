@@ -15,6 +15,7 @@ use crate::mali_v14::enums::{block_format, cs_opcode, fragment_sr as sr, idvs_sr
 use crate::pipeline::{self, BlendTarget};
 use crate::mali_v14::*;
 use crate::render::{load, store};
+use crate::mali_v14::enums::pre_post_frame_shader_mode as mode;
 use crate::resource::TextureDesc;
 
 use x9nm_schema::x9nm_image_layout;
@@ -25,6 +26,10 @@ const COLOR_VA: u64 = 0x6000_0000;
 const DEPTH_VA: u64 = 0x7000_0000;
 const BGRA8: u32 = 80;
 const DEPTH32: u32 = 252;
+const PRELOAD_COLOR_SPD: u64 = 0x1_7000;
+/// Bytes of one DRAW descriptor (the frame shader DCD array slot).
+const DRAW_DESC: usize = 128;
+const PRELOAD_ZS_SPD: u64 = 0x1_7100;
 const STENCIL8: u32 = 253;
 
 fn as_bytes<T>(t: &T) -> Vec<u8> {
@@ -194,6 +199,12 @@ impl Resolver for Mock {
     }
     fn meta_shader(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<ComputeShader, PlanError> {
         Ok(ComputeShader { local_size: [64, 1, 1], ..compute_shader() })
+    }
+    /// Mock preload shaders: the colour one reads one texture, the depth/stencil one two (texture 0 depth, 1 stencil).
+    fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
+        let (spd_va, texture_count) = if kind == META_PRELOAD_COLOR { (PRELOAD_COLOR_SPD, 1) } else { (PRELOAD_ZS_SPD, 2) };
+        let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
@@ -509,10 +520,90 @@ fn written_pair(w: &[u64], reg: u32) -> u64 {
     written(w, reg).expect("register written")
 }
 
+/// True when the upload image holds the TEXTURE descriptor of `v` (resource at `resource_va`) whose plane array
+/// sits at some 32-byte aligned address of the image: the descriptor the emitter encodes for a LOAD attachment.
+fn holds_texture(image: &[u8], base: u64, v: &TextureViewDesc, resource_va: u64, zs_sampled: bool) -> bool {
+    (0..image.len()).step_by(DESC_BYTES).any(|o| {
+        let at = base + o as u64;
+        let enc = if zs_sampled {
+            crate::desc::texture_zs_sampled(v, resource_va + v.byte_offset, at)
+        } else {
+            crate::desc::texture(v, resource_va + v.byte_offset, at)
+        };
+        enc.map(|enc| image.windows(DESC_BYTES).any(|w| w == enc.descriptor)).unwrap_or(false)
+    })
+}
+
+/// A colour pass with one LOAD attachment: no draws, so the preload runs on every tile (ALWAYS, mode 1).
 #[test]
-fn load_preserve_is_refused_with_the_preload_reason() {
+fn load_colour_pass_emits_the_pre_frame_dcd_and_the_preload_texture() {
     let mut p = clear_pass();
+    p.depth = Default::default();
     p.color[0].load_action = load::LOAD;
+    let e = run(&pass_cmds(&p)).expect("LOAD lowers to the preload shader");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let rtd = reg64(&frag, sr::RTD_POINTER).unwrap();
+    let fbd = rtd - render::DESC_BYTES;
+    let layer = &e.upload[(fbd - e.upload_base) as usize..][..64];
+    let flags0 = le32(layer, 16);
+    assert_eq!(flags0 & 7, u32::from(mode::ALWAYS), "pre_frame_0 runs the colour preload on every tile");
+    assert_eq!((flags0 >> 3) & 7, 0, "no depth/stencil preload");
+    assert_eq!((flags0 >> 6) & 7, 0, "no post-frame shader");
+    let dcd = le64(layer, 32);
+    assert_ne!(dcd, 0, "the layer state points at the frame shader DCDs");
+    assert_eq!(reg64(&frag, sr::FRAME_SHADER_DCD_POINTER), Some(dcd), "the fragment job loads the same DCD array");
+
+    // DCD slot 0: the colour preload DRAW (Draw words: 1 flags_1, 10 depth/stencil, 12 blend, 24 SRT, 26 shader, 28 TSD, 30 FAU).
+    let draw = &e.upload[(dcd - e.upload_base) as usize..][..DRAW_DESC];
+    assert_eq!(le64(draw, 26 * 4), PRELOAD_COLOR_SPD, "fragment shader is the preload program");
+    assert_eq!(le32(draw, 12 * 4) & 0xf, 1, "one blend descriptor (the colour target)");
+    assert_eq!((le32(draw, 4) >> 16) & 0xfff, 1, "render target mask: colour 0");
+    assert_ne!(le64(draw, 24 * 4), 0, "fragment resources hold the texture table");
+    assert_ne!(le64(draw, 10 * 4), 0, "depth/stencil descriptor");
+    // The preload TEXTURE descriptor of the attachment's current contents (view 30, BGRA8 linear).
+    assert!(holds_texture(&e.upload, e.upload_base, &view(BGRA8, BGRA8, x9nm_image_layout::LINEAR), COLOR_VA, false), "preload texture descriptor");
+}
+
+/// A depth-only LOAD: the depth/stencil preload is DRAW slot 1 and pre_frame_1 runs it in PREPASS_ALWAYS mode.
+#[test]
+fn load_depth_pass_emits_the_pre_frame_1_depth_preload() {
+    let mut p = clear_pass();
+    p.color_count = 0;
+    p.color[0] = Default::default();
+    p.depth = attachment(31, load::LOAD, store::STORE, [0.0; 4]);
+    let e = run(&pass_cmds(&p)).expect("depth LOAD lowers to the depth preload");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let dbd = reg64(&frag, sr::DBD_POINTER).unwrap();
+    let layer = &e.upload[(dbd - render::DESC_BYTES - e.upload_base) as usize..][..64];
+    let flags0 = le32(layer, 16);
+    assert_eq!(flags0 & 7, 0, "no colour preload");
+    assert_eq!((flags0 >> 3) & 7, u32::from(mode::PREPASS_ALWAYS), "pre_frame_1 is the depth/stencil preload");
+    let dcd = le64(layer, 32);
+    let slot1 = &e.upload[(dcd + render::DRAW_DESC_BYTES - e.upload_base) as usize..][..DRAW_DESC];
+    assert_eq!(le64(slot1, 26 * 4), PRELOAD_ZS_SPD, "slot 1 runs the depth/stencil preload program");
+    assert_eq!(le32(slot1, 12 * 4) & 0xf, 0, "no colour blend descriptor");
+    assert!(holds_texture(&e.upload, e.upload_base, &view(DEPTH32, DEPTH32, x9nm_image_layout::LINEAR), DEPTH_VA, true), "depth preload texture");
+}
+
+/// A pass with draws preloads only the tiles its primitives cover: INTERSECT, as PanVK does.
+#[test]
+fn load_pass_with_draws_intersects_the_preload() {
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    p.color[0].load_action = load::LOAD;
+    let e = run(&frame(5, p, vec![direct(3, 3)])).expect("draws with a LOAD pass");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let rtd = reg64(&frag, sr::RTD_POINTER).unwrap();
+    let layer = &e.upload[(rtd - render::DESC_BYTES - e.upload_base) as usize..][..64];
+    assert_eq!(le32(layer, 16) & 7, u32::from(mode::INTERSECT));
+}
+
+#[test]
+fn load_on_a_second_colour_attachment_is_refused() {
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    p.color_count = 2;
+    p.color[1] = attachment(32, load::LOAD, store::STORE, [0.0; 4]);
     match run(&pass_cmds(&p)) {
         Err(PlanError::Unsupported(s)) => assert!(s.contains("preload"), "{s}"),
         other => panic!("expected refusal, got {:?}", other.err()),

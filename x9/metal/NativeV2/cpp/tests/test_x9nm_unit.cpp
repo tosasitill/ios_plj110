@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Targeted Pass B1 + B2 (v6) unit regression suite directly exercising AirModule -> NIR -> A740 IR3.
+#include "x9nm_compiler.h"
 #include "air_to_nir/air_to_nir.hpp"
 #include "air_to_nir/air_to_nir_cabi.h"
 #include "air_to_nir/bitcode_reader.hpp"
@@ -4965,6 +4966,52 @@ static bool test_air_mad_intrinsics() {
     return true;
 }
 
+// Preload (LOAD) fragment meta shaders: compile to a non-empty Valhall binary with fragment reflection.
+bool test_preload_meta_kinds_compile() {
+    X9nmCompiler *c = nullptr;
+    if (x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) != X9NMC_OK || !c) {
+        std::fprintf(stderr, "[FAIL] preload meta: compiler create\n");
+        return false;
+    }
+    struct Case { const char *name; X9nmcMetaKey key; };
+    const Case ok_cases[] = {
+        {"colour RGBA8Unorm", {X9NMC_META_PRELOAD_COLOR, 70, 2, 0}},
+        {"colour R32Uint", {X9NMC_META_PRELOAD_COLOR, 53, 2, 0}},
+        {"colour RGBA32Float", {X9NMC_META_PRELOAD_COLOR, 125, 2, 0}},
+        {"zs depth only", {X9NMC_META_PRELOAD_ZS, 0, 2, X9NMC_META_FLAG_PRELOAD_DEPTH}},
+        {"zs stencil only", {X9NMC_META_PRELOAD_ZS, 0, 2, X9NMC_META_FLAG_PRELOAD_STENCIL}},
+        {"zs depth and stencil", {X9NMC_META_PRELOAD_ZS, 0, 2, X9NMC_META_FLAG_PRELOAD_DEPTH | X9NMC_META_FLAG_PRELOAD_STENCIL}},
+    };
+    bool ok = true;
+    for (const Case &k : ok_cases) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_meta(c, &k.key, &res);
+        if (st != X9NMC_OK || res.status != X9NMC_OK || !res.binary || res.binary_size == 0 || res.reflection.stage != 1u) {
+            std::fprintf(stderr, "[FAIL] preload meta %s: st=%d binary=%zu stage=%u err=%s\n", k.name, st,
+                         res.binary_size, res.reflection.stage, res.error_detail ? res.error_detail : "");
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    // Refused keys: a colour preload with a block format, a ZS preload with no aspect, an unknown flag.
+    const X9nmcMetaKey bad_cases[] = {
+        {X9NMC_META_PRELOAD_COLOR, 130, 2, 0},
+        {X9NMC_META_PRELOAD_ZS, 0, 2, 0},
+        {X9NMC_META_PRELOAD_ZS, 0, 2, 4},
+    };
+    for (const X9nmcMetaKey &k : bad_cases) {
+        X9nmCompileResult res{};
+        if (x9nm_compile_meta(c, &k, &res) == X9NMC_OK) {
+            std::fprintf(stderr, "[FAIL] preload meta: refused key %u/%u compiled\n", k.kind, k.flags);
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] test_preload_meta_kinds_compile\n");
+    return ok;
+}
+
 int main() {
 #ifndef NM_AIR_HAS_MESA
     std::fprintf(stderr, "SKIP: NM_AIR_HAS_MESA not enabled\n");
@@ -4973,6 +5020,7 @@ int main() {
     glsl_type_singleton_init_or_ref();
 
     int failures = 0;
+    if (!test_preload_meta_kinds_compile()) ++failures;
     if (!test_b1_p0_2_shared_atomic_base()) ++failures;
     if (!test_b1_p0_3_select_ptr_and_null()) ++failures;
     if (!test_b1_p0_4_tex3way_phi_null()) ++failures;

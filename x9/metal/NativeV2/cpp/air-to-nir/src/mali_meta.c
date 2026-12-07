@@ -451,6 +451,92 @@ build_downsample(nir_builder *b, unsigned dim, const struct nm_meta_format *fmt,
 
 /* --------------------------------------------------------------------- entry point ---- */
 
+/* ------------------------------------------------------------ preload shaders ---- */
+
+static void set_err(char *err, size_t n, const char *msg, uint32_t v);
+
+static nir_shader *
+begin_fs(nir_builder *b, const nir_shader_compiler_options *opts, const char *name)
+{
+   *b = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, opts, "%s", name);
+   b->shader->info.internal = true;
+   return b->shader;
+}
+
+/* frag_coord.xy as integer texel coordinates (pixel centres truncate to the pixel). */
+static nir_def *
+frag_texel_coord(nir_builder *b)
+{
+   return nir_f2i32(b, nir_trim_vector(b, nir_load_frag_coord(b), 2));
+}
+
+/* Colour / depth / stencil output of a fragment shader with the dense base the backend expects. */
+static void
+frag_store(nir_builder *b, nir_def *v, unsigned base, gl_frag_result loc, unsigned mask, nir_alu_type t)
+{
+   nir_io_semantics sem = {0};
+   sem.location = loc;
+   sem.num_slots = 1;
+   nir_store_output(b, v, nir_imm_int(b, 0), .base = base, .write_mask = mask, .src_type = t, .io_semantics = sem);
+   b->shader->info.outputs_written |= 1ull << loc;
+   b->shader->num_outputs = b->shader->num_outputs > base + 1 ? b->shader->num_outputs : base + 1;
+}
+
+/* Preload (LOAD) fragment shaders: the attachment's current contents are texel-fetched at the
+ * fragment's pixel and written back unchanged (PanVK preload shader, panvk_vX_cmd_frame_shaders.c). */
+static nir_shader *
+build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
+              char *err, size_t err_len)
+{
+   nir_builder b;
+   nir_shader *s;
+   if (rq->kind == NM_META_PRELOAD_COLOR) {
+      struct nm_meta_format fmt;
+      if (rq->flags != 0) {
+         set_err(err, err_len, "unknown meta flags 0x%x", rq->flags);
+         return NULL;
+      }
+      if (!nm_meta_pixel_format_info(rq->pixel_format, &fmt) || fmt.cls == NM_META_CLS_BLOCK ||
+          fmt.cls == NM_META_CLS_DEPTH) {
+         set_err(err, err_len, "MTLPixelFormat %u has no colour preload path", rq->pixel_format);
+         return NULL;
+      }
+      const nir_alu_type t = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
+                             : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
+                                                           : nir_type_float32;
+      s = begin_fs(&b, opts, "x9nm_meta_preload_color");
+      nir_def *texel = txf(&b, 0, frag_texel_coord(&b), 2, nir_imm_int(&b, 0), t);
+      frag_store(&b, texel, 0, FRAG_RESULT_DATA0, 0xf, t);
+      out->src_texture = true;
+      out->bytes_per_texel = fmt.bytes_per_texel;
+   } else {
+      const unsigned all = NM_META_PRELOAD_DEPTH | NM_META_PRELOAD_STENCIL;
+      if ((rq->flags & ~all) != 0 || (rq->flags & all) == 0) {
+         set_err(err, err_len, "preload depth/stencil flags 0x%x (need depth and/or stencil)", rq->flags);
+         return NULL;
+      }
+      s = begin_fs(&b, opts, "x9nm_meta_preload_zs");
+      nir_def *c = frag_texel_coord(&b);
+      unsigned base = 0;
+      if (rq->flags & NM_META_PRELOAD_DEPTH) {
+         nir_def *d = txf(&b, 0, c, 2, nir_imm_int(&b, 0), nir_type_float32);
+         frag_store(&b, nir_channel(&b, d, 0), base++, FRAG_RESULT_DEPTH, 0x1, nir_type_float32);
+         out->src_texture = true;
+         out->bytes_per_texel = 4;
+      }
+      if (rq->flags & NM_META_PRELOAD_STENCIL) {
+         nir_def *st = txf(&b, 1, c, 2, nir_imm_int(&b, 0), nir_type_uint32);
+         frag_store(&b, nir_channel(&b, st, 0), base++, FRAG_RESULT_STENCIL, 0x1, nir_type_uint32);
+         out->src_stencil = true;
+         if (!out->bytes_per_texel)
+            out->bytes_per_texel = 1;
+      }
+   }
+   out->fragment = true;
+   nir_validate_shader(s, "x9nm meta preload");
+   return s;
+}
+
 static void
 set_err(char *err, size_t n, const char *msg, uint32_t v)
 {
@@ -463,6 +549,8 @@ nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_option
               char *err, size_t err_len)
 {
    memset(out, 0, sizeof(*out));
+   if (rq->kind == NM_META_PRELOAD_COLOR || rq->kind == NM_META_PRELOAD_ZS)
+      return build_preload(rq, opts, out, err, err_len);
    const bool buffer_kind = rq->kind == NM_META_FILL_BUFFER || rq->kind == NM_META_COPY_BUFFER;
    struct nm_meta_format fmt;
    memset(&fmt, 0, sizeof(fmt));
