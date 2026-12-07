@@ -365,5 +365,292 @@ pub unsafe extern "C" fn x9nm_device_held_count(dev: *const X9nmDevice) -> u32 {
     catch_unwind(AssertUnwindSafe(|| unsafe { (*dev).0.held_count() } as u32)).unwrap_or(0)
 }
 
+// ---------------------------------------------------------------- Phase 2: resources
+
+pub use device::{X9nmMemoryStats, X9nmResourceInfo};
+use x9nm_plan::resource as res;
+
+fn with_dev<T>(dev: *const X9nmDevice, out: *mut T, f: impl FnOnce(&Device) -> Result<T>) -> i32 {
+    guard(|| {
+        if dev.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let d = unsafe { &(*dev).0 };
+        match f(d) {
+            Ok(v) => {
+                if !out.is_null() {
+                    unsafe { out.write(v) };
+                }
+                OK
+            }
+            Err(e) => record(d, e),
+        }
+    })
+}
+
+/// newBufferWithLength: zero-filled; small buffers share cache-atom isolated slabs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_buffer_create(dev: *const X9nmDevice, bytes: u64, out: *mut X9nmResourceInfo) -> i32 {
+    with_dev(dev, out, |d| d.buffer_create(bytes))
+}
+
+/// newBufferWithBytesNoCopy: imports whole 16 KiB host pages (no copy).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_buffer_import_host(dev: *const X9nmDevice, host: *mut core::ffi::c_void, bytes: u64, out: *mut X9nmResourceInfo) -> i32 {
+    with_dev(dev, out, |d| d.buffer_import(host as u64, bytes))
+}
+
+/// newHeapWithDescriptor: placement != 0 for MTLHeapTypePlacement.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_heap_create(dev: *const X9nmDevice, bytes: u64, placement: u32, out: *mut X9nmResourceInfo) -> i32 {
+    with_dev(dev, out, |d| d.heap_create(bytes, placement != 0))
+}
+
+/// Heap suballocation; offset = UINT64_MAX for automatic placement. kind: X9NM_RESOURCE_KIND_*.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_heap_alloc(dev: *const X9nmDevice, heap: u64, bytes: u64, align: u64, offset: u64, kind: u16, out: *mut X9nmResourceInfo) -> i32 {
+    with_dev(dev, out, |d| d.heap_alloc(heap, bytes, align, offset, kind))
+}
+
+/// usedSize / size / maxAvailableSizeWithAlignment: in one call; out = uint64_t[3].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_heap_usage(dev: *const X9nmDevice, heap: u64, align: u64, out: *mut [u64; 3]) -> i32 {
+    with_dev(dev, out, |d| d.heap_usage(heap, align).map(|(a, b, c)| [a, b, c]))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_make_aliasable(dev: *const X9nmDevice, id: u64) -> i32 {
+    with_dev(dev, core::ptr::null_mut::<()>(), |d| d.make_aliasable(id))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_is_aliasable(dev: *const X9nmDevice, id: u64, out: *mut u32) -> i32 {
+    with_dev(dev, out, |d| d.is_aliasable(id).map(u32::from))
+}
+
+/// Current GPU VA / CPU pointer (changes after purgeable re-backing).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_info(dev: *const X9nmDevice, id: u64, out: *mut X9nmResourceInfo) -> i32 {
+    with_dev(dev, out, |d| d.resource_info(id))
+}
+
+/// Frontend dealloc: memory returns after every commit that named the resource completed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_release(dev: *const X9nmDevice, id: u64) -> i32 {
+    with_dev(dev, core::ptr::null_mut::<()>(), |d| d.resource_release(id))
+}
+
+/// 1 once a released resource's memory went back (newBufferWithBytesNoCopy deallocator timing).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_retired(dev: *const X9nmDevice, id: u64) -> u32 {
+    if dev.is_null() {
+        return 1;
+    }
+    catch_unwind(AssertUnwindSafe(|| u32::from(unsafe { &(*dev).0 }.resource_retired(id)))).unwrap_or(1)
+}
+
+/// didModifyRange: and other declared CPU writes; cleaned (256 B atoms) before the next submission.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_did_modify(dev: *const X9nmDevice, id: u64, offset: u64, bytes: u64) -> i32 {
+    with_dev(dev, core::ptr::null_mut::<()>(), |d| d.did_modify(id, offset, bytes))
+}
+
+/// setPurgeableState: (MTLPurgeableState values); out = previous state.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_resource_set_purgeable(dev: *const X9nmDevice, id: u64, state: u32, out_old: *mut u32) -> i32 {
+    with_dev(dev, out_old, |d| d.set_purgeable(id, state))
+}
+
+/// Memory-pressure handler: everything != 0 also discards idle Volatile resources and empty slabs.
+/// out = bytes returned to the kernel.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_device_trim(dev: *const X9nmDevice, everything: u32, out: *mut u64) -> i32 {
+    with_dev(dev, out, |d| Ok(d.memory_pressure(everything != 0)))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_device_memory_stats(dev: *const X9nmDevice, out: *mut X9nmMemoryStats) -> i32 {
+    with_dev(dev, out, |d| Ok(d.memory_stats()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_residency_set_create(dev: *const X9nmDevice, out: *mut u32) -> i32 {
+    with_dev(dev, out, |d| Ok(d.residency_set_create()))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_residency_set_destroy(dev: *const X9nmDevice, set: u32) {
+    let _ = with_dev(dev, core::ptr::null_mut::<()>(), |d| {
+        d.residency_set_destroy(set);
+        Ok(())
+    });
+}
+
+/// op: 1 add, 2 remove, 3 remove all, 4 commit, 5 requestResidency, 6 endResidency; out = generation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_residency_set_op(dev: *const X9nmDevice, set: u32, op: u32, id: u64, out_generation: *mut u64) -> i32 {
+    with_dev(dev, out_generation, |d| d.residency_set_op(set, op, id))
+}
+
+/// out = {allocationCount, allocatedSize}.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_residency_set_size(dev: *const X9nmDevice, set: u32, out: *mut [u64; 2]) -> i32 {
+    with_dev(dev, out, |d| d.residency_set_size(set).map(|(a, b)| [a, b]))
+}
+
+/// MTLCommandQueue addResidencySet / removeResidencySet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_queue_residency_set(dev: *const X9nmDevice, queue: u32, set: u32, add: u32) -> i32 {
+    with_dev(dev, core::ptr::null_mut::<()>(), |d| d.queue_residency(queue, set, add != 0))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmSurfacePlane {
+    pub offset: u64,
+    pub row_bytes: u64,
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_element: u32,
+    pub row_align: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmSurfacePlane>() == 32);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmSurfaceImport {
+    pub root: X9nmResourceInfo,
+    pub shadow: X9nmResourceInfo, // id 0 when every plane is zero-copy
+    pub plane_va: [u64; 4],
+    pub plane_row_stride: [u64; 4],
+    pub plane_count: u32,
+    pub shadow_plane_mask: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmSurfaceImport>() == 168);
+
+/// IOSurface root BO import (whole mapping; ABI v2 kernels import by surface id) plus shadow for planes the GPU cannot address in place.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_iosurface_import(dev: *const X9nmDevice, surface_id: u32, base: *mut core::ffi::c_void, alloc_size: u64, planes: *const X9nmSurfacePlane, plane_count: u32, out: *mut X9nmSurfaceImport) -> i32 {
+    with_dev(dev, out, |d| {
+        if planes.is_null() || plane_count == 0 || plane_count > 4 {
+            return Err(Error::new(ERR_INVALID_ARG, "iosurface planes"));
+        }
+        let ps: Vec<res::SurfacePlane> = unsafe { core::slice::from_raw_parts(planes, plane_count as usize) }
+            .iter()
+            .map(|p| res::SurfacePlane { offset: p.offset, row_bytes: p.row_bytes, width: p.width, height: p.height, bytes_per_element: p.bytes_per_element, row_align: u64::from(p.row_align.max(1)) })
+            .collect();
+        let (root, shadow, pl) = d.iosurface_import(base as u64, alloc_size, &ps, surface_id)?;
+        let mut o = X9nmSurfaceImport { root, shadow, plane_count, ..Default::default() };
+        for (i, (va, stride, sh)) in pl.into_iter().enumerate() {
+            o.plane_va[i] = va;
+            o.plane_row_stride[i] = stride;
+            if sh {
+                o.shadow_plane_mask |= 1 << i;
+            }
+        }
+        Ok(o)
+    })
+}
+
+/// Before GPU use with the current IOSurfaceGetSeed value; out = 1 when shadow planes were refreshed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_iosurface_sync(dev: *const X9nmDevice, root: u64, seed: u32, out: *mut u32) -> i32 {
+    with_dev(dev, out, |d| d.iosurface_sync(root, seed).map(u32::from))
+}
+
+/// After the writing command buffer completed; out = 1 when shadow planes were copied back.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_iosurface_writeback(dev: *const X9nmDevice, root: u64, out: *mut u32) -> i32 {
+    with_dev(dev, out, |d| d.iosurface_writeback(root).map(u32::from))
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmTextureDesc {
+    pub pixel_format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub depth: u32,
+    pub layers: u32,
+    pub levels: u32,
+    pub samples: u32,
+    pub layout: u32,
+    pub row_stride: u64,
+}
+const _: () = assert!(core::mem::size_of::<X9nmTextureDesc>() == 40);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X9nmTextureLayout {
+    pub size: u64,
+    pub align: u64,
+    pub array_stride: u64,
+    pub level_count: u32,
+    pub block_bytes: u32,
+    pub block_width: u32,
+    pub block_height: u32,
+    pub level_offset: [u64; 16],
+    pub level_row_stride: [u64; 16],
+    pub level_surface_stride: [u64; 16],
+}
+
+const _: () = assert!(core::mem::size_of::<X9nmTextureLayout>() == 424);
+
+/// Mali v14 layout of a texture (sizeAndAlign, per-level offsets). Pure; no device needed.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_texture_layout(desc: *const X9nmTextureDesc, out: *mut X9nmTextureLayout) -> i32 {
+    guard(|| {
+        if desc.is_null() || out.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let d = unsafe { *desc };
+        let Ok(layout) = u16::try_from(d.layout) else { return ERR_INVALID_ARG };
+        let td = res::TextureDesc { format: d.pixel_format, width: d.width, height: d.height, depth: d.depth, layers: d.layers, levels: d.levels, samples: d.samples, layout, row_stride: d.row_stride };
+        match res::texture_layout(&td) {
+            Ok(t) if t.levels.len() <= 16 => {
+                let mut o = X9nmTextureLayout { size: t.size, align: t.align, array_stride: t.array_stride, level_count: t.levels.len() as u32, block_bytes: t.block.0, block_width: t.block.1, block_height: t.block.2, level_offset: [0; 16], level_row_stride: [0; 16], level_surface_stride: [0; 16] };
+                for (i, l) in t.levels.iter().enumerate() {
+                    o.level_offset[i] = l.offset;
+                    o.level_row_stride[i] = l.row_stride;
+                    o.level_surface_stride[i] = l.surface_stride;
+                }
+                unsafe { out.write(o) };
+                OK
+            }
+            Ok(_) => ERR_UNSUPPORTED,
+            Err(e) => Error::from(e).code,
+        }
+    })
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmPlaneFormat {
+    pub pixel_format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub bytes_per_element: u32,
+    pub row_align: u32,
+    pub reserved: u32,
+}
+
+const _: () = assert!(core::mem::size_of::<X9nmPlaneFormat>() == 24);
+
+/// Native plane formats for an IOSurface FourCC (420v/420f/x420/xf20/422v/422f/BGRA); out[4].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_ycbcr_planes(fourcc: u32, width: u32, height: u32, out: *mut X9nmPlaneFormat, out_count: *mut u32) -> i32 {
+    guard(|| {
+        if out.is_null() || out_count.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let Some(p) = res::ycbcr_planes(fourcc, width, height) else { return ERR_UNSUPPORTED };
+        for (i, f) in p.iter().enumerate() {
+            unsafe { out.add(i).write(X9nmPlaneFormat { pixel_format: f.pixel_format, width: f.width, height: f.height, bytes_per_element: f.bytes_per_element, row_align: f.row_align as u32, reserved: 0 }) };
+        }
+        unsafe { *out_count = p.len() as u32 };
+        OK
+    })
+}
+
 #[cfg(test)]
 mod tests;

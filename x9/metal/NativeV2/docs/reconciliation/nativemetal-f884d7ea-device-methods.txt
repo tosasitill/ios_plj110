@@ -1,358 +1,358 @@
 # NMV2DeviceMethods method declarations, UniXNU/NativeMetal f884d7ea60213e366d6b3da4d3427ac151b41ad2
-# objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm lines 28908-34755 (first line of each declaration)
-- (BOOL)respondsToSelector:(SEL)selector 
-- (io_service_t)acceleratorPort 
-- (void)_setAcceleratorService:(id)service 
-- (void)_setDeviceWrapper:(id)wrapper 
-- (id)_deviceWrapper 
-- (NSString *)name 
-- (uint64_t)registryID 
-- (BOOL)isBuiltIn 
-- (BOOL)isSystemDefaultDevice 
-- (BOOL)isLowPower 
-- (BOOL)isHeadless 
-- (BOOL)isRemovable 
-- (BOOL)hasUnifiedMemory 
-- (BOOL)isDepth24Stencil8PixelFormatSupported 
-- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)textureType
-- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)textureType
-- (BOOL)supportPriorityBand 
-- (BOOL)supportsBackgroundAppRole 
-- (BOOL)isSlotted 
-- (BOOL)supportsResourceDetachBacking 
-- (BOOL)supportsVertexAmplification 
-- (BOOL)supportsVertexAmplificationCount:(NSUInteger)count 
-- (uint64_t)maxTransferRate 
-- (uint64_t)location 
-- (uint64_t)locationNumber 
-- (uint64_t)peerGroupID 
-- (uint32_t)peerIndex 
-- (uint32_t)peerCount 
-- (uint64_t)dedicatedMemorySize 
-- (uint32_t)hwResourcePoolCount 
-- (uint64_t)cmdBufArgsSize 
-- (uint64_t)featureProfile 
-- (NSString *)productName 
-- (NSString *)vendorName 
-- (id)newGLDrawable 
-- (int)getSurfaceMode:(uint64_t *)mode width:(uint32_t *)width height:(uint32_t *)height forId:(uint32_t)sid 
-- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode 
-- (void)setQosLevel:(NSUInteger)level 
-- (NSString *)familyName 
-- (BOOL)supportsFeatureSet:(NSUInteger)featureSet 
-- (BOOL)deviceSupportsFeatureSet:(NSUInteger)featureSet 
-- (BOOL)deviceOrFeatureProfileSupportsFeatureSet:(NSUInteger)featureSet 
-- (BOOL)supportsSampleCount:(NSUInteger)sampleCount 
-- (BOOL)supportsPrimitiveType:(MTLPrimitiveType)primitiveType 
-- (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)samplingPoint 
-- (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount 
-- (void)getDefaultSamplePositions:(MTLSamplePosition *)positions count:(NSUInteger)count 
-- (void)sampleTimestamps:(MTLTimestamp *)cpuTimestamp gpuTimestamp:(MTLTimestamp *)gpuTimestamp 
-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes 
-- (NSUInteger)iosurfaceTextureAlignmentBytes 
-- (NSUInteger)linearTextureAlignmentBytes 
-- (NSUInteger)deviceLinearTextureAlignmentBytes 
-- (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes 
-- (NSUInteger)linearTextureArrayAlignmentBytes 
-- (NSUInteger)linearTextureArrayAlignmentSlice 
-- (NSUInteger)minBufferNoCopyAlignmentBytes 
-- (NSUInteger)minConstantBufferAlignmentBytes 
-- (NSUInteger)minLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format 
-- (NSUInteger)minLinearTextureBaseAddressAlignmentForDescriptor:(MTLTextureDescriptor *)desc 
-- (NSUInteger)minLinearTexturePitchAlignmentForDescriptor:(MTLTextureDescriptor *)desc
-- (NSUInteger)maxColorAttachments 
-- (NSUInteger)maxFramebufferStorageBits 
-- (NSUInteger)maxVertexBuffers 
-- (NSUInteger)maxFragmentBuffers 
-- (NSUInteger)maxComputeBuffers 
-- (NSUInteger)maxVertexTextures 
-- (NSUInteger)maxFragmentTextures 
-- (NSUInteger)maxComputeTextures 
-- (NSUInteger)maxVertexSamplers 
-- (NSUInteger)maxFragmentSamplers 
-- (NSUInteger)maxComputeSamplers 
-- (NSUInteger)maxVertexInlineDataSize 
-- (NSUInteger)maxFragmentInlineDataSize 
-- (NSUInteger)maxComputeInlineDataSize 
-- (NSUInteger)maxVertexAttributes 
-- (NSUInteger)maxInterpolants 
-- (NSUInteger)maxInterpolatedComponents 
-- (NSUInteger)maxViewportCount 
-- (NSUInteger)maxTextureWidth1D 
-- (NSUInteger)maxTextureWidth2D 
-- (NSUInteger)maxTextureHeight2D 
-- (NSUInteger)maxTextureDimensionCube 
-- (NSUInteger)maxTextureWidth3D 
-- (NSUInteger)maxTextureHeight3D 
-- (NSUInteger)maxTextureDepth3D 
-- (NSUInteger)maxTextureLayers 
-- (NSUInteger)maxTextureBufferWidth 
-- (NSUInteger)maxTotalComputeThreadsPerThreadgroup 
-- (NSUInteger)maxComputeThreadgroupMemory 
-- (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes 
-- (NSUInteger)maxConstantBufferArguments 
-- (NSUInteger)maxFunctionConstantIndices 
-- (NSUInteger)maxVertexAmplificationCount 
-- (NSUInteger)maxVertexAmplificationFactor 
-- (NSUInteger)maxTessellationFactor 
-- (NSUInteger)maxCustomSamplePositions 
-- (float)maxLineWidth 
-- (float)maxPointSize 
-- (NSUInteger)commandQueueLimit 
-- (NSUInteger)currentCommandQueueCount 
-- (NSInteger)defaultTextureWriteRoundingMode 
-- (NSUInteger)bufferRobustnessSupport 
-- (NSUInteger)sparseTexturesSupport 
-- (MTLReadWriteTextureTier)readWriteTextureSupport 
-- (MTLArgumentBuffersTier)argumentBuffersSupport 
-- (BOOL)areRasterOrderGroupsSupported 
-- (BOOL)areBarycentricCoordsSupported 
-- (BOOL)supportsShaderBarycentricCoordinates 
-- (BOOL)supportsPullModelInterpolation 
-- (BOOL)supportsDynamicLibraries 
-- (BOOL)supportsRenderDynamicLibraries 
-- (BOOL)supportsRaytracing 
-- (BOOL)supportsRaytracingFromRender 
-- (BOOL)supportsFunctionPointers 
-- (BOOL)supportsFunctionPointersFromRender 
-- (BOOL)supportsPrimitiveMotionBlur 
-- (BOOL)supports32BitFloatFiltering 
-- (BOOL)isFloat32FilteringSupported 
-- (BOOL)supports32BitMSAA 
-- (BOOL)isMsaa32bSupported 
-- (BOOL)supportsQueryTextureLOD 
-- (BOOL)supportsBCTextureCompression 
-- (BOOL)isBCTextureCompressionSupported 
-- (BOOL)supportsASTCTextureCompression 
-- (BOOL)isASTCPixelFormatsSupported 
-- (BOOL)supportsMeshShaders 
-- (BOOL)supportsTileShaders 
-- (BOOL)supportsImageBlocks 
-- (BOOL)supportsProgrammableBlending 
-- (BOOL)isFramebufferReadSupported 
-- (BOOL)supportsMemorylessRenderTargets 
-- (BOOL)supportsPlacementHeaps 
-- (BOOL)isPlacementHeapSupported 
-- (BOOL)supportsResourceHeaps 
-- (BOOL)supportsSharedStorageHeapResources 
-- (BOOL)supportsSharedStorageTextures 
-- (BOOL)supportsRenderToLinearTextures 
-- (BOOL)supportsBufferlessClientStorageTexture 
-- (BOOL)supportsLinearTextureFromSharedBuffer 
-- (BOOL)supportsLinearTexture2DArray 
-- (BOOL)supports2DLinearTexArraySPI 
-- (BOOL)supportsTextureSwizzle 
-- (BOOL)supportsSRGBwrites 
-- (BOOL)supportsBGR10A2 
-- (BOOL)supportsNonUniformThreadgroupSize 
-- (BOOL)supportsBaseVertexInstanceDrawing 
-- (BOOL)supportsIndirectDrawAndDispatch 
-- (BOOL)supportsDepthClipMode 
-- (BOOL)supportsSamplerCompareFunction 
-- (BOOL)supportsBlackOrWhiteSamplerBorderColors 
-- (BOOL)supportsReadWriteBufferArguments 
-- (BOOL)supportsReadWriteTextureArguments 
-- (BOOL)supportsReadWriteTextureArgumentsTier2 
-- (BOOL)supportsFragmentBufferWrites 
-- (BOOL)supportsRenderMemoryBarrier 
-- (BOOL)supportsComputeMemoryBarrier 
-- (BOOL)supportsConcurrentComputeDispatch 
-- (BOOL)supportsCombinedMSAAStoreAndResolveAction 
-- (BOOL)supportsViewportAndScissorArray 
-- (BOOL)supportsArrayOfTextures 
-- (BOOL)supportsArrayOfSamplers 
-- (BOOL)supportsArgumentBuffers 
-- (BOOL)supportsArgumentBuffersTier2 
-- (BOOL)supportsNativeHardwareFP16 
-- (BOOL)supportsSIMDGroup 
-- (BOOL)supportsSIMDShufflesAndBroadcast 
-- (BOOL)supportsSIMDReduction 
-- (BOOL)supportsQuadGroup 
-- (BOOL)supportsQuadShufflesAndBroadcast 
-- (BOOL)supportsQuadReduction 
-- (BOOL)supportsInt64 
-- (BOOL)supportsYCBCRFormats 
-- (BOOL)supportsBufferWithIOSurface 
-- (BOOL)supportsBinaryArchives 
-- (BOOL)supportsPipelineLibraries 
-- (BOOL)supportsLargeFramebufferConfigs 
-- (BOOL)isLargeMRTSupported 
-- (BOOL)supportsRenderPassWithoutRenderTarget 
-- (BOOL)supportsLayeredRendering 
-- (BOOL)supportsFragmentOnlyEncoders 
-- (BOOL)supportsDepthBoundsTesting 
-- (BOOL)supportsSparseTextures 
-- (BOOL)supportsSparseHeaps 
-- (BOOL)supportsPlacementSparse 
-- (BOOL)supportsRasterOrderGroups 
-- (BOOL)areProgrammableSamplePositionsSupported 
-- (BOOL)supportsVariableRateRasterization 
-- (BOOL)areWritableHeapsEnabled 
-- (BOOL)areGPUAssertionsEnabled 
-- (BOOL)metalAssertionsEnabled 
-- (BOOL)requiresBFloat16Emulation 
-- (BOOL)requiresMeshShaderEmulation 
-- (BOOL)requiresRaytracingEmulation 
-- (BOOL)supportsMTL4CommandQueue 
-- (BOOL)supportsMTL4CommandAllocator 
-- (BOOL)supportsMTL4Compiler 
-- (BOOL)supportsMTL4ComputeCommandEncoder 
-- (BOOL)supportsMTL4RenderCommandEncoder 
-- (BOOL)supportsMTL4Counters 
-- (BOOL)supportsTensors 
-- (BOOL)supportsDynamicAttributeStride 
-- (BOOL)supportsSharedTextureHandles 
-- (BOOL)supportsPrimitiveRestartOverride 
-- (BOOL)supportsMirrorClampToEdgeSamplerMode 
-- (BOOL)supports32bpcMSAATextures 
-- (BOOL)supportsTexture2DMultisampleArray 
-- (BOOL)supportsCustomBorderColor 
-- (BOOL)supportsSamplerAddressModeClampToHalfBorder 
-- (BOOL)supportsForceSeamsOnCubemaps 
-- (BOOL)supportsUnalignedVertexFetch 
-- (void)unloadShaderCaches 
-- (void)kickCleanupQueue 
-- (void)updateGPUSelectionProperties 
-- (void)updateResourcePoolPurgeability 
-- (void)periodicUpdateResourcePoolPurgeability 
-- (void)cancelPeriodicUpdateResourcePoolPurgeability 
-- (NSUInteger)gpuCoreCount 
-- (uint64_t)recommendedMaxWorkingSetSize 
-- (uint64_t)sharedMemorySize 
-- (NSUInteger)currentAllocatedSize 
-- (NSDictionary<NSString *, NSNumber *> *)nmTelemetrySnapshot 
-- (void)nmResetTelemetry 
-- (NSUInteger)maxBufferLength 
-- (MTLSize)maxThreadsPerThreadgroup 
-- (NSUInteger)maxThreadgroupMemoryLength 
-- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily 
-- (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount 
-- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format 
-- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format 
-- (NSUInteger)requiredLinearTextureBytesPerRowForDescriptor:(MTLTextureDescriptor *)desc 
-- (id<MTLBuffer>)_newOwnedBufferWithLength:(NSUInteger)length
-- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options 
-- (id<MTLBuffer>)newBufferWithBytes:(const void *)pointer
-- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer
-- (id<MTLBuffer>)newBufferWithDescriptor:(id)descriptor 
-- (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)iosurface 
-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc 
-- (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)desc
-- (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescriptor *)desc 
+# objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm lines 28908-34755 (full declarations, continuation lines joined)
+- (BOOL)respondsToSelector:(SEL)selector
+- (io_service_t)acceleratorPort
+- (void)_setAcceleratorService:(id)service
+- (void)_setDeviceWrapper:(id)wrapper
+- (id)_deviceWrapper
+- (NSString *)name
+- (uint64_t)registryID
+- (BOOL)isBuiltIn
+- (BOOL)isSystemDefaultDevice
+- (BOOL)isLowPower
+- (BOOL)isHeadless
+- (BOOL)isRemovable
+- (BOOL)hasUnifiedMemory
+- (BOOL)isDepth24Stencil8PixelFormatSupported
+- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)textureType pixelFormat:(MTLPixelFormat)pixelFormat sampleCount:(NSUInteger)sampleCount
+- (MTLSize)sparseTileSizeWithTextureType:(MTLTextureType)textureType pixelFormat:(MTLPixelFormat)pixelFormat sampleCount:(NSUInteger)sampleCount sparsePageSize:(MTLSparsePageSize)sparsePageSize
+- (BOOL)supportPriorityBand
+- (BOOL)supportsBackgroundAppRole
+- (BOOL)isSlotted
+- (BOOL)supportsResourceDetachBacking
+- (BOOL)supportsVertexAmplification
+- (BOOL)supportsVertexAmplificationCount:(NSUInteger)count
+- (uint64_t)maxTransferRate
+- (uint64_t)location
+- (uint64_t)locationNumber
+- (uint64_t)peerGroupID
+- (uint32_t)peerIndex
+- (uint32_t)peerCount
+- (uint64_t)dedicatedMemorySize
+- (uint32_t)hwResourcePoolCount
+- (uint64_t)cmdBufArgsSize
+- (uint64_t)featureProfile
+- (NSString *)productName
+- (NSString *)vendorName
+- (id)newGLDrawable
+- (int)getSurfaceMode:(uint64_t *)mode width:(uint32_t *)width height:(uint32_t *)height forId:(uint32_t)sid
+- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode
+- (void)setQosLevel:(NSUInteger)level
+- (NSString *)familyName
+- (BOOL)supportsFeatureSet:(NSUInteger)featureSet
+- (BOOL)deviceSupportsFeatureSet:(NSUInteger)featureSet
+- (BOOL)deviceOrFeatureProfileSupportsFeatureSet:(NSUInteger)featureSet
+- (BOOL)supportsSampleCount:(NSUInteger)sampleCount
+- (BOOL)supportsPrimitiveType:(MTLPrimitiveType)primitiveType
+- (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)samplingPoint
+- (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount
+- (void)getDefaultSamplePositions:(MTLSamplePosition *)positions count:(NSUInteger)count
+- (void)sampleTimestamps:(MTLTimestamp *)cpuTimestamp gpuTimestamp:(MTLTimestamp *)gpuTimestamp
+- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes
+- (NSUInteger)iosurfaceTextureAlignmentBytes
+- (NSUInteger)linearTextureAlignmentBytes
+- (NSUInteger)deviceLinearTextureAlignmentBytes
+- (NSUInteger)deviceLinearReadOnlyTextureAlignmentBytes
+- (NSUInteger)linearTextureArrayAlignmentBytes
+- (NSUInteger)linearTextureArrayAlignmentSlice
+- (NSUInteger)minBufferNoCopyAlignmentBytes
+- (NSUInteger)minConstantBufferAlignmentBytes
+- (NSUInteger)minLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format
+- (NSUInteger)minLinearTextureBaseAddressAlignmentForDescriptor:(MTLTextureDescriptor *)desc
+- (NSUInteger)minLinearTexturePitchAlignmentForDescriptor:(MTLTextureDescriptor *)desc mustMatchExactly:(NSUInteger *)mustMatchExactly
+- (NSUInteger)maxColorAttachments
+- (NSUInteger)maxFramebufferStorageBits
+- (NSUInteger)maxVertexBuffers
+- (NSUInteger)maxFragmentBuffers
+- (NSUInteger)maxComputeBuffers
+- (NSUInteger)maxVertexTextures
+- (NSUInteger)maxFragmentTextures
+- (NSUInteger)maxComputeTextures
+- (NSUInteger)maxVertexSamplers
+- (NSUInteger)maxFragmentSamplers
+- (NSUInteger)maxComputeSamplers
+- (NSUInteger)maxVertexInlineDataSize
+- (NSUInteger)maxFragmentInlineDataSize
+- (NSUInteger)maxComputeInlineDataSize
+- (NSUInteger)maxVertexAttributes
+- (NSUInteger)maxInterpolants
+- (NSUInteger)maxInterpolatedComponents
+- (NSUInteger)maxViewportCount
+- (NSUInteger)maxTextureWidth1D
+- (NSUInteger)maxTextureWidth2D
+- (NSUInteger)maxTextureHeight2D
+- (NSUInteger)maxTextureDimensionCube
+- (NSUInteger)maxTextureWidth3D
+- (NSUInteger)maxTextureHeight3D
+- (NSUInteger)maxTextureDepth3D
+- (NSUInteger)maxTextureLayers
+- (NSUInteger)maxTextureBufferWidth
+- (NSUInteger)maxTotalComputeThreadsPerThreadgroup
+- (NSUInteger)maxComputeThreadgroupMemory
+- (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes
+- (NSUInteger)maxConstantBufferArguments
+- (NSUInteger)maxFunctionConstantIndices
+- (NSUInteger)maxVertexAmplificationCount
+- (NSUInteger)maxVertexAmplificationFactor
+- (NSUInteger)maxTessellationFactor
+- (NSUInteger)maxCustomSamplePositions
+- (float)maxLineWidth
+- (float)maxPointSize
+- (NSUInteger)commandQueueLimit
+- (NSUInteger)currentCommandQueueCount
+- (NSInteger)defaultTextureWriteRoundingMode
+- (NSUInteger)bufferRobustnessSupport
+- (NSUInteger)sparseTexturesSupport
+- (MTLReadWriteTextureTier)readWriteTextureSupport
+- (MTLArgumentBuffersTier)argumentBuffersSupport
+- (BOOL)areRasterOrderGroupsSupported
+- (BOOL)areBarycentricCoordsSupported
+- (BOOL)supportsShaderBarycentricCoordinates
+- (BOOL)supportsPullModelInterpolation
+- (BOOL)supportsDynamicLibraries
+- (BOOL)supportsRenderDynamicLibraries
+- (BOOL)supportsRaytracing
+- (BOOL)supportsRaytracingFromRender
+- (BOOL)supportsFunctionPointers
+- (BOOL)supportsFunctionPointersFromRender
+- (BOOL)supportsPrimitiveMotionBlur
+- (BOOL)supports32BitFloatFiltering
+- (BOOL)isFloat32FilteringSupported
+- (BOOL)supports32BitMSAA
+- (BOOL)isMsaa32bSupported
+- (BOOL)supportsQueryTextureLOD
+- (BOOL)supportsBCTextureCompression
+- (BOOL)isBCTextureCompressionSupported
+- (BOOL)supportsASTCTextureCompression
+- (BOOL)isASTCPixelFormatsSupported
+- (BOOL)supportsMeshShaders
+- (BOOL)supportsTileShaders
+- (BOOL)supportsImageBlocks
+- (BOOL)supportsProgrammableBlending
+- (BOOL)isFramebufferReadSupported
+- (BOOL)supportsMemorylessRenderTargets
+- (BOOL)supportsPlacementHeaps
+- (BOOL)isPlacementHeapSupported
+- (BOOL)supportsResourceHeaps
+- (BOOL)supportsSharedStorageHeapResources
+- (BOOL)supportsSharedStorageTextures
+- (BOOL)supportsRenderToLinearTextures
+- (BOOL)supportsBufferlessClientStorageTexture
+- (BOOL)supportsLinearTextureFromSharedBuffer
+- (BOOL)supportsLinearTexture2DArray
+- (BOOL)supports2DLinearTexArraySPI
+- (BOOL)supportsTextureSwizzle
+- (BOOL)supportsSRGBwrites
+- (BOOL)supportsBGR10A2
+- (BOOL)supportsNonUniformThreadgroupSize
+- (BOOL)supportsBaseVertexInstanceDrawing
+- (BOOL)supportsIndirectDrawAndDispatch
+- (BOOL)supportsDepthClipMode
+- (BOOL)supportsSamplerCompareFunction
+- (BOOL)supportsBlackOrWhiteSamplerBorderColors
+- (BOOL)supportsReadWriteBufferArguments
+- (BOOL)supportsReadWriteTextureArguments
+- (BOOL)supportsReadWriteTextureArgumentsTier2
+- (BOOL)supportsFragmentBufferWrites
+- (BOOL)supportsRenderMemoryBarrier
+- (BOOL)supportsComputeMemoryBarrier
+- (BOOL)supportsConcurrentComputeDispatch
+- (BOOL)supportsCombinedMSAAStoreAndResolveAction
+- (BOOL)supportsViewportAndScissorArray
+- (BOOL)supportsArrayOfTextures
+- (BOOL)supportsArrayOfSamplers
+- (BOOL)supportsArgumentBuffers
+- (BOOL)supportsArgumentBuffersTier2
+- (BOOL)supportsNativeHardwareFP16
+- (BOOL)supportsSIMDGroup
+- (BOOL)supportsSIMDShufflesAndBroadcast
+- (BOOL)supportsSIMDReduction
+- (BOOL)supportsQuadGroup
+- (BOOL)supportsQuadShufflesAndBroadcast
+- (BOOL)supportsQuadReduction
+- (BOOL)supportsInt64
+- (BOOL)supportsYCBCRFormats
+- (BOOL)supportsBufferWithIOSurface
+- (BOOL)supportsBinaryArchives
+- (BOOL)supportsPipelineLibraries
+- (BOOL)supportsLargeFramebufferConfigs
+- (BOOL)isLargeMRTSupported
+- (BOOL)supportsRenderPassWithoutRenderTarget
+- (BOOL)supportsLayeredRendering
+- (BOOL)supportsFragmentOnlyEncoders
+- (BOOL)supportsDepthBoundsTesting
+- (BOOL)supportsSparseTextures
+- (BOOL)supportsSparseHeaps
+- (BOOL)supportsPlacementSparse
+- (BOOL)supportsRasterOrderGroups
+- (BOOL)areProgrammableSamplePositionsSupported
+- (BOOL)supportsVariableRateRasterization
+- (BOOL)areWritableHeapsEnabled
+- (BOOL)areGPUAssertionsEnabled
+- (BOOL)metalAssertionsEnabled
+- (BOOL)requiresBFloat16Emulation
+- (BOOL)requiresMeshShaderEmulation
+- (BOOL)requiresRaytracingEmulation
+- (BOOL)supportsMTL4CommandQueue
+- (BOOL)supportsMTL4CommandAllocator
+- (BOOL)supportsMTL4Compiler
+- (BOOL)supportsMTL4ComputeCommandEncoder
+- (BOOL)supportsMTL4RenderCommandEncoder
+- (BOOL)supportsMTL4Counters
+- (BOOL)supportsTensors
+- (BOOL)supportsDynamicAttributeStride
+- (BOOL)supportsSharedTextureHandles
+- (BOOL)supportsPrimitiveRestartOverride
+- (BOOL)supportsMirrorClampToEdgeSamplerMode
+- (BOOL)supports32bpcMSAATextures
+- (BOOL)supportsTexture2DMultisampleArray
+- (BOOL)supportsCustomBorderColor
+- (BOOL)supportsSamplerAddressModeClampToHalfBorder
+- (BOOL)supportsForceSeamsOnCubemaps
+- (BOOL)supportsUnalignedVertexFetch
+- (void)unloadShaderCaches
+- (void)kickCleanupQueue
+- (void)updateGPUSelectionProperties
+- (void)updateResourcePoolPurgeability
+- (void)periodicUpdateResourcePoolPurgeability
+- (void)cancelPeriodicUpdateResourcePoolPurgeability
+- (NSUInteger)gpuCoreCount
+- (uint64_t)recommendedMaxWorkingSetSize
+- (uint64_t)sharedMemorySize
+- (NSUInteger)currentAllocatedSize
+- (NSDictionary<NSString *, NSNumber *> *)nmTelemetrySnapshot
+- (void)nmResetTelemetry
+- (NSUInteger)maxBufferLength
+- (MTLSize)maxThreadsPerThreadgroup
+- (NSUInteger)maxThreadgroupMemoryLength
+- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily
+- (BOOL)supportsTextureSampleCount:(NSUInteger)sampleCount
+- (NSUInteger)minimumLinearTextureAlignmentForPixelFormat:(MTLPixelFormat)format
+- (NSUInteger)minimumTextureBufferAlignmentForPixelFormat:(MTLPixelFormat)format
+- (NSUInteger)requiredLinearTextureBytesPerRowForDescriptor:(MTLTextureDescriptor *)desc
+- (id<MTLBuffer>)_newOwnedBufferWithLength:(NSUInteger)length initialBytes:(const void *)pointer options:(MTLResourceOptions)options
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+- (id<MTLBuffer>)newBufferWithBytes:(const void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options deallocator:(void (^)(void *pointer, NSUInteger length))deallocator
+- (id<MTLBuffer>)newBufferWithDescriptor:(id)descriptor
+- (id<MTLBuffer>)newBufferWithIOSurface:(IOSurfaceRef)iosurface
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc
-- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc
-- (id<MTLTexture>)newTextureWithBytesNoCopy:(void *)bytes
-- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes
-- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes
-- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length
-- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)desc 
-- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor 
-- (nullable id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)desc
-- (id<MTLCommandQueue>)newCommandQueue 
-- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)maxCount 
-- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(id)descriptor 
-- (id)newResourceGroupFromResources:(const id<MTLResource> __nonnull [__nonnull])resources
-- (id)newPipelineLibraryWithFilePath:(NSString *)filepath error:(NSError **)error 
-- (id<MTLLibrary>)_newLibraryFromMetallibNSData:(NSData *)data error:(NSError **)error 
-- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error 
-- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error 
-- (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error 
-- (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error 
-- (id<MTLLibrary>)newDefaultLibrary 
-- (id<MTLLibrary>)_nmV2WrapAppleLibrary:(id)mtlLib sourceName:(const char *)srcName error:(NSError **)error 
-- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source
-- (id<MTLFunction>)_nmV2WrapAppleFunction:(id)appleFn
-- (id<MTLFunction>)newFunctionWithGLCoreIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType 
-- (id<MTLFunction>)newFunctionWithGLCoreIR:(void *)ir functionType:(MTLFunctionType)fnType 
-- (id<MTLFunction>)newFunctionWithGLIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType 
-- (id<MTLFunction>)newFunctionWithGLIR:(void *)ir functionType:(MTLFunctionType)fnType 
-- (id<MTLFunction>)_nmV2NewFunctionWithRawGLESIR:(const void *)ir
-- (id<MTLFunction>)newFunctionWithGLESIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType 
-- (id<MTLFunction>)newFunctionWithGLESIR:(void *)ir functionType:(MTLFunctionType)fnType 
-- (void)newLibraryWithSource:(NSString *)source
-- (void)newLibraryWithData:(dispatch_data_t)data
-- (NSData *)_nmV2BitcodeForStitchedFunction:(NMV2Function *)cf
-- (id<MTLLibrary>)_nmV2StitchWithMTLCompilerDag:(NSString *)dag
-- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor
-- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor
-- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor
-- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor
-- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(MTLStitchedLibraryDescriptor *)descriptor
-- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag
-- (id<MTLLibrary>)newLibraryWithCIFilters:(NSArray *)imageFilterFunctions
-- (id<MTLLibrary>)newLibraryWithImageFilterFunctionsSPI:(NSArray *)imageFilterFunctions
-- (id<MTLComputePipelineState>)newComputePipelineStateWithImageFilterFunctionsSPI:(NSArray *)imageFilterFunctions
-- (id<MTLLibrary>)newLibraryWithDescriptor:(id)descriptor error:(NSError **)error 
-- (id<MTLLibrary>)newLibraryWithDescriptorSPI:(id)descriptor error:(NSError **)error 
-- (void)newLibraryWithDescriptor:(id)descriptor
-- (id<MTLComputePipelineState>)_newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (id<MTLComputePipelineState>)_newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction
-- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
-- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
-- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
-- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor
-- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
-- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
-- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
-- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor
-- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor 
-- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor 
-- (id<MTLEvent>)newEvent 
-- (id<MTLEvent>)newEventWithOptions:(NSInteger)options 
-- (id<MTLSharedEvent>)_newSharedEventWithIOSurfaceEvent:(id)iosEv label:(NSString *)label 
-- (id<MTLSharedEvent>)newSharedEvent 
-- (id<MTLSharedEvent>)newSharedEventWithOptions:(NSInteger)options 
-- (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)sharedEventHandle 
-- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)machPort 
-- (id<MTLFence>)newFence 
-- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor
-- (void)initLimits 
-- (void)initFeatureQueries 
-- (void)initGPUFamilySupport 
-- (void)initWorkarounds 
-- (BOOL)depth24Stencil8PixelFormatSupported 
-- (uint64_t)queryTimestampFrequency 
-- (NSUInteger)maxArgumentBufferSamplerCount 
-- (NSUInteger)singleFPConfig 
-- (NSUInteger)halfFPConfig 
-- (NSUInteger)doubleFPConfig 
-- (void)setMetalAssertionsEnabled:(BOOL)enabled 
-- (BOOL)supportsTessellation 
-- (BOOL)supportsIndirectTessellation 
-- (BOOL)supportsIndirectStageInRegion 
-- (BOOL)supportsGFXIndirectCommandBuffers 
-- (BOOL)supportsCMPIndirectCommandBuffers 
-- (BOOL)supports3DBCTextures 
-- (BOOL)supportsBinaryLibraries 
-- (BOOL)supportsStatefulDynamicLibraries 
-- (BOOL)supportsMSAADepthResolve 
-- (BOOL)supportsMSAADepthResolveFilter 
-- (BOOL)supportsMSAAStencilResolve 
-- (BOOL)supportsMSAAStencilResolveFilter 
-- (BOOL)supportsGPUStatistics 
-- (BOOL)supportsPerformanceStateAssertion 
-- (BOOL)supportsHeapAccelerationStructureAllocation 
-- (BOOL)supportsRayTracingPerPrimitiveData 
-- (BOOL)supportsRayTracingIndirectInstanceAccelerationStructureBuild 
-- (BOOL)supportsRayTracingExtendedVertexFormats 
-- (BOOL)supportsRayTracingMultiLevelInstancing 
-- (BOOL)supportsRayTracingICBs 
-- (BOOL)supportsRayTracingGPUTableUpdateBuffers 
-- (BOOL)supportsRayTracingBuffersFromTables 
-- (BOOL)supportsRayTracingCurves 
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor 
-- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments 
-- (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
-- (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor
-- (id)newIndirectRenderCommandEncoderWithBuffer:(id<MTLBuffer>)buffer 
-- (id)newIndirectComputeCommandEncoderWithBuffer:(id<MTLBuffer>)buffer 
-- (id)newIndirectArgumentBufferLayoutWithStructType:(id)structType 
-- (id)newIntersectionFunctionTableWithDescriptor:(id)descriptor 
-- (id)newMTL4CommandQueue 
-- (id)newCommandAllocator 
-- (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)library error:(NSError **)error 
+- (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage
+- (NSMutableDictionary *)copyIOSurfaceSharedTextureProperties:(MTLTextureDescriptor *)desc
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)iosurface plane:(NSUInteger)plane
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)iosurface plane:(NSUInteger)plane slice:(NSUInteger)slice
+- (id<MTLTexture>)newTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)desc deallocator:(void (^)(void *pointer, NSUInteger length))deallocator
+- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length deallocator:(void (^)(void *pointer, NSUInteger length))deallocator descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
+- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
+- (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+- (MTLSizeAndAlign)heapTextureSizeAndAlignWithDescriptor:(MTLTextureDescriptor *)desc
+- (id<MTLHeap>)newHeapWithDescriptor:(MTLHeapDescriptor *)descriptor
+- (nullable id<MTLResidencySet>)newResidencySetWithDescriptor:(MTLResidencySetDescriptor *)desc error:(NSError * _Nullable * _Nullable)error
+- (id<MTLCommandQueue>)newCommandQueue
+- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)maxCount
+- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(id)descriptor
+- (id)newResourceGroupFromResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (id)newPipelineLibraryWithFilePath:(NSString *)filepath error:(NSError **)error
+- (id<MTLLibrary>)_newLibraryFromMetallibNSData:(NSData *)data error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithFile:(NSString *)filepath error:(NSError **)error
+- (id<MTLLibrary>)newDefaultLibraryWithBundle:(NSBundle *)bundle error:(NSError **)error
+- (id<MTLLibrary>)newDefaultLibrary
+- (id<MTLLibrary>)_nmV2WrapAppleLibrary:(id)mtlLib sourceName:(const char *)srcName error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options error:(NSError **)error
+- (id<MTLFunction>)_nmV2WrapAppleFunction:(id)appleFn functionType:(MTLFunctionType)fnType sourceName:(const char *)srcName
+- (id<MTLFunction>)newFunctionWithGLCoreIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)newFunctionWithGLCoreIR:(void *)ir functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)newFunctionWithGLIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)newFunctionWithGLIR:(void *)ir functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)_nmV2NewFunctionWithRawGLESIR:(const void *)ir functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)newFunctionWithGLESIR:(void *)ir inputsDescription:(id)inputsDesc functionType:(MTLFunctionType)fnType
+- (id<MTLFunction>)newFunctionWithGLESIR:(void *)ir functionType:(MTLFunctionType)fnType
+- (void)newLibraryWithSource:(NSString *)source options:(MTLCompileOptions *)options completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
+- (void)newLibraryWithData:(dispatch_data_t)data completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
+- (NSData *)_nmV2BitcodeForStitchedFunction:(NMV2Function *)cf localAppleLibs:(NSMutableDictionary<NSValue *, id> *)localAppleLibs error:(NSError **)error
+- (id<MTLLibrary>)_nmV2StitchWithMTLCompilerDag:(NSString *)dag functions:(NSArray<NMV2Function *> *)functions error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor destinationBinaryArchive:(id)binaryArchive error:(NSError **)error
+- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor destinationBinaryArchive:(id)binaryArchive completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
+- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)descriptor completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(MTLStitchedLibraryDescriptor *)descriptor error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithDAG:(NSString *)dag functions:(NSArray *)functions error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithCIFilters:(NSArray *)imageFilterFunctions imageFilterFunctionInfo:(const void *)functionInfo error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithImageFilterFunctionsSPI:(NSArray *)imageFilterFunctions imageFilterFunctionInfo:(const void *)functionInfo error:(NSError **)error
+- (id<MTLComputePipelineState>)newComputePipelineStateWithImageFilterFunctionsSPI:(NSArray *)imageFilterFunctions imageFilterFunctionInfo:(const void *)functionInfo error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithDescriptor:(id)descriptor error:(NSError **)error
+- (id<MTLLibrary>)newLibraryWithDescriptorSPI:(id)descriptor error:(NSError **)error
+- (void)newLibraryWithDescriptor:(id)descriptor completionHandler:(MTLNewLibraryCompletionHandler)completionHandler
+- (id<MTLComputePipelineState>)_newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction linkedFunctions:(MTLLinkedFunctions *)linkedFunctions preloadedLibraries:(NSArray *)preloadedLibraries label:(NSString *)label error:(NSError **)error
+- (id<MTLComputePipelineState>)_newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction linkedFunctions:(MTLLinkedFunctions *)linkedFunctions preloadedLibraries:(NSArray *)preloadedLibraries label:(NSString *)label localSizeOverride:(const uint32_t *)localSizeOverride error:(NSError **)error
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction error:(NSError **)error
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction options:(MTLPipelineOption)options reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction completionHandler:(MTLNewComputePipelineStateCompletionHandler)completionHandler
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)computeFunction options:(MTLPipelineOption)options completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)completionHandler
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor completionHandler:(MTLNewComputePipelineStateCompletionHandler)completionHandler
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)descriptor options:(MTLPipelineOption)options completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)completionHandler
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor completionHandler:(MTLNewRenderPipelineStateCompletionHandler)completionHandler
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor options:(MTLPipelineOption)options completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)completionHandler
+- (id<MTLSamplerState>)newSamplerStateWithDescriptor:(MTLSamplerDescriptor *)descriptor
+- (id<MTLDepthStencilState>)newDepthStencilStateWithDescriptor:(MTLDepthStencilDescriptor *)descriptor
+- (id<MTLEvent>)newEvent
+- (id<MTLEvent>)newEventWithOptions:(NSInteger)options
+- (id<MTLSharedEvent>)_newSharedEventWithIOSurfaceEvent:(id)iosEv label:(NSString *)label
+- (id<MTLSharedEvent>)newSharedEvent
+- (id<MTLSharedEvent>)newSharedEventWithOptions:(NSInteger)options
+- (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)sharedEventHandle
+- (id<MTLSharedEvent>)newSharedEventWithMachPort:(mach_port_t)machPort
+- (id<MTLFence>)newFence
+- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)descriptor error:(NSError **)error
+- (void)initLimits
+- (void)initFeatureQueries
+- (void)initGPUFamilySupport
+- (void)initWorkarounds
+- (BOOL)depth24Stencil8PixelFormatSupported
+- (uint64_t)queryTimestampFrequency
+- (NSUInteger)maxArgumentBufferSamplerCount
+- (NSUInteger)singleFPConfig
+- (NSUInteger)halfFPConfig
+- (NSUInteger)doubleFPConfig
+- (void)setMetalAssertionsEnabled:(BOOL)enabled
+- (BOOL)supportsTessellation
+- (BOOL)supportsIndirectTessellation
+- (BOOL)supportsIndirectStageInRegion
+- (BOOL)supportsGFXIndirectCommandBuffers
+- (BOOL)supportsCMPIndirectCommandBuffers
+- (BOOL)supports3DBCTextures
+- (BOOL)supportsBinaryLibraries
+- (BOOL)supportsStatefulDynamicLibraries
+- (BOOL)supportsMSAADepthResolve
+- (BOOL)supportsMSAADepthResolveFilter
+- (BOOL)supportsMSAAStencilResolve
+- (BOOL)supportsMSAAStencilResolveFilter
+- (BOOL)supportsGPUStatistics
+- (BOOL)supportsPerformanceStateAssertion
+- (BOOL)supportsHeapAccelerationStructureAllocation
+- (BOOL)supportsRayTracingPerPrimitiveData
+- (BOOL)supportsRayTracingIndirectInstanceAccelerationStructureBuild
+- (BOOL)supportsRayTracingExtendedVertexFormats
+- (BOOL)supportsRayTracingMultiLevelInstancing
+- (BOOL)supportsRayTracingICBs
+- (BOOL)supportsRayTracingGPUTableUpdateBuffers
+- (BOOL)supportsRayTracingBuffersFromTables
+- (BOOL)supportsRayTracingCurves
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments
+- (id<MTLIndirectCommandBuffer>)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor maxCommandCount:(NSUInteger)maxCount options:(MTLResourceOptions)options
+- (id)newIndirectCommandBufferWithDescriptor:(MTLIndirectCommandBufferDescriptor *)descriptor maxCount:(NSUInteger)maxCount options:(MTLResourceOptions)options
+- (id)newIndirectRenderCommandEncoderWithBuffer:(id<MTLBuffer>)buffer
+- (id)newIndirectComputeCommandEncoderWithBuffer:(id<MTLBuffer>)buffer
+- (id)newIndirectArgumentBufferLayoutWithStructType:(id)structType
+- (id)newIntersectionFunctionTableWithDescriptor:(id)descriptor
+- (id)newMTL4CommandQueue
+- (id)newCommandAllocator
+- (id<MTLDynamicLibrary>)newDynamicLibrary:(id<MTLLibrary>)library error:(NSError **)error
 - (id<MTLDynamicLibrary>)newDynamicLibraryWithURL:(NSURL *)url error:(NSError **)error

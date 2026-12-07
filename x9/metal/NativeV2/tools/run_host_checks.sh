@@ -6,5 +6,11 @@ PATH="$HOME/.cargo/bin:$PATH"
 python3 tools/gen_schema.py --verify
 python3 tools/check_ffi_header.py
 python3 tools/reconcile.py --check
-(cd rust && RUSTFLAGS="-D warnings" cargo test -q 2>&1 | grep -E 'test result|FAILED|panicked' )
+LOG="$(mktemp)"
+if ! (cd rust && RUSTFLAGS="-D warnings" cargo test -q >"$LOG" 2>&1); then cat "$LOG"; rm -f "$LOG"; echo "cargo test FAILED"; exit 1; fi
+grep -E 'test result: ok\. [1-9]' "$LOG"; rm -f "$LOG"
+REPO="$(cd ../../.. && pwd)"
+OUT="$(mktemp -d)"
+c++ -std=c++17 -Wall -Wextra -Werror -I "$REPO/x9/kernel/src/iokit/Kernel/arm" "$REPO/x9/tools/tests/x9_render_v2_host.cpp" -o "$OUT/v2host" && "$OUT/v2host"
+rm -rf "$OUT"
 echo "host checks ok"

@@ -1,6 +1,6 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
-Status: **Phase 1 skeleton, host-tested only.** Branch `feat/native-metal-v2`.
+Status: **Phase 1–2 merged on the branch, host-tested only** (no Mac build, no device run yet). Branch `feat/native-metal-v2`.
 Selected at run time by boot token `x9_metal_native=1`; without it the legacy
 metal2vulkan/PanVK line in `../General` runs unchanged.
 
@@ -8,14 +8,17 @@ metal2vulkan/PanVK line in `../General` runs unchanged.
 Apple Metal API (backboardd / SpringBoard / QuartzCore / apps)
    │
 objc/X9NativeMetalV2.mm     dynamic _MTLDevice subclass "X9NMV2MetalDevice", queues, command buffers, events
+objc/X9NMV2Resources.mm     MTLBuffer / MTLTexture / MTLHeap / MTLResidencySet, IOSurface roots, memory pressure
+objc/X9NMV2Internal.h       private interfaces shared by the .mm files
 objc/X9NMV2Backend.mm       the only IOKit seam: SweetX9Render user client -> X9nmBackendOps
    │  x9nm_* C ABI v0 (objc/x9nm.h)
-rust/x9nm-ffi               device, shared render group, CS ring, submission timeline, event holds
+rust/x9nm-ffi               device, shared render group, CS ring, submission timeline, event holds,
+                            resource layer (BOs, slabs, pool, heaps, purgeable, residency, IOSurface root/shadow)
 rust/x9nm-plan              CommandPlan arena + checked reader, fence/event tables, VA allocator, CSF encoder, emitter
 rust/x9nm-schema            generated #[repr(C)] bindings
 schema/*.schema             the four contracts (single source of truth; tools/gen_schema.py)
    │
-SweetX9Render (kernel, unchanged in Phase 1: ABI v1 ops 0-14; v2 ops 15-20 specified in rpc_protocol.schema)
+SweetX9Render (kernel: ABI v1 ops 0-14 unchanged; v2 ops in SweetX9RenderV2.inc, records generated into X9RenderABIv2.h)
 ```
 
 Reference design: UniXNU/NativeMetal `f884d7ea` (NativeMetal V2, not AdrenoMetal). Only
@@ -31,13 +34,29 @@ contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, G
 | Empty / sync-only command buffer -> real CSF submission (1 NOP word; kernel adds CALL/WAIT/SYNC_SET64) | done, mock-kernel tested |
 | MTLEvent / MTLSharedEvent: wait-before-signal holds, per-queue commit order, CPU signal releases, listeners | done, mock-kernel tested; cross-process handles are P2 |
 | Bounded fence wait (30 s, `NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS` clamped 1–120 s) | done |
-| Device reconciliation (`docs/reconciliation/MTLDevice.tsv`) | 340 selectors, 100 % classified (real 258 / holder 40 / honest-no 42), 44 implemented |
+| Device reconciliation (`docs/reconciliation/MTLDevice.tsv`) | see the current numbers from `tools/reconcile.py` |
 | Encoders, resources, compiler, present | refused honestly (nil encoder / refused commit), counted in `x9nmv2_status` |
+
+## What Phase 2 contains
+
+| Piece | State |
+|---|---|
+| Buffers: `newBufferWithLength/Bytes/BytesNoCopy`, `didModifyRange:` (256 B atom CLEAN ranges at the next commit) | done; small buffers (≤ 8 KiB) share 256 KiB slabs, cache-atom isolated (kernel mapping table is 8192/client) |
+| Deferred release: memory returns only after every commit naming it completed; a failed commit quarantines its resources | done, mock-kernel tested |
+| Capped fence-gated BO pool (16 KiB–8 MiB classes, 8/class, 32 MiB, age trim) | done |
+| MTLHeap: automatic + placement, `makeAliasable`, `usedSize`/`maxAvailableSizeWithAlignment:`, heap outlives its suballocations | done |
+| Purgeable: Volatile resources discarded under memory pressure; leaving Empty re-backs fresh memory at the same GPU VA | done |
+| Textures: Mali v14 layout (linear rows 64 B, slices 64 B; u-interleaved 16x16 tiles for Private), CPU `replaceRegion`/`getBytes` on linear storage, views, buffer-backed linear textures, memoryless | done (layout host-tested; CPU tiling deliberately avoided: CPU-visible storage stays linear) |
+| IOSurface: one root import of the whole mapping per surface; shadow only for planes the GPU cannot address in place; `IOSurfaceGetSeed`-gated refresh, write-back after GPU writes | done, mock-kernel tested |
+| YCbCr: native per-plane formats for 420v/420f/x420/xf20/422v/422f (R8+RG8, R16+RG16) | done |
+| MTLResidencySet + queue attach (lifetime through every commit) | done (iOS 18 protocol attached at run time; iOS 16 clients never call it) |
+| Cross-process MTLSharedEvent handles over IOSurfaceSharedEvent | done in the frontend; needs the kernel's `x9_surf_events` path, otherwise honest nil |
+| Kernel ABI v2: QUERY_CAPS2, IMPORT_IOSURFACE_ROOT (caller's own mapping only), RESIDENCY_COMMIT (handle validation), FENCE_TIMELINE query | done; `x9/tools/tests/x9_render_v2_host.cpp` runs the real include against stubs. SUBMIT_PLAN (P4) and ALLOC_SCANOUT (P5) still answer Unsupported |
 
 ## Checks
 
 ```
-tools/run_host_checks.sh     # gen_schema --verify, check_ffi_header, reconcile --check, cargo test -D warnings
+tools/run_host_checks.sh     # gen_schema --verify, check_ffi_header, reconcile --check, cargo test -D warnings, kernel v2 host fixture
 ```
 
 The ObjC++ files need the iOS SDK (Mac build through `x9/build/scripts/build-general-metal.py`,

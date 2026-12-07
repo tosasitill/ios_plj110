@@ -96,9 +96,9 @@ subprocess.run([cc,'-target','arm64-apple-ios16.0','-isysroot',env['SDKROOT'],*(
 nmv2_root=Path(__file__).resolve().parents[2]/'metal/NativeV2'
 subprocess.run([sys.executable,'-I',str(nmv2_root/'tools/gen_schema.py'),'--check'],check=True)
 subprocess.run([sys.executable,'-I',str(nmv2_root/'tools/check_ffi_header.py')],check=True)
-nmv2=generated/'X9NativeMetalV2.o'
-nmv2_backend=generated/'X9NMV2Backend.o'
-for src,obj in ((nmv2_root/'objc/X9NativeMetalV2.mm',nmv2),(nmv2_root/'objc/X9NMV2Backend.mm',nmv2_backend)):
+nmv2_objs=[]
+for src in sorted((nmv2_root/'objc').glob('*.mm')):
+ obj=generated/(src.stem+'.o');nmv2_objs.append(str(obj))
  subprocess.run([cc,'-target','arm64-apple-ios16.0','-isysroot',env['SDKROOT'],'-std=c++17','-fobjc-arc','-fblocks','-O2','-g','-Wall','-Wno-deprecated-declarations','-I',str(nmv2_root/'objc'),'-c',str(src),'-o',str(obj)],env=env,check=True)
 transport=generated/'X9RenderTransport.o'
 subprocess.run([env['DEVELOPER_DIR']+'/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang','-target','arm64-apple-ios16.0','-isysroot',env['SDKROOT'],'-std=c11','-O2','-Wall','-Wextra','-Werror','-c',str(bridge/'X9RenderTransport.c'),'-o',str(transport)],env=env,check=True)
@@ -110,7 +110,7 @@ subprocess.run(flags+['-c',str(bridge/'X9GeneralMetalFactory.mm'),'-o',str(facto
 probe=generated/'NativeBackendProbe.o'
 subprocess.run(flags+['-c',str(bridge/'bridge/NativeBackendProbe.mm'),'-o',str(probe)],env=env,check=True)
 bundle=w/f'X9GeneralMetal{opts.revision}.bundle';bundle.mkdir(exist_ok=True)
-subprocess.run(flags+['-bundle',str(factory),str(probe),str(transport),str(buffers),str(generated/'X9GeneralMetalFrontend.o'),str(nmv2),str(nmv2_backend),str(w/'general-target/aarch64-apple-ios/release/libx9_general_metal_bridge.a'),'-framework','Foundation','-framework','Metal','-framework','IOSurface','-framework','IOKit','-framework','Security','-lcompression','-Wl,-dead_strip','-o',str(bundle/'X9GeneralMetal')],env=env,check=True)
+subprocess.run(flags+['-bundle',str(factory),str(probe),str(transport),str(buffers),str(generated/'X9GeneralMetalFrontend.o'),*nmv2_objs,str(w/'general-target/aarch64-apple-ios/release/libx9_general_metal_bridge.a'),'-framework','Foundation','-framework','Metal','-framework','IOSurface','-framework','IOKit','-framework','Security','-lcompression','-Wl,-dead_strip','-o',str(bundle/'X9GeneralMetal')],env=env,check=True)
 (bundle/'Info.plist').write_bytes(plistlib.dumps({'CFBundleIdentifier':'org.heliodarwin.X9GeneralMetal'+str(opts.revision),'CFBundleExecutable':'X9GeneralMetal','CFBundlePackageType':'BNDL','CFBundleVersion':'1','NSPrincipalClass':'X9GeneralMetalFactory','MinimumOSVersion':'16.0'},fmt=plistlib.FMT_XML))
 for name in ['LICENSE','LICENSE-GPL-2.0','LICENSE-LGPL-3.0','LICENSE-GPL-3.0']:shutil.copyfile(source/name,bundle/name)
 primelist=bridge/'X9GeneralMetal.primelist'

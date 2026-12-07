@@ -261,6 +261,26 @@ sweet_surface_mapping_id(task_t task, uint64_t addr, uint64_t bytes)
 	return id;
 }
 bool
+sweet_surface_task_mapping(task_t task, uint32_t id, uint64_t *base, uint64_t *length)
+{
+	bool found = false;
+	if (task == NULL || id == 0 || base == NULL || length == NULL || sweet_surface_lock == NULL) {
+		return false;
+	}
+	IOLockLock(sweet_surface_lock);
+	for (unsigned i = 0; i < sweet_surface_map_count; i++) {
+		const SweetSurfaceMapping &m = sweet_surface_maps[i];
+		if (m.task == task && m.id == id) {
+			*base = m.base;
+			*length = m.length;
+			found = true;
+			break;
+		}
+	}
+	IOLockUnlock(sweet_surface_lock);
+	return found;
+}
+bool
 sweet_surface_gpu_needs_clean(uint32_t id, uint32_t *seed)
 {
 	SweetSurface *s = sweet_surface_copy(id);

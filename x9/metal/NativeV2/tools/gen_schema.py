@@ -178,6 +178,10 @@ def outputs(docs):
     for n, d in docs.items():
         out[ROOT / 'schema' / 'include' / 'x9nm' / f'{n}.h'] = gen_c(n, d)
         out[ROOT / 'rust' / 'x9nm-schema' / 'src' / f'{n}.rs'] = gen_rust(n, d)
+    # The kernel builds from its own tree: it gets a generated copy of the v2 RPC records.
+    k = gen_c('rpc_protocol', docs['rpc_protocol']).replace(
+        '/* Generated from', '/* Kernel copy of schema/include/x9nm/rpc_protocol.h. Generated from', 1)
+    out[ROOT.parents[1] / 'kernel' / 'src' / 'iokit' / 'Kernel' / 'arm' / 'X9RenderABIv2.h'] = k
     return out
 
 

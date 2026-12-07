@@ -74,6 +74,9 @@ SweetSurface *sweet_surface_copy(uint32_t id);
 uint32_t sweet_surface_mapping_id(task_t task, uint64_t addr, uint64_t bytes);
 bool sweet_surface_gpu_needs_clean(uint32_t id, uint32_t *seed);
 void sweet_surface_gpu_cleaned(uint32_t id, uint32_t seed);
+/* ABI v2 IMPORT_IOSURFACE_ROOT: the caller task's (non-wrapped, cacheable) client mapping of
+ * surface id, from the x9lc mapping table; false when the task has none. */
+bool sweet_surface_task_mapping(task_t task, uint32_t id, uint64_t *base, uint64_t *length);
 void sweet_surface_gpu_wrote(uint32_t id);
 void sweet_surface_cpu_acquire(SweetSurface *s);
 

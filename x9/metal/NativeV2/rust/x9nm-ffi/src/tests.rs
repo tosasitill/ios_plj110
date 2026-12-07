@@ -25,6 +25,9 @@ struct Mock {
     cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
+    imports: u32,
+    root_imports: u32,
+    residency_commits: u32,
 }
 
 unsafe fn rd<T: Copy>(p: *const c_void, n: usize) -> Option<T> {
@@ -65,6 +68,31 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 };
                 if il != 0 || !wr(o, ol, caps) { BAD } else { 0 }
             }
+            17 => {
+                if !m.v2 {
+                    return v1::KIO_RETURN_UNSUPPORTED;
+                }
+                let Some(r) = rd::<X9RenderIOSurfaceRootRequest>(i, il) else { return BAD };
+                if r.abi != 2 || r.surface_id != 33 {
+                    return v1::KIO_RETURN_UNSUPPORTED;
+                }
+                m.next_handle += 1;
+                let h = m.next_handle;
+                m.buffers.insert(h, vec![0; 32768]);
+                m.flags.insert(h, 3);
+                m.root_imports += 1;
+                let o2 = X9RenderIOSurfaceRoot { abi: 2, handle: h, seed: 9, bytes: 32768, ..Default::default() };
+                if wr(o, ol, o2) { 0 } else { BAD }
+            }
+            19 => {
+                let Some(r) = rd::<X9RenderResidencyCommit>(i, il) else { return BAD };
+                let adds = core::slice::from_raw_parts(r.add_handles as *const u32, r.add_count as usize);
+                if r.abi != 2 || adds.iter().any(|h| !m.buffers.contains_key(h)) {
+                    return BAD;
+                }
+                m.residency_commits += 1;
+                0
+            }
             20 => {
                 if !m.v2 {
                     return v1::KIO_RETURN_UNSUPPORTED;
@@ -81,6 +109,18 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 let h = m.next_handle;
                 m.buffers.insert(h, vec![0xa5; r.bytes as usize]);
                 m.flags.insert(h, r.flags);
+                if wr(o, ol, v1::Buffer { abi: 1, handle: h, memory_type: h, flags: r.flags, bytes: r.bytes }) { 0 } else { BAD }
+            }
+            v1::OP_IMPORT_HOST => {
+                let Some(r) = rd::<v1::Allocation>(i, il) else { return BAD };
+                if r.abi != 1 || r.bytes == 0 || r.bytes % 16384 != 0 || r.host_address == 0 || r.host_address % 16384 != 0 || r.flags == 0 {
+                    return BAD;
+                }
+                m.next_handle += 1;
+                let h = m.next_handle;
+                m.buffers.insert(h, vec![0; r.bytes as usize]);
+                m.flags.insert(h, r.flags);
+                m.imports += 1;
                 if wr(o, ol, v1::Buffer { abi: 1, handle: h, memory_type: h, flags: r.flags, bytes: r.bytes }) { 0 } else { BAD }
             }
             v1::OP_RELEASE => {
@@ -370,4 +410,265 @@ fn v2_kernel_is_detected_and_bad_caps_refused() {
     assert_eq!(unsafe { x9nm_device_open(&bad, core::ptr::null(), &mut d) }, ERR_INVALID_ARG);
     let env = c"7";
     assert_eq!(unsafe { x9nm_fence_wait_timeout_ms(env.as_ptr()) }, 1000);
+}
+
+
+// ---------------------------------------------------------------- Phase 2 resources
+
+fn tok(id: u64) -> X9nmResourceToken {
+    X9nmResourceToken { id, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 }
+}
+fn stats(dev: *mut X9nmDevice) -> X9nmMemoryStats {
+    let mut s = X9nmMemoryStats::default();
+    assert_eq!(unsafe { x9nm_device_memory_stats(dev, &mut s) }, OK);
+    s
+}
+
+#[test]
+fn buffers_slab_pool_and_deferred_release() {
+    let (m, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    let (mut a, mut b, mut big) = (X9nmResourceInfo::default(), X9nmResourceInfo::default(), X9nmResourceInfo::default());
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 100, &mut a) }, OK);
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 300, &mut b) }, OK);
+    assert_eq!(a.bo_handle, b.bo_handle, "small buffers share one slab mapping");
+    assert_eq!(b.offset - a.offset, 256, "cache-atom isolated");
+    assert_eq!(unsafe { *(a.cpu as *const u8) }, 0, "zero-filled");
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 100_000, &mut big) }, OK);
+    assert_eq!(big.gpu_va % 65536, 0);
+    let first_handle = big.bo_handle;
+    // GPU use in flight, then release: memory must not come back yet.
+    let (r, t) = commit(dev, q, |bt| assert_eq!(x9nm_batch_use_resource(bt, tok(big.id), x9nm_access::WRITE, 0), OK));
+    assert_eq!(r, OK);
+    assert_eq!(unsafe { x9nm_resource_release(dev, big.id) }, OK);
+    assert_eq!(stats(dev).retired_pending, 1);
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 100_000, &mut big) }, OK);
+    assert_ne!(big.bo_handle, first_handle, "in-flight BO not reused");
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let s = stats(dev);
+    assert_eq!((s.retired_pending, s.pool_parked_bytes), (0, 131072), "completed release parks the BO");
+    let mut again = X9nmResourceInfo::default();
+    unsafe { core::ptr::write_bytes(big.cpu as *mut u8, 7, 16) };
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 120_000, &mut again) }, OK);
+    assert_eq!(again.bo_handle, first_handle, "pool hit");
+    assert_eq!(unsafe { *(again.cpu as *const u8) }, 0, "recycled memory is cleared");
+    // A batch naming a released resource is refused.
+    assert_eq!(unsafe { x9nm_resource_release(dev, a.id) }, OK);
+    let (r, _) = commit(dev, q, |bt| assert_eq!(x9nm_batch_use_resource(bt, tok(a.id), x9nm_access::READ, 0), OK));
+    assert_eq!(r, ERR_INVALID_ARG);
+    unsafe { x9nm_device_close(dev) };
+    let m = m.lock().unwrap();
+    assert!(m.mappings.is_empty() && m.buffers.is_empty(), "close returns every BO and mapping");
+}
+
+#[test]
+fn did_modify_ranges_are_cleaned_at_commit() {
+    let (m, dev) = open(Mock::default());
+    let mut q = 0;
+    unsafe { x9nm_queue_create(dev, &mut q) };
+    let mut big = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 1 << 20, &mut big) }, OK);
+    m.lock().unwrap().cache_ops.clear();
+    assert_eq!(unsafe { x9nm_resource_did_modify(dev, big.id, 10, 20) }, OK);
+    assert_eq!(unsafe { x9nm_resource_did_modify(dev, big.id, 4000, 200) }, OK);
+    assert_eq!(unsafe { x9nm_resource_did_modify(dev, big.id, 1 << 20, 1) }, ERR_INVALID_ARG);
+    let (r, _) = commit(dev, q, |_| {});
+    assert_eq!(r, OK);
+    let ops: Vec<_> = m.lock().unwrap().cache_ops.iter().filter(|c| c.0 == big.bo_handle).copied().collect();
+    assert_eq!(ops, vec![(big.bo_handle, 1, 0, 256), (big.bo_handle, 1, 3840, 512)]);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn heaps_alias_and_outlive_their_resources() {
+    let (_m, dev) = open(Mock::default());
+    let mut h = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_heap_create(dev, 1 << 20, 0, &mut h) }, OK);
+    let (mut a, mut b) = (X9nmResourceInfo::default(), X9nmResourceInfo::default());
+    assert_eq!(unsafe { x9nm_heap_alloc(dev, h.id, 65536, 4096, u64::MAX, x9nm_resource_kind::BUFFER, &mut a) }, OK);
+    assert_eq!(a.bo_handle, h.bo_handle);
+    assert_eq!(a.gpu_va, h.gpu_va + a.offset);
+    assert_eq!(unsafe { x9nm_resource_make_aliasable(dev, a.id) }, OK);
+    let mut flag = 0;
+    assert_eq!(unsafe { x9nm_resource_is_aliasable(dev, a.id, &mut flag) }, OK);
+    assert_eq!(flag, 1);
+    assert_eq!(unsafe { x9nm_heap_alloc(dev, h.id, 65536, 4096, u64::MAX, x9nm_resource_kind::TEXTURE, &mut b) }, OK);
+    assert_eq!(b.offset, a.offset, "aliasable memory reused");
+    let mut u = [0u64; 3];
+    assert_eq!(unsafe { x9nm_heap_usage(dev, h.id, 4096, &mut u) }, OK);
+    assert_eq!(u[0], 65536);
+    let before = stats(dev).kernel_bos;
+    assert_eq!(unsafe { x9nm_resource_release(dev, h.id) }, OK);
+    assert_eq!(stats(dev).kernel_bos, before, "heap stays while suballocations live");
+    unsafe { x9nm_resource_release(dev, a.id) };
+    unsafe { x9nm_resource_release(dev, b.id) };
+    let mut c = X9nmResourceInfo::default();
+    unsafe { x9nm_buffer_create(dev, 16, &mut c) }; // any call that reaps
+    unsafe { x9nm_resource_release(dev, c.id) };
+    let s = stats(dev);
+    assert_eq!((s.kernel_bos, s.slabs), (1, 1), "heap BO released after its last suballocation; only the slab of c is left");
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn purgeable_empty_rebacks_at_the_same_va() {
+    let (_m, dev) = open(Mock::default());
+    let mut b = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 65536, &mut b) }, OK);
+    let mut old = 0;
+    assert_eq!(unsafe { x9nm_resource_set_purgeable(dev, b.id, 3, &mut old) }, OK);
+    assert_eq!(old, 2);
+    let mut freed = 0;
+    assert_eq!(unsafe { x9nm_device_trim(dev, 1, &mut freed) }, OK);
+    assert!(freed >= 65536);
+    let mut i = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_resource_info(dev, b.id, &mut i) }, OK);
+    assert!(i.cpu.is_null() && i.purgeable == 4);
+    assert_eq!(unsafe { x9nm_resource_set_purgeable(dev, b.id, 2, &mut old) }, OK);
+    assert_eq!(old, 4, "contents were discarded");
+    assert_eq!(unsafe { x9nm_resource_info(dev, b.id, &mut i) }, OK);
+    assert_eq!(i.gpu_va, b.gpu_va);
+    assert!(!i.cpu.is_null());
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn failed_commit_quarantines_its_resources() {
+    let (m, dev) = open(Mock::default());
+    let mut q = 0;
+    unsafe { x9nm_queue_create(dev, &mut q) };
+    let mut b = X9nmResourceInfo::default();
+    unsafe { x9nm_buffer_create(dev, 65536, &mut b) };
+    m.lock().unwrap().fail_submit = true;
+    let (r, _) = commit(dev, q, |bt| assert_eq!(x9nm_batch_use_resource(bt, tok(b.id), x9nm_access::WRITE, 0), OK));
+    assert_ne!(r, OK);
+    unsafe { x9nm_resource_release(dev, b.id) };
+    assert!(stats(dev).quarantined >= 1);
+    let handle = b.bo_handle;
+    unsafe { x9nm_device_close(dev) };
+    assert!(m.lock().unwrap().buffers.contains_key(&handle), "uncertain memory is never released");
+}
+
+#[test]
+fn residency_sets_extend_lifetime_through_the_queue() {
+    let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    unsafe { x9nm_queue_create(dev, &mut q) };
+    let mut b = X9nmResourceInfo::default();
+    unsafe { x9nm_buffer_create(dev, 65536, &mut b) };
+    let mut set = 0;
+    assert_eq!(unsafe { x9nm_residency_set_create(dev, &mut set) }, OK);
+    let mut gen_ = 0;
+    assert_eq!(unsafe { x9nm_residency_set_op(dev, set, 1, b.id, &mut gen_) }, OK);
+    assert_eq!(unsafe { x9nm_residency_set_op(dev, set, 4, 0, &mut gen_) }, OK);
+    assert_eq!(gen_, 1);
+    let mut sz = [0u64; 2];
+    assert_eq!(unsafe { x9nm_residency_set_size(dev, set, &mut sz) }, OK);
+    assert_eq!(sz, [1, 65536]);
+    assert_eq!(unsafe { x9nm_queue_residency_set(dev, q, set, 1) }, OK);
+    let (r, t) = commit(dev, q, |_| {});
+    assert_eq!(r, OK);
+    unsafe { x9nm_resource_release(dev, b.id) };
+    assert_eq!(stats(dev).retired_pending, 1, "set member used by the in-flight commit");
+    unsafe { x9nm_fence_wait(dev, t, 0) };
+    assert_eq!(stats(dev).retired_pending, 0);
+    unsafe { x9nm_residency_set_destroy(dev, set) };
+    unsafe { x9nm_device_close(dev) };
+}
+
+struct Pages(*mut u8, std::alloc::Layout);
+impl Pages {
+    fn new(bytes: usize) -> Self {
+        let l = std::alloc::Layout::from_size_align(bytes, 16384).unwrap();
+        Self(unsafe { std::alloc::alloc_zeroed(l) }, l)
+    }
+}
+impl Drop for Pages {
+    fn drop(&mut self) {
+        unsafe { std::alloc::dealloc(self.0, self.1) }
+    }
+}
+
+#[test]
+fn iosurface_root_shadow_and_seed() {
+    let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    unsafe { x9nm_queue_create(dev, &mut q) };
+    let mem = Pages::new(32768);
+    // plane 0: aligned (zero-copy); plane 1: odd offset and stride (shadow)
+    let planes = [
+        X9nmSurfacePlane { offset: 0, row_bytes: 256, width: 64, height: 16, bytes_per_element: 4, row_align: 64 },
+        X9nmSurfacePlane { offset: 4100, row_bytes: 100, width: 25, height: 8, bytes_per_element: 4, row_align: 64 },
+    ];
+    for y in 0..8 {
+        for x in 0..100 {
+            unsafe { *mem.0.add(4100 + y * 100 + x) = (y * 7 + x) as u8 };
+        }
+    }
+    let mut imp = X9nmSurfaceImport::default();
+    assert_eq!(unsafe { x9nm_iosurface_import(dev, 0, mem.0.cast(), 32768, planes.as_ptr(), 2, &mut imp) }, OK);
+    assert_eq!(imp.root.cpu as *mut u8, mem.0, "root is the IOSurface's own pages");
+    assert_eq!(imp.shadow_plane_mask, 0b10);
+    assert_eq!(imp.plane_va[0], imp.root.gpu_va);
+    assert_eq!(imp.plane_row_stride[1], 128);
+    let mut copied = 0;
+    assert_eq!(unsafe { x9nm_iosurface_sync(dev, imp.root.id, 5, &mut copied) }, OK);
+    assert_eq!(copied, 1);
+    let sh = imp.shadow.cpu as *mut u8;
+    assert_eq!(unsafe { *sh.add(128 * 3 + 9) }, (3 * 7 + 9) as u8);
+    assert_eq!(unsafe { x9nm_iosurface_sync(dev, imp.root.id, 5, &mut copied) }, OK);
+    assert_eq!(copied, 0, "same seed: no copy");
+    // GPU writes the shadow plane.
+    let (r, t) = commit(dev, q, |bt| assert_eq!(x9nm_batch_use_resource(bt, tok(imp.shadow.id), x9nm_access::WRITE, 0), OK));
+    assert_eq!(r, OK);
+    unsafe { *sh.add(128 * 2) = 0xee };
+    assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, ERR_TIMEOUT, "busy until the write completed");
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, OK);
+    assert_eq!(copied, 1);
+    assert_eq!(unsafe { *mem.0.add(4100 + 200) }, 0xee);
+    assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, OK);
+    assert_eq!(copied, 0);
+    unsafe { x9nm_resource_release(dev, imp.root.id) };
+    assert_eq!(stats(dev).live_resources, 0);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn texture_layout_and_ycbcr_exports() {
+    let d = X9nmTextureDesc { pixel_format: 80, width: 1256, height: 2760, depth: 1, layers: 1, levels: 1, samples: 1, layout: 0, row_stride: 0 };
+    let mut o = core::mem::MaybeUninit::<X9nmTextureLayout>::uninit();
+    assert_eq!(unsafe { x9nm_texture_layout(&d, o.as_mut_ptr()) }, OK);
+    let o = unsafe { o.assume_init() };
+    assert_eq!(o.level_row_stride[0], 5056, "1256*4 rounded to 64 B");
+    let mut p = [X9nmPlaneFormat::default(); 4];
+    let mut n = 0;
+    assert_eq!(unsafe { x9nm_ycbcr_planes(0x3432_3076, 1920, 1080, p.as_mut_ptr(), &mut n) }, OK);
+    assert_eq!((n, p[1].width, p[1].height, p[1].pixel_format), (2, 960, 540, 30));
+    assert_eq!(unsafe { x9nm_ycbcr_planes(1, 1, 1, p.as_mut_ptr(), &mut n) }, ERR_UNSUPPORTED);
+}
+
+#[test]
+fn v2_kernel_imports_iosurface_roots_by_id_and_commits_residency() {
+    let (m, dev) = open(Mock { v2: true, ..Default::default() });
+    let mem = Pages::new(32768);
+    let planes = [X9nmSurfacePlane { offset: 0, row_bytes: 256, width: 64, height: 16, bytes_per_element: 4, row_align: 64 }];
+    let mut imp = X9nmSurfaceImport::default();
+    assert_eq!(unsafe { x9nm_iosurface_import(dev, 33, mem.0.cast(), 32768, planes.as_ptr(), 1, &mut imp) }, OK);
+    {
+        let g = m.lock().unwrap();
+        assert_eq!((g.root_imports, g.imports), (1, 0), "v2 root import by surface id");
+    }
+    assert_eq!(unsafe { x9nm_iosurface_import(dev, 34, mem.0.cast(), 32768, planes.as_ptr(), 1, &mut imp) }, OK);
+    assert_eq!(m.lock().unwrap().imports, 1, "kernel refused the id: ImportHost fallback");
+    let mut b = X9nmResourceInfo::default();
+    unsafe { x9nm_buffer_create(dev, 65536, &mut b) };
+    let mut set = 0;
+    let mut gen_ = 0;
+    unsafe { x9nm_residency_set_create(dev, &mut set) };
+    unsafe { x9nm_residency_set_op(dev, set, 1, b.id, &mut gen_) };
+    assert_eq!(unsafe { x9nm_residency_set_op(dev, set, 4, 0, &mut gen_) }, OK);
+    assert_eq!(m.lock().unwrap().residency_commits, 1);
+    unsafe { x9nm_device_close(dev) };
 }

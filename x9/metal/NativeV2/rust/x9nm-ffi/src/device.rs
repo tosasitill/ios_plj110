@@ -4,6 +4,9 @@
 //! ring, the submission timeline and Metal event bookkeeping.
 
 use crate::v1;
+
+mod resources;
+pub use resources::{X9nmMemoryStats, X9nmResourceInfo};
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -146,6 +149,7 @@ struct Inner {
     commits: BTreeMap<u64, CommitState>,
     next_seq: u64,
     held: VecDeque<Held>,
+    res: resources::ResState,
     failed: bool,
     closed: bool,
 }
@@ -211,6 +215,7 @@ impl Device {
                 commits: BTreeMap::new(),
                 next_seq: 0,
                 held: VecDeque::new(),
+                res: resources::ResState::default(),
                 failed: false,
                 closed: false,
             }),
@@ -280,6 +285,7 @@ impl Device {
     }
 
     fn teardown(&self, g: &mut Inner) {
+        self.teardown_resources(g);
         if g.group != 0 {
             let h = v1::Handle { abi: v1::ABI, handle: g.group };
             self.ops.call::<_, ()>(v1::OP_DESTROY_GROUP, Some(&h), None);
@@ -392,7 +398,7 @@ impl Device {
         if view.header.address_space_generation != self.generation {
             return Err(Error::new(ERR_LOST, "batch recorded for another address-space generation"));
         }
-        let emitted = emit::emit(&view)?;
+        let mut emitted = emit::emit(&view)?;
         let mut g = self.inner.lock().unwrap();
         if g.closed || g.failed {
             return Err(Error::new(ERR_LOST, "device lost"));
@@ -405,6 +411,9 @@ impl Device {
                 return Err(Error::new(ERR_INVALID_ARG, "event id in batch"));
             }
         }
+        let seq_next = g.next_seq + 1;
+        let cleans = Self::note_commit(&mut g, &view, queue, seq_next)?;
+        emitted.ranges.extend(cleans);
         g.next_seq += 1;
         let seq = g.next_seq;
         let token = X9nmFenceToken { backend_kind: x9nm_backend_kind::KERNEL_V1, queue_id: queue, generation: self.generation, value: seq };
@@ -542,6 +551,7 @@ impl Device {
         g.events.complete_through(g.timeline.completed());
         let done = g.timeline.completed();
         g.commits.retain(|_, st| !matches!(st, CommitState::Submitted(s) if *s <= done));
+        self.reap_locked(g);
     }
 
     /// Kernel wait in <=10 s slices without holding the device lock between slices.

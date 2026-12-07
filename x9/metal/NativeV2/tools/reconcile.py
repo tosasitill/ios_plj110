@@ -11,12 +11,17 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 REF = ROOT / 'docs/reconciliation/nativemetal-f884d7ea-device-methods.txt'
-OURS = ROOT / 'objc/X9NativeMetalV2.mm'
+OURS = sorted((ROOT / 'objc').glob('*.mm'))
 OUT = ROOT / 'docs/reconciliation/MTLDevice.tsv'
 
 
 def selector(decl):
-    decl = re.sub(r'\([^()]*(\([^()]*\))?[^()]*\)', ' ', decl.strip()[1:])  # drop (types), incl. one nesting
+    decl = decl.strip()[1:]
+    while True:  # drop every parenthesised type, innermost first (block types nest twice)
+        stripped = re.sub(r'\([^()]*\)', ' ', decl)
+        if stripped == decl:
+            break
+        decl = stripped
     parts = re.findall(r'(\w+)\s*:', decl)
     if parts:
         return ':'.join(parts) + ':'
@@ -34,18 +39,21 @@ def ref_selectors():
 
 
 def our_selectors():
-    text = OURS.read_text()
-    body = text[text.index('@implementation X9NMV2DeviceMethods'):]
-    body = body[:body.index('@end')]
+    """Every method of X9NMV2DeviceMethods, including categories in any objc/*.mm."""
     out = {}
-    heads = list(re.finditer(r'^- \(([^)]*)\)([^{]*)\{', body, re.M))
-    for i, m in enumerate(heads):
-        s = selector('- (' + m.group(1) + ')' + m.group(2))
-        out[s] = body[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(body)]
+    for path in OURS:
+        text = path.read_text()
+        for start in re.finditer(r'^@implementation X9NMV2DeviceMethods\b[^\n]*$', text, re.M):
+            body = text[start.end():]
+            body = body[:re.search(r'^@end', body, re.M).start()]
+            heads = list(re.finditer(r'^- \(([^)]*)\)([^{]*)\{', body, re.M))
+            for i, m in enumerate(heads):
+                s = selector('- (' + m.group(1) + ')' + m.group(2))
+                out[s] = body[m.end():heads[i + 1].start() if i + 1 < len(heads) else len(body)]
     return out
 
 
-HONEST_NO = re.compile(r'(?i)raytrac|accelerationstructure|intersectionfunction|tensor|mtl4|counter|functionpointer|rasterorder|barycentric|tessellation|sparse|motionblur|primitivemotion|logstate|residencyset.*mtl4|archive.*mtl4')
+HONEST_NO = re.compile(r'(?i)commandallocator|tiledtexturewithbytesnocopy|raytrac|accelerationstructure|intersectionfunction|tensor|mtl4|counter|functionpointer|rasterorder|barycentric|tessellation|sparse|motionblur|primitivemotion|logstate|residencyset.*mtl4|archive.*mtl4')
 RULES = [
     # (regex on selector, class, phase, note); first match wins
     (HONEST_NO, 'honest-no', '-', 'unsupported list: reports NO / nil + NSError'),
@@ -61,7 +69,7 @@ RULES = [
     (re.compile(r'(?i)library|function|compil|stitch|dag|air|shader(?!core)'), 'real', 'P3', ''),
     (re.compile(r'(?i)pipeline|reflection'), 'real', 'P4', ''),
     (re.compile(r'(?i)sampler|depthstencil'), 'holder', 'P4', 'state holder consumed by the encoders'),
-    (re.compile(r'(?i)indirectcommandbuffer'), 'real', 'P4', ''),
+    (re.compile(r'(?i)indirectcommandbuffer|indirect\w*commandencoder'), 'real', 'P4', ''),
     (re.compile(r'(?i)residency'), 'real', 'P2', 'ResidencyCommit kernel op'),
     (re.compile(r'(?i)buffer|texture|heap|iosurface|purgeable|alias|sizeandalign|bytesperrow|linear|memory|allocat'), 'real', 'P2', ''),
     (re.compile(r'(?i)commandqueue|event|fence'), 'real', 'P1', ''),
@@ -76,8 +84,8 @@ def classify(sel, ours):
             return 'honest-no', 'P1', 'yes', 'implemented: reports NO'
     for rx, cls, phase, note in RULES:
         if rx.search(sel):
-            # a body that logs "refused" is a placeholder refusal, not the target behaviour
-            done = 'yes' if sel in ours and 'refused' not in ours[sel] else 'no'
+            # a body that says "not implemented" is a placeholder refusal, not the target behaviour
+            done = 'yes' if sel in ours and 'not implemented' not in ours[sel] else 'no'
             if cls == 'honest-no':
                 phase = 'P1'
             return cls, phase, done, note

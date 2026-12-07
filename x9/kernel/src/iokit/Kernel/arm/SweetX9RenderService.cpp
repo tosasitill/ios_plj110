@@ -2,6 +2,7 @@
 #include "X9RenderKernel.h"
 #include "SweetSurface.h"
 #include "X9RenderPageTable.h"
+#include "X9RenderABIv2.h"
 #include <IOKit/IOUserClient.h>
 #include <IOKit/IOService.h>
 #include <IOKit/IOLib.h>
@@ -10,6 +11,7 @@
 #include <kern/thread_call.h>
 extern "C" int kernel_sysctlbyname(const char *name,void *oldp,size_t *oldlenp,void *newp,size_t newlen);
 extern "C" int sweet_x9_arg(const char *name, int def);
+extern "C" int render_v2_copyin(uint64_t uaddr, void *kaddr, size_t len) __asm__("_copyin");
 #include <kern/clock.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
@@ -449,6 +451,7 @@ class SweetX9RenderUserClient : public IOUserClient {
   }
   return false;
  }
+#include "SweetX9RenderV2.inc"
  IOReturn operation(uint32_t selector,IOExternalMethodArguments *a) {
   /* A scope client has no engine context: decide before drain() or any lookup. */
   if(context->scope_only||selector==X9RenderScope) {
@@ -746,6 +749,7 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(a->structureInputSize||a->structureOutputSize!=sizeof(uint64_t))return kIOReturnBadArgument;
    return render_engine->timestamp((uint64_t *)a->structureOutput);
   }
+  if(selector>=X9_RENDER_OPERATION_V2_SUBMIT_PLAN&&selector<=X9_RENDER_OPERATION_V2_QUERY_CAPS2)return operation_v2(selector,a);
   return kIOReturnUnsupported;
  }
 public:
@@ -827,7 +831,9 @@ public:
    if(logged<8){logged++;char caller[32]={0};proc_selfname(caller,sizeof(caller));
     IOLog("X9 RENDER CLIENT: %s pid=%d op=%u without foreground privilege;allowed (owner task)\n",caller,proc_selfpid(),selector);}
   }
-  if(args->structureInputSize>sizeof(X9RenderSubmission)||args->structureOutputSize>sizeof(X9RenderCaps)||
+  /* v2 SubmitPlan (136 B) is the largest input record; X9RenderCaps (160 B) the largest output. */
+  if(args->structureInputSize>(sizeof(X9RenderSubmitPlan)>sizeof(X9RenderSubmission)?sizeof(X9RenderSubmitPlan):sizeof(X9RenderSubmission))||
+     args->structureOutputSize>sizeof(X9RenderCaps)||
      args->scalarInputCount||args->scalarOutputCount||args->structureInputDescriptor||args->structureOutputDescriptor||
      (args->structureInputSize&&!args->structureInput)||(args->structureOutputSize&&!args->structureOutput))return kIOReturnBadArgument;
   if(args->structureOutputSize)bzero(args->structureOutput,args->structureOutputSize);

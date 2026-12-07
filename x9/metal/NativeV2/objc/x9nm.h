@@ -91,6 +91,113 @@ uint32_t x9nm_fence_status(const X9nmDevice *dev, X9nmFenceToken fence);
 /* timeout_ms 0 = device policy: 30 s, NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS clamped to 1..120 s. */
 int32_t x9nm_fence_wait(const X9nmDevice *dev, X9nmFenceToken fence, uint64_t timeout_ms);
 
+/* ---- Phase 2: resources ------------------------------------------------- */
+typedef struct X9nmResourceInfo {
+    uint64_t id;
+    uint64_t gpu_va;
+    void *cpu;          /* NULL while purgeable-discarded */
+    uint64_t bytes;
+    uint64_t offset;    /* inside its kernel BO */
+    uint32_t bo_handle;
+    uint16_t kind;      /* X9NM_RESOURCE_KIND_* */
+    uint16_t purgeable; /* MTLPurgeableState */
+} X9nmResourceInfo;
+
+typedef struct X9nmMemoryStats {
+    uint64_t allocated_bytes; /* currentAllocatedSize */
+    uint64_t live_resources;
+    uint64_t kernel_bos;
+    uint64_t pool_parked_bytes;
+    uint64_t pool_hits;
+    uint64_t pool_misses;
+    uint64_t retired_pending;
+    uint64_t quarantined;
+    uint64_t discarded_bytes;
+    uint64_t slabs;
+} X9nmMemoryStats;
+
+typedef struct X9nmSurfacePlane {
+    uint64_t offset;
+    uint64_t row_bytes;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bytes_per_element;
+    uint32_t row_align; /* 64, or 16 for planar YCbCr (x9nm_ycbcr_planes) */
+} X9nmSurfacePlane;
+
+typedef struct X9nmSurfaceImport {
+    X9nmResourceInfo root;
+    X9nmResourceInfo shadow; /* id 0 when every plane is zero-copy */
+    uint64_t plane_va[4];
+    uint64_t plane_row_stride[4];
+    uint32_t plane_count;
+    uint32_t shadow_plane_mask;
+} X9nmSurfaceImport;
+
+typedef struct X9nmTextureDesc {
+    uint32_t pixel_format; /* MTLPixelFormat */
+    uint32_t width, height, depth;
+    uint32_t layers;       /* arrayLength, x6 for cubes */
+    uint32_t levels;
+    uint32_t samples;
+    uint32_t layout;       /* X9NM_IMAGE_LAYOUT_LINEAR / _U_INTERLEAVED_16X16 */
+    uint64_t row_stride;   /* 0 = derive; linear textures over a buffer: bytesPerRow */
+} X9nmTextureDesc;
+
+typedef struct X9nmTextureLayout {
+    uint64_t size;
+    uint64_t align;
+    uint64_t array_stride;
+    uint32_t level_count;
+    uint32_t block_bytes;
+    uint32_t block_width;
+    uint32_t block_height;
+    uint64_t level_offset[16];
+    uint64_t level_row_stride[16];
+    uint64_t level_surface_stride[16];
+} X9nmTextureLayout;
+
+typedef struct X9nmPlaneFormat {
+    uint32_t pixel_format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t bytes_per_element;
+    uint32_t row_align;
+    uint32_t reserved;
+} X9nmPlaneFormat;
+
+/* Memory returns only after every commit that named a resource completed; a failed commit
+ * quarantines its resources for the device lifetime. */
+int32_t x9nm_buffer_create(const X9nmDevice *dev, uint64_t bytes, X9nmResourceInfo *out);
+int32_t x9nm_buffer_import_host(const X9nmDevice *dev, void *host, uint64_t bytes, X9nmResourceInfo *out);
+int32_t x9nm_heap_create(const X9nmDevice *dev, uint64_t bytes, uint32_t placement, X9nmResourceInfo *out);
+/* offset = UINT64_MAX: automatic placement. */
+int32_t x9nm_heap_alloc(const X9nmDevice *dev, uint64_t heap, uint64_t bytes, uint64_t align, uint64_t offset, uint16_t kind, X9nmResourceInfo *out);
+/* out = {usedSize, size, maxAvailableSizeWithAlignment:} */
+int32_t x9nm_heap_usage(const X9nmDevice *dev, uint64_t heap, uint64_t align, uint64_t out[3]);
+int32_t x9nm_resource_make_aliasable(const X9nmDevice *dev, uint64_t id);
+int32_t x9nm_resource_is_aliasable(const X9nmDevice *dev, uint64_t id, uint32_t *out);
+int32_t x9nm_resource_info(const X9nmDevice *dev, uint64_t id, X9nmResourceInfo *out);
+int32_t x9nm_resource_release(const X9nmDevice *dev, uint64_t id);
+uint32_t x9nm_resource_retired(const X9nmDevice *dev, uint64_t id);
+int32_t x9nm_resource_did_modify(const X9nmDevice *dev, uint64_t id, uint64_t offset, uint64_t bytes);
+int32_t x9nm_resource_set_purgeable(const X9nmDevice *dev, uint64_t id, uint32_t state, uint32_t *out_old);
+int32_t x9nm_device_trim(const X9nmDevice *dev, uint32_t everything, uint64_t *out);
+int32_t x9nm_device_memory_stats(const X9nmDevice *dev, X9nmMemoryStats *out);
+
+int32_t x9nm_residency_set_create(const X9nmDevice *dev, uint32_t *out);
+void x9nm_residency_set_destroy(const X9nmDevice *dev, uint32_t set);
+/* op: 1 add, 2 remove, 3 remove all, 4 commit, 5 requestResidency, 6 endResidency */
+int32_t x9nm_residency_set_op(const X9nmDevice *dev, uint32_t set, uint32_t op, uint64_t id, uint64_t *out_generation);
+int32_t x9nm_residency_set_size(const X9nmDevice *dev, uint32_t set, uint64_t out[2]);
+int32_t x9nm_queue_residency_set(const X9nmDevice *dev, uint32_t queue, uint32_t set, uint32_t add);
+
+int32_t x9nm_iosurface_import(const X9nmDevice *dev, uint32_t surface_id, void *base, uint64_t alloc_size, const X9nmSurfacePlane *planes, uint32_t plane_count, X9nmSurfaceImport *out);
+int32_t x9nm_iosurface_sync(const X9nmDevice *dev, uint64_t root, uint32_t seed, uint32_t *out_copied);
+int32_t x9nm_iosurface_writeback(const X9nmDevice *dev, uint64_t root, uint32_t *out_copied);
+int32_t x9nm_texture_layout(const X9nmTextureDesc *desc, X9nmTextureLayout *out);
+int32_t x9nm_ycbcr_planes(uint32_t fourcc, uint32_t width, uint32_t height, X9nmPlaneFormat out[4], uint32_t *out_count);
+
 #ifdef __cplusplus
 }
 #endif

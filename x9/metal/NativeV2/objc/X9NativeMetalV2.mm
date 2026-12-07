@@ -15,30 +15,19 @@
 // Phase 1 scope: no draw/dispatch/blit (needs the Phase 3 AIR->NIR->Mali compiler and the
 // Phase 4 encoders). Encoder factories return nil and are counted; presentDrawable is refused
 // at commit until Phase 5. See docs/reconciliation/ for the per-method status.
-#import <Foundation/Foundation.h>
-#import <Metal/Metal.h>
-#import <objc/runtime.h>
-#import <objc/message.h>
-#include <atomic>
+#import "X9NMV2Internal.h"
 #include <fcntl.h>
-#include <mutex>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
-#include <vector>
-#include "x9nm.h"
 
-#pragma clang diagnostic ignored "-Wprotocol"
-#pragma clang diagnostic ignored "-Wobjc-protocol-property-synthesis"
-#pragma clang diagnostic ignored "-Wincomplete-implementation"
 
 // ---------------------------------------------------------------------------------------------
 // Logging: one console line per event, prefix "X9 NMV2:" (grep target for on-device acceptance).
 
-static void x9nmv2_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void x9nmv2_log(const char *fmt, ...) {
+extern "C" void x9nmv2_log(const char *fmt, ...) {
     char line[512];
     va_list ap;
     va_start(ap, fmt);
@@ -75,19 +64,6 @@ extern "C" void x9nmv2_backend_discard(X9nmBackendOps *ops);
 
 @class X9NMV2SharedEvent;
 
-@interface X9NMV2State : NSObject {
-@public
-    X9nmDevice *_dev;
-    X9nmDeviceInfo _info;
-    uint32_t _acceleratorPort;
-    uint64_t _registryID;
-    id _acceleratorService;
-    __weak id _deviceWrapper;
-    dispatch_queue_t _completion; // serial: completion handlers run in commit-completion order
-    NSHashTable<X9NMV2SharedEvent *> *_listenedEvents;
-    std::mutex _listenLock;
-}
-@end
 @implementation X9NMV2State
 - (void)dealloc {
     if (_dev) x9nm_device_close(_dev);
@@ -95,27 +71,20 @@ extern "C" void x9nmv2_backend_discard(X9nmBackendOps *ops);
 @end
 
 static char kX9NMV2StateKey;
-static X9NMV2State *x9nmv2_state(id device) {
+extern "C" X9NMV2State *x9nmv2_state(id device) {
     return device ? (X9NMV2State *)objc_getAssociatedObject(device, &kX9NMV2StateKey) : nil;
 }
 
-static NSString *x9nmv2_last_error(X9NMV2State *st) {
+extern "C" NSString *x9nmv2_last_error(X9NMV2State *st) {
     char buf[256] = {0};
     if (st && st->_dev) x9nm_device_copy_last_error(st->_dev, buf, sizeof(buf));
     return [NSString stringWithUTF8String:buf];
 }
 
-static void x9nmv2_poll_listeners(X9NMV2State *st);
 
 // ---------------------------------------------------------------------------------------------
 // Base object.
 
-@interface X9NMV2Object : NSObject {
-@public
-    id<MTLDevice> _device;
-}
-@property(copy, atomic) NSString *label;
-@end
 @implementation X9NMV2Object
 - (id<MTLDevice>)device { return _device; }
 + (BOOL)resolveInstanceMethod:(SEL)sel {
@@ -136,11 +105,6 @@ static void x9nmv2_poll_listeners(X9NMV2State *st);
 // ---------------------------------------------------------------------------------------------
 // Events.
 
-@interface X9NMV2Event : X9NMV2Object <MTLEvent> {
-@public
-    uint32_t _event;
-}
-@end
 @implementation X9NMV2Event
 - (void)dealloc {
     X9NMV2State *st = x9nmv2_state(_device);
@@ -148,35 +112,68 @@ static void x9nmv2_poll_listeners(X9NMV2State *st);
 }
 @end
 
-@interface X9NMV2Listener : NSObject {
-@public
-    MTLSharedEventListener *_listener;
-    uint64_t _value;
-    MTLSharedEventNotificationBlock _block;
-}
-@end
 @implementation X9NMV2Listener
 @end
 
-@interface X9NMV2SharedEvent : X9NMV2Event <MTLSharedEvent> {
-@public
-    std::mutex _lock;
-    NSMutableArray<X9NMV2Listener *> *_listeners;
-}
+// IOSurfaceSharedEvent (IOSurface.framework, private): the kernel object behind cross-process
+// MTLSharedEvent handles. X9's kernel implements it behind boot-arg x9_surf_events; without it the
+// framework initializer returns nil and handles stay unavailable (honest nil, never a fake port).
+@protocol X9NMV2IOSurfaceSharedEvent <NSObject>
+@optional
+- (instancetype)initWithMachPort:(mach_port_t)port;
+@property(readonly) mach_port_t eventPort;
+@property uint64_t signaledValue;
+- (BOOL)waitUntilSignaledValue:(uint64_t)value timeoutMS:(uint64_t)ms;
 @end
+@interface MTLSharedEventHandle (X9NMV2Private)
+- (instancetype)initWithSharedEvent:(id)event;
+- (mach_port_t)eventPort;
+@end
+
+extern "C" bool x9nmv2_surface_events_enabled(void) {
+    static int on = -1;
+    if (on >= 0) return on;
+    char args[2048] = {0};
+    size_t bytes = sizeof(args) - 1;
+    int v = 0;
+    if (!sysctlbyname("kern.bootargs", args, &bytes, NULL, 0)) {
+        char *save = NULL;
+        for (char *t = strtok_r(args, " \t\r\n", &save); t; t = strtok_r(NULL, " \t\r\n", &save))
+            if (!strncmp(t, "x9_surf_events=", 15)) v = atoi(t + 15) != 0;
+    }
+    on = v;
+    return on;
+}
+
 @implementation X9NMV2SharedEvent
 - (uint64_t)signaledValue {
     X9NMV2State *st = x9nmv2_state(_device);
     uint64_t v = 0;
     if (st && st->_dev) x9nm_event_value(st->_dev, _event, &v);
+    id s = _surface;
+    if (s) {
+        uint64_t r = [(id<X9NMV2IOSurfaceSharedEvent>)s signaledValue];
+        if (r > v) v = r;
+    }
     return v;
+}
+- (void)x9nmv2_mirror:(uint64_t)value {
+    id s = _surface;
+    if (s && value > [(id<X9NMV2IOSurfaceSharedEvent>)s signaledValue]) [(id<X9NMV2IOSurfaceSharedEvent>)s setSignaledValue:value];
 }
 - (void)setSignaledValue:(uint64_t)value {
     X9NMV2State *st = x9nmv2_state(_device);
     if (!st || !st->_dev) return;
     if (x9nm_event_signal(st->_dev, _event, value) != X9NM_OK)
         x9nmv2_log("shared event signal failed: %s", x9nmv2_last_error(st).UTF8String);
+    [self x9nmv2_mirror:value];
     x9nmv2_poll_listeners(st);
+}
+- (void)x9nmv2_track {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (!st) return;
+    std::lock_guard<std::mutex> g(st->_listenLock);
+    [st->_listenedEvents addObject:self];
 }
 - (void)notifyListener:(MTLSharedEventListener *)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block {
     if (!listener || !block) return;
@@ -189,20 +186,36 @@ static void x9nmv2_poll_listeners(X9NMV2State *st);
         if (!_listeners) _listeners = [NSMutableArray array];
         [_listeners addObject:l];
     }
-    X9NMV2State *st = x9nmv2_state(_device);
-    if (st) {
-        std::lock_guard<std::mutex> g(st->_listenLock);
-        [st->_listenedEvents addObject:self];
-    }
-    x9nmv2_poll_listeners(st);
+    [self x9nmv2_track];
+    x9nmv2_poll_listeners(x9nmv2_state(_device));
 }
-// Cross-process handles need kernel-side event objects (later phase): honest NO.
+- (mach_port_t)eventPort {
+    id s = _surface;
+    return s ? [(id<X9NMV2IOSurfaceSharedEvent>)s eventPort] : MACH_PORT_NULL;
+}
+- (id)IOSurfaceSharedEvent { return _surface; }
+// Cross-process handle: backed by a kernel IOSurfaceSharedEvent created on first request. Local
+// GPU/CPU signals are mirrored into it (fire / setSignaledValue).
 - (MTLSharedEventHandle *)newSharedEventHandle {
-    x9nmv2_log("newSharedEventHandle refused: cross-process events not implemented in Phase 1");
-    return nil;
+    if (!_surface) {
+        Class c = NSClassFromString(@"IOSurfaceSharedEvent");
+        if (!x9nmv2_surface_events_enabled() || !c) {
+            x9nmv2_log("newSharedEventHandle: no kernel IOSurfaceSharedEvent (x9_surf_events off); nil");
+            return nil;
+        }
+        id s = [[c alloc] init];
+        if (!s) { x9nmv2_log("newSharedEventHandle: IOSurfaceSharedEvent init failed; nil"); return nil; }
+        _surface = s;
+        [self x9nmv2_mirror:self.signaledValue];
+        [self x9nmv2_track];
+    }
+    Class h = NSClassFromString(@"MTLSharedEventHandle");
+    if (!h || ![h instancesRespondToSelector:@selector(initWithSharedEvent:)] || self.eventPort == MACH_PORT_NULL) return nil;
+    return [[h alloc] initWithSharedEvent:self];
 }
 - (void)fire {
     uint64_t now = self.signaledValue;
+    [self x9nmv2_mirror:now];
     NSArray<X9NMV2Listener *> *due;
     {
         std::lock_guard<std::mutex> g(_lock);
@@ -215,9 +228,32 @@ static void x9nmv2_poll_listeners(X9NMV2State *st);
         dispatch_async(l->_listener.dispatchQueue, ^{ block(self, now); });
     }
 }
+// Imported event: a watcher forwards remote signals into the local event so held batches and
+// listeners of this process see them. Ends when the event is released.
+- (void)x9nmv2_startForwarding {
+    __weak X9NMV2SharedEvent *weakSelf = self;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        uint64_t seen = 0;
+        for (;;) {
+            X9NMV2SharedEvent *ev = weakSelf;
+            if (!ev) return;
+            id s = ev->_surface;
+            X9NMV2State *st = x9nmv2_state(ev->_device);
+            if (!s || !st || !st->_dev) return;
+            uint64_t v = [(id<X9NMV2IOSurfaceSharedEvent>)s signaledValue];
+            if (v > seen) {
+                seen = v;
+                x9nm_event_signal(st->_dev, ev->_event, v);
+                x9nmv2_poll_listeners(st);
+            }
+            ev = nil;
+            [(id<X9NMV2IOSurfaceSharedEvent>)s waitUntilSignaledValue:seen + 1 timeoutMS:500];
+        }
+    });
+}
 @end
 
-static void x9nmv2_poll_listeners(X9NMV2State *st) {
+extern "C" void x9nmv2_poll_listeners(X9NMV2State *st) {
     if (!st) return;
     NSArray<X9NMV2SharedEvent *> *events;
     {
@@ -230,32 +266,7 @@ static void x9nmv2_poll_listeners(X9NMV2State *st) {
 // ---------------------------------------------------------------------------------------------
 // Command queue and command buffer.
 
-@interface X9NMV2CommandQueue : X9NMV2Object <MTLCommandQueue> {
-@public
-    uint32_t _queue;
-    NSUInteger _maxCommandBufferCount;
-    dispatch_semaphore_t _inflight;
-}
-@end
 
-@interface X9NMV2CommandBuffer : X9NMV2Object <MTLCommandBuffer> {
-@public
-    X9NMV2CommandQueue *_queue;
-    X9nmBatch *_batch;
-    X9nmFenceToken _fence;
-    std::atomic<MTLCommandBufferStatus> _status;
-    NSError *_error;
-    BOOL _retainedReferences;
-    MTLCommandBufferErrorOption _errorOptions;
-    NSMutableArray<MTLCommandBufferHandler> *_scheduled;
-    NSMutableArray<MTLCommandBufferHandler> *_completed;
-    dispatch_semaphore_t _scheduledSem;
-    dispatch_semaphore_t _completedSem;
-    NSMutableArray<NSString *> *_debugGroups;
-    NSString *_refusal;
-    std::mutex _lock;
-}
-@end
 
 static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: what ?: @"X9 NativeMetal V2"}];
@@ -471,8 +482,6 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 // ---------------------------------------------------------------------------------------------
 // Device method template, copied onto the dynamic _MTLDevice subclass.
 
-@interface X9NMV2DeviceMethods : NSObject
-@end
 @implementation X9NMV2DeviceMethods
 - (uint32_t)acceleratorPort { X9NMV2State *st = x9nmv2_state(self); return st ? st->_acceleratorPort : 0; }
 - (void)_setAcceleratorService:(id)service { X9NMV2State *st = x9nmv2_state(self); if (st) st->_acceleratorService = service; }
@@ -557,8 +566,21 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     return ev;
 }
 - (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)handle {
-    x9nmv2_log("newSharedEventWithHandle refused: cross-process events not implemented in Phase 1");
-    return nil;
+    Class c = NSClassFromString(@"IOSurfaceSharedEvent");
+    mach_port_t port = [handle respondsToSelector:@selector(eventPort)] ? [handle eventPort] : MACH_PORT_NULL;
+    if (!x9nmv2_surface_events_enabled() || !c || port == MACH_PORT_NULL) {
+        x9nmv2_log("newSharedEventWithHandle: no kernel IOSurfaceSharedEvent (x9_surf_events off or empty handle); nil");
+        return nil;
+    }
+    id s = [(id<X9NMV2IOSurfaceSharedEvent>)[c alloc] initWithMachPort:port];
+    if (!s) return nil;
+    X9NMV2SharedEvent *ev = (X9NMV2SharedEvent *)[self newSharedEvent];
+    if (!ev) return nil;
+    ev->_surface = s;
+    ev->_imported = YES;
+    [ev x9nmv2_track];
+    [ev x9nmv2_startForwarding];
+    return ev;
 }
 @end
 
@@ -642,6 +664,7 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     id obj = [[cls alloc] init];
     if (!obj) return nil;
     objc_setAssociatedObject(obj, &kX9NMV2StateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    x9nmv2_resources_attach(obj);
     device = obj;
     extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ x9nmv2_selftest((id<MTLDevice>)obj); });
