@@ -21,6 +21,7 @@ pub mod batch;
 pub mod cs;
 pub mod csf;
 pub mod desc;
+pub mod dispatch;
 pub mod emit;
 pub mod fence;
 pub mod formats;
@@ -29,6 +30,7 @@ pub mod mali_v14;
 pub mod pipeline;
 pub mod resource;
 pub mod ring;
+pub mod upload;
 pub mod va;
 
 /// One row of the generated MTLPixelFormat table (see [`formats`]).

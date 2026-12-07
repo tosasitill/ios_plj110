@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: MIT
+//! Compute and blit commits: the upload window, the TLS/WLS scratch pool, and the resolver the
+//! planner's emitter calls back into. Sync-only commits never reach this file, so they keep the
+//! Phase 1 stream and kernel calls exactly.
+//!
+//! Lifetimes: an upload chunk and the scratch blocks of a batch are owned by a placeholder id while
+//! the batch is held; the submission id replaces it (bind) when the batch is submitted. A batch
+//! whose emit or event check fails releases both at once (discard); a failed kernel submit
+//! quarantines the chunk (abandon), since the GPU may still read it.
+
+use super::*;
+use x9nm_plan::desc::{self, SamplerDesc, DESC_BYTES};
+use x9nm_plan::dispatch::ComputeProps;
+use x9nm_plan::emit::{self, ComputeShader, GpuRange, ImageView, Resolver};
+use x9nm_plan::ring::UploadRing;
+use x9nm_plan::upload::{ScratchPool, Upload};
+use x9nm_plan::PlanError;
+
+/// Upload ring window (CPU-written, GPU-read).
+pub(super) const UPLOAD_BYTES: u64 = 4 << 20;
+/// What one batch may reserve from the window.
+pub(super) const UPLOAD_BATCH_BYTES: u64 = 1 << 20;
+/// TLS / WLS pool (GPU-only).
+pub(super) const SCRATCH_BYTES: u64 = 8 << 20;
+/// Placeholder owners of held batches live above every submission id.
+pub(super) const PENDING: u64 = 1 << 62;
+/// Bounded retries when the upload window is full (each retry waits for the oldest submission).
+const RESERVE_ROUNDS: usize = 64;
+
+struct Window {
+    handle: u32,
+    memory_type: u32,
+    cpu: *mut u8,
+    va: u64,
+    bytes: u64,
+}
+
+pub(super) struct UploadWindow {
+    win: Window,
+    ring: UploadRing,
+}
+
+pub(super) struct ScratchWindow {
+    win: Window,
+    pool: ScratchPool,
+}
+
+#[derive(Default)]
+pub(super) struct ComputeState {
+    upload: Option<UploadWindow>,
+    scratch: Option<ScratchWindow>,
+}
+
+/// What a batch holds in the windows until its submission exists.
+pub(super) struct Staged {
+    owner: u64,
+    pub(super) stream_va: Option<u64>,
+    scratch: Vec<(u64, u64)>,
+}
+
+fn plan_err(e: Error) -> PlanError {
+    match e.code {
+        ERR_UNSUPPORTED => PlanError::Unsupported("compute resource not available"),
+        ERR_NO_MEMORY => PlanError::Exhausted("compute resource"),
+        _ => PlanError::Malformed("compute resource"),
+    }
+}
+
+/// Resolves the emitter's queries against the device state, under the device lock.
+pub(super) struct DeviceResolver<'a> {
+    pub(super) dev: &'a Device,
+    pub(super) g: &'a mut Inner,
+    pub(super) seq: u64,
+    pub(super) scratch: &'a mut Vec<(u64, u64)>,
+}
+
+fn nearest_clamp() -> SamplerDesc {
+    SamplerDesc {
+        min_filter: desc::mtl::FILTER_NEAREST,
+        mag_filter: desc::mtl::FILTER_NEAREST,
+        mip_filter: desc::mtl::FILTER_NEAREST,
+        address_s: desc::mtl::ADDRESS_CLAMP_TO_EDGE,
+        address_t: desc::mtl::ADDRESS_CLAMP_TO_EDGE,
+        address_r: desc::mtl::ADDRESS_CLAMP_TO_EDGE,
+        border_color: desc::mtl::BORDER_TRANSPARENT_BLACK,
+        compare: desc::mtl::COMPARE_NEVER,
+        max_anisotropy: 1,
+        normalized: true,
+        lod_average: false,
+        lod_min: 0.0,
+        lod_max: 1000.0,
+    }
+}
+
+fn linear_clamp() -> SamplerDesc {
+    SamplerDesc { min_filter: desc::mtl::FILTER_LINEAR, mag_filter: desc::mtl::FILTER_LINEAR, mip_filter: desc::mtl::MIP_NOT_MIPMAPPED, ..nearest_clamp() }
+}
+
+impl Resolver for DeviceResolver<'_> {
+    fn compute_pipeline(&mut self, pipeline: u64) -> std::result::Result<ComputeShader, PlanError> {
+        let shader = Device::compute_pipeline_shader(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown compute pipeline"))?;
+        Device::compute_shader_of(self.g, shader).map_err(plan_err)
+    }
+
+    fn buffer(&mut self, t: X9nmResourceToken) -> std::result::Result<GpuRange, PlanError> {
+        let (va, bytes) = Device::live_gpu_range(self.g, t.id).map_err(|_| PlanError::Malformed("unknown or released resource"))?;
+        Device::mark_used(self.g, t.id, self.seq);
+        Ok(GpuRange { va, bytes })
+    }
+
+    fn image(&mut self, view: u64) -> std::result::Result<ImageView, PlanError> {
+        let (desc, resource) = Device::view_snapshot(self.g, view).map_err(|_| PlanError::Malformed("unknown texture view"))?;
+        let (va, _) = Device::live_gpu_range(self.g, resource).map_err(|_| PlanError::Malformed("texture view resource released"))?;
+        Device::mark_used(self.g, resource, self.seq);
+        Ok(ImageView { desc, resource_va: va })
+    }
+
+    fn sampler(&mut self, sampler: u64) -> std::result::Result<[u8; DESC_BYTES], PlanError> {
+        Device::sampler_snapshot(self.g, sampler).map_err(|_| PlanError::Malformed("unknown sampler"))
+    }
+
+    fn dummy_sampler(&mut self) -> std::result::Result<[u8; DESC_BYTES], PlanError> {
+        desc::sampler(&nearest_clamp())
+    }
+
+    fn linear_sampler(&mut self) -> std::result::Result<[u8; DESC_BYTES], PlanError> {
+        desc::sampler(&linear_clamp())
+    }
+
+    fn meta_shader(&mut self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> std::result::Result<ComputeShader, PlanError> {
+        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, dim, flags).map_err(plan_err)?;
+        Device::compute_shader_of(self.g, shader).map_err(plan_err)
+    }
+
+    fn props(&self) -> ComputeProps {
+        self.dev.compute_props(self.g)
+    }
+
+    fn scratch(&mut self, bytes: u64, align: u64) -> std::result::Result<u64, PlanError> {
+        let (off, va) = self.dev.scratch_alloc(self.g, bytes, align).map_err(plan_err)?;
+        self.scratch.push((off, bytes));
+        Ok(va)
+    }
+}
+
+/// Keeps the placeholder-owned chunk and scratch blocks of a batch that is now submitted (id).
+pub(super) fn bind(g: &mut Inner, staged: Option<Staged>, id: u64) {
+    if let Some(s) = staged {
+        if let Some(u) = g.compute.upload.as_mut() {
+            u.ring.rebind(s.owner, id);
+        }
+        if let Some(sc) = g.compute.scratch.as_mut() {
+            for (off, bytes) in s.scratch {
+                sc.pool.defer_free(id, off, bytes);
+            }
+        }
+    }
+}
+
+/// Releases a batch that never reached the kernel (emit or validation failed): freed at the next reap.
+pub(super) fn discard(g: &mut Inner, staged: Option<Staged>) {
+    if let Some(s) = staged {
+        if let Some(u) = g.compute.upload.as_mut() {
+            u.ring.rebind(s.owner, 0);
+        }
+        if let Some(sc) = g.compute.scratch.as_mut() {
+            for (off, bytes) in s.scratch {
+                sc.pool.defer_free(0, off, bytes);
+            }
+        }
+    }
+}
+
+/// Retires a batch whose kernel submit failed: its chunk stays owned forever.
+pub(super) fn abandon(g: &mut Inner, staged: Option<Staged>) {
+    if let Some(s) = staged {
+        if let Some(u) = g.compute.upload.as_mut() {
+            u.ring.quarantine(s.owner);
+        }
+    }
+}
+
+impl Device {
+    /// A kernel-mapped window: GPU-visible, optionally CPU-mapped too.
+    fn window_alloc(&self, g: &mut Inner, bytes: u64, flags: u32, cpu: bool) -> Result<Window> {
+        let mut buf = v1::Buffer::default();
+        let req = v1::Allocation { abi: v1::ABI, flags, bytes, host_address: 0 };
+        let kr = self.ops.call(v1::OP_ALLOCATE, Some(&req), Some(&mut buf));
+        if kr != 0 {
+            return Err(Error::kernel("allocate compute window", kr));
+        }
+        let mut win = Window { handle: buf.handle, memory_type: buf.memory_type, cpu: core::ptr::null_mut(), va: 0, bytes };
+        if cpu {
+            let mut mapped = 0u64;
+            // SAFETY: ops contract; a mapping of at least `bytes` or null.
+            let p = unsafe { (self.ops.map_cpu.unwrap())(self.ops.ctx, buf.memory_type, &mut mapped) };
+            if p.is_null() || mapped < bytes {
+                self.window_release(g, win);
+                return Err(Error::new(ERR_BACKEND, "map compute window"));
+            }
+            win.cpu = p.cast();
+        }
+        let va = match g.va.alloc(bytes, 65536).map_err(Error::from) {
+            Ok(v) => v,
+            Err(e) => {
+                self.window_release(g, win);
+                return Err(e);
+            }
+        };
+        let map = v1::Mapping { abi: v1::ABI, handle: buf.handle, flags, reserved: 0, buffer_offset: 0, gpu_address: va, bytes };
+        let kr = self.ops.call::<_, ()>(v1::OP_MAP, Some(&map), None);
+        if kr != 0 {
+            g.va.free(va, bytes).ok();
+            self.window_release(g, win);
+            return Err(Error::kernel("map compute window", kr));
+        }
+        win.va = va;
+        Ok(win)
+    }
+
+    fn window_release(&self, g: &mut Inner, w: Window) {
+        if w.va != 0 {
+            let map = v1::Mapping { abi: v1::ABI, handle: w.handle, flags: 0, reserved: 0, buffer_offset: 0, gpu_address: w.va, bytes: w.bytes };
+            if self.ops.call::<_, ()>(v1::OP_UNMAP, Some(&map), None) == 0 {
+                g.va.free(w.va, w.bytes).ok();
+            }
+        }
+        if !w.cpu.is_null() {
+            // SAFETY: the pointer came from map_cpu for this memory type.
+            unsafe { (self.ops.unmap_cpu.unwrap())(self.ops.ctx, w.memory_type, w.cpu.cast()) };
+        }
+        let h = v1::Handle { abi: v1::ABI, handle: w.handle };
+        self.ops.call::<_, ()>(v1::OP_RELEASE, Some(&h), None);
+    }
+
+    /// Creates the upload window and the scratch pool on the first compute or blit commit.
+    fn compute_ensure(&self, g: &mut Inner) -> Result<()> {
+        if g.compute.upload.is_none() {
+            let win = self.window_alloc(g, UPLOAD_BYTES, v1::GPU_READ, true)?;
+            g.compute.upload = Some(UploadWindow { win, ring: UploadRing::new(UPLOAD_BYTES) });
+        }
+        if g.compute.scratch.is_none() {
+            let win = self.window_alloc(g, SCRATCH_BYTES, v1::GPU_READ | v1::GPU_WRITE, false)?;
+            let pool = ScratchPool::new(SCRATCH_BYTES).map_err(Error::from)?;
+            g.compute.scratch = Some(ScratchWindow { win, pool });
+        }
+        Ok(())
+    }
+
+    pub(super) fn compute_teardown(&self, g: &mut Inner) {
+        if let Some(u) = g.compute.upload.take() {
+            self.window_release(g, u.win);
+        }
+        if let Some(s) = g.compute.scratch.take() {
+            self.window_release(g, s.win);
+        }
+    }
+
+    /// Reserves one batch's worth of the upload window, waiting for the oldest submission if needed.
+    fn upload_reserve(&self, g: &mut Inner) -> Result<u64> {
+        for _ in 0..RESERVE_ROUNDS {
+            let done = g.timeline.completed();
+            let (res, oldest) = {
+                let ring = &mut g.compute.upload.as_mut().ok_or_else(|| Error::new(ERR_BACKEND, "upload window not created"))?.ring;
+                ring.retire(done);
+                (ring.reserve(UPLOAD_BATCH_BYTES), ring.oldest_owner())
+            };
+            match res {
+                Ok(off) => return Ok(off),
+                Err(PlanError::Exhausted(what)) => match oldest {
+                    // Held batches (placeholder owners) cannot be waited for; only submissions can.
+                    Some(id) if id < PENDING => self.kernel_wait(g, id, Duration::from_millis(self.wait_timeout_ms))?,
+                    _ => return Err(Error::new(ERR_NO_MEMORY, what)),
+                },
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Err(Error::new(ERR_NO_MEMORY, "upload window stayed full"))
+    }
+
+    fn scratch_alloc(&self, g: &mut Inner, bytes: u64, align: u64) -> Result<(u64, u64)> {
+        let s = g.compute.scratch.as_mut().ok_or_else(|| Error::new(ERR_BACKEND, "scratch pool not created"))?;
+        let off = s.pool.alloc(bytes, align).map_err(Error::from)?;
+        Ok((off, s.win.va + off))
+    }
+
+    pub(super) fn compute_props(&self, g: &Inner) -> ComputeProps {
+        ComputeProps::unverified(popcount(g.caps.shader_present))
+    }
+
+    /// Emits a batch that has compute or blit work: reserves the upload window, lowers, copies the
+    /// upload image (and, for streams larger than a ring slot, the stream) into the window.
+    pub(super) fn emit_gpu(&self, g: &mut Inner, view: &BatchView<'_>, seq: u64) -> Result<(Emitted, Option<Staged>)> {
+        self.compute_ensure(g)?;
+        let done = g.timeline.completed();
+        if let Some(s) = g.compute.scratch.as_mut() {
+            s.pool.reap(done).map_err(Error::from)?;
+        }
+        let off = self.upload_reserve(g)?;
+        let (base, cpu, win_handle) = {
+            let u = g.compute.upload.as_ref().expect("ensured");
+            (u.win.va + off, u.win.cpu, u.win.handle)
+        };
+        let mut scratch = Vec::new();
+        let mut up = Upload::new(base, UPLOAD_BATCH_BYTES);
+        let res = {
+            let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
+            emit::emit_with(view, &mut r, &mut up)
+        };
+        let fail = |g: &mut Inner, scratch: Vec<(u64, u64)>, e: PlanError| -> Error {
+            if let Some(u) = g.compute.upload.as_mut() {
+                u.ring.cancel();
+            }
+            discard(g, Some(Staged { owner: 0, stream_va: None, scratch }));
+            Error::from(e)
+        };
+        let mut emitted = match res {
+            Ok(e) => e,
+            Err(e) => return Err(fail(g, scratch, e)),
+        };
+        let image = std::mem::take(&mut emitted.upload);
+        let stream_bytes = emitted.stream.len_bytes() as u64;
+        let mut total = image.len() as u64;
+        let mut stream_off = None;
+        if stream_bytes > RING_SLOT {
+            let at = total.div_ceil(256) * 256;
+            if at + stream_bytes > UPLOAD_BATCH_BYTES {
+                return Err(fail(g, scratch, PlanError::Exhausted("stream and upload exceed one batch window")));
+            }
+            stream_off = Some(at);
+            total = at + stream_bytes;
+        }
+        if total > UPLOAD_BATCH_BYTES {
+            return Err(fail(g, scratch, PlanError::Exhausted("batch upload exceeds one window")));
+        }
+        // SAFETY: [off, off + total) lies inside the window reserved above; no GPU job owns it.
+        unsafe {
+            core::ptr::copy_nonoverlapping(image.as_ptr(), cpu.add(off as usize), image.len());
+            if let Some(at) = stream_off {
+                let mut words = vec![0u8; stream_bytes as usize];
+                emitted.stream.write_le(&mut words);
+                core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
+            }
+        }
+        let owner = PENDING | seq;
+        let uw = g.compute.upload.as_mut().expect("ensured");
+        uw.ring.commit(total, owner).map_err(Error::from)?;
+        emitted.ranges.push(X9nmPhysRange { bo_handle: win_handle, op: x9nm_range_op::CLEAN, offset: off, bytes: total });
+        let staged = Staged { owner, stream_va: stream_off.map(|at| base + at), scratch };
+        Ok((emitted, Some(staged)))
+    }
+}

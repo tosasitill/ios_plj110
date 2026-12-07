@@ -12,7 +12,7 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 pub(crate) struct Mock {
-    async_submit: bool,
+    pub(crate) async_submit: bool,
     v2: bool,
     buffers: HashMap<u32, Vec<u8>>,
     flags: HashMap<u32, u32>,
@@ -418,7 +418,7 @@ fn v2_kernel_is_detected_and_bad_caps_refused() {
 fn tok(id: u64) -> X9nmResourceToken {
     X9nmResourceToken { id, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 }
 }
-fn stats(dev: *mut X9nmDevice) -> X9nmMemoryStats {
+pub(crate) fn stats(dev: *mut X9nmDevice) -> X9nmMemoryStats {
     let mut s = X9nmMemoryStats::default();
     assert_eq!(unsafe { x9nm_device_memory_stats(dev, &mut s) }, OK);
     s

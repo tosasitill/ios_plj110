@@ -359,6 +359,13 @@ impl Device {
     }
 
     /// GPU address and size of a live resource (descriptor objects that read it).
+    /// Extends a resource's lifetime to commit sequence `seq` (the emitter resolved it for that batch).
+    pub(super) fn mark_used(g: &mut Inner, id: u64, seq: u64) {
+        if let Some(r) = g.res.resources.get_mut(&id) {
+            r.last_use = r.last_use.max(seq);
+        }
+    }
+
     pub(super) fn live_gpu_range(g: &Inner, id: u64) -> Result<(u64, u64)> {
         match g.res.resources.get(&id) {
             Some(r) if !r.released => {}

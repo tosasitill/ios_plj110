@@ -1292,3 +1292,6 @@ mod present_tests;
 mod tests;
 #[cfg(test)]
 mod record_tests;
+
+#[cfg(test)]
+mod emit_tests;

@@ -14,7 +14,12 @@
 use super::resources::Bo;
 use super::*;
 use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
+use x9nm_plan::emit::{ComputeShader, SysvalSlot};
 use x9nm_plan::pipeline::{self, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
+
+/// Resource-table entry the meta shaders read write-images from (contract section 4, binding 1).
+/// X9nmShaderInfo does not report it yet, so every shader uses this entry.
+const META_WRITE_ENTRY: u32 = 1;
 use x9nm_plan::{formats, MtlFormat};
 
 /// Largest shader binary accepted (bytes).
@@ -378,6 +383,14 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
         self.pipes_reap(&mut g);
+        self.meta_shader_locked(&mut g, kind, pixel_format, dim, flags)
+    }
+
+    /// meta_shader with the device lock held (the emitter calls it during a commit).
+    pub(super) fn meta_shader_locked(&self, g: &mut Inner, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> Result<u64> {
+        if kind == 0 || kind > META_KIND_MAX || dim == 0 || dim > 4 {
+            return Err(Error::new(ERR_INVALID_ARG, "meta shader kind or dimension"));
+        }
         let key = (kind, pixel_format, dim, flags);
         if let Some(h) = g.pipes.meta_cache.get(&key) {
             return Ok(*h);
@@ -399,12 +412,44 @@ impl Device {
         }
         // SAFETY: the provider reports blob.size bytes at blob.binary, valid until release.
         let bin = unsafe { core::slice::from_raw_parts(blob.binary, blob.size as usize) };
-        let made = self.shader_create_locked(&mut g, bin, &blob.info);
+        let made = self.shader_create_locked(g, bin, &blob.info);
         // SAFETY: as above; release runs once the shader has copied the binary.
         unsafe { release(ops.ctx, &mut blob) };
         let h = made?;
         g.pipes.meta_cache.insert(key, h);
         Ok(h)
+    }
+
+    /// The shader of a compute pipeline handle (Malformed-style error for any other handle).
+    pub(super) fn compute_pipeline_shader(g: &Inner, h: u64) -> Result<u64> {
+        match g.pipes.pipelines.get(&h) {
+            Some(Pipeline::Compute { shader, .. }) => Ok(*shader),
+            _ => Err(Error::new(ERR_INVALID_ARG, "compute pipeline handle")),
+        }
+    }
+
+    /// The emitter's view of a compute shader: SHADER_PROGRAM address, reflection and FAU constants.
+    pub(super) fn compute_shader_of(g: &Inner, h: u64) -> Result<ComputeShader> {
+        let s = g.pipes.shaders.get(&h).ok_or_else(|| Error::new(ERR_INVALID_ARG, "shader handle"))?;
+        let info = &s.info;
+        let spd_va = s.programs.iter().find(|(role, _)| *role == ProgramRole::Main).map(|(_, va)| *va).ok_or_else(|| Error::new(ERR_INVALID_ARG, "compute shader program"))?;
+        let n = (info.sysval_count as usize).min(info.sysvals.len());
+        Ok(ComputeShader {
+            spd_va,
+            work_reg_count: info.work_reg_count,
+            local_size: info.local_size,
+            tls_size: info.tls_size,
+            wls_size: info.wls_size,
+            fau_words: info.fau_words,
+            fau_const_offset: info.fau_const_offset,
+            fau_consts: s.fau_consts.clone(),
+            sysvals: info.sysvals[..n].iter().map(|v| SysvalSlot { id: v.id, fau_offset: v.fau_offset, size: v.size }).collect(),
+            texture_table: info.texture_table,
+            texture_count: info.texture_count,
+            sampler_table: info.sampler_table,
+            sampler_count: info.sampler_count,
+            image_write_entry: META_WRITE_ENTRY,
+        })
     }
 
     /// Test probe: BO handle, GPU address, the BO bytes and the SHADER_PROGRAM addresses of a shader.

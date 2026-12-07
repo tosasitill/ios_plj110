@@ -10,6 +10,7 @@ mod pipelines;
 #[cfg(test)]
 pub(crate) use objects::{SAMPLER_HEAP_CAP, TEXTURE_HEAP_CAP};
 pub(crate) use pipelines::SHADER_MAX_BYTES;
+mod compute;
 mod resources;
 pub use resources::{X9nmMemoryStats, X9nmResourceInfo};
 use std::collections::{BTreeMap, VecDeque};
@@ -135,6 +136,7 @@ struct Held {
     seq: u64,
     queue: u32,
     emitted: Emitted,
+    staged: Option<compute::Staged>,
 }
 
 struct Inner {
@@ -157,6 +159,7 @@ struct Inner {
     res: resources::ResState,
     objects: objects::ObjectState,
     pipes: pipelines::PipelineState,
+    compute: compute::ComputeState,
     failed: bool,
     closed: bool,
 }
@@ -225,6 +228,7 @@ impl Device {
                 res: resources::ResState::default(),
                 objects: objects::ObjectState::default(),
                 pipes: pipelines::PipelineState::default(),
+                compute: compute::ComputeState::default(),
                 failed: false,
                 closed: false,
             }),
@@ -294,6 +298,7 @@ impl Device {
     }
 
     fn teardown(&self, g: &mut Inner) {
+        self.compute_teardown(g);
         self.pipelines_teardown(g);
         self.objects_teardown(g);
         self.teardown_resources(g);
@@ -409,7 +414,8 @@ impl Device {
         if view.header.address_space_generation != self.generation {
             return Err(Error::new(ERR_LOST, "batch recorded for another address-space generation"));
         }
-        let mut emitted = emit::emit(&view)?;
+        // Sync-only batches keep the Phase 1 lowering: same stream, no upload window.
+        let sync_only = if emit::needs_gpu_work(&view) { None } else { Some(emit::emit(&view)?) };
         let mut g = self.inner.lock().unwrap();
         if g.closed || g.failed {
             return Err(Error::new(ERR_LOST, "device lost"));
@@ -417,28 +423,52 @@ impl Device {
         if !Self::queue_live(&g, queue) {
             return Err(Error::new(ERR_INVALID_ARG, "queue id"));
         }
+        let (emitted, staged) = match sync_only {
+            Some(e) => (e, None),
+            None => {
+                let seq_next = g.next_seq + 1;
+                self.emit_gpu(&mut g, &view, seq_next)?
+            }
+        };
+        self.commit_prepared(&mut g, queue, &view, emitted, staged)
+    }
+
+    /// Event check, commit bookkeeping, then hold or submit. A refused batch releases its window.
+    fn commit_prepared(&self, g: &mut Inner, queue: u32, view: &BatchView<'_>, mut emitted: Emitted, staged: Option<compute::Staged>) -> Result<X9nmFenceToken> {
         for d in emitted.event_waits.iter().chain(emitted.event_signals.iter()) {
             if g.events.is_shared(d.token.queue_id).is_none() {
+                compute::discard(g, staged);
                 return Err(Error::new(ERR_INVALID_ARG, "event id in batch"));
             }
         }
         let seq_next = g.next_seq + 1;
-        let cleans = Self::note_commit(&mut g, &view, queue, seq_next)?;
+        let cleans = match Self::note_commit(g, view, queue, seq_next) {
+            Ok(c) => c,
+            Err(e) => {
+                compute::discard(g, staged);
+                return Err(e);
+            }
+        };
         emitted.ranges.extend(cleans);
+        if let Err(e) = emit::merge_ranges(&mut emitted.ranges, v1::CACHE_ATOM) {
+            compute::discard(g, staged);
+            return Err(e.into());
+        }
         g.next_seq += 1;
         let seq = g.next_seq;
         let token = X9nmFenceToken { backend_kind: x9nm_backend_kind::KERNEL_V1, queue_id: queue, generation: self.generation, value: seq };
         // Metal: command buffers of one queue execute in commit order, so anything behind a held one holds too.
-        let blocked = g.held.iter().any(|h| h.queue == queue) || !Self::waits_scheduled(&g, &emitted);
+        let blocked = g.held.iter().any(|h| h.queue == queue) || !Self::waits_scheduled(g, &emitted);
         if blocked {
             g.commits.insert(seq, CommitState::Held);
-            g.held.push_back(Held { seq, queue, emitted });
+            g.held.push_back(Held { seq, queue, emitted, staged });
             return Ok(token);
         }
-        match self.submit(&mut g, &emitted) {
+        match self.submit(g, &emitted, staged) {
             Ok(sub) => {
                 g.commits.insert(seq, CommitState::Submitted(sub));
-                let r = self.release_held(&mut g);
+                self.settle(g);
+                let r = self.release_held(g);
                 self.cv.notify_all();
                 r.map(|_| token)
             }
@@ -462,9 +492,10 @@ impl Device {
                 let first_of_queue = g.held.iter().position(|h| h.queue == q) == Some(i);
                 if first_of_queue && Self::waits_scheduled(g, &g.held[i].emitted) {
                     let h = g.held.remove(i).unwrap();
-                    match self.submit(g, &h.emitted) {
+                    match self.submit(g, &h.emitted, h.staged) {
                         Ok(sub) => {
                             g.commits.insert(h.seq, CommitState::Submitted(sub));
+                            self.settle(g);
                         }
                         Err(e) => {
                             g.commits.insert(h.seq, CommitState::Failed);
@@ -496,21 +527,41 @@ impl Device {
         self.acquire_slot(g)
     }
 
-    fn submit(&self, g: &mut Inner, e: &Emitted) -> Result<u64> {
+    fn submit(&self, g: &mut Inner, e: &Emitted, staged: Option<compute::Staged>) -> Result<u64> {
+        match self.submit_inner(g, e, staged.as_ref()) {
+            Ok(id) => {
+                compute::bind(g, staged, id);
+                Ok(id)
+            }
+            Err(err) => {
+                compute::abandon(g, staged);
+                Err(err)
+            }
+        }
+    }
+
+    fn submit_inner(&self, g: &mut Inner, e: &Emitted, staged: Option<&compute::Staged>) -> Result<u64> {
         let bytes = e.stream.len_bytes() as u64;
-        if bytes == 0 || bytes > RING_SLOT {
-            return Err(Error::new(ERR_UNSUPPORTED, "stream larger than a ring slot (Phase 1 limit)"));
+        if bytes == 0 {
+            return Err(Error::new(ERR_UNSUPPORTED, "empty stream"));
         }
-        let slot = self.acquire_slot(g)?;
-        let off = slot as u64 * RING_SLOT;
-        // SAFETY: slot lies inside the RING_BYTES mapping; no GPU job owns it (checked above).
-        let dst = unsafe { core::slice::from_raw_parts_mut(g.ring_cpu.add(off as usize), RING_SLOT as usize) };
-        e.stream.write_le(dst);
-        let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: RING_SLOT };
-        let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
-        if kr != 0 {
-            return Err(Error::kernel("clean CS slot", kr));
-        }
+        // Streams that fit a ring slot go through the CS ring; larger ones live in the batch's upload window.
+        let (stream_gpu, slot) = if bytes <= RING_SLOT {
+            let slot = self.acquire_slot(g)?;
+            let off = slot as u64 * RING_SLOT;
+            // SAFETY: slot lies inside the RING_BYTES mapping; no GPU job owns it (checked above).
+            let dst = unsafe { core::slice::from_raw_parts_mut(g.ring_cpu.add(off as usize), RING_SLOT as usize) };
+            e.stream.write_le(dst);
+            let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: RING_SLOT };
+            let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
+            if kr != 0 {
+                return Err(Error::kernel("clean CS slot", kr));
+            }
+            (g.ring_va + off, Some(slot))
+        } else {
+            let va = staged.and_then(|s| s.stream_va).ok_or_else(|| Error::new(ERR_UNSUPPORTED, "stream larger than a ring slot without an upload window"))?;
+            (va, None)
+        };
         for r in &e.ranges {
             let lo = r.offset & !(v1::CACHE_ATOM - 1);
             let hi = (r.offset + r.bytes + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1);
@@ -527,7 +578,7 @@ impl Device {
         }
         let id = g.timeline.next_value();
         let mut s = v1::Submission { abi: v1::ABI, group: g.group, stream_count: 1, flags: 0, submission_id: id, streams: Default::default() };
-        s.streams[0] = v1::Stream { index: e.subqueue, reserved: 0, gpu_address: g.ring_va + off, bytes };
+        s.streams[0] = v1::Stream { index: e.subqueue, reserved: 0, gpu_address: stream_gpu, bytes };
         let mut c = v1::Completion::default();
         let async_ = g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0;
         let kr = self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c));
@@ -538,7 +589,9 @@ impl Device {
             return Err(Error::kernel("submit", kr));
         }
         g.timeline.mark_submitted(id);
-        g.ring_owner[slot] = id;
+        if let Some(slot) = slot {
+            g.ring_owner[slot] = id;
+        }
         for d in &e.event_signals {
             g.events.schedule_signal(id, d.token.queue_id, d.token.value);
         }
@@ -546,6 +599,14 @@ impl Device {
             self.complete(g, id, &c);
         }
         Ok(id)
+    }
+
+    /// Drops commit records whose submission has completed and reaps what they held. Needed after
+    /// recording a submission: a synchronous completion ran before its record existed.
+    fn settle(&self, g: &mut Inner) {
+        let done = g.timeline.completed();
+        g.commits.retain(|_, st| !matches!(st, CommitState::Submitted(s) if *s <= done));
+        self.reap_locked(g);
     }
 
     fn complete(&self, g: &mut Inner, id: u64, c: &v1::Completion) {

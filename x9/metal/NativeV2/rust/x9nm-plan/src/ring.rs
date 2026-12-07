@@ -133,6 +133,14 @@ impl UploadRing {
         }
     }
 
+    /// Re-tags the chunks owned by `from` (a placeholder while a held batch waits for its submission)
+    /// with the real submission id `to`.
+    pub fn rebind(&mut self, from: u64, to: u64) {
+        for c in self.live.iter_mut().filter(|c| c.owner == from) {
+            c.owner = to;
+        }
+    }
+
     /// Oldest in-flight owner (what to wait for when reserve fails).
     pub fn oldest_owner(&self) -> Option<u64> {
         self.live.iter().map(|c| c.owner).find(|&o| o != u64::MAX)

@@ -53,13 +53,13 @@ impl Slots {
 }
 
 enum Entry {
-    Sampler { slot: u32 },
+    Sampler { slot: u32, bytes: [u8; DESC_BYTES] },
     // Read by the emitter when SET_DEPTH_STENCIL_STATE is lowered; test-only until then.
     DepthStencil {
         #[cfg_attr(not(test), allow(dead_code))]
         bytes: [u8; DESC_BYTES],
     },
-    View { slot: u32, planes: u64, plane_bytes: u64 },
+    View { slot: u32, planes: u64, plane_bytes: u64, desc: TextureViewDesc, resource: u64 },
 }
 
 /// Memory released by a destroy, waiting for the commit gate.
@@ -181,7 +181,7 @@ impl Device {
             return Err(e);
         }
         let h = Self::objects_new_handle(&mut g);
-        g.objects.entries.insert(h, Entry::Sampler { slot });
+        g.objects.entries.insert(h, Entry::Sampler { slot, bytes });
         Ok((h, bytes))
     }
 
@@ -189,7 +189,7 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::objects_reap(&mut g);
         let found = match g.objects.entries.get(&h) {
-            Some(Entry::Sampler { slot }) => Some(*slot),
+            Some(Entry::Sampler { slot, .. }) => Some(*slot),
             _ => None,
         };
         if let Some(slot) = found {
@@ -201,7 +201,7 @@ impl Device {
     pub fn sampler_resource_id(&self, h: u64) -> Result<u64> {
         let g = self.inner.lock().unwrap();
         match g.objects.entries.get(&h) {
-            Some(Entry::Sampler { slot }) => Ok(u64::from(*slot)),
+            Some(Entry::Sampler { slot, .. }) => Ok(u64::from(*slot)),
             _ => Err(Error::new(ERR_INVALID_ARG, "sampler handle")),
         }
     }
@@ -258,7 +258,7 @@ impl Device {
             return Err(e);
         }
         let h = Self::objects_new_handle(&mut g);
-        g.objects.entries.insert(h, Entry::View { slot, planes: off, plane_bytes: payload });
+        g.objects.entries.insert(h, Entry::View { slot, planes: off, plane_bytes: payload, desc: view.clone(), resource });
         Ok((h, enc.descriptor))
     }
 
@@ -266,7 +266,7 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::objects_reap(&mut g);
         let found = match g.objects.entries.get(&h) {
-            Some(Entry::View { slot, planes, plane_bytes }) => Some((*slot, *planes, *plane_bytes)),
+            Some(Entry::View { slot, planes, plane_bytes, .. }) => Some((*slot, *planes, *plane_bytes)),
             _ => None,
         };
         if let Some((slot, off, bytes)) = found {
@@ -301,6 +301,22 @@ impl Device {
         match g.objects.entries.get(&h) {
             Some(Entry::DepthStencil { bytes }) => Ok(*bytes),
             _ => Err(Error::new(ERR_INVALID_ARG, "depth/stencil handle")),
+        }
+    }
+
+    /// Snapshot of a texture view for the emitter: its descriptor and the resource it lives in.
+    pub(super) fn view_snapshot(g: &Inner, h: u64) -> Result<(TextureViewDesc, u64)> {
+        match g.objects.entries.get(&h) {
+            Some(Entry::View { desc, resource, .. }) => Ok((desc.clone(), *resource)),
+            _ => Err(Error::new(ERR_INVALID_ARG, "texture view handle")),
+        }
+    }
+
+    /// Packed descriptor of a sampler handle for the emitter.
+    pub(super) fn sampler_snapshot(g: &Inner, h: u64) -> Result<[u8; DESC_BYTES]> {
+        match g.objects.entries.get(&h) {
+            Some(Entry::Sampler { bytes, .. }) => Ok(*bytes),
+            _ => Err(Error::new(ERR_INVALID_ARG, "sampler handle")),
         }
     }
 

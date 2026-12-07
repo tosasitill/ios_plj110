@@ -280,6 +280,20 @@ impl<'a> BatchView<'a> {
         self.item(self.header.dependency_offset, self.header.dependency_count, i)
     }
 
+    /// The raw payload bytes of a command (variable-length records such as SET_BINDINGS with a BYTES tail).
+    pub fn payload_bytes(&self, c: &X9nmCommand) -> Result<&'a [u8], PlanError> {
+        let start = self.header.payload_offset as usize + c.payload_offset as usize;
+        self.bytes.get(start..start + c.payload_bytes as usize).ok_or(PlanError::Malformed("payload"))
+    }
+
+    /// The leading record of a variable-length payload (SET_BINDINGS: the record, then the BYTES tail).
+    pub fn payload_prefix<T: Pod>(&self, c: &X9nmCommand) -> Result<T, PlanError> {
+        if (c.payload_bytes as usize) < core::mem::size_of::<T>() {
+            return Err(PlanError::Malformed("payload size"));
+        }
+        read_at(self.bytes, self.header.payload_offset as usize + c.payload_offset as usize).ok_or(PlanError::Malformed("payload"))
+    }
+
     /// The payload record of a command, refusing a size mismatch.
     pub fn payload<T: Pod>(&self, c: &X9nmCommand) -> Result<T, PlanError> {
         if c.payload_bytes as usize != core::mem::size_of::<T>() {

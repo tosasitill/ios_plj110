@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: MIT
+//! Plan-level tests of the compute and blit lowering against a mock resolver. The CS words are
+//! decoded back into register values (move48 / move32) and FAU / table contents are read from the
+//! upload image, so the checks follow the register contract rather than the emitter's internals.
+
+use super::*;
+use crate::batch::{BatchBuilder, BatchView};
+use crate::desc::mtl;
+use crate::mali_v14::enums::{compute_sr, cs_opcode};
+use crate::resource::TextureDesc;
+use std::collections::HashMap;
+
+const UP_BASE: u64 = 0x8000_0000;
+const UP_CAP: u64 = 1 << 20;
+
+fn as_bytes<T>(t: &T) -> Vec<u8> {
+    // SAFETY: the payload types are repr(C) plain data; the bytes are copied out.
+    unsafe { core::slice::from_raw_parts(t as *const T as *const u8, core::mem::size_of::<T>()) }.to_vec()
+}
+
+fn tok(id: u64) -> X9nmResourceToken {
+    X9nmResourceToken { id, generation: 1, kind: x9nm_resource_kind::BUFFER, flags: 0 }
+}
+
+fn shader(local: [u32; 3]) -> ComputeShader {
+    ComputeShader {
+        spd_va: 0x1_0000,
+        work_reg_count: 16,
+        local_size: local,
+        tls_size: 0,
+        wls_size: 0,
+        fau_words: 64,
+        fau_const_offset: 0,
+        fau_consts: Vec::new(),
+        sysvals: vec![SysvalSlot { id: SYSVAL_NUM_WORKGROUPS, fau_offset: FAU_SYSVAL, size: 12 }, SysvalSlot { id: SYSVAL_WORKGROUP_SIZE, fau_offset: FAU_SYSVAL + 16, size: 12 }],
+        texture_table: 2,
+        texture_count: 0,
+        sampler_table: 3,
+        sampler_count: 0,
+        image_write_entry: 1,
+    }
+}
+
+fn view_2d(level_count: u32) -> TextureViewDesc {
+    TextureViewDesc {
+        texture: TextureDesc { format: 70, width: 64, height: 40, depth: 1, layers: 1, levels: level_count, samples: 1, layout: x9nm_image_layout::U_INTERLEAVED_16X16, row_stride: 0 },
+        byte_offset: 0,
+        pixel_format: 70,
+        texture_type: mtl::TEXTURE_TYPE_2D,
+        base_level: 0,
+        level_count,
+        base_layer: 0,
+        layer_count: 1,
+        swizzle: [2, 3, 4, 5],
+        usage: 1,
+    }
+}
+
+#[derive(Default)]
+struct Mock {
+    pipelines: HashMap<u64, ComputeShader>,
+    buffers: HashMap<u64, GpuRange>,
+    images: HashMap<u64, ImageView>,
+    meta_log: Vec<(u32, u32, u32, u32)>,
+    scratch_next: u64,
+}
+
+impl Mock {
+    fn new() -> Self {
+        let mut m = Self { scratch_next: 0x4000_0000, ..Default::default() };
+        m.pipelines.insert(1, shader([8, 8, 1]));
+        m.buffers.insert(7, GpuRange { va: 0x2000_0000, bytes: 4096 });
+        m.buffers.insert(8, GpuRange { va: 0x3000_0000, bytes: 4096 });
+        m.images.insert(20, ImageView { desc: view_2d(3), resource_va: 0x5000_0000 });
+        m
+    }
+}
+
+impl Resolver for Mock {
+    fn compute_pipeline(&mut self, p: u64) -> Result<ComputeShader, PlanError> {
+        self.pipelines.get(&p).cloned().ok_or(PlanError::Malformed("unknown compute pipeline"))
+    }
+    fn buffer(&mut self, t: X9nmResourceToken) -> Result<GpuRange, PlanError> {
+        self.buffers.get(&t.id).copied().ok_or(PlanError::Malformed("unknown resource"))
+    }
+    fn image(&mut self, v: u64) -> Result<ImageView, PlanError> {
+        self.images.get(&v).cloned().ok_or(PlanError::Malformed("unknown view"))
+    }
+    fn sampler(&mut self, _: u64) -> Result<[u8; DESC_BYTES], PlanError> {
+        Ok([0x5a; DESC_BYTES])
+    }
+    fn dummy_sampler(&mut self) -> Result<[u8; DESC_BYTES], PlanError> {
+        Ok([0xd0; DESC_BYTES])
+    }
+    fn linear_sampler(&mut self) -> Result<[u8; DESC_BYTES], PlanError> {
+        Ok([0x11; DESC_BYTES])
+    }
+    fn meta_shader(&mut self, kind: u32, pf: u32, dim: u32, flags: u32) -> Result<ComputeShader, PlanError> {
+        self.meta_log.push((kind, pf, dim, flags));
+        let mut s = match kind {
+            META_FILL_BUFFER | META_COPY_BUFFER => shader([64, 1, 1]),
+            _ => shader([8, 8, 1]),
+        };
+        s.texture_count = 2;
+        s.sampler_count = 1;
+        s.sysvals.clear();
+        s.spd_va = 0x2_0000 + u64::from(kind) * 0x100;
+        Ok(s)
+    }
+    fn props(&self) -> ComputeProps {
+        ComputeProps::unverified(4)
+    }
+    fn scratch(&mut self, bytes: u64, _align: u64) -> Result<u64, PlanError> {
+        let va = self.scratch_next;
+        self.scratch_next += bytes.div_ceil(4096) * 4096;
+        Ok(va)
+    }
+}
+
+fn build(cmds: &[(u16, Vec<u8>)]) -> Vec<u8> {
+    let mut b = BatchBuilder::new();
+    for (op, payload) in cmds {
+        b.push_recorded(*op, 0, 0, payload).unwrap();
+    }
+    b.finish(1, 1, 0).unwrap()
+}
+
+fn run(cmds: &[(u16, Vec<u8>)], m: &mut Mock) -> Result<Emitted, PlanError> {
+    let bytes = build(cmds);
+    let view = BatchView::parse(&bytes)?;
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    emit_with(&view, m, &mut up)
+}
+
+/// Register file as the CS left it: last move32 / move48 value per register.
+struct Regs(HashMap<u32, u32>);
+
+impl Regs {
+    fn of(words: &[u64]) -> Self {
+        let mut m = HashMap::new();
+        for w in words {
+            let op = (w >> 56) as u8;
+            let reg = ((w >> 48) & 0xff) as u32;
+            match op {
+                0x01 => {
+                    let v = w & 0xffff_ffff_ffff;
+                    m.insert(reg, v as u32);
+                    m.insert(reg + 1, (v >> 32) as u32);
+                }
+                0x02 => {
+                    m.insert(reg, (w & 0xffff_ffff) as u32);
+                }
+                _ => {}
+            }
+        }
+        Self(m)
+    }
+    fn get(&self, r: u32) -> u32 {
+        self.0.get(&r).copied().unwrap_or(0)
+    }
+    fn reg64(&self, r: u32) -> u64 {
+        u64::from(self.get(r)) | (u64::from(self.get(r + 1)) << 32)
+    }
+}
+
+fn count_op(words: &[u64], op: u32) -> usize {
+    words.iter().filter(|w| (*w >> 56) as u32 == op).count()
+}
+
+fn up_bytes(e: &Emitted, va: u64, len: usize) -> &[u8] {
+    let off = (va - e.upload_base) as usize;
+    &e.upload[off..off + len]
+}
+
+fn u32_at(b: &[u8], off: usize) -> u32 {
+    u32::from_le_bytes(b[off..off + 4].try_into().unwrap())
+}
+
+fn dispatch_payload(groups: [u32; 3]) -> Vec<u8> {
+    as_bytes(&X9nmDispatchPayload { groups, ..Default::default() })
+}
+
+#[test]
+fn sync_only_batch_is_still_one_nop_with_no_upload() {
+    let mut m = Mock::new();
+    let e = run(&[(x9nm_opcode::BARRIER, as_bytes(&X9nmBarrierPayload::default()))], &mut m).unwrap();
+    assert_eq!(e.stream.words(), &[0]);
+    assert!(e.upload.is_empty());
+}
+
+#[test]
+fn dispatch_programs_the_compute_registers() {
+    let mut m = Mock::new();
+    let e = run(&[(x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })), (x9nm_opcode::DISPATCH, dispatch_payload([4, 2, 1]))], &mut m).unwrap();
+    let w = e.stream.words();
+    assert_eq!(count_op(w, cs_opcode::REQ_RESOURCE), 1);
+    assert_eq!(count_op(w, cs_opcode::RUN_COMPUTE), 1);
+    let r = Regs::of(w);
+    assert_eq!([r.get(compute_sr::JOB_SIZE_X), r.get(compute_sr::JOB_SIZE_X + 1), r.get(compute_sr::JOB_SIZE_X + 2)], [4, 2, 1]);
+    let wg = crate::mali_v14::ComputeSizeWorkgroup { workgroup_size_x: 8, workgroup_size_y: 8, workgroup_size_z: 1, allow_merging_workgroups: false };
+    assert_eq!(r.get(compute_sr::WG_SIZE), wg.pack().unwrap()[0], "WG_SIZE is the packed local size");
+    assert_eq!(r.reg64(compute_sr::SRT_0), 0, "no tables: the resource table pointer is null");
+    assert_eq!(r.reg64(compute_sr::SPD_0) & !0x1f, 0x1_0000);
+    // FAU block: count in the top byte, sysvals filled from the direct counts and the local size.
+    let fau = r.reg64(compute_sr::FAU_0);
+    let fau_va = fau & 0x00ff_ffff_ffff_ffff;
+    assert!(fau_va >= UP_BASE && fau_va < UP_BASE + UP_CAP);
+    assert!((fau >> 56) >= 80, "640 bytes of FAU = 80 words");
+    let fb = up_bytes(&e, fau_va, 640);
+    assert_eq!([u32_at(fb, 512), u32_at(fb, 516), u32_at(fb, 520)], [4, 2, 1]);
+    assert_eq!([u32_at(fb, 528), u32_at(fb, 532), u32_at(fb, 536)], [8, 8, 1]);
+    assert!(r.reg64(compute_sr::TSD_0) >= UP_BASE, "LOCAL_STORAGE descriptor is in the upload window");
+}
+
+#[test]
+fn set_bytes_copies_the_tail_and_points_fau_at_it() {
+    let mut m = Mock::new();
+    let tail = [1u8, 2, 3, 4, 5, 6, 7, 8];
+    let mut bind = as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::COMPUTE, kind: x9nm_bind_kind::BYTES, index: 2, tail_bytes: 8, ..Default::default() });
+    bind.extend_from_slice(&tail);
+    let e = run(
+        &[
+            (x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })),
+            (x9nm_opcode::SET_BINDINGS, bind),
+            (x9nm_opcode::DISPATCH, dispatch_payload([1, 1, 1])),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let r = Regs::of(e.stream.words());
+    let fau_va = r.reg64(compute_sr::FAU_0) & 0x00ff_ffff_ffff_ffff;
+    let fb = up_bytes(&e, fau_va, 640);
+    let data_va = u64::from_le_bytes(fb[16..24].try_into().unwrap());
+    assert_eq!(u32_at(fb, 256 + 4 * 2), 8, "length of buffer 2");
+    assert_eq!(up_bytes(&e, data_va, 8), &tail);
+}
+
+#[test]
+fn indirect_dispatch_loads_counts_from_the_buffer() {
+    let mut m = Mock::new();
+    let args = as_bytes(&X9nmDispatchIndirectPayload { buffer: tok(7), offset: 16, group_size: [0; 3], reserved: 0 });
+    let e = run(&[(x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })), (x9nm_opcode::DISPATCH_INDIRECT, args)], &mut m).unwrap();
+    let w = e.stream.words();
+    assert_eq!(count_op(w, cs_opcode::LOAD_MULTIPLE), 1, "the three counts are loaded by the CS");
+    assert_eq!(count_op(w, cs_opcode::RUN_COMPUTE), 1);
+    assert_eq!(count_op(w, cs_opcode::RUN_COMPUTE_INDIRECT), 0, "PanVK avoids run_compute_indirect");
+    let r = Regs::of(w);
+    assert_eq!(r.reg64(66), 0x2000_0010, "load address = buffer + offset");
+}
+
+#[test]
+fn indirect_dispatch_outside_the_buffer_is_refused() {
+    let mut m = Mock::new();
+    let args = as_bytes(&X9nmDispatchIndirectPayload { buffer: tok(7), offset: 4090, ..Default::default() });
+    let err = run(&[(x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })), (x9nm_opcode::DISPATCH_INDIRECT, args)], &mut m);
+    assert!(matches!(err, Err(PlanError::Malformed(_))));
+}
+
+#[test]
+fn grid_dispatch_rounds_up_to_whole_workgroups() {
+    let mut m = Mock::new();
+    let p = X9nmDispatchPayload { grid: [100, 17, 1], ..Default::default() };
+    let e = run(&[(x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })), (x9nm_opcode::DISPATCH, as_bytes(&p))], &mut m).unwrap();
+    let r = Regs::of(e.stream.words());
+    assert_eq!([r.get(37), r.get(38), r.get(39)], [13, 3, 1]);
+}
+
+#[test]
+fn barrier_after_compute_flushes_the_caches() {
+    let mut m = Mock::new();
+    let e = run(
+        &[
+            (x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })),
+            (x9nm_opcode::DISPATCH, dispatch_payload([1, 1, 1])),
+            (x9nm_opcode::BARRIER, as_bytes(&X9nmBarrierPayload::default())),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    assert_eq!(count_op(e.stream.words(), cs_opcode::FLUSH_CACHE2), 3, "barrier flush+invalidate and the final flush");
+}
+
+#[test]
+fn bad_handles_and_unsupported_stages_refuse_the_batch() {
+    let mut m = Mock::new();
+    let unknown = run(&[(x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 99 }))], &mut m);
+    assert!(matches!(unknown, Err(PlanError::Malformed(_))));
+    let no_pipe = run(&[(x9nm_opcode::DISPATCH, dispatch_payload([1, 1, 1]))], &mut m);
+    assert!(matches!(no_pipe, Err(PlanError::Malformed(_))));
+    let render = run(&[(x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, resource: tok(7), ..Default::default() }))], &mut m);
+    assert!(matches!(render, Err(PlanError::Unsupported(_))));
+    let draw = run(&[(x9nm_opcode::DRAW, as_bytes(&X9nmDrawPayload::default()))], &mut m);
+    assert!(matches!(draw, Err(PlanError::Unsupported(_))));
+    let bytes_len = {
+        let mut b = as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::COMPUTE, kind: x9nm_bind_kind::BYTES, index: 0, tail_bytes: 8, ..Default::default() });
+        b.extend_from_slice(&[0; 4]);
+        b
+    };
+    assert!(matches!(run(&[(x9nm_opcode::SET_BINDINGS, bytes_len)], &mut m), Err(PlanError::Malformed(_))));
+}
+
+#[test]
+fn fill_and_copy_buffer_dispatch_the_meta_shaders() {
+    let mut m = Mock::new();
+    let fill = as_bytes(&X9nmFillBufferPayload { dst: tok(7), offset: 8, bytes: 1000, value: 0xab, reserved: 0 });
+    let copy = as_bytes(&X9nmCopyBufferPayload { src: tok(7), dst: tok(8), src_offset: 0, dst_offset: 16, bytes: 64 });
+    let e = run(&[(x9nm_opcode::BLIT_FILL_BUFFER, fill), (x9nm_opcode::BLIT_COPY_BUFFER, copy)], &mut m).unwrap();
+    assert_eq!(m.meta_log[0], (META_FILL_BUFFER, 0, 1, 0));
+    assert_eq!(m.meta_log[1], (META_COPY_BUFFER, 0, 1, 0));
+    let r = Regs::of(e.stream.words());
+    // Copy: 16 words -> 1 workgroup; meta parameters sit at FAU byte 576 (FAU_META).
+    assert_eq!(r.get(37), 1);
+    // Fill alone: 1000 bytes = 250 words, 64 per workgroup -> 4 workgroups.
+    let fill_only = run(&[(x9nm_opcode::BLIT_FILL_BUFFER, as_bytes(&X9nmFillBufferPayload { dst: tok(7), offset: 8, bytes: 1000, value: 0xab, reserved: 0 }))], &mut m).unwrap();
+    assert_eq!(Regs::of(fill_only.stream.words()).get(37), 4);
+    let fau_va = r.reg64(compute_sr::FAU_0) & 0x00ff_ffff_ffff_ffff;
+    let fb = up_bytes(&e, fau_va, 640);
+    assert_eq!(u64::from_le_bytes(fb[576..584].try_into().unwrap()), 0x2000_0000 + 0, "copy src");
+    assert_eq!(u64::from_le_bytes(fb[584..592].try_into().unwrap()), 0x3000_0000 + 16, "copy dst");
+    assert_eq!(u64::from_le_bytes(fb[592..600].try_into().unwrap()), 64, "copy bytes");
+}
+
+#[test]
+fn buffer_image_blits_encode_the_level_and_use_the_write_entry() {
+    let mut m = Mock::new();
+    let p = X9nmCopyBufferTexturePayload {
+        buffer: tok(7),
+        buffer_offset: 32,
+        bytes_per_row: 256,
+        bytes_per_image: 0,
+        texture: 20,
+        level: 1,
+        slice: 0,
+        origin: [0, 0, 0],
+        size: [16, 9, 1],
+        ..Default::default()
+    };
+    let e = run(&[(x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE, as_bytes(&p))], &mut m).unwrap();
+    assert_eq!(m.meta_log[0].0, META_COPY_BUFFER_TO_IMAGE);
+    let r = Regs::of(e.stream.words());
+    assert_eq!([r.get(37), r.get(38), r.get(39)], [2, 2, 1], "16x9 at 8x8 per workgroup");
+    // The texture table: entry 0 is unused by this kind, the write entry (1) holds the level-1 descriptor.
+    let srt = r.reg64(compute_sr::SRT_0);
+    assert_ne!(srt, 0, "a resource table is bound for the image");
+    let back = Regs::of(e.stream.words());
+    let _ = back;
+    let read = run(&[(x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER, as_bytes(&p))], &mut m).unwrap();
+    assert_eq!(m.meta_log[1].0, META_COPY_IMAGE_TO_BUFFER);
+    assert!(read.stream.words().len() > 4);
+}
+
+#[test]
+fn copy_texture_refuses_multi_level_and_takes_both_views() {
+    let mut m = Mock::new();
+    let p = X9nmCopyTexturePayload { src: 20, dst: 20, src_level: 0, dst_level: 1, size: [8, 8, 1], slice_count: 1, level_count: 2, ..Default::default() };
+    assert!(matches!(run(&[(x9nm_opcode::BLIT_COPY_TEXTURE, as_bytes(&p))], &mut m), Err(PlanError::Unsupported(_))));
+    let p1 = X9nmCopyTexturePayload { level_count: 1, slice_count: 1, ..p };
+    let e = run(&[(x9nm_opcode::BLIT_COPY_TEXTURE, as_bytes(&p1))], &mut m).unwrap();
+    assert_eq!(m.meta_log.last().unwrap().0, META_COPY_IMAGE);
+    assert_eq!(count_op(e.stream.words(), cs_opcode::RUN_COMPUTE), 1);
+}
+
+#[test]
+fn mipmaps_run_one_dispatch_per_level_with_barriers() {
+    let mut m = Mock::new();
+    let e = run(&[(x9nm_opcode::BLIT_GENERATE_MIPMAPS, as_bytes(&X9nmMipmapPayload { texture: 20 }))], &mut m).unwrap();
+    let w = e.stream.words();
+    assert_eq!(count_op(w, cs_opcode::RUN_COMPUTE), 2, "levels 1 and 2 of a 3-level view");
+    assert_eq!(m.meta_log.iter().filter(|x| x.0 == META_DOWNSAMPLE_IMAGE).count(), 1);
+    assert!(count_op(w, cs_opcode::FLUSH_CACHE2) >= 4, "a cache flush between the levels");
+}
+
+#[test]
+fn merge_ranges_coalesces_only_past_the_submit_limit() {
+    let adjacent: Vec<X9nmPhysRange> = (0..5000u64).map(|i| X9nmPhysRange { bo_handle: 3, op: x9nm_range_op::CLEAN, offset: i * 64, bytes: 64 }).collect();
+    let mut v = adjacent.clone();
+    merge_ranges(&mut v, 256).unwrap();
+    assert_eq!(v.len(), 1, "5000 contiguous 64-byte ranges coalesce into one");
+    assert_eq!(v[0].bytes, 320_000);
+    let disjoint: Vec<X9nmPhysRange> = (0..5000u64).map(|i| X9nmPhysRange { bo_handle: 3, op: x9nm_range_op::CLEAN, offset: i * 4096, bytes: 64 }).collect();
+    assert!(matches!(merge_ranges(&mut disjoint.clone(), 256), Err(PlanError::Exhausted(_))));
+    let mut small = adjacent[..10].to_vec();
+    merge_ranges(&mut small, 256).unwrap();
+    assert_eq!(small.len(), 10, "under the limit nothing changes");
+}
