@@ -316,7 +316,7 @@ fn display_fence_is_published_when_queued_not_when_complete() {
     assert_eq!(unsafe { x9nm_fence_wait(dev, t2, 0) }, OK);
     assert_eq!(unsafe { x9nm_present_queue(dev, &payload(&s, 2), t2, PATH_RESOLVE, &mut res) }, OK);
     assert_eq!(res.status, STATUS_QUEUED);
-    assert_eq!(k.lock().unwrap().presents[1].submission_id, k.lock().unwrap().next_submission);
+    { let g = k.lock().unwrap(); assert_eq!(g.presents[1].submission_id, g.next_submission); }
     k.lock().unwrap().flipped = 2;
     let st = stats(dev);
     assert_eq!((st.zero_copy, st.resolved, st.queued, st.dropped_failed, st.display_fence, st.display_gpu_timestamp), (1, 1, 2, 0, 2, 4242));
