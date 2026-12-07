@@ -15,7 +15,7 @@
   "invariants": [
     "Operations 0..14 are unchanged and keep abi=1 in their records; a v2 kernel still accepts every v1 client byte-for-byte.",
     "v2 records carry abi=2; a v1 kernel answers kIOReturnUnsupported (unknown selector) and the frontend stays on the v1 path.",
-    "SubmitPlan maintains only the listed X9nmPhysRange entries; an empty list means no CPU cache maintenance for that submission.",
+    "SubmitPlan cleans every listed X9nmPhysRange CLEAN range precisely (x9dc deferred records); until the kernel's per-job cache walk is retired the walk still runs as well, so a plan gets at least the listed maintenance, never less. SubmitPlan replies with the v1 X9RenderCompletion of its inner submission.",
     "Uncertain hardware failures keep MCU/AS/DMA/power references exactly as v1 does (unchanged iron rule).",
     "QueryCaps2 reports measured capabilities only; afbc_scanout stays 0 until hardware tests prove it."
   ],

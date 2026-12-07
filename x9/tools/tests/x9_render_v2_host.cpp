@@ -28,9 +28,14 @@ struct IOExternalMethodArguments {
 #define X9_RENDER_KERNEL_MAPPINGS 8192u
 struct X9RenderContext { task_t owner; uint64_t completed_submission; };
 struct X9RenderResource { uint32_t handle; };
-struct Engine { IOReturn (*timestamp)(uint64_t *); };
+struct Engine { IOReturn (*timestamp)(uint64_t *); IOReturn (*cache_defer)(X9RenderContext *, const X9RenderCacheRequest *); };
 static IOReturn ts(uint64_t *t) { *t = 777; return 0; }
-static Engine engine = {ts};
+static std::vector<X9RenderCacheRequest> deferred;
+static IOReturn defer(X9RenderContext *, const X9RenderCacheRequest *q) {
+    if ((q->offset | q->bytes) & 255) return kIOReturnBadArgument;
+    deferred.push_back(*q); return kIOReturnSuccess;
+}
+static Engine engine = {ts, defer};
 static Engine *render_engine = &engine;
 static bool caps_ready = true;
 static bool render_caps_ready(X9RenderCaps *c) { bzero(c, sizeof(*c)); c->tiler_features = 0x809; c->afbc_features = 3; return caps_ready; }
@@ -40,6 +45,8 @@ static bool sweet_surface_task_mapping(task_t t, uint32_t id, uint64_t *b, uint6
     *b = mapped_base; *l = mapped_len; return true;
 }
 static bool sweet_surface_gpu_needs_clean(uint32_t, uint32_t *seed) { *seed = 41; return true; }
+static uint32_t sweet_x9_render_group_mode(void) { return 1; }
+static uint64_t sweet_x9_render_tiler_heap_limit(void) { return 256ull << 20; }
 static int render_v2_copyin(uint64_t uaddr, void *k, size_t n) { if (!uaddr) return 14; memcpy(k, (const void *)uaddr, n); return 0; }
 
 struct Client {
@@ -71,7 +78,7 @@ int main() {
     // QUERY_CAPS2
     X9RenderCaps2 caps2;
     CHECK(call<int, X9RenderCaps2>(c, X9_RENDER_OPERATION_V2_QUERY_CAPS2, nullptr, &caps2) == kIOReturnSuccess);
-    CHECK(caps2.abi == 2 && caps2.bytes == 64 && caps2.tiler_features == 0x809 && caps2.group_mode == 0 && caps2.max_ranges == 0);
+    CHECK(caps2.abi == 2 && caps2.bytes == 64 && caps2.tiler_features == 0x809 && caps2.group_mode == 1 && caps2.tiler_heap_global_limit == (256ull << 20) && caps2.max_ranges == 4096 && caps2.max_dependencies == 0);
     caps_ready = false;
     CHECK(call<int, X9RenderCaps2>(c, X9_RENDER_OPERATION_V2_QUERY_CAPS2, nullptr, &caps2) == kIOReturnNotReady);
     caps_ready = true;
@@ -103,9 +110,29 @@ int main() {
     CHECK(tr.completed_value == 12 && tr.gpu_timestamp == 777);
     tq.op = X9_RENDER_TIMELINE_OP_WAIT;
     CHECK(call(c, X9_RENDER_OPERATION_V2_FENCE_TIMELINE, &tq, &tr) == kIOReturnUnsupported);
-    // later phases
+    // SUBMIT_PLAN: ranges -> deferred cleans, streams -> v1 submission
+    struct R { uint32_t handle, op; uint64_t offset, bytes; } ranges[3] = {{5, 1, 0, 512}, {6, 2, 256, 256}, {7, 3, 4096, 256}};
     X9RenderSubmitPlan plan{};
-    CHECK(call<X9RenderSubmitPlan, int>(c, X9_RENDER_OPERATION_V2_SUBMIT_PLAN, &plan, nullptr) == kIOReturnUnsupported);
+    plan.abi = 2; plan.group = 1; plan.stream_count = 2; plan.submission_id = 13;
+    plan.streams[0] = {0, 0, 0x10000, 64}; plan.streams[1] = {1, 0, 0x20000, 128};
+    plan.range_table = (uint64_t)(uintptr_t)ranges; plan.range_count = 3; plan.timeline_value = 13;
+    X9RenderCompletion done;
+    X9RenderSubmission sub;
+    IOExternalMethodArguments pa = {&plan, sizeof(plan), &done, sizeof(done)};
+    CHECK(c.submit_plan_prepare(&pa, &sub) == kIOReturnSuccess);
+    CHECK(deferred.size() == 2 && deferred[0].handle == 5 && deferred[0].operation == (X9RenderClean | X9RenderDefer) && deferred[1].handle == 7 && deferred[1].offset == 4096);
+    CHECK(sub.abi == 1 && sub.group == 1 && sub.stream_count == 2 && sub.submission_id == 13 && sub.streams[1].index == 1 && sub.streams[1].gpu_address == 0x20000 && sub.streams[1].bytes == 128);
+    X9RenderSubmitPlan bp = plan; bp.dependency_count = 1;
+    IOExternalMethodArguments ba = {&bp, sizeof(bp), &done, sizeof(done)};
+    CHECK(c.submit_plan_prepare(&ba, &sub) == kIOReturnBadArgument);
+    bp = plan; bp.timeline_value = 12; CHECK(c.submit_plan_prepare(&ba, &sub) == kIOReturnBadArgument);
+    bp = plan; bp.range_table = 0; CHECK(c.submit_plan_prepare(&ba, &sub) == kIOReturnBadArgument);
+    ranges[0].offset = 8; CHECK(c.submit_plan_prepare(&pa, &sub) == kIOReturnBadArgument);   // misaligned clean
+    ranges[0].offset = 0; ranges[1].op = 4; CHECK(c.submit_plan_prepare(&pa, &sub) == kIOReturnBadArgument);
+    ranges[1].op = 2;
+    IOExternalMethodArguments na = {&plan, sizeof(plan), nullptr, 0};
+    CHECK(c.submit_plan_prepare(&na, &sub) == kIOReturnBadArgument);   // output is the v1 completion
+    CHECK(call<X9RenderSubmitPlan, int>(c, X9_RENDER_OPERATION_V2_SUBMIT_PLAN, &plan, nullptr) == kIOReturnUnsupported);   // never through the locked op path
     // wrong record sizes
     IOExternalMethodArguments a = {&q, 8, &root, sizeof(root)};
     CHECK(c.operation_v2(X9_RENDER_OPERATION_V2_IMPORT_IOSURFACE_ROOT, &a) == kIOReturnBadArgument);

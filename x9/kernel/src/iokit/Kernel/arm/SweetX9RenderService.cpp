@@ -12,6 +12,8 @@
 extern "C" int kernel_sysctlbyname(const char *name,void *oldp,size_t *oldlenp,void *newp,size_t newlen);
 extern "C" int sweet_x9_arg(const char *name, int def);
 extern "C" int render_v2_copyin(uint64_t uaddr, void *kaddr, size_t len) __asm__("_copyin");
+extern "C" uint32_t sweet_x9_render_group_mode(void);        /* SweetX9RenderEngine.inc */
+extern "C" uint64_t sweet_x9_render_tiler_heap_limit(void);
 #include <kern/clock.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
@@ -850,6 +852,14 @@ public:
    IOLockUnlock(context->lock);
    if(!ok)return disabled?kIOReturnNotReady:kIOReturnBadArgument;
    return render_engine->fence_wait(context,&request,(X9RenderCompletion *)args->structureOutput);
+  }
+  if(selector==X9_RENDER_OPERATION_V2_SUBMIT_PLAN) {
+   /* v2 SubmitPlan: ranges -> x9dc deferred cleans, streams -> the unchanged v1 submission
+    * (SubmitAsync when the engine has it, else the synchronous Submit). SweetX9RenderV2.inc. */
+   X9RenderSubmission inner;IOReturn kr=submit_plan_prepare(args,&inner);
+   if(kr!=kIOReturnSuccess)return kr;
+   IOExternalMethodArguments v1=*args;v1.structureInput=&inner;v1.structureInputSize=sizeof(inner);
+   return externalMethod(render_engine->submit_async?X9RenderSubmitAsync:X9RenderSubmit,&v1,nullptr,nullptr,nullptr);
   }
   if(selector==X9RenderSubmitAsync&&!context->scope_only&&context->submit_lock&&render_engine->submit_async_try&&
      render_engine->async_wait_room&&render_engine->async_lockfree&&render_engine->async_lockfree()) {

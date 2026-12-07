@@ -265,6 +265,48 @@ static bool render_steal_enabled() {
  if(mode<0){mode=sweet_x9_arg("x9cs",1)==1?1:0;IOLog("X9 RENDER SLOT: CSG slot steal %s (x9cs)\n",mode?"ON":"off");}
  return mode==1;
 }
+/*
+ * NativeMetal V2 group lease (x9_group_lease; default ON only with x9_metal_native=1,
+ * x9_group_lease=0 restores the held model above). Held model: a new group takes a CSG
+ * slot at creation (stealing an idle one), so creation fails when nothing can be stolen.
+ * Lease model: a group is created WITHOUT a slot (never configured, nothing saved) and
+ * leases one at its first submit through the same render_slot_acquire/bind path a stolen
+ * group uses to come back; jobs are serialized under the owner lock, so a client beyond
+ * the 8 hardware slots waits behind the running job instead of failing. Uncertain groups
+ * are never victims (iron rule unchanged). Requires x9cs (the steal machinery).
+ */
+static bool render_lease_enabled() {
+ static int mode=-1;
+ if(mode<0) {
+  const int dflt=sweet_x9_arg("x9_metal_native",0)==1?1:0;
+  mode=(sweet_x9_arg("x9_group_lease",dflt)==1&&render_steal_enabled())?1:0;
+  IOLog("X9 RENDER LEASE: group lease %s (x9_group_lease, default %d; x9cs=%u)\n",mode?"ON":"off (held model)",dflt,render_steal_enabled());
+ }
+ return mode==1;
+}
+/*
+ * Global tiler heap limit (x9_tiler_heap_mb; default 256 with x9_metal_native=1, else 0 = off;
+ * nonzero values clamped 16..1024). The tiler heaps are client BOs; each group declares its
+ * heap size at creation. The sum of the declared sizes of live groups across every context
+ * stays under the limit: a group that would cross it is refused with kIOReturnNoMemory
+ * (recoverable, nothing allocated). Off by default on the legacy line: PanVK declares
+ * 2 MiB x 64 chunks = 128 MiB per queue, so a 256 MiB cap would refuse its third client.
+ * Under the render owner lock.
+ */
+static uint64_t render_tiler_heap_total;
+static uint64_t render_tiler_heap_limit() {   /* 0: no limit */
+ static int64_t limit=-1;
+ if(limit<0) {
+  int mb=sweet_x9_arg("x9_tiler_heap_mb",sweet_x9_arg("x9_metal_native",0)==1?256:0);
+  if(mb<=0)mb=0;else if(mb<16)mb=16;else if(mb>1024)mb=1024;
+  limit=(int64_t)mb<<20;
+  if(mb)IOLog("X9 RENDER TILER: global tiler heap limit %d MiB (x9_tiler_heap_mb)\n",mb);
+  else IOLog("X9 RENDER TILER: global tiler heap limit off (x9_tiler_heap_mb=0 or legacy line)\n");
+ }
+ return (uint64_t)limit;
+}
+extern "C" uint64_t sweet_x9_render_tiler_heap_limit(void){return render_tiler_heap_limit();}
+extern "C" uint32_t sweet_x9_render_group_mode(void){return render_lease_enabled()?1u:0u;}
 static bool render_group_save(RenderKernelGroup *v) {
  auto &slot=resident->slots[v->slot];
  const uint32_t bytes=slot.access.interface.suspend_bytes;
@@ -478,17 +520,28 @@ static IOReturn render_create_group(X9RenderContext *c,const X9RenderGroup *requ
  if(p->next_group==UINT32_MAX)return kIOReturnNoResources;
  unsigned entry=0;while(entry<8&&p->groups[entry])entry++;
  if(entry==8)return kIOReturnNoResources;
- bool reuse=false;
- const int acquired=render_slot_acquire(c,&reuse);
- if(acquired<0) {
+ const uint64_t heap_limit=render_tiler_heap_limit();
+ if(heap_limit&&(request->tiler_heap_bytes>heap_limit||render_tiler_heap_total>heap_limit-request->tiler_heap_bytes)) {
   static unsigned told;
-  if(++told<=8||told%64==0)IOLog("X9 RENDER SLOT: no CSG slot for a new group (steals=%llu steal_fail=%llu x9cs=%u)\n",
-   render_steals,render_steal_fail,render_steal_enabled());
-  return kIOReturnNoResources;
+  if(++told<=8||told%64==0)IOLog("X9 RENDER TILER: group refused: heap %llu KiB would exceed the global limit (live %llu of %llu KiB)\n",
+   request->tiler_heap_bytes>>10,render_tiler_heap_total>>10,heap_limit>>10);
+  return kIOReturnNoMemory;
  }
- const unsigned slot=(unsigned)acquired;
+ bool reuse=false;
+ const bool lease=render_lease_enabled();
+ unsigned slot=0;
+ if(!lease) {
+  const int acquired=render_slot_acquire(c,&reuse);
+  if(acquired<0) {
+   static unsigned told;
+   if(++told<=8||told%64==0)IOLog("X9 RENDER SLOT: no CSG slot for a new group (steals=%llu steal_fail=%llu x9cs=%u)\n",
+    render_steals,render_steal_fail,render_steal_enabled());
+   return kIOReturnNoResources;
+  }
+  slot=(unsigned)acquired;
+ }
  auto *g=(RenderKernelGroup *)IOMallocZero(sizeof(RenderKernelGroup));
- if(!g){render_slot_giveback(slot,reuse);return kIOReturnNoMemory;}
+ if(!g){if(!lease)render_slot_giveback(slot,reuse);return kIOReturnNoMemory;}
  g->slot=slot;g->request=*request;g->request.handle=++p->next_group;g->ctx=c;g->last_use=mach_absolute_time();
  g->va_index=render_steal_enabled()?entry:slot;
  p->groups[entry]=g;
@@ -511,21 +564,28 @@ static IOReturn render_create_group(X9RenderContext *c,const X9RenderGroup *requ
   if(x9_render_vm_map_kernel(c->page_table,&mapping)!=kIOReturnSuccess)goto allocation_failure;
   g->mapped[i]=true;render_storage_clean(r);
  }
- {
+ if(!lease) {
   IOReturn kr=render_group_bind(c,g,slot,reuse);
   if(kr!=kIOReturnSuccess) {
    IOLog("X9 RENDER SLOT: bind group=%u slot=%u reuse=%u kr=%x uncertain=%u\n",g->request.handle,slot,reuse,kr,g->control.uncertain);
    if(g->control.uncertain){resident->uncertain=true;c->disabled=true;return kr;}
    goto allocation_failure;
   }
+ }else {
+  /* Leased: no slot until the first submit (render_submit_publish rebinds !bound groups). */
+  g->bound=false;g->saved_valid=false;
+  static unsigned told;
+  if(++told<=16||told%256==0)IOLog("X9 RENDER LEASE: group=%u created without a slot;leases one at first submit\n",g->request.handle);
  }
+ render_tiler_heap_total+=g->request.tiler_heap_bytes;
  *reply=g->request;return kIOReturnSuccess;
 allocation_failure:
  if(!render_drop_storage(c,g)){c->disabled=true;return kIOReturnIOError;}
- render_slot_giveback(slot,reuse);
+ if(!lease)render_slot_giveback(slot,reuse);
  p->groups[entry]=nullptr;IOFree(g,sizeof(*g));return kIOReturnNoMemory;
 }
 static void render_group_free(RenderKernelContext *p,RenderKernelGroup *g) {
+ render_tiler_heap_total-=g->request.tiler_heap_bytes<=render_tiler_heap_total?g->request.tiler_heap_bytes:render_tiler_heap_total;
  for(auto &entry:p->groups)if(entry==g){entry=nullptr;break;}
  for(auto &owner:render_slot_groups)if(owner==g)owner=nullptr;
  if(g->saved)IOFree(g->saved,g->saved_bytes);

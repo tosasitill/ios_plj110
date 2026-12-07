@@ -6,7 +6,9 @@
  *
  * Phase 2 (this file):
  *  - QUERY_CAPS2: what the v2 kernel provides. Fields of later phases report 0 until they land
- *    (group_mode 0 = held CSG model, no global tiler limit, no SubmitPlan ranges/dependencies).
+ *    group_mode: 1 = group lease (x9_group_lease), 0 = held CSG model; tiler_heap_global_limit is the
+ *    engine's x9_tiler_heap_mb limit on the declared heaps of all live groups (0 = no limit); no SubmitPlan
+ *    ranges/dependencies yet.
  *  - IMPORT_IOSURFACE_ROOT: the IOSurface root BO. Only a surface the CALLING task has mapped
  *    (sweet_surface_task_mapping) can be imported; the import is the exact whole client mapping and
  *    runs the unchanged ImportHost path (budget, headroom, wiring, x9lc seed link), then reports the
@@ -16,10 +18,52 @@
  *    BO of this kernel is resident (no GPU paging), so commit pins nothing extra; the generation is
  *    echoed for the frontend's set bookkeeping.
  *  - FENCE_TIMELINE QUERY: completed submission of this context plus a GPU timestamp.
- * SUBMIT_PLAN (Phase 4) and ALLOC_SCANOUT (Phase 5): kIOReturnUnsupported until they land. */
+ *  - SUBMIT_PLAN (handled in externalMethod, outside the context lock, via submit_plan_prepare):
+ *    the plan's CLEAN / CLEAN_INVALIDATE ranges become x9dc deferred clean records
+ *    (render_engine->cache_defer) and the streams become an unchanged v1 submission routed to
+ *    SubmitAsync when available, else the synchronous Submit. The kernel's existing per-job cache
+ *    walk still runs for everything else, so a plan gets the listed maintenance plus the
+ *    conservative walk: more maintenance than listed, never less. No dependencies (max 0); the
+ *    context's single timeline is the submission sequence (timeline_id 0, value 0 or == id).
+ *    Output: the v1 X9RenderCompletion of the inner submission.
+ * ALLOC_SCANOUT (Phase 5): kIOReturnUnsupported until it lands. */
 #ifndef X9_RENDER_V2_INC
 #define X9_RENDER_V2_INC 1
 #endif
+
+ /* Kernel mirror of X9nmPhysRange (resource_contract.schema). */
+ struct X9RenderPlanRange { uint32_t handle,op; uint64_t offset,bytes; };
+ static_assert(sizeof(X9RenderPlanRange)==24,"X9nmPhysRange layout");
+ static constexpr uint32_t render_v2_max_ranges=4096;
+ /* SUBMIT_PLAN, part 1: validate the plan, queue its clean ranges, build the v1 submission. No
+  * lock needed: cache_defer only appends to the engine's per-context list under its leaf lock,
+  * and the v1 path re-validates the submission (stream mappings, sequence) under its own locks. */
+ IOReturn submit_plan_prepare(IOExternalMethodArguments *a,X9RenderSubmission *out) {
+  if(a->structureInputSize!=sizeof(X9RenderSubmitPlan)||a->structureOutputSize!=sizeof(X9RenderCompletion))return kIOReturnBadArgument;
+  X9RenderSubmitPlan p;memcpy(&p,a->structureInput,sizeof(p));
+  if(p.abi!=X9_RENDER_ABI_V2||p.flags||!p.group||!p.stream_count||p.stream_count>X9_RENDER_MAX_STREAMS||!p.submission_id||
+     p.dependency_count||p.dependency_table||p.timeline_id||(p.timeline_value&&p.timeline_value!=p.submission_id)||
+     p.range_count>render_v2_max_ranges||(p.range_count&&!p.range_table)||(!p.range_count&&p.range_table))return kIOReturnBadArgument;
+  X9RenderPlanRange chunk[32];
+  for(uint32_t done=0;done<p.range_count;) {
+   const uint32_t n=p.range_count-done<32?p.range_count-done:32;
+   if(render_v2_copyin(p.range_table+(uint64_t)done*sizeof(X9RenderPlanRange),chunk,n*sizeof(X9RenderPlanRange)))return kIOReturnBadArgument;
+   for(uint32_t i=0;i<n;i++) {
+    const auto &r=chunk[i];
+    if(!r.op||r.op>3||!r.handle||!r.bytes)return kIOReturnBadArgument;
+    if(!(r.op&1u))continue;              /* INVALIDATE only: the post-job walk covers GPU writes */
+    if(!render_engine->cache_defer)continue;   /* no x9dc: the pre-job walk covers it */
+    X9RenderCacheRequest q={X9_RENDER_ABI,r.handle,X9RenderClean|X9RenderDefer,0,r.offset,r.bytes};
+    IOReturn kr=render_engine->cache_defer(context,&q);
+    if(kr==kIOReturnBadArgument)return kr;  /* misaligned range: the client's plan is wrong */
+   }
+   done+=n;
+  }
+  bzero(out,sizeof(*out));
+  out->abi=X9_RENDER_ABI;out->group=p.group;out->stream_count=p.stream_count;out->submission_id=p.submission_id;
+  for(uint32_t i=0;i<p.stream_count;i++)out->streams[i]={p.streams[i].index,0,p.streams[i].gpu_address,p.streams[i].bytes};
+  return kIOReturnSuccess;
+ }
 
  IOReturn operation_v2(uint32_t selector,IOExternalMethodArguments *a) {
   if(selector==X9_RENDER_OPERATION_V2_QUERY_CAPS2) {
@@ -31,9 +75,11 @@
    caps2.streams_per_group=X9_RENDER_MAX_STREAMS;
    caps2.tiler_features=caps.tiler_features;caps2.afbc_features=caps.afbc_features;
    caps2.afbc_scanout=0;          /* not confirmed for the display path (Phase 5) */
-   caps2.group_mode=0;            /* held CSG model; lease model is Phase 4 */
+   caps2.group_mode=sweet_x9_render_group_mode();
+   caps2.tiler_heap_global_limit=sweet_x9_render_tiler_heap_limit();
    caps2.timeline_count=1;        /* one submission timeline per context */
    caps2.residency_sets=1;        /* RESIDENCY_COMMIT validates; nothing pages */
+   caps2.max_ranges=render_v2_max_ranges;caps2.max_dependencies=0;
    memcpy(a->structureOutput,&caps2,sizeof(caps2));
    return kIOReturnSuccess;
   }
