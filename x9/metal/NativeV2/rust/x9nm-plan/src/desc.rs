@@ -469,6 +469,12 @@ pub fn texture_footprint(v: &TextureViewDesc) -> Result<u64, PlanError> {
     v.byte_offset.checked_add(tex.size).ok_or(PlanError::InvalidArgument("view byte offset"))
 }
 
+/// True for a depth or stencil pixel format: such a view is a render attachment only (no sampled
+/// TEXTURE descriptor; the emitter reads its plane through the texture layout).
+pub fn attachment_only_format(pixel_format: u32) -> bool {
+    formats::lookup(pixel_format).is_some_and(|f| f.is_depth() || f.is_stencil())
+}
+
 /// Bytes of the plane array the TEXTURE descriptor points at (validates the view).
 pub fn texture_payload_bytes(v: &TextureViewDesc) -> Result<u64, PlanError> {
     Ok(resolve(v)?.plane_count() * DESC_BYTES as u64)

@@ -1295,3 +1295,5 @@ mod record_tests;
 
 #[cfg(test)]
 mod emit_tests;
+#[cfg(test)]
+mod render_tests;

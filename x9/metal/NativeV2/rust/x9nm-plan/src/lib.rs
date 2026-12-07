@@ -29,6 +29,7 @@ mod formats_v14;
 pub mod mali_v14;
 pub mod pipeline;
 pub mod resource;
+pub mod render;
 pub mod ring;
 pub mod upload;
 pub mod va;

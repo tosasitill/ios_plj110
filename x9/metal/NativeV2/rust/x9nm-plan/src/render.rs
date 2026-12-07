@@ -1,0 +1,767 @@
+// SPDX-License-Identifier: MIT
+//! Render passes without draws, lowered the way PanVK v14 CSF does a pass with load/clear/store
+//! and no draw calls (panvk_vX_cmd_draw.c: get_fb_descs, init_layer_fragment_state,
+//! issue_fragment_jobs; lib/pan_desc.c and lib/pan_fb.c: RENDER_TARGET, ZS_CRC_EXTENSION, tile size).
+//!
+//! Everything here is pure: the emitter resolves the attachments to [`Plane`]s, [`encode_pass`]
+//! produces the per-layer framebuffer descriptor bytes and the fragment staging registers, and
+//! [`emit_fragment`] writes the RUN_FRAGMENT2 stream. A pass without draws has no tiler work, so the
+//! framebuffer's tiler pointer is 0 (clear jobs in PanVK do the same). Clears are clean-tile writes:
+//! the tile buffer is filled with the clear colour by the fragment job itself.
+//!
+//! Refused (PlanError::Unsupported, the whole batch): LOAD (preserve) because the preload shader is
+//! not a meta kind of contract section 4; multisampled attachments; layered targets; the combined
+//! depth/stencil format (its stencil plane split is not lowered); STORE_AND_MULTISAMPLE_RESOLVE;
+//! explicit tile sizes. Pure-stencil passes are refused as well.
+//!
+//! Hardware values not yet measured on X9 are listed in NV/docs/emitter.md (TileBudget, the
+//! sample-position pointer, the absent FINISH_FRAGMENT).
+
+use crate::cs::{Cs, SB_MASK_ITER0};
+use crate::mali_v14::enums::*;
+use crate::mali_v14::*;
+use crate::{MtlFormat, PlanError};
+
+/// MTLLoadAction values.
+pub mod load {
+    pub const DONT_CARE: u32 = 0;
+    pub const LOAD: u32 = 1;
+    pub const CLEAR: u32 = 2;
+}
+
+/// MTLStoreAction values.
+pub mod store {
+    pub const DONT_CARE: u32 = 0;
+    pub const STORE: u32 = 1;
+    pub const MULTISAMPLE_RESOLVE: u32 = 2;
+    pub const STORE_AND_MULTISAMPLE_RESOLVE: u32 = 3;
+}
+
+/// Metal pixel formats of the depth/stencil attachments this lowering accepts.
+pub mod mtl_zs {
+    pub const DEPTH16_UNORM: u32 = 250;
+    pub const DEPTH32_FLOAT: u32 = 252;
+    pub const STENCIL8: u32 = 253;
+    pub const DEPTH32_FLOAT_STENCIL8: u32 = 260;
+}
+
+/// Tile-buffer budget of the device: the optimal sizes of PanVK (pan_query_optimal_tib_size and
+/// pan_query_optimal_z_tib_size: the model's tile-buffer size halved for pipelining on arch > 6).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileBudget {
+    pub rt_bytes: u32,
+    pub z_bytes: u32,
+}
+
+impl TileBudget {
+    /// Placeholder until the X9 pan_model tile-buffer sizes are measured (16 KiB colour, 8 KiB z,
+    /// halved). Tile sizes derived from it are unverified on hardware.
+    pub const UNVERIFIED: TileBudget = TileBudget { rt_bytes: 8 << 10, z_bytes: 4 << 10 };
+}
+
+/// Largest effective tile on arch 10..14 (pan_max_effective_tile_size).
+pub const MAX_TILE_PX: u32 = 32 * 32;
+/// Colour buffer allocations are 1 KiB aligned (FLAGS_1 color_buffer_allocation granularity).
+pub const TILE_ALLOC_ALIGN: u32 = 1024;
+/// Largest framebuffer edge the descriptors take (Mali FRAME_SIZE is 16 bits per axis, AFBC-free).
+pub const MAX_FRAME_EDGE: u32 = 16384;
+/// Size of the per-layer framebuffer header (panvk_fb_layer_state, aligned to 64).
+pub const LAYER_STATE_BYTES: u64 = 64;
+pub const DESC_BYTES: u64 = 64;
+/// Null render target: R8G8B8A8 internal format (panvk: MALI_COLOR_BUFFER_INTERNAL_FORMAT_R8G8B8A8).
+const NULL_RT_INTERNAL_FORMAT: u32 = color_buffer_internal_format::R8G8B8A8;
+
+fn ceil_log2(x: u32) -> u32 {
+    if x <= 1 {
+        0
+    } else {
+        32 - (x - 1).leading_zeros()
+    }
+}
+
+/// Tile size of a pass (pan_select_fb_tile_size).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TileLayout {
+    pub tile_px: u32,
+    /// Colour tile-buffer bytes the fragment job allocates (FLAGS_1 color_buffer_allocation).
+    pub rt_alloc_bytes: u32,
+}
+
+/// Selects the tile size from the summed tile-buffer bytes per pixel of the colour targets
+/// (pan_format_tib_size), the sample count and the device budget.
+pub fn select_tile(tib_bytes_per_sa: u32, samples: u32, b: TileBudget) -> Result<TileLayout, PlanError> {
+    if samples == 0 {
+        return Err(PlanError::InvalidArgument("sample count"));
+    }
+    let rt_per_px = tib_bytes_per_sa.checked_mul(samples).ok_or(PlanError::Exhausted("tile buffer bytes"))?;
+    let z_per_px = 4 * samples;
+    let mut tile = (b.rt_bytes >> ceil_log2(rt_per_px)).min(b.z_bytes >> ceil_log2(z_per_px));
+    // Pipelining is disabled when the optimistic half of the budget is too small for a tile.
+    if tile < 4 * 4 {
+        tile *= 2;
+    }
+    tile = tile.min(MAX_TILE_PX);
+    if !tile.is_power_of_two() || tile < 4 * 4 {
+        return Err(PlanError::Exhausted("tile too small for the colour targets"));
+    }
+    let alloc = (rt_per_px * tile).div_ceil(TILE_ALLOC_ALIGN) * TILE_ALLOC_ALIGN;
+    if alloc > 2 * b.rt_bytes {
+        return Err(PlanError::Exhausted("tile colour buffer over the budget"));
+    }
+    Ok(TileLayout { tile_px: tile, rt_alloc_bytes: alloc })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Channel {
+    ty: u32,
+    normalized: bool,
+    size: u32,
+    shift: u32,
+    /// Source RGBA component (output swizzle), None when the format does not carry it.
+    src: Option<usize>,
+}
+
+/// Channels of a format in memory order, decoded from util_format (MtlFormat.chans / swz).
+fn channels(f: &MtlFormat) -> Vec<Channel> {
+    let mut out = Vec::new();
+    for c in 0..4usize {
+        let v = f.chans[c];
+        let size = (v >> 4) & 0x3f;
+        if size == 0 {
+            continue;
+        }
+        let src = (0..4usize).find(|&o| (f.swz >> (3 * o)) & 7 == c as u32);
+        out.push(Channel { ty: v & 7, normalized: (v >> 3) & 1 == 1, size, shift: v >> 10, src });
+    }
+    out
+}
+
+fn quantize(x: f64, ch: &Channel) -> Result<u64, PlanError> {
+    let x = if x.is_nan() { 0.0 } else { x };
+    let mask = (1u64 << ch.size) - 1;
+    let q: i64 = match (ch.ty, ch.normalized) {
+        // UTIL_FORMAT_TYPE_UNSIGNED (1)
+        (1, true) => (x.clamp(0.0, 1.0) * mask as f64).round() as i64,
+        (1, false) => x.round().clamp(0.0, mask as f64) as i64,
+        // UTIL_FORMAT_TYPE_SIGNED (2)
+        (2, true) => {
+            let m = ((1u64 << (ch.size - 1)) - 1) as f64;
+            (x.clamp(-1.0, 1.0) * m).round() as i64
+        }
+        (2, false) => {
+            let half = (1u64 << (ch.size - 1)) as f64;
+            x.round().clamp(-half, half - 1.0) as i64
+        }
+        _ => return Err(PlanError::Unsupported("clear of this channel type")),
+    };
+    Ok(q as u64 & mask)
+}
+
+/// The clear words of a colour attachment (pan_pack_color): RT clear colour words in the tile
+/// buffer's layout. Float targets take one 32-bit word per 32-bit channel (channel index order);
+/// every other format packs its channels into word 0, in the memory order of MtlFormat.chans.
+/// Formats whose channels need more than 32 bits, 16-bit floats, depth/stencil and compressed
+/// formats are refused.
+pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError> {
+    if f.is_depth() || f.is_stencil() || f.is_compressed() || f.is_astc() {
+        return Err(PlanError::Unsupported("clear of a depth, stencil or compressed format"));
+    }
+    let chans = channels(f);
+    if chans.is_empty() {
+        return Err(PlanError::Unsupported("clear of a format without channels"));
+    }
+    let value = |ch: &Channel| ch.src.map_or(0.0, |o| rgba[o]);
+    let mut out = [0u32; 4];
+    if chans.iter().any(|c| c.ty == 4) {
+        for ch in &chans {
+            if ch.ty != 4 || ch.size != 32 {
+                return Err(PlanError::Unsupported("float clear needs 32-bit float channels"));
+            }
+            out[(ch.shift / 32) as usize] = (value(ch) as f32).to_bits();
+        }
+        return Ok(out);
+    }
+    let bits: u32 = chans.iter().map(|c| c.size).sum();
+    if bits > 32 {
+        return Err(PlanError::Unsupported("clear of a format wider than 32 bits"));
+    }
+    let mut packed = 0u64;
+    for ch in &chans {
+        packed |= quantize(value(ch), ch)? << ch.shift;
+    }
+    out[0] = packed as u32;
+    Ok(out)
+}
+
+/// Depth clear word of the layer state (util_bitpack_float of the clear depth).
+pub fn depth_clear_bits(depth: f64) -> u32 {
+    (depth as f32).to_bits()
+}
+
+/// Stencil clear value (the low 8 bits, Z_CLEAR-style masking of FragmentFlags2.s_clear).
+pub fn stencil_clear_value(v: f64) -> u32 {
+    if v.is_nan() || v <= 0.0 {
+        0
+    } else {
+        ((v as u64) & 0xff) as u32
+    }
+}
+
+/// One attachment plane resolved by the emitter: the texel-0 address of the (level, layer) the
+/// attachment names, its strides and the view format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Plane {
+    pub base: u64,
+    pub row_stride: u64,
+    pub surface_stride: u64,
+    pub width: u32,
+    pub height: u32,
+    /// x9nm_image_layout LINEAR (true) or U_INTERLEAVED_16X16 (false).
+    pub linear: bool,
+    pub samples: u32,
+    pub format: MtlFormat,
+}
+
+/// A colour attachment of the pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ColorIn {
+    /// None for a null attachment slot.
+    pub plane: Option<Plane>,
+    pub load: u32,
+    pub store: u32,
+    pub clear: [f64; 4],
+}
+
+/// A depth or stencil attachment of the pass.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DepthIn {
+    pub plane: Plane,
+    pub load: u32,
+    pub store: u32,
+    pub clear: f64,
+}
+
+/// The render pass, after the emitter resolved its views.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PassIn {
+    pub width: u32,
+    pub height: u32,
+    pub layers: u32,
+    pub sample_count: u32,
+    pub color: Vec<ColorIn>,
+    pub depth: Option<DepthIn>,
+    pub stencil: Option<DepthIn>,
+}
+
+/// Staging values of RUN_FRAGMENT2 (the FRAGMENT sr registers of the job).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FragmentRegs {
+    pub bbox_min: u32,
+    pub bbox_max: u32,
+    pub frame_size: u32,
+    pub flags0: u32,
+    pub flags1: u32,
+    pub flags2: u32,
+    pub z_clear: u32,
+    pub rtd: u64,
+    pub dbd: u64,
+}
+
+/// The encoded framebuffer descriptor of a pass (one layer) and its fragment job registers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PassEncoding {
+    /// Layer state, ZS_CRC_EXTENSION (if any), then the RENDER_TARGET array; upload at `fbd_va`.
+    pub fbd: Vec<u8>,
+    pub fragment: FragmentRegs,
+    pub tile: TileLayout,
+    pub rt_count: u32,
+}
+
+/// Bytes of the framebuffer descriptor of a pass: the layer state, the ZS extension when present,
+/// one RENDER_TARGET per colour slot (at least one).
+pub fn fbd_bytes(has_zs: bool, color_count: u32) -> u64 {
+    let rts = u64::from(color_count.max(1));
+    LAYER_STATE_BYTES + if has_zs { DESC_BYTES } else { 0 } + DESC_BYTES * rts
+}
+
+/// Packs one generated descriptor into its 64-byte image (16 words, zero padded).
+fn pack64(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>) -> Result<[u8; 64], PlanError> {
+    let mut w = [0u32; 16];
+    f(&mut w).map_err(|e| PlanError::InvalidArgument(e.field))?;
+    let mut out = [0u8; 64];
+    for (i, v) in w.iter().enumerate() {
+        out[4 * i..4 * i + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    Ok(out)
+}
+
+/// The first word of a packed small descriptor (FRAGMENT_FLAGS_*, FRAME_SIZE, bounding box words).
+fn word0(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>) -> Result<u32, PlanError> {
+    let mut w = [0u32; 16];
+    f(&mut w).map_err(|e| PlanError::InvalidArgument(e.field))?;
+    Ok(w[0])
+}
+
+fn word1(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>) -> Result<u32, PlanError> {
+    let mut w = [0u32; 16];
+    f(&mut w).map_err(|e| PlanError::InvalidArgument(e.field))?;
+    Ok(w[1])
+}
+
+fn check_plane(p: &Plane, w: u32, h: u32, what: &'static str) -> Result<(), PlanError> {
+    if p.samples != 1 {
+        return Err(PlanError::Unsupported("multisampled attachment (MSAA) is not lowered"));
+    }
+    if p.width < w || p.height < h {
+        return Err(PlanError::Malformed(what));
+    }
+    if p.base % 64 != 0 {
+        return Err(PlanError::InvalidArgument("attachment base alignment"));
+    }
+    Ok(())
+}
+
+fn block_of(linear: bool) -> u32 {
+    if linear {
+        block_format::LINEAR
+    } else {
+        block_format::TILED_U_INTERLEAVED
+    }
+}
+
+fn split64(v: u64) -> (u32, u32) {
+    (v as u32, (v >> 32) as u32)
+}
+
+/// Checks the load action of an attachment and returns its clear value when it clears.
+fn load_clear(load_action: u32) -> Result<bool, PlanError> {
+    match load_action {
+        load::DONT_CARE => Ok(false),
+        load::CLEAR => Ok(true),
+        load::LOAD => Err(PlanError::Unsupported("LOAD needs a preload shader: no meta kind for it in contract section 4")),
+        _ => Err(PlanError::Unsupported("load action")),
+    }
+}
+
+/// Checks the store action: Some(true) = written back, Some(false) = discarded.
+fn store_write(store_action: u32) -> Result<bool, PlanError> {
+    match store_action {
+        store::DONT_CARE => Ok(false),
+        // Single-sample: a multisample resolve is the identity on the attachment itself.
+        store::STORE | store::MULTISAMPLE_RESOLVE => Ok(true),
+        store::STORE_AND_MULTISAMPLE_RESOLVE => Err(PlanError::Unsupported("StoreAndMultisampleResolve is not lowered")),
+        _ => Err(PlanError::Unsupported("store action")),
+    }
+}
+
+/// Encodes a render pass without draws for a framebuffer whose layer state lives at `fbd_va`
+/// (64-byte aligned). Pure: the same input gives the same descriptors.
+pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEncoding, PlanError> {
+    if p.layers > 1 {
+        return Err(PlanError::Unsupported("layered render target (renderTargetArrayLength > 1)"));
+    }
+    if p.sample_count > 1 {
+        return Err(PlanError::Unsupported("multisampled render pass (MSAA) is not lowered"));
+    }
+    if p.color.len() > 8 {
+        return Err(PlanError::InvalidArgument("colour attachment count"));
+    }
+    if p.width == 0 || p.height == 0 || p.width > MAX_FRAME_EDGE || p.height > MAX_FRAME_EDGE {
+        return Err(PlanError::InvalidArgument("render pass size"));
+    }
+    if fbd_va % 64 != 0 {
+        return Err(PlanError::InvalidArgument("framebuffer descriptor alignment"));
+    }
+    if p.depth.is_none() && p.stencil.is_some() {
+        return Err(PlanError::Unsupported("stencil-only render pass is not lowered"));
+    }
+
+    // Colour formats and their tile-buffer bytes (pan_select_fb_tile_size sums every attached target).
+    let mut tib = 0u32;
+    for c in &p.color {
+        let Some(pl) = c.plane else { continue };
+        check_plane(&pl, p.width, p.height, "colour attachment smaller than the render pass")?;
+        let f = pl.format;
+        if f.is_depth() || f.is_stencil() || f.is_compressed() || f.is_astc() || !f.renderable() {
+            return Err(PlanError::Unsupported("colour attachment format is not renderable"));
+        }
+        tib = tib.checked_add(f.tib_bytes).ok_or(PlanError::Exhausted("tile buffer bytes"))?;
+    }
+    if let Some(d) = p.depth {
+        check_plane(&d.plane, p.width, p.height, "depth attachment smaller than the render pass")?;
+        match d.plane.format.mtl {
+            mtl_zs::DEPTH32_FLOAT | mtl_zs::DEPTH16_UNORM => {}
+            mtl_zs::DEPTH32_FLOAT_STENCIL8 => {
+                return Err(PlanError::Unsupported("combined Depth32Float_Stencil8 plane split is not lowered"))
+            }
+            _ => return Err(PlanError::Unsupported("depth attachment format")),
+        }
+    }
+    if let Some(s) = p.stencil {
+        check_plane(&s.plane, p.width, p.height, "stencil attachment smaller than the render pass")?;
+        if s.plane.format.mtl != mtl_zs::STENCIL8 {
+            return Err(PlanError::Unsupported("stencil attachment format (Stencil8 only, separate view)"));
+        }
+    }
+    let tile = select_tile(tib, 1, budget)?;
+    let rt_count = p.color.len().max(1) as u32;
+    let has_zs = p.depth.is_some() || p.stencil.is_some();
+
+    // ZS_CRC_EXTENSION (zs and s targets; no CRC) and the per-target clean tile / write flags.
+    let mut z_clear = 0u32;
+    let mut s_clear = 0u32;
+    let mut z_write = false;
+    let mut s_write = false;
+    let mut z_internal = z_internal_format::D24;
+    let mut zs_bytes = None;
+    if has_zs {
+        let mut zs = ZSCRCExtension::default();
+        if let Some(d) = p.depth {
+            let write = store_write(d.store)?;
+            let clear = load_clear(d.load)?;
+            let (write_format, zfmt) = match d.plane.format.mtl {
+                mtl_zs::DEPTH32_FLOAT => (zs_format::D32, z_internal_format::D32),
+                _ => (zs_format::D16, z_internal_format::D16),
+            };
+            z_internal = zfmt;
+            z_write = write;
+            if clear {
+                z_clear = depth_clear_bits(d.clear);
+            }
+            let (lo, hi) = split64(d.plane.surface_stride);
+            zs.zs = Some(ZSTarget {
+                write_format,
+                block_format: block_of(d.plane.linear),
+                msaa: msaa::SINGLE,
+                clean_tile_write_enable: clear && write,
+                base: d.plane.base,
+                row_stride: d.plane.row_stride as u32,
+                surface_stride_hi: hi,
+                surface_stride: lo,
+            });
+        }
+        if let Some(s) = p.stencil {
+            let write = store_write(s.store)?;
+            let clear = load_clear(s.load)?;
+            s_write = write;
+            if clear {
+                s_clear = stencil_clear_value(s.clear);
+            }
+            let (lo, hi) = split64(s.plane.surface_stride);
+            zs.s = Some(STarget {
+                write_format: s_format::S8,
+                block_format: block_of(s.plane.linear),
+                msaa: msaa::SINGLE,
+                clean_tile_write_enable: clear && write,
+                base: s.plane.base,
+                row_stride: s.plane.row_stride as u32,
+                surface_stride_hi: hi,
+                surface_stride: lo,
+            });
+        }
+        zs_bytes = Some(pack64(|w| zs.pack_into(w))?);
+    }
+
+    // RENDER_TARGET array. cbuf_offset advances by every attached target's tile bytes (pan_emit_rts).
+    let mut rts: Vec<[u8; 64]> = Vec::with_capacity(rt_count as usize);
+    let mut cbuf_offset = 0u32;
+    for i in 0..rt_count as usize {
+        let c = p.color.get(i).copied();
+        let clear_words_of = |c: &ColorIn, f: &MtlFormat| -> Result<RTClear, PlanError> {
+            if load_clear(c.load)? {
+                let w = clear_words(f, c.clear)?;
+                Ok(RTClear { color_0: w[0], color_1: w[1], color_2: w[2], color_3: w[3] })
+            } else {
+                Ok(RTClear::default())
+            }
+        };
+        match c.and_then(|c| c.plane.map(|pl| (c, pl))) {
+            None => {
+                // Null slot (or a missing view): discard form, no write, no clean tile.
+                let rt = RGBRenderTarget {
+                    internal_buffer_offset: cbuf_offset,
+                    dithering_enable: true,
+                    internal_format: NULL_RT_INTERNAL_FORMAT,
+                    writeback_block_format: block_format::TILED_U_INTERLEAVED,
+                    ..Default::default()
+                };
+                rts.push(pack64(|w| rt.pack_into(w))?);
+            }
+            Some((c, pl)) => {
+                let write = store_write(c.store)?;
+                let clear = load_clear(c.load)?;
+                let f = pl.format;
+                let clear_rt = if write { clear_words_of(&c, &f)? } else { RTClear::default() };
+                let (lo, hi) = split64(pl.surface_stride);
+                let rt = if write {
+                    RGBRenderTarget {
+                        write_enable: true,
+                        writeback_block_format: block_of(pl.linear),
+                        writeback_format: f.rt_writeback,
+                        internal_format: f.rt_internal,
+                        swizzle: f.rt_swizzle,
+                        srgb: f.is_srgb(),
+                        internal_buffer_offset: cbuf_offset,
+                        clean_tile_write_enable: clear,
+                        dithering_enable: true,
+                        writeback_msaa: msaa::SINGLE,
+                        clear: clear_rt,
+                        writeback_buffer: RTBuffer { base: pl.base, row_stride: pl.row_stride as u32, surface_stride_hi: hi, surface_stride: lo },
+                        ..Default::default()
+                    }
+                } else {
+                    // Discarded attachment: the null-slot form, with the clear words kept.
+                    RGBRenderTarget {
+                        internal_buffer_offset: cbuf_offset,
+                        dithering_enable: true,
+                        internal_format: NULL_RT_INTERNAL_FORMAT,
+                        writeback_block_format: block_format::TILED_U_INTERLEAVED,
+                        clear: clear_words_of(&c, &f)?,
+                        ..Default::default()
+                    }
+                };
+                rts.push(pack64(|w| rt.pack_into(w))?);
+                cbuf_offset += f.tib_bytes * tile.tile_px;
+            }
+        }
+    }
+
+    // Layer state: plain C struct (panvk_fb_layer_state). Pointers are absolute GPU addresses.
+    let zs_va = fbd_va + LAYER_STATE_BYTES;
+    let dbd = if has_zs { zs_va } else { 0 };
+    let rtd = zs_va + if has_zs { DESC_BYTES } else { 0 };
+
+    let flags0 = word0(|w| FragmentFlags0 { hsr_prepass_filter_enable: true, hsr_hierarchical_optimizations_enable: true, ..Default::default() }.pack_into(w))?;
+    let flags2 = word0(|w| {
+        FragmentFlags2 {
+            s_clear,
+            s_write_enable: s_write,
+            z_internal_format: z_internal,
+            z_write_enable: z_write,
+            ..Default::default()
+        }
+        .pack_into(w)
+    })?;
+    let flags1 = word0(|w| {
+        FragmentFlags1 {
+            sample_count: 1,
+            sample_pattern: sample_pattern::SINGLE_SAMPLED,
+            effective_tile_size: tile.tile_px,
+            render_target_count: rt_count,
+            color_buffer_allocation: tile.rt_alloc_bytes,
+            ..Default::default()
+        }
+        .pack_into(w)
+    })?;
+    let bbox_min = word0(|w| FragmentBoundingBox { bound_min_x: 0, bound_min_y: 0, bound_max_x: p.width - 1, bound_max_y: p.height - 1 }.pack_into(w))?;
+    let bbox_max = word1(|w| FragmentBoundingBox { bound_min_x: 0, bound_min_y: 0, bound_max_x: p.width - 1, bound_max_y: p.height - 1 }.pack_into(w))?;
+    let frame_size = word0(|w| FrameSize { width: p.width, height: p.height }.pack_into(w))?;
+
+    let mut fbd = Vec::with_capacity(fbd_bytes(has_zs, p.color.len() as u32) as usize);
+    let mut layer = [0u8; LAYER_STATE_BYTES as usize];
+    layer[16..20].copy_from_slice(&flags0.to_le_bytes());
+    layer[20..24].copy_from_slice(&flags2.to_le_bytes());
+    layer[24..28].copy_from_slice(&z_clear.to_le_bytes());
+    layer[40..48].copy_from_slice(&dbd.to_le_bytes());
+    layer[48..56].copy_from_slice(&rtd.to_le_bytes());
+    fbd.extend_from_slice(&layer);
+    if let Some(z) = zs_bytes {
+        fbd.extend_from_slice(&z);
+    }
+    for rt in &rts {
+        fbd.extend_from_slice(rt);
+    }
+    debug_assert_eq!(fbd.len() as u64, fbd_bytes(has_zs, p.color.len() as u32));
+
+    Ok(PassEncoding {
+        fbd,
+        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd },
+        tile,
+        rt_count,
+    })
+}
+
+/// Starts the fragment subqueue stream: its subqueue requires the fragment resource and the
+/// scoreboards (PanVK init_subqueue). Emitted once per fragment stream.
+pub fn start_fragment(cs: &mut Cs) -> Result<(), PlanError> {
+    cs.req_resource(false, true, false, false)?;
+    cs.init_scoreboards()
+}
+
+/// One render pass's fragment job: the staging registers, RUN_FRAGMENT2, then a wait on the job's
+/// iterator scoreboard so the next pass (or the end of the stream) sees its tile writes.
+/// Register numbers are the FRAGMENT sr registers of the generated v14 layout (fragment_sr).
+pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
+    use crate::mali_v14::enums::fragment_sr as sr;
+    cs.move32(sr::BBOX_MIN, f.bbox_min)?;
+    cs.move32(sr::BBOX_MAX, f.bbox_max)?;
+    cs.move32(sr::FRAME_SIZE, f.frame_size)?;
+    cs.move64(sr::SAMPLE_POSITION_ARRAY_POINTER, 0)?;
+    cs.move32(sr::FLAGS_1, f.flags1)?;
+    cs.move32(sr::FLAGS_0, f.flags0)?;
+    cs.move32(sr::FLAGS_2, f.flags2)?;
+    cs.move32(sr::Z_CLEAR, f.z_clear)?;
+    cs.move64(sr::TILER_DESCRIPTOR_POINTER, 0)?;
+    cs.move64(sr::RTD_POINTER, f.rtd)?;
+    cs.move64(sr::DBD_POINTER, f.dbd)?;
+    cs.move64(sr::FRAME_ARG, 0)?;
+    cs.move64(sr::FRAME_SHADER_DCD_POINTER, 0)?;
+    cs.run_fragment2(tile_render_order::Z_ORDER)?;
+    cs.wait(SB_MASK_ITER0)?;
+    cs.flush_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::formats;
+
+    fn fmt(mtl: u32) -> MtlFormat {
+        *formats::lookup(mtl).expect("format in the table")
+    }
+
+    fn plane(mtl: u32, w: u32, h: u32) -> Plane {
+        let f = fmt(mtl);
+        Plane { base: 0x4000, row_stride: u64::from(w * f.tib_bytes), surface_stride: u64::from(w * h * f.tib_bytes), width: w, height: h, linear: true, samples: 1, format: f }
+    }
+
+    fn color(mtl: u32, load: u32, store: u32, clear: [f64; 4]) -> ColorIn {
+        ColorIn { plane: Some(plane(mtl, 64, 48)), load, store, clear }
+    }
+
+    fn pass(color: Vec<ColorIn>) -> PassIn {
+        PassIn { width: 64, height: 48, layers: 1, sample_count: 1, color, depth: None, stencil: None }
+    }
+
+    #[test]
+    fn clear_words_pack_unorm_channels_in_memory_order() {
+        // RGBA8: R at bit 0, A at bit 24. BGRA8: B at bit 0, R at bit 16.
+        assert_eq!(clear_words(&fmt(70), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xff00_00ff);
+        assert_eq!(clear_words(&fmt(80), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xffff_0000);
+        // Quarter steps are exact: 0.25 * 255 = 63.75 -> 64 (0x40) in the G byte.
+        assert_eq!(clear_words(&fmt(70), [0.0, 0.25, 0.0, 0.0]).unwrap()[0], 0x0000_4000);
+        // Out of range values clamp; NaN packs as zero.
+        assert_eq!(clear_words(&fmt(70), [2.0, -1.0, f64::NAN, 1.0]).unwrap()[0], 0xff00_00ff);
+        // R8: one channel, the other RGBA outputs are not in the format.
+        assert_eq!(clear_words(&fmt(10), [1.0, 1.0, 1.0, 1.0]).unwrap()[0], 0xff);
+    }
+
+    #[test]
+    fn clear_words_float32_take_one_word_per_channel() {
+        // RGBA32Float (125): four 32-bit channels.
+        let w = clear_words(&fmt(125), [1.0, 2.0, -0.5, 4.0]).unwrap();
+        assert_eq!(w, [1.0f32.to_bits(), 2.0f32.to_bits(), (-0.5f32).to_bits(), 4.0f32.to_bits()]);
+    }
+
+    #[test]
+    fn clear_words_refuse_what_is_not_packed() {
+        assert!(matches!(clear_words(&fmt(252), [1.0; 4]), Err(PlanError::Unsupported(_))), "depth");
+        assert!(matches!(clear_words(&fmt(253), [1.0; 4]), Err(PlanError::Unsupported(_))), "stencil");
+        // RGBA16Float: 16-bit float channels are not packed.
+        assert!(matches!(clear_words(&fmt(115), [1.0; 4]), Err(PlanError::Unsupported(_))), "half float");
+    }
+
+    #[test]
+    fn depth_and_stencil_clear_values() {
+        assert_eq!(depth_clear_bits(1.0), 0x3f80_0000);
+        assert_eq!(depth_clear_bits(0.0), 0);
+        assert_eq!(stencil_clear_value(511.0), 0xff);
+        assert_eq!(stencil_clear_value(-3.0), 0);
+        assert_eq!(stencil_clear_value(f64::NAN), 0);
+    }
+
+    #[test]
+    fn tile_size_follows_the_pan_fb_formula() {
+        // 4 bytes per pixel: rt budget 8192 >> 2 = 2048, z budget 4096 >> 2 = 1024 -> 1024 px (32x32).
+        let t = select_tile(4, 1, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!(t, TileLayout { tile_px: 1024, rt_alloc_bytes: 4096 });
+        // Two 8-byte targets: 8192 >> 4 = 512 px, below the z limit, allocation rounds to 1 KiB.
+        let t = select_tile(16, 1, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!(t.tile_px, 512);
+        assert_eq!(t.rt_alloc_bytes % TILE_ALLOC_ALIGN, 0);
+        // Very wide tile buffers: the halved tile is still too small, refused.
+        assert!(matches!(select_tile(4000, 1, TileBudget::UNVERIFIED), Err(PlanError::Exhausted(_))));
+        assert!(matches!(select_tile(4, 0, TileBudget::UNVERIFIED), Err(PlanError::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn fbd_size_matches_the_layout() {
+        assert_eq!(fbd_bytes(false, 1), 128);
+        assert_eq!(fbd_bytes(true, 2), 64 + 64 + 2 * 64);
+        assert_eq!(fbd_bytes(false, 0), 128, "at least one render target slot");
+    }
+
+    #[test]
+    fn encode_pass_points_rtd_and_dbd_inside_the_descriptor() {
+        let p = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!(e.fbd.len() as u64, fbd_bytes(false, 1));
+        assert_eq!(e.fragment.rtd, 0x9000 + 64);
+        assert_eq!(e.fragment.dbd, 0);
+        assert_eq!(e.rt_count, 1);
+        assert_eq!(e.tile.tile_px, 1024);
+        // Frame and bounding box are the pass size.
+        assert_eq!(e.fragment.frame_size, { let mut w = [0u32; 16]; FrameSize { width: 64, height: 48 }.pack_into(&mut w).unwrap(); w[0] });
+    }
+
+    #[test]
+    fn dont_care_load_and_discard_store_write_nothing() {
+        let p = pass(vec![color(80, load::DONT_CARE, store::DONT_CARE, [1.0; 4])]);
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        let rt = &e.fbd[64..128];
+        // A discarded slot is the null form: no write, no clean tile, zero clear words.
+        let mut expect = RGBRenderTarget { internal_format: NULL_RT_INTERNAL_FORMAT, writeback_block_format: block_format::TILED_U_INTERLEAVED, dithering_enable: true, internal_buffer_offset: 0, ..Default::default() };
+        expect.clear = RTClear::default();
+        let mut w = [0u32; 16];
+        expect.pack_into(&mut w).unwrap();
+        assert_eq!(rt, words_bytes(&w).as_slice());
+    }
+
+    fn words_bytes(w: &[u32; 16]) -> Vec<u8> {
+        w.iter().flat_map(|v| v.to_le_bytes()).collect()
+    }
+
+    #[test]
+    fn refusals_name_their_reason() {
+        let load_refused = pass(vec![color(80, load::LOAD, store::STORE, [0.0; 4])]);
+        assert!(matches!(encode_pass(&load_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(s)) if s.contains("LOAD")));
+        let resolve_refused = pass(vec![color(80, load::CLEAR, store::STORE_AND_MULTISAMPLE_RESOLVE, [0.0; 4])]);
+        assert!(matches!(encode_pass(&resolve_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut msaa = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);
+        msaa.sample_count = 4;
+        assert!(matches!(encode_pass(&msaa, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut layered = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);
+        layered.layers = 2;
+        assert!(matches!(encode_pass(&layered, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let depth_in_color = pass(vec![color(252, load::CLEAR, store::STORE, [0.0; 4])]);
+        assert!(matches!(encode_pass(&depth_in_color, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut no_size = pass(vec![]);
+        no_size.width = 0;
+        assert!(matches!(encode_pass(&no_size, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::InvalidArgument(_))));
+        let small = PassIn { color: vec![ColorIn { plane: Some(plane(80, 16, 16)), load: load::CLEAR, store: store::STORE, clear: [0.0; 4] }], ..pass(vec![]) };
+        assert!(matches!(encode_pass(&small, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Malformed(_))), "attachment smaller than the pass");
+    }
+
+    #[test]
+    fn depth_and_stencil_attachments_take_the_accepted_formats() {
+        let d = DepthIn { plane: plane(252, 64, 48), load: load::CLEAR, store: store::STORE, clear: 0.5 };
+        let mut p = pass(vec![]);
+        p.depth = Some(d);
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!(e.fragment.z_clear, 0.5f32.to_bits());
+        assert_ne!(e.fragment.dbd, 0);
+        assert_eq!(e.fbd.len() as u64, fbd_bytes(true, 1));
+        // Depth32Float_Stencil8 in the depth slot: the split plane is not lowered.
+        let mut split = pass(vec![]);
+        split.depth = Some(DepthIn { plane: plane(260, 64, 48), load: load::CLEAR, store: store::STORE, clear: 1.0 });
+        assert!(matches!(encode_pass(&split, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        // Stencil-only passes are refused; a stencil slot needs Stencil8.
+        let mut only_s = pass(vec![]);
+        only_s.stencil = Some(DepthIn { plane: plane(253, 64, 48), load: load::CLEAR, store: store::STORE, clear: 3.0 });
+        assert!(matches!(encode_pass(&only_s, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut wrong_s = pass(vec![]);
+        wrong_s.depth = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
+        wrong_s.stencil = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
+        assert!(matches!(encode_pass(&wrong_s, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+    }
+}

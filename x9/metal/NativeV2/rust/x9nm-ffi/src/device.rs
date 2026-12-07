@@ -579,6 +579,12 @@ impl Device {
         let id = g.timeline.next_value();
         let mut s = v1::Submission { abi: v1::ABI, group: g.group, stream_count: 1, flags: 0, submission_id: id, streams: Default::default() };
         s.streams[0] = v1::Stream { index: e.subqueue, reserved: 0, gpu_address: stream_gpu, bytes };
+        if let Some(f) = e.fragment.as_ref() {
+            // Render passes: the fragment subqueue stream rides in the same submission.
+            let fva = staged.and_then(|st| st.frag_va).ok_or_else(|| Error::new(ERR_UNSUPPORTED, "fragment stream without an upload window"))?;
+            s.stream_count = 2;
+            s.streams[1] = v1::Stream { index: x9nm_plan::csf::SUBQUEUE_FRAGMENT, reserved: 0, gpu_address: fva, bytes: f.len_bytes() as u64 };
+        }
         let mut c = v1::Completion::default();
         let async_ = g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0;
         let kr = self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c));

@@ -48,7 +48,13 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Refused (Unsupported, the whole batch)
 
-- Render passes and draws (unchanged from Phase 1).
+- Draws and render-state opcodes (only BEGIN_RENDER_PASS .. END_RENDER_PASS without draws is lowered).
+- Render passes with a LOAD (preserve) action: no preload meta kind exists in contract section 4.
+- Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
+  (single-sample MultisampleResolve is an identity write-back).
+- Render pass depth formats other than Depth32Float, Depth16Unorm, Stencil8; Depth32Float_Stencil8 (split plane
+  not lowered); stencil-only attachments; explicit tile sizes; layered passes (layers > 1).
+- A render pass together with compute or blit work in one batch (cross-subqueue order is not lowered).
 - Multi-slice and array mipmap generation.
 - LOD overrides in texture copies.
 - Multi-level COPY_TEXTURE (one level per command).
@@ -67,3 +73,22 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   resources are reclaimed only after every batch that named them completes.
 - A held batch (waiting on an event) owns its upload chunk under a placeholder id; it is rebound to the
   submission id on submit, released on discard, and quarantined if the kernel submit fails.
+
+## Render passes without draws
+
+- BEGIN_RENDER_PASS .. END_RENDER_PASS lowers to one fragment job (RUN_FRAGMENT2) on its own stream, written
+  to the batch's upload window and submitted as the second stream on SUBQUEUE_FRAGMENT. The main stream stays
+  on SUBQUEUE_COMPUTE (a NOP when empty).
+- Lowered: clear and store per attachment (BGRA8, RGBA8, R8, RGBA32Float, Depth32Float, Depth16Unorm, Stencil8),
+  one layer, tiled or linear attachment planes. Clear colours are packed per format by `render::clear_words`.
+- Tiler pointer is 0 (no draws, no tiler heap use). The framebuffer descriptor is layer state, then ZS CRC
+  extension when depth or stencil is present, then one render-target slot per colour attachment.
+- Discarded attachments (DONT_CARE load and DISCARD store) use the null render-target form.
+- Visibility buffer is accepted only when the pass has no draws (it is then not referenced).
+- Planner entry points: `render::select_tile`, `render::encode_pass`, `render::emit_fragment`.
+
+### Unverified on hardware
+
+- `TileBudget::UNVERIFIED` (RT 8 KiB, Z 4 KiB per SA) is not measured; tile size selection depends on it.
+- SAMPLE_POSITION_ARRAY_POINTER is 0; no FINISH_FRAGMENT is emitted.
+- Clean-tile flags mirror pan_get_clean_tile_info without pan_force_clean_write_on; pre-frame shader mode NEVER.

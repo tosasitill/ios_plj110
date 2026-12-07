@@ -16,6 +16,8 @@ use x9nm_plan::resource::RangeAllocator;
 /// Device-global heap capacities (contract section 3: TEXTURE 4096, SAMPLER 2048).
 pub const TEXTURE_HEAP_CAP: u32 = 4096;
 pub const SAMPLER_HEAP_CAP: u32 = 2048;
+/// Slot marker of an attachment-only view (depth/stencil): it has no TEXTURE descriptor.
+const NO_SLOT: u32 = u32::MAX;
 /// Plane arrays of all live texture views share one pool, allocated in 32-byte units.
 const PLANE_POOL_BYTES: u64 = 1 << 20;
 const DESC: u64 = DESC_BYTES as u64;
@@ -228,6 +230,20 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
         Self::objects_reap(&mut g);
+        if desc::attachment_only_format(view.pixel_format) {
+            // Depth/stencil: a render attachment only. The sampled TEXTURE path refuses these formats.
+            if view.usage & !(desc::mtl::USAGE_RENDER_TARGET | desc::mtl::USAGE_PIXEL_FORMAT_VIEW) != 0 {
+                return Err(Error::new(ERR_INVALID_ARG, "depth/stencil view is a render attachment only"));
+            }
+            let (res_va, res_bytes) = Self::live_gpu_range(&g, resource)?;
+            let _ = res_va;
+            if desc::texture_footprint(view)? > res_bytes {
+                return Err(Error::new(ERR_INVALID_ARG, "texture view does not fit its resource"));
+            }
+            let h = Self::objects_new_handle(&mut g);
+            g.objects.entries.insert(h, Entry::View { slot: NO_SLOT, planes: 0, plane_bytes: 0, desc: view.clone(), resource });
+            return Ok((h, [0u8; DESC_BYTES]));
+        }
         self.objects_ensure(&mut g)?;
         let (res_va, res_bytes) = Self::live_gpu_range(&g, resource)?;
         if desc::texture_footprint(view)? > res_bytes {
@@ -271,15 +287,17 @@ impl Device {
         };
         if let Some((slot, off, bytes)) = found {
             g.objects.entries.remove(&h);
-            Self::objects_defer(&mut g, Pending::Slot(Table::Texture, slot));
-            Self::objects_defer(&mut g, Pending::Planes(off, bytes));
+            if slot != NO_SLOT {
+                Self::objects_defer(&mut g, Pending::Slot(Table::Texture, slot));
+                Self::objects_defer(&mut g, Pending::Planes(off, bytes));
+            }
         }
     }
 
     pub fn texture_view_resource_id(&self, h: u64) -> Result<u64> {
         let g = self.inner.lock().unwrap();
         match g.objects.entries.get(&h) {
-            Some(Entry::View { slot, .. }) => Ok(u64::from(*slot)),
+            Some(Entry::View { slot, .. }) if *slot != NO_SLOT => Ok(u64::from(*slot)),
             _ => Err(Error::new(ERR_INVALID_ARG, "texture view handle")),
         }
     }

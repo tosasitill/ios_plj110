@@ -22,6 +22,8 @@ pub(crate) struct Mock {
     next_submission: u64,
     completed: u64,
     pub(crate) streams: Vec<Vec<u64>>,
+    /// Subqueue index of each stream in `streams` (submission order).
+    pub(crate) indices: Vec<u32>,
     pub(crate) cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
@@ -195,6 +197,7 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                     let start = (off + s.gpu_address - va) as usize;
                     let words = m.buffers[&h][start..start + s.bytes as usize].chunks(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect();
                     m.streams.push(words);
+                    m.indices.push(s.index);
                 }
                 m.next_submission = r.submission_id;
                 if m.fail_submit {

@@ -15,8 +15,9 @@ use crate::cs::Cs;
 use crate::csf::{self, StreamWriter};
 use crate::desc::{self, TextureViewDesc, DESC_BYTES};
 use crate::dispatch::{self, ComputeProps, Groups, LocalStorageInfo, Program};
+use crate::render::{self, ColorIn, DepthIn, PassIn, Plane};
 use crate::upload::{ScratchPool, Upload};
-use crate::PlanError;
+use crate::{formats, PlanError};
 use x9nm_schema::*;
 
 /// FAU layout (bytes), docs/binding-model.md and cpp/air-to-nir/src/mali_nir_passes.h.
@@ -161,28 +162,32 @@ pub struct Emitted {
     /// The batch's upload image, to be copied to `upload_base`. Empty when the batch needs no upload.
     pub upload: Vec<u8>,
     pub upload_base: u64,
+    /// The fragment subqueue stream of the batch's render passes (None when the batch has none).
+    /// The submission carries it as a second stream on SUBQUEUE_FRAGMENT.
+    pub fragment: Option<StreamWriter>,
 }
 
 /// True when a command needs the compute/blit lowering (and therefore an upload window).
 pub fn needs_gpu_work(batch: &BatchView<'_>) -> bool {
-    (0..batch.header.command_count).any(|i| {
-        batch.command(i).is_some_and(|c| {
-            matches!(
-                c.opcode,
-                x9nm_opcode::BIND_COMPUTE_PIPELINE
-                    | x9nm_opcode::DISPATCH
-                    | x9nm_opcode::DISPATCH_INDIRECT
-                    | x9nm_opcode::SET_BINDINGS
-                    | x9nm_opcode::SET_THREADGROUP_MEMORY
-                    | x9nm_opcode::BLIT_FILL_BUFFER
-                    | x9nm_opcode::BLIT_COPY_BUFFER
-                    | x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
-                    | x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
-                    | x9nm_opcode::BLIT_COPY_TEXTURE
-                    | x9nm_opcode::BLIT_GENERATE_MIPMAPS
-            )
-        })
-    })
+    (0..batch.header.command_count).any(|i| batch.command(i).is_some_and(|c| compute_opcode(c.opcode) || c.opcode == x9nm_opcode::BEGIN_RENDER_PASS))
+}
+
+/// Opcodes of the compute and blit lowering (they use the compute subqueue).
+fn compute_opcode(op: u16) -> bool {
+    matches!(
+        op,
+        x9nm_opcode::BIND_COMPUTE_PIPELINE
+            | x9nm_opcode::DISPATCH
+            | x9nm_opcode::DISPATCH_INDIRECT
+            | x9nm_opcode::SET_BINDINGS
+            | x9nm_opcode::SET_THREADGROUP_MEMORY
+            | x9nm_opcode::BLIT_FILL_BUFFER
+            | x9nm_opcode::BLIT_COPY_BUFFER
+            | x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
+            | x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
+            | x9nm_opcode::BLIT_COPY_TEXTURE
+            | x9nm_opcode::BLIT_GENERATE_MIPMAPS
+    )
 }
 
 /// Sync-only lowering (Phase 1 contract): compute/blit opcodes are refused.
@@ -201,11 +206,27 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         subqueue: csf::SUBQUEUE_COMPUTE,
         upload: Vec::new(),
         upload_base: up.base_va(),
+        fragment: None,
     };
     let mut l = Lower::new(r, up);
     for i in 0..batch.header.command_count {
         let c = batch.command(i).ok_or(PlanError::Malformed("command"))?;
+        if l.pass.is_some() {
+            match c.opcode {
+                x9nm_opcode::END_RENDER_PASS | x9nm_opcode::NOP | x9nm_opcode::BARRIER | x9nm_opcode::USE_RESOURCE | x9nm_opcode::WAIT_FENCE | x9nm_opcode::SIGNAL_FENCE => {}
+                x9nm_opcode::BEGIN_RENDER_PASS | x9nm_opcode::BEGIN_COMPUTE_PASS | x9nm_opcode::BEGIN_BLIT_PASS => {
+                    return Err(PlanError::Malformed("pass begins inside a render pass"));
+                }
+                op if compute_opcode(op) => return Err(PlanError::Malformed("compute or blit command inside a render pass")),
+                _ => {}
+            }
+        }
         match c.opcode {
+            x9nm_opcode::BEGIN_RENDER_PASS => {
+                let p: X9nmRenderPassPayload = batch.payload(&c)?;
+                l.begin_pass(p)?;
+            }
+            x9nm_opcode::END_RENDER_PASS => l.end_pass()?,
             x9nm_opcode::NOP | x9nm_opcode::BEGIN_COMPUTE_PASS | x9nm_opcode::BEGIN_BLIT_PASS => {}
             x9nm_opcode::END_COMPUTE_PASS | x9nm_opcode::END_BLIT_PASS => l.flush_if_gpu()?,
             x9nm_opcode::BARRIER => {
@@ -271,20 +292,34 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
                 let p: X9nmMipmapPayload = batch.payload(&c)?;
                 l.blit_mipmaps(&p)?;
             }
-            // Render passes and draws are refused for the whole batch (not lowered yet).
+            // Draws and render state are refused for the whole batch (not lowered yet).
             _ => return Err(PlanError::Unsupported("opcode needs the render path (not lowered yet)")),
         }
     }
     for i in 0..batch.header.range_count {
         out.ranges.push(batch.range(i).ok_or(PlanError::Malformed("range"))?);
     }
+    if l.pass.is_some() {
+        return Err(PlanError::Malformed("render pass without END_RENDER_PASS"));
+    }
     l.finish()?;
-    let Lower { cs, .. } = l;
+    let Lower { cs, frag, gpu, .. } = l;
+    if frag.is_some() && gpu {
+        // Compute and fragment streams run concurrently in one submission: their order is not lowered.
+        return Err(PlanError::Unsupported("render pass and compute or blit work in one batch (cross-subqueue order not lowered)"));
+    }
     for w in &cs.words {
         out.stream.push(*w);
     }
     if out.stream.is_empty() {
         out.stream.push(csf::nop());
+    }
+    if let Some(f) = frag {
+        let mut s = StreamWriter::new();
+        for w in &f.words {
+            s.push(*w);
+        }
+        out.fragment = Some(s);
     }
     out.upload = up.take_image();
     Ok(out)
@@ -337,6 +372,10 @@ struct Lower<'a, R: Resolver> {
     r: &'a mut R,
     up: &'a mut Upload,
     cs: Cs,
+    /// The open render pass (between BEGIN_RENDER_PASS and END_RENDER_PASS).
+    pass: Option<X9nmRenderPassPayload>,
+    /// The fragment subqueue stream: one RUN_FRAGMENT2 per render pass, in order.
+    frag: Option<Cs>,
     /// REQ_RESOURCE(compute) and the scoreboards were emitted.
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
@@ -401,6 +440,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
             r,
             up,
             cs: Cs::new(),
+            pass: None,
+            frag: None,
             started: false,
             gpu: false,
             buf: vec![None; BUFFER_SLOTS as usize],
@@ -409,6 +450,90 @@ impl<'a, R: Resolver> Lower<'a, R> {
             tg: vec![0; THREADGROUP_SLOTS as usize],
             pipe: None,
         }
+    }
+
+    fn begin_pass(&mut self, p: X9nmRenderPassPayload) -> Result<(), PlanError> {
+        if self.pass.is_some() {
+            return Err(PlanError::Malformed("nested render pass"));
+        }
+        self.pass = Some(p);
+        Ok(())
+    }
+
+    /// Resolves the pass's attachments, encodes its framebuffer descriptor into the upload window and
+    /// appends its RUN_FRAGMENT2 to the fragment stream. No draws can have been recorded in between.
+    fn end_pass(&mut self) -> Result<(), PlanError> {
+        let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
+        if p.color_count > 8 {
+            return Err(PlanError::Malformed("colour attachment count"));
+        }
+        if p.tile_width != 0 || p.tile_height != 0 {
+            return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
+        }
+        // Visibility results count draw fragments; this pass records none, so the buffer is not touched.
+        let mut color = Vec::with_capacity(p.color_count as usize);
+        let mut first_plane: Option<Plane> = None;
+        for a in &p.color[..p.color_count as usize] {
+            let plane = self.attachment_plane(a)?;
+            if first_plane.is_none() {
+                first_plane = plane;
+            }
+            color.push(ColorIn { plane, load: a.load_action, store: a.store_action, clear: a.clear });
+        }
+        let depth = match self.attachment_plane(&p.depth)? {
+            Some(plane) => Some(DepthIn { plane, load: p.depth.load_action, store: p.depth.store_action, clear: p.depth.clear[0] }),
+            None => None,
+        };
+        let stencil = match self.attachment_plane(&p.stencil)? {
+            Some(plane) => Some(DepthIn { plane, load: p.stencil.load_action, store: p.stencil.store_action, clear: p.stencil.clear[0] }),
+            None => None,
+        };
+        if first_plane.is_none() && depth.is_none() && stencil.is_none() {
+            // Nothing to draw into: the pass is empty but still needs a framebuffer, so it is refused.
+            return Err(PlanError::Unsupported("render pass without attachments"));
+        }
+        let (mut width, mut height) = (p.width, p.height);
+        if p.flags & render_pass_default_raster_size() != 0 {
+            let src = first_plane.or(depth.map(|d| d.plane)).or(stencil.map(|s| s.plane));
+            if let Some(src) = src {
+                width = src.width;
+                height = src.height;
+            }
+        }
+        let pass = PassIn {
+            width,
+            height,
+            layers: p.layers.max(1),
+            sample_count: p.sample_count.max(1),
+            color,
+            depth,
+            stencil,
+        };
+        let va = self.up.alloc(render::fbd_bytes(depth.is_some() || stencil.is_some(), pass.color.len() as u32), 64)?;
+        let enc = render::encode_pass(&pass, va, render::TileBudget::UNVERIFIED)?;
+        self.up.write(va, &enc.fbd)?;
+        if self.frag.is_none() {
+            let mut cs = Cs::new();
+            render::start_fragment(&mut cs)?;
+            self.frag = Some(cs);
+        }
+        let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
+        render::emit_fragment(frag, &enc.fragment)
+    }
+
+    /// The plane of an attachment (None for view 0). Depth-plane (3D) attachments are refused.
+    fn attachment_plane(&mut self, a: &X9nmAttachment) -> Result<Option<Plane>, PlanError> {
+        if a.view == 0 {
+            return Ok(None);
+        }
+        if a.depth_plane != 0 || a.resolve_depth_plane != 0 {
+            return Err(PlanError::Unsupported("3D texture attachment"));
+        }
+        if a.store_action == render::store::MULTISAMPLE_RESOLVE && a.resolve_view != 0 {
+            return Err(PlanError::Unsupported("resolve into a separate view (single-sample identity only)"));
+        }
+        let img = self.r.image(a.view)?;
+        plane_of(&img, a.level, a.slice).map(Some)
     }
 
     fn start(&mut self) -> Result<(), PlanError> {
@@ -827,6 +952,38 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 }
 
+/// X9nmRenderPassPayload.flags bit 0: the raster size comes from the attachments (x9nm_render_pass_flags).
+fn render_pass_default_raster_size() -> u32 {
+    x9nm_render_pass_flags::DEFAULT_RASTER_SIZE
+}
+
+/// The plane of an attachment at (level, slice) of a view: texel 0 of that subresource, its strides and
+/// the view format. Only LINEAR and U_INTERLEAVED_16X16 storage can be written back by the fragment job.
+fn plane_of(img: &ImageView, level: u32, slice: u32) -> Result<Plane, PlanError> {
+    let d = &img.desc;
+    if level >= d.level_count || slice >= d.layer_count {
+        return Err(PlanError::Malformed("attachment level or slice outside its view"));
+    }
+    if d.texture.layout != x9nm_image_layout::LINEAR && d.texture.layout != x9nm_image_layout::U_INTERLEAVED_16X16 {
+        return Err(PlanError::Unsupported("attachment storage layout (fragment write-back: linear or 16x16 tiled)"));
+    }
+    let lvl = d.base_level + level;
+    let layer = d.base_layer + slice;
+    let tl = crate::resource::texture_layout(&d.texture)?;
+    let l = tl.levels.get(lvl as usize).ok_or(PlanError::Malformed("attachment level"))?;
+    let format = *formats::lookup(d.pixel_format).ok_or(PlanError::Unsupported("attachment pixel format"))?;
+    Ok(Plane {
+        base: img.resource_va + d.byte_offset + l.offset + u64::from(layer) * tl.array_stride,
+        row_stride: l.row_stride,
+        surface_stride: l.surface_stride,
+        width: l.width,
+        height: l.height,
+        linear: d.texture.layout == x9nm_image_layout::LINEAR,
+        samples: d.texture.samples,
+        format,
+    })
+}
+
 fn product(v: [u32; 3]) -> u32 {
     v[0].saturating_mul(v[1]).saturating_mul(v[2])
 }
@@ -868,6 +1025,10 @@ fn fill_entries(table: &mut [u8], entries: &[(u32, [u8; DESC_BYTES])], what: &'s
 #[cfg(test)]
 #[path = "emit_tests.rs"]
 mod emit_tests;
+
+#[cfg(test)]
+#[path = "render_emit_tests.rs"]
+mod render_emit_tests;
 
 #[cfg(test)]
 mod tests {
