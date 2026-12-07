@@ -1,0 +1,484 @@
+// SPDX-License-Identifier: MIT
+//! Shaders, render and compute pipelines and the meta-shader provider (contract sections 3 and 4).
+//! The descriptor words come from x9nm_plan::pipeline; this file owns the GPU memory of shader
+//! code and the handle tables.
+//!
+//! Shader BO layout (GPU read + execute): the binary at offset 0 (the BO is page aligned, so the
+//! binary is 128-byte aligned), then the SHADER_PROGRAM descriptors (32 bytes each) from the next
+//! 32-byte boundary after the binary.
+//!
+//! Lifetime: a shader's BO is freed only once every commit submitted before its destroy completed
+//! (seq_done), and a commit that failed keeps it forever (the resources quarantine rule). A shader
+//! still named by a live pipeline stays until that pipeline is destroyed.
+
+use super::resources::Bo;
+use super::*;
+use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
+use x9nm_plan::pipeline::{self, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
+use x9nm_plan::{formats, MtlFormat};
+
+/// Largest shader binary accepted (bytes).
+pub const SHADER_MAX_BYTES: u64 = 4 << 20;
+/// Largest FAU constant block accepted (32-bit words).
+const FAU_CONST_MAX_WORDS: u32 = 1024;
+/// Meta-shader kinds 1..=6 (contract section 4, X9nmcMetaKind).
+const META_KIND_MAX: u32 = 6;
+const SPD_BYTES: u64 = 32;
+
+struct ShaderEntry {
+    bo: Bo,
+    stage: u32,
+    /// Copy of the frontend's info (fau_consts is null here; the words are in fau_consts).
+    #[cfg_attr(not(test), allow(dead_code))]
+    info: X9nmShaderInfo,
+    #[cfg_attr(not(test), allow(dead_code))]
+    fau_consts: Vec<u32>,
+    /// SHADER_PROGRAM descriptors: role and GPU address.
+    #[cfg_attr(not(test), allow(dead_code))]
+    programs: Vec<(ProgramRole, u64)>,
+    /// Live pipelines naming this shader.
+    refs: u32,
+    /// Destroyed by the frontend; freed when the last pipeline using it goes.
+    destroyed: bool,
+}
+
+#[derive(Clone, Copy)]
+struct RenderTarget {
+    #[cfg_attr(not(test), allow(dead_code))]
+    format: Option<&'static MtlFormat>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    blend: [u32; 4],
+    #[cfg_attr(not(test), allow(dead_code))]
+    uses_blend_constant: bool,
+}
+
+enum Pipeline {
+    Render {
+        vertex: u64,
+        fragment: u64,
+        #[cfg_attr(not(test), allow(dead_code))]
+        desc: X9nmRenderPipelineDesc,
+        #[cfg_attr(not(test), allow(dead_code))]
+        targets: [RenderTarget; 8],
+    },
+    Compute {
+        shader: u64,
+        #[cfg_attr(not(test), allow(dead_code))]
+        max_threads: u32,
+    },
+}
+
+impl Pipeline {
+    fn shaders(&self) -> Vec<u64> {
+        match self {
+            Pipeline::Render { vertex, fragment, .. } => {
+                let mut v = vec![*vertex];
+                if *fragment != 0 {
+                    v.push(*fragment);
+                }
+                v
+            }
+            Pipeline::Compute { shader, .. } => vec![*shader],
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct PipelineState {
+    shaders: BTreeMap<u64, ShaderEntry>,
+    pipelines: BTreeMap<u64, Pipeline>,
+    /// (kind, pixel_format, dim, flags) -> shader handle of the meta provider's build.
+    meta_cache: BTreeMap<(u32, u32, u32, u32), u64>,
+    meta_ops: Option<X9nmMetaOps>,
+    /// Shader BOs of destroyed shaders, freed once the gating commit completed.
+    deferred: Vec<(u64, Bo)>,
+    next_handle: u64,
+}
+
+fn align_up(v: u64, a: u64) -> u64 {
+    v.div_ceil(a) * a
+}
+
+impl Device {
+    fn pipes_new_handle(g: &mut Inner) -> u64 {
+        g.pipes.next_handle += 1;
+        g.pipes.next_handle
+    }
+
+    /// Writes bytes into a shader BO and marks the range dirty for the next commit's cache clean.
+    fn pipes_put(g: &mut Inner, bo: Bo, offset: u64, bytes: &[u8]) -> Result<()> {
+        g.res.dirty.mark(bo.handle, bo.bytes, offset, bytes.len() as u64)?;
+        // SAFETY: the dirty mark checked offset + len against the BO; bo.cpu maps bo.bytes bytes.
+        unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), bo.cpu.add(offset as usize), bytes.len()) };
+        Ok(())
+    }
+
+    /// Frees the BOs of destroyed shaders whose gating commit completed.
+    pub(super) fn pipes_reap(&self, g: &mut Inner) {
+        for (seq, bo) in std::mem::take(&mut g.pipes.deferred) {
+            if Device::seq_done(&*g, seq) {
+                self.bo_free(g, bo, false);
+            } else {
+                g.pipes.deferred.push((seq, bo));
+            }
+        }
+    }
+
+    /// Gates the release of a shader BO on every commit submitted so far.
+    fn pipes_defer(g: &mut Inner, bo: Bo) {
+        let seq = g.next_seq;
+        g.pipes.deferred.push((seq, bo));
+    }
+
+    pub(super) fn pipelines_teardown(&self, g: &mut Inner) {
+        let st = std::mem::take(&mut g.pipes);
+        for (_, bo) in st.deferred {
+            self.bo_free(g, bo, false);
+        }
+        for (_, s) in st.shaders {
+            self.bo_free(g, s.bo, false);
+        }
+    }
+
+    /// Drops one pipeline reference to a shader; a destroyed shader with no references left is released.
+    fn pipes_release_ref(g: &mut Inner, h: u64) {
+        let free = match g.pipes.shaders.get_mut(&h) {
+            Some(s) => {
+                s.refs = s.refs.saturating_sub(1);
+                s.refs == 0 && s.destroyed
+            }
+            None => false,
+        };
+        if free {
+            if let Some(s) = g.pipes.shaders.remove(&h) {
+                Self::pipes_defer(g, s.bo);
+            }
+        }
+    }
+
+    /// The shader must exist, not be destroyed, and have the stage the pipeline stage needs.
+    fn pipes_check_stage(g: &Inner, h: u64, want: u32, what: &str) -> Result<()> {
+        match g.pipes.shaders.get(&h) {
+            Some(s) if s.destroyed => Err(Error::new(ERR_INVALID_ARG, format!("{what}: shader is destroyed"))),
+            Some(s) if s.stage == want => Ok(()),
+            Some(s) => Err(Error::new(ERR_INVALID_ARG, format!("{what}: shader stage {} where stage {want} is needed", s.stage))),
+            None => Err(Error::new(ERR_INVALID_ARG, format!("{what}: unknown shader handle"))),
+        }
+    }
+
+    /// Creates a shader from a compiled binary: copies it and its SHADER_PROGRAM descriptors into a
+    /// GPU-executable BO and keeps a copy of the info and the FAU constants.
+    pub fn shader_create(&self, binary: &[u8], info: &X9nmShaderInfo) -> Result<u64> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        self.pipes_reap(&mut g);
+        self.shader_create_locked(&mut g, binary, info)
+    }
+
+    fn shader_create_locked(&self, g: &mut Inner, binary: &[u8], info: &X9nmShaderInfo) -> Result<u64> {
+        let size = binary.len() as u64;
+        if size == 0 || size > SHADER_MAX_BYTES {
+            return Err(Error::new(ERR_INVALID_ARG, "shader binary size"));
+        }
+        if info.sysval_count > 16 || info.varying_count > 32 {
+            return Err(Error::new(ERR_INVALID_ARG, "shader sysval or varying count"));
+        }
+        if info.fau_const_count > FAU_CONST_MAX_WORDS || info.fau_const_offset.checked_add(info.fau_const_count).is_none_or(|e| e > info.fau_words) {
+            return Err(Error::new(ERR_INVALID_ARG, "shader FAU constant block"));
+        }
+        let fau_consts = if info.fau_const_count == 0 {
+            Vec::new()
+        } else {
+            if info.fau_consts.is_null() {
+                return Err(Error::new(ERR_INVALID_ARG, "shader FAU constants missing"));
+            }
+            // SAFETY: the frontend guarantees fau_const_count words at fau_consts (contract section 3).
+            unsafe { core::slice::from_raw_parts(info.fau_consts, info.fau_const_count as usize) }.to_vec()
+        };
+        let layout = ShaderLayout {
+            stage: info.stage,
+            flags: info.flags,
+            work_reg_count: info.work_reg_count,
+            preload: info.preload,
+            secondary_offset: info.secondary_offset,
+            secondary_work_reg_count: info.secondary_work_reg_count,
+            secondary_preload: info.secondary_preload,
+            no_psiz_offset: info.no_psiz_offset,
+        };
+        // Validates the stage and offsets and counts the descriptors before any BO exists.
+        let count = pipeline::shader_programs(&layout, 0, size)?.len() as u64;
+        let spd_at = align_up(size, SPD_BYTES);
+        let bo_bytes = align_up(spd_at + count * SPD_BYTES, v1::HOST_PAGE);
+        let bo = self.bo_new_flags(g, bo_bytes, None, v1::GPU_READ | v1::GPU_EXECUTE)?;
+        let written = self.shader_fill_bo(g, bo, binary, &layout, spd_at);
+        let programs = match written {
+            Ok(p) => p,
+            Err(e) => {
+                self.bo_free(g, bo, false);
+                return Err(e);
+            }
+        };
+        let h = Self::pipes_new_handle(g);
+        g.pipes.shaders.insert(
+            h,
+            ShaderEntry {
+                bo,
+                stage: info.stage,
+                info: X9nmShaderInfo { fau_consts: core::ptr::null(), ..*info },
+                fau_consts,
+                programs,
+                refs: 0,
+                destroyed: false,
+            },
+        );
+        Ok(h)
+    }
+
+    /// Writes the binary and the SHADER_PROGRAM descriptors; returns the role and GPU address of each.
+    fn shader_fill_bo(&self, g: &mut Inner, bo: Bo, binary: &[u8], layout: &ShaderLayout, spd_at: u64) -> Result<Vec<(ProgramRole, u64)>> {
+        if bo.va % 128 != 0 {
+            return Err(Error::new(ERR_BACKEND, "shader BO address is not 128-byte aligned"));
+        }
+        let descs: Vec<ProgramDesc> = pipeline::shader_programs(layout, bo.va, binary.len() as u64)?;
+        Self::pipes_put(g, bo, 0, binary)?;
+        let mut out = Vec::with_capacity(descs.len());
+        for (i, d) in descs.iter().enumerate() {
+            let off = spd_at + SPD_BYTES * i as u64;
+            let mut bytes = [0u8; SPD_BYTES as usize];
+            for (k, w) in d.words.iter().enumerate() {
+                bytes[4 * k..4 * k + 4].copy_from_slice(&w.to_le_bytes());
+            }
+            Self::pipes_put(g, bo, off, &bytes)?;
+            out.push((d.role, bo.va + off));
+        }
+        Ok(out)
+    }
+
+    /// Destroys a shader. Its BO is freed once no pipeline names it and no commit that might use it is pending.
+    pub fn shader_destroy(&self, h: u64) {
+        let mut g = self.inner.lock().unwrap();
+        self.pipes_reap(&mut g);
+        let remove = match g.pipes.shaders.get_mut(&h) {
+            Some(s) if !s.destroyed => {
+                if s.refs == 0 {
+                    true
+                } else {
+                    s.destroyed = true;
+                    false
+                }
+            }
+            _ => false,
+        };
+        if remove {
+            if let Some(s) = g.pipes.shaders.remove(&h) {
+                Self::pipes_defer(&mut g, s.bo);
+            }
+            self.pipes_reap(&mut g);
+        }
+    }
+
+    /// Creates a render pipeline: validates the stages, precomputes each target's BLEND descriptor
+    /// and takes a reference on its shaders.
+    pub fn render_pipeline_create(&self, d: &X9nmRenderPipelineDesc) -> Result<u64> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        self.pipes_reap(&mut g);
+        if d.color_count > 8 {
+            return Err(Error::new(ERR_INVALID_ARG, "render pipeline: more than 8 colour targets"));
+        }
+        if !matches!(d.sample_count, 1 | 2 | 4 | 8) {
+            return Err(Error::new(ERR_INVALID_ARG, "render pipeline: sample count"));
+        }
+        Self::pipes_check_stage(&g, d.vertex_shader, pipeline::stage::VERTEX, "render pipeline vertex")?;
+        if d.fragment_shader != 0 {
+            Self::pipes_check_stage(&g, d.fragment_shader, pipeline::stage::FRAGMENT, "render pipeline fragment")?;
+        }
+        let mut targets = [RenderTarget { format: None, blend: [0; 4], uses_blend_constant: false }; 8];
+        for (i, t) in d.color.iter().enumerate() {
+            if i >= d.color_count as usize {
+                continue;
+            }
+            let format = if t.pixel_format == 0 {
+                None
+            } else {
+                Some(formats::lookup(t.pixel_format).ok_or_else(|| {
+                    Error::new(ERR_UNSUPPORTED, format!("colour target {i}: pixel format {} has no Mali v14 format", t.pixel_format))
+                })?)
+            };
+            let bt = BlendTarget {
+                pixel_format: t.pixel_format,
+                write_mask: t.write_mask,
+                blend_enabled: t.blend_enabled != 0,
+                rgb_op: t.rgb_op,
+                alpha_op: t.alpha_op,
+                src_rgb: t.src_rgb,
+                dst_rgb: t.dst_rgb,
+                src_alpha: t.src_alpha,
+                dst_alpha: t.dst_alpha,
+            };
+            let st = pipeline::blend_state(&bt, format, i as u32)?;
+            targets[i] = RenderTarget { format, blend: st.words, uses_blend_constant: st.uses_blend_constant };
+        }
+        let p = Pipeline::Render { vertex: d.vertex_shader, fragment: d.fragment_shader, desc: *d, targets };
+        Ok(Self::pipes_insert(&mut g, p))
+    }
+
+    /// Creates a compute pipeline over a stage-2 shader.
+    pub fn compute_pipeline_create(&self, d: &X9nmComputePipelineDesc) -> Result<u64> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        self.pipes_reap(&mut g);
+        Self::pipes_check_stage(&g, d.shader, pipeline::stage::COMPUTE, "compute pipeline")?;
+        Ok(Self::pipes_insert(&mut g, Pipeline::Compute { shader: d.shader, max_threads: d.max_threads_per_group }))
+    }
+
+    /// Stores the pipeline and takes one reference on each of its shaders.
+    fn pipes_insert(g: &mut Inner, p: Pipeline) -> u64 {
+        for s in p.shaders() {
+            if let Some(e) = g.pipes.shaders.get_mut(&s) {
+                e.refs += 1;
+            }
+        }
+        let h = Self::pipes_new_handle(g);
+        g.pipes.pipelines.insert(h, p);
+        h
+    }
+
+    pub fn pipeline_destroy(&self, h: u64) {
+        let mut g = self.inner.lock().unwrap();
+        self.pipes_reap(&mut g);
+        if let Some(p) = g.pipes.pipelines.remove(&h) {
+            for s in p.shaders() {
+                Self::pipes_release_ref(&mut g, s);
+            }
+            self.pipes_reap(&mut g);
+        }
+    }
+
+    /// Installs the meta-shader provider (contract section 4). ABI and both callbacks are checked.
+    pub fn set_meta_ops(&self, ops: X9nmMetaOps) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        if ops.abi != X9NM_META_OPS_ABI || ops.build.is_none() || ops.release.is_none() {
+            return Err(Error::new(ERR_INVALID_ARG, "meta ops: ABI or callbacks"));
+        }
+        g.pipes.meta_ops = Some(ops);
+        Ok(())
+    }
+
+    /// Shader for a meta kind (blit, fill, copy, mipmap) at a pixel format, dimension and flags.
+    /// Used by the emitter's blit lowering (not wired yet).
+    #[cfg_attr(not(test), allow(dead_code))]
+    /// The provider builds each key once; the result is cached, and the provider's blob is released
+    /// after the shader copied it (only after a successful build).
+    pub fn meta_shader(&self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> Result<u64> {
+        if kind == 0 || kind > META_KIND_MAX || dim == 0 || dim > 4 {
+            return Err(Error::new(ERR_INVALID_ARG, "meta shader kind or dimension"));
+        }
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        self.pipes_reap(&mut g);
+        let key = (kind, pixel_format, dim, flags);
+        if let Some(h) = g.pipes.meta_cache.get(&key) {
+            return Ok(*h);
+        }
+        let ops = g.pipes.meta_ops.ok_or_else(|| Error::new(ERR_UNSUPPORTED, "no meta-shader provider installed"))?;
+        let (Some(build), Some(release)) = (ops.build, ops.release) else {
+            return Err(Error::new(ERR_INVALID_ARG, "meta ops: callbacks"));
+        };
+        let mut blob = X9nmMetaBlob { binary: core::ptr::null(), size: 0, info: X9nmShaderInfo::default() };
+        // SAFETY: the provider's contract (contract section 4): ctx from the installed ops, blob is ours.
+        let rc = unsafe { build(ops.ctx, kind, pixel_format, dim, flags, &mut blob) };
+        if rc != 0 {
+            return Err(Error::new(ERR_BACKEND, format!("meta shader kind {kind}: provider returned {rc}")));
+        }
+        if blob.binary.is_null() || blob.size == 0 || blob.size > SHADER_MAX_BYTES {
+            // SAFETY: as above; the blob is the provider's to release even when it is unusable.
+            unsafe { release(ops.ctx, &mut blob) };
+            return Err(Error::new(ERR_BACKEND, format!("meta shader kind {kind}: provider returned no binary")));
+        }
+        // SAFETY: the provider reports blob.size bytes at blob.binary, valid until release.
+        let bin = unsafe { core::slice::from_raw_parts(blob.binary, blob.size as usize) };
+        let made = self.shader_create_locked(&mut g, bin, &blob.info);
+        // SAFETY: as above; release runs once the shader has copied the binary.
+        unsafe { release(ops.ctx, &mut blob) };
+        let h = made?;
+        g.pipes.meta_cache.insert(key, h);
+        Ok(h)
+    }
+
+    /// Test probe: BO handle, GPU address, the BO bytes and the SHADER_PROGRAM addresses of a shader.
+    #[cfg(test)]
+    pub(crate) fn shader_probe(&self, h: u64) -> Result<(u32, u64, Vec<u8>, Vec<(ProgramRole, u64)>)> {
+        let g = self.inner.lock().unwrap();
+        let s = g.pipes.shaders.get(&h).ok_or_else(|| Error::new(ERR_INVALID_ARG, "shader handle"))?;
+        // SAFETY: the BO maps bo.bytes bytes on the CPU for the life of the entry.
+        let bytes = unsafe { core::slice::from_raw_parts(s.bo.cpu, s.bo.bytes as usize) }.to_vec();
+        Ok((s.bo.handle, s.bo.va, bytes, s.programs.clone()))
+    }
+
+    /// Test probe: a shader's info copy and FAU constant words.
+    #[cfg(test)]
+    pub(crate) fn shader_info_probe(&self, h: u64) -> Result<(X9nmShaderInfo, Vec<u32>)> {
+        let g = self.inner.lock().unwrap();
+        let s = g.pipes.shaders.get(&h).ok_or_else(|| Error::new(ERR_INVALID_ARG, "shader handle"))?;
+        Ok((s.info, s.fau_consts.clone()))
+    }
+
+    /// Test probe: a render pipeline's descriptor and, per target, the pixel format and whether the blend reads the constant.
+    #[cfg(test)]
+    pub(crate) fn render_probe(&self, pipeline: u64) -> Result<(X9nmRenderPipelineDesc, Vec<(Option<u32>, bool)>)> {
+        let g = self.inner.lock().unwrap();
+        match g.pipes.pipelines.get(&pipeline) {
+            Some(Pipeline::Render { desc, targets, .. }) => {
+                Ok((*desc, targets.iter().map(|t| (t.format.map(|f| f.mtl), t.uses_blend_constant)).collect()))
+            }
+            _ => Err(Error::new(ERR_INVALID_ARG, "render pipeline handle")),
+        }
+    }
+
+    /// Test probe: a compute pipeline's max threads per group.
+    #[cfg(test)]
+    pub(crate) fn compute_probe(&self, pipeline: u64) -> Result<u32> {
+        let g = self.inner.lock().unwrap();
+        match g.pipes.pipelines.get(&pipeline) {
+            Some(Pipeline::Compute { max_threads, .. }) => Ok(*max_threads),
+            _ => Err(Error::new(ERR_INVALID_ARG, "compute pipeline handle")),
+        }
+    }
+
+    /// Test probe: the BLEND descriptor words of a render pipeline's target.
+    #[cfg(test)]
+    pub(crate) fn blend_probe(&self, pipeline: u64, rt: usize) -> Result<[u32; 4]> {
+        let g = self.inner.lock().unwrap();
+        match g.pipes.pipelines.get(&pipeline) {
+            Some(Pipeline::Render { targets, .. }) => Ok(targets[rt].blend),
+            _ => Err(Error::new(ERR_INVALID_ARG, "render pipeline handle")),
+        }
+    }
+
+    /// Test probe: (shader refs, destroyed, deferred BO count).
+    #[cfg(test)]
+    pub(crate) fn pipes_probe(&self, shader: u64) -> (Option<(u32, bool)>, usize) {
+        let g = self.inner.lock().unwrap();
+        (g.pipes.shaders.get(&shader).map(|s| (s.refs, s.destroyed)), g.pipes.deferred.len())
+    }
+
+    /// Test hook: pins a commit sequence as still pending, so destroys gate on it. Returns the sequence.
+    #[cfg(test)]
+    pub(crate) fn pin_seq(&self) -> u64 {
+        let mut g = self.inner.lock().unwrap();
+        g.next_seq += 1;
+        let s = g.next_seq;
+        g.commits.insert(s, CommitState::Held);
+        s
+    }
+
+    /// Test hook: completes a pinned sequence and reaps what it gated.
+    #[cfg(test)]
+    pub(crate) fn unpin_seq(&self, s: u64) {
+        let mut g = self.inner.lock().unwrap();
+        g.commits.remove(&s);
+        self.pipes_reap(&mut g);
+    }
+}

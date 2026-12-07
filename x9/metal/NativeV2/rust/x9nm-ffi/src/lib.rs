@@ -971,6 +971,224 @@ pub unsafe extern "C" fn x9nm_descriptor_heap_info(dev: *const X9nmDevice, out: 
 #[cfg(test)]
 mod objects_tests;
 
+// ---------------------------------------------------------------- Phase 4b: shaders, pipelines, meta provider (contract sections 3, 4)
+// Owner R; declared in objc/x9nm.h "Phase 4b". Descriptor words come from x9nm_plan::pipeline; the
+// shader BOs and the handle tables live in device/pipelines.rs.
+
+/// ABI of X9nmMetaOps (contract section 4).
+pub const X9NM_META_OPS_ABI: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmShaderSysval {
+    pub id: u32,
+    pub fau_offset: u32,
+    pub size: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmShaderSysval>() == 12);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmShaderVarying {
+    pub slot: u32,
+    pub metal_location: u32,
+    pub format: u32,
+    pub section: u32,
+    pub offset: i32,
+    pub ncomps: u32,
+    pub interp: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmShaderVarying>() == 28);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmShaderColor {
+    pub written: u32,
+    pub alu_type: u32,
+    pub ncomps: u32,
+    pub format: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmShaderColor>() == 16);
+
+/// Shader description filled from X9nmReflection (cpp/include/x9nm_compiler.h). fau_consts holds
+/// fau_const_count words, copied by x9nm_shader_create.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct X9nmShaderInfo {
+    pub stage: u32,
+    pub flags: u32,
+    pub work_reg_count: u32,
+    pub tls_size: u32,
+    pub wls_size: u32,
+    pub local_size: [u32; 3],
+    pub preload: u64,
+    pub secondary_offset: u32,
+    pub secondary_work_reg_count: u32,
+    pub secondary_preload: u64,
+    pub no_psiz_offset: u32,
+    pub varying_generic_size: u32,
+    pub fau_words: u32,
+    pub buffer_addr_mask: u32,
+    pub buffer_len_mask: u32,
+    pub fau_const_offset: u32,
+    pub fau_const_count: u32,
+    pub texture_table: u32,
+    pub sampler_table: u32,
+    pub texture_count: u32,
+    pub sampler_count: u32,
+    pub fb_fetch_mask: u32,
+    pub vertex_buffers_used: u32,
+    pub sysval_count: u32,
+    pub varying_count: u32,
+    pub sysvals: [X9nmShaderSysval; 16],
+    pub varyings: [X9nmShaderVarying; 32],
+    pub color: [X9nmShaderColor; 8],
+    pub fau_consts: *const u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmShaderInfo>() == 1344);
+
+impl Default for X9nmShaderInfo {
+    fn default() -> Self {
+        // SAFETY: every field is an integer, an array of integers or a raw pointer; all-zero is valid.
+        unsafe { core::mem::zeroed() }
+    }
+}
+
+/// One render target of a render pipeline (Metal values, MTLRenderPipelineColorAttachmentDescriptor).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmBlendTarget {
+    pub pixel_format: u32,
+    pub write_mask: u32,
+    pub blend_enabled: u32,
+    pub rgb_op: u32,
+    pub alpha_op: u32,
+    pub src_rgb: u32,
+    pub dst_rgb: u32,
+    pub src_alpha: u32,
+    pub dst_alpha: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmBlendTarget>() == 36);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmRenderPipelineDesc {
+    pub vertex_shader: u64,
+    /// 0 = no fragment stage (depth-only or rasterization disabled).
+    pub fragment_shader: u64,
+    pub color: [X9nmBlendTarget; 8],
+    pub color_count: u32,
+    pub depth_format: u32,
+    pub stencil_format: u32,
+    pub sample_count: u32,
+    pub alpha_to_coverage: u32,
+    pub alpha_to_one: u32,
+    pub rasterization_enabled: u32,
+    pub topology_class: u32,
+    pub reserved: [u32; 4],
+}
+const _: () = assert!(core::mem::size_of::<X9nmRenderPipelineDesc>() == 352);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmComputePipelineDesc {
+    pub shader: u64,
+    pub max_threads_per_group: u32,
+    pub reserved: [u32; 3],
+}
+const _: () = assert!(core::mem::size_of::<X9nmComputePipelineDesc>() == 24);
+
+/// A meta-shader build result: the binary (valid until release) and its shader description.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmMetaBlob {
+    pub binary: *const u8,
+    pub size: u64,
+    pub info: X9nmShaderInfo,
+}
+const _: () = assert!(core::mem::size_of::<X9nmMetaBlob>() == 1360);
+
+/// Meta-shader provider installed once per device (contract section 4).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct X9nmMetaOps {
+    pub abi: u32,
+    pub reserved: u32,
+    pub ctx: *mut core::ffi::c_void,
+    pub build: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, u32, u32, u32, *mut X9nmMetaBlob) -> i32>,
+    pub release: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *mut X9nmMetaBlob)>,
+}
+const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 32);
+
+/// Compiles a shader binary into a GPU-executable BO. out receives the shader handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_shader_create(dev: *const X9nmDevice, binary: *const u8, size: u64, info: *const X9nmShaderInfo, out: *mut u64) -> i32 {
+    guard(|| {
+        if dev.is_null() || binary.is_null() || info.is_null() || out.is_null() || size == 0 || size > device::SHADER_MAX_BYTES {
+            return ERR_INVALID_ARG;
+        }
+        let bytes = unsafe { core::slice::from_raw_parts(binary, size as usize) };
+        let info = unsafe { &*info };
+        with_dev(dev, out, |d| d.shader_create(bytes, info))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_shader_destroy(dev: *const X9nmDevice, shader: u64) {
+    let _ = guard(|| {
+        if !dev.is_null() {
+            unsafe { (*dev).0.shader_destroy(shader) };
+        }
+        OK
+    });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_render_pipeline_create(dev: *const X9nmDevice, desc: *const X9nmRenderPipelineDesc, out: *mut u64) -> i32 {
+    if desc.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let d = unsafe { *desc };
+    with_dev(dev, out, |dv| dv.render_pipeline_create(&d))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_compute_pipeline_create(dev: *const X9nmDevice, desc: *const X9nmComputePipelineDesc, out: *mut u64) -> i32 {
+    if desc.is_null() {
+        return ERR_INVALID_ARG;
+    }
+    let d = unsafe { *desc };
+    with_dev(dev, out, |dv| dv.compute_pipeline_create(&d))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_pipeline_destroy(dev: *const X9nmDevice, pipeline: u64) {
+    let _ = guard(|| {
+        if !dev.is_null() {
+            unsafe { (*dev).0.pipeline_destroy(pipeline) };
+        }
+        OK
+    });
+}
+
+/// Installs the meta-shader provider (copied; ctx must outlive the device).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_device_set_meta_ops(dev: *const X9nmDevice, ops: *const X9nmMetaOps) -> i32 {
+    guard(|| {
+        if dev.is_null() || ops.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let d = unsafe { &(*dev).0 };
+        match d.set_meta_ops(unsafe { *ops }) {
+            Ok(()) => OK,
+            Err(e) => record(d, e),
+        }
+    })
+}
+
+#[cfg(test)]
+mod pipeline_tests;
+
 // ---- KP: Phase 5 present / scan-out exports (device/present.rs; docs/present.md) ----
 #[path = "device/present.rs"]
 mod present;

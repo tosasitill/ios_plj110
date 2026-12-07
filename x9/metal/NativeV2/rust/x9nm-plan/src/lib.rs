@@ -6,6 +6,7 @@
 //! - [`fence`]: fence timelines, Metal event bookkeeping and the bounded CPU-wait policy.
 //! - [`va`]: GPU virtual address allocation inside the kernel's render VA window.
 //! - [`csf`]: CSF command-stream instruction encoding, bit-identical to the kernel's `x9_render_cs.inc`.
+//! - [`pipeline`]: shader program descriptors and fixed-function blend (render pipeline state).
 //! - [`resource`]: Phase 2 resource planning (pools, heaps, purgeable, residency, dirty ranges,
 //!   texture layout, IOSurface root/shadow, YCbCr planes).
 //! - [`emit`]: lowering of a validated batch to CSF user streams (vertex/tiler, fragment, compute)
@@ -25,6 +26,7 @@ pub mod fence;
 pub mod formats;
 mod formats_v14;
 pub mod mali_v14;
+pub mod pipeline;
 pub mod resource;
 pub mod ring;
 pub mod va;

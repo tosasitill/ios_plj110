@@ -672,3 +672,15 @@ fn v2_kernel_imports_iosurface_roots_by_id_and_commits_residency() {
     assert_eq!(m.lock().unwrap().residency_commits, 1);
     unsafe { x9nm_device_close(dev) };
 }
+
+impl Mock {
+    /// GPU mapping flags the mock recorded for a kernel BO handle.
+    pub(crate) fn flags_of(&self, handle: u32) -> Option<u32> {
+        self.flags.get(&handle).copied()
+    }
+
+    /// Number of live GPU mappings.
+    pub(crate) fn mappings_len(&self) -> usize {
+        self.mappings.len()
+    }
+}

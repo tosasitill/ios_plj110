@@ -217,6 +217,61 @@ int32_t x9nm_texture_view_resource_id(const X9nmDevice *dev, uint64_t view, uint
 /* out = {texture_table_va, sampler_table_va, texture_cap (4096), sampler_cap (2048)}: device-global descriptor heaps. */
 int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
 
+/* ---- Phase 4b (R): shaders, pipelines, meta provider (rust/x9nm-plan/src/pipeline.rs, rust/x9nm-ffi/src/device/pipelines.rs; contract sections 3-4) ---- */
+#define X9NM_META_OPS_ABI 1u
+
+/* Compiler reflection, frontend-filled (cpp/include/x9nm_compiler.h X9nmReflection). fau_consts: fau_const_count words, copied. */
+typedef struct X9nmShaderSysval { uint32_t id, fau_offset, size; } X9nmShaderSysval;
+typedef struct X9nmShaderVarying { uint32_t slot, metal_location, format, section; int32_t offset; uint32_t ncomps, interp; } X9nmShaderVarying;
+typedef struct X9nmShaderColor { uint32_t written, alu_type, ncomps, format; } X9nmShaderColor;
+typedef struct X9nmShaderInfo {
+    uint32_t stage;                       /* 0 vertex, 1 fragment, 2 compute (X9NMC_STAGE_*) */
+    uint32_t flags;                       /* X9NMC_REFL_* bits, unchanged */
+    uint32_t work_reg_count, tls_size, wls_size;
+    uint32_t local_size[3];
+    uint64_t preload;
+    uint32_t secondary_offset, secondary_work_reg_count;
+    uint64_t secondary_preload;
+    uint32_t no_psiz_offset, varying_generic_size;
+    uint32_t fau_words, buffer_addr_mask, buffer_len_mask, fau_const_offset, fau_const_count;
+    uint32_t texture_table, sampler_table, texture_count, sampler_count;
+    uint32_t fb_fetch_mask, vertex_buffers_used;
+    uint32_t sysval_count, varying_count;
+    X9nmShaderSysval sysvals[16];
+    X9nmShaderVarying varyings[32];
+    X9nmShaderColor color[8];
+    const uint32_t *fau_consts;
+} X9nmShaderInfo;
+
+/* Compiles-in binary (copied) into a GPU-executable BO; out = shader handle. */
+int32_t x9nm_shader_create(const X9nmDevice *dev, const uint8_t *binary, uint64_t size, const X9nmShaderInfo *info, uint64_t *out);
+void    x9nm_shader_destroy(const X9nmDevice *dev, uint64_t shader); /* deferred until no pipeline or pending commit uses it */
+
+/* Metal values throughout (MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask; pixel format MTLPixelFormat). */
+typedef struct X9nmBlendTarget { uint32_t pixel_format, write_mask, blend_enabled; uint32_t rgb_op, alpha_op, src_rgb, dst_rgb, src_alpha, dst_alpha; } X9nmBlendTarget;
+typedef struct X9nmRenderPipelineDesc {
+    uint64_t vertex_shader, fragment_shader;  /* fragment 0 = no fragment stage */
+    X9nmBlendTarget color[8]; uint32_t color_count;
+    uint32_t depth_format, stencil_format, sample_count;
+    uint32_t alpha_to_coverage, alpha_to_one, rasterization_enabled, topology_class;
+    uint32_t reserved[4];
+} X9nmRenderPipelineDesc;
+typedef struct X9nmComputePipelineDesc { uint64_t shader; uint32_t max_threads_per_group; uint32_t reserved[3]; } X9nmComputePipelineDesc;
+int32_t x9nm_render_pipeline_create(const X9nmDevice *dev, const X9nmRenderPipelineDesc *desc, uint64_t *out);
+int32_t x9nm_compute_pipeline_create(const X9nmDevice *dev, const X9nmComputePipelineDesc *desc, uint64_t *out);
+void    x9nm_pipeline_destroy(const X9nmDevice *dev, uint64_t pipeline);
+
+/* Meta-shader provider (contract section 4): build fills blob for kind/pixel_format/dim/flags; release
+ * runs after a successful build once the shader copied the binary. */
+typedef struct X9nmMetaBlob { const uint8_t *binary; uint64_t size; X9nmShaderInfo info; } X9nmMetaBlob;
+typedef struct X9nmMetaOps {
+    uint32_t abi; uint32_t reserved;          /* abi == X9NM_META_OPS_ABI */
+    void *ctx;
+    int32_t (*build)(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out);
+    void (*release)(void *ctx, X9nmMetaBlob *blob);
+} X9nmMetaOps;
+int32_t x9nm_device_set_meta_ops(const X9nmDevice *dev, const X9nmMetaOps *ops);
+
 /* ---- Phase 5 (KP): scan-out and present (rust/x9nm-ffi/src/device/present.rs, docs/present.md) ---- */
 typedef struct X9nmScanoutInfo { uint64_t id, gpu_va, bytes; uint32_t kernel_handle, slot, width, height, stride, pixel_format; } X9nmScanoutInfo;
 typedef struct X9nmPresentCaps { uint32_t scanout_count, width, height, stride, pixel_format, display_hz, cpu_copy, afbc_scanout; uint64_t scanout_bytes; } X9nmPresentCaps;

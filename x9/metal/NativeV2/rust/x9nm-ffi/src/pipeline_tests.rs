@@ -1,0 +1,301 @@
+// SPDX-License-Identifier: MIT
+//! C-ABI tests of shaders, render and compute pipelines and the meta-shader provider against the
+//! tests.rs mock device: the shader BO is executable and its descriptors decode to the right
+//! address and register count, pipeline stages and blend state are checked, and destroys are
+//! deferred behind live pipelines and pending commits.
+
+use super::*;
+use crate::tests::{open, Mock};
+use crate::v1;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU32, Ordering};
+use x9nm_plan::pipeline::{mtl, refl, stage, ProgramRole};
+
+fn binary(n: usize) -> Vec<u8> {
+    (0..n).map(|i| (i * 7 + 3) as u8).collect()
+}
+
+fn info(stage_id: u32, flags: u32, work: u32) -> X9nmShaderInfo {
+    X9nmShaderInfo { stage: stage_id, flags, work_reg_count: work, ..X9nmShaderInfo::default() }
+}
+
+fn vertex_info() -> X9nmShaderInfo {
+    X9nmShaderInfo {
+        secondary_offset: 256,
+        secondary_work_reg_count: 64,
+        secondary_preload: 1 << 48,
+        no_psiz_offset: 128,
+        ..info(stage::VERTEX, refl::IDVS | refl::IDVS_SECONDARY, 32)
+    }
+}
+
+fn create(dev: *mut X9nmDevice, bin: &[u8], i: &X9nmShaderInfo) -> u64 {
+    let mut h = 0u64;
+    assert_eq!(unsafe { x9nm_shader_create(dev, bin.as_ptr(), bin.len() as u64, i, &mut h) }, OK);
+    h
+}
+
+fn word(bytes: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn va_of(bytes: &[u8], at: usize) -> u64 {
+    u64::from(word(bytes, at)) | (u64::from(word(bytes, at + 4)) << 32)
+}
+
+fn blend_target(pixel_format: u32, src: u32, dst: u32) -> X9nmBlendTarget {
+    X9nmBlendTarget {
+        pixel_format,
+        write_mask: mtl::color_write_mask::ALL,
+        blend_enabled: 1,
+        rgb_op: mtl::blend_operation::ADD,
+        alpha_op: mtl::blend_operation::ADD,
+        src_rgb: src,
+        dst_rgb: dst,
+        src_alpha: src,
+        dst_alpha: dst,
+    }
+}
+
+fn render_desc(vs: u64, fs: u64, color: X9nmBlendTarget) -> X9nmRenderPipelineDesc {
+    let mut d = X9nmRenderPipelineDesc { vertex_shader: vs, fragment_shader: fs, color_count: 1, sample_count: 1, rasterization_enabled: 1, ..X9nmRenderPipelineDesc::default() };
+    d.color[0] = color;
+    d
+}
+
+fn render_create(dev: *mut X9nmDevice, d: &X9nmRenderPipelineDesc) -> core::result::Result<u64, i32> {
+    let mut p = 0u64;
+    match unsafe { x9nm_render_pipeline_create(dev, d, &mut p) } {
+        OK => Ok(p),
+        e => Err(e),
+    }
+}
+
+#[test]
+fn fragment_shader_bo_is_executable_and_descriptor_decodes() {
+    let (m, dev) = open(Mock::default());
+    let bin = binary(256);
+    let h = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let (info, fau) = unsafe { (*dev).0.shader_info_probe(h) }.map_err(|e| e.message).unwrap();
+    assert_eq!((info.stage, info.work_reg_count, fau.len()), (stage::FRAGMENT, 32, 0));
+    let (bo, va, bytes, progs) = unsafe { (*dev).0.shader_probe(h) }.map_err(|e| e.message).unwrap();
+    let flags = m.lock().unwrap().flags_of(bo).expect("kernel BO");
+    assert_ne!(flags & v1::GPU_EXECUTE, 0, "shader BO is mapped executable");
+    assert_eq!(va % 128, 0, "binary is 128-byte aligned");
+    assert_eq!(&bytes[..256], &bin[..], "binary copied at offset 0");
+    assert_eq!(progs.len(), 1);
+    assert_eq!(progs[0].0, ProgramRole::Main);
+    let off = (progs[0].1 - va) as usize;
+    assert_eq!(off, 256, "SHADER_PROGRAM follows the binary");
+    assert_eq!(word(&bytes, off) >> 30, 2, "32 registers per thread");
+    assert_eq!((word(&bytes, off) >> 4) & 0xf, 2, "fragment stage");
+    assert_eq!((word(&bytes, off) >> 8) & 1, 1, "GL coverage bitmask");
+    assert_eq!(word(&bytes, off) & 0xf, 8, "SHADER descriptor type");
+    assert_eq!(va_of(&bytes, off + 8), va, "binary address field");
+    unsafe { x9nm_shader_destroy(dev, h) };
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn vertex_idvs_shader_builds_position_and_varying_programs() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let h = create(dev, &bin, &vertex_info());
+    let (_, va, bytes, progs) = unsafe { (*dev).0.shader_probe(h) }.map_err(|e| e.message).unwrap();
+    let roles: Vec<_> = progs.iter().map(|p| p.0).collect();
+    assert_eq!(roles, [ProgramRole::Points, ProgramRole::Triangles, ProgramRole::Varying]);
+    let at = |i: usize| (progs[i].1 - va) as usize;
+    assert_eq!(va_of(&bytes, at(0) + 8), va, "points program runs the full section");
+    assert_eq!(va_of(&bytes, at(1) + 8), va + 128, "triangles program starts at no_psiz_offset");
+    assert_eq!(va_of(&bytes, at(2) + 8), va + 256, "varying program starts at the secondary section");
+    assert_eq!(word(&bytes, at(2)) >> 30, 0, "64 registers: register allocation 64 per thread");
+    assert_eq!(word(&bytes, at(2) + 4) & 0xffff, 1, "secondary preload r48-r63");
+    assert_eq!((word(&bytes, at(0)) >> 4) & 0xf, 3, "vertex stage");
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn compute_shader_has_one_program_and_bad_inputs_are_refused() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(256);
+    let h = create(dev, &bin, &info(stage::COMPUTE, 0, 48));
+    let (_, va, bytes, progs) = unsafe { (*dev).0.shader_probe(h) }.map_err(|e| e.message).unwrap();
+    assert_eq!(progs.len(), 1);
+    let off = (progs[0].1 - va) as usize;
+    assert_eq!((word(&bytes, off) >> 4) & 0xf, 1, "compute stage");
+    assert_eq!(word(&bytes, off) >> 30, 0, "48 registers: 64 per thread");
+
+    let mut out = 0u64;
+    let empty = unsafe { x9nm_shader_create(dev, bin.as_ptr(), 0, &info(stage::COMPUTE, 0, 1), &mut out) };
+    assert_eq!(empty, ERR_INVALID_ARG);
+    let no_idvs = unsafe { x9nm_shader_create(dev, bin.as_ptr(), 256, &info(stage::VERTEX, 0, 32), &mut out) };
+    assert_eq!(no_idvs, ERR_UNSUPPORTED, "vertex shader without IDVS");
+    let bad_stage = unsafe { x9nm_shader_create(dev, bin.as_ptr(), 256, &info(7, 0, 32), &mut out) };
+    assert_eq!(bad_stage, ERR_INVALID_ARG);
+    let mut fau = info(stage::COMPUTE, 0, 32);
+    fau.fau_const_count = 2;
+    fau.fau_words = 1;
+    assert_eq!(unsafe { x9nm_shader_create(dev, bin.as_ptr(), 256, &fau, &mut out) }, ERR_INVALID_ARG, "FAU block past fau_words");
+    let words = [0x1111_1111u32, 0x2222_2222];
+    let mut with_fau = info(stage::COMPUTE, 0, 32);
+    with_fau.fau_words = 8;
+    with_fau.fau_const_offset = 4;
+    with_fau.fau_const_count = 2;
+    with_fau.fau_consts = words.as_ptr();
+    let h = create(dev, &bin, &with_fau);
+    let (_, fau_copy) = unsafe { (*dev).0.shader_info_probe(h) }.map_err(|e| e.message).unwrap();
+    assert_eq!(fau_copy, words, "FAU constants copied by the shader");
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn pipelines_refuse_stage_mismatch() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let cs = create(dev, &bin, &info(stage::COMPUTE, 0, 32));
+    let color = blend_target(70, mtl::blend_factor::ONE, mtl::blend_factor::ZERO);
+    assert_eq!(render_create(dev, &render_desc(fs, fs, color)).unwrap_err(), ERR_INVALID_ARG, "fragment used as vertex");
+    assert_eq!(render_create(dev, &render_desc(vs, vs, color)).unwrap_err(), ERR_INVALID_ARG, "vertex used as fragment");
+    assert_eq!(render_create(dev, &render_desc(cs, 0, color)).unwrap_err(), ERR_INVALID_ARG, "compute used as vertex");
+    assert!(render_create(dev, &render_desc(vs, 0, color)).is_ok(), "no fragment stage is allowed");
+
+    let mut p = 0u64;
+    let c_desc = X9nmComputePipelineDesc { shader: vs, max_threads_per_group: 64, reserved: [0; 3] };
+    assert_eq!(unsafe { x9nm_compute_pipeline_create(dev, &c_desc, &mut p) }, ERR_INVALID_ARG);
+    let c_ok = X9nmComputePipelineDesc { shader: cs, max_threads_per_group: 64, reserved: [0; 3] };
+    assert_eq!(unsafe { x9nm_compute_pipeline_create(dev, &c_ok, &mut p) }, OK);
+    assert_ne!(p, 0);
+    assert_eq!(unsafe { (*dev).0.compute_probe(p) }.map_err(|e| e.message).unwrap(), 64);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn alpha_blending_is_fixed_function_with_checked_words() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let color = blend_target(70, mtl::blend_factor::SOURCE_ALPHA, mtl::blend_factor::ONE_MINUS_SOURCE_ALPHA);
+    let p = render_create(dev, &render_desc(vs, fs, color)).expect("SrcAlpha/OneMinusSrcAlpha is fixed function");
+    assert_eq!(unsafe { (*dev).0.blend_probe(p, 0) }.map_err(|e| e.message).unwrap(), [0xa01, 0xf050_3503, 0x1a, 0x000e_d000]);
+    let (desc, targets) = unsafe { (*dev).0.render_probe(p) }.map_err(|e| e.message).unwrap();
+    assert_eq!((desc.vertex_shader, desc.fragment_shader, desc.color_count), (vs, fs, 1));
+    assert_eq!(targets[0], (Some(70), false), "R8G8B8A8 target, no constant");
+    assert_eq!(targets[1], (None, false), "unused target 1");
+    assert_eq!(unsafe { (*dev).0.blend_probe(p, 1) }.map_err(|e| e.message).unwrap(), [0; 4], "unused target 1 is zero words");
+    let mut unused = blend_target(70, 0, 0);
+    unused.write_mask = 0;
+    let q = render_create(dev, &render_desc(vs, fs, unused)).unwrap();
+    assert_eq!(unsafe { (*dev).0.blend_probe(q, 0) }.map_err(|e| e.message).unwrap(), [0, 0, 3, 0], "write mask 0 is mode OFF");
+    unsafe { x9nm_pipeline_destroy(dev, p) };
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn unrepresentable_blend_states_are_refused() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let mut min = blend_target(70, mtl::blend_factor::ONE, mtl::blend_factor::ONE);
+    min.rgb_op = mtl::blend_operation::MIN;
+    assert_eq!(render_create(dev, &render_desc(vs, fs, min)).unwrap_err(), ERR_UNSUPPORTED, "min blending needs a blend shader");
+    let dual = blend_target(70, mtl::blend_factor::SOURCE1_COLOR, mtl::blend_factor::ONE);
+    assert_eq!(render_create(dev, &render_desc(vs, fs, dual)).unwrap_err(), ERR_UNSUPPORTED, "dual-source");
+    let float_dst = blend_target(25, mtl::blend_factor::SOURCE_ALPHA, mtl::blend_factor::DESTINATION_COLOR);
+    assert_eq!(render_create(dev, &render_desc(vs, fs, float_dst)).unwrap_err(), ERR_UNSUPPORTED, "float target, destination-colour factor");
+    let unknown = blend_target(1234, mtl::blend_factor::ONE, mtl::blend_factor::ZERO);
+    assert_eq!(render_create(dev, &render_desc(vs, fs, unknown)).unwrap_err(), ERR_UNSUPPORTED, "pixel format without a Mali format");
+    unsafe { x9nm_device_close(dev) };
+}
+
+fn meta_fixture(bin: Vec<u8>) -> &'static MetaFixture {
+    Box::leak(Box::new(MetaFixture { builds: AtomicU32::new(0), releases: AtomicU32::new(0), bin, info: info(stage::FRAGMENT, 0, 32) }))
+}
+
+struct MetaFixture {
+    builds: AtomicU32,
+    releases: AtomicU32,
+    bin: Vec<u8>,
+    info: X9nmShaderInfo,
+}
+
+unsafe extern "C" fn meta_build(ctx: *mut c_void, _kind: u32, _pf: u32, _dim: u32, _flags: u32, out: *mut X9nmMetaBlob) -> i32 {
+    let f = unsafe { &*(ctx as *const MetaFixture) };
+    f.builds.fetch_add(1, Ordering::SeqCst);
+    unsafe {
+        (*out).binary = f.bin.as_ptr();
+        (*out).size = f.bin.len() as u64;
+        (*out).info = f.info;
+    }
+    0
+}
+
+unsafe extern "C" fn meta_release(ctx: *mut c_void, _blob: *mut X9nmMetaBlob) {
+    let f = unsafe { &*(ctx as *const MetaFixture) };
+    f.releases.fetch_add(1, Ordering::SeqCst);
+}
+
+#[test]
+fn meta_provider_builds_once_per_key_and_releases_each_build() {
+    let (_m, dev) = open(Mock::default());
+    let f = meta_fixture(binary(256));
+    let d = unsafe { &(*dev).0 };
+    assert_eq!(d.meta_shader(1, 70, 1, 0).unwrap_err().code, ERR_UNSUPPORTED, "no provider installed");
+
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release) };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let bad_abi = X9nmMetaOps { abi: 2, ..ops };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &bad_abi) }, ERR_INVALID_ARG);
+    let no_build = X9nmMetaOps { build: None, ..ops };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &no_build) }, ERR_INVALID_ARG);
+
+    let a = d.meta_shader(1, 70, 1, 0).map_err(|e| e.message).unwrap();
+    let b = d.meta_shader(1, 70, 1, 0).map_err(|e| e.message).unwrap();
+    assert_eq!(a, b, "same key is the cached handle");
+    assert_eq!(f.builds.load(Ordering::SeqCst), 1);
+    assert_eq!(f.releases.load(Ordering::SeqCst), 1);
+    let c = d.meta_shader(2, 70, 2, 0).map_err(|e| e.message).unwrap();
+    assert_ne!(a, c);
+    assert_eq!((f.builds.load(Ordering::SeqCst), f.releases.load(Ordering::SeqCst)), (2, 2));
+    assert_eq!(d.meta_shader(0, 70, 1, 0).unwrap_err().code, ERR_INVALID_ARG, "kind 0");
+    assert_eq!(d.meta_shader(7, 70, 1, 0).unwrap_err().code, ERR_INVALID_ARG, "kind 7");
+    assert_eq!(d.meta_shader(1, 70, 5, 0).unwrap_err().code, ERR_INVALID_ARG, "dimension 5");
+    assert_eq!(f.builds.load(Ordering::SeqCst), 2, "refused keys do not build");
+    let (bo, _, _, _) = unsafe { (*dev).0.shader_probe(a) }.map_err(|e| e.message).unwrap();
+    assert!(_m.lock().unwrap().flags_of(bo).is_some());
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn destroy_is_deferred_behind_pipelines_and_pending_commits() {
+    let (m, dev) = open(Mock::default());
+    let base = m.lock().unwrap().mappings_len();
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    assert_eq!(m.lock().unwrap().mappings_len(), base + 2, "one BO per shader");
+    let p = render_create(dev, &render_desc(vs, fs, blend_target(70, mtl::blend_factor::ONE, mtl::blend_factor::ZERO))).unwrap();
+
+    // The pipeline holds the fragment shader: destroy marks it and keeps the BO.
+    unsafe { x9nm_shader_destroy(dev, fs) };
+    assert_eq!(unsafe { (*dev).0.pipes_probe(fs) }.0, Some((1, true)));
+    assert_eq!(m.lock().unwrap().mappings_len(), base + 2);
+    assert_eq!(render_create(dev, &render_desc(vs, fs, blend_target(70, 1, 0))).unwrap_err(), ERR_INVALID_ARG, "destroyed shader refused");
+
+    // Destroying the pipeline releases the last reference; no commit is pending, so the BO goes now.
+    unsafe { x9nm_pipeline_destroy(dev, p) };
+    assert_eq!(m.lock().unwrap().mappings_len(), base + 1);
+
+    // A pending commit holds the vertex shader's BO until it completes.
+    let pin = unsafe { (*dev).0.pin_seq() };
+    unsafe { x9nm_shader_destroy(dev, vs) };
+    assert_eq!(m.lock().unwrap().mappings_len(), base + 1, "BO kept while the commit is pending");
+    assert_eq!(unsafe { (*dev).0.pipes_probe(vs) }.1, 1, "one deferred BO");
+    unsafe { (*dev).0.unpin_seq(pin) };
+    assert_eq!(m.lock().unwrap().mappings_len(), base, "released when the commit completed");
+    assert_eq!(unsafe { (*dev).0.pipes_probe(vs) }.1, 0);
+    unsafe { x9nm_device_close(dev) };
+}

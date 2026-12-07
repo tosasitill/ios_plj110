@@ -56,6 +56,8 @@ pub(super) struct Bo {
     pub va: u64,
     pub cpu: *mut u8,
     pub imported: bool,
+    /// GPU mapping flags (v1::GPU_*), reused to unmap.
+    pub flags: u32,
 }
 
 enum Backing {
@@ -152,12 +154,12 @@ impl Device {
 
     // ------------------------------------------------------------ kernel BO primitives
 
-    fn bo_map_va(&self, g: &mut Inner, handle: u32, bytes: u64, va_fixed: Option<u64>) -> Result<u64> {
+    fn bo_map_va(&self, g: &mut Inner, handle: u32, bytes: u64, va_fixed: Option<u64>, flags: u32) -> Result<u64> {
         let va = match va_fixed {
             Some(v) => v,
             None => g.va.alloc(bytes, if bytes >= BIG_VA_ALIGN { BIG_VA_ALIGN } else { v1::HOST_PAGE })?,
         };
-        let map = v1::Mapping { abi: v1::ABI, handle, flags: v1::GPU_READ | v1::GPU_WRITE, reserved: 0, buffer_offset: 0, gpu_address: va, bytes };
+        let map = v1::Mapping { abi: v1::ABI, handle, flags, reserved: 0, buffer_offset: 0, gpu_address: va, bytes };
         let kr = self.ops.call::<_, ()>(v1::OP_MAP, Some(&map), None);
         if kr != 0 {
             if va_fixed.is_none() {
@@ -175,11 +177,16 @@ impl Device {
 
     /// New kernel BO of exactly bytes (host-page multiple), CPU-mapped and GPU-mapped.
     pub(super) fn bo_new(&self, g: &mut Inner, bytes: u64, va_fixed: Option<u64>) -> Result<Bo> {
+        self.bo_new_flags(g, bytes, va_fixed, v1::GPU_READ | v1::GPU_WRITE)
+    }
+
+    /// New kernel BO with the given GPU flags (v1::GPU_READ | GPU_WRITE | GPU_EXECUTE for shader code).
+    pub(super) fn bo_new_flags(&self, g: &mut Inner, bytes: u64, va_fixed: Option<u64>, flags: u32) -> Result<Bo> {
         if bytes == 0 || bytes > g.caps.max_buffer_bytes.max(v1::BUFFER_LIMIT) {
             return Err(Error::new(ERR_INVALID_ARG, "buffer size"));
         }
         let mut buf = v1::Buffer::default();
-        let req = v1::Allocation { abi: v1::ABI, flags: v1::GPU_READ | v1::GPU_WRITE, bytes, host_address: 0 };
+        let req = v1::Allocation { abi: v1::ABI, flags, bytes, host_address: 0 };
         let kr = self.ops.call(v1::OP_ALLOCATE, Some(&req), Some(&mut buf));
         if kr != 0 {
             return Err(Error::new(if kr == v1::KIO_RETURN_NO_MEMORY || kr == v1::KIO_RETURN_NO_RESOURCES { ERR_NO_MEMORY } else { ERR_BACKEND }, format!("allocate BO: kern_return 0x{:08x}", kr as u32)));
@@ -191,7 +198,7 @@ impl Device {
             self.release_handle(buf.handle);
             return Err(Error::new(ERR_BACKEND, "map BO on the CPU"));
         }
-        let va = match self.bo_map_va(g, buf.handle, bytes, va_fixed) {
+        let va = match self.bo_map_va(g, buf.handle, bytes, va_fixed, flags) {
             Ok(v) => v,
             Err(e) => {
                 unsafe { (self.ops.unmap_cpu.unwrap())(self.ops.ctx, buf.memory_type, cpu) };
@@ -201,7 +208,7 @@ impl Device {
         };
         g.res.kernel_bytes += bytes;
         g.res.kernel_bos += 1;
-        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: cpu.cast(), imported: false })
+        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: cpu.cast(), imported: false, flags })
     }
 
     fn bo_import(&self, g: &mut Inner, host: u64, bytes: u64) -> Result<Bo> {
@@ -217,7 +224,7 @@ impl Device {
         if kr != 0 {
             return Err(Error::kernel("import host memory", kr));
         }
-        let va = match self.bo_map_va(g, buf.handle, bytes, None) {
+        let va = match self.bo_map_va(g, buf.handle, bytes, None, v1::GPU_READ | v1::GPU_WRITE) {
             Ok(v) => v,
             Err(e) => {
                 self.release_handle(buf.handle);
@@ -226,12 +233,12 @@ impl Device {
         };
         g.res.kernel_bytes += bytes;
         g.res.kernel_bos += 1;
-        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: host as *mut u8, imported: true })
+        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: host as *mut u8, imported: true, flags: v1::GPU_READ | v1::GPU_WRITE })
     }
 
     /// Unmap + release. keep_va: the range stays reserved (purgeable re-backing).
     pub(super) fn bo_free(&self, g: &mut Inner, bo: Bo, keep_va: bool) {
-        let map = v1::Mapping { abi: v1::ABI, handle: bo.handle, flags: v1::GPU_READ | v1::GPU_WRITE, reserved: 0, buffer_offset: 0, gpu_address: bo.va, bytes: bo.bytes };
+        let map = v1::Mapping { abi: v1::ABI, handle: bo.handle, flags: bo.flags, reserved: 0, buffer_offset: 0, gpu_address: bo.va, bytes: bo.bytes };
         let unmapped = self.ops.call::<_, ()>(v1::OP_UNMAP, Some(&map), None) == 0;
         if !bo.imported && !bo.cpu.is_null() {
             unsafe { (self.ops.unmap_cpu.unwrap())(self.ops.ctx, bo.memory_type, bo.cpu.cast()) };
@@ -766,7 +773,7 @@ impl Device {
             self.release_handle(out.handle);
             return Err(Error::new(ERR_BACKEND, "IOSurface root extent mismatch"));
         }
-        let va = match self.bo_map_va(g, out.handle, bytes, None) {
+        let va = match self.bo_map_va(g, out.handle, bytes, None, v1::GPU_READ | v1::GPU_WRITE) {
             Ok(v) => v,
             Err(e) => {
                 self.release_handle(out.handle);
@@ -775,7 +782,7 @@ impl Device {
         };
         g.res.kernel_bytes += bytes;
         g.res.kernel_bos += 1;
-        Ok(Some(Bo { handle: out.handle, memory_type: out.handle, bytes, va, cpu: base as *mut u8, imported: true }))
+        Ok(Some(Bo { handle: out.handle, memory_type: out.handle, bytes, va, cpu: base as *mut u8, imported: true, flags: v1::GPU_READ | v1::GPU_WRITE }))
     }
 
     pub fn iosurface_import(&self, base: u64, alloc_size: u64, planes: &[SurfacePlane], surface_id: u32) -> Result<(X9nmResourceInfo, X9nmResourceInfo, Vec<(u64, u64, bool)>)> {

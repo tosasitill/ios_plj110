@@ -6,8 +6,10 @@
 use crate::v1;
 
 mod objects;
+mod pipelines;
 #[cfg(test)]
 pub(crate) use objects::{SAMPLER_HEAP_CAP, TEXTURE_HEAP_CAP};
+pub(crate) use pipelines::SHADER_MAX_BYTES;
 mod resources;
 pub use resources::{X9nmMemoryStats, X9nmResourceInfo};
 use std::collections::{BTreeMap, VecDeque};
@@ -154,6 +156,7 @@ struct Inner {
     held: VecDeque<Held>,
     res: resources::ResState,
     objects: objects::ObjectState,
+    pipes: pipelines::PipelineState,
     failed: bool,
     closed: bool,
 }
@@ -221,6 +224,7 @@ impl Device {
                 held: VecDeque::new(),
                 res: resources::ResState::default(),
                 objects: objects::ObjectState::default(),
+                pipes: pipelines::PipelineState::default(),
                 failed: false,
                 closed: false,
             }),
@@ -290,6 +294,7 @@ impl Device {
     }
 
     fn teardown(&self, g: &mut Inner) {
+        self.pipelines_teardown(g);
         self.objects_teardown(g);
         self.teardown_resources(g);
         if g.group != 0 {
