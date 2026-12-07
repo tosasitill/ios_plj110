@@ -14,6 +14,7 @@ pub mod batch;
 pub mod csf;
 pub mod emit;
 pub mod fence;
+pub mod mali_v14;
 pub mod resource;
 pub mod va;
 

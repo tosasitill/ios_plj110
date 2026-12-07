@@ -6,6 +6,8 @@ PATH="$HOME/.cargo/bin:$PATH"
 python3 tools/gen_schema.py --verify
 python3 tools/check_ffi_header.py
 python3 tools/reconcile.py --check
+MESA_SRC="${MESA_SRC:-/root/ref/mesa}"
+if [ -f "$MESA_SRC/src/panfrost/genxml/v14.xml" ]; then python3 tools/gen_mali_desc.py --check --xml "$MESA_SRC/src/panfrost/genxml/v14.xml" --out rust/x9nm-plan/src/mali_v14.rs; else echo "mali_v14.rs: Mesa source not found, regeneration check skipped"; fi
 LOG="$(mktemp)"
 if ! (cd rust && RUSTFLAGS="-D warnings" cargo test -q >"$LOG" 2>&1); then cat "$LOG"; rm -f "$LOG"; echo "cargo test FAILED"; exit 1; fi
 grep -E 'test result: ok\. [1-9]' "$LOG"; rm -f "$LOG"
