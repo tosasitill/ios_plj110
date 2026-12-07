@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: MIT
+//! CSF command-stream instruction words. The encodings are bit-identical to the kernel's
+//! `x9/kernel/src/iokit/Kernel/arm/x9_render_cs.inc` (checked by the tests below), so the
+//! user stream and the kernel's wrapper agree on one instruction set.
+
+/// Mesa/panthor subqueue order of the three streams in an X9 render group.
+pub const SUBQUEUE_VERTEX_TILER: u32 = 0;
+pub const SUBQUEUE_FRAGMENT: u32 = 1;
+pub const SUBQUEUE_COMPUTE: u32 = 2;
+
+pub const fn nop() -> u64 {
+    0
+}
+pub const fn move48(reg: u64, value: u64) -> u64 {
+    (value & 0xffff_ffff_ffff) | (reg << 48) | 0x0100_0000_0000_0000
+}
+pub const fn move32(reg: u64, value: u64) -> u64 {
+    (value & 0xffff_ffff) | (reg << 48) | 0x0200_0000_0000_0000
+}
+pub const fn wait(mask: u64) -> u64 {
+    (mask << 16) | 0x0300_0000_0000_0000
+}
+pub const fn call(address_reg: u64, length_reg: u64) -> u64 {
+    (length_reg << 32) | (address_reg << 40) | 0x2000_0000_0000_0000
+}
+pub const fn sync_set64(address_reg: u64, data_reg: u64) -> u64 {
+    (data_reg << 32) | (address_reg << 40) | 0x3400_0000_0000_0000
+}
+
+/// A little-endian word stream.
+#[derive(Default)]
+pub struct StreamWriter {
+    words: Vec<u64>,
+}
+
+impl StreamWriter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn push(&mut self, w: u64) {
+        self.words.push(w);
+    }
+    pub fn len_bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+    pub fn words(&self) -> &[u64] {
+        &self.words
+    }
+    pub fn write_le(&self, out: &mut [u8]) -> usize {
+        let n = self.len_bytes().min(out.len() / 8 * 8);
+        for (i, w) in self.words.iter().take(n / 8).enumerate() {
+            out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
+        }
+        n
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Literal transcriptions of x9_render_cs.inc (kernel), kept textual so a kernel change shows up here.
+    fn k_move48(reg: u64, value: u64) -> u64 { value | (reg << 48) | 0x100000000000000 }
+    fn k_move32(reg: u64, value: u64) -> u64 { value | (reg << 48) | 0x200000000000000 }
+    fn k_call(address: u64, length: u64) -> u64 { (length << 32) | (address << 40) | 0x2000000000000000 }
+    fn k_wait(mask: u64) -> u64 { (mask << 16) | 0x300000000000000 }
+    fn k_sync_set64(address: u64, data: u64) -> u64 { (data << 32) | (address << 40) | 0x3400000000000000 }
+
+    #[test]
+    fn matches_kernel_encodings() {
+        for reg in [0u64, 4, 90, 94] {
+            assert_eq!(move48(reg, 0x1234_5678_9abc), k_move48(reg, 0x1234_5678_9abc));
+            assert_eq!(move32(reg, 0xdead_beef), k_move32(reg, 0xdead_beef));
+            assert_eq!(call(reg, reg + 2), k_call(reg, reg + 2));
+            assert_eq!(sync_set64(reg, reg + 2), k_sync_set64(reg, reg + 2));
+        }
+        assert_eq!(wait(0xffff), k_wait(0xffff));
+        assert_eq!(nop(), 0);
+    }
+
+    #[test]
+    fn writer_le() {
+        let mut w = StreamWriter::new();
+        w.push(0x0102_0304_0506_0708);
+        let mut out = [0u8; 8];
+        assert_eq!(w.write_le(&mut out), 8);
+        assert_eq!(out, [8, 7, 6, 5, 4, 3, 2, 1]);
+    }
+}

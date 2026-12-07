@@ -1,0 +1,334 @@
+{
+  "schema": "x9nm-contract/v1",
+  "endianness": "little",
+  "name": "command_batch",
+  "abi_major": 0,
+  "abi_minor": 1,
+  "contract_ref": "Zero-raw-pointer CommandPlan batch: what the ObjC++ encoders record, what the Rust planner consumes, what the CSF emitter reads.",
+  "constants": {
+    "X9NM_BATCH_MAGIC": "0x58394342",
+    "X9NM_BATCH_MAX_BYTES": 67108864,
+    "X9NM_BATCH_MAX_COMMANDS": 65536,
+    "X9NM_BATCH_MAX_RESOURCES": 16384,
+    "X9NM_BATCH_MAX_RANGES": 65536,
+    "X9NM_BATCH_MAX_DEPENDENCIES": 4096
+  },
+  "invariants": [
+    "Every table (commands, resources, ranges, dependencies, payload) is addressed by u32 byte offsets from byte 0 of the batch; no raw pointer is stored.",
+    "Offsets, lengths and count*elem_size are validated with overflow-checked arithmetic against total_bytes before any read.",
+    "All resource descriptors carry address_space_generation == header.address_space_generation.",
+    "checksum is IEEE CRC32 over [0, total_bytes) with the checksum field zeroed.",
+    "An opcode the emitter cannot lower is refused with X9NM_ERR_UNSUPPORTED for the whole batch; nothing is silently dropped.",
+    "Commands recorded after a SIGNAL_FENCE, internal dependencies, and binary event wait/re-signal are legal and keep Metal ordering (no SubmitPlan refusal list)."
+  ],
+  "enums": {
+    "X9nmOpcode": {
+      "repr": "u16",
+      "values": {
+        "NOP": 0,
+        "BEGIN_RENDER_PASS": 1,
+        "END_RENDER_PASS": 2,
+        "BEGIN_COMPUTE_PASS": 3,
+        "END_COMPUTE_PASS": 4,
+        "BEGIN_BLIT_PASS": 5,
+        "END_BLIT_PASS": 6,
+        "BIND_COMPUTE_PIPELINE": 10,
+        "DISPATCH": 11,
+        "DISPATCH_INDIRECT": 12,
+        "BLIT_FILL_BUFFER": 20,
+        "BLIT_COPY_BUFFER": 21,
+        "BLIT_COPY_BUFFER_TO_TEXTURE": 22,
+        "BLIT_COPY_TEXTURE_TO_BUFFER": 23,
+        "BLIT_COPY_TEXTURE": 24,
+        "BLIT_GENERATE_MIPMAPS": 26,
+        "BARRIER": 30,
+        "WRITE_TIMESTAMP": 31,
+        "WAIT_FENCE": 32,
+        "SIGNAL_FENCE": 33,
+        "USE_RESOURCE": 34,
+        "DRAW": 40,
+        "DRAW_INDEXED": 41,
+        "BIND_RENDER_PIPELINE": 42,
+        "SET_VIEWPORT_SCISSOR": 43,
+        "SET_VERTEX_BUFFERS": 44,
+        "SET_DEPTH_STENCIL_STATE": 45,
+        "SET_BLEND_COLOR": 46,
+        "SET_BINDINGS": 47,
+        "DRAW_INDIRECT": 52,
+        "DRAW_INDEXED_INDIRECT": 53,
+        "SET_DEPTH_BIAS": 54,
+        "SET_VISIBILITY_RESULT": 55,
+        "PRESENT_DRAWABLE": 60
+      }
+    },
+    "X9nmBatchFlags": {
+      "repr": "u32",
+      "bitflags": {
+        "HAS_PRESENT": 1,
+        "NEEDS_TILER": 2,
+        "NEEDS_FRAGMENT": 4,
+        "NEEDS_COMPUTE": 8
+      }
+    }
+  },
+  "structs": {
+    "X9nmBatchHeader": {
+      "size": 80,
+      "align": 8,
+      "fields": [
+        {
+          "name": "magic",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "abi_major",
+          "type": "u16",
+          "offset": 4
+        },
+        {
+          "name": "abi_minor",
+          "type": "u16",
+          "offset": 6
+        },
+        {
+          "name": "total_bytes",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "checksum",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "batch_id",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "address_space_generation",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "command_offset",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "command_count",
+          "type": "u32",
+          "offset": 36
+        },
+        {
+          "name": "resource_offset",
+          "type": "u32",
+          "offset": 40
+        },
+        {
+          "name": "resource_count",
+          "type": "u32",
+          "offset": 44
+        },
+        {
+          "name": "range_offset",
+          "type": "u32",
+          "offset": 48
+        },
+        {
+          "name": "range_count",
+          "type": "u32",
+          "offset": 52
+        },
+        {
+          "name": "dependency_offset",
+          "type": "u32",
+          "offset": 56
+        },
+        {
+          "name": "dependency_count",
+          "type": "u32",
+          "offset": 60
+        },
+        {
+          "name": "payload_offset",
+          "type": "u32",
+          "offset": 64
+        },
+        {
+          "name": "payload_bytes",
+          "type": "u32",
+          "offset": 68
+        },
+        {
+          "name": "queue_id",
+          "type": "u32",
+          "offset": 72
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 76
+        }
+      ]
+    },
+    "X9nmCommand": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "opcode",
+          "type": "u16",
+          "offset": 0
+        },
+        {
+          "name": "flags",
+          "type": "u16",
+          "offset": 2
+        },
+        {
+          "name": "payload_offset",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "payload_bytes",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "pass_id",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9nmBarrierPayload": {
+      "size": 8,
+      "align": 4,
+      "fields": [
+        {
+          "name": "before_stages",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "after_stages",
+          "type": "u32",
+          "offset": 4
+        }
+      ]
+    },
+    "X9nmFencePayload": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "dependency",
+          "type": "X9nmFenceDependency",
+          "offset": 0
+        }
+      ]
+    },
+    "X9nmUseResourcePayload": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "resource",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "access",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "stages",
+          "type": "u32",
+          "offset": 20
+        }
+      ]
+    },
+    "X9nmFillBufferPayload": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "dst",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "value",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 36
+        }
+      ]
+    },
+    "X9nmCopyBufferPayload": {
+      "size": 56,
+      "align": 8,
+      "fields": [
+        {
+          "name": "src",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "dst",
+          "type": "X9nmResourceToken",
+          "offset": 16
+        },
+        {
+          "name": "src_offset",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "dst_offset",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 48
+        }
+      ]
+    },
+    "X9nmTimestampPayload": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "dst",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 16
+        }
+      ]
+    }
+  }
+}

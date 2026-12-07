@@ -1,0 +1,488 @@
+{
+  "schema": "x9nm-contract/v1",
+  "endianness": "little",
+  "name": "rpc_protocol",
+  "abi_major": 2,
+  "abi_minor": 0,
+  "contract_ref": "SweetX9Render IOKit user-client protocol. ABI v1 operations 0-14 keep their exact semantics; v2 appends 15-20. Pointer fields refer to the caller task, as in v1.",
+  "constants": {
+    "X9_RENDER_ABI_V1": 1,
+    "X9_RENDER_ABI_V2": 2,
+    "X9_RENDER_V2_MAX_STREAMS": 3,
+    "X9_RENDER_V2_MAX_RANGES": 65536,
+    "X9_RENDER_V2_MAX_DEPENDENCIES": 4096
+  },
+  "invariants": [
+    "Operations 0..14 are unchanged and keep abi=1 in their records; a v2 kernel still accepts every v1 client byte-for-byte.",
+    "v2 records carry abi=2; a v1 kernel answers kIOReturnUnsupported (unknown selector) and the frontend stays on the v1 path.",
+    "SubmitPlan maintains only the listed X9nmPhysRange entries; an empty list means no CPU cache maintenance for that submission.",
+    "Uncertain hardware failures keep MCU/AS/DMA/power references exactly as v1 does (unchanged iron rule).",
+    "QueryCaps2 reports measured capabilities only; afbc_scanout stays 0 until hardware tests prove it."
+  ],
+  "enums": {
+    "X9RenderOperationV2": {
+      "repr": "u32",
+      "values": {
+        "GET_CAPS": 0,
+        "ALLOCATE": 1,
+        "IMPORT_HOST": 2,
+        "RELEASE": 3,
+        "MAP": 4,
+        "UNMAP": 5,
+        "CACHE": 6,
+        "CREATE_GROUP": 7,
+        "SUBMIT": 8,
+        "WAIT": 9,
+        "DESTROY_GROUP": 10,
+        "TIMESTAMP": 11,
+        "SUBMIT_ASYNC": 12,
+        "FENCE_WAIT": 13,
+        "SCOPE": 14,
+        "SUBMIT_PLAN": 15,
+        "ALLOC_SCANOUT": 16,
+        "IMPORT_IOSURFACE_ROOT": 17,
+        "FENCE_TIMELINE": 18,
+        "RESIDENCY_COMMIT": 19,
+        "QUERY_CAPS2": 20
+      }
+    },
+    "X9RenderTimelineOp": {
+      "repr": "u32",
+      "values": {
+        "CREATE": 1,
+        "QUERY": 2,
+        "WAIT": 3,
+        "DESTROY": 4
+      }
+    },
+    "X9RenderGroupMode": {
+      "repr": "u32",
+      "values": {
+        "HELD": 0,
+        "LEASED": 1
+      }
+    }
+  },
+  "structs": {
+    "X9RenderStreamV2": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "index",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "gpu_address",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 16
+        }
+      ]
+    },
+    "X9RenderSubmitPlan": {
+      "size": 136,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "group",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "stream_count",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "submission_id",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "streams",
+          "type": "X9RenderStreamV2[3]",
+          "offset": 24
+        },
+        {
+          "name": "range_table",
+          "type": "u64",
+          "offset": 96
+        },
+        {
+          "name": "range_count",
+          "type": "u32",
+          "offset": 104
+        },
+        {
+          "name": "dependency_count",
+          "type": "u32",
+          "offset": 108
+        },
+        {
+          "name": "dependency_table",
+          "type": "u64",
+          "offset": 112
+        },
+        {
+          "name": "timeline_id",
+          "type": "u64",
+          "offset": 120
+        },
+        {
+          "name": "timeline_value",
+          "type": "u64",
+          "offset": 128
+        }
+      ]
+    },
+    "X9RenderScanoutRequest": {
+      "size": 24,
+      "align": 4,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "pixel_format",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "width",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "height",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "layout",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 20
+        }
+      ]
+    },
+    "X9RenderScanout": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "handle",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "stride_bytes",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "layout",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "seed",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 28
+        }
+      ]
+    },
+    "X9RenderIOSurfaceRootRequest": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "surface_id",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "plane",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9RenderIOSurfaceRoot": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "handle",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "seed",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "scanout_eligible",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "stride_bytes",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "shadow_required",
+          "type": "u32",
+          "offset": 36
+        }
+      ]
+    },
+    "X9RenderTimelineRequest": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "op",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "timeline_id",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "value",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "timeout_ns",
+          "type": "u64",
+          "offset": 24
+        }
+      ]
+    },
+    "X9RenderTimelineReply": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "status",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "timeline_id",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "completed_value",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "gpu_timestamp",
+          "type": "u64",
+          "offset": 24
+        }
+      ]
+    },
+    "X9RenderResidencyCommit": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "set_id",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "add_count",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "remove_count",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "add_handles",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "remove_handles",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "generation",
+          "type": "u64",
+          "offset": 32
+        }
+      ]
+    },
+    "X9RenderCaps2": {
+      "size": 64,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "bytes",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "csg_slots",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "streams_per_group",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "tiler_features",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "afbc_features",
+          "type": "u32",
+          "offset": 20
+        },
+        {
+          "name": "afbc_scanout",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "group_mode",
+          "type": "u32",
+          "offset": 28
+        },
+        {
+          "name": "tiler_heap_global_limit",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "tiler_chunk_bytes",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "timeline_count",
+          "type": "u32",
+          "offset": 48
+        },
+        {
+          "name": "residency_sets",
+          "type": "u32",
+          "offset": 52
+        },
+        {
+          "name": "max_ranges",
+          "type": "u32",
+          "offset": 56
+        },
+        {
+          "name": "max_dependencies",
+          "type": "u32",
+          "offset": 60
+        }
+      ]
+    }
+  }
+}

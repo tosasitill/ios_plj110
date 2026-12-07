@@ -1,0 +1,681 @@
+// SPDX-License-Identifier: MIT
+// X9 NativeMetal V2 frontend, Phase 1 skeleton: discovery shell, dynamic _MTLDevice subclass,
+// CommandQueue / CommandBuffer / Event / SharedEvent over the x9nm_* C ABI.
+//
+// Design (after UniXNU NativeMetal V2, objc/NativeAdrenoMetalV2):
+//  - The object Metal hands to clients is an instance of "X9NMV2MetalDevice", a subclass of
+//    _MTLDevice built at runtime from the X9NMV2DeviceMethods template (class_copyMethodList).
+//    Everything not implemented here falls through to _MTLDevice; a selector neither side
+//    knows is logged once and left unresolved (no fake stubs).
+//  - Apple descriptor objects are consumed directly; nothing here re-implements them.
+//  - The discovery shell (the bundle's principal class instance) is kept alive for the life
+//    of the process, so its dealloc never runs on a half-initialized base object.
+//  - Encoders record into an x9nm batch arena; only create/commit/wait cross into the device.
+//
+// Phase 1 scope: no draw/dispatch/blit (needs the Phase 3 AIR->NIR->Mali compiler and the
+// Phase 4 encoders). Encoder factories return nil and are counted; presentDrawable is refused
+// at commit until Phase 5. See docs/reconciliation/ for the per-method status.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+#include <atomic>
+#include <fcntl.h>
+#include <mutex>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+#include <vector>
+#include "x9nm.h"
+
+#pragma clang diagnostic ignored "-Wprotocol"
+#pragma clang diagnostic ignored "-Wobjc-protocol-property-synthesis"
+#pragma clang diagnostic ignored "-Wincomplete-implementation"
+
+// ---------------------------------------------------------------------------------------------
+// Logging: one console line per event, prefix "X9 NMV2:" (grep target for on-device acceptance).
+
+static void x9nmv2_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void x9nmv2_log(const char *fmt, ...) {
+    char line[512];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
+    if (fd >= 0) {
+        dprintf(fd, "X9 NMV2: %s pid=%d caller=%s\n", line, getpid(), getprogname());
+        close(fd);
+    }
+}
+
+static std::atomic<uint64_t> g_refused_encoders{0}, g_refused_presents{0}, g_commits{0}, g_completed{0}, g_failed{0};
+
+// ---------------------------------------------------------------------------------------------
+// Boot gate: "x9_metal_native=1" selects this line; anything else keeps the legacy line.
+
+extern "C" bool x9nmv2_boot_selected(void) {
+    char args[2048] = {0};
+    size_t bytes = sizeof(args) - 1;
+    if (sysctlbyname("kern.bootargs", args, &bytes, NULL, 0)) return false;
+    char *save = NULL;
+    for (char *t = strtok_r(args, " \t\r\n", &save); t; t = strtok_r(NULL, " \t\r\n", &save))
+        if (!strcmp(t, "x9_metal_native=1")) return true;
+    return false;
+}
+
+// The IOKit seam lives in X9NMV2Backend.mm; this file names no IOKit call.
+extern "C" bool x9nmv2_backend_open(X9nmBackendOps *ops, uint64_t *registry_id, char *why, size_t why_size);
+extern "C" void x9nmv2_backend_discard(X9nmBackendOps *ops);
+
+// ---------------------------------------------------------------------------------------------
+// Device state (associated with the dynamic device instance).
+
+@class X9NMV2SharedEvent;
+
+@interface X9NMV2State : NSObject {
+@public
+    X9nmDevice *_dev;
+    X9nmDeviceInfo _info;
+    uint32_t _acceleratorPort;
+    uint64_t _registryID;
+    id _acceleratorService;
+    __weak id _deviceWrapper;
+    dispatch_queue_t _completion; // serial: completion handlers run in commit-completion order
+    NSHashTable<X9NMV2SharedEvent *> *_listenedEvents;
+    std::mutex _listenLock;
+}
+@end
+@implementation X9NMV2State
+- (void)dealloc {
+    if (_dev) x9nm_device_close(_dev);
+}
+@end
+
+static char kX9NMV2StateKey;
+static X9NMV2State *x9nmv2_state(id device) {
+    return device ? (X9NMV2State *)objc_getAssociatedObject(device, &kX9NMV2StateKey) : nil;
+}
+
+static NSString *x9nmv2_last_error(X9NMV2State *st) {
+    char buf[256] = {0};
+    if (st && st->_dev) x9nm_device_copy_last_error(st->_dev, buf, sizeof(buf));
+    return [NSString stringWithUTF8String:buf];
+}
+
+static void x9nmv2_poll_listeners(X9NMV2State *st);
+
+// ---------------------------------------------------------------------------------------------
+// Base object.
+
+@interface X9NMV2Object : NSObject {
+@public
+    id<MTLDevice> _device;
+}
+@property(copy, atomic) NSString *label;
+@end
+@implementation X9NMV2Object
+- (id<MTLDevice>)device { return _device; }
++ (BOOL)resolveInstanceMethod:(SEL)sel {
+    // Honest gap report, once per class+selector; no stub is installed.
+    static std::mutex lock;
+    static NSMutableSet<NSString *> *told;
+    std::lock_guard<std::mutex> g(lock);
+    if (!told) told = [NSMutableSet set];
+    NSString *key = [NSString stringWithFormat:@"%s %s", class_getName(self), sel_getName(sel)];
+    if (![told containsObject:key]) {
+        [told addObject:key];
+        x9nmv2_log("unimplemented class=%s selector=%s", class_getName(self), sel_getName(sel));
+    }
+    return [super resolveInstanceMethod:sel];
+}
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Events.
+
+@interface X9NMV2Event : X9NMV2Object <MTLEvent> {
+@public
+    uint32_t _event;
+}
+@end
+@implementation X9NMV2Event
+- (void)dealloc {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st && st->_dev && _event) x9nm_event_destroy(st->_dev, _event);
+}
+@end
+
+@interface X9NMV2Listener : NSObject {
+@public
+    MTLSharedEventListener *_listener;
+    uint64_t _value;
+    MTLSharedEventNotificationBlock _block;
+}
+@end
+@implementation X9NMV2Listener
+@end
+
+@interface X9NMV2SharedEvent : X9NMV2Event <MTLSharedEvent> {
+@public
+    std::mutex _lock;
+    NSMutableArray<X9NMV2Listener *> *_listeners;
+}
+@end
+@implementation X9NMV2SharedEvent
+- (uint64_t)signaledValue {
+    X9NMV2State *st = x9nmv2_state(_device);
+    uint64_t v = 0;
+    if (st && st->_dev) x9nm_event_value(st->_dev, _event, &v);
+    return v;
+}
+- (void)setSignaledValue:(uint64_t)value {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (!st || !st->_dev) return;
+    if (x9nm_event_signal(st->_dev, _event, value) != X9NM_OK)
+        x9nmv2_log("shared event signal failed: %s", x9nmv2_last_error(st).UTF8String);
+    x9nmv2_poll_listeners(st);
+}
+- (void)notifyListener:(MTLSharedEventListener *)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block {
+    if (!listener || !block) return;
+    X9NMV2Listener *l = [X9NMV2Listener new];
+    l->_listener = listener;
+    l->_value = value;
+    l->_block = [block copy];
+    {
+        std::lock_guard<std::mutex> g(_lock);
+        if (!_listeners) _listeners = [NSMutableArray array];
+        [_listeners addObject:l];
+    }
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st) {
+        std::lock_guard<std::mutex> g(st->_listenLock);
+        [st->_listenedEvents addObject:self];
+    }
+    x9nmv2_poll_listeners(st);
+}
+// Cross-process handles need kernel-side event objects (later phase): honest NO.
+- (MTLSharedEventHandle *)newSharedEventHandle {
+    x9nmv2_log("newSharedEventHandle refused: cross-process events not implemented in Phase 1");
+    return nil;
+}
+- (void)fire {
+    uint64_t now = self.signaledValue;
+    NSArray<X9NMV2Listener *> *due;
+    {
+        std::lock_guard<std::mutex> g(_lock);
+        NSIndexSet *idx = [_listeners indexesOfObjectsPassingTest:^BOOL(X9NMV2Listener *l, NSUInteger, BOOL *) { return l->_value <= now; }];
+        due = [_listeners objectsAtIndexes:idx];
+        [_listeners removeObjectsAtIndexes:idx];
+    }
+    for (X9NMV2Listener *l in due) {
+        MTLSharedEventNotificationBlock block = l->_block;
+        dispatch_async(l->_listener.dispatchQueue, ^{ block(self, now); });
+    }
+}
+@end
+
+static void x9nmv2_poll_listeners(X9NMV2State *st) {
+    if (!st) return;
+    NSArray<X9NMV2SharedEvent *> *events;
+    {
+        std::lock_guard<std::mutex> g(st->_listenLock);
+        events = st->_listenedEvents.allObjects;
+    }
+    for (X9NMV2SharedEvent *e in events) [e fire];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command queue and command buffer.
+
+@interface X9NMV2CommandQueue : X9NMV2Object <MTLCommandQueue> {
+@public
+    uint32_t _queue;
+    NSUInteger _maxCommandBufferCount;
+    dispatch_semaphore_t _inflight;
+}
+@end
+
+@interface X9NMV2CommandBuffer : X9NMV2Object <MTLCommandBuffer> {
+@public
+    X9NMV2CommandQueue *_queue;
+    X9nmBatch *_batch;
+    X9nmFenceToken _fence;
+    std::atomic<MTLCommandBufferStatus> _status;
+    NSError *_error;
+    BOOL _retainedReferences;
+    MTLCommandBufferErrorOption _errorOptions;
+    NSMutableArray<MTLCommandBufferHandler> *_scheduled;
+    NSMutableArray<MTLCommandBufferHandler> *_completed;
+    dispatch_semaphore_t _scheduledSem;
+    dispatch_semaphore_t _completedSem;
+    NSMutableArray<NSString *> *_debugGroups;
+    NSString *_refusal;
+    std::mutex _lock;
+}
+@end
+
+static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
+    return [NSError errorWithDomain:MTLCommandBufferErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: what ?: @"X9 NativeMetal V2"}];
+}
+
+@implementation X9NMV2CommandBuffer
+- (instancetype)initWithQueue:(X9NMV2CommandQueue *)queue retained:(BOOL)retained {
+    if (!(self = [super init])) return nil;
+    _queue = queue;
+    _device = queue->_device;
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (!st || x9nm_batch_create(st->_dev, queue->_queue, &_batch) != X9NM_OK) return nil;
+    _status = MTLCommandBufferStatusNotEnqueued;
+    _retainedReferences = retained;
+    _scheduled = [NSMutableArray array];
+    _completed = [NSMutableArray array];
+    _scheduledSem = dispatch_semaphore_create(0);
+    _completedSem = dispatch_semaphore_create(0);
+    return self;
+}
+- (void)dealloc {
+    if (_batch) x9nm_batch_destroy(_batch); // released without commit
+}
+- (id<MTLCommandQueue>)commandQueue { return _queue; }
+- (BOOL)retainedReferences { return _retainedReferences; }
+- (MTLCommandBufferErrorOption)errorOptions { return _errorOptions; }
+- (MTLCommandBufferStatus)status { return _status.load(); }
+- (NSError *)error { std::lock_guard<std::mutex> g(_lock); return _error; }
+- (id<MTLLogContainer>)logs { return nil; } // shader logging needs the Phase 3 compiler
+// GPU timing needs the Phase 5 timeline timestamps; 0 until then (documented holder).
+- (CFTimeInterval)kernelStartTime { return 0; }
+- (CFTimeInterval)kernelEndTime { return 0; }
+- (CFTimeInterval)GPUStartTime { return 0; }
+- (CFTimeInterval)GPUEndTime { return 0; }
+
+- (void)addScheduledHandler:(MTLCommandBufferHandler)block {
+    if (!block) return;
+    std::lock_guard<std::mutex> g(_lock);
+    if (_status.load() >= MTLCommandBufferStatusScheduled) {
+        dispatch_async(x9nmv2_state(_device)->_completion, ^{ block(self); });
+        return;
+    }
+    [_scheduled addObject:[block copy]];
+}
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block {
+    if (!block) return;
+    std::lock_guard<std::mutex> g(_lock);
+    if (_status.load() >= MTLCommandBufferStatusCompleted) {
+        dispatch_async(x9nmv2_state(_device)->_completion, ^{ block(self); });
+        return;
+    }
+    [_completed addObject:[block copy]];
+}
+
+- (void)enqueue {
+    // Ordering is commit order per queue in the planner; enqueue only advances the status here.
+    // Reservation-at-enqueue semantics (enqueue A, enqueue B, commit B before A) arrive with the
+    // Phase 4 queue planner; until then commit order decides.
+    MTLCommandBufferStatus s = MTLCommandBufferStatusNotEnqueued;
+    _status.compare_exchange_strong(s, MTLCommandBufferStatusEnqueued);
+}
+
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value {
+    X9NMV2Event *e = [(id)event isKindOfClass:[X9NMV2Event class]] ? (X9NMV2Event *)event : nil;
+    if (!e || !_batch || x9nm_batch_wait_event(_batch, e->_event, value) != X9NM_OK) _refusal = @"encodeWaitForEvent: foreign or failed event";
+}
+- (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value {
+    X9NMV2Event *e = [(id)event isKindOfClass:[X9NMV2Event class]] ? (X9NMV2Event *)event : nil;
+    if (!e || !_batch || x9nm_batch_signal_event(_batch, e->_event, value) != X9NM_OK) _refusal = @"encodeSignalEvent: foreign or failed event";
+}
+
+- (void)pushDebugGroup:(NSString *)string { if (!_debugGroups) _debugGroups = [NSMutableArray array]; [_debugGroups addObject:string ?: @""]; }
+- (void)popDebugGroup { [_debugGroups removeLastObject]; }
+
+// Encoders: Phase 4. nil + a counted refusal (callers see a nil encoder, never a silent no-op one).
+- (id)x9nmv2_refuseEncoder:(const char *)what {
+    uint64_t n = ++g_refused_encoders;
+    if (n <= 8 || n % 256 == 0) x9nmv2_log("encoder refused kind=%s total=%llu (Phase 4)", what, (unsigned long long)n);
+    return nil;
+}
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"render"]; }
+- (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"parallel-render"]; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder { return [self x9nmv2_refuseEncoder:"compute"]; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)t { return [self x9nmv2_refuseEncoder:"compute"]; }
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { return [self x9nmv2_refuseEncoder:"compute"]; }
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder { return [self x9nmv2_refuseEncoder:"blit"]; }
+- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"blit"]; }
+- (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder { return [self x9nmv2_refuseEncoder:"resource-state"]; }
+- (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder { return [self x9nmv2_refuseEncoder:"acceleration-structure"]; }
+
+// Present: Phase 5. The command buffer that asked to present is refused at commit, not shown stale.
+- (void)x9nmv2_refusePresent {
+    uint64_t n = ++g_refused_presents;
+    if (n <= 8 || n % 256 == 0) x9nmv2_log("present refused total=%llu (Phase 5)", (unsigned long long)n);
+    _refusal = @"presentDrawable needs the Phase 5 scan-out path";
+}
+- (void)presentDrawable:(id<MTLDrawable>)drawable { [self x9nmv2_refusePresent]; }
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t { [self x9nmv2_refusePresent]; }
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)d { [self x9nmv2_refusePresent]; }
+
+- (void)x9nmv2_finishWithError:(NSError *)error {
+    NSArray<MTLCommandBufferHandler> *scheduled, *completed;
+    {
+        std::lock_guard<std::mutex> g(_lock);
+        _error = error;
+        scheduled = _scheduled;
+        completed = _completed;
+        _scheduled = [NSMutableArray array];
+        _completed = [NSMutableArray array];
+        _status = error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
+    }
+    for (MTLCommandBufferHandler h in scheduled) h(self);
+    for (MTLCommandBufferHandler h in completed) h(self);
+    dispatch_semaphore_signal(_scheduledSem);
+    dispatch_semaphore_signal(_completedSem);
+    if (_queue->_inflight) dispatch_semaphore_signal(_queue->_inflight);
+}
+
+- (void)commit {
+    MTLCommandBufferStatus s = _status.load();
+    if (s != MTLCommandBufferStatusNotEnqueued && s != MTLCommandBufferStatusEnqueued) {
+        x9nmv2_log("commit on a committed command buffer refused");
+        return;
+    }
+    _status = MTLCommandBufferStatusCommitted;
+    X9NMV2State *st = x9nmv2_state(_device);
+    X9nmBatch *batch = _batch;
+    _batch = NULL;
+    ++g_commits;
+    if (_refusal) {
+        x9nm_batch_destroy(batch);
+        ++g_failed;
+        NSError *err = x9nmv2_cb_error(MTLCommandBufferErrorNotPermitted, _refusal);
+        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
+        return;
+    }
+    int32_t r = x9nm_batch_commit(batch, &_fence);
+    if (r != X9NM_OK) {
+        ++g_failed;
+        NSError *err = x9nmv2_cb_error(r == X9NM_ERR_LOST ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal, x9nmv2_last_error(st));
+        x9nmv2_log("commit failed r=%d %s", r, err.localizedDescription.UTF8String);
+        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
+        return;
+    }
+    // Scheduled: the batch is in the planner/kernel FIFO (or held behind an event wait, which
+    // Metal also reports as scheduled once committed).
+    NSArray<MTLCommandBufferHandler> *scheduled;
+    {
+        std::lock_guard<std::mutex> g(_lock);
+        _status = MTLCommandBufferStatusScheduled;
+        scheduled = _scheduled;
+        _scheduled = [NSMutableArray array];
+    }
+    dispatch_semaphore_signal(_scheduledSem);
+    X9nmFenceToken fence = _fence;
+    dispatch_async(st->_completion, ^{
+        for (MTLCommandBufferHandler h in scheduled) h(self);
+    });
+    // Completion: bounded wait off the caller's thread, handlers in completion order.
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+        int32_t w = x9nm_fence_wait(st->_dev, fence, 0);
+        NSError *err = nil;
+        if (w != X9NM_OK) {
+            ++g_failed;
+            MTLCommandBufferError code = w == X9NM_ERR_TIMEOUT ? MTLCommandBufferErrorTimeout
+                : w == X9NM_ERR_FAULT ? MTLCommandBufferErrorPageFault
+                : w == X9NM_ERR_LOST ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal;
+            err = x9nmv2_cb_error(code, x9nmv2_last_error(st));
+            x9nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
+        } else {
+            ++g_completed;
+        }
+        dispatch_async(st->_completion, ^{
+            [self x9nmv2_finishWithError:err];
+            x9nmv2_poll_listeners(st);
+        });
+    });
+}
+
+- (void)waitUntilScheduled {
+    if (_status.load() >= MTLCommandBufferStatusScheduled) return;
+    dispatch_semaphore_wait(_scheduledSem, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_signal(_scheduledSem);
+}
+- (void)waitUntilCompleted {
+    if (_status.load() >= MTLCommandBufferStatusCompleted) return;
+    dispatch_semaphore_wait(_completedSem, DISPATCH_TIME_FOREVER);
+    dispatch_semaphore_signal(_completedSem);
+}
+@end
+
+@implementation X9NMV2CommandQueue
+- (void)dealloc {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st && st->_dev && _queue) x9nm_queue_destroy(st->_dev, _queue);
+}
+- (id<MTLCommandBuffer>)x9nmv2_newBuffer:(BOOL)retained {
+    if (_inflight) dispatch_semaphore_wait(_inflight, DISPATCH_TIME_FOREVER);
+    X9NMV2CommandBuffer *cb = [[X9NMV2CommandBuffer alloc] initWithQueue:self retained:retained];
+    if (!cb && _inflight) dispatch_semaphore_signal(_inflight);
+    return cb;
+}
+- (id<MTLCommandBuffer>)commandBuffer { return [self x9nmv2_newBuffer:YES]; }
+- (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences { return [self x9nmv2_newBuffer:NO]; }
+- (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor {
+    X9NMV2CommandBuffer *cb = (X9NMV2CommandBuffer *)[self x9nmv2_newBuffer:descriptor ? descriptor.retainedReferences : YES];
+    if (cb && descriptor) cb->_errorOptions = descriptor.errorOptions;
+    return cb;
+}
+- (void)insertDebugCaptureBoundary {} // no capture tooling on this device: nothing to bracket
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Device method template, copied onto the dynamic _MTLDevice subclass.
+
+@interface X9NMV2DeviceMethods : NSObject
+@end
+@implementation X9NMV2DeviceMethods
+- (uint32_t)acceleratorPort { X9NMV2State *st = x9nmv2_state(self); return st ? st->_acceleratorPort : 0; }
+- (void)_setAcceleratorService:(id)service { X9NMV2State *st = x9nmv2_state(self); if (st) st->_acceleratorService = service; }
+- (void)_setDeviceWrapper:(id)wrapper { X9NMV2State *st = x9nmv2_state(self); if (st) st->_deviceWrapper = wrapper; }
+- (id)_deviceWrapper { X9NMV2State *st = x9nmv2_state(self); id w = st ? st->_deviceWrapper : nil; return w ?: self; }
+- (NSString *)name { return @"Mali MT6993 (X9 NativeMetal V2)"; }
+- (NSString *)vendorName { return @"ARM"; }
+- (NSString *)productName { return @"Mali MT6993"; }
+- (NSString *)familyName { return @"Mali CSF"; }
+- (uint64_t)registryID { X9NMV2State *st = x9nmv2_state(self); return st ? st->_registryID : 0; }
+- (BOOL)isLowPower { return NO; }
+- (BOOL)isHeadless { return NO; }
+- (BOOL)isRemovable { return NO; }
+- (BOOL)hasUnifiedMemory { return YES; }
+- (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }
+- (NSUInteger)locationNumber { return 0; }
+- (uint64_t)maxTransferRate { return 0; }
+- (uint64_t)peerGroupID { return 0; }
+- (uint32_t)peerIndex { return 0; }
+- (uint32_t)peerCount { return 1; }
+- (uint64_t)recommendedMaxWorkingSetSize { X9NMV2State *st = x9nmv2_state(self); return st ? st->_info.max_client_bytes : 0; }
+- (NSUInteger)maxBufferLength { X9NMV2State *st = x9nmv2_state(self); return st ? (NSUInteger)st->_info.max_buffer_bytes : 0; }
+- (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
+- (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
+- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier1; }
+// Honest NO for the whole unsupported list (ray tracing, function pointers, raster order groups,
+// barycentrics, tessellation, sparse, counters, dynamic libraries in render).
+- (BOOL)supportsRaytracing { return NO; }
+- (BOOL)supportsRaytracingFromRender { return NO; }
+- (BOOL)supportsPrimitiveMotionBlur { return NO; }
+- (BOOL)supportsFunctionPointers { return NO; }
+- (BOOL)supportsFunctionPointersFromRender { return NO; }
+- (BOOL)areRasterOrderGroupsSupported { return NO; }
+- (BOOL)supportsShaderBarycentricCoordinates { return NO; }
+- (BOOL)areBarycentricCoordsSupported { return NO; }
+- (BOOL)supportsDynamicLibraries { return NO; }
+- (BOOL)supportsRenderDynamicLibraries { return NO; }
+- (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
+- (NSUInteger)sparseTileSizeInBytes { return 0; }
+- (NSArray<id<MTLCounterSet>> *)counterSets { return @[]; }
+- (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)p { return NO; }
+- (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)d error:(NSError **)error {
+    if (error) *error = [NSError errorWithDomain:MTLCounterErrorDomain code:MTLCounterSampleBufferErrorInvalid userInfo:@{NSLocalizedDescriptionKey: @"counter sampling is not supported"}];
+    return nil;
+}
+- (BOOL)supportsFamily:(MTLGPUFamily)family {
+    // Phase 1 claims nothing a client could act on before draws exist; the family table is
+    // decided with the Phase 4 encoders and recorded in docs/reconciliation/MTLDevice.tsv.
+    return family == MTLGPUFamilyCommon1;
+}
+- (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithMaxCommandBufferCount:64]; }
+- (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
+    X9NMV2State *st = x9nmv2_state(self);
+    uint32_t q = 0;
+    if (!st || x9nm_queue_create(st->_dev, &q) != X9NM_OK) {
+        x9nmv2_log("newCommandQueue failed: %s", x9nmv2_last_error(st).UTF8String);
+        return nil;
+    }
+    X9NMV2CommandQueue *queue = [X9NMV2CommandQueue new];
+    queue->_device = (id<MTLDevice>)self;
+    queue->_queue = q;
+    queue->_maxCommandBufferCount = count ?: 64;
+    queue->_inflight = dispatch_semaphore_create((long)queue->_maxCommandBufferCount);
+    return queue;
+}
+- (id<MTLEvent>)newEvent {
+    X9NMV2State *st = x9nmv2_state(self);
+    uint32_t e = 0;
+    if (!st || x9nm_event_create(st->_dev, 0, &e) != X9NM_OK) return nil;
+    X9NMV2Event *ev = [X9NMV2Event new];
+    ev->_device = (id<MTLDevice>)self;
+    ev->_event = e;
+    return ev;
+}
+- (id<MTLSharedEvent>)newSharedEvent {
+    X9NMV2State *st = x9nmv2_state(self);
+    uint32_t e = 0;
+    if (!st || x9nm_event_create(st->_dev, 1, &e) != X9NM_OK) return nil;
+    X9NMV2SharedEvent *ev = [X9NMV2SharedEvent new];
+    ev->_device = (id<MTLDevice>)self;
+    ev->_event = e;
+    return ev;
+}
+- (id<MTLSharedEvent>)newSharedEventWithHandle:(MTLSharedEventHandle *)handle {
+    x9nmv2_log("newSharedEventWithHandle refused: cross-process events not implemented in Phase 1");
+    return nil;
+}
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Dynamic device class.
+
+static BOOL x9nmv2_device_resolve(id cls, SEL _cmd, SEL selector) {
+    static std::mutex lock;
+    static NSMutableSet<NSString *> *told;
+    std::lock_guard<std::mutex> g(lock);
+    if (!told) told = [NSMutableSet set];
+    NSString *key = NSStringFromSelector(selector);
+    if (![told containsObject:key]) {
+        [told addObject:key];
+        x9nmv2_log("unimplemented class=X9NMV2MetalDevice selector=%s", sel_getName(selector));
+    }
+    return NO;
+}
+
+static Class x9nmv2_device_class(void) {
+    static Class cls;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class base = objc_getClass("_MTLDevice");
+        if (!base) { x9nmv2_log("_MTLDevice missing; device class not built"); return; }
+        Class c = objc_allocateClassPair(base, "X9NMV2MetalDevice", 0);
+        if (!c) { cls = objc_getClass("X9NMV2MetalDevice"); return; }
+        unsigned count = 0;
+        Method *methods = class_copyMethodList([X9NMV2DeviceMethods class], &count);
+        for (unsigned i = 0; i < count; ++i)
+            class_addMethod(c, method_getName(methods[i]), method_getImplementation(methods[i]), method_getTypeEncoding(methods[i]));
+        free(methods);
+        class_addProtocol(c, @protocol(MTLDevice));
+        if (Protocol *spi = objc_getProtocol("MTLDeviceSPI")) class_addProtocol(c, spi);
+        class_addMethod(object_getClass(c), @selector(resolveInstanceMethod:), (IMP)x9nmv2_device_resolve, "B24@0:8:16");
+        objc_registerClassPair(c);
+        cls = c;
+        x9nmv2_log("device class built methods=%u base=_MTLDevice", count);
+    });
+    return cls;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Entry point from the discovery factory. shell is retained for the life of the process.
+
+extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
+    static NSMutableArray *keptShells;
+    static std::mutex keptLock;
+    {
+        std::lock_guard<std::mutex> g(keptLock);
+        if (!keptShells) keptShells = [NSMutableArray array];
+        if (shell) [keptShells addObject:shell];
+    }
+    static id device; // one device per process
+    static std::mutex deviceLock;
+    std::lock_guard<std::mutex> g(deviceLock);
+    if (device) return device;
+
+    X9nmBackendOps ops = {};
+    uint64_t registryID = 0;
+    char reason[160] = {0};
+    if (!x9nmv2_backend_open(&ops, &registryID, reason, sizeof(reason))) { x9nmv2_log("open refused: %s", reason); return nil; }
+    X9nmDevice *dev = NULL;
+    int32_t r = x9nm_device_open(&ops, getenv("NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS"), &dev);
+    if (r != X9NM_OK) {
+        char why[256] = {0};
+        x9nm_copy_open_error(why, sizeof(why));
+        x9nmv2_log("open refused: r=%d %s", r, why);
+        x9nmv2_backend_discard(&ops);
+        return nil;
+    }
+    X9NMV2State *st = [X9NMV2State new];
+    st->_dev = dev;
+    x9nm_device_info(dev, &st->_info);
+    st->_acceleratorPort = accelerator_port;
+    st->_registryID = registryID;
+    st->_completion = dispatch_queue_create("x9.nmv2.completion", DISPATCH_QUEUE_SERIAL);
+    st->_listenedEvents = [NSHashTable weakObjectsHashTable];
+    Class cls = x9nmv2_device_class();
+    if (!cls) return nil;
+    id obj = [[cls alloc] init];
+    if (!obj) return nil;
+    objc_setAssociatedObject(obj, &kX9NMV2StateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    device = obj;
+    extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ x9nmv2_selftest((id<MTLDevice>)obj); });
+    x9nmv2_log("device published gpu_id=0x%llx cores=%u kernel_abi=%u x9nm_abi=%u fence_timeout_ms=%llu",
+               (unsigned long long)st->_info.gpu_id, st->_info.shader_cores, st->_info.kernel_abi,
+               st->_info.abi_version, (unsigned long long)st->_info.fence_wait_timeout_ms);
+    return device;
+}
+
+// One status line for the plugin's periodic report.
+extern "C" size_t x9nmv2_status(char *out, size_t size) {
+    return (size_t)snprintf(out, size, "commits=%llu completed=%llu failed=%llu refused_encoders=%llu refused_presents=%llu",
+                            (unsigned long long)g_commits.load(), (unsigned long long)g_completed.load(),
+                            (unsigned long long)g_failed.load(), (unsigned long long)g_refused_encoders.load(),
+                            (unsigned long long)g_refused_presents.load());
+}
+
+// Self-test run once after publish (on-device acceptance for Phase 1): an empty command
+// buffer and an event signal/wait pair must travel the real kernel submission path.
+extern "C" bool x9nmv2_selftest(id<MTLDevice> device) {
+    id<MTLCommandQueue> q = [device newCommandQueue];
+    id<MTLCommandQueue> q2 = [device newCommandQueue];
+    id<MTLSharedEvent> ev = [device newSharedEvent];
+    if (!q || !q2 || !ev) { x9nmv2_log("selftest FAIL setup"); return false; }
+    id<MTLCommandBuffer> waiter = [q2 commandBuffer];
+    [waiter encodeWaitForEvent:ev value:1];
+    [waiter commit];
+    id<MTLCommandBuffer> empty = [q commandBuffer];
+    [empty encodeSignalEvent:ev value:1];
+    [empty commit];
+    [empty waitUntilCompleted];
+    [waiter waitUntilCompleted];
+    bool ok = empty.status == MTLCommandBufferStatusCompleted && waiter.status == MTLCommandBufferStatusCompleted && ev.signaledValue == 1;
+    x9nmv2_log("selftest %s empty=%ld waiter=%ld event=%llu", ok ? "PASS" : "FAIL", (long)empty.status, (long)waiter.status,
+               (unsigned long long)ev.signaledValue);
+    return ok;
+}

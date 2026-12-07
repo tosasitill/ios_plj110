@@ -1,0 +1,10 @@
+[package]
+name = "x9nm-plan"
+description = "Platform-agnostic CommandPlan arena, batch validation, fence timelines, VA allocation and CSF stream encoding for the X9 native Metal line."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+x9nm-schema = { path = "../x9nm-schema" }

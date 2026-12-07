@@ -11,6 +11,10 @@
 #[path = "NativeMetalObjects.rs"]
 pub mod objects;
 
+// NativeMetal V2 (x9/metal/NativeV2/rust/x9nm-ffi): linked through this staticlib so the bundle
+// carries one Rust runtime; its x9nm_* exports are selected at run time by x9_metal_native=1.
+extern crate x9nm_ffi;
+
 use metal2vulkan::metal::{PixelFormat, PrimitiveType, TextureUsage};
 use metal2vulkan::pipeline::{ColorAttachmentDescriptor, RenderPipelineDescriptor, StageSource};
 use metal2vulkan_runtime::{

@@ -1,0 +1,14 @@
+[package]
+name = "x9nm-ffi"
+description = "x9nm_* C ABI (v0) between the ObjC++ Metal frontend and the Rust planner/emitter; talks to SweetX9Render through a caller-supplied ops table."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+x9nm-schema = { path = "../x9nm-schema" }
+x9nm-plan = { path = "../x9nm-plan" }

@@ -1,0 +1,154 @@
+{
+  "schema": "x9nm-contract/v1",
+  "endianness": "little",
+  "name": "fence_contract",
+  "abi_major": 0,
+  "abi_minor": 1,
+  "contract_ref": "Typed fence tokens, Metal event/fence semantics and completion-driven retirement.",
+  "invariants": [
+    "A fence is never a bare u64: it is (backend_kind, queue_id, generation, value).",
+    "A device loss or GPU context rebuild increments generation; older tokens are reported as lost, never as complete.",
+    "Retirement is driven by completion of the fence keyed in X9nmRetireRecord; waitUntilCompleted is a sync point, not the reclamation trigger.",
+    "CPU waits are bounded: default 30000 ms, NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS clamps to [1000, 120000].",
+    "A frame timeline point completes at the GPU timestamp of its final submission, not at CPU visibility.",
+    "Zero implicit padding across C11/C++ and Rust #[repr(C)] bindings."
+  ],
+  "constants": {
+    "X9NM_FENCE_WAIT_DEFAULT_MS": 30000,
+    "X9NM_FENCE_WAIT_MIN_MS": 1000,
+    "X9NM_FENCE_WAIT_MAX_MS": 120000
+  },
+  "enums": {
+    "X9nmFenceOpKind": {
+      "repr": "u32",
+      "values": {
+        "INVALID": 0,
+        "WAIT": 1,
+        "SIGNAL": 2,
+        "MEMORY_BARRIER": 3,
+        "EVENT_SIGNAL": 4,
+        "EVENT_WAIT": 5,
+        "FENCE_UPDATE": 6,
+        "FENCE_WAIT": 7
+      }
+    },
+    "X9nmStageMask": {
+      "repr": "u32",
+      "bitflags": {
+        "VERTEX": 1,
+        "FRAGMENT": 2,
+        "TILE": 4,
+        "COMPUTE": 8,
+        "BLIT": 16,
+        "HOST": 32,
+        "ALL": 255
+      }
+    },
+    "X9nmFenceStatus": {
+      "repr": "u32",
+      "values": {
+        "PENDING": 0,
+        "COMPLETE": 1,
+        "ERROR": 2,
+        "LOST": 3,
+        "TIMEOUT": 4
+      }
+    }
+  },
+  "structs": {
+    "X9nmFenceToken": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "backend_kind",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "queue_id",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "generation",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "value",
+          "type": "u64",
+          "offset": 16
+        }
+      ]
+    },
+    "X9nmFenceDependency": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "token",
+          "type": "X9nmFenceToken",
+          "offset": 0
+        },
+        {
+          "name": "op_kind",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "stage_mask",
+          "type": "u32",
+          "offset": 28
+        }
+      ]
+    },
+    "X9nmRetireRecord": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "fence",
+          "type": "X9nmFenceToken",
+          "offset": 0
+        },
+        {
+          "name": "resource",
+          "type": "X9nmResourceToken",
+          "offset": 24
+        }
+      ]
+    },
+    "X9nmTimelinePoint": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "timeline_id",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "value",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "gpu_timestamp",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "status",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 28
+        }
+      ]
+    }
+  }
+}

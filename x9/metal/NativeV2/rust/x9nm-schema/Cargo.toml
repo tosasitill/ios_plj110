@@ -1,0 +1,9 @@
+[package]
+name = "x9nm-schema"
+description = "Generated #[repr(C)] bindings of the four x9nm contracts (schema/*.schema)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

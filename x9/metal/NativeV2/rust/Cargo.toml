@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["x9nm-schema", "x9nm-plan", "x9nm-ffi"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.98"
+
+[profile.release]
+panic = "abort"
+debug = 1
+codegen-units = 1

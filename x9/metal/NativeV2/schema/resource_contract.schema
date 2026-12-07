@@ -1,0 +1,271 @@
+{
+  "schema": "x9nm-contract/v1",
+  "endianness": "little",
+  "name": "resource_contract",
+  "abi_major": 0,
+  "abi_minor": 1,
+  "contract_ref": "Resource identity, GPU address generation and CPU/GPU visibility on the non-coherent MT6993 Mali (CSF).",
+  "invariants": [
+    "Resources cross the ObjC++/Rust/kernel boundaries only as non-zero X9nmResourceToken(id, generation); raw CPU pointers stay inside the owning layer.",
+    "Every GPU VA is paired with address_space_generation; a stale generation is refused after any AS teardown or remap.",
+    "MT6993 GPU access is not IO-coherent (hardware fact). Visibility is explicit: the planner records X9nmPhysRange entries per batch and only those ranges are cleaned/invalidated.",
+    "pixel_format carries the raw MTLPixelFormat value; no private remapping table exists.",
+    "Only LINEAR BGRA8 or an AFBC layout that QueryCaps2 reports as scan-out capable may carry SCANOUT_COMPATIBLE.",
+    "Zero implicit padding across C11/C++ and Rust #[repr(C)] bindings."
+  ],
+  "hardware_constants": {
+    "MT6993_GPU_ID": "0xe8800010",
+    "HOST_PAGE_BYTES": 16384,
+    "GPU_PAGE_BYTES": 4096,
+    "CACHE_ATOM_BYTES": 256,
+    "RENDER_MIN_VA": "0x0000000040000000",
+    "RENDER_MAX_VA": "0x0000000400000000",
+    "LK_FB_BASE": "0x00000000fc910000",
+    "LK_FB_WIDTH": 1256,
+    "LK_FB_HEIGHT": 2760,
+    "LK_FB_STRIDE_BYTES": 5120
+  },
+  "enums": {
+    "X9nmBackendKind": {
+      "repr": "u32",
+      "values": {
+        "INVALID": 0,
+        "KERNEL_V1": 1,
+        "KERNEL_V2": 2,
+        "HOST_MOCK": 255
+      }
+    },
+    "X9nmResourceKind": {
+      "repr": "u16",
+      "values": {
+        "INVALID": 0,
+        "BUFFER": 1,
+        "TEXTURE": 2,
+        "TEXTURE_VIEW": 3,
+        "HEAP": 4,
+        "IOSURFACE_ROOT": 5,
+        "IOSURFACE_SHADOW": 6,
+        "SCANOUT": 7,
+        "CS_STREAM": 8,
+        "SHADER_BINARY": 9,
+        "DESCRIPTOR_HEAP": 10,
+        "TILER_HEAP": 11,
+        "TRANSIENT_SLAB": 12
+      }
+    },
+    "X9nmImageLayout": {
+      "repr": "u16",
+      "values": {
+        "LINEAR": 0,
+        "U_INTERLEAVED_16X16": 1,
+        "AFBC": 2,
+        "AFBC_SCANOUT": 3
+      }
+    },
+    "X9nmCoherencyMode": {
+      "repr": "u32",
+      "values": {
+        "INVALID": 0,
+        "NON_COHERENT": 1,
+        "HOST_IMPORT_EXPLICIT_MAINT": 2,
+        "WRITE_COMBINED": 3
+      }
+    },
+    "X9nmAccess": {
+      "repr": "u32",
+      "bitflags": {
+        "READ": 1,
+        "WRITE": 2,
+        "EXECUTE": 4
+      }
+    },
+    "X9nmVisibilityFlags": {
+      "repr": "u32",
+      "bitflags": {
+        "CLEAN_BEFORE_GPU": 1,
+        "INVALIDATE_AFTER_GPU": 2,
+        "SCANOUT_COMPATIBLE": 4,
+        "EXTERNAL_SHARED": 8,
+        "ALIASED_IN_HEAP": 16,
+        "PURGEABLE": 32,
+        "SEED_TRACKED": 64
+      }
+    },
+    "X9nmRangeOp": {
+      "repr": "u32",
+      "values": {
+        "NONE": 0,
+        "CLEAN": 1,
+        "INVALIDATE": 2,
+        "CLEAN_INVALIDATE": 3
+      }
+    }
+  },
+  "structs": {
+    "X9nmResourceToken": {
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "id",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "generation",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "kind",
+          "type": "u16",
+          "offset": 12
+        },
+        {
+          "name": "flags",
+          "type": "u16",
+          "offset": 14
+        }
+      ]
+    },
+    "X9nmGpuAddress": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "va",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "address_space_generation",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "size_bytes",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "align_bytes",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 28
+        }
+      ]
+    },
+    "X9nmVisibility": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "coherency_mode",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "cpu_access",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "gpu_access",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9nmResourceDescriptor": {
+      "size": 88,
+      "align": 8,
+      "fields": [
+        {
+          "name": "token",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "gpu_addr",
+          "type": "X9nmGpuAddress",
+          "offset": 16
+        },
+        {
+          "name": "visibility",
+          "type": "X9nmVisibility",
+          "offset": 48
+        },
+        {
+          "name": "layout",
+          "type": "u16",
+          "offset": 64
+        },
+        {
+          "name": "pixel_format",
+          "type": "u16",
+          "offset": 66
+        },
+        {
+          "name": "width",
+          "type": "u32",
+          "offset": 68
+        },
+        {
+          "name": "height",
+          "type": "u32",
+          "offset": 72
+        },
+        {
+          "name": "stride_bytes",
+          "type": "u32",
+          "offset": 76
+        },
+        {
+          "name": "iosurface_seed",
+          "type": "u32",
+          "offset": 80
+        },
+        {
+          "name": "plane",
+          "type": "u32",
+          "offset": 84
+        }
+      ]
+    },
+    "X9nmPhysRange": {
+      "size": 24,
+      "align": 8,
+      "fields": [
+        {
+          "name": "bo_handle",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "op",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "bytes",
+          "type": "u64",
+          "offset": 16
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,629 @@
+// SPDX-License-Identifier: MIT
+//! Device state behind the x9nm C ABI: one SweetX9Render connection (through the ops table), one
+//! shared render group for every queue (queues are software FIFOs, not CSG slots), the CS stream
+//! ring, the submission timeline and Metal event bookkeeping.
+
+use crate::v1;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+use x9nm_plan::batch::BatchView;
+use x9nm_plan::emit::{self, Emitted};
+use x9nm_plan::fence::{EventTable, Timeline};
+use x9nm_plan::va::VaAllocator;
+use x9nm_plan::PlanError;
+use x9nm_schema::*;
+
+pub const OK: i32 = 0;
+pub const ERR_INVALID_ARG: i32 = -1;
+pub const ERR_BACKEND: i32 = -2;
+pub const ERR_PLAN: i32 = -3;
+pub const ERR_UNSUPPORTED: i32 = -5;
+pub const ERR_FAULT: i32 = -6;
+pub const ERR_NO_MEMORY: i32 = -7;
+pub const ERR_TIMEOUT: i32 = -10;
+pub const ERR_LOST: i32 = -11;
+pub const ERR_PANIC: i32 = -99;
+
+/// Ops table the ObjC++ side fills (IOKit user client of SweetX9Render).
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct X9nmBackendOps {
+    pub abi: u32,
+    pub reserved: u32,
+    pub ctx: *mut core::ffi::c_void,
+    /// IOConnectCallStructMethod; returns the kern_return_t.
+    pub call: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, *const core::ffi::c_void, usize, *mut core::ffi::c_void, usize) -> i32>,
+    /// IOConnectMapMemory64 of a buffer's memory_type; null on failure.
+    pub map_cpu: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, *mut u64) -> *mut core::ffi::c_void>,
+    pub unmap_cpu: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, *mut core::ffi::c_void) -> i32>,
+    /// Called once from x9nm_device_close after every kernel object is released.
+    pub close: Option<unsafe extern "C" fn(*mut core::ffi::c_void)>,
+}
+pub const BACKEND_OPS_ABI: u32 = 1;
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(core::mem::size_of::<X9nmBackendOps>() == 48);
+const _: () = assert!(core::mem::size_of::<X9nmDeviceInfo>() == 88);
+
+// SAFETY: the ObjC++ side guarantees the IOKit connection may be used from any thread.
+unsafe impl Send for X9nmBackendOps {}
+unsafe impl Sync for X9nmBackendOps {}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct X9nmDeviceInfo {
+    pub abi_version: u32,
+    pub kernel_abi: u32,
+    pub capabilities: u32,
+    pub shader_cores: u32,
+    pub gpu_id: u64,
+    pub shader_present: u64,
+    pub timestamp_frequency: u64,
+    pub va_start: u64,
+    pub va_end: u64,
+    pub max_buffer_bytes: u64,
+    pub max_client_bytes: u64,
+    pub address_space_generation: u64,
+    pub fence_wait_timeout_ms: u64,
+}
+
+impl X9nmBackendOps {
+    fn call<I, O>(&self, op: u32, input: Option<&I>, output: Option<&mut O>) -> i32 {
+        let Some(f) = self.call else { return v1::KIO_RETURN_UNSUPPORTED };
+        let (ip, il) = input.map_or((core::ptr::null(), 0), |i| ((i as *const I).cast(), core::mem::size_of::<I>()));
+        let (op_, ol) = output.map_or((core::ptr::null_mut(), 0), |o| ((o as *mut O).cast(), core::mem::size_of::<O>()));
+        // SAFETY: pointers/lengths describe live #[repr(C)] records for the duration of the call.
+        unsafe { f(self.ctx, op, ip, il, op_, ol) }
+    }
+}
+
+pub struct Error {
+    pub code: i32,
+    pub message: String,
+}
+
+impl Error {
+    pub fn new(code: i32, message: impl Into<String>) -> Self {
+        Self { code, message: message.into() }
+    }
+    fn kernel(what: &str, kr: i32) -> Self {
+        let code = match kr {
+            v1::KIO_RETURN_NO_MEMORY | v1::KIO_RETURN_NO_RESOURCES => ERR_NO_MEMORY,
+            v1::KIO_RETURN_UNSUPPORTED => ERR_UNSUPPORTED,
+            v1::KIO_RETURN_TIMEOUT => ERR_TIMEOUT,
+            _ => ERR_BACKEND,
+        };
+        Self::new(code, format!("{what}: IOKit=0x{:08x}", kr as u32))
+    }
+}
+
+impl From<PlanError> for Error {
+    fn from(e: PlanError) -> Self {
+        let code = match e {
+            PlanError::Unsupported(_) => ERR_UNSUPPORTED,
+            PlanError::Exhausted(_) => ERR_NO_MEMORY,
+            PlanError::InvalidArgument(_) => ERR_INVALID_ARG,
+            PlanError::Malformed(_) => ERR_PLAN,
+        };
+        Self::new(code, e.to_string())
+    }
+}
+
+pub type Result<T> = core::result::Result<T, Error>;
+
+const RING_BYTES: u64 = 64 * 1024;
+const RING_SLOT: u64 = 1024;
+const RING_SLOTS: usize = (RING_BYTES / RING_SLOT) as usize;
+const TILER_HEAP_BYTES: u64 = 4 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommitState {
+    Held,
+    Submitted(u64),
+    Failed,
+}
+
+struct Held {
+    seq: u64,
+    queue: u32,
+    emitted: Emitted,
+}
+
+struct Inner {
+    caps: v1::Caps,
+    kernel_abi: u32,
+    va: VaAllocator,
+    group: u32,
+    ring_handle: u32,
+    ring_memory_type: u32,
+    ring_cpu: *mut u8,
+    ring_va: u64,
+    ring_owner: [u64; RING_SLOTS], // submission id that last used the slot (0 = free)
+    ring_next: usize,
+    timeline: Timeline,
+    events: EventTable,
+    queues: Vec<bool>,
+    commits: BTreeMap<u64, CommitState>,
+    next_seq: u64,
+    held: VecDeque<Held>,
+    failed: bool,
+    closed: bool,
+}
+
+// SAFETY: ring_cpu is a kernel mapping owned by Inner and only touched under the mutex.
+unsafe impl Send for Inner {}
+
+pub struct Device {
+    ops: X9nmBackendOps,
+    inner: Mutex<Inner>,
+    cv: Condvar,
+    pub last_error: Mutex<String>,
+    pub wait_timeout_ms: u64,
+    generation: u64,
+}
+
+fn popcount(v: u64) -> u32 {
+    v.count_ones()
+}
+
+impl Device {
+    pub fn open(ops: X9nmBackendOps, wait_timeout_ms: u64) -> Result<Device> {
+        if ops.abi != BACKEND_OPS_ABI || ops.call.is_none() || ops.map_cpu.is_none() || ops.unmap_cpu.is_none() {
+            return Err(Error::new(ERR_INVALID_ARG, "backend ops table"));
+        }
+        let mut caps = v1::Caps::default();
+        let kr = ops.call::<(), _>(v1::OP_GET_CAPS, None, Some(&mut caps));
+        if kr != 0 {
+            return Err(Error::kernel("GetCaps", kr));
+        }
+        if caps.abi != v1::ABI
+            || caps.bytes as usize != core::mem::size_of::<v1::Caps>()
+            || caps.gpu_id != v1::MT6993_GPU_ID
+            || u64::from(caps.host_page_bytes) != v1::HOST_PAGE
+            || caps.max_streams < 3
+            || caps.capabilities & v1::REQUIRED_CAPS != v1::REQUIRED_CAPS
+            || caps.va_start >= caps.va_end
+            || caps.shader_present == 0
+        {
+            return Err(Error::new(ERR_BACKEND, "SweetX9Render caps mismatch: complete CSF tiler/fragment backend on the MT6993 required"));
+        }
+        // ABI v2 probe: a v1 kernel answers kIOReturnUnsupported for the unknown selector.
+        let mut caps2 = X9RenderCaps2::default();
+        let kernel_abi = if ops.call::<(), _>(rpc_protocol::x9_render_operation_v2::QUERY_CAPS2, None, Some(&mut caps2)) == 0 && caps2.abi == 2 { 2 } else { 1 };
+        let va = VaAllocator::new(caps.va_start, caps.va_end)?;
+        let generation = 1;
+        let dev = Device {
+            ops,
+            inner: Mutex::new(Inner {
+                caps,
+                kernel_abi,
+                va,
+                group: 0,
+                ring_handle: 0,
+                ring_memory_type: 0,
+                ring_cpu: core::ptr::null_mut(),
+                ring_va: 0,
+                ring_owner: [0; RING_SLOTS],
+                ring_next: 0,
+                timeline: Timeline::new(x9nm_backend_kind::KERNEL_V1, generation),
+                events: EventTable::default(),
+                queues: Vec::new(),
+                commits: BTreeMap::new(),
+                next_seq: 0,
+                held: VecDeque::new(),
+                failed: false,
+                closed: false,
+            }),
+            cv: Condvar::new(),
+            last_error: Mutex::new(String::new()),
+            wait_timeout_ms,
+            generation,
+        };
+        {
+            let mut g = dev.inner.lock().unwrap();
+            if let Err(e) = dev.setup(&mut g) {
+                dev.teardown(&mut g);
+                return Err(e);
+            }
+        }
+        Ok(dev)
+    }
+
+    fn setup(&self, g: &mut Inner) -> Result<()> {
+        // CS stream ring: GPU-readable, CPU-mapped.
+        let mut buf = v1::Buffer::default();
+        let req = v1::Allocation { abi: v1::ABI, flags: v1::GPU_READ, bytes: RING_BYTES, host_address: 0 };
+        let kr = self.ops.call(v1::OP_ALLOCATE, Some(&req), Some(&mut buf));
+        if kr != 0 {
+            return Err(Error::kernel("allocate CS ring", kr));
+        }
+        g.ring_handle = buf.handle;
+        g.ring_memory_type = buf.memory_type;
+        let mut bytes = 0u64;
+        // SAFETY: ops contract; returns a mapping of at least RING_BYTES or null.
+        let cpu = unsafe { (self.ops.map_cpu.unwrap())(self.ops.ctx, buf.memory_type, &mut bytes) };
+        if cpu.is_null() || bytes < RING_BYTES {
+            return Err(Error::new(ERR_BACKEND, "map CS ring"));
+        }
+        g.ring_cpu = cpu.cast();
+        let va = g.va.alloc(RING_BYTES, 65536)?;
+        let map = v1::Mapping { abi: v1::ABI, handle: buf.handle, flags: v1::GPU_READ, reserved: 0, buffer_offset: 0, gpu_address: va, bytes: RING_BYTES };
+        let kr = self.ops.call::<_, ()>(v1::OP_MAP, Some(&map), None);
+        if kr != 0 {
+            g.va.free(va, RING_BYTES).ok();
+            return Err(Error::kernel("map CS ring", kr));
+        }
+        g.ring_va = va;
+        // One render group shared by every queue of this device.
+        let cores = popcount(g.caps.shader_present);
+        let mut out = v1::Group::default();
+        let req = v1::Group {
+            abi: v1::ABI,
+            handle: 0,
+            stream_count: 3,
+            priority: 0,
+            compute_mask: g.caps.shader_present,
+            fragment_mask: g.caps.shader_present,
+            tiler_mask: 1,
+            max_compute: cores,
+            max_fragment: cores,
+            max_tiler: 1,
+            reserved: 0,
+            tiler_heap_bytes: TILER_HEAP_BYTES,
+        };
+        let kr = self.ops.call(v1::OP_CREATE_GROUP, Some(&req), Some(&mut out));
+        if kr != 0 || out.handle == 0 {
+            return Err(Error::kernel("create render group", kr));
+        }
+        g.group = out.handle;
+        Ok(())
+    }
+
+    fn teardown(&self, g: &mut Inner) {
+        if g.group != 0 {
+            let h = v1::Handle { abi: v1::ABI, handle: g.group };
+            self.ops.call::<_, ()>(v1::OP_DESTROY_GROUP, Some(&h), None);
+            g.group = 0;
+        }
+        if g.ring_va != 0 {
+            let map = v1::Mapping { abi: v1::ABI, handle: g.ring_handle, flags: v1::GPU_READ, reserved: 0, buffer_offset: 0, gpu_address: g.ring_va, bytes: RING_BYTES };
+            if self.ops.call::<_, ()>(v1::OP_UNMAP, Some(&map), None) == 0 {
+                g.va.free(g.ring_va, RING_BYTES).ok();
+            }
+            g.ring_va = 0;
+        }
+        if !g.ring_cpu.is_null() {
+            // SAFETY: mapping returned by map_cpu for this memory type.
+            unsafe { (self.ops.unmap_cpu.unwrap())(self.ops.ctx, g.ring_memory_type, g.ring_cpu.cast()) };
+            g.ring_cpu = core::ptr::null_mut();
+        }
+        if g.ring_handle != 0 {
+            let h = v1::Handle { abi: v1::ABI, handle: g.ring_handle };
+            self.ops.call::<_, ()>(v1::OP_RELEASE, Some(&h), None);
+            g.ring_handle = 0;
+        }
+    }
+
+    pub fn close(&self) {
+        let mut g = self.inner.lock().unwrap();
+        if g.closed {
+            return;
+        }
+        g.closed = true;
+        self.teardown(&mut g);
+        drop(g);
+        if let Some(c) = self.ops.close {
+            // SAFETY: ops contract; called exactly once.
+            unsafe { c(self.ops.ctx) };
+        }
+    }
+
+    pub fn info(&self) -> X9nmDeviceInfo {
+        let g = self.inner.lock().unwrap();
+        X9nmDeviceInfo {
+            abi_version: crate::X9NM_ABI_VERSION,
+            kernel_abi: g.kernel_abi,
+            capabilities: g.caps.capabilities,
+            shader_cores: popcount(g.caps.shader_present),
+            gpu_id: g.caps.gpu_id,
+            shader_present: g.caps.shader_present,
+            timestamp_frequency: g.caps.timestamp_frequency,
+            va_start: g.caps.va_start,
+            va_end: g.caps.va_end,
+            max_buffer_bytes: g.caps.max_buffer_bytes,
+            max_client_bytes: g.caps.max_client_bytes,
+            address_space_generation: self.generation,
+            fence_wait_timeout_ms: self.wait_timeout_ms,
+        }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn queue_create(&self) -> Result<u32> {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(i) = g.queues.iter().position(|q| !q) {
+            g.queues[i] = true;
+            return Ok(i as u32 + 1);
+        }
+        if g.queues.len() >= 4096 {
+            return Err(Error::new(ERR_NO_MEMORY, "queue ids"));
+        }
+        g.queues.push(true);
+        Ok(g.queues.len() as u32)
+    }
+
+    pub fn queue_destroy(&self, q: u32) {
+        let mut g = self.inner.lock().unwrap();
+        if let Some(slot) = g.queues.get_mut((q as usize).wrapping_sub(1)) {
+            *slot = false;
+        }
+    }
+
+    fn queue_live(g: &Inner, q: u32) -> bool {
+        g.queues.get((q as usize).wrapping_sub(1)).copied().unwrap_or(false)
+    }
+
+    pub fn event_create(&self, shared: bool) -> u32 {
+        self.inner.lock().unwrap().events.create(shared)
+    }
+    pub fn event_destroy(&self, id: u32) {
+        self.inner.lock().unwrap().events.destroy(id);
+    }
+    pub fn event_value(&self, id: u32) -> Option<u64> {
+        self.inner.lock().unwrap().events.completed_value(id)
+    }
+    /// CPU signal; may release held batches.
+    pub fn event_signal(&self, id: u32, value: u64) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        if !g.events.cpu_signal(id, value) {
+            return Err(Error::new(ERR_INVALID_ARG, "event id"));
+        }
+        let r = self.release_held(&mut g);
+        self.cv.notify_all();
+        r
+    }
+
+    /// Validates, emits and submits a serialized batch (or holds it behind an unscheduled event wait).
+    /// Returns the fence token of the commit.
+    pub fn commit(&self, queue: u32, bytes: &[u8]) -> Result<X9nmFenceToken> {
+        let view = BatchView::parse(bytes)?;
+        if view.header.address_space_generation != self.generation {
+            return Err(Error::new(ERR_LOST, "batch recorded for another address-space generation"));
+        }
+        let emitted = emit::emit(&view)?;
+        let mut g = self.inner.lock().unwrap();
+        if g.closed || g.failed {
+            return Err(Error::new(ERR_LOST, "device lost"));
+        }
+        if !Self::queue_live(&g, queue) {
+            return Err(Error::new(ERR_INVALID_ARG, "queue id"));
+        }
+        for d in emitted.event_waits.iter().chain(emitted.event_signals.iter()) {
+            if g.events.is_shared(d.token.queue_id).is_none() {
+                return Err(Error::new(ERR_INVALID_ARG, "event id in batch"));
+            }
+        }
+        g.next_seq += 1;
+        let seq = g.next_seq;
+        let token = X9nmFenceToken { backend_kind: x9nm_backend_kind::KERNEL_V1, queue_id: queue, generation: self.generation, value: seq };
+        // Metal: command buffers of one queue execute in commit order, so anything behind a held one holds too.
+        let blocked = g.held.iter().any(|h| h.queue == queue) || !Self::waits_scheduled(&g, &emitted);
+        if blocked {
+            g.commits.insert(seq, CommitState::Held);
+            g.held.push_back(Held { seq, queue, emitted });
+            return Ok(token);
+        }
+        match self.submit(&mut g, &emitted) {
+            Ok(sub) => {
+                g.commits.insert(seq, CommitState::Submitted(sub));
+                let r = self.release_held(&mut g);
+                self.cv.notify_all();
+                r.map(|_| token)
+            }
+            Err(e) => {
+                g.commits.insert(seq, CommitState::Failed);
+                Err(e)
+            }
+        }
+    }
+
+    fn waits_scheduled(g: &Inner, e: &Emitted) -> bool {
+        e.event_waits.iter().all(|d| g.events.scheduled_at_least(d.token.queue_id, d.token.value).unwrap_or(false))
+    }
+
+    fn release_held(&self, g: &mut Inner) -> Result<()> {
+        loop {
+            let mut progressed = false;
+            let mut i = 0;
+            while i < g.held.len() {
+                let q = g.held[i].queue;
+                let first_of_queue = g.held.iter().position(|h| h.queue == q) == Some(i);
+                if first_of_queue && Self::waits_scheduled(g, &g.held[i].emitted) {
+                    let h = g.held.remove(i).unwrap();
+                    match self.submit(g, &h.emitted) {
+                        Ok(sub) => {
+                            g.commits.insert(h.seq, CommitState::Submitted(sub));
+                        }
+                        Err(e) => {
+                            g.commits.insert(h.seq, CommitState::Failed);
+                            return Err(e);
+                        }
+                    }
+                    progressed = true;
+                } else {
+                    i += 1;
+                }
+            }
+            if !progressed {
+                return Ok(());
+            }
+        }
+    }
+
+    fn acquire_slot(&self, g: &mut Inner) -> Result<usize> {
+        for _ in 0..RING_SLOTS {
+            let s = g.ring_next;
+            g.ring_next = (g.ring_next + 1) % RING_SLOTS;
+            if g.ring_owner[s] == 0 || g.ring_owner[s] <= g.timeline.completed() {
+                return Ok(s);
+            }
+        }
+        // Every slot is in flight: wait for the oldest owner (bounded by the policy).
+        let oldest = *g.ring_owner.iter().filter(|&&o| o != 0).min().unwrap_or(&0);
+        self.kernel_wait(g, oldest, Duration::from_millis(self.wait_timeout_ms))?;
+        self.acquire_slot(g)
+    }
+
+    fn submit(&self, g: &mut Inner, e: &Emitted) -> Result<u64> {
+        let bytes = e.stream.len_bytes() as u64;
+        if bytes == 0 || bytes > RING_SLOT {
+            return Err(Error::new(ERR_UNSUPPORTED, "stream larger than a ring slot (Phase 1 limit)"));
+        }
+        let slot = self.acquire_slot(g)?;
+        let off = slot as u64 * RING_SLOT;
+        // SAFETY: slot lies inside the RING_BYTES mapping; no GPU job owns it (checked above).
+        let dst = unsafe { core::slice::from_raw_parts_mut(g.ring_cpu.add(off as usize), RING_SLOT as usize) };
+        e.stream.write_le(dst);
+        let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: RING_SLOT };
+        let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
+        if kr != 0 {
+            return Err(Error::kernel("clean CS slot", kr));
+        }
+        for r in &e.ranges {
+            let lo = r.offset & !(v1::CACHE_ATOM - 1);
+            let hi = (r.offset + r.bytes + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1);
+            let op = match r.op {
+                x9nm_range_op::CLEAN => v1::CACHE_CLEAN,
+                x9nm_range_op::INVALIDATE => v1::CACHE_INVALIDATE,
+                _ => v1::CACHE_CLEAN | v1::CACHE_INVALIDATE,
+            };
+            let req = v1::CacheRequest { abi: v1::ABI, handle: r.bo_handle, operation: op, reserved: 0, offset: lo, bytes: hi - lo };
+            let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&req), None);
+            if kr != 0 {
+                return Err(Error::kernel("range maintenance", kr));
+            }
+        }
+        let id = g.timeline.next_value();
+        let mut s = v1::Submission { abi: v1::ABI, group: g.group, stream_count: 1, flags: 0, submission_id: id, streams: Default::default() };
+        s.streams[0] = v1::Stream { index: e.subqueue, reserved: 0, gpu_address: g.ring_va + off, bytes };
+        let mut c = v1::Completion::default();
+        let async_ = g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0;
+        let kr = self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c));
+        if kr != 0 {
+            // The kernel decides whether the failure was uncertain; either way this device stops here.
+            g.failed = true;
+            g.timeline.mark_failed(id);
+            return Err(Error::kernel("submit", kr));
+        }
+        g.timeline.mark_submitted(id);
+        g.ring_owner[slot] = id;
+        for d in &e.event_signals {
+            g.events.schedule_signal(id, d.token.queue_id, d.token.value);
+        }
+        if !async_ {
+            self.complete(g, id, &c);
+        }
+        Ok(id)
+    }
+
+    fn complete(&self, g: &mut Inner, id: u64, c: &v1::Completion) {
+        if c.status != 0 || c.fault_status != 0 {
+            g.failed = true;
+            g.timeline.mark_failed(id);
+            *self.last_error.lock().unwrap() = format!(
+                "submission {id} completed with status={} fault=0x{:x} exception=0x{:x} address=0x{:x}",
+                c.status, c.fault_status, c.exception_type, c.fault_address
+            );
+            return;
+        }
+        g.timeline.mark_completed(id.max(c.completed_id.min(g.timeline.submitted())));
+        g.events.complete_through(g.timeline.completed());
+        let done = g.timeline.completed();
+        g.commits.retain(|_, st| !matches!(st, CommitState::Submitted(s) if *s <= done));
+    }
+
+    /// Kernel wait in <=10 s slices without holding the device lock between slices.
+    fn kernel_wait(&self, g: &mut Inner, id: u64, budget: Duration) -> Result<()> {
+        if id <= g.timeline.completed() {
+            return Ok(());
+        }
+        let start = Instant::now();
+        loop {
+            let left = budget.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err(Error::new(ERR_TIMEOUT, format!("fence wait for submission {id} exceeded {} ms", budget.as_millis())));
+            }
+            let req = v1::WaitRequest { abi: v1::ABI, group: g.group, submission_id: id, timeout_ns: (left.as_nanos() as u64).min(v1::MAX_WAIT_NS) };
+            let mut c = v1::Completion::default();
+            let op = if g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0 { v1::OP_FENCE_WAIT } else { v1::OP_WAIT };
+            let kr = self.ops.call(op, Some(&req), Some(&mut c));
+            match kr {
+                0 => {
+                    self.complete(g, id, &c);
+                    return if g.failed { Err(Error::new(ERR_FAULT, "GPU fault")) } else { Ok(()) };
+                }
+                v1::KIO_RETURN_TIMEOUT => continue,
+                _ => {
+                    g.failed = true;
+                    return Err(Error::kernel("fence wait", kr));
+                }
+            }
+        }
+    }
+
+    pub fn fence_status(&self, t: &X9nmFenceToken) -> u32 {
+        let g = self.inner.lock().unwrap();
+        Self::status_locked(&g, t, self.generation)
+    }
+
+    fn status_locked(g: &Inner, t: &X9nmFenceToken, generation: u64) -> u32 {
+        if t.backend_kind != x9nm_backend_kind::KERNEL_V1 || t.generation != generation {
+            return x9nm_fence_status::LOST;
+        }
+        if t.value == 0 || t.value > g.next_seq {
+            return x9nm_fence_status::ERROR;
+        }
+        match g.commits.get(&t.value) {
+            None => x9nm_fence_status::COMPLETE,
+            Some(CommitState::Failed) => x9nm_fence_status::ERROR,
+            Some(CommitState::Held) => if g.failed { x9nm_fence_status::ERROR } else { x9nm_fence_status::PENDING },
+            Some(CommitState::Submitted(s)) => g.timeline.status(&g.timeline.token(0, *s)),
+        }
+    }
+
+    /// Bounded wait: timeout_ms 0 = the device policy (30 s default, env-clamped).
+    pub fn fence_wait(&self, t: &X9nmFenceToken, timeout_ms: u64) -> Result<()> {
+        let budget = Duration::from_millis(if timeout_ms == 0 { self.wait_timeout_ms } else { timeout_ms });
+        let start = Instant::now();
+        let mut g = self.inner.lock().unwrap();
+        loop {
+            match Self::status_locked(&g, t, self.generation) {
+                x9nm_fence_status::COMPLETE => return Ok(()),
+                x9nm_fence_status::LOST => return Err(Error::new(ERR_LOST, "fence from another generation")),
+                x9nm_fence_status::ERROR => return Err(Error::new(ERR_FAULT, "fence failed")),
+                _ => {}
+            }
+            let left = budget.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err(Error::new(ERR_TIMEOUT, format!("fence wait exceeded {} ms", budget.as_millis())));
+            }
+            match g.commits.get(&t.value).copied() {
+                Some(CommitState::Submitted(s)) => {
+                    let r = self.kernel_wait(&mut g, s, left);
+                    self.cv.notify_all();
+                    r?;
+                }
+                _ => {
+                    // Held behind an event wait: released by another commit or a CPU signal.
+                    g = self.cv.wait_timeout(g, left.min(Duration::from_millis(50))).unwrap().0;
+                }
+            }
+        }
+    }
+
+    pub fn held_count(&self) -> usize {
+        self.inner.lock().unwrap().held.len()
+    }
+}
