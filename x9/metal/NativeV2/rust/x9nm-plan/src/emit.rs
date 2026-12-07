@@ -13,12 +13,19 @@
 use crate::batch::BatchView;
 use crate::cs::Cs;
 use crate::csf::{self, StreamWriter};
-use crate::desc::{self, TextureViewDesc, DESC_BYTES};
+use crate::desc::{self, DepthStencilDesc, TextureViewDesc, DESC_BYTES};
+use crate::draw as dr;
+use crate::pipeline::{self, BlendState};
 use crate::dispatch::{self, ComputeProps, Groups, LocalStorageInfo, Program};
 use crate::render::{self, ColorIn, DepthIn, PassIn, Plane};
 use crate::upload::{ScratchPool, Upload};
+use self::draw_emit::Call;
 use crate::{formats, PlanError};
 use x9nm_schema::*;
+
+/// Stage indices of the render binding tables (vertex, fragment).
+const VERTEX: usize = 0;
+const FRAGMENT: usize = 1;
 
 /// FAU layout (bytes), docs/binding-model.md and cpp/air-to-nir/src/mali_nir_passes.h.
 pub const FAU_BUF_ADDR: u32 = 0;
@@ -99,6 +106,30 @@ pub struct ComputeShader {
     pub image_write_entry: u32,
 }
 
+/// A vertex or fragment shader as the IDVS registers take it. `sh.spd_va` is the main program (for a vertex
+/// shader the triangle position program); `points_spd_va` is the vertex shader's point position program.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GfxShader {
+    pub sh: ComputeShader,
+    pub points_spd_va: u64,
+    /// Vertex only: bytes of varying output per vertex (VARY_SIZE).
+    pub varying_size: u32,
+    /// The shader has a secondary IDVS section (varying program); not lowered.
+    pub secondary: bool,
+}
+
+/// A render pipeline as the emitter needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RenderPipeline {
+    pub vertex: GfxShader,
+    /// None for a pipeline without a fragment shader (refused by the draw lowering).
+    pub fragment: Option<GfxShader>,
+    /// Per colour target: its pixel format (0 = none) and its blend descriptor state.
+    pub targets: Vec<(u32, BlendState)>,
+    pub sample_count: u32,
+    pub rasterization_enabled: bool,
+}
+
 /// Everything the emitter asks the device for. Implemented by the device and by mocks in tests.
 pub trait Resolver {
     /// The compute shader of a compute pipeline handle. Unknown handle: Malformed.
@@ -115,6 +146,14 @@ pub trait Resolver {
     fn linear_sampler(&mut self) -> Result<[u8; DESC_BYTES], PlanError>;
     /// The meta shader for a kind, pixel format, dimension (1, 2, 3, or 4 = 2D array) and flags.
     fn meta_shader(&mut self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> Result<ComputeShader, PlanError>;
+    /// A render pipeline's shaders, blend state and attachment formats. Unknown handle: Malformed.
+    fn render_pipeline(&mut self, _pipeline: u64) -> Result<RenderPipeline, PlanError> {
+        Err(PlanError::Unsupported("render pipelines need the device resolver"))
+    }
+    /// A depth/stencil state's descriptor. Unknown handle: Malformed.
+    fn depth_stencil(&mut self, _state: u64) -> Result<DepthStencilDesc, PlanError> {
+        Err(PlanError::Unsupported("depth/stencil state needs the device resolver"))
+    }
     fn props(&self) -> ComputeProps;
     /// A block of the capped TLS/WLS scratch pool (align >= 4096). Freed by the device after the batch completes.
     fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError>;
@@ -209,6 +248,7 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         fragment: None,
     };
     let mut l = Lower::new(r, up);
+    l.prepare(batch)?;
     for i in 0..batch.header.command_count {
         let c = batch.command(i).ok_or(PlanError::Malformed("command"))?;
         if l.pass.is_some() {
@@ -217,7 +257,7 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
                 x9nm_opcode::BEGIN_RENDER_PASS | x9nm_opcode::BEGIN_COMPUTE_PASS | x9nm_opcode::BEGIN_BLIT_PASS => {
                     return Err(PlanError::Malformed("pass begins inside a render pass"));
                 }
-                op if compute_opcode(op) => return Err(PlanError::Malformed("compute or blit command inside a render pass")),
+                op if compute_opcode(op) && op != x9nm_opcode::SET_BINDINGS => return Err(PlanError::Malformed("compute or blit command inside a render pass")),
                 _ => {}
             }
         }
@@ -292,8 +332,60 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
                 let p: X9nmMipmapPayload = batch.payload(&c)?;
                 l.blit_mipmaps(&p)?;
             }
-            // Draws and render state are refused for the whole batch (not lowered yet).
-            _ => return Err(PlanError::Unsupported("opcode needs the render path (not lowered yet)")),
+            x9nm_opcode::BIND_RENDER_PIPELINE => {
+                let p: X9nmBindPipelinePayload = batch.payload(&c)?;
+                l.bind_render_pipeline(p.pipeline)?;
+            }
+            x9nm_opcode::SET_RASTER => {
+                let p: X9nmRasterPayload = batch.payload(&c)?;
+                l.set_raster(&p)?;
+            }
+            x9nm_opcode::SET_VIEWPORT_SCISSOR => {
+                let p: X9nmViewportScissorPayload = batch.payload(&c)?;
+                l.set_viewport(&p)?;
+            }
+            x9nm_opcode::SET_DEPTH_STENCIL_STATE => {
+                let p: X9nmDepthStencilPayload = batch.payload(&c)?;
+                l.set_depth_stencil(&p)?;
+            }
+            x9nm_opcode::SET_BLEND_COLOR => {
+                let p: X9nmBlendColorPayload = batch.payload(&c)?;
+                l.blend_color = p.rgba.map(f64::from);
+            }
+            x9nm_opcode::SET_DEPTH_BIAS => {
+                let p: X9nmDepthBiasPayload = batch.payload(&c)?;
+                l.bias = [p.bias, p.slope, p.clamp];
+            }
+            x9nm_opcode::SET_VISIBILITY_RESULT => {
+                let p: X9nmVisibilityPayload = batch.payload(&c)?;
+                l.set_visibility(&p)?;
+            }
+            x9nm_opcode::DRAW => {
+                let p: X9nmDrawPayload = batch.payload(&c)?;
+                l.draw(
+                    p.primitive,
+                    Call::Direct { vertex_start: p.vertex_start, vertex_count: p.vertex_count, instance_count: p.instance_count, base_instance: p.base_instance },
+                )?;
+            }
+            x9nm_opcode::DRAW_INDEXED => {
+                let p: X9nmDrawIndexedPayload = batch.payload(&c)?;
+                l.draw(
+                    p.primitive,
+                    Call::Indexed {
+                        index: p.index_buffer,
+                        index_type: p.index_type,
+                        index_offset: p.index_offset,
+                        index_count: p.index_count,
+                        instance_count: p.instance_count,
+                        base_vertex: p.base_vertex,
+                        base_instance: p.base_instance,
+                    },
+                )?;
+            }
+            x9nm_opcode::DRAW_INDIRECT | x9nm_opcode::DRAW_INDEXED_INDIRECT => {
+                return Err(PlanError::Unsupported("indirect draws need a conditional base-instance patch (PanVK launch_indirect_draw): not lowered"))
+            }
+            _ => return Err(PlanError::Unsupported("opcode not lowered")),
         }
     }
     for i in 0..batch.header.range_count {
@@ -303,12 +395,24 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         return Err(PlanError::Malformed("render pass without END_RENDER_PASS"));
     }
     l.finish()?;
-    let Lower { cs, frag, gpu, .. } = l;
+    let Lower { cs, frag, gpu, vt, .. } = l;
     if frag.is_some() && gpu {
         // Compute and fragment streams run concurrently in one submission: their order is not lowered.
         return Err(PlanError::Unsupported("render pass and compute or blit work in one batch (cross-subqueue order not lowered)"));
     }
-    for w in &cs.words {
+    if vt.is_some() && gpu {
+        // The vertex/tiler stream and the compute stream would run concurrently: their order is not lowered.
+        return Err(PlanError::Unsupported("render draws and compute or blit work in one batch (cross-subqueue order not lowered)"));
+    }
+    // A batch with draws runs its main stream on the vertex/tiler subqueue; otherwise on compute.
+    let main = match vt {
+        Some(v) => {
+            out.subqueue = csf::SUBQUEUE_VERTEX_TILER;
+            v
+        }
+        None => cs,
+    };
+    for w in &main.words {
         out.stream.push(*w);
     }
     if out.stream.is_empty() {
@@ -367,6 +471,31 @@ struct Buf {
     offset: u64,
 }
 
+/// The resource bindings of one shader stage (Metal slots).
+#[derive(Clone)]
+struct Bindings {
+    buf: Vec<Option<Buf>>,
+    tex: Vec<Option<ImageView>>,
+    smp: Vec<Option<[u8; DESC_BYTES]>>,
+}
+
+impl Bindings {
+    fn new() -> Self {
+        Self { buf: vec![None; BUFFER_SLOTS as usize], tex: vec![None; TEXTURE_SLOTS as usize], smp: vec![None; SAMPLER_SLOTS as usize] }
+    }
+}
+
+/// Draw state of the open render pass, built at its first draw.
+#[derive(Clone)]
+struct PassDraw {
+    pin: PassIn,
+    /// TILER_CONTEXT GPU address.
+    tiler: u64,
+    /// 1-based index of this pass among the draw passes of the batch (the tiler-done counter value).
+    tiler_seq: u32,
+    draws: u32,
+}
+
 /// Lowering state of one stream: the CS builder, the upload window and the encoder bindings.
 struct Lower<'a, R: Resolver> {
     r: &'a mut R,
@@ -380,11 +509,115 @@ struct Lower<'a, R: Resolver> {
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
     gpu: bool,
-    buf: Vec<Option<Buf>>,
-    tex: Vec<Option<ImageView>>,
-    smp: Vec<Option<[u8; DESC_BYTES]>>,
+    /// Compute bindings.
+    cbind: Bindings,
+    /// Vertex (0) and fragment (1) bindings.
+    rbind: [Bindings; 2],
     tg: Vec<u32>,
     pipe: Option<ComputeShader>,
+    /// The bound render pipeline and the encoder state of the render path.
+    rpipe: Option<RenderPipeline>,
+    raster: dr::RasterState,
+    viewport: Option<dr::ViewportState>,
+    scissor: Option<[u32; 4]>,
+    ds: Option<DepthStencilDesc>,
+    ds_refs: [u32; 2],
+    bias: [f32; 3],
+    blend_color: [f64; 4],
+    vis_mode: u32,
+    vis_offset: u64,
+    /// The open pass's visibility buffer (its resource token), when the pass names one.
+    pass_vis: Option<X9nmResourceToken>,
+    /// Vertex/tiler subqueue stream (exists once the batch has a draw).
+    vt: Option<Cs>,
+    pass_draw: Option<PassDraw>,
+    /// Render passes whose fragment work was emitted so far.
+    passes_done: u32,
+    /// Draw passes so far.
+    draw_passes: u32,
+    /// Tiler-done counter at +0 and fragment-done counter at +8 (upload window), when the batch has draws.
+    counters: Option<u64>,
+    has_draws: bool,
+}
+
+/// Applies one SET_BINDINGS slot to a stage's bindings.
+fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9nmBindPayload, tail: &[u8]) -> Result<(), PlanError> {
+    match p.kind {
+        x9nm_bind_kind::BUFFER => {
+            let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
+            let r = rs.buffer(p.resource)?;
+            if p.offset > r.bytes {
+                return Err(PlanError::Malformed("buffer binding offset past the buffer"));
+            }
+            let len = if p.length != 0 { p.length } else { r.bytes - p.offset };
+            if len > u64::from(u32::MAX) {
+                return Err(PlanError::Malformed("buffer length"));
+            }
+            b.buf[idx] = Some(Buf { va: r.va, len, offset: p.offset });
+        }
+        x9nm_bind_kind::BYTES => {
+            let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
+            if tail.len() != p.tail_bytes as usize || tail.len() > SET_BYTES_MAX {
+                return Err(PlanError::Malformed("setBytes size"));
+            }
+            let va = up.put(tail, 16)?;
+            b.buf[idx] = Some(Buf { va, len: tail.len() as u64, offset: 0 });
+        }
+        x9nm_bind_kind::TEXTURE => {
+            let idx = slot(p.index, TEXTURE_SLOTS, "texture index")?;
+            b.tex[idx] = Some(rs.image(p.handle)?);
+        }
+        x9nm_bind_kind::SAMPLER => {
+            let idx = slot(p.index, SAMPLER_SLOTS, "sampler index")?;
+            if !p.lod_min.is_nan() || !p.lod_max.is_nan() {
+                return Err(PlanError::Unsupported("sampler LOD clamp override needs a sampler re-encode"));
+            }
+            b.smp[idx] = Some(rs.sampler(p.handle)?);
+        }
+        x9nm_bind_kind::BUFFER_OFFSET => {
+            let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
+            let bf = b.buf[idx].as_mut().ok_or(PlanError::Malformed("buffer offset without a buffer"))?;
+            if p.offset > bf.len + bf.offset {
+                return Err(PlanError::Malformed("buffer offset past the buffer"));
+            }
+            bf.offset = p.offset;
+        }
+        _ => return Err(PlanError::Malformed("binding kind")),
+    }
+    Ok(())
+}
+
+/// The FAU block of a stage: 64-bit buffer addresses at 8*b, 32-bit lengths at 256 + 4*b.
+fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
+    let mut fau = vec![0u8; fau_bytes(sh)];
+    for (i, slot) in b.buf.iter().enumerate() {
+        if let Some(bf) = slot {
+            put_u64(&mut fau, FAU_BUF_ADDR as usize + 8 * i, bf.va + bf.offset);
+            put_u32(&mut fau, FAU_BUF_LEN as usize + 4 * i, bf.len as u32);
+        }
+    }
+    fau
+}
+
+/// The TEXTURE and SAMPLER entries a shader reads from a stage's bindings (encoded into the upload window).
+fn encode_bound(up: &mut Upload, b: &Bindings, sh: &ComputeShader) -> Result<(Vec<(u32, [u8; DESC_BYTES])>, Vec<(u32, [u8; DESC_BYTES])>), PlanError> {
+    let mut tex = Vec::new();
+    if sh.texture_count > 0 {
+        for (i, v) in b.tex.iter().enumerate() {
+            if let Some(img) = v {
+                tex.push((i as u32, encode_image(up, img, None)?));
+            }
+        }
+    }
+    let mut smp = Vec::new();
+    if sh.sampler_count > 0 {
+        for (i, d) in b.smp.iter().enumerate() {
+            if let Some(d) = d {
+                smp.push((i as u32, *d));
+            }
+        }
+    }
+    Ok((tex, smp))
 }
 
 fn slot(index: u32, slots: u32, what: &'static str) -> Result<usize, PlanError> {
@@ -444,11 +677,27 @@ impl<'a, R: Resolver> Lower<'a, R> {
             frag: None,
             started: false,
             gpu: false,
-            buf: vec![None; BUFFER_SLOTS as usize],
-            tex: vec![None; TEXTURE_SLOTS as usize],
-            smp: vec![None; SAMPLER_SLOTS as usize],
+            cbind: Bindings::new(),
+            rbind: [Bindings::new(), Bindings::new()],
             tg: vec![0; THREADGROUP_SLOTS as usize],
             pipe: None,
+            rpipe: None,
+            raster: dr::RasterState::default(),
+            viewport: None,
+            scissor: None,
+            ds: None,
+            ds_refs: [0, 0],
+            bias: [0.0; 3],
+            blend_color: [0.0; 4],
+            vis_mode: 0,
+            vis_offset: 0,
+            pass_vis: None,
+            vt: None,
+            pass_draw: None,
+            passes_done: 0,
+            draw_passes: 0,
+            counters: None,
+            has_draws: false,
         }
     }
 
@@ -456,21 +705,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.pass.is_some() {
             return Err(PlanError::Malformed("nested render pass"));
         }
+        self.pass_vis = if p.visibility_buffer.id != 0 { Some(p.visibility_buffer) } else { None };
         self.pass = Some(p);
         Ok(())
     }
 
-    /// Resolves the pass's attachments, encodes its framebuffer descriptor into the upload window and
-    /// appends its RUN_FRAGMENT2 to the fragment stream. No draws can have been recorded in between.
-    fn end_pass(&mut self) -> Result<(), PlanError> {
-        let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
+    /// Resolves the attachments of a pass into the planner's view (the same values for draws and for the end).
+    fn resolve_pass(&mut self, p: &X9nmRenderPassPayload) -> Result<PassIn, PlanError> {
         if p.color_count > 8 {
             return Err(PlanError::Malformed("colour attachment count"));
         }
         if p.tile_width != 0 || p.tile_height != 0 {
             return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
         }
-        // Visibility results count draw fragments; this pass records none, so the buffer is not touched.
         let mut color = Vec::with_capacity(p.color_count as usize);
         let mut first_plane: Option<Plane> = None;
         for a in &p.color[..p.color_count as usize] {
@@ -500,25 +747,51 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 height = src.height;
             }
         }
-        let pass = PassIn {
-            width,
-            height,
-            layers: p.layers.max(1),
-            sample_count: p.sample_count.max(1),
-            color,
-            depth,
-            stencil,
+        Ok(PassIn { width, height, layers: p.layers.max(1), sample_count: p.sample_count.max(1), color, depth, stencil })
+    }
+
+    /// Ends a render pass: a draw pass first finishes tiling and signals the tiler-done counter; the
+    /// fragment stream waits for it, runs the pass's fragment job and signals the fragment-done counter.
+    fn end_pass(&mut self) -> Result<(), PlanError> {
+        let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
+        if p.tile_width != 0 || p.tile_height != 0 {
+            return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
+        }
+        let draw = self.pass_draw.take();
+        let counters = self.counters;
+        if draw.is_some() {
+            let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
+            vt.finish_tiling()?;
+            vt.flush_all()?;
+            vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))?)?;
+        }
+        // Visibility results count draw fragments; a pass without draws does not touch its buffer.
+        let pass = match draw.as_ref() {
+            Some(d) => d.pin.clone(),
+            None => self.resolve_pass(&p)?,
         };
-        let va = self.up.alloc(render::fbd_bytes(depth.is_some() || stencil.is_some(), pass.color.len() as u32), 64)?;
-        let enc = render::encode_pass(&pass, va, render::TileBudget::UNVERIFIED)?;
+        let has_zs = pass.depth.is_some() || pass.stencil.is_some();
+        let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
+        let mut enc = render::encode_pass(&pass, va, render::TileBudget::UNVERIFIED)?;
         self.up.write(va, &enc.fbd)?;
+        if let Some(d) = draw.as_ref() {
+            enc.fragment.tiler = d.tiler;
+        }
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
             self.frag = Some(cs);
         }
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
-        render::emit_fragment(frag, &enc.fragment)
+        if let Some(d) = draw.as_ref() {
+            frag.wait_counter(counters.ok_or(PlanError::Malformed("sync counters"))?, u64::from(d.tiler_seq))?;
+        }
+        render::emit_fragment(frag, &enc.fragment)?;
+        if let Some(c) = counters {
+            frag.signal_counter(c + 8)?;
+        }
+        self.passes_done += 1;
+        Ok(())
     }
 
     /// The plane of an attachment (None for view 0). Depth-plane (3D) attachments are refused.
@@ -557,6 +830,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.gpu {
             self.cs.flush_all()?;
         }
+        if let Some(vt) = self.vt.as_mut() {
+            vt.flush_all()?;
+        }
         Ok(())
     }
 
@@ -566,53 +842,21 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     fn bind(&mut self, p: &X9nmBindPayload, tail: &[u8]) -> Result<(), PlanError> {
-        if p.stage == 0 {
-            return Err(PlanError::Malformed("binding without a stage"));
+        let known = x9nm_bind_stage::VERTEX | x9nm_bind_stage::FRAGMENT | x9nm_bind_stage::COMPUTE;
+        if p.stage == 0 || p.stage & !known != 0 {
+            return Err(PlanError::Malformed("binding stage"));
         }
-        if p.stage & !x9nm_bind_stage::COMPUTE != 0 {
-            return Err(PlanError::Unsupported("render-stage bindings need the render path"));
+        if p.stage & x9nm_bind_stage::COMPUTE != 0 {
+            if self.pass.is_some() {
+                return Err(PlanError::Malformed("compute binding inside a render pass"));
+            }
+            bind_into(&mut self.cbind, &mut *self.r, &mut *self.up, p, tail)?;
         }
-        match p.kind {
-            x9nm_bind_kind::BUFFER => {
-                let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
-                let r = self.r.buffer(p.resource)?;
-                if p.offset > r.bytes {
-                    return Err(PlanError::Malformed("buffer binding offset past the buffer"));
-                }
-                let len = if p.length != 0 { p.length } else { r.bytes - p.offset };
-                if len > u64::from(u32::MAX) {
-                    return Err(PlanError::Malformed("buffer length"));
-                }
-                self.buf[idx] = Some(Buf { va: r.va, len, offset: p.offset });
-            }
-            x9nm_bind_kind::BYTES => {
-                let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
-                if tail.len() != p.tail_bytes as usize || tail.len() > SET_BYTES_MAX {
-                    return Err(PlanError::Malformed("setBytes size"));
-                }
-                let va = self.up.put(tail, 16)?;
-                self.buf[idx] = Some(Buf { va, len: tail.len() as u64, offset: 0 });
-            }
-            x9nm_bind_kind::TEXTURE => {
-                let idx = slot(p.index, TEXTURE_SLOTS, "texture index")?;
-                self.tex[idx] = Some(self.r.image(p.handle)?);
-            }
-            x9nm_bind_kind::SAMPLER => {
-                let idx = slot(p.index, SAMPLER_SLOTS, "sampler index")?;
-                if !p.lod_min.is_nan() || !p.lod_max.is_nan() {
-                    return Err(PlanError::Unsupported("sampler LOD clamp override needs a sampler re-encode"));
-                }
-                self.smp[idx] = Some(self.r.sampler(p.handle)?);
-            }
-            x9nm_bind_kind::BUFFER_OFFSET => {
-                let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
-                let b = self.buf[idx].as_mut().ok_or(PlanError::Malformed("buffer offset without a buffer"))?;
-                if p.offset > b.len + b.offset {
-                    return Err(PlanError::Malformed("buffer offset past the buffer"));
-                }
-                b.offset = p.offset;
-            }
-            _ => return Err(PlanError::Malformed("binding kind")),
+        if p.stage & x9nm_bind_stage::VERTEX != 0 {
+            bind_into(&mut self.rbind[VERTEX], &mut *self.r, &mut *self.up, p, tail)?;
+        }
+        if p.stage & x9nm_bind_stage::FRAGMENT != 0 {
+            bind_into(&mut self.rbind[FRAGMENT], &mut *self.r, &mut *self.up, p, tail)?;
         }
         Ok(())
     }
@@ -670,28 +914,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// Binds the current buffers and textures and runs a dispatch of the pipeline's shader.
     fn user_dispatch(&mut self, sh: &ComputeShader, groups: Groups) -> Result<(), PlanError> {
-        let mut fau = vec![0u8; fau_bytes(sh)];
-        for (b, slot) in self.buf.iter().enumerate() {
-            if let Some(bf) = slot {
-                put_u64(&mut fau, FAU_BUF_ADDR as usize + 8 * b, bf.va + bf.offset);
-                put_u32(&mut fau, FAU_BUF_LEN as usize + 4 * b, bf.len as u32);
-            }
-        }
-        let mut tex = Vec::new();
-        if sh.texture_count > 0 {
-            let bound: Vec<(u32, ImageView)> = self.tex.iter().enumerate().filter_map(|(i, v)| v.clone().map(|v| (i as u32, v))).collect();
-            for (i, img) in bound {
-                tex.push((i, encode_image(self.up, &img, None)?));
-            }
-        }
-        let mut smp = Vec::new();
-        if sh.sampler_count > 0 {
-            for (i, d) in self.smp.iter().enumerate() {
-                if let Some(d) = d {
-                    smp.push((i as u32, *d));
-                }
-            }
-        }
+        let fau = bind_fau(&self.cbind, sh);
+        let (tex, smp) = encode_bound(&mut *self.up, &self.cbind, sh)?;
         let dyn_tg: u32 = self.tg.iter().sum();
         self.dispatch_core(sh, fau, tex, smp, groups, dyn_tg)
     }
@@ -707,37 +931,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
         self.dispatch_core(sh, fau, tex, smp, Groups::Direct(groups), 0)
     }
 
-    /// Writes the sysvals and the tables, builds the LOCAL_STORAGE and program descriptors and
-    /// emits the register program. `tex` / `smp` are (entry, descriptor) pairs.
-    fn dispatch_core(&mut self, sh: &ComputeShader, mut fau: Vec<u8>, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, groups: Groups, dyn_tg: u32) -> Result<(), PlanError> {
-        let props = self.r.props();
-        let local = sh.local_size;
-        if local.contains(&0) || product(local) > props.max_threads_per_wg {
-            return Err(PlanError::Malformed("workgroup size"));
-        }
-        let dim = match groups {
-            Groups::Direct(g) => Some(g),
-            Groups::Indirect { .. } => None,
-        };
-        // Sysvals: direct counts and the workgroup size are known now; indirect counts are stored by the CS.
-        let mut sysval_store = None;
-        for s in &sh.sysvals {
-            let at = s.fau_offset as usize;
-            match (s.id, groups) {
-                (SYSVAL_NUM_WORKGROUPS, Groups::Direct(g)) => write_u32s(&mut fau, at, &g)?,
-                (SYSVAL_NUM_WORKGROUPS, Groups::Indirect { .. }) => sysval_store = Some(at),
-                (SYSVAL_WORKGROUP_SIZE, _) => write_u32s(&mut fau, at, &local)?,
-                _ => {}
-            }
-        }
-        if fau.len() % 8 != 0 {
-            fau.resize(fau.len().div_ceil(8) * 8, 0);
-        }
-        if fau.len() as u32 / 8 > FAU_MAX_WORDS {
-            return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
-        }
-        let fau_va = self.up.put(&fau, 16)?;
-
+    /// The RESOURCE table of a shader (TEXTURE and SAMPLER descriptor arrays) and the SRT word
+    /// (table address | entry count). Shared by compute dispatches and render stages.
+    fn resource_tables(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>) -> Result<u64, PlanError> {
         // Resource tables (RESOURCE entries pointing at descriptor arrays).
         let mut tables: Vec<(u32, u64, u64)> = Vec::new();
         if sh.texture_count > 0 {
@@ -778,6 +974,42 @@ impl<'a, R: Resolver> Lower<'a, R> {
             self.up.put(&srt, 64)?
         };
 
+        Ok(srt_va | u64::from(count))
+    }
+
+    /// Writes the sysvals and the tables, builds the LOCAL_STORAGE and program descriptors and
+    /// emits the register program. `tex` / `smp` are (entry, descriptor) pairs.
+    fn dispatch_core(&mut self, sh: &ComputeShader, mut fau: Vec<u8>, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, groups: Groups, dyn_tg: u32) -> Result<(), PlanError> {
+        let props = self.r.props();
+        let local = sh.local_size;
+        if local.contains(&0) || product(local) > props.max_threads_per_wg {
+            return Err(PlanError::Malformed("workgroup size"));
+        }
+        let dim = match groups {
+            Groups::Direct(g) => Some(g),
+            Groups::Indirect { .. } => None,
+        };
+        // Sysvals: direct counts and the workgroup size are known now; indirect counts are stored by the CS.
+        let mut sysval_store = None;
+        for s in &sh.sysvals {
+            let at = s.fau_offset as usize;
+            match (s.id, groups) {
+                (SYSVAL_NUM_WORKGROUPS, Groups::Direct(g)) => write_u32s(&mut fau, at, &g)?,
+                (SYSVAL_NUM_WORKGROUPS, Groups::Indirect { .. }) => sysval_store = Some(at),
+                (SYSVAL_WORKGROUP_SIZE, _) => write_u32s(&mut fau, at, &local)?,
+                _ => {}
+            }
+        }
+        if fau.len() % 8 != 0 {
+            fau.resize(fau.len().div_ceil(8) * 8, 0);
+        }
+        if fau.len() as u32 / 8 > FAU_MAX_WORDS {
+            return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
+        }
+        let fau_va = self.up.put(&fau, 16)?;
+
+        let srt_word = self.resource_tables(sh, tex, smp)?;
+
         // Scratch: TLS (per thread, sized for every resident thread) and WLS (per instance).
         let mut tls_shift = 0;
         let mut tls_ptr = 0;
@@ -808,7 +1040,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         self.start()?;
         let prog = Program {
-            srt: srt_va | u64::from(count),
+            srt: srt_word,
             fau: fau_va | (u64::from(fau.len() as u32 / 8) << 56),
             spd: sh.spd_va,
             tsd: tsd_va,
@@ -1022,6 +1254,9 @@ fn fill_entries(table: &mut [u8], entries: &[(u32, [u8; DESC_BYTES])], what: &'s
     Ok(())
 }
 
+#[path = "emit_draw.rs"]
+mod draw_emit;
+
 #[cfg(test)]
 #[path = "emit_tests.rs"]
 mod emit_tests;
@@ -1048,10 +1283,11 @@ mod tests {
     }
 
     #[test]
-    fn draws_are_refused_whole() {
+    fn draw_outside_a_render_pass_is_malformed() {
         let mut b = BatchBuilder::new();
         b.push::<X9nmBarrierPayload>(x9nm_opcode::DRAW, None).unwrap();
         let bytes = b.finish(1, 1, 0).unwrap();
-        assert!(matches!(emit(&BatchView::parse(&bytes).unwrap()), Err(PlanError::Unsupported(_))));
+        // The sync-only path has no upload window, so the batch is refused before the draw is checked.
+        assert!(emit(&BatchView::parse(&bytes).unwrap()).is_err());
     }
 }

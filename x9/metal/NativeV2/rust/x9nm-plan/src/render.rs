@@ -265,6 +265,8 @@ pub struct FragmentRegs {
     pub z_clear: u32,
     pub rtd: u64,
     pub dbd: u64,
+    /// TILER_DESCRIPTOR_POINTER: the pass's TILER_CONTEXT (0 for a pass without draws).
+    pub tiler: u64,
 }
 
 /// The encoded framebuffer descriptor of a pass (one layer) and its fragment job registers.
@@ -575,7 +577,7 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
 
     Ok(PassEncoding {
         fbd,
-        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd },
+        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd, tiler: 0 },
         tile,
         rt_count,
     })
@@ -601,7 +603,7 @@ pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
     cs.move32(sr::FLAGS_0, f.flags0)?;
     cs.move32(sr::FLAGS_2, f.flags2)?;
     cs.move32(sr::Z_CLEAR, f.z_clear)?;
-    cs.move64(sr::TILER_DESCRIPTOR_POINTER, 0)?;
+    cs.move64(sr::TILER_DESCRIPTOR_POINTER, f.tiler)?;
     cs.move64(sr::RTD_POINTER, f.rtd)?;
     cs.move64(sr::DBD_POINTER, f.dbd)?;
     cs.move64(sr::FRAME_ARG, 0)?;

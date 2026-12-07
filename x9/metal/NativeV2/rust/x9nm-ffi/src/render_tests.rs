@@ -8,7 +8,7 @@ use crate::tests::{open, Mock};
 use x9nm_plan::desc as plan;
 use x9nm_plan::mali_v14::enums::cs_opcode;
 use x9nm_plan::render::{load, store};
-use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT};
+use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT, SUBQUEUE_VERTEX_TILER};
 
 /// Recorder arrays built the way objc/x9nm_record.h does (8-byte aligned payloads).
 #[derive(Default)]
@@ -150,5 +150,107 @@ fn unsupported_pass_is_refused_and_the_device_survives() {
     assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &good.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
     assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
     assert_eq!(m.lock().unwrap().streams.len(), 2, "the valid pass reaches the GPU");
+    unsafe { x9nm_device_close(dev) };
+}
+
+// ---- draws through the C ABI ----
+
+use x9nm_plan::pipeline::{mtl as pmtl, refl, stage};
+
+fn gfx_shader(dev: *mut X9nmDevice, bin_len: usize, info: &X9nmShaderInfo) -> u64 {
+    let bin: Vec<u8> = (0..bin_len).map(|i| (i * 7 + 3) as u8).collect();
+    let mut h = 0u64;
+    assert_eq!(unsafe { x9nm_shader_create(dev, bin.as_ptr(), bin.len() as u64, info, &mut h) }, OK);
+    h
+}
+
+/// A triangle pipeline: a vertex shader without a secondary (varying) section, a fragment shader, one
+/// BGRA8 target with alpha blending.
+fn triangle_pipeline(dev: *mut X9nmDevice) -> u64 {
+    let vs = gfx_shader(dev, 256, &X9nmShaderInfo { stage: stage::VERTEX, flags: refl::IDVS, work_reg_count: 32, ..Default::default() });
+    let fs = gfx_shader(dev, 128, &X9nmShaderInfo { stage: stage::FRAGMENT, work_reg_count: 16, ..Default::default() });
+    let mut d = X9nmRenderPipelineDesc { vertex_shader: vs, fragment_shader: fs, color_count: 1, sample_count: 1, rasterization_enabled: 1, ..Default::default() };
+    d.color[0] = X9nmBlendTarget {
+        pixel_format: 80,
+        write_mask: pmtl::color_write_mask::ALL,
+        blend_enabled: 1,
+        rgb_op: pmtl::blend_operation::ADD,
+        alpha_op: pmtl::blend_operation::ADD,
+        src_rgb: pmtl::blend_factor::SOURCE_ALPHA,
+        dst_rgb: pmtl::blend_factor::ONE_MINUS_SOURCE_ALPHA,
+        src_alpha: pmtl::blend_factor::ONE,
+        dst_alpha: pmtl::blend_factor::ONE_MINUS_SOURCE_ALPHA,
+    };
+    let mut p = 0u64;
+    assert_eq!(unsafe { x9nm_render_pipeline_create(dev, &d, &mut p) }, OK);
+    p
+}
+
+fn depth_state(dev: *mut X9nmDevice) -> u64 {
+    let d = X9nmDepthStencilDesc { depth_compare: plan::mtl::COMPARE_ALWAYS, ..Default::default() };
+    let mut h = 0u64;
+    assert_eq!(unsafe { x9nm_depth_stencil_create(dev, &d, &mut h) }, OK);
+    h
+}
+
+/// The recorded body of a triangle draw: pipeline, pass, state, the vertex buffer, and the draw itself.
+fn triangle_batch(pipe: u64, state: u64, vertex_buf: u64, color: u64, depth: u64, draw: (u16, Vec<u8>)) -> Built {
+    let vp = X9nmViewportScissorPayload {
+        viewport: [0.0, 0.0, 64.0, 48.0, 0.0, 1.0],
+        scissor: [0, 0, 64, 48],
+        flags: x9nm_viewport_scissor_flags::VIEWPORT_VALID | x9nm_viewport_scissor_flags::SCISSOR_VALID,
+        reserved: 0,
+    };
+    let vb = X9nmResourceToken { id: vertex_buf, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 };
+    let mut rec = Built::default();
+    rec.push(x9nm_opcode::BIND_RENDER_PIPELINE, bytes_of(&X9nmBindPipelinePayload { pipeline: pipe }));
+    rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&clear_pass(color, depth)));
+    rec.push(x9nm_opcode::SET_VIEWPORT_SCISSOR, bytes_of(&vp));
+    rec.push(x9nm_opcode::SET_RASTER, bytes_of(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode: 0, depth_clip_mode: 0 }));
+    rec.push(x9nm_opcode::SET_DEPTH_STENCIL_STATE, bytes_of(&X9nmDepthStencilPayload { state, front_ref: 0, back_ref: 0 }));
+    rec.push(x9nm_opcode::SET_BINDINGS, bytes_of(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, index: 0, resource: vb, ..Default::default() }));
+    rec.push(draw.0, &draw.1);
+    rec.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    rec
+}
+
+#[test]
+fn triangle_draw_commits_idvs_on_the_vertex_tiler_subqueue_and_the_fragment_job_after_it() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let pipe = triangle_pipeline(dev);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let draw = (x9nm_opcode::DRAW, bytes_of(&X9nmDrawPayload { primitive: 3, vertex_start: 0, vertex_count: 3, instance_count: 1, base_instance: 0, reserved: 0 }).to_vec());
+    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, draw);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    assert_eq!(mm.indices, vec![SUBQUEUE_VERTEX_TILER, SUBQUEUE_FRAGMENT], "vertex/tiler stream then fragment stream in one submission");
+    let vt = &mm.streams[0];
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2), "RUN_IDVS2 reached the GPU");
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == cs_opcode::FINISH_TILING), "FINISH_TILING reached the GPU");
+    let frag = &mm.streams[1];
+    assert!(frag.iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2), "RUN_FRAGMENT2 reached the GPU");
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn indirect_draw_is_refused_and_nothing_reaches_the_kernel() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let pipe = triangle_pipeline(dev);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, (x9nm_opcode::DRAW_INDIRECT, Vec::new()));
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, ERR_UNSUPPORTED);
+    assert_eq!(m.lock().unwrap().streams.len(), 0, "nothing reached the kernel");
     unsafe { x9nm_device_close(dev) };
 }

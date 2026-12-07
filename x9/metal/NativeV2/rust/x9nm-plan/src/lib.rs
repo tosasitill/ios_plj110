@@ -22,6 +22,7 @@ pub mod cs;
 pub mod csf;
 pub mod desc;
 pub mod dispatch;
+pub mod draw;
 pub mod emit;
 pub mod fence;
 pub mod formats;

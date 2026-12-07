@@ -287,10 +287,11 @@ fn bad_handles_and_unsupported_stages_refuse_the_batch() {
     assert!(matches!(unknown, Err(PlanError::Malformed(_))));
     let no_pipe = run(&[(x9nm_opcode::DISPATCH, dispatch_payload([1, 1, 1]))], &mut m);
     assert!(matches!(no_pipe, Err(PlanError::Malformed(_))));
-    let render = run(&[(x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, resource: tok(7), ..Default::default() }))], &mut m);
-    assert!(matches!(render, Err(PlanError::Unsupported(_))));
+    // A render-stage binding of an unknown resource refuses the batch; a draw outside a pass is malformed.
+    let render = run(&[(x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, resource: tok(999), ..Default::default() }))], &mut m);
+    assert!(matches!(render, Err(PlanError::Malformed(_))));
     let draw = run(&[(x9nm_opcode::DRAW, as_bytes(&X9nmDrawPayload::default()))], &mut m);
-    assert!(matches!(draw, Err(PlanError::Unsupported(_))));
+    assert!(matches!(draw, Err(PlanError::Malformed(_))));
     let bytes_len = {
         let mut b = as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::COMPUTE, kind: x9nm_bind_kind::BYTES, index: 0, tail_bytes: 8, ..Default::default() });
         b.extend_from_slice(&[0; 4]);

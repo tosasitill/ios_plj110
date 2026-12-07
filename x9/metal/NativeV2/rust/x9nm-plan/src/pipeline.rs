@@ -227,6 +227,12 @@ pub struct BlendState {
     pub words: [u32; 4],
     /// The equation reads the blend constant; the per-encoder constant word goes into BLEND.blend_constant.
     pub uses_blend_constant: bool,
+    /// Colour mask of the target (0 when the target is off).
+    pub write_mask: u32,
+    /// Channels the constant factors read: bits 0..2 colour, bit 3 alpha (PanVK blend constant mask).
+    pub constant_mask: u32,
+    /// Bits of blend_constant inside `words`, probed from the packer (one bit per constant bit, low first).
+    pub constant_bits: [u32; 4],
 }
 
 /// Pipe-style blend factor: a base factor and whether it is inverted (OneMinus...).
@@ -530,7 +536,7 @@ pub fn blend_off() -> Result<BlendState, PlanError> {
         internal: InternalBlend { mode: enums::blend_mode::OFF, ..InternalBlend::default() },
         ..Blend::default()
     };
-    Ok(BlendState { words: pack_blend(&b)?, uses_blend_constant: false })
+    Ok(BlendState { words: pack_blend(&b)?, uses_blend_constant: false, write_mask: 0, constant_mask: 0, constant_bits: [0; 4] })
 }
 
 /// The BLEND descriptor of render target rt. target is the format of the attachment (None for
@@ -619,7 +625,46 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
         && [eq.rgb_src, eq.rgb_dst, eq.alpha_src, eq.alpha_dst]
             .iter()
             .any(|f| matches!(f.base, Base::ConstColor | Base::ConstAlpha));
-    Ok(BlendState { words: pack_blend(&blend)?, uses_blend_constant: uses_const })
+    let words = pack_blend(&blend)?;
+    // Probe the packer: the bits that change with blend_constant are the field's bits.
+    // The field width is the widest constant the packer takes; probing with it sets exactly the field's bits.
+    let width = (1..=32u32)
+        .rev()
+        .find(|w| {
+            let mut b = blend;
+            b.blend_constant = if *w == 32 { u32::MAX } else { (1u32 << w) - 1 };
+            b.pack().is_ok()
+        })
+        .ok_or(PlanError::Unsupported("blend constant field"))?;
+    let mut probe = blend;
+    probe.blend_constant = if width == 32 { u32::MAX } else { (1u32 << width) - 1 };
+    let all = pack_blend(&probe)?;
+    let mut constant_bits = [0u32; 4];
+    for i in 0..4 {
+        constant_bits[i] = all[i] ^ words[i];
+    }
+    let constant_mask = [eq.rgb_src, eq.rgb_dst, eq.alpha_src, eq.alpha_dst].iter().fold(0u32, |m, f| match f.base {
+        Base::ConstColor => m | 0b0111,
+        Base::ConstAlpha => m | 0b1000,
+        _ => m,
+    });
+    Ok(BlendState { words, uses_blend_constant: uses_const, write_mask: mask, constant_mask, constant_bits })
+}
+
+/// The BLEND words with blend_constant set to `constant` (its low bits go to the probed field bits in order).
+pub fn blend_words_with_constant(s: &BlendState, constant: u32) -> [u32; 4] {
+    let mut w = s.words;
+    let mut k = 0u32;
+    for (i, bits) in s.constant_bits.iter().enumerate() {
+        for b in 0..32 {
+            if bits >> b & 1 == 1 {
+                let v = constant >> k & 1;
+                w[i] = (w[i] & !(1 << b)) | (v << b);
+                k += 1;
+            }
+        }
+    }
+    w
 }
 
 #[cfg(test)]

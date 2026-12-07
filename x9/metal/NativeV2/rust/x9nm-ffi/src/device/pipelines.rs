@@ -14,8 +14,8 @@
 use super::resources::Bo;
 use super::*;
 use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
-use x9nm_plan::emit::{ComputeShader, SysvalSlot};
-use x9nm_plan::pipeline::{self, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
+use x9nm_plan::emit::{ComputeShader, GfxShader, RenderPipeline, SysvalSlot};
+use x9nm_plan::pipeline::{self, BlendState, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
 
 /// Resource-table entry the meta shaders read write-images from (contract section 4, binding 1).
 /// X9nmShaderInfo does not report it yet, so every shader uses this entry.
@@ -49,12 +49,9 @@ struct ShaderEntry {
 
 #[derive(Clone, Copy)]
 struct RenderTarget {
-    #[cfg_attr(not(test), allow(dead_code))]
     format: Option<&'static MtlFormat>,
-    #[cfg_attr(not(test), allow(dead_code))]
-    blend: [u32; 4],
-    #[cfg_attr(not(test), allow(dead_code))]
-    uses_blend_constant: bool,
+    /// The target's BLEND descriptor words and blend-constant placement (pipeline::blend_state).
+    blend: BlendState,
 }
 
 enum Pipeline {
@@ -298,7 +295,9 @@ impl Device {
         if d.fragment_shader != 0 {
             Self::pipes_check_stage(&g, d.fragment_shader, pipeline::stage::FRAGMENT, "render pipeline fragment")?;
         }
-        let mut targets = [RenderTarget { format: None, blend: [0; 4], uses_blend_constant: false }; 8];
+        // Unused slots carry no descriptor words; the emitter writes the blend-off words for a null slot.
+        let off = pipeline::blend_off()?;
+        let mut targets = [RenderTarget { format: None, blend: BlendState { words: [0; 4], ..off } }; 8];
         for (i, t) in d.color.iter().enumerate() {
             if i >= d.color_count as usize {
                 continue;
@@ -322,7 +321,7 @@ impl Device {
                 dst_alpha: t.dst_alpha,
             };
             let st = pipeline::blend_state(&bt, format, i as u32)?;
-            targets[i] = RenderTarget { format, blend: st.words, uses_blend_constant: st.uses_blend_constant };
+            targets[i] = RenderTarget { format, blend: st };
         }
         let p = Pipeline::Render { vertex: d.vertex_shader, fragment: d.fragment_shader, desc: *d, targets };
         Ok(Self::pipes_insert(&mut g, p))
@@ -431,10 +430,20 @@ impl Device {
     /// The emitter's view of a compute shader: SHADER_PROGRAM address, reflection and FAU constants.
     pub(super) fn compute_shader_of(g: &Inner, h: u64) -> Result<ComputeShader> {
         let s = g.pipes.shaders.get(&h).ok_or_else(|| Error::new(ERR_INVALID_ARG, "shader handle"))?;
+        let spd_va = Self::program_va(s, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "compute shader program"))?;
+        Ok(Self::shader_view(s, spd_va))
+    }
+
+    /// The GPU address of one SHADER_PROGRAM role of a shader.
+    fn program_va(s: &ShaderEntry, role: ProgramRole) -> Option<u64> {
+        s.programs.iter().find(|(r, _)| *r == role).map(|(_, va)| *va)
+    }
+
+    /// The emitter's view of a shader with `spd_va` as its main program.
+    fn shader_view(s: &ShaderEntry, spd_va: u64) -> ComputeShader {
         let info = &s.info;
-        let spd_va = s.programs.iter().find(|(role, _)| *role == ProgramRole::Main).map(|(_, va)| *va).ok_or_else(|| Error::new(ERR_INVALID_ARG, "compute shader program"))?;
         let n = (info.sysval_count as usize).min(info.sysvals.len());
-        Ok(ComputeShader {
+        ComputeShader {
             spd_va,
             work_reg_count: info.work_reg_count,
             local_size: info.local_size,
@@ -449,6 +458,37 @@ impl Device {
             sampler_table: info.sampler_table,
             sampler_count: info.sampler_count,
             image_write_entry: META_WRITE_ENTRY,
+        }
+    }
+
+    /// The emitter's view of a render pipeline: both shaders, the per-target formats and blend states,
+    /// and the sample and rasterization state. Unknown handle: InvalidArg.
+    pub(super) fn render_view(g: &Inner, h: u64) -> Result<RenderPipeline> {
+        let Some(Pipeline::Render { vertex, fragment, desc, targets }) = g.pipes.pipelines.get(&h) else {
+            return Err(Error::new(ERR_INVALID_ARG, "render pipeline handle"));
+        };
+        let vs = g.pipes.shaders.get(vertex).ok_or_else(|| Error::new(ERR_INVALID_ARG, "vertex shader handle"))?;
+        let tri = Self::program_va(vs, ProgramRole::Triangles).ok_or_else(|| Error::new(ERR_INVALID_ARG, "vertex position program"))?;
+        let vertex_view = GfxShader {
+            sh: Self::shader_view(vs, tri),
+            points_spd_va: Self::program_va(vs, ProgramRole::Points).unwrap_or(0),
+            varying_size: vs.info.varying_generic_size,
+            secondary: vs.programs.iter().any(|(r, _)| *r == ProgramRole::Varying),
+        };
+        let fragment_view = if *fragment == 0 {
+            None
+        } else {
+            let fs = g.pipes.shaders.get(fragment).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment shader handle"))?;
+            let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
+            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false })
+        };
+        let n = desc.color_count as usize;
+        Ok(RenderPipeline {
+            vertex: vertex_view,
+            fragment: fragment_view,
+            targets: targets[..n].iter().map(|t| (t.format.map_or(0, |f| f.mtl), t.blend)).collect(),
+            sample_count: desc.sample_count,
+            rasterization_enabled: desc.rasterization_enabled != 0,
         })
     }
 
@@ -476,7 +516,7 @@ impl Device {
         let g = self.inner.lock().unwrap();
         match g.pipes.pipelines.get(&pipeline) {
             Some(Pipeline::Render { desc, targets, .. }) => {
-                Ok((*desc, targets.iter().map(|t| (t.format.map(|f| f.mtl), t.uses_blend_constant)).collect()))
+                Ok((*desc, targets.iter().map(|t| (t.format.map(|f| f.mtl), t.blend.uses_blend_constant)).collect()))
             }
             _ => Err(Error::new(ERR_INVALID_ARG, "render pipeline handle")),
         }
@@ -497,7 +537,7 @@ impl Device {
     pub(crate) fn blend_probe(&self, pipeline: u64, rt: usize) -> Result<[u32; 4]> {
         let g = self.inner.lock().unwrap();
         match g.pipes.pipelines.get(&pipeline) {
-            Some(Pipeline::Render { targets, .. }) => Ok(targets[rt].blend),
+            Some(Pipeline::Render { targets, .. }) => Ok(targets[rt].blend.words),
             _ => Err(Error::new(ERR_INVALID_ARG, "render pipeline handle")),
         }
     }

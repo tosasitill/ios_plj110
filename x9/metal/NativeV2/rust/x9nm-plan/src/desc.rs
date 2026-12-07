@@ -315,6 +315,20 @@ pub fn depth_stencil(d: &DepthStencilDesc) -> Result<[u8; DESC_BYTES], PlanError
     Ok(bytes_of(depth_stencil_fields(d)?.pack().map_err(pack_err)?))
 }
 
+/// The DEPTH_STENCIL descriptor of a state with the encoder's stencil references and depth bias
+/// (SET_DEPTH_STENCIL_STATE and SET_DEPTH_BIAS are folded into it for each draw). Bias enable is set
+/// when any of the three bias values is non-zero.
+pub fn depth_stencil_with(d: &DepthStencilDesc, refs: [u32; 2], bias: [f32; 3]) -> Result<[u8; DESC_BYTES], PlanError> {
+    let mut f = depth_stencil_fields(d)?;
+    f.front_reference_value = refs[0] & 0xff;
+    f.back_reference_value = refs[1] & 0xff;
+    f.depth_bias_enable = bias.iter().any(|v| *v != 0.0);
+    f.depth_units = bias[0];
+    f.depth_factor = bias[1];
+    f.depth_bias_clamp = bias[2];
+    Ok(bytes_of(f.pack().map_err(pack_err)?))
+}
+
 // ------------------------------------------------------------- texture views
 
 /// A texture view: the underlying texture's geometry plus the view's own range and format

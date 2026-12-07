@@ -56,8 +56,9 @@ impl Slots {
 
 enum Entry {
     Sampler { slot: u32, bytes: [u8; DESC_BYTES] },
-    // Read by the emitter when SET_DEPTH_STENCIL_STATE is lowered; test-only until then.
+    /// The state as created (the emitter reads it for SET_DEPTH_STENCIL_STATE) and its packed bytes.
     DepthStencil {
+        desc: DepthStencilDesc,
         #[cfg_attr(not(test), allow(dead_code))]
         bytes: [u8; DESC_BYTES],
     },
@@ -213,7 +214,7 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
         let h = Self::objects_new_handle(&mut g);
-        g.objects.entries.insert(h, Entry::DepthStencil { bytes });
+        g.objects.entries.insert(h, Entry::DepthStencil { desc: *d, bytes });
         Ok(h)
     }
 
@@ -317,7 +318,15 @@ impl Device {
     pub(crate) fn depth_stencil_descriptor(&self, h: u64) -> Result<[u8; DESC_BYTES]> {
         let g = self.inner.lock().unwrap();
         match g.objects.entries.get(&h) {
-            Some(Entry::DepthStencil { bytes }) => Ok(*bytes),
+            Some(Entry::DepthStencil { bytes, .. }) => Ok(*bytes),
+            _ => Err(Error::new(ERR_INVALID_ARG, "depth/stencil handle")),
+        }
+    }
+
+    /// The depth/stencil state a handle was created from (InvalidArg for any other handle).
+    pub(super) fn depth_stencil_desc(g: &Inner, h: u64) -> Result<DepthStencilDesc> {
+        match g.objects.entries.get(&h) {
+            Some(Entry::DepthStencil { desc, .. }) => Ok(*desc),
             _ => Err(Error::new(ERR_INVALID_ARG, "depth/stencil handle")),
         }
     }

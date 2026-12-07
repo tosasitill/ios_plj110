@@ -9,9 +9,9 @@
 //! quarantines the chunk (abandon), since the GPU may still read it.
 
 use super::*;
-use x9nm_plan::desc::{self, SamplerDesc, DESC_BYTES};
+use x9nm_plan::desc::{self, DepthStencilDesc, SamplerDesc, DESC_BYTES};
 use x9nm_plan::dispatch::ComputeProps;
-use x9nm_plan::emit::{self, ComputeShader, GpuRange, ImageView, Resolver};
+use x9nm_plan::emit::{self, ComputeShader, GpuRange, ImageView, RenderPipeline, Resolver};
 use x9nm_plan::ring::UploadRing;
 use x9nm_plan::upload::{ScratchPool, Upload};
 use x9nm_plan::PlanError;
@@ -102,6 +102,14 @@ impl Resolver for DeviceResolver<'_> {
     fn compute_pipeline(&mut self, pipeline: u64) -> std::result::Result<ComputeShader, PlanError> {
         let shader = Device::compute_pipeline_shader(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown compute pipeline"))?;
         Device::compute_shader_of(self.g, shader).map_err(plan_err)
+    }
+
+    fn render_pipeline(&mut self, pipeline: u64) -> std::result::Result<RenderPipeline, PlanError> {
+        Device::render_view(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown render pipeline"))
+    }
+
+    fn depth_stencil(&mut self, state: u64) -> std::result::Result<DepthStencilDesc, PlanError> {
+        Device::depth_stencil_desc(self.g, state).map_err(|_| PlanError::Malformed("unknown depth/stencil state"))
     }
 
     fn buffer(&mut self, t: X9nmResourceToken) -> std::result::Result<GpuRange, PlanError> {
@@ -238,7 +246,8 @@ impl Device {
     /// Creates the upload window and the scratch pool on the first compute or blit commit.
     fn compute_ensure(&self, g: &mut Inner) -> Result<()> {
         if g.compute.upload.is_none() {
-            let win = self.window_alloc(g, UPLOAD_BYTES, v1::GPU_READ, true)?;
+            // The GPU writes tiler descriptors and sync counters into this window too.
+            let win = self.window_alloc(g, UPLOAD_BYTES, v1::GPU_READ | v1::GPU_WRITE, true)?;
             g.compute.upload = Some(UploadWindow { win, ring: UploadRing::new(UPLOAD_BYTES) });
         }
         if g.compute.scratch.is_none() {
