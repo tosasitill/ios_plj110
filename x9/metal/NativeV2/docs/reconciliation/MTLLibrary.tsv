@@ -1,0 +1,33 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+_newCachedSpecializedFunctionForKey:	nativemetal	real	P3	no	unverified	
+_storeCachedSpecializedFunction:forKey:	nativemetal	real	P3	no	unverified	
+device	nativemetal	real	P3	yes	unverified	
+type	nativemetal	real	P3	yes	unverified	
+installName	nativemetal	real	P3	yes	unverified	
+functionNames	nativemetal	real	P3	yes	unverified	
+externFunctionNames	nativemetal	real	P3	yes	unverified	
+bitcodeData	nativemetal	real	P3	no	unverified	
+shaderValidationEnabled	nativemetal	real	P3	no	unverified	
+setShaderValidationEnabled:	nativemetal	real	P3	no	unverified	
+overrideTriple	nativemetal	real	P3	no	unverified	
+setOverrideTriple:	nativemetal	real	P3	no	unverified	
+libraryIdentifier	nativemetal	real	P3	no	unverified	
+reflectionForFunctionWithName:	nativemetal	real	P3	no	unverified	
+newExternFunctionWithName:	nativemetal	real	P3	no	unverified	
+newFunctionWithName:	nativemetal	real	P3	yes	unverified	
+newFunctionWithName:constantValues:error:	nativemetal	real	P3	yes	unverified	
+newFunctionWithName:constantValues:completionHandler:	nativemetal	real	P3	yes	unverified	
+newFunctionWithName:constantValues:pipelineLibrary:error:	nativemetal	real	P3	yes	unverified	
+newFunctionWithName:constantValues:pipelineLibrary:completionHandler:	nativemetal	real	P3	no	unverified	
+newFunctionWithName:constantValues:functionCache:error:	nativemetal	real	P3	yes	unverified	
+newFunctionWithDescriptor:error:	nativemetal	real	P3	yes	unverified	
+newFunctionWithDescriptor:completionHandler:	nativemetal	real	P3	yes	unverified	
+newFunctionWithDescriptor:destinationArchive:error:	nativemetal	real	P3	no	unverified	
+serializeToURL:error:	nativemetal	real	P3	no	unverified	
+newIntersectionFunctionWithDescriptor:error:	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+newIntersectionFunctionWithDescriptor:completionHandler:	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+x9nmv2_function:constants:error:	x9-only	real	P3	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
+label	x9-only	real	P3	yes	unverified	
+setLabel:	x9-only	real	P3	yes	unverified	

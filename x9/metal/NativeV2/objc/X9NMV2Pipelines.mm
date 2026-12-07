@@ -1,0 +1,730 @@
+// SPDX-License-Identifier: MIT
+// X9 NativeMetal V2, Phase 4: render / compute pipeline states, pipeline reflection as a real object
+// graph (subclasses of Metal's own reflection classes, built from the AIR metadata; no JSON bridge),
+// and MTLBinaryArchive backed by the Format-v3 X9nmCache.
+//
+// Pipelines: each stage is compiled AIR -> NIR -> Mali v14 for the pipeline's render state
+// (x9nmv2_compile_stage, cached per key and deduplicated across pipelines), uploaded with
+// x9nm_shader_create and combined by x9nm_render_pipeline_create / x9nm_compute_pipeline_create.
+// A stage that fails makes the creation fail with an NSError and is listed in
+// x9nmv2_compiler_failures(); no legacy fallback runs inside the new line.
+//
+// Binary archives: an archive is a private cache directory (entries added in this process) plus the
+// archive file opened as a read-only NMAIRPK1 seed pack. Pipeline creation looks the stage up in
+// the descriptor's archives before compiling; MTLPipelineOptionFailOnBinaryArchiveMiss refuses on a
+// miss. serializeToURL: writes the added entries as one NMAIRPK1 pack (x9nm_seed_pack_build_from_dir).
+//
+// UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
+#import "X9NMV2Internal.h"
+#include "../cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
+
+static_assert(sizeof(X9nmFunctionConstant) == sizeof(NmAirFuncConstValue), "function constant layouts must agree");
+
+static std::atomic<uint64_t> g_pso_render{0}, g_pso_compute{0}, g_pso_failed{0}, g_archives{0};
+
+// Max threads per workgroup: Panfrost pan_compute_max_thread_count with the Mali v14 limits assumed
+// below (THREAD_MAX_WORKGROUP_SIZE 1024, 64K registers per core); to be confirmed from the GPU's
+// THREAD_FEATURES on the device.
+static const NSUInteger kX9MaxThreadsPerGroup = 1024;
+static const NSUInteger kX9RegistersPerCore = 65536;
+static const NSUInteger kX9WarpWidth = 16;               // Valhall warp
+static const NSUInteger kX9MaxThreadgroupMemory = 32768; // WLS per workgroup exposed to Metal
+
+static NSError *x9nmv2_pso_error(NSString *what) {
+    ++g_pso_failed;
+    static std::atomic<uint32_t> told{0};
+    if (told.fetch_add(1) < 16) x9nmv2_log("pipeline refused: %s", what.UTF8String);
+    return x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, what);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reflection object graph.
+
+@interface X9NMV2ReflGraph : NSObject {
+@public
+    std::vector<NmAirReflTypeNode> _types;
+    std::vector<NmAirReflStructMember> _members;
+    NSMapTable<NSNumber *, id> *_memo;   // type index -> object (weak: no cycle with the objects' graph refs)
+}
+- (id)typeAt:(uint32_t)idx;
+@end
+
+static NSString *x9nmv2_cstr(const char *s, size_t cap) {
+    return [[NSString alloc] initWithBytes:s length:strnlen(s, cap) encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+@interface X9NMV2StructType : MTLStructType { @public X9NMV2ReflGraph *_g; uint32_t _idx; NSArray *_list; } @end
+@interface X9NMV2ArrayType : MTLArrayType { @public X9NMV2ReflGraph *_g; uint32_t _idx; } @end
+@interface X9NMV2PointerType : MTLPointerType { @public X9NMV2ReflGraph *_g; uint32_t _idx; } @end
+@interface X9NMV2TextureReferenceType : MTLTextureReferenceType { @public X9NMV2ReflGraph *_g; uint32_t _idx; } @end
+@interface X9NMV2StructMember : MTLStructMember { @public X9NMV2ReflGraph *_g; uint32_t _idx; } @end
+
+#define X9NODE (_g->_types[_idx])
+
+@implementation X9NMV2TextureReferenceType
+- (MTLDataType)dataType { return MTLDataTypeTexture; }
+- (MTLDataType)textureDataType { return (MTLDataType)X9NODE.texture_data_type; }
+- (MTLTextureType)textureType { return (MTLTextureType)X9NODE.texture_type; }
+- (MTLBindingAccess)access { return (MTLBindingAccess)X9NODE.access; }
+- (BOOL)isDepthTexture { return X9NODE.is_depth_texture != 0; }
+@end
+
+@implementation X9NMV2PointerType
+- (MTLDataType)dataType { return MTLDataTypePointer; }
+- (MTLDataType)elementType {
+    uint32_t e = X9NODE.element_type_idx;
+    return e < _g->_types.size() ? (MTLDataType)_g->_types[e].data_type : MTLDataTypeNone;
+}
+- (MTLBindingAccess)access { return (MTLBindingAccess)X9NODE.access; }
+- (NSUInteger)alignment { return X9NODE.alignment; }
+- (NSUInteger)dataSize { return X9NODE.data_size; }
+- (BOOL)elementIsArgumentBuffer { return X9NODE.is_argument_buffer != 0; }
+- (MTLStructType *)elementStructType { id t = [_g typeAt:X9NODE.element_type_idx]; return [t isKindOfClass:[MTLStructType class]] ? t : nil; }
+- (MTLArrayType *)elementArrayType { id t = [_g typeAt:X9NODE.element_type_idx]; return [t isKindOfClass:[MTLArrayType class]] ? t : nil; }
+@end
+
+@implementation X9NMV2ArrayType
+- (MTLDataType)dataType { return MTLDataTypeArray; }
+- (MTLDataType)elementType {
+    uint32_t e = X9NODE.element_type_idx;
+    return e < _g->_types.size() ? (MTLDataType)_g->_types[e].data_type : MTLDataTypeNone;
+}
+- (NSUInteger)arrayLength { return X9NODE.array_length; }
+- (NSUInteger)stride { return X9NODE.array_stride; }
+- (NSUInteger)argumentIndexStride { return X9NODE.arg_index_stride; }
+- (MTLStructType *)elementStructType { id t = [_g typeAt:X9NODE.element_type_idx]; return [t isKindOfClass:[MTLStructType class]] ? t : nil; }
+- (MTLArrayType *)elementArrayType { id t = [_g typeAt:X9NODE.element_type_idx]; return [t isKindOfClass:[MTLArrayType class]] ? t : nil; }
+- (MTLPointerType *)elementPointerType { id t = [_g typeAt:X9NODE.element_type_idx]; return [t isKindOfClass:[MTLPointerType class]] ? t : nil; }
+- (MTLTextureReferenceType *)elementTextureReferenceType {
+    id t = [_g typeAt:X9NODE.element_type_idx];
+    return [t isKindOfClass:[MTLTextureReferenceType class]] ? t : nil;
+}
+@end
+
+@implementation X9NMV2StructMember
+- (NSString *)name { return x9nmv2_cstr(_g->_members[_idx].name, sizeof _g->_members[_idx].name); }
+- (NSUInteger)offset { return _g->_members[_idx].offset; }
+- (MTLDataType)dataType { return (MTLDataType)_g->_members[_idx].data_type; }
+- (NSUInteger)argumentIndex { uint32_t a = _g->_members[_idx].argument_index; return a == UINT32_MAX ? 0 : a; }
+- (id)sub { return [_g typeAt:_g->_members[_idx].type_idx]; }
+- (MTLStructType *)structType { id t = [self sub]; return [t isKindOfClass:[MTLStructType class]] ? t : nil; }
+- (MTLArrayType *)arrayType { id t = [self sub]; return [t isKindOfClass:[MTLArrayType class]] ? t : nil; }
+- (MTLPointerType *)pointerType { id t = [self sub]; return [t isKindOfClass:[MTLPointerType class]] ? t : nil; }
+- (MTLTextureReferenceType *)textureReferenceType { id t = [self sub]; return [t isKindOfClass:[MTLTextureReferenceType class]] ? t : nil; }
+@end
+
+@implementation X9NMV2StructType
+- (MTLDataType)dataType { return MTLDataTypeStruct; }
+- (NSArray<MTLStructMember *> *)members {
+    @synchronized(self) {
+        if (!_list) {
+            NSMutableArray *a = [NSMutableArray array];
+            const NmAirReflTypeNode &n = X9NODE;
+            for (uint32_t i = n.member_start; i < n.member_start + n.member_count && i < _g->_members.size(); ++i) {
+                X9NMV2StructMember *m = [X9NMV2StructMember new];
+                m->_g = _g;
+                m->_idx = i;
+                [a addObject:m];
+            }
+            _list = a;   // made once: callers walk members by identity
+        }
+        return _list;
+    }
+}
+- (MTLStructMember *)memberByName:(NSString *)name {
+    for (MTLStructMember *m in self.members) if ([m.name isEqualToString:name]) return m;
+    return nil;
+}
+@end
+
+@implementation X9NMV2ReflGraph
+- (id)typeAt:(uint32_t)idx {
+    if (idx >= _types.size()) return nil;
+    @synchronized(self) {
+        id obj = [_memo objectForKey:@(idx)];
+        if (obj) return obj;
+        switch (_types[idx].data_type) {
+        case MTLDataTypeStruct: { X9NMV2StructType *t = [X9NMV2StructType new]; t->_g = self; t->_idx = idx; obj = t; break; }
+        case MTLDataTypeArray: { X9NMV2ArrayType *t = [X9NMV2ArrayType new]; t->_g = self; t->_idx = idx; obj = t; break; }
+        case MTLDataTypePointer: { X9NMV2PointerType *t = [X9NMV2PointerType new]; t->_g = self; t->_idx = idx; obj = t; break; }
+        case MTLDataTypeTexture: { X9NMV2TextureReferenceType *t = [X9NMV2TextureReferenceType new]; t->_g = self; t->_idx = idx; obj = t; break; }
+        default: return nil;   // scalars / vectors / matrices carry no type object
+        }
+        [_memo setObject:obj forKey:@(idx)];
+        return obj;
+    }
+}
+@end
+
+// MTLArgument getters, and MTLBinding's (MTLBufferBinding, MTLTextureBinding, MTLThreadgroupBinding):
+// their type values are MTLArgumentType's.
+@interface X9NMV2Argument : MTLArgument {
+@public
+    X9NMV2ReflGraph *_g;
+    NmAirReflArgument _a;
+    id _bufferStruct;
+}
+@end
+
+@implementation X9NMV2Argument
+- (NSString *)name { return x9nmv2_cstr(_a.name, sizeof _a.name); }
+- (MTLArgumentType)type { return (MTLArgumentType)_a.type; }
+- (MTLBindingAccess)access { return (MTLBindingAccess)_a.access; }
+- (NSUInteger)index { return _a.index; }
+- (BOOL)isActive { return _a.active != 0; }
+- (BOOL)isUsed { return _a.active != 0; }
+- (BOOL)isArgument { return _a.type == MTLArgumentTypeBuffer && _a.pointer_type_idx < _g->_types.size() &&
+                            _g->_types[_a.pointer_type_idx].is_argument_buffer; }
+- (NSUInteger)bufferAlignment { return _a.buffer_alignment; }
+- (NSUInteger)bufferDataSize { return _a.buffer_data_size; }
+- (MTLDataType)bufferDataType { return (MTLDataType)_a.buffer_data_type; }
+- (MTLStructType *)bufferStructType {
+    @synchronized(self) {
+        if (!_bufferStruct) { id t = [_g typeAt:_a.buffer_type_idx]; _bufferStruct = [t isKindOfClass:[MTLStructType class]] ? t : [NSNull null]; }
+        return _bufferStruct == [NSNull null] ? nil : _bufferStruct;
+    }
+}
+- (MTLPointerType *)bufferPointerType { id t = [_g typeAt:_a.pointer_type_idx]; return [t isKindOfClass:[MTLPointerType class]] ? t : nil; }
+- (NSUInteger)threadgroupMemoryAlignment { return _a.threadgroup_alignment; }
+- (NSUInteger)threadgroupMemoryDataSize { return _a.threadgroup_data_size; }
+- (MTLTextureType)textureType { return (MTLTextureType)_a.texture_type; }
+- (MTLDataType)textureDataType { return (MTLDataType)_a.texture_data_type; }
+- (BOOL)isDepthTexture { return _a.is_depth_texture != 0; }
+- (NSUInteger)arrayLength { return _a.array_length ? _a.array_length : 1; }
+- (NSString *)description { return [NSString stringWithFormat:@"<X9NMV2Argument %@ type %lu index %lu>", self.name, (unsigned long)self.type, (unsigned long)self.index]; }
+@end
+
+extern "C" NSArray *x9nmv2_function_arguments(X9NMV2Function *fn, NSError **error) {
+    if (![(id)fn isKindOfClass:[X9NMV2Function class]]) return @[];
+    NmAirInspectedReflection r;
+    memset(&r, 0, sizeof r);
+    NmAirStatus s = nm_air_metallib_inspect_reflection((const uint8_t *)fn->_library->_metallib.bytes, fn->_library->_metallib.length,
+                                                       fn->_name.UTF8String,
+                                                       fn->_constants.empty() ? NULL : (const NmAirFuncConstValue *)fn->_constants.data(),
+                                                       (uint32_t)fn->_constants.size(), &r);
+    if (s != NM_AIR_OK) {
+        if (error) *error = x9nmv2_pso_error([NSString stringWithFormat:@"%@: reflection metadata (status %d)", fn->_name, s]);
+        return nil;
+    }
+    X9NMV2ReflGraph *g = [X9NMV2ReflGraph new];
+    g->_types.assign(r.types, r.types + r.type_count);
+    g->_members.assign(r.members, r.members + r.member_count);
+    g->_memo = [NSMapTable strongToWeakObjectsMapTable];
+    NSMutableArray *args = [NSMutableArray arrayWithCapacity:r.argument_count];
+    for (uint32_t i = 0; i < r.argument_count; ++i) {
+        X9NMV2Argument *a = [X9NMV2Argument new];
+        a->_g = g;
+        a->_a = r.arguments[i];
+        [args addObject:a];
+    }
+    nm_air_free_inspected_reflection(&r);
+    return args;
+}
+
+@interface X9NMV2RenderPipelineReflection : MTLRenderPipelineReflection { @public NSArray *_vertex, *_fragment; } @end
+@implementation X9NMV2RenderPipelineReflection
+- (NSArray *)vertexArguments { return _vertex; }
+- (NSArray *)fragmentArguments { return _fragment; }
+- (NSArray *)tileArguments { return @[]; }
+- (NSArray *)vertexBindings { return _vertex; }
+- (NSArray *)fragmentBindings { return _fragment; }
+- (NSArray *)tileBindings { return @[]; }
+- (NSArray *)objectBindings { return @[]; }
+- (NSArray *)meshBindings { return @[]; }
+@end
+
+@interface X9NMV2ComputePipelineReflection : MTLComputePipelineReflection { @public NSArray *_args; } @end
+@implementation X9NMV2ComputePipelineReflection
+- (NSArray *)arguments { return _args; }
+- (NSArray *)bindings { return _args; }
+@end
+
+static bool x9nmv2_wants_reflection(MTLPipelineOption o) { return o & (MTLPipelineOptionArgumentInfo | MTLPipelineOptionBufferTypeInfo); }
+
+// ---------------------------------------------------------------------------------------------
+// Pipeline state objects.
+
+@implementation X9NMV2RenderPipelineState
+- (void)dealloc {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st && st->_dev && _pipeline) x9nm_pipeline_destroy(st->_dev, _pipeline);
+}
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return 0; }   // tile shading is not supported
+- (BOOL)threadgroupSizeMatchesTileSize { return NO; }
+- (NSUInteger)imageblockSampleLength { return 0; }
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return 0; }
+- (BOOL)supportIndirectCommandBuffers { return _supportICB; }
+- (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return 0; }   // mesh/object shaders are not supported
+- (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return 0; }
+- (NSUInteger)objectThreadExecutionWidth { return 0; }
+- (NSUInteger)meshThreadExecutionWidth { return 0; }
+- (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return 0; }
+- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _pipeline; return r; }
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f stage:(MTLRenderStages)s { return nil; }   // function pointers: NO
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d stage:(MTLRenderStages)s { return nil; }
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d stage:(MTLRenderStages)s { return nil; }
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)d error:(NSError **)error {
+    if (error) *error = x9nmv2_pso_error(@"binary functions need function pointers in render (not supported)");
+    return nil;
+}
+@end
+
+@implementation X9NMV2ComputePipelineState
+- (void)dealloc {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st && st->_dev && _pipeline) x9nm_pipeline_destroy(st->_dev, _pipeline);
+}
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxThreads; }
+- (NSUInteger)threadExecutionWidth { return _executionWidth; }
+- (NSUInteger)staticThreadgroupMemoryLength { return _staticThreadgroupMemory; }
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return 0; }   // imageblocks are not supported
+- (BOOL)supportIndirectCommandBuffers { return _supportICB; }
+- (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _pipeline; return r; }
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f { return nil; }   // function pointers: NO
+- (id<MTLComputePipelineState>)newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)f error:(NSError **)error {
+    if (error) *error = x9nmv2_pso_error(@"binary functions need function pointers (not supported)");
+    return nil;
+}
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d { return nil; }
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d { return nil; }
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Descriptor translation.
+
+static bool x9nmv2_vertex_descriptor(MTLVertexDescriptor *vd, X9nmVertexDescriptor *out, NSString **why) {
+    memset(out, 0, sizeof *out);
+    if (!vd) return true;
+    for (uint32_t a = 0; a < X9NMC_MAX_VERTEX_ATTRIBS; ++a) {
+        MTLVertexAttributeDescriptor *ad = vd.attributes[a];
+        if (ad.format == MTLVertexFormatInvalid) continue;
+        if (ad.bufferIndex >= X9NMC_MAX_VERTEX_BUFFERS) { *why = [NSString stringWithFormat:@"vertex attribute %u buffer index %lu", a, (unsigned long)ad.bufferIndex]; return false; }
+        out->attribute_mask |= 1u << a;
+        out->attributes[a].format = (uint32_t)ad.format;
+        out->attributes[a].offset = (uint32_t)ad.offset;
+        out->attributes[a].buffer_index = (uint32_t)ad.bufferIndex;
+    }
+    for (uint32_t b = 0; b < X9NMC_MAX_VERTEX_BUFFERS; ++b) {
+        MTLVertexBufferLayoutDescriptor *ld = vd.layouts[b];
+        if (!(out->attribute_mask)) break;
+        bool used = false;
+        for (uint32_t a = 0; a < X9NMC_MAX_VERTEX_ATTRIBS; ++a)
+            if ((out->attribute_mask & (1u << a)) && out->attributes[a].buffer_index == b) used = true;
+        if (!used) continue;
+        if (ld.stepFunction == MTLVertexStepFunctionPerPatch || ld.stepFunction == MTLVertexStepFunctionPerPatchControlPoint) {
+            *why = @"per-patch vertex step functions need tessellation (not supported)";
+            return false;
+        }
+        out->layout_mask |= 1u << b;
+        out->layouts[b].stride = (uint32_t)ld.stride;
+        out->layouts[b].step_function = (uint32_t)ld.stepFunction;
+        out->layouts[b].step_rate = (uint32_t)ld.stepRate;
+    }
+    return true;
+}
+
+static bool x9nmv2_linked(MTLLinkedFunctions *lf, NSMutableArray *out, NSString **why) {
+    if (!lf) return true;
+    if (lf.binaryFunctions.count || lf.groups.count) { *why = @"binary linked functions need function pointers (not supported)"; return false; }
+    for (id f in lf.functions) [out addObject:f];
+    for (id f in lf.privateFunctions) [out addObject:f];
+    return true;
+}
+
+// Compiles the vertex / fragment stages of a render descriptor. fs is nil for a vertex-only pipeline.
+static bool x9nmv2_render_stages(id device, MTLRenderPipelineDescriptor *d, MTLPipelineOption options, id storeArchive,
+                                 X9NMV2Shader **vsOut, X9NMV2Shader **fsOut, NSError **error) {
+    *vsOut = nil;
+    *fsOut = nil;
+    id<MTLFunction> vf = d.vertexFunction, ff = d.fragmentFunction;
+    if (![(id)vf isKindOfClass:[X9NMV2Function class]] || vf.functionType != MTLFunctionTypeVertex) {
+        if (error) *error = x9nmv2_pso_error(@"render pipeline needs a vertex function of this device");
+        return false;
+    }
+    if (ff && (![(id)ff isKindOfClass:[X9NMV2Function class]] || ff.functionType != MTLFunctionTypeFragment)) {
+        if (error) *error = x9nmv2_pso_error(@"fragment function is foreign or not a fragment function");
+        return false;
+    }
+    if (d.maxVertexAmplificationCount > 1) { if (error) *error = x9nmv2_pso_error(@"vertex amplification is not supported"); return false; }
+    NSString *why = nil;
+    X9nmVertexDescriptor vd;
+    if (!x9nmv2_vertex_descriptor(d.vertexDescriptor, &vd, &why)) { if (error) *error = x9nmv2_pso_error(why); return false; }
+    NSMutableArray *vlinked = [NSMutableArray array], *flinked = [NSMutableArray array];
+    if (!x9nmv2_linked(d.vertexLinkedFunctions, vlinked, &why) || !x9nmv2_linked(d.fragmentLinkedFunctions, flinked, &why)) {
+        if (error) *error = x9nmv2_pso_error(why);
+        return false;
+    }
+    uint32_t samples = (uint32_t)(d.rasterSampleCount ?: 1);
+    X9NMV2StageRequest vr = {};
+    vr.function = (X9NMV2Function *)vf;
+    vr.vertex_descriptor = d.vertexDescriptor ? &vd : NULL;
+    vr.sample_count = samples;
+    vr.linked = vlinked;
+    vr.archives = d.binaryArchives;
+    vr.fail_on_archive_miss = (options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0;
+    vr.store_archive = storeArchive;
+    X9NMV2Shader *vs = x9nmv2_compile_stage(device, &vr, error);
+    if (!vs) { ++g_pso_failed; return false; }
+    X9NMV2Shader *fs = nil;
+    if (ff && d.rasterizationEnabled) {
+        X9NMV2StageRequest fr = {};
+        fr.function = (X9NMV2Function *)ff;
+        for (int i = 0; i < 8; ++i) fr.color_formats[i] = (uint32_t)d.colorAttachments[i].pixelFormat;
+        fr.depth_format = (uint32_t)d.depthAttachmentPixelFormat;
+        fr.stencil_format = (uint32_t)d.stencilAttachmentPixelFormat;
+        fr.sample_count = samples;
+        fr.vs_varying_layout = vs->_result.varying_layout;
+        fr.vs_varying_layout_size = vs->_result.varying_layout_size;
+        fr.linked = flinked;
+        fr.archives = d.binaryArchives;
+        fr.fail_on_archive_miss = vr.fail_on_archive_miss;
+        fr.store_archive = storeArchive;
+        fs = x9nmv2_compile_stage(device, &fr, error);
+        if (!fs) { ++g_pso_failed; return false; }
+    }
+    *vsOut = vs;
+    *fsOut = fs;
+    return true;
+}
+
+static X9NMV2RenderPipelineState *x9nmv2_new_render_pipeline(id device, MTLRenderPipelineDescriptor *d, MTLPipelineOption options,
+                                                             MTLRenderPipelineReflection **reflection, NSError **error) {
+    if (reflection) *reflection = nil;
+    if (error) *error = nil;
+    X9NMV2State *st = x9nmv2_state(device);
+    if (!st || !d) { if (error) *error = x9nmv2_pso_error(@"no device or descriptor"); return nil; }
+    X9NMV2Shader *vs = nil, *fs = nil;
+    if (!x9nmv2_render_stages(device, d, options, nil, &vs, &fs, error)) return nil;
+    X9nmRenderPipelineDesc pd;
+    memset(&pd, 0, sizeof pd);
+    pd.vertex_shader = vs->_handle;
+    pd.fragment_shader = fs ? fs->_handle : 0;
+    X9NMV2RenderPipelineState *p = [X9NMV2RenderPipelineState new];
+    for (uint32_t i = 0; i < 8; ++i) {
+        MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
+        X9nmBlendTarget &t = pd.color[i];
+        t.pixel_format = (uint32_t)a.pixelFormat;
+        p->_colorFormats[i] = t.pixel_format;
+        if (a.pixelFormat == MTLPixelFormatInvalid) continue;
+        pd.color_count = i + 1;
+        t.write_mask = (uint32_t)a.writeMask;
+        t.blend_enabled = a.blendingEnabled ? 1 : 0;
+        t.rgb_op = (uint32_t)a.rgbBlendOperation;
+        t.alpha_op = (uint32_t)a.alphaBlendOperation;
+        t.src_rgb = (uint32_t)a.sourceRGBBlendFactor;
+        t.dst_rgb = (uint32_t)a.destinationRGBBlendFactor;
+        t.src_alpha = (uint32_t)a.sourceAlphaBlendFactor;
+        t.dst_alpha = (uint32_t)a.destinationAlphaBlendFactor;
+    }
+    pd.depth_format = (uint32_t)d.depthAttachmentPixelFormat;
+    pd.stencil_format = (uint32_t)d.stencilAttachmentPixelFormat;
+    pd.sample_count = (uint32_t)(d.rasterSampleCount ?: 1);
+    pd.alpha_to_coverage = d.alphaToCoverageEnabled ? 1 : 0;
+    pd.alpha_to_one = d.alphaToOneEnabled ? 1 : 0;
+    pd.rasterization_enabled = d.rasterizationEnabled ? 1 : 0;
+    pd.topology_class = (uint32_t)d.inputPrimitiveTopology;
+    int32_t r = x9nm_render_pipeline_create(st->_dev, &pd, &p->_pipeline);
+    if (r != X9NM_OK) {
+        if (error) *error = x9nmv2_pso_error([NSString stringWithFormat:@"x9nm_render_pipeline_create r=%d %@", r, x9nmv2_last_error(st)]);
+        return nil;
+    }
+    p->_device = device;
+    p->_vs = vs;
+    p->_fs = fs;
+    p->_supportICB = d.supportIndirectCommandBuffers;
+    p->_depthFormat = pd.depth_format;
+    p->_stencilFormat = pd.stencil_format;
+    p->_sampleCount = pd.sample_count;
+    p.label = d.label;
+    if (reflection && x9nmv2_wants_reflection(options)) {
+        X9NMV2RenderPipelineReflection *refl = [X9NMV2RenderPipelineReflection new];
+        refl->_vertex = x9nmv2_function_arguments((X9NMV2Function *)d.vertexFunction, error);
+        refl->_fragment = d.fragmentFunction ? x9nmv2_function_arguments((X9NMV2Function *)d.fragmentFunction, error) : @[];
+        if (!refl->_vertex || !refl->_fragment) return nil;
+        *reflection = refl;
+    }
+    ++g_pso_render;
+    return p;
+}
+
+static bool x9nmv2_stage_input_empty(MTLStageInputOutputDescriptor *s) {
+    if (!s) return true;
+    for (NSUInteger i = 0; i < 31; ++i)
+        if (s.attributes[i].format != MTLAttributeFormatInvalid) return false;
+    return true;
+}
+
+static X9NMV2Shader *x9nmv2_compute_stage(id device, MTLComputePipelineDescriptor *d, MTLPipelineOption options, id storeArchive, NSError **error) {
+    id<MTLFunction> f = d.computeFunction;
+    if (![(id)f isKindOfClass:[X9NMV2Function class]] || f.functionType != MTLFunctionTypeKernel) {
+        if (error) *error = x9nmv2_pso_error(@"compute pipeline needs a kernel function of this device");
+        return nil;
+    }
+    if (!x9nmv2_stage_input_empty(d.stageInputDescriptor)) { if (error) *error = x9nmv2_pso_error(@"compute stage-in is not supported"); return nil; }
+    NSString *why = nil;
+    NSMutableArray *linked = [NSMutableArray array];
+    if (!x9nmv2_linked(d.linkedFunctions, linked, &why)) { if (error) *error = x9nmv2_pso_error(why); return nil; }
+    X9NMV2StageRequest cr = {};
+    cr.function = (X9NMV2Function *)f;
+    cr.linked = linked;
+    cr.archives = d.binaryArchives;
+    cr.fail_on_archive_miss = (options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0;
+    cr.store_archive = storeArchive;
+    X9NMV2Shader *cs = x9nmv2_compile_stage(device, &cr, error);
+    if (!cs) ++g_pso_failed;
+    return cs;
+}
+
+static X9NMV2ComputePipelineState *x9nmv2_new_compute_pipeline(id device, MTLComputePipelineDescriptor *d, MTLPipelineOption options,
+                                                               MTLComputePipelineReflection **reflection, NSError **error) {
+    if (reflection) *reflection = nil;
+    if (error) *error = nil;
+    X9NMV2State *st = x9nmv2_state(device);
+    if (!st || !d) { if (error) *error = x9nmv2_pso_error(@"no device or descriptor"); return nil; }
+    X9NMV2Shader *cs = x9nmv2_compute_stage(device, d, options, nil, error);
+    if (!cs) return nil;
+    const X9nmReflection &rf = cs->_result.reflection;
+    NSUInteger regs = rf.work_reg_count <= 32 ? 32 : 64;
+    NSUInteger maxThreads = MIN(kX9MaxThreadsPerGroup, kX9RegistersPerCore / regs);
+    bool fixed = !(rf.flags & X9NMC_REFL_WG_SIZE_VARIABLE) && rf.local_size[0] && rf.local_size[1] && rf.local_size[2];
+    if (fixed) maxThreads = MIN(maxThreads, (NSUInteger)rf.local_size[0] * rf.local_size[1] * rf.local_size[2]);
+    if (d.maxTotalThreadsPerThreadgroup) maxThreads = MIN(maxThreads, d.maxTotalThreadsPerThreadgroup);
+    X9nmComputePipelineDesc pd;
+    memset(&pd, 0, sizeof pd);
+    pd.shader = cs->_handle;
+    pd.max_threads_per_group = (uint32_t)maxThreads;
+    X9NMV2ComputePipelineState *p = [X9NMV2ComputePipelineState new];
+    int32_t r = x9nm_compute_pipeline_create(st->_dev, &pd, &p->_pipeline);
+    if (r != X9NM_OK) {
+        if (error) *error = x9nmv2_pso_error([NSString stringWithFormat:@"x9nm_compute_pipeline_create r=%d %@", r, x9nmv2_last_error(st)]);
+        return nil;
+    }
+    p->_device = device;
+    p->_cs = cs;
+    p->_maxThreads = maxThreads;
+    p->_executionWidth = rf.subgroup_size ? rf.subgroup_size : kX9WarpWidth;
+    p->_staticThreadgroupMemory = rf.wls_size;
+    p->_supportICB = d.supportIndirectCommandBuffers;
+    p.label = d.label;
+    if (reflection && x9nmv2_wants_reflection(options)) {
+        X9NMV2ComputePipelineReflection *refl = [X9NMV2ComputePipelineReflection new];
+        refl->_args = x9nmv2_function_arguments((X9NMV2Function *)d.computeFunction, error);
+        if (!refl->_args) return nil;
+        *reflection = refl;
+    }
+    ++g_pso_compute;
+    return p;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Binary archive.
+
+@implementation X9NMV2BinaryArchive
+- (void)dealloc {
+    if (_cache) x9nm_cache_close(_cache);
+    if (_dir) [[NSFileManager defaultManager] removeItemAtPath:_dir error:nil];
+}
+- (NSUInteger)options { return 0; }
+- (BOOL)fail:(NSError **)error code:(NSInteger)code what:(NSString *)what {
+    if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, code, what);
+    return NO;
+}
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+    if (error) *error = nil;
+    NSError *e = nil;
+    if (!x9nmv2_compute_stage(_device, d, MTLPipelineOptionNone, self, &e))
+        return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:e.localizedDescription];
+    return YES;
+}
+- (BOOL)addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
+    if (error) *error = nil;
+    NSError *e = nil;
+    X9NMV2Shader *vs = nil, *fs = nil;
+    if (!x9nmv2_render_stages(_device, d, MTLPipelineOptionNone, self, &vs, &fs, &e))
+        return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:e.localizedDescription];
+    return YES;
+}
+- (BOOL)addTileRenderPipelineFunctionsWithDescriptor:(MTLTileRenderPipelineDescriptor *)d error:(NSError **)error {
+    return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:@"tile shading is not supported"];
+}
+- (BOOL)addMeshRenderPipelineFunctionsWithDescriptor:(MTLMeshRenderPipelineDescriptor *)d error:(NSError **)error {
+    return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:@"mesh shaders are not supported"];
+}
+- (BOOL)addLibraryWithDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
+    return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:@"stitched libraries are not supported"];
+}
+// A standalone function: kernels compile as for a compute pipeline; vertex/fragment functions with the
+// default render state (no vertex descriptor, no attachments).
+- (BOOL)addFunctionWithDescriptor:(MTLFunctionDescriptor *)d library:(id<MTLLibrary>)library error:(NSError **)error {
+    if (error) *error = nil;
+    if (![(id)library isKindOfClass:[X9NMV2Library class]]) return [self fail:error code:MTLBinaryArchiveErrorInvalidFile what:@"foreign library"];
+    NSError *e = nil;
+    id<MTLFunction> f = [library newFunctionWithDescriptor:d error:&e];
+    if (!f) return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:e.localizedDescription];
+    X9NMV2StageRequest sr = {};
+    sr.function = (X9NMV2Function *)f;
+    sr.sample_count = 1;
+    sr.store_archive = self;
+    if (!x9nmv2_compile_stage(_device, &sr, &e)) return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:e.localizedDescription];
+    return YES;
+}
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error {
+    if (error) *error = nil;
+    if (!url.isFileURL) return [self fail:error code:MTLBinaryArchiveErrorInvalidFile what:@"a file URL is required"];
+    uint32_t entries = 0;
+    X9nmcStatus s;
+    {
+        std::lock_guard<std::mutex> g(_lock);
+        s = x9nm_seed_pack_build_from_dir(_dir.fileSystemRepresentation, url.fileSystemRepresentation, &entries);
+    }
+    if (s != X9NMC_OK)
+        return [self fail:error code:MTLBinaryArchiveErrorInvalidFile what:[NSString stringWithFormat:@"archive serialize failed (%s)", x9nm_status_string(s)]];
+    x9nmv2_log("binary archive serialized entries=%u path=%s", entries, url.fileSystemRepresentation);
+    return YES;
+}
+@end
+
+// ---------------------------------------------------------------------------------------------
+// Device methods.
+
+@implementation X9NMV2DeviceMethods (OEPipelines)
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d error:(NSError **)error {
+    return x9nmv2_new_render_pipeline(self, d, MTLPipelineOptionNone, NULL, error);
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                        reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+    MTLRenderPipelineReflection *refl = nil;
+    id<MTLRenderPipelineState> p = x9nmv2_new_render_pipeline(self, d, o, reflection ? &refl : NULL, error);
+    if (reflection) *reflection = refl;
+    return p;
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
+    MTLRenderPipelineDescriptor *copy = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        id<MTLRenderPipelineState> p = x9nmv2_new_render_pipeline(self, copy, MTLPipelineOptionNone, NULL, &error);
+        if (handler) handler(p, error);
+    });
+}
+- (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                           completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    MTLRenderPipelineDescriptor *copy = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        MTLRenderPipelineReflection *refl = nil;
+        id<MTLRenderPipelineState> p = x9nmv2_new_render_pipeline(self, copy, o, &refl, &error);
+        if (handler) handler(p, refl, error);
+    });
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+    if (reflection) *reflection = nil;
+    if (error) *error = x9nmv2_pso_error(@"tile shading is not supported");
+    return nil;
+}
+- (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                               completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    if (handler) handler(nil, nil, x9nmv2_pso_error(@"tile shading is not supported"));
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                            reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
+    if (reflection) *reflection = nil;
+    if (error) *error = x9nmv2_pso_error(@"mesh shaders are not supported");
+    return nil;
+}
+- (void)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
+                               completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
+    if (handler) handler(nil, nil, x9nmv2_pso_error(@"mesh shaders are not supported"));
+}
+
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+                                                          reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
+    MTLComputePipelineReflection *refl = nil;
+    id<MTLComputePipelineState> p = x9nmv2_new_compute_pipeline(self, d, o, reflection ? &refl : NULL, error);
+    if (reflection) *reflection = refl;
+    return p;
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d error:(NSError **)error {
+    return x9nmv2_new_compute_pipeline(self, d, MTLPipelineOptionNone, NULL, error);
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d options:(MTLPipelineOption)o
+                            completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+    MTLComputePipelineDescriptor *copy = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        MTLComputePipelineReflection *refl = nil;
+        id<MTLComputePipelineState> p = x9nmv2_new_compute_pipeline(self, copy, o, &refl, &error);
+        if (handler) handler(p, refl, error);
+    });
+}
+- (void)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor *)d completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+    MTLComputePipelineDescriptor *copy = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        id<MTLComputePipelineState> p = x9nmv2_new_compute_pipeline(self, copy, MTLPipelineOptionNone, NULL, &error);
+        if (handler) handler(p, error);
+    });
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o
+                                                        reflection:(MTLAutoreleasedComputePipelineReflection *)reflection error:(NSError **)error {
+    MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new];
+    d.computeFunction = f;
+    return [self newComputePipelineStateWithDescriptor:d options:o reflection:reflection error:error];
+}
+- (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)f error:(NSError **)error {
+    return [self newComputePipelineStateWithFunction:f options:MTLPipelineOptionNone reflection:NULL error:error];
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f completionHandler:(MTLNewComputePipelineStateCompletionHandler)handler {
+    MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new];
+    d.computeFunction = f;
+    [self newComputePipelineStateWithDescriptor:d completionHandler:handler];
+}
+- (void)newComputePipelineStateWithFunction:(id<MTLFunction>)f options:(MTLPipelineOption)o
+                          completionHandler:(MTLNewComputePipelineStateWithReflectionCompletionHandler)handler {
+    MTLComputePipelineDescriptor *d = [MTLComputePipelineDescriptor new];
+    d.computeFunction = f;
+    [self newComputePipelineStateWithDescriptor:d options:o completionHandler:handler];
+}
+
+- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor *)d error:(NSError **)error {
+    if (error) *error = nil;
+    NSURL *url = d.url;
+    if (url && !url.isFileURL) { if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorInvalidFile, @"a file URL is required"); return nil; }
+    if (url && ![[NSFileManager defaultManager] isReadableFileAtPath:url.path]) {
+        if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorInvalidFile, [NSString stringWithFormat:@"archive %@ not readable", url.path]);
+        return nil;
+    }
+    NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                     [NSString stringWithFormat:@"x9nmv2-archive-%@", [NSUUID UUID].UUIDString]];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil]) {
+        if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorInvalidFile, @"cannot create the archive's working directory");
+        return nil;
+    }
+    const char *pack = url.fileSystemRepresentation;
+    X9nmCacheConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user_dir = dir.fileSystemRepresentation;
+    cfg.seed_packs = url ? &pack : NULL;
+    cfg.seed_pack_count = url ? 1 : 0;
+    X9NMV2BinaryArchive *a = [X9NMV2BinaryArchive new];
+    a->_device = (id<MTLDevice>)self;
+    a->_dir = dir;
+    a->_url = url;
+    X9nmcStatus s = x9nm_cache_open(&cfg, &a->_cache);
+    if (s != X9NMC_OK) {
+        if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorInvalidFile, [NSString stringWithFormat:@"archive open failed (%s)", x9nm_status_string(s)]);
+        return nil;   // dealloc removes dir
+    }
+    ++g_archives;
+    return a;
+}
+
+- (MTLSize)maxThreadsPerThreadgroup { return MTLSizeMake(kX9MaxThreadsPerGroup, kX9MaxThreadsPerGroup, kX9MaxThreadsPerGroup); }
+- (NSUInteger)maxThreadgroupMemoryLength { return kX9MaxThreadgroupMemory; }
+@end
+
+extern "C" size_t x9nmv2_pipelines_status(char *out, size_t size) {
+    return (size_t)snprintf(out, size, "pso_render=%llu pso_compute=%llu pso_failed=%llu archives=%llu",
+                            (unsigned long long)g_pso_render.load(), (unsigned long long)g_pso_compute.load(),
+                            (unsigned long long)g_pso_failed.load(), (unsigned long long)g_archives.load());
+}

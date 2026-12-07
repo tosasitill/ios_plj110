@@ -1,0 +1,82 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+init	nativemetal	real	P1	no	unverified	
+dealloc	nativemetal	real	P1	yes	unverified	
+_isOnSubmitQueue	nativemetal	real	P1	no	unverified	
+_scheduleSubmitDrainLocked	nativemetal	real	P1	no	unverified	
+device	nativemetal	real	P1	yes	unverified	
+maxCommandBufferCount	nativemetal	real	P1	no	unverified	
+backgroundTrackingPID	nativemetal	real	P1	no	unverified	
+setBackgroundTrackingPID:	nativemetal	real	P1	no	unverified	
+isOpenGLQueue	nativemetal	real	P1	no	unverified	
+setIsOpenGLQueue:	nativemetal	real	P1	no	unverified	
+openGLModeEnabled	nativemetal	real	P1	no	unverified	
+setOpenGLModeEnabled:	nativemetal	real	P1	no	unverified	
+isProfilingEnabled	nativemetal	real	P1	no	unverified	
+setProfilingEnabled:	nativemetal	real	P1	no	unverified	
+isStatEnabled	nativemetal	real	P1	no	unverified	
+setStatEnabled:	nativemetal	real	P1	no	unverified	
+getStatOptions	nativemetal	real	P1	no	unverified	
+StatOptions	nativemetal	real	P1	no	unverified	
+setStatOptions:	nativemetal	real	P1	no	unverified	
+getStatLocations	nativemetal	real	P1	no	unverified	
+StatLocations	nativemetal	real	P1	no	unverified	
+setStatLocations:	nativemetal	real	P1	no	unverified	
+numInternalSampleCounters	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setNumInternalSampleCounters:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+numRequestedCounters	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setNumRequestedCounters:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+counterInfo	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setCounterInfo:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+availableCounters	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+availableCountersAndDict	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+getRequestedCounters	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+subdivideCounterList:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+requestCounters:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+requestCounters:withIndex:	nativemetal	honest-no	P1	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+addPerfSampleHandler:	nativemetal	real	P1	no	unverified	
+executionEnabled	nativemetal	real	P1	no	unverified	
+setExecutionEnabled:	nativemetal	real	P1	no	unverified	
+skipRender	nativemetal	real	P1	no	unverified	
+setSkipRender:	nativemetal	real	P1	no	unverified	
+commitSynchronously	nativemetal	real	P1	no	unverified	
+commitsWithQoS	nativemetal	real	P1	no	unverified	
+disableCrossQueueHazardTracking	nativemetal	real	P1	no	unverified	
+qosLevel	nativemetal	real	P1	no	unverified	
+supportsBackgroundAppRole	nativemetal	real	P1	no	unverified	
+setCompletionQueue:	nativemetal	real	P1	no	unverified	
+completionQueue	nativemetal	real	P1	no	unverified	
+setSubmissionQueue:	nativemetal	real	P1	no	unverified	
+commitQueue	nativemetal	real	P1	no	unverified	
+_takeOverReadyOnSubmitQueueUpTo:	nativemetal	real	P1	no	unverified	
+finish	nativemetal	real	P1	no	unverified	
+insertDebugCaptureBoundary	nativemetal	real	P1	yes	unverified	
+dispatchAvailableCompletionNotifications	nativemetal	real	P1	no	unverified	
+addResidencySet:	nativemetal	real	P1	yes	unverified	
+addResidencySets:count:	nativemetal	real	P1	yes	unverified	
+removeResidencySet:	nativemetal	real	P1	yes	unverified	
+removeResidencySets:count:	nativemetal	real	P1	yes	unverified	
+addInternalResidencySet:	nativemetal	real	P1	no	unverified	
+addInternalResidencySets:count:	nativemetal	real	P1	no	unverified	
+removeInternalResidencySet:	nativemetal	real	P1	no	unverified	
+removeInternalResidencySets:count:	nativemetal	real	P1	no	unverified	
+setGPUPriority:	nativemetal	real	P1	no	unverified	
+setGPUPriority:offset:	nativemetal	real	P1	no	unverified	
+getGPUPriority	nativemetal	real	P1	no	unverified	
+setBackgroundGPUPriority:	nativemetal	real	P1	no	unverified	
+setBackgroundGPUPriority:offset:	nativemetal	real	P1	no	unverified	
+getBackgroundGPUPriority	nativemetal	real	P1	no	unverified	
+_setGPUPriority:backgroundPriority:	nativemetal	real	P1	no	unverified	
+responsibleProcess	nativemetal	real	P1	no	unverified	
+setResponsibleProcess:	nativemetal	real	P1	no	unverified	
+_commitBuffer:preferInline:	nativemetal	real	P1	no	unverified	
+_drainSubmitWorker	nativemetal	real	P1	no	unverified	
+commandBuffer	nativemetal	real	P1	yes	unverified	
+commandBufferWithUnretainedReferences	nativemetal	real	P1	yes	unverified	
+commandBufferWithDescriptor:	nativemetal	real	P1	yes	unverified	
+setCommandDataCorruptModeSPI:	nativemetal	real	P1	no	unverified	
+setQosLevel:	nativemetal	real	P1	no	unverified	
+x9nmv2_newBuffer:	x9-only	real	P1	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
+label	x9-only	real	P1	yes	unverified	
+setLabel:	x9-only	real	P1	yes	unverified	

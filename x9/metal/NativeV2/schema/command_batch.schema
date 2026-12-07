@@ -3,7 +3,7 @@
   "endianness": "little",
   "name": "command_batch",
   "abi_major": 0,
-  "abi_minor": 1,
+  "abi_minor": 2,
   "contract_ref": "Zero-raw-pointer CommandPlan batch: what the ObjC++ encoders record, what the Rust planner consumes, what the CSF emitter reads.",
   "constants": {
     "X9NM_BATCH_MAGIC": "0x58394342",
@@ -54,6 +54,9 @@
         "SET_DEPTH_STENCIL_STATE": 45,
         "SET_BLEND_COLOR": 46,
         "SET_BINDINGS": 47,
+        "SET_RASTER": 48,
+        "SET_THREADGROUP_MEMORY": 49,
+        "SET_STAGE_IN_REGION": 50,
         "DRAW_INDIRECT": 52,
         "DRAW_INDEXED_INDIRECT": 53,
         "SET_DEPTH_BIAS": 54,
@@ -68,6 +71,37 @@
         "NEEDS_TILER": 2,
         "NEEDS_FRAGMENT": 4,
         "NEEDS_COMPUTE": 8
+      }
+    },
+    "X9nmBindKind": {
+      "repr": "u32",
+      "values": {
+        "BUFFER": 1,
+        "BYTES": 2,
+        "TEXTURE": 3,
+        "SAMPLER": 4,
+        "BUFFER_OFFSET": 5
+      }
+    },
+    "X9nmViewportScissorFlags": {
+      "repr": "u32",
+      "bitflags": {
+        "VIEWPORT_VALID": 1,
+        "SCISSOR_VALID": 2
+      }
+    },
+    "X9nmRenderPassFlags": {
+      "repr": "u32",
+      "bitflags": {
+        "DEFAULT_RASTER_SIZE": 1
+      }
+    },
+    "X9nmBindStage": {
+      "repr": "u32",
+      "bitflags": {
+        "VERTEX": 1,
+        "FRAGMENT": 2,
+        "COMPUTE": 4
       }
     }
   },
@@ -327,6 +361,732 @@
           "name": "offset",
           "type": "u64",
           "offset": 16
+        }
+      ]
+    },
+    "X9nmBindPipelinePayload": {
+      "size": 8,
+      "align": 8,
+      "fields": [
+        {
+          "name": "pipeline",
+          "type": "u64",
+          "offset": 0
+        }
+      ]
+    },
+    "X9nmDispatchPayload": {
+      "size": 40,
+      "align": 4,
+      "fields": [
+        {
+          "name": "groups",
+          "type": "u32[3]",
+          "offset": 0
+        },
+        {
+          "name": "group_size",
+          "type": "u32[3]",
+          "offset": 12
+        },
+        {
+          "name": "grid",
+          "type": "u32[3]",
+          "offset": 24
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 36
+        }
+      ]
+    },
+    "X9nmDispatchIndirectPayload": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "buffer",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "group_size",
+          "type": "u32[3]",
+          "offset": 24
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 36
+        }
+      ]
+    },
+    "X9nmCopyBufferTexturePayload": {
+      "size": 88,
+      "align": 8,
+      "fields": [
+        {
+          "name": "buffer",
+          "type": "X9nmResourceToken",
+          "offset": 0
+        },
+        {
+          "name": "buffer_offset",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "bytes_per_row",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "bytes_per_image",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "texture",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "level",
+          "type": "u32",
+          "offset": 48
+        },
+        {
+          "name": "slice",
+          "type": "u32",
+          "offset": 52
+        },
+        {
+          "name": "origin",
+          "type": "u32[3]",
+          "offset": 56
+        },
+        {
+          "name": "size",
+          "type": "u32[3]",
+          "offset": 68
+        },
+        {
+          "name": "options",
+          "type": "u32",
+          "offset": 80
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 84
+        }
+      ]
+    },
+    "X9nmCopyTexturePayload": {
+      "size": 80,
+      "align": 8,
+      "fields": [
+        {
+          "name": "src",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "dst",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "src_level",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "src_slice",
+          "type": "u32",
+          "offset": 20
+        },
+        {
+          "name": "dst_level",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "dst_slice",
+          "type": "u32",
+          "offset": 28
+        },
+        {
+          "name": "src_origin",
+          "type": "u32[3]",
+          "offset": 32
+        },
+        {
+          "name": "dst_origin",
+          "type": "u32[3]",
+          "offset": 44
+        },
+        {
+          "name": "size",
+          "type": "u32[3]",
+          "offset": 56
+        },
+        {
+          "name": "slice_count",
+          "type": "u32",
+          "offset": 68
+        },
+        {
+          "name": "level_count",
+          "type": "u32",
+          "offset": 72
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 76
+        }
+      ]
+    },
+    "X9nmMipmapPayload": {
+      "size": 8,
+      "align": 8,
+      "fields": [
+        {
+          "name": "texture",
+          "type": "u64",
+          "offset": 0
+        }
+      ]
+    },
+    "X9nmDrawPayload": {
+      "size": 24,
+      "align": 4,
+      "fields": [
+        {
+          "name": "primitive",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "vertex_start",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "vertex_count",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "instance_count",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "base_instance",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 20
+        }
+      ]
+    },
+    "X9nmDrawIndexedPayload": {
+      "size": 48,
+      "align": 8,
+      "fields": [
+        {
+          "name": "primitive",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "index_type",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "index_buffer",
+          "type": "X9nmResourceToken",
+          "offset": 8
+        },
+        {
+          "name": "index_offset",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "index_count",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "instance_count",
+          "type": "u32",
+          "offset": 36
+        },
+        {
+          "name": "base_vertex",
+          "type": "i32",
+          "offset": 40
+        },
+        {
+          "name": "base_instance",
+          "type": "u32",
+          "offset": 44
+        }
+      ]
+    },
+    "X9nmDrawIndirectPayload": {
+      "size": 32,
+      "align": 8,
+      "fields": [
+        {
+          "name": "primitive",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "indirect",
+          "type": "X9nmResourceToken",
+          "offset": 8
+        },
+        {
+          "name": "indirect_offset",
+          "type": "u64",
+          "offset": 24
+        }
+      ]
+    },
+    "X9nmDrawIndexedIndirectPayload": {
+      "size": 56,
+      "align": 8,
+      "fields": [
+        {
+          "name": "primitive",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "index_type",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "index_buffer",
+          "type": "X9nmResourceToken",
+          "offset": 8
+        },
+        {
+          "name": "index_offset",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "indirect",
+          "type": "X9nmResourceToken",
+          "offset": 32
+        },
+        {
+          "name": "indirect_offset",
+          "type": "u64",
+          "offset": 48
+        }
+      ]
+    },
+    "X9nmViewportScissorPayload": {
+      "size": 48,
+      "align": 4,
+      "fields": [
+        {
+          "name": "viewport",
+          "type": "f32[6]",
+          "offset": 0
+        },
+        {
+          "name": "scissor",
+          "type": "u32[4]",
+          "offset": 24
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 40
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 44
+        }
+      ]
+    },
+    "X9nmDepthStencilPayload": {
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "state",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "front_ref",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "back_ref",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9nmBlendColorPayload": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "rgba",
+          "type": "f32[4]",
+          "offset": 0
+        }
+      ]
+    },
+    "X9nmBindPayload": {
+      "size": 64,
+      "align": 8,
+      "fields": [
+        {
+          "name": "stage",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "kind",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "index",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "tail_bytes",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "resource",
+          "type": "X9nmResourceToken",
+          "offset": 16
+        },
+        {
+          "name": "handle",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "length",
+          "type": "u64",
+          "offset": 48
+        },
+        {
+          "name": "lod_min",
+          "type": "f32",
+          "offset": 56
+        },
+        {
+          "name": "lod_max",
+          "type": "f32",
+          "offset": 60
+        }
+      ]
+    },
+    "X9nmRasterPayload": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "cull_mode",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "front_winding",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "fill_mode",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "depth_clip_mode",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9nmDepthBiasPayload": {
+      "size": 16,
+      "align": 4,
+      "fields": [
+        {
+          "name": "bias",
+          "type": "f32",
+          "offset": 0
+        },
+        {
+          "name": "slope",
+          "type": "f32",
+          "offset": 4
+        },
+        {
+          "name": "clamp",
+          "type": "f32",
+          "offset": 8
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 12
+        }
+      ]
+    },
+    "X9nmVisibilityPayload": {
+      "size": 16,
+      "align": 8,
+      "fields": [
+        {
+          "name": "mode",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "offset",
+          "type": "u64",
+          "offset": 8
+        }
+      ]
+    },
+    "X9nmThreadgroupMemoryPayload": {
+      "size": 8,
+      "align": 4,
+      "fields": [
+        {
+          "name": "index",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "bytes",
+          "type": "u32",
+          "offset": 4
+        }
+      ]
+    },
+    "X9nmAttachment": {
+      "size": 80,
+      "align": 8,
+      "fields": [
+        {
+          "name": "view",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "resolve_view",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "level",
+          "type": "u32",
+          "offset": 16
+        },
+        {
+          "name": "slice",
+          "type": "u32",
+          "offset": 20
+        },
+        {
+          "name": "depth_plane",
+          "type": "u32",
+          "offset": 24
+        },
+        {
+          "name": "resolve_level",
+          "type": "u32",
+          "offset": 28
+        },
+        {
+          "name": "resolve_slice",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "resolve_depth_plane",
+          "type": "u32",
+          "offset": 36
+        },
+        {
+          "name": "load_action",
+          "type": "u32",
+          "offset": 40
+        },
+        {
+          "name": "store_action",
+          "type": "u32",
+          "offset": 44
+        },
+        {
+          "name": "clear",
+          "type": "f64[4]",
+          "offset": 48
+        }
+      ]
+    },
+    "X9nmRenderPassPayload": {
+      "size": 856,
+      "align": 8,
+      "fields": [
+        {
+          "name": "width",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "height",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "layers",
+          "type": "u32",
+          "offset": 8
+        },
+        {
+          "name": "sample_count",
+          "type": "u32",
+          "offset": 12
+        },
+        {
+          "name": "color",
+          "type": "X9nmAttachment[8]",
+          "offset": 16
+        },
+        {
+          "name": "depth",
+          "type": "X9nmAttachment",
+          "offset": 656
+        },
+        {
+          "name": "stencil",
+          "type": "X9nmAttachment",
+          "offset": 736
+        },
+        {
+          "name": "visibility_buffer",
+          "type": "X9nmResourceToken",
+          "offset": 816
+        },
+        {
+          "name": "color_count",
+          "type": "u32",
+          "offset": 832
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 836
+        },
+        {
+          "name": "tile_width",
+          "type": "u32",
+          "offset": 840
+        },
+        {
+          "name": "tile_height",
+          "type": "u32",
+          "offset": 844
+        },
+        {
+          "name": "reserved",
+          "type": "u32[2]",
+          "offset": 848
+        }
+      ]
+    },
+    "X9nmPresentPayload": {
+      "size": 64,
+      "align": 8,
+      "fields": [
+        {
+          "name": "scanout",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "source",
+          "type": "X9nmResourceToken",
+          "offset": 8
+        },
+        {
+          "name": "source_view",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "present_id",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "target_time_ns",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "min_duration_ns",
+          "type": "u64",
+          "offset": 48
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 56
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 60
         }
       ]
     }

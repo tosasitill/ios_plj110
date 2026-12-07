@@ -37,6 +37,11 @@ static uint64_t x9_lk_engine_pa[13];
  * The shim programs the same register (shim/display.c L0_ADDR). Slot 1 is
  * LK's banner layer (engine 3), so the second GUI buffer is slot 2. */
 #define X9_LK_SLOT2 (X9_LK_FB + 2ULL * X9_LK_SLOT)
+/* NativeMetal V2 Phase 5: slot 3 is the second native scan-out buffer (slots 2 and 3 are handed
+ * to the one client holding the display lease, see SweetFramebuffer.cpp sweet_x9_scanout_*).
+ * Inside the LK reservation like slot 2 (3 * SLOT + BYTES < RESERVE) and programmed through the
+ * same L0_ADDR write under the same single-engine rule; never device-tested. */
+#define X9_LK_SLOT3 (X9_LK_FB + 3ULL * X9_LK_SLOT)
 static volatile uint32_t *x9_lk_scan_engine;
 static unsigned x9_lk_scan_engines;
 static uint64_t x9_lk_scan_pa = X9_LK_FB, x9_lk_next_pa = X9_LK_FB;
@@ -143,7 +148,7 @@ static int x9_lk_double_ok(void) {
  return x9_lk_active && x9_lk_scan_engine && x9_lk_scan_engines == 1 && x9_lk_count == 1;
 }
 static void x9_lk_retarget(uint64_t pa) {
- if (pa != X9_LK_FB && pa != X9_LK_SLOT2) pa = X9_LK_FB;
+ if (pa != X9_LK_FB && pa != X9_LK_SLOT2 && pa != X9_LK_SLOT3) pa = X9_LK_FB;
  if (pa == x9_lk_scan_pa || !x9_lk_scan_engine) return;
  if (pa != X9_LK_FB && !x9_lk_double_ok()) return;
  X9_LK_WRITE(x9_lk_scan_engine, 0xf40, (uint32_t)pa);

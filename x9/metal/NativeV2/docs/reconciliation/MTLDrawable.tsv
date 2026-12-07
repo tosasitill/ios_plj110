@@ -1,0 +1,15 @@
+selector	source	class	phase	implemented	ios16	note
+initWithDevice:	nativemetal	real	P5	no	unverified	present surface
+_clearLocked	nativemetal	real	P5	no	unverified	present surface
+dealloc	nativemetal	real	P5	no	unverified	present surface
+clearDrawable	nativemetal	real	P5	no	unverified	present surface
+width	nativemetal	real	P5	no	unverified	present surface
+height	nativemetal	real	P5	no	unverified	present surface
+surfaceWidth	nativemetal	real	P5	no	unverified	present surface
+surfaceHeight	nativemetal	real	P5	no	unverified	present surface
+windowMode	nativemetal	real	P5	no	unverified	present surface
+setSwapRectX:y:w:h:	nativemetal	real	P5	no	unverified	present surface
+setSwapInterval:limit:	nativemetal	real	P5	no	unverified	present surface
+signalSharedEvent:value:operation:	nativemetal	real	P5	no	unverified	present surface
+setDrawableSurface:mode:colorDepthMode:face:level:volatile:fixedSource:scaleOptions:scaledWidth:scaledHeight:	nativemetal	real	P5	no	unverified	present surface
+lookupIOSurfaceAtIndex:	nativemetal	real	P5	no	unverified	present surface

@@ -1,0 +1,43 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	
+maxTotalThreadsPerThreadgroup	nativemetal	real	P4	yes	unverified	
+threadgroupSizeMatchesTileSize	nativemetal	real	P4	yes	unverified	
+imageblockSampleLength	nativemetal	real	P4	yes	unverified	
+imageblockMemoryLengthForDimensions:	nativemetal	real	P4	yes	unverified	
+supportIndirectCommandBuffers	nativemetal	real	P4	yes	unverified	
+shaderValidation	nativemetal	real	P4	no	unverified	
+shaderValidationState	nativemetal	real	P4	no	unverified	
+textureWriteRoundingMode	nativemetal	real	P4	no	unverified	
+allocatedSize	nativemetal	real	P4	no	unverified	
+uniqueIdentifier	nativemetal	real	P4	no	unverified	
+gpuHandle	nativemetal	real	P4	no	unverified	
+gpuAddress	nativemetal	real	P4	no	unverified	
+gpuResourceID	nativemetal	real	P4	yes	unverified	
+resourceIndex	nativemetal	real	P4	no	unverified	
+reflection	nativemetal	real	P4	no	unverified	
+usesMeshShaderEmulation	nativemetal	real	P4	no	unverified	
+vertexDebugInstrumentationData	nativemetal	real	P4	no	unverified	
+fragmentDebugInstrumentationData	nativemetal	real	P4	no	unverified	
+vertexFunctionHandleWithFunction:	nativemetal	real	P4	no	unverified	
+fragmentFunctionHandleWithFunction:	nativemetal	real	P4	no	unverified	
+newVisibleFunctionTableFromVertexStageWithDescriptor:	nativemetal	real	P4	no	unverified	
+newVisibleFunctionTableFromFragmentStageWithDescriptor:	nativemetal	real	P4	no	unverified	
+functionHandleWithFunction:stage:	nativemetal	real	P4	yes	unverified	
+newVisibleFunctionTableWithDescriptor:stage:	nativemetal	real	P4	yes	unverified	
+dealloc	nativemetal	real	P4	yes	unverified	
+requiredThreadsPerTileThreadgroup	nativemetal	real	P4	no	unverified	
+requiredThreadsPerObjectThreadgroup	nativemetal	real	P4	no	unverified	
+requiredThreadsPerMeshThreadgroup	nativemetal	real	P4	no	unverified	
+newRenderPipelineDescriptorForSpecialization	nativemetal	real	P4	no	unverified	
+newIntersectionFunctionTableWithDescriptor:stage:	nativemetal	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+newRenderPipelineStateWithAdditionalBinaryFunctions:error:	nativemetal	real	P4	yes	unverified	
+newRenderPipelineStateWithBinaryFunctions:error:	nativemetal	real	P4	no	unverified	
+maxTotalThreadsPerObjectThreadgroup	x9-only	real	P4	yes	unverified	
+maxTotalThreadsPerMeshThreadgroup	x9-only	real	P4	yes	unverified	
+objectThreadExecutionWidth	x9-only	real	P4	yes	unverified	
+meshThreadExecutionWidth	x9-only	real	P4	yes	unverified	
+maxTotalThreadgroupsPerMeshGrid	x9-only	real	P4	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
+label	x9-only	real	P4	yes	unverified	
+setLabel:	x9-only	real	P4	yes	unverified	

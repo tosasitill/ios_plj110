@@ -34,6 +34,9 @@ enum nm_mali_sysval {
    NM_MALI_SYSVAL_VIEWPORT_OFFSET,      /* vec3  @ +80 */
    NM_MALI_SYSVAL_NOPERSPECTIVE_MASK,   /* uint  @ +96 */
    NM_MALI_SYSVAL_CORE_MAX_ID,          /* uint  @ +100 (highest shader core id, for TLS) */
+   NM_MALI_SYSVAL_RT_CONVERSION,        /* uint[8] @ +112: Mali INTERNAL_CONVERSION word of colour
+                                           target i (memory_format of the attachment, as PanVK packs it)
+                                           for tile-buffer reads (framebuffer fetch / blend shaders) */
    NM_MALI_SYSVAL_COUNT
 };
 
@@ -61,6 +64,13 @@ bool nm_mali_lower_buffers_to_global(nir_shader *nir, struct nm_mali_buffer_usag
 
 /* bindless_image_* (handle = pan_res_handle) -> image_* (Panfrost's expected form). */
 bool nm_mali_lower_bindless_images(nir_shader *nir);
+
+/* SAMPLER table entry of the driver-provided dummy sampler used by sampler-less texture ops
+ * (Metal read() / get_width() / get_num_mip_levels() ...).  Any valid sampler descriptor works. */
+#define NM_MALI_DUMMY_SAMPLER 32u
+/* Adds the dummy sampler handle to every tex instruction that has a texture handle but no
+ * sampler.  Returns true if any was added (the emitter must then fill the dummy entry). */
+bool nm_mali_add_dummy_samplers(nir_shader *nir, unsigned sampler_table);
 
 /* load_num_subgroups for variable workgroup sizes (Panfrost asserts a fixed size). */
 bool nm_mali_lower_num_subgroups(nir_shader *nir, unsigned subgroup_size);

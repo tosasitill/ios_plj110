@@ -436,6 +436,15 @@ class Builder:
         scripts, work = HERE / 'scripts', ROOT / '.local/x9/work/x9-metal-render'
         env = dict(self.env, X9_HOMEBREW=self.cfg.get('homebrew') or '/opt/homebrew')
         py = [sys.executable, '-I']
+        rev = ['--revision', str(revision)]
+        if revision >= 2001:
+            # NativeMetal V2 line: no metal2vulkan / PanVK inputs, one bundle (x9/metal/README.md).
+            self.run_or_exit(py + [str(scripts / 'build-native-metal.py')] + rev, ROOT, env, 'build NativeMetal V2 X9GeneralMetal', True)
+            self.run_or_exit(py + [str(scripts / 'package-plugins.py')] + rev + ['--out', str(self.out)], ROOT, env,
+                             'package plugin + kernel allowlist', True)
+            return
+        if revision >= 2000:
+            sys.exit('plugin revision 2000 is reserved: legacy line <= 1999, NativeMetal V2 line >= 2001')
         self.run_or_exit(py + [str(HERE / 'prepare-local.py'), '--check'], ROOT, env, 'prepare-local --check', True)
         configured = (work / 'build-panvk-native-ios/build.ninja').is_file()
         if panvk == 'full' or (panvk == 'auto' and not configured):

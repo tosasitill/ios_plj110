@@ -1,0 +1,8 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+installName	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+serializeToURL:error:	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+label	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+setLabel:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO

@@ -4,7 +4,7 @@
     python3 -I x9/build/scripts/package-plugins.py --revision N --out x9/out/<name>
     python3 -I x9/build/scripts/package-plugins.py --from-mailbox <plugin-package>/mailbox.json
 
-Reads X9GeneralMetal<N>.bundle and X9PanVK<N>.bundle from the user-space work
+Reads X9GeneralMetal<N>.bundle and (legacy line, N <= 1999) X9PanVK<N>.bundle from the user-space work
 directory, copies them into <out>/plugin-package/ and writes there:
 manifest.json, mailbox.json (identity, per-file offsets, payload_end),
 SHA256SUMS and install-on-ios.sh. It also rewrites the kernel allowlist
@@ -41,7 +41,8 @@ EXTENSIONS = '/System/Library/Extensions/'
 
 
 def package(revision, out, work=WORK):
-    bundles = [f'X9GeneralMetal{revision}.bundle', f'X9PanVK{revision}.bundle']
+    # NativeMetal V2 (new line, revisions 2001+) has no PanVK bundle: X9GeneralMetal<N> only.
+    bundles = [f'X9GeneralMetal{revision}.bundle'] + ([] if revision >= 2001 else [f'X9PanVK{revision}.bundle'])
     for name in bundles:
         if not (work / name).is_dir():
             sys.exit(f'missing {work / name}: build the plugins first')
@@ -95,7 +96,7 @@ for name in {names}; do
  mv "$stage" "$DEST/$name"
 done
 sync
-echo "Installed versioned Metal and PanVK bundles. Restart XNU to verify exact payload and enable discovery."
+echo "Installed versioned plugin bundles ({names}). Restart XNU to verify exact payload and enable discovery."
 '''
     (pkg / 'install-on-ios.sh').write_text(installer)
     (pkg / 'install-on-ios.sh').chmod(0o755)

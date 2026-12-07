@@ -56,6 +56,9 @@ struct X9RenderResource {
   * surface seed moved (a CPU write unlock) and invalidated lazily at the next
   * CPU acquire instead of after every job (SweetSurface.h). */
  uint32_t surface_id;
+ /* Phase 5: LK-reservation scan-out slot (ALLOC_SCANOUT): physical, never CPU-exposed, released
+  * only through RELEASE_SCANOUT, never budgeted. */
+ bool scanout;
 };
 struct X9RenderVMEntry {
  X9RenderResource *resource;

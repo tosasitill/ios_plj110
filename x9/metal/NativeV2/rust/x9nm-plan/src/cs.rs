@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: MIT
+//! CSF instruction builder for Mali v14 user streams.
+//!
+//! Every instruction is packed by the generated `mali_v14` packers (genxml v14.xml), so field
+//! positions are not hand-coded here. The register / scoreboard conventions follow PanVK's CSF
+//! backend (`panvk_cs_*` / `cs_builder.h`):
+//! - staging registers 0..65 belong to RUN_COMPUTE / RUN_IDVS2 / RUN_FRAGMENT2,
+//! - scratch registers start at 66 (`PANVK_CS_REG_SCRATCH_START`),
+//! - scoreboard slots: 0 = LS / immediate flush, 1 = deferred sync, 2 = deferred flush,
+//!   3.. = iterator (endpoint) slots; this emitter uses only SB_ITER(0) as endpoint.
+//!
+//! The kernel wraps each user stream and owns registers `cs_registers - 4 .. cs_registers`; this
+//! builder never touches registers above [`SCRATCH_END`].
+
+use crate::mali_v14::enums::*;
+use crate::mali_v14::*;
+use crate::PlanError;
+
+pub const SCRATCH: u32 = 66;
+pub const SCRATCH_END: u32 = 88;
+
+pub const SB_LS: u32 = 0;
+pub const SB_IMM_FLUSH: u32 = 0;
+pub const SB_DEFERRED_SYNC: u32 = 1;
+pub const SB_DEFERRED_FLUSH: u32 = 2;
+pub const SB_ITER_START: u32 = 3;
+pub const SB_ITER_COUNT: u32 = 5;
+pub const SB_ITER0: u32 = SB_ITER_START;
+pub const SB_MASK_ITER0: u32 = 1 << SB_ITER0;
+pub const SB_MASK_ALL_ITERS: u32 = ((1 << SB_ITER_COUNT) - 1) << SB_ITER_START;
+
+fn w2(r: Result<[u32; 2], PackError>) -> Result<u64, PlanError> {
+    let a = r.map_err(|e| PlanError::InvalidArgument(e.field))?;
+    Ok(u64::from(a[0]) | (u64::from(a[1]) << 32))
+}
+
+/// Growable CSF stream for one subqueue.
+#[derive(Clone, Debug, Default)]
+pub struct Cs {
+    pub words: Vec<u64>,
+}
+
+impl Cs {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn len_bytes(&self) -> usize {
+        self.words.len() * 8
+    }
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+    fn push(&mut self, w: Result<u64, PlanError>) -> Result<(), PlanError> {
+        self.words.push(w?);
+        Ok(())
+    }
+    fn reg(r: u32) -> Result<u32, PlanError> {
+        if r >= SCRATCH_END {
+            return Err(PlanError::InvalidArgument("CS register outside the user range"));
+        }
+        Ok(r)
+    }
+
+    pub fn nop(&mut self) -> Result<(), PlanError> {
+        self.push(w2(CSNOP::default().pack()))
+    }
+    pub fn move48(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
+        self.push(w2(CSMOVE48 { immediate: v, destination: Self::reg(reg)?, ..Default::default() }.pack()))
+    }
+    pub fn move32(&mut self, reg: u32, v: u32) -> Result<(), PlanError> {
+        self.push(w2(CSMOVE32 { immediate: v, destination: Self::reg(reg)?, ..Default::default() }.pack()))
+    }
+    /// cs_move64_to: one MOVE48 when the value fits 48 bits, else two MOVE32.
+    pub fn move64(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
+        if v >> 48 == 0 {
+            self.move48(reg, v)
+        } else {
+            self.move32(reg, v as u32)?;
+            self.move32(reg + 1, (v >> 32) as u32)
+        }
+    }
+    pub fn wait(&mut self, mask: u32) -> Result<(), PlanError> {
+        self.push(w2(CSWAIT { wait_mask: mask, ..Default::default() }.pack()))
+    }
+    pub fn req_resource(&mut self, compute: bool, fragment: bool, tiler: bool, idvs: bool) -> Result<(), PlanError> {
+        self.push(w2(CSREQRESOURCE { compute, fragment, tiler, idvs, ..Default::default() }.pack()))
+    }
+    pub fn set_state_imm32(&mut self, state: u32, value: u32) -> Result<(), PlanError> {
+        self.push(w2(CSSETSTATEIMM32 { state, value, ..Default::default() }.pack()))
+    }
+    /// PanVK init_subqueue scoreboard setup: endpoint = SB_ITER(0), other = LS, deferred = 1.
+    pub fn init_scoreboards(&mut self) -> Result<(), PlanError> {
+        self.set_state_imm32(cs_set_state_type::SB_SEL_ENDPOINT, SB_ITER0)?;
+        self.set_state_imm32(cs_set_state_type::SB_SEL_OTHER, SB_LS)?;
+        self.set_state_imm32(cs_set_state_type::SB_SEL_DEFERRED, SB_DEFERRED_SYNC)?;
+        self.set_state_imm32(cs_set_state_type::SB_MASK_WAIT, SB_MASK_ITER0)?;
+        self.set_state_imm32(cs_set_state_type::SB_MASK_STREAM, SB_MASK_ALL_ITERS & !SB_MASK_ITER0)
+    }
+    pub fn heap_set(&mut self, addr_reg: u32) -> Result<(), PlanError> {
+        self.push(w2(CSHEAPSET { address: Self::reg(addr_reg)?, ..Default::default() }.pack()))
+    }
+    pub fn heap_operation(&mut self, operation: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.push(w2(CSHEAPOPERATION { operation, wait_mask, signal_slot, ..Default::default() }.pack()))
+    }
+    pub fn run_compute(&mut self, task_increment: u32, task_axis: u32) -> Result<(), PlanError> {
+        self.push(w2(CSRUNCOMPUTE { task_increment, task_axis, ..Default::default() }.pack()))
+    }
+    pub fn run_compute_indirect(&mut self, workgroups_per_task: u32) -> Result<(), PlanError> {
+        self.push(w2(CSRUNCOMPUTEINDIRECT { workgroups_per_task, ..Default::default() }.pack()))
+    }
+    pub fn run_idvs2(&mut self, flags_override: u32) -> Result<(), PlanError> {
+        self.push(w2(CSRUNIDVS2 {
+            flags_override,
+            malloc_enable: cs_memory_allocation_enable::MALLOC,
+            vertex_shading_mode: idvs_shading_mode::EARLY,
+            ..Default::default()
+        }
+        .pack()))
+    }
+    pub fn run_fragment2(&mut self, tile_order: u32) -> Result<(), PlanError> {
+        self.push(w2(CSRUNFRAGMENT2 { enable_tem: false, tile_order, ..Default::default() }.pack()))
+    }
+    pub fn finish_tiling(&mut self) -> Result<(), PlanError> {
+        self.push(w2(CSFINISHTILING::default().pack()))
+    }
+    pub fn finish_fragment(&mut self, last_heap_chunk: u32, first_heap_chunk: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.push(w2(CSFINISHFRAGMENT {
+            increment_fragment_completed: true,
+            wait_mask,
+            last_heap_chunk: Self::reg(last_heap_chunk)?,
+            first_heap_chunk: Self::reg(first_heap_chunk)?,
+            signal_slot,
+            ..Default::default()
+        }
+        .pack()))
+    }
+    pub fn flush_cache2(&mut self, l2: u32, lsc: u32, other: u32, flush_id_reg: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.push(w2(CSFLUSHCACHE2 {
+            l2_flush_mode: l2,
+            lsc_flush_mode: lsc,
+            other_flush_mode: other,
+            latest_flush_id: Self::reg(flush_id_reg)?,
+            wait_mask,
+            signal_slot,
+            ..Default::default()
+        }
+        .pack()))
+    }
+    pub fn sync_add64(&mut self, addr_reg: u32, data_reg: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.push(w2(CSSYNCADD64 {
+            error_propagate: true,
+            scope: cs_sync_scope::CSG,
+            wait_mask,
+            data: Self::reg(data_reg)?,
+            address: Self::reg(addr_reg)?,
+            signal_slot,
+            ..Default::default()
+        }
+        .pack()))
+    }
+    pub fn sync_wait64(&mut self, condition: u32, addr_reg: u32, data_reg: u32) -> Result<(), PlanError> {
+        self.push(w2(CSSYNCWAIT64 { error_reject: false, condition, data: Self::reg(data_reg)?, address: Self::reg(addr_reg)?, ..Default::default() }.pack()))
+    }
+    pub fn load_multiple(&mut self, base_reg: u32, mask: u32, addr_reg: u32, offset: i32) -> Result<(), PlanError> {
+        self.push(w2(CSLOADMULTIPLE { offset, mask, address: Self::reg(addr_reg)?, base_register: Self::reg(base_reg)?, ..Default::default() }.pack()))
+    }
+    pub fn store_multiple(&mut self, base_reg: u32, mask: u32, addr_reg: u32, offset: i32) -> Result<(), PlanError> {
+        self.push(w2(CSSTOREMULTIPLE { offset, mask, address: Self::reg(addr_reg)?, base_register: Self::reg(base_reg)?, ..Default::default() }.pack()))
+    }
+
+    // ---- composite sequences (PanVK equivalents)
+
+    /// cs_flush_caches(L2 clean, LSC clean, other none) + wait, as PanVK does before a
+    /// cross-subqueue signal so the other stream sees every write.
+    pub fn flush_all(&mut self) -> Result<(), PlanError> {
+        let flush_id = SCRATCH + 20;
+        self.move32(flush_id, 0)?;
+        self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN, cs_other_flush_mode::NONE, flush_id, 0, SB_IMM_FLUSH)?;
+        self.wait(1 << SB_IMM_FLUSH)
+    }
+    /// Invalidate the texture / other caches and the LSC after waiting on a producer stream.
+    pub fn invalidate_all(&mut self) -> Result<(), PlanError> {
+        let flush_id = SCRATCH + 20;
+        self.move32(flush_id, 0)?;
+        self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN_AND_INVALIDATE, cs_other_flush_mode::INVALIDATE, flush_id, 0, SB_IMM_FLUSH)?;
+        self.wait(1 << SB_IMM_FLUSH)
+    }
+    /// `*sync += 1` once every iterator job of this stream completed (cs_sync64_add with
+    /// cs_defer(SB_WAIT_ITER(ALL), DEFERRED_SYNC)), then wait for the deferred slot.
+    pub fn signal_counter(&mut self, sync_va: u64) -> Result<(), PlanError> {
+        let (a, d) = (SCRATCH + 16, SCRATCH + 18);
+        self.move48(a, sync_va)?;
+        self.move48(d, 1)?;
+        self.sync_add64(a, d, SB_MASK_ALL_ITERS, SB_DEFERRED_SYNC)?;
+        self.wait(1 << SB_DEFERRED_SYNC)
+    }
+    /// Block until `*sync >= value` (cs_sync64_wait GREATER value-1).
+    pub fn wait_counter(&mut self, sync_va: u64, value: u64) -> Result<(), PlanError> {
+        if value == 0 {
+            return Ok(());
+        }
+        let (a, d) = (SCRATCH + 16, SCRATCH + 18);
+        self.move48(a, sync_va)?;
+        self.move48(d, value - 1)?;
+        self.sync_wait64(cs_condition::GREATER, a, d)
+    }
+
+    pub fn write_le(&self, out: &mut [u8]) -> usize {
+        let mut n = 0;
+        for (i, w) in self.words.iter().enumerate() {
+            let o = i * 8;
+            if o + 8 > out.len() {
+                break;
+            }
+            out[o..o + 8].copy_from_slice(&w.to_le_bytes());
+            n = o + 8;
+        }
+        n
+    }
+}
+
+/// Decoded opcode (bits 56..63) of a CS word.
+pub fn opcode(w: u64) -> u32 {
+    (w >> 56) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn golden_words_match_kernel_encoder() {
+        let mut c = Cs::new();
+        c.move48(1, 0x1234_5678_9abc).unwrap();
+        c.move32(2, 0xdead_beef).unwrap();
+        c.wait(0xff).unwrap();
+        c.nop().unwrap();
+        assert_eq!(c.words[0], crate::csf::move48(1, 0x1234_5678_9abc));
+        assert_eq!(c.words[1], crate::csf::move32(2, 0xdead_beef));
+        assert_eq!(c.words[2], crate::csf::wait(0xff));
+        assert_eq!(c.words[3], crate::csf::nop());
+    }
+
+    #[test]
+    fn golden_words_hand_checked() {
+        let mut c = Cs::new();
+        c.run_compute(4, task_axis::Y).unwrap();
+        c.req_resource(true, false, false, false).unwrap();
+        c.set_state_imm32(cs_set_state_type::SB_SEL_ENDPOINT, 3).unwrap();
+        c.finish_tiling().unwrap();
+        c.run_fragment2(tile_render_order::Z_ORDER).unwrap();
+        c.run_idvs2(0x30).unwrap();
+        c.heap_set(SCRATCH).unwrap();
+        for w in &c.words {
+            assert_ne!(*w, 0);
+        }
+        assert_eq!(opcode(c.words[0]), cs_opcode::RUN_COMPUTE);
+        assert_eq!(opcode(c.words[1]), cs_opcode::REQ_RESOURCE);
+        assert_eq!(c.words[1] & 1, 1, "compute resource bit");
+        assert_eq!(opcode(c.words[2]), cs_opcode::SET_STATE_IMM32);
+        assert_eq!(c.words[2] & 0xffff_ffff, 3);
+        assert_eq!(c.words[3], u64::from(cs_opcode::FINISH_TILING) << 56);
+        assert_eq!(opcode(c.words[4]), cs_opcode::RUN_FRAGMENT2);
+        assert_eq!(opcode(c.words[5]), cs_opcode::RUN_IDVS2);
+        assert_eq!(c.words[5] & 0xffff_ffff, 0x30, "flags override in the low word");
+        assert_eq!(opcode(c.words[6]), cs_opcode::HEAP_SET);
+    }
+
+    #[test]
+    fn move64_splits_wide_values_and_registers_are_bounded() {
+        let mut c = Cs::new();
+        c.move64(SCRATCH, 0x0100_0000_0000_1000).unwrap();
+        assert_eq!(c.words.len(), 2);
+        assert_eq!(c.words[0], crate::csf::move32(SCRATCH as u64, 0x1000));
+        assert_eq!(c.words[1], crate::csf::move32(SCRATCH as u64 + 1, 0x0100_0000));
+        assert!(c.move48(SCRATCH_END, 0).is_err());
+        assert!(c.move48(0, 1 << 48).is_err());
+    }
+
+    #[test]
+    fn counters() {
+        let mut c = Cs::new();
+        c.wait_counter(0x1000, 0).unwrap();
+        assert!(c.is_empty());
+        c.wait_counter(0x1000, 3).unwrap();
+        assert_eq!(opcode(*c.words.last().unwrap()), cs_opcode::SYNC_WAIT64);
+        assert_eq!(c.words[1], crate::csf::move48(u64::from(SCRATCH + 18), 2));
+        c.signal_counter(0x1000).unwrap();
+        assert!(c.words.iter().any(|w| opcode(*w) == cs_opcode::SYNC_ADD64));
+    }
+}

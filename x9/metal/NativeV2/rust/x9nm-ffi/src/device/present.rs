@@ -1,0 +1,519 @@
+// SPDX-License-Identifier: MIT
+//! NativeMetal V2 Phase 5: scan-out buffers and present (docs/present.md).
+//!
+//! The kernel side is SweetX9Render v2 ALLOC_SCANOUT / PRESENT_SCANOUT / RELEASE_SCANOUT and the
+//! display timeline (FENCE_TIMELINE id 1); the display owner flips a scan-out once the bound
+//! submission completed and never flips a failed one.
+//!
+//! This module keeps the per-device present state (scan-outs, deferred presents, counters) in a
+//! registry keyed by the device, so it needs no field in `Device`: it reaches the device only
+//! through the narrow accessors at the end of device.rs (`present_call`,
+//! `present_kernel_submission`, `present_va_alloc` / `present_va_free`).
+//!
+//! Paths of one PRESENT_DRAWABLE (`X9nmPresentPayload`):
+//! - ZERO_COPY: the drawable texture is the scan-out itself (linear BGRA8 of the scan-out size).
+//! - RESOLVE: any other source; the frontend records a BLIT_COPY_TEXTURE (meta COPY_IMAGE) into
+//!   the scan-out before commit; counted. The emitter resolves the destination view of a scan-out
+//!   id through [`scanout_target`].
+//! - CPU_COPY: boot token `x9_present_cpu_copy=1` (or no kernel scan-out): the frontend keeps the
+//!   CoreAnimation / framebuffer CPU-copy path; counted.
+//! - REFUSE: a source the resolve cannot express (scaling, multisample without resolve,
+//!   compressed): the frame is dropped and counted, never shown stale.
+//!
+//! A present is queued to the kernel right after the frame's final submission is queued (display
+//! fence published then, not after GPU completion). A commit still held behind an event wait is
+//! deferred and queued by `x9nm_present_pump`; a failed commit is dropped and counted.
+
+use crate::device::*;
+use crate::v1;
+use crate::X9nmDevice;
+use std::sync::{Arc, Mutex, Weak};
+use x9nm_schema::*;
+
+pub const PATH_REFUSE: u32 = 0;
+pub const PATH_ZERO_COPY: u32 = 1;
+pub const PATH_RESOLVE: u32 = 2;
+pub const PATH_CPU_COPY: u32 = 3;
+
+pub const STATUS_QUEUED: u32 = 1;
+pub const STATUS_DEFERRED: u32 = 2;
+pub const STATUS_DROPPED: u32 = 3;
+pub const STATUS_CPU_COPY: u32 = 4;
+
+/// Source flag: the source texture is the scan-out's own storage.
+pub const SOURCE_IS_SCANOUT: u32 = 1;
+/// Scan-out ids live in their own namespace (never a resource-layer id).
+pub const SCANOUT_ID_BIT: u64 = 1 << 62;
+/// MTLPixelFormatBGRA8Unorm / _sRGB.
+pub const MTL_BGRA8_UNORM: u32 = 80;
+pub const MTL_BGRA8_SRGB: u32 = 81;
+
+const OP_ALLOC_SCANOUT: u32 = x9_render_operation_v2::ALLOC_SCANOUT;
+const OP_PRESENT_SCANOUT: u32 = x9_render_operation_v2::PRESENT_SCANOUT;
+const OP_RELEASE_SCANOUT: u32 = x9_render_operation_v2::RELEASE_SCANOUT;
+const OP_FENCE_TIMELINE: u32 = x9_render_operation_v2::FENCE_TIMELINE;
+const OP_QUERY_CAPS2: u32 = x9_render_operation_v2::QUERY_CAPS2;
+const MAX_DEFERRED: usize = 8;
+const SCANOUT_VA_ALIGN: u64 = 2 << 20;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmScanoutInfo {
+    pub id: u64,
+    pub gpu_va: u64,
+    pub bytes: u64,
+    pub kernel_handle: u32,
+    pub slot: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub pixel_format: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmScanoutInfo>() == 48);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmPresentCaps {
+    pub scanout_count: u32,
+    pub width: u32,
+    pub height: u32,
+    pub stride: u32,
+    pub pixel_format: u32,
+    pub display_hz: u32,
+    pub cpu_copy: u32,
+    pub afbc_scanout: u32,
+    pub scanout_bytes: u64,
+}
+const _: () = assert!(core::mem::size_of::<X9nmPresentCaps>() == 40);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmPresentSource {
+    pub pixel_format: u32,
+    pub width: u32,
+    pub height: u32,
+    pub layout: u32, // X9nmImageLayout: 0 linear
+    pub sample_count: u32,
+    pub flags: u32, // SOURCE_IS_SCANOUT
+    pub resource: u64,
+}
+const _: () = assert!(core::mem::size_of::<X9nmPresentSource>() == 32);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmPresentResult {
+    pub display_fence: u64,
+    pub bound_submission: u64,
+    pub path: u32,
+    pub status: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmPresentResult>() == 24);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmPresentStats {
+    pub zero_copy: u64,
+    pub resolved: u64,
+    pub cpu_copied: u64,
+    pub dropped_failed: u64,
+    pub dropped_refused: u64,
+    pub deferred: u64,
+    pub queued: u64,
+    pub kernel_flipped: u64,
+    pub kernel_dropped: u64,
+    pub kernel_superseded: u64,
+    pub display_fence: u64,
+    pub display_gpu_timestamp: u64,
+}
+const _: () = assert!(core::mem::size_of::<X9nmPresentStats>() == 96);
+
+/// What the emitter needs to address a scan-out as a COPY_IMAGE / render target destination.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanoutTarget {
+    pub gpu_va: u64,
+    pub bytes: u64,
+    pub stride: u32,
+    pub width: u32,
+    pub height: u32,
+    pub pixel_format: u32,
+    pub kernel_handle: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Scanout {
+    info: X9nmScanoutInfo,
+    destroying: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Deferred {
+    payload: X9nmPresentPayload,
+    fence: X9nmFenceToken,
+    path: u32,
+}
+
+#[derive(Default)]
+struct PresentState {
+    cpu_copy: bool,
+    scanouts: Vec<Scanout>,
+    next_index: u64,
+    deferred: Vec<Deferred>,
+    stats: X9nmPresentStats,
+}
+
+struct Entry {
+    dev: Weak<Device>,
+    st: Arc<Mutex<PresentState>>,
+}
+
+static REGISTRY: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+
+fn state(dev: &Arc<Device>) -> Arc<Mutex<PresentState>> {
+    let mut reg = REGISTRY.lock().unwrap();
+    reg.retain(|e| e.dev.strong_count() > 0);
+    if let Some(e) = reg.iter().find(|e| e.dev.upgrade().is_some_and(|d| Arc::ptr_eq(&d, dev))) {
+        return e.st.clone();
+    }
+    let st = Arc::new(Mutex::new(PresentState::default()));
+    reg.push(Entry { dev: Arc::downgrade(dev), st: st.clone() });
+    st
+}
+
+fn kernel_err(what: &str, kr: i32) -> Error {
+    let code = match kr {
+        v1::KIO_RETURN_UNSUPPORTED => ERR_UNSUPPORTED,
+        v1::KIO_RETURN_NO_MEMORY | v1::KIO_RETURN_NO_RESOURCES => ERR_NO_MEMORY,
+        v1::KIO_RETURN_BAD_ARGUMENT => ERR_INVALID_ARG,
+        _ => ERR_BACKEND,
+    };
+    Error::new(code, format!("{what}: IOKit=0x{:08x}", kr as u32))
+}
+
+/// Kernel scan-out capabilities (QUERY_CAPS2 with the X9RenderCaps2Ext reply).
+pub(crate) fn caps(dev: &Arc<Device>) -> X9nmPresentCaps {
+    let cpu_copy = state(dev).lock().unwrap().cpu_copy;
+    let mut ext = X9RenderCaps2Ext::default();
+    let mut out = X9nmPresentCaps { cpu_copy: cpu_copy as u32, ..Default::default() };
+    if dev.present_call::<(), _>(OP_QUERY_CAPS2, None, Some(&mut ext)) == 0 && ext.base.abi == 2 && ext.base.bytes as usize == core::mem::size_of::<X9RenderCaps2Ext>() {
+        out.scanout_count = ext.scanout_count;
+        out.width = ext.scanout_width;
+        out.height = ext.scanout_height;
+        out.stride = ext.scanout_stride;
+        out.pixel_format = ext.scanout_format;
+        out.display_hz = ext.display_hz;
+        out.scanout_bytes = ext.scanout_bytes;
+        out.afbc_scanout = ext.base.afbc_scanout; // 0 until hardware proves it
+    }
+    out
+}
+
+pub(crate) fn set_cpu_copy(dev: &Arc<Device>, on: bool) {
+    state(dev).lock().unwrap().cpu_copy = on;
+}
+
+pub(crate) fn scanout_create(dev: &Arc<Device>, pixel_format: u32, width: u32, height: u32) -> Result<X9nmScanoutInfo> {
+    let st = state(dev);
+    let mut s = st.lock().unwrap();
+    if s.cpu_copy {
+        return Err(Error::new(ERR_UNSUPPORTED, "x9_present_cpu_copy=1: CPU-copy present path"));
+    }
+    if pixel_format != MTL_BGRA8_UNORM && pixel_format != MTL_BGRA8_SRGB {
+        return Err(Error::new(ERR_UNSUPPORTED, "scan-out is linear BGRA8 only (afbc_scanout 0)"));
+    }
+    // The bits are the same for _sRGB; the kernel only knows BGRA8.
+    let req = X9RenderScanoutRequest { abi: 2, pixel_format: MTL_BGRA8_UNORM, width, height, layout: x9nm_image_layout::LINEAR as u32, flags: 0 };
+    let mut out = X9RenderScanout::default();
+    let kr = dev.present_call(OP_ALLOC_SCANOUT, Some(&req), Some(&mut out));
+    if kr != 0 {
+        return Err(kernel_err("allocate scan-out", kr));
+    }
+    if out.abi != 2 || out.handle == 0 || out.bytes == 0 || out.bytes % v1::HOST_PAGE != 0 || (out.stride_bytes as u64) < width as u64 * 4 {
+        release_kernel(dev, out.handle);
+        return Err(Error::new(ERR_BACKEND, "scan-out reply malformed"));
+    }
+    let va = match dev.present_va_alloc(out.bytes, SCANOUT_VA_ALIGN) {
+        Ok(v) => v,
+        Err(e) => {
+            release_kernel(dev, out.handle);
+            return Err(e);
+        }
+    };
+    let map = v1::Mapping { abi: v1::ABI, handle: out.handle, flags: v1::GPU_READ | v1::GPU_WRITE, reserved: 0, buffer_offset: 0, gpu_address: va, bytes: out.bytes };
+    let kr = dev.present_call::<_, ()>(v1::OP_MAP, Some(&map), None);
+    if kr != 0 {
+        dev.present_va_free(va, out.bytes);
+        release_kernel(dev, out.handle);
+        return Err(kernel_err("map scan-out", kr));
+    }
+    s.next_index += 1;
+    let info = X9nmScanoutInfo {
+        id: SCANOUT_ID_BIT | s.next_index,
+        gpu_va: va,
+        bytes: out.bytes,
+        kernel_handle: out.handle,
+        slot: out.slot,
+        width,
+        height,
+        stride: out.stride_bytes,
+        pixel_format,
+    };
+    s.scanouts.push(Scanout { info, destroying: false });
+    Ok(info)
+}
+
+fn release_kernel(dev: &Device, handle: u32) -> i32 {
+    if handle == 0 {
+        return 0;
+    }
+    let r = X9RenderScanoutRelease { abi: 2, handle };
+    dev.present_call::<_, ()>(OP_RELEASE_SCANOUT, Some(&r), None)
+}
+
+/// Unmap + release. A scan-out still on the panel (while others exist) or still queued stays
+/// alive and is retried by `pump`; returns true when it is gone.
+fn try_destroy(dev: &Device, sc: &Scanout) -> bool {
+    let map = v1::Mapping { abi: v1::ABI, handle: sc.info.kernel_handle, flags: v1::GPU_READ | v1::GPU_WRITE, reserved: 0, buffer_offset: 0, gpu_address: sc.info.gpu_va, bytes: sc.info.bytes };
+    if sc.info.gpu_va != 0 {
+        let kr = dev.present_call::<_, ()>(v1::OP_UNMAP, Some(&map), None);
+        if kr == 0 {
+            dev.present_va_free(sc.info.gpu_va, sc.info.bytes);
+        } else {
+            return false;
+        }
+    }
+    release_kernel(dev, sc.info.kernel_handle) == 0
+}
+
+pub(crate) fn scanout_destroy(dev: &Arc<Device>, id: u64) -> Result<bool> {
+    let st = state(dev);
+    let mut s = st.lock().unwrap();
+    let Some(i) = s.scanouts.iter().position(|x| x.info.id == id) else { return Err(Error::new(ERR_INVALID_ARG, "scan-out id")) };
+    if s.deferred.iter().any(|d| d.payload.scanout == id) {
+        s.scanouts[i].destroying = true;
+        return Ok(false);
+    }
+    let sc = s.scanouts[i];
+    if try_destroy(dev, &sc) {
+        s.scanouts.remove(i);
+        Ok(true)
+    } else {
+        // Unmapped but on the panel: the kernel keeps it until another frame replaces it.
+        s.scanouts[i].info.gpu_va = 0;
+        s.scanouts[i].destroying = true;
+        Ok(false)
+    }
+}
+
+/// Emitter hook (owner R calls it; docs/present.md): destination of a COPY_IMAGE / render pass
+/// naming a scan-out id. Not called inside this crate yet.
+#[allow(dead_code)]
+pub(crate) fn scanout_target(dev: &Arc<Device>, id: u64) -> Option<ScanoutTarget> {
+    if id & SCANOUT_ID_BIT == 0 {
+        return None;
+    }
+    let st = state(dev);
+    let s = st.lock().unwrap();
+    s.scanouts.iter().find(|x| x.info.id == id && !x.destroying).map(|x| ScanoutTarget {
+        gpu_va: x.info.gpu_va,
+        bytes: x.info.bytes,
+        stride: x.info.stride,
+        width: x.info.width,
+        height: x.info.height,
+        pixel_format: x.info.pixel_format,
+        kernel_handle: x.info.kernel_handle,
+    })
+}
+
+/// Pure classification (host-tested): which path a source takes into a scan-out.
+pub fn classify_source(cpu_copy: bool, target: Option<&X9nmScanoutInfo>, src: &X9nmPresentSource) -> u32 {
+    if cpu_copy {
+        return PATH_CPU_COPY;
+    }
+    let Some(t) = target else { return PATH_CPU_COPY };
+    let bgra = src.pixel_format == MTL_BGRA8_UNORM || src.pixel_format == MTL_BGRA8_SRGB;
+    let single = src.sample_count <= 1;
+    if src.flags & SOURCE_IS_SCANOUT != 0 {
+        return if bgra && single && src.width == t.width && src.height == t.height && src.layout == x9nm_image_layout::LINEAR as u32 { PATH_ZERO_COPY } else { PATH_REFUSE };
+    }
+    // COPY_IMAGE copies texels 1:1: same extent, no MSAA (the render pass resolves first), a
+    // colour format the meta shader converts to BGRA8.
+    if !single || src.width != t.width || src.height != t.height || !resolvable_format(src.pixel_format) {
+        return PATH_REFUSE;
+    }
+    PATH_RESOLVE
+}
+
+/// Colour formats COPY_IMAGE can write as BGRA8 (uncompressed 8-bit-per-channel and the
+/// common float/10-bit render formats). Anything else is refused, not shown wrong.
+fn resolvable_format(f: u32) -> bool {
+    matches!(f, 70 | 71 | 80 | 81 | 90 | 94 | 115 | 125 | 552 | 553 | 554 | 555)
+}
+
+pub(crate) fn classify(dev: &Arc<Device>, scanout: u64, src: &X9nmPresentSource) -> u32 {
+    let st = state(dev);
+    let s = st.lock().unwrap();
+    let t = s.scanouts.iter().find(|x| x.info.id == scanout && !x.destroying).map(|x| x.info);
+    classify_source(s.cpu_copy, t.as_ref(), src)
+}
+
+fn count_path(s: &mut PresentState, path: u32) {
+    match path {
+        PATH_ZERO_COPY => s.stats.zero_copy += 1,
+        PATH_RESOLVE => s.stats.resolved += 1,
+        _ => {}
+    }
+}
+
+/// Try to hand one present to the kernel. Ok(Some(result)) = settled (queued or dropped);
+/// Ok(None) = commit still held: keep it deferred.
+fn try_queue(dev: &Device, s: &mut PresentState, d: &Deferred) -> Option<X9nmPresentResult> {
+    let mut res = X9nmPresentResult { path: d.path, ..Default::default() };
+    let Some(sc) = s.scanouts.iter().find(|x| x.info.id == d.payload.scanout).map(|x| x.info) else {
+        s.stats.dropped_refused += 1;
+        res.status = STATUS_DROPPED;
+        return Some(res);
+    };
+    match dev.present_kernel_submission(&d.fence) {
+        None => None,
+        Some(Err(())) => {
+            s.stats.dropped_failed += 1;
+            res.status = STATUS_DROPPED;
+            Some(res)
+        }
+        Some(Ok(sub)) => {
+            let req = X9RenderPresentRequest {
+                abi: 2,
+                scanout: sc.kernel_handle,
+                submission_id: sub, // 0: already complete -> bind to the latest queued (never early)
+                present_id: d.payload.present_id,
+                target_time_ns: d.payload.target_time_ns,
+                min_duration_ns: d.payload.min_duration_ns,
+                flags: 0,
+                reserved: 0,
+            };
+            let mut rep = X9RenderPresentReply::default();
+            let kr = dev.present_call(OP_PRESENT_SCANOUT, Some(&req), Some(&mut rep));
+            if rep.abi == 2 {
+                s.stats.kernel_flipped = rep.flipped;
+                s.stats.kernel_dropped = rep.dropped;
+                s.stats.kernel_superseded = rep.superseded;
+            }
+            match kr {
+                0 => {
+                    s.stats.queued += 1;
+                    count_path(s, d.path);
+                    res.status = STATUS_QUEUED;
+                    res.display_fence = rep.display_fence;
+                    res.bound_submission = rep.bound_submission;
+                    Some(res)
+                }
+                v1::KIO_RETURN_NO_RESOURCES => None, // display queue full: retry on the next pump
+                v1::KIO_RETURN_NOT_READY => {
+                    s.stats.dropped_failed += 1; // failed / uncertain context: never flips
+                    res.status = STATUS_DROPPED;
+                    Some(res)
+                }
+                _ => {
+                    // NotPermitted (lease lost), BadArgument (scan-out gone): refused, counted.
+                    s.stats.dropped_refused += 1;
+                    res.status = STATUS_DROPPED;
+                    Some(res)
+                }
+            }
+        }
+    }
+}
+
+/// PRESENT_DRAWABLE after commit. `fence` is the commit's token (its final submission).
+pub(crate) fn queue(dev: &Arc<Device>, payload: &X9nmPresentPayload, fence: X9nmFenceToken, path: u32) -> X9nmPresentResult {
+    let st = state(dev);
+    let mut s = st.lock().unwrap();
+    let mut res = X9nmPresentResult { path, ..Default::default() };
+    match path {
+        PATH_CPU_COPY => {
+            s.stats.cpu_copied += 1;
+            res.status = STATUS_CPU_COPY;
+            return res;
+        }
+        PATH_ZERO_COPY | PATH_RESOLVE => {}
+        _ => {
+            s.stats.dropped_refused += 1;
+            res.status = STATUS_DROPPED;
+            return res;
+        }
+    }
+    let d = Deferred { payload: *payload, fence, path };
+    match try_queue(dev, &mut s, &d) {
+        Some(r) => r,
+        None => {
+            if s.deferred.len() == MAX_DEFERRED {
+                s.deferred.remove(0);
+                s.stats.dropped_refused += 1;
+            }
+            s.deferred.push(d);
+            s.stats.deferred += 1;
+            res.status = STATUS_DEFERRED;
+            res
+        }
+    }
+}
+
+/// Retry deferred presents (held commits released, display queue drained) and destroys that
+/// waited for them. Returns the number still deferred.
+pub(crate) fn pump(dev: &Arc<Device>) -> u32 {
+    let st = state(dev);
+    let mut s = st.lock().unwrap();
+    let pending = core::mem::take(&mut s.deferred);
+    for d in pending {
+        if try_queue(dev, &mut s, &d).is_none() {
+            s.deferred.push(d);
+        }
+    }
+    let doomed: Vec<Scanout> = s.scanouts.iter().filter(|x| x.destroying).copied().collect();
+    for sc in doomed {
+        if s.deferred.iter().any(|d| d.payload.scanout == sc.info.id) {
+            continue;
+        }
+        if try_destroy(dev, &sc) {
+            s.scanouts.retain(|x| x.info.id != sc.info.id);
+        } else if let Some(x) = s.scanouts.iter_mut().find(|x| x.info.id == sc.info.id) {
+            x.info.gpu_va = 0;
+        }
+    }
+    s.deferred.len() as u32
+}
+
+pub(crate) fn stats(dev: &Arc<Device>) -> X9nmPresentStats {
+    let st = state(dev);
+    let mut out = st.lock().unwrap().stats;
+    let q = X9RenderTimelineRequest { abi: 2, op: x9_render_timeline_op::QUERY, timeline_id: X9_RENDER_DISPLAY_TIMELINE, value: 0, timeout_ns: 0 };
+    let mut r = X9RenderTimelineReply::default();
+    if dev.present_call(OP_FENCE_TIMELINE, Some(&q), Some(&mut r)) == 0 && r.timeline_id == X9_RENDER_DISPLAY_TIMELINE {
+        out.display_fence = r.completed_value;
+        out.display_gpu_timestamp = r.gpu_timestamp;
+    }
+    out
+}
+
+/// Frontend teardown before x9nm_device_close: every scan-out goes back (the kernel also cleans
+/// up on client close), the registry entry is dropped.
+pub(crate) fn detach(dev: &Arc<Device>) {
+    let st = state(dev);
+    {
+        let mut s = st.lock().unwrap();
+        s.deferred.clear();
+        let all = core::mem::take(&mut s.scanouts);
+        for sc in all {
+            // A refusal (on the panel) is left to the kernel's client-close cleanup.
+            let _ = try_destroy(dev, &sc);
+        }
+    }
+    REGISTRY.lock().unwrap().retain(|e| e.dev.upgrade().is_some_and(|d| !Arc::ptr_eq(&d, dev)));
+}
+
+/// Device of an exported handle (null = None).
+pub(crate) fn device(dev: *const X9nmDevice) -> Option<Arc<Device>> {
+    // SAFETY: the frontend passes a live device handle; its lifetime ends at x9nm_device_close.
+    unsafe { dev.as_ref() }.map(|d| d.0.clone())
+}

@@ -1,0 +1,6 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)
+resolveInstanceMethod:	x9-only	real	P4	yes	unverified	real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)
+label	x9-only	real	P4	yes	unverified	real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)
+setLabel:	x9-only	real	P4	yes	unverified	real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)

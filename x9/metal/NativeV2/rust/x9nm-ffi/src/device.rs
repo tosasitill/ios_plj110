@@ -637,3 +637,34 @@ impl Device {
         self.inner.lock().unwrap().held.len()
     }
 }
+
+// ---- KP (Phase 5 present): narrow accessors used only by present.rs. Owner R may move them,
+// keep the semantics (docs/present.md "Device seam"). ----
+impl Device {
+    /// One kernel call through the backend ops (v2 present operations).
+    pub(crate) fn present_call<I, O>(&self, op: u32, input: Option<&I>, output: Option<&mut O>) -> i32 {
+        self.ops.call(op, input, output)
+    }
+    /// Kernel submission that carries a commit: None = held (not submitted yet); Some(Ok(id)) =
+    /// submitted as kernel submission id (0 = already completed and retired); Some(Err) = failed
+    /// or from another generation / device lost.
+    pub(crate) fn present_kernel_submission(&self, t: &X9nmFenceToken) -> Option<core::result::Result<u64, ()>> {
+        let g = self.inner.lock().unwrap();
+        if t.backend_kind != x9nm_backend_kind::KERNEL_V1 || t.generation != self.generation || t.value == 0 || t.value > g.next_seq {
+            return Some(Err(()));
+        }
+        match g.commits.get(&t.value) {
+            None => Some(Ok(0)),
+            Some(CommitState::Failed) => Some(Err(())),
+            Some(CommitState::Held) => if g.failed { Some(Err(())) } else { None },
+            Some(CommitState::Submitted(s)) => if g.failed { Some(Err(())) } else { Some(Ok(*s)) },
+        }
+    }
+    /// GPU VA window for a scan-out mapping, from the device's own allocator.
+    pub(crate) fn present_va_alloc(&self, bytes: u64, align: u64) -> Result<u64> {
+        Ok(self.inner.lock().unwrap().va.alloc(bytes, align)?)
+    }
+    pub(crate) fn present_va_free(&self, va: u64, bytes: u64) {
+        self.inner.lock().unwrap().va.free(va, bytes).ok();
+    }
+}

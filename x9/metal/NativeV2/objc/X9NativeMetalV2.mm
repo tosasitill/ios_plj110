@@ -289,6 +289,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 }
 - (void)dealloc {
     if (_batch) x9nm_batch_destroy(_batch); // released without commit
+    x9nmv2_cb_dealloc(self); // OE: recorder
 }
 - (id<MTLCommandQueue>)commandQueue { return _queue; }
 - (BOOL)retainedReferences { return _retainedReferences; }
@@ -331,11 +332,11 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 
 - (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value {
     X9NMV2Event *e = [(id)event isKindOfClass:[X9NMV2Event class]] ? (X9NMV2Event *)event : nil;
-    if (!e || !_batch || x9nm_batch_wait_event(_batch, e->_event, value) != X9NM_OK) _refusal = @"encodeWaitForEvent: foreign or failed event";
+    if (!e || !x9nmv2_cb_event(self, e->_event, value, false)) _refusal = @"encodeWaitForEvent: foreign or failed event"; // OE: same stream as the encoders
 }
 - (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value {
     X9NMV2Event *e = [(id)event isKindOfClass:[X9NMV2Event class]] ? (X9NMV2Event *)event : nil;
-    if (!e || !_batch || x9nm_batch_signal_event(_batch, e->_event, value) != X9NM_OK) _refusal = @"encodeSignalEvent: foreign or failed event";
+    if (!e || !x9nmv2_cb_event(self, e->_event, value, true)) _refusal = @"encodeSignalEvent: foreign or failed event"; // OE: same stream as the encoders
 }
 
 - (void)pushDebugGroup:(NSString *)string { if (!_debugGroups) _debugGroups = [NSMutableArray array]; [_debugGroups addObject:string ?: @""]; }
@@ -347,13 +348,13 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     if (n <= 8 || n % 256 == 0) x9nmv2_log("encoder refused kind=%s total=%llu (Phase 4)", what, (unsigned long long)n);
     return nil;
 }
-- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"render"]; }
-- (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"parallel-render"]; }
-- (id<MTLComputeCommandEncoder>)computeCommandEncoder { return [self x9nmv2_refuseEncoder:"compute"]; }
-- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)t { return [self x9nmv2_refuseEncoder:"compute"]; }
-- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { return [self x9nmv2_refuseEncoder:"compute"]; }
-- (id<MTLBlitCommandEncoder>)blitCommandEncoder { return [self x9nmv2_refuseEncoder:"blit"]; }
-- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d { return [self x9nmv2_refuseEncoder:"blit"]; }
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return x9nmv2_cb_render_encoder(self, d); } // OE
+- (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d { return x9nmv2_cb_parallel_render_encoder(self, d); } // OX
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder { return x9nmv2_cb_compute_encoder(self, MTLDispatchTypeSerial, nil); } // OE
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)t { return x9nmv2_cb_compute_encoder(self, t, nil); } // OE
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)d { return x9nmv2_cb_compute_encoder(self, MTLDispatchTypeSerial, d); } // OE
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder { return x9nmv2_cb_blit_encoder(self, nil); } // OE
+- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)d { return x9nmv2_cb_blit_encoder(self, d); } // OE
 - (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder { return [self x9nmv2_refuseEncoder:"resource-state"]; }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder { return [self x9nmv2_refuseEncoder:"acceleration-structure"]; }
 
@@ -396,6 +397,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     X9nmBatch *batch = _batch;
     _batch = NULL;
     ++g_commits;
+    x9nmv2_cb_will_commit(self); // OE: open-encoder check, IOSurface seed sync
     if (_refusal) {
         x9nm_batch_destroy(batch);
         ++g_failed;
@@ -403,7 +405,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
         return;
     }
-    int32_t r = x9nm_batch_commit(batch, &_fence);
+    int32_t r = x9nmv2_cb_commit(self, batch, &_fence); // OE: recorded work -> x9nm_batch_commit_recorded
     if (r != X9NM_OK) {
         ++g_failed;
         NSError *err = x9nmv2_cb_error(r == X9NM_ERR_LOST ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal, x9nmv2_last_error(st));
@@ -506,7 +508,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 - (NSUInteger)maxBufferLength { X9NMV2State *st = x9nmv2_state(self); return st ? (NSUInteger)st->_info.max_buffer_bytes : 0; }
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
 - (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
-- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier1; }
+- (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier2; } // OX: GPU-address layout + descriptor-heap resource IDs (X9NMV2ArgumentEncoder.mm)
 // Honest NO for the whole unsupported list (ray tracing, function pointers, raster order groups,
 // barycentrics, tessellation, sparse, counters, dynamic libraries in render).
 - (BOOL)supportsRaytracing { return NO; }
@@ -665,6 +667,7 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     if (!obj) return nil;
     objc_setAssociatedObject(obj, &kX9NMV2StateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     x9nmv2_resources_attach(obj);
+    x9nmv2_compiler_attach(obj); // OE: X9nmCompiler + X9nmCache, meta-shader provider
     device = obj;
     extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ x9nmv2_selftest((id<MTLDevice>)obj); });

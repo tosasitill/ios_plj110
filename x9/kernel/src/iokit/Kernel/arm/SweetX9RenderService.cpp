@@ -14,6 +14,7 @@ extern "C" int sweet_x9_arg(const char *name, int def);
 extern "C" int render_v2_copyin(uint64_t uaddr, void *kaddr, size_t len) __asm__("_copyin");
 extern "C" uint32_t sweet_x9_render_group_mode(void);        /* SweetX9RenderEngine.inc */
 extern "C" uint64_t sweet_x9_render_tiler_heap_limit(void);
+#include "X9ScanoutPool.h"   /* Phase 5 scan-out pool (SweetFramebuffer.cpp) */
 #include <kern/clock.h>
 #include <mach/mach_vm.h>
 #include <mach/vm_region.h>
@@ -453,6 +454,32 @@ class SweetX9RenderUserClient : public IOUserClient {
   }
   return false;
  }
+ /* Phase 5: a scan-out slot granted by the display owner becomes a resource of this context.
+  * Physical LK-reservation memory: never CPU-exposed (clientMemoryForType refuses it), never
+  * counted against the client budget, no CPU cache maintenance (no CPU alias holds its lines);
+  * GPU MAP/UNMAP as usual. The handle is the one the pool entry was registered under. */
+ IOReturn scanout_adopt(const X9ScanoutGrant &g,uint32_t handle) {
+  if(handle!=context->next_handle+1)return kIOReturnInternalError;
+  unsigned slot=0;while(slot<X9_RENDER_KERNEL_MAPPINGS&&context->resources[slot].memory)slot++;
+  if(slot==X9_RENDER_KERNEL_MAPPINGS)return kIOReturnNoResources;
+  IOMemoryDescriptor *memory=IOMemoryDescriptor::withPhysicalAddress((IOPhysicalAddress)g.phys,(IOByteCount)g.bytes,kIODirectionInOut);
+  if(!memory)return kIOReturnNoMemory;
+  if(memory->getLength()!=g.bytes){memory->release();return kIOReturnInternalError;}
+  IOReturn kr=memory->prepare(kIODirectionInOut);
+  if(kr!=kIOReturnSuccess){memory->release();return kr;}
+  context->next_handle=handle;
+  auto &r=context->resources[slot];bzero(&r,sizeof(r));
+  r.memory=memory;r.bytes=g.bytes;r.handle=handle;r.flags=X9RenderGPURead|X9RenderGPUWrite;r.prepared=true;
+  r.initial_cache_clean=true;r.write_combined=true;r.created=mach_absolute_time();r.scanout=true;
+  IOLog("X9 RENDER SCANOUT: pid=%d handle=%u slot=%u pa=%llx bytes=%llu %ux%u stride=%u\n",pid_from_task(context->owner),
+   handle,g.slot,(unsigned long long)g.phys,(unsigned long long)g.bytes,g.width,g.height,g.stride);
+  return kIOReturnSuccess;
+ }
+ void scanout_drop(X9RenderResource *r) {
+  if(r->prepared)r->memory->complete(kIODirectionInOut);
+  r->memory->release();
+  bzero(r,sizeof(*r));
+ }
 #include "SweetX9RenderV2.inc"
  IOReturn operation(uint32_t selector,IOExternalMethodArguments *a) {
   /* A scope client has no engine context: decide before drain() or any lookup. */
@@ -638,6 +665,7 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(a->structureInputSize!=sizeof(X9RenderHandle)||a->structureOutputSize)return kIOReturnBadArgument;
    const auto &request=*(const X9RenderHandle *)a->structureInput;auto *r=resource(request.handle);
    if(request.abi!=X9_RENDER_ABI||!r)return kIOReturnBadArgument;
+   if(r->scanout)return kIOReturnNotPermitted;   /* RELEASE_SCANOUT returns the slot to the display pool */
    if(context->exposed||mapping_exists(r))return kIOReturnBusy;
    if(r->cache_mapping){r->cache_mapping->release();r->cache_mapping=nullptr;}
    if(r->prepared)r->memory->complete(r->memory->getDirection());
@@ -751,7 +779,7 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(a->structureInputSize||a->structureOutputSize!=sizeof(uint64_t))return kIOReturnBadArgument;
    return render_engine->timestamp((uint64_t *)a->structureOutput);
   }
-  if(selector>=X9_RENDER_OPERATION_V2_SUBMIT_PLAN&&selector<=X9_RENDER_OPERATION_V2_QUERY_CAPS2)return operation_v2(selector,a);
+  if(selector>=X9_RENDER_OPERATION_V2_SUBMIT_PLAN&&selector<=X9_RENDER_OPERATION_V2_RELEASE_SCANOUT)return operation_v2(selector,a);
   return kIOReturnUnsupported;
  }
 public:
@@ -785,6 +813,9 @@ public:
    render_context_release(context);context=nullptr;
   }
   if(context) {
+   /* Phase 5: pending flips of this context drop and the display returns to the framebuffer
+    * before any resource goes; LK slot memory itself is never freed. */
+   sweet_x9_scanout_owner_gone((uintptr_t)context);
    footprint("close");
    X9RenderCloseResult result=context->engine_open?render_engine->context_close(context):X9RenderCloseDone;
    if(result==X9RenderCloseDone)render_context_release(context);
@@ -796,7 +827,7 @@ public:
  IOReturn clientMemoryForType(UInt32 type,IOOptionBits *options,IOMemoryDescriptor **memory) APPLE_KEXT_OVERRIDE {
   if(!context||!options||!memory||!type||current_task()!=context->owner)return kIOReturnBadArgument;   /* rev252ck: no per-call foreground check */
   IOLockLock(context->lock);auto *r=resource(type);
-  if(!r||context->disabled||context->exposed){IOLockUnlock(context->lock);return kIOReturnBadArgument;}
+  if(!r||r->scanout||context->disabled||context->exposed){IOLockUnlock(context->lock);return kIOReturnBadArgument;}
   if(!r->cpu_exposed) {
    // A formerly GPU-only allocation can be mapped later. The synchronous
    // submit has already suspended/flushed/detached the GPU; acquire its bytes
@@ -934,6 +965,20 @@ public:
  }
 };
 OSDefineMetaClassAndStructors(SweetX9Render,IOService);
+/* Phase 5 (X9ScanoutPool.h). Called by the framebuffer under the scan-out pool lock for a context
+ * that is still in the pool, i.e. not yet past sweet_x9_scanout_owner_gone() in free(): the
+ * context memory is alive. Only two atomics are read; no context lock. */
+extern "C" bool sweet_x9_render_context_state(uintptr_t owner,uint64_t *completed,bool *failed) {
+ const X9RenderContext *c=(const X9RenderContext *)owner;
+ if(!c||!completed||!failed)return false;
+ *completed=__atomic_load_n(&c->completed_submission,__ATOMIC_ACQUIRE);
+ *failed=__atomic_load_n(&c->disabled,__ATOMIC_ACQUIRE);
+ return true;
+}
+extern "C" int sweet_x9_render_gpu_timestamp(uint64_t *out) {
+ if(!out||!render_engine||!render_engine->timestamp)return kIOReturnNotReady;
+ return render_engine->timestamp(out);
+}
 extern "C" void sweet_x9_render_install(const X9RenderEngine *engine) {if(!render_engine&&!render_published)render_engine=engine;}
 extern "C" void sweet_x9_render_publish(void) {
  if(render_published)return;X9RenderCaps caps;if(!render_caps_ready(&caps))return;

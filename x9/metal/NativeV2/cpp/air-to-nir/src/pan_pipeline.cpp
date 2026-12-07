@@ -53,9 +53,9 @@ std::string disasm_to_string(const uint8_t *code, size_t size, uint64_t gpu_id, 
 
 uint32_t stage_to_x9(AirStage st) {
     switch (st) {
-        case AirStage::Vertex:   return X9NM_STAGE_VERTEX;
-        case AirStage::Fragment: return X9NM_STAGE_FRAGMENT;
-        default:                 return X9NM_STAGE_COMPUTE;
+        case AirStage::Vertex:   return X9NMC_STAGE_VERTEX;
+        case AirStage::Fragment: return X9NMC_STAGE_FRAGMENT;
+        default:                 return X9NMC_STAGE_COMPUTE;
     }
 }
 
@@ -330,8 +330,16 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
         return fail_result(std::move(res), built.status != NM_AIR_OK ? built.status : NM_AIR_ERR_NIR_LOWERING_FAILED,
                            built.error_detail);
     }
-    nir_shader *nir = built.nir;
-    res.meta = std::move(built.meta);
+    return compile_nir_mali(built.nir, entry.stage, std::move(built.meta), opts, params);
+}
+
+LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredReflectionMeta &&meta,
+                                const LoweringOptions &opts, const MaliCompileParams &params) {
+    LoweringResult res;
+    const BackendTarget &target = mali_v14_target();
+    nir_shader *nir = nir_in;
+    struct EntryStage { AirStage stage; } entry{stage};
+    res.meta = std::move(meta);
     struct NirGuard {
         nir_shader *&n;
         ~NirGuard() { if (n) ralloc_free(n); }
@@ -367,10 +375,11 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             vdp = &vd;
         }
         if (!nm_mali_lower_vertex_pulling(nir, vdp, &attribs_used, &vbufs_used, err, sizeof(err)))
-            return fail_result(std::move(res), static_cast<NmAirStatus>(X9NM_ERR_VERTEX_DESCRIPTOR), err);
+            return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_VERTEX_DESCRIPTOR), err);
         bufu.addr_mask |= vbufs_used;
     }
     nm_mali_lower_bindless_images(nir);
+    const bool uses_dummy_sampler = nm_mali_add_dummy_samplers(nir, mali::kSamplerTable);
     nm_mali_lower_num_subgroups(nir, target.subgroup_size);
     if (const char *bad = nm_mali_find_unsupported(nir)) {
         return fail_result(std::move(res), NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
@@ -389,7 +398,7 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             if (fmt == 0) continue; // Metal discards writes to unbound attachments
             const int cls = mtl_pixel_format_class(fmt);
             if (cls < 0) {
-                return fail_result(std::move(res), static_cast<NmAirStatus>(X9NM_ERR_ATTACHMENT_FORMAT),
+                return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_ATTACHMENT_FORMAT),
                                    "color attachment " + std::to_string(rt) + ": MTLPixelFormat " +
                                        std::to_string(fmt) + " is not a supported color render target format");
             }
@@ -397,7 +406,7 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             const int out_cls = (base == nir_type_float) ? 0 : (base == nir_type_int ? 1 : 2);
             if (out_cls != cls && !(cls == 0 && base == nir_type_invalid)) {
                 static const char *kCls[3] = {"float/normalized", "signed integer", "unsigned integer"};
-                return fail_result(std::move(res), static_cast<NmAirStatus>(X9NM_ERR_ATTACHMENT_FORMAT),
+                return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_ATTACHMENT_FORMAT),
                                    "[[color(" + std::to_string(rt) + ")]] writes a " + kCls[out_cls] +
                                        " value but attachment MTLPixelFormat " + std::to_string(fmt) + " is " +
                                        kCls[cls]);
@@ -439,12 +448,12 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
     uint32_t sysval_mask = 0;
     nm_mali_lower_sysvals(nir, &sysval_mask);
     if (has_dynamic_push_constant(nir)) {
-        return fail_result(std::move(res), static_cast<NmAirStatus>(X9NM_ERR_RESOURCE_LIMIT),
+        return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_RESOURCE_LIMIT),
                            "dynamically indexed push-uniform (FAU) access is not supported");
     }
     const uint32_t fau_words = scan_fau_words(nir);
     if (fau_words > 256u) {
-        return fail_result(std::move(res), static_cast<NmAirStatus>(X9NM_ERR_RESOURCE_LIMIT),
+        return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_RESOURCE_LIMIT),
                            "FAU usage of " + std::to_string(fau_words) + " words exceeds the 256-word (128 slot) limit");
     }
     inputs.fau.reserved = fau_words;
@@ -497,33 +506,33 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
     r.fau_const_count = static_cast<uint32_t>(res.fau_consts.size());
 
     uint32_t flags = 0;
-    if (info.contains_barrier) flags |= X9NM_REFL_CONTAINS_BARRIER;
-    if (info.writes_global) flags |= X9NM_REFL_WRITES_GLOBAL;
-    if (info.ftz_fp16) flags |= X9NM_REFL_FTZ_FP16;
-    if (info.ftz_fp32) flags |= X9NM_REFL_FTZ_FP32;
-    if (res.meta.uses_subgroups) flags |= X9NM_REFL_USES_SUBGROUPS;
-    if (info.bifrost.uses_flat_shading) flags |= X9NM_REFL_USES_FLAT_SHADING;
-    if (nir->info.bit_sizes_float & 16) flags |= X9NM_REFL_USES_FP16;
+    if (info.contains_barrier) flags |= X9NMC_REFL_CONTAINS_BARRIER;
+    if (info.writes_global) flags |= X9NMC_REFL_WRITES_GLOBAL;
+    if (info.ftz_fp16) flags |= X9NMC_REFL_FTZ_FP16;
+    if (info.ftz_fp32) flags |= X9NMC_REFL_FTZ_FP32;
+    if (res.meta.uses_subgroups) flags |= X9NMC_REFL_USES_SUBGROUPS;
+    if (info.bifrost.uses_flat_shading) flags |= X9NMC_REFL_USES_FLAT_SHADING;
+    if (nir->info.bit_sizes_float & 16) flags |= X9NMC_REFL_USES_FP16;
     if (entry.stage == AirStage::Compute) {
-        if (nir->info.workgroup_size_variable) flags |= X9NM_REFL_WG_SIZE_VARIABLE;
-        if (allow_merge) flags |= X9NM_REFL_ALLOW_MERGE_WG;
+        if (nir->info.workgroup_size_variable) flags |= X9NMC_REFL_WG_SIZE_VARIABLE;
+        if (allow_merge) flags |= X9NMC_REFL_ALLOW_MERGE_WG;
     } else if (entry.stage == AirStage::Fragment) {
-        if (info.fs.can_discard) flags |= X9NM_REFL_CAN_DISCARD;
-        if (info.fs.writes_depth) flags |= X9NM_REFL_WRITES_DEPTH;
-        if (info.fs.writes_stencil) flags |= X9NM_REFL_WRITES_STENCIL;
-        if (info.fs.writes_coverage) flags |= X9NM_REFL_WRITES_SAMPLE_MASK;
-        if (info.fs.reads_frag_coord) flags |= X9NM_REFL_READS_FRAG_COORD;
-        if (info.fs.reads_face) flags |= X9NM_REFL_READS_FACE;
-        if (info.fs.reads_point_coord) flags |= X9NM_REFL_READS_POINT_COORD;
-        if (info.fs.reads_primitive_id) flags |= X9NM_REFL_READS_PRIMITIVE_ID;
-        if (info.fs.sample_shading) flags |= X9NM_REFL_SAMPLE_SHADING;
-        if (info.fs.early_fragment_tests) flags |= X9NM_REFL_EARLY_FRAGMENT_TESTS;
-        if (info.fs.can_early_z) flags |= X9NM_REFL_CAN_EARLY_Z;
-        if (info.fs.can_fpk) flags |= X9NM_REFL_CAN_FPK;
-        if (info.fs.sidefx) flags |= X9NM_REFL_SIDE_EFFECTS;
-        if (info.fs.untyped_color_outputs) flags |= X9NM_REFL_UNTYPED_COLOR_OUT;
-        if (info.bifrost.uses_ld_var) flags |= X9NM_REFL_USES_LD_VAR;
-        if (res.meta.fb_fetch_mask) flags |= X9NM_REFL_USES_FB_FETCH;
+        if (info.fs.can_discard) flags |= X9NMC_REFL_CAN_DISCARD;
+        if (info.fs.writes_depth) flags |= X9NMC_REFL_WRITES_DEPTH;
+        if (info.fs.writes_stencil) flags |= X9NMC_REFL_WRITES_STENCIL;
+        if (info.fs.writes_coverage) flags |= X9NMC_REFL_WRITES_SAMPLE_MASK;
+        if (info.fs.reads_frag_coord) flags |= X9NMC_REFL_READS_FRAG_COORD;
+        if (info.fs.reads_face) flags |= X9NMC_REFL_READS_FACE;
+        if (info.fs.reads_point_coord) flags |= X9NMC_REFL_READS_POINT_COORD;
+        if (info.fs.reads_primitive_id) flags |= X9NMC_REFL_READS_PRIMITIVE_ID;
+        if (info.fs.sample_shading) flags |= X9NMC_REFL_SAMPLE_SHADING;
+        if (info.fs.early_fragment_tests) flags |= X9NMC_REFL_EARLY_FRAGMENT_TESTS;
+        if (info.fs.can_early_z) flags |= X9NMC_REFL_CAN_EARLY_Z;
+        if (info.fs.can_fpk) flags |= X9NMC_REFL_CAN_FPK;
+        if (info.fs.sidefx) flags |= X9NMC_REFL_SIDE_EFFECTS;
+        if (info.fs.untyped_color_outputs) flags |= X9NMC_REFL_UNTYPED_COLOR_OUT;
+        if (info.bifrost.uses_ld_var) flags |= X9NMC_REFL_USES_LD_VAR;
+        if (res.meta.fb_fetch_mask) flags |= X9NMC_REFL_USES_FB_FETCH;
         r.fb_fetch_mask = res.meta.fb_fetch_mask;
         r.outputs_read = static_cast<uint32_t>(info.fs.outputs_read >> FRAG_RESULT_DATA0);
         r.depth_format = params.depth_format;
@@ -536,10 +545,10 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             r.color[rt].format = params.color_formats[rt];
         }
     } else {
-        if (info.vs.idvs) flags |= X9NM_REFL_IDVS;
-        if (info.vs.secondary_enable) flags |= X9NM_REFL_IDVS_SECONDARY;
-        if (info.vs.writes_point_size) flags |= X9NM_REFL_WRITES_POINT_SIZE;
-        if (info.vs.needs_extended_fifo) flags |= X9NM_REFL_NEEDS_EXT_FIFO;
+        if (info.vs.idvs) flags |= X9NMC_REFL_IDVS;
+        if (info.vs.secondary_enable) flags |= X9NMC_REFL_IDVS_SECONDARY;
+        if (info.vs.writes_point_size) flags |= X9NMC_REFL_WRITES_POINT_SIZE;
+        if (info.vs.needs_extended_fifo) flags |= X9NMC_REFL_NEEDS_EXT_FIFO;
         r.secondary_offset = info.vs.secondary_offset;
         r.secondary_work_reg_count = info.vs.secondary_work_reg_count;
         r.secondary_preload = info.vs.secondary_preload;
@@ -620,19 +629,24 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             case NM_AIR_BIND_ARGUMENT_BUFFER:
             case NM_AIR_BIND_VISIBLE_FN_TABLE:
                 if (!argbuf_field && b.metal_index < mali::kMaxBufferSlots) {
-                    xb.location = X9NM_LOC_FAU_ADDRESS;
+                    xb.location = X9NMC_LOC_FAU_ADDRESS;
                     xb.fau_offset = mali::kFauBufferAddrBase + 8u * b.metal_index;
                     if (bufu.len_mask & (1u << b.metal_index))
                         xb.fau_len_offset = mali::kFauBufferLenBase + 4u * b.metal_index;
                 }
                 break;
-            case NM_AIR_BIND_BUFFER_THREADGROUP:
-                xb.location = X9NM_LOC_SHARED;
+            case NM_AIR_BIND_BUFFER_THREADGROUP: {
+                xb.location = X9NMC_LOC_SHARED;
+                auto it = res.meta.threadgroup_offset_by_index.find(b.metal_index);
+                xb.table_index = it != res.meta.threadgroup_offset_by_index.end() ? it->second : 0u;
+                if (b.metal_index < 32u && (res.meta.dynamic_threadgroup_mask & (1u << b.metal_index)))
+                    xb.buffer_size = 0u; // sized by setThreadgroupMemoryLength:atIndex:
                 break;
+            }
             case NM_AIR_BIND_TEXTURE: {
                 const uint32_t h = target_resource_handle(target, ResClass::Texture, s);
                 if (h != UINT32_MAX) {
-                    xb.location = X9NM_LOC_TEXTURE_TABLE;
+                    xb.location = X9NMC_LOC_TEXTURE_TABLE;
                     xb.table = pan_res_handle_get_table(h);
                     xb.table_index = pan_res_handle_get_index(h);
                     tex_count = std::max(tex_count, xb.table_index + 1u);
@@ -643,7 +657,7 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
             case NM_AIR_BIND_INLINE_SAMPLER: {
                 const uint32_t h = target_resource_handle(target, ResClass::Sampler, s);
                 if (h != UINT32_MAX) {
-                    xb.location = X9NM_LOC_SAMPLER_TABLE;
+                    xb.location = X9NMC_LOC_SAMPLER_TABLE;
                     xb.table = pan_res_handle_get_table(h);
                     xb.table_index = pan_res_handle_get_index(h);
                     samp_count = std::max(samp_count, xb.table_index + 1u);
@@ -651,7 +665,7 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
                 break;
             }
             case NM_AIR_BIND_FRAMEBUFFER_FETCH:
-                xb.location = X9NM_LOC_TILE_BUFFER;
+                xb.location = X9NMC_LOC_TILE_BUFFER;
                 xb.table_index = b.metal_index & 7u;
                 break;
             default:
@@ -662,16 +676,30 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
     for (uint32_t vb = 0; vb < 31u; ++vb) {
         if (!(vbufs_used & (1u << vb))) continue;
         X9nmBinding xb{};
-        xb.kind = X9NM_BIND_VERTEX_BUFFER;
+        xb.kind = X9NMC_BIND_VERTEX_BUFFER;
         xb.metal_index = vb;
         xb.parent_buffer = UINT32_MAX;
         xb.access = NM_AIR_ACCESS_READ;
         xb.address_space = 1;
-        xb.location = X9NM_LOC_FAU_ADDRESS;
+        xb.location = X9NMC_LOC_FAU_ADDRESS;
         xb.fau_offset = mali::kFauBufferAddrBase + 8u * vb;
         xb.fau_len_offset = UINT32_MAX;
         std::snprintf(xb.name, sizeof(xb.name), "vertex_buffer_%u", vb);
         res.bindings.push_back(xb);
+    }
+    if (uses_dummy_sampler) {
+        X9nmBinding xb{};
+        xb.kind = X9NMC_BIND_DUMMY_SAMPLER;
+        xb.metal_index = UINT32_MAX;
+        xb.parent_buffer = UINT32_MAX;
+        xb.access = NM_AIR_ACCESS_READ;
+        xb.location = X9NMC_LOC_SAMPLER_TABLE;
+        xb.table = mali::kSamplerTable;
+        xb.table_index = NM_MALI_DUMMY_SAMPLER;
+        xb.fau_len_offset = UINT32_MAX;
+        std::snprintf(xb.name, sizeof(xb.name), "dummy_sampler");
+        res.bindings.push_back(xb);
+        samp_count = std::max(samp_count, NM_MALI_DUMMY_SAMPLER + 1u);
     }
     for (const NmAirInlineSamplerInfo &is : res.meta.inline_samplers) {
         X9nmInlineSampler x{};

@@ -5,9 +5,9 @@
  * Plain C11, safe for C, C++, ObjC and Rust bindgen.  All structs are POD and zero-init safe.
  * Resource locations follow docs/binding-model.md; every location the emitter needs is
  * reported in X9nmReflection.  Unsupported features never compile silently: they return a
- * non-zero X9nmStatus with an explicit error_detail string. */
-#ifndef X9NM_COMPILER_H
-#define X9NM_COMPILER_H
+ * non-zero X9nmcStatus with an explicit error_detail string. */
+#ifndef X9NMC_COMPILER_H
+#define X9NMC_COMPILER_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -16,53 +16,56 @@
 extern "C" {
 #endif
 
-#define X9NM_ABI_VERSION        UINT32_C(1)
-#define X9NM_GPU_ID_MT6993      UINT64_C(0xe8800010)
-#define X9NM_MAX_COLOR_TARGETS  8u
-#define X9NM_MAX_VERTEX_ATTRIBS 31u
-#define X9NM_MAX_VERTEX_BUFFERS 31u
+/* ABI 2: X9NMC_/X9nmc prefix (contract section 0), meta shaders, stats, metallib listing. */
+#define X9NMC_ABI_VERSION        UINT32_C(2)
+#define X9NMC_GPU_ID_MT6993      UINT64_C(0xe8800010)
+#define X9NMC_MAX_COLOR_TARGETS  8u
+#define X9NMC_MAX_VERTEX_ATTRIBS 31u
+#define X9NMC_MAX_VERTEX_BUFFERS 31u
 
-typedef enum X9nmStatus {
-    X9NM_OK                          = 0,
-    X9NM_ERR_INVALID_ARGUMENT        = -1,
-    X9NM_ERR_UNSUPPORTED_GPU         = -2,
-    X9NM_ERR_INVALID_METALLIB        = -3,
-    X9NM_ERR_FUNCTION_NOT_FOUND      = -4,
-    X9NM_ERR_INVALID_BITCODE         = -5,
-    X9NM_ERR_UNSUPPORTED_STAGE       = -6,
-    X9NM_ERR_UNSUPPORTED_OPCODE      = -7,
-    X9NM_ERR_UNSUPPORTED_INTRINSIC   = -8,
-    X9NM_ERR_MISSING_LINKED_FUNCTION = -9,
-    X9NM_ERR_MISSING_REQUIRED_FC     = -10,
-    X9NM_ERR_NIR_LOWERING_FAILED     = -11,
-    X9NM_ERR_NIR_VALIDATION_FAILED   = -12,
-    X9NM_ERR_BACKEND_COMPILE_FAILED  = -13,
-    X9NM_ERR_BACKEND_UNAVAILABLE     = -14,
-    X9NM_ERR_OUT_OF_MEMORY           = -15,
+typedef enum X9nmcStatus {
+    X9NMC_OK                          = 0,
+    X9NMC_ERR_INVALID_ARGUMENT        = -1,
+    X9NMC_ERR_UNSUPPORTED_GPU         = -2,
+    X9NMC_ERR_INVALID_METALLIB        = -3,
+    X9NMC_ERR_FUNCTION_NOT_FOUND      = -4,
+    X9NMC_ERR_INVALID_BITCODE         = -5,
+    X9NMC_ERR_UNSUPPORTED_STAGE       = -6,
+    X9NMC_ERR_UNSUPPORTED_OPCODE      = -7,
+    X9NMC_ERR_UNSUPPORTED_INTRINSIC   = -8,
+    X9NMC_ERR_MISSING_LINKED_FUNCTION = -9,
+    X9NMC_ERR_MISSING_REQUIRED_FC     = -10,
+    X9NMC_ERR_NIR_LOWERING_FAILED     = -11,
+    X9NMC_ERR_NIR_VALIDATION_FAILED   = -12,
+    X9NMC_ERR_BACKEND_COMPILE_FAILED  = -13,
+    X9NMC_ERR_BACKEND_UNAVAILABLE     = -14,
+    X9NMC_ERR_OUT_OF_MEMORY           = -15,
     /* Honest-unsupported on this line: raytracing, tessellation, mesh/object, imageblocks /
      * tile shaders, function pointers / visible function tables without a binding, ... */
-    X9NM_ERR_UNSUPPORTED_FEATURE     = -16,
-    X9NM_ERR_VERTEX_DESCRIPTOR       = -17, /* stage_in vs. vertex descriptor mismatch */
-    X9NM_ERR_ATTACHMENT_FORMAT       = -18, /* color output vs. MTLPixelFormat mismatch */
-    X9NM_ERR_RESOURCE_LIMIT          = -19, /* FAU / table / shared memory limits */
-    X9NM_ERR_CACHE_MISS              = -20, /* cache lookup only */
-    X9NM_ERR_IO                      = -21, /* cache / seed pack I/O */
-} X9nmStatus;
+    X9NMC_ERR_UNSUPPORTED_FEATURE     = -16,
+    X9NMC_ERR_VERTEX_DESCRIPTOR       = -17, /* stage_in vs. vertex descriptor mismatch */
+    X9NMC_ERR_ATTACHMENT_FORMAT       = -18, /* color output vs. MTLPixelFormat mismatch */
+    X9NMC_ERR_RESOURCE_LIMIT          = -19, /* FAU / table / shared memory limits */
+    X9NMC_ERR_CACHE_MISS              = -20, /* cache lookup only */
+    X9NMC_ERR_IO                      = -21, /* cache / seed pack I/O */
+    X9NMC_ERR_CACHE_CORRUPT           = -22, /* cache entry / seed pack failed validation */
+} X9nmcStatus;
+#define X9NMC_STATUS_MIN (-22)
 
-typedef enum X9nmStage {
-    X9NM_STAGE_VERTEX   = 0,
-    X9NM_STAGE_FRAGMENT = 1,
-    X9NM_STAGE_COMPUTE  = 2,
-} X9nmStage;
+typedef enum X9nmcStage {
+    X9NMC_STAGE_VERTEX   = 0,
+    X9NMC_STAGE_FRAGMENT = 1,
+    X9NMC_STAGE_COMPUTE  = 2,
+} X9nmcStage;
 
-enum X9nmCompileFlags {
-    X9NM_FLAG_CAPTURE_NIR     = 1u << 0, /* fill result.nir_text (frontend NIR + final NIR) */
-    X9NM_FLAG_CAPTURE_DISASM  = 1u << 1, /* fill result.disasm_text (Valhall disassembly) */
-    X9NM_FLAG_VERIFY_MTLB_SHA = 1u << 2, /* verify per-function SHA-256 in the MTLB */
-    X9NM_FLAG_NO_FP16         = 1u << 3, /* promote AIR half ALU to fp32 */
-    X9NM_FLAG_TIER2_ARGBUF    = 1u << 4, /* argument-buffer textures/samplers are 64-bit resource IDs
+enum X9nmcCompileFlags {
+    X9NMC_FLAG_CAPTURE_NIR     = 1u << 0, /* fill result.nir_text (frontend NIR + final NIR) */
+    X9NMC_FLAG_CAPTURE_DISASM  = 1u << 1, /* fill result.disasm_text (Valhall disassembly) */
+    X9NMC_FLAG_VERIFY_MTLB_SHA = 1u << 2, /* verify per-function SHA-256 in the MTLB */
+    X9NMC_FLAG_NO_FP16         = 1u << 3, /* promote AIR half ALU to fp32 */
+    X9NMC_FLAG_TIER2_ARGBUF    = 1u << 4, /* argument-buffer textures/samplers are 64-bit resource IDs
                                             (low 32 bits = TEXTURE/SAMPLER table index) */
-    X9NM_FLAG_NO_IDVS         = 1u << 5, /* force a non-IDVS vertex shader */
+    X9NMC_FLAG_NO_IDVS         = 1u << 5, /* force a non-IDVS vertex shader */
 };
 
 typedef struct X9nmFunctionConstant {
@@ -87,8 +90,8 @@ typedef struct X9nmVertexLayout {
 typedef struct X9nmVertexDescriptor {
     uint32_t            attribute_mask; /* bit a => attributes[a] valid */
     uint32_t            layout_mask;    /* bit n => layouts[n] valid */
-    X9nmVertexAttribute attributes[X9NM_MAX_VERTEX_ATTRIBS];
-    X9nmVertexLayout    layouts[X9NM_MAX_VERTEX_BUFFERS];
+    X9nmVertexAttribute attributes[X9NMC_MAX_VERTEX_ATTRIBS];
+    X9nmVertexLayout    layouts[X9NMC_MAX_VERTEX_BUFFERS];
 } X9nmVertexDescriptor;
 
 typedef struct X9nmLinkedFunction {
@@ -117,12 +120,12 @@ typedef struct X9nmCompileRequest {
     const X9nmVertexDescriptor *vertex_descriptor;
 
     /* Fragment stage render state (all part of the cache key). */
-    uint32_t color_formats[X9NM_MAX_COLOR_TARGETS]; /* MTLPixelFormat, 0 = no attachment */
+    uint32_t color_formats[X9NMC_MAX_COLOR_TARGETS]; /* MTLPixelFormat, 0 = no attachment */
     uint32_t depth_format;                          /* MTLPixelFormat */
     uint32_t stencil_format;                        /* MTLPixelFormat */
     uint32_t sample_count;                          /* rasterSampleCount, 0 treated as 1 */
 
-    uint32_t flags;                   /* X9nmCompileFlags */
+    uint32_t flags;                   /* X9nmcCompileFlags */
     uint32_t local_size_override[3];  /* compute: fixed threadsPerThreadgroup if non-zero */
 
     const X9nmLinkedFunction *linked_functions;     /* MTLLinkedFunctions */
@@ -136,30 +139,35 @@ typedef struct X9nmCompileRequest {
 
 /* ---------------------------------------------------------------- reflection ---- */
 
-typedef enum X9nmBindingKind {
-    X9NM_BIND_BUFFER_DEVICE      = 1,
-    X9NM_BIND_BUFFER_CONSTANT    = 2,
-    X9NM_BIND_BUFFER_THREADGROUP = 3,
-    X9NM_BIND_TEXTURE            = 4,
-    X9NM_BIND_SAMPLER            = 5,
-    X9NM_BIND_INLINE_SAMPLER     = 6,
-    X9NM_BIND_FRAMEBUFFER_FETCH  = 7,
-    X9NM_BIND_ARGUMENT_BUFFER    = 8,
-    X9NM_BIND_VISIBLE_FN_TABLE   = 9,
-    X9NM_BIND_VERTEX_BUFFER      = 10, /* buffer read by vertex pulling */
-} X9nmBindingKind;
+typedef enum X9nmcBindingKind {
+    X9NMC_BIND_BUFFER_DEVICE      = 1,
+    X9NMC_BIND_BUFFER_CONSTANT    = 2,
+    X9NMC_BIND_BUFFER_THREADGROUP = 3,
+    X9NMC_BIND_TEXTURE            = 4,
+    X9NMC_BIND_SAMPLER            = 5,
+    X9NMC_BIND_INLINE_SAMPLER     = 6,
+    X9NMC_BIND_FRAMEBUFFER_FETCH  = 7,
+    X9NMC_BIND_ARGUMENT_BUFFER    = 8,
+    X9NMC_BIND_VISIBLE_FN_TABLE   = 9,
+    X9NMC_BIND_VERTEX_BUFFER      = 10, /* buffer read by vertex pulling */
+    X9NMC_BIND_DUMMY_SAMPLER      = 11, /* any valid sampler at SAMPLER entry 32: Valhall TEX needs a sampler
+                                           even for read()/get_width()/... (metal_index = UINT32_MAX) */
+} X9nmcBindingKind;
 
-typedef enum X9nmLocationKind {
-    X9NM_LOC_NONE          = 0,
-    X9NM_LOC_FAU_ADDRESS   = 1, /* 64-bit address at fau_offset (8*b); length at fau_len_offset */
-    X9NM_LOC_TEXTURE_TABLE = 2, /* table = texture_table, index = table_index */
-    X9NM_LOC_SAMPLER_TABLE = 3, /* table = sampler_table, index = table_index */
-    X9NM_LOC_TILE_BUFFER   = 4, /* framebuffer fetch of render target table_index */
-    X9NM_LOC_SHARED        = 5, /* threadgroup memory (WLS) */
-} X9nmLocationKind;
+typedef enum X9nmcLocationKind {
+    X9NMC_LOC_NONE          = 0,
+    X9NMC_LOC_FAU_ADDRESS   = 1, /* 64-bit address at fau_offset (8*b); length at fau_len_offset */
+    X9NMC_LOC_TEXTURE_TABLE = 2, /* table = texture_table, index = table_index */
+    X9NMC_LOC_SAMPLER_TABLE = 3, /* table = sampler_table, index = table_index */
+    X9NMC_LOC_TILE_BUFFER   = 4, /* framebuffer fetch of render target table_index */
+    X9NMC_LOC_SHARED        = 5, /* threadgroup memory (WLS): table_index = byte offset in WLS;
+                                    buffer_size = 0 for a [[threadgroup(N)]] sized at dispatch.  The
+                                    driver allocates wls_size + the dispatch length of the last
+                                    dynamic slot (earlier dynamic slots have a fixed 4096 B stride). */
+} X9nmcLocationKind;
 
 typedef struct X9nmBinding {
-    uint32_t kind;          /* X9nmBindingKind */
+    uint32_t kind;          /* X9nmcBindingKind */
     uint32_t metal_index;   /* [[buffer(n)]] / [[texture(n)]] / [[sampler(n)]] / [[id(n)]] */
     uint32_t parent_buffer; /* argument buffer [[buffer(b)]] for argbuf fields, else UINT32_MAX */
     uint32_t access;        /* 1 read, 2 write */
@@ -168,7 +176,7 @@ typedef struct X9nmBinding {
     uint32_t tex_array;
     uint32_t type_size;
     uint32_t buffer_size;
-    uint32_t location;      /* X9nmLocationKind */
+    uint32_t location;      /* X9nmcLocationKind */
     uint32_t table;         /* resource table for TEXTURE/SAMPLER locations */
     uint32_t table_index;
     uint32_t fau_offset;    /* bytes, FAU_ADDRESS */
@@ -177,7 +185,7 @@ typedef struct X9nmBinding {
 } X9nmBinding;
 
 typedef struct X9nmSysval {
-    uint32_t id;          /* internal sysval id (stable within X9NM_ABI_VERSION) */
+    uint32_t id;          /* internal sysval id (stable within X9NMC_ABI_VERSION) */
     uint32_t fau_offset;  /* bytes */
     uint32_t size;        /* bytes */
     char     name[32];    /* "num_workgroups", "workgroup_size", "base_instance", ... */
@@ -222,43 +230,43 @@ typedef struct X9nmFuncConstInfo {
     char     name[64];
 } X9nmFuncConstInfo;
 
-enum X9nmReflectionFlags {
-    X9NM_REFL_CAN_DISCARD          = 1u << 0,
-    X9NM_REFL_WRITES_DEPTH         = 1u << 1,
-    X9NM_REFL_WRITES_STENCIL       = 1u << 2,
-    X9NM_REFL_WRITES_SAMPLE_MASK   = 1u << 3,
-    X9NM_REFL_READS_FRAG_COORD     = 1u << 4,
-    X9NM_REFL_READS_FACE           = 1u << 5,
-    X9NM_REFL_READS_POINT_COORD    = 1u << 6,
-    X9NM_REFL_READS_PRIMITIVE_ID   = 1u << 7,
-    X9NM_REFL_SAMPLE_SHADING       = 1u << 8,
-    X9NM_REFL_EARLY_FRAGMENT_TESTS = 1u << 9,
-    X9NM_REFL_CAN_EARLY_Z          = 1u << 10,
-    X9NM_REFL_CAN_FPK              = 1u << 11,
-    X9NM_REFL_CONTAINS_BARRIER     = 1u << 12,
-    X9NM_REFL_WRITES_GLOBAL        = 1u << 13,
-    X9NM_REFL_SIDE_EFFECTS         = 1u << 14,
-    X9NM_REFL_USES_FB_FETCH        = 1u << 15,
-    X9NM_REFL_IDVS                 = 1u << 16,
-    X9NM_REFL_IDVS_SECONDARY       = 1u << 17,
-    X9NM_REFL_WRITES_POINT_SIZE    = 1u << 18,
-    X9NM_REFL_ALLOW_MERGE_WG       = 1u << 19,
-    X9NM_REFL_USES_LD_VAR          = 1u << 20, /* FS needs varying attribute descriptors */
-    X9NM_REFL_USES_FLAT_SHADING    = 1u << 21,
-    X9NM_REFL_UNTYPED_COLOR_OUT    = 1u << 22,
-    X9NM_REFL_USES_FP16            = 1u << 23,
-    X9NM_REFL_USES_SUBGROUPS       = 1u << 24,
-    X9NM_REFL_WG_SIZE_VARIABLE     = 1u << 25, /* threadsPerThreadgroup supplied at dispatch */
-    X9NM_REFL_NEEDS_EXT_FIFO       = 1u << 26,
-    X9NM_REFL_FTZ_FP16             = 1u << 27,
-    X9NM_REFL_FTZ_FP32             = 1u << 28,
+enum X9nmcReflectionFlags {
+    X9NMC_REFL_CAN_DISCARD          = 1u << 0,
+    X9NMC_REFL_WRITES_DEPTH         = 1u << 1,
+    X9NMC_REFL_WRITES_STENCIL       = 1u << 2,
+    X9NMC_REFL_WRITES_SAMPLE_MASK   = 1u << 3,
+    X9NMC_REFL_READS_FRAG_COORD     = 1u << 4,
+    X9NMC_REFL_READS_FACE           = 1u << 5,
+    X9NMC_REFL_READS_POINT_COORD    = 1u << 6,
+    X9NMC_REFL_READS_PRIMITIVE_ID   = 1u << 7,
+    X9NMC_REFL_SAMPLE_SHADING       = 1u << 8,
+    X9NMC_REFL_EARLY_FRAGMENT_TESTS = 1u << 9,
+    X9NMC_REFL_CAN_EARLY_Z          = 1u << 10,
+    X9NMC_REFL_CAN_FPK              = 1u << 11,
+    X9NMC_REFL_CONTAINS_BARRIER     = 1u << 12,
+    X9NMC_REFL_WRITES_GLOBAL        = 1u << 13,
+    X9NMC_REFL_SIDE_EFFECTS         = 1u << 14,
+    X9NMC_REFL_USES_FB_FETCH        = 1u << 15,
+    X9NMC_REFL_IDVS                 = 1u << 16,
+    X9NMC_REFL_IDVS_SECONDARY       = 1u << 17,
+    X9NMC_REFL_WRITES_POINT_SIZE    = 1u << 18,
+    X9NMC_REFL_ALLOW_MERGE_WG       = 1u << 19,
+    X9NMC_REFL_USES_LD_VAR          = 1u << 20, /* FS needs varying attribute descriptors */
+    X9NMC_REFL_USES_FLAT_SHADING    = 1u << 21,
+    X9NMC_REFL_UNTYPED_COLOR_OUT    = 1u << 22,
+    X9NMC_REFL_USES_FP16            = 1u << 23,
+    X9NMC_REFL_USES_SUBGROUPS       = 1u << 24,
+    X9NMC_REFL_WG_SIZE_VARIABLE     = 1u << 25, /* threadsPerThreadgroup supplied at dispatch */
+    X9NMC_REFL_NEEDS_EXT_FIFO       = 1u << 26,
+    X9NMC_REFL_FTZ_FP16             = 1u << 27,
+    X9NMC_REFL_FTZ_FP32             = 1u << 28,
 };
 
 typedef struct X9nmReflection {
     uint64_t gpu_id;
     uint32_t arch;
-    uint32_t stage;               /* X9nmStage */
-    uint32_t flags;               /* X9nmReflectionFlags */
+    uint32_t stage;               /* X9nmcStage */
+    uint32_t flags;               /* X9nmcReflectionFlags */
     uint32_t binary_size;
     uint8_t  binary_sha256[32];
 
@@ -282,7 +290,7 @@ typedef struct X9nmReflection {
     uint32_t fb_fetch_mask;
     uint32_t outputs_read;
     uint32_t depth_format, stencil_format, sample_count;
-    X9nmColorOutput color[X9NM_MAX_COLOR_TARGETS];
+    X9nmColorOutput color[X9NMC_MAX_COLOR_TARGETS];
 
     /* FAU / push uniforms */
     uint32_t fau_words;            /* total 32-bit FAU words the driver must provide */
@@ -306,7 +314,7 @@ typedef struct X9nmReflection {
 } X9nmReflection;
 
 typedef struct X9nmCompileResult {
-    X9nmStatus     status;
+    X9nmcStatus     status;
     char          *error_detail;     /* UTF-8, set on error (and for warnings on success) */
     uint8_t       *binary;
     size_t         binary_size;
@@ -320,13 +328,13 @@ typedef struct X9nmCompileResult {
 typedef struct X9nmCompiler X9nmCompiler;
 
 const char *x9nm_compiler_revision(void);
-X9nmStatus  x9nm_compiler_create(uint64_t gpu_id, X9nmCompiler **out);
+X9nmcStatus  x9nm_compiler_create(uint64_t gpu_id, X9nmCompiler **out);
 void        x9nm_compiler_destroy(X9nmCompiler *c);
 
 /* Compile one function.  result is always initialized; free with x9nm_result_free. */
-X9nmStatus  x9nm_compile(X9nmCompiler *c, const X9nmCompileRequest *req, X9nmCompileResult *result);
+X9nmcStatus  x9nm_compile(X9nmCompiler *c, const X9nmCompileRequest *req, X9nmCompileResult *result);
 void        x9nm_result_free(X9nmCompileResult *result);
-const char *x9nm_status_string(X9nmStatus st);
+const char *x9nm_status_string(X9nmcStatus st);
 
 /* Disassemble a Mali v14 binary (Panfrost disassembler).  Caller frees with free(). */
 char       *x9nm_disassemble(const uint8_t *binary, size_t size, int verbose);
@@ -345,25 +353,107 @@ typedef struct X9nmCacheConfig {
 
 typedef struct X9nmCacheKey { uint8_t bytes[32]; } X9nmCacheKey;
 
-typedef enum X9nmCacheSource {
-    X9NM_CACHE_NONE = 0, X9NM_CACHE_USER = 1, X9NM_CACHE_SYSTEM = 2, X9NM_CACHE_SEED_PACK = 3, X9NM_CACHE_COMPILED = 4,
-} X9nmCacheSource;
+typedef enum X9nmcCacheSource {
+    X9NMC_CACHE_NONE = 0, X9NMC_CACHE_USER = 1, X9NMC_CACHE_SYSTEM = 2, X9NMC_CACHE_SEED_PACK = 3, X9NMC_CACHE_COMPILED = 4,
+} X9nmcCacheSource;
 
-X9nmStatus x9nm_cache_open(const X9nmCacheConfig *cfg, X9nmCache **out);
+X9nmcStatus x9nm_cache_open(const X9nmCacheConfig *cfg, X9nmCache **out);
 void       x9nm_cache_close(X9nmCache *cache);
-X9nmStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key);
-X9nmStatus x9nm_cache_lookup(X9nmCache *cache, const X9nmCacheKey *key, X9nmCompileResult *result,
-                             X9nmCacheSource *out_source);
-X9nmStatus x9nm_cache_store(X9nmCache *cache, const X9nmCacheKey *key, const X9nmCompileResult *result);
+X9nmcStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key);
+X9nmcStatus x9nm_cache_lookup(X9nmCache *cache, const X9nmCacheKey *key, X9nmCompileResult *result,
+                             X9nmcCacheSource *out_source);
+X9nmcStatus x9nm_cache_store(X9nmCache *cache, const X9nmCacheKey *key, const X9nmCompileResult *result);
 /* lookup -> compile on miss -> store.  out_source may be NULL. */
-X9nmStatus x9nm_compile_cached(X9nmCompiler *c, X9nmCache *cache, const X9nmCompileRequest *req,
-                               X9nmCompileResult *result, X9nmCacheSource *out_source);
+X9nmcStatus x9nm_compile_cached(X9nmCompiler *c, X9nmCache *cache, const X9nmCompileRequest *req,
+                               X9nmCompileResult *result, X9nmcCacheSource *out_source);
 
-/* Seed packs: write every cache entry file found under src_dir into one NMAIRPK1 pack. */
-X9nmStatus x9nm_seed_pack_build_from_dir(const char *src_dir, const char *pack_path, uint32_t *out_entries);
+/* Seed packs: write every cache entry file found under src_dir into one NMAIRPK1 pack
+ * (written atomically: temp file + fsync + rename).  Invalid entry files are skipped and counted
+ * in out_skipped (may be NULL). */
+X9nmcStatus x9nm_seed_pack_build_from_dir(const char *src_dir, const char *pack_path, uint32_t *out_entries);
+X9nmcStatus x9nm_seed_pack_build_from_dir_ex(const char *src_dir, const char *pack_path, uint32_t *out_entries,
+                                             uint32_t *out_skipped);
+/* Number of entries in a pack (validates the header and the sorted index). */
+X9nmcStatus x9nm_seed_pack_count(const char *pack_path, uint32_t *out_entries);
+/* 64 lowercase hex chars + NUL. */
+void        x9nm_cache_key_hex(const X9nmCacheKey *key, char out_hex[65]);
+
+/* --------------------------------------------------------------- metallib info ---- */
+typedef struct X9nmcFunctionInfo {
+    char     name[256];
+    uint32_t stage;          /* X9NMC_STAGE_* or X9NMC_STAGE_OTHER (visible / kernel helpers / tile ...) */
+    uint32_t air_major, air_minor, lang_major, lang_minor;
+    uint64_t bitcode_size;
+    uint8_t  sha256[32];     /* MTLB per-function hash */
+} X9nmcFunctionInfo;
+#define X9NMC_STAGE_OTHER 255u
+
+/* Lists every function of a metallib (or the entry points of raw / wrapped AIR bitcode).
+ * *out is malloc'ed; free with x9nm_free(). */
+X9nmcStatus x9nm_metallib_list_functions(const uint8_t *bytes, size_t size, X9nmcFunctionInfo **out,
+                                         uint32_t *out_count);
+/* Function constants declared by one function (name, index, type, required). */
+X9nmcStatus x9nm_metallib_list_function_constants(const uint8_t *bytes, size_t size, const char *function_name,
+                                                  X9nmFuncConstInfo **out, uint32_t *out_count);
+void        x9nm_free(void *p);
+
+/* ---------------------------------------------------------------- meta shaders ---- */
+/* Blit / fill / copy / mipmap compute shaders built straight from NIR (contract section 4).
+ * Parameters live in the FAU area at byte X9NMC_META_FAU_BASE (64 bytes):
+ *   FILL_BUFFER            u64 dst_va; u64 bytes; u32 pattern; u32 pad
+ *   COPY_BUFFER            u64 src_va; u64 dst_va; u64 bytes
+ *   COPY_BUFFER_TO_IMAGE   u64 buffer_va; u32 bytes_per_row; u32 bytes_per_image; u32 origin[3]; u32 size[3]
+ *   COPY_IMAGE_TO_BUFFER   same layout; source = TEXTURE 0, destination buffer
+ *   COPY_IMAGE             u32 src_origin[3]; u32 dst_origin[3]; u32 size[3]
+ *   DOWNSAMPLE_IMAGE       u32 dst_size[3]; u32 src_level; u32 dst_level
+ * Images: source = TEXTURE table entry 0 (+ SAMPLER 0 for DOWNSAMPLE), destination image =
+ * TEXTURE table entry 1 (written through LEA_TEX; BUFFER_TO_IMAGE has no source image).
+ * The reflection (bindings / texture_count / sampler_count / local_size) states exactly that.
+ * Workgroup: 64x1x1 for buffer kinds, 8x8x1 for image kinds; grid = ceil(extent / workgroup);
+ * every invocation bound-checks.  For array textures z (or the layer) is the third grid axis. */
+#define X9NMC_META_FAU_BASE 576u
+typedef enum X9nmcMetaKind {
+    X9NMC_META_FILL_BUFFER          = 1,
+    X9NMC_META_COPY_BUFFER          = 2,
+    X9NMC_META_COPY_BUFFER_TO_IMAGE = 3,
+    X9NMC_META_COPY_IMAGE_TO_BUFFER = 4,
+    X9NMC_META_COPY_IMAGE           = 5,
+    X9NMC_META_DOWNSAMPLE_IMAGE     = 6, /* mip level n-1 -> n, linear filter, 2x2 box for integer formats */
+} X9nmcMetaKind;
+enum X9nmcMetaFlags {
+    X9NMC_META_FLAG_NONE = 0,
+};
+typedef struct X9nmcMetaKey {
+    uint32_t kind;          /* X9nmcMetaKind */
+    uint32_t pixel_format;  /* MTLPixelFormat (image kinds) or 0 */
+    uint32_t dim;           /* 1, 2, 3, 4 = 2D array (image kinds); ignored for buffer kinds */
+    uint32_t flags;         /* X9nmcMetaFlags */
+} X9nmcMetaKey;
+X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result);
+
+/* --------------------------------------------------------- fallback accounting ---- */
+/* Process-wide counters (atomic).  Every x9nm_compile / x9nm_compile_cached / x9nm_compile_meta
+ * call is counted once under its final status, so the frontend can report the per-shader
+ * fallback rate and reasons (Phase 3 acceptance: < 1 %). */
+typedef struct X9nmcCompileStats {
+    uint64_t requests;            /* compile calls (cached or not, meta included) */
+    uint64_t compiled_ok;         /* backend compiles that succeeded */
+    uint64_t failed;              /* calls that ended with a non-OK status */
+    uint64_t by_status[32];       /* index = -status (0 = OK) */
+    uint64_t cache_hits[5];       /* index = X9nmcCacheSource (USER, SYSTEM, SEED_PACK) */
+    uint64_t cache_misses;
+    uint64_t cache_store_failures;
+    uint64_t meta_compiles;
+    uint64_t compile_ns;          /* wall time spent in the backend (successful + failed) */
+} X9nmcCompileStats;
+void        x9nm_compile_stats(X9nmcCompileStats *out);
+void        x9nm_compile_stats_reset(void);
+/* Stable machine-readable token for a status ("ok", "unsupported_feature", ...): use it as the
+ * fallback-reason key.  x9nm_status_string() is the human text. */
+const char *x9nm_status_name(X9nmcStatus st);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif /* X9NM_COMPILER_H */
+#endif /* X9NMC_COMPILER_H */

@@ -1,1 +1,802 @@
-// placeholder
+// SPDX-License-Identifier: MIT
+// Format-v3 on-disk shader cache + NMAIRPK1 seed packs for the NativeMetal V2 Mali compiler.
+//
+// Lookup order: per-user dir (writable), read-only system dir, seed packs.  Writes go to the
+// per-user dir only: unique temp file in the target directory + fsync + rename + directory fsync,
+// so a reader never sees a torn entry.  Every entry carries its key, the compiler revision and a
+// SHA-256 of its payload; anything that fails validation is a miss (and is unlinked when it sits
+// in the per-user dir).
+//
+// Entry file  <dir>/v3/<hex[0:2]>/<hex>.x9nc :
+//   0   char[8] "X9NMCv3\0"
+//   8   u32 format_version (3)        12  u32 X9NMC_ABI_VERSION
+//   16  u64 gpu_id                    24  u32 payload_bytes          28 u32 reserved (0)
+//   32  u8[32] cache key              64  u8[32] SHA-256(payload)
+//   96  u8[32] reserved (0)
+//   128 payload: lstr revision, reflection scalars, tables, binary, varying layout blob
+// Seed pack (NativeMetal NMAIRPK1 layout, entry blobs are the v3 entry files above):
+//   0   char[8] "NMAIRPK1"   8 u32 count   12 u32 reserved (0)
+//   16  count x { u8 key[32]; u64 offset; u64 size }   sorted by key (memcmp), unique
+//   ... blobs (16-byte aligned)
+#include "x9nm_compiler.h"
+#include "x9nm_internal.hpp"
+#include "air_to_nir_internal.hpp"
+#include "air_to_nir/mtlb_parser.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <vector>
+
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <unistd.h>
+
+namespace {
+
+constexpr char kEntryMagic[8] = {'X', '9', 'N', 'M', 'C', 'v', '3', 0};
+constexpr uint32_t kFormatVersion = 3u;
+constexpr size_t kHeaderBytes = 128u;
+constexpr size_t kMaxEntryBytes = 64u * 1024u * 1024u;
+constexpr size_t kPackHeaderBytes = 16u;
+constexpr size_t kPackEntryBytes = 48u;
+constexpr uint32_t kPackMaxEntries = 1u << 20;
+constexpr uint64_t kPackMaxFileBytes = 512ull * 1024u * 1024u;
+constexpr const char *kEntrySuffix = ".x9nc";
+// Bump when the key derivation changes (independent of the compiler revision).
+constexpr uint32_t kKeySchema = 3u;
+
+std::atomic<uint64_t> g_tmp_seq{1};
+
+// ------------------------------------------------------------------ byte writer/reader ----
+struct W {
+    std::vector<uint8_t> b;
+    void u8(uint8_t v) { b.push_back(v); }
+    void u32(uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i))); }
+    void i32(int32_t v) { uint32_t u; std::memcpy(&u, &v, 4); u32(u); }
+    void u64(uint64_t v) { u32(static_cast<uint32_t>(v)); u32(static_cast<uint32_t>(v >> 32)); }
+    void f32(float v) { uint32_t u; std::memcpy(&u, &v, 4); u32(u); }
+    void bytes(const void *p, size_t n) { if (n) { auto *s = static_cast<const uint8_t *>(p); b.insert(b.end(), s, s + n); } }
+    void lstr(const std::string &s) { u32(static_cast<uint32_t>(s.size())); bytes(s.data(), s.size()); }
+    void cstr(const char *s) { lstr(s ? std::string(s) : std::string()); }
+    void fixed(const char *s, size_t cap) {
+        std::vector<uint8_t> tmp(cap, 0);
+        const size_t n = strnlen(s, cap ? cap - 1 : 0);
+        std::memcpy(tmp.data(), s, n);
+        bytes(tmp.data(), cap);
+    }
+};
+
+struct R {
+    const uint8_t *p;
+    size_t n, pos = 0;
+    bool ok = true;
+    bool need(size_t k) { if (!ok || n - pos < k || pos > n) { ok = false; return false; } return true; }
+    uint32_t u32() { if (!need(4)) return 0; uint32_t v = 0; for (int i = 0; i < 4; ++i) v |= uint32_t(p[pos + i]) << (8 * i); pos += 4; return v; }
+    int32_t i32() { uint32_t u = u32(); int32_t v; std::memcpy(&v, &u, 4); return v; }
+    uint64_t u64() { uint64_t lo = u32(); uint64_t hi = u32(); return lo | (hi << 32); }
+    float f32() { uint32_t u = u32(); float f; std::memcpy(&f, &u, 4); return f; }
+    void bytes(void *dst, size_t k) { if (!need(k)) return; std::memcpy(dst, p + pos, k); pos += k; }
+    std::string lstr() { uint32_t k = u32(); if (k > (1u << 24) || !need(k)) { ok = false; return {}; } std::string s(reinterpret_cast<const char *>(p + pos), k); pos += k; return s; }
+    void fixed(char *dst, size_t cap) { bytes(dst, cap); if (cap) dst[cap - 1] = 0; }
+};
+
+uint32_t rd_le32(const uint8_t *p) { return uint32_t(p[0]) | uint32_t(p[1]) << 8 | uint32_t(p[2]) << 16 | uint32_t(p[3]) << 24; }
+uint64_t rd_le64(const uint8_t *p) { return uint64_t(rd_le32(p)) | uint64_t(rd_le32(p + 4)) << 32; }
+
+void sha256(const void *p, size_t n, uint8_t out[32]) {
+    nm::air::sha256_bytes(static_cast<const uint8_t *>(p), n, out);
+}
+
+std::string hex_of(const uint8_t *k, size_t n) {
+    static const char *d = "0123456789abcdef";
+    std::string s(n * 2, '0');
+    for (size_t i = 0; i < n; ++i) { s[2 * i] = d[k[i] >> 4]; s[2 * i + 1] = d[k[i] & 15]; }
+    return s;
+}
+
+// ------------------------------------------------------------------------ filesystem ----
+bool mkdir_p(const std::string &path) {
+    if (path.empty()) return false;
+    std::string cur;
+    size_t i = 0;
+    if (path[0] == '/') { cur = "/"; i = 1; }
+    while (i <= path.size()) {
+        size_t j = path.find('/', i);
+        if (j == std::string::npos) j = path.size();
+        if (j > i) {
+            cur += path.substr(i, j - i);
+            if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) return false;
+            struct stat st{};
+            if (::stat(cur.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            cur += '/';
+        }
+        i = j + 1;
+    }
+    return true;
+}
+
+bool write_all(int fd, const uint8_t *p, size_t n) {
+    while (n) {
+        const ssize_t w = ::write(fd, p, n);
+        if (w < 0) { if (errno == EINTR) continue; return false; }
+        p += w; n -= static_cast<size_t>(w);
+    }
+    return true;
+}
+
+bool fsync_dir(const std::string &dir) {
+    const int fd = ::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool ok = ::fsync(fd) == 0 || errno == EINVAL;
+    ::close(fd);
+    return ok;
+}
+
+// temp file in the same directory + fsync + rename + directory fsync
+bool atomic_write(const std::string &path, const std::vector<uint8_t> &data) {
+    const size_t slash = path.rfind('/');
+    const std::string dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash);
+    const std::string base = slash == std::string::npos ? path : path.substr(slash + 1);
+    char tmpname[512];
+    std::snprintf(tmpname, sizeof(tmpname), "%s/.%s.tmp.%ld.%llu", dir.c_str(), base.c_str(),
+                  static_cast<long>(::getpid()), static_cast<unsigned long long>(g_tmp_seq.fetch_add(1)));
+    const int fd = ::open(tmpname, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    bool ok = write_all(fd, data.data(), data.size()) && ::fsync(fd) == 0;
+    ok = (::close(fd) == 0) && ok;
+    if (!ok || ::rename(tmpname, path.c_str()) != 0) {
+        ::unlink(tmpname);
+        return false;
+    }
+    fsync_dir(dir);
+    return true;
+}
+
+bool read_file(const std::string &path, std::vector<uint8_t> &out, size_t max_bytes) {
+    const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st{};
+    if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
+        static_cast<uint64_t>(st.st_size) > max_bytes) {
+        ::close(fd);
+        return false;
+    }
+    out.resize(static_cast<size_t>(st.st_size));
+    size_t got = 0;
+    while (got < out.size()) {
+        const ssize_t r = ::read(fd, out.data() + got, out.size() - got);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
+        got += static_cast<size_t>(r);
+    }
+    ::close(fd);
+    if (got != out.size()) return false;
+    return true;
+}
+
+bool pread_all(int fd, uint8_t *dst, size_t n, uint64_t off) {
+    while (n) {
+        const ssize_t r = ::pread(fd, dst, n, static_cast<off_t>(off));
+        if (r < 0) { if (errno == EINTR) continue; return false; }
+        if (r == 0) return false;
+        dst += r; n -= static_cast<size_t>(r); off += static_cast<uint64_t>(r);
+    }
+    return true;
+}
+
+std::string entry_path(const std::string &dir, const X9nmCacheKey &k) {
+    const std::string hx = hex_of(k.bytes, 32);
+    return dir + "/v3/" + hx.substr(0, 2) + "/" + hx + kEntrySuffix;
+}
+
+// ----------------------------------------------------------------- (de)serialization ----
+template <typename T>
+bool dup_array(const std::vector<T> &v, T **out) {
+    *out = nullptr;
+    if (v.empty()) return true;
+    *out = static_cast<T *>(std::calloc(v.size(), sizeof(T)));
+    if (!*out) return false;
+    std::memcpy(*out, v.data(), v.size() * sizeof(T));
+    return true;
+}
+
+void put_reflection(W &w, const X9nmReflection &r) {
+    w.u64(r.gpu_id); w.u32(r.arch); w.u32(r.stage); w.u32(r.flags); w.u32(r.binary_size);
+    w.bytes(r.binary_sha256, 32);
+    w.u32(r.work_reg_count); w.u32(r.tls_size); w.u32(r.wls_size);
+    for (int i = 0; i < 3; ++i) w.u32(r.local_size[i]);
+    w.u32(r.subgroup_size); w.u64(r.preload);
+    w.u32(r.secondary_offset); w.u32(r.secondary_work_reg_count); w.u64(r.secondary_preload);
+    w.u32(r.no_psiz_offset); w.u32(r.vertex_attribs_used); w.u32(r.vertex_buffers_used); w.u32(r.varying_generic_size);
+    w.u32(r.fb_fetch_mask); w.u32(r.outputs_read); w.u32(r.depth_format); w.u32(r.stencil_format); w.u32(r.sample_count);
+    for (const X9nmColorOutput &c : r.color) { w.u32(c.written); w.u32(c.alu_type); w.u32(c.ncomps); w.u32(c.format); }
+    w.u32(r.fau_words); w.u32(r.buffer_addr_mask); w.u32(r.buffer_len_mask); w.u32(r.fau_const_offset);
+    w.u32(r.fau_const_count);
+    for (uint32_t i = 0; i < r.fau_const_count; ++i) w.u32(r.fau_consts[i]);
+    w.u32(r.texture_table); w.u32(r.sampler_table); w.u32(r.texture_count); w.u32(r.sampler_count);
+    w.u32(r.binding_count);
+    for (uint32_t i = 0; i < r.binding_count; ++i) {
+        const X9nmBinding &b = r.bindings[i];
+        w.u32(b.kind); w.u32(b.metal_index); w.u32(b.parent_buffer); w.u32(b.access); w.u32(b.address_space);
+        w.u32(b.tex_dim); w.u32(b.tex_array); w.u32(b.type_size); w.u32(b.buffer_size); w.u32(b.location);
+        w.u32(b.table); w.u32(b.table_index); w.u32(b.fau_offset); w.u32(b.fau_len_offset);
+        w.fixed(b.name, sizeof(b.name));
+    }
+    w.u32(r.sysval_count);
+    for (uint32_t i = 0; i < r.sysval_count; ++i) {
+        const X9nmSysval &s = r.sysvals[i];
+        w.u32(s.id); w.u32(s.fau_offset); w.u32(s.size); w.fixed(s.name, sizeof(s.name));
+    }
+    w.u32(r.varying_count);
+    for (uint32_t i = 0; i < r.varying_count; ++i) {
+        const X9nmVarying &v = r.varyings[i];
+        w.u32(v.slot); w.u32(v.metal_location); w.u32(v.format); w.u32(v.alu_type); w.u32(v.ncomps);
+        w.u32(v.section); w.i32(v.offset); w.u32(v.interp); w.fixed(v.name, sizeof(v.name));
+    }
+    w.u32(r.inline_sampler_count);
+    for (uint32_t i = 0; i < r.inline_sampler_count; ++i) {
+        const X9nmInlineSampler &s = r.inline_samplers[i];
+        w.u32(s.sampler_table_index); w.u32(s.address_s); w.u32(s.address_t); w.u32(s.address_r);
+        w.u32(s.mag_filter); w.u32(s.min_filter); w.u32(s.mip_filter); w.u32(s.unnormalized_coords);
+        w.u32(s.compare_func); w.u32(s.max_anisotropy); w.u32(s.border_color); w.f32(s.lod_min); w.f32(s.lod_max);
+        w.u64(s.raw_state[0]); w.u64(s.raw_state[1]);
+    }
+    w.u32(r.func_constant_count);
+    for (uint32_t i = 0; i < r.func_constant_count; ++i) {
+        const X9nmFuncConstInfo &f = r.func_constants[i];
+        w.u32(f.index); w.u32(f.type); w.u32(f.required); w.u32(f.specialized); w.fixed(f.name, sizeof(f.name));
+    }
+}
+
+bool get_reflection(R &rd, X9nmReflection &r) {
+    r.gpu_id = rd.u64(); r.arch = rd.u32(); r.stage = rd.u32(); r.flags = rd.u32(); r.binary_size = rd.u32();
+    rd.bytes(r.binary_sha256, 32);
+    r.work_reg_count = rd.u32(); r.tls_size = rd.u32(); r.wls_size = rd.u32();
+    for (int i = 0; i < 3; ++i) r.local_size[i] = rd.u32();
+    r.subgroup_size = rd.u32(); r.preload = rd.u64();
+    r.secondary_offset = rd.u32(); r.secondary_work_reg_count = rd.u32(); r.secondary_preload = rd.u64();
+    r.no_psiz_offset = rd.u32(); r.vertex_attribs_used = rd.u32(); r.vertex_buffers_used = rd.u32();
+    r.varying_generic_size = rd.u32();
+    r.fb_fetch_mask = rd.u32(); r.outputs_read = rd.u32(); r.depth_format = rd.u32(); r.stencil_format = rd.u32();
+    r.sample_count = rd.u32();
+    for (X9nmColorOutput &c : r.color) { c.written = rd.u32(); c.alu_type = rd.u32(); c.ncomps = rd.u32(); c.format = rd.u32(); }
+    r.fau_words = rd.u32(); r.buffer_addr_mask = rd.u32(); r.buffer_len_mask = rd.u32(); r.fau_const_offset = rd.u32();
+    const uint32_t nconst = rd.u32();
+    if (!rd.ok || nconst > 4096u) return false;
+    std::vector<uint32_t> consts(nconst);
+    for (auto &c : consts) c = rd.u32();
+    r.texture_table = rd.u32(); r.sampler_table = rd.u32(); r.texture_count = rd.u32(); r.sampler_count = rd.u32();
+
+    const uint32_t nb = rd.u32();
+    if (!rd.ok || nb > 4096u) return false;
+    std::vector<X9nmBinding> binds(nb);
+    for (X9nmBinding &b : binds) {
+        b.kind = rd.u32(); b.metal_index = rd.u32(); b.parent_buffer = rd.u32(); b.access = rd.u32();
+        b.address_space = rd.u32(); b.tex_dim = rd.u32(); b.tex_array = rd.u32(); b.type_size = rd.u32();
+        b.buffer_size = rd.u32(); b.location = rd.u32(); b.table = rd.u32(); b.table_index = rd.u32();
+        b.fau_offset = rd.u32(); b.fau_len_offset = rd.u32(); rd.fixed(b.name, sizeof(b.name));
+    }
+    const uint32_t ns = rd.u32();
+    if (!rd.ok || ns > 256u) return false;
+    std::vector<X9nmSysval> svs(ns);
+    for (X9nmSysval &s : svs) { s.id = rd.u32(); s.fau_offset = rd.u32(); s.size = rd.u32(); rd.fixed(s.name, sizeof(s.name)); }
+    const uint32_t nv = rd.u32();
+    if (!rd.ok || nv > 1024u) return false;
+    std::vector<X9nmVarying> vars(nv);
+    for (X9nmVarying &v : vars) {
+        v.slot = rd.u32(); v.metal_location = rd.u32(); v.format = rd.u32(); v.alu_type = rd.u32(); v.ncomps = rd.u32();
+        v.section = rd.u32(); v.offset = rd.i32(); v.interp = rd.u32(); rd.fixed(v.name, sizeof(v.name));
+    }
+    const uint32_t ni = rd.u32();
+    if (!rd.ok || ni > 256u) return false;
+    std::vector<X9nmInlineSampler> ism(ni);
+    for (X9nmInlineSampler &s : ism) {
+        s.sampler_table_index = rd.u32(); s.address_s = rd.u32(); s.address_t = rd.u32(); s.address_r = rd.u32();
+        s.mag_filter = rd.u32(); s.min_filter = rd.u32(); s.mip_filter = rd.u32(); s.unnormalized_coords = rd.u32();
+        s.compare_func = rd.u32(); s.max_anisotropy = rd.u32(); s.border_color = rd.u32(); s.lod_min = rd.f32();
+        s.lod_max = rd.f32(); s.raw_state[0] = rd.u64(); s.raw_state[1] = rd.u64();
+    }
+    const uint32_t nf = rd.u32();
+    if (!rd.ok || nf > 4096u) return false;
+    std::vector<X9nmFuncConstInfo> fcs(nf);
+    for (X9nmFuncConstInfo &f : fcs) {
+        f.index = rd.u32(); f.type = rd.u32(); f.required = rd.u32(); f.specialized = rd.u32(); rd.fixed(f.name, sizeof(f.name));
+    }
+    if (!rd.ok) return false;
+    if (!dup_array(consts, &r.fau_consts) || !dup_array(binds, &r.bindings) || !dup_array(svs, &r.sysvals) ||
+        !dup_array(vars, &r.varyings) || !dup_array(ism, &r.inline_samplers) || !dup_array(fcs, &r.func_constants))
+        return false;
+    r.fau_const_count = nconst; r.binding_count = nb; r.sysval_count = ns; r.varying_count = nv;
+    r.inline_sampler_count = ni; r.func_constant_count = nf;
+    return true;
+}
+
+std::vector<uint8_t> encode_entry(const X9nmCacheKey &key, const X9nmCompileResult &res) {
+    W pl;
+    pl.cstr(x9nm_compiler_revision());
+    put_reflection(pl, res.reflection);
+    pl.u32(static_cast<uint32_t>(res.binary_size));
+    pl.bytes(res.binary, res.binary_size);
+    pl.u32(static_cast<uint32_t>(res.varying_layout_size));
+    pl.bytes(res.varying_layout, res.varying_layout_size);
+    pl.cstr(res.error_detail); // warnings on success (usually empty)
+
+    W out;
+    out.bytes(kEntryMagic, 8);
+    out.u32(kFormatVersion);
+    out.u32(X9NMC_ABI_VERSION);
+    out.u64(X9NMC_GPU_ID_MT6993);
+    out.u32(static_cast<uint32_t>(pl.b.size()));
+    out.u32(0);
+    out.bytes(key.bytes, 32);
+    uint8_t digest[32];
+    sha256(pl.b.data(), pl.b.size(), digest);
+    out.bytes(digest, 32);
+    for (int i = 0; i < 32; ++i) out.u8(0);
+    out.bytes(pl.b.data(), pl.b.size());
+    return std::move(out.b);
+}
+
+// Validates header + digest.  Returns OK, CACHE_MISS (other version / key / gpu) or CACHE_CORRUPT.
+X9nmcStatus validate_entry(const uint8_t *p, size_t n, const X9nmCacheKey *want_key, X9nmCacheKey *out_key) {
+    if (n < kHeaderBytes || n > kMaxEntryBytes) return X9NMC_ERR_CACHE_CORRUPT;
+    if (std::memcmp(p, kEntryMagic, 8) != 0) return X9NMC_ERR_CACHE_CORRUPT;
+    if (rd_le32(p + 8) != kFormatVersion || rd_le32(p + 12) != X9NMC_ABI_VERSION) return X9NMC_ERR_CACHE_MISS;
+    if (rd_le64(p + 16) != X9NMC_GPU_ID_MT6993) return X9NMC_ERR_CACHE_MISS;
+    const uint32_t plen = rd_le32(p + 24);
+    if (rd_le32(p + 28) != 0u || plen != n - kHeaderBytes) return X9NMC_ERR_CACHE_CORRUPT;
+    for (size_t i = 96; i < 128; ++i)
+        if (p[i]) return X9NMC_ERR_CACHE_CORRUPT;
+    if (want_key && std::memcmp(p + 32, want_key->bytes, 32) != 0) return X9NMC_ERR_CACHE_MISS;
+    uint8_t digest[32];
+    sha256(p + kHeaderBytes, plen, digest);
+    if (std::memcmp(digest, p + 64, 32) != 0) return X9NMC_ERR_CACHE_CORRUPT;
+    if (out_key) std::memcpy(out_key->bytes, p + 32, 32);
+    return X9NMC_OK;
+}
+
+X9nmcStatus decode_entry(const uint8_t *p, size_t n, const X9nmCacheKey &key, X9nmCompileResult *out) {
+    const X9nmcStatus vs = validate_entry(p, n, &key, nullptr);
+    if (vs != X9NMC_OK) return vs;
+    R rd{p + kHeaderBytes, n - kHeaderBytes};
+    const std::string rev = rd.lstr();
+    if (!rd.ok) return X9NMC_ERR_CACHE_CORRUPT;
+    if (rev != x9nm_compiler_revision()) return X9NMC_ERR_CACHE_MISS;
+    X9nmCompileResult tmp{};
+    if (!get_reflection(rd, tmp.reflection)) { x9nm_result_free(&tmp); return X9NMC_ERR_CACHE_CORRUPT; }
+    const uint32_t bin_len = rd.u32();
+    if (!rd.ok || bin_len == 0 || bin_len != tmp.reflection.binary_size || !rd.need(bin_len)) {
+        x9nm_result_free(&tmp);
+        return X9NMC_ERR_CACHE_CORRUPT;
+    }
+    tmp.binary = static_cast<uint8_t *>(std::malloc(bin_len));
+    if (!tmp.binary) { x9nm_result_free(&tmp); return X9NMC_ERR_OUT_OF_MEMORY; }
+    rd.bytes(tmp.binary, bin_len);
+    tmp.binary_size = bin_len;
+    uint8_t bsha[32];
+    sha256(tmp.binary, bin_len, bsha);
+    if (std::memcmp(bsha, tmp.reflection.binary_sha256, 32) != 0) { x9nm_result_free(&tmp); return X9NMC_ERR_CACHE_CORRUPT; }
+    const uint32_t vl_len = rd.u32();
+    if (!rd.ok || vl_len > (1u << 20) || !rd.need(vl_len)) { x9nm_result_free(&tmp); return X9NMC_ERR_CACHE_CORRUPT; }
+    if (vl_len) {
+        tmp.varying_layout = static_cast<uint8_t *>(std::malloc(vl_len));
+        if (!tmp.varying_layout) { x9nm_result_free(&tmp); return X9NMC_ERR_OUT_OF_MEMORY; }
+        rd.bytes(tmp.varying_layout, vl_len);
+        tmp.varying_layout_size = vl_len;
+    }
+    const std::string warn = rd.lstr();
+    if (!rd.ok || rd.pos != rd.n) { x9nm_result_free(&tmp); return X9NMC_ERR_CACHE_CORRUPT; }
+    if (!warn.empty()) tmp.error_detail = x9nmc::dup_cstr(warn.c_str());
+    tmp.status = X9NMC_OK;
+    *out = tmp;
+    return X9NMC_OK;
+}
+
+// --------------------------------------------------------------------------- packs ----
+struct Pack {
+    std::string path;
+    int fd = -1;
+    uint64_t file_size = 0;
+    uint32_t count = 0;
+    std::vector<uint8_t> index; // count * 48
+    ~Pack() { if (fd >= 0) ::close(fd); }
+};
+
+X9nmcStatus open_pack(const std::string &path, std::unique_ptr<Pack> &out) {
+    auto pk = std::make_unique<Pack>();
+    pk->path = path;
+    pk->fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (pk->fd < 0) return X9NMC_ERR_IO;
+    struct stat st{};
+    if (::fstat(pk->fd, &st) != 0 || !S_ISREG(st.st_mode)) return X9NMC_ERR_IO;
+    pk->file_size = static_cast<uint64_t>(st.st_size);
+    if (pk->file_size < kPackHeaderBytes || pk->file_size > kPackMaxFileBytes) return X9NMC_ERR_CACHE_CORRUPT;
+    uint8_t hdr[kPackHeaderBytes];
+    if (!pread_all(pk->fd, hdr, sizeof(hdr), 0)) return X9NMC_ERR_IO;
+    if (std::memcmp(hdr, "NMAIRPK1", 8) != 0) return X9NMC_ERR_CACHE_CORRUPT;
+    pk->count = rd_le32(hdr + 8);
+    if (rd_le32(hdr + 12) != 0u || pk->count > kPackMaxEntries ||
+        uint64_t(pk->count) * kPackEntryBytes > pk->file_size - kPackHeaderBytes)
+        return X9NMC_ERR_CACHE_CORRUPT;
+    pk->index.resize(size_t(pk->count) * kPackEntryBytes);
+    if (pk->count && !pread_all(pk->fd, pk->index.data(), pk->index.size(), kPackHeaderBytes)) return X9NMC_ERR_IO;
+    const uint64_t table_end = kPackHeaderBytes + uint64_t(pk->count) * kPackEntryBytes;
+    for (uint32_t i = 0; i < pk->count; ++i) {
+        const uint8_t *e = pk->index.data() + size_t(i) * kPackEntryBytes;
+        const uint64_t off = rd_le64(e + 32), sz = rd_le64(e + 40);
+        if (off < table_end || sz < kHeaderBytes || sz > kMaxEntryBytes || off > pk->file_size || sz > pk->file_size - off)
+            return X9NMC_ERR_CACHE_CORRUPT;
+        if (i && std::memcmp(e - kPackEntryBytes, e, 32) >= 0) return X9NMC_ERR_CACHE_CORRUPT; // sorted + unique
+    }
+    out = std::move(pk);
+    return X9NMC_OK;
+}
+
+X9nmcStatus pack_lookup(const Pack &pk, const X9nmCacheKey &key, X9nmCompileResult *out) {
+    uint32_t lo = 0, hi = pk.count;
+    while (lo < hi) {
+        const uint32_t mid = lo + (hi - lo) / 2u;
+        const uint8_t *e = pk.index.data() + size_t(mid) * kPackEntryBytes;
+        const int c = std::memcmp(e, key.bytes, 32);
+        if (c < 0) lo = mid + 1;
+        else if (c > 0) hi = mid;
+        else {
+            std::vector<uint8_t> blob(static_cast<size_t>(rd_le64(e + 40)));
+            if (!pread_all(pk.fd, blob.data(), blob.size(), rd_le64(e + 32))) return X9NMC_ERR_IO;
+            return decode_entry(blob.data(), blob.size(), key, out);
+        }
+    }
+    return X9NMC_ERR_CACHE_MISS;
+}
+
+void collect_entry_files(const std::string &dir, int depth, std::vector<std::string> &out) {
+    if (depth > 8) return;
+    DIR *d = ::opendir(dir.c_str());
+    if (!d) return;
+    while (struct dirent *de = ::readdir(d)) {
+        const std::string nm = de->d_name;
+        if (nm == "." || nm == ".." || (!nm.empty() && nm[0] == '.')) continue; // skips temp files too
+        const std::string full = dir + "/" + nm;
+        struct stat st{};
+        if (::lstat(full.c_str(), &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) collect_entry_files(full, depth + 1, out);
+        else if (S_ISREG(st.st_mode) && nm.size() > 5 && nm.compare(nm.size() - 5, 5, kEntrySuffix) == 0)
+            out.push_back(full);
+    }
+    ::closedir(d);
+}
+
+// ---------------------------------------------------------------------------- keys ----
+void put_fc_canon(W &w, const X9nmFunctionConstant *fcs, uint32_t n) {
+    std::vector<const X9nmFunctionConstant *> v;
+    for (uint32_t i = 0; i < n; ++i) v.push_back(&fcs[i]);
+    std::stable_sort(v.begin(), v.end(), [](auto *a, auto *b) { return a->index < b->index; });
+    // Last value for a duplicated index wins (matches the compiler's map insertion order).
+    std::vector<const X9nmFunctionConstant *> u;
+    for (auto *f : v) {
+        if (!u.empty() && u.back()->index == f->index) u.back() = f;
+        else u.push_back(f);
+    }
+    w.u32(static_cast<uint32_t>(u.size()));
+    for (auto *f : u) {
+        const uint32_t sz = std::min<uint32_t>(f->size, 32u);
+        w.u32(f->index); w.u32(f->type); w.u32(sz); w.bytes(f->data, sz);
+    }
+}
+
+// Hash of the code a (metallib, function) or raw bitcode pair compiles from.
+void put_code_hash(W &w, const uint8_t *mtlb, size_t mtlb_size, const uint8_t *bc, size_t bc_size, const char *fn) {
+    uint8_t d[32] = {};
+    if (mtlb && mtlb_size) {
+        nm::air::MtlbArchive arc;
+        std::string err;
+        const nm::air::MtlbFunctionEntry *fe = nullptr;
+        if (nm::air::parse_mtlb(mtlb, mtlb_size, false, arc, err)) {
+            if (fn && fn[0]) fe = arc.find_function(fn);
+            else if (arc.functions.size() == 1) fe = &arc.functions[0];
+        }
+        if (fe && fe->has_bitcode && fe->bitcode_ptr && fe->bitcode_size) {
+            w.u32(1);
+            sha256(fe->bitcode_ptr, fe->bitcode_size, d);
+        } else {
+            w.u32(2); // whole container (the compiler will resolve or reject the name)
+            sha256(mtlb, mtlb_size, d);
+        }
+    } else if (bc && bc_size) {
+        w.u32(3);
+        sha256(bc, bc_size, d);
+    } else {
+        w.u32(0);
+    }
+    w.bytes(d, 32);
+}
+
+} // namespace
+
+struct X9nmCache {
+    std::string user_dir, system_dir;
+    std::vector<std::unique_ptr<Pack>> packs;
+    std::mutex mu; // guards nothing hot; serializes directory creation
+};
+
+extern "C" {
+
+void x9nm_cache_key_hex(const X9nmCacheKey *key, char out_hex[65]) {
+    if (!out_hex) return;
+    if (!key) { out_hex[0] = 0; return; }
+    const std::string h = hex_of(key->bytes, 32);
+    std::memcpy(out_hex, h.c_str(), 65);
+}
+
+X9nmcStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key) {
+    if (!req || !out_key) return X9NMC_ERR_INVALID_ARGUMENT;
+    if ((req->function_constant_count && !req->function_constants) ||
+        (req->linked_function_count && !req->linked_functions) ||
+        (req->vs_varying_layout_size && !req->vs_varying_layout))
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    W w;
+    w.bytes("X9NMC-KEY", 9);
+    w.u32(kKeySchema);
+    w.cstr(x9nm_compiler_revision());
+    w.u32(X9NMC_ABI_VERSION);
+    w.u64(X9NMC_GPU_ID_MT6993);
+    // Only flags that change the emitted code (capture / verify flags do not).
+    const uint32_t semantic = req->flags & (X9NMC_FLAG_NO_FP16 | X9NMC_FLAG_TIER2_ARGBUF | X9NMC_FLAG_NO_IDVS);
+    w.u32(semantic);
+    for (int i = 0; i < 3; ++i) w.u32(req->local_size_override[i]);
+    w.cstr(req->function_name);
+    put_code_hash(w, req->metallib_bytes, req->metallib_size, req->bitcode_bytes, req->bitcode_size, req->function_name);
+    put_fc_canon(w, req->function_constants, req->function_constant_count);
+    // Render state.
+    for (uint32_t i = 0; i < X9NMC_MAX_COLOR_TARGETS; ++i) w.u32(req->color_formats[i]);
+    w.u32(req->depth_format);
+    w.u32(req->stencil_format);
+    w.u32(req->sample_count ? req->sample_count : 1u);
+    // Vertex descriptor: only the described attributes / layouts count.
+    if (const X9nmVertexDescriptor *vd = req->vertex_descriptor) {
+        W vw;
+        vw.u32(vd->attribute_mask);
+        vw.u32(vd->layout_mask);
+        for (uint32_t a = 0; a < X9NMC_MAX_VERTEX_ATTRIBS; ++a) {
+            if (!(vd->attribute_mask & (1u << a))) continue;
+            vw.u32(a); vw.u32(vd->attributes[a].format); vw.u32(vd->attributes[a].offset); vw.u32(vd->attributes[a].buffer_index);
+        }
+        for (uint32_t l = 0; l < X9NMC_MAX_VERTEX_BUFFERS; ++l) {
+            if (!(vd->layout_mask & (1u << l))) continue;
+            vw.u32(l); vw.u32(vd->layouts[l].stride); vw.u32(vd->layouts[l].step_function); vw.u32(vd->layouts[l].step_rate);
+        }
+        uint8_t d[32];
+        sha256(vw.b.data(), vw.b.size(), d);
+        w.u32(1);
+        w.bytes(d, 32);
+    } else {
+        w.u32(0);
+    }
+    // Linked functions, sorted by symbol name.
+    {
+        std::vector<std::vector<uint8_t>> parts;
+        for (uint32_t i = 0; i < req->linked_function_count; ++i) {
+            const X9nmLinkedFunction &lf = req->linked_functions[i];
+            if (lf.function_constant_count && !lf.function_constants) return X9NMC_ERR_INVALID_ARGUMENT;
+            W lw;
+            lw.cstr(lf.symbol_name);
+            lw.cstr(lf.entry_name);
+            const char *fn = (lf.entry_name && lf.entry_name[0]) ? lf.entry_name : lf.symbol_name;
+            put_code_hash(lw, lf.metallib_bytes, lf.metallib_size, lf.bitcode_bytes, lf.bitcode_size, fn);
+            put_fc_canon(lw, lf.function_constants, lf.function_constant_count);
+            parts.push_back(std::move(lw.b));
+        }
+        std::sort(parts.begin(), parts.end());
+        W lw;
+        lw.u32(static_cast<uint32_t>(parts.size()));
+        for (auto &p : parts) { lw.u32(static_cast<uint32_t>(p.size())); lw.bytes(p.data(), p.size()); }
+        uint8_t d[32];
+        sha256(lw.b.data(), lw.b.size(), d);
+        w.bytes(d, 32);
+    }
+    // VS varying layout the fragment shader is linked against.
+    {
+        uint8_t d[32] = {};
+        if (req->vs_varying_layout_size) sha256(req->vs_varying_layout, req->vs_varying_layout_size, d);
+        w.u32(req->vs_varying_layout_size ? 1u : 0u);
+        w.bytes(d, 32);
+    }
+    sha256(w.b.data(), w.b.size(), out_key->bytes);
+    return X9NMC_OK;
+}
+
+X9nmcStatus x9nm_cache_open(const X9nmCacheConfig *cfg, X9nmCache **out) {
+    if (!cfg || !out) return X9NMC_ERR_INVALID_ARGUMENT;
+    *out = nullptr;
+    if (cfg->seed_pack_count && !cfg->seed_packs) return X9NMC_ERR_INVALID_ARGUMENT;
+    auto *c = new (std::nothrow) X9nmCache();
+    if (!c) return X9NMC_ERR_OUT_OF_MEMORY;
+    if (cfg->user_dir && cfg->user_dir[0]) {
+        c->user_dir = cfg->user_dir;
+        if (!mkdir_p(c->user_dir + "/v3")) {
+            delete c;
+            return X9NMC_ERR_IO;
+        }
+    }
+    if (cfg->system_dir && cfg->system_dir[0]) c->system_dir = cfg->system_dir;
+    for (uint32_t i = 0; i < cfg->seed_pack_count; ++i) {
+        if (!cfg->seed_packs[i] || !cfg->seed_packs[i][0]) continue;
+        std::unique_ptr<Pack> pk;
+        // A missing or damaged pack is not fatal: it is skipped (the cache still works).
+        if (open_pack(cfg->seed_packs[i], pk) == X9NMC_OK) c->packs.push_back(std::move(pk));
+    }
+    *out = c;
+    return X9NMC_OK;
+}
+
+void x9nm_cache_close(X9nmCache *cache) { delete cache; }
+
+X9nmcStatus x9nm_cache_lookup(X9nmCache *cache, const X9nmCacheKey *key, X9nmCompileResult *result,
+                              X9nmcCacheSource *out_source) {
+    if (out_source) *out_source = X9NMC_CACHE_NONE;
+    if (!cache || !key || !result) return X9NMC_ERR_INVALID_ARGUMENT;
+    std::memset(result, 0, sizeof(*result));
+    std::vector<uint8_t> data;
+    struct Dir { const std::string *dir; X9nmcCacheSource src; bool writable; } dirs[2] = {
+        {&cache->user_dir, X9NMC_CACHE_USER, true}, {&cache->system_dir, X9NMC_CACHE_SYSTEM, false}};
+    for (const Dir &d : dirs) {
+        if (d.dir->empty()) continue;
+        const std::string path = entry_path(*d.dir, *key);
+        if (!read_file(path, data, kMaxEntryBytes)) continue;
+        const X9nmcStatus st = decode_entry(data.data(), data.size(), *key, result);
+        if (st == X9NMC_OK) {
+            if (out_source) *out_source = d.src;
+            return X9NMC_OK;
+        }
+        if (st == X9NMC_ERR_OUT_OF_MEMORY) return st;
+        if (d.writable) ::unlink(path.c_str()); // stale or corrupt: drop it, it will be rewritten
+    }
+    for (const auto &pk : cache->packs) {
+        const X9nmcStatus st = pack_lookup(*pk, *key, result);
+        if (st == X9NMC_OK) {
+            if (out_source) *out_source = X9NMC_CACHE_SEED_PACK;
+            return X9NMC_OK;
+        }
+        if (st == X9NMC_ERR_OUT_OF_MEMORY) return st;
+    }
+    result->status = X9NMC_ERR_CACHE_MISS;
+    return X9NMC_ERR_CACHE_MISS;
+}
+
+X9nmcStatus x9nm_cache_store(X9nmCache *cache, const X9nmCacheKey *key, const X9nmCompileResult *result) {
+    if (!cache || !key || !result) return X9NMC_ERR_INVALID_ARGUMENT;
+    if (result->status != X9NMC_OK || !result->binary || !result->binary_size ||
+        result->binary_size != result->reflection.binary_size)
+        return X9NMC_ERR_INVALID_ARGUMENT; // only successful compiles are cached
+    if (cache->user_dir.empty()) return X9NMC_ERR_IO;
+    const std::vector<uint8_t> blob = encode_entry(*key, *result);
+    if (blob.size() > kMaxEntryBytes) return X9NMC_ERR_RESOURCE_LIMIT;
+    const std::string path = entry_path(cache->user_dir, *key);
+    {
+        std::lock_guard<std::mutex> g(cache->mu);
+        if (!mkdir_p(path.substr(0, path.rfind('/')))) return X9NMC_ERR_IO;
+    }
+    return atomic_write(path, blob) ? X9NMC_OK : X9NMC_ERR_IO;
+}
+
+X9nmcStatus x9nm_compile_cached(X9nmCompiler *c, X9nmCache *cache, const X9nmCompileRequest *req,
+                                X9nmCompileResult *result, X9nmcCacheSource *out_source) {
+    if (out_source) *out_source = X9NMC_CACHE_NONE;
+    if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
+    std::memset(result, 0, sizeof(*result));
+    if (!c || !req) {
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "NULL compiler or request");
+        x9nmc::stats_note_request(result->status);
+        return result->status;
+    }
+    // NIR capture needs the real compile; disassembly can be regenerated from a cached binary.
+    const bool bypass = !cache || (req->flags & X9NMC_FLAG_CAPTURE_NIR);
+    X9nmCacheKey key{};
+    bool have_key = false;
+    if (!bypass) have_key = x9nm_cache_key(req, &key) == X9NMC_OK;
+    if (have_key) {
+        X9nmcCacheSource src = X9NMC_CACHE_NONE;
+        const X9nmcStatus st = x9nm_cache_lookup(cache, &key, result, &src);
+        if (st == X9NMC_OK) {
+            if (req->flags & X9NMC_FLAG_CAPTURE_DISASM)
+                result->disasm_text = x9nm_disassemble(result->binary, result->binary_size, 0);
+            x9nmc::stats_note_cache_hit(src);
+            x9nmc::stats_note_request(X9NMC_OK);
+            if (out_source) *out_source = src;
+            return X9NMC_OK;
+        }
+        x9nm_result_free(result);
+        x9nmc::stats_note_cache_miss();
+    }
+    const X9nmcStatus st = x9nmc::compile_uncounted(c, req, result);
+    if (st == X9NMC_OK) {
+        if (out_source) *out_source = X9NMC_CACHE_COMPILED;
+        if (have_key && !cache->user_dir.empty() && x9nm_cache_store(cache, &key, result) != X9NMC_OK)
+            x9nmc::stats_note_store_failure();
+    }
+    x9nmc::stats_note_request(st);
+    return st;
+}
+
+X9nmcStatus x9nm_seed_pack_build_from_dir_ex(const char *src_dir, const char *pack_path, uint32_t *out_entries,
+                                             uint32_t *out_skipped) {
+    if (out_entries) *out_entries = 0;
+    if (out_skipped) *out_skipped = 0;
+    if (!src_dir || !src_dir[0] || !pack_path || !pack_path[0]) return X9NMC_ERR_INVALID_ARGUMENT;
+    struct stat st{};
+    if (::stat(src_dir, &st) != 0 || !S_ISDIR(st.st_mode)) return X9NMC_ERR_IO;
+    std::vector<std::string> files;
+    collect_entry_files(src_dir, 0, files);
+    std::sort(files.begin(), files.end());
+    struct Ent { X9nmCacheKey key; std::vector<uint8_t> blob; };
+    std::vector<Ent> ents;
+    uint32_t skipped = 0;
+    for (const std::string &f : files) {
+        Ent e{};
+        if (!read_file(f, e.blob, kMaxEntryBytes) || validate_entry(e.blob.data(), e.blob.size(), nullptr, &e.key) != X9NMC_OK) {
+            ++skipped;
+            continue;
+        }
+        ents.push_back(std::move(e));
+    }
+    std::sort(ents.begin(), ents.end(), [](const Ent &a, const Ent &b) { return std::memcmp(a.key.bytes, b.key.bytes, 32) < 0; });
+    // Unique keys (identical key = identical inputs; keep the first).
+    std::vector<Ent> uniq;
+    for (auto &e : ents) {
+        if (!uniq.empty() && std::memcmp(uniq.back().key.bytes, e.key.bytes, 32) == 0) { ++skipped; continue; }
+        uniq.push_back(std::move(e));
+    }
+    if (uniq.size() > kPackMaxEntries) return X9NMC_ERR_RESOURCE_LIMIT;
+    W w;
+    w.bytes("NMAIRPK1", 8);
+    w.u32(static_cast<uint32_t>(uniq.size()));
+    w.u32(0);
+    uint64_t off = kPackHeaderBytes + uint64_t(uniq.size()) * kPackEntryBytes;
+    off = (off + 15u) & ~uint64_t(15);
+    for (const Ent &e : uniq) {
+        w.bytes(e.key.bytes, 32);
+        w.u64(off);
+        w.u64(e.blob.size());
+        off += e.blob.size();
+        off = (off + 15u) & ~uint64_t(15);
+    }
+    if (off > kPackMaxFileBytes) return X9NMC_ERR_RESOURCE_LIMIT;
+    for (const Ent &e : uniq) {
+        while (w.b.size() & 15u) w.u8(0);
+        w.bytes(e.blob.data(), e.blob.size());
+    }
+    while (w.b.size() & 15u) w.u8(0);
+    const std::string pp = pack_path;
+    const size_t slash = pp.rfind('/');
+    if (slash != std::string::npos && slash > 0 && !mkdir_p(pp.substr(0, slash))) return X9NMC_ERR_IO;
+    if (!atomic_write(pp, w.b)) return X9NMC_ERR_IO;
+    if (out_entries) *out_entries = static_cast<uint32_t>(uniq.size());
+    if (out_skipped) *out_skipped = skipped;
+    return X9NMC_OK;
+}
+
+X9nmcStatus x9nm_seed_pack_build_from_dir(const char *src_dir, const char *pack_path, uint32_t *out_entries) {
+    return x9nm_seed_pack_build_from_dir_ex(src_dir, pack_path, out_entries, nullptr);
+}
+
+X9nmcStatus x9nm_seed_pack_count(const char *pack_path, uint32_t *out_entries) {
+    if (!pack_path || !out_entries) return X9NMC_ERR_INVALID_ARGUMENT;
+    *out_entries = 0;
+    std::unique_ptr<Pack> pk;
+    const X9nmcStatus st = open_pack(pack_path, pk);
+    if (st != X9NMC_OK) return st;
+    *out_entries = pk->count;
+    return X9NMC_OK;
+}
+
+} // extern "C"

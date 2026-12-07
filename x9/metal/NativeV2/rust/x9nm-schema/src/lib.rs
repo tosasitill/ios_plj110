@@ -43,13 +43,18 @@ pub fn crc32_update(crc: u32, data: &[u8]) -> u32 {
 /// there is no padding (checked by the generator and the const asserts).
 ///
 /// # Safety
-/// Only implement for `#[repr(C)]` types made of integers without padding.
+/// Only implement for `#[repr(C)]` types made of integers and IEEE floats without padding.
 pub unsafe trait Pod: Copy + Default {}
 macro_rules! pod { ($($t:ty),*) => { $(unsafe impl Pod for $t {})* }; }
 pod!(X9nmResourceToken, X9nmGpuAddress, X9nmVisibility, X9nmResourceDescriptor, X9nmPhysRange,
      X9nmFenceToken, X9nmFenceDependency, X9nmRetireRecord, X9nmTimelinePoint,
      X9nmBatchHeader, X9nmCommand, X9nmBarrierPayload, X9nmFencePayload, X9nmUseResourcePayload,
      X9nmFillBufferPayload, X9nmCopyBufferPayload, X9nmTimestampPayload,
+     X9nmBindPipelinePayload, X9nmDispatchPayload, X9nmDispatchIndirectPayload, X9nmCopyBufferTexturePayload,
+     X9nmCopyTexturePayload, X9nmMipmapPayload, X9nmDrawPayload, X9nmDrawIndexedPayload, X9nmDrawIndirectPayload,
+     X9nmDrawIndexedIndirectPayload, X9nmViewportScissorPayload, X9nmDepthStencilPayload, X9nmBlendColorPayload,
+     X9nmBindPayload, X9nmRasterPayload, X9nmDepthBiasPayload, X9nmVisibilityPayload, X9nmThreadgroupMemoryPayload,
+     X9nmAttachment, X9nmRenderPassPayload, X9nmPresentPayload,
      X9RenderStreamV2, X9RenderSubmitPlan, X9RenderScanoutRequest, X9RenderScanout,
      X9RenderIOSurfaceRootRequest, X9RenderIOSurfaceRoot, X9RenderTimelineRequest, X9RenderTimelineReply,
      X9RenderResidencyCommit, X9RenderCaps2);

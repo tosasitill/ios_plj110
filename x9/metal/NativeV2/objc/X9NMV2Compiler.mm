@@ -1,0 +1,679 @@
+// SPDX-License-Identifier: MIT
+// X9 NativeMetal V2, Phase 3/4 compiler glue: one X9nmCompiler (AIR -> NIR -> Mali v14) and one
+// Format-v3 X9nmCache per device, MSL -> AIR through the stock MTLCompiler.framework (dlopen, the
+// way the legacy line's NativeMetalCompiler.inc does it), X9nmReflection -> X9nmShaderInfo ->
+// x9nm_shader_create, the meta-shader provider for the planner (x9nm_device_set_meta_ops), and
+// per-shader failure accounting.
+//
+// There is no per-shader fallback to the legacy line inside the new line at run time: a stage that
+// does not compile makes its pipeline creation fail with an NSError, and the shader is listed in
+// x9nmv2_compiler_failures() with its status, count and detail.
+//
+// Cache lookup order (x9nm_compile_cached): per-user dir <Caches>/com.x9.nativemetal/v3, read-only
+// system dir /System/Library/Caches/com.x9.nativemetal, then every *.nmairpk seed pack (NMAIRPK1)
+// in /System/Library/Caches/com.x9.nativemetal/seed. NATIVE_METAL_NO_SHADER_CACHE=1 disables the
+// writable directories (lookups in the read-only ones stay on).
+//
+// UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
+#import "X9NMV2Internal.h"
+#include <CommonCrypto/CommonDigest.h>
+#include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/getsect.h>
+#include <mach-o/loader.h>
+#include <pthread.h>
+#include <string>
+#include <unordered_map>
+
+#ifndef X9NM_META_OPS_ABI
+#define X9NM_META_OPS_ABI 1u
+#endif
+
+static std::atomic<uint64_t> g_cc_compiled{0}, g_cc_hit_user{0}, g_cc_hit_system{0}, g_cc_hit_seed{0}, g_cc_hit_archive{0},
+    g_cc_reused{0}, g_cc_failed{0}, g_cc_meta_built{0}, g_cc_meta_failed{0}, g_cc_msl{0}, g_cc_msl_cached{0}, g_cc_msl_failed{0};
+
+extern "C" NSError *x9nmv2_error(NSString *domain, NSInteger code, NSString *what) {
+    return [NSError errorWithDomain:domain ?: @"X9NativeMetalV2" code:code
+                           userInfo:@{NSLocalizedDescriptionKey: what ?: @"X9 NativeMetal V2"}];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Failure accounting (process wide; one entry per shader name).
+
+static std::mutex g_fail_lock;
+static NSMutableDictionary<NSString *, NSMutableDictionary *> *g_failures;
+
+static void x9nmv2_record_failure(NSString *name, int32_t status, NSString *detail) {
+    ++g_cc_failed;
+    uint64_t count = 0;
+    {
+        std::lock_guard<std::mutex> g(g_fail_lock);
+        if (!g_failures) g_failures = [NSMutableDictionary dictionary];
+        NSString *key = name ?: @"<anonymous>";
+        NSMutableDictionary *e = g_failures[key];
+        if (!e) g_failures[key] = e = [NSMutableDictionary dictionaryWithDictionary:@{@"count": @0}];
+        count = [e[@"count"] unsignedLongLongValue] + 1;
+        e[@"count"] = @(count);
+        e[@"status"] = @(status);
+        e[@"detail"] = detail ?: @"";
+    }
+    if (count <= 2 || count % 64 == 0)
+        x9nmv2_log("shader FAILED name=%s status=%d (%s) count=%llu detail=%s", name.UTF8String ?: "?", status,
+                   x9nm_status_string((X9nmcStatus)status), (unsigned long long)count, detail.UTF8String ?: "");
+}
+
+extern "C" NSArray<NSString *> *x9nmv2_compiler_failures(void) {
+    std::lock_guard<std::mutex> g(g_fail_lock);
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *name in [g_failures.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        NSDictionary *e = g_failures[name];
+        [out addObject:[NSString stringWithFormat:@"%@: %@ status=%@ %@", name, e[@"count"], e[@"status"], e[@"detail"]]];
+    }
+    return out;
+}
+
+extern "C" size_t x9nmv2_compiler_status(char *out, size_t size) {
+    size_t failedNames;
+    { std::lock_guard<std::mutex> g(g_fail_lock); failedNames = g_failures.count; }
+    return (size_t)snprintf(out, size,
+        "shaders compiled=%llu hit_user=%llu hit_system=%llu hit_seed=%llu hit_archive=%llu reused=%llu failed=%llu failed_names=%zu "
+        "meta=%llu meta_failed=%llu msl=%llu msl_cached=%llu msl_failed=%llu rev=%s",
+        (unsigned long long)g_cc_compiled.load(), (unsigned long long)g_cc_hit_user.load(), (unsigned long long)g_cc_hit_system.load(),
+        (unsigned long long)g_cc_hit_seed.load(), (unsigned long long)g_cc_hit_archive.load(), (unsigned long long)g_cc_reused.load(),
+        (unsigned long long)g_cc_failed.load(), failedNames, (unsigned long long)g_cc_meta_built.load(),
+        (unsigned long long)g_cc_meta_failed.load(), (unsigned long long)g_cc_msl.load(), (unsigned long long)g_cc_msl_cached.load(),
+        (unsigned long long)g_cc_msl_failed.load(), x9nm_compiler_revision());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Per-device context.
+
+@interface X9NMV2CompilerContext : NSObject {
+@public
+    __weak id _device;
+    X9nmCompiler *_compiler;
+    X9nmCache *_cache;
+    std::mutex _compileLock;                         // X9nmCompiler is used from one thread at a time
+    NSMapTable<NSData *, X9NMV2Shader *> *_shaders;  // cache key -> live shader (dedupe across pipelines)
+    std::mutex _shaderLock;
+    std::unordered_map<const uint8_t *, X9nmCompileResult *> _meta;   // blob binary -> owning result
+    std::mutex _metaLock;
+    X9nmMetaOps _metaOps;
+}
+@end
+
+@implementation X9NMV2CompilerContext
+- (void)dealloc {
+    for (auto &kv : _meta) { x9nm_result_free(kv.second); delete kv.second; }
+    if (_cache) x9nm_cache_close(_cache);
+    if (_compiler) x9nm_compiler_destroy(_compiler);
+}
+@end
+
+static char kX9NMV2CompilerKey;
+static X9NMV2CompilerContext *x9nmv2_cc(id device) {
+    return device ? objc_getAssociatedObject(device, &kX9NMV2CompilerKey) : nil;
+}
+extern "C" X9nmCompiler *x9nmv2_compiler(id device) { X9NMV2CompilerContext *c = x9nmv2_cc(device); return c ? c->_compiler : NULL; }
+extern "C" X9nmCache *x9nmv2_compiler_cache(id device) { X9NMV2CompilerContext *c = x9nmv2_cc(device); return c ? c->_cache : NULL; }
+
+static NSString *const kX9SystemCacheDir = @"/System/Library/Caches/com.x9.nativemetal";
+
+static NSString *x9nmv2_user_cache_dir(NSString *leaf) {
+    if (getenv("NATIVE_METAL_NO_SHADER_CACHE")) return nil;
+    NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
+    if (!caches) caches = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
+    NSString *path = [[caches stringByAppendingPathComponent:@"com.x9.nativemetal"] stringByAppendingPathComponent:leaf];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
+    return path;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Reflection -> X9nmShaderInfo (contract section 3).
+
+static bool x9nmv2_fill_shader_info(const X9nmReflection *r, X9nmShaderInfo *o, NSString **why) {
+    memset(o, 0, sizeof *o);
+    if (r->sysval_count > 16 || r->varying_count > 32) {
+        if (why) *why = [NSString stringWithFormat:@"reflection exceeds X9nmShaderInfo (sysvals %u > 16 or varyings %u > 32)", r->sysval_count, r->varying_count];
+        return false;
+    }
+    o->stage = r->stage;
+    o->flags = r->flags;
+    o->work_reg_count = r->work_reg_count;
+    o->tls_size = r->tls_size;
+    o->wls_size = r->wls_size;
+    for (int i = 0; i < 3; ++i) o->local_size[i] = r->local_size[i];
+    o->preload = r->preload;
+    o->secondary_offset = r->secondary_offset;
+    o->secondary_work_reg_count = r->secondary_work_reg_count;
+    o->secondary_preload = r->secondary_preload;
+    o->no_psiz_offset = r->no_psiz_offset;
+    o->varying_generic_size = r->varying_generic_size;
+    o->fau_words = r->fau_words;
+    o->buffer_addr_mask = r->buffer_addr_mask;
+    o->buffer_len_mask = r->buffer_len_mask;
+    o->fau_const_offset = r->fau_const_offset;
+    o->fau_const_count = r->fau_const_count;
+    o->texture_table = r->texture_table;
+    o->sampler_table = r->sampler_table;
+    o->texture_count = r->texture_count;
+    o->sampler_count = r->sampler_count;
+    o->fb_fetch_mask = r->fb_fetch_mask;
+    o->vertex_buffers_used = r->vertex_buffers_used;
+    o->sysval_count = r->sysval_count;
+    for (uint32_t i = 0; i < r->sysval_count; ++i) {
+        o->sysvals[i].id = r->sysvals[i].id;
+        o->sysvals[i].fau_offset = r->sysvals[i].fau_offset;
+        o->sysvals[i].size = r->sysvals[i].size;
+    }
+    o->varying_count = r->varying_count;
+    for (uint32_t i = 0; i < r->varying_count; ++i) {
+        const X9nmVarying &v = r->varyings[i];
+        o->varyings[i].slot = v.slot;
+        o->varyings[i].metal_location = v.metal_location;
+        o->varyings[i].format = v.format;
+        o->varyings[i].section = v.section;
+        o->varyings[i].offset = v.offset;
+        o->varyings[i].ncomps = v.ncomps;
+        o->varyings[i].interp = v.interp;
+    }
+    for (int i = 0; i < 8; ++i) {
+        o->color[i].written = r->color[i].written;
+        o->color[i].alu_type = r->color[i].alu_type;
+        o->color[i].ncomps = r->color[i].ncomps;
+        o->color[i].format = r->color[i].format;
+    }
+    o->fau_consts = r->fau_consts;
+    return true;
+}
+
+extern "C" bool x9nmv2_shader_info(const X9nmReflection *r, X9nmShaderInfo *out) { return x9nmv2_fill_shader_info(r, out, NULL); }
+
+// ---------------------------------------------------------------------------------------------
+// Shader objects.
+
+@implementation X9NMV2Shader
+- (void)dealloc {
+    X9NMV2State *st = x9nmv2_state(_device);
+    if (st && st->_dev && _handle) x9nm_shader_destroy(st->_dev, _handle);   // deferred by Rust until no commit uses it
+    x9nm_result_free(&_result);
+}
+@end
+
+static NSString *x9nmv2_detail(const X9nmCompileResult *r, int32_t status) {
+    NSString *s = r->error_detail ? @(r->error_detail) : nil;
+    return s.length ? s : @(x9nm_status_string((X9nmcStatus)status));
+}
+
+extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageRequest *sr, NSError **error) {
+    if (error) *error = nil;
+    X9NMV2CompilerContext *cc = x9nmv2_cc(device);
+    X9NMV2State *st = x9nmv2_state(device);
+    X9NMV2Function *fn = sr->function;
+    if (!cc || !cc->_compiler || !st) {
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorInternal, @"the NativeMetal V2 compiler is not available");
+        return nil;
+    }
+    if (![(id)fn isKindOfClass:[X9NMV2Function class]] || !fn->_library->_metallib.length) {
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorFunctionNotFound, @"foreign or empty MTLFunction");
+        return nil;
+    }
+    X9nmCompileRequest req;
+    memset(&req, 0, sizeof req);
+    req.metallib_bytes = (const uint8_t *)fn->_library->_metallib.bytes;
+    req.metallib_size = fn->_library->_metallib.length;
+    req.function_name = fn->_name.UTF8String;
+    req.function_constants = fn->_constants.empty() ? NULL : fn->_constants.data();
+    req.function_constant_count = (uint32_t)fn->_constants.size();
+    req.vertex_descriptor = sr->vertex_descriptor;
+    for (int i = 0; i < 8; ++i) req.color_formats[i] = sr->color_formats[i];
+    req.depth_format = sr->depth_format;
+    req.stencil_format = sr->stencil_format;
+    req.sample_count = sr->sample_count ?: 1;
+    for (int i = 0; i < 3; ++i) req.local_size_override[i] = sr->local_size[i];
+    req.vs_varying_layout = sr->vs_varying_layout;
+    req.vs_varying_layout_size = sr->vs_varying_layout_size;
+    if ([device respondsToSelector:@selector(argumentBuffersSupport)] &&
+        [(id<MTLDevice>)device argumentBuffersSupport] == MTLArgumentBuffersTier2)
+        req.flags |= X9NMC_FLAG_TIER2_ARGBUF;
+    std::vector<X9nmLinkedFunction> linked;
+    for (id f in sr->linked) {
+        if (![f isKindOfClass:[X9NMV2Function class]]) {
+            if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorFunctionNotFound, @"foreign linked function");
+            return nil;
+        }
+        X9NMV2Function *lf = (X9NMV2Function *)f;
+        X9nmLinkedFunction l;
+        memset(&l, 0, sizeof l);
+        l.symbol_name = lf->_name.UTF8String;
+        l.metallib_bytes = (const uint8_t *)lf->_library->_metallib.bytes;
+        l.metallib_size = lf->_library->_metallib.length;
+        l.entry_name = lf->_name.UTF8String;
+        l.function_constants = lf->_constants.empty() ? NULL : lf->_constants.data();
+        l.function_constant_count = (uint32_t)lf->_constants.size();
+        linked.push_back(l);
+    }
+    req.linked_functions = linked.empty() ? NULL : linked.data();
+    req.linked_function_count = (uint32_t)linked.size();
+
+    X9nmCacheKey key;
+    if (x9nm_cache_key(&req, &key) != X9NMC_OK) memset(&key, 0, sizeof key);
+    NSData *keyData = [NSData dataWithBytes:key.bytes length:sizeof key.bytes];
+    {
+        std::lock_guard<std::mutex> g(cc->_shaderLock);
+        X9NMV2Shader *live = [cc->_shaders objectForKey:keyData];
+        if (live && !sr->store_archive) { ++g_cc_reused; return live; }
+        if (live) {
+            X9NMV2BinaryArchive *dst = sr->store_archive;
+            std::lock_guard<std::mutex> ga(dst->_lock);
+            X9nmcStatus ss = dst->_cache ? x9nm_cache_store(dst->_cache, &key, &live->_result) : X9NMC_ERR_IO;
+            if (ss != X9NMC_OK) {
+                if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorUnexpectedElement,
+                                                 [NSString stringWithFormat:@"%@: archive store failed (%s)", fn->_name, x9nm_status_string(ss)]);
+                return nil;
+            }
+            ++g_cc_reused;
+            return live;
+        }
+    }
+
+    X9NMV2Shader *sh = [X9NMV2Shader new];
+    sh->_device = device;
+    sh->_name = fn->_name;
+    memset(&sh->_result, 0, sizeof sh->_result);
+    bool have = false;
+    // Binary archives first (MTLBinaryArchive semantics: a hit needs no compile).
+    for (id a in sr->archives) {
+        if (![a isKindOfClass:[X9NMV2BinaryArchive class]]) {
+            if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorInvalidFile, @"foreign binary archive");
+            return nil;
+        }
+        X9NMV2BinaryArchive *ar = (X9NMV2BinaryArchive *)a;
+        X9nmcCacheSource src = X9NMC_CACHE_NONE;
+        std::lock_guard<std::mutex> g(ar->_lock);
+        if (ar->_cache && x9nm_cache_lookup(ar->_cache, &key, &sh->_result, &src) == X9NMC_OK && sh->_result.status == X9NMC_OK) {
+            have = true;
+            sh->_source = src;
+            ++g_cc_hit_archive;
+            break;
+        }
+        x9nm_result_free(&sh->_result);
+        memset(&sh->_result, 0, sizeof sh->_result);
+    }
+    if (!have && sr->fail_on_archive_miss && sr->archives.count) {
+        if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorCompilationFailure,
+                                         [NSString stringWithFormat:@"%@: not in the binary archives (MTLPipelineOptionFailOnBinaryArchiveMiss)", fn->_name]);
+        return nil;
+    }
+    if (!have) {
+        X9nmcCacheSource src = X9NMC_CACHE_NONE;
+        X9nmcStatus s;
+        {
+            std::lock_guard<std::mutex> g(cc->_compileLock);
+            s = x9nm_compile_cached(cc->_compiler, cc->_cache, &req, &sh->_result, &src);
+        }
+        if (s != X9NMC_OK || sh->_result.status != X9NMC_OK) {
+            int32_t code = s != X9NMC_OK ? s : sh->_result.status;
+            NSString *detail = x9nmv2_detail(&sh->_result, code);
+            x9nmv2_record_failure(fn->_name, code, detail);
+            if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure,
+                                             [NSString stringWithFormat:@"%@: %@", fn->_name, detail]);
+            return nil;   // sh's dealloc frees the result
+        }
+        sh->_source = src;
+        switch (src) {
+        case X9NMC_CACHE_USER: ++g_cc_hit_user; break;
+        case X9NMC_CACHE_SYSTEM: ++g_cc_hit_system; break;
+        case X9NMC_CACHE_SEED_PACK: ++g_cc_hit_seed; break;
+        default: ++g_cc_compiled; break;
+        }
+    }
+    if (X9NMV2BinaryArchive *dst = sr->store_archive) {
+        std::lock_guard<std::mutex> ga(dst->_lock);
+        X9nmcStatus ss = dst->_cache ? x9nm_cache_store(dst->_cache, &key, &sh->_result) : X9NMC_ERR_IO;
+        if (ss != X9NMC_OK) {
+            if (error) *error = x9nmv2_error(MTLBinaryArchiveDomain, MTLBinaryArchiveErrorUnexpectedElement,
+                                             [NSString stringWithFormat:@"%@: archive store failed (%s)", fn->_name, x9nm_status_string(ss)]);
+            return nil;
+        }
+    }
+    X9nmShaderInfo info;
+    NSString *why = nil;
+    if (!x9nmv2_fill_shader_info(&sh->_result.reflection, &info, &why)) {
+        x9nmv2_record_failure(fn->_name, X9NMC_ERR_RESOURCE_LIMIT, why);
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, why);
+        return nil;
+    }
+    int32_t r = x9nm_shader_create(st->_dev, sh->_result.binary, sh->_result.binary_size, &info, &sh->_handle);
+    if (r != X9NM_OK) {
+        NSString *detail = [NSString stringWithFormat:@"x9nm_shader_create r=%d %@", r, x9nmv2_last_error(st)];
+        x9nmv2_record_failure(fn->_name, r, detail);
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorInternal, detail);
+        return nil;
+    }
+    {
+        std::lock_guard<std::mutex> g(cc->_shaderLock);
+        [cc->_shaders setObject:sh forKey:keyData];
+    }
+    return sh;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Meta shaders for the planner (contract section 4).
+
+static int32_t x9nmv2_meta_build(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out) {
+    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
+    if (!cc || !cc->_compiler || !out) return X9NM_ERR_INVALID_ARG;
+    X9nmcMetaKey key = {kind, pixel_format, dim, flags};
+    X9nmCompileResult *res = new X9nmCompileResult();
+    memset(res, 0, sizeof *res);
+    X9nmcStatus s;
+    {
+        std::lock_guard<std::mutex> g(cc->_compileLock);
+        s = x9nm_compile_meta(cc->_compiler, &key, res);
+    }
+    NSString *why = nil;
+    if (s != X9NMC_OK || res->status != X9NMC_OK || !res->binary || !x9nmv2_fill_shader_info(&res->reflection, &out->info, &why)) {
+        ++g_cc_meta_failed;
+        NSString *name = [NSString stringWithFormat:@"<meta kind=%u fmt=%u dim=%u flags=%u>", kind, pixel_format, dim, flags];
+        x9nmv2_record_failure(name, s != X9NMC_OK ? s : res->status, why ?: x9nmv2_detail(res, s != X9NMC_OK ? s : res->status));
+        x9nm_result_free(res);
+        delete res;
+        return X9NM_ERR_UNSUPPORTED;
+    }
+    out->binary = res->binary;
+    out->size = res->binary_size;
+    {
+        std::lock_guard<std::mutex> g(cc->_metaLock);
+        cc->_meta[res->binary] = res;
+    }
+    ++g_cc_meta_built;
+    return X9NM_OK;
+}
+
+static void x9nmv2_meta_release(void *ctx, X9nmMetaBlob *blob) {
+    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
+    if (!cc || !blob || !blob->binary) return;
+    X9nmCompileResult *res = NULL;
+    {
+        std::lock_guard<std::mutex> g(cc->_metaLock);
+        auto it = cc->_meta.find(blob->binary);
+        if (it != cc->_meta.end()) { res = it->second; cc->_meta.erase(it); }
+    }
+    if (res) { x9nm_result_free(res); delete res; }
+    blob->binary = NULL;
+    blob->size = 0;
+}
+
+extern "C" void x9nmv2_compiler_attach(id device) {
+    X9NMV2State *st = x9nmv2_state(device);
+    if (!st || x9nmv2_cc(device)) return;
+    X9NMV2CompilerContext *cc = [X9NMV2CompilerContext new];
+    cc->_device = device;
+    cc->_shaders = [NSMapTable strongToWeakObjectsMapTable];
+    X9nmcStatus s = x9nm_compiler_create(st->_info.gpu_id, &cc->_compiler);
+    if (s != X9NMC_OK) {
+        x9nmv2_log("compiler unavailable gpu_id=0x%llx status=%d (%s): every pipeline will fail with an NSError",
+                   (unsigned long long)st->_info.gpu_id, s, x9nm_status_string(s));
+        cc->_compiler = NULL;
+    }
+    NSString *user = x9nmv2_user_cache_dir(@"v3");
+    NSMutableArray<NSString *> *packs = [NSMutableArray array];
+    NSString *seedDir = [kX9SystemCacheDir stringByAppendingPathComponent:@"seed"];
+    for (NSString *f in [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:seedDir error:nil] sortedArrayUsingSelector:@selector(compare:)])
+        if ([f.pathExtension isEqualToString:@"nmairpk"]) [packs addObject:[seedDir stringByAppendingPathComponent:f]];
+    std::vector<const char *> packPaths;
+    for (NSString *p in packs) packPaths.push_back(p.fileSystemRepresentation);
+    BOOL isDir = NO;
+    BOOL hasSystem = [[NSFileManager defaultManager] fileExistsAtPath:kX9SystemCacheDir isDirectory:&isDir] && isDir;
+    X9nmCacheConfig cfg;
+    memset(&cfg, 0, sizeof cfg);
+    cfg.user_dir = user.fileSystemRepresentation;
+    cfg.system_dir = hasSystem ? kX9SystemCacheDir.fileSystemRepresentation : NULL;
+    cfg.seed_packs = packPaths.empty() ? NULL : packPaths.data();
+    cfg.seed_pack_count = (uint32_t)packPaths.size();
+    s = x9nm_cache_open(&cfg, &cc->_cache);
+    if (s != X9NMC_OK) {
+        x9nmv2_log("shader cache unavailable status=%d (%s); compiling without a disk cache", s, x9nm_status_string(s));
+        cc->_cache = NULL;
+    }
+    objc_setAssociatedObject(device, &kX9NMV2CompilerKey, cc, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    if (cc->_compiler) {
+        memset(&cc->_metaOps, 0, sizeof cc->_metaOps);
+        cc->_metaOps.abi = X9NM_META_OPS_ABI;
+        cc->_metaOps.ctx = (__bridge void *)cc;   // the context lives as long as the device (associated, retained)
+        cc->_metaOps.build = x9nmv2_meta_build;
+        cc->_metaOps.release = x9nmv2_meta_release;
+        int32_t r = x9nm_device_set_meta_ops(st->_dev, &cc->_metaOps);
+        if (r != X9NM_OK) x9nmv2_log("meta-shader provider refused r=%d %s", r, x9nmv2_last_error(st).UTF8String);
+    }
+    x9nmv2_log("compiler attached rev=%s cache=%s user=%s system=%s seed_packs=%lu", x9nm_compiler_revision(),
+               cc->_cache ? "on" : "off", user ? user.UTF8String : "-", hasSystem ? kX9SystemCacheDir.UTF8String : "-",
+               (unsigned long)packs.count);
+}
+
+// ---------------------------------------------------------------------------------------------
+// MSL -> AIR (metallib) through the stock MTLCompiler.framework (port of the legacy
+// NativeMetalCompiler.inc). Replies are cached per compiler LC_UUID + request bytes.
+
+typedef void (^X9NMV2CodeGenReply)(int32_t status, const void *reply, size_t length, const char *message);
+
+static void *x9nmv2_run_block(void *block) { @autoreleasepool { ((__bridge void (^)(void))block)(); } return nullptr; }
+// The compiler recurses deeply; a dispatch worker's 512 KiB stack is not enough (legacy finding), so a
+// request runs on its own 16 MiB-stack thread with the caller waiting.
+static bool x9nmv2_on_large_stack(void (^body)(void)) {
+    pthread_attr_t attr;
+    pthread_t thread;
+    if (pthread_attr_init(&attr)) return false;
+    const bool made = !pthread_attr_setstacksize(&attr, 16u << 20) && !pthread_create(&thread, &attr, x9nmv2_run_block, (__bridge void *)body);
+    pthread_attr_destroy(&attr);
+    if (!made) return false;
+    return pthread_join(thread, nullptr) == 0;
+}
+
+struct X9NMV2MslCacheHeader { uint32_t magic, warningBytes; uint64_t metallibBytes; unsigned char digest[CC_SHA256_DIGEST_LENGTH]; };
+static const uint32_t kX9MslCacheMagic = 0x32435358;   // "XSC2"
+
+static NSString *x9nmv2_msl_cache_path(const unsigned char uuid[16], uint32_t type, const std::vector<uint8_t> &request) {
+    static NSString *dir;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ dir = x9nmv2_user_cache_dir(@"msl"); });
+    if (!dir) return nil;
+    CC_SHA256_CTX c;
+    CC_SHA256_Init(&c);
+    CC_SHA256_Update(&c, uuid, 16);
+    CC_SHA256_Update(&c, &type, sizeof type);
+    CC_SHA256_Update(&c, request.data(), (CC_LONG)request.size());
+    unsigned char key[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(key, &c);
+    char name[2 * CC_SHA256_DIGEST_LENGTH + 8];
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(name + 2 * i, 3, "%02x", key[i]);
+    strlcat(name, ".reply", sizeof name);
+    return [dir stringByAppendingPathComponent:@(name)];
+}
+
+static bool x9nmv2_msl_cache_read(NSString *path, NSData **metallib, NSString **warnings) {
+    NSData *file = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:nil] : nil;
+    X9NMV2MslCacheHeader h;
+    if (file.length < sizeof h || file.length > (256u << 20)) return false;
+    memcpy(&h, file.bytes, sizeof h);
+    if (h.magic != kX9MslCacheMagic || h.metallibBytes < 4 || h.warningBytes > file.length - sizeof h ||
+        h.metallibBytes != file.length - sizeof h - h.warningBytes) return false;
+    const uint8_t *payload = (const uint8_t *)file.bytes + sizeof h;
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(payload, (CC_LONG)(h.warningBytes + h.metallibBytes), digest);
+    if (memcmp(digest, h.digest, sizeof digest) || memcmp(payload + h.warningBytes, "MTLB", 4)) return false;
+    *warnings = h.warningBytes ? [[NSString alloc] initWithBytes:payload length:h.warningBytes encoding:NSUTF8StringEncoding] : nil;
+    *metallib = [NSData dataWithBytes:payload + h.warningBytes length:(NSUInteger)h.metallibBytes];
+    return true;
+}
+
+static void x9nmv2_msl_cache_write(NSString *path, NSData *metallib, NSString *warnings) {
+    if (!path || !metallib.length || metallib.length > (256u << 20) || warnings.length > (1u << 20)) return;
+    NSData *warned = [warnings dataUsingEncoding:NSUTF8StringEncoding];
+    X9NMV2MslCacheHeader h = {kX9MslCacheMagic, (uint32_t)warned.length, metallib.length, {}};
+    NSMutableData *file = [NSMutableData dataWithCapacity:sizeof h + warned.length + metallib.length];
+    [file appendBytes:&h length:sizeof h];
+    if (warned.length) [file appendData:warned];
+    [file appendData:metallib];
+    uint8_t *bytes = (uint8_t *)file.mutableBytes;
+    CC_SHA256(bytes + sizeof h, (CC_LONG)(warned.length + metallib.length), ((X9NMV2MslCacheHeader *)bytes)->digest);
+    NSString *tmp = [path stringByAppendingFormat:@".%d.%u.tmp", getpid(), pthread_mach_thread_np(pthread_self())];
+    if (![file writeToFile:tmp atomically:NO] || rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation))
+        unlink(tmp.fileSystemRepresentation);
+}
+
+static NSData *x9nmv2_codegen_request(uint32_t type, const std::vector<uint8_t> &request, NSString **warnings, NSString **failure) {
+    if (request.empty() || request.size() > (256u << 20)) { *failure = @"Metal compiler request exceeds the 256 MiB budget"; return nil; }
+    static void *service;
+    static void (*build)(void *, void *, uint32_t, const void *, size_t, X9NMV2CodeGenReply);
+    static unsigned char compilerUuid[16];
+    static dispatch_once_t once;
+    static std::mutex lock;
+    dispatch_once(&once, ^{
+        static const char kFramework[] = "/System/Library/PrivateFrameworks/MTLCompiler.framework";
+        // The system top-level path, the version Metal.framework itself names, or Current; never a guess
+        // at the highest installed compiler's private wire ABI.
+        std::string path = std::string(kFramework) + "/MTLCompiler";
+        void *library = dlopen(path.c_str(), RTLD_NOW);
+        if (!library) {
+            static const char kPrefix[] = "/System/Library/PrivateFrameworks/MTLCompiler.framework/Versions/";
+            for (uint32_t i = 0, n = _dyld_image_count(); i < n && !library; i++) {
+                const char *name = _dyld_get_image_name(i);
+                if (!name || !strstr(name, "/Metal.framework/") || strcmp(strrchr(name, '/'), "/Metal")) continue;
+                unsigned long size = 0;
+                const char *strings = (const char *)getsectiondata((const struct mach_header_64 *)_dyld_get_image_header(i), "__TEXT", "__cstring", &size);
+                for (unsigned long at = 0; strings && at + sizeof kPrefix < size;) {
+                    const char *text = strings + at;
+                    const size_t length = strnlen(text, size - at);
+                    if (!strncmp(text, kPrefix, sizeof kPrefix - 1) && length > sizeof kPrefix && !strcmp(text + length - 12, "/MTLCompiler")) {
+                        path.assign(text, length);
+                        library = dlopen(path.c_str(), RTLD_NOW);
+                        break;
+                    }
+                    at += length + 1;
+                }
+            }
+        }
+        if (!library && !access((std::string(kFramework) + "/Versions/Current/MTLCompiler").c_str(), R_OK)) {
+            path = std::string(kFramework) + "/Versions/Current/MTLCompiler";
+            library = dlopen(path.c_str(), RTLD_NOW);
+        }
+        void *(*create)(const char *) = library ? (void *(*)(const char *))dlsym(library, "MTLCodeGenServiceCreate") : nullptr;
+        build = library ? (void (*)(void *, void *, uint32_t, const void *, size_t, X9NMV2CodeGenReply))dlsym(library, "MTLCodeGenServiceBuildRequest") : nullptr;
+        service = create && build ? create("x9-nativemetal-v2") : nullptr;
+        Dl_info info;
+        if (build && dladdr((const void *)build, &info) && info.dli_fbase) {
+            const mach_header_64 *header = (const mach_header_64 *)info.dli_fbase;
+            const uint8_t *command = (const uint8_t *)(header + 1);
+            for (uint32_t i = 0; i < header->ncmds; i++, command += ((const load_command *)command)->cmdsize)
+                if (((const load_command *)command)->cmd == LC_UUID) { memcpy(compilerUuid, ((const uuid_command *)command)->uuid, 16); break; }
+        }
+        x9nmv2_log("MTLCompiler %s path=%s", service ? "loaded" : "UNAVAILABLE", library ? path.c_str() : "-");
+    });
+    if (!service) { *failure = @"the system's Metal compiler (MTLCompiler.framework) is not available"; return nil; }
+    NSString *cached = x9nmv2_msl_cache_path(compilerUuid, type, request);
+    NSData *kept = nil;
+    NSString *keptWarnings = nil;
+    if (x9nmv2_msl_cache_read(cached, &kept, &keptWarnings)) {
+        ++g_cc_msl_cached;
+        *warnings = keptWarnings;
+        *failure = nil;
+        return kept;
+    }
+    __block NSData *metallib = nil;
+    __block NSString *warned = nil, *message = nil;
+    __block bool called = false;
+    {
+        std::lock_guard<std::mutex> guard(lock);
+        const bool ran = x9nmv2_on_large_stack(^{
+            build(service, nullptr, type, request.data(), request.size(), ^(int32_t status, const void *reply, size_t length, const char *why) {
+                called = true;
+                uint32_t header = 0, warning = 0;
+                if (reply && length >= 16) { memcpy(&header, (const uint8_t *)reply + 8, 4); memcpy(&warning, (const uint8_t *)reply + 12, 4); }
+                if (status || !reply || length < 16 || length > (256u << 20) || header < 16 || (uint64_t)header + warning > length) {
+                    message = why && *why ? @(why) : [NSString stringWithFormat:@"the Metal compiler failed (status %d)", status];
+                    return;
+                }
+                if (length - header - warning < 4 || memcmp((const uint8_t *)reply + header + warning, "MTLB", 4)) { message = @"Metal compiler returned no metallib"; return; }
+                if (warning) warned = [[NSString alloc] initWithBytes:(const uint8_t *)reply + header length:warning encoding:NSUTF8StringEncoding];
+                metallib = [NSData dataWithBytes:(const uint8_t *)reply + header + warning length:length - header - warning];
+            });
+        });
+        if (!ran) message = @"Metal compiler worker could not create/join its 16 MiB stack";
+    }
+    if (!called && !message) message = @"the Metal compiler did not answer synchronously";
+    *warnings = warned;
+    *failure = message;
+    if (!message) x9nmv2_msl_cache_write(cached, metallib, warned);
+    return message ? nil : metallib;
+}
+
+static NSString *x9nmv2_compile_argument(NSString *text) {
+    if ([text rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@" \t\"\\'"]].location == NSNotFound) return text;
+    NSString *escaped = [[text stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"] stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    return [NSString stringWithFormat:@"\"%@\"", escaped];
+}
+
+// Front-end arguments for a set of compile options, as Metal passes them.
+static NSString *x9nmv2_compile_arguments(MTLCompileOptions *options) {
+    NSMutableArray<NSString *> *args = [NSMutableArray arrayWithObjects:@"--driver-mode=metal", @"-x", @"metal", nil];
+    const NSUInteger version = options && options.languageVersion ? (NSUInteger)options.languageVersion : (NSUInteger)MTLLanguageVersion3_0;
+    const unsigned major = (unsigned)(version >> 16), minor = (unsigned)(version & 0xffff);
+    [args addObject:[NSString stringWithFormat:major >= 3 ? @"-std=metal%u.%u" : @"-std=ios-metal%u.%u", major, minor]];
+    const BOOL fast = options ? ((BOOL (*)(id, SEL))objc_msgSend)(options, sel_registerName("fastMathEnabled")) : YES;
+    [args addObject:fast ? @"-ffast-math" : @"-fno-fast-math"];
+    if (options.preserveInvariance) [args addObject:@"-fpreserve-invariance"];
+    if (options.optimizationLevel == MTLLibraryOptimizationLevelSize) [args addObject:@"-Os"];
+    [options.preprocessorMacros enumerateKeysAndObjectsUsingBlock:^(NSString *name, NSObject *value, BOOL *) {
+        [args addObject:x9nmv2_compile_argument([NSString stringWithFormat:@"-D%@=%@", name, value])];
+    }];
+    [args addObject:x9nmv2_compile_argument([@"-fmodules-cache-path=" stringByAppendingString:
+                                             [NSTemporaryDirectory() stringByAppendingPathComponent:@"x9nmv2-msl"]])];
+    return [args componentsJoinedByString:@" "];
+}
+
+// Metal source request (type 13): two little-endian u64 lengths, the source NUL-padded to a multiple of
+// 4 bytes, then the NUL-terminated arguments.
+extern "C" NSData *x9nmv2_compile_msl(id device, NSString *source, MTLCompileOptions *options, NSString **warnings, NSError **error) {
+    if (warnings) *warnings = nil;
+    if (error) *error = nil;
+    ++g_cc_msl;
+    if (options.libraryType == MTLLibraryTypeDynamic) {
+        ++g_cc_msl_failed;
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"dynamic libraries are not supported (supportsDynamicLibraries = NO)");
+        return nil;
+    }
+    NSData *text = [source dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *arguments = x9nmv2_compile_arguments(options);
+    const char *opts = arguments.UTF8String;
+    if (!text || !opts || text.length > (128u << 20) || strlen(opts) > (1u << 20)) {
+        ++g_cc_msl_failed;
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, @"invalid or oversized Metal source");
+        return nil;
+    }
+    const uint64_t sourceBytes = (text.length + 1 + 3) & ~uint64_t(3), optionBytes = strlen(opts) + 1;
+    std::vector<uint8_t> request(16 + sourceBytes + optionBytes, 0);
+    memcpy(request.data(), &sourceBytes, 8);
+    memcpy(request.data() + 8, &optionBytes, 8);
+    memcpy(request.data() + 16, text.bytes, text.length);
+    memcpy(request.data() + 16 + sourceBytes, opts, optionBytes);
+    NSString *warned = nil, *failure = nil;
+    NSData *metallib = x9nmv2_codegen_request(13, request, &warned, &failure);
+    if (warnings) *warnings = warned;
+    if (!metallib) {
+        ++g_cc_msl_failed;
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, failure);
+    }
+    return metallib;
+}
+
+@implementation X9NMV2DeviceMethods (OECompiler)
+// Drops the in-memory dedupe table; live pipelines keep their shaders, disk caches are untouched.
+- (void)unloadShaderCaches {
+    X9NMV2CompilerContext *cc = x9nmv2_cc(self);
+    if (!cc) return;
+    std::lock_guard<std::mutex> g(cc->_shaderLock);
+    [cc->_shaders removeAllObjects];
+}
+@end

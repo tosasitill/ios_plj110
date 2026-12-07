@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr const char *kRevision = X9NM_COMPILER_REVISION;
+constexpr const char *kRevision = X9NMC_COMPILER_REVISION;
 
 char *dup_string(const std::string &s, size_t *out_len = nullptr) {
     if (s.empty()) {
@@ -1488,7 +1488,7 @@ NmAirStatus compile_request(NmAirCompiler *compiler,
     if (!out_shader) return NM_AIR_ERR_INVALID_ARGUMENT;
     std::memset(out_shader, 0, sizeof(*out_shader));
     const NmAirStatus st = compile_request_impl(compiler, req, params, out_shader);
-    out_shader->status = static_cast<X9nmStatus>(st);
+    out_shader->status = static_cast<X9nmcStatus>(st);
     return st;
 }
 
@@ -2123,7 +2123,7 @@ bool export_result(const LoweringResult &res, X9nmCompileResult *out) {
     r.inline_samplers = dup_vec(res.inline_samplers, &r.inline_sampler_count, oom);
     r.func_constants = dup_vec(res.func_constants, &r.func_constant_count, oom);
     r.fau_consts = dup_vec(res.fau_consts, &r.fau_const_count, oom);
-    out->status = X9NM_OK;
+    out->status = X9NMC_OK;
     return !oom;
 }
 

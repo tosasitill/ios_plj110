@@ -1,0 +1,78 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	
+dispatchType	nativemetal	real	P4	yes	unverified	
+insertDebugSignpost:	nativemetal	real	P4	yes	unverified	
+pushDebugGroup:	nativemetal	real	P4	yes	unverified	
+popDebugGroup	nativemetal	real	P4	yes	unverified	
+useResidencySet:	nativemetal	real	P4	no	unverified	
+useResidencySets:count:	nativemetal	real	P4	no	unverified	
+setThreadgroupMemoryLength:atIndex:	nativemetal	real	P4	yes	unverified	
+setStageInRegion:	nativemetal	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setStageInRegionWithIndirectBuffer:indirectBufferOffset:	nativemetal	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setImageblockWidth:height:	nativemetal	real	P4	yes	unverified	
+setSamplerState:lodMinClamp:lodMaxClamp:atIndex:	nativemetal	real	P4	yes	unverified	
+setSamplerStates:lodMinClamps:lodMaxClamps:withRange:	nativemetal	real	P4	yes	unverified	
+memoryBarrierWithScope:	nativemetal	real	P4	yes	unverified	
+memoryBarrierWithResources:count:	nativemetal	real	P4	yes	unverified	
+setThreadgroupDistributionMode:	nativemetal	real	P4	no	unverified	
+setThreadgroupDistributionModeWithClusterGroupIndex:	nativemetal	real	P4	no	unverified	
+setThreadgroupPackingDisabled:	nativemetal	real	P4	no	unverified	
+enableNullBufferBinds:	nativemetal	real	P4	no	unverified	
+setToolsDispatchBufferSPI:atIndex:	nativemetal	real	P4	no	unverified	
+newKernelDebugInfo	nativemetal	real	P4	no	unverified	
+useResourceGroup:usage:	nativemetal	real	P4	no	unverified	
+insertCompressedTextureReinterpretationFlush	nativemetal	real	P4	no	unverified	
+insertUncompressedToCompressedFlush	nativemetal	real	P4	no	unverified	
+endEncoding	nativemetal	real	P4	yes	unverified	
+setComputePipelineState:	nativemetal	real	P4	yes	unverified	
+_flushComputePipeline	nativemetal	real	P4	no	unverified	
+setBuffer:offset:atIndex:	nativemetal	real	P4	yes	unverified	
+setBufferOffset:atIndex:	nativemetal	real	P4	yes	unverified	
+setBuffers:offsets:withRange:	nativemetal	real	P4	yes	unverified	
+setBytes:length:atIndex:	nativemetal	real	P4	yes	unverified	
+setTexture:atIndex:	nativemetal	real	P4	yes	unverified	
+setTextures:withRange:	nativemetal	real	P4	yes	unverified	
+setSamplerState:atIndex:	nativemetal	real	P4	yes	unverified	
+setSamplerStates:withRange:	nativemetal	real	P4	yes	unverified	
+setVisibleFunctionTable:atBufferIndex:	nativemetal	real	P4	yes	unverified	
+setVisibleFunctionTables:withBufferRange:	nativemetal	real	P4	yes	unverified	
+_resetComputeBatchStateOnSplit	nativemetal	real	P4	no	unverified	
+_replayDeclaredResourcesToCurrentBatch	nativemetal	real	P4	no	unverified	
+useResource:usage:	nativemetal	real	P4	yes	unverified	
+useResources:count:usage:	nativemetal	real	P4	yes	unverified	
+useHeap:	nativemetal	real	P4	yes	unverified	
+useHeaps:count:	nativemetal	real	P4	yes	unverified	
+_dispatchInternalWithGrid:nonUniformThreads:indirectBuffer:indirectOffset:threadsPerThreadgroup:	nativemetal	real	P4	no	unverified	
+dispatchThreadgroups:threadsPerThreadgroup:	nativemetal	real	P4	yes	unverified	
+dispatchThreads:threadsPerThreadgroup:	nativemetal	real	P4	yes	unverified	
+dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:	nativemetal	real	P4	yes	unverified	
+updateFence:	nativemetal	real	P4	yes	unverified	
+waitForFence:	nativemetal	real	P4	yes	unverified	
+endPass	x9-only	real	P4	yes	unverified	
+setIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setIntersectionFunctionTables:withBufferRange:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+ready	x9-only	real	P4	yes	unverified	
+checkGroup:	x9-only	real	P4	yes	unverified	
+executeCommandsInBuffer:withRange:	x9-only	real	P4	yes	unverified	
+executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:	x9-only	real	P4	yes	unverified	
+initWithCommandBuffer:	x9-only	real	P4	yes	unverified	
+refuse:	x9-only	real	P4	yes	unverified	
+push:payload:bytes:	x9-only	real	P4	yes	unverified	
+keep:	x9-only	real	P4	yes	unverified	
+use:access:	x9-only	real	P4	yes	unverified	
+view:access:	x9-only	real	P4	yes	unverified	
+slot:	x9-only	real	P4	yes	unverified	
+bindBuffer:offset:index:stage:	x9-only	real	P4	yes	unverified	
+bindBufferOffset:index:stage:	x9-only	real	P4	yes	unverified	
+bindBytes:length:index:stage:	x9-only	real	P4	yes	unverified	
+bindTexture:index:stage:access:	x9-only	real	P4	yes	unverified	
+bindSampler:index:stage:lodMin:lodMax:	x9-only	real	P4	yes	unverified	
+barrierBefore:after:	x9-only	real	P4	yes	unverified	
+useResourceObject:usage:stages:	x9-only	real	P4	yes	unverified	
+fence:update:stages:	x9-only	real	P4	yes	unverified	
+sampleCountersInBuffer:atSampleIndex:withBarrier:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
+label	x9-only	real	P4	yes	unverified	
+setLabel:	x9-only	real	P4	yes	unverified	

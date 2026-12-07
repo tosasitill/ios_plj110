@@ -8,7 +8,12 @@
  *
  * Validation mirrors the conditions directPresent() already applied, so a
  * surface accepted before is still accepted and a refusal reason is reported
- * separately. No new acceptance rule is introduced here.
+ * separately. No new acceptance rule is introduced for IOSurfaces here.
+ *
+ * NativeMetal V2 Phase 5 adds the registered scan-out buffers (ScanoutPool,
+ * validate_entry: a registered buffer's physical base plays the role of a
+ * registered scanout_phys) and the fence-gated flip queue; see the end of the
+ * namespace. Host-tested by x9/tools/tests/x9_render_v2_host.cpp.
  */
 #ifndef X9_DISPLAY_BACKEND_INC
 #define X9_DISPLAY_BACKEND_INC
@@ -303,6 +308,324 @@ mapped_addresses(const Surface &s, uintptr_t base, Scanout *out)
 {
 	out->kernel_address = base + s.offset + (uint64_t)out->offset_y * s.bytes_per_row + (uint64_t)out->offset_x * 4;
 	out->cache_address = base + s.offset + (uint64_t)out->offset_y * s.bytes_per_row;
+}
+
+/*
+ * NativeMetal V2 Phase 5: registered scan-out buffers and the fence-gated flip
+ * queue. Pure bookkeeping like the rest of this file: no MMIO, no locks, no
+ * allocation. The owner of the single global pool (SweetFramebuffer.cpp,
+ * sweet_x9_scanout_*) holds its lock around every call; the render service
+ * only reaches it through those functions (X9ScanoutPool.h).
+ *
+ * A scan-out buffer is a render resource whose memory the display engine can
+ * fetch directly (X9: a slot of the LK framebuffer reservation). One client
+ * holds the display lease at a time. A present names a buffer and the
+ * submission of the owner's render context that produced it; its display
+ * fence is published when queued. The flip happens only once that
+ * submission completed; a failed / uncertain submission or a closed owner
+ * drops the frame (counted), and a newer ready frame supersedes an older one
+ * still waiting for the next flip (counted, not dropped).
+ */
+enum : uint32_t { kScanoutMax = 4, kFlipQueue = 8 };
+
+struct ScanoutEntry {
+	uint64_t phys;
+	uint64_t bytes;
+	uintptr_t owner;          /* opaque render context, 0 = free */
+	uint32_t handle;          /* render resource handle in that context */
+	uint32_t slot;            /* backing slot (X9: LK reservation slot) */
+	uint32_t stride;
+	uint32_t width;
+	uint32_t height;
+	uint32_t format;
+};
+
+struct PendingFlip {
+	uintptr_t owner;          /* 0 = free */
+	uint32_t entry;
+	uint32_t pad;
+	uint64_t submission;      /* bound submission of the owner's context */
+	uint64_t present_id;
+	uint64_t display_fence;
+	uint64_t not_before;      /* absolute time, 0 = asap */
+	uint64_t deadline;        /* absolute time, 0 = none: drop when passed */
+};
+
+enum FlipDecision { FlipWait, FlipNow, FlipDrop };
+
+/* completed: the owner context's completed submission (monotonic, in order);
+ * failed: the context saw a failed or uncertain submission (disabled). */
+inline FlipDecision
+flip_decide(const PendingFlip &p, uint64_t completed, bool failed, uint64_t now)
+{
+	if (completed >= p.submission) {
+		return (!p.not_before || now >= p.not_before) ? FlipNow : FlipWait;
+	}
+	if (failed) {
+		return FlipDrop;
+	}
+	if (p.deadline && now >= p.deadline) {
+		return FlipDrop;
+	}
+	return FlipWait;
+}
+
+struct ScanoutStats {
+	uint64_t queued, flipped, superseded, dropped_failed, dropped_timeout, dropped_owner, refused;
+};
+
+struct ScanoutPool {
+	ScanoutEntry entry[kScanoutMax];
+	PendingFlip queue[kFlipQueue];
+	uintptr_t lease;          /* client holding the display, 0 = framebuffer owns it */
+	uint64_t next_fence;      /* last published display fence */
+	uint64_t shown_fence;     /* display fence of the frame on the panel */
+	uint64_t shown_timestamp; /* GPU timestamp sampled when that frame was ready */
+	int32_t shown_entry;      /* -1 = none of ours */
+	int32_t armed_entry;      /* flip programmed, waiting for the panel start */
+	uint64_t armed_fence;
+	uint64_t armed_timestamp;
+	ScanoutStats stats;
+};
+
+inline void
+pool_init(ScanoutPool *p)
+{
+	memset(p, 0, sizeof(*p));
+	p->shown_entry = p->armed_entry = -1;
+}
+
+inline uint32_t
+pool_count(const ScanoutPool &p, uintptr_t owner)
+{
+	uint32_t n = 0;
+	for (uint32_t i = 0; i < kScanoutMax; i++) {
+		n += p.entry[i].owner && (!owner || p.entry[i].owner == owner);
+	}
+	return n;
+}
+
+/* Slot already in use by any entry? */
+inline bool
+pool_slot_used(const ScanoutPool &p, uint32_t slot)
+{
+	for (uint32_t i = 0; i < kScanoutMax; i++) {
+		if (p.entry[i].owner && p.entry[i].slot == slot) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* Returns the entry index, -1 when the lease belongs to another client or the
+ * table is full. Takes the lease when it is free. */
+inline int
+pool_add(ScanoutPool *p, const ScanoutEntry &e)
+{
+	if (!e.owner || !e.handle || !e.phys || !e.bytes || (p->lease && p->lease != e.owner) || pool_slot_used(*p, e.slot)) {
+		return -1;
+	}
+	for (uint32_t i = 0; i < kScanoutMax; i++) {
+		if (!p->entry[i].owner) {
+			p->entry[i] = e;
+			p->lease = e.owner;
+			return (int)i;
+		}
+	}
+	return -1;
+}
+
+inline int
+pool_find(const ScanoutPool &p, uintptr_t owner, uint32_t handle)
+{
+	for (uint32_t i = 0; i < kScanoutMax; i++) {
+		if (p.entry[i].owner && p.entry[i].owner == owner && p.entry[i].handle == handle) {
+			return (int)i;
+		}
+	}
+	return -1;
+}
+
+inline void
+pool_drop_entry_flips(ScanoutPool *p, uint32_t index)
+{
+	for (uint32_t i = 0; i < kFlipQueue; i++) {
+		if (p->queue[i].owner && p->queue[i].entry == index) {
+			p->queue[i].owner = 0;
+			p->stats.dropped_owner++;
+		}
+	}
+	if (p->armed_entry == (int32_t)index) {
+		p->armed_entry = -1;
+		p->stats.dropped_owner++;
+	}
+}
+
+/* Buffer leaves the pool. The entry on the panel cannot leave while the lease
+ * holds the display (the engine is fetching it): false. */
+inline bool
+pool_remove(ScanoutPool *p, uintptr_t owner, uint32_t handle)
+{
+	int i = pool_find(*p, owner, handle);
+	if (i < 0 || (p->shown_entry == i && pool_count(*p, owner) > 1)) {
+		return false;
+	}
+	pool_drop_entry_flips(p, (uint32_t)i);
+	if (p->shown_entry == i) {
+		p->shown_entry = -1;
+	}
+	memset(&p->entry[i], 0, sizeof(p->entry[i]));
+	if (!pool_count(*p, owner)) {
+		p->lease = 0;
+	}
+	return true;
+}
+
+/* Context closing: every buffer and pending flip of that owner goes; the lease
+ * returns to the framebuffer. Returns true when the panel showed one of them
+ * (the caller must give the panel back to the framebuffer before the memory
+ * is released). */
+inline bool
+pool_owner_gone(ScanoutPool *p, uintptr_t owner)
+{
+	bool shown = false;
+	for (uint32_t i = 0; i < kScanoutMax; i++) {
+		if (p->entry[i].owner == owner && owner) {
+			pool_drop_entry_flips(p, i);
+			shown |= p->shown_entry == (int32_t)i;
+			if (p->shown_entry == (int32_t)i) {
+				p->shown_entry = -1;
+			}
+			memset(&p->entry[i], 0, sizeof(p->entry[i]));
+		}
+	}
+	if (p->lease == owner) {
+		p->lease = 0;
+	}
+	return shown;
+}
+
+/* Queue a present. The display fence is published here (queue time). A full
+ * queue refuses (counted): the client presents faster than the panel flips
+ * and must wait for its earlier frames. */
+inline bool
+pool_queue(ScanoutPool *p, uintptr_t owner, uint32_t handle, uint64_t submission, uint64_t present_id,
+    uint64_t not_before, uint64_t deadline, uint64_t *fence)
+{
+	int e = pool_find(*p, owner, handle);
+	if (e < 0 || p->lease != owner || !submission) {
+		p->stats.refused++;
+		return false;
+	}
+	for (uint32_t i = 0; i < kFlipQueue; i++) {
+		if (!p->queue[i].owner) {
+			PendingFlip f = {owner, (uint32_t)e, 0, submission, present_id, ++p->next_fence, not_before, deadline};
+			p->queue[i] = f;
+			p->stats.queued++;
+			if (fence) {
+				*fence = f.display_fence;
+			}
+			return true;
+		}
+	}
+	p->stats.refused++;
+	return false;
+}
+
+/*
+ * Decide every pending flip. state(owner, &completed, &failed) reports the
+ * owner's context. Drops are counted; of the frames ready now the newest
+ * (highest display fence) wins and the older ones are superseded. Returns the
+ * entry to flip (and its fence), or -1. A flip into the entry the panel is
+ * fetching is still allowed: the client re-presented the same buffer.
+ */
+template <class State>
+inline int
+pool_service(ScanoutPool *p, uint64_t now, State state, uint64_t *fence_out)
+{
+	int best = -1;
+	for (uint32_t i = 0; i < kFlipQueue; i++) {
+		PendingFlip &f = p->queue[i];
+		if (!f.owner) {
+			continue;
+		}
+		uint64_t completed = 0;
+		bool failed = false;
+		if (!state(f.owner, &completed, &failed)) {
+			f.owner = 0;
+			p->stats.dropped_owner++;
+			continue;
+		}
+		switch (flip_decide(f, completed, failed, now)) {
+		case FlipWait:
+			break;
+		case FlipDrop:
+			if (f.deadline && now >= f.deadline && !failed) {
+				p->stats.dropped_timeout++;
+			} else {
+				p->stats.dropped_failed++;
+			}
+			f.owner = 0;
+			break;
+		case FlipNow:
+			if (best < 0 || f.display_fence > p->queue[best].display_fence) {
+				if (best >= 0) {
+					p->queue[best].owner = 0;
+					p->stats.superseded++;
+				}
+				best = (int)i;
+			} else {
+				f.owner = 0;
+				p->stats.superseded++;
+			}
+			break;
+		}
+	}
+	if (best < 0) {
+		return -1;
+	}
+	PendingFlip f = p->queue[best];
+	p->queue[best].owner = 0;
+	if (fence_out) {
+		*fence_out = f.display_fence;
+	}
+	return (int)f.entry;
+}
+
+/* The panel started fetching the armed entry. */
+inline void
+pool_shown(ScanoutPool *p, int entry, uint64_t fence, uint64_t gpu_timestamp)
+{
+	p->shown_entry = entry;
+	if (fence > p->shown_fence) {
+		p->shown_fence = fence;
+	}
+	p->shown_timestamp = gpu_timestamp;
+	p->stats.flipped++;
+}
+
+/* Scan-out check of a registered buffer: the same rules as validate() for a
+ * registered scanout_phys (the entry's physical base takes that role). */
+inline bool
+validate_entry(const ScanoutEntry &e, bool controller_present, uint32_t panel_w, uint32_t panel_h,
+    Scanout *out, Reject *reject)
+{
+	Surface s = {};
+	s.scanout_phys = e.phys;
+	s.memory_length = e.bytes;
+	s.pixel_format = 0x42475241;   /* 'BGRA' */
+	s.bytes_per_element = 4;
+	s.element_width = s.element_height = 1;
+	s.width = e.width;
+	s.height = e.height;
+	s.bytes_per_row = e.stride;
+	if ((uint64_t)e.stride * e.height > e.bytes || e.stride < e.width * 4) {
+		if (reject) {
+			*reject = RejectTooSmall;
+		}
+		return false;
+	}
+	return validate(s, controller_present, panel_w, panel_h, e.width, e.height, 0, 0, out, reject);
 }
 
 } /* namespace x9_display */

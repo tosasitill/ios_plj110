@@ -10,8 +10,22 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMAS = ['resource_contract', 'fence_contract', 'command_batch', 'rpc_protocol']
-PRIM = {'u8': ('uint8_t', 'u8', 1), 'u16': ('uint16_t', 'u16', 2), 'u32': ('uint32_t', 'u32', 4), 'u64': ('uint64_t', 'u64', 8)}
+PRIM = {'u8': ('uint8_t', 'u8', 1), 'u16': ('uint16_t', 'u16', 2), 'u32': ('uint32_t', 'u32', 4), 'u64': ('uint64_t', 'u64', 8),
+        'i32': ('int32_t', 'i32', 4), 'i64': ('int64_t', 'i64', 8), 'f32': ('float', 'f32', 4), 'f64': ('double', 'f64', 8)}
+FLOATS = {'f32', 'f64'}
+
+
+def has_float(sn, structs):
+    """True when a struct (transitively) holds a float field: Rust cannot derive Eq for it."""
+    for f in structs[sn]['fields']:
+        base, _ = parse_type(f['type'])
+        if base in FLOATS or (base not in PRIM and has_float(base, structs)):
+            return True
+    return False
 INCLUDES = {'fence_contract': ['resource_contract'], 'command_batch': ['resource_contract', 'fence_contract'], 'rpc_protocol': []}
+
+
+DOCS = None
 
 
 def load():
@@ -148,9 +162,10 @@ def gen_rust(name, d):
             L.append(f'    pub const {k}: {e["repr"]} = {v};')
         L.append('}')
         L.append('')
+    every = all_structs(DOCS) if DOCS else d.get('structs', {})
     for sn, s in d.get('structs', {}).items():
         L.append('#[repr(C)]')
-        L.append('#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]')
+        L.append('#[derive(Clone, Copy, Debug, Default, PartialEq)]' if has_float(sn, every) else '#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]')
         L.append(f'pub struct {sn} {{')
         for f in s['fields']:
             base, n = parse_type(f['type'])
@@ -227,7 +242,9 @@ def main():
     ap.add_argument('--check', action='store_true')
     ap.add_argument('--verify', action='store_true')
     a = ap.parse_args()
+    global DOCS
     docs = load()
+    DOCS = docs
     errors = check_layout(docs)
     if errors:
         sys.exit('layout errors:\n  ' + '\n  '.join(errors))

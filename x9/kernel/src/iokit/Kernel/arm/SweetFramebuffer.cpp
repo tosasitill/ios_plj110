@@ -87,6 +87,12 @@ extern "C" int x9_lk_overlay_level(void);
 extern "C" int sweet_x9_arg(const char *name, int def);
 extern "C" int x9_lk_panel_dcs(const uint8_t *data, unsigned len, int readback, uint32_t rd[4]);
 extern "C" int x9_lk_panel_set_rate(unsigned hz);
+#include "X9ScanoutPool.h"   /* NativeMetal V2 Phase 5 scan-out pool (render service seam) */
+class AppleCLCD;
+static void x9_scanout_init(uint32_t hz, uint32_t row_bytes);
+static bool x9_scanout_tick(AppleCLCD *fb);
+static bool x9_scanout_leased(void);
+static void x9_scanout_note_skip(void);
 extern "C" int x9_lk_panel_probe(uint64_t timeout, uint64_t te[5], uint64_t xfer[2]);
 
 extern "C" void sweet_watchdog_pet(void);   /* osfmk/arm64/sweet_early.c */
@@ -1122,6 +1128,7 @@ AppleCLCD::start(IOService *provider)
 		fTickDeadline = fCadenceStart + fTickPeriod;
 		fVsync->wakeAtTime(fTickDeadline);
 		IOLog("X9 DISPLAY cadence: target=%u Hz absolute deadlines;panel mode inherited from LK,not reprogrammed\n", fTickHz);
+		x9_scanout_init(fTickHz, fRowBytes);
 	} else {
 		fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
 		fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
@@ -1464,7 +1471,8 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 	if (rec != NULL) {
 		uint64_t began=mach_absolute_time();
 		fb->fX9OwnerHeld=displayOwner>0||!sweet_board_x9();
-		fb->present(rec);
+		if (!x9_scanout_leased()) fb->present(rec);   /* Phase 5: a native scan-out client holds the panel */
+		else x9_scanout_note_skip();
 		if(fb->fX9DoubleFrame)fb->fCadenceDouble++;
 		if(!tick)fb->fCadenceGpuDone++;
 		if (shownT != 0) {
@@ -1606,6 +1614,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 	}
 	uint64_t now = mach_absolute_time();
 	if (sweet_board_x9()) {
+		(void)x9_scanout_tick(fb);   /* Phase 5 native scan-out flips */
 		fb->fCadenceTicks++;
 		uint64_t late=0;
 		if(now>fb->fTickDeadline)absolutetime_to_nanoseconds(now-fb->fTickDeadline,&late);
@@ -2247,6 +2256,317 @@ AppleCLCD::flipFrom(const uint8_t *src, uint32_t srcStride)
 }
 
 #include "X9DisplayBackend.inc"
+
+/*
+ * NativeMetal V2 Phase 5: native scan-out pool (X9ScanoutPool.h). Off unless x9_metal_native=1
+ * and x9_present_cpu_copy is not 1 (then ALLOC_SCANOUT answers Unsupported and the frontend keeps
+ * the CPU-copy / CoreAnimation path). Backing = LK reservation slots 3 and 2 under the same
+ * single-engine rule as the GUI double buffer. While a client holds the lease the swap path
+ * keeps retiring CoreAnimation frames but does not draw them (counted); flips run on this
+ * workloop from vsyncFired: pick the newest frame whose submission completed, program it as the
+ * GUI target and let the TE-gated two-phase LK step start it. Never device-tested.
+ */
+extern "C" uint64_t x9_lk_scanout_slot_pa(unsigned slot);
+extern "C" uint64_t x9_lk_gui_target_pa(uint64_t pa);
+extern "C" int x9_lk_gui_present(void);
+static const uint64_t kX9ScanoutSlotBytes = 5120ull * 2784ull;   /* X9_LK_SLOT */
+static const uint32_t kX9ScanoutStride = 5120;
+static_assert((kX9ScanoutSlotBytes & 16383) == 0, "scan-out slot is a 16 KiB multiple");
+static x9_display::ScanoutPool sX9Scanout;
+static IOLock *sX9ScanoutLock;
+static int sX9ScanoutOn;              /* 1 after x9_scanout_init accepted the boot */
+static uint32_t sX9ScanoutHz;
+static uint64_t sX9ScanoutShownAt;    /* mach time of the last native flip start */
+static uint64_t sX9ScanoutSkipped;    /* CoreAnimation swaps not drawn while leased */
+static bool sX9ScanoutRestore;        /* lease ended: show the framebuffer's canonical slot again */
+
+static void
+x9_scanout_init(uint32_t hz, uint32_t row_bytes)
+{
+	if (sX9ScanoutLock != NULL || !sweet_board_x9()) {
+		return;
+	}
+	const bool native = sweet_x9_arg("x9_metal_native", 0) == 1;
+	const bool cpu_copy = sweet_x9_arg("x9_present_cpu_copy", 0) == 1;
+	x9_display::pool_init(&sX9Scanout);
+	sX9ScanoutHz = hz;
+	if (!native || cpu_copy || row_bytes != kX9ScanoutStride) {
+		IOLog("X9 SCANOUT: native scan-out off (x9_metal_native=%d x9_present_cpu_copy=%d stride=%u)\n",
+		    native ? 1 : 0, cpu_copy ? 1 : 0, row_bytes);
+		return;
+	}
+	sX9ScanoutLock = IOLockAlloc();
+	sX9ScanoutOn = sX9ScanoutLock != NULL;
+	IOLog("X9 SCANOUT: native scan-out %s slots=%s%s %ux%u stride=%u hz=%u;flip on completed submission\n",
+	    sX9ScanoutOn ? "ON" : "off (no lock)", x9_lk_scanout_slot_pa(3) ? "3" : "-", x9_lk_scanout_slot_pa(2) ? "2" : "-",
+	    X9_PANEL_W, X9_PANEL_H, kX9ScanoutStride, hz);
+}
+
+extern "C" bool
+sweet_x9_scanout_geometry(X9ScanoutGeometry *out)
+{
+	if (out == NULL) {
+		return false;
+	}
+	bzero(out, sizeof(*out));
+	if (sX9ScanoutOn != 1) {
+		return false;
+	}
+	for (unsigned s = 2; s <= 3; s++) {
+		out->count += x9_lk_scanout_slot_pa(s) != 0;
+	}
+	out->width = X9_PANEL_W;
+	out->height = X9_PANEL_H;
+	out->stride = kX9ScanoutStride;
+	out->format = 80;              /* MTLPixelFormatBGRA8Unorm = X9_RENDER_SCANOUT_FORMAT_BGRA8 */
+	out->hz = sX9ScanoutHz;
+	out->bytes = kX9ScanoutSlotBytes;
+	return out->count != 0;
+}
+
+extern "C" int
+sweet_x9_scanout_add(uintptr_t owner, uint32_t handle, X9ScanoutGrant *out)
+{
+	X9ScanoutGeometry geo;
+	if (out == NULL || !owner || !handle || !sweet_x9_scanout_geometry(&geo)) {
+		return kIOReturnUnsupported;
+	}
+	int kr = kIOReturnNoResources;
+	IOLockLock(sX9ScanoutLock);
+	if (sX9Scanout.lease && sX9Scanout.lease != owner) {
+		kr = kIOReturnBusy;
+	} else {
+		static const unsigned order[2] = {3, 2};   /* slot 2 last: it may still hold the GUI frame */
+		for (unsigned k = 0; k < 2; k++) {
+			const unsigned s = order[k];
+			const uint64_t pa = x9_lk_scanout_slot_pa(s);
+			if (!pa || x9_display::pool_slot_used(sX9Scanout, s)) {
+				continue;
+			}
+			x9_display::ScanoutEntry e = {pa, geo.bytes, owner, handle, s, geo.stride, geo.width, geo.height, geo.format};
+			x9_display::Scanout window;
+			x9_display::Reject reject = x9_display::RejectNone;
+			if (!x9_display::validate_entry(e, true, X9_PANEL_W, X9_PANEL_H, &window, &reject)) {
+				IOLog("X9 SCANOUT: slot %u pa=%llx refused by the display backend reject=%d\n", s, pa, (int)reject);
+				kr = kIOReturnUnsupported;
+				break;
+			}
+			if (x9_display::pool_add(&sX9Scanout, e) >= 0) {
+				out->phys = pa;
+				out->bytes = geo.bytes;
+				out->slot = s;
+				out->stride = geo.stride;
+				out->width = geo.width;
+				out->height = geo.height;
+				kr = kIOReturnSuccess;
+			}
+			break;
+		}
+	}
+	IOLockUnlock(sX9ScanoutLock);
+	return kr;
+}
+
+extern "C" bool
+sweet_x9_scanout_remove(uintptr_t owner, uint32_t handle)
+{
+	if (sX9ScanoutOn != 1) {
+		return false;
+	}
+	IOLockLock(sX9ScanoutLock);
+	const bool had = sX9Scanout.lease == owner;
+	const bool ok = x9_display::pool_remove(&sX9Scanout, owner, handle);
+	if (ok && had && !sX9Scanout.lease) {
+		sX9ScanoutRestore = true;
+	}
+	IOLockUnlock(sX9ScanoutLock);
+	return ok;
+}
+
+extern "C" void
+sweet_x9_scanout_owner_gone(uintptr_t owner)
+{
+	if (sX9ScanoutOn != 1 || !owner) {
+		return;
+	}
+	IOLockLock(sX9ScanoutLock);
+	const bool had = sX9Scanout.lease == owner;
+	x9_display::pool_owner_gone(&sX9Scanout, owner);
+	if (had) {
+		sX9ScanoutRestore = true;
+	}
+	IOLockUnlock(sX9ScanoutLock);
+	if (had) {
+		IOLog("X9 SCANOUT: lease released by closing client;framebuffer takes the panel back\n");
+	}
+}
+
+static void
+x9_scanout_counters(X9ScanoutCounters *n)
+{
+	const x9_display::ScanoutStats &s = sX9Scanout.stats;
+	n->queued = s.queued;
+	n->flipped = s.flipped;
+	n->dropped = s.dropped_failed + s.dropped_timeout + s.dropped_owner + s.refused;
+	n->superseded = s.superseded;
+	n->shown_handle = sX9Scanout.shown_entry >= 0 ? sX9Scanout.entry[sX9Scanout.shown_entry].handle : 0;
+}
+
+extern "C" int
+sweet_x9_scanout_present(uintptr_t owner, uint32_t handle, uint64_t submission, uint64_t present_id,
+    uint64_t target_ns, uint64_t min_duration_ns, uint64_t *display_fence, X9ScanoutCounters *counters)
+{
+	if (sX9ScanoutOn != 1) {
+		return kIOReturnUnsupported;
+	}
+	const uint64_t now = mach_absolute_time();
+	uint64_t not_before = 0, deadline = 0, span = 0;
+	if (target_ns) {
+		nanoseconds_to_absolutetime(target_ns, &not_before);
+	}
+	nanoseconds_to_absolutetime(30000000000ULL, &span);   /* NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS default */
+	deadline = now + span;
+	IOLockLock(sX9ScanoutLock);
+	if (min_duration_ns && sX9ScanoutShownAt) {
+		uint64_t d = 0;
+		nanoseconds_to_absolutetime(min_duration_ns, &d);
+		if (sX9ScanoutShownAt + d > not_before) {
+			not_before = sX9ScanoutShownAt + d;
+		}
+	}
+	const bool leased = sX9Scanout.lease == owner;
+	const bool ok = x9_display::pool_queue(&sX9Scanout, owner, handle, submission, present_id, not_before, deadline, display_fence);
+	if (counters) {
+		x9_scanout_counters(counters);
+	}
+	const uint64_t queued = sX9Scanout.stats.queued;
+	IOLockUnlock(sX9ScanoutLock);
+	if (ok && (queued <= 4 || (queued & 1023) == 0)) {
+		IOLog("X9 SCANOUT: present queued=%llu handle=%u submission=%llu fence=%llu\n",
+		    queued, handle, submission, display_fence ? *display_fence : 0);
+	}
+	return ok ? kIOReturnSuccess : leased ? kIOReturnNoResources : kIOReturnNotPermitted;
+}
+
+extern "C" void
+sweet_x9_scanout_timeline(uint64_t *shown_fence, uint64_t *gpu_timestamp)
+{
+	*shown_fence = *gpu_timestamp = 0;
+	if (sX9ScanoutOn != 1) {
+		return;
+	}
+	IOLockLock(sX9ScanoutLock);
+	*shown_fence = sX9Scanout.shown_fence;
+	*gpu_timestamp = sX9Scanout.shown_timestamp;
+	IOLockUnlock(sX9ScanoutLock);
+}
+
+static bool
+x9_scanout_state(uintptr_t owner, uint64_t *completed, bool *failed)
+{
+	return sweet_x9_render_context_state(owner, completed, failed);
+}
+
+/* vsyncFired (workloop). Returns true while a client holds the panel. */
+static bool
+x9_scanout_tick(AppleCLCD *fb)
+{
+	if (sX9ScanoutOn != 1) {
+		return false;
+	}
+	IOLockLock(fb->fLock);
+	const bool busy = fb->fX9SubmitPending || fb->fPowerOff;
+	IOLockUnlock(fb->fLock);
+	IOLockLock(sX9ScanoutLock);
+	const bool leased = sX9Scanout.lease != 0;
+	const bool restore = sX9ScanoutRestore && !leased;
+	int armed = sX9Scanout.armed_entry;
+	IOLockUnlock(sX9ScanoutLock);
+	if (busy) {
+		return leased;
+	}
+	if (restore) {
+		/* The canonical slot keeps the framebuffer's own last composition. */
+		if (x9_lk_gui_busy() == 0 && x9_lk_gui_target_pa(0xfc910000ULL) && x9_lk_gui_present() == 1) {
+			IOLockLock(sX9ScanoutLock);
+			sX9ScanoutRestore = false;
+			sX9Scanout.shown_entry = -1;
+			IOLockUnlock(sX9ScanoutLock);
+		}
+		return false;
+	}
+	if (!leased) {
+		return false;
+	}
+	if (armed >= 0) {
+		const int r = x9_lk_gui_present();   /* second phase: starts on a fresh TE */
+		if (r != 0) {
+			IOLockLock(sX9ScanoutLock);
+			if (sX9Scanout.armed_entry == armed) {
+				if (r == 1) {
+					x9_display::pool_shown(&sX9Scanout, armed, sX9Scanout.armed_fence, sX9Scanout.armed_timestamp);
+					sX9ScanoutShownAt = mach_absolute_time();
+				} else {
+					sX9Scanout.stats.dropped_failed++;
+				}
+				sX9Scanout.armed_entry = -1;
+			}
+			const uint64_t flips = sX9Scanout.stats.flipped;
+			IOLockUnlock(sX9ScanoutLock);
+			if (r == 1 && (flips <= 4 || (flips & 1023) == 0)) {
+				IOLog("X9 SCANOUT: flip %llu started (entry %d) skipped_ca_swaps=%llu\n", flips, armed, sX9ScanoutSkipped);
+			}
+		}
+		return true;
+	}
+	if (x9_lk_gui_busy() != 0) {
+		return true;
+	}
+	uint64_t fence = 0;
+	IOLockLock(sX9ScanoutLock);
+	const int e = x9_display::pool_service(&sX9Scanout, mach_absolute_time(), x9_scanout_state, &fence);
+	if (e >= 0) {
+		if (x9_lk_gui_target_pa(sX9Scanout.entry[e].phys)) {
+			sX9Scanout.armed_entry = e;
+			sX9Scanout.armed_fence = fence;
+			sX9Scanout.armed_timestamp = 0;
+		} else {
+			sX9Scanout.stats.dropped_failed++;
+		}
+	}
+	armed = sX9Scanout.armed_entry;
+	IOLockUnlock(sX9ScanoutLock);
+	if (armed >= 0) {
+		/* Frame timeline value: GPU time at which the frame's final submission was seen complete. */
+		uint64_t ts = 0;
+		(void)sweet_x9_render_gpu_timestamp(&ts);
+		IOLockLock(sX9ScanoutLock);
+		if (sX9Scanout.armed_entry == armed) {
+			sX9Scanout.armed_timestamp = ts;
+		}
+		IOLockUnlock(sX9ScanoutLock);
+		(void)x9_lk_gui_present();   /* first phase: discard stale TE, arm */
+	}
+	return true;
+}
+
+static void
+x9_scanout_note_skip(void)
+{
+	sX9ScanoutSkipped++;   /* workloop only */
+}
+
+static bool
+x9_scanout_leased(void)
+{
+	if (sX9ScanoutOn != 1) {
+		return false;
+	}
+	IOLockLock(sX9ScanoutLock);
+	const bool leased = sX9Scanout.lease != 0 || sX9ScanoutRestore;
+	IOLockUnlock(sX9ScanoutLock);
+	return leased;
+}
 
 /*
  * topaz: a swap that shows one full-screen surface from the scanout pool is

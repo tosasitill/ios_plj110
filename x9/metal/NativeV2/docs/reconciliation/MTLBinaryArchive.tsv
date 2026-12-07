@@ -1,0 +1,16 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+options	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addComputePipelineFunctionsWithDescriptor:error:	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addRenderPipelineFunctionsWithDescriptor:error:	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addFunctionWithDescriptor:library:error:	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+serializeToURL:error:	nativemetal	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+dealloc	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+fail:code:what:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addTileRenderPipelineFunctionsWithDescriptor:error:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addMeshRenderPipelineFunctionsWithDescriptor:error:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addLibraryWithDescriptor:error:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+resolveInstanceMethod:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+label	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+setLabel:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)

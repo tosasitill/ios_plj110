@@ -1,0 +1,23 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P2	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+init	nativemetal	real	P2	no	unverified	
+device	nativemetal	real	P2	yes	unverified	
+label	nativemetal	real	P2	yes	unverified	
+allocatedSize	nativemetal	real	P2	yes	unverified	
+requestResidency	nativemetal	real	P2	yes	unverified	
+endResidency	nativemetal	real	P2	yes	unverified	
+addAllocation:	nativemetal	real	P2	yes	unverified	
+addAllocations:count:	nativemetal	real	P2	yes	unverified	
+removeAllocation:	nativemetal	real	P2	yes	unverified	
+removeAllocations:count:	nativemetal	real	P2	yes	unverified	
+removeAllAllocations	nativemetal	real	P2	yes	unverified	
+containsAllocation:	nativemetal	real	P2	yes	unverified	
+allAllocations	nativemetal	real	P2	yes	unverified	
+allocationCount	nativemetal	real	P2	yes	unverified	
+commit	nativemetal	real	P2	yes	unverified	
+_snapshotAllocations	nativemetal	real	P2	no	unverified	
+load	x9-only	real	P2	yes	unverified	
+dealloc	x9-only	real	P2	yes	unverified	
+x9nmv2_op:allocation:	x9-only	real	P2	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
+setLabel:	x9-only	real	P2	yes	unverified	

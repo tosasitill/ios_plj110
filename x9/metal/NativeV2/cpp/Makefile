@@ -56,15 +56,17 @@ LIB_SRCS := \
   air-to-nir/src/pan_pipeline.cpp \
   air-to-nir/src/air_to_nir_cabi.cpp \
   air-to-nir/src/x9nm_cache.cpp \
+  air-to-nir/src/x9nm_meta.cpp \
   air-to-nir/src/x9nm_compiler.cpp
 
-LIB_C_SRCS := air-to-nir/src/mali_nir_passes.c
+LIB_C_SRCS := air-to-nir/src/mali_nir_passes.c air-to-nir/src/mali_meta.c
 
 LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS)) $(patsubst %.c,$(BUILD)/%.o,$(LIB_C_SRCS))
 LIB      := $(BUILD)/libx9nm_compiler.a
 
-TESTS := $(BUILD)/test_x9nm_unit $(BUILD)/test_x9nm_cache $(BUILD)/test_x9nm_capi
-TOOLS := $(BUILD)/x9nm_seedpack $(BUILD)/x9nm_compile
+# Not written yet (interrupted): test_x9nm_cache, test_x9nm_capi, tools x9nm_seedpack / x9nm_compile.
+TESTS := $(BUILD)/test_x9nm_unit
+TOOLS :=
 
 all: $(LIB) $(TESTS) $(TOOLS)
 
@@ -96,8 +98,14 @@ $(BUILD)/x9nm_compile: $(BUILD)/tools/x9nm_compile.o $(LIB)
 $(BUILD)/smoke: $(BUILD)/tests/smoke.o $(LIB)
 	$(LINK)
 
+print-libs:
+	@echo $(MESA_LIBS)
+
+print-cxxflags:
+	@echo $(CXXFLAGS)
+
 clean:
 	rm -rf $(BUILD)
 
-.PHONY: all clean
+.PHONY: all clean print-libs print-cxxflags
 -include $(LIB_OBJS:.o=.d)

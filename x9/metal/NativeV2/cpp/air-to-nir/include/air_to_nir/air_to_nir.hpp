@@ -110,6 +110,9 @@ struct LoweredReflectionMeta {
     std::unordered_map<uint32_t, std::string> input_name_by_slot;
     std::unordered_map<uint32_t, std::string> output_name_by_slot;
     std::unordered_map<uint32_t, uint32_t> input_interp_by_slot;
+    // [[threadgroup(N)]] -> byte offset inside the workgroup-local (WLS) area.
+    std::unordered_map<uint32_t, uint32_t> threadgroup_offset_by_index;
+    uint32_t dynamic_threadgroup_mask = 0; // [[threadgroup(N)]] sized at dispatch (setThreadgroupMemoryLength)
     uint32_t local_size[3] = {0, 0, 0};
     uint32_t fb_fetch_mask = 0;
     bool uses_bindless = false;
@@ -140,7 +143,7 @@ struct LoweringResult {
 struct MaliCompileParams {
     bool has_vertex_descriptor = false;
     X9nmVertexDescriptor vertex_descriptor{};
-    uint32_t color_formats[X9NM_MAX_COLOR_TARGETS] = {};
+    uint32_t color_formats[X9NMC_MAX_COLOR_TARGETS] = {};
     uint32_t depth_format = 0;
     uint32_t stencil_format = 0;
     uint32_t sample_count = 0; // 0: take the raster sample count from the request flags

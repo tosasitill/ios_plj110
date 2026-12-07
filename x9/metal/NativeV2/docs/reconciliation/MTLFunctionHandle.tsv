@@ -1,0 +1,9 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	holder	P6	yes	unverified	holder
+functionType	nativemetal	holder	P6	yes	unverified	holder
+name	nativemetal	holder	P6	yes	unverified	holder
+gpuResourceID	nativemetal	holder	P6	yes	unverified	holder
+resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder
+label	x9-only	holder	P6	yes	unverified	holder
+setLabel:	x9-only	holder	P6	yes	unverified	holder

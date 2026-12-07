@@ -1,0 +1,38 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+_encoderWithDevice:table:layoutIndex:	nativemetal	real	P6	no	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+_encoderWithDevice:descriptors:	nativemetal	real	P6	no	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+device	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+encodedLength	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+alignment	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setArgumentBuffer:offset:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setArgumentBuffer:startOffset:arrayElement:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+_writeHandle:expectedKind:atIndex:	nativemetal	real	P6	no	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setBuffer:offset:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setBuffers:offsets:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setTexture:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setTextures:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setSamplerState:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setSamplerStates:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+constantDataAtIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+newArgumentEncoderForBufferAtIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setRenderPipelineState:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setRenderPipelineStates:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setComputePipelineState:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setComputePipelineStates:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setIndirectCommandBuffer:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setIndirectCommandBuffers:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setAccelerationStructure:atIndex:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setVisibleFunctionTable:atIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setVisibleFunctionTables:withRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setVisibleFunctionTable:atBufferIndex:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setVisibleFunctionTables:withBufferRange:	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setIntersectionFunctionTable:atIndex:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setIntersectionFunctionTables:withRange:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setIntersectionFunctionTable:atBufferIndex:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setIntersectionFunctionTables:withBufferRange:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+x9nmv2_layout	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+x9nmv2_write:kind:index:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+resolveInstanceMethod:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+label	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setLabel:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs

@@ -1,0 +1,1092 @@
+# NativeMetal V2 implementing-class method declarations, UniXNU/NativeMetal f884d7ea60213e366d6b3da4d3427ac151b41ad2
+# objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm (full declarations, continuation lines joined); "@class X" starts the list of class X
+@class NMV2CommandQueue
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)init
+- (void)dealloc
+- (BOOL)_isOnSubmitQueue
+- (void)_scheduleSubmitDrainLocked
+- (id<MTLDevice>)device
+- (NSUInteger)maxCommandBufferCount
+- (int)backgroundTrackingPID
+- (void)setBackgroundTrackingPID:(int)pid
+- (BOOL)isOpenGLQueue
+- (void)setIsOpenGLQueue:(BOOL)isGL
+- (BOOL)openGLModeEnabled
+- (void)setOpenGLModeEnabled:(BOOL)enabled
+- (BOOL)isProfilingEnabled
+- (void)setProfilingEnabled:(BOOL)enabled
+- (BOOL)isStatEnabled
+- (void)setStatEnabled:(BOOL)enabled
+- (uint64_t)getStatOptions
+- (uint64_t)StatOptions
+- (void)setStatOptions:(uint64_t)opts
+- (uint64_t)getStatLocations
+- (uint64_t)StatLocations
+- (void)setStatLocations:(uint64_t)locs
+- (NSUInteger)numInternalSampleCounters
+- (void)setNumInternalSampleCounters:(NSUInteger)n
+- (NSUInteger)numRequestedCounters
+- (void)setNumRequestedCounters:(NSUInteger)n
+- (id)counterInfo
+- (void)setCounterInfo:(id)info
+- (NSArray *)availableCounters
+- (NSArray *)availableCountersAndDict
+- (NSArray *)getRequestedCounters
+- (NSArray *)subdivideCounterList:(NSArray *)list
+- (int)requestCounters:(NSArray *)counters
+- (int)requestCounters:(NSArray *)counters withIndex:(NSUInteger)idx
+- (void)addPerfSampleHandler:(id)handler
+- (BOOL)executionEnabled
+- (void)setExecutionEnabled:(BOOL)enabled
+- (BOOL)skipRender
+- (void)setSkipRender:(BOOL)skip
+- (BOOL)commitSynchronously
+- (BOOL)commitsWithQoS
+- (BOOL)disableCrossQueueHazardTracking
+- (NSUInteger)qosLevel
+- (BOOL)supportsBackgroundAppRole
+- (void)setCompletionQueue:(dispatch_queue_t)queue
+- (dispatch_queue_t)completionQueue
+- (void)setSubmissionQueue:(dispatch_queue_t)queue
+- (dispatch_queue_t)commitQueue
+- (void)_takeOverReadyOnSubmitQueueUpTo:(NMV2CommandBuffer *)targetCb
+- (void)finish
+- (void)insertDebugCaptureBoundary
+- (void)dispatchAvailableCompletionNotifications
+- (void)addResidencySet:(id<MTLResidencySet>)residencySet
+- (void)addResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)removeResidencySet:(id<MTLResidencySet>)residencySet
+- (void)removeResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)addInternalResidencySet:(id<MTLResidencySet>)residencySet
+- (void)addInternalResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)removeInternalResidencySet:(id<MTLResidencySet>)residencySet
+- (void)removeInternalResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (BOOL)setGPUPriority:(NSUInteger)priority
+- (BOOL)setGPUPriority:(NSUInteger)priority offset:(unsigned short)offset
+- (NSUInteger)getGPUPriority
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority
+- (BOOL)setBackgroundGPUPriority:(NSUInteger)priority offset:(unsigned short)offset
+- (NSUInteger)getBackgroundGPUPriority
+- (BOOL)_setGPUPriority:(NSUInteger)priority backgroundPriority:(NSUInteger)bgPriority
+- (pid_t)responsibleProcess
+- (void)setResponsibleProcess:(pid_t)pid
+- (void)_commitBuffer:(NMV2CommandBuffer *)cb preferInline:(BOOL)preferInline
+- (void)_drainSubmitWorker
+- (id<MTLCommandBuffer>)commandBuffer
+- (id<MTLCommandBuffer>)commandBufferWithUnretainedReferences
+- (id<MTLCommandBuffer>)commandBufferWithDescriptor:(MTLCommandBufferDescriptor *)descriptor
+- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode
+- (void)setQosLevel:(NSUInteger)level
+@class NMV2CommandBuffer
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (id<MTLCommandQueue>)commandQueue
+- (MTLCommandBufferStatus)status
+- (NSError *)error
+- (BOOL)retainedReferences
+- (MTLCommandBufferErrorOption)errorOptions
+- (void)configWithCommandBufferDescriptor:(MTLCommandBufferDescriptor *)descriptor
+- (id)logs
+- (void)setLogs:(id)logs
+- (BOOL)isProfilingEnabled
+- (void)setProfilingEnabled:(BOOL)enabled
+- (NSDictionary *)profilingResults
+- (id)deadlineProfile
+- (BOOL)sharedIndirectionTable
+- (void)setSharedIndirectionTable:(BOOL)flag
+- (NSUInteger)protectionOptions
+- (void)setProtectionOptions:(NSUInteger)opts
+- (id)privateData
+- (void)setPrivateData:(id)data
+- (NSUInteger)privateDataOffset
+- (void)setPrivateDataOffset:(NSUInteger)offset
+- (id)privateLoggingBuffer
+- (void)setPrivateLoggingBuffer:(id)buf
+- (NSUInteger)getListIndex
+- (CFTimeInterval)kernelStartTime
+- (CFTimeInterval)kernelEndTime
+- (CFTimeInterval)GPUStartTime
+- (CFTimeInterval)GPUEndTime
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (void)setResponsibleTaskIDs:(const uint32_t *)taskIDs count:(uint32_t)count
+- (void)addPurgedResource:(id<MTLResource>)resource
+- (void)addPurgedHeap:(id<MTLHeap>)heap
+- (void)encodeCacheHintTag:(NSUInteger)tag resourceGroups:(const id __nonnull [__nonnull])groups count:(NSUInteger)count
+- (void)encodeCacheHintFinalize:(NSUInteger)tag resourceGroups:(const id __nonnull [__nonnull])groups count:(NSUInteger)count
+- (void)setResourceGroups:(const id __nonnull [__nonnull])groups count:(NSUInteger)count
+- (void)dropResourceGroups:(const id __nonnull [__nonnull])groups count:(NSUInteger)count
+- (void)encodeDashboardTagForResourceGroup:(id)group
+- (void)encodeDashboardFinalizeForResourceGroup:(id)group dashboard:(NSUInteger)dashboard value:(NSUInteger)value forIndex:(NSUInteger)index
+- (void)encodeDashboardFinalizeForResourceGroup:(id)group dashboard:(NSUInteger)dashboard values:(const NSUInteger *)values indices:(const NSUInteger *)indices count:(NSUInteger)count
+- (void)encodeConditionalAbortEvent:(id<MTLEvent>)event
+- (void)useResidencySet:(id<MTLResidencySet>)residencySet
+- (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (NSMutableDictionary *)userDictionary
+- (void)enqueue
+- (void)_markSubmitDoneWithQueue:(dispatch_queue_t)cbQ
+- (void)_markCompletionStatePublished
+- (void)_markScheduledHandlersDoneWithQueue:(dispatch_queue_t)cbQ
+- (void)_markCompletedHandlersDone
+- (void)_dispatchHandlerBlock:(dispatch_block_t)runBlock onQueue:(dispatch_queue_t)cbQ
+- (void)_runCompletedDrainerOnQueue:(dispatch_queue_t)cbQ
+- (void)_startCompletedDeliveryOnQueue:(dispatch_queue_t)cbQ
+- (void)_runScheduledDrainerOnQueue:(dispatch_queue_t)cbQ
+- (void)addScheduledHandler:(MTLCommandBufferHandler)block
+- (void)addCompletedHandler:(MTLCommandBufferHandler)block
+- (void)__waitUntilScheduledAsync:(MTLCommandBufferHandler)handler
+- (void)__waitUntilCompletedAsync:(MTLCommandBufferHandler)handler
+- (void)_enqueuePresentDrawable:(id<MTLDrawable>)drawable mode:(uint32_t)mode param:(double)param
+- (void)presentDrawable:(id<MTLDrawable>)drawable
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)presentationTime
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)duration
+- (void)presentDrawable:(id<MTLDrawable>)drawable options:(NSDictionary *)options
+- (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value
+- (void)encodeSignalEvent:(id<MTLEvent>)event value:(uint64_t)value agentMask:(uint64_t)agentMask
+- (void)encodeSignalEventScheduled:(id<MTLEvent>)event value:(uint64_t)value
+- (BOOL)_sealCurrentBatchSegment
+- (NMV2TransientBO *)_ensureOqScratchBo
+- (BOOL)_recordCommandAccesses:(const std::vector<NMV2CmdPhysAccess> &)accesses allowSplit:(BOOL)allowSplit outDidSplit:(BOOL *)outDidSplit
+- (void)_registerCommittedShadowWritesIfNeeded
+- (BOOL)_hasAnyDirectShadowOverlapForDeviceState:(NMV2DeviceState *)st
+- (BOOL)_executeDeferredUboCopies:(NSArray<NMV2DeferredUboCopy *> *)copies deviceState:(NMV2DeviceState *)st selfDirectLeaseId:(uint64_t)selfDirectLeaseId outError:(NSError **)outErr
+- (NMV2TransientBO *)_allocDataArenaSlice:(const void *)initBytes byteLen:(size_t)byteLen allocBytes:(size_t)allocBytes outOffset:(uint64_t *)outOffset
+- (NMV2TransientBO *)_allocDescArenaSliceBytes:(size_t)poolBytes outOffset:(uint64_t *)outOffset
+- (BOOL)_appendDeferredCpuBlit:(BOOL (^)(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr))block
+- (BOOL)_appendDeferredCpuBlitToRootToken:(uint64_t)dstRootToken iosurfaceId:(uint32_t)dstIosurfaceId block:(BOOL (^)(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr))block
+- (BOOL)_appendDeferredCpuBlitToRootToken:(uint64_t)dstRootToken iosurfaceId:(uint32_t)dstIosurfaceId srcPhysRange:(const NMV2PhysRange *)srcPhysRange dstPhysRange:(const NMV2PhysRange *)dstPhysRange readShadowRoots:(NSArray<NMV2IoSurfaceShadowRoot *> *)readShadowRoots writeShadowRoots:(NSArray<NMV2IoSurfaceShadowRoot *> *)writeShadowRoots block:(BOOL (^)(NMV2DeviceState *st, uint64_t selfLeaseId, NSError **outErr))block
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value
+- (void)encodeWaitForEvent:(id<MTLEvent>)event value:(uint64_t)value timeout:(uint32_t)timeout
+- (void)_completeWithWaitCode:(int32_t)wrc fenceRetired:(BOOL)fenceRetired deviceState:(NMV2DeviceState *)capturedState tailShadowSyncs:(NSArray<NMV2ShadowSyncEntry *> *)tailShadowSyncs tailReservationsHeld:(BOOL)tailReservationsHeld tailCommitOk:(BOOL)tailCommitOk tailDirectLeaseId:(uint64_t)tailDirectLeaseId
+- (void)_deliverPresentsAndFinishCompletion:(NSArray<NMV2PendingPresent *> *)presents shouldPresent:(BOOL)shouldPresent waitCode:(int32_t)wrc fenceRetired:(BOOL)fenceRetired deviceState:(NMV2DeviceState *)capturedState
+- (void)_executeCommitOnSubmitQueue
+- (void)_runCommitTimeUboCopies
+- (void)_nmGpuTsBegin
+- (void)_nmGpuTsEnd
+- (void)commit
+- (void)commitAndHold
+- (void)commitWithDeadline:(uint64_t)deadline
+- (BOOL)commitAndWaitUntilSubmitted
+- (BOOL)commitAndWaitUntilSubmittedWithDeadline:(uint64_t)deadline
+- (BOOL)_isOccupyingCallbackQueueLocked
+- (void)_ensureSubmittedIfOnSubmitQueue
+- (void)waitUntilScheduled
+- (void)waitUntilCompleted
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder
+- (id<MTLBlitCommandEncoder>)blitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)descriptor
+- (id<MTLBlitCommandEncoder>)sampledBlitCommandEncoder:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLBlitCommandEncoder>)sampledBlitCommandEncoderWithDescriptor:(MTLBlitPassDescriptor *)descriptor programInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLComputeCommandEncoder>)computeCommandEncoder
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)dispatchType
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)dispatchType substreamCount:(uint32_t)substreamCount
+- (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)descriptor
+- (id<MTLComputeCommandEncoder>)sampledComputeCommandEncoderWithProgramInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLComputeCommandEncoder>)sampledComputeCommandEncoderWithDispatchType:(MTLDispatchType)dispatchType programInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLComputeCommandEncoder>)sampledComputeCommandEncoderWithDescriptor:(MTLComputePassDescriptor *)descriptor programInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLRenderCommandEncoder>)sampledRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor programInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLParallelRenderCommandEncoder>)parallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)desc
+- (id<MTLParallelRenderCommandEncoder>)sampledParallelRenderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)descriptor programInfoBuffer:(void *)programInfoBuffer capacity:(NSUInteger)capacity
+- (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)desc
+- (void)dealloc
+- (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder
+@class NMV2RenderCommandEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)tileWidth
+- (NSUInteger)tileHeight
+- (BOOL)isMemorylessRender
+- (void)insertDebugSignpost:(NSString *)string
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (void)useResidencySet:(id<MTLResidencySet>)residencySet
+- (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)setFragmentTexture:(id<MTLTexture>)texture atTextureIndex:(NSUInteger)textureIndex samplerState:(id<MTLSamplerState>)sampler atSamplerIndex:(NSUInteger)samplerIndex
+- (void)setDepthClipModeSPI:(NSUInteger)mode
+- (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode
+- (void)setTriangleFrontFillMode:(MTLTriangleFillMode)frontFillMode backFillMode:(MTLTriangleFillMode)backFillMode
+- (void)setLineWidth:(float)width
+- (void)setPointSize:(float)size
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp lodBias:(float)lodBias atIndex:(NSUInteger)index
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers lodMinClamps:(const float [__nonnull])lodMinClamps lodMaxClamps:(const float [__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp lodBias:(float)lodBias atIndex:(NSUInteger)index
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers lodMinClamps:(const float [__nonnull])lodMinClamps lodMaxClamps:(const float [__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions atIndex:(NSUInteger)colorAttachmentIndex
+- (void)setDepthStoreAction:(MTLStoreAction)storeAction
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
+- (void)setStencilStoreAction:(MTLStoreAction)storeAction
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before
+- (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before
+- (void)textureBarrier
+- (void)useResourceGroup:(id)group usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)enableNullBufferBinds:(BOOL)enable
+- (void)addSplitHandler:(id)handler
+- (void)setDepthCleared
+- (void)setStencilCleared
+- (void)setPrimitiveRestartEnabled:(BOOL)enabled
+- (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
+- (void)setProvokingVertexMode:(NSUInteger)mode
+- (void)setViewportTransformEnabled:(BOOL)enabled
+- (void)setAlphaTestReferenceValue:(float)value
+- (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)viewMappings
+- (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value
+- (void)setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages
+- (void)_recordError:(int32_t)code message:(NSString *)msg
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipelineState
+- (void)_flushViewportsAndScissors
+- (void)setViewport:(MTLViewport)viewport
+- (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
+- (void)setScissorRect:(MTLScissorRect)rect
+- (void)setScissorRects:(const MTLScissorRect *)scissorRects count:(NSUInteger)count
+- (void)setCullMode:(MTLCullMode)cullMode
+- (void)setFrontFacingWinding:(MTLWinding)frontFacingWinding
+- (void)setDepthBias:(float)depthBias slopeScale:(float)slopeScale clamp:(float)clamp
+- (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState
+- (void)setStencilReferenceValue:(uint32_t)referenceValue
+- (void)setStencilFrontReferenceValue:(uint32_t)frontReferenceValue backReferenceValue:(uint32_t)backReferenceValue
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setVertexBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setVertexTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void)setVertexVisibleFunctionTable:(id<MTLVisibleFunctionTable>)functionTable atBufferIndex:(NSUInteger)bufferIndex
+- (void)setVertexVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])functionTables withBufferRange:(NSRange)range
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setFragmentBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setFragmentTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void)setFragmentVisibleFunctionTable:(id<MTLVisibleFunctionTable>)functionTable atBufferIndex:(NSUInteger)bufferIndex
+- (void)setFragmentVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])functionTables withBufferRange:(NSRange)range
+- (BOOL)_flushPendingIndexedDraws
+- (BOOL)_flushDrawStateAndCommitDraw:(const NmV2DrawBundle *)drawTail
+- (BOOL)_flushDrawState
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
+- (void)useResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)useResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage
+- (void)useHeap:(id<MTLHeap>)heap stages:(MTLRenderStages)stages
+- (void)useHeap:(id<MTLHeap>)heap
+- (void)useHeaps:(const id<MTLHeap> __nonnull [__nonnull])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages
+- (void)useHeaps:(const id<MTLHeap> __nonnull [__nonnull])heaps count:(NSUInteger)count
+- (void)updateFence:(id<MTLFence>)fence afterStages:(MTLRenderStages)stages
+- (void)waitForFence:(id<MTLFence>)fence beforeStages:(MTLRenderStages)stages
+- (void)_setVertexAttributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBufferOffset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets attributeStrides:(const NSUInteger [__nonnull])strides withRange:(NSRange)range
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)endEncoding
+- (void)_resetSubEncoderState
+- (void)dealloc
+- (void)setDepthTestMinBound:(float)minBound maxBound:(float)maxBound
+- (void)setTessellationFactorBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset instanceStride:(NSUInteger)instanceStride
+- (void)setTessellationFactorScale:(float)scale
+- (void)drawPatches:(NSUInteger)numberOfPatchControlPoints patchStart:(NSUInteger)patchStart patchCount:(NSUInteger)patchCount patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer patchIndexBufferOffset:(NSUInteger)patchIndexBufferOffset instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance
+- (void)drawPatches:(NSUInteger)numberOfPatchControlPoints patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer patchIndexBufferOffset:(NSUInteger)patchIndexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)drawIndexedPatches:(NSUInteger)numberOfPatchControlPoints patchStart:(NSUInteger)patchStart patchCount:(NSUInteger)patchCount patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer patchIndexBufferOffset:(NSUInteger)patchIndexBufferOffset controlPointIndexBuffer:(id<MTLBuffer>)controlPointIndexBuffer controlPointIndexBufferOffset:(NSUInteger)controlPointIndexBufferOffset instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance
+- (void)drawIndexedPatches:(NSUInteger)numberOfPatchControlPoints patchIndexBuffer:(id<MTLBuffer>)patchIndexBuffer patchIndexBufferOffset:(NSUInteger)patchIndexBufferOffset controlPointIndexBuffer:(id<MTLBuffer>)controlPointIndexBuffer controlPointIndexBufferOffset:(NSUInteger)controlPointIndexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)setTileBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setTileBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setTileBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setTileBuffers:(const id<MTLBuffer> __nullable[__nonnull])buffers offsets:(const NSUInteger[__nonnull])offsets withRange:(NSRange)range
+- (void)setTileTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setTileTextures:(const id<MTLTexture> __nullable[__nonnull])textures withRange:(NSRange)range
+- (void)setTileSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers withRange:(NSRange)range
+- (void)setTileSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setTileSamplerStates:(const id<MTLSamplerState> __nullable[__nonnull])samplers lodMinClamps:(const float[__nonnull])lodMinClamps lodMaxClamps:(const float[__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)setThreadgroupMemoryLength:(NSUInteger)length offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)dispatchThreadsPerTile:(MTLSize)threadsPerTile
+- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode
+- (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level atIndex:(NSUInteger)index
+- (void)setDepthResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level
+- (void)setStencilResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level
+- (void)setSampleCoverage:(float)coverage
+- (void)setSampleCoverageInvert:(BOOL)invert
+- (void)setSampleCoverage:(float)coverage invert:(BOOL)invert
+- (void)setSampleMask:(NSUInteger)mask
+- (void)setSamplePositions:(const MTLSamplePosition *)positions count:(NSUInteger)count
+- (void)setDepthStencilWriteDisabled:(BOOL)disabled
+@class NMV2DeferredRenderCommandEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)tileWidth
+- (NSUInteger)tileHeight
+- (BOOL)isMemorylessRender
+- (void)_push:(void (^)(NMV2RenderCommandEncoder *))op
+- (void)_replayInto:(NMV2RenderCommandEncoder *)enc
+- (void)insertDebugSignpost:(NSString *)string
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (void)setLineWidth:(float)width
+- (void)setPointSize:(float)size
+- (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset
+- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)idx
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)opts atIndex:(NSUInteger)idx
+- (void)setDepthStoreAction:(MTLStoreAction)storeAction
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)opts
+- (void)setStencilStoreAction:(MTLStoreAction)storeAction
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)opts
+- (void)enableNullBufferBinds:(BOOL)enable
+- (void)addSplitHandler:(id)handler
+- (void)setDepthCleared
+- (void)setStencilCleared
+- (void)setProvokingVertexMode:(NSUInteger)mode
+- (void)setViewportTransformEnabled:(BOOL)enabled
+- (void)setAlphaTestReferenceValue:(float)value
+- (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)viewMappings
+- (void)setVertexAmplificationMode:(NSUInteger)mode value:(NSUInteger)value
+- (void)setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index stages:(MTLRenderStages)stages
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipelineState
+- (void)setViewport:(MTLViewport)viewport
+- (void)setViewports:(const MTLViewport *)viewports count:(NSUInteger)count
+- (void)setScissorRect:(MTLScissorRect)rect
+- (void)setScissorRects:(const MTLScissorRect *)scissorRects count:(NSUInteger)count
+- (void)setCullMode:(MTLCullMode)cullMode
+- (void)setFrontFacingWinding:(MTLWinding)frontFacingWinding
+- (void)setTriangleFillMode:(MTLTriangleFillMode)fillMode
+- (void)setTriangleFrontFillMode:(MTLTriangleFillMode)frontFillMode backFillMode:(MTLTriangleFillMode)backFillMode
+- (void)setDepthBias:(float)depthBias slopeScale:(float)slopeScale clamp:(float)clamp
+- (void)setDepthClipMode:(MTLDepthClipMode)depthClipMode
+- (void)setDepthClipModeSPI:(NSUInteger)mode
+- (void)setDepthStencilState:(id<MTLDepthStencilState>)depthStencilState
+- (void)setStencilReferenceValue:(uint32_t)referenceValue
+- (void)setStencilFrontReferenceValue:(uint32_t)frontReferenceValue backReferenceValue:(uint32_t)backReferenceValue
+- (void)setBlendColorRed:(float)red green:(float)green blue:(float)blue alpha:(float)alpha
+- (void)setPrimitiveRestartEnabled:(BOOL)enabled
+- (void)setPrimitiveRestartEnabled:(BOOL)enabled index:(NSUInteger)index
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setVertexBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setVertexBufferOffset:(NSUInteger)offset attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets attributeStrides:(const NSUInteger [__nonnull])strides withRange:(NSRange)range
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length attributeStride:(NSUInteger)stride atIndex:(NSUInteger)index
+- (void)setVertexBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setVertexTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setVertexTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setVertexSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp lodBias:(float)lodBias atIndex:(NSUInteger)index
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void)setVertexSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers lodMinClamps:(const float [__nonnull])lodMinClamps lodMaxClamps:(const float [__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)setVertexVisibleFunctionTable:(id<MTLVisibleFunctionTable>)functionTable atBufferIndex:(NSUInteger)bufferIndex
+- (void)setVertexVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])functionTables withBufferRange:(NSRange)range
+- (void)setFragmentBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setFragmentBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setFragmentBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setFragmentBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setFragmentTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setFragmentTexture:(id<MTLTexture>)texture atTextureIndex:(NSUInteger)textureIndex samplerState:(id<MTLSamplerState>)sampler atSamplerIndex:(NSUInteger)samplerIndex
+- (void)setFragmentTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setFragmentSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp lodBias:(float)lodBias atIndex:(NSUInteger)index
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void)setFragmentSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers lodMinClamps:(const float [__nonnull])lodMinClamps lodMaxClamps:(const float [__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)setFragmentVisibleFunctionTable:(id<MTLVisibleFunctionTable>)functionTable atBufferIndex:(NSUInteger)bufferIndex
+- (void)setFragmentVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])functionTables withBufferRange:(NSRange)range
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount baseInstance:(NSUInteger)baseInstance
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount instanceCount:(NSUInteger)instanceCount
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType vertexStart:(NSUInteger)vertexStart vertexCount:(NSUInteger)vertexCount
+- (void)drawPrimitives:(MTLPrimitiveType)primitiveType indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount baseVertex:(NSInteger)baseVertex baseInstance:(NSUInteger)baseInstance
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset instanceCount:(NSUInteger)instanceCount
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexCount:(NSUInteger)indexCount indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset
+- (void)drawIndexedPrimitives:(MTLPrimitiveType)primitiveType indexType:(MTLIndexType)indexType indexBuffer:(id<MTLBuffer>)indexBuffer indexBufferOffset:(NSUInteger)indexBufferOffset indirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
+- (void)useResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)useResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage
+- (void)useResourceGroup:(id)group usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages
+- (void)useHeap:(id<MTLHeap>)heap stages:(MTLRenderStages)stages
+- (void)useHeap:(id<MTLHeap>)heap
+- (void)useHeaps:(const id<MTLHeap> __nonnull [__nonnull])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages
+- (void)useHeaps:(const id<MTLHeap> __nonnull [__nonnull])heaps count:(NSUInteger)count
+- (void)useResidencySet:(id<MTLResidencySet>)residencySet
+- (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)updateFence:(id<MTLFence>)fence afterStages:(MTLRenderStages)stages
+- (void)waitForFence:(id<MTLFence>)fence beforeStages:(MTLRenderStages)stages
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before
+- (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count afterStages:(MTLRenderStages)after beforeStages:(MTLRenderStages)before
+- (void)textureBarrier
+- (void)endEncoding
+- (void)setCommandDataCorruptModeSPI:(NSUInteger)mode
+- (void)setColorResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level atIndex:(NSUInteger)index
+- (void)setDepthResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level
+- (void)setStencilResolveTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice depthPlane:(NSUInteger)depthPlane level:(NSUInteger)level
+- (void)setSampleCoverage:(float)coverage
+- (void)setSampleCoverageInvert:(BOOL)invert
+- (void)setSampleCoverage:(float)coverage invert:(BOOL)invert
+- (void)setSampleMask:(NSUInteger)mask
+- (void)setSamplePositions:(const MTLSamplePosition *)positions count:(NSUInteger)count
+- (void)setDepthStencilWriteDisabled:(BOOL)disabled
+@class NMV2ParallelRenderCommandEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (void)insertDebugSignpost:(NSString *)string
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (id<MTLRenderCommandEncoder>)renderCommandEncoder
+- (void)setColorStoreAction:(MTLStoreAction)storeAction atIndex:(NSUInteger)colorAttachmentIndex
+- (void)setColorStoreActionOptions:(MTLStoreActionOptions)storeActionOptions atIndex:(NSUInteger)colorAttachmentIndex
+- (void)setDepthStoreAction:(MTLStoreAction)storeAction
+- (void)setDepthStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
+- (void)setStencilStoreAction:(MTLStoreAction)storeAction
+- (void)setStencilStoreActionOptions:(MTLStoreActionOptions)storeActionOptions
+- (void)endEncoding
+- (void)dealloc
+@class NMV2ComputeCommandEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (MTLDispatchType)dispatchType
+- (void)insertDebugSignpost:(NSString *)string
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (void)useResidencySet:(id<MTLResidencySet>)residencySet
+- (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setStageInRegion:(MTLRegion)region
+- (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)offset
+- (void)setImageblockWidth:(NSUInteger)width height:(NSUInteger)height
+- (void)setSamplerState:(id<MTLSamplerState>)sampler lodMinClamp:(float)lodMinClamp lodMaxClamp:(float)lodMaxClamp atIndex:(NSUInteger)index
+- (void)setSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers lodMinClamps:(const float [__nonnull])lodMinClamps lodMaxClamps:(const float [__nonnull])lodMaxClamps withRange:(NSRange)range
+- (void)memoryBarrierWithScope:(MTLBarrierScope)scope
+- (void)memoryBarrierWithResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (void)setThreadgroupDistributionMode:(NSInteger)mode
+- (void)setThreadgroupDistributionModeWithClusterGroupIndex:(uint32_t)clusterGroupIndex
+- (void)setThreadgroupPackingDisabled:(BOOL)disabled
+- (void)enableNullBufferBinds:(BOOL)enable
+- (void)setToolsDispatchBufferSPI:(NSUInteger)buffer atIndex:(NSUInteger)index
+- (id)newKernelDebugInfo
+- (void)useResourceGroup:(id)group usage:(MTLResourceUsage)usage
+- (void)insertCompressedTextureReinterpretationFlush
+- (void)insertUncompressedToCompressedFlush
+- (void)endEncoding
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)state
+- (BOOL)_flushComputePipeline
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setBufferOffset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)visibleFunctionTable atBufferIndex:(NSUInteger)bufferIndex
+- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])visibleFunctionTables withBufferRange:(NSRange)range
+- (void)_resetComputeBatchStateOnSplit
+- (void)_replayDeclaredResourcesToCurrentBatch
+- (void)useResource:(id<MTLResource>)resource usage:(MTLResourceUsage)usage
+- (void)useResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage
+- (void)useHeap:(id<MTLHeap>)heap
+- (void)useHeaps:(const id<MTLHeap> __nonnull [__nonnull])heaps count:(NSUInteger)count
+- (void)_dispatchInternalWithGrid:(MTLSize)threadgroupsPerGrid nonUniformThreads:(MTLSize)nonUniformThreads indirectBuffer:(NMV2Buffer *)indirectBuf indirectOffset:(NSUInteger)indirectOffset threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
+- (void)dispatchThreadgroups:(MTLSize)threadgroupsPerGrid threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
+- (void)dispatchThreads:(MTLSize)threadsPerGrid threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
+- (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)indirectBuffer indirectBufferOffset:(NSUInteger)indirectBufferOffset threadsPerThreadgroup:(MTLSize)threadsPerThreadgroup
+- (void)updateFence:(id<MTLFence>)fence
+- (void)waitForFence:(id<MTLFence>)fence
+@class NMV2BlitCommandEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (void)insertDebugSignpost:(NSString *)string
+- (void)pushDebugGroup:(NSString *)string
+- (void)popDebugGroup
+- (void)useResidencySet:(id<MTLResidencySet>)residencySet
+- (void)useResidencySets:(const id<MTLResidencySet> __nonnull [__nonnull])residencySets count:(NSUInteger)count
+- (void)synchronizeResource:(id<MTLResource>)resource
+- (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture
+- (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level
+- (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture
+- (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level
+- (void)optimizeContentsForTexture:(id<MTLTexture>)texture readAccessPattern:(NSInteger)pattern readAccessor:(NSInteger)accessor
+- (void)optimizeContentsForTexture:(id<MTLTexture>)texture readAccessPattern:(NSInteger)pattern readAccessor:(NSInteger)accessor slice:(NSUInteger)slice level:(NSUInteger)level
+- (void)invalidateCompressedTexture:(id<MTLTexture>)texture
+- (void)invalidateCompressedTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level
+- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range pattern4:(uint32_t)pattern4
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin options:(MTLBlitOption)options
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel sliceCount:(NSUInteger)sliceCount levelCount:(NSUInteger)levelCount
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture toTexture:(id<MTLTexture>)destinationTexture
+- (void)endEncoding
+- (void)fillBuffer:(id<MTLBuffer>)buffer range:(NSRange)range value:(uint8_t)value
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer sourceOffset:(NSUInteger)sourceOffset toBuffer:(id<MTLBuffer>)destinationBuffer destinationOffset:(NSUInteger)destinationOffset size:(NSUInteger)size
+- (BOOL)_stagedTiledCopyFromTexture:(NMV2Texture *)s sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toTexture:(NMV2Texture *)d destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer sourceOffset:(NSUInteger)sourceOffset sourceBytesPerRow:(NSUInteger)sourceBytesPerRow sourceBytesPerImage:(NSUInteger)sourceBytesPerImage sourceSize:(MTLSize)sourceSize toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin options:(MTLBlitOption)options
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer sourceOffset:(NSUInteger)sourceOffset sourceBytesPerRow:(NSUInteger)sourceBytesPerRow sourceBytesPerImage:(NSUInteger)sourceBytesPerImage sourceSize:(MTLSize)sourceSize toTexture:(id<MTLTexture>)destinationTexture destinationSlice:(NSUInteger)destinationSlice destinationLevel:(NSUInteger)destinationLevel destinationOrigin:(MTLOrigin)destinationOrigin
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toBuffer:(id<MTLBuffer>)destinationBuffer destinationOffset:(NSUInteger)destinationOffset destinationBytesPerRow:(NSUInteger)destinationBytesPerRow destinationBytesPerImage:(NSUInteger)destinationBytesPerImage options:(MTLBlitOption)options
+- (void)copyFromTexture:(id<MTLTexture>)sourceTexture sourceSlice:(NSUInteger)sourceSlice sourceLevel:(NSUInteger)sourceLevel sourceOrigin:(MTLOrigin)sourceOrigin sourceSize:(MTLSize)sourceSize toBuffer:(id<MTLBuffer>)destinationBuffer destinationOffset:(NSUInteger)destinationOffset destinationBytesPerRow:(NSUInteger)destinationBytesPerRow destinationBytesPerImage:(NSUInteger)destinationBytesPerImage
+- (void)generateMipmapsForTexture:(id<MTLTexture>)texture
+- (void)updateFence:(id<MTLFence>)fence
+- (void)waitForFence:(id<MTLFence>)fence
+@class NMV2Buffer
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)length
+- (void *)contents
+- (uint64_t)gpuAddress
+- (MTLResourceID)gpuResourceID
+- (uint64_t)allocationID
+- (NSUInteger)allocatedSize
+- (MTLCPUCacheMode)cpuCacheMode
+- (MTLStorageMode)storageMode
+- (MTLHazardTrackingMode)hazardTrackingMode
+- (MTLResourceOptions)resourceOptions
+- (MTLResourceOptions)unfilteredResourceOptions
+- (NSUInteger)protectionOptions
+- (NSUInteger)resourceIndex
+- (MTLBufferSparseTier)sparseBufferTier
+- (IOSurfaceRef)iosurface
+- (IOSurfaceRef)_aneIOSurface
+- (uint64_t)parentGPUAddress
+- (void)setParentGPUAddress:(uint64_t)addr
+- (uint64_t)parentGPUSize
+- (void)setParentGPUSize:(uint64_t)sz
+- (BOOL)detachBacking
+- (void)addDebugMarker:(NSString *)marker range:(NSRange)range
+- (void)removeAllDebugMarkers
+- (id<MTLHeap>)heap
+- (NSUInteger)heapOffset
+- (uint64_t)_currentPurgeGen
+- (BOOL)_isPurgeableEligibleLocked
+- (BOOL)_tryPurgeVolatileAtNs:(uint64_t)nowNs force:(BOOL)force outNextDeadlineNs:(uint64_t *)outNextDeadlineNs outGen:(uint64_t *)outGen
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
+- (BOOL)isPurgeable
+- (BOOL)isComplete
+- (BOOL)isWriteComplete
+- (void)waitUntilComplete
+- (BOOL)doesAliasResource:(id<MTLResource>)resource
+- (BOOL)doesAliasAnyResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (BOOL)doesAliasAllResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (void)makeAliasable
+- (BOOL)isAliasable
+- (pid_t)responsibleProcess
+- (void)setResponsibleProcess:(pid_t)pid
+- (int)setOwnerWithIdentity:(uint32_t)identity
+- (void)didModifyRange:(NSRange)range
+- (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage
+- (id<MTLTexture>)newTiledTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
+- (void)dealloc
+- (id<MTLBuffer>)newRemoteBufferViewForDevice:(id<MTLDevice>)device
+- (id)newTensorWithDescriptor:(id)descriptor offset:(NSUInteger)offset error:(NSError **)error
+@class NMV2Texture
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)init
+- (id<MTLDevice>)device
+- (id<MTLBuffer>)buffer
+- (id<MTLTexture>)parentTexture
+- (id<MTLResource>)rootResource
+- (NSUInteger)parentRelativeLevel
+- (NSUInteger)parentRelativeSlice
+- (MTLTextureSwizzleChannels)swizzle
+- (MTLTextureType)textureType
+- (MTLPixelFormat)pixelFormat
+- (NSUInteger)width
+- (NSUInteger)height
+- (NSUInteger)depth
+- (NSUInteger)mipmapLevelCount
+- (NSUInteger)sampleCount
+- (NSUInteger)arrayLength
+- (MTLTextureUsage)usage
+- (BOOL)isFramebufferOnly
+- (BOOL)isDrawable
+- (BOOL)isShareable
+- (BOOL)allowGPUOptimizedContents
+- (BOOL)isCompressed
+- (BOOL)isSparse
+- (MTLTextureCompressionType)compressionType
+- (NSInteger)compressionFeedback
+- (NSUInteger)compressionFootprint
+- (NSUInteger)rotation
+- (NSUInteger)numFaces
+- (NSUInteger)firstMipmapInTail
+- (NSUInteger)tailSizeInBytes
+- (MTLTextureSparseTier)sparseTextureTier
+- (NSUInteger)sparseSurfaceDefaultValue
+- (NSUInteger)colorSpaceConversionMatrix
+- (uint32_t)swizzleKey
+- (NSInteger)writeAccessPattern
+- (IOSurfaceRef)_effectiveIoSurface
+- (IOSurfaceRef)iosurface
+- (NSUInteger)iosurfacePlane
+- (NSUInteger)bufferOffset
+- (NSUInteger)bufferBytesPerRow
+- (uint64_t)gpuAddress
+- (uint64_t)gpuHandle
+- (MTLResourceID)gpuResourceID
+- (uint64_t)allocationID
+- (uint64_t)uniqueIdentifier
+- (NSUInteger)resourceIndex
+- (NSUInteger)allocatedSize
+- (MTLCPUCacheMode)cpuCacheMode
+- (MTLStorageMode)storageMode
+- (MTLHazardTrackingMode)hazardTrackingMode
+- (MTLResourceOptions)resourceOptions
+- (MTLResourceOptions)unfilteredResourceOptions
+- (NSUInteger)protectionOptions
+- (id<MTLHeap>)heap
+- (NSUInteger)heapOffset
+- (uint64_t)_currentPurgeGen
+- (BOOL)_isPurgeableEligibleLocked
+- (BOOL)_tryPurgeVolatileAtNs:(uint64_t)nowNs force:(BOOL)force outNextDeadlineNs:(uint64_t *)outNextDeadlineNs outGen:(uint64_t *)outGen
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
+- (BOOL)isPurgeable
+- (BOOL)isComplete
+- (BOOL)isWriteComplete
+- (void)waitUntilComplete
+- (BOOL)doesAliasResource:(id<MTLResource>)resource
+- (BOOL)doesAliasAnyResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (BOOL)doesAliasAllResources:(const id<MTLResource> __nonnull [__nonnull])resources count:(NSUInteger)count
+- (void)makeAliasable
+- (BOOL)isAliasable
+- (pid_t)responsibleProcess
+- (void)setResponsibleProcess:(pid_t)pid
+- (int)setOwnerWithIdentity:(uint32_t)identity
+- (void)didModifyData
+- (BOOL)canGenerateMipmapLevels
+- (BOOL)_resolveMipLevel:(NSUInteger)level slice:(NSUInteger)slice outOffset:(uint64_t *)outOffset outPitch:(NSUInteger *)outPitch outWidth:(NSUInteger *)outWidth outHeight:(NSUInteger *)outHeight
+- (uint64_t)_sliceStrideForMipLevel:(NSUInteger)level pitch:(NSUInteger)pitch height:(NSUInteger)lh
+- (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage
+- (void)replaceRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level withBytes:(const void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow
+- (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow bytesPerImage:(NSUInteger)bytesPerImage fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice
+- (void)getBytes:(void *)pixelBytes bytesPerRow:(NSUInteger)bytesPerRow fromRegion:(MTLRegion)region mipmapLevel:(NSUInteger)level
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)textureType levels:(NSRange)levelRange slices:(NSRange)sliceRange swizzle:(MTLTextureSwizzleChannels)swizzle
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)textureType levels:(NSRange)levelRange slices:(NSRange)sliceRange
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat resourceIndex:(NSUInteger)resourceIndex
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)textureType levels:(NSRange)levelRange slices:(NSRange)sliceRange resourceIndex:(NSUInteger)resourceIndex
+- (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)pixelFormat textureType:(MTLTextureType)textureType levels:(NSRange)levelRange slices:(NSRange)sliceRange swizzle:(MTLTextureSwizzleChannels)swizzle resourceIndex:(NSUInteger)resourceIndex
+- (id<MTLTexture>)newTextureViewWithDescriptor:(id)descriptor
+- (BOOL)_packA740Descriptor:(uint32_t[16])outDwords
+- (void)dealloc
+- (id<MTLTexture>)newRemoteTextureViewForDevice:(id<MTLDevice>)device
+- (MTLSharedTextureHandle *)newSharedTextureHandle
+@class NMV2Heap
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (MTLHeapType)type
+- (MTLStorageMode)storageMode
+- (MTLCPUCacheMode)cpuCacheMode
+- (MTLHazardTrackingMode)hazardTrackingMode
+- (MTLResourceOptions)resourceOptions
+- (MTLResourceOptions)unfilteredResourceOptions
+- (NSUInteger)protectionOptions
+- (NSUInteger)memoryPoolId
+- (uint64_t)gpuAddress
+- (BOOL)detachBacking
+- (NSString *)formattedDescription:(NSUInteger)indent
+- (NSUInteger)size
+- (NSUInteger)usedSize
+- (NSUInteger)currentAllocatedSize
+- (NSUInteger)maxAvailableSizeWithAlignment:(NSUInteger)alignment
+- (BOOL)_allocateOffset:(uint64_t *)outOffset size:(uint64_t)size align:(uint64_t)align explicitOffset:(NSUInteger)explicitOff hasExplicitOffset:(BOOL)hasExplicit
+- (void)_reclaimAliasableRangeOffset:(uint64_t)offset size:(uint64_t)size
+- (id<MTLBuffer>)_newHeapBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options explicitOffset:(NSUInteger)explicitOff hasExplicitOffset:(BOOL)hasExplicit
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options
+- (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options offset:(NSUInteger)offset
+- (id<MTLTexture>)_newHeapTextureWithDescriptor:(MTLTextureDescriptor *)desc explicitOffset:(NSUInteger)explicitOff hasExplicitOffset:(BOOL)hasExplicit
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset
+- (uint64_t)_currentPurgeGen
+- (BOOL)_tryPurgeVolatileAtNs:(uint64_t)nowNs force:(BOOL)force outNextDeadlineNs:(uint64_t *)outNextDeadlineNs outGen:(uint64_t *)outGen
+- (MTLPurgeableState)setPurgeableState:(MTLPurgeableState)state
+- (BOOL)isPurgeable
+- (void)dealloc
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithSize:(NSUInteger)size offset:(NSUInteger)offset
+- (id<MTLAccelerationStructure>)newAccelerationStructureWithDescriptor:(MTLAccelerationStructureDescriptor *)descriptor offset:(NSUInteger)offset
+@class NMV2ResidencySet
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)init
+- (id<MTLDevice>)device
+- (NSString *)label
+- (uint64_t)allocatedSize
+- (void)requestResidency
+- (void)endResidency
+- (void)addAllocation:(id<MTLAllocation>)allocation
+- (void)addAllocations:(const id<MTLAllocation> _Nonnull[_Nonnull])allocations count:(NSUInteger)count
+- (void)removeAllocation:(id<MTLAllocation>)allocation
+- (void)removeAllocations:(const id<MTLAllocation> _Nonnull[_Nonnull])allocations count:(NSUInteger)count
+- (void)removeAllAllocations
+- (BOOL)containsAllocation:(id<MTLAllocation>)anAllocation
+- (NSArray<id<MTLAllocation>> *)allAllocations
+- (NSUInteger)allocationCount
+- (void)commit
+- (NSArray<id<MTLAllocation>> *)_snapshotAllocations
+@class NMV2Library
++ (const char *)nmV2ReferenceIOGPUClassName
+- (NMV2Function *)_newCachedSpecializedFunctionForKey:(NSString *)cacheKey
+- (void)_storeCachedSpecializedFunction:(NMV2Function *)fn forKey:(NSString *)cacheKey
+- (id<MTLDevice>)device
+- (MTLLibraryType)type
+- (NSString *)installName
+- (NSArray<NSString *> *)functionNames
+- (NSArray<NSString *> *)externFunctionNames
+- (NSData *)bitcodeData
+- (BOOL)shaderValidationEnabled
+- (void)setShaderValidationEnabled:(BOOL)enabled
+- (NSString *)overrideTriple
+- (void)setOverrideTriple:(NSString *)triple
+- (id)libraryIdentifier
+- (id)reflectionForFunctionWithName:(NSString *)name
+- (id<MTLFunction>)newExternFunctionWithName:(NSString *)name
+- (id<MTLFunction>)newFunctionWithName:(NSString *)functionName
+- (id<MTLFunction>)newFunctionWithName:(NSString *)functionName constantValues:(MTLFunctionConstantValues *)constantValues error:(NSError **)error
+- (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)constantValues completionHandler:(void (^)(id<MTLFunction> __nullable function, NSError * __nullable error))completionHandler
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)constantValues pipelineLibrary:(id)pipelineLibrary error:(NSError **)error
+- (void)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)constantValues pipelineLibrary:(id)pipelineLibrary completionHandler:(void (^)(id<MTLFunction> __nullable function, NSError * __nullable error))completionHandler
+- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)constantValues functionCache:(id)functionCache error:(NSError **)error
+- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor error:(NSError **)error
+- (void)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor completionHandler:(void (^)(id<MTLFunction> __nullable function, NSError * __nullable error))completionHandler
+- (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor destinationArchive:(id)archive error:(NSError **)error
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error
+- (id<MTLFunction>)newIntersectionFunctionWithDescriptor:(MTLIntersectionFunctionDescriptor *)descriptor error:(NSError **)error
+- (void)newIntersectionFunctionWithDescriptor:(MTLIntersectionFunctionDescriptor *)descriptor completionHandler:(void (^)(id<MTLFunction> function, NSError *error))completionHandler
+@class NMV2DynamicLibrary
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSString *)installName
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error
+@class NMV2Function
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)init
+- (id<MTLDevice>)device
+- (NSString *)name
+- (MTLFunctionType)functionType
+- (MTLFunctionOptions)options
+- (MTLPatchType)patchType
+- (NSInteger)patchControlPointCount
+- (NSArray<MTLAttribute *> *)stageInputAttributes
+- (NSArray<MTLVertexAttribute *> *)vertexAttributes
+- (NSData *)_pluginReturnDataLocked
+- (BOOL)_ensureGlirCompiled:(NSError **)error
+- (void)_ensureFunctionConstantMetadata
+- (void)_copyFunctionConstantMetadataFrom:(NMV2Function *)proto
+- (NSDictionary<NSString *, MTLFunctionConstant *> *)functionConstantsDictionary
+- (void)_ensureStitchReflection
+- (NSData *)bitcodeData
+- (NSUInteger)renderTargetArrayIndexType
+- (NSArray *)arguments
+- (NSArray *)bindings
+- (NSArray *)importedLibraries
+- (NSArray *)importedSymbols
+- (NSArray *)relocations
+- (void)setRelocations:(NSArray *)relocations
+- (NSString *)filePath
+- (NSString *)unpackedFilePath
+- (NSInteger)lineNumber
+- (id)returnType
+- (NSArray<NMV2Argument *> *)_airReflectionArguments
+- (id)reflectionWithOptions:(MTLPipelineOption)options
+- (id)reflectionWithOptions:(MTLPipelineOption)options binaryArchives:(NSArray *)binaryArchives
+- (id<MTLFunction>)newFunctionWithPluginData:(id)pluginData bitcodeType:(uint8_t)bitcodeType
+- (id)reflectionWithOptions:(MTLPipelineOption)options pipelineLibrary:(id)pipelineLibrary
+- (void)reflectionWithOptions:(MTLPipelineOption)options completionHandler:(void (^)(id reflection))completionHandler
+- (id)debugInstrumentationData
+- (const void *)bitCodeHash
+- (void)dealloc
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex reflection:(MTLAutoreleasedArgument *)reflection
+@class NMV2FunctionHandle
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (MTLFunctionType)functionType
+- (NSString *)name
+- (MTLResourceID)gpuResourceID
+@class NMV2VisibleFunctionTable
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (MTLCPUCacheMode)cpuCacheMode
+- (MTLStorageMode)storageMode
+- (MTLHazardTrackingMode)hazardTrackingMode
+- (MTLResourceOptions)resourceOptions
+- (MTLResourceOptions)unfilteredResourceOptions
+- (NSUInteger)protectionOptions
+- (uint64_t)allocationID
+- (MTLResourceID)gpuResourceID
+- (NSUInteger)allocatedSize
+- (void)setFunction:(id<MTLFunctionHandle>)function atIndex:(NSUInteger)index
+- (void)setFunctions:(const id<MTLFunctionHandle> __nullable [__nonnull])functions withRange:(NSRange)range
+@class NMV2ArgumentEncoder
++ (const char *)nmV2ReferenceIOGPUClassName
++ (instancetype)_encoderWithDevice:(id<MTLDevice>)device table:(std::shared_ptr<NMV2ArgBufTable>)table layoutIndex:(uint32_t)layoutIndex
++ (instancetype)_encoderWithDevice:(id<MTLDevice>)device descriptors:(NSArray<MTLArgumentDescriptor *> *)arguments
+- (id<MTLDevice>)device
+- (NSUInteger)encodedLength
+- (NSUInteger)alignment
+- (void)setArgumentBuffer:(id<MTLBuffer>)argumentBuffer offset:(NSUInteger)offset
+- (void)setArgumentBuffer:(id<MTLBuffer>)argumentBuffer startOffset:(NSUInteger)startOffset arrayElement:(NSUInteger)arrayElement
+- (void)_writeHandle:(uint64_t)word expectedKind:(uint32_t)kind atIndex:(NSUInteger)index
+- (void)setBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset atIndex:(NSUInteger)index
+- (void)setBuffers:(const id<MTLBuffer> __nullable [__nonnull])buffers offsets:(const NSUInteger [__nonnull])offsets withRange:(NSRange)range
+- (void)setTexture:(id<MTLTexture>)texture atIndex:(NSUInteger)index
+- (void)setTextures:(const id<MTLTexture> __nullable [__nonnull])textures withRange:(NSRange)range
+- (void)setSamplerState:(id<MTLSamplerState>)sampler atIndex:(NSUInteger)index
+- (void)setSamplerStates:(const id<MTLSamplerState> __nullable [__nonnull])samplers withRange:(NSRange)range
+- (void *)constantDataAtIndex:(NSUInteger)index
+- (id<MTLArgumentEncoder>)newArgumentEncoderForBufferAtIndex:(NSUInteger)index
+- (void)setRenderPipelineState:(id<MTLRenderPipelineState>)pipeline atIndex:(NSUInteger)index
+- (void)setRenderPipelineStates:(const id<MTLRenderPipelineState> __nullable [__nonnull])pipelines withRange:(NSRange)range
+- (void)setComputePipelineState:(id<MTLComputePipelineState>)pipeline atIndex:(NSUInteger)index
+- (void)setComputePipelineStates:(const id<MTLComputePipelineState> __nullable [__nonnull])pipelines withRange:(NSRange)range
+- (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)indirectCommandBuffer atIndex:(NSUInteger)index
+- (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __nullable [__nonnull])buffers withRange:(NSRange)range
+- (void)setAccelerationStructure:(id<MTLAccelerationStructure>)accelerationStructure atIndex:(NSUInteger)index
+- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)visibleFunctionTable atIndex:(NSUInteger)index
+- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])visibleFunctionTables withRange:(NSRange)range
+- (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)visibleFunctionTable atBufferIndex:(NSUInteger)index
+- (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __nullable [__nonnull])visibleFunctionTables withBufferRange:(NSRange)range
+- (void)setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)intersectionFunctionTable atIndex:(NSUInteger)index
+- (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __nullable [__nonnull])intersectionFunctionTables withRange:(NSRange)range
+- (void)setIntersectionFunctionTable:(id<MTLIntersectionFunctionTable>)intersectionFunctionTable atBufferIndex:(NSUInteger)index
+- (void)setIntersectionFunctionTables:(const id<MTLIntersectionFunctionTable> __nullable [__nonnull])intersectionFunctionTables withBufferRange:(NSRange)range
+@class NMV2ComputePipelineState
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)maxTotalThreadsPerThreadgroup
+- (NSUInteger)threadExecutionWidth
+- (NSUInteger)staticThreadgroupMemoryLength
+- (BOOL)supportIndirectCommandBuffers
+- (MTLShaderValidation)shaderValidation
+- (NSInteger)shaderValidationState
+- (NSInteger)textureWriteRoundingMode
+- (NSUInteger)allocatedSize
+- (uint64_t)uniqueIdentifier
+- (uint64_t)gpuHandle
+- (uint64_t)gpuAddress
+- (MTLResourceID)gpuResourceID
+- (NSUInteger)resourceIndex
+- (id)reflection
+- (id)debugInstrumentationData
+- (id<MTLFunctionHandle>)functionHandleWithBinaryFunction:(id<MTLFunction>)function
+- (id<MTLFunctionHandle>)functionHandleWithName:(NSString *)name
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
+- (NMV2ComputePipelineState *)_specializedPipelineForThreadsPerThreadgroup:(MTLSize)tpg
+- (void)dealloc
+- (MTLSize)requiredThreadsPerThreadgroup
+- (MTLForwardProgressUsage)forwardProgressUsage
+- (NSUInteger)forwardProgressUsage
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor: (MTLIntersectionFunctionTableDescriptor *)descriptor
+- (id<MTLComputePipelineState>)newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error
+- (id<MTLComputePipelineState>)newComputePipelineStateWithBinaryFunctions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error
+@class NMV2RenderPipelineState
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)maxTotalThreadsPerThreadgroup
+- (BOOL)threadgroupSizeMatchesTileSize
+- (NSUInteger)imageblockSampleLength
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)imageblockDimensions
+- (BOOL)supportIndirectCommandBuffers
+- (MTLShaderValidation)shaderValidation
+- (NSInteger)shaderValidationState
+- (NSInteger)textureWriteRoundingMode
+- (NSUInteger)allocatedSize
+- (uint64_t)uniqueIdentifier
+- (uint64_t)gpuHandle
+- (uint64_t)gpuAddress
+- (MTLResourceID)gpuResourceID
+- (NSUInteger)resourceIndex
+- (id)reflection
+- (BOOL)usesMeshShaderEmulation
+- (id)vertexDebugInstrumentationData
+- (id)fragmentDebugInstrumentationData
+- (id<MTLFunctionHandle>)vertexFunctionHandleWithFunction:(id<MTLFunction>)function
+- (id<MTLFunctionHandle>)fragmentFunctionHandleWithFunction:(id<MTLFunction>)function
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromVertexStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableFromFragmentStageWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function stage:(MTLRenderStages)stage
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor stage:(MTLRenderStages)stage
+- (void)dealloc
+- (MTLSize)requiredThreadsPerTileThreadgroup
+- (MTLSize)requiredThreadsPerObjectThreadgroup
+- (MTLSize)requiredThreadsPerMeshThreadgroup
+- (MTLRenderPipelineDescriptor *)newRenderPipelineDescriptorForSpecialization
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor: (MTLIntersectionFunctionTableDescriptor *)descriptor stage:(MTLRenderStages)stage
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(id)functions error:(NSError **)error
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithBinaryFunctions:(id)functions error:(NSError **)error
+@class NMV2SamplerState
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (MTLPixelFormat)pixelFormat
+- (MTLResourceID)gpuResourceID
+- (uint64_t)gpuHandle
+- (uint64_t)gpuAddress
+- (NSUInteger)resourceIndex
+- (uint64_t)uniqueIdentifier
+- (void)dealloc
+@class NMV2DepthStencilState
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (BOOL)readsDepth
+- (BOOL)writesDepth
+- (BOOL)readsStencil
+- (BOOL)writesStencil
+- (MTLResourceID)gpuResourceID
+- (NSUInteger)resourceIndex
+- (uint64_t)uniqueIdentifier
+@class NMV2Event
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)init
+- (id<MTLDevice>)device
+- (BOOL)enableBarrier
+- (void)setEnableBarrier:(BOOL)enable
+- (BOOL)supportsRollback
+- (BOOL)_waitForValue:(uint64_t)targetValue timeoutSeconds:(double)timeoutSec
+- (void)_signalFromGpuOrCpu:(uint64_t)newValue
+- (void)dealloc
+@class NMV2SharedEvent
++ (const char *)nmV2ReferenceIOGPUClassName
+- (instancetype)initWithIOSurfaceSharedEvent:(id)iosEv
+- (instancetype)init
+- (mach_port_t)eventPort
+- (uint64_t)labelTraceID
+- (MTLSharedEventHandle *)newSharedEventHandle
+- (id)IOSurfaceSharedEvent
+- (BOOL)supportsRollback
+- (uint64_t)signaledValue
+- (void)setSignaledValue:(uint64_t)value
+- (void)_signalFromGpuOrCpu:(uint64_t)newValue
+- (BOOL)_waitForValue:(uint64_t)targetValue timeoutSeconds:(double)timeoutSec
+- (void)notifyListener:(MTLSharedEventListener *)listener atValue:(uint64_t)value block:(MTLSharedEventNotificationBlock)block
+- (BOOL)waitUntilSignaledValue:(uint64_t)value timeoutMS:(uint64_t)milliseconds
+@class NMV2Fence
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+@class NMV2BinaryArchive
++ (const char *)nmV2ReferenceIOGPUClassName
+- (id<MTLDevice>)device
+- (NSUInteger)options
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(MTLComputePipelineDescriptor *)descriptor error:(NSError **)error
+- (BOOL)addRenderPipelineFunctionsWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor error:(NSError **)error
+- (BOOL)addFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor library:(id<MTLLibrary>)library error:(NSError **)error
+- (BOOL)serializeToURL:(NSURL *)url error:(NSError **)error
+@class NMV2TextureReferenceType
+- (MTLDataType)dataType
+- (MTLDataType)textureDataType
+- (MTLTextureType)textureType
+- (MTLBindingAccess)access
+- (BOOL)isDepthTexture
+@class NMV2PointerType
+- (MTLDataType)dataType
+- (MTLDataType)elementType
+- (MTLBindingAccess)access
+- (NSUInteger)alignment
+- (NSUInteger)dataSize
+- (BOOL)elementIsArgumentBuffer
+- (MTLStructType *)elementStructType
+- (MTLArrayType *)elementArrayType
+@class NMV2ArrayType
+- (MTLDataType)dataType
+- (MTLDataType)elementType
+- (NSUInteger)arrayLength
+- (NSUInteger)stride
+- (NSUInteger)argumentIndexStride
+- (MTLStructType *)elementStructType
+- (MTLArrayType *)elementArrayType
+- (MTLPointerType *)elementPointerType
+- (MTLTextureReferenceType *)elementTextureReferenceType
+@class NMV2StructMember
+- (NSString *)name
+- (NSUInteger)offset
+- (MTLDataType)dataType
+- (NSUInteger)argumentIndex
+- (MTLStructType *)structType
+- (MTLArrayType *)arrayType
+- (MTLPointerType *)pointerType
+- (MTLTextureReferenceType *)textureReferenceType
+@class NMV2StructType
+- (MTLDataType)dataType
+- (NSArray<MTLStructMember *> *)members
+- (MTLStructMember *)memberByName:(NSString *)name
+@class NMV2Argument
+- (NSString *)name
+- (MTLArgumentType)type
+- (MTLBindingAccess)access
+- (NSUInteger)index
+- (BOOL)isActive
+- (BOOL)isUsed
+- (BOOL)isArgument
+- (NSUInteger)bufferAlignment
+- (NSUInteger)bufferDataSize
+- (MTLDataType)bufferDataType
+- (MTLStructType *)bufferStructType
+- (MTLPointerType *)bufferPointerType
+- (NSUInteger)threadgroupMemoryAlignment
+- (NSUInteger)threadgroupMemoryDataSize
+- (MTLTextureType)textureType
+- (MTLDataType)textureDataType
+- (BOOL)isDepthTexture
+- (NSUInteger)arrayLength
+- (NSString *)description
+@class NMV2RenderPipelineReflection
+- (NSArray *)vertexArguments
+- (NSArray *)fragmentArguments
+- (NSArray *)tileArguments
+- (NSArray *)vertexBindings
+- (NSArray *)fragmentBindings
+- (NSArray *)tileBindings
+- (NSArray *)objectBindings
+- (NSArray *)meshBindings
+- (NSDictionary *)performanceStatistics
+- (NSData *)fragmentPluginReturnData
+- (NSData *)vertexPluginReturnData
+- (uint64_t)usageFlags
+@class NMV2ComputePipelineReflection
+- (NSArray *)arguments
+- (NSArray *)bindings
+- (NSData *)pluginReturnData
+@class NMV2FunctionReflection
+- (NSArray *)bindings
+- (NSArray *)arguments
+- (NSArray *)builtInArguments
+- (id)returnType
+- (NSString *)userAnnotation
+@class NMV2FunctionConstant
+- (NSString *)name
+- (MTLDataType)type
+- (NSUInteger)index
+- (BOOL)required
+- (BOOL)isRequired
+- (NSString *)description
+@class NMV2GLDrawable
+- (instancetype)initWithDevice:(id)device
+- (void)_clearLocked
+- (void)dealloc
+- (int)clearDrawable
+- (uint32_t)width
+- (uint32_t)height
+- (uint32_t)surfaceWidth
+- (uint32_t)surfaceHeight
+- (uint64_t)windowMode
+- (int)setSwapRectX:(uint32_t)x y:(uint32_t)y w:(uint32_t)w h:(uint32_t)h
+- (int)setSwapInterval:(int32_t)interval limit:(int32_t)limit
+- (int)signalSharedEvent:(id)sharedEvent value:(uint64_t)value operation:(uint64_t)operation
+- (int)setDrawableSurface:(uint32_t)sid mode:(uint64_t)mode colorDepthMode:(uint32_t)colorDepthMode face:(uint32_t)face level:(uint32_t)level volatile:(uint32_t)isVolatile fixedSource:(uint32_t)fixedSource scaleOptions:(uint32_t)scaleOptions scaledWidth:(uint32_t)scaledWidth scaledHeight:(uint32_t)scaledHeight
+- (IOSurfaceRef)lookupIOSurfaceAtIndex:(uint64_t)index CF_RETURNS_RETAINED

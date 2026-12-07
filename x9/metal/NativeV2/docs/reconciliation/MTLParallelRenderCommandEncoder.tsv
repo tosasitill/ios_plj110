@@ -1,0 +1,17 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	
+insertDebugSignpost:	nativemetal	real	P4	yes	unverified	
+pushDebugGroup:	nativemetal	real	P4	yes	unverified	
+popDebugGroup	nativemetal	real	P4	yes	unverified	
+renderCommandEncoder	nativemetal	real	P4	yes	unverified	
+setColorStoreAction:atIndex:	nativemetal	real	P4	yes	unverified	
+setColorStoreActionOptions:atIndex:	nativemetal	real	P4	yes	unverified	
+setDepthStoreAction:	nativemetal	real	P4	yes	unverified	
+setDepthStoreActionOptions:	nativemetal	real	P4	yes	unverified	
+setStencilStoreAction:	nativemetal	real	P4	yes	unverified	
+setStencilStoreActionOptions:	nativemetal	real	P4	yes	unverified	
+endEncoding	nativemetal	real	P4	yes	unverified	
+dealloc	nativemetal	real	P4	yes	unverified	
+label	x9-only	real	P4	yes	unverified	
+setLabel:	x9-only	real	P4	yes	unverified	

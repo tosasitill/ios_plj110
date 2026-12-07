@@ -1,0 +1,24 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+initWithIOSurfaceSharedEvent:	nativemetal	real	P1	no	unverified	
+init	nativemetal	real	P1	no	unverified	
+eventPort	nativemetal	real	P1	yes	unverified	
+labelTraceID	nativemetal	real	P1	no	unverified	
+newSharedEventHandle	nativemetal	real	P1	yes	unverified	
+IOSurfaceSharedEvent	nativemetal	real	P1	yes	unverified	
+supportsRollback	nativemetal	real	P1	no	unverified	
+signaledValue	nativemetal	real	P1	yes	unverified	
+setSignaledValue:	nativemetal	real	P1	yes	unverified	
+_signalFromGpuOrCpu:	nativemetal	real	P1	no	unverified	
+_waitForValue:timeoutSeconds:	nativemetal	real	P1	no	unverified	
+notifyListener:atValue:block:	nativemetal	real	P1	yes	unverified	
+waitUntilSignaledValue:timeoutMS:	nativemetal	real	P1	no	unverified	
+x9nmv2_mirror:	x9-only	real	P1	yes	unverified	
+x9nmv2_track	x9-only	real	P1	yes	unverified	
+fire	x9-only	real	P1	yes	unverified	
+x9nmv2_startForwarding	x9-only	real	P1	yes	unverified	
+dealloc	x9-only	real	P1	yes	unverified	
+device	x9-only	real	P1	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
+label	x9-only	real	P1	yes	unverified	
+setLabel:	x9-only	real	P1	yes	unverified	

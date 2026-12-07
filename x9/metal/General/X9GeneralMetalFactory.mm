@@ -21,14 +21,19 @@ static void missing_selector(const char *object,const char *selector) {
  if(fd>=0){dprintf(fd,"X9 GENERAL METAL: missing class=%s selector=%s\n",object,selector);close(fd);}
 }
 // NativeMetal V2 line (x9/metal/NativeV2), selected by boot token x9_metal_native=1 during the
-// transition; the legacy line below is untouched when the token is absent.
+// transition; the legacy line below is untouched when the token is absent. The archive build of
+// the legacy line (build-general-metal.py --archive: X9_LEGACY_ARCHIVE=1) carries no new line.
+#if !X9_LEGACY_ARCHIVE
 extern "C" bool x9nmv2_boot_selected(void);
 extern "C" id x9nmv2_open_device(id shell,uint32_t accelerator_port);
+#endif
 @implementation X9GeneralMetalFactory
 - (instancetype)initWithAcceleratorPort:(unsigned)port {
  self=[super init];if(!self)return nil;
  if(!port)return nil;
+#if !X9_LEGACY_ARCHIVE
  if(x9nmv2_boot_selected())return x9nmv2_open_device(self,port); /* shell kept alive inside */
+#endif
  char args[2048]={0};size_t bytes=sizeof(args)-1;bool enabled=false;
  if(sysctlbyname("kern.bootargs",args,&bytes,NULL,0))return nil;
  char *save=NULL;

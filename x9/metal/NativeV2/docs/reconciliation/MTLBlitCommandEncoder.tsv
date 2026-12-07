@@ -1,0 +1,61 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	
+insertDebugSignpost:	nativemetal	real	P4	yes	unverified	
+pushDebugGroup:	nativemetal	real	P4	yes	unverified	
+popDebugGroup	nativemetal	real	P4	yes	unverified	
+useResidencySet:	nativemetal	real	P4	no	unverified	
+useResidencySets:count:	nativemetal	real	P4	no	unverified	
+synchronizeResource:	nativemetal	real	P4	yes	unverified	
+synchronizeTexture:slice:level:	nativemetal	real	P4	yes	unverified	
+optimizeContentsForGPUAccess:	nativemetal	real	P4	yes	unverified	
+optimizeContentsForGPUAccess:slice:level:	nativemetal	real	P4	yes	unverified	
+optimizeContentsForCPUAccess:	nativemetal	real	P4	yes	unverified	
+optimizeContentsForCPUAccess:slice:level:	nativemetal	real	P4	yes	unverified	
+optimizeContentsForTexture:readAccessPattern:readAccessor:	nativemetal	real	P4	no	unverified	
+optimizeContentsForTexture:readAccessPattern:readAccessor:slice:level:	nativemetal	real	P4	no	unverified	
+invalidateCompressedTexture:	nativemetal	real	P4	no	unverified	
+invalidateCompressedTexture:slice:level:	nativemetal	real	P4	no	unverified	
+fillBuffer:range:pattern4:	nativemetal	real	P4	no	unverified	
+copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:	nativemetal	real	P4	no	unverified	
+copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:	nativemetal	real	P4	yes	unverified	
+copyFromTexture:toTexture:	nativemetal	real	P4	yes	unverified	
+endEncoding	nativemetal	real	P4	yes	unverified	
+fillBuffer:range:value:	nativemetal	real	P4	yes	unverified	
+copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:	nativemetal	real	P4	yes	unverified	
+_stagedTiledCopyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:	nativemetal	real	P4	no	unverified	
+copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:	nativemetal	real	P4	yes	unverified	
+copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:	nativemetal	real	P4	yes	unverified	
+copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:	nativemetal	real	P4	yes	unverified	
+copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:	nativemetal	real	P4	yes	unverified	
+copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:	nativemetal	real	P4	yes	unverified	
+generateMipmapsForTexture:	nativemetal	real	P4	yes	unverified	
+updateFence:	nativemetal	real	P4	yes	unverified	
+waitForFence:	nativemetal	real	P4	yes	unverified	
+endPass	x9-only	real	P4	yes	unverified	
+copyTexture:slice:level:origin:to:slice:level:origin:size:slices:levels:	x9-only	real	P4	yes	unverified	
+resetCommandsInBuffer:withRange:	x9-only	real	P4	yes	unverified	
+copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:	x9-only	real	P4	yes	unverified	
+optimizeIndirectCommandBuffer:withRange:	x9-only	real	P4	yes	unverified	
+getTextureAccessCounters:region:mipLevel:slice:resetCounters:countersBuffer:countersBufferOffset:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+resetTextureAccessCounters:region:mipLevel:slice:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+resolveCounters:inRange:destinationBuffer:destinationOffset:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+initWithCommandBuffer:	x9-only	real	P4	yes	unverified	
+refuse:	x9-only	real	P4	yes	unverified	
+push:payload:bytes:	x9-only	real	P4	yes	unverified	
+keep:	x9-only	real	P4	yes	unverified	
+use:access:	x9-only	real	P4	yes	unverified	
+view:access:	x9-only	real	P4	yes	unverified	
+slot:	x9-only	real	P4	yes	unverified	
+bindBuffer:offset:index:stage:	x9-only	real	P4	yes	unverified	
+bindBufferOffset:index:stage:	x9-only	real	P4	yes	unverified	
+bindBytes:length:index:stage:	x9-only	real	P4	yes	unverified	
+bindTexture:index:stage:access:	x9-only	real	P4	yes	unverified	
+bindSampler:index:stage:lodMin:lodMax:	x9-only	real	P4	yes	unverified	
+barrierBefore:after:	x9-only	real	P4	yes	unverified	
+useResourceObject:usage:stages:	x9-only	real	P4	yes	unverified	
+fence:update:stages:	x9-only	real	P4	yes	unverified	
+sampleCountersInBuffer:atSampleIndex:withBarrier:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
+label	x9-only	real	P4	yes	unverified	
+setLabel:	x9-only	real	P4	yes	unverified	

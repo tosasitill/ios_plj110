@@ -29,6 +29,7 @@ static const struct {
    [NM_MALI_SYSVAL_VIEWPORT_OFFSET] = {80, 12, "viewport_offset"},
    [NM_MALI_SYSVAL_NOPERSPECTIVE_MASK] = {96, 4, "noperspective_varyings"},
    [NM_MALI_SYSVAL_CORE_MAX_ID] = {100, 4, "core_max_id"},
+   [NM_MALI_SYSVAL_RT_CONVERSION] = {112, 32, "rt_conversion"},
 };
 
 uint32_t
@@ -251,6 +252,37 @@ bool
 nm_mali_lower_bindless_images(nir_shader *nir)
 {
    return nir_shader_intrinsics_pass(nir, lower_bindless_image_intr, nir_metadata_control_flow, NULL);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Texture ops without a sampler (txf, txs, levels, samples, ...)             */
+/* ------------------------------------------------------------------------- */
+
+/* Valhall TEX instructions always name a sampler descriptor (pan_nir_lower_tex asserts a
+ * sampler handle for arch >= 9).  Metal read()/get_width()/... have none, so they get the
+ * driver-provided dummy sampler at SAMPLER table entry NM_MALI_DUMMY_SAMPLER (as PanVK does). */
+static bool
+add_dummy_sampler_instr(nir_builder *b, nir_instr *instr, void *data)
+{
+   if (instr->type != nir_instr_type_tex)
+      return false;
+   nir_tex_instr *tex = nir_instr_as_tex(instr);
+   if (nir_tex_instr_src_index(tex, nir_tex_src_sampler_handle) >= 0 ||
+       nir_tex_instr_src_index(tex, nir_tex_src_sampler_offset) >= 0)
+      return false;
+   if (nir_tex_instr_src_index(tex, nir_tex_src_texture_handle) < 0)
+      return false;
+   b->cursor = nir_before_instr(instr);
+   nir_tex_instr_add_src(tex, nir_tex_src_sampler_handle,
+                         nir_imm_int(b, (int)pan_res_handle(*(unsigned *)data, NM_MALI_DUMMY_SAMPLER)));
+   tex->sampler_index = 0;
+   return true;
+}
+
+bool
+nm_mali_add_dummy_samplers(nir_shader *nir, unsigned sampler_table)
+{
+   return nir_shader_instructions_pass(nir, add_dummy_sampler_instr, nir_metadata_control_flow, &sampler_table);
 }
 
 /* ------------------------------------------------------------------------- */
@@ -589,6 +621,13 @@ lower_sysval_intr(nir_builder *b, nir_intrinsic_instr *intr, void *data)
    case nir_intrinsic_load_viewport_offset: sv = NM_MALI_SYSVAL_VIEWPORT_OFFSET; break;
    case nir_intrinsic_load_noperspective_varyings_pan: sv = NM_MALI_SYSVAL_NOPERSPECTIVE_MASK; break;
    case nir_intrinsic_load_core_max_id_arm: sv = NM_MALI_SYSVAL_CORE_MAX_ID; break;
+   case nir_intrinsic_load_rt_conversion_pan: {
+      const unsigned rt = nir_intrinsic_base(intr) & 7u;
+      *used |= 1u << NM_MALI_SYSVAL_RT_CONVERSION;
+      b->cursor = nir_before_instr(&intr->instr);
+      nir_def_replace(&intr->def, nm_mali_load_fau(b, 1, 32, nm_mali_sysval_offset(NM_MALI_SYSVAL_RT_CONVERSION) + 4u * rt));
+      return true;
+   }
    default:
       return false;
    }
@@ -630,6 +669,19 @@ nm_mali_find_unsupported(nir_shader *nir)
             case nir_intrinsic_load_ubo:
             case nir_intrinsic_printf:
                return nir_intrinsic_infos[intr->intrinsic].name;
+            case nir_intrinsic_global_atomic:
+            case nir_intrinsic_global_atomic_swap:
+            case nir_intrinsic_shared_atomic:
+            case nir_intrinsic_shared_atomic_swap:
+            case nir_intrinsic_image_atomic:
+            case nir_intrinsic_bindless_image_atomic: {
+               /* Valhall has no float atomics (bi_atom_opc_for_nir asserts): refuse honestly. */
+               const nir_atomic_op op = nir_intrinsic_atomic_op(intr);
+               if (op == nir_atomic_op_fadd || op == nir_atomic_op_fmin || op == nir_atomic_op_fmax ||
+                   op == nir_atomic_op_fcmpxchg)
+                  return "float atomic (no Valhall ATOM opcode)";
+               break;
+            }
             default:
                break;
             }

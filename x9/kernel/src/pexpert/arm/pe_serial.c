@@ -848,6 +848,19 @@ uint64_t x9_lk_gui_target(unsigned slot) {
  x9_lk_next_pa = slot == 2 ? X9_LK_SLOT2 : X9_LK_FB;
  return x9_lk_next_pa;
 }
+/* NativeMetal V2 Phase 5: physical address of LK reservation slot 2 or 3 for a native scan-out
+ * buffer (0 when the single-engine double-buffer rule does not hold) and the GUI target by
+ * address (slot 0, 2 or 3 only). Same workloop / DSI-idle contract as x9_lk_gui_target. */
+uint64_t x9_lk_scanout_slot_pa(unsigned slot) {
+ if ((slot != 2 && slot != 3) || !x9_lk_double_ok()) return 0;
+ return slot == 2 ? X9_LK_SLOT2 : X9_LK_SLOT3;
+}
+uint64_t x9_lk_gui_target_pa(uint64_t pa) {
+ if (pa != X9_LK_FB && pa != X9_LK_SLOT2 && pa != X9_LK_SLOT3) return 0;
+ if (pa != X9_LK_FB && !x9_lk_double_ok()) return 0;
+ x9_lk_next_pa = pa;
+ return pa;
+}
 /* Slot the panel engine fetches now (after the last start). */
 unsigned x9_lk_gui_shown(void) { return x9_lk_scan_pa == X9_LK_SLOT2 ? 2u : 0u; }
 int x9_lk_gui_cancel(void) { return x9_lk_gui_disarm(); }

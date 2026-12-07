@@ -4,20 +4,27 @@
   "name": "rpc_protocol",
   "abi_major": 2,
   "abi_minor": 0,
-  "contract_ref": "SweetX9Render IOKit user-client protocol. ABI v1 operations 0-14 keep their exact semantics; v2 appends 15-20. Pointer fields refer to the caller task, as in v1.",
+  "contract_ref": "SweetX9Render IOKit user-client protocol. ABI v1 operations 0-14 keep their exact semantics; v2 appends 15-22. Pointer fields refer to the caller task, as in v1.",
   "constants": {
     "X9_RENDER_ABI_V1": 1,
     "X9_RENDER_ABI_V2": 2,
     "X9_RENDER_V2_MAX_STREAMS": 3,
     "X9_RENDER_V2_MAX_RANGES": 65536,
-    "X9_RENDER_V2_MAX_DEPENDENCIES": 4096
+    "X9_RENDER_V2_MAX_DEPENDENCIES": 4096,
+    "X9_RENDER_DISPLAY_TIMELINE": 1,
+    "X9_RENDER_SCANOUT_FORMAT_BGRA8": 80,
+    "X9_RENDER_SCANOUT_MAX": 4,
+    "X9_RENDER_PRESENT_QUEUE": 8
   },
   "invariants": [
     "Operations 0..14 are unchanged and keep abi=1 in their records; a v2 kernel still accepts every v1 client byte-for-byte.",
     "v2 records carry abi=2; a v1 kernel answers kIOReturnUnsupported (unknown selector) and the frontend stays on the v1 path.",
     "SubmitPlan cleans every listed X9nmPhysRange CLEAN range precisely (x9dc deferred records); until the kernel's per-job cache walk is retired the walk still runs as well, so a plan gets at least the listed maintenance, never less. SubmitPlan replies with the v1 X9RenderCompletion of its inner submission.",
     "Uncertain hardware failures keep MCU/AS/DMA/power references exactly as v1 does (unchanged iron rule).",
-    "QueryCaps2 reports measured capabilities only; afbc_scanout stays 0 until hardware tests prove it."
+    "QueryCaps2 reports measured capabilities only; afbc_scanout stays 0 until hardware tests prove it.",
+    "AllocScanout hands out linear BGRA8 panel-sized buffers the display backend can fetch (X9: LK reservation slots); one display lease (one client) at a time; the buffers are ordinary render resources for MAP/UNMAP and are released with ReleaseScanout (Release refuses them).",
+    "PresentScanout publishes its display fence when the request is queued; the flip happens only after the bound submission of the same context completed. A submission that failed or became uncertain, or a context that closed, never flips: the frame is dropped and counted.",
+    "FenceTimeline timeline_id 1 is the display timeline: completed_value = display fence of the last flipped frame, gpu_timestamp = GPU timestamp sampled when that frame's final submission was seen complete."
   ],
   "enums": {
     "X9RenderOperationV2": {
@@ -43,7 +50,9 @@
         "IMPORT_IOSURFACE_ROOT": 17,
         "FENCE_TIMELINE": 18,
         "RESIDENCY_COMMIT": 19,
-        "QUERY_CAPS2": 20
+        "QUERY_CAPS2": 20,
+        "PRESENT_SCANOUT": 21,
+        "RELEASE_SCANOUT": 22
       }
     },
     "X9RenderTimelineOp": {
@@ -227,7 +236,7 @@
           "offset": 24
         },
         {
-          "name": "reserved",
+          "name": "slot",
           "type": "u32",
           "offset": 28
         }
@@ -481,6 +490,160 @@
           "name": "max_dependencies",
           "type": "u32",
           "offset": 60
+        }
+      ]
+    },
+    "X9RenderPresentRequest": {
+      "size": 48,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "scanout",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "submission_id",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "present_id",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "target_time_ns",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "min_duration_ns",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "flags",
+          "type": "u32",
+          "offset": 40
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 44
+        }
+      ]
+    },
+    "X9RenderPresentReply": {
+      "size": 56,
+      "align": 8,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "shown_scanout",
+          "type": "u32",
+          "offset": 4
+        },
+        {
+          "name": "display_fence",
+          "type": "u64",
+          "offset": 8
+        },
+        {
+          "name": "bound_submission",
+          "type": "u64",
+          "offset": 16
+        },
+        {
+          "name": "queued",
+          "type": "u64",
+          "offset": 24
+        },
+        {
+          "name": "flipped",
+          "type": "u64",
+          "offset": 32
+        },
+        {
+          "name": "dropped",
+          "type": "u64",
+          "offset": 40
+        },
+        {
+          "name": "superseded",
+          "type": "u64",
+          "offset": 48
+        }
+      ]
+    },
+    "X9RenderScanoutRelease": {
+      "size": 8,
+      "align": 4,
+      "fields": [
+        {
+          "name": "abi",
+          "type": "u32",
+          "offset": 0
+        },
+        {
+          "name": "handle",
+          "type": "u32",
+          "offset": 4
+        }
+      ]
+    },
+    "X9RenderCaps2Ext": {
+      "size": 96,
+      "align": 8,
+      "fields": [
+        {
+          "name": "base",
+          "type": "X9RenderCaps2",
+          "offset": 0
+        },
+        {
+          "name": "scanout_count",
+          "type": "u32",
+          "offset": 64
+        },
+        {
+          "name": "scanout_width",
+          "type": "u32",
+          "offset": 68
+        },
+        {
+          "name": "scanout_height",
+          "type": "u32",
+          "offset": 72
+        },
+        {
+          "name": "scanout_stride",
+          "type": "u32",
+          "offset": 76
+        },
+        {
+          "name": "scanout_bytes",
+          "type": "u64",
+          "offset": 80
+        },
+        {
+          "name": "scanout_format",
+          "type": "u32",
+          "offset": 88
+        },
+        {
+          "name": "display_hz",
+          "type": "u32",
+          "offset": 92
         }
       ]
     }

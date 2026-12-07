@@ -14,6 +14,10 @@ extern "C" {
 #define X9_RENDER_V2_MAX_STREAMS 3u
 #define X9_RENDER_V2_MAX_RANGES 65536u
 #define X9_RENDER_V2_MAX_DEPENDENCIES 4096u
+#define X9_RENDER_DISPLAY_TIMELINE 1u
+#define X9_RENDER_SCANOUT_FORMAT_BGRA8 80u
+#define X9_RENDER_SCANOUT_MAX 4u
+#define X9_RENDER_PRESENT_QUEUE 8u
 
 /* X9RenderOperationV2: u32 */
 enum {
@@ -38,6 +42,8 @@ enum {
     X9_RENDER_OPERATION_V2_FENCE_TIMELINE = 18u,
     X9_RENDER_OPERATION_V2_RESIDENCY_COMMIT = 19u,
     X9_RENDER_OPERATION_V2_QUERY_CAPS2 = 20u,
+    X9_RENDER_OPERATION_V2_PRESENT_SCANOUT = 21u,
+    X9_RENDER_OPERATION_V2_RELEASE_SCANOUT = 22u,
 };
 
 /* X9RenderTimelineOp: u32 */
@@ -92,7 +98,7 @@ typedef struct X9RenderScanout {
     uint32_t layout;
     uint64_t bytes;
     uint32_t seed;
-    uint32_t reserved;
+    uint32_t slot;
 } X9RenderScanout;
 
 typedef struct X9RenderIOSurfaceRootRequest {
@@ -156,6 +162,44 @@ typedef struct X9RenderCaps2 {
     uint32_t max_dependencies;
 } X9RenderCaps2;
 
+typedef struct X9RenderPresentRequest {
+    uint32_t abi;
+    uint32_t scanout;
+    uint64_t submission_id;
+    uint64_t present_id;
+    uint64_t target_time_ns;
+    uint64_t min_duration_ns;
+    uint32_t flags;
+    uint32_t reserved;
+} X9RenderPresentRequest;
+
+typedef struct X9RenderPresentReply {
+    uint32_t abi;
+    uint32_t shown_scanout;
+    uint64_t display_fence;
+    uint64_t bound_submission;
+    uint64_t queued;
+    uint64_t flipped;
+    uint64_t dropped;
+    uint64_t superseded;
+} X9RenderPresentReply;
+
+typedef struct X9RenderScanoutRelease {
+    uint32_t abi;
+    uint32_t handle;
+} X9RenderScanoutRelease;
+
+typedef struct X9RenderCaps2Ext {
+    X9RenderCaps2 base;
+    uint32_t scanout_count;
+    uint32_t scanout_width;
+    uint32_t scanout_height;
+    uint32_t scanout_stride;
+    uint64_t scanout_bytes;
+    uint32_t scanout_format;
+    uint32_t display_hz;
+} X9RenderCaps2Ext;
+
 #ifndef X9NM_STATIC_ASSERT
 #if defined(__cplusplus)
 #define X9NM_STATIC_ASSERT static_assert
@@ -185,6 +229,14 @@ X9NM_STATIC_ASSERT(sizeof(X9RenderResidencyCommit) == 40, "X9RenderResidencyComm
 X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderResidencyCommit) == 8, "X9RenderResidencyCommit align");
 X9NM_STATIC_ASSERT(sizeof(X9RenderCaps2) == 64, "X9RenderCaps2 size");
 X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderCaps2) == 8, "X9RenderCaps2 align");
+X9NM_STATIC_ASSERT(sizeof(X9RenderPresentRequest) == 48, "X9RenderPresentRequest size");
+X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderPresentRequest) == 8, "X9RenderPresentRequest align");
+X9NM_STATIC_ASSERT(sizeof(X9RenderPresentReply) == 56, "X9RenderPresentReply size");
+X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderPresentReply) == 8, "X9RenderPresentReply align");
+X9NM_STATIC_ASSERT(sizeof(X9RenderScanoutRelease) == 8, "X9RenderScanoutRelease size");
+X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderScanoutRelease) == 4, "X9RenderScanoutRelease align");
+X9NM_STATIC_ASSERT(sizeof(X9RenderCaps2Ext) == 96, "X9RenderCaps2Ext size");
+X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9RenderCaps2Ext) == 8, "X9RenderCaps2Ext align");
 
 #ifdef __cplusplus
 }

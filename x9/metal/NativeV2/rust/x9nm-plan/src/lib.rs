@@ -8,15 +8,57 @@
 //! - [`csf`]: CSF command-stream instruction encoding, bit-identical to the kernel's `x9_render_cs.inc`.
 //! - [`resource`]: Phase 2 resource planning (pools, heaps, purgeable, residency, dirty ranges,
 //!   texture layout, IOSurface root/shadow, YCbCr planes).
-//! - [`emit`]: lowering of a validated batch to a CSF stream plus its cache-maintenance range list.
+//! - [`emit`]: lowering of a validated batch to CSF user streams (vertex/tiler, fragment, compute)
+//!   plus their descriptors, upload data and cache-maintenance range list (PanVK v14 CSF mirror).
+//! - [`cs`]: CSF instruction builder over the generated `mali_v14` packers.
+//! - [`desc`]: Metal object state -> Mali v14 descriptors (shader programs, samplers, textures,
+//!   blend, depth/stencil, render targets, tiler).
+//! - [`formats`]: generated MTLPixelFormat table.
+//! - [`ring`]: capped, fence-recycled upload ring.
 
 pub mod batch;
+pub mod cs;
 pub mod csf;
 pub mod emit;
 pub mod fence;
+pub mod formats;
+mod formats_v14;
 pub mod mali_v14;
 pub mod resource;
+pub mod ring;
 pub mod va;
+
+/// One row of the generated MTLPixelFormat table (see [`formats`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MtlFormat {
+    pub mtl: u32,
+    pub name: &'static str,
+    /// `pan_format.hw`: TEXTURE.format word (index << 12 | srgb << 20 | component order).
+    pub hw: u32,
+    /// `pan_clump_format` for the plane descriptor.
+    pub clump: u32,
+    pub bind: u32,
+    /// get_rt_formats(): color_buffer_internal_format, writeback format, writeback swizzle.
+    pub rt_internal: u32,
+    pub rt_writeback: u32,
+    pub rt_swizzle: u32,
+    pub block_bytes: u32,
+    pub block_w: u32,
+    pub block_h: u32,
+    /// Tile-buffer bytes per pixel (pan_select_fb_tile_size input).
+    pub tib_bytes: u32,
+    pub flags: u32,
+    /// pan_blendable_format.bifrost[0]: fixed-function blend conversion memory format.
+    pub blend_fmt: u32,
+    /// Size of channel 0 in bits (blend-constant packing).
+    pub chan_bits: u32,
+    /// util_format channel i: type | normalized << 3 | size << 4 | shift << 10 (clear packing).
+    pub chans: [u32; 4],
+    /// util_format swizzle, 3 bits per RGBA output (PIPE_SWIZZLE_*).
+    pub swz: u32,
+    /// UTIL_FORMAT_LAYOUT_PLAIN.
+    pub plain: bool,
+}
 
 /// Errors of the planning layer; the FFI maps them to `X9NM_ERR_*`.
 #[derive(Clone, Debug, PartialEq, Eq)]

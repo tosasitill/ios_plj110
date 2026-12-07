@@ -1,0 +1,44 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+init	nativemetal	real	P3	no	unverified	
+device	nativemetal	real	P3	yes	unverified	
+name	nativemetal	real	P3	yes	unverified	
+functionType	nativemetal	real	P3	yes	unverified	
+options	nativemetal	real	P3	yes	unverified	
+patchType	nativemetal	real	P3	yes	unverified	
+patchControlPointCount	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+stageInputAttributes	nativemetal	real	P3	yes	unverified	
+vertexAttributes	nativemetal	real	P3	yes	unverified	
+_pluginReturnDataLocked	nativemetal	real	P3	no	unverified	
+_ensureGlirCompiled:	nativemetal	real	P3	no	unverified	
+_ensureFunctionConstantMetadata	nativemetal	real	P3	no	unverified	
+_copyFunctionConstantMetadataFrom:	nativemetal	real	P3	no	unverified	
+functionConstantsDictionary	nativemetal	real	P3	yes	unverified	
+_ensureStitchReflection	nativemetal	real	P3	no	unverified	
+bitcodeData	nativemetal	real	P3	no	unverified	
+renderTargetArrayIndexType	nativemetal	real	P3	no	unverified	
+arguments	nativemetal	real	P3	no	unverified	
+bindings	nativemetal	real	P3	no	unverified	
+importedLibraries	nativemetal	real	P3	no	unverified	
+importedSymbols	nativemetal	real	P3	no	unverified	
+relocations	nativemetal	real	P3	no	unverified	
+setRelocations:	nativemetal	real	P3	no	unverified	
+filePath	nativemetal	real	P3	no	unverified	
+unpackedFilePath	nativemetal	real	P3	no	unverified	
+lineNumber	nativemetal	real	P3	no	unverified	
+returnType	nativemetal	real	P3	no	unverified	
+_airReflectionArguments	nativemetal	real	P3	no	unverified	
+reflectionWithOptions:	nativemetal	real	P3	no	unverified	
+reflectionWithOptions:binaryArchives:	nativemetal	real	P3	no	unverified	
+newFunctionWithPluginData:bitcodeType:	nativemetal	real	P3	no	unverified	
+reflectionWithOptions:pipelineLibrary:	nativemetal	real	P3	no	unverified	
+reflectionWithOptions:completionHandler:	nativemetal	real	P3	no	unverified	
+debugInstrumentationData	nativemetal	real	P3	no	unverified	
+bitCodeHash	nativemetal	real	P3	no	unverified	
+dealloc	nativemetal	real	P3	no	unverified	
+newArgumentEncoderWithBufferIndex:	nativemetal	real	P3	no	unverified	
+newArgumentEncoderWithBufferIndex:reflection:	nativemetal	real	P3	no	unverified	
+description	x9-only	real	P3	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
+label	x9-only	real	P3	yes	unverified	
+setLabel:	x9-only	real	P3	yes	unverified	

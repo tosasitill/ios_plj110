@@ -1,0 +1,26 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	holder	P6	yes	unverified	holder + real table writes
+cpuCacheMode	nativemetal	holder	P6	yes	unverified	holder + real table writes
+storageMode	nativemetal	holder	P6	yes	unverified	holder + real table writes
+hazardTrackingMode	nativemetal	holder	P6	yes	unverified	holder + real table writes
+resourceOptions	nativemetal	holder	P6	yes	unverified	holder + real table writes
+unfilteredResourceOptions	nativemetal	holder	P6	no	unverified	holder + real table writes
+protectionOptions	nativemetal	holder	P6	no	unverified	holder + real table writes
+allocationID	nativemetal	holder	P6	no	unverified	holder + real table writes
+gpuResourceID	nativemetal	holder	P6	yes	unverified	holder + real table writes
+allocatedSize	nativemetal	holder	P6	yes	unverified	holder + real table writes
+setFunction:atIndex:	nativemetal	holder	P6	yes	unverified	holder + real table writes
+setFunctions:withRange:	nativemetal	holder	P6	yes	unverified	holder + real table writes
+x9nmv2_tableBuffer	x9-only	holder	P6	yes	unverified	holder + real table writes
+x9nmv2_resourceID	x9-only	holder	P6	yes	unverified	holder + real table writes
+dealloc	x9-only	holder	P6	yes	unverified	holder + real table writes
+heap	x9-only	holder	P6	yes	unverified	holder + real table writes
+heapOffset	x9-only	holder	P6	yes	unverified	holder + real table writes
+isAliasable	x9-only	holder	P6	yes	unverified	holder + real table writes
+makeAliasable	x9-only	holder	P6	yes	unverified	holder + real table writes
+setPurgeableState:	x9-only	holder	P6	yes	unverified	holder + real table writes
+isShareable	x9-only	holder	P6	yes	unverified	holder + real table writes
+resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder + real table writes
+label	x9-only	holder	P6	yes	unverified	holder + real table writes
+setLabel:	x9-only	holder	P6	yes	unverified	holder + real table writes

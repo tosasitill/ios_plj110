@@ -13,6 +13,9 @@ pub mod objects;
 
 // NativeMetal V2 (x9/metal/NativeV2/rust/x9nm-ffi): linked through this staticlib so the bundle
 // carries one Rust runtime; its x9nm_* exports are selected at run time by x9_metal_native=1.
+// The archive build of the legacy line (build-general-metal.py --archive, cfg x9_legacy_archive)
+// carries no NativeMetal V2 at all.
+#[cfg(not(x9_legacy_archive))]
 extern crate x9nm_ffi;
 
 use metal2vulkan::metal::{PixelFormat, PrimitiveType, TextureUsage};

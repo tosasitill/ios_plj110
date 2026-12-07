@@ -45,7 +45,7 @@ supportsSampleCount:	nativemetal	real	P1	no	unverified	capability answer
 supportsPrimitiveType:	nativemetal	real	P1	no	unverified	capability answer
 supportsCounterSampling:	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 supportsRasterizationRateMapWithLayerCount:	nativemetal	real	P1	no	unverified	capability answer
-getDefaultSamplePositions:count:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
+getDefaultSamplePositions:count:	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
 sampleTimestamps:gpuTimestamp:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 iosurfaceReadOnlyTextureAlignmentBytes	nativemetal	real	P5	no	unverified	
 iosurfaceTextureAlignmentBytes	nativemetal	real	P5	no	unverified	
@@ -107,7 +107,7 @@ argumentBuffersSupport	nativemetal	real	P1	yes	unverified	capability answer
 areRasterOrderGroupsSupported	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 areBarycentricCoordsSupported	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 supportsShaderBarycentricCoordinates	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
-supportsPullModelInterpolation	nativemetal	real	P1	no	unverified	capability answer
+supportsPullModelInterpolation	nativemetal	real	P1	yes	unverified	capability answer
 supportsDynamicLibraries	nativemetal	honest-no	P1	yes	unverified	render-side dynamic libraries: NO (library objects are P6 holders)
 supportsRenderDynamicLibraries	nativemetal	honest-no	P1	yes	unverified	render-side dynamic libraries: NO (library objects are P6 holders)
 supportsRaytracing	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
@@ -184,7 +184,7 @@ supportsSparseTextures	nativemetal	honest-no	P1	no	unverified	unsupported list: 
 supportsSparseHeaps	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsPlacementSparse	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsRasterOrderGroups	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-areProgrammableSamplePositionsSupported	nativemetal	real	P1	no	unverified	capability answer
+areProgrammableSamplePositionsSupported	nativemetal	real	P1	yes	unverified	capability answer
 supportsVariableRateRasterization	nativemetal	real	P1	no	unverified	capability answer
 areWritableHeapsEnabled	nativemetal	real	P1	no	unverified	capability answer
 areGPUAssertionsEnabled	nativemetal	real	P1	no	unverified	capability answer
@@ -209,7 +209,7 @@ supportsCustomBorderColor	nativemetal	real	P1	no	unverified	capability answer
 supportsSamplerAddressModeClampToHalfBorder	nativemetal	real	P1	no	unverified	capability answer
 supportsForceSeamsOnCubemaps	nativemetal	real	P1	no	unverified	capability answer
 supportsUnalignedVertexFetch	nativemetal	real	P1	no	unverified	capability answer
-unloadShaderCaches	nativemetal	real	P3	no	unverified	
+unloadShaderCaches	nativemetal	real	P3	yes	unverified	
 kickCleanupQueue	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 updateGPUSelectionProperties	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 updateResourcePoolPurgeability	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
@@ -222,10 +222,10 @@ currentAllocatedSize	nativemetal	real	P1	yes	unverified	capability answer
 nmTelemetrySnapshot	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 nmResetTelemetry	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 maxBufferLength	nativemetal	real	P1	yes	unverified	capability answer
-maxThreadsPerThreadgroup	nativemetal	real	P1	no	unverified	capability answer
-maxThreadgroupMemoryLength	nativemetal	real	P1	no	unverified	capability answer
+maxThreadsPerThreadgroup	nativemetal	real	P1	yes	unverified	capability answer
+maxThreadgroupMemoryLength	nativemetal	real	P1	yes	unverified	capability answer
 supportsFamily:	nativemetal	real	P1	yes	unverified	capability answer
-supportsTextureSampleCount:	nativemetal	real	P1	no	unverified	capability answer
+supportsTextureSampleCount:	nativemetal	real	P1	yes	unverified	capability answer
 minimumLinearTextureAlignmentForPixelFormat:	nativemetal	real	P1	yes	unverified	capability answer
 minimumTextureBufferAlignmentForPixelFormat:	nativemetal	real	P1	yes	unverified	capability answer
 requiredLinearTextureBytesPerRowForDescriptor:	nativemetal	real	P2	yes	unverified	
@@ -257,9 +257,9 @@ newLibraryWithData:error:	nativemetal	real	P3	no	unverified
 newLibraryWithURL:error:	nativemetal	real	P3	no	unverified	
 newLibraryWithFile:error:	nativemetal	real	P3	no	unverified	
 newDefaultLibraryWithBundle:error:	nativemetal	real	P3	no	unverified	
-newDefaultLibrary	nativemetal	real	P3	no	unverified	
+newDefaultLibrary	nativemetal	real	P3	yes	unverified	
 _nmV2WrapAppleLibrary:sourceName:error:	nativemetal	real	P3	no	unverified	
-newLibraryWithSource:options:error:	nativemetal	real	P3	no	unverified	
+newLibraryWithSource:options:error:	nativemetal	real	P3	yes	unverified	
 _nmV2WrapAppleFunction:functionType:sourceName:	nativemetal	real	P3	no	unverified	
 newFunctionWithGLCoreIR:inputsDescription:functionType:	nativemetal	real	P3	no	unverified	
 newFunctionWithGLCoreIR:functionType:	nativemetal	real	P3	no	unverified	
@@ -268,14 +268,14 @@ newFunctionWithGLIR:functionType:	nativemetal	real	P3	no	unverified
 _nmV2NewFunctionWithRawGLESIR:functionType:	nativemetal	real	P3	no	unverified	
 newFunctionWithGLESIR:inputsDescription:functionType:	nativemetal	real	P3	no	unverified	
 newFunctionWithGLESIR:functionType:	nativemetal	real	P3	no	unverified	
-newLibraryWithSource:options:completionHandler:	nativemetal	real	P3	no	unverified	
+newLibraryWithSource:options:completionHandler:	nativemetal	real	P3	yes	unverified	
 newLibraryWithData:completionHandler:	nativemetal	real	P3	no	unverified	
 _nmV2BitcodeForStitchedFunction:localAppleLibs:error:	nativemetal	real	P3	no	unverified	
 _nmV2StitchWithMTLCompilerDag:functions:error:	nativemetal	real	P3	no	unverified	
 newLibraryWithStitchedDescriptor:error:	nativemetal	real	P3	no	unverified	
 newLibraryWithStitchedDescriptor:destinationBinaryArchive:error:	nativemetal	real	P3	no	unverified	keep existing real BinaryArchive
 newLibraryWithStitchedDescriptor:destinationBinaryArchive:completionHandler:	nativemetal	real	P3	no	unverified	keep existing real BinaryArchive
-newLibraryWithStitchedDescriptor:completionHandler:	nativemetal	real	P3	no	unverified	
+newLibraryWithStitchedDescriptor:completionHandler:	nativemetal	real	P3	yes	unverified	
 newLibraryWithStitchedDescriptorSPI:error:	nativemetal	real	P3	no	unverified	
 newLibraryWithDAG:functions:error:	nativemetal	real	P3	no	unverified	
 newLibraryWithCIFilters:imageFilterFunctionInfo:error:	nativemetal	real	P3	no	unverified	
@@ -286,20 +286,20 @@ newLibraryWithDescriptorSPI:error:	nativemetal	real	P3	no	unverified
 newLibraryWithDescriptor:completionHandler:	nativemetal	real	P3	no	unverified	
 _newComputePipelineStateWithFunction:linkedFunctions:preloadedLibraries:label:error:	nativemetal	real	P3	no	unverified	
 _newComputePipelineStateWithFunction:linkedFunctions:preloadedLibraries:label:localSizeOverride:error:	nativemetal	real	P3	no	unverified	
-newComputePipelineStateWithFunction:error:	nativemetal	real	P3	no	unverified	
-newComputePipelineStateWithFunction:options:reflection:error:	nativemetal	real	P3	no	unverified	
-newComputePipelineStateWithFunction:completionHandler:	nativemetal	real	P3	no	unverified	
-newComputePipelineStateWithFunction:options:completionHandler:	nativemetal	real	P3	no	unverified	
-newComputePipelineStateWithDescriptor:error:	nativemetal	real	P4	no	unverified	
-newComputePipelineStateWithDescriptor:options:reflection:error:	nativemetal	real	P4	no	unverified	
-newComputePipelineStateWithDescriptor:completionHandler:	nativemetal	real	P4	no	unverified	
-newComputePipelineStateWithDescriptor:options:completionHandler:	nativemetal	real	P4	no	unverified	
-newRenderPipelineStateWithDescriptor:error:	nativemetal	real	P4	no	unverified	
-newRenderPipelineStateWithDescriptor:options:reflection:error:	nativemetal	real	P4	no	unverified	
-newRenderPipelineStateWithDescriptor:completionHandler:	nativemetal	real	P4	no	unverified	
-newRenderPipelineStateWithDescriptor:options:completionHandler:	nativemetal	real	P4	no	unverified	
-newSamplerStateWithDescriptor:	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
-newDepthStencilStateWithDescriptor:	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+newComputePipelineStateWithFunction:error:	nativemetal	real	P3	yes	unverified	
+newComputePipelineStateWithFunction:options:reflection:error:	nativemetal	real	P3	yes	unverified	
+newComputePipelineStateWithFunction:completionHandler:	nativemetal	real	P3	yes	unverified	
+newComputePipelineStateWithFunction:options:completionHandler:	nativemetal	real	P3	yes	unverified	
+newComputePipelineStateWithDescriptor:error:	nativemetal	real	P4	yes	unverified	
+newComputePipelineStateWithDescriptor:options:reflection:error:	nativemetal	real	P4	yes	unverified	
+newComputePipelineStateWithDescriptor:completionHandler:	nativemetal	real	P4	yes	unverified	
+newComputePipelineStateWithDescriptor:options:completionHandler:	nativemetal	real	P4	yes	unverified	
+newRenderPipelineStateWithDescriptor:error:	nativemetal	real	P4	yes	unverified	
+newRenderPipelineStateWithDescriptor:options:reflection:error:	nativemetal	real	P4	yes	unverified	
+newRenderPipelineStateWithDescriptor:completionHandler:	nativemetal	real	P4	yes	unverified	
+newRenderPipelineStateWithDescriptor:options:completionHandler:	nativemetal	real	P4	yes	unverified	
+newSamplerStateWithDescriptor:	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
+newDepthStencilStateWithDescriptor:	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
 newEvent	nativemetal	real	P1	yes	unverified	
 newEventWithOptions:	nativemetal	real	P1	no	unverified	
 _newSharedEventWithIOSurfaceEvent:label:	nativemetal	real	P5	no	unverified	
@@ -307,22 +307,22 @@ newSharedEvent	nativemetal	real	P1	yes	unverified
 newSharedEventWithOptions:	nativemetal	real	P1	no	unverified	
 newSharedEventWithHandle:	nativemetal	real	P2	yes	unverified	cross-process: bind to the existing kernel SharedEvent objects (docs/graphics/shared-event-contract-20261126.md)
 newSharedEventWithMachPort:	nativemetal	real	P1	no	unverified	
-newFence	nativemetal	real	P1	no	unverified	
-newBinaryArchiveWithDescriptor:error:	nativemetal	real	P3	no	unverified	keep existing real BinaryArchive
+newFence	nativemetal	real	P1	yes	unverified	
+newBinaryArchiveWithDescriptor:error:	nativemetal	real	P3	yes	unverified	keep existing real BinaryArchive
 initLimits	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 initFeatureQueries	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 initGPUFamilySupport	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 initWorkarounds	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 depth24Stencil8PixelFormatSupported	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 queryTimestampFrequency	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-maxArgumentBufferSamplerCount	nativemetal	real	P1	no	unverified	capability answer
+maxArgumentBufferSamplerCount	nativemetal	real	P1	yes	unverified	capability answer
 singleFPConfig	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 halfFPConfig	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 doubleFPConfig	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 setMetalAssertionsEnabled:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 supportsTessellation	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsIndirectTessellation	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-supportsIndirectStageInRegion	nativemetal	real	P1	no	unverified	capability answer
+supportsIndirectStageInRegion	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsGFXIndirectCommandBuffers	nativemetal	real	P1	no	unverified	capability answer
 supportsCMPIndirectCommandBuffers	nativemetal	real	P1	no	unverified	capability answer
 supports3DBCTextures	nativemetal	real	P1	no	unverified	capability answer
@@ -343,18 +343,23 @@ supportsRayTracingICBs	nativemetal	honest-no	P1	no	unverified	unsupported list: 
 supportsRayTracingGPUTableUpdateBuffers	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsRayTracingBuffersFromTables	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsRayTracingCurves	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-newVisibleFunctionTableWithDescriptor:	nativemetal	holder	P6	no	unverified	holder + real table writes
-newArgumentEncoderWithArguments:	nativemetal	real	P6	no	unverified	
+newVisibleFunctionTableWithDescriptor:	nativemetal	holder	P6	yes	unverified	holder + real table writes
+newArgumentEncoderWithArguments:	nativemetal	real	P6	yes	unverified	
 newIndirectCommandBufferWithDescriptor:maxCommandCount:options:	nativemetal	real	P4	no	unverified	
 newIndirectCommandBufferWithDescriptor:maxCount:options:	nativemetal	real	P4	no	unverified	
 newIndirectRenderCommandEncoderWithBuffer:	nativemetal	real	P4	no	unverified	
 newIndirectComputeCommandEncoderWithBuffer:	nativemetal	real	P4	no	unverified	
 newIndirectArgumentBufferLayoutWithStructType:	nativemetal	real	P6	no	unverified	
-newIntersectionFunctionTableWithDescriptor:	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
+newIntersectionFunctionTableWithDescriptor:	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 newMTL4CommandQueue	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 newCommandAllocator	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-newDynamicLibrary:error:	nativemetal	holder	P6	no	unverified	library object holder; supportsDynamicLibraries=NO
-newDynamicLibraryWithURL:error:	nativemetal	holder	P6	no	unverified	library object holder; supportsDynamicLibraries=NO
+newDynamicLibrary:error:	nativemetal	holder	P6	yes	unverified	library object holder; supportsDynamicLibraries=NO
+newDynamicLibraryWithURL:error:	nativemetal	holder	P6	yes	unverified	library object holder; supportsDynamicLibraries=NO
+newArgumentEncoderWithBufferBinding:	x9-only	real	P6	yes	unverified	
+newRenderPipelineStateWithTileDescriptor:options:reflection:error:	x9-only	real	P4	yes	unverified	
+newRenderPipelineStateWithTileDescriptor:options:completionHandler:	x9-only	real	P4	yes	unverified	
+newRenderPipelineStateWithMeshDescriptor:options:reflection:error:	x9-only	real	P4	yes	unverified	
+newRenderPipelineStateWithMeshDescriptor:options:completionHandler:	x9-only	real	P4	yes	unverified	
 newSharedTextureWithDescriptor:	x9-only	real	P2	yes	unverified	
 newSharedTextureWithHandle:	x9-only	real	P2	yes	unverified	
 sparseTileSizeInBytes	x9-only	honest-no	P1	yes	unverified	implemented: reports NO

@@ -9,6 +9,10 @@ pub const X9_RENDER_ABI_V2: u64 = 2;
 pub const X9_RENDER_V2_MAX_STREAMS: u64 = 3;
 pub const X9_RENDER_V2_MAX_RANGES: u64 = 65536;
 pub const X9_RENDER_V2_MAX_DEPENDENCIES: u64 = 4096;
+pub const X9_RENDER_DISPLAY_TIMELINE: u64 = 1;
+pub const X9_RENDER_SCANOUT_FORMAT_BGRA8: u64 = 80;
+pub const X9_RENDER_SCANOUT_MAX: u64 = 4;
+pub const X9_RENDER_PRESENT_QUEUE: u64 = 8;
 
 /// X9RenderOperationV2 (values, u32).
 pub mod x9_render_operation_v2 {
@@ -33,6 +37,8 @@ pub mod x9_render_operation_v2 {
     pub const FENCE_TIMELINE: u32 = 18;
     pub const RESIDENCY_COMMIT: u32 = 19;
     pub const QUERY_CAPS2: u32 = 20;
+    pub const PRESENT_SCANOUT: u32 = 21;
+    pub const RELEASE_SCANOUT: u32 = 22;
 }
 
 /// X9RenderTimelineOp (values, u32).
@@ -123,7 +129,7 @@ pub struct X9RenderScanout {
     pub layout: u32,
     pub bytes: u64,
     pub seed: u32,
-    pub reserved: u32,
+    pub slot: u32,
 }
 const _: () = assert!(core::mem::size_of::<X9RenderScanout>() == 32);
 const _: () = assert!(core::mem::align_of::<X9RenderScanout>() == 8);
@@ -133,7 +139,7 @@ const _: () = assert!(core::mem::offset_of!(X9RenderScanout, stride_bytes) == 8)
 const _: () = assert!(core::mem::offset_of!(X9RenderScanout, layout) == 12);
 const _: () = assert!(core::mem::offset_of!(X9RenderScanout, bytes) == 16);
 const _: () = assert!(core::mem::offset_of!(X9RenderScanout, seed) == 24);
-const _: () = assert!(core::mem::offset_of!(X9RenderScanout, reserved) == 28);
+const _: () = assert!(core::mem::offset_of!(X9RenderScanout, slot) == 28);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -263,6 +269,86 @@ const _: () = assert!(core::mem::offset_of!(X9RenderCaps2, residency_sets) == 52
 const _: () = assert!(core::mem::offset_of!(X9RenderCaps2, max_ranges) == 56);
 const _: () = assert!(core::mem::offset_of!(X9RenderCaps2, max_dependencies) == 60);
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9RenderPresentRequest {
+    pub abi: u32,
+    pub scanout: u32,
+    pub submission_id: u64,
+    pub present_id: u64,
+    pub target_time_ns: u64,
+    pub min_duration_ns: u64,
+    pub flags: u32,
+    pub reserved: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9RenderPresentRequest>() == 48);
+const _: () = assert!(core::mem::align_of::<X9RenderPresentRequest>() == 8);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, abi) == 0);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, scanout) == 4);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, submission_id) == 8);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, present_id) == 16);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, target_time_ns) == 24);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, min_duration_ns) == 32);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, flags) == 40);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentRequest, reserved) == 44);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9RenderPresentReply {
+    pub abi: u32,
+    pub shown_scanout: u32,
+    pub display_fence: u64,
+    pub bound_submission: u64,
+    pub queued: u64,
+    pub flipped: u64,
+    pub dropped: u64,
+    pub superseded: u64,
+}
+const _: () = assert!(core::mem::size_of::<X9RenderPresentReply>() == 56);
+const _: () = assert!(core::mem::align_of::<X9RenderPresentReply>() == 8);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, abi) == 0);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, shown_scanout) == 4);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, display_fence) == 8);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, bound_submission) == 16);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, queued) == 24);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, flipped) == 32);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, dropped) == 40);
+const _: () = assert!(core::mem::offset_of!(X9RenderPresentReply, superseded) == 48);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9RenderScanoutRelease {
+    pub abi: u32,
+    pub handle: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9RenderScanoutRelease>() == 8);
+const _: () = assert!(core::mem::align_of::<X9RenderScanoutRelease>() == 4);
+const _: () = assert!(core::mem::offset_of!(X9RenderScanoutRelease, abi) == 0);
+const _: () = assert!(core::mem::offset_of!(X9RenderScanoutRelease, handle) == 4);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9RenderCaps2Ext {
+    pub base: X9RenderCaps2,
+    pub scanout_count: u32,
+    pub scanout_width: u32,
+    pub scanout_height: u32,
+    pub scanout_stride: u32,
+    pub scanout_bytes: u64,
+    pub scanout_format: u32,
+    pub display_hz: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9RenderCaps2Ext>() == 96);
+const _: () = assert!(core::mem::align_of::<X9RenderCaps2Ext>() == 8);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, base) == 0);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_count) == 64);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_width) == 68);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_height) == 72);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_stride) == 76);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_bytes) == 80);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, scanout_format) == 88);
+const _: () = assert!(core::mem::offset_of!(X9RenderCaps2Ext, display_hz) == 92);
+
 /// (struct, field, offset) rows for tools/gen_schema.py --verify.
 pub const RPC_PROTOCOL_LAYOUT: &[(&str, &str, usize)] = &[
     ("X9RenderStreamV2", "", core::mem::size_of::<X9RenderStreamV2>()),
@@ -297,7 +383,7 @@ pub const RPC_PROTOCOL_LAYOUT: &[(&str, &str, usize)] = &[
     ("X9RenderScanout", "layout", core::mem::offset_of!(X9RenderScanout, layout)),
     ("X9RenderScanout", "bytes", core::mem::offset_of!(X9RenderScanout, bytes)),
     ("X9RenderScanout", "seed", core::mem::offset_of!(X9RenderScanout, seed)),
-    ("X9RenderScanout", "reserved", core::mem::offset_of!(X9RenderScanout, reserved)),
+    ("X9RenderScanout", "slot", core::mem::offset_of!(X9RenderScanout, slot)),
     ("X9RenderIOSurfaceRootRequest", "", core::mem::size_of::<X9RenderIOSurfaceRootRequest>()),
     ("X9RenderIOSurfaceRootRequest", "abi", core::mem::offset_of!(X9RenderIOSurfaceRootRequest, abi)),
     ("X9RenderIOSurfaceRootRequest", "surface_id", core::mem::offset_of!(X9RenderIOSurfaceRootRequest, surface_id)),
@@ -347,4 +433,34 @@ pub const RPC_PROTOCOL_LAYOUT: &[(&str, &str, usize)] = &[
     ("X9RenderCaps2", "residency_sets", core::mem::offset_of!(X9RenderCaps2, residency_sets)),
     ("X9RenderCaps2", "max_ranges", core::mem::offset_of!(X9RenderCaps2, max_ranges)),
     ("X9RenderCaps2", "max_dependencies", core::mem::offset_of!(X9RenderCaps2, max_dependencies)),
+    ("X9RenderPresentRequest", "", core::mem::size_of::<X9RenderPresentRequest>()),
+    ("X9RenderPresentRequest", "abi", core::mem::offset_of!(X9RenderPresentRequest, abi)),
+    ("X9RenderPresentRequest", "scanout", core::mem::offset_of!(X9RenderPresentRequest, scanout)),
+    ("X9RenderPresentRequest", "submission_id", core::mem::offset_of!(X9RenderPresentRequest, submission_id)),
+    ("X9RenderPresentRequest", "present_id", core::mem::offset_of!(X9RenderPresentRequest, present_id)),
+    ("X9RenderPresentRequest", "target_time_ns", core::mem::offset_of!(X9RenderPresentRequest, target_time_ns)),
+    ("X9RenderPresentRequest", "min_duration_ns", core::mem::offset_of!(X9RenderPresentRequest, min_duration_ns)),
+    ("X9RenderPresentRequest", "flags", core::mem::offset_of!(X9RenderPresentRequest, flags)),
+    ("X9RenderPresentRequest", "reserved", core::mem::offset_of!(X9RenderPresentRequest, reserved)),
+    ("X9RenderPresentReply", "", core::mem::size_of::<X9RenderPresentReply>()),
+    ("X9RenderPresentReply", "abi", core::mem::offset_of!(X9RenderPresentReply, abi)),
+    ("X9RenderPresentReply", "shown_scanout", core::mem::offset_of!(X9RenderPresentReply, shown_scanout)),
+    ("X9RenderPresentReply", "display_fence", core::mem::offset_of!(X9RenderPresentReply, display_fence)),
+    ("X9RenderPresentReply", "bound_submission", core::mem::offset_of!(X9RenderPresentReply, bound_submission)),
+    ("X9RenderPresentReply", "queued", core::mem::offset_of!(X9RenderPresentReply, queued)),
+    ("X9RenderPresentReply", "flipped", core::mem::offset_of!(X9RenderPresentReply, flipped)),
+    ("X9RenderPresentReply", "dropped", core::mem::offset_of!(X9RenderPresentReply, dropped)),
+    ("X9RenderPresentReply", "superseded", core::mem::offset_of!(X9RenderPresentReply, superseded)),
+    ("X9RenderScanoutRelease", "", core::mem::size_of::<X9RenderScanoutRelease>()),
+    ("X9RenderScanoutRelease", "abi", core::mem::offset_of!(X9RenderScanoutRelease, abi)),
+    ("X9RenderScanoutRelease", "handle", core::mem::offset_of!(X9RenderScanoutRelease, handle)),
+    ("X9RenderCaps2Ext", "", core::mem::size_of::<X9RenderCaps2Ext>()),
+    ("X9RenderCaps2Ext", "base", core::mem::offset_of!(X9RenderCaps2Ext, base)),
+    ("X9RenderCaps2Ext", "scanout_count", core::mem::offset_of!(X9RenderCaps2Ext, scanout_count)),
+    ("X9RenderCaps2Ext", "scanout_width", core::mem::offset_of!(X9RenderCaps2Ext, scanout_width)),
+    ("X9RenderCaps2Ext", "scanout_height", core::mem::offset_of!(X9RenderCaps2Ext, scanout_height)),
+    ("X9RenderCaps2Ext", "scanout_stride", core::mem::offset_of!(X9RenderCaps2Ext, scanout_stride)),
+    ("X9RenderCaps2Ext", "scanout_bytes", core::mem::offset_of!(X9RenderCaps2Ext, scanout_bytes)),
+    ("X9RenderCaps2Ext", "scanout_format", core::mem::offset_of!(X9RenderCaps2Ext, scanout_format)),
+    ("X9RenderCaps2Ext", "display_hz", core::mem::offset_of!(X9RenderCaps2Ext, display_hz)),
 ];

@@ -652,5 +652,104 @@ pub unsafe extern "C" fn x9nm_ycbcr_planes(fourcc: u32, width: u32, height: u32,
     })
 }
 
+// ---- KP: Phase 5 present / scan-out exports (device/present.rs; docs/present.md) ----
+#[path = "device/present.rs"]
+mod present;
+pub use present::{X9nmPresentCaps, X9nmPresentResult, X9nmPresentSource, X9nmPresentStats, X9nmScanoutInfo};
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_caps(dev: *const X9nmDevice, out: *mut X9nmPresentCaps) -> i32 {
+    guard(|| {
+        let (Some(d), Some(o)) = (present::device(dev), unsafe { out.as_mut() }) else { return ERR_INVALID_ARG };
+        *o = present::caps(&d);
+        OK
+    })
+}
+
+/// Boot token x9_present_cpu_copy=1 (read by the frontend): keep the CPU-copy present path.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_set_cpu_copy(dev: *const X9nmDevice, on: u32) -> i32 {
+    guard(|| {
+        let Some(d) = present::device(dev) else { return ERR_INVALID_ARG };
+        present::set_cpu_copy(&d, on != 0);
+        OK
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_scanout_create(dev: *const X9nmDevice, pixel_format: u32, width: u32, height: u32, out: *mut X9nmScanoutInfo) -> i32 {
+    guard(|| {
+        let (Some(d), Some(o)) = (present::device(dev), unsafe { out.as_mut() }) else { return ERR_INVALID_ARG };
+        match present::scanout_create(&d, pixel_format, width, height) {
+            Ok(i) => { *o = i; OK }
+            Err(e) => record(&d, e),
+        }
+    })
+}
+
+/// 1 = gone, 0 = still on the panel or queued (released later by x9nm_present_pump).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_scanout_destroy(dev: *const X9nmDevice, scanout: u64) -> i32 {
+    guard(|| {
+        let Some(d) = present::device(dev) else { return ERR_INVALID_ARG };
+        match present::scanout_destroy(&d, scanout) {
+            Ok(gone) => gone as i32,
+            Err(e) => record(&d, e),
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_classify(dev: *const X9nmDevice, scanout: u64, src: *const X9nmPresentSource, out_path: *mut u32) -> i32 {
+    guard(|| {
+        let (Some(d), Some(s), Some(o)) = (present::device(dev), unsafe { src.as_ref() }, unsafe { out_path.as_mut() }) else { return ERR_INVALID_ARG };
+        *o = present::classify(&d, scanout, s);
+        OK
+    })
+}
+
+/// After x9nm_batch_commit(_recorded) returned `fence` for the frame's final submission.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_queue(dev: *const X9nmDevice, payload: *const X9nmPresentPayload, fence: X9nmFenceToken, path: u32, out: *mut X9nmPresentResult) -> i32 {
+    guard(|| {
+        let (Some(d), Some(p), Some(o)) = (present::device(dev), unsafe { payload.as_ref() }, unsafe { out.as_mut() }) else { return ERR_INVALID_ARG };
+        *o = present::queue(&d, p, fence, path);
+        OK
+    })
+}
+
+/// Returns the number of presents still deferred (held commits), or an error.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_pump(dev: *const X9nmDevice) -> i32 {
+    guard(|| {
+        let Some(d) = present::device(dev) else { return ERR_INVALID_ARG };
+        present::pump(&d) as i32
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_stats(dev: *const X9nmDevice, out: *mut X9nmPresentStats) -> i32 {
+    guard(|| {
+        let (Some(d), Some(o)) = (present::device(dev), unsafe { out.as_mut() }) else { return ERR_INVALID_ARG };
+        *o = present::stats(&d);
+        OK
+    })
+}
+
+/// Before x9nm_device_close.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_present_detach(dev: *const X9nmDevice) {
+    let _ = guard(|| {
+        if let Some(d) = present::device(dev) {
+            present::detach(&d);
+        }
+        OK
+    });
+}
+#[cfg(test)]
+#[path = "present_tests.rs"]
+mod present_tests;
+// ---- end KP: Phase 5 ----
+
 #[cfg(test)]
 mod tests;

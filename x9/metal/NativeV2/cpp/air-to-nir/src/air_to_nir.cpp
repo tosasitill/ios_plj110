@@ -633,6 +633,7 @@ private:
     const std::unordered_map<uint32_t, FuncConstBinding> *cur_func_constants_ = nullptr;
     bool uses_buffer_va_table_ = false;
     std::vector<nir_load_const_instr *> dyn_tg_base_lcs_;
+    std::vector<uint32_t> dyn_tg_slot_index_; // [[threadgroup(N)]] index of each dyn_tg_base_lcs_ entry
     nir_builder b_{};
     LoweredReflectionMeta meta_;
     NmAirStatus status_ = NM_AIR_OK;
@@ -1094,6 +1095,10 @@ private:
         for (size_t k = 0; k < dyn_tg_base_lcs_.size(); ++k) {
             dyn_tg_base_lcs_[k]->value[0].u32 =
                 static_cast<uint32_t>(static_shared + static_cast<uint64_t>(k) * 4096ULL);
+            if (k < dyn_tg_slot_index_.size()) {
+                meta_.threadgroup_offset_by_index[dyn_tg_slot_index_[k]] = dyn_tg_base_lcs_[k]->value[0].u32;
+                meta_.dynamic_threadgroup_mask |= 1u << (dyn_tg_slot_index_[k] & 31u);
+            }
         }
         // Do not add a fake 4096 B placeholder for the sole/last dynamic [[threadgroup(N)]]
         // parameter: runtime adds its setThreadgroupMemoryLength:atIndex: directly to
@@ -1617,6 +1622,7 @@ private:
                     av.ptr.kind = PtrKind::ThreadgroupBuffer;
                     if (arg.buffer_size > 0u) {
                         av.ptr.shared_base = b_.shader->info.shared_size;
+                        meta_.threadgroup_offset_by_index[arg.location_index] = av.ptr.shared_base;
                         b_.shader->info.shared_size = (b_.shader->info.shared_size + arg.buffer_size + 15u) & ~15u;
                     } else {
                         av.ptr.shared_base = 0u;
@@ -1624,6 +1630,7 @@ private:
                         base_lc->value[0].u32 = 0u;
                         nir_builder_instr_insert(&b_, &base_lc->instr);
                         av.ptr.dyn_shared_base = &base_lc->def;
+                        dyn_tg_slot_index_.push_back(arg.location_index);
                         dyn_tg_base_lcs_.push_back(base_lc);
                     }
                     meta_.uses_shared_mem = true;

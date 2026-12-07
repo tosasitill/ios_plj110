@@ -1,0 +1,41 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P2	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P2	yes	unverified	
+type	nativemetal	real	P2	yes	unverified	
+storageMode	nativemetal	real	P2	yes	unverified	
+cpuCacheMode	nativemetal	real	P2	yes	unverified	
+hazardTrackingMode	nativemetal	real	P2	yes	unverified	
+resourceOptions	nativemetal	real	P2	yes	unverified	
+unfilteredResourceOptions	nativemetal	real	P2	no	unverified	
+protectionOptions	nativemetal	real	P2	no	unverified	
+memoryPoolId	nativemetal	real	P2	no	unverified	
+gpuAddress	nativemetal	real	P2	no	unverified	
+detachBacking	nativemetal	real	P2	no	unverified	
+formattedDescription:	nativemetal	real	P2	no	unverified	
+size	nativemetal	real	P2	yes	unverified	
+usedSize	nativemetal	real	P2	yes	unverified	
+currentAllocatedSize	nativemetal	real	P2	yes	unverified	
+maxAvailableSizeWithAlignment:	nativemetal	real	P2	yes	unverified	
+_allocateOffset:size:align:explicitOffset:hasExplicitOffset:	nativemetal	real	P2	no	unverified	
+_reclaimAliasableRangeOffset:size:	nativemetal	real	P2	no	unverified	
+_newHeapBufferWithLength:options:explicitOffset:hasExplicitOffset:	nativemetal	real	P2	no	unverified	
+newBufferWithLength:options:	nativemetal	real	P2	yes	unverified	
+newBufferWithLength:options:offset:	nativemetal	real	P2	yes	unverified	
+_newHeapTextureWithDescriptor:explicitOffset:hasExplicitOffset:	nativemetal	real	P2	no	unverified	
+newTextureWithDescriptor:	nativemetal	real	P2	yes	unverified	
+newTextureWithDescriptor:offset:	nativemetal	real	P2	yes	unverified	
+_currentPurgeGen	nativemetal	real	P2	no	unverified	
+_tryPurgeVolatileAtNs:force:outNextDeadlineNs:outGen:	nativemetal	real	P2	no	unverified	
+setPurgeableState:	nativemetal	real	P2	yes	unverified	
+isPurgeable	nativemetal	real	P2	no	unverified	
+dealloc	nativemetal	real	P2	yes	unverified	
+newAccelerationStructureWithSize:	nativemetal	honest-no	P2	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+newAccelerationStructureWithDescriptor:	nativemetal	honest-no	P2	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+newAccelerationStructureWithSize:offset:	nativemetal	honest-no	P2	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+newAccelerationStructureWithDescriptor:offset:	nativemetal	honest-no	P2	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+x9nmv2_usage:align:	x9-only	real	P2	yes	unverified	
+x9nmv2_alloc:align:offset:kind:ok:	x9-only	real	P2	yes	unverified	
+x9nmv2_buffer:options:offset:	x9-only	real	P2	yes	unverified	
+resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
+label	x9-only	real	P2	yes	unverified	
+setLabel:	x9-only	real	P2	yes	unverified	

@@ -1,0 +1,15 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
+readsDepth	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+writesDepth	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+readsStencil	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+writesStencil	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+gpuResourceID	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+resourceIndex	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+uniqueIdentifier	nativemetal	holder	P4	no	unverified	state holder consumed by the encoders
+dealloc	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+descriptor	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+resolveInstanceMethod:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+label	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+setLabel:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders

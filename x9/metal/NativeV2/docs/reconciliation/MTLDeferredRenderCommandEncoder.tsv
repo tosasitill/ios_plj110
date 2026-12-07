@@ -1,0 +1,121 @@
+selector	source	class	phase	implemented	ios16	note
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+device	nativemetal	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+tileWidth	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+tileHeight	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+isMemorylessRender	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+_push:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+_replayInto:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+insertDebugSignpost:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+pushDebugGroup:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+popDebugGroup	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setLineWidth:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setPointSize:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVisibilityResultMode:offset:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setColorStoreAction:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setColorStoreActionOptions:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setDepthStoreAction:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setDepthStoreActionOptions:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setStencilStoreAction:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setStencilStoreActionOptions:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+enableNullBufferBinds:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+addSplitHandler:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setDepthCleared	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setStencilCleared	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setProvokingVertexMode:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setViewportTransformEnabled:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setAlphaTestReferenceValue:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexAmplificationCount:viewMappings:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexAmplificationMode:value:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setToolsDispatchBufferSPI:atIndex:stages:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setRenderPipelineState:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setViewport:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setViewports:count:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setScissorRect:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setScissorRects:count:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setCullMode:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFrontFacingWinding:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setTriangleFillMode:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setTriangleFrontFillMode:backFillMode:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setDepthBias:slopeScale:clamp:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setDepthClipMode:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setDepthClipModeSPI:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setDepthStencilState:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setStencilReferenceValue:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setStencilFrontReferenceValue:backReferenceValue:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setBlendColorRed:green:blue:alpha:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setPrimitiveRestartEnabled:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setPrimitiveRestartEnabled:index:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexBuffer:offset:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexBuffer:offset:attributeStride:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexBufferOffset:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexBufferOffset:attributeStride:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexBuffers:offsets:attributeStrides:withRange:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexBytes:length:attributeStride:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexBuffers:offsets:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexBytes:length:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexTexture:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexTextures:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexSamplerState:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexSamplerState:lodMinClamp:lodMaxClamp:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setVertexSamplerStates:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexSamplerStates:lodMinClamps:lodMaxClamps:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexVisibleFunctionTable:atBufferIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setVertexVisibleFunctionTables:withBufferRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentBuffer:offset:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentBufferOffset:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentBuffers:offsets:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentBytes:length:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentTexture:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setFragmentTextures:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentSamplerState:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentSamplerState:lodMinClamp:lodMaxClamp:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentSamplerState:lodMinClamp:lodMaxClamp:lodBias:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setFragmentSamplerStates:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentSamplerStates:lodMinClamps:lodMaxClamps:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentVisibleFunctionTable:atBufferIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+setFragmentVisibleFunctionTables:withBufferRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawPrimitives:vertexStart:vertexCount:instanceCount:baseInstance:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawPrimitives:vertexStart:vertexCount:instanceCount:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawPrimitives:vertexStart:vertexCount:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawPrimitives:indirectBuffer:indirectBufferOffset:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:baseVertex:baseInstance:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:instanceCount:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResource:usage:stages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResource:usage:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResources:count:usage:stages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResources:count:usage:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResourceGroup:usage:stages:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+useHeap:stages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useHeap:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useHeaps:count:stages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useHeaps:count:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+useResidencySet:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+useResidencySets:count:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+updateFence:afterStages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+waitForFence:beforeStages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+memoryBarrierWithScope:afterStages:beforeStages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+memoryBarrierWithResources:count:afterStages:beforeStages:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+textureBarrier	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
+endEncoding	nativemetal	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+setCommandDataCorruptModeSPI:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setColorResolveTexture:slice:depthPlane:level:atIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setDepthResolveTexture:slice:depthPlane:level:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setStencilResolveTexture:slice:depthPlane:level:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSampleCoverage:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSampleCoverageInvert:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSampleCoverage:invert:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSampleMask:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSamplePositions:count:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setDepthStencilWriteDisabled:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+forwardingTargetForSelector:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+respondsToSelector:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+conformsToProtocol:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+methodSignatureForSelector:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+label	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+setLabel:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder
+description	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder

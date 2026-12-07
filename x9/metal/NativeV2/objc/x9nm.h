@@ -198,6 +198,22 @@ int32_t x9nm_iosurface_writeback(const X9nmDevice *dev, uint64_t root, uint32_t 
 int32_t x9nm_texture_layout(const X9nmTextureDesc *desc, X9nmTextureLayout *out);
 int32_t x9nm_ycbcr_planes(uint32_t fourcc, uint32_t width, uint32_t height, X9nmPlaneFormat out[4], uint32_t *out_count);
 
+/* ---- Phase 5 (KP): scan-out and present (rust/x9nm-ffi/src/device/present.rs, docs/present.md) ---- */
+typedef struct X9nmScanoutInfo { uint64_t id, gpu_va, bytes; uint32_t kernel_handle, slot, width, height, stride, pixel_format; } X9nmScanoutInfo;
+typedef struct X9nmPresentCaps { uint32_t scanout_count, width, height, stride, pixel_format, display_hz, cpu_copy, afbc_scanout; uint64_t scanout_bytes; } X9nmPresentCaps;
+typedef struct X9nmPresentSource { uint32_t pixel_format, width, height, layout, sample_count, flags /*1 = source is the scan-out*/; uint64_t resource; } X9nmPresentSource;
+typedef struct X9nmPresentResult { uint64_t display_fence, bound_submission; uint32_t path /*0 refuse,1 zero-copy,2 resolve,3 cpu copy*/, status /*1 queued,2 deferred,3 dropped,4 cpu copy*/; } X9nmPresentResult;
+typedef struct X9nmPresentStats { uint64_t zero_copy, resolved, cpu_copied, dropped_failed, dropped_refused, deferred, queued, kernel_flipped, kernel_dropped, kernel_superseded, display_fence, display_gpu_timestamp; } X9nmPresentStats;
+int32_t x9nm_present_caps(const X9nmDevice *dev, X9nmPresentCaps *out);
+int32_t x9nm_present_set_cpu_copy(const X9nmDevice *dev, uint32_t on);
+int32_t x9nm_scanout_create(const X9nmDevice *dev, uint32_t pixel_format, uint32_t width, uint32_t height, X9nmScanoutInfo *out);
+int32_t x9nm_scanout_destroy(const X9nmDevice *dev, uint64_t scanout);
+int32_t x9nm_present_classify(const X9nmDevice *dev, uint64_t scanout, const X9nmPresentSource *src, uint32_t *out_path);
+int32_t x9nm_present_queue(const X9nmDevice *dev, const X9nmPresentPayload *payload, X9nmFenceToken fence, uint32_t path, X9nmPresentResult *out);
+int32_t x9nm_present_pump(const X9nmDevice *dev);
+int32_t x9nm_present_stats(const X9nmDevice *dev, X9nmPresentStats *out);
+void x9nm_present_detach(const X9nmDevice *dev);
+
 #ifdef __cplusplus
 }
 #endif
