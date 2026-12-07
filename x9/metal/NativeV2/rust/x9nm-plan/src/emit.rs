@@ -4,7 +4,8 @@
 //! Sync-only batches (NOP, BARRIER, USE_RESOURCE, fence ops, pass brackets) lower exactly as in
 //! Phase 1: no GPU instruction, one NOP when empty. Compute and blit commands lower through
 //! [`emit_with`], which takes a [`Resolver`] (the device, or a mock in tests) and an [`Upload`]
-//! window. Render passes and draws stay refused for the whole batch.
+//! window. Render passes with draws, indirect draws and batches that mix render passes with compute or blit work
+//! are lowered; NV/docs/emitter.md lists what is still refused.
 //!
 //! Compute: SET_BINDINGS / BIND_COMPUTE_PIPELINE / SET_THREADGROUP_MEMORY set the state, DISPATCH and
 //! DISPATCH_INDIRECT run [`dispatch`]. Blits are compute dispatches of meta shaders (contract section 4).
@@ -19,7 +20,7 @@ use crate::pipeline::{self, BlendState};
 use crate::dispatch::{self, ComputeProps, Groups, LocalStorageInfo, Program};
 use crate::render::{self, ColorIn, DepthIn, PassIn, Plane};
 use crate::upload::{ScratchPool, Upload};
-use self::draw_emit::Call;
+use self::draw_emit::{Call, IndirectIndex};
 use crate::{formats, PlanError};
 use x9nm_schema::*;
 
@@ -114,8 +115,11 @@ pub struct GfxShader {
     pub points_spd_va: u64,
     /// Vertex only: bytes of varying output per vertex (VARY_SIZE).
     pub varying_size: u32,
-    /// The shader has a secondary IDVS section (varying program); not lowered.
+    /// The shader has a secondary IDVS section (its varying output runs through the position program, PanVK v14
+    /// secondary_shader flag).
     pub secondary: bool,
+    /// Fragment only: the shader loads varyings through attribute descriptors (LD_VAR); not lowered.
+    pub ld_var: bool,
 }
 
 /// A render pipeline as the emitter needs it.
@@ -204,6 +208,9 @@ pub struct Emitted {
     /// The fragment subqueue stream of the batch's render passes (None when the batch has none).
     /// The submission carries it as a second stream on SUBQUEUE_FRAGMENT.
     pub fragment: Option<StreamWriter>,
+    /// The compute subqueue stream of a batch whose main stream is the vertex/tiler stream and that also has
+    /// compute or blit work (the mixed case). The submission carries it as a third stream on SUBQUEUE_COMPUTE.
+    pub compute: Option<StreamWriter>,
 }
 
 /// True when a command needs the compute/blit lowering (and therefore an upload window).
@@ -246,6 +253,7 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         upload: Vec::new(),
         upload_base: up.base_va(),
         fragment: None,
+        compute: None,
     };
     let mut l = Lower::new(r, up);
     l.prepare(batch)?;
@@ -382,8 +390,14 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
                     },
                 )?;
             }
-            x9nm_opcode::DRAW_INDIRECT | x9nm_opcode::DRAW_INDEXED_INDIRECT => {
-                return Err(PlanError::Unsupported("indirect draws need a conditional base-instance patch (PanVK launch_indirect_draw): not lowered"))
+            x9nm_opcode::DRAW_INDIRECT => {
+                let p: X9nmDrawIndirectPayload = batch.payload(&c)?;
+                l.draw(p.primitive, Call::Indirect { index: None, args: p.indirect, args_offset: p.indirect_offset })?;
+            }
+            x9nm_opcode::DRAW_INDEXED_INDIRECT => {
+                let p: X9nmDrawIndexedIndirectPayload = batch.payload(&c)?;
+                let index = IndirectIndex { buffer: p.index_buffer, index_type: p.index_type, offset: p.index_offset };
+                l.draw(p.primitive, Call::Indirect { index: Some(index), args: p.indirect, args_offset: p.indirect_offset })?;
             }
             _ => return Err(PlanError::Unsupported("opcode not lowered")),
         }
@@ -395,19 +409,18 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         return Err(PlanError::Malformed("render pass without END_RENDER_PASS"));
     }
     l.finish()?;
-    let Lower { cs, frag, gpu, vt, .. } = l;
-    if frag.is_some() && gpu {
-        // Compute and fragment streams run concurrently in one submission: their order is not lowered.
-        return Err(PlanError::Unsupported("render pass and compute or blit work in one batch (cross-subqueue order not lowered)"));
+    let Lower { cs, frag, gpu, vt, ordered, .. } = l;
+    if frag.is_some() && gpu && !ordered {
+        return Err(PlanError::Malformed("render pass and compute work without the ordering counters"));
     }
-    if vt.is_some() && gpu {
-        // The vertex/tiler stream and the compute stream would run concurrently: their order is not lowered.
-        return Err(PlanError::Unsupported("render draws and compute or blit work in one batch (cross-subqueue order not lowered)"));
-    }
-    // A batch with draws runs its main stream on the vertex/tiler subqueue; otherwise on compute.
+    // A batch with draws runs its main stream on the vertex/tiler subqueue; otherwise on compute. In a batch
+    // with draws, the compute work is its own stream on the compute subqueue; the counters order the streams.
     let main = match vt {
         Some(v) => {
             out.subqueue = csf::SUBQUEUE_VERTEX_TILER;
+            if gpu {
+                out.compute = Some(stream_of(&cs));
+            }
             v
         }
         None => cs,
@@ -431,6 +444,19 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
 
 /// Kernel limit on maintenance ranges per submit (X9_RENDER_V2 cache-range table).
 pub const SUBMIT_RANGE_LIMIT: usize = 4096;
+
+/// Render passes one batch may carry: every draw pass keeps its tiler context and framebuffer descriptor in
+/// the batch's upload window, so the bound is the window's capacity, capped here.
+pub const MAX_RENDER_PASSES: u32 = 256;
+
+/// A copy of a compute stream as a stream writer.
+fn stream_of(cs: &Cs) -> StreamWriter {
+    let mut s = StreamWriter::new();
+    for w in &cs.words {
+        s.push(*w);
+    }
+    s
+}
 
 /// Coalesces maintenance ranges of the same BO and operation when there are more than the submit
 /// limit allows. Ranges are rounded to `atom` bytes first. Refused (Exhausted) when still too many.
@@ -505,6 +531,20 @@ struct Lower<'a, R: Resolver> {
     pass: Option<X9nmRenderPassPayload>,
     /// The fragment subqueue stream: one RUN_FRAGMENT2 per render pass, in order.
     frag: Option<Cs>,
+    /// The batch has render passes and compute or blit work: both order through the counters.
+    ordered: bool,
+    /// Render passes begun so far (checked against MAX_RENDER_PASSES).
+    passes_begun: u32,
+    /// Compute segments signalled on the compute-done counter (+16) before render passes.
+    comp_segments: u32,
+    /// Compute work was emitted since the last compute-done signal.
+    comp_dirty: bool,
+    /// The next compute work waits until the render passes emitted so far finished (fragment-done counter).
+    frag_wait: bool,
+    /// Compute segments the open render pass waits for.
+    pass_comp_wait: u32,
+    /// The tiler heap and geometry area shared by the batch's draw passes (scratch pool).
+    heap: Option<u64>,
     /// REQ_RESOURCE(compute) and the scoreboards were emitted.
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
@@ -698,12 +738,27 @@ impl<'a, R: Resolver> Lower<'a, R> {
             draw_passes: 0,
             counters: None,
             has_draws: false,
+            ordered: false,
+            passes_begun: 0,
+            comp_segments: 0,
+            comp_dirty: false,
+            frag_wait: false,
+            pass_comp_wait: 0,
+            heap: None,
         }
     }
 
     fn begin_pass(&mut self, p: X9nmRenderPassPayload) -> Result<(), PlanError> {
         if self.pass.is_some() {
             return Err(PlanError::Malformed("nested render pass"));
+        }
+        if self.passes_begun >= MAX_RENDER_PASSES {
+            return Err(PlanError::Exhausted("more render passes than one batch may carry"));
+        }
+        self.passes_begun += 1;
+        if self.ordered {
+            self.signal_compute()?;
+            self.pass_comp_wait = self.comp_segments;
         }
         self.pass_vis = if p.visibility_buffer.id != 0 { Some(p.visibility_buffer) } else { None };
         self.pass = Some(p);
@@ -750,6 +805,31 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(PassIn { width, height, layers: p.layers.max(1), sample_count: p.sample_count.max(1), color, depth, stencil })
     }
 
+    /// Ends the compute segment before a render pass: after its flush the compute stream adds 1 to the
+    /// compute-done counter (+16), which the pass's vertex/tiler and fragment streams wait for.
+    fn signal_compute(&mut self) -> Result<(), PlanError> {
+        if !self.comp_dirty {
+            return Ok(());
+        }
+        let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
+        self.cs.flush_all()?;
+        self.cs.signal_counter(c + 16)?;
+        self.comp_segments += 1;
+        self.comp_dirty = false;
+        Ok(())
+    }
+
+    /// Compute work after a render pass waits until the passes emitted so far have their fragment jobs done.
+    fn compute_enter(&mut self) -> Result<(), PlanError> {
+        if self.frag_wait {
+            let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
+            self.cs.wait_counter(c + 8, u64::from(self.passes_done))?;
+            self.cs.invalidate_all()?;
+            self.frag_wait = false;
+        }
+        Ok(())
+    }
+
     /// Ends a render pass: a draw pass first finishes tiling and signals the tiler-done counter; the
     /// fragment stream waits for it, runs the pass's fragment job and signals the fragment-done counter.
     fn end_pass(&mut self) -> Result<(), PlanError> {
@@ -782,15 +862,28 @@ impl<'a, R: Resolver> Lower<'a, R> {
             render::start_fragment(&mut cs)?;
             self.frag = Some(cs);
         }
+        let (ordered, comp_wait) = (self.ordered, self.pass_comp_wait);
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
+        if let (true, Some(c)) = (ordered && comp_wait > 0, counters) {
+            // Compute segments before this pass finish first (compute-done counter).
+            frag.wait_counter(c + 16, u64::from(comp_wait))?;
+            frag.invalidate_all()?;
+        }
         if let Some(d) = draw.as_ref() {
             frag.wait_counter(counters.ok_or(PlanError::Malformed("sync counters"))?, u64::from(d.tiler_seq))?;
         }
         render::emit_fragment(frag, &enc.fragment)?;
         if let Some(c) = counters {
+            if ordered {
+                // Compute work after this pass reads what the fragment job wrote.
+                frag.flush_all()?;
+            }
             frag.signal_counter(c + 8)?;
         }
         self.passes_done += 1;
+        if ordered {
+            self.frag_wait = true;
+        }
         Ok(())
     }
 
@@ -1039,6 +1132,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             },
         };
         self.start()?;
+        self.compute_enter()?;
         let prog = Program {
             srt: srt_word,
             fau: fau_va | (u64::from(fau.len() as u32 / 8) << 56),
@@ -1049,6 +1143,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         dispatch::program(&mut self.cs, &prog, groups, &props)?;
         self.gpu = true;
+        self.comp_dirty = true;
         Ok(())
     }
 

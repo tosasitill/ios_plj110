@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: MIT
 //! Draw lowering of the emitter (child of `emit`): render state opcodes, SET_BINDINGS for the vertex and
-//! fragment stages, and DRAW / DRAW_INDEXED on the vertex/tiler subqueue as one RUN_IDVS2 each.
+//! fragment stages, and DRAW / DRAW_INDEXED / DRAW_INDIRECT / DRAW_INDEXED_INDIRECT on the vertex/tiler
+//! subqueue as one RUN_IDVS2 each.
 //!
 //! The vertex/tiler stream of a batch starts at a pass's first draw: it requires the tiler and IDVS
-//! resources, waits until every earlier pass's fragments finished (counter at +8), runs the draws, and at
-//! END_RENDER_PASS calls FINISH_TILING and adds 1 to the tiler-done counter (+0). The fragment stream waits
-//! for that counter before the pass's RUN_FRAGMENT2 and adds 1 to the fragment-done counter afterwards.
-//! PanVK v14 mirror: panvk_vX_cmd_draw.c (prepare_draw, launch_draw, get_tiler_desc, flush_tiling,
-//! issue_fragment_jobs). See NV/docs/emitter.md for what is refused.
+//! resources, waits until every earlier pass's fragments finished (counter at +8) and, in a batch that mixes
+//! compute or blit work, until the compute segments before the pass completed (counter at +16). It runs the
+//! draws, and at END_RENDER_PASS calls FINISH_TILING and adds 1 to the tiler-done counter (+0). The fragment
+//! stream waits for that counter before the pass's RUN_FRAGMENT2 and adds 1 to the fragment-done counter.
+//! PanVK v14 mirror: panvk_vX_cmd_draw.c (prepare_draw, launch_draw, launch_indirect_draw, get_tiler_desc,
+//! flush_tiling, issue_fragment_jobs). See NV/docs/emitter.md for what is refused.
+//!
+//! Vertex shaders with a secondary IDVS section (varying output) are lowered as PanVK v14 does: the IDVS
+//! register file has no separate varying SPD on v14, so the position program runs the section through the
+//! primitive flags (secondary_shader); VARY_SIZE comes from the shader's generic varying size. Varyings are
+//! written to the heap-allocated varying buffer that RUN_IDVS2 MALLOC requests.
 
 use super::*;
-use crate::cs::Cs;
+use crate::cs::{Cs, SB_LS};
 use crate::mali_v14::enums::{index_type, occlusion_mode};
 
 /// One draw call's arguments (payload fields of DRAW and DRAW_INDEXED).
@@ -26,6 +33,63 @@ pub(super) enum Call {
         base_vertex: i32,
         base_instance: u32,
     },
+    /// DRAW_INDIRECT (`index` is None) and DRAW_INDEXED_INDIRECT: the arguments are read on the GPU.
+    Indirect { index: Option<IndirectIndex>, args: X9nmResourceToken, args_offset: u64 },
+}
+
+/// The index buffer of an indexed indirect draw (the count and start come from the argument buffer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct IndirectIndex {
+    pub buffer: X9nmResourceToken,
+    pub index_type: u32,
+    pub offset: u64,
+}
+
+/// Mirror of the compiler's nm_mali_sysval ids that the draw path fills (cpp/air-to-nir/src/mali_nir_passes.h).
+pub(super) mod sysval {
+    pub const FIRST_VERTEX: u32 = 3;
+    pub const BASE_VERTEX: u32 = 4;
+    pub const BASE_INSTANCE: u32 = 5;
+    pub const IS_INDEXED_DRAW: u32 = 6;
+}
+
+/// Values of the vertex-stage draw sysvals. Direct draws know them at record time; indirect draws store the
+/// loaded values into the FAU block on the GPU (PanVK launch_indirect_draw), so theirs stay zero here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct DrawVals {
+    pub first_vertex: u32,
+    pub base_vertex: u32,
+    pub base_instance: u32,
+    pub indexed: bool,
+}
+
+/// The sysvals a render stage reads as (id, FAU byte offset). The vertex stage reads only the draw sysvals;
+/// anything else (viewport, per-stage data) is refused.
+fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, PlanError> {
+    let mut out = Vec::with_capacity(sh.sysvals.len());
+    for s in &sh.sysvals {
+        match s.id {
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW if vertex => {}
+            _ => return Err(PlanError::Unsupported("render shader system value is not lowered (only the draw sysvals of the vertex stage)")),
+        }
+        out.push((s.id, s.fau_offset as usize));
+    }
+    Ok(out)
+}
+
+fn draw_value(id: u32, v: DrawVals) -> u32 {
+    match id {
+        sysval::FIRST_VERTEX => v.first_vertex,
+        sysval::BASE_VERTEX => v.base_vertex,
+        sysval::BASE_INSTANCE => v.base_instance,
+        _ => {
+            if v.indexed {
+                u32::MAX
+            } else {
+                0
+            }
+        }
+    }
 }
 
 /// Whether the batch names a draw (fixes the counter protocol before the first pass).
@@ -37,17 +101,74 @@ pub(super) fn batch_has_draws(batch: &BatchView<'_>) -> bool {
     })
 }
 
+/// Whether the batch has render passes and compute or blit work: the two then order through the counters.
+pub(super) fn batch_is_ordered(batch: &BatchView<'_>) -> bool {
+    let mut render = false;
+    let mut compute = false;
+    for i in 0..batch.header.command_count {
+        let Some(c) = batch.command(i) else { continue };
+        render |= c.opcode == x9nm_opcode::BEGIN_RENDER_PASS;
+        compute |= matches!(
+            c.opcode,
+            x9nm_opcode::DISPATCH
+                | x9nm_opcode::DISPATCH_INDIRECT
+                | x9nm_opcode::BLIT_FILL_BUFFER
+                | x9nm_opcode::BLIT_COPY_BUFFER
+                | x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
+                | x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
+                | x9nm_opcode::BLIT_COPY_TEXTURE
+                | x9nm_opcode::BLIT_GENERATE_MIPMAPS
+        );
+    }
+    render && compute
+}
+
 /// A zeroed LOCAL_STORAGE descriptor (TLS and WLS are refused for render stages).
 fn empty_local_storage() -> Result<[u8; 32], PlanError> {
     dispatch::pack_local_storage(&LocalStorageInfo { tls_shift: 0, tls_ptr: 0, wls_instances: 0, wls_scale: 0, wls_ptr: 0 })
 }
 
+/// Bytes of the arguments of one indirect draw (DrawPrimitivesIndirectArguments, DrawIndexed...).
+fn indirect_args_bytes(indexed: bool) -> u64 {
+    if indexed {
+        20
+    } else {
+        16
+    }
+}
+
+/// The GPU work of one indirect draw in the vertex/tiler stream, after the IDVS registers were written:
+/// the arguments load into the count and offset registers (PanVK: SR33..37 from the indirect buffer, with the
+/// index start and base vertex only for indexed draws), then the draw sysvals that the shader reads are stored
+/// into its FAU block and INSTANCE_OFFSET returns to zero (instance IDs stay zero-based).
+fn emit_indirect_args(cs: &mut Cs, args_va: u64, indexed: bool, vs_fau: u64, runtime: &[(u32, usize)]) -> Result<(), PlanError> {
+    use crate::mali_v14::enums::idvs_sr as sr;
+    let addr = crate::cs::SCRATCH;
+    cs.move64(addr, args_va)?;
+    let mask = if indexed { 0b11111 } else { 0b11011 };
+    cs.load_multiple(sr::INDEX_COUNT, mask, addr, 0)?;
+    cs.wait(1 << SB_LS)?;
+    for &(id, at) in runtime {
+        let src = match id {
+            sysval::FIRST_VERTEX => sr::VERTEX_OFFSET,
+            sysval::BASE_VERTEX if indexed => sr::VERTEX_OFFSET,
+            sysval::BASE_INSTANCE => sr::INSTANCE_OFFSET,
+            _ => continue,
+        };
+        cs.move64(addr, vs_fau + at as u64)?;
+        cs.store_multiple(src, 1, addr, 0)?;
+    }
+    cs.wait(1 << SB_LS)?;
+    cs.move32(sr::INSTANCE_OFFSET, 0)
+}
+
 impl<'a, R: Resolver> Lower<'a, R> {
-    /// Batch setup: the counters exist before the first pass when the batch has draws.
+    /// Batch setup: the counters exist before the first pass when the batch has draws or mixes in compute.
     pub(super) fn prepare(&mut self, batch: &BatchView<'_>) -> Result<(), PlanError> {
         self.has_draws = batch_has_draws(batch);
-        if self.has_draws {
-            self.counters = Some(self.up.put(&[0u8; 16], 16)?);
+        self.ordered = batch_is_ordered(batch);
+        if self.has_draws || self.ordered {
+            self.counters = Some(self.up.put(&[0u8; 24], 16)?);
         }
         Ok(())
     }
@@ -92,8 +213,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(())
     }
 
-    /// The draw state of the open pass, built at its first draw: the attachments, the tiler heap and
-    /// the TILER_CONTEXT, and the vertex/tiler stream with its wait on the earlier passes.
+    /// The draw state of the open pass, built at its first draw: the attachments, the tiler context (its heap
+    /// is shared by the batch's passes, see below) and the vertex/tiler stream with its waits.
     fn pass_draw_state(&mut self) -> Result<(), PlanError> {
         if self.pass_draw.is_some() {
             return Ok(());
@@ -102,7 +223,16 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let pin = self.resolve_pass(&p)?;
         let tib: u32 = pin.color.iter().filter_map(|c| c.plane).map(|pl| pl.format.tib_bytes).sum();
         let tile = render::select_tile(tib, 1, render::TileBudget::UNVERIFIED)?;
-        let heap = self.r.scratch(dr::HEAP_CHUNK_BYTES + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?;
+        // One heap and geometry area serve every draw pass of the batch. Each pass's vertex/tiler work waits for
+        // the previous pass's fragment job (fragment-done counter) before its first draw, so the memory is free.
+        let heap = match self.heap {
+            Some(h) => h,
+            None => {
+                let h = self.r.scratch(dr::HEAP_CHUNK_BYTES + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?;
+                self.heap = Some(h);
+                h
+            }
+        };
         let heap_desc = self.up.put(&words_bytes(&dr::tiler_heap(heap, dr::HEAP_CHUNK_BYTES as u32)?), 64)?;
         let ctx = dr::tiler_context(&dr::TilerIn {
             heap_desc,
@@ -117,9 +247,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let tiler_seq = self.draw_passes;
         self.pass_draw = Some(PassDraw { pin, tiler, tiler_seq, draws: 0 });
         self.vt_start()?;
-        let frag_done = self.counters.ok_or(PlanError::Malformed("sync counters"))? + 8;
-        let passes_done = u64::from(self.passes_done);
-        self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?.wait_counter(frag_done, passes_done)
+        let counters = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
+        let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
+        if self.ordered && self.pass_comp_wait > 0 {
+            // Compute segments before this pass finish first (compute-done counter at +16).
+            vt.wait_counter(counters + 16, u64::from(self.pass_comp_wait))?;
+            vt.invalidate_all()?;
+        }
+        vt.wait_counter(counters + 8, u64::from(self.passes_done))
     }
 
     /// The vertex/tiler stream, started at the first draw of the batch.
@@ -134,14 +269,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     /// Resource tables and FAU of one render stage; the stage's shader program addresses are set by the caller.
-    fn stage_tables(&mut self, s: usize, sh: &ComputeShader) -> Result<dr::Stage, PlanError> {
-        if !sh.sysvals.is_empty() {
-            return Err(PlanError::Unsupported("render shader system values (vertex_id, instance_id, ...) are not lowered"));
-        }
+    /// The draw sysvals of the vertex stage get `vals` written into their FAU words.
+    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals) -> Result<dr::Stage, PlanError> {
         if sh.tls_size > 0 || sh.wls_size > 0 {
             return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
         }
-        let fau = bind_fau(&self.rbind[s], sh);
+        let sysvals = stage_sysvals(sh, s == VERTEX)?;
+        let mut fau = bind_fau(&self.rbind[s], sh);
+        for (id, at) in sysvals {
+            if at + 4 > fau.len() {
+                return Err(PlanError::Malformed("render sysval outside the FAU block"));
+            }
+            put_u32(&mut fau, at, draw_value(id, vals));
+        }
         if fau.len() / 8 > FAU_MAX_WORDS as usize {
             return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
         }
@@ -164,7 +304,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(pipeline::blend_words_with_constant(st, dr::pack_constant(v, chan_bits)?))
     }
 
-    /// DRAW / DRAW_INDEXED: one RUN_IDVS2 on the vertex/tiler stream of the open pass.
+    /// DRAW / DRAW_INDEXED / indirect draws: one RUN_IDVS2 on the vertex/tiler stream of the open pass.
     pub(super) fn draw(&mut self, prim_: u32, call: Call) -> Result<(), PlanError> {
         if self.pass.is_none() {
             return Err(PlanError::Malformed("draw outside a render pass"));
@@ -177,8 +317,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if pipe.sample_count != 1 {
             return Err(PlanError::Unsupported("multisampled draw (MSAA) is not lowered"));
         }
-        if pipe.vertex.secondary {
-            return Err(PlanError::Unsupported("vertex shader with a secondary IDVS section (varying program) is not lowered"));
+        if fragment.ld_var {
+            return Err(PlanError::Unsupported("fragment shader reads varyings through attribute descriptors (LD_VAR): not lowered"));
         }
         let vp = self.viewport.ok_or(PlanError::Malformed("draw without a viewport"))?;
         self.pass_draw_state()?;
@@ -201,10 +341,73 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
         }
 
-        // Shader stages.
-        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh)?;
+        // The call: index buffer, counts and the draw sysvals known at record time.
+        let mut indirect: Option<(u64, bool)> = None;
+        let (idx_mali, index_buffer, index_buffer_size, index_offset, index_count, vertex_offset, instance_count, vals) = match call {
+            Call::Direct { vertex_start, vertex_count, instance_count, base_instance } => (
+                index_type::NONE,
+                0,
+                0,
+                0,
+                vertex_count,
+                vertex_start,
+                instance_count,
+                DrawVals { first_vertex: vertex_start, base_vertex: 0, base_instance, indexed: false },
+            ),
+            Call::Indexed { index, index_type: metal_index, index_offset, index_count, instance_count, base_vertex, base_instance } => {
+                let (mali, bytes) = dr::index_type(metal_index)?;
+                let g = self.r.buffer(index)?;
+                if index_offset % u64::from(bytes) != 0 {
+                    return Err(PlanError::Malformed("index offset alignment"));
+                }
+                if index_offset + u64::from(index_count) * u64::from(bytes) > g.bytes {
+                    return Err(PlanError::Malformed("index range outside the buffer"));
+                }
+                let size = u32::try_from(g.bytes).map_err(|_| PlanError::Malformed("index buffer size"))?;
+                (
+                    mali,
+                    g.va,
+                    size,
+                    (index_offset / u64::from(bytes)) as u32,
+                    index_count,
+                    base_vertex as u32,
+                    instance_count,
+                    DrawVals { first_vertex: base_vertex as u32, base_vertex: base_vertex as u32, base_instance, indexed: true },
+                )
+            }
+            Call::Indirect { index, args, args_offset } => {
+                let indexed = index.is_some();
+                let g = self.r.buffer(args)?;
+                if args_offset % 4 != 0 || args_offset.checked_add(indirect_args_bytes(indexed)).is_none_or(|e| e > g.bytes) {
+                    return Err(PlanError::Malformed("indirect draw arguments outside the buffer"));
+                }
+                indirect = Some((g.va + args_offset, indexed));
+                match index {
+                    None => (index_type::NONE, 0, 0, 0, 0, 0, 0, DrawVals { indexed: false, ..Default::default() }),
+                    Some(ix) => {
+                        let (mali, bytes) = dr::index_type(ix.index_type)?;
+                        let ig = self.r.buffer(ix.buffer)?;
+                        if ix.offset % u64::from(bytes) != 0 || ix.offset > ig.bytes {
+                            return Err(PlanError::Malformed("index buffer offset"));
+                        }
+                        // The argument's index start is relative to this offset: fold it into the buffer address.
+                        let size = u32::try_from(ig.bytes - ix.offset).map_err(|_| PlanError::Malformed("index buffer size"))?;
+                        (mali, ig.va + ix.offset, size, 0, 0, 0, 0, DrawVals { indexed: true, ..Default::default() })
+                    }
+                }
+            }
+        };
+
+        // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
+        // indirect draw are stored by the stream after the arguments load.
+        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh)?;
+        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default())?;
+        let runtime: Vec<(u32, usize)> = if indirect.is_some() {
+            stage_sysvals(&pipe.vertex.sh, true)?.into_iter().filter(|(id, _)| *id != sysval::IS_INDEXED_DRAW).collect()
+        } else {
+            Vec::new()
+        };
         let tsd = self.up.put(&empty_local_storage()?, 64)?;
         vs.tsd = tsd;
         fs.tsd = tsd;
@@ -242,32 +445,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             (occlusion_mode::DISABLED, 0)
         };
 
-        // The call and its index buffer.
-        let (idx_mali, index_buffer, index_buffer_size, index_offset, index_count, vertex_offset, instance_count) = match call {
-            Call::Direct { vertex_start, vertex_count, instance_count, base_instance } => {
-                if base_instance != 0 {
-                    return Err(PlanError::Unsupported("base instance of a direct draw is not lowered (PanVK keeps instance IDs zero-based)"));
-                }
-                (index_type::NONE, 0, 0, 0, vertex_count, vertex_start, instance_count)
-            }
-            Call::Indexed { index, index_type: metal_index, index_offset, index_count, instance_count, base_vertex, base_instance } => {
-                if base_instance != 0 {
-                    return Err(PlanError::Unsupported("base instance of an indexed draw is not lowered (PanVK keeps instance IDs zero-based)"));
-                }
-                let (mali, bytes) = dr::index_type(metal_index)?;
-                let g = self.r.buffer(index)?;
-                if index_offset % u64::from(bytes) != 0 {
-                    return Err(PlanError::Malformed("index offset alignment"));
-                }
-                if index_offset + u64::from(index_count) * u64::from(bytes) > g.bytes {
-                    return Err(PlanError::Malformed("index range outside the buffer"));
-                }
-                let size = u32::try_from(g.bytes).map_err(|_| PlanError::Malformed("index buffer size"))?;
-                (mali, g.va, size, (index_offset / u64::from(bytes)) as u32, index_count, base_vertex as u32, instance_count)
-            }
-        };
-
-        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(prim_)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, false)?;
+        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(prim_)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, pipe.vertex.secondary)?;
         let dcd = dr::dcd_flags(&dr::DcdIn {
             polygon: dr::is_polygon(prim_),
             cull_mode: self.raster.cull_mode,
@@ -301,6 +479,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
         dr::emit_idvs(cs, &regs)?;
+        if let Some((args_va, indexed)) = indirect {
+            emit_indirect_args(cs, args_va, indexed, vs.fau & 0x00ff_ffff_ffff_ffff, &runtime)?;
+        }
         cs.run_idvs2(0)?;
         if let Some(pd) = self.pass_draw.as_mut() {
             pd.draws += 1;

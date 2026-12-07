@@ -474,13 +474,14 @@ impl Device {
             points_spd_va: Self::program_va(vs, ProgramRole::Points).unwrap_or(0),
             varying_size: vs.info.varying_generic_size,
             secondary: vs.programs.iter().any(|(r, _)| *r == ProgramRole::Varying),
+            ld_var: false,
         };
         let fragment_view = if *fragment == 0 {
             None
         } else {
             let fs = g.pipes.shaders.get(fragment).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment shader handle"))?;
             let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
-            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false })
+            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0 })
         };
         let n = desc.color_count as usize;
         Ok(RenderPipeline {

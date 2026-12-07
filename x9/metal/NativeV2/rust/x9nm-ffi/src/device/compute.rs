@@ -57,6 +57,8 @@ pub(super) struct Staged {
     pub(super) stream_va: Option<u64>,
     /// GPU address of the fragment subqueue stream (render passes), in the batch's upload window.
     pub(super) frag_va: Option<u64>,
+    /// GPU address of the compute subqueue stream of a mixed batch, in the batch's upload window.
+    pub(super) compute_va: Option<u64>,
     scratch: Vec<(u64, u64)>,
 }
 
@@ -322,7 +324,7 @@ impl Device {
             if let Some(u) = g.compute.upload.as_mut() {
                 u.ring.cancel();
             }
-            discard(g, Some(Staged { owner: 0, stream_va: None, frag_va: None, scratch }));
+            discard(g, Some(Staged { owner: 0, stream_va: None, frag_va: None, compute_va: None, scratch }));
             Error::from(e)
         };
         let mut emitted = match res {
@@ -334,6 +336,7 @@ impl Device {
         let mut total = image.len() as u64;
         let mut stream_off = None;
         let frag_bytes = emitted.fragment.as_ref().map_or(0, |f| f.len_bytes() as u64);
+        let compute_bytes = emitted.compute.as_ref().map_or(0, |c| c.len_bytes() as u64);
         if stream_bytes > RING_SLOT {
             let at = total.div_ceil(256) * 256;
             if at + stream_bytes > UPLOAD_BATCH_BYTES {
@@ -352,6 +355,16 @@ impl Device {
             frag_off = Some(at);
             total = at + frag_bytes;
         }
+        // The compute stream of a mixed batch follows the fragment stream, 256-byte aligned.
+        let mut compute_off = None;
+        if compute_bytes > 0 {
+            let at = total.div_ceil(256) * 256;
+            if at + compute_bytes > UPLOAD_BATCH_BYTES {
+                return Err(fail(g, scratch, PlanError::Exhausted("compute stream and upload exceed one batch window")));
+            }
+            compute_off = Some(at);
+            total = at + compute_bytes;
+        }
         if total > UPLOAD_BATCH_BYTES {
             return Err(fail(g, scratch, PlanError::Exhausted("batch upload exceeds one window")));
         }
@@ -368,12 +381,23 @@ impl Device {
                 f.write_le(&mut words);
                 core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
             }
+            if let (Some(at), Some(c)) = (compute_off, emitted.compute.as_ref()) {
+                let mut words = vec![0u8; compute_bytes as usize];
+                c.write_le(&mut words);
+                core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
+            }
         }
         let owner = PENDING | seq;
         let uw = g.compute.upload.as_mut().expect("ensured");
         uw.ring.commit(total, owner).map_err(Error::from)?;
         emitted.ranges.push(X9nmPhysRange { bo_handle: win_handle, op: x9nm_range_op::CLEAN, offset: off, bytes: total });
-        let staged = Staged { owner, stream_va: stream_off.map(|at| base + at), frag_va: frag_off.map(|at| base + at), scratch };
+        let staged = Staged {
+            owner,
+            stream_va: stream_off.map(|at| base + at),
+            frag_va: frag_off.map(|at| base + at),
+            compute_va: compute_off.map(|at| base + at),
+            scratch,
+        };
         Ok((emitted, Some(staged)))
     }
 }

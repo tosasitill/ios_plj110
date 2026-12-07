@@ -11,8 +11,9 @@
 //!
 //! Refused (PlanError::Unsupported, the whole batch): LOAD (preserve) because the preload shader is
 //! not a meta kind of contract section 4; multisampled attachments; layered targets; the combined
-//! depth/stencil format (its stencil plane split is not lowered); STORE_AND_MULTISAMPLE_RESOLVE;
-//! explicit tile sizes. Pure-stencil passes are refused as well.
+//! Depth32Float_Stencil8 format (see [`encode_pass`]); STORE_AND_MULTISAMPLE_RESOLVE; explicit tile sizes.
+//! Depth and stencil attachments may be separate planes (Depth32Float / Depth16Unorm with Stencil8), and a
+//! stencil-only pass has the S target alone (PanVK panvk_vX_cmd_draw.c: s_format without z_format).
 //!
 //! Hardware values not yet measured on X9 are listed in NV/docs/emitter.md (TileBudget, the
 //! sample-position pointer, the absent FINISH_FRAGMENT).
@@ -374,9 +375,6 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
     if fbd_va % 64 != 0 {
         return Err(PlanError::InvalidArgument("framebuffer descriptor alignment"));
     }
-    if p.depth.is_none() && p.stencil.is_some() {
-        return Err(PlanError::Unsupported("stencil-only render pass is not lowered"));
-    }
 
     // Colour formats and their tile-buffer bytes (pan_select_fb_tile_size sums every attached target).
     let mut tib = 0u32;
@@ -394,7 +392,10 @@ pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEn
         match d.plane.format.mtl {
             mtl_zs::DEPTH32_FLOAT | mtl_zs::DEPTH16_UNORM => {}
             mtl_zs::DEPTH32_FLOAT_STENCIL8 => {
-                return Err(PlanError::Unsupported("combined Depth32Float_Stencil8 plane split is not lowered"))
+                // A combined texture's depth and stencil share one allocation; Mali's ZS_CRC targets are separate
+                // planes with their own base and stride. The split needs the storage layout of the combined format,
+                // which the frontend does not describe yet (it passes the texture's own format for both slots).
+                return Err(PlanError::Unsupported("combined Depth32Float_Stencil8 attachment: the split into zs and s planes needs its storage layout (not described by the frontend)"))
             }
             _ => return Err(PlanError::Unsupported("depth attachment format")),
         }
@@ -757,10 +758,13 @@ mod tests {
         let mut split = pass(vec![]);
         split.depth = Some(DepthIn { plane: plane(260, 64, 48), load: load::CLEAR, store: store::STORE, clear: 1.0 });
         assert!(matches!(encode_pass(&split, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
-        // Stencil-only passes are refused; a stencil slot needs Stencil8.
+        // Stencil-only passes take the S target alone (no Z target, default D24 internal format); a stencil slot needs Stencil8.
         let mut only_s = pass(vec![]);
         only_s.stencil = Some(DepthIn { plane: plane(253, 64, 48), load: load::CLEAR, store: store::STORE, clear: 3.0 });
-        assert!(matches!(encode_pass(&only_s, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let e = encode_pass(&only_s, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!(e.fragment.z_clear, 0, "no depth clear without a depth attachment");
+        assert_eq!(e.fbd.len() as u64, fbd_bytes(true, 0));
+        assert_eq!(e.fragment.flags2 & 0xff, 3, "FragmentFlags2.s_clear holds the stencil clear value");
         let mut wrong_s = pass(vec![]);
         wrong_s.depth = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
         wrong_s.stencil = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });

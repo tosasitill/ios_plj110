@@ -25,6 +25,7 @@ const COLOR_VA: u64 = 0x6000_0000;
 const DEPTH_VA: u64 = 0x7000_0000;
 const BGRA8: u32 = 80;
 const DEPTH32: u32 = 252;
+const STENCIL8: u32 = 253;
 
 fn as_bytes<T>(t: &T) -> Vec<u8> {
     // SAFETY: the payload types are repr(C) plain data; the bytes are copied out.
@@ -47,6 +48,8 @@ fn view(format: u32, pixel: u32, layout: u16) -> TextureViewDesc {
 }
 
 struct Mock {
+    cpipes: Vec<(u64, ComputeShader)>,
+    scratch_calls: u32,
     images: Vec<(u64, ImageView)>,
     buffers: Vec<(u64, GpuRange)>,
     pipes: Vec<(u64, RenderPipeline)>,
@@ -91,12 +94,55 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
         0,
     )
     .unwrap();
-    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false };
-    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false };
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false };
+    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false };
     vec![
         (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true }),
         (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true }),
     ]
+}
+
+/// Pipelines 11-13: a vertex shader with a secondary (varying) IDVS section; the same with a fragment shader that
+/// loads varyings through descriptors (LD_VAR); a vertex shader that reads the draw sysvals.
+fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
+    let targets = pipelines()[0].1.targets.clone();
+    let fragment = |ld_var: bool| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var };
+    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false };
+    let mut sh = render_shader(0x1_1000, 0, 0);
+    sh.fau_words = 160;
+    sh.sysvals = vec![
+        SysvalSlot { id: 3, fau_offset: 512 + 48, size: 4 },
+        SysvalSlot { id: 4, fau_offset: 512 + 52, size: 4 },
+        SysvalSlot { id: 5, fau_offset: 512 + 56, size: 4 },
+        SysvalSlot { id: 6, fau_offset: 512 + 60, size: 4 },
+    ];
+    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false };
+    let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true };
+    vec![
+        (11, pipe(varying.clone(), fragment(false))),
+        (12, pipe(sysvals, fragment(false))),
+        (13, pipe(varying, fragment(true))),
+    ]
+}
+
+/// A one-thread compute shader (pipeline 3 of the mock).
+fn compute_shader() -> ComputeShader {
+    ComputeShader {
+        spd_va: 0x1_5000,
+        work_reg_count: 16,
+        local_size: [1, 1, 1],
+        tls_size: 0,
+        wls_size: 0,
+        fau_words: 64,
+        fau_const_offset: 0,
+        fau_consts: Vec::new(),
+        sysvals: Vec::new(),
+        texture_table: 2,
+        texture_count: 0,
+        sampler_table: 3,
+        sampler_count: 0,
+        image_write_entry: 1,
+    }
 }
 
 impl Mock {
@@ -105,18 +151,25 @@ impl Mock {
             images: vec![
                 (30, ImageView { desc: view(BGRA8, BGRA8, x9nm_image_layout::LINEAR), resource_va: COLOR_VA }),
                 (31, ImageView { desc: view(DEPTH32, DEPTH32, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA }),
+                (33, ImageView { desc: view(STENCIL8, STENCIL8, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA + 0x4_0000 }),
                 (32, ImageView { desc: view(BGRA8, BGRA8, x9nm_image_layout::U_INTERLEAVED_16X16), resource_va: COLOR_VA + 0x10_0000 }),
             ],
             buffers: vec![(7, GpuRange { va: 0x2000_0000, bytes: 4096 })],
-            pipes: pipelines(),
+            pipes: {
+                let mut p = pipelines();
+                p.extend(extra_pipelines());
+                p
+            },
+            cpipes: vec![(3, compute_shader())],
+            scratch_calls: 0,
             dss: vec![(6, DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() })],
         }
     }
 }
 
 impl Resolver for Mock {
-    fn compute_pipeline(&mut self, _: u64) -> Result<ComputeShader, PlanError> {
-        Err(PlanError::Malformed("no pipeline in render tests"))
+    fn compute_pipeline(&mut self, h: u64) -> Result<ComputeShader, PlanError> {
+        self.cpipes.iter().find(|p| p.0 == h).map(|p| p.1.clone()).ok_or(PlanError::Malformed("unknown compute pipeline"))
     }
     fn buffer(&mut self, t: X9nmResourceToken) -> Result<GpuRange, PlanError> {
         self.buffers.iter().find(|b| b.0 == t.id).map(|b| b.1).ok_or(PlanError::Malformed("unknown resource"))
@@ -140,12 +193,13 @@ impl Resolver for Mock {
         Ok([0; DESC_BYTES])
     }
     fn meta_shader(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<ComputeShader, PlanError> {
-        Err(PlanError::Unsupported("no meta shader in render tests"))
+        Ok(ComputeShader { local_size: [64, 1, 1], ..compute_shader() })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
     }
     fn scratch(&mut self, _: u64, _: u64) -> Result<u64, PlanError> {
+        self.scratch_calls += 1;
         Ok(0x5000_0000)
     }
 }
@@ -322,11 +376,10 @@ fn indexed_draw_binds_the_index_buffer_and_counts() {
 }
 
 #[test]
-fn indirect_draws_are_refused_with_a_reason() {
-    for op in [x9nm_opcode::DRAW_INDIRECT, x9nm_opcode::DRAW_INDEXED_INDIRECT] {
-        let r = run(&frame(5, clear_pass(), vec![(op, Vec::new())]));
-        assert!(matches!(r, Err(PlanError::Unsupported(_))), "indirect draw opcode {op}");
-    }
+fn indirect_draw_with_arguments_outside_the_buffer_is_malformed() {
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: tok(7), indirect_offset: 4090 };
+    let r = run(&frame(5, clear_pass(), vec![(x9nm_opcode::DRAW_INDIRECT, as_bytes(&args))]));
+    assert!(matches!(r, Err(PlanError::Malformed(_))), "16 argument bytes at 4090 of a 4096-byte buffer");
 }
 
 #[test]
@@ -503,7 +556,8 @@ fn draws_and_compute_inside_or_around_the_pass_are_refused() {
     assert!(matches!(run(&cmds), Err(PlanError::Malformed(_))), "pass left open");
     let fill = X9nmFillBufferPayload { dst: tok(7), offset: 0, bytes: 16, value: 0, ..Default::default() };
     let cmds = vec![(x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&clear_pass())), (x9nm_opcode::END_RENDER_PASS, Vec::new()), (x9nm_opcode::BLIT_FILL_BUFFER, as_bytes(&fill))];
-    assert!(matches!(run(&cmds), Err(PlanError::Unsupported(_))), "compute after the pass in one batch");
+    let e = run(&cmds).expect("a blit after the pass is ordered through the counters");
+    assert!(e.compute.is_none() && e.subqueue == csf::SUBQUEUE_COMPUTE, "no draws: one compute-main batch");
 }
 
 fn tok(id: u64) -> X9nmResourceToken {
@@ -566,4 +620,165 @@ fn clear_only_pass_without_depth_is_one_color_rt() {
     assert_eq!(u64::from_le_bytes(layer[40..48].try_into().unwrap()), 0);
     let flags1 = FragmentFlags1 { sample_count: 1, effective_tile_size: 1024, render_target_count: 1, color_buffer_allocation: 4096, ..Default::default() };
     assert_eq!(written(&w, sr::FLAGS_1), Some(u64::from(word_of(|x| flags1.pack_into(x), ()))));
+}
+
+// ---- IDVS with varyings, draw sysvals, indirect draws, mixed batches, pass count ----
+
+fn compute_bind() -> (u16, Vec<u8>) {
+    (x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 3 }))
+}
+
+fn dispatch_cmd(groups: [u32; 3]) -> (u16, Vec<u8>) {
+    (x9nm_opcode::DISPATCH, as_bytes(&X9nmDispatchPayload { groups, group_size: [1, 1, 1], grid: [0; 3], reserved: 0 }))
+}
+
+fn draw_with_sysvals(base_instance: u32) -> (u16, Vec<u8>) {
+    (x9nm_opcode::DRAW, as_bytes(&X9nmDrawPayload { primitive: 3, vertex_start: 4, vertex_count: 3, instance_count: 1, base_instance, reserved: 0 }))
+}
+
+/// The FAU block of the vertex stage (absolute GPU address from VERTEX_FAU) as an upload offset.
+fn vertex_fau_offset(e: &Emitted) -> usize {
+    let fau = reg64(e.stream.words(), idvs_sr::VERTEX_FAU).unwrap();
+    ((fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize
+}
+
+#[test]
+fn vertex_shader_with_varyings_sets_the_secondary_flag_and_vary_size() {
+    let e = run(&frame(11, clear_pass(), vec![direct(3, 3)])).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 1, "the secondary section runs inside the position draw");
+    let tri = dr::draw_mode(dr::prim::TRIANGLE).unwrap();
+    let with = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, true).unwrap().0;
+    let without = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, false).unwrap().0;
+    assert_ne!(with, without, "the secondary_shader bit is set");
+    assert_eq!(written(vt, idvs_sr::TILER_FLAGS), Some(u64::from(with)));
+    assert_eq!(written(vt, idvs_sr::VARY_SIZE), Some(32), "generic varying bytes per vertex");
+    assert!(reg64(vt, idvs_sr::VERTEX_SPD).unwrap_or(0) != 0, "the triangle position program");
+}
+
+#[test]
+fn fragment_shader_reading_varyings_through_descriptors_is_refused() {
+    let r = run(&frame(13, clear_pass(), vec![direct(3, 3)]));
+    assert!(matches!(r, Err(PlanError::Unsupported(_))), "LD_VAR needs attribute descriptors");
+}
+
+#[test]
+fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
+    let e = run(&frame(12, clear_pass(), vec![draw_with_sysvals(7)])).unwrap();
+    let off = vertex_fau_offset(&e);
+    assert_eq!(le32(&e.upload, off + 512 + 48), 4, "first vertex = vertex_start");
+    assert_eq!(le32(&e.upload, off + 512 + 52), 0, "base vertex of a direct draw");
+    assert_eq!(le32(&e.upload, off + 512 + 56), 7, "base instance");
+    assert_eq!(le32(&e.upload, off + 512 + 60), 0, "not an indexed draw");
+}
+
+#[test]
+fn indirect_draw_loads_the_arguments_and_patches_the_sysvals_on_the_gpu() {
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: tok(7), indirect_offset: 16 };
+    let e = run(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDIRECT, as_bytes(&args))])).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 1);
+    assert_eq!(count_op(vt, cs_opcode::LOAD_MULTIPLE), 1, "the arguments load into SR33..37");
+    assert_eq!(reg64(vt, crate::cs::SCRATCH), Some(0x2000_0010), "from the argument address");
+    assert_eq!(count_op(vt, cs_opcode::STORE_MULTIPLE), 2, "first vertex and base instance are patched into the FAU block");
+    assert_eq!(le32(&e.upload, vertex_fau_offset(&e) + 512 + 60), 0, "is-indexed is 0 for DRAW_INDIRECT");
+}
+
+#[test]
+fn indexed_indirect_draw_folds_the_index_offset_and_patches_the_base_vertex() {
+    let args = X9nmDrawIndexedIndirectPayload {
+        primitive: 3,
+        index_type: 0,
+        index_buffer: tok(7),
+        index_offset: 8,
+        indirect: tok(7),
+        indirect_offset: 0,
+    };
+    let e = run(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDEXED_INDIRECT, as_bytes(&args))])).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(count_op(vt, cs_opcode::LOAD_MULTIPLE), 1);
+    assert_eq!(count_op(vt, cs_opcode::STORE_MULTIPLE), 3, "first vertex, base vertex and base instance");
+    assert_eq!(reg64(vt, idvs_sr::INDEX_BUFFER), Some(0x2000_0008), "index offset folded into the buffer address");
+    assert_eq!(written(vt, idvs_sr::INDEX_BUFFER_SIZE), Some(4088));
+    assert_eq!(le32(&e.upload, vertex_fau_offset(&e) + 512 + 60), u32::MAX, "is-indexed");
+}
+
+#[test]
+fn mixed_batch_orders_compute_and_render_through_the_counters() {
+    let mut cmds = vec![compute_bind(), dispatch_cmd([2, 1, 1])];
+    cmds.extend(frame(11, clear_pass(), vec![direct(3, 3)]));
+    cmds.push(dispatch_cmd([1, 1, 1]));
+    let e = run(&cmds).unwrap();
+    assert_eq!(e.subqueue, csf::SUBQUEUE_VERTEX_TILER);
+    let comp = e.compute.as_ref().expect("compute stream of a mixed batch").words();
+    let vt = e.stream.words();
+    let frag = e.fragment.as_ref().expect("fragment stream").words();
+    assert_eq!(count_op(comp, cs_opcode::RUN_COMPUTE), 2, "two dispatches");
+    assert_eq!(count_op(comp, cs_opcode::SYNC_ADD64), 1, "the segment before the pass signals compute-done");
+    assert_eq!(count_op(comp, cs_opcode::SYNC_WAIT64), 1, "the segment after the pass waits for the fragment job");
+    // The last write of the wait's data register is the wait (the signal wrote 1 to the same register first).
+    let last = comp.iter().rev().find_map(|w| (((w >> 48) & 0xff) as u32 == crate::cs::SCRATCH + 18 && (w >> 56) as u8 == (csf::move48(0, 0) >> 56) as u8).then_some(w & 0xffff_ffff_ffff));
+    assert_eq!(last, Some(0), "waits until one pass is done (value - 1)");
+    assert_eq!(count_op(vt, cs_opcode::SYNC_WAIT64), 1, "the pass's draws wait for the compute segment");
+    assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 2, "compute-done and tiler-done");
+    assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 1, "fragment-done");
+}
+
+#[test]
+fn compute_before_and_after_a_clear_pass_is_ordered_without_a_vertex_stream() {
+    let mut cmds = vec![compute_bind(), dispatch_cmd([1, 1, 1])];
+    cmds.extend(pass_cmds(&clear_pass()));
+    cmds.push(dispatch_cmd([1, 1, 1]));
+    let e = run(&cmds).unwrap();
+    assert_eq!(e.subqueue, csf::SUBQUEUE_COMPUTE, "no draws: the compute stream is the main stream");
+    assert!(e.compute.is_none());
+    let main = e.stream.words();
+    let frag = e.fragment.as_ref().expect("fragment stream").words();
+    assert_eq!(count_op(main, cs_opcode::SYNC_ADD64), 1, "compute-done before the pass");
+    assert_eq!(count_op(main, cs_opcode::SYNC_WAIT64), 1, "compute after the pass waits for the fragment job");
+    assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 1, "the clear pass waits for the compute segment");
+    assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 1);
+}
+
+#[test]
+fn sixty_four_draw_passes_share_one_heap_in_one_batch() {
+    let mut cmds = Vec::new();
+    for _ in 0..64 {
+        cmds.extend(frame(11, clear_pass(), vec![direct(3, 3)]));
+    }
+    let bytes = batch(&cmds);
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut m = Mock::new();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&view, &mut m, &mut up).unwrap();
+    assert_eq!(count_op(e.stream.words(), cs_opcode::RUN_IDVS2), 64);
+    assert_eq!(count_op(e.stream.words(), cs_opcode::FINISH_TILING), 64);
+    assert_eq!(count_op(e.fragment.as_ref().unwrap().words(), cs_opcode::RUN_FRAGMENT2), 64);
+    assert_eq!(m.scratch_calls, 1, "the tiler heap and geometry area are allocated once per batch");
+}
+
+#[test]
+fn render_passes_beyond_the_batch_cap_are_refused() {
+    let mut cmds = Vec::new();
+    for _ in 0..=MAX_RENDER_PASSES {
+        cmds.extend(pass_cmds(&clear_pass()));
+    }
+    assert!(matches!(run(&cmds), Err(PlanError::Exhausted(_))));
+}
+
+#[test]
+fn stencil_only_pass_lowers_to_the_s_target() {
+    let mut p = clear_pass();
+    p.depth = X9nmAttachment::default();
+    p.stencil = attachment(33, load::CLEAR, store::STORE, [3.0, 0.0, 0.0, 0.0]);
+    let e = run(&pass_cmds(&p)).unwrap();
+    assert_eq!(count_op(e.fragment.as_ref().unwrap().words(), cs_opcode::RUN_FRAGMENT2), 1);
+}
+
+#[test]
+fn depth_and_stencil_in_separate_planes_lower_together() {
+    let mut p = clear_pass();
+    p.stencil = attachment(33, load::CLEAR, store::STORE, [3.0, 0.0, 0.0, 0.0]);
+    let e = run(&pass_cmds(&p)).unwrap();
+    assert_eq!(count_op(e.fragment.as_ref().unwrap().words(), cs_opcode::RUN_FRAGMENT2), 1);
 }

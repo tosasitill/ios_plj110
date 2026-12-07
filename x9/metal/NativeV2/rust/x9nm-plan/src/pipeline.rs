@@ -71,6 +71,7 @@ pub mod refl {
     pub const CONTAINS_BARRIER: u32 = 1 << 12;
     pub const IDVS: u32 = 1 << 16;
     pub const IDVS_SECONDARY: u32 = 1 << 17;
+    pub const USES_LD_VAR: u32 = 1 << 20;
     pub const FTZ_FP16: u32 = 1 << 27;
     pub const FTZ_FP32: u32 = 1 << 28;
 }

@@ -240,7 +240,35 @@ fn triangle_draw_commits_idvs_on_the_vertex_tiler_subqueue_and_the_fragment_job_
 }
 
 #[test]
-fn indirect_draw_is_refused_and_nothing_reaches_the_kernel() {
+fn vertex_shader_with_varyings_commits_its_idvs_through_the_kernel() {
+    // A position shader with a secondary IDVS section (its varyings), a fragment shader and one colour target.
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let vs = gfx_shader(dev, 512, &X9nmShaderInfo { stage: stage::VERTEX, flags: refl::IDVS | refl::IDVS_SECONDARY, work_reg_count: 32, secondary_offset: 256, secondary_work_reg_count: 64, ..Default::default() });
+    let fs = gfx_shader(dev, 128, &X9nmShaderInfo { stage: stage::FRAGMENT, work_reg_count: 16, ..Default::default() });
+    let mut d = X9nmRenderPipelineDesc { vertex_shader: vs, fragment_shader: fs, color_count: 1, sample_count: 1, rasterization_enabled: 1, ..Default::default() };
+    d.color[0].pixel_format = 80;
+    d.color[0].write_mask = pmtl::color_write_mask::ALL;
+    let mut pipe = 0u64;
+    assert_eq!(unsafe { x9nm_render_pipeline_create(dev, &d, &mut pipe) }, OK);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let draw = (x9nm_opcode::DRAW, bytes_of(&X9nmDrawPayload { primitive: 3, vertex_start: 0, vertex_count: 3, instance_count: 1, base_instance: 0, reserved: 0 }).to_vec());
+    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, draw);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    assert_eq!(mm.indices, vec![SUBQUEUE_VERTEX_TILER, SUBQUEUE_FRAGMENT]);
+    assert!(mm.streams[0].iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2));
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn indirect_draw_commits_its_argument_load_on_the_vertex_tiler_stream() {
     let (m, dev) = open(Mock::default());
     let q = queue(dev);
     let pipe = triangle_pipeline(dev);
@@ -248,9 +276,62 @@ fn indirect_draw_is_refused_and_nothing_reaches_the_kernel() {
     let vertex_buf = buffer(dev, 4096);
     let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
     let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
-    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, (x9nm_opcode::DRAW_INDIRECT, Vec::new()));
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: X9nmResourceToken { id: vertex_buf, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 }, indirect_offset: 0 };
+    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, (x9nm_opcode::DRAW_INDIRECT, bytes_of(&args).to_vec()));
     let mut t = X9nmFenceToken::default();
-    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, ERR_UNSUPPORTED);
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    assert_eq!(mm.indices, vec![SUBQUEUE_VERTEX_TILER, SUBQUEUE_FRAGMENT]);
+    let vt = &mm.streams[0];
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == cs_opcode::LOAD_MULTIPLE), "the draw arguments load on the GPU");
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2));
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn indirect_draw_outside_its_buffer_is_refused_before_the_kernel() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let pipe = triangle_pipeline(dev);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: X9nmResourceToken { id: vertex_buf, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 }, indirect_offset: 4090 };
+    let rec = triangle_batch(pipe, state, vertex_buf, color, depth, (x9nm_opcode::DRAW_INDIRECT, bytes_of(&args).to_vec()));
+    let mut t = X9nmFenceToken::default();
+    assert_ne!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
     assert_eq!(m.lock().unwrap().streams.len(), 0, "nothing reached the kernel");
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn render_then_compute_commits_three_streams_in_one_submission() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let pipe = triangle_pipeline(dev);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let draw = (x9nm_opcode::DRAW, bytes_of(&X9nmDrawPayload { primitive: 3, vertex_start: 0, vertex_count: 3, instance_count: 1, base_instance: 0, reserved: 0 }).to_vec());
+    let mut rec = triangle_batch(pipe, state, vertex_buf, color, depth, draw);
+    // A compute dispatch after the pass: its stream waits for the fragment job (counter ordering).
+    let cinfo = X9nmShaderInfo { stage: stage::COMPUTE, work_reg_count: 32, local_size: [1, 1, 1], ..Default::default() };
+    let bin: Vec<u8> = (0..256).map(|i| (i * 5 + 1) as u8).collect();
+    let mut sh = 0u64;
+    assert_eq!(unsafe { x9nm_shader_create(dev, bin.as_ptr(), bin.len() as u64, &cinfo, &mut sh) }, OK);
+    let mut cp = 0u64;
+    assert_eq!(unsafe { x9nm_compute_pipeline_create(dev, &X9nmComputePipelineDesc { shader: sh, ..Default::default() }, &mut cp) }, OK);
+    rec.push(x9nm_opcode::BIND_COMPUTE_PIPELINE, bytes_of(&X9nmBindPipelinePayload { pipeline: cp }));
+    rec.push(x9nm_opcode::DISPATCH, bytes_of(&X9nmDispatchPayload { groups: [1, 1, 1], group_size: [1, 1, 1], grid: [0; 3], reserved: 0 }));
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    assert_eq!(mm.indices, vec![SUBQUEUE_VERTEX_TILER, SUBQUEUE_FRAGMENT, SUBQUEUE_COMPUTE], "one submission, three subqueues");
+    drop(mm);
     unsafe { x9nm_device_close(dev) };
 }

@@ -1,9 +1,9 @@
 # NativeMetal V2 emitter (compute and blit)
 
-The planner (`rust/x9nm-plan`) lowers a recorded batch into Mali v14 CSF streams. Render passes with draws
-are lowered (vertex/tiler stream plus fragment stream, see "Render passes and draws"); indirect draws and
-batches that mix render work with compute or blit work are refused for the whole batch. Sync-only batches
-(barriers, ranges, events) take the Phase 1 path and produce the same stream as before.
+The planner (`rust/x9nm-plan`) lowers a recorded batch into Mali v14 CSF streams. Render passes (with or without
+draws), direct and indirect draws, and batches that mix render passes with compute or blit work are lowered (see
+"Render passes and draws" and "Mixed batches"). Sync-only batches (barriers, ranges, events) take the Phase 1 path
+and produce the same stream as before.
 
 ## What is lowered
 
@@ -19,7 +19,8 @@ batches that mix render work with compute or blit work are refused for the whole
 | SET_BINDINGS (VERTEX, FRAGMENT) | per-stage buffer, texture and sampler slots; FAU 8*b (address) and 256+4*b (length) |
 | SET_VIEWPORT_SCISSOR, SET_RASTER, SET_DEPTH_STENCIL_STATE, SET_BLEND_COLOR, SET_DEPTH_BIAS | IDVS viewport and scissor registers, DCD flags, ZSD descriptor with refs and bias, blend constant in the BLEND words |
 | SET_VISIBILITY_RESULT | counting mode only: OQ register points into the pass's visibility buffer |
-| DRAW, DRAW_INDEXED | one RUN_IDVS2 per call on the vertex/tiler stream (index buffer and offset in the IDVS index registers) |
+| DRAW, DRAW_INDEXED | one RUN_IDVS2 per call on the vertex/tiler stream (index buffer and offset in the IDVS index registers); base instance and first/base vertex reach the vertex shader through its draw sysvals |
+| DRAW_INDIRECT, DRAW_INDEXED_INDIRECT | one RUN_IDVS2 whose count, offset and base registers load from the argument buffer (LOAD_MULTIPLE into SR33..37); the sysvals the shader reads are stored from those registers (STORE_MULTIPLE into its FAU block) |
 | barriers, pass boundaries | CSF waits on scoreboards, FLUSH_CACHE2 |
 
 Each dispatch ends with a wait on its iterator scoreboard (`SB_ITER0`), so dispatches are serialized.
@@ -54,12 +55,11 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Refused (Unsupported, the whole batch)
 
-- DRAW_INDIRECT and DRAW_INDEXED_INDIRECT: the base-instance patch needs a conditional branch the stream
-  builder does not emit (PanVK launch_indirect_draw).
-- Direct and indexed draws with a non-zero base instance (PanVK keeps instance IDs zero-based).
-- Vertex shaders with a secondary IDVS section (varying program): the varying program is not lowered yet.
-  This refuses most real vertex shaders, so it is the main gap of the draw path.
-- Render-stage system values (vertex_id, instance_id, ...), render-stage TLS and WLS.
+- Fragment shaders that read varyings through attribute descriptors (LD_VAR, `X9NMC_REFL_USES_LD_VAR`): PanVK
+  `fs_varying_attr_desc_count`. Shaders that use LD_VAR_BUF only are lowered.
+- Render-stage system values other than the draw sysvals (first vertex, base vertex, base instance, is-indexed on the
+  vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
+- Render-stage TLS and WLS.
 - Depth-only pipelines (no fragment stage), rasterization-disabled draws, multisampled draws (sample_count > 1),
   line primitives and non-uniform blend constants (they need a blend shader).
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
@@ -68,10 +68,12 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Render passes with a LOAD (preserve) action: no preload meta kind exists in contract section 4.
 - Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
   (single-sample MultisampleResolve is an identity write-back).
-- Render pass depth formats other than Depth32Float, Depth16Unorm, Stencil8; Depth32Float_Stencil8 (split plane
-  not lowered); stencil-only attachments; explicit tile sizes; layered passes (layers > 1).
-- A render pass or draw together with compute or blit work in one batch (the streams run on concurrent
-  subqueues and their order is not lowered).
+- Depth32Float_Stencil8 attachments (combined): the split into the zs and s planes needs the storage layout of the
+  combined format, which the frontend does not describe (it passes the texture's own format for both slots). Separate
+  planes (Depth32Float or Depth16Unorm with a Stencil8 view) are lowered, and so is a stencil-only pass.
+- Render pass depth formats other than Depth32Float, Depth16Unorm, Stencil8; explicit tile sizes; layered passes
+  (layers > 1).
+- More than 256 render passes in one batch (`MAX_RENDER_PASSES`, Exhausted); the upload window bounds the rest.
 - Multi-slice and array mipmap generation.
 - LOD overrides in texture copies.
 - Multi-level COPY_TEXTURE (one level per command).
@@ -80,7 +82,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 - Upload window: 4 MiB GPU-read ring, 1 MiB reservable per batch. A batch whose image plus stream exceed the
   window is refused with ERR_NO_MEMORY; a full window waits for the oldest submission first.
-- Scratch pool (TLS/WLS): 8 MiB GPU read/write, 4 KiB granules. Blocks return when the batch completes.
+- Scratch pool (TLS/WLS, tiler heap): 8 MiB GPU read/write, 4 KiB granules. Blocks return when the batch completes.
+  A batch's draw passes share one tiler heap and geometry area (1 MiB chunk and 512 KiB geometry, about 1.5 MiB), so
+  the pool does not grow with the number of passes.
 - Ranges: at most 4096 per submit after merging per buffer object and cache operation; more is refused with ERR_NO_MEMORY.
 - Stream larger than one 1 KiB CS ring slot: written to the batch's upload window instead.
 
@@ -97,10 +101,11 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   to the batch's upload window and submitted as the second stream on SUBQUEUE_FRAGMENT. The main stream stays
   on SUBQUEUE_COMPUTE (a NOP when empty).
 - Lowered: clear and store per attachment (BGRA8, RGBA8, R8, RGBA32Float, Depth32Float, Depth16Unorm, Stencil8),
-  one layer, tiled or linear attachment planes. Clear colours are packed per format by `render::clear_words`.
+  one layer, tiled or linear attachment planes; stencil-only passes (the S target alone, PanVK s_format without z_format). Clear colours are packed per format by `render::clear_words`.
 - Streams: the vertex/tiler stream (SUBQUEUE_VERTEX_TILER) is the batch's main stream when it has draws; it
-  starts at the first draw of the batch. Each draw pass gets its own tiler heap and TILER_CONTEXT (scratch pool,
-  1 MiB heap chunk and 512 KiB geometry area per pass, freed when the batch completes).
+  starts at the first draw of the batch. The draw passes share one tiler heap and geometry area (scratch pool) and
+  each has its own TILER_CONTEXT and heap descriptor; the next pass's vertex/tiler work waits for the previous
+  fragment job before it starts, so the memory is reused in order.
 - Per pass: the vertex/tiler stream waits until every earlier pass's fragment job finished (fragment-done counter),
   runs its RUN_IDVS2 draws, then FINISH_TILING and adds 1 to the tiler-done counter. The fragment stream waits for
   the pass's tiler-done value, runs RUN_FRAGMENT2 with TILER_DESCRIPTOR_POINTER set to the pass's TILER_CONTEXT,
@@ -116,7 +121,56 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   null render-target form.
 - Planner entry points: `render::select_tile`, `render::encode_pass`, `render::emit_fragment`, and in
   `emit_draw.rs`: `emit_idvs`, `viewport_regs`, `dcd_flags`, `primitive_flags`, `tiler_context`,
-  `tiler_heap`, `depth_stencil_with`.
+  `tiler_heap`, `depth_stencil_with`, `emit_indirect_args`.
+
+## Vertex shaders with varyings
+
+- A vertex shader with a secondary IDVS section (`X9NMC_REFL_IDVS_SECONDARY`) is lowered like PanVK v14 does: the draw's
+  PRIMITIVE_FLAGS carry `secondary_shader` (when the pass has a fragment shader), VARY_SIZE is the generic varying size
+  of the shader, and RUN_IDVS2 (MALLOC) lets the hardware allocate the varying buffer from the tiler heap per pass.
+- The planner still builds a Varying SHADER_PROGRAM at `secondary_offset` (`ProgramRole::Varying`), but the emitter never
+  binds it: PanVK v14 (`PAN_ARCH >= 12`, panvk_vX_shader.c) creates no `spds.var`, and the v14 IDVS register file
+  (`idvs_sr`) has no VERTEX_VARY_SPD. The position program is the only SPD of a draw.
+- Fragment shaders that read varyings through LD_VAR_BUF are lowered (the hardware varying buffer, no descriptors).
+  Shaders that need attribute descriptors (`X9NMC_REFL_USES_LD_VAR`) are refused.
+
+## Draw sysvals and indirect draws
+
+- The vertex stage reads the compiler's draw sysvals from its FAU block: FIRST_VERTEX (3), BASE_VERTEX (4),
+  BASE_INSTANCE (5), IS_INDEXED_DRAW (6, 0 or ~0), the ids of `nm_mali_sysval`. Direct and indexed draws write them
+  at record time (`DrawVals`).
+- Indirect draws (PanVK launch_indirect_draw): LOAD_MULTIPLE of SR33..37 from the argument buffer (mask 0b11011 for
+  DrawPrimitivesIndirectArguments, 0b11111 for DrawIndexedPrimitivesIndirectArguments), then the sysvals the shader
+  reads are stored from VERTEX_OFFSET / INSTANCE_OFFSET into the vertex FAU block (STORE_MULTIPLE, LS wait), and
+  INSTANCE_OFFSET returns to zero (instance IDs stay zero-based). The index buffer address folds in the payload's index
+  offset; the argument's index start goes into INDEX_OFFSET.
+- Only the argument buffer's bounds are checked on record. Index ranges of indirect draws are not checked on the GPU.
+- No conditional branch is emitted: PanVK uses one only to patch per-instance vertex attribute descriptors
+  (`attribs_changing_on_base_instance`), which this emitter does not create.
+
+## Mixed batches (render passes with compute or blit work)
+
+- Streams: the vertex/tiler stream is the main stream when the batch has draws (else the compute stream is), the
+  fragment stream rides second, and the compute stream of a batch with draws rides third (`Emitted.compute`,
+  SUBQUEUE_COMPUTE). One submission carries up to three streams (the kernel's `max_streams` is 3).
+- Counters at the start of the upload window (24 bytes, present when the batch has draws or mixes in compute):
+  +0 tiler-done, +8 fragment-done, +16 compute-done.
+- A compute segment before a render pass ends with a flush and SYNC_ADD64 on +16 (`signal_compute`). The pass's
+  vertex/tiler stream (at its first draw) and its fragment stream wait for +16 >= the number of segments before the
+  pass, then invalidate their caches.
+- Compute after a render pass waits for +8 >= the number of passes so far, then invalidates (`compute_enter`).
+  The fragment stream flushes before it signals fragment-done in mixed batches.
+- Order: compute segment k waits for the fragment jobs before it; a fragment job waits for its tiler job; a tiler job
+  waits for the earlier fragment jobs (heap reuse) and compute segments. The waits point backwards only, so the graph
+  has no cycle.
+- A batch may hold at most `MAX_RENDER_PASSES` (256) render passes.
+
+## Measured or assumed (draws, sysvals, mixed batches)
+
+- The counter waits of mixed batches, the varying section reached through the position program, and the draw sysval
+  ids are mirrored from PanVK and the compiler headers, not executed on X9.
+- Base instance reaches the shader only through the draw sysvals. A shader that reads per-instance attributes with
+  base instance through descriptors would need the PanVK descriptor patch, which the emitter does not have.
 
 ### Unverified on hardware
 
@@ -126,5 +180,5 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Draw path (all of it is unverified on hardware): tiler hierarchy mask 0, layer count 1, polygon list 0; heap
   and geometry sizes (1 MiB chunk, 512 KiB geometry) and the TILER_HEAP bottom and top words; FORCE_LATE pixel
   kill; sample mask 0xffff; provoking vertex false; blend constant packing for formats other than RGBA8.
-- Counter protocol: the tiler-done and fragment-done counters rely on SYNC_ADD64 and SYNC_WAIT64 with the
-  GREATER condition in both streams; the host mock does not execute these.
+- Counter protocol: the tiler-done, fragment-done and compute-done counters rely on SYNC_ADD64 and SYNC_WAIT64 with
+  the GREATER condition in every stream; the host mock does not execute these.
