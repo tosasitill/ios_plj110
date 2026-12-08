@@ -315,7 +315,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         vt.wait(1 << crate::cs::SB_LS)?;
         vt.move48(addr, heap_ctx)?;
-        vt.heap_set(addr)
+        vt.heap_set(addr)?;
+        // PanVK get_tiler_desc ends with cs_vt_start (HEAP_OPERATION VERTEX_TILER_STARTED, now).
+        vt.heap_operation(crate::mali_v14::enums::cs_heap_operation::VERTEX_TILER_STARTED, 0, 0)
     }
 
     /// The vertex/tiler stream, started at the first draw of the batch.

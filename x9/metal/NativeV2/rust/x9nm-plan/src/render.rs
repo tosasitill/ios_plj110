@@ -951,6 +951,17 @@ pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
     cs.move64(sr::FRAME_SHADER_DCD_POINTER, f.frame_dcd)?;
     cs.run_fragment2(tile_render_order::Z_ORDER)?;
     cs.wait(SB_MASK_ITER0)?;
+    if f.tiler != 0 {
+        // PanVK issue_fragment_jobs (td_count 1): FINISH_FRAGMENT with the tiler context's completed top/bottom
+        // (words 10..13, +40) returns the pass's heap chunks and counts the fragment completion in the heap
+        // context (514: without the heap protocol the tiler faulted DATA_INVALID).
+        let (top, addr) = (crate::cs::SCRATCH, crate::cs::SCRATCH + 16);
+        cs.move48(addr, f.tiler)?;
+        cs.load_multiple(top, 0xf, addr, 40)?;
+        cs.wait(1 << crate::cs::SB_LS)?;
+        cs.finish_fragment(top + 2, top, 0, crate::cs::SB_DEFERRED_SYNC)?;
+        cs.wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
+    }
     cs.flush_all()
 }
 

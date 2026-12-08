@@ -1034,6 +1034,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if draw.is_some() {
             let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
             vt.finish_tiling()?;
+            // PanVK flush_tiling: cs_vt_end (HEAP_OPERATION VERTEX_TILER_COMPLETED) deferred on the iterators.
+            vt.heap_operation(
+                crate::mali_v14::enums::cs_heap_operation::VERTEX_TILER_COMPLETED,
+                crate::cs::SB_MASK_ALL_ITERS,
+                crate::cs::SB_DEFERRED_SYNC,
+            )?;
+            vt.wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
             vt.flush_all()?;
             vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))?)?;
         }

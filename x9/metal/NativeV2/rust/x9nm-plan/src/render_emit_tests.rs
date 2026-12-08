@@ -369,6 +369,8 @@ fn draw_pass_sets_up_the_tiler_heap_like_panvk() {
     assert_eq!(count_op(&vt[..hs], cs_opcode::STORE_MULTIPLE), crate::draw::HEAP_CHUNKS as usize, "one header store per chunk");
     let frag = e.fragment.as_ref().expect("fragment stream").words();
     assert_eq!(count_op(frag, cs_opcode::HEAP_SET), 1, "fragment stream has the heap context too");
+    assert_eq!(count_op(vt, cs_opcode::HEAP_OPERATION), 2, "VERTEX_TILER_STARTED and _COMPLETED");
+    assert_eq!(count_op(frag, cs_opcode::FINISH_FRAGMENT), 1, "FINISH_FRAGMENT returns the pass's chunks");
     assert_eq!(crate::draw::heap_chunk_link(0x1000_0000, 1 << 20, 4, 0), 0x1010_0100);
     assert_eq!(crate::draw::heap_chunk_link(0x1000_0000, 1 << 20, 4, 3), 0);
 }
