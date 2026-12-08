@@ -43,7 +43,7 @@ encodeDashboardFinalizeForResourceGroup:dashboard:values:indices:count:	nativeme
 encodeConditionalAbortEvent:	nativemetal	real	P1	no	unverified	
 useResidencySet:	nativemetal	real	P1	no	unverified	
 useResidencySets:count:	nativemetal	real	P1	no	unverified	
-userDictionary	nativemetal	real	P1	no	unverified	
+userDictionary	nativemetal	real	P1	yes	unverified	
 enqueue	nativemetal	real	P1	yes	unverified	
 _markSubmitDoneWithQueue:	nativemetal	real	P1	no	unverified	
 _markCompletionStatePublished	nativemetal	real	P1	no	unverified	
@@ -87,7 +87,7 @@ _nmGpuTsEnd	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the 
 commit	nativemetal	real	P1	yes	unverified	
 commitAndHold	nativemetal	real	P1	no	unverified	
 commitWithDeadline:	nativemetal	real	P1	no	unverified	
-commitAndWaitUntilSubmitted	nativemetal	real	P1	no	unverified	
+commitAndWaitUntilSubmitted	nativemetal	real	P1	yes	unverified	
 commitAndWaitUntilSubmittedWithDeadline:	nativemetal	real	P1	no	unverified	
 _isOccupyingCallbackQueueLocked	nativemetal	real	P1	no	unverified	
 _ensureSubmittedIfOnSubmitQueue	nativemetal	real	P1	no	unverified	
@@ -114,6 +114,8 @@ initWithQueue:retained:	x9-only	real	P1	yes	unverified
 x9nmv2_refuseEncoder:	x9-only	real	P1	yes	unverified	
 accelerationStructureCommandEncoder	x9-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 x9nmv2_finishWithError:	x9-only	real	P1	yes	unverified	
+setStatEnabled:	x9-only	real	P1	yes	unverified	
+isStatEnabled	x9-only	real	P1	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
 methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
 forwardInvocation:	x9-only	real	P1	yes	unverified	

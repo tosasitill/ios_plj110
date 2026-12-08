@@ -542,6 +542,22 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 }
 @end
 
+// Sweep of 20H392 QuartzCore/CoreImage/CMImaging/CMCapture/UIKitCore/CoreUI call sites against
+// _MTLCommandBuffer SPI: these are called on every CA frame / Fig context and had no method.
+@implementation X9NMV2CommandBuffer (SPI)
+static char kX9NMV2UserDictKey, kX9NMV2StatKey;
+- (void)commitAndWaitUntilSubmitted { [self commit]; [self waitUntilScheduled]; }
+- (NSMutableDictionary *)userDictionary {
+    @synchronized(self) {
+        NSMutableDictionary *d = objc_getAssociatedObject(self, &kX9NMV2UserDictKey);
+        if (!d) { d = [NSMutableDictionary dictionary]; objc_setAssociatedObject(self, &kX9NMV2UserDictKey, d, OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+        return d;
+    }
+}
+- (void)setStatEnabled:(BOOL)e { objc_setAssociatedObject(self, &kX9NMV2StatKey, @(e), OBJC_ASSOCIATION_RETAIN_NONATOMIC); }
+- (BOOL)isStatEnabled { return [objc_getAssociatedObject(self, &kX9NMV2StatKey) boolValue]; }
+@end
+
 @implementation X9NMV2CommandQueue
 - (void)dealloc {
     X9NMV2State *st = x9nmv2_state(_device);
@@ -693,6 +709,15 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
     return family == MTLGPUFamilyCommon1;
 }
 - (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithMaxCommandBufferCount:64]; }
+// _MTLDevice's own newCommandQueueWithDescriptor: is a stub returning nil (20H392); QuartzCore and
+// CoreImage create queues through it.
+- (id<MTLCommandQueue>)newCommandQueueWithDescriptor:(id)desc {
+    NSUInteger n = 64;
+    if ([desc respondsToSelector:@selector(maxCommandBufferCount)]) n = [[desc valueForKey:@"maxCommandBufferCount"] unsignedIntegerValue] ?: 64;
+    id<MTLCommandQueue> q = [self newCommandQueueWithMaxCommandBufferCount:n];
+    if (q && [desc respondsToSelector:@selector(label)]) q.label = [desc valueForKey:@"label"];
+    return q;
+}
 - (id<MTLCommandQueue>)newCommandQueueWithMaxCommandBufferCount:(NSUInteger)count {
     X9NMV2State *st = x9nmv2_state(self);
     uint32_t q = 0;

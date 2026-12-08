@@ -249,7 +249,7 @@ newHeapWithDescriptor:	nativemetal	real	P2	yes	unverified
 newResidencySetWithDescriptor:error:	nativemetal	real	P2	yes	unverified	ResidencyCommit kernel op
 newCommandQueue	nativemetal	real	P1	yes	unverified	
 newCommandQueueWithMaxCommandBufferCount:	nativemetal	real	P1	yes	unverified	
-newCommandQueueWithDescriptor:	nativemetal	real	P1	no	unverified	
+newCommandQueueWithDescriptor:	nativemetal	real	P1	yes	unverified	
 newResourceGroupFromResources:count:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 newPipelineLibraryWithFilePath:error:	nativemetal	real	P3	no	unverified	
 _newLibraryFromMetallibNSData:error:	nativemetal	real	P3	no	unverified	
