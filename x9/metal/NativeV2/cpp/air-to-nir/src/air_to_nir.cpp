@@ -89,6 +89,7 @@ struct PointerRef {
     bool is_null_tex = false;
     bool is_null_or_dead_const = false;
     nir_def *null_tex_cond = nullptr; // optional i1: true when texture is null
+    bool null_guarded = false;        // lowered inside an "if (!null)" guard: a slotless template here is the null leaf
     nir_def *sel_cond = nullptr;      // i1 condition for PtrKind::Selected
     std::shared_ptr<PointerRef> sel_true;
     std::shared_ptr<PointerRef> sel_false;
@@ -1313,7 +1314,8 @@ private:
                                                         nir_u2u32(&b_, effective_global_va(p)));
         }
         if (target_resource_handle(target_, ResClass::Texture, p.desc_slot) == UINT32_MAX &&
-            (p.kind == PtrKind::Invalid || p.is_null_tex || p.is_null_or_dead_const)) {
+            (p.kind == PtrKind::Invalid || p.is_null_tex || p.is_null_or_dead_const || p.null_guarded)) {
+            // 508: the null leaf of a (texture, null) PHI sampled under its "if (!null)" guard.
             // 507: a null texture leaf (function-constant-disabled input) reached sampling with no
             // slot. Metal leaves a null-texture read undefined (Apple GPUs return zero); any table
             // entry is a valid handle, and the null guards above keep its result unused.
@@ -4321,6 +4323,7 @@ private:
             std::vector<AirVal> next_args = args;
             next_args[0].ptr.null_tex_cond = nullptr;
             next_args[0].ptr.is_null_tex = false;
+            next_args[0].ptr.null_guarded = true;
             ++dynamic_cf_depth_;
             nir_if *nif = nir_push_if(&b_, nir_inot(&b_, ncond));
             AirVal nv;
