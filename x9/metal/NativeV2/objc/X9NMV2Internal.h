@@ -77,6 +77,11 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     NSUInteger _maxCommandBufferCount;
     dispatch_semaphore_t _inflight;
     NSMutableArray *_residencySets;
+    // _MTLCommandQueue SPI state (QuartzCore / mediaserverd set these right after creation; 499).
+    dispatch_queue_t _submissionQueue, _completionQueue;
+    NSUInteger _gpuPriority, _backgroundGPUPriority, _qosLevel, _listIndex, _statLocations, _statOptions;
+    int _backgroundTrackingPID;
+    BOOL _executionDisabled, _skipRender, _profilingEnabled, _statEnabled;
 }
 @end
 

@@ -6,7 +6,7 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | table | X9 class(es) | NativeMetal | x9-only | real | holder | honest-no | implemented | open |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | [MTLDevice](MTLDevice.tsv) | `X9NMV2DeviceMethods` | 356 | 10 | 279 | 40 | 47 | 130 | 236 |
-| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 6 | 70 | 1 | 12 | 17 | 66 |
+| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 11 | 75 | 1 | 12 | 54 | 34 |
 | [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 9 | 116 | 3 | 1 | 44 | 76 |
 | [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 63 | 187 | 1 | 13 | 157 | 44 |
 | [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `X9NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 83 | 37 |
@@ -33,7 +33,7 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | [MTLBinaryArchive](MTLBinaryArchive.tsv) | `X9NMV2BinaryArchive` | 7 | 10 | 16 | 1 | 0 | 17 | 0 |
 | [Reflection](Reflection.tsv) | `X9NMV2TextureReferenceType`, `X9NMV2PointerType`, `X9NMV2ArrayType`, `X9NMV2StructMember`, `X9NMV2StructType`, `X9NMV2Argument`, `X9NMV2RenderPipelineReflection`, `X9NMV2ComputePipelineReflection`, `X9NMV2FunctionConstant` | 78 | 1 | 79 | 0 | 0 | 67 | 12 |
 | [MTLDrawable](MTLDrawable.tsv) | (missing) | 14 | 0 | 14 | 0 | 0 | 0 | 14 |
-| **total** | | 1409 | 291 | 1459 | 139 | 102 | 997 | 703 |
+| **total** | | 1409 | 296 | 1464 | 139 | 102 | 1034 | 671 |
 
 100% of rows are classified (`--check` fails otherwise). `n/a`: NativeMetal-internal hooks (`nmV2*`) with no Metal-visible meaning.
 MTLDrawable is not one of the 27 classes; it is listed because it is one of the 8 surfaces the spec requires.

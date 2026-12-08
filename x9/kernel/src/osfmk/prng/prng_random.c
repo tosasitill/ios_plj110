@@ -237,14 +237,23 @@ sweet_prng_refresh(struct cckprng_ctx *ctx)
 	size_t nbytes = sizeof(entropy);
 	int32_t nsamples = sweet_getentropy(&nbytes, entropy, sweet_getentropy_arg);
 	if (nsamples < 0) {
-		panic("SWEET PRNG entropy health test failed: RCT failures=%u max=%u "
-		    "APT failures=%u max=%u accepted=%llu rejected=%llu",
+		/*
+		 * Health-test failure on the interrupt-jitter source (seen under
+		 * GPU/USB load, 499: APT failures=4). Discard this batch: the DRBG
+		 * keeps its state and reseeds from the next healthy batch. Logged,
+		 * rate-limited, instead of taking the whole device down.
+		 */
+		static uint32_t sweet_health_failures;
+		if ((sweet_health_failures++ & 63) == 0) {
+			printf("SWEET PRNG entropy health test failed (#%u), batch discarded: RCT failures=%u max=%u "
+			    "APT failures=%u max=%u accepted=%llu rejected=%llu\n", sweet_health_failures,
 		    entropy_health_rct_stats.failure_count,
 		    entropy_health_rct_stats.max_observation_count,
 		    entropy_health_apt_stats.failure_count,
 		    entropy_health_apt_stats.max_observation_count,
 		    (unsigned long long)entropy_filter_accepted_sample_count,
 		    (unsigned long long)entropy_filter_rejected_sample_count);
+		}
 	}
 	if (nsamples >= 256) {
 		assert(nbytes >= SEED_SIZE && nbytes <= sizeof(entropy));

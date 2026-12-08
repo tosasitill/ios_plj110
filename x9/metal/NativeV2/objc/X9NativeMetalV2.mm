@@ -120,8 +120,9 @@ extern "C" NSMethodSignature *x9nmv2_fallback_signature(id self, SEL sel) {
     }
     if (!types && ![NSStringFromSelector(sel) hasPrefix:@"_forward"]) {
         // Private selector outside every protocol: object return, one pointer-sized argument per ':'.
+        // Integer-typed arguments: nothing in the forwarding path treats them as objects.
         std::string t = "@@:";
-        for (const char *s = sel_getName(sel); *s; ++s) if (*s == ':') t += "@";
+        for (const char *s = sel_getName(sel); *s; ++s) if (*s == ':') t += "q";
         return [NSMethodSignature signatureWithObjCTypes:t.c_str()];
     }
     return types ? [NSMethodSignature signatureWithObjCTypes:types] : nil;
@@ -545,6 +546,50 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     return cb;
 }
 - (void)insertDebugCaptureBoundary {} // no capture tooling on this device: nothing to bracket
+@end
+
+// _MTLCommandQueue SPI (20H392 Metal) that system clients call on every queue. 499: backboardd
+// set submission/completion queues and then crashed on the missing state; mediaserverd aborted
+// at setBackgroundGPUPriority:. Values are stored and reported back; the planner schedules every
+// queue the same, so priorities do not change submission order.
+@implementation X9NMV2CommandQueue (SPI)
+- (void)setSubmissionQueue:(dispatch_queue_t)q { _submissionQueue = q; }
+- (dispatch_queue_t)submissionQueue { return _submissionQueue; }
+- (void)setCompletionQueue:(dispatch_queue_t)q { _completionQueue = q; }
+- (dispatch_queue_t)completionQueue { return _completionQueue; }
+- (void)setGPUPriority:(NSUInteger)p { _gpuPriority = p; }
+- (NSUInteger)gpuPriority { return _gpuPriority; }
+- (NSUInteger)getGPUPriority { return _gpuPriority; }
+- (void)setBackgroundGPUPriority:(NSUInteger)p { _backgroundGPUPriority = p; }
+- (NSUInteger)backgroundGPUPriority { return _backgroundGPUPriority; }
+- (NSUInteger)getBackgroundGPUPriority { return _backgroundGPUPriority; }
+- (void)setGPUPriority:(NSUInteger)p offset:(NSUInteger)o { _gpuPriority = p; }
+- (void)setBackgroundGPUPriority:(NSUInteger)p offset:(NSUInteger)o { _backgroundGPUPriority = p; }
+- (NSUInteger)qosLevel { return _qosLevel; }
+- (void)setQosLevel:(NSUInteger)q { _qosLevel = q; }
+- (int)backgroundTrackingPID { return _backgroundTrackingPID; }
+- (void)setBackgroundTrackingPID:(int)pid { _backgroundTrackingPID = pid; }
+- (BOOL)executionEnabled { return !_executionDisabled; }
+- (void)setExecutionEnabled:(BOOL)e { _executionDisabled = !e; }
+- (BOOL)skipRender { return _skipRender; }
+- (void)setSkipRender:(BOOL)s { _skipRender = s; }
+- (BOOL)isProfilingEnabled { return _profilingEnabled; }
+- (void)setProfilingEnabled:(BOOL)e { _profilingEnabled = e; }
+- (BOOL)isStatEnabled { return _statEnabled; }
+- (void)setStatEnabled:(BOOL)e { _statEnabled = e; }
+- (NSUInteger)getStatLocations { return _statLocations; }
+- (void)setStatLocations:(NSUInteger)l { _statLocations = l; }
+- (NSUInteger)getStatOptions { return _statOptions; }
+- (void)setStatOptions:(NSUInteger)o { _statOptions = o; }
+- (NSUInteger)getListIndex { return _listIndex; }
+- (void)setListIndex:(NSUInteger)i { _listIndex = i; }
+- (BOOL)isOpenGLQueue { return NO; }
+- (NSUInteger)maxCommandBufferCount { return _maxCommandBufferCount; }
+- (void)disableCrossQueueHazardTracking {}
+- (NSDictionary *)availableCounters { return @{}; }
+- (BOOL)requestCounters:(NSArray *)counters { return NO; }
+- (BOOL)requestCounters:(NSArray *)counters withIndex:(NSUInteger)i { return NO; }
+- (void)addPerfSampleHandler:(id)handler {}
 @end
 
 // ---------------------------------------------------------------------------------------------
