@@ -66,7 +66,6 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
 - Pipeline colour formats that differ from the pass attachments.
-- LOAD (preserve) on colour attachment N > 0, or on more than one colour attachment: the colour preload shader writes output 0 only (see "LOAD (preserve) attachments").
 - Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
   (single-sample MultisampleResolve is an identity write-back).
 - Copies and blits of depth or stencil planes (combined or separate): `BLIT_COPY_TEXTURE` and the texture/buffer copies
@@ -166,9 +165,19 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   (`depth_source` SHADER) and stencil from the shader, with ALWAYS compares.
 - Depth and stencil views are sampled as TEXTURE descriptors with the format table's hardware formats
   (`desc::texture_zs_sampled`); this path is unverified on X9. Other depth/stencil texture views stay refused.
-- Refused: LOAD on colour attachment N > 0 or on more than one colour attachment (one shader writes output 0).
-- Unverified on hardware: the sampled depth/stencil hardware formats, the INTERSECT coverage of draw passes, and the
-  depth preload mode (PREPASS_ALWAYS, as PanVK uses on v13 and later).
+- Colour outputs: a pass whose only loaded output is colour 0 keeps the single-output shader (kind 7). Any other set of loaded
+  colour outputs, on any attachment index up to 8, uses one multi-output shader (kind 9, `X9nmcMetaKeyMrt`, PanVK's one preload
+  shader for all bound RTs, panvk_vX_cmd_frame_shaders.c `cmd_emit_dcd`): output i of the loaded mask is a texel fetch of the
+  k-th loaded attachment (TEXTURE k, ascending), and the key carries each loaded output's pixel format. Built through
+  `X9nmMetaOps.build_preload_mrt` (ABI 2); a provider without it refuses the batch as Unsupported.
+- Multi-output DRAW (`render::preload_draw` with `rt_mask`): RENDER_TARGET_MASK and the write mask hold the loaded set; BLEND
+  holds one 16-byte descriptor per colour attachment of the pass (`blend_count` = attachment count), every channel written
+  for loaded outputs and the write mask off for the others (emit.rs `preload_frames`, as PanVK `fill_bds` per RT).
+- Unverified on hardware: the sampled depth/stencil hardware formats, the INTERSECT coverage of draw passes, the depth preload
+  mode (PREPASS_ALWAYS, as PanVK uses on v13 and later), and the multi-output colour preload (kind 9): the output-to-texture
+  mapping, the N-entry BLEND array, and the RT mask of the unloaded outputs. The compiler's frontend lowers the MRT shader
+  for every loaded set in the host tests only (no X9 run). PanVK preloads every bound RT in one shader; here only the loaded
+  ones are written (a deliberate difference, the others have no preload to do).
 - Planner entry points: `render::preload_needs`, `render::encode_pass_with`, `render::preload_draw`, and in
   `emit.rs`: `Lower::preload_frames`, `Lower::preload_tables`.
 

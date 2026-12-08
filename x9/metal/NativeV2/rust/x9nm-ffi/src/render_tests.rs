@@ -355,11 +355,61 @@ unsafe extern "C" fn preload_release(_ctx: *mut std::ffi::c_void, _blob: *mut X9
 
 /// A LOAD (preserve) colour pass commits once the device has the preload provider: the preload shader is built
 /// for the colour kind and the fragment stream runs on the fragment subqueue.
+static MRT_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static MRT_LAST_MASK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The multi-output preload provider (kind 9): one fragment shader with one texture per loaded output.
+unsafe extern "C" fn preload_build_mrt(_ctx: *mut std::ffi::c_void, key: *const X9nmMetaKeyMrt, out: *mut X9nmMetaBlob) -> i32 {
+    let k = unsafe { *key };
+    MRT_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    MRT_LAST_MASK.store(k.loaded_mask, std::sync::atomic::Ordering::SeqCst);
+    if k.kind != 9 {
+        return ERR_INVALID_ARG;
+    }
+    unsafe {
+        (*out).binary = PRELOAD_BIN.as_ptr();
+        (*out).size = PRELOAD_BIN.len() as u64;
+        (*out).info = X9nmShaderInfo { stage: stage::FRAGMENT, work_reg_count: 16, texture_table: 1, texture_count: k.loaded_mask.count_ones(), ..Default::default() };
+    }
+    0
+}
+
+/// LOAD on colour attachments 0 and 2 of a three-target pass: one multi-output preload (mask 0b101) is built through
+/// the ABI-2 callback, and the pass commits with its fragment stream.
+#[test]
+fn load_on_several_colour_attachments_builds_one_multi_output_preload() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: Some(preload_build_mrt) };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let c0 = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let c1 = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let c2 = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let mut p = clear_pass(c0, 0);
+    p.depth = Default::default();
+    p.color_count = 3;
+    p.color[0].load_action = load::LOAD;
+    p.color[1] = attachment(c1, load::CLEAR, store::STORE, [0.0; 4]);
+    p.color[2] = attachment(c2, load::LOAD, store::STORE, [0.0; 4]);
+    let mut rec = Built::default();
+    rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&p));
+    rec.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    assert_eq!(MRT_BUILDS.load(std::sync::atomic::Ordering::SeqCst), 1, "one multi-output preload built");
+    assert_eq!(MRT_LAST_MASK.load(std::sync::atomic::Ordering::SeqCst), 0b101, "loaded outputs 0 and 2");
+    let mm = m.lock().unwrap();
+    assert!(mm.streams[1].iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2), "RUN_FRAGMENT2 reached the GPU");
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}
+
 #[test]
 fn load_pass_commits_with_the_preload_provider() {
     let (m, dev) = open(Mock::default());
     let q = queue(dev);
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release) };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
     let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
     let mut p = clear_pass(color, 0);

@@ -10,8 +10,7 @@
 //! the tile buffer is filled with the clear colour by the fragment job itself.
 //!
 //! LOAD (preserve) lowers to the preload fragment shaders of PanVK v14 (pre-frame DCDs, see [`preload_needs`]).
-//! Refused (PlanError::Unsupported, the whole batch): LOAD on a colour attachment other than 0 or on more than one
-//! colour attachment (one preload shader writes output 0); multisampled attachments; layered targets; the combined
+//! Refused (PlanError::Unsupported, the whole batch): multisampled attachments; layered targets; the combined
 //! Depth32Float_Stencil8 format (see [`encode_pass`]); STORE_AND_MULTISAMPLE_RESOLVE; explicit tile sizes.
 //! Depth and stencil attachments may be separate planes (Depth32Float / Depth16Unorm with Stencil8), and a
 //! stencil-only pass has the S target alone (PanVK panvk_vX_cmd_draw.c: s_format without z_format).
@@ -379,34 +378,40 @@ pub struct FrameShaders {
     pub dcd_pointer: u64,
 }
 
+/// Colour outputs the preload shaders can write (the framebuffer has at most 8 colour attachments).
+pub const PRELOAD_MAX_RT: usize = 8;
+
 /// The attachments of a pass that need the preload: LOAD with a store that writes the attachment back. A discarded
-/// attachment (DONT_CARE load, or a discard store) needs none. The colour preload shader writes output 0 only, so
-/// colour attachment 0 is the only one that may load, and only one colour target is preloaded per pass.
+/// attachment (DONT_CARE load, or a discard store) needs none. `color_mask` has bit i set for colour attachment i.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PreloadNeeds {
-    pub color: bool,
+    pub color_mask: u32,
     pub depth: bool,
     pub stencil: bool,
 }
 
 impl PreloadNeeds {
+    pub fn color(&self) -> bool {
+        self.color_mask != 0
+    }
     pub fn zs(&self) -> bool {
         self.depth || self.stencil
     }
     pub fn any(&self) -> bool {
-        self.color || self.zs()
+        self.color() || self.zs()
     }
 }
 
-/// Which attachments of a pass are preloaded (see [`PreloadNeeds`]). Refused: LOAD on colour attachment N > 0.
+/// Which attachments of a pass are preloaded (see [`PreloadNeeds`]). Any colour attachment may load; the colour
+/// preload writes every loaded output in one draw (PanVK fb colour preload).
 pub fn preload_needs(p: &PassIn) -> Result<PreloadNeeds, PlanError> {
     let mut n = PreloadNeeds::default();
     for (i, c) in p.color.iter().enumerate() {
         if c.plane.is_some() && c.load == load::LOAD && store_write(c.store)? {
-            if i != 0 {
-                return Err(PlanError::Unsupported("LOAD preload only for colour attachment 0 (the preload shader writes output 0)"));
+            if i >= PRELOAD_MAX_RT {
+                return Err(PlanError::InvalidArgument("colour attachment count"));
             }
-            n.color = true;
+            n.color_mask |= 1 << i;
         }
     }
     if let Some(d) = p.depth {
@@ -440,6 +445,8 @@ pub fn fix_frame_mode(mode: u32, force_clean_tile: bool) -> u32 {
 pub struct PreloadDrawIn {
     /// Colour preload (true) or depth/stencil preload.
     pub color: bool,
+    /// Colour outputs the preload writes (bit i = output i; RENDER_TARGET_MASK and the write mask). 0 for ZS.
+    pub rt_mask: u32,
     /// SHADER_PROGRAM of the preload fragment shader.
     pub spd: u64,
     /// Fragment resource table word (address | count), FAU block address and its 64-bit word count.
@@ -450,8 +457,10 @@ pub struct PreloadDrawIn {
     pub tsd: u64,
     /// DEPTH_STENCIL descriptor (always set, as PanVK does for colour preloads too).
     pub depth_stencil: u64,
-    /// BLEND descriptor of the colour target (colour preload only).
+    /// BLEND descriptors (colour preload only): address of one 16-byte descriptor per colour attachment of the
+    /// pass, and their count (PanVK cmd_emit_dcd: bd_count = fb->rt_count).
     pub blend: u64,
+    pub blend_count: u32,
 }
 
 /// The preload DRAW descriptor (128 bytes). Colour: pixels may be forwarded to the kill path, early ZS, one target
@@ -467,16 +476,16 @@ pub fn preload_draw(i: &PreloadDrawIn) -> Result<[u8; 128], PlanError> {
         clean_fragment_write: true,
         ..DCDFlags0::default()
     };
-    d.flags_1 = DCDFlags1 { sample_mask: 0xffff, render_target_mask: u32::from(i.color) };
+    d.flags_1 = DCDFlags1 { sample_mask: 0xffff, render_target_mask: i.rt_mask };
     d.flags_2 = DCDFlags2 {
-        write_mask: u32::from(i.color),
+        write_mask: i.rt_mask,
         read_mask: 0,
         no_shader_depth_read: true,
         no_shader_stencil_read: true,
         ..DCDFlags2::default()
     };
     if i.color {
-        d.blend_count = 1;
+        d.blend_count = i.blend_count;
         d.blend = i.blend;
     }
     d.depth_stencil = i.depth_stencil;
@@ -879,7 +888,7 @@ mod tests {
     #[test]
     fn refusals_name_their_reason() {
         let load_refused = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4]), color(80, load::LOAD, store::STORE, [0.0; 4])]);
-        assert!(matches!(preload_needs(&load_refused), Err(PlanError::Unsupported(s)) if s.contains("preload")));
+        assert_eq!(preload_needs(&load_refused).unwrap().color_mask, 0b10, "LOAD on colour 1 is preloaded");
         let resolve_refused = pass(vec![color(80, load::CLEAR, store::STORE_AND_MULTISAMPLE_RESOLVE, [0.0; 4])]);
         assert!(matches!(encode_pass(&resolve_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
         let mut msaa = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);

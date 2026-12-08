@@ -218,12 +218,15 @@ int32_t x9nm_texture_view_resource_id(const X9nmDevice *dev, uint64_t view, uint
 int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
 
 /* ---- Phase 4b (R): shaders, pipelines, meta provider (rust/x9nm-plan/src/pipeline.rs, rust/x9nm-ffi/src/device/pipelines.rs; contract sections 3-4) ---- */
-#define X9NM_META_OPS_ABI 1u
+#define X9NM_META_OPS_ABI 2u
 /* Meta kinds the render path requests for LOAD (preserve) attachments: fragment shaders (contract section 4).
  * PRELOAD_COLOR (7): colour output 0 <- TEXTURE 0 texel fetch at frag_coord.xy (pixel_format = the target's format).
  * PRELOAD_ZS (8): depth <- TEXTURE 0 and/or stencil <- TEXTURE 1; flags bit 0 depth, bit 1 stencil. dim is ignored. */
 #define X9NM_META_KIND_PRELOAD_COLOR 7u
 #define X9NM_META_KIND_PRELOAD_ZS 8u
+/* Multi-output colour preload (ABI 2): X9nmMetaKeyMrt, built through build_preload_mrt only. Output i of loaded_mask is
+ * written; the loaded outputs in ascending order read TEXTURE 0, 1, ... (cpp/include/x9nm_compiler.h kind 9). */
+#define X9NM_META_KIND_PRELOAD_COLOR_MRT 9u
 #define X9NM_META_PRELOAD_DEPTH 1u
 #define X9NM_META_PRELOAD_STENCIL 2u
 
@@ -271,11 +274,14 @@ void    x9nm_pipeline_destroy(const X9nmDevice *dev, uint64_t pipeline);
 /* Meta-shader provider (contract section 4): build fills blob for kind/pixel_format/dim/flags; release
  * runs after a successful build once the shader copied the binary. */
 typedef struct X9nmMetaBlob { const uint8_t *binary; uint64_t size; X9nmShaderInfo info; } X9nmMetaBlob;
+typedef struct X9nmMetaKeyMrt { uint32_t kind; uint32_t loaded_mask; uint32_t pixel_format[8]; uint32_t flags; } X9nmMetaKeyMrt;
 typedef struct X9nmMetaOps {
     uint32_t abi; uint32_t reserved;          /* abi == X9NM_META_OPS_ABI */
     void *ctx;
     int32_t (*build)(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out);
     void (*release)(void *ctx, X9nmMetaBlob *blob);
+    /* ABI 2: kind 9 (X9NM_META_KIND_PRELOAD_COLOR_MRT); NULL = the device refuses multi-output colour preloads. */
+    int32_t (*build_preload_mrt)(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out);
 } X9nmMetaOps;
 int32_t x9nm_device_set_meta_ops(const X9nmDevice *dev, const X9nmMetaOps *ops);
 

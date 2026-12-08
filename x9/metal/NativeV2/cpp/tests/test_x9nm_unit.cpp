@@ -5015,6 +5015,61 @@ bool test_preload_meta_kinds_compile() {
     return ok;
 }
 
+// Multi-output preload (PRELOAD_COLOR_MRT): one fragment shader writes every loaded colour output.
+bool test_preload_mrt_compile() {
+    X9nmCompiler *c = nullptr;
+    if (x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) != X9NMC_OK || !c) {
+        std::fprintf(stderr, "[FAIL] preload mrt: compiler create\n");
+        return false;
+    }
+    struct Case { const char *name; X9nmcMetaKeyMrt key; };
+    const Case ok_cases[] = {
+        {"RT1 only", {X9NMC_META_PRELOAD_COLOR_MRT, 0x2, {0, 70, 0, 0, 0, 0, 0, 0}, 0}},
+        {"RT0,RT2,RT3 mixed formats", {X9NMC_META_PRELOAD_COLOR_MRT, 0xd, {70, 0, 53, 125, 0, 0, 0, 0}, 0}},
+        {"RT7 only", {X9NMC_META_PRELOAD_COLOR_MRT, 0x80, {0, 0, 0, 0, 0, 0, 0, 70}, 0}},
+    };
+    bool ok = true;
+    for (const Case &k : ok_cases) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_meta_mrt(c, &k.key, &res);
+        if (st != X9NMC_OK || res.status != X9NMC_OK || !res.binary || res.binary_size == 0 || res.reflection.stage != 1u) {
+            std::fprintf(stderr, "[FAIL] preload mrt %s: st=%d binary=%zu stage=%u err=%s\n", k.name, st,
+                         res.binary_size, res.reflection.stage, res.error_detail ? res.error_detail : "");
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    // Refused keys: empty mask, mask beyond 8 outputs, unknown flags, a loaded output with no format or a block
+    // format, and the single-key entry point (kind 9 needs the MRT key).
+    const X9nmcMetaKeyMrt bad_cases[] = {
+        {X9NMC_META_PRELOAD_COLOR_MRT, 0x0, {0}, 0},
+        {X9NMC_META_PRELOAD_COLOR_MRT, 0x100, {70}, 0},
+        {X9NMC_META_PRELOAD_COLOR_MRT, 0x1, {70}, 1},
+        {X9NMC_META_PRELOAD_COLOR_MRT, 0x5, {70, 0, 0, 0, 0, 0, 0, 0}, 0},
+        {X9NMC_META_PRELOAD_COLOR_MRT, 0x1, {130}, 0},
+        {X9NMC_META_PRELOAD_COLOR, 0x1, {70}, 0},
+    };
+    for (size_t i = 0; i < sizeof(bad_cases) / sizeof(bad_cases[0]); ++i) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_meta_mrt(c, &bad_cases[i], &res);
+        if (st == X9NMC_OK) {
+            std::fprintf(stderr, "[FAIL] preload mrt: refused key %zu compiled\n", i);
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    const X9nmcMetaKey mrt_by_plain_key{X9NMC_META_PRELOAD_COLOR_MRT, 70, 2, 0};
+    X9nmCompileResult res{};
+    if (x9nm_compile_meta(c, &mrt_by_plain_key, &res) == X9NMC_OK) {
+        std::fprintf(stderr, "[FAIL] preload mrt: x9nm_compile_meta accepted kind 9\n");
+        ok = false;
+    }
+    x9nm_result_free(&res);
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] test_preload_mrt_compile\n");
+    return ok;
+}
+
 int main() {
 #ifndef NM_AIR_HAS_MESA
     std::fprintf(stderr, "SKIP: NM_AIR_HAS_MESA not enabled\n");
@@ -5024,6 +5079,7 @@ int main() {
 
     int failures = 0;
     if (!test_preload_meta_kinds_compile()) ++failures;
+    if (!test_preload_mrt_compile()) ++failures;
     if (!test_b1_p0_2_shared_atomic_base()) ++failures;
     if (!test_b1_p0_3_select_ptr_and_null()) ++failures;
     if (!test_b1_p0_4_tex3way_phi_null()) ++failures;

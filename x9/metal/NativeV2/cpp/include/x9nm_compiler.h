@@ -424,7 +424,13 @@ typedef enum X9nmcMetaKind {
      * PRELOAD_ZS:    TEXTURE 0 -> depth (flag DEPTH), TEXTURE 1 -> stencil (flag STENCIL); key.pixel_format ignored. */
     X9NMC_META_PRELOAD_COLOR        = 7,
     X9NMC_META_PRELOAD_ZS           = 8,
+    /* Several colour outputs at once (LOAD of more than one colour attachment, PanVK fb colour preload with one
+     * shader and one blend descriptor per RT). Key: X9nmcMetaKeyMrt, built by x9nm_compile_meta_mrt only.
+     * Output i is written for each set bit i of loaded_mask; the loaded outputs in ascending order read
+     * TEXTURE 0, 1, ... (texel fetch at frag_coord.xy, alu type from each pixel format). */
+    X9NMC_META_PRELOAD_COLOR_MRT    = 9,
 } X9nmcMetaKind;
+#define X9NMC_META_MAX_RT 8
 enum X9nmcMetaFlags {
     X9NMC_META_FLAG_NONE = 0,
     X9NMC_META_FLAG_PRELOAD_DEPTH = 1,   /* PRELOAD_ZS: write depth from TEXTURE 0 */
@@ -436,7 +442,16 @@ typedef struct X9nmcMetaKey {
     uint32_t dim;           /* 1, 2, 3, 4 = 2D array (image kinds); ignored for buffer kinds */
     uint32_t flags;         /* X9nmcMetaFlags */
 } X9nmcMetaKey;
+/* PRELOAD_COLOR_MRT key (kind 9). Outputs without a loaded bit are not written; their pixel_format is 0. */
+typedef struct X9nmcMetaKeyMrt {
+    uint32_t kind;                              /* X9NMC_META_PRELOAD_COLOR_MRT */
+    uint32_t loaded_mask;                       /* bit i: colour output i preloaded; 1..255 (non-zero) */
+    uint32_t pixel_format[X9NMC_META_MAX_RT];   /* MTLPixelFormat of each loaded output; 0 otherwise */
+    uint32_t flags;                             /* must be 0 */
+} X9nmcMetaKeyMrt;
+/* Compiles the meta shaders of the X9nmcMetaKey kinds. Kind 9 is refused here (INVALID_ARGUMENT): use the _mrt call. */
 X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result);
+X9nmcStatus x9nm_compile_meta_mrt(X9nmCompiler *c, const X9nmcMetaKeyMrt *key, X9nmCompileResult *result);
 
 /* --------------------------------------------------------- fallback accounting ---- */
 /* Process-wide counters (atomic).  Every x9nm_compile / x9nm_compile_cached / x9nm_compile_meta

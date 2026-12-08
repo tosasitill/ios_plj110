@@ -245,9 +245,9 @@ fn meta_provider_builds_once_per_key_and_releases_each_build() {
     let d = unsafe { &(*dev).0 };
     assert_eq!(d.meta_shader(1, 70, 1, 0).unwrap_err().code, ERR_UNSUPPORTED, "no provider installed");
 
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release) };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
-    let bad_abi = X9nmMetaOps { abi: 2, ..ops };
+    let bad_abi = X9nmMetaOps { abi: 1, ..ops };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &bad_abi) }, ERR_INVALID_ARG);
     let no_build = X9nmMetaOps { build: None, ..ops };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &no_build) }, ERR_INVALID_ARG);

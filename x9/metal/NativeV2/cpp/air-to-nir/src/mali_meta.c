@@ -482,6 +482,50 @@ frag_store(nir_builder *b, nir_def *v, unsigned base, gl_frag_result loc, unsign
    b->shader->num_outputs = b->shader->num_outputs > base + 1 ? b->shader->num_outputs : base + 1;
 }
 
+/* PRELOAD_COLOR_MRT: every loaded colour output i <- TEXTURE k, where k counts the loaded outputs below i. Each output
+ * is a texel fetch at the fragment's pixel, written back unchanged (PanVK preloads all bound RTs with one shader). */
+static nir_shader *
+build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
+                  char *err, size_t err_len)
+{
+   if (rq->rt_mask == 0 || (rq->rt_mask >> NM_META_MAX_RT) != 0 || rq->flags != 0) {
+      set_err(err, err_len, "colour preload mask 0x%x (need 1..255, no flags)", rq->rt_mask);
+      return NULL;
+   }
+   /* Validate every loaded format before any builder state exists. */
+   for (unsigned i = 0; i < NM_META_MAX_RT; i++) {
+      if (!(rq->rt_mask & (1u << i)))
+         continue;
+      struct nm_meta_format fmt;
+      if (!nm_meta_pixel_format_info(rq->rt_formats[i], &fmt) || fmt.cls == NM_META_CLS_BLOCK ||
+          fmt.cls == NM_META_CLS_DEPTH) {
+         set_err(err, err_len, "MTLPixelFormat %u has no colour preload path", rq->rt_formats[i]);
+         return NULL;
+      }
+   }
+   nir_builder b;
+   nir_shader *s = begin_fs(&b, opts, "x9nm_meta_preload_color_mrt");
+   nir_def *coord = frag_texel_coord(&b);
+   unsigned tex = 0;
+   for (unsigned i = 0; i < NM_META_MAX_RT; i++) {
+      if (!(rq->rt_mask & (1u << i)))
+         continue;
+      struct nm_meta_format fmt;
+      nm_meta_pixel_format_info(rq->rt_formats[i], &fmt);
+      const nir_alu_type t = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
+                             : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
+                                                           : nir_type_float32;
+      nir_def *texel = txf(&b, tex, coord, 2, nir_imm_int(&b, 0), t);
+      frag_store(&b, texel, i, FRAG_RESULT_DATA0 + i, 0xf, t);
+      out->rt_bytes[i] = fmt.bytes_per_texel;
+      tex++;
+   }
+   out->rt_mask = rq->rt_mask;
+   out->fragment = true;
+   nir_validate_shader(s, "x9nm meta preload mrt");
+   return s;
+}
+
 /* Preload (LOAD) fragment shaders: the attachment's current contents are texel-fetched at the
  * fragment's pixel and written back unchanged (PanVK preload shader, panvk_vX_cmd_frame_shaders.c). */
 static nir_shader *
@@ -549,6 +593,8 @@ nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_option
               char *err, size_t err_len)
 {
    memset(out, 0, sizeof(*out));
+   if (rq->kind == NM_META_PRELOAD_COLOR_MRT)
+      return build_preload_mrt(rq, opts, out, err, err_len);
    if (rq->kind == NM_META_PRELOAD_COLOR || rq->kind == NM_META_PRELOAD_ZS)
       return build_preload(rq, opts, out, err, err_len);
    const bool buffer_kind = rq->kind == NM_META_FILL_BUFFER || rq->kind == NM_META_COPY_BUFFER;

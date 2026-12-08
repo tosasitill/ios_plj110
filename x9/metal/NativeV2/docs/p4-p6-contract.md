@@ -200,6 +200,11 @@ Meta ABI (all compute, workgroup 64×1×1 for buffers, 8×8×1 for images, refle
   (float for unorm/snorm/float/sRGB, int/uint for integer formats); `dim` is ignored.
   PRELOAD_ZS (8): depth output <- TEXTURE 0 (flag bit 0 = X9NMC_META_FLAG_PRELOAD_DEPTH) and stencil output <- TEXTURE 1
   (flag bit 1 = X9NMC_META_FLAG_PRELOAD_STENCIL); `pixel_format` is 0. The render path consumes them through
+  PRELOAD_COLOR_MRT (9, ABI 2 only): `x9nm_compile_meta_mrt` with `X9nmcMetaKeyMrt { kind; loaded_mask; pixel_format[8]; flags }`.
+  Output i is written for each set bit i of `loaded_mask` (1..255, flags 0); the loaded outputs in ascending order read
+  TEXTURE 0, 1, ... by texel fetch at frag_coord.xy, alu type per format. Outputs not loaded have pixel_format 0 and are not
+  written. Kind 9 is refused by `x9nm_compile_meta` (INVALID_ARGUMENT); the planner uses `Resolver::preload_color_mrt`, and the
+  device calls `X9nmMetaOps.build_preload_mrt`. Kind 7 stays the single-output shader used when only colour 0 loads.
   `Resolver::preload_shader` (planner) and `X9NM_META_KIND_PRELOAD_*` (objc/x9nm.h).
 - grid = ceil(size / workgroup); shaders bound-check.
 
@@ -207,9 +212,11 @@ The Rust device gets binaries through a provider the frontend installs once:
 
 ```c
 typedef struct X9nmMetaBlob { const uint8_t *binary; uint64_t size; X9nmShaderInfo info; } X9nmMetaBlob;
-typedef struct X9nmMetaOps { uint32_t abi; uint32_t reserved; void *ctx;
+typedef struct X9nmMetaKeyMrt { uint32_t kind; uint32_t loaded_mask; uint32_t pixel_format[8]; uint32_t flags; } X9nmMetaKeyMrt;
+typedef struct X9nmMetaOps { uint32_t abi; uint32_t reserved; /* abi == 2 */ void *ctx;
     int32_t (*build)(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out);
-    void (*release)(void *ctx, X9nmMetaBlob *blob); } X9nmMetaOps;
+    void (*release)(void *ctx, X9nmMetaBlob *blob);
+    int32_t (*build_preload_mrt)(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out); /* kind 9; NULL = refused */ } X9nmMetaOps;
 int32_t x9nm_device_set_meta_ops(const X9nmDevice*, const X9nmMetaOps*);
 ```
 Rust caches the resulting shader handles per key. Host tests use a mock provider.

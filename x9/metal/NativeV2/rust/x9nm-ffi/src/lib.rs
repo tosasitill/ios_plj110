@@ -976,7 +976,7 @@ mod objects_tests;
 // shader BOs and the handle tables live in device/pipelines.rs.
 
 /// ABI of X9nmMetaOps (contract section 4).
-pub const X9NM_META_OPS_ABI: u32 = 1;
+pub const X9NM_META_OPS_ABI: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1108,7 +1108,20 @@ pub struct X9nmMetaBlob {
 }
 const _: () = assert!(core::mem::size_of::<X9nmMetaBlob>() == 1360);
 
-/// Meta-shader provider installed once per device (contract section 4).
+/// Key of the multi-output colour preload (kind 9, X9nmcMetaKeyMrt): loaded_mask bit i = colour output i,
+/// pixel_format[i] = its MTLPixelFormat (0 when not loaded).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmMetaKeyMrt {
+    pub kind: u32,
+    pub loaded_mask: u32,
+    pub pixel_format: [u32; 8],
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmMetaKeyMrt>() == 44);
+
+/// Meta-shader provider installed once per device (contract section 4). ABI 2 adds build_preload_mrt, which
+/// builds the multi-output colour preload (kind 9); the other kinds still go through build.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct X9nmMetaOps {
@@ -1117,8 +1130,9 @@ pub struct X9nmMetaOps {
     pub ctx: *mut core::ffi::c_void,
     pub build: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, u32, u32, u32, *mut X9nmMetaBlob) -> i32>,
     pub release: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *mut X9nmMetaBlob)>,
+    pub build_preload_mrt: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *const X9nmMetaKeyMrt, *mut X9nmMetaBlob) -> i32>,
 }
-const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 32);
+const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 40);
 
 /// Compiles a shader binary into a GPU-executable BO. out receives the shader handle.
 #[unsafe(no_mangle)]

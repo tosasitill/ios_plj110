@@ -13,8 +13,8 @@
 
 use super::resources::Bo;
 use super::*;
-use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
-use x9nm_plan::emit::{ComputeShader, GfxShader, RenderPipeline, SysvalSlot};
+use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
+use x9nm_plan::emit::{ComputeShader, GfxShader, PreloadColorKey, RenderPipeline, SysvalSlot};
 use x9nm_plan::pipeline::{self, BlendState, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
 
 /// Resource-table entry the meta shaders read write-images from (contract section 4, binding 1).
@@ -28,6 +28,10 @@ pub const SHADER_MAX_BYTES: u64 = 4 << 20;
 const FAU_CONST_MAX_WORDS: u32 = 1024;
 /// Meta-shader kinds 1..=6 (contract section 4, X9nmcMetaKind).
 const META_KIND_MAX: u32 = 8;
+/// Kind of the multi-output colour preload (X9nmcMetaKeyMrt); it is built only through preload_shader_mrt_locked.
+const META_KIND_PRELOAD_COLOR_MRT: u32 = 9;
+/// Colour outputs of the multi-output preload (render::PRELOAD_MAX_RT).
+const PRELOAD_MAX_RT: usize = 8;
 const SPD_BYTES: u64 = 32;
 
 struct ShaderEntry {
@@ -91,6 +95,8 @@ pub(super) struct PipelineState {
     pipelines: BTreeMap<u64, Pipeline>,
     /// (kind, pixel_format, dim, flags) -> shader handle of the meta provider's build.
     meta_cache: BTreeMap<(u32, u32, u32, u32), u64>,
+    /// (loaded_mask, formats) -> shader handle of the multi-output colour preload (kind 9).
+    meta_mrt_cache: BTreeMap<(u32, [u32; 8]), u64>,
     meta_ops: Option<X9nmMetaOps>,
     /// Shader BOs of destroyed shaders, freed once the gating commit completed.
     deferred: Vec<(u64, Bo)>,
@@ -401,22 +407,56 @@ impl Device {
         let mut blob = X9nmMetaBlob { binary: core::ptr::null(), size: 0, info: X9nmShaderInfo::default() };
         // SAFETY: the provider's contract (contract section 4): ctx from the installed ops, blob is ours.
         let rc = unsafe { build(ops.ctx, kind, pixel_format, dim, flags, &mut blob) };
+        let h = self.install_meta_blob(g, ops.ctx, release, rc, blob, &format!("kind {kind}"))?;
+        g.pipes.meta_cache.insert(key, h);
+        Ok(h)
+    }
+
+    /// The multi-output colour preload (kind 9) for a key: built once per key by the ABI-2 provider callback.
+    pub(super) fn preload_shader_mrt_locked(&self, g: &mut Inner, key: &PreloadColorKey) -> Result<u64> {
+        if key.loaded_mask == 0 || key.loaded_mask >> PRELOAD_MAX_RT != 0 {
+            return Err(Error::new(ERR_INVALID_ARG, "colour preload mask"));
+        }
+        // Outputs that are not loaded carry no format.
+        for i in 0..PRELOAD_MAX_RT {
+            if key.loaded_mask >> i & 1 == 0 && key.formats[i] != 0 {
+                return Err(Error::new(ERR_INVALID_ARG, "colour preload format of an unloaded output"));
+            }
+        }
+        let cache_key = (key.loaded_mask, key.formats);
+        if let Some(h) = g.pipes.meta_mrt_cache.get(&cache_key) {
+            return Ok(*h);
+        }
+        let ops = g.pipes.meta_ops.ok_or_else(|| Error::new(ERR_UNSUPPORTED, "no meta-shader provider installed"))?;
+        let (Some(build), Some(release)) = (ops.build_preload_mrt, ops.release) else {
+            return Err(Error::new(ERR_UNSUPPORTED, "meta provider has no multi-output colour preload"));
+        };
+        let k = X9nmMetaKeyMrt { kind: META_KIND_PRELOAD_COLOR_MRT, loaded_mask: key.loaded_mask, pixel_format: key.formats, flags: 0 };
+        let mut blob = X9nmMetaBlob { binary: core::ptr::null(), size: 0, info: X9nmShaderInfo::default() };
+        // SAFETY: as meta_shader_locked; k lives across the call and the provider copies what it needs.
+        let rc = unsafe { build(ops.ctx, &k, &mut blob) };
+        let h = self.install_meta_blob(g, ops.ctx, release, rc, blob, &format!("colour preload mask {:#x}", key.loaded_mask))?;
+        g.pipes.meta_mrt_cache.insert(cache_key, h);
+        Ok(h)
+    }
+
+    /// Turns a provider's build result into a shader: checks the blob, creates the shader, and releases the blob
+    /// (the provider's to release even when unusable).
+    fn install_meta_blob(&self, g: &mut Inner, ctx: *mut core::ffi::c_void, release: unsafe extern "C" fn(*mut core::ffi::c_void, *mut X9nmMetaBlob), rc: i32, mut blob: X9nmMetaBlob, what: &str) -> Result<u64> {
         if rc != 0 {
-            return Err(Error::new(ERR_BACKEND, format!("meta shader kind {kind}: provider returned {rc}")));
+            return Err(Error::new(ERR_BACKEND, format!("meta shader {what}: provider returned {rc}")));
         }
         if blob.binary.is_null() || blob.size == 0 || blob.size > SHADER_MAX_BYTES {
             // SAFETY: as above; the blob is the provider's to release even when it is unusable.
-            unsafe { release(ops.ctx, &mut blob) };
-            return Err(Error::new(ERR_BACKEND, format!("meta shader kind {kind}: provider returned no binary")));
+            unsafe { release(ctx, &mut blob) };
+            return Err(Error::new(ERR_BACKEND, format!("meta shader {what}: provider returned no binary")));
         }
         // SAFETY: the provider reports blob.size bytes at blob.binary, valid until release.
         let bin = unsafe { core::slice::from_raw_parts(blob.binary, blob.size as usize) };
         let made = self.shader_create_locked(g, bin, &blob.info);
         // SAFETY: as above; release runs once the shader has copied the binary.
-        unsafe { release(ops.ctx, &mut blob) };
-        let h = made?;
-        g.pipes.meta_cache.insert(key, h);
-        Ok(h)
+        unsafe { release(ctx, &mut blob) };
+        made
     }
 
     /// The shader of a compute pipeline handle (Malformed-style error for any other handle).

@@ -38,7 +38,7 @@ fn provider() -> &'static Meta {
 }
 
 fn install(dev: *mut X9nmDevice, m: &'static Meta) {
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (m as *const Meta).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release) };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (m as *const Meta).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
 }
 

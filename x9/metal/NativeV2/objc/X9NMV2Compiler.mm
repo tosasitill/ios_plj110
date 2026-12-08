@@ -361,21 +361,11 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
 // ---------------------------------------------------------------------------------------------
 // Meta shaders for the planner (contract section 4).
 
-static int32_t x9nmv2_meta_build(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out) {
-    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
-    if (!cc || !cc->_compiler || !out) return X9NM_ERR_INVALID_ARG;
-    X9nmcMetaKey key = {kind, pixel_format, dim, flags};
-    X9nmCompileResult *res = new X9nmCompileResult();
-    memset(res, 0, sizeof *res);
-    X9nmcStatus s;
-    {
-        std::lock_guard<std::mutex> g(cc->_compileLock);
-        s = x9nm_compile_meta(cc->_compiler, &key, res);
-    }
+// Publishes a meta compile result to the planner's blob (the binary stays owned by cc until release).
+static int32_t x9nmv2_meta_publish(X9NMV2CompilerContext *cc, X9nmcStatus s, X9nmCompileResult *res, X9nmMetaBlob *out, NSString *name) {
     NSString *why = nil;
     if (s != X9NMC_OK || res->status != X9NMC_OK || !res->binary || !x9nmv2_fill_shader_info(&res->reflection, &out->info, &why)) {
         ++g_cc_meta_failed;
-        NSString *name = [NSString stringWithFormat:@"<meta kind=%u fmt=%u dim=%u flags=%u>", kind, pixel_format, dim, flags];
         x9nmv2_record_failure(name, s != X9NMC_OK ? s : res->status, why ?: x9nmv2_detail(res, s != X9NMC_OK ? s : res->status));
         x9nm_result_free(res);
         delete res;
@@ -389,6 +379,42 @@ static int32_t x9nmv2_meta_build(void *ctx, uint32_t kind, uint32_t pixel_format
     }
     ++g_cc_meta_built;
     return X9NM_OK;
+}
+
+static int32_t x9nmv2_meta_build(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out) {
+    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
+    if (!cc || !cc->_compiler || !out) return X9NM_ERR_INVALID_ARG;
+    X9nmcMetaKey key = {kind, pixel_format, dim, flags};
+    X9nmCompileResult *res = new X9nmCompileResult();
+    memset(res, 0, sizeof *res);
+    X9nmcStatus s;
+    {
+        std::lock_guard<std::mutex> g(cc->_compileLock);
+        s = x9nm_compile_meta(cc->_compiler, &key, res);
+    }
+    NSString *name = [NSString stringWithFormat:@"<meta kind=%u fmt=%u dim=%u flags=%u>", kind, pixel_format, dim, flags];
+    return x9nmv2_meta_publish(cc, s, res, out, name);
+}
+
+// Kind 9: the multi-output colour preload (ABI 2). The key carries one pixel format per colour output.
+static int32_t x9nmv2_meta_build_mrt(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out) {
+    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
+    if (!cc || !cc->_compiler || !key || !out) return X9NM_ERR_INVALID_ARG;
+    X9nmcMetaKeyMrt k;
+    memset(&k, 0, sizeof k);
+    k.kind = key->kind;
+    k.loaded_mask = key->loaded_mask;
+    for (int i = 0; i < 8; ++i) k.pixel_format[i] = key->pixel_format[i];
+    k.flags = key->flags;
+    X9nmCompileResult *res = new X9nmCompileResult();
+    memset(res, 0, sizeof *res);
+    X9nmcStatus s;
+    {
+        std::lock_guard<std::mutex> g(cc->_compileLock);
+        s = x9nm_compile_meta_mrt(cc->_compiler, &k, res);
+    }
+    NSString *name = [NSString stringWithFormat:@"<meta kind=9 loaded=0x%x>", key->loaded_mask];
+    return x9nmv2_meta_publish(cc, s, res, out, name);
 }
 
 static void x9nmv2_meta_release(void *ctx, X9nmMetaBlob *blob) {
@@ -444,6 +470,7 @@ extern "C" void x9nmv2_compiler_attach(id device) {
         cc->_metaOps.ctx = (__bridge void *)cc;   // the context lives as long as the device (associated, retained)
         cc->_metaOps.build = x9nmv2_meta_build;
         cc->_metaOps.release = x9nmv2_meta_release;
+        cc->_metaOps.build_preload_mrt = x9nmv2_meta_build_mrt;
         int32_t r = x9nm_device_set_meta_ops(st->_dev, &cc->_metaOps);
         if (r != X9NM_OK) x9nmv2_log("meta-shader provider refused r=%d %s", r, x9nmv2_last_error(st).UTF8String);
     }

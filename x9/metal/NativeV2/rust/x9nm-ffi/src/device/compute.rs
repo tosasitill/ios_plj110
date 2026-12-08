@@ -152,6 +152,11 @@ impl Resolver for DeviceResolver<'_> {
         Device::fragment_meta_view(self.g, shader).map_err(plan_err)
     }
 
+    fn preload_color_mrt(&mut self, key: &emit::PreloadColorKey) -> std::result::Result<GfxShader, PlanError> {
+        let shader = self.dev.preload_shader_mrt_locked(self.g, key).map_err(plan_err)?;
+        Device::fragment_meta_view(self.g, shader).map_err(plan_err)
+    }
+
     fn props(&self) -> ComputeProps {
         self.dev.compute_props(self.g)
     }

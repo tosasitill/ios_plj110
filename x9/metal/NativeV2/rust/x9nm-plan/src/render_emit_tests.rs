@@ -30,6 +30,7 @@ const PRELOAD_COLOR_SPD: u64 = 0x1_7000;
 /// Bytes of one DRAW descriptor (the frame shader DCD array slot).
 const DRAW_DESC: usize = 128;
 const PRELOAD_ZS_SPD: u64 = 0x1_7100;
+const PRELOAD_MRT_SPD: u64 = 0x1_7200;
 const STENCIL8: u32 = 253;
 
 fn as_bytes<T>(t: &T) -> Vec<u8> {
@@ -204,6 +205,11 @@ impl Resolver for Mock {
     fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
         let (spd_va, texture_count) = if kind == META_PRELOAD_COLOR { (PRELOAD_COLOR_SPD, 1) } else { (PRELOAD_ZS_SPD, 2) };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false })
+    }
+    /// Mock multi-output colour preload: one texture per loaded output.
+    fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
+        let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
         Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false })
     }
     fn props(&self) -> ComputeProps {
@@ -598,16 +604,44 @@ fn load_pass_with_draws_intersects_the_preload() {
     assert_eq!(le32(layer, 16) & 7, u32::from(mode::INTERSECT));
 }
 
+/// LOAD on colour attachment 1 alone: one multi-output preload (mask 0b10) whose DRAW writes only output 1. Its blend
+/// array has one descriptor per colour attachment of the pass, and its one texture is the attachment-1 view.
 #[test]
-fn load_on_a_second_colour_attachment_is_refused() {
+fn load_on_a_second_colour_attachment_is_lowered_as_a_multi_output_preload() {
     let mut p = clear_pass();
     p.depth = Default::default();
     p.color_count = 2;
     p.color[1] = attachment(32, load::LOAD, store::STORE, [0.0; 4]);
-    match run(&pass_cmds(&p)) {
-        Err(PlanError::Unsupported(s)) => assert!(s.contains("preload"), "{s}"),
-        other => panic!("expected refusal, got {:?}", other.err()),
-    }
+    let e = run(&pass_cmds(&p)).expect("LOAD on colour 1 lowers to the multi-output preload");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let rtd = reg64(&frag, sr::RTD_POINTER).unwrap();
+    let layer = &e.upload[(rtd - render::DESC_BYTES - e.upload_base) as usize..][..64];
+    assert_eq!(le32(layer, 16) & 7, u32::from(mode::ALWAYS), "pre_frame_0 preloads every tile");
+    let dcd = le64(layer, 32);
+    let draw = &e.upload[(dcd - e.upload_base) as usize..][..DRAW_DESC];
+    assert_eq!(le64(draw, 26 * 4), PRELOAD_MRT_SPD, "fragment shader is the multi-output preload program");
+    assert_eq!((le32(draw, 4) >> 16) & 0xfff, 0b10, "render target mask: colour 1 only");
+    assert_eq!(le32(draw, 12 * 4) & 0xf, 2, "one blend descriptor per colour attachment of the pass");
+    assert!(holds_texture(&e.upload, e.upload_base, &view(BGRA8, BGRA8, x9nm_image_layout::U_INTERLEAVED_16X16), COLOR_VA + 0x10_0000, false), "preload texture of attachment 1");
+}
+
+#[test]
+fn load_on_colour_0_and_colour_2_writes_only_those_outputs() {
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    p.color_count = 3;
+    p.color[0].load_action = load::LOAD;
+    p.color[1] = attachment(30, load::CLEAR, store::STORE, [0.0; 4]);
+    p.color[2] = attachment(32, load::LOAD, store::STORE, [0.0; 4]);
+    let e = run(&pass_cmds(&p)).expect("two loaded outputs lower to one preload");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let rtd = reg64(&frag, sr::RTD_POINTER).unwrap();
+    let layer = &e.upload[(rtd - render::DESC_BYTES - e.upload_base) as usize..][..64];
+    let dcd = le64(layer, 32);
+    let draw = &e.upload[(dcd - e.upload_base) as usize..][..DRAW_DESC];
+    assert_eq!(le64(draw, 26 * 4), PRELOAD_MRT_SPD);
+    assert_eq!((le32(draw, 4) >> 16) & 0xfff, 0b101, "render target mask: colours 0 and 2");
+    assert_eq!(le32(draw, 12 * 4) & 0xf, 3, "three blend descriptors, the unloaded one off");
 }
 
 #[test]

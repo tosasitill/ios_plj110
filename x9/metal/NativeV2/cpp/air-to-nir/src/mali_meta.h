@@ -27,7 +27,10 @@ enum nm_meta_kind {
    NM_META_DOWNSAMPLE_IMAGE = 6,
    NM_META_PRELOAD_COLOR = 7, /* fragment: colour output 0 <- TEXTURE 0 texel fetch */
    NM_META_PRELOAD_ZS = 8,    /* fragment: depth <- TEXTURE 0, stencil <- TEXTURE 1 (flags) */
+   NM_META_PRELOAD_COLOR_MRT = 9, /* fragment: loaded outputs <- TEXTURE k (k-th loaded output, ascending) */
 };
+
+#define NM_META_MAX_RT 8 /* == X9NMC_META_MAX_RT */
 
 #define NM_META_PRELOAD_DEPTH 1u   /* == X9NMC_META_FLAG_PRELOAD_DEPTH */
 #define NM_META_PRELOAD_STENCIL 2u /* == X9NMC_META_FLAG_PRELOAD_STENCIL */
@@ -50,6 +53,8 @@ struct nm_meta_format {
 
 struct nm_meta_request {
    uint32_t kind, pixel_format, dim, flags;
+   uint32_t rt_mask;                     /* PRELOAD_COLOR_MRT: loaded colour outputs */
+   uint32_t rt_formats[NM_META_MAX_RT];  /* PRELOAD_COLOR_MRT: MTLPixelFormat of each loaded output */
 };
 
 struct nm_meta_layout {
@@ -59,6 +64,8 @@ struct nm_meta_layout {
    uint32_t raw_view_format; /* MTLPixelFormat the planner must use for raw copy views, 0 = typed */
    bool src_texture, src_sampler, dst_image;
    bool src_stencil;  /* PRELOAD_ZS stencil source: TEXTURE 1 */
+   uint32_t rt_mask;  /* PRELOAD_COLOR_MRT: loaded outputs (TEXTURE k = k-th set bit) */
+   uint32_t rt_bytes[NM_META_MAX_RT]; /* PRELOAD_COLOR_MRT: bytes per texel of each loaded output */
    bool fragment;     /* fragment stage (PRELOAD_*), else compute */
 };
 

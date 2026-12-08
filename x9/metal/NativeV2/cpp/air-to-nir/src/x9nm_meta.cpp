@@ -35,22 +35,21 @@ NmAirBinding meta_binding(uint32_t kind, uint32_t metal_index, uint32_t slot, ui
 
 } // namespace
 
-extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result) {
-    if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
-    std::memset(result, 0, sizeof(*result));
+// Shared body of the meta compiles: rq is the NIR request, dim_key the key's dimension (image kinds).
+static X9nmcStatus compile_meta_request(X9nmCompiler *c, const nm_meta_request &rq, uint32_t dim_key,
+                                        X9nmCompileResult *result) {
     x9nmc::stats_note_meta();
     auto finish = [&](X9nmcStatus st, const std::string &msg) {
         if (st != X9NMC_OK) x9nmc::set_error(result, st, msg);
         x9nmc::stats_note_request(st);
         return st;
     };
-    if (!c || !key) return finish(X9NMC_ERR_INVALID_ARGUMENT, "NULL compiler or meta key");
 
     const nm::air::BackendTarget &target = nm::air::mali_v14_target();
-    nm_meta_request rq{key->kind, key->pixel_format, key->dim, key->flags};
     nm_meta_layout lay{};
     char err[256] = {0};
-    const bool preload = key->kind == NM_META_PRELOAD_COLOR || key->kind == NM_META_PRELOAD_ZS;
+    const bool preload = rq.kind == NM_META_PRELOAD_COLOR || rq.kind == NM_META_PRELOAD_ZS || rq.kind == NM_META_PRELOAD_COLOR_MRT;
+    const bool mrt = rq.kind == NM_META_PRELOAD_COLOR_MRT;
     nir_shader *nir = nm_meta_build(&rq, nm::air::target_nir_options(target, preload ? MESA_SHADER_FRAGMENT : MESA_SHADER_COMPUTE), &lay, err, sizeof(err));
     if (!nir) {
         const bool bad_arg = std::strstr(err, "unknown") != nullptr || std::strstr(err, "dim ") != nullptr;
@@ -60,9 +59,20 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
     nm::air::LoweredReflectionMeta meta;
     for (int i = 0; i < 3; ++i) meta.local_size[i] = lay.local_size[i];
     // Preload shaders read 2D textures (their dim key is ignored); compute kinds use the key's dim.
-    const uint32_t dim = preload ? 2u : key->dim;
+    const uint32_t dim = preload ? 2u : dim_key;
     char nm_buf[64];
-    if (lay.src_texture) {
+    if (mrt) {
+        // One TEXTURE per loaded output (ascending); output i is written with all four channels (PanVK fb preload).
+        uint32_t tex = 0;
+        for (uint32_t i = 0; i < NM_META_MAX_RT; ++i) {
+            if (!(lay.rt_mask & (1u << i))) continue;
+            std::snprintf(nm_buf, sizeof(nm_buf), "meta_src_rt%u", i);
+            meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, tex, nm::air::slots::kTextureBase + tex, NM_AIR_ACCESS_READ,
+                                                 dim, lay.rt_bytes[i], nm_buf));
+            meta.output_compmask_by_slot[FRAG_RESULT_DATA0 + i] = 0xf;
+            ++tex;
+        }
+    } else if (lay.src_texture) {
         std::snprintf(nm_buf, sizeof(nm_buf), "meta_src%s", lay.raw_view_format ? "_raw" : "");
         meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, 0, nm::air::slots::kTextureBase + 0, NM_AIR_ACCESS_READ,
                                              dim, lay.bytes_per_texel, nm_buf));
@@ -74,11 +84,11 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
         meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, 1, nm::air::slots::kTextureBase + 1, NM_AIR_ACCESS_READ,
                                              dim, 1, "meta_stencil_src"));
     }
-    if (lay.fragment && lay.src_texture && key->kind == NM_META_PRELOAD_COLOR)
+    if (lay.fragment && lay.src_texture && rq.kind == NM_META_PRELOAD_COLOR)
         meta.output_compmask_by_slot[FRAG_RESULT_DATA0] = 0xf;
-    if (lay.fragment && (key->flags & NM_META_PRELOAD_DEPTH))
+    if (lay.fragment && (rq.flags & NM_META_PRELOAD_DEPTH))
         meta.output_compmask_by_slot[FRAG_RESULT_DEPTH] = 0x1;
-    if (lay.fragment && (key->flags & NM_META_PRELOAD_STENCIL))
+    if (lay.fragment && (rq.flags & NM_META_PRELOAD_STENCIL))
         meta.output_compmask_by_slot[FRAG_RESULT_STENCIL] = 0x1;
     if (lay.dst_image) {
         std::snprintf(nm_buf, sizeof(nm_buf), "meta_dst%s", lay.raw_view_format ? "_raw" : "");
@@ -107,8 +117,45 @@ extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *ke
         x9nm_result_free(result);
         return finish(X9NMC_ERR_OUT_OF_MEMORY, "out of memory exporting meta shader");
     }
-    // Planner hint: raw copy views (MTLPixelFormat of the uint alias) in the warning slot is not used;
-    // the binding name carries "_raw" and type_size = bytes per texel / block.
     result->status = X9NMC_OK;
     return finish(X9NMC_OK, {});
+}
+
+extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result) {
+    if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
+    std::memset(result, 0, sizeof(*result));
+    if (!c || !key) {
+        x9nmc::stats_note_meta();
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "NULL compiler or meta key");
+        x9nmc::stats_note_request(X9NMC_ERR_INVALID_ARGUMENT);
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    }
+    if (key->kind == X9NMC_META_PRELOAD_COLOR_MRT) {
+        x9nmc::stats_note_meta();
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "PRELOAD_COLOR_MRT needs x9nm_compile_meta_mrt");
+        x9nmc::stats_note_request(X9NMC_ERR_INVALID_ARGUMENT);
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    }
+    const nm_meta_request rq{key->kind, key->pixel_format, key->dim, key->flags, 0, {0}};
+    return compile_meta_request(c, rq, key->dim, result);
+}
+
+extern "C" X9nmcStatus x9nm_compile_meta_mrt(X9nmCompiler *c, const X9nmcMetaKeyMrt *key, X9nmCompileResult *result) {
+    if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
+    std::memset(result, 0, sizeof(*result));
+    if (!c || !key) {
+        x9nmc::stats_note_meta();
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "NULL compiler or meta key");
+        x9nmc::stats_note_request(X9NMC_ERR_INVALID_ARGUMENT);
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    }
+    if (key->kind != X9NMC_META_PRELOAD_COLOR_MRT) {
+        x9nmc::stats_note_meta();
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "x9nm_compile_meta_mrt takes PRELOAD_COLOR_MRT only");
+        x9nmc::stats_note_request(X9NMC_ERR_INVALID_ARGUMENT);
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    }
+    nm_meta_request rq{NM_META_PRELOAD_COLOR_MRT, 0, 2, key->flags, key->loaded_mask, {0}};
+    for (uint32_t i = 0; i < NM_META_MAX_RT; ++i) rq.rt_formats[i] = key->pixel_format[i];
+    return compile_meta_request(c, rq, 2, result);
 }

@@ -65,6 +65,16 @@ pub const META_DOWNSAMPLE_IMAGE: u32 = 6;
 /// stencil <- TEXTURE 1 by the PRELOAD_FLAG_* key flags.
 pub const META_PRELOAD_COLOR: u32 = 7;
 pub const META_PRELOAD_ZS: u32 = 8;
+/// LOAD preload of several colour outputs (X9nmcMetaKeyMrt): output i <- the k-th TEXTURE for the k-th loaded bit.
+pub const META_PRELOAD_COLOR_MRT: u32 = 9;
+
+/// Key of a multi-output colour preload shader: the loaded outputs (bit i) and the MTLPixelFormat of each output
+/// (0 for outputs that are not loaded). Mirrors X9nmcMetaKeyMrt; the provider caches by this key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct PreloadColorKey {
+    pub loaded_mask: u32,
+    pub formats: [u32; 8],
+}
 
 /// One GPU buffer range: the address and its size in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -157,6 +167,10 @@ pub trait Resolver {
     /// A LOAD preload fragment shader (META_PRELOAD_COLOR / META_PRELOAD_ZS) as a render stage. Unknown provider: Unsupported.
     fn preload_shader(&mut self, _kind: u32, _pixel_format: u32, _flags: u32) -> Result<GfxShader, PlanError> {
         Err(PlanError::Unsupported("LOAD needs the device resolver (preload shaders)"))
+    }
+    /// The multi-output colour preload shader (META_PRELOAD_COLOR_MRT) of a key. Unknown provider: Unsupported.
+    fn preload_color_mrt(&mut self, _key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
+        Err(PlanError::Unsupported("LOAD of several colour attachments needs the device resolver (preload shaders)"))
     }
     /// A render pipeline's shaders, blend state and attachment formats. Unknown handle: Malformed.
     fn render_pipeline(&mut self, _pipeline: u64) -> Result<RenderPipeline, PlanError> {
@@ -858,21 +872,52 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let mut dcds = vec![0u8; 3 * render::DRAW_DESC_BYTES as usize];
         let mut frames = render::FrameShaders { modes: [0; 3], dcd_pointer: dcd_va };
         let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
-        if needs.color {
-            let plane = pass.color[0].plane.ok_or(PlanError::Malformed("preload of a null colour attachment"))?;
-            let a = p.color[0];
-            let img = self.r.image(a.view)?;
-            let tex = encode_image(self.up, &img, Some((a.level, a.slice)))?;
-            let gfx = self.r.preload_shader(META_PRELOAD_COLOR, plane.format.mtl, 0)?;
-            let (srt, fau, fau_words) = self.preload_tables(&gfx, vec![(0, tex)])?;
-            let blend = pipeline::blend_state(
-                &pipeline::BlendTarget { pixel_format: plane.format.mtl, write_mask: pipeline::mtl::color_write_mask::ALL, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 },
-                Some(&plane.format),
-                0,
-            )?;
-            let bds = self.up.put(&draw_emit::words_bytes(&blend.words), 64)?;
+        if needs.color() {
+            // One blend descriptor per colour attachment of the pass: loaded outputs write all channels, the others
+            // are off (PanVK fill_bds writes every RT; here the unloaded ones are masked out of the DRAW).
+            let mask = needs.color_mask;
+            let mut tex = Vec::new();
+            let mut formats = [0u32; render::PRELOAD_MAX_RT];
+            let mut bds = Vec::with_capacity(16 * pass.color.len());
+            for (i, c) in pass.color.iter().enumerate() {
+                let loaded = mask >> i & 1 == 1;
+                let state = match (loaded, c.plane) {
+                    (true, Some(plane)) => {
+                        let a = p.color[i];
+                        let img = self.r.image(a.view)?;
+                        tex.push((tex.len() as u32, encode_image(self.up, &img, Some((a.level, a.slice)))?));
+                        formats[i] = plane.format.mtl;
+                        let t = pipeline::BlendTarget { pixel_format: plane.format.mtl, write_mask: pipeline::mtl::color_write_mask::ALL, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
+                        pipeline::blend_state(&t, Some(&plane.format), i as u32)?
+                    }
+                    _ => {
+                        let t = pipeline::BlendTarget { pixel_format: 0, write_mask: 0, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
+                        pipeline::blend_state(&t, None, i as u32)?
+                    }
+                };
+                bds.extend_from_slice(&draw_emit::words_bytes(&state.words));
+            }
+            let bds_va = self.up.put(&bds, 64)?;
+            // A pass whose only loaded output is colour 0 keeps the single-output shader (META_PRELOAD_COLOR).
+            let gfx = if mask == 1 {
+                self.r.preload_shader(META_PRELOAD_COLOR, formats[0], 0)?
+            } else {
+                self.r.preload_color_mrt(&PreloadColorKey { loaded_mask: mask, formats })?
+            };
+            let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
             let zsd = self.up.put(&desc::preload_depth_stencil(false, false)?, 64)?;
-            let d = render::preload_draw(&render::PreloadDrawIn { color: true, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: bds })?;
+            let d = render::preload_draw(&render::PreloadDrawIn {
+                color: true,
+                rt_mask: mask,
+                spd: gfx.sh.spd_va,
+                srt,
+                fau,
+                fau_words,
+                tsd,
+                depth_stencil: zsd,
+                blend: bds_va,
+                blend_count: pass.color.len() as u32,
+            })?;
             dcds[slot(render::PRELOAD_COLOR_SLOT)..][..d.len()].copy_from_slice(&d);
             let m = if has_draws { mode::INTERSECT } else { mode::ALWAYS };
             frames.modes[0] = render::fix_frame_mode(m, force_clean);
@@ -895,7 +940,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let gfx = self.r.preload_shader(META_PRELOAD_ZS, 0, flags)?;
             let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
             let zsd = self.up.put(&desc::preload_depth_stencil(needs.depth, needs.stencil)?, 64)?;
-            let d = render::preload_draw(&render::PreloadDrawIn { color: false, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: 0 })?;
+            let d = render::preload_draw(&render::PreloadDrawIn { color: false, rt_mask: 0, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: 0, blend_count: 0 })?;
             dcds[slot(render::PRELOAD_ZS_SLOT)..][..d.len()].copy_from_slice(&d);
             frames.modes[1] = mode::PREPASS_ALWAYS;
         }

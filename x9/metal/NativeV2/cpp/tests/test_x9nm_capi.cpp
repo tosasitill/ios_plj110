@@ -195,6 +195,7 @@ bool test_meta_kinds() {
         {X9NMC_META_PRELOAD_COLOR, 130, 2, 0},           // block-compressed colour format
         {X9NMC_META_PRELOAD_ZS, 0, 2, 0},                // no aspect requested
         {X9NMC_META_PRELOAD_ZS, 0, 2, 4},                // unknown flag bit
+        {X9NMC_META_PRELOAD_COLOR_MRT, 70, 2, 0},        // MRT kind needs x9nm_compile_meta_mrt
         {X9NMC_META_COPY_IMAGE, 70, 5, 0},               // dim 5 does not exist
     };
     for (const X9nmcMetaKey &k : refused) {
@@ -204,6 +205,13 @@ bool test_meta_kinds() {
                     "capi meta: refused key does not compile") && ok;
         x9nm_result_free(&r);
     }
+    // Multi-output preload: loaded outputs 1 and 2 of a three-target pass.
+    const X9nmcMetaKeyMrt mrt_key{X9NMC_META_PRELOAD_COLOR_MRT, 0x6, {0, 70, 53, 0, 0, 0, 0, 0}, 0};
+    X9nmCompileResult mr{};
+    ok = expect(x9nm_compile_meta_mrt(c, &mrt_key, &mr) == X9NMC_OK && mr.binary_size > 0 &&
+                    mr.reflection.stage == X9NMC_STAGE_FRAGMENT,
+                "capi meta: PRELOAD_COLOR_MRT compiles for the fragment stage") && ok;
+    x9nm_result_free(&mr);
     X9nmCompileResult nr{};
     ok = expect(x9nm_compile_meta(c, nullptr, &nr) == X9NMC_ERR_INVALID_ARGUMENT, "capi meta: NULL key") && ok;
     x9nm_result_free(&nr);
