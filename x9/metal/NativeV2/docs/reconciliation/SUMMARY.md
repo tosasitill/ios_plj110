@@ -8,8 +8,8 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | [MTLDevice](MTLDevice.tsv) | `X9NMV2DeviceMethods` | 356 | 10 | 279 | 40 | 47 | 113 | 253 |
 | [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 4 | 68 | 1 | 12 | 15 | 66 |
 | [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 7 | 114 | 3 | 1 | 42 | 76 |
-| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 61 | 185 | 1 | 13 | 154 | 45 |
-| [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `X9NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 82 | 38 |
+| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 61 | 185 | 1 | 13 | 155 | 44 |
+| [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `X9NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 83 | 37 |
 | [MTLParallelRenderCommandEncoder](MTLParallelRenderCommandEncoder.tsv) | `X9NMV2ParallelRenderEncoder` | 14 | 2 | 15 | 1 | 0 | 16 | 0 |
 | [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `X9NMV2ComputeEncoder` | 50 | 27 | 70 | 1 | 6 | 62 | 15 |
 | [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `X9NMV2BlitEncoder` | 33 | 27 | 55 | 1 | 4 | 51 | 9 |
@@ -33,7 +33,7 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | [MTLBinaryArchive](MTLBinaryArchive.tsv) | `X9NMV2BinaryArchive` | 7 | 8 | 14 | 1 | 0 | 15 | 0 |
 | [Reflection](Reflection.tsv) | `X9NMV2TextureReferenceType`, `X9NMV2PointerType`, `X9NMV2ArrayType`, `X9NMV2StructMember`, `X9NMV2StructType`, `X9NMV2Argument`, `X9NMV2RenderPipelineReflection`, `X9NMV2ComputePipelineReflection`, `X9NMV2FunctionConstant` | 78 | 1 | 79 | 0 | 0 | 67 | 12 |
 | [MTLDrawable](MTLDrawable.tsv) | (missing) | 14 | 0 | 14 | 0 | 0 | 0 | 14 |
-| **total** | | 1409 | 244 | 1422 | 129 | 102 | 931 | 722 |
+| **total** | | 1409 | 244 | 1422 | 129 | 102 | 933 | 720 |
 
 100% of rows are classified (`--check` fails otherwise). `n/a`: NativeMetal-internal hooks (`nmV2*`) with no Metal-visible meaning.
 MTLDrawable is not one of the 27 classes; it is listed because it is one of the 8 surfaces the spec requires.

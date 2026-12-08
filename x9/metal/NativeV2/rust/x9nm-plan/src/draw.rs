@@ -234,6 +234,12 @@ pub struct DcdIn {
     /// Depth write or stencil test enabled.
     pub write_zs: bool,
     pub sample_mask: u32,
+    /// Multisampled pass (DCD multisample_enable).
+    pub multisample: bool,
+    /// Alpha-to-coverage pipeline state (DCD alpha_to_coverage; the shader may modify coverage with it).
+    pub alpha_to_coverage: bool,
+    /// Per-sample shading from the fragment reflection (PanVK panvk_vX_cmd_draw.c: evaluate_per_sample).
+    pub evaluate_per_sample: bool,
 }
 
 /// The three DCD flag words (IDVS DCD0..DCD2).
@@ -245,6 +251,12 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
             pixel_kill_operation: pixel_kill::FORCE_LATE,
             zs_update_operation: pixel_kill::FORCE_LATE,
             occlusion_query: i.occlusion,
+            multisample_enable: i.multisample,
+            alpha_to_coverage: i.alpha_to_coverage,
+            evaluate_per_sample: i.evaluate_per_sample,
+            // The reflection does not report coverage writes or discards, so a multisampled draw assumes the
+            // shader may change coverage (PanVK: writes_coverage || can_discard || alpha_to_coverage).
+            shader_modifies_coverage: i.multisample,
             front_face_ccw: i.front_winding == mtl::WINDING_COUNTER_CLOCKWISE,
             cull_front_face: i.polygon && i.cull_mode == mtl::CULL_FRONT,
             cull_back_face: i.polygon && i.cull_mode == mtl::CULL_BACK,

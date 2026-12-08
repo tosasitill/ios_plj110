@@ -28,12 +28,16 @@ enum nm_meta_kind {
    NM_META_PRELOAD_COLOR = 7, /* fragment: colour output 0 <- TEXTURE 0 texel fetch */
    NM_META_PRELOAD_ZS = 8,    /* fragment: depth <- TEXTURE 0, stencil <- TEXTURE 1 (flags) */
    NM_META_PRELOAD_COLOR_MRT = 9, /* fragment: loaded outputs <- TEXTURE k (k-th loaded output, ascending) */
+   NM_META_RESOLVE_COLOR = 10,    /* fragment: colour 0 <- average (sample 0 for integers) of TEXTURE 0's samples */
 };
 
 #define NM_META_MAX_RT 8 /* == X9NMC_META_MAX_RT */
 
 #define NM_META_PRELOAD_DEPTH 1u   /* == X9NMC_META_FLAG_PRELOAD_DEPTH */
 #define NM_META_PRELOAD_STENCIL 2u /* == X9NMC_META_FLAG_PRELOAD_STENCIL */
+#define NM_META_FLAG_SAMPLES_2 4u  /* == X9NMC_META_FLAG_SAMPLES_2 */
+#define NM_META_FLAG_SAMPLES_4 8u  /* == X9NMC_META_FLAG_SAMPLES_4 */
+#define NM_META_FLAG_SAMPLES_MASK 12u
 
 enum nm_meta_cls {
    NM_META_CLS_FLOAT = 0,

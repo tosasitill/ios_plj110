@@ -134,7 +134,7 @@ setStencilResolveTexture:slice:depthPlane:level:	nativemetal	real	P4	no	unverifi
 setSampleCoverage:	nativemetal	real	P4	no	unverified	
 setSampleCoverageInvert:	nativemetal	real	P4	no	unverified	
 setSampleCoverage:invert:	nativemetal	real	P4	no	unverified	
-setSampleMask:	nativemetal	real	P4	no	unverified	
+setSampleMask:	nativemetal	real	P4	yes	unverified	
 setSamplePositions:count:	nativemetal	real	P4	no	unverified	
 setDepthStencilWriteDisabled:	nativemetal	real	P4	no	unverified	
 endPass	x9-only	real	P4	yes	unverified	

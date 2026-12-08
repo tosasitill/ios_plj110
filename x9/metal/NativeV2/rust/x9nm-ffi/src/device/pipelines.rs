@@ -27,7 +27,7 @@ pub const SHADER_MAX_BYTES: u64 = 4 << 20;
 /// Largest FAU constant block accepted (32-bit words).
 const FAU_CONST_MAX_WORDS: u32 = 1024;
 /// Meta-shader kinds 1..=6 (contract section 4, X9nmcMetaKind).
-const META_KIND_MAX: u32 = 8;
+const META_KIND_MAX: u32 = 10;
 /// Kind of the multi-output colour preload (X9nmcMetaKeyMrt); it is built only through preload_shader_mrt_locked.
 const META_KIND_PRELOAD_COLOR_MRT: u32 = 9;
 /// Colour outputs of the multi-output preload (render::PRELOAD_MAX_RT).
@@ -96,7 +96,7 @@ pub(super) struct PipelineState {
     /// (kind, pixel_format, dim, flags) -> shader handle of the meta provider's build.
     meta_cache: BTreeMap<(u32, u32, u32, u32), u64>,
     /// (loaded_mask, formats) -> shader handle of the multi-output colour preload (kind 9).
-    meta_mrt_cache: BTreeMap<(u32, [u32; 8]), u64>,
+    meta_mrt_cache: BTreeMap<(u32, [u32; 8], u32), u64>,
     /// Blend shaders by key (every field but the internal descriptor, and the descriptor).
     #[cfg_attr(not(test), allow(dead_code))] // read by the blend path (pipeline creation, step 3)
     meta_blend_cache: BTreeMap<([u32; 14], u64), u64>,
@@ -297,8 +297,8 @@ impl Device {
         if d.color_count > 8 {
             return Err(Error::new(ERR_INVALID_ARG, "render pipeline: more than 8 colour targets"));
         }
-        if !matches!(d.sample_count, 1 | 2 | 4 | 8) {
-            return Err(Error::new(ERR_INVALID_ARG, "render pipeline: sample count"));
+        if !matches!(d.sample_count, 1 | 2 | 4) {
+            return Err(Error::new(ERR_INVALID_ARG, "render pipeline: sample count (1, 2 and 4 are lowered)"));
         }
         Self::pipes_check_stage(&g, d.vertex_shader, pipeline::stage::VERTEX, "render pipeline vertex")?;
         if d.fragment_shader != 0 {
@@ -421,7 +421,8 @@ impl Device {
 
     /// meta_shader with the device lock held (the emitter calls it during a commit).
     pub(super) fn meta_shader_locked(&self, g: &mut Inner, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> Result<u64> {
-        if kind == 0 || kind > META_KIND_MAX || dim == 0 || dim > 4 {
+        // Kind 9 (several colour outputs) is built only by preload_shader_mrt_locked.
+        if kind == 0 || kind > META_KIND_MAX || kind == META_KIND_PRELOAD_COLOR_MRT || dim == 0 || dim > 4 {
             return Err(Error::new(ERR_INVALID_ARG, "meta shader kind or dimension"));
         }
         let key = (kind, pixel_format, dim, flags);
@@ -451,7 +452,7 @@ impl Device {
                 return Err(Error::new(ERR_INVALID_ARG, "colour preload format of an unloaded output"));
             }
         }
-        let cache_key = (key.loaded_mask, key.formats);
+        let cache_key = (key.loaded_mask, key.formats, key.flags);
         if let Some(h) = g.pipes.meta_mrt_cache.get(&cache_key) {
             return Ok(*h);
         }
@@ -459,7 +460,7 @@ impl Device {
         let (Some(build), Some(release)) = (ops.build_preload_mrt, ops.release) else {
             return Err(Error::new(ERR_UNSUPPORTED, "meta provider has no multi-output colour preload"));
         };
-        let k = X9nmMetaKeyMrt { kind: META_KIND_PRELOAD_COLOR_MRT, loaded_mask: key.loaded_mask, pixel_format: key.formats, flags: 0 };
+        let k = X9nmMetaKeyMrt { kind: META_KIND_PRELOAD_COLOR_MRT, loaded_mask: key.loaded_mask, pixel_format: key.formats, flags: key.flags };
         let mut blob = X9nmMetaBlob { binary: core::ptr::null(), size: 0, info: X9nmShaderInfo::default() };
         // SAFETY: as meta_shader_locked; k lives across the call and the provider copies what it needs.
         let rc = unsafe { build(ops.ctx, &k, &mut blob) };
@@ -616,6 +617,9 @@ impl Device {
             targets: targets[..n].iter().map(|t| (t.format.map_or(0, |f| f.mtl), t.blend)).collect(),
             sample_count: desc.sample_count,
             rasterization_enabled: desc.rasterization_enabled != 0,
+            sample_shading: g.pipes.shaders.get(fragment).is_some_and(|f| f.info.flags & pipeline::refl::SAMPLE_SHADING != 0),
+            alpha_to_coverage: desc.alpha_to_coverage != 0,
+            alpha_to_one: desc.alpha_to_one != 0,
         })
     }
 

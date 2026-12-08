@@ -75,6 +75,8 @@ pub mod refl {
     pub const FTZ_FP16: u32 = 1 << 27;
     /// Fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (cpp/include/x9nm_compiler.h): outputs go through blend_pan.
     pub const BLEND_DESCRIPTORS: u32 = 1 << 29;
+    /// Fragment shader evaluates per sample (X9NMC_REFL_SAMPLE_SHADING).
+    pub const SAMPLE_SHADING: u32 = 1 << 8;
     pub const FTZ_FP32: u32 = 1 << 28;
 }
 

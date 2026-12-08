@@ -244,7 +244,7 @@ extern "C" MTLResourceID x9nmv2_texture_gpu_resource_id(id texture) {
     return s;
 }
 // Mali v14 renders 1x and 4x MSAA natively (Panfrost: 1/2/4/8/16 by arch; 4x is the tested subset).
-- (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 4; }
+- (BOOL)supportsTextureSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
 - (BOOL)areProgrammableSamplePositionsSupported { return NO; }
 // Standard Metal / D3D positions for the supported counts (fractions of a pixel, origin top-left).
 - (void)getDefaultSamplePositions:(MTLSamplePosition *)positions count:(NSUInteger)count {

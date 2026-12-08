@@ -230,7 +230,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let p = self.pass.ok_or(PlanError::Malformed("draw outside a render pass"))?;
         let pin = self.resolve_pass(&p)?;
         let tib: u32 = pin.color.iter().filter_map(|c| c.plane).map(|pl| pl.format.tib_bytes).sum();
-        let tile = render::select_tile(tib, 1, render::TileBudget::UNVERIFIED)?;
+        let tile = render::select_tile(tib, pin.sample_count, render::TileBudget::UNVERIFIED)?;
         // One heap and geometry area serve every draw pass of the batch. Each pass's vertex/tiler work waits for
         // the previous pass's fragment job (fragment-done counter) before its first draw, so the memory is free.
         let heap = match self.heap {
@@ -385,12 +385,18 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if !pipe.rasterization_enabled {
             return Err(PlanError::Unsupported("rasterization-disabled draw (no fragment job) is not lowered"));
         }
-        if pipe.sample_count != 1 {
-            return Err(PlanError::Unsupported("multisampled draw (MSAA) is not lowered"));
-        }
         let vp = self.viewport.ok_or(PlanError::Malformed("draw without a viewport"))?;
         self.pass_draw_state()?;
         let pd = self.pass_draw.as_ref().ok_or(PlanError::Malformed("pass draw state"))?;
+        // The pipeline's sample count is the pass's (Metal validation); the pass's count is lowered by render::sample_pattern_of.
+        let sc = pd.pin.sample_count;
+        if pipe.sample_count.max(1) != sc {
+            return Err(PlanError::Malformed("pipeline sample count differs from the render pass"));
+        }
+        render::sample_pattern_of(sc)?;
+        if sc > 1 && pipe.alpha_to_one {
+            return Err(PlanError::Unsupported("alpha-to-one in a multisampled draw is not lowered"));
+        }
         let (width, height, tiler, colors) = (pd.pin.width, pd.pin.height, pd.tiler, pd.pin.color.clone());
         let has_depth = pd.pin.depth.is_some();
 
@@ -553,7 +559,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
             occlusion,
             rt_written,
             write_zs: ds.depth_write || ds.stencil_enabled,
-            sample_mask: 0xffff,
+            sample_mask: self.sample_mask,
+            multisample: sc > 1,
+            alpha_to_coverage: pipe.alpha_to_coverage,
+            evaluate_per_sample: pipe.sample_shading && sc > 1,
         })?;
 
         let regs = dr::IdvsRegs {

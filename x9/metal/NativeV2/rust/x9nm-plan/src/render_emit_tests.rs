@@ -32,6 +32,7 @@ const PRELOAD_COLOR_SPD: u64 = 0x1_7000;
 const DRAW_DESC: usize = 128;
 const PRELOAD_ZS_SPD: u64 = 0x1_7100;
 const PRELOAD_MRT_SPD: u64 = 0x1_7200;
+const RESOLVE_SPD: u64 = 0x1_7300;
 const STENCIL8: u32 = 253;
 
 fn as_bytes<T>(t: &T) -> Vec<u8> {
@@ -106,8 +107,8 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
     let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     vec![
-        (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true }),
-        (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true }),
+        (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
+        (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
     ]
 }
 
@@ -134,7 +135,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         VaryingAttr { index: 2, format: 56, offset: 16 },
     ];
     let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1 }];
-    let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true };
+    let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false };
     // Pipeline 15: a MIN blend (a blend shader, PanVK blend_needs_shader) on the BGRA8 target, its fragment compiled with
     // X9NMC_FLAG_BLEND_DESCRIPTORS; the blend shader's code is at 0x1_2000.
     let bgra = targets[0].0;
@@ -152,7 +153,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let min_state = pipeline::with_blend_shader(&pipeline::blend_state(&min, crate::formats::lookup(bgra), 0).unwrap(), 0x1_2000).unwrap();
     let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, varyings: Vec::new() };
     vec![
-        (15, RenderPipeline { vertex: varying.clone(), fragment: Some(shader_fs), targets: vec![(bgra, min_state)], sample_count: 1, rasterization_enabled: true }),
+        (15, RenderPipeline { vertex: varying.clone(), fragment: Some(shader_fs), targets: vec![(bgra, min_state)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
         (11, pipe(varying.clone(), fragment())),
         (12, pipe(sysvals, fragment())),
         (13, pipe(varying.clone(), ld_var(linked))),
@@ -238,7 +239,11 @@ impl Resolver for Mock {
     }
     /// Mock preload shaders: the colour one reads one texture, the depth/stencil one two (texture 0 depth, 1 stencil).
     fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
-        let (spd_va, texture_count) = if kind == META_PRELOAD_COLOR { (PRELOAD_COLOR_SPD, 1) } else { (PRELOAD_ZS_SPD, 2) };
+        let (spd_va, texture_count) = match kind {
+            META_PRELOAD_COLOR => (PRELOAD_COLOR_SPD, 1),
+            META_RESOLVE_COLOR => (RESOLVE_SPD, 1),
+            _ => (PRELOAD_ZS_SPD, 2),
+        };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
         Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() })
     }
@@ -328,6 +333,7 @@ fn frame(pipe: u64, pass: X9nmRenderPassPayload, body: Vec<(u16, Vec<u8>)>) -> V
         (x9nm_opcode::SET_RASTER, as_bytes(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode: 0, depth_clip_mode: 0 })),
         (x9nm_opcode::SET_DEPTH_STENCIL_STATE, as_bytes(&X9nmDepthStencilPayload { state: 6, front_ref: 0, back_ref: 0 })),
         (x9nm_opcode::SET_BLEND_COLOR, as_bytes(&X9nmBlendColorPayload { rgba: [0.0; 4] })),
+        (x9nm_opcode::SET_SAMPLE_MASK, as_bytes(&X9nmSampleMaskPayload { mask: 0xf })),
         (x9nm_opcode::SET_DEPTH_BIAS, as_bytes(&X9nmDepthBiasPayload::default())),
         (x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, index: 0, resource: tok(7), ..Default::default() })),
         (x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::FRAGMENT, kind: x9nm_bind_kind::TEXTURE, index: 0, handle: 30, ..Default::default() })),
@@ -388,12 +394,12 @@ fn triangle_draw_runs_idvs_and_the_fragment_job_after_tiling() {
     assert_eq!(written(vt, idvs_sr::INSTANCE_COUNT), Some(1));
     assert_eq!(written(vt, idvs_sr::VERTEX_OFFSET), Some(0));
 
-    // Viewport, DCD and blend registers decode to the same encoders' values.
+    // Viewport, DCD and blend registers decode to the same encoders' values. The batch's SET_SAMPLE_MASK 0xf is the DCD sample mask.
     let vr = dr::viewport_regs(&dr::ViewportState { x: 0.0, y: 0.0, width: 64.0, height: 48.0, znear: 0.0, zfar: 1.0 }, [0, 0, 64, 48]).unwrap();
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_HIGH), Some(vr.viewport_high));
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_LOW), Some(vr.viewport_low));
     assert_eq!(reg64(vt, idvs_sr::SCISSOR_BOX), Some(vr.scissor));
-    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_written: 1, write_zs: false, sample_mask: 0xffff }).unwrap();
+    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_written: 1, write_zs: false, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
     assert_eq!([written(vt, 57), written(vt, 58), written(vt, 59)], dcd.map(|w| Some(u64::from(w))));
     assert_eq!(written(vt, idvs_sr::BLEND_DESC).map(|v| v & 0x3f), Some(1), "one colour slot in the blend count");
     assert!(reg64(vt, idvs_sr::ZSD).unwrap_or(0) != 0, "depth/stencil descriptor address");
@@ -699,9 +705,10 @@ fn load_on_colour_0_and_colour_2_writes_only_those_outputs() {
 
 #[test]
 fn msaa_and_store_and_resolve_are_refused() {
+    // Single-sample views in a 4x pass: the attachment sample counts disagree (multisample passes are in the tests below).
     let mut p = clear_pass();
     p.sample_count = 4;
-    assert!(matches!(run(&pass_cmds(&p)), Err(PlanError::Unsupported(_))));
+    assert!(matches!(run(&pass_cmds(&p)), Err(PlanError::Malformed(_))));
     let mut p = clear_pass();
     p.color[0].store_action = store::STORE_AND_MULTISAMPLE_RESOLVE;
     assert!(matches!(run(&pass_cmds(&p)), Err(PlanError::Unsupported(_))));
@@ -1082,4 +1089,113 @@ fn line_draws_set_line_width_and_triangle_draws_do_not() {
     assert_eq!(written(strip.stream.words(), idvs_sr::LINE_WIDTH), Some(u64::from(dr::LINE_WIDTH_ONE)));
     let tris = run(&frame(5, clear_pass(), vec![direct(3, 3)])).unwrap();
     assert_eq!(written(tris.stream.words(), idvs_sr::LINE_WIDTH), None);
+}
+
+/// Runs a pass whose colour and depth views (30, 31) have `samples` samples.
+fn ms_run(p: &X9nmRenderPassPayload, samples: u32) -> Result<Emitted, PlanError> {
+    let bytes = batch(&pass_cmds(p));
+    let view_ = BatchView::parse(&bytes)?;
+    let mut m = Mock::new();
+    for (id, iv) in m.images.iter_mut() {
+        if *id == 30 || *id == 31 {
+            iv.desc.texture.samples = samples;
+        }
+    }
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    emit_with(&view_, &mut m, &mut up)
+}
+
+#[test]
+fn multisampled_pass_stores_every_sample_with_the_pattern_and_lut() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    let e = ms_run(&p, 4).unwrap();
+    let w = e.fragment.as_ref().unwrap().words().to_vec();
+    // Four samples, rotated 4x grid; the tile holds 16 samples per pixel (4 B x 4 samples: 8192 >> 4 = 512 and
+    // z 4096 >> 4 = 256), so the tile is 256 px and the colour allocation is 16 B x 256 px.
+    let mut want = [0u32; 16];
+    FragmentFlags1 { sample_count: 4, sample_pattern: crate::mali_v14::enums::sample_pattern::ROTATED_4X_GRID, effective_tile_size: 256, render_target_count: 1, color_buffer_allocation: 4096, ..Default::default() }
+        .pack_into(&mut want)
+        .unwrap();
+    assert_eq!(written(&w, sr::FLAGS_1), Some(u64::from(want[0])));
+    // The colour attachment writes back LAYERED (every sample stored): writeback_msaa is bits 44..46 of the RT.
+    let rtd = written_pair(&w, sr::RTD_POINTER);
+    let rt = &e.upload[(rtd - UP_BASE) as usize..][..64];
+    assert_eq!((le32(rt, 4) >> 12) & 3, msaa::LAYERED);
+    // SAMPLE_POSITION_ARRAY_POINTER: the rotated 4x block of the LUT uploaded with the pass (two positions shown).
+    let spp = written_pair(&w, sr::SAMPLE_POSITION_ARRAY_POINTER);
+    assert_eq!(&e.upload[(spp - UP_BASE) as usize..][..8], &[96, 0, 32, 0, 224, 0, 96, 0]);
+}
+
+#[test]
+fn multisample_resolve_writes_the_resolve_view_with_average() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].store_action = store::MULTISAMPLE_RESOLVE;
+    p.color[0].resolve_view = 32;
+    let e = ms_run(&p, 4).unwrap();
+    let w = e.fragment.as_ref().unwrap().words().to_vec();
+    let rtd = written_pair(&w, sr::RTD_POINTER);
+    let rt = &e.upload[(rtd - UP_BASE) as usize..][..64];
+    assert_eq!((le32(rt, 4) >> 12) & 3, msaa::AVERAGE, "MultisampleResolve averages the samples at writeback");
+}
+
+#[test]
+fn multisample_refusals_are_unsupported_or_malformed() {
+    let mut p = clear_pass();
+    p.sample_count = 8;
+    assert!(matches!(ms_run(&p, 8), Err(PlanError::Unsupported(_))), "8x is refused");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].store_action = store::STORE_AND_MULTISAMPLE_RESOLVE;
+    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "StoreAndMultisampleResolve");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].load_action = load::LOAD;
+    assert!(ms_run(&p, 4).is_ok(), "colour LOAD in a multisampled pass is preloaded per sample");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].store_action = store::MULTISAMPLE_RESOLVE;
+    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "MultisampleResolve without a resolve view");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.depth.store_action = store::MULTISAMPLE_RESOLVE;
+    p.depth.resolve_view = 32;
+    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "depth MultisampleResolve");
+    let mut p = clear_pass();
+    p.color[0].store_action = store::MULTISAMPLE_RESOLVE;
+    p.color[0].resolve_view = 32;
+    assert!(matches!(ms_run(&p, 1), Err(PlanError::Unsupported(_))), "resolve view on a single-sample pass");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    assert!(matches!(run(&pass_cmds(&p)), Err(PlanError::Malformed(_))), "single-sample views in a 4x pass");
+}
+
+#[test]
+fn store_and_multisample_resolve_runs_a_resolve_job_after_the_store() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].store_action = store::STORE_AND_MULTISAMPLE_RESOLVE;
+    p.color[0].resolve_view = 32;
+    let e = ms_run(&p, 4).unwrap();
+    let words = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    let jobs = words.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count();
+    assert_eq!(jobs, 2, "the store job, then the resolve job");
+    // The resolve job's pre-frame DRAW names the RESOLVE_COLOR program.
+    assert!(e.upload.windows(8).any(|w| w == RESOLVE_SPD.to_le_bytes()), "RESOLVE_COLOR program in the frame DCD");
+    // Refused: StoreAndMultisampleResolve without a resolve view, and on a colour attachment after the first.
+    let mut no_view = p.clone();
+    no_view.color[0].resolve_view = 0;
+    assert!(matches!(ms_run(&no_view, 4), Err(PlanError::Unsupported(_))));
+}
+
+#[test]
+fn multisample_colour_load_is_preloaded_per_sample() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].load_action = load::LOAD;
+    let e = ms_run(&p, 4).unwrap();
+    assert!(e.upload.windows(8).any(|w| w == PRELOAD_COLOR_SPD.to_le_bytes()), "colour preload program in the frame DCD");
+    let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
+    assert_eq!(frag.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count(), 1);
 }

@@ -51,6 +51,7 @@ pub mod x9nm_opcode {
     pub const DRAW_INDEXED_INDIRECT: u16 = 53;
     pub const SET_DEPTH_BIAS: u16 = 54;
     pub const SET_VISIBILITY_RESULT: u16 = 55;
+    pub const SET_SAMPLE_MASK: u16 = 56;
     pub const PRESENT_DRAWABLE: u16 = 60;
 }
 
@@ -451,6 +452,15 @@ const _: () = assert!(core::mem::align_of::<X9nmBlendColorPayload>() == 4);
 const _: () = assert!(core::mem::offset_of!(X9nmBlendColorPayload, rgba) == 0);
 
 #[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmSampleMaskPayload {
+    pub mask: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmSampleMaskPayload>() == 4);
+const _: () = assert!(core::mem::align_of::<X9nmSampleMaskPayload>() == 4);
+const _: () = assert!(core::mem::offset_of!(X9nmSampleMaskPayload, mask) == 0);
+
+#[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct X9nmBindPayload {
     pub stage: u32,
@@ -746,6 +756,8 @@ pub const COMMAND_BATCH_LAYOUT: &[(&str, &str, usize)] = &[
     ("X9nmDepthStencilPayload", "back_ref", core::mem::offset_of!(X9nmDepthStencilPayload, back_ref)),
     ("X9nmBlendColorPayload", "", core::mem::size_of::<X9nmBlendColorPayload>()),
     ("X9nmBlendColorPayload", "rgba", core::mem::offset_of!(X9nmBlendColorPayload, rgba)),
+    ("X9nmSampleMaskPayload", "", core::mem::size_of::<X9nmSampleMaskPayload>()),
+    ("X9nmSampleMaskPayload", "mask", core::mem::offset_of!(X9nmSampleMaskPayload, mask)),
     ("X9nmBindPayload", "", core::mem::size_of::<X9nmBindPayload>()),
     ("X9nmBindPayload", "stage", core::mem::offset_of!(X9nmBindPayload, stage)),
     ("X9nmBindPayload", "kind", core::mem::offset_of!(X9nmBindPayload, kind)),

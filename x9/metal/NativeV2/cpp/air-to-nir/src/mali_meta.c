@@ -463,6 +463,55 @@ begin_fs(nir_builder *b, const nir_shader_compiler_options *opts, const char *na
    return b->shader;
 }
 
+/* Multisample texel fetch of sample `sample_index` (nir_texop_txf_ms; Mesa pan_fb_nir.c load of a multisampled image). */
+static nir_def *
+txf_ms(nir_builder *b, unsigned index, nir_def *coord, nir_def *sample_index, nir_alu_type type)
+{
+   nir_tex_instr *tex = nir_tex_instr_create(b->shader, 3);
+   tex->op = nir_texop_txf_ms;
+   tex->sampler_dim = GLSL_SAMPLER_DIM_MS;
+   tex->is_array = false;
+   tex->dest_type = type;
+   tex->coord_components = (uint8_t)coord->num_components;
+   tex->src[0] = nir_tex_src_for_ssa(nir_tex_src_texture_handle, tex_handle(b, index));
+   tex->src[1] = nir_tex_src_for_ssa(nir_tex_src_coord, coord);
+   tex->src[2] = nir_tex_src_for_ssa(nir_tex_src_ms_index, sample_index);
+   nir_def_init(&tex->instr, &tex->def, 4, 32);
+   nir_builder_instr_insert(b, &tex->instr);
+   return &tex->def;
+}
+
+/* Per-sample shading (pan_fb_nir.c build_sample_id): the shader runs for every sample and reads its id. */
+static nir_def *
+frag_sample_id(nir_builder *b)
+{
+   b->shader->info.fs.uses_sample_shading = true;
+   return nir_load_sample_id(b);
+}
+
+/* Source sample count of a preload or resolve key: 1 without a SAMPLES flag, 0 for an invalid flag set. */
+static unsigned
+meta_samples(uint32_t flags)
+{
+   if ((flags & ~NM_META_FLAG_SAMPLES_MASK) != 0)
+      return 0;
+   switch (flags & NM_META_FLAG_SAMPLES_MASK) {
+   case 0: return 1;
+   case NM_META_FLAG_SAMPLES_2: return 2;
+   case NM_META_FLAG_SAMPLES_4: return 4;
+   default: return 0;
+   }
+}
+
+/* One texel of TEXTURE index at the fragment's pixel: single-sample txf, or txf_ms at the sample being shaded. */
+static nir_def *
+src_texel(nir_builder *b, unsigned index, nir_def *coord, unsigned samples, nir_alu_type t)
+{
+   if (samples == 1)
+      return txf(b, index, coord, 2, nir_imm_int(b, 0), t);
+   return txf_ms(b, index, coord, frag_sample_id(b), t);
+}
+
 /* frag_coord.xy as integer texel coordinates (pixel centres truncate to the pixel). */
 static nir_def *
 frag_texel_coord(nir_builder *b)
@@ -488,8 +537,9 @@ static nir_shader *
 build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
                   char *err, size_t err_len)
 {
-   if (rq->rt_mask == 0 || (rq->rt_mask >> NM_META_MAX_RT) != 0 || rq->flags != 0) {
-      set_err(err, err_len, "colour preload mask 0x%x (need 1..255, no flags)", rq->rt_mask);
+   const unsigned samples = meta_samples(rq->flags);
+   if (rq->rt_mask == 0 || (rq->rt_mask >> NM_META_MAX_RT) != 0 || samples == 0) {
+      set_err(err, err_len, "colour preload mask 0x%x (need 1..255, sample flags only)", rq->rt_mask);
       return NULL;
    }
    /* Validate every loaded format before any builder state exists. */
@@ -515,7 +565,7 @@ build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_op
       const nir_alu_type t = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
                              : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
                                                            : nir_type_float32;
-      nir_def *texel = txf(&b, tex, coord, 2, nir_imm_int(&b, 0), t);
+      nir_def *texel = src_texel(&b, tex, coord, samples, t);
       frag_store(&b, texel, i, FRAG_RESULT_DATA0 + i, 0xf, t);
       out->rt_bytes[i] = fmt.bytes_per_texel;
       tex++;
@@ -523,6 +573,46 @@ build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_op
    out->rt_mask = rq->rt_mask;
    out->fragment = true;
    nir_validate_shader(s, "x9nm meta preload mrt");
+   return s;
+}
+
+/* RESOLVE_COLOR: colour output 0 <- the samples of TEXTURE 0 at the pixel. Float and sRGB formats average the samples
+ * (pan_fb_nir.c combine_samples: sum, then divide by the count); integer formats take sample 0 (Metal). */
+static nir_shader *
+build_resolve_color(const struct nm_meta_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
+                    char *err, size_t err_len)
+{
+   const unsigned samples = meta_samples(rq->flags);
+   if (samples < 2) {
+      set_err(err, err_len, "resolve sample flags 0x%x (need 2 or 4 samples)", rq->flags);
+      return NULL;
+   }
+   struct nm_meta_format fmt;
+   if (!nm_meta_pixel_format_info(rq->pixel_format, &fmt) || fmt.cls == NM_META_CLS_BLOCK || fmt.cls == NM_META_CLS_DEPTH) {
+      set_err(err, err_len, "MTLPixelFormat %u has no colour resolve path", rq->pixel_format);
+      return NULL;
+   }
+   const bool integer = fmt.cls == NM_META_CLS_SINT || fmt.cls == NM_META_CLS_UINT;
+   const nir_alu_type t = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
+                          : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
+                                                        : nir_type_float32;
+   nir_builder b;
+   nir_shader *s = begin_fs(&b, opts, "x9nm_meta_resolve_color");
+   nir_def *coord = frag_texel_coord(&b);
+   nir_def *value;
+   if (integer) {
+      value = txf_ms(&b, 0, coord, nir_imm_int(&b, 0), t);
+   } else {
+      nir_def *sum = txf_ms(&b, 0, coord, nir_imm_int(&b, 0), t);
+      for (unsigned i = 1; i < samples; i++)
+         sum = nir_fadd(&b, sum, txf_ms(&b, 0, coord, nir_imm_int(&b, i), t));
+      value = nir_fdiv_imm(&b, sum, samples);
+   }
+   frag_store(&b, value, 0, FRAG_RESULT_DATA0, 0xf, t);
+   out->src_texture = true;
+   out->bytes_per_texel = fmt.bytes_per_texel;
+   out->fragment = true;
+   nir_validate_shader(s, "x9nm meta resolve");
    return s;
 }
 
@@ -536,7 +626,8 @@ build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_option
    nir_shader *s;
    if (rq->kind == NM_META_PRELOAD_COLOR) {
       struct nm_meta_format fmt;
-      if (rq->flags != 0) {
+      const unsigned samples = meta_samples(rq->flags);
+      if (samples == 0) {
          set_err(err, err_len, "unknown meta flags 0x%x", rq->flags);
          return NULL;
       }
@@ -549,7 +640,7 @@ build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_option
                              : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
                                                            : nir_type_float32;
       s = begin_fs(&b, opts, "x9nm_meta_preload_color");
-      nir_def *texel = txf(&b, 0, frag_texel_coord(&b), 2, nir_imm_int(&b, 0), t);
+      nir_def *texel = src_texel(&b, 0, frag_texel_coord(&b), samples, t);
       frag_store(&b, texel, 0, FRAG_RESULT_DATA0, 0xf, t);
       out->src_texture = true;
       out->bytes_per_texel = fmt.bytes_per_texel;
@@ -778,6 +869,8 @@ nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_option
               char *err, size_t err_len)
 {
    memset(out, 0, sizeof(*out));
+   if (rq->kind == NM_META_RESOLVE_COLOR)
+      return build_resolve_color(rq, opts, out, err, err_len);
    if (rq->kind == NM_META_PRELOAD_COLOR_MRT)
       return build_preload_mrt(rq, opts, out, err, err_len);
    if (rq->kind == NM_META_PRELOAD_COLOR || rq->kind == NM_META_PRELOAD_ZS)

@@ -109,7 +109,7 @@ setStencilResolveTexture:slice:depthPlane:level:	nativemetal	real	P4	no	unverifi
 setSampleCoverage:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
 setSampleCoverageInvert:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
 setSampleCoverage:invert:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
-setSampleMask:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setSampleMask:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setSamplePositions:count:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
 setDepthStencilWriteDisabled:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
 forwardingTargetForSelector:	x9-only	real	P4	yes	unverified	records into a child recorder; spliced by the parallel encoder

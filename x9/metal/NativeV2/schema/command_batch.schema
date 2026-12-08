@@ -61,6 +61,7 @@
         "DRAW_INDEXED_INDIRECT": 53,
         "SET_DEPTH_BIAS": 54,
         "SET_VISIBILITY_RESULT": 55,
+        "SET_SAMPLE_MASK": 56,
         "PRESENT_DRAWABLE": 60
       }
     },
@@ -763,6 +764,17 @@
         {
           "name": "rgba",
           "type": "f32[4]",
+          "offset": 0
+        }
+      ]
+    },
+    "X9nmSampleMaskPayload": {
+      "size": 4,
+      "align": 4,
+      "fields": [
+        {
+          "name": "mask",
+          "type": "u32",
           "offset": 0
         }
       ]

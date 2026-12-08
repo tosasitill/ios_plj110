@@ -579,7 +579,8 @@ fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: 
                 let ptr = base_va + l.offset + u64::from(layer) * g.tex.array_stride;
                 (ptr, if g.samples > 1 { l.surface_stride } else { 0 })
             };
-            let size = l.surface_stride * u64::from(l.depth);
+            // A multisample plane covers every sample (the per-sample stride times the sample count).
+            let size = l.surface_stride * u64::from(l.depth) * u64::from(g.samples.max(1));
             let plane = GenericPlane {
                 clump_ordering: g.clump_ordering,
                 clump_format: g.clump_format,

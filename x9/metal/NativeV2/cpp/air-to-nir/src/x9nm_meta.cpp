@@ -48,7 +48,8 @@ static X9nmcStatus compile_meta_request(X9nmCompiler *c, const nm_meta_request &
     const nm::air::BackendTarget &target = nm::air::mali_v14_target();
     nm_meta_layout lay{};
     char err[256] = {0};
-    const bool preload = rq.kind == NM_META_PRELOAD_COLOR || rq.kind == NM_META_PRELOAD_ZS || rq.kind == NM_META_PRELOAD_COLOR_MRT;
+    const bool preload = rq.kind == NM_META_PRELOAD_COLOR || rq.kind == NM_META_PRELOAD_ZS || rq.kind == NM_META_PRELOAD_COLOR_MRT ||
+                         rq.kind == NM_META_RESOLVE_COLOR;
     const bool mrt = rq.kind == NM_META_PRELOAD_COLOR_MRT;
     nir_shader *nir = nm_meta_build(&rq, nm::air::target_nir_options(target, preload ? MESA_SHADER_FRAGMENT : MESA_SHADER_COMPUTE), &lay, err, sizeof(err));
     if (!nir) {
@@ -84,7 +85,7 @@ static X9nmcStatus compile_meta_request(X9nmCompiler *c, const nm_meta_request &
         meta.bindings.push_back(meta_binding(NM_AIR_BIND_TEXTURE, 1, nm::air::slots::kTextureBase + 1, NM_AIR_ACCESS_READ,
                                              dim, 1, "meta_stencil_src"));
     }
-    if (lay.fragment && lay.src_texture && rq.kind == NM_META_PRELOAD_COLOR)
+    if (lay.fragment && lay.src_texture && (rq.kind == NM_META_PRELOAD_COLOR || rq.kind == NM_META_RESOLVE_COLOR))
         meta.output_compmask_by_slot[FRAG_RESULT_DATA0] = 0xf;
     if (lay.fragment && (rq.flags & NM_META_PRELOAD_DEPTH))
         meta.output_compmask_by_slot[FRAG_RESULT_DEPTH] = 0x1;

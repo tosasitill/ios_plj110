@@ -566,6 +566,11 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     X9nmBlendColorPayload p = {{r, g, b, a}};
     [self push:X9NM_OPCODE_SET_BLEND_COLOR payload:&p bytes:sizeof p];
 }
+// sampleMask: the DCD sample mask of the draws that follow (the planner keeps 16 bits; 0xffff is all samples).
+- (void)setSampleMask:(NSUInteger)mask {
+    X9nmSampleMaskPayload p = {(uint32_t)mask};
+    [self push:X9NM_OPCODE_SET_SAMPLE_MASK payload:&p bytes:sizeof p];
+}
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
     X9nmVisibilityPayload p;
     memset(&p, 0, sizeof p);

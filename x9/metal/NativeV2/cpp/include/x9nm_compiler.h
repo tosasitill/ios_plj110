@@ -432,12 +432,21 @@ typedef enum X9nmcMetaKind {
      * Output i is written for each set bit i of loaded_mask; the loaded outputs in ascending order read
      * TEXTURE 0, 1, ... (texel fetch at frag_coord.xy, alu type from each pixel format). */
     X9NMC_META_PRELOAD_COLOR_MRT    = 9,
+    /* MultisampleResolve after StoreAndMultisampleResolve (PanVK resolve; Mesa pan_fb_nir.c combine_samples): the
+     * fragment writes colour output 0 from TEXTURE 0, a multisampled texture of the key's pixel_format whose sample
+     * count is in the SAMPLES flags (2 or 4). Float and sRGB formats average the samples (sum / N); integer formats
+     * take sample 0 (Metal). Texel fetch at frag_coord.xy, no per-sample shading. */
+    X9NMC_META_RESOLVE_COLOR        = 10,
 } X9nmcMetaKind;
 #define X9NMC_META_MAX_RT 8
 enum X9nmcMetaFlags {
     X9NMC_META_FLAG_NONE = 0,
     X9NMC_META_FLAG_PRELOAD_DEPTH = 1,   /* PRELOAD_ZS: write depth from TEXTURE 0 */
     X9NMC_META_FLAG_PRELOAD_STENCIL = 2, /* PRELOAD_ZS: write stencil from TEXTURE 1 */
+    /* Source sample count of a multisampled TEXTURE 0 (PRELOAD_COLOR, PRELOAD_COLOR_MRT, RESOLVE_COLOR). Neither bit set:
+     * single-sample. Multisampled preloads fetch each sample (txf_ms at the sample id) and shade per sample. */
+    X9NMC_META_FLAG_SAMPLES_2 = 4,
+    X9NMC_META_FLAG_SAMPLES_4 = 8,
 };
 typedef struct X9nmcMetaKey {
     uint32_t kind;          /* X9nmcMetaKind */

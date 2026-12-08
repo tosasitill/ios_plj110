@@ -60,7 +60,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Render-stage system values other than the draw sysvals (first vertex, base vertex, base instance, is-indexed on the
   vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
 - Render-stage TLS and WLS.
-- Depth-only pipelines (no fragment stage), rasterization-disabled draws, multisampled draws (sample_count > 1),
+- Depth-only pipelines (no fragment stage), rasterization-disabled draws,
   indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and blend targets that need
   a blend shader (or take a non-uniform blend constant) while the fragment shader was not compiled with
   X9NMC_FLAG_BLEND_DESCRIPTORS (see "Blend shaders" below). Line primitives and triangle fill mode Lines are lowered
@@ -68,8 +68,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
 - Pipeline colour formats that differ from the pass attachments.
-- Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
-  (single-sample MultisampleResolve is an identity write-back).
+- Sample counts above 4 (see "Multisampling"), LOAD of depth or stencil in a multisampled pass, StoreAndMultisampleResolve
+  on colour attachment 1 or later or without a resolve view, depth/stencil MultisampleResolve, a resolve view on a
+  single-sample pass, alpha-to-one in a multisampled draw, and a multisampled blend shader (refused by the FFI in `pipelines.rs`).
 - Copies and blits of depth or stencil planes (combined or separate): `BLIT_COPY_TEXTURE` and the texture/buffer copies
   of a depth or stencil format are refused. The copy opcode has no aspect option (Metal `MTLBlitOption
   DepthFromDepthStencil/StencilFromDepthStencil`), and the meta copy shader writes destinations through storage images,
@@ -262,6 +263,49 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   The host tests check the bytes and the table placement only (`fragment_shader_reading_varyings_through_descriptors_lowers_an_attribute_table`); the compiler test
   (test_x9nm_unit, v8 block 10d) checks the memory format of a linked input, not a run on X9.
 
+## Multisampling (sample counts 1, 2, 4)
+
+- Planner: `render::sample_pattern_of` maps 1, 2 and 4 to SINGLE_SAMPLED, ROTATED_2X_GRID and ROTATED_4X_GRID (pan_sample_pattern
+  for PAN_ARCH 14); 8 and 16 are refused. FLAGS_1 carries the count and the pattern. The tile budget multiplies each colour
+  target's bytes per sample by the sample count (`select_tile(tib, samples, ..)`, pan_fb.c `rt_B_per_px = rt_B_per_sa * sample_count`),
+  and the colour buffer offsets advance by bytes x tile pixels x samples (pan_desc.c pan_emit_rts).
+- Writeback (`render::colour_target`, pan_desc.c mali_sampling_mode): a multisample attachment that stores writes back LAYERED
+  (every sample; sample i at base + i x surface_stride). MultisampleResolve writes its single-sample resolve view with AVERAGE
+  and does not store the samples; the format must be blendable (pan_format_supports_msaa_average). Depth and stencil planes
+  write back LAYERED; their MultisampleResolve is refused.
+- Layout (`resource::layout_of`): `surface_stride` of a multisample level is one sample's plane and the array stride holds
+  `samples` planes, as Mesa's MSAA layout (pan_layout.c: a 3D image whose z is the sample index). The TEXTURE descriptor
+  points each plane at its per-sample stride and its `size` covers all samples (`desc::texture_with`).
+  Multisample reads already lower to txf_ms in the compiler (air_to_nir.cpp); this change does not touch the compiler.
+- Sample positions: each multisampled pass uploads `render::sample_position_lut` (pan_samples.c sample_position_lut: six
+  256-byte blocks in pattern order) into its upload window and points SAMPLE_POSITION_ARRAY_POINTER at the pattern's block
+  (pan_desc.c `cfg.sample_locations`). Single-sample passes keep the pointer at 0.
+- Draws (`draw::dcd_flags`, `emit_draw`): the pipeline's sample count must equal the pass's (Malformed otherwise). DCD flags:
+  multisample_enable, alpha_to_coverage (panvk_vX_cmd_draw.c `cfg.alpha_to_coverage`), evaluate_per_sample from the fragment
+  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), shader_modifies_coverage set
+  conservatively for multisample draws (the reflection does not report coverage writes or discards).
+- Metal sampleMask: `setSampleMask:` encodes SET_SAMPLE_MASK (opcode 56, `X9nmSampleMaskPayload`, mask & 0xffff); the planner
+  keeps it in the layout state and writes it to DCD Flags 1 sample_mask of every draw after it (default 0xffff). Preload
+  DRAWs keep 0xffff. The mask applies to a pass's samples, so it is meaningful only for multisampled passes.
+- StoreAndMultisampleResolve (PanVK: the attachment stores its samples, then a second job resolves them): the pass's own
+  job stores the samples LAYERED (STORE), then `Lower::resolve_job` runs a fragment job over the single-sample resolve view.
+  Its frame DRAW (`resolve_frames`, pre_frame_0 ALWAYS) runs the RESOLVE_COLOR meta shader (kind 10) with the MS attachment
+  as TEXTURE 0 and the sample count in the key flags; one blend descriptor writes all channels. v14 has one writeback per
+  render target, which is why this is a second job and not a second writeback.
+- Per-sample LOAD: a colour LOAD in a multisampled pass runs the colour preload (kind 7, or kind 9 for several outputs) with
+  the sample count in the key flags. The shader reads every sample with txf_ms at the sample id (`src_texel`, sample id from
+  nir_load_sample_id, info.fs.uses_sample_shading) and the preload DRAW sets DCD evaluate_per_sample, so each sample is
+  preloaded. The multisample view of the attachment is the texture (`texture_type` MULTISAMPLE). Depth/stencil LOAD in a
+  multisampled pass is still refused (PRELOAD_ZS has no per-sample form here).
+- RESOLVE_COLOR (kind 10, `X9NMC_META_RESOLVE_COLOR`, `mali_meta.c build_resolve_color`): colour output 0 <- the average of
+  the samples of TEXTURE 0 (float and sRGB: sum of txf_ms over the samples, divided by the count; PanVK combine_samples).
+  Integer formats take sample 0, as Metal does. Flags SAMPLES_2 (4) or SAMPLES_4 (8) give the source sample count (kinds 7,
+  9 and 10); other flag combinations and PRELOAD_ZS sample flags are refused by the compiler.
+- Unverified on hardware: the LAYERED sample stride, the AVERAGE resolve, the 2x and 4x patterns and LUT offsets, the
+  evaluate_per_sample, alpha-to-coverage and coverage DCD bits, and the per-sample texture plane stride. Metal's sampleMask
+  sampleMask is forwarded to DCD sample_mask, but its effect on hardware is unverified. The ObjC change (X9NMV2States: supportsTextureSampleCount 1, 2, 4) and the FFI
+  sample-count gate were not compiled against the iOS SDK (none on this host); the FFI gate is host-tested.
+
 ## Lines and triangle line fill
 
 - Line primitives (LINE, LINE_STRIP) use draw modes LINES and LINE_STRIP (PanVK translate_prim) with no culling bits
@@ -329,7 +373,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 ### Unverified on hardware
 
 - `TileBudget::UNVERIFIED` (RT 8 KiB, Z 4 KiB per SA) is not measured; tile size selection depends on it.
-- SAMPLE_POSITION_ARRAY_POINTER is 0; no FINISH_FRAGMENT is emitted.
+- SAMPLE_POSITION_ARRAY_POINTER is 0 for single-sample passes (the LUT of multisampled passes is in "Multisampling"); no FINISH_FRAGMENT is emitted.
 - Clean-tile flags mirror pan_get_clean_tile_info without pan_force_clean_write_on; pre-frame shader mode NEVER.
 - Draw path (all of it is unverified on hardware): tiler hierarchy mask 0, layer count 1, polygon list 0; heap
   and geometry sizes (1 MiB chunk, 512 KiB geometry) and the TILER_HEAP bottom and top words; FORCE_LATE pixel

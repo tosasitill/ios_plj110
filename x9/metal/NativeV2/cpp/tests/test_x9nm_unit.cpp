@@ -5058,6 +5058,71 @@ bool test_preload_meta_kinds_compile() {
     return ok;
 }
 
+// Multisample preloads, the MRT preload with samples, and RESOLVE_COLOR (PanVK resolve; txf_ms per sample).
+bool test_msaa_meta_kinds_compile() {
+    X9nmCompiler *c = nullptr;
+    if (x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) != X9NMC_OK || !c) {
+        std::fprintf(stderr, "[FAIL] msaa meta: compiler create\n");
+        return false;
+    }
+    struct Case { const char *name; X9nmcMetaKey key; };
+    const Case ok_cases[] = {
+        {"preload RGBA8 2x", {X9NMC_META_PRELOAD_COLOR, 70, 2, X9NMC_META_FLAG_SAMPLES_2}},
+        {"preload RGBA8 4x", {X9NMC_META_PRELOAD_COLOR, 70, 2, X9NMC_META_FLAG_SAMPLES_4}},
+        {"preload R32Uint 4x", {X9NMC_META_PRELOAD_COLOR, 53, 2, X9NMC_META_FLAG_SAMPLES_4}},
+        {"resolve RGBA8 4x", {X9NMC_META_RESOLVE_COLOR, 70, 2, X9NMC_META_FLAG_SAMPLES_4}},
+        {"resolve BGRA8 2x", {X9NMC_META_RESOLVE_COLOR, 80, 2, X9NMC_META_FLAG_SAMPLES_2}},
+        {"resolve RGBA32Float 2x", {X9NMC_META_RESOLVE_COLOR, 125, 2, X9NMC_META_FLAG_SAMPLES_2}},
+        {"resolve R32Uint 4x (sample 0)", {X9NMC_META_RESOLVE_COLOR, 53, 2, X9NMC_META_FLAG_SAMPLES_4}},
+    };
+    bool ok = true;
+    for (const Case &k : ok_cases) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_meta(c, &k.key, &res);
+        if (st != X9NMC_OK || res.status != X9NMC_OK || !res.binary || res.binary_size == 0 || res.reflection.stage != 1u) {
+            std::fprintf(stderr, "[FAIL] msaa meta %s: st=%d binary=%zu stage=%u err=%s\n", k.name, st,
+                         res.binary_size, res.reflection.stage, res.error_detail ? res.error_detail : "");
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    // MRT preload with samples: loaded outputs 0 and 1, both RGBA8, 4x.
+    X9nmcMetaKeyMrt mrt{};
+    mrt.kind = X9NMC_META_PRELOAD_COLOR_MRT;
+    mrt.loaded_mask = 0x3;
+    mrt.pixel_format[0] = 70;
+    mrt.pixel_format[1] = 70;
+    mrt.flags = X9NMC_META_FLAG_SAMPLES_4;
+    {
+        X9nmCompileResult res{};
+        if (x9nm_compile_meta_mrt(c, &mrt, &res) != X9NMC_OK || res.status != X9NMC_OK || !res.binary) {
+            std::fprintf(stderr, "[FAIL] msaa meta: MRT preload 4x\n");
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    // Refused keys: no sample count on a resolve, both sample bits, a block format, samples on a depth preload, an unknown flag.
+    const X9nmcMetaKey bad_cases[] = {
+        {X9NMC_META_RESOLVE_COLOR, 70, 2, 0},
+        {X9NMC_META_RESOLVE_COLOR, 70, 2, X9NMC_META_FLAG_SAMPLES_2 | X9NMC_META_FLAG_SAMPLES_4},
+        {X9NMC_META_RESOLVE_COLOR, 130, 2, X9NMC_META_FLAG_SAMPLES_2},
+        {X9NMC_META_RESOLVE_COLOR, 252, 2, X9NMC_META_FLAG_SAMPLES_2},
+        {X9NMC_META_PRELOAD_ZS, 0, 2, X9NMC_META_FLAG_PRELOAD_DEPTH | X9NMC_META_FLAG_SAMPLES_2},
+        {X9NMC_META_PRELOAD_COLOR, 70, 2, 1},
+    };
+    for (const X9nmcMetaKey &k : bad_cases) {
+        X9nmCompileResult res{};
+        if (x9nm_compile_meta(c, &k, &res) == X9NMC_OK) {
+            std::fprintf(stderr, "[FAIL] msaa meta: refused key %u/%u compiled\n", k.kind, k.flags);
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] test_msaa_meta_kinds_compile\n");
+    return ok;
+}
+
 // Multi-output preload (PRELOAD_COLOR_MRT): one fragment shader writes every loaded colour output.
 bool test_preload_mrt_compile() {
     X9nmCompiler *c = nullptr;
@@ -5174,6 +5239,7 @@ int main() {
 
     int failures = 0;
     if (!test_preload_meta_kinds_compile()) ++failures;
+    if (!test_msaa_meta_kinds_compile()) ++failures;
     if (!test_preload_mrt_compile()) ++failures;
     if (!test_blend_shader_compile()) ++failures;
     if (!test_b1_p0_2_shared_atomic_base()) ++failures;

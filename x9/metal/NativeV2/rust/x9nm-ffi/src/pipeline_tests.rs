@@ -376,3 +376,23 @@ fn destroy_is_deferred_behind_pipelines_and_pending_commits() {
     assert_eq!(unsafe { (*dev).0.pipes_probe(vs) }.1, 0);
     unsafe { x9nm_device_close(dev) };
 }
+
+/// Sample counts 1, 2 and 4 are accepted (the planner lowers them); 8 is refused at creation.
+#[test]
+fn render_pipeline_accepts_sample_counts_one_two_four_and_refuses_eight() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let color = blend_target(70, mtl::blend_factor::ONE, mtl::blend_factor::ZERO);
+    let mut d = render_desc(vs, fs, color);
+    for n in [1u32, 2, 4] {
+        d.sample_count = n;
+        let p = render_create(dev, &d).unwrap_or_else(|e| panic!("sample count {n} refused: {e}"));
+        let (desc, _) = unsafe { (*dev).0.render_probe(p) }.map_err(|e| e.message).unwrap();
+        assert_eq!(desc.sample_count, n);
+    }
+    d.sample_count = 8;
+    assert_eq!(render_create(dev, &d).unwrap_err(), ERR_INVALID_ARG, "8x is not lowered");
+    unsafe { x9nm_device_close(dev) };
+}

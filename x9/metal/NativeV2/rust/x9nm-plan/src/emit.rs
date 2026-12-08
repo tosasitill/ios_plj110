@@ -67,6 +67,8 @@ pub const META_PRELOAD_COLOR: u32 = 7;
 pub const META_PRELOAD_ZS: u32 = 8;
 /// LOAD preload of several colour outputs (X9nmcMetaKeyMrt): output i <- the k-th TEXTURE for the k-th loaded bit.
 pub const META_PRELOAD_COLOR_MRT: u32 = 9;
+/// MultisampleResolve colour resolve (X9nmcMetaKind RESOLVE_COLOR): colour 0 <- the average of TEXTURE 0's samples.
+pub const META_RESOLVE_COLOR: u32 = 10;
 
 /// Key of a multi-output colour preload shader: the loaded outputs (bit i) and the MTLPixelFormat of each output
 /// (0 for outputs that are not loaded). Mirrors X9nmcMetaKeyMrt; the provider caches by this key.
@@ -74,6 +76,8 @@ pub const META_PRELOAD_COLOR_MRT: u32 = 9;
 pub struct PreloadColorKey {
     pub loaded_mask: u32,
     pub formats: [u32; 8],
+    /// Sample-count flags of the preloaded sources (render::preload_sample_flags).
+    pub flags: u32,
 }
 
 /// One GPU buffer range: the address and its size in bytes.
@@ -166,6 +170,10 @@ pub struct RenderPipeline {
     pub targets: Vec<(u32, BlendState)>,
     pub sample_count: u32,
     pub rasterization_enabled: bool,
+    /// The fragment shader evaluates per sample (reflection X9NMC_REFL_SAMPLE_SHADING).
+    pub sample_shading: bool,
+    pub alpha_to_coverage: bool,
+    pub alpha_to_one: bool,
 }
 
 /// Everything the emitter asks the device for. Implemented by the device and by mocks in tests.
@@ -407,6 +415,11 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
                 let p: X9nmBlendColorPayload = batch.payload(&c)?;
                 l.blend_color = p.rgba.map(f64::from);
             }
+            x9nm_opcode::SET_SAMPLE_MASK => {
+                let p: X9nmSampleMaskPayload = batch.payload(&c)?;
+                // Metal sampleMask: one bit per sample, of which the lowered sample counts (<= 4) use the low bits.
+                l.sample_mask = p.mask & 0xffff;
+            }
             x9nm_opcode::SET_DEPTH_BIAS => {
                 let p: X9nmDepthBiasPayload = batch.payload(&c)?;
                 l.bias = [p.bias, p.slope, p.clamp];
@@ -611,6 +624,8 @@ struct Lower<'a, R: Resolver> {
     ds_refs: [u32; 2],
     bias: [f32; 3],
     blend_color: [f64; 4],
+    /// Metal sampleMask (DCD sample_mask); 0xffff until a SET_SAMPLE_MASK command.
+    sample_mask: u32,
     vis_mode: u32,
     vis_offset: u64,
     /// The open pass's visibility buffer (its resource token), when the pass names one.
@@ -751,6 +766,10 @@ fn encode_image_with(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>, z
         v.base_layer = slice;
         v.layer_count = 1;
     }
+    // A multisampled attachment is read through its multisample view (txf_ms), whatever view type it was created with.
+    if img.desc.texture.samples > 1 {
+        v.texture_type = desc::mtl::TEXTURE_TYPE_2D_MULTISAMPLE;
+    }
     let base = img.resource_va + v.byte_offset;
     let plane_bytes = if zs_sampled { desc::texture_payload_bytes_zs_sampled(&v)? } else { desc::texture_payload_bytes(&v)? };
     let payload = up.alloc(plane_bytes.max(DESC_BYTES as u64), DESC_BYTES as u64)?;
@@ -781,6 +800,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             ds_refs: [0, 0],
             bias: [0.0; 3],
             blend_color: [0.0; 4],
+            sample_mask: 0xffff,
             vis_mode: 0,
             vis_offset: 0,
             pass_vis: None,
@@ -832,7 +852,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
             if first_plane.is_none() {
                 first_plane = plane;
             }
-            color.push(ColorIn { plane, load: a.load_action, store: a.store_action, clear: a.clear });
+            let resolve = self.resolve_plane(a)?;
+            color.push(ColorIn { plane, load: a.load_action, store: a.store_action, clear: a.clear, resolve });
+        }
+        if (p.depth.store_action == render::store::MULTISAMPLE_RESOLVE && p.depth.resolve_view != 0)
+            || (p.stencil.store_action == render::store::MULTISAMPLE_RESOLVE && p.stencil.resolve_view != 0)
+        {
+            return Err(PlanError::Unsupported("depth/stencil MultisampleResolve is not lowered"));
         }
         let depth = match self.attachment_plane(&p.depth)? {
             Some(plane) => Some(DepthIn { plane, load: p.depth.load_action, store: p.depth.store_action, clear: p.depth.clear[0] }),
@@ -898,6 +924,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let mut frames = render::FrameShaders { modes: [0; 3], dcd_pointer: dcd_va };
         let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
         if needs.color() {
+            let sflags = render::preload_sample_flags(pass.sample_count)?;
             // One blend descriptor per colour attachment of the pass: loaded outputs write all channels, the others
             // are off (PanVK fill_bds writes every RT; here the unloaded ones are masked out of the DRAW).
             let mask = needs.color_mask;
@@ -925,9 +952,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let bds_va = self.up.put(&bds, 64)?;
             // A pass whose only loaded output is colour 0 keeps the single-output shader (META_PRELOAD_COLOR).
             let gfx = if mask == 1 {
-                self.r.preload_shader(META_PRELOAD_COLOR, formats[0], 0)?
+                self.r.preload_shader(META_PRELOAD_COLOR, formats[0], sflags)?
             } else {
-                self.r.preload_color_mrt(&PreloadColorKey { loaded_mask: mask, formats })?
+                self.r.preload_color_mrt(&PreloadColorKey { loaded_mask: mask, formats, flags: sflags })?
             };
             let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
             let zsd = self.up.put(&desc::preload_depth_stencil(false, false)?, 64)?;
@@ -942,6 +969,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 depth_stencil: zsd,
                 blend: bds_va,
                 blend_count: pass.color.len() as u32,
+                per_sample: sflags != 0,
             })?;
             dcds[slot(render::PRELOAD_COLOR_SLOT)..][..d.len()].copy_from_slice(&d);
             let m = if has_draws { mode::INTERSECT } else { mode::ALWAYS };
@@ -965,7 +993,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let gfx = self.r.preload_shader(META_PRELOAD_ZS, 0, flags)?;
             let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
             let zsd = self.up.put(&desc::preload_depth_stencil(needs.depth, needs.stencil)?, 64)?;
-            let d = render::preload_draw(&render::PreloadDrawIn { color: false, rt_mask: 0, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: 0, blend_count: 0 })?;
+            let d = render::preload_draw(&render::PreloadDrawIn { color: false, rt_mask: 0, spd: gfx.sh.spd_va, srt, fau, fau_words, tsd, depth_stencil: zsd, blend: 0, blend_count: 0, per_sample: false })?;
             dcds[slot(render::PRELOAD_ZS_SLOT)..][..d.len()].copy_from_slice(&d);
             frames.modes[1] = mode::PREPASS_ALWAYS;
         }
@@ -1007,16 +1035,35 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))?)?;
         }
         // Visibility results count draw fragments; a pass without draws does not touch its buffer.
-        let pass = match draw.as_ref() {
+        let mut pass = match draw.as_ref() {
             Some(d) => d.pin.clone(),
             None => self.resolve_pass(&p)?,
         };
+        // StoreAndMultisampleResolve (PanVK: "we need to store so we can do the MSAA resolve later"): this job stores the
+        // samples and resolve_job averages them into the resolve view afterwards. Lowered on colour attachment 0 only.
+        if pass.color.iter().enumerate().any(|(i, c)| i > 0 && c.store == render::store::STORE_AND_MULTISAMPLE_RESOLVE) {
+            return Err(PlanError::Unsupported("StoreAndMultisampleResolve on colour attachment 1 or later is not lowered"));
+        }
+        let resolve_dst = match pass.color.first() {
+            Some(c) if c.store == render::store::STORE_AND_MULTISAMPLE_RESOLVE => {
+                Some(c.resolve.ok_or(PlanError::Unsupported("StoreAndMultisampleResolve without a resolve view"))?)
+            }
+            _ => None,
+        };
+        if resolve_dst.is_some() {
+            pass.color[0].store = render::store::STORE;
+        }
         let has_zs = pass.depth.is_some() || pass.stencil.is_some();
         let needs = render::preload_needs(&pass)?;
         let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
         let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
         let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::UNVERIFIED, frames)?;
         self.up.write(va, &enc.fbd)?;
+        if pass.sample_count > 1 {
+            // The sample-position LUT (pan_upload_sample_positions) sits in the upload window; the pass points at its block.
+            let lut = self.up.put(&render::sample_position_lut(), 64)?;
+            enc.fragment.sample_positions = lut + render::sample_positions_offset(render::sample_pattern_of(pass.sample_count)?);
+        }
         if let Some(d) = draw.as_ref() {
             enc.fragment.tiler = d.tiler;
         }
@@ -1047,7 +1094,95 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if ordered {
             self.frag_wait = true;
         }
+        if let Some(dst) = resolve_dst {
+            self.resolve_job(&p, &pass, dst)?;
+        }
         Ok(())
+    }
+
+    /// The resolve job of StoreAndMultisampleResolve: a pass over the resolve view with no draws whose colour preload is
+    /// RESOLVE_COLOR, reading the attachment's stored samples as TEXTURE 0. It runs in the fragment stream after the
+    /// attachment's own job (the fragment job waits for the previous one's iterator, emit_fragment).
+    fn resolve_job(&mut self, p: &X9nmRenderPassPayload, pass: &PassIn, dst: Plane) -> Result<(), PlanError> {
+        let src = p.color[0];
+        let img = self.r.image(src.view)?;
+        let frames = self.resolve_frames(&src, &img, pass.sample_count, &dst)?;
+        let out = PassIn {
+            width: pass.width,
+            height: pass.height,
+            layers: 1,
+            sample_count: 1,
+            color: vec![ColorIn { plane: Some(dst), load: render::load::DONT_CARE, store: render::store::STORE, clear: [0.0; 4], resolve: None }],
+            depth: None,
+            stencil: None,
+        };
+        let va = self.up.alloc(render::fbd_bytes(false, 1), 64)?;
+        let enc = render::encode_pass_with(&out, va, render::TileBudget::UNVERIFIED, frames)?;
+        self.up.write(va, &enc.fbd)?;
+        if self.frag.is_none() {
+            let mut cs = Cs::new();
+            render::start_fragment(&mut cs)?;
+            self.frag = Some(cs);
+        }
+        let (ordered, counters) = (self.ordered, self.counters);
+        let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
+        render::emit_fragment(frag, &enc.fragment)?;
+        if let Some(c) = counters {
+            if ordered {
+                frag.flush_all()?;
+            }
+            frag.signal_counter(c + 8)?;
+        }
+        self.passes_done += 1;
+        if ordered {
+            self.frag_wait = true;
+        }
+        Ok(())
+    }
+
+    /// Frame shaders of the resolve job: one RESOLVE_COLOR DRAW in pre_frame_0 over every tile (ALWAYS, no primitives),
+    /// with the attachment's view as TEXTURE 0 and one blend descriptor for colour 0 (write all channels, no blending).
+    fn resolve_frames(&mut self, src: &X9nmAttachment, img: &ImageView, samples: u32, dst: &Plane) -> Result<render::FrameShaders, PlanError> {
+        use crate::mali_v14::enums::pre_post_frame_shader_mode as mode;
+        let dcd_va = self.up.alloc(3 * render::DRAW_DESC_BYTES, 64)?;
+        let mut dcds = vec![0u8; 3 * render::DRAW_DESC_BYTES as usize];
+        let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
+        let tex = vec![(0u32, encode_image(self.up, img, Some((src.level, src.slice)))?)];
+        let gfx = self.r.preload_shader(META_RESOLVE_COLOR, dst.format.mtl, render::preload_sample_flags(samples)?)?;
+        let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
+        let zsd = self.up.put(&desc::preload_depth_stencil(false, false)?, 64)?;
+        let t = pipeline::BlendTarget { pixel_format: dst.format.mtl, write_mask: pipeline::mtl::color_write_mask::ALL, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
+        let state = pipeline::blend_state(&t, Some(&dst.format), 0)?;
+        let bds_va = self.up.put(&draw_emit::words_bytes(&state.words), 64)?;
+        let d = render::preload_draw(&render::PreloadDrawIn {
+            color: true,
+            rt_mask: 1,
+            spd: gfx.sh.spd_va,
+            srt,
+            fau,
+            fau_words,
+            tsd,
+            depth_stencil: zsd,
+            blend: bds_va,
+            blend_count: 1,
+            per_sample: false,
+        })?;
+        dcds[..d.len()].copy_from_slice(&d);
+        self.up.write(dcd_va, &dcds)?;
+        Ok(render::FrameShaders { modes: [mode::ALWAYS, 0, 0], dcd_pointer: dcd_va })
+    }
+
+    /// The single-sample resolve view of a MultisampleResolve colour attachment (None otherwise).
+    fn resolve_plane(&mut self, a: &X9nmAttachment) -> Result<Option<Plane>, PlanError> {
+        let resolving = matches!(a.store_action, render::store::MULTISAMPLE_RESOLVE | render::store::STORE_AND_MULTISAMPLE_RESOLVE);
+        if !resolving || a.resolve_view == 0 {
+            return Ok(None);
+        }
+        if a.resolve_depth_plane != 0 {
+            return Err(PlanError::Unsupported("3D texture resolve view"));
+        }
+        let img = self.r.image(a.resolve_view)?;
+        plane_of(&img, a.resolve_level, a.resolve_slice).map(Some)
     }
 
     /// The plane of an attachment (None for view 0). Depth-plane (3D) attachments are refused.
@@ -1057,9 +1192,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         if a.depth_plane != 0 || a.resolve_depth_plane != 0 {
             return Err(PlanError::Unsupported("3D texture attachment"));
-        }
-        if a.store_action == render::store::MULTISAMPLE_RESOLVE && a.resolve_view != 0 {
-            return Err(PlanError::Unsupported("resolve into a separate view (single-sample identity only)"));
         }
         let img = self.r.image(a.view)?;
         plane_of(&img, a.level, a.slice).map(Some)

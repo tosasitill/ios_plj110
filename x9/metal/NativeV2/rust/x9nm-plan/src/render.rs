@@ -10,8 +10,12 @@
 //! the tile buffer is filled with the clear colour by the fragment job itself.
 //!
 //! LOAD (preserve) lowers to the preload fragment shaders of PanVK v14 (pre-frame DCDs, see [`preload_needs`]).
-//! Refused (PlanError::Unsupported, the whole batch): multisampled attachments; layered targets; the combined
-//! Depth32Float_Stencil8 format (see [`encode_pass`]); STORE_AND_MULTISAMPLE_RESOLVE; explicit tile sizes.
+//! Multisampled passes (sample count 1, 2 or 4) follow PanVK v14 (see [`encode_pass_with`]): the tile holds every
+//! sample, a multisample attachment writes back LAYERED, and MultisampleResolve writes its single-sample resolve view
+//! with AVERAGE at writeback (pan_desc.c mali_sampling_mode, panvk_vX_cmd_draw.c resolve modes).
+//! Refused (PlanError::Unsupported, the whole batch): sample counts above 4; LOAD in a multisampled pass (no per-sample
+//! preload); StoreAndMultisampleResolve; depth/stencil MultisampleResolve; layered targets; the combined
+//! Depth32Float_Stencil8 format (see [`encode_pass`]); explicit tile sizes.
 //! Depth and stencil attachments may be separate planes (Depth32Float / Depth16Unorm with Stencil8), and a
 //! stencil-only pass has the S target alone (PanVK panvk_vX_cmd_draw.c: s_format without z_format).
 //!
@@ -58,6 +62,71 @@ impl TileBudget {
     /// Placeholder until the X9 pan_model tile-buffer sizes are measured (16 KiB colour, 8 KiB z,
     /// halved). Tile sizes derived from it are unverified on hardware.
     pub const UNVERIFIED: TileBudget = TileBudget { rt_bytes: 8 << 10, z_bytes: 4 << 10 };
+}
+
+/// Largest sample count the planner lowers (Metal on iOS: 1, 2 and 4; 8 and 16 are refused).
+pub const MAX_SAMPLES: u32 = 4;
+
+/// The hardware sample pattern of a sample count (pan_sample_pattern, PAN_ARCH 14: 2x and 4x use the rotated grids).
+pub fn sample_pattern_of(samples: u32) -> Result<u32, PlanError> {
+    match samples {
+        1 => Ok(sample_pattern::SINGLE_SAMPLED),
+        2 => Ok(sample_pattern::ROTATED_2X_GRID),
+        4 => Ok(sample_pattern::ROTATED_4X_GRID),
+        _ => Err(PlanError::Unsupported("sample count (1, 2 and 4 are lowered)")),
+    }
+}
+
+/// Bytes of one sample-position block of the LUT (pan_samples.c struct mali_sample_positions: 64 words).
+pub const SAMPLE_POSITION_BLOCK_BYTES: u64 = 256;
+
+/// A sample position in 1/16 pixel units, centred on the pixel (SAMPLE16 of pan_samples.c).
+const fn sample16(x: i32, y: i32) -> (u16, u16) {
+    (((x + 8) * 16) as u16, ((y + 8) * 16) as u16)
+}
+const fn sample8(x: i32, y: i32) -> (u16, u16) {
+    sample16(x * 2, y * 2)
+}
+const fn sample4(x: i32, y: i32) -> (u16, u16) {
+    sample16(x * 4, y * 4)
+}
+
+// The LUT rows, in MALI_SAMPLE_PATTERN order (pan_samples.c sample_position_lut).
+const LUT_SINGLE: &[(u16, u16)] = &[sample4(0, 0)];
+const LUT_ORDERED_4X: &[(u16, u16)] = &[sample4(-1, -1), sample4(1, -1), sample4(-1, 1), sample4(1, 1)];
+const LUT_ROTATED_4X: &[(u16, u16)] = &[sample8(-1, -3), sample8(3, -1), sample8(-3, 1), sample8(1, 3)];
+const LUT_D3D_8X: &[(u16, u16)] = &[
+    sample16(1, -3), sample16(-1, 3), sample16(5, 1), sample16(-3, -5), sample16(-5, 5), sample16(-7, -1), sample16(3, 7), sample16(7, -7),
+];
+const LUT_D3D_16X: &[(u16, u16)] = &[
+    sample16(1, 1), sample16(-1, -3), sample16(-3, 2), sample16(4, -1), sample16(-5, -2), sample16(2, 5), sample16(5, 3), sample16(3, -5),
+    sample16(-2, 6), sample16(0, -7), sample16(-4, -6), sample16(-6, 4), sample16(-8, 0), sample16(7, -4), sample16(6, 7), sample16(-7, -8),
+];
+const LUT_ROTATED_2X: &[(u16, u16)] = &[sample4(1, 1), sample4(-1, -1)];
+
+/// The sample-position LUT uploaded for multisampled passes: one 256-byte block per pattern, indexed by the pattern
+/// value (pan_samples.c sample_position_lut and pan_upload_sample_positions). The origin is the pixel centre.
+pub fn sample_position_lut() -> Vec<u8> {
+    let rows: [&[(u16, u16)]; 6] = [LUT_SINGLE, LUT_ORDERED_4X, LUT_ROTATED_4X, LUT_D3D_8X, LUT_D3D_16X, LUT_ROTATED_2X];
+    let (ox, oy) = sample16(0, 0);
+    let mut out = Vec::with_capacity(rows.len() * SAMPLE_POSITION_BLOCK_BYTES as usize);
+    for row in rows {
+        let mut block = [0u8; SAMPLE_POSITION_BLOCK_BYTES as usize];
+        for (i, (x, y)) in row.iter().enumerate() {
+            block[4 * i..4 * i + 2].copy_from_slice(&x.to_le_bytes());
+            block[4 * i + 2..4 * i + 4].copy_from_slice(&y.to_le_bytes());
+        }
+        // 32 positions (128 bytes), then the origin.
+        block[128..130].copy_from_slice(&ox.to_le_bytes());
+        block[130..132].copy_from_slice(&oy.to_le_bytes());
+        out.extend_from_slice(&block);
+    }
+    out
+}
+
+/// Offset of a pattern's block inside [`sample_position_lut`] (pan_samples.c pan_sample_positions_offset).
+pub fn sample_positions_offset(pattern: u32) -> u64 {
+    u64::from(pattern) * SAMPLE_POSITION_BLOCK_BYTES
 }
 
 /// Largest effective tile on arch 10..14 (pan_max_effective_tile_size).
@@ -231,6 +300,8 @@ pub struct ColorIn {
     pub load: u32,
     pub store: u32,
     pub clear: [f64; 4],
+    /// The single-sample resolve view of a MultisampleResolve attachment (None otherwise).
+    pub resolve: Option<Plane>,
 }
 
 /// A depth or stencil attachment of the pass.
@@ -270,6 +341,8 @@ pub struct FragmentRegs {
     pub tiler: u64,
     /// FRAME_SHADER_DCD_POINTER: the layer state's frame shader DCD array (0 without frame shaders).
     pub frame_dcd: u64,
+    /// SAMPLE_POSITION_ARRAY_POINTER: the pass's pattern block in the sample-position LUT (0 for a single-sample pass).
+    pub sample_positions: u64,
 }
 
 /// The encoded framebuffer descriptor of a pass (one layer) and its fragment job registers.
@@ -313,9 +386,9 @@ fn word1(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>) -> Result<u32, Pla
     Ok(w[1])
 }
 
-fn check_plane(p: &Plane, w: u32, h: u32, what: &'static str) -> Result<(), PlanError> {
-    if p.samples != 1 {
-        return Err(PlanError::Unsupported("multisampled attachment (MSAA) is not lowered"));
+fn check_plane(p: &Plane, w: u32, h: u32, samples: u32, what: &'static str) -> Result<(), PlanError> {
+    if p.samples != samples {
+        return Err(PlanError::Malformed("attachment sample count differs from the render pass"));
     }
     if p.width < w || p.height < h {
         return Err(PlanError::Malformed(what));
@@ -360,6 +433,41 @@ fn store_write(store_action: u32) -> Result<bool, PlanError> {
     }
 }
 
+/// The store of a depth or stencil attachment. MultisampleResolve of a depth/stencil plane is not lowered.
+fn zs_write(store_action: u32, samples: u32) -> Result<bool, PlanError> {
+    if samples > 1 && matches!(store_action, store::MULTISAMPLE_RESOLVE | store::STORE_AND_MULTISAMPLE_RESOLVE) {
+        return Err(PlanError::Unsupported("depth/stencil MultisampleResolve is not lowered"));
+    }
+    store_write(store_action)
+}
+
+/// MSAA mode of a depth or stencil plane written back in place (pan_desc.c mali_sampling_mode): LAYERED per sample.
+fn zs_msaa(samples: u32) -> u32 {
+    if samples > 1 { msaa::LAYERED } else { msaa::SINGLE }
+}
+
+/// The buffer a written colour attachment writes back to, and its MSAA mode (pan_desc.c mali_sampling_mode and
+/// pan_emit_rt writeback_msaa). A single-sample pass writes its plane (SINGLE). A multisample attachment stores every
+/// sample (LAYERED). MultisampleResolve writes the single-sample resolve view with AVERAGE, as PanVK resolves in the
+/// tile writeback (panvk_vX_cmd_draw.c: in_bounds.msaa = resolve mode, resolve directly into the view).
+fn colour_target(c: &ColorIn, pl: Plane, samples: u32) -> Result<(Plane, u32), PlanError> {
+    if samples == 1 {
+        if c.resolve.is_some() {
+            return Err(PlanError::Unsupported("resolve view on a single-sample render pass"));
+        }
+        return Ok((pl, msaa::SINGLE));
+    }
+    if c.store == store::MULTISAMPLE_RESOLVE {
+        let r = c.resolve.ok_or(PlanError::Unsupported("MultisampleResolve without a resolve view"))?;
+        // pan_format_supports_msaa_average: the format must be blendable (pan_format.h).
+        if !pl.format.blendable() {
+            return Err(PlanError::Unsupported("MSAA average resolve of a format without hardware blending"));
+        }
+        return Ok((r, msaa::AVERAGE));
+    }
+    Ok((pl, msaa::LAYERED))
+}
+
 /// Pre-frame shader slots of the frame shader DCD array (PanVK cmd_get_frame_shaders): the colour preload at
 /// index 0 (pre_frame_0), the depth/stencil preload at index 1 (pre_frame_1); index 2 is the post-frame slot.
 pub const PRELOAD_COLOR_SLOT: u64 = 0;
@@ -369,6 +477,19 @@ pub const DRAW_DESC_BYTES: u64 = 128;
 /// Key flags of the depth/stencil preload meta shader (contract section 4, PRELOAD_ZS).
 pub const PRELOAD_FLAG_DEPTH: u32 = 1;
 pub const PRELOAD_FLAG_STENCIL: u32 = 2;
+/// Sample-count flags of the colour preload and resolve keys (X9NMC_META_FLAG_SAMPLES_2 / _4).
+pub const PRELOAD_FLAG_SAMPLES_2: u32 = 4;
+pub const PRELOAD_FLAG_SAMPLES_4: u32 = 8;
+
+/// The key flags of a multisampled source (PRELOAD_COLOR, PRELOAD_COLOR_MRT, RESOLVE_COLOR): none for one sample.
+pub fn preload_sample_flags(samples: u32) -> Result<u32, PlanError> {
+    match samples {
+        1 => Ok(0),
+        2 => Ok(PRELOAD_FLAG_SAMPLES_2),
+        4 => Ok(PRELOAD_FLAG_SAMPLES_4),
+        _ => Err(PlanError::Unsupported("sample count (1, 2 and 4 are lowered)")),
+    }
+}
 
 /// Frame shader state of a pass: the pre-frame 0/1 and post-frame modes (MALI_PRE_POST_FRAME_SHADER_MODE) and the
 /// DCD array the layer state points at (0 when the pass has no frame shaders).
@@ -420,6 +541,11 @@ pub fn preload_needs(p: &PassIn) -> Result<PreloadNeeds, PlanError> {
     if let Some(s) = p.stencil {
         n.stencil = s.load == load::LOAD && store_write(s.store)?;
     }
+    // A multisampled colour preload fetches every sample (txf_ms) and shades per sample (see preload_draw). The
+    // depth/stencil preload has no per-sample form here, so LOAD of depth or stencil in such a pass is refused.
+    if p.sample_count > 1 && n.zs() {
+        return Err(PlanError::Unsupported("LOAD of depth/stencil in a multisampled render pass (per-sample ZS preload is not lowered)"));
+    }
     Ok(n)
 }
 
@@ -461,6 +587,8 @@ pub struct PreloadDrawIn {
     /// pass, and their count (PanVK cmd_emit_dcd: bd_count = fb->rt_count).
     pub blend: u64,
     pub blend_count: u32,
+    /// Multisampled colour preload: shade per sample (DCD evaluate_per_sample), so every sample is preloaded.
+    pub per_sample: bool,
 }
 
 /// The preload DRAW descriptor (128 bytes). Colour: pixels may be forwarded to the kill path, early ZS, one target
@@ -473,6 +601,7 @@ pub fn preload_draw(i: &PreloadDrawIn) -> Result<[u8; 128], PlanError> {
         allow_forward_pixel_to_be_killed: true,
         pixel_kill_operation: kill,
         zs_update_operation: kill,
+        evaluate_per_sample: i.per_sample,
         clean_fragment_write: true,
         ..DCDFlags0::default()
     };
@@ -513,9 +642,8 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
     if p.layers > 1 {
         return Err(PlanError::Unsupported("layered render target (renderTargetArrayLength > 1)"));
     }
-    if p.sample_count > 1 {
-        return Err(PlanError::Unsupported("multisampled render pass (MSAA) is not lowered"));
-    }
+    let sc = p.sample_count;
+    let pattern = sample_pattern_of(sc)?;
     if p.color.len() > 8 {
         return Err(PlanError::InvalidArgument("colour attachment count"));
     }
@@ -530,7 +658,11 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
     let mut tib = 0u32;
     for c in &p.color {
         let Some(pl) = c.plane else { continue };
-        check_plane(&pl, p.width, p.height, "colour attachment smaller than the render pass")?;
+        check_plane(&pl, p.width, p.height, sc, "colour attachment smaller than the render pass")?;
+        if let Some(r) = c.resolve {
+            check_plane(&r, p.width, p.height, 1, "resolve attachment smaller than the render pass")?;
+        }
+        colour_target(c, pl, sc)?;
         let f = pl.format;
         if f.is_depth() || f.is_stencil() || f.is_compressed() || f.is_astc() || !f.renderable() {
             return Err(PlanError::Unsupported("colour attachment format is not renderable"));
@@ -538,7 +670,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
         tib = tib.checked_add(f.tib_bytes).ok_or(PlanError::Exhausted("tile buffer bytes"))?;
     }
     if let Some(d) = p.depth {
-        check_plane(&d.plane, p.width, p.height, "depth attachment smaller than the render pass")?;
+        check_plane(&d.plane, p.width, p.height, sc, "depth attachment smaller than the render pass")?;
         match d.plane.format.mtl {
             mtl_zs::DEPTH32_FLOAT | mtl_zs::DEPTH16_UNORM => {}
             mtl_zs::DEPTH32_FLOAT_STENCIL8 => {
@@ -551,12 +683,12 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
         }
     }
     if let Some(s) = p.stencil {
-        check_plane(&s.plane, p.width, p.height, "stencil attachment smaller than the render pass")?;
+        check_plane(&s.plane, p.width, p.height, sc, "stencil attachment smaller than the render pass")?;
         if s.plane.format.mtl != mtl_zs::STENCIL8 {
             return Err(PlanError::Unsupported("stencil attachment format (Stencil8 only, separate view)"));
         }
     }
-    let tile = select_tile(tib, 1, budget)?;
+    let tile = select_tile(tib, sc, budget)?;
     let rt_count = p.color.len().max(1) as u32;
     let has_zs = p.depth.is_some() || p.stencil.is_some();
 
@@ -570,7 +702,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
     if has_zs {
         let mut zs = ZSCRCExtension::default();
         if let Some(d) = p.depth {
-            let write = store_write(d.store)?;
+            let write = zs_write(d.store, sc)?;
             let clear = load_clear(d.load)?;
             let (write_format, zfmt) = match d.plane.format.mtl {
                 mtl_zs::DEPTH32_FLOAT => (zs_format::D32, z_internal_format::D32),
@@ -585,7 +717,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
             zs.zs = Some(ZSTarget {
                 write_format,
                 block_format: block_of(d.plane.linear),
-                msaa: msaa::SINGLE,
+                msaa: zs_msaa(sc),
                 clean_tile_write_enable: clear && write,
                 base: d.plane.base,
                 row_stride: d.plane.row_stride as u32,
@@ -594,7 +726,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
             });
         }
         if let Some(s) = p.stencil {
-            let write = store_write(s.store)?;
+            let write = zs_write(s.store, sc)?;
             let clear = load_clear(s.load)?;
             s_write = write;
             if clear {
@@ -604,7 +736,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
             zs.s = Some(STarget {
                 write_format: s_format::S8,
                 block_format: block_of(s.plane.linear),
-                msaa: msaa::SINGLE,
+                msaa: zs_msaa(sc),
                 clean_tile_write_enable: clear && write,
                 base: s.plane.base,
                 row_stride: s.plane.row_stride as u32,
@@ -645,11 +777,12 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
                 let clear = load_clear(c.load)?;
                 let f = pl.format;
                 let clear_rt = if write { clear_words_of(&c, &f)? } else { RTClear::default() };
-                let (lo, hi) = split64(pl.surface_stride);
+                let (target, wb_msaa) = if write { colour_target(&c, pl, sc)? } else { (pl, msaa::SINGLE) };
+                let (lo, hi) = split64(target.surface_stride);
                 let rt = if write {
                     RGBRenderTarget {
                         write_enable: true,
-                        writeback_block_format: block_of(pl.linear),
+                        writeback_block_format: block_of(target.linear),
                         writeback_format: f.rt_writeback,
                         internal_format: f.rt_internal,
                         swizzle: f.rt_swizzle,
@@ -657,9 +790,9 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
                         internal_buffer_offset: cbuf_offset,
                         clean_tile_write_enable: clear,
                         dithering_enable: true,
-                        writeback_msaa: msaa::SINGLE,
+                        writeback_msaa: wb_msaa,
                         clear: clear_rt,
-                        writeback_buffer: RTBuffer { base: pl.base, row_stride: pl.row_stride as u32, surface_stride_hi: hi, surface_stride: lo },
+                        writeback_buffer: RTBuffer { base: target.base, row_stride: target.row_stride as u32, surface_stride_hi: hi, surface_stride: lo },
                         ..Default::default()
                     }
                 } else {
@@ -674,7 +807,8 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
                     }
                 };
                 rts.push(pack64(|w| rt.pack_into(w))?);
-                cbuf_offset += f.tib_bytes * tile.tile_px;
+                // Every sample of the tile is stored (pan_desc.c pan_emit_rts: bytes per pixel x tile size x samples).
+                cbuf_offset += f.tib_bytes * tile.tile_px * sc;
             }
         }
     }
@@ -707,8 +841,8 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
     })?;
     let flags1 = word0(|w| {
         FragmentFlags1 {
-            sample_count: 1,
-            sample_pattern: sample_pattern::SINGLE_SAMPLED,
+            sample_count: sc,
+            sample_pattern: pattern,
             effective_tile_size: tile.tile_px,
             render_target_count: rt_count,
             color_buffer_allocation: tile.rt_alloc_bytes,
@@ -739,7 +873,7 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
 
     Ok(PassEncoding {
         fbd,
-        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd, tiler: 0, frame_dcd: frames.dcd_pointer },
+        fragment: FragmentRegs { bbox_min, bbox_max, frame_size, flags0, flags1, flags2, z_clear, rtd, dbd, tiler: 0, frame_dcd: frames.dcd_pointer, sample_positions: 0 },
         tile,
         rt_count,
     })
@@ -760,7 +894,7 @@ pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
     cs.move32(sr::BBOX_MIN, f.bbox_min)?;
     cs.move32(sr::BBOX_MAX, f.bbox_max)?;
     cs.move32(sr::FRAME_SIZE, f.frame_size)?;
-    cs.move64(sr::SAMPLE_POSITION_ARRAY_POINTER, 0)?;
+    cs.move64(sr::SAMPLE_POSITION_ARRAY_POINTER, f.sample_positions)?;
     cs.move32(sr::FLAGS_1, f.flags1)?;
     cs.move32(sr::FLAGS_0, f.flags0)?;
     cs.move32(sr::FLAGS_2, f.flags2)?;
@@ -790,7 +924,7 @@ mod tests {
     }
 
     fn color(mtl: u32, load: u32, store: u32, clear: [f64; 4]) -> ColorIn {
-        ColorIn { plane: Some(plane(mtl, 64, 48)), load, store, clear }
+        ColorIn { plane: Some(plane(mtl, 64, 48)), load, store, clear, resolve: None }
     }
 
     fn pass(color: Vec<ColorIn>) -> PassIn {
@@ -892,8 +1026,8 @@ mod tests {
         let resolve_refused = pass(vec![color(80, load::CLEAR, store::STORE_AND_MULTISAMPLE_RESOLVE, [0.0; 4])]);
         assert!(matches!(encode_pass(&resolve_refused, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
         let mut msaa = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);
-        msaa.sample_count = 4;
-        assert!(matches!(encode_pass(&msaa, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        msaa.sample_count = 8;
+        assert!(matches!(encode_pass(&msaa, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))), "8x is refused");
         let mut layered = pass(vec![color(80, load::CLEAR, store::STORE, [0.0; 4])]);
         layered.layers = 2;
         assert!(matches!(encode_pass(&layered, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
@@ -902,7 +1036,7 @@ mod tests {
         let mut no_size = pass(vec![]);
         no_size.width = 0;
         assert!(matches!(encode_pass(&no_size, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::InvalidArgument(_))));
-        let small = PassIn { color: vec![ColorIn { plane: Some(plane(80, 16, 16)), load: load::CLEAR, store: store::STORE, clear: [0.0; 4] }], ..pass(vec![]) };
+        let small = PassIn { color: vec![ColorIn { plane: Some(plane(80, 16, 16)), load: load::CLEAR, store: store::STORE, clear: [0.0; 4], resolve: None }], ..pass(vec![]) };
         assert!(matches!(encode_pass(&small, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Malformed(_))), "attachment smaller than the pass");
     }
 
@@ -930,5 +1064,99 @@ mod tests {
         wrong_s.depth = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
         wrong_s.stencil = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
         assert!(matches!(encode_pass(&wrong_s, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+    }
+}
+
+#[cfg(test)]
+mod msaa_tests {
+    use super::*;
+    use crate::mali_v14::enums::sample_pattern;
+
+    fn plane_ms(mtl: u32, samples: u32) -> Plane {
+        let format = *crate::formats::lookup(mtl).expect("format in the table");
+        let (w, h) = (64u32, 48u32);
+        Plane { base: 0x4000, row_stride: u64::from(w * format.tib_bytes), surface_stride: u64::from(w * h * format.tib_bytes), width: w, height: h, linear: true, samples, format }
+    }
+
+    #[test]
+    fn sample_patterns_follow_pan_sample_pattern() {
+        assert_eq!(sample_pattern_of(1).unwrap(), sample_pattern::SINGLE_SAMPLED);
+        assert_eq!(sample_pattern_of(2).unwrap(), sample_pattern::ROTATED_2X_GRID);
+        assert_eq!(sample_pattern_of(4).unwrap(), sample_pattern::ROTATED_4X_GRID);
+        assert!(matches!(sample_pattern_of(8), Err(PlanError::Unsupported(_))));
+        assert!(matches!(sample_pattern_of(16), Err(PlanError::Unsupported(_))));
+    }
+
+    #[test]
+    fn sample_position_lut_blocks_are_indexed_by_pattern() {
+        let lut = sample_position_lut();
+        assert_eq!(lut.len(), 6 * SAMPLE_POSITION_BLOCK_BYTES as usize);
+        let off = sample_positions_offset(sample_pattern::ROTATED_4X_GRID) as usize;
+        assert_eq!(off, 2 * 256);
+        // Rotated 4x: (-1,-3) and (3,-1) in 1/8 pixel steps around the centre, in 1/16 units: (96, 32) and (224, 96).
+        assert_eq!(&lut[off..off + 8], &[96, 0, 32, 0, 224, 0, 96, 0]);
+        // The origin (word 32) is the pixel centre (128, 128) for every pattern.
+        for pattern in 0..6u32 {
+            let o = sample_positions_offset(pattern) as usize + 128;
+            assert_eq!(&lut[o..o + 4], &[128, 0, 128, 0]);
+        }
+    }
+
+    #[test]
+    fn tile_holds_every_sample() {
+        // 4 B per sample: 2x -> 8 B per pixel (512 px), 4x -> 16 B per pixel (256 px); both fit the z budget.
+        let t2 = select_tile(4, 2, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((t2.tile_px, t2.rt_alloc_bytes), (512, 4096));
+        let t4 = select_tile(4, 4, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((t4.tile_px, t4.rt_alloc_bytes), (256, 4096));
+    }
+
+    #[test]
+    fn multisample_resolve_plane_is_the_writeback_target() {
+        let mut p = PassIn { width: 64, height: 48, layers: 1, sample_count: 4, color: Vec::new(), depth: None, stencil: None };
+        p.color.push(ColorIn { plane: Some(plane_ms(80, 4)), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: [0.0; 4], resolve: Some(plane_ms(80, 1)) });
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        // RT words: writeback_msaa bits 44..46 (word 1, bits 12..13): AVERAGE.
+        assert_eq!((u32::from_le_bytes(e.fbd[68..72].try_into().unwrap()) >> 12) & 3, msaa::AVERAGE);
+        // The same attachment stored (no resolve) writes back LAYERED.
+        p.color[0].store = store::STORE;
+        p.color[0].resolve = None;
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((u32::from_le_bytes(e.fbd[68..72].try_into().unwrap()) >> 12) & 3, msaa::LAYERED);
+        assert_eq!(e.fragment.sample_positions, 0, "the emitter points multisampled passes at the LUT");
+    }
+
+    #[test]
+    fn multisample_passes_refuse_what_is_not_lowered() {
+        let base = |store_action: u32| PassIn {
+            width: 64,
+            height: 48,
+            layers: 1,
+            sample_count: 4,
+            color: vec![ColorIn { plane: Some(plane_ms(80, 4)), load: load::CLEAR, store: store_action, clear: [0.0; 4], resolve: None }],
+            depth: None,
+            stencil: None,
+        };
+        assert!(encode_pass(&base(store::STORE), 0x9000, TileBudget::UNVERIFIED).is_ok());
+        assert!(matches!(encode_pass(&base(store::STORE_AND_MULTISAMPLE_RESOLVE), 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        assert!(matches!(encode_pass(&base(store::MULTISAMPLE_RESOLVE), 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        // LOAD of a colour attachment in a multisampled pass is preloaded per sample.
+        let mut loads = base(store::STORE);
+        loads.color[0].load = load::LOAD;
+        assert_eq!(preload_needs(&loads).unwrap().color_mask, 1);
+        let mut zs_load = base(store::STORE);
+        zs_load.color.clear();
+        zs_load.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::LOAD, store: store::STORE, clear: 0.0 });
+        assert!(matches!(preload_needs(&zs_load), Err(PlanError::Unsupported(_))));
+        let mut depth = base(store::STORE);
+        depth.color.clear();
+        depth.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 1.0 });
+        assert!(matches!(encode_pass(&depth, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut eight = base(store::STORE);
+        eight.sample_count = 8;
+        assert!(matches!(encode_pass(&eight, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
+        let mut mismatch = base(store::STORE);
+        mismatch.color[0].plane = Some(plane_ms(80, 2));
+        assert!(matches!(encode_pass(&mismatch, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Malformed(_))));
     }
 }

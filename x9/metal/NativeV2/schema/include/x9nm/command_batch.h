@@ -56,6 +56,7 @@ enum {
     X9NM_OPCODE_DRAW_INDEXED_INDIRECT = 53u,
     X9NM_OPCODE_SET_DEPTH_BIAS = 54u,
     X9NM_OPCODE_SET_VISIBILITY_RESULT = 55u,
+    X9NM_OPCODE_SET_SAMPLE_MASK = 56u,
     X9NM_OPCODE_PRESENT_DRAWABLE = 60u,
 };
 
@@ -264,6 +265,10 @@ typedef struct X9nmBlendColorPayload {
     float rgba[4];
 } X9nmBlendColorPayload;
 
+typedef struct X9nmSampleMaskPayload {
+    uint32_t mask;
+} X9nmSampleMaskPayload;
+
 typedef struct X9nmBindPayload {
     uint32_t stage;
     uint32_t kind;
@@ -394,6 +399,8 @@ X9NM_STATIC_ASSERT(sizeof(X9nmDepthStencilPayload) == 16, "X9nmDepthStencilPaylo
 X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9nmDepthStencilPayload) == 8, "X9nmDepthStencilPayload align");
 X9NM_STATIC_ASSERT(sizeof(X9nmBlendColorPayload) == 16, "X9nmBlendColorPayload size");
 X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9nmBlendColorPayload) == 4, "X9nmBlendColorPayload align");
+X9NM_STATIC_ASSERT(sizeof(X9nmSampleMaskPayload) == 4, "X9nmSampleMaskPayload size");
+X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9nmSampleMaskPayload) == 4, "X9nmSampleMaskPayload align");
 X9NM_STATIC_ASSERT(sizeof(X9nmBindPayload) == 64, "X9nmBindPayload size");
 X9NM_STATIC_ASSERT(X9NM_ALIGNOF(X9nmBindPayload) == 8, "X9nmBindPayload align");
 X9NM_STATIC_ASSERT(sizeof(X9nmRasterPayload) == 16, "X9nmRasterPayload size");

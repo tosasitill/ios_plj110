@@ -227,6 +227,9 @@ int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
 /* Multi-output colour preload (ABI 2): X9nmMetaKeyMrt, built through build_preload_mrt only. Output i of loaded_mask is
  * written; the loaded outputs in ascending order read TEXTURE 0, 1, ... (cpp/include/x9nm_compiler.h kind 9). */
 #define X9NM_META_KIND_PRELOAD_COLOR_MRT 9u
+#define X9NM_META_KIND_RESOLVE_COLOR 10u /* MultisampleResolve (StoreAndMultisampleResolve): TEXTURE 0 samples, flags carry the count */
+#define X9NM_META_SAMPLES_2 4u /* flags: TEXTURE 0 is 2-sample (PRELOAD_COLOR, PRELOAD_COLOR_MRT, RESOLVE_COLOR) */
+#define X9NM_META_SAMPLES_4 8u /* flags: TEXTURE 0 is 4-sample */
 #define X9NM_META_PRELOAD_DEPTH 1u
 #define X9NM_META_PRELOAD_STENCIL 2u
 

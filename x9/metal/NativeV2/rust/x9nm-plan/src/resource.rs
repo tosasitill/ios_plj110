@@ -643,10 +643,12 @@ fn layout_of(d: &TextureDesc, format: u32) -> Result<TextureLayout, PlanError> {
             }
             _ => return Err(PlanError::Unsupported("AFBC textures are scan-out only (Phase 5)")),
         };
-        let surface = align_up(row_stride * rows * samples, SLICE_ALIGN);
+        // surface_stride is one sample's plane: a multisample level holds `samples` of them back to back, the sample
+        // index playing the z of a 3D image (Mesa pan_layout.c: "MSAA is implemented as a 3D texture with z ... sample #").
+        let surface = align_up(row_stride * rows, SLICE_ALIGN);
         off = align_up(off, SLICE_ALIGN);
         levels.push(LevelLayout { offset: off, row_stride, surface_stride: surface, width: w, height: h, depth: z });
-        off += surface * z as u64;
+        off += surface * samples * z as u64;
     }
     let array_stride = align_up(off, SLICE_ALIGN);
     let size = align_up(array_stride * d.layers as u64, GPU_PAGE);
@@ -962,5 +964,24 @@ mod zs_split_tests {
         assert!(matches!(zs_plane(&linear, 252), Err(PlanError::Unsupported(_))));
         let plain = desc(80, 1, 1);
         assert_eq!(zs_plane(&plain, 80).unwrap(), (0, texture_layout(&plain).unwrap()), "non-combined textures are one plane");
+    }
+}
+
+#[cfg(test)]
+mod msaa_layout_tests {
+    use super::*;
+
+    fn tex(samples: u32) -> TextureDesc {
+        TextureDesc { format: 80, width: 64, height: 48, depth: 1, layers: 2, levels: 1, samples, layout: x9nm_image_layout::LINEAR, row_stride: 0 }
+    }
+
+    #[test]
+    fn multisample_levels_hold_one_plane_per_sample() {
+        let one = texture_layout(&tex(1)).unwrap();
+        let four = texture_layout(&tex(4)).unwrap();
+        // surface_stride is one sample's plane (Mesa: the sample index is the z of a 3D image); the array stride holds all four.
+        assert_eq!(four.levels[0].surface_stride, one.levels[0].surface_stride);
+        assert_eq!(four.array_stride, 4 * one.array_stride);
+        assert_eq!(four.size, 2 * four.array_stride);
     }
 }
