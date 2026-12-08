@@ -53,7 +53,7 @@ constexpr uint32_t kPackMaxEntries = 1u << 20;
 constexpr uint64_t kPackMaxFileBytes = 512ull * 1024u * 1024u;
 constexpr const char *kEntrySuffix = ".x9nc";
 // Bump when the key derivation changes (independent of the compiler revision).
-constexpr uint32_t kKeySchema = 3u;
+constexpr uint32_t kKeySchema = 4u;
 
 std::atomic<uint64_t> g_tmp_seq{1};
 
@@ -495,7 +495,43 @@ void put_fc_canon(W &w, const X9nmFunctionConstant *fcs, uint32_t n) {
 }
 
 // Hash of the code a (metallib, function) or raw bitcode pair compiles from.
-void put_code_hash(W &w, const uint8_t *mtlb, size_t mtlb_size, const uint8_t *bc, size_t bc_size, const char *fn) {
+// Digest of one MTLB entry the compile can resolve through: name, type and its bitcode.
+void mtlb_entry_digest(const nm::air::MtlbFunctionEntry &e, uint8_t out[32]) {
+    W ew;
+    ew.cstr(e.name.c_str());
+    ew.u32(e.type);
+    ew.u32(e.has_bitcode ? 1u : 0u);
+    if (e.has_bitcode && e.bitcode_ptr && e.bitcode_size) {
+        uint8_t d[32];
+        sha256(e.bitcode_ptr, e.bitcode_size, d);
+        ew.bytes(d, 32);
+    } else {
+        ew.bytes(e.sha256, 32);
+    }
+    sha256(ew.b.data(), ew.b.size(), out);
+}
+
+// Sibling entries of the selected function's container. Visible-function and itanium-name
+// references resolve through them, so their bytes are part of the key. Entry order is not
+// (digests are sorted). An entry replaced by an explicit linked function (`shadowed`) is left
+// out: the compile never reads its body, so editing it cannot change the output.
+void put_sibling_set(W &w, const nm::air::MtlbArchive &arc, const nm::air::MtlbFunctionEntry *fe,
+                     const std::vector<std::string> &shadowed) {
+    std::vector<std::vector<uint8_t>> digests;
+    for (const auto &e : arc.functions) {
+        if (&e == fe) continue;
+        if (std::find(shadowed.begin(), shadowed.end(), e.name) != shadowed.end()) continue;
+        uint8_t ed[32];
+        mtlb_entry_digest(e, ed);
+        digests.emplace_back(ed, ed + 32);
+    }
+    std::sort(digests.begin(), digests.end());
+    w.u32(static_cast<uint32_t>(digests.size()));
+    for (const auto &dg : digests) w.bytes(dg.data(), dg.size());
+}
+
+void put_code_hash(W &w, const uint8_t *mtlb, size_t mtlb_size, const uint8_t *bc, size_t bc_size,
+                   const char *fn, const std::vector<std::string> &shadowed) {
     uint8_t d[32] = {};
     if (mtlb && mtlb_size) {
         nm::air::MtlbArchive arc;
@@ -508,6 +544,9 @@ void put_code_hash(W &w, const uint8_t *mtlb, size_t mtlb_size, const uint8_t *b
         if (fe && fe->has_bitcode && fe->bitcode_ptr && fe->bitcode_size) {
             w.u32(1);
             sha256(fe->bitcode_ptr, fe->bitcode_size, d);
+            w.bytes(d, 32);
+            put_sibling_set(w, arc, fe, shadowed);
+            return;
         } else {
             w.u32(2); // whole container (the compiler will resolve or reject the name)
             sha256(mtlb, mtlb_size, d);
@@ -555,7 +594,14 @@ X9nmcStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key)
     w.u32(semantic);
     for (int i = 0; i < 3; ++i) w.u32(req->local_size_override[i]);
     w.cstr(req->function_name);
-    put_code_hash(w, req->metallib_bytes, req->metallib_size, req->bitcode_bytes, req->bitcode_size, req->function_name);
+    std::vector<std::string> shadowed; // names an explicit linked function takes over
+    for (uint32_t i = 0; i < req->linked_function_count; ++i) {
+        const X9nmLinkedFunction &lf = req->linked_functions[i];
+        if (lf.symbol_name && lf.symbol_name[0]) shadowed.emplace_back(lf.symbol_name);
+        if (lf.entry_name && lf.entry_name[0]) shadowed.emplace_back(lf.entry_name);
+    }
+    put_code_hash(w, req->metallib_bytes, req->metallib_size, req->bitcode_bytes, req->bitcode_size,
+                  req->function_name, shadowed);
     put_fc_canon(w, req->function_constants, req->function_constant_count);
     // Render state.
     for (uint32_t i = 0; i < X9NMC_MAX_COLOR_TARGETS; ++i) w.u32(req->color_formats[i]);
@@ -592,7 +638,7 @@ X9nmcStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key)
             lw.cstr(lf.symbol_name);
             lw.cstr(lf.entry_name);
             const char *fn = (lf.entry_name && lf.entry_name[0]) ? lf.entry_name : lf.symbol_name;
-            put_code_hash(lw, lf.metallib_bytes, lf.metallib_size, lf.bitcode_bytes, lf.bitcode_size, fn);
+            put_code_hash(lw, lf.metallib_bytes, lf.metallib_size, lf.bitcode_bytes, lf.bitcode_size, fn, {});
             put_fc_canon(lw, lf.function_constants, lf.function_constant_count);
             parts.push_back(std::move(lw.b));
         }

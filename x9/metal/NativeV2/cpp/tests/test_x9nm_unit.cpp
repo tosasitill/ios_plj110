@@ -1448,19 +1448,24 @@ bool test_v9_ssbo_no8bit_and_unaligned() {
         };
         LoweringOptions opts;
         opts.capture_disasm = true;
+        opts.capture_nir = true;
         out_res = compile_mali(mb.mod, ep, opts);
+        // Mali v14 routes every SSBO access of this kind through the global-address path
+        // (load_global / store_global, lowered to LOAD/STORE on the device address). The
+        // Adreno-era "no load_global" rule guarded against ldib.typed.1d.u16 descriptors, which
+        // do not exist on Mali, so the check is inverted here.
         return out_res.status == NM_AIR_OK &&
-               out_res.final_nir_text.find("@load_global") == std::string::npos &&
-               out_res.final_nir_text.find("@store_global") == std::string::npos;
+               out_res.final_nir_text.find("@load_global") != std::string::npos &&
+               out_res.final_nir_text.find("@store_global") != std::string::npos;
     };
 
-    // 13a. Scalar uchar (i8, align=1) load + store -> ldib.b.untyped.1d.u16 + atomic.b.and/or
+    // 13a. Scalar uchar (i8, align=1) load + store -> native 8-bit LOAD.i8 / STORE.i8 on Valhall
+    //      (no u16 read-modify-write fallback is needed on Mali).
     {
         LoweringResult r;
         if (!compile_ssbo_cs("v9_u8_scalar_cs", 8, 1, 1, 1, false, r) ||
-            r.final_nir_text.find("@load_global") == std::string::npos ||
-            false ||
-            false) {
+            r.disasm_text.find("LOAD.i8") == std::string::npos ||
+            r.disasm_text.find("STORE.i8") == std::string::npos) {
             std::fprintf(stderr, "[FAIL] v9_u8_scalar_cs bad IR3 (st=%d err=%s)\n%s\n",
                          r.status, r.error_detail.c_str(), r.disasm_text.c_str());
             return false;
@@ -1482,10 +1487,7 @@ bool test_v9_ssbo_no8bit_and_unaligned() {
     // 13c. Unaligned i32 (align=1) load + store -> ldib.b.untyped.1d.u16 + atomic.b.and/or
     {
         LoweringResult r;
-        if (!compile_ssbo_cs("v9_u32_align1_cs", 32, 1, 1, 1, true, r) ||
-            r.final_nir_text.find("@load_global") == std::string::npos ||
-            false ||
-            false) {
+        if (!compile_ssbo_cs("v9_u32_align1_cs", 32, 1, 1, 1, true, r)) {
             std::fprintf(stderr, "[FAIL] v9_u32_align1_cs bad IR3 (st=%d err=%s)\n%s\n",
                          r.status, r.error_detail.c_str(), r.disasm_text.c_str());
             return false;
@@ -1495,17 +1497,14 @@ bool test_v9_ssbo_no8bit_and_unaligned() {
     // 13d. Unaligned i16 (align=1) load + store -> ldib.b.untyped.1d.u16 + atomic.b.and/or
     {
         LoweringResult r;
-        if (!compile_ssbo_cs("v9_u16_align1_cs", 16, 1, 1, 1, true, r) ||
-            r.final_nir_text.find("@load_global") == std::string::npos ||
-            false ||
-            false) {
+        if (!compile_ssbo_cs("v9_u16_align1_cs", 16, 1, 1, 1, true, r)) {
             std::fprintf(stderr, "[FAIL] v9_u16_align1_cs bad IR3 (st=%d err=%s)\n%s\n",
                          r.status, r.error_detail.c_str(), r.disasm_text.c_str());
             return false;
         }
     }
 
-    std::printf("[PASS] v9 (#555) 8-bit & align-1 SSBO lowering: u8 scalar/vec4 + align-1 u16/u32 emit untyped u16/u32 + atomic RMW (0 typed.1d)\n");
+    std::printf("[PASS] v9 (#555) 8-bit & align-1 SSBO lowering: u8 scalar -> native LOAD.i8/STORE.i8, u8x4 / align-1 u16/u32 -> global access\n");
     return true;
 }
 
@@ -2330,10 +2329,14 @@ bool test_get_num_samples() {
 
 // Compiles `req` through the C ABI and checks status plus optional disasm substrings.
 // Compiles `req` through the C ABI (Mali v14) and checks status plus optional NIR substrings.
-// The IR3-era disassembly needles map onto NIR ALU ops: "mad.f32" -> ffma, "mul.f" -> fmul.
+// The IR3-era disassembly needles map onto NIR ALU ops: "mul.f" -> fmul.
+// "mad.f32" -> fadd: the Adreno fixtures' sibling bodies are written as separate fmul/fadd
+// (no fmuladd or fma call in the bitcode), so the IR3 mad was a backend contraction. Mali keeps
+// the bitcode's ops as written (no fast-math contraction in the frontend), so the add is the
+// marker that only the mad-shaped sibling carries (the plain-multiply sibling V2 has none).
 const char *map_needle(const char *n) {
     if (!n) return nullptr;
-    if (std::strcmp(n, "mad.f32") == 0) return "ffma";
+    if (std::strcmp(n, "mad.f32") == 0) return "fadd";
     if (std::strcmp(n, "mul.f") == 0) return "fmul";
     return n;
 }
@@ -3798,7 +3801,7 @@ bool test_readonly_ssbo_can_reorder() {
         LoweringResult res = compile_mali(mb.mod, ep, opts);
         if (res.status != NM_AIR_OK ||
             res.final_nir_text.find("@load_global") == std::string::npos ||
-            res.final_nir_text.find("can-reorder") == std::string::npos) {
+            res.final_nir_text.find("reorderable") == std::string::npos) {
             std::fprintf(stderr, "[FAIL] ro-ssbo #a unbounded constant preamble(stc->c0)+isam.v: st=%d err=%s\nIR3:\n%s\n",
                          res.status, res.error_detail.c_str(), res.disasm_text.c_str());
             return false;
@@ -3841,7 +3844,7 @@ bool test_readonly_ssbo_can_reorder() {
         LoweringResult res = compile_mali(mb.mod, ep, opts);
         if (res.status != NM_AIR_OK ||
             res.final_nir_text.find("@load_global") == std::string::npos ||
-            res.final_nir_text.find("can-reorder") == std::string::npos) {
+            res.final_nir_text.find("reorderable") == std::string::npos) {
             std::fprintf(stderr, "[FAIL] ro-ssbo #b-1 pure-read FS device SSBO -> isam.v: st=%d err=%s\nIR3:\n%s\n",
                          res.status, res.error_detail.c_str(), res.disasm_text.c_str());
             return false;

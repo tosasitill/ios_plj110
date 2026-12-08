@@ -576,6 +576,14 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
                 v.format = pan_varying_format(static_cast<nir_alu_type>(sl.alu_type), sl.ncomps);
                 v.section = sl.section;
                 v.offset = (L.known & PAN_VARYING_LAYOUT_KNOWN) ? sl.offset : -1;
+                if (entry.stage == AirStage::Fragment && !params.vs_varying_layout.empty()) {
+                    // Linked FS: pan_postprocess_nir keeps the FS-side formats only; the layout
+                    // (offsets) comes from the VS blob the caller supplied, so look the slot up there.
+                    const pan_varying_slot *lk = (fs_link_layout.known & PAN_VARYING_LAYOUT_KNOWN)
+                                                     ? pan_varying_layout_find_slot(&fs_link_layout, sl.location)
+                                                     : nullptr;
+                    v.offset = lk ? lk->offset : -1;
+                }
                 if (entry.stage == AirStage::Fragment) {
                     auto it = res.meta.input_interp_by_slot.find(sl.location);
                     if (it != res.meta.input_interp_by_slot.end()) v.interp = it->second;

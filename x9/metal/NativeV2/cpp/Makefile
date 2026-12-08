@@ -64,9 +64,8 @@ LIB_C_SRCS := air-to-nir/src/mali_nir_passes.c air-to-nir/src/mali_meta.c
 LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS)) $(patsubst %.c,$(BUILD)/%.o,$(LIB_C_SRCS))
 LIB      := $(BUILD)/libx9nm_compiler.a
 
-# Not written yet (interrupted): test_x9nm_cache, test_x9nm_capi, tools x9nm_seedpack / x9nm_compile.
-TESTS := $(BUILD)/test_x9nm_unit
-TOOLS :=
+TESTS := $(BUILD)/test_x9nm_unit $(BUILD)/test_x9nm_cache $(BUILD)/test_x9nm_capi
+TOOLS := $(BUILD)/x9nm_compile $(BUILD)/x9nm_seedpack
 
 all: $(LIB) $(TESTS) $(TOOLS)
 
@@ -108,4 +107,4 @@ clean:
 	rm -rf $(BUILD)
 
 .PHONY: all clean print-libs print-cxxflags
--include $(LIB_OBJS:.o=.d)
+-include $(LIB_OBJS:.o=.d) $(wildcard $(BUILD)/tests/*.d $(BUILD)/tools/*.d)

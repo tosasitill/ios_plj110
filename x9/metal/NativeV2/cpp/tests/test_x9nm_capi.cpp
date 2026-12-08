@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+// C ABI checks for include/x9nm_compiler.h: create / compile / compile_meta for all eight meta
+// kinds, result release, and the error paths (NULL arguments, wrong GPU, bad containers, bad keys).
+#include "x9nm_compiler.h"
+#include "air_to_nir_internal.hpp"
+#include "cleanroom_sibling_mtlb_fixture.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+using namespace nm_test_fixture;
+
+namespace {
+
+int g_failures = 0;
+
+bool expect(bool cond, const char *what) {
+    if (!cond) {
+        std::fprintf(stderr, "[FAIL] %s\n", what);
+        ++g_failures;
+    }
+    return cond;
+}
+
+std::vector<uint8_t> trio() {
+    return build_synthetic_mtlb({
+        {"fragment_main", 1, kBcCallerVisRef, sizeof(kBcCallerVisRef), true},
+        {"ColorConvert_f32", 4, kBcSiblingV1, sizeof(kBcSiblingV1), true},
+        {"ScaleAlpha", 4, kBcTransitiveHelper, sizeof(kBcTransitiveHelper), true},
+    });
+}
+
+bool test_create_destroy() {
+    bool ok = true;
+    ok = expect(x9nm_compiler_revision() != nullptr && x9nm_compiler_revision()[0] != '\0',
+                "capi: revision string") && ok;
+    X9nmCompiler *c = nullptr;
+    ok = expect(x9nm_compiler_create(X9NMC_GPU_ID_MT6993, nullptr) == X9NMC_ERR_INVALID_ARGUMENT,
+                "capi: create with NULL out refused") && ok;
+    ok = expect(x9nm_compiler_create(0x1234u, &c) == X9NMC_ERR_UNSUPPORTED_GPU && c == nullptr,
+                "capi: create for a non-Mali-v14 gpu id refused") && ok;
+    ok = expect(x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) == X9NMC_OK && c != nullptr,
+                "capi: create for MT6993") && ok;
+    x9nm_compiler_destroy(c);
+    x9nm_compiler_destroy(nullptr); // must be a no-op
+    ok = expect(std::strcmp(x9nm_status_name(X9NMC_OK), "ok") == 0, "capi: status name of OK") && ok;
+    for (int st = X9NMC_STATUS_MIN; st <= 0; ++st) {
+        ok = expect(x9nm_status_string(static_cast<X9nmcStatus>(st)) != nullptr &&
+                    x9nm_status_name(static_cast<X9nmcStatus>(st)) != nullptr,
+                    "capi: every status has a string and a name") && ok;
+    }
+    if (ok) std::printf("[PASS] capi create/destroy, gpu refusal, status strings\n");
+    return ok;
+}
+
+bool test_compile_paths() {
+    bool ok = true;
+    X9nmCompiler *c = nullptr;
+    ok = expect(x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) == X9NMC_OK && c, "capi: compiler for compile paths") && ok;
+    const std::vector<uint8_t> m = trio();
+
+    // Success: binary, reflection and the optional captures.
+    X9nmCompileRequest req{};
+    req.metallib_bytes = m.data();
+    req.metallib_size = m.size();
+    req.function_name = "fragment_main";
+    req.flags = X9NMC_FLAG_CAPTURE_NIR | X9NMC_FLAG_CAPTURE_DISASM;
+    X9nmCompileResult res{};
+    X9nmcStatus st = x9nm_compile(c, &req, &res);
+    ok = expect(st == X9NMC_OK && res.status == X9NMC_OK, "capi: compile fragment_main") && ok;
+    ok = expect(res.binary && res.binary_size > 0 && res.binary_size == res.reflection.binary_size,
+                "capi: binary and reflection agree on size") && ok;
+    ok = expect(res.reflection.stage == X9NMC_STAGE_FRAGMENT, "capi: reflection stage is fragment") && ok;
+    ok = expect(res.nir_text && std::strlen(res.nir_text) > 0, "capi: NIR capture") && ok;
+    ok = expect(res.disasm_text && std::strlen(res.disasm_text) > 0, "capi: disassembly capture") && ok;
+    x9nm_result_free(&res);
+    std::memset(&res, 0, sizeof(res));
+
+    // Refusals: each must return a non-OK status and fill error_detail.
+    struct Bad { const char *name; X9nmCompileRequest r; X9nmcStatus want; };
+    X9nmCompileRequest unknown_fn = req;
+    unknown_fn.function_name = "no_such_function";
+    unknown_fn.flags = 0;
+    X9nmCompileRequest garbage = req;
+    static const uint8_t junk[64] = {0x55, 0x55, 0x55, 0x55};
+    garbage.metallib_bytes = junk;
+    garbage.metallib_size = sizeof(junk);
+    garbage.flags = 0;
+    X9nmCompileRequest bad_samples = req;
+    bad_samples.flags = 0;
+    bad_samples.sample_count = 3;
+    X9nmCompileRequest fc_null = req;
+    fc_null.flags = 0;
+    fc_null.function_constant_count = 1;
+    X9nmCompileRequest layout_small = req;
+    layout_small.flags = 0;
+    static const uint8_t small_layout[7] = {0};
+    layout_small.vs_varying_layout = small_layout;
+    layout_small.vs_varying_layout_size = sizeof(small_layout);
+    const Bad bad[] = {
+        {"function not in the container", unknown_fn, X9NMC_ERR_FUNCTION_NOT_FOUND},
+        {"not a metallib", garbage, X9NMC_ERR_INVALID_METALLIB},
+        {"sample count 3", bad_samples, X9NMC_ERR_INVALID_ARGUMENT},
+        {"function constants without array", fc_null, X9NMC_ERR_INVALID_ARGUMENT},
+        {"varying layout blob of the wrong size", layout_small, X9NMC_ERR_INVALID_ARGUMENT},
+    };
+    for (const Bad &b : bad) {
+        X9nmCompileResult r{};
+        const X9nmcStatus s = x9nm_compile(c, &b.r, &r);
+        ok = expect(s == b.want && r.status == b.want && r.error_detail && r.error_detail[0] != '\0',
+                    b.name) && ok;
+        x9nm_result_free(&r);
+    }
+    // NULL arguments.
+    X9nmCompileResult nr{};
+    ok = expect(x9nm_compile(nullptr, &req, &nr) == X9NMC_ERR_INVALID_ARGUMENT,
+                "capi: compile with NULL compiler refused") && ok;
+    x9nm_result_free(&nr);
+    ok = expect(x9nm_compile(c, nullptr, &nr) == X9NMC_ERR_INVALID_ARGUMENT,
+                "capi: compile with NULL request refused") && ok;
+    x9nm_result_free(&nr);
+    ok = expect(x9nm_compile(c, &req, nullptr) == X9NMC_ERR_INVALID_ARGUMENT,
+                "capi: compile with NULL result refused") && ok;
+
+    // Metallib listing: names, stages, and function constants of the entry.
+    X9nmcFunctionInfo *infos = nullptr;
+    uint32_t n = 0;
+    ok = expect(x9nm_metallib_list_functions(m.data(), m.size(), &infos, &n) == X9NMC_OK && n == 3,
+                "capi: list three functions") && ok;
+    bool saw_fragment = false;
+    for (uint32_t i = 0; infos && i < n; ++i) {
+        if (std::strcmp(infos[i].name, "fragment_main") == 0) saw_fragment = infos[i].stage == X9NMC_STAGE_FRAGMENT;
+    }
+    ok = expect(saw_fragment, "capi: fragment_main listed as a fragment entry") && ok;
+    x9nm_free(infos);
+    X9nmFuncConstInfo *fcs = nullptr;
+    uint32_t nfc = 99;
+    ok = expect(x9nm_metallib_list_function_constants(m.data(), m.size(), "fragment_main", &fcs, &nfc) == X9NMC_OK &&
+                nfc == 0 && fcs == nullptr, "capi: no function constants on fragment_main") && ok;
+    ok = expect(x9nm_metallib_list_functions(nullptr, 0, &infos, &n) == X9NMC_ERR_INVALID_ARGUMENT,
+                "capi: list with NULL bytes refused") && ok;
+    ok = expect(x9nm_metallib_list_functions(junk, sizeof(junk), &infos, &n) != X9NMC_OK,
+                "capi: list of a non-metallib refused") && ok;
+
+    ok = expect(x9nm_disassemble(nullptr, 0, 0) == nullptr, "capi: disassemble NULL is NULL") && ok;
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] capi compile: success captures, refusals with detail, NULL arguments, listing\n");
+    return ok;
+}
+
+// The eight meta kinds (contract section 4).  Buffer kinds take dim 1; image kinds take a
+// 2D pixel format (RGBA8Unorm = 70) and dim 2 (or 4 for an array).
+bool test_meta_kinds() {
+    bool ok = true;
+    X9nmCompiler *c = nullptr;
+    ok = expect(x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) == X9NMC_OK && c, "capi meta: compiler") && ok;
+    struct Case { const char *name; X9nmcMetaKey key; uint32_t stage; };
+    const Case cases[] = {
+        {"FILL_BUFFER", {X9NMC_META_FILL_BUFFER, 0, 1, 0}, X9NMC_STAGE_COMPUTE},
+        {"COPY_BUFFER", {X9NMC_META_COPY_BUFFER, 0, 1, 0}, X9NMC_STAGE_COMPUTE},
+        {"COPY_BUFFER_TO_IMAGE", {X9NMC_META_COPY_BUFFER_TO_IMAGE, 70, 2, 0}, X9NMC_STAGE_COMPUTE},
+        {"COPY_IMAGE_TO_BUFFER", {X9NMC_META_COPY_IMAGE_TO_BUFFER, 70, 2, 0}, X9NMC_STAGE_COMPUTE},
+        {"COPY_IMAGE", {X9NMC_META_COPY_IMAGE, 70, 2, 0}, X9NMC_STAGE_COMPUTE},
+        {"DOWNSAMPLE_IMAGE", {X9NMC_META_DOWNSAMPLE_IMAGE, 70, 2, 0}, X9NMC_STAGE_COMPUTE},
+        {"PRELOAD_COLOR", {X9NMC_META_PRELOAD_COLOR, 70, 2, 0}, X9NMC_STAGE_FRAGMENT},
+        {"PRELOAD_ZS", {X9NMC_META_PRELOAD_ZS, 0, 2, X9NMC_META_FLAG_PRELOAD_DEPTH | X9NMC_META_FLAG_PRELOAD_STENCIL},
+         X9NMC_STAGE_FRAGMENT},
+    };
+    for (const Case &k : cases) {
+        X9nmCompileResult r{};
+        const X9nmcStatus st = x9nm_compile_meta(c, &k.key, &r);
+        const bool good = st == X9NMC_OK && r.status == X9NMC_OK && r.binary && r.binary_size > 0 &&
+                          r.reflection.stage == k.stage;
+        if (!expect(good, k.name)) {
+            std::fprintf(stderr, "       st=%d stage=%u err=%s\n", st, r.reflection.stage,
+                         r.error_detail ? r.error_detail : "");
+        }
+        ok = good && ok;
+        x9nm_result_free(&r);
+    }
+    // Array image variants take the third grid axis.
+    const X9nmcMetaKey array_copy{X9NMC_META_COPY_IMAGE, 70, 4, 0};
+    X9nmCompileResult ar{};
+    ok = expect(x9nm_compile_meta(c, &array_copy, &ar) == X9NMC_OK && ar.binary_size > 0,
+                "capi meta: COPY_IMAGE 2D-array variant") && ok;
+    x9nm_result_free(&ar);
+
+    // Refusals.
+    const X9nmcMetaKey refused[] = {
+        {0, 0, 1, 0},                                    // no such kind
+        {99, 0, 1, 0},                                   // unknown kind
+        {X9NMC_META_PRELOAD_COLOR, 130, 2, 0},           // block-compressed colour format
+        {X9NMC_META_PRELOAD_ZS, 0, 2, 0},                // no aspect requested
+        {X9NMC_META_PRELOAD_ZS, 0, 2, 4},                // unknown flag bit
+        {X9NMC_META_COPY_IMAGE, 70, 5, 0},               // dim 5 does not exist
+    };
+    for (const X9nmcMetaKey &k : refused) {
+        X9nmCompileResult r{};
+        const X9nmcStatus st = x9nm_compile_meta(c, &k, &r);
+        ok = expect(st != X9NMC_OK && r.status == st && r.binary == nullptr,
+                    "capi meta: refused key does not compile") && ok;
+        x9nm_result_free(&r);
+    }
+    X9nmCompileResult nr{};
+    ok = expect(x9nm_compile_meta(c, nullptr, &nr) == X9NMC_ERR_INVALID_ARGUMENT, "capi meta: NULL key") && ok;
+    x9nm_result_free(&nr);
+    const X9nmcMetaKey good_key{X9NMC_META_FILL_BUFFER, 0, 1, 0};
+    ok = expect(x9nm_compile_meta(nullptr, &good_key, &nr) == X9NMC_ERR_INVALID_ARGUMENT, "capi meta: NULL compiler") && ok;
+    x9nm_result_free(&nr);
+    ok = expect(x9nm_compile_meta(c, &good_key, nullptr) == X9NMC_ERR_INVALID_ARGUMENT, "capi meta: NULL result") && ok;
+
+    // Fallback accounting sees the meta compiles.
+    X9nmcCompileStats before{}, after{};
+    x9nm_compile_stats(&before);
+    X9nmCompileResult fr{};
+    x9nm_compile_meta(c, &good_key, &fr);
+    x9nm_result_free(&fr);
+    x9nm_compile_stats(&after);
+    ok = expect(after.requests == before.requests + 1 && after.meta_compiles == before.meta_compiles + 1,
+                "capi stats: meta compile counted once") && ok;
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] capi meta: all 8 kinds compile for their stage, refusals, NULL arguments, stats\n");
+    return ok;
+}
+
+} // namespace
+
+int main() {
+    glsl_type_singleton_init_or_ref();
+    int failures = 0;
+    if (!test_create_destroy()) ++failures;
+    if (!test_compile_paths()) ++failures;
+    if (!test_meta_kinds()) ++failures;
+    glsl_type_singleton_decref();
+    std::printf("test_x9nm_capi: failures=%d\n", failures + g_failures);
+    return (failures == 0 && g_failures == 0) ? 0 : 1;
+}

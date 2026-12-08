@@ -2729,11 +2729,15 @@ private:
             nir_def *pair = _nir_build_load_global(&b_, 2, 32, nir_iadd_imm(&b_, ab_va, field_off), gidx);
             out_ptr.kind = PtrKind::GlobalAddr;
             out_ptr.global_va = nir_pack_64_2x32(&b_, pair);
-            out_ptr.is_constant_space = (hit->address_space == 2u);
+            // Same routing as the direct-argument path: only bounded (0 < size <= 64 KiB)
+            // read-only constant buffers are constant space; unbounded or large ones are
+            // read-only device buffers (load_ssbo / global) and must be bound as such.
+            const bool bounded_ro_const = hit->address_space == 2u &&
+                                          !(out_ptr.access & NM_AIR_ACCESS_WRITE) &&
+                                          hit->buffer_size > 0u && hit->buffer_size <= 65536u;
+            out_ptr.is_constant_space = bounded_ro_const;
             if (record_meta) {
-                record_binding((hit->address_space == 2 && !(out_ptr.access & NM_AIR_ACCESS_WRITE))
-                                   ? NM_AIR_BIND_BUFFER_CONSTANT
-                                   : NM_AIR_BIND_BUFFER_DEVICE,
+                record_binding(bounded_ro_const ? NM_AIR_BIND_BUFFER_CONSTANT : NM_AIR_BIND_BUFFER_DEVICE,
                                rec_arg, slot);
             }
             return true;
