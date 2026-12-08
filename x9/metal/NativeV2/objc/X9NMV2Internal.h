@@ -102,6 +102,7 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     NSString *_refusal;
     std::mutex _lock;
     struct X9NMV2Recording *_recording;   // OE: encoder recording (X9NMV2Encoders.mm)
+    std::atomic<bool> _slotReturned;      // queue _inflight slot given back (finish or dealloc)
 }
 @end
 

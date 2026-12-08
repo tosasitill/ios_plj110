@@ -114,6 +114,7 @@ initWithQueue:retained:	x9-only	real	P1	yes	unverified
 x9nmv2_refuseEncoder:	x9-only	real	P1	yes	unverified	
 accelerationStructureCommandEncoder	x9-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 x9nmv2_finishWithError:	x9-only	real	P1	yes	unverified	
+x9nmv2_returnSlot	x9-only	real	P1	yes	unverified	
 setStatEnabled:	x9-only	real	P1	yes	unverified	
 isStatEnabled	x9-only	real	P1	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P1	yes	unverified	

@@ -364,7 +364,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     _queue = queue;
     _device = queue->_device;
     X9NMV2State *st = x9nmv2_state(_device);
-    if (!st || x9nm_batch_create(st->_dev, queue->_queue, &_batch) != X9NM_OK) return nil;
+    if (!st || x9nm_batch_create(st->_dev, queue->_queue, &_batch) != X9NM_OK) { _slotReturned = true; return nil; } // caller returns the slot
     _status = MTLCommandBufferStatusNotEnqueued;
     _retainedReferences = retained;
     _scheduled = [NSMutableArray array];
@@ -374,6 +374,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     return self;
 }
 - (void)dealloc {
+    [self x9nmv2_returnSlot]; // created but never committed: give the queue slot back (501 dispatch_semaphore_dispose trap)
     if (_batch) x9nm_batch_destroy(_batch); // released without commit
     x9nmv2_cb_dealloc(self); // OE: recorder
 }
@@ -464,7 +465,10 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     for (MTLCommandBufferHandler h in completed) h(self);
     dispatch_semaphore_signal(_scheduledSem);
     dispatch_semaphore_signal(_completedSem);
-    if (_queue->_inflight) dispatch_semaphore_signal(_queue->_inflight);
+    [self x9nmv2_returnSlot];
+}
+- (void)x9nmv2_returnSlot {
+    if (!_slotReturned.exchange(true) && _queue && _queue->_inflight) dispatch_semaphore_signal(_queue->_inflight);
 }
 
 - (void)commit {

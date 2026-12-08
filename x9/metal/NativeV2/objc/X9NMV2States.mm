@@ -146,9 +146,11 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
         if (r != X9NM_OK) {
             uint64_t n = ++g_st_view_failed;
             if (n <= 8 || n % 256 == 0)
-                x9nmv2_log("texture view refused r=%d format=%lu type=%lu %ux%u levels=%u+%u layers=%u+%u total=%llu", r, (unsigned long)fmt,
-                           (unsigned long)view->_type, vd.texture.width, vd.texture.height, vd.base_level, vd.level_count, vd.base_layer,
-                           vd.layer_count, (unsigned long long)n);
+                x9nmv2_log("texture view refused r=%d format=%lu type=%lu %ux%u levels=%u+%u layers=%u+%u total=%llu why=\"%s\" root: res=%llu off=%llu fmt=%u levels=%u layout=%u stride=%u iosurface=%d buffer=%d parent=%d",
+                           r, (unsigned long)fmt, (unsigned long)view->_type, vd.texture.width, vd.texture.height, vd.base_level, vd.level_count,
+                           vd.base_layer, vd.layer_count, (unsigned long long)n, x9nmv2_last_error(x9nmv2_state(view->_device)).UTF8String,
+                           (unsigned long long)vd.resource, (unsigned long long)vd.byte_offset, vd.texture.pixel_format, vd.texture.levels,
+                           vd.texture.layout, vd.texture.row_stride, root->_iosurface != NULL, root->_buffer != nil, root != view);
             return nil;
         }
         ++g_st_views;
