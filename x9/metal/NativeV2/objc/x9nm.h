@@ -52,6 +52,8 @@ int32_t x9nm_device_open(const X9nmBackendOps *ops, const char *env_timeout, X9n
 uint32_t x9nm_copy_open_error(char *buf, uint32_t len);
 void x9nm_device_close(X9nmDevice *dev);
 uint32_t x9nm_device_copy_last_error(const X9nmDevice *dev, char *buf, uint32_t len);
+/* Fault triage: one line per call after the first GPU failure; 0 when none are left. */
+uint32_t x9nm_device_take_dump_line(const X9nmDevice *dev, char *buf, uint32_t len);
 int32_t x9nm_device_info(const X9nmDevice *dev, X9nmDeviceInfo *out);
 uint32_t x9nm_device_held_count(const X9nmDevice *dev);
 

@@ -1480,6 +1480,11 @@ static IOReturn render_submit_uncertain(RenderJobState *st) {
     for(unsigned j=0;j<5;j++){invalidate_cpu(fence+off[j],64);memcpy(&marks[j],fence+off[j],4);}
     IOLog("X9 RENDER MARK: stream=%u enter=%08x return=%08x waited=%08x flushed=%08x fence-issued=%08x\n",i,marks[0],marks[1],marks[2],marks[3],marks[4]);
    }
+   /* CS_FAULT_INFO (+0x88) / CS_FATAL_INFO (+0x90): the address the fault names (kbase
+    * CS_FAULT_INFO_EXCEPTION_DATA, panthor cs_oface). Logged first so a split line keeps them. */
+   IOLog("X9 RENDER DIAG: stream=%u FAULT_INFO=%08x%08x FATAL_INFO=%08x%08x\n",i,
+    output_word(resident->image,stream.output,0x8c),output_word(resident->image,stream.output,0x88),
+    output_word(resident->image,stream.output,0x94),output_word(resident->image,stream.output,0x90));
    IOLog("X9 RENDER DIAG: stream=%u active=%u REQ=%08x ACK=%08x FAULT=%08x FATAL=%08x PC=%08x:%08x WAIT=%08x SCORE=%08x BLOCK=%08x insert=%llu extract=%llu expected=%llu fence=%llu\n",
     i,(active>>i)&1,input_word(resident->image,stream.input),output_word(resident->image,stream.output),
     output_word(resident->image,stream.output,0x80),output_word(resident->image,stream.output,0x84),

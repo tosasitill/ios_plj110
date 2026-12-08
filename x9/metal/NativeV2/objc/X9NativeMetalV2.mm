@@ -524,6 +524,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
                 : w == X9NM_ERR_LOST ? X9NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal;
             err = x9nmv2_cb_error(code, x9nmv2_last_error(st));
             x9nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
+            char line[256];
+            while (x9nm_device_take_dump_line(st->_dev, line, sizeof(line))) x9nmv2_log("FT %s", line);
         } else {
             ++g_completed;
         }

@@ -163,6 +163,24 @@ struct Inner {
     compute: compute::ComputeState,
     failed: bool,
     closed: bool,
+    /// The last submissions' streams and upload images, dumped once on the first GPU failure (fault triage).
+    recent: VecDeque<SubDump>,
+    dumped: bool,
+}
+
+/// What a submission handed the GPU: its streams (subqueue, GPU address, words) and the batch upload image.
+struct SubDump {
+    id: u64,
+    streams: Vec<(u32, u64, Vec<u64>)>,
+    upload_base: u64,
+    upload: Vec<u8>,
+}
+
+const DUMP_KEEP: usize = 2;
+const DUMP_UPLOAD_MAX: usize = 48 * 1024;
+
+fn fnv32(b: &[u8]) -> u32 {
+    b.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
 }
 
 // SAFETY: ring_cpu is a kernel mapping owned by Inner and only touched under the mutex.
@@ -173,6 +191,8 @@ pub struct Device {
     inner: Mutex<Inner>,
     cv: Condvar,
     pub last_error: Mutex<String>,
+    /// Fault triage lines (see dump_failure), taken one at a time by x9nm_device_take_dump_line.
+    pub dump: Mutex<VecDeque<String>>,
     pub wait_timeout_ms: u64,
     generation: u64,
 }
@@ -232,9 +252,12 @@ impl Device {
                 compute: compute::ComputeState::default(),
                 failed: false,
                 closed: false,
+                recent: VecDeque::new(),
+                dumped: false,
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
+            dump: Mutex::new(VecDeque::new()),
             wait_timeout_ms,
             generation,
         };
@@ -592,6 +615,20 @@ impl Device {
             s.streams[s.stream_count as usize] = v1::Stream { index: x9nm_plan::csf::SUBQUEUE_COMPUTE, reserved: 0, gpu_address: cva, bytes: c.len_bytes() as u64 };
             s.stream_count += 1;
         }
+        {
+            let mut streams = vec![(e.subqueue, stream_gpu, e.stream.words().to_vec())];
+            if let Some(f) = e.fragment.as_ref() {
+                streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.words().to_vec()));
+            }
+            if let Some(c) = e.compute.as_ref() {
+                streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.words().to_vec()));
+            }
+            let up = &e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)];
+            g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up.to_vec() });
+            while g.recent.len() > DUMP_KEEP {
+                g.recent.pop_front();
+            }
+        }
         let mut c = v1::Completion::default();
         let async_ = g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0;
         let kr = self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c));
@@ -599,6 +636,7 @@ impl Device {
             // The kernel decides whether the failure was uncertain; either way this device stops here.
             g.failed = true;
             g.timeline.mark_failed(id);
+            self.dump_failure(g, id);
             return Err(Error::kernel("submit", kr));
         }
         g.timeline.mark_submitted(id);
@@ -614,6 +652,37 @@ impl Device {
         Ok(id)
     }
 
+    /// Fault triage (first failure only): every kept submission's stream instructions with their GPU addresses
+    /// and its upload image, in short lines (serial splits long ones) each with an FNV-1a of its payload.
+    fn dump_failure(&self, g: &mut Inner, failed_id: u64) {
+        if g.dumped {
+            return;
+        }
+        g.dumped = true;
+        let mut out = VecDeque::new();
+        out.push_back(format!("DUMP failed_sub={failed_id} kept={} ring_va=0x{:x}", g.recent.len(), g.ring_va));
+        for d in &g.recent {
+            for (q, va, words) in &d.streams {
+                out.push_back(format!("DUMP sub={} stream q={q} va=0x{va:x} words={}", d.id, words.len()));
+                for (i, ch) in words.chunks(2).enumerate() {
+                    let bytes: Vec<u8> = ch.iter().flat_map(|w| w.to_le_bytes()).collect();
+                    let ws: Vec<String> = ch.iter().map(|w| format!("{w:016x}")).collect();
+                    out.push_back(format!("CS {:x} {} h={:08x}", va + 16 * i as u64, ws.join(" "), fnv32(&bytes)));
+                }
+            }
+            out.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, d.upload.len(), fnv32(&d.upload)));
+            for (i, ch) in d.upload.chunks(32).enumerate() {
+                if ch.iter().all(|&b| b == 0) {
+                    continue;
+                }
+                let ws: Vec<String> = ch.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w.get(2).copied().unwrap_or(0), w.get(3).copied().unwrap_or(0)]))).collect();
+                out.push_back(format!("UP {:x} {} h={:08x}", d.upload_base + 32 * i as u64, ws.join(" "), fnv32(ch)));
+            }
+        }
+        out.push_back("DUMP end".to_string());
+        *self.dump.lock().unwrap() = out;
+    }
+
     /// Drops commit records whose submission has completed and reaps what they held. Needed after
     /// recording a submission: a synchronous completion ran before its record existed.
     fn settle(&self, g: &mut Inner) {
@@ -626,6 +695,7 @@ impl Device {
         if c.status != 0 || c.fault_status != 0 {
             g.failed = true;
             g.timeline.mark_failed(id);
+            self.dump_failure(g, id);
             *self.last_error.lock().unwrap() = format!(
                 "submission {id} completed with status={} fault=0x{:x} exception=0x{:x} address=0x{:x}",
                 c.status, c.fault_status, c.exception_type, c.fault_address
@@ -662,6 +732,7 @@ impl Device {
                 v1::KIO_RETURN_TIMEOUT => continue,
                 _ => {
                     g.failed = true;
+                    self.dump_failure(g, id);
                     return Err(Error::kernel("fence wait", kr));
                 }
             }

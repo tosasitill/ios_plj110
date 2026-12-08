@@ -113,6 +113,20 @@ pub unsafe extern "C" fn x9nm_device_copy_last_error(dev: *const X9nmDevice, buf
     unsafe { copy_str(&s, buf, len) }
 }
 
+/// Pops one fault-triage line (written once, on the device's first GPU failure). Returns its length, 0 when none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_device_take_dump_line(dev: *const X9nmDevice, buf: *mut c_char, len: u32) -> u32 {
+    if dev.is_null() {
+        return 0;
+    }
+    let d = unsafe { &*dev };
+    let line = d.0.dump.lock().ok().and_then(|mut q| q.pop_front());
+    match line {
+        Some(s) => unsafe { copy_str(&s, buf, len) }.max(1),
+        None => 0,
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn x9nm_device_info(dev: *const X9nmDevice, out: *mut X9nmDeviceInfo) -> i32 {
     guard(|| {
