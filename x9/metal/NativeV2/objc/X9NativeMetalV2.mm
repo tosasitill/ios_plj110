@@ -149,6 +149,21 @@ extern "C" void x9nmv2_fallback_forward(id self, NSInvocation *inv) {
 }
 
 static NSMethodSignature *x9nmv2_dev_sig_imp(id self, SEL _cmd, SEL sel) { return x9nmv2_fallback_signature(self, sel); }
+// iOS 16 Metal's MTLPipelineLibraryBuilder::newLibraryWithFile probes respondsToSelector:
+// targetDeviceInfo and, on YES, dereferences the result at +0x10. _MTLDevice inherits an
+// implementation that returns NULL (500: backboardd in CA::OGL::new_metal_context and mediaserverd
+// in FigMetalContext both faulted at far 0x10). Report the selector absent so the builder takes its
+// explicit fallback, as the legacy frontend does (NativeBridgeMetalFrontend.mm deviceRespondsToSelector).
+static BOOL x9nmv2_dev_responds_imp(id self, SEL _cmd, SEL query) {
+    static SEL info = sel_registerName("targetDeviceInfo"), arch = sel_registerName("targetDeviceArchitecture");
+    if (query == info || query == arch) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true)) x9nmv2_log("targetDeviceInfo/Architecture reported absent (framework fallback)");
+        return NO;
+    }
+    struct objc_super parent = {self, class_getSuperclass(object_getClass(self))};
+    return ((BOOL (*)(struct objc_super *, SEL, SEL))objc_msgSendSuper)(&parent, _cmd, query);
+}
 static void x9nmv2_dev_forward_imp(id self, SEL _cmd, NSInvocation *inv) { x9nmv2_fallback_forward(self, inv); }
 
 // ---------------------------------------------------------------------------------------------
@@ -763,6 +778,7 @@ static Class x9nmv2_device_class(void) {
         class_addMethod(object_getClass(c), @selector(resolveInstanceMethod:), (IMP)x9nmv2_device_resolve, "B24@0:8:16");
         class_addMethod(c, @selector(methodSignatureForSelector:), (IMP)x9nmv2_dev_sig_imp, "@24@0:8:16");
         class_addMethod(c, @selector(forwardInvocation:), (IMP)x9nmv2_dev_forward_imp, "v24@0:8@16");
+        class_addMethod(c, @selector(respondsToSelector:), (IMP)x9nmv2_dev_responds_imp, "B24@0:8:16");
         objc_registerClassPair(c);
         cls = c;
         x9nmv2_log("device class built methods=%u base=_MTLDevice", count);
