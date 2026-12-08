@@ -121,6 +121,9 @@ impl Resolver for DeviceResolver<'_> {
     }
 
     fn image(&mut self, view: u64) -> std::result::Result<ImageView, PlanError> {
+        if view & crate::present::SCANOUT_ID_BIT != 0 {
+            return crate::present::scanout_image(self.dev, view).ok_or(PlanError::Malformed("unknown scan-out"));
+        }
         let (desc, resource) = Device::view_snapshot(self.g, view).map_err(|_| PlanError::Malformed("unknown texture view"))?;
         let (va, _) = Device::live_gpu_range(self.g, resource).map_err(|_| PlanError::Malformed("texture view resource released"))?;
         Device::mark_used(self.g, resource, self.seq);

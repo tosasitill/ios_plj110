@@ -409,3 +409,77 @@ fn cpu_copy_fallback_and_refusals_are_counted() {
     unsafe { x9nm_present_detach(dev2) };
     unsafe { x9nm_device_close(dev2) };
 }
+
+#[test]
+fn cpu_copy_toggle_round_trip() {
+    let (k, dev) = open(K { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    let s = scanout(dev);
+    let src = X9nmPresentSource { pixel_format: 80, width: 1256, height: 2760, flags: SOURCE_IS_SCANOUT, sample_count: 1, ..Default::default() };
+    let mut path = 9;
+    assert_eq!(unsafe { x9nm_present_set_cpu_copy(dev, 1) }, OK);
+    assert_eq!(unsafe { x9nm_present_classify(dev, s.id, &src, &mut path) }, OK);
+    assert_eq!(path, PATH_CPU_COPY, "boot token on: CPU-copy path");
+    assert_eq!(unsafe { x9nm_present_set_cpu_copy(dev, 0) }, OK);
+    assert_eq!(unsafe { x9nm_present_classify(dev, s.id, &src, &mut path) }, OK);
+    assert_eq!(path, PATH_ZERO_COPY, "boot token off: zero copy again");
+    let (r, t) = commit(dev, q, None);
+    assert_eq!(r, OK);
+    let mut res = X9nmPresentResult::default();
+    assert_eq!(unsafe { x9nm_present_queue(dev, &payload(&s, 1), t, path, &mut res) }, OK);
+    assert_eq!(res.status, STATUS_QUEUED);
+    assert_eq!(stats(dev).queued, 1);
+    assert_eq!(unsafe { x9nm_present_set_cpu_copy(dev, 1) }, OK);
+    assert_eq!(unsafe { x9nm_present_queue(dev, &payload(&s, 2), t, PATH_CPU_COPY, &mut res) }, OK);
+    assert_eq!(res.status, STATUS_CPU_COPY);
+    let st = stats(dev);
+    assert_eq!((st.zero_copy, st.cpu_copied, st.queued), (1, 1, 1));
+    assert_eq!(k.lock().unwrap().presents.len(), 1, "the CPU-copy frame never reaches the kernel");
+    unsafe { x9nm_present_detach(dev) };
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn resolve_destination_is_the_scanout_view() {
+    let (_k, dev) = open(K::default());
+    let s = scanout(dev);
+    let d = present::device(dev).unwrap();
+    let v = present::scanout_image(&d, s.id).expect("scan-out view");
+    assert_eq!(v.resource_va, s.gpu_va);
+    assert_eq!((v.desc.texture.width, v.desc.texture.height, v.desc.pixel_format, v.desc.texture.row_stride), (1256, 2760, 80, 5120));
+    assert!(present::scanout_image(&d, 5).is_none(), "not a scan-out id");
+    assert!(present::scanout_image(&d, s.id + 1).is_none(), "unknown scan-out id");
+    unsafe { x9nm_present_detach(dev) };
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn resolve_is_queued_with_its_submission_and_dropped_when_it_fails() {
+    let (k, dev) = open(K { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    let s = scanout(dev);
+    let (r, t) = commit(dev, q, None);
+    assert_eq!(r, OK);
+    let mut res = X9nmPresentResult::default();
+    assert_eq!(unsafe { x9nm_present_queue(dev, &payload(&s, 1), t, PATH_RESOLVE, &mut res) }, OK);
+    assert_eq!((res.status, res.path), (STATUS_QUEUED, PATH_RESOLVE));
+    {
+        let g = k.lock().unwrap();
+        assert_eq!(g.presents.len(), 1);
+        assert_eq!(g.presents[0].submission_id, g.next_submission, "bound to the buffer that holds the copy");
+    }
+    assert_eq!(stats(dev).resolved, 1);
+    // A failed submission: the copy never ran, so the present is dropped and never flips.
+    k.lock().unwrap().fail_submit = true;
+    let (r2, t2) = commit(dev, q, None);
+    assert_ne!(r2, OK);
+    assert_eq!(unsafe { x9nm_present_queue(dev, &payload(&s, 2), t2, PATH_RESOLVE, &mut res) }, OK);
+    assert_eq!(res.status, STATUS_DROPPED);
+    assert_eq!(k.lock().unwrap().presents.len(), 1, "no second present reached the kernel");
+    let st = stats(dev);
+    assert_eq!((st.resolved, st.queued, st.dropped_failed), (1, 1, 1));
+    unsafe { x9nm_present_detach(dev) };
+    unsafe { x9nm_device_close(dev) };
+}

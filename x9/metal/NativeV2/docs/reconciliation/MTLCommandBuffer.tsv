@@ -58,9 +58,9 @@ addCompletedHandler:	nativemetal	real	P1	yes	unverified
 __waitUntilScheduledAsync:	nativemetal	real	P1	no	unverified	
 __waitUntilCompletedAsync:	nativemetal	real	P1	no	unverified	
 _enqueuePresentDrawable:mode:param:	nativemetal	real	P5	no	unverified	
-presentDrawable:	nativemetal	real	P5	no	unverified	
-presentDrawable:atTime:	nativemetal	real	P5	no	unverified	
-presentDrawable:afterMinimumDuration:	nativemetal	real	P5	no	unverified	
+presentDrawable:	nativemetal	real	P5	yes	unverified	
+presentDrawable:atTime:	nativemetal	real	P5	yes	unverified	
+presentDrawable:afterMinimumDuration:	nativemetal	real	P5	yes	unverified	
 presentDrawable:options:	nativemetal	real	P5	no	unverified	
 encodeSignalEvent:value:	nativemetal	real	P1	yes	unverified	
 encodeSignalEvent:value:agentMask:	nativemetal	real	P1	no	unverified	
@@ -113,7 +113,6 @@ resourceStateCommandEncoder	nativemetal	real	P4	no	unverified
 initWithQueue:retained:	x9-only	real	P1	yes	unverified	
 x9nmv2_refuseEncoder:	x9-only	real	P1	yes	unverified	
 accelerationStructureCommandEncoder	x9-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-x9nmv2_refusePresent	x9-only	real	P5	yes	unverified	
 x9nmv2_finishWithError:	x9-only	real	P1	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
 label	x9-only	real	P1	yes	unverified	

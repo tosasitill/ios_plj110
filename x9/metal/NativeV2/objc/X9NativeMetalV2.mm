@@ -40,7 +40,7 @@ extern "C" void x9nmv2_log(const char *fmt, ...) {
     }
 }
 
-static std::atomic<uint64_t> g_refused_encoders{0}, g_refused_presents{0}, g_commits{0}, g_completed{0}, g_failed{0};
+static std::atomic<uint64_t> g_refused_encoders{0}, g_commits{0}, g_completed{0}, g_failed{0};
 
 // ---------------------------------------------------------------------------------------------
 // Boot gate: "x9_metal_native=1" selects this line; anything else keeps the legacy line.
@@ -358,15 +358,10 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 - (id<MTLResourceStateCommandEncoder>)resourceStateCommandEncoder { return [self x9nmv2_refuseEncoder:"resource-state"]; }
 - (id<MTLAccelerationStructureCommandEncoder>)accelerationStructureCommandEncoder { return [self x9nmv2_refuseEncoder:"acceleration-structure"]; }
 
-// Present: Phase 5. The command buffer that asked to present is refused at commit, not shown stale.
-- (void)x9nmv2_refusePresent {
-    uint64_t n = ++g_refused_presents;
-    if (n <= 8 || n % 256 == 0) x9nmv2_log("present refused total=%llu (Phase 5)", (unsigned long long)n);
-    _refusal = @"presentDrawable needs the Phase 5 scan-out path";
-}
-- (void)presentDrawable:(id<MTLDrawable>)drawable { [self x9nmv2_refusePresent]; }
-- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t { [self x9nmv2_refusePresent]; }
-- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)d { [self x9nmv2_refusePresent]; }
+// Present: Phase 5 (KP, X9NMV2Present.mm). Recorded here, path chosen and queued at commit.
+- (void)presentDrawable:(id<MTLDrawable>)drawable { x9nmv2_present_drawable(self, drawable, 0, 0); }
+- (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t { x9nmv2_present_drawable(self, drawable, 1, t); }
+- (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)d { x9nmv2_present_drawable(self, drawable, 2, d); }
 
 - (void)x9nmv2_finishWithError:(NSError *)error {
     NSArray<MTLCommandBufferHandler> *scheduled, *completed;
@@ -413,6 +408,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
         return;
     }
+    x9nmv2_present_committed(self, _fence); // KP: queue this buffer's presents (X9NMV2Present.mm)
     // Scheduled: the batch is in the planner/kernel FIFO (or held behind an event wait, which
     // Metal also reports as scheduled once committed).
     NSArray<MTLCommandBufferHandler> *scheduled;
@@ -679,10 +675,10 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
 
 // One status line for the plugin's periodic report.
 extern "C" size_t x9nmv2_status(char *out, size_t size) {
-    return (size_t)snprintf(out, size, "commits=%llu completed=%llu failed=%llu refused_encoders=%llu refused_presents=%llu",
-                            (unsigned long long)g_commits.load(), (unsigned long long)g_completed.load(),
-                            (unsigned long long)g_failed.load(), (unsigned long long)g_refused_encoders.load(),
-                            (unsigned long long)g_refused_presents.load());
+    size_t n = (size_t)snprintf(out, size, "commits=%llu completed=%llu failed=%llu refused_encoders=%llu",
+                                (unsigned long long)g_commits.load(), (unsigned long long)g_completed.load(),
+                                (unsigned long long)g_failed.load(), (unsigned long long)g_refused_encoders.load());
+    return n < size ? n + x9nmv2_present_status(out + n, size - n) : n;
 }
 
 // Self-test run once after publish (on-device acceptance for Phase 1): an empty command

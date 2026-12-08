@@ -335,3 +335,15 @@ extern "C" id x9nmv2_cb_parallel_render_encoder(X9NMV2CommandBuffer *cb, MTLRend
 // Counted refusals of the OX surfaces (one status line for the plugin report).
 extern "C" void x9nmv2_ox_refuse(const char *what);
 extern "C" size_t x9nmv2_ox_status(char *out, size_t size);
+
+/* ---- KP: present (Phase 5; objc/X9NMV2Present.mm, docs/present.md) ---- */
+// mode: 0 presentDrawable, 1 presentDrawable:atTime:, 2 presentDrawable:afterMinimumDuration:.
+// Records the present on the command buffer; path is chosen here (classify), refusals fail the buffer.
+extern "C" void x9nmv2_present_drawable(X9NMV2CommandBuffer *cb, id<MTLDrawable> drawable, uint32_t mode, CFTimeInterval when);
+// Called after the buffer's final submission is queued (fence = its commit token); queues the presents.
+extern "C" void x9nmv2_present_committed(X9NMV2CommandBuffer *cb, X9nmFenceToken fence);
+// One status fragment for x9nmv2_status (writes its own leading space).
+extern "C" size_t x9nmv2_present_status(char *out, size_t size);
+// Records the drawable -> scan-out copy into the buffer (before commit). False: source not expressible; the buffer is not refused here.
+extern "C" bool x9nmv2_cb_resolve_to_scanout(X9NMV2CommandBuffer *cb, id<MTLTexture> src, uint64_t scanout, uint32_t width, uint32_t height);
+/* ---- end KP: present ---- */

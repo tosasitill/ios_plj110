@@ -1065,3 +1065,21 @@ extern "C" size_t x9nmv2_encoders_status(char *out, size_t size) {
                             (unsigned long long)g_oe_encoders.load(), (unsigned long long)g_oe_recorded_commits.load(),
                             (unsigned long long)g_oe_refusals.load());
 }
+
+// KP (Phase 5): resolve of a presented drawable into a scan-out (X9NMV2Present.mm). Recorded into the
+// buffer's own blit pass before commit, so it is part of the buffer's final submission.
+extern "C" bool x9nmv2_cb_resolve_to_scanout(X9NMV2CommandBuffer *cb, id<MTLTexture> src, uint64_t scanout, uint32_t width, uint32_t height) {
+    if (!src || scanout == 0) return false;
+    X9NMV2BlitEncoder *e = (X9NMV2BlitEncoder *)x9nmv2_cb_blit_encoder(cb, nil);
+    if (!e || e->_ended) return false;
+    X9nmCopyTexturePayload p;
+    memset(&p, 0, sizeof p);
+    p.src = [e view:src access:X9NM_ACCESS_READ];
+    p.dst = scanout;
+    p.size[0] = width; p.size[1] = height; p.size[2] = 1;
+    p.slice_count = 1; p.level_count = 1;
+    if (p.src == 0) { [e endEncoding]; return false; }
+    [e push:X9NM_OPCODE_BLIT_COPY_TEXTURE payload:&p bytes:sizeof p];
+    [e endEncoding];
+    return true;
+}

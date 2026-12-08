@@ -28,7 +28,40 @@ use crate::device::*;
 use crate::v1;
 use crate::X9nmDevice;
 use std::sync::{Arc, Mutex, Weak};
+use x9nm_plan::desc::{mtl, TextureViewDesc};
+use x9nm_plan::emit::ImageView;
+use x9nm_plan::resource::TextureDesc;
 use x9nm_schema::*;
+
+/// Leaf registry of live scan-outs for the emitter: (device address, scan-out id, target). The resolver
+/// reads it while a commit holds the device, so it is never held across a call into the device (a present
+/// holds the state lock and calls into the device; the two must not nest in opposite orders).
+static VIEWS: Mutex<Vec<(usize, u64, ScanoutTarget)>> = Mutex::new(Vec::new());
+
+fn sync_views(key: usize, s: &PresentState) {
+    let mut v = VIEWS.lock().unwrap();
+    v.retain(|e| e.0 != key);
+    v.extend(s.scanouts.iter().filter(|x| !x.destroying && x.info.gpu_va != 0).map(|x| {
+        (key, x.info.id, ScanoutTarget { gpu_va: x.info.gpu_va, bytes: x.info.bytes, stride: x.info.stride, width: x.info.width, height: x.info.height, pixel_format: x.info.pixel_format, kernel_handle: x.info.kernel_handle })
+    }));
+}
+
+/// Re-publishes this device's live scan-outs to the emitter registry (after every change, outside the state lock).
+fn sync_views_of(dev: &Arc<Device>) {
+    let st = state(dev);
+    let s = st.lock().unwrap();
+    sync_views(Arc::as_ptr(dev) as usize, &s);
+}
+
+/// Emitter view of a scan-out id as a destination image (linear BGRA8 of the scan-out's size and stride).
+/// None: not a live scan-out of this device.
+pub(crate) fn scanout_image(dev: &Device, id: u64) -> Option<ImageView> {
+    let key = dev as *const Device as usize;
+    let t = VIEWS.lock().unwrap().iter().find(|e| e.0 == key && e.1 == id).map(|e| e.2)?;
+    let texture = TextureDesc { format: t.pixel_format, width: t.width, height: t.height, depth: 1, layers: 1, levels: 1, samples: 1, layout: x9nm_image_layout::LINEAR as u16, row_stride: t.stride as u64 };
+    let desc = TextureViewDesc { texture, byte_offset: 0, pixel_format: t.pixel_format, texture_type: mtl::TEXTURE_TYPE_2D, base_level: 0, level_count: 1, base_layer: 0, layer_count: 1, swizzle: [2, 3, 4, 5], usage: mtl::USAGE_SHADER_WRITE };
+    Some(ImageView { desc, resource_va: t.gpu_va })
+}
 
 pub const PATH_REFUSE: u32 = 0;
 pub const PATH_ZERO_COPY: u32 = 1;
@@ -259,6 +292,7 @@ pub(crate) fn scanout_create(dev: &Arc<Device>, pixel_format: u32, width: u32, h
         pixel_format,
     };
     s.scanouts.push(Scanout { info, destroying: false });
+    sync_views(Arc::as_ptr(dev) as usize, &s);
     Ok(info)
 }
 
@@ -286,6 +320,12 @@ fn try_destroy(dev: &Device, sc: &Scanout) -> bool {
 }
 
 pub(crate) fn scanout_destroy(dev: &Arc<Device>, id: u64) -> Result<bool> {
+    let r = scanout_destroy_locked(dev, id);
+    sync_views_of(dev);
+    r
+}
+
+fn scanout_destroy_locked(dev: &Arc<Device>, id: u64) -> Result<bool> {
     let st = state(dev);
     let mut s = st.lock().unwrap();
     let Some(i) = s.scanouts.iter().position(|x| x.info.id == id) else { return Err(Error::new(ERR_INVALID_ARG, "scan-out id")) };
@@ -462,6 +502,12 @@ pub(crate) fn queue(dev: &Arc<Device>, payload: &X9nmPresentPayload, fence: X9nm
 /// Retry deferred presents (held commits released, display queue drained) and destroys that
 /// waited for them. Returns the number still deferred.
 pub(crate) fn pump(dev: &Arc<Device>) -> u32 {
+    let n = pump_locked(dev);
+    sync_views_of(dev);
+    n
+}
+
+fn pump_locked(dev: &Arc<Device>) -> u32 {
     let st = state(dev);
     let mut s = st.lock().unwrap();
     let pending = core::mem::take(&mut s.deferred);
@@ -508,6 +554,7 @@ pub(crate) fn detach(dev: &Arc<Device>) {
             // A refusal (on the panel) is left to the kernel's client-close cleanup.
             let _ = try_destroy(dev, &sc);
         }
+        sync_views(Arc::as_ptr(dev) as usize, &s);
     }
     REGISTRY.lock().unwrap().retain(|e| e.dev.upgrade().is_some_and(|d| !Arc::ptr_eq(&d, dev)));
 }

@@ -384,3 +384,28 @@ fn merge_ranges_coalesces_only_past_the_submit_limit() {
     merge_ranges(&mut small, 256).unwrap();
     assert_eq!(small.len(), 10, "under the limit nothing changes");
 }
+
+#[test]
+fn resolve_copy_into_scanout_targets_the_scanout_address() {
+    const SCANOUT_VA: u64 = 0x4_1000_0000;
+    let mut m = Mock::new();
+    let scan_view = (1u64 << 62) | 1;
+    let desc = TextureViewDesc {
+        texture: TextureDesc { format: 80, width: 1256, height: 2760, depth: 1, layers: 1, levels: 1, samples: 1, layout: x9nm_image_layout::LINEAR as u16, row_stride: 5120 },
+        byte_offset: 0,
+        pixel_format: 80,
+        texture_type: mtl::TEXTURE_TYPE_2D,
+        base_level: 0,
+        level_count: 1,
+        base_layer: 0,
+        layer_count: 1,
+        swizzle: [2, 3, 4, 5],
+        usage: mtl::USAGE_SHADER_WRITE,
+    };
+    m.images.insert(scan_view, ImageView { desc, resource_va: SCANOUT_VA });
+    let p = X9nmCopyTexturePayload { src: 20, dst: scan_view, size: [1256, 2760, 1], slice_count: 1, level_count: 1, ..Default::default() };
+    let e = run(&[(x9nm_opcode::BLIT_COPY_TEXTURE, as_bytes(&p))], &mut m).unwrap();
+    assert_eq!(m.meta_log.last().unwrap().0, META_COPY_IMAGE);
+    assert_eq!(count_op(e.stream.words(), cs_opcode::RUN_COMPUTE), 1);
+    assert!(e.upload.windows(8).any(|w| w == SCANOUT_VA.to_le_bytes()), "the destination descriptor addresses the scan-out");
+}
