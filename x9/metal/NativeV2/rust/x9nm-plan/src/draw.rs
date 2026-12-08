@@ -75,6 +75,33 @@ pub fn is_polygon(p: u32) -> bool {
     p == prim::TRIANGLE || p == prim::TRIANGLE_STRIP
 }
 
+/// True for the line primitives (the line width applies to them).
+pub fn is_line(p: u32) -> bool {
+    p == prim::LINE || p == prim::LINE_STRIP
+}
+
+/// Line width of a line draw. Metal has no line width state, so the width is 1.0 (PanVK's default rs.line.width,
+/// written as a float bit pattern to IDVS LINE_WIDTH by prepare_tiler_primitive_size, panvk_vX_cmd_draw.c).
+pub const LINE_WIDTH_ONE: u32 = 0x3f80_0000;
+
+/// Line-list indices of the triangle edges of a triangle list or strip, for triangle fill mode LINES.
+/// Mali v14 has no polygon line mode and PanVK does not advertise fillModeNonSolid, so the edges are drawn as
+/// lines (the gallium draw module does the same in draw_pipe_unfilled.c). `seq` is the vertex sequence the draw
+/// feeds, indices already resolved. Each triangle contributes (a,b), (b,c), (c,a); an edge shared by two
+/// triangles is drawn twice, which rasterises the same pixels.
+pub fn wireframe_indices(p: u32, seq: &[u32]) -> Vec<u32> {
+    let mut out = Vec::new();
+    {
+        let mut edges = |a: u32, b: u32, c: u32| out.extend_from_slice(&[a, b, b, c, c, a]);
+        match p {
+            prim::TRIANGLE => seq.chunks_exact(3).for_each(|t| edges(t[0], t[1], t[2])),
+            prim::TRIANGLE_STRIP => seq.windows(3).for_each(|t| edges(t[0], t[1], t[2])),
+            _ => {}
+        }
+    }
+    out
+}
+
 /// Mali index_type and the index size in bytes of a Metal index type (0 = u16, 1 = u32).
 pub fn index_type(metal: u32) -> Result<(u32, u32), PlanError> {
     match metal {
@@ -105,7 +132,7 @@ pub struct RasterState {
 }
 
 impl RasterState {
-    /// Validates the enum values. Line fill mode is refused: Mali v14 has no polygon line mode lowered here.
+    /// Validates the enum values. Line fill mode is lowered by the emitter as an edge expansion ([wireframe_indices]).
     pub fn check(&self) -> Result<(), PlanError> {
         if self.cull_mode > mtl::CULL_BACK {
             return Err(PlanError::Malformed("cull mode"));
@@ -118,7 +145,7 @@ impl RasterState {
         }
         match self.fill_mode {
             mtl::FILL_MODE_FILL => Ok(()),
-            mtl::FILL_MODE_LINES => Err(PlanError::Unsupported("triangle fill mode Lines (Mali v14 polygon line mode not lowered)")),
+            mtl::FILL_MODE_LINES => Ok(()),
             _ => Err(PlanError::Malformed("fill mode")),
         }
     }
@@ -335,6 +362,8 @@ pub struct IdvsRegs {
     pub instance_count: u32,
     pub index_offset: u32,
     pub vertex_offset: u32,
+    /// IDVS LINE_WIDTH (line draws only); None leaves the register alone.
+    pub line_width: Option<u32>,
 }
 
 /// Writes the IDVS registers of one draw. INSTANCE_OFFSET is zero: PanVK keeps instance IDs zero-based
@@ -369,6 +398,9 @@ pub fn emit_idvs(cs: &mut Cs, r: &IdvsRegs) -> Result<(), PlanError> {
     cs.move32(sr::DCD0, r.dcd[0])?;
     cs.move32(sr::DCD1, r.dcd[1])?;
     cs.move32(sr::DCD2, r.dcd[2])?;
+    if let Some(w) = r.line_width {
+        cs.move32(sr::LINE_WIDTH, w)?;
+    }
     cs.move64(sr::OQ, r.oq)
 }
 
@@ -399,10 +431,16 @@ mod tests {
     }
 
     #[test]
-    fn raster_refuses_line_fill() {
+    fn raster_accepts_line_fill_and_wireframe_lists_triangle_edges() {
         assert!(RasterState::default().check().is_ok());
         let lines = RasterState { fill_mode: mtl::FILL_MODE_LINES, ..Default::default() };
-        assert!(matches!(lines.check(), Err(PlanError::Unsupported(_))));
+        assert!(lines.check().is_ok());
+        assert!(RasterState { fill_mode: 7, ..Default::default() }.check().is_err());
+        assert_eq!(wireframe_indices(prim::TRIANGLE, &[0, 1, 2, 2, 3, 0]), vec![0, 1, 1, 2, 2, 0, 2, 3, 3, 0, 0, 2]);
+        assert_eq!(wireframe_indices(prim::TRIANGLE_STRIP, &[5, 6, 7, 8]), vec![5, 6, 6, 7, 7, 5, 6, 7, 7, 8, 8, 6]);
+        assert!(wireframe_indices(prim::TRIANGLE, &[0, 1]).is_empty(), "an incomplete triangle is dropped");
+        assert!(wireframe_indices(prim::TRIANGLE_STRIP, &[0, 1]).is_empty());
+        assert!(is_line(prim::LINE_STRIP) && !is_line(prim::TRIANGLE));
     }
 
     #[test]

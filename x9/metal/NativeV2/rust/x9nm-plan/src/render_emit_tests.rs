@@ -59,6 +59,8 @@ struct Mock {
     scratch_calls: u32,
     images: Vec<(u64, ImageView)>,
     buffers: Vec<(u64, GpuRange)>,
+    /// Contents of resources read at lowering (index buffers of the line-fill expansion).
+    index_data: Vec<(u64, Vec<u8>)>,
     pipes: Vec<(u64, RenderPipeline)>,
     dss: Vec<(u64, DepthStencilDesc)>,
 }
@@ -178,6 +180,7 @@ impl Mock {
             },
             cpipes: vec![(3, compute_shader())],
             scratch_calls: 0,
+            index_data: vec![(7, [0u16, 1, 2, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()).collect())],
             dss: vec![(6, DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() })],
         }
     }
@@ -189,6 +192,11 @@ impl Resolver for Mock {
     }
     fn buffer(&mut self, t: X9nmResourceToken) -> Result<GpuRange, PlanError> {
         self.buffers.iter().find(|b| b.0 == t.id).map(|b| b.1).ok_or(PlanError::Malformed("unknown resource"))
+    }
+    fn read_buffer(&mut self, t: X9nmResourceToken, offset: u64, len: u64) -> Result<Vec<u8>, PlanError> {
+        let data = self.index_data.iter().find(|d| d.0 == t.id).ok_or(PlanError::Malformed("no contents for resource"))?;
+        let end = offset.checked_add(len).ok_or(PlanError::Malformed("read range"))?;
+        data.1.get(offset as usize..end as usize).map(<[u8]>::to_vec).ok_or(PlanError::Malformed("read outside the test contents"))
     }
     fn image(&mut self, v: u64) -> Result<ImageView, PlanError> {
         self.images.iter().find(|i| i.0 == v).map(|i| i.1.clone()).ok_or(PlanError::Malformed("unknown view"))
@@ -979,4 +987,64 @@ fn combined_depth_stencil_pass_lowers_through_its_plane_views() {
     let mut up = Upload::new(UP_BASE, UP_CAP);
     let e = emit_with(&batch_view, &mut m, &mut up).expect("a combined depth/stencil pass with its plane views lowers");
     assert!(e.upload.len() > 0, "the framebuffer descriptors were written");
+}
+
+// ---- triangle line fill and line primitives ----
+
+fn fill_lines() -> (u16, Vec<u8>) {
+    (x9nm_opcode::SET_RASTER, as_bytes(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode: 1, depth_clip_mode: 0 }))
+}
+
+/// The little-endian u32 indices of the upload image at a GPU address.
+fn uploaded_indices(e: &Emitted, va: u64, count: usize) -> Vec<u32> {
+    let at = (va - e.upload_base) as usize;
+    e.upload[at..at + 4 * count].chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()
+}
+
+#[test]
+fn line_fill_direct_triangles_draw_their_edges_as_lines() {
+    let e = run(&frame(5, clear_pass(), vec![fill_lines(), direct(3, 6)])).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 1);
+    assert_eq!(written(vt, idvs_sr::INDEX_COUNT), Some(12));
+    assert_eq!(written(vt, idvs_sr::INDEX_BUFFER_SIZE), Some(48));
+    assert_eq!(written(vt, idvs_sr::INDEX_OFFSET), Some(0));
+    let (lines, uint32) = (dr::draw_mode(dr::prim::LINE).unwrap(), dr::index_type(dr::mtl::INDEX_UINT32).unwrap().0);
+    assert_eq!(written(vt, idvs_sr::TILER_FLAGS), Some(u64::from(dr::primitive_flags(lines, uint32, true, false).unwrap().0)));
+    assert_eq!(written(vt, idvs_sr::LINE_WIDTH), Some(u64::from(dr::LINE_WIDTH_ONE)));
+    let va = reg64(vt, idvs_sr::INDEX_BUFFER).unwrap();
+    assert_eq!(uploaded_indices(&e, va, 12), vec![0, 1, 1, 2, 2, 0, 3, 4, 4, 5, 5, 3]);
+}
+
+#[test]
+fn line_fill_indexed_triangles_read_the_index_contents() {
+    let call = (
+        x9nm_opcode::DRAW_INDEXED,
+        as_bytes(&X9nmDrawIndexedPayload { primitive: 3, index_type: 0, index_buffer: tok(7), index_offset: 0, index_count: 6, instance_count: 1, base_vertex: 0, base_instance: 0 }),
+    );
+    let e = run(&frame(5, clear_pass(), vec![fill_lines(), call])).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(written(vt, idvs_sr::INDEX_COUNT), Some(12));
+    let va = reg64(vt, idvs_sr::INDEX_BUFFER).unwrap();
+    assert_eq!(uploaded_indices(&e, va, 12), vec![0, 1, 1, 2, 2, 0, 2, 3, 3, 0, 0, 2]);
+}
+
+#[test]
+fn line_fill_refuses_indirect_and_culled_draws() {
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: tok(7), indirect_offset: 0 };
+    let r = run(&frame(5, clear_pass(), vec![fill_lines(), (x9nm_opcode::DRAW_INDIRECT, as_bytes(&args))]));
+    assert!(matches!(r, Err(PlanError::Unsupported(_))), "the vertex count of an indirect draw is only known on the GPU");
+    let culled = (x9nm_opcode::SET_RASTER, as_bytes(&X9nmRasterPayload { cull_mode: 2, front_winding: 1, fill_mode: 1, depth_clip_mode: 0 }));
+    let r = run(&frame(5, clear_pass(), vec![culled, direct(3, 3)]));
+    assert!(matches!(r, Err(PlanError::Unsupported(_))), "culled edges need vertex positions");
+}
+
+#[test]
+fn line_draws_set_line_width_and_triangle_draws_do_not() {
+    let lines = run(&frame(5, clear_pass(), vec![direct(1, 4)])).unwrap();
+    assert_eq!(written(lines.stream.words(), idvs_sr::LINE_WIDTH), Some(u64::from(dr::LINE_WIDTH_ONE)));
+    let strip = run(&frame(5, clear_pass(), vec![direct(2, 4)])).unwrap();
+    assert_eq!(written(strip.stream.words(), idvs_sr::LINE_WIDTH), Some(u64::from(dr::LINE_WIDTH_ONE)));
+    let tris = run(&frame(5, clear_pass(), vec![direct(3, 3)])).unwrap();
+    assert_eq!(written(tris.stream.words(), idvs_sr::LINE_WIDTH), None);
 }

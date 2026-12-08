@@ -6,7 +6,7 @@
 use super::*;
 use crate::tests::{open, Mock};
 use x9nm_plan::desc as plan;
-use x9nm_plan::mali_v14::enums::cs_opcode;
+use x9nm_plan::mali_v14::enums::{cs_opcode, idvs_sr};
 use x9nm_plan::render::{load, store};
 use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT, SUBQUEUE_VERTEX_TILER};
 
@@ -195,6 +195,11 @@ fn depth_state(dev: *mut X9nmDevice) -> u64 {
 
 /// The recorded body of a triangle draw: pipeline, pass, state, the vertex buffer, and the draw itself.
 fn triangle_batch(pipe: u64, state: u64, vertex_buf: u64, color: u64, depth: u64, draw: (u16, Vec<u8>)) -> Built {
+    triangle_batch_fill(pipe, state, vertex_buf, color, depth, 0, draw)
+}
+
+/// `triangle_batch` with the triangle fill mode of SET_RASTER (1 = Lines).
+fn triangle_batch_fill(pipe: u64, state: u64, vertex_buf: u64, color: u64, depth: u64, fill_mode: u32, draw: (u16, Vec<u8>)) -> Built {
     let vp = X9nmViewportScissorPayload {
         viewport: [0.0, 0.0, 64.0, 48.0, 0.0, 1.0],
         scissor: [0, 0, 64, 48],
@@ -206,7 +211,7 @@ fn triangle_batch(pipe: u64, state: u64, vertex_buf: u64, color: u64, depth: u64
     rec.push(x9nm_opcode::BIND_RENDER_PIPELINE, bytes_of(&X9nmBindPipelinePayload { pipeline: pipe }));
     rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&clear_pass(color, depth)));
     rec.push(x9nm_opcode::SET_VIEWPORT_SCISSOR, bytes_of(&vp));
-    rec.push(x9nm_opcode::SET_RASTER, bytes_of(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode: 0, depth_clip_mode: 0 }));
+    rec.push(x9nm_opcode::SET_RASTER, bytes_of(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode, depth_clip_mode: 0 }));
     rec.push(x9nm_opcode::SET_DEPTH_STENCIL_STATE, bytes_of(&X9nmDepthStencilPayload { state, front_ref: 0, back_ref: 0 }));
     rec.push(x9nm_opcode::SET_BINDINGS, bytes_of(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, index: 0, resource: vb, ..Default::default() }));
     rec.push(draw.0, &draw.1);
@@ -447,6 +452,47 @@ fn combined_depth_stencil_pass_lowers_through_its_plane_views() {
     assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
     let mm = m.lock().unwrap();
     assert!(mm.streams[1].iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2), "both planes reach the fragment job");
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}
+
+/// A buffer whose contents are `data` (written through its CPU mapping).
+fn buffer_with(dev: *mut X9nmDevice, data: &[u8]) -> u64 {
+    let mut info: X9nmResourceInfo = unsafe { std::mem::zeroed() };
+    assert_eq!(unsafe { x9nm_buffer_create(dev, data.len() as u64, &mut info) }, OK);
+    unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), info.cpu.cast::<u8>(), data.len()) };
+    info.id
+}
+
+#[test]
+fn line_fill_indexed_draw_expands_the_index_contents_read_at_commit() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let pipe = triangle_pipeline(dev);
+    let state = depth_state(dev);
+    let vertex_buf = buffer(dev, 4096);
+    let index_bytes: Vec<u8> = [0u16, 1, 2, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let index_buf = buffer_with(dev, &index_bytes);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let index_token = X9nmResourceToken { id: index_buf, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 };
+    let draw = (
+        x9nm_opcode::DRAW_INDEXED,
+        bytes_of(&X9nmDrawIndexedPayload { primitive: 3, index_type: 0, index_buffer: index_token, index_offset: 0, index_count: 6, instance_count: 1, base_vertex: 0, base_instance: 0 }).to_vec(),
+    );
+    let rec = triangle_batch_fill(pipe, state, vertex_buf, color, depth, 1, draw);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    let vt = &mm.streams[0];
+    let move32 = (x9nm_plan::csf::move32(0, 0) >> 56) as u32;
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2), "RUN_IDVS2 reached the GPU");
+    assert!(
+        vt.iter().any(|w| (w >> 56) as u32 == move32 && ((w >> 48) & 0xff) as u32 == idvs_sr::INDEX_COUNT && (w & 0xffff_ffff) == 12),
+        "six indices of the contents read at commit expand to twelve line indices"
+    );
+    assert!(vt.iter().any(|w| (w >> 56) as u32 == move32 && ((w >> 48) & 0xff) as u32 == idvs_sr::LINE_WIDTH && (w & 0xffff_ffff) == 0x3f80_0000), "line width 1.0");
     drop(mm);
     unsafe { x9nm_device_close(dev) };
 }

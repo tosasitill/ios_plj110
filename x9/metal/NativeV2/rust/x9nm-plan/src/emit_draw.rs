@@ -350,6 +350,36 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok((va, table.len() as u64))
     }
 
+    /// The vertex ids a triangle line-fill draw expands, with the base vertex they are relative to. Refused:
+    /// indirect draws (the count is only known on the GPU) and culled triangles (the culled edges need vertex
+    /// positions, which the lowering does not have).
+    fn wire_sequence(&mut self, call: &Call) -> Result<(Vec<u32>, u32), PlanError> {
+        if self.raster.cull_mode != dr::mtl::CULL_NONE {
+            return Err(PlanError::Unsupported("triangle line fill with culling (culled edges need vertex positions; no expansion pass)"));
+        }
+        match call {
+            Call::Direct { vertex_start, vertex_count, .. } => Ok(((0..*vertex_count).collect(), *vertex_start)),
+            Call::Indexed { index, index_type: metal, index_offset, index_count, base_vertex, .. } => {
+                let (_, bytes) = dr::index_type(*metal)?;
+                let g = self.r.buffer(*index)?;
+                if index_offset % u64::from(bytes) != 0 {
+                    return Err(PlanError::Malformed("index offset alignment"));
+                }
+                let len = u64::from(*index_count) * u64::from(bytes);
+                if index_offset + len > g.bytes {
+                    return Err(PlanError::Malformed("index range outside the buffer"));
+                }
+                let raw = self.r.read_buffer(*index, *index_offset, len)?;
+                let seq = raw
+                    .chunks_exact(bytes as usize)
+                    .map(|c| if bytes == 2 { u32::from(u16::from_le_bytes([c[0], c[1]])) } else { u32::from_le_bytes([c[0], c[1], c[2], c[3]]) })
+                    .collect();
+                Ok((seq, *base_vertex as u32))
+            }
+            Call::Indirect { .. } => Err(PlanError::Unsupported("indirect draw with triangle line fill (the vertex count is only known on the GPU; no expansion pass)")),
+        }
+    }
+
     /// DRAW / DRAW_INDEXED / indirect draws: one RUN_IDVS2 on the vertex/tiler stream of the open pass.
     pub(super) fn draw(&mut self, prim_: u32, call: Call) -> Result<(), PlanError> {
         if self.pass.is_none() {
@@ -384,9 +414,12 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
         }
 
+        // Triangle fill mode LINES: the triangle edges are drawn as a line list (see wire_sequence).
+        let wire = if self.raster.fill_mode == dr::mtl::FILL_MODE_LINES && dr::is_polygon(prim_) { Some(self.wire_sequence(&call)?) } else { None };
+
         // The call: index buffer, counts and the draw sysvals known at record time.
         let mut indirect: Option<(u64, bool)> = None;
-        let (idx_mali, index_buffer, index_buffer_size, index_offset, index_count, vertex_offset, instance_count, vals) = match call {
+        let (mut idx_mali, mut index_buffer, mut index_buffer_size, mut index_offset, mut index_count, mut vertex_offset, instance_count, mut vals) = match call {
             Call::Direct { vertex_start, vertex_count, instance_count, base_instance } => (
                 index_type::NONE,
                 0,
@@ -441,6 +474,26 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
         };
 
+        // Line fill: the edges go to an expanded UINT32 line-list index buffer in the upload window. The vertex ids
+        // are the draw's own (relative to base_vertex, as an indexed draw); the sysvals are those of an indexed draw.
+        let mut draw_prim = prim_;
+        if let Some((seq, base)) = wire {
+            let edges = dr::wireframe_indices(prim_, &seq);
+            if edges.is_empty() {
+                return Ok(());
+            }
+            let bytes = words_bytes(&edges);
+            let (mali, _) = dr::index_type(dr::mtl::INDEX_UINT32)?;
+            index_buffer = self.up.put(&bytes, 4)?;
+            index_buffer_size = u32::try_from(bytes.len()).map_err(|_| PlanError::Malformed("line fill index buffer size"))?;
+            idx_mali = mali;
+            index_offset = 0;
+            index_count = edges.len() as u32;
+            vertex_offset = base;
+            vals = DrawVals { first_vertex: base, base_vertex: base, base_instance: vals.base_instance, indexed: true };
+            draw_prim = dr::prim::LINE;
+        }
+
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
         let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
@@ -489,9 +542,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
             (occlusion_mode::DISABLED, 0)
         };
 
-        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(prim_)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, pipe.vertex.secondary)?;
+        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(draw_prim)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, pipe.vertex.secondary)?;
         let dcd = dr::dcd_flags(&dr::DcdIn {
-            polygon: dr::is_polygon(prim_),
+            polygon: dr::is_polygon(draw_prim),
             cull_mode: self.raster.cull_mode,
             front_winding: self.raster.front_winding,
             occlusion,
@@ -520,6 +573,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             instance_count,
             index_offset,
             vertex_offset,
+            line_width: dr::is_line(draw_prim).then_some(dr::LINE_WIDTH_ONE),
         };
         let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
         dr::emit_idvs(cs, &regs)?;

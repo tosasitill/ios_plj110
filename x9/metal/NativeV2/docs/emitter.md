@@ -61,7 +61,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
 - Render-stage TLS and WLS.
 - Depth-only pipelines (no fragment stage), rasterization-disabled draws, multisampled draws (sample_count > 1),
-  line primitives and non-uniform blend constants (they need a blend shader).
+  indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and non-uniform blend
+  constants (they need a blend shader). Line primitives and triangle fill mode Lines are lowered (see "Lines and
+  triangle line fill").
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
 - Pipeline colour formats that differ from the pass attachments.
@@ -212,6 +214,32 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   the table 61 offset `1024 + offset` and buffer 1 for a fragment read, the 32-byte descriptor stride, and the packet stride.
   The host tests check the bytes and the table placement only (`fragment_shader_reading_varyings_through_descriptors_lowers_an_attribute_table`); the compiler test
   (test_x9nm_unit, v8 block 10d) checks the memory format of a linked input, not a run on X9.
+
+## Lines and triangle line fill
+
+- Line primitives (LINE, LINE_STRIP) use draw modes LINES and LINE_STRIP (PanVK translate_prim) with no culling bits
+  (polygon only). IDVS LINE_WIDTH is written 1.0 on every line draw: Metal has no line width, and PanVK
+  (panvk_vX_cmd_draw.c, prepare_tiler_primitive_size) writes the dynamic line width, which is 1.0 here.
+  `dr::LINE_WIDTH_ONE`, `IdvsRegs::line_width`.
+- Triangle fill mode Lines is not a hardware mode. Mali v14 has no polygon fill field (PRIMITIVE_FLAGS and DCD carry none;
+  the v14 draw modes end at Polygon) and PanVK advertises `fillModeNonSolid = false`
+  (panvk_vX_physical_device.c), so no PanVK path mirrors it. It is lowered as an edge expansion (the gallium
+  draw_pipe_unfilled idea): each triangle of a list or strip contributes (a,b), (b,c), (c,a), giving a UINT32 line
+  list in the upload window (`dr::wireframe_indices`), drawn once as LINES with the indexed sysvals.
+- The vertex ids come from the call: a direct draw is 0..vertex_count relative to vertex_start (the base vertex);
+  an indexed draw reads its index contents with `Resolver::read_buffer` when the batch is lowered, which is at commit,
+  so writes made before commit are seen (Metal reads at execution). The expansion costs 6 indices per triangle and
+  is bounded by the upload window (over the window: ERR_NO_MEMORY).
+- Refused (Unsupported): indirect draws with triangle fill mode Lines (the vertex count is only known on the GPU), and
+  culled draws with triangle fill mode Lines (culled edges need the vertex positions, which the lowering does not have).
+  Culling is off for lines; a fill-mode Lines draw with cull none draws every edge of front and back faces.
+- Unverified on hardware: 1-pixel line rasterization on Mali against Metal's wireframe pixels (line end and diamond
+  rules); the sysvals of an expanded direct draw (lowered as indexed, IS_INDEXED set, base vertex = vertex_start);
+  the LINE_WIDTH register write; the read of index contents through the device mapping. The host tests check the
+  edge list, the register values and the upload bytes (`line_fill_*`, `line_draws_set_line_width` in render_emit_tests,
+  `line_fill_indexed_draw_expands_the_index_contents_read_at_commit` in render_tests); no X9 run.
+- The ObjC frontend forwards setTriangleFillMode and the line draw types unchanged (X9NMV2Encoders.mm); no refusal there,
+  so nothing changed in objc/.
 
 ## Draw sysvals and indirect draws
 

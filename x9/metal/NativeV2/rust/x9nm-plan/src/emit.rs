@@ -172,6 +172,11 @@ pub trait Resolver {
     fn compute_pipeline(&mut self, pipeline: u64) -> Result<ComputeShader, PlanError>;
     /// A resource token's GPU range. Unknown or released token: Malformed. Marks the resource used by this batch.
     fn buffer(&mut self, token: X9nmResourceToken) -> Result<GpuRange, PlanError>;
+    /// `len` bytes at `offset` of a resource, as the device holds them when the batch is lowered (the index contents
+    /// of the triangle line-fill expansion). Unknown or unreadable resource: Malformed or Unsupported.
+    fn read_buffer(&mut self, _token: X9nmResourceToken, _offset: u64, _len: u64) -> Result<Vec<u8>, PlanError> {
+        Err(PlanError::Unsupported("reading buffer contents needs the device resolver"))
+    }
     /// A texture view handle's snapshot. Unknown handle: Malformed.
     fn image(&mut self, view: u64) -> Result<ImageView, PlanError>;
     /// A sampler handle's packed 32-byte descriptor.

@@ -120,6 +120,16 @@ impl Resolver for DeviceResolver<'_> {
         Ok(GpuRange { va, bytes })
     }
 
+    fn read_buffer(&mut self, t: X9nmResourceToken, offset: u64, len: u64) -> std::result::Result<Vec<u8>, PlanError> {
+        let (cpu, bytes) = Device::live_cpu_range(self.g, t.id).map_err(|_| PlanError::Malformed("unknown or released resource"))?;
+        if offset.checked_add(len).map_or(true, |end| end > bytes) {
+            return Err(PlanError::Malformed("read outside the resource"));
+        }
+        Device::mark_used(self.g, t.id, self.seq);
+        // SAFETY: the range lies inside the live CPU mapping of the resource, and the resolver holds the device lock.
+        Ok(unsafe { core::slice::from_raw_parts(cpu.add(offset as usize), len as usize) }.to_vec())
+    }
+
     fn image(&mut self, view: u64) -> std::result::Result<ImageView, PlanError> {
         if view & crate::present::SCANOUT_ID_BIT != 0 {
             return crate::present::scanout_image(self.dev, view).ok_or(PlanError::Malformed("unknown scan-out"));

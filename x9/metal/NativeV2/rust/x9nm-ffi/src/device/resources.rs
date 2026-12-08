@@ -366,6 +366,19 @@ impl Device {
         }
     }
 
+    /// CPU address and size of a live resource (the line-fill expansion reads index contents at lowering).
+    pub(super) fn live_cpu_range(g: &Inner, id: u64) -> Result<(*const u8, u64)> {
+        match g.res.resources.get(&id) {
+            Some(r) if !r.released => {}
+            _ => return Err(Error::new(ERR_INVALID_ARG, "resource id")),
+        }
+        let info = Self::info_locked(g, id).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
+        if info.cpu.is_null() {
+            return Err(Error::new(ERR_INVALID_ARG, "resource has no CPU mapping"));
+        }
+        Ok((info.cpu.cast::<u8>(), info.bytes))
+    }
+
     pub(super) fn live_gpu_range(g: &Inner, id: u64) -> Result<(u64, u64)> {
         match g.res.resources.get(&id) {
             Some(r) if !r.released => {}
