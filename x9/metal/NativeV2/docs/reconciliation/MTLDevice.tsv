@@ -18,8 +18,8 @@ sparseTileSizeWithTextureType:pixelFormat:sampleCount:sparsePageSize:	nativemeta
 supportPriorityBand	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 supportsBackgroundAppRole	nativemetal	real	P1	no	unverified	capability answer
 isSlotted	nativemetal	real	P1	no	unverified	capability answer
-supportsResourceDetachBacking	nativemetal	real	P1	no	unverified	capability answer
-supportsVertexAmplification	nativemetal	real	P1	no	unverified	capability answer
+supportsResourceDetachBacking	nativemetal	real	P1	yes	unverified	capability answer
+supportsVertexAmplification	nativemetal	real	P1	yes	unverified	capability answer
 supportsVertexAmplificationCount:	nativemetal	real	P1	yes	unverified	capability answer
 maxTransferRate	nativemetal	real	P1	yes	unverified	capability answer
 location	nativemetal	real	P1	yes	unverified	capability answer
@@ -47,56 +47,56 @@ supportsCounterSampling:	nativemetal	honest-no	P1	yes	unverified	implemented: re
 supportsRasterizationRateMapWithLayerCount:	nativemetal	real	P1	no	unverified	capability answer
 getDefaultSamplePositions:count:	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
 sampleTimestamps:gpuTimestamp:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-iosurfaceReadOnlyTextureAlignmentBytes	nativemetal	real	P5	no	unverified	
-iosurfaceTextureAlignmentBytes	nativemetal	real	P5	no	unverified	
+iosurfaceReadOnlyTextureAlignmentBytes	nativemetal	real	P5	yes	unverified	
+iosurfaceTextureAlignmentBytes	nativemetal	real	P5	yes	unverified	
 linearTextureAlignmentBytes	nativemetal	real	P2	yes	unverified	
 deviceLinearTextureAlignmentBytes	nativemetal	real	P2	yes	unverified	
 deviceLinearReadOnlyTextureAlignmentBytes	nativemetal	real	P2	yes	unverified	
 linearTextureArrayAlignmentBytes	nativemetal	real	P2	yes	unverified	
 linearTextureArrayAlignmentSlice	nativemetal	real	P2	yes	unverified	
-minBufferNoCopyAlignmentBytes	nativemetal	real	P1	no	unverified	capability answer
-minConstantBufferAlignmentBytes	nativemetal	real	P1	no	unverified	capability answer
+minBufferNoCopyAlignmentBytes	nativemetal	real	P1	yes	unverified	capability answer
+minConstantBufferAlignmentBytes	nativemetal	real	P1	yes	unverified	capability answer
 minLinearTextureAlignmentForPixelFormat:	nativemetal	real	P1	no	unverified	capability answer
 minLinearTextureBaseAddressAlignmentForDescriptor:	nativemetal	real	P1	no	unverified	capability answer
 minLinearTexturePitchAlignmentForDescriptor:mustMatchExactly:	nativemetal	real	P1	no	unverified	capability answer
-maxColorAttachments	nativemetal	real	P1	no	unverified	capability answer
+maxColorAttachments	nativemetal	real	P1	yes	unverified	capability answer
 maxFramebufferStorageBits	nativemetal	real	P1	no	unverified	capability answer
-maxVertexBuffers	nativemetal	real	P1	no	unverified	capability answer
-maxFragmentBuffers	nativemetal	real	P1	no	unverified	capability answer
-maxComputeBuffers	nativemetal	real	P1	no	unverified	capability answer
-maxVertexTextures	nativemetal	real	P1	no	unverified	capability answer
-maxFragmentTextures	nativemetal	real	P1	no	unverified	capability answer
-maxComputeTextures	nativemetal	real	P1	no	unverified	capability answer
-maxVertexSamplers	nativemetal	real	P1	no	unverified	capability answer
-maxFragmentSamplers	nativemetal	real	P1	no	unverified	capability answer
-maxComputeSamplers	nativemetal	real	P1	no	unverified	capability answer
+maxVertexBuffers	nativemetal	real	P1	yes	unverified	capability answer
+maxFragmentBuffers	nativemetal	real	P1	yes	unverified	capability answer
+maxComputeBuffers	nativemetal	real	P1	yes	unverified	capability answer
+maxVertexTextures	nativemetal	real	P1	yes	unverified	capability answer
+maxFragmentTextures	nativemetal	real	P1	yes	unverified	capability answer
+maxComputeTextures	nativemetal	real	P1	yes	unverified	capability answer
+maxVertexSamplers	nativemetal	real	P1	yes	unverified	capability answer
+maxFragmentSamplers	nativemetal	real	P1	yes	unverified	capability answer
+maxComputeSamplers	nativemetal	real	P1	yes	unverified	capability answer
 maxVertexInlineDataSize	nativemetal	real	P1	no	unverified	capability answer
 maxFragmentInlineDataSize	nativemetal	real	P1	no	unverified	capability answer
 maxComputeInlineDataSize	nativemetal	real	P1	no	unverified	capability answer
-maxVertexAttributes	nativemetal	real	P1	no	unverified	capability answer
-maxInterpolants	nativemetal	real	P1	no	unverified	capability answer
-maxInterpolatedComponents	nativemetal	real	P1	no	unverified	capability answer
-maxViewportCount	nativemetal	real	P1	no	unverified	capability answer
-maxTextureWidth1D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureWidth2D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureHeight2D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureDimensionCube	nativemetal	real	P1	no	unverified	capability answer
-maxTextureWidth3D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureHeight3D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureDepth3D	nativemetal	real	P1	no	unverified	capability answer
-maxTextureLayers	nativemetal	real	P1	no	unverified	capability answer
-maxTextureBufferWidth	nativemetal	real	P1	no	unverified	capability answer
-maxTotalComputeThreadsPerThreadgroup	nativemetal	real	P1	no	unverified	capability answer
-maxComputeThreadgroupMemory	nativemetal	real	P1	no	unverified	capability answer
-maxComputeThreadgroupMemoryAlignmentBytes	nativemetal	real	P1	no	unverified	capability answer
-maxConstantBufferArguments	nativemetal	real	P1	no	unverified	capability answer
-maxFunctionConstantIndices	nativemetal	real	P1	no	unverified	capability answer
-maxVertexAmplificationCount	nativemetal	real	P1	no	unverified	capability answer
+maxVertexAttributes	nativemetal	real	P1	yes	unverified	capability answer
+maxInterpolants	nativemetal	real	P1	yes	unverified	capability answer
+maxInterpolatedComponents	nativemetal	real	P1	yes	unverified	capability answer
+maxViewportCount	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureWidth1D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureWidth2D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureHeight2D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureDimensionCube	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureWidth3D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureHeight3D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureDepth3D	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureLayers	nativemetal	real	P1	yes	unverified	capability answer
+maxTextureBufferWidth	nativemetal	real	P1	yes	unverified	capability answer
+maxTotalComputeThreadsPerThreadgroup	nativemetal	real	P1	yes	unverified	capability answer
+maxComputeThreadgroupMemory	nativemetal	real	P1	yes	unverified	capability answer
+maxComputeThreadgroupMemoryAlignmentBytes	nativemetal	real	P1	yes	unverified	capability answer
+maxConstantBufferArguments	nativemetal	real	P1	yes	unverified	capability answer
+maxFunctionConstantIndices	nativemetal	real	P1	yes	unverified	capability answer
+maxVertexAmplificationCount	nativemetal	real	P1	yes	unverified	capability answer
 maxVertexAmplificationFactor	nativemetal	real	P1	no	unverified	capability answer
 maxTessellationFactor	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 maxCustomSamplePositions	nativemetal	real	P1	no	unverified	capability answer
-maxLineWidth	nativemetal	real	P1	no	unverified	capability answer
-maxPointSize	nativemetal	real	P1	no	unverified	capability answer
+maxLineWidth	nativemetal	real	P1	yes	unverified	capability answer
+maxPointSize	nativemetal	real	P1	yes	unverified	capability answer
 commandQueueLimit	nativemetal	real	P1	yes	unverified	
 currentCommandQueueCount	nativemetal	real	P1	no	unverified	capability answer
 defaultTextureWriteRoundingMode	nativemetal	real	P2	yes	unverified	
@@ -115,21 +115,21 @@ supportsRaytracingFromRender	nativemetal	honest-no	P1	yes	unverified	implemented
 supportsFunctionPointers	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 supportsFunctionPointersFromRender	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 supportsPrimitiveMotionBlur	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
-supports32BitFloatFiltering	nativemetal	real	P1	no	unverified	capability answer
-isFloat32FilteringSupported	nativemetal	real	P1	no	unverified	capability answer
+supports32BitFloatFiltering	nativemetal	real	P1	yes	unverified	capability answer
+isFloat32FilteringSupported	nativemetal	real	P1	yes	unverified	capability answer
 supports32BitMSAA	nativemetal	real	P1	no	unverified	capability answer
 isMsaa32bSupported	nativemetal	real	P1	no	unverified	capability answer
 supportsQueryTextureLOD	nativemetal	real	P1	no	unverified	capability answer
-supportsBCTextureCompression	nativemetal	real	P1	no	unverified	capability answer
-isBCTextureCompressionSupported	nativemetal	real	P1	no	unverified	capability answer
-supportsASTCTextureCompression	nativemetal	real	P1	no	unverified	capability answer
+supportsBCTextureCompression	nativemetal	real	P1	yes	unverified	capability answer
+isBCTextureCompressionSupported	nativemetal	real	P1	yes	unverified	capability answer
+supportsASTCTextureCompression	nativemetal	real	P1	yes	unverified	capability answer
 isASTCPixelFormatsSupported	nativemetal	real	P1	yes	unverified	capability answer
-supportsMeshShaders	nativemetal	real	P1	no	unverified	capability answer
-supportsTileShaders	nativemetal	real	P1	no	unverified	capability answer
-supportsImageBlocks	nativemetal	real	P1	no	unverified	capability answer
-supportsProgrammableBlending	nativemetal	real	P1	no	unverified	capability answer
+supportsMeshShaders	nativemetal	real	P1	yes	unverified	capability answer
+supportsTileShaders	nativemetal	real	P1	yes	unverified	capability answer
+supportsImageBlocks	nativemetal	real	P1	yes	unverified	capability answer
+supportsProgrammableBlending	nativemetal	real	P1	yes	unverified	capability answer
 isFramebufferReadSupported	nativemetal	real	P1	yes	unverified	capability answer
-supportsMemorylessRenderTargets	nativemetal	real	P1	no	unverified	capability answer
+supportsMemorylessRenderTargets	nativemetal	real	P1	yes	unverified	capability answer
 supportsPlacementHeaps	nativemetal	real	P1	no	unverified	capability answer
 isPlacementHeapSupported	nativemetal	real	P1	no	unverified	capability answer
 supportsResourceHeaps	nativemetal	real	P1	yes	unverified	capability answer
@@ -140,14 +140,14 @@ supportsBufferlessClientStorageTexture	nativemetal	real	P1	no	unverified	capabil
 supportsLinearTextureFromSharedBuffer	nativemetal	real	P1	no	unverified	capability answer
 supportsLinearTexture2DArray	nativemetal	real	P1	no	unverified	capability answer
 supports2DLinearTexArraySPI	nativemetal	real	P1	no	unverified	capability answer
-supportsTextureSwizzle	nativemetal	real	P1	no	unverified	capability answer
-supportsSRGBwrites	nativemetal	real	P1	no	unverified	capability answer
+supportsTextureSwizzle	nativemetal	real	P1	yes	unverified	capability answer
+supportsSRGBwrites	nativemetal	real	P1	yes	unverified	capability answer
 supportsBGR10A2	nativemetal	real	P1	no	unverified	capability answer
 supportsNonUniformThreadgroupSize	nativemetal	real	P1	no	unverified	capability answer
-supportsBaseVertexInstanceDrawing	nativemetal	real	P1	no	unverified	capability answer
+supportsBaseVertexInstanceDrawing	nativemetal	real	P1	yes	unverified	capability answer
 supportsIndirectDrawAndDispatch	nativemetal	real	P1	no	unverified	capability answer
 supportsDepthClipMode	nativemetal	real	P1	no	unverified	capability answer
-supportsSamplerCompareFunction	nativemetal	real	P1	no	unverified	capability answer
+supportsSamplerCompareFunction	nativemetal	real	P1	yes	unverified	capability answer
 supportsBlackOrWhiteSamplerBorderColors	nativemetal	real	P1	no	unverified	capability answer
 supportsReadWriteBufferArguments	nativemetal	real	P1	no	unverified	capability answer
 supportsReadWriteTextureArguments	nativemetal	real	P1	no	unverified	capability answer
@@ -162,18 +162,18 @@ supportsArrayOfTextures	nativemetal	real	P1	no	unverified	capability answer
 supportsArrayOfSamplers	nativemetal	real	P1	no	unverified	capability answer
 supportsArgumentBuffers	nativemetal	real	P1	yes	unverified	capability answer
 supportsArgumentBuffersTier2	nativemetal	real	P1	no	unverified	capability answer
-supportsNativeHardwareFP16	nativemetal	real	P1	no	unverified	capability answer
-supportsSIMDGroup	nativemetal	real	P1	no	unverified	capability answer
-supportsSIMDShufflesAndBroadcast	nativemetal	real	P1	no	unverified	capability answer
-supportsSIMDReduction	nativemetal	real	P1	no	unverified	capability answer
-supportsQuadGroup	nativemetal	real	P1	no	unverified	capability answer
-supportsQuadShufflesAndBroadcast	nativemetal	real	P1	no	unverified	capability answer
-supportsQuadReduction	nativemetal	real	P1	no	unverified	capability answer
+supportsNativeHardwareFP16	nativemetal	real	P1	yes	unverified	capability answer
+supportsSIMDGroup	nativemetal	real	P1	yes	unverified	capability answer
+supportsSIMDShufflesAndBroadcast	nativemetal	real	P1	yes	unverified	capability answer
+supportsSIMDReduction	nativemetal	real	P1	yes	unverified	capability answer
+supportsQuadGroup	nativemetal	real	P1	yes	unverified	capability answer
+supportsQuadShufflesAndBroadcast	nativemetal	real	P1	yes	unverified	capability answer
+supportsQuadReduction	nativemetal	real	P1	yes	unverified	capability answer
 supportsInt64	nativemetal	real	P1	no	unverified	capability answer
-supportsYCBCRFormats	nativemetal	real	P1	no	unverified	capability answer
+supportsYCBCRFormats	nativemetal	real	P1	yes	unverified	capability answer
 supportsBufferWithIOSurface	nativemetal	real	P1	no	unverified	capability answer
-supportsBinaryArchives	nativemetal	real	P1	no	unverified	capability answer
-supportsPipelineLibraries	nativemetal	real	P1	no	unverified	capability answer
+supportsBinaryArchives	nativemetal	real	P1	yes	unverified	capability answer
+supportsPipelineLibraries	nativemetal	real	P1	yes	unverified	capability answer
 supportsLargeFramebufferConfigs	nativemetal	real	P1	no	unverified	capability answer
 isLargeMRTSupported	nativemetal	real	P1	no	unverified	capability answer
 supportsRenderPassWithoutRenderTarget	nativemetal	real	P1	no	unverified	capability answer
@@ -183,7 +183,7 @@ supportsDepthBoundsTesting	nativemetal	real	P1	no	unverified	capability answer
 supportsSparseTextures	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsSparseHeaps	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsPlacementSparse	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-supportsRasterOrderGroups	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
+supportsRasterOrderGroups	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 areProgrammableSamplePositionsSupported	nativemetal	real	P1	yes	unverified	capability answer
 supportsVariableRateRasterization	nativemetal	real	P1	no	unverified	capability answer
 areWritableHeapsEnabled	nativemetal	real	P1	no	unverified	capability answer
@@ -199,8 +199,8 @@ supportsMTL4ComputeCommandEncoder	nativemetal	honest-no	P1	no	unverified	unsuppo
 supportsMTL4RenderCommandEncoder	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsMTL4Counters	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 supportsTensors	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
-supportsDynamicAttributeStride	nativemetal	real	P1	no	unverified	capability answer
-supportsSharedTextureHandles	nativemetal	real	P1	no	unverified	capability answer
+supportsDynamicAttributeStride	nativemetal	real	P1	yes	unverified	capability answer
+supportsSharedTextureHandles	nativemetal	real	P1	yes	unverified	capability answer
 supportsPrimitiveRestartOverride	nativemetal	real	P1	no	unverified	capability answer
 supportsMirrorClampToEdgeSamplerMode	nativemetal	real	P1	no	unverified	capability answer
 supports32bpcMSAATextures	nativemetal	real	P1	no	unverified	capability answer
@@ -365,3 +365,5 @@ newSharedTextureWithHandle:	x9-only	real	P2	yes	unverified
 sparseTileSizeInBytes	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
 counterSets	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
 newCounterSampleBufferWithDescriptor:error:	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
+supportsYCBCRFormats12	x9-only	real	P1	yes	unverified	capability answer
+supportsYCBCRPackedFormats12	x9-only	real	P1	yes	unverified	capability answer

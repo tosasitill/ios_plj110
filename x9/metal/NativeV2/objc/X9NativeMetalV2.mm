@@ -777,6 +777,83 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 @end
 
 // ---------------------------------------------------------------------------------------------
+// Capability answers. The plain-init _MTLDevice base answers these from an empty limits block
+// (0 / NO). 503: QuartzCore's MetalContext reads them when it creates the context, and with
+// supportsNativeHardwareFP16 = NO it drops its FP16 flag and asks for float-precision shader variants
+// (fixed_frag_lpf_cpf) that iOS's QuartzCore default.metallib does not ship, so backboardd aborted with
+// "Metal failed to specialize fragment function". Mali (Valhall/5th gen) has native FP16 ALUs. Limits
+// follow what this backend accepts: encoder slots (31 buffers, 128 textures, 16 samplers), 8 colour
+// targets (emit.rs), 16384 frame edge (render.rs MAX_FRAME_EDGE).
+@implementation X9NMV2DeviceMethods (Capabilities)
+- (BOOL)supportsNativeHardwareFP16 { return YES; }
+- (BOOL)supportsTileShaders { return NO; }
+- (BOOL)supportsImageBlocks { return NO; }
+- (BOOL)supportsRasterOrderGroups { return NO; }
+- (BOOL)supportsProgrammableBlending { return NO; }
+- (BOOL)supportsSIMDGroup { return NO; }
+- (BOOL)supportsSIMDShufflesAndBroadcast { return NO; }
+- (BOOL)supportsSIMDReduction { return NO; }
+- (BOOL)supportsQuadGroup { return NO; }
+- (BOOL)supportsQuadShufflesAndBroadcast { return NO; }
+- (BOOL)supportsQuadReduction { return NO; }
+- (BOOL)supportsMeshShaders { return NO; }
+- (BOOL)supportsYCBCRFormats { return NO; }
+- (BOOL)supportsYCBCRFormats12 { return NO; }
+- (BOOL)supportsYCBCRPackedFormats12 { return NO; }
+- (BOOL)supportsBCTextureCompression { return NO; }
+- (BOOL)isBCTextureCompressionSupported { return NO; }
+- (BOOL)supportsASTCTextureCompression { return NO; }
+- (BOOL)supportsMemorylessRenderTargets { return NO; } // memoryless textures are backed like private ones (r2011)
+- (BOOL)supportsTextureSwizzle { return YES; }
+- (BOOL)supportsSRGBwrites { return YES; }
+- (BOOL)supports32BitFloatFiltering { return YES; }
+- (BOOL)isFloat32FilteringSupported { return YES; }
+- (BOOL)supportsBaseVertexInstanceDrawing { return YES; }
+- (BOOL)supportsSamplerCompareFunction { return YES; }
+- (BOOL)supportsBinaryArchives { return NO; }
+- (BOOL)supportsPipelineLibraries { return NO; }
+- (BOOL)supportsVertexAmplification { return NO; }
+- (BOOL)supportsDynamicAttributeStride { return NO; }
+- (BOOL)supportsSharedTextureHandles { return NO; }
+- (BOOL)supportsResourceDetachBacking { return NO; }
+- (NSUInteger)maxColorAttachments { return 8; }
+- (NSUInteger)maxVertexBuffers { return 31; }
+- (NSUInteger)maxFragmentBuffers { return 31; }
+- (NSUInteger)maxComputeBuffers { return 31; }
+- (NSUInteger)maxConstantBufferArguments { return 31; }
+- (NSUInteger)maxVertexTextures { return 128; }
+- (NSUInteger)maxFragmentTextures { return 128; }
+- (NSUInteger)maxComputeTextures { return 128; }
+- (NSUInteger)maxVertexSamplers { return 16; }
+- (NSUInteger)maxFragmentSamplers { return 16; }
+- (NSUInteger)maxComputeSamplers { return 16; }
+- (NSUInteger)maxVertexAttributes { return 31; }
+- (NSUInteger)maxInterpolants { return 15; }
+- (NSUInteger)maxInterpolatedComponents { return 60; }
+- (NSUInteger)maxViewportCount { return 1; }
+- (NSUInteger)maxTextureWidth1D { return 16384; }
+- (NSUInteger)maxTextureWidth2D { return 16384; }
+- (NSUInteger)maxTextureHeight2D { return 16384; }
+- (NSUInteger)maxTextureDimensionCube { return 16384; }
+- (NSUInteger)maxTextureWidth3D { return 2048; }
+- (NSUInteger)maxTextureHeight3D { return 2048; }
+- (NSUInteger)maxTextureDepth3D { return 2048; }
+- (NSUInteger)maxTextureLayers { return 2048; }
+- (NSUInteger)maxTextureBufferWidth { return 1u << 26; }
+- (NSUInteger)maxTotalComputeThreadsPerThreadgroup { return [(id<MTLDevice>)self maxThreadsPerThreadgroup].width; }
+- (NSUInteger)maxComputeThreadgroupMemory { return [(id<MTLDevice>)self maxThreadgroupMemoryLength]; }
+- (NSUInteger)maxComputeThreadgroupMemoryAlignmentBytes { return 16; }
+- (NSUInteger)maxFunctionConstantIndices { return 65536; }
+- (NSUInteger)maxVertexAmplificationCount { return 1; }
+- (NSUInteger)maxLineWidth { return 1; }
+- (NSUInteger)maxPointSize { return 511; }
+- (NSUInteger)minConstantBufferAlignmentBytes { return 16; }
+- (NSUInteger)minBufferNoCopyAlignmentBytes { return 16384; }
+- (NSUInteger)iosurfaceTextureAlignmentBytes { return 64; }
+- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 64; }
+@end
+
+// ---------------------------------------------------------------------------------------------
 // Dynamic device class.
 
 static BOOL x9nmv2_device_resolve(id cls, SEL _cmd, SEL selector) {
