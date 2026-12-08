@@ -11,7 +11,7 @@
 use crate::formats;
 use crate::mali_v14::enums;
 use crate::mali_v14::{DepthStencil, GenericPlane, PackError, Sampler, Texture};
-use crate::resource::{format_block, texture_layout, TextureDesc, TextureLayout, SLICE_ALIGN};
+use crate::resource::{format_block, texture_layout, zs_plane, TextureDesc, TextureLayout, SLICE_ALIGN};
 use crate::PlanError;
 use x9nm_schema::x9nm_image_layout;
 
@@ -378,6 +378,8 @@ pub struct TextureViewDesc {
 
 /// Validated geometry shared by the TEXTURE descriptor and its plane array.
 struct View {
+    /// Byte offset of the plane from texel 0 of the texture (0 unless a plane of a combined texture).
+    base_offset: u64,
     tex: TextureLayout,
     hw_format: u32,
     clump_format: u32,
@@ -412,7 +414,8 @@ fn resolve(v: &TextureViewDesc) -> Result<View, PlanError> {
 /// [resolve]; `zs_sampled` admits depth and stencil views (the LOAD preload samples the attachment's contents).
 fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError> {
     let t = &v.texture;
-    let tex = texture_layout(t)?;
+    // A combined Depth32Float_Stencil8 texture is viewed through its Z32 or S8 plane (zs_plane gives its offset).
+    let (base_offset, tex) = zs_plane(t, v.pixel_format)?;
     let f = formats::lookup(v.pixel_format).ok_or(PlanError::Unsupported("view pixel format"))?;
     if (f.is_depth() || f.is_stencil()) && !zs_sampled {
         return Err(PlanError::Unsupported("depth/stencil texture views"));
@@ -420,7 +423,7 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
     if f.is_compressed() {
         return Err(PlanError::Unsupported("compressed texture views (ASTC and block formats need plane lowering)"));
     }
-    if format_block(v.pixel_format) != format_block(t.format) {
+    if t.format != formats::mtl::DEPTH32_FLOAT_STENCIL8 && format_block(v.pixel_format) != format_block(t.format) {
         return Err(PlanError::Unsupported("view changes the texel size of the texture"));
     }
     if v.usage & !(mtl::USAGE_SHADER_READ | mtl::USAGE_SHADER_WRITE | mtl::USAGE_RENDER_TARGET | mtl::USAGE_PIXEL_FORMAT_VIEW) != 0 {
@@ -491,6 +494,7 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
     };
     let base = tex.levels[v.base_level as usize];
     Ok(View {
+        base_offset,
         clump_format: f.clump,
         hw_format: f.hw,
         clump_ordering,
@@ -563,6 +567,7 @@ fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: 
     if payload_va % DESC_BYTES as u64 != 0 {
         return Err(PlanError::InvalidArgument("plane array alignment"));
     }
+    let base_va = base_va + g.base_offset;
     let mut planes = Vec::with_capacity(g.plane_count() as usize * DESC_BYTES);
     let layers: Vec<u32> = if g.is_3d { vec![0] } else { (g.first_layer..g.first_layer + g.layer_count).collect() };
     for layer in layers {
@@ -952,5 +957,48 @@ mod tests {
         assert_eq!(texture_footprint(&v).unwrap(), size);
         v.byte_offset = 64;
         assert_eq!(texture_footprint(&v).unwrap(), size + 64);
+    }
+}
+
+
+#[cfg(test)]
+mod zs_view_tests {
+    use super::*;
+
+    fn combined(pixel: u32) -> TextureViewDesc {
+        TextureViewDesc {
+            texture: TextureDesc { format: 260, width: 64, height: 48, depth: 1, layers: 1, levels: 1, samples: 1, layout: x9nm_image_layout::LINEAR, row_stride: 0 },
+            byte_offset: 0,
+            pixel_format: pixel,
+            texture_type: mtl::TEXTURE_TYPE_2D,
+            base_level: 0,
+            level_count: 1,
+            base_layer: 0,
+            layer_count: 1,
+            swizzle: [mtl::SWIZZLE_RED, mtl::SWIZZLE_GREEN, mtl::SWIZZLE_BLUE, mtl::SWIZZLE_ALPHA],
+            usage: mtl::USAGE_RENDER_TARGET,
+        }
+    }
+
+    /// The S8 plane view of a combined texture encodes exactly like a standalone Stencil8 texture at the plane offset.
+    #[test]
+    fn plane_views_encode_like_the_standalone_planes() {
+        const BASE: u64 = 0x1000_0000;
+        const PAYLOAD: u64 = 0x2000_0000;
+        let zs_size = texture_layout(&TextureDesc { format: 252, width: 64, height: 48, depth: 1, layers: 1, levels: 1, samples: 1, layout: x9nm_image_layout::LINEAR, row_stride: 0 }).unwrap().size;
+        let mut s_alone = combined(253);
+        s_alone.texture.format = 253;
+        let got = texture_zs_sampled(&combined(253), BASE, PAYLOAD).unwrap();
+        let want = texture_zs_sampled(&s_alone, BASE + zs_size, PAYLOAD).unwrap();
+        assert_eq!(got, want);
+        let mut z_alone = combined(252);
+        z_alone.texture.format = 252;
+        assert_eq!(texture_zs_sampled(&combined(252), BASE, PAYLOAD).unwrap(), texture_zs_sampled(&z_alone, BASE, PAYLOAD).unwrap());
+    }
+
+    #[test]
+    fn combined_pixel_format_views_stay_refused() {
+        assert!(matches!(texture_zs_sampled(&combined(260), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))));
+        assert!(matches!(texture(&combined(253), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))), "plain views of depth and stencil stay refused");
     }
 }

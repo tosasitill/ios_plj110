@@ -557,8 +557,50 @@ pub struct TextureDesc {
     pub row_stride: u64, // 0 = derive; linear textures over a buffer pass the app's bytesPerRow
 }
 
+/// Layout of a texture. A combined Depth32Float_Stencil8 texture (260) is two planes, as PanVK stores it
+/// (panvk_image.c `select_plane_pfmt`: a Z32_FLOAT plane and an S8_UINT plane, each its own pan_image_plane):
+/// the Z32 plane comes first and the S8 plane starts at the Z32 plane's size, which is page aligned. The
+/// levels and array stride returned are the Z32 plane's; `size` covers both. [zs_plane] gives one plane.
 pub fn texture_layout(d: &TextureDesc) -> Result<TextureLayout, PlanError> {
-    let block = format_block(d.format).ok_or(PlanError::Unsupported("pixel format"))?;
+    if d.format != crate::formats::mtl::DEPTH32_FLOAT_STENCIL8 {
+        return layout_of(d, d.format);
+    }
+    let z = zs_layout_checked(d, ZS_Z32)?;
+    let s = zs_layout_checked(d, ZS_S8)?;
+    Ok(TextureLayout { levels: z.levels, array_stride: z.array_stride, size: z.size + s.size, align: GPU_PAGE, block: format_block(d.format).unwrap_or((8, 1, 1)) })
+}
+
+const ZS_Z32: u32 = crate::formats::mtl::DEPTH32_FLOAT;
+const ZS_S8: u32 = crate::formats::mtl::STENCIL8;
+
+/// The plane layout of a combined texture; a bytesPerRow over the combined texture has no meaning per plane.
+fn zs_layout_checked(d: &TextureDesc, plane: u32) -> Result<TextureLayout, PlanError> {
+    if d.row_stride != 0 {
+        return Err(PlanError::Unsupported("explicit bytesPerRow for a combined Depth32Float_Stencil8 texture"));
+    }
+    layout_of(d, plane)
+}
+
+/// Where one plane of a texture lives: its byte offset from texel 0 of the texture and its layout.
+/// For a combined Depth32Float_Stencil8 texture the view's pixel format picks the plane: Depth32Float (Z32) at
+/// 0, Stencil8 (S8) after the Z32 plane. Any other combined view is refused (the frontend passes the two plane
+/// views). A non-combined texture is its own single plane.
+pub fn zs_plane(d: &TextureDesc, pixel_format: u32) -> Result<(u64, TextureLayout), PlanError> {
+    if d.format != crate::formats::mtl::DEPTH32_FLOAT_STENCIL8 {
+        return Ok((0, texture_layout(d)?));
+    }
+    match pixel_format {
+        ZS_Z32 => Ok((0, zs_layout_checked(d, ZS_Z32)?)),
+        ZS_S8 => {
+            let z = zs_layout_checked(d, ZS_Z32)?;
+            Ok((z.size, zs_layout_checked(d, ZS_S8)?))
+        }
+        _ => Err(PlanError::Unsupported("view of a combined Depth32Float_Stencil8 texture: only its Depth32Float and Stencil8 plane views")),
+    }
+}
+
+fn layout_of(d: &TextureDesc, format: u32) -> Result<TextureLayout, PlanError> {
+    let block = format_block(format).ok_or(PlanError::Unsupported("pixel format"))?;
     if d.width == 0 || d.height == 0 || d.depth == 0 || d.layers == 0 || d.levels == 0 || d.width > 16384 || d.height > 16384 || d.depth > 2048 || d.layers > 2048 {
         return Err(PlanError::InvalidArgument("texture extent"));
     }
@@ -881,5 +923,44 @@ mod tests {
         assert_eq!((p[1].pixel_format, p[1].width, p[1].height), (MTL_RG8, 640, 360));
         assert_eq!(ycbcr_planes(FOURCC_X420, 64, 64).unwrap()[1].pixel_format, MTL_RG16);
         assert!(ycbcr_planes(0x1234, 1, 1).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod zs_split_tests {
+    use super::*;
+
+    fn desc(format: u32, layers: u32, levels: u32) -> TextureDesc {
+        TextureDesc { format, width: 64, height: 48, depth: 1, layers, levels, samples: 1, layout: x9nm_image_layout::LINEAR, row_stride: 0 }
+    }
+
+    /// Depth32Float_Stencil8 is two planes (PanVK panvk_image.c): Z32 first, then S8 at a page-aligned offset.
+    #[test]
+    fn combined_texture_is_a_z32_plane_then_an_s8_plane() {
+        let t = desc(260, 2, 2);
+        let z = texture_layout(&desc(252, 2, 2)).unwrap();
+        let s = texture_layout(&desc(253, 2, 2)).unwrap();
+        let c = texture_layout(&t).unwrap();
+        assert_eq!(c.size, z.size + s.size, "both planes are in the allocation");
+        assert_eq!((c.levels.clone(), c.array_stride), (z.levels.clone(), z.array_stride), "levels and stride are the Z32 plane's");
+        assert_eq!(zs_plane(&t, 252).unwrap(), (0, z.clone()));
+        let (so, sl) = zs_plane(&t, 253).unwrap();
+        assert_eq!(so, z.size, "the S8 plane starts after the Z32 plane");
+        assert_eq!(so % GPU_PAGE, 0);
+        assert_eq!(sl, s);
+    }
+
+    #[test]
+    fn combined_texture_refuses_other_views_and_bytes_per_row() {
+        let t = desc(260, 1, 1);
+        assert!(matches!(zs_plane(&t, 260), Err(PlanError::Unsupported(_))), "the combined format is not a plane");
+        assert!(matches!(zs_plane(&t, 80), Err(PlanError::Unsupported(_))));
+        let mut linear = desc(260, 1, 1);
+        linear.row_stride = 256;
+        assert!(matches!(texture_layout(&linear), Err(PlanError::Unsupported(_))));
+        assert!(matches!(zs_plane(&linear, 252), Err(PlanError::Unsupported(_))));
+        let plain = desc(80, 1, 1);
+        assert_eq!(zs_plane(&plain, 80).unwrap(), (0, texture_layout(&plain).unwrap()), "non-combined textures are one plane");
     }
 }

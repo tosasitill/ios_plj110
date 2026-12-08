@@ -402,11 +402,19 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
 }
 @end
 
-static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDescriptor *a, X9nmAttachment *out) {
+// `plane` names the view a depth or stencil slot takes of a combined Depth32Float_Stencil8 texture: the Z32 plane
+// (Depth32Float) for the depth slot, the S8 plane (Stencil8) for the stencil slot. Mali has no combined format, so the
+// planner gets the two plane views (X9NMV2Resources: newTextureViewWithPixelFormat; planner: zs_plane).
+static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDescriptor *a, MTLPixelFormat plane, X9nmAttachment *out) {
     memset(out, 0, sizeof *out);
     if (!a.texture) return;
     bool writes = a.storeAction != MTLStoreActionDontCare;
-    out->view = [e view:a.texture access:X9NM_ACCESS_READ | (writes ? X9NM_ACCESS_WRITE : 0)];
+    id<MTLTexture> t = a.texture;
+    if (plane != MTLPixelFormatInvalid && t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
+        t = [t newTextureViewWithPixelFormat:plane];
+        if (!t) { [e refuse:@"combined Depth32Float_Stencil8 plane view could not be created"]; return; }
+    }
+    out->view = [e view:t access:X9NM_ACCESS_READ | (writes ? X9NM_ACCESS_WRITE : 0)];
     out->level = (uint32_t)a.level;
     out->slice = (uint32_t)a.slice;
     out->depth_plane = (uint32_t)a.depthPlane;
@@ -437,7 +445,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     for (uint32_t i = 0; i < 8; ++i) {
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[i];
         if (!a.texture) continue;
-        x9nmv2_attachment(e, a, &p.color[i]);
+        x9nmv2_attachment(e, a, MTLPixelFormatInvalid, &p.color[i]);
         MTLClearColor c = a.clearColor;
         p.color[i].clear[0] = c.red; p.color[i].clear[1] = c.green; p.color[i].clear[2] = c.blue; p.color[i].clear[3] = c.alpha;
         p.color_count = i + 1;
@@ -445,7 +453,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }
     MTLRenderPassDepthAttachmentDescriptor *da = d.depthAttachment;
     if (da.texture) {
-        x9nmv2_attachment(e, da, &p.depth);
+        x9nmv2_attachment(e, da, MTLPixelFormatDepth32Float, &p.depth);
         p.depth.clear[0] = da.clearDepth;
         if (da.depthResolveFilter != MTLMultisampleDepthResolveFilterSample0 && da.resolveTexture)
             [e refuse:@"depth resolve filter min/max is not supported"];
@@ -453,7 +461,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }
     MTLRenderPassStencilAttachmentDescriptor *sa = d.stencilAttachment;
     if (sa.texture) {
-        x9nmv2_attachment(e, sa, &p.stencil);
+        x9nmv2_attachment(e, sa, MTLPixelFormatStencil8, &p.stencil);
         p.stencil.clear[0] = (double)sa.clearStencil;
         if (!sizing) { sizing = sa.texture; sizingLevel = sa.level; }
     }

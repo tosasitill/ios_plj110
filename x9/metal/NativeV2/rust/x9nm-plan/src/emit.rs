@@ -1389,11 +1389,12 @@ fn plane_of(img: &ImageView, level: u32, slice: u32) -> Result<Plane, PlanError>
     }
     let lvl = d.base_level + level;
     let layer = d.base_layer + slice;
-    let tl = crate::resource::texture_layout(&d.texture)?;
+    // A plane of a combined Depth32Float_Stencil8 texture starts at its plane offset (zs_plane).
+    let (plane_off, tl) = crate::resource::zs_plane(&d.texture, d.pixel_format)?;
     let l = tl.levels.get(lvl as usize).ok_or(PlanError::Malformed("attachment level"))?;
     let format = *formats::lookup(d.pixel_format).ok_or(PlanError::Unsupported("attachment pixel format"))?;
     Ok(Plane {
-        base: img.resource_va + d.byte_offset + l.offset + u64::from(layer) * tl.array_stride,
+        base: img.resource_va + d.byte_offset + plane_off + l.offset + u64::from(layer) * tl.array_stride,
         row_stride: l.row_stride,
         surface_stride: l.surface_stride,
         width: l.width,

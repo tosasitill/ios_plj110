@@ -69,11 +69,15 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - LOAD (preserve) on colour attachment N > 0, or on more than one colour attachment: the colour preload shader writes output 0 only (see "LOAD (preserve) attachments").
 - Render passes with sample_count > 1, StoreAndMultisampleResolve, or MultisampleResolve with a resolve view
   (single-sample MultisampleResolve is an identity write-back).
-- Depth32Float_Stencil8 attachments (combined): the split into the zs and s planes needs the storage layout of the
-  combined format, which the frontend does not describe (it passes the texture's own format for both slots). Separate
-  planes (Depth32Float or Depth16Unorm with a Stencil8 view) are lowered, and so is a stencil-only pass.
-- Render pass depth formats other than Depth32Float, Depth16Unorm, Stencil8; explicit tile sizes; layered passes
-  (layers > 1).
+- Copies and blits of depth or stencil planes (combined or separate): `BLIT_COPY_TEXTURE` and the texture/buffer copies
+  of a depth or stencil format are refused. The copy opcode has no aspect option (Metal `MTLBlitOption
+  DepthFromDepthStencil/StencilFromDepthStencil`), and the meta copy shader writes destinations through storage images,
+  which depth and stencil formats do not have (`bind` 0x05 in the format table). Depth/stencil reads go through the
+  unverified sampled path (`texture_zs_sampled`), so they are not used for copies.
+- Depth24Unorm_Stencil8 and X24_Stencil8: macOS-only formats in Metal, not offered on iOS (checked against Apple's
+  feature tables from memory; no iOS SDK on this host). Refused as an attachment format.
+- Render pass depth formats other than Depth32Float, Depth16Unorm, Depth32Float_Stencil8 (as plane views, below),
+  Stencil8; explicit tile sizes; layered passes (layers > 1).
 - More than 256 render passes in one batch (`MAX_RENDER_PASSES`, Exhausted); the upload window bounds the rest.
 - Multi-slice and array mipmap generation.
 - LOD overrides in texture copies.
@@ -96,12 +100,32 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - A held batch (waiting on an event) owns its upload chunk under a placeholder id; it is rebound to the
   submission id on submit, released on discard, and quarantined if the kernel submit fails.
 
+## Combined Depth32Float_Stencil8 (two planes)
+
+- Mali v14 has no combined Z32+S8 format. PanVK stores `VK_FORMAT_D32_SFLOAT_S8_UINT` as two planes: a Z32_FLOAT plane
+  and an S8_UINT plane, each its own `pan_image_plane` (`panvk_image.c`: `select_depth_plane_pfmt`,
+  `select_stencil_plane_pfmt`, `panvk_image_init_layouts`, the plane offset advances by the previous plane's data size).
+- Allocation (`resource::texture_layout`, format 260): the Z32 layout (4 bytes per texel) first, then the S8 layout
+  (1 byte per texel) at the Z32 plane's size, which is page aligned. The levels and array stride reported are the Z32
+  plane's; `size` covers both planes.
+- Views (`resource::zs_plane`, used by `desc` and the emitter's `plane_of`): a view with pixel format Depth32Float
+  (252) is the Z32 plane at offset 0; Stencil8 (253) is the S8 plane at the Z32 size. Any other view of a combined
+  texture is refused (`Unsupported`). Plane views encode exactly like a standalone texture of that format at the plane
+  offset (test `plane_views_encode_like_the_standalone_planes`).
+- Frontend: the depth slot takes a Depth32Float view and the stencil slot a Stencil8 view of the combined texture
+  (ObjC `x9nmv2_attachment` with `newTextureViewWithPixelFormat`; `X9NMV2Resources` creates the plane views with the
+  plane offset in its own layout). The planner then sees two separate planes, so the Mali ZS_CRC targets get their
+  own base and stride as for separate textures.
+- Clear, store and LOAD preload behave as for separate planes (the preload samples each plane view).
+- Unverified on hardware: the plane offset arithmetic (matches PanVK's plane layout, not measured), the S8 plane
+  sampled by the LOAD preload, and the ObjC view wiring (not compiled here; no iOS SDK).
+
 ## Render passes and draws
 
 - BEGIN_RENDER_PASS .. END_RENDER_PASS lowers to one fragment job (RUN_FRAGMENT2) on its own stream, written
   to the batch's upload window and submitted as the second stream on SUBQUEUE_FRAGMENT. The main stream stays
   on SUBQUEUE_COMPUTE (a NOP when empty).
-- Lowered: clear and store per attachment (BGRA8, RGBA8, R8, RGBA32Float, Depth32Float, Depth16Unorm, Stencil8),
+- Lowered: clear and store per attachment (BGRA8, RGBA8, R8, RGBA32Float, Depth32Float, Depth16Unorm, Stencil8, Depth32Float_Stencil8 as two plane views),
   one layer, tiled or linear attachment planes; stencil-only passes (the S target alone, PanVK s_format without z_format). Clear colours are packed per format by `render::clear_words`.
 - Streams: the vertex/tiler stream (SUBQUEUE_VERTEX_TILER) is the batch's main stream when it has draws; it
   starts at the first draw of the batch. The draw passes share one tiler heap and geometry area (scratch pool) and

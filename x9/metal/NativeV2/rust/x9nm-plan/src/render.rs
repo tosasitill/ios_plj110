@@ -533,10 +533,10 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
         match d.plane.format.mtl {
             mtl_zs::DEPTH32_FLOAT | mtl_zs::DEPTH16_UNORM => {}
             mtl_zs::DEPTH32_FLOAT_STENCIL8 => {
-                // A combined texture's depth and stencil share one allocation; Mali's ZS_CRC targets are separate
-                // planes with their own base and stride. The split needs the storage layout of the combined format,
-                // which the frontend does not describe yet (it passes the texture's own format for both slots).
-                return Err(PlanError::Unsupported("combined Depth32Float_Stencil8 attachment: the split into zs and s planes needs its storage layout (not described by the frontend)"))
+                // The emitter resolves a combined texture to its Z32 plane view (zs_plane), so a combined format
+                // reaches the planner only from a caller that did not split it. Mali's ZS_CRC targets are separate
+                // planes, so the split is the pair of views: depth slot Depth32Float, stencil slot Stencil8.
+                return Err(PlanError::Unsupported("combined Depth32Float_Stencil8 attachment: pass its Depth32Float (depth) and Stencil8 (stencil) plane views"))
             }
             _ => return Err(PlanError::Unsupported("depth attachment format")),
         }

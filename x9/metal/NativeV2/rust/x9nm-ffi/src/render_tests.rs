@@ -377,3 +377,26 @@ fn load_pass_commits_with_the_preload_provider() {
     drop(mm);
     unsafe { x9nm_device_close(dev) };
 }
+
+
+#[test]
+fn combined_depth_stencil_pass_lowers_through_its_plane_views() {
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let zs = buffer(dev, 1 << 20);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(zs, 260, 252));
+    let stencil = texture_view(dev, &view(zs, 260, 253));
+    let mut p = clear_pass(color, depth);
+    p.stencil = attachment(stencil, load::CLEAR, store::STORE, [3.0, 0.0, 0.0, 0.0]);
+    let mut rec = Built::default();
+    rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&p));
+    rec.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    let mut t = X9nmFenceToken::default();
+    assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    let mm = m.lock().unwrap();
+    assert!(mm.streams[1].iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2), "both planes reach the fragment job");
+    drop(mm);
+    unsafe { x9nm_device_close(dev) };
+}

@@ -315,9 +315,21 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
 
 - (id<MTLTexture>)newTextureViewWithPixelFormat:(MTLPixelFormat)f textureType:(MTLTextureType)t levels:(NSRange)levels slices:(NSRange)slices swizzle:(MTLTextureSwizzleChannels)sw {
     if (levels.location + levels.length > _levels || levels.length == 0 || slices.length == 0) return nil;
+    // A combined Depth32Float_Stencil8 texture is two planes: its Depth32Float and Stencil8 views name them (the
+    // planner's zs_plane gives the offsets). Every other view keeps the element size.
+    const BOOL zsPlane = _format == MTLPixelFormatDepth32Float_Stencil8 && (f == MTLPixelFormatDepth32Float || f == MTLPixelFormatStencil8);
     X9nmTextureDesc probe = {(uint32_t)f, 1, 1, 1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, 0};
     X9nmTextureLayout pl;
-    if (x9nm_texture_layout(&probe, &pl) != X9NM_OK || pl.block_bytes != _tl.block_bytes) return nil; // views keep the element size
+    if (!zsPlane && (x9nm_texture_layout(&probe, &pl) != X9NM_OK || pl.block_bytes != _tl.block_bytes)) return nil; // views keep the element size
+    // The plane's layout and its offset inside the combined allocation (Z32 at 0, S8 after the Z32 plane).
+    X9nmTextureLayout planeTL = _tl;
+    uint64_t planeOff = 0;
+    if (zsPlane) {
+        X9nmTextureDesc pd = {(uint32_t)f, (uint32_t)_width, (uint32_t)_height, (uint32_t)_depth, (uint32_t)x9nmv2_layer_count(_type, _arrayLength),
+                              (uint32_t)_levels, (uint32_t)_samples, _layout, 0};
+        if (x9nm_texture_layout(&pd, &planeTL) != X9NM_OK) return nil;
+        if (f == MTLPixelFormatStencil8) planeOff = _tl.size - planeTL.size;
+    }
     X9NMV2Texture *v = [X9NMV2Texture new];
     v->_device = _device;
     v->_options = _options;
@@ -337,14 +349,14 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
     v->_usage = _usage;
     v->_swizzle = sw;
     v->_layout = _layout;
-    v->_tl = _tl;
+    v->_tl = planeTL;
     for (NSUInteger i = 0; i < levels.length; ++i) {
-        v->_tl.level_offset[i] = _tl.level_offset[levels.location + i];
-        v->_tl.level_row_stride[i] = _tl.level_row_stride[levels.location + i];
-        v->_tl.level_surface_stride[i] = _tl.level_surface_stride[levels.location + i];
+        v->_tl.level_offset[i] = planeTL.level_offset[levels.location + i];
+        v->_tl.level_row_stride[i] = planeTL.level_row_stride[levels.location + i];
+        v->_tl.level_surface_stride[i] = planeTL.level_surface_stride[levels.location + i];
     }
     v->_tl.level_count = (uint32_t)levels.length;
-    uint64_t base = slices.location * _tl.array_stride;
+    uint64_t base = planeOff + slices.location * planeTL.array_stride;
     v->_gpuVA = _gpuVA + base;
     v->_cpu = _cpu ? _cpu + base : NULL;
     v->_buffer = _buffer;

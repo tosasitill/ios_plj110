@@ -873,3 +873,19 @@ fn depth_and_stencil_in_separate_planes_lower_together() {
     let e = run(&pass_cmds(&p)).unwrap();
     assert_eq!(count_op(e.fragment.as_ref().unwrap().words(), cs_opcode::RUN_FRAGMENT2), 1);
 }
+
+#[test]
+fn combined_depth_stencil_pass_lowers_through_its_plane_views() {
+    // The frontend passes the Z32 plane view (depth) and the S8 plane view (stencil) of one combined texture.
+    let mut p = clear_pass();
+    p.depth = attachment(34, load::CLEAR, store::STORE, [1.0, 0.0, 0.0, 0.0]);
+    p.stencil = attachment(35, load::CLEAR, store::STORE, [3.0, 0.0, 0.0, 0.0]);
+    let bytes = batch(&pass_cmds(&p));
+    let batch_view = BatchView::parse(&bytes).unwrap();
+    let mut m = Mock::new();
+    m.images.push((34, ImageView { desc: view(260, DEPTH32, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA }));
+    m.images.push((35, ImageView { desc: view(260, STENCIL8, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA }));
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&batch_view, &mut m, &mut up).expect("a combined depth/stencil pass with its plane views lowers");
+    assert!(e.upload.len() > 0, "the framebuffer descriptors were written");
+}
