@@ -121,6 +121,71 @@ static X9nmcStatus compile_meta_request(X9nmCompiler *c, const nm_meta_request &
     return finish(X9NMC_OK, {});
 }
 
+// Blend shader of one colour target (PanVK get_blend_shader): nm_blend_build, then the Valhall backend with is_blend.
+extern "C" X9nmcStatus x9nm_compile_blend(X9nmCompiler *c, const X9nmcBlendKey *key, X9nmCompileResult *result) {
+    if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
+    std::memset(result, 0, sizeof(*result));
+    x9nmc::stats_note_meta();
+    if (!c || !key) {
+        x9nmc::set_error(result, X9NMC_ERR_INVALID_ARGUMENT, "NULL compiler or blend key");
+        x9nmc::stats_note_request(X9NMC_ERR_INVALID_ARGUMENT);
+        return X9NMC_ERR_INVALID_ARGUMENT;
+    }
+    auto finish = [&](X9nmcStatus st, const std::string &msg) {
+        if (st != X9NMC_OK) x9nmc::set_error(result, st, msg);
+        x9nmc::stats_note_request(st);
+        return st;
+    };
+    if (key->sample_count > 1u) return finish(X9NMC_ERR_UNSUPPORTED_FEATURE, "blend shader: multisampled targets are not lowered");
+    if (key->flags & ~static_cast<uint32_t>(X9NMC_FLAG_CAPTURE_DISASM))
+        return finish(X9NMC_ERR_INVALID_ARGUMENT, "blend key: unknown flags");
+
+    const nm::air::BackendTarget &target = nm::air::mali_v14_target();
+    nm_blend_request rq{};
+    rq.rt = key->rt;
+    rq.pixel_format = key->pixel_format;
+    rq.src0_type = key->src0_type;
+    rq.src1_type = key->src1_type;
+    rq.blend_enable = key->blend_enable ? 1u : 0u;
+    rq.rgb_op = key->rgb_op;
+    rq.rgb_src = key->rgb_src;
+    rq.rgb_dst = key->rgb_dst;
+    rq.alpha_op = key->alpha_op;
+    rq.alpha_src = key->alpha_src;
+    rq.alpha_dst = key->alpha_dst;
+    rq.color_mask = key->color_mask;
+    rq.internal_desc = key->internal_desc;
+
+    nm_meta_layout lay{};
+    char err[256] = {0};
+    nir_shader *nir = nm_blend_build(&rq, nm::air::target_nir_options(target, MESA_SHADER_FRAGMENT), &lay, err, sizeof(err));
+    if (!nir) {
+        const bool bad_arg = std::strstr(err, "out of range") != nullptr || std::strstr(err, "unknown") != nullptr ||
+                             std::strstr(err, "mask") != nullptr;
+        return finish(bad_arg ? X9NMC_ERR_INVALID_ARGUMENT : X9NMC_ERR_UNSUPPORTED_FEATURE, std::string("blend shader: ") + err);
+    }
+
+    nm::air::LoweredReflectionMeta meta;
+    nm::air::LoweringOptions opts;
+    opts.capture_disasm = (key->flags & X9NMC_FLAG_CAPTURE_DISASM) != 0;
+    nm::air::MaliCompileParams params;
+    params.sample_count = 1;
+    params.is_blend = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    nm::air::LoweringResult res = nm::air::compile_nir_mali(nir, nm::air::AirStage::Fragment, std::move(meta), opts, params);
+    x9nmc::stats_note_backend(res.status == NM_AIR_OK,
+                              static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                        std::chrono::steady_clock::now() - t0).count()));
+    if (res.status != NM_AIR_OK)
+        return finish(static_cast<X9nmcStatus>(res.status), "blend shader: " + res.error_detail);
+    if (!nm::air::export_result(res, result)) {
+        x9nm_result_free(result);
+        return finish(X9NMC_ERR_OUT_OF_MEMORY, "out of memory exporting blend shader");
+    }
+    result->status = X9NMC_OK;
+    return finish(X9NMC_OK, {});
+}
+
 extern "C" X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result) {
     if (!result) return X9NMC_ERR_INVALID_ARGUMENT;
     std::memset(result, 0, sizeof(*result));

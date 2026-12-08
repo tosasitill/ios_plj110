@@ -5113,6 +5113,58 @@ bool test_preload_mrt_compile() {
     return ok;
 }
 
+// Blend shaders (x9nm_compile_blend): accepted equations compile to a non-empty Valhall binary with the blend_return
+// jump in the disassembly; unsupported or malformed keys are refused.
+bool test_blend_shader_compile() {
+    X9nmCompiler *c = nullptr;
+    if (x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) != X9NMC_OK || !c) {
+        std::fprintf(stderr, "[FAIL] blend: compiler create\n");
+        return false;
+    }
+    bool ok = true;
+    const uint64_t desc = 0x0000000200000000ull;  // stand-in tile store descriptor (the planner packs the real one)
+    // rgb/alpha op, src, dst factors use the Metal enum values (blend_operation / blend_factor).
+    struct Good { const char *name; X9nmcBlendKey key; };
+    const Good good[] = {
+        {"src-alpha-saturate, RGBA8", {0, 70, 0, 0, 1, 0, 10, 1, 0, 10, 1, 0xf, 1, desc, X9NMC_FLAG_CAPTURE_DISASM}},
+        {"min/max with factors, BGRA8", {0, 80, 0, 0, 1, 3, 1, 1, 4, 4, 5, 0xf, 1, desc, X9NMC_FLAG_CAPTURE_DISASM}},
+        {"float32 target, add ONE/ONE", {1, 125, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0xf, 1, desc, X9NMC_FLAG_CAPTURE_DISASM}},
+        {"blend constant factors, RGBA8", {0, 70, 0, 0, 1, 0, 11, 12, 0, 13, 14, 0x7, 1, desc, X9NMC_FLAG_CAPTURE_DISASM}},
+        {"replace (blending off), RGBA16F", {2, 115, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0xf, 1, desc, 0}},
+    };
+    for (const Good &g : good) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_blend(c, &g.key, &res);
+        const bool disasm_ok = (g.key.flags & X9NMC_FLAG_CAPTURE_DISASM) == 0 || (res.disasm_text && std::strstr(res.disasm_text, "BLEND") != nullptr);
+        if (st != X9NMC_OK || res.binary_size == 0 || !disasm_ok) {
+            std::fprintf(stderr, "[FAIL] blend %s: status %d size %zu disasm %d detail %s\n", g.name, (int)st,
+                         (size_t)res.binary_size, disasm_ok ? 1 : 0, res.error_detail ? res.error_detail : "(none)");
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    // Refused keys: dual-source factor without src1, multisampled, unknown Metal format, bad colour mask, unknown flags.
+    const X9nmcBlendKey bad[] = {
+        {0, 70, 0, 0, 1, 0, 15, 1, 0, 15, 1, 0xf, 1, desc, 0},  // SRC1_COLOR without a second source
+        {0, 70, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0xf, 4, desc, 0},    // sample_count 4
+        {0, 999, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0xf, 1, desc, 0},   // unknown MTLPixelFormat
+        {0, 70, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0x10, 1, desc, 0},   // colour mask bit 4
+        {0, 70, 0, 0, 1, 0, 1, 0, 0, 1, 0, 0xf, 1, desc, 0x80}, // unknown flag
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile_blend(c, &bad[i], &res);
+        if (st == X9NMC_OK || res.binary_size != 0) {
+            std::fprintf(stderr, "[FAIL] blend: refused key %zu compiled\n", i);
+            ok = false;
+        }
+        x9nm_result_free(&res);
+    }
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] test_blend_shader_compile\n");
+    return ok;
+}
+
 int main() {
 #ifndef NM_AIR_HAS_MESA
     std::fprintf(stderr, "SKIP: NM_AIR_HAS_MESA not enabled\n");
@@ -5123,6 +5175,7 @@ int main() {
     int failures = 0;
     if (!test_preload_meta_kinds_compile()) ++failures;
     if (!test_preload_mrt_compile()) ++failures;
+    if (!test_blend_shader_compile()) ++failures;
     if (!test_b1_p0_2_shared_atomic_base()) ++failures;
     if (!test_b1_p0_3_select_ptr_and_null()) ++failures;
     if (!test_b1_p0_4_tex3way_phi_null()) ++failures;

@@ -171,6 +171,36 @@ fn pipelines_refuse_stage_mismatch() {
     unsafe { x9nm_device_close(dev) };
 }
 
+/// A MIN blend needs a blend shader: the predicate asks for the flagged fragment, the plain one is refused, and the
+/// flagged one with a blend provider is accepted.
+#[test]
+fn shader_blend_pipeline_needs_a_flagged_fragment_and_is_accepted_with_one() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(512);
+    let vs = create(dev, &bin, &vertex_info());
+    let fs_plain = create(dev, &bin, &info(stage::FRAGMENT, 0, 32));
+    let fs_blend = create(dev, &bin, &info(stage::FRAGMENT, refl::BLEND_DESCRIPTORS, 32));
+    let mut min = blend_target(70, mtl::blend_factor::ONE, mtl::blend_factor::ONE);
+    min.rgb_op = mtl::blend_operation::MIN;
+    min.alpha_op = mtl::blend_operation::MIN;
+    let plain = render_desc(vs, fs_plain, min);
+    let flagged = render_desc(vs, fs_blend, min);
+    assert_eq!(unsafe { x9nm_render_needs_blend_shader(&plain) }, 1, "MIN needs a blend shader");
+    assert_eq!(unsafe { x9nm_render_needs_blend_shader(&render_desc(vs, fs_plain, blend_target(70, mtl::blend_factor::SOURCE_ALPHA, mtl::blend_factor::ONE_MINUS_SOURCE_ALPHA))) }, 0, "alpha blending is fixed-function");
+    assert_eq!(unsafe { x9nm_render_needs_blend_shader(core::ptr::null()) }, 0);
+    assert_eq!(render_create(dev, &plain).unwrap_err(), ERR_UNSUPPORTED, "plain fragment cannot take a shader blend");
+
+    let f = meta_fixture(binary(256));
+    let ops = X9nmMetaOps {
+        abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(),
+        build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None, build_blend: Some(blend_build),
+    };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let p = render_create(dev, &flagged).expect("shader blend with a flagged fragment");
+    assert_ne!(p, 0);
+    unsafe { x9nm_device_close(dev) };
+}
+
 #[test]
 fn alpha_blending_is_fixed_function_with_checked_words() {
     let (_m, dev) = open(Mock::default());
@@ -238,6 +268,53 @@ unsafe extern "C" fn meta_release(ctx: *mut c_void, _blob: *mut X9nmMetaBlob) {
     f.releases.fetch_add(1, Ordering::SeqCst);
 }
 
+static BLEND_BUILDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static BLEND_BIN: [u8; 128] = [0x5a; 128];
+
+unsafe extern "C" fn blend_build(_ctx: *mut c_void, key: *const crate::X9nmMetaKeyBlend, out: *mut X9nmMetaBlob) -> i32 {
+    let k = unsafe { *key };
+    if k.sample_count > 1 {
+        return ERR_INVALID_ARG;
+    }
+    BLEND_BUILDS.fetch_add(1, Ordering::SeqCst);
+    unsafe {
+        (*out).binary = BLEND_BIN.as_ptr();
+        (*out).size = BLEND_BIN.len() as u64;
+        (*out).info = X9nmShaderInfo { stage: x9nm_plan::pipeline::stage::FRAGMENT, work_reg_count: 16, ..Default::default() };
+    }
+    0
+}
+
+#[test]
+fn blend_provider_builds_once_per_key() {
+    let (_m, dev) = open(Mock::default());
+    let f = meta_fixture(binary(256));
+    let d = unsafe { &(*dev).0 };
+    let key = crate::X9nmMetaKeyBlend {
+        rt: 0, pixel_format: 70, src0_type: 0, src1_type: 0, blend_enable: 1, rgb_op: 0, rgb_src: 10, rgb_dst: 1,
+        alpha_op: 0, alpha_src: 10, alpha_dst: 1, color_mask: 0xf, sample_count: 1, internal_desc: 0x2_0000_0000, flags: 0,
+    };
+    assert_eq!(d.blend_shader(&key).unwrap_err().code, ERR_UNSUPPORTED, "no provider installed");
+    let ops = X9nmMetaOps {
+        abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(),
+        build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None, build_blend: Some(blend_build),
+    };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let before = BLEND_BUILDS.load(Ordering::SeqCst);
+    let a = d.blend_shader(&key).map_err(|e| e.message).unwrap();
+    let b = d.blend_shader(&key).map_err(|e| e.message).unwrap();
+    assert_eq!(a, b, "same key is the cached handle");
+    assert_eq!(BLEND_BUILDS.load(Ordering::SeqCst) - before, 1);
+    let other = crate::X9nmMetaKeyBlend { internal_desc: 0x3_0000_0000, ..key };
+    let c = d.blend_shader(&other).map_err(|e| e.message).unwrap();
+    assert_ne!(a, c, "a different descriptor is a different key");
+    assert_eq!(BLEND_BUILDS.load(Ordering::SeqCst) - before, 2);
+    let ms = crate::X9nmMetaKeyBlend { sample_count: 4, ..key };
+    assert_eq!(d.blend_shader(&ms).unwrap_err().code, ERR_UNSUPPORTED, "multisampled blend is refused");
+    let bad_rt = crate::X9nmMetaKeyBlend { rt: 8, ..key };
+    assert_eq!(d.blend_shader(&bad_rt).unwrap_err().code, ERR_INVALID_ARG);
+}
+
 #[test]
 fn meta_provider_builds_once_per_key_and_releases_each_build() {
     let (_m, dev) = open(Mock::default());
@@ -245,7 +322,7 @@ fn meta_provider_builds_once_per_key_and_releases_each_build() {
     let d = unsafe { &(*dev).0 };
     assert_eq!(d.meta_shader(1, 70, 1, 0).unwrap_err().code, ERR_UNSUPPORTED, "no provider installed");
 
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: (f as *const MetaFixture).cast_mut().cast(), build: Some(meta_build), release: Some(meta_release), build_preload_mrt: None, build_blend: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
     let bad_abi = X9nmMetaOps { abi: 1, ..ops };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &bad_abi) }, ERR_INVALID_ARG);

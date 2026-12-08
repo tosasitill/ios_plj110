@@ -216,7 +216,8 @@ typedef struct X9nmMetaKeyMrt { uint32_t kind; uint32_t loaded_mask; uint32_t pi
 typedef struct X9nmMetaOps { uint32_t abi; uint32_t reserved; /* abi == 2 */ void *ctx;
     int32_t (*build)(void *ctx, uint32_t kind, uint32_t pixel_format, uint32_t dim, uint32_t flags, X9nmMetaBlob *out);
     void (*release)(void *ctx, X9nmMetaBlob *blob);
-    int32_t (*build_preload_mrt)(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out); /* kind 9; NULL = refused */ } X9nmMetaOps;
+    int32_t (*build_preload_mrt)(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out); /* kind 9; NULL = refused */
+    int32_t (*build_blend)(void *ctx, const X9nmMetaKeyBlend *key, X9nmMetaBlob *out); /* ABI 3: blend shader; NULL = refused */ } X9nmMetaOps;
 int32_t x9nm_device_set_meta_ops(const X9nmDevice*, const X9nmMetaOps*);
 ```
 Rust caches the resulting shader handles per key. Host tests use a mock provider.

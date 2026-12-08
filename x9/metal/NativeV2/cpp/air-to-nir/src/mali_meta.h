@@ -70,6 +70,18 @@ struct nm_meta_layout {
 };
 
 bool nm_meta_pixel_format_info(uint32_t mtl_pixel_format, struct nm_meta_format *out);
+
+/* Blend shader request (x9nm_compile_blend): the Metal blend state of one colour target. */
+struct nm_blend_request {
+   uint32_t rt, pixel_format, src0_type, src1_type, blend_enable;
+   uint32_t rgb_op, rgb_src, rgb_dst, alpha_op, alpha_src, alpha_dst;
+   uint32_t color_mask;
+   uint64_t internal_desc;
+};
+
+/* Returns a fragment shader (ralloc'ed, caller frees) or NULL with err filled. */
+nir_shader *nm_blend_build(const struct nm_blend_request *rq, const nir_shader_compiler_options *opts,
+                           struct nm_meta_layout *out, char *err, size_t err_len);
 uint32_t nm_meta_raw_mtl_format(unsigned bytes_per_texel);
 
 /* Returns a compute shader (ralloc'ed, caller frees) or NULL with err filled. */

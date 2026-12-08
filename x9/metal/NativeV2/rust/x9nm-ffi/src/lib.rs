@@ -976,7 +976,7 @@ mod objects_tests;
 // shader BOs and the handle tables live in device/pipelines.rs.
 
 /// ABI of X9nmMetaOps (contract section 4).
-pub const X9NM_META_OPS_ABI: u32 = 2;
+pub const X9NM_META_OPS_ABI: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -1120,6 +1120,28 @@ pub struct X9nmMetaKeyMrt {
 }
 const _: () = assert!(core::mem::size_of::<X9nmMetaKeyMrt>() == 44);
 
+/// ABI 3 blend shader key (objc/x9nm.h X9nmMetaKeyBlend): the Metal blend state of one colour target.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct X9nmMetaKeyBlend {
+    pub rt: u32,
+    pub pixel_format: u32,
+    pub src0_type: u32,
+    pub src1_type: u32,
+    pub blend_enable: u32,
+    pub rgb_op: u32,
+    pub rgb_src: u32,
+    pub rgb_dst: u32,
+    pub alpha_op: u32,
+    pub alpha_src: u32,
+    pub alpha_dst: u32,
+    pub color_mask: u32,
+    pub sample_count: u32,
+    pub internal_desc: u64,
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmMetaKeyBlend>() == 72);
+
 /// Meta-shader provider installed once per device (contract section 4). ABI 2 adds build_preload_mrt, which
 /// builds the multi-output colour preload (kind 9); the other kinds still go through build.
 #[repr(C)]
@@ -1131,8 +1153,10 @@ pub struct X9nmMetaOps {
     pub build: Option<unsafe extern "C" fn(*mut core::ffi::c_void, u32, u32, u32, u32, *mut X9nmMetaBlob) -> i32>,
     pub release: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *mut X9nmMetaBlob)>,
     pub build_preload_mrt: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *const X9nmMetaKeyMrt, *mut X9nmMetaBlob) -> i32>,
+    /// ABI 3: blend shaders (X9nmMetaKeyBlend); None = shader blends are refused.
+    pub build_blend: Option<unsafe extern "C" fn(*mut core::ffi::c_void, *const X9nmMetaKeyBlend, *mut X9nmMetaBlob) -> i32>,
 }
-const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 40);
+const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 48);
 
 /// Compiles a shader binary into a GPU-executable BO. out receives the shader handle.
 #[unsafe(no_mangle)]
@@ -1155,6 +1179,16 @@ pub unsafe extern "C" fn x9nm_shader_destroy(dev: *const X9nmDevice, shader: u64
         }
         OK
     });
+}
+
+/// 1 when this render pipeline's fragment function must be compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (see
+/// device::pipelines::render_needs_blend_shader); 0 otherwise and for a NULL descriptor.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_render_needs_blend_shader(desc: *const X9nmRenderPipelineDesc) -> i32 {
+    if desc.is_null() {
+        return 0;
+    }
+    i32::from(device::render_needs_blend_shader(unsafe { &*desc }))
 }
 
 #[unsafe(no_mangle)]

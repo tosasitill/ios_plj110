@@ -588,6 +588,191 @@ set_err(char *err, size_t n, const char *msg, uint32_t v)
       snprintf(err, n, msg, v);
 }
 
+/* ------------------------------------------------------------ blend shaders ---- */
+
+#include "compiler/nir/nir_conversion_builder.h"
+#include "mali_nir_passes.h"
+#include "compiler/nir/nir_lower_blend.h"
+#include "panfrost/compiler/pan_nir.h"
+#include "util/blend.h"
+#include "util/format/u_format.h"
+
+/* MTLPixelFormat -> Gallium format for the blend formats (numbers as in the nm_meta_pixel_format_info table). */
+static enum pipe_format
+blend_pipe_format(uint32_t f)
+{
+   switch (f) {
+   case 10: return PIPE_FORMAT_R8_UNORM;
+   case 13: return PIPE_FORMAT_R8_UINT;
+   case 53: return PIPE_FORMAT_R32_UINT;
+   case 54: return PIPE_FORMAT_R32_SINT;
+   case 55: return PIPE_FORMAT_R32_FLOAT;
+   case 70: return PIPE_FORMAT_R8G8B8A8_UNORM;
+   case 71: return PIPE_FORMAT_R8G8B8A8_SRGB;
+   case 73: return PIPE_FORMAT_R8G8B8A8_UINT;
+   case 74: return PIPE_FORMAT_R8G8B8A8_SINT;
+   case 80: return PIPE_FORMAT_B8G8R8A8_UNORM;
+   case 81: return PIPE_FORMAT_B8G8R8A8_SRGB;
+   case 105: return PIPE_FORMAT_R32G32_FLOAT;
+   case 115: return PIPE_FORMAT_R16G16B16A16_FLOAT;
+   case 123: return PIPE_FORMAT_R32G32B32A32_UINT;
+   case 125: return PIPE_FORMAT_R32G32B32A32_FLOAT;
+   default: return PIPE_FORMAT_NONE;
+   }
+}
+
+/* MTLBlendOperation -> pipe_blend_func (ADD, SUBTRACT, REVERSE_SUBTRACT, MIN, MAX). */
+static bool
+blend_func_of(uint32_t op, enum pipe_blend_func *out)
+{
+   switch (op) {
+   case 0: *out = PIPE_BLEND_ADD; return true;
+   case 1: *out = PIPE_BLEND_SUBTRACT; return true;
+   case 2: *out = PIPE_BLEND_REVERSE_SUBTRACT; return true;
+   case 3: *out = PIPE_BLEND_MIN; return true;
+   case 4: *out = PIPE_BLEND_MAX; return true;
+   default: return false;
+   }
+}
+
+/* MTLBlendFactor (0..18) -> pipe_blendfactor.  Alpha channels use the same factor with the channel index (nir_lower_blend),
+ * which is how Metal states the separate alpha factors. */
+static bool
+blend_factor_of(uint32_t f, enum pipe_blendfactor *out)
+{
+   static const enum pipe_blendfactor tbl[19] = {
+      PIPE_BLENDFACTOR_ZERO,          PIPE_BLENDFACTOR_ONE,           PIPE_BLENDFACTOR_SRC_COLOR,
+      PIPE_BLENDFACTOR_INV_SRC_COLOR, PIPE_BLENDFACTOR_SRC_ALPHA,     PIPE_BLENDFACTOR_INV_SRC_ALPHA,
+      PIPE_BLENDFACTOR_DST_COLOR,     PIPE_BLENDFACTOR_INV_DST_COLOR, PIPE_BLENDFACTOR_DST_ALPHA,
+      PIPE_BLENDFACTOR_INV_DST_ALPHA, PIPE_BLENDFACTOR_SRC_ALPHA_SATURATE, PIPE_BLENDFACTOR_CONST_COLOR,
+      PIPE_BLENDFACTOR_INV_CONST_COLOR, PIPE_BLENDFACTOR_CONST_ALPHA, PIPE_BLENDFACTOR_INV_CONST_ALPHA,
+      PIPE_BLENDFACTOR_SRC1_COLOR,    PIPE_BLENDFACTOR_INV_SRC1_COLOR, PIPE_BLENDFACTOR_SRC1_ALPHA,
+      PIPE_BLENDFACTOR_INV_SRC1_ALPHA,
+   };
+   if (f >= 19) return false;
+   *out = tbl[f];
+   return true;
+}
+
+static bool
+factor_uses_src1(enum pipe_blendfactor f)
+{
+   return f == PIPE_BLENDFACTOR_SRC1_COLOR || f == PIPE_BLENDFACTOR_INV_SRC1_COLOR ||
+          f == PIPE_BLENDFACTOR_SRC1_ALPHA || f == PIPE_BLENDFACTOR_INV_SRC1_ALPHA;
+}
+
+/* Blend constants are read from NM_MALI_FAU_BLEND_CONST_BASE (PanVK lower_load_blend_const reads FAU 0:3, which our
+ * layout gives to buffer addresses): every load_blend_const_color_rgba becomes a push-constant load of the four words. */
+static bool
+lower_blend_const(nir_builder *b, nir_instr *instr, void *data)
+{
+   (void)data;
+   if (instr->type != nir_instr_type_intrinsic)
+      return false;
+   nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+   if (intr->intrinsic != nir_intrinsic_load_blend_const_color_rgba)
+      return false;
+   b->cursor = nir_before_instr(instr);
+   nir_def *consts = nir_load_push_constant(b, intr->def.num_components, intr->def.bit_size,
+                                            nir_imm_int(b, NM_MALI_FAU_BLEND_CONST_BASE),
+                                            .base = 0, .range = 0, .align_mul = 4, .align_offset = 0);
+   nir_def_rewrite_uses(&intr->def, consts);
+   return true;
+}
+
+/* Mirrors pan_blend_create_shader (src/panfrost/lib/pan_blend.c, PAN_ARCH >= 6). */
+nir_shader *
+nm_blend_build(const struct nm_blend_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
+               char *err, size_t err_len)
+{
+   memset(out, 0, sizeof(*out));
+   struct nm_meta_format fmt;
+   if (rq->rt >= NM_META_MAX_RT) {
+      set_err(err, err_len, "blend colour target %u out of range", rq->rt);
+      return NULL;
+   }
+   if (rq->color_mask & ~0xfu) {
+      set_err(err, err_len, "blend colour mask 0x%x (need bits 0..3)", rq->color_mask);
+      return NULL;
+   }
+   const enum pipe_format pf = blend_pipe_format(rq->pixel_format);
+   if (pf == PIPE_FORMAT_NONE || !nm_meta_pixel_format_info(rq->pixel_format, &fmt) || fmt.cls == NM_META_CLS_BLOCK ||
+       fmt.cls == NM_META_CLS_DEPTH) {
+      set_err(err, err_len, "MTLPixelFormat %u has no blend shader path", rq->pixel_format);
+      return NULL;
+   }
+   nir_lower_blend_rt nrt = {0};
+   nrt.format = pf;
+   nrt.colormask = rq->color_mask;
+   if (rq->blend_enable) {
+      if (!blend_func_of(rq->rgb_op, &nrt.rgb.func) || !blend_func_of(rq->alpha_op, &nrt.alpha.func) ||
+          !blend_factor_of(rq->rgb_src, &nrt.rgb.src_factor) || !blend_factor_of(rq->rgb_dst, &nrt.rgb.dst_factor) ||
+          !blend_factor_of(rq->alpha_src, &nrt.alpha.src_factor) || !blend_factor_of(rq->alpha_dst, &nrt.alpha.dst_factor)) {
+         set_err(err, err_len, "unknown blend operation or factor (rgb op %u)", rq->rgb_op);
+         return NULL;
+      }
+      const bool dual = rq->src1_type != 0;
+      if (!dual && (factor_uses_src1(nrt.rgb.src_factor) || factor_uses_src1(nrt.rgb.dst_factor) ||
+                    factor_uses_src1(nrt.alpha.src_factor) || factor_uses_src1(nrt.alpha.dst_factor))) {
+         set_err(err, err_len, "dual-source blend factor without a second source (%u)", rq->rgb_src);
+         return NULL;
+      }
+   }
+
+   const nir_alu_type dst_type = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
+                                 : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
+                                                               : nir_type_float32;
+   const unsigned bits = nir_alu_type_get_type_size(dst_type);
+   const gl_frag_result loc = (gl_frag_result)(FRAG_RESULT_DATA0 + rq->rt);
+
+   nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, opts, "x9nm_blend_rt%u", rq->rt);
+   nir_builder *b = &builder;
+   nir_shader *s = b->shader;
+   s->info.internal = true;
+   s->info.io_lowered = true;
+
+   const nir_alu_type src0_t = rq->src0_type ? (nir_alu_type)rq->src0_type : nir_type_float32;
+   const nir_alu_type src1_t = rq->src1_type ? (nir_alu_type)rq->src1_type : src0_t;
+   nir_def *src0 = nir_load_blend_input_pan(b, 4, nir_alu_type_get_type_size(src0_t),
+                                            .io_semantics.location = loc, .io_semantics.dual_source_blend_index = 0,
+                                            .io_semantics.num_slots = 1, .dest_type = src0_t);
+   nir_def *src1 = src0;
+   if (rq->src1_type) {
+      src1 = nir_load_blend_input_pan(b, 4, nir_alu_type_get_type_size(src1_t),
+                                      .io_semantics.location = loc, .io_semantics.dual_source_blend_index = 1,
+                                      .io_semantics.num_slots = 1, .dest_type = src1_t);
+      src1 = nir_convert_with_rounding(b, src1, src1_t, dst_type, nir_rounding_mode_undef, false);
+   }
+   src0 = nir_convert_with_rounding(b, src0, src0_t, dst_type, nir_rounding_mode_undef, false);
+
+   /* The destination is the tile's current contents (load_tile, conversion = high word of the store descriptor). */
+   nir_def *dest = nir_load_tile_pan(b, 4, bits,
+                                     pan_nir_tile_rt_sample(b, nir_imm_int(b, rq->rt), nir_imm_int(b, 0)),
+                                     pan_nir_tile_default_coverage(b),
+                                     nir_imm_int(b, (uint32_t)(rq->internal_desc >> 32)),
+                                     .dest_type = dst_type, .io_semantics.location = loc, .io_semantics.num_slots = 1);
+
+   nir_def *color = src0;
+   if (rq->blend_enable)
+      color = nir_color_blend(b, src0, src1, dest, &nrt, false);
+   color = nir_color_mask(b, color, dest, rq->color_mask);
+   /* Drop the channels the format does not store. */
+   color = nir_color_mask(b, color, nir_undef(b, 4, bits), util_format_colormask(util_format_description(pf)));
+
+   /* Write only when the value changed; the descriptor is the internal OPAQUE one (PanVK blend_pan). */
+   if (color != dest) {
+      nir_blend_pan(b, nir_load_cumulative_coverage_pan(b), nir_imm_int64(b, rq->internal_desc), color,
+                    .src_type = dst_type, .io_semantics.location = loc, .io_semantics.num_slots = 1);
+   }
+   nir_blend_return_pan(b);
+
+   nir_shader_instructions_pass(s, lower_blend_const, nir_metadata_control_flow, NULL);
+   out->fragment = true;
+   out->bytes_per_texel = fmt.bytes_per_texel;
+   nir_validate_shader(s, "x9nm blend");
+   return s;
+}
+
 nir_shader *
 nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_options *opts, struct nm_meta_layout *out,
               char *err, size_t err_len)

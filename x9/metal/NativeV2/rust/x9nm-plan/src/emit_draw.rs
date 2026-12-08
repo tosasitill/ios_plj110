@@ -278,7 +278,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// Resource tables and FAU of one render stage; the stage's shader program addresses are set by the caller.
     /// The draw sysvals of the vertex stage get `vals` written into their FAU words.
-    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals, attr: Option<(u64, u64)>) -> Result<dr::Stage, PlanError> {
+    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals, attr: Option<(u64, u64)>, blend: Option<&BlendFau>) -> Result<dr::Stage, PlanError> {
         if sh.tls_size > 0 || sh.wls_size > 0 {
             return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
         }
@@ -290,6 +290,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
             put_u32(&mut fau, at, draw_value(id, vals));
         }
+        if let Some(b) = blend {
+            write_blend_fau(&mut fau, b)?;
+        }
         if fau.len() / 8 > FAU_MAX_WORDS as usize {
             return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
         }
@@ -299,17 +302,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(dr::Stage { srt, fau: fau_va | ((fau.len() as u64 / 8) << 56), spd: sh.spd_va, tsd: 0 })
     }
 
-    /// Blend descriptor words of one target with the encoder's blend constant (PanVK blend_emit_descs).
+    /// Blend descriptor words of one target for this draw (see select_blend_words).
     fn blend_words(&self, st: &BlendState, chan_bits: u32) -> Result<[u32; 4], PlanError> {
-        if st.constant_mask == 0 {
-            return Ok(st.words);
-        }
-        let vals: Vec<f64> = (0..4).filter(|c| st.constant_mask >> c & 1 == 1).map(|c| self.blend_color[c]).collect();
-        let v = vals[0];
-        if vals.iter().any(|x| *x != v) {
-            return Err(PlanError::Unsupported("non-uniform blend constant needs a blend shader (PanVK blend_needs_shader)"));
-        }
-        Ok(pipeline::blend_words_with_constant(st, dr::pack_constant(v, chan_bits)?))
+        select_blend_words(st, self.blend_color, chan_bits)
     }
 
     /// The attribute descriptor table of a fragment shader that loads varyings through LD_VAR (PanVK
@@ -497,18 +492,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
         let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
-        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals, None)?;
+        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals, None, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default(), attr)?;
-        let runtime: Vec<(u32, usize)> = if indirect.is_some() {
-            stage_sysvals(&pipe.vertex.sh, true)?.into_iter().filter(|(id, _)| *id != sysval::IS_INDEXED_DRAW).collect()
-        } else {
-            Vec::new()
-        };
-        let tsd = self.up.put(&empty_local_storage()?, 64)?;
-        vs.tsd = tsd;
-        fs.tsd = tsd;
-
         // Blend descriptors: one per colour slot of the pass (null slots are off).
         let rt_count = colors.len().max(1);
         let mut bds = Vec::with_capacity(16 * rt_count);
@@ -519,7 +504,25 @@ impl<'a, R: Resolver> Lower<'a, R> {
             };
             bds.extend(words_bytes(&words));
         }
-        let blend_desc = self.up.put(&bds, 64)? | rt_count as u64;
+        if rt_count > 8 {
+            return Err(PlanError::Malformed("colour target count"));
+        }
+        let bds_va = self.up.put(&bds, 64)?;
+        let blend_desc = bds_va | rt_count as u64;
+        let fs_blend = fragment.blend_descriptors.then(|| BlendFau {
+            consts: self.blend_color.map(|c| (c as f32).to_bits()),
+            descs: (0..rt_count).map(|i| bds_va + 16 * i as u64).collect(),
+        });
+        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default(), attr, fs_blend.as_ref())?;
+        let runtime: Vec<(u32, usize)> = if indirect.is_some() {
+            stage_sysvals(&pipe.vertex.sh, true)?.into_iter().filter(|(id, _)| *id != sysval::IS_INDEXED_DRAW).collect()
+        } else {
+            Vec::new()
+        };
+        let tsd = self.up.put(&empty_local_storage()?, 64)?;
+        vs.tsd = tsd;
+        fs.tsd = tsd;
+
 
         // Viewport, scissor, depth/stencil (the depth compare is ALWAYS without a depth attachment).
         let vr = dr::viewport_regs(&vp, self.scissor.unwrap_or([0, 0, width, height]))?;
@@ -589,6 +592,103 @@ impl<'a, R: Resolver> Lower<'a, R> {
 }
 
 /// The bytes of a list of 32-bit words (little endian).
+/// The blend FAU words of a fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS: the blend constant (f32 bits,
+/// RGBA) at BLEND_CONST_FAU and each colour target's BLEND descriptor address at BLEND_DESC_FAU + 8*rt (PanVK
+/// fs.blend_descs[], panvk_vX_blend.c:439-442; the constant is the sysval of panvk_vX_cmd_draw.c:879-882).
+pub(super) struct BlendFau {
+    pub consts: [u32; 4],
+    pub descs: Vec<u64>,
+}
+
+pub(super) fn write_blend_fau(fau: &mut Vec<u8>, b: &BlendFau) -> Result<(), PlanError> {
+    if b.descs.len() > 8 {
+        return Err(PlanError::Malformed("blend descriptor count"));
+    }
+    let end = pipeline::BLEND_DESC_FAU + 8 * 8;
+    if fau.len() < end {
+        fau.resize(end, 0);
+    }
+    for (k, w) in b.consts.iter().enumerate() {
+        fau[pipeline::BLEND_CONST_FAU + 4 * k..][..4].copy_from_slice(&w.to_le_bytes());
+    }
+    for (i, d) in b.descs.iter().enumerate() {
+        fau[pipeline::BLEND_DESC_FAU + 8 * i..][..8].copy_from_slice(&d.to_le_bytes());
+    }
+    Ok(())
+}
+
+/// The BLEND words one target uses in a draw (PanVK blend_emit_descs, panvk_vX_blend.c:365-390). A target that runs a
+/// blend shader uses its shader-mode words. A fixed-function target takes the blend constant in its word; a
+/// non-uniform constant (channels that differ) is one value the fixed-function unit cannot take, so it needs the
+/// blend shader (PanVK blend_needs_shader, the constant checks).
+pub(super) fn select_blend_words(st: &BlendState, blend_color: [f64; 4], chan_bits: u32) -> Result<[u32; 4], PlanError> {
+    let shader = || st.shader.ok_or(PlanError::Unsupported("blend target needs a blend shader, which is not built for it"));
+    if st.shader_required {
+        return shader();
+    }
+    if st.constant_mask == 0 {
+        return Ok(st.words);
+    }
+    let vals: Vec<f64> = (0..4).filter(|c| st.constant_mask >> c & 1 == 1).map(|c| blend_color[c]).collect();
+    let v = vals[0];
+    if vals.iter().any(|x| *x != v) {
+        return shader();
+    }
+    Ok(pipeline::blend_words_with_constant(st, dr::pack_constant(v, chan_bits)?))
+}
+
 pub(super) fn words_bytes(w: &[u32]) -> Vec<u8> {
     w.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+    use crate::formats::lookup;
+    use crate::pipeline::{blend_state, with_blend_shader, BlendTarget};
+
+    fn rgba8() -> &'static crate::formats::MtlFormat {
+        lookup(70).expect("R8G8B8A8_UNORM")
+    }
+
+    fn target(rgb_op: u32, src: u32, dst: u32) -> BlendTarget {
+        BlendTarget { pixel_format: 70, write_mask: 0xf, blend_enabled: true, rgb_op, alpha_op: rgb_op, src_rgb: src, dst_rgb: dst, src_alpha: src, dst_alpha: dst }
+    }
+
+    #[test]
+    fn shader_target_takes_shader_words_whatever_the_constant() {
+        let st = with_blend_shader(&blend_state(&target(3, 1, 1), Some(rgba8()), 0).unwrap(), 0x1_2000).unwrap();
+        assert_eq!(select_blend_words(&st, [0.5; 4], 8).unwrap(), st.shader.unwrap());
+    }
+
+    #[test]
+    fn uniform_constant_stays_fixed_function() {
+        let st = blend_state(&target(0, 11, 12), Some(rgba8()), 0).unwrap();
+        assert!(st.uses_blend_constant && !st.shader_required);
+        let w = select_blend_words(&st, [0.25; 4], 8).unwrap();
+        assert_eq!(w, pipeline::blend_words_with_constant(&st, dr::pack_constant(0.25, 8).unwrap()));
+    }
+
+    #[test]
+    fn non_uniform_constant_uses_blend_shader_or_is_refused() {
+        let st = blend_state(&target(0, 11, 12), Some(rgba8()), 0).unwrap();
+        assert!(select_blend_words(&st, [0.1, 0.2, 0.3, 0.4], 8).is_err());
+        let with = with_blend_shader(&st, 0x1_2000).unwrap();
+        assert_eq!(select_blend_words(&with, [0.1, 0.2, 0.3, 0.4], 8).unwrap(), with.shader.unwrap());
+    }
+
+    #[test]
+    fn blend_fau_words_hold_constant_and_descriptor_addresses() {
+        let mut fau = vec![0u8; 16];
+        let b = BlendFau { consts: [1.0f32.to_bits(), 0, 0, 0x3f00_0000], descs: vec![0x1_0000, 0x1_0010] };
+        write_blend_fau(&mut fau, &b).unwrap();
+        let word = |o: usize| u32::from_le_bytes(fau[o..o + 4].try_into().unwrap());
+        let dword = |o: usize| u64::from_le_bytes(fau[o..o + 8].try_into().unwrap());
+        assert_eq!(word(pipeline::BLEND_CONST_FAU), 1.0f32.to_bits());
+        assert_eq!(word(pipeline::BLEND_CONST_FAU + 12), 0x3f00_0000);
+        assert_eq!(dword(pipeline::BLEND_DESC_FAU), 0x1_0000);
+        assert_eq!(dword(pipeline::BLEND_DESC_FAU + 8), 0x1_0010);
+        assert!(fau.len() >= pipeline::BLEND_DESC_FAU + 64);
+        assert!(write_blend_fau(&mut fau, &BlendFau { consts: [0; 4], descs: vec![0; 9] }).is_err());
+    }
 }

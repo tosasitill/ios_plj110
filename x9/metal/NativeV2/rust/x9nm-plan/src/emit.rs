@@ -150,6 +150,8 @@ pub struct GfxShader {
     pub secondary: bool,
     /// Fragment only: the shader loads varyings through attribute descriptors (LD_VAR), see `varyings`.
     pub ld_var: bool,
+    /// Fragment only: compiled with X9NMC_FLAG_BLEND_DESCRIPTORS; the draw writes the blend FAU words (pipeline::BLEND_*_FAU).
+    pub blend_descriptors: bool,
     /// Fragment only: the generic varyings the shader reads, one attribute descriptor each (LD_VAR shaders).
     pub varyings: Vec<VaryingAttr>,
 }

@@ -13,7 +13,7 @@
 
 use super::resources::Bo;
 use super::*;
-use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
+use crate::{X9nmBlendTarget, X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyBlend, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
 use x9nm_plan::emit::{ComputeShader, GfxShader, PreloadColorKey, RenderPipeline, SysvalSlot, VaryingAttr};
 use x9nm_plan::pipeline::{self, BlendState, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
 
@@ -97,6 +97,9 @@ pub(super) struct PipelineState {
     meta_cache: BTreeMap<(u32, u32, u32, u32), u64>,
     /// (loaded_mask, formats) -> shader handle of the multi-output colour preload (kind 9).
     meta_mrt_cache: BTreeMap<(u32, [u32; 8]), u64>,
+    /// Blend shaders by key (every field but the internal descriptor, and the descriptor).
+    #[cfg_attr(not(test), allow(dead_code))] // read by the blend path (pipeline creation, step 3)
+    meta_blend_cache: BTreeMap<([u32; 14], u64), u64>,
     meta_ops: Option<X9nmMetaOps>,
     /// Shader BOs of destroyed shaders, freed once the gating commit completed.
     deferred: Vec<(u64, Bo)>,
@@ -315,18 +318,43 @@ impl Device {
                     Error::new(ERR_UNSUPPORTED, format!("colour target {i}: pixel format {} has no Mali v14 format", t.pixel_format))
                 })?)
             };
-            let bt = BlendTarget {
-                pixel_format: t.pixel_format,
-                write_mask: t.write_mask,
-                blend_enabled: t.blend_enabled != 0,
-                rgb_op: t.rgb_op,
-                alpha_op: t.alpha_op,
-                src_rgb: t.src_rgb,
-                dst_rgb: t.dst_rgb,
-                src_alpha: t.src_alpha,
-                dst_alpha: t.dst_alpha,
-            };
-            let st = pipeline::blend_state(&bt, format, i as u32)?;
+            let bt = blend_target_of(t);
+            let mut st = pipeline::blend_state(&bt, format, i as u32)?;
+            if st.shader_required || st.uses_blend_constant {
+                let fs = if d.fragment_shader == 0 { None } else { g.pipes.shaders.get(&d.fragment_shader) };
+                let fs_blend = fs.is_some_and(|s| s.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0);
+                if fs_blend {
+                    // PanVK blend_needs_shader targets get a blend shader keyed by the fragment output type (pan_blend_create_shader).
+                    let alu = fs.map_or(0, |s| s.info.color[i].alu_type);
+                    let fmt_ref = format.ok_or_else(|| Error::new(ERR_UNSUPPORTED, "colour target without a format"))?;
+                    let key = X9nmMetaKeyBlend {
+                        rt: i as u32,
+                        pixel_format: t.pixel_format,
+                        src0_type: alu,
+                        src1_type: 0,
+                        blend_enable: u32::from(bt.blend_enabled),
+                        rgb_op: t.rgb_op,
+                        rgb_src: t.src_rgb,
+                        rgb_dst: t.dst_rgb,
+                        alpha_op: t.alpha_op,
+                        alpha_src: t.src_alpha,
+                        alpha_dst: t.dst_alpha,
+                        color_mask: st.write_mask,
+                        sample_count: 1,
+                        internal_desc: pipeline::internal_desc(fmt_ref, i as u32).map_err(|_| Error::new(ERR_UNSUPPORTED, "blend internal descriptor"))?,
+                        flags: 0,
+                    };
+                    let h = self.blend_shader_locked(&mut g, &key)?;
+                    let va = g.pipes.shaders.get(&h).map(|s| s.bo.va).ok_or_else(|| Error::new(ERR_BACKEND, "blend shader handle"))?;
+                    let pc = u32::try_from(va).map_err(|_| Error::new(ERR_BACKEND, "blend shader address above 4 GiB"))?;
+                    st = pipeline::with_blend_shader(&st, pc).map_err(|_| Error::new(ERR_BACKEND, "blend shader PC"))?;
+                } else if st.shader_required {
+                    return Err(Error::new(
+                        ERR_UNSUPPORTED,
+                        format!("colour target {i}: blend needs a blend shader (PanVK blend_needs_shader), but the fragment shader was not compiled with X9NMC_FLAG_BLEND_DESCRIPTORS"),
+                    ));
+                }
+            }
             targets[i] = RenderTarget { format, blend: st };
         }
         let p = Pipeline::Render { vertex: d.vertex_shader, fragment: d.fragment_shader, desc: *d, targets };
@@ -440,7 +468,45 @@ impl Device {
         Ok(h)
     }
 
-    /// Turns a provider's build result into a shader: checks the blob, creates the shader, and releases the blob
+    /// The blend shader of one colour target (ABI 3 provider callback), built once per key. The blend constant is
+    /// read from FAU words 0:3 at run time (PanVK lower_load_blend_const), so the shader does not depend on it.
+    #[cfg_attr(not(test), allow(dead_code))] // used once pipeline creation builds blend shaders
+    pub(super) fn blend_shader_locked(&self, g: &mut Inner, key: &X9nmMetaKeyBlend) -> Result<u64> {
+        if key.rt >= 8 || key.color_mask > 0xf || key.flags & !2 != 0 {
+            return Err(Error::new(ERR_INVALID_ARG, "blend shader key"));
+        }
+        if key.sample_count > 1 {
+            return Err(Error::new(ERR_UNSUPPORTED, "blend shader: multisampled target"));
+        }
+        let cache_key = (
+            [key.rt, key.pixel_format, key.src0_type, key.src1_type, key.blend_enable, key.rgb_op, key.rgb_src, key.rgb_dst, key.alpha_op, key.alpha_src, key.alpha_dst, key.color_mask, key.sample_count, key.flags],
+            key.internal_desc,
+        );
+        if let Some(h) = g.pipes.meta_blend_cache.get(&cache_key) {
+            return Ok(*h);
+        }
+        let ops = g.pipes.meta_ops.ok_or_else(|| Error::new(ERR_UNSUPPORTED, "no meta-shader provider installed"))?;
+        let (Some(build), Some(release)) = (ops.build_blend, ops.release) else {
+            return Err(Error::new(ERR_UNSUPPORTED, "meta provider has no blend shaders"));
+        };
+        let mut blob = X9nmMetaBlob { binary: core::ptr::null(), size: 0, info: X9nmShaderInfo::default() };
+        // SAFETY: as preload_shader_mrt_locked; key lives across the call and the provider copies what it needs.
+        let rc = unsafe { build(ops.ctx, key, &mut blob) };
+        let h = self.install_meta_blob(g, ops.ctx, release, rc, blob, &format!("blend rt {}", key.rt))?;
+        g.pipes.meta_blend_cache.insert(cache_key, h);
+        Ok(h)
+    }
+
+    /// Public form of blend_shader_locked (takes the device lock).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn blend_shader(&self, key: &X9nmMetaKeyBlend) -> Result<u64> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        self.pipes_reap(&mut g);
+        self.blend_shader_locked(&mut g, key)
+    }
+
+  /// Turns a provider's build result into a shader: checks the blob, creates the shader, and releases the blob
     /// (the provider's to release even when unusable).
     fn install_meta_blob(&self, g: &mut Inner, ctx: *mut core::ffi::c_void, release: unsafe extern "C" fn(*mut core::ffi::c_void, *mut X9nmMetaBlob), rc: i32, mut blob: X9nmMetaBlob, what: &str) -> Result<u64> {
         if rc != 0 {
@@ -492,6 +558,7 @@ impl Device {
             varying_size: 0,
             secondary: false,
             ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
+            blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
             varyings: Vec::new(),
         })
     }
@@ -532,6 +599,7 @@ impl Device {
             varying_size: vs.info.varying_generic_size,
             secondary: vs.programs.iter().any(|(r, _)| *r == ProgramRole::Varying),
             ld_var: false,
+            blend_descriptors: false,
             varyings: Vec::new(),
         };
         let fragment_view = if *fragment == 0 {
@@ -539,7 +607,7 @@ impl Device {
         } else {
             let fs = g.pipes.shaders.get(fragment).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment shader handle"))?;
             let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
-            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0, varyings: fragment_varyings(&fs.info) })
+            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0, blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0, varyings: fragment_varyings(&fs.info) })
         };
         let n = desc.color_count as usize;
         Ok(RenderPipeline {
@@ -673,4 +741,34 @@ mod varying_tests {
         info.varyings[0] = varying(0, SECTION_GENERIC, 24, 0);
         assert!(fragment_varyings(&info).is_empty(), "entries past varying_count are ignored");
     }
+}
+
+/// The BlendTarget of one colour attachment of a render pipeline descriptor.
+fn blend_target_of(t: &X9nmBlendTarget) -> BlendTarget {
+    BlendTarget {
+        pixel_format: t.pixel_format,
+        write_mask: t.write_mask,
+        blend_enabled: t.blend_enabled != 0,
+        rgb_op: t.rgb_op,
+        alpha_op: t.alpha_op,
+        src_rgb: t.src_rgb,
+        dst_rgb: t.dst_rgb,
+        src_alpha: t.src_alpha,
+        dst_alpha: t.dst_alpha,
+    }
+}
+
+/// Whether the fragment function of this render pipeline must be compiled with X9NMC_FLAG_BLEND_DESCRIPTORS: a colour
+/// target needs a blend shader (PanVK blend_needs_shader, via pipeline::blend_state) or reads the blend constant, which
+/// a draw may set non-uniformly and then uses the shader. Targets whose state is refused report false here and the
+/// pipeline creation refuses them with its own message.
+pub fn render_needs_blend_shader(d: &X9nmRenderPipelineDesc) -> bool {
+    let n = (d.color_count as usize).min(8);
+    d.color[..n].iter().enumerate().any(|(i, t)| {
+        if t.pixel_format == 0 {
+            return false;
+        }
+        let format = formats::lookup(t.pixel_format);
+        pipeline::blend_state(&blend_target_of(t), format, i as u32).is_ok_and(|s| s.shader_required || s.uses_blend_constant)
+    })
 }

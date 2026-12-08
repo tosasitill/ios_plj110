@@ -236,6 +236,7 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
     if ([device respondsToSelector:@selector(argumentBuffersSupport)] &&
         [(id<MTLDevice>)device argumentBuffersSupport] == MTLArgumentBuffersTier2)
         req.flags |= X9NMC_FLAG_TIER2_ARGBUF;
+    req.flags |= sr->compile_flags;
     std::vector<X9nmLinkedFunction> linked;
     for (id f in sr->linked) {
         if (![f isKindOfClass:[X9NMV2Function class]]) {
@@ -417,6 +418,37 @@ static int32_t x9nmv2_meta_build_mrt(void *ctx, const X9nmMetaKeyMrt *key, X9nmM
     return x9nmv2_meta_publish(cc, s, res, out, name);
 }
 
+static int32_t x9nmv2_meta_build_blend(void *ctx, const X9nmMetaKeyBlend *key, X9nmMetaBlob *out) {
+    X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
+    if (!cc || !cc->_compiler || !key || !out) return X9NM_ERR_INVALID_ARG;
+    X9nmcBlendKey k;
+    memset(&k, 0, sizeof k);
+    k.rt = key->rt;
+    k.pixel_format = key->pixel_format;
+    k.src0_type = key->src0_type;
+    k.src1_type = key->src1_type;
+    k.blend_enable = key->blend_enable;
+    k.rgb_op = key->rgb_op;
+    k.rgb_src = key->rgb_src;
+    k.rgb_dst = key->rgb_dst;
+    k.alpha_op = key->alpha_op;
+    k.alpha_src = key->alpha_src;
+    k.alpha_dst = key->alpha_dst;
+    k.color_mask = key->color_mask;
+    k.sample_count = key->sample_count;
+    k.internal_desc = key->internal_desc;
+    k.flags = key->flags;
+    X9nmCompileResult *res = new X9nmCompileResult();
+    memset(res, 0, sizeof *res);
+    X9nmcStatus s;
+    {
+        std::lock_guard<std::mutex> g(cc->_compileLock);
+        s = x9nm_compile_blend(cc->_compiler, &k, res);
+    }
+    NSString *name = [NSString stringWithFormat:@"<blend rt=%u fmt=%u>", key->rt, key->pixel_format];
+    return x9nmv2_meta_publish(cc, s, res, out, name);
+}
+
 static void x9nmv2_meta_release(void *ctx, X9nmMetaBlob *blob) {
     X9NMV2CompilerContext *cc = (__bridge X9NMV2CompilerContext *)ctx;
     if (!cc || !blob || !blob->binary) return;
@@ -471,6 +503,7 @@ extern "C" void x9nmv2_compiler_attach(id device) {
         cc->_metaOps.build = x9nmv2_meta_build;
         cc->_metaOps.release = x9nmv2_meta_release;
         cc->_metaOps.build_preload_mrt = x9nmv2_meta_build_mrt;
+        cc->_metaOps.build_blend = x9nmv2_meta_build_blend;
         int32_t r = x9nm_device_set_meta_ops(st->_dev, &cc->_metaOps);
         if (r != X9NM_OK) x9nmv2_log("meta-shader provider refused r=%d %s", r, x9nmv2_last_error(st).UTF8String);
     }

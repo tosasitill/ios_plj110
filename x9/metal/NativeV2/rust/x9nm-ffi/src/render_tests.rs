@@ -385,7 +385,7 @@ unsafe extern "C" fn preload_build_mrt(_ctx: *mut std::ffi::c_void, key: *const 
 fn load_on_several_colour_attachments_builds_one_multi_output_preload() {
     let (m, dev) = open(Mock::default());
     let q = queue(dev);
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: Some(preload_build_mrt) };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: Some(preload_build_mrt), build_blend: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
     let c0 = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
     let c1 = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
@@ -414,7 +414,7 @@ fn load_on_several_colour_attachments_builds_one_multi_output_preload() {
 fn load_pass_commits_with_the_preload_provider() {
     let (m, dev) = open(Mock::default());
     let q = queue(dev);
-    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: None };
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload_build), release: Some(preload_release), build_preload_mrt: None, build_blend: None };
     assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
     let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
     let mut p = clear_pass(color, 0);

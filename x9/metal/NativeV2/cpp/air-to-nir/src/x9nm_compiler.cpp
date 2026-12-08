@@ -172,6 +172,7 @@ X9nmcStatus x9nmc::compile_uncounted(X9nmCompiler *c, const X9nmCompileRequest *
     params.stencil_format = req->stencil_format;
     params.sample_count = sc;
     params.no_idvs = (req->flags & X9NMC_FLAG_NO_IDVS) != 0;
+    params.blend_descriptors = (req->flags & X9NMC_FLAG_BLEND_DESCRIPTORS) != 0;
     if (req->vs_varying_layout && req->vs_varying_layout_size)
         params.vs_varying_layout.assign(req->vs_varying_layout, req->vs_varying_layout + req->vs_varying_layout_size);
 

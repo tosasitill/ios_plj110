@@ -57,6 +57,28 @@ nm_mali_load_fau(nir_builder *b, unsigned num_components, unsigned bit_size, uin
                                  .base = 0, .range = 0, .align_mul = 4, .align_offset = 0);
 }
 
+static bool
+lower_blend_desc(nir_builder *b, nir_intrinsic_instr *intr, void *data)
+{
+   (void)data;
+   if (intr->intrinsic != nir_intrinsic_load_blend_descriptor_pan)
+      return false;
+   b->cursor = nir_before_instr(&intr->instr);
+   nir_def *desc = nm_mali_load_fau(b, 1, 64, NM_MALI_FAU_BLEND_DESC_BASE + 8u * nir_intrinsic_base(intr));
+   nir_def_replace(&intr->def, desc);
+   return true;
+}
+
+bool
+nm_mali_lower_blend_descriptors(nir_shader *nir)
+{
+   bool progress = pan_nir_lower_fs_outputs(nir, false, 0);
+   progress |= nir_shader_intrinsics_pass(nir, lower_blend_desc, nir_metadata_control_flow, NULL);
+   if (progress)
+      nir_shader_gather_info(nir, nir_shader_get_entrypoint(nir));
+   return progress;
+}
+
 nir_def *
 nm_mali_build_fb_fetch(nir_builder *b, unsigned rt, unsigned bit_size, nir_alu_type type, nir_def *sample)
 {

@@ -332,6 +332,35 @@ static bool x9nmv2_linked(MTLLinkedFunctions *lf, NSMutableArray *out, NSString 
 }
 
 // Compiles the vertex / fragment stages of a render descriptor. fs is nil for a vertex-only pipeline.
+/// Fills the colour targets of a C render descriptor from the Metal descriptor (pd.color, pd.color_count).
+static void x9nmv2_fill_color_targets(X9nmRenderPipelineDesc *pd, MTLRenderPipelineDescriptor *d) {
+    for (uint32_t i = 0; i < 8; ++i) {
+        MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
+        X9nmBlendTarget &t = pd->color[i];
+        t.pixel_format = (uint32_t)a.pixelFormat;
+        if (a.pixelFormat == MTLPixelFormatInvalid) continue;
+        pd->color_count = i + 1;
+        t.write_mask = (uint32_t)a.writeMask;
+        t.blend_enabled = a.blendingEnabled ? 1 : 0;
+        t.rgb_op = (uint32_t)a.rgbBlendOperation;
+        t.alpha_op = (uint32_t)a.alphaBlendOperation;
+        t.src_rgb = (uint32_t)a.sourceRGBBlendFactor;
+        t.dst_rgb = (uint32_t)a.destinationRGBBlendFactor;
+        t.src_alpha = (uint32_t)a.sourceAlphaBlendFactor;
+        t.dst_alpha = (uint32_t)a.destinationAlphaBlendFactor;
+    }
+}
+
+/// The fragment compile flags of a render pipeline: X9NMC_FLAG_BLEND_DESCRIPTORS when a colour target needs a blend
+/// shader or reads the blend constant (x9nm_render_needs_blend_shader, the PanVK predicate). The flagged variant is a
+/// separate compile (its cache key includes the flag), so the plain fragment function stays as it was.
+static uint32_t x9nmv2_fragment_compile_flags(MTLRenderPipelineDescriptor *d) {
+    X9nmRenderPipelineDesc pd;
+    memset(&pd, 0, sizeof pd);
+    x9nmv2_fill_color_targets(&pd, d);
+    return x9nm_render_needs_blend_shader(&pd) ? X9NMC_FLAG_BLEND_DESCRIPTORS : 0;
+}
+
 static bool x9nmv2_render_stages(id device, MTLRenderPipelineDescriptor *d, MTLPipelineOption options, id storeArchive,
                                  X9NMV2Shader **vsOut, X9NMV2Shader **fsOut, NSError **error) {
     *vsOut = nil;
@@ -369,6 +398,7 @@ static bool x9nmv2_render_stages(id device, MTLRenderPipelineDescriptor *d, MTLP
     if (ff && d.rasterizationEnabled) {
         X9NMV2StageRequest fr = {};
         fr.function = (X9NMV2Function *)ff;
+        fr.compile_flags = x9nmv2_fragment_compile_flags(d);
         for (int i = 0; i < 8; ++i) fr.color_formats[i] = (uint32_t)d.colorAttachments[i].pixelFormat;
         fr.depth_format = (uint32_t)d.depthAttachmentPixelFormat;
         fr.stencil_format = (uint32_t)d.stencilAttachmentPixelFormat;
@@ -400,22 +430,8 @@ static X9NMV2RenderPipelineState *x9nmv2_new_render_pipeline(id device, MTLRende
     pd.vertex_shader = vs->_handle;
     pd.fragment_shader = fs ? fs->_handle : 0;
     X9NMV2RenderPipelineState *p = [X9NMV2RenderPipelineState new];
-    for (uint32_t i = 0; i < 8; ++i) {
-        MTLRenderPipelineColorAttachmentDescriptor *a = d.colorAttachments[i];
-        X9nmBlendTarget &t = pd.color[i];
-        t.pixel_format = (uint32_t)a.pixelFormat;
-        p->_colorFormats[i] = t.pixel_format;
-        if (a.pixelFormat == MTLPixelFormatInvalid) continue;
-        pd.color_count = i + 1;
-        t.write_mask = (uint32_t)a.writeMask;
-        t.blend_enabled = a.blendingEnabled ? 1 : 0;
-        t.rgb_op = (uint32_t)a.rgbBlendOperation;
-        t.alpha_op = (uint32_t)a.alphaBlendOperation;
-        t.src_rgb = (uint32_t)a.sourceRGBBlendFactor;
-        t.dst_rgb = (uint32_t)a.destinationRGBBlendFactor;
-        t.src_alpha = (uint32_t)a.sourceAlphaBlendFactor;
-        t.dst_alpha = (uint32_t)a.destinationAlphaBlendFactor;
-    }
+    x9nmv2_fill_color_targets(&pd, d);
+    for (uint32_t i = 0; i < 8; ++i) p->_colorFormats[i] = (uint32_t)d.colorAttachments[i].pixelFormat;
     pd.depth_format = (uint32_t)d.depthAttachmentPixelFormat;
     pd.stencil_format = (uint32_t)d.stencilAttachmentPixelFormat;
     pd.sample_count = (uint32_t)(d.rasterSampleCount ?: 1);

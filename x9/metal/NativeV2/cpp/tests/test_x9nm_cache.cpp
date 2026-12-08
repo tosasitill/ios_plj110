@@ -96,6 +96,23 @@ bool key_of(const X9nmCompileRequest &r, X9nmCacheKey &k) {
 
 // ---------------------------------------------------------------- key sensitivity ----
 
+// X9NMC_FLAG_BLEND_DESCRIPTORS is part of the key (a flagged fragment variant is cached alongside the plain one);
+// capture flags are not.
+bool test_blend_descriptor_flag_key() {
+    const Mtlbs m{mtlb_trio(kBcSiblingV1, sizeof(kBcSiblingV1)), mtlb_trio(kBcSiblingV2, sizeof(kBcSiblingV2))};
+    const X9nmCompileRequest plain = request_for(m.trans);
+    X9nmCompileRequest flagged = plain;
+    flagged.flags |= X9NMC_FLAG_BLEND_DESCRIPTORS;
+    X9nmCompileRequest captured = plain;
+    captured.flags |= X9NMC_FLAG_CAPTURE_DISASM;
+    X9nmCacheKey k_plain{}, k_flagged{}, k_captured{};
+    bool ok = expect(key_of(plain, k_plain) && key_of(flagged, k_flagged) && key_of(captured, k_captured), "blend flag: keys computed");
+    ok = expect(std::memcmp(k_plain.bytes, k_flagged.bytes, 32) != 0, "blend flag: the flagged fragment has its own key") && ok;
+    ok = expect(std::memcmp(k_plain.bytes, k_captured.bytes, 32) == 0, "blend flag: capture flags keep the key") && ok;
+    if (ok) std::printf("[PASS] blend-descriptor flag in the cache key\n");
+    return ok;
+}
+
 bool test_key_sensitivity() {
     const Mtlbs m{mtlb_trio(kBcSiblingV1, sizeof(kBcSiblingV1)), mtlb_trio(kBcSiblingV2, sizeof(kBcSiblingV2))};
     const std::vector<uint8_t> reordered = build_synthetic_mtlb({
@@ -461,6 +478,7 @@ int main() {
     glsl_type_singleton_init_or_ref();
     int failures = 0;
     if (!test_key_sensitivity()) ++failures;
+    if (!test_blend_descriptor_flag_key()) ++failures;
     if (!test_store_lookup_and_pack()) ++failures;
     if (!test_corruption_rejected()) ++failures;
     glsl_type_singleton_decref();

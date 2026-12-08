@@ -415,6 +415,11 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     }
 
     // ---- Panfrost pipeline ----------------------------------------------------------------
+    if (params.blend_descriptors) {
+        if (entry.stage != AirStage::Fragment)
+            return fail_result(std::move(res), NM_AIR_ERR_INVALID_ARGUMENT, "blend descriptors are a fragment-stage option");
+        nm_mali_lower_blend_descriptors(nir); // PanVK panvk_vX_shader.c:1554-1557
+    }
     pan_preprocess_nir(nir, target.arch);
 
     const struct pan_model *model = pan_get_model(target.gpu_id, 0, 1, 0);
@@ -422,6 +427,7 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     inputs.arch = target.arch;
     inputs.model = model;
     inputs.no_idvs = params.no_idvs;
+    inputs.is_blend = params.is_blend;
 
     bool allow_merge = false;
     if (entry.stage == AirStage::Compute)
@@ -533,6 +539,7 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
         if (info.fs.untyped_color_outputs) flags |= X9NMC_REFL_UNTYPED_COLOR_OUT;
         if (info.bifrost.uses_ld_var) flags |= X9NMC_REFL_USES_LD_VAR;
         if (res.meta.fb_fetch_mask) flags |= X9NMC_REFL_USES_FB_FETCH;
+        if (params.blend_descriptors) flags |= X9NMC_REFL_BLEND_DESCRIPTORS;
         r.fb_fetch_mask = res.meta.fb_fetch_mask;
         r.outputs_read = static_cast<uint32_t>(info.fs.outputs_read >> FRAG_RESULT_DATA0);
         r.depth_format = params.depth_format;

@@ -7,6 +7,7 @@ use crate::v1;
 
 mod objects;
 mod pipelines;
+pub use pipelines::render_needs_blend_shader;
 #[cfg(test)]
 pub(crate) use objects::{SAMPLER_HEAP_CAP, TEXTURE_HEAP_CAP};
 pub(crate) use pipelines::SHADER_MAX_BYTES;

@@ -236,11 +236,38 @@ bool test_meta_kinds() {
 
 } // namespace
 
+// X9NMC_FLAG_BLEND_DESCRIPTORS compiles the fragment shader with blend_pan outputs and reports the reflection bit
+// the planner reads (cpp/air-to-nir/src/pan_pipeline.cpp, PanVK panvk_vX_shader.c:1554-1557). Off, the bit stays clear.
+bool test_blend_descriptor_fragment() {
+    bool ok = true;
+    X9nmCompiler *c = nullptr;
+    ok = expect(x9nm_compiler_create(X9NMC_GPU_ID_MT6993, &c) == X9NMC_OK && c, "blend fs: compiler") && ok;
+    const std::vector<uint8_t> m = trio();
+    for (int pass = 0; pass < 2; ++pass) {
+        X9nmCompileRequest req{};
+        req.metallib_bytes = m.data();
+        req.metallib_size = m.size();
+        req.function_name = "fragment_main";
+        req.flags = pass ? X9NMC_FLAG_BLEND_DESCRIPTORS : 0;
+        X9nmCompileResult res{};
+        const X9nmcStatus st = x9nm_compile(c, &req, &res);
+        const bool has = (res.reflection.flags & X9NMC_REFL_BLEND_DESCRIPTORS) != 0;
+        ok = expect(st == X9NMC_OK && res.status == X9NMC_OK && has == (pass == 1),
+                    pass ? "blend fs: descriptor flag reported with X9NMC_FLAG_BLEND_DESCRIPTORS"
+                         : "blend fs: descriptor flag clear without the request") && ok;
+        x9nm_result_free(&res);
+    }
+    x9nm_compiler_destroy(c);
+    if (ok) std::printf("[PASS] blend-descriptor fragment compile flag\n");
+    return ok;
+}
+
 int main() {
     glsl_type_singleton_init_or_ref();
     int failures = 0;
     if (!test_create_destroy()) ++failures;
     if (!test_compile_paths()) ++failures;
+    if (!test_blend_descriptor_fragment()) ++failures;
     if (!test_meta_kinds()) ++failures;
     glsl_type_singleton_decref();
     std::printf("test_x9nm_capi: failures=%d\n", failures + g_failures);

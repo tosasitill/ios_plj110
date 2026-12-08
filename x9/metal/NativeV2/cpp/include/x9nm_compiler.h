@@ -66,6 +66,8 @@ enum X9nmcCompileFlags {
     X9NMC_FLAG_TIER2_ARGBUF    = 1u << 4, /* argument-buffer textures/samplers are 64-bit resource IDs
                                             (low 32 bits = TEXTURE/SAMPLER table index) */
     X9NMC_FLAG_NO_IDVS         = 1u << 5, /* force a non-IDVS vertex shader */
+    X9NMC_FLAG_BLEND_DESCRIPTORS = 1u << 6, /* fragment: outputs through blend_pan, descriptors from FAU (see
+                                            * X9NMC_BLEND_DESC_FAU_BASE); set when the pipeline has shader blends */
 };
 
 typedef struct X9nmFunctionConstant {
@@ -260,6 +262,7 @@ enum X9nmcReflectionFlags {
     X9NMC_REFL_NEEDS_EXT_FIFO       = 1u << 26,
     X9NMC_REFL_FTZ_FP16             = 1u << 27,
     X9NMC_REFL_FTZ_FP32             = 1u << 28,
+    X9NMC_REFL_BLEND_DESCRIPTORS    = 1u << 29, /* compiled with X9NMC_FLAG_BLEND_DESCRIPTORS: the driver writes the FAU blend words */
 };
 
 typedef struct X9nmReflection {
@@ -452,6 +455,35 @@ typedef struct X9nmcMetaKeyMrt {
 /* Compiles the meta shaders of the X9nmcMetaKey kinds. Kind 9 is refused here (INVALID_ARGUMENT): use the _mrt call. */
 X9nmcStatus x9nm_compile_meta(X9nmCompiler *c, const X9nmcMetaKey *key, X9nmCompileResult *result);
 X9nmcStatus x9nm_compile_meta_mrt(X9nmCompiler *c, const X9nmcMetaKeyMrt *key, X9nmCompileResult *result);
+
+/* ------------------------------------------------------------- blend shaders ---- */
+/* Blend FAU layout (bytes), shared by a fragment shader and its blend shaders (the blend shader reads the FAU block of the draw):
+ * X9NMC_BLEND_CONST_FAU_BASE: 4 x float32 blend constant; X9NMC_BLEND_DESC_FAU_BASE + 8*rt: words 2..3 of colour target
+ * rt's BLEND descriptor (64 bits), for fragment shaders with X9NMC_REFL_BLEND_DESCRIPTORS. */
+#define X9NMC_BLEND_CONST_FAU_BASE 768u
+#define X9NMC_BLEND_DESC_FAU_BASE 784u
+
+/* Blend shader of one colour target (PanVK pan_blend_create_shader, panvk_vX_blend.c get_blend_shader): a fragment shader
+ * that reads the source colour (load_blend_input), the destination (load_tile), blends it with the Metal equation,
+ * writes the result (blend) and returns (blend_return).  The blend constant is read from FAU words 0:3 at run time
+ * (lower_load_blend_const); it is not part of the key, so one shader serves every constant value. */
+typedef struct X9nmcBlendKey {
+    uint32_t rt;             /* colour target 0..7 (FRAG_RESULT_DATA0 + rt) */
+    uint32_t pixel_format;   /* MTLPixelFormat of the attachment (formats listed in mali_meta.c) */
+    uint32_t src0_type;      /* nir_alu_type of the fragment output (0 = float32) */
+    uint32_t src1_type;      /* nir_alu_type of the second source (0 = not dual-source) */
+    uint32_t blend_enable;   /* 0: the equation is replace (the shader only stores the source) */
+    uint32_t rgb_op, rgb_src, rgb_dst;        /* MTLBlendOperation, MTLBlendFactor */
+    uint32_t alpha_op, alpha_src, alpha_dst;  /* MTLBlendOperation, MTLBlendFactor */
+    uint32_t color_mask;     /* bit 0 R .. bit 3 A */
+    uint32_t sample_count;   /* must be 1 */
+    uint64_t internal_desc;  /* INTERNAL_BLEND descriptor of the target: the tile store descriptor (PanVK
+                              * pan_blend_get_internal_desc, OPAQUE mode); its high word is the load_tile conversion */
+    uint32_t flags;          /* X9NMC_FLAG_CAPTURE_DISASM or 0 */
+} X9nmcBlendKey;
+/* Builds and compiles one blend shader.  Unsupported formats and factors (dual-source without src1, unknown
+ * enums) are refused with a status and error_detail; nothing is compiled silently. */
+X9nmcStatus x9nm_compile_blend(X9nmCompiler *c, const X9nmcBlendKey *key, X9nmCompileResult *result);
 
 /* --------------------------------------------------------- fallback accounting ---- */
 /* Process-wide counters (atomic).  Every x9nm_compile / x9nm_compile_cached / x9nm_compile_meta

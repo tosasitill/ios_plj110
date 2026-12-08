@@ -20,6 +20,14 @@ extern "C" {
 #define NM_MALI_FAU_BUF_LEN_BASE    256u
 #define NM_MALI_FAU_SYSVAL_BASE     512u
 #define NM_MALI_MAX_BUFFERS         31u
+/* Blend FAU words (bytes), above the buffer and sysval areas (sysvals of the fragment stage are refused, and the
+ * RT_CONVERSION sysval ends at 656).  PanVK keeps the blend constants at FAU 0:3 (panvk_vX_shader.c:750-760); our
+ * FAU 0..255 are buffer addresses, so they sit here instead:
+ *   NM_MALI_FAU_BLEND_CONST_BASE: 4 x float32, the Metal blend constant (read by blend shaders).
+ *   NM_MALI_FAU_BLEND_DESC_BASE + 8*rt: the 64-bit words 2..3 of colour target rt's BLEND descriptor, read by
+ *   fragment shaders lowered with blend descriptors (PanVK fs.blend_descs[], panvk_vX_blend.c:439-442). */
+#define NM_MALI_FAU_BLEND_CONST_BASE 768u
+#define NM_MALI_FAU_BLEND_DESC_BASE  784u
 
 /* Driver-supplied sysvals, byte offsets relative to NM_MALI_FAU_SYSVAL_BASE. */
 enum nm_mali_sysval {
@@ -43,6 +51,10 @@ enum nm_mali_sysval {
 uint32_t nm_mali_sysval_offset(enum nm_mali_sysval sv); /* absolute FAU byte offset */
 uint32_t nm_mali_sysval_size(enum nm_mali_sysval sv);   /* bytes */
 const char *nm_mali_sysval_name(enum nm_mali_sysval sv);
+
+/* Fragment outputs through blend descriptors (PanVK panvk_vX_shader.c:1554-1557): pan_nir_lower_fs_outputs turns the
+ * colour stores into blend_pan, and load_blend_descriptor_pan reads NM_MALI_FAU_BLEND_DESC_BASE + 8*rt. Returns progress. */
+bool nm_mali_lower_blend_descriptors(nir_shader *nir);
 
 /* Push-uniform (FAU) load at an absolute byte offset. */
 nir_def *nm_mali_load_fau(nir_builder *b, unsigned num_components, unsigned bit_size, uint32_t byte_offset);

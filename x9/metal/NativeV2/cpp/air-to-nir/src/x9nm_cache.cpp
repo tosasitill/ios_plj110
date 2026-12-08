@@ -590,7 +590,7 @@ X9nmcStatus x9nm_cache_key(const X9nmCompileRequest *req, X9nmCacheKey *out_key)
     w.u32(X9NMC_ABI_VERSION);
     w.u64(X9NMC_GPU_ID_MT6993);
     // Only flags that change the emitted code (capture / verify flags do not).
-    const uint32_t semantic = req->flags & (X9NMC_FLAG_NO_FP16 | X9NMC_FLAG_TIER2_ARGBUF | X9NMC_FLAG_NO_IDVS);
+    const uint32_t semantic = req->flags & (X9NMC_FLAG_NO_FP16 | X9NMC_FLAG_TIER2_ARGBUF | X9NMC_FLAG_NO_IDVS | X9NMC_FLAG_BLEND_DESCRIPTORS);
     w.u32(semantic);
     for (int i = 0; i < 3; ++i) w.u32(req->local_size_override[i]);
     w.cstr(req->function_name);

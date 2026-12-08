@@ -103,8 +103,8 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
         0,
     )
     .unwrap();
-    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, varyings: Vec::new() };
-    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() };
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
+    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     vec![
         (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true }),
         (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true }),
@@ -116,9 +116,9 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
 /// stage does not write (14, refused); a vertex shader that reads the draw sysvals.
 fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let targets = pipelines()[0].1.targets.clone();
-    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() };
-    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, varyings };
-    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, varyings: Vec::new() };
+    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
+    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, blend_descriptors: false, varyings };
+    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     let mut sh = render_shader(0x1_1000, 0, 0);
     sh.fau_words = 160;
     sh.sysvals = vec![
@@ -127,7 +127,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         SysvalSlot { id: 5, fau_offset: 512 + 56, size: 4 },
         SysvalSlot { id: 6, fau_offset: 512 + 60, size: 4 },
     ];
-    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, varyings: Vec::new() };
+    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     // Pipeline 13: an RGBA32Float input at offset 0 and an RGBA16Float input at offset 16 (index 2).
     let linked = vec![
         VaryingAttr { index: 0, format: 24, offset: 0 },
@@ -135,7 +135,24 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     ];
     let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1 }];
     let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true };
+    // Pipeline 15: a MIN blend (a blend shader, PanVK blend_needs_shader) on the BGRA8 target, its fragment compiled with
+    // X9NMC_FLAG_BLEND_DESCRIPTORS; the blend shader's code is at 0x1_2000.
+    let bgra = targets[0].0;
+    let min = pipeline::BlendTarget {
+        pixel_format: bgra,
+        write_mask: pipeline::mtl::color_write_mask::ALL,
+        blend_enabled: true,
+        rgb_op: pipeline::mtl::blend_operation::MIN,
+        alpha_op: pipeline::mtl::blend_operation::MIN,
+        src_rgb: pipeline::mtl::blend_factor::ONE,
+        dst_rgb: pipeline::mtl::blend_factor::ONE,
+        src_alpha: pipeline::mtl::blend_factor::ONE,
+        dst_alpha: pipeline::mtl::blend_factor::ONE,
+    };
+    let min_state = pipeline::with_blend_shader(&pipeline::blend_state(&min, crate::formats::lookup(bgra), 0).unwrap(), 0x1_2000).unwrap();
+    let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, varyings: Vec::new() };
     vec![
+        (15, RenderPipeline { vertex: varying.clone(), fragment: Some(shader_fs), targets: vec![(bgra, min_state)], sample_count: 1, rasterization_enabled: true }),
         (11, pipe(varying.clone(), fragment())),
         (12, pipe(sysvals, fragment())),
         (13, pipe(varying.clone(), ld_var(linked))),
@@ -223,12 +240,12 @@ impl Resolver for Mock {
     fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
         let (spd_va, texture_count) = if kind == META_PRELOAD_COLOR { (PRELOAD_COLOR_SPD, 1) } else { (PRELOAD_ZS_SPD, 2) };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() })
     }
     /// Mock multi-output colour preload: one texture per loaded output.
     fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
         let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
@@ -338,6 +355,24 @@ fn le64(b: &[u8], o: usize) -> u64 {
 
 fn le32(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+}
+
+/// A shader-mode blend (PanVK blend_needs_shader) with a flagged fragment: the BLEND table holds the shader-mode
+/// descriptor with the blend shader's PC, and the fragment FAU holds the blend constant and the descriptor address.
+#[test]
+fn shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau() {
+    let e = run(&frame(15, clear_pass(), vec![direct(3, 3)])).unwrap();
+    let vt = e.stream.words();
+    let fau = reg64(vt, idvs_sr::FRAGMENT_FAU).unwrap();
+    let fau_off = ((fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+    assert!((fau >> 56) as usize * 8 >= pipeline::BLEND_DESC_FAU + 64, "fragment FAU covers the blend words");
+    // frame() sets the blend constant to zero.
+    assert_eq!(le32(&e.upload, fau_off + pipeline::BLEND_CONST_FAU), 0);
+    let table = reg64(vt, idvs_sr::BLEND_DESC).unwrap() & !0x3f;
+    assert_eq!(le64(&e.upload, fau_off + pipeline::BLEND_DESC_FAU), table, "FAU names the colour target's BLEND descriptor");
+    let at = (table - e.upload_base) as usize;
+    assert_eq!(le32(&e.upload, at + 8) & 3, crate::mali_v14::enums::blend_mode::SHADER, "shader-mode BLEND");
+    assert_eq!(le32(&e.upload, at + 12) & !0xf, 0x1_2000, "blend shader PC");
 }
 
 #[test]

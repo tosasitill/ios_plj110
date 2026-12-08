@@ -61,9 +61,10 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
 - Render-stage TLS and WLS.
 - Depth-only pipelines (no fragment stage), rasterization-disabled draws, multisampled draws (sample_count > 1),
-  indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and non-uniform blend
-  constants (they need a blend shader). Line primitives and triangle fill mode Lines are lowered (see "Lines and
-  triangle line fill").
+  indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and blend targets that need
+  a blend shader (or take a non-uniform blend constant) while the fragment shader was not compiled with
+  X9NMC_FLAG_BLEND_DESCRIPTORS (see "Blend shaders" below). Line primitives and triangle fill mode Lines are lowered
+  (see "Lines and triangle line fill").
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
 - Pipeline colour formats that differ from the pass attachments.
@@ -147,6 +148,52 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Planner entry points: `render::select_tile`, `render::encode_pass`, `render::emit_fragment`, and in
   `emit_draw.rs`: `emit_idvs`, `viewport_regs`, `dcd_flags`, `primitive_flags`, `tiler_context`,
   `tiler_heap`, `depth_stencil_with`, `emit_indirect_args`.
+
+## Blend shaders
+
+- Compiler: `x9nm_compile_blend` (`X9nmcBlendKey`, cpp/include/x9nm_compiler.h) builds the blend shader of one colour
+  target like PanVK `pan_blend_create_shader` (src/panfrost/lib/pan_blend.c): `nir_load_blend_input_pan` for the source,
+  `nir_load_tile_pan` for the destination, `nir_color_blend` with the Metal equation (min/max, saturate, constant
+  factors, dual-source when src1_type is given), `nir_blend_pan` with the internal OPAQUE descriptor (`internal_desc`), and
+  `nir_blend_return_pan`. The blend constant is lowered to push words 0:3 (PanVK `lower_load_blend_const`), so the
+  shader does not depend on the constant value. The compile sets `is_blend` (Panfrost `pan_compile_inputs.is_blend`).
+- Provider: ABI 3 adds `X9nmMetaOps.build_blend` (`X9nmMetaKeyBlend`, 72 bytes); the Rust device caches one blob per key
+  (`blend_shader`, `blend_shader_locked`) and the ObjC provider calls `x9nm_compile_blend`.
+- Host tests: `test_blend_shader_compile` (test_x9nm_unit: src-alpha-saturate RGBA8, min/max BGRA8, float32 add, constant
+  factors, replace RGBA16F compile with a non-empty binary and BLEND in the disassembly; dual-source without src1,
+  multisampling, unknown format, mask and flag errors are refused), `blend_provider_builds_once_per_key` (x9nm-ffi).
+- Unverified on hardware: the Valhall blend ABI (the blend_return jump, the load_tile conversion word, the internal
+  descriptor value the planner must pass), the constant words, and the ObjC provider (no iOS SDK on this host).
+- Predicate: `pipeline::blend_state` sets `shader_required` where PanVK `blend_needs_shader` does (panvk_vX_blend.c:212-265):
+  a format without hardware blending, or an equation `can_fixed_function` rejects (min/max, saturate, float factors).
+  Opaque targets and logic ops stay fixed-function (logic ops are not lowered yet). `shader_base` holds the shader-mode
+  BLEND words with PC 0; `with_blend_shader(pc)` patches the PC into word 3 bits 4..31. v14 has no BLEND return field
+  (PanVK sets `return_value` only for PAN_ARCH < 9, panvk_vX_blend.c:146-152), so no return offset is exported.
+- FAU layout (cpp mali_nir_passes.h, x9nm_compiler.h; Rust `pipeline::BLEND_CONST_FAU`/`BLEND_DESC_FAU`): the blend
+  constant is four f32 at byte 768 and colour target rt's BLEND descriptor address at byte 784 + 8*rt. PanVK keeps the
+  constant at FAU 0:3 (panvk_vX_cmd_draw.c:879-882), but our FAU 0..255 holds buffer addresses.
+- Fragment shader: `X9NMC_FLAG_BLEND_DESCRIPTORS` lowers outputs with `pan_nir_lower_fs_outputs` and reads each
+  descriptor from `nir_load_blend_descriptor_pan` at the FAU slot (PanVK fs.blend_descs[], panvk_vX_blend.c:439-442);
+  the reflection reports `X9NMC_REFL_BLEND_DESCRIPTORS` (bit 29).
+- Draw: `stage_tables` writes the blend FAU words into a fragment stage compiled with the flag; the BLEND table is
+  uploaded before the fragment FAU so the descriptor addresses are known (`BlendFau`, `select_blend_words`). A shader
+  target uses its shader-mode words; a fixed-function target with a non-uniform constant uses its shader words.
+- Pipeline creation (render_pipeline_create): a target that needs a shader, or uses the blend constant, builds its blend
+  shader through `blend_shader_locked` (key: target format, factors, colour mask, internal descriptor, FS output type)
+  and patches the PC from the blob's code address. If the fragment shader lacks the flag, shader-required targets are
+  refused with ERR_UNSUPPORTED naming X9NMC_FLAG_BLEND_DESCRIPTORS.
+- Choosing the variant (ObjC): `x9nm_render_needs_blend_shader` (the same predicate, plus constant-reading targets)
+  decides per pipeline whether `x9nmv2_render_stages` compiles the fragment function with
+  `X9NMC_FLAG_BLEND_DESCRIPTORS` (`X9NMV2StageRequest.compile_flags`). The flag is in the compile cache key
+  (`x9nm_cache_key`, test `test_blend_descriptor_flag_key`), so the flagged variant is cached alongside the plain one.
+  Plain pipelines compile exactly as before.
+- Host-verified: the planner and FFI accept a shader-required blend with a flagged fragment (x9nm-ffi
+  `shader_blend_pipeline_needs_a_flagged_fragment_and_is_accepted_with_one`) and the draw emits the shader-mode BLEND
+  descriptor (PC in word 3) with the blend constant and descriptor address in the fragment FAU
+  (x9nm-plan `shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau`).
+- Unverified: the ObjC wiring (X9NMV2Pipelines.mm, X9NMV2Compiler.mm) is not compiled on this host (no iOS SDK; the Mac
+  tunnel was down). The Valhall blend ABI, the internal descriptor value (num_comps fixed at 4, where PanVK uses the
+  format's channel count) and the constant words are unverified on hardware. Alpha-to-one is not part of the predicate.
 
 ## LOAD (preserve) attachments
 

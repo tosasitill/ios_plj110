@@ -217,6 +217,7 @@ typedef struct X9NMV2StageRequest {
     NSArray *linked;            // id<MTLFunction> (MTLLinkedFunctions functions + privateFunctions)
     NSArray *archives;          // id<MTLBinaryArchive>
     BOOL fail_on_archive_miss;
+    uint32_t compile_flags;     // X9NMC_FLAG_* added to the compile (fragment: X9NMC_FLAG_BLEND_DESCRIPTORS when a blend shader is needed)
     id store_archive;           // X9NMV2BinaryArchive: addXPipelineFunctionsWithDescriptor: stores the result there
 } X9NMV2StageRequest;
 // nil + *error on failure (counted per shader name, see x9nmv2_compiler_failures).

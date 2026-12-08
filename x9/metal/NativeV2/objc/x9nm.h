@@ -218,7 +218,7 @@ int32_t x9nm_texture_view_resource_id(const X9nmDevice *dev, uint64_t view, uint
 int32_t x9nm_descriptor_heap_info(const X9nmDevice *dev, uint64_t out[4]);
 
 /* ---- Phase 4b (R): shaders, pipelines, meta provider (rust/x9nm-plan/src/pipeline.rs, rust/x9nm-ffi/src/device/pipelines.rs; contract sections 3-4) ---- */
-#define X9NM_META_OPS_ABI 2u
+#define X9NM_META_OPS_ABI 3u
 /* Meta kinds the render path requests for LOAD (preserve) attachments: fragment shaders (contract section 4).
  * PRELOAD_COLOR (7): colour output 0 <- TEXTURE 0 texel fetch at frag_coord.xy (pixel_format = the target's format).
  * PRELOAD_ZS (8): depth <- TEXTURE 0 and/or stencil <- TEXTURE 1; flags bit 0 depth, bit 1 stencil. dim is ignored. */
@@ -268,6 +268,8 @@ typedef struct X9nmRenderPipelineDesc {
 } X9nmRenderPipelineDesc;
 typedef struct X9nmComputePipelineDesc { uint64_t shader; uint32_t max_threads_per_group; uint32_t reserved[3]; } X9nmComputePipelineDesc;
 int32_t x9nm_render_pipeline_create(const X9nmDevice *dev, const X9nmRenderPipelineDesc *desc, uint64_t *out);
+/* 1 when the fragment function of this pipeline must be compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (blend shader or blend constant); 0 otherwise. */
+int32_t x9nm_render_needs_blend_shader(const X9nmRenderPipelineDesc *desc);
 int32_t x9nm_compute_pipeline_create(const X9nmDevice *dev, const X9nmComputePipelineDesc *desc, uint64_t *out);
 void    x9nm_pipeline_destroy(const X9nmDevice *dev, uint64_t pipeline);
 
@@ -275,6 +277,15 @@ void    x9nm_pipeline_destroy(const X9nmDevice *dev, uint64_t pipeline);
  * runs after a successful build once the shader copied the binary. */
 typedef struct X9nmMetaBlob { const uint8_t *binary; uint64_t size; X9nmShaderInfo info; } X9nmMetaBlob;
 typedef struct X9nmMetaKeyMrt { uint32_t kind; uint32_t loaded_mask; uint32_t pixel_format[8]; uint32_t flags; } X9nmMetaKeyMrt;
+/* ABI 3: blend shader of one colour target (cpp/include/x9nm_compiler.h X9nmcBlendKey, same field order). The Metal
+ * blend state is passed as enum values; internal_desc is the target's OPAQUE INTERNAL_BLEND descriptor. Size 72. */
+typedef struct X9nmMetaKeyBlend {
+    uint32_t rt, pixel_format, src0_type, src1_type, blend_enable;
+    uint32_t rgb_op, rgb_src, rgb_dst, alpha_op, alpha_src, alpha_dst;
+    uint32_t color_mask, sample_count;
+    uint64_t internal_desc;
+    uint32_t flags;
+} X9nmMetaKeyBlend;
 typedef struct X9nmMetaOps {
     uint32_t abi; uint32_t reserved;          /* abi == X9NM_META_OPS_ABI */
     void *ctx;
@@ -282,6 +293,8 @@ typedef struct X9nmMetaOps {
     void (*release)(void *ctx, X9nmMetaBlob *blob);
     /* ABI 2: kind 9 (X9NM_META_KIND_PRELOAD_COLOR_MRT); NULL = the device refuses multi-output colour preloads. */
     int32_t (*build_preload_mrt)(void *ctx, const X9nmMetaKeyMrt *key, X9nmMetaBlob *out);
+    /* ABI 3: blend shaders; NULL = the device refuses shader blends (Unsupported). */
+    int32_t (*build_blend)(void *ctx, const X9nmMetaKeyBlend *key, X9nmMetaBlob *out);
 } X9nmMetaOps;
 int32_t x9nm_device_set_meta_ops(const X9nmDevice *dev, const X9nmMetaOps *ops);
 

@@ -21,7 +21,7 @@
 
 use crate::mali_v14::enums;
 use crate::mali_v14::{
-    Blend, BlendEquation, BlendFixedFunction, BlendFunction, InternalBlend, InternalConversion, PackError, Preload,
+    Blend, BlendEquation, BlendFixedFunction, BlendFunction, BlendShader, InternalBlend, InternalConversion, PackError, Preload,
     ShaderProgram,
 };
 use crate::MtlFormat;
@@ -73,6 +73,8 @@ pub mod refl {
     pub const IDVS_SECONDARY: u32 = 1 << 17;
     pub const USES_LD_VAR: u32 = 1 << 20;
     pub const FTZ_FP16: u32 = 1 << 27;
+    /// Fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (cpp/include/x9nm_compiler.h): outputs go through blend_pan.
+    pub const BLEND_DESCRIPTORS: u32 = 1 << 29;
     pub const FTZ_FP32: u32 = 1 << 28;
 }
 
@@ -234,6 +236,12 @@ pub struct BlendState {
     pub constant_mask: u32,
     /// Bits of blend_constant inside `words`, probed from the packer (one bit per constant bit, low first).
     pub constant_bits: [u32; 4],
+    /// The target needs a blend shader: pan_blend_needs_shader (panvk_vX_blend.c:212-265) is true. words is then the shader-mode descriptor.
+    pub shader_required: bool,
+    /// Shader-mode BLEND words with the blend shader PC (set by with_blend_shader); None until a shader is built.
+    pub shader: Option<[u32; 4]>,
+    /// Shader-mode BLEND words with PC 0; with_blend_shader patches the PC (word 3, bits 4..31).
+    pub shader_base: [u32; 4],
 }
 
 /// Pipe-style blend factor: a base factor and whether it is inverted (OneMinus...).
@@ -537,7 +545,46 @@ pub fn blend_off() -> Result<BlendState, PlanError> {
         internal: InternalBlend { mode: enums::blend_mode::OFF, ..InternalBlend::default() },
         ..Blend::default()
     };
-    Ok(BlendState { words: pack_blend(&b)?, uses_blend_constant: false, write_mask: 0, constant_mask: 0, constant_bits: [0; 4] })
+    Ok(BlendState { words: pack_blend(&b)?, uses_blend_constant: false, write_mask: 0, constant_mask: 0, constant_bits: [0; 4], shader_required: false, shader: None, shader_base: [0; 4] })
+}
+
+/// Fragment FAU byte offsets shared by a fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS and its blend
+/// shaders (cpp/include/x9nm_compiler.h X9NMC_BLEND_CONST_FAU_BASE / X9NMC_BLEND_DESC_FAU_BASE).
+pub const BLEND_CONST_FAU: usize = 768;
+pub const BLEND_DESC_FAU: usize = 784;
+
+/// The target's shader-mode BLEND words with the blend shader's code address pc (PanVK: mode SHADER, shader.pc;
+/// v14 has no return field, panvk_vX_blend.c:146-152 is PAN_ARCH < 9). pc must be 16-byte aligned.
+pub fn with_blend_shader(st: &BlendState, pc: u32) -> Result<BlendState, PlanError> {
+    if pc & 0xf != 0 {
+        return Err(PlanError::InvalidArgument("blend shader PC"));
+    }
+    // PC field: word 3, bits 4..31 (BlendShader PC at 1:4 of the internal descriptor at word 2).
+    let mut shader = st.shader_base;
+    shader[3] = (shader[3] & 0xf) | (pc & !0xf);
+    Ok(BlendState { shader: Some(shader), words: if st.shader_required { shader } else { st.words }, ..*st })
+}
+
+/// The internal OPAQUE descriptor (words 2..3 of the BLEND descriptor, as u64) that keys a blend shader of colour
+/// target rt (PanVK pan_blend_get_internal_desc; the conversion memory format is in the high word).
+pub fn internal_desc(fmt: &MtlFormat, rt: u32) -> Result<u64, PlanError> {
+    if fmt.blend_fmt == 0 {
+        return Err(PlanError::Unsupported("render target format has no fixed-function memory format"));
+    }
+    let mut mem = fmt.blend_fmt;
+    if mem & 0xff == enums::rgb_component_order::RGB1 {
+        mem = (mem & !0xff) | enums::rgb_component_order::RGBA;
+    }
+    let b = Blend {
+        internal: InternalBlend {
+            mode: enums::blend_mode::OPAQUE,
+            shader: None,
+            fixed_function: Some(BlendFixedFunction { num_comps: 4, rt, conversion: InternalConversion { memory_format: mem, raw: false } }),
+        },
+        ..Blend::default()
+    };
+    let w = pack_blend(&b)?;
+    Ok(u64::from(w[2]) | (u64::from(w[3]) << 32))
 }
 
 /// The BLEND descriptor of render target rt. target is the format of the attachment (None for
@@ -575,18 +622,14 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
         }
     };
     let opaque = is_opaque(&eq);
-    if !opaque {
-        if !fmt.blendable() {
-            return Err(PlanError::Unsupported("render target format cannot be blended in fixed function"));
-        }
-        let is_float = fmt.is_float();
-        if eq.enable
-            && !(can_fixed_function(eq.rgb_func, eq.rgb_src, eq.rgb_dst, false, is_float)
-                && can_fixed_function(eq.alpha_func, eq.alpha_src, eq.alpha_dst, true, is_float))
-        {
-            return Err(PlanError::Unsupported("blend equation is not fixed-function (needs a blend shader)"));
-        }
-    }
+    let is_float = fmt.is_float();
+    // pan_blend_needs_shader (panvk_vX_blend.c:212-265): a format the hardware cannot blend, or an equation the
+    // fixed-function unit cannot express, runs a blend shader.
+    let shader_required = !opaque
+        && (!fmt.blendable()
+            || (eq.enable
+                && !(can_fixed_function(eq.rgb_func, eq.rgb_src, eq.rgb_dst, false, is_float)
+                    && can_fixed_function(eq.alpha_func, eq.alpha_src, eq.alpha_dst, true, is_float))));
     let memory_format = fmt.blend_fmt;
     if memory_format == 0 {
         return Err(PlanError::Unsupported("render target format has no fixed-function memory format"));
@@ -596,7 +639,7 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
     if !opaque && mem & 0xff == enums::rgb_component_order::RGB1 {
         mem = (mem & !0xff) | enums::rgb_component_order::RGBA;
     }
-    let (rgb, alpha) = if eq.enable {
+    let (rgb, alpha) = if eq.enable && !shader_required {
         (
             mali_function(eq.rgb_func, eq.rgb_src, eq.rgb_dst, false)?,
             mali_function(eq.alpha_func, eq.alpha_src, eq.alpha_dst, true)?,
@@ -604,7 +647,8 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
     } else {
         (replace_function(), replace_function())
     };
-    let blend = Blend {
+    // Fixed-function descriptor (OPAQUE or FIXED_FUNCTION) and the shader-mode descriptor (PC patched later).
+    let common = |internal: InternalBlend| Blend {
         load_destination: reads_dest(&eq),
         alpha_to_one: false,
         enable: true,
@@ -612,16 +656,20 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
         round_to_fb_precision: true,
         blend_constant: 0,
         equation: BlendEquation { rgb, alpha, color_mask: mask },
-        internal: InternalBlend {
-            mode: if opaque { enums::blend_mode::OPAQUE } else { enums::blend_mode::FIXED_FUNCTION },
-            shader: None,
-            fixed_function: Some(BlendFixedFunction {
-                num_comps: 4,
-                rt,
-                conversion: InternalConversion { memory_format: mem, raw: false },
-            }),
-        },
+        internal,
     };
+    let ff = common(InternalBlend {
+        mode: if opaque { enums::blend_mode::OPAQUE } else { enums::blend_mode::FIXED_FUNCTION },
+        shader: None,
+        fixed_function: Some(BlendFixedFunction {
+            num_comps: 4,
+            rt,
+            conversion: InternalConversion { memory_format: mem, raw: false },
+        }),
+    });
+    let sh = common(InternalBlend { mode: enums::blend_mode::SHADER, shader: Some(BlendShader { pc: 0 }), fixed_function: None });
+    let shader_base = pack_blend(&sh)?;
+    let blend = if shader_required { sh } else { ff };
     let uses_const = eq.enable
         && [eq.rgb_src, eq.rgb_dst, eq.alpha_src, eq.alpha_dst]
             .iter()
@@ -649,7 +697,16 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
         Base::ConstAlpha => m | 0b1000,
         _ => m,
     });
-    Ok(BlendState { words, uses_blend_constant: uses_const, write_mask: mask, constant_mask, constant_bits })
+    Ok(BlendState {
+        words,
+        uses_blend_constant: uses_const && !shader_required,
+        write_mask: mask,
+        constant_mask,
+        constant_bits,
+        shader_required,
+        shader: None,
+        shader_base,
+    })
 }
 
 /// The BLEND words with blend_constant set to `constant` (its low bits go to the probed field bits in order).
@@ -689,6 +746,43 @@ mod tests {
             src_alpha: src,
             dst_alpha: dst,
         }
+    }
+
+    /// MIN is not a fixed-function equation (pan_blend_can_fixed_function, panvk_vX_blend.c:212-265).
+    fn min_target() -> BlendTarget {
+        BlendTarget { rgb_op: 3, alpha_op: 3, ..target(1, 1) }
+    }
+
+    #[test]
+    fn min_equation_needs_blend_shader_and_patches_pc() {
+        let s = blend_state(&min_target(), Some(rgba8()), 0).unwrap();
+        assert!(s.shader_required);
+        assert_eq!(s.words, s.shader_base);
+        assert_eq!(s.shader, None);
+        assert!(!s.uses_blend_constant);
+        let p = with_blend_shader(&s, 0x1_2000).unwrap();
+        assert_eq!(p.shader, Some([s.shader_base[0], s.shader_base[1], s.shader_base[2], s.shader_base[3] | 0x1_2000]));
+        assert_eq!(p.words, p.shader.unwrap());
+        // PC is 16-byte aligned: the low nibble of word 3 is the mode bits, untouched.
+        assert!(with_blend_shader(&s, 0x1_2008).is_err());
+    }
+
+    #[test]
+    fn fixed_function_target_keeps_fixed_function_words() {
+        use mtl::blend_factor::{ONE_MINUS_SOURCE_ALPHA, SOURCE_ALPHA};
+        let s = blend_state(&target(SOURCE_ALPHA, ONE_MINUS_SOURCE_ALPHA), Some(rgba8()), 0).unwrap();
+        assert!(!s.shader_required);
+        let p = with_blend_shader(&s, 0x1_2000).unwrap();
+        assert_eq!(p.words, s.words);
+        assert_eq!(p.shader.unwrap()[3] & !0xf, 0x1_2000);
+    }
+
+    #[test]
+    fn internal_desc_is_opaque_with_rt_and_components() {
+        let d = internal_desc(rgba8(), 2).unwrap();
+        assert_eq!(d & 3, u64::from(enums::blend_mode::OPAQUE));
+        assert_eq!((d >> 3) & 3, 3); // num_comps - 1 at 0:3 of the fixed-function half
+        assert_eq!((d >> 16) & 0xf, 2); // RT at 0:16
     }
 
     #[test]
@@ -742,18 +836,19 @@ mod tests {
     fn unrepresentable_equations_are_refused() {
         let mut min = target(mtl::blend_factor::ONE, mtl::blend_factor::ONE);
         min.rgb_op = mtl::blend_operation::MIN;
-        assert!(matches!(blend_state(&min, Some(rgba8()), 0), Err(PlanError::Unsupported(_))));
+        // MIN is not fixed-function: the target runs a blend shader (pan_blend_needs_shader), it is not refused.
+        assert!(blend_state(&min, Some(rgba8()), 0).unwrap().shader_required);
 
         let dual = target(mtl::blend_factor::SOURCE1_COLOR, mtl::blend_factor::ONE_MINUS_SOURCE1_COLOR);
         assert!(matches!(blend_state(&dual, Some(rgba8()), 0), Err(PlanError::Unsupported(_))));
 
         let sat = target(mtl::blend_factor::SOURCE_ALPHA_SATURATED, mtl::blend_factor::ONE);
-        assert!(matches!(blend_state(&sat, Some(rgba8()), 0), Err(PlanError::Unsupported(_))));
+        assert!(blend_state(&sat, Some(rgba8()), 0).unwrap().shader_required);
 
-        // Float targets only take ZERO, ONE and (INV_)SRC_ALPHA.
+        // Float targets only take ZERO, ONE and (INV_)SRC_ALPHA in fixed function; other factors run a blend shader.
         let float = lookup(25).expect("R16_FLOAT");
         let dst_color = target(mtl::blend_factor::SOURCE_ALPHA, mtl::blend_factor::DESTINATION_COLOR);
-        assert!(matches!(blend_state(&dst_color, Some(float), 0), Err(PlanError::Unsupported(_))));
+        assert!(blend_state(&dst_color, Some(float), 0).unwrap().shader_required);
         let ok = target(mtl::blend_factor::ONE, mtl::blend_factor::ONE);
         assert!(blend_state(&ok, Some(float), 0).is_ok());
 

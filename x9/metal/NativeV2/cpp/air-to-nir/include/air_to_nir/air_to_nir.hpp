@@ -149,6 +149,8 @@ struct MaliCompileParams {
     uint32_t sample_count = 0; // 0: take the raster sample count from the request flags
     bool no_idvs = false;
     std::vector<uint8_t> vs_varying_layout;
+    bool is_blend = false; // blend shader: Panfrost is_blend (PanVK pan_compile_inputs.is_blend)
+    bool blend_descriptors = false; // fragment: outputs through blend_pan, descriptors from FAU (X9NMC_FLAG_BLEND_DESCRIPTORS)
 };
 
 // Encodes Apple AIR !air.function_constants type strings (e.g. "bool", "uchar4", "uint4",
