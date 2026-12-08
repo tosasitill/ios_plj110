@@ -333,6 +333,26 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
     return compile_nir_mali(built.nir, entry.stage, std::move(built.meta), opts, params);
 }
 
+// Empty-binary triage (514: pyramid_downsample): how many memory stores, image stores and atomics a shader
+// still has, so the failure says at which stage its side effects vanished.
+static std::string side_effect_census(nir_shader *nir) {
+    unsigned stores = 0, images = 0, atomics = 0, instrs = 0;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                ++instrs;
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                const char *n = nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+                if (std::strstr(n, "atomic")) ++atomics;
+                else if (std::strstr(n, "image") && std::strstr(n, "store")) ++images;
+                else if (!std::strncmp(n, "store_", 6)) ++stores;
+            }
+        }
+    }
+    return "stores=" + std::to_string(stores) + " image_stores=" + std::to_string(images) +
+           " atomics=" + std::to_string(atomics) + " instrs=" + std::to_string(instrs);
+}
+
 LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredReflectionMeta &&meta,
                                 const LoweringOptions &opts, const MaliCompileParams &params) {
     LoweringResult res;
@@ -346,10 +366,12 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     } guard{nir};
 
     nir_validate_shader(nir, "air-to-nir raw");
+    const std::string census_raw = side_effect_census(nir);
     std::string budget_err;
     if (!run_frontend_nir_passes(nir, budget_err))
         return fail_result(std::move(res), NM_AIR_ERR_IR3_COMPILE_FAILED, budget_err);
     nir_validate_shader(nir, "air-to-nir post-frontend");
+    const std::string census_front = side_effect_census(nir);
     if (opts.capture_nir) res.nir_text = nir_to_string(nir);
 
     // ---- driver-specific early lowering ------------------------------------------------
@@ -473,13 +495,16 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     }
     if (opts.capture_nir) res.final_nir_text = nir_to_string(nir);
 
+    const std::string census_back = side_effect_census(nir);
     util_dynarray binary;
     util_dynarray_init(&binary, nullptr);
     pan_shader_compile(nir, &inputs, &binary, &info);
     const size_t bin_size = util_dynarray_num_elements(&binary, uint8_t);
     if (bin_size == 0) {
         util_dynarray_fini(&binary);
-        return fail_result(std::move(res), NM_AIR_ERR_IR3_COMPILE_FAILED, "Panfrost backend produced an empty binary");
+        return fail_result(std::move(res), NM_AIR_ERR_IR3_COMPILE_FAILED,
+                           "Panfrost backend produced an empty binary (raw: " + census_raw + "; post-frontend: " +
+                               census_front + "; pre-backend: " + census_back + ")");
     }
     const uint8_t *bin_ptr = static_cast<const uint8_t *>(binary.data);
     res.binary.assign(bin_ptr, bin_ptr + bin_size);
