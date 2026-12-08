@@ -21,7 +21,8 @@ pub(super) const UPLOAD_BYTES: u64 = 4 << 20;
 /// What one batch may reserve from the window.
 pub(super) const UPLOAD_BATCH_BYTES: u64 = 1 << 20;
 /// TLS / WLS pool (GPU-only).
-pub(super) const SCRATCH_BYTES: u64 = 8 << 20;
+/// Per-batch draw heaps (4 MiB of chunks + 512 KiB geometry) are deferred-freed: room for several in flight.
+pub(super) const SCRATCH_BYTES: u64 = 40 << 20;
 /// Placeholder owners of held batches live above every submission id.
 pub(super) const PENDING: u64 = 1 << 62;
 /// Bounded retries when the upload window is full (each retry waits for the oldest submission).
@@ -355,6 +356,8 @@ impl Device {
             Err(e) => return Err(fail(g, scratch, e)),
         };
         let image = std::mem::take(&mut emitted.upload);
+        // Fault triage keeps a copy (submit_inner records it with the streams).
+        g.last_upload = image[..image.len().min(super::DUMP_UPLOAD_MAX)].to_vec();
         let stream_bytes = emitted.stream.len_bytes() as u64;
         let mut total = image.len() as u64;
         let mut stream_off = None;

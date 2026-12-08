@@ -264,15 +264,25 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let heap = match self.heap {
             Some(h) => h,
             None => {
-                let h = self.r.scratch(dr::HEAP_CHUNK_BYTES + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?;
+                let h = self.r.scratch(dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?;
                 self.heap = Some(h);
                 h
+            }
+        };
+        // 513 (r2020): FINISH_TILING faulted DATA_INVALID on the tiler context. PanVK binds a zeroed heap context
+        // (HEAP_SET) on the vertex/tiler and fragment queues, and the old General line prelinked zeroed chunk headers.
+        let heap_ctx = match self.heap_ctx {
+            Some(c) => c,
+            None => {
+                let c = self.up.put(&[0u8; dr::HEAP_CONTEXT_BYTES], 64)?;
+                self.heap_ctx = Some(c);
+                c
             }
         };
         let heap_desc = self.up.put(&words_bytes(&dr::tiler_heap(heap, dr::HEAP_CHUNK_BYTES as u32)?), 64)?;
         let ctx = dr::tiler_context(&dr::TilerIn {
             heap_desc,
-            geometry: heap + dr::HEAP_CHUNK_BYTES,
+            geometry: heap + dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS,
             geometry_bytes: dr::GEOMETRY_BYTES as u32,
             width: pin.width,
             height: pin.height,
@@ -290,7 +300,22 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vt.wait_counter(counters + 16, u64::from(self.pass_comp_wait))?;
             vt.invalidate_all()?;
         }
-        vt.wait_counter(counters + 8, u64::from(self.passes_done))
+        vt.wait_counter(counters + 8, u64::from(self.passes_done))?;
+        // The previous pass's fragment job is done with the heap: rewrite every chunk header (link word, rest
+        // zero) and bind the heap context before this pass tiles.
+        let zero = crate::cs::SCRATCH;
+        let addr = crate::cs::SCRATCH + 16;
+        for r in (0..16).step_by(2) {
+            vt.move48(zero + r, 0)?;
+        }
+        for i in 0..dr::HEAP_CHUNKS {
+            vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
+            vt.move48(addr, heap + i * dr::HEAP_CHUNK_BYTES)?;
+            vt.store_multiple(zero, 0xffff, addr, 0)?;
+        }
+        vt.wait(1 << crate::cs::SB_LS)?;
+        vt.move48(addr, heap_ctx)?;
+        vt.heap_set(addr)
     }
 
     /// The vertex/tiler stream, started at the first draw of the batch.

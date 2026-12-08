@@ -166,6 +166,8 @@ struct Inner {
     /// The last submissions' streams and upload images, dumped once on the first GPU failure (fault triage).
     recent: VecDeque<SubDump>,
     dumped: bool,
+    /// The upload image of the batch being submitted (emit_gpu moves it out of Emitted).
+    last_upload: Vec<u8>,
 }
 
 /// What a submission handed the GPU: its streams (subqueue, GPU address, words) and the batch upload image.
@@ -177,7 +179,7 @@ struct SubDump {
 }
 
 const DUMP_KEEP: usize = 2;
-const DUMP_UPLOAD_MAX: usize = 48 * 1024;
+pub(super) const DUMP_UPLOAD_MAX: usize = 48 * 1024;
 
 fn fnv32(b: &[u8]) -> u32 {
     b.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
@@ -254,6 +256,7 @@ impl Device {
                 closed: false,
                 recent: VecDeque::new(),
                 dumped: false,
+                last_upload: Vec::new(),
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
@@ -623,8 +626,8 @@ impl Device {
             if let Some(c) = e.compute.as_ref() {
                 streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.words().to_vec()));
             }
-            let up = &e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)];
-            g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up.to_vec() });
+            let up = if e.upload.is_empty() { std::mem::take(&mut g.last_upload) } else { e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)].to_vec() };
+            g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up });
             while g.recent.len() > DUMP_KEEP {
                 g.recent.pop_front();
             }

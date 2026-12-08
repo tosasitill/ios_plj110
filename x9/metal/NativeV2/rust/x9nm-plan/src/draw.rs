@@ -45,6 +45,12 @@ pub const TILER_CONTEXT_BYTES: u64 = 128;
 pub const TILER_HEAP_DESC_BYTES: u64 = 64;
 /// Heap chunk and geometry buffer of one draw pass. UNVERIFIED: sized without the OOM handler PanVK uses.
 pub const HEAP_CHUNK_BYTES: u64 = 1 << 20;
+/// Chunks linked per batch heap (the old General line prelinked every chunk; there is no tiler OOM handler).
+pub const HEAP_CHUNKS: u64 = 4;
+/// Heap chunk header (panthor_heap.c / X9PanVKTilerHeap.c): 64 bytes, word 0 = next chunk VA | size >> 12.
+pub const HEAP_CHUNK_HEADER: u64 = 64;
+/// The tiler heap context HEAP_SET names: 32 bytes, zero at creation, cache-line aligned.
+pub const HEAP_CONTEXT_BYTES: usize = 64;
 pub const GEOMETRY_BYTES: u64 = 512 << 10;
 
 /// Packs one generated descriptor into 16 words (zero padded).
@@ -336,11 +342,26 @@ pub fn tiler_context(t: &TilerIn) -> Result<[u32; 32], PlanError> {
     Ok(w)
 }
 
-/// TILER_HEAP descriptor of a chunk at base with size bytes (buffer type TILER_HEAP).
+/// TILER_HEAP descriptor of the first chunk at base with size bytes (panvk_vX_gpu_queue.c init_tiler: the chunk
+/// starts with a 64-byte header, so bottom = base + 64).
 pub fn tiler_heap(base: u64, size: u32) -> Result<[u32; 16], PlanError> {
     pack_words(|w| {
-        TilerHeap { buffer_type: buffer_type::TILER_HEAP, size, base, bottom: base, top: base + u64::from(size), ..TilerHeap::default() }.pack_into(w)
+        TilerHeap {
+            buffer_type: buffer_type::TILER_HEAP,
+            size,
+            base,
+            bottom: base + HEAP_CHUNK_HEADER,
+            top: base + u64::from(size),
+            ..TilerHeap::default()
+        }
+        .pack_into(w)
     })
+}
+
+/// Header word 0 of chunk i of a heap of `chunks` linked chunks at base: the next chunk's VA with the chunk size
+/// in 4 KiB units in the low 12 bits; 0 for the last chunk.
+pub fn heap_chunk_link(base: u64, chunk: u64, chunks: u64, i: u64) -> u64 {
+    if i + 1 < chunks { (base + (i + 1) * chunk) | (chunk >> 12) } else { 0 }
 }
 
 /// One shader stage's IDVS pointers: resource table, FAU, SHADER_PROGRAM and LOCAL_STORAGE.
@@ -503,7 +524,7 @@ mod tests {
     fn tiler_descriptors_pack() {
         let heap = tiler_heap(0x1000_0000, HEAP_CHUNK_BYTES as u32).unwrap();
         let mut w = [0u32; 16];
-        TilerHeap { buffer_type: buffer_type::TILER_HEAP, size: HEAP_CHUNK_BYTES as u32, base: 0x1000_0000, bottom: 0x1000_0000, top: 0x1000_0000 + HEAP_CHUNK_BYTES, ..TilerHeap::default() }
+        TilerHeap { buffer_type: buffer_type::TILER_HEAP, size: HEAP_CHUNK_BYTES as u32, base: 0x1000_0000, bottom: 0x1000_0040, top: 0x1000_0000 + HEAP_CHUNK_BYTES, ..TilerHeap::default() }
             .pack_into(&mut w)
             .unwrap();
         assert_eq!(heap, w);

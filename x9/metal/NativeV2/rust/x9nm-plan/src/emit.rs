@@ -605,6 +605,8 @@ struct Lower<'a, R: Resolver> {
     pass_comp_wait: u32,
     /// The tiler heap and geometry area shared by the batch's draw passes (scratch pool).
     heap: Option<u64>,
+    /// The batch's tiler heap context (zeroed in the upload, bound by HEAP_SET).
+    heap_ctx: Option<u64>,
     /// REQ_RESOURCE(compute) and the scoreboards were emitted.
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
@@ -817,6 +819,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             frag_wait: false,
             pass_comp_wait: 0,
             heap: None,
+            heap_ctx: None,
         }
     }
 
@@ -1070,6 +1073,11 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
+            if let Some(ctx) = self.heap_ctx {
+                // PanVK init_subqueue: the fragment queue has the heap context too.
+                cs.move48(crate::cs::SCRATCH + 16, ctx)?;
+                cs.heap_set(crate::cs::SCRATCH + 16)?;
+            }
             self.frag = Some(cs);
         }
         let (ordered, comp_wait) = (self.ordered, self.pass_comp_wait);

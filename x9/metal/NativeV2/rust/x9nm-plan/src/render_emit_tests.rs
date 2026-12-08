@@ -351,6 +351,28 @@ fn reg64(words: &[u64], reg: u32) -> Option<u64> {
     Some(if is48 { lo } else { lo | (written(words, reg + 1).unwrap_or(0) << 32) })
 }
 
+/// The draw part of a vertex/tiler stream: what follows the pass's heap setup (header stores + HEAP_SET).
+fn after_heap_set(words: &[u64]) -> &[u64] {
+    let at = words.iter().position(|w| (*w >> 56) as u32 == cs_opcode::HEAP_SET).expect("HEAP_SET");
+    &words[at + 1..]
+}
+
+#[test]
+fn draw_pass_sets_up_the_tiler_heap_like_panvk() {
+    // 513: FINISH_TILING faulted without a heap context; PanVK / the General line bind a zeroed context and
+    // prelink zeroed chunk headers, and the heap descriptor's bottom skips the 64-byte header.
+    let e = run(&frame(5, clear_pass(), vec![direct(3, 3)])).unwrap();
+    let vt = e.stream.words();
+    let hs = vt.iter().position(|w| (*w >> 56) as u32 == cs_opcode::HEAP_SET).expect("HEAP_SET on the vertex/tiler stream");
+    let rd = vt.iter().position(|w| (*w >> 56) as u32 == cs_opcode::RUN_IDVS2).unwrap();
+    assert!(hs < rd, "heap bound before the first draw");
+    assert_eq!(count_op(&vt[..hs], cs_opcode::STORE_MULTIPLE), crate::draw::HEAP_CHUNKS as usize, "one header store per chunk");
+    let frag = e.fragment.as_ref().expect("fragment stream").words();
+    assert_eq!(count_op(frag, cs_opcode::HEAP_SET), 1, "fragment stream has the heap context too");
+    assert_eq!(crate::draw::heap_chunk_link(0x1000_0000, 1 << 20, 4, 0), 0x1010_0100);
+    assert_eq!(crate::draw::heap_chunk_link(0x1000_0000, 1 << 20, 4, 3), 0);
+}
+
 fn count_op(words: &[u64], op: u32) -> usize {
     words.iter().filter(|w| (*w >> 56) as u32 == op).count()
 }
@@ -912,7 +934,7 @@ fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
 fn indirect_draw_loads_the_arguments_and_patches_the_sysvals_on_the_gpu() {
     let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: tok(7), indirect_offset: 16 };
     let e = run(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDIRECT, as_bytes(&args))])).unwrap();
-    let vt = e.stream.words();
+    let vt = after_heap_set(e.stream.words());
     assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 1);
     assert_eq!(count_op(vt, cs_opcode::LOAD_MULTIPLE), 1, "the arguments load into SR33..37");
     assert_eq!(reg64(vt, crate::cs::SCRATCH), Some(0x2000_0010), "from the argument address");
@@ -931,7 +953,7 @@ fn indexed_indirect_draw_folds_the_index_offset_and_patches_the_base_vertex() {
         indirect_offset: 0,
     };
     let e = run(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDEXED_INDIRECT, as_bytes(&args))])).unwrap();
-    let vt = e.stream.words();
+    let vt = after_heap_set(e.stream.words());
     assert_eq!(count_op(vt, cs_opcode::LOAD_MULTIPLE), 1);
     assert_eq!(count_op(vt, cs_opcode::STORE_MULTIPLE), 3, "first vertex, base vertex and base instance");
     assert_eq!(reg64(vt, idvs_sr::INDEX_BUFFER), Some(0x2000_0008), "index offset folded into the buffer address");
