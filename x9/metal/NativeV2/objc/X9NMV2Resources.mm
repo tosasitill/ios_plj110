@@ -472,11 +472,10 @@ extern "C" id<MTLTexture> x9nmv2_new_texture(id device, MTLTextureDescriptor *de
     }
     X9NMV2Texture *t = [X9NMV2Texture new];
     MTLResourceOptions options = desc.resourceOptions;
-    if (desc.storageMode == MTLStorageModeMemoryless) {
-        // Tile memory only: no backing allocation (the render pass keeps it on chip, Phase 4).
-        t->_device = device;
-        t->_options = options;
-    } else {
+    // Memoryless textures get real backing too: the render path needs a texture view (a live
+    // resource) for every attachment, and a texture with no resource refused every view (502:
+    // QuartzCore's attachments, "resource id"). On-chip-only attachments are a later optimisation.
+    {
         X9nmResourceInfo i = {};
         int32_t r = heap ? x9nm_heap_alloc(d, heap->_id, tl.size, tl.align, heapOffset, X9NM_RESOURCE_KIND_TEXTURE, &i)
                          : x9nm_buffer_create(d, tl.size, &i);

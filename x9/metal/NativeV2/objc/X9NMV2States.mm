@@ -151,6 +151,9 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
                            vd.base_layer, vd.layer_count, (unsigned long long)n, x9nmv2_last_error(x9nmv2_state(view->_device)).UTF8String,
                            (unsigned long long)vd.resource, (unsigned long long)vd.byte_offset, vd.texture.pixel_format, vd.texture.levels,
                            vd.texture.layout, vd.texture.row_stride, root->_iosurface != NULL, root->_buffer != nil, root != view);
+            if (n <= 8) x9nmv2_log("texture view refused root detail: options=0x%lx storage=%lu usage=0x%lx heap=%d owner=%s", (unsigned long)root->_options,
+                                   (unsigned long)((root->_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift), (unsigned long)root->_usage,
+                                   root->_heap != nil, root->_owner ? class_getName(object_getClass(root->_owner)) : "-");
             return nil;
         }
         ++g_st_views;

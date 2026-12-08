@@ -15,8 +15,8 @@ profilingResults	nativemetal	real	P1	no	unverified
 deadlineProfile	nativemetal	real	P1	no	unverified	
 sharedIndirectionTable	nativemetal	real	P1	no	unverified	
 setSharedIndirectionTable:	nativemetal	real	P1	no	unverified	
-protectionOptions	nativemetal	real	P1	no	unverified	
-setProtectionOptions:	nativemetal	real	P1	no	unverified	
+protectionOptions	nativemetal	real	P1	yes	unverified	
+setProtectionOptions:	nativemetal	real	P1	yes	unverified	
 privateData	nativemetal	real	P1	no	unverified	
 setPrivateData:	nativemetal	real	P1	no	unverified	
 privateDataOffset	nativemetal	real	P1	no	unverified	

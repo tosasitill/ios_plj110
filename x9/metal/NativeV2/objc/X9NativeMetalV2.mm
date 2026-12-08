@@ -551,6 +551,9 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 @implementation X9NMV2CommandBuffer (SPI)
 static char kX9NMV2UserDictKey, kX9NMV2StatKey;
 - (void)commitAndWaitUntilSubmitted { [self commit]; [self waitUntilScheduled]; }
+static char kX9NMV2ProtKey;
+- (void)setProtectionOptions:(NSUInteger)o { objc_setAssociatedObject(self, &kX9NMV2ProtKey, @(o), OBJC_ASSOCIATION_RETAIN_NONATOMIC); } // no protected-content path: stored and reported
+- (NSUInteger)protectionOptions { return [objc_getAssociatedObject(self, &kX9NMV2ProtKey) unsignedIntegerValue]; }
 - (NSMutableDictionary *)userDictionary {
     @synchronized(self) {
         NSMutableDictionary *d = objc_getAssociatedObject(self, &kX9NMV2UserDictKey);

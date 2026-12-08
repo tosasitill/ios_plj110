@@ -278,7 +278,17 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
     f->_library = self;
     f->_name = [name copy];
     f->_functionType = (MTLFunctionType)type.unsignedIntegerValue;
-    if (values && !x9nmv2_specialize(self, name, values, f->_constants, error)) { ++g_fn_refused; return nil; }
+    if (values) {
+        NSError *why = nil;
+        if (!x9nmv2_specialize(self, name, values, f->_constants, &why)) {
+            ++g_fn_refused;
+            // 502: CA aborts "Metal failed to specialize fragment function" with nothing logged here.
+            x9nmv2_log("function specialization refused name=%s library=%s why=\"%s\" values=%s", name.UTF8String, _installName.UTF8String ?: "-",
+                       why.localizedDescription.UTF8String ?: "-", [[values description] UTF8String] ?: "-");
+            if (error) *error = why;
+            return nil;
+        }
+    }
     ++g_fn_made;
     return f;
 }
