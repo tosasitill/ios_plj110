@@ -227,6 +227,40 @@ fn quantize(x: f64, ch: &Channel) -> Result<u64, PlanError> {
     Ok(q as u64 & mask)
 }
 
+/// IEEE binary16 bits of an f32, round to nearest even (overflow to infinity, subnormals kept).
+fn f32_to_f16_bits(v: f32) -> u16 {
+    let b = v.to_bits();
+    let sign = ((b >> 16) & 0x8000) as u16;
+    let exp = ((b >> 23) & 0xff) as i32;
+    let man = b & 0x7f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if man != 0 { 0x200 } else { 0 };
+    }
+    let e = exp - 127 + 15;
+    if e >= 0x1f {
+        return sign | 0x7c00;
+    }
+    if e <= 0 {
+        if e < -10 {
+            return sign;
+        }
+        let m = man | 0x80_0000;
+        let shift = (14 - e) as u32;
+        let half = 1u32 << (shift - 1);
+        let r = m >> shift;
+        let rem = m & ((1 << shift) - 1);
+        let r = if rem > half || (rem == half && r & 1 == 1) { r + 1 } else { r };
+        return sign | r as u16;
+    }
+    let r = man >> 13;
+    let rem = man & 0x1fff;
+    let mut h = ((e as u32) << 10) | r;
+    if rem > 0x1000 || (rem == 0x1000 && r & 1 == 1) {
+        h += 1;
+    }
+    sign | h as u16
+}
+
 /// The clear words of a colour attachment (pan_pack_color): RT clear colour words in the tile
 /// buffer's layout. Float targets take one 32-bit word per 32-bit channel (channel index order);
 /// every other format packs its channels into word 0, in the memory order of MtlFormat.chans.
@@ -242,6 +276,17 @@ pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError>
     }
     let value = |ch: &Channel| ch.src.map_or(0.0, |o| rgba[o]);
     let mut out = [0u32; 4];
+    if chans.iter().any(|c| c.ty == 4) && chans.iter().all(|c| c.ty == 4 && c.size == 16) {
+        // Half-float targets (RGBA16Float, 510 chronod): Mesa pan_pack_color packs the colour in the format's
+        // memory layout, here IEEE half channels at their shifts.
+        let mut packed = 0u64;
+        for ch in &chans {
+            packed |= u64::from(f32_to_f16_bits(value(ch) as f32)) << ch.shift;
+        }
+        out[0] = packed as u32;
+        out[1] = (packed >> 32) as u32;
+        return Ok(out);
+    }
     if chans.iter().any(|c| c.ty == 4) {
         for ch in &chans {
             if ch.ty != 4 || ch.size != 32 {
@@ -955,8 +1000,15 @@ mod tests {
     fn clear_words_refuse_what_is_not_packed() {
         assert!(matches!(clear_words(&fmt(252), [1.0; 4]), Err(PlanError::Unsupported(_))), "depth");
         assert!(matches!(clear_words(&fmt(253), [1.0; 4]), Err(PlanError::Unsupported(_))), "stencil");
-        // RGBA16Float: 16-bit float channels are not packed.
-        assert!(matches!(clear_words(&fmt(115), [1.0; 4]), Err(PlanError::Unsupported(_))), "half float");
+    }
+
+    #[test]
+    fn clear_words_pack_half_float_targets() {
+        // RGBA16Float is a RAW tile format (not blendable): Mesa pan_pack_color packs it in memory order.
+        assert_eq!(clear_words(&fmt(115), [1.0, -2.0, 0.5, 0.0]).unwrap(), [0xc000_3c00, 0x0000_3800, 0, 0]);
+        assert_eq!(f32_to_f16_bits(65504.0), 0x7bff);
+        assert_eq!(f32_to_f16_bits(1e9), 0x7c00);
+        assert_eq!(f32_to_f16_bits(5.960_464_5e-8), 0x0001);
     }
 
     #[test]

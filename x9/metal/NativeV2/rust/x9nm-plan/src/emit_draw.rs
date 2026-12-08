@@ -77,6 +77,9 @@ pub(super) struct DrawVals {
     /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits (PanVK: scale = (w/2, h/2, far-near), offset = (x+w/2, y+h/2, near)).
     pub vp_scale: [u32; 3],
     pub vp_offset: [u32; 3],
+    /// RT_CONVERSION: colour target i's INTERNAL_CONVERSION word (gallium panfrost_upload_rt_conversion_sysval:
+    /// pan_blend_get_internal_desc(format, rt, ..) >> 32, i.e. the packed memory format), 0 for no target.
+    pub rt_conv: [u32; 8],
 }
 
 impl DrawVals {
@@ -96,8 +99,10 @@ fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, 
             sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW if vertex => {}
             // 509: QuartzCore render shaders read the viewport transform; filled per draw for either stage.
             sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
+            // 510: backboardd's blend-shader / tile-read fragment shaders.
+            sysval::RT_CONVERSION if !vertex => {}
             sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
-            sysval::RT_CONVERSION => return Err(PlanError::Unsupported("render shader system value RT_CONVERSION (tile-buffer read) is not lowered")),
+            sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
             sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW => {
                 return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
             }
@@ -312,6 +317,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 sysval::VIEWPORT_SCALE => vals.vp_scale.to_vec(),
                 sysval::VIEWPORT_OFFSET => vals.vp_offset.to_vec(),
                 sysval::NOPERSPECTIVE_MASK => vec![0],
+                sysval::RT_CONVERSION => vals.rt_conv.to_vec(),
                 _ => vec![draw_value(id, vals)],
             };
             if at + 4 * words.len() > fau.len() {
@@ -558,7 +564,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             consts: self.blend_color.map(|c| (c as f32).to_bits()),
             descs: (0..rt_count).map(|i| bds_va + 16 * i as u64).collect(),
         });
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default().with_viewport(&vp), attr, fs_blend.as_ref())?;
+        let mut fs_vals = DrawVals::default().with_viewport(&vp);
+        for (i, c) in colors.iter().enumerate().take(8) {
+            if let Some(pl) = c.plane {
+                let conv = crate::mali_v14::InternalConversion { memory_format: pl.format.blend_fmt, raw: false };
+                fs_vals.rt_conv[i] = conv.pack().map_err(|_| PlanError::Unsupported("render target memory format does not pack"))?[0];
+            }
+        }
+        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, fs_vals, attr, fs_blend.as_ref())?;
         let runtime: Vec<(u32, usize)> = if indirect.is_some() {
             stage_sysvals(&pipe.vertex.sh, true)?
                 .into_iter()
