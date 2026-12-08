@@ -194,7 +194,7 @@ typedef struct X9nmSysval {
 typedef struct X9nmVarying {
     uint32_t slot;          /* Mesa gl_varying_slot */
     uint32_t metal_location;/* user(locnN) / VAR index, UINT32_MAX for builtins */
-    uint32_t format;        /* Mesa enum pipe_format of the varying in memory */
+    uint32_t format;        /* Mesa enum pipe_format of the varying in memory (a linked FS: the VS's memory format) */
     uint32_t alu_type;      /* nir_alu_type of the register value */
     uint32_t ncomps;
     uint32_t section;       /* enum pan_varying_section */

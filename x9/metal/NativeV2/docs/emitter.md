@@ -37,6 +37,7 @@ Each dispatch ends with a wait on its iterator scoreboard (`SB_ITER0`), so dispa
 | `max_thread_count` | `pan_compute_max_thread_count` (lib/pan_props.c) |
 | `pack_local_storage` | `pan_emit_tls` (packed TLS, base pointer = address >> 8) |
 | SPD value | `pan_shader_get_spd_addr` (address | register allocation, v14 compute) |
+| fragment varying attribute table (LD_VAR) | `emit_varying_descs` and `prepare_fs_driver_set` (csf/panvk_vX_cmd_draw.c), `emit_varying_attrs` (panvk_vX_shader.c, memory format and offsets) |
 | LOAD preload DRAWs, frame shader modes | `cmd_get_frame_shaders`, `cmd_preload_color_attachments`, `cmd_preload_zs_attachments`, `cmd_emit_dcd` (panvk_vX_cmd_frame_shaders.c); `pan_fix_frame_shader_mode` (pan_desc.h) |
 
 Packing uses the generated `mali_v14.rs` packers only; no field offsets are written by hand.
@@ -56,8 +57,6 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Refused (Unsupported, the whole batch)
 
-- Fragment shaders that read varyings through attribute descriptors (LD_VAR, `X9NMC_REFL_USES_LD_VAR`): PanVK
-  `fs_varying_attr_desc_count`. Shaders that use LD_VAR_BUF only are lowered.
 - Render-stage system values other than the draw sysvals (first vertex, base vertex, base instance, is-indexed on the
   vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
 - Render-stage TLS and WLS.
@@ -190,7 +189,29 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   binds it: PanVK v14 (`PAN_ARCH >= 12`, panvk_vX_shader.c) creates no `spds.var`, and the v14 IDVS register file
   (`idvs_sr`) has no VERTEX_VARY_SPD. The position program is the only SPD of a draw.
 - Fragment shaders that read varyings through LD_VAR_BUF are lowered (the hardware varying buffer, no descriptors).
-  Shaders that need attribute descriptors (`X9NMC_REFL_USES_LD_VAR`) are refused.
+  Shaders that need attribute descriptors (`X9NMC_REFL_USES_LD_VAR`) are lowered as described in the next section.
+
+## Fragment varyings through attribute descriptors (LD_VAR)
+
+- Used when the fragment shader has `X9NMC_REFL_USES_LD_VAR` (some input lies beyond the LD_VAR_BUF immediate range; PanVK
+  `fs_varying_attr_desc_count`). Each generic input the reflection reports (`X9nmVarying`, section GENERIC, VAR index below 32)
+  gets one 32-byte ATTRIBUTE descriptor at its index. The LD_VAR base is that index (the FS layout slot), so the descriptor
+  table is indexed by the Metal VAR index, with holes zeroed.
+- The descriptor describes the vertex stage's memory slot, not the fragment input: VERTEX_PACKET, hardware varying table 61 at
+  offset `1024 + offset` (the VS's offset, from the VS layout blob linked into the FS), buffer 1 (the IDVS varying buffer),
+  attribute stride = VS generic size, packet stride = that + 16, format = the VS's memory format (`X9nmVarying.format` of a
+  linked FS is the VS's format: FS base type with the VS bit size and components, PanVK `emit_varying_descs`). The hardware
+  word of a format is Mesa's `pan_format_from_pipe_format(f)->hw` for PAN_ARCH=14, generated into `formats_v14::VARYING_HW`.
+- Bound per draw: the table is uploaded with the draw and is resource table entry 0 of the fragment stage
+  (`ATTRIBUTE_TABLE`, PanVK's driver set, `cmd_prepare_shader_res_table`). The compiler's texture and sampler tables stay at 1 and 2.
+  Built by `Lower::varying_attributes` (`emit_draw.rs`); the table is only needed by draws (the preload shaders are still refused).
+- Refused (Unsupported): an LD_VAR input whose vertex offset is unknown (no VS layout linked, or the VS does not write the
+  varying: PanVK would read offset 0 with the NONE format, Metal leaves it undefined), a varying format without a hardware
+  word, and an LD_VAR fragment shader with no generic inputs reported.
+- Unverified on hardware: that LD_VAR's attribute index is resolved through resource table entry 0 (as PanVK's driver set is),
+  the table 61 offset `1024 + offset` and buffer 1 for a fragment read, the 32-byte descriptor stride, and the packet stride.
+  The host tests check the bytes and the table placement only (`fragment_shader_reading_varyings_through_descriptors_lowers_an_attribute_table`); the compiler test
+  (test_x9nm_unit, v8 block 10d) checks the memory format of a linked input, not a run on X9.
 
 ## Draw sysvals and indirect draws
 

@@ -17,6 +17,7 @@ GPU: MT6993 Mali, gpu_id 0xe8800010, Panfrost arch 14 (Valhall family, CSF).
 | inline `constexpr sampler` k | SAMPLER table entry `16 + k`; the compiler reflects the decoded state so the emitter fills it |
 | argument buffer field `[[id(f)]]` of buffer b | read through the buffer address (Tier-2 style GPU-side layout); textures in argument buffers: TEXTURE entry `128 + 32*b + f` |
 | `[[color(i)]]` framebuffer fetch | tile-buffer read of render target i (Mali native); reflected per shader |
+| LD_VAR fragment inputs (generic varyings) | Shader resource table entry 0: ATTRIBUTE descriptors (32 bytes each, index = Metal VAR index), bound per draw; see `emitter.md` |
 
 Table numbering (which resource table index is TEXTURE / SAMPLER) is chosen by the compiler port
 and reported in the reflection (`texture_table`, `sampler_table`).

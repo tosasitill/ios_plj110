@@ -43,6 +43,12 @@ pub mod mtl {
     pub const X24_STENCIL8: u32 = 262;
 }
 
+/// Mali attribute format word of a varying format (enum pipe_format of the varying in memory), from Mesa's
+/// pan_format table for PAN_ARCH=14 (PanVK emit_varying_descs). None for a format without a hardware word.
+pub fn varying_hw(pipe: u32) -> Option<u32> {
+    crate::formats_v14::VARYING_HW.iter().find(|(f, hw)| *f == pipe && *hw != 0).map(|(_, hw)| *hw)
+}
+
 /// Row of a Metal pixel format, or None when Mali v14 has no hardware format for it.
 pub fn lookup(mtl: u32) -> Option<&'static MtlFormat> {
     crate::formats_v14::TABLE.iter().find(|f| f.mtl == mtl && f.hw != 0)

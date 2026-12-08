@@ -18,7 +18,15 @@
 
 use super::*;
 use crate::cs::{Cs, SB_LS};
-use crate::mali_v14::enums::{index_type, occlusion_mode};
+use crate::mali_v14::enums::{attribute_frequency, attribute_type, index_type, occlusion_mode};
+use crate::mali_v14::Attribute;
+
+/// Hardware varying table of a VERTEX_PACKET attribute (PanVK csf emit_varying_descs: `cfg.table = 61`).
+const VARYING_TABLE: u32 = 61;
+/// Hardware varying buffer index of a varying attribute on v12 and later (`cfg.buffer_index`).
+const VARYING_BUFFER: u32 = 1;
+/// Offset of the generic varying section in the hardware table (`cfg.offset = 1024 + offset`).
+const VARYING_BASE: i32 = 1024;
 
 /// One draw call's arguments (payload fields of DRAW and DRAW_INDEXED).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -270,7 +278,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// Resource tables and FAU of one render stage; the stage's shader program addresses are set by the caller.
     /// The draw sysvals of the vertex stage get `vals` written into their FAU words.
-    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals) -> Result<dr::Stage, PlanError> {
+    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals, attr: Option<(u64, u64)>) -> Result<dr::Stage, PlanError> {
         if sh.tls_size > 0 || sh.wls_size > 0 {
             return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
         }
@@ -286,7 +294,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
         }
         let (tex, smp) = encode_bound(&mut *self.up, &self.rbind[s], sh)?;
-        let srt = self.resource_tables(sh, tex, smp)?;
+        let srt = self.resource_tables_with(sh, tex, smp, attr)?;
         let fau_va = self.up.put(&fau, 16)?;
         Ok(dr::Stage { srt, fau: fau_va | ((fau.len() as u64 / 8) << 56), spd: sh.spd_va, tsd: 0 })
     }
@@ -304,6 +312,44 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(pipeline::blend_words_with_constant(st, dr::pack_constant(v, chan_bits)?))
     }
 
+    /// The attribute descriptor table of a fragment shader that loads varyings through LD_VAR (PanVK
+    /// emit_varying_descs, panvk_vX_cmd_draw.c): one 32-byte ATTRIBUTE per generic varying at its index, reading the
+    /// hardware varying buffer (buffer 1, table 61) at the vertex stage's offset in the vertex stage's memory format,
+    /// with the vertex stage's generic size as the stride. Returns (address, bytes); the caller binds it as entry
+    /// `ATTRIBUTE_TABLE` of the fragment resource table.
+    fn varying_attributes(&mut self, fs: &GfxShader, vary_size: u32) -> Result<(u64, u64), PlanError> {
+        if fs.varyings.is_empty() {
+            return Err(PlanError::Unsupported("LD_VAR fragment shader reports no generic varyings"));
+        }
+        let count = fs.varyings.iter().map(|v| v.index + 1).max().unwrap_or(0);
+        let mut table = vec![0u8; count as usize * DESC_BYTES];
+        for v in &fs.varyings {
+            if v.offset < 0 {
+                return Err(PlanError::Unsupported("fragment varying the vertex stage does not write (or no vertex layout linked): LD_VAR descriptors not lowered"));
+            }
+            let format = formats::varying_hw(v.format).ok_or(PlanError::Unsupported("fragment varying format has no Mali attribute format"))?;
+            let attr = Attribute {
+                attribute_type: attribute_type::VERTEX_PACKET,
+                format,
+                table: VARYING_TABLE,
+                frequency: attribute_frequency::VERTEX,
+                offset: VARYING_BASE + v.offset,
+                buffer_index: VARYING_BUFFER,
+                attribute_stride: vary_size,
+                packet_stride: vary_size + 16,
+                ..Attribute::default()
+            };
+            let mut words = [0u32; Attribute::WORDS];
+            attr.pack_into(&mut words).map_err(|e| PlanError::InvalidArgument(e.field))?;
+            let at = v.index as usize * DESC_BYTES;
+            for (k, word) in words.iter().enumerate() {
+                table[at + 4 * k..at + 4 * k + 4].copy_from_slice(&word.to_le_bytes());
+            }
+        }
+        let va = self.up.put(&table, 64)?;
+        Ok((va, table.len() as u64))
+    }
+
     /// DRAW / DRAW_INDEXED / indirect draws: one RUN_IDVS2 on the vertex/tiler stream of the open pass.
     pub(super) fn draw(&mut self, prim_: u32, call: Call) -> Result<(), PlanError> {
         if self.pass.is_none() {
@@ -316,9 +362,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         if pipe.sample_count != 1 {
             return Err(PlanError::Unsupported("multisampled draw (MSAA) is not lowered"));
-        }
-        if fragment.ld_var {
-            return Err(PlanError::Unsupported("fragment shader reads varyings through attribute descriptors (LD_VAR): not lowered"));
         }
         let vp = self.viewport.ok_or(PlanError::Malformed("draw without a viewport"))?;
         self.pass_draw_state()?;
@@ -400,9 +443,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
-        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals)?;
+        let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
+        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default())?;
+        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default(), attr)?;
         let runtime: Vec<(u32, usize)> = if indirect.is_some() {
             stage_sysvals(&pipe.vertex.sh, true)?.into_iter().filter(|(id, _)| *id != sysval::IS_INDEXED_DRAW).collect()
         } else {

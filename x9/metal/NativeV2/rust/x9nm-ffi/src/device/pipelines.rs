@@ -14,7 +14,7 @@
 use super::resources::Bo;
 use super::*;
 use crate::{X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
-use x9nm_plan::emit::{ComputeShader, GfxShader, PreloadColorKey, RenderPipeline, SysvalSlot};
+use x9nm_plan::emit::{ComputeShader, GfxShader, PreloadColorKey, RenderPipeline, SysvalSlot, VaryingAttr};
 use x9nm_plan::pipeline::{self, BlendState, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
 
 /// Resource-table entry the meta shaders read write-images from (contract section 4, binding 1).
@@ -492,6 +492,7 @@ impl Device {
             varying_size: 0,
             secondary: false,
             ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
+            varyings: Vec::new(),
         })
     }
 
@@ -531,13 +532,14 @@ impl Device {
             varying_size: vs.info.varying_generic_size,
             secondary: vs.programs.iter().any(|(r, _)| *r == ProgramRole::Varying),
             ld_var: false,
+            varyings: Vec::new(),
         };
         let fragment_view = if *fragment == 0 {
             None
         } else {
             let fs = g.pipes.shaders.get(fragment).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment shader handle"))?;
             let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
-            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0 })
+            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0, varyings: fragment_varyings(&fs.info) })
         };
         let n = desc.color_count as usize;
         Ok(RenderPipeline {
@@ -622,5 +624,53 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         g.commits.remove(&s);
         self.pipes_reap(&mut g);
+    }
+}
+
+/// `enum pan_varying_section` value of the generic section (compiler header pan_compiler.h).
+const SECTION_GENERIC: u32 = 3;
+
+/// The generic varyings of a fragment shader: each reflected input with a Metal VAR index below 32 and the generic
+/// section, with the vertex stage's offset and memory format (X9nmVarying.offset / format of a linked fragment
+/// shader). The index is the LD_VAR descriptor index (PanVK fs_varying_attr_desc_count entries).
+fn fragment_varyings(info: &X9nmShaderInfo) -> Vec<VaryingAttr> {
+    let n = (info.varying_count as usize).min(info.varyings.len());
+    info.varyings[..n]
+        .iter()
+        .filter(|v| v.section == SECTION_GENERIC && v.metal_location < 32)
+        .map(|v| VaryingAttr { index: v.metal_location, format: v.format, offset: v.offset })
+        .collect()
+}
+
+#[cfg(test)]
+mod varying_tests {
+    use super::*;
+    use crate::X9nmShaderVarying;
+
+    fn varying(loc: u32, section: u32, format: u32, offset: i32) -> X9nmShaderVarying {
+        X9nmShaderVarying { slot: 0, metal_location: loc, format, section, offset, ncomps: 4, interp: 0 }
+    }
+
+    #[test]
+    fn fragment_varyings_keep_generic_inputs_with_their_vertex_offsets() {
+        let mut info = X9nmShaderInfo::default();
+        info.varyings[0] = varying(0, SECTION_GENERIC, 24, 0);
+        info.varyings[1] = varying(u32::MAX, 2, 0, -1); // a special input: not a descriptor
+        info.varyings[2] = varying(2, SECTION_GENERIC, 56, 16);
+        info.varying_count = 3;
+        assert_eq!(
+            fragment_varyings(&info),
+            vec![
+                VaryingAttr { index: 0, format: 24, offset: 0 },
+                VaryingAttr { index: 2, format: 56, offset: 16 },
+            ]
+        );
+    }
+
+    #[test]
+    fn fragment_varyings_respect_the_reported_count() {
+        let mut info = X9nmShaderInfo::default();
+        info.varyings[0] = varying(0, SECTION_GENERIC, 24, 0);
+        assert!(fragment_varyings(&info).is_empty(), "entries past varying_count are ignored");
     }
 }

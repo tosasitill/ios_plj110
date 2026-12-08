@@ -1134,6 +1134,49 @@ bool test_v8_half_vs_io_and_flat_fs() {
             return false;
         }
     }
+    // 10d. A linked FS reports each input in the VS's memory format (PanVK emit_varying_descs reads the VS format):
+    //      the half4 FS input reads the colour varying the VS wrote in memory, not its own 16-bit format.
+    {
+        ModBuilder mb;
+        const uint32_t tf16 = mb.t_half();
+        const uint32_t tv4h = mb.t_vec(tf16, 4);
+        const uint32_t fn_t = mb.t_fn(tv4h, {tv4h});
+        const uint32_t fidx = mb.add_func("flat_half4_mem_fs", fn_t, false);
+        mb.begin_func_body(fidx, 1);
+        const auto &args = mb.mod.functions[fidx].arg_value_ids;
+        AirInst ret{}; ret.kind = InstKind::Ret; ret.type_id = tv4h; ret.operands = {args[0]};
+        mb.emit(fidx, 0, ret, false);
+
+        AirEntryPointMeta ep;
+        ep.stage = AirStage::Fragment;
+        ep.func_val_id = mb.mod.functions[fidx].value_id;
+        ep.func_name = "flat_half4_mem_fs";
+        AirArgMeta a0{}; a0.arg_index = 0; a0.kind = AirArgKind::FragmentInput; a0.interp = AirInterpMode::Flat;
+        a0.stage_io_tag = "generated(5colorDv4_Dh)"; a0.type_name = "half4";
+        ep.inputs = {a0};
+        AirOutputMeta o0{}; o0.struct_elem_index = 0; o0.kind = AirOutputKind::RenderTarget; o0.rt_index = 0; o0.type_name = "half4";
+        ep.outputs = {o0};
+
+        LoweringOptions opts;
+        opts.allow_fp16 = true;
+        MaliCompileParams lp;
+        lp.vs_varying_layout = vs_res.varying_layout;
+        lp.color_formats[0] = 115; // RGBA16Float
+        LoweringResult linked = compile_mali_p(mb.mod, ep, opts, lp);
+        uint32_t vs_fmt = 0;
+        for (const auto &v : vs_res.varyings)
+            if (std::strcmp(v.name, "generated(5colorDv4_Dh)") == 0) vs_fmt = v.format;
+        bool mem_ok = false;
+        for (const auto &v : linked.varyings) {
+            if (v.interp == 1u && std::strcmp(v.name, "generated(5colorDv4_Dh)") == 0)
+                mem_ok = (v.format == vs_fmt && vs_fmt != 0u && v.offset >= 0);
+        }
+        if (linked.status != NM_AIR_OK || !mem_ok) {
+            std::fprintf(stderr, "[FAIL] v8 linked half4 FS: memory format %u (VS %u) offset check failed: st=%d err=%s\n",
+                         vs_fmt, vs_fmt, linked.status, linked.error_detail.c_str());
+            return false;
+        }
+    }
     std::printf("[PASS] v8 half4 VS IO varyings + flat half4 FS + VS-layout-linked FS (known offsets) + malformed layout refused\n");
     return true;
 }

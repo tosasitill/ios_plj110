@@ -144,5 +144,20 @@ int main(void) {
    row(261, PIPE_FORMAT_X32_S8X24_UINT, "X32_S8X24_UINT");
    row(262, PIPE_FORMAT_X24S8_UINT, "X24S8_UINT");
    printf("];\n");
+   /* Varying formats (pan_varying_format, the in-memory formats of the varying buffer): the Mali attribute format
+    * word each one gets from PanVK's GENX(pan_format_from_pipe_format)(f)->hw (panvk_vX_cmd_draw.c emit_varying_descs). */
+   static const struct { enum pipe_format f; const char *name; } varying[] = {
+      {PIPE_FORMAT_R32_FLOAT, "R32_FLOAT"}, {PIPE_FORMAT_R32G32_FLOAT, "R32G32_FLOAT"}, {PIPE_FORMAT_R32G32B32_FLOAT, "R32G32B32_FLOAT"}, {PIPE_FORMAT_R32G32B32A32_FLOAT, "R32G32B32A32_FLOAT"},
+      {PIPE_FORMAT_R32_UINT, "R32_UINT"}, {PIPE_FORMAT_R32G32_UINT, "R32G32_UINT"}, {PIPE_FORMAT_R32G32B32_UINT, "R32G32B32_UINT"}, {PIPE_FORMAT_R32G32B32A32_UINT, "R32G32B32A32_UINT"},
+      {PIPE_FORMAT_R32_SINT, "R32_SINT"}, {PIPE_FORMAT_R32G32_SINT, "R32G32_SINT"}, {PIPE_FORMAT_R32G32B32_SINT, "R32G32B32_SINT"}, {PIPE_FORMAT_R32G32B32A32_SINT, "R32G32B32A32_SINT"},
+      {PIPE_FORMAT_R16_FLOAT, "R16_FLOAT"}, {PIPE_FORMAT_R16G16_FLOAT, "R16G16_FLOAT"}, {PIPE_FORMAT_R16G16B16_FLOAT, "R16G16B16_FLOAT"}, {PIPE_FORMAT_R16G16B16A16_FLOAT, "R16G16B16A16_FLOAT"},
+      {PIPE_FORMAT_R16_UINT, "R16_UINT"}, {PIPE_FORMAT_R16G16_UINT, "R16G16_UINT"}, {PIPE_FORMAT_R16G16B16_UINT, "R16G16B16_UINT"}, {PIPE_FORMAT_R16G16B16A16_UINT, "R16G16B16A16_UINT"},
+      {PIPE_FORMAT_R16_SINT, "R16_SINT"}, {PIPE_FORMAT_R16G16_SINT, "R16G16_SINT"}, {PIPE_FORMAT_R16G16B16_SINT, "R16G16B16_SINT"}, {PIPE_FORMAT_R16G16B16A16_SINT, "R16G16B16A16_SINT"},
+   };
+   printf("/// (enum pipe_format, Mali attribute format word) of each varying format (PanVK emit_varying_descs).\n");
+   printf("pub const VARYING_HW: &[(u32, u32)] = &[\n");
+   for (unsigned i = 0; i < sizeof(varying) / sizeof(varying[0]); i++)
+      printf("    (%u, 0x%06x), // %s\n", (unsigned)varying[i].f, GENX(pan_format_from_pipe_format)(varying[i].f)->hw, varying[i].name);
+   printf("];\n");
    return 0;
 }

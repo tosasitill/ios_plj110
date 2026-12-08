@@ -121,6 +121,22 @@ pub struct ComputeShader {
     pub image_write_entry: u32,
 }
 
+/// Resource table entry of the attribute descriptors of a fragment stage that loads varyings through LD_VAR (PanVK's
+/// driver set, the first entry of the resource table: panvk_vX_cmd_desc_state.c cmd_prepare_shader_res_table). The
+/// compiler's texture and sampler tables are 1 and 2 (backend_target.hpp), so entry 0 is free.
+pub const ATTRIBUTE_TABLE: u32 = 0;
+
+/// One generic varying a fragment shader reads through an attribute descriptor (PanVK emit_varying_descs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaryingAttr {
+    /// Descriptor index: the LD_VAR base, which is the Metal VAR index of the input (the FS layout slot).
+    pub index: u32,
+    /// enum pipe_format of the varying in memory (the vertex stage's format, see `X9nmVarying.format`).
+    pub format: u32,
+    /// Byte offset in the vertex stage's generic varying section; -1 when the vertex stage does not write it.
+    pub offset: i32,
+}
+
 /// A vertex or fragment shader as the IDVS registers take it. `sh.spd_va` is the main program (for a vertex
 /// shader the triangle position program); `points_spd_va` is the vertex shader's point position program.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -132,8 +148,10 @@ pub struct GfxShader {
     /// The shader has a secondary IDVS section (its varying output runs through the position program, PanVK v14
     /// secondary_shader flag).
     pub secondary: bool,
-    /// Fragment only: the shader loads varyings through attribute descriptors (LD_VAR); not lowered.
+    /// Fragment only: the shader loads varyings through attribute descriptors (LD_VAR), see `varyings`.
     pub ld_var: bool,
+    /// Fragment only: the generic varyings the shader reads, one attribute descriptor each (LD_VAR shaders).
+    pub varyings: Vec<VaryingAttr>,
 }
 
 /// A render pipeline as the emitter needs it.
@@ -1165,8 +1183,16 @@ impl<'a, R: Resolver> Lower<'a, R> {
     /// The RESOURCE table of a shader (TEXTURE and SAMPLER descriptor arrays) and the SRT word
     /// (table address | entry count). Shared by compute dispatches and render stages.
     fn resource_tables(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>) -> Result<u64, PlanError> {
+        self.resource_tables_with(sh, tex, smp, None)
+    }
+
+    /// `resource_tables` with an attribute descriptor table (address, bytes) bound as entry `ATTRIBUTE_TABLE`.
+    fn resource_tables_with(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
         // Resource tables (RESOURCE entries pointing at descriptor arrays).
         let mut tables: Vec<(u32, u64, u64)> = Vec::new();
+        if let Some((va, bytes)) = attr {
+            tables.push((ATTRIBUTE_TABLE, va, bytes));
+        }
         if sh.texture_count > 0 {
             let mut t = vec![0u8; (TEXTURE_SLOTS * DESC_BYTES as u32) as usize];
             fill_entries(&mut t, &tex, "texture entry")?;
@@ -1181,8 +1207,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let va = self.up.put(&s, 64)?;
             tables.push((sh.sampler_table, va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64));
         }
-        if tables.len() == 2 && tables[0].0 == tables[1].0 {
-            return Err(PlanError::Malformed("texture and sampler tables share a number"));
+        if (0..tables.len()).any(|i| tables[..i].iter().any(|t| t.0 == tables[i].0)) {
+            return Err(PlanError::Malformed("resource tables share a number"));
         }
         let count = tables.iter().map(|t| t.0 + 1).max().unwrap_or(0);
         if count > SRT_MAX_ENTRIES {

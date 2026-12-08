@@ -102,3 +102,30 @@ pub const TABLE: &[MtlFormat] = &[
     MtlFormat { mtl: 261, name: "X32_S8X24_UINT", hw: 0x05d002, clump: 18, bind: 0x05, rt_internal: 0x0, rt_writeback: 0x0, rt_swizzle: 0x0, block_bytes: 8, block_w: 1, block_h: 1, tib_bytes: 0, flags: 0xc, blend_fmt: 0x0, chan_bits: 32, chans: [0x200, 0x8081, 0xa180, 0x0], swz: 0xd8e, plain: true },
     MtlFormat { mtl: 262, name: "X24S8_UINT", hw: 0x05d002, clump: 20, bind: 0x05, rt_internal: 0x0, rt_writeback: 0x0, rt_swizzle: 0x0, block_bytes: 4, block_w: 1, block_h: 1, tib_bytes: 0, flags: 0xc, blend_fmt: 0x0, chan_bits: 24, chans: [0x180, 0x6081, 0x0, 0x0], swz: 0xd8e, plain: true },
 ];
+/// (enum pipe_format, Mali attribute format word) of each varying format (PanVK emit_varying_descs).
+pub const VARYING_HW: &[(u32, u32)] = &[
+    (21, 0x0a7010), // R32_FLOAT
+    (22, 0x0af010), // R32G32_FLOAT
+    (23, 0x0b7010), // R32G32B32_FLOAT
+    (24, 0x0bf000), // R32G32B32A32_FLOAT
+    (13, 0x085010), // R32_UINT
+    (14, 0x08d010), // R32G32_UINT
+    (15, 0x095010), // R32G32B32_UINT
+    (16, 0x09d000), // R32G32B32A32_UINT
+    (17, 0x0c5010), // R32_SINT
+    (18, 0x0cd010), // R32G32_SINT
+    (19, 0x0d5010), // R32G32B32_SINT
+    (20, 0x0dd000), // R32G32B32A32_SINT
+    (53, 0x0c7010), // R16_FLOAT
+    (54, 0x0cf010), // R16G16_FLOAT
+    (55, 0x0d7010), // R16G16B16_FLOAT
+    (56, 0x0df000), // R16G16B16A16_FLOAT
+    (45, 0x084010), // R16_UINT
+    (46, 0x08c010), // R16G16_UINT
+    (47, 0x094010), // R16G16B16_UINT
+    (48, 0x09c000), // R16G16B16A16_UINT
+    (49, 0x0c4010), // R16_SINT
+    (50, 0x0cc010), // R16G16_SINT
+    (51, 0x0d4010), // R16G16B16_SINT
+    (52, 0x0dc000), // R16G16B16A16_SINT
+];

@@ -3,6 +3,7 @@
 //! views, the fragment stream is checked against the FRAGMENT registers and the framebuffer
 //! descriptor bytes in the upload image are checked against the generated v14 packers.
 
+use crate::emit::VaryingAttr;
 use super::*;
 use crate::batch::{BatchBuilder, BatchView};
 use crate::csf;
@@ -100,20 +101,22 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
         0,
     )
     .unwrap();
-    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false };
-    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false };
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, varyings: Vec::new() };
+    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() };
     vec![
         (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true }),
         (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true }),
     ]
 }
 
-/// Pipelines 11-13: a vertex shader with a secondary (varying) IDVS section; the same with a fragment shader that
-/// loads varyings through descriptors (LD_VAR); a vertex shader that reads the draw sysvals.
+/// Pipelines 11-14: a vertex shader with a secondary (varying) IDVS section; the same with a fragment shader that
+/// loads varyings through descriptors (LD_VAR) at the vertex stage's offsets (13); the same with a varying the vertex
+/// stage does not write (14, refused); a vertex shader that reads the draw sysvals.
 fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let targets = pipelines()[0].1.targets.clone();
-    let fragment = |ld_var: bool| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var };
-    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false };
+    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() };
+    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, varyings };
+    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, varyings: Vec::new() };
     let mut sh = render_shader(0x1_1000, 0, 0);
     sh.fau_words = 160;
     sh.sysvals = vec![
@@ -122,12 +125,19 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         SysvalSlot { id: 5, fau_offset: 512 + 56, size: 4 },
         SysvalSlot { id: 6, fau_offset: 512 + 60, size: 4 },
     ];
-    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false };
+    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, varyings: Vec::new() };
+    // Pipeline 13: an RGBA32Float input at offset 0 and an RGBA16Float input at offset 16 (index 2).
+    let linked = vec![
+        VaryingAttr { index: 0, format: 24, offset: 0 },
+        VaryingAttr { index: 2, format: 56, offset: 16 },
+    ];
+    let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1 }];
     let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true };
     vec![
-        (11, pipe(varying.clone(), fragment(false))),
-        (12, pipe(sysvals, fragment(false))),
-        (13, pipe(varying, fragment(true))),
+        (11, pipe(varying.clone(), fragment())),
+        (12, pipe(sysvals, fragment())),
+        (13, pipe(varying.clone(), ld_var(linked))),
+        (14, pipe(varying, ld_var(unwritten))),
     ]
 }
 
@@ -205,12 +215,12 @@ impl Resolver for Mock {
     fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
         let (spd_va, texture_count) = if kind == META_PRELOAD_COLOR { (PRELOAD_COLOR_SPD, 1) } else { (PRELOAD_ZS_SPD, 2) };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() })
     }
     /// Mock multi-output colour preload: one texture per loaded output.
     fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
         let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, varyings: Vec::new() })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
@@ -782,9 +792,56 @@ fn vertex_shader_with_varyings_sets_the_secondary_flag_and_vary_size() {
 }
 
 #[test]
-fn fragment_shader_reading_varyings_through_descriptors_is_refused() {
-    let r = run(&frame(13, clear_pass(), vec![direct(3, 3)]));
-    assert!(matches!(r, Err(PlanError::Unsupported(_))), "LD_VAR needs attribute descriptors");
+fn fragment_shader_reading_varyings_through_descriptors_lowers_an_attribute_table() {
+    let e = run(&frame(13, clear_pass(), vec![direct(3, 3)])).unwrap();
+    let vt = e.stream.words();
+    // The fragment resource table's entry 0 is the attribute table (RESOURCE: address, contains, size).
+    let srt = reg64(vt, idvs_sr::FRAGMENT_SRT).unwrap();
+    let srt_at = ((srt & !0x3f) - e.upload_base) as usize;
+    let entry0 = le64(&e.upload, srt_at);
+    assert_eq!((entry0 >> 56) & 1, 1, "the attribute table contains descriptors");
+    assert_eq!(le64(&e.upload, srt_at + 8), 3 * 32, "indices 0..=2, 32 bytes each");
+    let table = ((entry0 & ((1 << 56) - 1)) - e.upload_base) as usize;
+    // Index 0: RGBA32Float at offset 0; index 1 unused; index 2: RGBA16Float at offset 16.
+    assert_eq!(&e.upload[table..table + 32], &attribute_bytes(0x0bf000, 0)[..], "index 0");
+    assert!(e.upload[table + 32..table + 64].iter().all(|b| *b == 0), "unused index stays zero");
+    assert_eq!(&e.upload[table + 64..table + 96], &attribute_bytes(0x0df000, 16)[..], "index 2");
+}
+
+/// The 32-byte attribute descriptor of a varying: VERTEX_PACKET on the hardware varying table (61) at 1024 + offset,
+/// buffer 1, the vertex stage's stride (32) and packet stride (48).
+fn attribute_bytes(format: u32, offset: i32) -> [u8; 32] {
+    let a = crate::mali_v14::Attribute {
+        attribute_type: crate::mali_v14::enums::attribute_type::VERTEX_PACKET,
+        format,
+        table: 61,
+        frequency: crate::mali_v14::enums::attribute_frequency::VERTEX,
+        offset: 1024 + offset,
+        buffer_index: 1,
+        attribute_stride: 32,
+        packet_stride: 48,
+        ..Default::default()
+    };
+    let mut w = [0u32; 8];
+    a.pack_into(&mut w).unwrap();
+    let mut out = [0u8; 32];
+    for (k, v) in w.iter().enumerate() {
+        out[4 * k..4 * k + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+#[test]
+fn fragment_varying_the_vertex_stage_does_not_write_is_refused() {
+    let r = run(&frame(14, clear_pass(), vec![direct(3, 3)]));
+    assert!(matches!(r, Err(PlanError::Unsupported(_))), "an LD_VAR input without a vertex offset is not lowered");
+}
+
+#[test]
+fn varying_formats_map_to_their_mali_attribute_words() {
+    assert_eq!(formats::varying_hw(24), Some(0x0bf000), "R32G32B32A32_FLOAT");
+    assert_eq!(formats::varying_hw(56), Some(0x0df000), "R16G16B16A16_FLOAT");
+    assert_eq!(formats::varying_hw(0), None, "PIPE_FORMAT_NONE has no varying word");
 }
 
 #[test]

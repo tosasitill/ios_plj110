@@ -583,6 +583,14 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
                                                      ? pan_varying_layout_find_slot(&fs_link_layout, sl.location)
                                                      : nullptr;
                     v.offset = lk ? lk->offset : -1;
+                    if (lk) {
+                        // The FS reads the varying in the VS's memory format: the FS base type with the VS bit size
+                        // and component count (PanVK panvk_vX_cmd_draw.c emit_varying_descs, pan_varying_format).
+                        const nir_alu_type mem_type = static_cast<nir_alu_type>(
+                            nir_alu_type_get_base_type(static_cast<nir_alu_type>(sl.alu_type)) |
+                            nir_alu_type_get_type_size(static_cast<nir_alu_type>(lk->alu_type)));
+                        v.format = pan_varying_format(mem_type, lk->ncomps);
+                    }
                 }
                 if (entry.stage == AirStage::Fragment) {
                     auto it = res.meta.input_interp_by_slot.find(sl.location);
