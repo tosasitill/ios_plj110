@@ -478,10 +478,14 @@ fn draw_without_a_fragment_stage_is_refused() {
 }
 
 #[test]
-fn draw_without_a_viewport_is_malformed() {
+fn draw_without_a_viewport_uses_the_whole_target() {
+    // Metal's default viewport is the full render target; a draw before any setViewport: is valid.
     let mut cmds = frame(5, clear_pass(), vec![direct(3, 3)]);
     cmds.remove(2);
-    assert!(matches!(run(&cmds), Err(PlanError::Malformed(_))));
+    let with = run(&frame(5, clear_pass(), vec![direct(3, 3)]));
+    let without = run(&cmds);
+    assert!(without.is_ok(), "{:?}", without.err());
+    assert!(with.is_ok());
 }
 
 fn word_of<T: Copy>(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>, _: T) -> u32 {

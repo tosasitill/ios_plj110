@@ -52,7 +52,7 @@ storageMode	nativemetal	real	P2	yes	unverified
 hazardTrackingMode	nativemetal	real	P2	yes	unverified	
 resourceOptions	nativemetal	real	P2	yes	unverified	
 unfilteredResourceOptions	nativemetal	real	P2	no	unverified	
-protectionOptions	nativemetal	real	P2	no	unverified	
+protectionOptions	nativemetal	real	P2	yes	unverified	
 heap	nativemetal	real	P2	yes	unverified	
 heapOffset	nativemetal	real	P2	yes	unverified	
 _currentPurgeGen	nativemetal	real	P2	no	unverified	
@@ -92,6 +92,7 @@ newRemoteTextureViewForDevice:	nativemetal	real	P2	yes	unverified
 newSharedTextureHandle	nativemetal	real	P2	yes	unverified	
 remoteStorageTexture	x9-only	real	P2	yes	unverified	
 x9nmv2_cpuSlice:level:region:rowBytes:base:	x9-only	real	P2	yes	unverified	
+setProtectionOptions:	x9-only	real	P2	yes	unverified	
 x9nmv2_resourceID	x9-only	real	P2	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
 methodSignatureForSelector:	x9-only	real	P2	yes	unverified	

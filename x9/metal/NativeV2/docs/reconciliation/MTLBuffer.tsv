@@ -12,7 +12,7 @@ storageMode	nativemetal	real	P2	yes	unverified
 hazardTrackingMode	nativemetal	real	P2	yes	unverified	
 resourceOptions	nativemetal	real	P2	yes	unverified	
 unfilteredResourceOptions	nativemetal	real	P2	no	unverified	
-protectionOptions	nativemetal	real	P2	no	unverified	
+protectionOptions	nativemetal	real	P2	yes	unverified	
 resourceIndex	nativemetal	real	P2	no	unverified	
 sparseBufferTier	nativemetal	honest-no	P2	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 iosurface	nativemetal	real	P2	no	unverified	
@@ -43,7 +43,7 @@ responsibleProcess	nativemetal	real	P2	no	unverified
 setResponsibleProcess:	nativemetal	real	P2	no	unverified	
 setOwnerWithIdentity:	nativemetal	real	P2	no	unverified	
 didModifyRange:	nativemetal	real	P2	yes	unverified	
-newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:	nativemetal	real	P2	no	unverified	
+newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:	nativemetal	real	P2	yes	unverified	
 newTiledTextureWithDescriptor:offset:bytesPerRow:	nativemetal	real	P2	no	unverified	
 newTextureWithDescriptor:offset:bytesPerRow:	nativemetal	real	P2	yes	unverified	
 dealloc	nativemetal	real	P2	yes	unverified	
@@ -51,6 +51,7 @@ newRemoteBufferViewForDevice:	nativemetal	real	P2	yes	unverified
 newTensorWithDescriptor:offset:error:	nativemetal	honest-no	P2	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 x9nmv2_didModifyRange:	x9-only	real	P2	yes	unverified	
 remoteStorageBuffer	x9-only	real	P2	yes	unverified	
+setProtectionOptions:	x9-only	real	P2	yes	unverified	
 x9nmv2_resourceID	x9-only	real	P2	yes	unverified	
 isShareable	x9-only	real	P2	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P2	yes	unverified	

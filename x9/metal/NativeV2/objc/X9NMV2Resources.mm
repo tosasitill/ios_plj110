@@ -27,6 +27,9 @@ static inline MTLHazardTrackingMode x9nmv2_hazard(MTLResourceOptions o) { return
 // Resource base.
 
 @implementation X9NMV2Resource
+// Resource SPI (509: fallback zero on a texture): no protected-content path, nothing is protected.
+- (NSUInteger)protectionOptions { return 0; }
+- (void)setProtectionOptions:(NSUInteger)o {}
 // The resource whose memory backs this object: itself, its buffer/parent/heap allocation, or the
 // IOSurface root / shadow its plane lives in. 0 for memoryless.
 - (uint64_t)x9nmv2_resourceID { return _info.id; }
@@ -117,6 +120,11 @@ static void x9nmv2_adopt(X9NMV2Resource *r, id device, const X9nmResourceInfo &i
     if (d && id_) x9nm_resource_did_modify(d, id_, range.location, range.length);
 }
 - (uint64_t)gpuAddress { return _gpuVA; }
+// _MTLBuffer SPI (509: fallback zero): a linear texture over the buffer; 2D only, as the public call.
+- (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow
+                                  bytesPerImage:(NSUInteger)bytesPerImage {
+    return [self newTextureWithDescriptor:desc offset:offset bytesPerRow:bytesPerRow];
+}
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bytesPerRow {
     if (offset % 64 || bytesPerRow % 64 || desc.mipmapLevelCount != 1 || desc.sampleCount != 1) {
         x9nmv2_log("buffer texture refused: offset=%lu bytesPerRow=%lu (64 B alignment, single level)", (unsigned long)offset, (unsigned long)bytesPerRow);

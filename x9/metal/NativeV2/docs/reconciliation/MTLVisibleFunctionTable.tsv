@@ -6,13 +6,14 @@ storageMode	nativemetal	holder	P6	yes	unverified	holder + real table writes
 hazardTrackingMode	nativemetal	holder	P6	yes	unverified	holder + real table writes
 resourceOptions	nativemetal	holder	P6	yes	unverified	holder + real table writes
 unfilteredResourceOptions	nativemetal	holder	P6	no	unverified	holder + real table writes
-protectionOptions	nativemetal	holder	P6	no	unverified	holder + real table writes
+protectionOptions	nativemetal	holder	P6	yes	unverified	holder + real table writes
 allocationID	nativemetal	holder	P6	no	unverified	holder + real table writes
 gpuResourceID	nativemetal	holder	P6	yes	unverified	holder + real table writes
 allocatedSize	nativemetal	holder	P6	yes	unverified	holder + real table writes
 setFunction:atIndex:	nativemetal	holder	P6	yes	unverified	holder + real table writes
 setFunctions:withRange:	nativemetal	holder	P6	yes	unverified	holder + real table writes
 x9nmv2_tableBuffer	x9-only	holder	P6	yes	unverified	holder + real table writes
+setProtectionOptions:	x9-only	holder	P6	yes	unverified	holder + real table writes
 x9nmv2_resourceID	x9-only	holder	P6	yes	unverified	holder + real table writes
 dealloc	x9-only	holder	P6	yes	unverified	holder + real table writes
 heap	x9-only	holder	P6	yes	unverified	holder + real table writes

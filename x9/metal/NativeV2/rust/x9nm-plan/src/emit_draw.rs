@@ -59,6 +59,11 @@ pub(super) mod sysval {
     pub const BASE_VERTEX: u32 = 4;
     pub const BASE_INSTANCE: u32 = 5;
     pub const IS_INDEXED_DRAW: u32 = 6;
+    pub const VIEWPORT_SCALE: u32 = 7;
+    pub const VIEWPORT_OFFSET: u32 = 8;
+    pub const NOPERSPECTIVE_MASK: u32 = 9;
+    pub const CORE_MAX_ID: u32 = 10;
+    pub const RT_CONVERSION: u32 = 11;
 }
 
 /// Values of the vertex-stage draw sysvals. Direct draws know them at record time; indirect draws store the
@@ -69,6 +74,17 @@ pub(super) struct DrawVals {
     pub base_vertex: u32,
     pub base_instance: u32,
     pub indexed: bool,
+    /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits (PanVK: scale = (w/2, h/2, far-near), offset = (x+w/2, y+h/2, near)).
+    pub vp_scale: [u32; 3],
+    pub vp_offset: [u32; 3],
+}
+
+impl DrawVals {
+    pub(super) fn with_viewport(mut self, v: &dr::ViewportState) -> Self {
+        self.vp_scale = [v.width * 0.5, v.height * 0.5, v.zfar - v.znear].map(f32::to_bits);
+        self.vp_offset = [v.x + v.width * 0.5, v.y + v.height * 0.5, v.znear].map(f32::to_bits);
+        self
+    }
 }
 
 /// The sysvals a render stage reads as (id, FAU byte offset). The vertex stage reads only the draw sysvals;
@@ -78,7 +94,14 @@ fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, 
     for s in &sh.sysvals {
         match s.id {
             sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW if vertex => {}
-            _ => return Err(PlanError::Unsupported("render shader system value is not lowered (only the draw sysvals of the vertex stage)")),
+            // 509: QuartzCore render shaders read the viewport transform; filled per draw for either stage.
+            sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
+            sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
+            sysval::RT_CONVERSION => return Err(PlanError::Unsupported("render shader system value RT_CONVERSION (tile-buffer read) is not lowered")),
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW => {
+                return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
+            }
+            _ => return Err(PlanError::Unsupported("compute system value in a render shader is not lowered")),
         }
         out.push((s.id, s.fau_offset as usize));
     }
@@ -285,10 +308,18 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let sysvals = stage_sysvals(sh, s == VERTEX)?;
         let mut fau = bind_fau(&self.rbind[s], sh);
         for (id, at) in sysvals {
-            if at + 4 > fau.len() {
+            let words: Vec<u32> = match id {
+                sysval::VIEWPORT_SCALE => vals.vp_scale.to_vec(),
+                sysval::VIEWPORT_OFFSET => vals.vp_offset.to_vec(),
+                sysval::NOPERSPECTIVE_MASK => vec![0],
+                _ => vec![draw_value(id, vals)],
+            };
+            if at + 4 * words.len() > fau.len() {
                 return Err(PlanError::Malformed("render sysval outside the FAU block"));
             }
-            put_u32(&mut fau, at, draw_value(id, vals));
+            for (i, w) in words.iter().enumerate() {
+                put_u32(&mut fau, at + 4 * i, *w);
+            }
         }
         if let Some(b) = blend {
             write_blend_fau(&mut fau, b)?;
@@ -385,9 +416,17 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if !pipe.rasterization_enabled {
             return Err(PlanError::Unsupported("rasterization-disabled draw (no fragment job) is not lowered"));
         }
-        let vp = self.viewport.ok_or(PlanError::Malformed("draw without a viewport"))?;
         self.pass_draw_state()?;
         let pd = self.pass_draw.as_ref().ok_or(PlanError::Malformed("pass draw state"))?;
+        // Metal's default viewport is the whole render target (509: chronod drew without setViewport:).
+        let vp = self.viewport.unwrap_or(dr::ViewportState {
+            x: 0.0,
+            y: 0.0,
+            width: pd.pin.width as f32,
+            height: pd.pin.height as f32,
+            znear: 0.0,
+            zfar: 1.0,
+        });
         // The pipeline's sample count is the pass's (Metal validation); the pass's count is lowered by render::sample_pattern_of.
         let sc = pd.pin.sample_count;
         if pipe.sample_count.max(1) != sc {
@@ -429,7 +468,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 vertex_count,
                 vertex_start,
                 instance_count,
-                DrawVals { first_vertex: vertex_start, base_vertex: 0, base_instance, indexed: false },
+                DrawVals { first_vertex: vertex_start, base_vertex: 0, base_instance, indexed: false, ..Default::default() },
             ),
             Call::Indexed { index, index_type: metal_index, index_offset, index_count, instance_count, base_vertex, base_instance } => {
                 let (mali, bytes) = dr::index_type(metal_index)?;
@@ -449,7 +488,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                     index_count,
                     base_vertex as u32,
                     instance_count,
-                    DrawVals { first_vertex: base_vertex as u32, base_vertex: base_vertex as u32, base_instance, indexed: true },
+                    DrawVals { first_vertex: base_vertex as u32, base_vertex: base_vertex as u32, base_instance, indexed: true, ..Default::default() },
                 )
             }
             Call::Indirect { index, args, args_offset } => {
@@ -491,14 +530,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             index_offset = 0;
             index_count = edges.len() as u32;
             vertex_offset = base;
-            vals = DrawVals { first_vertex: base, base_vertex: base, base_instance: vals.base_instance, indexed: true };
+            vals = DrawVals { first_vertex: base, base_vertex: base, base_instance: vals.base_instance, indexed: true, ..Default::default() };
             draw_prim = dr::prim::LINE;
         }
 
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
         let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
-        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals, None, None)?;
+        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
         // Blend descriptors: one per colour slot of the pass (null slots are off).
         let rt_count = colors.len().max(1);
@@ -519,9 +558,12 @@ impl<'a, R: Resolver> Lower<'a, R> {
             consts: self.blend_color.map(|c| (c as f32).to_bits()),
             descs: (0..rt_count).map(|i| bds_va + 16 * i as u64).collect(),
         });
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default(), attr, fs_blend.as_ref())?;
+        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, DrawVals::default().with_viewport(&vp), attr, fs_blend.as_ref())?;
         let runtime: Vec<(u32, usize)> = if indirect.is_some() {
-            stage_sysvals(&pipe.vertex.sh, true)?.into_iter().filter(|(id, _)| *id != sysval::IS_INDEXED_DRAW).collect()
+            stage_sysvals(&pipe.vertex.sh, true)?
+                .into_iter()
+                .filter(|(id, _)| matches!(*id, sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE))
+                .collect()
         } else {
             Vec::new()
         };
