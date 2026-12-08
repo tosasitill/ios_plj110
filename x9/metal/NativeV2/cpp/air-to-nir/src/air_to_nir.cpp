@@ -653,6 +653,9 @@ private:
     std::map<std::pair<const AirModule *, uint32_t>, PointerRef> const_global_ptrs_;
     std::map<std::pair<uint64_t, uint64_t>, uint32_t> inline_sampler_slot_by_raw_;
     std::unordered_map<const nir_variable *, std::vector<uint32_t>> const_global_shadow_;
+    // Constant global temp -> its initializer (1-based value id): pointer leaves (inline sampler
+    // tables) are not representable in the word shadow and are resolved from the initializer.
+    std::unordered_map<const nir_variable *, std::pair<uint32_t, uint32_t>> const_global_init_;
     std::unordered_map<const nir_variable *, std::unordered_map<uint64_t, LocalPtrSlot>> local_alloca_ptrs_;
     std::unordered_map<const nir_variable *, std::vector<uint64_t>> local_alloca_ptr_offsets_;
     std::unordered_set<const AirModule *> initialized_mods_;
@@ -1314,6 +1317,11 @@ private:
     }
 
     nir_def *make_sampler_bindless_handle(const PointerRef &p) {
+        // A sampler chosen at run time from a constant table of inline samplers (lower_load of a
+        // pointer out of ConstGlobalData builds a Selected tree of InlineSampler refs).
+        if (p.kind == PtrKind::Selected && p.sel_cond && p.sel_true && p.sel_false) {
+            return nir_bcsel(&b_, p.sel_cond, make_sampler_bindless_handle(*p.sel_true), make_sampler_bindless_handle(*p.sel_false));
+        }
         if (p.kind == PtrKind::GlobalAddr) {
             return target_build_dynamic_resource_handle(target_, &b_, ResClass::Sampler,
                                                         nir_u2u32(&b_, effective_global_va(p)));
@@ -2394,8 +2402,28 @@ private:
             }
         }
         const_global_shadow_[var] = std::move(words);
+        const_global_init_[var] = {gv.init_val_id, gv.value_type_id};
         const_global_ptrs_[gkey] = pr;
         return pr;
+    }
+
+    // Pointer-typed leaves of a constant initializer: (byte offset, value id), e.g. the entries of
+    // a constexpr sampler table (references to the sampler globals).
+    void collect_const_ptr_leaves(uint32_t val_id, uint32_t tid, uint32_t base,
+                                  std::vector<std::pair<uint64_t, uint32_t>> &out, int depth) const {
+        if (depth > 8 || tid >= cur_mod_->types.size()) return;
+        const AirType &t = cur_mod_->types[tid];
+        if (t.kind == TypeKind::Pointer) { out.push_back({base, val_id}); return; }
+        const AirConstant *c = cur_mod_->lookup_constant(nullptr, val_id);
+        if (!c || c->kind != ValueKind::ConstAggregate) return;
+        if (t.kind == TypeKind::Struct) {
+            for (size_t i = 0; i < c->elems.size() && i < t.fields.size(); ++i)
+                collect_const_ptr_leaves(c->elems[i], t.fields[i], base + cur_mod_->struct_field_offset(tid, static_cast<uint32_t>(i)), out, depth + 1);
+        } else if (t.kind == TypeKind::Array || t.kind == TypeKind::Vector) {
+            const uint32_t esz = cur_mod_->type_size_bytes(t.elem_type);
+            for (size_t i = 0; i < c->elems.size(); ++i)
+                collect_const_ptr_leaves(c->elems[i], t.elem_type, base + static_cast<uint32_t>(i) * esz, out, depth + 1);
+        }
     }
 
     void flatten_const_to_words(const AirConstant &c, std::vector<uint32_t> &words, uint32_t byte_off) const {
@@ -2827,6 +2855,43 @@ private:
         if (ptr.kind == PtrKind::FuncConstGlobal) {
             out.ssa = load_func_constant(ptr.fc_index, res_tid, ptr.byte_offset);
             return true;
+        }
+        if (ptr.kind == PtrKind::ConstGlobalData && ptr.local_var && cur_fn_ &&
+            res_tid < cur_mod_->types.size() && cur_mod_->types[res_tid].kind == TypeKind::Pointer) {
+            // 504/505: QuartzCore fixed_frag_lph_cph and CoreMedia fragmentTransformYYYY index a constant
+            // table of constexpr (inline) samplers. Resolve every pointer leaf of the initializer and pick
+            // by byte offset: constant -> that leaf, dynamic -> a select tree.
+            auto git = const_global_init_.find(ptr.local_var);
+            if (git != const_global_init_.end() && git->second.first > 0) {
+                std::vector<std::pair<uint64_t, uint32_t>> leaves;
+                collect_const_ptr_leaves(git->second.first - 1u, git->second.second, 0u, leaves, 0);
+                const uint32_t ptid = cur_mod_->types[res_tid].elem_type;
+                std::vector<std::pair<uint64_t, PointerRef>> cands;
+                for (const auto &lf : leaves) {
+                    AirVal lv = get_val(*cur_fn_, empty_map_, lf.second);
+                    if (lv.is_ptr) cands.push_back({lf.first, lv.ptr});
+                }
+                if (!cands.empty()) {
+                    std::sort(cands.begin(), cands.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                    nir_def *off = ptr.byte_offset ? ptr.byte_offset : nir_imm_int(&b_, 0);
+                    uint64_t bo = 0;
+                    out.is_ptr = true;
+                    if (eval_const_u64(off, bo)) {
+                        for (const auto &cd : cands) if (cd.first == bo) { out.ptr = cd.second; return true; }
+                        out = make_zero_val(res_tid);
+                        if (out.is_ptr) out.ptr.is_null_or_dead_const = true;
+                        return true;
+                    }
+                    auto tree = [&](auto &self, size_t lo, size_t hi) -> PointerRef {
+                        if (lo + 1u >= hi) return cands[lo].second;
+                        const size_t mid = lo + (hi - lo) / 2u;
+                        nir_def *cond = nir_ult(&b_, off, nir_imm_intN_t(&b_, cands[mid].first, off->bit_size));
+                        return combine_selected_ptrs(cond, self(self, lo, mid), self(self, mid, hi), ptid);
+                    };
+                    out.ptr = tree(tree, 0u, cands.size());
+                    return true;
+                }
+            }
         }
         if (ptr.kind == PtrKind::LocalAlloca && ptr.local_var &&
             res_tid < cur_mod_->types.size() && cur_mod_->types[res_tid].kind == TypeKind::Pointer) {
