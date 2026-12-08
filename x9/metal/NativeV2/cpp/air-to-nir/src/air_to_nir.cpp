@@ -1312,7 +1312,19 @@ private:
             return target_build_dynamic_resource_handle(target_, &b_, ResClass::Texture,
                                                         nir_u2u32(&b_, effective_global_va(p)));
         }
-        if (!check_res_slot(ResClass::Texture, p.desc_slot)) return nir_imm_int(&b_, 0);
+        if (target_resource_handle(target_, ResClass::Texture, p.desc_slot) == UINT32_MAX &&
+            (p.kind == PtrKind::Invalid || p.is_null_tex || p.is_null_or_dead_const)) {
+            // 507: a null texture leaf (function-constant-disabled input) reached sampling with no
+            // slot. Metal leaves a null-texture read undefined (Apple GPUs return zero); any table
+            // entry is a valid handle, and the null guards above keep its result unused.
+            return target_build_resource_handle(target_, &b_, ResClass::Texture, slots::kTextureBase);
+        }
+        if (target_resource_handle(target_, ResClass::Texture, p.desc_slot) == UINT32_MAX) {
+            fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, std::string("texture slot ") + std::to_string(p.desc_slot) + " unmapped (ptr=" +
+                 ptr_kind_name(p.kind) + " metal_index=" + std::to_string(p.metal_index) + " null=" + std::to_string(p.is_null_tex) +
+                 " dead=" + std::to_string(p.is_null_or_dead_const) + " dim=" + std::to_string(p.tex_dim) + ")");
+            return nir_imm_int(&b_, 0);
+        }
         return target_build_resource_handle(target_, &b_, ResClass::Texture, p.desc_slot);
     }
 
@@ -1326,7 +1338,15 @@ private:
             return target_build_dynamic_resource_handle(target_, &b_, ResClass::Sampler,
                                                         nir_u2u32(&b_, effective_global_va(p)));
         }
-        if (!check_res_slot(ResClass::Sampler, p.desc_slot)) return nir_imm_int(&b_, 0);
+        if (target_resource_handle(target_, ResClass::Sampler, p.desc_slot) == UINT32_MAX &&
+            (p.kind == PtrKind::Invalid || p.is_null_or_dead_const)) {
+            return target_build_resource_handle(target_, &b_, ResClass::Sampler, slots::kSamplerBase);
+        }
+        if (target_resource_handle(target_, ResClass::Sampler, p.desc_slot) == UINT32_MAX) {
+            fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, std::string("sampler slot ") + std::to_string(p.desc_slot) + " unmapped (ptr=" +
+                 ptr_kind_name(p.kind) + " metal_index=" + std::to_string(p.metal_index) + ")");
+            return nir_imm_int(&b_, 0);
+        }
         return target_build_resource_handle(target_, &b_, ResClass::Sampler, p.desc_slot);
     }
 
