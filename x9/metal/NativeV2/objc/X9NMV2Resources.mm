@@ -110,7 +110,8 @@ static void x9nmv2_adopt(X9NMV2Resource *r, id device, const X9nmResourceInfo &i
 }
 - (NSUInteger)length { return (NSUInteger)_length; }
 - (void *)contents { return _cpu; }
-- (void)didModifyRange:(NSRange)range {
+- (void)didModifyRange:(NSRange)range { [self x9nmv2_didModifyRange:range]; }
+- (void)x9nmv2_didModifyRange:(NSRange)range {
     X9nmDevice *d = x9nmv2_dev(_device);
     uint64_t id_ = [self x9nmv2_resourceID];
     if (d && id_) x9nm_resource_did_modify(d, id_, range.location, range.length);
@@ -697,7 +698,7 @@ static uint64_t x9nmv2_allocation_id(id a) {
     s->_device = (id<MTLDevice>)self;
     s->_members = [NSMutableSet set];
     if ([desc respondsToSelector:@selector(label)]) s.label = [desc label];
-    if ([desc respondsToSelector:@selector(initialCapacity)]) s->_initialCapacity = [desc initialCapacity];
+    if ([desc respondsToSelector:@selector(initialCapacity)]) s->_initialCapacity = [[desc valueForKey:@"initialCapacity"] unsignedIntegerValue]; // selector absent from the iOS 16 SDK
     return s;
 }
 - (id<MTLTexture>)newSharedTextureWithDescriptor:(MTLTextureDescriptor *)desc { return nil; } // cross-process textures: honest nil

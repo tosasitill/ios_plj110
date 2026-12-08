@@ -254,7 +254,7 @@ extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_struct(id device,
         return false;
     }
     memcpy(_base + off, &word, sizeof word);
-    [_buffer didModifyRange:NSMakeRange(_offset + off, sizeof word)];   // range-level clean at the next commit
+    [_buffer x9nmv2_didModifyRange:NSMakeRange(_offset + off, sizeof word)];   // range-level clean at the next commit
     ++g_ox_arg_writes;
     return true;
 }
@@ -301,7 +301,7 @@ extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_struct(id device,
         return NULL;
     }
     // The caller writes after this returns; the dirty range is cleaned at the next commit.
-    [_buffer didModifyRange:NSMakeRange(_offset + s->offset, s->size)];
+    [_buffer x9nmv2_didModifyRange:NSMakeRange(_offset + s->offset, s->size)];
     return _base + s->offset;
 }
 

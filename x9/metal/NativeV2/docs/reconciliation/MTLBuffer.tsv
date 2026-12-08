@@ -49,6 +49,7 @@ newTextureWithDescriptor:offset:bytesPerRow:	nativemetal	real	P2	yes	unverified
 dealloc	nativemetal	real	P2	yes	unverified	
 newRemoteBufferViewForDevice:	nativemetal	real	P2	yes	unverified	
 newTensorWithDescriptor:offset:error:	nativemetal	honest-no	P2	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+x9nmv2_didModifyRange:	x9-only	real	P2	yes	unverified	
 remoteStorageBuffer	x9-only	real	P2	yes	unverified	
 x9nmv2_resourceID	x9-only	real	P2	yes	unverified	
 isShareable	x9-only	real	P2	yes	unverified	

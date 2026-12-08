@@ -240,7 +240,7 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
     if (!told.exchange(true)) x9nmv2_log("MTLFunction.vertexAttributes: no stage-input listing in the compiler ABI yet (nil)");
     return nil;
 }
-- (NSArray<MTLAttribute *> *)stageInputAttributes { return [self vertexAttributes]; }
+- (NSArray<MTLAttribute *> *)stageInputAttributes { return (NSArray<MTLAttribute *> *)[self vertexAttributes]; }
 - (NSDictionary<NSString *, MTLFunctionConstant *> *)functionConstantsDictionary {
     @synchronized(self) {
         if (!_constantsDictionary) {

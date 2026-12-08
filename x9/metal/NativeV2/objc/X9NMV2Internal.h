@@ -119,6 +119,8 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
 @end
 
 @interface X9NMV2Buffer : X9NMV2Resource <MTLBuffer>
+// -didModifyRange: is macOS-only in the iOS SDK; internal callers use this name.
+- (void)x9nmv2_didModifyRange:(NSRange)range;
 @end
 
 @interface X9NMV2Texture : X9NMV2Resource <MTLTexture> {

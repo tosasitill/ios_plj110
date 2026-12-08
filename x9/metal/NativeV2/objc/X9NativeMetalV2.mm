@@ -23,6 +23,10 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
+// MTLCommandBufferErrorDeviceRemoved (11) is marked unavailable in the iOS SDK; use the raw value.
+#define X9NMV2_CB_ERR_DEVICE_REMOVED ((MTLCommandBufferError)11)
+extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
+
 
 // ---------------------------------------------------------------------------------------------
 // Logging: one console line per event, prefix "X9 NMV2:" (grep target for on-device acceptance).
@@ -403,7 +407,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     int32_t r = x9nmv2_cb_commit(self, batch, &_fence); // OE: recorded work -> x9nm_batch_commit_recorded
     if (r != X9NM_OK) {
         ++g_failed;
-        NSError *err = x9nmv2_cb_error(r == X9NM_ERR_LOST ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal, x9nmv2_last_error(st));
+        NSError *err = x9nmv2_cb_error(r == X9NM_ERR_LOST ? X9NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal, x9nmv2_last_error(st));
         x9nmv2_log("commit failed r=%d %s", r, err.localizedDescription.UTF8String);
         dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
         return;
@@ -431,7 +435,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
             ++g_failed;
             MTLCommandBufferError code = w == X9NM_ERR_TIMEOUT ? MTLCommandBufferErrorTimeout
                 : w == X9NM_ERR_FAULT ? MTLCommandBufferErrorPageFault
-                : w == X9NM_ERR_LOST ? MTLCommandBufferErrorDeviceRemoved : MTLCommandBufferErrorInternal;
+                : w == X9NM_ERR_LOST ? X9NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal;
             err = x9nmv2_cb_error(code, x9nmv2_last_error(st));
             x9nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
         } else {
@@ -494,7 +498,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 - (BOOL)isHeadless { return NO; }
 - (BOOL)isRemovable { return NO; }
 - (BOOL)hasUnifiedMemory { return YES; }
-- (MTLDeviceLocation)location { return MTLDeviceLocationBuiltIn; }
+- (NSUInteger)location { return 0; } // MTLDeviceLocationBuiltIn (type is macOS-only in the iOS SDK)
 - (NSUInteger)locationNumber { return 0; }
 - (uint64_t)maxTransferRate { return 0; }
 - (uint64_t)peerGroupID { return 0; }
@@ -665,7 +669,6 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     x9nmv2_resources_attach(obj);
     x9nmv2_compiler_attach(obj); // OE: X9nmCompiler + X9nmCache, meta-shader provider
     device = obj;
-    extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ x9nmv2_selftest((id<MTLDevice>)obj); });
     x9nmv2_log("device published gpu_id=0x%llx cores=%u kernel_abi=%u x9nm_abi=%u fence_timeout_ms=%llu",
                (unsigned long long)st->_info.gpu_id, st->_info.shader_cores, st->_info.kernel_abi,

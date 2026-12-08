@@ -83,7 +83,7 @@ extern "C" id<MTLFunctionHandle> x9nmv2_function_handle(id device, id<MTLFunctio
     std::lock_guard<std::mutex> g(_lock);
     memcpy(_cpu + index * sizeof word, &word, sizeof word);
     _handles[index] = function ? (id)function : (id)[NSNull null];
-    [_entries didModifyRange:NSMakeRange(index * sizeof word, sizeof word)];
+    [_entries x9nmv2_didModifyRange:NSMakeRange(index * sizeof word, sizeof word)];
     ++g_ox_table_writes;
 }
 - (void)setFunctions:(const id<MTLFunctionHandle> __nullable [])functions withRange:(NSRange)range {
@@ -102,7 +102,7 @@ extern "C" id<MTLVisibleFunctionTable> x9nmv2_visible_function_table(id device, 
     }
     X9NMV2Buffer *b = (X9NMV2Buffer *)buf;
     memset(b->_cpu, 0, (size_t)b->_length);
-    [b didModifyRange:NSMakeRange(0, (NSUInteger)b->_length)];
+    [b x9nmv2_didModifyRange:NSMakeRange(0, (NSUInteger)b->_length)];
     X9NMV2VisibleFunctionTable *t = [X9NMV2VisibleFunctionTable new];
     t->_device = device;
     t->_id = 0;                 // memory owned by the entry buffer (released with it)
