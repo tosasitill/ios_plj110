@@ -40,5 +40,7 @@ newArgumentEncoderWithBufferIndex:	nativemetal	real	P3	no	unverified
 newArgumentEncoderWithBufferIndex:reflection:	nativemetal	real	P3	no	unverified	
 description	x9-only	real	P3	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P3	yes	unverified	
+forwardInvocation:	x9-only	real	P3	yes	unverified	
 label	x9-only	real	P3	yes	unverified	
 setLabel:	x9-only	real	P3	yes	unverified	

@@ -5,5 +5,7 @@ functionType	nativemetal	holder	P6	yes	unverified	holder
 name	nativemetal	holder	P6	yes	unverified	holder
 gpuResourceID	nativemetal	holder	P6	yes	unverified	holder
 resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder
+methodSignatureForSelector:	x9-only	holder	P6	yes	unverified	holder
+forwardInvocation:	x9-only	holder	P6	yes	unverified	holder
 label	x9-only	holder	P6	yes	unverified	holder
 setLabel:	x9-only	holder	P6	yes	unverified	holder

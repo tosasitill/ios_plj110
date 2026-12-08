@@ -54,5 +54,7 @@ remoteStorageBuffer	x9-only	real	P2	yes	unverified
 x9nmv2_resourceID	x9-only	real	P2	yes	unverified	
 isShareable	x9-only	real	P2	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P2	yes	unverified	
+forwardInvocation:	x9-only	real	P2	yes	unverified	
 label	x9-only	real	P2	yes	unverified	
 setLabel:	x9-only	real	P2	yes	unverified	

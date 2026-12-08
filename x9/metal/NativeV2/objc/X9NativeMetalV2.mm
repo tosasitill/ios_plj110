@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+#include <string>
 
 // MTLCommandBufferErrorDeviceRemoved (11) is marked unavailable in the iOS SDK; use the raw value.
 #define X9NMV2_CB_ERR_DEVICE_REMOVED ((MTLCommandBufferError)11)
@@ -87,6 +88,69 @@ extern "C" NSString *x9nmv2_last_error(X9NMV2State *st) {
 
 
 // ---------------------------------------------------------------------------------------------
+// Unimplemented-selector fallback (device and every X9NMV2Object). A real message send to a
+// selector nobody implements used to raise NSInvalidArgumentException and kill the client
+// (498: backboardd died on -featureProfile at every launch). Now the send returns zero/nil and
+// is logged once per class+selector as "fallback zero", so one boot lists every missing method.
+// respondsToSelector: is unchanged (no method is installed), so feature probes still see NO.
+
+static const char *x9nmv2_protocol_types(Protocol *p, SEL sel, int depth) {
+    if (!p || depth > 8) return NULL;
+    for (int req = 1; req >= 0; --req) {
+        struct objc_method_description d = protocol_getMethodDescription(p, sel, req, YES);
+        if (d.types) return d.types;
+    }
+    unsigned n = 0;
+    Protocol * __unsafe_unretained *list = protocol_copyProtocolList(p, &n);
+    const char *t = NULL;
+    for (unsigned i = 0; i < n && !t; ++i) t = x9nmv2_protocol_types(list[i], sel, depth + 1);
+    free(list);
+    return t;
+}
+
+extern "C" NSMethodSignature *x9nmv2_fallback_signature(id self, SEL sel) {
+    Class cls = object_getClass(self);
+    if (Method m = class_getInstanceMethod(cls, sel)) return [NSMethodSignature signatureWithObjCTypes:method_getTypeEncoding(m)];
+    const char *types = NULL;
+    for (Class c = cls; c && !types; c = class_getSuperclass(c)) {
+        unsigned n = 0;
+        Protocol * __unsafe_unretained *list = class_copyProtocolList(c, &n);
+        for (unsigned i = 0; i < n && !types; ++i) types = x9nmv2_protocol_types(list[i], sel, 0);
+        free(list);
+    }
+    if (!types && ![NSStringFromSelector(sel) hasPrefix:@"_forward"]) {
+        // Private selector outside every protocol: object return, one pointer-sized argument per ':'.
+        std::string t = "@@:";
+        for (const char *s = sel_getName(sel); *s; ++s) if (*s == ':') t += "@";
+        return [NSMethodSignature signatureWithObjCTypes:t.c_str()];
+    }
+    return types ? [NSMethodSignature signatureWithObjCTypes:types] : nil;
+}
+
+static std::atomic<uint64_t> g_fallback_sends{0};
+extern "C" void x9nmv2_fallback_forward(id self, NSInvocation *inv) {
+    static std::mutex lock;
+    static NSMutableSet<NSString *> *told;
+    SEL sel = inv.selector;
+    ++g_fallback_sends;
+    {
+        std::lock_guard<std::mutex> g(lock);
+        if (!told) told = [NSMutableSet set];
+        NSString *key = [NSString stringWithFormat:@"%s %s", class_getName(object_getClass(self)), sel_getName(sel)];
+        if (![told containsObject:key]) {
+            [told addObject:key];
+            x9nmv2_log("fallback zero class=%s selector=%s ret=%s total=%llu", class_getName(object_getClass(self)), sel_getName(sel),
+                       inv.methodSignature.methodReturnType, (unsigned long long)g_fallback_sends.load());
+        }
+    }
+    NSUInteger n = inv.methodSignature.methodReturnLength;
+    if (n) { void *z = calloc(1, n); [inv setReturnValue:z]; free(z); }
+}
+
+static NSMethodSignature *x9nmv2_dev_sig_imp(id self, SEL _cmd, SEL sel) { return x9nmv2_fallback_signature(self, sel); }
+static void x9nmv2_dev_forward_imp(id self, SEL _cmd, NSInvocation *inv) { x9nmv2_fallback_forward(self, inv); }
+
+// ---------------------------------------------------------------------------------------------
 // Base object.
 
 @implementation X9NMV2Object
@@ -104,6 +168,8 @@ extern "C" NSString *x9nmv2_last_error(X9NMV2State *st) {
     }
     return [super resolveInstanceMethod:sel];
 }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)sel { return x9nmv2_fallback_signature(self, sel); }
+- (void)forwardInvocation:(NSInvocation *)inv { x9nmv2_fallback_forward(self, inv); }
 @end
 
 // ---------------------------------------------------------------------------------------------
@@ -529,6 +595,38 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     if (error) *error = [NSError errorWithDomain:MTLCounterErrorDomain code:MTLCounterSampleBufferErrorInvalid userInfo:@{NSLocalizedDescriptionKey: @"counter sampling is not supported"}];
     return nil;
 }
+// _MTLDevice's own feature-set chain ends in -featureProfile, which only a concrete (AGX) device
+// class has; QuartzCore asks supportsFeatureSet: when backboardd starts (498 crash). Answer from
+// supportsFamily: as the legacy frontend does; featureProfile itself is a neutral 0.
+static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
+    static const uint8_t families[] = {1,2,1,2,3,1,2,3,1,2,3,4,1,2,3,4,5};
+    if (set >= sizeof families) return NO;
+    return [(id<MTLDevice>)self supportsFamily:(MTLGPUFamily)(MTLGPUFamilyApple1 + families[set] - 1)];
+}
+- (BOOL)supportsFeatureSet:(MTLFeatureSet)set { return x9nmv2_feature_set(self, (NSUInteger)set); }
+- (BOOL)deviceSupportsFeatureSet:(NSUInteger)set { return x9nmv2_feature_set(self, set); }
+- (BOOL)deviceOrFeatureProfileSupportsFeatureSet:(NSUInteger)set { return x9nmv2_feature_set(self, set); }
+- (uint64_t)featureProfile {
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) x9nmv2_log("featureProfile asked: neutral 0 (no Apple GPU profile)");
+    return 0;
+}
+- (BOOL)isBuiltIn { return YES; }
+- (BOOL)isSystemDefaultDevice { return YES; }
+- (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
+- (BOOL)isFramebufferReadSupported { return NO; }
+- (BOOL)isASTCPixelFormatsSupported { return NO; }
+- (BOOL)depth24Stencil8PixelFormatSupported { return NO; }
+- (BOOL)supportsArgumentBuffers { return YES; }
+- (BOOL)supportsResourceHeaps { return YES; }
+- (NSUInteger)commandQueueLimit { return 64; }
+- (NSUInteger)gpuCoreCount { X9NMV2State *st = x9nmv2_state(self); return st ? st->_info.shader_cores : 0; }
+- (id<MTLEvent>)newEventWithOptions:(NSUInteger)options { return [(id<MTLDevice>)self newEvent]; }
+- (id<MTLSharedEvent>)newSharedEventWithOptions:(NSUInteger)options { return [(id<MTLDevice>)self newSharedEvent]; }
+- (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane slice:(NSUInteger)slice {
+    if (slice != 0) { x9nmv2_log("newTextureWithDescriptor:iosurface:plane:slice: slice=%lu refused", (unsigned long)slice); return nil; }
+    return [(id<MTLDevice>)self newTextureWithDescriptor:desc iosurface:surface plane:plane];
+}
 - (BOOL)supportsFamily:(MTLGPUFamily)family {
     // Phase 1 claims nothing a client could act on before draws exist; the family table is
     // decided with the Phase 4 encoders and recorded in docs/reconciliation/MTLDevice.tsv.
@@ -618,6 +716,8 @@ static Class x9nmv2_device_class(void) {
         class_addProtocol(c, @protocol(MTLDevice));
         if (Protocol *spi = objc_getProtocol("MTLDeviceSPI")) class_addProtocol(c, spi);
         class_addMethod(object_getClass(c), @selector(resolveInstanceMethod:), (IMP)x9nmv2_device_resolve, "B24@0:8:16");
+        class_addMethod(c, @selector(methodSignatureForSelector:), (IMP)x9nmv2_dev_sig_imp, "@24@0:8:16");
+        class_addMethod(c, @selector(forwardInvocation:), (IMP)x9nmv2_dev_forward_imp, "v24@0:8@16");
         objc_registerClassPair(c);
         cls = c;
         x9nmv2_log("device class built methods=%u base=_MTLDevice", count);

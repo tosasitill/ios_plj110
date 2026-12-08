@@ -29,5 +29,7 @@ newComputePipelineStateWithAdditionalBinaryFunctions:error:	nativemetal	real	P4	
 newComputePipelineStateWithBinaryFunctions:error:	nativemetal	real	P4	no	unverified	
 imageblockMemoryLengthForDimensions:	x9-only	real	P4	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P4	yes	unverified	
+forwardInvocation:	x9-only	real	P4	yes	unverified	
 label	x9-only	real	P4	yes	unverified	
 setLabel:	x9-only	real	P4	yes	unverified	

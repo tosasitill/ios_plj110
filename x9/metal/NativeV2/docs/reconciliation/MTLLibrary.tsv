@@ -29,5 +29,7 @@ newIntersectionFunctionWithDescriptor:error:	nativemetal	honest-no	P3	yes	unveri
 newIntersectionFunctionWithDescriptor:completionHandler:	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 x9nmv2_function:constants:error:	x9-only	real	P3	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P3	yes	unverified	
+forwardInvocation:	x9-only	real	P3	yes	unverified	
 label	x9-only	real	P3	yes	unverified	
 setLabel:	x9-only	real	P3	yes	unverified	

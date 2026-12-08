@@ -12,5 +12,7 @@ addTileRenderPipelineFunctionsWithDescriptor:error:	x9-only	real	P3	yes	unverifi
 addMeshRenderPipelineFunctionsWithDescriptor:error:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 addLibraryWithDescriptor:error:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 resolveInstanceMethod:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+methodSignatureForSelector:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+forwardInvocation:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 label	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 setLabel:	x9-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)

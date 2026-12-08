@@ -78,5 +78,7 @@ setCommandDataCorruptModeSPI:	nativemetal	real	P1	no	unverified
 setQosLevel:	nativemetal	real	P1	no	unverified	
 x9nmv2_newBuffer:	x9-only	real	P1	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
+forwardInvocation:	x9-only	real	P1	yes	unverified	
 label	x9-only	real	P1	yes	unverified	
 setLabel:	x9-only	real	P1	yes	unverified	

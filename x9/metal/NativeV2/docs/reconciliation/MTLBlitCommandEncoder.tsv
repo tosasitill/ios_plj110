@@ -57,5 +57,7 @@ useResourceObject:usage:stages:	x9-only	real	P4	yes	unverified
 fence:update:stages:	x9-only	real	P4	yes	unverified	
 sampleCountersInBuffer:atSampleIndex:withBarrier:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P4	yes	unverified	
+forwardInvocation:	x9-only	real	P4	yes	unverified	
 label	x9-only	real	P4	yes	unverified	
 setLabel:	x9-only	real	P4	yes	unverified	

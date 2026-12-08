@@ -22,5 +22,7 @@ makeAliasable	x9-only	holder	P6	yes	unverified	holder + real table writes
 setPurgeableState:	x9-only	holder	P6	yes	unverified	holder + real table writes
 isShareable	x9-only	holder	P6	yes	unverified	holder + real table writes
 resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder + real table writes
+methodSignatureForSelector:	x9-only	holder	P6	yes	unverified	holder + real table writes
+forwardInvocation:	x9-only	holder	P6	yes	unverified	holder + real table writes
 label	x9-only	holder	P6	yes	unverified	holder + real table writes
 setLabel:	x9-only	holder	P6	yes	unverified	holder + real table writes

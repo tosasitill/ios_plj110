@@ -6,8 +6,8 @@ _setDeviceWrapper:	nativemetal	holder	P1	yes	unverified	device SPI: inherited _M
 _deviceWrapper	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
 name	nativemetal	real	P1	yes	unverified	capability answer
 registryID	nativemetal	real	P1	yes	unverified	capability answer
-isBuiltIn	nativemetal	real	P1	no	unverified	capability answer
-isSystemDefaultDevice	nativemetal	real	P1	no	unverified	capability answer
+isBuiltIn	nativemetal	real	P1	yes	unverified	capability answer
+isSystemDefaultDevice	nativemetal	real	P1	yes	unverified	capability answer
 isLowPower	nativemetal	real	P1	yes	unverified	capability answer
 isHeadless	nativemetal	real	P1	yes	unverified	capability answer
 isRemovable	nativemetal	real	P1	yes	unverified	capability answer
@@ -30,7 +30,7 @@ peerCount	nativemetal	real	P1	yes	unverified	capability answer
 dedicatedMemorySize	nativemetal	real	P2	yes	unverified	
 hwResourcePoolCount	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 cmdBufArgsSize	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-featureProfile	nativemetal	real	P1	no	unverified	capability answer
+featureProfile	nativemetal	real	P1	yes	unverified	capability answer
 productName	nativemetal	real	P1	yes	unverified	capability answer
 vendorName	nativemetal	real	P1	yes	unverified	capability answer
 newGLDrawable	nativemetal	real	P5	no	unverified	
@@ -38,10 +38,10 @@ getSurfaceMode:width:height:forId:	nativemetal	real	P5	no	unverified
 setCommandDataCorruptModeSPI:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 setQosLevel:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 familyName	nativemetal	real	P1	yes	unverified	capability answer
-supportsFeatureSet:	nativemetal	real	P1	no	unverified	capability answer
-deviceSupportsFeatureSet:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-deviceOrFeatureProfileSupportsFeatureSet:	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-supportsSampleCount:	nativemetal	real	P1	no	unverified	capability answer
+supportsFeatureSet:	nativemetal	real	P1	yes	unverified	capability answer
+deviceSupportsFeatureSet:	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
+deviceOrFeatureProfileSupportsFeatureSet:	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
+supportsSampleCount:	nativemetal	real	P1	yes	unverified	capability answer
 supportsPrimitiveType:	nativemetal	real	P1	no	unverified	capability answer
 supportsCounterSampling:	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 supportsRasterizationRateMapWithLayerCount:	nativemetal	real	P1	no	unverified	capability answer
@@ -97,7 +97,7 @@ maxTessellationFactor	nativemetal	honest-no	P1	no	unverified	unsupported list: r
 maxCustomSamplePositions	nativemetal	real	P1	no	unverified	capability answer
 maxLineWidth	nativemetal	real	P1	no	unverified	capability answer
 maxPointSize	nativemetal	real	P1	no	unverified	capability answer
-commandQueueLimit	nativemetal	real	P1	no	unverified	
+commandQueueLimit	nativemetal	real	P1	yes	unverified	
 currentCommandQueueCount	nativemetal	real	P1	no	unverified	capability answer
 defaultTextureWriteRoundingMode	nativemetal	real	P2	yes	unverified	
 bufferRobustnessSupport	nativemetal	real	P2	yes	unverified	
@@ -123,16 +123,16 @@ supportsQueryTextureLOD	nativemetal	real	P1	no	unverified	capability answer
 supportsBCTextureCompression	nativemetal	real	P1	no	unverified	capability answer
 isBCTextureCompressionSupported	nativemetal	real	P1	no	unverified	capability answer
 supportsASTCTextureCompression	nativemetal	real	P1	no	unverified	capability answer
-isASTCPixelFormatsSupported	nativemetal	real	P1	no	unverified	capability answer
+isASTCPixelFormatsSupported	nativemetal	real	P1	yes	unverified	capability answer
 supportsMeshShaders	nativemetal	real	P1	no	unverified	capability answer
 supportsTileShaders	nativemetal	real	P1	no	unverified	capability answer
 supportsImageBlocks	nativemetal	real	P1	no	unverified	capability answer
 supportsProgrammableBlending	nativemetal	real	P1	no	unverified	capability answer
-isFramebufferReadSupported	nativemetal	real	P1	no	unverified	capability answer
+isFramebufferReadSupported	nativemetal	real	P1	yes	unverified	capability answer
 supportsMemorylessRenderTargets	nativemetal	real	P1	no	unverified	capability answer
 supportsPlacementHeaps	nativemetal	real	P1	no	unverified	capability answer
 isPlacementHeapSupported	nativemetal	real	P1	no	unverified	capability answer
-supportsResourceHeaps	nativemetal	real	P1	no	unverified	capability answer
+supportsResourceHeaps	nativemetal	real	P1	yes	unverified	capability answer
 supportsSharedStorageHeapResources	nativemetal	real	P1	no	unverified	capability answer
 supportsSharedStorageTextures	nativemetal	real	P1	no	unverified	capability answer
 supportsRenderToLinearTextures	nativemetal	real	P1	no	unverified	capability answer
@@ -160,7 +160,7 @@ supportsCombinedMSAAStoreAndResolveAction	nativemetal	real	P1	no	unverified	capa
 supportsViewportAndScissorArray	nativemetal	real	P1	no	unverified	capability answer
 supportsArrayOfTextures	nativemetal	real	P1	no	unverified	capability answer
 supportsArrayOfSamplers	nativemetal	real	P1	no	unverified	capability answer
-supportsArgumentBuffers	nativemetal	real	P1	no	unverified	capability answer
+supportsArgumentBuffers	nativemetal	real	P1	yes	unverified	capability answer
 supportsArgumentBuffersTier2	nativemetal	real	P1	no	unverified	capability answer
 supportsNativeHardwareFP16	nativemetal	real	P1	no	unverified	capability answer
 supportsSIMDGroup	nativemetal	real	P1	no	unverified	capability answer
@@ -215,7 +215,7 @@ updateGPUSelectionProperties	nativemetal	holder	P1	no	unverified	device SPI: inh
 updateResourcePoolPurgeability	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 periodicUpdateResourcePoolPurgeability	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 cancelPeriodicUpdateResourcePoolPurgeability	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-gpuCoreCount	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
+gpuCoreCount	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
 recommendedMaxWorkingSetSize	nativemetal	real	P1	yes	unverified	capability answer
 sharedMemorySize	nativemetal	real	P2	yes	unverified	
 currentAllocatedSize	nativemetal	real	P1	yes	unverified	capability answer
@@ -239,7 +239,7 @@ newTextureWithDescriptor:	nativemetal	real	P2	yes	unverified
 newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:	nativemetal	real	P2	yes	unverified	
 copyIOSurfaceSharedTextureProperties:	nativemetal	real	P5	no	unverified	
 newTextureWithDescriptor:iosurface:plane:	nativemetal	real	P5	yes	unverified	
-newTextureWithDescriptor:iosurface:plane:slice:	nativemetal	real	P5	no	unverified	
+newTextureWithDescriptor:iosurface:plane:slice:	nativemetal	real	P5	yes	unverified	
 newTextureWithBytesNoCopy:length:descriptor:deallocator:	nativemetal	real	P2	yes	unverified	
 newTiledTextureWithBytesNoCopy:length:deallocator:descriptor:offset:bytesPerRow:	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
 newTiledTextureWithBytesNoCopy:length:descriptor:offset:bytesPerRow:	nativemetal	honest-no	P1	yes	unverified	implemented: reports NO
@@ -301,10 +301,10 @@ newRenderPipelineStateWithDescriptor:options:completionHandler:	nativemetal	real
 newSamplerStateWithDescriptor:	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
 newDepthStencilStateWithDescriptor:	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
 newEvent	nativemetal	real	P1	yes	unverified	
-newEventWithOptions:	nativemetal	real	P1	no	unverified	
+newEventWithOptions:	nativemetal	real	P1	yes	unverified	
 _newSharedEventWithIOSurfaceEvent:label:	nativemetal	real	P5	no	unverified	
 newSharedEvent	nativemetal	real	P1	yes	unverified	
-newSharedEventWithOptions:	nativemetal	real	P1	no	unverified	
+newSharedEventWithOptions:	nativemetal	real	P1	yes	unverified	
 newSharedEventWithHandle:	nativemetal	real	P2	yes	unverified	cross-process: bind to the existing kernel SharedEvent objects (docs/graphics/shared-event-contract-20261126.md)
 newSharedEventWithMachPort:	nativemetal	real	P1	no	unverified	
 newFence	nativemetal	real	P1	yes	unverified	
@@ -313,7 +313,7 @@ initLimits	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice 
 initFeatureQueries	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 initGPUFamilySupport	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 initWorkarounds	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
-depth24Stencil8PixelFormatSupported	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
+depth24Stencil8PixelFormatSupported	nativemetal	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
 queryTimestampFrequency	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value
 maxArgumentBufferSamplerCount	nativemetal	real	P1	yes	unverified	capability answer
 singleFPConfig	nativemetal	holder	P1	no	unverified	device SPI: inherited _MTLDevice answer or recorded value

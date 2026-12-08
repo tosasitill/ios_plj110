@@ -10,5 +10,7 @@ uniqueIdentifier	nativemetal	holder	P4	no	unverified	state holder consumed by th
 dealloc	nativemetal	holder	P4	yes	unverified	state holder consumed by the encoders
 descriptor	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
 resolveInstanceMethod:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+methodSignatureForSelector:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
+forwardInvocation:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
 label	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders
 setLabel:	x9-only	holder	P4	yes	unverified	state holder consumed by the encoders

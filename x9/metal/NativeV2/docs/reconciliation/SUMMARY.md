@@ -5,35 +5,35 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 
 | table | X9 class(es) | NativeMetal | x9-only | real | holder | honest-no | implemented | open |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| [MTLDevice](MTLDevice.tsv) | `X9NMV2DeviceMethods` | 356 | 10 | 279 | 40 | 47 | 113 | 253 |
-| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 4 | 68 | 1 | 12 | 15 | 66 |
-| [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 7 | 114 | 3 | 1 | 42 | 76 |
-| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 61 | 185 | 1 | 13 | 155 | 44 |
+| [MTLDevice](MTLDevice.tsv) | `X9NMV2DeviceMethods` | 356 | 10 | 279 | 40 | 47 | 130 | 236 |
+| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 6 | 70 | 1 | 12 | 17 | 66 |
+| [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 9 | 116 | 3 | 1 | 44 | 76 |
+| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 63 | 187 | 1 | 13 | 157 | 44 |
 | [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `X9NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 83 | 37 |
 | [MTLParallelRenderCommandEncoder](MTLParallelRenderCommandEncoder.tsv) | `X9NMV2ParallelRenderEncoder` | 14 | 2 | 15 | 1 | 0 | 16 | 0 |
-| [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `X9NMV2ComputeEncoder` | 50 | 27 | 70 | 1 | 6 | 62 | 15 |
-| [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `X9NMV2BlitEncoder` | 33 | 27 | 55 | 1 | 4 | 51 | 9 |
-| [MTLBuffer](MTLBuffer.tsv) | `X9NMV2Buffer` | 50 | 7 | 54 | 1 | 2 | 29 | 28 |
-| [MTLTexture](MTLTexture.tsv) | `X9NMV2Texture` | 91 | 6 | 93 | 1 | 3 | 56 | 41 |
-| [MTLHeap](MTLHeap.tsv) | `X9NMV2Heap` | 34 | 6 | 35 | 1 | 4 | 27 | 13 |
-| [MTLResidencySet](MTLResidencySet.tsv) | `X9NMV2ResidencySet` | 17 | 5 | 21 | 1 | 0 | 20 | 2 |
-| [MTLLibrary](MTLLibrary.tsv) | `X9NMV2Library` | 28 | 4 | 29 | 1 | 2 | 19 | 13 |
-| [MTLDynamicLibrary](MTLDynamicLibrary.tsv) | `X9NMV2DynamicLibrary` | 4 | 3 | 0 | 7 | 0 | 7 | 0 |
-| [MTLFunction](MTLFunction.tsv) | `X9NMV2Function` | 39 | 4 | 41 | 1 | 1 | 14 | 29 |
-| [MTLFunctionHandle](MTLFunctionHandle.tsv) | `X9NMV2FunctionHandle` | 5 | 3 | 0 | 8 | 0 | 8 | 0 |
-| [MTLVisibleFunctionTable](MTLVisibleFunctionTable.tsv) | `X9NMV2VisibleFunctionTable` | 13 | 12 | 0 | 25 | 0 | 22 | 3 |
-| [MTLArgumentEncoder](MTLArgumentEncoder.tsv) | `X9NMV2ArgumentEncoder` | 32 | 5 | 31 | 1 | 5 | 34 | 3 |
-| [MTLComputePipelineState](MTLComputePipelineState.tsv) | `X9NMV2ComputePipelineState` | 28 | 4 | 30 | 1 | 1 | 16 | 16 |
-| [MTLRenderPipelineState](MTLRenderPipelineState.tsv) | `X9NMV2RenderPipelineState` | 34 | 8 | 40 | 1 | 1 | 21 | 21 |
-| [MTLSamplerState](MTLSamplerState.tsv) | `X9NMV2SamplerState` | 9 | 4 | 0 | 13 | 0 | 8 | 5 |
-| [MTLDepthStencilState](MTLDepthStencilState.tsv) | `X9NMV2DepthStencilState` | 9 | 5 | 0 | 14 | 0 | 7 | 7 |
-| [MTLEvent](MTLEvent.tsv) | `X9NMV2Event` | 9 | 3 | 11 | 1 | 0 | 6 | 6 |
-| [MTLSharedEvent](MTLSharedEvent.tsv) | `X9NMV2SharedEvent` | 14 | 9 | 22 | 1 | 0 | 16 | 7 |
-| [MTLFence](MTLFence.tsv) | `X9NMV2Fence` | 2 | 3 | 4 | 1 | 0 | 5 | 0 |
-| [MTLBinaryArchive](MTLBinaryArchive.tsv) | `X9NMV2BinaryArchive` | 7 | 8 | 14 | 1 | 0 | 15 | 0 |
+| [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `X9NMV2ComputeEncoder` | 50 | 29 | 72 | 1 | 6 | 64 | 15 |
+| [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `X9NMV2BlitEncoder` | 33 | 29 | 57 | 1 | 4 | 53 | 9 |
+| [MTLBuffer](MTLBuffer.tsv) | `X9NMV2Buffer` | 50 | 9 | 56 | 1 | 2 | 31 | 28 |
+| [MTLTexture](MTLTexture.tsv) | `X9NMV2Texture` | 91 | 8 | 95 | 1 | 3 | 58 | 41 |
+| [MTLHeap](MTLHeap.tsv) | `X9NMV2Heap` | 34 | 8 | 37 | 1 | 4 | 29 | 13 |
+| [MTLResidencySet](MTLResidencySet.tsv) | `X9NMV2ResidencySet` | 17 | 7 | 23 | 1 | 0 | 22 | 2 |
+| [MTLLibrary](MTLLibrary.tsv) | `X9NMV2Library` | 28 | 6 | 31 | 1 | 2 | 21 | 13 |
+| [MTLDynamicLibrary](MTLDynamicLibrary.tsv) | `X9NMV2DynamicLibrary` | 4 | 5 | 0 | 9 | 0 | 9 | 0 |
+| [MTLFunction](MTLFunction.tsv) | `X9NMV2Function` | 39 | 6 | 43 | 1 | 1 | 16 | 29 |
+| [MTLFunctionHandle](MTLFunctionHandle.tsv) | `X9NMV2FunctionHandle` | 5 | 5 | 0 | 10 | 0 | 10 | 0 |
+| [MTLVisibleFunctionTable](MTLVisibleFunctionTable.tsv) | `X9NMV2VisibleFunctionTable` | 13 | 14 | 0 | 27 | 0 | 24 | 3 |
+| [MTLArgumentEncoder](MTLArgumentEncoder.tsv) | `X9NMV2ArgumentEncoder` | 32 | 7 | 33 | 1 | 5 | 36 | 3 |
+| [MTLComputePipelineState](MTLComputePipelineState.tsv) | `X9NMV2ComputePipelineState` | 28 | 6 | 32 | 1 | 1 | 18 | 16 |
+| [MTLRenderPipelineState](MTLRenderPipelineState.tsv) | `X9NMV2RenderPipelineState` | 34 | 10 | 42 | 1 | 1 | 23 | 21 |
+| [MTLSamplerState](MTLSamplerState.tsv) | `X9NMV2SamplerState` | 9 | 6 | 0 | 15 | 0 | 10 | 5 |
+| [MTLDepthStencilState](MTLDepthStencilState.tsv) | `X9NMV2DepthStencilState` | 9 | 7 | 0 | 16 | 0 | 9 | 7 |
+| [MTLEvent](MTLEvent.tsv) | `X9NMV2Event` | 9 | 5 | 13 | 1 | 0 | 8 | 6 |
+| [MTLSharedEvent](MTLSharedEvent.tsv) | `X9NMV2SharedEvent` | 14 | 11 | 24 | 1 | 0 | 18 | 7 |
+| [MTLFence](MTLFence.tsv) | `X9NMV2Fence` | 2 | 5 | 6 | 1 | 0 | 7 | 0 |
+| [MTLBinaryArchive](MTLBinaryArchive.tsv) | `X9NMV2BinaryArchive` | 7 | 10 | 16 | 1 | 0 | 17 | 0 |
 | [Reflection](Reflection.tsv) | `X9NMV2TextureReferenceType`, `X9NMV2PointerType`, `X9NMV2ArrayType`, `X9NMV2StructMember`, `X9NMV2StructType`, `X9NMV2Argument`, `X9NMV2RenderPipelineReflection`, `X9NMV2ComputePipelineReflection`, `X9NMV2FunctionConstant` | 78 | 1 | 79 | 0 | 0 | 67 | 12 |
 | [MTLDrawable](MTLDrawable.tsv) | (missing) | 14 | 0 | 14 | 0 | 0 | 0 | 14 |
-| **total** | | 1409 | 245 | 1423 | 129 | 102 | 934 | 720 |
+| **total** | | 1409 | 291 | 1459 | 139 | 102 | 997 | 703 |
 
 100% of rows are classified (`--check` fails otherwise). `n/a`: NativeMetal-internal hooks (`nmV2*`) with no Metal-visible meaning.
 MTLDrawable is not one of the 27 classes; it is listed because it is one of the 8 surfaces the spec requires.

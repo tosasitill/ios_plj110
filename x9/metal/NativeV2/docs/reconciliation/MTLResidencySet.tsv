@@ -20,4 +20,6 @@ load	x9-only	real	P2	yes	unverified
 dealloc	x9-only	real	P2	yes	unverified	
 x9nmv2_op:allocation:	x9-only	real	P2	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P2	yes	unverified	
+forwardInvocation:	x9-only	real	P2	yes	unverified	
 setLabel:	x9-only	real	P2	yes	unverified	

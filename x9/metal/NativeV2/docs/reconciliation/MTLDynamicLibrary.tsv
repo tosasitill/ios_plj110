@@ -4,5 +4,7 @@ device	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
 installName	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
 serializeToURL:error:	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
 resolveInstanceMethod:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+methodSignatureForSelector:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+forwardInvocation:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
 label	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
 setLabel:	x9-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO

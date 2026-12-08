@@ -34,5 +34,7 @@ setIntersectionFunctionTables:withBufferRange:	nativemetal	honest-no	P6	yes	unve
 x9nmv2_layout	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 x9nmv2_write:kind:index:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 resolveInstanceMethod:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+methodSignatureForSelector:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+forwardInvocation:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 label	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 setLabel:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs

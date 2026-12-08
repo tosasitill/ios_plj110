@@ -37,5 +37,7 @@ x9nmv2_usage:align:	x9-only	real	P2	yes	unverified
 x9nmv2_alloc:align:offset:kind:ok:	x9-only	real	P2	yes	unverified	
 x9nmv2_buffer:options:offset:	x9-only	real	P2	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P2	yes	unverified	
+forwardInvocation:	x9-only	real	P2	yes	unverified	
 label	x9-only	real	P2	yes	unverified	
 setLabel:	x9-only	real	P2	yes	unverified	

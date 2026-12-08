@@ -115,5 +115,7 @@ x9nmv2_refuseEncoder:	x9-only	real	P1	yes	unverified
 accelerationStructureCommandEncoder	x9-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 x9nmv2_finishWithError:	x9-only	real	P1	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
+methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
+forwardInvocation:	x9-only	real	P1	yes	unverified	
 label	x9-only	real	P1	yes	unverified	
 setLabel:	x9-only	real	P1	yes	unverified	
