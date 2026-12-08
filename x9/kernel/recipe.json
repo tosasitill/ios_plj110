@@ -6141,8 +6141,7 @@
   {
    "name": "prng_random.o",
    "source": "osfmk/prng/prng_random.c",
-   "prebuilt": "prebuilt/prng_random.o",
-   "prebuilt_sha256": "590e4767d1310addaffa36f1a11c450cc37aad93f4d2a6a1fbb864b873ce8f58"
+   "template": "osfmk-c-1"
   },
   {
    "name": "pmap.o",

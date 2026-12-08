@@ -2924,7 +2924,7 @@ private:
             return true;
         }
         if (res_tid < cur_mod_->types.size() && cur_mod_->types[res_tid].kind == TypeKind::Array &&
-            cur_mod_->types[res_tid].count <= 64u) {
+            cur_mod_->types[res_tid].count <= 1024u) {
             out.is_agg = true;
             const AirType &at = cur_mod_->types[res_tid];
             const uint32_t esz = cur_mod_->type_size_bytes(at.elem_type);
@@ -3140,7 +3140,21 @@ private:
         uint32_t nc = 1, bs = 32;
         bool fp = false;
         if (!get_vec_info(res_tid, nc, bs, fp)) {
-            return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, "unsupported load result type");
+            // 504: QuartzCore fixed_frag_lph_cph and CoreMedia fragmentTransformYYYY stop here; name the type and pointer.
+            std::string what = "unsupported load result type";
+            if (res_tid < cur_mod_->types.size()) {
+                const AirType &rt = cur_mod_->types[res_tid];
+                what += " (kind=" + std::to_string(static_cast<int>(rt.kind)) + " count=" + std::to_string(rt.count) +
+                        " width=" + std::to_string(rt.bit_width) + " fields=" + std::to_string(rt.fields.size());
+                if (rt.elem_type < cur_mod_->types.size()) {
+                    const AirType &et = cur_mod_->types[rt.elem_type];
+                    what += " elem_kind=" + std::to_string(static_cast<int>(et.kind)) + " elem_count=" + std::to_string(et.count) +
+                            " elem_addr_space=" + std::to_string(rt.addr_space);
+                }
+                what += std::string(" ptr=") + ptr_kind_name(ptr.kind) + " argbuf=" + std::to_string(ptr.argbuf_fields != nullptr) +
+                        " local=" + std::to_string(ptr.local_var != nullptr) + ")";
+            }
+            return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, what);
         }
         const bool is_half_mem = (cur_mod_->types[res_tid].kind == TypeKind::Half ||
                                   (cur_mod_->types[res_tid].kind == TypeKind::Vector &&

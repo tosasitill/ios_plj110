@@ -1,0 +1,14 @@
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/libpanfrost_compiler.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/bifrost/libpanfrost_bifrost.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/midgard/libpanfrost_midgard.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/bifrost/valhall/libpanfrost_valhall_disasm.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/bifrost/libpanfrost_bifrost_disasm.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/compiler/midgard/libpanfrost_midgard_disasm.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/model/libpanfrost_model_lib.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/panfrost/shared/libpanfrost_shared.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/compiler/nir/libnir.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/compiler/libcompiler.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/util/libmesa_util.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/util/libmesa_util_simd.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/c11/impl/libmesa_util_c11.a
+/Users/tosasitill/ios_plj110/.local/x9/work/x9-metal-render/build-nmv2-ios/src/util/blake3/libblake3.a
