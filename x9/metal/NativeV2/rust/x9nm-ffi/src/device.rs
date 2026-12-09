@@ -746,8 +746,25 @@ impl Device {
                 }
             }
         }
+        // Blend-descriptor fragment shaders (reflection bit 29) join the binary dump.
+        let mut bins: std::collections::BTreeSet<u64> = pcs.clone();
+        for d in &g.recent {
+            for (_, _, words) in &d.streams {
+                for w in words {
+                    if (w >> 56) == 1 && ((w >> 48) & 0xff) == 18 {
+                        let va = w & 0xffff_ffff_ffff;
+                        if Self::pipes_flags_at(g, va) & (1 << 29) != 0 {
+                            bins.insert(va);
+                        }
+                    }
+                }
+            }
+        }
         for va in pcs {
             out.push_back(Self::pipes_dump_spd(g, va));
+        }
+        for va in bins {
+            out.extend(Self::pipes_dump_bin(g, va));
         }
         out.push_back("DUMP end".to_string());
         *self.dump.lock().unwrap() = out;

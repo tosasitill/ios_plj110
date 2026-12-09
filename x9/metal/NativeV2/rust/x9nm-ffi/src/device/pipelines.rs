@@ -149,6 +149,41 @@ impl Device {
         format!("SPD {va:x} no live shader BO")
     }
 
+    /// Reflection flags of the shader whose BO holds va (0 when none).
+    pub(super) fn pipes_flags_at(g: &Inner, va: u64) -> u32 {
+        g.pipes.shaders.values().find(|s| va >= s.bo.va && va < s.bo.va + s.bo.bytes).map_or(0, |s| s.info.flags)
+    }
+
+    /// 523: the instruction words of the shader whose BO holds va, from the BO start up to its first program
+    /// descriptor (at most 4 KiB), 8 words a line, for offline Valhall disassembly.
+    pub(super) fn pipes_dump_bin(g: &Inner, va: u64) -> Vec<String> {
+        let mut out = Vec::new();
+        for (h, s) in &g.pipes.shaders {
+            if va < s.bo.va || va >= s.bo.va + s.bo.bytes || s.bo.cpu.is_null() {
+                continue;
+            }
+            let end = s.programs.iter().map(|(_, a)| a - s.bo.va).min().unwrap_or(s.bo.bytes).min(4096).min(s.bo.bytes);
+            out.push(format!("BIN shader={h} bo={:x} bytes={end:x}", s.bo.va));
+            for line in 0..end.div_ceil(32) {
+                let mut ws = Vec::new();
+                for k in 0..8u64 {
+                    let off = 32 * line + 4 * k;
+                    if off + 4 > end {
+                        break;
+                    }
+                    // SAFETY: off + 4 <= end <= bo.bytes; bo.cpu maps bo.bytes bytes.
+                    let w = unsafe { core::ptr::read_unaligned(s.bo.cpu.add(off as usize) as *const u32) };
+                    ws.push(format!("{w:08x}"));
+                }
+                let bytes: Vec<u8> = ws.iter().flat_map(|x| u32::from_str_radix(x, 16).unwrap_or(0).to_le_bytes()).collect();
+                out.push(format!("BIN {:x} {} h={:08x}", s.bo.va + 32 * line, ws.join(" "), bytes.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))));
+            }
+            return out;
+        }
+        out.push(format!("BIN {va:x} no live shader BO"));
+        out
+    }
+
     /// Frees the BOs of destroyed shaders whose gating commit completed.
     pub(super) fn pipes_reap(&self, g: &mut Inner) {
         for (seq, bo) in std::mem::take(&mut g.pipes.deferred) {
