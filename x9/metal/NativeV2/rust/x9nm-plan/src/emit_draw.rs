@@ -593,11 +593,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // Blend descriptors: one per colour slot of the pass (null slots are off).
         let rt_count = colors.len().max(1);
         let mut bds = Vec::with_capacity(16 * rt_count);
+        let mut internal = Vec::with_capacity(rt_count);
         for i in 0..rt_count {
             let words = match (pipe.targets.get(i), colors.get(i).and_then(|c| c.plane)) {
                 (Some((fmt, st)), Some(pl)) if *fmt != 0 => self.blend_words(st, pl.format.chan_bits)?,
                 _ => pipeline::blend_off()?.words,
             };
+            internal.push(internal_half(&words));
             bds.extend(words_bytes(&words));
         }
         if rt_count > 8 {
@@ -605,9 +607,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let bds_va = self.up.put(&bds, 64)?;
         let blend_desc = bds_va | rt_count as u64;
+        // 521: the FAU slot holds the descriptor's internal half itself (load_blend_descriptor_pan reads it as the
+        // descriptor), not its address. An address read as a descriptor is mode 0 (shader) with PC 0: the fragment
+        // shader branched to address 0 (AS1 execute fault). Unused slots get the disabled descriptor, like PanVK.
+        let off = internal_half(&pipeline::blend_off()?.words);
         let fs_blend = fragment.blend_descriptors.then(|| BlendFau {
             consts: self.blend_color.map(|c| (c as f32).to_bits()),
-            descs: (0..rt_count).map(|i| bds_va + 16 * i as u64).collect(),
+            descs: (0..8).map(|i| internal.get(i).copied().unwrap_or(off)).collect(),
         });
         let mut fs_vals = DrawVals::default().with_viewport(&vp);
         for (i, c) in colors.iter().enumerate().take(8) {
@@ -702,11 +708,17 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
 /// The bytes of a list of 32-bit words (little endian).
 /// The blend FAU words of a fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS: the blend constant (f32 bits,
-/// RGBA) at BLEND_CONST_FAU and each colour target's BLEND descriptor address at BLEND_DESC_FAU + 8*rt (PanVK
-/// fs.blend_descs[], panvk_vX_blend.c:439-442; the constant is the sysval of panvk_vX_cmd_draw.c:879-882).
+/// RGBA) at BLEND_CONST_FAU and, at BLEND_DESC_FAU + 8*rt, the internal half (words 2 and 3) of each colour target's
+/// BLEND descriptor, the disabled descriptor's for unused slots (PanVK fs.blend_descs[], panvk_vX_blend.c:432-444;
+/// the constant is the sysval of panvk_vX_cmd_draw.c:879-882).
 pub(super) struct BlendFau {
     pub consts: [u32; 4],
     pub descs: Vec<u64>,
+}
+
+/// The 64-bit internal half of a BLEND descriptor (words 2 and 3), what load_blend_descriptor_pan returns.
+pub(super) fn internal_half(words: &[u32; 4]) -> u64 {
+    u64::from(words[2]) | u64::from(words[3]) << 32
 }
 
 pub(super) fn write_blend_fau(fau: &mut Vec<u8>, b: &BlendFau) -> Result<(), PlanError> {

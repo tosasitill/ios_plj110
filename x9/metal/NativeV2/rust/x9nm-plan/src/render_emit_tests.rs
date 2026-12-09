@@ -402,8 +402,13 @@ fn shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau() {
     // frame() sets the blend constant to zero.
     assert_eq!(le32(&e.upload, fau_off + pipeline::BLEND_CONST_FAU), 0);
     let table = reg64(vt, idvs_sr::BLEND_DESC).unwrap() & !0x3f;
-    assert_eq!(le64(&e.upload, fau_off + pipeline::BLEND_DESC_FAU), table, "FAU names the colour target's BLEND descriptor");
     let at = (table - e.upload_base) as usize;
+    // 521: the FAU slot is the descriptor's internal half (what load_blend_descriptor_pan returns), not its address.
+    assert_eq!(le64(&e.upload, fau_off + pipeline::BLEND_DESC_FAU), le64(&e.upload, at + 8), "FAU holds the target's internal blend words");
+    for rt in 1..8 {
+        let slot = le64(&e.upload, fau_off + pipeline::BLEND_DESC_FAU + 8 * rt);
+        assert_eq!(slot as u32 & 3, crate::mali_v14::enums::blend_mode::OFF, "unused slot {rt} is the disabled descriptor");
+    }
     assert_eq!(le32(&e.upload, at + 8) & 3, crate::mali_v14::enums::blend_mode::SHADER, "shader-mode BLEND");
     assert_eq!(le32(&e.upload, at + 12) & !0xf, 0x1_2000, "blend shader PC");
 }
