@@ -433,7 +433,13 @@ fn triangle_draw_runs_idvs_and_the_fragment_job_after_tiling() {
     assert_eq!(reg64(vt, idvs_sr::SCISSOR_BOX), Some(vr.scissor));
     let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_written: 1, write_zs: false, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
     assert_eq!([written(vt, 57), written(vt, 58), written(vt, 59)], dcd.map(|w| Some(u64::from(w))));
-    assert_eq!(written(vt, idvs_sr::BLEND_DESC).map(|v| v & 0x3f), Some(1), "one colour slot in the blend count");
+    // 522: all 8 slots, the ones past the pass's colour targets disabled (a shader may write an unbound output).
+    let bd = written(vt, idvs_sr::BLEND_DESC).unwrap();
+    assert_eq!(bd & 0x3f, 8, "eight colour slots in the blend count");
+    for rt in 1..8 {
+        let at = ((bd & !0x3f) - e.upload_base) as usize + 16 * rt;
+        assert_eq!(le32(&e.upload, at + 8) & 3, crate::mali_v14::enums::blend_mode::OFF, "slot {rt} disabled");
+    }
     assert!(reg64(vt, idvs_sr::ZSD).unwrap_or(0) != 0, "depth/stencil descriptor address");
 
     // Vertex FAU: buffer 0 at 8*0 and its length at 256 + 4*0.

@@ -180,7 +180,9 @@ struct SubDump {
 
 const DUMP_KEEP: usize = 2;
 /// 519: the 48 KiB cap hid most blend descriptors of a 131-draw batch.
-pub(super) const DUMP_UPLOAD_MAX: usize = 256 * 1024;
+pub(super) const DUMP_UPLOAD_MAX: usize = 1024 * 1024;
+/// Raw UP lines stop here (serial volume); DRAW lines decode the whole kept upload.
+const DUMP_UPLOAD_PRINT: usize = 256 * 1024;
 
 fn fnv32(b: &[u8]) -> u32 {
     b.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
@@ -675,7 +677,7 @@ impl Device {
                 }
             }
             out.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, d.upload.len(), fnv32(&d.upload)));
-            for (i, ch) in d.upload.chunks(32).enumerate() {
+            for (i, ch) in d.upload[..d.upload.len().min(DUMP_UPLOAD_PRINT)].chunks(32).enumerate() {
                 if ch.iter().all(|&b| b == 0) {
                     continue;
                 }
@@ -697,6 +699,54 @@ impl Device {
             }
         }
         for va in spds {
+            out.push_back(Self::pipes_dump_spd(g, va));
+        }
+        // 522: one line per draw of the kept submissions: fragment SPD, blend table (count, each slot's mode and
+        // shader PC) and whether each blend shader PC lies in a live shader BO. Read from the kept upload copy.
+        let mut pcs = std::collections::BTreeSet::new();
+        for d in &g.recent {
+            let rd = |va: u64| -> Option<u32> {
+                let off = va.checked_sub(d.upload_base)? as usize;
+                d.upload.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            };
+            for (q, _, words) in &d.streams {
+                let mut regs = [0u64; 128];
+                for (n, w) in words.iter().enumerate() {
+                    let (op, reg) = ((w >> 56) as usize, ((w >> 48) & 0x7f) as usize);
+                    match op {
+                        1 => regs[reg] = w & 0xffff_ffff_ffff,
+                        2 => regs[reg] = w & 0xffff_ffff,
+                        12 => {
+                            let bd = regs[54];
+                            let (base, cnt) = (bd & !0xf, bd & 0xf);
+                            let mut slots = Vec::new();
+                            for i in 0..cnt {
+                                match (rd(base + 16 * i + 8), rd(base + 16 * i + 12)) {
+                                    (Some(a), Some(b)) => {
+                                        if a & 3 == 0 {
+                                            pcs.insert(u64::from(b & !0xf));
+                                        }
+                                        slots.push(format!("{}:{:x}", a & 3, b));
+                                    }
+                                    _ => slots.push("?".into()),
+                                }
+                            }
+                            out.push_back(format!("DRAW sub={} q={q} n={n} fs={:x} vs={:x} bd={:x}/{} [{}]", d.id, regs[18], regs[16], base, cnt, slots.join(" ")));
+                        }
+                        14 if regs[46] != 0 => {
+                            let dcd = regs[46];
+                            let f = |k: u64| rd(dcd + 4 * k).map(|x| format!("{x:08x}")).unwrap_or_else(|| "?".into());
+                            out.push_back(format!("FRAG sub={} n={n} dcd={dcd:x} flags0={} blend={}{} fs={}{} fau={}{}", d.id, f(0), f(13), f(12), f(27), f(26), f(31), f(30)));
+                            if let (Some(lo), Some(hi)) = (rd(dcd + 104), rd(dcd + 108)) {
+                                pcs.insert(u64::from(lo) | u64::from(hi) << 32);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for va in pcs {
             out.push_back(Self::pipes_dump_spd(g, va));
         }
         out.push_back("DUMP end".to_string());

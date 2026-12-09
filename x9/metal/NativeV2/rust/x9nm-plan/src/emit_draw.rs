@@ -591,7 +591,15 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
         // Blend descriptors: one per colour slot of the pass (null slots are off).
-        let rt_count = colors.len().max(1);
+        // 522: always all 8 slots. A fragment shader not compiled with blend descriptors takes the BLEND descriptor of
+        // each colour output it writes from this table by output index, and writes to unbound attachments are not
+        // stripped from the shader. A slot past the table end read whatever follows; a zero descriptor is shader mode
+        // with PC 0 (AS1 execute fault at address 0). PanVK never meets this: every fragment shader reads driver blend
+        // descriptors with the disabled one in unused slots (panvk_vX_shader.c:1554-1557, panvk_vX_blend.c:432-444).
+        let rt_count = 8;
+        if colors.len() > rt_count {
+            return Err(PlanError::Malformed("colour target count"));
+        }
         let mut bds = Vec::with_capacity(16 * rt_count);
         let mut internal = Vec::with_capacity(rt_count);
         for i in 0..rt_count {
