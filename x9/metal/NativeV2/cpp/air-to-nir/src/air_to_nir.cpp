@@ -3795,9 +3795,17 @@ private:
             uint32_t dnc = 1, dbs = 64;
             bool dfp = false;
             if (!get_vec_info(dst_tid, dnc, dbs, dfp)) return fail(NM_AIR_ERR_UNSUPPORTED_OPCODE, "PtrToInt unsupported dst type");
-            nir_def *va = (src.ptr.kind == PtrKind::GlobalAddr)
-                              ? effective_global_va(src.ptr)
-                              : (src.ptr.byte_offset ? nir_u2u64(&b_, src.ptr.byte_offset) : nir_imm_int64(&b_, 0));
+            // 528: a buffer pointer's integer value is its GPU address (FAU base + offset), the same space a
+            // GlobalAddr pointer (loaded from memory, IntToPtr) lives in. Returning the bare buffer offset made
+            // mixed arithmetic (ptrtoint(global) - ptrtoint(buffer), then GEP off the buffer) add one buffer's
+            // address to another's base: read fault at buf[1] + buf[3] in a QuartzCore fragment shader.
+            nir_def *va = nullptr;
+            if (src.ptr.kind == PtrKind::GlobalAddr) {
+                va = effective_global_va(src.ptr);
+            } else if (can_materialize_buffer_va(src.ptr)) {
+                va = materialize_buffer_va(src.ptr);
+            }
+            if (!va) va = src.ptr.byte_offset ? nir_u2u64(&b_, src.ptr.byte_offset) : nir_imm_int64(&b_, 0);
             out.ssa = (dbs == 64) ? va : nir_u2uN(&b_, va, dbs);
             return true;
         }

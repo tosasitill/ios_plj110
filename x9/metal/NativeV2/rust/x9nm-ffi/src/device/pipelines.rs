@@ -149,11 +149,6 @@ impl Device {
         format!("SPD {va:x} no live shader BO")
     }
 
-    /// Reflection flags of the shader whose BO holds va (0 when none).
-    pub(super) fn pipes_flags_at(g: &Inner, va: u64) -> u32 {
-        g.pipes.shaders.values().find(|s| va >= s.bo.va && va < s.bo.va + s.bo.bytes).map_or(0, |s| s.info.flags)
-    }
-
     /// 523: the instruction words of the shader whose BO holds va, from the BO start up to its first program
     /// descriptor (at most 4 KiB), 8 words a line, for offline Valhall disassembly.
     pub(super) fn pipes_dump_bin(g: &Inner, va: u64) -> Vec<String> {

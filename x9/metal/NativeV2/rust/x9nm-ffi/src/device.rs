@@ -773,7 +773,7 @@ impl Device {
                 }
             }
         }
-        for va in spds {
+        for &va in &spds {
             out.push_back(Self::pipes_dump_spd(g, va));
         }
         // 522: one line per draw of the kept submissions: fragment SPD, blend table (count, each slot's mode and
@@ -821,25 +821,27 @@ impl Device {
                 }
             }
         }
-        // Blend-descriptor fragment shaders (reflection bit 29) join the binary dump.
+        // 528: the read fault at buf[1]+buf[3] came from a plain fragment shader. Every shader the kept streams
+        // name (vertex, fragment, compute) and every blend shader joins the binary dump, one dump per shader BO.
         let mut bins: std::collections::BTreeSet<u64> = pcs.clone();
-        for d in &g.recent {
-            for (_, _, words) in &d.streams {
-                for w in words {
-                    if (w >> 56) == 1 && ((w >> 48) & 0xff) == 18 {
-                        let va = w & 0xffff_ffff_ffff;
-                        if Self::pipes_flags_at(g, va) & (1 << 29) != 0 {
-                            bins.insert(va);
-                        }
-                    }
-                }
-            }
-        }
+        bins.extend(spds.iter().copied());
         for va in pcs {
             out.push_back(Self::pipes_dump_spd(g, va));
         }
+        let mut seen_bo = std::collections::BTreeSet::new();
+        let mut bin_lines = 0usize;
         for va in bins {
-            out.extend(Self::pipes_dump_bin(g, va));
+            let lines = Self::pipes_dump_bin(g, va);
+            let key = lines.first().cloned().unwrap_or_default();
+            if !seen_bo.insert(key) {
+                continue;
+            }
+            if bin_lines + lines.len() > 4096 {
+                out.push_back(format!("BIN {va:x} skipped (line cap)"));
+                continue;
+            }
+            bin_lines += lines.len();
+            out.extend(lines);
         }
         out.extend(raw);
         out.push_back("DUMP end".to_string());

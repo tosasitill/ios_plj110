@@ -352,6 +352,9 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
         if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorInternal, detail);
         return nil;
     }
+    // 528: the fault dump names shaders by handle (SPD/BIN shader=N); this line maps it to the function.
+    x9nmv2_log("shader id=%llu name=%s bytes=%llu", (unsigned long long)sh->_handle, fn->_name.UTF8String ?: "?",
+               (unsigned long long)sh->_result.binary_size);
     {
         std::lock_guard<std::mutex> g(cc->_shaderLock);
         [cc->_shaders setObject:sh forKey:keyData];
