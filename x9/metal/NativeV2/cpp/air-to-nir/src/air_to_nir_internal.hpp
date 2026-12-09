@@ -39,7 +39,7 @@ static_assert(sizeof(nir_instr_type) == 1, "ENUM_PACKED mismatch with Mesa libni
 #endif
 
 // Compiler revision: part of every cache key.  Bump on any change that alters emitted code.
-#define X9NMC_COMPILER_REVISION "x9nm-air-to-nir-2+mali-v14+nativemetal-f884d7ea+mesa-300b5fd7b441"
+#define X9NMC_COMPILER_REVISION "x9nm-air-to-nir-2+mali-v14+nativemetal-f884d7ea+mesa-300b5fd7b441+va-fau-page-p1+blend-nopromote"
 
 namespace nm::air {
 
