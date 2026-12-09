@@ -1,0 +1,30 @@
+X9 NativeMetal V2: Mesa patch, apply to mesa-nmv2-src with patch -p1, then rebuild build-nmv2-ios (ninja).
+
+pan/va: select the FAU page from paged sources only
+
+524 (r2030): fragment shaders compiled with X9NMC_FLAG_BLEND_DESCRIPTORS read
+the blend descriptor at FAU slot 98 (byte 784). The blend call that
+va_lower_blend inserts (BRANCHZI.eq.absolute 0x0, <descriptor high word>) has
+the zero LUT immediate as its first FAU source, so va_select_fau_page gave
+page 0 and the target encoded as u2.w1: the fragment FAU word 5 (usually 0),
+so the shader branched to address 0 (MMU AS1 execute fault at 0). PanVK keeps
+its blend descriptors in page 0 and never hits this.
+
+--- a/src/panfrost/compiler/bifrost/valhall/va_compiler.h	2026-12-09 05:57:13.095029981 +0000
++++ b/src/panfrost/compiler/bifrost/valhall/va_compiler.h	2026-12-09 05:57:13.116030102 +0000
+@@ -60,7 +60,15 @@
+ va_select_fau_page(const bi_instr *I)
+ {
+    bi_foreach_src(I, s) {
+-      if (I->src[s].type == BI_INDEX_FAU)
++      /* Small constants (LUT immediates) are not paged: take the page of the
++       * first paged FAU source. Otherwise an instruction whose first FAU source
++       * is an immediate, like the BRANCHZI that va_lower_blend inserts after
++       * validation (src0 = zero LUT, src1 = blend descriptor high word), is
++       * packed with page 0 and reads the wrong uniform slot when the
++       * descriptor lives at slot 32 or above.
++       */
++      if (I->src[s].type == BI_INDEX_FAU &&
++          !(I->src[s].value & BIR_FAU_IMMEDIATE))
+          return va_fau_page((enum bir_fau)I->src[s].value);
+    }

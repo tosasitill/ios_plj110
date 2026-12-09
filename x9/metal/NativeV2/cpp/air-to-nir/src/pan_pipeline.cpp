@@ -485,7 +485,10 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
                            "FAU usage of " + std::to_string(fau_words) + " words exceeds the 256-word (128 slot) limit");
     }
     inputs.fau.reserved = fau_words;
-    inputs.fau.promote_immediates = fau_words + 8u <= PAN_MAX_PUSH;
+    // A blend shader runs on the calling fragment shader's FAU, so constants promoted into its FAU would read the
+    // fragment's words (524: the LD_TILE conversion and BLEND descriptor of every blend shader came from the
+    // fragment's buffer addresses). PanVK get_blend_shader (panvk_vX_blend.c:92-97) leaves promote_immediates off.
+    inputs.fau.promote_immediates = !params.is_blend && fau_words + 8u <= PAN_MAX_PUSH;
 
     {
         const uint64_t post_limit = nir_complexity_limit_for_stage(entry.stage == AirStage::Compute, true);
