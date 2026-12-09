@@ -258,7 +258,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let p = self.pass.ok_or(PlanError::Malformed("draw outside a render pass"))?;
         let pin = self.resolve_pass(&p)?;
         let tib: u32 = pin.color.iter().filter_map(|c| c.plane).map(|pl| pl.format.tib_bytes).sum();
-        let tile = render::select_tile(tib, pin.sample_count, render::TileBudget::UNVERIFIED)?;
+        let tile = render::select_tile(tib, pin.sample_count, render::TileBudget::X9)?;
         // One heap and geometry area serve every draw pass of the batch. Each pass's vertex/tiler work waits for
         // the previous pass's fragment job (fragment-done counter) before its first draw, so the memory is free.
         let heap = match self.heap {

@@ -537,10 +537,11 @@ fn framebuffer_registers_decode_to_the_pass() {
     let e = run(&pass_cmds(&clear_pass())).unwrap();
     let f = e.fragment.as_ref().unwrap();
     let w = f.words();
-    // 64x48 frame, bounding box 0..63 x 0..47, one 32x32 tile (BGRA8 4 B/px: 2048 >> 2 = 512 px, z 1024 px -> 1024).
+    // 64x48 frame, bounding box 0..63 x 0..47; Mali-G1 tile budget (32 KiB rt and z) with BGRA8 4 B/px:
+    // 32768 >> 2 = 8192 px, clamped to 64x64 = 4096 px, colour allocation 4 B x 4096 = 16 KiB.
     assert_eq!(written(w, sr::FRAME_SIZE), Some(u64::from(word_of(|x| FrameSize { width: 64, height: 48 }.pack_into(x), ()))));
     assert_eq!(written(w, sr::BBOX_MIN), Some(u64::from(word_of(|x| FragmentBoundingBox { bound_min_x: 0, bound_min_y: 0, bound_max_x: 63, bound_max_y: 47 }.pack_into(x), ()))));
-    let flags1 = FragmentFlags1 { sample_count: 1, sample_pattern: 0, effective_tile_size: 1024, render_target_count: 1, color_buffer_allocation: 4096, ..Default::default() };
+    let flags1 = FragmentFlags1 { sample_count: 1, sample_pattern: 0, effective_tile_size: 4096, render_target_count: 1, color_buffer_allocation: 16384, ..Default::default() };
     assert_eq!(written(w, sr::FLAGS_1), Some(u64::from(word_of(|x| flags1.pack_into(x), ()))));
     // Tiler pointer is 0 (no draws, no tiler context).
     assert_eq!(written(w, sr::TILER_DESCRIPTOR_POINTER), Some(0));
@@ -834,7 +835,7 @@ fn clear_only_pass_without_depth_is_one_color_rt() {
     let layer = &image[at - 64..at - 64 + 56];
     assert_eq!(u64::from_le_bytes(layer[48..56].try_into().unwrap()), rtd);
     assert_eq!(u64::from_le_bytes(layer[40..48].try_into().unwrap()), 0);
-    let flags1 = FragmentFlags1 { sample_count: 1, effective_tile_size: 1024, render_target_count: 1, color_buffer_allocation: 4096, ..Default::default() };
+    let flags1 = FragmentFlags1 { sample_count: 1, effective_tile_size: 4096, render_target_count: 1, color_buffer_allocation: 16384, ..Default::default() };
     assert_eq!(written(&w, sr::FLAGS_1), Some(u64::from(word_of(|x| flags1.pack_into(x), ()))));
 }
 
@@ -1142,10 +1143,10 @@ fn multisampled_pass_stores_every_sample_with_the_pattern_and_lut() {
     p.sample_count = 4;
     let e = ms_run(&p, 4).unwrap();
     let w = e.fragment.as_ref().unwrap().words().to_vec();
-    // Four samples, rotated 4x grid; the tile holds 16 samples per pixel (4 B x 4 samples: 8192 >> 4 = 512 and
-    // z 4096 >> 4 = 256), so the tile is 256 px and the colour allocation is 16 B x 256 px.
+    // Four samples, rotated 4x grid; the tile holds 16 B per pixel (4 B x 4 samples; Mali-G1 budget 32768 >> 4 =
+    // 2048 on rt and z), so the tile is 2048 px and the colour allocation is 16 B x 2048 px.
     let mut want = [0u32; 16];
-    FragmentFlags1 { sample_count: 4, sample_pattern: crate::mali_v14::enums::sample_pattern::ROTATED_4X_GRID, effective_tile_size: 256, render_target_count: 1, color_buffer_allocation: 4096, ..Default::default() }
+    FragmentFlags1 { sample_count: 4, sample_pattern: crate::mali_v14::enums::sample_pattern::ROTATED_4X_GRID, effective_tile_size: 2048, render_target_count: 1, color_buffer_allocation: 32768, ..Default::default() }
         .pack_into(&mut want)
         .unwrap();
     assert_eq!(written(&w, sr::FLAGS_1), Some(u64::from(want[0])));

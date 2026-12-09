@@ -52,7 +52,8 @@ pub const HEAP_CHUNKS: u64 = 4;
 pub const HEAP_CHUNK_HEADER: u64 = 64;
 /// The tiler heap context HEAP_SET names: 32 bytes, zero at creation, cache-line aligned.
 pub const HEAP_CONTEXT_BYTES: usize = 64;
-pub const GEOMETRY_BYTES: u64 = 512 << 10;
+/// PanVK's geometry buffer (panvk_vX_gpu_queue.c: 64 KiB, size in the low 12 bits of the address).
+pub const GEOMETRY_BYTES: u64 = 64 << 10;
 
 /// Packs one generated descriptor into 16 words (zero padded).
 pub fn pack_words(f: impl FnOnce(&mut [u32]) -> Result<(), PackError>) -> Result<[u32; 16], PlanError> {

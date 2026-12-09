@@ -62,6 +62,11 @@ impl TileBudget {
     /// Placeholder until the X9 pan_model tile-buffer sizes are measured (16 KiB colour, 8 KiB z,
     /// halved). Tile sizes derived from it are unverified on hardware.
     pub const UNVERIFIED: TileBudget = TileBudget { rt_bytes: 8 << 10, z_bytes: 4 << 10 };
+    /// X9's GPU (gpu_id 0xe8800010, Mali-G1, PAN_PROD_ID(14, 8, x)): pan_model.c MODEL_TB_SIZES(65536, 65536),
+    /// halved for pipelining (pan_query_optimal_tib_size / _z_tib_size). PanVK, and the old General line, size
+    /// tiles from this: a 4-byte target gets 64x64 tiles. 515/516: with the 32x32 placeholder tiles every draw
+    /// pass faulted DATA_INVALID on the tiler context.
+    pub const X9: TileBudget = TileBudget { rt_bytes: 32 << 10, z_bytes: 32 << 10 };
 }
 
 /// Largest sample count the planner lowers (Metal on iOS: 1, 2 and 4; 8 and 16 are refused).
@@ -129,8 +134,8 @@ pub fn sample_positions_offset(pattern: u32) -> u64 {
     u64::from(pattern) * SAMPLE_POSITION_BLOCK_BYTES
 }
 
-/// Largest effective tile on arch 10..14 (pan_max_effective_tile_size).
-pub const MAX_TILE_PX: u32 = 32 * 32;
+/// Largest effective tile on arch 12+ (pan_max_effective_tile_size: 64x64; 32x32 is arch 10..11).
+pub const MAX_TILE_PX: u32 = 64 * 64;
 /// Colour buffer allocations are 1 KiB aligned (FLAGS_1 color_buffer_allocation granularity).
 pub const TILE_ALLOC_ALIGN: u32 = 1024;
 /// Largest framebuffer edge the descriptors take (Mali FRAME_SIZE is 16 bits per axis, AFBC-free).
@@ -1043,6 +1048,13 @@ mod tests {
         // Very wide tile buffers: the halved tile is still too small, refused.
         assert!(matches!(select_tile(4000, 1, TileBudget::UNVERIFIED), Err(PlanError::Exhausted(_))));
         assert!(matches!(select_tile(4, 0, TileBudget::UNVERIFIED), Err(PlanError::InvalidArgument(_))));
+        // X9 (Mali-G1): 32768 >> 2 = 8192 px on both budgets, clamped to the arch-12+ maximum 64x64, like PanVK.
+        let t = select_tile(4, 1, TileBudget::X9).unwrap();
+        assert_eq!(t, TileLayout { tile_px: 4096, rt_alloc_bytes: 16384 });
+        // RGBA16Float (8 bytes): 32768 >> 3 = 4096 px.
+        assert_eq!(select_tile(8, 1, TileBudget::X9).unwrap().tile_px, 4096);
+        // 4x MSAA on a 4-byte target: 32768 >> 4 = 2048 px.
+        assert_eq!(select_tile(4, 4, TileBudget::X9).unwrap().tile_px, 2048);
     }
 
     #[test]

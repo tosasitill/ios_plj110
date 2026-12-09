@@ -1067,7 +1067,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let needs = render::preload_needs(&pass)?;
         let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
         let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
-        let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::UNVERIFIED, frames)?;
+        let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::X9, frames)?;
         self.up.write(va, &enc.fbd)?;
         if pass.sample_count > 1 {
             // The sample-position LUT (pan_upload_sample_positions) sits in the upload window; the pass points at its block.
@@ -1132,7 +1132,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             stencil: None,
         };
         let va = self.up.alloc(render::fbd_bytes(false, 1), 64)?;
-        let enc = render::encode_pass_with(&out, va, render::TileBudget::UNVERIFIED, frames)?;
+        let enc = render::encode_pass_with(&out, va, render::TileBudget::X9, frames)?;
         self.up.write(va, &enc.fbd)?;
         if self.frag.is_none() {
             let mut cs = Cs::new();
