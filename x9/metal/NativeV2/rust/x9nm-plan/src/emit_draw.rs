@@ -204,7 +204,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         self.has_draws = batch_has_draws(batch);
         self.ordered = batch_is_ordered(batch);
         if self.has_draws || self.ordered {
-            self.counters = Some(self.up.put(&[0u8; 24], 16)?);
+            self.counters = Some(self.up.put(&[0u8; SYNC_OBJECTS_BYTES], 16)?);
         }
         Ok(())
     }
@@ -297,10 +297,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
         if self.ordered && self.pass_comp_wait > 0 {
             // Compute segments before this pass finish first (compute-done counter at +16).
-            vt.wait_counter(counters + 16, u64::from(self.pass_comp_wait))?;
+            vt.wait_counter(counters + SYNC_COMPUTE, u64::from(self.pass_comp_wait))?;
             vt.invalidate_all()?;
         }
-        vt.wait_counter(counters + 8, u64::from(self.passes_done))?;
+        vt.wait_counter(counters + SYNC_FRAGMENT, u64::from(self.passes_done))?;
         // The previous pass's fragment job is done with the heap: rewrite every chunk header (link word, rest
         // zero) and bind the heap context before this pass tiles.
         let zero = crate::cs::SCRATCH;

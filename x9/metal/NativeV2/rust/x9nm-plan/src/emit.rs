@@ -24,6 +24,16 @@ use self::draw_emit::{Call, IndirectIndex};
 use crate::{formats, PlanError};
 use x9nm_schema::*;
 
+/// The batch's per-subqueue sync objects, laid out like PanVK's panvk_cs_sync64 array: 16 bytes each (64-bit
+/// value, then the 32-bit error word SYNC_ADD64 with error propagation writes, then padding), 16-byte aligned.
+/// 517 (r2025): with 8-byte spacing the fragment counter sat at +8, inside the vertex/tiler object, and its
+/// SYNC_ADD64 raised CS_FATAL 0x49 (CS_INSTR_INVALID, data 0x33 = SYNC_ADD64).
+pub(crate) const SYNC_VERTEX_TILER: u64 = 0;
+pub(crate) const SYNC_FRAGMENT: u64 = 16;
+pub(crate) const SYNC_COMPUTE: u64 = 32;
+pub(crate) const SYNC_OBJECTS_BYTES: usize = 48;
+
+
 /// Stage indices of the render binding tables (vertex, fragment).
 const VERTEX: usize = 0;
 const FRAGMENT: usize = 1;
@@ -640,6 +650,7 @@ struct Lower<'a, R: Resolver> {
     /// Draw passes so far.
     draw_passes: u32,
     /// Tiler-done counter at +0 and fragment-done counter at +8 (upload window), when the batch has draws.
+    /// Per-subqueue sync objects (SYNC_VERTEX_TILER, SYNC_FRAGMENT, SYNC_COMPUTE offsets).
     counters: Option<u64>,
     has_draws: bool,
 }
@@ -894,7 +905,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
         self.cs.flush_all()?;
-        self.cs.signal_counter(c + 16)?;
+        self.cs.signal_counter(c + SYNC_COMPUTE)?;
         self.comp_segments += 1;
         self.comp_dirty = false;
         Ok(())
@@ -904,7 +915,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
     fn compute_enter(&mut self) -> Result<(), PlanError> {
         if self.frag_wait {
             let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
-            self.cs.wait_counter(c + 8, u64::from(self.passes_done))?;
+            self.cs.wait_counter(c + SYNC_FRAGMENT, u64::from(self.passes_done))?;
             self.cs.invalidate_all()?;
             self.frag_wait = false;
         }
@@ -1091,7 +1102,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
         if let (true, Some(c)) = (ordered && comp_wait > 0, counters) {
             // Compute segments before this pass finish first (compute-done counter).
-            frag.wait_counter(c + 16, u64::from(comp_wait))?;
+            frag.wait_counter(c + SYNC_COMPUTE, u64::from(comp_wait))?;
             frag.invalidate_all()?;
         }
         if let Some(d) = draw.as_ref() {
@@ -1103,7 +1114,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 // Compute work after this pass reads what the fragment job wrote.
                 frag.flush_all()?;
             }
-            frag.signal_counter(c + 8)?;
+            frag.signal_counter(c + SYNC_FRAGMENT)?;
         }
         self.passes_done += 1;
         if ordered {
@@ -1146,7 +1157,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             if ordered {
                 frag.flush_all()?;
             }
-            frag.signal_counter(c + 8)?;
+            frag.signal_counter(c + SYNC_FRAGMENT)?;
         }
         self.passes_done += 1;
         if ordered {
