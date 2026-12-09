@@ -725,12 +725,18 @@ impl Device {
                         }
                     }
                 }
+                // 527: one non-pointer value (0xe4c00000, per draw) filled the list; group by value.
+                let mut uniq: std::collections::BTreeMap<u64, (u32, u64)> = std::collections::BTreeMap::new();
                 for off in (0..d.upload.len().saturating_sub(7)).step_by(8) {
                     let v = u64::from_le_bytes(d.upload[off..off + 8].try_into().unwrap());
-                    if dangling(v & 0x00ff_ffff_ffff_ffff) && n_hits < 160 {
-                        n_hits += 1;
-                        out.push_back(format!("DANGLE up sub={} at=0x{:x} v=0x{v:x}", d.id, d.upload_base + off as u64));
+                    if dangling(v & 0x00ff_ffff_ffff_ffff) {
+                        let e = uniq.entry(v).or_insert((0, d.upload_base + off as u64));
+                        e.0 += 1;
                     }
+                }
+                for (v, (count, first)) in uniq.iter().take(48) {
+                    n_hits += 1;
+                    out.push_back(format!("DANGLE up sub={} v=0x{v:x} count={count} first_at=0x{first:x}", d.id));
                 }
             }
             out.push_back(format!("DANGLE total={n_hits} freed_hist={}", g.freed.len()));
@@ -837,6 +843,19 @@ impl Device {
         }
         out.extend(raw);
         out.push_back("DUMP end".to_string());
+        // 527: backboardd aborted ~90 ms after the device loss (pipeline build failed), killing the completion
+        // thread mid-drain. Write the dump now, under the device lock, so the failing pipeline build waits.
+        if let Ok(mut con) = std::fs::OpenOptions::new().write(true).open("/dev/console") {
+            use std::io::Write;
+            let pid = std::process::id();
+            for (n, l) in out.iter().enumerate() {
+                let _ = writeln!(con, "X9 NMV2: FT {l} pid={pid} sync=1");
+                if n % 32 == 31 {
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+            }
+            out.clear();
+        }
         *self.dump.lock().unwrap() = out;
     }
 
