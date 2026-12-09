@@ -178,6 +178,14 @@ impl Cs {
         self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN, cs_other_flush_mode::NONE, flush_id, 0, SB_IMM_FLUSH)?;
         self.wait(1 << SB_IMM_FLUSH)
     }
+    /// Clean and invalidate L2, LSC and the other caches: the FLUSH_CACHE2 panthor's queue_run_job puts in front
+    /// of every job, which PanVK streams rely on. 515 (r2023): our vertex/tiler stream started without it.
+    pub fn clean_invalidate_all(&mut self) -> Result<(), PlanError> {
+        let flush_id = SCRATCH + 20;
+        self.move32(flush_id, 0)?;
+        self.flush_cache2(cs_flush_mode::CLEAN_AND_INVALIDATE, cs_flush_mode::CLEAN_AND_INVALIDATE, cs_other_flush_mode::INVALIDATE, flush_id, 0, SB_IMM_FLUSH)?;
+        self.wait(1 << SB_IMM_FLUSH)
+    }
     /// Invalidate the texture / other caches and the LSC after waiting on a producer stream.
     pub fn invalidate_all(&mut self) -> Result<(), PlanError> {
         let flush_id = SCRATCH + 20;

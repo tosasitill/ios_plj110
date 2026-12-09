@@ -271,12 +271,12 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         // 513 (r2020): FINISH_TILING faulted DATA_INVALID on the tiler context. PanVK binds a zeroed heap context
         // (HEAP_SET) on the vertex/tiler and fragment queues, and the old General line prelinked zeroed chunk headers.
-        let heap_ctx = match self.heap_ctx {
-            Some(c) => c,
+        let (heap_ctx, fresh_ctx) = match self.heap_ctx {
+            Some(c) => (c, false),
             None => {
                 let c = self.up.put(&[0u8; dr::HEAP_CONTEXT_BYTES], 64)?;
                 self.heap_ctx = Some(c);
-                c
+                (c, true)
             }
         };
         let heap_desc = self.up.put(&words_bytes(&dr::tiler_heap(heap, dr::HEAP_CHUNK_BYTES as u32)?), 64)?;
@@ -305,8 +305,25 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // zero) and bind the heap context before this pass tiles.
         let zero = crate::cs::SCRATCH;
         let addr = crate::cs::SCRATCH + 16;
+        // 515 (r2023): still DATA_INVALID on the tiler context with CPU-uploaded words. PanVK get_tiler_desc writes
+        // every word of the context from the stream (cs_store of words 0:15 and 16:31, then cs_flush_stores), so the
+        // tiler reads what the CS wrote through the GPU's own caches. Do the same, words 0..31.
+        vt.move48(addr, tiler)?;
+        for half in 0..2usize {
+            for r in 0..16usize {
+                vt.move32(zero + r as u32, ctx[half * 16 + r])?;
+            }
+            vt.store_multiple(zero, 0xffff, addr, (half * 64) as i32)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+        }
         for r in (0..16).step_by(2) {
             vt.move48(zero + r, 0)?;
+        }
+        if fresh_ctx {
+            // The heap context starts zero (panthor_heap.c / X9PanVKTilerHeap.c), also written from the stream.
+            vt.move48(addr, heap_ctx)?;
+            vt.store_multiple(zero, 0xffff, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
         }
         for i in 0..dr::HEAP_CHUNKS {
             vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
@@ -326,6 +343,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let mut c = Cs::new();
             c.req_resource(false, false, true, true)?;
             c.init_scoreboards()?;
+            c.clean_invalidate_all()?;
             self.vt = Some(c);
         }
         Ok(())

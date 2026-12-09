@@ -366,7 +366,10 @@ fn draw_pass_sets_up_the_tiler_heap_like_panvk() {
     let hs = vt.iter().position(|w| (*w >> 56) as u32 == cs_opcode::HEAP_SET).expect("HEAP_SET on the vertex/tiler stream");
     let rd = vt.iter().position(|w| (*w >> 56) as u32 == cs_opcode::RUN_IDVS2).unwrap();
     assert!(hs < rd, "heap bound before the first draw");
-    assert_eq!(count_op(&vt[..hs], cs_opcode::STORE_MULTIPLE), crate::draw::HEAP_CHUNKS as usize, "one header store per chunk");
+    // 515: two halves of the tiler context and the fresh heap context are written from the stream (PanVK
+    // get_tiler_desc), then one header store per chunk.
+    assert_eq!(count_op(&vt[..hs], cs_opcode::STORE_MULTIPLE), 3 + crate::draw::HEAP_CHUNKS as usize, "context and header stores");
+    assert!(count_op(&vt[..hs], cs_opcode::FLUSH_CACHE2) >= 1, "caches cleaned and invalidated before the pass (panthor job prologue)");
     let frag = e.fragment.as_ref().expect("fragment stream").words();
     assert_eq!(count_op(frag, cs_opcode::HEAP_SET), 1, "fragment stream has the heap context too");
     assert_eq!(count_op(vt, cs_opcode::HEAP_OPERATION), 2, "VERTEX_TILER_STARTED and _COMPLETED");

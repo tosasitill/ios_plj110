@@ -22,7 +22,7 @@ pub(super) const UPLOAD_BYTES: u64 = 4 << 20;
 pub(super) const UPLOAD_BATCH_BYTES: u64 = 1 << 20;
 /// TLS / WLS pool (GPU-only).
 /// Per-batch draw heaps (4 MiB of chunks + 512 KiB geometry) are deferred-freed: room for several in flight.
-pub(super) const SCRATCH_BYTES: u64 = 40 << 20;
+pub(super) const SCRATCH_BYTES: u64 = 48 << 20;
 /// Placeholder owners of held batches live above every submission id.
 pub(super) const PENDING: u64 = 1 << 62;
 /// Bounded retries when the upload window is full (each retry waits for the oldest submission).

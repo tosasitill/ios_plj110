@@ -44,7 +44,8 @@ pub mod mtl {
 pub const TILER_CONTEXT_BYTES: u64 = 128;
 pub const TILER_HEAP_DESC_BYTES: u64 = 64;
 /// Heap chunk and geometry buffer of one draw pass. UNVERIFIED: sized without the OOM handler PanVK uses.
-pub const HEAP_CHUNK_BYTES: u64 = 1 << 20;
+/// 2 MiB: Mesa's chunk size (panvk_physical_device.c), the size the old General line ran on this firmware.
+pub const HEAP_CHUNK_BYTES: u64 = 2 << 20;
 /// Chunks linked per batch heap (the old General line prelinked every chunk; there is no tiler OOM handler).
 pub const HEAP_CHUNKS: u64 = 4;
 /// Heap chunk header (panthor_heap.c / X9PanVKTilerHeap.c): 64 bytes, word 0 = next chunk VA | size >> 12.
