@@ -1053,7 +1053,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             )?;
             vt.wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
             vt.flush_all()?;
-            vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))?)?;
+            vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))? + SYNC_VERTEX_TILER)?;
         }
         // Visibility results count draw fragments; a pass without draws does not touch its buffer.
         let mut pass = match draw.as_ref() {

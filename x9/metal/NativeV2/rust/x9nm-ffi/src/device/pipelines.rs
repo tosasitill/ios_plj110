@@ -124,6 +124,31 @@ impl Device {
         Ok(())
     }
 
+    /// Fault triage (519): the shader whose BO holds `va` and the 32-byte SHADER_PROGRAM descriptor there.
+    pub(super) fn pipes_dump_spd(g: &Inner, va: u64) -> String {
+        for (h, s) in &g.pipes.shaders {
+            if va < s.bo.va || va >= s.bo.va + s.bo.bytes {
+                continue;
+            }
+            let off = va - s.bo.va;
+            if s.bo.cpu.is_null() || off + SPD_BYTES > s.bo.bytes {
+                return format!("SPD {va:x} shader={h} stage={} bo={:x}+{:x} unreadable", s.stage, s.bo.va, s.bo.bytes);
+            }
+            let mut w = [0u32; 8];
+            for (k, x) in w.iter_mut().enumerate() {
+                // SAFETY: off + 32 <= bo.bytes was checked; bo.cpu maps bo.bytes bytes.
+                *x = unsafe { core::ptr::read_unaligned(s.bo.cpu.add((off + 4 * k as u64) as usize) as *const u32) };
+            }
+            let ws: Vec<String> = w.iter().map(|x| format!("{x:08x}")).collect();
+            let roles: Vec<String> = s.programs.iter().map(|(r, a)| format!("{r:?}@{a:x}")).collect();
+            return format!(
+                "SPD {va:x} shader={h} stage={} flags={:08x} bo={:x}+{:x} {} programs=[{}]",
+                s.stage, s.info.flags, s.bo.va, s.bo.bytes, ws.join(" "), roles.join(",")
+            );
+        }
+        format!("SPD {va:x} no live shader BO")
+    }
+
     /// Frees the BOs of destroyed shaders whose gating commit completed.
     pub(super) fn pipes_reap(&self, g: &mut Inner) {
         for (seq, bo) in std::mem::take(&mut g.pipes.deferred) {

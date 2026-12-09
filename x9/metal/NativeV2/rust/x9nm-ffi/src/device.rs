@@ -179,7 +179,8 @@ struct SubDump {
 }
 
 const DUMP_KEEP: usize = 2;
-pub(super) const DUMP_UPLOAD_MAX: usize = 48 * 1024;
+/// 519: the 48 KiB cap hid most blend descriptors of a 131-draw batch.
+pub(super) const DUMP_UPLOAD_MAX: usize = 256 * 1024;
 
 fn fnv32(b: &[u8]) -> u32 {
     b.iter().fold(0x811c_9dc5u32, |h, &x| (h ^ u32::from(x)).wrapping_mul(0x0100_0193))
@@ -681,6 +682,22 @@ impl Device {
                 let ws: Vec<String> = ch.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w.get(2).copied().unwrap_or(0), w.get(3).copied().unwrap_or(0)]))).collect();
                 out.push_back(format!("UP {:x} {} h={:08x}", d.upload_base + 32 * i as u64, ws.join(" "), fnv32(ch)));
             }
+        }
+        // 519: an execute fault at address 0 with every SPD register nonzero. List each shader program descriptor
+        // the kept streams name (MOVE48 to IDVS VERTEX_SPD r16 / FRAGMENT_SPD r18, compute SPD r16) with its words.
+        let mut spds = std::collections::BTreeSet::new();
+        for d in &g.recent {
+            for (_, _, words) in &d.streams {
+                for w in words {
+                    let (op, reg) = ((w >> 56) as u32, ((w >> 48) & 0xff) as u32);
+                    if op == 1 && (reg == 16 || reg == 18 || reg == 20) {
+                        spds.insert(w & 0xffff_ffff_ffff);
+                    }
+                }
+            }
+        }
+        for va in spds {
+            out.push_back(Self::pipes_dump_spd(g, va));
         }
         out.push_back("DUMP end".to_string());
         *self.dump.lock().unwrap() = out;
