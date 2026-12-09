@@ -66,6 +66,16 @@ impl VaAllocator {
         Ok(())
     }
 
+    /// Whether va lies in the window and in no allocation (fault triage).
+    pub fn is_free(&self, va: u64) -> bool {
+        va < self.start || va >= self.end || self.free.iter().any(|&(s, l)| va >= s && va < s + l)
+    }
+
+    /// The window [start, end).
+    pub fn window(&self) -> (u64, u64) {
+        (self.start, self.end)
+    }
+
     pub fn free_bytes(&self) -> u64 {
         self.free.iter().map(|f| f.1).sum()
     }

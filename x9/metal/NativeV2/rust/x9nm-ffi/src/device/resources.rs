@@ -247,6 +247,11 @@ impl Device {
             if !keep_va {
                 g.va.free(bo.va, bo.bytes).ok();
             }
+            // Fault triage: the last freed ranges and the submission count when they went.
+            g.freed.push_back((bo.va, bo.bytes, g.next_seq));
+            while g.freed.len() > 512 {
+                g.freed.pop_front();
+            }
             self.release_handle(bo.handle);
             g.res.kernel_bytes -= bo.bytes;
             g.res.kernel_bos -= 1;

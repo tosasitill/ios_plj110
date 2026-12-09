@@ -525,7 +525,11 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
             err = x9nmv2_cb_error(code, x9nmv2_last_error(st));
             x9nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
             char line[256];
-            while (x9nm_device_take_dump_line(st->_dev, line, sizeof(line))) x9nmv2_log("FT %s", line);
+            // 526: an unpaced burst of thousands of console lines lost most of the dump. Pace it (failure path only).
+            for (unsigned n = 1; x9nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
+                x9nmv2_log("FT %s", line);
+                if (n % 32 == 0) usleep(4000);
+            }
         } else {
             ++g_completed;
         }

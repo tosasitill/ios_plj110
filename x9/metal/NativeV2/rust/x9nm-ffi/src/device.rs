@@ -166,6 +166,8 @@ struct Inner {
     /// The last submissions' streams and upload images, dumped once on the first GPU failure (fault triage).
     recent: VecDeque<SubDump>,
     dumped: bool,
+    /// Recently freed BO ranges (va, bytes, next_seq at free), for fault-address triage.
+    freed: VecDeque<(u64, u64, u64)>,
     /// The upload image of the batch being submitted (emit_gpu moves it out of Emitted).
     last_upload: Vec<u8>,
 }
@@ -259,6 +261,7 @@ impl Device {
                 closed: false,
                 recent: VecDeque::new(),
                 dumped: false,
+                freed: VecDeque::new(),
                 last_upload: Vec::new(),
             }),
             cv: Condvar::new(),
@@ -642,7 +645,7 @@ impl Device {
             // The kernel decides whether the failure was uncertain; either way this device stops here.
             g.failed = true;
             g.timeline.mark_failed(id);
-            self.dump_failure(g, id);
+            self.dump_failure(g, id, c.fault_address);
             return Err(Error::kernel("submit", kr));
         }
         g.timeline.mark_submitted(id);
@@ -660,29 +663,95 @@ impl Device {
 
     /// Fault triage (first failure only): every kept submission's stream instructions with their GPU addresses
     /// and its upload image, in short lines (serial splits long ones) each with an FNV-1a of its payload.
-    fn dump_failure(&self, g: &mut Inner, failed_id: u64) {
+    fn dump_failure(&self, g: &mut Inner, failed_id: u64, fault_addr: u64) {
         if g.dumped {
             return;
         }
         g.dumped = true;
         let mut out = VecDeque::new();
-        out.push_back(format!("DUMP failed_sub={failed_id} kept={} ring_va=0x{:x}", g.recent.len(), g.ring_va));
+        out.push_back(format!("DUMP failed_sub={failed_id} kept={} ring_va=0x{:x} fault_addr=0x{fault_addr:x}", g.recent.len(), g.ring_va));
+        // 526: a read fault at 0x800a9fc0 (L1 translation, nothing mapped in that GiB) and the dump drained
+        // only partly. Decoded lines go first, raw CS/UP words last. FADDR lines place the fault address: VA
+        // window state, recently freed ranges holding it, and stream registers / upload words that point
+        // within 16 MiB of it.
+        if fault_addr != 0 {
+            let (ws, we) = g.va.window();
+            out.push_back(format!("FADDR 0x{fault_addr:x} window=0x{ws:x}-0x{we:x} va_free={} ring=0x{:x}+0x{:x}", g.va.is_free(fault_addr), g.ring_va, RING_BYTES));
+            for &(va, bytes, seq) in g.freed.iter().filter(|&&(va, b, _)| fault_addr >= va && fault_addr < va + b) {
+                out.push_back(format!("FADDR freed bo=0x{va:x}+0x{bytes:x} at_seq={seq} next_seq={}", g.next_seq));
+            }
+            let near = |v: u64| v.abs_diff(fault_addr) < (16 << 20);
+            let mut hits = 0;
+            for d in &g.recent {
+                for (q, _, words) in &d.streams {
+                    for (n, w) in words.iter().enumerate() {
+                        let (op, reg) = (w >> 56, (w >> 48) & 0xff);
+                        let v = match op {
+                            1 => w & 0xffff_ffff_ffff,
+                            2 => w & 0xffff_ffff,
+                            _ => continue,
+                        };
+                        if near(v) && hits < 64 {
+                            hits += 1;
+                            out.push_back(format!("FADDR ref sub={} q={q} n={n} op={op} r{reg}=0x{v:x}", d.id));
+                        }
+                    }
+                }
+                for off in (0..d.upload.len().saturating_sub(7)).step_by(4) {
+                    let v = u64::from_le_bytes(d.upload[off..off + 8].try_into().unwrap());
+                    if near(v) && hits < 128 {
+                        hits += 1;
+                        out.push_back(format!("FADDR up sub={} at=0x{:x} v=0x{v:x}", d.id, d.upload_base + off as u64));
+                    }
+                }
+            }
+            out.push_back(format!("FADDR refs={hits}"));
+        }
+        // Dangling pointers: stream MOVE48 values and 8-byte upload words inside the GPU VA window that name no
+        // allocation (the fence-wait error path carries no fault address).
+        {
+            let (ws, we) = g.va.window();
+            let dangling = |v: u64| v >= ws && v < we && g.va.is_free(v);
+            let mut n_hits = 0;
+            for d in &g.recent {
+                for (q, _, words) in &d.streams {
+                    for (n, w) in words.iter().enumerate() {
+                        if w >> 56 == 1 {
+                            let v = w & 0xffff_ffff_ffff;
+                            if dangling(v) && n_hits < 64 {
+                                n_hits += 1;
+                                out.push_back(format!("DANGLE ref sub={} q={q} n={n} r{}=0x{v:x}", d.id, (w >> 48) & 0xff));
+                            }
+                        }
+                    }
+                }
+                for off in (0..d.upload.len().saturating_sub(7)).step_by(8) {
+                    let v = u64::from_le_bytes(d.upload[off..off + 8].try_into().unwrap());
+                    if dangling(v & 0x00ff_ffff_ffff_ffff) && n_hits < 160 {
+                        n_hits += 1;
+                        out.push_back(format!("DANGLE up sub={} at=0x{:x} v=0x{v:x}", d.id, d.upload_base + off as u64));
+                    }
+                }
+            }
+            out.push_back(format!("DANGLE total={n_hits} freed_hist={}", g.freed.len()));
+        }
+        let mut raw = VecDeque::new();
         for d in &g.recent {
             for (q, va, words) in &d.streams {
-                out.push_back(format!("DUMP sub={} stream q={q} va=0x{va:x} words={}", d.id, words.len()));
+                raw.push_back(format!("DUMP sub={} stream q={q} va=0x{va:x} words={}", d.id, words.len()));
                 for (i, ch) in words.chunks(2).enumerate() {
                     let bytes: Vec<u8> = ch.iter().flat_map(|w| w.to_le_bytes()).collect();
                     let ws: Vec<String> = ch.iter().map(|w| format!("{w:016x}")).collect();
-                    out.push_back(format!("CS {:x} {} h={:08x}", va + 16 * i as u64, ws.join(" "), fnv32(&bytes)));
+                    raw.push_back(format!("CS {:x} {} h={:08x}", va + 16 * i as u64, ws.join(" "), fnv32(&bytes)));
                 }
             }
-            out.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, d.upload.len(), fnv32(&d.upload)));
+            raw.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, d.upload.len(), fnv32(&d.upload)));
             for (i, ch) in d.upload[..d.upload.len().min(DUMP_UPLOAD_PRINT)].chunks(32).enumerate() {
                 if ch.iter().all(|&b| b == 0) {
                     continue;
                 }
                 let ws: Vec<String> = ch.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w.get(2).copied().unwrap_or(0), w.get(3).copied().unwrap_or(0)]))).collect();
-                out.push_back(format!("UP {:x} {} h={:08x}", d.upload_base + 32 * i as u64, ws.join(" "), fnv32(ch)));
+                raw.push_back(format!("UP {:x} {} h={:08x}", d.upload_base + 32 * i as u64, ws.join(" "), fnv32(ch)));
             }
         }
         // 519: an execute fault at address 0 with every SPD register nonzero. List each shader program descriptor
@@ -766,6 +835,7 @@ impl Device {
         for va in bins {
             out.extend(Self::pipes_dump_bin(g, va));
         }
+        out.extend(raw);
         out.push_back("DUMP end".to_string());
         *self.dump.lock().unwrap() = out;
     }
@@ -782,7 +852,7 @@ impl Device {
         if c.status != 0 || c.fault_status != 0 {
             g.failed = true;
             g.timeline.mark_failed(id);
-            self.dump_failure(g, id);
+            self.dump_failure(g, id, c.fault_address);
             *self.last_error.lock().unwrap() = format!(
                 "submission {id} completed with status={} fault=0x{:x} exception=0x{:x} address=0x{:x}",
                 c.status, c.fault_status, c.exception_type, c.fault_address
@@ -819,7 +889,7 @@ impl Device {
                 v1::KIO_RETURN_TIMEOUT => continue,
                 _ => {
                     g.failed = true;
-                    self.dump_failure(g, id);
+                    self.dump_failure(g, id, 0);
                     return Err(Error::kernel("fence wait", kr));
                 }
             }
