@@ -1603,11 +1603,42 @@ static bool render_async_enabled() {return render_async_running;}
 /* gpu-wait (x9g bit 4): SweetFramebuffer sets this to wake its present timer
  * when the frame it deferred has completed. Called with no lock held. */
 extern "C" { void (*sweet_x9_render_done_hook)(uint64_t completed); }
+/* Conservative per-surface frame fences. Without a frontend-supplied drawable
+ * list, every IOSurface imported by the submitting context is tagged by every
+ * submission. That can wait for unrelated jobs in the same context, but never
+ * presents a surface before a later queued writer. The display samples the
+ * current queued sequence at SwapEnd, so later work cannot retarget a frame
+ * that is already pending. */
+static void render_async_surface_queued(X9RenderContext *c,uint64_t seq) {
+ if(c==NULL||seq==0)return;
+ for(auto &r:c->resources) {
+  uint32_t id=__atomic_load_n(&r.surface_id,__ATOMIC_ACQUIRE);
+  if(id)sweet_surface_gpu_queued(id,seq);
+ }
+}
+static void render_async_surface_finish(X9RenderContext *c,uint64_t seq,bool failed) {
+ if(c==NULL||seq==0)return;
+ for(auto &r:c->resources) {
+  uint32_t id=__atomic_load_n(&r.surface_id,__ATOMIC_ACQUIRE);
+  if(!id)continue;
+  uint64_t queued=sweet_surface_gpu_queued_seq(id);
+  if(failed) {
+   if(x9_display_job_fails_surface(queued,seq))sweet_surface_gpu_failed(id,seq);
+  }else if(x9_display_job_completes_surface(queued,seq)) {
+   sweet_surface_gpu_completed(id,seq);
+  }
+ }
+}
 static void render_async_complete(RenderKernelContext *p,const RenderAsyncJob &job,IOReturn kr,const X9RenderCompletion &reply) {
  IOLockLock(render_async_lock);
  auto &d=p->async_done[p->async_next++%render_history];
  d.group=job.req.group;d.kr=kr;d.reply=reply;
  if(kr==kIOReturnSuccess)p->async_done_id=job.req.submission_id;else{p->async_failed=true;render_async_stats[1]++;}
+ /* c->disabled is set on every path whose GPU lifetime is uncertain, including
+  * a failed publish/reap. Mark the tagged surfaces failed for the captured
+  * frame instead of letting the display treat a merely advanced global
+  * watermark as proof that their contents are valid. */
+ render_async_surface_finish(job.c,job.seq,kr!=kIOReturnSuccess||job.c->disabled);
  p->async_pending--;render_async_stats[0]++;
  __atomic_store_n(&render_async_completed,job.seq,__ATOMIC_RELEASE);
  IOLockWakeup(render_async_lock,&render_async_completed,false);
@@ -1748,6 +1779,7 @@ static IOReturn render_submit_async(X9RenderContext *c,const X9RenderSubmission 
  else {
   job.seq=__atomic_add_fetch(&render_async_enqueued,1,__ATOMIC_ACQ_REL);
   job.t_enq=mach_absolute_time();
+  render_async_surface_queued(c,job.seq);
   render_async_jobs[(render_async_head+render_async_count)%render_async_depth]=job;
   render_async_count++;p->async_pending++;
   IOLockWakeup(render_async_lock,&render_async_count,false);
@@ -1774,6 +1806,7 @@ static IOReturn render_submit_async_try(X9RenderContext *c,const X9RenderSubmiss
   RenderAsyncJob job={c,*request,0,0,0};
   job.seq=__atomic_add_fetch(&render_async_enqueued,1,__ATOMIC_ACQ_REL);
   job.t_enq=mach_absolute_time();
+  render_async_surface_queued(c,job.seq);
   render_async_jobs[(render_async_head+render_async_count)%render_async_depth]=job;
   render_async_count++;p->async_pending++;
   IOLockWakeup(render_async_lock,&render_async_count,false);

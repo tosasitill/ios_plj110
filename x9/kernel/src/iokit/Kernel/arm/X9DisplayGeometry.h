@@ -2,11 +2,14 @@
 #ifndef X9_DISPLAY_GEOMETRY_H
 #define X9_DISPLAY_GEOMETRY_H
 
-/* Keep these equal to mkadt.py. UIKit remains 414x920 pt @3x. */
+/* Keep these equal to mkadt.py. D22 is an iPhone X-class device, so UIKit must
+ * remain 375x812 pt @3x. The panel is 1256x2760, so the final compositor output
+ * stretches both axes by a pixel-centre nearest-neighbour map. No black bars
+ * and no XS Max / 11 Pro Max layout remain. */
 #define X9_PANEL_W 1256u
 #define X9_PANEL_H 2760u
-#define X9_CANVAS_W 1242u
-#define X9_CANVAS_H 2760u
+#define X9_CANVAS_W 1125u
+#define X9_CANVAS_H 2436u
 
 /* Pixel-centre inverse of a full-axis stretch. HID uses normalized 16.16
  * coordinates: backboardd applies the logical display dimensions afterwards.
@@ -25,6 +28,13 @@ x9_fill_columns(uint16_t columns[X9_PANEL_W])
 {
 	for (uint32_t x = 0; x < X9_PANEL_W; x++)
 		columns[x] = (uint16_t)(((uint64_t)(2 * x + 1) * X9_CANVAS_W) / (2 * X9_PANEL_W));
+}
+
+static inline void
+x9_fill_rows(uint16_t rows[X9_PANEL_H])
+{
+	for (uint32_t y = 0; y < X9_PANEL_H; y++)
+		rows[y] = (uint16_t)(((uint64_t)(2 * y + 1) * X9_CANVAS_H) / (2 * X9_PANEL_H));
 }
 
 /* Copy one horizontally contiguous run of pixels. XNU has no NEON
@@ -52,15 +62,18 @@ x9_fill_copy_run(uint8_t *dst, const uint8_t *src, uint32_t pixels)
 
 /* Expand ONLY from a separate retained logical canvas into a physical slot.
  * Do not expand in place or ever seed the canvas from an expanded panel.
- * Nearest-neighbour, pixel-centred, leaves y unchanged (including the 20px
- * status bar offset). Padding is not fetched by the panel and is untouched.
+ * Nearest-neighbour, pixel-centred on both axes. Both axes contain repeated
+ * pixels because the native 2436-row UIKit canvas is shorter than the
+ * 2760-row panel; it must use exactly the same inverse map as HID. Padding
+ * beyond X9_PANEL_W is not fetched by the panel and is untouched.
  *
  * x9_fill_columns() is monotone with per-step increments of 0 or 1, so a row
- * is 15 contiguous copy runs (average 84 px) separated by 14 duplicated
- * columns. Scan the runs once per call (never per row) and copy each run
- * with fixed-size movers; host benchmark of the 1256x2760 frame:
- * 1.24-2.00 ms per-pixel vs 0.93-1.12 ms run copy. A columns[] map with more
- * than 64 runs (step of 2 or a step back) keeps the pixel-exact path. */
+ * is a sequence of contiguous copy runs separated by duplicated columns.
+ * The D22 1125->1256 ratio creates about 131 runs, so keep enough static
+ * entries to avoid taking the much slower per-pixel fallback. Scan the runs
+ * once per call (never per row) and copy each run with fixed-size movers. */
+#define X9_FILL_MAX_RUNS 256u
+
 struct x9_fill_run {
 	uint16_t dst_x;
 	uint16_t src_x;
@@ -69,13 +82,14 @@ struct x9_fill_run {
 
 static inline void
 x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
-    uint32_t src_stride, const uint16_t columns[X9_PANEL_W])
+    uint32_t src_stride, const uint16_t columns[X9_PANEL_W],
+    const uint16_t rows[X9_PANEL_H])
 {
-	struct x9_fill_run runs[64];
+	struct x9_fill_run runs[X9_FILL_MAX_RUNS];
 	uint32_t nruns = 0;
 	uint32_t x = 0;
 
-	while (x < X9_PANEL_W && nruns < 64) {
+	while (x < X9_PANEL_W && nruns < X9_FILL_MAX_RUNS) {
 		uint32_t run = 1;
 		while (x + run < X9_PANEL_W &&
 		    columns[x + run] == columns[x] + run &&
@@ -90,7 +104,7 @@ x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 
 	if (x < X9_PANEL_W) {
 		for (uint32_t y = 0; y < X9_PANEL_H; y++) {
-			const uint8_t *s = src + (uint64_t)y * src_stride;
+			const uint8_t *s = src + (uint64_t)rows[y] * src_stride;
 			uint8_t *d = dst + (uint64_t)y * dst_stride;
 			for (x = 0; x < X9_PANEL_W; x++) {
 				uint32_t pixel;
@@ -102,7 +116,7 @@ x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 	}
 
 	for (uint32_t y = 0; y < X9_PANEL_H; y++) {
-		const uint8_t *s = src + (uint64_t)y * src_stride;
+		const uint8_t *s = src + (uint64_t)rows[y] * src_stride;
 		uint8_t *d = dst + (uint64_t)y * dst_stride;
 		for (uint32_t i = 0; i < nruns; i++)
 			x9_fill_copy_run(d + (uint64_t)runs[i].dst_x * 4,

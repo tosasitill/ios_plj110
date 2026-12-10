@@ -490,7 +490,8 @@ SweetHIDTouch::start(IOService *provider)
   fOffX=((fLogicalW-fPanelW)/2)&~3;fOffY=(fLogicalH-fPanelH)/2;
   if(fX9Fill)fOffX=fOffY=0;
   IOLog("X9 HID: panel 1256x2760 -> display %dx%d offset %d,%d\n",fLogicalW,fLogicalH,fOffX,fOffY);
-  if(fX9Fill)IOLog("X9 HID FILL: pixel-centre inverse 1256x2760 -> 1242x2760;normalized, no border offset\n");
+  if(fX9Fill)IOLog("X9 HID FILL: pixel-centre inverse %ux%u -> %ux%u;normalized, no border offset\n",
+   X9_PANEL_W,X9_PANEL_H,X9_CANVAS_W,X9_CANVAS_H);
  }
 	/* The digitizer covers the main display (backboardd maps it 1:1). */
 	setProperty("DisplayIntegrated", kOSBooleanTrue);

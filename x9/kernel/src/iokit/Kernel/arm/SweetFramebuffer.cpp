@@ -39,6 +39,8 @@
 #include "X9Desktop.h"
 #include "X9DisplayGeometry.h"
 #include "X9DisplayCadence.h"
+#include "X9DisplayMode.h"
+#include <sys/sysctl.h>
 static uint64_t x9_fb_present_seq;
 
 /*
@@ -77,6 +79,9 @@ extern "C" void sweet_x9_ui_swap(void);                 /* UI boost activity, sw
 extern "C" void sweet_x9_set_display_dark(int dark);    /* governor: screen-off clocks, sweet_x9_gpu_dependencies.c */
 extern "C" void (*sweet_x9_render_done_hook)(uint64_t completed);   /* SweetX9RenderEngine.inc */
 extern "C" int x9_lk_gui_busy(void);
+extern "C" int x9_lk_gui_te_consume(void);
+extern "C" int x9_lk_gui_armed_state(void);
+extern "C" int x9_lk_gui_dsi_busy(void);
 static uint32_t get32(const uint8_t *p, uint32_t off);
 static bool x9_blend_enabled(void);
 extern "C" int x9_lk_gui_cancel(void);
@@ -287,6 +292,7 @@ class AppleCLCD : public IOMobileFramebuffer {
 	IOWorkLoop         *fWorkLoop;
 	IOTimerEventSource *fVsync;
 	IOTimerEventSource *fX9PresentTimer;
+	IOTimerEventSource *fX9ModeTimer;
 	uint64_t fX9PresentBegan, fX9LastPoll;
 	uint64_t fCadenceTEFrames, fCadenceTETimeouts, fCadenceTEWaitNs, fCadenceTEGapNs;
 	uint64_t            fVsyncCount;
@@ -298,7 +304,12 @@ class AppleCLCD : public IOMobileFramebuffer {
 
 	static void vsyncFired(OSObject *owner, IOTimerEventSource *sender);
 	static void x9PresentFired(OSObject *owner, IOTimerEventSource *sender);
-	void x9QueuePresent(unsigned slot = 0);
+	static void x9ModeFired(OSObject *owner, IOTimerEventSource *sender);
+	void x9QueuePresent(unsigned slot = 0, bool force = false);
+	void x9ModeTick(void);
+	bool x9FrameFencePendingLocked(void);
+	uint64_t x9FrameFenceWaitSeqLocked(const uint8_t *rec,
+	    const uint64_t seqs[4]) const;
 	void scheduleVsync(IOTimerEventSource *sender);
 	/* gpu-wait (x9g bit 4): a tick that found the pending frame still rendering
 	 * arms fX9GpuWait; the render worker's completion hook then fires
@@ -316,12 +327,21 @@ public:
 		if (!fPowerOff) fTickDeadline = mach_absolute_time();
 		if (fVsync != NULL) fVsync->setTimeoutUS(1);
 	}
+	void x9ModeTimerArm(void) {
+		if (fX9ModeTimer != NULL) fX9ModeTimer->setTimeoutUS(1);
+	}
 private:
 
 public:
 	volatile bool fX9GpuWait;
 	volatile uint64_t fX9WaitSeq;
+	struct x9_display_switch fX9Mode;
+	volatile uint32_t fX9ModeRequest;
+	uint64_t fPendProducerSeq[4];
+	uint64_t fReadyProducerSeq[4];
 	uint64_t      fCadenceGpuDone, fCadenceGpuDoneLate, fCadenceDouble, fCadenceDoubleRefresh;
+	uint64_t      fCadenceDroppedFence;
+	uint64_t      fCadenceFenceLayers, fCadenceFenceTagged, fCadenceFenceGlobal;
 	/* gpu-wait double buffer (x9g bit 16): LK slot 2 as the second GUI buffer.
 	 * Frames compose in the cached shadow and copy into the slot the panel is
 	 * NOT fetching, so a copy no longer waits for the 7.8 ms DSI push. */
@@ -397,6 +417,7 @@ public:
 	bool          fX9Fill;        /* x9_fill=1: logical composition, physical output stretch */
 	IOBufferMemoryDescriptor *fX9FillCanvas; /* never contains expanded physical pixels */
 	uint16_t      fX9FillColumns[X9_PANEL_W];
+	uint16_t      fX9FillRows[X9_PANEL_H];
 	void          presentFill(const uint8_t *rec);
 	void          fadeStep(const uint8_t *src, uint32_t srcStride, uint32_t step);
 
@@ -604,6 +625,44 @@ AppleM2ScalerCSCDriver::start(IOService *provider)
 }
 OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
 
+/* Root diagnostics only. The handler publishes a request and wakes the display
+ * workloop; all transfer and slot state is changed from that workloop. */
+static AppleCLCD *sX9DisplayModeFB;
+static volatile uint32_t sX9DisplayModeRequest = UINT32_MAX;
+static volatile uint32_t sX9DisplayModeActive;
+
+static int
+sysctl_x9_display_mode SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = (int)__atomic_load_n(&sX9DisplayModeActive, __ATOMIC_ACQUIRE);
+	int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < X9_DISPLAY_MODE_GLOBAL_CPU || value >= X9_DISPLAY_MODE_COUNT) {
+		return EINVAL;
+	}
+	/* Modes 2 and later need a GPU scale/crop path this boot does not have. */
+	if (value > X9_DISPLAY_MODE_PRODUCER_CPU) {
+		return EOPNOTSUPP;
+	}
+	/* Mode 1 samples the global async FIFO sequence at SwapEnd. Without that
+	 * FIFO there is no per-frame producer token to compare. */
+	if (value == X9_DISPLAY_MODE_PRODUCER_CPU && !sweet_x9_render_async_on()) {
+		return ENODEV;
+	}
+	__atomic_store_n(&sX9DisplayModeRequest, (uint32_t)value, __ATOMIC_RELEASE);
+	if (sX9DisplayModeFB != NULL) {
+		sX9DisplayModeFB->x9ModeTimerArm();
+	}
+	return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, x9_display_mode,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_x9_display_mode, "I",
+    "X9 display path: 0 global-FIFO CPU, 1 producer-fence CPU");
+
 class IOMobileFramebufferUserClient : public IOUserClient {
 	OSDeclareDefaultStructors(IOMobileFramebufferUserClient);
 
@@ -663,16 +722,17 @@ AppleCLCD::start(IOService *provider)
 		fLogicalW = SWEET_FB_LOGICAL_W;
 		fLogicalH = SWEET_FB_LOGICAL_H;
 	}
-	/* X9: present a logical iPhone size (414x920 pt @3x) on the 1256x2760
+	/* X9: present the native D22 size (375x812 pt @3x) on the 1256x2760
 	 * panel; must equal the ADT disp0 canvas (x9/tools/mkadt.py CANVAS_*) and
-	 * SweetHID's mapping. 107.txt: at 1256 px (418.67 pt) the keyboard frame was
-	 * 414 pt but its planes 418.67 pt, so switching to the number plane looked
-	 * like a resize and UIKit reloaded the keyboard back to letters. Offsets
-	 * are negative in legacy mode (logical smaller than the panel): the border
-	 * strips are blanked in present(). Default fill stretches only scanout. */
+	 * SweetHID's mapping. 20H392 MobilePhone derives its dialer layout from the
+	 * 2436 long edge, while 2688 selects the XS Max spacing, keypad size and LCD
+	 * offsets. 107.txt also showed why the old 1256 px width was wrong: the
+	 * keyboard frame was 414 pt but its planes were 418.67 pt. The fill path
+	 * stretches both axes to the panel with the same inverse map used by HID.
+	 * Legacy non-fill output still centres and blanks the border. */
 	if (sweet_board_x9()) {
-		fLogicalW = X9_CANVAS_W;   /* 414 pt: the keyboard layout width (the 123 fix) */
-		fLogicalH = X9_CANVAS_H;   /* full panel height (414x920 pt) */
+		fLogicalW = X9_CANVAS_W;   /* D22 width: 375 pt @3x */
+		fLogicalH = X9_CANVAS_H;   /* D22 height: 812 pt @3x */
 		fX9Fill = sweet_x9_arg("x9_fill", 0) == 1;
 		if (fX9Fill) {
 			fX9FillCanvas = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
@@ -684,6 +744,7 @@ AppleCLCD::start(IOService *provider)
 			}
 			bzero(fX9FillCanvas->getBytesNoCopy(), (size_t)fRowBytes * fLogicalH);
 			x9_fill_columns(fX9FillColumns);
+			x9_fill_rows(fX9FillRows);
 		}
 	}
 	/* x rounded down to 4 pixels: the panel window must start 16-byte aligned (MDP fetch) */
@@ -726,9 +787,21 @@ AppleCLCD::start(IOService *provider)
 	}
 	if (sweet_board_x9()) {
 		fX9SubmitPending=fX9ObservePending=false;
+		fX9ModeRequest = UINT32_MAX;
+		bzero(fPendProducerSeq, sizeof(fPendProducerSeq));
+		bzero(fReadyProducerSeq, sizeof(fReadyProducerSeq));
+		x9_display_switch_init(&fX9Mode, X9_DISPLAY_MODE_GLOBAL_CPU);
+		__atomic_store_n(&sX9DisplayModeActive, X9_DISPLAY_MODE_GLOBAL_CPU, __ATOMIC_RELEASE);
 		fX9PresentTimer=IOTimerEventSource::timerEventSource(this,&AppleCLCD::x9PresentFired);
 		if(!fX9PresentTimer || fWorkLoop->addEventSource(fX9PresentTimer)!=kIOReturnSuccess) {
 			IOLog("X9 DISPLAY: no asynchronous TE timer;setup refused\n");return false;
+		}
+		fX9ModeTimer=IOTimerEventSource::timerEventSource(this,&AppleCLCD::x9ModeFired);
+		if(!fX9ModeTimer || fWorkLoop->addEventSource(fX9ModeTimer)!=kIOReturnSuccess) {
+			OSSafeReleaseNULL(fX9ModeTimer);
+			IOLog("X9 DISPLAY MODE: no switch timer; debug.x9_display_mode stays mode 0\n");
+		} else {
+			sX9DisplayModeFB=this;
 		}
 		x9GpuWaitSetup();
 	}
@@ -1119,6 +1192,7 @@ AppleCLCD::start(IOService *provider)
 		fFlushTicks = 1;
 		fCadenceTicks=fCadenceCopies=fCadenceSubmits=fCadenceMissed=0;
 		fCadenceGpuBusy=fCadenceDisplayBusy=fCadenceCopyNs=fCadenceMaxCopyNs=fCadenceMaxLateNs=0;
+		fCadenceDroppedFence=fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
 		fCadenceTEFrames=fCadenceTETimeouts=fCadenceTEWaitNs=fCadenceTEGapNs=0;
 		fPendT = fReadyT = fReadySeq = 0;
 		fMetSwaps = fMetDropped = fMetPresents = fMetLatSum = fMetLatMax = fMetLastShownSeq = 0;
@@ -1129,6 +1203,8 @@ AppleCLCD::start(IOService *provider)
 		fVsync->wakeAtTime(fTickDeadline);
 		IOLog("X9 DISPLAY cadence: target=%u Hz absolute deadlines;panel mode inherited from LK,not reprogrammed\n", fTickHz);
 		x9_scanout_init(fTickHz, fRowBytes);
+		IOLog("X9 DISPLAY MODE: active=0 supported=0..1 producer_fence=%s debug.x9_display_mode root-only\n",
+		    sweet_x9_render_async_on() ? "available" : "unavailable (async submission off)");
 	} else {
 		fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
 		fVsync->setTimeoutUS(SWEET_FB_VSYNC_US);
@@ -1158,7 +1234,8 @@ AppleCLCD::start(IOService *provider)
 	registerService();
 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
-	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical 1242x2760 -> physical 1256x2760;CPU pixel-centre stretch, separate retained canvas;direct/staged bypass disabled\n");
+	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical %ux%u -> physical %ux%u;CPU pixel-centre stretch on both axes, separate retained canvas;direct/staged bypass disabled\n",
+	    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);
 	return true;
 }
 
@@ -1186,11 +1263,13 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 	}
 	absolutetime_to_nanoseconds(now - fCadenceStart, &elapsedNs);
 	if (elapsedNs >= 2000000000ULL) {
-		IOLog("X9 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu;software counters,not panel fps\n",
+		IOLog("X9 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu fence_down=%llu fence_layers=%llu tagged=%llu global_fallback=%llu;software counters,not panel fps\n",
 		 fTickHz,elapsedNs/1000000,fCadenceTicks,fCadenceCopies,fCadenceSubmits,fCadenceMissed,
 		 fCadenceGpuBusy,fCadenceDisplayBusy,fCadenceReady,fCadenceCopies?fCadenceCopyNs/fCadenceCopies/1000:0,
-		 fCadenceMaxCopyNs/1000,fCadenceMaxLateNs/1000);
-		fCadenceReady=0;
+		 fCadenceMaxCopyNs/1000,fCadenceMaxLateNs/1000,fCadenceDroppedFence,
+		 fCadenceFenceLayers,fCadenceFenceTagged,fCadenceFenceGlobal);
+		fCadenceReady=fCadenceDroppedFence=0;
+		fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
 		{
 			/* rev252bo metrics: logging only, counted per 2 s window. */
 			uint64_t wms = elapsedNs/1000000ULL ? elapsedNs/1000000ULL : 1;
@@ -1226,7 +1305,8 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 
 // Same serialized workloop as vsync, but not quantized to the16.7ms
 // notification tick. No GPU owner is held while waiting for panel TE.
-void AppleCLCD::x9QueuePresent(unsigned slot) {
+void AppleCLCD::x9QueuePresent(unsigned slot, bool force) {
+	if (!force && !x9_display_switch_accepting(&fX9Mode)) return;
 	if(fX9SubmitPending)return;   /* a queued, unstarted submit shows the newest pixels of its slot */
 	fX9PresentBegan=fX9LastPoll=mach_absolute_time();
 	if(!x9_lk_gui_target(slot==2&&fX9Double?2:0))(void)x9_lk_gui_target(0);
@@ -1258,6 +1338,119 @@ void AppleCLCD::x9PresentFired(OSObject *owner,IOTimerEventSource *sender) {
 		fb->fCadenceTEFrames++;fb->fCadenceTEWaitNs+=elapsed;fb->fCadenceSubmits++;
 		fb->fX9ObservePending=true;fb->fX9BusyTicks=0;
 	} else {x9_lk_gui_cancel();IOLog("X9 DISPLAY TE: unavailable=%d;frame not started\n",result);}
+}
+
+static int
+x9_frame_fence_state(const uint8_t *rec, const uint64_t seqs[4], uint64_t fallback,
+    uint64_t *wait)
+{
+	int result = X9_DISPLAY_FENCE_DONE;
+	if (wait != NULL) *wait = 0;
+	if (rec == NULL) return result;
+	for (unsigned i = 0; i < 4; i++) {
+		uint32_t id = get32(rec, 0x54 + 4 * i);
+		uint64_t seq = seqs[i];
+		if (id == 0) continue;
+		int state;
+		if (seq != 0) {
+			state = x9_display_fence_state(seq,
+			    sweet_surface_gpu_completed_seq(id),
+			    sweet_surface_gpu_failed_seq(id));
+		} else {
+			/* An untagged surface can be the CPU-only canonical surface or a
+			 * shadow whose producer was not linked yet. Fall back to the global
+			 * FIFO snapshot for this layer instead of treating untagged as
+			 * already complete. */
+			uint64_t completed = sweet_x9_render_async_completed();
+			state = fallback > completed ?
+			    X9_DISPLAY_FENCE_PENDING : X9_DISPLAY_FENCE_DONE;
+			if (state == X9_DISPLAY_FENCE_PENDING)
+				seq = fallback;
+		}
+		if (state == X9_DISPLAY_FENCE_FAILED) return state;
+		if (state == X9_DISPLAY_FENCE_PENDING) {
+			result = state;
+			if (wait != NULL && seq > *wait) *wait = seq;
+		}
+	}
+	return result;
+}
+
+bool
+AppleCLCD::x9FrameFencePendingLocked(void)
+{
+	if (!sweet_x9_render_async_on()) return false;
+	if (fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
+		uint64_t wait = 0;
+		return x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
+		    X9_DISPLAY_FENCE_PENDING;
+	}
+	return fPendSeq > sweet_x9_render_async_completed();
+}
+
+/* The request is published by the sysctl handler and consumed here, on the
+ * display workloop. No BSD thread ever takes fLock or touches LK/DSI state. */
+void
+AppleCLCD::x9ModeTick(void)
+{
+	uint32_t request = __atomic_exchange_n(&sX9DisplayModeRequest, UINT32_MAX,
+	    __ATOMIC_ACQ_REL);
+	bool changed = false;
+	IOLockLock(fLock);
+	if (request != UINT32_MAX) {
+		if (!x9_display_switch_request(&fX9Mode, request)) {
+			IOLog("X9 DISPLAY MODE: request=%u rejected\n", request);
+		} else {
+			changed = true;
+			IOLog("X9 DISPLAY MODE: request=%u active=%u phase=%u\n",
+			    request, fX9Mode.active, fX9Mode.phase);
+		}
+	}
+	if (changed && fX9Mode.phase == X9_DISPLAY_SWITCH_STABLE)
+		goto out;
+	if (fX9Mode.phase != X9_DISPLAY_SWITCH_STABLE) {
+		int armed = x9_lk_gui_armed_state();
+		int busy = x9_lk_gui_dsi_busy();
+		struct x9_display_switch_observation o = {};
+		/* A START can finish before the first 1 ms switch tick. Keep the
+		 * already-issued transfer visible until vsync observes BUSY clear, or
+		 * RESTORE_WAIT would mistake a fast transfer for no progress. */
+		o.pending_or_armed = fX9SubmitPending || armed > 0 || fX9ObservePending;
+		o.dsi_busy = busy > 0;
+		if (fX9Mode.phase == X9_DISPLAY_SWITCH_SETTLE_TE)
+			o.fresh_te = x9_lk_gui_te_consume() > 0;
+		struct x9_display_switch_action a = x9_display_switch_step(&fX9Mode, &o);
+		if (a.start_canonical) {
+			x9QueuePresent(0, true);
+			bool started = fX9SubmitPending || fX9ObservePending;
+			x9_display_switch_started(&fX9Mode, started);
+			if (!started)
+				IOLog("X9 DISPLAY MODE: canonical restore unavailable; falling back\n");
+		}
+		if (a.activated) {
+			__atomic_store_n(&sX9DisplayModeActive, fX9Mode.active,
+			    __ATOMIC_RELEASE);
+			IOLog("X9 DISPLAY MODE: active=%u transitions=%llu\n",
+			    fX9Mode.active, fX9Mode.transitions);
+		}
+		if (a.fell_back) {
+			__atomic_store_n(&sX9DisplayModeActive, X9_DISPLAY_MODE_GLOBAL_CPU,
+			    __ATOMIC_RELEASE);
+			IOLog("X9 DISPLAY MODE: fallback=0 count=%llu\n",
+			    fX9Mode.fallbacks);
+		}
+	}
+out:
+	if (fX9Mode.phase != X9_DISPLAY_SWITCH_STABLE && fX9ModeTimer != NULL)
+		fX9ModeTimer->setTimeoutUS(1000);
+	IOLockUnlock(fLock);
+}
+
+void
+AppleCLCD::x9ModeFired(OSObject *owner, IOTimerEventSource *sender)
+{
+	(void)sender;
+	((AppleCLCD *)owner)->x9ModeTick();
 }
 
 /* Boot token x9lo (see x9_lk_scan_overlays in pe_serial.c): LK leaves its
@@ -1387,8 +1580,11 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 	AppleCLCD *fb = this;
 	fb->fX9DoubleFrame = false;
 	bool flush = fb->fDirty && (!tick || (count % fb->fFlushTicks) == 0);
+	if (!x9_display_switch_accepting(&fb->fX9Mode)) flush = false;
 	int displayOwner=0;
 	bool fenced=false,useReady=false;
+	uint64_t waitSeq = fb->fPendSeq;
+	int fenceState = X9_DISPLAY_FENCE_DONE;
 	SweetSurface *staleReady[4] = {};
 	if(flush && sweet_board_x9()) {
 		// fLock -> GPU owner is TRY-only; never wait in the inverse order.
@@ -1402,11 +1598,34 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 		if(lockFree<0){int v=0;lockFree=PE_parse_boot_argn("x9qd",&v,sizeof(v))||sweet_x9_render_async_on()?1:0;
 			IOLog("X9 DISPLAY: present %s the GPU owner lock (x9qd / async submission %s)\n",lockFree?"without":"with",
 			 sweet_x9_render_async_on()?"on: present waits on global enqueue watermark sampled at swap":"off");}
-		/* Async submission: the owner lock no longer orders queued work. Wait
-		 * for the global enqueue watermark sampled at swap; this is not a
-		 * frame-specific fence and cannot prove that the frame is rendered. */
-		fenced=sweet_x9_render_async_on()&&fb->fPendSeq>sweet_x9_render_async_completed();
-		useReady=fenced&&fb->fReadyValid;
+		/* Mode 0 keeps the historical global watermark. Mode 1 samples each
+		 * layer's producer sequence at SwapEnd and waits for those surfaces to
+		 * complete (or fail), independent of unrelated jobs queued later. */
+		if (sweet_x9_render_async_on()) {
+			if (fb->fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
+				fenceState = x9_frame_fence_state(fb->fPending,
+				    fb->fPendProducerSeq, fb->fPendSeq, &waitSeq);
+				if (fenceState == X9_DISPLAY_FENCE_FAILED) {
+					if (tick) fb->fCadenceGpuBusy++;
+					memcpy(staleReady, fb->fPendHold, sizeof(staleReady));
+					bzero(fb->fPendHold, sizeof(fb->fPendHold));
+					bzero(fb->fPendProducerSeq, sizeof(fb->fPendProducerSeq));
+					fb->fDirty = false;
+					fb->fCadenceDroppedFence++;
+					fenced = false;
+					useReady = fb->fReadyValid;
+					if (!useReady) flush = false;
+					IOLog("X9 DISPLAY FENCE: producer failed;frame dropped,ready=%u\n",
+					    useReady ? 1u : 0u);
+				} else {
+					fenced = fenceState == X9_DISPLAY_FENCE_PENDING;
+					useReady = fenced && fb->fReadyValid;
+				}
+			} else {
+				fenced = fb->fPendSeq > sweet_x9_render_async_completed();
+				useReady = fenced && fb->fReadyValid;
+			}
+		}
 		displayOwner=(lockFree||fenced)?0:sweet_x9_render_display_try_enter();
 		if((fenced&&!useReady)||displayOwner<0) {
 			if(tick)fb->fCadenceGpuBusy++;
@@ -1414,9 +1633,9 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 			/* gpu-wait: present as soon as this frame's fence passes. Re-check
 			 * after arming so a completion between the two reads is not lost. */
 			if(fenced&&displayOwner>=0&&fb->fX9GpuTimer) {
-				fb->fX9WaitSeq=fb->fPendSeq;
+				fb->fX9WaitSeq=waitSeq?waitSeq:fb->fPendSeq;
 				__atomic_store_n(&fb->fX9GpuWait,true,__ATOMIC_RELEASE);
-				if(fb->fPendSeq<=sweet_x9_render_async_completed()&&__atomic_exchange_n(&fb->fX9GpuWait,false,__ATOMIC_ACQ_REL))
+				if(fb->fX9WaitSeq<=sweet_x9_render_async_completed()&&__atomic_exchange_n(&fb->fX9GpuWait,false,__ATOMIC_ACQ_REL))
 					fb->fX9GpuTimer->setTimeoutUS(1);
 			}
 		}else {
@@ -1517,7 +1736,8 @@ AppleCLCD::x9GpuDoneFired(OSObject *owner, IOTimerEventSource *sender)
 	AppleCLCD *fb = (AppleCLCD *)owner;
 	(void)sender;
 	IOLockLock(fb->fLock);
-	if (fb->fPowerOff || fb->fConsShown || !fb->fDirty || fb->fPendSeq > sweet_x9_render_async_completed()) {
+	if (fb->fPowerOff || fb->fConsShown || !fb->fDirty ||
+	    fb->x9FrameFencePendingLocked()) {
 		if (fb->fDirty && !fb->fPowerOff) fb->fCadenceGpuDoneLate++;
 		IOLockUnlock(fb->fLock);
 		return;
@@ -1804,22 +2024,34 @@ void
 AppleCLCD::swap(const uint8_t *rec)
 {
 	SweetSurface *held[4] = {};
+	uint64_t producer[4] = {};
 	uint32_t mask = get32(rec, 0x104);
 	for (uint32_t i = 0; i < 4 && i < SWEET_FB_LAYERS; i++) {
 		uint32_t sid = get32(rec, 0x54 + 4 * i);
 		if ((sweet_board_x9() || (mask & (1u << i))) && sid != 0 && (held[i] = sweet_surface_copy(sid)) != NULL) {
 			sweet_hold(held[i], true);
 		}
+		if (sid != 0) producer[i] = sweet_surface_gpu_queued_seq(sid);
 	}
 	IOLockLock(fLock);
 	SweetSurface *dropped[4];
-	if (fDirty && sweet_x9_render_async_on() && fPendSeq <= sweet_x9_render_async_completed()) {
+	bool pendingComplete = fDirty && sweet_x9_render_async_on() &&
+	    fPendSeq <= sweet_x9_render_async_completed();
+	if (fDirty && sweet_x9_render_async_on() &&
+	    fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
+		uint64_t wait = 0;
+		pendingComplete = x9_frame_fence_state(fPending, fPendProducerSeq,
+		    fPendSeq, &wait) ==
+		    X9_DISPLAY_FENCE_DONE;
+	}
+	if (pendingComplete) {
 		/* The frame being replaced already finished rendering but was never
 		 * shown: keep it as the ready fallback instead of dropping it. */
 		if (fReadyValid) fMetDropped++;   /* previous ready fallback is superseded */
 		memcpy(dropped, fReadyHold, sizeof(dropped));
 		memcpy(fReady, fPending, SWEET_FB_SWAP_REC_SIZE);
 		memcpy(fReadyHold, fPendHold, sizeof(fReadyHold));
+		memcpy(fReadyProducerSeq, fPendProducerSeq, sizeof(fReadyProducerSeq));
 		fReadyValid = true;
 		fReadyT = fPendT;
 		fReadySeq = fPendSeq;
@@ -1835,6 +2067,13 @@ AppleCLCD::swap(const uint8_t *rec)
 	/* Sample the global FIFO watermark at swap. It is not a per-frame fence:
 	 * this snapshot alone cannot prove which jobs belong to this frame. */
 	fPendSeq = sweet_x9_render_async_on() ? sweet_x9_render_async_enqueued() : 0;
+	memcpy(fPendProducerSeq, producer, sizeof(fPendProducerSeq));
+	for (unsigned i = 0; i < 4; i++) {
+		if (get32(rec, 0x54 + 4 * i) == 0) continue;
+		fCadenceFenceLayers++;
+		if (producer[i] != 0) fCadenceFenceTagged++;
+		else fCadenceFenceGlobal++;
+	}
 	memcpy(fPendHold, held, sizeof(held));
 	IOLockUnlock(fLock);
 	sweet_hold_set(dropped, false);
@@ -2749,13 +2988,14 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const unsigned shown = x9_lk_gui_shown();
 	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
 	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
-	x9_fill_expand(panel, fRowBytes, canvas, fRowBytes, fX9FillColumns);
+	x9_fill_expand(panel, fRowBytes, canvas, fRowBytes, fX9FillColumns, fX9FillRows);
 	/* WC stores must finish before the existing LK fresh-TE submit. */
 	__asm__ volatile("dsb sy" ::: "memory");
 	x9QueuePresent(slot);
 	if (x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0) {
-		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=1242x2760 physical=1256x2760\n",
-		    x9_fb_present_seq, drawn, refused, slot);
+		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=%ux%u physical=%ux%u\n",
+		    x9_fb_present_seq, drawn, refused, slot,
+		    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);
 		{   /* 529: unconditional (was x9vf only) */
 			struct x9_fb_sample z = x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
 			IOLog("X9 FILL canvas: sample=%u nonblack=%u opaque=%u checksum=%08x\n", z.samples, z.nonblack, z.opaque, z.checksum);

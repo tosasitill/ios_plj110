@@ -60,8 +60,9 @@ static void shifted_layout(UIView *wrapper, SEL sel)
     bar.frame = frame;
     if (observations++ < 4)
         os_log_with_type(ui_log, OS_LOG_TYPE_DEFAULT,
-            "X9 UI: entire inner status bar shifted 50 native px (%{public}.6f pt), y=%{public}.6f; wrapper clips=%d",
-            dy, (double)frame.origin.y, wrapper.clipsToBounds);
+            "X9 UI: entire inner status bar shifted 50 native px (%{public}.6f pt), y=%{public}.6f; wrapper h=%{public}.1f clips=%d screen h=%{public}.1f",
+            dy, (double)frame.origin.y, (double)wrapper.bounds.size.height,
+            wrapper.clipsToBounds, (double)bounds.size.height);
 }
 
 __attribute__((constructor)) static void install_statusbar(void)

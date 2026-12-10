@@ -14,7 +14,9 @@ static bool PE_parse_boot_argn(const char *, int *, size_t) { return false; }
 static void mapping()
 {
 	uint16_t columns[X9_PANEL_W];
+	uint16_t rows[X9_PANEL_H];
 	x9_fill_columns(columns);
+	x9_fill_rows(rows);
 	unsigned seen[X9_CANVAS_W] = {};
 	for (uint32_t x = 0; x < X9_PANEL_W; x++) {
 		assert(columns[x] < X9_CANVAS_W);
@@ -29,12 +31,20 @@ static void mapping()
 	}
 	unsigned duplicated = 0;
 	for (unsigned n : seen) { assert(n == 1 || n == 2); duplicated += n - 1; }
-	assert(duplicated == 14);
+	assert(duplicated == X9_PANEL_W - X9_CANVAS_W);
 	for (uint32_t y = 0; y < X9_PANEL_H; y++) {
+		assert(rows[y] < X9_CANVAS_H);
+		assert(!y || rows[y] >= rows[y - 1]);
 		int64_t fixed = (int64_t)x9_fill_normalized(y, X9_PANEL_H) * X9_CANVAS_H;
-		assert(fixed >= (int64_t)y * 65536);
-		assert(fixed < (int64_t)(y + 1) * 65536);
+		assert(fixed >= (int64_t)rows[y] * 65536 - X9_CANVAS_H);
+		assert(fixed < (int64_t)(rows[y] + 1) * 65536);
 	}
+	assert(rows[0] == 0 && rows[X9_PANEL_H - 1] == X9_CANVAS_H - 1);
+	unsigned seen_rows[X9_CANVAS_H] = {};
+	for (uint32_t y = 0; y < X9_PANEL_H; y++) seen_rows[rows[y]]++;
+	unsigned duplicated_rows = 0;
+	for (unsigned n : seen_rows) { assert(n == 1 || n == 2); duplicated_rows += n - 1; }
+	assert(duplicated_rows == X9_PANEL_H - X9_CANVAS_H);
 	assert(x9_fill_normalized(-20, X9_PANEL_W) == x9_fill_normalized(0, X9_PANEL_W));
 	assert(x9_fill_normalized(INT_MAX, X9_PANEL_W) == x9_fill_normalized(X9_PANEL_W - 1, X9_PANEL_W));
 	assert(x9_fill_normalized(0, 0) == 0);
@@ -117,13 +127,14 @@ static void fullscreen()
 	for (unsigned y = 0; y < X9_CANVAS_H; y++)
 		for (unsigned x = 0; x < X9_CANVAS_W; x++) canvas[y * words + x] = 0xff000000 | (y << 12) | x;
 	uint16_t columns[X9_PANEL_W]; x9_fill_columns(columns);
+	uint16_t rows[X9_PANEL_H]; x9_fill_rows(rows);
 	auto baseline = canvas;
 	for (unsigned frame = 0; frame < 8; frame++) {
-		x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns);
+		x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns, rows);
 		assert(canvas == baseline); // no feedback/cumulative stretching
 		for (unsigned y = 0; y < X9_PANEL_H; y++) {
 			for (unsigned x = 0; x < X9_PANEL_W; x++)
-				assert(panel[y * words + x] == canvas[y * words + columns[x]]);
+				assert(panel[y * words + x] == canvas[rows[y] * words + columns[x]]);
 			for (unsigned x = X9_PANEL_W; x < words; x++) assert(panel[y * words + x] == 0xdeadbeef);
 		}
 	}
@@ -132,19 +143,25 @@ static void fullscreen()
 	std::vector<uint32_t> keyboard(X9_CANVAS_W * 600, 0xffaabbcc);
 	Surface k = surface(keyboard, X9_CANVAS_W, 600);
 	assert(draw_canvas((uint8_t *)canvas.data(), stride, X9_CANVAS_W, X9_CANVAS_H,
-	    k, 0, 0, X9_CANVAS_W, 600, 0, 2160, X9_CANVAS_W, 600, FormatBGRA, false));
+	    k, 0, 0, X9_CANVAS_W, 600, 0, X9_CANVAS_H - 600, X9_CANVAS_W, 600, FormatBGRA, false));
 	std::vector<uint32_t> island(360 * 100, 0xff112233);
 	Surface i = surface(island, 360, 100);
 	assert(draw_canvas((uint8_t *)canvas.data(), stride, X9_CANVAS_W, X9_CANVAS_H,
-	    i, 0, 0, 360, 100, 441, 20, 360, 100, FormatBGRA, true));
-	x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns);
-	assert(panel[2160 * words] == 0xffaabbcc && panel[2760 * words - (words - 1255)] == 0xffaabbcc);
-	assert(panel[20 * words + X9_PANEL_W / 2] == 0xff112233);
-	assert(panel[19 * words + X9_PANEL_W / 2] == baseline[19 * words + columns[X9_PANEL_W / 2]]);
-	assert(canvas[2159 * words] == baseline[2159 * words]);
+	    i, 0, 0, 360, 100, (X9_CANVAS_W - 360) / 2, 20, 360, 100, FormatBGRA, true));
+	x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns, rows);
+	assert(panel[(X9_PANEL_H - 1) * words] == 0xffaabbcc);
+	assert(panel[X9_PANEL_H * words - (words - 1255)] == 0xffaabbcc);
+	unsigned island_y = 0;
+	for (; island_y < X9_PANEL_H; island_y++)
+		if (rows[island_y] == 20) break;
+	assert(island_y < X9_PANEL_H && island_y > 0);
+	assert(panel[island_y * words + X9_PANEL_W / 2] == 0xff112233);
+	assert(panel[(island_y - 1) * words + X9_PANEL_W / 2] ==
+	    baseline[rows[island_y - 1] * words + columns[X9_PANEL_W / 2]]);
+	assert(canvas[(X9_CANVAS_H - 601) * words] == baseline[(X9_CANVAS_H - 601) * words]);
 	// Explicit removal clears logical pixels; output must not retain side strips.
 	memset(canvas.data(), 0, canvas.size() * 4);
-	x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns);
+	x9_fill_expand((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, columns, rows);
 	for (unsigned y = 0; y < X9_PANEL_H; y++)
 		for (unsigned x = 0; x < X9_PANEL_W; x++) assert(panel[y * words + x] == 0);
 }
@@ -152,5 +169,5 @@ static void fullscreen()
 int main()
 {
 	mapping(); compositor(); fullscreen();
-	puts("PASS: exhaustive inverse/14 duplicate pixels, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay/20px");
+	puts("PASS: exhaustive inverse/131 duplicate columns/324 duplicate rows, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay");
 }

@@ -23,7 +23,7 @@ class FillTests(unittest.TestCase):
         macros = dict((k, int(v)) for k, v in re.findall(r'#define (X9_(?:PANEL|CANVAS)_[WH]) (\d+)u', text))
         self.assertEqual((macros['X9_CANVAS_W'], macros['X9_CANVAS_H']), (mkadt.CANVAS_W, mkadt.CANVAS_H))
         self.assertEqual((macros['X9_PANEL_W'], macros['X9_PANEL_H']), (mkadt.FB_W, mkadt.FB_H))
-        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (414, 920))
+        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (375, 812))
         # This switch is deliberately not part of the ADT/MG identity.
         self.assertNotIn('x9_fill', (HERE.parent / 'tools/product_identity.py').read_text())
 

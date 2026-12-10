@@ -2,6 +2,7 @@
  * preference rewrite here. x9_bbfw_write refuses different files and symlinks.
  */
 #include "../../../generated/x9_ui_bridge.inc"
+#include "x9_ui_env.h"
 static bool x9_ui_bridge_installed;
 static int x9_ui_install(proc_t p, user_addr_t scratch, user_addr_t end)
 {
@@ -29,22 +30,22 @@ static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
      * deliberately deferred until root layout/clipping/gestures are verified.
      */
     if (strcmp(exe, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) return 0;
-    const char *s = imgp->ip_endargv;
-    for (int i = 0; i < imgp->ip_envc; ++i, s += strlen(s) + 1)
-        if (!strncmp(s, "DYLD_INSERT_LIBRARIES=", 22)) {
-            printf("X9 UI: existing injection chain kept; statusbar bridge skipped\n");
-            return 0;
-        }
     if (x9_bbfw_equal(X9_UI_BRIDGE_PATH, x9_ui_bridge_sha, sizeof(x9_ui_bridge_data))) {
         printf("X9 UI: bridge changed/unreadable; SpringBoard left unmodified\n");
         return 0;
     }
-    static const char env[] = "DYLD_INSERT_LIBRARIES=" X9_UI_BRIDGE_PATH;
-    if (imgp->ip_argspace < sizeof(env) + (size_t)ptr_size) return E2BIG;
-    int e = exec_add_user_string(imgp, CAST_USER_ADDR_T(env), UIO_SYSSPACE, TRUE);
-    if (!e) {
-        imgp->ip_argspace -= ptr_size; ++imgp->ip_envc;
-        printf("X9 UI: verified SpringBoard statusbar environment appended\n");
-    }
-    return e;
+    /* Merge with the existing chain instead of skipping it. AppSync and other
+     * own-code bridges may already have added DYLD_INSERT_LIBRARIES; dropping
+     * ours here is why 548 had no statusbar hook at all. */
+    int merged = x9_ui_env_append_path(imgp->ip_endargv, &imgp->ip_strendp,
+        &imgp->ip_envc, &imgp->ip_strspace, &imgp->ip_argspace,
+        (size_t)ptr_size, "DYLD_INSERT_LIBRARIES=", X9_UI_BRIDGE_PATH);
+    if (merged == 0)
+        printf("X9 UI: verified SpringBoard statusbar environment merged\n");
+    else if (merged == 1)
+        printf("X9 UI: statusbar bridge already present in injection chain\n");
+    else
+        printf("X9 UI: injection chain malformed or full; SpringBoard left unmodified\n");
+    /* A diagnostic bridge must never turn an otherwise valid exec into E2BIG. */
+    return 0;
 }
