@@ -439,3 +439,23 @@ impl Device {
         Ok((emitted, Some(staged)))
     }
 }
+
+impl Device {
+    /// 530 diagnostics: reads `len` bytes at GPU address `va` of the upload window after invalidating the CPU
+    /// cache over them (the GPU wrote them). None outside the window or without a CPU mapping.
+    pub(super) fn upload_read(&self, g: &Inner, va: u64, len: u64) -> Option<Vec<u8>> {
+        let u = g.compute.upload.as_ref()?;
+        if u.win.cpu.is_null() || va < u.win.va || va + len > u.win.va + u.win.bytes {
+            return None;
+        }
+        let off = va - u.win.va;
+        let lo = off & !(v1::CACHE_ATOM - 1);
+        let hi = (off + len + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1);
+        let req = v1::CacheRequest { abi: v1::ABI, handle: u.win.handle, operation: v1::CACHE_INVALIDATE, reserved: 0, offset: lo, bytes: hi - lo };
+        if self.ops.call::<_, ()>(v1::OP_CACHE, Some(&req), None) != 0 {
+            return None;
+        }
+        // SAFETY: [off, off+len) lies inside the window's CPU mapping (checked above).
+        Some(unsafe { core::slice::from_raw_parts(u.win.cpu.add(off as usize), len as usize) }.to_vec())
+    }
+}

@@ -1221,7 +1221,7 @@ extern "C" bool x9nmv2_cb_resolve_to_scanout(X9NMV2CommandBuffer *cb, id<MTLText
 // 529 draw self-test (backboardd, once after publish). Five tiny passes into 64x64 BGRA8 targets, each read back
 // on the CPU: clear only, a full-screen triangle with constant colour, the same with vertex/fragment setBytes
 // (FAU/buffer path), the triangle into an IOSurface texture (CA's target kind), and into a plain texture copied to
-// a buffer by a blit. Expected values: red clear 0xffff0000, green 0xff00ff00, blue 0xff0000ff (BGRA in memory).
+// a buffer by a blit. Expected values: red clear 0xffff0000, green 0xff00ff00, yellow 0xffffff00 (BGRA in memory).
 
 static NSString *const kX9DbgShaders =
     @"#include <metal_stdlib>\nusing namespace metal;\n"
@@ -1229,7 +1229,8 @@ static NSString *const kX9DbgShaders =
      "vertex V st_vs(uint vid [[vertex_id]]) { float2 q[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) }; V o; o.p = float4(q[vid], 0.0, 1.0); return o; }\n"
      "vertex V st_vsb(uint vid [[vertex_id]], const device float2 *q [[buffer(0)]]) { V o; o.p = float4(q[vid], 0.0, 1.0); return o; }\n"
      "fragment float4 st_fs() { return float4(0.0, 1.0, 0.0, 1.0); }\n"
-     "fragment float4 st_fsb(constant float4 &c [[buffer(0)]]) { return c; }\n";
+     "fragment float4 st_fsb(constant float4 &c [[buffer(0)]]) { return c; }\n"
+     "[[early_fragment_tests]] fragment float4 st_fse() { return float4(0.0, 1.0, 0.0, 1.0); }\n";
 
 static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *name, id<MTLTexture> target,
                                     id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect) {
@@ -1245,9 +1246,10 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
         [e setRenderPipelineState:pso];
         if (bytes) {
             const float tri[6] = {-1, -1, 3, -1, -1, 3};
-            const float blue[4] = {0, 0, 1, 1};
+            // 530: blue matched the R/B-swapped red clear and passed falsely; yellow differs from both.
+            const float yellow[4] = {1, 1, 0, 1};
             [e setVertexBytes:tri length:sizeof tri atIndex:0];
-            [e setFragmentBytes:blue length:sizeof blue atIndex:0];
+            [e setFragmentBytes:yellow length:sizeof yellow atIndex:0];
         }
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
@@ -1274,7 +1276,7 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
     NSError *err = nil;
     id<MTLLibrary> lib = [dev newLibraryWithSource:kX9DbgShaders options:nil error:&err];
     if (!lib) { x9nmv2_log("DBG selftest: library failed: %s", err.localizedDescription.UTF8String); }
-    id<MTLRenderPipelineState> pso = nil, psoB = nil;
+    id<MTLRenderPipelineState> pso = nil, psoB = nil, psoE = nil;
     if (lib) {
         MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
         pd.vertexFunction = [lib newFunctionWithName:@"st_vs"];
@@ -1286,6 +1288,10 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
         pd.fragmentFunction = [lib newFunctionWithName:@"st_fsb"];
         psoB = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
         if (!psoB) x9nmv2_log("DBG selftest: pipeline st_vsb/st_fsb failed: %s", err.localizedDescription.UTF8String);
+        pd.vertexFunction = [lib newFunctionWithName:@"st_vs"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"st_fse"];
+        psoE = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!psoE) x9nmv2_log("DBG selftest: pipeline st_vs/st_fse failed: %s", err.localizedDescription.UTF8String);
     }
     id<MTLCommandQueue> q = [dev newCommandQueue];
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
@@ -1298,8 +1304,16 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
     };
     x9nmv2_dbg_selftest_one(dev, q, "clear", bufTex(), nil, false, nil, 0xffff0000u);
     if (pso) x9nmv2_dbg_selftest_one(dev, q, "draw", bufTex(), pso, false, nil, 0xff00ff00u);
-    if (psoB) x9nmv2_dbg_selftest_one(dev, q, "draw-bytes", bufTex(), psoB, true, nil, 0xff0000ffu);
+    if (psoB) x9nmv2_dbg_selftest_one(dev, q, "draw-bytes", bufTex(), psoB, true, nil, 0xffffff00u);
+    if (psoE) x9nmv2_dbg_selftest_one(dev, q, "draw-early", bufTex(), psoE, false, nil, 0xff00ff00u);
     if (pso) {
+        // The private-texture blit runs before the IOSurface draw, which lost the device in 530.
+        MTLTextureDescriptor *pd2 = [td copy];
+        pd2.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> priv = [dev newTextureWithDescriptor:pd2];
+        id<MTLBuffer> out = [dev newBufferWithLength:256 * 64 options:MTLResourceStorageModeShared];
+        memset(out.contents, 0x5a, 256 * 64);
+        x9nmv2_dbg_selftest_one(dev, q, "draw-private-blit", priv, pso, false, out, 0xff00ff00u);
         NSDictionary *props = @{(id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64, (id)kIOSurfaceBytesPerElement: @4,
                                 (id)kIOSurfaceBytesPerRow: @256, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
         IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
@@ -1307,11 +1321,5 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
         if (!surf) x9nmv2_log("DBG selftest: IOSurfaceCreate failed");
         x9nmv2_dbg_selftest_one(dev, q, "draw-iosurface", st, pso, false, nil, 0xff00ff00u);
         if (surf) CFRelease(surf);
-        MTLTextureDescriptor *pd2 = [td copy];
-        pd2.storageMode = MTLStorageModePrivate;
-        id<MTLTexture> priv = [dev newTextureWithDescriptor:pd2];
-        id<MTLBuffer> out = [dev newBufferWithLength:256 * 64 options:MTLResourceStorageModeShared];
-        memset(out.contents, 0x5a, 256 * 64);
-        x9nmv2_dbg_selftest_one(dev, q, "draw-private-blit", priv, pso, false, out, 0xff00ff00u);
     }
 }

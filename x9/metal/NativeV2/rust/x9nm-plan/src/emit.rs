@@ -1084,8 +1084,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
         let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::X9, frames)?;
         self.up.write(va, &enc.fbd)?;
-        if pass.sample_count > 1 {
+        {
             // The sample-position LUT (pan_upload_sample_positions) sits in the upload window; the pass points at its block.
+            // PanVK points every pass at it, single-sampled included (the rasterizer reads the hardware half of the LUT);
+            // 530 passes pointed at 0 and their draws wrote no pixels.
             let lut = self.up.put(&render::sample_position_lut(), 64)?;
             enc.fragment.sample_positions = lut + render::sample_positions_offset(render::sample_pattern_of(pass.sample_count)?);
         }

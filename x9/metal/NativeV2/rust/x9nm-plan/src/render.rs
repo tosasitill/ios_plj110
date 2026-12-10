@@ -279,6 +279,9 @@ pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError>
     if chans.is_empty() {
         return Err(PlanError::Unsupported("clear of a format without channels"));
     }
+    if let Some(w) = tib_clear_word(f, &chans, rgba) {
+        return Ok([w; 4]);
+    }
     let value = |ch: &Channel| ch.src.map_or(0.0, |o| rgba[o]);
     let mut out = [0u32; 4];
     if chans.iter().any(|c| c.ty == 4) && chans.iter().all(|c| c.ty == 4 && c.size == 16) {
@@ -311,6 +314,47 @@ pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError>
     }
     out[0] = packed as u32;
     Ok(out)
+}
+
+/// Clear word of a UNORM target held in a fixed-point tile-buffer layout (pan_pack_color, non-dithered):
+/// R from bit 0, then G, B, A, whatever the memory order. The RT writeback swizzle reorders on store,
+/// so packing a BGRA8 clear in memory order swapped red and blue (530 self-test: red read back as blue).
+fn tib_clear_word(f: &MtlFormat, chans: &[Channel], rgba: [f64; 4]) -> Option<u32> {
+    use crate::mali_v14::enums::color_buffer_internal_format as cbi;
+    // (int, frac) bits of R, G, B, A (pan_clear.c tib_layouts).
+    let l: [(u32, u32); 4] = match f.rt_internal {
+        cbi::R8G8B8A8 => [(8, 0), (8, 0), (8, 0), (8, 0)],
+        cbi::R10G10B10A2 => [(10, 0), (10, 0), (10, 0), (2, 0)],
+        cbi::R8G8B8A2 => [(8, 2), (8, 2), (8, 2), (2, 0)],
+        cbi::R4G4B4A4 => [(4, 4), (4, 4), (4, 4), (4, 4)],
+        cbi::R5G6B5A0 => [(5, 5), (6, 4), (5, 5), (0, 2)],
+        cbi::R5G5B5A1 => [(5, 5), (5, 5), (5, 5), (1, 1)],
+        _ => return None,
+    };
+    if f.is_float() || f.is_pure_int() || chans.iter().any(|c| !(c.ty == 1 && c.normalized)) {
+        return None;
+    }
+    let sat = |x: f64| if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+    let mut c = rgba.map(sat);
+    if !chans.iter().any(|ch| ch.src == Some(3)) {
+        c[3] = 1.0;
+    }
+    if f.is_srgb() {
+        for v in c.iter_mut().take(3) {
+            let x = *v as f32;
+            *v = f64::from(if x <= 0.0031308 { x * 12.92 } else { 1.055 * x.powf(1.0 / 2.4) - 0.055 });
+        }
+    }
+    let mut word = 0u32;
+    let mut shift = 0u32;
+    for i in 0..4 {
+        let (int, frac) = l[i];
+        let m = ((1u32 << int) - 1) as f32;
+        let v = ((c[i] as f32) * m).round_ties_even() as u32;
+        word |= (v << frac) << shift;
+        shift += int + frac;
+    }
+    Some(word)
 }
 
 /// Depth clear word of the layer state (util_bitpack_float of the clear depth).
@@ -996,7 +1040,8 @@ mod tests {
     fn clear_words_pack_unorm_channels_in_memory_order() {
         // RGBA8: R at bit 0, A at bit 24. BGRA8: B at bit 0, R at bit 16.
         assert_eq!(clear_words(&fmt(70), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xff00_00ff);
-        assert_eq!(clear_words(&fmt(80), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xffff_0000);
+        // BGRA8 too: the tile buffer is R-first and the writeback swizzle reorders (530).
+        assert_eq!(clear_words(&fmt(80), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xff00_00ff);
         // Quarter steps are exact: 0.25 * 255 = 63.75 -> 64 (0x40) in the G byte.
         assert_eq!(clear_words(&fmt(70), [0.0, 0.25, 0.0, 0.0]).unwrap()[0], 0x0000_4000);
         // Out of range values clamp; NaN packs as zero.

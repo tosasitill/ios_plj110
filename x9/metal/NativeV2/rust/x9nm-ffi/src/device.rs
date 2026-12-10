@@ -880,11 +880,63 @@ impl Device {
             );
             return;
         }
+        self.diag_after_draw(g, id);
         g.timeline.mark_completed(id.max(c.completed_id.min(g.timeline.submitted())));
         g.events.complete_through(g.timeline.completed());
         let done = g.timeline.completed();
         g.commits.retain(|_, st| !matches!(st, CommitState::Submitted(s) if *s <= done));
         self.reap_locked(g);
+    }
+
+    /// 530 diagnostics (first 16 render submissions with a tiler): after completion, the GPU-written tiler
+    /// context (completed top/bottom, private state) and the heap context named by HEAP_SET, read back from
+    /// the upload window. Tells whether the tiler binned anything for draws that wrote no pixels. Lines go
+    /// to the dump queue as "DG ..."; the ObjC completion path drains it.
+    fn diag_after_draw(&self, g: &mut Inner, id: u64) {
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let Some(d) = g.recent.iter().find(|d| d.id == id) else { return };
+        let frag = x9nm_plan::csf::SUBQUEUE_FRAGMENT;
+        let mut tiler = 0u64;
+        let mut heap_ctx = 0u64;
+        for (q, _, words) in &d.streams {
+            let mut r82 = 0u64;
+            for w in words {
+                let (op, reg) = (w >> 56, (w >> 48) & 0xff);
+                if op == 1 && reg == 82 {
+                    r82 = w & 0xffff_ffff_ffff;
+                }
+                if op == 0x30 && heap_ctx == 0 {
+                    heap_ctx = r82;
+                }
+                if *q == frag && op == 1 && reg == 36 {
+                    tiler = w & 0xffff_ffff_ffff;
+                }
+            }
+        }
+        if tiler == 0 || N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
+            return;
+        }
+        let hex = |b: &[u8]| b.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect::<Vec<_>>().join(" ");
+        let mut out = Vec::new();
+        match self.upload_read(g, tiler, 128) {
+            Some(b) => {
+                for (i, ch) in b.chunks(32).enumerate() {
+                    out.push(format!("DG sub={id} tiler=0x{tiler:x} w{} {}", i * 8, hex(ch)));
+                }
+                let heap_desc = u64::from_le_bytes(b[24..32].try_into().unwrap());
+                if let Some(h) = self.upload_read(g, heap_desc, 32) {
+                    out.push(format!("DG sub={id} heapdesc=0x{heap_desc:x} {}", hex(&h)));
+                }
+            }
+            None => out.push(format!("DG sub={id} tiler=0x{tiler:x} not in the upload window")),
+        }
+        if heap_ctx != 0 {
+            match self.upload_read(g, heap_ctx, 64) {
+                Some(h) => out.push(format!("DG sub={id} heapctx=0x{heap_ctx:x} {}", hex(&h))),
+                None => out.push(format!("DG sub={id} heapctx=0x{heap_ctx:x} not in the upload window")),
+            }
+        }
+        self.dump.lock().unwrap().extend(out);
     }
 
     /// Kernel wait in <=10 s slices without holding the device lock between slices.
