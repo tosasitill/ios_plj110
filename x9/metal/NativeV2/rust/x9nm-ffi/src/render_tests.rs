@@ -111,6 +111,28 @@ fn queue(dev: *mut X9nmDevice) -> u32 {
 }
 
 #[test]
+fn submissions_wait_across_subqueues_and_keep_same_subqueue_fifo() {
+    let mut mock = Mock::default();
+    mock.async_submit = true;
+    let (m, dev) = open(mock);
+    let q = queue(dev);
+    let color = texture_view(dev, &view(buffer(dev, 1 << 20), 80, 80));
+    let depth = texture_view(dev, &view(buffer(dev, 1 << 20), 252, 252));
+    let mut clear = Built::default();
+    clear.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&clear_pass(color, depth)));
+    clear.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    let mut compute = Built::default();
+    compute.push(x9nm_opcode::NOP, &[]);
+    let mut token = X9nmFenceToken::default();
+    for rec in [&compute, &compute, &clear, &clear, &compute, &compute] {
+        assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut token) }, OK);
+    }
+    assert_eq!(m.lock().unwrap().waited_submissions, [2, 3, 4]);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, token, 0) }, OK);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
 fn clear_pass_commits_its_fragment_stream_on_the_fragment_subqueue() {
     let (m, dev) = open(Mock::default());
     let q = queue(dev);

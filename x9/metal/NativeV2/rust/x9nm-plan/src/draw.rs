@@ -237,10 +237,16 @@ pub struct DcdIn {
     pub front_winding: u32,
     /// Mali occlusion_mode (see [occlusion_mode]).
     pub occlusion: u32,
+    /// Bound colour targets read from the tile buffer by the fragment shader.
+    pub rt_read: u32,
     /// Colour targets written by the fragment shader (render_target_mask / write_mask).
     pub rt_written: u32,
     /// Depth write or stencil test enabled.
     pub write_zs: bool,
+    /// Whether this draw can modify the attached depth or stencil buffer.
+    pub updates_zs: bool,
+    pub zs_always_passes: bool,
+    pub fragment_flags: u32,
     pub sample_mask: u32,
     /// Multisampled pass (DCD multisample_enable).
     pub multisample: bool,
@@ -252,19 +258,32 @@ pub struct DcdIn {
 
 /// The three DCD flag words (IDVS DCD0..DCD2).
 pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
-    // Early-z is not derived from the fragment shader here, so the conservative kill mode is used.
-    // UNVERIFIED: PanVK picks pan_earlyzs_get from the shader's LUT.
+    use crate::pipeline::refl;
+    let flags = i.fragment_flags;
+    let modifies_coverage = i.alpha_to_coverage || flags & (refl::CAN_DISCARD | refl::WRITES_SAMPLE_MASK) != 0;
+    let shader_writes_zs = flags & (refl::WRITES_DEPTH | refl::WRITES_STENCIL) != 0;
+    let force_early = flags & refl::EARLY_FRAGMENT_TESTS != 0;
+    // PanVK pan_earlyzs.c, arch 14. The Metal path exposes colour fetch, but
+    // does not lower shader reads of the depth/stencil tile buffer.
+    let late_kill = !force_early && (shader_writes_zs || flags & refl::WRITES_GLOBAL != 0);
+    let late_update = !force_early && (shader_writes_zs || i.alpha_to_coverage
+        || (modifies_coverage && (i.updates_zs || i.occlusion != occlusion_mode::DISABLED)));
+    let kill = if late_kill {
+        pixel_kill::FORCE_LATE
+    } else if i.zs_always_passes && !force_early {
+        pixel_kill::WEAK_EARLY
+    } else {
+        pixel_kill::FORCE_EARLY
+    };
     let f0 = pack_words(|w| {
         DCDFlags0 {
-            pixel_kill_operation: pixel_kill::FORCE_LATE,
-            zs_update_operation: pixel_kill::FORCE_LATE,
+            pixel_kill_operation: kill,
+            zs_update_operation: if late_update { pixel_kill::FORCE_LATE } else { pixel_kill::FORCE_EARLY },
             occlusion_query: i.occlusion,
             multisample_enable: i.multisample,
             alpha_to_coverage: i.alpha_to_coverage,
             evaluate_per_sample: i.evaluate_per_sample,
-            // The reflection does not report coverage writes or discards, so a multisampled draw assumes the
-            // shader may change coverage (PanVK: writes_coverage || can_discard || alpha_to_coverage).
-            shader_modifies_coverage: i.multisample,
+            shader_modifies_coverage: modifies_coverage,
             front_face_ccw: i.front_winding == mtl::WINDING_COUNTER_CLOCKWISE,
             cull_front_face: i.polygon && i.cull_mode == mtl::CULL_FRONT,
             cull_back_face: i.polygon && i.cull_mode == mtl::CULL_BACK,
@@ -276,11 +295,16 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
     let f1 = pack_words(|w| DCDFlags1 { sample_mask: i.sample_mask, render_target_mask: i.rt_written, ..Default::default() }.pack_into(w))?;
     let f2 = pack_words(|w| {
         DCDFlags2 {
-            read_mask: 0,
+            read_mask: i.rt_read,
             write_mask: i.rt_written,
             no_shader_depth_read: true,
             no_shader_stencil_read: true,
             z_write_or_stencil: i.write_zs,
+            hsr_update_operation: if modifies_coverage || late_update {
+                hsr_update::LATE
+            } else {
+                hsr_update::EARLY
+            },
             ..Default::default()
         }
         .pack_into(w)
@@ -288,19 +312,22 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
     Ok([f0[0], f1[0], f2[0]])
 }
 
-/// TILER_FLAGS and TILER_FLAGS2 of a draw (set_tiler_idvs_flags). Vertex-shader point size and
-/// layer output are not lowered, so those bits stay clear.
-pub fn primitive_flags(draw_mode_value: u32, index_type_value: u32, depth_clip: bool, secondary: bool) -> Result<(u32, u32), PlanError> {
+/// TILER_FLAGS and TILER_FLAGS2 of a draw (PanVK set_tiler_idvs_flags).
+pub fn primitive_flags(
+    draw_mode_value: u32, index_type_value: u32, depth_clip: bool, secondary: bool,
+    extended_fifo: bool, primitive_id: bool,
+) -> Result<(u32, u32), PlanError> {
     let f = pack_words(|w| {
         PrimitiveFlags {
             draw_mode: draw_mode_value,
             index_type: index_type_value,
+            primitive_index_enable: primitive_id,
             low_depth_cull: depth_clip,
             high_depth_cull: depth_clip,
             secondary_shader: secondary,
             primitive_restart: false,
             layer_index_enable: false,
-            position_fifo_format: fifo_format::BASIC,
+            position_fifo_format: if extended_fifo { fifo_format::EXTENDED } else { fifo_format::BASIC },
             ..PrimitiveFlags::default()
         }
         .pack_into(w)
@@ -319,6 +346,7 @@ pub struct TilerIn {
     pub width: u32,
     pub height: u32,
     pub tile_px: u32,
+    pub sample_pattern: u32,
 }
 
 /// TILER_CONTEXT (get_tiler_desc, single layer). The hierarchy mask is 0, which on v12+ lets the hardware
@@ -328,7 +356,7 @@ pub fn tiler_context(t: &TilerIn) -> Result<[u32; 32], PlanError> {
     TilerContext {
             polygon_list: 0,
             hierarchy_mask: 0,
-            sample_pattern: sample_pattern::SINGLE_SAMPLED,
+            sample_pattern: t.sample_pattern,
             first_provoking_vertex: false,
             effective_tile_size: t.tile_px,
             fb_width: t.width,
@@ -496,7 +524,7 @@ mod tests {
     #[test]
     fn dcd_flags_follow_the_polygon_and_target_inputs() {
         let mut want = [0u32; 16];
-        DCDFlags0 { pixel_kill_operation: pixel_kill::FORCE_LATE, zs_update_operation: pixel_kill::FORCE_LATE, scissor_to_bounding_box: true, cull_back_face: true, ..Default::default() }
+        DCDFlags0 { pixel_kill_operation: pixel_kill::FORCE_EARLY, zs_update_operation: pixel_kill::FORCE_EARLY, scissor_to_bounding_box: true, cull_back_face: true, ..Default::default() }
             .pack_into(&mut want)
             .unwrap();
         let back = dcd_flags(&DcdIn { polygon: true, cull_mode: mtl::CULL_BACK, rt_written: 1, ..Default::default() }).unwrap();
@@ -510,6 +538,30 @@ mod tests {
         // Points and lines are never culled by the DCD (PanVK clears the cull bits for non-polygons).
         let pts = dcd_flags(&DcdIn { polygon: false, cull_mode: mtl::CULL_BACK, ..Default::default() }).unwrap();
         assert_eq!(pts[0], dcd_flags(&DcdIn::default()).unwrap()[0]);
+    }
+
+    #[test]
+    fn early_zs_and_coverage_follow_fragment_reflection() {
+        use crate::pipeline::refl;
+        use pixel_kill::{FORCE_EARLY, FORCE_LATE, WEAK_EARLY};
+        let baseline = DcdIn { zs_always_passes: true, ..Default::default() };
+        for (input, kill, update, changes_coverage) in [
+            (baseline, WEAK_EARLY, FORCE_EARLY, false),
+            (DcdIn { zs_always_passes: false, ..baseline }, FORCE_EARLY, FORCE_EARLY, false),
+            (DcdIn { fragment_flags: refl::CAN_DISCARD, ..baseline }, WEAK_EARLY, FORCE_EARLY, true),
+            (DcdIn { fragment_flags: refl::CAN_DISCARD, occlusion: occlusion_mode::COUNTER, ..baseline }, WEAK_EARLY, FORCE_LATE, true),
+            (DcdIn { fragment_flags: refl::WRITES_SAMPLE_MASK, updates_zs: true, ..baseline }, WEAK_EARLY, FORCE_LATE, true),
+            (DcdIn { fragment_flags: refl::WRITES_DEPTH, ..baseline }, FORCE_LATE, FORCE_LATE, false),
+            (DcdIn { fragment_flags: refl::WRITES_GLOBAL, ..baseline }, FORCE_LATE, FORCE_EARLY, false),
+            (DcdIn { fragment_flags: refl::WRITES_GLOBAL | refl::EARLY_FRAGMENT_TESTS, ..baseline }, FORCE_EARLY, FORCE_EARLY, false),
+            (DcdIn { alpha_to_coverage: true, multisample: true, ..baseline }, WEAK_EARLY, FORCE_LATE, true),
+        ] {
+            let [dcd0, _, dcd2] = dcd_flags(&input).unwrap();
+            assert_eq!((dcd0 >> 2) & 3, kill, "{input:?}");
+            assert_eq!((dcd0 >> 4) & 3, update, "{input:?}");
+            assert_eq!(dcd0 & (1 << 20) != 0, changes_coverage, "{input:?}");
+            assert_eq!(dcd2 & (1 << 30) != 0, changes_coverage || update == FORCE_LATE, "{input:?}");
+        }
     }
 
     #[test]
@@ -530,7 +582,7 @@ mod tests {
             .pack_into(&mut w)
             .unwrap();
         assert_eq!(heap, w);
-        let ctx = tiler_context(&TilerIn { heap_desc: 0x2000, geometry: 0x3000, geometry_bytes: 4096, width: 64, height: 48, tile_px: 1024 }).unwrap();
+        let ctx = tiler_context(&TilerIn { heap_desc: 0x2000, geometry: 0x3000, geometry_bytes: 4096, width: 64, height: 48, tile_px: 1024, sample_pattern: sample_pattern::SINGLE_SAMPLED }).unwrap();
         let mut c = [0u32; 32];
         TilerContext { heap: 0x2000, geometry_buffer: 0x3000, geometry_buffer_size: 4096, fb_width: 64, fb_height: 48, effective_tile_size: 1024, layer_count: 1, ..TilerContext::default() }
             .pack_into(&mut c)

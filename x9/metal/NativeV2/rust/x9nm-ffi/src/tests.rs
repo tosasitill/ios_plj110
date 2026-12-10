@@ -24,9 +24,11 @@ pub(crate) struct Mock {
     pub(crate) streams: Vec<Vec<u64>>,
     /// Subqueue index of each stream in `streams` (submission order).
     pub(crate) indices: Vec<u32>,
+    pub(crate) waited_submissions: Vec<u64>,
     pub(crate) cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
+    fail_cache_once: bool,
     imports: u32,
     root_imports: u32,
     residency_commits: u32,
@@ -158,6 +160,9 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 if r.abi != 1 || r.operation == 0 || r.operation & !3 != 0 || r.bytes == 0 || (r.offset | r.bytes) % 256 != 0 || r.offset + r.bytes > buf.len() as u64 {
                     return BAD;
                 }
+                if core::mem::take(&mut m.fail_cache_once) {
+                    return BAD;
+                }
                 m.cache_ops.push((r.handle, r.operation, r.offset, r.bytes));
                 0
             }
@@ -215,6 +220,7 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 if r.abi != 1 || r.submission_id == 0 || r.submission_id > m.next_submission || r.timeout_ns > v1::MAX_WAIT_NS {
                     return BAD;
                 }
+                m.waited_submissions.push(r.submission_id);
                 m.completed = m.completed.max(r.submission_id);
                 let c = v1::Completion { abi: 1, group: r.group, submission_id: r.submission_id, completed_id: r.submission_id, ..Default::default() };
                 if wr(o, ol, c) { 0 } else { BAD }
@@ -595,7 +601,7 @@ impl Drop for Pages {
 
 #[test]
 fn iosurface_root_shadow_and_seed() {
-    let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let (m, dev) = open(Mock { async_submit: true, ..Default::default() });
     let mut q = 0;
     unsafe { x9nm_queue_create(dev, &mut q) };
     let mem = Pages::new(32768);
@@ -628,6 +634,9 @@ fn iosurface_root_shadow_and_seed() {
     unsafe { *sh.add(128 * 2) = 0xee };
     assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, ERR_TIMEOUT, "busy until the write completed");
     assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+    m.lock().unwrap().fail_cache_once = true;
+    assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, ERR_BACKEND);
+    assert_ne!(unsafe { *mem.0.add(4100 + 200) }, 0xee, "failed invalidate did not copy stale bytes");
     assert_eq!(unsafe { x9nm_iosurface_writeback(dev, imp.root.id, &mut copied) }, OK);
     assert_eq!(copied, 1);
     assert_eq!(unsafe { *mem.0.add(4100 + 200) }, 0xee);

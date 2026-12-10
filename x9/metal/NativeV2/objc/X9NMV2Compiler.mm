@@ -345,7 +345,23 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
         if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, why);
         return nil;
     }
-    int32_t r = x9nm_shader_create(st->_dev, sh->_result.binary, sh->_result.binary_size, &info, &sh->_handle);
+    const auto &reflection = sh->_result.reflection;
+    X9nmInlineSamplerDesc inlineSamplers[16];
+    if (reflection.inline_sampler_count > sizeof inlineSamplers / sizeof inlineSamplers[0] ||
+        (reflection.inline_sampler_count && !reflection.inline_samplers)) {
+        NSString *detail = @"Invalid constexpr sampler reflection";
+        x9nmv2_record_failure(fn->_name, X9NMC_ERR_RESOURCE_LIMIT, detail);
+        if (error) *error = x9nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, detail);
+        return nil;
+    }
+    for (uint32_t i = 0; i < reflection.inline_sampler_count; ++i) {
+        const auto &s = reflection.inline_samplers[i];
+        inlineSamplers[i] = {s.sampler_table_index, s.address_s, s.address_t, s.address_r,
+                             s.mag_filter, s.min_filter, s.mip_filter, s.unnormalized_coords,
+                             s.compare_func, s.max_anisotropy, s.border_color, s.lod_min, s.lod_max};
+    }
+    int32_t r = x9nm_shader_create_with_inline_samplers(st->_dev, sh->_result.binary, sh->_result.binary_size, &info,
+                                                       inlineSamplers, reflection.inline_sampler_count, &sh->_handle);
     if (r != X9NM_OK) {
         NSString *detail = [NSString stringWithFormat:@"x9nm_shader_create r=%d %@", r, x9nmv2_last_error(st)];
         x9nmv2_record_failure(fn->_name, r, detail);

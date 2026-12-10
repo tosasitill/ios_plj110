@@ -58,6 +58,7 @@ fn view(format: u32, pixel: u32, layout: u16) -> TextureViewDesc {
 struct Mock {
     cpipes: Vec<(u64, ComputeShader)>,
     scratch_calls: u32,
+    persistent_heap: Option<u64>,
     images: Vec<(u64, ImageView)>,
     buffers: Vec<(u64, GpuRange)>,
     /// Contents of resources read at lowering (index buffers of the line-fill expansion).
@@ -82,6 +83,7 @@ fn render_shader(spd_va: u64, textures: u32, samplers: u32) -> ComputeShader {
         texture_count: textures,
         sampler_table: 3,
         sampler_count: samplers,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }
@@ -104,8 +106,8 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
         0,
     )
     .unwrap();
-    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
-    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
     vec![
         (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
         (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
@@ -117,9 +119,9 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
 /// stage does not write (14, refused); a vertex shader that reads the draw sysvals.
 fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let targets = pipelines()[0].1.targets.clone();
-    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
-    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, blend_descriptors: false, varyings };
-    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
+    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings };
+    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
     let mut sh = render_shader(0x1_1000, 0, 0);
     sh.fau_words = 160;
     sh.sysvals = vec![
@@ -128,13 +130,13 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         SysvalSlot { id: 5, fau_offset: 512 + 56, size: 4 },
         SysvalSlot { id: 6, fau_offset: 512 + 60, size: 4 },
     ];
-    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
+    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
     // Pipeline 13: an RGBA32Float input at offset 0 and an RGBA16Float input at offset 16 (index 2).
     let linked = vec![
-        VaryingAttr { index: 0, format: 24, offset: 0 },
-        VaryingAttr { index: 2, format: 56, offset: 16 },
+        VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
+        VaryingAttr { index: 2, format: 56, offset: 16, noperspective: true },
     ];
-    let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1 }];
+    let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1, noperspective: false }];
     let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false };
     // Pipeline 15: a MIN blend (a blend shader, PanVK blend_needs_shader) on the BGRA8 target, its fragment compiled with
     // X9NMC_FLAG_BLEND_DESCRIPTORS; the blend shader's code is at 0x1_2000.
@@ -151,7 +153,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         dst_alpha: pipeline::mtl::blend_factor::ONE,
     };
     let min_state = pipeline::with_blend_shader(&pipeline::blend_state(&min, crate::formats::lookup(bgra), 0).unwrap(), 0x1_2000).unwrap();
-    let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, varyings: Vec::new() };
+    let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
     vec![
         (15, RenderPipeline { vertex: varying.clone(), fragment: Some(shader_fs), targets: vec![(bgra, min_state)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
         (11, pipe(varying.clone(), fragment())),
@@ -177,6 +179,7 @@ fn compute_shader() -> ComputeShader {
         texture_count: 0,
         sampler_table: 3,
         sampler_count: 0,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }
@@ -198,6 +201,7 @@ impl Mock {
             },
             cpipes: vec![(3, compute_shader())],
             scratch_calls: 0,
+            persistent_heap: None,
             index_data: vec![(7, [0u16, 1, 2, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()).collect())],
             dss: vec![(6, DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() })],
         }
@@ -246,15 +250,18 @@ impl Resolver for Mock {
             _ => (PRELOAD_ZS_SPD, 2),
         };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() })
     }
     /// Mock multi-output colour preload: one texture per loaded output.
     fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
         let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
+    }
+    fn render_heap(&mut self, _: u64) -> Result<Option<u64>, PlanError> {
+        Ok(self.persistent_heap)
     }
     fn scratch(&mut self, _: u64, _: u64) -> Result<u64, PlanError> {
         self.scratch_calls += 1;
@@ -432,7 +439,7 @@ fn triangle_draw_runs_idvs_and_the_fragment_job_after_tiling() {
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_HIGH), Some(vr.viewport_high));
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_LOW), Some(vr.viewport_low));
     assert_eq!(reg64(vt, idvs_sr::SCISSOR_BOX), Some(vr.scissor));
-    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_written: 1, write_zs: false, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
+    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_read: 0, rt_written: 1, write_zs: false, updates_zs: false, zs_always_passes: true, fragment_flags: 0, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
     assert_eq!([written(vt, 57), written(vt, 58), written(vt, 59)], dcd.map(|w| Some(u64::from(w))));
     // 522: all 8 slots, the ones past the pass's colour targets disabled (a shader may write an unbound output).
     let bd = written(vt, idvs_sr::BLEND_DESC).unwrap();
@@ -460,6 +467,28 @@ fn triangle_draw_runs_idvs_and_the_fragment_job_after_tiling() {
 }
 
 #[test]
+fn framebuffer_fetch_declares_a_bound_read_even_when_color_writes_are_masked() {
+    let mut resolver = Mock::new();
+    let mut fetch = resolver.render_pipeline(5).unwrap();
+    fetch.fragment.as_mut().unwrap().fb_fetch_mask = (1 << 0) | (1 << 2);
+    fetch.targets[0].1 = pipeline::blend_off().unwrap();
+    resolver.pipes.push((99, fetch));
+    let switch = X9nmBindPipelinePayload { pipeline: 99 };
+    let bytes = batch(&frame(5, clear_pass(), vec![
+        direct(3, 3),
+        (x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&switch)),
+        direct(3, 3),
+    ]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let dcd2: Vec<_> = e.stream.words().iter().copied()
+        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE32) && (w >> 48) & 0xff == u64::from(idvs_sr::DCD2))
+        .map(|w| w as u32)
+        .collect();
+    assert_eq!(dcd2, [0x0300_1000, 0x0300_0001]);
+}
+
+#[test]
 fn second_draw_pass_waits_for_the_first_fragment_job() {
     let mut cmds = frame(5, clear_pass(), vec![direct(3, 3)]);
     cmds.extend(frame(5, clear_pass(), vec![direct(3, 3)]));
@@ -473,6 +502,55 @@ fn second_draw_pass_waits_for_the_first_fragment_job() {
     assert_eq!(count_op(frag, cs_opcode::RUN_FRAGMENT2), 2);
     assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 2, "each pass waits for its tiler-done counter");
     assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 2, "each pass signals its fragment-done counter");
+    let vt_wait = vt.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
+    let vt_draw = vt.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::RUN_IDVS2).unwrap();
+    let frag_wait = frag.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
+    let frag_draw = frag.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::RUN_FRAGMENT2).unwrap();
+    let invalidates = |w: &u64| crate::cs::opcode(*w) == cs_opcode::FLUSH_CACHE2
+        && (*w >> 8) & 0xf == u64::from(crate::mali_v14::enums::cs_other_flush_mode::INVALIDATE);
+    assert!(vt[vt_wait + 1..vt_draw].iter().any(invalidates));
+    assert!(frag[frag_wait + 1..frag_draw].iter().any(invalidates));
+}
+
+#[test]
+fn tiled_pass_after_clear_binds_the_fragment_heap_after_the_tiler_wait() {
+    let mut cmds = pass_cmds(&clear_pass());
+    cmds.extend(frame(5, clear_pass(), vec![direct(3, 3)]));
+    let e = run(&cmds).unwrap();
+    let frag = e.fragment.as_ref().unwrap().words();
+    let flow: Vec<_> = frag.iter().copied().map(crate::cs::opcode).filter(|op| {
+        [cs_opcode::RUN_FRAGMENT2, cs_opcode::SYNC_WAIT64, cs_opcode::HEAP_SET, cs_opcode::FINISH_FRAGMENT].contains(op)
+    }).collect();
+    assert_eq!(flow, [
+        cs_opcode::RUN_FRAGMENT2,
+        cs_opcode::SYNC_WAIT64,
+        cs_opcode::HEAP_SET,
+        cs_opcode::RUN_FRAGMENT2,
+        cs_opcode::FINISH_FRAGMENT,
+    ]);
+}
+
+#[test]
+fn persistent_heap_init_is_guarded_in_every_batch_and_skips_to_heap_binding() {
+    let mut cmds = frame(5, clear_pass(), vec![direct(3, 3)]);
+    cmds.extend(frame(5, clear_pass(), vec![direct(3, 3)]));
+    let bytes = batch(&cmds);
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut resolver = Mock { persistent_heap: Some(SCRATCH_HEAP), ..Mock::new() };
+    let mut too_small = Upload::new(UP_BASE, 1024);
+    assert!(emit_with(&view, &mut resolver, &mut too_small).is_err());
+    for _ in 0..2 {
+        let mut up = Upload::new(UP_BASE, UP_CAP);
+        let e = emit_with(&view, &mut resolver, &mut up).unwrap();
+        let vt = e.stream.words();
+        assert_eq!(count_op(vt, cs_opcode::BRANCH), 1);
+        assert_eq!(count_op(vt, cs_opcode::HEAP_SET), 2);
+        let at = vt.iter().position(|&word| crate::cs::opcode(word) == cs_opcode::BRANCH).unwrap();
+        let target = at + 1 + (vt[at] & 0xffff) as usize;
+        let heap_ctx = SCRATCH_HEAP + dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 64;
+        assert_eq!(vt[target], csf::move48(u64::from(crate::cs::SCRATCH + 16), heap_ctx));
+        assert_eq!(crate::cs::opcode(vt[target + 1]), cs_opcode::HEAP_SET);
+    }
 }
 
 #[test]
@@ -878,12 +956,34 @@ fn vertex_shader_with_varyings_sets_the_secondary_flag_and_vary_size() {
     let vt = e.stream.words();
     assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 1, "the secondary section runs inside the position draw");
     let tri = dr::draw_mode(dr::prim::TRIANGLE).unwrap();
-    let with = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, true).unwrap().0;
-    let without = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, false).unwrap().0;
+    let with = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, true, false, false).unwrap().0;
+    let without = dr::primitive_flags(tri, crate::mali_v14::enums::index_type::NONE, true, false, false, false).unwrap().0;
     assert_ne!(with, without, "the secondary_shader bit is set");
     assert_eq!(written(vt, idvs_sr::TILER_FLAGS), Some(u64::from(with)));
     assert_eq!(written(vt, idvs_sr::VARY_SIZE), Some(32), "generic varying bytes per vertex");
     assert!(reg64(vt, idvs_sr::VERTEX_SPD).unwrap_or(0) != 0, "the triangle position program");
+}
+
+#[test]
+fn primitive_flags_match_shader_reflection_and_draw_topology() {
+    use crate::mali_v14::enums::fifo_format;
+    use pipeline::refl;
+    for (primitive, vs_flags, expected_fifo) in [
+        (dr::prim::POINT, refl::WRITES_POINT_SIZE, fifo_format::EXTENDED),
+        (dr::prim::TRIANGLE, refl::WRITES_POINT_SIZE, fifo_format::BASIC),
+        (dr::prim::TRIANGLE, refl::NEEDS_EXT_FIFO, fifo_format::EXTENDED),
+    ] {
+        let mut resolver = Mock::new();
+        let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1;
+        pipe.vertex.flags = vs_flags;
+        pipe.fragment.as_mut().unwrap().flags = refl::READS_PRIMITIVE_ID;
+        let bytes = batch(&frame(5, clear_pass(), vec![direct(primitive, 3)]));
+        let view = BatchView::parse(&bytes).unwrap();
+        let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+        let flags = written(e.stream.words(), idvs_sr::TILER_FLAGS).unwrap() as u32;
+        assert_eq!((flags >> 22) & 3, expected_fifo);
+        assert_eq!((flags >> 13) & 1, 1, "primitive index enabled for the fragment shader");
+    }
 }
 
 #[test]
@@ -947,6 +1047,47 @@ fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
     assert_eq!(le32(&e.upload, off + 512 + 52), 0, "base vertex of a direct draw");
     assert_eq!(le32(&e.upload, off + 512 + 56), 7, "base instance");
     assert_eq!(le32(&e.upload, off + 512 + 60), 0, "not an indexed draw");
+}
+
+#[test]
+fn fragment_sampler_table_keeps_inline_runtime_and_dummy_slots_distinct() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1;
+    let sh = &mut pipe.fragment.as_mut().unwrap().sh;
+    let inline = [0xa5; DESC_BYTES];
+    sh.inline_samplers.push((18, inline));
+    sh.sampler_count = 19;
+    let sampler_table = sh.sampler_table;
+    let runtime = resolver.sampler(40).unwrap();
+    let dummy = resolver.dummy_sampler().unwrap();
+    let bytes = batch(&frame(5, clear_pass(), vec![direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let srt = reg64(e.stream.words(), idvs_sr::FRAGMENT_SRT).unwrap() & !0x3f;
+    let entry = (srt - e.upload_base) as usize + sampler_table as usize * 16;
+    let table = ((le64(&e.upload, entry) & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+    let sampler = |slot: usize| &e.upload[table + slot * DESC_BYTES..][..DESC_BYTES];
+    assert_eq!(sampler(0), runtime);
+    assert_eq!(sampler(17), [0; DESC_BYTES]);
+    assert_eq!(sampler(18), inline);
+    assert_eq!(sampler(DUMMY_SAMPLER_ENTRY as usize), dummy);
+}
+
+#[test]
+fn vertex_fau_uses_the_linked_fragment_shaders_noperspective_slots() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 12).unwrap().1;
+    let mask_at = 512 + 96;
+    pipe.vertex.sh.sysvals.push(SysvalSlot { id: 9, fau_offset: mask_at, size: 4 });
+    pipe.fragment.as_mut().unwrap().varyings = vec![
+        VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
+        VaryingAttr { index: 2, format: 56, offset: 16, noperspective: true },
+        VaryingAttr { index: 31, format: 56, offset: 24, noperspective: true },
+    ];
+    let bytes = batch(&frame(12, clear_pass(), vec![draw_with_sysvals(0)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    assert_eq!(le32(&e.upload, vertex_fau_offset(&e) + mask_at as usize), (1 << 2) | (1 << 31));
 }
 
 #[test]
@@ -1097,7 +1238,7 @@ fn line_fill_direct_triangles_draw_their_edges_as_lines() {
     assert_eq!(written(vt, idvs_sr::INDEX_BUFFER_SIZE), Some(48));
     assert_eq!(written(vt, idvs_sr::INDEX_OFFSET), Some(0));
     let (lines, uint32) = (dr::draw_mode(dr::prim::LINE).unwrap(), dr::index_type(dr::mtl::INDEX_UINT32).unwrap().0);
-    assert_eq!(written(vt, idvs_sr::TILER_FLAGS), Some(u64::from(dr::primitive_flags(lines, uint32, true, false).unwrap().0)));
+    assert_eq!(written(vt, idvs_sr::TILER_FLAGS), Some(u64::from(dr::primitive_flags(lines, uint32, true, false, false, false).unwrap().0)));
     assert_eq!(written(vt, idvs_sr::LINE_WIDTH), Some(u64::from(dr::LINE_WIDTH_ONE)));
     let va = reg64(vt, idvs_sr::INDEX_BUFFER).unwrap();
     assert_eq!(uploaded_indices(&e, va, 12), vec![0, 1, 1, 2, 2, 0, 3, 4, 4, 5, 5, 3]);
@@ -1173,6 +1314,29 @@ fn multisampled_pass_stores_every_sample_with_the_pattern_and_lut() {
 }
 
 #[test]
+fn multisample_draw_uses_the_same_pattern_for_tiler_and_fragment() {
+    for samples in [2, 4] {
+        let mut m = Mock::new();
+        m.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1.sample_count = samples;
+        for (id, iv) in &mut m.images {
+            if *id == 30 || *id == 31 {
+                iv.desc.texture.samples = samples;
+            }
+        }
+        let mut pass = clear_pass();
+        pass.sample_count = samples;
+        let bytes = batch(&frame(5, pass, vec![direct(3, 3)]));
+        let view = BatchView::parse(&bytes).unwrap();
+        let e = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+        let tiler = written_pair(e.stream.words(), idvs_sr::TILER_CTX);
+        let frag = e.fragment.as_ref().unwrap();
+        let pattern = render::sample_pattern_of(samples).unwrap();
+        assert_eq!((le32(&e.upload, (tiler - UP_BASE) as usize + 8) >> 13) & 7, pattern);
+        assert_eq!((written(frag.words(), sr::FLAGS_1).unwrap() >> 3) & 7, u64::from(pattern));
+    }
+}
+
+#[test]
 fn multisample_resolve_writes_the_resolve_view_with_average() {
     let mut p = clear_pass();
     p.sample_count = 4;
@@ -1226,6 +1390,15 @@ fn store_and_multisample_resolve_runs_a_resolve_job_after_the_store() {
     let words = e.fragment.as_ref().expect("fragment stream").words().to_vec();
     let jobs = words.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count();
     assert_eq!(jobs, 2, "the store job, then the resolve job");
+    let lut_pointers: Vec<_> = words.iter().copied()
+        .filter(|w| crate::cs::opcode(*w) == cs_opcode::MOVE48
+            && (w >> 48) & 0xff == u64::from(sr::SAMPLE_POSITION_ARRAY_POINTER))
+        .map(|w| w & 0xffff_ffff_ffff)
+        .collect();
+    let rotated = render::sample_positions_offset(render::sample_pattern_of(4).unwrap());
+    let single = render::sample_positions_offset(render::sample_pattern_of(1).unwrap());
+    assert!(lut_pointers[1] >= UP_BASE);
+    assert_eq!(lut_pointers, [lut_pointers[1] - single + rotated, lut_pointers[1]]);
     // The resolve job's pre-frame DRAW names the RESOLVE_COLOR program.
     assert!(e.upload.windows(8).any(|w| w == RESOLVE_SPD.to_le_bytes()), "RESOLVE_COLOR program in the frame DCD");
     // Refused: StoreAndMultisampleResolve without a resolve view, and on a colour attachment after the first.
@@ -1289,4 +1462,37 @@ fn raw_blit_encodes_bgra8_texture_as_r32_uint_with_identity_swizzle() {
     let bgra = desc::texture(&view(BGRA8, BGRA8, x9nm_image_layout::LINEAR), COLOR_VA, UP_BASE).unwrap().descriptor;
     assert!(e.upload.windows(8).any(|w| w == &want[..8]), "raw blit should encode R32_UINT Texture descriptor");
     assert!(!e.upload.windows(8).any(|w| w == &bgra[..8]), "raw blit must not encode BGRA8_UNORM Texture descriptor");
+}
+
+#[test]
+fn direct_triangle_draw_pads_partial_vertex_group_with_limit() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 12).unwrap().1;
+    let limit_at = 512 + 144;
+    pipe.vertex.sh.sysvals.push(SysvalSlot { id: 12, fau_offset: limit_at, size: 4 });
+
+    let emit_direct = |r: &mut Mock, start: u32, count: u32| {
+        let p = X9nmDrawPayload { primitive: 3, reserved: 0, vertex_start: start, vertex_count: count, instance_count: 1, base_instance: 0 };
+        let bytes = batch(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW, as_bytes(&p))]));
+        let view = BatchView::parse(&bytes).unwrap();
+        emit_with(&view, r, &mut Upload::new(UP_BASE, UP_CAP)).unwrap()
+    };
+
+    // 9-vertex triangle list (partial 12-vertex group) -> padded to 12, limit = 4 + 9 = 13.
+    let e_pad = emit_direct(&mut resolver, 4, 9);
+    assert_eq!(written(e_pad.stream.words(), idvs_sr::INDEX_COUNT), Some(12));
+    assert_eq!(le32(&e_pad.upload, vertex_fau_offset(&e_pad) + limit_at as usize), 13);
+
+    // 12-vertex triangle list (full 12-vertex group) -> unpadded, limit = 0 (disabled).
+    let e_full = emit_direct(&mut resolver, 4, 12);
+    assert_eq!(written(e_full.stream.words(), idvs_sr::INDEX_COUNT), Some(12));
+    assert_eq!(le32(&e_full.upload, vertex_fau_offset(&e_full) + limit_at as usize), 0);
+
+    // Indexed 9-vertex triangle list -> unpadded, limit = 0 (disabled).
+    let ix = X9nmDrawIndexedPayload { primitive: 3, index_type: 0, index_count: 9, index_buffer: tok(7), index_offset: 0, instance_count: 1, base_vertex: 4, base_instance: 0 };
+    let bytes_ix = batch(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDEXED, as_bytes(&ix))]));
+    let view_ix = BatchView::parse(&bytes_ix).unwrap();
+    let e_ix = emit_with(&view_ix, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    assert_eq!(written(e_ix.stream.words(), idvs_sr::INDEX_COUNT), Some(9));
+    assert_eq!(le32(&e_ix.upload, vertex_fau_offset(&e_ix) + limit_at as usize), 0);
 }

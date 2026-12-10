@@ -510,6 +510,8 @@ public:
         b_.shader->info.num_ubos = 0;
         b_.shader->info.num_ssbos = 0;
         b_.shader->info.shared_size = 0;
+        if (stage == MESA_SHADER_FRAGMENT)
+            b_.shader->info.fs.early_fragment_tests = entry_.early_fragment_tests;
 
         if (stage == MESA_SHADER_COMPUTE) {
             const bool has_fixed_ls =
@@ -7788,6 +7790,8 @@ private:
         b_.shader->info.num_ubos = 0;
         b_.shader->info.num_ssbos = 0;
         b_.shader->info.shared_size = 0;
+        if (stage == MESA_SHADER_FRAGMENT)
+            b_.shader->info.fs.early_fragment_tests = entry_.early_fragment_tests;
         if (stage == MESA_SHADER_COMPUTE) {
             const bool has_fixed_ls =
                 (opts_.local_size_override[0] || opts_.local_size_override[1] || opts_.local_size_override[2]);

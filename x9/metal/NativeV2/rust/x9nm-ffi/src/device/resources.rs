@@ -897,13 +897,12 @@ impl Device {
         let (base, planes) = (s.base, s.planes.clone());
         let (last, written) = {
             let x = Self::live_mut(&mut g, sh)?;
-            (x.last_use, x.surface.as_mut().map(|s| s.seed.take_writeback()).unwrap_or(false))
+            (x.last_use, x.surface.as_ref().is_some_and(|s| s.seed.needs_writeback()))
         };
         if !written {
             return Ok(false);
         }
         if !Self::seq_done(&g, last) {
-            Self::live_mut(&mut g, sh)?.surface.as_mut().unwrap().seed.gpu_wrote();
             return Err(Error::new(ERR_TIMEOUT, "shadow still in use by the GPU"));
         }
         let info = Self::info_locked(&g, sh).ok_or(Error::new(ERR_INVALID_ARG, "shadow"))?;
@@ -920,6 +919,9 @@ impl Device {
                     unsafe { core::ptr::copy_nonoverlapping(src.add((offset + y * row_stride) as usize), base.add((p.offset + y * p.row_bytes) as usize), row as usize) };
                 }
             }
+        }
+        if let Some(s) = Self::live_mut(&mut g, sh)?.surface.as_mut() {
+            s.seed.take_writeback();
         }
         Ok(true)
     }

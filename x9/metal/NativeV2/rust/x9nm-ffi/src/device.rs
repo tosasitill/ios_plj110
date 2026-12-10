@@ -152,6 +152,7 @@ struct Inner {
     ring_owner: [u64; RING_SLOTS], // submission id that last used the slot (0 = free)
     ring_next: usize,
     timeline: Timeline,
+    last_submit_streams: u32,
     events: EventTable,
     queues: Vec<bool>,
     commits: BTreeMap<u64, CommitState>,
@@ -248,6 +249,7 @@ impl Device {
                 ring_owner: [0; RING_SLOTS],
                 ring_next: 0,
                 timeline: Timeline::new(x9nm_backend_kind::KERNEL_V1, generation),
+                last_submit_streams: 0,
                 events: EventTable::default(),
                 queues: Vec::new(),
                 commits: BTreeMap::new(),
@@ -561,8 +563,26 @@ impl Device {
     }
 
     fn submit(&self, g: &mut Inner, e: &Emitted, staged: Option<compute::Staged>) -> Result<u64> {
+        use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT};
+        let mut streams = 1u32 << e.subqueue;
+        if e.fragment.is_some() {
+            streams |= 1 << SUBQUEUE_FRAGMENT;
+        }
+        if e.compute.is_some() {
+            streams |= 1 << SUBQUEUE_COMPUTE;
+        }
+        // The kernel can publish two submissions together. Its WAIT-all is local to
+        // each subqueue, so only consecutive single-stream jobs on the same subqueue
+        // already have a dependency. Other jobs can read previous work or reuse its heap.
+        if g.last_submit_streams != streams || streams.count_ones() != 1 {
+            if let Err(err) = self.kernel_wait(g, g.timeline.submitted(), Duration::from_millis(self.wait_timeout_ms)) {
+                compute::discard(g, staged);
+                return Err(err);
+            }
+        }
         match self.submit_inner(g, e, staged.as_ref()) {
             Ok(id) => {
+                g.last_submit_streams = streams;
                 compute::bind(g, staged, id);
                 Ok(id)
             }

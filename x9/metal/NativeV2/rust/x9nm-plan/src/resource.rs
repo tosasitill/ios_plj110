@@ -732,6 +732,9 @@ impl SeedTracker {
     pub fn gpu_wrote(&mut self) {
         self.gpu_written = true;
     }
+    pub fn needs_writeback(&self) -> bool {
+        self.gpu_written
+    }
     pub fn take_writeback(&mut self) -> bool {
         std::mem::take(&mut self.gpu_written)
     }

@@ -139,10 +139,11 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   then adds 1 to the fragment-done counter. Both counters live at the start of the upload window (+0 and +8),
   which is now GPU-writable as well as GPU-read.
 - Passes without draws keep the old behaviour: fragment job only, tiler pointer 0, no counters.
-- Draw state follows PanVK v14 (panvk_vX_cmd_draw.c): IDVS viewport/scissor (inclusive maxima), DCD flags
-  (FORCE_LATE pixel kill, cull only for polygons, no shader depth/stencil reads when not needed), primitive flags
-  per topology and index type, blend descriptors from the pipeline's blend state with the constant placed in the
-  probed bits, depth/stencil descriptor with refs masked to 8 bits and bias when non-zero.
+- Draw state follows PanVK v14 (panvk_vX_cmd_draw.c): IDVS viewport/scissor use inclusive maxima. The DCD uses
+  fragment reflection, the attached depth/stencil state and occlusion to choose early or late tests and updates.
+  The tiler enables primitive ID for fragment shaders that read it, and uses the extended position FIFO for
+  vertex shaders requiring it, including point draws with a shader-written point size. Blend descriptors come
+  from pipeline state. Depth/stencil refs are masked to 8 bits.
 - The framebuffer descriptor is layer state, then ZS CRC extension when depth or stencil is present, then one
   render-target slot per colour attachment. Discarded attachments (DONT_CARE load and DISCARD store) use the
   null render-target form.
@@ -266,7 +267,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 ## Multisampling (sample counts 1, 2, 4)
 
 - Planner: `render::sample_pattern_of` maps 1, 2 and 4 to SINGLE_SAMPLED, ROTATED_2X_GRID and ROTATED_4X_GRID (pan_sample_pattern
-  for PAN_ARCH 14); 8 and 16 are refused. FLAGS_1 carries the count and the pattern. The tile budget multiplies each colour
+  for PAN_ARCH 14); 8 and 16 are refused. FLAGS_1 carries the count and pattern, and TILER_CONTEXT carries the same pattern. The tile budget multiplies each colour
   target's bytes per sample by the sample count (`select_tile(tib, samples, ..)`, pan_fb.c `rt_B_per_px = rt_B_per_sa * sample_count`),
   and the colour buffer offsets advance by bytes x tile pixels x samples (pan_desc.c pan_emit_rts).
 - Writeback (`render::colour_target`, pan_desc.c mali_sampling_mode): a multisample attachment that stores writes back LAYERED
@@ -277,13 +278,13 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   `samples` planes, as Mesa's MSAA layout (pan_layout.c: a 3D image whose z is the sample index). The TEXTURE descriptor
   points each plane at its per-sample stride and its `size` covers all samples (`desc::texture_with`).
   Multisample reads already lower to txf_ms in the compiler (air_to_nir.cpp); this change does not touch the compiler.
-- Sample positions: each multisampled pass uploads `render::sample_position_lut` (pan_samples.c sample_position_lut: six
-  256-byte blocks in pattern order) into its upload window and points SAMPLE_POSITION_ARRAY_POINTER at the pattern's block
-  (pan_desc.c `cfg.sample_locations`). Single-sample passes keep the pointer at 0.
+- Sample positions: a render batch uploads `render::sample_position_lut` once. Every fragment job, including a
+  single-sample pass or resolve job, points SAMPLE_POSITION_ARRAY_POINTER at its pattern's block
+  (pan_desc.c `cfg.sample_locations`).
 - Draws (`draw::dcd_flags`, `emit_draw`): the pipeline's sample count must equal the pass's (Malformed otherwise). DCD flags:
   multisample_enable, alpha_to_coverage (panvk_vX_cmd_draw.c `cfg.alpha_to_coverage`), evaluate_per_sample from the fragment
-  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), shader_modifies_coverage set
-  conservatively for multisample draws (the reflection does not report coverage writes or discards).
+  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), and shader_modifies_coverage
+  when the fragment shader can discard or write the sample mask, or alpha-to-coverage is enabled.
 - Metal sampleMask: `setSampleMask:` encodes SET_SAMPLE_MASK (opcode 56, `X9nmSampleMaskPayload`, mask & 0xffff); the planner
   keeps it in the layout state and writes it to DCD Flags 1 sample_mask of every draw after it (default 0xffff). Preload
   DRAWs keep 0xffff. The mask applies to a pass's samples, so it is meaningful only for multisampled passes.
@@ -360,7 +361,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   The fragment stream flushes before it signals fragment-done in mixed batches.
 - Order: compute segment k waits for the fragment jobs before it; a fragment job waits for its tiler job; a tiler job
   waits for the earlier fragment jobs (heap reuse) and compute segments. The waits point backwards only, so the graph
-  has no cycle.
+  has no cycle. The consumer invalidates its caches after its waits and before running shaders.
+- Between submissions, consecutive single-stream jobs on the same subqueue use its FIFO. Other transitions wait for
+  the previous submission's fence before publishing the next one, since a wrapper's wait covers only its own subqueue.
 - A batch may hold at most `MAX_RENDER_PASSES` (256) render passes.
 
 ## Measured or assumed (draws, sysvals, mixed batches)

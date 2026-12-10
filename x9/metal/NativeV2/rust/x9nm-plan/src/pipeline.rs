@@ -68,9 +68,18 @@ pub mod mtl {
 
 /// Compiler reflection bits used here (cpp/include/x9nm_compiler.h, X9NMC_REFL_*).
 pub mod refl {
+    pub const CAN_DISCARD: u32 = 1 << 0;
+    pub const WRITES_DEPTH: u32 = 1 << 1;
+    pub const WRITES_STENCIL: u32 = 1 << 2;
+    pub const WRITES_SAMPLE_MASK: u32 = 1 << 3;
+    pub const READS_PRIMITIVE_ID: u32 = 1 << 7;
+    pub const EARLY_FRAGMENT_TESTS: u32 = 1 << 9;
+    pub const WRITES_GLOBAL: u32 = 1 << 13;
     pub const CONTAINS_BARRIER: u32 = 1 << 12;
     pub const IDVS: u32 = 1 << 16;
     pub const IDVS_SECONDARY: u32 = 1 << 17;
+    pub const WRITES_POINT_SIZE: u32 = 1 << 18;
+    pub const NEEDS_EXT_FIFO: u32 = 1 << 26;
     pub const USES_LD_VAR: u32 = 1 << 20;
     pub const FTZ_FP16: u32 = 1 << 27;
     /// Fragment shader compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (cpp/include/x9nm_compiler.h): outputs go through blend_pan.

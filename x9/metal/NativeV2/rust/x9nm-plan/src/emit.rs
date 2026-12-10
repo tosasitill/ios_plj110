@@ -131,6 +131,8 @@ pub struct ComputeShader {
     pub texture_count: u32,
     pub sampler_table: u32,
     pub sampler_count: u32,
+    /// Packed constexpr descriptors at compiler-assigned sampler slots.
+    pub inline_samplers: Vec<(u32, [u8; DESC_BYTES])>,
     /// Resource table entry the meta shaders read write-images from (contract section 4: binding 1).
     pub image_write_entry: u32,
 }
@@ -140,7 +142,7 @@ pub struct ComputeShader {
 /// compiler's texture and sampler tables are 1 and 2 (backend_target.hpp), so entry 0 is free.
 pub const ATTRIBUTE_TABLE: u32 = 0;
 
-/// One generic varying a fragment shader reads through an attribute descriptor (PanVK emit_varying_descs).
+/// One generic input of the linked fragment shader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaryingAttr {
     /// Descriptor index: the LD_VAR base, which is the Metal VAR index of the input (the FS layout slot).
@@ -149,6 +151,8 @@ pub struct VaryingAttr {
     pub format: u32,
     /// Byte offset in the vertex stage's generic varying section; -1 when the vertex stage does not write it.
     pub offset: i32,
+    /// The fragment shader requests linear interpolation in screen space.
+    pub noperspective: bool,
 }
 
 /// A vertex or fragment shader as the IDVS registers take it. `sh.spd_va` is the main program (for a vertex
@@ -166,7 +170,11 @@ pub struct GfxShader {
     pub ld_var: bool,
     /// Fragment only: compiled with X9NMC_FLAG_BLEND_DESCRIPTORS; the draw writes the blend FAU words (pipeline::BLEND_*_FAU).
     pub blend_descriptors: bool,
-    /// Fragment only: the generic varyings the shader reads, one attribute descriptor each (LD_VAR shaders).
+    /// Fragment only: colour attachments read through framebuffer fetch.
+    pub fb_fetch_mask: u32,
+    /// Compiler reflection flags consumed by the per-draw DCD or tiler.
+    pub flags: u32,
+    /// Fragment only: linked generic inputs, also used to build LD_VAR descriptors when needed.
     pub varyings: Vec<VaryingAttr>,
 }
 
@@ -235,9 +243,9 @@ pub trait Resolver {
     /// A block of the capped TLS/WLS scratch pool (align >= 4096). Freed by the device after the batch completes.
     fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError>;
     /// The device's persistent tiler heap region of `bytes` (PanVK creates one tiler heap per queue and never
-    /// rewrites it): its base, and true the first time it is handed out (still to be initialised by this batch).
+    /// rewrites it): its base in a dedicated, initially zeroed allocation.
     /// None: the emitter uses a per-batch heap.
-    fn render_heap(&mut self, _bytes: u64) -> Result<Option<(u64, bool)>, PlanError> {
+    fn render_heap(&mut self, _bytes: u64) -> Result<Option<u64>, PlanError> {
         Ok(None)
     }
 }
@@ -615,6 +623,7 @@ struct Lower<'a, R: Resolver> {
     pass: Option<X9nmRenderPassPayload>,
     /// The fragment subqueue stream: one RUN_FRAGMENT2 per render pass, in order.
     frag: Option<Cs>,
+    sample_positions: Option<u64>,
     /// The batch has render passes and compute or blit work: both order through the counters.
     ordered: bool,
     /// Render passes begun so far (checked against MAX_RENDER_PASSES).
@@ -857,6 +866,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             cs: Cs::new(),
             pass: None,
             frag: None,
+            sample_positions: None,
             started: false,
             gpu: false,
             cbind: Bindings::new(),
@@ -1134,30 +1144,15 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if resolve_dst.is_some() {
             pass.color[0].store = render::store::STORE;
         }
-        let has_zs = pass.depth.is_some() || pass.stencil.is_some();
         let needs = render::preload_needs(&pass)?;
         let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
-        let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
-        let mut enc = render::encode_pass_with(&pass, va, render::TileBudget::X9, frames)?;
-        self.up.write(va, &enc.fbd)?;
-        {
-            // The sample-position LUT (pan_upload_sample_positions) sits in the upload window; the pass points at its block.
-            // PanVK points every pass at it, single-sampled included (the rasterizer reads the hardware half of the LUT);
-            // 530 passes pointed at 0 and their draws wrote no pixels.
-            let lut = self.up.put(&render::sample_position_lut(), 64)?;
-            enc.fragment.sample_positions = lut + render::sample_positions_offset(render::sample_pattern_of(pass.sample_count)?);
-        }
+        let mut regs = self.fragment_regs(&pass, frames)?;
         if let Some(d) = draw.as_ref() {
-            enc.fragment.tiler = d.tiler;
+            regs.tiler = d.tiler;
         }
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
-            if let Some(ctx) = self.heap_ctx {
-                // PanVK init_subqueue: the fragment queue has the heap context too.
-                cs.move48(crate::cs::SCRATCH + 16, ctx)?;
-                cs.heap_set(crate::cs::SCRATCH + 16)?;
-            }
             self.frag = Some(cs);
         }
         let (ordered, comp_wait) = (self.ordered, self.pass_comp_wait);
@@ -1165,12 +1160,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if let (true, Some(c)) = (ordered && comp_wait > 0, counters) {
             // Compute segments before this pass finish first (compute-done counter).
             frag.wait_counter(c + SYNC_COMPUTE, u64::from(comp_wait))?;
-            frag.invalidate_all()?;
         }
         if let Some(d) = draw.as_ref() {
             frag.wait_counter(counters.ok_or(PlanError::Malformed("sync counters"))?, u64::from(d.tiler_seq))?;
+            if d.tiler_seq == 1 {
+                // Clear-only passes can start the fragment stream before the heap exists.
+                // Bind after VT has initialized it and before the first tiled fragment job.
+                let ctx = self.heap_ctx.ok_or(PlanError::Malformed("missing tiler heap context"))?;
+                let addr = crate::cs::SCRATCH + 16;
+                frag.move48(addr, ctx)?;
+                frag.heap_set(addr)?;
+            }
         }
-        render::emit_fragment(frag, &enc.fragment)?;
+        render::emit_fragment(frag, &regs)?;
         if let Some(c) = counters {
             if ordered {
                 // Compute work after this pass reads what the fragment job wrote.
@@ -1186,6 +1188,24 @@ impl<'a, R: Resolver> Lower<'a, R> {
             self.resolve_job(&p, &pass, dst)?;
         }
         Ok(())
+    }
+
+    /// Encodes the framebuffer and gives every fragment job the batch's sample-position LUT.
+    fn fragment_regs(&mut self, pass: &PassIn, frames: render::FrameShaders) -> Result<render::FragmentRegs, PlanError> {
+        let has_zs = pass.depth.is_some() || pass.stencil.is_some();
+        let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
+        let mut enc = render::encode_pass_with(pass, va, render::TileBudget::X9, frames)?;
+        self.up.write(va, &enc.fbd)?;
+        let lut = match self.sample_positions {
+            Some(va) => va,
+            None => {
+                let va = self.up.put(&render::sample_position_lut(), 64)?;
+                self.sample_positions = Some(va);
+                va
+            }
+        };
+        enc.fragment.sample_positions = lut + render::sample_positions_offset(render::sample_pattern_of(pass.sample_count)?);
+        Ok(enc.fragment)
     }
 
     /// The resolve job of StoreAndMultisampleResolve: a pass over the resolve view with no draws whose colour preload is
@@ -1204,9 +1224,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             depth: None,
             stencil: None,
         };
-        let va = self.up.alloc(render::fbd_bytes(false, 1), 64)?;
-        let enc = render::encode_pass_with(&out, va, render::TileBudget::X9, frames)?;
-        self.up.write(va, &enc.fbd)?;
+        let regs = self.fragment_regs(&out, frames)?;
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
@@ -1214,7 +1232,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let (ordered, counters) = (self.ordered, self.counters);
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
-        render::emit_fragment(frag, &enc.fragment)?;
+        render::emit_fragment(frag, &regs)?;
         if let Some(c) = counters {
             if ordered {
                 frag.flush_all()?;
@@ -1289,6 +1307,11 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if !self.started {
             self.cs.req_resource(true, false, false, false)?;
             self.cs.init_scoreboards()?;
+            // The initial dispatch can consume an earlier submission. If this batch
+            // has a pending fragment dependency, compute_enter invalidates after its wait.
+            if !self.frag_wait {
+                self.cs.invalidate_all()?;
+            }
             self.started = true;
         }
         Ok(())
@@ -1429,6 +1452,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if sh.sampler_count > 0 {
             let mut s = vec![0u8; (SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES];
             fill_entries(&mut s, &smp, "sampler entry")?;
+            fill_entries(&mut s, &sh.inline_samplers, "inline sampler entry")?;
             let dummy = self.r.dummy_sampler()?;
             s[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
             let va = self.up.put(&s, 64)?;

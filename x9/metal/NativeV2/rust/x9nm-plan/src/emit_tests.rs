@@ -37,6 +37,7 @@ fn shader(local: [u32; 3]) -> ComputeShader {
         texture_count: 0,
         sampler_table: 3,
         sampler_count: 0,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }
@@ -277,7 +278,11 @@ fn barrier_after_compute_flushes_the_caches() {
         &mut m,
     )
     .unwrap();
-    assert_eq!(count_op(e.stream.words(), cs_opcode::FLUSH_CACHE2), 3, "barrier flush+invalidate and the final flush");
+    let modes: Vec<_> = e.stream.words().iter().copied()
+        .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
+        .map(|word| word & 0xfff)
+        .collect();
+    assert_eq!(modes, [0x231, 0x011, 0x231, 0x011], "prologue, barrier clean and invalidate, final clean");
 }
 
 #[test]

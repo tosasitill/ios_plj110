@@ -985,6 +985,9 @@ pub fn start_fragment(cs: &mut Cs) -> Result<(), PlanError> {
 /// Register numbers are the FRAGMENT sr registers of the generated v14 layout (fragment_sr).
 pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
     use crate::mali_v14::enums::fragment_sr as sr;
+    // Dependencies have completed and cleaned their writes. Drop cached reads before
+    // sampling the results, including when a frame shader preloads or resolves an attachment.
+    cs.invalidate_all()?;
     cs.move32(sr::BBOX_MIN, f.bbox_min)?;
     cs.move32(sr::BBOX_MAX, f.bbox_max)?;
     cs.move32(sr::FRAME_SIZE, f.frame_size)?;

@@ -142,6 +142,7 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	plog_flush();
 	return "diagnostic stop before kernel copy";
 #else
+	plog_hex("shim payload copy begin ticks", rsr("cntpct_el0"));
 	for (uint32_t i = 0; i < p->nsegs; i++) {
 		const struct payload_seg *s = &p->segs[i];
 		uintptr_t dst = p->phys_base + (s->vmaddr - p->virt_base);
@@ -149,6 +150,7 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 		zero(dst + s->file_size, s->vmsize - s->file_size);
 	}
 	copy(adt_pa, (uintptr_t)data + p->adt_off, p->adt_size);
+	plog_hex("shim ADT patch begin ticks", rsr("cntpct_el0"));
  if(fdt_gpu_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size))
   return "GPU ADT handoff placeholder invalid";
  /* Nonfatal feature qualification; never enables a controller or resets VCP. */
@@ -207,6 +209,7 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	fbconsole_drain();
 	display_lk_stop();
 	plog_detach_console();
+	plog_hex("shim USB detach ticks", rsr("cntpct_el0"));
 	wdt_kick();
 	extern void x9_shim_usb_stop(void);
 	x9_shim_usb_stop();

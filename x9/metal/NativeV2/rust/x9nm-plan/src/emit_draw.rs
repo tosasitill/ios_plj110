@@ -64,6 +64,7 @@ pub(super) mod sysval {
     pub const NOPERSPECTIVE_MASK: u32 = 9;
     pub const CORE_MAX_ID: u32 = 10;
     pub const RT_CONVERSION: u32 = 11;
+    pub const VERTEX_LIMIT: u32 = 12;
 }
 
 /// Values of the vertex-stage draw sysvals. Direct draws know them at record time; indirect draws store the
@@ -74,9 +75,11 @@ pub(super) struct DrawVals {
     pub base_vertex: u32,
     pub base_instance: u32,
     pub indexed: bool,
-    /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits (PanVK: scale = (w/2, h/2, far-near), offset = (x+w/2, y+h/2, near)).
+    pub vertex_limit: u32,
+    /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits for the Metal viewport.
     pub vp_scale: [u32; 3],
     pub vp_offset: [u32; 3],
+    pub noperspective_mask: u32,
     /// RT_CONVERSION: colour target i's INTERNAL_CONVERSION word (gallium panfrost_upload_rt_conversion_sysval:
     /// pan_blend_get_internal_desc(format, rt, ..) >> 32, i.e. the packed memory format), 0 for no target.
     pub rt_conv: [u32; 8],
@@ -84,26 +87,39 @@ pub(super) struct DrawVals {
 
 impl DrawVals {
     pub(super) fn with_viewport(mut self, v: &dr::ViewportState) -> Self {
-        self.vp_scale = [v.width * 0.5, v.height * 0.5, v.zfar - v.znear].map(f32::to_bits);
+        // Metal NDC +Y goes up, while render-target rows increase downwards.
+        // Only the transform changes sign; viewport and scissor bounds stay in pixel coordinates.
+        self.vp_scale = [v.width * 0.5, -v.height * 0.5, v.zfar - v.znear].map(f32::to_bits);
         self.vp_offset = [v.x + v.width * 0.5, v.y + v.height * 0.5, v.znear].map(f32::to_bits);
         self
     }
 }
 
-/// The sysvals a render stage reads as (id, FAU byte offset). The vertex stage reads only the draw sysvals;
-/// anything else (viewport, per-stage data) is refused.
+#[cfg(test)]
+#[test]
+fn metal_ndc_maps_to_framebuffer_corners() {
+    let viewport = dr::ViewportState { x: 7.0, y: 13.0, width: 80.0, height: 48.0, znear: 0.25, zfar: 0.75 };
+    let vals = DrawVals::default().with_viewport(&viewport);
+    let scale = vals.vp_scale.map(f32::from_bits);
+    let offset = vals.vp_offset.map(f32::from_bits);
+    let pixel = |x, y, z| [x * scale[0] + offset[0], y * scale[1] + offset[1], z * scale[2] + offset[2]];
+    assert_eq!(pixel(-1.0, 1.0, 0.0), [7.0, 13.0, 0.25]);
+    assert_eq!(pixel(1.0, -1.0, 1.0), [87.0, 61.0, 0.75]);
+}
+
+/// The supported render sysvals as (id, FAU byte offset).
 fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, PlanError> {
     let mut out = Vec::with_capacity(sh.sysvals.len());
     for s in &sh.sysvals {
         match s.id {
-            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW if vertex => {}
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT if vertex => {}
             // 509: QuartzCore render shaders read the viewport transform; filled per draw for either stage.
             sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
             // 510: backboardd's blend-shader / tile-read fragment shaders.
             sysval::RT_CONVERSION if !vertex => {}
             sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
             sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
-            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW => {
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT => {
                 return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
             }
             _ => return Err(PlanError::Unsupported("compute system value in a render shader is not lowered")),
@@ -118,6 +134,7 @@ fn draw_value(id: u32, v: DrawVals) -> u32 {
         sysval::FIRST_VERTEX => v.first_vertex,
         sysval::BASE_VERTEX => v.base_vertex,
         sysval::BASE_INSTANCE => v.base_instance,
+        sysval::VERTEX_LIMIT => v.vertex_limit,
         _ => {
             if v.indexed {
                 u32::MAX
@@ -126,6 +143,18 @@ fn draw_value(id: u32, v: DrawVals) -> u32 {
             }
         }
     }
+}
+
+fn triangle_padding(first: u32, count: u32) -> Option<(u32, u32)> {
+    // Mali v14 can misplace a partial 12-vertex group. Only add whole
+    // degenerate triangles, leaving an input with a partial primitive alone.
+    let tail = count % 12;
+    if tail == 0 || tail % 3 != 0 {
+        return None;
+    }
+    let padded = count.checked_add(12 - tail)?;
+    first.checked_add(padded)?;
+    Some((padded, first + count))
 }
 
 /// Whether the batch names a draw (fixes the counter protocol before the first pass).
@@ -267,15 +296,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // heap state. PanVK creates them once per queue (panthor tiler heap) and never rewrites them; FINISH_FRAGMENT
         // returns the chunks. Use the device's persistent region [chunks | geometry | descriptor | context] when it
         // has one, initialised only by the first batch.
-        let persistent_bytes = dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 128;
-        let mut persistent_fresh = false;
+        let persistent_bytes = dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 192;
         let heap = match self.heap {
             Some(h) => h,
             None => {
                 let h = match self.r.render_heap(persistent_bytes)? {
-                    Some((h, fresh)) => {
+                    Some(h) => {
                         self.persistent_heap = true;
-                        persistent_fresh = fresh;
                         h
                     }
                     None => self.r.scratch(dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?,
@@ -292,7 +319,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             Some(c) => (c, false),
             None if persistent => {
                 self.heap_ctx = Some(p_desc + 64);
-                (p_desc + 64, persistent_fresh)
+                (p_desc + 64, false)
             }
             None => {
                 let c = self.up.put(&[0u8; dr::HEAP_CONTEXT_BYTES], 64)?;
@@ -309,6 +336,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             width: pin.width,
             height: pin.height,
             tile_px: tile.tile_px,
+            sample_pattern: render::sample_pattern_of(pin.sample_count)?,
         })?;
         let tiler = self.up.put(&words_bytes(&ctx), 64)?;
         self.draw_passes += 1;
@@ -320,9 +348,12 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.ordered && self.pass_comp_wait > 0 {
             // Compute segments before this pass finish first (compute-done counter at +16).
             vt.wait_counter(counters + SYNC_COMPUTE, u64::from(self.pass_comp_wait))?;
-            vt.invalidate_all()?;
         }
         vt.wait_counter(counters + SYNC_FRAGMENT, u64::from(self.passes_done))?;
+        if self.passes_done > 0 || self.pass_comp_wait > 0 {
+            // VT can sample a previous pass's attachments or read buffers produced by compute.
+            vt.invalidate_all()?;
+        }
         // The previous pass's fragment job is done with the heap: rewrite every chunk header (link word, rest
         // zero) and bind the heap context before this pass tiles.
         let zero = crate::cs::SCRATCH;
@@ -347,7 +378,21 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        if !persistent || persistent_fresh {
+        // Initialise the persistent heap when the GPU first uses it. Lowering can fail,
+        // retry in a larger window, or hold a command buffer on an event.
+        let init_branch = if persistent && tiler_seq == 1 {
+            vt.move48(addr, p_desc + 128)?;
+            vt.load_multiple(zero, 1, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+            Some(vt.words.len())
+        } else {
+            None
+        };
+        if !persistent || init_branch.is_some() {
+            if init_branch.is_some() {
+                vt.nop()?; // Patched to skip initialisation when the marker is nonzero.
+                vt.move48(zero, 0)?;
+            }
             for i in 0..dr::HEAP_CHUNKS {
                 vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
                 vt.move48(addr, heap + i * dr::HEAP_CHUNK_BYTES)?;
@@ -355,14 +400,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        if persistent_fresh {
-            // The persistent heap descriptor, written once from the stream like the context.
+        if let Some(branch) = init_branch {
+            // The dedicated heap BO starts zeroed, including the heap context and marker.
             for r in 0..16usize {
                 vt.move32(zero + r as u32, heap_desc_words[r])?;
             }
             vt.move48(addr, heap_desc)?;
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
+            vt.move48(addr, p_desc + 128)?;
+            vt.move32(zero, 1)?;
+            vt.store_multiple(zero, 1, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+            vt.skip_if_nonzero(branch, zero)?;
         }
         vt.move48(addr, heap_ctx)?;
         vt.heap_set(addr)?;
@@ -394,7 +444,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let words: Vec<u32> = match id {
                 sysval::VIEWPORT_SCALE => vals.vp_scale.to_vec(),
                 sysval::VIEWPORT_OFFSET => vals.vp_offset.to_vec(),
-                sysval::NOPERSPECTIVE_MASK => vec![0],
+                sysval::NOPERSPECTIVE_MASK => vec![vals.noperspective_mask],
                 sysval::RT_CONVERSION => vals.rt_conv.to_vec(),
                 _ => vec![draw_value(id, vals)],
             };
@@ -522,6 +572,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let (width, height, tiler, colors) = (pd.pin.width, pd.pin.height, pd.tiler, pd.pin.color.clone());
         let has_depth = pd.pin.depth.is_some();
+        let has_stencil = pd.pin.stencil.is_some();
 
         // Colour targets: the pipeline's formats must match the pass attachments.
         for i in 0..pipe.targets.len().max(colors.len()) {
@@ -531,10 +582,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 return Err(PlanError::Malformed("pipeline colour format differs from the render pass attachment"));
             }
         }
+        let mut rt_bound = 0u32;
         let mut rt_written = 0u32;
         for (i, c) in colors.iter().enumerate() {
-            if c.plane.is_some() && pipe.targets.get(i).is_some_and(|t| t.1.write_mask != 0) {
-                rt_written |= 1 << i;
+            if c.plane.is_some() {
+                rt_bound |= 1 << i;
+                if pipe.targets.get(i).is_some_and(|t| t.1.write_mask != 0) {
+                    rt_written |= 1 << i;
+                }
             }
         }
 
@@ -618,9 +673,23 @@ impl<'a, R: Resolver> Lower<'a, R> {
             draw_prim = dr::prim::LINE;
         }
 
+        if draw_prim == dr::prim::TRIANGLE && idx_mali == index_type::NONE && indirect.is_none()
+            && pipe.vertex.sh.sysvals.iter().any(|s| s.id == sysval::VERTEX_LIMIT)
+        {
+            if let Some((padded, limit)) = triangle_padding(vertex_offset, index_count) {
+                index_count = padded;
+                vals.vertex_limit = limit;
+            }
+        }
+
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
         let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
+        // PanVK uses the linked fragment shader's generic slot numbers to select which
+        // varyings the vertex shader must compensate for before perspective interpolation.
+        vals.noperspective_mask = fragment.varyings.iter()
+            .filter(|v| v.noperspective && v.index < 32)
+            .fold(0, |mask, v| mask | (1 << v.index));
         let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
         // Blend descriptors: one per colour slot of the pass (null slots are off).
@@ -684,6 +753,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             ds.depth_compare = desc::mtl::COMPARE_ALWAYS;
             ds.depth_write = false;
         }
+        ds.stencil_enabled &= has_stencil;
+        let stencil_faces = [ds.front, ds.back];
+        let zs_always_passes = ds.depth_compare == desc::mtl::COMPARE_ALWAYS
+            && (!ds.stencil_enabled || stencil_faces.iter().all(|face| face.compare == desc::mtl::COMPARE_ALWAYS));
+        let stencil_writes = ds.stencil_enabled && stencil_faces.iter().any(|face| {
+            face.write_mask & 0xff != 0
+                && [face.fail, face.depth_fail, face.pass].iter().any(|&op| op != desc::mtl::STENCIL_KEEP)
+        });
         let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias)?, 64)?;
 
         // Occlusion counting writes into the pass's visibility buffer.
@@ -698,14 +775,27 @@ impl<'a, R: Resolver> Lower<'a, R> {
             (occlusion_mode::DISABLED, 0)
         };
 
-        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(draw_prim)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, pipe.vertex.secondary)?;
+        let extended_fifo = pipe.vertex.flags & pipeline::refl::NEEDS_EXT_FIFO != 0
+            || (draw_prim == dr::prim::POINT && pipe.vertex.flags & pipeline::refl::WRITES_POINT_SIZE != 0);
+        let (tiler_flags, tiler_flags2) = dr::primitive_flags(
+            dr::draw_mode(draw_prim)?,
+            idx_mali,
+            self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP,
+            pipe.vertex.secondary,
+            extended_fifo,
+            fragment.flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
+        )?;
         let dcd = dr::dcd_flags(&dr::DcdIn {
             polygon: dr::is_polygon(draw_prim),
             cull_mode: self.raster.cull_mode,
             front_winding: self.raster.front_winding,
             occlusion,
+            rt_read: fragment.fb_fetch_mask & rt_bound,
             rt_written,
             write_zs: ds.depth_write || ds.stencil_enabled,
+            updates_zs: ds.depth_write || stencil_writes,
+            zs_always_passes,
+            fragment_flags: fragment.flags,
             sample_mask: self.sample_mask,
             multisample: sc > 1,
             alpha_to_coverage: pipe.alpha_to_coverage,

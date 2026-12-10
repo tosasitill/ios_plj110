@@ -561,10 +561,14 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
         inputs.varying_layout = &fs_link_layout;
     }
 
+    uint32_t sysval_mask = 0;
+    if (target.arch == 14 && entry.stage == AirStage::Vertex && !params.no_idvs &&
+        nm_mali_guard_padded_vertices(nir))
+        sysval_mask |= 1u << NM_MALI_SYSVAL_VERTEX_LIMIT;
+
     pan_shader_info info{};
     pan_postprocess_nir(nir, &inputs, &info);
 
-    uint32_t sysval_mask = 0;
     nm_mali_lower_sysvals(nir, &sysval_mask);
     if (has_dynamic_push_constant(nir)) {
         return fail_result(std::move(res), static_cast<NmAirStatus>(X9NMC_ERR_RESOURCE_LIMIT),
