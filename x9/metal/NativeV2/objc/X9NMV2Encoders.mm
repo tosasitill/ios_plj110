@@ -453,7 +453,7 @@ static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample
     uint32_t w = (uint32_t)t->_width, h = (uint32_t)t->_height;
     if (t->_iosurface) {
         IOSurfaceRef surf = t->_iosurface;
-        if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) { *how = "lock"; return false; }
+        if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != 0) { *how = "lock"; return false; }
         size_t planes = IOSurfaceGetPlaneCount(surf);
         const uint8_t *b = (const uint8_t *)(planes ? IOSurfaceGetBaseAddressOfPlane(surf, t->_plane) : IOSurfaceGetBaseAddress(surf));
         size_t bpr = planes ? IOSurfaceGetBytesPerRowOfPlane(surf, t->_plane) : IOSurfaceGetBytesPerRow(surf);
@@ -583,7 +583,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
     x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
                "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
-               _dbg, (void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
+               _dbg, (__bridge void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
                tex ? (unsigned long)tex.pixelFormat : 0ul, t && t->_iosurface ? IOSurfaceGetID(t->_iosurface) : 0u,
                t ? t->_layout : 0u, t ? (unsigned long long)t->_gpuVA : 0ull, _dbgW, _dbgH, _dbgLoad, _dbgStore,
                _dbgClear[0], _dbgClear[1], _dbgClear[2], _dbgClear[3], _dbgDraws, _dbgPrim, _dbgVerts,
