@@ -51,8 +51,6 @@ pub(super) struct ComputeState {
     upload: Option<UploadWindow>,
     scratch: Option<ScratchWindow>,
     render_heap: Option<Window>,
-    /// Submission that last used the shared tiler heap.
-    pub(super) render_heap_user: u64,
 }
 
 /// What a batch holds in the windows until its submission exists.
@@ -310,7 +308,6 @@ impl Device {
         if let Some(heap) = g.compute.render_heap.take() {
             self.window_release(g, heap);
         }
-        g.compute.render_heap_user = 0;
     }
 
     /// Reserves `bytes` of the upload window for one batch, waiting for the oldest submission if needed.

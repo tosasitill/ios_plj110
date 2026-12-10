@@ -24,6 +24,7 @@ pub(crate) struct Mock {
     pub(crate) streams: Vec<Vec<u64>>,
     /// Subqueue index of each stream in `streams` (submission order).
     pub(crate) indices: Vec<u32>,
+    pub(crate) waited_submissions: Vec<u64>,
     pub(crate) cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
@@ -219,6 +220,7 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 if r.abi != 1 || r.submission_id == 0 || r.submission_id > m.next_submission || r.timeout_ns > v1::MAX_WAIT_NS {
                     return BAD;
                 }
+                m.waited_submissions.push(r.submission_id);
                 m.completed = m.completed.max(r.submission_id);
                 let c = v1::Completion { abi: 1, group: r.group, submission_id: r.submission_id, completed_id: r.submission_id, ..Default::default() };
                 if wr(o, ol, c) { 0 } else { BAD }
