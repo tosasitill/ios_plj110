@@ -45,6 +45,7 @@ enum nm_mali_sysval {
    NM_MALI_SYSVAL_RT_CONVERSION,        /* uint[8] @ +112: Mali INTERNAL_CONVERSION word of colour
                                            target i (memory_format of the attachment, as PanVK packs it)
                                            for tile-buffer reads (framebuffer fetch / blend shaders) */
+   NM_MALI_SYSVAL_VERTEX_LIMIT,         /* uint @ +144: exclusive absolute vertex ID, 0 disables */
    NM_MALI_SYSVAL_COUNT
 };
 
@@ -58,6 +59,7 @@ bool nm_mali_lower_blend_descriptors(nir_shader *nir);
 
 /* Push-uniform (FAU) load at an absolute byte offset. */
 nir_def *nm_mali_load_fau(nir_builder *b, unsigned num_components, unsigned bit_size, uint32_t byte_offset);
+bool nm_mali_guard_padded_vertices(nir_shader *nir);
 
 /* [[color(rt)]] framebuffer fetch as a Mali tile-buffer read (LD_TILE). Returns a vec4. */
 nir_def *nm_mali_build_fb_fetch(nir_builder *b, unsigned rt, unsigned bit_size, nir_alu_type type,

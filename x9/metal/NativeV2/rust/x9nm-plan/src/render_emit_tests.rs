@@ -1416,3 +1416,36 @@ fn multisample_colour_load_is_preloaded_per_sample() {
     let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
     assert_eq!(frag.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count(), 1);
 }
+
+#[test]
+fn direct_triangle_draw_pads_partial_vertex_group_with_limit() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 12).unwrap().1;
+    let limit_at = 512 + 144;
+    pipe.vertex.sh.sysvals.push(SysvalSlot { id: 12, fau_offset: limit_at, size: 4 });
+
+    let emit_direct = |r: &mut Mock, start: u32, count: u32| {
+        let p = X9nmDrawPayload { primitive: 3, reserved: 0, vertex_start: start, vertex_count: count, instance_count: 1, base_instance: 0 };
+        let bytes = batch(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW, as_bytes(&p))]));
+        let view = BatchView::parse(&bytes).unwrap();
+        emit_with(&view, r, &mut Upload::new(UP_BASE, UP_CAP)).unwrap()
+    };
+
+    // 9-vertex triangle list (partial 12-vertex group) -> padded to 12, limit = 4 + 9 = 13.
+    let e_pad = emit_direct(&mut resolver, 4, 9);
+    assert_eq!(written(e_pad.stream.words(), idvs_sr::INDEX_COUNT), Some(12));
+    assert_eq!(le32(&e_pad.upload, vertex_fau_offset(&e_pad) + limit_at as usize), 13);
+
+    // 12-vertex triangle list (full 12-vertex group) -> unpadded, limit = 0 (disabled).
+    let e_full = emit_direct(&mut resolver, 4, 12);
+    assert_eq!(written(e_full.stream.words(), idvs_sr::INDEX_COUNT), Some(12));
+    assert_eq!(le32(&e_full.upload, vertex_fau_offset(&e_full) + limit_at as usize), 0);
+
+    // Indexed 9-vertex triangle list -> unpadded, limit = 0 (disabled).
+    let ix = X9nmDrawIndexedPayload { primitive: 3, index_type: 0, index_count: 9, index_buffer: tok(7), index_offset: 0, instance_count: 1, base_vertex: 4, base_instance: 0 };
+    let bytes_ix = batch(&frame(12, clear_pass(), vec![(x9nm_opcode::DRAW_INDEXED, as_bytes(&ix))]));
+    let view_ix = BatchView::parse(&bytes_ix).unwrap();
+    let e_ix = emit_with(&view_ix, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    assert_eq!(written(e_ix.stream.words(), idvs_sr::INDEX_COUNT), Some(9));
+    assert_eq!(le32(&e_ix.upload, vertex_fau_offset(&e_ix) + limit_at as usize), 0);
+}

@@ -30,6 +30,7 @@ static const struct {
    [NM_MALI_SYSVAL_NOPERSPECTIVE_MASK] = {96, 4, "noperspective_varyings"},
    [NM_MALI_SYSVAL_CORE_MAX_ID] = {100, 4, "core_max_id"},
    [NM_MALI_SYSVAL_RT_CONVERSION] = {112, 32, "rt_conversion"},
+   [NM_MALI_SYSVAL_VERTEX_LIMIT] = {144, 4, "vertex_limit"},
 };
 
 uint32_t
@@ -55,6 +56,48 @@ nm_mali_load_fau(nir_builder *b, unsigned num_components, unsigned bit_size, uin
 {
    return nir_load_push_constant(b, num_components, bit_size, nir_imm_int(b, byte_offset),
                                  .base = 0, .range = 0, .align_mul = 4, .align_offset = 0);
+}
+
+/* Match the X9 PanVK pad guard. Guard the whole entry point so synthetic
+ * lanes cannot read missing attributes or perform shader side effects. */
+bool
+nm_mali_guard_padded_vertices(nir_shader *nir)
+{
+   nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+   nir_intrinsic_instr *position = NULL;
+   nir_foreach_block(block, impl) {
+      nir_foreach_instr(instr, block) {
+         if (instr->type != nir_instr_type_intrinsic)
+            continue;
+         nir_intrinsic_instr *intr = nir_instr_as_intrinsic(instr);
+         if (intr->intrinsic == nir_intrinsic_store_output &&
+             nir_intrinsic_io_semantics(intr).location == VARYING_SLOT_POS) {
+            position = intr;
+            break;
+         }
+      }
+      if (position)
+         break;
+   }
+   if (!position)
+      return false;
+
+   const unsigned base = nir_intrinsic_base(position);
+   const nir_alu_type type = nir_intrinsic_src_type(position);
+   const nir_io_semantics semantics = nir_intrinsic_io_semantics(position);
+   nir_cf_list body;
+   nir_cf_extract(&body, nir_before_impl(impl), nir_after_impl(impl));
+   nir_builder b = nir_builder_at(nir_before_impl(impl));
+   nir_def *limit = nm_mali_load_fau(&b, 1, 32, nm_mali_sysval_offset(NM_MALI_SYSVAL_VERTEX_LIMIT));
+   nir_def *real_vertex = nir_ult(&b, nir_load_vertex_id(&b), limit);
+   nir_if *guard = nir_push_if(&b, nir_ior(&b, nir_ieq_imm(&b, limit, 0), real_vertex));
+   nir_cf_reinsert(&body, b.cursor);
+   nir_push_else(&b, guard);
+   nir_store_output(&b, nir_imm_zero(&b, 4, nir_alu_type_get_type_size(type)), nir_imm_int(&b, 0),
+                    .base = base, .component = 0, .write_mask = 0xf,
+                    .src_type = type, .io_semantics = semantics);
+   nir_pop_if(&b, guard);
+   return nir_progress(true, impl, nir_metadata_none);
 }
 
 static bool

@@ -64,6 +64,7 @@ pub(super) mod sysval {
     pub const NOPERSPECTIVE_MASK: u32 = 9;
     pub const CORE_MAX_ID: u32 = 10;
     pub const RT_CONVERSION: u32 = 11;
+    pub const VERTEX_LIMIT: u32 = 12;
 }
 
 /// Values of the vertex-stage draw sysvals. Direct draws know them at record time; indirect draws store the
@@ -74,6 +75,7 @@ pub(super) struct DrawVals {
     pub base_vertex: u32,
     pub base_instance: u32,
     pub indexed: bool,
+    pub vertex_limit: u32,
     /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits for the Metal viewport.
     pub vp_scale: [u32; 3],
     pub vp_offset: [u32; 3],
@@ -110,14 +112,14 @@ fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, 
     let mut out = Vec::with_capacity(sh.sysvals.len());
     for s in &sh.sysvals {
         match s.id {
-            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW if vertex => {}
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT if vertex => {}
             // 509: QuartzCore render shaders read the viewport transform; filled per draw for either stage.
             sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
             // 510: backboardd's blend-shader / tile-read fragment shaders.
             sysval::RT_CONVERSION if !vertex => {}
             sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
             sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
-            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW => {
+            sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT => {
                 return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
             }
             _ => return Err(PlanError::Unsupported("compute system value in a render shader is not lowered")),
@@ -132,6 +134,7 @@ fn draw_value(id: u32, v: DrawVals) -> u32 {
         sysval::FIRST_VERTEX => v.first_vertex,
         sysval::BASE_VERTEX => v.base_vertex,
         sysval::BASE_INSTANCE => v.base_instance,
+        sysval::VERTEX_LIMIT => v.vertex_limit,
         _ => {
             if v.indexed {
                 u32::MAX
@@ -140,6 +143,18 @@ fn draw_value(id: u32, v: DrawVals) -> u32 {
             }
         }
     }
+}
+
+fn triangle_padding(first: u32, count: u32) -> Option<(u32, u32)> {
+    // Mali v14 can misplace a partial 12-vertex group. Only add whole
+    // degenerate triangles, leaving an input with a partial primitive alone.
+    let tail = count % 12;
+    if tail == 0 || tail % 3 != 0 {
+        return None;
+    }
+    let padded = count.checked_add(12 - tail)?;
+    first.checked_add(padded)?;
+    Some((padded, first + count))
 }
 
 /// Whether the batch names a draw (fixes the counter protocol before the first pass).
@@ -656,6 +671,15 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vertex_offset = base;
             vals = DrawVals { first_vertex: base, base_vertex: base, base_instance: vals.base_instance, indexed: true, ..Default::default() };
             draw_prim = dr::prim::LINE;
+        }
+
+        if draw_prim == dr::prim::TRIANGLE && idx_mali == index_type::NONE && indirect.is_none()
+            && pipe.vertex.sh.sysvals.iter().any(|s| s.id == sysval::VERTEX_LIMIT)
+        {
+            if let Some((padded, limit)) = triangle_padding(vertex_offset, index_count) {
+                index_count = padded;
+                vals.vertex_limit = limit;
+            }
         }
 
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
