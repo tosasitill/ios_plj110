@@ -928,14 +928,35 @@ impl Device {
             self.dump.lock().unwrap().push_back(format!("DG sub={id} drew but tiler binned nothing (miss #{})", m + 1));
             if m == 1 {
                 let keep = std::mem::take(&mut *self.dump.lock().unwrap());
+                let was = g.dumped;
+                g.dumped = false;
                 self.dump_failure(g, id, 0);
+                g.dumped = was;
                 let mut q = self.dump.lock().unwrap();
                 let dumped = std::mem::take(&mut *q);
                 q.extend(keep);
                 q.extend(dumped);
             }
         }
-        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
+        // 532: CA's frames came out RGB 0. Dump the first submission whose draw binds a fragment resource
+        // table (FRAGMENT_SRT r2 nonzero: textures/samplers), so its texture and sampler descriptors are visible.
+        static TEXDUMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let srt = g.recent.iter().find(|d| d.id == id).is_some_and(|d| {
+            d.streams.iter().any(|(_, _, ws)| ws.iter().any(|w| w >> 56 == 1 && (w >> 48) & 0xff == 2 && w & 0xffff_ffff_ffff != 0))
+        });
+        if drew && srt && !TEXDUMP.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let keep = std::mem::take(&mut *self.dump.lock().unwrap());
+            let was = g.dumped;
+            g.dumped = false;
+            self.dump_failure(g, id, 0);
+            g.dumped = was;
+            let mut q = self.dump.lock().unwrap();
+            let dumped = std::mem::take(&mut *q);
+            q.extend(keep);
+            q.push_back(format!("DG sub={id} first fragment-SRT draw dump follows (not a failure)"));
+            q.extend(dumped);
+        }
+        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40 {
             return;
         }
         let hex = |b: &[u8]| b.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect::<Vec<_>>().join(" ");

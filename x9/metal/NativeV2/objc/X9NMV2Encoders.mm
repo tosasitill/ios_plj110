@@ -562,7 +562,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }
     e->_r->flags |= X9NM_BATCH_FLAGS_NEEDS_TILER | X9NM_BATCH_FLAGS_NEEDS_FRAGMENT;
     uint32_t n = g_dbg_passes++;
-    if (n < 24 || n == 64 || n == 128 || n == 256 || n == 512) {
+    if (n < 40 || n == 64 || n == 128 || n == 256 || n == 512) {
         e->_dbg = (int)n;
         MTLRenderPassColorAttachmentDescriptor *a0 = d.colorAttachments[0];
         e->_dbgTex = a0.texture;
@@ -1230,10 +1230,18 @@ static NSString *const kX9DbgShaders =
      "vertex V st_vsb(uint vid [[vertex_id]], const device float2 *q [[buffer(0)]]) { V o; o.p = float4(q[vid], 0.0, 1.0); return o; }\n"
      "fragment float4 st_fs() { return float4(0.0, 1.0, 0.0, 1.0); }\n"
      "fragment float4 st_fsb(constant float4 &c [[buffer(0)]]) { return c; }\n"
-     "[[early_fragment_tests]] fragment float4 st_fse() { return float4(0.0, 1.0, 0.0, 1.0); }\n";
+     "[[early_fragment_tests]] fragment float4 st_fse() { return float4(0.0, 1.0, 0.0, 1.0); }\n"
+     // 532: CA frames binned but came out RGB 0. Varyings and texture sampling were never self-tested.
+     "struct VC { float4 p [[position]]; float4 c; float2 uv; };\n"
+     "vertex VC st_vsv(uint vid [[vertex_id]]) { float2 q[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) }; VC o; o.p = float4(q[vid], 0.0, 1.0); o.c = float4(0.0, 1.0, 0.0, 1.0); o.uv = q[vid] * 0.25 + 0.5; return o; }\n"
+     "fragment float4 st_fsv(VC in [[stage_in]]) { return in.c; }\n"
+     "fragment float4 st_fst(VC in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, float2(0.5, 0.5)); }\n"
+     "fragment float4 st_fsr(VC in [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(32, 32)); }\n"
+     "fragment float4 st_fstv(VC in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }\n";
 
 static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *name, id<MTLTexture> target,
-                                    id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect) {
+                                    id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect,
+                                    id<MTLTexture> src = nil, id<MTLSamplerState> smp = nil) {
     if (!target) { x9nmv2_log("DBG selftest %s: no target texture", name); return; }
     id<MTLCommandBuffer> cb = [q commandBuffer];
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1251,6 +1259,8 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
             [e setVertexBytes:tri length:sizeof tri atIndex:0];
             [e setFragmentBytes:yellow length:sizeof yellow atIndex:0];
         }
+        if (src) [e setFragmentTexture:src atIndex:0];
+        if (smp) [e setFragmentSamplerState:smp atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     }
     [e endEncoding];
@@ -1306,6 +1316,66 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
     if (pso) x9nmv2_dbg_selftest_one(dev, q, "draw", bufTex(), pso, false, nil, 0xff00ff00u);
     if (psoB) x9nmv2_dbg_selftest_one(dev, q, "draw-bytes", bufTex(), psoB, true, nil, 0xffffff00u);
     if (psoE) x9nmv2_dbg_selftest_one(dev, q, "draw-early", bufTex(), psoE, false, nil, 0xff00ff00u);
+    if (lib) {
+        // Varyings and texture sources. Sources hold green (BGRA 0xff00ff00) everywhere, so any texel is right.
+        auto mk = [&](NSString *fs) -> id<MTLRenderPipelineState> {
+            MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+            d.vertexFunction = [lib newFunctionWithName:@"st_vsv"];
+            d.fragmentFunction = [lib newFunctionWithName:fs];
+            d.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            NSError *e2 = nil;
+            id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e2];
+            if (!p) x9nmv2_log("DBG selftest: pipeline st_vsv/%s failed: %s", fs.UTF8String, e2.localizedDescription.UTF8String);
+            return p;
+        };
+        id<MTLRenderPipelineState> pV = mk(@"st_fsv"), pT = mk(@"st_fst"), pR = mk(@"st_fsr"), pTV = mk(@"st_fstv");
+        MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+        sd.minFilter = MTLSamplerMinMagFilterNearest; sd.magFilter = MTLSamplerMinMagFilterNearest;
+        id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:sd];
+        MTLTextureDescriptor *sdsc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
+        sdsc.usage = MTLTextureUsageShaderRead;
+        sdsc.storageMode = MTLStorageModeShared;
+        id<MTLBuffer> gb = [dev newBufferWithLength:256 * 64 options:MTLResourceStorageModeShared];
+        for (unsigned i = 0; i < 64 * 64; i++) ((uint32_t *)gb.contents)[i] = 0xff00ff00u;
+        id<MTLTexture> srcBuf = [gb newTextureWithDescriptor:sdsc offset:0 bytesPerRow:256];
+        id<MTLTexture> srcShared = [dev newTextureWithDescriptor:sdsc];
+        [srcShared replaceRegion:MTLRegionMake2D(0, 0, 64, 64) mipmapLevel:0 withBytes:gb.contents bytesPerRow:256];
+        MTLTextureDescriptor *pdsc = [sdsc copy];
+        pdsc.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> srcPriv = [dev newTextureWithDescriptor:pdsc];
+        {
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromBuffer:gb sourceOffset:0 sourceBytesPerRow:256 sourceBytesPerImage:256 * 64 sourceSize:MTLSizeMake(64, 64, 1)
+                     toTexture:srcPriv destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+            [bl endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            x9nmv2_log("DBG selftest: private source upload status=%ld", (long)cb.status);
+        }
+        NSDictionary *sp = @{(id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64, (id)kIOSurfaceBytesPerElement: @4,
+                             (id)kIOSurfaceBytesPerRow: @256, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+        IOSurfaceRef ss = IOSurfaceCreate((__bridge CFDictionaryRef)sp);
+        id<MTLTexture> srcSurf = nil;
+        if (ss) {
+            IOSurfaceLock(ss, 0, NULL);
+            uint8_t *base = (uint8_t *)IOSurfaceGetBaseAddress(ss);
+            size_t bpr = IOSurfaceGetBytesPerRow(ss);
+            for (unsigned y = 0; y < 64; y++) for (unsigned x = 0; x < 64; x++) ((uint32_t *)(base + y * bpr))[x] = 0xff00ff00u;
+            IOSurfaceUnlock(ss, 0, NULL);
+            srcSurf = [dev newTextureWithDescriptor:sdsc iosurface:ss plane:0];
+        }
+        if (pV) x9nmv2_dbg_selftest_one(dev, q, "varying", bufTex(), pV, false, nil, 0xff00ff00u);
+        if (pT) x9nmv2_dbg_selftest_one(dev, q, "tex-buffer", bufTex(), pT, false, nil, 0xff00ff00u, srcBuf, smp);
+        if (pR) x9nmv2_dbg_selftest_one(dev, q, "read-buffer", bufTex(), pR, false, nil, 0xff00ff00u, srcBuf, nil);
+        if (pTV) x9nmv2_dbg_selftest_one(dev, q, "tex-buffer-uv", bufTex(), pTV, false, nil, 0xff00ff00u, srcBuf, smp);
+        if (pT) x9nmv2_dbg_selftest_one(dev, q, "tex-shared", bufTex(), pT, false, nil, 0xff00ff00u, srcShared, smp);
+        if (pT) x9nmv2_dbg_selftest_one(dev, q, "tex-private", bufTex(), pT, false, nil, 0xff00ff00u, srcPriv, smp);
+        if (pR) x9nmv2_dbg_selftest_one(dev, q, "read-private", bufTex(), pR, false, nil, 0xff00ff00u, srcPriv, nil);
+        if (pT && srcSurf) x9nmv2_dbg_selftest_one(dev, q, "tex-iosurface", bufTex(), pT, false, nil, 0xff00ff00u, srcSurf, smp);
+        if (pTV && srcSurf) x9nmv2_dbg_selftest_one(dev, q, "tex-iosurface-uv", bufTex(), pTV, false, nil, 0xff00ff00u, srcSurf, smp);
+        if (ss) CFRelease(ss);
+    }
     if (pso) {
         // The private-texture blit runs before the IOSurface draw, which lost the device in 530.
         MTLTextureDescriptor *pd2 = [td copy];
