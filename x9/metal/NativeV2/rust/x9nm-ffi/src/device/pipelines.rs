@@ -714,6 +714,7 @@ impl Device {
             secondary: false,
             ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
             blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
+            fb_fetch_mask: fs.info.fb_fetch_mask,
             varyings: Vec::new(),
         })
     }
@@ -756,6 +757,7 @@ impl Device {
             secondary: vs.programs.iter().any(|(r, _)| *r == ProgramRole::Varying),
             ld_var: false,
             blend_descriptors: false,
+            fb_fetch_mask: 0,
             varyings: Vec::new(),
         };
         let fragment_view = if *fragment == 0 {
@@ -763,7 +765,16 @@ impl Device {
         } else {
             let fs = g.pipes.shaders.get(fragment).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment shader handle"))?;
             let main = Self::program_va(fs, ProgramRole::Main).ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment program"))?;
-            Some(GfxShader { sh: Self::shader_view(fs, main), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0, blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0, varyings: fragment_varyings(&fs.info) })
+            Some(GfxShader {
+                sh: Self::shader_view(fs, main),
+                points_spd_va: 0,
+                varying_size: 0,
+                secondary: false,
+                ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
+                blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
+                fb_fetch_mask: fs.info.fb_fetch_mask,
+                varyings: fragment_varyings(&fs.info),
+            })
         };
         let n = desc.color_count as usize;
         Ok(RenderPipeline {

@@ -548,10 +548,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 return Err(PlanError::Malformed("pipeline colour format differs from the render pass attachment"));
             }
         }
+        let mut rt_bound = 0u32;
         let mut rt_written = 0u32;
         for (i, c) in colors.iter().enumerate() {
-            if c.plane.is_some() && pipe.targets.get(i).is_some_and(|t| t.1.write_mask != 0) {
-                rt_written |= 1 << i;
+            if c.plane.is_some() {
+                rt_bound |= 1 << i;
+                if pipe.targets.get(i).is_some_and(|t| t.1.write_mask != 0) {
+                    rt_written |= 1 << i;
+                }
             }
         }
 
@@ -726,6 +730,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             cull_mode: self.raster.cull_mode,
             front_winding: self.raster.front_winding,
             occlusion,
+            rt_read: fragment.fb_fetch_mask & rt_bound,
             rt_written,
             write_zs: ds.depth_write || ds.stencil_enabled,
             sample_mask: self.sample_mask,

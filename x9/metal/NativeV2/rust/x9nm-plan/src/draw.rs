@@ -237,6 +237,8 @@ pub struct DcdIn {
     pub front_winding: u32,
     /// Mali occlusion_mode (see [occlusion_mode]).
     pub occlusion: u32,
+    /// Bound colour targets read from the tile buffer by the fragment shader.
+    pub rt_read: u32,
     /// Colour targets written by the fragment shader (render_target_mask / write_mask).
     pub rt_written: u32,
     /// Depth write or stencil test enabled.
@@ -276,11 +278,14 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
     let f1 = pack_words(|w| DCDFlags1 { sample_mask: i.sample_mask, render_target_mask: i.rt_written, ..Default::default() }.pack_into(w))?;
     let f2 = pack_words(|w| {
         DCDFlags2 {
-            read_mask: 0,
+            read_mask: i.rt_read,
             write_mask: i.rt_written,
             no_shader_depth_read: true,
             no_shader_stencil_read: true,
             z_write_or_stencil: i.write_zs,
+            // Framebuffer fetch must preserve the tile contents of earlier draws. Follow
+            // PanVK's late HSR update for these draws, which already use late Z/S above.
+            hsr_update_operation: if i.rt_read != 0 { hsr_update::LATE } else { hsr_update::EARLY },
             ..Default::default()
         }
         .pack_into(w)

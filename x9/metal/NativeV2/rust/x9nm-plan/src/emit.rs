@@ -170,6 +170,8 @@ pub struct GfxShader {
     pub ld_var: bool,
     /// Fragment only: compiled with X9NMC_FLAG_BLEND_DESCRIPTORS; the draw writes the blend FAU words (pipeline::BLEND_*_FAU).
     pub blend_descriptors: bool,
+    /// Fragment only: colour attachments read through framebuffer fetch.
+    pub fb_fetch_mask: u32,
     /// Fragment only: linked generic inputs, also used to build LD_VAR descriptors when needed.
     pub varyings: Vec<VaryingAttr>,
 }
