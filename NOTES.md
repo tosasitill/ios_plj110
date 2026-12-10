@@ -4,6 +4,9 @@
 
 ## 1. 当前状态
 
+- **NativeMetal tile 读取与 IOSurface 回写**（基线 `972c1ad8`，`.worktrees/nmv2-heap-lifecycle` / `fix/nmv2-heap-lifecycle`）。`5d3880d1` 将 FFI 已有的 `fb_fetch_mask` 与实绑颜色附件取交集写入 DCD2，拒绝把无附件槽计为读取，保持读取和写掩码独立。tile-read draw 按 PanVK 的 late Z/S 对应 late HSR update。双 draw 主机回归覆盖从普通颜色写切换到掩掉输出的 framebuffer fetch。`6ba2b612` 在 render end 按最终 store/resolve action 为 IOSurface shadow 附件记录 WRITE，让现有 completion 回写真正触发。cache invalidate 失败保留 pending，主机 mock 覆盖失败后重试。早期 IOSurface pass 增加 shadow 标记与前四个 draw 的片元反射日志，537 没有这些观测，当前不能确认 CA 黑帧使用了 framebuffer fetch 或 shadow。
+  - **主机验证**：沿用 Xcode 15 macOS SDK 环境，`sh x9/metal/NativeV2/tools/run_host_checks.sh` 独立 63+154+1+3、临时叠加 agy 两项 Rust 修复后 63+156+1+3，均 exit 0，Mesa compiler suite 未配置。`git diff --check` exit 0。沿用下条 `xcrun --sdk iphoneos clang++ ... -fsyntax-only`，目标 `x9/metal/NativeV2/objc/X9NMV2Encoders.mm` exit 0（6 条已有函数表签名警告）。临时叠加已撤除，原检出未提交改动仍保留。无新候选、CI 或设备操作。空分箱和 CA 黑帧仍待验证。
+
 - **NativeMetal 片元输入修复**（基线 `d0ae84af`，`.worktrees/nmv2-heap-lifecycle` / `fix/nmv2-heap-lifecycle`）。`bb8f80fe` 按 PanVK 契约从链接后的 FS generic varying 反射生成 VS `NOPERSPECTIVE_MASK`，取代旧的固定零。`972c1ad8` 将编译器和缓存已有的 inline `constexpr sampler` 反射交给 shader 创建，转换为 Mali 描述符并写入 16–31，保留 0–15 的动态槽和 32 的 dummy。旧 shader-create ABI 保留。已有 QuartzCore corpus 中 `asg_frag_lpf` 使用 inline sampler，537 未记录 `fixed_frag_lph_cph` 的同类反射，不能归因到上述任一缺口。
   - **主机验证**：沿用下条 Xcode 15 macOS SDK 环境执行 `sh x9/metal/NativeV2/tools/run_host_checks.sh` 两次，最终独立 63+153+1+3、叠加 agy 未提交的两项 Rust 修复后 63+155+1+3 均 exit 0，ABI 79 函数 / 31 结构，Mesa compiler suite 未配置。`git diff --check` exit 0。Xcode 15 的 `xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++17 -fobjc-arc -fblocks -Wno-deprecated-declarations -I x9/metal/NativeV2/objc -I x9/metal/NativeV2/cpp/include -fsyntax-only x9/metal/NativeV2/objc/X9NMV2Compiler.mm` exit 0。叠加补丁已从隔离检出撤除，原检出的未提交文件仍保留。无新镜像、CI 或设备操作。CA 黑帧和小目标空分箱均待验证，后续按 draw 查看绑定与 RT 写回。
 
