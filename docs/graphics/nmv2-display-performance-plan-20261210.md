@@ -111,7 +111,102 @@ tick。它是 cadence tick 的延后计数，不是帧数，也不是等待时�
 由下一次 vsync workloop 推进。当前仅以 DSI BUSY 和 armed 状态判断，不足以证明
 一次传输完成，也不能安全复用 panel 正在读取的 slot。
 
-## 3. 修复顺序
+## 3. 最小上机方案
+
+目标是 **2 次刷机**。第一次把观测、逐帧 fence、CPU fallback、GPU 缩放和直出候选
+装进同一个诊断候选，用运行时模式在同一个 boot 内做 A/B。第二次以第一轮选出的路径
+默认启动，完成冷启动和最终验收。P0–P4 是离线实现工作流，不再是上机轮次。
+
+### 3.1 D1：单次诊断总包
+
+所有模式共用同一个内核、NativeMetal 插件 revision、allowlist、mailbox 和
+`boot.img`。启动默认进入 mode 0，实验路径只能由 root 运行时切换，不能自动进入。
+
+| mode | 呈现路径 | 用途 |
+|---:|---|---|
+| 0 | 现有全局 FIFO 水位加 CPU 全屏复制 | 同 boot 基线 |
+| 1 | IOSurface producer fence 加 CPU 全屏复制 | 单独评价逐帧 fence |
+| 2 | producer fence 加 GPU 缩放到 1256 slot | 删除 CPU 全屏复制 |
+| 3 | producer fence 加 1242 居中直出 | 无缩放零拷贝候选 |
+| 4 | producer fence 加 MT6993 RSZ 直出 | 仅静态映射完成时编入，默认禁用 |
+
+增加只读统计和 root 诊断开关 `debug.x9_display_mode`。sysctl handler 只写一个原子
+mode 请求并唤醒显示 workloop，真正的切换在现有显示 workloop 内完成，避免从 BSD
+sysctl 线程反向持锁。切换状态机按以下顺序执行：
+
+1. 停止接受新 present，保留最后一个完整帧。
+2. 等当前 armed 提交和 DSI 传输结束，不再启动新的 START。
+3. 释放实验 slot，把 panel 父地址恢复为 canonical slot 0。
+4. 等待两个 fresh TE，再启用目标 mode。
+5. 任一步失败、三个刷新内没有 START 或没有完成状态时回到 mode 0。
+
+mode 0 必须始终可用。实验模式不会写 GPT、切换 slot 或自动重启。mode 3 放在
+mode 0–2 测完之后，mode 4 放在最后。若显示失去响应但 SSH 仍存活，先切回 mode 0
+并保存日志。若整机失去响应，停止后续实验，不在同一轮继续重试。
+
+### 3.2 D1 单次运行顺序
+
+启动后等待 60 s，让首帧编译和后台缩略图工作离开窗口。先按
+`0 → 1 → 2 → 2 → 1 → 0` 每档 30 s 执行。每档使用相同的
+“滑动 10 s、开关 App 10 s、相册 10 s”混合场景，档间等待 10 s，使上一档的队列、
+slot 和缓存回落。两轮 A/B 可以减少暖机、热降频和后台任务顺序带来的偏差。
+
+mode 3 在两轮完成后单独测试 30 s。若 mode 3 可用，直接在同一 boot 内再做一次
+`3 → 0 → 3` 切换，确认释放和回退。mode 4 只有静态寄存器、SMMU 和像素路径均已完成
+离线核对时才加入同样的测试，否则本次不编入。
+
+D1 的结论只来自同一条新日志。至少需要：
+
+- 90% 以上的全屏帧具有 `frame_seq → IOSurface → submission → present` 完整键。
+- mode 1 的显示帧只依赖自己的 producer fence，不依赖全局入队水位。
+- mode 2/3 没有在 producer fence 完成前改变可见 slot。
+- 每个持续模式的 DSI BUSY 都没有超过对应 TE 周期，且没有新增欠载或超时。
+- mode 3 的 0、1、7、8、1249、1255 列、Safe Area 和触控位置通过人工检查。
+
+不满足逐帧配对时，本轮仍然保留原始计数器用于定位，但不能把 mode 1–4 的差异归因到
+fence 或零拷贝。先在离线下修观测，下一次启动再同时承担最终候选验证。
+
+### 3.3 E1：最终候选的一次冷启动
+
+从 D1 选择满足正确性、稳定性和像素验收的最快 mode，将其设为唯一默认路径，同时保留
+现有 CPU fallback 和显式 kill switch。诊断 sysctl 可以在 E1 保留一段时间，但默认值
+不再依赖用户操作。
+
+E1 是新的冷启动候选，也是最终验收，不额外安排“预热候选”或“默认开启候选”。启动后
+等待 60 s，依次执行桌面滑动、App 开关和相册各 30 s。随后在同一 boot 内切到 mode 0
+跑一次 15 s 滑动，再切回默认模式，检查 fallback 和恢复。只要默认路径、冷启动、
+fallback 和视觉/触控均通过，不再为同一组参数刷第三次。
+
+### 3.4 上机次数上限
+
+| 轮次 | 必做内容 | 是否刷 mailbox / `boot_b` |
+|---|---|---:|
+| D1 | 全部模式、逐帧观测、像素和回退检查 | 是，一次 |
+| E1 | 选中模式默认冷启动、三场景和 fallback | 是，一次 |
+
+计划内为 2 次。第三次只在以下证据出现时讨论：D1 在完成 mode 0–2 前整机不可用，
+没有产生可解析日志；或 E1 证明必须改用另一个独立的显示硬件路径。单纯 GPU scale
+像素错误、逐帧配对缺失或 Rust 锁优化都先离线修复，并由 E1 一并验证。
+
+## 4. 离线实施工作流
+
+P0–P4 描述实现依赖和正确性门槛，不代表每项单独上机。P0、P1、P3 以及可安全编入
+的 P4 候选在 D1 前一起完成 host 测试。P2 若不能在离线证明安全，就由 D1 的锁和
+cache 样本决定是否进入 E1。
+
+D1 前必须通过以下离线门槛，任何一项缺失都不消耗上机次数：
+
+- `gen_schema.py --verify`、`check_ffi_header.py`、NativeMetal host checks 和 ABI
+  size/alignment 断言全部通过。
+- 用模拟记录覆盖 mode 0–3 的切换、旧帧替换、submission 失败、context 关闭、
+  shadow writeback、slot 冲突和连续回退，不允许死锁或丢失 fallback。
+- 对 1242→1256 GPU 缩放和 1242 居中直出做黄金像素测试，覆盖左右边缘、行首、
+  行尾、上下边缘和 Alpha。
+- 用 mock backend 注入 fence 迟到、永不完成和完成早于登记三种次序，验证只显示
+  已确认帧。
+- 切换状态机做高频重复测试，确认 pending present、armed flip 和 slot lease 都能
+  回到 mode 0。
+- 对新增 sysctl 做权限、并发写和失败返回值测试。普通 App 不能选择实验 mode。
 
 ### P0：先建立逐帧观测，不改变呈现策略
 
@@ -127,9 +222,9 @@ tick。它是 cadence tick 的延后计数，不是帧数，也不是等待时�
 5. P0 同时记录 `Device::inner` 等待、跨流前序等待和 `OP_CACHE` 调用时间，先判断
    Rust 锁和缓存调用是否真的在争用。没有这些样本前不改锁粒度。
 
-首个测量 boot 开启 `x9gt=1`，保留现有 CPU presenter。三个交互场景必须由人工标出
-开始和结束时间。暂定配对门槛为至少 90% 的全屏 drawable 能精确关联到 producer 和
-显示事件。未达到时先修观测，不进入 P1。
+D1 开启 `x9gt=1`，mode 0 保留现有 CPU presenter。混合场景和 E1 的三段场景都必须
+由人工标出开始和结束时间。暂定配对门槛为至少 90% 的全屏 drawable 能精确关联到
+producer 和显示事件。未达到时沿用 D1 日志离线修复，把修复放进 E1。
 
 ### P1：用帧生产 fence 替换全局 FIFO 门控
 
@@ -142,8 +237,9 @@ tick。它是 cadence tick 的延后计数，不是帧数，也不是等待时�
 4. 定义失败和替换语义。submission 失败、context 关闭或 backing 代次不符时丢弃该帧
    并保留上一张完整帧。同一 surface 尚未显示就被重写时，必须要求新的 generation，
    不能把旧 swap 记录配到新内容。
-5. P1 保留 CPU presenter，用 boot token 做单变量 A/B。验收应先看到相关帧的 fence
-   与 GPU 完成完全对应，再看 present 延迟和 defer 次数。
+5. P1 在 D1 的 mode 1 中保留 CPU presenter，与 mode 0 在同一 boot 内做单变量
+   A/B。验收应先看到相关帧的 fence 与 GPU 完成完全对应，再看 present 延迟和
+   defer 次数。
 
 ### P2：移除提交路径中可证明的额外等待
 
@@ -172,7 +268,7 @@ P2 不改变画面来源。若逐帧 fence 已通过而提交仍被无关线程�
 3. 统一 slot 所有权。CPU presenter 当前可使用 slot 2，native pool 也可选择 slot 2。
    硬件路径启用时由显示 lease 独占 slot 2/3，slot 0 只作 canonical fallback。
 4. 若 CA 不调用 `presentDrawable:`，由显示接入点生成同一个 GPU scale submission。
-   P0 必须先回答实际接入点，不能把 `presentDrawable:` 当成已经存在的钩子。
+   D1 的观测必须回答实际接入点，不能把 `presentDrawable:` 当成已经存在的钩子。
 5. 首版只接受单层、全屏、BGRA8、线性、单采样、无可疑 Alpha 的帧。其他帧继续走
    CPU fallback。这样可以把显示等待从 CPU 合成中分离，同时不扩展合成覆盖面。
 
@@ -208,12 +304,11 @@ P3 通过后再让显示 DMA 直接读取生产者 backing。按风险从低到�
 [SharedEvent 合同](/Users/tosasitill/ios_plj110/docs/graphics/shared-event-contract-20261126.md)
 为准。
 
-## 4. 验收
+## 5. 验收
 
-### 4.1 场景
+### 5.1 场景
 
-每次 boot 后等 60 s，使首帧编译、相册缩略图和后台初始化离开测量窗口。每个阶段用
-同一设备、同一候选布局，顺序执行：
+D1 使用 30 s 混合场景逐 mode 比较。E1 在选中模式的冷启动上分别执行完整场景：
 
 | 场景 | 时长 | 操作 |
 |---|---:|---|
@@ -221,9 +316,10 @@ P3 通过后再让显示 DMA 直接读取生产者 backing。按风险从低到�
 | App 开关 | 30 s | 同一 App 打开、滚动、关闭，重复 |
 | 相册 | 30 s | 打开缩略图、进入单图、返回 |
 
-每个阶段至少记录开始和结束的设备时间。保留原始 USB 日志，评价只使用该次新日志。
+每次切换和每个阶段至少记录开始和结束的设备时间。保留原始 USB 日志，评价只使用该
+轮新日志。D1 的混合场景用于选路，E1 的三段场景用于最终验收。
 
-### 4.2 硬门槛
+### 5.2 硬门槛
 
 | 阶段 | 必须看到 | 失败条件 |
 |---|---|---|
@@ -244,13 +340,16 @@ P3 通过后再让显示 DMA 直接读取生产者 backing。按风险从低到�
 - 拔掉 NativeMetal 或启用 `x9_present_cpu_copy=1` 后仍回到现有 CPU 路径。
 
 帧率比较使用加权而不是窗口算术平均。`presented_fps` 只是软件呈现计数，不能写成
-panel fps。GPU 优化也不能只报告平均值，必须同时给出 p95 和最大值。
+panel fps。GPU 优化也不能只报告平均值，必须同时给出 p95 和最大值。D1 的同一 boot
+A/B 用于选路，E1 的冷启动新日志用于最终验收，两者不能互相替代。
 
-## 5. 构建与设备边界
+## 6. 构建与设备边界
 
-P0 只增加观测时可以先做内核和 host checks，按实际改动决定是否重编 NativeMetal
-插件。P1 以后若改变 `X9RenderIOSurfaceRoot`、submission 或 present ABI，插件 revision
-和内核 allowlist 必须一起更新，mailbox 与 `boot.img` 必须来自同一 revision。
+D1 同时包含观测和所有可切换模式，因此一开始就按“内核加插件”的完整候选构建。
+若改变 `X9RenderIOSurfaceRoot`、submission、present ABI、诊断 sysctl 或 plugin
+side 入口，插件 revision 和内核 allowlist 必须一起更新，mailbox 与 `boot.img`
+必须来自同一 revision。不能用只有内核更新、插件仍是旧 revision 的组合测任何
+NativeMetal 模式。
 
 候选构建使用新的 `--name`，不覆盖 `x9/out/` 中既有镜像：
 
@@ -274,10 +373,11 @@ env X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
   --boot-arg x9_metal_native=1 --boot-arg x9gt=1
 ```
 
-以上只是构建模板。真正刷写 mailbox、`boot_b`、重启和采集新日志仍需按该次操作的
-设备授权执行。不得把 P3/P4 的代码存在或构建成功写成显示已经零拷贝。
+以上只是构建模板。D1 和 E1 分别使用新的 `--name`，不得覆盖已有候选。真正刷写
+mailbox、`boot_b`、重启和采集新日志仍需按该次操作的设备授权执行。不得把 P3/P4
+的代码存在、D1 中短暂可运行或构建成功写成显示已经稳定零拷贝。
 
-## 6. 548 聚合复现
+## 7. 548 聚合复现
 
 原始日志在 Git 外。下面的脚本按 2 s 窗口的 `copies/jobs` 权重聚合，避免把窗口均值
 再做算术平均：
@@ -343,7 +443,7 @@ pre_cache avg us 2651.182535211268
 wait avg us 1728.8914929574466
 ```
 
-## 7. 仍未证明
+## 8. 仍未证明
 
 - 548 没有逐帧 producer 或 present 关联，不能把全局 `wait_us` 直接分配给可见帧。
 - `gpu_defer=4651` 不能换算成毫秒、掉帧或帧率。
