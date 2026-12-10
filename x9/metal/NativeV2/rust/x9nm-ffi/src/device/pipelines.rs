@@ -715,6 +715,7 @@ impl Device {
             ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
             blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
             fb_fetch_mask: fs.info.fb_fetch_mask,
+            flags: fs.info.flags,
             varyings: Vec::new(),
         })
     }
@@ -758,6 +759,7 @@ impl Device {
             ld_var: false,
             blend_descriptors: false,
             fb_fetch_mask: 0,
+            flags: vs.info.flags,
             varyings: Vec::new(),
         };
         let fragment_view = if *fragment == 0 {
@@ -773,6 +775,7 @@ impl Device {
                 ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
                 blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
                 fb_fetch_mask: fs.info.fb_fetch_mask,
+                flags: fs.info.flags,
                 varyings: fragment_varyings(&fs.info),
             })
         };

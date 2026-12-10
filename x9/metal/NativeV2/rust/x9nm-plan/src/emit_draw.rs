@@ -543,6 +543,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let (width, height, tiler, colors) = (pd.pin.width, pd.pin.height, pd.tiler, pd.pin.color.clone());
         let has_depth = pd.pin.depth.is_some();
+        let has_stencil = pd.pin.stencil.is_some();
 
         // Colour targets: the pipeline's formats must match the pass attachments.
         for i in 0..pipe.targets.len().max(colors.len()) {
@@ -714,6 +715,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             ds.depth_compare = desc::mtl::COMPARE_ALWAYS;
             ds.depth_write = false;
         }
+        ds.stencil_enabled &= has_stencil;
+        let stencil_faces = [ds.front, ds.back];
+        let zs_always_passes = ds.depth_compare == desc::mtl::COMPARE_ALWAYS
+            && (!ds.stencil_enabled || stencil_faces.iter().all(|face| face.compare == desc::mtl::COMPARE_ALWAYS));
+        let stencil_writes = ds.stencil_enabled && stencil_faces.iter().any(|face| {
+            face.write_mask & 0xff != 0
+                && [face.fail, face.depth_fail, face.pass].iter().any(|&op| op != desc::mtl::STENCIL_KEEP)
+        });
         let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias)?, 64)?;
 
         // Occlusion counting writes into the pass's visibility buffer.
@@ -728,7 +737,16 @@ impl<'a, R: Resolver> Lower<'a, R> {
             (occlusion_mode::DISABLED, 0)
         };
 
-        let (tiler_flags, tiler_flags2) = dr::primitive_flags(dr::draw_mode(draw_prim)?, idx_mali, self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP, pipe.vertex.secondary)?;
+        let extended_fifo = pipe.vertex.flags & pipeline::refl::NEEDS_EXT_FIFO != 0
+            || (draw_prim == dr::prim::POINT && pipe.vertex.flags & pipeline::refl::WRITES_POINT_SIZE != 0);
+        let (tiler_flags, tiler_flags2) = dr::primitive_flags(
+            dr::draw_mode(draw_prim)?,
+            idx_mali,
+            self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP,
+            pipe.vertex.secondary,
+            extended_fifo,
+            fragment.flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
+        )?;
         let dcd = dr::dcd_flags(&dr::DcdIn {
             polygon: dr::is_polygon(draw_prim),
             cull_mode: self.raster.cull_mode,
@@ -737,6 +755,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
             rt_read: fragment.fb_fetch_mask & rt_bound,
             rt_written,
             write_zs: ds.depth_write || ds.stencil_enabled,
+            updates_zs: ds.depth_write || stencil_writes,
+            zs_always_passes,
+            fragment_flags: fragment.flags,
             sample_mask: self.sample_mask,
             multisample: sc > 1,
             alpha_to_coverage: pipe.alpha_to_coverage,

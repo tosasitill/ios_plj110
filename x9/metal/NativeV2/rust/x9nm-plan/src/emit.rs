@@ -172,6 +172,8 @@ pub struct GfxShader {
     pub blend_descriptors: bool,
     /// Fragment only: colour attachments read through framebuffer fetch.
     pub fb_fetch_mask: u32,
+    /// Compiler reflection flags consumed by the per-draw DCD or tiler.
+    pub flags: u32,
     /// Fragment only: linked generic inputs, also used to build LD_VAR descriptors when needed.
     pub varyings: Vec<VaryingAttr>,
 }
