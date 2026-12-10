@@ -234,8 +234,9 @@ impl Resolver for Mock {
     fn linear_sampler(&mut self) -> Result<[u8; DESC_BYTES], PlanError> {
         Ok([0; DESC_BYTES])
     }
-    fn meta_shader(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<ComputeShader, PlanError> {
-        Ok(ComputeShader { local_size: [64, 1, 1], ..compute_shader() })
+    fn meta_shader(&mut self, kind: u32, _: u32, _: u32, _: u32) -> Result<ComputeShader, PlanError> {
+        let texture_count = if matches!(kind, META_COPY_BUFFER_TO_IMAGE | META_COPY_IMAGE_TO_BUFFER | META_COPY_IMAGE) { 2 } else { 0 };
+        Ok(ComputeShader { local_size: [64, 1, 1], texture_count, texture_table: 1, ..compute_shader() })
     }
     /// Mock preload shaders: the colour one reads one texture, the depth/stencil one two (texture 0 depth, 1 stencil).
     fn preload_shader(&mut self, kind: u32, _: u32, _: u32) -> Result<GfxShader, PlanError> {
@@ -1242,4 +1243,50 @@ fn multisample_colour_load_is_preloaded_per_sample() {
     assert!(e.upload.windows(8).any(|w| w == PRELOAD_COLOR_SPD.to_le_bytes()), "colour preload program in the frame DCD");
     let frag = e.fragment.as_ref().expect("fragment stream").words().to_vec();
     assert_eq!(frag.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count(), 1);
+}
+
+#[test]
+fn promoted_fau_constants_are_written_to_stage_fau_block() {
+    let mut m = Mock::new();
+    m.pipes[0].1.fragment.as_mut().unwrap().sh.fau_words = 2;
+    m.pipes[0].1.fragment.as_mut().unwrap().sh.fau_const_offset = 0;
+    m.pipes[0].1.fragment.as_mut().unwrap().sh.fau_consts = vec![0x0000_0020, 0x0800_1020];
+    let mut p = clear_pass();
+    p.depth = X9nmAttachment::default();
+    let cmds = vec![
+        (x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&p)),
+        (x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&5u64)),
+        (x9nm_opcode::DRAW, as_bytes(&X9nmDrawPayload { primitive: dr::prim::TRIANGLE, vertex_start: 0, vertex_count: 3, instance_count: 1, base_instance: 0, reserved: 0 })),
+        (x9nm_opcode::END_RENDER_PASS, Vec::new()),
+    ];
+    let bytes = batch(&cmds);
+    let bv = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&bv, &mut m, &mut up).unwrap();
+    let mut want = [0u8; 8];
+    want[..4].copy_from_slice(&0x0000_0020u32.to_le_bytes());
+    want[4..].copy_from_slice(&0x0800_1020u32.to_le_bytes());
+    assert!(e.upload.windows(8).any(|w| w == want), "fragment FAU block must carry promoted fau_consts");
+}
+
+#[test]
+fn raw_blit_encodes_bgra8_texture_as_r32_uint_with_identity_swizzle() {
+    let copy = X9nmCopyBufferTexturePayload {
+        buffer: X9nmResourceToken { id: 7, generation: 0, kind: 0, flags: 0 },
+        buffer_offset: 0,
+        bytes_per_row: 256,
+        bytes_per_image: 256 * 48,
+        texture: 30,
+        slice: 0,
+        level: 0,
+        origin: [0, 0, 0],
+        size: [64, 48, 1],
+        options: 0,
+        reserved: 0,
+    };
+    let e = run(&[(x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE, as_bytes(&copy))]).unwrap();
+    let want = desc::texture(&view(BGRA8, 53, x9nm_image_layout::LINEAR), COLOR_VA, UP_BASE).unwrap().descriptor;
+    let bgra = desc::texture(&view(BGRA8, BGRA8, x9nm_image_layout::LINEAR), COLOR_VA, UP_BASE).unwrap().descriptor;
+    assert!(e.upload.windows(8).any(|w| w == &want[..8]), "raw blit should encode R32_UINT Texture descriptor");
+    assert!(!e.upload.windows(8).any(|w| w == &bgra[..8]), "raw blit must not encode BGRA8_UNORM Texture descriptor");
 }

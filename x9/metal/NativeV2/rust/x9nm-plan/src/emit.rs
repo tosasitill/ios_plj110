@@ -722,7 +722,16 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
     Ok(())
 }
 
-/// The FAU block of a stage: 64-bit buffer addresses at 8*b, 32-bit lengths at 256 + 4*b.
+/// Writes the shader's promoted FAU constants at `4 * (fau_const_offset + i)`.
+fn write_fau_consts(fau: &mut [u8], sh: &ComputeShader) {
+    let base = sh.fau_const_offset as usize * 4;
+    for (i, &w) in sh.fau_consts.iter().enumerate() {
+        put_u32(fau, base + 4 * i, w);
+    }
+}
+
+/// The FAU block of a stage: 64-bit buffer addresses at 8*b, 32-bit lengths at 256 + 4*b,
+/// and promoted FAU constants at 4 * (fau_const_offset + i).
 fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
     let mut fau = vec![0u8; fau_bytes(sh)];
     for (i, slot) in b.buf.iter().enumerate() {
@@ -731,6 +740,7 @@ fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
             put_u32(&mut fau, FAU_BUF_LEN as usize + 4 * i, bf.len as u32);
         }
     }
+    write_fau_consts(&mut fau, sh);
     fau
 }
 
@@ -787,17 +797,45 @@ fn image_dim(d: &TextureViewDesc) -> Result<u32, PlanError> {
 /// Encodes a view (optionally narrowed to one level and slice) into a TEXTURE descriptor. The plane
 /// array goes into the upload window.
 fn encode_image(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>) -> Result<[u8; DESC_BYTES], PlanError> {
-    encode_image_with(up, img, at, false)
+    encode_image_with(up, img, at, false, false)
 }
 
-/// [encode_image]; `zs_sampled` encodes a depth or stencil view as a sampled texture (LOAD preload).
-fn encode_image_with(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>, zs_sampled: bool) -> Result<[u8; DESC_BYTES], PlanError> {
+/// [encode_image] using the raw unsigned-integer format matching the texel size (for raw buffer<->image and
+/// image<->image copy meta shaders, which use `raw_pipe_format(bpt)` with `nir_type_uint32`).
+fn encode_image_raw(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>) -> Result<[u8; DESC_BYTES], PlanError> {
+    encode_image_with(up, img, at, false, true)
+}
+
+fn raw_uint_format(block_bytes: u32) -> Option<u32> {
+    match block_bytes {
+        1 => Some(13),  // MTLPixelFormatR8Uint
+        2 => Some(23),  // MTLPixelFormatR16Uint
+        4 => Some(53),  // MTLPixelFormatR32Uint
+        8 => Some(103), // MTLPixelFormatRG32Uint
+        16 => Some(123), // MTLPixelFormatRGBA32Uint
+        _ => None,
+    }
+}
+
+/// [encode_image]; `zs_sampled` encodes a depth or stencil view as a sampled texture (LOAD preload);
+/// `raw` reinterprets plain formats as raw unsigned integers with identity swizzle.
+fn encode_image_with(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>, zs_sampled: bool, raw: bool) -> Result<[u8; DESC_BYTES], PlanError> {
     let mut v = img.desc.clone();
     if let Some((level, slice)) = at {
         v.base_level = level;
         v.level_count = 1;
         v.base_layer = slice;
         v.layer_count = 1;
+    }
+    if raw {
+        if let Some(f) = formats::lookup(v.pixel_format) {
+            if f.plain && !f.is_depth() && !f.is_stencil() && !f.is_compressed() && !f.is_astc() {
+                if let Some(raw_fmt) = raw_uint_format(f.block_bytes) {
+                    v.pixel_format = raw_fmt;
+                    v.swizzle = [desc::mtl::SWIZZLE_RED, desc::mtl::SWIZZLE_GREEN, desc::mtl::SWIZZLE_BLUE, desc::mtl::SWIZZLE_ALPHA];
+                }
+            }
+        }
     }
     // A multisampled attachment is read through its multisample view (txf_ms), whatever view type it was created with.
     if img.desc.texture.samples > 1 {
@@ -1016,13 +1054,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
             if needs.depth {
                 let a = p.depth;
                 let img = self.r.image(a.view)?;
-                tex.push((0, encode_image_with(self.up, &img, Some((a.level, a.slice)), true)?));
+                tex.push((0, encode_image_with(self.up, &img, Some((a.level, a.slice)), true, false)?));
                 flags |= render::PRELOAD_FLAG_DEPTH;
             }
             if needs.stencil {
                 let a = p.stencil;
                 let img = self.r.image(a.view)?;
-                tex.push((1, encode_image_with(self.up, &img, Some((a.level, a.slice)), true)?));
+                tex.push((1, encode_image_with(self.up, &img, Some((a.level, a.slice)), true, false)?));
                 flags |= render::PRELOAD_FLAG_STENCIL;
             }
             let gfx = self.r.preload_shader(META_PRELOAD_ZS, 0, flags)?;
@@ -1049,7 +1087,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
             return Err(PlanError::Unsupported("preload shader with system values"));
         }
         let srt = self.resource_tables(sh, tex, Vec::new())?;
-        let fau = vec![0u8; fau_bytes(sh)];
+        let mut fau = vec![0u8; fau_bytes(sh)];
+        write_fau_consts(&mut fau, sh);
         let va = self.up.put(&fau, 16)?;
         Ok((srt, va, (fau.len() / 8) as u32))
     }
@@ -1559,7 +1598,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             put_u32(&mut prm, 16 + 4 * i, p.origin[i]);
             put_u32(&mut prm, 28 + 4 * i, p.size[i]);
         }
-        let texel = encode_image(self.up, &img, Some((p.level, p.slice)))?;
+        let texel = encode_image_raw(self.up, &img, Some((p.level, p.slice)))?;
         if to_image {
             let sh = self.r.meta_shader(META_COPY_BUFFER_TO_IMAGE, pf, dim, 0)?;
             let g = div_ceil3(p.size, sh.local_size);
@@ -1582,8 +1621,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let dst = self.r.image(p.dst)?;
         let dim = image_dim(&dst.desc)?;
         let sh = self.r.meta_shader(META_COPY_IMAGE, dst.desc.pixel_format, dim, 0)?;
-        let s_desc = encode_image(self.up, &src, Some((p.src_level, p.src_slice)))?;
-        let d_desc = encode_image(self.up, &dst, Some((p.dst_level, p.dst_slice)))?;
+        let s_desc = encode_image_raw(self.up, &src, Some((p.src_level, p.src_slice)))?;
+        let d_desc = encode_image_raw(self.up, &dst, Some((p.dst_level, p.dst_slice)))?;
         let mut prm = [0u8; 64];
         for i in 0..3 {
             put_u32(&mut prm, 4 * i, p.src_origin[i]);

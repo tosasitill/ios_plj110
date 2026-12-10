@@ -300,6 +300,73 @@ bool has_dynamic_push_constant(nir_shader *nir) {
     return false;
 }
 
+struct VsVaryingTag {
+    uint32_t slot;
+    char name[64];
+};
+
+struct VsVaryingTrailerHeader {
+    uint32_t magic;
+    uint32_t count;
+};
+
+static constexpr uint32_t kVaryingLinkMagic = 0x4C563958u; // "X9VL"
+
+void remap_fs_varyings_to_vs(nir_shader *nir,
+                             LoweredReflectionMeta &meta,
+                             const std::unordered_map<std::string, uint32_t> &vs_slot_by_name) {
+    if (vs_slot_by_name.empty()) return;
+    std::unordered_map<uint32_t, uint32_t> remap;
+    for (const auto &kv : meta.input_name_by_slot) {
+        const uint32_t fs_slot = kv.first;
+        if (fs_slot < VARYING_SLOT_VAR0 || fs_slot >= VARYING_SLOT_VAR0 + 32u) continue;
+        // Explicit [[user(locnN)]] bindings already carry their fixed slot; auto-allocated
+        // [[stage_in]] struct fields (e.g. "generated(...)") must match the VS by tag name.
+        if (kv.second.rfind("user(locn", 0) == 0) continue;
+        auto it = vs_slot_by_name.find(kv.second);
+        if (it != vs_slot_by_name.end() && it->second != fs_slot) {
+            remap[fs_slot] = it->second;
+        }
+    }
+    if (remap.empty()) return;
+
+    nir_function_impl *impl = nir_shader_get_entrypoint(nir);
+    nir_foreach_block(block, impl) {
+        nir_foreach_instr(instr, block) {
+            if (instr->type != nir_instr_type_intrinsic) continue;
+            nir_intrinsic_instr *intrin = nir_instr_as_intrinsic(instr);
+            if (intrin->intrinsic != nir_intrinsic_load_interpolated_input &&
+                intrin->intrinsic != nir_intrinsic_load_input) {
+                continue;
+            }
+            nir_io_semantics sem = nir_intrinsic_io_semantics(intrin);
+            auto it = remap.find(sem.location);
+            if (it == remap.end()) continue;
+            const uint32_t new_slot = it->second;
+            sem.location = new_slot;
+            nir_intrinsic_set_io_semantics(intrin, sem);
+            if (new_slot >= VARYING_SLOT_VAR0 && new_slot < VARYING_SLOT_VAR0 + 32u) {
+                nir_intrinsic_set_base(intrin, static_cast<int>(new_slot - VARYING_SLOT_VAR0));
+            }
+        }
+    }
+    std::unordered_map<uint32_t, uint32_t> new_interp;
+    for (const auto &kv : meta.input_interp_by_slot) {
+        auto it = remap.find(kv.first);
+        new_interp[it != remap.end() ? it->second : kv.first] = kv.second;
+    }
+    meta.input_interp_by_slot = std::move(new_interp);
+
+    std::unordered_map<uint32_t, std::string> new_names;
+    for (const auto &kv : meta.input_name_by_slot) {
+        auto it = remap.find(kv.first);
+        new_names[it != remap.end() ? it->second : kv.first] = kv.second;
+    }
+    meta.input_name_by_slot = std::move(new_names);
+
+    nir_shader_gather_info(nir, impl);
+}
+
 LoweringResult fail_result(LoweringResult &&res, NmAirStatus st, std::string msg) {
     res.status = st;
     res.error_detail = std::move(msg);
@@ -457,16 +524,40 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
 
     pan_varying_layout vs_layout{};
     pan_varying_layout fs_link_layout{};
+    std::unordered_map<std::string, uint32_t> vs_slot_by_name;
     if (entry.stage == AirStage::Vertex) {
         pan_varying_collect_formats(&vs_layout, nir, target.arch);
         pan_build_varying_layout_compact(&vs_layout, nir, target.arch);
         inputs.varying_layout = &vs_layout;
     } else if (entry.stage == AirStage::Fragment && !params.vs_varying_layout.empty()) {
-        if (params.vs_varying_layout.size() != sizeof(pan_varying_layout)) {
+        if (params.vs_varying_layout.size() < sizeof(pan_varying_layout)) {
             return fail_result(std::move(res), NM_AIR_ERR_INVALID_ARGUMENT,
                                "vs_varying_layout blob has the wrong size for this compiler revision");
         }
         std::memcpy(&fs_link_layout, params.vs_varying_layout.data(), sizeof(fs_link_layout));
+        const size_t extra = params.vs_varying_layout.size() - sizeof(pan_varying_layout);
+        if (extra != 0) {
+            if (extra < sizeof(VsVaryingTrailerHeader)) {
+                return fail_result(std::move(res), NM_AIR_ERR_INVALID_ARGUMENT,
+                                   "vs_varying_layout trailer is truncated");
+            }
+            VsVaryingTrailerHeader hdr{};
+            std::memcpy(&hdr, params.vs_varying_layout.data() + sizeof(pan_varying_layout), sizeof(hdr));
+            if (hdr.magic != kVaryingLinkMagic || hdr.count > 32u ||
+                extra != sizeof(VsVaryingTrailerHeader) + static_cast<size_t>(hdr.count) * sizeof(VsVaryingTag)) {
+                return fail_result(std::move(res), NM_AIR_ERR_INVALID_ARGUMENT,
+                                   "vs_varying_layout trailer is malformed");
+            }
+            const uint8_t *tag_ptr =
+                params.vs_varying_layout.data() + sizeof(pan_varying_layout) + sizeof(VsVaryingTrailerHeader);
+            for (uint32_t ti = 0; ti < hdr.count; ++ti) {
+                VsVaryingTag tag{};
+                std::memcpy(&tag, tag_ptr + ti * sizeof(VsVaryingTag), sizeof(tag));
+                tag.name[sizeof(tag.name) - 1] = '\0';
+                if (tag.name[0] != '\0') vs_slot_by_name[tag.name] = tag.slot;
+            }
+        }
+        remap_fs_varyings_to_vs(nir, res.meta, vs_slot_by_name);
         inputs.varying_layout = &fs_link_layout;
     }
 
@@ -640,8 +731,23 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
             }
         }
         if (entry.stage == AirStage::Vertex) {
-            res.varying_layout.resize(sizeof(pan_varying_layout));
+            std::vector<VsVaryingTag> tags;
+            for (const auto &kv : res.meta.output_name_by_slot) {
+                if (kv.first < VARYING_SLOT_VAR0 || kv.first >= VARYING_SLOT_VAR0 + 32u) continue;
+                if (tags.size() >= 32u) break;
+                VsVaryingTag tag{};
+                tag.slot = kv.first;
+                copy_name(tag.name, sizeof(tag.name), kv.second);
+                tags.push_back(tag);
+            }
+            const VsVaryingTrailerHeader hdr{kVaryingLinkMagic, static_cast<uint32_t>(tags.size())};
+            res.varying_layout.resize(sizeof(pan_varying_layout) + sizeof(hdr) + tags.size() * sizeof(VsVaryingTag));
             std::memcpy(res.varying_layout.data(), &vs_layout, sizeof(vs_layout));
+            std::memcpy(res.varying_layout.data() + sizeof(pan_varying_layout), &hdr, sizeof(hdr));
+            if (!tags.empty()) {
+                std::memcpy(res.varying_layout.data() + sizeof(pan_varying_layout) + sizeof(hdr), tags.data(),
+                            tags.size() * sizeof(VsVaryingTag));
+            }
         }
     }
 

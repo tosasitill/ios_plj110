@@ -5708,6 +5708,82 @@ int main() {
         }
     }
 
+    // 14b. Linked FS with sparse [[stage_in]] generated(...) varyings remaps to the VS's slot & offset.
+    {
+        ModBuilder vs_mb;
+        const uint32_t tf32 = vs_mb.t_float();
+        const uint32_t tv2f = vs_mb.t_vec(tf32, 2);
+        const uint32_t tv4f = vs_mb.t_vec(tf32, 4);
+        const uint32_t tret = vs_mb.t_struct({tv4f, tv4f, tv2f}, "VC");
+        const uint32_t fn_t = vs_mb.t_fn(tret, {});
+        const uint32_t fidx = vs_mb.add_func("sparse_vc_vs", fn_t, false);
+        const uint32_t cu = vs_mb.add_const_undef(tret);
+        const uint32_t cp = vs_mb.add_const_null(tv4f);
+        const uint32_t cc = vs_mb.add_const_null(tv4f);
+        const uint32_t cuv = vs_mb.add_const_null(tv2f);
+        vs_mb.begin_func_body(fidx, 1);
+        AirInst iv0{}; iv0.kind = InstKind::InsertValue; iv0.type_id = tret; iv0.operands = {cu, cp}; iv0.indices = {0};
+        const uint32_t s0 = vs_mb.emit(fidx, 0, iv0);
+        AirInst iv1{}; iv1.kind = InstKind::InsertValue; iv1.type_id = tret; iv1.operands = {s0, cc}; iv1.indices = {1};
+        const uint32_t s1 = vs_mb.emit(fidx, 0, iv1);
+        AirInst iv2{}; iv2.kind = InstKind::InsertValue; iv2.type_id = tret; iv2.operands = {s1, cuv}; iv2.indices = {2};
+        const uint32_t s2 = vs_mb.emit(fidx, 0, iv2);
+        AirInst ret{}; ret.kind = InstKind::Ret; ret.type_id = tret; ret.operands = {s2};
+        vs_mb.emit(fidx, 0, ret, false);
+
+        AirEntryPointMeta vs_ep;
+        vs_ep.stage = AirStage::Vertex;
+        vs_ep.func_val_id = vs_mb.mod.functions[fidx].value_id;
+        vs_ep.func_name = "sparse_vc_vs";
+        AirOutputMeta o0{}; o0.struct_elem_index = 0; o0.kind = AirOutputKind::Position; o0.type_name = "float4";
+        AirOutputMeta o1{}; o1.struct_elem_index = 1; o1.kind = AirOutputKind::VertexOutput; o1.stage_io_tag = "generated(1cDv4_f)"; o1.type_name = "float4";
+        AirOutputMeta o2{}; o2.struct_elem_index = 2; o2.kind = AirOutputKind::VertexOutput; o2.stage_io_tag = "generated(2uvDv2_f)"; o2.type_name = "float2";
+        vs_ep.outputs = {o0, o1, o2};
+        LoweringResult vs_res = compile_mali(vs_mb.mod, vs_ep, LoweringOptions{});
+
+        ModBuilder fs_mb;
+        const uint32_t f_tf32 = fs_mb.t_float();
+        const uint32_t f_tv4f = fs_mb.t_vec(f_tf32, 4);
+        const uint32_t f_fn_t = fs_mb.t_fn(f_tv4f, {f_tv4f});
+        const uint32_t f_fidx = fs_mb.add_func("sparse_uv_fs", f_fn_t, false);
+        fs_mb.begin_func_body(f_fidx, 1);
+        const auto &fargs = fs_mb.mod.functions[f_fidx].arg_value_ids;
+        AirInst fret{}; fret.kind = InstKind::Ret; fret.type_id = f_tv4f; fret.operands = {fargs[0]};
+        fs_mb.emit(f_fidx, 0, fret, false);
+
+        AirEntryPointMeta fs_ep;
+        fs_ep.stage = AirStage::Fragment;
+        fs_ep.func_val_id = fs_mb.mod.functions[f_fidx].value_id;
+        fs_ep.func_name = "sparse_uv_fs";
+        AirArgMeta a0{}; a0.arg_index = 0; a0.kind = AirArgKind::FragmentInput; a0.interp = AirInterpMode::Smooth;
+        a0.stage_io_tag = "generated(2uvDv2_f)"; a0.type_name = "float4";
+        fs_ep.inputs = {a0};
+        AirOutputMeta fo0{}; fo0.struct_elem_index = 0; fo0.kind = AirOutputKind::RenderTarget; fo0.rt_index = 0; fo0.type_name = "float4";
+        fs_ep.outputs = {fo0};
+
+        MaliCompileParams lp;
+        lp.vs_varying_layout = vs_res.varying_layout;
+        lp.color_formats[0] = 80; // BGRA8Unorm
+        LoweringResult fs_res = compile_mali_p(fs_mb.mod, fs_ep, LoweringOptions{}, lp);
+
+        int32_t vs_uv_off = -1, fs_uv_off = -1;
+        uint32_t vs_uv_slot = 0, fs_uv_slot = 0;
+        for (const auto &v : vs_res.varyings) {
+            if (std::strcmp(v.name, "generated(2uvDv2_f)") == 0) { vs_uv_slot = v.slot; vs_uv_off = v.offset; }
+        }
+        for (const auto &v : fs_res.varyings) {
+            if (std::strcmp(v.name, "generated(2uvDv2_f)") == 0) { fs_uv_slot = v.slot; fs_uv_off = v.offset; }
+        }
+        if (vs_res.status != NM_AIR_OK || fs_res.status != NM_AIR_OK || vs_uv_slot != VARYING_SLOT_VAR0 + 1u ||
+            fs_uv_slot != vs_uv_slot || fs_uv_off != vs_uv_off || fs_uv_off < 0) {
+            std::fprintf(stderr, "[FAIL] sparse generated() varying link: vs=(%d, slot=%u, off=%d) fs=(%d, slot=%u, off=%d)\n",
+                         vs_res.status, vs_uv_slot, vs_uv_off, fs_res.status, fs_uv_slot, fs_uv_off);
+            ++failures;
+        } else {
+            std::printf("[PASS] sparse_generated_varying_link: slot=%u off=%d\n", fs_uv_slot, fs_uv_off);
+        }
+    }
+
     if (!test_v21_tier2_argbuf_global_addr_no_tier1_hijack()) ++failures;
     if (!test_ptrtoint_buffer_is_gpu_address()) ++failures;
     if (!test_ptrtoint_selected_is_gpu_address()) ++failures;
