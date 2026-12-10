@@ -75,7 +75,7 @@ extern "C" X9nmResourceToken x9nmv2_token(id resource) {
         if ([resource isKindOfClass:[X9NMV2Texture class]]) {
             X9NMV2Texture *tex = (X9NMV2Texture *)resource;
             while (tex->_parent && [(id)tex->_parent isKindOfClass:[X9NMV2Texture class]]) tex = (X9NMV2Texture *)tex->_parent;
-            t.kind = tex->_root ? X9NM_RESOURCE_KIND_IOSURFACE_ROOT : tex->_buffer ? X9NM_RESOURCE_KIND_BUFFER : X9NM_RESOURCE_KIND_TEXTURE;
+            t.kind = tex->_root ? tex->_info.kind : tex->_buffer ? X9NM_RESOURCE_KIND_BUFFER : X9NM_RESOURCE_KIND_TEXTURE;
         }
     } else if ([resource isKindOfClass:[X9NMV2Heap class]]) {
         X9NMV2Heap *h = (X9NMV2Heap *)resource;
@@ -399,6 +399,9 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
 @public
     uint32_t _passOffset;        // BEGIN_RENDER_PASS payload offset in the recorder (store actions patched there)
     BOOL _passValid;
+    // Eight colour slots, then depth and stencil. Only shadowed IOSurface planes need CPU writeback.
+    X9NMV2Texture *_storeShadow[10];
+    X9NMV2Texture *_resolveShadow[10];
     X9NMV2RenderPipelineState *_pipeline;
     X9NMV2DepthStencilState *_dss;
     uint32_t _frontRef, _backRef;
@@ -474,21 +477,29 @@ static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample
 // `plane` names the view a depth or stencil slot takes of a combined Depth32Float_Stencil8 texture: the Z32 plane
 // (Depth32Float) for the depth slot, the S8 plane (Stencil8) for the stencil slot. Mali has no combined format, so the
 // planner gets the two plane views (X9NMV2Resources: newTextureViewWithPixelFormat; planner: zs_plane).
-static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDescriptor *a, MTLPixelFormat plane, X9nmAttachment *out) {
+static X9NMV2Texture *x9nmv2_attachment_shadow(id<MTLTexture> texture) {
+    if (![(id)texture isKindOfClass:[X9NMV2Texture class]]) return nil;
+    X9NMV2Texture *t = (X9NMV2Texture *)texture;
+    return t->_info.kind == X9NM_RESOURCE_KIND_IOSURFACE_SHADOW ? t : nil;
+}
+
+static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDescriptor *a,
+                              MTLPixelFormat plane, unsigned slot, X9nmAttachment *out) {
     memset(out, 0, sizeof *out);
     if (!a.texture) return;
-    bool writes = a.storeAction != MTLStoreActionDontCare;
     id<MTLTexture> t = a.texture;
     if (plane != MTLPixelFormatInvalid && t.pixelFormat == MTLPixelFormatDepth32Float_Stencil8) {
         t = [t newTextureViewWithPixelFormat:plane];
         if (!t) { [e refuse:@"combined Depth32Float_Stencil8 plane view could not be created"]; return; }
     }
-    out->view = [e view:t access:X9NM_ACCESS_READ | (writes ? X9NM_ACCESS_WRITE : 0)];
+    out->view = [e view:t access:X9NM_ACCESS_READ];
+    e->_storeShadow[slot] = x9nmv2_attachment_shadow(t);
     out->level = (uint32_t)a.level;
     out->slice = (uint32_t)a.slice;
     out->depth_plane = (uint32_t)a.depthPlane;
     if (a.resolveTexture) {
-        out->resolve_view = [e view:a.resolveTexture access:X9NM_ACCESS_WRITE];
+        out->resolve_view = [e view:a.resolveTexture access:X9NM_ACCESS_READ];
+        e->_resolveShadow[slot] = x9nmv2_attachment_shadow(a.resolveTexture);
         out->resolve_level = (uint32_t)a.resolveLevel;
         out->resolve_slice = (uint32_t)a.resolveSlice;
         out->resolve_depth_plane = (uint32_t)a.resolveDepthPlane;
@@ -515,7 +526,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     for (uint32_t i = 0; i < 8; ++i) {
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[i];
         if (!a.texture) continue;
-        x9nmv2_attachment(e, a, MTLPixelFormatInvalid, &p.color[i]);
+        x9nmv2_attachment(e, a, MTLPixelFormatInvalid, i, &p.color[i]);
         MTLClearColor c = a.clearColor;
         p.color[i].clear[0] = c.red; p.color[i].clear[1] = c.green; p.color[i].clear[2] = c.blue; p.color[i].clear[3] = c.alpha;
         p.color_count = i + 1;
@@ -523,7 +534,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }
     MTLRenderPassDepthAttachmentDescriptor *da = d.depthAttachment;
     if (da.texture) {
-        x9nmv2_attachment(e, da, MTLPixelFormatDepth32Float, &p.depth);
+        x9nmv2_attachment(e, da, MTLPixelFormatDepth32Float, 8, &p.depth);
         p.depth.clear[0] = da.clearDepth;
         if (da.depthResolveFilter != MTLMultisampleDepthResolveFilterSample0 && da.resolveTexture)
             [e refuse:@"depth resolve filter min/max is not supported"];
@@ -531,7 +542,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }
     MTLRenderPassStencilAttachmentDescriptor *sa = d.stencilAttachment;
     if (sa.texture) {
-        x9nmv2_attachment(e, sa, MTLPixelFormatStencil8, &p.stencil);
+        x9nmv2_attachment(e, sa, MTLPixelFormatStencil8, 9, &p.stencil);
         p.stencil.clear[0] = (double)sa.clearStencil;
         if (!sizing) { sizing = sa.texture; sizingLevel = sa.level; }
     }
@@ -567,7 +578,6 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         MTLRenderPassColorAttachmentDescriptor *a0 = d.colorAttachments[0];
         e->_dbgTex = a0.texture;
         e->_dbgLoad = (uint32_t)a0.loadAction;
-        e->_dbgStore = (uint32_t)a0.storeAction;
         e->_dbgClear[0] = a0.clearColor.red; e->_dbgClear[1] = a0.clearColor.green;
         e->_dbgClear[2] = a0.clearColor.blue; e->_dbgClear[3] = a0.clearColor.alpha;
         e->_dbgW = p.width; e->_dbgH = p.height;
@@ -577,14 +587,33 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
 
 @implementation X9NMV2RenderEncoder
 - (void)endPass {
+    if (const X9nmRenderPassPayload *p = [self pass]) {
+        // The encoder can override store actions after BEGIN_RENDER_PASS. Snapshot the
+        // final actions before appending commands, which can reallocate the payload arena.
+        uint32_t actions[10];
+        for (unsigned i = 0; i < 8; ++i) actions[i] = p->color[i].store_action;
+        actions[8] = p->depth.store_action;
+        actions[9] = p->stencil.store_action;
+        _dbgStore = actions[0];
+        // The recorder's resource table tracks lifetime. USE_RESOURCE is what tells the
+        // shadow tracker the GPU writes also need a copy back to the IOSurface.
+        for (unsigned i = 0; i < 10; ++i) {
+            uint32_t action = actions[i];
+            if (_storeShadow[i] && (action == MTLStoreActionStore || action == MTLStoreActionStoreAndMultisampleResolve))
+                [self useResourceObject:_storeShadow[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
+            if (_resolveShadow[i] && (action == MTLStoreActionMultisampleResolve || action == MTLStoreActionStoreAndMultisampleResolve))
+                [self useResourceObject:_resolveShadow[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
+        }
+    }
     [self push:X9NM_OPCODE_END_RENDER_PASS payload:NULL bytes:0];
     if (_dbg < 0) return;
     id<MTLTexture> tex = _dbgTex;
     X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
-    x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
+    x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u shadow=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
                "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
                _dbg, (__bridge void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
                tex ? (unsigned long)tex.pixelFormat : 0ul, t && t->_iosurface ? IOSurfaceGetID(t->_iosurface) : 0u,
+               t && t->_info.kind == X9NM_RESOURCE_KIND_IOSURFACE_SHADOW ? 1u : 0u,
                t ? t->_layout : 0u, t ? (unsigned long long)t->_gpuVA : 0ull, _dbgW, _dbgH, _dbgLoad, _dbgStore,
                _dbgClear[0], _dbgClear[1], _dbgClear[2], _dbgClear[3], _dbgDraws, _dbgPrim, _dbgVerts,
                _dbgVS ? _dbgVS.UTF8String : "-", _dbgFS ? _dbgFS.UTF8String : "-",
@@ -610,6 +639,13 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         _dbgFS = _pipeline && _pipeline->_fs ? _pipeline->_fs->_name : nil;
     }
     _dbgDraws++;
+    if (_dbgDraws <= 4 && _dbgTex.iosurface && _pipeline && _pipeline->_fs) {
+        X9NMV2Shader *fs = _pipeline->_fs;
+        const auto &r = fs->_result.reflection;
+        x9nmv2_log("DBG pass#%d draw=%u fs=%s fetch=%x tex=%u smp=%u inline=%u vary=%u flags=%x",
+                   _dbg, _dbgDraws, fs->_name.UTF8String ?: "-", r.fb_fetch_mask, r.texture_count,
+                   r.sampler_count, r.inline_sampler_count, r.varying_count, r.flags);
+    }
 }
 - (X9nmRenderPassPayload *)pass {
     if (!_passValid || _ended) return NULL;
