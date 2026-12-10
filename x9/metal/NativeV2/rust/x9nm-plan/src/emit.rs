@@ -692,10 +692,14 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
         x9nm_bind_kind::BUFFER_OFFSET => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
             let bf = b.buf[idx].as_mut().ok_or(PlanError::Malformed("buffer offset without a buffer"))?;
-            if p.offset > bf.len + bf.offset {
+            let end = bf.len + bf.offset;
+            if p.offset > end {
                 return Err(PlanError::Malformed("buffer offset past the buffer"));
             }
+            // setBufferOffset: moves the start and keeps the bound end, so the FAU length (get_ssbo_size,
+            // arrayLength) is what lies past the new offset, not the length measured from the old one.
             bf.offset = p.offset;
+            bf.len = end - p.offset;
         }
         _ => return Err(PlanError::Malformed("binding kind")),
     }
@@ -1705,6 +1709,24 @@ mod tests {
         let e = emit(&BatchView::parse(&bytes).unwrap()).unwrap();
         assert_eq!(e.stream.words(), &[0]);
         assert_eq!(e.event_signals.len(), 1);
+    }
+
+    #[test]
+    fn buffer_offset_keeps_the_bound_end() {
+        // setBuffer:offset:0 on a 4096-byte buffer, then setBufferOffset:256: arrayLength sees 3840 bytes.
+        let mut b = Bindings::new();
+        b.buf[3] = Some(Buf { va: 0x4000_0000, len: 4096, offset: 0 });
+        let mut up = Upload::new(0x5000_0000, 4096);
+        let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 256, ..Default::default() };
+        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        let bf = b.buf[3].unwrap();
+        assert_eq!((bf.offset, bf.len), (256, 3840));
+        let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 64, ..Default::default() };
+        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        let bf = b.buf[3].unwrap();
+        assert_eq!((bf.offset, bf.len), (64, 4032));
+        let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 4097, ..Default::default() };
+        assert!(bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).is_err());
     }
 
     #[test]
