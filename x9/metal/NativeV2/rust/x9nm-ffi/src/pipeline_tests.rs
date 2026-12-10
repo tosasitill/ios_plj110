@@ -97,6 +97,36 @@ fn fragment_shader_bo_is_executable_and_descriptor_decodes() {
 }
 
 #[test]
+fn fragment_pc_swap_only_changes_spd_binary_fields_and_restores_them() {
+    let (_m, dev) = open(Mock::default());
+    let bin = binary(128);
+    let fs_info = info(stage::FRAGMENT, 0, 32);
+    let a = create(dev, &bin, &fs_info);
+    let b = create(dev, &bin, &fs_info);
+    let mut different = bin.clone();
+    different[0] ^= 1;
+    let c = create(dev, &different, &fs_info);
+    let probe = |h| unsafe { (*dev).0.shader_probe(h) }.map_err(|e| e.message).unwrap();
+    let (_, a_va, a_before, a_programs) = probe(a);
+    let (_, b_va, b_before, b_programs) = probe(b);
+    let a_pc = (a_programs[0].1 - a_va + 8) as usize;
+    let b_pc = (b_programs[0].1 - b_va + 8) as usize;
+    assert_eq!(unsafe { x9nm_debug_fragment_pc_swap(dev, a, c, 1) }, ERR_INVALID_ARG);
+    assert_eq!(probe(a).2, a_before);
+    assert_eq!(unsafe { x9nm_debug_fragment_pc_swap(dev, a, b, 1) }, OK);
+    let mut a_swapped = a_before.clone();
+    let mut b_swapped = b_before.clone();
+    a_swapped[a_pc..a_pc + 8].copy_from_slice(&b_va.to_le_bytes());
+    b_swapped[b_pc..b_pc + 8].copy_from_slice(&a_va.to_le_bytes());
+    assert_eq!(probe(a).2, a_swapped);
+    assert_eq!(probe(b).2, b_swapped);
+    assert_eq!(unsafe { x9nm_debug_fragment_pc_swap(dev, a, b, 0) }, OK);
+    assert_eq!(probe(a).2, a_before);
+    assert_eq!(probe(b).2, b_before);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
 fn vertex_idvs_shader_builds_position_and_varying_programs() {
     let (_m, dev) = open(Mock::default());
     let bin = binary(512);

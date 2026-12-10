@@ -1241,8 +1241,12 @@ static NSString *const kX9DbgShaders =
 
 static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *name, id<MTLTexture> target,
                                     id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect,
-                                    id<MTLTexture> src = nil, id<MTLSamplerState> smp = nil) {
+                                    id<MTLTexture> src = nil, id<MTLSamplerState> smp = nil, id<MTLBuffer> positions = nil) {
     if (!target) { x9nmv2_log("DBG selftest %s: no target texture", name); return; }
+    if (positions) {
+        memset(positions.contents, 0xa5, positions.length);
+        [positions didModifyRange:NSMakeRange(0, positions.length)];
+    }
     id<MTLCommandBuffer> cb = [q commandBuffer];
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
@@ -1259,6 +1263,7 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
             [e setVertexBytes:tri length:sizeof tri atIndex:0];
             [e setFragmentBytes:yellow length:sizeof yellow atIndex:0];
         }
+        if (positions) [e setVertexBuffer:positions offset:0 atIndex:0];
         if (src) [e setFragmentTexture:src atIndex:0];
         if (smp) [e setFragmentSamplerState:smp atIndex:0];
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
@@ -1280,6 +1285,13 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
     x9nmv2_log("DBG selftest %s %s status=%ld err=%s via=%s ok=%d expect=%08x match=%u/256 center=%08x quarter=%08x nonzero=%u opaque=%u",
                name, ok && s.match == 256 ? "PASS" : "FAIL", (long)cb.status, cb.error ? cb.error.localizedDescription.UTF8String : "-",
                how, ok ? 1 : 0, expect, s.match, s.center, s.quarter, s.nonzero, s.opaque);
+    if (positions && cb.status == MTLCommandBufferStatusCompleted) {
+        const auto *words = static_cast<const uint32_t *>(positions.contents);
+        for (unsigned i = 0; i < 3; ++i) {
+            const auto *v = words + 4 * i;
+            x9nmv2_log("DBG position %s vertex=%u xyzw=%08x %08x %08x %08x", name, i, v[0], v[1], v[2], v[3]);
+        }
+    }
 }
 
 extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
@@ -1321,6 +1333,44 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
         // Repeat in reverse order on the same target so a first-use result is visible in the serial log.
         x9nmv2_dbg_selftest_one(dev, q, "draw-early-repeat", drawTarget, psoE, false, nil, 0xff00ff00u);
         x9nmv2_dbg_selftest_one(dev, q, "draw-repeat", drawTarget, pso, false, nil, 0xff00ff00u);
+        auto *a = ((X9NMV2RenderPipelineState *)pso)->_fs;
+        auto *b = ((X9NMV2RenderPipelineState *)psoE)->_fs;
+        X9NMV2State *st = x9nmv2_state(dev);
+        int32_t rc = x9nm_debug_fragment_pc_swap(st->_dev, a->_handle, b->_handle, 1);
+        x9nmv2_log("DBG selftest fragment-PC exchange rc=%d %s", rc, rc == X9NM_OK ? "" : x9nmv2_last_error(st).UTF8String);
+        if (rc == X9NM_OK) {
+            x9nmv2_dbg_selftest_one(dev, q, "draw-spd-a-code-b", drawTarget, pso, false, nil, 0xff00ff00u);
+            x9nmv2_dbg_selftest_one(dev, q, "draw-spd-b-code-a", drawTarget, psoE, false, nil, 0xff00ff00u);
+            rc = x9nm_debug_fragment_pc_swap(st->_dev, a->_handle, b->_handle, 0);
+            x9nmv2_log("DBG selftest fragment-PC restore rc=%d %s", rc, rc == X9NM_OK ? "" : x9nmv2_last_error(st).UTF8String);
+            if (rc != X9NM_OK) return;
+            x9nmv2_dbg_selftest_one(dev, q, "draw-spd-a-code-a-restored", drawTarget, pso, false, nil, 0xff00ff00u);
+            x9nmv2_dbg_selftest_one(dev, q, "draw-spd-b-code-b-restored", drawTarget, psoE, false, nil, 0xff00ff00u);
+        }
+
+        // A separate VS writes the same clip-space values to a shared probe before returning them to IDVS.
+        NSString *source = @"#include <metal_stdlib>\nusing namespace metal;\n"
+            "struct V { float4 p [[position]]; };\n"
+            "vertex V st_vsp(uint vid [[vertex_id]], device float4 *probe [[buffer(0)]]) { "
+            "float2 q[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) }; "
+            "uint i = min(vid, 2u); V o; o.p = float4(q[i], 0.0, 1.0); probe[i] = o.p; return o; }\n";
+        id<MTLLibrary> probeLib = [dev newLibraryWithSource:source options:nil error:&err];
+        id<MTLFunction> positionVS = [probeLib newFunctionWithName:@"st_vsp"];
+        id<MTLBuffer> positions = [dev newBufferWithLength:48 options:MTLResourceStorageModeShared];
+        if (positionVS && positions.contents) {
+            MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+            pd.vertexFunction = positionVS;
+            pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+            for (NSString *fragment in @[@"st_fs", @"st_fse"]) {
+                pd.fragmentFunction = [lib newFunctionWithName:fragment];
+                id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+                const char *name = [fragment isEqualToString:@"st_fs"] ? "draw-position-a" : "draw-position-b";
+                if (p) x9nmv2_dbg_selftest_one(dev, q, name, drawTarget, p, false, nil, 0xff00ff00u, nil, nil, positions);
+                else x9nmv2_log("DBG selftest %s pipeline failed: %s", name, err.localizedDescription.UTF8String);
+            }
+        } else {
+            x9nmv2_log("DBG selftest position probe setup failed: %s", err.localizedDescription.UTF8String);
+        }
     }
     if (lib) {
         // Varyings and texture sources. Sources hold green (BGRA 0xff00ff00) everywhere, so any texel is right.

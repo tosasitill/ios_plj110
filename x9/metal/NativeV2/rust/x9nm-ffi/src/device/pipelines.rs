@@ -104,6 +104,8 @@ pub(super) struct PipelineState {
     meta_ops: Option<X9nmMetaOps>,
     /// Shader BOs of destroyed shaders, freed once the gating commit completed.
     deferred: Vec<(u64, Bo)>,
+    /// Startup self-test only. Both code BOs stay live while either SPD points at its peer.
+    probe_pc_swap: Option<[u64; 2]>,
     next_handle: u64,
 }
 
@@ -138,11 +140,68 @@ impl Device {
     }
 
     pub(super) fn draw_probe_binary(g: &Inner, spd: u64) -> Option<GpuRange> {
-        let s = g.pipes.shaders.values().find(|s| s.programs.iter().any(|&(_, va)| va == spd))?;
+        let program = g.pipes.shaders.values().find(|s| s.programs.iter().any(|&(_, va)| va == spd))?;
+        let s = if program.stage == pipeline::stage::FRAGMENT {
+            let pc = u64::from_le_bytes(Self::pipes_read(g, spd + 8, 8)?.try_into().ok()?);
+            g.pipes.shaders.values().find(|s| s.bo.va == pc)?
+        } else {
+            program
+        };
         if s.binary_bytes > emit::DRAW_PROBE_BINARY_LIMIT || s.binary_bytes % 8 != 0 {
             return None;
         }
         Some(GpuRange { va: s.bo.va, bytes: s.binary_bytes })
+    }
+
+    /// Cross-bind just the binary pointers of two otherwise identical small fragment programs.
+    /// Startup self-test only. The GPU must be idle and both BOs remain referenced until restore.
+    pub(crate) fn set_probe_fragment_pc_swap(&self, pair: [u64; 2], swap: bool) -> Result<()> {
+        let mut g = self.inner.lock().unwrap();
+        Self::check_live(&g)?;
+        if !g.held.is_empty() || g.timeline.completed() != g.timeline.submitted() {
+            return Err(Error::new(ERR_INVALID_ARG, "fragment PC probe needs an idle device"));
+        }
+        let expected = if swap { None } else { Some(pair) };
+        if pair[0] == pair[1] || g.pipes.probe_pc_swap != expected {
+            return Err(Error::new(ERR_INVALID_ARG, "fragment PC probe pair or state"));
+        }
+        let read = |h| -> Result<_> {
+            let s = g.pipes.shaders.get(&h).filter(|s| s.stage == pipeline::stage::FRAGMENT)
+                .ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment PC probe shader"))?;
+            let spd = Self::program_va(s, ProgramRole::Main)
+                .ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment PC probe SPD"))?;
+            let desc = Self::pipes_read(&g, spd, SPD_BYTES)
+                .ok_or_else(|| Error::new(ERR_INVALID_ARG, "fragment PC probe descriptor read"))?;
+            Ok((s, spd + 8 - s.bo.va, desc))
+        };
+        let (a, a_pc, a_desc) = read(pair[0])?;
+        let (b, b_pc, b_desc) = read(pair[1])?;
+        if a_desc[..8] != b_desc[..8] || a_desc[16..] != b_desc[16..]
+            || Self::shader_view(a, 0) != Self::shader_view(b, 0)
+            || a.binary_bytes != b.binary_bytes || a.binary_bytes > emit::DRAW_PROBE_BINARY_LIMIT
+            || Self::pipes_read(&g, a.bo.va, a.binary_bytes) != Self::pipes_read(&g, b.bo.va, b.binary_bytes)
+        {
+            return Err(Error::new(ERR_INVALID_ARG, "fragment PC probe requires identical shaders"));
+        }
+        let (a_bo, b_bo) = (a.bo, b.bo);
+        let (a_target, b_target) = if swap { (b_bo.va, a_bo.va) } else { (a_bo.va, b_bo.va) };
+        let writes = [(a_bo, a_pc, a_target), (b_bo, b_pc, b_target)];
+        for (bo, offset, _) in writes {
+            g.res.dirty.mark(bo.handle, bo.bytes, offset, 8)?;
+        }
+        for (bo, offset, target) in writes {
+            // SAFETY: each PC field is inside a checked CPU mapping. No work is in flight.
+            unsafe { core::ptr::copy_nonoverlapping(target.to_le_bytes().as_ptr(), bo.cpu.add(offset as usize), 8) };
+        }
+        g.pipes.probe_pc_swap = swap.then_some(pair);
+        for h in pair {
+            if swap {
+                g.pipes.shaders.get_mut(&h).expect("checked shader").refs += 1;
+            } else {
+                Self::pipes_release_ref(&mut g, h);
+            }
+        }
+        Ok(())
     }
 
     /// Fault triage (519): the shader whose BO holds `va` and the 32-byte SHADER_PROGRAM descriptor there.
