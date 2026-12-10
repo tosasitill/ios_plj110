@@ -293,14 +293,14 @@ impl Device {
         }
     }
 
-    /// Reserves one batch's worth of the upload window, waiting for the oldest submission if needed.
-    fn upload_reserve(&self, g: &mut Inner) -> Result<u64> {
+    /// Reserves `bytes` of the upload window for one batch, waiting for the oldest submission if needed.
+    fn upload_reserve(&self, g: &mut Inner, bytes: u64) -> Result<u64> {
         for _ in 0..RESERVE_ROUNDS {
             let done = g.timeline.completed();
             let (res, oldest) = {
                 let ring = &mut g.compute.upload.as_mut().ok_or_else(|| Error::new(ERR_BACKEND, "upload window not created"))?.ring;
                 ring.retire(done);
-                (ring.reserve(UPLOAD_BATCH_BYTES), ring.oldest_owner())
+                (ring.reserve(bytes), ring.oldest_owner())
             };
             match res {
                 Ok(off) => return Ok(off),
@@ -327,19 +327,31 @@ impl Device {
 
     /// Emits a batch that has compute or blit work: reserves the upload window, lowers, copies the
     /// upload image (and, for streams larger than a ring slot, the stream) into the window.
+    /// Emits a batch with GPU work in a 1 MiB upload window; a batch that does not fit (CoreAnimation
+    /// frames with many filter passes: 525/526/528 "batch upload exceeds its reservation" dropped the
+    /// frame) is emitted again in a window of the whole ring, after the in-flight uploads drained.
     pub(super) fn emit_gpu(&self, g: &mut Inner, view: &BatchView<'_>, seq: u64) -> Result<(Emitted, Option<Staged>)> {
+        match self.emit_gpu_window(g, view, seq, UPLOAD_BATCH_BYTES) {
+            Err(e) if e.code == ERR_NO_MEMORY && e.message.contains("exceed") && UPLOAD_BYTES > UPLOAD_BATCH_BYTES => {
+                self.emit_gpu_window(g, view, seq, UPLOAD_BYTES)
+            }
+            r => r,
+        }
+    }
+
+    fn emit_gpu_window(&self, g: &mut Inner, view: &BatchView<'_>, seq: u64, win: u64) -> Result<(Emitted, Option<Staged>)> {
         self.compute_ensure(g)?;
         let done = g.timeline.completed();
         if let Some(s) = g.compute.scratch.as_mut() {
             s.pool.reap(done).map_err(Error::from)?;
         }
-        let off = self.upload_reserve(g)?;
+        let off = self.upload_reserve(g, win)?;
         let (base, cpu, win_handle) = {
             let u = g.compute.upload.as_ref().expect("ensured");
             (u.win.va + off, u.win.cpu, u.win.handle)
         };
         let mut scratch = Vec::new();
-        let mut up = Upload::new(base, UPLOAD_BATCH_BYTES);
+        let mut up = Upload::new(base, win);
         let res = {
             let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
             emit::emit_with(view, &mut r, &mut up)
@@ -365,7 +377,7 @@ impl Device {
         let compute_bytes = emitted.compute.as_ref().map_or(0, |c| c.len_bytes() as u64);
         if stream_bytes > RING_SLOT {
             let at = total.div_ceil(256) * 256;
-            if at + stream_bytes > UPLOAD_BATCH_BYTES {
+            if at + stream_bytes > win {
                 return Err(fail(g, scratch, PlanError::Exhausted("stream and upload exceed one batch window")));
             }
             stream_off = Some(at);
@@ -375,7 +387,7 @@ impl Device {
         let mut frag_off = None;
         if frag_bytes > 0 {
             let at = total.div_ceil(256) * 256;
-            if at + frag_bytes > UPLOAD_BATCH_BYTES {
+            if at + frag_bytes > win {
                 return Err(fail(g, scratch, PlanError::Exhausted("fragment stream and upload exceed one batch window")));
             }
             frag_off = Some(at);
@@ -385,13 +397,13 @@ impl Device {
         let mut compute_off = None;
         if compute_bytes > 0 {
             let at = total.div_ceil(256) * 256;
-            if at + compute_bytes > UPLOAD_BATCH_BYTES {
+            if at + compute_bytes > win {
                 return Err(fail(g, scratch, PlanError::Exhausted("compute stream and upload exceed one batch window")));
             }
             compute_off = Some(at);
             total = at + compute_bytes;
         }
-        if total > UPLOAD_BATCH_BYTES {
+        if total > win {
             return Err(fail(g, scratch, PlanError::Exhausted("batch upload exceeds one window")));
         }
         // SAFETY: [off, off + total) lies inside the window reserved above; no GPU job owns it.

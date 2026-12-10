@@ -693,6 +693,40 @@ static enum pipe_format
 blend_pipe_format(uint32_t f)
 {
    switch (f) {
+   /* 528: chronod drew to RG16Float (65) with a blend shader and the pipeline was refused. Every colour format
+    * nm_meta_pixel_format_info knows with a direct Gallium equivalent is listed; the packed 16-bit formats
+    * (40..43), RGB9E5 (93) and the extended-range formats (552..555) stay without a blend shader path. */
+   case 1: return PIPE_FORMAT_A8_UNORM;
+   case 11: return PIPE_FORMAT_R8_SRGB;
+   case 12: return PIPE_FORMAT_R8_SNORM;
+   case 14: return PIPE_FORMAT_R8_SINT;
+   case 20: return PIPE_FORMAT_R16_UNORM;
+   case 22: return PIPE_FORMAT_R16_SNORM;
+   case 23: return PIPE_FORMAT_R16_UINT;
+   case 24: return PIPE_FORMAT_R16_SINT;
+   case 25: return PIPE_FORMAT_R16_FLOAT;
+   case 30: return PIPE_FORMAT_R8G8_UNORM;
+   case 31: return PIPE_FORMAT_R8G8_SRGB;
+   case 32: return PIPE_FORMAT_R8G8_SNORM;
+   case 33: return PIPE_FORMAT_R8G8_UINT;
+   case 34: return PIPE_FORMAT_R8G8_SINT;
+   case 60: return PIPE_FORMAT_R16G16_UNORM;
+   case 62: return PIPE_FORMAT_R16G16_SNORM;
+   case 63: return PIPE_FORMAT_R16G16_UINT;
+   case 64: return PIPE_FORMAT_R16G16_SINT;
+   case 65: return PIPE_FORMAT_R16G16_FLOAT;
+   case 72: return PIPE_FORMAT_R8G8B8A8_SNORM;
+   case 90: return PIPE_FORMAT_R10G10B10A2_UNORM;
+   case 91: return PIPE_FORMAT_R10G10B10A2_UINT;
+   case 92: return PIPE_FORMAT_R11G11B10_FLOAT;
+   case 94: return PIPE_FORMAT_B10G10R10A2_UNORM;
+   case 103: return PIPE_FORMAT_R32G32_UINT;
+   case 104: return PIPE_FORMAT_R32G32_SINT;
+   case 110: return PIPE_FORMAT_R16G16B16A16_UNORM;
+   case 112: return PIPE_FORMAT_R16G16B16A16_SNORM;
+   case 113: return PIPE_FORMAT_R16G16B16A16_UINT;
+   case 114: return PIPE_FORMAT_R16G16B16A16_SINT;
+   case 124: return PIPE_FORMAT_R32G32B32A32_SINT;
    case 10: return PIPE_FORMAT_R8_UNORM;
    case 13: return PIPE_FORMAT_R8_UINT;
    case 53: return PIPE_FORMAT_R32_UINT;

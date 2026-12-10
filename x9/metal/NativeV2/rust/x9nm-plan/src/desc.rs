@@ -518,7 +518,19 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
 /// Bytes the view needs inside its resource: byte_offset plus the texture's layout size.
 pub fn texture_footprint(v: &TextureViewDesc) -> Result<u64, PlanError> {
     let tex = texture_layout(&v.texture)?;
-    v.byte_offset.checked_add(tex.size).ok_or(PlanError::InvalidArgument("view byte offset"))
+    let t = &v.texture;
+    // 528: a linear texture over a buffer (newTextureWithDescriptor:offset:bytesPerRow:) needs only
+    // bytesPerRow * (rows - 1) + one row of texels, as Metal sizes the buffer; tex.size is page rounded and refused
+    // CoreAnimation's A8 435x138 view (stride 448) of a buffer that holds exactly that.
+    let tight = if t.row_stride != 0 && t.layout == x9nm_image_layout::LINEAR && t.levels == 1 && t.layers == 1 && t.depth == 1 && t.samples <= 1 {
+        let l = &tex.levels[0];
+        let (bpb, bw, bh) = (u64::from(tex.block.0), tex.block.1, tex.block.2);
+        let rows = u64::from(l.height.div_ceil(bh));
+        l.row_stride * (rows - 1) + u64::from(l.width.div_ceil(bw)) * bpb
+    } else {
+        tex.size
+    };
+    v.byte_offset.checked_add(tight).ok_or(PlanError::InvalidArgument("view byte offset"))
 }
 
 /// True for a depth or stencil pixel format: such a view is a render attachment only (no sampled
@@ -828,6 +840,18 @@ mod tests {
     const RGBA8: u32 = 70;
     const BASE: u64 = 0x1000_0000;
     const PAYLOAD: u64 = 0x2000_0000;
+
+    #[test]
+    fn linear_buffer_view_footprint_is_tight() {
+        // 528: CA's A8Unorm 435x138 texture over a buffer at offset 64, bytesPerRow 448.
+        let mut v = view(1, 435, 138, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        v.texture.row_stride = 448;
+        v.byte_offset = 64;
+        assert_eq!(texture_footprint(&v).unwrap(), 64 + 448 * 137 + 435);
+        // Mipmapped or tiled textures keep the full layout size.
+        let t = view(RGBA8, 64, 40, 3, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::U_INTERLEAVED_16X16);
+        assert_eq!(texture_footprint(&t).unwrap(), texture_layout(&t.texture).unwrap().size);
+    }
 
     #[test]
     fn texture_2d_linear_bgra8() {

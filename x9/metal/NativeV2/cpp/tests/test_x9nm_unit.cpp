@@ -5370,6 +5370,27 @@ bool test_blend_shader_compile() {
         }
         x9nm_result_free(&res);
     }
+    // 528: every colour format with a blend shader path compiles (chronod's RG16Float target was refused). Float /
+    // normalized formats blend with constant factors, integer formats take the replace path with their ALU type.
+    {
+        const uint32_t fnorm[] = {1, 10, 11, 12, 20, 22, 25, 30, 31, 32, 55, 60, 62, 65, 70, 71, 72, 80, 81, 90, 92, 94, 105, 110, 112, 115, 125};
+        const uint32_t fsint[] = {14, 24, 34, 54, 64, 74, 104, 114, 124};
+        const uint32_t fuint[] = {13, 23, 33, 53, 63, 73, 91, 103, 113, 123};
+        auto try_fmt = [&](uint32_t pf, uint32_t src_t, uint32_t enable) {
+            X9nmcBlendKey k{0, pf, src_t, 0, enable, 0, 11, 12, 0, 13, 14, 0xf, 1, desc, 0};
+            X9nmCompileResult res{};
+            const X9nmcStatus st = x9nm_compile_blend(c, &k, &res);
+            if (st != X9NMC_OK || res.binary_size == 0) {
+                std::fprintf(stderr, "[FAIL] blend format %u: status %d detail %s\n", pf, (int)st,
+                             res.error_detail ? res.error_detail : "(none)");
+                ok = false;
+            }
+            x9nm_result_free(&res);
+        };
+        for (uint32_t pf : fnorm) try_fmt(pf, 0, 1);
+        for (uint32_t pf : fsint) try_fmt(pf, 34, 0);   // nir_type_int32
+        for (uint32_t pf : fuint) try_fmt(pf, 36, 0);   // nir_type_uint32
+    }
     // Refused keys: dual-source factor without src1, multisampled, unknown Metal format, bad colour mask, unknown flags.
     const X9nmcBlendKey bad[] = {
         {0, 70, 0, 0, 1, 0, 15, 1, 0, 15, 1, 0xf, 1, desc, 0},  // SRC1_COLOR without a second source
