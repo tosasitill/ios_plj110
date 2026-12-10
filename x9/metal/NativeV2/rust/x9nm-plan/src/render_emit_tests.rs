@@ -132,10 +132,10 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, varyings: Vec::new() };
     // Pipeline 13: an RGBA32Float input at offset 0 and an RGBA16Float input at offset 16 (index 2).
     let linked = vec![
-        VaryingAttr { index: 0, format: 24, offset: 0 },
-        VaryingAttr { index: 2, format: 56, offset: 16 },
+        VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
+        VaryingAttr { index: 2, format: 56, offset: 16, noperspective: true },
     ];
-    let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1 }];
+    let unwritten = vec![VaryingAttr { index: 0, format: 24, offset: -1, noperspective: false }];
     let pipe = |vertex, fragment| RenderPipeline { vertex, fragment: Some(fragment), targets: targets.clone(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false };
     // Pipeline 15: a MIN blend (a blend shader, PanVK blend_needs_shader) on the BGRA8 target, its fragment compiled with
     // X9NMC_FLAG_BLEND_DESCRIPTORS; the blend shader's code is at 0x1_2000.
@@ -992,6 +992,23 @@ fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
     assert_eq!(le32(&e.upload, off + 512 + 52), 0, "base vertex of a direct draw");
     assert_eq!(le32(&e.upload, off + 512 + 56), 7, "base instance");
     assert_eq!(le32(&e.upload, off + 512 + 60), 0, "not an indexed draw");
+}
+
+#[test]
+fn vertex_fau_uses_the_linked_fragment_shaders_noperspective_slots() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 12).unwrap().1;
+    let mask_at = 512 + 96;
+    pipe.vertex.sh.sysvals.push(SysvalSlot { id: 9, fau_offset: mask_at, size: 4 });
+    pipe.fragment.as_mut().unwrap().varyings = vec![
+        VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
+        VaryingAttr { index: 2, format: 56, offset: 16, noperspective: true },
+        VaryingAttr { index: 31, format: 56, offset: 24, noperspective: true },
+    ];
+    let bytes = batch(&frame(12, clear_pass(), vec![draw_with_sysvals(0)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    assert_eq!(le32(&e.upload, vertex_fau_offset(&e) + mask_at as usize), (1 << 2) | (1 << 31));
 }
 
 #[test]

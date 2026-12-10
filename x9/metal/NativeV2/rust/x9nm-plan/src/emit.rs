@@ -140,7 +140,7 @@ pub struct ComputeShader {
 /// compiler's texture and sampler tables are 1 and 2 (backend_target.hpp), so entry 0 is free.
 pub const ATTRIBUTE_TABLE: u32 = 0;
 
-/// One generic varying a fragment shader reads through an attribute descriptor (PanVK emit_varying_descs).
+/// One generic input of the linked fragment shader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaryingAttr {
     /// Descriptor index: the LD_VAR base, which is the Metal VAR index of the input (the FS layout slot).
@@ -149,6 +149,8 @@ pub struct VaryingAttr {
     pub format: u32,
     /// Byte offset in the vertex stage's generic varying section; -1 when the vertex stage does not write it.
     pub offset: i32,
+    /// The fragment shader requests linear interpolation in screen space.
+    pub noperspective: bool,
 }
 
 /// A vertex or fragment shader as the IDVS registers take it. `sh.spd_va` is the main program (for a vertex
@@ -166,7 +168,7 @@ pub struct GfxShader {
     pub ld_var: bool,
     /// Fragment only: compiled with X9NMC_FLAG_BLEND_DESCRIPTORS; the draw writes the blend FAU words (pipeline::BLEND_*_FAU).
     pub blend_descriptors: bool,
-    /// Fragment only: the generic varyings the shader reads, one attribute descriptor each (LD_VAR shaders).
+    /// Fragment only: linked generic inputs, also used to build LD_VAR descriptors when needed.
     pub varyings: Vec<VaryingAttr>,
 }
 

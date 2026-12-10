@@ -846,7 +846,12 @@ fn fragment_varyings(info: &X9nmShaderInfo) -> Vec<VaryingAttr> {
     info.varyings[..n]
         .iter()
         .filter(|v| v.section == SECTION_GENERIC && v.metal_location < 32)
-        .map(|v| VaryingAttr { index: v.metal_location, format: v.format, offset: v.offset })
+        .map(|v| VaryingAttr {
+            index: v.metal_location,
+            format: v.format,
+            offset: v.offset,
+            noperspective: v.interp == 2, // X9nmVarying.interp
+        })
         .collect()
 }
 
@@ -865,12 +870,13 @@ mod varying_tests {
         info.varyings[0] = varying(0, SECTION_GENERIC, 24, 0);
         info.varyings[1] = varying(u32::MAX, 2, 0, -1); // a special input: not a descriptor
         info.varyings[2] = varying(2, SECTION_GENERIC, 56, 16);
+        info.varyings[2].interp = 2;
         info.varying_count = 3;
         assert_eq!(
             fragment_varyings(&info),
             vec![
-                VaryingAttr { index: 0, format: 24, offset: 0 },
-                VaryingAttr { index: 2, format: 56, offset: 16 },
+                VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
+                VaryingAttr { index: 2, format: 56, offset: 16, noperspective: true },
             ]
         );
     }

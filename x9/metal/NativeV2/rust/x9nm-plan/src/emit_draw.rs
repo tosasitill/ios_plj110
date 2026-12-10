@@ -77,6 +77,7 @@ pub(super) struct DrawVals {
     /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits (PanVK: scale = (w/2, h/2, far-near), offset = (x+w/2, y+h/2, near)).
     pub vp_scale: [u32; 3],
     pub vp_offset: [u32; 3],
+    pub noperspective_mask: u32,
     /// RT_CONVERSION: colour target i's INTERNAL_CONVERSION word (gallium panfrost_upload_rt_conversion_sysval:
     /// pan_blend_get_internal_desc(format, rt, ..) >> 32, i.e. the packed memory format), 0 for no target.
     pub rt_conv: [u32; 8],
@@ -90,8 +91,7 @@ impl DrawVals {
     }
 }
 
-/// The sysvals a render stage reads as (id, FAU byte offset). The vertex stage reads only the draw sysvals;
-/// anything else (viewport, per-stage data) is refused.
+/// The supported render sysvals as (id, FAU byte offset).
 fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, PlanError> {
     let mut out = Vec::with_capacity(sh.sysvals.len());
     for s in &sh.sysvals {
@@ -411,7 +411,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             let words: Vec<u32> = match id {
                 sysval::VIEWPORT_SCALE => vals.vp_scale.to_vec(),
                 sysval::VIEWPORT_OFFSET => vals.vp_offset.to_vec(),
-                sysval::NOPERSPECTIVE_MASK => vec![0],
+                sysval::NOPERSPECTIVE_MASK => vec![vals.noperspective_mask],
                 sysval::RT_CONVERSION => vals.rt_conv.to_vec(),
                 _ => vec![draw_value(id, vals)],
             };
@@ -638,6 +638,11 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
         let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
+        // PanVK uses the linked fragment shader's generic slot numbers to select which
+        // varyings the vertex shader must compensate for before perspective interpolation.
+        vals.noperspective_mask = fragment.varyings.iter()
+            .filter(|v| v.noperspective && v.index < 32)
+            .fold(0, |mask, v| mask | (1 << v.index));
         let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
         // Blend descriptors: one per colour slot of the pass (null slots are off).
