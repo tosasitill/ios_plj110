@@ -404,8 +404,72 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
     uint32_t _frontRef, _backRef;
     X9nmRasterPayload _raster;
     NSUInteger _tileWidth, _tileHeight;
+    // 529 black-screen diagnostics (first passes of each process): what the pass targets and draws.
+    int _dbg;                    // -1: not sampled
+    uint32_t _dbgDraws, _dbgPrim, _dbgVerts, _dbgLoad, _dbgStore, _dbgW, _dbgH;
+    float _dbgVP[6];
+    uint32_t _dbgSc[4];
+    BOOL _dbgVPSet, _dbgScSet;
+    double _dbgClear[4];
+    NSString *_dbgVS, *_dbgFS;
+    id<MTLTexture> _dbgTex;
 }
 @end
+
+// ---------------------------------------------------------------------------------------------
+// 529 black-screen diagnostics. No NMV2 round has ever shown a frame (not even the boot logo) while the
+// GPU reports no fault. These lines name what each early render pass targets and draws, then read the
+// colour attachment back on the CPU after completion (IOSurface through a read-only lock, which runs the
+// kernel's x9lc acquire), so one round shows whether draws write pixels at all.
+
+static std::atomic<uint32_t> g_dbg_passes{0};
+
+struct X9NMV2DbgSample { uint32_t center, quarter, nonzero, opaque, hash, match; };
+
+static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32_t w, uint32_t h, uint32_t expect) {
+    X9NMV2DbgSample s = {};
+    if (!base || !w || !h || bpr < (size_t)w * 4) return s;
+    auto px = [&](uint32_t x, uint32_t y) { uint32_t v; memcpy(&v, base + (size_t)y * bpr + (size_t)x * 4, 4); return v; };
+    s.center = px(w / 2, h / 2);
+    s.quarter = px(w / 4, h / 4);
+    for (uint32_t y = 0; y < 16; ++y)
+        for (uint32_t x = 0; x < 16; ++x) {
+            uint32_t v = px(x * (w - 1) / 15, y * (h - 1) / 15);
+            if (v & 0x00ffffffu) s.nonzero++;
+            if (v >> 24) s.opaque++;
+            if (v == expect) s.match++;
+            s.hash = (s.hash * 16777619u) ^ v;
+        }
+    return s;
+}
+
+// CPU view of a linear 32-bit colour texture after the GPU wrote it; false: no CPU-readable linear view.
+static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample *out, const char **how) {
+    if (![(id)tex isKindOfClass:[X9NMV2Texture class]]) { *how = "foreign"; return false; }
+    X9NMV2Texture *t = (X9NMV2Texture *)tex;
+    MTLPixelFormat f = t->_format;
+    if (f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
+        f != MTLPixelFormatRGBA8Unorm_sRGB && f != MTLPixelFormatBGR10A2Unorm && f != MTLPixelFormatRGB10A2Unorm) { *how = "format"; return false; }
+    uint32_t w = (uint32_t)t->_width, h = (uint32_t)t->_height;
+    if (t->_iosurface) {
+        IOSurfaceRef surf = t->_iosurface;
+        if (IOSurfaceLock(surf, kIOSurfaceLockReadOnly, NULL) != kIOReturnSuccess) { *how = "lock"; return false; }
+        size_t planes = IOSurfaceGetPlaneCount(surf);
+        const uint8_t *b = (const uint8_t *)(planes ? IOSurfaceGetBaseAddressOfPlane(surf, t->_plane) : IOSurfaceGetBaseAddress(surf));
+        size_t bpr = planes ? IOSurfaceGetBytesPerRowOfPlane(surf, t->_plane) : IOSurfaceGetBytesPerRow(surf);
+        *out = x9nmv2_dbg_sample(b, bpr, w, h, expect);
+        IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
+        *how = "iosurface";
+        return true;
+    }
+    if (t->_buffer) {
+        *out = x9nmv2_dbg_sample((const uint8_t *)t->_buffer.contents + t->_bufferOffset, t->_bufferBytesPerRow, w, h, expect);
+        *how = "buffer";
+        return true;
+    }
+    *how = t->_layout == X9NM_IMAGE_LAYOUT_LINEAR ? "linear-no-cpu" : "tiled";
+    return false;
+}
 
 // `plane` names the view a depth or stencil slot takes of a combined Depth32Float_Stencil8 texture: the Z32 plane
 // (Depth32Float) for the depth slot, the S8 plane (Stencil8) for the stencil slot. Mali has no combined format, so the
@@ -436,6 +500,7 @@ static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDes
 extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDescriptor *d) {
     X9NMV2RenderEncoder *e = [[X9NMV2RenderEncoder alloc] initWithCommandBuffer:cb];
     if (!e) return nil;
+    e->_dbg = -1;
     e->_fenceStages = X9NM_STAGE_MASK_VERTEX | X9NM_STAGE_MASK_FRAGMENT;
     e->_raster.cull_mode = MTLCullModeNone;
     e->_raster.front_winding = MTLWindingClockwise;
@@ -496,11 +561,56 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         e->_passValid = YES;
     }
     e->_r->flags |= X9NM_BATCH_FLAGS_NEEDS_TILER | X9NM_BATCH_FLAGS_NEEDS_FRAGMENT;
+    uint32_t n = g_dbg_passes++;
+    if (n < 24 || n == 64 || n == 128 || n == 256 || n == 512) {
+        e->_dbg = (int)n;
+        MTLRenderPassColorAttachmentDescriptor *a0 = d.colorAttachments[0];
+        e->_dbgTex = a0.texture;
+        e->_dbgLoad = (uint32_t)a0.loadAction;
+        e->_dbgStore = (uint32_t)a0.storeAction;
+        e->_dbgClear[0] = a0.clearColor.red; e->_dbgClear[1] = a0.clearColor.green;
+        e->_dbgClear[2] = a0.clearColor.blue; e->_dbgClear[3] = a0.clearColor.alpha;
+        e->_dbgW = p.width; e->_dbgH = p.height;
+    }
     return e;
 }
 
 @implementation X9NMV2RenderEncoder
-- (void)endPass { [self push:X9NM_OPCODE_END_RENDER_PASS payload:NULL bytes:0]; }
+- (void)endPass {
+    [self push:X9NM_OPCODE_END_RENDER_PASS payload:NULL bytes:0];
+    if (_dbg < 0) return;
+    id<MTLTexture> tex = _dbgTex;
+    X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
+    x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
+               "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
+               _dbg, (void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
+               tex ? (unsigned long)tex.pixelFormat : 0ul, t && t->_iosurface ? IOSurfaceGetID(t->_iosurface) : 0u,
+               t ? t->_layout : 0u, t ? (unsigned long long)t->_gpuVA : 0ull, _dbgW, _dbgH, _dbgLoad, _dbgStore,
+               _dbgClear[0], _dbgClear[1], _dbgClear[2], _dbgClear[3], _dbgDraws, _dbgPrim, _dbgVerts,
+               _dbgVS ? _dbgVS.UTF8String : "-", _dbgFS ? _dbgFS.UTF8String : "-",
+               _dbgVPSet ? "" : "unset:", _dbgVP[0], _dbgVP[1], _dbgVP[2], _dbgVP[3], _dbgVP[4], _dbgVP[5],
+               _dbgScSet ? "" : "unset:", _dbgSc[0], _dbgSc[1], _dbgSc[2], _dbgSc[3]);
+    if (!tex) return;
+    int idx = _dbg;
+    [_cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        X9NMV2DbgSample smp = {};
+        const char *how = "?";
+        bool ok = x9nmv2_dbg_read(tex, 0, &smp, &how);
+        x9nmv2_log("DBG pass#%d readback status=%ld err=%s via=%s ok=%d center=%08x quarter=%08x nonzero=%u/256 opaque=%u hash=%08x",
+                   idx, (long)b.status, b.error ? b.error.localizedDescription.UTF8String : "-", how, ok ? 1 : 0,
+                   smp.center, smp.quarter, smp.nonzero, smp.opaque, smp.hash);
+    }];
+}
+- (void)dbgDraw:(uint32_t)prim count:(uint32_t)count {
+    if (_dbg < 0) return;
+    if (!_dbgDraws) {
+        _dbgPrim = prim;
+        _dbgVerts = count;
+        _dbgVS = _pipeline && _pipeline->_vs ? _pipeline->_vs->_name : nil;
+        _dbgFS = _pipeline && _pipeline->_fs ? _pipeline->_fs->_name : nil;
+    }
+    _dbgDraws++;
+}
 - (X9nmRenderPassPayload *)pass {
     if (!_passValid || _ended) return NULL;
     return (X9nmRenderPassPayload *)(_r->rec.payload + _passOffset);   // re-derived: the arena may have moved
@@ -537,6 +647,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.viewport[2] = (float)v[0].width; p.viewport[3] = (float)v[0].height;
     p.viewport[4] = (float)v[0].znear; p.viewport[5] = (float)v[0].zfar;
     p.flags = 1;
+    if (_dbg >= 0 && !_dbgVPSet) { memcpy(_dbgVP, p.viewport, sizeof _dbgVP); _dbgVPSet = YES; }
     [self push:X9NM_OPCODE_SET_VIEWPORT_SCISSOR payload:&p bytes:sizeof p];
 }
 - (void)setScissorRect:(MTLScissorRect)r { [self setScissorRects:&r count:1]; }
@@ -547,6 +658,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.scissor[0] = (uint32_t)r[0].x; p.scissor[1] = (uint32_t)r[0].y;
     p.scissor[2] = (uint32_t)r[0].width; p.scissor[3] = (uint32_t)r[0].height;
     p.flags = 2;
+    if (_dbg >= 0 && !_dbgScSet) { memcpy(_dbgSc, p.scissor, sizeof _dbgSc); _dbgScSet = YES; }
     [self push:X9NM_OPCODE_SET_VIEWPORT_SCISSOR payload:&p bytes:sizeof p];
 }
 - (void)setFrontFacingWinding:(MTLWinding)w { _raster.front_winding = (uint32_t)w; [self pushRaster]; }
@@ -647,6 +759,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     memset(&p, 0, sizeof p);
     p.primitive = (uint32_t)t; p.vertex_start = (uint32_t)s; p.vertex_count = (uint32_t)c;
     p.instance_count = (uint32_t)n; p.base_instance = (uint32_t)b;
+    [self dbgDraw:(uint32_t)t count:(uint32_t)c];
     [self push:X9NM_OPCODE_DRAW payload:&p bytes:sizeof p];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n {
@@ -665,6 +778,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.index_buffer = [self use:ib access:X9NM_ACCESS_READ];
     p.index_offset = o; p.index_count = (uint32_t)c; p.instance_count = (uint32_t)n;
     p.base_vertex = (int32_t)bv; p.base_instance = (uint32_t)bi;
+    [self dbgDraw:(uint32_t)t count:(uint32_t)c];
     [self push:X9NM_OPCODE_DRAW_INDEXED payload:&p bytes:sizeof p];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)ib
@@ -1100,4 +1214,104 @@ extern "C" bool x9nmv2_cb_resolve_to_scanout(X9NMV2CommandBuffer *cb, id<MTLText
     [e push:X9NM_OPCODE_BLIT_COPY_TEXTURE payload:&p bytes:sizeof p];
     [e endEncoding];
     return true;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// 529 draw self-test (backboardd, once after publish). Five tiny passes into 64x64 BGRA8 targets, each read back
+// on the CPU: clear only, a full-screen triangle with constant colour, the same with vertex/fragment setBytes
+// (FAU/buffer path), the triangle into an IOSurface texture (CA's target kind), and into a plain texture copied to
+// a buffer by a blit. Expected values: red clear 0xffff0000, green 0xff00ff00, blue 0xff0000ff (BGRA in memory).
+
+static NSString *const kX9DbgShaders =
+    @"#include <metal_stdlib>\nusing namespace metal;\n"
+     "struct V { float4 p [[position]]; };\n"
+     "vertex V st_vs(uint vid [[vertex_id]]) { float2 q[3] = { float2(-1.0, -1.0), float2(3.0, -1.0), float2(-1.0, 3.0) }; V o; o.p = float4(q[vid], 0.0, 1.0); return o; }\n"
+     "vertex V st_vsb(uint vid [[vertex_id]], const device float2 *q [[buffer(0)]]) { V o; o.p = float4(q[vid], 0.0, 1.0); return o; }\n"
+     "fragment float4 st_fs() { return float4(0.0, 1.0, 0.0, 1.0); }\n"
+     "fragment float4 st_fsb(constant float4 &c [[buffer(0)]]) { return c; }\n";
+
+static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *name, id<MTLTexture> target,
+                                    id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect) {
+    if (!target) { x9nmv2_log("DBG selftest %s: no target texture", name); return; }
+    id<MTLCommandBuffer> cb = [q commandBuffer];
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+    id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+    if (pso) {
+        [e setRenderPipelineState:pso];
+        if (bytes) {
+            const float tri[6] = {-1, -1, 3, -1, -1, 3};
+            const float blue[4] = {0, 0, 1, 1};
+            [e setVertexBytes:tri length:sizeof tri atIndex:0];
+            [e setFragmentBytes:blue length:sizeof blue atIndex:0];
+        }
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
+    [e endEncoding];
+    if (blitTo) {
+        id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+        [bl copyFromTexture:target sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(64, 64, 1)
+                   toBuffer:blitTo destinationOffset:0 destinationBytesPerRow:256 destinationBytesPerImage:256 * 64];
+        [bl endEncoding];
+    }
+    [cb commit];
+    [cb waitUntilCompleted];
+    X9NMV2DbgSample s = {};
+    const char *how = "blit-buffer";
+    bool ok = true;
+    if (blitTo) s = x9nmv2_dbg_sample((const uint8_t *)blitTo.contents, 256, 64, 64, expect);
+    else ok = x9nmv2_dbg_read(target, expect, &s, &how);
+    x9nmv2_log("DBG selftest %s %s status=%ld err=%s via=%s ok=%d expect=%08x match=%u/256 center=%08x quarter=%08x nonzero=%u opaque=%u",
+               name, ok && s.match == 256 ? "PASS" : "FAIL", (long)cb.status, cb.error ? cb.error.localizedDescription.UTF8String : "-",
+               how, ok ? 1 : 0, expect, s.match, s.center, s.quarter, s.nonzero, s.opaque);
+}
+
+extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
+    NSError *err = nil;
+    id<MTLLibrary> lib = [dev newLibraryWithSource:kX9DbgShaders options:nil error:&err];
+    if (!lib) { x9nmv2_log("DBG selftest: library failed: %s", err.localizedDescription.UTF8String); }
+    id<MTLRenderPipelineState> pso = nil, psoB = nil;
+    if (lib) {
+        MTLRenderPipelineDescriptor *pd = [MTLRenderPipelineDescriptor new];
+        pd.vertexFunction = [lib newFunctionWithName:@"st_vs"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"st_fs"];
+        pd.colorAttachments[0].pixelFormat = MTLPixelFormatBGRA8Unorm;
+        pso = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!pso) x9nmv2_log("DBG selftest: pipeline st_vs/st_fs failed: %s", err.localizedDescription.UTF8String);
+        pd.vertexFunction = [lib newFunctionWithName:@"st_vsb"];
+        pd.fragmentFunction = [lib newFunctionWithName:@"st_fsb"];
+        psoB = [dev newRenderPipelineStateWithDescriptor:pd error:&err];
+        if (!psoB) x9nmv2_log("DBG selftest: pipeline st_vsb/st_fsb failed: %s", err.localizedDescription.UTF8String);
+    }
+    id<MTLCommandQueue> q = [dev newCommandQueue];
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:64 height:64 mipmapped:NO];
+    td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModeShared;
+    auto bufTex = [&]() -> id<MTLTexture> {
+        id<MTLBuffer> b = [dev newBufferWithLength:256 * 64 options:MTLResourceStorageModeShared];
+        memset(b.contents, 0x5a, 256 * 64);
+        return [b newTextureWithDescriptor:td offset:0 bytesPerRow:256];
+    };
+    x9nmv2_dbg_selftest_one(dev, q, "clear", bufTex(), nil, false, nil, 0xffff0000u);
+    if (pso) x9nmv2_dbg_selftest_one(dev, q, "draw", bufTex(), pso, false, nil, 0xff00ff00u);
+    if (psoB) x9nmv2_dbg_selftest_one(dev, q, "draw-bytes", bufTex(), psoB, true, nil, 0xff0000ffu);
+    if (pso) {
+        NSDictionary *props = @{(id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64, (id)kIOSurfaceBytesPerElement: @4,
+                                (id)kIOSurfaceBytesPerRow: @256, (id)kIOSurfacePixelFormat: @((uint32_t)'BGRA')};
+        IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)props);
+        id<MTLTexture> st = surf ? [dev newTextureWithDescriptor:td iosurface:surf plane:0] : nil;
+        if (!surf) x9nmv2_log("DBG selftest: IOSurfaceCreate failed");
+        x9nmv2_dbg_selftest_one(dev, q, "draw-iosurface", st, pso, false, nil, 0xff00ff00u);
+        if (surf) CFRelease(surf);
+        MTLTextureDescriptor *pd2 = [td copy];
+        pd2.storageMode = MTLStorageModePrivate;
+        id<MTLTexture> priv = [dev newTextureWithDescriptor:pd2];
+        id<MTLBuffer> out = [dev newBufferWithLength:256 * 64 options:MTLResourceStorageModeShared];
+        memset(out.contents, 0x5a, 256 * 64);
+        x9nmv2_dbg_selftest_one(dev, q, "draw-private-blit", priv, pso, false, out, 0xff00ff00u);
+    }
 }

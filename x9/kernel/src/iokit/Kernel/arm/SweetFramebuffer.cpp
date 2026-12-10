@@ -2729,6 +2729,16 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			.width = s->width, .height = s->height, .bytes_per_row = s->bytesPerRow,
 		};
 		x9_display::Format fmt = blend_enabled ? x9_display::format(s->pixelFormat) : x9_display::FormatBGRA;
+		/* 529: no NMV2 frame has ever been visible. Sample the source surface as the CPU sees it after
+		 * the x9lc acquire, for the frames the FILL line logs (no x9vf needed). */
+		if ((x9_fb_present_seq + 1 <= 12 || (x9_fb_present_seq + 1) % (fTickHz * 2) == 0) && src != 0 &&
+		    s->bytesPerElement == 4 && s->bytesPerRow >= s->width * 4 &&
+		    (uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height <= surface.memory_length) {
+			struct x9_fb_sample z = x9_fb_sample_grid((const uint8_t *)(src + s->offset), s->width, s->height, s->bytesPerRow, 32);
+			IOLog("X9 FILL source: seq=%llu layer=%u id=%u %ux%u bpr=%u fmt=%08x sample=%u nonblack=%u opaque=%u checksum=%08x src=(%d,%d %dx%d) dst=(%d,%d %dx%d)\n",
+			    x9_fb_present_seq + 1, layer, id, s->width, s->height, s->bytesPerRow, s->pixelFormat, z.samples, z.nonblack, z.opaque, z.checksum,
+			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh, (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh);
+		}
 		bool ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
 		    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh,
 		    (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh, fmt, !first && blend_enabled);
@@ -2743,12 +2753,12 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	/* WC stores must finish before the existing LK fresh-TE submit. */
 	__asm__ volatile("dsb sy" ::: "memory");
 	x9QueuePresent(slot);
-	if (x9_fb_present_seq <= 8 || x9_fb_present_seq % (fTickHz * 2) == 0) {
+	if (x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0) {
 		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=1242x2760 physical=1256x2760\n",
 		    x9_fb_present_seq, drawn, refused, slot);
-		if (x9_diag_logging()) {
-			struct x9_fb_sample z = x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 64);
-			IOLog("X9 FILL canvas: sample=%u nonblack=%u checksum=%08x\n", z.samples, z.nonblack, z.checksum);
+		{   /* 529: unconditional (was x9vf only) */
+			struct x9_fb_sample z = x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
+			IOLog("X9 FILL canvas: sample=%u nonblack=%u opaque=%u checksum=%08x\n", z.samples, z.nonblack, z.opaque, z.checksum);
 		}
 	}
 }

@@ -20,6 +20,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
 #include <string>
@@ -27,6 +28,7 @@
 // MTLCommandBufferErrorDeviceRemoved (11) is marked unavailable in the iOS SDK; use the raw value.
 #define X9NMV2_CB_ERR_DEVICE_REMOVED ((MTLCommandBufferError)11)
 extern "C" bool x9nmv2_selftest(id<MTLDevice> device);
+extern "C" void x9nmv2_selftest_draw(id<MTLDevice> device);
 
 
 // ---------------------------------------------------------------------------------------------
@@ -952,7 +954,11 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     x9nmv2_resources_attach(obj);
     x9nmv2_compiler_attach(obj); // OE: X9nmCompiler + X9nmCache, meta-shader provider
     device = obj;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ x9nmv2_selftest((id<MTLDevice>)obj); });
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        x9nmv2_selftest((id<MTLDevice>)obj);
+        // 529: draw self-test once, in backboardd only (it compiles MSL through MTLCompiler).
+        if (!strcmp(getprogname(), "backboardd")) x9nmv2_selftest_draw((id<MTLDevice>)obj);
+    });
     x9nmv2_log("device published gpu_id=0x%llx cores=%u kernel_abi=%u x9nm_abi=%u fence_timeout_ms=%llu",
                (unsigned long long)st->_info.gpu_id, st->_info.shader_cores, st->_info.kernel_abi,
                st->_info.abi_version, (unsigned long long)st->_info.fence_wait_timeout_ms);
