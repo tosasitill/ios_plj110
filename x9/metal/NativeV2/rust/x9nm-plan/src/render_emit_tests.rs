@@ -83,6 +83,7 @@ fn render_shader(spd_va: u64, textures: u32, samplers: u32) -> ComputeShader {
         texture_count: textures,
         sampler_table: 3,
         sampler_count: samplers,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }
@@ -178,6 +179,7 @@ fn compute_shader() -> ComputeShader {
         texture_count: 0,
         sampler_table: 3,
         sampler_count: 0,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }
@@ -992,6 +994,30 @@ fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
     assert_eq!(le32(&e.upload, off + 512 + 52), 0, "base vertex of a direct draw");
     assert_eq!(le32(&e.upload, off + 512 + 56), 7, "base instance");
     assert_eq!(le32(&e.upload, off + 512 + 60), 0, "not an indexed draw");
+}
+
+#[test]
+fn fragment_sampler_table_keeps_inline_runtime_and_dummy_slots_distinct() {
+    let mut resolver = Mock::new();
+    let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1;
+    let sh = &mut pipe.fragment.as_mut().unwrap().sh;
+    let inline = [0xa5; DESC_BYTES];
+    sh.inline_samplers.push((18, inline));
+    sh.sampler_count = 19;
+    let sampler_table = sh.sampler_table;
+    let runtime = resolver.sampler(40).unwrap();
+    let dummy = resolver.dummy_sampler().unwrap();
+    let bytes = batch(&frame(5, clear_pass(), vec![direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut resolver, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let srt = reg64(e.stream.words(), idvs_sr::FRAGMENT_SRT).unwrap() & !0x3f;
+    let entry = (srt - e.upload_base) as usize + sampler_table as usize * 16;
+    let table = ((le64(&e.upload, entry) & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+    let sampler = |slot: usize| &e.upload[table + slot * DESC_BYTES..][..DESC_BYTES];
+    assert_eq!(sampler(0), runtime);
+    assert_eq!(sampler(17), [0; DESC_BYTES]);
+    assert_eq!(sampler(18), inline);
+    assert_eq!(sampler(DUMMY_SAMPLER_ENTRY as usize), dummy);
 }
 
 #[test]

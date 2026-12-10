@@ -260,6 +260,14 @@ typedef struct X9nmShaderInfo {
 
 /* Compiles-in binary (copied) into a GPU-executable BO; out = shader handle. */
 int32_t x9nm_shader_create(const X9nmDevice *dev, const uint8_t *binary, uint64_t size, const X9nmShaderInfo *info, uint64_t *out);
+typedef struct X9nmInlineSamplerDesc {
+    uint32_t index, address_s, address_t, address_r;
+    uint32_t mag_filter, min_filter, mip_filter, unnormalized_coords;
+    uint32_t compare_func, max_anisotropy, border_color;
+    float lod_min, lod_max;
+} X9nmInlineSamplerDesc;
+int32_t x9nm_shader_create_with_inline_samplers(const X9nmDevice *dev, const uint8_t *binary, uint64_t size, const X9nmShaderInfo *info,
+                                               const X9nmInlineSamplerDesc *samplers, uint32_t sampler_count, uint64_t *out);
 void    x9nm_shader_destroy(const X9nmDevice *dev, uint64_t shader); /* deferred until no pipeline or pending commit uses it */
 /* Startup self-test: exchange two identical fragment programs' binary addresses (swap=1), or restore (swap=0). */
 int32_t x9nm_debug_fragment_pc_swap(const X9nmDevice *dev, uint64_t shader_a, uint64_t shader_b, uint32_t swap);

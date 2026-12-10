@@ -37,6 +37,7 @@ fn shader(local: [u32; 3]) -> ComputeShader {
         texture_count: 0,
         sampler_table: 3,
         sampler_count: 0,
+        inline_samplers: Vec::new(),
         image_write_entry: 1,
     }
 }

@@ -43,6 +43,7 @@ struct ShaderEntry {
     info: X9nmShaderInfo,
     #[cfg_attr(not(test), allow(dead_code))]
     fau_consts: Vec<u32>,
+    inline_samplers: Vec<(u32, [u8; x9nm_plan::desc::DESC_BYTES])>,
     /// SHADER_PROGRAM descriptors: role and GPU address.
     #[cfg_attr(not(test), allow(dead_code))]
     programs: Vec<(ProgramRole, u64)>,
@@ -314,14 +315,30 @@ impl Device {
 
     /// Creates a shader from a compiled binary: copies it and its SHADER_PROGRAM descriptors into a
     /// GPU-executable BO and keeps a copy of the info and the FAU constants.
-    pub fn shader_create(&self, binary: &[u8], info: &X9nmShaderInfo) -> Result<u64> {
+    pub fn shader_create(
+        &self, binary: &[u8], info: &X9nmShaderInfo, inline_samplers: &[crate::X9nmInlineSamplerDesc],
+    ) -> Result<u64> {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
         self.pipes_reap(&mut g);
-        self.shader_create_locked(&mut g, binary, info)
+        let mut packed = Vec::with_capacity(inline_samplers.len());
+        for sampler in inline_samplers {
+            let slot = sampler.index;
+            if !(emit::SAMPLER_SLOTS..emit::DUMMY_SAMPLER_ENTRY).contains(&slot)
+                || slot >= info.sampler_count
+                || packed.iter().any(|(i, _)| *i == slot)
+            {
+                return Err(Error::new(ERR_INVALID_ARG, "invalid or duplicate inline sampler slot"));
+            }
+            packed.push((slot, sampler.pack()?));
+        }
+        self.shader_create_locked(&mut g, binary, info, packed)
     }
 
-    fn shader_create_locked(&self, g: &mut Inner, binary: &[u8], info: &X9nmShaderInfo) -> Result<u64> {
+    fn shader_create_locked(
+        &self, g: &mut Inner, binary: &[u8], info: &X9nmShaderInfo,
+        inline_samplers: Vec<(u32, [u8; x9nm_plan::desc::DESC_BYTES])>,
+    ) -> Result<u64> {
         let size = binary.len() as u64;
         if size == 0 || size > SHADER_MAX_BYTES {
             return Err(Error::new(ERR_INVALID_ARG, "shader binary size"));
@@ -373,6 +390,7 @@ impl Device {
                 stage: info.stage,
                 info: X9nmShaderInfo { fau_consts: core::ptr::null(), ..*info },
                 fau_consts,
+                inline_samplers,
                 programs,
                 refs: 0,
                 destroyed: false,
@@ -656,7 +674,7 @@ impl Device {
         }
         // SAFETY: the provider reports blob.size bytes at blob.binary, valid until release.
         let bin = unsafe { core::slice::from_raw_parts(blob.binary, blob.size as usize) };
-        let made = self.shader_create_locked(g, bin, &blob.info);
+        let made = self.shader_create_locked(g, bin, &blob.info, Vec::new());
         // SAFETY: as above; release runs once the shader has copied the binary.
         unsafe { release(ctx, &mut blob) };
         made
@@ -718,6 +736,7 @@ impl Device {
             texture_count: info.texture_count,
             sampler_table: info.sampler_table,
             sampler_count: info.sampler_count,
+            inline_samplers: s.inline_samplers.clone(),
             image_write_entry: META_WRITE_ENTRY,
         }
     }
@@ -853,6 +872,45 @@ fn fragment_varyings(info: &X9nmShaderInfo) -> Vec<VaryingAttr> {
             noperspective: v.interp == 2, // X9nmVarying.interp
         })
         .collect()
+}
+
+#[cfg(test)]
+mod inline_sampler_tests {
+    use super::*;
+    use crate::{x9nm_device_close, x9nm_shader_create_with_inline_samplers, X9nmInlineSamplerDesc};
+    use x9nm_plan::desc::{self, mtl};
+
+    #[test]
+    fn shader_creation_copies_and_packs_compiler_inline_samplers() {
+        let (_, dev) = crate::tests::open(crate::tests::Mock::default());
+        let binary = [0u8; 128];
+        let info = X9nmShaderInfo { stage: pipeline::stage::FRAGMENT, work_reg_count: 16, sampler_count: 19, ..Default::default() };
+        let mut handle = 0;
+        {
+            let src = X9nmInlineSamplerDesc {
+                index: 18, address_s: 2, address_t: 1, address_r: 0,
+                mag_filter: 1, min_filter: 0, mip_filter: 0, unnormalized_coords: 0,
+                compare_func: 8, max_anisotropy: 1, border_color: 1, lod_min: 0.0, lod_max: f32::INFINITY,
+            };
+            let rc = unsafe {
+                x9nm_shader_create_with_inline_samplers(dev, binary.as_ptr(), binary.len() as u64, &info, &src, 1, &mut handle)
+            };
+            assert_eq!(rc, crate::OK);
+        }
+        let expected = desc::sampler(&desc::SamplerDesc {
+            address_s: mtl::ADDRESS_REPEAT, address_t: mtl::ADDRESS_CLAMP_TO_EDGE, address_r: mtl::ADDRESS_CLAMP_TO_BORDER_COLOR,
+            mag_filter: mtl::FILTER_LINEAR, min_filter: mtl::FILTER_NEAREST, mip_filter: mtl::MIP_NOT_MIPMAPPED,
+            normalized: true, compare: mtl::COMPARE_ALWAYS, max_anisotropy: 1, border_color: mtl::BORDER_OPAQUE_BLACK,
+            lod_average: false, lod_min: 0.0, lod_max: f32::MAX,
+        }).unwrap();
+        {
+            let dev_ref = unsafe { &*dev };
+            let g = dev_ref.0.inner.lock().unwrap();
+            let sh = Device::shader_view(&g.pipes.shaders[&handle], 0);
+            assert_eq!(sh.inline_samplers, vec![(18, expected)]);
+        }
+        unsafe { x9nm_device_close(dev) };
+    }
 }
 
 #[cfg(test)]

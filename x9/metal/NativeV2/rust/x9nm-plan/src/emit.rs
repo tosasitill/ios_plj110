@@ -131,6 +131,8 @@ pub struct ComputeShader {
     pub texture_count: u32,
     pub sampler_table: u32,
     pub sampler_count: u32,
+    /// Packed constexpr descriptors at compiler-assigned sampler slots.
+    pub inline_samplers: Vec<(u32, [u8; DESC_BYTES])>,
     /// Resource table entry the meta shaders read write-images from (contract section 4: binding 1).
     pub image_write_entry: u32,
 }
@@ -1395,6 +1397,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if sh.sampler_count > 0 {
             let mut s = vec![0u8; (SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES];
             fill_entries(&mut s, &smp, "sampler entry")?;
+            fill_entries(&mut s, &sh.inline_samplers, "inline sampler entry")?;
             let dummy = self.r.dummy_sampler()?;
             s[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
             let va = self.up.put(&s, 64)?;

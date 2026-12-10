@@ -1172,16 +1172,80 @@ pub struct X9nmMetaOps {
 }
 const _: () = assert!(core::mem::size_of::<X9nmMetaOps>() == 48);
 
+/// Decoded AIR constexpr sampler state (the address modes use AIR's enumeration).
+#[repr(C)]
+pub struct X9nmInlineSamplerDesc {
+    pub index: u32,
+    pub address_s: u32,
+    pub address_t: u32,
+    pub address_r: u32,
+    pub mag_filter: u32,
+    pub min_filter: u32,
+    pub mip_filter: u32,
+    pub unnormalized_coords: u32,
+    pub compare_func: u32,
+    pub max_anisotropy: u32,
+    pub border_color: u32,
+    pub lod_min: f32,
+    pub lod_max: f32,
+}
+const _: () = assert!(core::mem::size_of::<X9nmInlineSamplerDesc>() == 52);
+
+impl X9nmInlineSamplerDesc {
+    fn pack(&self) -> Result<[u8; plan_desc::DESC_BYTES]> {
+        use plan_desc::mtl;
+        let address = |v| match v {
+            0 => Ok(mtl::ADDRESS_CLAMP_TO_BORDER_COLOR),
+            1 => Ok(mtl::ADDRESS_CLAMP_TO_EDGE),
+            2 => Ok(mtl::ADDRESS_REPEAT),
+            3 => Ok(mtl::ADDRESS_MIRROR_REPEAT),
+            _ => Err(Error::new(ERR_INVALID_ARG, "AIR inline sampler address mode")),
+        };
+        let d = plan_desc::SamplerDesc {
+            min_filter: self.min_filter,
+            mag_filter: self.mag_filter,
+            mip_filter: self.mip_filter,
+            address_s: address(self.address_s)?,
+            address_t: address(self.address_t)?,
+            address_r: address(self.address_r)?,
+            border_color: self.border_color,
+            compare: if self.compare_func == 8 { mtl::COMPARE_ALWAYS } else { self.compare_func },
+            max_anisotropy: self.max_anisotropy,
+            normalized: self.unnormalized_coords == 0,
+            lod_average: false,
+            lod_min: self.lod_min,
+            lod_max: if self.lod_max == f32::INFINITY { f32::MAX } else { self.lod_max },
+        };
+        plan_desc::sampler(&d).map_err(Error::from)
+    }
+}
+
 /// Compiles a shader binary into a GPU-executable BO. out receives the shader handle.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn x9nm_shader_create(dev: *const X9nmDevice, binary: *const u8, size: u64, info: *const X9nmShaderInfo, out: *mut u64) -> i32 {
+    unsafe { x9nm_shader_create_with_inline_samplers(dev, binary, size, info, core::ptr::null(), 0, out) }
+}
+
+/// Like x9nm_shader_create, also copying the compiler's constexpr samplers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_shader_create_with_inline_samplers(
+    dev: *const X9nmDevice, binary: *const u8, size: u64, info: *const X9nmShaderInfo,
+    samplers: *const X9nmInlineSamplerDesc, sampler_count: u32, out: *mut u64,
+) -> i32 {
+    use x9nm_plan::emit::{DUMMY_SAMPLER_ENTRY, SAMPLER_SLOTS};
     guard(|| {
-        if dev.is_null() || binary.is_null() || info.is_null() || out.is_null() || size == 0 || size > device::SHADER_MAX_BYTES {
+        if dev.is_null() || binary.is_null() || info.is_null() || out.is_null() || size == 0 || size > device::SHADER_MAX_BYTES
+            || sampler_count > DUMMY_SAMPLER_ENTRY - SAMPLER_SLOTS
+            || (sampler_count != 0 && samplers.is_null())
+        {
             return ERR_INVALID_ARG;
         }
         let bytes = unsafe { core::slice::from_raw_parts(binary, size as usize) };
         let info = unsafe { &*info };
-        with_dev(dev, out, |d| d.shader_create(bytes, info))
+        let samplers = if sampler_count == 0 { &[] } else {
+            unsafe { core::slice::from_raw_parts(samplers, sampler_count as usize) }
+        };
+        with_dev(dev, out, |d| d.shader_create(bytes, info, samplers))
     })
 }
 
