@@ -973,6 +973,49 @@ impl Device {
             }
             None => out.push(format!("DG sub={id} tiler=0x{tiler:x} not in the upload window")),
         }
+        // 533: the GPU's view (CS loads before RUN_IDVS2, see emit_draw) against the CPU-written bytes.
+        if let Some(d) = g.recent.iter().find(|d| d.id == id) {
+            let mut dbg = 0u64;
+            let mut fau = 0u64;
+            let mut spd = 0u64;
+            for (_, _, ws) in &d.streams {
+                for w in ws {
+                    let (op, reg, v) = (w >> 56, (w >> 48) & 0xff, w & 0xffff_ffff_ffff);
+                    if op == 1 && reg == 86 && dbg == 0 {
+                        dbg = v;
+                    }
+                    // VERTEX_FAU carries the word count in bits 56..63, so it is written as two MOVE32s.
+                    if op == 2 && reg == 8 && fau == 0 {
+                        fau = v & 0xffff_ffff;
+                    }
+                    if op == 2 && reg == 9 && fau >> 32 == 0 && fau != 0 {
+                        fau |= (v & 0xff_ffff) << 32;
+                    }
+                    if op == 1 && reg == 16 && spd == 0 {
+                        spd = v;
+                    }
+                }
+            }
+            if dbg != 0 {
+                if let Some(gv) = self.upload_read(g, dbg, 192) {
+                    let cmp = |name: &str, gpu: &[u8], cpu: Option<Vec<u8>>| -> String {
+                        match cpu {
+                            Some(c) if c.as_slice() == gpu => format!("DG sub={id} gpu-view {name} SAME {}", hex(gpu)),
+                            Some(c) => format!("DG sub={id} gpu-view {name} DIFF gpu={} cpu={}", hex(gpu), hex(&c)),
+                            None => format!("DG sub={id} gpu-view {name} gpu={} cpu=?", hex(gpu)),
+                        }
+                    };
+                    out.push(cmp("fau72", &gv[0..32], self.upload_read(g, fau + 0x240, 32)));
+                    out.push(format!("DG sub={id} gpu-view tiler {}", hex(&gv[32..64])));
+                    let heap = u64::from_le_bytes(gv[56..64].try_into().unwrap());
+                    out.push(cmp("heapdesc(cpu=after run)", &gv[64..96], self.upload_read(g, heap, 32)));
+                    out.push(cmp("spd", &gv[96..128], Self::pipes_read(g, spd, 32)));
+                    let bin = u64::from_le_bytes(gv[104..112].try_into().unwrap());
+                    out.push(cmp("binary", &gv[128..160], Self::pipes_read(g, bin, 32)));
+                    out.push(cmp("fau0", &gv[160..192], self.upload_read(g, fau, 32)));
+                }
+            }
+        }
         if heap_ctx != 0 {
             match self.upload_read(g, heap_ctx, 64) {
                 Some(h) => out.push(format!("DG sub={id} heapctx=0x{heap_ctx:x} {}", hex(&h))),

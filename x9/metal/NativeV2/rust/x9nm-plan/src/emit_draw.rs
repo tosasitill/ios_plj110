@@ -706,6 +706,50 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if let Some((args_va, indexed)) = indirect {
             emit_indirect_args(cs, args_va, indexed, vs.fau & 0x00ff_ffff_ffff_ffff, &runtime)?;
         }
+        // 533 diagnostics (first 64 draws of the process): the GPU's own view of what this draw reads, stored by
+        // the CS just before RUN_IDVS2 into a 192-byte upload area: vertex FAU u72..u75 (viewport), the tiler
+        // context, its heap descriptor, the vertex SPD, the first 32 bytes of its binary and FAU words 0..7.
+        // The device compares them with the CPU-written bytes after completion ("DG gpu-view"). MOVE48 r86 names
+        // the area for it.
+        {
+            static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+            if cfg!(not(test)) && N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 64 {
+                let dbg = self.up.alloc(192, 64)?;
+                let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
+                let ls = 1u32 << crate::cs::SB_LS;
+                let fau = vs.fau & 0x00ff_ffff_ffff_ffff;
+                let fau_words = (vs.fau >> 56) as u32;
+                cs.move48(84, dbg)?;
+                if fau_words >= 76 {
+                    cs.move48(82, fau)?;
+                    cs.load_multiple(66, 0xff, 82, 0x240)?;
+                    cs.wait(ls)?;
+                    cs.store_multiple(66, 0xff, 84, 0)?;
+                    cs.wait(ls)?;
+                }
+                cs.move48(82, tiler)?;
+                cs.load_multiple(66, 0xff, 82, 0)?;
+                cs.wait(ls)?;
+                cs.store_multiple(66, 0xff, 84, 32)?;
+                cs.load_multiple(74, 0xff, 72, 0)?;
+                cs.wait(ls)?;
+                cs.store_multiple(74, 0xff, 84, 64)?;
+                cs.move48(82, vs.spd)?;
+                cs.load_multiple(66, 0xff, 82, 0)?;
+                cs.wait(ls)?;
+                cs.store_multiple(66, 0xff, 84, 96)?;
+                cs.load_multiple(74, 0xff, 68, 0)?;
+                cs.wait(ls)?;
+                cs.store_multiple(74, 0xff, 84, 128)?;
+                cs.move48(82, fau)?;
+                cs.load_multiple(66, 0xff, 82, 0)?;
+                cs.wait(ls)?;
+                cs.store_multiple(66, 0xff, 84, 160)?;
+                cs.wait(ls)?;
+                cs.move48(86, dbg)?;
+            }
+        }
+        let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
         cs.run_idvs2(0)?;
         if let Some(pd) = self.pass_draw.as_mut() {
             pd.draws += 1;

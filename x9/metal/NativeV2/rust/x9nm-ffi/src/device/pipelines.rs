@@ -124,6 +124,18 @@ impl Device {
         Ok(())
     }
 
+    /// 533 diagnostics: `len` CPU-side bytes at GPU address `va` of a live shader BO (None elsewhere).
+    pub(super) fn pipes_read(g: &Inner, va: u64, len: u64) -> Option<Vec<u8>> {
+        for s in g.pipes.shaders.values() {
+            if va < s.bo.va || va + len > s.bo.va + s.bo.bytes || s.bo.cpu.is_null() {
+                continue;
+            }
+            // SAFETY: [va, va+len) lies inside the BO's CPU mapping (checked above).
+            return Some(unsafe { core::slice::from_raw_parts(s.bo.cpu.add((va - s.bo.va) as usize), len as usize) }.to_vec());
+        }
+        None
+    }
+
     /// Fault triage (519): the shader whose BO holds `va` and the 32-byte SHADER_PROGRAM descriptor there.
     pub(super) fn pipes_dump_spd(g: &Inner, va: u64) -> String {
         for (h, s) in &g.pipes.shaders {
