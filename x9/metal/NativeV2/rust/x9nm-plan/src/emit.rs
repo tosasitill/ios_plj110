@@ -226,6 +226,12 @@ pub trait Resolver {
     fn props(&self) -> ComputeProps;
     /// A block of the capped TLS/WLS scratch pool (align >= 4096). Freed by the device after the batch completes.
     fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError>;
+    /// The device's persistent tiler heap region of `bytes` (PanVK creates one tiler heap per queue and never
+    /// rewrites it): its base, and true the first time it is handed out (still to be initialised by this batch).
+    /// None: the emitter uses a per-batch heap.
+    fn render_heap(&mut self, _bytes: u64) -> Result<Option<(u64, bool)>, PlanError> {
+        Ok(None)
+    }
 }
 
 /// Refuses every query. [`emit`] uses it: a batch that needs a resolver is refused.
@@ -617,6 +623,8 @@ struct Lower<'a, R: Resolver> {
     heap: Option<u64>,
     /// The batch's tiler heap context (zeroed in the upload, bound by HEAP_SET).
     heap_ctx: Option<u64>,
+    /// The heap is the device's persistent one (render_heap), not a per-batch block.
+    persistent_heap: bool,
     /// REQ_RESOURCE(compute) and the scoreboards were emitted.
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
@@ -835,6 +843,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             pass_comp_wait: 0,
             heap: None,
             heap_ctx: None,
+            persistent_heap: false,
         }
     }
 

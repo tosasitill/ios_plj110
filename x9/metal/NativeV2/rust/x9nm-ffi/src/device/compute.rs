@@ -50,6 +50,8 @@ pub(super) struct ScratchWindow {
 pub(super) struct ComputeState {
     upload: Option<UploadWindow>,
     scratch: Option<ScratchWindow>,
+    /// 534: the persistent tiler heap region (offset, va), allocated once from the scratch pool and never freed.
+    render_heap: Option<(u64, u64)>,
 }
 
 /// What a batch holds in the windows until its submission exists.
@@ -177,6 +179,16 @@ impl Resolver for DeviceResolver<'_> {
         self.scratch.push((off, bytes));
         Ok(va)
     }
+
+    fn render_heap(&mut self, bytes: u64) -> std::result::Result<Option<(u64, bool)>, PlanError> {
+        if let Some((_, va)) = self.g.compute.render_heap {
+            return Ok(Some((va, false)));
+        }
+        // Never pushed to self.scratch: it lives as long as the device.
+        let (off, va) = self.dev.scratch_alloc(self.g, bytes, ScratchPool::GRANULE).map_err(plan_err)?;
+        self.g.compute.render_heap = Some((off, va));
+        Ok(Some((va, true)))
+    }
 }
 
 /// Keeps the placeholder-owned chunk and scratch blocks of a batch that is now submitted (id).
@@ -291,6 +303,7 @@ impl Device {
         if let Some(s) = g.compute.scratch.take() {
             self.window_release(g, s.win);
         }
+        g.compute.render_heap = None;
     }
 
     /// Reserves `bytes` of the upload window for one batch, waiting for the oldest submission if needed.

@@ -261,25 +261,47 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let tile = render::select_tile(tib, pin.sample_count, render::TileBudget::X9)?;
         // One heap and geometry area serve every draw pass of the batch. Each pass's vertex/tiler work waits for
         // the previous pass's fragment job (fragment-done counter) before its first draw, so the memory is free.
+        // 534: about half the draws were never binned at random although the GPU read the same inputs (CS readback
+        // matched the CPU bytes): the unbinned ones took 0x80 from the heap top and nothing from the bottom. The heap
+        // context, descriptor and chunk headers were rewritten for every batch at reused addresses, under the GPU's
+        // heap state. PanVK creates them once per queue (panthor tiler heap) and never rewrites them; FINISH_FRAGMENT
+        // returns the chunks. Use the device's persistent region [chunks | geometry | descriptor | context] when it
+        // has one, initialised only by the first batch.
+        let persistent_bytes = dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 128;
+        let mut persistent_fresh = false;
         let heap = match self.heap {
             Some(h) => h,
             None => {
-                let h = self.r.scratch(dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?;
+                let h = match self.r.render_heap(persistent_bytes)? {
+                    Some((h, fresh)) => {
+                        self.persistent_heap = true;
+                        persistent_fresh = fresh;
+                        h
+                    }
+                    None => self.r.scratch(dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?,
+                };
                 self.heap = Some(h);
                 h
             }
         };
+        let persistent = self.persistent_heap;
+        let p_desc = heap + dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES;
         // 513 (r2020): FINISH_TILING faulted DATA_INVALID on the tiler context. PanVK binds a zeroed heap context
         // (HEAP_SET) on the vertex/tiler and fragment queues, and the old General line prelinked zeroed chunk headers.
         let (heap_ctx, fresh_ctx) = match self.heap_ctx {
             Some(c) => (c, false),
+            None if persistent => {
+                self.heap_ctx = Some(p_desc + 64);
+                (p_desc + 64, persistent_fresh)
+            }
             None => {
                 let c = self.up.put(&[0u8; dr::HEAP_CONTEXT_BYTES], 64)?;
                 self.heap_ctx = Some(c);
                 (c, true)
             }
         };
-        let heap_desc = self.up.put(&words_bytes(&dr::tiler_heap(heap, dr::HEAP_CHUNK_BYTES as u32)?), 64)?;
+        let heap_desc_words = dr::tiler_heap(heap, dr::HEAP_CHUNK_BYTES as u32)?;
+        let heap_desc = if persistent { p_desc } else { self.up.put(&words_bytes(&heap_desc_words), 64)? };
         let ctx = dr::tiler_context(&dr::TilerIn {
             heap_desc,
             geometry: heap + dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS,
@@ -325,12 +347,23 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        for i in 0..dr::HEAP_CHUNKS {
-            vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
-            vt.move48(addr, heap + i * dr::HEAP_CHUNK_BYTES)?;
-            vt.store_multiple(zero, 0xffff, addr, 0)?;
+        if !persistent || persistent_fresh {
+            for i in 0..dr::HEAP_CHUNKS {
+                vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
+                vt.move48(addr, heap + i * dr::HEAP_CHUNK_BYTES)?;
+                vt.store_multiple(zero, 0xffff, addr, 0)?;
+            }
+            vt.wait(1 << crate::cs::SB_LS)?;
         }
-        vt.wait(1 << crate::cs::SB_LS)?;
+        if persistent_fresh {
+            // The persistent heap descriptor, written once from the stream like the context.
+            for r in 0..16usize {
+                vt.move32(zero + r as u32, heap_desc_words[r])?;
+            }
+            vt.move48(addr, heap_desc)?;
+            vt.store_multiple(zero, 0xffff, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+        }
         vt.move48(addr, heap_ctx)?;
         vt.heap_set(addr)?;
         // PanVK get_tiler_desc ends with cs_vt_start (HEAP_OPERATION VERTEX_TILER_STARTED, now).
