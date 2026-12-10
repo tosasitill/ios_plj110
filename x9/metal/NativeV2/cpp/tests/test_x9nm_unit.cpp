@@ -4791,6 +4791,111 @@ static bool test_ptrtoint_buffer_is_gpu_address() {
     return true;
 }
 
+// ptrtoint of a Selected pointer (select of two different [[buffer]] bases) is the bcsel of both GPU
+// addresses; the old fallback returned the bare byte offset, relative to whichever base was picked.
+static bool test_ptrtoint_selected_is_gpu_address() {
+    ModBuilder mb;
+    const uint32_t tv = mb.t_void();
+    const uint32_t ti1 = mb.t_int(1);
+    const uint32_t ti32 = mb.t_int(32);
+    const uint32_t ti64 = mb.t_int(64);
+    const uint32_t tp_in = mb.t_ptr(ti32, 1);
+    const uint32_t tp_out = mb.t_ptr(ti64, 1);
+    const uint32_t fn_t = mb.t_fn(tv, {tp_in, tp_in, tp_out, ti32});
+    const uint32_t fidx = mb.add_func("ptrtoint_sel_cs", fn_t, false);
+    const uint32_t c0 = mb.add_const_int(ti32, 0);
+    const uint32_t c1 = mb.add_const_int(ti32, 1);
+
+    mb.begin_func_body(fidx, 1);
+    const auto &args = mb.mod.functions[fidx].arg_value_ids;
+    AirInst cmp{}; cmp.kind = InstKind::Cmp; cmp.type_id = ti1; cmp.opcode = 32; cmp.operands = {args[3], c0};
+    const uint32_t is0 = mb.emit(fidx, 0, cmp);
+    AirInst sel{}; sel.kind = InstKind::Select; sel.type_id = tp_in; sel.operands = {is0, args[0], args[1]};
+    const uint32_t ps = mb.emit(fidx, 0, sel);
+    AirInst g1{}; g1.kind = InstKind::Gep; g1.type_id = tp_in; g1.aux_type_id = ti32; g1.operands = {ps, c1};
+    const uint32_t p1 = mb.emit(fidx, 0, g1);
+    AirInst pi{}; pi.kind = InstKind::Cast; pi.type_id = ti64; pi.opcode = 9; pi.operands = {p1}; // PtrToInt
+    const uint32_t va = mb.emit(fidx, 0, pi);
+    AirInst go{}; go.kind = InstKind::Gep; go.type_id = tp_out; go.aux_type_id = ti64; go.operands = {args[2], args[3]};
+    const uint32_t po = mb.emit(fidx, 0, go);
+    AirInst st{}; st.kind = InstKind::Store; st.type_id = tv; st.operands = {po, va}; st.alignment = 8;
+    mb.emit(fidx, 0, st, false);
+    AirInst ret{}; ret.kind = InstKind::Ret; ret.type_id = tv;
+    mb.emit(fidx, 0, ret, false);
+
+    AirEntryPointMeta ep;
+    ep.stage = AirStage::Compute;
+    ep.func_val_id = mb.mod.functions[fidx].value_id;
+    ep.func_name = "ptrtoint_sel_cs";
+    ep.reqd_workgroup_size[0] = 64; ep.reqd_workgroup_size[1] = 1; ep.reqd_workgroup_size[2] = 1;
+    ep.inputs = {make_buf_arg(0, 0, 1, 0, 4), make_buf_arg(1, 1, 1, 0, 4), make_buf_arg(2, 2, 1, 0, 8),
+                 make_sys_arg(3, AirArgKind::ThreadPosInGrid)};
+
+    LoweringOptions opts;
+    opts.capture_nir = true;
+    LoweringResult res = compile_mali(mb.mod, ep, opts);
+    if (res.status != NM_AIR_OK || res.binary.empty()) {
+        std::fprintf(stderr, "[FAIL] ptrtoint selected compile failed: st=%d err=%s\n", res.status, res.error_detail.c_str());
+        return false;
+    }
+    size_t n = 0;
+    for (size_t at = res.nir_text.find("load_push_constant"); at != std::string::npos;
+         at = res.nir_text.find("load_push_constant", at + 1)) {
+        ++n;
+    }
+    if (n < 2) {
+        std::fprintf(stderr, "[FAIL] ptrtoint of a Selected pointer reads %zu buffer addresses (want 2):\n%s\n", n,
+                     res.nir_text.c_str());
+        return false;
+    }
+    std::printf("[PASS] ptrtoint of a Selected pointer is the GPU address of either base (%zu FAU loads)\n", n);
+    return true;
+}
+
+// Storing a [[buffer]] pointer value into device memory writes its GPU address (was "store of non-SSA").
+static bool test_store_buffer_pointer_value() {
+    ModBuilder mb;
+    const uint32_t tv = mb.t_void();
+    const uint32_t ti32 = mb.t_int(32);
+    const uint32_t tp_in = mb.t_ptr(ti32, 1);
+    const uint32_t tp_out = mb.t_ptr(tp_in, 1);
+    const uint32_t fn_t = mb.t_fn(tv, {tp_in, tp_out, ti32});
+    const uint32_t fidx = mb.add_func("store_bufptr_cs", fn_t, false);
+    const uint32_t c1 = mb.add_const_int(ti32, 1);
+
+    mb.begin_func_body(fidx, 1);
+    const auto &args = mb.mod.functions[fidx].arg_value_ids;
+    AirInst g1{}; g1.kind = InstKind::Gep; g1.type_id = tp_in; g1.aux_type_id = ti32; g1.operands = {args[0], c1};
+    const uint32_t p1 = mb.emit(fidx, 0, g1);
+    AirInst go{}; go.kind = InstKind::Gep; go.type_id = tp_out; go.aux_type_id = tp_in; go.operands = {args[1], args[2]};
+    const uint32_t po = mb.emit(fidx, 0, go);
+    AirInst st{}; st.kind = InstKind::Store; st.type_id = tv; st.operands = {po, p1}; st.alignment = 8;
+    mb.emit(fidx, 0, st, false);
+    AirInst ret{}; ret.kind = InstKind::Ret; ret.type_id = tv;
+    mb.emit(fidx, 0, ret, false);
+
+    AirEntryPointMeta ep;
+    ep.stage = AirStage::Compute;
+    ep.func_val_id = mb.mod.functions[fidx].value_id;
+    ep.func_name = "store_bufptr_cs";
+    ep.reqd_workgroup_size[0] = 64; ep.reqd_workgroup_size[1] = 1; ep.reqd_workgroup_size[2] = 1;
+    ep.inputs = {make_buf_arg(0, 0, 1, 0, 4), make_buf_arg(1, 1, 1, 0, 8), make_sys_arg(2, AirArgKind::ThreadPosInGrid)};
+
+    LoweringOptions opts;
+    opts.capture_nir = true;
+    LoweringResult res = compile_mali(mb.mod, ep, opts);
+    if (res.status != NM_AIR_OK || res.binary.empty()) {
+        std::fprintf(stderr, "[FAIL] store of a buffer pointer value failed: st=%d err=%s\n", res.status, res.error_detail.c_str());
+        return false;
+    }
+    if (res.nir_text.find("load_push_constant") == std::string::npos) {
+        std::fprintf(stderr, "[FAIL] store of a buffer pointer value reads no buffer address:\n%s\n", res.nir_text.c_str());
+        return false;
+    }
+    std::printf("[PASS] store of a buffer pointer value writes its GPU address\n");
+    return true;
+}
+
 bool test_v22_fp16_and_fast_derivatives() {
     // Fragment shader taking half4 input and calling air.dfdx.v4f16, air.fast_dfdy.v4f16,
     // and air.fwidth.v4f16. Verifies FP16 inputs are widened to FP32 around ddx_fine/ddy_fine
@@ -5584,6 +5689,8 @@ int main() {
 
     if (!test_v21_tier2_argbuf_global_addr_no_tier1_hijack()) ++failures;
     if (!test_ptrtoint_buffer_is_gpu_address()) ++failures;
+    if (!test_ptrtoint_selected_is_gpu_address()) ++failures;
+    if (!test_store_buffer_pointer_value()) ++failures;
     if (!test_v22_fp16_and_fast_derivatives()) ++failures;
     if (!test_v23_argbuf_layout_nested_and_imageio()) ++failures;
     if (!test_air_mad_intrinsics()) ++failures;

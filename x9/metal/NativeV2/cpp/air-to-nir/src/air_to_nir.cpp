@@ -1306,6 +1306,31 @@ private:
         return nullptr;
     }
 
+    // The integer value of a pointer: its 64-bit GPU address. GlobalAddr and FAU-addressed buffers have one;
+    // a Selected tree (select/phi over different bases, e.g. CA's absolute gpuAddress vs a [[buffer]]
+    // pointer) is the bcsel of its leaves, each leaf taking the tree's byte_offset like cmp_ptrs_eq does.
+    // A null (Invalid) leaf is address 0 + offset. nullptr when some leaf has no address.
+    nir_def *ptr_gpu_address(const PointerRef &p, int depth = 0) {
+        if (depth > 32) return nullptr;
+        if (p.kind == PtrKind::GlobalAddr) return effective_global_va(p);
+        if (p.kind == PtrKind::Invalid) {
+            nir_def *off = p.byte_offset ? p.byte_offset : nir_imm_int(&b_, 0);
+            return (off->bit_size == 64) ? off : nir_i2i64(&b_, off);
+        }
+        if (p.kind == PtrKind::Selected) {
+            if (!p.sel_cond || !p.sel_true || !p.sel_false) return nullptr;
+            PointerRef t = *p.sel_true, f = *p.sel_false;
+            if (!t.byte_offset) t.byte_offset = p.byte_offset;
+            if (!f.byte_offset) f.byte_offset = p.byte_offset;
+            nir_def *tv = ptr_gpu_address(t, depth + 1);
+            nir_def *fv = ptr_gpu_address(f, depth + 1);
+            if (!tv || !fv) return nullptr;
+            return nir_bcsel(&b_, p.sel_cond, tv, fv);
+        }
+        if (can_materialize_buffer_va(p)) return materialize_buffer_va(p);
+        return nullptr;
+    }
+
     // Texture / sampler handles.  Tier-2 (GlobalAddr) resources carry a 64-bit resource ID read
     // from argument-buffer memory whose low 32 bits are the TEXTURE / SAMPLER table index.
     nir_def *make_tex_bindless_handle(const PointerRef &p) {
@@ -3566,6 +3591,22 @@ private:
                 return true;
             }
         }
+        if (val.is_ptr && val.ptr.kind != PtrKind::GlobalAddr &&
+            (ptr.kind == PtrKind::GlobalAddr || ptr.kind == PtrKind::DeviceBuffer ||
+             ptr.kind == PtrKind::ThreadgroupBuffer)) {
+            // A buffer (or Selected) pointer written to memory is its GPU address, like PtrToInt: whoever
+            // loads it back gets a GlobalAddr pointer. Without this the store fell to "store of non-SSA".
+            if (nir_def *va = ptr_gpu_address(val.ptr)) {
+                AirVal gv = val;
+                gv.ptr = PointerRef{};
+                gv.ptr.kind = PtrKind::GlobalAddr;
+                gv.ptr.global_va = va;
+                gv.ptr.byte_offset = nir_imm_int(&b_, 0);
+                gv.ptr.pointee_tid = val.ptr.pointee_tid;
+                gv.ptr.is_constant_space = val.ptr.is_constant_space;
+                return lower_store(ptr, gv, align);
+            }
+        }
         if (val.is_ptr && val.ptr.kind == PtrKind::GlobalAddr) {
             nir_def *pair = nir_unpack_64_2x32(&b_, effective_global_va(val.ptr));
             if (ptr.kind == PtrKind::GlobalAddr) {
@@ -3799,12 +3840,9 @@ private:
             // GlobalAddr pointer (loaded from memory, IntToPtr) lives in. Returning the bare buffer offset made
             // mixed arithmetic (ptrtoint(global) - ptrtoint(buffer), then GEP off the buffer) add one buffer's
             // address to another's base: read fault at buf[1] + buf[3] in a QuartzCore fragment shader.
-            nir_def *va = nullptr;
-            if (src.ptr.kind == PtrKind::GlobalAddr) {
-                va = effective_global_va(src.ptr);
-            } else if (can_materialize_buffer_va(src.ptr)) {
-                va = materialize_buffer_va(src.ptr);
-            }
+            // A Selected pointer (select/phi of a GlobalAddr and a buffer) needs the same: its bare
+            // byte_offset is relative to whichever base the condition picks.
+            nir_def *va = ptr_gpu_address(src.ptr);
             if (!va) va = src.ptr.byte_offset ? nir_u2u64(&b_, src.ptr.byte_offset) : nir_imm_int64(&b_, 0);
             out.ssa = (dbs == 64) ? va : nir_u2uN(&b_, va, dbs);
             return true;
