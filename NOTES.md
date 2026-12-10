@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **显示帧率瓶颈调研与修复计划**（2026-12-10，离线，未改代码、未构建、未上机）。基于 `fix/mediaserverd-peripherals` `cc5eca5d` 的 `~/548.txt`（6,821,517 B，SHA-256 `8d8f85ff…63f`）：24.915–316.889 s 有 133 个呈现窗口、7,097 次呈现，加权 `copy_avg_us=3,035`，同期 `gpu_defer=4,651` tick；8,875 个渲染 job 加权 `pre_cache=2,651 µs`、`wait=1,729 µs`，292.9 s 后为 5,117 / 2,327 µs。548 的 `x9gt` 关闭且 `pairs=0`，现有数据不能逐帧关联，`gpu_defer` 不能换算成时长或掉帧。桌面 1242×2760 仍由 CPU 合成并经 `x9_fill_expand()` 写入 1256×2760 slot；native scan-out 只有初始化，未出现 `present queued` 或 `flip`。启动测得 TE 8,298 µs、DSI BUSY 7,815 µs，仅约 483 µs 余量，持续场景待测。修复顺序为逐帧观测与 x9gt 分段、以 IOSurface producer/submission fence 替换全局 FIFO 水位、证明后拆 Rust 锁和缓存等待、GPU 消除 CPU 全屏缩放、最后同 backing 直出或 MT6993 RSZ 零拷贝。详见 [显示性能计划](docs/graphics/nmv2-display-performance-plan-20261210.md)。下一步只做 P0 观测候选，需新日志和明确的交互场景，设备操作另行授权。
+
 - **543–548 / r2051–r2056 mediaserverd、基带 DRDI、相册黑图**（2026-12-10，分支 `fix/mediaserverd-peripherals`，未合入 main）。每轮均由用户授权（刷 Android `.local/x9/backups/boot_b-android-20261210.img` → mailbox → 刷 iOS `x9/out/apfs-mediaserverd-r<N>/boot.img`），日志 `~/543.txt`–`~/548.txt`。
   - `c906c315`/`a8fc4402`：AIR 内联采样器（bicubic→linear、compare 枚举、clamp_to_border）、无副作用空计算着色器发 NOP.end；基带按 LK `md1_chk` 选择 DRDI 槽（543 起 modem_b 匹配、HS2 READY、无 EE）；按键 PMIF 轮询 >20 ms 打 `X9 KEYS: PMIF poll stalled`。
   - `0fd60800`：16 位纹理写数据先扩到 32 位（Panfrost `lower_image_store` 断言导致 mediaserverd sig 6）。544 起数据通道拿到 IPv4 地址（WDS call 2），音频 UC START 正常。

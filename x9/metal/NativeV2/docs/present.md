@@ -1,6 +1,16 @@
 # NativeMetal V2 present (Phase 5, KP)
 
-Status: host-checked only. Nothing here has been compiled against the iOS SDK or run on a device or kernel.
+Device status (2026-12-10, boot 548): the kernel logged `native scan-out ON` with
+slots 3 and 2 at 1256x2760, but the session has no `present queued` and no `flip`.
+The desktop still used the framebuffer's CPU full-screen path. This does not
+validate the scan-out hardware path. The current 1242x2760 drawable also differs
+from the 1256x2760 scan-out target, so the size-preserving RESOLVE path cannot
+display it as written. See the
+[display performance plan](/Users/tosasitill/ios_plj110/docs/graphics/nmv2-display-performance-plan-20261210.md:1)
+for the measurement and staged plan.
+
+Original status when written: host-checked only. The original path had not been
+compiled against the iOS SDK or run on a device or kernel.
 Code: `rust/x9nm-ffi/src/device/present.rs` (state, classify, queue, stats), `objc/X9NMV2Present.mm`
 (presentDrawable mapping), kernel `SweetX9Render` v2 ops (`x9/kernel`, `X9ScanoutPool.h`).
 
