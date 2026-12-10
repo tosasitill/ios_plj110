@@ -394,6 +394,16 @@ impl Device {
         Ok((info.cpu.cast::<u8>(), info.bytes))
     }
 
+    /// Why [live_gpu_range] refused `id`, for the commit error text (546: 79 MobileSlideShow batches).
+    pub(super) fn dead_reason(g: &Inner, id: u64) -> &'static str {
+        match g.res.resources.get(&id) {
+            None if id == 0 => "null resource token",
+            None => "unknown resource id (never created on this device)",
+            Some(r) if r.released => "resource released before commit",
+            Some(_) => "resource backing discarded or heap gone",
+        }
+    }
+
     pub(super) fn live_gpu_range(g: &Inner, id: u64) -> Result<(u64, u64)> {
         match g.res.resources.get(&id) {
             Some(r) if !r.released => {}

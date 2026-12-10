@@ -717,7 +717,7 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 - (BOOL)isSystemDefaultDevice { return YES; }
 - (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
 - (BOOL)isFramebufferReadSupported { return NO; }
-- (BOOL)isASTCPixelFormatsSupported { return NO; }
+- (BOOL)isASTCPixelFormatsSupported { return YES; }   // ASTC 2D LDR planes (Apple2 implies ASTC)
 - (BOOL)depth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportsArgumentBuffers { return YES; }
 - (BOOL)supportsResourceHeaps { return YES; }

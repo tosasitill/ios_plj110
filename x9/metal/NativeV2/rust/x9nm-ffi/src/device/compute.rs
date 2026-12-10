@@ -121,13 +121,13 @@ impl Resolver for DeviceResolver<'_> {
     }
 
     fn buffer(&mut self, t: X9nmResourceToken) -> std::result::Result<GpuRange, PlanError> {
-        let (va, bytes) = Device::live_gpu_range(self.g, t.id).map_err(|_| PlanError::Malformed("unknown or released resource"))?;
+        let (va, bytes) = Device::live_gpu_range(self.g, t.id).map_err(|_| PlanError::Malformed(Device::dead_reason(self.g, t.id)))?;
         Device::mark_used(self.g, t.id, self.seq);
         Ok(GpuRange { va, bytes })
     }
 
     fn read_buffer(&mut self, t: X9nmResourceToken, offset: u64, len: u64) -> std::result::Result<Vec<u8>, PlanError> {
-        let (cpu, bytes) = Device::live_cpu_range(self.g, t.id).map_err(|_| PlanError::Malformed("unknown or released resource"))?;
+        let (cpu, bytes) = Device::live_cpu_range(self.g, t.id).map_err(|_| PlanError::Malformed(Device::dead_reason(self.g, t.id)))?;
         if offset.checked_add(len).map_or(true, |end| end > bytes) {
             return Err(PlanError::Malformed("read outside the resource"));
         }

@@ -10,7 +10,7 @@
 
 use crate::formats;
 use crate::mali_v14::enums;
-use crate::mali_v14::{DepthStencil, GenericPlane, PackError, Sampler, Texture};
+use crate::mali_v14::{ASTC2DPlane, DepthStencil, GenericPlane, PackError, Sampler, Texture};
 use crate::resource::{format_block, texture_layout, zs_plane, TextureDesc, TextureLayout, SLICE_ALIGN};
 use crate::PlanError;
 use x9nm_schema::x9nm_image_layout;
@@ -397,6 +397,8 @@ struct View {
     level_count: u32,
     first_layer: u32,
     layer_count: u32,
+    /// ASTC 2D view: (block_width, block_height) as Mali astc_2d_dimension, and decode_wide.
+    astc: Option<(u32, u32, bool)>,
 }
 
 impl View {
@@ -420,9 +422,25 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
     if (f.is_depth() || f.is_stencil()) && !zs_sampled {
         return Err(PlanError::Unsupported("depth/stencil texture views"));
     }
-    if f.is_compressed() {
-        return Err(PlanError::Unsupported("compressed texture views (ASTC and block formats need plane lowering)"));
-    }
+    // ASTC is sampled through an ASTC 2D plane (Mesa pan_texture.c emit_astc_plane); other block formats
+    // (ETC2/EAC) still need their plane lowering.
+    let astc = if f.is_astc() {
+        let dim = |n: u32| match n {
+            4 => Ok(enums::astc_2d_dimension::_4),
+            5 => Ok(enums::astc_2d_dimension::_5),
+            6 => Ok(enums::astc_2d_dimension::_6),
+            8 => Ok(enums::astc_2d_dimension::_8),
+            10 => Ok(enums::astc_2d_dimension::_10),
+            12 => Ok(enums::astc_2d_dimension::_12),
+            _ => Err(PlanError::Unsupported("ASTC block size")),
+        };
+        // sRGB decodes to RGBA8 sRGB (narrow); linear LDR decodes wide (RGBA16F), Mesa's default.
+        Some((dim(u32::from(f.block_w))?, dim(u32::from(f.block_h))?, !f.is_srgb()))
+    } else if f.is_compressed() {
+        return Err(PlanError::Unsupported("compressed texture views (ETC2/EAC block formats need plane lowering)"));
+    } else {
+        None
+    };
     if t.format != formats::mtl::DEPTH32_FLOAT_STENCIL8 && format_block(v.pixel_format) != format_block(t.format) {
         return Err(PlanError::Unsupported("view changes the texel size of the texture"));
     }
@@ -511,6 +529,7 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
         level_count: v.level_count,
         first_layer: v.base_layer,
         layer_count: v.layer_count,
+        astc,
         tex,
     })
 }
@@ -593,20 +612,43 @@ fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: 
             };
             // A multisample plane covers every sample (the per-sample stride times the sample count).
             let size = l.surface_stride * u64::from(l.depth) * u64::from(g.samples.max(1));
-            let plane = GenericPlane {
-                clump_ordering: g.clump_ordering,
-                clump_format: g.clump_format,
-                size: lo32(size),
-                size_hi: hi32(size),
-                pointer,
-                row_stride: l.row_stride as u32,
-                slice_stride_hi: hi32(slice_stride),
-                slice_stride: lo32(slice_stride),
-                width: l.width,
-                height: l.height,
-                ..GenericPlane::default()
+            let packed = if let Some((block_width, block_height, decode_wide)) = g.astc {
+                ASTC2DPlane {
+                    clump_ordering: g.clump_ordering,
+                    decode_hdr: false,
+                    decode_wide,
+                    block_width,
+                    block_height,
+                    size: lo32(size),
+                    size_hi: hi32(size),
+                    pointer,
+                    row_stride: l.row_stride as u32,
+                    slice_stride_hi: hi32(slice_stride),
+                    slice_stride: lo32(slice_stride),
+                    width: l.width,
+                    height: l.height,
+                    ..ASTC2DPlane::default()
+                }
+                .pack()
+                .map_err(pack_err)?
+            } else {
+                GenericPlane {
+                    clump_ordering: g.clump_ordering,
+                    clump_format: g.clump_format,
+                    size: lo32(size),
+                    size_hi: hi32(size),
+                    pointer,
+                    row_stride: l.row_stride as u32,
+                    slice_stride_hi: hi32(slice_stride),
+                    slice_stride: lo32(slice_stride),
+                    width: l.width,
+                    height: l.height,
+                    ..GenericPlane::default()
+                }
+                .pack()
+                .map_err(pack_err)?
             };
-            planes.extend_from_slice(&bytes_of(plane.pack().map_err(pack_err)?));
+            planes.extend_from_slice(&bytes_of(packed));
         }
     }
     debug_assert_eq!(planes.len() as u64, g.plane_count() * DESC_BYTES as u64);
@@ -944,14 +986,33 @@ mod tests {
     }
 
     #[test]
+    fn astc_views_emit_an_astc_2d_plane() {
+        // 546: MobileSlideShow's 4092x868 ASTC_4x4 thumbnail atlas (format 204).
+        let v = view(204, 4092, 868, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        let e = texture(&v, 0x10_0000, 0x20_0000).unwrap();
+        let p = &e.planes[..DESC_BYTES];
+        assert_eq!(field(p, 4, 4), enums::plane_type::ASTC_2D as u64);
+        assert_eq!(field(p, 25, 1), 1, "linear LDR decodes wide");
+        assert_eq!((field(p, 26, 3), field(p, 29, 3)), (enums::astc_2d_dimension::_4 as u64, enums::astc_2d_dimension::_4 as u64));
+        assert_eq!(field(p, 64, 64), 0x10_0000, "plane pointer");
+        // 4092 px = 1023 blocks of 16 B, rounded to the 64-byte linear row alignment.
+        assert_eq!(field(p, 128, 27), 16384);
+        // sRGB 8x5: narrow decode, 8 -> dimension 4, 5 -> 1.
+        let v = view(192, 64, 40, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        let e = texture(&v, 0x10_0000, 0x20_0000).unwrap();
+        let p = &e.planes[..DESC_BYTES];
+        assert_eq!((field(p, 25, 1), field(p, 26, 3), field(p, 29, 3)), (0, 4, 1));
+    }
+
+    #[test]
     fn texture_views_refuse_what_is_not_lowered_or_does_not_fit() {
         // texture buffer, depth, compressed, reinterpreting views
         let v = view(RGBA8, 8, 8, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
         assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported");
         let v = view(252, 8, 8, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
         assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "depth view");
-        let v = view(204, 16, 16, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
-        assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "ASTC view");
+        let v = view(170, 16, 16, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "EAC R11 view");
         let mut v = view(RGBA8, 8, 8, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
         v.pixel_format = 20;
         assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "R16 view over RGBA8 changes the texel size");
