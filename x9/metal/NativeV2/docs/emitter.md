@@ -266,7 +266,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 ## Multisampling (sample counts 1, 2, 4)
 
 - Planner: `render::sample_pattern_of` maps 1, 2 and 4 to SINGLE_SAMPLED, ROTATED_2X_GRID and ROTATED_4X_GRID (pan_sample_pattern
-  for PAN_ARCH 14); 8 and 16 are refused. FLAGS_1 carries the count and the pattern. The tile budget multiplies each colour
+  for PAN_ARCH 14); 8 and 16 are refused. FLAGS_1 carries the count and pattern, and TILER_CONTEXT carries the same pattern. The tile budget multiplies each colour
   target's bytes per sample by the sample count (`select_tile(tib, samples, ..)`, pan_fb.c `rt_B_per_px = rt_B_per_sa * sample_count`),
   and the colour buffer offsets advance by bytes x tile pixels x samples (pan_desc.c pan_emit_rts).
 - Writeback (`render::colour_target`, pan_desc.c mali_sampling_mode): a multisample attachment that stores writes back LAYERED
@@ -277,9 +277,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   `samples` planes, as Mesa's MSAA layout (pan_layout.c: a 3D image whose z is the sample index). The TEXTURE descriptor
   points each plane at its per-sample stride and its `size` covers all samples (`desc::texture_with`).
   Multisample reads already lower to txf_ms in the compiler (air_to_nir.cpp); this change does not touch the compiler.
-- Sample positions: each multisampled pass uploads `render::sample_position_lut` (pan_samples.c sample_position_lut: six
-  256-byte blocks in pattern order) into its upload window and points SAMPLE_POSITION_ARRAY_POINTER at the pattern's block
-  (pan_desc.c `cfg.sample_locations`). Single-sample passes keep the pointer at 0.
+- Sample positions: a render batch uploads `render::sample_position_lut` once. Every fragment job, including a
+  single-sample pass or resolve job, points SAMPLE_POSITION_ARRAY_POINTER at its pattern's block
+  (pan_desc.c `cfg.sample_locations`).
 - Draws (`draw::dcd_flags`, `emit_draw`): the pipeline's sample count must equal the pass's (Malformed otherwise). DCD flags:
   multisample_enable, alpha_to_coverage (panvk_vX_cmd_draw.c `cfg.alpha_to_coverage`), evaluate_per_sample from the fragment
   reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), shader_modifies_coverage set
@@ -360,7 +360,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   The fragment stream flushes before it signals fragment-done in mixed batches.
 - Order: compute segment k waits for the fragment jobs before it; a fragment job waits for its tiler job; a tiler job
   waits for the earlier fragment jobs (heap reuse) and compute segments. The waits point backwards only, so the graph
-  has no cycle.
+  has no cycle. The consumer invalidates its caches after its waits and before running shaders.
+- Between submissions, consecutive single-stream jobs on the same subqueue use its FIFO. Other transitions wait for
+  the previous submission's fence before publishing the next one, since a wrapper's wait covers only its own subqueue.
 - A batch may hold at most `MAX_RENDER_PASSES` (256) render passes.
 
 ## Measured or assumed (draws, sysvals, mixed batches)

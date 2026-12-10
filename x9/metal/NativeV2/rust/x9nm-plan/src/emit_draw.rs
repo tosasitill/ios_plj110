@@ -307,6 +307,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             width: pin.width,
             height: pin.height,
             tile_px: tile.tile_px,
+            sample_pattern: render::sample_pattern_of(pin.sample_count)?,
         })?;
         let tiler = self.up.put(&words_bytes(&ctx), 64)?;
         self.draw_passes += 1;
@@ -318,9 +319,12 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.ordered && self.pass_comp_wait > 0 {
             // Compute segments before this pass finish first (compute-done counter at +16).
             vt.wait_counter(counters + SYNC_COMPUTE, u64::from(self.pass_comp_wait))?;
-            vt.invalidate_all()?;
         }
         vt.wait_counter(counters + SYNC_FRAGMENT, u64::from(self.passes_done))?;
+        if self.passes_done > 0 || self.pass_comp_wait > 0 {
+            // VT can sample a previous pass's attachments or read buffers produced by compute.
+            vt.invalidate_all()?;
+        }
         // The previous pass's fragment job is done with the heap: rewrite every chunk header (link word, rest
         // zero) and bind the heap context before this pass tiles.
         let zero = crate::cs::SCRATCH;

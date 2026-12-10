@@ -501,6 +501,14 @@ fn second_draw_pass_waits_for_the_first_fragment_job() {
     assert_eq!(count_op(frag, cs_opcode::RUN_FRAGMENT2), 2);
     assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 2, "each pass waits for its tiler-done counter");
     assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 2, "each pass signals its fragment-done counter");
+    let vt_wait = vt.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
+    let vt_draw = vt.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::RUN_IDVS2).unwrap();
+    let frag_wait = frag.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
+    let frag_draw = frag.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::RUN_FRAGMENT2).unwrap();
+    let invalidates = |w: &u64| crate::cs::opcode(*w) == cs_opcode::FLUSH_CACHE2
+        && (*w >> 8) & 0xf == u64::from(crate::mali_v14::enums::cs_other_flush_mode::INVALIDATE);
+    assert!(vt[vt_wait + 1..vt_draw].iter().any(invalidates));
+    assert!(frag[frag_wait + 1..frag_draw].iter().any(invalidates));
 }
 
 #[test]
@@ -1283,6 +1291,29 @@ fn multisampled_pass_stores_every_sample_with_the_pattern_and_lut() {
 }
 
 #[test]
+fn multisample_draw_uses_the_same_pattern_for_tiler_and_fragment() {
+    for samples in [2, 4] {
+        let mut m = Mock::new();
+        m.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1.sample_count = samples;
+        for (id, iv) in &mut m.images {
+            if *id == 30 || *id == 31 {
+                iv.desc.texture.samples = samples;
+            }
+        }
+        let mut pass = clear_pass();
+        pass.sample_count = samples;
+        let bytes = batch(&frame(5, pass, vec![direct(3, 3)]));
+        let view = BatchView::parse(&bytes).unwrap();
+        let e = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+        let tiler = written_pair(e.stream.words(), idvs_sr::TILER_CTX);
+        let frag = e.fragment.as_ref().unwrap();
+        let pattern = render::sample_pattern_of(samples).unwrap();
+        assert_eq!((le32(&e.upload, (tiler - UP_BASE) as usize + 8) >> 13) & 7, pattern);
+        assert_eq!((written(frag.words(), sr::FLAGS_1).unwrap() >> 3) & 7, u64::from(pattern));
+    }
+}
+
+#[test]
 fn multisample_resolve_writes_the_resolve_view_with_average() {
     let mut p = clear_pass();
     p.sample_count = 4;
@@ -1336,6 +1367,15 @@ fn store_and_multisample_resolve_runs_a_resolve_job_after_the_store() {
     let words = e.fragment.as_ref().expect("fragment stream").words().to_vec();
     let jobs = words.iter().filter(|w| (**w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).count();
     assert_eq!(jobs, 2, "the store job, then the resolve job");
+    let lut_pointers: Vec<_> = words.iter().copied()
+        .filter(|w| crate::cs::opcode(*w) == cs_opcode::MOVE48
+            && (w >> 48) & 0xff == u64::from(sr::SAMPLE_POSITION_ARRAY_POINTER))
+        .map(|w| w & 0xffff_ffff_ffff)
+        .collect();
+    let rotated = render::sample_positions_offset(render::sample_pattern_of(4).unwrap());
+    let single = render::sample_positions_offset(render::sample_pattern_of(1).unwrap());
+    assert!(lut_pointers[1] >= UP_BASE);
+    assert_eq!(lut_pointers, [lut_pointers[1] - single + rotated, lut_pointers[1]]);
     // The resolve job's pre-frame DRAW names the RESOLVE_COLOR program.
     assert!(e.upload.windows(8).any(|w| w == RESOLVE_SPD.to_le_bytes()), "RESOLVE_COLOR program in the frame DCD");
     // Refused: StoreAndMultisampleResolve without a resolve view, and on a colour attachment after the first.

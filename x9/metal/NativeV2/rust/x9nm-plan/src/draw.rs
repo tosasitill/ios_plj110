@@ -324,6 +324,7 @@ pub struct TilerIn {
     pub width: u32,
     pub height: u32,
     pub tile_px: u32,
+    pub sample_pattern: u32,
 }
 
 /// TILER_CONTEXT (get_tiler_desc, single layer). The hierarchy mask is 0, which on v12+ lets the hardware
@@ -333,7 +334,7 @@ pub fn tiler_context(t: &TilerIn) -> Result<[u32; 32], PlanError> {
     TilerContext {
             polygon_list: 0,
             hierarchy_mask: 0,
-            sample_pattern: sample_pattern::SINGLE_SAMPLED,
+            sample_pattern: t.sample_pattern,
             first_provoking_vertex: false,
             effective_tile_size: t.tile_px,
             fb_width: t.width,
@@ -535,7 +536,7 @@ mod tests {
             .pack_into(&mut w)
             .unwrap();
         assert_eq!(heap, w);
-        let ctx = tiler_context(&TilerIn { heap_desc: 0x2000, geometry: 0x3000, geometry_bytes: 4096, width: 64, height: 48, tile_px: 1024 }).unwrap();
+        let ctx = tiler_context(&TilerIn { heap_desc: 0x2000, geometry: 0x3000, geometry_bytes: 4096, width: 64, height: 48, tile_px: 1024, sample_pattern: sample_pattern::SINGLE_SAMPLED }).unwrap();
         let mut c = [0u32; 32];
         TilerContext { heap: 0x2000, geometry_buffer: 0x3000, geometry_buffer_size: 4096, fb_width: 64, fb_height: 48, effective_tile_size: 1024, layer_count: 1, ..TilerContext::default() }
             .pack_into(&mut c)
