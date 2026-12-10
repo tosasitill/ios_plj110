@@ -1037,8 +1037,8 @@ mod tests {
     }
 
     #[test]
-    fn clear_words_pack_unorm_channels_in_memory_order() {
-        // RGBA8: R at bit 0, A at bit 24. BGRA8: B at bit 0, R at bit 16.
+    fn clear_words_pack_unorm_in_tile_buffer_order() {
+        // R at bit 0, A at bit 24, whatever the memory order.
         assert_eq!(clear_words(&fmt(70), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xff00_00ff);
         // BGRA8 too: the tile buffer is R-first and the writeback swizzle reorders (530).
         assert_eq!(clear_words(&fmt(80), [1.0, 0.0, 0.0, 1.0]).unwrap()[0], 0xff00_00ff);
@@ -1046,8 +1046,8 @@ mod tests {
         assert_eq!(clear_words(&fmt(70), [0.0, 0.25, 0.0, 0.0]).unwrap()[0], 0x0000_4000);
         // Out of range values clamp; NaN packs as zero.
         assert_eq!(clear_words(&fmt(70), [2.0, -1.0, f64::NAN, 1.0]).unwrap()[0], 0xff00_00ff);
-        // R8: one channel, the other RGBA outputs are not in the format.
-        assert_eq!(clear_words(&fmt(10), [1.0, 1.0, 1.0, 1.0]).unwrap()[0], 0xff);
+        // R8: an R8G8B8A8 tile-buffer word like pan_pack_color (every channel packed, alpha forced to 1).
+        assert_eq!(clear_words(&fmt(10), [1.0, 0.0, 0.0, 0.0]).unwrap()[0], 0xff00_00ff);
     }
 
     #[test]

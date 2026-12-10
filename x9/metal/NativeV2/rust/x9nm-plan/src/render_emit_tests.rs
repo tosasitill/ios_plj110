@@ -580,7 +580,8 @@ fn rt_and_zs_descriptors_hold_clear_words_and_write_back_addresses() {
         dithering_enable: true,
         writeback_msaa: msaa::SINGLE,
         clean_tile_write_enable: true,
-        clear: RTClear { color_0: 0xffff_0000, ..Default::default() },
+        // Red, R-first in the tile buffer and replicated (pan_pack_color); the BGRA swizzle applies on writeback.
+        clear: RTClear { color_0: 0xff00_00ff, color_1: 0xff00_00ff, color_2: 0xff00_00ff, color_3: 0xff00_00ff },
         writeback_buffer: RTBuffer { base: COLOR_VA, row_stride: lrow as u32, surface_stride_hi: 0, surface_stride: lsurf as u32 },
         ..Default::default()
     };
