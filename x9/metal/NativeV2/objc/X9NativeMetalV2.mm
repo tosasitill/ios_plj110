@@ -541,8 +541,10 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
             ++g_completed;
             // 530 diagnostics: post-completion tiler/heap readbacks ("DG" lines, first 16 render submissions).
             char line[256];
-            for (unsigned n = 0; n < 64 && x9nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n)
+            for (unsigned n = 1; n <= 4096 && x9nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
                 x9nmv2_log("FT %s", line);
+                if (n % 32 == 0) usleep(4000);
+            }
         }
         dispatch_async(st->_completion, ^{
             [self x9nmv2_finishWithError:err];

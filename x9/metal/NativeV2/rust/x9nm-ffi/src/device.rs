@@ -913,7 +913,29 @@ impl Device {
                 }
             }
         }
-        if tiler == 0 || N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
+        if tiler == 0 {
+            return;
+        }
+        // RUN_IDVS2 (opcode 12) on any stream: the submission drew.
+        let drew = d.streams.iter().any(|(_, _, ws)| ws.iter().any(|w| w >> 56 == 12));
+        let tw = self.upload_read(g, tiler, 128);
+        let binned = tw.as_ref().map_or(true, |b| b[4..8] != [0; 4] || b[96..100] != [0; 4]);
+        if drew && !binned {
+            // 531: some draws were never binned (tiler words 1 and 24 stay 0), the same pipeline binned in
+            // between. The second such submission dumps itself and the kept one before it (full FT dump).
+            static MISS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let m = MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.dump.lock().unwrap().push_back(format!("DG sub={id} drew but tiler binned nothing (miss #{})", m + 1));
+            if m == 1 {
+                let keep = std::mem::take(&mut *self.dump.lock().unwrap());
+                self.dump_failure(g, id, 0);
+                let mut q = self.dump.lock().unwrap();
+                let dumped = std::mem::take(&mut *q);
+                q.extend(keep);
+                q.extend(dumped);
+            }
+        }
+        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 16 {
             return;
         }
         let hex = |b: &[u8]| b.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect::<Vec<_>>().join(" ");
