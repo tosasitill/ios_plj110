@@ -1194,22 +1194,46 @@ const _: () = assert!(core::mem::size_of::<X9nmInlineSamplerDesc>() == 52);
 impl X9nmInlineSamplerDesc {
     fn pack(&self) -> Result<[u8; plan_desc::DESC_BYTES]> {
         use plan_desc::mtl;
+        // AIR enums (metal_stdlib __METAL_*__ macros) differ from the MTL* runtime enums.
+        // address: clamp_to_zero 0, clamp_to_edge 1, repeat 2, mirrored_repeat 3, clamp_to_border 4.
+        // The compiler also emits clamp_to_border as 0 with the border colour in bits 56..57, so 0
+        // keeps mapping to clamp-to-border-colour (clamp_to_zero always carries transparent black).
         let address = |v| match v {
-            0 => Ok(mtl::ADDRESS_CLAMP_TO_BORDER_COLOR),
+            0 | 4 => Ok(mtl::ADDRESS_CLAMP_TO_BORDER_COLOR),
             1 => Ok(mtl::ADDRESS_CLAMP_TO_EDGE),
             2 => Ok(mtl::ADDRESS_REPEAT),
             3 => Ok(mtl::ADDRESS_MIRROR_REPEAT),
             _ => Err(Error::new(ERR_INVALID_ARG, "AIR inline sampler address mode")),
         };
+        // filter: nearest 0, linear 1, bicubic 2. Mali has no bicubic; Metal itself falls back to
+        // linear on GPUs without bicubic filtering (mediaserverd's fragmentTransformYYYY uses it).
+        let filter = |v| match v {
+            0 => Ok(mtl::FILTER_NEAREST),
+            1 | 2 => Ok(mtl::FILTER_LINEAR),
+            _ => Err(Error::new(ERR_INVALID_ARG, "AIR inline sampler filter")),
+        };
+        // compare_func: none 0, less 1, less_equal 2, greater 3, greater_equal 4, equal 5,
+        // not_equal 6, always 7, never 8 (the default constexpr sampler carries 8).
+        let compare = match self.compare_func {
+            0 | 8 => mtl::COMPARE_NEVER,
+            1 => mtl::COMPARE_LESS,
+            2 => mtl::COMPARE_LESS_EQUAL,
+            3 => mtl::COMPARE_GREATER,
+            4 => mtl::COMPARE_GREATER_EQUAL,
+            5 => mtl::COMPARE_EQUAL,
+            6 => mtl::COMPARE_NOT_EQUAL,
+            7 => mtl::COMPARE_ALWAYS,
+            _ => return Err(Error::new(ERR_INVALID_ARG, "AIR inline sampler compare function")),
+        };
         let d = plan_desc::SamplerDesc {
-            min_filter: self.min_filter,
-            mag_filter: self.mag_filter,
+            min_filter: filter(self.min_filter)?,
+            mag_filter: filter(self.mag_filter)?,
             mip_filter: self.mip_filter,
             address_s: address(self.address_s)?,
             address_t: address(self.address_t)?,
             address_r: address(self.address_r)?,
             border_color: self.border_color,
-            compare: if self.compare_func == 8 { mtl::COMPARE_ALWAYS } else { self.compare_func },
+            compare,
             max_anisotropy: self.max_anisotropy,
             normalized: self.unnormalized_coords == 0,
             lod_average: false,

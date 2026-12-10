@@ -402,6 +402,40 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
 
 // Empty-binary triage (514: pyramid_downsample): how many memory stores, image stores and atomics a shader
 // still has, so the failure says at which stage its side effects vanished.
+struct SideEffectCounts {
+    unsigned stores = 0, images = 0, atomics = 0, instrs = 0;
+    bool none() const { return stores == 0 && images == 0 && atomics == 0; }
+};
+
+static SideEffectCounts count_side_effects(nir_shader *nir) {
+    SideEffectCounts c;
+    nir_foreach_function_impl(impl, nir) {
+        nir_foreach_block(block, impl) {
+            nir_foreach_instr(instr, block) {
+                ++c.instrs;
+                if (instr->type != nir_instr_type_intrinsic) continue;
+                const char *n = nir_intrinsic_infos[nir_instr_as_intrinsic(instr)->intrinsic].name;
+                if (std::strstr(n, "atomic")) ++c.atomics;
+                else if (std::strstr(n, "image") && std::strstr(n, "store")) ++c.images;
+                else if (!std::strncmp(n, "store_", 6)) ++c.stores;
+            }
+        }
+    }
+    return c;
+}
+
+// Valhall v9..v14 NOP.end (kraid isa-v9-v14.xml: dest_width=none, opcode1=NOP, class N0, flow=end; Mesa
+// valhall/test/assembler-cases.txt "00 00 00 00 00 c0 00 78 NOP.end"), zero-padded to the 128-byte program
+// alignment the Valhall/kraid packers use. The backend leaves side-effect-free programs empty so PanVK can omit
+// them; the NativeMetal runtime always binds a program, so a compute kernel with no remaining side effects gets
+// this terminal NOP instead of failing the whole pipeline.
+static std::vector<uint8_t> valhall_noop_program() {
+    std::vector<uint8_t> p(128, 0);
+    const uint64_t nop_end = 0x7800C00000000000ull;
+    for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>(nop_end >> (8 * i));
+    return p;
+}
+
 static std::string side_effect_census(nir_shader *nir) {
     unsigned stores = 0, images = 0, atomics = 0, instrs = 0;
     nir_foreach_function_impl(impl, nir) {
@@ -600,13 +634,22 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     const size_t bin_size = util_dynarray_num_elements(&binary, uint8_t);
     if (bin_size == 0) {
         util_dynarray_fini(&binary);
-        return fail_result(std::move(res), NM_AIR_ERR_IR3_COMPILE_FAILED,
-                           "Panfrost backend produced an empty binary (raw: " + census_raw + "; post-frontend: " +
-                               census_front + "; pre-backend: " + census_back + ")");
+        // 514/538/540/542 pyramid_downsample (mediaserverd): a function-constant specialization whose NIR has no
+        // side effects left. Only a compute kernel with nothing observable may become a no-op; anything else (or
+        // a shader that still had stores) keeps failing so a real lowering bug is not hidden.
+        if (entry.stage == AirStage::Compute && target.arch >= 9 && target.arch <= 14 &&
+            count_side_effects(nir).none()) {
+            res.binary = valhall_noop_program();
+        } else {
+            return fail_result(std::move(res), NM_AIR_ERR_IR3_COMPILE_FAILED,
+                               "Panfrost backend produced an empty binary (raw: " + census_raw + "; post-frontend: " +
+                                   census_front + "; pre-backend: " + census_back + ")");
+        }
+    } else {
+        const uint8_t *bin_ptr = static_cast<const uint8_t *>(binary.data);
+        res.binary.assign(bin_ptr, bin_ptr + bin_size);
+        util_dynarray_fini(&binary);
     }
-    const uint8_t *bin_ptr = static_cast<const uint8_t *>(binary.data);
-    res.binary.assign(bin_ptr, bin_ptr + bin_size);
-    util_dynarray_fini(&binary);
     if (opts.capture_disasm) res.disasm_text = disasm_to_string(res.binary.data(), res.binary.size(), target.gpu_id, false);
 
     // ---- reflection -----------------------------------------------------------------------
