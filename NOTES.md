@@ -4,6 +4,10 @@
 
 ## 1. 当前状态
 
+- **NativeMetal 提交顺序与缓存交接**（基线 `6ba2b612`，`.worktrees/nmv2-heap-lifecycle` / `fix/nmv2-heap-lifecycle`）。`d00504ff` 用前序提交的 fence 保护跨子队列或多流提交，同一子队列连续单流仍依赖各流 FIFO。覆盖旧 heap-only 等待未处理的 fragment→compute 和只清屏→其他提交。等待失败时撤销本次尚未提交的 staging。537 在 17.322 s 的采样窗口记录 `inflight_max=1`，现有窗口和串口不能把具体黑帧归因到双提交交错；跨流等待的实机耗时也未测量。
+  - `62596288` 在 VT、fragment 和 compute 消费者完成依赖等待后失效相关缓存，避免下一 pass 采样早先的缓存内容。TILER_CONTEXT 与 fragment 对 2×/4× 使用同一采样图案；普通 pass 和 StoreAndMultisampleResolve 的 resolve 子任务共用 batch 采样位置 LUT，并选择各自的 pattern block。主机断言覆盖 fence 次序、wait 后 cache invalidate、MSAA pattern 与 resolve 指针。
+  - 沿用 Xcode 15 macOS SDK 的 `sh x9/metal/NativeV2/tools/run_host_checks.sh`，独立 64+155+1+3、叠加 agy 两项 Rust 修复后 64+157+1+3，均 exit 0，Mesa compiler suite 未配置。`git diff --check` exit 0。首轮测试 fixture 的 Mock 构造权限和 compute flush 旧计数已修正。临时叠加已撤除，原检出未提交改动仍保留。无新候选、CI 或设备操作，黑帧和空分箱的硬件验收未完成。
+
 - **NativeMetal tile 读取与 IOSurface 回写**（基线 `972c1ad8`，`.worktrees/nmv2-heap-lifecycle` / `fix/nmv2-heap-lifecycle`）。`5d3880d1` 将 FFI 已有的 `fb_fetch_mask` 与实绑颜色附件取交集写入 DCD2，拒绝把无附件槽计为读取，保持读取和写掩码独立。tile-read draw 按 PanVK 的 late Z/S 对应 late HSR update。双 draw 主机回归覆盖从普通颜色写切换到掩掉输出的 framebuffer fetch。`6ba2b612` 在 render end 按最终 store/resolve action 为 IOSurface shadow 附件记录 WRITE，让现有 completion 回写真正触发。cache invalidate 失败保留 pending，主机 mock 覆盖失败后重试。早期 IOSurface pass 增加 shadow 标记与前四个 draw 的片元反射日志，537 没有这些观测，当前不能确认 CA 黑帧使用了 framebuffer fetch 或 shadow。
   - **主机验证**：沿用 Xcode 15 macOS SDK 环境，`sh x9/metal/NativeV2/tools/run_host_checks.sh` 独立 63+154+1+3、临时叠加 agy 两项 Rust 修复后 63+156+1+3，均 exit 0，Mesa compiler suite 未配置。`git diff --check` exit 0。沿用下条 `xcrun --sdk iphoneos clang++ ... -fsyntax-only`，目标 `x9/metal/NativeV2/objc/X9NMV2Encoders.mm` exit 0（6 条已有函数表签名警告）。临时叠加已撤除，原检出未提交改动仍保留。无新候选、CI 或设备操作。空分箱和 CA 黑帧仍待验证。
 
