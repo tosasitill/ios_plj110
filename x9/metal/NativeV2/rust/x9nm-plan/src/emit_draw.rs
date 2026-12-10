@@ -74,7 +74,7 @@ pub(super) struct DrawVals {
     pub base_vertex: u32,
     pub base_instance: u32,
     pub indexed: bool,
-    /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits (PanVK: scale = (w/2, h/2, far-near), offset = (x+w/2, y+h/2, near)).
+    /// VIEWPORT_SCALE / VIEWPORT_OFFSET as f32 bits for the Metal viewport.
     pub vp_scale: [u32; 3],
     pub vp_offset: [u32; 3],
     pub noperspective_mask: u32,
@@ -85,10 +85,24 @@ pub(super) struct DrawVals {
 
 impl DrawVals {
     pub(super) fn with_viewport(mut self, v: &dr::ViewportState) -> Self {
-        self.vp_scale = [v.width * 0.5, v.height * 0.5, v.zfar - v.znear].map(f32::to_bits);
+        // Metal NDC +Y goes up, while render-target rows increase downwards.
+        // Only the transform changes sign; viewport and scissor bounds stay in pixel coordinates.
+        self.vp_scale = [v.width * 0.5, -v.height * 0.5, v.zfar - v.znear].map(f32::to_bits);
         self.vp_offset = [v.x + v.width * 0.5, v.y + v.height * 0.5, v.znear].map(f32::to_bits);
         self
     }
+}
+
+#[cfg(test)]
+#[test]
+fn metal_ndc_maps_to_framebuffer_corners() {
+    let viewport = dr::ViewportState { x: 7.0, y: 13.0, width: 80.0, height: 48.0, znear: 0.25, zfar: 0.75 };
+    let vals = DrawVals::default().with_viewport(&viewport);
+    let scale = vals.vp_scale.map(f32::from_bits);
+    let offset = vals.vp_offset.map(f32::from_bits);
+    let pixel = |x, y, z| [x * scale[0] + offset[0], y * scale[1] + offset[1], z * scale[2] + offset[2]];
+    assert_eq!(pixel(-1.0, 1.0, 0.0), [7.0, 13.0, 0.25]);
+    assert_eq!(pixel(1.0, -1.0, 1.0), [87.0, 61.0, 0.75]);
 }
 
 /// The supported render sysvals as (id, FAU byte offset).
