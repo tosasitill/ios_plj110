@@ -231,18 +231,24 @@ el2_exception_entry:
 
 	.globl xnu_enter
 xnu_enter:
-	mov x16, x0
-	mov x0, x1
+	mov x19, x0
+	mov x20, x1
+	bl clean_dcache
+	mov x16, x19
+	mov x0, x20
 	mov x1, xzr
 	mov x2, xzr
 	mov x3, xzr
-	dsb sy
-	ic iallu
 	dsb sy
 	mrs x4, sctlr_el1
 	bic x4, x4, #1
 	bic x4, x4, #4
 	bic x4, x4, #(1 << 12)
 	msr sctlr_el1, x4
+	isb
+	tlbi vmalle1
+	dsb sy
+	ic iallu
+	dsb sy
 	isb
 	br x16

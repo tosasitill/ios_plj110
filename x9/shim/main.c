@@ -20,6 +20,7 @@ int x9_ufs_dma_pending(void);
 #endif
 
 extern void x9_shim_usb_start(void);
+extern void shim_mmu_init(void);
 void shim_main(uint64_t dtb, uint64_t boot_el)
 {
 	uint64_t start = rsr("cntpct_el0");
@@ -38,6 +39,7 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 	plog_hex("mmfr0", rsr("id_aa64mmfr0_el1"));
 	plog_hex("t0", rsr("cntpct_el0"));
 	wdt_kick();
+	shim_mmu_init();
 
 	/* Preserve LK scanout; legacy diagnostics stay in display.c, unlinked. */
 	if (display_lk_console_init((uintptr_t)dtb)) {

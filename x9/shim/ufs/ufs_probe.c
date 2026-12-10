@@ -99,8 +99,11 @@ static void delay_us(void *ctx,unsigned us)
 }
 static void sync_dma(void *ctx,unsigned offset,size_t size,int to_cpu)
 {
- (void)ctx;(void)offset;(void)size;(void)to_cpu;
- /* start.S enters with EL1 MMU and D-cache off. Runtime rejects other modes. */
+ (void)ctx;(void)to_cpu;
+ uintptr_t start=((uintptr_t)dma_area+offset)&~63UL;
+ uintptr_t end=((uintptr_t)dma_area+offset+size+63UL)&~63UL;
+ for(uintptr_t a=start;a<end;a+=64)
+  __asm__ volatile("dc civac, %0"::"r"(a):"memory");
  __asm__ volatile("dsb sy" ::: "memory");
 }
 static uint32_t smmu_read(void *ctx,unsigned offset) {(void)ctx;return rd32(0x14900000UL+offset);}
@@ -108,6 +111,7 @@ static int table_read(void *ctx,uint64_t address,uint64_t *value)
 {
  (void)ctx;
  if((address&7)||!fdt_ram_available(current_fdt,address,8))return -1;
+ __asm__ volatile("dc civac, %0; dsb sy"::"r"(address&~63UL):"memory");
  *value=*(volatile uint64_t *)(uintptr_t)address;
  __asm__ volatile("dsb sy" ::: "memory");return 0;
 }
@@ -362,7 +366,6 @@ int x9_ufs_probe(uintptr_t fdt)
  setup.sync=sync_dma;setup.now_us=now_us;setup.delay_us=delay_us;
  struct x9u_io io=setup;
  struct x9u_snapshot snapshot;x9u_snapshot(&io,&snapshot);state_log(&snapshot);
- if(rsr("sctlr_el1")&5) {plog_str("UFS stop: adapter requires MMU/cache-off entry\n");plog_flush();return X9U_UNSUPPORTED;}
  struct x9u_smmu_state smmu;
  int error=x9u_smmu_identity(0,0x63,&smmu,smmu_read,table_read);
  plog_hex("UFS SMMU IDR0",smmu.idr0);plog_hex("UFS SMMU CR0",smmu.cr0);
