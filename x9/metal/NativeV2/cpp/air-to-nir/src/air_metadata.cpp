@@ -469,6 +469,11 @@ void parse_entry_list(AirModule &mod, const std::string &named_key, AirStage sta
         // Check extra entry tags (e.g. air.max_total_threads_per_threadgroup / reqd_workgroup_size)
         for (size_t k = 3; k < entry_md->operands.size(); ++k) {
             const AirMetadata *extra = get_md(mod, entry_md->operands[k]);
+            if (stage == AirStage::Fragment && extra && extra->kind == MdKind::String
+                && extra->str == "early_fragment_tests") {
+                ep.early_fragment_tests = true;
+                continue;
+            }
             if (!extra || extra->kind != MdKind::Node || extra->operands.empty()) continue;
             std::string tag;
             if (md_is_string(mod, extra->operands[0], tag)) {

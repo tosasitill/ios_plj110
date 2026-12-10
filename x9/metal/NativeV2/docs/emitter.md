@@ -139,10 +139,11 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   then adds 1 to the fragment-done counter. Both counters live at the start of the upload window (+0 and +8),
   which is now GPU-writable as well as GPU-read.
 - Passes without draws keep the old behaviour: fragment job only, tiler pointer 0, no counters.
-- Draw state follows PanVK v14 (panvk_vX_cmd_draw.c): IDVS viewport/scissor (inclusive maxima), DCD flags
-  (FORCE_LATE pixel kill, cull only for polygons, no shader depth/stencil reads when not needed), primitive flags
-  per topology and index type, blend descriptors from the pipeline's blend state with the constant placed in the
-  probed bits, depth/stencil descriptor with refs masked to 8 bits and bias when non-zero.
+- Draw state follows PanVK v14 (panvk_vX_cmd_draw.c): IDVS viewport/scissor use inclusive maxima. The DCD uses
+  fragment reflection, the attached depth/stencil state and occlusion to choose early or late tests and updates.
+  The tiler enables primitive ID for fragment shaders that read it, and uses the extended position FIFO for
+  vertex shaders requiring it, including point draws with a shader-written point size. Blend descriptors come
+  from pipeline state. Depth/stencil refs are masked to 8 bits.
 - The framebuffer descriptor is layer state, then ZS CRC extension when depth or stencil is present, then one
   render-target slot per colour attachment. Discarded attachments (DONT_CARE load and DISCARD store) use the
   null render-target form.
@@ -282,8 +283,8 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   (pan_desc.c `cfg.sample_locations`).
 - Draws (`draw::dcd_flags`, `emit_draw`): the pipeline's sample count must equal the pass's (Malformed otherwise). DCD flags:
   multisample_enable, alpha_to_coverage (panvk_vX_cmd_draw.c `cfg.alpha_to_coverage`), evaluate_per_sample from the fragment
-  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), shader_modifies_coverage set
-  conservatively for multisample draws (the reflection does not report coverage writes or discards).
+  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), and shader_modifies_coverage
+  when the fragment shader can discard or write the sample mask, or alpha-to-coverage is enabled.
 - Metal sampleMask: `setSampleMask:` encodes SET_SAMPLE_MASK (opcode 56, `X9nmSampleMaskPayload`, mask & 0xffff); the planner
   keeps it in the layout state and writes it to DCD Flags 1 sample_mask of every draw after it (default 0xffff). Preload
   DRAWs keep 0xffff. The mask applies to a pass's samples, so it is meaningful only for multisampled passes.

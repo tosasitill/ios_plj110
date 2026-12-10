@@ -337,6 +337,7 @@ struct AirEntryPointMeta {
     std::vector<AirArgMeta> inputs;
     uint32_t reqd_workgroup_size[3] = {0, 0, 0};
     uint32_t max_total_threads_per_threadgroup = 0;
+    bool early_fragment_tests = false;
 };
 
 struct AirModule {
