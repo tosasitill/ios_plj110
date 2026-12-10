@@ -22,6 +22,7 @@ int x9_ufs_dma_pending(void);
 extern void x9_shim_usb_start(void);
 void shim_main(uint64_t dtb, uint64_t boot_el)
 {
+	uint64_t start = rsr("cntpct_el0");
 	plog_init();
 	x9_shim_usb_start();
 	plog_str("x9 shim: direct XNU loader\n");
@@ -30,6 +31,7 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 	plog_hex("load", (uintptr_t)_head);
 	plog_hex("dtb", dtb);
 	plog_hex("cntfrq", rsr("cntfrq_el0"));
+	plog_hex("shim start ticks", start);
 	plog_hex("mpidr", rsr("mpidr_el1"));
 	plog_hex("midr", rsr("midr_el1"));
 	plog_hex("sctlr", rsr("sctlr_el1"));
@@ -44,6 +46,7 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 		plog_str("pan131: S3910 LBP bringup; no-auto-dim; live RAM; reset OFF\n");
 		plog_stage("X9: starting loader\n");
 	}
+	plog_hex("shim display ready ticks", rsr("cntpct_el0"));
 
 #if X9_UFS_PROBE && !X9_UFS_ROOT
     int storage_result=x9_ufs_probe((uintptr_t)dtb);

@@ -41,7 +41,9 @@ const char *x9_ufs_native_boot(uintptr_t dtb,const void *payload,size_t size)
  uint64_t adt,args;const char *error=payload_validate(payload,size,&adt,&args);if(error)return error;
  x9_ufs_root_destination(0,0);
  plog_str("UFS NATIVE: no full-image RAM load; initialize host and verify root header\n");plog_flush();
+ plog_hex("shim UFS begin ticks",rsr("cntpct_el0"));
  int result=x9_ufs_probe(dtb);
+ plog_hex("shim UFS end ticks",rsr("cntpct_el0"));
  plog_hex("UFS NATIVE handoff status",(uint64_t)(int64_t)result);plog_flush();
  if(result||x9_ufs_dma_pending()||!x9_ufs_root_verified())return "native UFS root not verified/quiescent";
  plog_str("UFS NATIVE HANDOFF READY: kernel will mount ufsroot0 on demand\n");plog_flush();
