@@ -1313,9 +1313,15 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
         return [b newTextureWithDescriptor:td offset:0 bytesPerRow:256];
     };
     x9nmv2_dbg_selftest_one(dev, q, "clear", bufTex(), nil, false, nil, 0xffff0000u);
-    if (pso) x9nmv2_dbg_selftest_one(dev, q, "draw", bufTex(), pso, false, nil, 0xff00ff00u);
+    id<MTLTexture> drawTarget = bufTex();
+    if (pso) x9nmv2_dbg_selftest_one(dev, q, "draw", drawTarget, pso, false, nil, 0xff00ff00u);
     if (psoB) x9nmv2_dbg_selftest_one(dev, q, "draw-bytes", bufTex(), psoB, true, nil, 0xffffff00u);
-    if (psoE) x9nmv2_dbg_selftest_one(dev, q, "draw-early", bufTex(), psoE, false, nil, 0xff00ff00u);
+    if (psoE) x9nmv2_dbg_selftest_one(dev, q, "draw-early", drawTarget, psoE, false, nil, 0xff00ff00u);
+    if (pso && psoE) {
+        // Repeat in reverse order on the same target so a first-use result is visible in the serial log.
+        x9nmv2_dbg_selftest_one(dev, q, "draw-early-repeat", drawTarget, psoE, false, nil, 0xff00ff00u);
+        x9nmv2_dbg_selftest_one(dev, q, "draw-repeat", drawTarget, pso, false, nil, 0xff00ff00u);
+    }
     if (lib) {
         // Varyings and texture sources. Sources hold green (BGRA 0xff00ff00) everywhere, so any texel is right.
         auto mk = [&](NSString *fs) -> id<MTLRenderPipelineState> {

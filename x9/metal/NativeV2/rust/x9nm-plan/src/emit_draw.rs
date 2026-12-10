@@ -739,15 +739,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if let Some((args_va, indexed)) = indirect {
             emit_indirect_args(cs, args_va, indexed, vs.fau & 0x00ff_ffff_ffff_ffff, &runtime)?;
         }
-        // 533 diagnostics (first 64 draws of the process): the GPU's own view of what this draw reads, stored by
-        // the CS just before RUN_IDVS2 into a 192-byte upload area: vertex FAU u72..u75 (viewport), the tiler
-        // context, its heap descriptor, the vertex SPD, the first 32 bytes of its binary and FAU words 0..7.
-        // The device compares them with the CPU-written bytes after completion ("DG gpu-view"). MOVE48 r86 names
-        // the area for it.
+        // Capture GPU-visible draw data before RUN_IDVS2. The fixed prefix is followed by the fragment SPD
+        // and the full binaries of both stages when they fit the probe. MOVE48 r86 names the readback area.
         {
             static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
             if cfg!(not(test)) && N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 64 {
-                let dbg = self.up.alloc(192, 64)?;
+                let binaries = self.r.draw_probe_binary(vs.spd).zip(self.r.draw_probe_binary(fs.spd));
+                let extra = binaries.map_or(0, |(vs, fs)| 32 + vs.bytes + fs.bytes);
+                let dbg = self.up.alloc(DRAW_PROBE_PREFIX_BYTES + extra, 64)?;
                 let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
                 let ls = 1u32 << crate::cs::SB_LS;
                 let fau = vs.fau & 0x00ff_ffff_ffff_ffff;
@@ -779,6 +778,21 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 cs.wait(ls)?;
                 cs.store_multiple(66, 0xff, 84, 160)?;
                 cs.wait(ls)?;
+                if let Some((vs_binary, fs_binary)) = binaries {
+                    let mut dst = DRAW_PROBE_PREFIX_BYTES as i32;
+                    for (va, bytes) in [(fs.spd, 32), (vs_binary.va, vs_binary.bytes), (fs_binary.va, fs_binary.bytes)] {
+                        cs.move48(82, va)?;
+                        for offset in (0..bytes).step_by(32) {
+                            let words = (bytes - offset).min(32) / 4;
+                            let mask = (1 << words) - 1;
+                            cs.load_multiple(66, mask, 82, offset as i32)?;
+                            cs.wait(ls)?;
+                            cs.store_multiple(66, mask, 84, dst)?;
+                            cs.wait(ls)?;
+                            dst += (words * 4) as i32;
+                        }
+                    }
+                }
                 cs.move48(86, dbg)?;
             }
         }

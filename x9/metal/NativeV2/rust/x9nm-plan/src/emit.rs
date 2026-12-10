@@ -186,6 +186,10 @@ pub struct RenderPipeline {
     pub alpha_to_one: bool,
 }
 
+/// The fixed prefix of the pre-IDVS readback, followed by the FS SPD and both shader binaries when available.
+pub const DRAW_PROBE_PREFIX_BYTES: u64 = 192;
+pub const DRAW_PROBE_BINARY_LIMIT: u64 = 512;
+
 /// Everything the emitter asks the device for. Implemented by the device and by mocks in tests.
 pub trait Resolver {
     /// The compute shader of a compute pipeline handle. Unknown handle: Malformed.
@@ -218,6 +222,10 @@ pub trait Resolver {
     /// A render pipeline's shaders, blend state and attachment formats. Unknown handle: Malformed.
     fn render_pipeline(&mut self, _pipeline: u64) -> Result<RenderPipeline, PlanError> {
         Err(PlanError::Unsupported("render pipelines need the device resolver"))
+    }
+    /// The exact binary span of a small shader named by its SPD, for the pre-IDVS readback.
+    fn draw_probe_binary(&self, _spd: u64) -> Option<GpuRange> {
+        None
     }
     /// A depth/stencil state's descriptor. Unknown handle: Malformed.
     fn depth_stencil(&mut self, _state: u64) -> Result<DepthStencilDesc, PlanError> {

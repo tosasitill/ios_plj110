@@ -14,7 +14,7 @@
 use super::resources::Bo;
 use super::*;
 use crate::{X9nmBlendTarget, X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyBlend, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
-use x9nm_plan::emit::{ComputeShader, GfxShader, PreloadColorKey, RenderPipeline, SysvalSlot, VaryingAttr};
+use x9nm_plan::emit::{ComputeShader, GfxShader, GpuRange, PreloadColorKey, RenderPipeline, SysvalSlot, VaryingAttr};
 use x9nm_plan::pipeline::{self, BlendState, BlendTarget, ProgramDesc, ProgramRole, ShaderLayout};
 
 /// Resource-table entry the meta shaders read write-images from (contract section 4, binding 1).
@@ -36,6 +36,7 @@ const SPD_BYTES: u64 = 32;
 
 struct ShaderEntry {
     bo: Bo,
+    binary_bytes: u64,
     stage: u32,
     /// Copy of the frontend's info (fau_consts is null here; the words are in fau_consts).
     #[cfg_attr(not(test), allow(dead_code))]
@@ -134,6 +135,14 @@ impl Device {
             return Some(unsafe { core::slice::from_raw_parts(s.bo.cpu.add((va - s.bo.va) as usize), len as usize) }.to_vec());
         }
         None
+    }
+
+    pub(super) fn draw_probe_binary(g: &Inner, spd: u64) -> Option<GpuRange> {
+        let s = g.pipes.shaders.values().find(|s| s.programs.iter().any(|&(_, va)| va == spd))?;
+        if s.binary_bytes > emit::DRAW_PROBE_BINARY_LIMIT || s.binary_bytes % 8 != 0 {
+            return None;
+        }
+        Some(GpuRange { va: s.bo.va, bytes: s.binary_bytes })
     }
 
     /// Fault triage (519): the shader whose BO holds `va` and the 32-byte SHADER_PROGRAM descriptor there.
@@ -301,6 +310,7 @@ impl Device {
             h,
             ShaderEntry {
                 bo,
+                binary_bytes: size,
                 stage: info.stage,
                 info: X9nmShaderInfo { fau_consts: core::ptr::null(), ..*info },
                 fau_consts,

@@ -355,6 +355,26 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
     // 528: the fault dump names shaders by handle (SPD/BIN shader=N); this line maps it to the function.
     x9nmv2_log("shader id=%llu name=%s bytes=%llu", (unsigned long long)sh->_handle, fn->_name.UTF8String ?: "?",
                (unsigned long long)sh->_result.binary_size);
+    NSString *name = fn->_name;
+    if ([name isEqualToString:@"st_fs"] || [name isEqualToString:@"st_fse"]) {
+        const auto *code = sh->_result.binary;
+        size_t size = sh->_result.binary_size;
+        x9nmv2_log("DBG shader %s req=%x refl=%x source=%u samples=%u rt0=%u depth=%u stencil=%u",
+                   name.UTF8String, req.flags, info.flags, (unsigned)sh->_source, req.sample_count,
+                   req.color_formats[0], req.depth_format, req.stencil_format);
+        for (size_t offset = 0; offset < size; offset += 16) {
+            char hex[33] = {};
+            uint32_t hash = 0x811c9dc5u;
+            for (size_t i = 0; i < 16 && offset + i < size; ++i) {
+                uint8_t byte = code[offset + i];
+                static constexpr char digits[] = "0123456789abcdef";
+                hex[2 * i] = digits[byte >> 4];
+                hex[2 * i + 1] = digits[byte & 15];
+                hash = (hash ^ byte) * 0x01000193u;
+            }
+            x9nmv2_log("DBG code %s off=%zx %s h=%08x", name.UTF8String, offset, hex, hash);
+        }
+    }
     {
         std::lock_guard<std::mutex> g(cc->_shaderLock);
         [cc->_shaders setObject:sh forKey:keyData];

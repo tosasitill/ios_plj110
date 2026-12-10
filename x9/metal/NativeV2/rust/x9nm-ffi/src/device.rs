@@ -978,11 +978,19 @@ impl Device {
             let mut dbg = 0u64;
             let mut fau = 0u64;
             let mut spd = 0u64;
-            for (_, _, ws) in &d.streams {
+            let mut fs_spd = 0u64;
+            let mut dcd0 = 0u32;
+            let mut tiler_flags = 0u32;
+            let mut vary_size = 0u32;
+            'streams: for (q, _, ws) in &d.streams {
+                if *q != x9nm_plan::csf::SUBQUEUE_VERTEX_TILER {
+                    continue;
+                }
                 for w in ws {
                     let (op, reg, v) = (w >> 56, (w >> 48) & 0xff, w & 0xffff_ffff_ffff);
-                    if op == 1 && reg == 86 && dbg == 0 {
+                    if op == 1 && reg == 86 {
                         dbg = v;
+                        break 'streams;
                     }
                     // VERTEX_FAU carries the word count in bits 56..63, so it is written as two MOVE32s.
                     if op == 2 && reg == 8 && fau == 0 {
@@ -991,13 +999,18 @@ impl Device {
                     if op == 2 && reg == 9 && fau >> 32 == 0 && fau != 0 {
                         fau |= (v & 0xff_ffff) << 32;
                     }
-                    if op == 1 && reg == 16 && spd == 0 {
-                        spd = v;
+                    match (op, reg) {
+                        (1, 16) => spd = v,
+                        (1, 18) => fs_spd = v,
+                        (2, 51) => vary_size = v as u32,
+                        (2, 56) => tiler_flags = v as u32,
+                        (2, 57) => dcd0 = v as u32,
+                        _ => {}
                     }
                 }
             }
             if dbg != 0 {
-                if let Some(gv) = self.upload_read(g, dbg, 192) {
+                if let Some(gv) = self.upload_read(g, dbg, emit::DRAW_PROBE_PREFIX_BYTES) {
                     let cmp = |name: &str, gpu: &[u8], cpu: Option<Vec<u8>>| -> String {
                         match cpu {
                             Some(c) if c.as_slice() == gpu => format!("DG sub={id} gpu-view {name} SAME {}", hex(gpu)),
@@ -1013,6 +1026,25 @@ impl Device {
                     let bin = u64::from_le_bytes(gv[104..112].try_into().unwrap());
                     out.push(cmp("binary", &gv[128..160], Self::pipes_read(g, bin, 32)));
                     out.push(cmp("fau0", &gv[160..192], self.upload_read(g, fau, 32)));
+                    if let Some((vs, fs)) = Self::draw_probe_binary(g, spd).zip(Self::draw_probe_binary(g, fs_spd)) {
+                        out.push(format!("DG sub={id} idvs dcd0={dcd0:x} tiler={tiler_flags:x} vary={vary_size:x} fs_spd={fs_spd:x}"));
+                        let mut at = dbg + emit::DRAW_PROBE_PREFIX_BYTES;
+                        if let Some(gpu) = self.upload_read(g, at, 32) {
+                            out.push(cmp("fs-spd", &gpu, Self::pipes_read(g, fs_spd, 32)));
+                        }
+                        at += 32;
+                        for (stage, bin) in [("vs", vs), ("fs", fs)] {
+                            let verdict = match (self.upload_read(g, at, bin.bytes), Self::pipes_read(g, bin.va, bin.bytes)) {
+                                (Some(gpu), Some(cpu)) => match gpu.iter().zip(&cpu).position(|(a, b)| a != b) {
+                                    None => format!("SAME h={:08x}", fnv32(&gpu)),
+                                    Some(i) => format!("DIFF off={i:x} gpu={:02x} cpu={:02x}", gpu[i], cpu[i]),
+                                },
+                                _ => "UNAVAILABLE".into(),
+                            };
+                            out.push(format!("DG sub={id} {stage}-code va={:x} bytes={} {verdict}", bin.va, bin.bytes));
+                            at += bin.bytes;
+                        }
+                    }
                 }
             }
         }

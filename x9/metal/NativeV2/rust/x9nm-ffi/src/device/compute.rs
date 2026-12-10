@@ -113,6 +113,10 @@ impl Resolver for DeviceResolver<'_> {
         Device::render_view(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown render pipeline"))
     }
 
+    fn draw_probe_binary(&self, spd: u64) -> Option<GpuRange> {
+        Device::draw_probe_binary(self.g, spd)
+    }
+
     fn depth_stencil(&mut self, state: u64) -> std::result::Result<DepthStencilDesc, PlanError> {
         Device::depth_stencil_desc(self.g, state).map_err(|_| PlanError::Malformed("unknown depth/stencil state"))
     }
