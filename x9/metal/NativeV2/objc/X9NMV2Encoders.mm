@@ -1245,7 +1245,7 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
     if (!target) { x9nmv2_log("DBG selftest %s: no target texture", name); return; }
     if (positions) {
         memset(positions.contents, 0xa5, positions.length);
-        [positions didModifyRange:NSMakeRange(0, positions.length)];
+        [(X9NMV2Buffer *)positions x9nmv2_didModifyRange:NSMakeRange(0, positions.length)];
     }
     id<MTLCommandBuffer> cb = [q commandBuffer];
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
