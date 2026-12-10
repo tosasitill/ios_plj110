@@ -68,7 +68,7 @@ setFragmentBufferOffset:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to
 setFragmentBuffers:offsets:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setFragmentBytes:length:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setFragmentTexture:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
-setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:	nativemetal	real	P4	no	unverified	records into a child recorder; spliced by the parallel encoder
+setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setFragmentTextures:withRange:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setFragmentSamplerState:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)
 setFragmentSamplerState:lodMinClamp:lodMaxClamp:atIndex:	nativemetal	real	P4	yes	unverified	forwarded to X9NMV2RenderEncoder (records into the child recorder)

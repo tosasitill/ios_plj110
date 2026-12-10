@@ -50,6 +50,7 @@ dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgrou
 updateFence:	nativemetal	real	P4	yes	unverified	
 waitForFence:	nativemetal	real	P4	yes	unverified	
 endPass	x9-only	real	P4	yes	unverified	
+setTexture:atTextureIndex:samplerState:atSamplerIndex:	x9-only	real	P4	yes	unverified	
 setIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setIntersectionFunctionTables:withBufferRange:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
