@@ -219,12 +219,22 @@ impl Device {
             return Err(Error::new(ERR_UNSUPPORTED, "kernel has no host import"));
         }
         let mut buf = v1::Buffer::default();
-        let req = v1::Allocation { abi: v1::ABI, flags: v1::GPU_READ | v1::GPU_WRITE, bytes, host_address: host };
-        let kr = self.ops.call(v1::OP_IMPORT_HOST, Some(&req), Some(&mut buf));
+        let mut flags = v1::GPU_READ | v1::GPU_WRITE;
+        let req = v1::Allocation { abi: v1::ABI, flags, bytes, host_address: host };
+        let mut kr = self.ops.call(v1::OP_IMPORT_HOST, Some(&req), Some(&mut buf));
+        if kr == v1::KIO_RETURN_NOT_PERMITTED {
+            // 528: backboardd's newBufferWithBytesNoCopy over read-only memory (mapped image data) was refused:
+            // the kernel cannot wire it writable (KERN_PROTECTION_FAILURE). Import it GPU read-only, which the
+            // kernel wires with kIODirectionOut; the GPU mapping is read-only too.
+            flags = v1::GPU_READ;
+            buf = v1::Buffer::default();
+            let ro = v1::Allocation { abi: v1::ABI, flags, bytes, host_address: host };
+            kr = self.ops.call(v1::OP_IMPORT_HOST, Some(&ro), Some(&mut buf));
+        }
         if kr != 0 {
             return Err(Error::kernel("import host memory", kr));
         }
-        let va = match self.bo_map_va(g, buf.handle, bytes, None, v1::GPU_READ | v1::GPU_WRITE) {
+        let va = match self.bo_map_va(g, buf.handle, bytes, None, flags) {
             Ok(v) => v,
             Err(e) => {
                 self.release_handle(buf.handle);
@@ -233,7 +243,7 @@ impl Device {
         };
         g.res.kernel_bytes += bytes;
         g.res.kernel_bos += 1;
-        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: host as *mut u8, imported: true, flags: v1::GPU_READ | v1::GPU_WRITE })
+        Ok(Bo { handle: buf.handle, memory_type: buf.memory_type, bytes, va, cpu: host as *mut u8, imported: true, flags })
     }
 
     /// Unmap + release. keep_va: the range stays reserved (purgeable re-backing).

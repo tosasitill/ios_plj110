@@ -48,6 +48,7 @@ pub const KIO_RETURN_BAD_ARGUMENT: i32 = 0xe00002c2_u32 as i32;
 pub const KIO_RETURN_UNSUPPORTED: i32 = 0xe00002c7_u32 as i32;
 pub const KIO_RETURN_TIMEOUT: i32 = 0xe00002d6_u32 as i32;
 pub const KIO_RETURN_NOT_READY: i32 = 0xe00002d8_u32 as i32;
+pub const KIO_RETURN_NOT_PERMITTED: i32 = 0xe00002e2_u32 as i32;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]

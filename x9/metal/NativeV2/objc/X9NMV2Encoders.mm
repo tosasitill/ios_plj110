@@ -302,6 +302,11 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     p.index = (uint32_t)index;
     p.offset = offset;
     uint64_t len = _bufLen[[self slot:stage]][index];
+    if (offset > len) {
+        // 528 (chronod): the planner refused a batch with "buffer offset past the buffer"; name the binding.
+        x9nmv2_log("setBufferOffset past the bound buffer: stage=%u index=%lu offset=%lu bound_len=%llu",
+                   stage, (unsigned long)index, (unsigned long)offset, (unsigned long long)len);
+    }
     p.length = len > offset ? len - offset : 0;
     p.lod_min = NAN;
     p.lod_max = NAN;

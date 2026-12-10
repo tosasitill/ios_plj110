@@ -784,7 +784,10 @@ class SweetX9RenderUserClient : public IOUserClient {
  }
 public:
  bool initWithTask(task_t task,void *security,UInt32 type,OSDictionary *props) APPLE_KEXT_OVERRIDE {
-  if(type>X9_RENDER_SCOPE_CLIENT||clientHasPrivilege(task,kIOClientPrivilegeForeground)!=kIOReturnSuccess)return false;
+  /* 528: PosterBoard / mediaserverd / AegirPoster opens were refused intermittently with one log line for every
+   * cause; name the cause (caller pid is the opening task). */
+  if(type>X9_RENDER_SCOPE_CLIENT){IOLog("X9 RENDER CLIENT: refuse pid=%d why=type %u\n",proc_selfpid(),type);return false;}
+  if(clientHasPrivilege(task,kIOClientPrivilegeForeground)!=kIOReturnSuccess){IOLog("X9 RENDER CLIENT: refuse pid=%d why=not foreground\n",proc_selfpid());return false;}
   if(!IOUserClient::initWithTask(task,security,type,props))return false;
   context=(X9RenderContext *)IOMallocZero(sizeof(X9RenderContext));if(!context)return false;
   context->lock=IOLockAlloc();if(!context->lock)return false;
@@ -799,9 +802,10 @@ public:
     x9_render_scope_enabled()?1:0);
    return true;
   }
-  X9RenderCaps caps;if(!render_caps_ready(&caps))return false;
-  if(sweet_x9_render_memlimit(task)!=0)return false;
-  if(render_engine->context_open(context)!=kIOReturnSuccess)return false;
+  X9RenderCaps caps;if(!render_caps_ready(&caps)){IOLog("X9 RENDER CLIENT: refuse pid=%d why=caps not ready\n",proc_selfpid());return false;}
+  if(sweet_x9_render_memlimit(task)!=0){IOLog("X9 RENDER CLIENT: refuse pid=%d why=memlimit\n",proc_selfpid());return false;}
+  {IOReturn okr=render_engine->context_open(context);
+   if(okr!=kIOReturnSuccess){IOLog("X9 RENDER CLIENT: refuse pid=%d why=context_open kr=0x%x\n",proc_selfpid(),okr);return false;}}
   context->engine_open=true;
   char caller[32]={0};proc_selfname(caller,sizeof(caller));
   IOLog("X9 RENDER CLIENT: opened caller=%s pid=%d real context\n",caller,proc_selfpid());footprint("open");return true;
