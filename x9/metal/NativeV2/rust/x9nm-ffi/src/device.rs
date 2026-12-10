@@ -574,6 +574,12 @@ impl Device {
     }
 
     fn submit_inner(&self, g: &mut Inner, e: &Emitted, staged: Option<&compute::Staged>) -> Result<u64> {
+        let uses_tiler = e.subqueue == x9nm_plan::csf::SUBQUEUE_VERTEX_TILER;
+        if uses_tiler {
+            // The kernel can publish two jobs together. VT for the second job must
+            // not reuse the shared geometry buffer before the first fragment job finishes.
+            self.kernel_wait(g, g.compute.render_heap_user, Duration::from_millis(self.wait_timeout_ms))?;
+        }
         let bytes = e.stream.len_bytes() as u64;
         if bytes == 0 {
             return Err(Error::new(ERR_UNSUPPORTED, "empty stream"));
@@ -649,6 +655,9 @@ impl Device {
             return Err(Error::kernel("submit", kr));
         }
         g.timeline.mark_submitted(id);
+        if uses_tiler {
+            g.compute.render_heap_user = id;
+        }
         if let Some(slot) = slot {
             g.ring_owner[slot] = id;
         }

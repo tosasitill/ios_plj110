@@ -64,6 +64,18 @@ impl Cs {
     pub fn nop(&mut self) -> Result<(), PlanError> {
         self.push(w2(CSNOP::default().pack()))
     }
+    /// Patch a reserved NOP to conditionally skip to the end of the current stream.
+    pub fn skip_if_nonzero(&mut self, at: usize, reg: u32) -> Result<(), PlanError> {
+        let offset = i32::try_from(self.words.len() - at - 1)
+            .map_err(|_| PlanError::InvalidArgument("CS branch offset"))?;
+        self.words[at] = w2(CSBRANCH {
+            offset,
+            condition: cs_condition::NEQUAL,
+            value: Self::reg(reg)?,
+            ..Default::default()
+        }.pack())?;
+        Ok(())
+    }
     pub fn move48(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
         self.push(w2(CSMOVE48 { immediate: v, destination: Self::reg(reg)?, ..Default::default() }.pack()))
     }

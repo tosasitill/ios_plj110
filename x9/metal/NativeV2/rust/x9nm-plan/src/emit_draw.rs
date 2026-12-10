@@ -267,15 +267,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // heap state. PanVK creates them once per queue (panthor tiler heap) and never rewrites them; FINISH_FRAGMENT
         // returns the chunks. Use the device's persistent region [chunks | geometry | descriptor | context] when it
         // has one, initialised only by the first batch.
-        let persistent_bytes = dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 128;
-        let mut persistent_fresh = false;
+        let persistent_bytes = dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 192;
         let heap = match self.heap {
             Some(h) => h,
             None => {
                 let h = match self.r.render_heap(persistent_bytes)? {
-                    Some((h, fresh)) => {
+                    Some(h) => {
                         self.persistent_heap = true;
-                        persistent_fresh = fresh;
                         h
                     }
                     None => self.r.scratch(dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES, ScratchPool::GRANULE)?,
@@ -292,7 +290,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             Some(c) => (c, false),
             None if persistent => {
                 self.heap_ctx = Some(p_desc + 64);
-                (p_desc + 64, persistent_fresh)
+                (p_desc + 64, false)
             }
             None => {
                 let c = self.up.put(&[0u8; dr::HEAP_CONTEXT_BYTES], 64)?;
@@ -347,7 +345,21 @@ impl<'a, R: Resolver> Lower<'a, R> {
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        if !persistent || persistent_fresh {
+        // Initialise the persistent heap when the GPU first uses it. Lowering can fail,
+        // retry in a larger window, or hold a command buffer on an event.
+        let init_branch = if persistent && tiler_seq == 1 {
+            vt.move48(addr, p_desc + 128)?;
+            vt.load_multiple(zero, 1, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+            Some(vt.words.len())
+        } else {
+            None
+        };
+        if !persistent || init_branch.is_some() {
+            if init_branch.is_some() {
+                vt.nop()?; // Patched to skip initialisation when the marker is nonzero.
+                vt.move48(zero, 0)?;
+            }
             for i in 0..dr::HEAP_CHUNKS {
                 vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
                 vt.move48(addr, heap + i * dr::HEAP_CHUNK_BYTES)?;
@@ -355,14 +367,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        if persistent_fresh {
-            // The persistent heap descriptor, written once from the stream like the context.
+        if let Some(branch) = init_branch {
+            // The dedicated heap BO starts zeroed, including the heap context and marker.
             for r in 0..16usize {
                 vt.move32(zero + r as u32, heap_desc_words[r])?;
             }
             vt.move48(addr, heap_desc)?;
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
+            vt.move48(addr, p_desc + 128)?;
+            vt.move32(zero, 1)?;
+            vt.store_multiple(zero, 1, addr, 0)?;
+            vt.wait(1 << crate::cs::SB_LS)?;
+            vt.skip_if_nonzero(branch, zero)?;
         }
         vt.move48(addr, heap_ctx)?;
         vt.heap_set(addr)?;

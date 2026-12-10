@@ -235,9 +235,9 @@ pub trait Resolver {
     /// A block of the capped TLS/WLS scratch pool (align >= 4096). Freed by the device after the batch completes.
     fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError>;
     /// The device's persistent tiler heap region of `bytes` (PanVK creates one tiler heap per queue and never
-    /// rewrites it): its base, and true the first time it is handed out (still to be initialised by this batch).
+    /// rewrites it): its base in a dedicated, initially zeroed allocation.
     /// None: the emitter uses a per-batch heap.
-    fn render_heap(&mut self, _bytes: u64) -> Result<Option<(u64, bool)>, PlanError> {
+    fn render_heap(&mut self, _bytes: u64) -> Result<Option<u64>, PlanError> {
         Ok(None)
     }
 }
@@ -1114,11 +1114,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
-            if let Some(ctx) = self.heap_ctx {
-                // PanVK init_subqueue: the fragment queue has the heap context too.
-                cs.move48(crate::cs::SCRATCH + 16, ctx)?;
-                cs.heap_set(crate::cs::SCRATCH + 16)?;
-            }
             self.frag = Some(cs);
         }
         let (ordered, comp_wait) = (self.ordered, self.pass_comp_wait);
@@ -1130,6 +1125,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         if let Some(d) = draw.as_ref() {
             frag.wait_counter(counters.ok_or(PlanError::Malformed("sync counters"))?, u64::from(d.tiler_seq))?;
+            if d.tiler_seq == 1 {
+                // Clear-only passes can start the fragment stream before the heap exists.
+                // Bind after VT has initialized it and before the first tiled fragment job.
+                let ctx = self.heap_ctx.ok_or(PlanError::Malformed("missing tiler heap context"))?;
+                let addr = crate::cs::SCRATCH + 16;
+                frag.move48(addr, ctx)?;
+                frag.heap_set(addr)?;
+            }
         }
         render::emit_fragment(frag, &enc.fragment)?;
         if let Some(c) = counters {

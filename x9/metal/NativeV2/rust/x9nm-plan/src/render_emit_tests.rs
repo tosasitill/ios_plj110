@@ -58,6 +58,7 @@ fn view(format: u32, pixel: u32, layout: u16) -> TextureViewDesc {
 struct Mock {
     cpipes: Vec<(u64, ComputeShader)>,
     scratch_calls: u32,
+    persistent_heap: Option<u64>,
     images: Vec<(u64, ImageView)>,
     buffers: Vec<(u64, GpuRange)>,
     /// Contents of resources read at lowering (index buffers of the line-fill expansion).
@@ -198,6 +199,7 @@ impl Mock {
             },
             cpipes: vec![(3, compute_shader())],
             scratch_calls: 0,
+            persistent_heap: None,
             index_data: vec![(7, [0u16, 1, 2, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()).collect())],
             dss: vec![(6, DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() })],
         }
@@ -254,6 +256,9 @@ impl Resolver for Mock {
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
+    }
+    fn render_heap(&mut self, _: u64) -> Result<Option<u64>, PlanError> {
+        Ok(self.persistent_heap)
     }
     fn scratch(&mut self, _: u64, _: u64) -> Result<u64, PlanError> {
         self.scratch_calls += 1;
@@ -472,6 +477,47 @@ fn second_draw_pass_waits_for_the_first_fragment_job() {
     assert_eq!(count_op(frag, cs_opcode::RUN_FRAGMENT2), 2);
     assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 2, "each pass waits for its tiler-done counter");
     assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 2, "each pass signals its fragment-done counter");
+}
+
+#[test]
+fn tiled_pass_after_clear_binds_the_fragment_heap_after_the_tiler_wait() {
+    let mut cmds = pass_cmds(&clear_pass());
+    cmds.extend(frame(5, clear_pass(), vec![direct(3, 3)]));
+    let e = run(&cmds).unwrap();
+    let frag = e.fragment.as_ref().unwrap().words();
+    let flow: Vec<_> = frag.iter().copied().map(crate::cs::opcode).filter(|op| {
+        [cs_opcode::RUN_FRAGMENT2, cs_opcode::SYNC_WAIT64, cs_opcode::HEAP_SET, cs_opcode::FINISH_FRAGMENT].contains(op)
+    }).collect();
+    assert_eq!(flow, [
+        cs_opcode::RUN_FRAGMENT2,
+        cs_opcode::SYNC_WAIT64,
+        cs_opcode::HEAP_SET,
+        cs_opcode::RUN_FRAGMENT2,
+        cs_opcode::FINISH_FRAGMENT,
+    ]);
+}
+
+#[test]
+fn persistent_heap_init_is_guarded_in_every_batch_and_skips_to_heap_binding() {
+    let mut cmds = frame(5, clear_pass(), vec![direct(3, 3)]);
+    cmds.extend(frame(5, clear_pass(), vec![direct(3, 3)]));
+    let bytes = batch(&cmds);
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut resolver = Mock { persistent_heap: Some(SCRATCH_HEAP), ..Mock::new() };
+    let mut too_small = Upload::new(UP_BASE, 1024);
+    assert!(emit_with(&view, &mut resolver, &mut too_small).is_err());
+    for _ in 0..2 {
+        let mut up = Upload::new(UP_BASE, UP_CAP);
+        let e = emit_with(&view, &mut resolver, &mut up).unwrap();
+        let vt = e.stream.words();
+        assert_eq!(count_op(vt, cs_opcode::BRANCH), 1);
+        assert_eq!(count_op(vt, cs_opcode::HEAP_SET), 2);
+        let at = vt.iter().position(|&word| crate::cs::opcode(word) == cs_opcode::BRANCH).unwrap();
+        let target = at + 1 + (vt[at] & 0xffff) as usize;
+        let heap_ctx = SCRATCH_HEAP + dr::HEAP_CHUNK_BYTES * dr::HEAP_CHUNKS + dr::GEOMETRY_BYTES + 64;
+        assert_eq!(vt[target], csf::move48(u64::from(crate::cs::SCRATCH + 16), heap_ctx));
+        assert_eq!(crate::cs::opcode(vt[target + 1]), cs_opcode::HEAP_SET);
+    }
 }
 
 #[test]
