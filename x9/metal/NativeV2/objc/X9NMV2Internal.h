@@ -76,6 +76,7 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     uint32_t _queue;
     NSUInteger _maxCommandBufferCount;
     dispatch_semaphore_t _inflight;
+    dispatch_queue_t _waiter;             // serial: completion waits in commit order (Metal: handlers in queue order)
     NSMutableArray *_residencySets;
     // _MTLCommandQueue SPI state (QuartzCore / mediaserverd set these right after creation; 499).
     dispatch_queue_t _submissionQueue, _completionQueue;

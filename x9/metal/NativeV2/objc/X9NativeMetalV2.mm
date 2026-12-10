@@ -513,8 +513,13 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     dispatch_async(st->_completion, ^{
         for (MTLCommandBufferHandler h in scheduled) h(self);
     });
-    // Completion: bounded wait off the caller's thread, handlers in completion order.
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+    // Completion: wait off the caller's thread on the queue's serial waiter, so completion handlers run in
+    // commit order (Metal's guarantee for one queue; upstream NativeMetal 6a24ac4 fixed the same FIFO break).
+    // One concurrent global-queue wait per buffer let a later buffer's waiter return first and parked one
+    // GCD thread per buffer in flight.
+    dispatch_queue_t waitq = (_queue && _queue->_waiter) ? _queue->_waiter
+                                                         : dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+    dispatch_async(waitq, ^{
         int32_t w = x9nm_fence_wait(st->_dev, fence, 0);
         NSError *err = nil;
         if (w != X9NM_OK) {
@@ -743,6 +748,8 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
     queue->_queue = q;
     queue->_maxCommandBufferCount = count ?: 64;
     queue->_inflight = dispatch_semaphore_create((long)queue->_maxCommandBufferCount);
+    queue->_waiter = dispatch_queue_create("x9.nmv2.queue-wait",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     return queue;
 }
 - (id<MTLEvent>)newEvent {
