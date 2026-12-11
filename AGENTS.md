@@ -82,8 +82,13 @@
   `sys.boot_completed=1`. If any check fails, stop; do not switch slots,
   reflash, or reset automatically.
 - For an authorized iOS boot, start one USB logger before reboot with a fresh
-  output path, preserve previous captures, and confirm the exact new log. See
-  `NOTES.md` §3.5 for the device workflows.
+  output path, preserve previous captures, and confirm the exact new log.
+- At the end of PLJ110 iOS device tests, the user's standing instruction is
+  to finish collecting and preserve the test log, then enter bootloader
+  fastboot and leave the phone there awaiting instructions. Use the helper
+  and verification above. A helper failure ends automatic reboot attempts.
+  Record the result in `NOTES.md` and see §3.5 for the workflow. Flashing,
+  root/mailbox writes and booting another image require separate authorization.
 
 ## Research and documentation
 

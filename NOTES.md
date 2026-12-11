@@ -4,9 +4,14 @@
 
 ## 1. 当前状态
 
+- **551 / 居中合并复制实机**（2026-12-11，HEAD `4059e642`，源码 `b56dcb35`）。用户逐项授权。唯一 Android ADB 核对 PLJ110、`_b`、`sys.boot_completed=1`。`python3 -u x9/mailbox/update.py --serial "$id" x9/out/nmv2-plugins-r2057` exit 0，root、基带固件、扩展、邮箱 extent 预检通过，14,454,784 B 邮箱包逐段读回通过。`adb -s "$id" reboot bootloader` exit 0，独立核对唯一 bootloader、b 槽、`boot_b` 64 MiB。先用 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/551.txt` 开唯一 logger（2718），校验候选 SHA-256 后执行 `fastboot -s "$id" flash boot_b x9/out/apfs-display-center-copy-r2057/boot.img`、`fastboot -s "$id" reboot`，均 exit 0，镜像 16,236,544 B。2.968 s r2057 激活。无 CI。
+  - 用户确认界面居中、外围无日志，打开键盘后卡顿至几乎冻结。拨号未单独验收。两个 slot 边框抽样无不符，状态栏有下移 50 px 的日志。126.533 s `backboardd` 提交 3301 出现 AS1 MMU fault `01d002c3 / 0x49c30000`，随后 GPU 水位停在 3533，`backboardd` SIGABRT 并进入 CPU 呈现回退。离线解码发现该地址恰是提交 3301 内 108 次 UINT16 indexed draw 共用的索引缓冲区的末尾；各 draw 名义读取均在范围内。资源生命周期和 fault 来源未闭合，键盘与该 fault 的直接因果未验收。见 [551 实机 GPU 与全屏后续](docs/graphics/551-gpu-native-panel-20261211.md)。
+  - 原 logger 在转储读完后 SIGINT exit 0，backlog 0。`~/551.txt` 5,332,750 B，末条 207.040 s，SHA-256 `8cdb39c4db274510879089a49ba345b78d4e8d6227ca7b11ad927f95e3b7b0fd`。收尾唯一一次 `python3 -u x9/tools/ios-reboot-bootloader-usb` 收到 ACK，120 s 未枚举 fastboot，exit 1。只读补采到 `~/551-fastboot-shutdown.txt`（537,504 B，末条完整时间戳 387.149 s，SHA-256 `e61c91a4ebb4cdd065a337777d0ce0c6221e5d5a3c28b109bcb2448bd6e8750b`）。设备 213.577 s 接受请求，213.907 s `unmount(0) /` 后未见 system unmount 完成或进入 PSCI reset，USB 与内核日志仍有活动。定位到正常关机的根卷卸载阶段，未定位具体等待点。
+  - **当前设备**：用户手动处理后，主机只读 `fastboot devices` 和 `getvar` 均 exit 0，确认唯一设备、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`，停在 fastboot。收尾未重试重启，未刷写、切槽或启动新镜像。采完日志回 fastboot 等待已写入 `AGENTS.md` 和 §3.5。
+
 - **居中全屏 CPU 合并复制，r2057 新候选**（2026-12-11，源码 `b56dcb35`）。550 封存日志的 22 个详细呈现样本中有 21 个是单张 1125×2436 BGRA，行跨度 4608 或 5120 B。命中时同一次源读取写入逻辑画布和可写面板 slot，避免每帧从中间画布额外读取约 10.96 MB。剪裁、缩放、叠层及其它像素格式走通用路径。用 `debug.x9_fill_fused=0/1` 在同一居中布局对照 `center_fused`、`copy_avg_us`、呈现帧数和延迟。540 静态复核确认 VideoToolbox 分支含压缩和未压缩 FourCC，Mesa PanVK v14 使用分平面 shader 路径，已记录在 [显示研究](docs/graphics/display-csg-and-point-layout-20261211.md#7-550-实机结果与下一次验收)。540 导入及实际采样仍待实现。
   - Xcode 15 主机 `python3.13 -I x9/display/test_fill.py` 4/4、`test_display.py` 4/4 和 `test_display_mode.py` 1/1 exit 0。首个 ASan 运行遇到 Xcode 15 runtime 初始化错误，随后 LLVM 22 默认误用系统 27.2 SDK 链接失败。最终 `CXX=/opt/homebrew/opt/llvm@22/bin/clang++ CXXFLAGS="-isysroot $(xcrun --sdk macosx --show-sdk-path)" X9_TEST_SANITIZE=1 python3.13 -I x9/display/test_fill.py` 4/4 exit 0，覆盖源行跨度、完整画面与边框、越界拒绝及下一帧叠层。Mac 缓存内存小样本中位数为两遍 907.8 µs、合并 731.6 µs，非实机数据。`git diff --check` 和 `prepare-local.py --check` exit 0。
-  - `X9_HOMEBREW=/opt/homebrew python3.13 -I x9/build/build.py all --name apfs-display-center-copy-r2057 --boot-config x9/build/boot-device.json --boot-arg x9gt=1` exit 0，114/114 overlay（2 prebuilt），内核 34,025,416 B，Image 35,074,048 B。`x9/out/apfs-display-center-copy-r2057/boot.img` 16,236,544 B、打包报告 SHA-256 `c6e8ba4af4ce93f7f169879927dfcdb22231773d47b3e7fee6c3176949ee0854`。复用现成 `x9/out/nmv2-plugins-r2057/plugin-package` 和匹配 allowlist。此镜像是下一次单 boot 验收候选，`apfs-display-d2-followup-r2057-v1` 保留历史。无 CI 或设备操作，手机已在 Android，r2057 邮箱包尚未写入。
+  - `X9_HOMEBREW=/opt/homebrew python3.13 -I x9/build/build.py all --name apfs-display-center-copy-r2057 --boot-config x9/build/boot-device.json --boot-arg x9gt=1` exit 0，114/114 overlay（2 prebuilt），内核 34,025,416 B，Image 35,074,048 B。`x9/out/apfs-display-center-copy-r2057/boot.img` 16,236,544 B、打包报告 SHA-256 `c6e8ba4af4ce93f7f169879927dfcdb22231773d47b3e7fee6c3176949ee0854`。复用 `x9/out/nmv2-plugins-r2057/plugin-package` 和匹配 allowlist。构建后由 551 上机，结果见上。`apfs-display-d2-followup-r2057-v1` 保留历史。
 
 - **550 → Android**（2026-12-11，源码 HEAD `b1a77094`）。用户要求先回 Android，随后手动进入 fastboot。两次 helper 探测分别为 `python3 -u x9/tools/ios-reboot-bootloader-usb --apple-mux` 和不带参数的同一命令，均在配置探测阶段取消（exit 130），没有送出重启请求。主机独立核对唯一 fastboot、`is-userspace: no`、槽 `b`、`partition-size:boot_b: 4000000`。指定恢复镜像 `/Users/tosasitill/boot.img` 为 67,108,864 B，SHA-256 `69e6d9f5620d4806328a3c4a454f6ea435c305b38c5e7c56e0c56c9ce590ab9e`。执行 `fastboot -s "$id" flash boot_b /Users/tosasitill/boot.img`，成功后执行 `fastboot -s "$id" reboot`，均 exit 0。唯一 ADB 核对 `PLJ110`、`_b`、`sys.boot_completed=1`，exit 0。550 logger 正常退出 0，`~/550.txt` 为 7,751,160 B，末条 1019.895 s，SHA-256 `265b2e8c47cd99849b7bdb3285b637c06588d9d791c87a892bd8323d9a4b2986`。r2057 邮箱包未写入，仍待后续实机验收。本轮无 CI。
 
@@ -437,12 +442,12 @@ PATH=/opt/homebrew/opt/llvm@22/bin:$PATH \
   --boot-config x9/build/boot-device.json --name <unique-name>
 ```
 
-单独编译使用 `build.py kernel`，仅打包用 `build.py boot --kernel <kernel>`。插件在 mailbox/root，当前内核 allowlist 为 284。插件 revision 或 hash 变化才需要匹配的重新 staging/安装。纯内核候选可以复用已 stage 的 284 包。
+单独编译使用 `build.py kernel`，仅打包用 `build.py boot --kernel <kernel>`。插件在 mailbox/root，551 的内核 allowlist 和设备已安装的插件为 r2057。插件 revision 或 hash 变化才需要匹配的重新 staging/安装。沿用 r2057 allowlist 的纯内核候选可复用已安装的包。
 
 ### 3.5 设备步骤
 
 1. 每次刷写、重启和 root/mailbox 操作按 [AGENTS.md](AGENTS.md) 取得明确授权。设备只写 `boot_b`，不支持 `fastboot boot`。
-2. iOS 回 bootloader 用 `python3 -u x9/tools/ios-reboot-bootloader-usb`。独立确认唯一 fastboot 设备、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`。任何条件不符即停。
+2. PLJ110 实机测试结束默认采完并保全日志，再用 `python3 -u x9/tools/ios-reboot-bootloader-usb` 进 bootloader。独立确认唯一 fastboot 设备、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`，随后停在 fastboot 等待指令。只有 USB ACK 或任一检查失败时记录现状，停止自动重试。
 3. 经授权启动 iOS，先用 `python3 -u x9/tools/usb-live/usb_log.py --output ~/NNN.txt` 开唯一 logger 并选新日志文件。刷写成功后再重启。保留本轮完整日志。
 4. 恢复 Android 使用用户指定的 `/Users/tosasitill/boot.img`（67,108,864 B）。刷写成功后才重启。确认唯一 ADB 设备、`PLJ110`、`_b` 和 `sys.boot_completed=1`。
 5. root/mailbox 当次执行 preflight 和私有 extent manifest 核对，禁止改其他分区、切槽或 live sysfs 探测。
