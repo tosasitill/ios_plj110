@@ -25,27 +25,45 @@ extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
 
 extern "C" unsigned int x9_pac_probe_el1(void);
 
-static void
-sweet_x9_log_pac(unsigned int cpu, bool boot)
+struct X9PacSample {
+	uint64_t el;
+	uint64_t mpidr;
+	uint64_t mmfr0;
+	uint64_t isar1;
+	uint64_t isar2;
+	unsigned int result;
+};
+
+// initCPU publishes each slot through the existing initialized release store.
+static X9PacSample x9_pac_samples[MAX_CPUS];
+
+static bool
+sweet_x9_pac_enabled()
 {
-	const uint64_t isar1 = __builtin_arm_rsr64("ID_AA64ISAR1_EL1");
-	const uint64_t isar2 = __builtin_arm_rsr64("S3_0_C0_C6_2");
-	const bool address = (isar1 & 0xff0) || (isar2 & 0xf000);
-	const bool generic = (isar1 & 0xff000000) || (isar2 & 0x0f00);
-	unsigned int result = 1;
-	IOLog("X9 PAC: begin cpu=%u boot=%u EL%llu mpidr=%llx mmfr0=%llx isar1=%llx isar2=%llx address=%u generic=%u\n",
-	    cpu, boot, __builtin_arm_rsr64("CurrentEL") >> 2,
-	    __builtin_arm_rsr64("MPIDR_EL1"), __builtin_arm_rsr64("ID_AA64MMFR0_EL1"),
-	    isar1, isar2, address, generic);
+	int enabled = 0;
+	return sweet_board_x9() &&
+	    PE_parse_boot_argn("x9pac", &enabled, sizeof(enabled)) && enabled == 1;
+}
+
+static void
+sweet_x9_sample_pac(unsigned int cpu)
+{
+	X9PacSample &sample = x9_pac_samples[cpu];
+	sample.el = __builtin_arm_rsr64("CurrentEL") >> 2;
+	sample.mpidr = __builtin_arm_rsr64("MPIDR_EL1");
+	sample.mmfr0 = __builtin_arm_rsr64("ID_AA64MMFR0_EL1");
+	sample.isar1 = __builtin_arm_rsr64("ID_AA64ISAR1_EL1");
+	sample.isar2 = __builtin_arm_rsr64("S3_0_C0_C6_2");
+	const bool address = (sample.isar1 & 0xff0) || (sample.isar2 & 0xf000);
+	const bool generic = (sample.isar1 & 0xff000000) || (sample.isar2 & 0x0f00);
+	sample.result = 1;
 	if (address && generic) {
 		uint64_t daif;
 		__asm__ volatile("mrs %0, daif; msr daifset, #0xf" : "=r"(daif) :: "memory");
-		result = x9_pac_probe_el1();
+		sample.result = x9_pac_probe_el1();
 		__asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
 	}
-	IOLog("X9 PAC: end cpu=%u boot=%u result=%#x\n", cpu, boot, result);
 }
-
 
 /* X9 FDT hardware IDs use Aff1 = core index. The boot core must be 0. */
 static bool
@@ -320,8 +338,12 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
 		    topology->boot_cpu->phys_id, topology->boot_cpu->cpu_id,
 		    topology->cpus[0].phys_id);
 	}
+	const bool pac_probe = sweet_x9_pac_enabled();
 	for (unsigned int i = 0; i < topology->num_cpus; i++) {
 		SweetCPU *cpu = __atomic_load_n(&sweet_cpus[i], __ATOMIC_ACQUIRE);
+		if (pac_probe) {
+			IOLog("X9 PAC: begin cpu=%u\n", i);
+		}
 		kern_return_t kr = processor_start(cpu->machProcessor);
 		if (kr != KERN_SUCCESS) {
 			panic("SWEET CPU: cpu=%u processor_start failed: %d", i, kr);
@@ -339,6 +361,12 @@ SweetCPU::startAll(void *arg __unused, wait_result_t result __unused)
 		}
 		IOLog("SWEET CPU: cpu=%u mpidr=0x%x came alive; SGI1 OK\n",
 		    i, topology->cpus[i].phys_id);
+		if (pac_probe) {
+			const X9PacSample &sample = x9_pac_samples[i];
+			IOLog("X9 PAC: end cpu=%u EL%llu mpidr=%llx mmfr0=%llx isar1=%llx isar2=%llx result=%#x\n",
+			    i, sample.el, sample.mpidr, sample.mmfr0, sample.isar1,
+			    sample.isar2, sample.result);
+		}
 	}
 	if (sweet_x9_cpuoff_facility()) {
 		sweet_x9_cpuoff_probe();
@@ -368,10 +396,8 @@ SweetCPU::initCPU(bool boot)
 	}
 	assert(cpu_number() == (int)getCPUNumber());
 
-	int pac_probe = 0;
-	if (sweet_board_x9() && PE_parse_boot_argn("x9pac", &pac_probe, sizeof(pac_probe)) &&
-	    pac_probe == 1) {
-		sweet_x9_log_pac(getCPUNumber(), boot);
+	if (boot && sweet_x9_pac_enabled()) {
+		sweet_x9_sample_pac(getCPUNumber());
 	}
 
 	ml_broadcast_cpu_event(CPU_BOOTED, getCPUNumber());

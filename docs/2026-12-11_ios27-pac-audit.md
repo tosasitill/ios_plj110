@@ -35,3 +35,9 @@
 `ios27-pac-el1-r3` 使用已经适配 PLJ110 的 8796 / 20H392 启动链。启动参数 `x9pac=1` 在 SweetCPU 的正常初始化点逐核记录 EL1、MPIDR、MMFR0 和 PAC 能力位。能力满足时读写回相同的五组架构密钥，暂时开启 EnIA，验证两组 modifier 的 PACIA/AUTIA 往返，以及 PACGA 的同输入一致性和不同输入区分。结束时恢复 SCTLR 与 DAIF，日志只输出能力与结果。同步恢复限内核态、探针指令范围及相关异常类别。若更高异常级接管故障，最后一个 `X9 PAC: begin` 只标记执行进度。
 
 一次授权启动收集 `X9 PAC: begin/end` 的八核配对和既有 SGI1 检查。结果 `0` 为测试通过，`1` 为地址或通用能力字段缺失，`2` 为签名无变化，`3` 为地址认证往返失败，`4` 为 PACGA 一致性失败，`0x101` 至 `0x103` 分别为密钥寄存器、地址 PAC、通用 PAC 阶段的探针内异常。只有 `boot=0` 的记录可用于恢复后判断。EL0、实际 powerdown 以及 24A446 继续作为后续验收项，首轮按 CPU 初始化及日志可用性结束。
+
+## r3 实机结果与 r4
+
+r3 刷写后启动一次，按用户要求复现时重启同一个镜像。用户从屏幕读到 `Console I/O from interrupt-disabled context`。第一次 USB 只收到 4,072 B 的 LK/shim 数据，第二次连接时收到 USB 请求错误，日志为 0 B。没有取得 panic 调用栈、PAC 结果或 SGI1 记录。用户手动进入 fastboot，主机确认唯一 bootloader、b 槽和 64 MiB `boot_b`。
+
+本地 XNU 的 `console_io_allowed()` 在早期启动阶段之后对关中断的控制台写入报相同 panic。r3 新增的 `IOLog` 位于以 splsched 调用的 `SweetCPU::initCPU()`，与用户看到的 panic 一致。r4 在该入口只采样，利用已有 `initialized` release/acquire 发布每核结果。启动器在每核 `processor_start` 前打印 begin，等待 SGI1 后打印含结果的 end。r4 只覆盖冷启动八核，恢复和 EL0 仍单独验收。
