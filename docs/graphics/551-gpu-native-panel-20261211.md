@@ -30,13 +30,32 @@ NativeMetal 的直接 indexed draw 在编码前校验 Metal 的 offset、count �
 追查这块索引缓冲区的硬件访问与映射寿命。还需区分映射或可见性不一致、描述符指到
 意外资源和索引器读过尾部。此时加一页可读填充会失去区分这些情况的证据。
 
-当前 Rust 转储头里的 `fault_addr=0x0` 与内核的 AS1 地址不同。内核的
-`render_submit_uncertain()` 只打印 fault 并返回 I/O 错误，未填充现有 completion
-字段。异步历史查询还依赖 reply 的 ABI 与提交编号，空记录命不中。下一步在
-内核第一次捕获 AS1 fault 时，锁内记录所属 context、两条 in-flight 提交及
-fault 地址附近的映射、页表状态和资源类型。对照索引基址和末端，并补通现有
-`fault_address` 回传，让 FT 的 `FADDR` 能用真实地址关联活动和已释放资源。
-失败后的保留资源策略继续使用现有路径。
+551 的 Rust 转储头里 `fault_addr=0x0`，与内核已看到的 AS1 地址脱节。
+r2058 源码 `5c5860e5` 补通了这条观测链。内核用 `RenderFaultSnapshot` 一次读取
+IRQ、MMU、MCU、GPU 以及 AS0/AS1 的 status/address，`render_submit_uncertain()`
+把选中的 fault status/address 写入 `X9RenderCompletion`，Rust 的
+`kernel_wait()` 再把真实地址交给 `dump_failure()`，因此历史记录、立即失败的
+completion 和 FT 的 `FADDR` 共用同一地址。记录首个故障时还输出
+`X9 RENDER FAULT`，并在 context 锁内扫描全部 live mapping，打印 fault 地址
+所在区间或前后最近区间，以及 resource handle、GPU 区间、surface、imported 和
+write-combined 属性。`0x49c30000` 若正是
+`0x49bf0000 + 0x40000` 的尾部，下一份日志会直接给出该映射的 handle 和资源类别。
+
+这次改动只补观测和 completion 回传。遇到硬件不确定仍设置 `c->disabled=true`
+与 `resident->uncertain=true`，保留 AS/MCU/DMA/电源引用，不 reset、不 retry。
+索引缓冲仍未增加填充或改变访问范围，因为现有证据还不能区分映射寿命、可见性、
+描述符指向和索引器越界读取。
+
+r2058 主机验证为 Rust 65/65、NativeMetal 355 schema rows 与
+`x9_render_v2_host`/record header 全部通过；Mesa compiler 套件因本地没有对应
+build 目录按脚本跳过。候选
+`x9/out/gpu-fault-map-r2058-r1/boot.img` 为 16,240,640 B，SHA-256
+`660fbd86f26edef641e78ac0c5d3c818731063f0fc541b188cd4438935fdbc7f`；
+内核为 34,025,416 B，SHA-256
+`056c871cba3f13b9866ae0d2dd58d6256f3ebd4d00fd1419992e7df5478304ed`。
+配套 r2058 邮箱 identity 为
+`872dd709897638c68c3e161e8a618d93daf0edf1725df330d48666e6a0232afb`。
+这些只是主机候选结果，尚未上机。
 
 另有 `chronod` 反复 SIGABRT，邻近 `sampler lodAverage` 拒绝，以及 SpringBoard 的
 VideoToolbox `malformed batch: compute resource`。前者可继续核对 sampler 的 LOD
@@ -97,10 +116,20 @@ fastboot，主机确认唯一 bootloader、b 槽、64 MiB `boot_b`。
 
 ## 4. 合并下一次实机验收
 
-先离线闭合索引缓冲区与 AS1 fault 的观测，把锁内诊断与有依据的修复合并。
-以同一候选测试健康 GPU 的桌面、拨号、键盘打开及 ABC/123 切换，结束前加一次相同
-滚动场景的 fence 或合并复制对照。只有键盘与拨号的原生面板几何经过静态核对，才
-把原生模式放进这次启动。若要在同一启动中切换几何，应先证明系统会重建 drawable
-及同步 HID，现有 `debug.x9_fill_layout` 只切换面板映射。优先重用匹配的 r2057
-邮箱包。若修复需修改插件，则把所有已验证的插件改动合在一次新邮箱安装和一次
-iOS 启动。测试结束按项目约定保存日志，然后确认 fastboot。
+下一次只做一次 iOS 启动，同时安装 r2058 邮箱包和刷入
+`gpu-fault-map-r2058-r1/boot.img`。两者 revision 与 allowlist 已绑定，不能复用
+r2057。开机后先保留健康窗口，查看 `shown_gpu_seq`、GPU fence、
+`copy_avg_us` 和 `center_fused`；随后测桌面、拨号，再只打开一次键盘。若键盘
+再次冻结，停在现场并保存日志，不重复触发。
+
+故障后的第一验收点是：
+
+1. `X9 RENDER FAULT` 的 group、slot、submission、phase、status、address；
+2. `X9 RENDER FAULT RANGE` 是否命中 `0x49bf0000+0x40000` 的尾部；
+3. 对应 `FAULT MAP` 的 handle、surface、imported 和 write-combined；
+4. FT `DUMP failed_sub` 的 `fault_addr` 与 `FADDR` 是否等于内核地址。
+
+只有这些证据把索引缓冲、资源寿命和 fault 绑定后，才决定是修映射、修资源可见性、
+限制描述符，还是采用有依据的读填充。显示几何在这轮保持当前的居中
+1125×2436，避免把全屏 drawable 或键盘尺寸变化混进 GPU fault 的变量。测试结束
+按项目约定保存唯一日志并确认设备进入 fastboot。
