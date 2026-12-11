@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **PAC r4 已刷写，待授权启动（基线 `dfde17b4`）**。用户授权刷写后，核对唯一 bootloader fastboot、槽 b、`boot_b` 64 MiB。 `fastboot -s "$fb_id" flash boot_b x9/out/ios27-pac-el1-r4/boot.img`（15,790,080 B）exit 0；再次核对唯一 bootloader fastboot、槽 b。设备停在 fastboot，本轮无重启、无采样。下一步启动前开唯一 USB logger 并用新路径，再验证八核 PAC 与 SGI1。
+
 - **iOS 27 前置 PAC r3 两次启动与 r4 修复候选（2026-12-11，基线 `62630bc5`）**。用户授权后核对唯一 PLJ110 Android、槽 _b、boot_completed=1；`adb reboot bootloader` exit 0，唯一 bootloader / b / 64 MiB。先启唯一 USB logger，再 `fastboot flash boot_b x9/out/ios27-pac-el1-r3/boot.img` 和 `fastboot reboot`，均 exit 0。首轮 `~/ios27-pac-el1-r3-usb.txt` 4,072 B，仅 LK/shim；USB 收尾 helper 被打断 exit 143，无 ACK 记录。第二次核对 fastboot 后按用户要求仅 `fastboot reboot` exit 0，`~/ios27-pac-el1-r3-repeat-usb.txt` 0 B。用户见屏幕 panic `Console I/O from interrupt-disabled context`；未取得 PAC 或 SGI1。用户手动进 fastboot 后已独立核对唯一、bootloader、b、64 MiB，第二 logger exit 0。设备停在 fastboot。
   - **r4 主机候选**：`initCPU` 只采样，利用 `initialized` 发布，启动线程在 SGI1 验证后打印。 `python3.13 -I x9/build/prepare-local.py --check` 与 `git diff --cached --check` exit 0。 `X9_HOMEBREW=/opt/homebrew python3.13 -I x9/build/build.py all --name ios27-pac-el1-r4 --boot-config x9/build/boot-device.json --boot-arg x9pac=1` exit 0，117/117（2 prebuilt）。`x9/out/ios27-pac-el1-r4/boot.img` 15,790,080 B、Image 33,628,160 B、内核 32575976 B。无 CI，新候选未刷。下一步单次授权启动 r4，先确认本轮 PAC 日志及八核 SGI1。 [PAC 审计](docs/2026-12-11_ios27-pac-audit.md)
 
