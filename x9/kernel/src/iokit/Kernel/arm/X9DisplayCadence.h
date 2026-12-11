@@ -31,4 +31,22 @@ x9_display_cadence_period_ns(uint32_t hz)
 	return (1000000000ULL + hz / 2) / hz;
 }
 
+/*
+ * 20H392 QuartzCore AppleDisplay::AppleDisplay reads the IOMFB service
+ * dictionary IOMFBDisplayRefresh and stores displayMinRefreshInterval (CFNumber
+ * read as int) as the frame period in 32.32 fixed-point seconds.
+ * AppleCLCDDisplay::heartbeat_rate() uses value * 2^-32 for a display without
+ * the VRR flag, and falls back to 1/60 s when the key is missing. The render
+ * server's refresh timer is that heartbeat times a minimum frame duration of 1.
+ * Returns 0 for rates the kernel cadence does not drive.
+ */
+static inline uint32_t
+x9_display_min_refresh_interval(uint32_t hz)
+{
+	if (!x9_display_cadence_supported(hz)) {
+		return 0;
+	}
+	return (uint32_t)(((1ULL << 32) + hz / 2) / hz);
+}
+
 #endif

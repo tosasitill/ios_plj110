@@ -1294,6 +1294,26 @@ AppleCLCD::start(IOService *provider)
 		OSSafeReleaseNULL(linear);
 		OSSafeReleaseNULL(align);
 	}
+	/*
+	 * Without IOMFBDisplayRefresh, backboardd's QuartzCore keeps a 1/60 s
+	 * heartbeat even though vsync notifications already arrive at fTickHz.
+	 * Publish the kernel cadence as the CA frame period so the render server
+	 * and Apple-bundle display links can run at 120 Hz. x9_ca_refresh=0 keeps
+	 * the old 60 Hz QuartzCore default for comparison.
+	 */
+	if (sweet_board_x9() && sweet_x9_arg("x9_ca_refresh", 1) != 0) {
+		uint32_t interval = x9_display_min_refresh_interval(fTickHz);
+		OSDictionary *refresh = interval ? OSDictionary::withCapacity(1) : NULL;
+		OSNumber *min = interval ? OSNumber::withNumber((unsigned long long)interval, 32) : NULL;
+		bool published = refresh && min && refresh->setObject("displayMinRefreshInterval", min) &&
+		    setProperty("IOMFBDisplayRefresh", refresh);
+		IOLog("X9 DISPLAY CA: IOMFBDisplayRefresh displayMinRefreshInterval=%u (2^32/%u Hz) %s\n",
+		    interval, fTickHz, published ? "published" : "not published");
+		OSSafeReleaseNULL(min);
+		OSSafeReleaseNULL(refresh);
+	} else if (sweet_board_x9()) {
+		IOLog("X9 DISPLAY CA: IOMFBDisplayRefresh disabled by x9_ca_refresh=0; QuartzCore 60 Hz default\n");
+	}
 	registerService();
 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
