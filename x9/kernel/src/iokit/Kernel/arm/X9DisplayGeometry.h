@@ -2,14 +2,18 @@
 #ifndef X9_DISPLAY_GEOMETRY_H
 #define X9_DISPLAY_GEOMETRY_H
 
-/* Keep these equal to mkadt.py. D22 is an iPhone X-class device, so UIKit must
- * remain 375x812 pt @3x. The panel is 1256x2760. The compositor can either
- * stretch both axes or copy the logical canvas point-for-point into a black
- * border. Both layouts preserve the D22 size that selects MobilePhone style 4. */
+/* Keep these equal to mkadt.py. The panel is 1256x2760. 1254x2760 is exactly
+ * 418x920 pt @3x, so CoreAnimation rasterises glyphs on the panel's native
+ * grid instead of scaling a 1125x2436 image. The remaining two columns are
+ * edge-clamped copies of the first/last canvas column; every interior pixel
+ * and every row stays 1:1. MobilePhone's 2760 style has no switch arm, so the
+ * UI bridge forces its D22 style 4 separately. */
 #define X9_PANEL_W 1256u
 #define X9_PANEL_H 2760u
-#define X9_CANVAS_W 1125u
-#define X9_CANVAS_H 2436u
+#define X9_CANVAS_W 1254u
+#define X9_CANVAS_H 2760u
+#define X9_D22_CANVAS_W 1125u
+#define X9_D22_CANVAS_H 2436u
 
 enum {
 	X9_FILL_LAYOUT_STRETCH = 0,
@@ -36,14 +40,20 @@ x9_fill_normalized(int32_t pixel, uint32_t extent)
 	return (int32_t)((((uint64_t)(uint32_t)pixel * 2 + 1) << 15) / extent);
 }
 
-/* Inverse of the point-for-point centre layout. Touches in the black border
- * clamp to the nearest logical edge, matching the old enclosed display. */
+/* Inverse of the native layout. Touches on the two edge-clamped panel columns
+ * map to the nearest logical edge. */
 static inline int32_t
 x9_center_normalized(int32_t pixel, int32_t origin, uint32_t extent)
 {
 	if (!extent || pixel < origin) return 0;
 	if ((uint32_t)(pixel - origin) >= extent) return 0xffff;
-	return (int32_t)((((uint64_t)(uint32_t)(pixel - origin) * 2 + 1) << 15) / extent);
+	uint32_t relative = (uint32_t)(pixel - origin);
+	/* Preserve exact endpoints and use pixel centres for interior samples.
+	 * This makes a full-extent axis 1:1 while keeping the displayed pixel
+	 * centres within their corresponding logical pixel. */
+	if (relative == 0) return 0;
+	if (relative == extent - 1) return 0xffff;
+	return (int32_t)((((uint64_t)relative * 2 + 1) << 15) / extent);
 }
 
 static inline void
@@ -83,44 +93,30 @@ x9_fill_copy_run(uint8_t *dst, const uint8_t *src, uint32_t pixels)
 	}
 }
 
-/* Match the boot console's opaque BGRA black on the panel's scanout layer. */
-#define X9_FILL_BORDER_PIXEL 0xff000000u
-
-/* Initialise just the border, leaving the canvas rectangle and row padding intact. */
+/* Fill the two edge columns from the canvas. The fused draw already wrote
+ * the logical rectangle into the panel slot. Preserve both slots' row padding. */
 static inline void
-x9_center_clear_border(uint8_t *dst, uint32_t dst_stride)
+x9_center_present(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
+    uint32_t src_stride, bool content_copied)
 {
-	for (uint32_t y = 0; y < X9_PANEL_H; y++) {
-		uint32_t *row = (uint32_t *)(dst + (uint64_t)y * dst_stride);
-		const bool side_borders = y >= X9_FILL_CENTER_Y &&
-		    y < X9_FILL_CENTER_Y + X9_CANVAS_H;
-		const uint32_t left_end = side_borders ? X9_FILL_CENTER_X : X9_PANEL_W;
-		for (uint32_t x = 0; x < left_end; x++)
-			row[x] = X9_FILL_BORDER_PIXEL;
-		if (side_borders) {
-			for (uint32_t x = X9_FILL_CENTER_X + X9_CANVAS_W; x < X9_PANEL_W; x++)
-				row[x] = X9_FILL_BORDER_PIXEL;
-		}
-	}
-}
-
-static inline void
-x9_center_copy(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
-    uint32_t src_stride)
-{
-	dst += (uint64_t)X9_FILL_CENTER_Y * dst_stride +
-	    (uint64_t)X9_FILL_CENTER_X * 4;
+	static_assert(X9_PANEL_W == X9_CANVAS_W + 2 && X9_PANEL_H == X9_CANVAS_H,
+	    "native fill uses one extra column on each side");
 	for (uint32_t y = 0; y < X9_CANVAS_H; y++) {
-		memcpy(dst + (uint64_t)y * dst_stride,
-		    src + (uint64_t)y * src_stride, X9_CANVAS_W * 4);
+		const uint8_t *s = src + (uint64_t)y * src_stride;
+		uint8_t *d = dst + (uint64_t)y * dst_stride;
+		if (!content_copied)
+			memcpy(d + X9_FILL_CENTER_X * 4, s, X9_CANVAS_W * 4);
+		memcpy(d, s, 4);
+		memcpy(d + (X9_PANEL_W - 1) * 4, s + (X9_CANVAS_W - 1) * 4, 4);
 	}
 }
 
 /* Expand ONLY from a separate retained logical canvas into a physical slot.
  * Do not expand in place or ever seed the canvas from an expanded panel.
- * Nearest-neighbour, pixel-centred on both axes. Both axes contain repeated
- * pixels because the native 2436-row UIKit canvas is shorter than the
- * 2760-row panel; it must use exactly the same inverse map as HID. Padding
+ * Nearest-neighbour, pixel-centred on both axes. It must use exactly the same
+ * inverse map as HID. With the native 1254x2760 canvas this mode duplicates
+ * only the two remaining horizontal pixels at fixed interior positions;
+ * the default centre path edge-clamps instead. Padding
  * beyond X9_PANEL_W is not fetched by the panel and is untouched.
  *
  * x9_fill_columns() is monotone with per-step increments of 0 or 1, so a row

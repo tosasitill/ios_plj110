@@ -415,11 +415,10 @@ public:
 	 * so the write-combined panel mapping is never read back per pixel. */
 	IOBufferMemoryDescriptor *fX9Compose;
 	bool          fX9ComposeValid;  /* shadow holds what the panel shows */
-	bool          fX9Fill;        /* x9_fill=1: logical composition, physical output stretch */
-	IOBufferMemoryDescriptor *fX9FillCanvas; /* never contains expanded physical pixels */
+	bool          fX9Fill;        /* x9_fill=1: native logical composition, physical panel output */
+	IOBufferMemoryDescriptor *fX9FillCanvas; /* retained 1254x2760 logical pixels */
 	uint16_t      fX9FillColumns[X9_PANEL_W];
 	uint16_t      fX9FillRows[X9_PANEL_H];
-	bool          fX9CenterReady[2]; /* destination slot has a cleared centre-mode border */
 	void          presentFill(const uint8_t *rec);
 	void          fadeStep(const uint8_t *src, uint32_t srcStride, uint32_t step);
 
@@ -668,7 +667,7 @@ sysctl_x9_fill_layout SYSCTL_HANDLER_ARGS
 SYSCTL_PROC(_debug, OID_AUTO, x9_fill_layout,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
     sysctl_x9_fill_layout, "I",
-    "X9 point-for-point display: 0 stretch 1125x2436, 1 centre in 1256x2760");
+    "X9 display: 0 stretch 1254x2760, 1 native edge-clamped 1254x2760");
 
 static int sX9FillFused = 1;
 
@@ -783,22 +782,19 @@ AppleCLCD::start(IOService *provider)
 		fLogicalW = SWEET_FB_LOGICAL_W;
 		fLogicalH = SWEET_FB_LOGICAL_H;
 	}
-	/* X9: present the native D22 size (375x812 pt @3x) on the 1256x2760
-	 * panel; must equal the ADT disp0 canvas (x9/tools/mkadt.py CANVAS_*) and
-	 * SweetHID's mapping. 20H392 MobilePhone derives its dialer layout from the
-	 * 2436 long edge, while 2688 selects the XS Max spacing, keypad size and LCD
-	 * offsets. 107.txt also showed why the old 1256 px width was wrong: the
-	 * keyboard frame was 414 pt but its planes were 418.67 pt. The fill path
-	 * stretches both axes to the panel with the same inverse map used by HID.
-	 * Legacy non-fill output still centres and blanks the border. */
+	/* X9: present 1254x2760 (418x920 pt @3x) so CoreAnimation rasterises on
+	 * the panel grid. Must equal the ADT disp0 canvas (x9/tools/mkadt.py
+	 * CANVAS_*) and SweetHID's mapping. The 20H392 PHUIConfiguration switch
+	 * has no 2760 arm, so the UI bridge forces D22 style 4. The default
+	 * layout copies 1:1 and edge-clamps the two outer columns. Layout 0 uses
+	 * pixel-centre mapping on the same canvas. */
 	if (sweet_board_x9()) {
-		fLogicalW = X9_CANVAS_W;   /* D22 width: 375 pt @3x */
-		fLogicalH = X9_CANVAS_H;   /* D22 height: 812 pt @3x */
 		fX9Fill = sweet_x9_arg("x9_fill", 0) == 1;
+		fLogicalW = fX9Fill ? X9_CANVAS_W : X9_D22_CANVAS_W;
+		fLogicalH = fX9Fill ? X9_CANVAS_H : X9_D22_CANVAS_H;
 		__atomic_store_n(&sX9FillLayoutActive,
 		    fX9Fill ? x9_fill_layout_get() : X9_FILL_LAYOUT_STRETCH,
 		    __ATOMIC_RELEASE);
-		fX9CenterReady[0] = fX9CenterReady[1] = false;
 		if (fX9Fill) {
 			fX9FillCanvas = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 			    kIODirectionInOut, (vm_size_t)fRowBytes * fLogicalH, page_size);
@@ -812,9 +808,9 @@ AppleCLCD::start(IOService *provider)
 			x9_fill_rows(fX9FillRows);
 		}
 	}
-	/* x rounded down to 4 pixels: the panel window must start 16-byte aligned (MDP fetch) */
-	fOffX = ((int32_t)(fLogicalW - fWidth) / 2) & ~3;
-	fOffY = (int32_t)(fLogicalH - fHeight) / 2;
+	/* Legacy panel window offset, rounded down to a 16-byte MDP address. */
+	fOffX = fX9Fill ? 0 : ((int32_t)(fLogicalW - fWidth) / 2) & ~3;
+	fOffY = fX9Fill ? 0 : (int32_t)(fLogicalH - fHeight) / 2;
 	fLock = IOLockAlloc();
 	fClients = OSArray::withCapacity(4);
 	fSurface = sweet_surface_create_physical(fPhys, fWidth, fHeight, fRowBytes, SWEET_FB_FORMAT_BGRA);
@@ -1301,7 +1297,7 @@ AppleCLCD::start(IOService *provider)
 	registerService();
 	IOLog("SWEET FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
-	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical %ux%u -> physical %ux%u;CPU pixel-centre stretch on both axes, separate retained canvas;direct/staged bypass disabled\n",
+	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical %ux%u -> physical %ux%u;native 1:1 canvas with edge clamp, separate retained canvas;direct/staged bypass disabled\n",
 	    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);
 	if (fX9Fill) IOLog("X9 DISPLAY LAYOUT: active=%u (%s) debug.x9_fill_layout root-only; centre=%u,%u borders=%u/%u/%u/%u\n",
 	    x9_fill_layout_get(), x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER ? "point-for-point" : "stretch",
@@ -1477,7 +1473,6 @@ AppleCLCD::x9ModeTick(void)
 			IOLog("X9 DISPLAY LAYOUT: request=%u rejected\n", layout);
 		} else if (layout != x9_fill_layout_get()) {
 			__atomic_store_n(&sX9FillLayoutActive, layout, __ATOMIC_RELEASE);
-			fX9CenterReady[0] = fX9CenterReady[1] = false;
 			IOLog("X9 DISPLAY LAYOUT: active=%u (%s)\n", layout,
 			    layout == X9_FILL_LAYOUT_CENTER ? "point-for-point" : "stretch");
 		}
@@ -1994,7 +1989,6 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		}
 		IOLockUnlock(fb->fLock);
 		if (step <= 6) {
-			fb->fX9CenterReady[0] = false;  /* fade rewrites the canonical border */
 			for (uint32_t y = 0; y < fb->fHeight; y++) {
 				volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
 				for (uint32_t x = 0; x < fb->fWidth; x++) {
@@ -3090,16 +3084,9 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		if (ok) { first = false; drawn++; } else refused++;
 		s->release();
 	}
-	bool border_initialised = false;
 	if (layout == X9_FILL_LAYOUT_CENTER) {
-		const unsigned ready_slot = slot == 2 ? 1 : 0;
-		if (!fX9CenterReady[ready_slot]) {
-			x9_center_clear_border(panel, fRowBytes);
-			fX9CenterReady[ready_slot] = true;
-			border_initialised = true;
-		}
 		if (center_fused) fCadenceCenterFused++;
-		else x9_center_copy(panel, fRowBytes, canvas, fRowBytes);
+		x9_center_present(panel, fRowBytes, canvas, fRowBytes, center_fused);
 	} else {
 		x9_fill_expand(panel, fRowBytes, canvas, fRowBytes,
 		    fX9FillColumns, fX9FillRows);
@@ -3108,23 +3095,19 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	__asm__ volatile("dsb sy" ::: "memory");
 	x9QueuePresent(slot);
 	const bool sample_frame = x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0;
-	if (layout == X9_FILL_LAYOUT_CENTER && (border_initialised || sample_frame)) {
-		/* Sample each margin in the CPU mapping of the submitted slot. */
-		static const uint32_t points[][2] = {
-			{X9_PANEL_W / 2, X9_FILL_CENTER_Y / 2},
-			{X9_PANEL_W / 2, X9_PANEL_H - 1 - X9_FILL_CENTER_Y / 2},
-			{X9_FILL_CENTER_X / 2, X9_PANEL_H / 2},
-			{X9_PANEL_W - 1 - X9_FILL_CENTER_X / 2, X9_PANEL_H / 2},
-		};
+	if (layout == X9_FILL_LAYOUT_CENTER && sample_frame) {
+		/* Compare the duplicated outer columns to the retained logical frame. */
+		static const uint32_t rows[] = {0, X9_PANEL_H / 2, X9_PANEL_H - 1};
 		unsigned mismatches = 0;
-		for (const auto &point : points) {
-			const auto *pixel = (const volatile uint32_t *)(panel +
-			    (uint64_t)point[1] * fRowBytes + point[0] * 4);
-			mismatches += *pixel != X9_FILL_BORDER_PIXEL;
+		for (uint32_t y : rows) {
+			const uint64_t offset = (uint64_t)y * fRowBytes;
+			const auto *actual = (const volatile uint32_t *)(panel + offset);
+			const auto *expected = (const uint32_t *)(canvas + offset);
+			mismatches += actual[0] != expected[0];
+			mismatches += actual[X9_PANEL_W - 1] != expected[X9_CANVAS_W - 1];
 		}
-		if (border_initialised || mismatches)
-			IOLog("X9 DISPLAY BORDER: slot=%u samples=4 mismatches=%u console_muted=%d\n",
-			    slot, mismatches, sweet_console_muted);
+		IOLog("X9 DISPLAY EDGE: slot=%u samples=6 mismatches=%u console_muted=%d\n",
+		    slot, mismatches, sweet_console_muted);
 	}
 	if (sample_frame) {
 		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=%ux%u physical=%ux%u layout=%u(%s)\n",

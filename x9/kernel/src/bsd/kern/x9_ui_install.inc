@@ -29,7 +29,7 @@ static int x9_ui_note SYSCTL_HANDLER_ARGS
 }
 SYSCTL_PROC(_kern, OID_AUTO, x9_ui_note,
     CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
-    NULL, 0, x9_ui_note, "A", "X9 status-bar bridge notes (root/mobile)");
+    NULL, 0, x9_ui_note, "A", "X9 UI bridge notes (root/mobile)");
 static bool x9_ui_bridge_installed;
 static int x9_ui_install(proc_t p, user_addr_t scratch, user_addr_t end)
 {
@@ -45,7 +45,7 @@ static int x9_ui_install(proc_t p, user_addr_t scratch, user_addr_t end)
                      sizeof(x9_ui_bridge_data), x9_ui_bridge_sha, &created);
     if (!e) e = x9_bbfw_equal(X9_UI_BRIDGE_PATH, x9_ui_bridge_sha, sizeof(x9_ui_bridge_data));
     if (!e) __atomic_store_n(&x9_ui_bridge_installed, true, __ATOMIC_RELEASE);
-    printf("X9 UI: own statusbar bridge install created=%d errno=%d\n", created, e);
+    printf("X9 UI: own UI bridge install created=%d errno=%d\n", created, e);
     return e;
 }
 static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
@@ -53,12 +53,16 @@ static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
     if (!sweet_early_is_x9() || sweet_x9_arg("x9_ui", 0) != 1 ||
         !__atomic_load_n(&x9_ui_bridge_installed, __ATOMIC_ACQUIRE)) return 0;
     const char *exe = imgp->ip_strings + strlen(EXECUTABLE_KEY);
-    /* First narrow runtime proof: SpringBoard only. App-wide injection is
-     * deliberately deferred until root layout/clipping/gestures are verified.
-     */
-    if (strcmp(exe, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) return 0;
+    /* Keep injection scoped to the two processes whose 20H392 binaries this
+     * bridge was validated against. The MobilePhone hook must not leak into
+     * other apps or replace UIKitCore's global screen-size selection. */
+    const bool springboard = !strcmp(exe,
+        "/System/Library/CoreServices/SpringBoard.app/SpringBoard");
+    const bool mobile_phone = sweet_x9_arg("x9_fill", 0) == 1 &&
+        !strcmp(exe, "/Applications/MobilePhone.app/MobilePhone");
+    if (!springboard && !mobile_phone) return 0;
     if (x9_bbfw_equal(X9_UI_BRIDGE_PATH, x9_ui_bridge_sha, sizeof(x9_ui_bridge_data))) {
-        printf("X9 UI: bridge changed/unreadable; SpringBoard left unmodified\n");
+        printf("X9 UI: bridge changed/unreadable; target left unmodified\n");
         return 0;
     }
     /* Merge with the existing chain instead of skipping it. AppSync and other
@@ -68,11 +72,12 @@ static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
         &imgp->ip_envc, &imgp->ip_strspace, &imgp->ip_argspace,
         (size_t)ptr_size, "DYLD_INSERT_LIBRARIES=", X9_UI_BRIDGE_PATH);
     if (merged == 0)
-        printf("X9 UI: verified SpringBoard statusbar environment merged\n");
+        printf("X9 UI: verified %s UI environment merged\n",
+            mobile_phone ? "MobilePhone" : "SpringBoard");
     else if (merged == 1)
-        printf("X9 UI: statusbar bridge already present in injection chain\n");
+        printf("X9 UI: UI bridge already present in injection chain\n");
     else
-        printf("X9 UI: injection chain malformed or full; SpringBoard left unmodified\n");
+        printf("X9 UI: injection chain malformed or full; target left unmodified\n");
     /* A diagnostic bridge must never turn an otherwise valid exec into E2BIG. */
     return 0;
 }

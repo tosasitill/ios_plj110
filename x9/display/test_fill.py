@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -20,10 +21,19 @@ import x9_boot_defaults
 class FillTests(unittest.TestCase):
     def test_shared_geometry_matches_adt(self):
         text = (ARM / 'X9DisplayGeometry.h').read_text()
-        macros = dict((k, int(v)) for k, v in re.findall(r'#define (X9_(?:PANEL|CANVAS)_[WH]) (\d+)u', text))
+        macros = dict((k, int(v)) for k, v in re.findall(r'#define (X9_(?:PANEL|CANVAS|D22_CANVAS)_[WH]) (\d+)u', text))
         self.assertEqual((macros['X9_CANVAS_W'], macros['X9_CANVAS_H']), (mkadt.CANVAS_W, mkadt.CANVAS_H))
+        self.assertEqual((macros['X9_D22_CANVAS_W'], macros['X9_D22_CANVAS_H']), (mkadt.D22_CANVAS_W, mkadt.D22_CANVAS_H))
         self.assertEqual((macros['X9_PANEL_W'], macros['X9_PANEL_H']), (mkadt.FB_W, mkadt.FB_H))
-        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (375, 812))
+        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (418, 920))
+        for fill, expected in [(True, (1254, 2760)), (False, (1125, 2436))]:
+            with self.subTest(fill=fill):
+                tree = mkadt.build(fill=fill, seed=bytes(64))
+                io = next(node for node in tree.children if node.name == 'arm-io')
+                display = next(node for node in io.children if node.name == 'disp0')
+                canvas = tuple(struct.unpack('<I', display.prop(key))[0]
+                               for key in ('canvas-width', 'canvas-height'))
+                self.assertEqual(canvas, expected)
         # This switch is deliberately not part of the ADT/MG identity.
         self.assertNotIn('x9_fill', (HERE.parent / 'tools/product_identity.py').read_text())
 
@@ -43,7 +53,7 @@ class FillTests(unittest.TestCase):
         hid = (ARM / 'hid/SweetHID.cpp').read_text()
         self.assertIn('debug.x9_fill_layout', framebuffer)
         self.assertIn('sysctl_x9_fill_fused', framebuffer)
-        self.assertIn('x9_center_copy(panel, fRowBytes, canvas, fRowBytes)', framebuffer)
+        self.assertIn('x9_center_present(panel, fRowBytes, canvas, fRowBytes, center_fused)', framebuffer)
         self.assertIn('x9_fill_expand(panel, fRowBytes, canvas, fRowBytes', framebuffer)
         self.assertIn('x9_center_normalized(x, X9_FILL_CENTER_X, X9_CANVAS_W)', hid)
         self.assertIn('x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER', hid)

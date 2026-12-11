@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build/sign/embed own-code status bar bridge. No device/root/cache IO."""
+"""Build/sign/embed own-code SpringBoard/MobilePhone UI bridge. No device IO."""
 import argparse
 import hashlib
 import json
@@ -19,20 +19,20 @@ def main():
     dev = a.developer_dir
     clang = dev / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
-    library = a.out / 'libx9-statusbar.dylib'
+    library = a.out / 'libx9-ui-bridge.dylib'
     command = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
-               '-framework', 'UIKit', '-framework', 'Foundation',
-               '-install_name', '/usr/lib/libx9-statusbar.dylib',
+               '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'CoreGraphics',
+               '-install_name', '/usr/lib/libx9-ui-bridge.dylib',
                str(HERE / 'statusbar.m'), '-o', str(library)]
     subprocess.run(command, check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
                     str(library)], check=True)
     data = library.read_bytes()
     if not data or len(data) > 128 * 1024:
-        raise ValueError('status bar bridge exceeds 128 KiB budget')
+        raise ValueError('UI bridge exceeds 128 KiB budget')
     digest = hashlib.sha256(data).digest()
-    path = f'/private/var/x9/display/libx9-statusbar-{digest.hex()[:16]}.dylib'
+    path = f'/private/var/x9/display/libx9-ui-bridge-{digest.hex()[:16]}.dylib'
     lines = ['/* Generated own code. Do not commit. */',
              f'#define X9_UI_BRIDGE_PATH "{path}"',
              'static const uint8_t x9_ui_bridge_sha[32] = {' +
@@ -50,7 +50,12 @@ def main():
         'sha256': digest.hex(), 'ios_path': path, 'boot_arg': 'x9_ui=1',
         'disable_boot_arg': 'x9_ui=0',
         'artwork_subtype': 2556, 'offset_native_pixels': 50,
-        'portrait_main_display_only': True, 'runtime_verified': False,
+        'portrait_main_display_only': True,
+        'targets': ['SpringBoard', 'MobilePhone'],
+        'mobile_phone_uuid': '578B5552-73DB-3937-AF87-6CEB88D2E690',
+        'mobile_phone_screen_size': 4,
+        'keyboard_diagnostics': 'read-only frame/bounds observations',
+        'runtime_verified': False,
         'device_installation_executed': False, 'argv': command,
     }, indent=2) + '\n')
     print(f'X9 UI: signed {len(data)} bytes; x9_ui=0 disables injection; no device IO')

@@ -30,19 +30,15 @@ GICD, GICD_SIZE = 0x06800000, 0x40000
 GICR, GICR_SIZE = 0x06880000, 0x200000
 FB, FB_SIZE = 0xfc910000, 0x3660000
 FB_W, FB_H, FB_STRIDE = 1256, 2760, 5120
-# Display presented to iOS (IOMobileFramebuffer reads disp0 canvas-*): the native
-# iPhone X / D22 size, 375x812 pt @3x. MobilePhone's 20H392 PHUIConfiguration
-# derives its layout class from max(screen width, height): 2436 selects its
-# dedicated D22 branch, while 2688 selects the XS Max branch and changes dialer
-# spacing, keypad size and LCD offsets.
-# 1256 px = 418.67 pt matched no iPhone keyboard layout: the keyboard frame (414)
-# and its planes (418.67) disagreed, so every 123 switch reloaded the keyboard.
-# x9_fill=1 keeps the compositor on a 1125x2436 logical canvas. The runtime
-# layout selects either a point-for-point centre copy (x9_fill_layout=1, black
-# borders) or a pixel-centre stretch (x9_fill_layout=0, no bars). Scan-out and
-# HID share the selected map. Keep these equal to X9DisplayGeometry.h and its
-# host regression.
-CANVAS_W, CANVAS_H = 1125, 2436
+# Display presented to iOS (IOMobileFramebuffer reads disp0 canvas-*). 1254x2760
+# is exactly 418x920 pt @3x: CoreAnimation and text rasterise on the panel grid,
+# vertical output is 1:1, and the two remaining columns are edge-clamped. The
+# 20H392 PHUIConfiguration switch has no 2760 arm (it falls through with the
+# product-type constant in x8), so the UI bridge forces its D22 style 4.
+# The pixel-centre layout uses the same native canvas. x9_fill=0 restores the
+# D22 canvas. Keep these equal to X9DisplayGeometry.h and its host regression.
+CANVAS_W, CANVAS_H = 1254, 2760
+D22_CANVAS_W, D22_CANVAS_H = 1125, 2436
 TIMEBASE = 1000000000  # captured arm,armv8-timer clock-frequency; override if needed
 
 
@@ -66,7 +62,7 @@ def node(name, props=(), children=()):
 
 
 def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_window="legacy512", wlan=False,
-          baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False):
+          baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False, fill=True):
     if ram_window not in RAM_WINDOWS:
         raise ValueError("unknown captured X9 RAM window")
     phys_base, mem_size = RAM_WINDOWS[ram_window]
@@ -151,6 +147,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
     gic = node('gic', [ph(), ('compatible', cstr('arm,gic-v3')),
         ('interrupt-controller', b''), ('virtual-timer-intid', u32(27)),
         ('reg', u64(GICD - SOC_BASE, GICD_SIZE, GICR - SOC_BASE, GICR_SIZE))])
+    canvas_w, canvas_h = (CANVAS_W, CANVAS_H) if fill else (D22_CANVAS_W, D22_CANVAS_H)
     io = node('arm-io', [ph(), ('device_type', cstr('sweet-io')),
         ('compatible', cstr('sweet-io') + cstr('arm-io')),
         ('#address-cells', u32(2)), ('#size-cells', u32(2)),
@@ -158,7 +155,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         node('wdt', [ph(), ('no-pmu', u32(1))]),
         node('disp0', [ph(), ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(CANVAS_W)), ('canvas-height', u32(CANVAS_H))])] + ([
+            ('canvas-width', u32(canvas_w)), ('canvas-height', u32(canvas_h))])] + ([
         # launchd loads wifid only if io_device_tree_entry_exists_with_name("wlan")
         # (com.apple.wifid.plist _LimitLoadToDeviceTree = [wlan, marconi-wifi]).
         # Shape of the iPhone X /arm-io/uart4/wlan node; MAC = the fake radio's.

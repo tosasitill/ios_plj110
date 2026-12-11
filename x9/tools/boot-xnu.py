@@ -102,6 +102,7 @@ def main():
                        bluetooth=x9_boot_defaults.value(bargs, 'x9_bt_init') == 1,
                        als=x9_boot_defaults.value(bargs, 'x9_als') == 3,
                        island=x9_boot_defaults.value(bargs, 'x9_ui') == 1,
+                       fill=x9_boot_defaults.value(bargs, 'x9_fill') == 1,
                        haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('x9_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
     if a.usb_mux_udid_file:
         if 'x9_usb=3' not in bargs:

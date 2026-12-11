@@ -485,10 +485,12 @@ SweetHIDTouch::start(IOService *provider)
  fPanelW=1080;fPanelH=2400;
  if(sweet_early_is_x9()) {
   /* Same geometry and board default as AppleCLCD; x9_fill=0 disables both. */
-  fPanelW=X9_PANEL_W;fPanelH=X9_PANEL_H;fLogicalW=X9_CANVAS_W;fLogicalH=X9_CANVAS_H;
+  fPanelW=X9_PANEL_W;fPanelH=X9_PANEL_H;
   fX9Fill=sweet_x9_arg("x9_fill",0)==1;
-  fOffX=((fLogicalW-fPanelW)/2)&~3;fOffY=(fLogicalH-fPanelH)/2;
-  if(fX9Fill)fOffX=fOffY=0;
+  fLogicalW=fX9Fill?X9_CANVAS_W:X9_D22_CANVAS_W;
+  fLogicalH=fX9Fill?X9_CANVAS_H:X9_D22_CANVAS_H;
+  fOffX=fX9Fill?0:((fLogicalW-fPanelW)/2)&~3;
+  fOffY=fX9Fill?0:(fLogicalH-fPanelH)/2;
   IOLog("X9 HID: panel 1256x2760 -> display %dx%d offset %d,%d\n",fLogicalW,fLogicalH,fOffX,fOffY);
   if(fX9Fill)IOLog("X9 HID FILL: layout=%u(%s) %ux%u -> %ux%u;normalized\n",
    x9_fill_layout_get(),x9_fill_layout_get()==X9_FILL_LAYOUT_CENTER?"point":"stretch",

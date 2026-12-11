@@ -11,6 +11,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from shared import adt, payload
+import mkadt
 import x9_boot_defaults
 
 
@@ -59,7 +60,8 @@ def main():
     io = next(n for n in tree.children if n.name == 'arm-io')
     display = next(n for n in io.children if n.name == 'disp0')
     dimensions = [struct.unpack('<I', display.prop(k))[0] for k in ('canvas-width', 'canvas-height')]
-    require(dimensions == [1125, 2436], 'UIKit logical dimensions changed')
+    canvas = (mkadt.CANVAS_W, mkadt.CANVAS_H) if a.fill else (mkadt.D22_CANVAS_W, mkadt.D22_CANVAS_H)
+    require(tuple(dimensions) == canvas, 'wrong UIKit logical dimensions for fill mode')
     subtype = struct.unpack('<I', product.prop('artwork-device-subtype'))[0]
     require(subtype == (2556 if a.island else 2436), 'wrong artwork subtype')
     args = blob[payload.CMDLINE:payload.CMDLINE + payload.BOOT_LINE_LENGTH].split(b'\0', 1)[0].decode()

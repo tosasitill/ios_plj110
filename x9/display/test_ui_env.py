@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline regression for merging the statusbar dylib into an existing chain."""
+"""Offline regression for selecting bridge targets and merging the injection chain."""
 import os
 from pathlib import Path
 import shlex
@@ -13,6 +13,21 @@ KERN = HERE.parent / 'kernel/src/bsd/kern'
 
 
 class UiEnvTests(unittest.TestCase):
+    def test_bridge_targets_and_layout_contract(self):
+        kernel = (KERN / 'x9_ui_install.inc').read_text()
+        bridge = (HERE / 'statusbar.m').read_text()
+        build = (HERE / 'build.py').read_text()
+        self.assertIn('"/Applications/MobilePhone.app/MobilePhone"', kernel)
+        self.assertIn('"/System/Library/CoreServices/SpringBoard.app/SpringBoard"', kernel)
+        self.assertIn('x9_ui_env_append_path', kernel)
+        self.assertIn('0x57,0x8b,0x55,0x52', bridge)
+        self.assertIn('method_setImplementation(method, (IMP)fixed_screen_size)', bridge)
+        self.assertIn('return 4;', bridge)
+        self.assertIn('class_replaceMethod(keyboard, set_frame,', bridge)
+        self.assertIn('original_keyboard_frame(self, sel, frame);', bridge)
+        self.assertNotIn('method_setImplementation(frame_method', bridge)
+        self.assertIn("'targets': ['SpringBoard', 'MobilePhone']", build)
+
     @unittest.skipUnless(shutil.which(os.environ.get('CC', 'cc')), 'host C compiler required')
     def test_merge_preserves_existing_chain(self):
         compiler = os.environ.get('CC', shutil.which('cc'))
