@@ -21,7 +21,7 @@ struct X9CSFRenderGroup {
  X9CSFStreamBinding streams[3];
  uint64_t firmware_epoch;
  uint32_t streams_touched;
- bool touched,running,suspended,uncertain;
+ bool touched,running,suspended,started,uncertain;
 };
 /* reuse=true (x9cs slot steal): the slot's previous group was SUSPENDed (CSG
  * REQ=ACK=SUSPEND, its state saved elsewhere); program it like kbase's
@@ -30,5 +30,8 @@ IOReturn x9_csf_group_configure(const X9CSFQueueIO *,X9CSFRenderGroup *,const X9
  const X9RenderGroup *,const X9CSFStreamBinding [3],uint64_t suspend_va,uint64_t epoch,bool reuse=false);
 IOReturn x9_csf_group_start(const X9CSFQueueIO *,X9CSFRenderGroup *,uint64_t epoch,uint64_t timeout_ns);
 IOReturn x9_csf_group_halt(const X9CSFQueueIO *,X9CSFRenderGroup *,uint64_t epoch,bool suspend,uint64_t timeout_ns);
+/* A group configured but never started may be released without STOP when all
+ * firmware group/stream state bits and fault/OOM bits are already clear. */
+bool x9_csf_group_quiet(const X9CSFQueueIO *,const X9CSFRenderGroup *,uint64_t epoch);
 /* Checks firmware faults and tiler OOM, not rendering correctness or DMA idle. */
 IOReturn x9_csf_group_health(const X9CSFQueueIO *,const X9CSFRenderGroup *,uint64_t epoch);

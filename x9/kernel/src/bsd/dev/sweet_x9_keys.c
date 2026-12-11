@@ -8,6 +8,7 @@
 #include <sys/sysctl.h>
 #include <sys/reboot.h>
 #include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <mach/mach_types.h>
@@ -205,7 +206,14 @@ static void run(void) {
  }
  printf("X9 KEYS: ready power/volume-up/volume-down, latched IRQ polling 8ms\n");
  for(;;) {
+  /* Key latency triage: the poll shares X9PMIF with gauge/RTC/modem/camera; report any read
+   * that waited longer than 20 ms so a late HID event can be attributed. */
+  uint64_t t0=mach_absolute_time();
   if(key_read(0x91b,&events))break;
+  {
+   uint64_t ns;absolutetime_to_nanoseconds(mach_absolute_time()-t0,&ns);
+   if(ns>20*NSEC_PER_MSEC)printf("X9 KEYS: PMIF poll stalled %llu ms\n",ns/NSEC_PER_MSEC);
+  }
   events&=0x3f;
   if(events) {
    /* Acknowledge captured edges before dispatch, do not clear unrelated bits. */

@@ -90,6 +90,10 @@ _packA740Descriptor:	nativemetal	real	P2	no	unverified
 dealloc	nativemetal	real	P2	yes	unverified	
 newRemoteTextureViewForDevice:	nativemetal	real	P2	yes	unverified	
 newSharedTextureHandle	nativemetal	real	P2	yes	unverified	
+beginContentAccess	x9-only	real	P2	yes	unverified	
+endContentAccess	x9-only	real	P2	yes	unverified	
+discardContentIfPossible	x9-only	real	P2	yes	unverified	
+isContentDiscarded	x9-only	real	P2	yes	unverified	
 remoteStorageTexture	x9-only	real	P2	yes	unverified	
 x9nmv2_cpuSlice:level:region:rowBytes:base:	x9-only	real	P2	yes	unverified	
 setProtectionOptions:	x9-only	real	P2	yes	unverified	

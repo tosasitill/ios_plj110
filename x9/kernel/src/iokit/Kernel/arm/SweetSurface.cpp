@@ -317,6 +317,66 @@ sweet_surface_gpu_wrote(uint32_t id)
 	__atomic_store_n(&s->gpuDirty, true, __ATOMIC_RELEASE);
 	s->release();
 }
+static void
+sweet_surface_seq_max(uint64_t *slot, uint64_t seq)
+{
+	uint64_t old = __atomic_load_n(slot, __ATOMIC_RELAXED);
+	while (old < seq &&
+	    !__atomic_compare_exchange_n(slot, &old, seq, false,
+	    __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+	}
+}
+void
+sweet_surface_gpu_queued(uint32_t id, uint64_t seq)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return;
+	sweet_surface_seq_max(&s->gpuQueuedSeq, seq);
+	s->release();
+}
+void
+sweet_surface_gpu_completed(uint32_t id, uint64_t seq)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return;
+	sweet_surface_seq_max(&s->gpuCompletedSeq, seq);
+	s->release();
+}
+void
+sweet_surface_gpu_failed(uint32_t id, uint64_t seq)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return;
+	sweet_surface_seq_max(&s->gpuFailedSeq, seq);
+	s->release();
+}
+uint64_t
+sweet_surface_gpu_queued_seq(uint32_t id)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return 0;
+	uint64_t seq = __atomic_load_n(&s->gpuQueuedSeq, __ATOMIC_ACQUIRE);
+	s->release();
+	return seq;
+}
+uint64_t
+sweet_surface_gpu_completed_seq(uint32_t id)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return 0;
+	uint64_t seq = __atomic_load_n(&s->gpuCompletedSeq, __ATOMIC_ACQUIRE);
+	s->release();
+	return seq;
+}
+uint64_t
+sweet_surface_gpu_failed_seq(uint32_t id)
+{
+	SweetSurface *s = sweet_surface_copy(id);
+	if (s == NULL) return 0;
+	uint64_t seq = __atomic_load_n(&s->gpuFailedSeq, __ATOMIC_ACQUIRE);
+	s->release();
+	return seq;
+}
 void
 sweet_surface_cpu_acquire(SweetSurface *s)
 {

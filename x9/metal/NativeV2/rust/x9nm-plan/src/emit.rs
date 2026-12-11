@@ -685,6 +685,11 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
     match p.kind {
         x9nm_bind_kind::BUFFER => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
+            // setBuffer:nil is a legal unbind (547: 223 MobileSlideShow batches refused as "null resource token").
+            if p.resource.id == 0 {
+                b.buf[idx] = None;
+                return Ok(());
+            }
             let r = rs.buffer(p.resource)?;
             if p.offset > r.bytes {
                 return Err(PlanError::Malformed("buffer binding offset past the buffer"));
@@ -705,14 +710,14 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
         }
         x9nm_bind_kind::TEXTURE => {
             let idx = slot(p.index, TEXTURE_SLOTS, "texture index")?;
-            b.tex[idx] = Some(rs.image(p.handle)?);
+            b.tex[idx] = if p.handle == 0 { None } else { Some(rs.image(p.handle)?) };   // setTexture:nil unbinds
         }
         x9nm_bind_kind::SAMPLER => {
             let idx = slot(p.index, SAMPLER_SLOTS, "sampler index")?;
             if !p.lod_min.is_nan() || !p.lod_max.is_nan() {
                 return Err(PlanError::Unsupported("sampler LOD clamp override needs a sampler re-encode"));
             }
-            b.smp[idx] = Some(rs.sampler(p.handle)?);
+            b.smp[idx] = if p.handle == 0 { None } else { Some(rs.sampler(p.handle)?) };   // setSamplerState:nil unbinds
         }
         x9nm_bind_kind::BUFFER_OFFSET => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
@@ -1791,6 +1796,22 @@ mod tests {
         let e = emit(&BatchView::parse(&bytes).unwrap()).unwrap();
         assert_eq!(e.stream.words(), &[0]);
         assert_eq!(e.event_signals.len(), 1);
+    }
+
+    #[test]
+    fn nil_binds_clear_the_slot() {
+        // 547: setBuffer:nil / setTexture:nil / setSamplerState:nil unbind instead of failing the batch.
+        let mut b = Bindings::new();
+        b.buf[2] = Some(Buf { va: 0x4000_0000, len: 64, offset: 0 });
+        let mut up = Upload::new(0x5000_0000, 4096);
+        let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER, index: 2, lod_min: f32::NAN, lod_max: f32::NAN, ..Default::default() };
+        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        assert!(b.buf[2].is_none());
+        for kind in [x9nm_bind_kind::TEXTURE, x9nm_bind_kind::SAMPLER] {
+            let p = X9nmBindPayload { kind, index: 1, lod_min: f32::NAN, lod_max: f32::NAN, ..Default::default() };
+            bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        }
+        assert!(b.tex[1].is_none() && b.smp[1].is_none());
     }
 
     #[test]

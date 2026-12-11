@@ -132,11 +132,45 @@ static int x9md_ufs_read(const char *part,uint64_t off,void *buf,size_t n){
  return e;
 }
 static int x9md_drdi_ufs(uint64_t off,void *buf,size_t n){return x9md_ufs_read(x9md_drdi_part,off,buf,n);}
+/* md1drdi must come from the same modem image LK loaded. 529+ asserted in dmmgr_amms_drdi_v2.c:20830 right
+ * after READY: an Android OTA moved LK's md1rom to a 2026/12 build (md1img 07c35528 -> 07c55528,
+ * md_mem_layout 336 -> 384 B) while DRDI was still read from modem_a. md1rom ends with its 0x200-byte
+ * CHECK_HEADER (modem_a dump: data 0x200 + dsize 0x2e80000 -> header at 0x2e80000), and LK passes the loaded
+ * one as tag md1_chk; compare magic/platform/build time/build version (first 0xa8 bytes). */
+#define X9MD_CHK_CMP 0xa8u
+static int x9md_drdi_slot_matches(const char *part,uint32_t chk_off){
+ uint8_t h[0x200],c[X9MD_CHK_CMP];
+ int e=x9md_ufs_read(part,0,h,sizeof(h));
+ if(e){printf("X9 MODEM: DRDI slot %s header read failed %d\n",part,e);return 0;}
+ if(x9md_ld32(h)!=0x58881688u||strncmp((const char *)h+8,"md1rom",32)){printf("X9 MODEM: DRDI slot %s: no md1rom header\n",part);return 0;}
+ uint32_t dsize=x9md_ld32(h+4),hs=x9md_ld32(h+0x28);
+ if(hs<0x40||hs>0x1000)hs=0x200;
+ if(dsize<0x200)return 0;
+ e=x9md_ufs_read(part,(uint64_t)hs+dsize-0x200,c,sizeof(c));
+ if(e){printf("X9 MODEM: DRDI slot %s check header read failed %d\n",part,e);return 0;}
+ int same=1;
+ for(uint32_t i=0;i<X9MD_CHK_CMP;i++)if(c[i]!=*(volatile uint8_t *)(x9md_tag+chk_off+i)){same=0;break;}
+ printf("X9 MODEM: DRDI slot %s md1rom %.16s %.64s %s LK md1_chk\n",part,(const char *)c+0x28,(const char *)c+0x68,same?"matches":"differs from");
+ return same;
+}
+static void x9md_drdi_pick_part(void){
+ static const char *const parts[]={"modem_b","modem_a"};   /* this device boots slot b */
+ uint32_t off,sz;
+ if(x9md_tag_find("md1_chk",&off,&sz)||sz<X9MD_CHK_CMP||off+X9MD_CHK_CMP>0x4000||
+    x9md_rd(x9md_tag,off)!=0x43454843u){
+  printf("X9 MODEM: DRDI no LK md1_chk tag; keeping %s\n",x9md_drdi_part);
+  return;
+ }
+ for(unsigned i=0;i<sizeof(parts)/sizeof(parts[0]);i++)
+  if(x9md_drdi_slot_matches(parts[i],off)){x9md_drdi_part=parts[i];return;}
+ printf("X9 MODEM: DRDI WARNING no modem slot matches LK md1rom; falling back to %s\n",x9md_drdi_part);
+}
 /* MTK image chain: 0x200-byte headers {magic 0x58881688, dsize, name[32], ... ext hdr_size @0x28}, next = align16(hdr+hdr_size+dsize) */
 static int x9md_drdi_locate(void){
  if(x9md_drdi_state)return x9md_drdi_state>0?0:-1;
  uint8_t h[0x200];uint64_t off=0;
  x9md_drdi_state=-1;
+ x9md_drdi_pick_part();
  for(unsigned i=0;i<16;i++){
   int e=x9md_drdi_ufs(off,h,sizeof(h));
   if(e){printf("X9 MODEM: DRDI read %s +%llx failed %d\n",x9md_drdi_part,off,e);return -1;}

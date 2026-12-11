@@ -23,18 +23,29 @@ class FillTests(unittest.TestCase):
         macros = dict((k, int(v)) for k, v in re.findall(r'#define (X9_(?:PANEL|CANVAS)_[WH]) (\d+)u', text))
         self.assertEqual((macros['X9_CANVAS_W'], macros['X9_CANVAS_H']), (mkadt.CANVAS_W, mkadt.CANVAS_H))
         self.assertEqual((macros['X9_PANEL_W'], macros['X9_PANEL_H']), (mkadt.FB_W, mkadt.FB_H))
-        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (414, 920))
+        self.assertEqual((mkadt.CANVAS_W / 3, mkadt.CANVAS_H / 3), (375, 812))
         # This switch is deliberately not part of the ADT/MG identity.
         self.assertNotIn('x9_fill', (HERE.parent / 'tools/product_identity.py').read_text())
 
     def test_default_on_and_independent_ui(self):
         self.assertEqual(x9_boot_defaults.value([], 'x9_fill'), 1)
+        self.assertEqual(x9_boot_defaults.value([], 'x9_fill_layout'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=1'], 'x9_fill'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0'], 'x9_fill'), 0)
+        self.assertEqual(x9_boot_defaults.value(['x9_fill_layout=0'], 'x9_fill_layout'), 0)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0', 'x9_fill=1'], 'x9_fill'), 0)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0'], 'x9_ui'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_ui=0'], 'x9_fill'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=1', 'x9_ui=0'], 'x9_ui'), 0)
+
+    def test_runtime_layout_wiring(self):
+        framebuffer = (ARM / 'SweetFramebuffer.cpp').read_text()
+        hid = (ARM / 'hid/SweetHID.cpp').read_text()
+        self.assertIn('debug.x9_fill_layout', framebuffer)
+        self.assertIn('x9_center_copy(panel, fRowBytes, canvas, fRowBytes)', framebuffer)
+        self.assertIn('x9_fill_expand(panel, fRowBytes, canvas, fRowBytes', framebuffer)
+        self.assertIn('x9_center_normalized(x, X9_FILL_CENTER_X, X9_CANVAS_W)', hid)
+        self.assertIn('x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER', hid)
 
     def test_real_cpp_helpers(self):
         compiler = os.environ.get('CXX', shutil.which('c++'))

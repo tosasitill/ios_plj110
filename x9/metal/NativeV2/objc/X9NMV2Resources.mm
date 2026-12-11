@@ -239,6 +239,11 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
 - (void)dealloc {
     if (_iosurface) CFRelease(_iosurface);
 }
+// NSDiscardableContent (544: MobileSlideShow): NativeMetal textures are never purged behind the client.
+- (BOOL)beginContentAccess { return YES; }
+- (void)endContentAccess {}
+- (void)discardContentIfPossible {}
+- (BOOL)isContentDiscarded { return NO; }
 - (MTLTextureType)textureType { return _type; }
 - (MTLPixelFormat)pixelFormat { return _format; }
 - (NSUInteger)width { return _width; }

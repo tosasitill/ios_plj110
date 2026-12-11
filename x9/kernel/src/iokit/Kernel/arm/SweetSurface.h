@@ -49,10 +49,16 @@ public:
 	uint32_t                  gpuCleanSeed; /* surface seed at the last GPU-side CPU clean */
 	bool                      gpuCleanValid;
 	bool                      gpuDirty;     /* GPU may have written since the last CPU acquire */
+	/* Global async FIFO sequence of the newest submission that may write this
+	 * surface, and the newest completion/failure for it. The display samples
+	 * "queued" at SwapEnd; a later submission therefore cannot retarget the
+	 * already captured frame. */
+	uint64_t                  gpuQueuedSeq, gpuCompletedSeq, gpuFailedSeq;
 	char                      creator[17];  /* 244 budget audit: process that first published it */
 
 	bool init() APPLE_KEXT_OVERRIDE { scanoutPhys = 0; scanoutSlot = -1; values = NULL; purgeable = 0; wrapDelta = 0; wrapped = false;
-		gpuCleanSeed = 0; gpuCleanValid = false; gpuDirty = false; return OSObject::init(); }
+		gpuCleanSeed = 0; gpuCleanValid = false; gpuDirty = false;
+		gpuQueuedSeq = gpuCompletedSeq = gpuFailedSeq = 0; return OSObject::init(); }
 	void free() APPLE_KEXT_OVERRIDE;
 
 	/* Kernel address of the pixels (mapped on first use), or 0. */
@@ -79,6 +85,13 @@ void sweet_surface_gpu_cleaned(uint32_t id, uint32_t seed);
 bool sweet_surface_task_mapping(task_t task, uint32_t id, uint64_t *base, uint64_t *length);
 void sweet_surface_gpu_wrote(uint32_t id);
 void sweet_surface_cpu_acquire(SweetSurface *s);
+/* Async submission fences, keyed by the global render_async sequence. */
+void sweet_surface_gpu_queued(uint32_t id, uint64_t seq);
+void sweet_surface_gpu_completed(uint32_t id, uint64_t seq);
+void sweet_surface_gpu_failed(uint32_t id, uint64_t seq);
+uint64_t sweet_surface_gpu_queued_seq(uint32_t id);
+uint64_t sweet_surface_gpu_completed_seq(uint32_t id);
+uint64_t sweet_surface_gpu_failed_seq(uint32_t id);
 
 /*
  * Publish physical memory (the panel framebuffer) as a surface. Returns a

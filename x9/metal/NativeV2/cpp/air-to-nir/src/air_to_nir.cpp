@@ -4511,6 +4511,16 @@ private:
             if (!is_fp_type(args[color_arg_idx].type_id) && contains(name, ".s.")) {
                 store_src_type = static_cast<nir_alu_type>(nir_type_int | color->bit_size);
             }
+            // Panfrost pan_nir_lower_image asserts 32-bit store data (LEA_TEX + STORE_CVT take 32-bit
+            // registers and convert to the texture format). Metal write(half4/short4/ushort4) gives 16-bit
+            // data: widen it here. 543: mediaserverd aborted in pan_nir_lower_image.cold on such a kernel.
+            if (color->bit_size == 16) {
+                const nir_alu_type base = nir_alu_type_get_base_type(store_src_type);
+                color = base == nir_type_float ? nir_f2f32(&b_, color)
+                      : base == nir_type_int   ? nir_i2i32(&b_, color)
+                                               : nir_u2u32(&b_, color);
+                store_src_type = static_cast<nir_alu_type>(base | 32u);
+            }
             const enum glsl_sampler_dim store_dim =
                 (opts_.single_sample && (is_ms_write || dim == GLSL_SAMPLER_DIM_MS))
                     ? GLSL_SAMPLER_DIM_2D

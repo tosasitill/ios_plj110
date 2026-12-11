@@ -30,17 +30,19 @@ GICD, GICD_SIZE = 0x06800000, 0x40000
 GICR, GICR_SIZE = 0x06880000, 0x200000
 FB, FB_SIZE = 0xfc910000, 0x3660000
 FB_W, FB_H, FB_STRIDE = 1256, 2760, 5120
-# Display presented to iOS (IOMobileFramebuffer reads disp0 canvas-*): a real iPhone
-# size, 414x896 pt @3x (iPhone XS Max / 11 Pro Max), centred on the 1256x2760 panel.
+# Display presented to iOS (IOMobileFramebuffer reads disp0 canvas-*): the native
+# iPhone X / D22 size, 375x812 pt @3x. MobilePhone's 20H392 PHUIConfiguration
+# derives its layout class from max(screen width, height): 2436 selects its
+# dedicated D22 branch, while 2688 selects the XS Max branch and changes dialer
+# spacing, keypad size and LCD offsets.
 # 1256 px = 418.67 pt matched no iPhone keyboard layout: the keyboard frame (414)
 # and its planes (418.67) disagreed, so every 123 switch reloaded the keyboard.
-# 109.txt/USER: the 36 px top/bottom bars were ugly; the keyboard bug was the width
-# (414 pt layout vs 418.67 pt screen), so keep 414 pt and use the full panel height
-# (414x920 pt). Legacy output uses nominal 7px side bars (16B-aligned offset
-# -8 actually gives left8/right6). x9_fill=1 fills them ONLY at the final
-# compositor output, with inverse HID mapping; canvas and MG dimensions stay
-# unchanged. Keep these equal to X9DisplayGeometry.h and its host regression.
-CANVAS_W, CANVAS_H = 1242, 2760
+# x9_fill=1 keeps the compositor on a 1125x2436 logical canvas. The runtime
+# layout selects either a point-for-point centre copy (x9_fill_layout=1, black
+# borders) or a pixel-centre stretch (x9_fill_layout=0, no bars). Scan-out and
+# HID share the selected map. Keep these equal to X9DisplayGeometry.h and its
+# host regression.
+CANVAS_W, CANVAS_H = 1125, 2436
 TIMEBASE = 1000000000  # captured arm,armv8-timer clock-frequency; override if needed
 
 

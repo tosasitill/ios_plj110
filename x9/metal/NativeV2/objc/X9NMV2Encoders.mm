@@ -249,7 +249,10 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
         return t;
     }
     x9nm_rec_use(&_r->rec, t);
-    if (_cb->_retainedReferences || [resource conformsToProtocol:@protocol(MTLTexture)]) [self keep:resource];
+    // Always held to completion, even for unretained-reference command buffers: tokens are resolved at commit,
+    // not at encode as on Apple GPUs, and clients (544: MobileSlideShow, 282 batches) drop buffers between
+    // encode and commit, which made the whole batch "unknown or released resource".
+    [self keep:resource];
     if (X9NMV2SurfaceRoot *root = x9nmv2_root_of(resource)) {
         [_r->roots addObject:root];
         if (access & X9NM_ACCESS_WRITE) [_r->writtenRoots addObject:root];
@@ -787,6 +790,15 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s lodMinClamps:(const float *)mn lodMaxClamps:(const float *)mx withRange:(NSRange)r {
     for (NSUInteger k = 0; k < r.length; ++k) [self bindSampler:s[k] index:r.location + k stage:kX9StageFragment lodMin:mn[k] lodMax:mx[k]];
 }
+// Private combined binds (544: MobileSlideShow drew black photos through the unimplemented fragment one).
+- (void)setVertexTexture:(id<MTLTexture>)t atTextureIndex:(NSUInteger)ti samplerState:(id<MTLSamplerState>)s atSamplerIndex:(NSUInteger)si {
+    [self setVertexTexture:t atIndex:ti];
+    [self setVertexSamplerState:s atIndex:si];
+}
+- (void)setFragmentTexture:(id<MTLTexture>)t atTextureIndex:(NSUInteger)ti samplerState:(id<MTLSamplerState>)s atSamplerIndex:(NSUInteger)si {
+    [self setFragmentTexture:t atIndex:ti];
+    [self setFragmentSamplerState:s atIndex:si];
+}
 
 // Draws.
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n baseInstance:(NSUInteger)b {
@@ -993,6 +1005,10 @@ extern "C" id x9nmv2_cb_compute_encoder(X9NMV2CommandBuffer *cb, MTLDispatchType
     for (NSUInteger k = 0; k < r.length; ++k) [self bindTexture:t[k] index:r.location + k stage:kX9StageCompute access:X9NM_ACCESS_READ | X9NM_ACCESS_WRITE];
 }
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:kX9StageCompute lodMin:NAN lodMax:NAN]; }
+- (void)setTexture:(id<MTLTexture>)t atTextureIndex:(NSUInteger)ti samplerState:(id<MTLSamplerState>)s atSamplerIndex:(NSUInteger)si {
+    [self setTexture:t atIndex:ti];
+    [self setSamplerState:s atIndex:si];
+}
 - (void)setSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)mn lodMaxClamp:(float)mx atIndex:(NSUInteger)i {
     [self bindSampler:s index:i stage:kX9StageCompute lodMin:mn lodMax:mx];
 }

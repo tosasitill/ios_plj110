@@ -768,7 +768,11 @@ pub struct PlaneFormat {
 /// Native per-plane formats for an IOSurface FourCC; None = not a format this line imports.
 pub fn ycbcr_planes(fourcc: u32, width: u32, height: u32) -> Option<Vec<PlaneFormat>> {
     let half = |v: u32| v.div_ceil(2);
-    let pf = |f, w, h, b| PlaneFormat { pixel_format: f, width: w, height: h, bytes_per_element: b, row_align: 16 };
+    // The planes are sampled through plain R8/RG8/R16/RG16 linear views, not a native YUV format, so they need the
+    // generic 64-byte linear row alignment (Mesa pan_linear_or_tiled_row_align_req relaxes to 16 only for YUV
+    // formats). With 16 here a 16-but-not-64-aligned CVPixelBuffer plane stayed in place and texture_layout then
+    // refused every view of it (544: MobileSlideShow photo thumbnails black, R8 plane 0 / RG8 plane 1 refused).
+    let pf = |f, w, h, b| PlaneFormat { pixel_format: f, width: w, height: h, bytes_per_element: b, row_align: LINEAR_ROW_ALIGN };
     Some(match fourcc {
         FOURCC_420V | FOURCC_420F => vec![pf(MTL_R8, width, height, 1), pf(MTL_RG8, half(width), half(height), 2)],
         FOURCC_X420 | FOURCC_XF20 => vec![pf(MTL_R16, width, height, 2), pf(MTL_RG16, half(width), half(height), 4)],
@@ -913,6 +917,20 @@ mod tests {
         assert_eq!(p.planes[0], PlanePlacement::Shadow { offset: 0, row_stride: 1024 });
         assert_eq!(p.shadow_bytes, 16384);
         assert!(iosurface_plan(0x4001, 16384, &[odd]).is_err());
+        // 544: a 360x240 420v CVPixelBuffer with 16-byte-aligned rows (368 B) must be shadowed, and the R8/RG8 views
+        // of the resulting planes must pass texture_layout.
+        let f = ycbcr_planes(FOURCC_420V, 360, 240).unwrap();
+        let planes: Vec<SurfacePlane> = f.iter().enumerate().map(|(i, f)| SurfacePlane {
+            offset: if i == 0 { 0 } else { 368 * 240 }, row_bytes: 368, width: f.width, height: f.height,
+            bytes_per_element: f.bytes_per_element, row_align: f.row_align,
+        }).collect();
+        let p = iosurface_plan(0x4000, 368 * 360, &planes).unwrap();
+        for (i, pl) in p.planes.iter().enumerate() {
+            let PlanePlacement::Shadow { row_stride, .. } = *pl else { panic!("plane {i} must be shadowed") };
+            let d = TextureDesc { format: f[i].pixel_format, width: f[i].width, height: f[i].height, depth: 1, layers: 1, levels: 1,
+                                  samples: 1, layout: x9nm_image_layout::LINEAR, row_stride };
+            assert!(texture_layout(&d).is_ok(), "plane {i} view");
+        }
         let mut s = SeedTracker::default();
         assert!(s.needs_upload(3));
         s.uploaded(3);

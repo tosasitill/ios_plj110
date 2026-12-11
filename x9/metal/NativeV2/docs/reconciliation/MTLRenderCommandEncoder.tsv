@@ -9,7 +9,7 @@ pushDebugGroup:	nativemetal	real	P4	yes	unverified
 popDebugGroup	nativemetal	real	P4	yes	unverified	
 useResidencySet:	nativemetal	real	P4	no	unverified	
 useResidencySets:count:	nativemetal	real	P4	no	unverified	
-setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:	nativemetal	real	P4	no	unverified	
+setFragmentTexture:atTextureIndex:samplerState:atSamplerIndex:	nativemetal	real	P4	yes	unverified	
 setDepthClipModeSPI:	nativemetal	real	P4	no	unverified	
 setTriangleFillMode:	nativemetal	real	P4	yes	unverified	
 setTriangleFrontFillMode:backFillMode:	nativemetal	real	P4	no	unverified	
@@ -143,6 +143,7 @@ pass	x9-only	real	P4	yes	unverified
 pushRaster	x9-only	real	P4	yes	unverified	
 pushDepthStencil	x9-only	real	P4	yes	unverified	
 ready	x9-only	real	P4	yes	unverified	
+setVertexTexture:atTextureIndex:samplerState:atSamplerIndex:	x9-only	real	P4	yes	unverified	
 setTileVisibleFunctionTable:atBufferIndex:	x9-only	real	P4	yes	unverified	
 setTileIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setTileAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)

@@ -209,6 +209,24 @@ out:
  __atomic_store_n(&x9_lk_submit_lock,0u,__ATOMIC_RELEASE);
  return result;
 }
+/* Consume at most one fresh TE_RDY while no GUI START is pending. The switch
+ * state machine uses two of these to prove that the panel kept advancing
+ * after canonical slot 0 was restored. The return value proves TE activity,
+ * not scan-out or transfer completion. */
+static int x9_lk_gui_te_poll(void) {
+ if (!x9_lk_active) return -1;
+ if (__atomic_exchange_n(&x9_lk_submit_lock, 1u, __ATOMIC_ACQUIRE)) return 0;
+ int result = 0;
+ uint32_t status = X9_LK_READ(x9_lk_dsi, 0x0c);
+ if (status == 0xffffffffu) result = -1;
+ else if (status & (1u << 2)) {
+  X9_LK_WRITE(x9_lk_dsi, 0x0c, ~(1u << 2));
+  X9_LK_FENCE();
+  result = 1;
+ }
+ __atomic_store_n(&x9_lk_submit_lock, 0u, __ATOMIC_RELEASE);
+ return result;
+}
 /* Panel DCS long write (brightness, DCS 0x51) between frames.
  * Stock mtk_dsi_host_send_cmd: wait idle, write CMDQ0.. + CMDQ_SIZE|SIZE_SEL,
  * DSI_START 0->1->0, wait idle. Stock re-writes CMDQ0=0x002c3909/SIZE=1 before

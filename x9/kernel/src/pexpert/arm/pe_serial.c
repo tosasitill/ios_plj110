@@ -769,6 +769,7 @@ static const struct {
 	/* User-selected defaults (2026-11-16), not yet hardware-qualified.
 	 * Keep ADT artwork, framebuffer and HID on the same selector path. */
 	{ "x9_fill", 1 },
+	{ "x9_fill_layout", 1 },   /* point-for-point D22 canvas in panel centre */
 	{ "x9_ui", 1 },
 	/* User request (2026-11-25): ambient light and proximity start their
 	 * native secure SCP transport by default. x9_als=0 / x9_prox=0 and an
@@ -864,6 +865,8 @@ uint64_t x9_lk_gui_target_pa(uint64_t pa) {
 /* Slot the panel engine fetches now (after the last start). */
 unsigned x9_lk_gui_shown(void) { return x9_lk_scan_pa == X9_LK_SLOT2 ? 2u : 0u; }
 int x9_lk_gui_cancel(void) { return x9_lk_gui_disarm(); }
+/* True once per observed TE_RDY; used only by the runtime display switch. */
+int x9_lk_gui_te_consume(void) { return x9_lk_gui_te_poll(); }
 /* Panel DCS long write between frames (AppleCLCD brightness). See x9_lk_dcs_long. */
 int x9_lk_panel_dcs(const uint8_t *data, unsigned len, int readback, uint32_t rd[4]) {
  return x9_lk_dcs_long(data, len, readback, rd);
@@ -874,6 +877,10 @@ int x9_lk_panel_probe(uint64_t timeout, uint64_t te[5], uint64_t xfer[2]) {
 }
 int x9_lk_gui_busy(void) {
  return x9_lk_active ? !!(x9_lk_gui_armed || (X9_LK_READ(x9_lk_dsi,0x0c)&0x80000000u)) : -1;
+}
+int x9_lk_gui_armed_state(void) { return x9_lk_active ? !!x9_lk_gui_armed : -1; }
+int x9_lk_gui_dsi_busy(void) {
+ return x9_lk_active ? !!(X9_LK_READ(x9_lk_dsi,0x0c)&0x80000000u) : -1;
 }
 /* Read only: known LK buffers and the already used DSI status register.
  * No guessed addresses and no extra MMIO writes. */

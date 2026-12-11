@@ -717,7 +717,7 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 - (BOOL)isSystemDefaultDevice { return YES; }
 - (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
 - (BOOL)isFramebufferReadSupported { return NO; }
-- (BOOL)isASTCPixelFormatsSupported { return NO; }
+- (BOOL)isASTCPixelFormatsSupported { return YES; }   // ASTC 2D LDR planes (Apple2 implies ASTC)
 - (BOOL)depth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportsArgumentBuffers { return YES; }
 - (BOOL)supportsResourceHeaps { return YES; }
@@ -730,9 +730,19 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
     return [(id<MTLDevice>)self newTextureWithDescriptor:desc iosurface:surface plane:plane];
 }
 - (BOOL)supportsFamily:(MTLGPUFamily)family {
-    // Phase 1 claims nothing a client could act on before draws exist; the family table is
-    // decided with the Phase 4 encoders and recorded in docs/reconciliation/MTLDevice.tsv.
-    return family == MTLGPUFamilyCommon1;
+    // Apple1/Apple2 (A8 level): iOS MPSCore MPSDevice::GetMPSDevice (20H392) only accepts Apple2..Apple8
+    // and returns nil otherwise, and MPSKernel initWithDevice: then aborts via MTLReportFailure (545:
+    // mediaserverd/AppleCVAPhoto and MobileSlideShow sig 6, Photos black). Apple2 adds no tile shaders,
+    // imageblocks or raster order groups (Apple4+). Upstream NativeMetal claims Common/Mac2 and never
+    // Apple families, which leaves MPS without a device on iOS; Apple3+ stays NO like upstream.
+    switch (family) {
+    case MTLGPUFamilyCommon1:
+    case MTLGPUFamilyApple1:
+    case MTLGPUFamilyApple2:
+        return YES;
+    default:
+        return NO;
+    }
 }
 - (id<MTLCommandQueue>)newCommandQueue { return [self newCommandQueueWithMaxCommandBufferCount:64]; }
 // _MTLDevice's own newCommandQueueWithDescriptor: is a stub returning nil (20H392); QuartzCore and

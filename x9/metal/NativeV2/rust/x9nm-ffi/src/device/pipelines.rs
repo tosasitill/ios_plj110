@@ -914,7 +914,39 @@ mod inline_sampler_tests {
         let expected = desc::sampler(&desc::SamplerDesc {
             address_s: mtl::ADDRESS_REPEAT, address_t: mtl::ADDRESS_CLAMP_TO_EDGE, address_r: mtl::ADDRESS_CLAMP_TO_BORDER_COLOR,
             mag_filter: mtl::FILTER_LINEAR, min_filter: mtl::FILTER_NEAREST, mip_filter: mtl::MIP_NOT_MIPMAPPED,
-            normalized: true, compare: mtl::COMPARE_ALWAYS, max_anisotropy: 1, border_color: mtl::BORDER_OPAQUE_BLACK,
+            normalized: true, compare: mtl::COMPARE_NEVER, max_anisotropy: 1, border_color: mtl::BORDER_OPAQUE_BLACK,
+            lod_average: false, lod_min: 0.0, lod_max: f32::MAX,
+        }).unwrap();
+        {
+            let dev_ref = unsafe { &*dev };
+            let g = dev_ref.0.inner.lock().unwrap();
+            let sh = Device::shader_view(&g.pipes.shaders[&handle], 0);
+            assert_eq!(sh.inline_samplers, vec![(18, expected)]);
+        }
+        unsafe { x9nm_device_close(dev) };
+    }
+
+    /// AIR enums from metal_stdlib: bicubic filters (2) fall back to linear, compare_func uses the
+    /// AIR order (less_equal 2 -> MTLCompareFunctionLessEqual) and clamp_to_border may arrive as 4.
+    #[test]
+    fn air_bicubic_compare_and_border_enums_translate_to_metal() {
+        let (_, dev) = crate::tests::open(crate::tests::Mock::default());
+        let binary = [0u8; 128];
+        let info = X9nmShaderInfo { stage: pipeline::stage::FRAGMENT, work_reg_count: 16, sampler_count: 19, ..Default::default() };
+        let mut handle = 0;
+        let src = X9nmInlineSamplerDesc {
+            index: 18, address_s: 4, address_t: 1, address_r: 3,
+            mag_filter: 2, min_filter: 2, mip_filter: 0, unnormalized_coords: 1,
+            compare_func: 2, max_anisotropy: 1, border_color: 2, lod_min: 0.0, lod_max: f32::INFINITY,
+        };
+        let rc = unsafe {
+            x9nm_shader_create_with_inline_samplers(dev, binary.as_ptr(), binary.len() as u64, &info, &src, 1, &mut handle)
+        };
+        assert_eq!(rc, crate::OK);
+        let expected = desc::sampler(&desc::SamplerDesc {
+            address_s: mtl::ADDRESS_CLAMP_TO_BORDER_COLOR, address_t: mtl::ADDRESS_CLAMP_TO_EDGE, address_r: mtl::ADDRESS_MIRROR_REPEAT,
+            mag_filter: mtl::FILTER_LINEAR, min_filter: mtl::FILTER_LINEAR, mip_filter: mtl::MIP_NOT_MIPMAPPED,
+            normalized: false, compare: mtl::COMPARE_LESS_EQUAL, max_anisotropy: 1, border_color: mtl::BORDER_OPAQUE_WHITE,
             lod_average: false, lod_min: 0.0, lod_max: f32::MAX,
         }).unwrap();
         {
