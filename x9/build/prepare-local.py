@@ -6,6 +6,7 @@ copying them into .local/ as described in x9/BUILD.md. No device operations.
 """
 import argparse
 import os
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,7 +31,15 @@ def connect(link, target):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--check', action='store_true', help='Validate paths without changing files')
+    ap.add_argument('--ios27', action='store_true', help='Also verify the private iPhone17,1 24A446 input')
     a = ap.parse_args()
+    if a.ios27:
+        sys.path.insert(0, str(ROOT / 'x9/xnu/ios27'))
+        from donor import check_inputs
+        try:
+            check_inputs()
+        except (OSError, ValueError, KeyError) as error:
+            ap.error(str(error))
     required = [LOCAL / 'dxb/build/xnu.obj', LOCAL / 'dxb/xnu',
                 LOCAL / 'dxb-iosabi/build/xnu.obj',
                 LOCAL / 'x9/root-extension/20261110-16g/root-manifest.json',

@@ -27,6 +27,10 @@
 # Only compile tools live outside the repository: Xcode 15 (DEVELOPER_DIR),
 # KDK_13.5_22G74, Homebrew python3.
 set -euo pipefail
+if [ "${1:-}" = ios27 ]; then
+  shift
+  exec bash "$(dirname "$0")/ios27/build.sh" "$@"
+fi
 ABI=${1:-macos}; SETUP=0; ISOLATED=; EXISTING=0
 if [ $# -gt 0 ]; then shift; fi
 while [ $# -gt 0 ]; do
