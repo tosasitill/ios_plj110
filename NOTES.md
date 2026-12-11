@@ -4,6 +4,9 @@
 
 ## 1. 当前状态
 
+- **554 实机 + r3 离线候选（2026-12-11，分支 `feat/native-panel-418pt`）**。554 刷 `native-panel-acm-r2058-r2/boot.img`，日志 `~/554.txt`（4,487,745 B，末条 216.925 s，SHA-256 `9e27ebaae46d60c648a2bd66605296a1045f344eeb84c54075f2ef73253a6139`）。用户确认：键盘正常、不再注销（x9if `pairs=4 failed=0`，无 uncertain）；状态栏需再下移 10 px；拨号布局仍不正常。串口：SpringBoard hook 生效（shifted 10 px），MobilePhone 报 `PHUIConfiguration screenSize contract mismatch`——20H392 实际编码为 `Q16@0:8`（无符号），代码只接受 `q16@0:8`。静态反汇编 `+[PHUIConfiguration screenSize]`（0x1000347fc）按 CADisplay 高度 2436→4、2760 无匹配。收尾 `ios-reboot-bootloader-usb --apple-mux` 60 s 未见 05ac:12a8 exit 1，未重试；用户手动进 fastboot，只读核对唯一设备、`is-userspace: no`、槽 b、`boot_b` 64 MiB。
+  - r3 修复：`statusbar.m` 接受 `Q16@0:8`/`q16@0:8`，返回 `NSUInteger` 4；状态栏偏移改 20 原生像素（geometry/build/test 同步）。Xcode 15 SDK 下 display 5 套测试与 `git diff --check` exit 0。`build.py all --name native-panel-acm-r2058-r3 ...` exit 0，`verify_fill.py` exit 0。`boot.img` SHA-256 `5c7a672f9a5958fc49f5b3e28df4c797095b031b8231c9f59c2f61eaed984dfa`，内核 SHA-256 `2460d2549ab080228ab5dd528cad288b18cb6fcf92c4e8a35939814123ff1c07`，bridge 87,248 B SHA-256 `ebaab048be2e0383a17a9da674caed39ce9be7724427ab531b713e182e8c0e2c`。复用 r2058 邮箱。未上机，待授权。
+
 - **553 后续修复候选 `native-panel-acm-r2058-r2`（离线候选，2026-12-11，分支 `feat/native-panel-418pt`）**。修复 553 两处确证根因并按用户要求调整状态栏向下偏移：
   - `x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc`：`if (pair)` 中为 job 1 补设 `st->pipeline = true`，使 job 2 提前推进同流 `insert` 后 `render_submit_reap(st)` 允许 `insert >= expected`，避免 10 s 假超时触发 `resident->uncertain=1` 熔断 GPU。
   - `x9/display/statusbar.m`：改用遍历 `MH_EXECUTE` 的 `main_executable_path()` 取代 `_dyld_get_image_name(0)`，未匹配可执行文件时也经 `kern.x9_ui_note` 输出诊断，不再静默跳过 SpringBoard 与 MobilePhone hooks。

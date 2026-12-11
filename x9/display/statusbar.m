@@ -79,7 +79,7 @@ static BOOL compatible_mobile_phone(void)
         expected);
 }
 
-static NSInteger fixed_screen_size(__unused id self, __unused SEL sel)
+static NSUInteger fixed_screen_size(__unused id self, __unused SEL sel)
 {
     return 4;
 }
@@ -111,7 +111,9 @@ static void install_mobile_phone(void)
     Class configuration = objc_getClass("PHUIConfiguration");
     SEL screen_size = sel_registerName("screenSize");
     Method method = class_getClassMethod(configuration, screen_size);
-    if (!method || strcmp(method_getTypeEncoding(method), "q16@0:8")) {
+    const char *enc = method ? method_getTypeEncoding(method) : NULL;
+    /* 20H392 encodes screenSize as unsigned (Q16@0:8); 554 rejected it as q. */
+    if (!enc || (strcmp(enc, "Q16@0:8") && strcmp(enc, "q16@0:8"))) {
         ui_note("X9 UI: PHUIConfiguration screenSize contract mismatch; no override");
         return;
     }
@@ -155,7 +157,7 @@ static void shifted_layout(UIView *wrapper, SEL sel)
     frame.origin.y += dy;
     bar.frame = frame;
     if (observations++ < 4)
-        ui_note("X9 UI: entire inner status bar shifted 10 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
+        ui_note("X9 UI: entire inner status bar shifted 20 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
             dy, (double)frame.origin.y, (double)wrapper.bounds.size.height,
             wrapper.clipsToBounds, (double)bounds.size.height);
 }
@@ -178,7 +180,7 @@ static void install_springboard(void)
     }
     original_layout = (void (*)(id, SEL))method_getImplementation(method);
     method_setImplementation(method, (IMP)shifted_layout);
-    ui_note("X9 UI: 20H392 Modern root layout hook installed; 10 native px, portrait main display only");
+    ui_note("X9 UI: 20H392 Modern root layout hook installed; 20 native px, portrait main display only");
 }
 
 static const char *main_executable_path(void)

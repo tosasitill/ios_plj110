@@ -49,7 +49,7 @@ def main():
         'schema': 1, 'ios_build': '20H392', 'bytes': len(data),
         'sha256': digest.hex(), 'ios_path': path, 'boot_arg': 'x9_ui=1',
         'disable_boot_arg': 'x9_ui=0',
-        'artwork_subtype': 2556, 'offset_native_pixels': 10,
+        'artwork_subtype': 2556, 'offset_native_pixels': 20,
         'portrait_main_display_only': True,
         'targets': ['SpringBoard', 'MobilePhone'],
         'mobile_phone_uuid': '578B5552-73DB-3937-AF87-6CEB88D2E690',
