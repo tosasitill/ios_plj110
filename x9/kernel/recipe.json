@@ -6709,6 +6709,16 @@
    "name": "X9NativeUsbProbe.cpo",
    "source": "iokit/Kernel/arm/X9NativeUsbProbe.cpp",
    "template": "iokit-cxx-2"
+  },
+  {
+   "name": "MinimalAppleACMRegistry.o",
+   "source": "iokit/Kernel/arm/MinimalAppleACMRegistry.c",
+   "template": "bsd-c-11"
+  },
+  {
+   "name": "MinimalAppleACM.o",
+   "source": "iokit/Kernel/arm/MinimalAppleACM.cpp",
+   "template": "iokit-cxx-3"
   }
  ],
  "link": {

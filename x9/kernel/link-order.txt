@@ -1072,6 +1072,8 @@ xnu:iokit/DEVELOPMENT/IOPMrootDomain.cpo
 xnu:iokit/DEVELOPMENT/AppleARMSMP.cpo
 x9:SweetPlatformExpert.cpo
 x9:X9NativeUsbProbe.cpo
+x9:MinimalAppleACMRegistry.o
+x9:MinimalAppleACM.o
 x9:SweetCPU.cpo
 xnu:iokit/DEVELOPMENT/TopazModem.cpo
 xnu:iokit/DEVELOPMENT/SweetBusy.cpo

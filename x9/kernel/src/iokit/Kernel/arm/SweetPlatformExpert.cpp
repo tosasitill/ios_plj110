@@ -15,6 +15,7 @@
 
 extern "C" int sweet_early_is_x9(void);
 extern "C" void x9_native_usb_probe_schedule(void);
+extern "C" void minimal_appleacm_probe(void);
 #include <arm64/sweet_early.h>
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
@@ -57,6 +58,7 @@ SweetPlatformExpert::start(IOService *provider)
 		OSSafeReleaseNULL(entry);
 	}
 	x9_native_usb_probe_schedule();
+	minimal_appleacm_probe();
 	IOLog("SWEET: platform expert registered\n");
 	return true;
 }
