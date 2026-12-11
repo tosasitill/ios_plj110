@@ -640,9 +640,25 @@ static uint64_t x9nmv2_allocation_id(id a) {
     return x9nmv2_new_texture(self, desc, nil, UINT64_MAX);
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
+    // Private 4:2:0 formats describe both planes. Reject before importing a
+    // root BO until the view can preserve their sampling and usage semantics.
+    constexpr MTLPixelFormat ycbcr8_420_2p = (MTLPixelFormat)500;
+    constexpr MTLPixelFormat rgb8_420_2p = (MTLPixelFormat)540;
+    MTLPixelFormat format = desc.pixelFormat;
+    if (surface && (format == ycbcr8_420_2p || format == rgb8_420_2p)) {
+        static std::atomic<uint64_t> refusals[2]{};
+        uint64_t count = refusals[format == rgb8_420_2p].fetch_add(1, std::memory_order_relaxed) + 1;
+        if (count <= 4 || count % 256 == 0) {
+            x9nmv2_log("IOSurface texture refused: format=%lu plane=%lu before import; fourcc=%08x planes=%zu size=%lux%lu usage=%#lx count=%llu",
+                       (unsigned long)format, (unsigned long)plane, IOSurfaceGetPixelFormat(surface),
+                       IOSurfaceGetPlaneCount(surface), (unsigned long)desc.width, (unsigned long)desc.height,
+                       (unsigned long)desc.usage, (unsigned long long)count);
+        }
+        return nil;
+    }
     X9NMV2SurfaceRoot *root = x9nmv2_surface_root(self, surface);
     if (!root || plane >= root->_import.plane_count) return nil;
-    X9nmTextureDesc td = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height, 1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, root->_import.plane_row_stride[plane]};
+    X9nmTextureDesc td = {(uint32_t)format, (uint32_t)desc.width, (uint32_t)desc.height, 1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, root->_import.plane_row_stride[plane]};
     X9nmTextureLayout tl;
     if (desc.mipmapLevelCount != 1 || desc.sampleCount != 1 || x9nm_texture_layout(&td, &tl) != X9NM_OK) {
         x9nmv2_log("IOSurface texture refused: format=%lu plane=%lu", (unsigned long)desc.pixelFormat, (unsigned long)plane);

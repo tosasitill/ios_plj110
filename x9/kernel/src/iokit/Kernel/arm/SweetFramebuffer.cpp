@@ -1969,6 +1969,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
 		}
 		IOLockUnlock(fb->fLock);
 		if (step <= 6) {
+			fb->fX9CenterReady[0] = false;  /* fade rewrites the canonical border */
 			for (uint32_t y = 0; y < fb->fHeight; y++) {
 				volatile uint32_t *row = (volatile uint32_t *)(fb->fPixels + (uint64_t)y * fb->fRowBytes);
 				for (uint32_t x = 0; x < fb->fWidth; x++) {
@@ -3049,11 +3050,13 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
 	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
 	const uint32_t layout = x9_fill_layout_get();
+	bool border_initialised = false;
 	if (layout == X9_FILL_LAYOUT_CENTER) {
 		const unsigned ready_slot = slot == 2 ? 1 : 0;
 		if (!fX9CenterReady[ready_slot]) {
 			x9_center_clear_border(panel, fRowBytes);
 			fX9CenterReady[ready_slot] = true;
+			border_initialised = true;
 		}
 		x9_center_copy(panel, fRowBytes, canvas, fRowBytes);
 	} else {
@@ -3063,7 +3066,26 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	/* WC stores must finish before the existing LK fresh-TE submit. */
 	__asm__ volatile("dsb sy" ::: "memory");
 	x9QueuePresent(slot);
-	if (x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0) {
+	const bool sample_frame = x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0;
+	if (layout == X9_FILL_LAYOUT_CENTER && (border_initialised || sample_frame)) {
+		/* Sample each margin in the CPU mapping of the submitted slot. */
+		static const uint32_t points[][2] = {
+			{X9_PANEL_W / 2, X9_FILL_CENTER_Y / 2},
+			{X9_PANEL_W / 2, X9_PANEL_H - 1 - X9_FILL_CENTER_Y / 2},
+			{X9_FILL_CENTER_X / 2, X9_PANEL_H / 2},
+			{X9_PANEL_W - 1 - X9_FILL_CENTER_X / 2, X9_PANEL_H / 2},
+		};
+		unsigned mismatches = 0;
+		for (const auto &point : points) {
+			const auto *pixel = (const volatile uint32_t *)(panel +
+			    (uint64_t)point[1] * fRowBytes + point[0] * 4);
+			mismatches += *pixel != X9_FILL_BORDER_PIXEL;
+		}
+		if (border_initialised || mismatches)
+			IOLog("X9 DISPLAY BORDER: slot=%u samples=4 mismatches=%u console_muted=%d\n",
+			    slot, mismatches, sweet_console_muted);
+	}
+	if (sample_frame) {
 		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=%ux%u physical=%ux%u layout=%u(%s)\n",
 		    x9_fb_present_seq, drawn, refused, slot,
 		    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H, layout,

@@ -214,6 +214,39 @@ fn dispatch_programs_the_compute_registers() {
 }
 
 #[test]
+fn variable_workgroup_size_reaches_hardware_and_shader() {
+    let mut m = Mock::new();
+    m.pipelines.insert(1, shader([0; 3]));
+    let bind = (x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 }));
+    let group_size = [16, 4, 2];
+    let grid = X9nmDispatchPayload { grid: [33, 9, 2], group_size, ..Default::default() };
+    let indirect = X9nmDispatchIndirectPayload { buffer: tok(7), offset: 16, group_size, reserved: 0 };
+    let wg = crate::mali_v14::ComputeSizeWorkgroup {
+        workgroup_size_x: 16, workgroup_size_y: 4, workgroup_size_z: 2, allow_merging_workgroups: false,
+    };
+
+    for (op, payload) in [(x9nm_opcode::DISPATCH, as_bytes(&grid)), (x9nm_opcode::DISPATCH_INDIRECT, as_bytes(&indirect))] {
+        let e = run(&[bind.clone(), (op, payload)], &mut m).unwrap();
+        let regs = Regs::of(e.stream.words());
+        assert_eq!(regs.get(compute_sr::WG_SIZE), wg.pack().unwrap()[0]);
+        let fau_va = regs.reg64(compute_sr::FAU_0) & 0x00ff_ffff_ffff_ffff;
+        let fau = up_bytes(&e, fau_va, 640);
+        assert_eq!([u32_at(fau, 528), u32_at(fau, 532), u32_at(fau, 536)], group_size);
+        if op == x9nm_opcode::DISPATCH {
+            assert_eq!([u32_at(fau, 512), u32_at(fau, 516), u32_at(fau, 520)], [3, 3, 1]);
+        }
+    }
+
+    let incomplete = X9nmDispatchPayload { group_size: [16, 4, 0], ..grid };
+    let oversized = X9nmDispatchPayload { group_size: [16, 16, 8], ..grid };
+    for payload in [incomplete, oversized] {
+        assert!(matches!(run(&[bind.clone(), (x9nm_opcode::DISPATCH, as_bytes(&payload))], &mut m), Err(PlanError::Malformed(_))));
+    }
+    m.pipelines.insert(1, shader([8, 8, 1]));
+    assert!(matches!(run(&[bind, (x9nm_opcode::DISPATCH, as_bytes(&grid))], &mut m), Err(PlanError::Malformed(_))));
+}
+
+#[test]
 fn set_bytes_copies_the_tail_and_points_fau_at_it() {
     let mut m = Mock::new();
     let tail = [1u8, 2, 3, 4, 5, 6, 7, 8];

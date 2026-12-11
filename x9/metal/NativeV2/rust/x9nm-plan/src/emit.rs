@@ -118,6 +118,7 @@ pub struct ComputeShader {
     /// SHADER_PROGRAM descriptor (compute role) GPU address.
     pub spd_va: u64,
     pub work_reg_count: u32,
+    /// The reflected local size. An all-zero size is supplied by each user dispatch.
     pub local_size: [u32; 3],
     pub tls_size: u32,
     pub wls_size: u32,
@@ -1374,22 +1375,21 @@ impl<'a, R: Resolver> Lower<'a, R> {
         Ok(())
     }
 
-    fn pipeline(&self) -> Result<ComputeShader, PlanError> {
-        self.pipe.clone().ok_or(PlanError::Malformed("dispatch without a compute pipeline"))
-    }
-
-    fn check_local(&self, sh: &ComputeShader, group_size: [u32; 3]) -> Result<(), PlanError> {
-        for i in 0..3 {
-            if group_size[i] != 0 && group_size[i] != sh.local_size[i] {
-                return Err(PlanError::Malformed("group size differs from the pipeline's local size"));
+    fn pipeline_for_dispatch(&self, group_size: [u32; 3]) -> Result<ComputeShader, PlanError> {
+        let mut sh = self.pipe.clone().ok_or(PlanError::Malformed("dispatch without a compute pipeline"))?;
+        if sh.local_size == [0; 3] {
+            if group_size.contains(&0) {
+                return Err(PlanError::Malformed("variable workgroup size must be specified"));
             }
+            sh.local_size = group_size;
+        } else if group_size.iter().zip(sh.local_size).any(|(&requested, fixed)| requested != 0 && requested != fixed) {
+            return Err(PlanError::Malformed("group size differs from the pipeline's local size"));
         }
-        Ok(())
+        Ok(sh)
     }
 
     fn dispatch(&mut self, p: &X9nmDispatchPayload) -> Result<(), PlanError> {
-        let sh = self.pipeline()?;
-        self.check_local(&sh, p.group_size)?;
+        let sh = self.pipeline_for_dispatch(p.group_size)?;
         let groups = if p.grid != [0; 3] {
             // Grid dispatch: round up to whole workgroups. A zero grid component is an empty dispatch.
             if p.grid.contains(&0) {
@@ -1406,8 +1406,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     fn dispatch_indirect(&mut self, p: &X9nmDispatchIndirectPayload) -> Result<(), PlanError> {
-        let sh = self.pipeline()?;
-        self.check_local(&sh, p.group_size)?;
+        let sh = self.pipeline_for_dispatch(p.group_size)?;
         let b = self.r.buffer(p.buffer)?;
         if p.offset % 4 != 0 || p.offset.checked_add(12).is_none_or(|e| e > b.bytes) {
             return Err(PlanError::Malformed("indirect dispatch arguments outside the buffer"));
