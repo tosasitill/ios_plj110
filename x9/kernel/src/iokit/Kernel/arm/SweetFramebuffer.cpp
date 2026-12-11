@@ -340,6 +340,10 @@ public:
 	uint64_t fPendProducerSeq[4];
 	uint64_t fReadyProducerSeq[4];
 	uint64_t      fCadenceGpuDone, fCadenceGpuDoneLate, fCadenceDouble, fCadenceDoubleRefresh;
+	/* Read-only black-band diagnostics (558): DSI start observed >480 us after
+	 * the previous TE poll; GPU work in flight when a frame is copied; a layer
+	 * surface that received new GPU work after its SwapEnd sample. */
+	uint64_t      fDiagTELate, fDiagCopyInflight, fDiagSurfAfterSwap, fDiagSurfAfterSwapBusy;
 	uint64_t      fCadenceDroppedFence;
 	uint64_t      fCadenceFenceLayers, fCadenceFenceTagged, fCadenceFenceGlobal;
 	uint64_t      fCadenceCenterFused;
@@ -1380,6 +1384,9 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 		IOLog("X9 DISPLAY TE: frames=%llu timeouts=%llu wait_avg_us=%llu poll_gap_max_us=%llu;fresh TE observed,not scanout completion\n",
 		 fCadenceTEFrames,fCadenceTETimeouts,fCadenceTEFrames?fCadenceTEWaitNs/fCadenceTEFrames/1000:0,fCadenceTEGapNs/1000);
 		fCadenceTEFrames=fCadenceTETimeouts=fCadenceTEWaitNs=fCadenceTEGapNs=0;
+		IOLog("X9 DISPLAY DIAG: te_start_gap_gt480us=%llu copy_gpu_inflight=%llu surf_gpu_after_swap=%llu surf_gpu_after_swap_busy=%llu;per window,read-only\n",
+		 fDiagTELate,fDiagCopyInflight,fDiagSurfAfterSwap,fDiagSurfAfterSwapBusy);
+		fDiagTELate=fDiagCopyInflight=fDiagSurfAfterSwap=fDiagSurfAfterSwapBusy=0;
 		if (fX9GpuTimer != NULL || fX9Double || fCadenceDouble)
 			IOLog("X9 DISPLAY gpu-wait: gpu_done_presents=%llu gpu_done_stale=%llu double_frames=%llu canonical_refresh=%llu double=%u shown_slot=%u;x9g\n",
 			 fCadenceGpuDone,fCadenceGpuDoneLate,fCadenceDouble,fCadenceDoubleRefresh,fX9Double?1:0,x9_lk_gui_shown());
@@ -1425,6 +1432,7 @@ void AppleCLCD::x9PresentFired(OSObject *owner,IOTimerEventSource *sender) {
 	fb->fX9SubmitPending=false;
 	if(result==1) {
 		fb->fCadenceTEFrames++;fb->fCadenceTEWaitNs+=elapsed;fb->fCadenceSubmits++;
+		if(gap>480000ULL)fb->fDiagTELate++;   /* TE may have been seen up to `gap` late */
 		fb->fX9ObservePending=true;fb->fX9BusyTicks=0;
 	} else {x9_lk_gui_cancel();IOLog("X9 DISPLAY TE: unavailable=%d;frame not started\n",result);}
 }
@@ -1753,8 +1761,11 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 	uint8_t *rec = NULL;
 	uint64_t shownT = 0, shownSeq = 0;   /* metrics: arrival time and GPU seq of the shown frame */
 	SweetSurface *taken[4] = {};
+	uint64_t producerAtSwap[4] = {};
 	if (flush) {
 		rec = (uint8_t *)IOMallocData(SWEET_FB_SWAP_REC_SIZE);
+		if (rec != NULL)
+			memcpy(producerAtSwap, useReady ? fb->fReadyProducerSeq : fb->fPendProducerSeq, sizeof(producerAtSwap));
 		if (rec != NULL && useReady) {
 			/* Newest swap still rendering: show the newest complete one. The
 			 * pending frame stays dirty and is shown once its fence passes. */
@@ -1786,6 +1797,20 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 	sweet_hold_set(staleReady, false);
 	if (fb->fConsShown && sweet_console_copy_dirty(fb->backBuffer())) {
 		fb->flipBack();
+	}
+	if (rec != NULL && sweet_board_x9() && sweet_x9_render_async_on()) {
+		/* Diagnostic only: sampled just before the CPU copy, no decision changes. */
+		const uint64_t enq = sweet_x9_render_async_enqueued(), comp = sweet_x9_render_async_completed();
+		if (comp < enq) fb->fDiagCopyInflight++;
+		for (unsigned i = 0; i < 4; i++) {
+			uint32_t id = get32(rec, 0x54 + 4 * i);
+			if (id == 0) continue;
+			uint64_t q = sweet_surface_gpu_queued_seq(id);
+			if (q > producerAtSwap[i]) {
+				fb->fDiagSurfAfterSwap++;
+				if (q > comp) fb->fDiagSurfAfterSwapBusy++;
+			}
+		}
 	}
 	if (rec != NULL) {
 		uint64_t began=mach_absolute_time();
