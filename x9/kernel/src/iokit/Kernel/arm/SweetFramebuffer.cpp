@@ -342,6 +342,7 @@ public:
 	uint64_t      fCadenceGpuDone, fCadenceGpuDoneLate, fCadenceDouble, fCadenceDoubleRefresh;
 	uint64_t      fCadenceDroppedFence;
 	uint64_t      fCadenceFenceLayers, fCadenceFenceTagged, fCadenceFenceGlobal;
+	uint64_t      fCadenceCenterFused;
 	/* gpu-wait double buffer (x9g bit 16): LK slot 2 as the second GUI buffer.
 	 * Frames compose in the cached shadow and copy into the slot the panel is
 	 * NOT fetching, so a copy no longer waits for the 7.8 ms DSI push. */
@@ -668,6 +669,28 @@ SYSCTL_PROC(_debug, OID_AUTO, x9_fill_layout,
     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
     sysctl_x9_fill_layout, "I",
     "X9 point-for-point display: 0 stretch 1125x2436, 1 centre in 1256x2760");
+
+static int sX9FillFused = 1;
+
+static int
+sysctl_x9_fill_fused SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = __atomic_load_n(&sX9FillFused, __ATOMIC_RELAXED);
+	int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value != 0 && value != 1) {
+		return EINVAL;
+	}
+	__atomic_store_n(&sX9FillFused, value, __ATOMIC_RELAXED);
+	return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, x9_fill_fused,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_x9_fill_fused, "I",
+    "X9 fused fullscreen copy in the centre layout");
 
 static int
 sysctl_x9_display_mode SYSCTL_HANDLER_ARGS
@@ -1236,6 +1259,7 @@ AppleCLCD::start(IOService *provider)
 		fCadenceTicks=fCadenceCopies=fCadenceSubmits=fCadenceMissed=0;
 		fCadenceGpuBusy=fCadenceDisplayBusy=fCadenceCopyNs=fCadenceMaxCopyNs=fCadenceMaxLateNs=0;
 		fCadenceDroppedFence=fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
+		fCadenceCenterFused=0;
 		fCadenceTEFrames=fCadenceTETimeouts=fCadenceTEWaitNs=fCadenceTEGapNs=0;
 		fPendT = fReadyT = fReadySeq = 0;
 		fMetSwaps = fMetDropped = fMetPresents = fMetLatSum = fMetLatMax = fMetLastShownSeq = 0;
@@ -1311,13 +1335,14 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 	}
 	absolutetime_to_nanoseconds(now - fCadenceStart, &elapsedNs);
 	if (elapsedNs >= 2000000000ULL) {
-		IOLog("X9 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu fence_down=%llu fence_layers=%llu tagged=%llu global_fallback=%llu;software counters,not panel fps\n",
+		IOLog("X9 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu fence_down=%llu fence_layers=%llu tagged=%llu global_fallback=%llu center_fused=%llu;software counters,not panel fps\n",
 		 fTickHz,elapsedNs/1000000,fCadenceTicks,fCadenceCopies,fCadenceSubmits,fCadenceMissed,
 		 fCadenceGpuBusy,fCadenceDisplayBusy,fCadenceReady,fCadenceCopies?fCadenceCopyNs/fCadenceCopies/1000:0,
 		 fCadenceMaxCopyNs/1000,fCadenceMaxLateNs/1000,fCadenceDroppedFence,
-		 fCadenceFenceLayers,fCadenceFenceTagged,fCadenceFenceGlobal);
+		 fCadenceFenceLayers,fCadenceFenceTagged,fCadenceFenceGlobal,fCadenceCenterFused);
 		fCadenceReady=fCadenceDroppedFence=0;
 		fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
+		fCadenceCenterFused=0;
 		{
 			/* rev252bo metrics: logging only, counted per 2 s window. */
 			uint64_t wms = elapsedNs/1000000ULL ? elapsedNs/1000000ULL : 1;
@@ -3001,6 +3026,14 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	}
 	uint8_t *canvas = (uint8_t *)fX9FillCanvas->getBytesNoCopy();
 	uint32_t mask = get32(rec, 0x104);
+	const bool dbl = fX9DoubleFrame && fX9Double;
+	const unsigned shown = x9_lk_gui_shown();
+	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
+	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
+	const uint32_t layout = x9_fill_layout_get();
+	const bool fuse_center = layout == X9_FILL_LAYOUT_CENTER &&
+	    __atomic_load_n(&sX9FillFused, __ATOMIC_RELAXED);
+	bool center_fused = false;
 	/* Exactly the legacy removal rule; mask is a changed-layer mask, not an
 	 * enable mask. Other retained layers are still drawn from the swap record. */
 	if ((mask & 1u) && get32(rec, 0x54) == 0)
@@ -3029,6 +3062,18 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			.width = s->width, .height = s->height, .bytes_per_row = s->bytesPerRow,
 		};
 		x9_display::Format fmt = blend_enabled ? x9_display::format(s->pixelFormat) : x9_display::FormatBGRA;
+		const int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
+		const int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
+		/* Only a lone fullscreen BGRA primary replaces every logical pixel.
+		 * Preserve the retained canvas for the next clipped or blended swap. */
+		uint8_t *panel_content = nullptr;
+		if (fuse_center && layer == 0 && fmt == x9_display::FormatBGRA &&
+		    !get32(rec, 0x58) && !get32(rec, 0x5c) && !get32(rec, 0x60) &&
+		    !s->wrapped && !s->scanoutPhys && src != fPixels && src != (uintptr_t)fX9Slot2 &&
+		    sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
+		    sw == (int32_t)fLogicalW && dw == sw && sh == (int32_t)fLogicalH && dh == sh) {
+			panel_content = panel + (uint64_t)X9_FILL_CENTER_Y * fRowBytes + X9_FILL_CENTER_X * 4;
+		}
 		/* 529: no NMV2 frame has ever been visible. Sample the source surface as the CPU sees it after
 		 * the x9lc acquire, for the frames the FILL line logs (no x9vf needed). */
 		if ((x9_fb_present_seq + 1 <= 12 || (x9_fb_present_seq + 1) % (fTickHz * 2) == 0) && src != 0 &&
@@ -3040,16 +3085,11 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh, (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh);
 		}
 		bool ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
-		    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh,
-		    (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh, fmt, !first && blend_enabled);
+		    sx, sy, sw, sh, dx, dy, dw, dh, fmt, !first && blend_enabled, panel_content);
+		center_fused |= ok && panel_content;
 		if (ok) { first = false; drawn++; } else refused++;
 		s->release();
 	}
-	const bool dbl = fX9DoubleFrame && fX9Double;
-	const unsigned shown = x9_lk_gui_shown();
-	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
-	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
-	const uint32_t layout = x9_fill_layout_get();
 	bool border_initialised = false;
 	if (layout == X9_FILL_LAYOUT_CENTER) {
 		const unsigned ready_slot = slot == 2 ? 1 : 0;
@@ -3058,7 +3098,8 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			fX9CenterReady[ready_slot] = true;
 			border_initialised = true;
 		}
-		x9_center_copy(panel, fRowBytes, canvas, fRowBytes);
+		if (center_fused) fCadenceCenterFused++;
+		else x9_center_copy(panel, fRowBytes, canvas, fRowBytes);
 	} else {
 		x9_fill_expand(panel, fRowBytes, canvas, fRowBytes,
 		    fX9FillColumns, fX9FillRows);

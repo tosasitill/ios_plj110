@@ -182,6 +182,56 @@ static void compositor()
 	assert(dst[0] == blend_pixel(to_bgra(src[0], FormatRGBA), 0xff000080));
 }
 
+static void fullscreen_center_copy()
+{
+	using namespace x9_display;
+	constexpr unsigned src_stride = 4608, dst_stride = 5120;
+	constexpr unsigned src_words = src_stride / 4, dst_words = dst_stride / 4;
+	constexpr uint32_t untouched = 0x78563412u;
+	std::vector<uint32_t> src(src_words * X9_CANVAS_H, untouched);
+	for (unsigned y = 0; y < X9_CANVAS_H; y++)
+		for (unsigned x = 0; x < X9_CANVAS_W; x++)
+			src[y * src_words + x] = (y << 21) ^ (y << 12) ^ x;
+	Surface s = surface(src, X9_CANVAS_W, X9_CANVAS_H);
+	s.bytes_per_row = src_stride;
+	std::vector<uint32_t> canvas(dst_words * X9_CANVAS_H, untouched);
+	std::vector<uint32_t> panel(dst_words * X9_PANEL_H, untouched);
+	auto expected_canvas = canvas;
+	auto expected_panel = panel;
+	auto *target = (uint8_t *)panel.data();
+	auto *expected = (uint8_t *)expected_panel.data();
+	auto *content = target + X9_FILL_CENTER_Y * dst_stride + X9_FILL_CENTER_X * 4;
+	auto draw = [&](std::vector<uint32_t> &dst, const Surface &input, unsigned height,
+	                Format fmt, bool blend, uint8_t *dup = nullptr) {
+		return draw_canvas((uint8_t *)dst.data(), dst_stride, X9_CANVAS_W, X9_CANVAS_H,
+		    input, 0, 0, X9_CANVAS_W, height, 0, 0, X9_CANVAS_W, height, fmt, blend, dup);
+	};
+
+	assert(draw(expected_canvas, s, X9_CANVAS_H, FormatBGRA, false));
+	x9_center_clear_border(expected, dst_stride);
+	x9_center_copy(expected, dst_stride, (const uint8_t *)expected_canvas.data(), dst_stride);
+	assert(draw(canvas, s, X9_CANVAS_H, FormatBGRA, false, content));
+	x9_center_clear_border(target, dst_stride);
+	assert(canvas == expected_canvas);
+	assert(panel == expected_panel);
+
+	// Invalid bounds and a partial update cannot use the fused path.
+	Surface short_s = s;
+	short_s.memory_length = (X9_CANVAS_H - 1) * src_stride + X9_CANVAS_W * 4 - 1;
+	assert(!draw(canvas, short_s, X9_CANVAS_H, FormatBGRA, false, content));
+	assert(!draw(canvas, s, 100, FormatBGRA, false, content));
+	assert(canvas == expected_canvas);
+	assert(panel == expected_panel);
+
+	// A later blended layer still starts from the retained logical frame.
+	std::fill(src.begin(), src.end(), 0x80654321u);
+	assert(draw(canvas, s, 100, FormatBGRA, true));
+	assert(draw(expected_canvas, s, 100, FormatBGRA, true));
+	x9_center_copy(target, dst_stride, (const uint8_t *)canvas.data(), dst_stride);
+	x9_center_copy(expected, dst_stride, (const uint8_t *)expected_canvas.data(), dst_stride);
+	assert(panel == expected_panel);
+}
+
 static void fullscreen()
 {
 	using namespace x9_display;
@@ -232,6 +282,6 @@ static void fullscreen()
 
 int main()
 {
-	mapping(); centre(); compositor(); fullscreen();
+	mapping(); centre(); compositor(); fullscreen(); fullscreen_center_copy();
 	puts("PASS: stretch and point maps, 131/324 duplicate stretch pixels, centred borders, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay");
 }
