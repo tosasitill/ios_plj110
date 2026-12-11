@@ -23,6 +23,30 @@ extern "C" void sweet_secondary_entry(void);
 extern "C" void sweet_x9_secondary_entry(void);
 extern "C" boolean_t sweet_cpu_signal_is_enabled(unsigned int cpu);
 
+extern "C" unsigned int x9_pac_probe_el1(void);
+
+static void
+sweet_x9_log_pac(unsigned int cpu, bool boot)
+{
+	const uint64_t isar1 = __builtin_arm_rsr64("ID_AA64ISAR1_EL1");
+	const uint64_t isar2 = __builtin_arm_rsr64("S3_0_C0_C6_2");
+	const bool address = (isar1 & 0xff0) || (isar2 & 0xf000);
+	const bool generic = (isar1 & 0xff000000) || (isar2 & 0x0f00);
+	unsigned int result = 1;
+	IOLog("X9 PAC: begin cpu=%u boot=%u EL%llu mpidr=%llx mmfr0=%llx isar1=%llx isar2=%llx address=%u generic=%u\n",
+	    cpu, boot, __builtin_arm_rsr64("CurrentEL") >> 2,
+	    __builtin_arm_rsr64("MPIDR_EL1"), __builtin_arm_rsr64("ID_AA64MMFR0_EL1"),
+	    isar1, isar2, address, generic);
+	if (address && generic) {
+		uint64_t daif;
+		__asm__ volatile("mrs %0, daif; msr daifset, #0xf" : "=r"(daif) :: "memory");
+		result = x9_pac_probe_el1();
+		__asm__ volatile("msr daif, %0" :: "r"(daif) : "memory");
+	}
+	IOLog("X9 PAC: end cpu=%u boot=%u result=%#x\n", cpu, boot, result);
+}
+
+
 /* X9 FDT hardware IDs use Aff1 = core index. The boot core must be 0. */
 static bool
 sweet_x9_cpu_valid(const ml_topology_info_t *topology, const ml_topology_cpu_t *cpu)
@@ -343,6 +367,12 @@ SweetCPU::initCPU(bool boot)
 		panic("SWEET CPU: cpu=%u resume is not implemented", getCPUNumber());
 	}
 	assert(cpu_number() == (int)getCPUNumber());
+
+	int pac_probe = 0;
+	if (sweet_board_x9() && PE_parse_boot_argn("x9pac", &pac_probe, sizeof(pac_probe)) &&
+	    pac_probe == 1) {
+		sweet_x9_log_pac(getCPUNumber(), boot);
+	}
 
 	ml_broadcast_cpu_event(CPU_BOOTED, getCPUNumber());
 

@@ -703,6 +703,17 @@ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
 	arm_saved_state_t    * state   = &context->ss;
 	thread_t               thread  = current_thread();
 #if defined(SWEET)
+	extern const char x9_pac_probe_begin[], x9_pac_probe_end[], x9_pac_probe_fault[];
+	uintptr_t pc = get_saved_state_pc(state);
+	/* The plain-arm64 headers omit the architected FPAC class. */
+	const esr_exception_class_t x9_fpac_class = 0x1c;
+	if ((class == ESR_EC_UNCATEGORIZED || class == ESR_EC_MSR_TRAP ||
+	    class == x9_fpac_class) &&
+	    !PSR64_IS_USER(get_saved_state_cpsr(state)) &&
+	    pc >= (uintptr_t)x9_pac_probe_begin && pc < (uintptr_t)x9_pac_probe_end) {
+		set_saved_state_pc(state, (uintptr_t)x9_pac_probe_fault);
+		return;
+	}
 	/* Bring-up: remember the last data/instruction abort so the sampler can
 	 * report its ESR (fault status code: access flag vs translation vs
 	 * permission) and FAR without printing on every fault. */

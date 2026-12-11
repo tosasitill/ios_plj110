@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **iOS 27 前置 PAC 首个上机候选 `ios27-pac-el1-r3`（2026-12-11，基线 `437ce665`）**。基于 8796／20H392，`x9pac=1` 在一次启动中采集八核 EL1 的能力、五组密钥寄存器同值写回、PACIA/AUTIA 与 PACGA 结果。探针作为独立 overlay 链接，沿用 r2058 邮箱。 `X9_HOMEBREW=/opt/homebrew python3.13 -I x9/build/build.py all --name ios27-pac-el1-r3 --boot-config x9/build/boot-device.json --boot-arg x9pac=1` exit 0，117/117 对象（2 prebuilt），无 CI。 `x9/out/ios27-pac-el1-r3/boot.img` 15,790,080 B，Image 33,624,064 B，内核 32,575,944 B。 `prepare-local.py --check`、`git diff --cached --check` exit 0。r1 exit 1（plain-arm64 头未定义 FPAC 异常常量）；r2 exit 1（原 start.o 为预编译，缺新增符号）；失败日志见 `x9/out/ios27-pac-el1-r3/host-attempts/`。未操作设备。授权上机后在同一份日志检查各核 `X9 PAC: begin/end` 和 SGI1，结果码见 [PAC 审计](docs/2026-12-11_ios27-pac-audit.md)。EL0、powerdown 和 24A446 尚无设备证据。
+
 - **iOS 27 阶段 0 PAC 审计（2026-12-11，基线 `fb2d26a5`）**。[审计与最小探针设计](docs/2026-12-11_ios27-pac-audit.md)。560 旧日志证实该次冷启动 LK 交接 EL1 和 8 核 SGI1；PAC 仍未知。UniXNU `7b123793` 已对照。arm64e 主机样本 `clang -target arm64e-apple-ios27.0 -ffreestanding -c` 在 Clang 22 和 Xcode 15 均 exit 0（各 520 B）；lld 22 链接 exit 1；Xcode 15 `ld` chained/classic exit 0（49,432 / 32,872 B，命令见审计）。`python3 -I x9/build/prepare-local.py --check` 和 `git diff --cached --check` exit 0。无 CI、内核构建、boot.img 或设备操作。下一步在独立诊断候选实现引导核 EL1 PAC 探针，另补 iPhone17,1 私有捐赠输入。
 
 - **iOS 27 迁移计划（2026-12-11，离线研究）**。目标拟定 iOS 27.0.1 / 24A446 / iPhone17,1，PAC 参考 UniXNU sheng，迁移结构参考 ios-fuxi。计划以 main `dcec68a1` 为基线，参考当前 high-refresh 分支 `d67423f5` 的实机交接。[迁移计划](docs/2026-12-11_ios27-migration-plan.md)。下一步离线核对 LK/次核与 UniXNU arm64e 补丁、16 KiB 页表和工具链输入，产出差异表和最小 PAC 探针设计。本轮无构建、CI、候选或设备操作，`git diff --cached --check` exit 0。

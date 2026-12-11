@@ -3,6 +3,11 @@
  "imported_from": "pan220-batched-cache-ranges (x9/build/scripts/collect-build-inputs.py, 2026-11-01)",
  "xnu_object_tree": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET",
  "templates": {
+  "osfmk-asm": {
+   "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/osfmk/DEVELOPMENT",
+   "args": ["-arch", "arm64", "-mmacosx-version-min=14.0"]
+  },
   "bsd-c-1": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
    "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
@@ -6168,6 +6173,11 @@
    "name": "sleh.o",
    "source": "osfmk/arm64/sleh.c",
    "template": "osfmk-c-3"
+  },
+  {
+   "name": "x9_pac_probe.o",
+   "source": "osfmk/arm64/x9_pac_probe.S",
+   "template": "osfmk-asm"
   },
   {
    "name": "start.o",

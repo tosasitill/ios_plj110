@@ -293,6 +293,7 @@ xnu:osfmk/DEVELOPMENT/iofilter.o
 xnu:osfmk/DEVELOPMENT/gxf_exceptions.o
 xnu:osfmk/DEVELOPMENT/lowmem_vectors.o
 x9:sleh.o
+x9:x9_pac_probe.o
 x9:start.o
 xnu:osfmk/DEVELOPMENT/pinst.o
 xnu:osfmk/DEVELOPMENT/cswitch.o
