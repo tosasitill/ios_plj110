@@ -4,6 +4,9 @@
 
 ## 1. 当前状态
 
+- **PAC r4 实机通过（2026-12-11，候选源码 `dfde17b4`，启动前 HEAD `a3e44dfe`）**。唯一 bootloader fastboot / b / `boot_b` 64 MiB，先起 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/ios27-pac-el1-r4-usb.txt`，`fastboot -s "$fb_id" reboot` exit 0，只启动一次。冷启动 CPU 0–7 各一条 `X9 PAC: end`，EL1、`result=0`（0.139–0.263 s），8/8 SGI1 verified（0.268 s）；`APA3=5 GPA3=1 TGran16=1`。20H392 日志启动到 SpringBoard；EL0、休眠恢复、12377 和 24A446 仍待验收。USB 日志 1,522,064 B，末条 42.233 s。收尾 `python3 -u x9/tools/ios-reboot-bootloader-usb --apple-mux` exit 0，独立核对唯一 bootloader、b 槽、64 MiB `boot_b`，设备留在 fastboot。下一步离线准备 12377 arm64e + 16 KiB 内核与 iPhone17,1 的 24A446 私有输入。
+- **用户工作方式（本轮更新）**。优先复用当前工作区，避免每次构建、刷写或交接都开临时 worktree。用户已常设授权项目范围内的设备操作，无需逐步重复确认。保留设备身份、槽位、容量、日志和停止条件检查。
+
 - **PAC r4 已刷写，待授权启动（基线 `dfde17b4`）**。用户授权刷写后，核对唯一 bootloader fastboot、槽 b、`boot_b` 64 MiB。 `fastboot -s "$fb_id" flash boot_b x9/out/ios27-pac-el1-r4/boot.img`（15,790,080 B）exit 0；再次核对唯一 bootloader fastboot、槽 b。设备停在 fastboot，本轮无重启、无采样。下一步启动前开唯一 USB logger 并用新路径，再验证八核 PAC 与 SGI1。
 
 - **iOS 27 前置 PAC r3 两次启动与 r4 修复候选（2026-12-11，基线 `62630bc5`）**。用户授权后核对唯一 PLJ110 Android、槽 _b、boot_completed=1；`adb reboot bootloader` exit 0，唯一 bootloader / b / 64 MiB。先启唯一 USB logger，再 `fastboot flash boot_b x9/out/ios27-pac-el1-r3/boot.img` 和 `fastboot reboot`，均 exit 0。首轮 `~/ios27-pac-el1-r3-usb.txt` 4,072 B，仅 LK/shim；USB 收尾 helper 被打断 exit 143，无 ACK 记录。第二次核对 fastboot 后按用户要求仅 `fastboot reboot` exit 0，`~/ios27-pac-el1-r3-repeat-usb.txt` 0 B。用户见屏幕 panic `Console I/O from interrupt-disabled context`；未取得 PAC 或 SGI1。用户手动进 fastboot 后已独立核对唯一、bootloader、b、64 MiB，第二 logger exit 0。设备停在 fastboot。
