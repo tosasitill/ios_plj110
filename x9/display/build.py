@@ -23,6 +23,7 @@ def main():
     command = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
                '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'CoreGraphics',
+               '-framework', 'QuartzCore',
                '-install_name', '/usr/lib/libx9-ui-bridge.dylib',
                str(HERE / 'statusbar.m'), '-o', str(library)]
     subprocess.run(command, check=True)

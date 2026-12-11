@@ -162,8 +162,70 @@ static void shifted_layout(UIView *wrapper, SEL sel)
             wrapper.clipsToBounds, (double)bounds.size.height);
 }
 
+/* Read-only 120 Hz probe: what QuartzCore/UIKit report in SpringBoard and how
+ * often a real CADisplayLink fires. No behavior change. */
+static void note_display_value(id object, const char *name)
+{
+    SEL sel = sel_registerName(name);
+    Method m = object ? class_getInstanceMethod(object_getClass(object), sel) : NULL;
+    const char *enc = m ? method_getTypeEncoding(m) : NULL;
+    if (!enc) { ui_note("X9 UI FPS: %s missing", name); return; }
+    if (enc[0] == 'd')
+        ui_note("X9 UI FPS: CADisplay %s=%.9f (%s)", name, ((double (*)(id, SEL))objc_msgSend)(object, sel), enc);
+    else if (strchr("qQiIlL", enc[0]))
+        ui_note("X9 UI FPS: CADisplay %s=%lld (%s)", name, (long long)((long (*)(id, SEL))objc_msgSend)(object, sel), enc);
+    else
+        ui_note("X9 UI FPS: CADisplay %s enc=%s", name, enc);
+}
+
+@interface X9FPSProbe : NSObject
+@property (nonatomic) unsigned ticks;
+@property (nonatomic) CFTimeInterval first, last;
+- (void)tick:(CADisplayLink *)link;
+@end
+@implementation X9FPSProbe
+- (void)tick:(CADisplayLink *)link
+{
+    if (!self.ticks) self.first = link.timestamp;
+    self.last = link.timestamp;
+    self.ticks++;
+}
+@end
+
+static void measure_link(BOOL request_120, void (^done)(void))
+{
+    X9FPSProbe *probe = [X9FPSProbe new];
+    CADisplayLink *link = [CADisplayLink displayLinkWithTarget:probe selector:@selector(tick:)];
+    if (request_120) {
+        if (@available(iOS 15.0, *))
+            link.preferredFrameRateRange = CAFrameRateRangeMake(120, 120, 120);
+    }
+    [link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [link invalidate];
+        double span = probe.last - probe.first;
+        ui_note("X9 UI FPS: link %s ticks=%u span=%.4f s rate=%.1f/s duration=%.6f",
+            request_120 ? "120-request" : "default", probe.ticks, span,
+            span > 0 && probe.ticks > 1 ? (probe.ticks - 1) / span : 0.0, link.duration);
+        if (done) done();
+    });
+}
+
+static void probe_frame_rate(void)
+{
+    id display = ((id (*)(id, SEL))objc_msgSend)(objc_getClass("CADisplay"), sel_registerName("mainDisplay"));
+    const char *names[] = { "refreshRate", "heartbeatRate", "hardwareRefreshRate",
+        "minimumFrameDuration", "preferredFrameDuration" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); ++i) note_display_value(display, names[i]);
+    ui_note("X9 UI FPS: UIScreen maximumFramesPerSecond=%ld", (long)UIScreen.mainScreen.maximumFramesPerSecond);
+    measure_link(NO, ^{ measure_link(YES, NULL); });
+}
+
 static void install_springboard(void)
 {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        probe_frame_rate();
+    });
     if (!compatible_uikit()) {
         ui_note("X9 UI: UIKitCore UUID mismatch; no hook");
         return;
