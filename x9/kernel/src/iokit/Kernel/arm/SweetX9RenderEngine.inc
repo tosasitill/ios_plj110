@@ -1469,6 +1469,7 @@ static IOReturn render_submit_uncertain(RenderJobState *st) {
  X9RenderContext *c=st->c;RenderKernelGroup *g=st->g;const X9RenderSubmission *request=st->request;
  const char *phase=st->phase;unsigned active=st->active;
  const uint64_t *expected=st->expected;vm_offset_t gpu=st->gpu;
+ RenderFaultSnapshot fault={};bool faulted=read_render_fault(gpu,&fault);
  {
   auto &slot=resident->slots[g->slot];const auto &f=slot.access.interface;
   /* CS_STATUS_* are snapshots, not live registers. Stock MT6993 kbase
@@ -1524,6 +1525,15 @@ static IOReturn render_submit_uncertain(RenderJobState *st) {
     output_word(resident->image,stream.output,0x60),output_qword(resident->image,user),
     output_qword(resident->image,user+gpu_page),expected[i],value);
   }
+ }
+ uint32_t fault_status=fault.as1_status?fault.as1_status:fault.as0_status;
+ uint64_t fault_address=fault.as1_status?fault.as1_addr:fault.as0_status?fault.as0_addr:0;
+ *st->reply={X9_RENDER_ABI,(uint32_t)kIOReturnIOError,request->group,0,request->submission_id,0,
+  fault_status,0,fault_address};
+ if(faulted&&fault_address) {
+  IOLog("X9 RENDER FAULT: group=%u slot=%u id=%llu phase=%s addr=%llx status=%08x\n",
+   request->group,g->slot,request->submission_id,phase,fault_address,fault_status);
+  render_fault_log_mappings(c,fault_address);
  }
  c->disabled=true;resident->uncertain=true;
  IOLog("X9 RENDER GPU: submission uncertain;AS/MCU/DMA/power refs retained,no reset or retry\n");

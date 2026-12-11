@@ -257,17 +257,58 @@ static bool idle_as(vm_offset_t gpu,unsigned ms=1000,unsigned as=0) {
  }while(mach_absolute_time()<end);
  return false;
 }
+struct RenderFaultSnapshot {
+ uint32_t irq,mmu,mcu,gpu_status,as0_status,as1_status;
+ uint64_t gpu_addr,as0_addr,as1_addr;
+};
 /* CSF kbase_mmu_interrupt consumes only IRQ bits0..15 (page faults).
  * CSF bus faults are reported through GPU_IRQ/GPU_FAULTSTATUS, unlike JM's
  * legacy MMU_BUS_ERROR(n)=1<<(n+16). Do not treat upper MMU bits as bus faults. */
-static bool no_faults(vm_offset_t gpu) {
- uint32_t mmu=gr(gpu,0x2000),irq=gr(gpu,0x20),mcu=gr(gpu,0x704);
- if(mmu==0xffffffffu||irq==0xffffffffu||mcu==0xffffffffu||
-    (mmu&0xffffu)||(irq&3)||mcu==3) {
-  IOLog("X9 CSF BOOT: fault irq=%08x mmu=%08x mcu=%08x GPUstatus=%08x GPUaddr=%llx AS0status=%08x AS0addr=%llx AS1status=%08x AS1addr=%llx\n",
-   irq,mmu,mcu,gr(gpu,0x3c),gr64(gpu,0x40),gr(gpu,0x241c),gr64(gpu,0x2420),gr(gpu,0x245c),gr64(gpu,0x2460));return false;
+static bool read_render_fault(vm_offset_t gpu,RenderFaultSnapshot *fault) {
+ if(!fault)return false;
+ bzero(fault,sizeof(*fault));
+ fault->mmu=gr(gpu,0x2000);fault->irq=gr(gpu,0x20);fault->mcu=gr(gpu,0x704);
+ if(fault->mmu==0xffffffffu||fault->irq==0xffffffffu||fault->mcu==0xffffffffu||
+    (fault->mmu&0xffffu)||(fault->irq&3)||fault->mcu==3) {
+  fault->gpu_status=gr(gpu,0x3c);fault->gpu_addr=gr64(gpu,0x40);
+  fault->as0_status=gr(gpu,0x241c);fault->as0_addr=gr64(gpu,0x2420);
+  fault->as1_status=gr(gpu,0x245c);fault->as1_addr=gr64(gpu,0x2460);
+  return true;
  }
- return true;
+ return false;
+}
+static bool no_faults(vm_offset_t gpu) {
+ RenderFaultSnapshot fault={};
+ if(!read_render_fault(gpu,&fault))return true;
+ IOLog("X9 CSF BOOT: fault irq=%08x mmu=%08x mcu=%08x GPUstatus=%08x GPUaddr=%llx AS0status=%08x AS0addr=%llx AS1status=%08x AS1addr=%llx\n",
+  fault.irq,fault.mmu,fault.mcu,fault.gpu_status,fault.gpu_addr,fault.as0_status,fault.as0_addr,fault.as1_status,fault.as1_addr);
+ return false;
+}
+static void render_fault_log_map(const char *where,const X9RenderVMEntry *entry,uint64_t address) {
+ const X9RenderResource *r=entry?entry->resource:nullptr;
+ uint64_t end=entry?(entry->bytes>UINT64_MAX-entry->address?UINT64_MAX:entry->address+entry->bytes):0;
+ uint64_t distance=entry?(end<=address?address-end:entry->address>address?entry->address-address:0):0;
+ IOLog("X9 RENDER FAULT MAP: %s handle=%u gpu=%llx+%llx flags=%x offset=%llx distance=%llx surface=%u imported=%u wc=%u\n",
+  where,r?r->handle:0,entry?entry->address:0,entry?entry->bytes:0,entry?entry->flags:0,
+  entry?entry->offset:0,distance,r?r->surface_id:0,(unsigned)(r&&r->imported),(unsigned)(r&&r->write_combined));
+}
+static void render_fault_log_mappings(X9RenderContext *c,uint64_t address) {
+ if(!c||!address)return;
+ const X9RenderVMEntry *inside=nullptr,*before=nullptr,*after=nullptr;
+ uint64_t before_end=0;
+ unsigned count=c->mapping_count<X9_RENDER_KERNEL_MAPPINGS?c->mapping_count:X9_RENDER_KERNEL_MAPPINGS;
+ for(unsigned i=0;i<count;i++) {
+  const X9RenderVMEntry &entry=c->mappings[i];
+  uint64_t end=entry.bytes>UINT64_MAX-entry.address?UINT64_MAX:entry.address+entry.bytes;
+  if(address>=entry.address&&address<end){inside=&entry;break;}
+  if(end<=address&&(!before||end>before_end)){before=&entry;before_end=end;}
+  else if(entry.address>address&&(!after||entry.address<after->address))after=&entry;
+ }
+ IOLog("X9 RENDER FAULT RANGE: addr=%llx mappings=%u inside=%u before=%u after=%u\n",
+  address,count,(unsigned)(inside!=nullptr),(unsigned)(before!=nullptr),(unsigned)(after!=nullptr));
+ if(inside)render_fault_log_map("inside",inside,address);
+ if(before)render_fault_log_map("before",before,address);
+ if(after)render_fault_log_map("after",after,address);
 }
 static unsigned char *cpu_address(Plan &p,uint32_t va,size_t bytes) {
  for(unsigned i=0;i<p.region_count;i++) {

@@ -1100,7 +1100,11 @@ impl Device {
                 v1::KIO_RETURN_TIMEOUT => continue,
                 _ => {
                     g.failed = true;
-                    self.dump_failure(g, id, 0);
+                    *self.last_error.lock().unwrap() = format!(
+                        "submission {id} wait failed kr={kr:#x} fault={:#x} exception={:#x} address={:#x}",
+                        c.fault_status, c.exception_type, c.fault_address
+                    );
+                    self.dump_failure(g, id, c.fault_address);
                     return Err(Error::kernel("fence wait", kr));
                 }
             }
