@@ -3,6 +3,33 @@
  */
 #include "../../../generated/x9_ui_bridge.inc"
 #include "x9_ui_env.h"
+/* The bridge's os_log output is not present on the USB serial console.
+ * Keep its constructor, UUID and hook decisions visible without granting
+ * access to any UI state. */
+static int x9_ui_note SYSCTL_HANDLER_ARGS
+{
+    #pragma unused(oidp,arg1,arg2)
+    if (!req->newptr) return 0;
+    uid_t uid = kauth_getuid();
+    if (uid != 0 && uid != 501) return EPERM;
+    char text[192];
+    size_t n = req->newlen;
+    if (n >= sizeof(text)) n = sizeof(text) - 1;
+    int error = SYSCTL_IN(req, text, n);
+    if (error) return error;
+    text[n] = 0;
+    for (size_t i = 0; i < n && text[i]; i++)
+        if (text[i] < 32 || text[i] > 126) text[i] = '?';
+    static uint32_t notes;
+    if (__atomic_fetch_add(&notes, 1, __ATOMIC_RELAXED) >= 256) return 0;
+    char name[24];
+    proc_selfname(name, sizeof(name));
+    printf("X9 UI USER: %s[%d] %s\n", name, proc_selfpid(), text);
+    return 0;
+}
+SYSCTL_PROC(_kern, OID_AUTO, x9_ui_note,
+    CTLTYPE_STRING | CTLFLAG_WR | CTLFLAG_ANYBODY | CTLFLAG_LOCKED,
+    NULL, 0, x9_ui_note, "A", "X9 status-bar bridge notes (root/mobile)");
 static bool x9_ui_bridge_installed;
 static int x9_ui_install(proc_t p, user_addr_t scratch, user_addr_t end)
 {

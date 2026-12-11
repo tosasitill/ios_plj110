@@ -37,9 +37,11 @@ FB_W, FB_H, FB_STRIDE = 1256, 2760, 5120
 # spacing, keypad size and LCD offsets.
 # 1256 px = 418.67 pt matched no iPhone keyboard layout: the keyboard frame (414)
 # and its planes (418.67) disagreed, so every 123 switch reloaded the keyboard.
-# x9_fill=1 stretches 1125x2436 to the 1256x2760 panel with one pixel-centre map
-# for both scan-out and HID, so there are no top/bottom or side bars. Keep these
-# equal to X9DisplayGeometry.h and its host regression.
+# x9_fill=1 keeps the compositor on a 1125x2436 logical canvas. The runtime
+# layout selects either a point-for-point centre copy (x9_fill_layout=1, black
+# borders) or a pixel-centre stretch (x9_fill_layout=0, no bars). Scan-out and
+# HID share the selected map. Keep these equal to X9DisplayGeometry.h and its
+# host regression.
 CANVAS_W, CANVAS_H = 1125, 2436
 TIMEBASE = 1000000000  # captured arm,armv8-timer clock-frequency; override if needed
 

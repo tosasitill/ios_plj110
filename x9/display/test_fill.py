@@ -29,12 +29,23 @@ class FillTests(unittest.TestCase):
 
     def test_default_on_and_independent_ui(self):
         self.assertEqual(x9_boot_defaults.value([], 'x9_fill'), 1)
+        self.assertEqual(x9_boot_defaults.value([], 'x9_fill_layout'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=1'], 'x9_fill'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0'], 'x9_fill'), 0)
+        self.assertEqual(x9_boot_defaults.value(['x9_fill_layout=0'], 'x9_fill_layout'), 0)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0', 'x9_fill=1'], 'x9_fill'), 0)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=0'], 'x9_ui'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_ui=0'], 'x9_fill'), 1)
         self.assertEqual(x9_boot_defaults.value(['x9_fill=1', 'x9_ui=0'], 'x9_ui'), 0)
+
+    def test_runtime_layout_wiring(self):
+        framebuffer = (ARM / 'SweetFramebuffer.cpp').read_text()
+        hid = (ARM / 'hid/SweetHID.cpp').read_text()
+        self.assertIn('debug.x9_fill_layout', framebuffer)
+        self.assertIn('x9_center_copy(panel, fRowBytes, canvas, fRowBytes)', framebuffer)
+        self.assertIn('x9_fill_expand(panel, fRowBytes, canvas, fRowBytes', framebuffer)
+        self.assertIn('x9_center_normalized(x, X9_FILL_CENTER_X, X9_CANVAS_W)', hid)
+        self.assertIn('x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER', hid)
 
     def test_real_cpp_helpers(self):
         compiler = os.environ.get('CXX', shutil.which('c++'))

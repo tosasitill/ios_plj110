@@ -97,6 +97,19 @@ IOReturn x9_csf_group_health(const X9CSFQueueIO *io,const X9CSFRenderGroup *g,ui
  }
  return kIOReturnSuccess;
 }
+bool x9_csf_group_quiet(const X9CSFQueueIO *io,const X9CSFRenderGroup *g,uint64_t epoch) {
+ if(!valid(io)||!g||!epoch||g->firmware_epoch!=epoch||g->uncertain||!io->healthy(io->cookie))return false;
+ uint32_t req,ack;
+ if(!read(io,g->interface.global_input,&req)||!read(io,g->interface.global_output,&ack)||
+    ((req^ack)&(1u<<27)))return false;
+ if(!read(io,g->interface.group_input,&req)||!read(io,g->interface.group_output,&ack)||
+    ((req|ack)&state_mask))return false;
+ for(unsigned i=0;i<X9_CSF_MAX_STREAMS;i++) {
+  if(!read(io,g->interface.streams[i].input,&req)||!read(io,g->interface.streams[i].output,&ack)||
+     ((req|ack)&state_mask)||((req^ack)&(faults|oom)))return false;
+ }
+ return true;
+}
 IOReturn x9_csf_group_configure(const X9CSFQueueIO *io,X9CSFRenderGroup *g,const X9CSFGroupInterface *f,
  const X9RenderGroup *request,const X9CSFStreamBinding bindings[3],uint64_t suspend_va,uint64_t epoch,bool reuse) {
  if(!valid(io)||!g||!f||!request||!bindings||!epoch||g->touched||g->uncertain||
@@ -157,7 +170,7 @@ IOReturn x9_csf_group_start(const X9CSFQueueIO *io,X9CSFRenderGroup *g,uint64_t 
   kr=wait_ack(io,g,cs_start,true,global,group,epoch,end);
   if(kr!=kIOReturnSuccess){g->uncertain=true;return kr;}
  }
- g->running=true;g->suspended=false;return kIOReturnSuccess;
+ g->running=true;g->suspended=false;g->started=true;return kIOReturnSuccess;
 failed:g->uncertain=true;return kIOReturnIOError;
 }
 IOReturn x9_csf_group_halt(const X9CSFQueueIO *io,X9CSFRenderGroup *g,uint64_t epoch,bool suspend,uint64_t timeout) {
@@ -179,6 +192,8 @@ IOReturn x9_csf_group_halt(const X9CSFQueueIO *io,X9CSFRenderGroup *g,uint64_t e
   IOReturn kr=wait_ack(io,g,suspend?csg_suspend:0,false,global,group,epoch,end);
   if(kr!=kIOReturnSuccess){g->uncertain=true;return kr;}
  }
- g->running=false;g->suspended=suspend;if(!suspend){g->touched=false;g->streams_touched=0;}return kIOReturnSuccess;
+ g->running=false;g->suspended=suspend;
+ if(!suspend){g->touched=false;g->streams_touched=0;g->started=false;}
+ return kIOReturnSuccess;
 failed:g->uncertain=true;return kIOReturnIOError;
 }

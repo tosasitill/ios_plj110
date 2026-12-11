@@ -7,13 +7,30 @@
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
+#include <stdarg.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/sysctl.h>
 #include "statusbar_geometry.h"
 
 static void (*original_layout)(id, SEL);
 static SEL statusbar_selector;
 static os_log_t ui_log;
 static unsigned observations;
+
+__attribute__((format(printf, 1, 2)))
+static void ui_note(const char *format, ...)
+{
+    char text[192];
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(text, sizeof(text), format, arguments);
+    va_end(arguments);
+    if (length < 0) return;
+    size_t bytes = (size_t)length < sizeof(text) ? (size_t)length : sizeof(text) - 1;
+    (void)sysctlbyname("kern.x9_ui_note", NULL, NULL, text, bytes + 1);
+    os_log_with_type(ui_log, OS_LOG_TYPE_DEFAULT, "%{public}s", text);
+}
 
 static BOOL compatible_uikit(void)
 {
@@ -59,8 +76,7 @@ static void shifted_layout(UIView *wrapper, SEL sel)
     frame.origin.y += dy;
     bar.frame = frame;
     if (observations++ < 4)
-        os_log_with_type(ui_log, OS_LOG_TYPE_DEFAULT,
-            "X9 UI: entire inner status bar shifted 50 native px (%{public}.6f pt), y=%{public}.6f; wrapper h=%{public}.1f clips=%d screen h=%{public}.1f",
+        ui_note("X9 UI: entire inner status bar shifted 50 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
             dy, (double)frame.origin.y, (double)wrapper.bounds.size.height,
             wrapper.clipsToBounds, (double)bounds.size.height);
 }
@@ -68,8 +84,9 @@ static void shifted_layout(UIView *wrapper, SEL sel)
 __attribute__((constructor)) static void install_statusbar(void)
 {
     ui_log = os_log_create("com.x9.display", "statusbar");
+    ui_note("X9 UI: statusbar bridge constructor entered");
     if (!compatible_uikit()) {
-        os_log_error(ui_log, "X9 UI: UIKitCore UUID mismatch; no hook");
+        ui_note("X9 UI: UIKitCore UUID mismatch; no hook");
         return;
     }
     Class cls = objc_getClass("UIStatusBar_Modern");
@@ -79,11 +96,10 @@ __attribute__((constructor)) static void install_statusbar(void)
     Method getter = class_getInstanceMethod(cls, statusbar_selector);
     if (!method || !getter || strcmp(method_getTypeEncoding(method), "v16@0:8") ||
         strcmp(method_getTypeEncoding(getter), "@16@0:8")) {
-        os_log_error(ui_log, "X9 UI: original Modern layout/getter contract mismatch; no hook");
+        ui_note("X9 UI: original Modern layout/getter contract mismatch; no hook");
         return;
     }
     original_layout = (void (*)(id, SEL))method_getImplementation(method);
     method_setImplementation(method, (IMP)shifted_layout);
-    os_log_with_type(ui_log, OS_LOG_TYPE_DEFAULT,
-        "X9 UI: 20H392 Modern root layout hook installed; 50 native px, portrait main display only");
+    ui_note("X9 UI: 20H392 Modern root layout hook installed; 50 native px, portrait main display only");
 }

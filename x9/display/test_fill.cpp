@@ -58,6 +58,70 @@ static void mapping()
 	}
 }
 
+static void centre()
+{
+	for (int x = 0; x < (int)X9_PANEL_W; x++) {
+		int source = x - (int)X9_FILL_CENTER_X;
+		if (source < 0) source = 0;
+		if (source >= (int)X9_CANVAS_W) source = (int)X9_CANVAS_W - 1;
+		int64_t fixed = (int64_t)x9_center_normalized(x, X9_FILL_CENTER_X,
+		    X9_CANVAS_W) * X9_CANVAS_W;
+		assert(fixed >= (int64_t)source * 65536);
+		assert(fixed < (int64_t)(source + 1) * 65536);
+	}
+	for (int y = 0; y < (int)X9_PANEL_H; y++) {
+		int source = y - (int)X9_FILL_CENTER_Y;
+		if (source < 0) source = 0;
+		if (source >= (int)X9_CANVAS_H) source = (int)X9_CANVAS_H - 1;
+		int64_t fixed = (int64_t)x9_center_normalized(y, X9_FILL_CENTER_Y,
+		    X9_CANVAS_H) * X9_CANVAS_H;
+		assert(fixed >= (int64_t)source * 65536);
+		assert(fixed < (int64_t)(source + 1) * 65536);
+	}
+	assert(x9_center_normalized(0, X9_FILL_CENTER_X, X9_CANVAS_W) == 0);
+	assert(x9_center_normalized(X9_PANEL_W - 1, X9_FILL_CENTER_X,
+	    X9_CANVAS_W) == 0xffff);
+	assert(x9_center_normalized(0, X9_FILL_CENTER_Y, X9_CANVAS_H) == 0);
+	assert(x9_center_normalized(X9_PANEL_H - 1, X9_FILL_CENTER_Y,
+	    X9_CANVAS_H) == 0xffff);
+
+	constexpr unsigned stride = 5120, words = stride / 4;
+	std::vector<uint32_t> canvas(words * X9_CANVAS_H, 0xfeedbeef);
+	std::vector<uint32_t> panel(words * X9_PANEL_H, 0xdeadbeef);
+	for (unsigned y = 0; y < X9_CANVAS_H; y++)
+		for (unsigned x = 0; x < X9_CANVAS_W; x++)
+			canvas[y * words + x] = 0xff000000 | (y << 12) | x;
+	const auto baseline = canvas;
+	std::fill(panel.begin(), panel.end(), 0xdeadbeef);
+	x9_center_clear_border((uint8_t *)panel.data(), stride);
+	for (unsigned y = 0; y < X9_PANEL_H; y++) {
+		for (unsigned x = 0; x < X9_PANEL_W; x++) {
+			const bool outside =
+			    y < X9_FILL_CENTER_Y ||
+			    y >= X9_FILL_CENTER_Y + X9_CANVAS_H ||
+			    x < X9_FILL_CENTER_X ||
+			    x >= X9_FILL_CENTER_X + X9_CANVAS_W;
+			assert(panel[y * words + x] == (outside ? 0 : 0xdeadbeef));
+		}
+		for (unsigned x = X9_PANEL_W; x < words; x++)
+			assert(panel[y * words + x] == 0xdeadbeef);
+	}
+	x9_center_copy((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride);
+	assert(canvas == baseline);
+	for (unsigned y = 0; y < X9_PANEL_H; y++) {
+		for (unsigned x = 0; x < X9_PANEL_W; x++) {
+			uint32_t expected = 0;
+			if (x >= X9_FILL_CENTER_X && x < X9_FILL_CENTER_X + X9_CANVAS_W &&
+			    y >= X9_FILL_CENTER_Y && y < X9_FILL_CENTER_Y + X9_CANVAS_H)
+				expected = canvas[(y - X9_FILL_CENTER_Y) * words +
+				    (x - X9_FILL_CENTER_X)];
+			assert(panel[y * words + x] == expected);
+		}
+		for (unsigned x = X9_PANEL_W; x < words; x++)
+			assert(panel[y * words + x] == 0xdeadbeef);
+	}
+}
+
 static x9_display::Surface surface(std::vector<uint32_t> &pixels, unsigned w, unsigned h)
 {
 	x9_display::Surface s = {};
@@ -168,6 +232,6 @@ static void fullscreen()
 
 int main()
 {
-	mapping(); compositor(); fullscreen();
-	puts("PASS: exhaustive inverse/131 duplicate columns/324 duplicate rows, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay");
+	mapping(); centre(); compositor(); fullscreen();
+	puts("PASS: stretch and point maps, 131/324 duplicate stretch pixels, centred borders, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay");
 }

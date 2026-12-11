@@ -3,13 +3,26 @@
 #define X9_DISPLAY_GEOMETRY_H
 
 /* Keep these equal to mkadt.py. D22 is an iPhone X-class device, so UIKit must
- * remain 375x812 pt @3x. The panel is 1256x2760, so the final compositor output
- * stretches both axes by a pixel-centre nearest-neighbour map. No black bars
- * and no XS Max / 11 Pro Max layout remain. */
+ * remain 375x812 pt @3x. The panel is 1256x2760. The compositor can either
+ * stretch both axes or copy the logical canvas point-for-point into a black
+ * border. Both layouts preserve the D22 size that selects MobilePhone style 4. */
 #define X9_PANEL_W 1256u
 #define X9_PANEL_H 2760u
 #define X9_CANVAS_W 1125u
 #define X9_CANVAS_H 2436u
+
+enum {
+	X9_FILL_LAYOUT_STRETCH = 0,
+	X9_FILL_LAYOUT_CENTER = 1,
+	X9_FILL_LAYOUT_COUNT = 2,
+};
+
+#ifdef __cplusplus
+extern "C" uint32_t x9_fill_layout_get(void);
+#endif
+
+#define X9_FILL_CENTER_X ((X9_PANEL_W - X9_CANVAS_W) / 2)
+#define X9_FILL_CENTER_Y ((X9_PANEL_H - X9_CANVAS_H) / 2)
 
 /* Pixel-centre inverse of a full-axis stretch. HID uses normalized 16.16
  * coordinates: backboardd applies the logical display dimensions afterwards.
@@ -21,6 +34,16 @@ x9_fill_normalized(int32_t pixel, uint32_t extent)
 	if (pixel < 0) pixel = 0;
 	if ((uint32_t)pixel >= extent) pixel = (int32_t)extent - 1;
 	return (int32_t)((((uint64_t)(uint32_t)pixel * 2 + 1) << 15) / extent);
+}
+
+/* Inverse of the point-for-point centre layout. Touches in the black border
+ * clamp to the nearest logical edge, matching the old enclosed display. */
+static inline int32_t
+x9_center_normalized(int32_t pixel, int32_t origin, uint32_t extent)
+{
+	if (!extent || pixel < origin) return 0;
+	if ((uint32_t)(pixel - origin) >= extent) return 0xffff;
+	return (int32_t)((((uint64_t)(uint32_t)(pixel - origin) * 2 + 1) << 15) / extent);
 }
 
 static inline void
@@ -57,6 +80,42 @@ x9_fill_copy_run(uint8_t *dst, const uint8_t *src, uint32_t pixels)
 		memcpy(&pixel, src, 4);
 		memcpy(dst, &pixel, 4);
 		src += 4; dst += 4;
+	}
+}
+
+/* Copy exactly one logical canvas into the panel centre. The caller clears the
+ * destination before the first frame after boot or a layout change; subsequent
+ * frames overwrite every displayed pixel and leave the black border intact. */
+static inline void
+x9_center_clear_border(uint8_t *dst, uint32_t dst_stride)
+{
+	const uint32_t side_bytes = X9_FILL_CENTER_X * 4;
+	const uint32_t right_bytes =
+	    (X9_PANEL_W - X9_CANVAS_W - X9_FILL_CENTER_X) * 4;
+
+	for (uint32_t y = 0; y < X9_FILL_CENTER_Y; y++)
+		memset(dst + (uint64_t)y * dst_stride, 0, X9_PANEL_W * 4);
+	for (uint32_t y = X9_FILL_CENTER_Y;
+	    y < X9_FILL_CENTER_Y + X9_CANVAS_H; y++) {
+		uint8_t *row = dst + (uint64_t)y * dst_stride;
+		memset(row, 0, side_bytes);
+		memset(row + (uint64_t)(X9_FILL_CENTER_X + X9_CANVAS_W) * 4,
+		    0, right_bytes);
+	}
+	for (uint32_t y = X9_FILL_CENTER_Y + X9_CANVAS_H;
+	    y < X9_PANEL_H; y++)
+		memset(dst + (uint64_t)y * dst_stride, 0, X9_PANEL_W * 4);
+}
+
+static inline void
+x9_center_copy(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
+    uint32_t src_stride)
+{
+	dst += (uint64_t)X9_FILL_CENTER_Y * dst_stride +
+	    (uint64_t)X9_FILL_CENTER_X * 4;
+	for (uint32_t y = 0; y < X9_CANVAS_H; y++) {
+		memcpy(dst + (uint64_t)y * dst_stride,
+		    src + (uint64_t)y * src_stride, X9_CANVAS_W * 4);
 	}
 }
 

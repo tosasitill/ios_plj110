@@ -490,7 +490,8 @@ SweetHIDTouch::start(IOService *provider)
   fOffX=((fLogicalW-fPanelW)/2)&~3;fOffY=(fLogicalH-fPanelH)/2;
   if(fX9Fill)fOffX=fOffY=0;
   IOLog("X9 HID: panel 1256x2760 -> display %dx%d offset %d,%d\n",fLogicalW,fLogicalH,fOffX,fOffY);
-  if(fX9Fill)IOLog("X9 HID FILL: pixel-centre inverse %ux%u -> %ux%u;normalized, no border offset\n",
+  if(fX9Fill)IOLog("X9 HID FILL: layout=%u(%s) %ux%u -> %ux%u;normalized\n",
+   x9_fill_layout_get(),x9_fill_layout_get()==X9_FILL_LAYOUT_CENTER?"point":"stretch",
    X9_PANEL_W,X9_PANEL_H,X9_CANVAS_W,X9_CANVAS_H);
  }
 	/* The digitizer covers the main display (backboardd maps it 1:1). */
@@ -519,8 +520,13 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
 	IOLockLock(fLock);
 	bool was = fDown[finger];
 	/* Panel pixels -> the presented 1125x2436 display (SweetFramebuffer.cpp). */
-	IOFixed nx = fX9Fill ? x9_fill_normalized(x, fPanelW) : (IOFixed)(((int64_t)(x + fOffX) * 65536) / fLogicalW);
-	IOFixed ny = fX9Fill ? x9_fill_normalized(y, fPanelH) : (IOFixed)(((int64_t)(y + fOffY) * 65536) / fLogicalH);
+	const bool point = fX9Fill && x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER;
+	IOFixed nx = point ? x9_center_normalized(x, X9_FILL_CENTER_X, X9_CANVAS_W) :
+	    fX9Fill ? x9_fill_normalized(x, fPanelW) :
+	    (IOFixed)(((int64_t)(x + fOffX) * 65536) / fLogicalW);
+	IOFixed ny = point ? x9_center_normalized(y, X9_FILL_CENTER_Y, X9_CANVAS_H) :
+	    fX9Fill ? x9_fill_normalized(y, fPanelH) :
+	    (IOFixed)(((int64_t)(y + fOffY) * 65536) / fLogicalH);
 	/* X9: panel border outside the presented display maps to its edge. */
 	if (nx < 0) nx = 0; else if (nx > 0xffff) nx = 0xffff;
 	if (ny < 0) ny = 0; else if (ny > 0xffff) ny = 0xffff;

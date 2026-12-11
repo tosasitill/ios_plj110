@@ -769,6 +769,7 @@ static const struct {
 	/* User-selected defaults (2026-11-16), not yet hardware-qualified.
 	 * Keep ADT artwork, framebuffer and HID on the same selector path. */
 	{ "x9_fill", 1 },
+	{ "x9_fill_layout", 1 },   /* point-for-point D22 canvas in panel centre */
 	{ "x9_ui", 1 },
 	/* User request (2026-11-25): ambient light and proximity start their
 	 * native secure SCP transport by default. x9_als=0 / x9_prox=0 and an

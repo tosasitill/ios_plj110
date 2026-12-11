@@ -418,6 +418,7 @@ public:
 	IOBufferMemoryDescriptor *fX9FillCanvas; /* never contains expanded physical pixels */
 	uint16_t      fX9FillColumns[X9_PANEL_W];
 	uint16_t      fX9FillRows[X9_PANEL_H];
+	bool          fX9CenterReady[2]; /* destination slot has a cleared centre-mode border */
 	void          presentFill(const uint8_t *rec);
 	void          fadeStep(const uint8_t *src, uint32_t srcStride, uint32_t step);
 
@@ -630,6 +631,43 @@ OSDefineMetaClassAndStructors(AppleCLCD, IOMobileFramebuffer);
 static AppleCLCD *sX9DisplayModeFB;
 static volatile uint32_t sX9DisplayModeRequest = UINT32_MAX;
 static volatile uint32_t sX9DisplayModeActive;
+static AppleCLCD *sX9FillLayoutFB;
+static volatile uint32_t sX9FillLayoutRequest = UINT32_MAX;
+static volatile uint32_t sX9FillLayoutActive = UINT32_MAX;
+
+extern "C" uint32_t
+x9_fill_layout_get(void)
+{
+	uint32_t layout = __atomic_load_n(&sX9FillLayoutActive, __ATOMIC_ACQUIRE);
+	if (layout == UINT32_MAX)
+		layout = sweet_x9_arg("x9_fill_layout", X9_FILL_LAYOUT_CENTER) ==
+		    X9_FILL_LAYOUT_STRETCH ? X9_FILL_LAYOUT_STRETCH :
+		    X9_FILL_LAYOUT_CENTER;
+	return layout;
+}
+
+static int
+sysctl_x9_fill_layout SYSCTL_HANDLER_ARGS
+{
+#pragma unused(arg1, arg2)
+	int value = (int)x9_fill_layout_get();
+	int error = sysctl_handle_int(oidp, &value, 0, req);
+	if (error || !req->newptr) {
+		return error;
+	}
+	if (value < X9_FILL_LAYOUT_STRETCH || value >= X9_FILL_LAYOUT_COUNT) {
+		return EINVAL;
+	}
+	__atomic_store_n(&sX9FillLayoutRequest, (uint32_t)value, __ATOMIC_RELEASE);
+	if (sX9FillLayoutFB != NULL) {
+		sX9FillLayoutFB->x9ModeTimerArm();
+	}
+	return 0;
+}
+SYSCTL_PROC(_debug, OID_AUTO, x9_fill_layout,
+    CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+    sysctl_x9_fill_layout, "I",
+    "X9 point-for-point display: 0 stretch 1125x2436, 1 centre in 1256x2760");
 
 static int
 sysctl_x9_display_mode SYSCTL_HANDLER_ARGS
@@ -734,6 +772,10 @@ AppleCLCD::start(IOService *provider)
 		fLogicalW = X9_CANVAS_W;   /* D22 width: 375 pt @3x */
 		fLogicalH = X9_CANVAS_H;   /* D22 height: 812 pt @3x */
 		fX9Fill = sweet_x9_arg("x9_fill", 0) == 1;
+		__atomic_store_n(&sX9FillLayoutActive,
+		    fX9Fill ? x9_fill_layout_get() : X9_FILL_LAYOUT_STRETCH,
+		    __ATOMIC_RELEASE);
+		fX9CenterReady[0] = fX9CenterReady[1] = false;
 		if (fX9Fill) {
 			fX9FillCanvas = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task,
 			    kIODirectionInOut, (vm_size_t)fRowBytes * fLogicalH, page_size);
@@ -802,6 +844,7 @@ AppleCLCD::start(IOService *provider)
 			IOLog("X9 DISPLAY MODE: no switch timer; debug.x9_display_mode stays mode 0\n");
 		} else {
 			sX9DisplayModeFB=this;
+			sX9FillLayoutFB=this;
 		}
 		x9GpuWaitSetup();
 	}
@@ -1236,6 +1279,11 @@ AppleCLCD::start(IOService *provider)
 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
 	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical %ux%u -> physical %ux%u;CPU pixel-centre stretch on both axes, separate retained canvas;direct/staged bypass disabled\n",
 	    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);
+	if (fX9Fill) IOLog("X9 DISPLAY LAYOUT: active=%u (%s) debug.x9_fill_layout root-only; centre=%u,%u borders=%u/%u/%u/%u\n",
+	    x9_fill_layout_get(), x9_fill_layout_get() == X9_FILL_LAYOUT_CENTER ? "point-for-point" : "stretch",
+	    X9_FILL_CENTER_X, X9_FILL_CENTER_Y, X9_FILL_CENTER_X,
+	    X9_PANEL_W - X9_CANVAS_W - X9_FILL_CENTER_X, X9_FILL_CENTER_Y,
+	    X9_PANEL_H - X9_CANVAS_H - X9_FILL_CENTER_Y);
 	return true;
 }
 
@@ -1395,8 +1443,20 @@ AppleCLCD::x9ModeTick(void)
 {
 	uint32_t request = __atomic_exchange_n(&sX9DisplayModeRequest, UINT32_MAX,
 	    __ATOMIC_ACQ_REL);
+	uint32_t layout = __atomic_exchange_n(&sX9FillLayoutRequest, UINT32_MAX,
+	    __ATOMIC_ACQ_REL);
 	bool changed = false;
 	IOLockLock(fLock);
+	if (layout != UINT32_MAX) {
+		if (layout >= X9_FILL_LAYOUT_COUNT) {
+			IOLog("X9 DISPLAY LAYOUT: request=%u rejected\n", layout);
+		} else if (layout != x9_fill_layout_get()) {
+			__atomic_store_n(&sX9FillLayoutActive, layout, __ATOMIC_RELEASE);
+			fX9CenterReady[0] = fX9CenterReady[1] = false;
+			IOLog("X9 DISPLAY LAYOUT: active=%u (%s)\n", layout,
+			    layout == X9_FILL_LAYOUT_CENTER ? "point-for-point" : "stretch");
+		}
+	}
 	if (request != UINT32_MAX) {
 		if (!x9_display_switch_request(&fX9Mode, request)) {
 			IOLog("X9 DISPLAY MODE: request=%u rejected\n", request);
@@ -2988,14 +3048,26 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const unsigned shown = x9_lk_gui_shown();
 	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
 	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
-	x9_fill_expand(panel, fRowBytes, canvas, fRowBytes, fX9FillColumns, fX9FillRows);
+	const uint32_t layout = x9_fill_layout_get();
+	if (layout == X9_FILL_LAYOUT_CENTER) {
+		const unsigned ready_slot = slot == 2 ? 1 : 0;
+		if (!fX9CenterReady[ready_slot]) {
+			x9_center_clear_border(panel, fRowBytes);
+			fX9CenterReady[ready_slot] = true;
+		}
+		x9_center_copy(panel, fRowBytes, canvas, fRowBytes);
+	} else {
+		x9_fill_expand(panel, fRowBytes, canvas, fRowBytes,
+		    fX9FillColumns, fX9FillRows);
+	}
 	/* WC stores must finish before the existing LK fresh-TE submit. */
 	__asm__ volatile("dsb sy" ::: "memory");
 	x9QueuePresent(slot);
 	if (x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0) {
-		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=%ux%u physical=%ux%u\n",
+		IOLog("X9 FILL frame: seq=%llu drawn=%u refused=%u slot=%u logical=%ux%u physical=%ux%u layout=%u(%s)\n",
 		    x9_fb_present_seq, drawn, refused, slot,
-		    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);
+		    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H, layout,
+		    layout == X9_FILL_LAYOUT_CENTER ? "point" : "stretch");
 		{   /* 529: unconditional (was x9vf only) */
 			struct x9_fb_sample z = x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
 			IOLog("X9 FILL canvas: sample=%u nonblack=%u opaque=%u checksum=%08x\n", z.samples, z.nonblack, z.opaque, z.checksum);
