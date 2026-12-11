@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **iOS 27 阶段 0 PAC 审计（2026-12-11，基线 `fb2d26a5`）**。[审计与最小探针设计](docs/2026-12-11_ios27-pac-audit.md)。560 旧日志证实该次冷启动 LK 交接 EL1 和 8 核 SGI1；PAC 仍未知。UniXNU `7b123793` 已对照。arm64e 主机样本 `clang -target arm64e-apple-ios27.0 -ffreestanding -c` 在 Clang 22 和 Xcode 15 均 exit 0（各 520 B）；lld 22 链接 exit 1；Xcode 15 `ld` chained/classic exit 0（49,432 / 32,872 B，命令见审计）。`python3 -I x9/build/prepare-local.py --check` 和 `git diff --cached --check` exit 0。无 CI、内核构建、boot.img 或设备操作。下一步在独立诊断候选实现引导核 EL1 PAC 探针，另补 iPhone17,1 私有捐赠输入。
+
 - **iOS 27 迁移计划（2026-12-11，离线研究）**。目标拟定 iOS 27.0.1 / 24A446 / iPhone17,1，PAC 参考 UniXNU sheng，迁移结构参考 ios-fuxi。计划以 main `dcec68a1` 为基线，参考当前 high-refresh 分支 `d67423f5` 的实机交接。[迁移计划](docs/2026-12-11_ios27-migration-plan.md)。下一步离线核对 LK/次核与 UniXNU arm64e 补丁、16 KiB 页表和工具链输入，产出差异表和最小 PAC 探针设计。本轮无构建、CI、候选或设备操作，`git diff --cached --check` exit 0。
 
 - **MinimalAppleACM 整合（离线候选，2026-12-11，分支 `feat/minimal-apple-acm`，基线 `e5291e01`）**。整合上游 `TongHuaQWQ/MinimalAppleACM`（`2f85f24`，BSD-2-Clause-Patent）到 X9 内核 overlay，提供软件 `AppleCredentialManager` / `AppleCredentialManagerUserClient` 以补齐 20H392 用户态鉴权通道（551 实机日志已观测 `SpringBoard` `IOServiceMatching("AppleCredentialManager") -> none` 与 `ACM: LibCall_ACMContextCreate: returning, err = -5`）。静态核对 `.local/apple/dsc-20H392/.../LocalAuthentication.framework/Support/SharedUtils.framework/SharedUtils` 确认 iOS 16.7.16 的 `extPerformCommand` 使用 selector 0 及一致的命令码/返回长度（`0x24` 21 B、`0x25` 9 B、`0x02` 0 B、`0x19` 等）。
