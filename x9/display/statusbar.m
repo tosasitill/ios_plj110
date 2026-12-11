@@ -155,7 +155,7 @@ static void shifted_layout(UIView *wrapper, SEL sel)
     frame.origin.y += dy;
     bar.frame = frame;
     if (observations++ < 4)
-        ui_note("X9 UI: entire inner status bar shifted 50 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
+        ui_note("X9 UI: entire inner status bar shifted 10 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
             dy, (double)frame.origin.y, (double)wrapper.bounds.size.height,
             wrapper.clipsToBounds, (double)bounds.size.height);
 }
@@ -178,13 +178,30 @@ static void install_springboard(void)
     }
     original_layout = (void (*)(id, SEL))method_getImplementation(method);
     method_setImplementation(method, (IMP)shifted_layout);
-    ui_note("X9 UI: 20H392 Modern root layout hook installed; 50 native px, portrait main display only");
+    ui_note("X9 UI: 20H392 Modern root layout hook installed; 10 native px, portrait main display only");
+}
+
+static const char *main_executable_path(void)
+{
+    /* Under DYLD_INSERT_LIBRARIES on iOS 16 dyld4, image 0 is not guaranteed
+     * to be the main executable; locate the MH_EXECUTE image explicitly. */
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; ++i) {
+        const struct mach_header_64 *h = (const void *)_dyld_get_image_header(i);
+        if (h && h->magic == MH_MAGIC_64 && h->filetype == MH_EXECUTE)
+            return _dyld_get_image_name(i);
+    }
+    return NULL;
 }
 
 __attribute__((constructor)) static void install_ui_bridge(void)
 {
-    const char *exe = _dyld_get_image_name(0);
-    if (!exe) return;
+    const char *exe = main_executable_path();
+    if (!exe) {
+        ui_log = os_log_create("com.x9.display", "bridge");
+        ui_note("X9 UI: no MH_EXECUTE image found; skipping hooks");
+        return;
+    }
     if (!strcmp(exe, "/System/Library/CoreServices/SpringBoard.app/SpringBoard")) {
         ui_log = os_log_create("com.x9.display", "statusbar");
         ui_note("X9 UI: SpringBoard bridge constructor entered");
@@ -193,5 +210,8 @@ __attribute__((constructor)) static void install_ui_bridge(void)
         ui_log = os_log_create("com.x9.display", "phone");
         ui_note("X9 UI: MobilePhone bridge constructor entered");
         install_mobile_phone();
+    } else {
+        ui_log = os_log_create("com.x9.display", "bridge");
+        ui_note("X9 UI: bridge constructor skipped for exe=%.120s", exe);
     }
 }

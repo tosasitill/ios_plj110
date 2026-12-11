@@ -4,6 +4,14 @@
 
 ## 1. 当前状态
 
+- **553 后续修复候选 `native-panel-acm-r2058-r2`（离线候选，2026-12-11，分支 `feat/native-panel-418pt`）**。修复 553 两处确证根因并按用户要求调整状态栏向下偏移：
+  - `x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc`：`if (pair)` 中为 job 1 补设 `st->pipeline = true`，使 job 2 提前推进同流 `insert` 后 `render_submit_reap(st)` 允许 `insert >= expected`，避免 10 s 假超时触发 `resident->uncertain=1` 熔断 GPU。
+  - `x9/display/statusbar.m`：改用遍历 `MH_EXECUTE` 的 `main_executable_path()` 取代 `_dyld_get_image_name(0)`，未匹配可执行文件时也经 `kern.x9_ui_note` 输出诊断，不再静默跳过 SpringBoard 与 MobilePhone hooks。
+  - `x9/display/statusbar_geometry.h` / `build.py` / `test_display.py`：状态栏向下偏移改为 `10` 原生像素（`@3x` 约 `3.333 pt`）。
+  - **主机验证**：Xcode 15 SDK 下 `test_fill.py` 4/4、`test_display.py` 4/4、`test_display_mode.py` 1/1、`test_ui_env.py` 2/2、`test_cadence.py` 2/2、`test_minimal_acm.py -v` 2/2、`prepare-local.py --check`、`git diff --check` 均 exit 0。
+  - **离线候选（`x9/out/native-panel-acm-r2058-r2/`，allowlist 未变，复用 r2058 邮箱）**：`X9_HOMEBREW=/opt/homebrew python3.13 -I x9/build/build.py all --name native-panel-acm-r2058-r2 --boot-config x9/build/boot-device.json --boot-arg x9gt=1` exit 0；`verify_fill.py --kernel .../kernel.development.sweet --fill 1 --island 1` exit 0（`canvas=[1254, 2760]`、`subtype=2556`、`fill=1`、`ui=1`、`args_bytes=587`）。产物：`boot.img` 16,261,120 B（SHA-256 `e8f571a56d767174803320c2161dcfb13c9e5aa05f50871d57a1337763197a93`）、`kernel.development.sweet` 34,068,224 B（SHA-256 `effb211d84c832f807b09a0f40c50925d57051d059bf2a7b2551d9b531ce9998`）、`Image` 35,119,104 B（payload SHA-256 `f933a536b726e6f6b8acc631cb8c5b2f18b43299220a7275e533473d81217796`）、`libx9-ui-bridge-872aaecd6170d27e.dylib` 87,232 B（SHA-256 `872aaecd6170d27eeab9d6841865523906a58cc7469d5ab49d7b6f6b6e478a8b`，`offset_native_pixels=10`）。
+  - **设备状态**：当前只读核对为唯一 fastboot 设备、`is-userspace: no`、`current-slot: b`、`partition-size:boot_b: 4000000`（64 MiB）、`product: k6993v1_64`，未刷机、未重启。待用户授权后开新日志刷 `boot_b` 启动 iOS。
+
 - **553 / 原生 418×920 pt 全屏 + MinimalAppleACM 实机（2026-12-11，分支 `feat/native-panel-418pt`，`c720bb24`）**。用户授权从 fastboot 刷 `x9/out/native-panel-acm-r2058/boot.img`（16,261,120 B，SHA-256 `03c749d1b4b087d859653eaba86ddfb71c741dddaceb1af556b8762bd0e35fae`）到 `boot_b` 并启动 iOS，复用已装 r2058 邮箱。唯一 USB logger 封存至 `~/553.txt`（3,936,817 B，35,111 行，末条 `134.754 s`，SHA-256 `b1fda1bb1de14a532d2fa43f47031794b3f6c46012c6d4865ea4908f9ffd7be9`）。
   - **实机观测**：
     1. **全屏清晰度通过**：用户确认 1254×2760 全屏清晰无问题；串口确认 `presented as 1254x2760`、`centre=1,0 borders=1/1/0/0`、`X9 HID FILL: layout=1(point) 1256x2760 -> 1254x2760`，健康窗口 `center_fused` 100% 命中、`copy_avg_us=1816–1905`、`lk_defer=0`。
