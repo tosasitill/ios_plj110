@@ -209,18 +209,6 @@ static int transfer(const uint8_t *tx,uint8_t *rx,unsigned length)
 }
 static int tcm_crc_enabled,tcm_rc_enabled,tcm_tail_known;
 static unsigned tcm_messages;
-/* Continued-read marker retry (559: every touch stream error was a
- * continued packet reading ff ff right after a valid A5 11 header; each one
- * released the finger and pressed it again 22 ms later). Stock
- * syna_tcm_v1_read re-reads a packet whose marker is not A5 up to 10 times,
- * RD_RETRY_US 5-10 ms apart. Counters are reported with the alive line. */
-static int tcm_cont_retry=-1;
-static unsigned tcm_cont_retries,tcm_cont_recovered,tcm_cont_failed;
-static void touch_nap_us(unsigned us)
-{
- uint64_t deadline;clock_interval_to_deadline(us,NSEC_PER_USEC,&deadline);
- (void)assert_wait_deadline(&tcm_cont_retries,THREAD_UNINT,deadline);thread_block(THREAD_CONTINUE_NULL);
-}
 static uint16_t tcm_crc16(const uint8_t *data,unsigned length)
 {
  uint16_t crc=0xffff;
@@ -249,17 +237,9 @@ static int message(uint8_t *code,uint8_t *body,unsigned *size)
   * keeps CS asserted across its internal 32-byte hardware packets. A FIFO
   * boundary is not a new TCM transaction and needs no repeated A5/03. */
  unsigned remaining=len+extra;
- if(tcm_cont_retry<0)tcm_cont_retry=sweet_x9_arg("x9_touch_retry",1)==1;
- for(unsigned attempt=0;;attempt++){
-  if(transfer(NULL,part,remaining+2))return -1;
-  if(part[0]==0xa5&&part[1]==3){if(attempt)tcm_cont_recovered++;break;}
-  /* Only a missing marker is retried, as stock; A5 with another status
-   * code is a protocol error. */
-  if(part[0]!=0xa5&&tcm_cont_retry&&attempt<9){
-   tcm_cont_retries++;touch_nap_us(attempt<3?1000:5000);continue;
-  }
-  tcm_cont_failed++;
-  printf("X9 TOUCH: continued header=%02x %02x payload=%u tail=%u attempts=%u\n",part[0],part[1],len,extra,attempt+1);return -1;
+ if(transfer(NULL,part,remaining+2))return -1;
+ if(part[0]!=0xa5||part[1]!=3){
+  printf("X9 TOUCH: continued header=%02x %02x payload=%u tail=%u\n",part[0],part[1],len,extra);return -1;
  }
  memcpy(body,part+2,len);memcpy(tail,part+2+len,extra);
  if(tail[0]!=0x5a){printf("X9 TOUCH: invalid EOM=%02x code=%02x len=%u\n",tail[0],*code,len);return -1;}
@@ -449,8 +429,6 @@ static void touch_run(void)
   }
   if(mach_absolute_time()>=heartbeat){
    printf("X9 TOUCH: alive reports=%u contacts=%03x irq=%u\n",reports,downmask,(mmrd(touch_gpio,0x200)>>4)&1);
-   printf("X9 TOUCH: continued-read retry=%d retries=%u recovered=%u failed=%u;cumulative\n",
-     tcm_cont_retry,tcm_cont_retries,tcm_cont_recovered,tcm_cont_failed);
    if(touch_probe_on){
     printf("X9 TOUCH: probe=1 polls=%u idle=%u report=%u other=%u err=%u irq_assert=%u a_rep=%u a_idle=%u a_err=%u d_rep=%u hid=%u din=%08x ies=%08x\n",
       probe_polls,probe_idle,probe_report,probe_other,probe_err,probe_irq_assert,
