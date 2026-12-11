@@ -195,10 +195,20 @@ E2 是一次最终冷启动，只在上机证据选择出稳定路径后进行�
 
 格式 540 的两个平面是 8 位 Y 和交错 CbCr，采样结果是 Cr、Y、Cb、1。
 本机参考实现记录了 4:2:0 的中心采样，四个相邻色度对的权重为 9/3/3/1。
-Mesa v14 的 `pan_sampled_texture_emit` 与线性 YUV planes 提供了原始 RGB
-identity 路径。应先以 550 对应请求的 FourCC 和 usage 确定采样、拷贝或
-附件写回需求，再校验两 plane 的尺寸、跨度、cache 可见性和各自 GPU VA。
-500 还需要使用 range 与 matrix。片段和计算绑定都需要按实际访问类型验证。
+20H392 VideoToolbox 的 `_vtmtsBuildSource` 在 `0x194f6cb54` 把 540
+加入源纹理选项，`_vtmtsBuildDestination` 在 `0x194f6e9e8` 把 540 加入
+目标纹理选项。两处比较的 FourCC 分支包含 `420f`。选择器
+`_selectFunctionConstantForMetalDevice` 查询 `MTLPixelFormatGetInfoForDevice`。
+同版 Metal 的 540 格式查询在 `0x181a2573c` 进入 Apple1 capability 路径。
+因此本轮保留此前给 MPS 使用的 Apple1/Apple2 声明。若为格式级能力做回退，
+需先验证 VideoToolbox 会选择已有的分平面路径。
+
+Mesa v14 的 `pan_sampled_texture_emit` 与线性 YUV planes 提供原始 RGB
+identity 的采样参考，`emit_yuv_color_attachment` 提供双平面目标的写回参考。
+应结合新日志的 FourCC 与 usage，验证两 plane 的尺寸、跨度、cache 可见性
+和各自的 GPU VA。500 还需要 range 与 matrix。片段和计算绑定均需按实际访问
+类型验证。静态可复核摘录来自本机 20H392 DSC 中的 VideoToolbox 与 Metal，
+由 `xcrun llvm-objdump --macho --disassemble --no-show-raw-insn` 生成。
 
 只安排一次合并的 iOS 启动验收。先确认 r2057 已发布、边框两 slot 采样及屏上
 效果、Aegir 诊断和空组释放。随后依次检查拨号、键盘弹出与输入、桌面滚动和
