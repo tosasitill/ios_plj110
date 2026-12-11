@@ -210,6 +210,12 @@ identity 的采样参考，`emit_yuv_color_attachment` 提供双平面目标的�
 类型验证。静态可复核摘录来自本机 20H392 DSC 中的 VideoToolbox 与 Metal，
 由 `xcrun llvm-objdump --macho --disassemble --no-show-raw-insn` 生成。
 
+Mesa 同一提交的 `panvk_image_use_yuv_tex()` 对 v14 及以上返回 false，PanVK
+按独立平面描述符绑定并在 shader 里重建颜色。VideoToolbox 的源和目标分支
+也各包含压缩 FourCC，例如 `&8v0` 与 `&8f0`。现阶段的实现方案先限定
+未压缩 `420v/420f`，按 `R8` 与 `RG8` 平面导入。新增 GPU 转换任务前需
+明确同一 command buffer 内平面写入与读取的依赖，目标写回还需单独处理。
+
 只安排一次合并的 iOS 启动验收。先确认 r2057 已发布、边框两 slot 采样及屏上
 效果、Aegir 诊断和空组释放。随后依次检查拨号、键盘弹出与输入、桌面滚动和
 壁纸。若键盘冻结，保存串口并结束。系统可交互时，在同一 `center` 布局和相同
@@ -217,3 +223,16 @@ identity 的采样参考，`emit_yuv_color_attachment` 提供双平面目标的�
 `tagged/global_fallback`、交换到输出的延迟、CPU 合成与复制耗时。只有布局
 仍需比较时才切 `stretch`。这轮样本用来决定先压缩 fence 范围还是做 GPU
 到 panel slot 的同尺寸合成。直出要等生产者完成、slot 复用以及 DSI 完成协议闭合。
+
+### 单张全屏 BGRA 的 CPU 搬运
+
+封存的 550 日志中，22 个有详细记录的帧有 21 个命中单张全屏 BGRA，剩余帧
+没有图层。命中时源行跨度为 4608 或 5120 B。居中路径可以一次读源，把同一组
+像素同时写入逻辑画布和当前可写的面板 slot。逻辑画布保留，所以下一帧若
+只有部分区域更新，仍从完整的上一帧合成。缩放、多图层、色序转换、局部更新
+继续走通用路径。按完整画布计算，命中时省掉约 10.96 MB 的中间画布读取。
+
+`center_fused` 报告命中帧数。`debug.x9_fill_fused=0` 在相同居中布局下
+切回两遍复制，`=1` 开启合并复制。先固定 `debug.x9_display_mode` 比较 CPU
+路径，再固定获选的 CPU 路径比较两个 fence 模式。记录同样滚动操作的命中率、
+`copy_avg_us`、呈现帧数和延迟。两个对照都可在同一次 iOS 启动内完成。

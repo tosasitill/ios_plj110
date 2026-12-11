@@ -144,6 +144,30 @@ rows(uint8_t *dst, uint32_t dst_stride, const uint8_t *src, uint32_t src_stride,
 	}
 }
 
+/* One source load feeds both the retained canvas and the panel slot. */
+inline void
+copy_rows_to_canvas_and_panel(uint8_t *canvas, uint8_t *panel, uint32_t stride,
+    const uint8_t *src, uint32_t src_stride, uint32_t width, uint32_t height)
+{
+	const size_t row_bytes = (size_t)width * 4;
+	for (uint32_t y = 0; y < height; y++) {
+		uint8_t *canvas_row = canvas + (uint64_t)y * stride;
+		uint8_t *panel_row = panel + (uint64_t)y * stride;
+		const uint8_t *src_row = src + (uint64_t)y * src_stride;
+		size_t offset = 0;
+		for (; row_bytes - offset >= 32; offset += 32) {
+			uint8_t pixels[32];
+			memcpy(pixels, src_row + offset, sizeof pixels);
+			memcpy(canvas_row + offset, pixels, sizeof pixels);
+			memcpy(panel_row + offset, pixels, sizeof pixels);
+		}
+		if (offset < row_bytes) {
+			memcpy(canvas_row + offset, src_row + offset, row_bytes - offset);
+			memcpy(panel_row + offset, src_row + offset, row_bytes - offset);
+		}
+	}
+}
+
 /*
  * Nearest-neighbour scaled layer: source rect (sx,sy,sw,sh) onto panel rect
  * (dx,dy,dw,dh), clipped to the panel. The caller has bounds-checked the
@@ -194,7 +218,8 @@ scaled(uint8_t *dst, uint32_t dst_stride, uint32_t panel_w, uint32_t panel_h,
 inline bool
 draw_canvas(uint8_t *dst, uint32_t stride, uint32_t width, uint32_t height,
     const Surface &s, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
-    int32_t dx, int32_t dy, int32_t dw, int32_t dh, Format fmt, bool blend)
+    int32_t dx, int32_t dy, int32_t dw, int32_t dh, Format fmt, bool blend,
+    uint8_t *panel_content = nullptr)
 {
 	if (!dst || !s.kernel_address || fmt == FormatUnsupported ||
 	    s.bytes_per_element != 4 || s.element_width != 1 || s.element_height != 1 ||
@@ -216,7 +241,13 @@ draw_canvas(uint8_t *dst, uint32_t stride, uint32_t width, uint32_t height,
 	int32_t y1 = (int64_t)dy + dh > height ? (int32_t)height : dy + dh;
 	if (x0 >= x1 || y0 >= y1) return false;
 	const uint8_t *src = (const uint8_t *)(s.kernel_address + s.offset);
-	if (sw == dw && sh == dh) {
+	if (panel_content) {
+		/* The caller selects this only for a full, unblended BGRA replacement. */
+		if (fmt != FormatBGRA || blend || sx || sy || dx || dy ||
+		    sw != (int32_t)width || dw != sw || sh != (int32_t)height || dh != sh)
+			return false;
+		copy_rows_to_canvas_and_panel(dst, panel_content, stride, src, s.bytes_per_row, width, height);
+	} else if (sw == dw && sh == dh) {
 		rows(dst + (uint64_t)y0 * stride + (uint64_t)x0 * 4, stride,
 		    src + (uint64_t)((int64_t)sy + y0 - dy) * s.bytes_per_row + (uint64_t)((int64_t)sx + x0 - dx) * 4,
 		    s.bytes_per_row, (uint32_t)(x1 - x0), (uint32_t)(y1 - y0), fmt, blend);

@@ -42,6 +42,7 @@ class FillTests(unittest.TestCase):
         framebuffer = (ARM / 'SweetFramebuffer.cpp').read_text()
         hid = (ARM / 'hid/SweetHID.cpp').read_text()
         self.assertIn('debug.x9_fill_layout', framebuffer)
+        self.assertIn('sysctl_x9_fill_fused', framebuffer)
         self.assertIn('x9_center_copy(panel, fRowBytes, canvas, fRowBytes)', framebuffer)
         self.assertIn('x9_fill_expand(panel, fRowBytes, canvas, fRowBytes', framebuffer)
         self.assertIn('x9_center_normalized(x, X9_FILL_CENTER_X, X9_CANVAS_W)', hid)
