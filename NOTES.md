@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **iOS 27 迁移计划（2026-12-11，离线研究）**。目标拟定 iOS 27.0.1 / 24A446 / iPhone17,1，PAC 参考 UniXNU sheng，迁移结构参考 ios-fuxi。计划以 main `dcec68a1` 为基线，参考当前 high-refresh 分支 `d67423f5` 的实机交接。[迁移计划](docs/2026-12-11_ios27-migration-plan.md)。下一步离线核对 LK/次核与 UniXNU arm64e 补丁、16 KiB 页表和工具链输入，产出差异表和最小 PAC 探针设计。本轮无构建、CI、候选或设备操作，`git diff --cached --check` exit 0。
+
 - **MinimalAppleACM 整合（离线候选，2026-12-11，分支 `feat/minimal-apple-acm`，基线 `e5291e01`）**。整合上游 `TongHuaQWQ/MinimalAppleACM`（`2f85f24`，BSD-2-Clause-Patent）到 X9 内核 overlay，提供软件 `AppleCredentialManager` / `AppleCredentialManagerUserClient` 以补齐 20H392 用户态鉴权通道（551 实机日志已观测 `SpringBoard` `IOServiceMatching("AppleCredentialManager") -> none` 与 `ACM: LibCall_ACMContextCreate: returning, err = -5`）。静态核对 `.local/apple/dsc-20H392/.../LocalAuthentication.framework/Support/SharedUtils.framework/SharedUtils` 确认 iOS 16.7.16 的 `extPerformCommand` 使用 selector 0 及一致的命令码/返回长度（`0x24` 21 B、`0x25` 9 B、`0x02` 0 B、`0x19` 等）。
   - 源码位于 `x9/kernel/src/iokit/Kernel/arm/MinimalAppleACM{Abi.h,Registry.h,Registry.c,.h,.cpp}`，由 `SweetPlatformExpert::start()` 调用 `minimal_appleacm_probe()` 启动，并加入 `x9/kernel/recipe.json` 与 `x9/kernel/link-order.txt`。X9 默认 `acm=3`（显式 `acm=0` 禁用且零 IORegistry 服务，`acm=1` 隔离名 `MinimalAppleACM`，`acm=2` 仅审计 fail-closed）。适配 XNU 8796.141.3：使用 `IOMallocData`/`IOMallocZeroData`/`IOFreeData` 与 `OSTypeAlloc`，修复 OOL 输出描述符路径写入 `arguments->structureOutputDescriptorSize` 并传播 `prepare`/`writeBytes`/`complete` 错误。注意：`MinimalAppleACM` 是纯内存 fail-closed 凭据上下文层，不声称 SEP 硬件保护或生物认证。
   - **主机验证**：`python3.13 -I x9/tools/test_minimal_acm.py -v`（2/2，含上游 `minimal_acm_host_test.c` 全套 ABI/生命周期/数据/环境变量断言与 XNU 8796 描述符检查）、`python3.13 -I x9/build/prepare-local.py --check`、`git diff --check` 均 exit 0。
