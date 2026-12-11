@@ -16,6 +16,8 @@
 // Phase 4 encoders). Encoder factories return nil and are counted; presentDrawable is refused
 // at commit until Phase 5. See docs/reconciliation/ for the per-method status.
 #import "X9NMV2Internal.h"
+#include <cxxabi.h>
+#include <exception>
 #include <fcntl.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -929,6 +931,16 @@ static Class x9nmv2_device_class(void) {
 // ---------------------------------------------------------------------------------------------
 // Entry point from the discovery factory. shell is retained for the life of the process.
 
+static std::atomic<std::terminate_handler> x9nmv2_aegir_previous_terminate{nullptr};
+
+[[noreturn]] static void x9nmv2_aegir_terminate() noexcept {
+    const std::type_info *type = __cxxabiv1::__cxa_current_exception_type();
+    x9nmv2_log("AegirPoster terminate: active exception type=%s", type ? type->name() : "(none)");
+    if (auto previous = x9nmv2_aegir_previous_terminate.load())
+        previous();
+    abort();
+}
+
 extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     static NSMutableArray *keptShells;
     static std::mutex keptLock;
@@ -969,6 +981,10 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     objc_setAssociatedObject(obj, &kX9NMV2StateKey, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     x9nmv2_resources_attach(obj);
     x9nmv2_compiler_attach(obj); // OE: X9nmCompiler + X9nmCache, meta-shader provider
+    if (!strcmp(getprogname(), "AegirPoster")) {
+        x9nmv2_aegir_previous_terminate.store(std::get_terminate());
+        std::set_terminate(x9nmv2_aegir_terminate);
+    }
     device = obj;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         x9nmv2_selftest((id<MTLDevice>)obj);

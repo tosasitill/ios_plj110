@@ -1,7 +1,7 @@
 # D22 显示恢复、CSG 生命周期与点对点布局重新规划（2026-12-11）
 
-状态：离线实现、本地内核编译、候选打包与离线校验完成，尚未上机。设备已恢复
-Android，本轮没有新的刷机、重启、写 mailbox 或读取 iOS 设备状态。
+550 已启动 D2 并验证居中输出和状态栏注入。第 7 节记录实机结果与后续修复，
+前六节保留从 549 到 D2 的设计与当时的验收计划。
 
 本文接续 [NativeMetal 显示帧率瓶颈与修复计划](nmv2-display-performance-plan-20261210.md)。
 549 实机日志改变了优先级。GPU 会话在启动早期被一个从未 START 的 CSG group
@@ -152,3 +152,58 @@ E2 是一次最终冷启动，只在上机证据选择出稳定路径后进行�
 - 状态栏 dylib 的 constructor、UUID 检查、hook 和实际位移尚未通过串口确认。
 - 健康 GPU 会话后的 wait、cache、fence 覆盖率和 DSI 余量尚无新样本。
 - GPU blit、精确 producer 表和端到端直出均未实现，不能进入 E2 默认路径。
+
+## 7. 550 实机结果与下一次验收
+
+用户看到界面居中、外围显示日志，交互有卡顿。D2 从 16.273 s 进入 GUI，
+按点对点布局轮换使用 slot 0 和 2，状态栏注入报告下移 50 原生像素。LK 日志
+记录已清除原厂横幅 layer 的 13,877,248 B backing。XNU GUI 接管会静音屏幕控制台，
+当时的可见边框只初始化为全零，缺少对同一提交 slot 的边框采样。
+
+以 `~/550.txt` 的 6,879,909 B 快照为准，记录到 606.430 s：
+
+| 观测 | 结果 |
+|---|---|
+| GPU 水位 | `shown_gpu_seq` 最高 2664，27–70 s 附近曾停顿。空 CSG 的无 START STOP 超时未再出现 |
+| 200–218 s 的活动窗口 | 15.5–51.5 呈现帧/秒，CPU 合成与复制均值 2.10–2.55 ms，每个约 2 s 窗口有 19–62 次 GPU fence 延期、0 次 LK busy 延期 |
+| 私有纹理 | 405 次 540 拒绝，其中 CollectionsPoster 365 次、WeatherPoster 40 次。500 有 6 次，来自 backboardd |
+| 工作组 | 226 次尺寸不符。CollectionsPoster 182，PridePosterExtension 35，SpringBoard 7，mediaserverd 2 |
+| AegirPoster | 47 次 SIGABRT，首次 18.790 s，最后一次 284.491 s。持续区间内约每 5 s 重启。静态符号落在 libc++ terminate、ObjC terminate 和 FrontBoardServices 串行队列，仍缺首个业务异常 |
+| 空组回收 | 20.245–60.937 s 五次 quiet 之后 release refused。当时的释放条件仍要求 AS1 空闲，quiet 只检查目标 group 的状态 |
+
+零呈现窗口也会出现在屏幕静止和熄屏区间。GPU 水位包含其他客户端的任务。
+由此可确认 GPU 提交与 CPU 呈现共同存在，尚无法给每次卡顿分配 CPU、fence
+与扩展重启的耗时份额。CPU 路径每次点对点输出仍搬运约 21.9 MB，额外还会
+访问参与合成的图层。550 未单独标记键盘操作。
+
+本轮离线变更：
+
+- 点对点输出使用与控制台一致的 `0xff000000` 像素初始化边框。若淡出写回
+  slot 0，下一次呈现重新初始化该 slot。少量边框采样记录
+  `X9 DISPLAY BORDER` 的 slot、像素不匹配数和控制台静音状态。采样访问 CPU
+  映射，屏上是否仍有文字需实机观察。
+- 可变工作组管线使用每次 dispatch 的工作组尺寸计算网格、填充 FAU 和
+  Mali CSF `WG_SIZE`。固定尺寸继续校验。整组网格取整沿用现有语义。
+- 从未 START 的 group 确认 quiet 后，先通过既有路径退下其他驻留 group，
+  再释放 slot。如果 AS1 仍忙，在拆除私有存储前返回 busy。550 的五次
+  拒绝与该条件相符，原日志未记录具体失败谓词。
+- 500 和 540 在导入 IOSurface 前返回 nil，避免为必定失败的请求创建 root
+  映射或 shadow。限频记录 FourCC、plane 数、尺寸、usage 和累计拒绝数。
+  调用方可能继续重试。540 的完整纹理语义仍待实现。
+- AegirPoster 的 plugin 记录 terminate 时的异常类型，再进入现有处理器。
+  若触发路径没有活动 C++ exception，日志会报告空类型。
+
+格式 540 的两个平面是 8 位 Y 和交错 CbCr，采样结果是 Cr、Y、Cb、1。
+本机参考实现记录了 4:2:0 的中心采样，四个相邻色度对的权重为 9/3/3/1。
+Mesa v14 的 `pan_sampled_texture_emit` 与线性 YUV planes 提供了原始 RGB
+identity 路径。应先以 550 对应请求的 FourCC 和 usage 确定采样、拷贝或
+附件写回需求，再校验两 plane 的尺寸、跨度、cache 可见性和各自 GPU VA。
+500 还需要使用 range 与 matrix。片段和计算绑定都需要按实际访问类型验证。
+
+只安排一次合并的 iOS 启动验收。先确认 r2057 已发布、边框两 slot 采样及屏上
+效果、Aegir 诊断和空组释放。随后依次检查拨号、键盘弹出与输入、桌面滚动和
+壁纸。若键盘冻结，保存串口并结束。系统可交互时，在同一 `center` 布局和相同
+滚动场景下对比 `debug.x9_display_mode=0` 与 `=1`，同时取 `gpu_defer`、
+`tagged/global_fallback`、交换到输出的延迟、CPU 合成与复制耗时。只有布局
+仍需比较时才切 `stretch`。这轮样本用来决定先压缩 fence 范围还是做 GPU
+到 panel slot 的同尺寸合成。直出要等生产者完成、slot 复用以及 DSI 完成协议闭合。

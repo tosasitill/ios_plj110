@@ -4,6 +4,8 @@
 
 ## 1. 当前状态
 
+- **550 / D2 实机与后续离线修复**（2026-12-11，D2 源码 `e5f2f501`，候选 `x9/out/apfs-display-csg-point-d2-final/boot.img` 15,765,504 B）。现有 USB 日志 `~/550.txt` 的 6,879,909 B 快照到 606.430 s。用户看到居中界面及边框处日志，并报告卡顿。串口确认 1125×2436 点对点布局和状态栏位移 50 px，`shown_gpu_seq` 最高 2664。200–218 s 有画面的 2 s 窗口内，CPU 合成与复制均值 2.10–2.55 ms，每窗 GPU fence 延期 19–62 次，LK busy 延期为 0。共 405 次 format 540 拒绝、6 次 format 500 拒绝、226 次工作组尺寸不匹配、5 次空 group slot 释放拒绝、47 次 AegirPoster SIGABRT。尚无本轮单独的键盘验收标记。这次离线跟进没有设备操作，继续使用原 USB 日志。详细证据和单次启动验收见 [D22 显示恢复](docs/graphics/display-csg-and-point-layout-20261211.md)。
+
 - **549 / D22 D1 实机：拨号布局已修复，GPU 会话被一次空 group 关闭熔断**（2026-12-11，分支 `feat/display-minboot`，`3e0dcb27`，日志 `~/549.txt` 3,711,751 B，SHA-256 `193ad348ab0d4d61b9e25483937eb3c0b493aec98a3d1b097c2744e7b8f049c7`）。候选 `x9/out/apfs-display-d22-d1/boot.img` 15,765,504 B、SHA-256 `8ad15898b574f2f54b46cf38f71f935524addbcc5aefd02f414899f704f961de`，内核 32,548,232 B、SHA-256 `721a837e177ad0998da38bed9b3d2876b4afea4c02f184ccd67c73f990cf0d0f`。唯一 fastboot 设备核对 `is-userspace: no`、`current-slot: b`、`boot_b` 64 MiB 后刷写并重启，iOS SpringBoard 与 MobilePhone 均进入。
   - **显示验收**：`SWEET FB: AppleCLCD 1256x2760 ... presented as 1125x2436`、`X9 DISPLAY FILL: logical 1125x2436 -> physical 1256x2760`、`X9 HID FILL: pixel-centre inverse 1256x2760 -> 1125x2436` 均生效。用户确认**拨号界面布局已好**。用户同时确认打开键盘即卡死，画面不是点对点、明显模糊，部分字体凸出。当前实现是 CPU 双轴像素中心拉伸（横向 +131 列、纵向 +324 行），不是整数倍缩放，也没有原生 1256x2760 的 UIKit 布局数据。
   - **状态栏注入**：`X9 UI: own statusbar bridge install created=1 errno=0` 与两次 `X9 UI: verified SpringBoard statusbar environment merged` 出现，但串口没有该 dylib 构造函数或 hook 自身日志。`statusbar.m` 只用 `os_log`，现有串口只能证明环境变量合并；SpringBoard 的平台二进制是否因 library validation 或 dyld 限制忽略注入仍未证明。不能把用户看到的未位移状态栏归因于 50 px 常量。

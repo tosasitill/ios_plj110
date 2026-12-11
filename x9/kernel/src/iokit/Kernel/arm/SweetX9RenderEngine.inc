@@ -617,13 +617,16 @@ static IOReturn render_destroy_locked(X9RenderContext *c,RenderKernelGroup *g) {
   * after the resident check proves all group/stream state bits are zero.
   * Groups that ever started still take the full STOP/TERMINATE path below. */
  if(!g->control.started&&!resume_empty) {
-  IOLog("X9 RENDER CLOSE: group=%u slot=%u never started;release without STOP/TERMINATE\n",
-   g->request.handle,g->slot);
   if(!x9_csf_group_quiet(&io,&g->control,resident->epoch)) {
    IOLog("X9 RENDER CLOSE: group=%u slot=%u never started but firmware state is not quiet;retain without STOP\n",
     g->request.handle,g->slot);
    c->disabled=true;return kIOReturnNotReady;
   }
+  /* The releasing slot is quiet, but the resident release also requires
+   * AS1 to be detached. The owner lock can still contain a parked peer. */
+  if(render_parked.g&&render_parked.g!=g&&!render_retire_parked("close of another context"))
+   return kIOReturnIOError;
+  if(gr64(resident->gpu,0x2440))return kIOReturnBusy;
   if(!render_drop_storage(c,g)) {
    IOLog("X9 RENDER CLOSE: group=%u slot=%u storage release failed\n",g->request.handle,g->slot);
    c->disabled=true;return kIOReturnIOError;
@@ -633,6 +636,8 @@ static IOReturn render_destroy_locked(X9RenderContext *c,RenderKernelGroup *g) {
    c->disabled=true;return kIOReturnIOError;
   }
   render_slot_dirty[g->slot]=false;
+  IOLog("X9 RENDER CLOSE: group=%u slot=%u never started;release without STOP/TERMINATE\n",
+   g->request.handle,g->slot);
   render_group_free((RenderKernelContext *)c->engine_private,g);return kIOReturnSuccess;
  }
  if(resume_empty) {

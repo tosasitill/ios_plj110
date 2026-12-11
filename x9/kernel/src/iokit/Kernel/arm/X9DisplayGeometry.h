@@ -83,28 +83,25 @@ x9_fill_copy_run(uint8_t *dst, const uint8_t *src, uint32_t pixels)
 	}
 }
 
-/* Copy exactly one logical canvas into the panel centre. The caller clears the
- * destination before the first frame after boot or a layout change; subsequent
- * frames overwrite every displayed pixel and leave the black border intact. */
+/* Match the boot console's opaque BGRA black on the panel's scanout layer. */
+#define X9_FILL_BORDER_PIXEL 0xff000000u
+
+/* Initialise just the border, leaving the canvas rectangle and row padding intact. */
 static inline void
 x9_center_clear_border(uint8_t *dst, uint32_t dst_stride)
 {
-	const uint32_t side_bytes = X9_FILL_CENTER_X * 4;
-	const uint32_t right_bytes =
-	    (X9_PANEL_W - X9_CANVAS_W - X9_FILL_CENTER_X) * 4;
-
-	for (uint32_t y = 0; y < X9_FILL_CENTER_Y; y++)
-		memset(dst + (uint64_t)y * dst_stride, 0, X9_PANEL_W * 4);
-	for (uint32_t y = X9_FILL_CENTER_Y;
-	    y < X9_FILL_CENTER_Y + X9_CANVAS_H; y++) {
-		uint8_t *row = dst + (uint64_t)y * dst_stride;
-		memset(row, 0, side_bytes);
-		memset(row + (uint64_t)(X9_FILL_CENTER_X + X9_CANVAS_W) * 4,
-		    0, right_bytes);
+	for (uint32_t y = 0; y < X9_PANEL_H; y++) {
+		uint32_t *row = (uint32_t *)(dst + (uint64_t)y * dst_stride);
+		const bool side_borders = y >= X9_FILL_CENTER_Y &&
+		    y < X9_FILL_CENTER_Y + X9_CANVAS_H;
+		const uint32_t left_end = side_borders ? X9_FILL_CENTER_X : X9_PANEL_W;
+		for (uint32_t x = 0; x < left_end; x++)
+			row[x] = X9_FILL_BORDER_PIXEL;
+		if (side_borders) {
+			for (uint32_t x = X9_FILL_CENTER_X + X9_CANVAS_W; x < X9_PANEL_W; x++)
+				row[x] = X9_FILL_BORDER_PIXEL;
+		}
 	}
-	for (uint32_t y = X9_FILL_CENTER_Y + X9_CANVAS_H;
-	    y < X9_PANEL_H; y++)
-		memset(dst + (uint64_t)y * dst_stride, 0, X9_PANEL_W * 4);
 }
 
 static inline void

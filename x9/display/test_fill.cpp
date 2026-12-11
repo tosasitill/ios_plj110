@@ -101,7 +101,7 @@ static void centre()
 			    y >= X9_FILL_CENTER_Y + X9_CANVAS_H ||
 			    x < X9_FILL_CENTER_X ||
 			    x >= X9_FILL_CENTER_X + X9_CANVAS_W;
-			assert(panel[y * words + x] == (outside ? 0 : 0xdeadbeef));
+			assert(panel[y * words + x] == (outside ? 0xff000000u : 0xdeadbeefu));
 		}
 		for (unsigned x = X9_PANEL_W; x < words; x++)
 			assert(panel[y * words + x] == 0xdeadbeef);
@@ -110,7 +110,7 @@ static void centre()
 	assert(canvas == baseline);
 	for (unsigned y = 0; y < X9_PANEL_H; y++) {
 		for (unsigned x = 0; x < X9_PANEL_W; x++) {
-			uint32_t expected = 0;
+			uint32_t expected = 0xff000000u;
 			if (x >= X9_FILL_CENTER_X && x < X9_FILL_CENTER_X + X9_CANVAS_W &&
 			    y >= X9_FILL_CENTER_Y && y < X9_FILL_CENTER_Y + X9_CANVAS_H)
 				expected = canvas[(y - X9_FILL_CENTER_Y) * words +
