@@ -64,6 +64,15 @@ class TouchProbeTests(unittest.TestCase):
         self.assertIn('probe_assert_report=probe_assert_idle='
                       'probe_assert_err=probe_deassert_report=0;', self.text)
 
+    def test_continued_read_retries_missing_marker_like_stock(self):
+        # 559: ff ff continued packets split contacts; stock syna_tcm_v1_read
+        # re-reads a packet without the A5 marker up to 10 times.
+        t = self.text
+        self.assertIn('sweet_x9_arg("x9_touch_retry",1)', t)
+        self.assertIn("part[0]!=0xa5&&tcm_cont_retry&&attempt<9", t)
+        self.assertIn("touch_nap_us(attempt<3?1000:5000)", t)
+        self.assertIn('X9 TOUCH: continued-read retry=%d retries=%u recovered=%u failed=%u', t)
+
     def test_alive_line_unchanged(self):
         self.assertIn(
             'printf("X9 TOUCH: alive reports=%u contacts=%03x irq=%u\\n",'
