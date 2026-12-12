@@ -1,0 +1,311 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 5c58532..b255c8d 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -357,11 +357,17 @@ arm_init(
+ 	DTEntry chosen = NULL;
+ 	unsigned int dt_entry_size = 0;
+ 
++#if X9_BOOTDIAG && defined(SWEET)
++	x9_dbg_fb_ok = 1;
++#endif
++	x9_dbg_band(2);
+ 	sweet_diag_checkpoint(1, "arm_init entered (MMU on)");
+ 
+ 	arm_slide_rebase_and_sign_image();
++	x9_dbg_band(3);
+ 
+ 	arm_static_if_init(args);
++	x9_dbg_band(4);
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+ 	const_boot_args = *args;
+@@ -378,8 +384,11 @@ arm_init(
+ 	BootCpuData.jop_key = ml_default_jop_pid();
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	x9_dbg_band(5);
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	x9_dbg_band(6);
+ 	sweet_early_init(args);
++	x9_dbg_band(7);
+ 	sweet_diag_checkpoint(2, "PE_init_platform done");
+ 
+ #if __arm64__
+@@ -579,6 +588,10 @@ arm_init(
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	sweet_diag_checkpoint(7, "entering arm_vm_init");
++	x9_dbg_band(8);
++#if X9_BOOTDIAG && defined(SWEET)
++	x9_dbg_fb_ok = 0;
++#endif
+ 	arm_vm_init(xmaxmem, args);
+ 	sweet_diag_checkpoint(15, "arm_vm_init returned");
+ 	sweet_early_late_init();
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index eeb9bb3..af22c79 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -769,6 +769,7 @@ sleh_synchronous_sp1(arm_context_t *context, uint64_t esr, vm_offset_t far __unu
+ {
+ 	esr_exception_class_t  class = ESR_EC(esr);
+ 	arm_saved_state_t    * state = &context->ss;
++	x9_dbg_fault(get_saved_state_pc(state), esr, far);
+ 
+ 	switch (class) {
+ 	case ESR_EC_UNCATEGORIZED:
+@@ -871,6 +872,7 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ 	esr_exception_class_t  class   = ESR_EC(esr);
+ 	arm_saved_state_t    * state   = &context->ss;
+ 	thread_t               thread  = current_thread();
++	x9_dbg_fault(get_saved_state_pc(state), esr, far);
+ #if defined(SWEET)
+ 	extern const char x9_pac_probe_begin[], x9_pac_probe_end[], x9_pac_probe_fault[];
+ 	uintptr_t pc = get_saved_state_pc(state);
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 8a3a054..2d2d37b 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -228,6 +228,24 @@ LEXT(ResetHandlerData)
+  * so that iBoot can compute the reset vector position to set IORVBAR using
+  * only the kernel entry point.  Reset vector = (__start & ~0xfff)
+  */
++
++#if defined(SWEET)
++/*
++ * X9 boot diagnostic (0005): paint a white band on the LK scanout at
++ * y = 300 + 60 * stage, 30 rows. MMU off: physical store; MMU on: the V=P
++ * device block start.s maps for boot video. Clobbers x16-x18 only.
++ */
++.macro X9_DBG_BAND_ASM stage, color
++	MOV64	x16, (0xfc910000 + (300 + 60 * \stage) * 5120)
++	MOV64	x17, (0xfc910000 + (330 + 60 * \stage) * 5120)
++	MOV64	x18, \color
++9:
++	str		x18, [x16], #8
++	cmp		x16, x17
++	b.lo	9b
++	dsb		sy
++.endmacro
++#endif
+ 	.align	3
+ 	.globl EXT(_start)
+ LEXT(_start)
+@@ -245,40 +263,110 @@ LEXT(_start)
+ 	.global	EXT(LowExceptionVectorBase)
+ LEXT(LowExceptionVectorBase)
+ 	/* EL1 SP 0 */
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL1 SP1 */
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL0 64 */
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL0 32 */
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(SWEET)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
++	#if defined(SWEET)
++	.align	7
++Lx9_low_exc:
++	X9_DBG_BAND_ASM 15, 0xff0000ffff0000ff
++	b		.
++#endif
+ 	.align 12, 0
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+@@ -587,6 +675,9 @@ LEXT(start_first_cpu)
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++#if defined(SWEET)
++	X9_DBG_BAND_ASM 0, 0xffffffffffffffff
++#endif
+ 
+ 	mov		x20, x0
+ 	mov		x21, #0
+@@ -900,6 +991,9 @@ common_start:
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++#if defined(SWEET)
++	X9_DBG_BAND_ASM 1, 0xffffffffffffffff
++#endif
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
+index d998a92..89628bf 100644
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -770,3 +770,59 @@ sweet_early_disable(void)
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ #endif /* SWEET */
++
++#if X9_BOOTDIAG && defined(SWEET)
++/*
++ * Boot diagnostic: paint the LK scanout directly through the V=P device block
++ * that start.s installs. Valid only while TTBR0 still holds the bootstrap V=P
++ * table, so arm_init clears x9_dbg_fb_ok before arm_vm_init.
++ * Bands: y = 300 + 60 * stage, 30 rows, white. Fault: red bar at y 1300, then
++ * ELR / ESR / FAR as 64 boxes each (MSB left, white = 1, grey = 0, a wider gap
++ * every 4 bits) at y 1400 / 1500 / 1600.
++ */
++#define X9DBG_FB        0xfc910000UL
++#define X9DBG_STRIDE    5120
++#define X9DBG_W         1256
++volatile int x9_dbg_fb_ok;
++
++static void
++x9_dbg_rect(int x, int y, int w, int h, uint32_t c)
++{
++	for (int r = 0; r < h; r++) {
++		volatile uint32_t *row = (volatile uint32_t *)(X9DBG_FB + (uint64_t)(y + r) * X9DBG_STRIDE) + x;
++		for (int i = 0; i < w; i++) {
++			row[i] = c;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++void
++x9_dbg_band(unsigned int stage)
++{
++	if (x9_dbg_fb_ok) {
++		x9_dbg_rect(0, 300 + 60 * (int)stage, X9DBG_W, 30, 0xffffffffu);
++	}
++}
++
++static void
++x9_dbg_bits(int y, uint64_t v)
++{
++	for (int i = 0; i < 64; i++) {
++		int x = 8 + i * 17 + (i / 4) * 6;
++		x9_dbg_rect(x, y, 13, 60, ((v >> (63 - i)) & 1) ? 0xffffffffu : 0xff505050u);
++	}
++}
++
++void
++x9_dbg_fault(uint64_t elr, uint64_t esr, uint64_t far)
++{
++	if (!x9_dbg_fb_ok) {
++		return;
++	}
++	x9_dbg_rect(0, 1300, X9DBG_W, 40, 0xffff0000u);
++	x9_dbg_bits(1400, elr);
++	x9_dbg_bits(1500, esr);
++	x9_dbg_bits(1600, far);
++}
++#endif /* X9_BOOTDIAG && SWEET */
+diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
+index f306ea9..8c76fa3 100644
+--- a/osfmk/arm64/sweet_early.h
++++ b/osfmk/arm64/sweet_early.h
+@@ -40,6 +40,17 @@ void sweet_early_mark(unsigned int stage, const char *label);
+ /* Milestone that reset-on-stage stops at. Lives here so every translation unit
+  * that includes this header agrees on the value; a define visible only to
+  * sweet_early.c would silently turn every checkpoint in arm_init.c off. */
++#ifndef X9_BOOTDIAG
++#define X9_BOOTDIAG 1
++#endif
++#if X9_BOOTDIAG && defined(SWEET)
++extern volatile int x9_dbg_fb_ok;
++void x9_dbg_band(unsigned int stage);
++void x9_dbg_fault(uint64_t elr, uint64_t esr, uint64_t far);
++#else
++#define x9_dbg_band(s) do { } while (0)
++#define x9_dbg_fault(a, b, c) do { } while (0)
++#endif
+ #ifndef SWEET_X9_CHECKPOINT_STAGE
+ #define SWEET_X9_CHECKPOINT_STAGE 80
+ #endif
