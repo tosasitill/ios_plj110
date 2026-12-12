@@ -1,5 +1,5 @@
 diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
-index 5c58532..a0f2fe7 100644
+index 5c58532..f1eca05 100644
 --- a/osfmk/arm/arm_init.c
 +++ b/osfmk/arm/arm_init.c
 @@ -357,11 +357,18 @@ arm_init(
@@ -33,17 +33,45 @@ index 5c58532..a0f2fe7 100644
  	sweet_diag_checkpoint(2, "PE_init_platform done");
  
  #if __arm64__
-@@ -579,6 +589,10 @@ arm_init(
+@@ -579,7 +589,9 @@ arm_init(
  	pmap_first_pnum = (ppnum_t)atop(gDramBase);
  
  	sweet_diag_checkpoint(7, "entering arm_vm_init");
 +	x9_dbg_band(8);
-+#if X9_BOOTDIAG && defined(SWEET)
-+	x9_dbg_fb_ok = 0;
-+#endif
  	arm_vm_init(xmaxmem, args);
++	x9_dbg_band(9);
  	sweet_diag_checkpoint(15, "arm_vm_init returned");
  	sweet_early_late_init();
+ 	sweet_diag_checkpoint(21, "pstore mapped; early log flushed");
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index c324d2a..7dfcc19 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1851,6 +1851,11 @@ sweet_early_map_final(void)
+ 	pmap_paddr_t pa = sweet_early_fb_block();
+ 	if (pa != 0) {
+ 		sweet_early_map_block(SWEET_EARLY_FB_VA, pa);
++#if X9_BOOTDIAG
++		/* 0005: display mutex/DSI MMIO for boot-diagnostic frame publishing. */
++		sweet_early_map_block(SWEET_EARLY_FB_VA + ARM_TT_L2_SIZE, 0x32000000ULL);
++		sweet_early_map_block(SWEET_EARLY_FB_VA + 2 * ARM_TT_L2_SIZE, 0x3e000000ULL);
++#endif
+ 		__asm__ volatile("dsb ishst" ::: "memory");
+ 	}
+ }
+@@ -2223,6 +2228,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 
+ #if defined(SWEET)
+ 	/* The final TTBR1 is live; leave the outgoing VA=PA framebuffer alias. */
++#if X9_BOOTDIAG
++	if (sweet_early_fb_block() != 0) {
++		x9_dbg_relocate(SWEET_EARLY_FB_VA + (0xfc910000ULL - sweet_early_fb_block()),
++		    SWEET_EARLY_FB_VA + ARM_TT_L2_SIZE);
++	}
++#endif
+ 	sweet_early_relocate(SWEET_EARLY_FB_VA);
+ #endif
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
 diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
 index eeb9bb3..af22c79 100644
 --- a/osfmk/arm64/sleh.c
@@ -302,10 +330,40 @@ index 8a3a054..b89390a 100644
  	MOV64   x0, SCTLR_EL1_DEFAULT
  	MSR_SCTLR_EL1_X0
 diff --git a/osfmk/arm64/sweet_early.c b/osfmk/arm64/sweet_early.c
-index d998a92..7759895 100644
+index d998a92..5f8f9b8 100644
 --- a/osfmk/arm64/sweet_early.c
 +++ b/osfmk/arm64/sweet_early.c
-@@ -770,3 +770,84 @@ sweet_early_disable(void)
+@@ -709,6 +709,13 @@ sweet_early_string(const char *s)
+ 	}
+ }
+ 
++#if X9_BOOTDIAG && defined(SWEET)
++static void x9_dbg_present(void);
++void x9_dbg_relocate(uint64_t fb_va, uint64_t disp_va);
++#else
++#define x9_dbg_present() do { } while (0)
++#endif
++
+ void
+ sweet_early_mark(unsigned int stage, const char *label)
+ {
+@@ -733,6 +740,7 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	sweet_early_string(": ");
+ 	sweet_early_string(label);
+ 	sweet_early_putc('\n');
++	x9_dbg_present();
+ }
+ 
+ void
+@@ -749,6 +757,7 @@ sweet_early_panic(const char *fmt, va_list *args)
+ 	va_end(copy);
+ 	sweet_early_putc('\n');
+ 	__asm__ volatile("dsb sy" ::: "memory");
++	x9_dbg_present();
+ }
+ 
+ void
+@@ -770,3 +779,103 @@ sweet_early_disable(void)
  	__asm__ volatile("dsb sy" ::: "memory");
  }
  #endif /* SWEET */
@@ -324,14 +382,33 @@ index d998a92..7759895 100644
 +#define X9DBG_W         1256
 +volatile int x9_dbg_fb_ok;
 +uint64_t x9_dbg_mutex;  /* boot_args.Video.v_display >> 32 */
++/* V=P until arm_vm_init relocates both to the final kernel aliases. */
++static uint64_t x9_dbg_fb = X9DBG_FB;
++static uint64_t x9_dbg_disp32 = 0x32000000UL, x9_dbg_disp3e = 0x3e000000UL;
++
++static inline volatile uint32_t *
++x9_dbg_reg(uint64_t pa)
++{
++	return (volatile uint32_t *)(pa >= 0x3e000000UL ?
++	       x9_dbg_disp3e + (pa - 0x3e000000UL) : x9_dbg_disp32 + (pa - 0x32000000UL));
++}
++
++void
++x9_dbg_relocate(uint64_t fb_va, uint64_t disp_va)
++{
++	x9_dbg_fb = fb_va;
++	x9_dbg_disp32 = disp_va;
++	x9_dbg_disp3e = disp_va + 0x2000000UL;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
 +
 +static void
 +x9_dbg_present(void)
 +{
 +	static const uint64_t banks[4] = { 0x3e320000, 0x3e720000, 0x32920000, 0x32c20000 };
-+	volatile uint32_t *dsi = (volatile uint32_t *)0x3e730000UL;
++	volatile uint32_t *dsi = x9_dbg_reg(0x3e730000UL);
 +	uint64_t m = x9_dbg_mutex;
-+	if (!(m & 1)) {
++	if (!(m & 1) || !x9_dbg_fb_ok) {
 +		return;
 +	}
 +	for (unsigned t = 0; t < 0x400000 && (dsi[0x0c / 4] & 0x80000000u); t++) {
@@ -339,7 +416,7 @@ index d998a92..7759895 100644
 +	unsigned id = (unsigned)(m >> 8) & 0xff, mask = (unsigned)(m >> 16) & 0xff;
 +	for (unsigned i = 0; i < 4; i++) {
 +		if (mask & (1u << i)) {
-+			*(volatile uint32_t *)(banks[i] + 0x20 + id * 0x20) = 1;
++			*x9_dbg_reg(banks[i] + 0x20 + id * 0x20) = 1;
 +		}
 +	}
 +	dsi[0] = 0;
@@ -351,7 +428,7 @@ index d998a92..7759895 100644
 +x9_dbg_rect(int x, int y, int w, int h, uint32_t c)
 +{
 +	for (int r = 0; r < h; r++) {
-+		volatile uint32_t *row = (volatile uint32_t *)(X9DBG_FB + (uint64_t)(y + r) * X9DBG_STRIDE) + x;
++		volatile uint32_t *row = (volatile uint32_t *)(x9_dbg_fb + (uint64_t)(y + r) * X9DBG_STRIDE) + x;
 +		for (int i = 0; i < w; i++) {
 +			row[i] = c;
 +		}
@@ -391,10 +468,10 @@ index d998a92..7759895 100644
 +}
 +#endif /* X9_BOOTDIAG && SWEET */
 diff --git a/osfmk/arm64/sweet_early.h b/osfmk/arm64/sweet_early.h
-index f306ea9..0b9c1ce 100644
+index f306ea9..a626939 100644
 --- a/osfmk/arm64/sweet_early.h
 +++ b/osfmk/arm64/sweet_early.h
-@@ -40,6 +40,18 @@ void sweet_early_mark(unsigned int stage, const char *label);
+@@ -40,6 +40,20 @@ void sweet_early_mark(unsigned int stage, const char *label);
  /* Milestone that reset-on-stage stops at. Lives here so every translation unit
   * that includes this header agrees on the value; a define visible only to
   * sweet_early.c would silently turn every checkpoint in arm_init.c off. */
@@ -406,9 +483,11 @@ index f306ea9..0b9c1ce 100644
 +extern uint64_t x9_dbg_mutex;
 +void x9_dbg_band(unsigned int stage);
 +void x9_dbg_fault(uint64_t elr, uint64_t esr, uint64_t far);
++void x9_dbg_relocate(uint64_t fb_va, uint64_t disp_va);
 +#else
 +#define x9_dbg_band(s) do { } while (0)
 +#define x9_dbg_fault(a, b, c) do { } while (0)
++#define x9_dbg_relocate(a, b) do { } while (0)
 +#endif
  #ifndef SWEET_X9_CHECKPOINT_STAGE
  #define SWEET_X9_CHECKPOINT_STAGE 80
