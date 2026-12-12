@@ -1,0 +1,61 @@
+--- a/IOKitBSDInit.cpp
++++ b/IOKitBSDInit.cpp
+@@ -675,6 +675,11 @@
+ 	return true;
+ }
+
++int sweet_early_is_x9(void);
++int sweet_x9_ufs_rootdev(dev_t *);
++void x9_storage_late_init(void);
++void x9_storage_log_init(void);
++
+ kern_return_t
+ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+     dev_t * root, u_int32_t * oflags )
+@@ -799,6 +804,35 @@
+ //	Now check if we are trying to root on a memory device
+ //
+
++	/* Only a validated X9 ADT may select the PLJ110 extent driver. */
++	if (!strcmp(rdBootVar, "ufsroot0") || !strcmp(rdBootVar, "x9apfs")) {
++		const bool apfs = !strcmp(rdBootVar, "x9apfs");
++		int publish = 0;
++		if (!sweet_early_is_x9()) {
++			panic("IOFindBSDRoot: invalid X9 board");
++		}
++		if (apfs && (!uuidStr || !mediaProperty || strcmp(mediaProperty, "boot-uuid-media") ||
++		    !PE_parse_boot_argn("x9_apfs", &publish, sizeof(publish)) || publish != 1)) {
++			panic("IOFindBSDRoot: X9 APFS requires boot-uuid and x9_apfs=1");
++		}
++		x9_storage_log_init();
++		dev_t device;
++		int error = sweet_x9_ufs_rootdev(&device);
++		if (error) {
++			panic("IOFindBSDRoot: X9 APFS backing UFS unavailable: %d", error);
++		}
++		x9_storage_late_init();
++		if (!apfs) {
++			OSSafeReleaseNULL(matching);
++			service = NULL;
++			*root = device;
++			*oflags = 0;
++			strlcpy(rootName, rdBootVar, rootNameSize);
++			goto iofrootx;
++		}
++		/* Continue via XNU's boot-uuid-media match for the selected volume. */
++	}
++
+ 	if ((rdBootVar[0] == 'm') && (rdBootVar[1] == 'd') && (rdBootVar[3] == 0)) {
+ 		dchar = xchar = rdBootVar[2];                                                   /* Get the actual device */
+ 		if ((xchar >= '0') && (xchar <= '9')) {
+--- a/serial_console.c
++++ b/serial_console.c
+@@ -278,6 +278,8 @@
+ static inline void
+ _cnputs(char *c, int size, bool poll)
+ {
++	extern void sweet_log_append(const char *, int);
++	sweet_log_append(c, size);
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}

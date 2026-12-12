@@ -161,7 +161,7 @@ def main():
     if a.max_image_size < 0 or (a.max_image_size and image_size > a.max_image_size):
         raise ValueError('decompressed Image exceeds configured LK loading region')
     image.write_bytes(boot_bytes)
-    report.update({'kernel_kind': 'loader-test-stub' if a.stub else 'SWEET-XNU-candidate',
+    report.update({'kernel_kind': info['kernel_kind'],
                    'kernel_sha256': info['kernel_sha256'], 'slot': a.slot,
                    'x9_board_isolation_tag': info['x9_board_isolation_tag'],
                    'device_written': False, 'boot_control_prepared': bctl is not None,

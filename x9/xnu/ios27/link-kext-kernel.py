@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Link the prepared DEVELOPMENT objects for the fileset prelink input."""
+"""Link the prepared kernel objects for the fileset prelink input."""
 import os
 from pathlib import Path
 import shlex
@@ -8,8 +8,25 @@ import subprocess
 import sys
 
 out = Path(sys.argv[1]).resolve()
-objects = out / "UniXNU/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
-name = "mach.development.bcm2837"
+variant = sys.argv[2]
+if variant == "development":
+    objects = out / "UniXNU/build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837"
+    directory = out / "kext-kernel"
+elif variant == "release":
+    objects = out / "release-reference/obj/RELEASE_ARM64_BCM2837"
+    directory = out / "kext-kernel-release"
+else:
+    raise SystemExit(f"Unknown kernel variant: {variant}")
+filelist = objects / "link.filelist"
+if len(sys.argv) == 4:
+    label = sys.argv[3]
+    if variant != "release" or not label.isascii() or not label.replace("-", "").isalnum():
+        raise SystemExit("Expected RELEASE and a new board build label")
+    directory = out / ("x9-" + label)
+    subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("board-objects.py")),
+                    str(out), str(directory)], check=True)
+    filelist = directory / "link.filelist"
+name = f"mach.{variant}.bcm2837"
 recipe = objects / (name + ".link")
 flags = shlex.split((recipe / (name + ".linkarguments")).read_text())
 archives = shlex.split((recipe / (name + ".linkarchives")).read_text())
@@ -17,13 +34,13 @@ archives = shlex.split((recipe / (name + ".linkarchives")).read_text())
 flags.remove("-Wl,-rename_segment,__LASTDATA_CONST,__LAST")
 sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
 linker = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--find", "ld"], text=True).strip()
-directory = out / "kext-kernel"
-directory.mkdir(exist_ok=False)
+if len(sys.argv) == 3:
+    directory.mkdir(exist_ok=False)
 temporary = directory / "kernel.macho.part"
 subprocess.run([os.environ["CXX"], "-nostdlib", "-isysroot", sdk, f"-fuse-ld={linker}", *flags,
                 "-Wl,-add_split_seg_info", "-Wl,-kernel", f"-Wl,-alias_list,{objects}/all-alias.exp",
                 f"-Wl,-sectcreate,__LINKINFO,__symbolsets,{objects}/symbolsets.plist",
-                "-Wl,-segprot,__LINKINFO,r--,r--", "-filelist", "link.filelist",
+                "-Wl,-segprot,__LINKINFO,r--,r--", "-filelist", str(filelist),
                 "lastkerneldataconst.o", "lastkernelconstructor.o", "nonlto.o", "version.o",
                 "-o", str(temporary), *archives], cwd=objects, check=True)
 with temporary.open("rb") as stream:

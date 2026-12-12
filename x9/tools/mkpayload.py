@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Pack plain arm64 SWEET XNU using the existing SWEETXNU v1 format."""
+"""Pack arm64 SWEET XNU or an X9 arm64e fileset using the existing SWEETXNU v1 format."""
 import argparse
 import hashlib
+import struct
 import json
 from pathlib import Path
 import sys
@@ -23,20 +24,30 @@ def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdi
         raise ValueError('not an X9 loader stub' if loader_stub else
                          'kernel lacks X9 board isolation: rebuild SWEET with patch 0186')
     macho = payload.parse_macho(data)
-    if macho['cputype'] != 0x100000c or macho['cpusub'] != 0:
+    fileset = struct.unpack_from('<I', data, 12)[0] == 12
+    if fileset:
+        if loader_stub or ramdisk or sparse_ramdisk:
+            raise ValueError('X9 filesets require native storage')
+        from x9_fileset import validate_collection
+        validate_collection(Path(kernel), data, macho)
+    elif macho['cputype'] != 0x100000c or macho['cpusub'] != 0:
         raise ValueError('use a plain arm64 SWEET kernel, not arm64e/PAC')
     if macho['entry'] is None:
         raise ValueError('kernel has no LC_UNIXTHREAD entry')
     if sparse_ramdisk and not ramdisk:
         raise ValueError('sparse RAMDisk transport requires a root image')
     blob, info = payload.build(str(kernel), str(adt), cmdline,
-                               str(ramdisk) if ramdisk and not sparse_ramdisk else None)
+                               str(ramdisk) if ramdisk and not sparse_ramdisk else None,
+                               fileset_data=data if fileset else None)
     if sparse_ramdisk:
         from sparse_ramdisk import append_ramdisk
         blob, rd_info = append_ramdisk(blob, Path(ramdisk).read_bytes(), payload.add_ramdisk_to_adt)
         info.update(rd_info)
     info['kernel_sha256'] = hashlib.sha256(data).hexdigest()
     info['kernel_kind'] = 'loader-test-stub' if loader_stub else 'SWEET-XNU-candidate'
+    if fileset:
+        info.update(kernel_kind='X9-arm64e-fileset-experimental', fixup_owner='XNU',
+                    runtime_qualified=False)
     info['x9_board_isolation_tag'] = not loader_stub
     info['payload_sha256'] = hashlib.sha256(blob).hexdigest()
     return blob, info

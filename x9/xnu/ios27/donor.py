@@ -20,7 +20,8 @@ PRELINK_REV = "34c80648e10bb08c13c44502e165fab37342049f"
 CACHE_SHA = "fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95"
 COMPONENTS = ("KernelCache", "DeviceTree", "StaticTrustCache", "Cryptex1,SystemTrustCache")
 STORAGE_ROOT = "com.apple.iokit.IOStorageFamily"
-ROOTS = ("com.apple.filesystems.apfs", STORAGE_ROOT, "com.apple.kec.corecrypto")
+CRYPTO_ROOT = "com.apple.kec.corecrypto"
+ROOTS = ("com.apple.filesystems.apfs", STORAGE_ROOT, CRYPTO_ROOT)
 
 sys.path.insert(0, str(ROOT / "tools"))
 from adt import der
@@ -91,7 +92,7 @@ def describe(directory, prelink):
     if revision != PRELINK_REV:
         raise ValueError(f"Expected XnuPrelink {PRELINK_REV}")
     if subprocess.check_output(["git", "-C", str(prelink), "status", "--porcelain",
-                                "--untracked-files=no"]):
+                                "--untracked-files=normal"]):
         raise ValueError("Expected an unmodified XnuPrelink checkout")
     sys.path.insert(0, str(prelink))
     from kc_image import Image
@@ -133,11 +134,13 @@ def install(prelink):
         return report
 
 
-def prelink_kernel(prelink, native, reference, name, storage_only):
+def prelink_kernel(prelink, native, reference, name, storage_only, secondary=None):
     describe(INPUT, prelink)
     from kc_image import Image
 
-    for image in (native, reference):
+    for image in (native, reference, secondary):
+        if image is None:
+            continue
         with image.open("rb") as stream:
             magic, cpu, subtype, kind = struct.unpack("<4I", stream.read(16))
         if (magic, cpu, subtype & 0xff, kind) != (0xFEEDFACF, 0x100000C, 2, 2):
@@ -146,17 +149,37 @@ def prelink_kernel(prelink, native, reference, name, storage_only):
         if not executable.symbols():
             raise ValueError(f"Expected kernel symbols: {image}")
         if image == native and any(executable.command(cmd) is None for cmd in (0x1E, 0x80000034)):
-            raise ValueError("Build the DEVELOPMENT prelink input with kext-kernel")
+            raise ValueError("Build the chained prelink input with kext-kernel or kext-kernel-release")
     if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", name):
         raise ValueError("Choose a simple x9/out candidate name")
     directory = ROOT / "x9/out" / name
     directory.mkdir(exist_ok=False)
     output = directory / "kernel.macho"
-    command = [sys.executable, "-E", str(prelink / "emit_prelink.py"),
+    emitter = directory / "prelink-tool"
+    shutil.copytree(prelink, emitter, ignore=shutil.ignore_patterns(".git", "__pycache__"))
+    reviewed = Path(__file__).with_name("fileset-D93AP-24A446-symbols.json")
+    shutil.copyfile(reviewed, emitter / "fixtures" / reviewed.name)
+    patch = Path(__file__).with_name("xnuprelink-stock-post.patch")
+    subprocess.run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch)],
+                   cwd=emitter, check=True)
+    shutil.copyfile(Path(__file__).with_name("compact_fileset.py"), emitter / "compact_fileset.py")
+    segmented = emitter / "fileset_segmented.py"
+    text = segmented.read_text()
+    marker = "    def place_kernel(self):\n"
+    if text.count(marker) != 1:
+        raise ValueError("Unknown segmented emitter")
+    segmented.write_text(text.replace(marker, marker +
+        "        from compact_fileset import clear_replaced_pages\n        clear_replaced_pages(self)\n"))
+    command = [sys.executable, "-E", str(emitter / "emit_prelink.py"),
                "--kernel", str(native), "--prelinked", str(INPUT / "kernelcache.macho"),
                "--fileset-reference", str(reference), "--slide", "0",
                "--output", str(output)]
-    roots = (STORAGE_ROOT,) if storage_only else ROOTS
+    if secondary is not None:
+        patch = Path(__file__).with_name("xnuprelink-secondary.patch")
+        subprocess.run(["patch", "-f", "-F", "0", "-p1", "-i", str(patch)],
+                       cwd=emitter, check=True)
+        command.extend(("--secondary-reference", str(secondary)))
+    roots = (STORAGE_ROOT, CRYPTO_ROOT) if storage_only else ROOTS
     for root in roots:
         command.extend(("--root", root))
     subprocess.run(command, check=True)
@@ -171,13 +194,14 @@ def main():
     builder = commands.choices["prelink"]
     builder.add_argument("--kernel", required=True, type=Path)
     builder.add_argument("--reference", required=True, type=Path)
+    builder.add_argument("--secondary-reference", type=Path)
     builder.add_argument("--name", required=True)
-    builder.add_argument("--storage-only", action="store_true", help="Probe the IOStorageFamily closure")
+    builder.add_argument("--storage-only", action="store_true", help="Probe the IOStorageFamily and stock corecrypto closure")
     args = parser.parse_args()
     prelink = args.prelink.resolve()
     try:
         if args.action == "prelink":
-            prelink_kernel(prelink, args.kernel, args.reference, args.name, args.storage_only)
+            prelink_kernel(prelink, args.kernel, args.reference, args.name, args.storage_only, args.secondary_reference)
             return
         report = install(prelink) if args.action == "import" else describe(INPUT, prelink)
     except (OSError, ValueError, KeyError, IndexError, struct.error, subprocess.CalledProcessError) as error:

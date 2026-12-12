@@ -11,6 +11,7 @@ x9/xnu/build-xnu.sh ios27 ios27-xnu-reference-r1 prepare
 x9/xnu/build-xnu.sh ios27 ios27-xnu-reference-r1 build
 x9/xnu/build-xnu.sh ios27 ios27-xnu-reference-r1 reference
 x9/xnu/build-xnu.sh ios27 ios27-xnu-reference-r1 kext-kernel
+x9/xnu/build-xnu.sh ios27 ios27-xnu-reference-r1 kext-kernel-release
 ```
 
 每次准备使用新的 `x9/out` 名称。脚本固定 UniXNU 和 Apple XNU 修订，在工作目录应用 [补丁顺序](unixnu.series) 及 X9 的 16 KiB 配置。源码之外需要 Xcode 的 iPhoneOS SDK、Apple linker、可处理 `-mach_msg2` 的 MIG、Clang 和 LLVM 22 libclang。当前主机构建使用 Xcode 15 SDK 和链接器、Command Line Tools 的 Clang/MIG，并从固定 iig-port 源码构建 IIG。IIG 版本变化后应使用新输出目录，保留之前的构建记录。RELEASE 参考有独立的对象目录，可通过 `X9_IOS27_REFERENCE_LTO=1` 显式选择 LTO。
@@ -29,7 +30,7 @@ python3.13 -I x9/xnu/ios27/donor.py check --prelink x9/out/ios27-prelink-tool
 
 导入器按 D93AP 的 Customer Erase Install identity 从 Apple CDN 按 ZIP 范围下载 BuildManifest、KernelCache、DeviceTree、StaticTrustCache 和 SystemTrustCache。核对 BuildManifest SHA-384，解压后检查 pinned arm64e fileset 的 SHA-256。输入收在 `.local/apple/ios27-24A446/`。KEXT 迁移首批选择 APFS、IOStorageFamily、corecrypto。依赖闭包直接从手机 fileset 读取；目前是 20 项，包含 7 个 KPI 元数据项。iPad 映射用于研究匹配方法，手机映射以原厂文件和新内核的实际内容生成。
 
-`donor.py prelink --prelink TOOL --kernel NATIVE --reference RELEASE --name NAME` 将严格匹配交给固定的 XnuPrelink。输入需要 `kext-kernel/kernel.macho`（含 split-segment relocations 和 authenticated fixups）及 `reference` 生成的带符号 RELEASE 内核。 `--storage-only` 先验证 IOStorageFamily 的最小闭包；输出目录中的 map 与报告记录失败。存在未解析引用时工具保留报告，退出失败。随后仍需验证 authenticated fixups、16 KiB 映射及 X9 载入约定，才能制作设备镜像。
+`donor.py prelink --prelink TOOL --kernel NATIVE --reference RELEASE --name NAME` 将严格匹配交给固定的 XnuPrelink。输入需要 `kext-kernel/kernel.macho`（含 split-segment relocations 和 authenticated fixups）及 `reference` 生成的带符号 RELEASE 内核。 `--storage-only` 检查 IOStorageFamily 与原厂 corecrypto 的依赖闭包；输出目录中的 map 与报告记录失败。存在未解析引用时工具保留报告，退出失败。随后仍需验证 authenticated fixups、16 KiB 映射及 X9 载入约定，才能制作设备镜像。
 
 ## 首轮主机结果
 
@@ -37,3 +38,34 @@ DEVELOPMENT、用于匹配的 RELEASE 和独立的 KEXT 输入内核均已链接
 
 - 完整 APFS/存储/crypto 闭包完成静态配对（9,753 个函数、1,193 个数据），在布局阶段失败。新内核的 `__DATA_CONST` 超过 donor fileset 前部空间，碰到 AppleARMPlatform 的只读常量。该映射需要按 PLJ110 的 16 KiB 内核重新布局。
 - IOStorageFamily 最小闭包在带 chained fixups 的输入上通过前面的布局及重定位步骤，随后在 corecrypto 所需的内核 HMAC 字段检查停止。加回 corecrypto KEXT 仍遇到同一检查。需要核对启动内核的预期校验字段及生成顺序，保持校验有效。
+
+### RELEASE 配对
+
+先用默认的 `reference` 生成非 LTO 对象，再用 `kext-kernel-release` 生成 `kext-kernel-release/kernel.macho`。设置 `X9_IOS27_REFERENCE_LTO=1` 运行 `reference` 会另写 `release-reference-lto`，其中带符号的内核仅供匹配。比较两轮时固定原厂输入、native 和根组件，每轮用新名称。报告 `kernel.json` 的 `missing` 按组件和目标地址记录引用次数，同一地址可跨组件重复。
+
+预链接在新输出目录复制固定版本工具并应用 `xnuprelink-stock-post.patch`。当 native 缺少完整性字段时，补丁要求原厂内核也无该字段、native 无源版 bootstrap 符号且报告已记录原厂 corecrypto 的组件 HMAC。该路径仍需在设备上确认 POST。
+
+可选 `--secondary-reference FILE` 使用非 LTO 符号内核补充 LTO 主参考。只补空缺且目标未被占用的函数，要求引用字符串集合一致、已配对调用均能对应且至少有一项字符串或调用证据。映射记录两份参考的摘要。补配结果仍属静态推断。
+
+### 保留 KEXT 使用的导出
+
+当生产导出表含有当前源码缺失的定义时，直接省略导出表会让 LTO 链接裁掉仅由外部组件使用的函数。完成 LTO reference 后运行以下命令，第二个参数使用新目录。
+
+```sh
+d=x9/out/ios27-xnu-kext-r1
+python3.13 -I x9/xnu/ios27/link-references.py "$d" "$d/references-r1"
+```
+
+工具先保留全部函数生成 `full.macho`，再取该图像全局定义与 `all-kpi.exp` 的交集生成 `kpi.macho`。预链接主参考选后者。目录中 `available.exp` 和 `omitted.exp` 记录取舍。这两个文件只控制命名参考的链接，缺失的接口仍须在实际内核中解决。
+
+### 24A446 的五个新增接口
+
+`prepare` 用 `port-kpi.py` 从固定 UniXNU 的 macOS 27.3 补丁中选择 IOService IIG、OSObject 注解、IOUserServer 和 Image4 v2 接口。D93AP 调用记录见 `fileset-D93AP-24A446-symbols.json`。DriverKit 生成的 `IOService_CallPlatformFunction_ID` 应为 `0xbf66f4287c60ef85`。它与已有小写开头的两个 C++ 重载具有不同的调用约定。
+
+此配置没有用户平台函数处理器，调用返回 unsupported。四个 Image4 v2 接口缺少对应的监控器，返回失败，策略加载还会拒绝无效输入。预链接只能验证符号绑定，不能据此认定策略加载、nonce 操作或平台功能可用。
+
+### X9 设备候选
+
+`link-kext-kernel.py OUT release LABEL` 用 `board-objects.py` 把 X9 存储、供电、日志和根选择对象加入 RELEASE 链接，输出 `OUT/x9-LABEL/kernel.macho`。预链接在放置 native 前调用 `compact_fileset.py`，清零只属于被替换组件的整页，使 lz4 后的 boot.img 低于 20 MiB 上限。`mkpayload.py` 识别 arm64e fileset 时不改写 chained fixups，交由 XNU 处理。完整日志缓冲须在 VM 可用后分配，避免 `__DATA` 超出原厂前部空间。
+
+首次构建先执行 `build`，由固定的准备脚本恢复 TrustCache 头文件和 Firehose 等 SDK 输入，再运行 `reference`。直接调用 reference 需要上述文件已就绪。

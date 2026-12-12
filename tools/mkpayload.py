@@ -140,10 +140,17 @@ def adt_dram(adt_blob):
             struct.unpack('<Q', chosen.prop('dram-size'))[0])
 
 
-def build(kernel_path, adt_path, cmdline, ramdisk_path=None):
-    buf = bytearray(open(kernel_path, 'rb').read())
+def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=None):
+    buf = bytearray(open(kernel_path, 'rb').read()) if fileset_data is None else fileset_data
     m = parse_macho(buf)
-    nfix = apply_chained_fixups(buf, m)
+    # XNU arm_slide_rebase_and_sign_image consumes the collection chains itself.
+    # Rewriting them as plain arm64 pointers here would destroy authentication data.
+    if fileset_data is not None:
+        if struct.unpack_from('<I', buf, 12)[0] != 12 or m['cpusub'] != 2 or not m['fixups']:
+            raise ValueError('Expected a validated arm64e fileset')
+        nfix = 0
+    else:
+        nfix = apply_chained_fixups(buf, m)
     segs = [s for s in m['segs'] if s['vmsize']]
     text = m['segs'][0]
     assert text['name'] == '__TEXT' and text['fileoff'] == 0

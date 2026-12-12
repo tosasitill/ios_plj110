@@ -3,8 +3,8 @@
 set -euo pipefail
 profile=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$profile/../../.." && pwd)
-if [[ $# != 2 || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ || ( "$2" != prepare && "$2" != build && "$2" != reference && "$2" != kext-kernel ) ]]; then
-    echo "usage: x9/xnu/build-xnu.sh ios27 NAME {prepare|build|reference|kext-kernel}" >&2
+if [[ $# != 2 || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ || ( "$2" != prepare && "$2" != build && "$2" != reference && "$2" != kext-kernel && "$2" != kext-kernel-release ) ]]; then
+    echo "usage: x9/xnu/build-xnu.sh ios27 NAME {prepare|build|reference|kext-kernel|kext-kernel-release}" >&2
     exit 2
 fi
 out="$root/x9/out/$1"
@@ -57,9 +57,10 @@ export XNU_BOOTSTRAP=1 XNU_CRYPTO_BOOTSTRAP=prelinked XNU_KERNEL_CHAINED_FIXUPS=
 clt=/Library/Developer/CommandLineTools/usr
 export CC="${CC:-$clt/bin/clang}" CXX="${CXX:-$clt/bin/clang++}"
 export MIG="${MIG:-$clt/bin/mig}" MIGCOM="${MIGCOM:-$clt/libexec/migcom}"
-if [[ "$2" == kext-kernel ]]; then
-    exec python3 -I "$profile/link-kext-kernel.py" "$out"
-fi
+case "$2" in
+    kext-kernel) exec python3 -I "$profile/link-kext-kernel.py" "$out" development ;;
+    kext-kernel-release) exec python3 -I "$profile/link-kext-kernel.py" "$out" release ;;
+esac
 if [[ -z "${IIG:-}" ]]; then
     iig_commit=ea6d147d668ca15d490da638012243fcd705f30d
     llvm="${X9_LLVM22:-/opt/homebrew/opt/llvm@22}"
