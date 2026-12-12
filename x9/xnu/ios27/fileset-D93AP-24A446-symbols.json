@@ -353,6 +353,20 @@
       "evidence": "Generated IOService_CallPlatformFunction_ID 0xbf66f4287c60ef85 matches request and reply. AppleARMPlatform passes name, wait flag, input and output dictionaries and a null dispatch override.",
       "original_size": 480,
       "original_sha256": "3f21607e62db53e169f450e71e5709d99c453f12a5b7660017fe5b0217d36d94"
+    },
+    {
+      "original": "0xfffffff00abdd4f0",
+      "native_symbol": "_lck_rw_gate_try_close",
+      "evidence": "RW gate tag check at x1+16 (gate is the second argument) and current thread load; 308-byte try variant, same shape as the reviewed lck_mtx_gate_try_close. Reference-order matching bound it to the static gate_try_close(gate), whose gate is x0.",
+      "original_size": 308,
+      "original_sha256": "1c58b0f0832311999d71fa2cbfbad06d080e17f9c14e8886229364bd3d1391dd"
+    },
+    {
+      "original": "0xfffffff00abdd624",
+      "native_symbol": "_lck_rw_gate_close",
+      "evidence": "RW gate tag check at x1+16 (gate is the second argument), 284-byte close variant following try_close, same shape as the reviewed lck_mtx_gate_close. Reference-order matching bound it to the static gate_close(gate); APFS then passed its lck_rw_t as the gate (r13 panic: Trying to close a gate already closed).",
+      "original_size": 284,
+      "original_sha256": "edd42dc9e8b9a5704d450fcca9208afba91ebdb2c473b2eadbde9f00cbeb0e92"
     }
   ],
   "data": [
