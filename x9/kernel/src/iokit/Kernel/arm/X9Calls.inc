@@ -1139,7 +1139,8 @@ static void x9c_poll(){
   * (Android RSP shape); ANSWER is never sent. The MD owner has already
   * reduced every complete4901 under its lock. Number buffers are erased
   * immediately; CMD identity tokens remain in MD owner. */
- uint8_t frame[X9_MIPC_FRAME_MAX];uint32_t n,token,sequence;
+ // Bridge owner only. Not on the 16 KiB kernel stack: x9q_poll + this frame left under 1 KiB for an IRQ context.
+ static uint8_t frame[X9_MIPC_FRAME_MAX];uint32_t n,token,sequence;
  for(unsigned i=0;i<8;i++){
   int rc=x9_md_mipc_call_event_ordered(frame,sizeof(frame),&n,&token,&sequence);
   if(rc!=1)break;

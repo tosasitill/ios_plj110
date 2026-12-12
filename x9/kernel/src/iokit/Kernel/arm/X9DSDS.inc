@@ -127,7 +127,7 @@ static void x9ds_poll(){
  x9ds_expire(x9q_ms()); // ready1 first observed after deadline is still late
  if(x9ds_op.used){
   if(x9ds_op.token){
-   uint8_t response[X9_MIPC_FRAME_MAX];unsigned n=0,result=2;
+   static uint8_t response[X9_MIPC_FRAME_MAX];unsigned n=0,result=2; // owner only; inlined into x9q_poll
    x9ds_expire(x9q_ms()); // latch before consuming the original token
    int done=x9_md_mipc_take(x9ds_op.token,response,sizeof(response),&n);
    if(done==1){
