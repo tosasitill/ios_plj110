@@ -1,0 +1,128 @@
+--- a/bsd/dev/sweet_x9_ufs.c	2026-12-12 23:30:35
++++ b/bsd/dev/sweet_x9_ufs.c	2026-12-12 23:30:35
+@@ -437,13 +437,15 @@
+  if(!memcmp(header_data+32,"NXSB",4)) {
+   /* 2026-12-12: iOS 27 24A446 root is the stock APFS container (one System
+    * volume) in its own pinned file. Identity = first half of the container
+-   * UUID (nx_superblock+0x48); the container size is fixed and must equal
+-   * the window exactly. Mounted via rd=x9apfs + boot-uuid on window 0. */
++   * UUID (nx_superblock+0x48). Mounted via rd=x9apfs + boot-uuid on window 0.
++   * A mutable root may carry an appended extension file, so the container can
++   * be smaller than the window until sweet_x9_apfs_grow_root runs. */
+   uint32_t nx_block;uint64_t nx_blocks;
+   memcpy(&nx_block,header_data+36,4);memcpy(&nx_blocks,header_data+40,8);
+-  if(memcmp(header_data+0x48,xu.volume_uuid,8)||!nx_block||(uint64_t)nx_block*nx_blocks!=xu.bytes)return EINVAL;
++  if(memcmp(header_data+0x48,xu.volume_uuid,8)||!nx_block||nx_blocks>xu.bytes/nx_block||
++     (!xu.mutable&&(uint64_t)nx_block*nx_blocks!=xu.bytes))return EINVAL;
+   xu.apfs=true;
+-  printf("X9 UFS NATIVE ROOT: APFS container %llu MiB (block %u)\n",xu.bytes>>20,nx_block);
++  printf("X9 UFS NATIVE ROOT: APFS container %llu MiB on a %llu MiB device (block %u)\n",((uint64_t)nx_block*nx_blocks)>>20,xu.bytes>>20,nx_block);
+  } else {
+  if(memcmp(header_data+1128,xu.volume_uuid,8))return EINVAL;
+  uint32_t block=(uint32_t)header_data[1064]<<24|(uint32_t)header_data[1065]<<16|(uint32_t)header_data[1066]<<8|header_data[1067];
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10835,7 +10835,22 @@
+ 	  if(!update_error)external_error=sweet_x9_render_external_ready(); }
+ 	 if(external_error)printf("X9 RENDER EXTERNAL: not armed errno=%d\n",external_error);
+ 	}
+-	if(sweet_x9_arg("x9_rootgrow",1)==1){
++	if(sweet_x9_arg("x9_rootgrow",1)==1&&sweet_x9_apfs_root()){
++	 extern int sweet_x9_apfs_grow_root(uint64_t *,uint32_t *);
++	 extern int sweet_x9_root_rw_state[3];
++	 uint64_t device_bytes=0;uint32_t status=0;vnode_t root=vfs_rootvnode();
++	 if(root!=NULLVP&&!sweet_x9_root_rw_state[1]){
++	  struct vfsstatfs *st=vfs_statfs(vnode_mount(root));
++	  vfs_update_vfsstat(vnode_mount(root),vfs_context_kernel(),VFS_KERNEL_EVENT);
++	  uint64_t blocks=st->f_blocks,avail=st->f_bavail;
++	  int grow_error=sweet_x9_apfs_grow_root(&device_bytes,&status);
++	  vfs_update_vfsstat(vnode_mount(root),vfs_context_kernel(),VFS_KERNEL_EVENT);
++	  printf("X9 ROOTGROW: APFS device %llu MiB errno=%d status=0x%x; container %llu -> %llu MiB, available %llu -> %llu MiB\n",
++	      device_bytes>>20,grow_error,status,(blocks*st->f_bsize)>>20,(st->f_blocks*st->f_bsize)>>20,
++	      (avail*st->f_bsize)>>20,(st->f_bavail*st->f_bsize)>>20);
++	 }else printf("X9 ROOTGROW: APFS root not writable; container not grown\n");
++	 if(root!=NULLVP)vnode_put(root);
++	}else if(sweet_x9_arg("x9_rootgrow",1)==1){
+ 	 /* 2026-11-10: grow the root HFS into the manifest's extension file. Default
+ 	  * on (boot-args are capped at 607 B): no-op unless the device is larger than
+ 	  * the HFS; x9_rootgrow=0 disables. hfs_extendfs = HFSIOC_RESIZE_VOLUME path. */
+--- a/iokit/Kernel/arm/SweetX9Storage.cpp	2026-12-12 23:30:35
++++ b/iokit/Kernel/arm/SweetX9Storage.cpp	2026-12-12 23:30:35
+@@ -128,6 +128,7 @@
+ };
+ #include <IOKit/IOLib.h>
+ #include <libkern/c++/OSKext.h>
++#include <IOKit/IOUserClient.h>
+ #include <sys/errno.h>
+ 
+ extern "C" {
+@@ -771,4 +772,69 @@
+ 	}
+ 	media->release();
+ 	return error;
++}
++
++/* 2026-12-12: grow the root APFS container to its device with the original
++ * 24A446 driver. AppleAPFSUserClient method 2 (containerResize) takes a byte
++ * count and returns {u32 error; u64 minimum}; nx_resize returns 0 at once when
++ * the block count is unchanged, rolls back on failure, and checks no
++ * entitlement. Only the container above window 0 is touched. */
++extern "C" int sweet_x9_apfs_grow_root(uint64_t *bytes, uint32_t *status);
++extern "C" int
++sweet_x9_apfs_grow_root(uint64_t *bytes, uint32_t *status)
++{
++	int writable = 0;
++	*bytes = 0;
++	*status = 0;
++	if (sweet_x9_media_info(0, bytes, &writable) != 0 || !writable || !x9_storage_devices[0]) {
++		return EROFS;
++	}
++	OSDictionary *matching = IOService::serviceMatching("AppleAPFSContainer");
++	if (!matching) {
++		return ENOMEM;
++	}
++	OSIterator *iter = IOService::getMatchingServices(matching);
++	matching->release();
++	if (!iter) {
++		return ENOENT;
++	}
++	IOService *container = NULL;
++	while (OSObject *object = iter->getNextObject()) {
++		IOService *service = OSDynamicCast(IOService, object);
++		for (IOService *p = service; p; p = p->getProvider()) {
++			if (p == (IOService *)x9_storage_devices[0]) {
++				container = service;
++				break;
++			}
++		}
++		if (container) {
++			container->retain();
++			break;
++		}
++	}
++	iter->release();
++	if (!container) {
++		return ENOENT;
++	}
++	IOUserClient *client = NULL;
++	IOReturn result = container->newUserClient(kernel_task, kernel_task, 0, NULL, &client);
++	if (result == kIOReturnSuccess && client) {
++		uint64_t size = *bytes;
++		struct { uint32_t error, pad; uint64_t minimum; } reply = {};
++		IOExternalMethodArguments args = {};
++		args.version = kIOExternalMethodArgumentsCurrentVersion;
++		args.selector = 2;
++		args.structureInput = &size;
++		args.structureInputSize = sizeof(size);
++		args.structureOutput = &reply;
++		args.structureOutputSize = sizeof(reply);
++		result = client->externalMethod(2, &args);
++		*status = result == kIOReturnSuccess ? reply.error : (uint32_t)result;
++		client->clientClose();
++		client->release();
++	} else {
++		*status = (uint32_t)result;
++	}
++	container->release();
++	return *status ? EIO : 0;
+ }
