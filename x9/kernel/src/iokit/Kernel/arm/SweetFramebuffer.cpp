@@ -34,6 +34,7 @@
  * the GUI by default: boot-arg sweetfb_noconsole=1 stops drawing it from
  * the first swap on (it still reaches the persistent log; panics draw).
  */
+#include <libkern/version.h>
 #include "SweetSurface.h"
 #include "SweetBoard.h"
 #include "X9Desktop.h"
@@ -934,6 +935,35 @@ AppleCLCD::start(IOService *provider)
 			} else {
 				bl->publishLevel(fBlLevel, 0, 0x7ff);
 			}
+#if VERSION_MAJOR >= 24
+			/*
+			 * iOS 27 (CoreBrightness 24A446, CBBacklightNode
+			 * getBacklightCalibrationParser: at 0x22aab21a4) reads
+			 * backlight-calibration-parameters {lMax,lMid,lMin}{Product,Panel}
+			 * as 16.16 nits. Without it the Display init falls back to defaults
+			 * and then indexes a curve table that is still NULL: backboardd
+			 * SIGSEGV at 0x22aac75a4 every start (r34). Values mirror that
+			 * fallback with max raised to the panel's SWEET_FB_MAX_NITS.
+			 */
+			{
+				static const struct { const char *key; uint32_t nits; } cal[] = {
+					{ "lMaxProduct", SWEET_FB_MAX_NITS }, { "lMidProduct", 140 }, { "lMinProduct", 5 },
+					{ "lMaxPanel", SWEET_FB_MAX_NITS },   { "lMidPanel", 140 },   { "lMinPanel", 5 },
+				};
+				OSDictionary *d = OSDictionary::withCapacity(6);
+				for (unsigned i = 0; d != NULL && i < sizeof(cal) / sizeof(cal[0]); i++) {
+					OSNumber *n = OSNumber::withNumber((unsigned long long)cal[i].nits << 16, 32);
+					if (n != NULL) {
+						d->setObject(cal[i].key, n);
+						n->release();
+					}
+				}
+				if (d != NULL) {
+					bl->setProperty("backlight-calibration-parameters", d);
+					d->release();
+				}
+			}
+#endif
 			if (bl->attach(this)) {
 				bl->registerService();
 				IOLog("SWEET FB: AppleARMBacklight published\n");
