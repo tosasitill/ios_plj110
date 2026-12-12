@@ -31,10 +31,13 @@
 
 ## 设备与根盘安全
 
-- 设备不支持临时 `fastboot boot`。不要自行 flash、reboot、reset、写 root/mailbox、
-  改分区或探测 live sysfs；只有用户对 exact action 明确授权后才执行。
+- PLJ110 不支持临时 `fastboot boot`。按根目录 AGENTS.md，用户已长期授权候选实测全流程。
+  除非限定离线或只构建，编译后直接进入 bootloader，核对唯一目标、非 userspace、
+  b 槽和 64 MiB boot_b，启动唯一新日志，刷本轮候选，成功后重启采集并回到 fastboot。
+  任一步失败即停。用户要求回 Android 时直接按根目录流程恢复，无需重复确认。
+  reset、写 root/mailbox、探测 live sysfs 及流程外破坏性操作仍需逐项明确授权。
 - 授权写入只针对 `boot_b`。不得改 GPT、bootloader、recovery、modem、persist、备份或
-  pinned root extents 之外的 userdata。每个破坏性步骤单独确认，保留 Android 与分区备份。
+  pinned root extents 之外的 userdata。保留 Android 与分区备份。
 - iOS 根盘是现有 `userdata` 内 pinned/immutable extent 上的 **32 GiB HFSX**（16 GiB base +
   16 GiB extension），由原生 `ufsroot0` 挂载。块表/SHA-256/序列号在私有
   `root-manifest.json`，不入 Git。root/mailbox 操作必须跑 preflight，不能把 Android 路径

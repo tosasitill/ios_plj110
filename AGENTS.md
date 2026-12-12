@@ -52,13 +52,17 @@
 
 ## Device safety
 
-- Do not flash, reboot, reset, write root/mailbox, mutate partitions or probe live
-  sysfs without explicit authorization for that exact action. Device writes are
-  never inferred from a build, an earlier authorization or a general goal.
+- The user grants standing authorization for the full PLJ110 candidate test
+  cycle. Unless limited to offline or build-only work, build the candidate,
+  enter bootloader from verified Android or iOS, verify one matching device,
+  bootloader fastboot, slot b and 64 MiB boot_b, start a fresh logger, flash
+  the current candidate to boot_b, reboot on success, collect logs and return
+  to verified fastboot without asking again. Stop on a failed check or command.
+  Reset, root/mailbox writes, live sysfs probes and other destructive actions
+  outside this cycle require separate explicit authorization.
 - This device does not support temporary `fastboot boot`. Authorized bring-up writes
   only `boot_b`. Do not change GPT, bootloaders, recovery, modem, persist,
-  userdata outside the pinned iOS extents, or backups. Confirm every destructive
-  step separately.
+  userdata outside the pinned iOS extents, or backups.
 - The 32 GiB HFSX iOS root occupies pinned/immutable extents inside existing
   `userdata`. Root/mailbox operations require preflight and the private extent
   manifest; never treat an Android path as a writable HFS mount.
@@ -74,8 +78,8 @@
   `b`. Do not auto-retry a failed reboot or run `set_active`.
 - To return to Android on this phone, use the user-designated host restore image
   `/Users/tosasitill/boot.img` (64 MiB), not an iOS candidate. This file is only
-  a device restore input, not a build dependency. After explicit authorization
-  to flash that image and reboot, verify the device and partition size, run
+  a device restore input, not a build dependency. A request to return to Android
+  authorizes this flash and reboot. Verify the device and partition size, run
   `fastboot -s "$id" flash boot_b /Users/tosasitill/boot.img`, and only after
   success automatically run `fastboot -s "$id" reboot`. Check Android boot
   with the unique adb device, PLJ110, `ro.boot.slot_suffix=_b`, and
@@ -87,8 +91,7 @@
   to finish collecting and preserve the test log, then enter bootloader
   fastboot and leave the phone there awaiting instructions. Use the helper
   and verification above. A helper failure ends automatic reboot attempts.
-  Record the result in `NOTES.md` and see §3.5 for the workflow. Flashing,
-  root/mailbox writes and booting another image require separate authorization.
+  Record the result in `NOTES.md` and see §3.5 for the workflow.
 
 ## Research and documentation
 
