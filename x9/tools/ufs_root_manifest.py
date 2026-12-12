@@ -213,8 +213,16 @@ def add_native_adt(tree,manifest):
         apfs=data['apfs_policy']
         props += [('x9-ufs-apfs-bytes',struct.pack('<Q',apfs['bytes'])),
                   ('x9-ufs-apfs-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in apfs['extents']))]
+    apfs=data.get('apfs_policy') or {}
+    if apfs.get('readonly'):
+        props.append(('x9-ufs-apfs-readonly',struct.pack('<I',1)))
+    if apfs.get('role')=='cryptex-os':
+        # 2026-12-12 iOS 27: the kernel mounts this volume before PID 1.
+        props += [('x9-cryptex-os-uuid',apfs['cryptex_volume_uuid'].upper().encode()+b'\0'),
+                  ('x9-cryptex-os-path',apfs['mount_point'].encode()+b'\0')]
     for name,value in props:chosen.props.append((name,0,value))
-    if data.get('apfs_policy'):
+    # The 20H392 Data-volume fstab does not apply to the 24A446 APFS root.
+    if data.get('apfs_policy') and not data.get('root_apfs'):
         # 20H392 /sbin/mount -P queries getfsent() -> sysctl
         # vfs.generic.apfs.edt_fstab -> apfs.kext DT_get_fstab_entries on
         # IODeviceTree:/filesystems/fstab. DT_get_fstab_entries requires

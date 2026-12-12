@@ -59,6 +59,17 @@ static int native_root_verify(unsigned lun,const struct x9u_partition *part)
   * and journal state. Their original full digest was verified at provisioning;
   * keep exact UUID/geometry/map guards, not an immutable-header expectation. */
  if(!X9_ROOT_MUTABLE)for(unsigned i=0;i<32;i++)if(digest[i]!=x9_root_header_sha256[i])return X9U_CRC;
+ if(native_header[32]=='N'&&native_header[33]=='X'&&native_header[34]=='S'&&native_header[35]=='B'){
+  /* 2026-12-12 iOS 27: stock APFS container root. Identity = first half of
+   * the container UUID (+0x48); its fixed size must equal the window. */
+  for(unsigned i=0;i<8;i++)if(native_header[0x48+i]!=x9_root_volume_uuid[i])return X9U_GEOMETRY;
+  uint64_t nx_block=0,nx_blocks=0;
+  for(unsigned i=0;i<4;i++)nx_block|=(uint64_t)native_header[36+i]<<(8*i);
+  for(unsigned i=0;i<8;i++)nx_blocks|=(uint64_t)native_header[40+i]<<(8*i);
+  if(!nx_block||nx_block*nx_blocks!=X9_ROOT_BYTES)return X9U_GEOMETRY;
+  plog_str("UFS NATIVE ROOT HEADER VERIFIED: APFS container UUID/geometry match; full image stays on disk\n");plog_flush();
+  return 0;
+ }
  for(unsigned i=0;i<8;i++)if(native_header[1128+i]!=x9_root_volume_uuid[i])return X9U_GEOMETRY;
  if(native_header[1024]!='H'||(native_header[1025]!='X'&&native_header[1025]!='+'))return X9U_GEOMETRY;
  uint64_t bytes=(uint64_t)be32(native_header+1064)*be32(native_header+1068);

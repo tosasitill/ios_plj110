@@ -132,7 +132,8 @@ def main():
                 or b'X9 APFS backing UFS unavailable' not in a.kernel.read_bytes()):
             ap.error('APFS root needs a native manifest, x9_apfs=1, and an APFS-root kernel')
         try:
-            system_uuid = UUID(root_info['apfs_policy']['system_volume_uuid'])
+            # iOS 27: System volume lives in the root window (root_apfs).
+            system_uuid = UUID((root_info.get('root_apfs') or root_info['apfs_policy'])['system_volume_uuid'])
         except (KeyError, ValueError, TypeError, AttributeError):
             ap.error('APFS root needs a staged System volume UUID in the native manifest')
         chosen = next(node for node in tree.children if node.prop('name') == b'chosen\0')
