@@ -108,3 +108,25 @@ prev 是最后一次观察到 ISR_EL1.A 为零的检查点，pending 是首次�
 | 5、6 | EARLY_BOOT 初始化结束、spllo 前 |
 
 编号 0 表示无该类样本。屏障会改变时序，异步错误可能延迟送达。不能仅凭采样区间、PC 或 FAR 断定出错访问。回调指针可能带 PAC，结合实际 fileset 的映射及对应 kext-kernel 内核核对，避免直接使用 reference 的符号布局。
+
+### diag15 在 VM 启动之前采样
+
+diag14 实机第一个样本已挂起（pending=10）。diag15 在上面的 diag14 命令中，
+导出变量后、sweet-prepare 前追加以下一行。所有检查点共用同一个读取函数，
+通过首次 spllo 前的最后一个检查点后停止采样。
+
+```sh
+export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0009-x9-pre-vm-serror.patch"
+```
+
+| 编号 | 采样位置或参数 |
+| --- | --- |
+| 100 + stage | sweet_diag_checkpoint 入口，101 为 arm_init 首次检查，107/115 为 arm_vm_init 前后，154–156 为 kernel_bootstrap 入口、版本输出后、scale_setup 后 |
+| 200 + stage | sweet_early_mark 入口，210–214 覆盖 TTBR0 停用至早期 I/O 页表就绪 |
+| 301、302 | 看门狗写后、pstore 映射后，参数为物理地址 |
+| 310–312 | 内核重定位签名、static_if、BootCpuData 初始化后 |
+| 313–315 | 早期调试、PE_init_cpu、apt_msg_init_cpu 后 |
+| 320、321 | GICR、GICD 写后，参数为相对各自映射基址的偏移 |
+| 330、331 | x9_lk_prepare 调用前、成功返回后 |
+
+若 pending=101，只能确定进入 arm_init 第一个检查点时已挂起。不得将其归因于后续驱动。
