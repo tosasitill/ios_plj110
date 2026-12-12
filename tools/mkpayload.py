@@ -140,6 +140,61 @@ def adt_dram(adt_blob):
             struct.unpack('<Q', chosen.prop('dram-size'))[0])
 
 
+MAX_PIECES = 120     # the shim accepts at most 128 segment records
+
+
+def fileset_pieces(buf, segs):
+    """Carry only nonzero 16 KiB pages of a fileset; the shim zero-fills the rest.
+
+    A collection keeps cleared pages of replaced kexts and materialized zerofill.
+    Trailing zero pages become segment zerofill; the largest interior zero runs
+    split a segment, within the shim's record limit. Contents are unchanged.
+    """
+    zero = bytes(PAGE)
+    plans = []
+    for s in segs:
+        n = s['filesize'] // PAGE
+        page = lambda i: buf[s['fileoff'] + i * PAGE:s['fileoff'] + (i + 1) * PAGE]
+        live = [page(i) != zero for i in range(n)]
+        # A partial last page or unaligned size is carried as is.
+        tail = buf[s['fileoff'] + n * PAGE:s['fileoff'] + s['filesize']]
+        last = n if tail.strip(b'\0') else max([i + 1 for i in range(n) if live[i]], default=0)
+        runs, i = [], 0
+        while i < last:
+            if live[i] or i == n:
+                i += 1
+                continue
+            j = i
+            while j < last and not live[j]:
+                j += 1
+            runs.append((i, j))
+            i = j
+        plans.append((s, last, runs))
+    budget = MAX_PIECES - len(segs)
+    chosen = sorted((j - i, k, i, j) for k, (_, _, runs) in enumerate(plans) for i, j in runs)[::-1][:max(budget, 0)]
+    cuts = {}
+    for _, k, i, j in chosen:
+        cuts.setdefault(k, []).append((i, j))
+    pieces = []
+    for k, (s, last, _) in enumerate(plans):
+        begin = 0
+        bounds = sorted(cuts.get(k, [])) + [(last, None)]
+        for i, j in bounds:
+            vm_end = j * PAGE if j is not None else s['vmsize']
+            data_end = min(i * PAGE, s['filesize']) if j is not None else min(last * PAGE, s['filesize'])
+            if last == n_pages(s) and j is None:
+                data_end = s['filesize']
+            pieces.append((s['vmaddr'] + begin, vm_end - begin, buf[s['fileoff'] + begin:s['fileoff'] + data_end]))
+            if j is None:
+                break
+            begin = j * PAGE
+    return pieces
+
+
+def n_pages(s):
+    return s['filesize'] // PAGE
+
+
 def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=None):
     buf = bytearray(open(kernel_path, 'rb').read()) if fileset_data is None else fileset_data
     m = parse_macho(buf)
@@ -163,7 +218,10 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=Non
     adt_blob = open(adt_path, 'rb').read()
     # The ADT decides where the kernel's RAM is (mkadt.py --highmem).
     PHYS_BASE, MEM_SIZE = adt_dram(adt_blob)
-    pieces = [(s['vmaddr'], s['vmsize'], buf[s['fileoff']:s['fileoff'] + s['filesize']]) for s in segs]
+    if fileset_data is not None:
+        pieces = fileset_pieces(buf, segs)
+    else:
+        pieces = [(s['vmaddr'], s['vmsize'], buf[s['fileoff']:s['fileoff'] + s['filesize']]) for s in segs]
     ramdisk = None
     if ramdisk_path:
         image = open(ramdisk_path, 'rb').read()

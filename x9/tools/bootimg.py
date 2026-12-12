@@ -35,7 +35,9 @@ def lz4_legacy(image):
     import lz4.block
     out = bytearray(struct.pack('<I', LZ4_MAGIC))
     for off in range(0, len(image), LZ4_BLOCK_SIZE):
-        compressed = lz4.block.compress(image[off:off + LZ4_BLOCK_SIZE], store_size=False)
+        # LZ4HC: same legacy block format for LK, about 15% smaller than the fast mode.
+        compressed = lz4.block.compress(image[off:off + LZ4_BLOCK_SIZE], store_size=False,
+                                        mode='high_compression', compression=12)
         out += struct.pack('<I', len(compressed)) + compressed
     return bytes(out)
 
