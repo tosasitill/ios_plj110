@@ -1,0 +1,15 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2016,6 +2016,12 @@
+ 	/* dali0123: optional pause, disabled unless explicitly requested. */
+ 	uint32_t x9_initwait=0;
+ 	if(p==initproc && PE_parse_boot_argn("x9_initwait",&x9_initwait,sizeof(x9_initwait)) && x9_initwait) {
++		if (p == current_proc() && WTERMSIG(rv) == SIGABRT) {
++			extern void sweet_crash_log(const char *, int, int, uint64_t, uint64_t);
++			struct uthread *ut = get_bsdthread_info(current_thread());
++			sweet_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv),
++			    ((uint64_t)ut->uu_exception << 32) | (uint32_t)ut->uu_code, ut->uu_subcode);
++		}
+ 		if(x9_initwait>600)x9_initwait=600;
+ 		printf("X9: %s; waiting %u s before panic\n",prefix_str,x9_initwait);
+ 		sweet_x9_ufs_log_flush();
