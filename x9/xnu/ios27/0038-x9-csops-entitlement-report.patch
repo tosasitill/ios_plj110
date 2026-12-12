@@ -1,0 +1,112 @@
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3720,6 +3720,42 @@
+ 	return copyout(start, uaddr, length);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * X9 diagnostics: entitlement queries (CS_OPS_ENTITLEMENTS_BLOB/DER) made on
++ * another process that fail or return no entitlements. ERANGE is the normal
++ * grow-and-retry path and is not reported. Only process names, pids, error
++ * codes and flags are printed, never entitlement contents. The first 48 are
++ * printed, then every 256th with a running count.
++ */
++static uint32_t sweet_csops_ent_reports;
++
++static void
++sweet_csops_ent_report(int ops, pid_t pid, proc_t pt, int error, size_t copied,
++    const audit_token_t *token, unsigned int upid, unsigned int uidversion)
++{
++	if (error == ERANGE) {
++		return;
++	}
++	uint32_t n = os_atomic_inc(&sweet_csops_ent_reports, relaxed);
++	if (n > 48 && (n % 256) != 0) {
++		return;
++	}
++	proc_t cur = current_proc();
++	struct cs_blob *blob = (pt != PROC_NULL) ? csproc_get_blob(pt) : NULL;
++	printf("X9 CSOPS ENT #%u: %s[%d] ops=%d -> %s[%d] err=%d bytes=%lu "
++	    "csflags=0x%llx blob=%d xml=%d der=%d osent=%d tok=%d/%d proc=%u/%u\n",
++	    n, proc_best_name(cur), proc_getpid(cur), ops,
++	    pt != PROC_NULL ? proc_best_name(pt) : "?", pid, error, (unsigned long)copied,
++	    pt != PROC_NULL ? (unsigned long long)proc_getcsflags(pt) : 0ULL,
++	    blob != NULL, blob != NULL && blob->csb_entitlements_blob != NULL,
++	    blob != NULL && blob->csb_der_entitlements_blob != NULL,
++	    blob != NULL && csblob_os_entitlements_get(blob) != NULL,
++	    token ? (int)token->val[5] : -1, token ? (int)token->val[7] : -1,
++	    upid, uidversion);
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
++
+ static int
+ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user_addr_t uaudittoken)
+ {
+@@ -3733,6 +3769,10 @@
+ 	audit_token_t token;
+ 	unsigned int upid = 0, uidversion = 0;
+ 	bool mark_invalid_allowed = false;
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	size_t sweet_ent_copied = 0;
++	bool sweet_have_token = false;
++#endif
+ 
+ 	forself = error = 0;
+ 
+@@ -3766,6 +3806,11 @@
+ 
+ 	pt = proc_find(pid);
+ 	if (pt == PROC_NULL) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		if (!forself && (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB)) {
++			sweet_csops_ent_report(ops, pid, PROC_NULL, ESRCH, 0, NULL, 0, 0);
++		}
++#endif
+ 		return ESRCH;
+ 	}
+ 
+@@ -3776,6 +3821,9 @@
+ 		if (error != 0) {
+ 			goto out;
+ 		}
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_have_token = true;
++#endif
+ 		/* verify the audit token pid/idversion matches with proc */
+ 		if ((token.val[5] != upid) || (token.val[7] != uidversion)) {
+ 			error = ESRCH;
+@@ -3967,6 +4015,9 @@
+ 		}
+ 
+ 		error = csops_copy_token(start, length, usize, uaddr);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_ent_copied = length;
++#endif
+ 		kfree_data(start, length);
+ 		goto out;
+ 	}
+@@ -4007,6 +4058,9 @@
+ 		}
+ 
+ 		error = csops_copy_token(start, length, usize, uaddr);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		sweet_ent_copied = start != NULL ? length : 0;
++#endif
+ 		goto out;
+ 	}
+ 
+@@ -4227,6 +4281,13 @@
+ 		break;
+ 	}
+ out:
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	if (!forself && (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB) &&
++	    (error != 0 || sweet_ent_copied == 0)) {
++		sweet_csops_ent_report(ops, pid, pt, error, sweet_ent_copied,
++		    sweet_have_token ? &token : NULL, upid, uidversion);
++	}
++#endif
+ 	proc_rele(pt);
+ 	return error;
+ }
