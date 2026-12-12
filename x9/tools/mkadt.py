@@ -78,9 +78,11 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
                          console_base < 0xaec00000 or
                          console_base + console_size > 0xaef10000):
         raise ValueError('console zone must be aligned and inside the captured pstore carveout')
-    seed = seed if seed is not None else os.urandom(64)
-    if len(seed) != 64:
-        raise ValueError('random seed must contain 64 bytes')
+    # XNU 12377 arm64 requests 4 * SHA512 = 256 bytes (prng_random.c
+    # BOOTLOADER_ENTROPY_REQUEST_SIZE) and panics on less; 8796 reads 64.
+    seed = seed if seed is not None else os.urandom(256)
+    if len(seed) not in (64, 256):
+        raise ValueError('random seed must contain 64 or 256 bytes')
     handles = iter(range(1, 100))
     ph = lambda: ('AAPL,phandle', u32(next(handles)))
     board_props = [
