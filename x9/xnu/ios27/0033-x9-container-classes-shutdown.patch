@@ -1,0 +1,83 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8135,19 +8135,28 @@
+ 		{ "/private/var", -1 },
+ 		{ "/private/var/containers", -1 },
+-		{ "/private/var/containers/Temp", 0 },
+-		{ "/private/var/containers/Bundle", 0 },
++		{ "/private/var/containers/Bundle", -1 },
++		{ "/private/var/containers/Bundle/PluginKitPlugin", 0 },
++		{ "/private/var/containers/Bundle/VPNPlugin", 0 },
++		{ "/private/var/containers/Bundle/Application", 0 },
++		{ "/private/var/containers/Bundle/Framework", 0 },
+ 		{ "/private/var/containers/Data", -1 },
+-		{ "/private/var/containers/Data/InternalDaemon", 0 },
++		{ "/private/var/containers/Data/ProtectedSystem", 0 },
+ 		{ "/private/var/mobile", -1 },
+ 		{ "/private/var/mobile/Containers", -1 },
+-		{ "/private/var/mobile/Containers/Data", 501 },
+-		{ "/private/var/mobile/Containers/Data/InternalDaemon", 501 },
+-		{ "/private/var/mobile/Containers/Shared", 501 },
+-		{ "/private/var/mobile/Containers/Temp", 501 },
++		{ "/private/var/mobile/Containers/Data", -1 },
++		{ "/private/var/mobile/Containers/Data/PluginKitPlugin", 501 },
++		{ "/private/var/mobile/Containers/Data/Application", 501 },
++		{ "/private/var/mobile/Containers/Data/TempDir", 501 },
++		{ "/private/var/mobile/Containers/Data/VPNPlugin", 501 },
++		{ "/private/var/mobile/Containers/Bundle", 501 },
++		{ "/private/var/mobile/Containers/Bundle/Application", 501 },
++		{ "/private/var/mobile/Containers/Shared", -1 },
++		{ "/private/var/mobile/Containers/Shared/AppGroup", 501 },
++		{ "/private/var/mobile/Containers/Staging", 501 },
+ 	};
+ 	const int flags = VNODE_LOOKUP_NOFOLLOW_ANY | VNODE_LOOKUP_NOCROSSMOUNT;
+ 	unsigned int created = 0;
+ 
+-	if (sweet_x9_arg("x9_dirs", 0) != 2 || sweet_x9_root_rw_state[1] != 0) {
++	if (sweet_x9_arg("x9_dirs", 0) != 3 || sweet_x9_root_rw_state[1] != 0) {
+ 		return;
+ 	}
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -200,4 +200,5 @@
+ 	}
+ 
++	printf("X9 shutdown: swap\n");
+ 	lck_mtx_lock(&vm_swap_data_lock);
+ 
+@@ -221,4 +222,5 @@
+ 	 * Notify the power management root domain that the system will shut down.
+ 	 */
++	printf("X9 shutdown: notify\n");
+ 	IOSystemShutdownNotification(howto, kIOSystemShutdownNotificationStageProcessExit);
+ 
+@@ -240,4 +242,5 @@
+ 
+ 		startTime = mach_absolute_time();
++		printf("X9 shutdown: processes\n");
+ 		proc_shutdown(TRUE);
+ 		halt_log_enter("proc_shutdown", 0, mach_absolute_time() - startTime);
+@@ -264,4 +267,5 @@
+ 		}
+ 
++		printf("X9 shutdown: root\n");
+ 		IOSystemShutdownNotification(howto, kIOSystemShutdownNotificationStageRootUnmount);
+ 
+@@ -291,4 +295,5 @@
+ 
+ 		startTime = mach_absolute_time();
++		printf("X9 shutdown: remaining processes\n");
+ 		proc_shutdown(FALSE);
+ 		halt_log_enter("proc_shutdown", 0, mach_absolute_time() - startTime);
+@@ -329,4 +334,5 @@
+ 	 */
+ 	startTime = mach_absolute_time();
++	printf("X9 shutdown: interfaces\n");
+ 	if_down_all();
+ 	halt_log_enter("if_down_all", 0, mach_absolute_time() - startTime);
+@@ -353,4 +359,5 @@
+ 	}
+ 
++	printf("X9 shutdown: host reboot\n");
+ 	host_reboot(host_priv_self(), hostboot_option);
+ 	/*
