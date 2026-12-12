@@ -24,6 +24,16 @@ elif variant == "sweet":
     tree = out / sys.argv[3]
     objects = tree / "reference/obj/RELEASE_ARM64_SWEET"
     directory = tree / ("kext-kernel-" + sys.argv[4])
+    if "x9_boot_sample(" in (tree / "work/osfmk/kern/startup.c").read_text():
+        # Darwin arm64 treats ';' as a comment in inline assembly. Reject a
+        # truncated sample before linking, even if the C compiler accepted it.
+        obj = (objects / "osfmk/RELEASE/startup.o").read_bytes()
+        barriers = struct.pack("<II", 0xd5033f9f, 0xd5033fdf)  # dsb sy, isb
+        samples = sum(obj.count(barriers + struct.pack("<I", 0xd538c100 | reg))
+                      for reg in range(31))  # mrs Xn, ISR_EL1
+        if not samples:
+            raise SystemExit("Missing DSB/ISB/ISR_EL1 sequence in SWEET startup.o")
+        print(f"SWEET startup.o: {samples} pending SError read sites")
 else:
     raise SystemExit(f"Unknown kernel variant: {variant}")
 filelist = objects / "link.filelist"

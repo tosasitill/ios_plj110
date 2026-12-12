@@ -86,7 +86,7 @@ python3.13 -I x9/xnu/ios27/donor.py prelink --prelink TOOL --kernel x9/out/NAME/
 
 ### X9 首次放行中断前的 SError 定位
 
-diag13 在 0004 上按以下顺序应用补丁。省去 0005 的临时显示寄存器映射、阶段条和异常入口画屏，沿用 SWEET 的正常 LK 控制台。shim 无需改动。
+diag14 在 0004 上按以下顺序应用补丁。diag13 的内联汇编被分号截断，必须弃用其 prev/pending。链接入口会检查 startup.o 中的 DSB、ISB 和 ISR_EL1 读取序列。省去 0005 的临时显示寄存器映射、阶段条和异常入口画屏，沿用 SWEET 的正常 LK 控制台。shim 无需改动。
 
 ```sh
 p=$PWD/x9/xnu/ios27

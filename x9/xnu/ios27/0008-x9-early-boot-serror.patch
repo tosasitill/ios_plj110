@@ -15,7 +15,7 @@
 +		return;
 +	}
 +	uint64_t isr;
-+	__asm__ volatile("dsb sy; isb; mrs %0, ISR_EL1" : "=r"(isr) :: "memory");
++	__asm__ volatile("dsb sy\n\tisb\n\tmrs %0, ISR_EL1" : "=r"(isr) :: "memory");
 +	if (isr & (1ULL << 8)) {
 +		x9_boot_arg = arg;
 +		x9_boot_pending = point;
