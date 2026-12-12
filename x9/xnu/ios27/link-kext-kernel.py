@@ -15,10 +15,19 @@ if variant == "development":
 elif variant == "release":
     objects = out / "release-reference/obj/RELEASE_ARM64_BCM2837"
     directory = out / "kext-kernel-release"
+elif variant == "sweet":
+    # Full X9 platform layer (build.sh sweet); the board objects are built in.
+    # usage: link-kext-kernel.py OUT sweet sweet-<identity> LABEL
+    if len(sys.argv) != 5 or not sys.argv[3].startswith("sweet-") or "/" in sys.argv[3] \
+            or not sys.argv[4].isascii() or not sys.argv[4].replace("-", "").isalnum():
+        raise SystemExit("Expected OUT sweet sweet-<identity> LABEL")
+    tree = out / sys.argv[3]
+    objects = tree / "reference/obj/RELEASE_ARM64_SWEET"
+    directory = tree / ("kext-kernel-" + sys.argv[4])
 else:
     raise SystemExit(f"Unknown kernel variant: {variant}")
 filelist = objects / "link.filelist"
-if len(sys.argv) == 4:
+if len(sys.argv) == 4 and variant != "sweet":
     label = sys.argv[3]
     if variant != "release" or not label.isascii() or not label.replace("-", "").isalnum():
         raise SystemExit("Expected RELEASE and a new board build label")
@@ -26,7 +35,7 @@ if len(sys.argv) == 4:
     subprocess.run([sys.executable, "-I", str(Path(__file__).with_name("board-objects.py")),
                     str(out), str(directory)], check=True)
     filelist = directory / "link.filelist"
-name = f"mach.{variant}.bcm2837"
+name = "mach.release.sweet" if variant == "sweet" else f"mach.{variant}.bcm2837"
 recipe = objects / (name + ".link")
 flags = shlex.split((recipe / (name + ".linkarguments")).read_text())
 archives = shlex.split((recipe / (name + ".linkarchives")).read_text())
@@ -34,7 +43,7 @@ archives = shlex.split((recipe / (name + ".linkarchives")).read_text())
 flags.remove("-Wl,-rename_segment,__LASTDATA_CONST,__LAST")
 sdk = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
 linker = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--find", "ld"], text=True).strip()
-if len(sys.argv) == 3:
+if len(sys.argv) == 3 or variant == "sweet":
     directory.mkdir(exist_ok=False)
 temporary = directory / "kernel.macho.part"
 subprocess.run([os.environ["CXX"], "-nostdlib", "-isysroot", sdk, f"-fuse-ld={linker}", *flags,

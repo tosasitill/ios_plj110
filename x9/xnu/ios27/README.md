@@ -68,4 +68,18 @@ python3.13 -I x9/xnu/ios27/link-references.py "$d" "$d/references-r1"
 
 `link-kext-kernel.py OUT release LABEL` 用 `board-objects.py` 把 X9 存储、供电、日志和根选择对象加入 RELEASE 链接，输出 `OUT/x9-LABEL/kernel.macho`。预链接在放置 native 前调用 `compact_fileset.py`，清零只属于被替换组件的整页，使 lz4 后的 boot.img 低于 20 MiB 上限。`mkpayload.py` 识别 arm64e fileset 时不改写 chained fixups，交由 XNU 处理。完整日志缓冲须在 VM 可用后分配，避免 `__DATA` 超出原厂前部空间。
 
+### SWEET 平台层
+
+`sweet-prepare` 把已准备的 12377 树复制到 `OUT/sweet-<identity>/work`，原样复制 `sweet-overlay.list` 中的 `x9/kernel/src` 文件，再应用 `0004-x9-sweet.patch`（12377 合并结果与其余 SWEET 文件）。identity 覆盖 prepare 输入、覆盖层、补丁和 `x9/kernel/generated`，输入一变就得到新目录，旧产物不被覆盖。`generated` 复制到同级目录，`.incbin` 固件改放 `__DATA,__x9fw`。`sweet` 在同一 fakeroot 上构建 `MACHINE_CONFIGS=SWEET` RELEASE，输出 `OUT/sweet-<identity>/reference`。
+
+```sh
+x9/xnu/build-xnu.sh ios27 NAME sweet-prepare
+x9/xnu/build-xnu.sh ios27 NAME sweet
+python3 -I x9/xnu/ios27/link-kext-kernel.py x9/out/NAME sweet sweet-<identity> LABEL
+python3.13 -I x9/xnu/ios27/donor.py prelink --prelink TOOL --kernel x9/out/NAME/sweet-<identity>/kext-kernel-LABEL/kernel.macho \
+    --reference KPI --secondary-reference x9/out/NAME/sweet-<identity>/reference/obj/RELEASE_ARM64_SWEET/mach.release.sweet.unstripped.noctf --name NEW
+```
+
+预链接始终应用 `xnuprelink-sweet.patch`：原生 `__DATA` 放不进原厂 `__DATA` 前部时移到 collection 末尾（根段 `__X9DATA`，zerofill 写成零）；子类 `superClass` 与父类 `metaClass` 同指一个 gMetaClass 时取 `metaClass`；collection 中只保留原生外部符号，以便 lz4 后的 boot.img 低于 20 MiB。
+
 首次构建先执行 `build`，由固定的准备脚本恢复 TrustCache 头文件和 Firehose 等 SDK 输入，再运行 `reference`。直接调用 reference 需要上述文件已就绪。
