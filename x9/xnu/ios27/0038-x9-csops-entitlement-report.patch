@@ -1,9 +1,10 @@
 --- a/bsd/kern/kern_proc.c
 +++ b/bsd/kern/kern_proc.c
-@@ -3720,6 +3720,42 @@
+@@ -3719,7 +3719,55 @@
+ 	}
  	return copyout(start, uaddr, length);
  }
- 
++
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +/*
 + * X9 diagnostics: entitlement queries (CS_OPS_ENTITLEMENTS_BLOB/DER) made on
@@ -13,7 +14,7 @@
 + * printed, then every 256th with a running count.
 + */
 +static uint32_t sweet_csops_ent_reports;
-+
+ 
 +static void
 +sweet_csops_ent_report(int ops, pid_t pid, proc_t pt, int error, size_t copied,
 +    const audit_token_t *token, unsigned int upid, unsigned int uidversion)
@@ -27,13 +28,25 @@
 +	}
 +	proc_t cur = current_proc();
 +	struct cs_blob *blob = (pt != PROC_NULL) ? csproc_get_blob(pt) : NULL;
++	/* xml/der: 1 present, 0 absent, negative errno from the hash-checked getter. */
++	int xml = 0, der = 0;
++	unsigned int bflags = 0;
++	if (blob != NULL) {
++		void *xs = NULL;
++		const CS_GenericBlob *ds = NULL;
++		size_t xl = 0, dl = 0;
++		int e = csblob_get_entitlements(blob, &xs, &xl);
++		xml = e ? -e : (xs != NULL);
++		e = csblob_get_der_entitlements(blob, &ds, &dl);
++		der = e ? -e : (ds != NULL);
++		bflags = csblob_get_flags(blob);
++	}
 +	printf("X9 CSOPS ENT #%u: %s[%d] ops=%d -> %s[%d] err=%d bytes=%lu "
-+	    "csflags=0x%llx blob=%d xml=%d der=%d osent=%d tok=%d/%d proc=%u/%u\n",
++	    "csflags=0x%llx blob=%d bflags=0x%x xml=%d der=%d osent=%d tok=%d/%d proc=%u/%u\n",
 +	    n, proc_best_name(cur), proc_getpid(cur), ops,
 +	    pt != PROC_NULL ? proc_best_name(pt) : "?", pid, error, (unsigned long)copied,
 +	    pt != PROC_NULL ? (unsigned long long)proc_getcsflags(pt) : 0ULL,
-+	    blob != NULL, blob != NULL && blob->csb_entitlements_blob != NULL,
-+	    blob != NULL && blob->csb_der_entitlements_blob != NULL,
++	    blob != NULL, bflags, xml, der,
 +	    blob != NULL && csblob_os_entitlements_get(blob) != NULL,
 +	    token ? (int)token->val[5] : -1, token ? (int)token->val[7] : -1,
 +	    upid, uidversion);
@@ -43,7 +56,7 @@
  static int
  csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user_addr_t uaudittoken)
  {
-@@ -3733,6 +3769,10 @@
+@@ -3733,6 +3781,10 @@
  	audit_token_t token;
  	unsigned int upid = 0, uidversion = 0;
  	bool mark_invalid_allowed = false;
@@ -54,7 +67,7 @@
  
  	forself = error = 0;
  
-@@ -3766,6 +3806,11 @@
+@@ -3766,6 +3818,11 @@
  
  	pt = proc_find(pid);
  	if (pt == PROC_NULL) {
@@ -66,7 +79,7 @@
  		return ESRCH;
  	}
  
-@@ -3776,6 +3821,9 @@
+@@ -3776,6 +3833,9 @@
  		if (error != 0) {
  			goto out;
  		}
@@ -76,7 +89,7 @@
  		/* verify the audit token pid/idversion matches with proc */
  		if ((token.val[5] != upid) || (token.val[7] != uidversion)) {
  			error = ESRCH;
-@@ -3967,6 +4015,9 @@
+@@ -3967,6 +4027,9 @@
  		}
  
  		error = csops_copy_token(start, length, usize, uaddr);
@@ -86,7 +99,7 @@
  		kfree_data(start, length);
  		goto out;
  	}
-@@ -4007,6 +4058,9 @@
+@@ -4007,6 +4070,9 @@
  		}
  
  		error = csops_copy_token(start, length, usize, uaddr);
@@ -96,7 +109,7 @@
  		goto out;
  	}
  
-@@ -4227,6 +4281,13 @@
+@@ -4227,6 +4293,13 @@
  		break;
  	}
  out:
