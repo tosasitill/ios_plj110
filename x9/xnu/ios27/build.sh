@@ -75,9 +75,12 @@ if [[ "$2" == reference ]]; then
         exit 1
     }
     lto="${X9_IOS27_REFERENCE_LTO:-0}"
+    set --
     case "$lto" in
         0) release="$out/release-reference" ;;
-        1) release="$out/release-reference-lto" ;;
+        1) release="$out/release-reference-lto"
+           # The intermediate ld -r omits DEPLOYMENT_LINKER_FLAGS.
+           set -- 'LDFLAGS_KERNEL_LTO=-miphoneos-version-min=27.0 -Wl,-mllvm,-inline-threshold=100 $(REMARKS_FLAGS)' ;;
         *) echo "X9_IOS27_REFERENCE_LTO must be 0 or 1" >&2; exit 2 ;;
     esac
     exec make -C "$work" build SDKROOT=iphoneos ARCH_CONFIGS=ARM64 \
@@ -87,7 +90,7 @@ if [[ "$2" == reference ]]; then
         'DEPLOYMENT_TARGET_FLAGS=-miphoneos-version-min=27.0 -DXNU_TARGET_OS_IOS' \
         'DEPLOYMENT_LINKER_FLAGS=-Wl,-ios_version_min,27.0' \
         RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 \
-        BUILD_LTO="$lto" BOUND_CHECKS=0 BUILD_WERROR=0 \
+        BUILD_LTO="$lto" "$@" BOUND_CHECKS=0 BUILD_WERROR=0 \
         LDFLAGS_KERNEL_ONLY_CONFIG_RELEASEARM64= \
         "CFLAGS_EXTRA=${X9_IOS27_REFERENCE_CFLAGS--Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding}" \
         XNU_KERNEL_CHAINED_FIXUPS=0 MAKEJOBS="-j${JOBS:-4}" \
