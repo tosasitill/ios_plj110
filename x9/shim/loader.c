@@ -190,7 +190,9 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
  ba->memSizeActual = p->mem_size==X9_RAM_SPAN ? fdt_ram_live_bytes() : p->mem_size;
 	ba->topOfKernelData = top;
 	ba->Video.v_baseAddr = FB_BASE;
-	ba->Video.v_display = 1;
+	/* Low bit is the display flag; bits 63:32 carry the LK command-mode
+	 * mutex for kernel boot diagnostics (arm XNU ignores v_display). */
+	ba->Video.v_display = 1 | (uint64_t)display_lk_handoff() << 32;
 	ba->Video.v_rowBytes = FB_STRIDE;
 	ba->Video.v_width = FB_W;
 	ba->Video.v_height = FB_H;

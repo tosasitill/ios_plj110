@@ -290,6 +290,15 @@ int display_lk_present(void)
  return 1;
 }
 
+/* Handoff word for XNU boot diagnostics: bit0 valid, bits 15:8 mutex id,
+ * bits 23:16 bank mask. Zero when no LK scanout was adopted. */
+uint32_t display_lk_handoff(void)
+{
+ if (!console_active)
+  return 0;
+ return 1u | (console_state.mutex_id & 0xffu) << 8 | (console_state.mutex_mask & 0xffu) << 16;
+}
+
 void display_lk_stop(void)
 {
  /* Bounded drain for the final log frame. Idle is not scanout proof. */
