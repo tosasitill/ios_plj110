@@ -1,0 +1,175 @@
+--- a/bsd/sys/mount_internal.h
++++ b/bsd/sys/mount_internal.h
+@@ -488,6 +488,11 @@
+ #define KERNEL_MOUNT_DEVFS             0x100 /* kernel startup mount of devfs */
+ #define KERNEL_MOUNT_FMOUNT            0x200 /* is fmount() system call */
+ #define KERNEL_MOUNT_KMOUNT            0x400 /* is kernel_mount() call */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* SWEET: kernel_mount() of a VFC_VFSLOCALARGS fs (APFS) with a kernel
++ * argument block, outside the by-role/BaseSystem cases. */
++#define KERNEL_MOUNT_SWEET_X9_LOCALARGS 0x40000000
++#endif
+ 
+ /* mask for checking if any of the "mount volume by role" flags are set */
+ #define KERNEL_MOUNT_VOLBYROLE_MASK (KERNEL_MOUNT_DATAVOL | KERNEL_MOUNT_VMVOL | KERNEL_MOUNT_PREBOOTVOL | KERNEL_MOUNT_RECOVERYVOL)
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1368,6 +1368,9 @@
+ 	 */
+ 	if (kernelmount && (vfsp->vfc_vfsflags & VFC_VFSLOCALARGS) &&
+ 	    ((internal_flags & KERNEL_MOUNT_VOLBYROLE_MASK) == 0) &&
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	    ((internal_flags & KERNEL_MOUNT_SWEET_X9_LOCALARGS) == 0) &&
++#endif
+ 	    ((internal_flags & KERNEL_MOUNT_BASESYSTEMROOT) == 0)) {
+ 		error = EINVAL;  /* unsupported request */
+ 		goto out1;
+@@ -15830,16 +15833,46 @@
+     unsigned timeout_ms);
+ void sweet_x9_cryptex_mount(void);
+ /*
+- * 2026-12-12: an APFS root is always mounted read-only (see vfs_mountroot);
+- * with boot-arg rootrw=1, upgrade it in place before PID 1, the kernel-side
+- * equivalent of "mount -uw /". Failure leaves a read-only root.
++ * 2026-12-12 (r14 audit, 24A446 apfs + this mount_common):
++ *  - APFS registers VFS_TBLLOCALVOL without VFS_TBLGENERICMNTARGS, so it is
++ *    VFC_VFSLOCALARGS: a fresh kernel_mount() of it fails with EINVAL unless
++ *    a by-role/BaseSystem flag is given (CONFIG_BASESYSTEMROOT is macOS-only).
++ *    KERNEL_MOUNT_SWEET_X9_LOCALARGS is the SWEET exception for our two
++ *    kernel APFS mounts. Update mounts never reach that check.
++ *  - LOCALARGS: mount_common copies the device-path pointer from data,
++ *    advances 8 bytes, and apfs_vfsop_mount copies 0x144 bytes of its own
++ *    arguments from there, so data must be a zeroed block, not &devp.
++ *  - apfs_mount_upgrade_checks refuses a write upgrade with EPERM ("Updating
++ *    mount to read/write mode is not allowed") whenever vfs_flags() has
++ *    MNT_ROOTFS (r14). The update therefore runs with MNT_ROOTFS masked and
++ *    restored afterwards; nothing else on the update path reads it.
++ * Results: sweet_x9_root_rw_state[] = { DKIOCISWRITABLE on the root device
++ * (value or -errno), root update errno, cryptex (mount errno, 100+mkdir
++ * errno, 200+volume lookup errno) }, -1 = not reached; printed in the PID 1
++ * panic string.
+  */
++struct sweet_x9_apfs_args {
++	char *fspec;
++	uint8_t zero[0x200];
++};
++/* apfs_vfsop_mount's NULL-data defaults: all zero except the two 32-bit
++ * ownership overrides at +0x13c/+0x140 of its 0x144-byte block (= -1). */
++static struct sweet_x9_apfs_args *
++sweet_x9_apfs_args_alloc(char *fspec)
++{
++	struct sweet_x9_apfs_args *args = kalloc_data(sizeof(*args), Z_WAITOK | Z_ZERO);
++	if (args != NULL) {
++		args->fspec = fspec;
++		memset(&args->zero[0x13c], 0xff, 8);
++	}
++	return args;
++}
++int sweet_x9_root_rw_state[3] = { -1, -1, -1 };
+ static void
+ sweet_x9_root_rw_update(void)
+ {
+-	uint32_t rootrw = 0;
+-	char dev[MNAMELEN];
+-	char *devp = dev;
++	uint32_t rootrw = 0, devw = 0;
++	struct sweet_x9_apfs_args *args;
+ 	mount_t mp;
+ 	int error;
+ 
+@@ -15849,11 +15882,26 @@
+ 	    !(mp->mnt_flag & MNT_RDONLY)) {
+ 		return;
+ 	}
+-	strlcpy(dev, mp->mnt_vfsstat.f_mntfromname, sizeof(dev));
+-	error = kernel_mount("apfs", NULLVP, NULLVP, "/", &devp, 0, MNT_UPDATE,
++	if (mp->mnt_devvp != NULLVP) {
++		error = VNOP_IOCTL(mp->mnt_devvp, DKIOCISWRITABLE, (caddr_t)&devw, 0,
++		    vfs_context_kernel());
++		sweet_x9_root_rw_state[0] = error ? -error : (int)devw;
++	}
++	args = sweet_x9_apfs_args_alloc(NULL);
++	if (args == NULL) {
++		sweet_x9_root_rw_state[1] = ENOMEM;
++		return;
++	}
++	/* NULL fspec: no device lookup; mount_common reopens mnt_devvp rw. */
++	mp->mnt_flag &= ~MNT_ROOTFS;
++	error = kernel_mount("apfs", NULLVP, NULLVP, "/", args, 0, MNT_UPDATE,
+ 	    KERNEL_MOUNT_NOAUTH, vfs_context_kernel());
+-	printf("X9 root: apfs %s update read-write errno=%d mnt_flag=0x%x\n",
+-	    dev, error, mp->mnt_flag);
++	mp->mnt_flag |= MNT_ROOTFS;
++	kfree_data(args, sizeof(*args));
++	sweet_x9_root_rw_state[1] = error;
++	printf("X9 root: apfs %s DKIOCISWRITABLE=%d update read-write errno=%d mnt_flag=0x%x\n",
++	    mp->mnt_vfsstat.f_mntfromname, sweet_x9_root_rw_state[0], error,
++	    mp->mnt_flag);
+ }
+ /*
+  * 2026-12-12, iOS 27 (24A446) root: the SystemOS cryptex (dyld shared cache
+@@ -15872,7 +15920,7 @@
+ 	const void *uuid = NULL, *path = NULL;
+ 	unsigned int uuid_n = 0, path_n = 0;
+ 	char dir[MAXPATHLEN], bsd[32], dev[48];
+-	char *devp = dev;
++	struct sweet_x9_apfs_args *args;
+ 	int error;
+ 
+ 	sweet_x9_root_rw_update();
+@@ -15899,6 +15947,9 @@
+ 			    AT_FDCWD, UIO_SYSSPACE);
+ 			if (error && error != EEXIST) {
+ 				printf("X9 CRYPTEX: mkdir %s errno=%d\n", dir, error);
++				if (sweet_x9_root_rw_state[2] < 0) {
++					sweet_x9_root_rw_state[2] = 100 + error;
++				}
+ 			}
+ 			*s = c;
+ 			if (c == 0) {
+@@ -15910,11 +15961,22 @@
+ 	if (error) {
+ 		printf("X9 CRYPTEX: volume %s not published errno=%d\n",
+ 		    (const char *)uuid, error);
++		sweet_x9_root_rw_state[2] = 200 + error;
+ 		return;
+ 	}
+ 	snprintf(dev, sizeof(dev), "/dev/%s", bsd);
+-	error = kernel_mount("apfs", NULLVP, NULLVP, path, &devp, 0,
+-	    MNT_RDONLY | MNT_DONTBROWSE, KERNEL_MOUNT_NOAUTH, vfs_context_kernel());
++	args = sweet_x9_apfs_args_alloc(dev);
++	if (args == NULL) {
++		sweet_x9_root_rw_state[2] = ENOMEM;
++		return;
++	}
++	error = kernel_mount("apfs", NULLVP, NULLVP, path, args, 0,
++	    MNT_RDONLY | MNT_DONTBROWSE,
++	    KERNEL_MOUNT_NOAUTH | KERNEL_MOUNT_SWEET_X9_LOCALARGS, vfs_context_kernel());
++	kfree_data(args, sizeof(*args));
++	if (error || sweet_x9_root_rw_state[2] < 0) {
++		sweet_x9_root_rw_state[2] = error;
++	}
+ 	printf("X9 CRYPTEX: %s (%s) on %s read-only errno=%d\n", dev,
+ 	    (const char *)uuid, (const char *)path, error);
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8043,13 +8043,16 @@
+ /* PID1 is the sole caller. Retain the real stage in the panic string:
+  * failed preparation is not necessarily a failed execve of launchd. */
+ static const char *sweet_x9_init_stage = "arguments";
++extern int sweet_x9_root_rw_state[3];
+ static void __attribute__((noreturn))
+ sweet_x9_init_panic(const char *path, int error)
+ {
+  char state[640];
+  sweet_x9_ufs_boot_failure(state, sizeof(state));
+- panic("Process 1 start %s failed, errno %d stage=%s; %s",
+-     path, error, sweet_x9_init_stage, state);
++ /* Root rw/cryptex results first: the screen truncates the tail. */
++ panic("Process 1 start %s failed, errno %d stage=%s; rootrw w=%d u=%d cx=%d; %s",
++     path, error, sweet_x9_init_stage, sweet_x9_root_rw_state[0],
++     sweet_x9_root_rw_state[1], sweet_x9_root_rw_state[2], state);
+ }
+ extern void commpage_update_dyld_flags(uint64_t);
+ extern uint64_t dyld_flags;
