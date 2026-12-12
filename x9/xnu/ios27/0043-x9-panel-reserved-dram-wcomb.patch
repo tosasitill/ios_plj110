@@ -1,0 +1,13 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1932,7 +1932,9 @@
+ 	}
+ 	const bool ramoops = start >= 0xaec00000ULL && end <= 0xaef10000ULL;
+ 	const bool wifi_pool = start >= 0xe2700000ULL && end <= 0xe4000000ULL;
+-	return ramoops || wifi_pool;
++	/* LK mblock framebuffer (FB, FB_SIZE in x9/tools/mkadt.py): Device memory faults on unaligned SIMD. */
++	const bool panel = start >= 0xfc910000ULL && end <= 0xfff70000ULL;
++	return ramoops || wifi_pool || panel;
+ }
+ #endif
+ 
