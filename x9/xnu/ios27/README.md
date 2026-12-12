@@ -83,3 +83,28 @@ python3.13 -I x9/xnu/ios27/donor.py prelink --prelink TOOL --kernel x9/out/NAME/
 预链接始终应用 `xnuprelink-sweet.patch`：原生 `__DATA` 放不进原厂 `__DATA` 前部时移到 collection 末尾（根段 `__X9DATA`，zerofill 写成零）；子类 `superClass` 与父类 `metaClass` 同指一个 gMetaClass 时取 `metaClass`；collection 中只保留原生外部符号，以便 lz4 后的 boot.img 低于 20 MiB。
 
 首次构建先执行 `build`，由固定的准备脚本恢复 TrustCache 头文件和 Firehose 等 SDK 输入，再运行 `reference`。直接调用 reference 需要上述文件已就绪。
+
+### X9 首次放行中断前的 SError 定位
+
+diag13 在 0004 上按以下顺序应用补丁。省去 0005 的临时显示寄存器映射、阶段条和异常入口画屏，沿用 SWEET 的正常 LK 控制台。shim 无需改动。
+
+```sh
+p=$PWD/x9/xnu/ios27
+export X9_SWEET_EXTRA_PATCH=$p/0006-x9-sweet-12377-fixes-r5.patch:$p/0007-x9-platform-fault.patch:$p/0008-x9-early-boot-serror.patch
+x9/xnu/build-xnu.sh ios27 ios27-xnu-ram-r1 sweet-prepare
+JOBS=12 x9/xnu/build-xnu.sh ios27 ios27-xnu-ram-r1 sweet
+```
+
+平台错误 panic 保留 PC、ESR、FAR、LR，并显示 `boot prev=编号/参数 pending=编号/参数`。
+prev 是最后一次观察到 ISR_EL1.A 为零的检查点，pending 是首次观察到置位的检查点。
+编号按执行顺序如下。
+
+| 编号 | 采样位置 |
+| --- | --- |
+| 10、11 | vm_mem_bootstrap、machine_init 前 |
+| 12、13、14 | idle_thread_create、thread_daemon_init、mapping_adjust 前 |
+| 1、2 | PE_init_iokit 调用前、返回后 |
+| 3、4 | EARLY_BOOT 初始化循环中每个回调前、返回后，参数为回调指针 |
+| 5、6 | EARLY_BOOT 初始化结束、spllo 前 |
+
+编号 0 表示无该类样本。屏障会改变时序，异步错误可能延迟送达。不能仅凭采样区间、PC 或 FAR 断定出错访问。回调指针可能带 PAC，结合实际 fileset 的映射及对应 kext-kernel 内核核对，避免直接使用 reference 的符号布局。
