@@ -1,0 +1,63 @@
+--- a/fileset_match.py
++++ b/fileset_match.py
+@@ -1002,2 +1002,2 @@
+-def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True):
++def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True, secondary_data=None):
+     """Build a map bound to the exact two input images."""
+@@ -1045,2 +1045,23 @@
+             break
++    if secondary_data is not None:
++        extra = secondary_data
++        secondary = match_images(raw, extra, entry_name, max_rounds, pure_leaves=False)
++        image = Image(extra)
++        side = Side(image, image.fixups(), image.mapped())
++        trial = Matcher(original, native)
++        trial.anchor_reference(side, secondary)
++        trial.anchor_reference_order(side, secondary)
++        count = 0
++        for orig, dest in trial.pairs.items():
++            if orig in matcher.pairs or dest in matcher.reverse:
++                continue
++            calls = {matcher.pairs[t] for t in original.callees[orig] if t in matcher.pairs}
++            if not calls.issubset(native.callees[dest]):
++                continue
++            a = set(original.functions[orig]['strings'].values())
++            b = set(native.functions[dest]['strings'].values())
++            if a != b or not (a or calls):
++                continue
++            count += matcher.bind(orig, dest, 'secondary-checked')
++        print(f'Supplementary anchors: {count}')
+     if pure_leaves:
+@@ -1053,3 +1074,5 @@
+         payload['reference_sha256'] = hashlib.sha256(reference_data).hexdigest()
++    if secondary_data is not None:
++        payload['secondary_sha256'] = hashlib.sha256(secondary_data).hexdigest()
+
+     named = sum(1 for t in targets if t in matcher.pairs or (t in data and data[t] and
+--- a/emit_prelink.py
++++ b/emit_prelink.py
+@@ -318,2 +318,3 @@
+     parser.add_argument('--fileset-map', type=Path, help='existing exact-input pairing for an MH_FILESET cache')
++    parser.add_argument('--secondary-reference', type=Path)
+     parser.add_argument('--fileset-reference', type=Path, help='symbol-bearing comparison kernel for fileset matching')
+@@ -335,2 +336,5 @@
+         reference_data = args.fileset_reference.read_bytes() if args.fileset_reference else None
++        secondary = args.secondary_reference.read_bytes() if args.secondary_reference else None
++        if secondary is not None and (reference_data is None or args.fileset_map):
++            parser.error('secondary reference requires a primary reference and a fresh map')
+         reference_hash = hashlib.sha256(reference_data).hexdigest() if reference_data is not None else None
+@@ -347,3 +351,3 @@
+             pairing = None
+-            if map_path.is_file():
++            if secondary is None and map_path.is_file():
+                 cached = json.loads(map_path.read_text())
+@@ -353,3 +357,3 @@
+                     if (cached.get('matcher_version') == MATCHER_VERSION and cached.get('matcher_signature') == expected_signature(cached)
+-                            and cached.get('reference_sha256') == reference_hash):
++                            and 'secondary_sha256' not in cached and cached.get('reference_sha256') == reference_hash):
+                         pairing = cached
+@@ -363,3 +367,3 @@
+                 else:
+-                    pairing = match_images(original_data, native_data, reference_data=reference_data)
++                    pairing = match_images(original_data, native_data, reference_data=reference_data, secondary_data=secondary)
+                 atomic_write(map_path, (json.dumps(pairing, indent=2) + '\n').encode())

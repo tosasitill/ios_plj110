@@ -1,0 +1,365 @@
+{
+  "inputs": {
+    "kernelcache_sha256": "fa07057bf34f33af1ec26681ad0c87c13e5aaa548a300740eddb0e92876e5f95",
+    "entry": "com.apple.kernel"
+  },
+  "functions": [
+    {
+      "original": "0xfffffff00ab86b04",
+      "native_symbol": "_mach_continuous_time",
+      "evidence": "Direct continuous counter read S3_4_C15_C10_6 before clock_get_uptime, matching the KPI reference order.",
+      "original_size": 12,
+      "original_sha256": "d81a6809f44fa6dc4b5926986d74ff6c7aeec7cd278ab31bae93d2b5b4d2a2da"
+    },
+    {
+      "original": "0xfffffff00abdd25c",
+      "native_symbol": "_lck_rw_gate_destroy",
+      "evidence": "First gate operation in the rw destroy/free block, 312 bytes with gate tag check at x1+16, consistent with the 24A446 destroy implementation.",
+      "original_size": 312,
+      "original_sha256": "531750158ae2ddc5bbe95a253eeb23741fa441e3a6d303203617df5d5972ceb5"
+    },
+    {
+      "original": "0xfffffff00abde90c",
+      "native_symbol": "_lck_mtx_gate_try_close",
+      "evidence": "Mutex gate tag check and current thread load, 308-byte try variant immediately before the 284-byte close variant in KPI order.",
+      "original_size": 308,
+      "original_sha256": "55e1b5e554730bab36213059f1bc00730d7fd682b6bf63a66b1f6774d4d47e78"
+    },
+    {
+      "original": "0xfffffff00abdea40",
+      "native_symbol": "_lck_mtx_gate_close",
+      "evidence": "Same mutex gate tag and TPIDR access, 284-byte close variant following try_close.",
+      "original_size": 284,
+      "original_sha256": "5af2096f4fcf9199049a7b876853b33d34e8b8e26d65fe5f492646bb77b8aa73"
+    },
+    {
+      "original": "0xfffffff00abe3554",
+      "native_symbol": "_printf",
+      "evidence": "Builds variadic list at frame+16 and forwards stripped LR to the common formatter at 0xfffffff00abe358c.",
+      "original_size": 56,
+      "original_sha256": "fc40ae160d329d2103fe9e9278509ed29d360daa7f457b36a61ddb3db9e4b7d4"
+    },
+    {
+      "original": "0xfffffff00abe36d4",
+      "native_symbol": "_vprintf",
+      "evidence": "Preserves va_list, passes stripped LR to the same formatter as printf and returns zero.",
+      "original_size": 36,
+      "original_sha256": "7a7c5dafbe7f84f5eda81981230c2cb2c4a3432432ec2a1be3192f236a9eb51f"
+    },
+    {
+      "original": "0xfffffff00ac061f4",
+      "native_symbol": "_smr_leave",
+      "evidence": "Single gap in KPI reference with matching register sequence except check and relocation changes.",
+      "original_size": 80,
+      "original_sha256": "f930fe3cf2c48b6ca261987644cb89d3b09db174556a86f3d21864c5bd7d61b7"
+    },
+    {
+      "original": "0xfffffff00ac20880",
+      "native_symbol": "_task_reference",
+      "evidence": "Single KPI gap with task_reference and its external alias, matching reference increment sequence.",
+      "original_size": 140,
+      "original_sha256": "e54771629d65498f627e64abfc9938f6c6e4d86062da80bb880052884e2d3d26"
+    },
+    {
+      "original": "0xfffffff00ac2534c",
+      "native_symbol": "_thread_tid",
+      "evidence": "Only exported 16-byte accessor in this thread block, null test followed by 64-bit load from thread+0x4e8.",
+      "original_size": 16,
+      "original_sha256": "1c23dd0d199a6667df99e692549ba9ca0545d7469b1a667b5cc85ebdc21734a0"
+    },
+    {
+      "original": "0xfffffff00ac475f4",
+      "native_symbol": "_zfree",
+      "evidence": "Unique gap in zone allocator with matching instruction sequence excluding tail check.",
+      "original_size": 80,
+      "original_sha256": "23128e7c8529c846918e9ae9f51452820bf7eb733f1ef18a81849f6145d68321"
+    },
+    {
+      "original": "0xfffffff00ad05978",
+      "native_symbol": "___memcpy_chk",
+      "evidence": "Only KPI between the paired string helpers, matching bounded copy register sequence.",
+      "original_size": 68,
+      "original_sha256": "0464008f46d70772cf6ed29599c4126861833abca4b88d434623ebcc85c3a36d"
+    },
+    {
+      "original": "0xfffffff00ad3d804",
+      "native_symbol": "_cpu_number",
+      "evidence": "TPIDR_EL1 then halfword CPU index at offset 0x1b0, first of the two adjacent exported getters.",
+      "original_size": 16,
+      "original_sha256": "7a19bae6d03d743d2533c0a4a80daae82d83cc1f203fead056edf43aaab50ae4"
+    },
+    {
+      "original": "0xfffffff00ad3d814",
+      "native_symbol": "_ml_get_wake_timebase",
+      "evidence": "Next getter after cpu_number, returns a single global 64-bit timebase value.",
+      "original_size": 16,
+      "original_sha256": "d2270f6d035f4193bfbf3470d3d5d6ac58af5ce52256fbc168adf60dc8941e69"
+    },
+    {
+      "original": "0xfffffff00ad45084",
+      "native_symbol": "_ml_cpu_signal",
+      "evidence": "Compares target cluster with MPIDR_EL1 and issues the immediate IPI system register write.",
+      "original_size": 60,
+      "original_sha256": "b2abba24172aa23b5c8b4a6573d9aa3f23a7a0a65a3328d891d0ff84d882bac8"
+    },
+    {
+      "original": "0xfffffff00ada1af4",
+      "native_symbol": "_vnode_lookup",
+      "evidence": "Sets start directory x4 to NULL then branches to paired vnode_lookupat.",
+      "original_size": 12,
+      "original_sha256": "29a3d38acb8a600e9719f081fad28d27a3bb22e4b4d88cbbf6894ca8e48a25eb"
+    },
+    {
+      "original": "0xfffffff00add2138",
+      "native_symbol": "_vfs_vnodecovered",
+      "evidence": "First of the two adjacent KPI vnodecovered implementations matching normalized reference instructions.",
+      "original_size": 88,
+      "original_sha256": "263c5b68253c1317f1711e2198eb4f2895d99359d58c998efda1dd53e3731408"
+    },
+    {
+      "original": "0xfffffff00add2e78",
+      "native_symbol": "_vfs_context_iopolicy_unassigned_0x8000",
+      "evidence": "Reads the process policy halfword and shifts by 15 in the matching VFS KPI slot.",
+      "original_size": 80,
+      "original_sha256": "24c05efa6b417d0560a041d37a482ef42cb3bf7fc05a9d3f50a243ca8c45fad2"
+    },
+    {
+      "original": "0xfffffff00add40f8",
+      "native_symbol": "_vnode_setmountedon",
+      "evidence": "First of paired 196-byte mounted-on operations in KPI order with matching pointer authentication and calls.",
+      "original_size": 196,
+      "original_sha256": "fb65f5adb8e02fed48729e954684d986a80838739276d39d7e6ccb3aa0192813"
+    },
+    {
+      "original": "0xfffffff00add41bc",
+      "native_symbol": "_vnode_clearmountedon",
+      "evidence": "Second of paired mounted-on operations in KPI order with matching pointer authentication and calls.",
+      "original_size": 196,
+      "original_sha256": "f9a4383a1317f37a0f9640be1d3a5850b8dea921b496b2f659f07d6e9278c009"
+    },
+    {
+      "original": "0xfffffff00adee60c",
+      "native_symbol": "_decmpfs_cnode_free",
+      "evidence": "Sole KPI gap with matching free call sequence and tail branch.",
+      "original_size": 84,
+      "original_sha256": "edd372c1874957b42e0e3929423ceebf60f4521c26f5f18d386357bf5409a085"
+    },
+    {
+      "original": "0xfffffff00b0fca08",
+      "native_symbol": "_sysctl_handle_opaque",
+      "evidence": "Single KPI gap with matching argument moves, load sequence and tail call.",
+      "original_size": 128,
+      "original_sha256": "6a60420abb167cd0490c14ac86d48fd70d4112284df11dde1489d7b4921c0078"
+    },
+    {
+      "original": "0xfffffff00b2e7034",
+      "native_symbol": "__ZN9IOService15publishResourceEPK8OSSymbolP8OSObject",
+      "evidence": "Single KPI gap with matching call sequence, register saves and symbol overload position.",
+      "original_size": 196,
+      "original_sha256": "2759b9db5721e1d0a000cf0b34d0342174b148e6a48ec2431f639903356e4556"
+    },
+    {
+      "original": "0xfffffff00b335fe0",
+      "native_symbol": "__ZN21IOSubMemoryDescriptor8redirectEP4taskb",
+      "evidence": "Single KPI gap with matching instruction sequence excluding tail check and relocation.",
+      "original_size": 104,
+      "original_sha256": "08b376d228dd4a2164a1a384d4e7501b587c5cb825ec94ae892c0e404f4c173a"
+    },
+    {
+      "original": "0xfffffff00b33e164",
+      "native_symbol": "__ZN18IODTPlatformExpertC2EPK11OSMetaClass",
+      "evidence": "Initializes retain count and installs paired IODTPlatformExpert vtable at 0xfffffff007e50bc8 plus 16.",
+      "original_size": 44,
+      "original_sha256": "b385028ebd708a358538fa79393c843e77d7dfd3f53fbd6174c13b4e0f4aa65d"
+    },
+    {
+      "original": "0xfffffff00b33e190",
+      "native_symbol": "__ZN18IODTPlatformExpertD2Ev",
+      "evidence": "Invalidates vptr with -1 immediately after the IODTPlatformExpert base constructor.",
+      "original_size": 16,
+      "original_sha256": "36c614153927e889ba546ff5d63d9e12d41556108c9ba5f965a537c849f64fef"
+    },
+    {
+      "original": "0xfffffff00b3404a8",
+      "native_symbol": "__ZN5IOCPUC2EPK11OSMetaClass",
+      "evidence": "Initializes retain count and installs paired IOCPU vtable at 0xfffffff007e52c30 plus 16.",
+      "original_size": 48,
+      "original_sha256": "7b8a36924100628abfe09cc47eafe31961c41b35086b3880913260329d5b8dfe"
+    },
+    {
+      "original": "0xfffffff00b3404d8",
+      "native_symbol": "__ZN5IOCPUD2Ev",
+      "evidence": "Reinstalls IOCPU vtable and releases field at +0x88 after the base constructor.",
+      "original_size": 124,
+      "original_sha256": "29bfc80be37ec43fc779104cc5912cc02296b7db133d4eb4781cd95c5ac34380"
+    },
+    {
+      "original": "0xfffffff00b3a621c",
+      "native_symbol": "__ZN17IONVRAMControllerC2EPK11OSMetaClass",
+      "evidence": "Initializes retain count and installs paired IONVRAMController vtable at 0xfffffff007e87e10 plus 16.",
+      "original_size": 44,
+      "original_sha256": "6da0f9e95188b6a2af5dd9e39bfe246a886277ee2f3da59291d1ead0e406937e"
+    },
+    {
+      "original": "0xfffffff00b3a6248",
+      "native_symbol": "__ZN17IONVRAMControllerD2Ev",
+      "evidence": "Invalidates vptr with -1 immediately after the IONVRAMController base constructor.",
+      "original_size": 16,
+      "original_sha256": "36c614153927e889ba546ff5d63d9e12d41556108c9ba5f965a537c849f64fef"
+    },
+    {
+      "original": "0xfffffff00b416214",
+      "native_symbol": "_pmap_claim_reserved_ppl_page",
+      "evidence": "Literal function name at 0xfffffff007062b3d passed to diagnostic.",
+      "original_size": 56,
+      "original_sha256": "845f24f861d9a20fc63864532708622f82072c3e4847b7d613288b7b429ce7f9"
+    },
+    {
+      "original": "0xfffffff00b41624c",
+      "native_symbol": "_pmap_free_reserved_ppl_page",
+      "evidence": "Literal function name at 0xfffffff007062b5a passed to diagnostic.",
+      "original_size": 56,
+      "original_sha256": "554cad720dae040b68645cc650cd25803884dea5d37bdff81b19a0081d124284"
+    },
+    {
+      "original": "0xfffffff00ad449d0",
+      "native_symbol": "_ml_stack_remaining",
+      "evidence": "Reads current thread and interrupt stack limits and returns SP-relative distance to selected stack base.",
+      "original_size": 72,
+      "original_sha256": "70c01cf568a210d3abd5353036159dfac4da5df7290c552ff007139d1bec104c"
+    },
+    {
+      "original": "0xfffffff00adb0fbc",
+      "native_symbol": "_vnode_getfromfd",
+      "evidence": "Sets x3 and x4 to zero before entering the fd helper at 0xfffffff00adb095c that calls fp_getfvp, vnode_getwithref and fp_drop.",
+      "original_size": 16,
+      "original_sha256": "485ce019828b23c9423d0e7f599d2427ca81cfe2432a2a6f455d7baf0e062467"
+    },
+    {
+      "original": "0xfffffff00b092a0c",
+      "native_symbol": "_ktriage_record",
+      "evidence": "Single KPI slot with matching record arguments and kdebug_storage_alloc under preemption control.",
+      "original_size": 416,
+      "original_sha256": "5a33e0d4ee0978d9c468903f55f26a7499126aa313be871c1eb8f8ac9d85f85c"
+    },
+    {
+      "original": "0xfffffff00b0de1d8",
+      "native_symbol": "_proc_name",
+      "evidence": "Calls bzero, proc_find, strlcpy and proc_rele immediately before proc_best_name.",
+      "original_size": 132,
+      "original_sha256": "c4d9c5197bc479af03299f2bfad6e1c52bff9caa00293d193ba4b47c17a90e78"
+    },
+    {
+      "original": "0xfffffff00b2a7e74",
+      "native_symbol": "__ZN9IOService12Start_InvokeE5IORPCP15OSMetaClassBasePFiS2_PS_E",
+      "evidence": "First of two adjacent 284-byte IOService handlers with two object references and handler tag 0xe4fe in generated Start/Stop order.",
+      "original_size": 284,
+      "original_sha256": "2c40fd65a5ba24daf77b354da44c0c2c934d495f54d17dbf111370dd34842318"
+    },
+    {
+      "original": "0xfffffff00b2a7f90",
+      "native_symbol": "__ZN9IOService11Stop_InvokeE5IORPCP15OSMetaClassBasePFiS2_PS_E",
+      "evidence": "Second of the two 284-byte IOService handlers with two object references and handler tag 0xe4fe in generated Start/Stop order.",
+      "original_size": 284,
+      "original_sha256": "ae77c292366b4a40d011f90c7d7c3629cc68c44fb671b8c9df9851d6c48ac18f"
+    },
+    {
+      "original": "0xfffffff00b303d6c",
+      "native_symbol": "__ZN9IOService10makeUsableEv",
+      "evidence": "Unique KPI position with pmTrace followed by requestPowerState.",
+      "original_size": 184,
+      "original_sha256": "8813a386d6f9c796d80e39942eef75e6202ea478f31ec3b68fab53cb75d7b12b"
+    },
+    {
+      "original": "0xfffffff00b3360a8",
+      "native_symbol": "__ZN21IOSubMemoryDescriptor16getPreparationIDEv",
+      "evidence": "Reads parent descriptor at +0x60 and calls slot +0xa0 with discriminator 40511 then updates cached preparation ID.",
+      "original_size": 128,
+      "original_sha256": "dfc6aefeebb449072ba925161396505a28e3d1e9710f335a182706f97f299728"
+    },
+    {
+      "original": "0xfffffff00b3407ec",
+      "native_symbol": "__ZN24IOCPUInterruptControllernwEm",
+      "evidence": "Typed allocator with zone size 0xb8 and fallback to KHEAP_DEFAULT immediately before IOCPUInterruptController constructor.",
+      "original_size": 112,
+      "original_sha256": "48f11e360c357b8256dd95fc6060b33eae0bbdd0b1a674b885c4c4db387d097d"
+    },
+    {
+      "original": "0xfffffff00b34085c",
+      "native_symbol": "__ZN24IOCPUInterruptControllerC1Ev",
+      "evidence": "Initializes retain count, installs IOCPUInterruptController vtable at 0xfffffff007e532a0 plus 16 and increments instance count using the concrete metaclass.",
+      "original_size": 72,
+      "original_sha256": "18882fd0201cc37d5b070a4bc9847b61f5c6c3afc8dfdccee8969ce1e65e0a17"
+    },
+    {
+      "original": "0xfffffff00b3408ec",
+      "native_symbol": "_IOCPURunPlatformQuiesceActions",
+      "evidence": "First of two callback loops with nested callouts, queue at 0xfffffff00b8375e8 before Active per IOPlatformActions.cpp indices 2 and 3.",
+      "original_size": 140,
+      "original_sha256": "1d4bcc8d3ceca6ebe21250fc1bd79a8deb7d62ea98e41de0793c93cbc5beee65"
+    },
+    {
+      "original": "0xfffffff00b340978",
+      "native_symbol": "_IOCPURunPlatformActiveActions",
+      "evidence": "Second callback loop with nested callouts using adjacent queue at 0xfffffff00b8375f8 per IOPlatformActions.cpp.",
+      "original_size": 140,
+      "original_sha256": "442de483eb5bf588f00a05507284538f59089b5bcd76e1211ae3769d835dfc9c"
+    },
+    {
+      "original": "0xfffffff00b4077d4",
+      "native_symbol": "_panic_with_options",
+      "evidence": "Variadic panic wrapper with options in x2 and format in x3 forwards stripped caller address in x6 and masks option bit 9.",
+      "original_size": 164,
+      "original_sha256": "8a0dac3d252fdc87f688272c9fbb482aef46b03c811a0894f3dcf38a1bf5257a"
+    },
+    {
+      "original": "0xfffffff00b4182c8",
+      "native_symbol": "_kernel_image4_storage_data",
+      "evidence": "AppleImage4 caller 0xfffffff008fd648c passes size_t* and checks returned allocation size and alignment. Import follows kernel_image4_monitor_trap and precedes kernel_thread_start, matching kern_codesigning.c storage_data ABI. Original TXM implementation reports unsupported AppleImage4 interface.",
+      "original_size": 16,
+      "original_sha256": "270e3f8691f72932d5b54c15ba75782fa0a900b4afe6ad4133552961da730434"
+    }
+  ],
+  "data": [
+    {
+      "original": "0xfffffff007e89ba0",
+      "native_symbol": "__ZN8OSString9metaClassE",
+      "evidence": "Chained pointer to OSString::gMetaClass at 0xfffffff00b791b00."
+    },
+    {
+      "original": "0xfffffff007e89b98",
+      "native_symbol": "__ZN9IOService9metaClassE",
+      "evidence": "Chained pointer to IOService::gMetaClass at 0xfffffff00b794498."
+    },
+    {
+      "original": "0xfffffff007e87df8",
+      "native_symbol": "__ZN18IOMemoryDescriptor9metaClassE",
+      "evidence": "Chained pointer to IOMemoryDescriptor::gMetaClass at 0xfffffff00b792dd0."
+    },
+    {
+      "original": "0xfffffff007e5a880",
+      "native_symbol": "__ZN12IOUserClient9metaClassE",
+      "evidence": "Chained pointer to IOUserClient::gMetaClass at 0xfffffff00b793e60."
+    },
+    {
+      "original": "0xfffffff00b794680",
+      "native_symbol": "_gIOAllCPUInitializedKey",
+      "evidence": "IOService::initialize stores the symbol from IOAllCPUInitialized at 0xfffffff00b2e4b3c."
+    },
+    {
+      "original": "0xfffffff00b792378",
+      "native_symbol": "_gIODTPHandleKey",
+      "evidence": "IODeviceTreeAlloc stores AAPL,phandle at 0xfffffff00b2bb670 and IODTInterruptControllerName reads this slot."
+    },
+    {
+      "original": "0xfffffff00b70c680",
+      "native_symbol": "_vfs_smr",
+      "evidence": "SMR sequence pair {2,2} referenced by nchinit, resize_namecache, vntblinit, vfs_mountroot, mount_common and dounmount."
+    },
+    {
+      "original": "0xfffffff007044478",
+      "native_symbol": "_PE_arm_debug_panic_hook",
+      "evidence": "Watchdog accesses an indirect callback through GOT 0xfffffff007f0dec0. KPI reference has this null callback exactly eight bytes before empty_label, matching donor const layout."
+    }
+  ]
+}
