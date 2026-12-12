@@ -140,3 +140,7 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcom
 ```
 
 仅修改 XNU pmap 对 X9 ramoops 保留区的 WCOMB 映射，保留原有持久化格式。详见[故障路径及映射依据](../../../docs/ios27-diag15-serror.md)。
+
+### ramoops-map-r2 原子访问修正
+
+在 r1 的补丁列表末尾追加 `:$p/0011-x9-ramoops-atomic-publish.patch`。复用已有 console 的发布方式，在内核内存中维护 pmsg 已发布长度。保留原 pmsg 地址、头格式、CRC 记录、容量及读取工具。未新增采样点。

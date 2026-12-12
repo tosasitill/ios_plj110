@@ -1,0 +1,38 @@
+--- a/osfmk/arm64/sweet_early.c
++++ b/osfmk/arm64/sweet_early.c
+@@ -83,5 +83,5 @@
+ /* Only the owner-captured ramoops pmsg zone; no search or fallback addresses. */
+ static volatile uint32_t *diag_pmsg;
+-static uint32_t diag_pmsg_next;
++static uint32_t diag_pmsg_next, diag_pmsg_pub;
+ #define X9_DIAG_PMSG_CAP (0x80000u - PSTORE_HDR)
+ #endif
+@@ -111,12 +111,16 @@
+ 	}
+ 	uint32_t end = at + written;
+-	uint32_t old = __atomic_load_n((uint32_t *)&hdr[2], __ATOMIC_RELAXED);
+-	while (old < end && !__atomic_compare_exchange_n((uint32_t *)&hdr[2],
++	/* Keep atomic RMW on cacheable kernel data, never on ramoops.
++	 * Publish the same size/start words as the existing console ring. */
++	uint32_t old = __atomic_load_n(&diag_pmsg_pub, __ATOMIC_RELAXED);
++	while (old < end && !__atomic_compare_exchange_n(&diag_pmsg_pub,
+ 	    &old, end, 0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+ 	}
+-	/* CPU0-only diagnostic build; keep the non-wrapping ring header valid. */
+-	uint32_t size = __atomic_load_n((uint32_t *)&hdr[2], __ATOMIC_ACQUIRE);
+-	__atomic_store_n((uint32_t *)&hdr[1], size,
+-	    __ATOMIC_RELEASE);
++	uint32_t published;
++	do {
++		published = __atomic_load_n(&diag_pmsg_pub, __ATOMIC_ACQUIRE);
++		__atomic_store_n(&hdr[2], published, __ATOMIC_RELEASE);
++		__atomic_store_n(&hdr[1], published, __ATOMIC_RELEASE);
++	} while (__atomic_load_n(&diag_pmsg_pub, __ATOMIC_ACQUIRE) != published);
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ #else
+@@ -150,4 +154,5 @@
+ 	}
+ 	diag_pmsg_next = size;
++	diag_pmsg_pub = size;
+ 	__atomic_store_n(&diag_pmsg, hdr, __ATOMIC_RELEASE);
+ 	sweet_diag_journal(21);

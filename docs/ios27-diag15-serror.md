@@ -32,3 +32,11 @@ diag15 的 x9_boot_sample 在 0xfffffff0072de9dc 起执行 DSB、ISB、MRS ISR_E
 | pmsg 低半区 | 0xaee0f000 | 0xaee8f000 | [0xaee0c000, 0xaee90000) |
 
 两者共享 [0xaee0c000, 0xaee10000)。请求方已对齐起点并将偏移计入长度，早期 io_map 在此处不会少预留一页。差异出在其下游 PTE 类型。补丁 0010 只对 SWEET 高地址 RAM 配置、完全位于 [0xaec00000, 0xaef10000) 的 WCOMB 请求使用 Normal-NC、Outer Shareable。常规映射按页检查，早期映射检查整段。其他 MMIO、全局 DRAM 判断和分配器范围不变。保留原日志实现和异常处理。若同一异常继续出现，不能把页属性差异当作已证实根因。
+
+## ramoops-map-r1 复现
+
+实机转录仍是 ESR 0xbe000011，prev=302/0xaec0f000 pending=121/0。r1 的 native 指令 0xfffffff0073ec9f8 解除屏蔽，0xfffffff007c27c94 调用 panic。仅改变页属性没有消除故障。
+
+r1 在 0xfffffff0073e0464 映射 pmsg，随后从返回 VA 加 0x3000 读取头。头校验和容量允许时，0xfffffff0073e04bc 调入 sweet_diag_journal，0xfffffff0073dfeb8 令 x11 指向头偏移 8，0xfffffff0073dfec0 执行 CASL。此时目标物理地址为 0xaee0f008。8796 的对应比较交换为 LDXR/STLXR。两者均为原子读改写，不能仅凭指令差异断定硬件拒绝哪种访问。
+
+r2 保留同一映射，将比较交换移到可缓存内核变量 diag_pmsg_pub。初值继承已校验的 pmsg 长度。头的 size 和 start 仍按原格式发布。静态对象的重定位和指令显示 CASL 与 LDAPR 以 diag_pmsg_pub 为目标，头偏移 8 和 4 分别使用 STLR。此变更不跳过 SError，也无法证明 r1 实机已执行该条件分支。
