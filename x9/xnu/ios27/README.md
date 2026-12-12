@@ -130,3 +130,13 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0009-x9-pre-vm-serror.patc
 | 330、331 | x9_lk_prepare 调用前、成功返回后 |
 
 若 pending=101，只能确定进入 arm_init 第一个检查点时已挂起。不得将其归因于后续驱动。
+
+### ramoops-map-r1 保留 DRAM 页属性修复
+
+沿用 diag15 的补丁顺序，在 sweet-prepare 前继续追加以下一行。
+
+```sh
+export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcomb.patch"
+```
+
+仅修改 XNU pmap 对 X9 ramoops 保留区的 WCOMB 映射，保留原有持久化格式。详见[故障路径及映射依据](../../../docs/ios27-diag15-serror.md)。

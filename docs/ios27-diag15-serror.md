@@ -21,3 +21,14 @@ diag15 的 x9_boot_sample 在 0xfffffff0072de9dc 起执行 DSB、ISB、MRS ISR_E
 ## 映射差异及证据限度
 
 两版实际 ADT 的 dram-base 均为 0x100000000，console 为 0xaec0f000，长度 0x200000。8796 PAC r4 的 pmap_map_bd_with_options 查表 0xfffffe0007009370，WCOMB 对应 0x204。12377 在 osfmk/arm/pmap/pmap.c:1957 按 is_dram_addr 分流。0xfffffff0073c635c 起在 0x204 和 0x21c 间选择。console 与 pmsg 低于 dram-base，因而走 Device-GRE，区别于旧版 Normal-NC。两段按 16 KiB 取整后共享一页。diag15 的 0xfffffff0073dfd80 可能对 pmsg 头 +8 做 CASL，受头校验和容量条件约束。没有本次该分支实际执行或总线错误来源的直接证据。优先核查平台保留 DRAM 的页属性契约，不改变通用中断屏蔽、异常返回或持久化格式。
+
+## 保留 DRAM 分类修正
+
+`x9/tools/mkadt.py` 为 segmented8g 写入 dram-base=0x100000000、dram-size=0x27fa00000。两版实际 ADT 一致。12377 的 `osfmk/arm/arm_init.c` 将它们用于 gDramBase 和 gDramSize，`osfmk/mach/arm/vm_param.h` 的 is_dram_addr 只覆盖此区间。X9 的 ramoops 实际位于更低的保留 DRAM，范围由 `x9/shim/config.h` 的 MT6993 记录确定。`x9/shim/mmu.c` 也把包含它的 0x80000000 至 0xbfffffff 作为普通 DRAM。
+
+| 请求 | 起点 | 末端（不含） | 16 KiB 对齐后 |
+| --- | --- | --- | --- |
+| console | 0xaec0f000 | 0xaee0f000 | [0xaec0c000, 0xaee10000) |
+| pmsg 低半区 | 0xaee0f000 | 0xaee8f000 | [0xaee0c000, 0xaee90000) |
+
+两者共享 [0xaee0c000, 0xaee10000)。请求方已对齐起点并将偏移计入长度，早期 io_map 在此处不会少预留一页。差异出在其下游 PTE 类型。补丁 0010 只对 SWEET 高地址 RAM 配置、完全位于 [0xaec00000, 0xaef10000) 的 WCOMB 请求使用 Normal-NC、Outer Shareable。常规映射按页检查，早期映射检查整段。其他 MMIO、全局 DRAM 判断和分配器范围不变。保留原日志实现和异常处理。若同一异常继续出现，不能把页属性差异当作已证实根因。
