@@ -14,7 +14,8 @@
  *   4  SwapBegin -> [swap id]
  *   5  SwapEnd, struct 0x46c: +0x50 swap id, +0x54 IOSurface id per layer
  *      (4 layers), +0x64 rect a / +0xc4 rect b per layer (int x,y,w,h),
- *      +0x104 enabled layer mask
+ *      +0x104 enabled layer mask. iOS 27 sends 0x6e0 bytes with these fields
+ *      0x48 later; the user client normalizes it to this layout.
  *   6  SwapWait, 7 GetID, 8 GetDisplaySize -> [w, h],
  *   12 RequestPowerChange [state]: 0 = display off (backboardd, power
  *      button / auto-lock), else on. Off fades the panel out over a few
@@ -241,6 +242,9 @@ enum {
 };
 
 #define SWEET_FB_SWAP_REC_SIZE          0x46c
+/* iOS 27 (24A446) SwapEnd: 0x6e0 bytes, same field order, swap id onwards moved up by 0x48. */
+#define SWEET_FB_SWAP_REC27_SIZE        0x6e0
+#define SWEET_FB_SWAP_REC27_SHIFT       0x48
 #define SWEET_FB_LAYERS                 4
 #define SWEET_FB_FADE_STEPS             30      /* ~0.5 s at 60 Hz */
 #define SWEET_FB_MAX_NITS               500     /* IOMFBBrightnessLevel at panel DBV 0x7ff */
@@ -3752,7 +3756,11 @@ IOMobileFramebufferUserClient::externalMethod(uint32_t selector, IOExternalMetho
 			ret = kIOReturnBadArgument;
 			break;
 		}
-		memcpy(rec, args->structureInput, sizeof(rec));
+		const uint8_t *input = (const uint8_t *)args->structureInput;
+		if (args->structureInputSize == SWEET_FB_SWAP_REC27_SIZE) {
+			input += SWEET_FB_SWAP_REC27_SHIFT;
+		}
+		memcpy(rec, input, sizeof(rec));
 		fFB->swap(rec);
 		break;
 	}

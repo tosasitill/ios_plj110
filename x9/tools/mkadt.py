@@ -214,7 +214,9 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         ('x9-hardware-model', cstr('OPPO Find X9')), ('x9-hardware-board', cstr('PLJ110')),
         ('serial-number', serial_property()),
         ('#address-cells', u32(2)), ('#size-cells', u32(2))] + model_properties(),
-        [chosen, node('defaults', [ph(), ('no-effaceable-storage', u32(1))]),
+        [chosen, node('defaults', [ph(), ('no-effaceable-storage', u32(1)),
+            # Stock 24A446 d93ap value; without it XNU clips to CONFIG_VNODES=1024 and vnode-jetsams daemons.
+            ('kern.maxvnodes', u32(14000))]),
          node('options', [ph()]),
          node('buttons', [ph(), ('home-button-type', u32(2))]), cpus, io, fb, product])
     if baseband:
