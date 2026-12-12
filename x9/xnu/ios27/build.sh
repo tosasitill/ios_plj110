@@ -13,7 +13,7 @@ work="$unixnu/.cache/xnu-work"
 unixnu_commit=7b1237932be1c66c85b39ddb702e1473deb1cc3b
 xnu_commit=ac9718fb1af618d5ce8678d0dc6e8a58f252216f
 identity() {
-    shasum -a 256 < <(cat "$profile/unixnu.series" "$profile/0001-x9-native-16k.patch") | cut -d ' ' -f 1
+    shasum -a 256 < <(cat "$profile/port-kpi.py" "$profile/unixnu.series" "$profile/0001-x9-native-16k.patch") | cut -d ' ' -f 1
 }
 if [[ "$2" == prepare ]]; then
     [[ ! -e "$out" ]] || { echo "Choose a fresh x9/out name: $1" >&2; exit 1; }
@@ -30,6 +30,7 @@ if [[ "$2" == prepare ]]; then
         git -C "$work" apply "$unixnu/patches/xnu-12377/$patch"
     done < "$profile/unixnu.series"
     git -C "$work" apply "$profile/0001-x9-native-16k.patch"
+    python3 -I "$profile/port-kpi.py" "$unixnu"
     identity > "$out/prepare.identity"
     exit 0
 fi

@@ -1,10 +1,17 @@
 --- a/fileset_match.py
 +++ b/fileset_match.py
-@@ -1002,2 +1002,2 @@
+@@ -999,7 +999,7 @@
+         return payload
+
+
 -def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True):
 +def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True, secondary_data=None):
      """Build a map bound to the exact two input images."""
-@@ -1045,2 +1045,23 @@
+     cache = Image(raw)
+     if entry_name not in cache.entries:
+@@ -1043,6 +1043,27 @@
+         bound += matcher.pair_reference_shapes(data)
+         if not bound:
              break
 +    if secondary_data is not None:
 +        extra = secondary_data
@@ -28,36 +35,59 @@
 +            count += matcher.bind(orig, dest, 'secondary-checked')
 +        print(f'Supplementary anchors: {count}')
      if pure_leaves:
-@@ -1053,3 +1074,5 @@
+         print(f'pure leaves: {matcher.pair_pure_leaves(targets)}')
+     print(f'data slots: {matcher.pair_data_slots(targets, data)}, data by users: {matcher.pair_data_by_users(targets, data)}, '
+@@ -1051,6 +1072,8 @@
+     payload['inputs'] = inputs
+     if reference_data is not None:
          payload['reference_sha256'] = hashlib.sha256(reference_data).hexdigest()
 +    if secondary_data is not None:
 +        payload['secondary_sha256'] = hashlib.sha256(secondary_data).hexdigest()
 
      named = sum(1 for t in targets if t in matcher.pairs or (t in data and data[t] and
+                                                              matcher.native.name_at(data[t][0])[0]))
 --- a/emit_prelink.py
 +++ b/emit_prelink.py
-@@ -318,2 +318,3 @@
+@@ -316,6 +316,7 @@
+     parser.add_argument('--early-security-init', action='append', default=[], metavar='BUNDLE=ORIGINAL_VA',
+                         help='Explicit original void(void) policy initializer, called before lockdown; requires source ABI')
      parser.add_argument('--fileset-map', type=Path, help='existing exact-input pairing for an MH_FILESET cache')
 +    parser.add_argument('--secondary-reference', type=Path)
      parser.add_argument('--fileset-reference', type=Path, help='symbol-bearing comparison kernel for fileset matching')
-@@ -335,2 +336,5 @@
+     parser.add_argument('--allow-missing', action='store_true',
+                         help='MH_FILESET only: emit an experimental image with incomplete mappings')
+@@ -333,6 +334,9 @@
+         from fileset_emit import atomic_write, emit_images, validate_map, write_candidate
+         from fileset_match import match_images, MATCHER_VERSION, matcher_signature
          reference_data = args.fileset_reference.read_bytes() if args.fileset_reference else None
 +        secondary = args.secondary_reference.read_bytes() if args.secondary_reference else None
 +        if secondary is not None and (reference_data is None or args.fileset_map):
 +            parser.error('secondary reference requires a primary reference and a fresh map')
          reference_hash = hashlib.sha256(reference_data).hexdigest() if reference_data is not None else None
-@@ -347,3 +351,3 @@
+         map_path = args.fileset_map or args.output.with_suffix('.map.json')
+         if args.fileset_map:
+@@ -345,13 +349,13 @@
+                 parser.error('fileset map does not match the supplied reference kernel')
+         else:
              pairing = None
 -            if map_path.is_file():
 +            if secondary is None and map_path.is_file():
                  cached = json.loads(map_path.read_text())
-@@ -353,3 +357,3 @@
+                 try:
+                     validate_map(original_data, native_data, cached)
+                     from fileset_names import expected_signature
                      if (cached.get('matcher_version') == MATCHER_VERSION and cached.get('matcher_signature') == expected_signature(cached)
 -                            and cached.get('reference_sha256') == reference_hash):
 +                            and 'secondary_sha256' not in cached and cached.get('reference_sha256') == reference_hash):
                          pairing = cached
-@@ -363,3 +367,3 @@
+                 except ValueError:
+                     pass
+@@ -361,7 +365,7 @@
+                 if symbol_bearing(original_data):
+                     pairing = match_by_names(original_data, native_data)
                  else:
 -                    pairing = match_images(original_data, native_data, reference_data=reference_data)
 +                    pairing = match_images(original_data, native_data, reference_data=reference_data, secondary_data=secondary)
                  atomic_write(map_path, (json.dumps(pairing, indent=2) + '\n').encode())
+         # An experimental image binds every unmatched function start to the
+         # panic stub, so an unknown call reports its site instead of jumping to

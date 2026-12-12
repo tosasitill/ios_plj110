@@ -318,6 +318,41 @@
       "evidence": "AppleImage4 caller 0xfffffff008fd648c passes size_t* and checks returned allocation size and alignment. Import follows kernel_image4_monitor_trap and precedes kernel_thread_start, matching kern_codesigning.c storage_data ABI. Original TXM implementation reports unsupported AppleImage4 interface.",
       "original_size": 16,
       "original_sha256": "270e3f8691f72932d5b54c15ba75782fa0a900b4afe6ad4133552961da730434"
+    },
+    {
+      "original": "0xfffffff00b11beac",
+      "native_symbol": "_image4_v2_set_nonce_digest",
+      "evidence": "Image4 call at 0xfffffff00a869a44 passes a domain index, digest buffer and length to the three-input monitor operation 0x34.",
+      "original_size": 120,
+      "original_sha256": "69c79bbdc700d2f455f9d929843b25f8c0833633985a4f2d6ec2bccea2a5125c"
+    },
+    {
+      "original": "0xfffffff00b11bf24",
+      "native_symbol": "_image4_v2_roll_nonce",
+      "evidence": "Image4 call at 0xfffffff00a869f1c passes one domain to the one-input monitor operation 0x35 adjacent to set_nonce_digest.",
+      "original_size": 108,
+      "original_sha256": "72abaa8d166a02ed91abdb764de5358615cc43a6144af1530a34805e4b37726b"
+    },
+    {
+      "original": "0xfffffff00b11bf90",
+      "native_symbol": "_image4_v2_load_diavlo_root_ca",
+      "evidence": "Four argument checks and caller diagnostic for loading Diavlo Root CA at the 0xfffffff00a86a180 call site.",
+      "original_size": 32,
+      "original_sha256": "4feb057fa2d5a965daad5206aaffd7982f9b9922871df015fe5849e8ae6926c1"
+    },
+    {
+      "original": "0xfffffff00b11bfb0",
+      "native_symbol": "_image4_v2_load_local_policy",
+      "evidence": "Two argument checks and local policy diagnostic at the 0xfffffff00a86a1b0 call site.",
+      "original_size": 24,
+      "original_sha256": "e3da35c8068fc9727ddcb166b587e836a1300df9ec2618803b67ce028e37db35"
+    },
+    {
+      "original": "0xfffffff00b2ab224",
+      "native_symbol": "__ZN9IOService20CallPlatformFunctionEP8OSStringbP12OSDictionaryPS3_PFiP15OSMetaClassBase5IORPCE",
+      "evidence": "Generated IOService_CallPlatformFunction_ID 0xbf66f4287c60ef85 matches request and reply. AppleARMPlatform passes name, wait flag, input and output dictionaries and a null dispatch override.",
+      "original_size": 480,
+      "original_sha256": "3f21607e62db53e169f450e71e5709d99c453f12a5b7660017fe5b0217d36d94"
     }
   ],
   "data": [
