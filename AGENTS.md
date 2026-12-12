@@ -95,6 +95,9 @@
 
 ## Research and documentation
 
+- For each new issue, check UniXNU patches, profiles and verification records
+  first, including the pinned build checkout and local board references. Record
+  applicable fixes and any compatibility gaps before designing a new solution.
 - Use existing Android/OPPO/MediaTek, UniXNU and signed Apple static evidence before
   designing a new layer. Do not repeat closed investigations or migrate another
   SoC's registers, page sizes, ABI or runtime claims.

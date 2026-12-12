@@ -6,8 +6,9 @@
 
 ## 参考与兼容
 
-- 遇到 XNU/iOS 用户态兼容问题，先查固定 `.local/references/` 中的 UniXNU、
-  hackios-xnu-kernel 等现成修复、构建输入与验证脚本，再结合日志决定移植。
+- 每个新问题先查 UniXNU 的已有补丁、配置和验证记录，包括当前构建固定的 UniXNU
+  和 `.local/references/UniXNU` 板级参考。记录可复用部分和适配差异，再查
+  hackios-xnu-kernel 等其他参考，结合本机日志决定移植。
   不把其它 SoC 的寄存器、4 KiB 页、全局 vtable/prelink 或 CPU sampler 混入 MT6993/16 KiB。
 - 已落地的兼容手段不要重复实现：`-apfs_shared_datavolume`、
   `launchd_unsecure_cache=1`、cryptex 别名、X9 AMFI/MAC 授权、软件 AKS selector31、
