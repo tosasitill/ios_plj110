@@ -84,7 +84,7 @@ index 3075c8e..ab77e17 100644
  	proc_rele(pt);
  	return error;
 diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
-index 453206b..ebb0706 100644
+index 453206b..a544073 100644
 --- a/osfmk/ipc/ipc_kmsg.c
 +++ b/osfmk/ipc/ipc_kmsg.c
 @@ -4666,6 +4666,24 @@ ipc_kmsg_deflate(
@@ -96,7 +96,7 @@ index 453206b..ebb0706 100644
 +		/* X9: audit identity delivered to the two services that check peer
 +		 * entitlements. Absence of lines means nothing was received. */
 +		static uint32_t rcv_reports;
-+		extern char *proc_best_name(struct proc *);
++		extern const char *proc_best_name(struct proc *);
 +		void *bsd = get_bsdtask_info(current_task());
 +		const char *rn = bsd ? proc_best_name((struct proc *)bsd) : "";
 +		if ((!strcmp(rn, "logd_helper") || !strncmp(rn, "containermanager", 16)) &&
@@ -113,7 +113,7 @@ index 453206b..ebb0706 100644
  	/*
  	 * If the message isn't linear,
 diff --git a/osfmk/kern/lock_ticket.c b/osfmk/kern/lock_ticket.c
-index 067f5e3..cee7b91 100644
+index 067f5e3..a500831 100644
 --- a/osfmk/kern/lock_ticket.c
 +++ b/osfmk/kern/lock_ticket.c
 @@ -32,6 +32,11 @@
@@ -123,7 +123,7 @@ index 067f5e3..cee7b91 100644
 +#if defined(ARM64_BOARD_CONFIG_SWEET)
 +#include <kern/backtrace.h>
 +#include <kern/task.h>
-+extern char *proc_best_name(struct proc *);
++extern const char *proc_best_name(struct proc *);
 +#endif
  #include <machine/machine_cpu.h>
  #include <vm/pmap.h>
