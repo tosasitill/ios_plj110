@@ -113,7 +113,7 @@
  	return;
  }
  
-@@ -654,12 +665,15 @@
+@@ -654,11 +665,14 @@
  			    kOSKextLogStepLevel |
  			    kOSKextLogLoadFlag,
  			    "Loading kernel external component %s.", bundleID->getCStringNoCopy());

@@ -1,0 +1,131 @@
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -8471,12 +8471,18 @@
+ 
+ 	flags.starting = 1;
+ 
+-	IOLog("X9 KEXT: begin %s\n", getIdentifierCString());
++	IOLog("X9 KEXT: begin %s kmod=%p address=%p size=%#llx start=%p\n",
++	    getIdentifierCString(), kmod_info, (void *)kmod_info->address,
++	    (unsigned long long)kmod_info->size, (void *)startfunc);
+ 	// Drop a log message so logd can grab the needed information to decode this kext
+ 	OSKextLogKextInfo(this, kmod_info->address, kmod_info->size, firehose_tracepoint_code_load);
++	IOLog("X9 KEXT: loginfo done %s\n", getIdentifierCString());
+ 	result = OSRuntimeInitializeCPP(this);
++	IOLog("X9 KEXT: cpp done %s rc=%d\n", getIdentifierCString(), (int)result);
+ 	if (result == KERN_SUCCESS) {
++		IOLog("X9 KEXT: module begin %s fn=%p\n", getIdentifierCString(), (void *)startfunc);
+ 		result = startfunc(kmod_info, kmodStartData);
++		IOLog("X9 KEXT: module returned %s rc=%d\n", getIdentifierCString(), (int)result);
+ 	}
+ 	IOLog("X9 KEXT: end %s rc=%d\n", getIdentifierCString(), (int)result);
+ 
+--- a/libkern/c++/OSRuntime.cpp
++++ b/libkern/c++/OSRuntime.cpp
+@@ -34,6 +34,7 @@
+ #include <libkern/c++/OSLib.h>
+ #include <libkern/c++/OSSymbol.h>
+ #include <IOKit/IOKitDebug.h>
++#include <IOKit/IOLib.h>
+ 
+ #include <sys/cdefs.h>
+ #if defined(HAS_APPLE_PAC)
+@@ -200,6 +201,13 @@
+ 		unsigned int hit_null_structor = 0;
+ 		unsigned long firstIndex = 0;
+ 
++		if (theKext && gKernelCPPInitialized) {
++			IOLog("X9 CPP: section %s/%s addr=%p size=%#llx count=%lu text=%p..%p\n",
++			    segment->segname, section->sectname, (void *)section->addr,
++			    (unsigned long long)section->size, num_structors,
++			    (void *)textStart, (void *)textEnd);
++		}
++
+ 		if (textStart) {
+ 			// bsearch for any in range
+ 			unsigned long baseIdx;
+@@ -241,8 +249,16 @@
+ 				if ((textStart && (value < textStart))
+ 				    || (textEnd && (value >= textEnd))) {
+ 					break;
++				}
++				if (theKext && gKernelCPPInitialized) {
++					IOLog("X9 CPP: call[%lu]=%p in %s\n",
++					    firstIndex, (void *)structor, kmodInfo->name);
+ 				}
+ 				(*structor)();
++				if (theKext && gKernelCPPInitialized) {
++					IOLog("X9 CPP: ret[%lu]=%p in %s\n",
++					    firstIndex, (void *)structor, kmodInfo->name);
++				}
+ 			} else if (!hit_null_structor) {
+ 				hit_null_structor = 1;
+ 				OSRuntimeLog(theKext, kOSRuntimeLogSpec,
+@@ -477,9 +493,20 @@
+ 		header   = (kernel_mach_header_t *)kmodInfo->address;
+ 	}
+ 
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: init begin %s kext=%p header=%p builtin=%d\n",
++		    kmodInfo->name, theKext, header, theKext->flags.builtin);
++	}
++
+ 	/* Tell the meta class system that we are starting the load
+ 	 */
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: preModLoad begin %s\n", kmodInfo->name);
++	}
+ 	metaHandle = OSMetaClass::preModLoad(kmodInfo->name);
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: preModLoad done %s handle=%p\n", kmodInfo->name, metaHandle);
++	}
+ 	assert(metaHandle);
+ 	if (!metaHandle) {
+ 		goto finish;
+@@ -496,10 +523,19 @@
+ 		/* Record the current segment in the event of a failure.
+ 		 */
+ 		failure_segment = segment;
++		if (theKext && gKernelCPPInitialized) {
++			IOLog("X9 CPP: scan segment %s %p..%p\n",
++			    segment->segname, (void *)segment->vmaddr,
++			    (void *)(segment->vmaddr + segment->vmsize));
++		}
+ 		load_success = OSRuntimeCallStructorsInSection(
+ 			theKext, kmodInfo, metaHandle, segment,
+ 			sectionNames[kOSSectionNameInitializer],
+ 			textStart, textEnd);
++		if (theKext && gKernelCPPInitialized) {
++			IOLog("X9 CPP: scan segment done %s ok=%d\n",
++			    segment->segname, load_success);
++		}
+ 	} /* for (segment...) */
+ 
+ 	/* We failed so call all of the destructors. We must do this before
+@@ -523,7 +559,15 @@
+ 	 * destructors have removed classes from the stalled list so no
+ 	 * metaclasses will actually be registered.
+ 	 */
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: postModLoad begin %s cpp=%d\n",
++		    kmodInfo->name, load_success);
++	}
+ 	result = OSMetaClass::postModLoad(metaHandle);
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: postModLoad done %s rc=%d\n",
++		    kmodInfo->name, (int)result);
++	}
+ 
+ 	/* If we've otherwise been fine up to now, but OSMetaClass::postModLoad()
+ 	 * fails (typically due to a duplicate class), tear down all the C++
+@@ -540,6 +584,10 @@
+ 		theKext->setCPPInitialized(true);
+ 	}
+ finish:
++	if (theKext && gKernelCPPInitialized) {
++		IOLog("X9 CPP: init finish %s rc=%d cpp=%d\n",
++		    kmodInfo ? kmodInfo->name : "?", (int)result, load_success);
++	}
+ 	return result;
+ }
+ 
