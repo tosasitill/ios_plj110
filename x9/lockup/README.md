@@ -55,6 +55,8 @@ X9 LOCKUP: SOFT cpuN one thread in kernel for Mms without a dispatch
 X9 LOCKUP: USB log worker idle for Mms; pump=on pumps=K; worker thread=... wait=0x...
 X9 LOCKUP {hard|soft|table} cpuN: running=… irq_age=… dispatch_age=… sample_age=… mode=… pc=… lr=… active thread=… pid=… proc=… tname=… state=… wait=…
 X9 LOCKUP {sample-stack|usb-worker-saved} cpuN frames=K: <return addresses>
+X9 LOCKUP live cpuN: kthread=0|1 continuation=<pc> stack=<base> pri=<n>
+X9 LOCKUP live-stack cpuN <offset>><next offset>:<return address> ...   (first HARD only; offsets from the stack top, may include stale frames)
 ```
 
 Addresses are slid kernel addresses. Subtract `slide` from the banner and

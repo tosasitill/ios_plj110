@@ -962,6 +962,31 @@ AppleCLCD::start(IOService *provider)
 					bl->setProperty("backlight-calibration-parameters", d);
 					d->release();
 				}
+				/*
+				 * Next hard requirement of the same init (r35): without
+				 * -[CBBacklightNode copyMarketingTable] DisplayCreate returns
+				 * NULL and CBDisplayModule's failure path crashes in dealloc.
+				 * Raw little-endian int32 16.16 nits at equally spaced slider
+				 * positions (parser at 0x22aa6c038). The middle entry is lMid
+				 * and the ends are lMin/lMax; each half is geometric. These set
+				 * the slider scale, the panel luminance is not measured.
+				 * LmaxProduct (4 bytes, 16.16) and LmidProduct/LminProduct (nits)
+				 * are BrightnessControl's; same set as UniXNU sheng on 24A446.
+				 */
+				static const uint32_t curve[] = { /* millinits */
+					5000, 7583, 11501, 17443, 26458, 40130, 60867, 92319, 140000,
+					164147, 192459, 225654, 264575, 310210, 363715, 426448, 500000,
+				};
+				static_assert(SWEET_FB_MAX_NITS == 500, "curve ends at SWEET_FB_MAX_NITS");
+				int32_t table[sizeof(curve) / sizeof(curve[0])];
+				for (unsigned i = 0; i < sizeof(curve) / sizeof(curve[0]); i++) {
+					table[i] = (int32_t)(((uint64_t)curve[i] << 16) / 1000);
+				}
+				int32_t lmax = SWEET_FB_MAX_NITS << 16;
+				bl->setProperty("backlight-marketing-table", table, (unsigned)sizeof(table));
+				bl->setProperty("LmaxProduct", &lmax, (unsigned)sizeof(lmax));
+				bl->setProperty("LmidProduct", (unsigned long long)140, 32);
+				bl->setProperty("LminProduct", (unsigned long long)5, 32);
 			}
 #endif
 			if (bl->attach(this)) {
@@ -2501,6 +2526,23 @@ AppleARMBacklight::setProperties(OSObject *properties)
 		return kIOReturnSuccess;
 	}
 	OSNumber *n = d ? OSDynamicCast(OSNumber, d->getObject("brightness-nits")) : NULL;
+#if VERSION_MAJOR >= 24
+	if (n != NULL && fFB != NULL && fFB->fX9Bl) {
+		/* iOS 27 BrightnessControl/CoreBrightness: signed 16.16 nits, so the
+		 * plain-nits guess below would turn 0.5 nits into full brightness. */
+		int64_t nits = (int32_t)n->unsigned32BitValue();
+		if (nits < 0) {
+			nits = 0;
+		}
+		uint64_t dbv = X9_BL_DBV_MIN + ((uint64_t)nits * (X9_BL_DBV_MAX - X9_BL_DBV_MIN)) /
+		    ((uint64_t)SWEET_FB_MAX_NITS << 16);
+		uint32_t level = dbv > X9_BL_DBV_MAX ? X9_BL_DBV_MAX : (uint32_t)dbv;
+		fFB->x9BacklightRequest(level, 0);
+		publishLevel(level, 0, X9_BL_DBV_MAX);
+		setProperty("brightness-nits", n);
+		return kIOReturnSuccess;
+	}
+#endif
 	if (n != NULL && fFB != NULL) {
 		OSDictionary *m = OSDictionary::withCapacity(1);
 		/* same 16.16 nits scale as IOMFBBrightnessLevel */
@@ -2530,6 +2572,26 @@ AppleARMBacklight::publishLevel(uint32_t value, uint32_t min, uint32_t max)
 		brightness->setObject("max", nmax);
 		brightness->setObject("value", cur);
 		parameters->setObject("brightness", brightness);
+#if VERSION_MAJOR >= 24
+		/* BrightnessControl reads the current level here, in millinits */
+		OSDictionary *milli = OSDictionary::withCapacity(3);
+		uint64_t span = max > min ? max - min : 1, at = value > max ? max : value < min ? min : value;
+		const struct { const char *key; uint64_t v; } mn[] = {
+			{ "min", 0 }, { "max", SWEET_FB_MAX_NITS * 1000ull },
+			{ "value", (at - min) * SWEET_FB_MAX_NITS * 1000ull / span },
+		};
+		for (unsigned i = 0; milli != NULL && i < 3; i++) {
+			OSNumber *v = OSNumber::withNumber((unsigned long long)mn[i].v, 32);
+			if (v != NULL) {
+				milli->setObject(mn[i].key, v);
+				v->release();
+			}
+		}
+		if (milli != NULL) {
+			parameters->setObject("BrightnessMilliNits", milli);
+			milli->release();
+		}
+#endif
 		setProperty("IODisplayParameters", parameters);
 	}
 	OSSafeReleaseNULL(nmin); OSSafeReleaseNULL(nmax); OSSafeReleaseNULL(cur);

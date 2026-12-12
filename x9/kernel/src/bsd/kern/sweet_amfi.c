@@ -670,7 +670,7 @@ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
  * X9 already runs SWEET's root-platform compatibility policy; do not alter
  * vnode signature checks, other boards, or return success for unknown ops. */
 static int
-sweet_x9_amfi_policy_syscall(__unused struct proc *p,int call,user_addr_t arg)
+sweet_x9_amfi_policy_syscall(struct proc *p,int call,user_addr_t arg)
 {
  if(!sweet_early_is_x9())return ENOPOLICY;
  if(call==0x60){uint64_t state=0x86;return copyout(&state,arg,sizeof(state));}
@@ -678,6 +678,31 @@ sweet_x9_amfi_policy_syscall(__unused struct proc *p,int call,user_addr_t arg)
   struct {uint64_t input_flags;user_addr_t output_flags;} req;
   uint64_t flags=0xff;int error=copyin(arg,&req,sizeof(req));
   return error?error:copyout(&flags,req.output_flags,sizeof(flags));
+ }
+ /*
+  * 0x66: match a lightweight code requirement (LWCR) against a process. iOS 27
+  * libxpc (24A446 0x1805ecc04) validates each peer requirement with it and
+  * aborts with "matched == (match_result.error_code == AICMR_MATCH)" when the
+  * call fails without filling the result (analyticsd, deviceconfigurationd,
+  * r35). SWEET enforces no code requirements, as with the Sandbox stand-in, so
+  * a well-formed request is reported as a match (0); a bad size is invalid (5).
+  */
+ if(call==0x66){
+  struct {uint32_t token[8];user_addr_t lwcr;uint32_t lwcr_len,pad0;
+   user_addr_t result;uint32_t result_size,pad1;} req;
+  _Static_assert(sizeof(req)==0x40,"AMFI 0x66 argument layout");
+  int error=copyin(arg,&req,sizeof(req));
+  if(error)return error;
+  if(!req.result||req.result_size<sizeof(uint32_t))return EINVAL;
+  uint32_t code=req.lwcr&&req.lwcr_len&&req.lwcr_len<=0x4000?0:5;
+  error=copyout(&code,req.result,sizeof(code));
+  static unsigned int logged;
+  if(os_atomic_inc_orig(&logged,relaxed)<16){
+   char name[32];proc_name(proc_pid(p),name,sizeof(name));
+   printf("SWEET AMFI: %s[%d] code requirement target=%u len=%u -> %u errno=%d (not enforced)\n",
+    name,proc_pid(p),req.token[5],req.lwcr_len,code,error);
+  }
+  return error;
  }
  return ENOPOLICY;
 }

@@ -219,6 +219,46 @@ x9lk_cpu_report(int k, uint64_t now, const char *tag)
 	}
 }
 
+/*
+ * The last sample shows what a wedged CPU was interrupted in, not the thread
+ * it was running when it stopped. Its registers are out of reach, but its
+ * kernel stack is coherent memory: list every frame record (fp link into the
+ * same stack, lr in the kernel collection) as "offset from the stack top:lr".
+ * Records below the live sp are stale; follow the links from the top offline.
+ * Only for a hard-stale CPU, whose active thread cannot leave its stack.
+ */
+static void
+x9lk_live_stack(int k)
+{
+	processor_t p = cpu_to_processor(k);
+	thread_t th = p ? p->active_thread : THREAD_NULL;
+	if (th == THREAD_NULL || !th->kernel_stack) {
+		return;
+	}
+	uint64_t lo = th->kernel_stack, hi = lo + kernel_stack_size;
+	x9lk_line("X9 LOCKUP live cpu%d: kthread=%d continuation=%lx stack=%llx pri=%d", k,
+	    get_threadtask(th) == kernel_task, (unsigned long)th->continuation, lo, th->sched_pri);
+	char buf[256];
+	int n = 0;
+	uint32_t found = 0;
+	for (uint64_t a = hi - 16; a >= lo && found < 48; a -= 16) {
+		const volatile uint64_t *f = (const volatile uint64_t *)a;
+		uint64_t fp = f[0], lr = f[1];
+		if ((fp != 0 && (fp <= a || fp > hi - 16 || (fp & 15))) || ((lr >> 32) & 0x3f) != 0x30 || (lr & 3)) {
+			continue;
+		}
+		n += snprintf(buf + n, sizeof(buf) - (size_t)n, " %llx>%llx:%llx", hi - a,
+		    fp ? hi - fp : 0, lr);
+		if (++found % 6 == 0) {
+			x9lk_line("X9 LOCKUP live-stack cpu%d%s", k, buf);
+			n = 0;
+		}
+	}
+	if (n) {
+		x9lk_line("X9 LOCKUP live-stack cpu%d%s", k, buf);
+	}
+}
+
 static void
 x9lk_check(int self, uint64_t now)
 {
@@ -261,6 +301,9 @@ x9lk_check(int self, uint64_t now)
 			    k, x9lk_ms(now - last), self,
 			    first ? "n/a" : (o->ipis != o->ping_ipis ? "acked" : "none"));
 			x9lk_cpu_report(k, now, "hard");
+			if (first) {
+				x9lk_live_stack(k);
+			}
 			o->ping_ipis = o->ipis;
 			(void)cpu_signal(cd, SIGPnop, NULL, NULL);
 			any = true;
