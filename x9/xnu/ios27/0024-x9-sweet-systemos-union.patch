@@ -1,0 +1,295 @@
+--- a/bsd/sys/mount_internal.h
++++ b/bsd/sys/mount_internal.h
+@@ -488,11 +488,7 @@
+ #define KERNEL_MOUNT_DEVFS             0x100 /* kernel startup mount of devfs */
+ #define KERNEL_MOUNT_FMOUNT            0x200 /* is fmount() system call */
+ #define KERNEL_MOUNT_KMOUNT            0x400 /* is kernel_mount() call */
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-/* SWEET: kernel_mount() of a VFC_VFSLOCALARGS fs (APFS) with a kernel
+- * argument block, outside the by-role/BaseSystem cases. */
+-#define KERNEL_MOUNT_SWEET_X9_LOCALARGS 0x40000000
+-#endif
++
+ 
+ /* mask for checking if any of the "mount volume by role" flags are set */
+ #define KERNEL_MOUNT_VOLBYROLE_MASK (KERNEL_MOUNT_DATAVOL | KERNEL_MOUNT_VMVOL | KERNEL_MOUNT_PREBOOTVOL | KERNEL_MOUNT_RECOVERYVOL)
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -1368,9 +1368,6 @@
+ 	 */
+ 	if (kernelmount && (vfsp->vfc_vfsflags & VFC_VFSLOCALARGS) &&
+ 	    ((internal_flags & KERNEL_MOUNT_VOLBYROLE_MASK) == 0) &&
+-#if defined(ARM64_BOARD_CONFIG_SWEET)
+-	    ((internal_flags & KERNEL_MOUNT_SWEET_X9_LOCALARGS) == 0) &&
+-#endif
+ 	    ((internal_flags & KERNEL_MOUNT_BASESYSTEMROOT) == 0)) {
+ 		error = EINVAL;  /* unsupported request */
+ 		goto out1;
+@@ -15831,14 +15828,9 @@
+ #include <pexpert/device_tree.h>
+ extern int sweet_x9_media_bsd_name(const char *uuid, char *out, size_t out_size,
+     unsigned timeout_ms);
+-void sweet_x9_cryptex_mount(void);
++void sweet_x9_root_rw_update(void);
++int sweet_x9_systemos_device(char *dev, size_t capacity);
+ /*
+- * 2026-12-12 (r14 audit, 24A446 apfs + this mount_common):
+- *  - APFS registers VFS_TBLLOCALVOL without VFS_TBLGENERICMNTARGS, so it is
+- *    VFC_VFSLOCALARGS: a fresh kernel_mount() of it fails with EINVAL unless
+- *    a by-role/BaseSystem flag is given (CONFIG_BASESYSTEMROOT is macOS-only).
+- *    KERNEL_MOUNT_SWEET_X9_LOCALARGS is the SWEET exception for our two
+- *    kernel APFS mounts. Update mounts never reach that check.
+  *  - LOCALARGS: mount_common copies the device-path pointer from data,
+  *    advances 8 bytes, and apfs_vfsop_mount copies 0x144 bytes of its own
+  *    arguments from there, so data must be a zeroed block, not &devp.
+@@ -15847,8 +15839,7 @@
+  *    MNT_ROOTFS (r14). The update therefore runs with MNT_ROOTFS masked and
+  *    restored afterwards; nothing else on the update path reads it.
+  * Results: sweet_x9_root_rw_state[] = { DKIOCISWRITABLE on the root device
+- * (value or -errno), root update errno, cryptex (mount errno, 100+mkdir
+- * errno, 200+volume lookup errno) }, -1 = not reached; printed in the PID 1
++ * (value or -errno), root update errno, cryptex (mount errno, 200+volume lookup errno) }, -1 = not reached; printed in the PID 1
+  * panic string.
+  */
+ struct sweet_x9_apfs_args {
+@@ -15868,7 +15859,7 @@
+ 	return args;
+ }
+ int sweet_x9_root_rw_state[3] = { -1, -1, -1 };
+-static void
++void
+ sweet_x9_root_rw_update(void)
+ {
+ 	uint32_t rootrw = 0, devw = 0;
+@@ -15903,81 +15894,26 @@
+ 	    mp->mnt_vfsstat.f_mntfromname, sweet_x9_root_rw_state[0], error,
+ 	    mp->mnt_flag);
+ }
+-/*
+- * 2026-12-12, iOS 27 (24A446) root: the SystemOS cryptex (dyld shared cache
+- * and the rest of /System/Cryptexes/OS) is a sealed APFS volume in its own
+- * read-only extent window. Stock iOS grafts it with graftdmg after Image4
+- * validation, which SWEET cannot provide; instead mount the volume read-only
+- * at the manifest's path (/private/preboot/Cryptexes/OS, where PID 1's
+- * DYLD_SHARED_CACHE_DIR already points) before PID 1 starts. The read-write
+- * root gets the missing mount-point directories. Absent ADT properties mean
+- * an older root: do nothing.
+- */
+-void
+-sweet_x9_cryptex_mount(void)
++int
++sweet_x9_systemos_device(char *dev, size_t capacity)
+ {
+ 	DTEntry chosen;
+-	const void *uuid = NULL, *path = NULL;
+-	unsigned int uuid_n = 0, path_n = 0;
+-	char dir[MAXPATHLEN], bsd[32], dev[48];
+-	struct sweet_x9_apfs_args *args;
+-	int error;
+-
+-	sweet_x9_root_rw_update();
++	const void *uuid = NULL;
++	unsigned int length = 0;
++	char bsd[32];
++
+ 	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
+-	    SecureDTGetProperty(chosen, "x9-cryptex-os-uuid", &uuid, &uuid_n) != kSuccess ||
+-	    SecureDTGetProperty(chosen, "x9-cryptex-os-path", &path, &path_n) != kSuccess) {
+-		return;
+-	}
+-	if (uuid_n != 37 || ((const char *)uuid)[36] != 0 || path_n < 3 ||
+-	    path_n > sizeof(dir) || ((const char *)path)[path_n - 1] != 0 ||
+-	    ((const char *)path)[0] != '/') {
+-		printf("X9 CRYPTEX: malformed ADT properties\n");
+-		return;
+-	}
+-	strlcpy(dir, path, sizeof(dir));
+-	for (char *s = dir + 1;; s++) {
+-		if (*s == '/' || *s == 0) {
+-			char c = *s;
+-			struct vnode_attr va;
+-			*s = 0;
+-			VATTR_INIT(&va);
+-			VATTR_SET(&va, va_mode, 0755);
+-			error = mkdir1at(vfs_context_kernel(), CAST_USER_ADDR_T(dir), &va,
+-			    AT_FDCWD, UIO_SYSSPACE);
+-			if (error && error != EEXIST) {
+-				printf("X9 CRYPTEX: mkdir %s errno=%d\n", dir, error);
+-				if (sweet_x9_root_rw_state[2] < 0) {
+-					sweet_x9_root_rw_state[2] = 100 + error;
+-				}
+-			}
+-			*s = c;
+-			if (c == 0) {
+-				break;
+-			}
+-		}
+-	}
+-	error = sweet_x9_media_bsd_name(uuid, bsd, sizeof(bsd), 30000);
++	    SecureDTGetProperty(chosen, "x9-cryptex-os-uuid", &uuid, &length) != kSuccess) {
++		return ENOENT;
++	}
++	if (length != 37 || ((const char *)uuid)[36] != 0) {
++		return EINVAL;
++	}
++	int error = sweet_x9_media_bsd_name(uuid, bsd, sizeof(bsd), 30000);
+ 	if (error) {
+-		printf("X9 CRYPTEX: volume %s not published errno=%d\n",
+-		    (const char *)uuid, error);
+-		sweet_x9_root_rw_state[2] = 200 + error;
+-		return;
+-	}
+-	snprintf(dev, sizeof(dev), "/dev/%s", bsd);
+-	args = sweet_x9_apfs_args_alloc(dev);
+-	if (args == NULL) {
+-		sweet_x9_root_rw_state[2] = ENOMEM;
+-		return;
+-	}
+-	error = kernel_mount("apfs", NULLVP, NULLVP, path, args, 0,
+-	    MNT_RDONLY | MNT_DONTBROWSE,
+-	    KERNEL_MOUNT_NOAUTH | KERNEL_MOUNT_SWEET_X9_LOCALARGS, vfs_context_kernel());
+-	kfree_data(args, sizeof(*args));
+-	if (error || sweet_x9_root_rw_state[2] < 0) {
+-		sweet_x9_root_rw_state[2] = error;
+-	}
+-	printf("X9 CRYPTEX: %s (%s) on %s read-only errno=%d\n", dev,
+-	    (const char *)uuid, (const char *)path, error);
++		return 200 + error;
++	}
++	snprintf(dev, capacity, "/dev/%s", bsd);
++	return 0;
+ }
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1075,10 +1075,9 @@
+ #endif /* DEVFS */
+ 
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+-	/* iOS 27 root: SystemOS cryptex volume before PID 1 (needs /dev). */
+ 	if (sweet_bsd_is_x9()) {
+-		extern void sweet_x9_cryptex_mount(void);
+-		sweet_x9_cryptex_mount();
++		extern void sweet_x9_root_rw_update(void);
++		sweet_x9_root_rw_update();
+ 	}
+ #endif
+ 
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8113,13 +8113,44 @@
+  uint64_t fspec=(flags&MNT_UPDATE)?0:(uint64_t)a_dev,mflags=(uint64_t)(uint32_t)flags;
+  memcpy(args+0x00,&fspec,8);memcpy(args+0x08,&mflags,8);
+  if(!(flags&MNT_UPDATE)){uint16_t mode=1;memcpy(args+0x10,&mode,2);}
+- uint32_t minus=0xffffffffu,uid=0;memcpy(args+0x144,&minus,4);memcpy(args+0x148,&uid,4);
++ uint32_t owner=(flags&MNT_UNION)?99:UINT32_MAX,group=(flags&MNT_UNION)?99:0;
++ memcpy(args+0x144,&owner,4);memcpy(args+0x148,&group,4);
+  int error;
+  if((error=copyout(args,a_args,sizeof(args)))||(error=copyout(dev,a_dev,dn))||
+   (error=copyout(on,a_on,on_n))||(error=copyout("apfs",a_type,5)))return error;
+  struct mount_args request={.type=a_type,.path=a_on,.flags=flags,.data=a_args};int32_t rv=0;
+  return mount(p,&request,&rv);
+ }
++extern int sweet_x9_systemos_device(char *dev, size_t capacity);
++
++static bool
++sweet_x9_mount_systemos(proc_t process, user_addr_t scratch, user_addr_t end)
++{
++	char dev[48] = {0};
++	if (!sweet_x9_apfs_root()) {
++		return false;
++	}
++	int error = sweet_x9_systemos_device(dev, sizeof(dev));
++	if (error == ENOENT) {
++		return false;
++	}
++	if (!error) {
++		error = sweet_x9_apfs_mount(process, scratch, end, dev, "/", MNT_RDONLY | MNT_UNION);
++	}
++	sweet_x9_root_rw_state[2] = error;
++	printf("X9 SystemOS: %s union / errno=%d\n", dev, error);
++	if (!error) {
++		vnode_t cache = NULLVP;
++		int lookup = vnode_lookup("/System/Library/Caches/com.apple.dyld", 0,
++		    &cache, vfs_context_current());
++		if (!lookup) {
++			vnode_put(cache);
++		}
++		printf("X9 SystemOS: cache directory lookup errno=%d\n", lookup);
++	}
++	return true;
++}
++
+ static void
+ sweet_x9_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
+ {
+@@ -10548,28 +10579,28 @@
+ 	    (enabled = sweet_x9_arg("x9_init_cache", 1)) != 1) {
+ 		return 0;
+ 	}
+-	if (cursor > end || sizeof(cache_env) > end - cursor) {
+-		return E2BIG;
+-	}
+-	vector = USER_ADDR_ALIGN(cursor + sizeof(cache_env), sizeof(user64_addr_t));
+-	if (vector < cursor || vector > end || sizeof(entries) > end - vector) {
+-		return E2BIG;
+-	}
+-	error = copyout(cache_env, cursor, sizeof(cache_env));
+-	if (error) {
+-		return error;
+-	}
+-	error = copyout(entries, vector, sizeof(entries));
+-	if (error) {
+-		return error;
+-	}
+-	*envp = vector;
+-	/* Original dyld's skipIgnition flag. The HFS root already supplies the
+-	 * cache: avoid APFS discovery and ignition's descriptor cleanup entirely. */
++	if (sweet_x9_root_rw_state[2] != 0) {
++		if (cursor > end || sizeof(cache_env) > end - cursor) {
++			return E2BIG;
++		}
++		vector = USER_ADDR_ALIGN(cursor + sizeof(cache_env), sizeof(user64_addr_t));
++		if (vector < cursor || vector > end || sizeof(entries) > end - vector) {
++			return E2BIG;
++		}
++		error = copyout(cache_env, cursor, sizeof(cache_env));
++		if (error) {
++			return error;
++		}
++		error = copyout(entries, vector, sizeof(entries));
++		if (error) {
++			return error;
++		}
++		*envp = vector;
++		printf("X9 init: PID1 %s\n", cache_env);
++	}
+ 	dyld_flags |= UINT64_C(8);
+ 	commpage_update_dyld_flags(dyld_flags);
+ 	printf("X9 init: skipIgnition=1, dyld_flags=0x%llx\n", dyld_flags);
+-	printf("X9 init: PID1 DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld\n");
+ 	return 0;
+ }
+ #endif
+@@ -10676,7 +10707,9 @@
+ 	init_exec_args.envp = USER_ADDR_NULL;
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ 	{
+-	 sweet_x9_apfs_window_open(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
++		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++	 }
+ 	 extern void x9_audio_handoff_report(void);
+ 	 x9_audio_handoff_report();
+ 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10795,7 +10828,9 @@
+ 	if(error)return error;
+ 	sweet_x9_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	sweet_x9_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++	if (sweet_x9_root_rw_state[2] == -1) {
++		sweet_x9_apfs_window_close(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++	}
+ 	{ /* The X9 UFS paths never reach sweet_ufs.c's sampler start; start it here (idempotent). */
+ 	 extern void sweet_sample_start(void); sweet_sample_start(); }
+ 	/* argv occupies three words; place env strings and its vector after it. */

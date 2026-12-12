@@ -1,5 +1,5 @@
 {
- "_comment": "iOS 27 (24A446) APFS root: same as boot-device.json, but the root is the stock APFS container in its pinned file (rd=x9apfs + boot-uuid from the manifest root_apfs) and window 1 is the read-only SystemOS cryptex (x9_apfs=1), mounted by the kernel before PID 1. Needs local.json root_manifest from x9/tools/ios27_root_manifest.py.",
+ "_comment": "iOS 27 (24A446) APFS root: same as boot-device.json, but the root is the stock APFS container in its pinned file (rd=x9apfs + boot-uuid from the manifest root_apfs) and window 1 is the read-only SystemOS cryptex (x9_apfs=1), mounted as a read-only union over / during PID 1 setup with patch 0024. Needs local.json root_manifest from x9/tools/ios27_root_manifest.py.",
  "options": [
   "--ram-window",
   "segmented8g",
