@@ -1,0 +1,67 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -15952,2 +15952,3 @@
+ }
++int sweet_x9_root_retained;
+ int sweet_x9_root_rw_state[3] = { -1, -1, -1 };
+@@ -15988,2 +15989,36 @@
+ }
++/* SystemOS has been removed in the non-system pass. Our APFS root
++ * also stores /private/var, so require a synchronous flush and a real
++ * read-only remount before retaining it through the final system pass. */
++void sweet_x9_shutdown_root(void);
++void
++sweet_x9_shutdown_root(void)
++{
++	if (sweet_x9_root_rw_state[1] != 0 || sweet_x9_root_rw_state[2] != 0 ||
++	    rootvnode == NULLVP || vnode_mountedhere(rootvnode) != NULL) {
++		return;
++	}
++	mount_t mp = vnode_mount(rootvnode);
++	if (mp == NULL || !(mp->mnt_flag & MNT_ROOTFS) ||
++	    strcmp(mp->mnt_vfsstat.f_fstypename, "apfs") != 0) {
++		return;
++	}
++	int error = VFS_SYNC(mp, MNT_WAIT, vfs_context_kernel());
++	if (!error && !vfs_isrdonly(mp)) {
++		struct sweet_x9_apfs_args *args = sweet_x9_apfs_args_alloc(NULL);
++		if (args == NULL) {
++			error = ENOMEM;
++		} else {
++			error = kernel_mount("apfs", NULLVP, NULLVP, "/", args, 0,
++			    MNT_UPDATE | MNT_RDONLY,
++			    KERNEL_MOUNT_NOAUTH, vfs_context_kernel());
++			kfree_data(args, sizeof(*args));
++		}
++	}
++	printf("X9 shutdown: root sync/remount errno=%d readonly=%d\n", error, vfs_isrdonly(mp));
++	if (!error && vfs_isrdonly(mp)) {
++		sweet_x9_root_retained = 1;
++	}
++}
++
+ int sweet_x9_create_container_dir(const char *path, uid_t owner);
+--- a/bsd/vfs/vfs_subr.c
++++ b/bsd/vfs/vfs_subr.c
+@@ -4304,2 +4304,12 @@
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	extern int sweet_x9_root_retained;
++	if (!uip->u_only_non_system && sweet_x9_root_retained &&
++	    (mp->mnt_flag & MNT_ROOTFS) && vfs_isrdonly(mp) &&
++	    rootvnode != NULLVP && vnode_mount(rootvnode) == mp) {
++		printf("X9 shutdown: retaining read-only APFS root\n");
++		mount_iterdrop(mp);
++		return VFS_RETURNED;
++	}
++#endif
+ 	mntname = zalloc_flags(ZV_NAMEI, Z_WAITOK | Z_NOFAIL);
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -305,2 +305,6 @@
+ 			startTime = mach_absolute_time();
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			extern void sweet_x9_shutdown_root(void);
++			sweet_x9_shutdown_root();
++#endif
+ 			vfs_unmountall(FALSE);
