@@ -1,0 +1,130 @@
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -132,8 +132,10 @@
+ 	OSData *            busFrequency;
+ 	uint32_t            debugFlags;
+ 
++	IOLog("X9 PE: start %s\n", getName() ? getName() : "?");
+ 
+ 	if (!super::start(provider)) {
++		IOLog("X9 PE: super::start failed\n");
+ 		return false;
+ 	}
+ 
+@@ -541,6 +543,7 @@
+ 	root->init();
+ 	root->attach(this);
+ 	root->start(this);
++	IOLog("X9 PE: PMInstantiatePowerDomains done\n");
+ }
+ 
+ 
+--- a/iokit/Kernel/IOService.cpp
++++ b/iokit/Kernel/IOService.cpp
+@@ -5536,6 +5536,8 @@
+ 	bool                reRegistered = true;
+ 	bool                didRegister;
+ 	OSArray *           notifiers[2] = {NULL};
++
++	IOLog("X9 MATCH: %s\n", getName() ? getName() : "?");
+ 
+ //    job->nub->deliverNotification( gIOPublishNotification,
+ //                              kIOServiceRegisteredState, 0xffffffff );
+--- a/iokit/Kernel/IOStartIOKit.cpp
++++ b/iokit/Kernel/IOStartIOKit.cpp
+@@ -179,10 +179,12 @@
+ {
+ 	SOCD_TRACE_XNU(START_IOKIT, SOCD_TRACE_MODE_NONE);
+ 	assert(gRootNub != NULL);
++	IOLog("X9 BOOT: StartIOKitMatching begin\n");
+ 	bool ok = gRootNub->startIOServiceMatching();
+ 	if (__improbable(!ok)) {
+ 		panic("Failed to start IOService matching");
+ 	}
++	IOLog("X9 BOOT: StartIOKitMatching returned\n");
+ 
+ #if !NO_KEXTD
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+--- a/libkern/c++/OSKext.cpp
++++ b/libkern/c++/OSKext.cpp
+@@ -8471,12 +8471,14 @@
+ 
+ 	flags.starting = 1;
+ 
++	IOLog("X9 KEXT: begin %s\n", getIdentifierCString());
+ 	// Drop a log message so logd can grab the needed information to decode this kext
+ 	OSKextLogKextInfo(this, kmod_info->address, kmod_info->size, firehose_tracepoint_code_load);
+ 	result = OSRuntimeInitializeCPP(this);
+ 	if (result == KERN_SUCCESS) {
+ 		result = startfunc(kmod_info, kmodStartData);
+ 	}
++	IOLog("X9 KEXT: end %s rc=%d\n", getIdentifierCString(), (int)result);
+ 
+ 	flags.starting = 0;
+ 
+--- a/libsa/bootstrap.cpp
++++ b/libsa/bootstrap.cpp
+@@ -184,6 +184,7 @@
+ {
+ 	kernel_section_t * prelinkInfoSect = NULL; // do not free
+ 
++	IOLog("X9 BOOT: readStartupExtensions begin\n");
+ 	OSKextLog(/* kext */ NULL,
+ 	    kOSKextLogProgressLevel |
+ 	    kOSKextLogGeneralFlag | kOSKextLogDirectoryScanFlag |
+@@ -214,10 +215,15 @@
+ 		readPrelinkedExtensions(akc_mh, KCKindAuxiliary);
+ 	}
+ 
++	IOLog("X9 BOOT: readPrelinkedExtensions done\n");
+ 	loadKernelComponentKexts();
++	IOLog("X9 BOOT: loadKernelComponentKexts done\n");
+ 	loadKernelExternalComponents();
++	IOLog("X9 BOOT: loadKernelExternalComponents done\n");
+ 	readBuiltinPersonalities();
++	IOLog("X9 BOOT: readBuiltinPersonalities done\n");
+ 	OSKext::sendAllKextPersonalitiesToCatalog(true);
++	IOLog("X9 BOOT: readStartupExtensions done\n");
+ 
+ 	return;
+ }
+@@ -508,6 +514,8 @@
+ 	OSSharedPtr<OSCollectionIterator> keyIterator;
+ 	OSString             * bundleID       = NULL;// don't release
+ 	OSKext               * theKext        = NULL;// don't release
++
++	IOLog("X9 BOOT: loadSecurityExtensions begin\n");
+ 
+ 	OSKextLog(/* kext */ NULL,
+ 	    kOSKextLogStepLevel |
+@@ -548,12 +556,15 @@
+ 			    kOSKextLogStepLevel |
+ 			    kOSKextLogLoadFlag,
+ 			    "Loading security extension %s.", bundleID->getCStringNoCopy());
++			IOLog("X9 SECEXT: begin %s\n", bundle_id);
+ 			OSKext::loadKextWithIdentifier(bundleID->getCStringNoCopy(),
+ 			    /* allowDefer */ false);
++			IOLog("X9 SECEXT: end %s\n", bundle_id);
+ 		}
+ 	}
+ 
+ finish:
++	IOLog("X9 BOOT: loadSecurityExtensions done\n");
+ 	return;
+ }
+ 
+@@ -654,12 +665,15 @@
+ 			    kOSKextLogStepLevel |
+ 			    kOSKextLogLoadFlag,
+ 			    "Loading kernel external component %s.", bundleID->getCStringNoCopy());
++			IOLog("X9 KEC: begin %s\n", bundle_id);
+ 			OSKext::loadKextWithIdentifier(bundleID->getCStringNoCopy(),
+ 			    /* allowDefer */ false);
++			IOLog("X9 KEC: end %s\n", bundle_id);
+ 		}
+ 	}
+ 
+ finish:
++	IOLog("X9 BOOT: loadKernelExternalComponents done\n");
+ 	return;
+ }

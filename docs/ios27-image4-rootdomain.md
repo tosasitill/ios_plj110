@@ -105,3 +105,52 @@ AppleImage4 的 personality 是 `IOProviderClass=IOPlatformDevice`、`IONameMatc
    由内核按 vanilla 方式创建并启动根电源域。
 3. 若确认我们的平台专家已启动，则转向 `gPatriarch->addPowerChild()` 的
    PM 请求链与 `gIOPMWorkLoop`。
+
+## 8. 结论更正（2026-12-12，r2 之后）
+
+第 1–7 节的推理前提是“AppleImage4 的驱动已启动”，**该前提不成立**，因此“根电源域缺失是卡死原因”
+的结论作废。证据：
+
+1. r2 预链接产物的 `kernel.json` 中 `personalities_dropped` 含 `com.apple.security.AppleImage4`
+   与 `com.apple.driver.AppleARMPlatform`。`fileset_emit.py` 对不在 `roots` 内的组件执行
+   `entry.pop('IOKitPersonalities', None)`。
+2. 解析 r2 输出的 `__PRELINK_INFO,__info`：AppleImage4 只剩 `IOKitPersonalities_x86_64`
+   （`IOProviderClass=IOResources / IOResourceMatch=IOBSD`），原厂 arm64e 的
+   `IOProviderClass=IOPlatformDevice / IONameMatch=defaults` 已被删除。AppleARMPlatform 的
+   全部 personality 同样被删除，所以 `AppleARMPE` 在 r2 上**不可能**匹配，
+   “原厂平台专家接管”这一假设也随之作废。
+3. `libsa/bootstrap.cpp` 的 `KLDBootstrap::loadSecurityExtensions()` 遍历
+   `OSKext::copyKexts()`，对每个 `AppleSecurityExtension = true` 的 kext 无条件
+   `OSKext::loadKextWithIdentifier()`，而 `OSKext::load()` 的 `loaded:` 分支直接调用
+   `start()`，进而执行 `kmod_info->start` 模块启动函数。这条路径与 personality 无关，
+   且调用点在 `StartIOKitMatching()` 之前。
+4. r2 闭包中 `AppleSecurityExtension = true` 的只有三项：`com.apple.security.AppleImage4`、
+   `com.apple.kext.CoreTrust`、`com.apple.security.Image4`。`loadKernelExternalComponents()`
+   另会加载 `com.apple.kec.*`（含 corecrypto）。
+
+因此屏幕上的 `calling mpo_policy_init for AppleImage4` → `Security policy loaded` →
+`no legacy blob present` → `magazine[...]` → `root power domain not yet available: 19`
+全部发生在 **AppleImage4 的模块启动函数**内，此时 IOKit 尚未开始匹配，平台专家与根电源域
+都还不存在。该错误是代码里明写的“尚未就绪”分支，返回后调用方只记录并继续，属预期行为。
+
+**r2 的卡死点在 AppleImage4 之后，而 r2 对这一段没有任何日志。** 原计划的 r3
+（ADT 去掉 `AppleARM`、内核兜底创建根电源域）因此不再需要：AppleARMPE 本来就匹配不上，
+根电源域由 `SweetPlatformExpert` 正常创建。
+
+## 9. r3：启动路径进度日志（已构建，未上机）
+
+`x9/xnu/ios27/0012-x9-boot-trace.patch` 只加 `IOLog`，不改行为：
+
+| 位置 | 输出 |
+| --- | --- |
+| `KLDBootstrap::readStartupExtensions` | `X9 BOOT: readStartupExtensions begin`、各阶段完成行、`... done` |
+| `KLDBootstrap::loadSecurityExtensions` | `X9 BOOT: loadSecurityExtensions begin`、每个扩展 `X9 SECEXT: begin/end <id>`、`... done` |
+| `KLDBootstrap::loadKernelExternalComponents` | 每个 `com.apple.kec.*` 的 `X9 KEC: begin/end <id>`、`... done` |
+| `OSKext::start` | `X9 KEXT: begin <id>` / `X9 KEXT: end <id> rc=<n>` |
+| `StartIOKitMatching` | `X9 BOOT: StartIOKitMatching begin` / `... returned` |
+| `IOPlatformExpert::start` / `PMInstantiatePowerDomains` | `X9 PE: start <name>`、`X9 PE: super::start failed`、`X9 PE: PMInstantiatePowerDomains done` |
+| `IOService::doServiceMatch` | `X9 MATCH: <nub name>` |
+
+屏幕最后一行即可直接定位停点：停在 `X9 SECEXT: begin X` 之后说明该安全扩展的模块启动挂住，
+停在 `X9 KEXT: begin X` 之后同理，停在 `X9 BOOT: StartIOKitMatching begin` 说明 IOKit 匹配
+未返回，停在 `X9 MATCH: <nub>` 说明该 nub 的匹配循环未结束。
