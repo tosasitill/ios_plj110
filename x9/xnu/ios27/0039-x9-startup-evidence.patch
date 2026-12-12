@@ -1,0 +1,232 @@
+diff --git a/bsd/kern/kern_credential.c b/bsd/kern/kern_credential.c
+index cd24987..97ceefb 100644
+--- a/bsd/kern/kern_credential.c
++++ b/bsd/kern/kern_credential.c
+@@ -3314,6 +3314,14 @@ SMRH_TRAITS_DEFINE(kauth_cred_traits, struct ucred_rw, crw_link,
+     .obj_try_get = kauth_cred_obj_try_get);
+ 
+ static struct smr_shash kauth_cred_hash;
++bool sweet_cred_bucket(const void *);
++bool
++sweet_cred_bucket(const void *lock)
++{
++	extern bool sweet_bucket_matches(const struct smr_shash *, const void *);
++	return sweet_bucket_matches(&kauth_cred_hash, lock);
++}
++
+ 
+ static inline void
+ ucred_rw_ref(struct ucred_rw *rw)
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 0213139..b47d41e 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2831,6 +2831,15 @@ cleanup_rosetta_fp:
+ 	p->p_acflag &= ~AFORK;
+ 
+ 	set_proc_name(imgp, p);
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	{
++		/* X9: pid to name map for SMP last-sync-pid and CSOPS lines. */
++		static uint32_t sweet_exec_reports;
++		if (os_atomic_inc(&sweet_exec_reports, relaxed) <= 512) {
++			printf("X9 exec: pid=%d ppid=%d %s\n", proc_getpid(p), proc_ppid(p), p->p_name);
++		}
++	}
++#endif
+ 
+ #if CONFIG_SECLUDED_MEMORY
+ 	if (secluded_for_apps &&
+diff --git a/bsd/kern/sys_persona.c b/bsd/kern/sys_persona.c
+index 8807526..4954082 100644
+--- a/bsd/kern/sys_persona.c
++++ b/bsd/kern/sys_persona.c
+@@ -505,5 +505,17 @@ persona(__unused proc_t p, struct persona_args *pargs, __unused int32_t *retval)
+ 		break;
+ 	}
+ 
++	static unsigned reports;
++	if ((error || op == PERSONA_OP_ALLOC || op == PERSONA_OP_PALLOC) &&
++	    __atomic_load_n(&reports, __ATOMIC_RELAXED) < 48) {
++		char name[MAXCOMLEN + 1];
++		proc_selfname(name, sizeof(name));
++		if ((!strcmp(name, "usermanagerd") || !strcmp(name, "lsd") ||
++		    !strncmp(name, "containermanager", 16) || op == PERSONA_OP_ALLOC ||
++		    op == PERSONA_OP_PALLOC) &&
++		    __atomic_fetch_add(&reports, 1, __ATOMIC_RELAXED) < 48) {
++			printf("X9 persona: %s[%d] op=%u errno=%d\n", name, proc_pid(p), op, error);
++		}
++	}
+ 	return error;
+ }
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+index 4f62c83..453206b 100644
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -5134,7 +5134,9 @@ int
+ sweet_last_sync_peer(uint64_t tid)
+ {
+ 	uint64_t pair = os_atomic_load(&sweet_sync_peers[tid % 4096], relaxed);
+-	return tid && (pair >> 32) == tid ? (int)(uint32_t)pair : -1;
++	/* 0: no record. >0: receiver pid. -1: receiver space without a task,
++	 * -2: port inactive or not in a space (in transit), -3: kernel. */
++	return tid && (pair >> 32) == tid ? (int)(uint32_t)pair : 0;
+ }
+ 
+ mach_msg_return_t
+@@ -5182,10 +5184,13 @@ ipc_kmsg_send(
+ 	if (!(options & MACH64_SEND_KERNEL) && IP_VALID(hdr->msgh_local_port) &&
+ 	    hdr->msgh_local_port == th->ith_special_reply_port) {
+ 		uint64_t tid = thread_tid(th);
+-		int peer = -1;
++		int peer = -2;
+ 		if (ip_active(port) && ip_in_a_space(port)) {
+ 			ipc_space_t receiver = ip_get_receiver(port);
+-			if (receiver && receiver != ipc_space_kernel && is_active(receiver) &&
++			peer = -1;
++			if (receiver == ipc_space_kernel) {
++				peer = -3;
++			} else if (receiver && is_active(receiver) &&
+ 			    receiver->is_task != TASK_NULL) {
+ 				peer = task_pid(receiver->is_task);
+ 			}
+diff --git a/osfmk/ipc/ipc_voucher.c b/osfmk/ipc/ipc_voucher.c
+index 8e38c2c..95cba8a 100644
+--- a/osfmk/ipc/ipc_voucher.c
++++ b/osfmk/ipc/ipc_voucher.c
+@@ -67,6 +67,14 @@ IPC_KOBJECT_DEFINE(IKOT_VOUCHER,
+  * Voucher hash table
+  */
+ static struct smr_shash voucher_table;
++bool sweet_voucher_bucket(const void *);
++bool
++sweet_voucher_bucket(const void *lock)
++{
++	extern bool sweet_bucket_matches(const struct smr_shash *, const void *);
++	return sweet_bucket_matches(&voucher_table, lock);
++}
++
+ 
+ /*
+  * Global table of resource manager registrations
+diff --git a/osfmk/kern/exception.c b/osfmk/kern/exception.c
+index 82feede..e37fcff 100644
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1094,7 +1094,8 @@ sweet_crash_strings(const char *name)
+ 		}
+ 		t = end + 1;
+ 	}
+-	if (!found && !wallpaper_bit) {
++	bool ls_query = !strcmp(name, "lsd");
++	if (!found && !wallpaper_bit && !ls_query) {
+ 		return;
+ 	}
+ 	/* rev252cm5: first crash per scanned name only (assetsd/syncdefaultsd loop). */
+@@ -1147,12 +1148,34 @@ sweet_crash_strings(const char *name)
+ 					continue;
+ 				}
+ 				size_t run = i - start;
+-				if (run >= 24 && spaces >= 2) {
++				if (run >= 12 && (ls_query || (run >= 24 && spaces >= 2))) {
+ 					char text[384];
+ 					size_t m = run < sizeof(text) - 1 ? run : sizeof(text) - 1;
+ 					memcpy(text, buf + start, m);
+ 					text[m] = 0;
+-					if ((!wallpaper_bit || sweet_text_contains(text, "Wallpaper") || sweet_text_contains(text, "wallpaper") ||
++					/* Report only known error categories and numeric codes.
++					 * A match in the first crash is a clue, not proof of origin. */
++					if (ls_query) {
++						const char *kind = sweet_text_contains(text, "MCMErrorDomain") ? "MCM" :
++						    sweet_text_contains(text, "ContainerError") ? "container" :
++						    sweet_text_contains(text, "CONTAINER_") ? "CONTAINER" :
++						    sweet_text_contains(text, "NSPOSIXErrorDomain") ? "POSIX" : NULL;
++						if (kind && lines < 16) {
++							int code = -1;
++							for (size_t j = 0; j + 5 < m; j++) {
++								if (strncmp(text + j, "Code=", 5)) {
++									continue;
++								}
++								size_t k = j + 5;
++								while (k < m && text[k] >= '0' && text[k] <= '9' && code < 100000) {
++									code = (code < 0 ? 0 : code * 10) + text[k++] - '0';
++								}
++								break;
++							}
++							printf("X9 lsd error marker: %s code=%d\n", kind, code);
++							lines++;
++						}
++					} else if ((!wallpaper_bit || sweet_text_contains(text, "Wallpaper") || sweet_text_contains(text, "wallpaper") ||
+ 					    sweet_text_contains(text, "Collections") || sweet_text_contains(text, "Exception") || sweet_text_contains(text, "keypath")) &&
+ 					    strncmp(text, last, sizeof(last) - 1) != 0) {
+ 						printf("STR %s\n", text);
+@@ -1266,7 +1289,7 @@ sweet_sample_task(const char *name, int pid, task_t task)
+ 
+ 		extern int sweet_last_sync_peer(uint64_t);
+ 		int peer = sweet_last_sync_peer(thread_tid(thread));
+-		if (peer > 0) {
++		if (peer != 0) {
+ 			printf("SMP %s t%d last-sync-pid=%d\n", name, cur_tn, peer);
+ 		}
+ 		arm_saved_state64_t *s64 = saved_state64(ss);
+diff --git a/osfmk/kern/lock_ptr.c b/osfmk/kern/lock_ptr.c
+index bc8d2aa..034959d 100644
+--- a/osfmk/kern/lock_ptr.c
++++ b/osfmk/kern/lock_ptr.c
+@@ -32,6 +32,7 @@
+ #include <kern/lock_ptr.h>
+ 
+ #include <mach/mach_time.h>
++#include <kern/backtrace.h>
+ #include <mach/machine/sdt.h>
+ #include <mach/vm_param.h>
+ 
+@@ -143,10 +144,16 @@ hw_lck_ptr_timeout_panic(void *_lock, hw_spin_timeout_t to, hw_spin_state_t st)
+ 	hw_lck_ptr_t tmp;
+ 
+ 	tmp  = os_atomic_load(lck, relaxed);
+-	panic("Ptr spinlock[%p] " HW_SPIN_TIMEOUT_FMT "; "
++	extern bool sweet_voucher_bucket(const void *);
++	extern bool sweet_cred_bucket(const void *);
++	const char *table = sweet_voucher_bucket(lck) ? "voucher" :
++	    sweet_cred_bucket(lck) ? "cred" : "unknown";
++	uintptr_t bt[5] = {0};
++	(void)backtrace(bt, 5, NULL, NULL);
++	panic("Ptr spinlock %s [%p] bt=%lx/%lx/%lx/%lx " HW_SPIN_TIMEOUT_FMT "; "
+ 	    "ptr_value: %p, mcs_tail: 0x%04x, "
+ 	    HW_SPIN_TIMEOUT_DETAILS_FMT,
+-	    lck, HW_SPIN_TIMEOUT_ARG(to, st),
++	    table, lck, bt[1], bt[2], bt[3], bt[4], HW_SPIN_TIMEOUT_ARG(to, st),
+ 	    __hw_lck_ptr_value(tmp), tmp.lck_ptr_mcs_tail,
+ 	    HW_SPIN_TIMEOUT_DETAILS_ARG(to, st));
+ }
+diff --git a/osfmk/kern/smr.c b/osfmk/kern/smr.c
+index a92a484..4c456b4 100644
+--- a/osfmk/kern/smr.c
++++ b/osfmk/kern/smr.c
+@@ -2632,6 +2632,25 @@ __smr_shash_size_for_shift(uint8_t shift)
+ 	return (~0u >> shift) + 1;
+ }
+ 
++/* Snapshot only on a timeout. Never dereference a migrating bucket. */
++bool sweet_bucket_matches(const struct smr_shash *, const void *);
++bool
++sweet_bucket_matches(const struct smr_shash *table, const void *lock)
++{
++	smrsh_state_t s = os_atomic_load(&table->smrsh_state, dependency);
++	for (int i = 0; i < 2; i++) {
++		uint8_t shift = i ? s.newshift : s.curshift;
++		if (!shift || shift >= 32) {
++			continue;
++		}
++		uintptr_t base = (uintptr_t)__smr_shash_load_array(table, i ? s.newidx : s.curidx);
++		if (base && (uintptr_t)lock - base < sizeof(hw_lck_ptr_t) * __smr_shash_size_for_shift(shift)) {
++			return true;
++		}
++	}
++	return false;
++}
++
+ static inline size_t
+ __smr_shash_cursize(smrsh_state_t state)
+ {
