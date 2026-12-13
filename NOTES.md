@@ -1,8 +1,10 @@
 # ios-sweet / X9 当前交接（2026-12-13）
 
-当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r60 + NativeV2 r2071。手机停在 bootloader fastboot 槽 b。
+当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r61 + NativeV2 r2072。手机停在 bootloader fastboot 槽 b。
 
 ## 1. 当前状态
+
+- 7babef25，`python3 -u x9/out/metal27-r61/device.py restore`、`python3 -u x9/out/metal27-r61/cycle.py` exit 0。指定 ~/boot.img 恢复，PLJ110 _b completed=1，APFS/extent 预检、mailbox 分段回读、logger、boot_b、USB helper 和独立核验唯一 bootloader fastboot no/b/64 MiB 均通过。.local/x9/logs/ios27-r61-usb.txt 1,909,604 B。加载 r2072，PID202 的 custom_fn 对应 clampToEdges_v1、glassHighlight_v1，未见该进程链接或提交失败，用户确认图标仍缺。
 
 - 5aa51caa + d67bfa16，MTLFunctionDescriptor.specializedName 保留为链接符号，入口仍用 metallib 原名。按 r60 plugins.log 的 clang++ 命令交叉编译 X9NMV2Library.mm / X9NMV2Compiler.mm，输出改至 x9/out/metal27-r60/alias，exit 0。沿用 r59 环境，`python3 -I x9/build/prepare-local.py --check --ios27`、`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2072 --plugin-arch arm64e --name nmv2-plugins-r2072-arm64e-r1`、`bash x9/out/metal27-r61/build.sh` 均 exit 0。插件 14,725,120 B，ios27-x9-fileset-sweet-r61-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
 
