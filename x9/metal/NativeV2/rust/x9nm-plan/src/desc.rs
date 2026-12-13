@@ -23,6 +23,8 @@ pub mod mtl {
     /// MTLSamplerMinMagFilter
     pub const FILTER_NEAREST: u32 = 0;
     pub const FILTER_LINEAR: u32 = 1;
+    // Private filter value, matching the AIR inline sampler encoding.
+    pub const FILTER_BICUBIC: u32 = 2;
     /// MTLSamplerMipFilter
     pub const MIP_NOT_MIPMAPPED: u32 = 0;
     pub const MIP_NEAREST: u32 = 1;
@@ -157,7 +159,9 @@ fn flip_compare(f: u32) -> u32 {
 pub fn sampler_fields(d: &SamplerDesc) -> Result<Sampler, PlanError> {
     let nearest = |v: u32, what: &'static str| match v {
         mtl::FILTER_NEAREST => Ok(true),
-        mtl::FILTER_LINEAR => Ok(false),
+        // Mali v14 exposes nearest/linear. Use the same linear approximation
+        // for filter 2 as the inline sampler path. Mip selection is independent.
+        mtl::FILTER_LINEAR | mtl::FILTER_BICUBIC => Ok(false),
         _ => Err(PlanError::InvalidArgument(what)),
     };
     let minify_nearest = nearest(d.min_filter, "sampler min filter")?;
@@ -718,6 +722,23 @@ mod tests {
             lod_average: false,
             lod_min: 0.0,
             lod_max: 1000.0,
+        }
+    }
+
+    #[test]
+    fn descriptor_filter_two_matches_inline_linear_fallback() {
+        for (min, mag) in [(2, 0), (0, 2), (2, 2)] {
+            let mut d = samp(min, mag, mtl::MIP_LINEAR, mtl::ADDRESS_REPEAT, mtl::ADDRESS_REPEAT, mtl::ADDRESS_REPEAT);
+            d.lod_average = true;
+            let encoded = sampler(&d).unwrap();
+            d.min_filter = min.min(1);
+            d.mag_filter = mag.min(1);
+            assert_eq!(encoded, sampler(&d).unwrap());
+            d.min_filter = 3;
+            assert_eq!(kind(&sampler(&d)), "invalid");
+            d.min_filter = 1;
+            d.mag_filter = u32::MAX;
+            assert_eq!(kind(&sampler(&d)), "invalid");
         }
     }
 

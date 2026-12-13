@@ -221,8 +221,14 @@ extern "C" MTLResourceID x9nmv2_texture_gpu_resource_id(id texture) {
     s->_device = (id<MTLDevice>)self;
     int32_t r = x9nm_sampler_create(d, &sd, &s->_handle, s->_descriptor);
     if (r != X9NM_OK) {
-        x9nmv2_log("sampler refused r=%d %s", r, x9nmv2_last_error(x9nmv2_state(self)).UTF8String);
+        x9nmv2_log("sampler refused r=%d %s min=%u mag=%u mip=%u", r,
+                   x9nmv2_last_error(x9nmv2_state(self)).UTF8String, sd.min_filter, sd.mag_filter, sd.mip_filter);
         return nil;
+    }
+    if (sd.min_filter == 2 || sd.mag_filter == 2) {
+        static unsigned reported;
+        if (__atomic_fetch_add(&reported, 1u, __ATOMIC_RELAXED) < 4)
+            x9nmv2_log("sampler filter 2 mapped to linear min=%u mag=%u mip=%u", sd.min_filter, sd.mag_filter, sd.mip_filter);
     }
     if (desc.supportArgumentBuffers && x9nm_sampler_resource_id(d, s->_handle, &s->_resourceID) != X9NM_OK) {
         x9nmv2_log("sampler descriptor-heap entry refused (argument buffers will refuse it)");
