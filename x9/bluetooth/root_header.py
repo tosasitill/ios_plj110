@@ -14,6 +14,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUT = ROOT / 'x9/kernel/generated/x9_bt_root.inc'
+IOS_BUILDS = ('20H392', '24A446')  # 24A446: iOS 27 payload, installed before the SystemOS union (kernel 0050)
 REQUIRES = (('/usr/sbin/bluetoothd', 'bluetoothd'), ('/usr/sbin/BlueTool', 'BlueTool'))
 FILE_LIMIT = 4 << 20
 APPLE_LIMIT = 16 << 20
@@ -41,16 +42,19 @@ def c_bytes(data):
 
 def load(payload, apple):
     meta = json.loads((payload / 'root-payload.json').read_text())
-    if meta.get('kind') != 'x9-bluetooth-native-root-payload' or meta.get('ios_build') != '20H392':
-        raise ValueError('not a 20H392 native Bluetooth root payload')
+    if meta.get('kind') != 'x9-bluetooth-native-root-payload' or meta.get('ios_build') not in IOS_BUILDS:
+        raise ValueError('not a 20H392/24A446 native Bluetooth root payload')
     originals = {item['sha256']: item for item in
                  meta['original_jobs'] + [meta['original_launchd_cache'], meta.get('original_settings')]
                  if isinstance(item, dict)}
     files = meta['files']
     if [f['path'] for f in files] != meta['install_order']:
         raise ValueError('payload file order differs from install_order')
-    if files[-1]['path'] != '/System/Library/xpc/launchd.plist':
-        raise ValueError('the launchd cache must be the last (commit) file')
+    # 20H392 commits with the launchd cache. A 24A446 payload names its own commit file
+    # (the one whose replacement makes the new files reachable) and must put it last.
+    commit = '/System/Library/xpc/launchd.plist' if meta['ios_build'] == '20H392' else meta.get('commit_file')
+    if not commit or files[-1]['path'] != commit:
+        raise ValueError(f'the commit file {commit!r} must be the last file')
     entries = []
     for f in files:
         data = regular(payload, f['source'], FILE_LIMIT)
@@ -88,8 +92,8 @@ def previous_versions(entries, paths):
     current = {path: sha for path, _, _, sha, _ in entries}
     for base in paths:
         meta = json.loads((base / 'root-payload.json').read_text())
-        if meta.get('kind') != 'x9-bluetooth-native-root-payload' or meta.get('ios_build') != '20H392':
-            raise ValueError(f'not a 20H392 native Bluetooth root payload: {base}')
+        if meta.get('kind') != 'x9-bluetooth-native-root-payload' or meta.get('ios_build') not in IOS_BUILDS:
+            raise ValueError(f'not a 20H392/24A446 native Bluetooth root payload: {base}')
         for f in meta['files']:
             sha = bytes.fromhex(f['sha256'])
             if len(sha) != 32 or f['path'] not in known or sha == current[f['path']]:
@@ -139,7 +143,7 @@ def write(out, text):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--payload', type=Path, help='candidate root-payload directory')
-    ap.add_argument('--apple-originals', type=Path, help='private 20H392 bluetoothd/BlueTool originals')
+    ap.add_argument('--apple-originals', type=Path, help='private bluetoothd/BlueTool originals of the payload build (20H392 or 24A446)')
     ap.add_argument('--previous-payload', type=Path, action='append', default=[],
                     help='earlier root-payload directory whose own files may be upgraded; repeatable')
     ap.add_argument('--stub', action='store_true', help='write a header that embeds nothing')

@@ -169,3 +169,7 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcom
 D93 1206x2622 canvas, so the whole 1256x2760 panel is used. `x9_fill_layout=1`
 (boot) or `debug.x9_fill_layout=1` (runtime) restores the bordered centre copy.
 HID already uses the matching stretch inverse map. Not yet hardware-verified.
+
+## 蓝牙根载荷在 SystemOS 之前安装（0050）
+
+`0050-x9-bt-before-systemos.patch` 接在 0049 之后。仅在 APFS 根且启动参数 `x9_bt_root` 非 0 时，PID 1 在 SystemOS 只读联合挂载前调用 x9_bluetooth_root，联合挂载后只核对最终视图。日志：`X9 BT ROOT: before SystemOS install result errno=`，随后 `X9 BT ROOT: SystemOS view N/M files match errno=`。载荷由 x9/bluetooth/root_header.py 嵌入，24A446 载荷尚未构建，见 docs/ios27-bt-port.md。
