@@ -728,13 +728,8 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     if (_dbg < 0) return;
     id<MTLTexture> tex = _dbgTex;
     X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
-    if (t && t->_iosurface && t->_format == MTLPixelFormatRGBA16Float && !strcmp(getprogname(), "iconservicesagent")) {
-        static std::atomic<bool> s_dumpAsked{false};
-        if (!s_dumpAsked.exchange(true)) {
-            x9nm_debug_dump_next(2);
-            x9nmv2_log("DBG pass#%d asked for a full FT dump of the next 2 drawing submissions", _dbg);
-        }
-    }
+    /* r2074 asked for a synchronous FT dump here; printing two whole submissions stalled boot until reset (r65). */
+    (void)t;
     x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u shadow=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
                "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
                _dbg, (__bridge void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
