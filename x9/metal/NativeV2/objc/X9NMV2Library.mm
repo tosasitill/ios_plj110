@@ -34,16 +34,16 @@ static MTLFunctionType x9nmv2_function_type(uint32_t stage, bool *known) {
 
 extern "C" X9NMV2Library *x9nmv2_library_with_metallib(id device, NSData *metallib, NSError **error) {
     if (error) *error = nil;
-    if (metallib.length < 4 || memcmp(metallib.bytes, "MTLB", 4)) {
-        ++g_lib_refused;
-        if (error) *error = x9nmv2_lib_error(MTLLibraryErrorFileNotFound, @"not a metallib (MTLB) file");
-        return nil;
-    }
+    // QuartzCore ships a FAT32 container. Let parse_mtlb validate the
+    // archive and select its AIR slice, just as it does for pipeline compilation.
     NmAirFunctionDesc *funcs = NULL;
     uint32_t count = 0;
     NmAirStatus s = nm_air_metallib_list_functions((const uint8_t *)metallib.bytes, metallib.length, 0, &funcs, &count);
     if (s != NM_AIR_OK) {
         ++g_lib_refused;
+        static std::atomic<uint32_t> failures{0};
+        if (failures.fetch_add(1) < 8)
+            x9nmv2_log("metallib parse failed bytes=%lu status=%d", (unsigned long)metallib.length, s);
         if (error) *error = x9nmv2_lib_error(MTLLibraryErrorCompileFailure, [NSString stringWithFormat:@"metallib parse failed (status %d)", s]);
         return nil;
     }
