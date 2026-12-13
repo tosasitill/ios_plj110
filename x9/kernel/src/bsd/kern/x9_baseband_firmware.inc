@@ -352,7 +352,7 @@ int x9_mdlog_save(const char *path,const void *a,uint64_t an,const void *b,uint6
  * so the boot image carries a sparse copy: every file at its real size with the real ELF header,
  * program headers, hash/non-load and small segments (x9/tools/baseband_firmware_mav24.py); large
  * load segments are holes. bbcfg.mbn (64 MB carrier bundle) keeps its first MiB unless the pinned
- * firmware file (firmware_policy, like the plugin mailbox) holds an X9BBF024 pack with the original
+ * firmware file (firmware_policy, like the plugin mailbox) carries an X9BBF024 part with the original
  * bytes; then the original replaces the sparse copy. Apple files are never replaced. */
 #if __has_include("../../../generated/x9_baseband_mav24.inc")
 #include "../../../generated/x9_baseband_mav24.inc"
@@ -371,13 +371,15 @@ int sweet_x9_telephony_model(char *out,size_t size)
  return 1;
 }
 
-#define X9_BBFW24_PACK_HEADER 4096u
-/* External original bbcfg: "X9BBF024", u64 size, sha256, data at 4096. */
+/* The pinned firmware file keeps the Mav17 pack at 0 (34 MiB slot, unchanged for the D22 path) and
+ * appends the original Mav24 bbcfg: at 34 MiB "X9BBF024", u64 size, sha256; data 4096 bytes later. */
+#define X9_BBFW24_PACK_BASE (34ull<<20)
+#define X9_BBFW24_PACK_HEADER (X9_BBFW24_PACK_BASE+4096u)
 extern int sweet_x9_bbfw_read(uint64_t,void *,size_t);
 static int x9_bbfw24_external(const struct x9_bbfw24_file *f)
 {
  if(strcmp(f->name,"bbcfg.mbn")||sweet_x9_arg("x9_bb_bbcfg",1)!=1)return ENOENT;
- uint8_t h[48];int e=sweet_x9_bbfw_read(0,h,sizeof(h));if(e)return e;
+ uint8_t h[48];int e=sweet_x9_bbfw_read(X9_BBFW24_PACK_BASE,h,sizeof(h));if(e)return e;
  uint64_t n;memcpy(&n,h+8,8);
  if(memcmp(h,"X9BBF024",8)||n!=f->bytes||memcmp(h+16,f->real_sha256,32))return ENOENT;
  return 0;

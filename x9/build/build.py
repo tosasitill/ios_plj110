@@ -479,8 +479,11 @@ class Builder:
                 expected = json.loads(meta.read_text())
                 if expected.get('storage') == 'external' and (
                     not expected.get('complete') or not firmware or
-                    firmware.get('payload_bytes') != expected['pack_bytes'] or
-                    firmware.get('sha256') != expected['pack_sha256']):
+                    (firmware.get('payload_bytes'), firmware.get('sha256')) not in
+                    ((expected['pack_bytes'], expected['pack_sha256']),
+                     # Combined Mav17+Mav24 file (stage_baseband_firmware_mav24.py): Mav17 pack is its prefix.
+                     (firmware.get('payload_bytes') if firmware.get('mav17_payload_bytes') == expected['pack_bytes'] and
+                      firmware.get('mav17_sha256') == expected['pack_sha256'] else None, firmware.get('sha256')))):
                     sys.exit('external BBFW needs a matching provisioned firmware_policy in root_manifest; do not fabricate an extent map')
             elif self.cfg.get('baseband_firmware_storage') == 'external' or firmware:
                 sys.exit('external BBFW boot packaging requires baseband-firmware.json beside the compiled kernel')
