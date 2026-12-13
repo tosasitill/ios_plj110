@@ -401,6 +401,68 @@ fn le32(b: &[u8], o: usize) -> u32 {
 /// A shader-mode blend (PanVK blend_needs_shader) with a flagged fragment: the BLEND table holds the shader-mode
 /// descriptor with the blend shader's PC, and the fragment FAU holds the blend constant and the descriptor address.
 #[test]
+fn plane_color_fragment_fau() {
+    // RenderBox 24A446 default.metallib, FC0=0, RT0=115. globals [[buffer(0)]]
+    // is 36 bytes. LOAD.i64 uses u0 + u1.w0. No sysvals or length read.
+    for mode in ["buffer", "offset", "bytes", "unbound"] {
+        let mut m = Mock::new();
+        let mut target = view(115, 115, x9nm_image_layout::U_INTERLEAVED_16X16);
+        target.texture.width = 194;
+        target.texture.height = 194;
+        m.images.push((100, ImageView { desc: target, resource_va: 0x6100_0000 }));
+        let mut pass = X9nmRenderPassPayload { width: 194, height: 194, sample_count: 1, color_count: 1, flags: 1, ..Default::default() };
+        pass.color[0] = attachment(100, load::LOAD, store::STORE, [0.0; 4]);
+        let mut pipe = m.render_pipeline(5).unwrap();
+        pipe.targets[0].0 = 115;
+        let fs = pipe.fragment.as_mut().unwrap();
+        fs.sh.fau_words = 3;
+        fs.sh.fau_const_offset = 2;
+        fs.sh.fau_consts = vec![28];
+        fs.sh.sysvals.clear();
+        fs.sh.work_reg_count = 32;
+        fs.sh.texture_count = 0;
+        fs.sh.sampler_count = 0;
+        fs.flags = 0xe00;
+        fs.blend_descriptors = false;
+        m.pipes.push((99, pipe));
+        let stage = x9nm_bind_stage::FRAGMENT;
+        let mut body = vec![];
+        let bind = x9nm_opcode::SET_BINDINGS;
+        if mode == "bytes" {
+            let mut data = as_bytes(&X9nmBindPayload { stage, kind: x9nm_bind_kind::BYTES, length: 36, tail_bytes: 36, ..Default::default() });
+            data.extend([0x5a; 36]);
+            body.push((bind, data));
+        } else if mode != "unbound" {
+            body.push((bind, as_bytes(&X9nmBindPayload { stage, kind: x9nm_bind_kind::BUFFER, resource: tok(7), offset: 64, length: 4032, ..Default::default() })));
+            if mode == "offset" {
+                body.push((bind, as_bytes(&X9nmBindPayload { stage, kind: x9nm_bind_kind::BUFFER_OFFSET, offset: 128, length: 3968, ..Default::default() })));
+            }
+        }
+        body.push(direct(4, 4));
+        let mut commands = frame(99, pass, body);
+        commands.retain(|(op, _)| *op != x9nm_opcode::SET_VIEWPORT_SCISSOR);
+        let bytes = batch(&commands);
+        let mut up = Upload::new(UP_BASE, UP_CAP);
+        let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut up).unwrap();
+        let reg = reg64(e.stream.words(), idvs_sr::FRAGMENT_FAU).unwrap();
+        let at = ((reg & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+        let va = le64(&e.upload, at);
+        let delta = le32(&e.upload, at + 8);
+        eprintln!("{mode}: u0={va:#x} u1.w0={delta:#x}");
+        assert_eq!(delta, 28);
+        match mode {
+            "bytes" => {
+                let start = (va + 28 - e.upload_base) as usize;
+                assert_eq!(e.upload[start..start + 8], [0x5a; 8]);
+            }
+            "offset" => assert_eq!(va, 0x2000_0080),
+            "buffer" => assert_eq!(va, 0x2000_0040),
+            _ => assert_eq!(va, 0),
+        }
+    }
+}
+
+#[test]
 fn shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau() {
     let e = run(&frame(15, clear_pass(), vec![direct(3, 3)])).unwrap();
     let vt = e.stream.words();

@@ -219,6 +219,8 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     X9NMV2Recording *_r;
     BOOL _ended;
     uint32_t _fenceStages;
+    uint64_t _fragmentBase0, _fragmentOffset0;
+    BOOL _fragmentInline0;
     uint64_t _bufLen[3][31];     // per stage (vertex, fragment, compute): bound buffer length for offset-only rebinds
 }
 @end
@@ -291,6 +293,11 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     p.resource = [self use:buffer access:X9NM_ACCESS_READ | X9NM_ACCESS_WRITE];
     p.offset = offset;
     uint64_t len = buffer ? buffer.length : 0;
+    if (stage == kX9StageFragment && index == 0) {
+        _fragmentBase0 = [(id)buffer isKindOfClass:[X9NMV2Resource class]] ? ((X9NMV2Resource *)buffer)->_gpuVA : 0;
+        _fragmentOffset0 = offset;
+        _fragmentInline0 = NO;
+    }
     _bufLen[[self slot:stage]][index] = len;
     p.length = len > offset ? len - offset : 0;
     p.lod_min = NAN;
@@ -305,6 +312,7 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     p.kind = X9NM_BIND_KIND_BUFFER_OFFSET;
     p.index = (uint32_t)index;
     p.offset = offset;
+    if (stage == kX9StageFragment && index == 0) _fragmentOffset0 = offset;
     uint64_t len = _bufLen[[self slot:stage]][index];
     if (offset > len) {
         // 528 (chronod): the planner refused a batch with "buffer offset past the buffer"; name the binding.
@@ -329,6 +337,10 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     p.length = length;
     p.lod_min = NAN;
     p.lod_max = NAN;
+    if (stage == kX9StageFragment && index == 0) {
+        _fragmentBase0 = _fragmentOffset0 = 0;
+        _fragmentInline0 = YES;
+    }
     _bufLen[[self slot:stage]][index] = length;
     x9nm_rec_push_inline(&_r->rec, X9NM_OPCODE_SET_BINDINGS, &p, sizeof p, bytes, (uint32_t)length);
 }
@@ -697,6 +709,14 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
             (_iconDraws != 1 || (prim == MTLPrimitiveTypeTriangleStrip && count == 64));
     }
     if (_dbg < 0) return;
+    if (_dbgDraws < 8 && _dbgTex.pixelFormat == MTLPixelFormatRGBA16Float &&
+        _dbgLoad == MTLLoadActionLoad && !strcmp(getprogname(), "iconservicesagent")) {
+        X9NMV2Shader *fs = _pipeline ? _pipeline->_fs : nil;
+        x9nmv2_log("ICONDIAG pass=%d draw=%u fs=%s fragment0 inline=%u base=%llx offset=%llu total=%llu",
+                   _dbg, _dbgDraws + 1, fs ? fs->_name.UTF8String : "-", (unsigned)_fragmentInline0,
+                   (unsigned long long)_fragmentBase0, (unsigned long long)_fragmentOffset0,
+                   (unsigned long long)_bufLen[1][0]);
+    }
     if (!_dbgDraws) {
         _dbgPrim = prim;
         _dbgVerts = count;

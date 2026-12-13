@@ -1503,6 +1503,15 @@ static IOReturn render_submit_uncertain(RenderJobState *st) {
   IOLog("X9 RENDER DIAG: phase=%s group=%u active=%x id=%llu GPU_RAW=%08x MMU_RAW=%08x CSG_REQ=%08x CSG_ACK=%08x GLB_REQ=%08x GLB_ACK=%08x\n",
    phase,g->slot,active,request->submission_id,gr(gpu,0x20),gr(gpu,0x2000),input_word(resident->image,f.group_input),
    output_word(resident->image,f.group_output),input_word(resident->image,f.global_input),output_word(resident->image,f.global_output));
+  // Snapshot only implemented address spaces. Do not acknowledge or clear faults.
+  const uint32_t present=gr(gpu,0x18);
+  for(unsigned as=0;as<16;as++)if(present&(1u<<as)) {
+   const unsigned base=0x2400+as*0x40;
+   const uint32_t fault=gr(gpu,base+0x1c);
+   const uint64_t address=gr64(gpu,base+0x20);
+   IOLog("X9 RENDER DIAG: AS%u FAULTSTATUS=%08x FAULTADDRESS=%016llx AS_STATUS=%08x\n",
+    as,fault,(unsigned long long)address,gr(gpu,base+0x28));
+  }
   for(unsigned i=0;i<3;i++) {
    const auto &stream=f.streams[i];uint32_t user=slot.user_io+i*host_page;
    auto *fence=(uint8_t *)((IOBufferMemoryDescriptor *)g->storage[i].memory)->getBytesNoCopy()+render_fence_offset(st->fence_slot);
