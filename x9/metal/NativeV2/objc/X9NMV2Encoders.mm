@@ -404,6 +404,7 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
     uint32_t _passOffset;        // BEGIN_RENDER_PASS payload offset in the recorder (store actions patched there)
     BOOL _passValid;
     BOOL _iconCoverageCandidate;
+    int _iconDiag;               // r2065 ICONDIAG pass ordinal (0 = not logged)
     uint32_t _iconDraws;
     // Eight colour slots, then depth and stencil. Only shadowed IOSurface planes need CPU writeback.
     X9NMV2Texture *_storeShadow[10];
@@ -584,6 +585,31 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[0];
         e->_iconCoverageCandidate = a.texture.pixelFormat == MTLPixelFormatRGBA16Float &&
             a.texture.iosurface && a.loadAction == MTLLoadActionClear;
+        // r2065: read-only description of the stalled icon pass (first few per process).
+        static uint32_t s_iconDiag;
+        e->_iconDiag = e->_iconCoverageCandidate && s_iconDiag < 3 ? (int)++s_iconDiag : 0;
+        if (e->_iconDiag) {
+            for (NSUInteger i = 0; i < 8; ++i) {
+                MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+                id<MTLTexture> t = c.texture;
+                if (!t) continue;
+                x9nmv2_log("ICONDIAG pass=%d color%lu fmt=%lu storage=%lu %lux%lu samples=%lu usage=%lx type=%lu iosurf=%d load=%lu store=%lu clear=%.2f,%.2f,%.2f,%.2f resolve=%d level=%lu slice=%lu",
+                           e->_iconDiag, (unsigned long)i, (unsigned long)t.pixelFormat, (unsigned long)t.storageMode,
+                           (unsigned long)t.width, (unsigned long)t.height, (unsigned long)t.sampleCount, (unsigned long)t.usage,
+                           (unsigned long)t.textureType, t.iosurface ? 1 : 0, (unsigned long)c.loadAction, (unsigned long)c.storeAction,
+                           c.clearColor.red, c.clearColor.green, c.clearColor.blue, c.clearColor.alpha, c.resolveTexture ? 1 : 0,
+                           (unsigned long)c.level, (unsigned long)c.slice);
+            }
+            MTLRenderPassDepthAttachmentDescriptor *z = d.depthAttachment;
+            MTLRenderPassStencilAttachmentDescriptor *st = d.stencilAttachment;
+            x9nmv2_log("ICONDIAG pass=%d depth fmt=%lu storage=%lu samples=%lu load=%lu store=%lu clear=%.3f stencil fmt=%lu storage=%lu load=%lu store=%lu clear=%u same=%d raster=%lux%lu samples=%lu",
+                       e->_iconDiag, z.texture ? (unsigned long)z.texture.pixelFormat : 0ul, z.texture ? (unsigned long)z.texture.storageMode : 0ul,
+                       z.texture ? (unsigned long)z.texture.sampleCount : 0ul, (unsigned long)z.loadAction, (unsigned long)z.storeAction, z.clearDepth,
+                       st.texture ? (unsigned long)st.texture.pixelFormat : 0ul, st.texture ? (unsigned long)st.texture.storageMode : 0ul,
+                       (unsigned long)st.loadAction, (unsigned long)st.storeAction, (unsigned)st.clearStencil,
+                       z.texture && z.texture == st.texture ? 1 : 0, (unsigned long)d.renderTargetWidth, (unsigned long)d.renderTargetHeight,
+                       (unsigned long)d.defaultRasterSampleCount);
+        }
     }
     uint32_t n = g_dbg_passes++;
     if (n < 40 || n == 64 || n == 128 || n == 256 || n == 512) {
@@ -647,6 +673,21 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     }];
 }
 - (void)recordDraw:(uint32_t)prim count:(uint32_t)count {
+    if (_iconDiag && _iconDraws < 10 && _pipeline) {
+        X9NMV2Shader *fs = _pipeline->_fs;
+        const X9nmReflection *r = fs ? &fs->_result.reflection : NULL;
+        uint32_t written = 0;
+        if (r) for (unsigned i = 0; i < 8; ++i) if (r->color[i].written) written |= 1u << i;
+        const uint8_t *h = r ? r->binary_sha256 : NULL;
+        x9nmv2_log("ICONDIAG pass=%d draw=%u prim=%u count=%u fs=%s bin=%u sha=%02x%02x%02x%02x%02x%02x%02x%02x flags=%x fetch=%x outputs_read=%x written=%x "
+                   "pso_color=%u,%u,%u,%u depth=%u stencil=%u samples=%u dss=%llx",
+                   _iconDiag, _iconDraws + 1, prim, count, fs ? fs->_name.UTF8String : "-", r ? r->binary_size : 0,
+                   h ? h[0] : 0, h ? h[1] : 0, h ? h[2] : 0, h ? h[3] : 0, h ? h[4] : 0, h ? h[5] : 0, h ? h[6] : 0, h ? h[7] : 0,
+                   r ? r->flags : 0, r ? r->fb_fetch_mask : 0, r ? r->outputs_read : 0, written,
+                   _pipeline->_colorFormats[0], _pipeline->_colorFormats[1], _pipeline->_colorFormats[2], _pipeline->_colorFormats[3],
+                   _pipeline->_depthFormat, _pipeline->_stencilFormat, _pipeline->_sampleCount,
+                   (unsigned long long)(_dss ? _dss->_handle : 0));
+    }
     if (_iconCoverageCandidate && ++_iconDraws <= 4) {
         static NSString *const names[] = {@"path_exterior_fragment", @"accumulator_coverage_fragment_depth",
                                           @"primitive_color_fragment", @"path_exterior_fragment"};
