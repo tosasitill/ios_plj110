@@ -3,7 +3,7 @@
 No pin changes, file allocation, raw writes, partition writes, flash or reboot.
 Checks current mapping, pin, immutable, inode, extents and raw-image SHA256.
 Explicit --metadata-only mode requires a dedicated mutable root; it checks
-the same mapping guards and the current first64KiB HFS identity, but does not
+the same mapping guards and the current first64KiB HFS or APFS identity, but does not
 verify root or external firmware payload hashes.
 """
 import argparse
@@ -37,6 +37,10 @@ def main():
         return p.stdout.decode()
     if read('getprop ro.serialno').strip()!=m['device_serial']:raise ValueError('wrong device serial')
     path=m['device_file'];tool=str(Path(path).parent/'pinfile');quote=shlex.quote
+    ios27 = m.get('root_kind') == 'apfs-container-24A446'
+    if ios27:
+        from ios27_root_manifest import PINFILE, capture, apfs_container
+        tool = PINFILE
     stat=read('stat -c "%i %s" '+quote(path)).split()
     if [int(x) for x in stat]!=[m['inode'],m['bytes']]:raise ValueError('inode or size changed')
     flags=read('lsattr '+quote(path)).split()[0]
@@ -93,6 +97,22 @@ def main():
         p=subprocess.run(['adb','-s',serial,'exec-out','su','-c',toolcmd],check=True,capture_output=True,timeout=40)
         header=p.stdout
         import struct
+        if ios27:
+            import uuid
+            if len(header) != 65536:
+                raise ValueError('short APFS header')
+            size, identity = apfs_container(header)
+            expected = m['bytes'] + m.get('extension_policy', {}).get('bytes', 0)
+            if (size != expected or struct.unpack_from('<I', header, 36)[0] != 4096
+                    or identity != uuid.UUID(m['root_apfs']['container_uuid']).bytes
+                    or identity[:8].hex() != m['volume_uuid_hex']):
+                raise ValueError('APFS container UUID or geometry mismatch')
+            cryptex = m['apfs_policy']
+            live = capture(serial, cryptex['device_file'], m['partition_blocks'])
+            if any(live[k] != cryptex[k] for k in ('inode', 'bytes', 'android_extents', 'extents')):
+                raise ValueError('SystemOS identity or FIEMAP changed')
+            print('APFS root preflight verified: container UUID,', size, 'bytes, SystemOS mapping.')
+            return
         if len(header)!=65536 or header[1024:1026] not in (b'H+',b'HX'):
             raise ValueError('invalid current mutable HFS header')
         fs=struct.unpack_from('>I',header,1064)[0]*struct.unpack_from('>I',header,1068)[0]

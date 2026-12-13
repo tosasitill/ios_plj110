@@ -80,4 +80,11 @@ which also runs the schema/header checks). **They have not been compiled yet.**
 ## Revision numbering
 
 New-line plugin revisions use their own range starting at **2001** (legacy line: ≤ 1999).
-No new-line plugin has been built yet.
+For 24A446, build the compiler with `ARCH=arm64e BUILD_DIR=build-ios-arm64e`
+and the matching arm64e Mesa libraries. With the Xcode developer directory selected,
+set `SDKROOT=$(xcrun --sdk macosx --show-sdk-path)` in the environment and run
+`python3.13 -I x9/build/build.py plugins --revision N --plugin-arch arm64e --name NAME`
+from the repository root. This path needs rust-src for Rust 1.98.0 and llvm-objcopy.
+It adapts Rust indirect calls and callbacks for arm64e before signing. The default
+arm64 build remains for iOS 16. Each new package requires a kernel with its matching
+allowlist and a separately authorized mailbox update.

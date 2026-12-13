@@ -11,6 +11,7 @@
 #   MESA_BUILD_IOS  REQUIRED. Mesa meson build dir configured for iOS arm64 (see the cross file).
 #   MESA_SRC        Mesa source tree (headers).  Default: $HOME/mesa.
 #   BUILD_DIR       Output dir.  Default: build-ios (relative to this cpp/ directory).
+#   ARCH            arm64 (default, iOS 16) or arm64e (iOS 27); MESA_BUILD_IOS must match.
 #   IOS_MIN         Deployment target.  Default: 16.0 (iOS 16.7 is the oldest client).
 #   OPT             Optimisation flags.  Default: -O2 -g.
 #   MAKE            make to use (GNU make).  Default: make.
@@ -50,6 +51,8 @@ cd "$here"
 MESA_SRC=${MESA_SRC:-$HOME/mesa}
 BUILD_DIR=${BUILD_DIR:-build-ios}
 IOS_MIN=${IOS_MIN:-16.0}
+ARCH=${ARCH:-arm64}
+case "$ARCH" in arm64|arm64e) ;; *) echo "build-ios.sh: ARCH must be arm64 or arm64e" >&2; exit 1 ;; esac
 OPT=${OPT:--O2 -g}
 MAKE=${MAKE:-make}
 
@@ -82,16 +85,16 @@ do
     [ -f "$MESA_BUILD_IOS/$lib" ] || { echo "build-ios.sh: missing $MESA_BUILD_IOS/$lib" >&2; exit 1; }
 done
 
-# Make sure the archives really are arm64 (a host build here would fail only at the app link).
+# Make sure the archives really are $ARCH (a host build here would fail only at the app link).
 probe=$MESA_BUILD_IOS/src/util/libmesa_util.a
 archs=$(xcrun --sdk iphoneos lipo -archs "$probe" 2>/dev/null || true)
 case " $archs " in
-    *" arm64 "*) ;;
-    *) echo "build-ios.sh: $probe is not an arm64 archive (lipo: '$archs')" >&2; exit 1 ;;
+    *" $ARCH "*) ;;
+    *) echo "build-ios.sh: $probe is not an $ARCH archive (lipo: '$archs')" >&2; exit 1 ;;
 esac
 
-clang="xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=$IOS_MIN"
-clangxx="xcrun --sdk iphoneos clang++ -arch arm64 -miphoneos-version-min=$IOS_MIN -stdlib=libc++"
+clang="xcrun --sdk iphoneos clang -arch $ARCH -miphoneos-version-min=$IOS_MIN"
+clangxx="xcrun --sdk iphoneos clang++ -arch $ARCH -miphoneos-version-min=$IOS_MIN -stdlib=libc++"
 
 ios_defs="-DNM_AIR_HAS_MESA=1 -DHAVE_FUNC_ATTRIBUTE_PACKED=1 -DMESA_DEBUG=0 -DHAVE_PTHREAD=1 \
  -DHAVE_STRUCT_TIMESPEC=1 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS \
@@ -106,7 +109,7 @@ ios_inc="-isystem $MESA_SRC/include -isystem $MESA_SRC/src -isystem $MESA_BUILD_
  -isystem $MESA_BUILD_IOS/src/panfrost/compiler/bifrost -isystem $MESA_SRC/src/panfrost/compiler/bifrost/valhall \
  -isystem $MESA_BUILD_IOS/src/panfrost/compiler/bifrost/valhall -isystem $MESA_SRC/src/panfrost/model"
 
-echo "build-ios.sh: building $BUILD_DIR/libx9nm_compiler.a for iOS arm64 (min $IOS_MIN)"
+echo "build-ios.sh: building $BUILD_DIR/libx9nm_compiler.a for iOS $ARCH (min $IOS_MIN)"
 # Only the static library: the tests and tools (Makefile 'all') link with GNU ld flags.
 # Command-line make variables override the Makefile's Linux defaults.
 "$MAKE" -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" \

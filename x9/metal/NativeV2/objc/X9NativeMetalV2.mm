@@ -363,6 +363,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 }
 
 @implementation X9NMV2CommandBuffer
+// This backend has no per-task attribution channel.
+- (void)setResponsibleTaskIDs:(const uint32_t *)ids count:(uint32_t)count { (void)ids; (void)count; }
 - (instancetype)initWithQueue:(X9NMV2CommandQueue *)queue retained:(BOOL)retained {
     if (!(self = [super init])) return nil;
     _queue = queue;
@@ -587,6 +589,8 @@ static char kX9NMV2ProtKey;
 @end
 
 @implementation X9NMV2CommandQueue
+// This backend has no per-task attribution channel.
+- (void)setResponsibleProcess:(pid_t)pid { (void)pid; }
 - (void)dealloc {
     X9NMV2State *st = x9nmv2_state(_device);
     if (st && st->_dev && _queue) x9nm_queue_destroy(st->_dev, _queue);

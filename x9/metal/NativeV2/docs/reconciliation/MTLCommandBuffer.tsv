@@ -30,7 +30,7 @@ GPUStartTime	nativemetal	real	P1	yes	unverified
 GPUEndTime	nativemetal	real	P1	yes	unverified	
 pushDebugGroup:	nativemetal	real	P1	yes	unverified	
 popDebugGroup	nativemetal	real	P1	yes	unverified	
-setResponsibleTaskIDs:count:	nativemetal	real	P1	no	unverified	
+setResponsibleTaskIDs:count:	nativemetal	holder	P1	yes	unverified	accepted without per-task attribution
 addPurgedResource:	nativemetal	real	P1	no	unverified	
 addPurgedHeap:	nativemetal	real	P1	no	unverified	
 encodeCacheHintTag:resourceGroups:count:	nativemetal	real	P1	no	unverified	

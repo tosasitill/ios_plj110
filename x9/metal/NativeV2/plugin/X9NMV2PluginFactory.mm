@@ -53,6 +53,19 @@ static void x9nmv2_factory_tokens(bool *render, bool *native_off) {
     x9nmv2_factory_tokens(&render, &off);
     if (!render) return nil;
     if (off) { x9nmv2_factory_log("disabled by x9_metal_native=0"); return nil; }
+#if defined(__arm64e__)
+    // The X9 scanout path expects uncompressed SDR surfaces. Keep these
+    // hints local to the compositor and respect explicit launch settings.
+    if (!strcmp(getprogname(), "backboardd")) {
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            setenv("CA_DISABLE_FRAMEBUFFER_COMPRESSION", "1", 0);
+            setenv("CA_DISPLAY_EDR_HEADROOM", "1", 0);
+            setenv("CA_FP16_MIN_HEADROOM", "1e30", 0);
+            setenv("CA_ALLOW_EDR_MIRRORING", "0", 0);
+        });
+    }
+#endif
     id device = x9nmv2_open_device(self, port);   // the shell is kept alive inside
     x9nmv2_factory_log(device ? "device published" : "device refused (see X9 NMV2 lines)");
     return device;

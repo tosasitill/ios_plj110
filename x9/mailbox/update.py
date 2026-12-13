@@ -23,7 +23,7 @@ def main():
  if not SERIAL:raise SystemExit('pass --serial or set X9_SERIAL')
  # The root preflight is never skipped: check_plaintext_root.py verifies the
  # device serial, pin+immutable, inode, FIEMAP, userdata geometry, dm route and
- # the live HFS UUID/geometry against the private root manifest.
+ # the live HFS/APFS UUID/geometry against the private root manifest.
  manifest=a.root_manifest
  if manifest is None:
   local=ROOT/'x9/build/local.json'
@@ -35,8 +35,11 @@ def main():
  rm=None
  if manifest is not None:
   rm=json.loads(manifest.read_text())
-  # pinfile sits next to the root image on the device
-  TOOL=str(Path(rm['device_file']).parent/'pinfile')
+  if rm.get('root_kind') == 'apfs-container-24A446':
+   from ios27_root_manifest import PINFILE
+   TOOL=PINFILE
+  else:
+   TOOL=str(Path(rm['device_file']).parent/'pinfile')
  pkg=a.candidate/'plugin-package'
  desc=json.loads((pkg/'mailbox.json').read_text());m=json.loads((P/'mailbox-manifest.json').read_text())
  if a.root_check is not None:subprocess.run(['/bin/bash',str(a.root_check.resolve())],check=True)

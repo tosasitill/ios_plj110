@@ -94,6 +94,8 @@ static void x9nmv2_adopt(X9NMV2Resource *r, id device, const X9nmResourceInfo &i
 @end
 
 @implementation X9NMV2Buffer
+// This backend has no per-task attribution channel.
+- (void)setResponsibleProcess:(pid_t)pid { (void)pid; }
 - (void)dealloc {
     X9nmDevice *d = x9nmv2_dev(_device);
     uint64_t id_ = _id;
@@ -236,6 +238,8 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
 }
 
 @implementation X9NMV2Texture
+// This backend has no per-task attribution channel.
+- (void)setResponsibleProcess:(pid_t)pid { (void)pid; }
 - (void)dealloc {
     if (_iosurface) CFRelease(_iosurface);
 }

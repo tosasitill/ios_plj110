@@ -244,7 +244,7 @@ extern "C" NSError *x9nmv2_error(NSString *domain, NSInteger code, NSString *wha
 @interface X9NMV2Library : X9NMV2Object <MTLLibrary> {
 @public
     NSData *_metallib;          // MTLB bytes (immutable)
-    NSArray<NSString *> *_names;
+    NSArray<NSString *> *_names, *_externNames;
     NSDictionary<NSString *, NSNumber *> *_stages;   // name -> MTLFunctionType
     NSString *_installName;
 }

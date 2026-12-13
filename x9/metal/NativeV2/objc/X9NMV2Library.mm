@@ -49,10 +49,13 @@ extern "C" X9NMV2Library *x9nmv2_library_with_metallib(id device, NSData *metall
     }
     NSMutableArray *names = [NSMutableArray arrayWithCapacity:count];
     NSMutableDictionary *stages = [NSMutableDictionary dictionaryWithCapacity:count];
+    NSMutableArray<NSString *> *externNames = [NSMutableArray array];
     uint32_t unknown = 0;
     for (uint32_t i = 0; i < count; ++i) {
         NSString *name = [[NSString alloc] initWithBytes:funcs[i].name length:strnlen(funcs[i].name, sizeof funcs[i].name) encoding:NSUTF8StringEncoding];
         if (!name.length) continue;
+        // MTLB TYPE 5 declares an external symbol, not a callable entry point.
+        if (funcs[i].stage == 5) { [externNames addObject:name]; continue; }
         bool known;
         MTLFunctionType t = x9nmv2_function_type(funcs[i].stage, &known);
         if (!known) { ++unknown; continue; }   // not a callable entry point of this line (logged below)
@@ -65,6 +68,7 @@ extern "C" X9NMV2Library *x9nmv2_library_with_metallib(id device, NSData *metall
     lib->_device = device;
     lib->_metallib = [metallib copy];
     lib->_names = names;
+    lib->_externNames = [externNames copy];
     lib->_stages = stages;
     ++g_lib_made;
     return lib;
@@ -264,7 +268,7 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
 - (NSArray<NSString *> *)functionNames { return _names; }
 - (MTLLibraryType)type { return MTLLibraryTypeExecutable; }
 - (NSString *)installName { return _installName; }
-- (NSArray<NSString *> *)externFunctionNames { return @[]; }   // no stitchable (TYPE 5) entries on this line
+- (NSArray<NSString *> *)externFunctionNames { return _externNames ?: @[]; }
 - (X9NMV2Function *)x9nmv2_function:(NSString *)name constants:(MTLFunctionConstantValues *)values error:(NSError **)error {
     if (error) *error = nil;
     NSNumber *type = name ? _stages[name] : nil;

@@ -12,7 +12,7 @@ A candidate carries its extent map, the protected reservations and an exact
 path/length/SHA-256 allowlist (`x9/kernel/generated/x9_render_external_manifest.h`,
 matching `plugin-package/mailbox.json`). At XNU startup, before the original
 launchd, the kernel verifies the mailbox contents against that allowlist,
-installs absent versioned plugin files through HFS, then re-checks the installed
+installs absent versioned plugin files on the iOS root, then re-checks the installed
 files before enabling Metal discovery. Existing conflicting files are kept;
 leftover `.x9-update-tmp` files may be removed on retry. A failed update leaves
 discovery disabled. A candidate whose plugin files are already installed
@@ -35,7 +35,7 @@ X9_SERIAL=<serial> python3 x9/mailbox/update.py x9/out/<name>
 The root preflight is never skipped: by default it runs
 `x9/tools/check_plaintext_root.py` against `root_manifest` from
 `x9/build/local.json` (serial, pin+immutable, inode, FIEMAP, userdata geometry,
-dm route, live HFS UUID/geometry). `--root-manifest` or `--root-check <script>`
+dm route, live HFS or APFS UUID/geometry). `--root-manifest` or `--root-check <script>`
 override it. The preflight and updater resolve the physical partition from Android’s
 `by-name/userdata` link rather than assuming a stable UFS `sdX` letter.
 They check partition identity and the dm-default-key route; with the root
@@ -45,7 +45,8 @@ marker, writes only mapped slices with old-content checks and raw readback, then
 publishes the marker. It never scans the iOS root volume or writes a boot
 partition. The owner then boots the candidate's `boot.img` by hand.
 
-The repository's current generated allowlist names plugin revision **293**
-(`X9GeneralMetal293`, `X9PanVK293`). The latest staging status is in
+For 24A446, the updater also checks the SystemOS mapping and requires the
+container size to cover the full root including any extension. The arm64e
+NativeV2 package contains only the versioned X9GeneralMetal bundle. The latest staging status is in
 [`NOTES.md`](../../NOTES.md). Confirm the candidate's `mailbox.json` and
 check the installed files when verifying the iOS boot.

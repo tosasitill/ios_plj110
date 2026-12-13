@@ -428,7 +428,7 @@ class Builder:
         return kernel
 
     # ---- Metal/PanVK plugins ---------------------------------------------------
-    def plugins(self, revision, panvk, runtime_source=None):
+    def plugins(self, revision, panvk, runtime_source=None, arch='arm64'):
         """Build X9PanVK<N> and X9GeneralMetal<N> from x9/metal/General and the
         .local third-party trees, package them for the mailbox into the output
         directory and rewrite the kernel allowlist, so a following kernel build
@@ -439,10 +439,12 @@ class Builder:
         rev = ['--revision', str(revision)]
         if revision >= 2001:
             # NativeMetal V2 line: no metal2vulkan / PanVK inputs, one bundle (x9/metal/README.md).
-            self.run_or_exit(py + [str(scripts / 'build-native-metal.py')] + rev, ROOT, env, 'build NativeMetal V2 X9GeneralMetal', True)
+            self.run_or_exit(py + [str(scripts / 'build-native-metal.py')] + rev + ['--arch', arch], ROOT, env, 'build NativeMetal V2 X9GeneralMetal', True)
             self.run_or_exit(py + [str(scripts / 'package-plugins.py')] + rev + ['--out', str(self.out)], ROOT, env,
                              'package plugin + kernel allowlist', True)
             return
+        if arch != 'arm64':
+            sys.exit('--plugin-arch arm64e is for the NativeMetal V2 line (revisions >= 2001)')
         if revision >= 2000:
             sys.exit('plugin revision 2000 is reserved: legacy line <= 1999, NativeMetal V2 line >= 2001')
         self.run_or_exit(py + [str(HERE / 'prepare-local.py'), '--check'], ROOT, env, 'prepare-local --check', True)
@@ -509,6 +511,8 @@ class Builder:
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('step', nargs='?', choices=['all', 'kernel', 'boot', 'plugins'], default='all')
+    ap.add_argument('--plugin-arch', choices=('arm64', 'arm64e'), default='arm64',
+                    help='NativeMetal V2 plugin architecture: arm64 (iOS 16) or arm64e (iOS 27)')
     ap.add_argument('--revision', type=int, help='plugin revision (X9GeneralMetal<N>/X9PanVK<N>); with "all", build plugins first')
     ap.add_argument('--runtime-source', type=Path, help='Metal2Vulkan source directory for the plugin build')
     ap.add_argument('--panvk', choices=['auto', 'incremental', 'full', 'skip'], default='auto',
@@ -539,7 +543,7 @@ def main():
     if a.revision is not None and a.step in ('plugins', 'all'):
         if not 170 <= a.revision <= 9999:
             sys.exit('--revision must be 170..9999')
-        b.plugins(a.revision, a.panvk, a.runtime_source)
+        b.plugins(a.revision, a.panvk, a.runtime_source, a.plugin_arch)
     if a.step == 'plugins':
         b.log(f'output: {out}')
         return

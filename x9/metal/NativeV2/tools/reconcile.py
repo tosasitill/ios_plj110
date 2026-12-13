@@ -271,6 +271,8 @@ def classify_class(sel, ours, default_cls, default_phase, note):
         if rx.search(sel):
             cls, note = c, n
             break
+    if sel in ('setResponsibleTaskIDs:count:', 'setResponsibleProcess:'):
+        cls, note = 'holder', 'accepted without per-task attribution'
     if cls == 'holder' and re.match(r'^(nmV2|nm_|_nm)', sel):
         return cls, phase, 'n/a', note
     if sel in ours:

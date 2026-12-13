@@ -40,7 +40,7 @@ doesAliasAllResources:count:	nativemetal	real	P2	no	unverified
 makeAliasable	nativemetal	real	P2	yes	unverified	
 isAliasable	nativemetal	real	P2	yes	unverified	
 responsibleProcess	nativemetal	real	P2	no	unverified	
-setResponsibleProcess:	nativemetal	real	P2	no	unverified	
+setResponsibleProcess:	nativemetal	holder	P2	yes	unverified	accepted without per-task attribution
 setOwnerWithIdentity:	nativemetal	real	P2	no	unverified	
 didModifyRange:	nativemetal	real	P2	yes	unverified	
 newLinearTextureWithDescriptor:offset:bytesPerRow:bytesPerImage:	nativemetal	real	P2	yes	unverified	

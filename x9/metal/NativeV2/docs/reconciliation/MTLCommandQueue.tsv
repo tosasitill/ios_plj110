@@ -68,7 +68,7 @@ setBackgroundGPUPriority:offset:	nativemetal	real	P1	yes	unverified
 getBackgroundGPUPriority	nativemetal	real	P1	yes	unverified	
 _setGPUPriority:backgroundPriority:	nativemetal	real	P1	no	unverified	
 responsibleProcess	nativemetal	real	P1	no	unverified	
-setResponsibleProcess:	nativemetal	real	P1	no	unverified	
+setResponsibleProcess:	nativemetal	holder	P1	yes	unverified	accepted without per-task attribution
 _commitBuffer:preferInline:	nativemetal	real	P1	no	unverified	
 _drainSubmitWorker	nativemetal	real	P1	no	unverified	
 commandBuffer	nativemetal	real	P1	yes	unverified	

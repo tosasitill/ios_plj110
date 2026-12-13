@@ -6,15 +6,15 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | table | X9 class(es) | NativeMetal | x9-only | real | holder | honest-no | implemented | open |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | [MTLDevice](MTLDevice.tsv) | `X9NMV2DeviceMethods` | 356 | 12 | 281 | 40 | 47 | 197 | 171 |
-| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 11 | 75 | 1 | 12 | 54 | 34 |
-| [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 12 | 119 | 3 | 1 | 51 | 72 |
+| [MTLCommandQueue](MTLCommandQueue.tsv) | `X9NMV2CommandQueue` | 77 | 11 | 74 | 2 | 12 | 55 | 33 |
+| [MTLCommandBuffer](MTLCommandBuffer.tsv) | `X9NMV2CommandBuffer` | 111 | 12 | 118 | 4 | 1 | 52 | 71 |
 | [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `X9NMV2RenderEncoder` | 138 | 65 | 189 | 1 | 13 | 160 | 43 |
 | [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `X9NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 84 | 36 |
 | [MTLParallelRenderCommandEncoder](MTLParallelRenderCommandEncoder.tsv) | `X9NMV2ParallelRenderEncoder` | 14 | 2 | 15 | 1 | 0 | 16 | 0 |
 | [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `X9NMV2ComputeEncoder` | 50 | 30 | 73 | 1 | 6 | 65 | 15 |
 | [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `X9NMV2BlitEncoder` | 33 | 29 | 57 | 1 | 4 | 53 | 9 |
-| [MTLBuffer](MTLBuffer.tsv) | `X9NMV2Buffer` | 50 | 10 | 57 | 1 | 2 | 34 | 26 |
-| [MTLTexture](MTLTexture.tsv) | `X9NMV2Texture` | 91 | 13 | 100 | 1 | 3 | 64 | 40 |
+| [MTLBuffer](MTLBuffer.tsv) | `X9NMV2Buffer` | 50 | 10 | 56 | 2 | 2 | 35 | 25 |
+| [MTLTexture](MTLTexture.tsv) | `X9NMV2Texture` | 91 | 13 | 99 | 2 | 3 | 65 | 39 |
 | [MTLHeap](MTLHeap.tsv) | `X9NMV2Heap` | 34 | 8 | 37 | 1 | 4 | 29 | 13 |
 | [MTLResidencySet](MTLResidencySet.tsv) | `X9NMV2ResidencySet` | 17 | 7 | 23 | 1 | 0 | 22 | 2 |
 | [MTLLibrary](MTLLibrary.tsv) | `X9NMV2Library` | 28 | 6 | 31 | 1 | 2 | 21 | 13 |
@@ -33,7 +33,7 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 | [MTLBinaryArchive](MTLBinaryArchive.tsv) | `X9NMV2BinaryArchive` | 7 | 10 | 16 | 1 | 0 | 17 | 0 |
 | [Reflection](Reflection.tsv) | `X9NMV2TextureReferenceType`, `X9NMV2PointerType`, `X9NMV2ArrayType`, `X9NMV2StructMember`, `X9NMV2StructType`, `X9NMV2Argument`, `X9NMV2RenderPipelineReflection`, `X9NMV2ComputePipelineReflection`, `X9NMV2FunctionConstant` | 78 | 1 | 79 | 0 | 0 | 67 | 12 |
 | [MTLDrawable](MTLDrawable.tsv) | (missing) | 14 | 0 | 14 | 0 | 0 | 0 | 14 |
-| **total** | | 1409 | 311 | 1478 | 140 | 102 | 1124 | 596 |
+| **total** | | 1409 | 311 | 1474 | 144 | 102 | 1128 | 592 |
 
 100% of rows are classified (`--check` fails otherwise). `n/a`: NativeMetal-internal hooks (`nmV2*`) with no Metal-visible meaning.
 MTLDrawable is not one of the 27 classes; it is listed because it is one of the 8 surfaces the spec requires.
