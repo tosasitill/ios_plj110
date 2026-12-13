@@ -1,8 +1,11 @@
 # ios-sweet / X9 当前交接（2026-12-13）
 
-当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r59 + NativeV2 r2070。手机停在 bootloader fastboot 槽 b。
+当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r60 + NativeV2 r2071。手机停在 bootloader fastboot 槽 b。
 
 ## 1. 当前状态
+
+- 9f82d40b，`python3 -u x9/out/metal27-r60/device.py restore`、`python3 -u x9/out/metal27-r60/cycle.py` exit 0。指定 ~/boot.img 恢复，PLJ110 _b completed=1，APFS/extent 预检、mailbox 分段回读、只读 tz.py、logger、boot_b、USB helper 和独立核验唯一 bootloader fastboot no/b/64 MiB 均通过。备份 .local/x9/logs/ios27-r60-usb.txt 2,010,090 B。1.431s 加载 2071，PID206 14.055s pass12 status=4，未见该进程提交失败、崩溃或提交超时。用户确认图标仍缺。4 次 custom_fn.MTL_VISIBLE_FN_REF 缺失，2 次 10,752 B no-copy 被拒。
+- 设备 APFS localtime → /var/db/timezone/zoneinfo/US/Pacific，zoneinfo → /usr/share/zoneinfo.default，Asia/Shanghai 存在。仅只读检查，未改时区。r60 54.241s 蜂窝四路仍未绑定。r59 21.086s 第二次 UIM SlotStatus 成功，日志未见 WDS Start Network 请求。
 
 - fece06d7，按 PanVK prepare_fs / cmd_emit_dcd 实现无 FS 的固定功能深度和模板绘制。NativeV2/rust 下 `cargo test -q -p x9nm-plan depth_only_draw` 先复现 Unsupported，修后 `cargo test -q -p x9nm-plan -p x9nm-ffi` exit 0，235 通过、2 ignored。沿用 r59 环境，`python3 -I x9/build/prepare-local.py --check --ios27`、`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2071 --plugin-arch arm64e --name nmv2-plugins-r2071-arm64e-r1`、`bash x9/out/metal27-r60/build.sh` 均 exit 0。插件 14,725,120 B，ios27-x9-fileset-sweet-r60-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
 
