@@ -4,6 +4,12 @@
 
 原厂捐赠输入固定为 iPhone17,1 / D93AP / 24A446。原厂镜像是 Darwin 27.0.0、XNU `13432.2.10~2` 的 arm64e fileset。Apple 公开仓库已核对 `12377.121.6`；未找到 `13432` 标签。两个版本之间的符号和 KPI 需要逐项核对。 [Apple XNU](https://github.com/apple-oss-distributions/xnu/tags) · [UniXNU arm64e](https://unixnu.com/porting/arm64e)
 
+## 24A446 的一次性启动偏好
+
+仅适用于 32 GiB 可写 APFS 根直接承载 `/private/var` 的 X9。按需在 `X9_SWEET_EXTRA_PATCH` 中将 `0045-x9-24a446-setup-migration.patch` 接在 0044 之后。该补丁会写入 iOS 根盘，需获得用户授权。PID 1 在 SystemOS 只读联合挂载前，使用现有写入函数替换 mobile 用户的 migration、purplebuddy、purplebuddy.notbackedup 和 managedconfiguration.notbackedup 四份 plist。已有文件首次以同目录 `*.x9-before-24A446.plist` 硬链接保留，其他键不会合并进新文件。新文件属主 501:501，模式 0600。
+
+四次写入均成功才创建 `/private/var/db/.x9-setup-migration-24A446` 标记目录。失败时保留已成功的写入并记录 errno，继续启动。标记仅表示偏好已写入，无法证明数据迁移已执行、设备已激活或桌面已启动。后续不带该补丁的内核也会沿用盘上偏好。
+
 ## 构建主机参考
 
 ```sh
