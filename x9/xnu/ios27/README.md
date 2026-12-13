@@ -231,3 +231,14 @@ The MobileGestalt cache wipe returned EROFS on every APFS boot (`MGWIPE errno=30
 because it only checked the old UFS-root write flag, so the D22 cache from r62a was never
 rebuilt. The wipe now also runs on the writable APFS root. The epoch tuple
 gains `id=D93AP|D22AP`, which forces one rebuild when the identity changes.
+
+## 0057 MobileGestalt wipe after the Data volume mounts
+
+r65 still logged `X9 MGWIPE: cache not removed errno=30`: at 2.4 s only the sealed
+D93OS root and the SystemCryptex are mounted, and the cache lives on the Data
+volume that launchd mounts on /private/var later. The early pass now forms the
+epoch string and defers; each exec of a launchd child checks whether
+/private/var/db sits on a different mount than the root and, the first time it
+does, removes the cache with unlink1(UIO_SYSSPACE) in kernel context and writes
+the epoch to /private/var/db/x9-mg-epoch-20261213. This runs before
+MobileGestaltHelper (about 5.3 s).
