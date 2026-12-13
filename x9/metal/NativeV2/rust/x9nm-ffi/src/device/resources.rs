@@ -62,6 +62,7 @@ pub(super) struct Bo {
 
 enum Backing {
     Own(Bo),
+    HostView { bo: Bo, offset: u64 },
     Discarded { va: u64, bytes: u64 }, // purgeable Empty: VA kept for re-backing
     Slab { slab: usize, offset: u64 },
     Heap { heap: u64, alloc: u64, offset: u64 },
@@ -343,6 +344,7 @@ impl Device {
         let r = g.res.resources.get(&id)?;
         let (va, cpu, offset, handle): (u64, *mut u8, u64, u32) = match &r.backing {
             Backing::Own(b) => (b.va, b.cpu, 0, b.handle),
+            Backing::HostView { bo, offset } => (bo.va + offset, bo.cpu.wrapping_add(*offset as usize), *offset, bo.handle),
             Backing::Discarded { va, .. } => (*va, core::ptr::null_mut(), 0, 0),
             Backing::Slab { slab, offset } => {
                 let s = g.res.slabs[*slab].as_ref()?;
@@ -436,12 +438,22 @@ impl Device {
         Ok(Self::info_locked(&g, id).unwrap())
     }
 
-    /// newBufferWithBytesNoCopy / IOSurface roots: imports the caller's whole pages.
+    /// Pin whole host pages, but expose only the requested no-copy slice.
     pub fn buffer_import(&self, host: u64, bytes: u64) -> Result<X9nmResourceInfo> {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
-        let bo = self.bo_import(&mut g, host, round(bytes, v1::HOST_PAGE))?;
-        let id = self.insert(&mut g, x9nm_resource_kind::BUFFER, bytes, Backing::Own(bo));
+        let mask = v1::HOST_PAGE - 1;
+        let offset = host & mask;
+        let base = host - offset;
+        let end = host.checked_add(bytes).and_then(|v| v.checked_add(mask))
+            .ok_or(Error::new(ERR_INVALID_ARG, "host range overflow"))? & !mask;
+        if base == 0 || bytes == 0 {
+            return Err(Error::new(ERR_INVALID_ARG, "empty or null host range"));
+        }
+        // The BO retains the aligned VA for unmap. Cache operations use the
+        // same byte offset as the CPU and GPU views (NativeMetal nm03).
+        let bo = self.bo_import(&mut g, base, end - base)?;
+        let id = self.insert(&mut g, x9nm_resource_kind::BUFFER, bytes, Backing::HostView { bo, offset });
         Ok(Self::info_locked(&g, id).unwrap())
     }
 
@@ -518,7 +530,7 @@ impl Device {
 
     fn bo_bytes(g: &Inner, handle: u32) -> u64 {
         for r in g.res.resources.values() {
-            if let Backing::Own(b) = &r.backing {
+            if let Backing::Own(b) | Backing::HostView { bo: b, .. } = &r.backing {
                 if b.handle == handle {
                     return b.bytes;
                 }
@@ -646,6 +658,7 @@ impl Device {
             }
             let Some(r) = g.res.resources.remove(&id) else { continue };
             match r.backing {
+                Backing::HostView { bo, .. } => self.bo_free(g, bo, false),
                 Backing::Own(bo) => {
                     if r.heap.is_some() || r.surface.is_some() || bo.imported {
                         self.bo_free(g, bo, false);

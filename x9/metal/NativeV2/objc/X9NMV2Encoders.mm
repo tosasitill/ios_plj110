@@ -448,10 +448,24 @@ static std::atomic<uint32_t> g_dbg_passes{0};
 
 struct X9NMV2DbgSample { uint32_t center, quarter, nonzero, opaque, hash, match; };
 
-static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32_t w, uint32_t h, uint32_t expect) {
+static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32_t w, uint32_t h, uint32_t expect, bool rgba16 = false) {
     X9NMV2DbgSample s = {};
-    if (!base || !w || !h || bpr < (size_t)w * 4) return s;
-    auto px = [&](uint32_t x, uint32_t y) { uint32_t v; memcpy(&v, base + (size_t)y * bpr + (size_t)x * 4, 4); return v; };
+    const size_t stride = rgba16 ? 8 : 4;
+    if (!base || !w || !h || bpr < (size_t)w * stride) return s;
+    auto px = [&](uint32_t x, uint32_t y) {
+        const uint8_t *p = base + (size_t)y * bpr + (size_t)x * stride;
+        uint32_t v = 0;
+        if (!rgba16) { memcpy(&v, p, 4); return v; }
+        // Quantize only the diagnostic sample. Never write into the IOSurface.
+        __fp16 channels[4];
+        memcpy(channels, p, sizeof channels);
+        for (unsigned c = 0; c < 4; ++c) {
+            float f = channels[c];
+            unsigned u = !(f > 0) ? 0 : f >= 1 ? 255 : (unsigned)(f * 255 + 0.5f);
+            v |= u << (c * 8);
+        }
+        return v;
+    };
     s.center = px(w / 2, h / 2);
     s.quarter = px(w / 4, h / 4);
     for (uint32_t y = 0; y < 16; ++y)
@@ -465,12 +479,13 @@ static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32
     return s;
 }
 
-// CPU view of a linear 32-bit colour texture after the GPU wrote it; false: no CPU-readable linear view.
+// CPU view of a linear colour texture after the GPU wrote it; false: no CPU-readable linear view.
 static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample *out, const char **how) {
     if (![(id)tex isKindOfClass:[X9NMV2Texture class]]) { *how = "foreign"; return false; }
     X9NMV2Texture *t = (X9NMV2Texture *)tex;
     MTLPixelFormat f = t->_format;
-    if (f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
+    const bool rgba16 = f == MTLPixelFormatRGBA16Float && t->_iosurface;
+    if (!rgba16 && f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
         f != MTLPixelFormatRGBA8Unorm_sRGB && f != MTLPixelFormatBGR10A2Unorm && f != MTLPixelFormatRGB10A2Unorm) { *how = "format"; return false; }
     uint32_t w = (uint32_t)t->_width, h = (uint32_t)t->_height;
     if (t->_iosurface) {
@@ -479,10 +494,14 @@ static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample
         size_t planes = IOSurfaceGetPlaneCount(surf);
         const uint8_t *b = (const uint8_t *)(planes ? IOSurfaceGetBaseAddressOfPlane(surf, t->_plane) : IOSurfaceGetBaseAddress(surf));
         size_t bpr = planes ? IOSurfaceGetBytesPerRowOfPlane(surf, t->_plane) : IOSurfaceGetBytesPerRow(surf);
-        *out = x9nmv2_dbg_sample(b, bpr, w, h, expect);
+        const bool valid = b && w && h && bpr >= (size_t)w * (rgba16 ? 8 : 4) &&
+            (!rgba16 || (!planes && IOSurfaceGetBytesPerElement(surf) == 8 &&
+                         w <= IOSurfaceGetWidth(surf) && h <= IOSurfaceGetHeight(surf) &&
+                         h <= IOSurfaceGetAllocSize(surf) / bpr));
+        if (valid) *out = x9nmv2_dbg_sample(b, bpr, w, h, expect, rgba16);
         IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
-        *how = "iosurface";
-        return true;
+        *how = valid ? (rgba16 ? "iosurface-rgba16f" : "iosurface") : "bounds";
+        return valid;
     }
     if (t->_buffer) {
         *out = x9nmv2_dbg_sample((const uint8_t *)t->_buffer.contents + t->_bufferOffset, t->_bufferBytesPerRow, w, h, expect);
