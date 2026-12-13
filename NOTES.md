@@ -4,6 +4,9 @@
 
 ## 1. 当前状态
 
+- 2ffa668f 上 `python3 -u x9/out/icon-delivery/observe.py` exit 0，r58 原槽启动后回 fastboot b，ios27-r58-icon2-usb.txt 3,621,377 B，7 次 sampler min filter 拒绝后同 PID SIGABRT。5c71b140 对齐 AIR 的 filter 2 → linear。NativeV2/rust 下 `cargo test -q -p x9nm-plan descriptor_filter_two` 修改前 101，改后 `cargo test -q -p x9nm-plan -p x9nm-ffi` 234 通过、2 ignored，exit 0。
+- 本地 r59，DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer，`python3 -I x9/build/prepare-local.py --check --ios27`、`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2070 --plugin-arch arm64e --name nmv2-plugins-r2070-arm64e-r1`、`bash x9/out/metal27-r59/build.sh` 均 exit 0。插件 14,725,120 B，ios27-x9-fileset-sweet-r59-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
+
 - **桌面图标仍缺失，用户实见**。从现有 r58 启动，未重刷、未写 mailbox。先启 `python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/ios27-r58-desktop-usb.txt`，复核唯一目标后 `fastboot -s "$id" reboot` exit 0。备份 .local/x9/logs/ios27-r58-desktop-usb.txt 4,129,507 B。14.286s PID199 pass#12 status=4，hash=b3d99bef，21.283s SpringBoard 自检通过。按用户指令 `python3 -u x9/tools/ios-reboot-bootloader-usb` 和 `python3 -u x9/out/metal27-r58/device.py verify` exit 0，唯一设备、is-userspace no、b、64 MiB。下一步核对图标输出交付和 SpringBoard 合成，不以非零读回验收视觉结果。
 - **整合**。脱敏后 a1f62f1b 合入 0050、199e326f 合入 0051。r58 源码副本上依次 `patch -p1 -F0 --batch` 应用 0050、0051 成功，`python3 -B x9/bluetooth/test_root_header_build.py` 3 项 exit 0。两者未进 r58。发布前本地分支备份和旧新提交映射在 gitignored x9/out/merge-ios27-dL2gpAyi/。保留两处原有 worktree 和主目录未提交的 dump 测试。无新构建、无手动 CI。
 
