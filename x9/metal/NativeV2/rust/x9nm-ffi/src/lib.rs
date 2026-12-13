@@ -1292,6 +1292,13 @@ pub unsafe extern "C" fn x9nm_debug_fragment_pc_swap(dev: *const X9nmDevice, sha
     with_dev(dev, core::ptr::null_mut(), |d| d.set_probe_fragment_pc_swap([shader_a, shader_b], swap != 0))
 }
 
+/// Diagnostics: dump the next count (at most 4) drawing submissions of this process in full (FT DUMP lines),
+/// as the failure path does. r65: iconservicesagent asks for this at its first RGBA16F IOSurface pass.
+#[unsafe(no_mangle)]
+pub extern "C" fn x9nm_debug_dump_next(count: u32) {
+    device::DEBUG_DUMP_NEXT.store(count.min(4), core::sync::atomic::Ordering::Relaxed);
+}
+
 /// 1 when this render pipeline's fragment function must be compiled with X9NMC_FLAG_BLEND_DESCRIPTORS (see
 /// device::pipelines::render_needs_blend_shader); 0 otherwise and for a NULL descriptor.
 #[unsafe(no_mangle)]

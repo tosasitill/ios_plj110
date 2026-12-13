@@ -984,6 +984,20 @@ impl Device {
             q.push_back(format!("DG sub={id} first fragment-SRT draw dump follows (not a failure)"));
             q.extend(dumped);
         }
+        // r65: a requested full dump (x9nm_debug_dump_next), for the icon RGBA16F IOSurface submissions.
+        if drew && DEBUG_DUMP_NEXT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            DEBUG_DUMP_NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            let keep = std::mem::take(&mut *self.dump.lock().unwrap());
+            let was = g.dumped;
+            g.dumped = false;
+            self.dump_failure(g, id, 0);
+            g.dumped = was;
+            let mut q = self.dump.lock().unwrap();
+            let dumped = std::mem::take(&mut *q);
+            q.extend(keep);
+            q.push_back(format!("DG sub={id} requested dump follows (not a failure)"));
+            q.extend(dumped);
+        }
         if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40 {
             return;
         }
@@ -1204,3 +1218,6 @@ impl Device {
         self.inner.lock().unwrap().va.free(va, bytes).ok();
     }
 }
+
+/// Remaining full submission dumps asked for by x9nm_debug_dump_next.
+pub static DEBUG_DUMP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
