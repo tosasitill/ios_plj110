@@ -36,7 +36,9 @@
 #define CBS_MODE_COMMAND 3u
 #define CBS_EXEC_SERIAL 1u
 #define CBS_EXEC_HW_ID 2u
+#ifndef CBS_CHIP_ID
 #define CBS_CHIP_ID 0x009540e1u          /* com.apple.EmbeddedSoftwareRestore.Baseband.ChipId of the Mav16 Info.plist */
+#endif
 #define CBS_SERIAL 0x0c0ac42bu           /* no real serial number leaves this machine */
 #define CBS_VERSION 2u
 #define CBS_VERSION_COMPATIBLE 1u

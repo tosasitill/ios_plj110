@@ -16,6 +16,19 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <pexpert/pexpert.h>
 #define COACHZ_NATIVE_DPMAIF 1
+// 24A446 boots the D93AP Mav24 (EUR20) flow: answer the chip id of Mav24-3.02.02 Info.plist there
+// (BHI register 3, SAHARA execute 2, BSP chip info); the iOS 16 D22 path keeps the Mav17 value.
+static uint32_t x9bb_chip_id(void)
+{
+  static int cached = -1;
+  if (cached < 0) {
+    char rd[16] = {0}; int d93 = 1;
+    PE_parse_boot_argn("x9_bb_d93", &d93, sizeof d93);
+    cached = PE_parse_boot_argn("rd", rd, sizeof rd) && !strcmp(rd, "x9apfs") && d93 == 1;
+  }
+  return cached ? 0x002af0e1u : 0x009540e1u;
+}
+#define CBS_CHIP_ID x9bb_chip_id()
 #include "../../../../../baseband/qcom/baseband/coachz_baseband.cpp"
 extern "C" vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 #include "X9DPMAIF.inc"

@@ -203,3 +203,15 @@ r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 Nat
 
 构建前必须用 `--arch arm64e` 重新生成三个载荷（`x9/audio/build-microphone.py`、`x9/audio/build.py --embed`、`x9/haptic/build.py`），否则内核拒绝替换。主机验证：在 0053 之后的 kern_exec.c 副本上生成补丁，按 kern_exec.o.json 原命令单文件 arm64e 编译 rc=0，新增代码无告警。未整包构建、未上机。
 
+
+## 0055 D93 Mav24 telephony
+
+iOS 27 BBUpdater maps D22AP to radio vendor 0 and has no Mav17 (EUR13) loader any more.
+With `x9_bb=1` on the APFS root (`x9_bb_d93`, default 1), `hw.model` reads `D93AP` for
+CommCenter and abm-helper only, so they take the Mav24 (EUR20) path; the coachz emulator answers
+the Mav24 chip id 0x002AF0E1. Before SystemOS, launchd installs a sparse Mav24-3.02.02 view
+(`x9/tools/baseband_firmware_mav24.py`, generated inc not committed) into
+`/usr/standalone/firmware/Baseband/Mav24` and `/usr/local/standalone/firmware/Baseband/Mav24`:
+real sizes, real ELF headers, program headers and hash segments, large load segments as holes,
+bbcfg.mbn first MiB. A pinned firmware file holding an `X9BBF024` pack can supply the original
+bbcfg.mbn; the current 34 MiB Mav17 file is too small, so the sparse copy is used.

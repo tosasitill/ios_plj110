@@ -345,3 +345,151 @@ int x9_mdlog_save(const char *path,const void *a,uint64_t an,const void *b,uint6
  int e2=VNOP_FSYNC(vp,MNT_WAIT,ctx);if(!error)error=e2;
  vnode_close(vp,FWRITE,ctx);return error;
 }
+
+/* ---- iOS 27 (24A446, D93AP) Mav24 view -------------------------------------------------------
+ * 24A446 BBUpdater has no Mav17 (EUR13) path; with the telephony model D93AP it boots the EUR20
+ * Mav24 flow and reads /usr/standalone/firmware/Baseband/Mav24. The X9 bridge drops image data,
+ * so the boot image carries a sparse copy: every file at its real size with the real ELF header,
+ * program headers, hash/non-load and small segments (x9/tools/baseband_firmware_mav24.py); large
+ * load segments are holes. bbcfg.mbn (64 MB carrier bundle) keeps its first MiB unless the pinned
+ * firmware file (firmware_policy, like the plugin mailbox) holds an X9BBF024 pack with the original
+ * bytes; then the original replaces the sparse copy. Apple files are never replaced. */
+#if __has_include("../../../generated/x9_baseband_mav24.inc")
+#include "../../../generated/x9_baseband_mav24.inc"
+#endif
+#if defined(X9_BBFW24_PRESENT)
+int sweet_x9_telephony_model(char *out,size_t size);
+int sweet_x9_telephony_model(char *out,size_t size)
+{
+ static int logged;
+ if(!out||size<6||!sweet_early_is_x9()||!sweet_x9_apfs_root()||sweet_x9_arg("x9_bb",0)!=1||
+  sweet_x9_arg("x9_bb_d93",1)!=1)return 0;
+ char name[MAXCOMLEN+1]={0};proc_selfname(name,sizeof(name));
+ if(strcmp(name,"CommCenter")&&strcmp(name,"abm-helper"))return 0;
+ bzero(out,size);strlcpy(out,"D93AP",size);
+ if(logged<4){logged++;printf("X9 BB D93: hw.model D93AP for %s (telephony radio Mav24)\n",name);}
+ return 1;
+}
+
+#define X9_BBFW24_PACK_HEADER 4096u
+/* External original bbcfg: "X9BBF024", u64 size, sha256, data at 4096. */
+extern int sweet_x9_bbfw_read(uint64_t,void *,size_t);
+static int x9_bbfw24_external(const struct x9_bbfw24_file *f)
+{
+ if(strcmp(f->name,"bbcfg.mbn")||sweet_x9_arg("x9_bb_bbcfg",1)!=1)return ENOENT;
+ uint8_t h[48];int e=sweet_x9_bbfw_read(0,h,sizeof(h));if(e)return e;
+ uint64_t n;memcpy(&n,h+8,8);
+ if(memcmp(h,"X9BBF024",8)||n!=f->bytes||memcmp(h+16,f->real_sha256,32))return ENOENT;
+ return 0;
+}
+
+/* 0: the file is exactly the wanted content. ESTALE: it is our sparse copy and the original is wanted.
+ * EEXIST: something else (kept). */
+static int x9_bbfw24_equal(const char *path,const struct x9_bbfw24_file *f,bool original)
+{
+ vnode_t vp=NULLVP;vfs_context_t ctx=vfs_context_kernel();
+ int e=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,ctx);if(e)return e;
+ if(!vnode_isreg(vp)){vnode_put(vp);return EEXIST;}
+ struct vnode_attr a;VATTR_INIT(&a);VATTR_WANTED(&a,va_data_size);VATTR_WANTED(&a,va_mode);
+ VATTR_WANTED(&a,va_uid);VATTR_WANTED(&a,va_gid);
+ e=vnode_getattr(vp,&a,ctx);
+ if(!e&&(a.va_data_size!=f->bytes||(a.va_mode&07777)!=0644||a.va_uid||a.va_gid))e=EEXIST;
+ const size_t chunk=65536;uint8_t *b=e?NULL:kalloc_data(chunk,Z_WAITOK);if(!e&&!b)e=ENOMEM;
+ bool sparse_ok=!e;
+ for(uint32_t i=0;sparse_ok&&i<f->count;i++){
+  const struct x9_bbfw24_extent *x=&f->extents[i];
+  for(uint32_t off=0;sparse_ok&&off<x->bytes;){
+   int n=(int)((x->bytes-off)<chunk?x->bytes-off:chunk),resid=0;
+   int r=vn_rdwr(UIO_READ,vp,(caddr_t)b,n,(off_t)x->offset+off,UIO_SYSSPACE,0,vfs_context_ucred(ctx),&resid,current_proc());
+   if(r||resid||memcmp(b,x->data+off,(size_t)n))sparse_ok=false;off+=(uint32_t)n;
+  }
+ }
+ if(!e&&original){
+  /* The original matches only by its full digest. */
+  SHA256_CTX h;uint8_t d[32];SHA256_Init(&h);
+  for(uint64_t off=0;!e&&off<f->bytes;){
+   int n=(int)((f->bytes-off)<chunk?f->bytes-off:chunk),resid=0;
+   e=vn_rdwr(UIO_READ,vp,(caddr_t)b,n,(off_t)off,UIO_SYSSPACE,0,vfs_context_ucred(ctx),&resid,current_proc());
+   if(!e&&resid)e=EIO;if(!e)SHA256_Update(&h,b,(size_t)n);off+=(uint64_t)n;
+  }
+  SHA256_Final(d,&h);
+  if(!e)e=!memcmp(d,f->real_sha256,32)?0:sparse_ok?ESTALE:EEXIST;
+ } else if(!e)e=sparse_ok?0:EEXIST;
+ if(b)kfree_data(b,chunk);vnode_put(vp);return e;
+}
+
+static int x9_bbfw24_write(proc_t p,user_addr_t scratch,user_addr_t end,const char *path,
+ const struct x9_bbfw24_file *f,bool original)
+{
+ char temporary[288];int n=snprintf(temporary,sizeof(temporary),"%s.x9-bbfw24-temp",path);
+ if(n<0||(size_t)n>=sizeof(temporary))return E2BIG;
+ size_t tn=(size_t)n+1,pn=strlen(path)+1;
+ if(scratch>end||tn+pn+4096>end-scratch)return E2BIG;
+ user_addr_t target=scratch+tn,buffer=target+pn;
+ int error;if((error=copyout(temporary,scratch,tn))||(error=copyout(path,target,pn)))return error;
+ int32_t rv=0;struct unlink_args stale={.path=scratch};(void)unlink(p,&stale,&rv);
+ struct open_args request={.path=scratch,.flags=O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,.mode=0644};
+ error=open(p,&request,&rv);if(error)return error;
+ int fd=rv;
+ struct fchmod_args mode={.fd=fd,.mode=0644};error=fchmod(p,&mode,&rv);
+ struct fchown_args owner={.fd=fd,.uid=0,.gid=0};if(!error)error=fchown(p,&owner,&rv);
+ const size_t chunk=256u*1024u;uint8_t *ext=NULL;
+ if(!error&&original){ext=kalloc_data(chunk,Z_WAITOK);if(!ext)error=ENOMEM;}
+ if(original){
+  for(uint64_t off=0;!error&&off<f->bytes;){
+   size_t want=(size_t)((f->bytes-off)<chunk?f->bytes-off:chunk);
+   error=sweet_x9_bbfw_read(X9_BBFW24_PACK_HEADER+off,ext,want);
+   for(size_t k=0;!error&&k<want;){
+    size_t c=want-k<4096?want-k:4096;error=copyout(ext+k,buffer,c);user_ssize_t wrote=0;
+    if(!error){struct pwrite_args w={.fd=fd,.buf=buffer,.nbyte=c,.offset=(off_t)(off+k)};error=pwrite(p,&w,&wrote);}
+    if(!error&&wrote!=(user_ssize_t)c)error=EIO;k+=c;
+   }
+   off+=want;
+  }
+ } else {
+  for(uint32_t i=0;!error&&i<f->count;i++){
+   const struct x9_bbfw24_extent *x=&f->extents[i];
+   for(uint32_t k=0;!error&&k<x->bytes;){
+    uint32_t c=x->bytes-k<4096?x->bytes-k:4096;error=copyout(x->data+k,buffer,c);user_ssize_t wrote=0;
+    if(!error){struct pwrite_args w={.fd=fd,.buf=buffer,.nbyte=c,.offset=(off_t)x->offset+k};error=pwrite(p,&w,&wrote);}
+    if(!error&&wrote!=(user_ssize_t)c)error=EIO;k+=c;
+   }
+  }
+ }
+ if(ext)kfree_data(ext,chunk);
+ if(!error){struct ftruncate_args t={.fd=fd,.length=(off_t)f->bytes};error=ftruncate(p,&t,&rv);}
+ if(!error){struct fsync_args sync={.fd=fd};error=fsync(p,&sync,&rv);}
+ struct close_args close_request={.fd=fd};int ce=sys_close(p,&close_request,&rv);if(!error)error=ce;
+ if(!error)error=x9_bbfw24_equal(temporary,f,original);
+ if(!error){struct rename_args mv={.from=scratch,.to=target};error=rename(p,&mv,&rv);}
+ if(error){struct unlink_args cleanup={.path=scratch};(void)unlink(p,&cleanup,&rv);}
+ return error;
+}
+
+static int x9_bbfw24_install(proc_t p,user_addr_t scratch,user_addr_t end)
+{
+ if(proc_getpid(p)!=1||!sweet_x9_apfs_root()||sweet_x9_arg("x9_bb",0)!=1||sweet_x9_arg("x9_bb_d93",1)!=1)return 0;
+ static const char *const dirs[]={"/usr/standalone/firmware/Baseband/" X9_BBFW24_DIR,
+  "/usr/local/standalone/firmware/Baseband/" X9_BBFW24_DIR};
+ int result=0;unsigned written=0,same=0,kept=0,originals=0;
+ for(unsigned d=0;d<sizeof(dirs)/sizeof(dirs[0]);d++){
+  int e=x9_bbfw_directory(p,scratch,end,dirs[d]);
+  if(e){printf("X9 BBFW24: directory %s errno=%d\n",dirs[d],e);if(!result)result=e;continue;}
+  for(unsigned i=0;i<sizeof(x9_bbfw24_files)/sizeof(x9_bbfw24_files[0]);i++){
+   const struct x9_bbfw24_file *f=&x9_bbfw24_files[i];char path[288];
+   int n=snprintf(path,sizeof(path),"%s/%s",dirs[d],f->name);if(n<0||(size_t)n>=sizeof(path)){result=E2BIG;continue;}
+   bool original=!x9_bbfw24_external(f);if(original&&!d)originals++;
+   e=x9_bbfw24_equal(path,f,original);
+   if(!e){same++;continue;}
+   if(e!=ENOENT&&e!=ESTALE){kept++;printf("X9 BBFW24: %s errno=%d (kept)\n",path,e);if(!result)result=e;continue;}
+   e=x9_bbfw24_write(p,scratch,end,path,f,original);
+   if(e){printf("X9 BBFW24: write %s errno=%d\n",path,e);if(!result)result=e;continue;}
+   written++;
+  }
+ }
+ printf("X9 BBFW24: Mav24 24A446 files %u x %u dirs written %u same %u kept %u original-bbcfg %u stored %u bytes errno=%d\n",
+  (unsigned)(sizeof(x9_bbfw24_files)/sizeof(x9_bbfw24_files[0])),(unsigned)(sizeof(dirs)/sizeof(dirs[0])),written,same,kept,originals,
+  X9_BBFW24_STORED_BYTES,result);
+ return result;
+}
+#endif
