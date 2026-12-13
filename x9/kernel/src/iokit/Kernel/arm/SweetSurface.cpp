@@ -7,8 +7,9 @@
  *
  *   sel 13  limits: struct out 0x18, u16 at +0x16 must be 1 (ABI version),
  *           +0 offset alignment mask, +4 bytes-per-row alignment mask
+ *           24A446 requests 0x28 with the version at +0x22.
  *   sel 0   create: scalar [parent id], struct in = serialized property
- *           dictionary (binary or XML), struct out = lock result (0xa68)
+ *           dictionary (binary or XML), struct out = lock result (0xa68 or 0xc68)
  *   sel 4   lookup by id: scalar [id], struct out = lock result
  *   sel 34  lookup by mach port: scalar [port name], struct out = lock result
  *   sel 35  create mach port: scalars [id, options], scalar out [port name]
@@ -76,6 +77,9 @@ enum {
 };
 
 #define SWEET_SURFACE_RESULT_SIZE       0xa68
+#define SWEET_SURFACE_RESULT_27         0xc68
+static_assert(0x88 + SWEET_SURFACE_MAX_PLANES * 0x98 == SWEET_SURFACE_RESULT_27,
+    "24A446 plane table size");
 #define SWEET_SURFACE_MAX_ID            4096
 #define SWEET_SURFACE_MAX_DIM           16384
 #define SWEET_SURFACE_MAX_ALLOC         (256u << 20)
@@ -1065,15 +1069,60 @@ put64(uint8_t *p, uint32_t off, uint64_t v)
 	memcpy(p + off, &v, 8);
 }
 
-/* IOSurface.framework's lock result (copied to IOSurfaceClient + 0x68). */
-static void
-sweet_surface_fill_result(SweetSurface *s, SweetSurfaceRef *ref, uint8_t *out)
+static uint64_t
+sweet_surface_output_capacity(IOExternalMethodArguments *args)
 {
-	bzero(out, SWEET_SURFACE_RESULT_SIZE);
+	return args->structureOutputDescriptor != NULL ?
+	    args->structureOutputDescriptor->getLength() : args->structureOutputSize;
+}
+
+/* 24A446 copies the reply to client+0x70. The ID remains at reply+0x18,
+ * but geometry and plane sizes are now 64-bit. Keep reserved bytes zero. */
+static void
+sweet_surface_geometry_27(SweetSurface *s, uint8_t *out)
+{
+	put64(out, 0x20, s->allocSize);
+	put64(out, 0x28, s->width);
+	put64(out, 0x30, s->height);
+	put64(out, 0x38, s->bytesPerRow);
+	put64(out, 0x40, s->offset);
+	put32(out, 0x48, s->pixelFormat);
+	put64(out, 0x50, s->allocSize);
+	put32(out, 0x58, s->planeCount);
+	memcpy(out + 0x60, &s->bytesPerElement, 2);
+	out[0x62] = s->elementWidth;
+	out[0x63] = s->elementHeight;
+	put32(out, 0x64, s->cacheMode);
+	put32(out, 0x70, s->parentID);
+	put32(out, 0x74, 1);
+	for (uint32_t i = 0; i < s->planeCount; i++) {
+		uint8_t *p = out + 0x88 + i * 0x98;
+		const struct sweet_surface_plane *pl = &s->planes[i];
+		put64(p, 0x00, pl->width);
+		put64(p, 0x08, pl->height);
+		put64(p, 0x10, pl->bytesPerRow);
+		put64(p, 0x18, pl->offset);
+		put64(p, 0x20, pl->bytesPerRow);
+		put64(p, 0x28, pl->size);
+		memcpy(p + 0x30, &pl->bytesPerElement, 2);
+		p[0x32] = pl->elementWidth;
+		p[0x33] = pl->elementHeight;
+	}
+}
+
+/* iOS 16 copies the result to IOSurfaceClient + 0x68. */
+static void
+sweet_surface_fill_result(SweetSurface *s, SweetSurfaceRef *ref, uint8_t *out, uint32_t size)
+{
+	bzero(out, size);
 	put64(out, 0x00, ref->data->getAddress() + s->wrapDelta);
 	put64(out, 0x08, ref->state->getAddress());
 	put64(out, 0x10, ref->state->getAddress() + SWEET_SURFACE_TIMESTAMPS);
 	put32(out, 0x18, s->id);
+	if (size == SWEET_SURFACE_RESULT_27) {
+		sweet_surface_geometry_27(s, out);
+		return;
+	}
 	put32(out, 0x1c, s->allocSize);
 	put32(out, 0x20, s->width);
 	put32(out, 0x24, s->height);
@@ -1138,16 +1187,18 @@ IOSurfaceRootUserClient::returnSurface(SweetSurface *s, IOExternalMethodArgument
 	if (ret != kIOReturnSuccess) {
 		return ret;
 	}
-	uint8_t *out = (uint8_t *)IOMallocZeroData(SWEET_SURFACE_RESULT_SIZE);
+	const uint32_t size = sweet_surface_output_capacity(args) == SWEET_SURFACE_RESULT_27 ?
+	    SWEET_SURFACE_RESULT_27 : SWEET_SURFACE_RESULT_SIZE;
+	uint8_t *out = (uint8_t *)IOMallocZeroData(size);
 	if (out == NULL) {
 		ret = kIOReturnNoMemory;
 	} else {
-		sweet_surface_fill_result(s, ref, out);
+		sweet_surface_fill_result(s, ref, out, size);
 		if (existing) {
 			put64(out, 0x00, ~0ULL);        /* "already yours": use the cached client */
 		}
-		ret = sweet_struct_out(args, out, SWEET_SURFACE_RESULT_SIZE);
-		IOFreeData(out, SWEET_SURFACE_RESULT_SIZE);
+		ret = sweet_struct_out(args, out, size);
+		IOFreeData(out, size);
 	}
 	if (ret != kIOReturnSuccess && !existing) {
 		/* The caller never learns the id: undo this create/lookup. */
@@ -1700,12 +1751,13 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		sweet_surf_log_once("sel", selector);
 		return kIOReturnSuccess;
 	case kSweetSurfaceLimits: {
-		uint8_t limits[0x18] = { 0 };
+		const bool ios27 = sweet_surface_output_capacity(args) == 0x28;
+		uint8_t limits[0x28] = { 0 };
 		put32(limits, 0x0, SWEET_SURFACE_ROW_ALIGN - 1);
 		put32(limits, 0x4, SWEET_SURFACE_ROW_ALIGN - 1);
-		limits[0x16] = 1;
+		limits[ios27 ? 0x22 : 0x16] = 1;
 		sweet_surf_log_once("sel", selector);
-		return sweet_struct_out(args, limits, sizeof(limits));
+		return sweet_struct_out(args, limits, ios27 ? sizeof(limits) : 0x18);
 	}
 	case kSweetSurfaceCreate:
 		return create(args);
