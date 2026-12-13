@@ -1,6 +1,17 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
-Status: **Phase 1–2 merged on the branch, host-tested only** (no Mac build, no device run yet). Branch `feat/native-metal-v2`.
+On PLJ110 with iOS 27 build 24A446, r2063 reached the lock screen using NativeV2.
+That run also exposed a fragment timeout in iconservicesagent. In both r48 and
+r49 the vertex stream finished but the fragment stream stayed on scoreboard
+slot 3. The driver retains GPU mappings when completion is uncertain.
+
+In r2064 the Objective-C encoder checks for the affected 56×56 RGBA16Float
+IOSurface pass in iconservicesagent. It checks the first four fragment
+functions and framebuffer fetch masks, first primitive and vertex count,
+load/store actions and ten draws. A match fails the command buffer before
+submission through the normal error completion path. An affected icon may
+be missing. Keep this workaround scoped until the fragment workload can
+complete on the GPU. Earlier host-only qualification below is historical.
 Selected at run time by boot token `x9_metal_native=1`; without it the legacy
 metal2vulkan/PanVK line in `../General` runs unchanged.
 

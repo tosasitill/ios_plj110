@@ -19,6 +19,7 @@
 #include "x9nm_record.h"
 #include "X9NMV2OXCore.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Implemented by the OX visible-function-table object: the buffer the table's entries live in.
@@ -402,6 +403,8 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
 @public
     uint32_t _passOffset;        // BEGIN_RENDER_PASS payload offset in the recorder (store actions patched there)
     BOOL _passValid;
+    BOOL _iconCoverageCandidate;
+    uint32_t _iconDraws;
     // Eight colour slots, then depth and stencil. Only shadowed IOSurface planes need CPU writeback.
     X9NMV2Texture *_storeShadow[10];
     X9NMV2Texture *_resolveShadow[10];
@@ -575,6 +578,13 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         e->_passValid = YES;
     }
     e->_r->flags |= X9NM_BATCH_FLAGS_NEEDS_TILER | X9NM_BATCH_FLAGS_NEEDS_FRAGMENT;
+    // r48/r49: this icon pass leaves fragment scoreboard 3 pending until
+    // timeout. Match the target and shader sequence independently of logging.
+    if (p.width == 56 && p.height == 56 && !strcmp(getprogname(), "iconservicesagent")) {
+        MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[0];
+        e->_iconCoverageCandidate = a.texture.pixelFormat == MTLPixelFormatRGBA16Float &&
+            a.texture.iosurface && a.loadAction == MTLLoadActionClear;
+    }
     uint32_t n = g_dbg_passes++;
     if (n < 40 || n == 64 || n == 128 || n == 256 || n == 512) {
         e->_dbg = (int)n;
@@ -598,6 +608,9 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         actions[8] = p->depth.store_action;
         actions[9] = p->stencil.store_action;
         _dbgStore = actions[0];
+        if (_iconCoverageCandidate && _iconDraws == 10 && actions[0] == MTLStoreActionStore) {
+            [self refuse:@"unsupported 56x56 RGBA16F icon coverage pass (fragment timeout)"];
+        }
         // The recorder's resource table tracks lifetime. USE_RESOURCE is what tells the
         // shadow tracker the GPU writes also need a copy back to the IOSurface.
         for (unsigned i = 0; i < 10; ++i) {
@@ -633,7 +646,15 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
                    smp.center, smp.quarter, smp.nonzero, smp.opaque, smp.hash);
     }];
 }
-- (void)dbgDraw:(uint32_t)prim count:(uint32_t)count {
+- (void)recordDraw:(uint32_t)prim count:(uint32_t)count {
+    if (_iconCoverageCandidate && ++_iconDraws <= 4) {
+        static NSString *const names[] = {@"path_exterior_fragment", @"accumulator_coverage_fragment_depth",
+                                          @"primitive_color_fragment", @"path_exterior_fragment"};
+        X9NMV2Shader *fs = _pipeline ? _pipeline->_fs : nil;
+        _iconCoverageCandidate = fs && [fs->_name isEqualToString:names[_iconDraws - 1]] &&
+            fs->_result.reflection.fb_fetch_mask == ((_iconDraws == 2 || _iconDraws == 3) ? 2u : 0u) &&
+            (_iconDraws != 1 || (prim == MTLPrimitiveTypeTriangleStrip && count == 64));
+    }
     if (_dbg < 0) return;
     if (!_dbgDraws) {
         _dbgPrim = prim;
@@ -807,7 +828,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     memset(&p, 0, sizeof p);
     p.primitive = (uint32_t)t; p.vertex_start = (uint32_t)s; p.vertex_count = (uint32_t)c;
     p.instance_count = (uint32_t)n; p.base_instance = (uint32_t)b;
-    [self dbgDraw:(uint32_t)t count:(uint32_t)c];
+    [self recordDraw:(uint32_t)t count:(uint32_t)c];
     [self push:X9NM_OPCODE_DRAW payload:&p bytes:sizeof p];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)c instanceCount:(NSUInteger)n {
@@ -826,7 +847,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.index_buffer = [self use:ib access:X9NM_ACCESS_READ];
     p.index_offset = o; p.index_count = (uint32_t)c; p.instance_count = (uint32_t)n;
     p.base_vertex = (int32_t)bv; p.base_instance = (uint32_t)bi;
-    [self dbgDraw:(uint32_t)t count:(uint32_t)c];
+    [self recordDraw:(uint32_t)t count:(uint32_t)c];
     [self push:X9NM_OPCODE_DRAW_INDEXED payload:&p bytes:sizeof p];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)c indexType:(MTLIndexType)it indexBuffer:(id<MTLBuffer>)ib

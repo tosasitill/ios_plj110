@@ -536,8 +536,14 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
 		return;
 	}
 	if (!was && down) {
-		fEdge[finger] = x < SWEET_TOUCH_EDGE_PX || x > fPanelW-1 - SWEET_TOUCH_EDGE_PX ||
-		    y < SWEET_TOUCH_EDGE_PX || y > fPanelH-1 - SWEET_TOUCH_EDGE_PX;
+		// The centered canvas has its own edges. Include the borders that
+		// clamp onto them, and latch the classification until finger-up.
+		const int left = point ? X9_FILL_CENTER_X : 0;
+		const int top = point ? X9_FILL_CENTER_Y : 0;
+		const int right = point ? left + X9_CANVAS_W : fPanelW;
+		const int bottom = point ? top + X9_CANVAS_H : fPanelH;
+		fEdge[finger] = x < left + SWEET_TOUCH_EDGE_PX || x >= right - SWEET_TOUCH_EDGE_PX ||
+		    y < top + SWEET_TOUCH_EDGE_PX || y >= bottom - SWEET_TOUCH_EDGE_PX;
 	}
 
 	collection = IOHIDEvent::digitizerEvent(now, 0, kIOHIDDigitizerTransducerTypeHand, false, 0, 0, 0);

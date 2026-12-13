@@ -220,6 +220,7 @@ static uint16_t tcm_crc16(const uint8_t *data,unsigned length)
 }
 /* OPPO detect starts with CRC+RC+extra EOM enabled, then tests the
  * startup trailer for the no-extension 5A/5A/5A pattern. */
+enum { TOUCH_CONTINUATION_GAP = -2 };
 static int message(uint8_t *code,uint8_t *body,unsigned *size)
 {
  uint8_t h[4],part[519],tail[5]={0};
@@ -239,7 +240,8 @@ static int message(uint8_t *code,uint8_t *body,unsigned *size)
  unsigned remaining=len+extra;
  if(transfer(NULL,part,remaining+2))return -1;
  if(part[0]!=0xa5||part[1]!=3){
-  printf("X9 TOUCH: continued header=%02x %02x payload=%u tail=%u\n",part[0],part[1],len,extra);return -1;
+  printf("X9 TOUCH: continued header=%02x %02x payload=%u tail=%u\n",part[0],part[1],len,extra);
+  return *code==0x11&&part[0]==0xff&&part[1]==0xff ? TOUCH_CONTINUATION_GAP : -1;
  }
  memcpy(body,part+2,len);memcpy(tail,part+2+len,extra);
  if(tail[0]!=0x5a){printf("X9 TOUCH: invalid EOM=%02x code=%02x len=%u\n",tail[0],*code,len);return -1;}
@@ -387,19 +389,26 @@ static void touch_run(void)
  printf("X9 TOUCH: LBP reporting enabled; waiting for actual contacts\n");
  touch_probe_on=sweet_x9_arg("x9_touch_probe",1)==1;
  unsigned reports=0,stream_errors=0;uint64_t heartbeat=0;clock_interval_to_deadline(10,NSEC_PER_SEC,&heartbeat);
+ uint64_t gap_deadline=0;
  for(;;){
   unsigned irq_before=1;
   if(touch_probe_on){irq_before=touch_irq_level();probe_polls++;if(!irq_before)probe_irq_assert++;}
-  if(message(&code,response,&n)){
+  int result=message(&code,response,&n);
+  if(gap_deadline&&mach_absolute_time()>=gap_deadline){
+   release_all();gap_deadline=0;
+   printf("X9 TOUCH: continuation gap expired; contacts released\n");
+  }
+  if(result){
    if(touch_probe_on){probe_err++;if(!irq_before)probe_assert_err++;}
-   /* A failed continued read invalidates the whole frame. Release contacts
-    * and retry from a fresh TCM header, never reuse a partial payload.
-    * Only a fully validated touch report replenishes the retry budget;
-    * idle replies alone must not hide a persistently broken stream. */
-   release_all();
+   /* Drop the whole frame. Only a single FF FF continuation on an
+    * active, expected-size report can keep the previous slots alive.
+    * No HID event is generated until a fresh report or timeout. */
+   const int hold=result==TOUCH_CONTINUATION_GAP&&n==objects*5&&downmask&&!stream_errors;
+   if(hold)clock_interval_to_deadline(24,NSEC_PER_MSEC,&gap_deadline);
+   else{release_all();gap_deadline=0;}
    if(++stream_errors>3){printf("X9 TOUCH: stream failed; recovery budget exhausted; stopped\n");return;}
-   printf("X9 TOUCH: stream failed; contacts released; retry=%u/3\n",stream_errors);
-   uint64_t retry_deadline;clock_interval_to_deadline(20,NSEC_PER_MSEC,&retry_deadline);
+   printf("X9 TOUCH: stream failed; contacts %s; retry=%u/3\n",hold?"held":"released",stream_errors);
+   uint64_t retry_deadline;clock_interval_to_deadline(hold?4:20,NSEC_PER_MSEC,&retry_deadline);
    (void)assert_wait_deadline(&downmask,THREAD_UNINT,retry_deadline);thread_block(THREAD_CONTINUE_NULL);
    continue;
   }
@@ -410,6 +419,7 @@ static void touch_run(void)
   }
   if(code==0x11){
    if(n!=objects*5){release_all();printf("X9 TOUCH: invalid touch payload len=%u expected=%u\n",n,objects*5);return;}
+   gap_deadline=0;
    if(stream_errors){printf("X9 TOUCH: validated touch stream resumed after %u errors\n",stream_errors);stream_errors=0;}
    unsigned mask=0;
    for(unsigned i=0;i<objects;i++){
