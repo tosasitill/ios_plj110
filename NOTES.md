@@ -4,6 +4,10 @@
 
 ## 1. 当前状态
 
+- c8c4970a，r62 首版 `bash x9/out/metal27-r62/build.sh` exit 1，启动参数超过 607 字节，未刷。用户追加音频、禁用 UI。r62a 以 0052→0051→0053 和 boot-ios27.json 明确 x9_ui=0，删除 5 个与 pe_serial.c 相同的默认值，参数 592 字节。保留 2072，不写 mailbox。
+- 沿用 r59 环境，`d=x9/out/metal27-r62a`，`python3 -I x9/audio/build-microphone.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --out "$d/mic"`、`python3 -I x9/audio/build.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --embed --out "$d/speaker"`、`python3 -I x9/build/prepare-local.py --check --ios27`、`bash "$d/build.sh"` 均 exit 0。X9Microphone 69,744 B，X9Audio 87,552 B，ios27-x9-fileset-sweet-r62a-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
+- r61 pass37/39 192×192 fmt=115 IOSurface 提交完成，x9nmv2_dbg_read 不支持 RGBA16Float，via=format ok=0 没有读到像素。两次 no-copy 长度 10,752 B，buffer_import 已按页向上取整，优先核实传入指针对齐和调用方回退。
+
 - 7babef25，`python3 -u x9/out/metal27-r61/device.py restore`、`python3 -u x9/out/metal27-r61/cycle.py` exit 0。指定 ~/boot.img 恢复，PLJ110 _b completed=1，APFS/extent 预检、mailbox 分段回读、logger、boot_b、USB helper 和独立核验唯一 bootloader fastboot no/b/64 MiB 均通过。.local/x9/logs/ios27-r61-usb.txt 1,909,604 B。加载 r2072，PID202 的 custom_fn 对应 clampToEdges_v1、glassHighlight_v1，未见该进程链接或提交失败，用户确认图标仍缺。
 
 - 5aa51caa + d67bfa16，MTLFunctionDescriptor.specializedName 保留为链接符号，入口仍用 metallib 原名。按 r60 plugins.log 的 clang++ 命令交叉编译 X9NMV2Library.mm / X9NMV2Compiler.mm，输出改至 x9/out/metal27-r60/alias，exit 0。沿用 r59 环境，`python3 -I x9/build/prepare-local.py --check --ios27`、`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2072 --plugin-arch arm64e --name nmv2-plugins-r2072-arm64e-r1`、`bash x9/out/metal27-r61/build.sh` 均 exit 0。插件 14,725,120 B，ios27-x9-fileset-sweet-r61-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
