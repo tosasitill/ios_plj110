@@ -162,10 +162,9 @@ pub fn sampler_fields(d: &SamplerDesc) -> Result<Sampler, PlanError> {
     };
     let minify_nearest = nearest(d.min_filter, "sampler min filter")?;
     let magnify_nearest = nearest(d.mag_filter, "sampler mag filter")?;
-    // lodAverage (iOS) asks for one LOD per quad. Mali v14 has no such field; the
-    // per-pixel LOD it computes instead differs only across a quad's derivative
-    // spread. Refusing made RenderBox abort iconservicesagent (r53/r54), so accept it.
-    let _ = d.lod_average;
+    if d.lod_average {
+        return Err(PlanError::Unsupported("sampler lodAverage"));
+    }
     if !(1..=16).contains(&d.max_anisotropy) {
         return Err(PlanError::InvalidArgument("sampler maxAnisotropy"));
     }
@@ -790,8 +789,7 @@ mod tests {
     fn sampler_unsupported_and_invalid_inputs_are_refused() {
         let mut d = samp(mtl::FILTER_LINEAR, mtl::FILTER_LINEAR, mtl::MIP_LINEAR, mtl::ADDRESS_REPEAT, mtl::ADDRESS_REPEAT, mtl::ADDRESS_REPEAT);
         d.lod_average = true;
-        assert_eq!(sampler(&d).unwrap(), { let mut e = d.clone(); e.lod_average = false; sampler(&e).unwrap() },
-                   "lodAverage is accepted and encodes like per-pixel LOD");
+        assert_eq!(kind(&sampler(&d)), "unsupported", "lodAverage has no Mali v14 field");
         d.lod_average = false;
         d.max_anisotropy = 0;
         assert_eq!(kind(&sampler(&d)), "invalid");

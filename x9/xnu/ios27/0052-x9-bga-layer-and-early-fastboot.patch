@@ -1,8 +1,54 @@
 --- a/bsd/dev/sweet_x9_keys.c
 +++ b/bsd/dev/sweet_x9_keys.c
-@@ -124,6 +124,12 @@
+@@ -101,13 +101,39 @@
+  }
+ }
+ 
++struct sync_args;
++extern int sync(struct proc *p, struct sync_args *uap, int32_t *retval);
++
++/* r55: on 24A446 the orderly reboot_kernel() path never reached
++ * PE_halt_restart (log ends at the root remount, errno 22) and LK booted
++ * normally twice, although 1c010024 read back 60002003. A parking request
++ * only needs the data volume flushed, so sync, then reset directly the way
++ * Android does (reboot-mode register, then PSCI SYSTEM_RESET). */
+ static void reboot_request_worker(__unused void *arg, __unused wait_result_t result)
+ {
+- /* Let the USB status stage finish before normal shutdown tears down EP0. */
++ /* Let the USB status stage finish before anything else. */
+  delay(100);
+- int error=reboot_kernel(RB_AUTOBOOT,NULL);
++ printf("X9 BOOTLOADER: direct path: sync\n");
++ (void)sync(NULL, NULL, NULL);
++ delay(300 * 1000);
++ (void)sync(NULL, NULL, NULL);
++ uint32_t before = reboot_mode_read();
++ uint32_t wanted = reboot_mode_value(before);
++ reboot_mode_write(wanted);
++ printf("X9 BOOTLOADER: direct path: 1c010024 %08x -> %08x (read %08x); PSCI SYSTEM_RESET in 1.5 s\n",
++     before, wanted, reboot_mode_read());
++ /* Give the USB log worker time to drain this line. */
++ delay(1500 * 1000);
++ __asm__ volatile("dsb sy" ::: "memory");
++ {
++  register uint64_t x0 __asm__("x0") = 0x84000009u;
++  __asm__ volatile("smc #0" : "+r"(x0) ::
++      "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
++      "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
++ }
++ printf("X9 BOOTLOADER: PSCI SYSTEM_RESET returned; watchdog fallback\n");
++ reboot_watchdog_reset();
+  __atomic_store_n(&reboot_bootloader_armed,0,__ATOMIC_RELEASE);
+- printf("X9 BOOTLOADER: shutdown request returned %d\n",error);
+  (void)thread_terminate(current_thread());
+ }
+ 
+@@ -122,8 +148,14 @@
+  }
+  {
    uint32_t now=reboot_mode_read();
-   printf("X9 BOOTLOADER: armed; 1c010024=%08x (mode=%u flag11=%u stage=%u) will write %08x; syncing and shutting down\n",
+-  printf("X9 BOOTLOADER: armed; 1c010024=%08x (mode=%u flag11=%u stage=%u) will write %08x; syncing and shutting down\n",
++  printf("X9 BOOTLOADER: armed; 1c010024=%08x (mode=%u flag11=%u stage=%u) will write %08x; sync + direct reset\n",
        now, now & 0xfu, (now >> 11) & 1u, now >> 29, reboot_mode_value(now));
 +  /* r54: on 24A446 the orderly shutdown reset without reaching the
 +   * PE_halt_restart hook and LK booted normally. Write the mode now so any
