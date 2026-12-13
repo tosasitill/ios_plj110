@@ -68,6 +68,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--developer-dir', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64',
+                    help='arm64e is the iOS 27 build (system processes are arm64e; dyld gives them no arm64 bundle)')
     a = ap.parse_args()
     dev = a.developer_dir
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
@@ -80,7 +82,7 @@ def main():
     # Flat iOS CFBundle, matching the UniXNU/HakiOS on-device HAL layout.
     shutil.copyfile(HERE / 'microphone.plist', bundle / 'Info.plist')
     shutil.copyfile(HERE / 'LICENSE.hakios', bundle / 'LICENSE.hakios')
-    flags = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
+    flags = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(sdk),
              '-Os', '-Wall', '-Wextra', '-Werror']
     binary = bundle / 'X9Microphone'
     # Like UniXNU-sheng's HAL builder: use Apple SDK declarations rather than

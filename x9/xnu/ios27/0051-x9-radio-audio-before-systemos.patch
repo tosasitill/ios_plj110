@@ -1,0 +1,123 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index 25253b0..eee99f5 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10713,6 +10713,106 @@ sweet_x9_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
+ }
+ #endif
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/*
++ * 0051: telephony/audio/UI payload installs before the read-only SystemOS union.
++ *
++ * On 24A446 the SystemOS union (MNT_RDONLY|MNT_UNION over the writable APFS
++ * root) is mounted first, so every later x9_*_install() that writes through "/"
++ * lands in the read-only upper layer and fails with EROFS (r51: CBN, MIC/HAPTIC/
++ * SPEAKER HAL, UI, BBFW all errno=30). Same remedy as 0044 for Metal: write the
++ * signed payloads into the writable lower root first, mount the union, then
++ * re-verify the merged view. /private/var lives on that root (0045), so the
++ * UI bridge and the logging/baseband paths are reachable here as well.
++ *
++ * The existing installers are reused unchanged. Their results are cached and
++ * the later call sites (not edited) are redirected by the macros below, so
++ * each installer runs exactly once, before the union. Torch/motion/camera/HEVC
++ * are deliberately not moved: their bridges are arm64 injections into
++ * mediaserverd/backboardd and are not rebuilt for arm64e.
++ * x9_preunion=0 restores the old order.
++ */
++enum { X9_PRE_CBN, X9_PRE_MIC, X9_PRE_HAPTIC, X9_PRE_SPEAKER, X9_PRE_UI, X9_PRE_BBFW, X9_PRE_COUNT };
++static bool x9_pre_tried[X9_PRE_COUNT];
++static int x9_pre_error[X9_PRE_COUNT];
++
++static void
++x9_radio_audio_preinstall(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	static const char *const name[X9_PRE_COUNT] = {
++		"CBN", "MIC HAL", "HAPTIC HAL", "SPEAKER HAL", "UI bridge", "BBFW"
++	};
++	if (!sweet_x9_apfs_root() || !sweet_early_is_x9() || proc_getpid(p) != 1 ||
++	    sweet_x9_arg("x9_preunion", 1) != 1) {
++		return;
++	}
++	for (unsigned i = 0; i < X9_PRE_COUNT; i++) {
++		int e = 0;
++		switch (i) {
++		case X9_PRE_CBN:
++			e = x9_cbn_install(p, scratch, end);
++			break;
++		case X9_PRE_MIC:
++			e = x9_microphone_install(p, scratch, end);
++			break;
++		case X9_PRE_HAPTIC:
++			e = x9_haptic_install(p, scratch, end);
++			break;
++		case X9_PRE_SPEAKER:
++			e = x9_speaker_install(p, scratch, end);
++			break;
++		case X9_PRE_UI:
++#ifdef X9_UI_BRIDGE_ARM64E
++			e = x9_ui_install(p, scratch, end);
++#else
++			/* An arm64 dylib injected into an arm64e SpringBoard aborts dyld. */
++			e = sweet_x9_arg("x9_ui", 0) == 1 ? EBADARCH : 0;
++#endif
++			break;
++		case X9_PRE_BBFW:
++			e = sweet_x9_prepare_baseband_firmware(p, scratch, end);
++			break;
++		}
++		x9_pre_tried[i] = true;
++		x9_pre_error[i] = e;
++		printf("X9 RADIO PRE: %s before SystemOS union errno=%d (0 also when disabled by boot-arg)\n", name[i], e);
++	}
++}
++
++/* The union is the authoritative view CoreAudio/launchd will see. */
++static void
++x9_radio_audio_union_verify(void)
++{
++	int e;
++	if (x9_pre_tried[X9_PRE_MIC] && !x9_pre_error[X9_PRE_MIC] && x9_microphone_hal_mounted) {
++		e = x9_microphone_bundle_equal(X9_MIC_HAL_POINT);
++		printf("X9 RADIO PRE: MIC HAL union view errno=%d\n", e);
++	}
++	if (x9_pre_tried[X9_PRE_HAPTIC] && !x9_pre_error[X9_PRE_HAPTIC] && x9_haptic_hal_mounted) {
++		e = x9_haptic_bundle_equal(X9_HAPTIC_HAL_POINT);
++		printf("X9 RADIO PRE: HAPTIC HAL union view errno=%d\n", e);
++	}
++	if (x9_pre_tried[X9_PRE_SPEAKER] && !x9_pre_error[X9_PRE_SPEAKER] && x9_speaker_hal_attempted) {
++		e = x9_speaker_bundle_equal(X9_SPEAKER_HAL_POINT);
++		printf("X9 RADIO PRE: SPEAKER HAL union view errno=%d\n", e);
++	}
++	if (x9_pre_tried[X9_PRE_UI] && !x9_pre_error[X9_PRE_UI] && x9_ui_bridge_installed) {
++		e = x9_bbfw_equal(X9_UI_BRIDGE_PATH, x9_ui_bridge_sha, sizeof(x9_ui_bridge_data));
++		printf("X9 RADIO PRE: UI bridge union view errno=%d\n", e);
++	}
++}
++
++/* Later call sites stay as they are; inside each expansion the name is the
++ * real function (macros are not re-expanded recursively). */
++#define x9_cbn_install(p, s, e) (x9_pre_tried[X9_PRE_CBN] ? x9_pre_error[X9_PRE_CBN] : x9_cbn_install(p, s, e))
++#define x9_microphone_install(p, s, e) (x9_pre_tried[X9_PRE_MIC] ? x9_pre_error[X9_PRE_MIC] : x9_microphone_install(p, s, e))
++#define x9_haptic_install(p, s, e) (x9_pre_tried[X9_PRE_HAPTIC] ? x9_pre_error[X9_PRE_HAPTIC] : x9_haptic_install(p, s, e))
++#define x9_speaker_install(p, s, e) (x9_pre_tried[X9_PRE_SPEAKER] ? x9_pre_error[X9_PRE_SPEAKER] : x9_speaker_install(p, s, e))
++#define x9_ui_install(p, s, e) (x9_pre_tried[X9_PRE_UI] ? x9_pre_error[X9_PRE_UI] : x9_ui_install(p, s, e))
++#define sweet_x9_prepare_baseband_firmware(p, s, e) \
++	(x9_pre_tried[X9_PRE_BBFW] ? x9_pre_error[X9_PRE_BBFW] : sweet_x9_prepare_baseband_firmware(p, s, e))
++#endif
++
+ /*
+  * load_init_program_at_path
+  *
+@@ -10832,9 +10932,11 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
+ 		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 		printf("X9 Setup: 24A446 preferences before SystemOS errno=%d\n", seed_error);
+ 	 }
++	 x9_radio_audio_preinstall(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
++	 x9_radio_audio_union_verify();
+ 	 extern void x9_audio_handoff_report(void);
+ 	 x9_audio_handoff_report();
+ 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

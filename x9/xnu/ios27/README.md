@@ -169,3 +169,8 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcom
 D93 1206x2622 canvas, so the whole 1256x2760 panel is used. `x9_fill_layout=1`
 (boot) or `debug.x9_fill_layout=1` (runtime) restores the bordered centre copy.
 HID already uses the matching stretch inverse map. Not yet hardware-verified.
+
+
+### 0051 电话/音频载荷在 SystemOS 联合之前安装
+
+在 0049 之后追加 `0051-x9-radio-audio-before-systemos.patch`。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27-radio-audio-port-20261213.md](../../../docs/ios27-radio-audio-port-20261213.md)。

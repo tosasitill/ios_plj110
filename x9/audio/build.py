@@ -71,6 +71,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--developer-dir', type=Path)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64',
+                    help='arm64e is the iOS 27 build (system processes are arm64e; dyld gives them no arm64 bundle)')
     ap.add_argument('--embed', action='store_true', help='emit complete signed resources for a final kernel build; no installation')
     a = ap.parse_args()
     dev = a.developer_dir or Path(json.loads((HERE.parent / 'build/local.json').read_text())['developer_dir'])
@@ -81,7 +83,7 @@ def main():
     if bundle.exists() or (a.out / 'audioctl').exists():
         ap.error('output bundle/tool already exists; use a new output directory')
     bundle.mkdir(parents=True)
-    common = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(ios),
+    common = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(ios),
               '-O2', '-Wall', '-Wextra', '-Werror', '-framework', 'CoreFoundation', '-framework', 'IOKit']
     with tempfile.TemporaryDirectory() as tmp:
         headers = Path(tmp) / 'CoreAudio'
