@@ -1,6 +1,8 @@
 # OPPO Find X9（PLJ110 / MT6993）实现说明
 
-X9 在 **OPPO Find X9（PLJ110 / OP5E17L1，MT6993，12 GiB，面板 1256×2760）** 上由 MediaTek LK 直接启动自编译 XNU 8796.141.3，运行未修改的 iOS 16.7.16（20H392，iPhone X / D22）用户态。
+当前 iOS 27（24A446，D93）路线使用 arm64e fileset、32 GiB APFS 根盘和 NativeV2 Metal。r58 已启动 SpringBoard，iconservicesagent 的 13-pass 提交可完成，但用户仍观察到桌面图标缺失。详见 [当前状态](../README.md) 和 [iOS 27 构建入口](xnu/ios27/README.md)。
+
+以下启动链记录 iOS 16.7.16（20H392，D22）的历史配置。
 
 实时交接见 [`../NOTES.md`](../NOTES.md)，完整构建与 mailbox 规则见 [`BUILD.md`](BUILD.md)。旧 bring-up 流水账见 `git show 2406f8d:x9/README.md`。
 
@@ -18,15 +20,14 @@ MediaTek LK
 - 设备不支持临时 `fastboot boot`。只有用户明确授权后才写 `boot_b` 并重启；不得改 GPT 或其它分区。
 - 插件 staging、iOS root 写入、设备重启是独立操作，构建工具不会自动执行。
 - 构建成功、host 回归通过、设备启动和功能验收必须分别记录。
-- 当前 `main` 没有因本轮文档整理产生新的设备结果。
 
-## 状态（2026-11-26）
+## iOS 16 历史状态（2026-11-26）
 
 | 区域 | 已实现 / 已观察 | 未完成或未验证 |
 | --- | --- | --- |
 | 启动 / UFS | LK 接受 v4 镜像；32 GiB HFSX `ufsroot0` 可读写，历史日志有挂载和持续 I/O | 当前 `main` 联合候选未在本轮上机 |
 | iOS 用户态 | 原版 launchd/daemons、keybagd/usermanagerd、桌面/设置/控制中心 | 不是完整可用系统；多项安全与数据保护功能关闭 |
-| 显示 / GPU | AppleCLCD、Metal/PanVK、CSF 持久会话；当前插件 revision **280** | 当前帧率未测；无硬件 vsync；90/120 Hz 的 IOFB mode、DSI/PHY 与 app 节拍未闭环 |
+| 显示 / GPU | AppleCLCD、Metal/PanVK、CSF 持久会话；当时插件 revision **280** | 当前帧率未测；无硬件 vsync；90/120 Hz 的 IOFB mode、DSI/PHY 与 app 节拍未闭环 |
 | 输入 | S3910 触摸、PMIC 按键、电池、RTC | 点击亮屏与抬腕唤醒未实现 |
 | 光线 / 距离 | SCP LIST/ENABLE/DATA、HID；默认 `x9_als=3 x9_prox=3`；历史 lux 与 `near=1` | `near=0`、oneshot 物理极性、自动亮度、遮挡熄屏 |
 | Wi-Fi | MT6653 扫描、Open 网关联/DHCP/DNS | WPA2 与完整网络场景不据此标为验收 |
@@ -38,13 +39,11 @@ MediaTek LK
 | 存储用户态 | UFS/HFS 根盘 | `IOMedia`/`IOBlockStorageDevice`、APFS Data volume、Settings/Files 完整链 |
 | 调度 / 睡眠 | 分档 GPU governor、retention idle、modem 调试路径 | 整机 suspend、灭屏降温因果；现存日志不能复证 dark 57°C |
 
-## 当前配置与产物
+## 配置与产物
 
-- 完整设备参数：[`build/boot-device.json`](build/boot-device.json)。基础参数 [`build/boot.json`](build/boot.json) 不应用于完整设备候选。
-- 当前蓝牙默认只有 `x9_bt=1`；完整初始化候选显式追加 `x9_bt_init=1 x9_bt_fc=1`。
-- 插件 allowlist：[`kernel/generated/x9_render_external_manifest.h`](kernel/generated/x9_render_external_manifest.h)，当前 **280**。
-- overlay 完整构建当前为 **104/104 对象（3 prebuilt）**；准确数量以当次 build.log 为准，不沿用历史 57/103。
-- 最近 host 构建候选与未上机边界见 `../NOTES.md`“当前候选”。
+- iOS 27 r58 使用 [boot-ios27.json](build/boot-ios27.json)，匹配 [插件 allowlist](kernel/generated/x9_render_external_manifest.h) 中的 revision 2069。
+- iOS 16 完整设备配置见 [boot-device.json](build/boot-device.json)。[boot.json](build/boot.json) 仅提供基础参数。
+- 构建命令、候选路径与验证范围见 [交接记录](../NOTES.md)。
 
 ## 目录
 

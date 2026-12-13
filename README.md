@@ -1,25 +1,34 @@
 # ios-x9
 
-**在 OPPO Find X9（PLJ110 / MT6993）上直接运行 Apple iOS 16.7.16。**
+**在 OPPO Find X9（PLJ110 / MT6993）上通过 MediaTek LK 直接启动 iOS。**
 
-仓库名沿用 `ios-sweet`，当前工作对象是 X9：自编译 XNU xnu-8796.141.3 加 SWEET/X9 补丁，由 MediaTek LK 直接引导，运行**未修改的 iPhone X / D22 iOS 16.7.16（20H392）用户态**。launchd、系统 daemon、backboardd 与 SpringBoard 可启动到桌面；GPU 走 Apple Metal → metal2vulkan → PanVK → XNU Mali 后端。
+当前实测版本为 iOS 27（24A446，D93）r58。它使用 SWEET XNU、16 KiB 页、32 GiB APFS 根盘和 Mali G1 的 NativeV2 Metal 驱动。仓库也保留了 iOS 16.7.16（20H392，D22）的 HFSX 路线。
 
-> 实验性 bring-up，不是可用的手机系统。多项功能仍是桩或仅完成部分链路，Apple 安全模型被显著放宽。不要存放个人数据。
-> 设备写入、mailbox staging、重启和 root 修改均须设备拥有者明确授权；工具不会自行决定执行这些操作。
+> 实验系统。部分安全机制已放宽，请勿存放个人数据。设备写入和重启需要明确授权。
 
-当前交接、候选与验收边界见 [`NOTES.md`](NOTES.md)。旧 Redmi Note 10 Pro / SM7150 文档保留在 [`docs/sweet/`](docs/sweet/)。
+## iOS 27 实测进度（2026-12-13）
 
-## 当前状态（2026-11-26）
+| 项目 | 结果 |
+| --- | --- |
+| 启动与显示 | r58 已启动 SpringBoard，1206×2622 画布映射到 1256×2760 面板。 |
+| 图标渲染 | **桌面图标仍未显示**。r58 修复了片元着色器写深度时的深度源选择，原先挂死的 13 个 pass 全部完成。末帧可读回非零像素，仍需追踪图标交付和桌面显示。 |
+| Metal | 设备已安装并加载 X9GeneralMetal2069。部分自定义着色器仍报告缺少链接函数。 |
+| USB | 已通过 USB 请求返回 bootloader fastboot，并独立核对槽位 b。 |
+| 蓝牙、蜂窝和音频 | [0050 蓝牙](docs/ios27-bt-port.md) 和 [0051 蜂窝、音频及 UI](docs/ios27-radio-audio-port-20261213.md) 已合入源码，未包含在 r58 镜像中，尚未实机验收。 |
 
-表中“已观察”只代表对应历史设备日志，不代表当前 `main` 候选已经再次上机。
+构建从 [iOS 27 内核与 KEXT](x9/xnu/ios27/README.md) 和 [当前交接](NOTES.md) 开始。r58 使用 [boot-ios27.json](x9/build/boot-ios27.json)，插件通过独立的 mailbox 安装。旧 Redmi Note 10 Pro 文档见 [sweet 档案](docs/sweet/)。
 
-| 区域 | 当前事实与边界 |
+## iOS 16.7.16 历史状态（2026-11-26）
+
+下表和随后的启动、构建步骤记录 20H392 路线。外设结果不能直接套用到 24A446。
+
+| 区域 | 当时的事实与边界 |
 | --- | --- |
 | 启动 | LK → Android boot.img v4 → X9 shim → SWEETXNU。设备不支持临时 `fastboot boot`；经明确授权只写 `boot_b`，不改 GPT、bootloader、recovery、modem、persist 或备份。 |
 | CPU / 内存 | 8 核，16 KiB 页，12 GiB RAM。 |
 | 根盘 | `userdata` 内 pinned/immutable extent 上的 **32 GiB HFSX**（16 GiB base + 16 GiB extension）；原生 `ufsroot0` 可读写并已观察 HFS 挂载与持续 I/O。 |
 | iOS 用户态 | 原版 launchd/daemons、keybagd/usermanagerd 初始化、桌面、设置与控制中心已有历史运行证据。 |
-| 显示 / GPU | 物理面板 1256×2760、stride 5120、fb `0xfc910000`；ADT canvas 1242×2760（414×920 pt @3×）。Metal/PanVK 插件 allowlist 当前为 **revision 280**。桌面可渲染，但当前帧率、硬件 vsync 与 90/120 Hz 用户态节拍未验收。 |
+| 显示 / GPU | 物理面板 1256×2760、stride 5120、fb `0xfc910000`；ADT canvas 1242×2760（414×920 pt @3×）。Metal/PanVK 插件 allowlist 当时为 **revision 280**。桌面可渲染，但当前帧率、硬件 vsync 与 90/120 Hz 用户态节拍未验收。 |
 | 输入 / 基础硬件 | S3910 触摸、电源/音量键、电池、RTC 等已有实现；不作为全场景回归结论。 |
 | Wi-Fi | MT6653 固件、扫描、Open 网关联/DHCP/DNS 有历史证据；WPA2 路径不能据此标为完整验收。 |
 | 蜂窝 | Mav17 Apple 兼容路径已进入 SIM/注册/RAT 阶段；VOICE09、受约束的 VOICE20、CallList46 已在源码中发布，但 stock typed `ims::Call`/FSM/delegate 与双向音频未接通。 |
@@ -32,7 +41,7 @@
 | 存储用户态 | UFS/HFS 根盘可用；缺 `IOBlockStorageDevice`/`IOMedia` 与 APFS Data-volume 链，Settings/Files 不能视为已修复。 |
 | 灭屏 / 唤醒 | GPU retention 与 modem 调试轮询会增加活动；没有整机 suspend 或降温验收。点击亮屏、抬腕唤醒仅有 Android/源码线索，没有 iOS 工作链。 |
 
-## 启动链
+## iOS 16 启动链
 
 ```text
 MediaTek LK
@@ -43,7 +52,7 @@ MediaTek LK
   -> backboardd / SpringBoard -> Metal/PanVK 显示
 ```
 
-## 构建与插件
+## iOS 16 构建与插件
 
 私有输入布局见 [`x9/EXTERNAL-DEPENDENCIES.md`](x9/EXTERNAL-DEPENDENCIES.md) 和 [`x9/BUILD.md`](x9/BUILD.md)。
 
@@ -78,4 +87,4 @@ python3 -I x9/build/build.py all \
 
 ## 许可与来源
 
-见 [`LICENSE`](LICENSE)。Apple 二进制、IPSW 内容、设备转储、序列号和设备日志不在仓库中。参考来源包括 UniXNU、hackios-xnu-kernel、dali、OPPO MT6993 源码及本地 Apple 20H392 静态分析；采用其设计时不把来源项目的运行结果当成本机结果。
+见 [`LICENSE`](LICENSE)。请勿提交 Apple 二进制、IPSW 内容、设备转储、序列号或设备日志。参考来源包括 UniXNU、hackios-xnu-kernel、dali、OPPO MT6993 源码及本地 Apple 20H392 静态分析；采用其设计时不把来源项目的运行结果当成本机结果。
