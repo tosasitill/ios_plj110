@@ -1,8 +1,12 @@
 # ios-sweet / X9 当前交接（2026-12-13）
 
-当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r61 + NativeV2 r2072。手机停在 bootloader fastboot 槽 b。
+当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，最近实测 r62a + NativeV2 r2072。手机停在唯一 bootloader fastboot 槽 b，boot_b 已恢复为指定 Android 镜像，直接 reboot 将进入 Android。
 
 ## 1. 当前状态
+
+- r62a，376dbad8，`d=x9/out/metal27-r62a`，`python3 -u "$d/device.py" restore`、`python3 -u "$d/cycle.py"` exit 0，Android PLJ110 _b completed=1，私有清单预检、logger、仅 boot_b、USB helper 和独立 fastboot 核验通过，未写 mailbox。.local/x9/logs/ios27-r62a-usb.txt 1,964,433 B。0.940s 时区检查成功，用户确认北京时间正常。Mav17 11 文件双路径 same=22，新写 0，联合后通过。CBN file 1、MIC、SPEAKER errno=17，未发布别名。麦克风内核捕获 48064 帧、drop 0，未见 X9 AUDIO UC open，系统录放音未验。54.311s 四条 CELL ROUTE 均 bound 0，只有两次 UIM SlotStatus，ABP 协议查询 0，PCIControl methods 0，未见 WDS Start。下一步查 24A446 ABM 发现和通道打开条件。保留原厂数据，勿把 IMS 上下文当上网路由。
+- 经单独授权只读核查。上述 d 下依次执行 `python3 -u "$d/device.py" restore`、`python3 -u "$d/device.py" preflight`、`python3 -u "$d/device.py" android`、`python3 -u "$d/check-files/read.py"`、`python3 -u "$d/device.py" enter`，均 exit 0。指定 ~/boot.img 恢复后只读 APFS，未写 iOS，唯一 fastboot no/b/64 MiB。paths.log 1620 B，CBN 已含 D93_D94_D47_D48 覆盖文件，未核实压缩内容。两个 HAL 的 Info.plist、签名资源及许可摘要前缀一致，可执行文件不同，无临时文件。
+- 当前 0053 直接接在 0052 后，不再叠加 0051。跳过 APFS 上旧 CBN/BBFW/音频/触觉/UI 安装和 20H392 蜂窝缓存修改。r61 源码副本 `d=x9/out/ios27-no-legacy; python3 "$d/gen.py"; patch -p1 -F0 --batch -d "$d" < x9/xnu/ios27/0053*; python3 "$d/compile.py"` exit 0，arm64e kern_exec.o 3,224,832 B。此版没有完整构建或上机。未 push，无 CI。
 
 - c8c4970a，r62 首版 `bash x9/out/metal27-r62/build.sh` exit 1，启动参数超过 607 字节，未刷。用户追加音频、禁用 UI。r62a 以 0052→0051→0053 和 boot-ios27.json 明确 x9_ui=0，删除 5 个与 pe_serial.c 相同的默认值，参数 592 字节。保留 2072，不写 mailbox。
 - 沿用 r59 环境，`d=x9/out/metal27-r62a`，`python3 -I x9/audio/build-microphone.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --out "$d/mic"`、`python3 -I x9/audio/build.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --embed --out "$d/speaker"`、`python3 -I x9/build/prepare-local.py --check --ios27`、`bash "$d/build.sh"` 均 exit 0。X9Microphone 69,744 B，X9Audio 87,552 B，ios27-x9-fileset-sweet-r62a-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。

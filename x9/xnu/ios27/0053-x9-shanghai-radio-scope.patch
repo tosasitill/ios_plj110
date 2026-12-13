@@ -1,8 +1,8 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -10736,6 +10736,65 @@
- static bool x9_pre_tried[X9_PRE_COUNT];
- static int x9_pre_error[X9_PRE_COUNT];
+@@ -10639,6 +10639,65 @@
+  return error;
+ }
  
 +/* One-time opt-in for the D93 factory link. Never replace a user's zone or
 + * an existing backup. RENAME_SWAP leaves the original symlink at backup. */
@@ -63,57 +63,107 @@
 +	return e ? e : x9_zone_is(p, saved, buf, factory);
 +}
 +
- static void
- x9_radio_audio_preinstall(proc_t p, user_addr_t scratch, user_addr_t end)
- {
-@@ -10747,6 +10806,8 @@
- 		return;
- 	}
- 	for (unsigned i = 0; i < X9_PRE_COUNT; i++) {
-+		if (i == X9_PRE_UI || i == X9_PRE_HAPTIC)
-+			continue;
- 		int e = 0;
- 		switch (i) {
- 		case X9_PRE_CBN:
-@@ -10932,11 +10993,41 @@
+ /* 24A446 on X9 keeps /private/var on the writable root. Apply the four
+  * mobile preferences before the read-only SystemOS union, once per build.
+  * Preserve the first originals via the seed helpers' hard links. */
+@@ -10831,14 +10890,21 @@
+ 		int seed_error = sweet_x9_seed_24a446(p,
  		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
  		printf("X9 Setup: 24A446 preferences before SystemOS errno=%d\n", seed_error);
++		if (proc_getpid(p) == 1 && sweet_x9_arg("x9_shanghai", 0) == 1) {
++			int tz = x9_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++			printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
++		}
++		printf("X9 D93: preserve native carrier and HAL files; skip D22 installers and carrier cache edits\n");
  	 }
-+	 if (sweet_x9_apfs_root() && sweet_early_is_x9() && proc_getpid(p) == 1 &&
-+	     sweet_x9_arg("x9_shanghai", 0) == 1) {
-+		int tz = x9_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
-+		printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
-+	 }
- 	 x9_radio_audio_preinstall(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
  	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
  		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
  	 }
- 	 x9_radio_audio_union_verify();
-+#if X9_CBN_PRESENT
-+	 if (x9_pre_tried[X9_PRE_CBN] && x9_cbn_install_verified) {
-+		int e = x9_cbn_alias(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end, 2);
-+		for (unsigned i = 0; !e && i < sizeof(x9_cbn_files)/sizeof(x9_cbn_files[0]); i++) {
-+			const struct x9_cbn_file *file = &x9_cbn_files[i];
-+			e = x9_bbfw_equal(file->path, file->sha, file->bytes);
-+		}
-+		if (e) x9_cbn_install_verified = 0;
-+		printf("X9 RADIO PRE: CBN union view errno=%d\n", e);
-+	 }
-+#endif
-+#if X9_BBFW_PRESENT
-+	 if (x9_pre_tried[X9_PRE_BBFW] && !x9_pre_error[X9_PRE_BBFW] &&
-+	     sweet_x9_arg("x9_bb", 0) == 1 && sweet_x9_arg("x9_bb_firmware", 1) == 1) {
-+		int e = 0;
-+		for (unsigned i = 0; !e && i < sizeof(x9_bbfw_files)/sizeof(x9_bbfw_files[0]); i++) {
-+			const struct x9_bbfw_file *file = &x9_bbfw_files[i];
-+			char name[320];
-+			int n = snprintf(name, sizeof(name), "/usr/standalone/firmware/Baseband/Mav17/%s", file->name);
-+			e = n < 0 || (size_t)n >= sizeof(name) ? E2BIG :
-+			    x9_bbfw_equal(name, file->sha256, file->bytes);
-+		}
-+		printf("X9 RADIO PRE: Mav17 standalone union view errno=%d\n", e);
-+	 }
-+#endif
  	 extern void x9_audio_handoff_report(void);
  	 x9_audio_handoff_report();
- 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(cbn_error)printf("X9 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
++	 if (!sweet_x9_apfs_root()) {
++		 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(cbn_error)printf("X9 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
++	 }
+ 	 int torch_error=x9_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(torch_error)printf("X9 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
+ 	 int motion_error=x9_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10847,16 +10913,20 @@
+ 	 if(camera_error)printf("X9 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
+ 	 int hevc_error=x9_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(hevc_error)printf("X9 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
+-	 int mic_error=x9_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(mic_error)printf("X9 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
+-	 int haptic_error=x9_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(haptic_error)printf("X9 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
+-	 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
++	 if (!sweet_x9_apfs_root()) {
++		 int mic_error=x9_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(mic_error)printf("X9 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
++		 int haptic_error=x9_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(haptic_error)printf("X9 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
++		 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
++	 }
+ 	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
+-	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
++	 if (!sweet_x9_apfs_root()) {
++		 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
++	 }
+ 	}
+ 	sweet_x9_init_stage="objc-trampolines";
+ 	error=sweet_x9_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10927,19 +10997,21 @@
+ 	 if(dictation_error)printf("X9 DICTATION: preference not installed errno=%d; continuing boot\n",dictation_error);
+ 	 int kbd_dictation_error=sweet_x9_seed_kbd_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(kbd_dictation_error)printf("X9 KBD DICT: preference not installed errno=%d; continuing boot\n",kbd_dictation_error);
+-	 int activation_ui_error=sweet_x9_carrier_activation_alert();
+-	 if(activation_ui_error)printf("X9 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
+-	 int ccgate_error=sweet_x9_ccgate();
+-	 if(ccgate_error)printf("X9 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
+-	 if(!ccgate_error){
+-	  int ccplan_error=sweet_x9_ccplan_gate();
+-	  if(ccplan_error)printf("X9 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
+-	  int ccbundle_error=sweet_x9_ccbundle_scan();
+-	  if(ccbundle_error)printf("X9 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
+-	  int ccinternet_error=sweet_x9_ccinternet_gate();
+-	  if(ccinternet_error)printf("X9 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
+-	  int ccpsbars_error=sweet_x9_ccpsbars_gate();
+-	  if(ccpsbars_error)printf("X9 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
++	 if (!sweet_x9_apfs_root()) {
++		 int activation_ui_error=sweet_x9_carrier_activation_alert();
++		 if(activation_ui_error)printf("X9 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
++		 int ccgate_error=sweet_x9_ccgate();
++		 if(ccgate_error)printf("X9 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
++		 if(!ccgate_error){
++		  int ccplan_error=sweet_x9_ccplan_gate();
++		  if(ccplan_error)printf("X9 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
++		  int ccbundle_error=sweet_x9_ccbundle_scan();
++		  if(ccbundle_error)printf("X9 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
++		  int ccinternet_error=sweet_x9_ccinternet_gate();
++		  if(ccinternet_error)printf("X9 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
++		  int ccpsbars_error=sweet_x9_ccpsbars_gate();
++		  if(ccpsbars_error)printf("X9 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
++		 }
+ 	 }
+ 	 int siri_error=sweet_x9_siri_off(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(siri_error)printf("X9 SIRI: launchd.plist not changed errno=%d; continuing boot\n",siri_error);
+@@ -10947,8 +11019,10 @@
+ 	 if(jobs_error)printf("X9 JOBS: disabled.plist not written errno=%d; continuing boot\n",jobs_error);
+ 	}
+ 	{
+-	 int baseband_error=sweet_x9_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(baseband_error)printf("X9 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
++	 if (!sweet_x9_apfs_root()) {
++		 int baseband_error=sweet_x9_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(baseband_error)printf("X9 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
++	 }
+ 	}
+ 	sweet_x9_init_stage="frontboard";
+ 	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):

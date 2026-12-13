@@ -176,22 +176,17 @@ HID already uses the matching stretch inverse map. Not yet hardware-verified.
 
 ## 0051 电话/音频载荷在 SystemOS 联合之前安装
 
-在 0049 之后追加 `0051-x9-radio-audio-before-systemos.patch`。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27-radio-audio-port-20261213.md](../../../docs/ios27-radio-audio-port-20261213.md)。
+历史实验在 0049 之后追加 `0051-x9-radio-audio-before-systemos.patch`。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27-radio-audio-port-20261213.md](../../../docs/ios27-radio-audio-port-20261213.md)。
 
 
 ## r58 的设备验证范围
 
 r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 NativeV2 r2069。设备已从 iOS 经 USB 回到 bootloader fastboot。0050 与 0051 是后续独立移植，已在 r58 源码副本按顺序应用通过，尚未构建和上机验证。图标渲染任务已完成，但桌面图标仍缺失。
 
-## 0053 时区、蜂窝和音频
+## 0053 上海时区与 D93 原生文件保留
 
-r62a 在 0049 之后依次应用 0052、0051、0053。0053 依赖 0051 的安装器，联合挂载前只处理 CBN、麦克风、扬声器和 BBFW。iOS 27 的 boot-ios27.json 显式设置 `x9_ui=0`，跳过旧版 UI 插件。先生成 arm64e 音频载荷，输出目录须是新目录。
+当前路线在 0049、0052 之后应用 `0053-x9-shanghai-radio-scope.patch`，**不要叠加 0051**。boot-ios27.json 设置 `x9_ui=0`。0053 在 APFS 路线跳过 D22 的 CBN、BBFW、音频和触觉 HAL、UI 插件安装与旧版蜂窝缓存修改。保留磁盘已有文件，不改变 Metal 安装流程。内核的基带桥、DPMAIF、音频和麦克风服务仍按板级配置启动。该版仅通过内核单文件编译。
 
-```sh
-python3 -I x9/audio/build-microphone.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --out "$d/mic"
-python3 -I x9/audio/build.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --embed --out "$d/speaker"
-```
+`x9_shanghai=1` 默认关闭。打开时只接受原厂 US/Pacific 或已设置的 Asia/Shanghai。核实上海时区文件后用 RENAME_SWAP 切换，原链接留在同目录 localtime.x9-before-shanghai。其他时区和已有备份不会被覆盖。关闭选项不会撤销已完成的交换。RTC 继续使用 UTC。首次变更需要授权与私有清单预检。
 
-r62a 追加 `x9_initwait=8 x9_metal_native=1 x9_shanghai=1 x9_bb_logging=0 x9_hfs_reserve_mb=-1`。时区选项默认关闭。启用时只接受原厂 US/Pacific 链接或已设置的 Asia/Shanghai，检查上海时区文件后用 RENAME_SWAP 交换，原链接留在同目录的 localtime.x9-before-shanghai。保留其他时区和已有备份。关闭选项不会撤销已完成的交换。RTC 继续读 UTC。
-
-根盘变更需要授权和私有清单预检。CBN、Mav17 只使用已有兼容文件，不写基带分区。查看 X9 RADIO PRE 的联合挂载后验证结果。文件可见性、CommCenter 数据会话、HAL 加载、实际录放音须分别验证。
+历史 r62a 使用 c8c4970a 的 0052、0051、旧版 0053 与 r2072。用户确认时间已正常。原厂 D93 运营商文件和设备已有的两个音频二进制与旧安装器输入不一致，安装器报告 EEXIST，未覆盖。该实验不作为当前安装指引。
