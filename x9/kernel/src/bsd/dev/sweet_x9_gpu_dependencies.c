@@ -183,8 +183,14 @@ static int power_command(unsigned command,unsigned state,int32_t *count) {
  * load; GED scales frequency from measured work, not touch state. The 900MHz
  * value is an active-render floor, not an idle floor. Thermal policy retains
  * the 85..95C ramp and >=100C slowest cap; GPUEB's own limits win too.
- * x9_gpu_gov=0 keeps the single fixed commit at the floor. */
-#define X9_GOV_FLOOR_KHZ 900000u
+ * x9_gpu_gov=0 keeps the single fixed commit at the floor.
+ * 2026-12-11 (557, 120 Hz QuartzCore heartbeat): the UI runs ~2.8 serialized
+ * GPU jobs per frame at 2.3 ms each on the 858 MHz floor while util_avg stays
+ * 17-30%, so the util governor never leaves the floor and frames miss the
+ * 8.33 ms budget. Raise the active floor to <=1.3 GHz; x9_gpu_floor_khz=900000
+ * restores the previous floor. Idle (>=250 ms without work) still drops to
+ * the slowest OPP. */
+#define X9_GOV_FLOOR_KHZ 1300000u
 volatile uint64_t sweet_x9_gpu_busy_ns;
 static uint32_t opp_khz[256];static int opp_count,gov_floor=-1,gov_ceiling=-1,gov_slowest=-1,gov_index=-1;
 static int render_active_refs=-1;

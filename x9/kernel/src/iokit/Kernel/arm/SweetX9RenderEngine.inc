@@ -1763,6 +1763,7 @@ static void render_async_worker(void *,wait_result_t) {
     RenderJobState *s2=&states[1];
     *s2=RenderJobState{};
     X9RenderCompletion reply2={};
+    st->pipeline=true;
     s2->c=c;s2->request=&job2.req;s2->reply=&reply2;s2->fence_slot=1;s2->pipeline=true;
     render_pipeline_pairs++;
     s2->times[0]=mach_absolute_time();

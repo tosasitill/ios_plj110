@@ -92,30 +92,13 @@ static void centre()
 		for (unsigned x = 0; x < X9_CANVAS_W; x++)
 			canvas[y * words + x] = 0xff000000 | (y << 12) | x;
 	const auto baseline = canvas;
-	std::fill(panel.begin(), panel.end(), 0xdeadbeef);
-	x9_center_clear_border((uint8_t *)panel.data(), stride);
-	for (unsigned y = 0; y < X9_PANEL_H; y++) {
-		for (unsigned x = 0; x < X9_PANEL_W; x++) {
-			const bool outside =
-			    y < X9_FILL_CENTER_Y ||
-			    y >= X9_FILL_CENTER_Y + X9_CANVAS_H ||
-			    x < X9_FILL_CENTER_X ||
-			    x >= X9_FILL_CENTER_X + X9_CANVAS_W;
-			assert(panel[y * words + x] == (outside ? 0xff000000u : 0xdeadbeefu));
-		}
-		for (unsigned x = X9_PANEL_W; x < words; x++)
-			assert(panel[y * words + x] == 0xdeadbeef);
-	}
-	x9_center_copy((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride);
+	x9_center_present((uint8_t *)panel.data(), stride, (const uint8_t *)canvas.data(), stride, false);
 	assert(canvas == baseline);
 	for (unsigned y = 0; y < X9_PANEL_H; y++) {
 		for (unsigned x = 0; x < X9_PANEL_W; x++) {
-			uint32_t expected = 0xff000000u;
-			if (x >= X9_FILL_CENTER_X && x < X9_FILL_CENTER_X + X9_CANVAS_W &&
-			    y >= X9_FILL_CENTER_Y && y < X9_FILL_CENTER_Y + X9_CANVAS_H)
-				expected = canvas[(y - X9_FILL_CENTER_Y) * words +
-				    (x - X9_FILL_CENTER_X)];
-			assert(panel[y * words + x] == expected);
+			int source = (int)x - (int)X9_FILL_CENTER_X;
+			source = std::max(0, std::min(source, (int)X9_CANVAS_W - 1));
+			assert(panel[y * words + x] == canvas[y * words + source]);
 		}
 		for (unsigned x = X9_PANEL_W; x < words; x++)
 			assert(panel[y * words + x] == 0xdeadbeef);
@@ -185,7 +168,7 @@ static void compositor()
 static void fullscreen_center_copy()
 {
 	using namespace x9_display;
-	constexpr unsigned src_stride = 4608, dst_stride = 5120;
+	constexpr unsigned src_stride = 5120, dst_stride = 5120;
 	constexpr unsigned src_words = src_stride / 4, dst_words = dst_stride / 4;
 	constexpr uint32_t untouched = 0x78563412u;
 	std::vector<uint32_t> src(src_words * X9_CANVAS_H, untouched);
@@ -194,7 +177,7 @@ static void fullscreen_center_copy()
 			src[y * src_words + x] = (y << 21) ^ (y << 12) ^ x;
 	Surface s = surface(src, X9_CANVAS_W, X9_CANVAS_H);
 	s.bytes_per_row = src_stride;
-	std::vector<uint32_t> canvas(dst_words * X9_CANVAS_H, untouched);
+	std::vector<uint32_t> canvas(src_words * X9_CANVAS_H, untouched);
 	std::vector<uint32_t> panel(dst_words * X9_PANEL_H, untouched);
 	auto expected_canvas = canvas;
 	auto expected_panel = panel;
@@ -203,15 +186,17 @@ static void fullscreen_center_copy()
 	auto *content = target + X9_FILL_CENTER_Y * dst_stride + X9_FILL_CENTER_X * 4;
 	auto draw = [&](std::vector<uint32_t> &dst, const Surface &input, unsigned height,
 	                Format fmt, bool blend, uint8_t *dup = nullptr) {
-		return draw_canvas((uint8_t *)dst.data(), dst_stride, X9_CANVAS_W, X9_CANVAS_H,
+		return draw_canvas((uint8_t *)dst.data(), src_stride, X9_CANVAS_W, X9_CANVAS_H,
 		    input, 0, 0, X9_CANVAS_W, height, 0, 0, X9_CANVAS_W, height, fmt, blend, dup);
 	};
 
 	assert(draw(expected_canvas, s, X9_CANVAS_H, FormatBGRA, false));
-	x9_center_clear_border(expected, dst_stride);
-	x9_center_copy(expected, dst_stride, (const uint8_t *)expected_canvas.data(), dst_stride);
+	x9_center_present(expected, dst_stride, (const uint8_t *)expected_canvas.data(), src_stride, false);
+
+	// Fused drawing writes the 1254-column rectangle. The dedicated pass fills
+	// the two remaining columns by edge-clamping, without touching the canvas.
 	assert(draw(canvas, s, X9_CANVAS_H, FormatBGRA, false, content));
-	x9_center_clear_border(target, dst_stride);
+	x9_center_present(target, dst_stride, (const uint8_t *)canvas.data(), src_stride, true);
 	assert(canvas == expected_canvas);
 	assert(panel == expected_panel);
 
@@ -227,8 +212,8 @@ static void fullscreen_center_copy()
 	std::fill(src.begin(), src.end(), 0x80654321u);
 	assert(draw(canvas, s, 100, FormatBGRA, true));
 	assert(draw(expected_canvas, s, 100, FormatBGRA, true));
-	x9_center_copy(target, dst_stride, (const uint8_t *)canvas.data(), dst_stride);
-	x9_center_copy(expected, dst_stride, (const uint8_t *)expected_canvas.data(), dst_stride);
+	x9_center_present(target, dst_stride, (const uint8_t *)canvas.data(), src_stride, false);
+	x9_center_present(expected, dst_stride, (const uint8_t *)expected_canvas.data(), src_stride, false);
 	assert(panel == expected_panel);
 }
 
@@ -283,5 +268,5 @@ static void fullscreen()
 int main()
 {
 	mapping(); centre(); compositor(); fullscreen(); fullscreen_center_copy();
-	puts("PASS: stretch and point maps, 131/324 duplicate stretch pixels, centred borders, clipping/bounds/offset/alpha, full panel/retention/padding/keyboard-overlay");
+	puts("PASS: native edge fill, touch mapping, fused copy, clipping, padding and retained layers");
 }

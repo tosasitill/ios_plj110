@@ -46,6 +46,14 @@ int main(void) {
 
     assert(x9_display_cadence_period_ns(60) == 16666667ULL);
     assert(x9_display_cadence_period_ns(120) == 8333333ULL);
+
+    // QuartzCore 32.32 fixed-point frame period; read back as a signed int.
+    assert(x9_display_min_refresh_interval(60) == 71582788U);
+    assert(x9_display_min_refresh_interval(120) == 35791394U);
+    assert(x9_display_min_refresh_interval(120) <= (uint32_t)INT32_MAX);
+    for (uint32_t hz : invalid) {
+        assert(x9_display_min_refresh_interval(hz) == 0);
+    }
     return 0;
 }
 ''')
@@ -62,6 +70,16 @@ int main(void) {
         self.assertIn('!x9_display_cadence_supported((uint32_t)want)', source)
         self.assertIn('fTickHz = x9_display_cadence_select(hz, hz_explicit, after)', source)
         self.assertNotIn('fTickHz = hz == 120 ? 120 : 60', source)
+
+    def test_kernel_publishes_quartzcore_refresh_before_register(self):
+        source = (ARM / 'SweetFramebuffer.cpp').read_text()
+        start = source.index('AppleCLCD::start(IOService *provider)')
+        publish = source.index('setProperty("IOMFBDisplayRefresh", refresh)', start)
+        self.assertIn('refresh->setObject("displayMinRefreshInterval", min)', source)
+        self.assertIn('x9_display_min_refresh_interval(fTickHz)', source)
+        self.assertIn('sweet_x9_arg("x9_ca_refresh", 1)', source)
+        self.assertLess(source.index('fTickHz = x9_display_cadence_select', start), publish)
+        self.assertLess(publish, source.index('registerService();', publish))
 
 
 if __name__ == '__main__':
