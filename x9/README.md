@@ -1,6 +1,6 @@
 # OPPO Find X9（PLJ110 / MT6993）实现说明
 
-当前 iOS 27（24A446，D93）路线使用 arm64e fileset、32 GiB APFS 根盘和 NativeV2 Metal。r58 已启动 SpringBoard，iconservicesagent 的 13-pass 提交可完成，但用户仍观察到桌面图标缺失。详见 [当前状态](../README.md) 和 [iOS 27 构建入口](xnu/ios27/README.md)。
+当前 iOS 27（24A446，D93）路线使用 arm64e fileset、32 GiB APFS 根盘和 NativeV2 Metal。r59 已启动 SpringBoard，iconservicesagent 的 13-pass 提交可完成，但仍有 4 次无片元阶段绘制提交失败，图标显示待确认。详见 [当前状态](../README.md) 和 [iOS 27 构建入口](xnu/ios27/README.md)。
 
 以下启动链记录 iOS 16.7.16（20H392，D22）的历史配置。
 
@@ -41,7 +41,7 @@ MediaTek LK
 
 ## 配置与产物
 
-- iOS 27 r58 使用 [boot-ios27.json](build/boot-ios27.json)，匹配 [插件 allowlist](kernel/generated/x9_render_external_manifest.h) 中的 revision 2069。
+- iOS 27 r59 使用 [boot-ios27.json](build/boot-ios27.json)，匹配 [插件 allowlist](kernel/generated/x9_render_external_manifest.h) 中的 revision 2070。
 - iOS 16 完整设备配置见 [boot-device.json](build/boot-device.json)。[boot.json](build/boot.json) 仅提供基础参数。
 - 构建命令、候选路径与验证范围见 [交接记录](../NOTES.md)。
 

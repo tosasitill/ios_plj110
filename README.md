@@ -2,7 +2,7 @@
 
 **在 OPPO Find X9（PLJ110 / MT6993）上通过 MediaTek LK 直接启动 iOS。**
 
-当前实测版本为 iOS 27（24A446，D93）r58。它使用 SWEET XNU、16 KiB 页、32 GiB APFS 根盘和 Mali G1 的 NativeV2 Metal 驱动。仓库也保留了 iOS 16.7.16（20H392，D22）的 HFSX 路线。
+当前实测版本为 iOS 27（24A446，D93）r59。它使用 SWEET XNU、16 KiB 页、32 GiB APFS 根盘和 Mali G1 的 NativeV2 Metal 驱动。仓库也保留了 iOS 16.7.16（20H392，D22）的 HFSX 路线。
 
 > 实验系统。部分安全机制已放宽，请勿存放个人数据。设备写入和重启需要明确授权。
 
@@ -10,13 +10,13 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 启动与显示 | r58 已启动 SpringBoard，1206×2622 画布映射到 1256×2760 面板。 |
-| 图标渲染 | **桌面图标仍未显示**。r58 修复了片元着色器写深度时的深度源选择，原先挂死的 13 个 pass 全部完成。末帧可读回非零像素，仍需追踪图标交付和桌面显示。 |
-| Metal | 设备已安装并加载 X9GeneralMetal2069。部分自定义着色器仍报告缺少链接函数。 |
+| 启动与显示 | r59 已启动 SpringBoard，1206×2622 画布映射到 1256×2760 面板。 |
+| 图标渲染 | **r58 桌面图标缺失**。r58 修复了片元着色器写深度时的深度源选择，原先挂死的 13 个 pass 全部完成。r59 处理了采样滤波值 2，未再观察到图标进程崩溃。仍有 4 次无片元阶段绘制提交失败，桌面待确认。 |
+| Metal | 设备已安装并加载 X9GeneralMetal2070。部分自定义着色器仍报告缺少链接函数。 |
 | USB | 已通过 USB 请求返回 bootloader fastboot，并独立核对槽位 b。 |
-| 蓝牙、蜂窝和音频 | [0050 蓝牙](docs/ios27-bt-port.md) 和 [0051 蜂窝、音频及 UI](docs/ios27-radio-audio-port-20261213.md) 已合入源码，未包含在 r58 镜像中，尚未实机验收。 |
+| 蓝牙、蜂窝和音频 | [0050 蓝牙](docs/ios27-bt-port.md) 和 [0051 蜂窝、音频及 UI](docs/ios27-radio-audio-port-20261213.md) 已合入源码，未包含在 r59 镜像中，r59 四个蜂窝数据路由均未绑定。 |
 
-构建从 [iOS 27 内核与 KEXT](x9/xnu/ios27/README.md) 和 [当前交接](NOTES.md) 开始。r58 使用 [boot-ios27.json](x9/build/boot-ios27.json)，插件通过独立的 mailbox 安装。旧 Redmi Note 10 Pro 文档见 [sweet 档案](docs/sweet/)。
+构建从 [iOS 27 内核与 KEXT](x9/xnu/ios27/README.md) 和 [当前交接](NOTES.md) 开始。r59 使用 [boot-ios27.json](x9/build/boot-ios27.json)，插件通过独立的 mailbox 安装。旧 Redmi Note 10 Pro 文档见 [sweet 档案](docs/sweet/)。
 
 ## iOS 16.7.16 历史状态（2026-11-26）
 

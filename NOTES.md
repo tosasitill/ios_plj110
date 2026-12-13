@@ -1,8 +1,11 @@
 # ios-sweet / X9 当前交接（2026-12-13）
 
-当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r58 + NativeV2 r2069。手机停在 bootloader fastboot 槽 b。
+当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，r59 + NativeV2 r2070。手机停在 bootloader fastboot 槽 b。
 
 ## 1. 当前状态
+
+- 6c502d3b，`python3 -u x9/out/metal27-r59/device.py restore` 和 `python3 -u x9/out/metal27-r59/cycle.py` exit 0。指定 ~/boot.img 64 MiB 恢复 Android PLJ110 _b completed=1，私有 extent/APFS 预检、mailbox 分段回读、logger、boot_b 刷写重启、USB helper 和独立核验唯一 fastboot no/b/64 MiB 均通过。备份 .local/x9/logs/ios27-r59-usb.txt 1,917,609 B。1.459s 加载 2070，PID172 14.484s pass12 status=4，16.815s min=mag=2 mip=0 转线性，无 sampler refused 或该进程崩溃。17.615/17.916/22.971/23.129s 无片元阶段提交失败。视觉未验。
+- r59 30.548s 四个 CELL ROUTE bound=0，TX/RX=0，CBN、BBFW errno=30。0051 未启用，见 docs/ios27-radio-audio-port-20261213.md。RTC 11:38:23 UTC 与 Mac 同分钟。原厂挂载 localtime 指向 US/Pacific，冬季比北京慢 16h，12 小时显示差 4h。手机实际时区待核实，未改 RTC 或根盘时区。
 
 - 2ffa668f 上 `python3 -u x9/out/icon-delivery/observe.py` exit 0，r58 原槽启动后回 fastboot b，ios27-r58-icon2-usb.txt 3,621,377 B，7 次 sampler min filter 拒绝后同 PID SIGABRT。5c71b140 对齐 AIR 的 filter 2 → linear。NativeV2/rust 下 `cargo test -q -p x9nm-plan descriptor_filter_two` 修改前 101，改后 `cargo test -q -p x9nm-plan -p x9nm-ffi` 234 通过、2 ignored，exit 0。
 - 本地 r59，DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer，`python3 -I x9/build/prepare-local.py --check --ios27`、`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2070 --plugin-arch arm64e --name nmv2-plugins-r2070-arm64e-r1`、`bash x9/out/metal27-r59/build.sh` 均 exit 0。插件 14,725,120 B，ios27-x9-fileset-sweet-r59-boot-r1 下 boot.img 17,633,280 B、kernel.macho 129,597,440 B。
