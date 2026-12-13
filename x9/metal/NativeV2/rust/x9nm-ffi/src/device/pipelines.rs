@@ -715,6 +715,7 @@ impl Device {
             ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
             blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
             fb_fetch_mask: fs.info.fb_fetch_mask,
+            color_outputs: color_outputs(&fs.info),
             flags: fs.info.flags,
             varyings: Vec::new(),
         })
@@ -759,6 +760,7 @@ impl Device {
             ld_var: false,
             blend_descriptors: false,
             fb_fetch_mask: 0,
+            color_outputs: 0,
             flags: vs.info.flags,
             varyings: Vec::new(),
         };
@@ -775,6 +777,7 @@ impl Device {
                 ld_var: fs.info.flags & pipeline::refl::USES_LD_VAR != 0,
                 blend_descriptors: fs.info.flags & pipeline::refl::BLEND_DESCRIPTORS != 0,
                 fb_fetch_mask: fs.info.fb_fetch_mask,
+                color_outputs: color_outputs(&fs.info),
                 flags: fs.info.flags,
                 varyings: fragment_varyings(&fs.info),
             })
@@ -870,6 +873,10 @@ impl Device {
 
 /// `enum pan_varying_section` value of the generic section (compiler header pan_compiler.h).
 const SECTION_GENERIC: u32 = 3;
+
+fn color_outputs(info: &X9nmShaderInfo) -> u32 {
+    info.color.iter().enumerate().fold(0, |mask, (i, c)| mask | (u32::from(c.written != 0) << i))
+}
 
 /// The generic varyings of a fragment shader: each reflected input with a Metal VAR index below 32 and the generic
 /// section, with the vertex stage's offset and memory format (X9nmVarying.offset / format of a linked fragment

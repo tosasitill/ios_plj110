@@ -106,8 +106,8 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
         0,
     )
     .unwrap();
-    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
-    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 0, flags: 0, varyings: Vec::new() };
+    let fragment = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() };
     vec![
         (5, RenderPipeline { vertex: vertex.clone(), fragment: Some(fragment), targets: vec![(BGRA8, blend)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
         (9, RenderPipeline { vertex, fragment: None, targets: Vec::new(), sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
@@ -119,9 +119,9 @@ fn pipelines() -> Vec<(u64, RenderPipeline)> {
 /// stage does not write (14, refused); a vertex shader that reads the draw sysvals.
 fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
     let targets = pipelines()[0].1.targets.clone();
-    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
-    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings };
-    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let fragment = || GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() };
+    let ld_var = |varyings: Vec<VaryingAttr>| GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: true, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings };
+    let varying = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 32, secondary: true, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 0, flags: 0, varyings: Vec::new() };
     let mut sh = render_shader(0x1_1000, 0, 0);
     sh.fau_words = 160;
     sh.sysvals = vec![
@@ -130,7 +130,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         SysvalSlot { id: 5, fau_offset: 512 + 56, size: 4 },
         SysvalSlot { id: 6, fau_offset: 512 + 60, size: 4 },
     ];
-    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let sysvals = GfxShader { sh, points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 0, flags: 0, varyings: Vec::new() };
     // Pipeline 13: an RGBA32Float input at offset 0 and an RGBA16Float input at offset 16 (index 2).
     let linked = vec![
         VaryingAttr { index: 0, format: 24, offset: 0, noperspective: false },
@@ -153,7 +153,7 @@ fn extra_pipelines() -> Vec<(u64, RenderPipeline)> {
         dst_alpha: pipeline::mtl::blend_factor::ONE,
     };
     let min_state = pipeline::with_blend_shader(&pipeline::blend_state(&min, crate::formats::lookup(bgra), 0).unwrap(), 0x1_2000).unwrap();
-    let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() };
+    let shader_fs = GfxShader { sh: render_shader(0x1_3000, 1, 1), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: true, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() };
     vec![
         (15, RenderPipeline { vertex: varying.clone(), fragment: Some(shader_fs), targets: vec![(bgra, min_state)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }),
         (11, pipe(varying.clone(), fragment())),
@@ -250,12 +250,12 @@ impl Resolver for Mock {
             _ => (PRELOAD_ZS_SPD, 2),
         };
         let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() })
     }
     /// Mock multi-output colour preload: one texture per loaded output.
     fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
         let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
-        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, flags: 0, varyings: Vec::new() })
+        Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() })
     }
     fn props(&self) -> ComputeProps {
         ComputeProps::unverified(4)
@@ -547,7 +547,47 @@ fn framebuffer_fetch_declares_a_bound_read_even_when_color_writes_are_masked() {
         .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE32) && (w >> 48) & 0xff == u64::from(idvs_sr::DCD2))
         .map(|w| w as u32)
         .collect();
-    assert_eq!(dcd2, [0x0300_1000, 0x0300_0001]);
+    assert_eq!(dcd2, [0x0300_1000, 0x0300_1001]);
+}
+
+#[test]
+fn icon_mrt_outputs_survive_alternating_blend_masks() {
+    // r55 FT DRAW 158/219/280: both BLEND instructions survive in all three
+    // binaries. The last shader fetches both tiles after the RT1-only draw.
+    let mut m = Mock::new();
+    let mut pass = X9nmRenderPassPayload { width: 194, height: 194, sample_count: 1, color_count: 2, flags: 1, ..Default::default() };
+    let mut pipe = m.render_pipeline(5).unwrap();
+    pipe.targets.clear();
+    for (i, fmt) in [115, 65].into_iter().enumerate() {
+        let mut target = view(fmt, fmt, x9nm_image_layout::U_INTERLEAVED_16X16);
+        target.texture.width = 194;
+        target.texture.height = 194;
+        let h = 100 + i as u64;
+        m.images.push((h, ImageView { desc: target, resource_va: 0x6100_0000 + i as u64 * 0x100000 }));
+        pass.color[i] = attachment(h, load::LOAD, store::STORE, [0.0; 4]);
+        let bt = BlendTarget { pixel_format: fmt, write_mask: 15, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
+        pipe.targets.push((fmt, pipeline::blend_state(&bt, formats::lookup(fmt), i as u32).unwrap()));
+    }
+    let mut body = Vec::new();
+    for (i, flags) in [0xe00, 0x801002, 0x808600].into_iter().enumerate() {
+        let mut draw = pipe.clone();
+        let fs = draw.fragment.as_mut().unwrap();
+        fs.flags = flags;
+        fs.color_outputs = 3;
+        fs.fb_fetch_mask = if i == 2 { 3 } else { 0 };
+        draw.targets[1 - i % 2].1 = pipeline::blend_off().unwrap();
+        let pipeline = 90 + i as u64;
+        m.pipes.push((pipeline, draw));
+        body.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline })));
+        body.push(direct(4, 4));
+    }
+    let bytes = batch(&frame(90, pass, body));
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let values = |reg: u32| e.stream.words().iter().copied()
+        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE32) && (w >> 48) & 0xff == u64::from(reg))
+        .map(|w| w as u32).collect::<Vec<_>>();
+    assert_eq!(values(idvs_sr::DCD1).iter().map(|v| v >> 16).collect::<Vec<_>>(), [3, 3, 3]);
+    assert_eq!(values(idvs_sr::DCD2).iter().map(|v| v & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
 }
 
 #[test]

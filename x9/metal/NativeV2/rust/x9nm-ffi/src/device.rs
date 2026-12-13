@@ -826,6 +826,14 @@ impl Device {
                                     _ => slots.push("?".into()),
                                 }
                             }
+                            // FRAGMENT_FAU is a MOVE32 pair for a nonzero FAU count.
+                            // Read only the retained upload copy, never dereference a shader VA.
+                            let fau = regs[10] | ((regs[11] & 0x00ff_ffff) << 32);
+                            if regs[11] >> 24 >= 2 {
+                                if let (Some(lo), Some(hi), Some(w2)) = (rd(fau), rd(fau + 4), rd(fau + 8)) {
+                                    out.push_back(format!("FS sub={} n={n} dcd1={:08x} dcd2={:08x} u0={hi:08x}{lo:08x} u1.lo={w2:08x}", d.id, regs[58], regs[59]));
+                                }
+                            }
                             out.push_back(format!("DRAW sub={} q={q} n={n} fs={:x} vs={:x} bd={:x}/{} [{}]", d.id, regs[18], regs[16], base, cnt, slots.join(" ")));
                         }
                         14 if regs[46] != 0 => {

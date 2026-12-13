@@ -583,18 +583,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
             }
         }
         let mut rt_bound = 0u32;
-        let mut rt_written = 0u32;
         for (i, c) in colors.iter().enumerate() {
             if c.plane.is_some() {
                 rt_bound |= 1 << i;
-                if pipe.targets.get(i).is_some_and(|t| t.1.write_mask != 0) {
-                    rt_written |= 1 << i;
-                }
             }
         }
 
         // Triangle fill mode LINES: the triangle edges are drawn as a line list (see wire_sequence).
         let wire = if self.raster.fill_mode == dr::mtl::FILL_MODE_LINES && dr::is_polygon(prim_) { Some(self.wire_sequence(&call)?) } else { None };
+
+        // PanVK color_attachment_written_mask uses shader outputs. Even an OFF
+        // blend slot can have a BLEND instruction. Channel masks belong to the
+        // blend table, not the DCD dependency masks for subsequent LD_TILE.
+        let rt_written = fragment.color_outputs & rt_bound;
 
         // The call: index buffer, counts and the draw sysvals known at record time.
         let mut indirect: Option<(u64, bool)> = None;
