@@ -141,6 +141,11 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Passes without draws keep the old behaviour: fragment job only, tiler pointer 0, no counters.
 - Draw state follows PanVK v14 (panvk_vX_cmd_draw.c): IDVS viewport/scissor use inclusive maxima. The DCD uses
   fragment reflection, the attached depth/stencil state and occlusion to choose early or late tests and updates.
+  Each draw selects the depth and stencil sources from the fragment shader's reflected outputs.
+  A shader emitting `ZS_EMIT.z` needs `depth_source=SHADER` even when it shares a Metal state object
+  with a fixed-function depth draw. The state and attachments still control testing and write enables.
+  DCD1 and DCD2 declare shader colour outputs intersected with bound targets. The blend table
+  controls individual channel writes. DCD2 declares framebuffer reads independently.
   The tiler enables primitive ID for fragment shaders that read it, and uses the extended position FIFO for
   vertex shaders requiring it, including point draws with a shader-written point size. Blend descriptors come
   from pipeline state. Depth/stencil refs are masked to 8 bits.
