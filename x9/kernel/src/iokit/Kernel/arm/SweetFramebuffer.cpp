@@ -3158,6 +3158,16 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			.width = s->width, .height = s->height, .bytes_per_row = s->bytesPerRow,
 		};
 		x9_display::Format fmt = blend_enabled ? x9_display::format(s->pixelFormat) : x9_display::FormatBGRA;
+		/* 24A446 CA tags its primary '&BGA'. NativeV2 imports the single
+		 * plane as a linear BGRA8Unorm render target (r44 passes 23-26).
+		 * This is specific to our producer, not a generic compressed decoder.
+		 * draw_canvas still validates element geometry, stride and bounds. */
+		if (fmt == x9_display::FormatUnsupported && s->pixelFormat == 0x26424741 &&
+		    layer == 0 && !s->wrapped && s->planeCount == 1 &&
+		    s->width == fLogicalW && s->height == fLogicalH &&
+		    sweet_x9_arg("x9_metal_native", 0) == 1) {
+			fmt = x9_display::FormatBGRA;
+		}
 		const int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
 		const int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
 		/* Only a lone fullscreen BGRA primary replaces every logical pixel.
