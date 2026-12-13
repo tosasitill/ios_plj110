@@ -1,0 +1,29 @@
+--- a/bsd/dev/sweet_x9_keys.c
++++ b/bsd/dev/sweet_x9_keys.c
+@@ -124,6 +124,12 @@
+   uint32_t now=reboot_mode_read();
+   printf("X9 BOOTLOADER: armed; 1c010024=%08x (mode=%u flag11=%u stage=%u) will write %08x; syncing and shutting down\n",
+       now, now & 0xfu, (now >> 11) & 1u, now >> 29, reboot_mode_value(now));
++  /* r54: on 24A446 the orderly shutdown reset without reaching the
++   * PE_halt_restart hook and LK booted normally. Write the mode now so any
++   * following reset (orderly, PSCI or watchdog) lands in fastboot. */
++  reboot_mode_write(reboot_mode_value(now));
++  printf("X9 BOOTLOADER: early mode write 1c010024 -> %08x (read %08x)\n",
++      reboot_mode_value(now), reboot_mode_read());
+  }
+  thread_t t;
+  if(kernel_thread_start(reboot_request_worker,NULL,&t)!=KERN_SUCCESS) {
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -3204,8 +3204,10 @@
+ 		 * plane as a linear BGRA8Unorm render target (r44 passes 23-26).
+ 		 * This is specific to our producer, not a generic compressed decoder.
+ 		 * draw_canvas still validates element geometry, stride and bounds. */
++		/* r54: 24A446 CA can move the fullscreen primary to layer 1 with an
++		 * empty layer 0; accept it as long as nothing was drawn beneath it. */
+ 		if (fmt == x9_display::FormatUnsupported && s->pixelFormat == 0x26424741 &&
+-		    layer == 0 && !s->wrapped && s->planeCount == 1 &&
++		    first && !s->wrapped && s->planeCount == 1 &&
+ 		    s->width == fLogicalW && s->height == fLogicalH &&
+ 		    sweet_x9_arg("x9_metal_native", 0) == 1) {
+ 			/* X9NMV2Resources imports plane zero whenever planeCount != 0.
