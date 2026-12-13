@@ -1,0 +1,20 @@
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 6092855..791aab4 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -649,9 +649,12 @@ x9_fill_layout_get(void)
+ {
+ 	uint32_t layout = __atomic_load_n(&sX9FillLayoutActive, __ATOMIC_ACQUIRE);
+ 	if (layout == UINT32_MAX)
+-		layout = sweet_x9_arg("x9_fill_layout", X9_FILL_LAYOUT_CENTER) ==
+-		    X9_FILL_LAYOUT_STRETCH ? X9_FILL_LAYOUT_STRETCH :
+-		    X9_FILL_LAYOUT_CENTER;
++		/* iOS 27 D93: fill the whole panel by default (1206x2622 ->
++		 * 1256x2760, x 1.041 / y 1.053). x9_fill_layout=1 or
++		 * debug.x9_fill_layout=1 restores the bordered centre copy. */
++		layout = sweet_x9_arg("x9_fill_layout", X9_FILL_LAYOUT_STRETCH) ==
++		    X9_FILL_LAYOUT_CENTER ? X9_FILL_LAYOUT_CENTER :
++		    X9_FILL_LAYOUT_STRETCH;
+ 	return layout;
+ }
+ 

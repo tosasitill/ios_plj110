@@ -162,3 +162,10 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcom
 ### ramoops-map-r2 原子访问修正
 
 在 r1 的补丁列表末尾追加 `:$p/0011-x9-ramoops-atomic-publish.patch`。复用已有 console 的发布方式，在内核内存中维护 pmsg 已发布长度。保留原 pmsg 地址、头格式、CRC 记录、容量及读取工具。未新增采样点。
+
+## Fullscreen (0049)
+
+`0049-x9-d93-fullscreen.patch` makes the stretch layout the default for the
+D93 1206x2622 canvas, so the whole 1256x2760 panel is used. `x9_fill_layout=1`
+(boot) or `debug.x9_fill_layout=1` (runtime) restores the bordered centre copy.
+HID already uses the matching stretch inverse map. Not yet hardware-verified.
