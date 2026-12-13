@@ -4,6 +4,13 @@
 
 在 r50 的补丁列表后依次追加 `0046-x9-d93-canvas.patch` 和 `0047-x9-disable-retention-default.patch`。0046 的 framebuffer 标记让 `boot-xnu.py` 为 APFS 候选选择 D93 的 1206×2622 画布和 2622 artwork subtype。旧内核仍使用 D22。物理面板仍是 1256×2760，居中布局的左上角在 (25,69)。HID 与显示共用 `X9DisplayGeometry.h`，黑边触摸钳位到最近边缘。0047 默认关闭 GPU MCU retention，以避开 r50 的唤醒失败。该设置可能增加息屏功耗。
 
+### 24A446 触摸事件队列
+
+在 0047 后追加 `0048-x9-digitizer-wire.patch`。X9 直接构建 IOHIDEvent 集合。保留内核中的 IOFixed 和触点生命周期，仅在出队列数据生成时转换触摸记录。按 [UniXNU 24A446 配置](https://github.com/UniXNU/UniXNU/blob/7b1237932be1c66c85b39ddb702e1473deb1cc3b/profiles/os/ipados-27.0.1-24A446/profile.toml#L83-L87) 对照 [IOHIDFamily-2238.120.5](https://github.com/apple-oss-distributions/IOHIDFamily/blob/e31e90a24c27ad6cbe981650d12a1a4124065b03/IOHIDFamily/IOHIDEvent.cpp#L1803-L1861) 和 D93 本机原厂 IOHIDFamily。相对 __TEXT_EXEC,__text 的 +0x3feb8 选择 0xa0 字节本体，+0x3ff38 写入 0x10 处的双精度坐标，+0x3fef8 的 mask 在 0x34，+0x49a8c 加 0x1c 字节头。单指为两个 188 字节记录，先集合后手指。集合深度 0，手指深度 1，计数按子节点先完成的次序写回。只支持 SweetHID 生成的一层、最多十指的集合。
+
+[ShengHidInput](https://github.com/UniXNU/ShengHidInput/blob/114061452959a547aaa08f9ca5aa54033394ca2f/NativeHidInput.cpp#L51-L76) 发原始 HID 报告，经 Apple 驱动生成集合，保持手指有效和边缘标记。X9 自己生成手指子事件和 FromEdgeTip，无需复用 Sheng 的驱动分派钩子。IOHIDEventServiceUserClient 打印的 enqueued 只表示共享队列接受数据，触摸和手势仍须实机验收。
+
+
 
 这个构建入口产出主机参考内核。平台目标是 PLJ110 的 LK 直启、arm64e、16 KiB XNU 页。当前补丁集基于公开的 `xnu-12377.121.6`，沿用 UniXNU 的通用机型配置作为编译基座。X9 补丁显式选择 16 KiB granule。X9 的启动 ABI、驱动 overlay、密钥生命周期和设备打包尚在迁移。
 
