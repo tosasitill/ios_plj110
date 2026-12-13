@@ -138,6 +138,10 @@ def main():
             ap.error('APFS root needs a staged System volume UUID in the native manifest')
         chosen = next(node for node in tree.children if node.prop('name') == b'chosen\0')
         chosen.props.append(('boot-uuid', 0, str(system_uuid).upper().encode() + b'\0'))
+        # 24A446 D93 uses ChipID and ECID. Without this property MobileGestalt
+        # synchronously requests the IMEI during CommCenter and IconServices startup.
+        product = next(node for node in tree.children if node.prop('name') == b'product\0')
+        product.props.append(('udid-version', 0, mkadt.u32(2)))
     tree_path = out / 'x9.adt' 
     tree_path.write_bytes(adt.serialize(tree))
     if a.stub:
