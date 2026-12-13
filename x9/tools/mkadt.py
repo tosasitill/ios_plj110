@@ -15,7 +15,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared import adt
 from nvram_proxy import chosen_properties as nvram_chosen_properties
 from product_identity import (product_properties, serial_property, model_properties,
-                              COMPATIBILITY_PRODUCT, COMPATIBILITY_BOARD)
+                              COMPATIBILITY_PRODUCT, COMPATIBILITY_BOARD,
+                              D93_PRODUCT, D93_BOARD, D93_TARGET)
 
 PHYS_BASE = 0x140000000
 MEM_SIZE = 0x20000000
@@ -205,11 +206,13 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # The node itself is video-camera discovery; flash is independent.
         # Neither describes an Apple ISP/MMIO/GPIO route or capture READY.
         product.children.append(node('camera', [ph()] + ([('flash', u32(1))] if torch else [])))
+    board, product_type, target = (D93_BOARD, D93_PRODUCT, D93_TARGET) if d93 else \
+        (COMPATIBILITY_BOARD, COMPATIBILITY_PRODUCT, 'D22')
     root = node('device-tree', [ph(),
-        ('compatible', cstr(COMPATIBILITY_BOARD) + cstr(COMPATIBILITY_PRODUCT) +
+        ('compatible', cstr(board) + cstr(product_type) +
          cstr('mediatek,MT6993') + cstr('oppo,x9') + cstr('xiaomi,sweet') + cstr('AppleARM')),
-        ('model', cstr(COMPATIBILITY_PRODUCT)), ('target-type', cstr('D22')),
-        ('target-sub-type', cstr(COMPATIBILITY_BOARD)), ('manufacturer', cstr('OPPO')),
+        ('model', cstr(product_type)), ('target-type', cstr(target)),
+        ('target-sub-type', cstr(board)), ('manufacturer', cstr('OPPO')),
         ('x9-hardware-model', cstr('OPPO Find X9')), ('x9-hardware-board', cstr('PLJ110')),
         ('serial-number', serial_property()),
         ('#address-cells', u32(2)), ('#size-cells', u32(2))] + model_properties(),
@@ -226,7 +229,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # publishes its own services, and the physical MD still boots via CCCI.
         root.children.append(node('baseband', [ph(), ('class', u32(3)),
             ('compatible', cstr('baseband,n41')), ('device_type', cstr('baseband'))]))
-        product.props.append(('baseband-chipset', 0, cstr('mav17')))
+        product.props.append(('baseband-chipset', 0, cstr('mav24' if d93 else 'mav17')))
     return root
 
 

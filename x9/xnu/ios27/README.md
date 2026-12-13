@@ -215,3 +215,19 @@ the Mav24 chip id 0x002AF0E1. Before SystemOS, launchd installs a sparse Mav24-3
 real sizes, real ELF headers, program headers and hash segments, large load segments as holes,
 bbcfg.mbn first MiB. A pinned firmware file holding an `X9BBF024` pack can supply the original
 bbcfg.mbn; the current 34 MiB Mav17 file is too small, so the sparse copy is used.
+
+## 0056 D93 identity and MobileGestalt epoch
+
+r64 disk log: audiomxd `PlatformUtilities_Aspen` reads product ID 16 (D22), so the
+Actuator, Routing and Speaker settings factories throw ("Invalid Product Type",
+"Unknown product ID (16)") and every route falls back to Null_Device. 24A446 has no D22
+entry. The APFS/D93 boot now publishes the stock D93AP root identity from
+`DeviceTree.d93ap` (EmbeddedDeviceTrees-12661.2.20): compatible `D93AP iPhone17,1`,
+model `iPhone17,1`, target-type `D93`, D93 product-id, `unique-model`,
+`sub-product-type`, `fdr-product-type` and `baseband-chipset mav24` (mkadt
+`d93=True`). Chip-id and board-id stay as they were, so the UDID does not change.
+
+The MobileGestalt cache wipe returned EROFS on every APFS boot (`MGWIPE errno=30`),
+because it only checked the old UFS-root write flag, so the D22 cache from r62a was never
+rebuilt. The wipe now also runs on the writable APFS root. The epoch tuple
+gains `id=D93AP|D22AP`, which forces one rebuild when the identity changes.
