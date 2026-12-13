@@ -14,13 +14,15 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64',
+                    help='arm64e is the iOS 27 build (system processes are arm64e; dyld gives them no arm64 bundle)')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     dev = a.developer_dir
     clang = dev / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     library = a.out / 'libx9-ui-bridge.dylib'
-    command = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
+    command = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(sdk),
                '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
                '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'CoreGraphics',
                '-framework', 'QuartzCore',
@@ -36,6 +38,7 @@ def main():
     path = f'/private/var/x9/display/libx9-ui-bridge-{digest.hex()[:16]}.dylib'
     lines = ['/* Generated own code. Do not commit. */',
              f'#define X9_UI_BRIDGE_PATH "{path}"',
+             *(['#define X9_UI_BRIDGE_ARM64E 1'] if a.arch == 'arm64e' else []),
              'static const uint8_t x9_ui_bridge_sha[32] = {' +
              ','.join(f'0x{b:02x}' for b in digest) + '};',
              'static const uint8_t x9_ui_bridge_data[] = {']
@@ -47,7 +50,7 @@ def main():
     if not header.exists() or header.read_text() != text:
         header.write_text(text)
     (a.out / 'display-build.json').write_text(json.dumps({
-        'schema': 1, 'ios_build': '20H392', 'bytes': len(data),
+        'schema': 1, 'ios_build': '24A446' if a.arch == 'arm64e' else '20H392', 'arch': a.arch, 'bytes': len(data),
         'sha256': digest.hex(), 'ios_path': path, 'boot_arg': 'x9_ui=1',
         'disable_boot_arg': 'x9_ui=0',
         'artwork_subtype': 2556, 'offset_native_pixels': 20,

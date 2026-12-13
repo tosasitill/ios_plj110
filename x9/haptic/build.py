@@ -17,6 +17,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--developer-dir', type=Path, required=True)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64',
+                    help='arm64e is the iOS 27 build (system processes are arm64e; dyld gives them no arm64 bundle)')
     a = ap.parse_args()
     sdk = a.developer_dir / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     macsdk = a.developer_dir / 'Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk'
@@ -34,7 +36,7 @@ def main():
              'CFPlugInFactories': {factory: 'X9Haptic_Create'}}
     (bundle / 'Info.plist').write_bytes(plistlib.dumps(plist))
     shutil.copyfile(X9 / 'audio/LICENSE.hakios', bundle / 'LICENSE.hakios')
-    flags = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
+    flags = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(sdk),
              '-Os', '-Wall', '-Wextra', '-Werror']
     with tempfile.TemporaryDirectory() as tmp:
         headers = Path(tmp) / 'CoreAudio'

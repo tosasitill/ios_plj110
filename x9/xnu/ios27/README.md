@@ -173,3 +173,7 @@ HID already uses the matching stretch inverse map. Not yet hardware-verified.
 ## 蓝牙根载荷在 SystemOS 之前安装（0050）
 
 `0050-x9-bt-before-systemos.patch` 接在 0049 之后。仅在 APFS 根且启动参数 `x9_bt_root` 非 0 时，PID 1 在 SystemOS 只读联合挂载前调用 x9_bluetooth_root，联合挂载后只核对最终视图。日志：`X9 BT ROOT: before SystemOS install result errno=`，随后 `X9 BT ROOT: SystemOS view N/M files match errno=`。载荷由 x9/bluetooth/root_header.py 嵌入，24A446 载荷尚未构建，见 docs/ios27-bt-port.md。
+
+### 0051 电话/音频载荷在 SystemOS 联合之前安装
+
+在 0049 之后追加 `0051-x9-radio-audio-before-systemos.patch`。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27-radio-audio-port-20261213.md](../../../docs/ios27-radio-audio-port-20261213.md)。
