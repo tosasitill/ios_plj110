@@ -3166,7 +3166,15 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		    layer == 0 && !s->wrapped && s->planeCount == 1 &&
 		    s->width == fLogicalW && s->height == fLogicalH &&
 		    sweet_x9_arg("x9_metal_native", 0) == 1) {
-			fmt = x9_display::FormatBGRA;
+			/* X9NMV2Resources imports plane zero whenever planeCount != 0.
+			 * The allocation's default row pitch can differ from the plane's. */
+			const sweet_surface_plane &plane = s->planes[0];
+			if (plane.width == s->width && plane.height == s->height &&
+			    plane.bytesPerElement == 4 && plane.elementWidth == 1 && plane.elementHeight == 1) {
+				surface.offset = plane.offset;
+				surface.bytes_per_row = plane.bytesPerRow;
+				fmt = x9_display::FormatBGRA;
+			}
 		}
 		const int32_t sx = (int32_t)get32(a, 0), sy = (int32_t)get32(a, 4);
 		const int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
@@ -3180,14 +3188,13 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		    sw == (int32_t)fLogicalW && dw == sw && sh == (int32_t)fLogicalH && dh == sh) {
 			panel_content = panel + (uint64_t)X9_FILL_CENTER_Y * fRowBytes + X9_FILL_CENTER_X * 4;
 		}
-		/* 529: no NMV2 frame has ever been visible. Sample the source surface as the CPU sees it after
-		 * the x9lc acquire, for the frames the FILL line logs (no x9vf needed). */
+		/* Sample the same mapping and row pitch that draw_canvas consumes. */
 		if ((x9_fb_present_seq + 1 <= 12 || (x9_fb_present_seq + 1) % (fTickHz * 2) == 0) && src != 0 &&
-		    s->bytesPerElement == 4 && s->bytesPerRow >= s->width * 4 &&
-		    (uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height <= surface.memory_length) {
-			struct x9_fb_sample z = x9_fb_sample_grid((const uint8_t *)(src + s->offset), s->width, s->height, s->bytesPerRow, 32);
-			IOLog("X9 FILL source: seq=%llu layer=%u id=%u %ux%u bpr=%u fmt=%08x sample=%u nonblack=%u opaque=%u checksum=%08x src=(%d,%d %dx%d) dst=(%d,%d %dx%d)\n",
-			    x9_fb_present_seq + 1, layer, id, s->width, s->height, s->bytesPerRow, s->pixelFormat, z.samples, z.nonblack, z.opaque, z.checksum,
+		    s->bytesPerElement == 4 && surface.bytes_per_row >= s->width * 4 &&
+		    (uint64_t)surface.offset + (uint64_t)surface.bytes_per_row * s->height <= surface.memory_length) {
+			struct x9_fb_sample z = x9_fb_sample_grid((const uint8_t *)(src + surface.offset), s->width, s->height, surface.bytes_per_row, 32);
+			IOLog("X9 FILL source: seq=%llu layer=%u id=%u %ux%u bpr=%u root_bpr=%u offset=%llu fmt=%08x sample=%u nonblack=%u opaque=%u checksum=%08x src=(%d,%d %dx%d) dst=(%d,%d %dx%d)\n",
+			    x9_fb_present_seq + 1, layer, id, s->width, s->height, surface.bytes_per_row, s->bytesPerRow, surface.offset, s->pixelFormat, z.samples, z.nonblack, z.opaque, z.checksum,
 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh, (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh);
 		}
 		bool ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
