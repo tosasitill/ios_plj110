@@ -1,0 +1,35 @@
+--- a/iokit/Kernel/arm/X9DisplayGeometry.h
++++ b/iokit/Kernel/arm/X9DisplayGeometry.h
+@@ -4,10 +4,7 @@
+ 
+-/* Keep these equal to mkadt.py. D22 is an iPhone X-class device, so UIKit must
+- * remain 375x812 pt @3x. The panel is 1256x2760. The compositor can either
+- * stretch both axes or copy the logical canvas point-for-point into a black
+- * border. Both layouts preserve the D22 size that selects MobilePhone style 4. */
++/* D93 at 402x874 points @3x. mkadt.py supplies matching disp0 geometry. */
+ #define X9_PANEL_W 1256u
+ #define X9_PANEL_H 2760u
+-#define X9_CANVAS_W 1125u
+-#define X9_CANVAS_H 2436u
++#define X9_CANVAS_W 1206u
++#define X9_CANVAS_H 2622u
+ 
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -675,3 +675,3 @@
+     sysctl_x9_fill_layout, "I",
+-    "X9 point-for-point display: 0 stretch 1125x2436, 1 centre in 1256x2760");
++    "X9 point-for-point display: 0 stretch 1206x2622, 1 centre in 1256x2760");
+ 
+@@ -799,4 +799,4 @@
+ 	if (sweet_board_x9()) {
+-		fLogicalW = X9_CANVAS_W;   /* D22 width: 375 pt @3x */
+-		fLogicalH = X9_CANVAS_H;   /* D22 height: 812 pt @3x */
++		fLogicalW = X9_CANVAS_W;   /* D93 width: 402 pt @3x */
++		fLogicalH = X9_CANVAS_H;   /* D93 height: 874 pt @3x */
+ 		fX9Fill = sweet_x9_arg("x9_fill", 0) == 1;
+@@ -1362,3 +1362,3 @@
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
+-	if (fX9Fill) IOLog("X9 DISPLAY FILL: logical %ux%u -> physical %ux%u;CPU pixel-centre stretch on both axes, separate retained canvas;direct/staged bypass disabled\n",
++	if (fX9Fill) IOLog("X9 DISPLAY FILL: D93 1206x2622 logical %ux%u -> physical %ux%u, separate retained canvas\n",
+ 	    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H);

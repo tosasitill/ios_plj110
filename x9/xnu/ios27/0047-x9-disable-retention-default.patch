@@ -1,0 +1,8 @@
+--- a/iokit/Kernel/arm/SweetX9CSF.cpp
++++ b/iokit/Kernel/arm/SweetX9CSF.cpp
+@@ -762,3 +762,4 @@
+  static int sleep_opt=-1;
+- if(sleep_opt<0)sleep_opt=sweet_x9_arg("x9_gpu_sleep",1);
++ /* 24A446 r50 lost the MCU wake handshake after display idle. */
++ if(sleep_opt<0)sleep_opt=sweet_x9_arg("x9_gpu_sleep",0);
+  if(!metal_service_lock||!IOLockTryLock(metal_service_lock))return 0;

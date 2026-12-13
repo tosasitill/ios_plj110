@@ -43,6 +43,7 @@ FB_W, FB_H, FB_STRIDE = 1256, 2760, 5120
 # HID share the selected map. Keep these equal to X9DisplayGeometry.h and its
 # host regression.
 CANVAS_W, CANVAS_H = 1125, 2436
+D93_CANVAS = (1206, 2622)
 TIMEBASE = 1000000000  # captured arm,armv8-timer clock-frequency; override if needed
 
 
@@ -66,7 +67,8 @@ def node(name, props=(), children=()):
 
 
 def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_window="legacy512", wlan=False,
-          baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False):
+          baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False, d93=False):
+    canvas_w, canvas_h = D93_CANVAS if d93 else (CANVAS_W, CANVAS_H)
     if ram_window not in RAM_WINDOWS:
         raise ValueError("unknown captured X9 RAM window")
     phys_base, mem_size = RAM_WINDOWS[ram_window]
@@ -160,7 +162,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         node('wdt', [ph(), ('no-pmu', u32(1))]),
         node('disp0', [ph(), ('device_type', cstr('display-subsystem')),
             ('compatible', cstr('sweet,display')),
-            ('canvas-width', u32(CANVAS_W)), ('canvas-height', u32(CANVAS_H))])] + ([
+            ('canvas-width', u32(canvas_w)), ('canvas-height', u32(canvas_h))])] + ([
         # launchd loads wifid only if io_device_tree_entry_exists_with_name("wlan")
         # (com.apple.wifid.plist _LimitLoadToDeviceTree = [wlan, marconi-wifi]).
         # Shape of the iPhone X /arm-io/uart4/wlan node; MAC = the fake radio's.
@@ -196,7 +198,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
             ('camera-front', u32(1))]))
     fb = node('sweet-fbcon', [ph(), ('reg', u64(FB, FB_SIZE)),
         ('width', u32(FB_W)), ('height', u32(FB_H)), ('stride', u32(FB_STRIDE))])
-    product = node('product', [ph()] + product_properties(island=island))
+    product = node('product', [ph()] + product_properties(island=island, d93=d93))
     if haptic:
         # HakiOS D22 Actuator discovery. Physical READY is separately gated
         # by the native HAL; these are capabilities, not Apple GPIO/MMIO.

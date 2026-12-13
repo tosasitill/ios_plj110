@@ -1,5 +1,10 @@
 # X9 iOS 27 内核与 KEXT
 
+### 24A446 的画布与触摸
+
+在 r50 的补丁列表后依次追加 `0046-x9-d93-canvas.patch` 和 `0047-x9-disable-retention-default.patch`。0046 的 framebuffer 标记让 `boot-xnu.py` 为 APFS 候选选择 D93 的 1206×2622 画布和 2622 artwork subtype。旧内核仍使用 D22。物理面板仍是 1256×2760，居中布局的左上角在 (25,69)。HID 与显示共用 `X9DisplayGeometry.h`，黑边触摸钳位到最近边缘。0047 默认关闭 GPU MCU retention，以避开 r50 的唤醒失败。该设置可能增加息屏功耗。
+
+
 这个构建入口产出主机参考内核。平台目标是 PLJ110 的 LK 直启、arm64e、16 KiB XNU 页。当前补丁集基于公开的 `xnu-12377.121.6`，沿用 UniXNU 的通用机型配置作为编译基座。X9 补丁显式选择 16 KiB granule。X9 的启动 ABI、驱动 overlay、密钥生命周期和设备打包尚在迁移。
 
 原厂捐赠输入固定为 iPhone17,1 / D93AP / 24A446。原厂镜像是 Darwin 27.0.0、XNU `13432.2.10~2` 的 arm64e fileset。Apple 公开仓库已核对 `12377.121.6`；未找到 `13432` 标签。两个版本之间的符号和 KPI 需要逐项核对。 [Apple XNU](https://github.com/apple-oss-distributions/xnu/tags) · [UniXNU arm64e](https://unixnu.com/porting/arm64e)

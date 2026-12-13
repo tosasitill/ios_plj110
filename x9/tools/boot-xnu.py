@@ -94,7 +94,11 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     bctl = bootctl.prepare(a.boot_control.read_bytes(), a.slot) if a.boot_control else None
     bargs = a.boot_args.split()  # absent tokens take the kernel board defaults
+    # Preserve the D22 canvas when packaging older kernels. The D93 marker
+    # is emitted by the same framebuffer that uses the new HID geometry.
+    d93 = 'rd=x9apfs' in bargs and b'X9 DISPLAY FILL: D93 1206x2622' in a.kernel.read_bytes()
     tree = mkadt.build(timebase=a.timebase, console_base=a.console_base, console_size=a.console_size, ram_window=a.ram_window,
+                       d93=d93,
                        wlan=x9_boot_defaults.value(bargs, 'x9_wifi_fake') == 1 or x9_boot_defaults.value(bargs, 'x9_wifi_real') == 1,
                        baseband=x9_boot_defaults.value(bargs, 'x9_bb') == 1,
                        torch=x9_boot_defaults.value(bargs, 'x9_torch') == 3,
