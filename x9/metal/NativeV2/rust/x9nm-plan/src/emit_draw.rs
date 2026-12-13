@@ -546,7 +546,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
             return Err(PlanError::Malformed("draw outside a render pass"));
         }
         let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
-        let fragment = pipe.fragment.clone().ok_or(PlanError::Unsupported("draw with a depth-only pipeline (no fragment shader) is not lowered"))?;
+        let fragment = pipe.fragment.as_ref();
+        let fs_flags = fragment.map_or(0, |f| f.flags);
         if !pipe.rasterization_enabled {
             return Err(PlanError::Unsupported("rasterization-disabled draw (no fragment job) is not lowered"));
         }
@@ -595,7 +596,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // PanVK color_attachment_written_mask uses shader outputs. Even an OFF
         // blend slot can have a BLEND instruction. Channel masks belong to the
         // blend table, not the DCD dependency masks for subsequent LD_TILE.
-        let rt_written = fragment.color_outputs & rt_bound;
+        let rt_written = fragment.map_or(0, |f| f.color_outputs) & rt_bound;
 
         // The call: index buffer, counts and the draw sysvals known at record time.
         let mut indirect: Option<(u64, bool)> = None;
@@ -685,10 +686,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
         // Shader stages. The vertex stage's draw sysvals: known values are written now, the loaded ones of an
         // indirect draw are stored by the stream after the arguments load.
-        let attr = if fragment.ld_var { Some(self.varying_attributes(&fragment, pipe.vertex.varying_size)?) } else { None };
+        let attr = if let Some(f) = fragment.filter(|f| f.ld_var) { Some(self.varying_attributes(f, pipe.vertex.varying_size)?) } else { None };
         // PanVK uses the linked fragment shader's generic slot numbers to select which
         // varyings the vertex shader must compensate for before perspective interpolation.
-        vals.noperspective_mask = fragment.varyings.iter()
+        vals.noperspective_mask = fragment.into_iter().flat_map(|f| &f.varyings)
             .filter(|v| v.noperspective && v.index < 32)
             .fold(0, |mask, v| mask | (1 << v.index));
         let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
@@ -707,7 +708,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let mut internal = Vec::with_capacity(rt_count);
         for i in 0..rt_count {
             let words = match (pipe.targets.get(i), colors.get(i).and_then(|c| c.plane)) {
-                (Some((fmt, st)), Some(pl)) if *fmt != 0 => self.blend_words(st, pl.format.chan_bits)?,
+                (Some((fmt, st)), Some(pl)) if fragment.is_some() && *fmt != 0 => self.blend_words(st, pl.format.chan_bits)?,
                 _ => pipeline::blend_off()?.words,
             };
             internal.push(internal_half(&words));
@@ -721,19 +722,25 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // 521: the FAU slot holds the descriptor's internal half itself (load_blend_descriptor_pan reads it as the
         // descriptor), not its address. An address read as a descriptor is mode 0 (shader) with PC 0: the fragment
         // shader branched to address 0 (AS1 execute fault). Unused slots get the disabled descriptor, like PanVK.
-        let off = internal_half(&pipeline::blend_off()?.words);
-        let fs_blend = fragment.blend_descriptors.then(|| BlendFau {
-            consts: self.blend_color.map(|c| (c as f32).to_bits()),
-            descs: (0..8).map(|i| internal.get(i).copied().unwrap_or(off)).collect(),
-        });
-        let mut fs_vals = DrawVals::default().with_viewport(&vp);
-        for (i, c) in colors.iter().enumerate().take(8) {
-            if let Some(pl) = c.plane {
-                let conv = crate::mali_v14::InternalConversion { memory_format: pl.format.blend_fmt, raw: false };
-                fs_vals.rt_conv[i] = conv.pack().map_err(|_| PlanError::Unsupported("render target memory format does not pack"))?[0];
+        // PanVK prepare_fs: a null program still runs fixed-function
+        // depth/stencil and occlusion. Clear the preceding draw's FS pointers.
+        let mut fs = if let Some(fragment) = fragment {
+            let off = internal_half(&pipeline::blend_off()?.words);
+            let fs_blend = fragment.blend_descriptors.then(|| BlendFau {
+                consts: self.blend_color.map(|c| (c as f32).to_bits()),
+                descs: (0..8).map(|i| internal.get(i).copied().unwrap_or(off)).collect(),
+            });
+            let mut fs_vals = DrawVals::default().with_viewport(&vp);
+            for (i, c) in colors.iter().enumerate().take(8) {
+                if let Some(pl) = c.plane {
+                    let conv = crate::mali_v14::InternalConversion { memory_format: pl.format.blend_fmt, raw: false };
+                    fs_vals.rt_conv[i] = conv.pack().map_err(|_| PlanError::Unsupported("render target memory format does not pack"))?[0];
+                }
             }
-        }
-        let mut fs = self.stage_tables(FRAGMENT, &fragment.sh, fs_vals, attr, fs_blend.as_ref())?;
+            self.stage_tables(FRAGMENT, &fragment.sh, fs_vals, attr, fs_blend.as_ref())?
+        } else {
+            dr::Stage::default()
+        };
         let runtime: Vec<(u32, usize)> = if indirect.is_some() {
             stage_sysvals(&pipe.vertex.sh, true)?
                 .into_iter()
@@ -762,7 +769,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             face.write_mask & 0xff != 0
                 && [face.fail, face.depth_fail, face.pass].iter().any(|&op| op != desc::mtl::STENCIL_KEEP)
         });
-        let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias, fragment.flags)?, 64)?;
+        let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias, fs_flags)?, 64)?;
 
         // Occlusion counting writes into the pass's visibility buffer.
         let (occlusion, oq) = if self.vis_mode == dr::mtl::VISIBILITY_COUNTING {
@@ -784,23 +791,24 @@ impl<'a, R: Resolver> Lower<'a, R> {
             self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP,
             pipe.vertex.secondary,
             extended_fifo,
-            fragment.flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
+            fs_flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
         )?;
         let dcd = dr::dcd_flags(&dr::DcdIn {
             polygon: dr::is_polygon(draw_prim),
             cull_mode: self.raster.cull_mode,
             front_winding: self.raster.front_winding,
             occlusion,
-            rt_read: fragment.fb_fetch_mask & rt_bound,
+            rt_read: fragment.map_or(0, |f| f.fb_fetch_mask) & rt_bound,
             rt_written,
             write_zs: ds.depth_write || ds.stencil_enabled,
             updates_zs: ds.depth_write || stencil_writes,
             zs_always_passes,
-            fragment_flags: fragment.flags,
+            fragment_flags: fs_flags,
+            no_fragment: fragment.is_none(),
             sample_mask: self.sample_mask,
             multisample: sc > 1,
-            alpha_to_coverage: pipe.alpha_to_coverage,
-            evaluate_per_sample: pipe.sample_shading && sc > 1,
+            alpha_to_coverage: fragment.is_some() && pipe.alpha_to_coverage,
+            evaluate_per_sample: fragment.is_some() && pipe.sample_shading && sc > 1,
         })?;
 
         let regs = dr::IdvsRegs {
@@ -834,7 +842,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // and the full binaries of both stages when they fit the probe. MOVE48 r86 names the readback area.
         {
             static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            if cfg!(not(test)) && N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 64 {
+            if cfg!(not(test)) && fragment.is_some() && vs.fau & 0x00ff_ffff_ffff_ffff != 0 && N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 64 {
                 let binaries = self.r.draw_probe_binary(vs.spd).zip(self.r.draw_probe_binary(fs.spd));
                 let extra = binaries.map_or(0, |(vs, fs)| 32 + vs.bytes + fs.bytes);
                 let dbg = self.up.alloc(DRAW_PROBE_PREFIX_BYTES + extra, 64)?;

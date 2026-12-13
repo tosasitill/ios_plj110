@@ -501,7 +501,7 @@ fn triangle_draw_runs_idvs_and_the_fragment_job_after_tiling() {
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_HIGH), Some(vr.viewport_high));
     assert_eq!(reg64(vt, idvs_sr::VIEWPORT_LOW), Some(vr.viewport_low));
     assert_eq!(reg64(vt, idvs_sr::SCISSOR_BOX), Some(vr.scissor));
-    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_read: 0, rt_written: 1, write_zs: false, updates_zs: false, zs_always_passes: true, fragment_flags: 0, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
+    let dcd = dr::dcd_flags(&dr::DcdIn { polygon: true, cull_mode: 0, front_winding: 1, occlusion: 0, rt_read: 0, rt_written: 1, write_zs: false, updates_zs: false, zs_always_passes: true, fragment_flags: 0, no_fragment: false, sample_mask: 0xf, multisample: false, alpha_to_coverage: false, evaluate_per_sample: false }).unwrap();
     assert_eq!([written(vt, 57), written(vt, 58), written(vt, 59)], dcd.map(|w| Some(u64::from(w))));
     // 522: all 8 slots, the ones past the pass's colour targets disabled (a shader may write an unbound output).
     let bd = written(vt, idvs_sr::BLEND_DESC).unwrap();
@@ -717,9 +717,33 @@ fn boolean_visibility_is_refused_and_counting_writes_the_slot() {
 }
 
 #[test]
-fn draw_without_a_fragment_stage_is_refused() {
+fn depth_only_draw_has_no_fragment_program_or_color_writes() {
+    let mut pass = clear_pass();
+    pass.color_count = 0;
+    pass.color[0] = Default::default();
+    pass.depth = attachment(31, load::CLEAR, store::STORE, [0.0; 4]);
+    let mut m = Mock::new();
+    m.dss[0].1.depth_write = true;
+    let bytes = batch(&frame(9, pass, vec![direct(3, 3)]));
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let vt = e.stream.words();
+    let zsd = reg64(vt, idvs_sr::ZSD).unwrap();
+    let depth = le32(&e.upload, (zsd - e.upload_base) as usize + 16);
+    assert_eq!((depth >> 25) & 7, 6, "fixed-function depth source and write enable");
+    assert_eq!(written(vt, idvs_sr::DCD0).unwrap() & 0x1bf, 0x183);
+    for reg in [idvs_sr::FRAGMENT_SPD, idvs_sr::FRAGMENT_SRT, idvs_sr::FRAGMENT_FAU] {
+        assert_eq!(reg64(vt, reg), Some(0));
+    }
+    assert_eq!(written(vt, idvs_sr::DCD1).unwrap() >> 16, 0);
+    assert_eq!(written(vt, idvs_sr::DCD2).unwrap() & 0xffffff, 0);
+    assert!(vt.iter().any(|w| w >> 56 == u64::from(cs_opcode::RUN_IDVS2)));
+    assert!(e.fragment.is_some());
+}
+
+#[test]
+fn depth_only_pipeline_still_checks_attachment_formats() {
     let r = run(&frame(9, clear_pass(), vec![direct(3, 3)]));
-    assert!(matches!(r, Err(PlanError::Unsupported(_))));
+    assert!(matches!(r, Err(PlanError::Malformed(_))));
 }
 
 #[test]

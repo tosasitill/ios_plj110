@@ -247,6 +247,7 @@ pub struct DcdIn {
     pub updates_zs: bool,
     pub zs_always_passes: bool,
     pub fragment_flags: u32,
+    pub no_fragment: bool,
     pub sample_mask: u32,
     /// Multisampled pass (DCD multisample_enable).
     pub multisample: bool,
@@ -262,7 +263,7 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
     let flags = i.fragment_flags;
     let modifies_coverage = i.alpha_to_coverage || flags & (refl::CAN_DISCARD | refl::WRITES_SAMPLE_MASK) != 0;
     let shader_writes_zs = flags & (refl::WRITES_DEPTH | refl::WRITES_STENCIL) != 0;
-    let force_early = flags & refl::EARLY_FRAGMENT_TESTS != 0;
+    let force_early = i.no_fragment || flags & refl::EARLY_FRAGMENT_TESTS != 0;
     // PanVK pan_earlyzs.c, arch 14. The Metal path exposes colour fetch, but
     // does not lower shader reads of the depth/stencil tile buffer.
     let late_kill = !force_early && (shader_writes_zs || flags & refl::WRITES_GLOBAL != 0);
@@ -277,6 +278,11 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
     };
     let f0 = pack_words(|w| {
         DCDFlags0 {
+            // panvk_vX_cmd_draw.c cmd_emit_dcd, no-FS branch.
+            allow_forward_pixel_to_kill: i.no_fragment,
+            allow_forward_pixel_to_be_killed: i.no_fragment,
+            overdraw_alpha0: i.no_fragment,
+            overdraw_alpha1: i.no_fragment,
             pixel_kill_operation: kill,
             zs_update_operation: if late_update { pixel_kill::FORCE_LATE } else { pixel_kill::FORCE_EARLY },
             occlusion_query: i.occlusion,
@@ -299,7 +305,7 @@ pub fn dcd_flags(i: &DcdIn) -> Result<[u32; 3], PlanError> {
             write_mask: i.rt_written,
             no_shader_depth_read: true,
             no_shader_stencil_read: true,
-            z_write_or_stencil: i.write_zs,
+            z_write_or_stencil: !i.no_fragment && i.write_zs,
             hsr_update_operation: if modifies_coverage || late_update {
                 hsr_update::LATE
             } else {
