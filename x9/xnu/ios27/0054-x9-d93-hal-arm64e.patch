@@ -1,0 +1,115 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8651,6 +8651,102 @@
+ #include "x9_microphone_install.inc"
+ #include "x9_haptic_install.inc"
+ #include "x9_speaker_install.inc"
++
++/* D93/24A446: audiomxd loads only arm64e HAL plug-ins. The r62a unified log
++ * shows all three X9 bundles rejected: "incompatible architecture (have
++ * 'arm64', need 'arm64e')". Earlier rounds left thin-arm64 X9 bundles on the
++ * APFS root and the direct installers never replace a different file, so the
++ * stale copies would stay forever. Before the read-only SystemOS union, move
++ * such a stale *own* bundle out of HAL discovery (kept, not deleted) and let
++ * the existing installer publish the embedded bundle. Apple bundles, arm64e
++ * bundles and an existing aside copy are never touched. */
++#define X9_HAL_ASIDE_DIR "/System/Library/Audio/Plug-Ins"
++static int
++x9_hal_arm64e_header(const uint8_t *h, uint32_t bytes)
++{
++	uint32_t w[3];
++	if (bytes < sizeof(w)) return EINVAL;
++	memcpy(w, h, sizeof(w));
++	if (w[0] != 0xfeedfacfu || w[1] != 0x0100000cu) return EFTYPE;
++	return (w[2] & 0x00ffffffu) == 2 ? 0 : EBADARCH;
++}
++
++static int
++x9_hal_file_arm64e(const char *path)
++{
++	vnode_t vp = NULLVP; vfs_context_t ctx = vfs_context_kernel();
++	int e = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (e) return e;
++	if (!vnode_isreg(vp)) { vnode_put(vp); return EFTYPE; }
++	uint8_t h[12]; int resid = 0;
++	e = vn_rdwr(UIO_READ, vp, (caddr_t)h, sizeof(h), 0, UIO_SYSSPACE, 0,
++	    vfs_context_ucred(ctx), &resid, current_proc());
++	vnode_put(vp);
++	if (e) return e;
++	if (resid) return EFTYPE;
++	return x9_hal_arm64e_header(h, sizeof(h));
++}
++
++static int
++x9_hal_set_aside_arm64(proc_t p, user_addr_t scratch, user_addr_t end,
++    const char *label, const char *driver, const char *exe,
++    const void *table, unsigned count, int *moved)
++{
++	const struct x9_hal_file_view *files = (const struct x9_hal_file_view *)table;
++	char bundle[256], exe_path[320], aside[256];
++	*moved = 0;
++	unsigned i = 0;
++	for (; i < count; i++) if (!strcmp(files[i].name, exe)) break;
++	if (i == count) return EINVAL;
++	/* Never publish an arm64 executable on D93 again. */
++	int e = x9_hal_arm64e_header(files[i].data, files[i].bytes);
++	if (e) { printf("X9 %s HAL: embedded %s is not arm64e errno=%d; not replacing\n", label, exe, e); return e; }
++	int n1 = snprintf(bundle, sizeof(bundle), "%s/%s", X9_HAL_ASIDE_DIR "/HAL", driver);
++	int n2 = snprintf(exe_path, sizeof(exe_path), "%s/%s", bundle, exe);
++	int n3 = snprintf(aside, sizeof(aside), "%s/.x9-arm64-%s", X9_HAL_ASIDE_DIR, driver);
++	if (n1 < 0 || n2 < 0 || n3 < 0 || (size_t)n1 >= sizeof(bundle) ||
++	    (size_t)n2 >= sizeof(exe_path) || (size_t)n3 >= sizeof(aside)) return E2BIG;
++	e = x9_hal_file_arm64e(exe_path);
++	if (e == 0 || e == ENOENT) return 0;           /* current or absent */
++	if (e != EBADARCH) return e;                   /* not a thin arm64 Mach-O: leave it */
++	if (scratch > end || (size_t)n1 + (size_t)n3 + 2 > end - scratch) return E2BIG;
++	if ((e = copyout(bundle, scratch, (size_t)n1 + 1)) ||
++	    (e = copyout(aside, scratch + (size_t)n1 + 1, (size_t)n3 + 1))) return e;
++	int32_t rv = 0;
++	struct renameatx_np_args mv = {
++		.fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD,
++		.to = scratch + (size_t)n1 + 1, .flags = RENAME_EXCL
++	};
++	e = renameatx_np(p, &mv, &rv);
++	if (!e) *moved = 1;
++	printf("X9 %s HAL: stale arm64 %s moved to %s errno=%d\n", label, driver, aside, e);
++	return e;
++}
++
++static void
++x9_hal_refresh_d93(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	if (proc_getpid(p) != 1 || !sweet_x9_apfs_root() || !sweet_x9_arg("x9_hal_arm64e", 1)) return;
++	int moved = 0, e;
++	if (sweet_x9_microphone_mode() == 2) {
++		e = x9_hal_set_aside_arm64(p, scratch, end, "MIC", "X9Microphone.driver", "X9Microphone",
++		    x9_mic_hal_files, sizeof(x9_mic_hal_files) / sizeof(x9_mic_hal_files[0]), &moved);
++		if (!e) e = x9_microphone_install(p, scratch, end);
++		printf("X9 MIC HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++	}
++	if (sweet_x9_haptic_mode() >= 2) {
++		e = x9_hal_set_aside_arm64(p, scratch, end, "HAPTIC", "X9Haptic.driver", "X9Haptic",
++		    x9_haptic_hal_files, sizeof(x9_haptic_hal_files) / sizeof(x9_haptic_hal_files[0]), &moved);
++		if (!e) e = x9_haptic_install(p, scratch, end);
++		printf("X9 HAPTIC HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++	}
++	if (x9_speaker_hal_mode()) {
++		e = x9_hal_set_aside_arm64(p, scratch, end, "SPEAKER", "X9Audio.driver", "X9Audio",
++		    x9_speaker_hal_files, X9_SPEAKER_HAL_FILES, &moved);
++		if (!e) e = x9_speaker_install(p, scratch, end);
++		printf("X9 SPEAKER HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++	}
++}
+ #include "x9_bluetooth_root.inc"
+ #include "x9_bt_settings_exec_env.inc"
+ #include "x9_bt_audio_exec_env.inc"
+@@ -10894,7 +10990,8 @@
+ 			int tz = x9_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 			printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
+ 		}
+-		printf("X9 D93: preserve native carrier and HAL files; skip D22 installers and carrier cache edits\n");
++		printf("X9 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
++		x9_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
+ 	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);

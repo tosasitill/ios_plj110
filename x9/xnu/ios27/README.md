@@ -190,3 +190,16 @@ r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 Nat
 `x9_shanghai=1` 默认关闭。打开时只接受原厂 US/Pacific 或已设置的 Asia/Shanghai。核实上海时区文件后用 RENAME_SWAP 切换，原链接留在同目录 localtime.x9-before-shanghai。其他时区和已有备份不会被覆盖。关闭选项不会撤销已完成的交换。RTC 继续使用 UTC。首次变更需要授权与私有清单预检。
 
 历史 r62a 使用 c8c4970a 的 0052、0051、旧版 0053 与 r2072。用户确认时间已正常。原厂 D93 运营商文件和设备已有的两个音频二进制与旧安装器输入不一致，安装器报告 EEXIST，未覆盖。该实验不作为当前安装指引。
+
+## 0054 D93 HAL 插件 arm64e 刷新
+
+接在 0053 之后。r62a 磁盘统一日志（.local/x9/logs/ios27-r62a-disk）显示 audiomxd 加载 X9Microphone、X9Haptic、X9Audio 三个 HAL 插件全部失败：`incompatible architecture (have 'arm64', need 'arm64e')`。根盘上的三个包是 2026-12-12 10:29 UTC 写入的 arm64 旧版，安装器遇到不同文件只报 EEXIST、不覆盖；0053 又在 APFS 根上跳过安装，所以旧包会一直留着。
+
+0054 在 SystemOS 联合挂载之前（PID1、APFS 根、`x9_hal_arm64e` 默认 1）逐个检查三个 X9 包：
+- 可执行文件是 thin arm64 Mach-O（cpusubtype 不是 2）时，把整个包 `RENAME_EXCL` 移到 `/System/Library/Audio/Plug-Ins/.x9-arm64-<name>.driver`（移出 HAL 扫描目录，保留不删；已有同名备份则停止）。
+- 然后调用原有安装器（x9_hal_direct）写入内核内嵌的包；内嵌可执行文件不是 arm64e 时拒绝替换。
+- 已是 arm64e、不存在、或不是 arm64 Mach-O 的一律不动；Apple 自带插件不在处理范围。
+- 日志：`X9 <MIC|HAPTIC|SPEAKER> HAL: D93 arm64e before SystemOS moved=N errno=N`。
+
+构建前必须用 `--arch arm64e` 重新生成三个载荷（`x9/audio/build-microphone.py`、`x9/audio/build.py --embed`、`x9/haptic/build.py`），否则内核拒绝替换。主机验证：在 0053 之后的 kern_exec.c 副本上生成补丁，按 kern_exec.o.json 原命令单文件 arm64e 编译 rc=0，新增代码无告警。未整包构建、未上机。
+
