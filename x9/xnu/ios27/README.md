@@ -182,3 +182,16 @@ HID already uses the matching stretch inverse map. Not yet hardware-verified.
 ## r58 的设备验证范围
 
 r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 NativeV2 r2069。设备已从 iOS 经 USB 回到 bootloader fastboot。0050 与 0051 是后续独立移植，已在 r58 源码副本按顺序应用通过，尚未构建和上机验证。图标渲染任务已完成，但桌面图标仍缺失。
+
+## 0053 时区、蜂窝和音频
+
+r62a 在 0049 之后依次应用 0052、0051、0053。0053 依赖 0051 的安装器，联合挂载前只处理 CBN、麦克风、扬声器和 BBFW。iOS 27 的 boot-ios27.json 显式设置 `x9_ui=0`，跳过旧版 UI 插件。先生成 arm64e 音频载荷，输出目录须是新目录。
+
+```sh
+python3 -I x9/audio/build-microphone.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --out "$d/mic"
+python3 -I x9/audio/build.py --developer-dir "$DEVELOPER_DIR" --arch arm64e --embed --out "$d/speaker"
+```
+
+r62a 追加 `x9_initwait=8 x9_metal_native=1 x9_shanghai=1 x9_bb_logging=0 x9_hfs_reserve_mb=-1`。时区选项默认关闭。启用时只接受原厂 US/Pacific 链接或已设置的 Asia/Shanghai，检查上海时区文件后用 RENAME_SWAP 交换，原链接留在同目录的 localtime.x9-before-shanghai。保留其他时区和已有备份。关闭选项不会撤销已完成的交换。RTC 继续读 UTC。
+
+根盘变更需要授权和私有清单预检。CBN、Mav17 只使用已有兼容文件，不写基带分区。查看 X9 RADIO PRE 的联合挂载后验证结果。文件可见性、CommCenter 数据会话、HAL 加载、实际录放音须分别验证。

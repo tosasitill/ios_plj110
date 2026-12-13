@@ -1,0 +1,119 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10736,6 +10736,65 @@
+ static bool x9_pre_tried[X9_PRE_COUNT];
+ static int x9_pre_error[X9_PRE_COUNT];
+ 
++/* One-time opt-in for the D93 factory link. Never replace a user's zone or
++ * an existing backup. RENAME_SWAP leaves the original symlink at backup. */
++static int
++x9_zone_is(proc_t p, user_addr_t path, user_addr_t buf, const char *expected)
++{
++	char value[80];
++	int32_t count = 0;
++	struct readlink_args read_zone = { .path = path, .buf = buf, .count = sizeof(value) };
++	int e = readlink(p, &read_zone, &count);
++	if (e) return e;
++	if (count != (int32_t)strlen(expected) || count >= (int32_t)sizeof(value)) return EEXIST;
++	e = copyin(buf, value, (size_t)count);
++	if (e) return e;
++	return memcmp(value, expected, (size_t)count) ? EEXIST : 0;
++}
++
++static int
++x9_seed_shanghai(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	static const char local[] = "/private/var/db/timezone/localtime";
++	static const char backup[] = "/private/var/db/timezone/localtime.x9-before-shanghai";
++	static const char zone[] = "/var/db/timezone/zoneinfo/Asia/Shanghai";
++	static const char factory[] = "/var/db/timezone/zoneinfo/US/Pacific";
++	if (!sweet_x9_ufs_root_writable()) return EROFS;
++	if (scratch > end || sizeof(local) + sizeof(backup) + 80 > end - scratch) return E2BIG;
++	user_addr_t saved = scratch + sizeof(local), buf = saved + sizeof(backup);
++	int e = copyout(local, scratch, sizeof(local));
++	if (e) return e;
++	e = x9_zone_is(p, scratch, buf, zone);
++	if (e != 0 && e != EEXIST) return e;
++	bool done = e == 0;
++	if (!done && (e = x9_zone_is(p, scratch, buf, factory))) return e;
++	vnode_t vp = NULLVP;
++	e = vnode_lookup(zone, 0, &vp, vfs_context_kernel());
++	if (e) return e;
++	bool regular = vnode_vtype(vp) == VREG;
++	vnode_put(vp);
++	if (!regular) return EINVAL;
++	if (done) return 0;
++	if ((e = copyout(backup, saved, sizeof(backup))) ||
++	    (e = copyout(zone, buf, sizeof(zone)))) return e;
++	int32_t rv = 0;
++	struct symlink_args link_zone = { .path = buf, .link = saved };
++	e = symlink(p, &link_zone, &rv);
++	if (e) return e;
++	struct renameatx_np_args swap = {
++		.fromfd = AT_FDCWD, .from = saved, .tofd = AT_FDCWD, .to = scratch,
++		.flags = RENAME_SWAP
++	};
++	e = renameatx_np(p, &swap, &rv);
++	if (e) {
++		struct unlink_args drop = { .path = saved };
++		(void)unlink(p, &drop, &rv);
++		return e;
++	}
++	e = x9_zone_is(p, scratch, buf, zone);
++	return e ? e : x9_zone_is(p, saved, buf, factory);
++}
++
+ static void
+ x9_radio_audio_preinstall(proc_t p, user_addr_t scratch, user_addr_t end)
+ {
+@@ -10747,6 +10806,8 @@
+ 		return;
+ 	}
+ 	for (unsigned i = 0; i < X9_PRE_COUNT; i++) {
++		if (i == X9_PRE_UI || i == X9_PRE_HAPTIC)
++			continue;
+ 		int e = 0;
+ 		switch (i) {
+ 		case X9_PRE_CBN:
+@@ -10932,11 +10993,41 @@
+ 		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 		printf("X9 Setup: 24A446 preferences before SystemOS errno=%d\n", seed_error);
+ 	 }
++	 if (sweet_x9_apfs_root() && sweet_early_is_x9() && proc_getpid(p) == 1 &&
++	     sweet_x9_arg("x9_shanghai", 0) == 1) {
++		int tz = x9_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
++	 }
+ 	 x9_radio_audio_preinstall(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
+ 	 x9_radio_audio_union_verify();
++#if X9_CBN_PRESENT
++	 if (x9_pre_tried[X9_PRE_CBN] && x9_cbn_install_verified) {
++		int e = x9_cbn_alias(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end, 2);
++		for (unsigned i = 0; !e && i < sizeof(x9_cbn_files)/sizeof(x9_cbn_files[0]); i++) {
++			const struct x9_cbn_file *file = &x9_cbn_files[i];
++			e = x9_bbfw_equal(file->path, file->sha, file->bytes);
++		}
++		if (e) x9_cbn_install_verified = 0;
++		printf("X9 RADIO PRE: CBN union view errno=%d\n", e);
++	 }
++#endif
++#if X9_BBFW_PRESENT
++	 if (x9_pre_tried[X9_PRE_BBFW] && !x9_pre_error[X9_PRE_BBFW] &&
++	     sweet_x9_arg("x9_bb", 0) == 1 && sweet_x9_arg("x9_bb_firmware", 1) == 1) {
++		int e = 0;
++		for (unsigned i = 0; !e && i < sizeof(x9_bbfw_files)/sizeof(x9_bbfw_files[0]); i++) {
++			const struct x9_bbfw_file *file = &x9_bbfw_files[i];
++			char name[320];
++			int n = snprintf(name, sizeof(name), "/usr/standalone/firmware/Baseband/Mav17/%s", file->name);
++			e = n < 0 || (size_t)n >= sizeof(name) ? E2BIG :
++			    x9_bbfw_equal(name, file->sha256, file->bytes);
++		}
++		printf("X9 RADIO PRE: Mav17 standalone union view errno=%d\n", e);
++	 }
++#endif
+ 	 extern void x9_audio_handoff_report(void);
+ 	 x9_audio_handoff_report();
+ 	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
