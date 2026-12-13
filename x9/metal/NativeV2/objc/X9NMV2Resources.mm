@@ -497,7 +497,9 @@ extern "C" id<MTLTexture> x9nmv2_new_texture(id device, MTLTextureDescriptor *de
         int32_t r = heap ? x9nm_heap_alloc(d, heap->_id, tl.size, tl.align, heapOffset, X9NM_RESOURCE_KIND_TEXTURE, &i)
                          : x9nm_buffer_create(d, tl.size, &i);
         if (r != X9NM_OK) {
-            x9nmv2_log("newTexture allocation failed bytes=%llu r=%d", (unsigned long long)tl.size, r);
+            x9nmv2_log("newTexture allocation failed bytes=%llu r=%d heap=%d align=%llu fmt=%lu usage=%#lx why=%s",
+                       (unsigned long long)tl.size, r, heap != nil, (unsigned long long)tl.align,
+                       (unsigned long)desc.pixelFormat, (unsigned long)desc.usage, x9nmv2_last_error(x9nmv2_state(device)).UTF8String);
             return nil;
         }
         x9nmv2_adopt(t, device, i, options);

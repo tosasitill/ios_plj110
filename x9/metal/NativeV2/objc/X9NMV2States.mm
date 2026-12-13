@@ -140,6 +140,13 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
         vd.swizzle[2] = view->_swizzle.blue;
         vd.swizzle[3] = view->_swizzle.alpha;
         vd.usage = (uint32_t)view->_usage;
+        // 24A446 backboardd uses 0x10005 for BGRA8 shader-read/render
+        // targets. Preserve the public usage and pass only the two known
+        // operations to the descriptor planner for this observed combination.
+        if (fmt == MTLPixelFormatBGRA8Unorm && view->_type == MTLTextureType2D &&
+            vd.usage == 0x10005u) {
+            vd.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        }
         X9NMV2TextureView *v = [X9NMV2TextureView new];
         v->_device = view->_device;
         int32_t r = x9nm_texture_view_create(d, &vd, &v->_handle, v->_descriptor);
