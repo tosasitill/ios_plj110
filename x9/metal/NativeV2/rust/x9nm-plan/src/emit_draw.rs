@@ -762,7 +762,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             face.write_mask & 0xff != 0
                 && [face.fail, face.depth_fail, face.pass].iter().any(|&op| op != desc::mtl::STENCIL_KEEP)
         });
-        let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias)?, 64)?;
+        let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias, fragment.flags)?, 64)?;
 
         // Occlusion counting writes into the pass's visibility buffer.
         let (occlusion, oq) = if self.vis_mode == dr::mtl::VISIBILITY_COUNTING {

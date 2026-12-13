@@ -555,19 +555,33 @@ fn icon_mrt_outputs_survive_alternating_blend_masks() {
     // r55 FT DRAW 158/219/280: both BLEND instructions survive in all three
     // binaries. The last shader fetches both tiles after the RT1-only draw.
     let mut m = Mock::new();
-    let mut pass = X9nmRenderPassPayload { width: 194, height: 194, sample_count: 1, color_count: 2, flags: 1, ..Default::default() };
+    let mut pass = X9nmRenderPassPayload { width: 194, height: 194, sample_count: 1, color_count: 3, flags: 1, ..Default::default() };
     let mut pipe = m.render_pipeline(5).unwrap();
     pipe.targets.clear();
-    for (i, fmt) in [115, 65].into_iter().enumerate() {
+    for (i, fmt) in [115, 65, 115].into_iter().enumerate() {
         let mut target = view(fmt, fmt, x9nm_image_layout::U_INTERLEAVED_16X16);
         target.texture.width = 194;
         target.texture.height = 194;
         let h = 100 + i as u64;
         m.images.push((h, ImageView { desc: target, resource_va: 0x6100_0000 + i as u64 * 0x100000 }));
-        pass.color[i] = attachment(h, load::LOAD, store::STORE, [0.0; 4]);
+        pass.color[i] = if i == 0 { attachment(h, load::LOAD, store::STORE, [0.0; 4]) } else { attachment(h, load::CLEAR, store::DONT_CARE, [0.0; 4]) };
         let bt = BlendTarget { pixel_format: fmt, write_mask: 15, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
         pipe.targets.push((fmt, pipeline::blend_state(&bt, formats::lookup(fmt), i as u32).unwrap()));
     }
+    // r57: the pass also has an unused RT2 and depth/stencil. Draws 1 and 2
+    // share depth state but only draw 2 emits ZS_EMIT.z.
+    pipe.targets[2].1 = pipeline::blend_off().unwrap();
+    for (h, fmt) in [(31, DEPTH32), (33, STENCIL8)] {
+        let image = &mut m.images.iter_mut().find(|(id, _)| *id == h).unwrap().1;
+        assert_eq!(image.desc.pixel_format, fmt);
+        image.desc.texture.width = 194;
+        image.desc.texture.height = 194;
+    }
+    pass.depth = attachment(31, load::CLEAR, store::STORE, [0.0; 4]);
+    pass.stencil = attachment(33, load::CLEAR, store::STORE, [0.0; 4]);
+    m.dss[0].1.depth_compare = mtl::COMPARE_GREATER_EQUAL;
+    m.dss[0].1.depth_write = true;
+    m.dss.push((7, DepthStencilDesc { depth_write: false, ..m.dss[0].1 }));
     let mut body = Vec::new();
     for (i, flags) in [0xe00, 0x801002, 0x808600].into_iter().enumerate() {
         let mut draw = pipe.clone();
@@ -575,6 +589,11 @@ fn icon_mrt_outputs_survive_alternating_blend_masks() {
         fs.flags = flags;
         fs.color_outputs = 3;
         fs.fb_fetch_mask = if i == 2 { 3 } else { 0 };
+        if i == 2 {
+            body.push((x9nm_opcode::SET_DEPTH_STENCIL_STATE, as_bytes(&X9nmDepthStencilPayload { state: 7, front_ref: 0, back_ref: 0 })));
+            fs.sh.sysvals.push(SysvalSlot { id: draw_emit::sysval::RT_CONVERSION, fau_offset: 624, size: 32 });
+            fs.sh.fau_words = 164;
+        }
         draw.targets[1 - i % 2].1 = pipeline::blend_off().unwrap();
         let pipeline = 90 + i as u64;
         m.pipes.push((pipeline, draw));
@@ -588,6 +607,13 @@ fn icon_mrt_outputs_survive_alternating_blend_masks() {
         .map(|w| w as u32).collect::<Vec<_>>();
     assert_eq!(values(idvs_sr::DCD1).iter().map(|v| v >> 16).collect::<Vec<_>>(), [3, 3, 3]);
     assert_eq!(values(idvs_sr::DCD2).iter().map(|v| v & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
+    let zsd: Vec<_> = e.stream.words().iter().copied()
+        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE48) && (w >> 48) & 0xff == u64::from(idvs_sr::ZSD))
+        .map(|w| le32(&e.upload, ((w & 0xffff_ffff_ffff) - e.upload_base) as usize + 16)).collect();
+    assert_eq!(zsd, [0xccc00000, 0xcec00000, 0xc4c00000]);
+    let fau = *values(idvs_sr::FRAGMENT_FAU).last().unwrap() as u64;
+    let conv = (fau - e.upload_base) as usize + 624;
+    assert_eq!([le32(&e.upload, conv), le32(&e.upload, conv + 4)], [0xdf000, 0xcf000]);
 }
 
 #[test]

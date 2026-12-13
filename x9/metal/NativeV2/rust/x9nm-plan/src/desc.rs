@@ -348,8 +348,13 @@ pub fn preload_depth_stencil(depth: bool, stencil: bool) -> Result<[u8; DESC_BYT
 /// The DEPTH_STENCIL descriptor of a state with the encoder's stencil references and depth bias
 /// (SET_DEPTH_STENCIL_STATE and SET_DEPTH_BIAS are folded into it for each draw). Bias enable is set
 /// when any of the three bias values is non-zero.
-pub fn depth_stencil_with(d: &DepthStencilDesc, refs: [u32; 2], bias: [f32; 3]) -> Result<[u8; DESC_BYTES], PlanError> {
+pub fn depth_stencil_with(d: &DepthStencilDesc, refs: [u32; 2], bias: [f32; 3], fragment_flags: u32) -> Result<[u8; DESC_BYTES], PlanError> {
     let mut f = depth_stencil_fields(d)?;
+    // PanVK pan_depth_source: ZS_EMIT determines where the value comes
+    // from, independently of the state's depth write enable.
+    use crate::{mali_v14::enums::depth_source, pipeline::refl};
+    f.depth_source = if fragment_flags & refl::WRITES_DEPTH != 0 { depth_source::SHADER } else { depth_source::FIXED_FUNCTION };
+    f.stencil_from_shader = fragment_flags & refl::WRITES_STENCIL != 0;
     f.front_reference_value = refs[0] & 0xff;
     f.back_reference_value = refs[1] & 0xff;
     f.depth_bias_enable = bias.iter().any(|v| *v != 0.0);
@@ -841,6 +846,19 @@ mod tests {
         assert_eq!(field(&b, 153, 2), enums::depth_source::FIXED_FUNCTION as u64);
         assert_eq!(field(&b, 155, 1), 1, "depth write");
         assert_eq!(field(&b, 157, 3), enums::func::LEQUAL as u64, "depth function LessEqual");
+    }
+
+    #[test]
+    fn shader_zs_sources_do_not_enable_writes_or_tests() {
+        use crate::pipeline::refl;
+        let d = DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() };
+        for flags in [0, refl::WRITES_DEPTH, refl::WRITES_STENCIL, refl::WRITES_DEPTH | refl::WRITES_STENCIL] {
+            let b = depth_stencil_with(&d, [0; 2], [0.0; 3], flags).unwrap();
+            assert_eq!(field(&b, 153, 2), if flags & refl::WRITES_DEPTH != 0 { 3 } else { 2 });
+            assert_eq!(field(&b, 30, 1), u64::from(flags & refl::WRITES_STENCIL != 0));
+            assert_eq!(field(&b, 155, 1), 0);
+            assert_eq!(field(&b, 31, 1), 0);
+        }
     }
 
     #[test]
