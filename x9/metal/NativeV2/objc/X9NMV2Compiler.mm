@@ -246,7 +246,13 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
         X9NMV2Function *lf = (X9NMV2Function *)f;
         X9nmLinkedFunction l;
         memset(&l, 0, sizeof l);
-        l.symbol_name = lf->_name.UTF8String;
+        // The caller references the exported name. Look up the body by its original entry.
+        l.symbol_name = lf.name.UTF8String;
+        if (lf->_specializedName) {
+            static std::atomic<unsigned> logged{0};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 12)
+                x9nmv2_log("linked symbol=%s entry=%s", l.symbol_name, lf->_name.UTF8String);
+        }
         l.metallib_bytes = (const uint8_t *)lf->_library->_metallib.bytes;
         l.metallib_size = lf->_library->_metallib.length;
         l.entry_name = lf->_name.UTF8String;

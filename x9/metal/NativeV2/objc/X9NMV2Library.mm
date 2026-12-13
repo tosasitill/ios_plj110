@@ -235,7 +235,7 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
 
 @implementation X9NMV2Function
 - (MTLFunctionType)functionType { return _functionType; }
-- (NSString *)name { return _name; }
+- (NSString *)name { return _specializedName ?: _name; }
 - (MTLFunctionOptions)options { return _options; }
 - (MTLPatchType)patchType { return MTLPatchTypeNone; }          // tessellation is not supported
 - (NSInteger)patchControlPointCount { return -1; }
@@ -323,7 +323,11 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
         if (!told.exchange(true)) x9nmv2_log("MTLFunctionDescriptor binary options ignored: function pointers are not supported");
     }
     X9NMV2Function *f = [self x9nmv2_function:d.name constants:d.constantValues error:error];
-    if (f) f->_options = d.options;
+    if (f) {
+        f->_options = d.options;
+        NSString *alias = d.specializedName;
+        if (alias.length) f->_specializedName = [alias copy];
+    }
     return f;
 }
 - (void)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d completionHandler:(void (^)(id<MTLFunction>, NSError *))handler {

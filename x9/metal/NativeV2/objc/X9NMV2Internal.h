@@ -253,7 +253,8 @@ extern "C" NSError *x9nmv2_error(NSString *domain, NSInteger code, NSString *wha
 @interface X9NMV2Function : X9NMV2Object <MTLFunction> {
 @public
     X9NMV2Library *_library;
-    NSString *_name;
+    NSString *_name;             // Original metallib entry for AIR and reflection.
+    NSString *_specializedName;  // Optional exported symbol for a visible specialization.
     MTLFunctionType _functionType;
     std::vector<X9nmFunctionConstant> _constants;   // specialization values (sorted by index)
     MTLFunctionOptions _options;
