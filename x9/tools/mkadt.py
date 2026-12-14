@@ -44,6 +44,21 @@ D93_CANVAS = (1206, 2622)  # iOS 27 24A446 D93 (iPhone 16 Pro) canvas; selected 
 TIMEBASE = 1000000000  # captured arm,armv8-timer clock-frequency; override if needed
 
 
+def d93_display(kernel):
+    """Recognize the compiled APFS framebuffer, not a runtime layout switch.
+
+    Returns (is_d93, native_canvas). Older kernels have no D93 marker.
+    Refuse conflicting sizes instead of letting HID and disp0 disagree.
+    """
+    stock = b'X9 DISPLAY FILL: D93 1206x2622' in kernel
+    native = b'X9 DISPLAY FILL: D93 1254x2760' in kernel
+    if stock and native:
+        raise ValueError('conflicting D93 canvas markers')
+    if not (stock or native) and b'X9 DISPLAY FILL: D93 ' in kernel:
+        raise ValueError('unrecognized D93 canvas size')
+    return stock or native, native
+
+
 def u32(*v):
     return struct.pack('<%dI' % len(v), *v)
 
@@ -65,7 +80,9 @@ def node(name, props=(), children=()):
 
 def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_window="legacy512", wlan=False,
           baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False, fill=True,
-          d93=False):
+          d93=False, d93_native=False):
+    if d93_native and not (d93 and fill):
+        raise ValueError('D93 native canvas requires D93 and x9_fill=1')
     if ram_window not in RAM_WINDOWS:
         raise ValueError("unknown captured X9 RAM window")
     phys_base, mem_size = RAM_WINDOWS[ram_window]
@@ -152,7 +169,13 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
     gic = node('gic', [ph(), ('compatible', cstr('arm,gic-v3')),
         ('interrupt-controller', b''), ('virtual-timer-intid', u32(27)),
         ('reg', u64(GICD - SOC_BASE, GICD_SIZE, GICR - SOC_BASE, GICR_SIZE))])
-    canvas_w, canvas_h = D93_CANVAS if d93 else (CANVAS_W, CANVAS_H) if fill else (D22_CANVAS_W, D22_CANVAS_H)
+    # This option only changes disp0, never the D93 product or artwork subtype.
+    if d93 and not d93_native:
+        canvas_w, canvas_h = D93_CANVAS
+    elif fill:
+        canvas_w, canvas_h = CANVAS_W, CANVAS_H
+    else:
+        canvas_w, canvas_h = D22_CANVAS_W, D22_CANVAS_H
     io = node('arm-io', [ph(), ('device_type', cstr('sweet-io')),
         ('compatible', cstr('sweet-io') + cstr('arm-io')),
         ('#address-cells', u32(2)), ('#size-cells', u32(2)),

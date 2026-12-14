@@ -170,6 +170,36 @@ D93 1206x2622 canvas, so the whole 1256x2760 panel is used. `x9_fill_layout=1`
 (boot) or `debug.x9_fill_layout=1` (runtime) restores the bordered centre copy.
 HID already uses the matching stretch inverse map. Not yet hardware-verified.
 
+## D93 可选 1:1 全屏（0070，主机验证）
+
+r87 的串口记录为 1206×2622、layout 0。最终一遍 CPU 最近邻放大到
+1256×2760 时会在图像内部重复 50 列和 138 行，可能改变字体笔画粗细。
+保留原有 0046、0049 和后续补丁顺序，在已有 iOS 27 补丁列表末尾**可选追加**
+`0070-x9-d93-native-display.patch`，用同一版本的 `boot-xnu.py` 打包。
+不追加则不变。不要用旧打包器，它不能识别新画布的 D93 标记。
+
+- 新档要求 `x9_fill=1`（默认），布局默认 1。ADT 的 `disp0`、AppleCLCD 和 HID
+  统一为 1254×2760，即 418×920 pt @3。面板 1256×2760、stride 5120、
+  产品和 artwork 2622 均不变。居中路径逐行从 x=1 起做 1:1 呈现，只有
+  x=0、1255 复制最外列。HID 用同一原点，边列触摸落在最近的内容列。
+- 真正回退到 1206×2622 需要去掉 0070 并重建匹配的内核与 ADT。
+  `x9_fill_layout=0` 只在同一张新画布上改为拉伸，仍会在内部重复两列；
+  它不是回退。旧画布上的布局 1 仅适合清晰度对照，四边仍有黑边。
+- 只改变几何，不覆写 UIKit 布局或安全区。实机应核对 backboardd 新建的
+  IOSurface、主层 src/dst 和 logical 均为 1254×2760、physical 为 1256×2760、
+  centre=1,0、HID layout=1。若源仍是 1206×2622，不能判定清晰度已修复。
+  对照小字、状态栏与开孔、底部手势、左右侧滑、拨号键盘、横竖屏和多指。
+  逻辑像素增加约 9.45%，需同场景比较拷贝时间、丢帧和功耗，不能由主机推断。
+
+主机回归（不连接设备）：
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export CXX="$DEVELOPER_DIR/usr/bin/clang++" SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
+python3 -IB x9/display/test_fill.py -v
+CXXFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 -IB x9/display/test_d93_fill.py -v
+```
+
 ## 蓝牙根载荷在 SystemOS 之前安装（0050）
 
 `0050-x9-bt-before-systemos.patch` 接在 0049 之后。仅在 APFS 根且启动参数 `x9_bt_root` 非 0 时，PID 1 在 SystemOS 只读联合挂载前调用 x9_bluetooth_root，联合挂载后只核对最终视图。日志：`X9 BT ROOT: before SystemOS install result errno=`，随后 `X9 BT ROOT: SystemOS view N/M files match errno=`。载荷由 x9/bluetooth/root_header.py 嵌入，24A446 载荷尚未构建，见 docs/ios27-bt-port.md。

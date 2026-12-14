@@ -94,11 +94,18 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     bctl = bootctl.prepare(a.boot_control.read_bytes(), a.slot) if a.boot_control else None
     bargs = a.boot_args.split()  # absent tokens take the kernel board defaults
-    # Preserve the D22 canvas when packaging older kernels. The D93 marker
-    # is emitted by the same framebuffer that uses the new HID geometry.
-    d93 = 'rd=x9apfs' in bargs and b'X9 DISPLAY FILL: D93 1206x2622' in a.kernel.read_bytes()
+    # The compiled profile controls the canvas; layout changes presentation only.
+    fill = x9_boot_defaults.value(bargs, 'x9_fill') == 1
+    d93 = d93_native = False
+    if 'rd=x9apfs' in bargs and a.kernel:
+        try:
+            d93, d93_native = mkadt.d93_display(a.kernel.read_bytes())
+        except ValueError as exc:
+            ap.error(str(exc))
+        if d93_native and not fill:
+            ap.error('D93 native display requires x9_fill=1')
     tree = mkadt.build(timebase=a.timebase, console_base=a.console_base, console_size=a.console_size, ram_window=a.ram_window,
-                       d93=d93,
+                       d93=d93, d93_native=d93_native,
                        wlan=x9_boot_defaults.value(bargs, 'x9_wifi_fake') == 1 or x9_boot_defaults.value(bargs, 'x9_wifi_real') == 1,
                        baseband=x9_boot_defaults.value(bargs, 'x9_bb') == 1,
                        torch=x9_boot_defaults.value(bargs, 'x9_torch') == 3,
@@ -106,7 +113,7 @@ def main():
                        bluetooth=x9_boot_defaults.value(bargs, 'x9_bt_init') == 1,
                        als=x9_boot_defaults.value(bargs, 'x9_als') == 3,
                        island=x9_boot_defaults.value(bargs, 'x9_ui') == 1,
-                       fill=x9_boot_defaults.value(bargs, 'x9_fill') == 1,
+                       fill=fill,
                        haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('x9_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
     if a.usb_mux_udid_file:
         if 'x9_usb=3' not in bargs:
