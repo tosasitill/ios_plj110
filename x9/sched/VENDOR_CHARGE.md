@@ -42,3 +42,46 @@
    进入。所有者及会话在退出 Idle 前不能销毁。
 
 主机验证：`python3 -IB x9/sched/test_vendor_charge.py`。仅内存、ASan/UBSan。
+
+## SC8547D 主控制器适配（未绑定实机）
+
+`X9SC8547DOwner.h` 实例化上面的会话，连接板级 I²C 读、主 IRQ 分派、
+原厂 CPA 请求、取消和终态。下列源文件相对于上述 OPPO `charger/v2/`。
+
+- `live.dts:8742,8775,9092,9135`：主芯片 I²C1 地址 0x6a、GPIO 38；
+  I²C3 上的同地址是从泵，不能用从泵的应答认主芯片。只允许在 owner
+  的一致快照内读取 0x36、0x2b、0x07 各一字节。按
+  `ufcs_ic/oplus_hal_sc8547d.c` 的 `sc8547d_hw_version_check` 匹配 0x49，
+  按 `voocphy/phy/oplus_sc8547.h` 区分 VOOC 使能和主泵使能。
+  使能位不等于在供电。短读、身份不符或快照期间发生换主都不准入。
+- 主 IRQ 必须由绑定者在采集时标注原票据、序号和互斥路由。仅交给一个
+  原厂处理器，重复、丢序、过期和冲突不派发。适配器不抢读或清除中断，
+  不动 FIFO。中断处理返回成功只表示已处理，不能当作握手成功。
+- `include/oplus_chg_cpa.h` 中 VOOC/UFCS 请求分别为 3/4。
+  `oplus_chg_cpa.c:protocol_identify_request` 可能先写待处理位再返回
+  `-EBUSY`，也可能返回 0 但尚未调度。因此所有非零返回按结果不确定清退，
+  0 仅表示已提交。终态还检查对应待处理位、充电状态、主泵关闭和独立归还凭据。
+- `include/oplus_chg_vooc.h` 的 SID 低四位为 3 才是 SVOOC，另须核对
+  ONLINE、STARTED、CHARGING 和非普通路径。`ufcs/ufcs_event.c:ufcs_check_handshake`
+  消费硬件握手结果后立即恢复 IDLE；`ufcs/ufcs_policy_engine.c` 之后还要
+  完成 PING，才能由 `ufcs/ufcs_intf.c:ufcs_handshake_success` 确认。
+  单次硬件成功或 UFCS ONLINE 均不够。两条路径都要求对应实测的供电、
+  主从泵健康、线缆、适配器、认证、热控和保护准入。
+
+### 真实绑定仍缺的输入
+
+1. PLJ110 的 MT6993 I²C1 串行访问及版本一致性保障，包括休眠/唤醒和总线错误；
+   `SweetBattery.cpp` 的 Qualcomm GENI I²C1 不能代用。capture 必须核对本次
+   连接和实际绑定的主芯片；`hal/oplus_virtual_ufcs.c` 经
+   `ufcs_get_ufcs_device()` 取运行时设备，不能仅凭设备树断定当前后端。
+2. 主 GPIO 38 中断归属与两个原厂处理器；由真实所有者在消费中断前再次
+   核对所有权、对应物理路由、保护和时限。停止阶段的硬件收尾中断由原厂
+   驱动自行处理。DP/DM 必须独立确认：`hal/oplus_virtual_dpdm_switch.c`
+   的 setter 即使底层失败也会记录请求模式，getter 只返回缓存。
+3. 同一受保护所有者提供 CPA 原子准入和原始返回、MMS 与 UFCS 类实时状态、
+   真实鉴权及充电泵、实测供电、温控、看门狗、USB 仲裁，撤销待执行请求
+   并按原票据出具硬件静止凭据。缺任一条件不绑定；不提供裸寄存器写接口
+   或用户态绕行入口。
+
+运行 `python3 -IB x9/sched/test_sc8547d_owner.py` 以主机内存桩验证该适配器
+和实际会话调用链。通过不代表已取得实机 I²C、IRQ 或厂商策略所有权。
