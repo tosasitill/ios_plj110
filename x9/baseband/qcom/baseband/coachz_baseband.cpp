@@ -52,6 +52,7 @@ struct bb_channel {
   bb_read reads[BB_READS];
   uint32_t reads_waiting;
   void *owner;
+  uint64_t session;  // invalidates QMUX I/O prepared before close/reset, including same-owner reopen
   uint32_t opens, frames_in, frames_out, frames_dropped, bytes_in, bytes_out;
   uint32_t userclient_requests, method_seen;
 };
@@ -760,12 +761,36 @@ static void bb_complete(thread_call_param_t, thread_call_param_t)
   }
 }
 
-// Every read a client has waiting ends with `result` (close, abort).
-static void bb_abort_reads(uint32_t channel, void *owner, IOReturn result)
+// Close/reset must retire the old QMUX clients and their pending host I/O
+// in one critical section. Waiting until the next CTL Sync leaves a window
+// where the new owner can receive the previous session's queued responses.
+static bool bb_is_qmux(uint32_t channel)
 {
-  bb_read ended[BB_READS];
+  return channel == CBH_QMUX1 || channel == CBH_QMUX2;
+}
+
+static void bb_retire_qmux_locked(uint32_t channel)
+{
+  if (!bb_is_qmux(channel)) return;
+  const uint32_t qmux = channel == CBH_QMUX1 ? 0u : 1u;
+  bb_ch[channel].session++;
+  bb_flush(channel);
+  if (bb_act_known && bb_act_channel == channel) bb_act_known = 0;
+  for (unsigned i = 0; i < CBQ_MAX_CLIENTS; ++i) {
+    const cbq_client &client = bb_qmux.client[i];
+    if (!client.used || client.channel != qmux) continue;
+    bb_pdp_owners[i] = 0;
+    // As for CTL Sync, never release the port inline. The poll owner
+    // drains DEL_CLIENT before a slot can be reused; private clients and
+    // bridge-internal clients must not get a modem DEL_CLIENT.
+    cbq_client_free(&bb_qmux, i);
+  }
+}
+
+// Pending reads are detached under the lock; completion can re-enter.
+static uint32_t bb_detach_reads_locked(uint32_t channel, void *owner, bb_read *ended)
+{
   uint32_t n = 0;
-  IOLockLock(bb_lock);
   bb_channel *ch = &bb_ch[channel];
   for (uint32_t i = 0; i < ch->reads_waiting;) {
     if (!owner || ch->reads[i].owner == owner) {
@@ -776,8 +801,36 @@ static void bb_abort_reads(uint32_t channel, void *owner, IOReturn result)
     }
   }
   IOLockWakeup(bb_lock, ch, false);
+  return n;
+}
+
+static void bb_abort_reads(uint32_t channel, void *owner, IOReturn result, bool closing = false)
+{
+  bb_read ended[BB_READS];
+  IOLockLock(bb_lock);
+  if (closing && bb_ch[channel].owner == owner) {
+    bb_ch[channel].owner = nullptr;
+    bb_retire_qmux_locked(channel);
+  }
+  const uint32_t n = bb_detach_reads_locked(channel, owner, ended);
   IOLockUnlock(bb_lock);
   for (uint32_t i = 0; i < n; i++) bb_finish_read(&ended[i], result, nullptr, 0);
+}
+
+static bool bb_current_io_locked(uint32_t channel, void *owner, uint64_t session)
+{
+  const bb_channel &ch = bb_ch[channel];
+  return !bb_is_qmux(channel) || (ch.owner == owner && ch.session == session);
+}
+
+static bool bb_begin_io(uint32_t channel, void *owner, uint64_t &session)
+{
+  if (!bb_is_qmux(channel)) return true;
+  IOLockLock(bb_lock);
+  session = bb_ch[channel].session;
+  const bool current = bb_current_io_locked(channel, owner, session);
+  IOLockUnlock(bb_lock);
+  return current;
 }
 
 // ------------------------------------------------------------------ user memory
@@ -846,10 +899,7 @@ public:
   }
   void closeChannel()
   {
-    bb_abort_reads(fChannel, this, kIOReturnAborted);
-    IOLockLock(bb_lock);
-    if (bb_ch[fChannel].owner == this) bb_ch[fChannel].owner = nullptr;
-    IOLockUnlock(bb_lock);
+    bb_abort_reads(fChannel, this, kIOReturnAborted, true);
   }
   IOReturn write(IOExternalMethodArguments *args);
   IOReturn read(IOExternalMethodArguments *args);
@@ -860,6 +910,8 @@ OSDefineMetaClassAndStructors(AppleBasebandPCIUserClient, IOUserClient)
 
 IOReturn AppleBasebandPCIUserClient::write(IOExternalMethodArguments *args)
 {
+  uint64_t session = 0;
+  if (!bb_begin_io(fChannel, this, session)) return kIOReturnAborted;
   uint8_t *copy = nullptr;
   uint32_t len = 0;
   if (bb_async(args)) {
@@ -886,15 +938,19 @@ IOReturn AppleBasebandPCIUserClient::write(IOExternalMethodArguments *args)
   }
   if (!copy) return kIOReturnBadArgument;
   IOLockLock(bb_lock);
-  bb_host_write(fChannel, copy, len);
+  const bool current = bb_current_io_locked(fChannel, this, session);
+  if (current) bb_host_write(fChannel, copy, len);
   IOLockUnlock(bb_lock);
   IOFreeData(copy, len);
+  if (!current) return kIOReturnAborted;
   if (bb_async(args)) bb_reply(args, kIOReturnSuccess, 1, len);
   return kIOReturnSuccess;
 }
 
 IOReturn AppleBasebandPCIUserClient::read(IOExternalMethodArguments *args)
 {
+  uint64_t session = 0;
+  if (!bb_begin_io(fChannel, this, session)) return kIOReturnAborted;
   if (bb_async(args)) {
     if (args->scalarInputCount < 2 || !args->scalarInput[1]) return kIOReturnBadArgument;
     bb_read r;
@@ -910,14 +966,15 @@ IOReturn AppleBasebandPCIUserClient::read(IOExternalMethodArguments *args)
     }
     IOLockLock(bb_lock);
     bb_channel *ch = &bb_ch[fChannel];
-    const bool queued = ch->reads_waiting < BB_READS;
+    const bool current = bb_current_io_locked(fChannel, this, session);
+    const bool queued = current && ch->reads_waiting < BB_READS;
     if (queued) ch->reads[ch->reads_waiting++] = r;
     if (queued && ch->count && bb_complete_call) thread_call_enter(bb_complete_call);
     IOLockUnlock(bb_lock);
     if (!queued) {
       r.memory->complete();
       r.memory->release();
-      return kIOReturnNoResources;
+      return current ? kIOReturnNoResources : kIOReturnAborted;
     }
     return kIOReturnSuccess;
   }
@@ -927,9 +984,10 @@ IOReturn AppleBasebandPCIUserClient::read(IOExternalMethodArguments *args)
   IOLockLock(bb_lock);
   bb_channel *ch = &bb_ch[fChannel];
   int waited = THREAD_AWAKENED;
-  while (!ch->count && ch->owner == this && waited == THREAD_AWAKENED)
+  while (!ch->count && ch->owner == this && ch->session == session && waited == THREAD_AWAKENED)
     waited = IOLockSleepDeadline(bb_lock, ch, deadline, THREAD_INTERRUPTIBLE);
-  bb_frame frame = bb_pop(fChannel);
+  const bool current = bb_current_io_locked(fChannel, this, session);
+  bb_frame frame = current ? bb_pop(fChannel) : bb_frame{0, nullptr};
   IOLockUnlock(bb_lock);
   if (!frame.data) return waited == THREAD_TIMED_OUT ? kIOReturnTimeout : kIOReturnAborted;
   IOReturn result = kIOReturnSuccess;
@@ -1215,6 +1273,8 @@ public:
     uint64_t out[4] = { 0 };
     uint32_t nout = args->scalarOutputCount < 4 ? args->scalarOutputCount : 4;
     const uint32_t room = args->scalarOutputCount;
+    bb_read ended[CBQ_CHANNELS * BB_READS];
+    uint32_t nended = 0;
     IOLockLock(bb_lock);
     const int result = cbc_call(&bb_control, selector, args->scalarInput, args->scalarInputCount, out, &nout);
     bb_board_last_selector = selector;
@@ -1231,7 +1291,17 @@ public:
       bb_boot_image_sent = false;
       bb_flush(CBH_SAHARA);
     }
+    // A repeated POWER(1) is not a new session. A rejected request is
+    // not a reset. Do not touch the physical modem or synthesize replies.
+    if (!result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE ||
+                    (selector == CBC_POWER && !powered))) {
+      bb_retire_qmux_locked(CBH_QMUX1);
+      bb_retire_qmux_locked(CBH_QMUX2);
+      nended = bb_detach_reads_locked(CBH_QMUX1, nullptr, ended);
+      nended += bb_detach_reads_locked(CBH_QMUX2, nullptr, ended + nended);
+    }
     IOLockUnlock(bb_lock);
+    for (uint32_t i = 0; i < nended; ++i) bb_finish_read(&ended[i], kIOReturnAborted, nullptr, 0);
     if (call <= 64u)
       printf("COACHZ baseband: board #%u selector %u scalar-in %u scalar-out %u/%u struct-in %llu struct-out %llu -> 0x%x state-input %u value %llu manager %llu baseband %llu power %u resets %u\n",
              call, selector, args->scalarInputCount, nout, room,

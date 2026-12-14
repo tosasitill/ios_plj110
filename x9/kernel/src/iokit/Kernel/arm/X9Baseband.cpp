@@ -86,7 +86,16 @@ void x9bb_modem_send(uint32_t local_port, uint32_t node, uint32_t port, const vo
   x9q_send(local_port, node, port, m, length);
 }
 
-void x9bb_del_client(uint32_t local_port) { x9q_del(local_port); printf("X9 BB: DEL_CLIENT port 0x%x\n", local_port); }
+// Single bridge owner. Never sample teardown itself: r94 generated 8,272
+// releases in one short capture, burying the first fault in the USB log.
+static uint64_t x9bb_release_count;
+void x9bb_del_client(uint32_t local_port)
+{
+  x9q_del(local_port);
+  const uint64_t count = ++x9bb_release_count;
+  if (count <= 8 || !(count & (count - 1)))
+    printf("X9 BB: DEL_CLIENT port 0x%x total %llu\n", local_port, static_cast<unsigned long long>(count));
+}
 
 void x9bb_thread(void *, wait_result_t)
 {
@@ -110,7 +119,11 @@ void x9bb_thread(void *, wait_result_t)
       delay_for_interval(1, 1000 * NSEC_PER_USEC);
     }
     second++;
-    if (second % 10 == 0) { coachz_baseband_report(second); x9d_report(second); }
+    if (second % 10 == 0) {
+      coachz_baseband_report(second);
+      x9d_report(second);
+      printf("X9 BB: %u s: client releases %llu\n", second, static_cast<unsigned long long>(x9bb_release_count));
+    }
   }
 }
 }
