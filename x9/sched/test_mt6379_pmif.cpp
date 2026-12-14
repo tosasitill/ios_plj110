@@ -102,15 +102,22 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
 }
 
 #include "X9MT6379Route.h"
+#include "X9MT6993EINTLayout.h"
+#include <utility>
 static constexpr int kSuccess = 0;
 using DTEntry = const void *;
 static X9MT6379Topology topology;
+static X9EINTLayout matrix;
 static unsigned routeSize;
 static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
     assert(!bus.lock && !strcmp(name, "/chosen")); *out = &topology; return 0;
 }
 static int SecureDTGetProperty(DTEntry chosen, const char *key, const void **v, unsigned *n) {
-    assert(!bus.lock && chosen == &topology && !strcmp(key, "x9-mt6379-route"));
+    assert(!bus.lock && chosen == &topology);
+    if (!strcmp(key, X9_EINT_KEY)) {
+        *v = &matrix; *n = sizeof(matrix); return 0;
+    }
+    assert(!strcmp(key, "x9-mt6379-route"));
     *v = &topology; *n = routeSize; return 0;
 }
 #include "X9MT6379PMIF.inc"
@@ -128,13 +135,51 @@ struct Fixture {
     PM::Route route = {414, 4, 2, 0x13080000, 28, 61, 8, 120};
     bool allow = true, preempt = false, clockOverrun = false, fault = false;
     Access deny = Access::Trigger;
+    using E = X9MT6993EINT;
+    E domain;
+    E::Shot active;
+    E::Bank banks[5];
+    uint32_t regs[5][1024] = {};
+    PM::Notice captured;
+    bool domainOpen = true;
+    unsigned masks = 0, acks = 0, rearms = 0;
     PM parent;
     Fixture() : parent(port, owner()) {
         bus = {}; gaugeType = 0x4231; gaugePMIF = 1;
         topology = {1, 0x6800000, 0x1c018000, 14, route}; routeSize = sizeof(topology);
+        matrix = {1,0x6800000,414,4,{0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000},{},0};
+        for (unsigned i = 0; i < 213; i++) matrix.pin[i] = i;
+        std::swap(matrix.pin[28],matrix.pin[37]); std::swap(matrix.pin[29],matrix.pin[38]);
+        std::swap(matrix.pin[146],matrix.pin[61]);
+        for (unsigned i = 0; i < 5; i++) banks[i] = {matrix.base[i],4096,regs[i]};
+        regs[2][0x140/4] = 1u << 28;
+        assert(domain.bind({this,
+            [](void *, uint64_t generation) { return generation == 17; },
+            [](void *p, const E::Event &e) {
+                Fixture &f = get(p);
+                if (!f.domain.take(&f, e, e.trigger(), f.active)) return false;
+                PM::Notice bad;
+                assert(!f.parent.capture(&bus, f.session, f.active, 1, 6, bad));
+                assert(!f.parent.capture(&f, {1, 42}, f.active, 1, 6, bad));
+                assert(!f.parent.capture(&f, {42, f.session.ticket}, f.active, 1, 6, bad));
+                bool ok = f.parent.capture(&f,f.session,f.active,bus.now,bus.now+5,f.captured);
+                assert(!f.parent.capture(&f,f.session,f.active,bus.now,bus.now+5,bad));
+                return ok;
+            },
+            [](void *, uint64_t) { return true; },
+            [](void *p,const E::Command &c) {
+                assert(!bus.lock);
+                Fixture &f = get(p);
+                uint32_t *r = f.regs[c.event.bank];
+                if (c.op == E::Operation::Mask) { r[0x80/4] |= c.bit; ++f.masks; }
+                if (c.op == E::Operation::Ack) { r[0] &= ~c.bit; ++f.acks; }
+                if (c.op == E::Operation::Rearm) { r[0x80/4] &= ~c.bit; ++f.rearms; }
+                return true;
+            }},17,banks));
         port.setUsbPriority(false);
     }
     ~Fixture() {
+        if (domainOpen) assert(domain.stop(this,17));
         assert(!bus.lock && bus.locks == bus.unlocks && bus.spacing == bus.writes);
     }
     static Fixture &get(void *p) { return *static_cast<Fixture *>(p); }
@@ -184,20 +229,28 @@ struct Fixture {
                 assert(!bus.lock); ++get(p).stops;
                 fence = {k.epoch, k.ticket, bus.now, bus.now + 20, true};
                 return get(p).fenced;
-            }};
+            }, &domain, 17};
     }
     R start() { return parent.attach(1, bus.now, bus.now + 10); }
     PM::Notice edge() {
-        PM::Notice n;
-        assert(parent.capture(this, session, 1u << 28, bus.now, bus.now + 5, n));
-        return n;
+        regs[2][0] |= 1u << 28;
+        assert(domain.dispatch(this,17,446));
+        PM::Notice bad;
+        assert(!parent.capture(this,session,active,bus.now,bus.now+5,bad));
+        return captured;
+    }
+    R service(const PM::Notice &notice) {
+        R r = parent.service(notice);
+        if (r == R::Pending || r == R::Fixed || r == R::PPS)
+            assert(domain.rearm(this,active));
+        return r;
     }
     R inject(const uint8_t *bytes, unsigned n, bool tx = false) {
         ++bus.now;
         memcpy(bus.pmic + 0x430, bytes, n);
         bus.pmic[0x410] |= tx ? 0x44 : 4;
         bus.pmic[0x8a] = 1;
-        return parent.service(edge());
+        return service(edge());
     }
     R source() {
         uint8_t b[] = {11, 0, 0xa1, 0x21, 0x32, 0x90, 0x01, 0, 0x0a, 0x21, 0x76, 0xc0};
@@ -217,6 +270,7 @@ static void handshake() {
     assert(f.inject(ready, sizeof(ready)) == R::PPS && bus.clearMask == 4);
     assert(f.finishes == 3 && !f.replay && bus.retired == bus.commands - bus.writes);
     assert(bus.writes == 8 && !f.parent.quarantined());
+    assert(f.masks == 3 && f.acks == 3 && f.rearms == 3);
     assert(f.parent.cancel() == R::Off);
 }
 static void gate() {
@@ -276,6 +330,23 @@ static void busErrors() {
     }
 }
 static void interrupts() {
+    for (int i=0; i<2; ++i) {
+        Fixture f;
+        if (i) assert(f.start() == R::Pending);
+        assert(f.domain.stop(&f,17)); f.domainOpen = false;
+        unsigned before = bus.commands;
+        assert((i ? f.parent.tick() : f.start()) == R::Off && bus.commands == before);
+        assert(f.claims == unsigned(i) && !f.port.busy());
+    }
+    for (int i=0; i<2; ++i) {
+        Fixture f; assert(f.start() == R::Pending);
+        // Valid EINT shot for another pin, or GPIO61 at the wrong trigger.
+        f.regs[2][0x140/4] = 0;
+        f.regs[i ? 2 : 0][0] = 1u << (i ? 28 : 29);
+        unsigned before = bus.commands;
+        assert(!f.domain.dispatch(&f,17,446));
+        assert(f.parent.tick() == R::Off && bus.commands == before && !bus.writes);
+    }
     for (unsigned i = 0; i < sizeof(topology) + 1; ++i) {
         Fixture f;
         if (i == sizeof(topology)) --routeSize;
@@ -294,23 +365,23 @@ static void interrupts() {
         PM::Notice notice;
         assert(f.start() == R::Pending);
         unsigned before = bus.commands;
-        assert(!f.parent.capture(&bus, f.session, 1u << 28, 1, 6, notice));
-        assert(!f.parent.capture(&f, f.session, 1u << 27, 1, 6, notice));
-        assert(!f.parent.capture(&f, {1, 42}, 1u << 28, 1, 6, notice));
+        assert(!f.parent.capture(&bus, f.session, f.active, 1, 6, notice));
+        assert(!f.parent.capture(&f, f.session, f.active, 1, 6, notice));
+        assert(!f.parent.capture(&f, {1, 42}, f.active, 1, 6, notice));
         bus.pmic[0x6a] = 1;
         auto foreign = f.edge();
         assert(bus.commands == before && !bus.lock);
-        assert(f.parent.service(foreign) == R::Pending && !f.finishes);
+        assert(f.service(foreign) == R::Pending && !f.finishes);
         assert(bus.commands == before + 2 && !bus.writes && bus.pmic[0x6a] == 1);
         bus.pmic[0xdf] = 0x81;
         assert(f.source() == R::Pending && f.replay && f.finishes == 1 && bus.triggers == 1);
         assert(bus.pmic[0xdf] == 0x81 && bus.pmic[0x6a] == 1);
         assert(f.parent.service(foreign) == R::Off && !f.port.busy());
-        assert(!f.parent.capture(&f, f.session, 1u << 28, 2, 6, notice));
+        assert(!f.parent.capture(&f, f.session, f.active, 2, 6, notice));
     }
     for (int i = 0; i < 7; ++i) {
         Fixture f; assert(f.start() == R::Pending);
-        if (i == 0) (void)f.edge(); // out of order
+        if (i == 0) bus.pmic[0x411] = 0x04; // overflow
         if (i == 1) bus.nack = 0x8a;
         if (i == 2) bus.pmic[0x410] = 8; // simultaneous hard reset
         if (i == 3) bus.pmic[0x411] = 0x80; // unsupported vendor event
@@ -325,7 +396,7 @@ static void interrupts() {
         f.finish = f.fenced = false;
         assert(f.source() == R::Draining && f.port.busy());
         PM::Notice n;
-        assert(!f.parent.capture(&f, f.session, 1u << 28, 2, 6, n));
+        assert(!f.parent.capture(&f, f.session, f.active, 2, 6, n));
         f.fenced = true;
         assert(f.parent.cancel() == R::Off && !f.port.busy());
     }
@@ -362,7 +433,7 @@ static void receiver() {
         assert(f.start() == R::Off); // same attach epoch cannot restart
         assert(f.parent.attach(2, bus.now, bus.now + 10) == R::Pending);
         PM::Notice n;
-        assert(!f.parent.capture(&f, old, 1u << 28, 2, 6, n));
+        assert(!f.parent.capture(&f, old, f.active, 2, 6, n));
         assert(f.parent.service(pending) == R::Off && !f.port.busy());
     }
     {

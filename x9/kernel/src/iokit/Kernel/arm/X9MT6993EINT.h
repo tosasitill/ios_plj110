@@ -88,6 +88,7 @@ public:
             for (unsigned i = 0; i < X9_EINT_BANKS; ++i) regs_[i] = banks[i].mapping;
             bound_ = true;
             closing_ = false;
+            __atomic_store_n(&published_, generation_, __ATOMIC_RELEASE);
         }
         running_ = false;
         return ok;
@@ -100,7 +101,10 @@ public:
             generation != generation_ || intid != layout_.spi + 32) return false;
         running_ = true;
         bool ok = scan();
-        if (!ok) closing_ = true;
+        if (!ok) {
+            closing_ = true;
+            __atomic_store_n(&published_, 0, __ATOMIC_RELEASE);
+        }
         running_ = false;
         return ok;
     }
@@ -124,7 +128,18 @@ public:
         out.event_ = e;
         out.serial_ = serial;
         out.maskedAfter_ = mask;
+        window_ = serial;
         return true;
+    }
+    // The owning parent retains the domain until all children are drained.
+    // live() is also safe in a child's bus guard. duringDelivery() belongs
+    // only to the serialized IRQ callback before deliver() returns.
+    bool live(uint64_t generation) const {
+        return generation && __atomic_load_n(&published_, __ATOMIC_ACQUIRE) == generation;
+    }
+    bool duringDelivery(const Shot &shot) const {
+        return shot.source_ == this && window_ && shot.serial_ == window_ &&
+            live(shot.event_.generation);
     }
     // Only on the serialized worker after consuming this exact Shot. Never
     // clear another pending edge while rearming, even when STAT is set.
@@ -146,6 +161,7 @@ public:
         if (!bound_ || running_ || source != parent_.context || generation != generation_)
             return false;
         running_ = closing_ = true;
+        __atomic_store_n(&published_, 0, __ATOMIC_RELEASE);
         if (parent_.fenced(parent_.context, generation_)) {
             bound_ = false;
             for (auto &r : regs_) r = nullptr;
@@ -213,6 +229,7 @@ private:
                     active_ = &e;
                     if (!parent_.deliver(parent_.context, e)) ok = false;
                     active_ = nullptr;
+                    window_ = 0;
                 }
             }
         }
@@ -223,7 +240,7 @@ private:
     X9EINTLayout layout_ = {};
     const volatile uint32_t *regs_[X9_EINT_BANKS] = {};
     const Event *active_ = nullptr;
-    uint64_t generation_ = 0, serial_ = 0, pending_[276] = {};
+    uint64_t generation_ = 0, serial_ = 0, pending_[276] = {}, published_ = 0, window_ = 0;
     bool running_ = false, bound_ = false, closing_ = false;
 };
 #endif

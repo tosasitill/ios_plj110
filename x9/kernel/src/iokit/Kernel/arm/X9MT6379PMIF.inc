@@ -9,6 +9,7 @@
  */
 #include "X9MT6379PDSink.h"
 #include "X9MT6379Route.h"
+#include "X9MT6993EINT.h"
 
 class X9MT6379PMIF {
 public:
@@ -46,6 +47,9 @@ public:
         bool (*permitLocked)(void *, Key, Access, const Policy::Request *);
         bool (*readback)(void *, Key, Policy::PD::Readback &);
         bool (*quiesce)(void *, Key, Policy::End, Policy::Fence &);
+        // Pinned through complete quiescence, including interrupted drains.
+        const X9MT6993EINT *domain;
+        uint64_t generation;
     };
     X9MT6379PMIF(X9ChargePortLease &port, const Owner &owner)
         : owner_(owner), sink_(port, callbacks()) {}
@@ -59,20 +63,30 @@ public:
             serviced_ = 0;
             lastEdge_ = at;
             __atomic_store_n(&captured_, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&armedEpoch_, sink_.key_.epoch, __ATOMIC_RELAXED);
             __atomic_store_n(&armed_, sink_.key_.ticket, __ATOMIC_RELEASE);
         }
         return r;
     }
     // Hard IRQ half: no locks, PMIF, callbacks or allocation. The parent
-    // supplies its EINT-W STAT word and queues this opaque descriptor by
+    // supplies its current masked EINT-W Shot and queues this descriptor by
     // value. A new Request can never re-label an older queued interrupt.
-    bool capture(const void *source, Key k, uint32_t eintW, uint64_t at,
+    bool capture(const void *source, Key k, const X9MT6993EINT::Shot &shot, uint64_t at,
                  uint64_t expires, Notice &n) {
         static_assert(__atomic_always_lock_free(8, nullptr), "IRQ needs native atomics");
         n = {};
-        if (!source || source != owner_.context || !(eintW & (1u << 28)) ||
-            !k.ticket || __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket)
+        const auto &e = shot.event();
+        if (!source || source != owner_.context || !k.ticket ||
+            __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket ||
+            __atomic_load_n(&armedEpoch_, __ATOMIC_RELAXED) != k.epoch ||
+            !owner_.domain || !owner_.domain->duringDelivery(shot) ||
+            e.generation != owner_.generation || e.gpio != 61 || e.bank != 2 ||
+            e.local != 28 || e.trigger() != 8 || !(shot.maskedAfter() & e.bit()))
             return false;
+        // The parent serializes capture. An MFD fan-out may never enqueue
+        // the same pd_evt twice or move it to the next TX descriptor.
+        if (shot.serial() <= lastShot_) return false;
+        lastShot_ = shot.serial();
         n.key = k;
         n.observed = at;
         n.expires = expires;
@@ -264,7 +278,7 @@ private:
     }
     static X9MT6379PMIF &self(void *p) { return *static_cast<X9MT6379PMIF *>(p); }
     Sink::Parent callbacks() {
-        if (!owner_.context || !owner_.clockMS || !owner_.claim || !owner_.owns ||
+        if (!owner_.domain || !owner_.generation || !owner_.context || !owner_.clockMS || !owner_.claim || !owner_.owns ||
             !owner_.finishPD || !owner_.admit || !owner_.permitLocked || !owner_.readback || !owner_.quiesce)
             return {};
         return {this,
@@ -272,7 +286,7 @@ private:
             [](void *p, Key key, Sink::Link &link) {
                 auto &o = self(p).owner_;
                 Route route = {};
-                if (!self(p).boardReady() || !bootRoute() ||
+                if (!self(p).boardReady() || !bootRoute() || !o.domain->live(o.generation) ||
                     !o.claim(o.context, key, link, route)) return false;
                 // A claim that returned an invalid route must still be fenced.
                 self(p).routed_ = x9_mt6379_route_valid(&route);
@@ -280,7 +294,8 @@ private:
             },
             [](void *p, Key key) {
                 auto &o = self(p).owner_;
-                return self(p).routed_ && !self(p).quarantined_ && o.owns(o.context, key);
+                return self(p).routed_ && !self(p).quarantined_ &&
+                    o.domain->live(o.generation) && o.owns(o.context, key);
             },
             [](void *p, Key key, Policy::Grant &g) {
                 auto &o = self(p).owner_;
@@ -309,7 +324,8 @@ private:
             }};
     }
     const Owner owner_;
-    uint64_t armed_ = 0, captured_ = 0, serviced_ = 0, lastEdge_ = 0;
+    uint64_t armed_ = 0, armedEpoch_ = 0, captured_ = 0, serviced_ = 0;
+    uint64_t lastEdge_ = 0, lastShot_ = 0;
     unsigned inflight_ = 0;
     bool routed_ = false, quarantined_ = false;
     Sink sink_;

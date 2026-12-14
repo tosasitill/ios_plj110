@@ -121,7 +121,7 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   核对；不映射或改写 EINT/GIC，不操作 RCS。依据 OPPO MT6993
   pinctrl/mediatek/mtk-eint.c、mfd/mt6379-{core,spmi}.c 和
   tcpc_mt6379.c 的 mt6379_pd_evt_handler、rg_xlate。
-- X9MT6379PMIF::capture 接受父 IRQ 的 EINT-W STAT 快照，固定大小描述符
+- X9MT6379PMIF::capture 只接受本轮分发的 GPIO61 单次 Shot，固定大小描述符
   按值排队，不访问总线。事务号在触发命令前发布，在中断采集时锁定，不从
   延迟处理时的当前请求反推。service 在同一串行工作循环每次处理一项；
   父级会把其他 PMIC 中断也分发给 PD，0x6a 可能已被清除，故按 0x8a
@@ -129,6 +129,10 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   finishPD 交给原生所有者处理、限制重入并重新采集；不在此清父级中断。
   过期、丢失、冲突、角色外事件或交接失败停机。quiesce 须同步撤销所有
   采集和排队工作后才能报告静止并释放端口。测试同 test_mt6379_pmif.py。
+- 不再接受调用者自行提供的 STAT。父层必须由同一代共享控制器在 deliver 内
+  调用 take、capture 并排队，确认所有兄弟 MFD 子项、受电端服务和真实工作
+  回执后才能 rearm。共享控制器撤销或交接失败即撤回准入；即使再看到
+  pd_evt 也不能重放旧票据。
 - 未接入共享 EINT 物理分发、原生安全策略和挂起恢复，不会在手机启动。
 
 ### 已初始化接收器的读回核验
