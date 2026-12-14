@@ -34,7 +34,7 @@ RECORD = struct.Struct('<BBHIQQ')
 
 def _require(ok):
     if not ok:
-        raise ValueError('missing, inconsistent, unsupported or truncated 24A446 D93 trace')
+        raise ValueError('missing, inconsistent, unsupported or truncated 24A446 trace')
 
 
 def _chunks(data):
@@ -66,12 +66,13 @@ def _decoder():
     return decompress
 
 
-def _batches(data, decode, boots):
+def _batches(data, decode, boots, board=b'D93AP\0'):
+    _require(board in (b'D93AP\0', b'D22AP\0'))
     chunks = _chunks(data)
     tag, sub, h = next(chunks, (None, None, b''))
     _require((tag, sub, len(h)) == (0x1000, 17, 208) and
              struct.unpack_from('<II', h) == (1, 1) and
-             h[72:79] == b'24A446\0' and h[88:94] == b'D93AP\0' and
+             h[72:79] == b'24A446\0' and h[88:94] == board and
              struct.unpack_from('<II', h, 120) == (0x6102, 24))
     # Never aggregate different boots or emit the boot identifier.
     boots.add(h[128:144])
@@ -141,8 +142,8 @@ def _events(data):
         yield EVENTS[key], seconds, version
 
 
-def scan_archive(archive, visit, decode=None):
-    """Apply a public event visitor to a single D93 archive, never mixing boots."""
+def scan_archive(archive, visit, decode=None, *, board=b'D93AP\0'):
+    """Read one boot only, checking the exact expected board, build and cache."""
     _require(not archive.is_symlink())
     if decode is None:
         decode = _decoder()
@@ -157,7 +158,7 @@ def scan_archive(archive, visit, decode=None):
             _require(TRACE_NAME.fullmatch(path.name) and not path.is_symlink() and path.is_file())
             _require(path.stat().st_size <= 32 << 20)
             files += 1
-            for batch in _batches(path.read_bytes(), decode, boots):
+            for batch in _batches(path.read_bytes(), decode, boots, board):
                 batches += 1
                 visit(batch)
     _require(batches > 0)

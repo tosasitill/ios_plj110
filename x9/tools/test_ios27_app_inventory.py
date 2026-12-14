@@ -6,18 +6,21 @@ import struct
 import tempfile
 import unittest
 
-from ios27_app_inventory import OFFLOADED, PROGRESS, summarize, usb_evidence
+from ios27_app_inventory import (FAILED, INCOMPLETE, OFFLOADED, PROGRESS, REBUILT,
+                                 RECOVERY, WILL_REMOVE, summarize, usb_evidence)
 from test_ios27_poster_report import entry, trace
 
 
-def obj(key, name=b'com.apple.synthetic-example', *, delta=0, flags=None, private=False):
+def obj(key, name=b'com.apple.synthetic-example', *, delta=0, flags=None, private=False, ns=0):
     # Emit only the two layouts observed in their respective shared-cache slots.
     raw = name + b'\0'
     mode = b'\x23\x01\x41' if private else b'\x22\x01\x40'
     args = mode + b'\x04\0\0' + struct.pack('<H', len(raw)+delta) + raw
-    if key == PROGRESS:
+    if key in (PROGRESS, INCOMPLETE, FAILED):
         args = b'\x02' + args
-    return entry(key, args, flags=flags if flags is not None else (0x604 if key == PROGRESS else 0x204))
+    if flags is None:
+        flags = 0x204 if key == OFFLOADED else 0x604
+    return entry(key, args, flags=flags, ns=ns)
 
 
 class InventoryTest(unittest.TestCase):
@@ -103,6 +106,64 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(r[k], dict(status='unobserved'))
         with self.assertRaises(ValueError):
             self.check(obj(OFFLOADED), snapshot=Path('/'))
+
+    def _earlier(self, public):
+        other = self.root / 'earlier'
+        path = other / 'Persist/0000000000000001.tracev3'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(trace(public, boot=9).replace(b'D93AP', b'D22AP'))
+        return other
+
+    def test_cross_boot_matching_counts_only_in_order_and_never_prints_ids(self):
+        second = b'com.apple.synthetic-B'
+        self.file.write_bytes(trace(obj(OFFLOADED)*2 + obj(OFFLOADED, second)))
+        # Shuffled file order. Resolve timing on the earlier clock only.
+        previous = self._earlier(obj(PROGRESS, ns=40) + obj(PROGRESS, ns=2)
+                                 + entry(WILL_REMOVE, ns=3) + entry(RECOVERY, ns=4)
+                                 + obj(INCOMPLETE, ns=6) + entry(REBUILT, ns=7)
+                                 + obj(PROGRESS, second, ns=8) + obj(FAILED, second, ns=10)
+                                 + obj(FAILED, ns=1) + obj(INCOMPLETE, second, ns=9)
+                                 + obj(PROGRESS, b'com.apple.unmatched', ns=1))
+        r = summarize(self.archive, earlier_d22=previous, decode=lambda d: d)
+        self.assertNotIn('com.apple.', json.dumps(r))
+        self.assertEqual(r['cross_boot_counts'], dict(
+            earlier_progress_and_current_offload=2, also_flagged_incomplete=2,
+            earlier_progress_then_install_failure=1, progress_before_first_store_recovery=1,
+            progress_before_first_will_uninstall_notice=1,
+            first_incomplete_between_recovery_and_rebuild_notice=1))
+        self.assertNotIn('progress_subscription', r['events'])
+        self.assertNotIn('offloaded_in_recents', r['earlier_d22_archive']['events'])
+
+    def test_comparison_does_not_silently_accept_a_different_board_or_cache(self):
+        self.file.write_bytes(trace(obj(OFFLOADED)))
+        earlier = self._earlier(obj(PROGRESS))
+        with self.assertRaises(ValueError):
+            summarize(self.archive, earlier_d22=self.archive, decode=lambda d: d)
+        with self.assertRaises(ValueError):
+            summarize(earlier, decode=lambda d: d)
+        (earlier / 'Persist/0000000000000002.tracev3').write_bytes(
+            trace(obj(PROGRESS), boot=9, cache=bytes(16)).replace(b'D93AP', b'D22AP'))
+        with self.assertRaises(ValueError):
+            summarize(self.archive, earlier_d22=earlier, decode=lambda d: d)
+
+    def test_private_incomplete_and_failure_never_count_as_cross_boot_matches(self):
+        self.file.write_bytes(trace(obj(OFFLOADED)))
+        earlier = self._earlier(obj(PROGRESS, ns=1) + obj(INCOMPLETE, private=True, ns=2)
+                                + obj(FAILED, delta=3, ns=3))
+        r = summarize(self.archive, earlier_d22=earlier, decode=lambda d: d)
+        self.assertEqual(r['cross_boot_counts'], dict(
+            earlier_progress_and_current_offload=1, also_flagged_incomplete=0,
+            earlier_progress_then_install_failure=0))
+
+    def test_exec_and_marker_do_not_imply_migration_success(self):
+        r = usb_evidence(['[ 1.234] X9 Setup: 24A446 preferences before SystemOS errno=0',
+                          '[ 1.3] X9 Setup: 24A446 preferences before SystemOS errno=10',
+                          '[ 2.2] X9 exec: pid=2 ppid=1 com.apple.datamigrator',
+                          '[ 2.3] X9 exec: pid=3 ppid=1 installcoordinationd',
+                          '[ 2.5] X9 exec: pid=4 ppid=1 installd',
+                          '[ 2.6] X9 exec: pid=5 ppid=1 installd-other'])
+        self.assertEqual(r, dict(setup_preferences_returned_zero=1, datamigrator_exec=1,
+                                 installcoordinationd_exec=1, installd_exec=1))
 
     def test_usb_signatures_exclude_unrelated_lookup_failure(self):
         missing = ("[ 1.0] Missing executable detected. Job: 'com.apple.webinspectord' "
