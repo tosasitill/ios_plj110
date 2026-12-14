@@ -85,3 +85,31 @@
 
 运行 `python3 -IB x9/sched/test_sc8547d_owner.py` 以主机内存桩验证该适配器
 和实际会话调用链。通过不代表已取得实机 I²C、IRQ 或厂商策略所有权。
+
+## MT6993 I²C1 父层（FIFO 实现，未取得实机总线）
+
+`X9SC8547DOwner(port, provider, bus)` 直接使用 `X9MT6993I2C1`；
+此时 `provider.readByte` 必须为空。两种传输同时给出会拒绝绑定，
+总线异常不得回退到另一入口。执行位置在 capture 与 finish 之间。
+`test_sc8547d_owner.py` 同时覆盖这个入口；内存桩只实现父层映射与寄存器行为，
+未替代 FIFO 事务代码。
+
+- 数据来自 PLJ110 的 `live.dts:8742,14172`，OPPO 模块源码
+  `4d505a42` 的 `kernel/kernel_device_modules-6.12/drivers/` 下
+  `i2c/busses/i2c-mt65xx.c`、`clk/mediatek/clk-mt6993-peri.c`、
+  `pinctrl/mediatek/pinctrl-mt6993.c`。I²C1 走 MT6991 兼容 v2，
+  无 ch-offset，400 kHz 上限；GPIO 196/197 复用为 SCL1/SDA1。
+  校验主时钟、PERAO DMA 时钟、引脚、电平、已初始化低速/快速时序、空 FIFO、
+  无中断和空闲 APDMA。只借用 owner 已锁定、合格的时钟和时序，不改门控。
+- 仅对 0x6a 做 1+1 字节合并读；地址寄存器用 SLAVE_ADDR1，
+  数据口按字节访问，控制寄存器为 32 位。`mtk_i2c_transfer` 对同址先写后读
+  关闭 auto_restart；因此 WRRD 控制有重复起始位，但 START 不带 MULTI_TRIG。
+  编程控制器不等于写充电芯片：唯一发送的字节是三个允许的寄存器索引。
+- 轮询步长 5 μs，每次最多 50 ms，另有循环次数上限；仅确认单一成功且
+  START 停止、FIFO 恰有一字节时才清本次完成位。芯片 ID 错误也要恢复
+  已借用的寄存器。写后失去归属、出错、数据长度不符或结果不确定均隔离，
+  不清他人事件、不复位、不重试。隔离时由物理父层保留恢复责任。
+- 真机仍缺板级 bus pin：必须与 0x75 的常开 RT6160 等所有使用者及
+  休眠恢复共用排他锁，核验主从映射、实际时钟代际与读写屏障，并在整个
+  事务中复核原票据和样本有效期。不能只靠空闲寄存器推断所有权。无这些
+  条件不会注册、访问设备或替代真实 IRQ、认证、热控和充电泵策略。
