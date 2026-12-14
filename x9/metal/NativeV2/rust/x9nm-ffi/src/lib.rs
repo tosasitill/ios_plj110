@@ -1500,3 +1500,5 @@ mod record_tests;
 mod emit_tests;
 #[cfg(test)]
 mod render_tests;
+#[cfg(test)]
+mod perf_bench;
