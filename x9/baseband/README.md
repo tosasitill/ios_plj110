@@ -508,14 +508,21 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
 6. VOICE03、21、22、31 已有事务在 QMI 通用格式检查失败时先核实原归属。
    坏 TLV 重试不会再额外发出 BAD 或改变通话目标。新事务、其他节点与已复用的端口
    仍按通用规则拒绝。测试覆盖 `x9q_send` 的实际校验入口，而非只调 `x9c_request`。
+7. 可选 `x9_call_probe` 仅在已发布的通话上持有独立的 USIP 诊断引用。
+   换代、最后一个有效客户端退出、传输失效、END 入队失败时释放该引用，不再读取
+   失效映射，不代发 END；独立的开机引用不受影响。PCM 通道仅计数，不输出载荷。
+8. 显式 VOICE31 结束请求只接受同一绑定已发布的目标或其已确认拨号归属。
+   CallList 的方向字节为主叫 1、被叫 2；原生通话状态则为主叫 0、被叫 1。
+   两者映射后再核对 ID 与代次。未入队、反向或过期的清单不能作为依据。
+   现有单通话、在途来电、状态回读及写入前检查不变。
 
 可验证的入口从 `X9Baseband.cpp:x9bb_modem_send` 到 `X9QMIAT.inc:x9q_send`，
 再分发给 `X9Calls.inc` 和 `X9Messages.inc`。这不是 Phone 或 Messages 已发出请求的证据。
 `x9_voice_bbdev.h` 的设备资格要求实际的上行、下行流和非媒体设备 IOProc；
 `x9_modem.inc` 的 AD50 探测只构帧，不能替代真实流或其建立、拆除回执。
 
-验证：`python3 -IB -m unittest discover -s x9/baseband -p 'test_*.py' -q`（145 项）及
-`python3 -IB x9/tools/test_x9_call_bridge.py -q`（128 项）。仅主机合成用例与
+验证：`python3 -IB -m unittest discover -s x9/baseband -p 'test_*.py' -q`（146 项）及
+`python3 -IB x9/tools/test_x9_call_bridge.py -q`（136 项）。仅主机合成用例与
 r94 arm64e 编译参数下的语法检查；未操作设备、改运营商配置或发起真实呼叫、短信。
 
 ## 回读与维护

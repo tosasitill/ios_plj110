@@ -43,6 +43,7 @@ CASES = (
     'handover_codec', 'handover_concurrent_bootstrap',
     'handover_repeat_enable_cursor', 'handover_subscription_fence', 'handover_pending_timeout', 'handover_rx_fence',
     'handover_pending_overflow', 'handover_transport_loss', 'handover_request_identity',
+    'ios_end_all_opposite_direction', 'ios_end_all_stale_list',
     'ios_end_all_roundtrip', 'ios_end_all_reject', 'ios_end_all_pending_incoming',
     'progress_identity_mo', 'progress_identity_mt', 'progress_identity_provenance',
     'ios_end_take_generation', 'ios_end_snapshot_generation', 'ios_end_take_deadline',

@@ -671,10 +671,12 @@ static uint16_t x9c_end_begin(unsigned slot,const uint8_t *req,unsigned len){
  else return X9Q_NOT_READY;
  if((direction?in.sim:state.sim)!=c.sim)return X9Q_NOT_READY;
  if(op==0x31){
-  /* The implicit target must have been delivered to this binding in
-   * CallList or joined to its own confirmed dial. */
-  const bool listed=c.calllist_valid&&c.calllist_epoch==epoch&&
-                    c.calllist_direction==direction&&c.calllist_id==id;
+  /* CallList46 stores the published Apple direction (MO=1, MT=2).
+   * Never compare that byte to the native reducer (MO=0, MT=1): an
+   * earlier MO could otherwise appear to own MT after id/epoch reuse. */
+  const unsigned list_direction=direction==0?1u:2u;
+  const bool listed=c.registered&&c.calllist_valid&&c.calllist_epoch==epoch&&
+                    c.calllist_direction==list_direction&&c.calllist_id==id;
   const struct x9c_dial_job &dial=x9c_dial_job;
   unsigned joined_id=0;
   const bool dialed=!direction&&dial.used&&dial.slot==slot&&dial.sim==c.sim&&

@@ -51,8 +51,7 @@ int main(int argc,char **argv){
  }else{
   rx_progress(130,7,0);rx_progress(132);
   if(id==0x31){
-   q[10]=8;auto &c=x9c_clients[0];c.calllist_valid=true;
-   c.calllist_epoch=x9_mc_outbound.epoch;c.calllist_id=7;
+   q[10]=8;publish_outbound_list();
   }
   submit();assert(x9c_end_job.stage==1&&x9c_end_job.token);
  }
