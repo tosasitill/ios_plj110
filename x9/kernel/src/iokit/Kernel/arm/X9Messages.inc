@@ -1114,8 +1114,14 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
   x9q_view v=x9q_tlv(req,len,1);
   if(len!=11||!v.p||v.n!=1||v.p[0]>=x9_md_sim_count())err=X9Q_ARG;
   else{
-   for(const x9m_job &j:x9m_jobs)if(j.op&&j.slot==slot)err=X9Q_BUSY;
-   for(const x9m_incoming &in:x9m_incoming_sms)if(in.token&&in.delivered&&in.slot==slot)err=X9Q_BUSY;
+   /* DEL_CLIENT leaves physical sends, ACKs and delivered commands with
+    * their original generation. Do not let those tombstones pin the SIM
+    * route of a new allocation indefinitely. A diagnostic happens to
+    * use slot zero but never belongs to the client on that port. */
+   for(const x9m_job &j:x9m_jobs)if(j.op&&j.op!=X9M_DIAG&&j.slot==slot&&
+     x9m_live(slot,j.generation))err=X9Q_BUSY;
+   for(const x9m_incoming &in:x9m_incoming_sms)if(in.token&&in.delivered&&in.slot==slot&&
+     x9m_live(slot,in.generation))err=X9Q_BUSY;
    if(!err){x9q_clients[slot].sim_slot=v.p[0];c.reg_next=0;x9m_sims[v.p[0]].wanted=true;}
   }
  }else if(service==5&&id==1){

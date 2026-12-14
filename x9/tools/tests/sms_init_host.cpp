@@ -605,6 +605,42 @@ static void sms_diag_status_failure(){
  x9m_poll();assert(jp->token);x9mi_tick();assert(writes==1);sms_diag_status_cnf(jp->token,0x210000);x9m_poll();
  assert(!jp->op&&x9m_sims[0].diag_stage==2&&!replies&&writes==1);
 }
+static void bind_wms(unsigned route,unsigned expected){
+ const unsigned before=replies,old=x9q_clients[0].sim_slot;
+ uint8_t req[11]={0,7,0,0x4c,0,4,0,1,1,0,(uint8_t)route};
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(replies==before+1&&last_error==expected);
+ assert(x9q_clients[0].sim_slot==(expected?old:route));
+}
+static void sms_rebind_old_job(){
+ uint8_t req[7]={0,5,0,0x20};
+ auto *old=x9m_new(X9M_SEND,0,0,req,sizeof(req));assert(old);
+ uint64_t token=sms_send_pending(old);x9mi_tick();assert(writes==1);
+ bind_wms(1,X9Q_BUSY);
+ x9m_del(0);x9q_clients[0].generation++;
+ bind_wms(1,0);
+ assert(old->op==X9M_SEND&&old->sim==0&&old->answered&&old->token==token);
+ assert(!x9m_send_repeated_wire(CBQ_PORT_BASE,X9BB_NODE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ uint8_t p[32];x9cw_header(p,32,0x606,1,(unsigned)token);
+ x9cw_scalar(p+16,0,0,4);x9cw_scalar(p+24,0x103,1,1);x9mi_rx(p,32);
+ x9m_poll();assert(!old->op&&writes==1&&replies==2&&x9q_clients[0].sim_slot==1);
+}
+static void sms_rebind_old_mt(){
+ auto &in=x9m_incoming_sms[0];in.token=7;in.delivered=true;in.slot=0;
+ in.generation=x9q_clients[0].generation;
+ bind_wms(1,X9Q_BUSY);
+ x9m_del(0);x9q_clients[0].generation++;
+ bind_wms(1,0);bind_wms(0,0);
+ // A new allocation returning to the same SIM cannot ACK the previous MT.
+ uint8_t req[16]={0,9,0,0x37,0,9,0,1,6,0};x9cw_put32(req+10,in.token);req[14]=req[15]=1;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(last_error==X9Q_ARG&&in.token==7&&!in.replying&&!writes);
+}
+static void sms_rebind_diag_not_client(){
+ uint8_t req[7]={};auto *j=x9m_new(X9M_DIAG,0,0,req,sizeof(req),true);assert(j);
+ bind_wms(1,0);
+ assert(j->sim==0&&j->op==X9M_DIAG&&j->background&&!writes);
+}
 int main(int argc,char **argv){
  assert(argc==2);x9mi_online(1);x9w_control_ready=true;
  /* ACK tests count every native write. Park independent boot traffic
@@ -614,6 +650,8 @@ int main(int argc,char **argv){
   for(auto &s:x9m_sims){s.ims_hold=s.ind_hold=s.mem_hold=s.init_hold=s.fx_hold=true;}
  }
  struct {const char *name;void (*run)();} cases[]={
+  {"sms_rebind_old_job",sms_rebind_old_job},{"sms_rebind_old_mt",sms_rebind_old_mt},
+  {"sms_rebind_diag_not_client",sms_rebind_diag_not_client},
   {"global_exact_deadline",global_exact_deadline},{"global_late_cnf",global_late_cnf},
   {"sim_exact_deadline",sim_exact_deadline},{"sim_independent_deadlines",sim_independent_deadlines},
   {"init_offline_drain",init_offline_drain},{"job_send_deadline",job_send_deadline},{"job_ack_deadline",job_ack_deadline},
