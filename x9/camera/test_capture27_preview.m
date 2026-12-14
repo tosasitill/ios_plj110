@@ -205,6 +205,16 @@ static AVAuthorizationStatus accessStatus;
 }
 @end
 
+#include "render27.h"
+static unsigned renderCount;
+static bool count_render(const struct isp *isp, const struct hakios_camera_frame *frame,
+                         const uint8_t *raw, uint8_t *y, size_t ys, uint8_t *uv, size_t uvs,
+                         uint32_t w, uint32_t h)
+{
+    ++renderCount;
+    return x9_render27_size(isp,frame,raw,y,ys,uv,uvs,w,h);
+}
+
 // Keep the production build free of alternate sources, flags and exports.
 #define AVCaptureDevice MemoryDevice
 #define open test_open
@@ -212,7 +222,9 @@ static AVAuthorizationStatus accessStatus;
 #define ioctl test_ioctl
 #define read test_read
 #define write test_write
+#define x9_render27_size count_render
 #include "capture27.m"
+#undef x9_render27_size
 #undef AVCaptureDevice
 #undef open
 #undef close
@@ -429,6 +441,70 @@ static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
     CFRelease(sample);
 }
 
+// Drop demand before blocking, while waiting, and after rendering. The
+// renderer does not own the camera, nor can it override a bad RAW packet.
+@interface DemandProbe : NSObject
+@property(nonatomic) unsigned polls, loseAt, failAfterRead, queued, untilRead;
+@end
+@implementation DemandProbe
+- (BOOL)isReadyForMoreMediaData { return ++_polls < _loseAt && source.reads < _untilRead; }
+- (AVQueuedSampleBufferRenderingStatus)status
+{
+    return _failAfterRead && source.reads >= _failAfterRead
+        ? AVQueuedSampleBufferRenderingStatusFailed : AVQueuedSampleBufferRenderingStatusRendering;
+}
+- (void)enqueueSampleBuffer:(CMSampleBufferRef)sample
+{
+    assert(sample);
+    check_color(sample);
+    ++_queued;
+}
+@end
+
+static void check_demand(void)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    DemandProbe *sink = [DemandProbe new];
+    sink.untilRead = UINT32_MAX;
+    AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
+    assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+    assert(!X9Capture27Publish(s,observe,&o));
+    unsigned start = renderCount;
+    sink.loseAt = 1;
+    assert(X9Capture27Enqueue(s,renderer) == EAGAIN && !source.reads);
+    for (int i=0; i<4; ++i) {
+        sink.polls = 0;
+        sink.loseAt = 2;
+        CMTime expected = CMClockMakeHostTimeFromSystemUnits(hakios_camera_sof_time(&source.head));
+        assert(X9Capture27Enqueue(s,renderer) == EAGAIN);
+        assert(!CMTimeCompare(CMClockMakeHostTimeFromSystemUnits(s->sof),expected));
+    }
+    assert(source.reads == 4 && renderCount == start && !sink.queued);
+    sink.failAfterRead = 5;
+    sink.polls = 0;
+    assert(X9Capture27Enqueue(s,renderer) == EIO && source.reads == 5);
+    assert(!s->failed && !o.withdrawals && renderCount == start);
+    sink.failAfterRead = 0;
+    sink.loseAt = 3;
+    sink.polls = 0;
+    assert(X9Capture27Enqueue(s,renderer) == EAGAIN && renderCount == start+1 && !sink.queued);
+    sink.loseAt = UINT32_MAX;
+    assert(!X9Capture27Enqueue(s,renderer) && sink.queued == 1);
+    // All three slots must still be usable after late withdrawal and failure.
+    CMSampleBufferRef held[3];
+    for (int i=0; i<3; i++) held[i] = copy_checked(s,1280,720);
+    sink.polls = 0;
+    sink.loseAt = 2;
+    for (int i=0; i<2; i++) CFRelease(held[i]);
+    source.readError = ESTALE;
+    assert(X9Capture27Enqueue(s,renderer) == ESTALE && o.withdrawals == 1);
+    check_stop(&s,&o);
+    check_image(CMSampleBufferGetImageBuffer(held[2]),1280,720);
+    CFRelease(held[2]);
+}
+
 static void check_preview(AVSampleBufferVideoRenderer *renderer)
 {
     memset(&source, 0, sizeof(source));
@@ -463,6 +539,7 @@ int main(void)
             @autoreleasepool {
                 check_torch();
                 check_first_frame();
+                check_demand();
                 check_failure(ESTALE);
                 check_failure(ENXIO);
                 check_format(X9_CAMERA_FRONT,1920,1080);

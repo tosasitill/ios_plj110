@@ -36,6 +36,7 @@ From the repository root:
 x9/hevc/export27/run.sh
 x9/hevc/export27/run.sh --timing
 x9/hevc/export27/run.sh --timing-uhd
+x9/hevc/export27/run.sh --work
 DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
 ```
 
@@ -63,3 +64,9 @@ alone; StartFormat through the first CopySample; the next CopySample through
 HEIC data; and just that HEIC encode. Colour and timestamp checks, fixture
 construction, decode and teardown are outside the intervals. These are warm
 process timings, not sensor start, visible preview, storage or PhotoKit latency.
+
+`--work` drives the public preview entry point with the memory camera and a
+test-only demand probe. At 1080p with nominal 30 Hz timestamps (unpaced), it
+counts RAW reads, ISP renders and submissions for 30 requests with demand,
+no demand and demand withdrawn during a read. Wall and process CPU time are
+means per request, not measurements of device power, sensor or display cost.

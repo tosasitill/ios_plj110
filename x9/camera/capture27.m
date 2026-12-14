@@ -227,16 +227,13 @@ static int render(X9Capture27 *s, CVPixelBufferRef image)
         CVPixelBufferGetHeightOfPlane(image, 0) >= s->height &&
         CVPixelBufferGetHeightOfPlane(image, 1) >= s->height / 2;
     if (ok) {
-        struct isp_stats stats;
-        isp_measure(&s->isp, f, raw, &stats);
-        isp_awb(&s->isp, &stats);
         ok = x9_render27_size(&s->isp, f, raw, y, ys, uv, uvs, s->width, s->height);
     }
     if (CVPixelBufferUnlockBaseAddress(image, 0)) return EIO;
     return ok ? 0 : EPROTO;
 }
 
-int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
+static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBufferVideoRenderer *preview)
 {
     if (!s || !sample) return EINVAL;
     *sample = NULL;
@@ -252,6 +249,20 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
         error = EPROTO;
     if (!error) {
         s->seq = f->sequence; s->sof = hakios_camera_sof_time(f); s->done = f->time;
+        // A RAW read can block. Even if a live renderer lost interest
+        // meanwhile, preserve continuity and the same AWB trajectory for
+        // the next frame. Skip all image writes, strips and sample creation.
+        struct isp_stats stats;
+        isp_measure(&s->isp, f, (const uint8_t *)(f+1), &stats);
+        isp_awb(&s->isp, &stats);
+        if (preview) {
+            int demand = preview.status == AVQueuedSampleBufferRenderingStatusFailed
+                ? EIO : preview.readyForMoreMediaData ? 0 : EAGAIN;
+            if (demand) {
+                CVPixelBufferRelease(image);
+                return demand; // renderer state alone does not retire capture
+            }
+        }
         error = render(s, image);
     }
     if (!error) {
@@ -280,6 +291,11 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
         error == ESTALE || error == ENXIO)
         return invalidate(s, error);
     return error;
+}
+
+int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
+{
+    return copy_sample(s, sample, nil);
 }
 
 int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out)
@@ -342,7 +358,7 @@ int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return EIO;
     if (!renderer.readyForMoreMediaData) return EAGAIN;
     CMSampleBufferRef sample = NULL;
-    int e = X9Capture27CopySample(s, &sample);
+    int e = copy_sample(s, &sample, renderer);
     if (e) return e;
     // Live view only. Keep the real SOF in the sample for other consumers.
     CFArrayRef info = CMSampleBufferGetSampleAttachmentsArray(sample, true);

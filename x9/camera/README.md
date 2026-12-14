@@ -85,6 +85,9 @@ xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,und
 [AVSampleBufferDisplayLayer](https://developer.apple.com/documentation/avfoundation/avsamplebufferdisplaylayer)
 的 sampleBufferRenderer，并在主线程确认离屏层从未就绪转为 readyForDisplay。
 前摄 1080p、超广角 UHD 另检取样与停止后样本所有权，不测显示。
+预览在 RAW 读取前无需求时不读；等待读取期间下游可能撤回需求。有效帧仍更新
+序号、时间戳和白平衡，若此时渲染器失败或不再需要输入，立即归还缓冲，不分条转换
+或创建样本。提交前仍复查容量。照片和录像的独立 CopySample 不受此优化影响。
 完整读取遇到 ESTALE（代次变更）或 ENXIO（已停流）必须立即撤回发布且不可再读，
 调用方仍负责 Stop 一次；EAGAIN 不撤回。
 

@@ -126,15 +126,49 @@ static void timing(void)
     puts("");
 }
 
+static void work(void)
+{
+    enum { Count=30 };
+    X9Capture27 *s = NULL;
+    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+    DemandProbe *sink = [DemandProbe new];
+    sink.loseAt = UINT32_MAX;
+    AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
+    unsigned tick = 0;
+    for (int phase=-1; phase<3; ++phase) {
+        unsigned reads = source.reads, emitted = sink.queued, renders = renderCount;
+        uint64_t cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID), a = now();
+        for (int i=0; i<(phase<0 ? 3 : Count); ++i) @autoreleasepool {
+            // Full-speed host run with nominal 30 Hz SOFs, no artificial sleep.
+            uint64_t sof = 100 + CMClockConvertHostTimeToSystemUnits(CMTimeMake(tick++,30));
+            assert(sof < UINT32_MAX-10);
+            source.head.sof_time_lo = (uint32_t)sof;
+            source.head.time = sof + 10;
+            sink.untilRead = phase == 1 ? 0 : phase == 2 ? source.reads + 1 : UINT32_MAX;
+            assert(X9Capture27Enqueue(s,renderer) == (phase > 0 ? EAGAIN : 0));
+        }
+        uint64_t b = now();
+        cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu;
+        if (phase < 0) continue;
+        assert(source.reads-reads == (phase == 1 ? 0 : Count));
+        assert(sink.queued-emitted == (phase == 0 ? Count : 0));
+        printf("host %s n=%d reads=%u renders=%u enqueued=%u mean_ms=%.4f cpu_ms=%.4f\n",
+            phase == 0 ? "active" : phase == 1 ? "idle" : "withdrawn",Count,
+            source.reads-reads,renderCount-renders,sink.queued-emitted,(b-a)/1e6/Count,cpu/1e6/Count);
+    }
+    assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+}
+
 int main(int argc, const char **argv)
 {
     @autoreleasepool {
         bool uhd = argc == 2 && !strcmp(argv[1],"--timing-uhd");
-        assert(argc == 1 || uhd || (argc == 2 && !strcmp(argv[1],"--timing")));
+        bool profile = argc == 2 && !strcmp(argv[1],"--work");
+        assert(argc == 1 || profile || uhd || (argc == 2 && !strcmp(argv[1],"--timing")));
         if (uhd) { W = X9UHDWidth; H = X9UHDHeight; }
         uint8_t *raw = chart();
         if (argc == 2) {
-            timing();
+            if (profile) work(); else timing();
             source.fixture = NULL;
             free(raw);
             return 0;

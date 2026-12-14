@@ -14,7 +14,7 @@ export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
 xcrun --sdk macosx clang "${flags[@]}" -O3 -framework QuartzCore ../encode27/encode27.m \
     ../../camera/camera_isp.c test_chart27.m -o "$out/test-chart"
-if [[ "${1:-}" == --timing || "${1:-}" == --timing-uhd ]]; then
+if [[ "${1:-}" == --timing || "${1:-}" == --timing-uhd || "${1:-}" == --work ]]; then
     exec "$out/test-chart" "$1"
 fi
 xcrun --sdk macosx clang "${flags[@]}" -framework QuartzCore export27.m ../encode27/encode27.m \
