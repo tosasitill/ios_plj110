@@ -325,6 +325,7 @@ bsd/kern/x9_motion_install.inc
 bsd/kern/x9_native_hal_view.inc
 bsd/kern/x9_render_external.inc
 bsd/kern/x9_speaker_install.inc
+bsd/kern/x9_storage_capacity.inc
 bsd/kern/x9_torch_install.inc
 bsd/kern/x9_ui_env.h
 bsd/kern/x9_ui_install.inc

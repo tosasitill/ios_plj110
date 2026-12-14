@@ -22,7 +22,15 @@
   uint32_t block=(uint32_t)header_data[1064]<<24|(uint32_t)header_data[1065]<<16|(uint32_t)header_data[1066]<<8|header_data[1067];
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -10835,7 +10835,22 @@
+@@ -8055,6 +8055,7 @@
+  * disables. */
+ static bool sweet_x9_apfs_root_rw, sweet_x9_apfs_data_mounted;
+ static char sweet_x9_apfs_root_dev[MNAMELEN], sweet_x9_apfs_data_dev[MNAMELEN];
++#include "x9_storage_capacity.inc"
+ /* APFS mount(2) args as built by stock 20H392 mount_apfs (disassembly of
+  * its main: zeroed 0x150-byte block at sp+0x1700): +0 fspec (NULL for
+  * MNT_UPDATE), +8 mount flags, +0x10 u16 mode (1 = plain volume mount; not
+@@ -10835,7 +10836,19 @@
  	  if(!update_error)external_error=sweet_x9_render_external_ready(); }
  	 if(external_error)printf("X9 RENDER EXTERNAL: not armed errno=%d\n",external_error);
  	}
@@ -32,14 +40,11 @@
 +	 extern int sweet_x9_root_rw_state[3];
 +	 uint64_t device_bytes=0;uint32_t status=0;vnode_t root=vfs_rootvnode();
 +	 if(root!=NULLVP&&!sweet_x9_root_rw_state[1]){
-+	  struct vfsstatfs *st=vfs_statfs(vnode_mount(root));
-+	  vfs_update_vfsstat(vnode_mount(root),vfs_context_kernel(),VFS_KERNEL_EVENT);
-+	  uint64_t blocks=st->f_blocks,avail=st->f_bavail;
++	  x9_storage_snapshot(root, "pre");
 +	  int grow_error=sweet_x9_apfs_grow_root(&device_bytes,&status);
-+	  vfs_update_vfsstat(vnode_mount(root),vfs_context_kernel(),VFS_KERNEL_EVENT);
-+	  printf("X9 ROOTGROW: APFS device %llu MiB errno=%d status=0x%x; container %llu -> %llu MiB, available %llu -> %llu MiB\n",
-+	      device_bytes>>20,grow_error,status,(blocks*st->f_bsize)>>20,(st->f_blocks*st->f_bsize)>>20,
-+	      (avail*st->f_bsize)>>20,(st->f_bavail*st->f_bsize)>>20);
++	  x9_storage_snapshot(root, "post");
++	  printf("X9 ROOTGROW: APFS device %llu MiB errno=%d status=0x%x\n",
++	      device_bytes>>20,grow_error,status);
 +	 }else printf("X9 ROOTGROW: APFS root not writable; container not grown\n");
 +	 if(root!=NULLVP)vnode_put(root);
 +	}else if(sweet_x9_arg("x9_rootgrow",1)==1){

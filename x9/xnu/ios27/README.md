@@ -338,3 +338,29 @@ Reuse the existing D93 firmware view under the uppercase 48-byte chosen
 manifest hash before the SystemOS union. Preserve conflicting files there.
 Check the directory from CommCenter after union and follow PCIControl,
 data port and actual cellular TX/RX independently.
+
+## 0042: APFS capacity on a SystemOS union
+
+The r94 USB trace distinguishes the 32 GiB writable window (disk1 spaceman:
+5,423,140 free of 8,388,608 4 KiB blocks at boot) from the 5,744 MiB
+read-only SystemOS window. After the latter was union-mounted on /, the
+old ROOTGROW line sampled the top root vnode only. Its 175 MiB figure
+did not measure /private/var. An independent Data volume was not required
+by either mount phase. A different mount under the root alone does not
+demonstrate a Data role. Do not infer Settings success, missing applications,
+or bytes available to a particular user from the allocator.
+
+0042 now reports device size and resize status separately. On either side of
+the existing resize call, X9 STORAGE samples root, var and db (/, /private/var
+and /private/var/db) using independent, fresh VFS attributes. Each line has
+same_root, read-only status, total bytes, free bytes, and bytes available
+to non-root callers; lookup/attribute errors have **no fallback numbers**.
+Do not sum these views. This is a boot snapshot, not a Settings request or
+a change to user space, the disk layout, or the capacity policy.
+
+Host regression:
+```
+mkdir -p x9/out/storage-r94-test
+DEVELOPER_DIR=/Library/Developer/CommandLineTools SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk xcrun clang -std=c11 -Werror -Wall -Wextra -fsanitize=address,undefined x9/tools/test_x9_storage_capacity.c -o x9/out/storage-r94-test/test
+x9/out/storage-r94-test/test
+```
