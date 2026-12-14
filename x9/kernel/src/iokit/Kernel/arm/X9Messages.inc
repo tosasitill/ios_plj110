@@ -122,6 +122,56 @@ static bool x9m_ack_response(const x9m_job &j){
  if(!admitted&&owned){bzero(owned,room);IOFreeData(owned,room);}
  bzero(p.p,sizeof(p.p));return admitted;
 }
+/* A foreground IMSA20 / WMS34 owns its transaction through real host
+ * admission. Never replay the MIPC read on a duplicate (even malformed);
+ * unsolicited IMS refreshes have no host transaction to consume. */
+static bool x9m_read_repeated_wire(uint32_t local,uint32_t node,uint32_t port,const uint8_t *req,unsigned len){
+ const unsigned slot=local-CBQ_PORT_BASE;
+ if(node!=X9BB_NODE||local<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||!req||len<7||req[0])return false;
+ const unsigned id=x9q_u16(req+3);
+ if(!((port==X9BB_PORT_BASE+5&&id==0x34)||(port==X9BB_PORT_BASE+0x21&&id==0x20)))return false;
+ for(const x9m_job &j:x9m_jobs)if(j.op==(id==0x34?X9M_SMSC:X9M_REG)&&!j.background&&
+  j.slot==slot&&x9m_live(slot,j.generation)&&x9q_u16(j.req+1)==x9q_u16(req+1))return true;
+ return false;
+}
+static void x9m_read_save(x9m_job &j,x9q_packet &p){
+ j.answered=true;
+ if(j.background||!x9m_live(j.slot,j.generation)||!p.good)return;
+ p.p[5]=(uint8_t)(p.n-7);p.p[6]=(uint8_t)((p.n-7)>>8);
+ bzero(j.receipt,sizeof(j.receipt));memcpy(j.receipt,p.p,p.n);
+ j.receipt_len=p.n;j.receipt_pending=true;
+}
+/* No native token after this point. A snapshot can become stale under
+ * backpressure. Downgrade it once, erasing the old value; an error must
+ * never be promoted to success by a reconnect or a newer observation. */
+static bool x9m_read_fresh(const x9m_job &j){
+ const x9m_sim &s=x9m_sims[j.sim];
+ return x9q_clients[j.slot].sim_slot==j.sim&&x9w_control_ready&&
+  (j.op==X9M_SMSC?(s.ready&&j.reg_epoch==s.ready_epoch&&x9_md_mipc_message_online()):
+                  (s.reg_valid&&j.reg_epoch==s.reg_epoch&&x9_md_mipc_online()))&&x9q_ms()<j.deadline;
+}
+static void x9m_read_retry(x9m_job &j){
+ if(!j.receipt_pending||!x9m_live(j.slot,j.generation)){bzero(&j,sizeof(j));return;}
+ const unsigned local=CBQ_PORT_BASE+j.slot,service=x9m_service(j);
+ const uint64_t current=bb_x9_read_identity(local,X9BB_NODE,service);
+ if(current&&current!=j.bridge_generation){bzero(&j,sizeof(j));return;}
+ if(!x9q_u16(j.receipt+10)&&!x9m_read_fresh(j)){
+  x9q_packet p(j.req,X9Q_NOT_READY);x9m_read_save(j,p);bzero(p.p,sizeof(p.p));
+ }
+ if(!current)return;
+ const unsigned room=CBQ_HDR+j.receipt_len;
+ uint8_t *owned=static_cast<uint8_t *>(IOMallocData(room));
+ if(!owned)return;
+ /* Allocation can block. Never admit an expired success or transfer a
+  * buffer sized for the old success as a shorter terminal error. */
+ if(!x9q_u16(j.receipt+10)&&!x9m_read_fresh(j)){
+  bzero(owned,room);IOFreeData(owned,room);
+  x9q_packet p(j.req,X9Q_NOT_READY);x9m_read_save(j,p);bzero(p.p,sizeof(p.p));return;
+ }
+ if(bb_x9_read_result(local,X9BB_NODE,service,j.bridge_generation,j.receipt,j.receipt_len,owned,room,j.deadline))
+  bzero(&j,sizeof(j));
+ else{bzero(owned,room);IOFreeData(owned,room);}
+}
 /* First terminal SDU is immutable until admitted or original client loss. */
 static void x9m_receipt_retry(x9m_job &j){
  if(!j.receipt_pending)return;
@@ -158,6 +208,10 @@ static void x9m_terminal(x9m_job &j,x9q_packet &p){
 static void x9m_error(x9m_job &j,uint16_t err){
  if(j.op==X9M_DIAG){
   j.answered=true;if(j.sim<2)x9m_sims[j.sim].diag_stage=2;return;
+ }
+ if(j.op==X9M_REG||j.op==X9M_SMSC){
+  if(!j.answered){x9q_packet p(j.req,err);x9m_read_save(j,p);bzero(p.p,sizeof(p.p));}
+  return;
  }
  if(x9m_has_receipt(j.op)){
   x9q_packet p(j.req,err);x9m_terminal(j,p);bzero(p.p,sizeof(p.p));return;
@@ -214,6 +268,10 @@ static x9m_job *x9m_new(unsigned op,unsigned slot,unsigned sim,const uint8_t *re
  for(x9m_job &j:x9m_jobs)if(!j.op){
   bzero(&j,sizeof(j));j.op=op;j.slot=slot;j.sim=sim;j.len=len;j.background=background;
   j.generation=x9q_clients[slot].generation;memcpy(j.req,req,len);j.deadline=x9q_ms()+60000;
+  if((op==X9M_REG||op==X9M_SMSC)&&!background){
+   j.bridge_generation=bb_x9_read_identity(CBQ_PORT_BASE+slot,X9BB_NODE,x9m_service(j));
+   if(!j.bridge_generation){bzero(&j,sizeof(j));return nullptr;}
+  }
   if(op==X9M_ACK||x9m_has_receipt(op))j.bridge_generation=bb_x9_sms_ack_identity(CBQ_PORT_BASE+slot,X9BB_NODE);
   return &j;
  }
@@ -1109,6 +1167,7 @@ static void x9m_event(uint8_t *p,unsigned n,uint32_t token){
 }
 static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned len){
  unsigned service=port-X9BB_PORT_BASE;if(service!=5&&service!=0x21)return false;
+ if(x9m_read_repeated_wire(local,X9BB_NODE,port,req,len))return true;
  unsigned slot=local-CBQ_PORT_BASE,id=x9q_u16(req+3),sim=x9q_clients[slot].sim_slot;
  x9m_client &c=x9m_clients[slot];x9m_sims[sim].wanted=true;
  uint16_t err=0;
@@ -1282,17 +1341,25 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
   }
  }else if((service==0x21&&id==0x20)||(service==5&&id==0x34)){
   if(len!=7)err=X9Q_ARG;
-  else if(!x9w_control_ready||!(service==5?x9_md_mipc_message_online():x9_md_mipc_online()))err=X9Q_NOT_READY;
   else{
    unsigned op=service==0x21?X9M_REG:X9M_SMSC;
    x9m_job *j=x9m_new(op,slot,sim,req,len);
-   if(!j)err=X9Q_BUSY;
-   else if(op==X9M_SMSC){
-    /* iOS asks once during startup. Like Android checkSMSC, serialize the
-     * read after this SIM's ready/config handshake rather than racing it. */
-    j->deadline=x9q_ms()+20000;return true;
-   }else{x9w_frame f(0xa04,1u<<sim);f.byte(0x100,0);
-    j->reg_epoch=x9m_sims[sim].reg_epoch;j->token=f.submit();if(j->token)return true;bzero(j,sizeof(*j));err=X9Q_BUSY;}
+   if(!j){
+    if(!bb_x9_read_identity(local,X9BB_NODE,service))return true;
+    err=X9Q_BUSY;
+   }else{
+    if(!x9w_control_ready||!(service==5?x9_md_mipc_message_online():x9_md_mipc_online()))err=X9Q_NOT_READY;
+    else if(op==X9M_SMSC){
+     /* iOS asks once during startup. Like Android checkSMSC, serialize the
+      * read after this SIM's ready/config handshake rather than racing it. */
+     j->deadline=x9q_ms()+20000;return true;
+    }else{
+     x9w_frame f(0xa04,1u<<sim);f.byte(0x100,0);j->reg_epoch=x9m_sims[sim].reg_epoch;
+     j->token=f.submit();if(j->token)return true;
+     err=X9Q_BUSY;
+    }
+    x9m_error(*j,err);x9m_read_retry(*j);return true;
+   }
   }
  }else err=X9Q_UNSUPPORTED;
  x9m_reply(slot,service,req,err);return true;
@@ -1369,7 +1436,7 @@ static void x9m_job_done(x9m_job &j,const uint8_t *p,unsigned n){
    * It passes through 0/1 without naming them; do not invent REGISTERING
    * from a numeric similarity to IMSA. State 1 remains unclassified. */
   if(j.reg_epoch!=x9m_sims[j.sim].reg_epoch){x9m_error(j,X9Q_NOT_READY);return;}
-  x9m_sims[j.sim].reg_epoch++;
+  j.reg_epoch=++x9m_sims[j.sim].reg_epoch;
   if(state==1){x9m_sims[j.sim].reg_valid=false;x9m_error(j,X9Q_NOT_READY);return;}
   unsigned reg=state==2?2:0;x9m_reg(j.sim,reg);x9m_number(response,0x12,reg);
  }else if(stored){
@@ -1421,7 +1488,8 @@ static void x9m_job_done(x9m_job &j,const uint8_t *p,unsigned n){
   uint8_t value[24]={'1',(uint8_t)(intl?'4':'2'),(uint8_t)(intl?'5':'9'),(uint8_t)k};
   memcpy(value+4,text.p+start,k);response.tlv(1,value,k+4);bzero(value,sizeof(value));
  }
- if(x9m_has_receipt(j.op))x9m_terminal(j,response);
+ if(j.op==X9M_REG||j.op==X9M_SMSC)x9m_read_save(j,response);
+ else if(x9m_has_receipt(j.op))x9m_terminal(j,response);
  else if(!j.answered&&!j.background&&x9m_live(j.slot,j.generation))response.send(CBQ_PORT_BASE+j.slot,X9BB_PORT_BASE+x9m_service(j));
  bzero(response.p,sizeof(response.p));
 }
@@ -1430,7 +1498,7 @@ static void x9m_job_done(x9m_job &j,const uint8_t *p,unsigned n){
  * IMSA observer on this SIM, even after the QRTR client has gone. */
 static void x9m_reg_retire(x9m_job &j){
  if(j.token)x9_md_mipc_ims_registration_abandon(j.token);
- bzero(&j,sizeof(j));
+ j.token=0;x9m_read_retry(j);
 }
 static bool x9m_reg_read_live(const x9m_job &j){
  return !j.answered&&j.token&&x9m_live(j.slot,j.generation)&&
@@ -1453,7 +1521,7 @@ static void x9m_reg_read_poll(x9m_job &j,uint8_t *p,unsigned room){
  * provisioning transaction; only this tagged request may be abandoned. */
 static void x9m_smsc_retire(x9m_job &j){
  if(j.token)x9_md_mipc_smsc_query_abandon(j.token);
- bzero(&j,sizeof(j));
+ j.token=0;x9m_read_retry(j);
 }
 static bool x9m_smsc_current(const x9m_job &j){
  return !j.answered&&x9m_live(j.slot,j.generation)&&x9q_clients[j.slot].sim_slot==j.sim&&
@@ -1483,8 +1551,8 @@ static void x9m_del(unsigned slot){
  bzero(&x9m_clients[slot],sizeof(x9m_clients[slot]));
  /* Sent SMS/ACK owners survive deletion and drain their late result. */
  for(x9m_job &j:x9m_jobs)if(j.op&&j.op!=X9M_DIAG&&j.slot==slot){
-  if(j.op==X9M_REG){x9m_reg_retire(j);continue;}
-  if(j.op==X9M_SMSC){x9m_smsc_retire(j);continue;}
+  if(j.op==X9M_REG){j.receipt_pending=false;x9m_reg_retire(j);continue;}
+  if(j.op==X9M_SMSC){j.receipt_pending=false;x9m_smsc_retire(j);continue;}
   if(j.op==X9M_TAG&&j.step==1&&j.token)
    x9_md_mipc_message_mark_read_abandon(j.token,j.slot,j.generation);
   j.answered=true;j.receipt_pending=false;j.receipt_len=0;bzero(j.receipt,sizeof(j.receipt));
@@ -1540,6 +1608,7 @@ static void x9m_poll(){
   if(rc!=1)break;x9m_event(p,n,token);bzero(p,sizeof(p));
  }
  for(x9m_job &j:x9m_jobs)if(j.op){
+  if((j.op==X9M_REG||j.op==X9M_SMSC)&&j.receipt_pending){x9m_read_retry(j);continue;}
   if(j.op==X9M_REG){x9m_reg_read_poll(j,p,sizeof(p));continue;}
   if(j.op==X9M_SMSC){x9m_smsc_poll(j,p,sizeof(p));continue;}
   if(x9m_has_receipt(j.op)){
@@ -1656,7 +1725,7 @@ static void x9m_poll(){
  }
  for(unsigned slot=0;slot<CBQ_MAX_CLIENTS;slot++)if(x9m_clients[slot].ims_ind&&now>=x9m_clients[slot].reg_next&&x9w_control_ready&&x9_md_mipc_online()){
   unsigned sim=x9q_clients[slot].sim_slot;bool pending=false;
-  for(const x9m_job &j:x9m_jobs)if(j.op==X9M_REG&&j.sim==sim)pending=true;
+  for(const x9m_job &j:x9m_jobs)if(j.op==X9M_REG&&j.sim==sim&&j.token)pending=true;
   x9m_clients[slot].reg_next=now+15000;if(pending)continue;
   uint8_t req[7]={0,0,0,0x20,0,0,0};x9m_job *j=x9m_new(X9M_REG,slot,sim,req,7,true);
   if(j){x9w_frame f(0xa04,1u<<sim);f.byte(0x100,0);j->reg_epoch=x9m_sims[sim].reg_epoch;j->token=f.submit();if(!j->token)bzero(j,sizeof(*j));}

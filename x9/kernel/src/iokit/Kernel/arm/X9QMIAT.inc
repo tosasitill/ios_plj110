@@ -841,8 +841,9 @@ static uint8_t x9q_ims_sys_mode(unsigned sim){
  return rat&(1u<<10)?12:rat&(1u<<5)?8:0;
 }
 static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *req,unsigned len){
- // Only existing scoped WMS20/WMS37/WMS storage/NAS03/NAS45/VOICE20/VOICE44 owners consume repeats before generic
- // TLV validation. New transactions and every other route still validate.
+ // Only the scoped owners below consume repeats before generic TLV
+ // validation. New transactions and every other route still validate.
+ if(x9m_read_repeated_wire(local,node,port,req,len))return;
  if(x9m_ack_repeated(local,node,port,req,len))return;
  if(x9m_send_repeated_wire(local,node,port,req,len))return;
  if(x9m_storage_repeated_wire(local,node,port,req,len))return;

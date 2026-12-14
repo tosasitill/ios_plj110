@@ -52,13 +52,14 @@ static x9q_view x9q_tlv(const uint8_t *p,unsigned n,unsigned tag){
   if(p[at]==tag)return {p+at+3,k};at+=3+k;}return {nullptr,0};
 }
 static unsigned replies,last_error;
+static bool read_queue_accept=true;
 static uint8_t last_packet[1536];static unsigned last_packet_len;
 struct x9q_packet {
  uint8_t p[1536];unsigned n;bool good;uint16_t error;
  x9q_packet(const uint8_t *req,uint16_t e=0):n(14),good(true),error(e){bzero(p,sizeof(p));p[0]=2;memcpy(p+1,req+1,4);
   p[7]=2;p[8]=4;p[10]=(uint8_t)(e!=0);x9cw_put16(p+12,e);}
  void tlv(unsigned tag,const void *v,unsigned k){assert(k<=sizeof(p)-n-3);p[n]=(uint8_t)tag;x9cw_put16(p+n+1,k);memcpy(p+n+3,v,k);n+=3+k;}
- void send(uint32_t,uint32_t,bool=false,uint16_t=0){replies++;last_error=error;memcpy(last_packet,p,n);last_packet_len=n;}
+ void send(uint32_t,uint32_t,bool=false,uint16_t=0){if(!read_queue_accept)return;replies++;last_error=error;memcpy(last_packet,p,n);last_packet_len=n;}
 };
 struct x9w_frame {
  uint8_t p[1024];unsigned n;bool good;
@@ -106,6 +107,19 @@ static struct {unsigned v4_count,v6_count;} x9w_pcscf_lists[2];
 static void x9w_pcscf_publish(unsigned,const uint8_t *,unsigned){}
 static bool x9c_sim_camped(unsigned,unsigned *){return false;}
 static bool bb_x9_sms_terminal_result(uint32_t,uint32_t,uint64_t,const uint8_t *,unsigned,uint8_t *,unsigned){return false;}
+#include "../../kernel/src/bsd/dev/x9_sms_receipt.h"
+static uint64_t bb_x9_read_identity(uint32_t local,uint32_t node,unsigned service){
+ assert(!lock_depth&&local>=CBQ_PORT_BASE&&node==X9BB_NODE&&(service==0x21||service==5));
+ return bridge_ack_live?bridge_ack_generation:0;
+}
+static bool bb_x9_read_result(uint32_t local,uint32_t node,unsigned service,uint64_t generation,
+ const uint8_t *p,unsigned n,uint8_t *owned,unsigned room,uint64_t deadline){
+ assert(!lock_depth&&owned&&room==n+CBQ_HDR&&x9sr_read_response(service,p,n));
+ if(!read_queue_accept||!generation||generation!=bb_x9_read_identity(local,node,service)||
+    (!x9q_u16(p+10)&&fake_ms>=deadline))return false;
+ replies++;last_error=x9q_u16(p+12);memcpy(last_packet,p,n);last_packet_len=n;
+ IOFreeData(owned,room);return true;
+}
 #include "../../kernel/src/iokit/Kernel/arm/X9Messages.inc"
 static void cnf(uint64_t token,unsigned id,unsigned mask=1,bool host=false){
  uint8_t p[32];unsigned n=host?32:24;x9cw_header(p,n,id,mask,(unsigned)token);x9cw_scalar(p+16,0,0,4);
@@ -755,6 +769,80 @@ static void smsc_read_take_deadline(){
  assert(!during_md_lock&&fake_ms==20000&&!j.op&&replies==1&&last_error==X9Q_NOT_READY);
  for(uint8_t c:p)assert(!c);
 }
+static void read_receipt_retry(bool ims,bool oom){
+ uint64_t t=ims?ims_read_start():smsc_read_start();
+ if(ims)ims_cnf(t);else smsc_cnf(t);
+ if(oom)allocation_accept=false;else read_queue_accept=false;
+ x9m_poll();auto &j=x9m_jobs[0];
+ assert(j.answered&&!j.token&&j.receipt_pending&&!replies&&writes==1);
+ uint8_t req[7]={};memcpy(req,j.req,7);
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+(ims?0x21:5),req,sizeof(req)));
+ assert(!x9m_jobs[1].op);
+ allocation_accept=true;read_queue_accept=true;x9m_poll();
+ assert(!j.op&&replies==1&&!last_error&&writes==1);
+ assert(x9q_u16(last_packet+3)==(ims?0x20:0x34)&&x9q_u16(last_packet+1)==x9q_u16(req+1));
+ assert(last_packet_len==(ims?21u:23u)&&allocations==frees);
+ x9m_poll();assert(replies==1&&writes==1);
+}
+static void ims_read_receipt_queue(){read_receipt_retry(true,false);}
+static void smsc_read_receipt_queue(){read_receipt_retry(false,false);}
+static void ims_read_receipt_oom(){read_receipt_retry(true,true);}
+static void smsc_read_receipt_oom(){read_receipt_retry(false,true);}
+static void ims_read_receipt_stale(){
+ uint64_t t=ims_read_start();ims_cnf(t);read_queue_accept=false;x9m_poll();
+ assert(!replies&&x9m_sims[0].reg_valid&&x9m_sims[0].reg==2);
+ x9m_sims[0].reg_epoch++;x9m_reg(0,0);read_queue_accept=true;x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&last_packet_len==14&&!x9m_jobs[0].op&&writes==1);
+}
+static void smsc_read_receipt_expired(){
+ uint64_t t=smsc_read_start();smsc_cnf(t);read_queue_accept=false;x9m_poll();
+ assert(!replies);fake_ms=20000;read_queue_accept=true;x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&last_packet_len==14&&!x9m_jobs[0].op&&writes==1);
+}
+static void ims_read_receipt_generation(){
+ uint64_t t=ims_read_start();ims_cnf(t);read_queue_accept=false;x9m_poll();
+ assert(!replies&&x9m_jobs[0].receipt_pending);
+ bridge_ack_generation++;read_queue_accept=true;x9m_poll();
+ assert(!x9m_jobs[0].op&&!replies&&writes==1&&allocations==frees);
+}
+static void smsc_read_receipt_delete(){
+ uint64_t t=smsc_read_start();smsc_cnf(t);read_queue_accept=false;x9m_poll();
+ assert(!replies&&x9m_jobs[0].receipt_pending);
+ x9m_del(0);x9q_clients[0].generation++;read_queue_accept=true;x9m_poll();
+ assert(!x9m_jobs[0].op&&!replies&&writes==1&&allocations==frees);
+}
+static void ims_read_receipt_early_error(){
+ uint8_t req[7]={0,10,0,0x20};x9w_control_ready=false;read_queue_accept=false;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+0x21,req,sizeof(req)));
+ assert(x9m_jobs[0].receipt_pending&&!x9m_jobs[0].token&&!writes&&!replies);
+ x9w_control_ready=true;read_queue_accept=true;x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&!x9m_jobs[0].op&&!writes);
+}
+static void smsc_read_receipt_after_alloc(){
+ uint64_t t=smsc_read_start();smsc_cnf(t);
+ during_allocation=[](){x9m_sims[0].ready_epoch++;during_allocation=nullptr;};
+ x9m_poll();x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&!x9m_jobs[0].op&&writes==1&&allocations==frees);
+}
+static void ims_read_receipt_during_admission(){
+ uint64_t t=ims_read_start();ims_cnf(t);
+ during_allocation=[](){fake_ms=x9m_jobs[0].deadline;during_allocation=nullptr;};
+ x9m_poll();x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&!x9m_jobs[0].op&&writes==1&&allocations==frees);
+}
+static void ims_read_receipt_reuse(){
+ uint64_t t=ims_read_start();uint8_t req[8]={0,10,0,0x20,0,9};
+ assert(x9m_read_repeated_wire(CBQ_PORT_BASE,X9BB_NODE,X9BB_PORT_BASE+0x21,req,sizeof(req)));
+ assert(!x9m_read_repeated_wire(CBQ_PORT_BASE,X9BB_NODE+1,X9BB_PORT_BASE+0x21,req,sizeof(req)));
+ assert(!x9m_read_repeated_wire(CBQ_PORT_BASE,X9BB_NODE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(!x9m_read_repeated_wire(CBQ_PORT_BASE,X9BB_NODE,X9BB_PORT_BASE+0x21,req,6));
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+0x21,req,sizeof(req)));
+ assert(!x9m_jobs[1].op&&!replies);
+ ims_cnf(t,1);read_queue_accept=false;x9m_poll();
+ assert(!replies&&x9m_jobs[0].receipt_pending&&!x9m_sims[0].reg_valid);
+ x9m_sims[0].reg_epoch++;x9m_reg(0,2);read_queue_accept=true;x9m_poll();
+ assert(replies==1&&last_error==X9Q_NOT_READY&&writes==1&&last_packet_len==14);
+}
 int main(int argc,char **argv){
  assert(argc==2);x9mi_online(1);x9w_control_ready=true;
  /* ACK tests count every native write. Park independent boot traffic
@@ -767,6 +855,14 @@ int main(int argc,char **argv){
   {"sms_rebind_old_job",sms_rebind_old_job},{"sms_rebind_old_mt",sms_rebind_old_mt},
   {"sms_rebind_diag_not_client",sms_rebind_diag_not_client},
   {"smsc_read_no_mutation_drop",smsc_read_no_mutation_drop},{"smsc_read_take_deadline",smsc_read_take_deadline},
+  {"ims_read_receipt_early_error",ims_read_receipt_early_error},
+  {"smsc_read_receipt_after_alloc",smsc_read_receipt_after_alloc},
+  {"ims_read_receipt_during_admission",ims_read_receipt_during_admission},
+  {"ims_read_receipt_reuse",ims_read_receipt_reuse},
+  {"ims_read_receipt_queue",ims_read_receipt_queue},{"smsc_read_receipt_queue",smsc_read_receipt_queue},
+  {"ims_read_receipt_oom",ims_read_receipt_oom},{"smsc_read_receipt_oom",smsc_read_receipt_oom},
+  {"ims_read_receipt_stale",ims_read_receipt_stale},{"smsc_read_receipt_expired",smsc_read_receipt_expired},
+  {"ims_read_receipt_generation",ims_read_receipt_generation},{"smsc_read_receipt_delete",smsc_read_receipt_delete},
   {"smsc_read_reuse",smsc_read_reuse},{"smsc_read_expiry",smsc_read_expiry},{"smsc_read_stale_ready",smsc_read_stale_ready},
   {"ims_read_after_take",ims_read_after_take},{"ims_read_boot_after_take",ims_read_boot_after_take},
   {"ims_read_expiry",ims_read_expiry},{"ims_read_delete",ims_read_delete},{"ims_read_control_loss",ims_read_control_loss},

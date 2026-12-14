@@ -1557,6 +1557,47 @@ static bool bb_x9_nas_registration_result(uint32_t dst_port,uint32_t src_node,ui
   }
   IOLockUnlock(bb_lock);return admitted;
 }
+// WMS34 / IMSA20 are snapshot queries. Bind their terminal response to
+// the original public QMUX allocation, not just a reusable QRTR port.
+static uint64_t bb_x9_read_identity(uint32_t dst_port,uint32_t src_node,unsigned service)
+{
+  const uint32_t slot=dst_port-CBQ_PORT_BASE;
+  if(!bb_lock||(service!=5&&service!=0x21)||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return 0;
+  uint64_t generation=0;IOLockLock(bb_lock);
+  const cbq_client &c=bb_qmux.client[slot];const cbq_server *srv=cbq_server_find(&bb_qmux,service);
+  if(c.used&&!c.release_pending&&!c.private_service&&c.service==service&&c.channel<2&&srv&&srv->node==src_node)
+    generation=c.generation;
+  IOLockUnlock(bb_lock);return generation;
+}
+// Only a successful queue transfer consumes owned. Reject a success that
+// expired while allocating or waiting for bb_lock; errors can drain later.
+static bool bb_x9_read_result(uint32_t dst_port,uint32_t src_node,unsigned service,uint64_t generation,
+                              const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room,uint64_t deadline_ms)
+{
+  const uint32_t slot=dst_port-CBQ_PORT_BASE;
+  if(!bb_lock||!generation||!owned||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||
+     room!=CBQ_HDR+size||room>BB_FRAME_MAX||!x9sr_read_response(service,sdu,size))return false;
+  bool admitted=false;IOLockLock(bb_lock);
+  const cbq_client &c=bb_qmux.client[slot];const cbq_server *srv=cbq_server_find(&bb_qmux,service);
+  if(c.used&&!c.release_pending&&!c.private_service&&c.service==service&&c.channel<2&&
+     c.generation==generation&&srv&&srv->node==src_node){
+    const cbq_result r=cbq_from_modem(&bb_qmux,dst_port,src_node,sdu,size,owned,room);
+    if(r.kind==CBQ_TO_HOST&&r.service==service&&r.channel==c.channel&&r.len==room){
+      bb_channel *ch=&bb_ch[r.channel==0?CBH_QMUX1:CBH_QMUX2];
+      if(ch->count<BB_QUEUE){
+        if(!x9sr_u16(sdu+10)){
+          uint64_t ticks,ns;clock_get_uptime(&ticks);absolutetime_to_nanoseconds(ticks,&ns);
+          if(!deadline_ms||ns/1000000>=deadline_ms){IOLockUnlock(bb_lock);return false;}
+        }
+        ch->frames[(ch->head+ch->count++)%BB_QUEUE]={r.len,owned};ch->frames_out++;ch->bytes_out+=r.len;
+        IOLockWakeup(bb_lock,ch,false);
+        if(ch->reads_waiting&&bb_complete_call)thread_call_enter(bb_complete_call);
+        admitted=true;
+      }else ch->frames_dropped++;
+    }
+  }
+  IOLockUnlock(bb_lock);return admitted;
+}
 // Capture the actual QMUX allocation separately from the QMI owner's local
 // generation (the two counters do not have the same origin). A WMS37 result
 // may outlive its physical ACK token, but never its original client.
