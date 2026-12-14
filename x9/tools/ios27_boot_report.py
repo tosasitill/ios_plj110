@@ -2,6 +2,7 @@
 """Summarize each X9 boot interval in USB logs, including truncated captures.
 
 USB events report transport only, never Trust, pairing or TLS.
+Cellular counters are snapshots; WDS Start lines are not active calls.
 Counts are observations. An absent line does not prove a successful operation.
 No device access, symbol dumps, raw paths from the device, or image data.
 """
@@ -39,6 +40,13 @@ SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
 REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
 FIRMWARE_OPEN = re.compile(r'X9 CC OPEN: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24/[^ ]+ flags=\w+ errno=(\d+)')
 HANDSHAKE = re.compile(r'COACHZ baseband: handshake \d+ s: protocol queries (\d+) accepted (\d+).*? resets (\d+)')
+CELL_PORT = re.compile(r'COACHZ baseband: \d+ s: \d+ QMI services, .*?; data port step (\d{1,10}), '
+                       r'(\d{1,10}) endpoints named, (\d{1,10}) activations\b')
+CELL_PBL = re.compile(r'COACHZ baseband: pbl: user clients \d+ methods 0x[0-9a-fA-F]+ opens (\d{1,10}), '
+                      r'in (\d{1,10}) frames \d+ bytes, out (\d{1,10}) frames\b')
+CELL_RX = re.compile(r'X9 CELL RX: totals accepted (\d{1,20}) descriptor-drop \d+ route (\d{1,20}) no-receiver\b')
+WDS_START = re.compile(r'X9 WDS: Start msg 0x0020 SIM[12] mux \d+ family \d+ APN length \d+ '
+                       r'native-ready [01] session-ready [01]\b')
 FAULT = re.compile(r'X9 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
 PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
 ROUTE = re.compile(r'X9 CELL ROUTE: mux (\d+) bound (\d+) .*? TX \d+/(\d+)B RX \d+/(\d+)B')
@@ -50,6 +58,7 @@ def interval():
     return dict(kernel_line=None, identity=None, plugin=None, events=[], crashes=collections.Counter(),
                 aks_results=collections.Counter(), bridge_errno={}, shader_failures=collections.Counter(), icon_samples=[],
                 mav24_open_errno=collections.Counter(), last_handshake=None,
+                cellular=dict(last_port=None, last_pbl=None, last_rx=None, wds_start_lines=0),
                 texture_failures=collections.Counter(), last_routes={}, stitched_refusals=0,
                 display=collections.Counter(), last_time_s=None)
 
@@ -62,7 +71,8 @@ def read_log(lines):
             line = SHIM_PREFIX.sub('', line)
         stamp = TIME.match(line)
         if banner and stamp:
-            if current['kernel_line'] or current['identity'] or current['events'] or current['crashes']:
+            if (current['kernel_line'] or current['identity'] or current['events'] or current['crashes']
+                    or current['last_handshake'] or current['last_routes'] or any(current['cellular'].values())):
                 yield current
                 current = interval()
             current['kernel_line'] = number
@@ -76,6 +86,22 @@ def read_log(lines):
 
         def event(kind, **fields):
             current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
+
+        # Keep only numeric counters from the kernel's own stage lines.
+        # Unlike cumulative port/packet snapshots, Starts are observed logs.
+        if stamp and ('COACHZ baseband:' in line or 'X9 CELL RX:' in line or 'X9 WDS: Start' in line):
+            message = line[stamp.end():].lstrip()
+            cell = current['cellular']
+            if match := CELL_PORT.match(message):
+                step, endpoints, activations = map(int, match.groups())
+                cell['last_port'] = dict(line=number, step=step, endpoints=endpoints, activations=activations)
+            elif match := CELL_PBL.match(message):
+                opens, inbound, outbound = map(int, match.groups())
+                cell['last_pbl'] = dict(line=number, opens=opens, in_frames=inbound, out_frames=outbound)
+            elif match := CELL_RX.match(message):
+                cell['last_rx'] = dict(line=number, accepted=int(match[1]), route_drops=int(match[2]))
+            elif WDS_START.match(message):
+                cell['wds_start_lines'] += 1
 
         # A local listener probe is not a connection from the Mac. Neither
         # observation attests to an authenticated session. Keep only event tags.

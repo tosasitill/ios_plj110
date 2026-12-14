@@ -422,6 +422,20 @@ X9 的 native DPMAIF PDP 对 `SIOCGIFMEDIA64`（`0xc02c6938`）仍返回
 只打印前四次和之后的 2 的幂次；其他 ioctl 处理不变。该修复减少诊断打印，
 不减少请求本身；未知请求进程，未做暗屏功耗 A/B。
 
+### 4.1 24A446 蜂窝链路边界（r92 日志，离线回归）
+
+`X9WDS.inc` 的普通 ACT 不指定 host IF_ID。IFUP 可以先于 ACT 确认到达，但只按上报的
+SIM、卡代次、完整 trans_id 和接口原位保存，不能用 trans_id 的百位组改写其他接口的
+IFUP、IFDOWN 或 MTU。发布仍要求本次 ACT 之后的 IFUP 与对应 GET 一致。
+`python3 -IB x9/baseband/test_wds_interface_owner.py -v` 用合成输入执行实际事件处理、
+GET 匹配和发布函数；外部路由、设备和时钟是替身，不代表真机连通。
+
+`python3 -IB x9/tools/ios27_boot_report.py <USB日志>` 的 `cellular` 字段把 PBL、数据端口、
+收到的 WDS Start 日志行数和 RX 分开。计数快照不跨启动累加；缺失快照为 null。
+r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数据端口 step 0、
+端点与激活 0，未见 WDS Start。EIF 事件和默认卡确认均不等于已建会话。
+本次接口归属修复位于握手之后，不能据此认定解决了更早的端口停滞。
+
 ### 5. iOS 网络最终验证
 
 源码已有 raw-IP send/receiver 和经 WDS 证据门控制的 route；仍需实机验证 Apple traffic gate 与 PDP unit/family。

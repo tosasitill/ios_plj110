@@ -80,5 +80,55 @@ class USBReportTest(unittest.TestCase):
                 self.assertEqual(kinds(second), ['usb_ep0_log_worker'])
 
 
+class CellularReportTest(unittest.TestCase):
+    PORT = ('COACHZ baseband: 60 s: 10 QMI services, 1 clients, dropped 0/0; '
+            'sahara state 0, 0 executes, 0 requests; board calls 127 (0 unsupported); '
+            'data port step 0, 0 endpoints named, 0 activations')
+    PBL = ('COACHZ baseband: pbl: user clients 16 methods 0x23 opens 16, in 0 frames 0 bytes, '
+           'out 0 frames 0 bytes, dropped 0, queued 0, reads waiting 0')
+    START = ('X9 WDS: Start msg 0x0020 SIM1 mux 1 family 6 APN length 8 native-ready 1 session-ready 1')
+
+    def test_r92_control_plane_does_not_imply_bearer(self):
+        record, = read_log([
+            '[ 21.141] X9 DDS: 020e result 0 target SIM1 same-card-epoch 1 current-known 1 late 0',
+            '[ 27.720] X9 WDS: EIF5 SIM1 ccmni1 incremental v6 MTU present 1; coalesced GET refresh',
+            '[ 27.724] X9 WDS: MD SIM1 EIF/IFST ccmni1 command 0 (payload private)',
+            '[ 80.217] ' + self.PORT, '[ 80.217] ' + self.PBL,
+            '[ 80.217] X9 CELL RX: totals accepted 0 descriptor-drop 0 route 4 no-receiver 0 private-sentinel',
+        ])
+        cell = record['cellular']
+        self.assertEqual(cell['last_port'], dict(line=4, step=0, endpoints=0, activations=0))
+        self.assertEqual(cell['last_pbl'], dict(line=5, opens=16, in_frames=0, out_frames=0))
+        self.assertEqual(cell['last_rx'], dict(line=6, accepted=0, route_drops=4))
+        self.assertEqual(cell['wds_start_lines'], 0)
+        self.assertNotIn("private-sentinel", json.dumps(record))
+
+    def test_wds_seen_is_not_activation_and_snapshots_are_not_summed(self):
+        record, = read_log([
+            '[ 0.100] ' + self.PORT, '[ 1.500] ' + self.START,
+            '[ 1.700] ' + self.START + ' private-sentinel',
+            '[ 2.200] ' + self.PORT.replace('step 0, 0 endpoints', 'step 3, 4 endpoints'),
+        ])
+        cell = record['cellular']
+        self.assertEqual(cell['last_port'], dict(line=4, step=3, endpoints=4, activations=0))
+        self.assertEqual(cell['wds_start_lines'], 2)
+        self.assertIsNone(cell['last_rx'])
+        self.assertNotIn("private-sentinel", json.dumps(record))
+
+    def test_cell_only_tail_does_not_cross_boot_boundary(self):
+        for tail in (self.PBL, self.PORT, self.START):
+            with self.subTest(tail=tail):
+                a, b = read_log(['[ 6.000] ' + tail, '[ 0.000] Darwin Kernel Version 25.5.0:'])
+                self.assertNotEqual(a['cellular'], b['cellular'])
+                self.assertEqual(b['cellular'], dict(last_port=None, last_pbl=None,
+                                                     last_rx=None, wds_start_lines=0))
+
+    def test_truncated_or_quoted_stage_is_not_evidence(self):
+        record, = read_log(['[ 5.110] another process: ' + self.START,
+                            '[ 5.120] ' + self.PORT[:-4], '[ 5.150] X9 WDS: Start msg 0x0020'])
+        self.assertIsNone(record['cellular']['last_port'])
+        self.assertEqual(record['cellular']['wds_start_lines'], 0)
+
+
 if __name__ == '__main__':
     unittest.main()
