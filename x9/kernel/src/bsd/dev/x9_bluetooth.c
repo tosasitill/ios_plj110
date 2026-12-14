@@ -80,15 +80,18 @@ static void hci_trace(const char *dir,const uint8_t *p,uint32_t n)
     }
     if(!hci_trace_left) return;
     hci_trace_left--;
-    char hex[16*3+1]; uint32_t m=n<16?n:16; hex[0]=0;
-    for(uint32_t i=0;i<m;i++) snprintf(hex+3*i,4,"%02x ",p[i]);
-    printf("X9 HCI %s len=%u %s\n",dir,n,hex);
+    /* Never dump HCI parameters, peer addresses, key material or media. */
+    if(n>=4 && p[0]==1 && n==4u+p[3])
+        printf("X9 HCI %s len=%u command=%02x%02x\n",dir,n,p[2],p[1]);
+    else if(n>=3 && p[0]==4 && n==3u+p[2])
+        printf("X9 HCI %s len=%u event=%02x\n",dir,n,p[1]);
+    else printf("X9 HCI %s len=%u type=%02x\n",dir,n,n?p[0]:0);
 }
 static uint8_t native_tx[BT_WIRE_FRAME_MAX];
 /* Stall probe state (log bt5): last native HCI command and whether any
  * controller frame has arrived since it left the UART. */
-static uint8_t stall_cmd[264];
-static uint32_t stall_cmd_len;
+static uint16_t stall_opcode;
+static uint32_t stall_generation;
 static uint64_t stall_cmd_ms;
 static bool stall_outstanding, stall_probed;
 static unsigned stall_probes;
@@ -396,7 +399,7 @@ static int exchange_frame(void *context,const uint8_t *tx,size_t txlen,
     if(!tx || !reply || !replylen) return EINVAL;
     if(hci) {
         if(txlen<4 || tx[0]!=1 || txlen!=(size_t)tx[3]+4) return EINVAL;
-        opcode=tx[1]|((uint16_t)tx[2]<<8);
+        opcode=(uint16_t)(tx[1]|((uint16_t)tx[2]<<8));
     }
     else if(txlen==1 && tx[0]==0xff) opcode=3;
     else if(txlen>=6 && tx[0]==1) opcode=tx[5];
@@ -614,8 +617,8 @@ SYSCTL_PROC(_kern,OID_AUTO,x9_bt_power,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CT
     NULL,0,power_sysctl,"I","Explicit closed-transport ownership: 0 awake, 1 asleep, 2 unavailable/transition");
 /* Android btmtk_uart_driver_own, run once per stalled command: snapshot,
  * DEV0_HOST_AWAKE, 0xFF when DEV0_BT_AWAKE=0, own-clear WMT 6f/03 and its
- * E4 ACK. Frames collected meanwhile stay in pending[] for the daemon. The
- * stalled command is retransmitted once only if the firmware answered. */
+ * E4 ACK. A firmware reply is NOT evidence that the original command was
+ * never executed. Do not retain its parameters or replay it on timeout. */
 /* Android mt6653_rhw_dumpReg (mt6653_bt_dbg_sop.h v20250417): RHW packets
  * 0x40 write / 0x41 read, {type,0,0,8,0,addr32,val32}; reply echoes the
  * first 9 bytes, value at [9]. Select via 0x20023a0c, read 0x20023a10. */
@@ -738,6 +741,7 @@ static void stall_collect(const char *what,const uint8_t *tx,size_t len,uint32_t
 }
 static void stall_probe(void)
 {
+    if(!x9_bt_serial_current(stall_generation)) return;
     stall_probes++;
     {
         boolean_t o2=rx_lock(); uint64_t rcv=rx.received,irq=rx.interrupts,err=rx.errors; rx_unlock(o2);
@@ -745,43 +749,36 @@ static void stall_probe(void)
             (unsigned long long)irq,(unsigned long long)err);
     }
     boolean_t old=rx_lock(); uint32_t rl=rx.len; int re=rx.error; rx_unlock(old);
-    printf("X9 BT STALL #%u: cmd %02x%02x len=%u %llums without RX; uart lsr=%x ier=%x rxring=%u rxerr=%d pending=%u asm=%u\n",
-        stall_probes,stall_cmd_len>2?stall_cmd[2]:0,stall_cmd_len>1?stall_cmd[1]:0,stall_cmd_len,
+    printf("X9 BT STALL #%u: cmd %04x %llums without RX; uart lsr=%x ier=%x rxring=%u rxerr=%d pending=%u asm=%u\n",
+        stall_probes,stall_opcode,
         (unsigned long long)(now_ms(NULL)-stall_cmd_ms),rd(uart,0x14),rd(uart,0x04),rl,re,pending_count,assembling.length);
     x9_bt_hardware_snapshot("before");
     bool awake=false; int error=x9_bt_hardware_host_awake_set(&awake);
     printf("X9 BT STALL host_awake errno=%d bt_awake=%d\n",error,awake);
+    if(error || !x9_bt_serial_current(stall_generation)) return;
     if(!awake) {
         const uint8_t ff=0xff; size_t sent=0;
         error=raw_write(NULL,&ff,1,&sent);
+        if(!error && sent!=1) error=EIO;
         if(!error) error=drain(NULL,100);
-        for(unsigned i=0;i<50 && x9_bt_hardware_bt_awake()!=1;i++) sleep_ms(NULL,1);
+        for(unsigned i=0;!error && i<50 && x9_bt_hardware_bt_awake()!=1;i++) sleep_ms(NULL,1);
         printf("X9 BT STALL sent 0xFF errno=%d bt_awake=%d\n",error,x9_bt_hardware_bt_awake());
+        if(error || !x9_bt_serial_current(stall_generation)) return;
     }
     static const uint8_t own_clear[]={1,0x6f,0xfc,6,1,3,2,0,3,1};
     uint8_t reply[64]; size_t n=sizeof(reply); unsigned before=pending_count;
     error=exchange(NULL,own_clear,sizeof(own_clear),reply,&n,500);
-    char hex[16*3+1]; hex[0]=0;
-    for(size_t i=0;!error && i<n && i<16;i++) snprintf(hex+3*i,4,"%02x ",reply[i]);
-    printf("X9 BT STALL own-clear errno=%d reply=%s queued=%u\n",error,hex,pending_count-before);
+    printf("X9 BT STALL own-clear errno=%d reply-bytes=%u queued=%u\n",error,
+           error?0u:(unsigned)n,pending_count-before);
     for(unsigned i=before;i<pending_count;i++) hci_trace("RX*",pending[i].data,pending[i].length);
     x9_bt_hardware_snapshot("after");
     /* btmtk_query_fw_schedule_info: FW (not hub) answers 04 ff .. 3a fc a0. */
     static const uint8_t sched[]={1,0x3a,0xfc,2,0xa0,0};
+    if(error || !x9_bt_serial_current(stall_generation)) return;
     stall_collect("FC3A",sched,sizeof(sched),300);
-    static const uint8_t version[]={1,0x01,0x10,0};
-    stall_collect("1001",version,sizeof(version),300);
-    bool answered=false;
-    for(unsigned i=0;i<pending_count;i++)
-        if(pending[i].length>=6 && pending[i].data[0]==4 && pending[i].data[1]==0x0e &&
-           stall_cmd_len>=3 && pending[i].data[4]==stall_cmd[1] && pending[i].data[5]==stall_cmd[2]) answered=true;
-    if(!error && !answered && stall_cmd_len) {
-        size_t sent=0; int e=raw_write(NULL,stall_cmd,stall_cmd_len,&sent);
-        if(!e) e=drain(NULL,1000);
-        hci_trace("RETX",stall_cmd,stall_cmd_len);
-        printf("X9 BT STALL retransmit errno=%d\n",e);
-        stall_cmd_ms=now_ms(NULL);
-    }
+    static const uint8_t read_version[]={1,0x01,0x10,0};
+    if(x9_bt_serial_current(stall_generation))
+        stall_collect("1001",read_version,sizeof(read_version),300);
 }
 /* LE host prelude (log bt6 vs Android btsnoop CsLog_2026_1125_155703):
  * the controller's HCI task wedges when 0x203b is the first LE query after
@@ -972,7 +969,7 @@ static void worker(void *unused,wait_result_t result)
         error=x9_bt_serial_tx_claim(native_tx,sizeof(native_tx),&n,&generation);
         if(error) break;
         if(n && native_tx[0]==1 && n>=3) {
-            uint16_t op=native_tx[1]|((uint16_t)native_tx[2]<<8);
+            uint16_t op=(uint16_t)(native_tx[1]|((uint16_t)native_tx[2]<<8));
             if(op==0x0c03) {
                 need_le_prelude=true;
                 static bool rhw_baseline;
@@ -1005,8 +1002,9 @@ static void worker(void *unused,wait_result_t result)
              * or acknowledge a partial write / incomplete UART drain. */
             x9_bt_serial_tx_finish(error?0:n,generation,error);
             if(error) break;
-            if(native_tx[0]==1 && n<=sizeof(stall_cmd)) {
-                memcpy(stall_cmd,native_tx,n); stall_cmd_len=n;
+            if(native_tx[0]==1 && n>=4) {
+                stall_opcode=(uint16_t)(native_tx[1]|((uint16_t)native_tx[2]<<8));
+                stall_generation=generation;
                 stall_cmd_ms=now_ms(NULL); stall_outstanding=true; stall_probed=false;
             }
             lck_mtx_lock(&bt_lock); bs.tx_frames++; lck_mtx_unlock(&bt_lock);

@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/param.h>
@@ -41,6 +42,17 @@ static int wait_relative(void *chan,bool *m,const char *why,struct timespec *ts)
     return wait_on(chan,m,why,mock_time+ts->tv_sec*NSEC_PER_SEC+ts->tv_nsec);
 }
 #define msleep(chan,m,pri,why,ts) wait_relative(chan,m,why,ts)
+static char last_log[192];
+static unsigned first_tx,first_rx;
+static void fixture_log(const char *fmt,...)
+{
+    va_list args; va_start(args,fmt);
+    vsnprintf(last_log,sizeof(last_log),fmt,args);
+    va_end(args);
+    if(strstr(last_log,"first TX drained")) first_tx++;
+    if(strstr(last_log,"first RX read")) first_rx++;
+}
+#define printf fixture_log
 #include "serial.inc"
 
 typedef int boolean_t;
@@ -53,8 +65,27 @@ static void rx_unlock(boolean_t old) { assert(!old); lck_mtx_unlock(&irq_lock); 
 static uint64_t now_ms(void *ctx) { (void)ctx; return mock_time/1000000; }
 static void sleep_ms(void *ctx,uint32_t ms) { (void)ctx; mock_time+=ms*1000000ULL; }
 static int raw_write(void *,const uint8_t *,size_t,size_t *);
-#define hci_trace(dir,p,n) ((void)(dir),(void)(p),(void)(n))
+#define PE_parse_boot_argn(key,value,len) false
+// Treat the timeout diagnostics as counters. Never map or touch a UART.
+static unsigned stall_probes,observations;
+#define rd(base,off) 0u
+#define x9_bt_hardware_snapshot(tag) ((void)0)
+#define x9_bt_hardware_host_awake_set(on) (*(on)=true,0)
+#define x9_bt_hardware_bt_awake() 1
+#define drain(ctx,ms) 0
+static int exchange(void *ctx,const uint8_t *p,size_t n,uint8_t *reply,size_t *len,uint32_t ms)
+{
+    assert(!ctx && n==10 && p[0]==1 && p[1]==0x6f && reply && ms==500);
+    *len=0; observations++; return 0;
+}
+static void stall_collect(const char *what,const uint8_t *p,size_t n,uint32_t ms)
+{
+    assert(ms==300 && p[0]==1);
+    assert((!strcmp(what,"FC3A") && n==6) || (!strcmp(what,"1001") && n==4));
+    observations++;
+}
 #include "parser.inc"
+#undef printf
 
 static struct proc client={37};
 static uint8_t cmd[]={1,3,12,0}, evt[]={4,14,4,1,3,12,0};
@@ -369,6 +400,39 @@ static void check_prelude(enum response kind,unsigned step,int expected)
     assert(!rx.len); pending_count=0; close_session();
 }
 
+static void check_diagnostics(void)
+{
+    open_ready(); first_tx=first_rx=0;
+    enqueue(sizeof(cmd));
+    stall_generation=claim_cmd(); stall_opcode=0x0c03;
+    deliver_event();
+    assert(!first_tx && !first_rx);
+    x9_bt_serial_tx_finish(sizeof(cmd),stall_generation,0);
+    read_event(); assert(first_tx==1 && first_rx==1);
+    enqueue(sizeof(cmd));
+    x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
+    deliver_event(); read_event();
+    assert(first_tx==1 && first_rx==1);
+    unsigned writes=exchanges;
+    stall_probe();
+    assert(stall_probes==1 && observations==3 && exchanges==writes);
+    assert(!ctrl(_IO('X',1),NULL));
+    stall_probe(); close_session(); open_ready(); stall_probe();
+    assert(stall_probes==1 && observations==3 && exchanges==writes);
+    enqueue(sizeof(cmd)); x9_bt_serial_tx_finish(0,claim_cmd(),EIO);
+    assert(first_tx==1 && first_rx==1);
+    close_session();
+
+    // Diagnostics must not print any parameter or media bytes.
+    uint8_t sample[]={1,1,12,3,0xa7,0x58,0xfa};
+    hci_trace("TX",sample,sizeof(sample));
+    assert(!strcmp(last_log,"X9 HCI TX len=7 command=0c01\n"));
+    hci_trace("RX",evt,sizeof(evt));
+    assert(!strcmp(last_log,"X9 HCI RX len=7 event=0e\n"));
+    sample[0]=2; hci_trace("RX",sample,sizeof(sample));
+    assert(!strcmp(last_log,"X9 HCI RX len=7 type=02\n"));
+}
+
 int main(void)
 {
     assert(serial_open(0,0,0,&client)==ENXIO);
@@ -423,6 +487,8 @@ int main(void)
     check_prelude(CREDIT_STATUS,3,0);
     check_prelude(CREDIT_TIMEOUT,1,ETIMEDOUT);
     check_prelude(PENDING_FULL,0,ENOBUFS);
+    check_diagnostics();
+    puts("native serial: session diagnostics, no stale retry and HCI payload redaction passed");
     puts("native serial: LE command completion, status, credits and pending traffic passed");
     assert(!serial_lock && !serial.reading && !serial.writing && !bt_lock && !irq_lock);
     puts("native serial: copy faults, short I/O, concurrent readers/writers and nonblocking progress passed");

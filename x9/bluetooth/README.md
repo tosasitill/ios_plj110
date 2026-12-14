@@ -20,6 +20,12 @@ HCI 双向传输、搜索、配对、重连和音频须分开验收。下面的 
 参照 [Bluetooth Core Vol 4 Part E](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
 §4.1.1、§7.3.1、§7.3.79 和 §7.8.1。原生调用者自行发出的配置仍由它处理。
 
+新版日志按 `generation` 关联同次打开的 `native tty open ... errno=0`、
+`native tty first TX drained` 和 `native tty first RX read`，分别代表打开、
+首帧完成物理发送、调用者首次读到数据。三者不能代替匹配的命令响应或配对证据。
+`X9 HCI` 只记录方向、长度和命令码/事件码/包类型，不输出参数或媒体。
+延迟探针检查原会话是否仍有效，超时不再盲重发可能已执行的原生命令。
+
 ## iOS 16 历史适配
 
 目标是未修改的 iOS **16.7.16 / 20H392** `bluetoothd`，不是 AppleBT kernel user-client 的仿制品。

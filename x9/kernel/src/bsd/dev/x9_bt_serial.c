@@ -35,7 +35,7 @@ static struct {
     int major,boot;
     void *node;
     bool opened,node_worker,tx_claimed,transition,read_stopping;
-    bool reading,writing;
+    bool reading,writing,logged_rx,logged_tx;
     uint32_t baud,generation,rhead,rlen,thead,tlen;
     uint32_t claim_generation,claim_length;
     uint64_t rx_floor;
@@ -63,6 +63,12 @@ bool x9_bt_serial_active(void)
 {
     lck_mtx_lock(&serial_lock); bool active=serial.opened && !serial.boot;
     lck_mtx_unlock(&serial_lock); return active;
+}
+bool x9_bt_serial_current(uint32_t generation)
+{
+    lck_mtx_lock(&serial_lock);
+    bool current=serial.generation==generation && !read_status();
+    lck_mtx_unlock(&serial_lock); return current;
 }
 int x9_bt_serial_power_begin(bool sleep)
 {
@@ -132,6 +138,7 @@ int x9_bt_serial_tx_claim(uint8_t *p,uint32_t capacity,uint32_t *length,uint32_t
 }
 void x9_bt_serial_tx_finish(uint32_t sent,uint32_t generation,int error)
 {
+    bool first=false;
     lck_mtx_lock(&serial_lock);
     if(serial.tx_claimed && generation==serial.claim_generation) {
         if(!error && sent!=serial.claim_length) error=EIO;
@@ -141,10 +148,12 @@ void x9_bt_serial_tx_finish(uint32_t sent,uint32_t generation,int error)
             serial.rhead=serial.rlen=serial.thead=serial.tlen=0;
         } else if(generation==serial.generation && sent<=serial.tlen) {
             serial.thead=(serial.thead+sent)%BT_SERIAL_FIFO; serial.tlen-=sent;
+            if(!serial.logged_tx) { serial.logged_tx=true; first=true; }
         }
         wake_io();
     }
     lck_mtx_unlock(&serial_lock);
+    if(first) printf("X9 BT: native tty first TX drained generation=%u bytes=%u\n",generation,sent);
 }
 void x9_bt_serial_result(int error,uint32_t baud)
 {
@@ -163,14 +172,16 @@ static int serial_open(dev_t d __unused,int flags __unused,int type __unused,str
     if(!error) {
         serial.opened=true; serial.generation++;
         serial.read_stopping=false;
+        serial.logged_rx=serial.logged_tx=false;
         flush_rx_locked(); serial.thead=serial.tlen=0;
         memset(&serial.line,0,sizeof(serial.line));
         serial.line.cflag=0x300|0x800|0x8000|0x10000|0x20000;
         serial.line.ispeed=serial.line.ospeed=serial.baud;
         serial.line.cc[16]=1; /* VMIN */
     }
+    uint32_t generation=serial.generation;
     lck_mtx_unlock(&serial_lock);
-    printf("X9 BT: native tty open pid=%d errno=%d\n",proc_pid(p),error);
+    printf("X9 BT: native tty open pid=%d errno=%d generation=%u\n",proc_pid(p),error,generation);
     return error;
 }
 static int serial_close(dev_t d __unused,int flags __unused,int type __unused,struct proc *p __unused)
@@ -248,7 +259,12 @@ static int serial_transfer(struct uio *uio,int flags,bool reading)
             selwakeup(reading?&serial.readers:&serial.writers);
         }
     }
-    lck_mtx_unlock(&serial_lock); return error;
+    bool first=reading && !error && !serial.logged_rx && uio_resid(uio)<initial;
+    if(first) serial.logged_rx=true;
+    lck_mtx_unlock(&serial_lock);
+    if(first) printf("X9 BT: native tty first RX read generation=%u bytes=%u\n",
+                     generation,(uint32_t)(initial-uio_resid(uio)));
+    return error;
 }
 static int serial_read(dev_t d __unused,struct uio *uio,int flags)
 { return serial_transfer(uio,flags,true); }
