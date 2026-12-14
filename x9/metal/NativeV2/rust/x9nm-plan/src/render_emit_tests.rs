@@ -1854,3 +1854,167 @@ fn bench_multi_draw_render_pass() {
         indexed_upload_bytes
     );
 }
+
+
+// ---- r55 icon filter command buffer replay dump (offline pandecode) ----
+
+fn icon_view(format: u32, w: u32, h: u32, layout: u16) -> TextureViewDesc {
+    let mut v = view(format, format, layout);
+    v.texture.width = w;
+    v.texture.height = h;
+    v.usage = mtl::USAGE_RENDER_TARGET | mtl::USAGE_SHADER_READ;
+    v
+}
+
+fn icon_pipe(fmt: u32, textures: u32, spd: u64) -> RenderPipeline {
+    let blend = pipeline::blend_state(
+        &BlendTarget {
+            pixel_format: fmt,
+            write_mask: 0xf,
+            blend_enabled: true,
+            rgb_op: pipeline::mtl::blend_operation::ADD,
+            alpha_op: pipeline::mtl::blend_operation::ADD,
+            src_rgb: pipeline::mtl::blend_factor::ONE,
+            dst_rgb: pipeline::mtl::blend_factor::ONE_MINUS_SOURCE_ALPHA,
+            src_alpha: pipeline::mtl::blend_factor::ONE,
+            dst_alpha: pipeline::mtl::blend_factor::ONE_MINUS_SOURCE_ALPHA,
+        },
+        formats::lookup(fmt),
+        0,
+    )
+    .unwrap();
+    let vertex = GfxShader { sh: render_shader(0x1_1000, 0, 0), points_spd_va: 0x1_1800, varying_size: 16, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 0, flags: 0, varyings: Vec::new() };
+    let fragment = GfxShader { sh: render_shader(spd, textures, textures), points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() };
+    RenderPipeline { vertex, fragment: Some(fragment), targets: vec![(fmt, blend)], sample_count: 1, rasterization_enabled: true, sample_shading: false, alpha_to_coverage: false, alpha_to_one: false }
+}
+
+fn icon_frame(pipe: u64, view_h: u64, w: u32, h: u32, load_: u32, tex: Option<u64>, draws: u32) -> Vec<(u16, Vec<u8>)> {
+    let mut p = X9nmRenderPassPayload { width: w, height: h, sample_count: 1, color_count: 1, flags: 1, ..Default::default() };
+    p.color[0] = attachment(view_h, load_, store::STORE, [0.0, 0.0, 0.0, if load_ == load::CLEAR { 0.0 } else { 1.0 }]);
+    let vp = X9nmViewportScissorPayload {
+        viewport: [0.0, 0.0, w as f32, h as f32, 0.0, 1.0],
+        scissor: [0, 0, w, h],
+        flags: x9nm_viewport_scissor_flags::VIEWPORT_VALID | x9nm_viewport_scissor_flags::SCISSOR_VALID,
+        reserved: 0,
+    };
+    let mut c = vec![
+        (x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: pipe })),
+        (x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&p)),
+        (x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&vp)),
+        (x9nm_opcode::SET_RASTER, as_bytes(&X9nmRasterPayload { cull_mode: 0, front_winding: 1, fill_mode: 0, depth_clip_mode: 0 })),
+        (x9nm_opcode::SET_DEPTH_STENCIL_STATE, as_bytes(&X9nmDepthStencilPayload { state: 6, front_ref: 0, back_ref: 0 })),
+        (x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::VERTEX, kind: x9nm_bind_kind::BUFFER, index: 0, resource: tok(7), ..Default::default() })),
+    ];
+    if let Some(t) = tex {
+        c.push((x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::FRAGMENT, kind: x9nm_bind_kind::TEXTURE, index: 0, handle: t, ..Default::default() })));
+        c.push((x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload { stage: x9nm_bind_stage::FRAGMENT, kind: x9nm_bind_kind::SAMPLER, index: 0, handle: 40, lod_min: f32::NAN, lod_max: f32::NAN, ..Default::default() })));
+    }
+    for _ in 0..draws {
+        c.push(direct(4, 4));
+    }
+    c.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+    c
+}
+
+fn write_x9pd(path: &str, cs_va: u64, cs: &[u64], blocks: &[(u64, Vec<u8>)]) {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"X9PD");
+    out.extend_from_slice(&0xE000_0000u64.to_le_bytes());
+    out.extend_from_slice(&cs_va.to_le_bytes());
+    out.extend_from_slice(&((cs.len() * 8) as u32).to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    for (va, b) in blocks {
+        out.extend_from_slice(&va.to_le_bytes());
+        out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+        out.extend_from_slice(b);
+    }
+    std::fs::write(path, out).unwrap();
+}
+
+/// Writes /tmp/x9pd-<name>-{vt,frag}.bin for pandecode. Ignored: run by hand
+/// (X9PD_DIR=dir cargo test -p x9nm-plan dump_icon -- --ignored --nocapture).
+fn dump_icon_case(name: &str, passes: &[(u64, u64, u32, u32, u32, Option<u64>, u32)]) {
+    let mut m = Mock::new();
+    let base = 0x6100_0000u64;
+    let views: [(u64, u32, u32, u32, u16); 5] = [
+        (100, 115, 194, 194, x9nm_image_layout::U_INTERLEAVED_16X16),
+        (101, 115, 272, 272, x9nm_image_layout::U_INTERLEAVED_16X16),
+        (102, 65, 272, 272, x9nm_image_layout::U_INTERLEAVED_16X16),
+        (103, 65, 272, 272, x9nm_image_layout::U_INTERLEAVED_16X16),
+        (104, 90, 194, 194, x9nm_image_layout::LINEAR),
+    ];
+    for (i, (h, f, w, hh, l)) in views.iter().enumerate() {
+        m.images.push((*h, ImageView { desc: icon_view(*f, *w, *hh, *l), resource_va: base + 0x10_0000 * i as u64 }));
+    }
+    // BGRA8 linear and u-interleaved controls (backboardd-like).
+    m.images.push((105, ImageView { desc: icon_view(80, 194, 194, x9nm_image_layout::LINEAR), resource_va: base + 0x50_0000 }));
+    m.images.push((106, ImageView { desc: icon_view(80, 272, 272, x9nm_image_layout::U_INTERLEAVED_16X16), resource_va: base + 0x60_0000 }));
+    m.pipes.push((50, icon_pipe(115, 0, 0x1_4000)));
+    m.pipes.push((51, icon_pipe(65, 1, 0x1_4100)));
+    m.pipes.push((52, icon_pipe(65, 1, 0x1_4200)));
+    m.pipes.push((53, icon_pipe(115, 1, 0x1_4300)));
+    m.pipes.push((54, icon_pipe(90, 1, 0x1_4400)));
+    m.pipes.push((55, icon_pipe(80, 0, 0x1_4500)));
+    let mut cmds = Vec::new();
+    for (pipe, v, w, h, ld, tex, draws) in passes {
+        cmds.extend(icon_frame(*pipe, *v, *w, *h, *ld, *tex, *draws));
+    }
+    let bytes = batch(&cmds);
+    let bv = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, 16 << 20);
+    let e = emit_with(&bv, &mut m, &mut up).unwrap();
+    let mut blocks: Vec<(u64, Vec<u8>)> = vec![(e.upload_base, e.upload.clone())];
+    blocks.push((0x1_0000, vec![0u8; 0x1_0000]));            // mock shader programs (zero SPDs)
+    blocks.push((0x2000_0000, vec![0u8; 0x1000]));           // vertex buffer
+    blocks.push((0x5000_0000, vec![0u8; 0x10_0000]));        // scratch / heap
+    blocks.push((COLOR_VA, vec![0u8; 0x20_0000]));
+    blocks.push((base, vec![0u8; 0x70_0000]));               // icon attachments
+    const VT_VA: u64 = 0x9000_0000;
+    const FRAG_VA: u64 = 0x9100_0000;
+    let vt: Vec<u64> = e.stream.words().to_vec();
+    let frag: Vec<u64> = e.fragment.as_ref().map(|f| f.words().to_vec()).unwrap_or_default();
+    let vt_bytes: Vec<u8> = vt.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let frag_bytes: Vec<u8> = frag.iter().flat_map(|w| w.to_le_bytes()).collect();
+    blocks.push((VT_VA, vt_bytes));
+    blocks.push((FRAG_VA, frag_bytes));
+    let dir = std::env::var("X9PD_DIR").unwrap_or_else(|_| "/tmp".into());
+    write_x9pd(&format!("{dir}/x9pd-{name}-vt.bin"), VT_VA, &vt, &blocks);
+    write_x9pd(&format!("{dir}/x9pd-{name}-frag.bin"), FRAG_VA, &frag, &blocks);
+    println!("{name}: upload {} B, vt {} words, frag {} words, subqueue {}", e.upload.len(), vt.len(), frag.len(), e.subqueue);
+}
+
+#[test]
+#[ignore]
+fn dump_icon_filter_cb() {
+    let (l, c) = (load::LOAD, load::CLEAR);
+    // r55 iconservicesagent cb 0x103d781c0 (13 passes), in order.
+    let passes = [
+        (50, 100, 194, 194, l, None, 3),
+        (50, 101, 272, 272, l, None, 1),
+        (51, 102, 272, 272, l, Some(101), 1),
+        (51, 103, 272, 272, l, Some(102), 1),
+        (51, 102, 272, 272, l, Some(103), 1),
+        (51, 103, 272, 272, l, Some(102), 1),
+        (51, 102, 272, 272, l, Some(103), 1),
+        (51, 103, 272, 272, l, Some(102), 1),
+        (51, 102, 272, 272, l, Some(103), 2),
+        (52, 103, 272, 272, l, Some(102), 1),
+        (52, 102, 272, 272, l, Some(103), 1),
+        (53, 101, 272, 272, l, Some(102), 1),
+        (54, 104, 194, 194, c, Some(101), 1),
+    ];
+    dump_icon_case("icon13", &passes);
+    // Controls: one LOAD pass each.
+    dump_icon_case("ctl-bgra-linear-load", &[(55, 105, 194, 194, l, None, 1)]);
+    dump_icon_case("ctl-bgra-ui-load", &[(55, 106, 272, 272, l, None, 1)]);
+    dump_icon_case("one-rgba16f-ui-load", &[(50, 101, 272, 272, l, None, 1)]);
+    dump_icon_case("one-rg16f-ui-load", &[(51, 102, 272, 272, l, Some(101), 1)]);
+}
+
+
+#[test]
+#[ignore]
+fn dump_icon_first_pass_sizes() {
+    let l = load::LOAD;
+    dump_icon_case("p0-194", &[(50, 100, 194, 194, l, None, 3)]);
+}
