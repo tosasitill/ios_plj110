@@ -641,17 +641,81 @@ static void sms_rebind_diag_not_client(){
  bind_wms(1,0);
  assert(j->sim==0&&j->op==X9M_DIAG&&j->background&&!writes);
 }
+static uint64_t ims_read_start(){
+ uint8_t req[7]={0,10,0,0x20};
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+0x21,req,sizeof(req)));
+ auto &j=x9m_jobs[0];assert(j.op==X9M_REG&&j.token);
+ x9mi_tick();assert(x9q_u16(last_frame+10)==0xa04);
+ return j.token;
+}
+static void ims_cnf(uint64_t t,unsigned reg=2){
+ uint8_t p[40];x9cw_header(p,40,0xa05,1,(unsigned)t);
+ x9cw_scalar(p+16,0,0,4);x9cw_scalar(p+24,0x100,0,1);x9cw_scalar(p+32,0x101,reg,1);
+ x9mi_rx(p,sizeof(p));
+}
+static void ims_read_expiry(){
+ uint64_t token=ims_read_start();fake_ms=x9m_jobs[0].deadline;x9m_poll();
+ assert(!x9m_jobs[0].op&&replies==1&&last_error==X9Q_NOT_READY);
+ assert(!x9_mi_slots[0].state);
+ uint64_t next=ims_read_start();assert(next!=token);
+ ims_cnf(token);x9m_poll();assert(!x9m_sims[0].reg_valid&&replies==1);
+ ims_cnf(next,3);x9m_poll();
+ assert(x9m_sims[0].reg_valid&&x9m_sims[0].reg==0&&replies==2&&!last_error);
+}
+static void ims_read_delete(){
+ uint64_t t=ims_read_start();
+ x9m_del(0);x9q_clients[0].generation++;
+ assert(!x9m_jobs[0].op&&!x9_mi_slots[0].state);
+ ims_cnf(t);x9m_poll();assert(!x9m_sims[0].reg_valid&&!replies);
+}
+static void ims_read_control_loss(){
+ uint64_t t=ims_read_start();ims_cnf(t);x9w_control_ready=false;x9m_poll();
+ assert(!x9m_sims[0].reg_valid&&!x9m_jobs[0].op&&last_error==X9Q_NOT_READY&&replies==1);
+}
+static void ims_read_during_lock(){
+ uint64_t t=ims_read_start();ims_cnf(t);
+ during_md_lock=[](){fake_ms=x9m_jobs[0].deadline;during_md_lock=nullptr;};
+ x9m_poll();assert(!x9m_sims[0].reg_valid&&last_error==X9Q_NOT_READY&&replies==1&&!x9m_jobs[0].op);
+}
+static void ims_read_after_take(){
+ uint64_t t=ims_read_start();ims_cnf(t);
+ uint8_t p[X9_MIPC_FRAME_MAX]={};auto &job=x9m_jobs[0];
+ // Skip preflight online(), then cross the deadline inside native take().
+ during_md_lock=[](){during_md_lock=[](){fake_ms=x9m_jobs[0].deadline;during_md_lock=nullptr;};};
+ x9m_reg_read_poll(job,p,sizeof(p));
+ assert(!during_md_lock&&fake_ms==60000&&!x9m_sims[0].reg_valid&&!job.op);
+ assert(replies==1&&last_error==X9Q_NOT_READY&&!x9_mi_slots[0].state);
+}
+static void ims_read_boot_after_take(){
+ uint8_t p[X9_MIPC_FRAME_MAX]={};auto &s=x9m_sims[0];s.ims_hold=false;s.ims_stage=2;
+ x9m_ims_poll(p,sizeof(p));assert(s.ims_token&&s.ims_stage==3);
+ x9mi_tick();ims_cnf(s.ims_token);
+ during_md_lock=[](){during_md_lock=[](){fake_ms=x9m_sims[0].ims_deadline;during_md_lock=nullptr;};};
+ x9m_ims_poll(p,sizeof(p));
+ assert(!during_md_lock&&fake_ms==60000&&!s.reg_valid&&s.ims_hold&&!s.ims_token&&!replies);
+}
+static void ims_read_subscription_recovery(){
+ x9m_clients[0].ims_ind=true;x9m_poll();
+ auto &j=x9m_jobs[0];assert(j.op==X9M_REG&&j.background);x9mi_tick();
+ uint64_t old=j.token;fake_ms=j.deadline;x9m_poll();
+ assert(j.op==X9M_REG&&j.background&&j.token!=old&&j.token&&!replies);
+ x9mi_tick();ims_cnf(j.token);x9m_poll();
+ assert(x9m_sims[0].reg_valid&&x9m_sims[0].reg==2&&replies==1);
+}
 int main(int argc,char **argv){
  assert(argc==2);x9mi_online(1);x9w_control_ready=true;
  /* ACK tests count every native write. Park independent boot traffic
   * so a new 0307 or 0a1c cannot be mistaken for a duplicate physical ACK. */
- if(!strncmp(argv[1],"sms_ack_",8)||!strncmp(argv[1],"sms_ind_",8)){
+ if(!strncmp(argv[1],"ims_read_",9)||!strncmp(argv[1],"sms_ack_",8)||!strncmp(argv[1],"sms_ind_",8)){
   x9m_init_stage=2;
   for(auto &s:x9m_sims){s.ims_hold=s.ind_hold=s.mem_hold=s.init_hold=s.fx_hold=true;}
  }
  struct {const char *name;void (*run)();} cases[]={
   {"sms_rebind_old_job",sms_rebind_old_job},{"sms_rebind_old_mt",sms_rebind_old_mt},
   {"sms_rebind_diag_not_client",sms_rebind_diag_not_client},
+  {"ims_read_after_take",ims_read_after_take},{"ims_read_boot_after_take",ims_read_boot_after_take},
+  {"ims_read_expiry",ims_read_expiry},{"ims_read_delete",ims_read_delete},{"ims_read_control_loss",ims_read_control_loss},
+  {"ims_read_during_lock",ims_read_during_lock},{"ims_read_subscription_recovery",ims_read_subscription_recovery},
   {"global_exact_deadline",global_exact_deadline},{"global_late_cnf",global_late_cnf},
   {"sim_exact_deadline",sim_exact_deadline},{"sim_independent_deadlines",sim_independent_deadlines},
   {"init_offline_drain",init_offline_drain},{"job_send_deadline",job_send_deadline},{"job_ack_deadline",job_ack_deadline},

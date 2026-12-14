@@ -527,7 +527,9 @@ static void x9m_ims_poll(uint8_t *p,unsigned room){
    unsigned n=0;int rc=x9_md_mipc_take(s.ims_token,p,room,&n);
    if(rc==1){
     s.ims_token=0;
-    if(!online)s.ims_hold=true;
+    /* MIPC take can sleep. A previously live token is not authority
+     * to publish after the deadline or a transport loss. */
+    if(!online||!x9w_control_ready||!x9_md_mipc_online()||x9q_ms()>=s.ims_deadline)s.ims_hold=true;
     unsigned result=1;
     bool known=x9w_wire(p,n)&&p[8]==(1u<<sim)&&
      x9q_u16(p+10)==(s.ims_stage==1?0x308:0xa05)&&x9w_word(p,n,0,result);
@@ -1423,10 +1425,34 @@ static void x9m_job_done(x9m_job &j,const uint8_t *p,unsigned n){
  else if(!j.answered&&!j.background&&x9m_live(j.slot,j.generation))response.send(CBQ_PORT_BASE+j.slot,X9BB_PORT_BASE+x9m_service(j));
  bzero(response.p,sizeof(response.p));
 }
+/* 0a04 is strictly a read. Do not apply the send/ACK hold-until-CNF
+ * rule to it: a lost confirmation would otherwise pin every subsequent
+ * IMSA observer on this SIM, even after the QRTR client has gone. */
+static void x9m_reg_retire(x9m_job &j){
+ if(j.token)x9_md_mipc_ims_registration_abandon(j.token);
+ bzero(&j,sizeof(j));
+}
+static bool x9m_reg_read_live(const x9m_job &j){
+ return !j.answered&&j.token&&x9m_live(j.slot,j.generation)&&
+  x9q_clients[j.slot].sim_slot==j.sim&&j.reg_epoch==x9m_sims[j.sim].reg_epoch&&
+  x9w_control_ready&&x9_md_mipc_online()&&x9q_ms()<j.deadline;
+}
+static void x9m_reg_read_poll(x9m_job &j,uint8_t *p,unsigned room){
+ if(!x9m_reg_read_live(j)){
+  x9m_error(j,X9Q_NOT_READY);x9m_reg_retire(j);return;
+ }
+ unsigned n=0;int taken=x9_md_mipc_take(j.token,p,room,&n);
+ if(!taken)return;
+ if(taken==1&&x9m_reg_read_live(j))x9m_job_done(j,p,n);
+ else x9m_error(j,X9Q_NOT_READY);
+ if(taken==1){bzero(p,room);j.token=0;}
+ x9m_reg_retire(j);
+}
 static void x9m_del(unsigned slot){
  bzero(&x9m_clients[slot],sizeof(x9m_clients[slot]));
  /* Sent SMS/ACK owners survive deletion and drain their late result. */
  for(x9m_job &j:x9m_jobs)if(j.op&&j.op!=X9M_DIAG&&j.slot==slot){
+  if(j.op==X9M_REG){x9m_reg_retire(j);continue;}
   if(j.op==X9M_TAG&&j.step==1&&j.token)
    x9_md_mipc_message_mark_read_abandon(j.token,j.slot,j.generation);
   j.answered=true;j.receipt_pending=false;j.receipt_len=0;bzero(j.receipt,sizeof(j.receipt));
@@ -1482,6 +1508,7 @@ static void x9m_poll(){
   if(rc!=1)break;x9m_event(p,n,token);bzero(p,sizeof(p));
  }
  for(x9m_job &j:x9m_jobs)if(j.op){
+  if(j.op==X9M_REG){x9m_reg_read_poll(j,p,sizeof(p));continue;}
   if(x9m_has_receipt(j.op)){
    x9m_receipt_retry(j);
    if(j.answered&&!j.token&&!j.follow&&!j.hold&&!j.receipt_pending){bzero(&j,sizeof(j));continue;}
