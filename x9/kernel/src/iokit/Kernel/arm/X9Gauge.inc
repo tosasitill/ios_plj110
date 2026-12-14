@@ -92,6 +92,7 @@ static bool gaugePrepare(void) {
     if(!id || id==0xffff)return false;
     gaugeType=id;return true;
 }
+#include "X9MT6379TCPC.inc"
 static void gaugePoll(void) {
     // Single timer worker; report transitions without increasing the poll rate.
     static bool invalid, lastExternal, lastEnabled;
@@ -139,6 +140,7 @@ static void gaugePoll(void) {
               b.percent,b.voltage_mv,b.current_ma,b.temperature_centi,b.external,b.status,
               st,enabled,b.charge_capable,flow>0?"in":flow<0?"out":"zero");
     }
+    (void)x9TcpcObserve(ext, invalid);
     invalid=false; lastExternal=ext; lastEnabled=enabled; lastStage=st; lastFlow=flow;
 }
 class X9GaugeWorker : public OSObject {

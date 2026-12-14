@@ -15,10 +15,12 @@ class TestChargeState(unittest.TestCase):
         bridge = (ARM / "SweetX9Battery.cpp").read_text()
         gauge = (ARM / "X9Gauge.inc").read_text()
         # Keep the real IOPM setters, guard, validation and poll. Do not even link
-        # the kernel timer, physical bus mappings, or MMIO transport into this test.
+        # the kernel timer, physical bus mappings, or real MMIO primitives.
         code = bridge[bridge.index("static uint64_t guardSampleNS;"):
                       bridge.index('#include "X9Gauge.inc"')]
-        code += gauge[gauge.index("static void gaugePoll(void)"):
+        # Real byte-read commands run against a fake PMIF register file.
+        code += gauge[gauge.index("static bool pwait("):gauge.index("static bool gaugePrepare")]
+        code += gauge[gauge.index('#include "X9MT6379TCPC.inc"'):
                       gauge.index("class X9GaugeWorker")]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "production.inc").write_text(code)
@@ -27,7 +29,9 @@ class TestChargeState(unittest.TestCase):
                             "-O1", "-fsanitize=address,undefined", "-I", tmp,
                             "-I", str(ARM), str(HERE / "test_charge_state.cpp"),
                             "-o", str(exe)], check=True)
-            for case in ("read", "lock", "telemetry", "states", "reject"):
+            for case in ("read", "lock", "telemetry", "states", "reject",
+                         "port", "parent", "vid", "pid", "disabled", "bus",
+                         "timeout", "lock2", "unstable", "invalid", "fault", "allowlist"):
                 with self.subTest(case=case):
                     subprocess.run([str(exe), case], check=True)
 

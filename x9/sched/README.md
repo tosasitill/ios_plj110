@@ -148,3 +148,34 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   电流限制或保护策略，不宣称已接通快充。
 - `python3 -IB x9/sched/test_charge_state.py` 用主机内存桩运行实际
   `gaugePoll → X9BatteryReport → SweetX9Battery`；不链接硬件访问代码。
+
+## 7. PLJ110 的 MT6379 Type-C 只读驱动（默认关闭，未上机）
+
+`X9MT6379TCPC.inc` 进入 iOS 27 sweet overlay。仅在显式 `x9_tcpc_ro=1`、
+MT6993 和与 r93 相符的 0x4231 电量计上下文中，由原有 worker 在成功发布电池
+样本后**另行**取得 X9PMIF 锁。不增加线程或改变轮询周期。依据：
+
+- 保存的 `live.dts` 第 694、2672、2818 行：MT6379 的 SID=14；
+  `spmi-dev-mask=0x55a8` 第 14 位为 1，对应 PMIF-P（0x1c018000）。
+  OPPO MT6993 源码 4d505a42 的 `drivers/spmi/spmi-mtk-pmif-core.c` 将该
+  位映射至 path 1，`mt6993_pmif_arb` 使用 SWINF2。r93 USB 第 984 行相同
+  父总线读到 DEV_INFO=0x75；**这不验证子设备已经可访问**。
+- `drivers/misc/mediatek/typec/tcpc/tcpc_mt6379.c` 的 `rg_xlate` 把 TCPC
+  逻辑页 0 映射至父设备的 0x400 页。要求 PMIF 已启用，先匹配父设备 0x75，
+  再匹配子设备 VID:PID 29cf:6379。未匹配、传输或加锁失败则停止该观察器，
+  不撤销已发布电池数据、不重置总线。不读 RX FIFO 或厂商中断事件寄存器，
+  不清 ALERT/FAULT（原厂另有写清操作），不改 CC 或电源。既有 SWINF
+  VLDCLR 是接收本次主机读结果，不是 TCPC 应答或 IRQ 清除。
+- 只接受两轮一致的角色、CC、MTST1、FAULT 和 ALERT；拒绝 DRP 搜寻中、
+  双 CC、过温/故障及 VBUS 与外部检测矛盾的单 CC 受电判断。
+  `sink-cc1/2` 仅指采样时的受电端口迹象。ALERT 可能是历史锁存；
+  10 秒轮询无法捕获完整握手，不能从这个观察器派生合同或电流预算。
+- 标准 PD/PPS 仍需经确认的 `pd_evt` 中断归属、收发与复位时序、受保护的 TCPM
+  策略和充电准入。原厂 `oplus,pps_charge → virtual_pps → mtk_pps`；
+  SUPERVOOC/UFCS 则有独立链路。`live.dts` 里的 I²C1 主 SC8547D
+  同时标记两种 PHY，`oplus_hal_sc8547d.c:2462` 按启用的协议分发中断。
+  还需核定 DP/DM 与 USB 数据的互斥归属、充电泵、线缆/适配器、温度与
+  厂商准入。不能仅因 MT6379 同时声明 UFCS 节点就选它代替实际 PHY。
+- `python3 -IB x9/sched/test_charge_state.py` 运行 17 组主机用例，包括实际
+  PMIF 单字节命令生成、地址白名单、身份拒绝、读超时、撕裂读、拔插和故障。
+  测试以纯内存寄存器代替真实 MMIO，未触碰设备。
