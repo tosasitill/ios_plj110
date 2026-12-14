@@ -76,6 +76,18 @@ impl RangeAllocator {
         }
         let (len, pad, i) = chosen.ok_or(PlanError::Exhausted("range allocator"))?;
         let start = self.free[i].0;
+        // If the last hole can't fit a pair of these allocations, packing a large
+        // target immediately after a smaller transient prefix can strand the target
+        // in the middle after the prefix retires. Pack it flush against the high end
+        // instead, only when that end is aligned and leaves one unsplit span. This
+        // changes neither the best-fit hole nor any live allocation (or slab).
+        let pad = if best_fit && start != 0 && start < bytes && len == self.size - start
+            && len - pad - bytes < bytes && (self.size - bytes) % align == 0
+        {
+            len - bytes
+        } else {
+            pad
+        };
         let a = start + pad;
         let tail = len - pad - bytes;
         match (pad, tail) {
@@ -861,6 +873,34 @@ mod tests {
         let (only, _) = h.alloc(larger, GPU_PAGE).unwrap();
         assert!(h.alloc(larger, GPU_PAGE).is_err());
         h.free(only).unwrap();
+    }
+
+    #[test]
+    fn edge_packing_preserves_alignment_and_refuses_true_shortage() {
+        // The far edge isn't page aligned: use the original aligned offset.
+        let mut h = HeapPlan::new(16 * GPU_PAGE + CACHE_ATOM, false).unwrap();
+        let (p, _) = h.alloc(4 * GPU_PAGE, GPU_PAGE).unwrap();
+        let (t, range) = h.alloc(7 * GPU_PAGE, GPU_PAGE).unwrap();
+        assert_eq!(range.offset, 4 * GPU_PAGE);
+        h.free(p).unwrap();
+        h.free(t).unwrap();
+        assert_eq!(h.max_available(GPU_PAGE), h.size());
+
+        // The r92 73,728 B icon pair and second full-screen snapshot don't fit
+        // even in perfectly coalesced memory. Never spill into another heap.
+        for (size, used, request) in [
+            (131_072, 73_728, 73_728),
+            (28_311_552, 19_775_488, 13_996_032),
+        ] {
+            let mut h = HeapPlan::new(size, false).unwrap();
+            let (live, old) = h.alloc(used, GPU_PAGE).unwrap();
+            assert!(matches!(h.alloc(request, GPU_PAGE), Err(PlanError::Exhausted(_))));
+            assert_eq!((h.used(), h.max_available(GPU_PAGE)), (used, size - used));
+            assert_eq!(h.live[&live], old);
+        }
+        let mut slab = RangeAllocator::new(16 * GPU_PAGE, CACHE_ATOM).unwrap();
+        assert_eq!(slab.alloc(4 * GPU_PAGE, GPU_PAGE).unwrap(), 0);
+        assert_eq!(slab.alloc(7 * GPU_PAGE, GPU_PAGE).unwrap(), 4 * GPU_PAGE);
     }
 
     #[test]

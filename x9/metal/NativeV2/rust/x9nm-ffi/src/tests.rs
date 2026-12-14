@@ -506,6 +506,46 @@ fn did_modify_ranges_are_cleaned_at_commit() {
 }
 
 #[test]
+fn automatic_heap_reuses_released_prefix_for_second_large_texture() {
+    // r92 observed (capacity, used, largest aligned hole, request). The trace has no ownership
+    // or order information; model one matching history: a transient prefix before a live texture.
+    for (size, busy, largest, request) in [
+        (393_216, 188_416, 176_128, 188_416),
+        (65_536, 28_672, 20_480, 28_672),
+        (28_311_552, 14_327_808, 9_887_744, 13_914_112),
+    ] {
+        let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
+        let mut q = 0;
+        let mut heap = X9nmResourceInfo::default();
+        assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+        assert_eq!(unsafe { x9nm_heap_create(dev, size, 0, &mut heap) }, OK);
+        let alloc = |bytes, out: &mut X9nmResourceInfo| unsafe {
+            x9nm_heap_alloc(dev, heap.id, bytes, 4096, u64::MAX, x9nm_resource_kind::TEXTURE, out)
+        };
+        let (mut prefix, mut live, mut next) = (X9nmResourceInfo::default(), X9nmResourceInfo::default(), X9nmResourceInfo::default());
+        let prefix_bytes = size - busy - largest;
+        assert!(prefix_bytes.max(largest) < request && size - busy >= request);
+        assert_eq!(alloc(prefix_bytes, &mut prefix), OK);
+        assert_eq!(alloc(busy, &mut live), OK);
+        let (r, fence) = commit(dev, q, |b| assert_eq!(x9nm_batch_use_resource(b, tok(prefix.id), x9nm_access::WRITE, 0), OK));
+        assert_eq!(r, OK);
+        assert_eq!(unsafe { x9nm_resource_release(dev, prefix.id) }, OK);
+        assert_ne!(alloc(request, &mut next), OK, "pending prefix must remain unavailable");
+        assert_eq!(unsafe { x9nm_fence_wait(dev, fence, 0) }, OK);
+        let mut usage = [0u64; 3];
+        assert_eq!(unsafe { x9nm_heap_usage(dev, heap.id, 4096, &mut usage) }, OK);
+        assert_eq!(usage, [busy, size, size - busy], "release should expose one span");
+        assert_eq!(alloc(request, &mut next), OK);
+        assert_eq!((next.bo_handle, live.bo_handle), (heap.bo_handle, heap.bo_handle));
+        assert!(next.offset + request <= live.offset && live.offset + busy <= size);
+        for id in [live.id, next.id, heap.id] {
+            assert_eq!(unsafe { x9nm_resource_release(dev, id) }, OK);
+        }
+        unsafe { x9nm_device_close(dev) };
+    }
+}
+
+#[test]
 fn fullscreen_heap_reuse_waits_for_completion() {
     let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
     let mut q = 0;
