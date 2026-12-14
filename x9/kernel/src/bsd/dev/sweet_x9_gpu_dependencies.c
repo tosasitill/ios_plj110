@@ -365,12 +365,14 @@ volatile uint64_t sweet_x9_ui_touch_abs;    /* throttled touch-floor start */
  * Runtime sleep only suspends the render queues/MCU and retains resources;
  * it does not power off UFS, the modem, SCP, or the whole SoC. */
 volatile int sweet_x9_display_dark;
+unsigned sweet_x9_touch_idle_event; /* not shared with the touch retry timer */
 static uint64_t display_epoch;
 void sweet_x9_set_display_dark(int dark);
 void sweet_x9_set_display_dark(int dark) {
  if(__atomic_exchange_n(&sweet_x9_display_dark,dark?1:0,__ATOMIC_ACQ_REL)==(dark?1:0))return;
  __atomic_store_n(&sweet_x9_ui_touch_abs,0,__ATOMIC_RELAXED);
  __atomic_fetch_add(&display_epoch,1,__ATOMIC_RELEASE);
+ if(!dark)thread_wakeup(&sweet_x9_touch_idle_event);
  gov_wake();
 }
 void sweet_x9_ui_touch(void) {

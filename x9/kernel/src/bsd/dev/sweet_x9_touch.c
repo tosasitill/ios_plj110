@@ -16,6 +16,9 @@
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <libkern/libkern.h>
+#include "x9_touch_poll.h"
+extern volatile int sweet_x9_display_dark;
+extern unsigned sweet_x9_touch_idle_event;
 extern vm_offset_t ml_io_map(vm_offset_t,vm_size_t);
 extern int sweet_early_is_x9(void);
 extern int sweet_x9_arg(const char *name, int def);
@@ -388,6 +391,7 @@ static void touch_run(void)
  if(request(5,&report,1,response,&n)){printf("X9 TOUCH: enable report rejected\n");return;}
  printf("X9 TOUCH: LBP reporting enabled; waiting for actual contacts\n");
  touch_probe_on=sweet_x9_arg("x9_touch_probe",1)==1;
+ unsigned quiet=0;
  unsigned reports=0,stream_errors=0;uint64_t heartbeat=0;clock_interval_to_deadline(10,NSEC_PER_SEC,&heartbeat);
  uint64_t gap_deadline=0;
  for(;;){
@@ -399,6 +403,7 @@ static void touch_run(void)
    printf("X9 TOUCH: continuation gap expired; contacts released\n");
   }
   if(result){
+   quiet=0;
    if(touch_probe_on){probe_err++;if(!irq_before)probe_assert_err++;}
    /* Drop the whole frame. Only a single FF FF continuation on an
     * active, expected-size report can keep the previous slots alive.
@@ -453,11 +458,19 @@ static void touch_run(void)
   /* gpu-wait (x9g bit 8), from hackios-xnu-kernel 66b8e63: the window
    * server draws a scroll/swipe frame when a touch sample arrives; 8 ms
    * polls (plus the ~1 ms SPI read) gave ~110 samples/s for 120 refreshes.
-   * 4 ms while a finger is down, 8 ms idle. */
+   * 4 ms while a finger is down, 8 ms idle while lit. */
   if(downmask)sweet_x9_ui_touch();
-  const unsigned period_ms=(downmask&&sweet_x9_perf(8))?4:8;
+  const int dark=__atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE);
+  const unsigned period_ms=x9_touch_poll_ms(&quiet,dark,code,downmask,
+      downmask&&sweet_x9_perf(8),stream_errors||gap_deadline);
   uint64_t deadline;clock_interval_to_deadline(period_ms,NSEC_PER_MSEC,&deadline);
-  (void)assert_wait_deadline(&downmask,THREAD_UNINT,deadline);thread_block(THREAD_CONTINUE_NULL);
+  if(period_ms>8){
+   (void)assert_wait_deadline(&sweet_x9_touch_idle_event,THREAD_UNINT,deadline);
+   /* A display-on request can precede our wait registration. */
+   if(!__atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE))
+    clear_wait(current_thread(),THREAD_AWAKENED);
+  }else (void)assert_wait_deadline(&downmask,THREAD_UNINT,deadline);
+  thread_block(THREAD_CONTINUE_NULL);
  }
 }
 static void touch_thread(void *arg,wait_result_t result)

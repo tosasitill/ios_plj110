@@ -15,6 +15,7 @@ bsd/dev/sweet_x9_motion.c
 bsd/dev/sweet_x9_proximity.c
 bsd/dev/sweet_x9_torch.c
 bsd/dev/sweet_x9_touch.c
+bsd/dev/x9_touch_poll.h
 bsd/dev/sweet_x9_ufs.c
 bsd/dev/sweet_x9_vdec.c
 bsd/dev/x9_adsp_audio_irq.c

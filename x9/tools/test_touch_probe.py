@@ -36,10 +36,21 @@ class TouchProbeTests(unittest.TestCase):
 
     def test_attn_sampled_before_each_poll_read(self):
         sample = self.loop.index('irq_before=touch_irq_level()')
-        read = self.loop.index('if(message(&code,response,&n))')
+        read = self.loop.index('message(&code,response,&n)')
         classify = self.loop.index('probe_assert_report++')
         self.assertLess(sample, read)
         self.assertLess(read, classify)
+
+    def test_display_on_wakes_only_extended_wait(self):
+        governor = (SOURCE.parent / 'sweet_x9_gpu_dependencies.c').read_text()
+        self.assertIn('if(!dark)thread_wakeup(&sweet_x9_touch_idle_event);', governor)
+        extended = self.loop.index('if(period_ms>8)')
+        arm = self.loop.index('assert_wait_deadline(&sweet_x9_touch_idle_event', extended)
+        recheck = self.loop.index('__atomic_load_n(&sweet_x9_display_dark', arm)
+        clear = self.loop.index('clear_wait(current_thread(),THREAD_AWAKENED)', recheck)
+        self.assertLess(clear, self.loop.index('thread_block(', arm))
+        self.assertIn('assert_wait_deadline(&downmask,THREAD_UNINT,retry_deadline)',
+                      self.loop[:extended])
 
     def test_attn_uses_same_din_register_as_alive(self):
         self.assertIn(

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdint.h>
 #include "x9_sched_policy.h"
+#include "x9_touch_poll.h"
 
 static int checks, failures;
 #define CHECK(cond, ...) do { ++checks; if (!(cond)) { ++failures; \
@@ -343,6 +344,48 @@ static void test_gpu_band(void)
 	CHECK(band_f > 858000, "band still leaves the floor (%u kHz)", band_f);
 }
 
+static void test_touch_poll(void)
+{
+	unsigned quiet = 0;
+	for (unsigned i = 0; i < 32; i++) {
+		CHECK(x9_touch_poll_ms(&quiet, 1, 0, 0, 1, 0) == 8, "quiet grace %u", i);
+	}
+	for (unsigned code = 0; code <= 4; code += 2) {
+		CHECK(x9_touch_poll_ms(&quiet, 1, code, 0, 1, 0) == 16 && quiet == 32,
+		    "bounded idle wait, code %u", code);
+	}
+	CHECK(x9_touch_poll_ms(&quiet, 0, 0, 0, 1, 0) == 8 && !quiet, "lit resets");
+	quiet = 32;
+	CHECK(x9_touch_poll_ms(&quiet, 1, 0x11, 0, 1, 0) == 8 && !quiet, "release resets");
+	quiet = 32;
+	CHECK(x9_touch_poll_ms(&quiet, 1, 0, 0, 1, 1) == 8 && !quiet, "recovery resets");
+	quiet = 32;
+	CHECK(x9_touch_poll_ms(&quiet, 1, 1, 0, 1, 0) == 8 && !quiet, "other reply resets");
+	for (int dark = 0; dark <= 1; dark++) {
+		for (int fast = 0; fast <= 1; fast++) {
+			quiet = 32;
+			CHECK(x9_touch_poll_ms(&quiet, dark, 0, 2, fast, 0) == (fast ? 4u : 8u)
+			    && !quiet, "held slot overrides idle reply");
+			CHECK(x9_touch_poll_ms(&quiet, dark, 0x11, 1, fast, 0) == (fast ? 4u : 8u),
+			    "first contact");
+		}
+	}
+
+	/* Same synthetic 10 s window, 1 ms per read. Not device wakeups or energy. */
+	unsigned counts[3] = {};
+	for (unsigned mode = 0; mode < 3; mode++) {
+		quiet = 0;
+		for (unsigned ms = 0; ms < 10000; ) {
+			unsigned wait = mode == 0 ? 8 : x9_touch_poll_ms(&quiet, mode == 2, 0, 0, 0, 0);
+			counts[mode]++;
+			ms += 1 + wait;
+		}
+	}
+	printf("synthetic 10s touch polls (1ms/read): old=%u lit=%u dark=%u\n",
+	    counts[0], counts[1], counts[2]);
+	CHECK(counts[0] == 1112 && counts[1] == counts[0] && counts[2] == 604, "idle poll counts");
+}
+
 int main(void)
 {
 	test_opp_helpers();
@@ -355,6 +398,7 @@ int main(void)
 	test_domain_peak_decay();
 	test_gpu_target();
 	test_gpu_band();
+	test_touch_poll();
 	printf("sched policy harness: %d checks, %d failures\n", checks, failures);
 	printf("RESULT %s\n", failures ? "FAIL" : "PASS");
 	return failures ? 1 : 0;
