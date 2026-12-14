@@ -1938,3 +1938,94 @@ fn bench_multi_draw_render_pass() {
         indexed_upload_bytes
     );
 }
+
+#[test]
+fn dirty_bbox_tracks_scissor_union_and_resets_across_passes() {
+    let extract_bboxes = |frag: &[u64]| -> Vec<(u32, u32, u32, u32)> {
+        let (mut bmin, mut bmax) = (0u32, 0u32);
+        let mut out = Vec::new();
+        for &w in frag {
+            let op = (w >> 56) as u32;
+            let reg = ((w >> 48) & 0xff) as u32;
+            if op == cs_opcode::MOVE32 && reg == sr::BBOX_MIN {
+                bmin = w as u32;
+            } else if op == cs_opcode::MOVE32 && reg == sr::BBOX_MAX {
+                bmax = w as u32;
+            } else if op == cs_opcode::RUN_FRAGMENT2 {
+                out.push((bmin & 0xffff, bmin >> 16, bmax & 0xffff, bmax >> 16));
+            }
+        }
+        out
+    };
+
+    // 256x256 BGRA8 target so 64x64 tile alignment is observable.
+    let mut m = Mock::new();
+    let img = ImageView {
+        resource_va: 0x3000_0000,
+        desc: TextureViewDesc {
+            byte_offset: 0,
+            texture: TextureDesc {
+                format: BGRA8,
+                width: 256,
+                height: 256,
+                depth: 1,
+                layers: 1,
+                levels: 1,
+                samples: 1,
+                layout: x9nm_image_layout::LINEAR,
+                row_stride: 1024,
+            },
+            pixel_format: BGRA8,
+            texture_type: desc::mtl::TEXTURE_TYPE_2D,
+            base_level: 0,
+            level_count: 1,
+            base_layer: 0,
+            layer_count: 1,
+            swizzle: [2, 3, 4, 5],
+            usage: desc::mtl::USAGE_RENDER_TARGET | desc::mtl::USAGE_SHADER_READ,
+        },
+    };
+    m.images.push((701, img));
+    let mut load_pass = X9nmRenderPassPayload { width: 256, height: 256, sample_count: 1, color_count: 1, ..Default::default() };
+    load_pass.color[0] = X9nmAttachment { view: 701, load_action: load::LOAD, store_action: store::STORE, ..Default::default() };
+    let mut clr_pass = load_pass;
+    clr_pass.color[0].load_action = load::CLEAR;
+    let vp = [0.0f32, 0.0, 256.0, 256.0, 0.0, 1.0];
+
+    // Pass 1: LOAD with two draws at [70..110, 70..100] and [90..120, 80..125] => aligned to [64..127, 64..127].
+    // Pass 2: LOAD with no setScissorRect => MUST NOT inherit Pass 1's scissor; gets full [0..255, 0..255].
+    // Pass 3: CLEAR with small scissor => MUST keep full [0..255, 0..255].
+    // Pass 4: empty LOAD pass (0 draws) => keeps full [0..255, 0..255].
+    let mut cmds = Vec::new();
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [70, 70, 40, 30], flags: 3, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [90, 80, 30, 45], flags: 2, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&clr_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [70, 70, 40, 30], flags: 3, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    let bytes = batch(&cmds);
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let bboxes = extract_bboxes(e.fragment.as_ref().unwrap().words());
+    assert_eq!(bboxes, vec![
+        (64, 64, 127, 127),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+    ]);
+}

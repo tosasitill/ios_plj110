@@ -400,7 +400,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let tiler = self.up.put(&words_bytes(&ctx), 64)?;
         self.draw_passes += 1;
         let tiler_seq = self.draw_passes;
-        self.pass_draw = Some(PassDraw { pin, tiler, tiler_seq, draws: 0 });
+        self.pass_draw = Some(PassDraw { pin, tiler, tiler_seq, draws: 0, dirty_bbox: None, dirty_full: false });
         self.vt_start()?;
         let counters = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
         let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
@@ -844,6 +844,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
                         cs.words.extend_from_slice(&delta[..n]);
                         if let Some(pd) = self.pass_draw.as_mut() {
                             pd.draws += 1;
+                            pd.note_scissor(self.scissor);
                         }
                         self.direct_tmpl = Some(tmpl);
                         return Ok(());
@@ -1374,6 +1375,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         if let Some(pd) = self.pass_draw.as_mut() {
             pd.draws += 1;
+            pd.note_scissor(self.scissor);
         }
         Ok(())
     }

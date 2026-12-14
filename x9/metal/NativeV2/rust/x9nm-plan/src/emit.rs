@@ -659,6 +659,38 @@ struct PassDraw {
     /// 1-based index of this pass among the draw passes of the batch (the tiler-done counter value).
     tiler_seq: u32,
     draws: u32,
+    /// Inclusive pixel union `[min_x, min_y, max_x, max_y]` of clamped draw scissors in this pass.
+    dirty_bbox: Option<[u32; 4]>,
+    /// Short-circuit flag once any draw covers the full framebuffer.
+    dirty_full: bool,
+}
+
+impl PassDraw {
+    pub(super) fn note_scissor(&mut self, scissor: Option<[u32; 4]>) {
+        if self.dirty_full {
+            return;
+        }
+        let (w, h) = (self.pin.width, self.pin.height);
+        let Some([sx, sy, sw, sh]) = scissor else {
+            self.dirty_bbox = Some([0, 0, w - 1, h - 1]);
+            self.dirty_full = true;
+            return;
+        };
+        if sw == 0 || sh == 0 || sx >= w || sy >= h {
+            return;
+        }
+        let x0 = sx;
+        let y0 = sy;
+        let x1 = sx.saturating_add(sw).saturating_sub(1).min(w - 1);
+        let y1 = sy.saturating_add(sh).saturating_sub(1).min(h - 1);
+        self.dirty_bbox = Some(match self.dirty_bbox {
+            Some([cx0, cy0, cx1, cy1]) => [cx0.min(x0), cy0.min(y0), cx1.max(x1), cy1.max(y1)],
+            None => [x0, y0, x1, y1],
+        });
+        if self.dirty_bbox == Some([0, 0, w - 1, h - 1]) {
+            self.dirty_full = true;
+        }
+    }
 }
 
 /// Lowering state of one stream: the CS builder, the upload window and the encoder bindings.
@@ -1086,6 +1118,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     fn begin_pass(&mut self, p: X9nmRenderPassPayload) -> Result<(), PlanError> {
         self.state_gen = self.state_gen.wrapping_add(1);
+        self.scissor_gen = self.scissor_gen.wrapping_add(1);
+        self.viewport = None;
+        self.scissor = None;
         if self.pass.is_some() {
             return Err(PlanError::Malformed("nested render pass"));
         }
@@ -1331,7 +1366,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let needs = render::preload_needs(&pass)?;
         let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
-        let mut regs = self.fragment_regs(&pass, frames)?;
+        let dirty_bbox = draw.as_ref().and_then(|d| d.dirty_bbox);
+        let mut regs = self.fragment_regs(&pass, frames, dirty_bbox)?;
         if let Some(d) = draw.as_ref() {
             regs.tiler = d.tiler;
         }
@@ -1376,10 +1412,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     /// Encodes the framebuffer and gives every fragment job the batch's sample-position LUT.
-    fn fragment_regs(&mut self, pass: &PassIn, frames: render::FrameShaders) -> Result<render::FragmentRegs, PlanError> {
+    fn fragment_regs(&mut self, pass: &PassIn, frames: render::FrameShaders, dirty_bbox: Option<[u32; 4]>) -> Result<render::FragmentRegs, PlanError> {
         let has_zs = pass.depth.is_some() || pass.stencil.is_some();
         let va = self.up.alloc(render::fbd_bytes(has_zs, pass.color.len() as u32), 64)?;
-        let mut enc = render::encode_pass_with(pass, va, render::TileBudget::X9, frames)?;
+        let mut enc = render::encode_pass_with_bbox(pass, va, render::TileBudget::X9, frames, dirty_bbox)?;
         self.up.write(va, &enc.fbd)?;
         let lut = match self.sample_positions {
             Some(va) => va,
@@ -1409,7 +1445,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             depth: None,
             stencil: None,
         };
-        let regs = self.fragment_regs(&out, frames)?;
+        let regs = self.fragment_regs(&out, frames, None)?;
         if self.frag.is_none() {
             let mut cs = Cs::new();
             render::start_fragment(&mut cs)?;
