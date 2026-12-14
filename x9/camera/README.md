@@ -1,5 +1,17 @@
 # X9 原生相机桥
 
+## RAW10 v2 首帧连续性（主机离线）
+
+内核 cam_read 的 120 字节预读不消耗帧。Fig 和 cameractl 共用
+x9_camera_valid_packet：第一次完整读取可返回同一不可变帧头，也可跳到更高序号，
+但新帧的 SOF 与 DONE 必须分别前进。同一会话中继续逐帧核对序号与两个时间值。
+切换物理镜头时更新预读基线，序号可重新起算，上一镜头的时间下界保留。
+这是一致性检查，不表明真机曾出现倒序，也不证明出图或宿主接入。
+
+在仓库根目录使用当前 macOS Command Line Tools，选未使用的输出名：
+`xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined x9/camera/test_frame_contract.c -o "$out" && "$out"`。
+仅用四种静态帧头测试边界，不打开设备，不读写图像。
+
 ## 24A446 离线适配（2026-12-14）
 
 r67 中 0.509 s 双传感器 ID 9186/0615、platform=4、flags=1；
