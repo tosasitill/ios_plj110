@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Summarize each X9 boot interval in USB logs, including truncated captures.
 
+USB events report transport only, never Trust, pairing or TLS.
 Counts are observations. An absent line does not prove a successful operation.
 No device access, symbol dumps, raw paths from the device, or image data.
 """
@@ -12,6 +13,18 @@ import re
 
 IDENTITY = re.compile(r'X9 IDENTITY: product=(\S+) board=(\S+)')
 TIME = re.compile(r'^\[\s*([0-9]+\.[0-9]+)\]')
+# The shim can leave its final lk50 timestamp glued to the kernel banner.
+SHIM_PREFIX = re.compile(r'^lk50:\d+:[0-9a-fA-F]{1,16}:?(?=\[)')
+LOCKDOWN_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ lockdownd$')
+USB_EVENTS = {
+    'X9 USB LOG polling active;': 'usb_ep0_log_worker',
+    'X9 USB MUX: lockdownd listener reached before USB attach (': 'usb_local_listener_ready',
+    'X9 USB MUX: lockdownd listener wait expired;': 'usb_local_listener_timeout',
+    'X9 USB MUX: usbmux profile armed (': 'usb_mux_armed',
+    'X9 USB MUX: Apple usbmux profile configured (': 'usb_mux_configured',
+    'X9 USB MUX: first host mux traffic (': 'usb_mux_host_traffic',
+    'X9 USB MUX: first loopback service connection (port 62078)': 'usb_mux_lockdown_socket',
+}
 CRASH = re.compile(r'CRASH ([\w.-]+)\[\d+\] sig (\d+)')
 METAL = re.compile(r'X9 RENDER EXTERNAL: active plugin=X9GeneralMetal(\d+)')
 ICON = re.compile(r'DBG pass#(\d+) readback status=4 err=- via=iosurface-rgba16f ok=1 .*?nonzero=(\d+)/(\d+) opaque=(\d+)')
@@ -39,7 +52,11 @@ def interval():
 def read_log(lines):
     current = interval()
     for number, line in enumerate(lines, 1):
-        if 'Darwin Kernel Version ' in line and TIME.match(line):
+        banner = 'Darwin Kernel Version ' in line
+        if banner:
+            line = SHIM_PREFIX.sub('', line)
+        stamp = TIME.match(line)
+        if banner and stamp:
             if current['kernel_line'] or current['identity'] or current['events'] or current['crashes']:
                 yield current
                 current = interval()
@@ -49,11 +66,22 @@ def read_log(lines):
                 yield current
                 current = interval()
             current['identity'] = dict(product=match[1], board=match[2], line=number)
-        if match := TIME.match(line):
-            current['last_time_s'] = float(match[1])
+        if stamp:
+            current['last_time_s'] = float(stamp[1])
 
         def event(kind, **fields):
             current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
+
+        # A local listener probe is not a connection from the Mac. Neither
+        # observation attests to an authenticated session. Keep only event tags.
+        if stamp and ('X9 USB ' in line or 'X9 exec: ' in line):
+            message = line[stamp.end():].strip()
+            if LOCKDOWN_EXEC.fullmatch(message):
+                event('lockdownd_exec')
+            for prefix, kind in USB_EVENTS.items():
+                if message.startswith(prefix):
+                    event(kind)
+                    break
 
         if match := METAL.search(line):
             current['plugin'] = int(match[1])
