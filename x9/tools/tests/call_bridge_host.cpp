@@ -937,6 +937,27 @@ static void dial_join_order(){
  assert(x9cw_dial_join_response(&j,&s,q,n,r,18)==18&&r[0]==2&&r[14]==0x10&&r[17]==7);
  assert(x9cw_u16(r+1)==x9cw_u16(q+1)&&x9cw_u16(r+3)==0x20&&x9cw_u16(r+5)==11);
 }
+/* A matching transaction plus an event on the other SIM is not a join,
+ * even when the call id and the next epoch look plausible. */
+static void ios_foreign_sim(){
+ empty_baseline();dial_owner_fixture();
+ uint8_t q[64],p[24],event[512];unsigned n=dial_qmi(q);
+ assert(x9c_request(CBQ_PORT_BASE,X9BB_PORT_BASE+9,q,n)&&x9c_dial_job.used);
+ const unsigned t=(unsigned)x9c_dial_job.token;x9mi_tick();
+ assert(last_frame[8]==2);
+ x9cw_header(p,24,0x902,2,t);x9cw_scalar(p+16,0,0,4);x9mi_rx(p,24);
+ progress_frame(event,130,7,0,1);x9mi_rx(event,sizeof(event));x9c_poll();
+ assert(x9c_outbound.seen&&x9c_outbound.sim==0);
+ assert(qmi_replies==1&&qmi_error==X9Q_INTERNAL&&qmi_response_len==14);
+ x9c_poll();assert(qmi_replies==1&&x9c_dial_job.held);
+}
+static void ios_foreign_end(){
+ empty_baseline();dial_owner_fixture();
+ uint8_t event[512];progress_frame(event,130,7,0,1);x9mi_rx(event,sizeof(event));
+ uint8_t q[]={0,78,0,0x21,0,4,0,1,1,0,7};
+ const auto before=x9_mi_next;
+ assert(x9c_end_begin(0,q,sizeof(q))==X9Q_NOT_READY&&!x9c_end_job.used&&x9_mi_next==before);
+}
 static void ios_join(){
  empty_baseline();uint8_t q[64],p[24];unsigned n=dial_qmi(q);x9q_clients[0].sim_slot=1;
  dial_owner_fixture();
@@ -1037,6 +1058,7 @@ static void end_target_codec(){
  e.event=132;e.mode=20;assert(x9cw_outbound_apply(&s,&e)==1);
  assert(!x9cw_end_target(&s,&c,&a));s.count_known=1;s.native_count=1;
  assert(x9cw_end_target(&s,&c,&a)&&a.native_id==7&&a.sim==1&&a.epoch==1);
+ s.sim=0;assert(!x9cw_end_target(&s,&c,&b));s.sim=1; // snapshot belongs only to SIM2
  b=a;b.revision++;assert(!x9cw_end_matches(&a,&b));
  c.calls[0].flags|=1;assert(!x9cw_end_target(&s,&c,&b));c.calls[0].flags&=~1u;
  c.calls[0].number_type=2;assert(x9cw_end_target(&s,&c,&b)); // NUMBER is not a multiparty flag
@@ -1738,7 +1760,7 @@ int main(int argc,char **argv){
   {"dial_golden",dial_golden},{"dial_invalid",dial_invalid},{"dial_whitelist",dial_whitelist},
   {"dial_roundtrip",dial_roundtrip},{"dial_tx_failure",dial_tx_failure},{"dial_cnf_invalid",dial_cnf_invalid},
   {"progress_framing",progress_framing},{"outbound_states",outbound_states},{"finish_reason_diagnostic",finish_reason_diagnostic},{"current_arrays",current_arrays},{"sip_diagnostic_isolation",sip_diagnostic_isolation},{"dial_ims_snapshot",dial_ims_snapshot},
-  {"status_fence",status_fence},{"dial_join_order",dial_join_order},{"ios_join",ios_join},
+  {"status_fence",status_fence},{"dial_join_order",dial_join_order},{"ios_foreign_sim",ios_foreign_sim},{"ios_foreign_end",ios_foreign_end},{"ios_join",ios_join},
   {"ios_timeout",ios_timeout},{"ios_deleted",ios_deleted},{"dial_presend_fence",dial_presend_fence},{"dial_presend_release",dial_presend_release},
   {"dial_guard_admission_release",dial_guard_admission_release},{"dial_guard_admission_timeout",dial_guard_admission_timeout},
   {"dial_guard_writer_release",dial_guard_writer_release},{"dial_guard_writer_timeout",dial_guard_writer_timeout},

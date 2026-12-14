@@ -26,7 +26,7 @@ CASES = (
     'progress_framing', 'outbound_states', 'finish_reason_diagnostic', 'sip_diagnostic_isolation',
     'dial_ims_snapshot', 'end_reason_provenance', 'outbound_end_reason', 'incoming_end_reason',
     'current_arrays', 'status_fence',
-    'dial_join_order', 'ios_join', 'ios_timeout', 'ios_deleted', 'dial_presend_fence', 'dial_presend_release',
+    'dial_join_order', 'ios_foreign_sim', 'ios_foreign_end', 'ios_join', 'ios_timeout', 'ios_deleted', 'dial_presend_fence', 'dial_presend_release',
     'dial_guard_admission_release', 'dial_guard_admission_timeout',
     'dial_guard_writer_release', 'dial_guard_writer_timeout',
     'dial_guard_selected_release', 'dial_guard_selected_timeout',

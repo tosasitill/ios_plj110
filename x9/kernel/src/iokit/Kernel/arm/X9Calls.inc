@@ -662,6 +662,7 @@ static uint16_t x9c_end_begin(unsigned slot,const uint8_t *req,unsigned len){
  if(outbound&&outbound_id==id){native_id=outbound_id;direction=0;epoch=state.epoch;}
  else if(inbound&&inbound_id==id){native_id=inbound_id;direction=1;epoch=in.epoch;}
  else return X9Q_NOT_READY;
+ if((direction?in.sim:state.sim)!=c.sim)return X9Q_NOT_READY;
  if(op==0x31){
   /* The implicit target must have been delivered to this binding in
    * CallList or joined to its own confirmed dial. */
@@ -1168,7 +1169,7 @@ static void x9c_dial_poll(uint8_t *frame){
  struct x9c_dial_job &j=x9c_dial_job;if(!j.used)return;
  if(j.answered&&j.cnf&&!j.token&&!j.join.failed&&x9c_observed&&!x9c_outbound.blocked&&
     j.join.epoch_floor!=UINT64_MAX&&x9c_outbound.epoch==j.join.epoch_floor+1&&
-    x9c_outbound.ended&&x9c_outbound.count_known&&!x9c_outbound.native_count){
+    x9c_outbound.sim==j.sim&&x9c_outbound.ended&&x9c_outbound.count_known&&!x9c_outbound.native_count){
   bzero(&j,sizeof(j));return; /* real END + owned empty, not dial/hangup CNF */
  }
  if(!x9c_live(j)){x9c_response_release(j.reply);j.answered=true;bzero(j.req,sizeof(j.req));}

@@ -1,7 +1,7 @@
 /* PLJ110 outbound state provider. Full MD frames only, never logger prefixes.
  * RIL 37ca80 -> 268db0: 109 is ECPI, NOT RIL_CallState. Apple 1939f8c
  * names the corresponding CallEventStatus values. No approval/audio policy.
- * State is scoped to the observed low-bit SIM2 IND route, not CMD masks.
+ * MO state uses per-SIM IND masks. MT and current-call control remain SIM2 only.
  * Kept freestanding so the transport and iOS owner share one implementation. */
 #ifndef X9_CALL_STATE_H
 #define X9_CALL_STATE_H
@@ -383,7 +383,9 @@ static inline int x9cw_end_target(const struct x9cw_outbound_state *s,
                                   const struct x9cw_current *c,
                                   struct x9cw_end_target *out){
  unsigned id;
- if(!out||!s||!c||!x9cw_outbound_id(s,&id)||!s->epoch||
+ /* x9mc_current admits only the SIM2 query. Never relabel a SIM1
+  * progress epoch as SIM2 just because the two local call IDs coincide. */
+ if(!out||!s||!c||s->sim!=1||!x9cw_outbound_id(s,&id)||!s->epoch||
     !s->count_known||s->native_count!=1||c->result||c->count!=1||
     (s->mode!=20&&s->mode!=0))return 0;
  const struct x9cw_current_call *r=&c->calls[0];
@@ -429,16 +431,16 @@ static inline int x9cw_end_matches(const struct x9cw_end_target *a,
         a->native_id==b->native_id&&a->sim==b->sim&&a->direction==b->direction;
 }
 /* Join a single explicitly admitted DIAL with BOTH its owned0902 and the
- * next observed MO epoch. Capture's0902 has no ID. Caller retains its real
+ * next observed MO epoch on the original SIM. Capture's0902 has no ID. Caller retains its real
  * transport token independently through timeout/client loss/late CNF.
  * No fallback to ID1, no casting an out-of-range native ID, no retry. */
-struct x9cw_dial_join {uint64_t epoch_floor,token;unsigned started,confirmed,failed;uint32_t cnf_result;};
+struct x9cw_dial_join {uint64_t epoch_floor,token;unsigned started,confirmed,failed,sim;uint32_t cnf_result;};
 static inline int x9cw_dial_join_begin(struct x9cw_dial_join *j,
                                       const struct x9cw_outbound_state *s,
                                       const struct x9cw_dial_profile *profile){
  if(!j||!s||j->started||!x9cw_dial_profile_valid(profile)||s->blocked||
     !s->count_known||s->native_count||(s->seen&&!s->ended)||s->epoch==UINT64_MAX)return 0;
- j->epoch_floor=s->epoch;j->token=0;j->started=1;j->confirmed=j->failed=0;j->cnf_result=0;return 1;
+ j->epoch_floor=s->epoch;j->sim=profile->sim;j->token=0;j->started=1;j->confirmed=j->failed=0;j->cnf_result=0;return 1;
 }
 /* Existing MD owner allocates token=txid in1..65534; bind only its accepted
  * token, not a transaction supplied by iOS or parsed from an indication. */
@@ -457,7 +459,7 @@ static inline int x9cw_dial_join_id(const struct x9cw_dial_join *j,
                                    const struct x9cw_outbound_state *s,unsigned *id){
  if(!j||!s||!id||!j->started||j->failed||s->blocked)return -1;
  if(!j->confirmed||s->epoch==j->epoch_floor)return 0;
- if(s->epoch!=j->epoch_floor+1||!x9cw_outbound_id(s,id))return -1;
+ if(s->sim!=j->sim||s->epoch!=j->epoch_floor+1||!x9cw_outbound_id(s,id))return -1;
  return 1;
 }
 /* Apple handleNormalVoiceDialResp1f1ac2a34 reads CallIdentifier tag10/u8.
