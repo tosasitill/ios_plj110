@@ -3,6 +3,8 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- [HEVC / HEIF 首次接入](x9/hevc/SYSTEM_DECODE.md)（a439650a → 7f94c20d）：只供自有应用调用系统框架，非 20H392 专用硬解、系统相册或全局注册。r85–87 USB 日志未找到 HEVC/HEIF/VDEC 出帧证据。未操作设备、安装、CI 或推送。下一步是获准测试应用在目标系统同素材核查首帧、硬件状态、连续帧、颜色和实际显示。
+- d=x9/out/codec27-v1，按上述文档 CLT21 命令构建 sysdecode（58584 B），`python3 -I x9/hevc/test_system_decode.py "$d/sysdecode" "$d/test"` 及构建均 exit 0。Mac 1920×1080 合成图样，Main/Main10 默认、禁硬件均 60/60。默认 hardware=yes，首帧 116.433/105.009 ms，后 59 帧平均 0.702/0.836 ms；禁硬件会话属性查询 -12900 unknown，平均 1.445/1.870 ms。HEIC 主图 1920×1080，抽样 63–250，192.284 ms，PNG 按预期拒绝。仅一次主机测量，不外推真机。`unset SDKROOT; export DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer"; python3 -I x9/hevc/build.py --developer-dir "$DEVELOPER_DIR" --system-client --out "$d/ios-final"` exit 0，iOS arm64 静态库 8896 B，客户端 74920 B。
 - ECM 识别（906786c3 → e04e0fdb）：通用 MTU3 ready 行在 mux 下也打印，故只报 ue0 attach、静态 IPv4 错误码与 link up/down，不推断地址可用、通信或配对。下项测试首轮 exit 1（漏识别 USB 后冒号），修正后同命令 7/7、三份日志回放及差异检查 exit 0，均未见 ECM，仍为纯离线。
 - USB 离线报告（3a42ab6d → a715b93d）：分开记录 EP0 日志、lockdownd 启动、本机监听、mux 配置、主机流量和 62078 回环连接；均不证明 Trust/TLS。识别 lk50 前缀粘连的内核分界。未改启动配置、设备、身份、认证或私有记录，无构建、CI、推送。
 - `python3 -B -m unittest discover -s x9/tools -p test_ios27_boot_report.py` 4/4、`python3 -IB x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r{85,86,87}-usb.txt`、`git diff --cached --check` 均 exit 0。三次均见 EP0 日志 worker 与 lockdownd 启动，未见 mux 配置。iOS 27 的 Mac 配对未验收。
