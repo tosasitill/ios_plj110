@@ -2,7 +2,12 @@
 
 ### 24A446 performance and diagnostics
 
-2078 leaves the diagnostic test queue, MSL test draws, shader success logs,
+2079 enables fixed-index primitive restart on indexed triangle strips and
+line strips. The r76 faulting submission contained 23 UInt16 triangle strip
+draws with bit 19 off. The index contents were not captured, so that trace
+alone cannot establish the cause of the MMU fault.
+
+Since 2078 the driver leaves the diagnostic test queue, MSL test draws, shader success logs,
 private-target blits, tiler readbacks and pre-draw instrumentation off by
 default. Add the exact boot token `x9_gpu_diag=1` to enable diagnostics at boot.
 The explicit submission dump API, error reporting, fault snapshots and

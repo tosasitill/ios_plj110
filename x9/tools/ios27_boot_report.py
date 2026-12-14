@@ -19,6 +19,9 @@ AKS = re.compile(r'SWEET AKS: .*? sel (\d+) .*? -> (0x[0-9a-fA-F]+)')
 CAMERA = re.compile(r'X9 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
 SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
 REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
+FIRMWARE_OPEN = re.compile(r'X9 CC OPEN: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24/[^ ]+ flags=\w+ errno=(\d+)')
+HANDSHAKE = re.compile(r'COACHZ baseband: handshake \d+ s: protocol queries (\d+) accepted (\d+).*? resets (\d+)')
+FAULT = re.compile(r'X9 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
 PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
 ROUTE = re.compile(r'X9 CELL ROUTE: mux (\d+) bound (\d+) .*? TX \d+/(\d+)B RX \d+/(\d+)B')
 HEAP = re.compile(r'X9 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
@@ -28,6 +31,7 @@ CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+
 def interval():
     return dict(kernel_line=None, identity=None, plugin=None, events=[], crashes=collections.Counter(),
                 aks_results=collections.Counter(), bridge_errno={}, shader_failures=collections.Counter(), icon_samples=[],
+                mav24_open_errno=collections.Counter(), last_handshake=None,
                 texture_failures=collections.Counter(), last_routes={}, stitched_refusals=0,
                 display=collections.Counter(), last_time_s=None)
 
@@ -80,6 +84,13 @@ def read_log(lines):
         elif 'caller=iconservicesagent' in line and (match := ICON.search(line)):
             current['icon_samples'].append(dict(line=number, **dict(zip(
                 ('pass', 'nonzero', 'sampled', 'opaque'), map(int, match.groups())))))
+        elif match := FAULT.search(line):
+            event('gpu_fault', group=int(match[1]), slot=int(match[2]), submission=int(match[3]),
+                  phase=match[4], status=match[5])
+        elif match := HANDSHAKE.search(line):
+            current['last_handshake'] = dict(line=number, queries=int(match[1]), accepted=int(match[2]), resets=int(match[3]))
+        elif match := FIRMWARE_OPEN.search(line):
+            current['mav24_open_errno'][match[1]] += 1
         elif match := PREBOOT.search(line):
             event('mav24_stat', errno=int(match[1]))
         elif match := ROUTE.search(line):

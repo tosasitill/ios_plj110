@@ -1,8 +1,14 @@
 # ios-sweet / X9 当前交接（2026-12-14）
 
-OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。最近实测 r75 + 2078，已回唯一 bootloader fastboot b，boot_b 仍为 r75。用户确认图标仅一两个恢复，蜂窝数据仍不通。
+OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r76 用户反馈图标和蜂窝都不行。r77 主机已构建。
 
 ## 1. 当前状态
+- 本地 .worktrees/r76，DEVELOPER_DIR 同下，无 CI。690daa3e 加 0059，70d97a92 日志工具。UniXNU macOS 27.3 的 memorystatus 全局策略不适用，仅调 NativeMetal iconservicesagent 后台正限额。Mav24 复用 X9 Mav17 的 chosen 个性化路径规则。python3 -I x9/build/prepare-local.py --check --ios27、bash x9/out/metal27-r76/build.sh、bash ../../x9/out/r67/boot.sh r76、python3 -u x9/out/metal27-r76/cycle.py 均 exit 0。sweet-5fc21ae56f4c kernel 129630208 B boot 18694144 B。2078 未改，唯一 fastboot no/b/64 MiB、logger、boot_b、reboot、helper 和独立核验通过。日志 1610383 B。
+- r76 8.232s 限额 15→32 MiB。Mav24 written 19 same 38，23 次成功打开，304 查询 32 接受 15 resets，PBL 读取 4/3/0 后关闭，Sahara requests=0，四路未绑定。56.834s PID166 sub25 AS1 011002c3 未映射，随后 backboardd SIG6，未达到 r75 的 98s 观察窗。python3 -I x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r{75,76}-usb.txt >x9/out/metal27-r76/compare.json exit 0。
+- f268abdd，r77 + 2079。NativeV2/rust 中 cargo test -q -p x9nm-plan indexed_strip_restart_bit 先 exit 101，修复后 cargo test -q -p x9nm-plan -p x9nm-ffi exit 0 共 238。SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2079 --plugin-arch arm64e --name nmv2-plugins-r2079-arm64e-r1 缺本地编译库 exit 1，恢复 r75 同源编译库后改 r2 exit 0。python3 -I x9/build/scripts/package-plugins.py --base-package x9/out/nmv2-plugins-r2079-arm64e-r2/plugin-package --extra-root ../../x9/out/sil-root --out x9/out/plugins-sil-2079、bash x9/out/metal27-r77/build.sh、bash ../../x9/out/r67/boot.sh r77 均 exit 0，8 文件 17707008 B，sweet-17c42656f3c1 kernel 129630208 B boot 18694144 B。
+- d=x9/out/metal27-r77，python3 -u $d/device.py restore 指定 Android boot_b 和 reboot 成功，adb state exit 1 停止。用户 ok 后 python3 -u $d/device.py android 和 python3 -u ../../x9/out/metal27-r62a/device.py preflight 均 exit 0 PLJ110 _b completed=1。python3 -u $d/abm.py 本地 Data 卷名错误 exit 1，python3 -u $d/abm2.py 按 Rave24A446.D93OS 的 /private/var 只读列 AppleBasebandManager exit 0，仅 coredump.scratch 目录。
+
+### r75 历史
 - 485cfa90，主目录 python3 -u x9/out/r67/device.py android、python3 -u x9/out/r75-device/cycle.py、python3 -I .worktrees/test75/x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r75-usb.txt >x9/out/r75-device/report.json 均 exit 0。Android PLJ110 _b completed=1，私有范围和 APFS 预检通过，2078 配套 mailbox 17707008 B 分段回读，logger、唯一 fastboot no/b/64 MiB、仅刷 boot_b 18694144 B、reboot。日志 .local/x9/logs/ios27-r75-usb.txt 1648281 B。图标服务 SIG9 触发提前结束采集，helper 成功且独立核验 fastboot no/b/64 MiB。无 CI。
 - 单段至 101.339s，D93AP，2.469s SIL 清单 union 后验证成功，2078 active。无 Camera 名称异常、SpringBoard 崩溃或自动重启。49 窗口 6633 copies，均值约 1903 us，非应用 FPS。相机/灯桥 errno 30，仍无 SEP。
 - 下一步对照图标首次缺失和后台退役。iconservicesagent 32 次堆分配失败，首次 24.122s 请求 102400 B，最大连续 98304 B。98.653s PID166 超 15 MiB 高水位 SIG9，关闭 footprint 21529896 B，native_bytes 单独统计。100.639s PID425 重建。不能据此断定早期空白根因。另有 gpsd、SiriAUSP、KonaSynthesizer SIG6。
