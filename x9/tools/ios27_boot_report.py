@@ -3,6 +3,8 @@
 
 USB events report transport only, never Trust, pairing or TLS.
 Cellular counters are snapshots; WDS Start lines are not active calls.
+Release lines may be sampled. Board resets are requests, not proof of a
+physical reset; a camera reservation or worker start is not a preview.
 Counts are observations. An absent line does not prove a successful operation.
 No device access, symbol dumps, raw paths from the device, or image data.
 
@@ -53,11 +55,61 @@ CELL_PBL = re.compile(r'COACHZ baseband: pbl: user clients \d+ methods 0x[0-9a-f
 CELL_RX = re.compile(r'X9 CELL RX: totals accepted (\d{1,20}) descriptor-drop \d+ route (\d{1,20}) no-receiver\b')
 WDS_START = re.compile(r'X9 WDS: Start msg 0x0020 SIM[12] mux \d+ family \d+ APN length \d+ '
                        r'native-ready [01] session-ready [01]\b')
+CELL_SAHARA = re.compile(r'COACHZ baseband: sahara (finished|failed), image [0-9]{1,10} of [0-9]{1,10} ')
+CELL_BOARD = re.compile(r'COACHZ baseband: board #[0-9]{1,10} selector (0|6|27) scalar-in [01] '
+                        r'scalar-out 0/0 struct-in 0 struct-out 0 -> 0x0 state-input [01] value ([0-9]{1,10}) '
+                        r'manager [0-9]{1,10} baseband [0-9]{1,10} power [01] resets ([0-9]{1,10})$')
+CELL_RELEASE = re.compile(r'X9 BB: DEL_CLIENT port 0x[0-9a-fA-F]{1,8}(?: total ([0-9]{1,20}))?$')
+CELL_TOTAL = re.compile(r'X9 BB: [0-9]{1,10} s: client releases ([0-9]{1,20})$')
+MEDIA_PREFIX = 'X9 CAMERA BRIDGE: X9 CAMERA MEDIA: '
+MEDIA_STAGE = {
+    'create_ok': re.compile(r'entry27: ISPCaptureDeviceCreate status=0\b'),
+    'reserved': re.compile(r'stream reserved: camera=([1-3]) \(no hardware until graph Start\)'),
+    'released_idle': re.compile(r'stream reservation released: camera=([1-3]) \(never started, no hardware\)'),
+    'graph_requested': re.compile(r'stream begin requested: graph=1\b'),
+    'worker_began': re.compile(r'stream: physical frames begin \(format -?[0-9]{1,10}, graph=[01]\)'),
+    'kernel_header': re.compile(r'frames of [0-9]{1,10}x[0-9]{1,10} from the kernel '),
+}
 FAULT = re.compile(r'X9 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
 PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
 ROUTE = re.compile(r'X9 CELL ROUTE: mux (\d+) bound (\d+) .*? TX \d+/(\d+)B RX \d+/(\d+)B')
 HEAP = re.compile(r'X9 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
 CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
+
+
+def record_recovery(cell, message, point):
+    # Only the first 64 board calls are logged; never infer a count of
+    # resets from these markers or from the number of Sahara cycles.
+    if match := CELL_SAHARA.match(message):
+        key = 'sahara_' + match[1]
+    elif match := CELL_BOARD.fullmatch(message):
+        if match[1] == '27' and match[2] != '5':
+            return
+        key = 'state_5' if match[1] == '27' else 'board_reset'
+    elif message == 'X9 QMI AT: DMS 0x002e set operating mode 4':
+        key = 'dms_mode_4'
+    elif match := CELL_RELEASE.fullmatch(message):
+        key = 'del_client'
+        if match[1]:
+            cell.setdefault('recovery', {})['last_release_total'] = dict(point, value=int(match[1]))
+    elif match := CELL_TOTAL.fullmatch(message):
+        cell.setdefault('recovery', {})['last_release_total'] = dict(point, value=int(match[1]))
+        return
+    else:
+        return
+    entry = cell.setdefault('recovery', {}).setdefault(key, dict(first=point, lines=0))
+    entry['lines'] += 1
+
+
+def record_camera(current, message, point):
+    for kind, pattern in MEDIA_STAGE.items():
+        if match := pattern.match(message):
+            # A reservation, a graph request, a worker and a kernel header
+            # are separate observations. Do not copy addresses or payloads.
+            key = f'{kind}_{match[1]}' if match.lastindex else kind
+            entry = current.setdefault('camera_capture', {}).setdefault(key, dict(first=point, lines=0))
+            entry['lines'] += 1
+            break
 
 
 def interval():
@@ -78,7 +130,8 @@ def read_log(lines):
         stamp = TIME.match(line)
         if banner and stamp:
             if (current['kernel_line'] or current['identity'] or current['events'] or current['crashes']
-                    or current['last_handshake'] or current['last_routes'] or any(current['cellular'].values())):
+                    or current['last_handshake'] or current['last_routes'] or current.get('camera_capture')
+                    or any(current['cellular'].values())):
                 yield current
                 current = interval()
             current['kernel_line'] = number
@@ -92,6 +145,15 @@ def read_log(lines):
 
         def event(kind, **fields):
             current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
+
+        if stamp and ('COACHZ baseband:' in line or 'X9 QMI AT:' in line or 'X9 BB:' in line
+                      or MEDIA_PREFIX in line):
+            message = line[stamp.end():].strip()
+            point = dict(line=number, time_s=current['last_time_s'])
+            if message.startswith(MEDIA_PREFIX):
+                record_camera(current, message[len(MEDIA_PREFIX):], point)
+            else:
+                record_recovery(current['cellular'], message, point)
 
         # Keep only numeric counters from the kernel's own stage lines.
         # Unlike cumulative port/packet snapshots, Starts are observed logs.
@@ -161,7 +223,8 @@ def read_log(lines):
             event('gpu_fault', group=int(match[1]), slot=int(match[2]), submission=int(match[3]),
                   phase=match[4], status=match[5])
         elif match := HANDSHAKE.search(line):
-            current['last_handshake'] = dict(line=number, queries=int(match[1]), accepted=int(match[2]), resets=int(match[3]))
+            current['last_handshake'] = dict(line=number, time_s=current['last_time_s'] if stamp else None,
+                                             queries=int(match[1]), accepted=int(match[2]), resets=int(match[3]))
         elif match := FIRMWARE_OPEN.search(line):
             current['mav24_open_errno'][match[1]] += 1
         elif match := PREBOOT.search(line):

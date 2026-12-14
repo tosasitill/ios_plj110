@@ -130,5 +130,67 @@ class CellularReportTest(unittest.TestCase):
         self.assertEqual(record['cellular']['wds_start_lines'], 0)
 
 
+
+class RecoveryCaptureTest(unittest.TestCase):
+    BOARD = ('COACHZ baseband: board #23 selector {} scalar-in 1 scalar-out 0/0 struct-in 0 '
+             'struct-out 0 -> 0x0 state-input 1 value {} manager 1 baseband 5 power 1 resets {}')
+    MEDIA = 'X9 CAMERA BRIDGE: X9 CAMERA MEDIA: '
+
+    def test_first_observed_order_and_release_sampling(self):
+        record, = read_log([
+            '[ 16.655] COACHZ baseband: sahara finished, image 1 of 1 (id 0x15)',
+            '[ 24.503] ' + self.BOARD.format(27, 5, 0),
+            '[ 24.506] X9 QMI AT: DMS 0x002e set operating mode 4',
+            '[ 25.817] ' + self.BOARD.format(0, 0, 1),
+            '[ 25.858] COACHZ baseband: sahara finished, image 1 of 1 (id 0x15)',
+            '[ 25.875] X9 BB: DEL_CLIENT port 0x412c',
+            '[ 25.910] X9 BB: DEL_CLIENT port 0x412c total 32',
+            '[ 29.120] X9 BB: DEL_CLIENT port 0x412d total 64',
+            '[ 30.100] X9 BB: 20 s: client releases 123',
+            '[ 55.322] COACHZ baseband: handshake 40 s: protocol queries 13319 accepted 1402; power 1 resets 174',
+        ])
+        counts = record['cellular']['recovery']
+        self.assertEqual(counts['sahara_finished'], dict(first=dict(line=1, time_s=16.655), lines=2))
+        self.assertEqual([counts[k]['first']['time_s'] for k in ('state_5', 'dms_mode_4', 'board_reset')],
+                         [24.503, 24.506, 25.817])
+        self.assertEqual(counts['del_client']['lines'], 3)
+        self.assertEqual(counts['last_release_total'], dict(line=9, time_s=30.1, value=123))
+        self.assertNotIn('0x412c', json.dumps(record))
+        self.assertEqual(record['last_handshake']['resets'], 174)
+        self.assertEqual(record['last_handshake']['time_s'], 55.322)
+
+    def test_creation_and_release_do_not_imply_graph_or_frame(self):
+        first, second = read_log([
+            '[ 5.486] ' + self.MEDIA + 'entry27: ISPCaptureDeviceCreate status=0 out=private-sentinel',
+            '[ 5.546] ' + self.MEDIA + 'stream reserved: camera=1 (no hardware until graph Start)',
+            '[ 5.657] ' + self.MEDIA + 'stream reserved: camera=2 (no hardware until graph Start)',
+            '[ 7.664] ' + self.MEDIA + 'stream reservation released: camera=1 (never started, no hardware)',
+            '[ 7.664] ' + self.MEDIA + 'stream reservation released: camera=2 (never started, no hardware)',
+            '[ 0.000] Darwin Kernel Version 25.5.0:',
+            '[ 3.123] ' + self.MEDIA + 'stream begin requested: graph=1 self=private-sentinel',
+            '[ 3.125] ' + self.MEDIA + 'stream: physical frames begin (format 3, graph=1)',
+            '[ 3.199] ' + self.MEDIA + 'frames of 100x100 from the kernel (the private-sentinel)',
+        ])
+        self.assertEqual(set(first['camera_capture']),
+                         {'create_ok', 'reserved_1', 'reserved_2', 'released_idle_1', 'released_idle_2'})
+        self.assertEqual(set(second['camera_capture']), {'graph_requested', 'worker_began', 'kernel_header'})
+        self.assertNotIn('private-sentinel', json.dumps([first, second]))
+
+    def test_no_quoted_failed_or_truncated_recovery(self):
+        first, second = read_log([
+            '[ 8.990] X9 BB: DEL_CLIENT port 0x412c',
+            '[ 0.000] Darwin Kernel Version 25.5.0:',
+            '[ 1.100] another process: X9 BB: DEL_CLIENT port 0x412c',
+            '[ 1.101] X9 BB: DEL_CLIENT port 0x412c total ',
+            '[ 1.102] ' + self.BOARD.format(0, 0, 0).replace('-> 0x0', '-> 0xe00002c2'),
+            '[ 1.103] ' + self.BOARD.format(27, 3, 0),
+            '[ 1.104] another process: ' + self.MEDIA + 'stream begin requested: graph=1',
+            '[ 1.105] ' + self.MEDIA + 'entry27: ISPCaptureDeviceCreate status=-1',
+        ])
+        self.assertNotIn('last_release_total', first['cellular']['recovery'])
+        self.assertNotIn('recovery', second['cellular'])
+        self.assertNotIn('camera_capture', second)
+
+
 if __name__ == '__main__':
     unittest.main()
