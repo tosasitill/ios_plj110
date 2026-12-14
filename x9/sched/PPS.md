@@ -130,3 +130,16 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   过期、丢失、冲突、角色外事件或交接失败停机。quiesce 须同步撤销所有
   采集和排队工作后才能报告静止并释放端口。测试同 test_mt6379_pmif.py。
 - 未接入共享 EINT 物理分发、原生安全策略和挂起恢复，不会在手机启动。
+
+### 已初始化接收器的读回核验
+
+接入、实际 PD 中断消费前及策略重新准入时，通过同一受保护 SWINF 回读
+TCPC_CTRL、ROLE_CTRL、CC_STATUS、FAULT、MTST1、MESSAGE_HEADER_INFO、
+RECEIVE_DETECT 和告警掩码。只接受单路有效、极性一致、未切换且非 BIST 的
+受电端；要求 VBUSVALID、无 VBUS80/接口过温、SOP + Hard Reset 接收及
+厂商要求的保护告警。异常不改配置、不抢清告警，需原生所有者撤销并按新一轮
+接入重新核验。来源：mt6379_get_cc、mt6379_init_alert_mask、pd_core.h、
+tcpci_core.h、std_tcpci_v10.h。后者的宏对 GoodCRC 使用 PD_REV20（1）
+字段，与邻近注释不一致；这里只匹配厂商代码生成的头，绝不试写猜测值。
+读回不是 GoodCRC 实际收发证明，亦不能替代防抖、先配头再打开接收、
+挂起/恢复和复位时序。参见 [USB-IF TCPCI §4.4.12–13](https://usb.org/sites/default/files/USB_TCPCI_R2_V1p3_30122_CLEAN.pdf#page=78)。

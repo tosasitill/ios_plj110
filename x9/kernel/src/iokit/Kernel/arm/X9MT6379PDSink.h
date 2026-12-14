@@ -302,7 +302,8 @@ private:
         if (rx && (!read(RXCount, f.bytes, sizeof(f.bytes)) || !decode(f))) return stop(error_);
         unsigned check;
         if (!alerts(check)) return stop(error_);
-        if ((check & Owned) != (raw & Owned)) return stop(Error::Conflict);
+        if ((check & Owned) != (raw & Owned) || (snapshot && check != raw))
+            return stop(Error::Conflict);
         uint8_t consumed[] = {(uint8_t)(tx | (rx ? RX : 0)), 0};
         if (!write(Alert, consumed, 2, nullptr)) return stop(error_);
         if (tx == Discarded || tx == Failed)

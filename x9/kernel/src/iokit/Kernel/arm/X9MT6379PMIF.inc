@@ -16,7 +16,7 @@ public:
     using Policy = Sink::Policy;
     using Result = Sink::Result;
     using Error = Sink::Error;
-    enum class Access { Status, Receive, Acknowledge, Stage, Trigger, Interrupt };
+    enum class Access { Status, Receive, Acknowledge, Stage, Trigger, Interrupt, Receiver };
     // Live resource descriptor, supplied by the qualified parent, not GIC
     // numbers to program. PLJ110 live.dts: apirq -> pio -> mt6379@e -> tcpc.
     struct Route {
@@ -107,7 +107,7 @@ public:
                 return sink_.stop(sink_.error_);
             if (!status) return Result::Pending; // foreign wake; never renew from it
             unsigned raw;
-            if (!sink_.alerts(raw)) return sink_.stop(sink_.error_);
+            if (!sink_.alerts(raw) || !receiverReady()) return sink_.stop(sink_.error_);
             if (!raw || (raw & ~Sink::Owned)) return sink_.stop(Error::Unsupported);
             Sink::IRQ irq = {n.key, sink_.irqSerial_ + 1, n.observed, n.expires,
                              raw & Sink::TX ? n.transaction : 0};
@@ -159,7 +159,35 @@ private:
         }
         return false;
     }
+    // Match the already initialized, protected receiver, never program it.
+    // TCPCI v1 MSG_HDR_INFO_SET in OPPO std_tcpci_v10.h uses PD_REV20
+    // (1), even when the negotiated Request header uses PD_REV30. Do not
+    // infer initialization order, GoodCRC delivery or a contract from this.
+    bool receiverReady() {
+        uint8_t ctrl[2], cc, fault, mtst, rx[2], mask[2];
+        if (!sink_.read(0x419, ctrl, 2) || !sink_.read(0x41d, &cc, 1) ||
+            !sink_.read(0x41f, &fault, 1) || !sink_.read(0x49f, &mtst, 1) ||
+            !sink_.read(0x42e, rx, 2) || !sink_.read(0x412, mask, 2)) return false;
+        // mt6379_init_alert_mask: require safety, CC and vendor alerts too.
+        const unsigned required = Sink::Owned | Sink::Unsafe | 0x8001u;
+        if ((Sink::word(mask) & required) != required) return sink_.fail(Error::Mask);
+        if (fault || (mtst & 4)) return sink_.fail(Error::Fault); // Type-C OTP
+        if ((mtst & 0x22) != 0x20) return sink_.fail(Error::Detached); // VBUSVALID, !VBUS80
+        const bool cc1 = cc & 3, cc2 = cc & 12;
+        const bool rd = ctrl[1] & 0x40 ? (cc & 0x10) != 0 :
+            ((ctrl[1] >> (cc2 ? 2 : 0)) & 3) == 2;
+        if ((cc & 0x20) || cc1 == cc2 || !rd || (ctrl[0] & 3) != unsigned(cc2))
+            return sink_.fail(Error::Ownership); // toggling, accessory, wrong polarity or BIST
+        const unsigned header = 2u | (sink_.link_.dataRoleDFP ? 8u : 0u);
+        if (rx[0] != header || rx[1] != 0x21) return sink_.fail(Error::Reset); // SOP + HRST
+        return true;
+    }
+    static bool receiverRegister(unsigned addr, unsigned n) {
+        return (n == 1 && (addr == 0x41d || addr == 0x41f || addr == 0x49f)) ||
+               (n == 2 && (addr == 0x419 || addr == 0x42e));
+    }
     static bool readable(unsigned addr, unsigned n) {
+        if (receiverRegister(addr, n)) return true;
         return (n == 1 && (addr == 0 || addr == 0x6a || addr == 0x8a || addr == 0xdf)) ||
             (n == 2 && (addr == 0x400 || addr == 0x402 ||
             addr == 0x410 || addr == 0x412 ||
@@ -185,6 +213,7 @@ private:
         Lock guard;
         if (!guard.held || !sink_.transferCurrent(key) || !(gr(gaugePMIF, 0) & 1)) return -1;
         Access access = out && addr && addr < 0x400 ? Access::Interrupt :
+            out && receiverRegister(addr, n) ? Access::Receiver :
             out ? (addr >= 0x430 ? Access::Receive : Access::Status) :
             !r ? Access::Acknowledge : addr == 0x450 ? Access::Trigger : Access::Stage;
         bool error = false;
@@ -245,7 +274,8 @@ private:
             },
             [](void *p, Key key, Policy::Grant &g) {
                 auto &o = self(p).owner_;
-                return o.admit(o.context, key, g);
+                // Recheck on attach, protocol advancement and scheduled renewals.
+                return self(p).receiverReady() && o.admit(o.context, key, g);
             },
             [](void *p, Key key, unsigned addr, uint8_t *out, unsigned n) {
                 return self(p).transfer(key, addr, out, nullptr, n, nullptr);

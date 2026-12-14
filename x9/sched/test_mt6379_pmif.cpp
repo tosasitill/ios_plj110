@@ -20,7 +20,9 @@ struct SWINF {
         pmic[0] = 0x75;
         pmic[0x400] = 0xcf; pmic[0x401] = 0x29;
         pmic[0x402] = 0x79; pmic[0x403] = 0x63;
-        pmic[0x412] = 0xff; pmic[0x413] = 0xff;
+        pmic[0x412] = 0x7d; pmic[0x413] = 0x8e;
+        pmic[0x41a] = 0x0a; pmic[0x41d] = 1; pmic[0x49f] = 0x20;
+        pmic[0x42e] = 2; pmic[0x42f] = 0x21;
     }
 };
 static SWINF bus;
@@ -88,7 +90,9 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
         }
         bus.status = 0;
     } else {
-        assert(((reg == 0 || reg == 0x6a || reg == 0x8a || reg == 0xdf) && n == 1) || (n == 2 && (reg == 0x400 || reg == 0x402 ||
+        assert((n == 1 && (reg == 0 || reg == 0x6a || reg == 0x8a || reg == 0xdf ||
+               reg == 0x41d || reg == 0x41f || reg == 0x49f)) ||
+               (n == 2 && (reg == 0x400 || reg == 0x402 || reg == 0x419 || reg == 0x42e ||
                reg == 0x410 || reg == 0x412 || (reg >= 0x430 && reg <= 0x44e && !(reg & 1)))));
         bus.receive = bus.pmic[reg] | ((unsigned)bus.pmic[reg + 1] << 8) | 0xabcd0000u;
         bus.status = 12;
@@ -190,7 +194,7 @@ struct Fixture {
 static void handshake() {
     Fixture f;
     bus.pmic[0x6a] = 0; // MFD thread cleared this before the PD child
-    assert(f.start() == R::Pending && bus.commands == 5 && bus.retired == 5);
+    assert(f.start() == R::Pending && bus.commands == 11 && bus.retired == 11);
     assert(f.source() == R::Pending && bus.triggers == 1 && bus.clearMask == 4);
     const uint8_t expected[] = {0x20, 6, 0x82, 0x10, 0x0a, 0xf4, 1, 0x20};
     assert(!memcmp(bus.pmic + 0x450, expected, sizeof(expected)));
@@ -224,7 +228,7 @@ static void gate() {
 }
 static void denial() {
     for (Access a : {Access::Status, Access::Receive, Access::Acknowledge,
-                     Access::Stage, Access::Trigger}) {
+                     Access::Stage, Access::Trigger, Access::Interrupt, Access::Receiver}) {
         Fixture f; assert(f.start() == R::Pending);
         f.allow = false; f.deny = a;
         assert(f.source() == R::Off && !bus.triggers && f.stops == 1);
@@ -312,7 +316,48 @@ static void interrupts() {
         assert(f.parent.tick() == R::Off && !bus.writes);
     }
 }
+static void receiver() {
+    struct Change { unsigned reg; uint8_t bad; };
+    const Change changes[] = {
+        {0x412, 0x75}, {0x413, 0x0e}, {0x419, 1}, {0x419, 2}, {0x41a, 0x09},
+        {0x41a, 0x4a}, {0x41d, 0x21}, {0x41d, 0}, {0x41d, 5}, {0x41f, 1},
+        {0x49f, 0}, {0x49f, 0x22}, {0x49f, 0x24}, {0x42e, 3}, {0x42e, 4},
+        {0x42e, 10}, {0x42f, 0}, {0x42f, 1}, {0x42f, 0x23}
+    };
+    for (const auto &c : changes) {
+        for (unsigned stage = 0; stage < 3; ++stage) {
+            Fixture f;
+            if (stage) assert(f.start() == R::Pending);
+            bus.pmic[c.reg] = c.bad;
+            assert((stage == 0 ? f.start() : stage == 1 ? f.source() : f.parent.tick()) == R::Off);
+            assert(!bus.writes && !f.port.busy() && f.stops == 1 && bus.pmic[c.reg] == c.bad);
+        }
+    }
+    {
+        Fixture f;
+        bus.pmic[0x419] = 1; bus.pmic[0x41a] = 0x4a; bus.pmic[0x41d] = 0x14;
+        assert(f.start() == R::Pending && f.source() == R::Pending);
+        Key old = f.session;
+        auto pending = f.edge();
+        assert(f.parent.detach(old) == R::Off && !f.port.busy());
+        assert(f.start() == R::Off); // same attach epoch cannot restart
+        assert(f.parent.attach(2, bus.now, bus.now + 10) == R::Pending);
+        PM::Notice n;
+        assert(!f.parent.capture(&f, old, 1u << 28, 2, 6, n));
+        assert(f.parent.service(pending) == R::Off && !f.port.busy());
+    }
+    {
+        Fixture f;
+        assert(f.start() == R::Pending && f.source() == R::Pending);
+        const unsigned count = bus.writes;
+        bus.pmic[0x42f] = 0; // receiver reset while Request in flight
+        bus.pmic[0x410] = 0x40;
+        assert(f.parent.service(f.edge()) == R::Off && f.parent.error() == PM::Error::Reset);
+        assert(bus.pmic[0x410] == 0x40 && bus.writes == count && !f.port.busy());
+    }
+}
 int main() {
+    receiver();
     interrupts();
     handshake();
     gate();
