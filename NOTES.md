@@ -3,6 +3,8 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- [应用自有输入池](x9/hevc/encode27/README.md)（3ba9f86f → 3bc36f7c）：按释放事件等待，非相机私有池。主机 1080p/4K 三轮对照中未计生成的进程 CPU 降低，但计入生成后 4K 中位 146.29 → 165.75 ms；不据此声称整机省电。未采用收益不明显的 HEIC 工作格式更改。未操作设备、安装、CI 或 push。
+- d=x9/out/combined-perf，按 SYSTEM_DECODE.md 构建 sysdecode 81,016 B，`python3 -I x9/hevc/test_system_decode.py "$d/sysdecode" "$d/test"`、`python3 -I x9/hevc/test_render_probe.py "$d/sysdecode" "$d/test"`、`x9/hevc/encode27/run.sh`（bench 81,704 B）均 exit 0；4×60 帧解码、离屏 Metal、2×120 帧视频及 2×11 张静图回读通过。切换上述 Xcode 后 `x9/hevc/encode27/build-ios.sh`、`python3 -I x9/hevc/build.py --developer-dir "$DEVELOPER_DIR" --system-client --out "$d/ios"` exit 0：arm64 编码库 73,560 B、解码库 19,712 B、客户端 97,672 B。
 - [420f → HEVC / HEIC](x9/hevc/encode27/README.md)（031ec2c8 → 38b126f5）：公开应用接口，不是系统相机、相册或 MT6993 硬编。M4 macOS 27.2.1，`x9/hevc/encode27/run.sh` exit 0，bench 61,320 B。合成运动色条、3 输入缓冲；1080p / 2160p 各 120 帧时间戳、颜色全过。VT 硬编 112.86 / 56.95 fps（含生成和排空，不含启动及解码），回调 P95 30.66 / 51.46 ms，编码前后至解码前进程峰值 40.95 / 67.77 MiB。HEIC 各 11 张全尺寸回读通过；首张 143.57 / 165.99 ms，热态中位 30.44 / 54.33 ms。`x9/hevc/encode27/run.sh --no-hw` exit 0，1080p 仅 9.05 fps，硬件属性未知。非真机或复杂画面性能。
 - `DEVELOPER_DIR=~/Downloads/Xcode.app/Contents/Developer x9/hevc/encode27/build-ios.sh` exit 0，SDK 17.0 arm64 独立链接 70,784 B。未安装、上机、CI 或 push。下一步在获准宿主接真实 420f，核对持续帧率、掉帧、温升及落盘后回放。
 - [HEVC / HEIF 首次接入](x9/hevc/SYSTEM_DECODE.md)（a439650a → 7f94c20d）：只供自有应用调用系统框架，非 20H392 专用硬解、系统相册或全局注册。r85–87 USB 日志未找到 HEVC/HEIF/VDEC 出帧证据。未操作设备、安装、CI 或推送。下一步是获准测试应用在目标系统同素材核查首帧、硬件状态、连续帧、颜色和实际显示。
