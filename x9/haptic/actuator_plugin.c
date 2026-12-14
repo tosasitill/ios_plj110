@@ -13,7 +13,6 @@
 #include <math.h>
 #include <errno.h>
 #include <fcntl.h>
-#include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -28,7 +27,6 @@ enum {PLUGIN=1,ACTUATOR=2,OUTPUT=3,MAX_CLIENTS=64,QUEUE=16,PERIOD=512};
 struct client {UInt32 id;bool used,running;};
 static struct client clients[MAX_CLIENTS];
 static struct x9_haptic_packet queue[QUEUE];
-static uint64_t enqueued_at[QUEUE];
 static uint64_t due_at[QUEUE];
 static unsigned first,count,running;
 static int fd=-1;
@@ -55,9 +53,22 @@ static bool qualified(const struct x9_haptic_status *s)
 }
 static bool discover(void)
 {
+    /* Probe runs under lock, never in the realtime mix callback. Bounded
+     * unified-log evidence distinguishes open, ioctl and unqualified status. */
+    static unsigned probes;
     int f=open("/dev/x9-haptic-status",O_RDONLY|O_CLOEXEC);
-    if(f<0)return false;struct x9_haptic_status s={0};
-    bool ok=ioctl(f,X9_HAPTIC_GET_STATUS,&s)==0 && qualified(&s);close(f);return ok;
+    struct x9_haptic_status s={0};
+    int open_error=f<0?errno:0;
+    int result=f>=0?ioctl(f,X9_HAPTIC_GET_STATUS,&s):-1;
+    int status_error=f>=0 && result<0?errno:0;
+    bool ok=result==0 && qualified(&s);
+    if(f>=0)close(f);
+    if(probes<4) {
+        ++probes;
+        HLOG("probe open_errno=%d status_errno=%d mode=%u flags=%x qualified=%d",
+             open_error,status_error,s.mode,s.flags,ok);
+    }
+    return ok;
 }
 static struct client *client(UInt32 id)
 {for(unsigned i=0;i<MAX_CLIENTS;i++)if(clients[i].used && clients[i].id==id)return &clients[i];return NULL;}
@@ -133,9 +144,23 @@ static void service(__unused void *context)
             }
             struct x9_haptic_packet *p=&queue[first];
             size_t bytes=24+(size_t)p->frames*2;
+            /* The driver increments its counter only when it commits the
+             * whole packet. Expired local entries consume no wire sequence. */
+            p->sequence=sequence;
             ssize_t n=write(fd,p,bytes);
             if(n<0 && (errno==EAGAIN || errno==EINTR))break;
-            if(n!=(ssize_t)bytes){fault_io("short write");break;}
+            if(n!=(ssize_t)bytes) {
+                int err=n<0?errno:0;
+                if(fault_logs<64)HLOG("write returned %ld of %lu errno=%d",
+                                     (long)n,(unsigned long)bytes,err);
+                fault_io(n<0?"write failed":"short write");break;
+            }
+            ++sequence;
+            static unsigned first_writes;
+            if(sequence==1 && first_writes<8) {
+                ++first_writes;
+                HLOG("first complete write frames=%u",p->frames);
+            }
             memset(p,0,sizeof(*p));first=(first+1)%QUEUE;--count;
         }
     }
@@ -178,8 +203,9 @@ static OSStatus initialize(__unused AudioServerPlugInDriverRef d,AudioServerPlug
     ticks_per_frame=1e9*t.denom/t.numer/48000;host=h;ready=discover();
     dispatch_source_set_event_handler_f(timer,service);
     dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),NSEC_PER_MSEC,100000);
+    bool initial_ready=ready;
     pthread_mutex_unlock(&lock);dispatch_resume(timer);dispatch_release(q);
-    fprintf(stderr,"X9 HAPTIC HAL: Actuator native route hardware=%s; no private API hooks\n",ready?"ready":"unavailable");return 0;
+    HLOG("Actuator initialized qualified=%d",initial_ready);return 0;
 }
 static OSStatus create(__unused AudioServerPlugInDriverRef d,__unused CFDictionaryRef p,
     __unused const AudioServerPlugInClientInfo *c,__unused AudioObjectID *o){return 'unop';}
@@ -371,8 +397,8 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
             if(cycle_valid && timed && due<last_due)e='!dat';
             if(e){pthread_mutex_unlock(&lock);return e;}
             unsigned n=(first+count)%QUEUE;struct x9_haptic_packet *p=&queue[n];
-            p->version=1;p->frames=frames;p->generation=generation;p->sequence=sequence++;
-            memcpy(p->samples,buffer,frames*2);enqueued_at[n]=now_ns();due_at[n]=due;++count;
+            p->version=1;p->frames=frames;p->generation=generation;
+            memcpy(p->samples,buffer,frames*2);due_at[n]=due;++count;
             last_sample=sample;last_frames=frames;last_hash=hash;last_due=due;cycle_valid=true;
         }
     }
