@@ -200,6 +200,15 @@ static int streamSnapshot(X9AudioControl *s) {
     }
     return 0;
 }
+/* Keep discovery stable through boot, but expose the actual readiness
+ * edge announced by refreshControlState. A property query must not try
+ * to connect to the backend, start IO, or mark a silent input routable. */
+static UInt32 speakerAvailable(void) {
+    pthread_mutex_lock(&gLock);
+    const bool available = gReady && !gIOFault && !gStopFailed;
+    pthread_mutex_unlock(&gLock);
+    return available;
+}
 static UInt32 running(void) {
     pthread_mutex_lock(&gLock); X9AudioControl s;
     UInt32 r = !streamSnapshot(&s);
@@ -515,11 +524,11 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: REPLY(AudioObjectID, kDevice);
         case kAudioDevicePropertyClockDomain: REPLY(UInt32, 0);
-        case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, 1);
+        case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, speakerAvailable());
         case kAudioDevicePropertyDeviceIsRunning: REPLY(UInt32, running());
-        /* HakiOS (tested D22): 1 in every scope for a device with an output. */
-        case kAudioDevicePropertyDeviceCanBeDefaultDevice: REPLY(UInt32, 1);
-        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice: REPLY(UInt32, 1);
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:
+        case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+            REPLY(UInt32, a->mScope == kAudioObjectPropertyScopeOutput && speakerAvailable());
         case kAudioDevicePropertyLatency: REPLY(UInt32, latencyFrames());
         case kAudioDevicePropertySafetyOffset: REPLY(UInt32, latencyFrames() + 2 * X9_AUDIO_PERIOD);
         case kAudioDevicePropertyNominalSampleRate: REPLY(Float64, kRate);
