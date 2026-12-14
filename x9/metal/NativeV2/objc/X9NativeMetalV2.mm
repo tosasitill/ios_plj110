@@ -895,8 +895,10 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 - (NSUInteger)maxPointSize { return 511; }
 - (NSUInteger)minConstantBufferAlignmentBytes { return 16; }
 - (NSUInteger)minBufferNoCopyAlignmentBytes { return 16384; }
-- (NSUInteger)iosurfaceTextureAlignmentBytes { return 64; }
-- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 64; }
+// Metal clients may supply 32-byte IOSurface pitches. The importer
+// shadows planes that need a stricter GPU stride, including copy-back.
+- (NSUInteger)iosurfaceTextureAlignmentBytes { return 32; }
+- (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 32; }
 @end
 
 // ---------------------------------------------------------------------------------------------

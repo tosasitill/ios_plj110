@@ -499,7 +499,7 @@ impl Device {
             g.held.push_back(Held { seq, queue, emitted, staged });
             return Ok(token);
         }
-        match self.submit(g, &emitted, staged) {
+        match self.submit(g, emitted, staged) {
             Ok(sub) => {
                 g.commits.insert(seq, CommitState::Submitted(sub));
                 self.settle(g);
@@ -527,7 +527,7 @@ impl Device {
                 let first_of_queue = g.held.iter().position(|h| h.queue == q) == Some(i);
                 if first_of_queue && Self::waits_scheduled(g, &g.held[i].emitted) {
                     let h = g.held.remove(i).unwrap();
-                    match self.submit(g, &h.emitted, h.staged) {
+                    match self.submit(g, h.emitted, h.staged) {
                         Ok(sub) => {
                             g.commits.insert(h.seq, CommitState::Submitted(sub));
                             self.settle(g);
@@ -562,7 +562,7 @@ impl Device {
         self.acquire_slot(g)
     }
 
-    fn submit(&self, g: &mut Inner, e: &Emitted, staged: Option<compute::Staged>) -> Result<u64> {
+    fn submit(&self, g: &mut Inner, e: Emitted, staged: Option<compute::Staged>) -> Result<u64> {
         use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT};
         let mut streams = 1u32 << e.subqueue;
         if e.fragment.is_some() {
@@ -593,7 +593,7 @@ impl Device {
         }
     }
 
-    fn submit_inner(&self, g: &mut Inner, e: &Emitted, staged: Option<&compute::Staged>) -> Result<u64> {
+    fn submit_inner(&self, g: &mut Inner, e: Emitted, staged: Option<&compute::Staged>) -> Result<u64> {
         let bytes = e.stream.len_bytes() as u64;
         if bytes == 0 {
             return Err(Error::new(ERR_UNSUPPORTED, "empty stream"));
@@ -645,12 +645,15 @@ impl Device {
             s.stream_count += 1;
         }
         {
-            let mut streams = vec![(e.subqueue, stream_gpu, e.stream.words().to_vec())];
-            if let Some(f) = e.fragment.as_ref() {
-                streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.words().to_vec()));
+            // Ring/window copies are complete. Keep ownership of the CPU words
+            // for postmortems instead of allocating another copy of each queue.
+            let mut streams = Vec::with_capacity(s.stream_count as usize);
+            streams.push((e.subqueue, stream_gpu, e.stream.into_words()));
+            if let Some(f) = e.fragment {
+                streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.into_words()));
             }
-            if let Some(c) = e.compute.as_ref() {
-                streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.words().to_vec()));
+            if let Some(c) = e.compute {
+                streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.into_words()));
             }
             let up = if e.upload.is_empty() { std::mem::take(&mut g.last_upload) } else { e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)].to_vec() };
             g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up });

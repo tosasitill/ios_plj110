@@ -917,6 +917,11 @@ mod tests {
         assert_eq!(p.planes[0], PlanePlacement::Shadow { offset: 0, row_stride: 1024 });
         assert_eq!(p.shadow_bytes, 16384);
         assert!(iosurface_plan(0x4001, 16384, &[odd]).is_err());
+        // X9 SpringBoard on 24A446: 165px BGRA, 32-byte pitch alignment.
+        let icon = SurfacePlane { offset: 0, row_bytes: 672, width: 165, height: 165, bytes_per_element: 4, row_align: 64 };
+        let p = iosurface_plan(0x4000, 114688, &[icon]).unwrap();
+        assert_eq!(p.planes[0], PlanePlacement::Shadow { offset: 0, row_stride: 704 });
+        assert_eq!(p.shadow_bytes, 131072);
         // 544: a 360x240 420v CVPixelBuffer with 16-byte-aligned rows (368 B) must be shadowed, and the R8/RG8 views
         // of the resulting planes must pass texture_layout.
         let f = ycbcr_planes(FOURCC_420V, 360, 240).unwrap();

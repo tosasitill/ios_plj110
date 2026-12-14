@@ -49,6 +49,10 @@ impl StreamWriter {
     pub fn words(&self) -> &[u64] {
         &self.words
     }
+    /// Transfer the finished command words to the fault history without a copy.
+    pub fn into_words(self) -> Vec<u64> {
+        self.words
+    }
     pub fn write_le(&self, out: &mut [u8]) -> usize {
         let n = self.len_bytes().min(out.len() / 8 * 8);
         for (i, w) in self.words.iter().take(n / 8).enumerate() {
@@ -61,6 +65,16 @@ impl StreamWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finished_stream_keeps_storage_and_order() {
+        let mut writer = StreamWriter::new();
+        for i in 0..980 { writer.push(i); }
+        let storage = writer.words().as_ptr();
+        let history = writer.into_words();
+        assert_eq!(storage, history.as_ptr());
+        assert!(history.into_iter().eq(0..980));
+    }
 
     // Literal transcriptions of x9_render_cs.inc (kernel), kept textual so a kernel change shows up here.
     fn k_move48(reg: u64, value: u64) -> u64 { value | (reg << 48) | 0x100000000000000 }
