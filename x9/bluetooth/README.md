@@ -1,5 +1,21 @@
 # MT6653 native Bluetooth（进行中）
 
+## iOS 27 / 24A446：板级串口（主机验证）
+
+r94 旧日志显示串口节点创建和 MT6653 固件初始化完成，但没有记录到
+`X9 BT: native tty open`。这不证明用户尝试过扫描，也不证明失败原因。
+当前 `X9BluetoothBootstrap` 是板级元数据接口；系统服务启动、串口打开、
+HCI 双向传输、搜索、配对、重连和音频须分开验收。下面的 20H392
+用户态材料不代表 24A446 已有可用的原生系统传输。
+
+在 Mac 运行 `python3 -I -B x9/bluetooth/test_native_serial.py`。它用内存中的
+中断环、时钟和复制回调执行实际 H4 解析器、队列及串口回调（ASan/UBSan），
+不连接设备。接收帧按首字节的中断流位置划定有效范围：重新打开和输入
+清空时不重置线上解析器，也不重放此前积压的事件。排空共用一次 2 秒
+期限；SETAW/F 仅在发送完成后才更新参数，SETAF 同时清空输入。
+
+## iOS 16 历史适配
+
 目标是未修改的 iOS **16.7.16 / 20H392** `bluetoothd`，不是 AppleBT kernel user-client 的仿制品。
 本目录的 H4/vendor 适配仅修改经过 UUID 与指令校验的进程内映射，不改 Apple 原件文件。
 
@@ -130,7 +146,7 @@ attach hook 未触发且 MG 行为 0，即坐实门控在 MG；若 MG 为 1 而 
   native HCI流只在完整初始化之后接入，不与bootstrap IOUserClient共用命令队列。
   native TX现在claim完整H4帧（command/ACL/SCO/ISO），不发送只有header的半帧；保留队列计数直到真实UART drain完成，
   finish在同一锁内发布错误和唤醒，避免TIOCDRAIN把失败误报成功。TX在wire上时close拒绝立即reopen；
-  并发write调用有独立锁，uiomove不会使两个payload的512 B块交错。
+  同方向拷贝按调用串行，读写可并行；uiomove 仅提交实际复制的字节，避免交错或丢掉未读帧头。
   RX整帧原子入FIFO，暂时满则worker保留整帧；真实IRQ overflow仍明确失败，不切断H4尾部。
   worker独立8192 B上限覆盖实测4096 B ACL payload+5 B H4头（旧bootstrap4096上限不够），不修改metadata ABI/控制器MTU；
   incoming/TX缓冲放静态sole-worker存储，不在kernel stack分配8KiB frame。保留pending帧依序交给native通道。

@@ -31,11 +31,11 @@ struct bt_termios64 {
 _Static_assert(sizeof(struct bt_termios64)==72,"termios64 ioctl ABI");
 static LCK_GRP_DECLARE(serial_group,"x9.bt.serial");
 static LCK_MTX_DECLARE(serial_lock,&serial_group);
-static LCK_MTX_DECLARE(serial_write_lock,&serial_group);
 static struct {
     int major,boot;
     void *node;
     bool opened,node_worker,tx_claimed,transition,read_stopping;
+    bool reading,writing;
     uint32_t baud,generation,rhead,rlen,thead,tlen;
     uint32_t claim_generation,claim_length;
     uint64_t rx_floor;
@@ -68,7 +68,8 @@ int x9_bt_serial_power_begin(bool sleep)
 {
     lck_mtx_lock(&serial_lock);
     int error=0;
-    if(serial.transition || serial.opened || serial.tx_claimed || serial.tlen || serial.rlen)
+    if(serial.transition || serial.opened || serial.reading || serial.writing ||
+       serial.tx_claimed || serial.tlen || serial.rlen)
         error=EBUSY;
     else if(serial.boot!=(sleep?0:EHOSTDOWN)) error=serial.boot?serial.boot:EINVAL;
     if(!error) {
@@ -157,7 +158,8 @@ void x9_bt_serial_result(int error,uint32_t baud)
 static int serial_open(dev_t d __unused,int flags __unused,int type __unused,struct proc *p)
 {
     lck_mtx_lock(&serial_lock);
-    int error=(serial.opened || serial.tx_claimed || serial.transition)?EBUSY:serial.boot;
+    int error=(serial.opened || serial.reading || serial.writing ||
+               serial.tx_claimed || serial.transition)?EBUSY:serial.boot;
     if(!error) {
         serial.opened=true; serial.generation++;
         serial.read_stopping=false;
@@ -178,59 +180,85 @@ static int serial_close(dev_t d __unused,int flags __unused,int type __unused,st
     serial.rhead=serial.rlen=serial.thead=serial.tlen=0; wake_io();
     lck_mtx_unlock(&serial_lock); return 0;
 }
-static int serial_read(dev_t d __unused,struct uio *uio,int flags)
+static int transfer_status(bool reading,uint32_t generation)
 {
-    if(!uio_resid(uio)) return 0;
+    int error=reading?read_status():io_status();
+    return error?error:generation!=serial.generation?ENXIO:0;
+}
+static bool transfer_ready(bool reading)
+{
+    return reading?(!serial.reading && serial.rlen):(!serial.writing && serial.tlen<BT_SERIAL_FIFO);
+}
+static int serial_transfer(struct uio *uio,int flags,bool reading)
+{
+    user_ssize_t initial=uio_resid(uio);
+    if(!initial) return 0;
     uint8_t data[512]; int error=0;
+    uint32_t *wait=reading?&serial.rlen:&serial.tlen;
+    bool *busy=reading?&serial.reading:&serial.writing;
+    bool owner=false;
     lck_mtx_lock(&serial_lock);
     uint32_t generation=serial.generation;
-    while(!serial.rlen && !(error=read_status())) {
-        if(flags&IO_NDELAY) { error=EAGAIN; break; }
-        error=msleep(&serial.rlen,&serial_lock,PZERO|PCATCH,"x9btread",NULL);
+    while(uio_resid(uio)>0) {
+        error=transfer_status(reading,generation);
         if(error) break;
-        if(generation!=serial.generation) { error=ENXIO; break; }
+        uint32_t room=reading?serial.rlen:BT_SERIAL_FIFO-serial.tlen;
+        if((!owner && *busy) || !room) {
+            if(owner && reading) break; /* Return available bytes, not a full buffer. */
+            if(flags&IO_NDELAY) { if(!owner) error=EAGAIN; break; }
+            error=msleep(wait,&serial_lock,PZERO|PCATCH,reading?"x9btread":"x9btwrite",NULL);
+            if(error) break;
+            continue;
+        }
+        /* A reservation spans the call, not just one 512-byte copy.
+         * Other callers can still select, cancel or return EAGAIN while
+         * uiomove faults in pages. The opposite direction is independent. */
+        *busy=true; owner=true;
+        user_ssize_t before=uio_resid(uio);
+        uint32_t n=(uint32_t)MIN(before,(user_ssize_t)MIN(room,sizeof(data)));
+        uint64_t floor=serial.rx_floor;
+        if(reading) peek(data,serial.rx,serial.rhead,n);
+        lck_mtx_unlock(&serial_lock);
+        int copied=uiomove((char *)data,(int)n,uio);
+        lck_mtx_lock(&serial_lock);
+        error=transfer_status(reading,generation);
+        if(error) break;
+        if(reading && floor!=serial.rx_floor) { error=ECANCELED; break; }
+
+        /* XNU advances resid only for completed iovecs. Never pop unread
+         * H4 bytes or append uninitialized bytes on a later copy fault.
+         * A successful prefix must be reported as a short transfer so a
+         * retry starts at the right byte, even across multiple chunks. */
+        user_ssize_t moved=before-uio_resid(uio);
+        if(moved<0 || moved>n || (!moved && !copied)) { error=EIO; break; }
+        uint32_t done=(uint32_t)moved;
+        if(done>(reading?serial.rlen:BT_SERIAL_FIFO-serial.tlen)) { error=EIO; break; }
+        if(reading) {
+            serial.rhead=(serial.rhead+done)%BT_SERIAL_FIFO; serial.rlen-=done;
+        } else if(done) put(serial.tx,serial.thead,&serial.tlen,data,done);
+        if(copied) {
+            if(uio_resid(uio)==initial) error=copied;
+            break;
+        }
     }
-    if(!error) error=read_status();
-    while(!error && serial.rlen && uio_resid(uio)>0) {
-        uint32_t n=(uint32_t)MIN(uio_resid(uio),(user_ssize_t)MIN(serial.rlen,sizeof(data)));
-        peek(data,serial.rx,serial.rhead,n);
-        serial.rhead=(serial.rhead+n)%BT_SERIAL_FIFO; serial.rlen-=n;
-        lck_mtx_unlock(&serial_lock); error=uiomove((char *)data,(int)n,uio); lck_mtx_lock(&serial_lock);
-        if(generation!=serial.generation) break; /* Never consume a reopened session. */
-        if(!error) error=read_status();
+    if(owner) {
+        *busy=false;
+        if(transfer_ready(reading)) {
+            wakeup(wait);
+            selwakeup(reading?&serial.readers:&serial.writers);
+        }
     }
     lck_mtx_unlock(&serial_lock); return error;
 }
+static int serial_read(dev_t d __unused,struct uio *uio,int flags)
+{ return serial_transfer(uio,flags,true); }
 static int serial_write(dev_t d __unused,struct uio *uio,int flags)
-{
-    uint8_t data[512]; int error=0;
-    /* uiomove drops serial_lock. Serialize whole write calls so two native
-     * writers cannot interleave their H4 headers/payload512-byte chunks. */
-    lck_mtx_lock(&serial_write_lock);
-    lck_mtx_lock(&serial_lock); uint32_t generation=serial.generation;
-    while(uio_resid(uio)>0 && !error) {
-        uint32_t n=(uint32_t)MIN(uio_resid(uio),(user_ssize_t)sizeof(data));
-        while(!(error=io_status()) && n>BT_SERIAL_FIFO-serial.tlen) {
-            if(flags&IO_NDELAY) { error=EAGAIN; break; }
-            error=msleep(&serial.tlen,&serial_lock,PZERO|PCATCH,"x9btwrite",NULL);
-            if(error) break;
-            if(generation!=serial.generation) { error=ENXIO; break; }
-        }
-        if(error) break;
-        lck_mtx_unlock(&serial_lock); error=uiomove((char *)data,(int)n,uio); lck_mtx_lock(&serial_lock);
-        if(!error && generation!=serial.generation) error=ENXIO;
-        if(!error) error=io_status();
-        if(!error && n>BT_SERIAL_FIFO-serial.tlen) error=EBUSY;
-        if(!error) put(serial.tx,serial.thead,&serial.tlen,data,n);
-    }
-    lck_mtx_unlock(&serial_lock); lck_mtx_unlock(&serial_write_lock); return error;
-}
+{ return serial_transfer(uio,flags,false); }
 static int serial_select(dev_t d __unused,int which,void *wql,struct proc *p)
 {
     if(which!=FREAD && which!=FWRITE) return 0;
     lck_mtx_lock(&serial_lock);
-    int ready=(which==FREAD?read_status():io_status())!=0 ||
-        (which==FREAD?serial.rlen!=0:serial.tlen<BT_SERIAL_FIFO);
+    int ready=(which==FREAD?read_status():io_status())!=0 || transfer_ready(which==FREAD);
     if(!ready) selrecord(p,which==FREAD?&serial.readers:&serial.writers,wql);
     lck_mtx_unlock(&serial_lock); return ready;
 }
@@ -240,7 +268,7 @@ static int drain_locked(void)
 {
     uint32_t generation=serial.generation;
     int error=io_status();
-    if(error || !serial.tlen) return error;
+    if(error || (!serial.tlen && !serial.writing)) return error;
     uint64_t deadline;
     clock_interval_to_deadline(2,NSEC_PER_SEC,&deadline);
     do {
@@ -253,7 +281,7 @@ static int drain_locked(void)
         if(error) return error;
         if(generation!=serial.generation) return ENXIO;
         if(waited) return waited;
-    } while(serial.tlen);
+    } while(serial.tlen || serial.writing);
     return 0;
 }
 static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unused,struct proc *p __unused)
@@ -284,7 +312,7 @@ static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unu
         int what; memcpy(&what,data,sizeof(what));
         /* TX already peeked by the board cannot safely be withdrawn.
          * Reject a combined flush before discarding any input. */
-        if((!what || (what&FWRITE)) && serial.tlen) { error=EBUSY; break; }
+        if((!what || (what&FWRITE)) && (serial.tlen || serial.writing)) { error=EBUSY; break; }
         if(!what || (what&FREAD)) flush_rx_locked();
         wake_io(); break;
     }
