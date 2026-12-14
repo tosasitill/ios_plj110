@@ -110,7 +110,7 @@ static std::atomic<uint64_t> g_ox_parallel{0}, g_ox_sub_encoders{0};
     sub->_inner = inner;
     sub->_ordinal = _subs.count;
     [_subs addObject:sub];
-    x9nmv2_cb_keep(_cb, child);   // the child's keep-alive set lives as long as the command buffer
+    x9nmv2_cb_keep(_cb, child);   // keep the child through the parent’s completion handlers
     ++g_ox_sub_encoders;
     return sub;
 }

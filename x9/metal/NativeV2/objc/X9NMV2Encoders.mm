@@ -17,7 +17,7 @@
 // UNCOMPILED: written against the iOS 16 Metal headers without an SDK on the Linux host.
 #import "X9NMV2Internal.h"
 #include <functional>
-#include "x9nm_record.h"
+#include "X9NMV2Completion.h"
 #include "X9NMV2OXCore.h"
 #include <math.h>
 #include <stdlib.h>
@@ -36,17 +36,6 @@ static const uint32_t kX9StageVertex = X9NM_BIND_STAGE_VERTEX;
 static const uint32_t kX9StageFragment = X9NM_BIND_STAGE_FRAGMENT;
 static const uint32_t kX9StageCompute = X9NM_BIND_STAGE_COMPUTE;
 static const uint32_t kX9StageBlit = X9NM_STAGE_MASK_BLIT;
-
-struct X9NMV2Recording {
-    X9nmRecorder rec;
-    uint32_t flags = 0;
-    __weak id openEncoder;
-    NSMutableSet *keep = [NSMutableSet set];           // objects whose GPU handles the recording names
-    NSHashTable *roots = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
-    NSHashTable *writtenRoots = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
-    X9NMV2Recording() { x9nm_rec_init(&rec); }
-    ~X9NMV2Recording() { x9nm_rec_free(&rec); }
-};
 
 static X9NMV2Recording *x9nmv2_recording(X9NMV2CommandBuffer *cb) {
     std::lock_guard<std::mutex> g(cb->_lock);

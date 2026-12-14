@@ -197,7 +197,7 @@ extern "C" int32_t x9nmv2_cb_commit(X9NMV2CommandBuffer *cb, X9nmBatch *batch, X
 extern "C" void x9nmv2_cb_dealloc(X9NMV2CommandBuffer *cb);
 // Recording helpers other owners may use (e.g. OX parallel/deferred encoders, KP present).
 extern "C" X9nmResourceToken x9nmv2_token(id resource);            // id 0: not one of ours / memoryless
-extern "C" void x9nmv2_cb_keep(X9NMV2CommandBuffer *cb, id object); // alive until the command buffer is released
+extern "C" void x9nmv2_cb_keep(X9NMV2CommandBuffer *cb, id object); // held through confirmed completion and its handlers
 extern "C" void x9nmv2_cb_refuse(X9NMV2CommandBuffer *cb, NSString *why); // first refusal wins, counted
 
 @interface X9NMV2Fence : X9NMV2Object <MTLFence> {

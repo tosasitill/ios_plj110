@@ -16,6 +16,7 @@
 // Phase 4 encoders). Encoder factories return nil and are counted; presentDrawable is refused
 // at commit until Phase 5. See docs/reconciliation/ for the per-method status.
 #import "X9NMV2Internal.h"
+#include "X9NMV2Completion.h"
 #include <cxxabi.h>
 #include <exception>
 #include <fcntl.h>
@@ -465,8 +466,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
 - (void)presentDrawable:(id<MTLDrawable>)drawable atTime:(CFTimeInterval)t { x9nmv2_present_drawable(self, drawable, 1, t); }
 - (void)presentDrawable:(id<MTLDrawable>)drawable afterMinimumDuration:(CFTimeInterval)d { x9nmv2_present_drawable(self, drawable, 2, d); }
 
-- (void)x9nmv2_finishWithError:(NSError *)error {
-    NSArray<MTLCommandBufferHandler> *scheduled, *completed;
+- (void)x9nmv2_finishWithError:(NSError *)error terminal:(BOOL)terminal {
+    NSMutableArray<MTLCommandBufferHandler> *scheduled, *completed;
     {
         std::lock_guard<std::mutex> g(_lock);
         _error = error;
@@ -476,10 +477,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         _completed = [NSMutableArray array];
         _status = error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
     }
-    for (MTLCommandBufferHandler h in scheduled) h(self);
-    for (MTLCommandBufferHandler h in completed) h(self);
+    x9nmv2_finish_handlers(self, _recording, scheduled, completed, _completedSem, terminal);
     dispatch_semaphore_signal(_scheduledSem);
-    dispatch_semaphore_signal(_completedSem);
     [self x9nmv2_returnSlot];
 }
 - (void)x9nmv2_returnSlot {
@@ -502,7 +501,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         x9nm_batch_destroy(batch);
         ++g_failed;
         NSError *err = x9nmv2_cb_error(MTLCommandBufferErrorNotPermitted, _refusal);
-        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
+        // Batch destroyed without submission.
+        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err terminal:YES]; });
         return;
     }
     int32_t r = x9nmv2_cb_commit(self, batch, &_fence); // OE: recorded work -> x9nm_batch_commit_recorded
@@ -510,7 +510,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         ++g_failed;
         NSError *err = x9nmv2_cb_error(r == X9NM_ERR_LOST ? X9NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal, x9nmv2_last_error(st));
         x9nmv2_log("commit failed r=%d %s", r, err.localizedDescription.UTF8String);
-        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err]; });
+        // A commit error can follow submission (e.g. failure releasing another held batch).
+        dispatch_async(st->_completion, ^{ [self x9nmv2_finishWithError:err terminal:NO]; });
         return;
     }
     x9nmv2_present_committed(self, _fence); // KP: queue this buffer's presents (X9NMV2Present.mm)
@@ -559,8 +560,10 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
                 if (n % 32 == 0) usleep(4000);
             }
         }
+        uint32_t status = w == X9NM_ERR_FAULT ? x9nm_fence_status(st->_dev, fence) : X9NM_FENCE_STATUS_PENDING;
+        bool terminal = x9nmv2_terminal_wait(w, status);
         dispatch_async(st->_completion, ^{
-            [self x9nmv2_finishWithError:err];
+            [self x9nmv2_finishWithError:err terminal:terminal];
             x9nmv2_poll_listeners(st);
         });
     });
@@ -572,9 +575,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     dispatch_semaphore_signal(_scheduledSem);
 }
 - (void)waitUntilCompleted {
-    if (_status.load() >= MTLCommandBufferStatusCompleted) return;
-    dispatch_semaphore_wait(_completedSem, DISPATCH_TIME_FOREVER);
-    dispatch_semaphore_signal(_completedSem);
+    x9nmv2_wait_for_handlers(self, _completedSem);
 }
 @end
 
