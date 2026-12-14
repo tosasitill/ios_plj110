@@ -16,7 +16,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
-    ap.add_argument('--embed', action='store_true')
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--embed', action='store_true')
+    mode.add_argument('--system-client', action='store_true',
+                      help='Public iOS 17+ app library and decode client only; no legacy bridge or embedding')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     clang = a.developer_dir / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
@@ -26,6 +29,18 @@ def main():
     frameworks = ['-framework', 'CoreFoundation', '-framework', 'CoreMedia',
                   '-framework', 'CoreVideo', '-framework', 'VideoToolbox',
                   '-framework', 'CoreGraphics']
+    if a.system_client:
+        # Do not link the legacy bridge/constructor into ordinary app clients.
+        flags = [str(clang), '-target', 'arm64-apple-ios17.0', '-isysroot', str(sdk),
+                 '-O3', '-fblocks', '-fobjc-arc', '-Wall', '-Wextra', '-Werror']
+        obj = a.out / 'system_decode.o'
+        archive = a.out / 'libX9SystemDecode.a'
+        subprocess.run(flags + ['-c', str(HERE / 'system_decode.m'), '-o', str(obj)], check=True)
+        subprocess.run([str(clang.with_name('libtool')), '-static', '-o', str(archive), str(obj)], check=True)
+        subprocess.run(flags + [str(HERE / 'system_decode_ctl.m'), str(archive), *frameworks,
+                                '-framework', 'Foundation', '-framework', 'AVFoundation',
+                                '-framework', 'ImageIO', '-o', str(a.out / 'sysdecode')], check=True)
+        return
     library = a.out / 'libx9-hevc.dylib'
     subprocess.run(common + ['-dynamiclib', str(HERE / 'vt_decoder.c'),
                             str(HERE / 'vt_picture.c'),
