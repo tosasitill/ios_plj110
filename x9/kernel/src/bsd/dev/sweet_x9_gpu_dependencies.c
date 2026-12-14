@@ -955,6 +955,24 @@ static unsigned cpu_govern2(int touch __unused, int temp, int dark,
   in.dark = dark;
   in.now_ns = now_ns;
   unsigned next = x9sched_domain_decide(&sched_d[d], &in);
+  if (sweet_x9_arg("x9_power_cap", 1) != 0) {
+   static const uint32_t cap_idle[X9_NCLUSTER] = {600000u, 600000u, 600000u};
+   static const uint32_t cap_light[X9_NCLUSTER] = {1500000u, 1700000u, 1900000u};
+   static const uint32_t cap_interact[X9_NCLUSTER] = {2000000u, 2400000u, 2800000u};
+   static const uint32_t cap_load[X9_NCLUSTER] = {2400000u, 3000000u, 3400000u};
+   static const uint32_t cap_hot[X9_NCLUSTER] = {1000000u, 1100000u, 1200000u};
+   uint32_t pcap = scene == X9SCENE_IDLE ? cap_idle[d] :
+       (scene == X9SCENE_LIGHT ? cap_light[d] :
+       (scene == X9SCENE_LOAD ? cap_load[d] : cap_interact[d]));
+   if (known && temp >= 60 && pcap > cap_hot[d]) {
+    uint32_t over = temp >= 80 ? 20u : (uint32_t)(temp - 60);
+    pcap -= (pcap - cap_hot[d]) * over / 20u;
+   }
+   if ((uint32_t)cpud[d].mhz[next] * 1000u > pcap) {
+    next = x9sched_opp_at_most(cpud[d].mhz, cpud[d].n, pcap);
+    sched_d[d].cur_idx = next;
+   }
+  }
   if (next == cpud[d].cur) {
    continue;
   }
@@ -1095,8 +1113,15 @@ static void gov_thread(void *arg,wait_result_t result) {
   if(__atomic_load_n(&render_active_refs,__ATOMIC_ACQUIRE)>=0&&!channel_uncertain&&!gpu_fault) {
    int fastest=gov_ceiling;
    if(!known)fastest=gov_floor;
-   else if(temp>=85&&gov_floor>gov_ceiling)fastest=gov_ceiling+(gov_floor-gov_ceiling)*(temp>=95?10:temp-85)/10;
-   if(known&&temp>=100)fastest=gov_slowest;
+   else if(temp>=65&&gov_floor>gov_ceiling)fastest=gov_ceiling+(gov_floor-gov_ceiling)*(temp>=82?17:temp-65)/17;
+   if(known&&temp>=88)fastest=gov_slowest;
+   if(sweet_x9_arg("x9_power_cap",1)!=0&&scene!=X9SCENE_LOAD) {
+    uint32_t gpu_ui_cap=scene==X9SCENE_LIGHT&&util<40?858000u:1050000u;
+    int ui_fastest=gov_slowest;
+    for(int i=0;i<opp_count;i++)
+     if(opp_khz[i]<=gpu_ui_cap&&opp_khz[i]>opp_khz[ui_fastest])ui_fastest=i;
+    if(ui_fastest>fastest)fastest=ui_fastest;
+   }
    /* 330: thermal limiter ceiling=7 forced index7, but the old governor
     * retried index0 ~600 times. Honour shared limits BEFORE deciding drift. */
    if(st.cur_ceiling<(unsigned)opp_count&&(int)st.cur_ceiling>fastest)fastest=(int)st.cur_ceiling;
