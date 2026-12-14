@@ -1,14 +1,32 @@
-# ios-sweet / X9 当前交接（2026-12-13）
+# ios-sweet / X9 当前交接（2026-12-14）
 
-当前设备为 OPPO Find X9（PLJ110，MT6993，16 KiB 页），iOS 27 24A446 / D93，最近实测 r62a + NativeV2 r2072。手机停在唯一 bootloader fastboot 槽 b，boot_b 已恢复为指定 Android 镜像，直接 reboot 将进入 Android。
+OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。最近实测 r67，最后确认已恢复 Android _b completed=1，允许断开，之后仅离线。最新主机候选 r75 + 2078，未上机。
 
 ## 1. 当前状态
+- 源 f407e6b7，内核与插件源 669c6768。本地构建，无 CI。下一轮先核验 Android、设备和私有 extent 清单，配套安装 x9/out/plugins-sil-2078/plugin-package（8 文件 17707008 B，含 SIL 资源，勿单用基础包），按 §3.5 记录新日志和刷 x9/out/ios27-x9-fileset-sweet-r75-boot-r1/boot.img（18694144 B）。确认 2078 active、SIL 清单、Camera 名称解析、SpringBoard 稳定与桌面图标，最终回已验证 fastboot。r72 超限禁用。
+- 推断 D93 下 QuartzCore 通过 SILManager 查询的资源缺失。r75 配套包提供相机、麦克风清单、blob 和 D93 约束，实际挂载可见性及异常消除待验。0058 避免旧 Siri 编辑，MG 缓存失效失败后可重试。主机命令在 .worktrees/r67 执行，DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer。以下均 exit 0，sweet-412cf6817fc2 kernel.macho 129630208 B。输出移到主目录 x9/out，旧脚本的工作树相对路径仅供追溯。
+
+```sh
+(cd x9/metal/NativeV2/rust && cargo test -q -p x9nm-plan -p x9nm-ffi)
+SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2078 --plugin-arch arm64e --name nmv2-plugins-r2078-arm64e-r1
+python3 -I x9/build/scripts/package-plugins.py --base-package x9/out/nmv2-plugins-r2078-arm64e-r1/plugin-package --extra-root x9/out/sil-root --out x9/out/plugins-sil-2078
+bash x9/out/metal27-r75/build.sh
+bash x9/out/r67/boot.sh r75
+python3 -I x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r{64,65}-usb.txt ~/ios27-r6{6,7}-usb.txt >x9/out/r67/report.json
+python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --preview-only --out x9/out/r67/reader3
+xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 -Os -fblocks -Wall -Wextra -Wno-deprecated-declarations -c x9/camera/camera_device.c -o x9/out/r67/camera_device.o
+```
+
+- 六段日志，pass37 iconservicesagent RGBA16F 非零采样 r64–67 依次 0、0、222、223 /256。2078 默认关闭额外诊断，需读回时加 x9_gpu_diag=1。保留故障快照及 56×56 防挂保护。Rust 237 通过，未测实机帧时。
+- 25d26e61、87871f56、f407e6b7 增加双行 NEON NV12、共享 RAW10 校验和逐段微秒计时。标量及 NEON 主机 ASan/UBSan 算术通过。camera_device.o 87088 B，reader3/cameractl 102336 B 独立 arm64e 工具，不在 r75，未实拍。r67 传感器注册，CAMERA/TORCH bridge errno 30。20H392 私有 CMCapture 接口不能直接沿用，缺 24A446 对应输入，另有 imgBlk 着色器失败。待验系统取景、拍照、录像与停止。
+- r67 0.203s 软件 AKS，2.932s 明报 No SEP present。SweetKeyStore.cpp 无硬件 SEP，未验证 MTK TEE 传输或信任根，见 docs/2026-11-16_reverse-fingerprint-bringup-report.md。未改认证。analyticsd SIG11 ×3、locationd SIG9、appmanagedfeatur SIG5、ALS/PROX、蜂窝及蓝牙仍待定位，未完成 iOS 16 全量迁移。
+
 - 主机 r74，e105fdee，D93 全局身份不变。r71 预链接 exit 1 无连续空间，r72 内核通过但 boot 21368832 B 超 20 MiB exit 1，禁用，r73 编译 exit 2（strstr），已改 strcmp。r71–74 使用 bash x9/out/metal27-rN/build.sh，后接 bash x9/out/r67/boot.sh rN。r74 二者 exit 0，sweet-778d4101b5dc，kernel.macho 129630208 B，boot.img 18690048 B。无 0058，资源移至 mailbox。2077 由 5b7fb3b6 沿用上方 plugins 命令（revision 2077、nmv2-plugins-r2077-arm64e-r1）exit 0，Rust 237 通过。按 ios27/README D93 privacy 的两条命令打包 exit 0，x9/out/plugins-sil 8 文件 17707008 B。必须匹配安装。r65/r67 图标服务 pass37 RGBA16F IOSurface 非零 0/256→223/256，r67 pass38/39 是其他私有目标。未验桌面。
 - 37f75747 相机 ISP，x9/camera 下 clang -O2 test_preview.c camera_isp.c -o ../out/r67/preview-old && ../out/r67/preview-old 旧版 exit 134。改后 t=preview/frame_rate，clang -O2 -Wall -Wextra -fsanitize=address,undefined test_$t.c camera_isp.c -o ../out/r67/$t && ../out/r67/$t 均 exit 0。xcrun --sdk iphoneos clang -arch arm64e -miphoneos-version-min=16.0 -Wall -Wextra -O3 -c x9/camera/camera_isp.c -o x9/out/r67/camera_isp.o exit 0，31616 B。x9/out/r67/equiv.c clang -O3 对旧/新 RAW10 black=64 固定输入 BGRA/NV12 输出 cmp exit 0。主机 CPU 测试见 bench.log，不是实机性能。旧 CMCapture 尚未适配。
 - 按授权 python3 -u x9/out/r67/device.py restore、python3 -u ../../x9/out/metal27-r62a/device.py preflight、python3 -u x9/out/r67/read.py 和 display.py 均 exit 0。Android PLJ110 _b completed=1，APFS 只读，已告知用户可断开，后续离线。SILManager 471040 B，QuartzCore 4665344 B。bash x9/out/metal27-r70/build.sh exit 0，129630208 B，未打包/刷机。python3 -u x9/out/r67/fetch.py、在该目录 ./ipsw fw aea 043-69773-753.dmg.aea、hdiutil attach -readonly -nobrowse -mountpoint "$PWD/ex" 043-69773-753.dmg、回工作树 python3 -I x9/tools/sil_assets.py x9/out/r67/ex、hdiutil detach "$PWD/x9/out/r67/ex" exit 0。下载在用户禁止大文件前已完成。禁止继续访问设备。
 - 更正 r66 初读，日志内有多个启动片段，18.570/20.577/25.502s SpringBoard 因 CASecureIndicatorLayerInvalidName（Camera）SIGABRT，25.515s launchd 明确因关键进程崩溃重启。r65 同异常，r64 D22 未见。r67 的 python3 -u x9/out/r67/cycle.py exit 0，已授权、Android PLJ110 _b、预检和 2076 mailbox 全量分段回读成功、logger、唯一 bootloader no/b/64 MiB 刷 boot_b，自动重启后已在 fastboot，独立核验通过。备份 .local/x9/logs/ios27-r67-usb.txt 1824178 B。复用旧 fileset 导致实际仍是 2075，26.481s launchd 同因重启。FT 截断不能解释重启。图标 pass36 非零 255/256，38 为 0/256，桌面未验。用户要求保留 D93 全局身份。
 - bash x9/out/metal27-r68/build.sh 与 CCACHE_DISABLE=1 bash x9/out/metal27-r69/build.sh 均 exit 2，缺 Mav24 生成输入，未刷。撤回 r69 D22 尝试，补齐 d93-hal-arm64e 同源 generated/*.inc。
-- r67 / NativeV2 2076，源 f0effcad（b4c2003f + 59bc21c5）。用户报告 r66 卡 Logo 重启。~/ios27-r66-usb.txt 3080873 B，2.278s 2075 active，17.903s pid164 sub3，18.154s 在 FT CS 中截断。未捕获重启原因。UniXNU 24A446 未见对应 FT 修复，macOS memorystatus 补丁与此路径不同。删除首个 fragment-SRT 和第二次空分箱的自动全量同步转储，保留真正故障、显式请求与 2075 的 RG16F 遮罩修正。
+- r67 / NativeV2 2076，源 f0effcad（b4c2003f + 59bc21c5）。用户报告 r66 卡 Logo 重启。~/ios27-r66-usb.txt 3080873 B，2.278s 2075 active，17.903s pid164 sub3，18.154s 在 FT CS 中截断。该截断仅属第二段，第一段已定位 SpringBoard。UniXNU 24A446 未见对应 FT 修复，macOS memorystatus 补丁与此路径不同。删除首个 fragment-SRT 和第二次空分箱的自动全量同步转储，保留真正故障、显式请求与 2075 的 RG16F 遮罩修正。
 - .worktrees/r67 下 DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer，python3 -I x9/build/prepare-local.py --check --ios27、NativeV2/rust 下 cargo test -q -p x9nm-plan -p x9nm-ffi 均 exit 0，237 通过。SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2076 --plugin-arch arm64e --name nmv2-plugins-r2076-arm64e-r2 exit 0，14745600 B（r1 缺 compiler.a exit 1，从同源码 icon-diag 复制 build-ios-arm64e）。复用 r66 kernel.macho 129630208 B、kernel.json 和基带输入，b=ios27-x9-fileset-sweet-r67-boot-r1，python3 -I x9/build/build.py boot --kernel x9/out/$b/kernel.macho --boot-config x9/build/boot-ios27.json --boot-arg x9_initwait=8 --boot-arg x9_metal_native=1 --name $b exit 0，boot.img 18690048 B。无 CI。
 
 - r62a，376dbad8，`d=x9/out/metal27-r62a`，`python3 -u "$d/device.py" restore`、`python3 -u "$d/cycle.py"` exit 0，Android PLJ110 _b completed=1，私有清单预检、logger、仅 boot_b、USB helper 和独立 fastboot 核验通过，未写 mailbox。.local/x9/logs/ios27-r62a-usb.txt 1,964,433 B。0.940s 时区检查成功，用户确认北京时间正常。Mav17 11 文件双路径 same=22，新写 0，联合后通过。CBN file 1、MIC、SPEAKER errno=17，未发布别名。麦克风内核捕获 48064 帧、drop 0，未见 X9 AUDIO UC open，系统录放音未验。54.311s 四条 CELL ROUTE 均 bound 0，只有两次 UIM SlotStatus，ABP 协议查询 0，PCIControl methods 0，未见 WDS Start。下一步查 24A446 ABM 发现和通道打开条件。保留原厂数据，勿把 IMS 上下文当上网路由。
