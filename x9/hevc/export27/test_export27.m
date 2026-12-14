@@ -49,13 +49,14 @@ static void checkMovie(NSURL *url)
         CMSampleBufferRef sample = [output copyNextSampleBuffer];
         if (!sample) break;
         check_image(CMSampleBufferGetImageBuffer(sample), 1920, 1080);
+        check_color(sample);
         double seconds = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample));
         assert(fabs(seconds - (double)count / FPS) < 0.001);
         CFRelease(sample);
         count++;
     }
     assert(count == Frames && reader.status == AVAssetReaderStatusCompleted);
-    printf("AVAssetReader 1920x1080: %d frames, PTS + pixels OK\n", count);
+    printf("AVAssetReader 1920x1080: %d frames, PTS + pixels + colour tags OK\n", count);
 }
 
 static void checkStill(NSURL *url)

@@ -29,6 +29,8 @@ static struct {
     bool advanceOnTimeout, advanceOnPeek, faultOnTimeout, dualOnly;
     int readError, statusError;
     struct hakios_camera_frame head;
+    const uint8_t *fixture;
+    size_t fixtureBytes;
 } source;
 
 static int test_open(const char *path, int flags)
@@ -174,8 +176,13 @@ static ssize_t test_read(int fd, void *bytes, size_t n)
     size_t half = (size_t)f->height * f->stride / 2;
     assert(n == sizeof(*f) + 2*half);
     uint8_t *raw = (uint8_t *)bytes + sizeof(*f);
-    memset(raw, 24, half);
-    memset(raw + half, 180, half);
+    if (source.fixture) {
+        assert(source.fixtureBytes == 2 * half);
+        memcpy(raw, source.fixture, 2 * half);
+    } else {
+        memset(raw, 24, half);
+        memset(raw + half, 180, half);
+    }
     source.reads++;
     source.tick += 100000;
     f->sof_time_lo += 100000;
@@ -309,6 +316,25 @@ static void check_image(CVPixelBufferRef image, size_t width, size_t height)
     assert(!CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly));
 }
 
+static void check_color(CMSampleBufferRef sample)
+{
+    CVImageBufferRef image = CMSampleBufferGetImageBuffer(sample);
+    CMFormatDescriptionRef format = CMSampleBufferGetFormatDescription(sample);
+    assert(image && format && CMVideoFormatDescriptionMatchesImageBuffer(format, image));
+    const CFStringRef keys[] = { kCVImageBufferYCbCrMatrixKey, kCVImageBufferColorPrimariesKey,
+                                 kCVImageBufferTransferFunctionKey };
+    const CFStringRef expected[] = { kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+        kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_sRGB };
+    for (unsigned i=0; i<3; ++i) {
+        CVAttachmentMode mode;
+        CFTypeRef value = CVBufferCopyAttachment(image, keys[i], &mode);
+        assert(value && mode == kCVAttachmentMode_ShouldPropagate && CFEqual(value, expected[i]));
+        CFTypeRef tag = CMFormatDescriptionGetExtension(format, keys[i]);
+        assert(tag && CFEqual(tag, value));
+        CFRelease(value);
+    }
+}
+
 static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t height)
 {
     CMSampleBufferRef sample = NULL;
@@ -317,6 +343,7 @@ static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t heigh
     assert(CMSampleBufferGetNumSamples(sample) == 1);
     assert(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), expected) == 0);
     check_image(CMSampleBufferGetImageBuffer(sample), width, height);
+    check_color(sample);
     return sample;
 }
 

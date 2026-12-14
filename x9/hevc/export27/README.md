@@ -44,4 +44,11 @@ personal content or hardware device. New gitignored output directory on each
 run. It checks file type and still pixels, 12 decoded 1080p video frames,
 timestamps and luma, plus rejection of wrong suffix, overwrite, repeated
 finish and frame loss. This is not a performance or real sensor test.
+The 420f input carries BT.601 matrix coefficients, BT.709 primaries and sRGB
+transfer. These are also set on the HEVC compression session: input tags alone
+left HD MOV decoding as BT.709 matrix and transfer on the test Mac. All decoded
+samples must retain the three tags. A separate synthetic eight-bar BGGR RAW10
+test checks HEIC patch centres after ImageIO decode to sRGB at quality 0.9
+(maximum absolute error ≤5 per 8-bit channel). It tests the colour pipeline,
+not physical sensor calibration, white balance under real light or visual quality.
 The iOS 17+ target links an independent arm64 library, not a plugin install.

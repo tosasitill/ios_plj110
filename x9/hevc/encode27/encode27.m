@@ -48,6 +48,11 @@ OSStatus X9HEVC27Create(int width, int height, int fps, int bps,
         (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)source, NULL, callback, context, &e->vt);
     if (status) { free(e); return status; }
     NSDictionary *options = @{
+        // Match the Capture27 420f ISP contract. VT can otherwise choose
+        // BT.709 matrix and transfer at HD even when the input is tagged.
+        (__bridge id)kVTCompressionPropertyKey_YCbCrMatrix: (__bridge id)kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+        (__bridge id)kVTCompressionPropertyKey_ColorPrimaries: (__bridge id)kCVImageBufferColorPrimaries_ITU_R_709_2,
+        (__bridge id)kVTCompressionPropertyKey_TransferFunction: (__bridge id)kCVImageBufferTransferFunction_sRGB,
         (__bridge id)kVTCompressionPropertyKey_RealTime: @YES,
         (__bridge id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
         (__bridge id)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),

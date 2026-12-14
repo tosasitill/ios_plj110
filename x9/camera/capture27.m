@@ -244,6 +244,17 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
         s->seq = f->sequence; s->sof = hakios_camera_sof_time(f); s->done = f->time;
         error = render(s, image);
     }
+    if (!error) {
+        // nv12_pair uses full-range BT.601 coefficients on sRGB-coded RGB.
+        // 420f specifies range, not matrix, transfer or primaries. Reapply
+        // on every checkout, before the format description is cached.
+        CVBufferSetAttachment(image, kCVImageBufferYCbCrMatrixKey,
+            kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(image, kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+        CVBufferSetAttachment(image, kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_sRGB, kCVAttachmentMode_ShouldPropagate);
+    }
     if (!error && !s->format && CMVideoFormatDescriptionCreateForImageBuffer(NULL, image, &s->format))
         error = EIO;
     if (!error) {

@@ -3,7 +3,8 @@
 #include <VideoToolbox/VideoToolbox.h>
 
 // Serial capture queue, not the UI thread. Input: borrowed 420f CMSampleBuffers
-// from X9Capture27CopySample. Consumer owns the callback context through Finish.
+// from X9Capture27CopySample (BT.601 matrix, BT.709 primaries, sRGB transfer).
+// Do not submit other colour encodings. Consumer owns the callback context through Finish.
 // The callback must check status, dropped-frame flags and the borrowed sample.
 typedef struct X9Encoder27 X9Encoder27;
 OSStatus X9HEVC27Create(int width, int height, int nominalFPS, int bitsPerSecond,
