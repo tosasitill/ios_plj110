@@ -60,6 +60,9 @@ struct x9w_frame {
  void word(unsigned tag,uint32_t v){uint8_t a[4]={(uint8_t)v,(uint8_t)(v>>8),(uint8_t)(v>>16),(uint8_t)(v>>24)};tlv(tag,a,4);}
  uint64_t submit(){p[14]=(uint8_t)(n-16);p[15]=(uint8_t)((n-16)>>8);return good?x9_md_mipc_submit(p,n):0;}
 };
+// MIPC values occupy an 8-byte padded span. A zero-length descriptor
+// instead occupies 16 bytes. Diagnostics must skip those same bytes too.
+static unsigned x9w_tlv_span(unsigned len){return len?((len+11)&~7u):16;}
 static bool x9w_wire(const uint8_t *p,unsigned n,unsigned mask=1){
  /* 159.txt: OPEN_CNF arrives with flag byte 9 = 0x02. The device's libmipc
   * RX path ignores byte 9 and the SIM mask of CNFs (mipc_init+0x4c0). INDs
@@ -69,11 +72,11 @@ static bool x9w_wire(const uint8_t *p,unsigned n,unsigned mask=1){
  unsigned at=16;
  while(at<n){
   if(n-at<4)return false;
-  unsigned tag=x9q_u16(p+at)&0x7fff,k=x9q_u16(p+at+2),size=k?((k+11)&~7u):16;
+  unsigned tag=x9q_u16(p+at)&0x7fff,k=x9q_u16(p+at+2),size=x9w_tlv_span(k);
   if(size>n-at)return false;
   for(unsigned prev=16;prev<at;){
    if((x9q_u16(p+prev)&0x7fff)==tag)return false;
-   unsigned old=x9q_u16(p+prev+2);prev+=old?((old+11)&~7u):16;
+   unsigned old=x9q_u16(p+prev+2);prev+=x9w_tlv_span(old);
   }
   at+=size;
  }
@@ -81,7 +84,7 @@ static bool x9w_wire(const uint8_t *p,unsigned n,unsigned mask=1){
 }
 static x9q_view x9w_tlv(const uint8_t *p,unsigned n,unsigned tag){
  for(unsigned at=16;at<n;){unsigned k=x9q_u16(p+at+2);
-  if((x9q_u16(p+at)&0x7fff)==(tag&0x7fff))return {p+at+4,k};at+=k?((k+11)&~7u):16;
+  if((x9q_u16(p+at)&0x7fff)==(tag&0x7fff))return {p+at+4,k};at+=x9w_tlv_span(k);
  }return {nullptr,0};
 }
 static bool x9w_byte(const uint8_t *p,unsigned n,unsigned tag,unsigned &v){
@@ -174,7 +177,7 @@ static void x9w_init_poll(uint8_t *response,unsigned room){
    char t[160];unsigned w=0;t[0]=0;
    for(unsigned at=16;at+4<=n&&w+24<sizeof(t);){unsigned tag=x9q_u16(response+at),k=x9q_u16(response+at+2);
     w+=(unsigned)snprintf(t+w,sizeof(t)-w,k==4&&at+8<=n?" %04x=%u":" %04x/%u",tag,k==4&&at+8<=n?x9q_u32(response+at+4):k);
-    at+=k?((k+11)&~7u):16;}
+    at+=x9w_tlv_span(k);}
    printf("X9 MIPC: handshake stage %u reply id 0x%04x len %u tlvs%s\n",stage,n>=12?x9q_u16(response+10):0,n,w?t:" none");
   }
   bzero(response,room);
@@ -605,16 +608,9 @@ static void x9w_publish(x9w_bearer &b,unsigned mux){
  x9w_host_expire(b,mux,x9q_ms()); // every publication entry owns its deadline gate
  if(b.abandoned||b.hold||!x9w_refs(b)){x9w_probe(b,X9WP_PUBLISH,"host-gate",0);return;}
  if(b.query_serial!=b.change_serial){x9w_probe(b,X9WP_PUBLISH,"newer-event-wait",0);if(!b.token)x9w_check(b);return;}
- // The MD may deliver EIF IFUP before the ACT CNF (191.txt) in modem
- // interface form; adopt it for the host IF_ID once trans_id is known.
- if(!x9w_interfaces[b.sim_slot][b.channel].valid)
-  for(unsigned i=0;i<20;i++){x9w_interface &m=x9w_interfaces[b.sim_slot][i];
-   if(i!=b.channel&&m.valid&&m.cmd==0&&m.serial>b.if_floor&&m.trans_id/100==b.trans_id/100){
-    x9w_interface &h=x9w_interfaces[b.sim_slot][b.channel];h=m;h.trans_id=b.trans_id;
-    h.facts.trans_id=b.trans_id;h.facts.channel=b.channel;bzero(&m,sizeof(m));
-    printf("X9 WDS: early EIF IFUP on modem interface %u adopted for host interface %u\n",i,b.channel);break;
-   }
-  }
+ // ACT sends no host IF_ID. An early IFUP is already cached under
+ // its reported channel. Never move a different channel's evidence here:
+ // even a matching IP and trans_id / 100 do not establish ownership.
  const x9w_interface &in=x9w_interfaces[b.sim_slot][b.channel];
  if(!in.valid||in.serial<=b.if_floor||in.trans_id!=b.trans_id||in.cmd!=0){x9w_probe(b,X9WP_PUBLISH,"EIF-wait-or-mismatch",0);return;}
  x9wr_identity current={b.generation,b.result_epoch,b.if_floor,b.sim_slot,b.cid,0,3};
@@ -945,27 +941,21 @@ static bool x9w_interface_event(const uint8_t *p,unsigned n,unsigned sim){
  unsigned trans,cmd;
  if(!x9w_word(p,n,0x100,trans)||!x9w_byte(p,n,0x101,cmd))return false;
  if(trans%100>=20)return true; // not a supported/owned ccmni route
- // Host IF_ID calls: mipc_internal_eif_ind (913368e8..) and the ACT CNF both
- // build host_trans = modem_trans - modem_trans%100 + host_if. A client the
- // MD does not treat as sAP still receives the modem_trans form, so map an
- // event whose hundreds match an owned call but whose interface differs.
- bool remapped=false;
- for(const x9w_bearer &b:x9w_bearers)
-  if(b.used&&b.owned&&b.result_epoch==x9a_epoch&&b.sim_slot==sim&&b.trans_id&&b.trans_id!=trans&&b.trans_id/100==trans/100){
-   printf("X9 WDS: EIF modem interface %u mapped to host interface %u (call %u)\n",trans%100,b.trans_id%100,b.cid);
-   trans=b.trans_id;remapped=true;break;
-  }
+ // No host IF_ID was requested. Keep the full observed trans_id for
+ // IFUP, IFDOWN and MTU updates, including events preceding the ACT CNF.
  // wire5 maps to configureInterfaceChange/configureIpv6Mtu in the RIL,
  // NOT to a full IFUP or a netlink global-address update. Preserve all old
  // address facts; consume only the proved MTU word from the optional v6 item.
  if(cmd==5){
-  uint64_t serial=++x9w_if_serial;unsigned count=0;
+  uint64_t serial=++x9w_if_serial;unsigned count=0,matched=0;
   if(!x9wr_optional_byte(p,n,0x106,count)||count>1)return false;
   x9q_view item=x9w_tlv(p,n,0x8107);
   if((count&&(!item.p||item.n!=24))||(!count&&item.p))return false;
   x9w_interface &in=x9w_interfaces[sim][trans%100];
   for(unsigned m=0;m<CBP_INTERFACES;m++){x9w_bearer &b=x9w_bearers[m];
    if(!b.used||!b.owned||b.result_epoch!=x9a_epoch||b.sim_slot!=sim||b.trans_id!=trans)continue;
+   if(b.abandoned||b.hold)continue;
+   matched++;
    if(in.valid&&in.cmd==0&&in.trans_id==trans&&in.facts.epoch==b.result_epoch&&in.serial>b.if_floor&&count){
     in.facts.v6.mtu_present=true;in.facts.v6.mtu=x9q_u32(item.p);
    }
@@ -976,7 +966,7 @@ static bool x9w_interface_event(const uint8_t *p,unsigned n,unsigned sim){
    if(cap>=1280&&cap<b.runtime.v6.mtu)b.runtime.v6.mtu=cap;
    x9w_dirty(b,serial,cap&&cap<1280?2u:0u);
   }
-  printf("X9 WDS: EIF5 SIM%u ccmni%u incremental v6 MTU present %u; coalesced GET refresh\n",sim+1,trans%100,count);
+  printf("X9 WDS: EIF5 SIM%u ccmni%u v6 item %u matched %u; refresh only for matched bearers\n",sim+1,trans%100,count,matched);
   return true;
  }
  if(cmd!=0&&cmd!=1){
@@ -989,7 +979,6 @@ static bool x9w_interface_event(const uint8_t *p,unsigned n,unsigned sim){
   // carries either/both halves, qualified independently against GET205.
   // No tag103 fallback MTU.
   if(x9wr_decode_ifup(p,n,sim,x9a_epoch,in.serial,in.facts)){
-   if(remapped){in.facts.trans_id=trans;in.facts.channel=trans%100;}
    in.mtu=in.facts.v4.mtu;memcpy(in.ip,in.facts.v4.address,4);
    in.valid=true; // MTU may be 0/unspecified; x9wr_match_family picks it
   }
@@ -1117,8 +1106,7 @@ static void x9w_lease_poll(){
 // cell160 diagnostic only: every EIF(4302)/DATA_MOD(4203) indication with its
 // arrival time and TLV shape. Android shows EIF5 with tag106=1 + 4203 about
 // 36 ms after ACT (the MD has the network RA); 214 never showed that form.
-// Values stay private except the first 8 bytes of the v6 item (MTU word and
-// the top of the address: tells link-local from a global prefix).
+// Never print address prefixes, descriptor contents or padding as TLVs.
 static void x9w_diag(const uint8_t *p,unsigned n){
  static unsigned shown;if(shown>=200||n<16)return;shown++;
  unsigned id=x9q_u16(p+10),trans=0,cmd=0xff,c4=0xff,c6=0xff;char tl[200];unsigned o=0;tl[0]=0;
@@ -1126,12 +1114,9 @@ static void x9w_diag(const uint8_t *p,unsigned n){
  if(id==0x4302){x9w_byte(p,n,0x101,cmd);x9w_byte(p,n,0x104,c4);x9w_byte(p,n,0x106,c6);}
  else{x9w_byte(p,n,0x100,cmd);x9w_byte(p,n,0x103,c4);x9w_byte(p,n,0x108,c6);}
  for(unsigned i=16;i+4<=n&&o+12<sizeof(tl);){unsigned t=x9q_u16(p+i),l=x9q_u16(p+i+2);
-  o+=(unsigned)snprintf(tl+o,sizeof(tl)-o," %x/%u",t,l);i+=4+((l+3)&~3u);}
- x9q_view v6=x9w_tlv(p,n,id==0x4302?0x8107:0x8109);
- printf("X9 WDS DIAG: +%llu ms IND %04x simmask %u bytes %u %s %u trans %u v4count %u v6count %u v6head %02x%02x%02x%02x %02x%02x%02x%02x tlvs%s\n",
-  (unsigned long long)x9q_ms(),id,p[8],n,id==0x4302?"cmd":"cid",cmd,trans,c4,c6,
-  v6.p&&v6.n>=8?v6.p[0]:0,v6.p&&v6.n>=8?v6.p[1]:0,v6.p&&v6.n>=8?v6.p[2]:0,v6.p&&v6.n>=8?v6.p[3]:0,
-  v6.p&&v6.n>=8?v6.p[4]:0,v6.p&&v6.n>=8?v6.p[5]:0,v6.p&&v6.n>=8?v6.p[6]:0,v6.p&&v6.n>=8?v6.p[7]:0,tl);
+  o+=(unsigned)snprintf(tl+o,sizeof(tl)-o," %x/%u",t,l);i+=x9w_tlv_span(l);}
+ printf("X9 WDS DIAG: +%llu ms IND %04x simmask %u bytes %u %s %u trans %u v4count %u v6count %u tlvs%s\n",
+  (unsigned long long)x9q_ms(),id,p[8],n,id==0x4302?"cmd":"cid",cmd,trans,c4,c6,tl);
 }
 static void x9w_poll(){
  x9w_retire_poll();

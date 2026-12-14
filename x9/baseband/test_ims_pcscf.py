@@ -26,6 +26,7 @@ class ImsPcscf(unittest.TestCase):
         end = result.index('return p.good;', end) + len('return p.good;')
         end = result.index('}', end) + 1
         wds = WDS.read_text()
+        span = wds[wds.index('static unsigned x9w_tlv_span('):wds.index('static bool x9w_wire(')]
         tlv_start = wds.index('static x9q_view x9w_tlv(')
         tlv_end = wds.index('static bool x9w_byte(', tlv_start)
         code = r'''
@@ -45,7 +46,7 @@ bool x9wr_address(const uint8_t *p, unsigned bytes){
 bool x9wr_optional_byte(const uint8_t *p, unsigned n, unsigned tag, unsigned &value);
 struct x9q_packet { bool good=true; unsigned tags[8]={}; uint8_t vals[8][128]={}; unsigned lens[8]={}; unsigned count=0;
  void tlv(unsigned tag, const void *v, unsigned len){ tags[count]=tag; lens[count]=len; memcpy(vals[count],v,len); count++; } };
-''' + wds[tlv_start:tlv_end] + r'''
+''' + span + wds[tlv_start:tlv_end] + r'''
 bool x9wr_optional_byte(const uint8_t *p, unsigned n, unsigned tag, unsigned &value){
  x9q_view t=x9w_tlv(p,n,tag); value=0; if(!t.p)return true; if(t.n!=1)return false; value=t.p[0]; return true; }
 ''' + result[start:end] + r'''
