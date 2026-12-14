@@ -2,15 +2,21 @@
 // Read-only client for authorized local images and unprotected video.
 #import <AVFoundation/AVFoundation.h>
 #include "system_decode.h"
+#import "system_render_probe.h"
 #include <time.h>
 
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-static int preview(NSURL *url)
+static int preview(NSURL *url, X9RenderProbe *probe)
 {
     uint64_t start = now();
     CGImageRef image = X9SystemCopyHEIFPreview((__bridge CFURLRef)url,4096);
     if (!image) { fprintf(stderr,"ImageIO: no HEIF primary preview\n"); return 1; }
+    if (probe) {
+        BOOL ok = [probe drawImage:image];
+        CGImageRelease(image);
+        return ok ? 0 : 1;
+    }
     size_t w = CGImageGetWidth(image), h = CGImageGetHeight(image);
     // Exercise the decoded pixels without writing an output photo.
     uint8_t luma[32*32] = {0};
@@ -32,7 +38,7 @@ static int preview(NSURL *url)
     return 0;
 }
 
-static int movie(NSURL *url, bool software)
+static int movie(NSURL *url, bool software, X9RenderProbe *probe)
 {
     uint64_t start = now(), first = 0, warm = 0, worst = 0;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -66,30 +72,39 @@ static int movie(NSURL *url, bool software)
         uint64_t elapsed = now()-t;
         CFRelease(sample);
         if (e) break;
-        CVPixelBufferLockFlags lock = kCVPixelBufferLock_ReadOnly;
-        if (CVPixelBufferLockBaseAddress(pixel,lock)) e = kVTVideoDecoderBadDataErr;
-        else {
-            const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(pixel,0);
-            if (!y || CVPixelBufferGetPlaneCount(pixel)!=2 || !CVPixelBufferGetBaseAddressOfPlane(pixel,1))
-                e = kVTVideoDecoderBadDataErr;
+        if (probe) {
+            if (![probe drawPixel:pixel]) e = kVTVideoDecoderBadDataErr;
             else if (!count) {
                 OSType f = CVPixelBufferGetPixelFormatType(pixel);
-                first = now() - start;
-                size_t w = CVPixelBufferGetWidthOfPlane(pixel,0), h = CVPixelBufferGetHeightOfPlane(pixel,0);
-                size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixel,0);
-                bool ten = f == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
-                           f == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
-                unsigned lo=255, hi=0;
-                for (unsigned i=0; i<32; ++i) for (unsigned j=0; j<32; ++j) {
-                    const uint8_t *row = y + (i*h/32)*stride;
-                    unsigned l = ten ? row[2*(j*w/32)+1] : row[j*w/32];
-                    if (l<lo) lo=l;
-                    if (l>hi) hi=l;
-                }
-                printf("VideoToolbox first=%zux%zu format=%c%c%c%c y8=%u..%u\n",w,h,
-                       (char)(f>>24),(char)(f>>16),(char)(f>>8),(char)f,lo,hi);
+                first = now()-start;
+                printf("render_input=%c%c%c%c\n",(char)(f>>24),(char)(f>>16),(char)(f>>8),(char)f);
             }
-            if (CVPixelBufferUnlockBaseAddress(pixel,lock)) e = kVTVideoDecoderBadDataErr;
+        } else {
+            CVPixelBufferLockFlags lock = kCVPixelBufferLock_ReadOnly;
+            if (CVPixelBufferLockBaseAddress(pixel,lock)) e = kVTVideoDecoderBadDataErr;
+            else {
+                const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(pixel,0);
+                if (!y || CVPixelBufferGetPlaneCount(pixel)!=2 || !CVPixelBufferGetBaseAddressOfPlane(pixel,1))
+                    e = kVTVideoDecoderBadDataErr;
+                else if (!count) {
+                    OSType f = CVPixelBufferGetPixelFormatType(pixel);
+                    first = now() - start;
+                    size_t w = CVPixelBufferGetWidthOfPlane(pixel,0), h = CVPixelBufferGetHeightOfPlane(pixel,0);
+                    size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixel,0);
+                    bool ten = f == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
+                               f == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange;
+                    unsigned lo=255, hi=0;
+                    for (unsigned i=0; i<32; ++i) for (unsigned j=0; j<32; ++j) {
+                        const uint8_t *row = y + (i*h/32)*stride;
+                        unsigned l = ten ? row[2*(j*w/32)+1] : row[j*w/32];
+                        if (l<lo) lo=l;
+                        if (l>hi) hi=l;
+                    }
+                    printf("VideoToolbox first=%zux%zu format=%c%c%c%c y8=%u..%u\n",w,h,
+                           (char)(f>>24),(char)(f>>16),(char)(f>>8),(char)f,lo,hi);
+                }
+                if (CVPixelBufferUnlockBaseAddress(pixel,lock)) e = kVTVideoDecoderBadDataErr;
+            }
         }
         CVPixelBufferRelease(pixel);
         if (!e) {
@@ -126,16 +141,25 @@ static int movie(NSURL *url, bool software)
 int main(int argc, char **argv)
 {
     @autoreleasepool {
-        if (argc != 3) {
-            fprintf(stderr,"usage: %s heif|hevc|hevc-software LOCAL_FILE\n",argv[0]);
+        BOOL render = argc == 4 && (!strcmp(argv[3],"--metal") || !strcmp(argv[3],"--metal-rebuild"));
+        if (argc != 3 && !render) {
+            fprintf(stderr,"usage: %s heif|hevc|hevc-software LOCAL_FILE [--metal|--metal-rebuild]\n",argv[0]);
             return 2;
         }
         NSString *path = [NSString stringWithUTF8String:argv[2]];
         if (!path.length) return 2;
         NSURL *url = [NSURL fileURLWithPath:path];
-        if (!strcmp(argv[1],"heif")) return preview(url);
-        if (!strcmp(argv[1],"hevc")) return movie(url,false);
-        if (!strcmp(argv[1],"hevc-software")) return movie(url,true);
-        return 2;
+        X9RenderProbe *probe = nil;
+        if (render) {
+            probe = [[X9RenderProbe alloc] initWithReuse:!strcmp(argv[3],"--metal")];
+            if (!probe) { fprintf(stderr,"Metal unavailable\n"); return 1; }
+        }
+        int status;
+        if (!strcmp(argv[1],"heif")) status = preview(url,probe);
+        else if (!strcmp(argv[1],"hevc")) status = movie(url,false,probe);
+        else if (!strcmp(argv[1],"hevc-software")) status = movie(url,true,probe);
+        else return 2;
+        if (probe && ![probe finish]) return 1;
+        return status;
     }
 }

@@ -33,11 +33,15 @@ def main():
         # Do not link the legacy bridge/constructor into ordinary app clients.
         flags = [str(clang), '-target', 'arm64-apple-ios17.0', '-isysroot', str(sdk),
                  '-O3', '-fblocks', '-fobjc-arc', '-Wall', '-Wextra', '-Werror']
-        obj = a.out / 'system_decode.o'
         archive = a.out / 'libX9SystemDecode.a'
-        subprocess.run(flags + ['-c', str(HERE / 'system_decode.m'), '-o', str(obj)], check=True)
-        subprocess.run([str(clang.with_name('libtool')), '-static', '-o', str(archive), str(obj)], check=True)
-        subprocess.run(flags + [str(HERE / 'system_decode_ctl.m'), str(archive), *frameworks,
+        objects = []
+        for stem in ('system_decode', 'system_render'):
+            obj = a.out / (stem + '.o')
+            subprocess.run(flags + ['-c', str(HERE / (stem + '.m')), '-o', str(obj)], check=True)
+            objects.append(str(obj))
+        subprocess.run([str(clang.with_name('libtool')), '-static', '-o', str(archive), *objects], check=True)
+        subprocess.run(flags + [str(HERE / 'system_decode_ctl.m'), str(HERE / 'system_render_probe.m'),
+                                str(archive), *frameworks, '-framework', 'Metal', '-framework', 'CoreImage',
                                 '-framework', 'Foundation', '-framework', 'AVFoundation',
                                 '-framework', 'ImageIO', '-o', str(a.out / 'sysdecode')], check=True)
         return
