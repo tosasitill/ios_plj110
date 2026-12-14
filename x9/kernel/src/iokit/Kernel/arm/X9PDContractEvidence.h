@@ -32,11 +32,11 @@ public:
     // One instance per verified owner. Identity is supplied by its caller, not
     // by data on a wire. Epoch must strictly increase across loss of evidence.
     explicit X9PDContractEvidence(const void *owner) : owner_(owner) {}
-    void invalidate() { phase_ = Idle; }
+    bool invalidate() { phase_ = Idle; return false; }
 
     // Sequence counts only these normalized (deduplicated) observations,
     // not PD header message IDs. Deadline is the owner's monotonic deadline.
-    void consume(const void *owner, uint64_t now, const Message &m,
+    bool consume(const void *owner, uint64_t now, const Message &m,
                  const Capability *caps = nullptr, unsigned count = 0) {
         if (!owner_ || owner != owner_ || m.observed > now || now >= m.expires ||
             m.observed < lastObserved_ || now < lastNow_) return invalidate();
@@ -72,6 +72,12 @@ public:
                     phase_ = Requested;
                     break;
                 }
+                case Rejected:
+                    // Only an explicit rejection of this pending request leaves
+                    // the current capabilities available for a fixed fallback.
+                    if (phase_ != Requested || m.transaction != transaction_) return invalidate();
+                    phase_ = Offered;
+                    break;
                 case Accepted:
                     if (phase_ != Requested || m.transaction != transaction_) return invalidate();
                     phase_ = Transition;
@@ -87,6 +93,7 @@ public:
         sequence_ = m.sequence;
         lastObserved_ = m.observed;
         expires_ = m.expires;
+        return true;
     }
 
     Kind inspect(const void *owner, uint64_t now, const Readback &r) {
