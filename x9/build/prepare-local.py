@@ -31,7 +31,7 @@ def connect(link, target):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--check', action='store_true', help='Validate paths without changing files')
-    ap.add_argument('--ios27', action='store_true', help='Also verify the private iPhone17,1 24A446 input')
+    ap.add_argument('--ios27', action='store_true', help='Verify the private iPhone17,1 24A446 input instead of the legacy iOS 16 disk images')
     a = ap.parse_args()
     if a.ios27:
         sys.path.insert(0, str(ROOT / 'x9/xnu/ios27'))
@@ -46,9 +46,13 @@ def main():
                 LOCAL / 'x9/baseband/Mav17-9.00.02.Release.bbfw', LOCAL / 'x9/wifi-fw',
                 LOCAL / 'x9/wifi-nvram/WIFI', LOCAL / 'x9/modem/mdota', LOCAL / 'x9/carrier/CBN_cn_iPhone.ipcc',
                 LOCAL / 'x9/usb/native-20H392/kernelcache.macho', LOCAL / 'references/XnuPrelink/emit_prelink.py',
-                LOCAL / 'vendor/oppo-camera-imgsensor-common', LOCAL / 'apple/ios16-20H392',
+                LOCAL / 'vendor/oppo-camera-imgsensor-common',
                 WORK / 'mesa-source', WORK / 'mesa-render-source',
                 WORK / 'metal2vulkan-pan205-source', WORK / 'libdrm-2.4.133']
+    # The full 20H392 disk images are only used by the legacy root builder.
+    # Keep any individual 20H392 inputs still shared by native paths above.
+    if not a.ios27:
+        required.append(LOCAL / 'apple/ios16-20H392')
     required += [LOCAL / 'x9/bluetooth/android-mt6653' / name for name in
                  ('libbluetooth_mtk.so', 'btinit.bin', 'properties.txt', 'BT_FW.cfg')]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]
