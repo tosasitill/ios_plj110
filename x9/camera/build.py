@@ -114,23 +114,29 @@ def main():
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--vendor-root', type=Path, help='OPPO modules/vendor/oplus/kernel/camera/imgsensor/common')
+    ap.add_argument('--preview-only', action='store_true',
+                    help='Build only the standalone arm64e reader, preserving generated bridge and sensor inputs')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
-    sensor_tables(a.vendor_root, a.out)
+
     clang = a.developer_dir / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = a.developer_dir / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
-    common = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
-              '-Os', '-fblocks', '-Wall', '-Wextra', '-Wno-deprecated-declarations']
+    target = 'arm64e-apple-ios16.0' if a.preview_only else 'arm64-apple-ios16.0'
+    common = [str(clang), '-target', target, '-isysroot', str(sdk),
+              '-fblocks', '-Wall', '-Wextra', '-Wno-deprecated-declarations']
+    ctl = a.out / 'cameractl'
+    subprocess.run(common + ['-O3', str(HERE / 'cameractl.c'), str(HERE / 'camera_isp.c'), '-o', str(ctl)], check=True)
+    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(ctl)], check=True)
+    if a.preview_only:
+        return
+    sensor_tables(a.vendor_root, a.out)
     library = a.out / 'libx9-camera.dylib'
-    subprocess.run(common + ['-dynamiclib', '-framework', 'Foundation', '-framework', 'CoreMedia',
+    subprocess.run(common + ['-Os', '-dynamiclib', '-framework', 'Foundation', '-framework', 'CoreMedia',
                             '-framework', 'CoreVideo', '-framework', 'IOSurface',
                             '-install_name', '/usr/lib/libx9-camera.dylib',
                             str(HERE / 'media_bridge.m'), str(HERE / 'media_profile.m'), str(HERE / 'camera_device.c'),
                             str(HERE / 'camera_isp.c'), '-o', str(library)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(library)], check=True)
-    ctl = a.out / 'cameractl'
-    subprocess.run(common + [str(HERE / 'cameractl.c'), '-o', str(ctl)], check=True)
-    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(ctl)], check=True)
     data = library.read_bytes()
     if not data or len(data) > 512 * 1024:
         raise ValueError('camera library outside 512 KiB embedding budget')

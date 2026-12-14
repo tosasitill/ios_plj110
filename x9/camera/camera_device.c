@@ -59,6 +59,7 @@
 #include "../kernel/src/bsd/dev/x9_camera.h"
 #include "camera_stop.h"
 #include "camera_status.h"
+#include "camera_frame.h"
 #include "camera_profile.h"
 _Static_assert(sizeof(struct hakios_camera_frame)==120,"RAW10 v2 wire layout");
 _Static_assert(__builtin_offsetof(struct hakios_camera_frame,sof_time_lo)==100,"RAW10 timing offset");
@@ -1965,32 +1966,6 @@ load_tuning(struct isp *isp, uint32_t sensor)
     say("uncalibrated X9 RAW10: identity CCM, no LSC (not production colour)");
 }
 
-static bool valid_frame(const struct hakios_camera_frame *f, uint32_t sensor)
-{
-    bool tele=sensor==X9_CAMERA_TELEPHOTO,uw=sensor==X9_CAMERA_ULTRAWIDE;
-    uint32_t width=sensor==X9_CAMERA_FRONT?3264:4096,height=sensor==X9_CAMERA_FRONT?2448:3072;
-    uint32_t margin=uw?24:tele?56:48;
-    uint32_t stride=(width/4*5+63)&~63u;
-    uint64_t sof_time=hakios_camera_sof_time(f);
-    for (unsigned i=0;i<sizeof(f->reserved)/sizeof(f->reserved[0]);i++)
-        if (f->reserved[i]) return false;
-    return !memcmp(f->magic, HAKIOS_CAMERA_MAGIC, 8) && f->header_bytes == sizeof(*f) &&
-        f->sensor == sensor && f->format == 1 && f->bayer == ((tele||uw)?1u:sensor==1?3u:0u) && f->black == 64 &&
-        x9_camera_sensor_valid(sensor) && f->width==width && f->height==height && f->stride==stride &&
-        (uint64_t)f->stride * f->height <= X9_CAMERA_MAX_BYTES &&
-        f->line_ns==(uw?5200u:tele?8538u:sensor==1?4415u:4361u) && f->gain_unity==1024 &&
-        f->gain_max==65536 && f->gain >= f->gain_unity && f->gain <= f->gain_max &&
-        f->frame_lines_min==(uw?6408u:tele?3888u:sensor==1?7546u:7642u) &&
-        f->frame_lines_max==(uw?65535u:sensor==2?65530u:65532u) && f->margin==margin &&
-        f->frame_lines_min > f->margin && f->frame_lines >= f->frame_lines_min &&
-        f->frame_lines <= f->frame_lines_max && f->exposure_lines >= (uw?4u:tele?8u:sensor==1?6u:16u) &&
-        (sensor!=1 || (!(f->frame_lines%2) && !(f->exposure_lines%2))) &&
-        (!tele || (!(f->frame_lines%4) && !(f->exposure_lines%4))) &&
-        f->exposure_lines <= f->frame_lines - f->margin && f->time && sof_time &&
-        f->timing_flags==HAKIOS_CAMERA_TIMING_SOF && sof_time<=f->time &&
-        f->time<=mach_absolute_time() && f->sequence && f->focus==HAKIOS_CAMERA_NO_FOCUS;
-}
-
 static void *
 worker(void *context)
 {
@@ -2122,7 +2097,7 @@ worker(void *context)
 				break;
 			}
 			/* Start already selected this sensor synchronously. A mismatched record is not permission to reissue SENSOR. */
-			if (!valid_frame(&head, s->physical_sensor)) {
+			if (!x9_camera_valid_frame(&head, s->physical_sensor)) {
                 say("invalid RAW10 header: sensor=%u expected=%u format=%u bayer=%u size=%ux%u stride=%u header=%u; stopping",
                     head.sensor, s->physical_sensor, head.format, head.bayer, head.width, head.height,
                     head.stride, head.header_bytes); error=EPROTO; break;
@@ -2149,7 +2124,7 @@ worker(void *context)
 		}
 
 		const struct hakios_camera_frame *f = (const void *)buffer;
-		if (!valid_frame(f, s->physical_sensor) ||
+		if (!x9_camera_valid_frame(f, s->physical_sensor) ||
             bytes != sizeof(*f) + (size_t)f->stride * f->height ||
             f->sequence<=last_sequence || f->time<=last_time || hakios_camera_sof_time(f)<=last_sof) {
             say("invalid/stale frame: sensor=%u expected=%u seq=%llu prior=%llu SOF=%llu prior=%llu "

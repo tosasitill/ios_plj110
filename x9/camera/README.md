@@ -10,6 +10,16 @@ cameracaptured 另有四种 imgBlk 着色器拒绝及两次渲染目标格式拒
 
 RAW10 测光、调焦统计、镜头校正、预览和静态照片沿用同一个帧黑电平。
 BGRA 和 NV12 渲染按条带建立色彩矩阵，放大时复用相邻 Bayer 列。
+
+### 独立取景处理检查
+
+`python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --preview-only --out x9/out/reader`
+会构建 arm64e cameractl，保留现有传感器表和 20H392 桥。
+`cameractl preview back` 和 `cameractl preview front` 仅在明确授权实拍时使用。
+每次处理 8 帧，逐帧核对传感器、尺寸、增益、序号、SOF 和 DONE，
+做白平衡和 1280×720 全范围 NV12 转换，只输出亮度范围和时间计数。
+转换支持 NEON 和标量尾部。该命令不保存图像，不接管系统相机，
+不显示画面，也不证明系统相机可用。记录独立停止回执，失败不重试。
 在 x9/camera 下用 clang -O2 -fsanitize=address,undefined test_preview.c
 camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输入，
 仅验证数值和布局。另见 test_frame_rate.c。未验收真机取景、录像或退役。

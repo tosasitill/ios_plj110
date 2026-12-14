@@ -10,6 +10,8 @@
 #include "hakios.camera.h"
 #include "../kernel/src/bsd/dev/x9_camera.h"
 #include "camera_stop.h"
+#include "camera_frame.h"
+#include "camera_isp.h"
 _Static_assert(sizeof(struct x9_camera_mm_status)==576,"camera MM ABI");
 _Static_assert(sizeof(struct x9_camera_receiver)==1192,"camera receiver ABI");
 _Static_assert(sizeof(struct x9_camera_config)==720,"camera config ABI");
@@ -93,19 +95,86 @@ static void print_receiver(const struct x9_camera_receiver *r)
             printf("CAMSV0 %s +%04x=%08x -> %08x\n",name,sv_off[i],r->before.sv[bank][i],r->after.sv[bank][i]);
     }
 }
+/* Exercise the preview path independently of the version-specific CMCapture
+ * adapter. No files, no simulated frames and no claim of screen presentation. */
+static int read_frames(int fd, uint32_t sensor, bool preview)
+{
+    struct hakios_camera_frame peek;
+    ssize_t got = read(fd, &peek, sizeof(peek));
+    if (got < 0) return errno;
+    if (got != sizeof(peek) || !x9_camera_valid_frame(&peek, sensor)) return EPROTO;
+
+    enum { W = 1280, H = 720 };
+    size_t size = sizeof(peek) + (size_t)peek.stride * peek.height;
+    uint8_t *input = malloc(size);
+    uint8_t *output = preview ? malloc(W * H * 3 / 2) : NULL;
+    struct isp isp;
+    uint64_t sequence = 0, sof = 0, done = 0;
+    int error = 0;
+    if (!input || (preview && !output)) {
+        error = ENOMEM;
+        goto out;
+    }
+    if (preview) isp_init(&isp);
+    for (unsigned i = 0; i < (preview ? 8u : 1u); ++i) {
+        got = read(fd, input, size);
+        if (got < 0) { error = errno; break; }
+        if ((size_t)got != size) { error = EMSGSIZE; break; }
+        const struct hakios_camera_frame *f = (const void *)input;
+        if (!x9_camera_valid_frame(f, sensor) ||
+            size != sizeof(*f) + (size_t)f->stride * f->height ||
+            f->sequence < peek.sequence || f->sequence <= sequence ||
+            hakios_camera_sof_time(f) <= sof || f->time <= done) {
+            error = EPROTO;
+            break;
+        }
+        sequence = f->sequence;
+        sof = hakios_camera_sof_time(f);
+        done = f->time;
+        printf("physical RAW10 sensor=%u %ux%u stride=%u sequence=%llu time=%llu\n",
+               f->sensor, f->width, f->height, f->stride,
+               (unsigned long long)sequence, (unsigned long long)done);
+        if (!preview) continue;
+        const uint8_t *raw = input + sizeof(*f);
+        struct isp_stats stats;
+        isp_measure(&isp, f, raw, &stats);
+        isp_awb(&isp, &stats);
+        uint64_t start = mach_absolute_time();
+        if (!isp_render_nv12(&isp, f, raw, output, W, output + W * H, W,
+                             W, H, 0, H, false)) {
+            error = EINVAL;
+            break;
+        }
+        uint64_t ticks = mach_absolute_time() - start;
+        uint8_t low = 255, high = 0;
+        for (size_t j = 0; j < W*H; ++j) {
+            if (output[j] < low) low = output[j];
+            if (output[j] > high) high = output[j];
+        }
+        printf("ISP offscreen 420f %ux%u seq=%llu sof=%llu render_ticks=%llu Y=%u..%u\n",
+               W, H, (unsigned long long)sequence, (unsigned long long)sof,
+               (unsigned long long)ticks, low, high);
+    }
+out:
+    free(output);
+    free(input);
+    return error;
+}
+
 int main(int argc,char **argv)
 {
+    bool preview=argc==3 && !strcmp(argv[1],"preview");
     bool probe=argc==3 && !strcmp(argv[1],"probe");
     bool pipeline=argc==3 && !strcmp(argv[1],"pipeline");
     bool resources=argc==2 && !strcmp(argv[1],"resources");
     bool clocks=argc==3 && !strcmp(argv[1],"clocks");
     bool receiver=argc==3 && !strcmp(argv[1],"receiver");
     bool standby=argc==3 && !strcmp(argv[1],"standby");
-    const char *which=(probe||pipeline||clocks||receiver||standby)?argv[2]:argc==2?argv[1]:"status";
+    const char *which=(preview||probe||pipeline||clocks||receiver||standby)?argv[2]:argc==2?argv[1]:"status";
     unsigned sensor=!strcmp(which,"back")?1:!strcmp(which,"front")?2:!strcmp(which,"tele")?X9_CAMERA_TELEPHOTO:!strcmp(which,"ultrawide")?X9_CAMERA_ULTRAWIDE:0;
-    if(argc>3 || (argc==3 && !probe && !pipeline && !clocks && !receiver && !standby) || ((probe||pipeline||clocks||receiver||standby) && !sensor) ||
+    if(argc>3 || (argc==3 && !preview && !probe && !pipeline && !clocks && !receiver && !standby) || ((preview||probe||pipeline||clocks||receiver||standby) && !sensor) ||
        (argc>=2 && !sensor && !resources && strcmp(which,"status"))) {
-        fprintf(stderr,"usage: cameractl status|resources|{back,front,tele,ultrawide}|{probe,standby,pipeline,clocks,receiver} {back,front,tele,ultrawide}\n");return 2;
+        fprintf(stderr,"usage: cameractl status|resources|{back,front,tele,ultrawide}|{preview,probe,standby,pipeline,clocks,receiver} {back,front,tele,ultrawide}\n");return 2;
     }
     int fd=open(X9_CAMERA_DEVICE,((sensor && !pipeline)||resources?O_RDWR:O_RDONLY)|O_CLOEXEC);
     if(fd<0){perror(X9_CAMERA_DEVICE);return 1;}
@@ -211,16 +280,7 @@ int main(int argc,char **argv)
     if(!sensor){return finish(fd,0,physical);}
     struct hakios_camera_command c={.command=HAKIOS_CAMERA_SENSOR,.a=sensor,.b=~0u};
     if(write(fd,&c,sizeof(c))!=sizeof(c)){perror("start");return finish(fd,1,physical);}
-    struct hakios_camera_frame h;
-    if(read(fd,&h,sizeof(h))!=sizeof(h)){perror("frame header");return finish(fd,1,physical);}
-    if(memcmp(h.magic,HAKIOS_CAMERA_MAGIC,8) || h.header_bytes!=sizeof(h) ||
-       !h.height || !h.stride || (uint64_t)h.stride*h.height>X9_CAMERA_MAX_BYTES){return finish(fd,1,physical);}
-    size_t bytes=sizeof(h)+(size_t)h.stride*h.height;void *buffer=malloc(bytes);
-    if(!buffer){return finish(fd,1,physical);}
-    ssize_t n=read(fd,buffer,bytes);
-    if(n==(ssize_t)bytes){h=*(struct hakios_camera_frame*)buffer;
-        printf("physical RAW10 sensor=%u %ux%u stride=%u sequence=%llu time=%llu\n",h.sensor,h.width,h.height,h.stride,
-               (unsigned long long)h.sequence,(unsigned long long)h.time);}
-    else perror("frame");
-    free(buffer);return finish(fd,n==(ssize_t)bytes?0:1,physical);
+    int error = read_frames(fd, sensor, preview);
+    if (error) fprintf(stderr, "camera frame: %s (%d)\n", strerror(error), error);
+    return finish(fd, error != 0, physical);
 }
