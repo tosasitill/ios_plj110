@@ -958,6 +958,41 @@ static bool x9c_calllist_select(unsigned sim,unsigned *id,unsigned *ios_state,un
  if(x9_md_mipc_call_snapshot(&o)!=1||x9_md_mipc_call_incoming_snapshot(&in)!=1)return false;
  return x9c_calllist_select_state(o,in,sim,id,ios_state,direction,reason,epoch,revision);
 }
+/* The optional diagnostic pin belongs to one published call, not to
+ * any one QMUX slot. A reused numeric id is not the same epoch. All
+ * changes run on the QMI owner, outside the MD -> QMUX callback. */
+static struct {bool active;unsigned sim,id,direction;uint64_t epoch;} x9c_probe;
+static void x9c_probe_drop(){
+ if(!x9c_probe.active)return;
+ bzero(&x9c_probe,sizeof(x9c_probe));x9_md_call_probe_cancel();
+}
+static void x9c_probe_published(unsigned sim,unsigned id,unsigned state,unsigned direction,uint64_t epoch){
+ if(sweet_x9_arg("x9_call_probe",0)<1)return;
+ auto &p=x9c_probe;
+ bool same=p.active&&p.sim==sim&&p.id==id&&p.direction==direction&&p.epoch==epoch;
+ if(state==9){
+  if(same){x9_md_call_probe(sim,id,state);bzero(&p,sizeof(p));}
+  return;
+ }
+ if(!same){x9c_probe_drop();p={true,sim,id,direction,epoch};}
+ x9_md_call_probe(sim,id,state);
+}
+/* Loss of the last published client, MIPC quarantine or a missed END
+ * (including queue/OOM loss) cannot leave a probe pin live. Releasing
+ * this pin is NOT a CallList publication or authority to end a call. */
+static void x9c_probe_reconcile(){
+ const auto &p=x9c_probe;if(!p.active)return;
+ unsigned id,state,direction;uint64_t epoch,revision;struct x9cw_end_reason reason={};
+ if(x9w_control_ready&&x9c_calllist_select(p.sim,&id,&state,&direction,&reason,&epoch,&revision)&&
+    state!=9&&id==p.id&&direction==p.direction&&epoch==p.epoch){
+  for(unsigned slot=0;slot<CBQ_MAX_CLIENTS;slot++){
+   const auto &c=x9c_clients[slot];
+   if(c.registered&&c.calllist_valid&&c.calllist_direction==direction&&c.calllist_epoch==epoch&&
+      c.calllist_id==id&&x9c_bound_live(slot,p.sim,c.generation,c.binding))return;
+  }
+ }
+ x9c_probe_drop();
+}
 struct x9c_calllist_publication {
  unsigned slot,sim,id,direction;uint64_t generation,binding,bridge_generation,epoch,revision;
  bb_x9_call_frame frame;
@@ -1005,7 +1040,7 @@ static void x9c_calllist_flush(unsigned slot){
   printf("X9 CALL: CallList46 sim=%u id=%u state=%u dir=%u ct=%u ep=%llu rev=%llu\n",
          c.sim+1,id,ios_state,direction,technology,(unsigned long long)epoch,
          (unsigned long long)revision);
-  x9_md_call_probe(c.sim,id,ios_state);}
+  x9c_probe_published(c.sim,id,ios_state,direction,epoch);}
  bzero(sdu,sizeof(sdu));
 }
 static void x9c_error(struct x9c_dial_job &j,uint16_t err){
@@ -1104,6 +1139,7 @@ static void x9c_del(unsigned slot){
  }
  if(slot<CBQ_MAX_CLIENTS)bzero(&x9c_clients[slot],sizeof(x9c_clients[slot]));
  if(x9c_dial_job.used&&x9c_dial_job.slot==slot){x9c_dial_job.answered=true;bzero(x9c_dial_job.req,sizeof(x9c_dial_job.req));}
+ x9c_probe_reconcile();
  /* Keep token/epoch even if this QRTR client slot is reused. */
 }
 static void x9c_dial_poll(uint8_t *frame);
@@ -1168,6 +1204,7 @@ static void x9c_poll(){
  x9c_answer_poll(frame);
  x9c_dial_poll(frame);
  x9c_response_poll();
+ x9c_probe_reconcile();
  x9c_finish_reason_poll(frame);
  x9c_dial_ims_poll(frame);
 }

@@ -22,7 +22,6 @@
 
 #define X9CP_CH 512u           /* CCCI logical channels counted (ids seen up to 216) */
 #define X9CP_CCCI_PCM_RX 4u    /* eccci ccci_core.h: CCCI_PCM_RX */
-#define X9CP_AUD_LOG_MAX 32u   /* ch4 packets printed per call */
 
 enum x9cp_action { X9CP_NONE = 0, X9CP_START = 1, X9CP_SNAP = 2, X9CP_END = 3 };
 
@@ -31,7 +30,6 @@ struct x9cp_region { uint32_t nonzero, signature, first_nonzero; };
 struct x9_call_probe {
  unsigned active, sim, id, state, calls;
  uint32_t base[X9CP_CH];       /* channel counters at the previous snapshot */
- uint32_t aud_logged;          /* ch4 packets printed this call */
  struct x9cp_region emi[3], emi_start[3];
  unsigned emi_valid;
 };
@@ -47,7 +45,7 @@ static inline enum x9cp_action x9cp_observe(struct x9_call_probe *p, unsigned si
  if (!p->active) {
   if (state == 9) return X9CP_NONE;            /* end of a call never seen */
   p->active = 1; p->sim = sim; p->id = id; p->state = state; p->calls++;
-  p->aud_logged = 0; p->emi_valid = 0;
+  p->emi_valid = 0;
   return X9CP_START;
  }
  if (p->sim != sim || p->id != id) { p->active = 0; return X9CP_END; }
@@ -89,13 +87,11 @@ static inline unsigned x9cp_channel_deltas(struct x9_call_probe *p, const uint32
  return n;
 }
 
-/* ch4 packets are printed only while a call is up, at most
- * X9CP_AUD_LOG_MAX per call; outside a call they are only counted. */
-static inline int x9cp_log_aud(struct x9_call_probe *p)
+/* PCM is counters-only, even outside a call or with probing enabled.
+ * The generic modem packet-head logger must not expose audio words. */
+static inline int x9cp_packet_head_allowed(unsigned channel)
 {
- if (!p->active || p->aud_logged >= X9CP_AUD_LOG_MAX) return 0;
- p->aud_logged++;
- return 1;
+ return channel != X9CP_CCCI_PCM_RX && channel != 10 && channel != 216;
 }
 
 #endif

@@ -93,6 +93,9 @@ static inline int x9_voice_usip_bind(struct x9_voice_usip *o,
                                      uint32_t md_view){
  if (!o || o->bound || o->refs || o->mapped) return -1;
  if (!pa || (pa & 0xfffu) || size < X9_VOICE_USIP_EXTENT) return -2;
+ /* The map glue rounds in uint32_t. Neither that size nor the end
+  * of the resulting physical range may wrap. */
+ if (size > UINT32_MAX-0xfffu || pa > UINT64_MAX-((size+0xfffu)&~0xfffu)) return -2;
  o->pa = pa; o->size = size; o->md_view = md_view; o->bound = 1;
  return 0;
 }
@@ -103,7 +106,12 @@ static inline int x9_voice_usip_bind(struct x9_voice_usip *o,
  * may be outstanding. */
 static inline int x9_voice_usip_acquire(struct x9_voice_usip *o){
  if (!o || !o->bound) return -1;
- if (o->mapped) { o->refs++; return 0; }
+ if (o->mapped) {
+  /* Last release handed the VA to unmap_done. Never revive that VA
+   * or let a counter wrap masquerade as a last release. */
+  if (!o->refs || o->refs == ~0u) return -2;
+  o->refs++; return 0;
+ }
  if (o->refs) return -2;              /* map already in flight */
  o->refs = 1;
  return 1;

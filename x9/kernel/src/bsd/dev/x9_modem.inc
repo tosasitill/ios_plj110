@@ -45,6 +45,7 @@
 #define X9MD_POWER_CONFIG 6
 #define X9MD_FLIGHT_MODE_SET 7
 #include "x9_voice_smem.h"
+#include "x9_modem_bridge.h"
 #include "x9_voice_usip.h"
 
 #define X9MD_CCIF_CLK_REQUEST 14
@@ -528,8 +529,8 @@ static void x9md_voice_usip_release(void){
 }
 
 /* ---- call-audio probe (x9_call_probe=1|2, default off) ----
- * Observation only (x9_call_probe.h): CCCI per-channel RX counters, ch4
- * (CCCI_PCM_RX, /dev/ccci_aud) packet heads while a call is up, USIP EMI
+ * Observation only (x9_call_probe.h): CCCI per-channel RX counters
+ * (CCCI_PCM_RX counts only, never packet heads), USIP EMI
  * statistics through the L5 owner's pin (x9_call_probe binds it; level 1
  * reads only AP_USIP_PARAMETER, the part Android's HAL itself accesses;
  * level 2 adds ADSP_PHONECALL/SMARTPA), and the media AFE software state.
@@ -544,7 +545,7 @@ static volatile uint32_t *x9md_cp_emi;
 
 static void x9md_cp_snapshot(const char *tag,int level){
  uint32_t now[X9CP_CH],d[16][2];
- for(unsigned c=0;c<X9CP_CH;c++)now[c]=x9md_ch_rx[c];
+ for(unsigned c=0;c<X9CP_CH;c++)now[c]=__atomic_load_n(&x9md_ch_rx[c],__ATOMIC_RELAXED);
  unsigned n=x9cp_channel_deltas(&x9md_cp,now,d,16);
  char line[192];unsigned lp=0;line[0]=0;
  for(unsigned i=0;i<n&&lp+24<sizeof(line);i++)
@@ -591,6 +592,16 @@ void x9_md_call_probe(unsigned sim,unsigned id,unsigned ios_state){
   }
   break;
  }
+ lck_mtx_unlock(&x9md_cp_lock);
+}
+
+/* Called by the serial QMI owner outside MD and QMUX locks. Do not
+ * sample abandoned memory, fabricate an END event, or drop a boot pin. */
+void x9_md_call_probe_cancel(void){
+ lck_mtx_lock(&x9md_cp_lock);
+ if(x9md_cp_emi){x9md_voice_usip_release();x9md_cp_emi=0;}
+ unsigned calls=x9md_cp.calls;
+ bzero(&x9md_cp,sizeof(x9md_cp));x9md_cp.calls=calls;
  lck_mtx_unlock(&x9md_cp_lock);
 }
 
@@ -1004,14 +1015,8 @@ static void x9md_listen(unsigned ms_total,int serve){
     uint32_t *h=(uint32_t *)pkt;
     unsigned chn=h[2]&0xffff,seq=(h[2]>>16)&0x7fff;
     pk++;
-    if(chn<X9CP_CH)x9md_ch_rx[chn]++;
-    /* ch4 heads while a call is up; aud_logged is a diagnostic budget, a
-     * benign race with the probe thread at worst prints one line more. */
-    if(chn==X9CP_CCCI_PCM_RX&&!exp&&sweet_x9_arg("x9_call_probe",0)>=1&&x9cp_log_aud(&x9md_cp))
-     printf("X9 CALLPROBE: ccci_aud rx %u ms q%u len %u seq %u rsv=%08x | %08x %08x %08x %08x %08x %08x\n",
-      (unsigned)(ns/1000000),qi,len,seq,h[3],len>16?h[4]:0,len>20?h[5]:0,len>24?h[6]:0,
-      len>28?h[7]:0,len>32?h[8]:0,len>36?h[9]:0);
-    if(chn!=10&&chn!=216&&(pk<=400&&(pk<=60||(chn!=14&&chn!=32))||(chn!=14&&chn!=32&&pk<=3000)))
+    if(chn<X9CP_CH)__atomic_fetch_add(&x9md_ch_rx[chn],1,__ATOMIC_RELAXED);
+    if(x9cp_packet_head_allowed(chn)&&(pk<=400&&(pk<=60||(chn!=14&&chn!=32))||(chn!=14&&chn!=32&&pk<=3000)))
      printf("X9 MODEM: PKT %u ms %sq%u len %u ch %u seq %u d0=%08x d1=%08x rsv=%08x | %08x %08x %08x %08x\n",
       (unsigned)(ns/1000000),exp?"exp ":"",qi,len,chn,seq,h[0],h[1],h[3],
       len>16?h[4]:0,len>20?h[5]:0,len>24?h[6]:0,len>28?h[7]:0);

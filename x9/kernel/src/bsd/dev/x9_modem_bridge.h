@@ -82,11 +82,15 @@ int x9_md_mipc_call_cursor(uint32_t *sequence);
 /* Call-audio probe (x9_call_probe=1|2, default off; x9_call_probe.h):
  * fed with every successful CallList46 publication; observation only. */
 void x9_md_call_probe(unsigned sim, unsigned id, unsigned ios_state);
+/* Lost observation ownership, not an inferred call END or a modem command.
+ * Drop only the per-call probe pin, with no final stale EMI read. */
+void x9_md_call_probe_cancel(void);
 /* Trusted synchronous CALL publication only: the callback must not allocate
  * or reenter MD. 1=actual queue admission, 0=queue reject, -1=dead/future fence. */
 typedef int (*x9_md_mipc_call_publish_cb)(void *context);
 int x9_md_mipc_call_publish(uint32_t floor,
  x9_md_mipc_call_publish_cb callback, void *context);
+struct x9cw_outbound_state;
 struct x9cw_inbound_state;
 typedef int (*x9_md_mipc_call_publish_state_cb)(void *context,
  const struct x9cw_outbound_state *, const struct x9cw_inbound_state *);
@@ -98,12 +102,10 @@ int x9_md_mipc_call_event_ordered(uint8_t *frame, uint32_t capacity, uint32_t *l
  * number disclosure or fabricated idle baseline. GET_STATUS count is valid
  * only after a complete owned090a; ECPI state requires full4901 frames.
  * Returns1 copied, -1 unavailable; zero-initialized state means UNKNOWN. */
-struct x9cw_outbound_state;
 int x9_md_mipc_call_snapshot(struct x9cw_outbound_state *state);
 /* Independent MT observation: complete incoming CMD identity plus complete
  * ECPI0/132/6/133. Never used to complete DIAL or to infer single-call count.
  * This API observes only; no approval/answer/registration is started. */
-struct x9cw_inbound_state;
 int x9_md_mipc_call_incoming_snapshot(struct x9cw_inbound_state *state);
 /* Atomic outbound admission against a previously copied native baseline.
  * Same unique writer/token allocator, but checks the epoch/revision/count

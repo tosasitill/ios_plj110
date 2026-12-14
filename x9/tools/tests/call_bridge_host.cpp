@@ -26,14 +26,29 @@ static void lck_mtx_lock(int *){
 }
 static void lck_mtx_unlock(int *){assert(lock_depth);lock_depth=0;}
 static int x9_at_enabled(){return 1;}
-static bool sip_diagnostic_enabled;
+static bool sip_diagnostic_enabled,voice_probe_enabled;
 static int sweet_x9_arg(const char *name,int){
+ if(!strcmp(name,"x9_call_probe"))return voice_probe_enabled;
  return strcmp(name,"x9_call_sip_diag")?1:sip_diagnostic_enabled;
 }
 /* x9_mipc_messages.inc reads x9_sms_ind directly: absent = default. */
 static int PE_parse_boot_argn(const char *,void *,int){return 0;}
 /* Gated call-audio probe (x9_modem.inc, default off): no hardware here. */
-void x9_md_call_probe(unsigned,unsigned,unsigned){}
+#include "../../kernel/src/bsd/dev/x9_call_probe.h"
+static x9_call_probe test_probe;
+static unsigned probe_stops;
+void x9_md_call_probe(unsigned sim,unsigned id,unsigned state){
+ assert(!lock_depth&&!bb_guard_depth);
+ if(!voice_probe_enabled)return;
+ for(unsigned pass=0;pass<2;pass++){
+  if(x9cp_observe(&test_probe,sim,id,state)!=X9CP_END)break;
+  probe_stops++;
+ }
+}
+void x9_md_call_probe_cancel(void){
+ assert(!lock_depth&&!bb_guard_depth&&test_probe.active);
+ test_probe.active=0;probe_stops++;
+}
 static uint64_t fake_ms;
 static uint64_t mach_absolute_time(){return fake_ms*1000000;}
 static void absolutetime_to_nanoseconds(uint64_t t,uint64_t *ns){*ns=t;}
@@ -162,6 +177,44 @@ static void calllist_fixture(){
  struct x9c_client &c=x9c_clients[1];c.bound=c.registered=true;c.sim=1;
  c.generation=x9q_clients[1].generation;c.bridge_generation=call_bridge_generation[1];
  c.binding=++x9c_binding_next;
+}
+static void probe_start(){
+ calllist_fixture();voice_probe_enabled=true;x9c_calllist_flush(0);
+ assert(test_probe.active&&test_probe.calls==1&&!probe_stops&&!writes);
+}
+static void probe_release_last(){
+ probe_start();x9c_calllist_flush(1);x9c_del(0);
+ assert(test_probe.active&&!probe_stops&&test_probe.calls==1);
+ x9c_del(1);assert(!test_probe.active&&probe_stops==1&&!writes);
+ x9c_del(1);assert(probe_stops==1);
+}
+static void probe_release_loss(){
+ probe_start();x9w_control_ready=false;x9c_poll();
+ assert(!test_probe.active&&probe_stops==1&&!writes);
+ x9c_del(0);assert(probe_stops==1);
+}
+static void probe_release_unpublished_end(){
+ probe_start();x9c_del(1);call_alloc_fail=true;
+ x9_mc_outbound.ended=true;x9_mc_outbound.ios_state=9;x9_mc_outbound.revision++;
+ x9c_poll();assert(calllist_count==1&&!test_probe.active&&probe_stops==1&&!writes);
+ call_alloc_fail=false;x9c_poll();
+ assert(calllist_count==2&&calllist_last[0][12]==9&&probe_stops==1&&!test_probe.active);
+}
+static void probe_release_recycled(){
+ probe_start();x9c_del(1);call_bridge_generation[0]++;x9c_poll();
+ assert(!test_probe.active&&probe_stops==1&&!writes);
+}
+static void probe_reused_id(){
+ probe_start();x9_mc_outbound.epoch++;x9_mc_outbound.revision++;
+ x9c_calllist_flush(0);
+ assert(test_probe.active&&test_probe.calls==2&&probe_stops==1&&!writes);
+ x9_mc_outbound.ended=true;x9_mc_outbound.ios_state=9;x9_mc_outbound.revision++;
+ x9c_calllist_flush(0);assert(!test_probe.active&&probe_stops==2&&!writes);
+ x9c_del(0);assert(probe_stops==2);
+}
+static void probe_default_off(){
+ calllist_fixture();x9c_calllist_flush(0);x9c_del(0);x9c_poll();
+ assert(!test_probe.active&&!test_probe.calls&&!probe_stops&&!writes);
 }
 static void calllist_client_isolation(){
  calllist_fixture();
@@ -1850,6 +1903,9 @@ int main(int argc,char **argv){
   {"handover_live_no_request_deadline",handover_live_no_request_deadline},{"handover_live_queue_sequence",handover_live_queue_sequence},
   {"request_whitelist",request_whitelist},{"no_auto_policy",no_auto_policy},{"command_roundtrip",command_roundtrip},
  {"calllist_voice_rat_superseded",calllist_voice_rat_superseded},{"calllist_voice_rat_lock_deadline",calllist_voice_rat_lock_deadline},
+ {"probe_release_last",probe_release_last},{"probe_release_loss",probe_release_loss},
+ {"probe_release_unpublished_end",probe_release_unpublished_end},{"probe_release_recycled",probe_release_recycled},
+ {"probe_reused_id",probe_reused_id},{"probe_default_off",probe_default_off},
  {"calllist_client_isolation",calllist_client_isolation},{"calllist_voice_rat_refresh",calllist_voice_rat_refresh},
  {"calllist_voice_rat_recovery",calllist_voice_rat_recovery},{"calllist_stale_publication",calllist_stale_publication},
  {"calllist_generation_fence",calllist_generation_fence},

@@ -34,10 +34,9 @@ int main() {
  assert(x9cp_observe(&p, 1, 4, 1) == X9CP_END && p.sim == 0 && p.id == 3);
  assert(x9cp_observe(&p, 1, 4, 1) == X9CP_START && p.sim == 1 && p.id == 4 && p.calls == 3);
 
- /* ch4 print budget only while a call is up. */
- for (unsigned i = 0; i < X9CP_AUD_LOG_MAX; i++) assert(x9cp_log_aud(&p) == 1);
- assert(x9cp_log_aud(&p) == 0);
- p.active = 0; p.aud_logged = 0; assert(x9cp_log_aud(&p) == 0);
+ /* No raw PCM or modem service words, even during an observed call. */
+ assert(!x9cp_packet_head_allowed(4)&&!x9cp_packet_head_allowed(10));
+ assert(!x9cp_packet_head_allowed(216)&&x9cp_packet_head_allowed(3));
 
  /* Channel deltas: only non-zero, rebased, wrap-safe, capped. */
  static uint32_t now[X9CP_CH]; memset(now, 0, sizeof now); memset(p.base, 0, sizeof p.base);

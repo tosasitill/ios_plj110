@@ -45,6 +45,8 @@ int main() {
  assert(x9_voice_usip_bind(&o, 0, 0x60000, 0x42d00000) < 0);
  assert(x9_voice_usip_bind(&o, 0xf0d00001, 0x60000, 0x42d00000) < 0);
  assert(x9_voice_usip_bind(&o, 0xf0d00000, 0x50000, 0x42d00000) < 0);
+ assert(x9_voice_usip_bind(&o, 0x1000, UINT32_MAX, 0) < 0);
+ assert(x9_voice_usip_bind(&o, UINT64_MAX-0xfff, 0x60000, 0) < 0);
  /* This device's LK descriptor (log fact, fed in -- never a default). */
  assert(x9_voice_usip_bind(&o, 0xf0d00000, 0x60000, 0x42d00000) == 0);
  assert(x9_voice_usip_bind(&o, 0xf0d00000, 0x60000, 0x42d00000) < 0);
@@ -72,6 +74,8 @@ int main() {
  assert(x9_voice_usip_release(&o) == 0 && o.refs == 1);
  assert(x9_voice_usip_release(&o) == 1 && o.refs == 0);
  assert(x9_voice_usip_release(&o) < 0);
+ /* A mapping being torn down is not a live pin; never resurrect it. */
+ assert(x9_voice_usip_acquire(&o) < 0 && !o.refs && !x9_voice_usip_qualified(&o));
  assert(x9_voice_usip_unmap_done(&o) == 0 && !o.mapped);
  assert(!x9_voice_usip_qualified(&o));
  assert(x9_voice_usip_ad50_build(&o, 0, frame) < 0);
@@ -79,6 +83,8 @@ int main() {
  assert(x9_voice_usip_acquire(&o) == 1);
  assert(x9_voice_usip_map_done(&o, 1) == 0);
  assert(x9_voice_usip_qualified(&o));
+ o.refs=~0u;
+ assert(x9_voice_usip_acquire(&o)<0 && o.refs==~0u);
  printf("voice usip ok\n");
 }
 '''.replace('@HEADER@', str(HEADER))
