@@ -1,5 +1,19 @@
 # X9 原生相机桥
 
+## 24A446 离线适配（2026-12-14）
+
+r67 中 0.509 s 双传感器 ID 9186/0615、platform=4、flags=1；
+2.265 s 仍见 CAMERA 和 TORCH 各自 bridge unavailable errno=30。
+两个库的调用约定和入口校验仍针对 20H392。不可把旧库当成
+24A446 的媒体服务适配，不能从传感器识别推断预览可用。
+cameracaptured 另有四种 imgBlk 着色器拒绝及两次渲染目标格式拒绝。
+
+RAW10 测光、调焦统计、镜头校正、预览和静态照片沿用同一个帧黑电平。
+BGRA 和 NV12 渲染按条带建立色彩矩阵，放大时复用相邻 Bayer 列。
+在 x9/camera 下用 clang -O2 -fsanitize=address,undefined test_preview.c
+camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输入，
+仅验证数值和布局。另见 test_frame_rate.c。未验收真机取景、录像或退役。
+
 ## 当前状态（2026-11-26）
 
 - 历史 diag12–17 聚焦 close/TG gate-off 与 guard reuse。`CAM_GUARD_REUSE_NS=0` 时

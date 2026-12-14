@@ -18,8 +18,12 @@
 #include "camera_isp.h"
 #include "camera_profile.h"
 
-#define WHITE           959             /* 1023 less the black level of 64 */
-#define LUT_WHITE       3836            /* WHITE in the gamma table's steps */
+/* RAW10 black can vary between sensors. Keep the gamma curve fixed. */
+static inline int white_level(const struct hakios_camera_frame *f)
+{
+	return f->black < 1023 ? 1023 - (int)f->black : 1;
+}
+#define LUT_WHITE       3836            /* gamma table saturation index */
 
 void
 isp_init(struct isp *isp)
@@ -51,15 +55,15 @@ cell_places(uint32_t bayer, int *r, int *b)
 
 /* the four values of the cell at cx of the pair of lines from `top' (above black, 0 and up) */
 static inline void
-cell(const uint8_t *top, size_t stride, uint32_t cx, int v[4])
+cell(const uint8_t *top, size_t stride, uint32_t cx, int black, int v[4])
 {
 	const uint8_t *g0 = top + (size_t)(cx >> 1) * 5, *g1 = g0 + stride;
 	unsigned o = (cx & 1) * 2;
 
-	v[0] = (g0[o] << 2 | (g0[4] >> (o * 2) & 3)) - 64;
-	v[1] = (g0[o + 1] << 2 | (g0[4] >> (o * 2 + 2) & 3)) - 64;
-	v[2] = (g1[o] << 2 | (g1[4] >> (o * 2) & 3)) - 64;
-	v[3] = (g1[o + 1] << 2 | (g1[4] >> (o * 2 + 2) & 3)) - 64;
+	v[0] = (g0[o] << 2 | (g0[4] >> (o * 2) & 3)) - black;
+	v[1] = (g0[o + 1] << 2 | (g0[4] >> (o * 2 + 2) & 3)) - black;
+	v[2] = (g1[o] << 2 | (g1[4] >> (o * 2) & 3)) - black;
+	v[3] = (g1[o + 1] << 2 | (g1[4] >> (o * 2 + 2) & 3)) - black;
 	for (int i = 0; i < 4; i++) {
 		v[i] = v[i] < 0 ? 0 : v[i];
 	}
@@ -98,7 +102,7 @@ isp_sharpness(const struct hakios_camera_frame *f, const uint8_t *raw, float x0,
 				for (uint32_t cx = cx0 + bx * BLOCK; cx < cx0 + bx * BLOCK + BLOCK; cx++) {
 					int v[4];
 
-					cell(top, f->stride, cx, v);
+					cell(top, f->stride, cx, (int)f->black, v);
 					for (int i = 0; i < 4; i++) {
 						g += i != r && i != b ? (uint32_t)v[i] : 0;
 					}
@@ -143,7 +147,7 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 		for (uint32_t cx = 0; cx < cells_w; cx += 4) {
 			int v[4], g = 0, top_v = 0;
 
-			cell(top, f->stride, cx, v);
+			cell(top, f->stride, cx, (int)f->black, v);
 			for (int i = 0; i < 4; i++) {
 				g += i != r && i != b ? v[i] : 0;
 				top_v = v[i] > top_v ? v[i] : top_v;
@@ -157,7 +161,7 @@ isp_measure(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			 * green, the most sensitive, stops there first and the cell would count as magenta --
 			 * and one near black, where noise cut off at the black level is all there is.
 			 */
-			if (top_v < WHITE * 9 / 10 && g >= 24) {
+			if (top_v < white_level(f) * 9 / 10 && g >= 24) {
 				float cr = (float)v[r], cg = (float)g, cb = (float)v[b];
 
 				/*
@@ -270,7 +274,7 @@ bool
 isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *s, struct hakios_camera_command *c)
 {
 	double now = (double)f->exposure_lines * f->gain / f->gain_unity * isp->digital, ratio, want;
-	double target = 0.15 * WHITE, mean = s->mean[1] * isp->digital > 0.5 ? s->mean[1] * isp->digital : 0.5;
+	double target = 0.15 * white_level(f), mean = s->mean[1] * isp->digital > 0.5 ? s->mean[1] * isp->digital : 0.5;
 	double bright = s->bright * isp->digital;
 	uint32_t shortest = isp->min_frame_lines > f->frame_lines_min ? isp->min_frame_lines : f->frame_lines_min;
 	uint32_t fast = shortest - f->margin, longest = isp->max_frame_lines ? isp->max_frame_lines : 2 * f->frame_lines_min;
@@ -287,8 +291,8 @@ isp_ae(struct isp *isp, const struct hakios_camera_frame *f, const struct isp_st
 	isp->asked = false;
 	/* (the measured levels are the sensor's: digital gain is applied to the picture only) */
 	ratio = target / mean;
-	if (bright * ratio > 0.9 * WHITE && bright > 0) {
-		ratio = 0.9 * WHITE / bright > target / mean * 0.5 ? 0.9 * WHITE / bright : target / mean * 0.5;
+	if (bright * ratio > 0.9 * white_level(f) && bright > 0) {
+		ratio = 0.9 * white_level(f) / bright > target / mean * 0.5 ? 0.9 * white_level(f) / bright : target / mean * 0.5;
 	}
 	ratio = ratio < 0.25 ? 0.25 : ratio > 4 ? 4 : ratio;
 	if (ratio > 0.94 && ratio < 1.06 && f->frame_lines >= shortest && f->frame_lines <= longest) {
@@ -474,12 +478,12 @@ struct pipe {
 };
 
 static void
-pipe_init(const struct isp *isp, struct pipe *p)
+pipe_init(const struct isp *isp, const struct hakios_camera_frame *f, struct pipe *p)
 {
 	p->identity = true;
 	for (int c = 0; c < 3; c++) {
 		for (int j = 0; j < 3; j++) {
-			p->m[c][j] = isp->ccm[c][j] * isp->wb[j] * isp->digital * (LUT_WHITE / (float)WHITE);
+			p->m[c][j] = isp->ccm[c][j] * isp->wb[j] * isp->digital * (LUT_WHITE / (float)white_level(f));
 			p->identity = p->identity && (c == j ? isp->ccm[c][j] == 1 : isp->ccm[c][j] == 0);
 		}
 	}
@@ -528,15 +532,13 @@ lsc_at(const struct isp *isp, float u, float v, float g[3])
 /* one line of the picture as 8-bit R, G, B */
 static void
 render_line(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
-    uint32_t row, uint8_t *rgb)
+    uint32_t row, uint8_t *rgb, const struct pipe *p)
 {
 	uint32_t x0, y0, cw, ch, cells_w = f->width / 2, cells_h = f->height / 2;
 	int r, b;
-	struct pipe p;
 
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cell_places(f->bayer, &r, &b);
-	pipe_init(isp, &p);
 	if (isp->turned) {
 		row = height - 1 - row;         /* (and each line from its end, below) */
 	}
@@ -556,6 +558,9 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 		const uint8_t *t0 = raw + (size_t)cy0 * 2 * f->stride, *t1 = raw + (size_t)cy1 * 2 * f->stride;
 		float gains[3] = { 1, 1, 1 };
 
+		/* In a magnified row adjacent output pixels share one or both source columns. */
+		uint32_t previous = UINT32_MAX;
+		int pair[2][2][4];
 		for (uint32_t x = 0; x < width; x++) {
 			float fx = x0 + (x + 0.5f) * cw / width - 0.5f, tx, c[3] = { 0, 0, 0 };
 			uint32_t cx0 = fx < 0 ? 0 : (uint32_t)fx, cx1;
@@ -563,11 +568,21 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			cx0 = cx0 > cells_w - 1 ? cells_w - 1 : cx0;
 			cx1 = cx0 + 1 > cells_w - 1 ? cells_w - 1 : cx0 + 1;
 			tx = fx < (float)cx0 ? 0 : fx - cx0;
+			if (previous != cx0) {
+				for (int j = 0; j < 2; j++) {
+					const uint8_t *src = j ? t1 : t0;
+					if (previous != UINT32_MAX && cx0 == previous + 1)
+						memcpy(pair[j][0], pair[j][1], sizeof pair[j][0]);
+					else
+						cell(src, f->stride, cx0, (int)f->black, pair[j][0]);
+					cell(src, f->stride, cx1, (int)f->black, pair[j][1]);
+				}
+				previous = cx0;
+			}
 			for (int k = 0; k < 4; k++) {
-				int v[4];
+				const int *v = pair[k >> 1][k & 1];
 				float w = (k & 1 ? tx : 1 - tx) * (k & 2 ? ty : 1 - ty);
 
-				cell(k & 2 ? t1 : t0, f->stride, k & 1 ? cx1 : cx0, v);
 				c[0] += w * v[r];
 				c[2] += w * v[b];
 				for (int j = 0; j < 4; j++) {
@@ -577,7 +592,7 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 			if (isp->lsc.on) {
 				lsc_at(isp, cells_w > 1 ? (float)cx0 / (cells_w - 1) : 0, v_at, gains);
 			}
-			pixel(isp, &p, c[0] * gains[0], c[1] * gains[1], c[2] * gains[2], rgb + 3 * (isp->turned ? width - 1 - x : x));
+			pixel(isp, p, c[0] * gains[0], c[1] * gains[1], c[2] * gains[2], rgb + 3 * (isp->turned ? width - 1 - x : x));
 		}
 		return;
 	}
@@ -588,16 +603,14 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 
 	for (uint32_t x = 0; x < width; x++, at += step) {
 		uint32_t cx = (uint32_t)(at >> 16);
-		int v[4], g = 0;
+		int v[4];
 
-		cell(top, f->stride, cx, v);
-		for (int j = 0; j < 4; j++) {
-			g += j != r && j != b ? v[j] : 0;
-		}
+		cell(top, f->stride, cx, (int)f->black, v);
+		int g = v[r ^ 1] + v[r ^ 2];
 		if (isp->lsc.on) {
 			lsc_at(isp, cells_w > 1 ? (float)cx / (cells_w - 1) : 0, v_pos, gains);
 		}
-		pixel(isp, &p, v[r] * gains[0], g * 0.5f * gains[1], v[b] * gains[2], rgb + 3 * (isp->turned ? width - 1 - x : x));
+		pixel(isp, p, v[r] * gains[0], g * 0.5f * gains[1], v[b] * gains[2], rgb + 3 * (isp->turned ? width - 1 - x : x));
 	}
 }
 
@@ -649,7 +662,7 @@ render_shape(const struct isp *isp, const struct hakios_camera_frame *f, const u
 {
 	return isp != NULL && f != NULL && raw != NULL && width > 0 && width <= 8192 && height > 0 && height <= 8192 &&
 	    f->width >= 4 && f->width <= 8192 && !(f->width % 4) && f->height >= 4 && f->height <= 8192 && !(f->height % 2) &&
-	    f->bayer <= 3 && f->black < 1024 && f->stride >= (size_t)f->width / 4 * 5 &&
+	    f->bayer <= 3 && f->black < 1023 && f->stride >= (size_t)f->width / 4 * 5 &&
 	    f->stride <= SIZE_MAX / f->height && isfinite(isp->zoom) && isp->zoom >= 1 && isp->zoom <= 16 &&
 	    first_row <= end_row && end_row <= height;
 }
@@ -671,11 +684,13 @@ isp_render_nv12(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	    !render_stride(y, y_stride, width, height) || !render_stride(uv, uv_stride, width, height / 2)) {
 		return false;
 	}
+	struct pipe p;
+	pipe_init(isp, f, &p);
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		bool second = row + 1 < height;
 
-		render_line(isp, f, raw, width, height, row, line[0]);
-		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1]);
+		render_line(isp, f, raw, width, height, row, line[0], &p);
+		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1], &p);
 		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
 	}
@@ -692,10 +707,12 @@ isp_render_bgra(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	    !render_stride(out, stride, (size_t)width * 4, height)) {
 		return false;
 	}
+	struct pipe p;
+	pipe_init(isp, f, &p);
 	for (uint32_t row = first_row; row < end_row && row < height; row++) {
 		uint8_t *o = out + (size_t)row * stride;
 
-		render_line(isp, f, raw, width, height, row, line);
+		render_line(isp, f, raw, width, height, row, line, &p);
 		for (uint32_t x = 0; x < width; x++) {
 			o[4 * x] = line[3 * x + 2];
 			o[4 * x + 1] = line[3 * x + 1];
@@ -867,7 +884,7 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 	}
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
-	pipe_init(isp, &p);
+	pipe_init(isp, f, &p);
 	float sx_step = 2.0f * cw / width, sy_step = 2.0f * ch / height;
 
 	for (uint32_t row = first_row; row < end_row && row < height; row += 2) {
@@ -972,12 +989,12 @@ isp_lsc_from_flat(struct isp *isp, const struct hakios_camera_frame *f, const ui
 					if (cx < 0 || cy < 0 || cx >= (int)cells_w || cy >= (int)cells_h) {
 						continue;
 					}
-					cell(raw + (size_t)cy * 2 * f->stride, f->stride, (uint32_t)cx, v);
+					cell(raw + (size_t)cy * 2 * f->stride, f->stride, (uint32_t)cx, (int)f->black, v);
 					sum[0] += v[r];
 					sum[2] += v[b];
 					for (int j = 0; j < 4; j++) {
 						sum[1] += j != r && j != b ? v[j] / 2.0 : 0;
-						clipped += v[j] > WHITE - 30;
+						clipped += v[j] > white_level(f) - 30;
 					}
 					seen += 4;
 					n++;

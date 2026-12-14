@@ -1,0 +1,54 @@
+/* Host-only RAW10 arithmetic and layout checks, independent of sensor capture. */
+#include "camera_isp.h"
+#include <assert.h>
+#include <string.h>
+
+static void uniform(unsigned black, unsigned code, unsigned expected)
+{
+    struct isp isp;
+    isp_init(&isp);
+    struct hakios_camera_frame f = {.width=8, .height=8, .stride=12, .black=black};
+    uint8_t raw[96], bgra[8*36], y[8*10], uv[4*10];
+    memset(raw, 0xa5, sizeof raw);
+    for (int row=0; row<8; ++row) {
+        for (int off=0; off<10; off+=5) {
+            uint8_t *p = raw + row*12 + off;
+            memset(p, code >> 2, 4);
+            p[4] = (code & 3) * 85;
+        }
+    }
+    for (f.bayer=0; f.bayer<4; ++f.bayer) {
+        struct isp_stats stats;
+        isp_measure(&isp, &f, raw, &stats);
+        for (unsigned c=0; c<3; ++c) assert(stats.mean[c] == (code > black ? code-black : 0));
+        for (unsigned turn=0; turn<2; ++turn) {
+            isp.turned = turn;
+            for (unsigned w=4; w<=8; w+=4) {
+                memset(bgra, 0xa5, sizeof bgra);
+                memset(y, 0xa5, sizeof y);
+                memset(uv, 0xa5, sizeof uv);
+                assert(isp_render_bgra(&isp,&f,raw,bgra,36,w,w,0,w));
+                assert(isp_render_nv12(&isp,&f,raw,y,10,uv,10,w,w,0,w,false));
+                for (unsigned r=0; r<w; ++r) {
+                    for (unsigned x=0; x<w; ++x) {
+                        for (unsigned c=0; c<3; ++c) assert(bgra[r*36+x*4+c] == expected);
+                        assert(bgra[r*36+x*4+3] == 255);
+                        assert(y[r*10+x] == expected && uv[r/2*10+x] == 128);
+                    }
+                    assert(bgra[r*36+4*w]==0xa5 && y[r*10+w]==0xa5 && uv[r/2*10+w]==0xa5);
+                }
+            }
+        }
+    }
+}
+
+int main(void)
+{
+    uniform(64,64,0);
+    uniform(129,129,0);
+    uniform(129,127,0);
+    uniform(129,1023,255);
+    uniform(0,0,0);
+    uniform(0,1023,255);
+    return 0;
+}
