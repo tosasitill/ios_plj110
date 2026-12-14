@@ -26,7 +26,7 @@ public:
         friend class X9MT6379PMIF;
         const X9MT6379PMIF *source = nullptr;
         Key key = {};
-        uint64_t serial = 0, observed = 0, expires = 0;
+        uint64_t serial = 0, shot = 0, observed = 0, expires = 0;
         unsigned transaction = 0;
     };
     struct Owner {
@@ -88,6 +88,7 @@ public:
         if (shot.serial() <= lastShot_) return false;
         lastShot_ = shot.serial();
         n.key = k;
+        n.shot = shot.serial();
         n.observed = at;
         n.expires = expires;
         n.transaction = __atomic_load_n(&inflight_, __ATOMIC_ACQUIRE);
@@ -103,6 +104,12 @@ public:
                 !sink_.matches(n.key) || !n.serial || n.serial != serviced_ + 1 ||
                 n.observed < lastEdge_ || n.observed > sink_.clock() ||
                 sink_.clock() >= n.expires) return sink_.stop(Error::Stale);
+            // The parent keeps this one-shot masked through the whole
+            // serialized service. No other wake or timer inherits admission.
+            if (!n.shot || !owner_.domain->lineMatches(owner_.generation, 61, n.shot))
+                return sink_.stop(Error::Ownership);
+            struct Clear { uint64_t &slot; ~Clear() { slot = 0; } } clear{working_};
+            working_ = n.shot;
             serviced_ = n.serial;
             lastEdge_ = n.observed;
             sink_.ioUntil_ = n.expires;
@@ -286,7 +293,7 @@ private:
             [](void *p, Key key, Sink::Link &link) {
                 auto &o = self(p).owner_;
                 Route route = {};
-                if (!self(p).boardReady() || !bootRoute() || !o.domain->live(o.generation) ||
+                if (!self(p).boardReady() || !bootRoute() || !o.domain->lineMatches(o.generation, 61, 0) ||
                     !o.claim(o.context, key, link, route)) return false;
                 // A claim that returned an invalid route must still be fenced.
                 self(p).routed_ = x9_mt6379_route_valid(&route);
@@ -295,7 +302,7 @@ private:
             [](void *p, Key key) {
                 auto &o = self(p).owner_;
                 return self(p).routed_ && !self(p).quarantined_ &&
-                    o.domain->live(o.generation) && o.owns(o.context, key);
+                    o.domain->lineMatches(o.generation, 61, self(p).working_) && o.owns(o.context, key);
             },
             [](void *p, Key key, Policy::Grant &g) {
                 auto &o = self(p).owner_;
@@ -325,7 +332,7 @@ private:
     }
     const Owner owner_;
     uint64_t armed_ = 0, armedEpoch_ = 0, captured_ = 0, serviced_ = 0;
-    uint64_t lastEdge_ = 0, lastShot_ = 0;
+    uint64_t lastEdge_ = 0, lastShot_ = 0, working_ = 0;
     unsigned inflight_ = 0;
     bool routed_ = false, quarantined_ = false;
     Sink sink_;

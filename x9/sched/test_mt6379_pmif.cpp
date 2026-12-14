@@ -141,10 +141,10 @@ struct Fixture {
     E::Bank banks[5];
     uint32_t regs[5][1024] = {};
     PM::Notice captured;
-    bool domainOpen = true;
+    bool domainOpen = true, allowRearm = true;
     unsigned masks = 0, acks = 0, rearms = 0;
     PM parent;
-    Fixture() : parent(port, owner()) {
+    explicit Fixture(bool readOnly = false) : parent(port, owner()) {
         bus = {}; gaugeType = 0x4231; gaugePMIF = 1;
         topology = {1, 0x6800000, 0x1c018000, 14, route}; routeSize = sizeof(topology);
         matrix = {1,0x6800000,414,4,{0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000},{},0};
@@ -153,7 +153,7 @@ struct Fixture {
         std::swap(matrix.pin[146],matrix.pin[61]);
         for (unsigned i = 0; i < 5; i++) banks[i] = {matrix.base[i],4096,regs[i]};
         regs[2][0x140/4] = 1u << 28;
-        assert(domain.bind({this,
+        E::Parent source = {this,
             [](void *, uint64_t generation) { return generation == 17; },
             [](void *p, const E::Event &e) {
                 Fixture &f = get(p);
@@ -173,9 +173,12 @@ struct Fixture {
                 uint32_t *r = f.regs[c.event.bank];
                 if (c.op == E::Operation::Mask) { r[0x80/4] |= c.bit; ++f.masks; }
                 if (c.op == E::Operation::Ack) { r[0] &= ~c.bit; ++f.acks; }
+                if (c.op == E::Operation::Rearm && !f.allowRearm) return false;
                 if (c.op == E::Operation::Rearm) { r[0x80/4] &= ~c.bit; ++f.rearms; }
                 return true;
-            }},17,banks));
+            }};
+        if (readOnly) source.issue = nullptr;
+        assert(domain.bind(source,17,banks));
         port.setUsbPriority(false);
     }
     ~Fixture() {
@@ -330,6 +333,27 @@ static void busErrors() {
     }
 }
 static void interrupts() {
+    {
+        Fixture f(true); // no authorized mask/ack operation
+        assert(f.start() == R::Off && !f.claims && !bus.commands);
+    }
+    {
+        Fixture f; assert(f.start() == R::Pending);
+        auto n = f.edge();
+        unsigned before = bus.commands;
+        assert(f.domain.rearm(&f,f.active)); // faulty provider: rearmed too early
+        assert(f.parent.service(n) == R::Off && bus.commands == before && !bus.writes);
+    }
+    {
+        Fixture f; assert(f.start() == R::Pending);
+        assert(f.parent.service(f.edge()) == R::Pending);
+        unsigned before = bus.commands;
+        f.allowRearm = false;
+        assert(!f.domain.rearm(&f,f.active));
+        assert(!f.domain.lineMatches(17,61,0) && f.domain.lineMatches(17,38,0));
+        assert(!f.domain.lineMatches(17,61,UINT64_MAX));
+        assert(f.parent.tick() == R::Off && bus.commands == before && !bus.writes);
+    }
     for (int i=0; i<2; ++i) {
         Fixture f;
         if (i) assert(f.start() == R::Pending);
@@ -431,7 +455,9 @@ static void receiver() {
         auto pending = f.edge();
         assert(f.parent.detach(old) == R::Off && !f.port.busy());
         assert(f.start() == R::Off); // same attach epoch cannot restart
-        assert(f.parent.attach(2, bus.now, bus.now + 10) == R::Pending);
+        assert(f.parent.attach(2, bus.now, bus.now + 10) == R::Off); // previous Shot not drained
+        assert(f.domain.rearm(&f,f.active)); // owner retired the cancelled work
+        assert(f.parent.attach(3, bus.now, bus.now + 10) == R::Pending);
         PM::Notice n;
         assert(!f.parent.capture(&f, old, f.active, 2, 6, n));
         assert(f.parent.service(pending) == R::Off && !f.port.busy());

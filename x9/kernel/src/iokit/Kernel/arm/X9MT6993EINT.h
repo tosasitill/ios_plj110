@@ -88,7 +88,8 @@ public:
             for (unsigned i = 0; i < X9_EINT_BANKS; ++i) regs_[i] = banks[i].mapping;
             bound_ = true;
             closing_ = false;
-            __atomic_store_n(&published_, generation_, __ATOMIC_RELEASE);
+            // An observation-only domain may scan, but cannot admit a worker.
+            __atomic_store_n(&published_, p.issue ? generation_ : 0, __ATOMIC_RELEASE);
         }
         running_ = false;
         return ok;
@@ -115,13 +116,13 @@ public:
         out = {};
         if (!active_ || active_ != &e || source != parent_.context || !parent_.issue ||
             e.reserved() || e.debounceCapable || trigger != e.trigger() ||
-            ((e.mask | e.software) & e.bit()) || pending_[e.gpio] ||
+            ((e.mask | e.software) & e.bit()) || pending(e.gpio) ||
             serial_ >= UINT64_MAX - 1) return false;
         active_ = nullptr; // at most one attempt per actual delivered bit
         uint32_t mask;
         if (!checkLine(e, false, mask)) return false;
         uint64_t serial = ++serial_;
-        pending_[e.gpio] = serial; // uncertain writes park this line until fence
+        publish(e.gpio, serial); // uncertain writes park this line until fence
         if (!command(e, serial, Operation::Mask) || !checkLine(e, true, mask) ||
             !command(e, serial, Operation::Ack)) return false;
         out.source_ = this;
@@ -137,6 +138,13 @@ public:
     bool live(uint64_t generation) const {
         return generation && __atomic_load_n(&published_, __ATOMIC_ACQUIRE) == generation;
     }
+    // Zero is required for attach and timers; only the matching worker
+    // may proceed otherwise. A failed rearm poisons this pin until fence,
+    // without withdrawing sibling lines. Does not grant pin ownership.
+    bool lineMatches(uint64_t generation, unsigned gpio, uint64_t serial) const {
+        return gpio < 276 && serial != UINT64_MAX && live(generation) &&
+            pending(gpio) == serial && live(generation);
+    }
     bool duringDelivery(const Shot &shot) const {
         return shot.source_ == this && window_ && shot.serial_ == window_ &&
             live(shot.event_.generation);
@@ -147,13 +155,13 @@ public:
         const Event &e = shot.event_;
         if (!bound_ || running_ || closing_ || source != parent_.context ||
             shot.source_ != this || e.generation != generation_ || !shot.serial_ ||
-            pending_[e.gpio] != shot.serial_) return false;
+            pending(e.gpio) != shot.serial_) return false;
         running_ = true;
-        pending_[e.gpio] = UINT64_MAX; // consume before any callback (no retry)
+        publish(e.gpio, UINT64_MAX); // consume before any callback (no retry)
         uint32_t mask;
         bool ok = checkLine(e, true, mask) && command(e, shot.serial_, Operation::Rearm) &&
                   checkLine(e, false, mask, false);
-        if (ok) pending_[e.gpio] = 0;
+        if (ok) publish(e.gpio, 0);
         running_ = false;
         return ok;
     }
@@ -165,7 +173,7 @@ public:
         if (parent_.fenced(parent_.context, generation_)) {
             bound_ = false;
             for (auto &r : regs_) r = nullptr;
-            for (auto &s : pending_) s = 0;
+            for (auto &s : pending_) __atomic_store_n(&s, 0, __ATOMIC_RELEASE);
             parent_ = {};
         }
         running_ = false;
@@ -173,6 +181,12 @@ public:
     }
 
 private:
+    uint64_t pending(unsigned gpio) const {
+        return __atomic_load_n(&pending_[gpio], __ATOMIC_ACQUIRE);
+    }
+    void publish(unsigned gpio, uint64_t serial) {
+        __atomic_store_n(&pending_[gpio], serial, __ATOMIC_RELEASE);
+    }
     bool bootLayout() {
         static_assert(sizeof(layout_) == X9_EINT_BYTES, "EINT boot ABI");
         DTEntry chosen;
