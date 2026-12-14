@@ -31,6 +31,7 @@ public:
         bool voocphyEnabled, ufcsEnabled; // IRQ routing flags of this controller
         bool voocOnline, voocStarted, voocCharging, voocNormalPath;
         bool ufcsOnline, ufcsCharging, ufcsTestMode;
+        bool ufcsHandshakeSuccess; // ufcs_handshake_success(), after protocol PING
         bool adapterOK, cableOK, authOK, pumpsOK, powerConfirmed;
         bool stopConfirmed, workDrained; // keyed cancellation AND hardware quiescence
     };
@@ -188,7 +189,8 @@ private:
         s.admitted = f.adapterOK && f.cableOK && f.authOK;
         s.pumpOK = pumpEnabled && f.pumpsOK;
         const bool quiet = !pumpEnabled && !f.voocStarted && !f.voocCharging &&
-            !f.ufcsCharging && !(f.cpaPending & ((1u << VOOC) | (1u << UFCS)));
+            !f.ufcsCharging && !f.ufcsHandshakeSuccess &&
+            !(f.cpaPending & ((1u << VOOC) | (1u << UFCS)));
         if (draining) {
             s.stage = Stage::Ended;
             s.fenced = quiet && f.stopConfirmed && f.workDrained;
@@ -196,7 +198,8 @@ private:
             s.stage = Stage::Denied;
         } else if (phase() == Phase::Idle) {
             s.stage = quiet ? Stage::Available : Stage::Denied;
-        } else if (k.mode == Mode::UFCS && f.handshake == Failed) {
+        } else if ((k.mode == Mode::UFCS && f.handshake == Failed) ||
+                   (k.mode == Mode::SuperVOOC && f.ufcsHandshakeSuccess)) {
             s.stage = Stage::Denied;
         } else if (f.voocCharging || f.ufcsCharging) {
             s.stage = Stage::Charging;
@@ -204,7 +207,10 @@ private:
                 !f.ufcsCharging && (f.voocSID & 0xf) == 3)
                 s.negotiated = Mode::SuperVOOC;
             if (f.ufcsCharging && f.ufcsOnline && !f.voocStarted && !f.voocCharging &&
-                f.handshake == Success)
+                // ufcs_check_handshake consumes the HAL success indication,
+                // restores IDLE and queues ACK. Only the policy engine can
+                // then complete PING and publish handshake_success.
+                f.handshake == Idle && f.ufcsHandshakeSuccess)
                 s.negotiated = Mode::UFCS;
         } else {
             s.stage = Stage::Pending;

@@ -124,6 +124,8 @@ struct Fixture {
         routed();
         frame.voocCharging = requested == A::VOOC;
         frame.ufcsCharging = requested == A::UFCS;
+        frame.handshake = A::Idle;
+        frame.ufcsHandshakeSuccess = requested == A::UFCS;
         frame.adapterOK = frame.cableOK = frame.authOK = true;
         frame.pumpsOK = frame.powerConfirmed = true;
         pump = 0x80;
@@ -247,6 +249,35 @@ static void evidence(M mode) {
     }
 }
 
+static void ufcsHandshake() {
+    for (int i = 0; i < 4; ++i) {
+        Fixture b;
+        assert(b.begin(M::UFCS));
+        b.charge();
+        if (i == 0) b.frame.handshake = A::Success; // unconsumed hardware success
+        if (i == 1) b.frame.ufcsHandshakeSuccess = false; // no PING result
+        if (i == 2) {
+            b.frame.handshake = A::Success;
+            b.frame.ufcsHandshakeSuccess = false;
+        }
+        if (i == 3) {
+            b.service(11);
+            assert(b.adapter.activeMode(11) == M::UFCS);
+            b.frame.ufcsHandshakeSuccess = false; // native reset after admission
+        }
+        b.service(12);
+        assert(b.adapter.activeMode(12) == M::None && b.stops == 1);
+        b.reset(13);
+        b.frame.stopConfirmed = b.frame.workDrained = true;
+        b.frame.ufcsHandshakeSuccess = true;
+        b.service(13);
+        assert(b.port.busy());
+        b.frame.ufcsHandshakeSuccess = false;
+        b.service(14);
+        assert(!b.port.busy());
+    }
+}
+
 static void irqFailures() {
     for (int i = 0; i < 9; ++i) {
         Fixture b;
@@ -274,6 +305,7 @@ static void irqFailures() {
 int main() {
     preflight();
     irqFailures();
+    ufcsHandshake();
     for (M mode : {M::SuperVOOC, M::UFCS}) { handoff(mode); evidence(mode); }
     std::puts("SC8547D master preflight, CPA, IRQ, protected charging and drain: OK");
 }
