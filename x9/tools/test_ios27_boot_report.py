@@ -21,6 +21,30 @@ class USBReportTest(unittest.TestCase):
         self.assertEqual(record['events'][1]['time_s'], 3.249)
         self.assertEqual(record['events'][1]['line'], 2)
 
+    def test_shared_worker_banner_does_not_prove_ethernet(self):
+        record, = read_log([
+            '[ 0.540] X9 USB: MTU3 USB2 ECM ready, GIC INTID533 polled',
+            '[ 0.541] X9 USB MUX: usbmux profile armed (x9_usb=3); no ue0',
+        ])
+        self.assertEqual(kinds(record), ['usb_mux_armed'])
+
+    def test_ecm_interface_and_link_are_separate(self):
+        record, = read_log([
+            '[ 0.540] X9 USB: native BSD ue0 attached, static IPv4 err=0; no Apple mux/lockdown emulation',
+            '[ 0.541] X9 USB: MTU3 USB2 ECM+private bulk ready, GIC INTID533 polled',
+            '[ 1.510] X9 USB: ue0 link up (real configuration/alt/filter)',
+            '[ 7.440] X9 USB: ue0 link down (real configuration/alt/filter)',
+        ])
+        self.assertEqual(kinds(record), ['usb_ecm_attached', 'usb_ecm_link_up', 'usb_ecm_link_down'])
+        self.assertEqual(record['events'][0]['static_ipv4_errno'], 0)
+
+    def test_ecm_address_error_is_not_link_up(self):
+        record, = read_log([
+            '[ 0.540] X9 USB: native BSD ue0 attached, static IPv4 err=49; no Apple mux/lockdown emulation',
+        ])
+        self.assertEqual(kinds(record), ['usb_ecm_attached'])
+        self.assertEqual(record['events'][0]['static_ipv4_errno'], 49)
+
     def test_transport_only(self):
         record, = read_log([
             '[ 8.322] X9 USB MUX: lockdownd listener reached before USB attach (7438 ms)',

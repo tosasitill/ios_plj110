@@ -16,7 +16,12 @@ TIME = re.compile(r'^\[\s*([0-9]+\.[0-9]+)\]')
 # The shim can leave its final lk50 timestamp glued to the kernel banner.
 SHIM_PREFIX = re.compile(r'^lk50:\d+:[0-9a-fA-F]{1,16}:?(?=\[)')
 LOCKDOWN_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ lockdownd$')
+# The worker prints "MTU3 USB2 ECM ready" in mux mode as well. Only
+# ue0-specific lines attest to ECM. Even err=0 may mean static IP was disabled.
+ECM_ATTACH = re.compile(r'X9 USB: native BSD ue0 attached, static IPv4 err=(-?\d{1,10});')
 USB_EVENTS = {
+    'X9 USB: ue0 link up (': 'usb_ecm_link_up',
+    'X9 USB: ue0 link down (': 'usb_ecm_link_down',
     'X9 USB LOG polling active;': 'usb_ep0_log_worker',
     'X9 USB MUX: lockdownd listener reached before USB attach (': 'usb_local_listener_ready',
     'X9 USB MUX: lockdownd listener wait expired;': 'usb_local_listener_timeout',
@@ -74,10 +79,12 @@ def read_log(lines):
 
         # A local listener probe is not a connection from the Mac. Neither
         # observation attests to an authenticated session. Keep only event tags.
-        if stamp and ('X9 USB ' in line or 'X9 exec: ' in line):
+        if stamp and ('X9 USB' in line or 'X9 exec: ' in line):
             message = line[stamp.end():].strip()
             if LOCKDOWN_EXEC.fullmatch(message):
                 event('lockdownd_exec')
+            elif match := ECM_ATTACH.match(message):
+                event('usb_ecm_attached', static_ipv4_errno=int(match[1]))
             for prefix, kind in USB_EVENTS.items():
                 if message.startswith(prefix):
                     event(kind)
