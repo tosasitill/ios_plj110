@@ -119,6 +119,7 @@ public:
     Phase phase() const { return session_.phase(); }
     uint64_t nextDeadlineMS() const { return session_.nextDeadlineMS(); }
     Reason reason() const { return session_.reason(); }
+    bool sawDetach() const { return session_.sawDetach(); }
     Key key() const { return session_.key(); }
     Mode activeMode(uint64_t now) const { return session_.activeMode(now); }
     void cancel(const Key &k, uint64_t now, Reason why = Reason::Cancelled) {

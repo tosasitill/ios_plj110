@@ -50,10 +50,11 @@ static void cycle(M mode) {
     b.reset(34);
     assert(b.begin(other, 2, 34) && b.session.key().ticket != k.ticket);
     b.session.cancel(k, b.at(35), R::Detached);
-    assert(b.stops == 1 && b.session.phase() == F::Waiting);
+    assert(b.stops == 1 && b.session.phase() == F::Waiting && !b.session.sawDetach());
     b.session.cancel(b.session.key(), b.at(36), R::Detached);
     b.ended(37);
     assert(b.stops == 2 && !b.port.busy() && b.session.reason() == R::Detached);
+    assert(b.session.sawDetach() && !b.port.acquire(M::PD, 2));
     assert(b.port.acquire(M::PD, 3));
 }
 
@@ -218,6 +219,51 @@ static void drain() {
     assert(!d.port.busy());
 }
 
+static void detachDuringDrain(M mode) {
+    for (bool isolated : {false, true}) {
+        Board b;
+        assert(b.begin(mode));
+        const auto key = b.session.key();
+        b.session.cancel(key, b.at(11), R::Fault);
+        assert(b.stops == 1 && !b.session.sawDetach() && b.session.nextDeadlineMS() == 16);
+        if (isolated) b.service(16);
+        const uint64_t at = isolated ? 17 : 13;
+        auto stale = key;
+        ++stale.ticket;
+        b.session.cancel(stale, b.at(at), R::Detached);
+        assert(!b.session.sawDetach() && b.stops == 1);
+        b.session.cancel(key, b.at(at), R::Detached);
+        assert(b.session.sawDetach() && b.session.reason() == R::Fault);
+        assert(b.session.nextDeadlineMS() == (isolated ? 0u : 16u));
+        b.reset(at - 1);
+        b.s.stage = T::Ended;
+        b.s.fenced = true;
+        b.session.service(b.at(at)); // fresh for stop but predates the detach
+        assert(b.port.busy() && b.stops == 1);
+        b.session.cancel(key, b.at(at + 1), R::Detached); // duplicate
+        b.s.observed = at;
+        b.session.service(b.at(at + 1));
+        assert(!b.port.busy() && b.stops == 1 && b.session.sawDetach());
+        for (M other : {M::PD, M::PPS, M::SuperVOOC, M::UFCS})
+            assert(!b.port.acquire(other, key.epoch));
+        b.reset(at + 2);
+        assert(b.begin(mode, key.epoch + 1, at + 2) && !b.session.sawDetach());
+        b.session.cancel(key, b.at(at + 3), R::Detached);
+        assert(b.stops == 1 && !b.session.sawDetach());
+        b.session.cancel(b.session.key(), b.at(at + 4));
+        b.ended(at + 5);
+        assert(b.port.acquire(M::PD, key.epoch + 1)); // same-cable fallback allowed
+    }
+    Board b;
+    assert(b.begin(mode, UINT64_MAX));
+    b.session.cancel(b.session.key(), b.at(11));
+    b.session.cancel(b.session.key(), b.at(16), R::Detached);
+    assert(b.session.phase() == F::Quarantined && b.stops == 1 && b.port.busy());
+    b.ended(17);
+    assert(!b.port.busy() && !b.port.acquire(M::PPS, UINT64_MAX));
+    assert(!b.port.acquire(M::PD, 1)); // no epoch rollover
+}
+
 static void callbackTime(M mode) {
     Board preflight;
     assert(!preflight.session.nextDeadlineMS());
@@ -295,6 +341,7 @@ int main() {
     admissionClock();
     reentry();
     for (M m : {M::SuperVOOC, M::UFCS}) {
+        detachDuringDrain(m);
         callbackTime(m);
         cycle(m);
         interruption(m);

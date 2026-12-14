@@ -84,11 +84,33 @@ static void pdFirst(M mode, bool fixed) {
     assert(!b.port.busy());
 }
 
+static void detachedVendor(M mode) {
+    Board b;
+    assert(b.begin(mode, 1));
+    auto key = b.session.key();
+    b.session.cancel(key, b.at(11));
+    b.session.cancel(key, b.at(12), R::Detached);
+    b.ended(13);
+    assert(!b.port.busy() && b.session.sawDetach());
+    FakePD stale(b.port);
+    stale.now = 13;
+    stale.grant.observed = 14;
+    assert(stale.attach() == PDResult::Off && !stale.claims && !stale.sends);
+    FakePD fresh(b.port);
+    fresh.now = 14;
+    fresh.grant.observed = 15;
+    fresh.epoch = fresh.grant.epoch = 2;
+    fresh.start();
+    assert(fresh.complete() == PDResult::PPS && fresh.sends == 1);
+    assert(fresh.policy.stop() == PDResult::Off && !b.port.busy());
+}
+
 int main() {
     for (M mode : {M::SuperVOOC, M::UFCS}) {
+        detachedVendor(mode);
         vendorFirst(mode);
         pdFirst(mode, false);
         pdFirst(mode, true);
     }
-    std::puts("shared PD/PPS <-> SUPERVOOC/UFCS arbitration: 6 handoffs OK");
+    std::puts("shared PD/PPS <-> SUPERVOOC/UFCS arbitration: 6 handoffs and 2 detach fences OK");
 }

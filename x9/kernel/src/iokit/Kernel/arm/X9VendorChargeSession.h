@@ -59,6 +59,9 @@ public:
 
     Phase phase() const { return phase_; }
     Reason reason() const { return reason_; }
+    // Preserve the first stop reason separately from an explicit detach
+    // that can arrive later while quarantined or still waiting for a fence.
+    bool sawDetach() const { return detached_; }
     Key key() const { return key_; }
     // Hard validity boundary, not a request to renew stale evidence. The
     // provider must schedule its normal observations BEFORE this deadline.
@@ -89,6 +92,7 @@ public:
         const uint64_t ticket = port_.acquire(mode, epoch);
         if (!ticket) return reject(Reason::Busy);
         key_ = {mode, epoch, ticket};
+        detached_ = false;
         lastNow_ = now;
         // A still-valid admission snapshot may predate this workloop tick.
         // The owner rechecks its sequence atomically at request submission.
@@ -174,9 +178,22 @@ public:
     // Dispatch detach, sleep/cancel and fault notifications with the original
     // key; delayed notifications cannot cancel a newer attempt.
     void cancel(const Key &key, uint64_t now, Reason why = Reason::Cancelled) {
-        if (reentered() || phase_ == Phase::Idle || draining() || !matches(key)) return;
+        if (reentered() || phase_ == Phase::Idle || !matches(key)) return;
         if (why != Reason::Detached && why != Reason::Fault) why = Reason::Cancelled;
+        // A lost sink role alone is not proof of physical removal. Only an
+        // explicit keyed notification can retire an epoch for other clients.
+        if (draining() && (why != Reason::Detached || detached_)) return;
         if (now >= lastNow_) lastNow_ = now;
+        detached_ = why == Reason::Detached;
+        if (draining()) {
+            // Reject terminal data captured before this detach, but never
+            // retransmit the stop or extend its original drain deadline.
+            const bool timed = refresh();
+            observed_ = lastNow_;
+            if (!timed || (phase_ == Phase::Stopping && lastNow_ >= nextDeadlineMS()))
+                phase_ = Phase::Quarantined;
+            return;
+        }
         stop(why);
     }
 
@@ -237,7 +254,10 @@ private:
         return reject(Reason::LostLease);
     }
     bool release(Reason why) {
-        if (!port_.release(key_.mode, key_.epoch, key_.ticket)) return lostLease();
+        const bool released = detached_ ?
+            port_.releaseAfterDetach(key_.mode, key_.epoch, key_.ticket) :
+            port_.release(key_.mode, key_.epoch, key_.ticket);
+        if (!released) return lostLease();
         key_ = {};
         phase_ = Phase::Idle;
         return reject(why);
@@ -258,7 +278,7 @@ private:
     X9ChargePortLease &port_;
     const Owner owner_;
     Key key_ = {};
-    bool inCallback_ = false, interrupted_ = false;
+    bool inCallback_ = false, interrupted_ = false, detached_ = false;
     Phase phase_ = Phase::Idle;
     Reason reason_ = Reason::None;
     uint64_t lastNow_ = 0, observed_ = 0, sequence_ = 0, expires_ = 0;

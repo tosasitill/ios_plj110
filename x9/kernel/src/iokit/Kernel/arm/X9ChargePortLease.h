@@ -27,10 +27,12 @@ public:
 
     uint64_t acquire(X9ChargePortMode mode, uint64_t epoch) {
         if (busy() || usbPriority() || !epoch || epoch < epoch_ ||
+            (retired_ && epoch == epoch_) ||
             mode < X9ChargePortMode::PD || mode > X9ChargePortMode::UFCS ||
             ticket_ == UINT64_MAX) return 0;
         mode_ = mode;
         epoch_ = epoch;
+        retired_ = false;
         return ++ticket_;
     }
 
@@ -49,10 +51,19 @@ public:
         return true;
     }
 
+    // Only a keyed, explicit physical detach retires an attach generation.
+    // An ordinary stop may hand off to another protocol on the same cable.
+    // This still requires the independent quiescence proof used by release.
+    bool releaseAfterDetach(X9ChargePortMode mode, uint64_t epoch, uint64_t ticket) {
+        if (!release(mode, epoch, ticket)) return false;
+        retired_ = true;
+        return true;
+    }
+
 private:
     X9ChargePortMode mode_ = X9ChargePortMode::None;
     uint64_t epoch_ = 0, ticket_ = 0;
-    bool usb_ = true, preempted_ = false;
+    bool usb_ = true, preempted_ = false, retired_ = false;
 };
 
 #endif
