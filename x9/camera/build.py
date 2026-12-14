@@ -22,7 +22,7 @@ def write_changed(path, data):
         path.write_text(data)
 
 
-def sensor_tables(root, out):
+def sensor_tables(root, out, *, high_speed=False):
     lines = ['/* Generated from public OPPO/MediaTek sensor register data.',
              ' * Original licenses/notices follow. Not for git. */']
     manifest = {}
@@ -49,6 +49,10 @@ def sensor_tables(root, out):
         modes = ('pre_long', 'init_long', 'pre_short', 'init_short', 'preview') if word else ('init', 'preview')
         if sensor == 'hhtele':
             modes += ('ob_optimize_30db', 'ob_optimize_36db')
+        if high_speed and sensor != 'hhfront':
+            modes = ('hs_video',)
+        elif high_speed:
+            continue
         for mode in modes:
             name = f'{sensor}_{mode}'
             values = []
@@ -57,7 +61,7 @@ def sensor_tables(root, out):
                 stripped = re.sub(r'/\*.*?\*/|//[^\n]*', '', ob_text if ob else text, flags=re.S)
                 original = (f'hhuwide_sensor_init_pre_setting_{mode[4:]}' if mode.startswith('pre_') else
                             f'hhuwide_sensor_init_setting_{mode[5:]}' if mode.startswith('init_') else
-                            'hhuwide_preview_setting') if word else (name if ob else name + '_setting')
+                            name + '_setting') if word else (name if ob else name + '_setting')
                 m = re.search(r'\b' + original + r'\s*\[\s*\]\s*=\s*\{([^{}]*)\}', stripped)
                 if not m or '#' in m[1]:
                     raise ValueError(f'{name}: missing/conditional table')
@@ -97,6 +101,22 @@ def sensor_tables(root, out):
                         raise ValueError(f'{name}: changed cold reset prelude')
                 if word and page != 0x4000:
                     raise ValueError(f'{name}: table does not return to control page')
+                if high_speed:
+                    control = {}
+                    bank = None
+                    for reg, val in zip(values[::2], values[1::2]):
+                        if word and reg == 0xfcfc:
+                            bank = val
+                        elif not word or bank == 0x4000:
+                            control[reg] = val
+                    def pair(reg):
+                        return control[reg] if word else control[reg] * 256 + control[reg + 1]
+                    actual = tuple(pair(r) for r in (0x034c, 0x034e, 0x0342, 0x0340))
+                    line, frame = {'hhmain': (9696, 3772), 'hhtele': (4616, 3171),
+                                   'hhuwide': (4784, 3204)}[sensor]
+                    if actual != (4096, 2304, line, frame):
+                        raise ValueError(f'{name}: unexpected geometry or timing {actual}')
+                    manifest[sensor]['geometry_timing'] = actual
                 manifest[sensor][mode + '_pairs'] = len(values) // 2
             lines.append(f'#define X9_{name.upper()}_COUNT {len(values)}u')
             lines.append(f'static const uint16_t x9_{name}[] = {{')
@@ -105,7 +125,8 @@ def sensor_tables(root, out):
             if not values:
                 lines.append('0 /* unavailable */')
             lines.append('};')
-    write_changed(GENERATED / 'x9_camera_sensor_tables.inc', '\n'.join(lines) + '\n')
+    target = out / 'x9_camera_hs.inc' if high_speed else GENERATED / 'x9_camera_sensor_tables.inc'
+    write_changed(target, '\n'.join(lines) + '\n')
     (out / 'sensor-tables.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
@@ -114,16 +135,38 @@ def main():
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--vendor-root', type=Path, help='OPPO modules/vendor/oplus/kernel/camera/imgsensor/common')
-    ap.add_argument('--preview-only', action='store_true',
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument('--hs-tables', action='store_true',
+                      help='Validate rear high-speed register tables in the output directory only')
+    mode.add_argument('--capture27', action='store_true',
+                      help='Build the arm64e CoreMedia camera provider without legacy installers')
+    mode.add_argument('--preview-only', action='store_true',
                     help='Build only the standalone arm64e reader, preserving generated bridge and sensor inputs')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
 
+    if a.hs_tables:
+        if not a.vendor_root:
+            ap.error('--hs-tables requires --vendor-root')
+        sensor_tables(a.vendor_root, a.out, high_speed=True)
+        return
     clang = a.developer_dir / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = a.developer_dir / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     target = 'arm64e-apple-ios16.0' if a.preview_only else 'arm64-apple-ios16.0'
+    if a.capture27:
+        target = 'arm64e-apple-ios17.0'
     common = [str(clang), '-target', target, '-isysroot', str(sdk),
               '-fblocks', '-Wall', '-Wextra', '-Wno-deprecated-declarations']
+    if a.capture27:
+        library = a.out / 'libX9Capture27.dylib'
+        subprocess.run(common + ['-O3', '-fobjc-arc', '-dynamiclib', '-framework', 'Foundation',
+                                 '-framework', 'CoreMedia', '-framework', 'CoreVideo',
+                                 '-framework', 'AVFoundation', '-install_name', '@rpath/libX9Capture27.dylib',
+                                 str(HERE / 'capture27.m'), str(HERE / 'camera_isp.c'),
+                                 '-o', str(library)], check=True)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
+                        str(library)], check=True)
+        return
     ctl = a.out / 'cameractl'
     subprocess.run(common + ['-O3', str(HERE / 'cameractl.c'), str(HERE / 'camera_isp.c'), '-o', str(ctl)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(ctl)], check=True)

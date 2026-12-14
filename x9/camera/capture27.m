@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT
+// X9 service-side provider. No legacy CMCapture IMPs or injected constructors.
+#import <Foundation/Foundation.h>
+#import <CoreVideo/CoreVideo.h>
+#import <AVFoundation/AVFoundation.h>
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <math.h>
+#include <unistd.h>
+#include "capture27.h"
+#include "camera_frame.h"
+#include "camera_stop.h"
+#include "camera_isp.h"
+
+#include "render27.h"
+#include "zoom27.h"
+#include "camera_status.h"
+enum { PoolLimit = 3 };
+
+struct X9Capture27 {
+    int fd;
+    uint32_t sensor, width, height, mask, remaining;
+    X9Capture27Publisher publish;
+    void *context;
+    float zoom;
+    bool failed;
+    uint64_t seq, sof, done;
+    struct hakios_camera_frame peek;
+    size_t bytes;
+    void *packet;
+    struct isp isp;
+    CVPixelBufferPoolRef pool;
+    CFDictionaryRef limits;
+    CMVideoFormatDescriptionRef format;
+};
+
+static void dispose(X9Capture27 *s)
+{
+    if (s->format) CFRelease(s->format);
+    if (s->pool) CVPixelBufferPoolRelease(s->pool);
+    if (s->limits) CFRelease(s->limits);
+    free(s->packet);
+    free(s);
+}
+
+int X9Capture27Stop(X9Capture27 **session)
+{
+    if (!session) return EINVAL;
+    X9Capture27 *s = *session;
+    if (!s) return 0;
+    *session = NULL;
+    if (s->publish) s->publish(s->context, NULL);
+    struct x9_camera_stop receipt;
+    int error = x9_camera_stop_once(s->fd, &receipt);
+    if (close(s->fd) && !error) error = errno;
+    dispose(s);
+    return error;
+}
+
+int X9Capture27Start(uint32_t sensor, X9Capture27 **session)
+{
+    return X9Capture27StartFormat(sensor, Width, Height, 0, session);
+}
+
+int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
+                           uint32_t fps, X9Capture27 **session)
+{
+    if (!session || *session || !x9_camera_sensor_valid(sensor)) return EINVAL;
+    if ((fps && fps != 30) ||
+        !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
+          (width == X9UHDWidth && height == X9UHDHeight && sensor != X9_CAMERA_FRONT)))
+        return ENOTSUP;
+    X9Capture27 *s = calloc(1, sizeof(*s));
+    if (!s) return ENOMEM;
+    s->sensor = sensor;
+    s->width = width; s->height = height;
+    s->zoom = x9_zoom27_base(sensor);
+    s->mask = x9_camera_backend_mask();
+    if (!(s->mask & (1u << sensor))) { dispose(s); return ENODEV; }
+    NSDictionary *attrs = @{
+        (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height),
+        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
+        (id)kCVPixelBufferMetalCompatibilityKey: @YES
+    };
+    s->limits = CFBridgingRetain(@{(id)kCVPixelBufferPoolAllocationThresholdKey: @(PoolLimit)});
+    if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &s->pool)) {
+        dispose(s); return ENOMEM;
+    }
+    isp_init(&s->isp);
+    s->fd = open(X9_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
+    if (s->fd < 0) { int e = errno; dispose(s); return e; }
+    struct x9_camera_status st = {0};
+    int e = ioctl(s->fd, X9_CAMERA_GET_STATUS, &st) ? errno : 0;
+    if (!e && (st.version != 1 || st.mode != 2 || !(st.flags & X9_CAMERA_READY) ||
+               !(st.supported_mask & (1u << sensor)) || st.cold_retained ||
+               (st.flags & (X9_CAMERA_FAULT | X9_CAMERA_STREAMING | X9_CAMERA_RETAINED)))) e = ENODEV;
+    if (e) { close(s->fd); dispose(s); return e; }
+    struct hakios_camera_command cmd = {.command=HAKIOS_CAMERA_SENSOR,.a=sensor,.b=~0u};
+    ssize_t n = write(s->fd, &cmd, sizeof(cmd));
+    if (n != sizeof(cmd)) {
+        e = n < 0 ? errno : EIO;
+        close(s->fd); dispose(s); return e;
+    }
+    struct hakios_camera_frame first;
+    n = read(s->fd, &first, sizeof(first));
+    if (n < 0) e = errno;
+    else if (n != sizeof(first) || !x9_camera_valid_frame(&first, sensor)) e = EPROTO;
+    else {
+        s->bytes = sizeof(first) + (size_t)first.stride * first.height;
+        s->packet = malloc(s->bytes);
+        if (!s->packet) e = ENOMEM;
+        s->peek = first;
+        s->seq = 0;
+    }
+    if (!e && sensor != X9_CAMERA_FRONT && x9_camera_switch_remaining(&s->remaining)) e = EIO;
+    if (e) { int stop = X9Capture27Stop(&s); return stop ? stop : e; }
+    *session = s;
+    return 0;
+}
+
+int X9Capture27CapabilitiesForSession(X9Capture27 *s, X9Capture27Capabilities *out)
+{
+    if (!s || !out) return EINVAL;
+    *out = (X9Capture27Capabilities){0};
+    if (s->failed) return EIO;
+    uint32_t mask = s->remaining ? s->mask & ~(1u << X9_CAMERA_FRONT) : 1u << s->sensor;
+    float minimum = s->remaining ? ((mask & (1u << X9_CAMERA_ULTRAWIDE)) ? 0.6f : 1.f)
+                                 : x9_zoom27_base(s->sensor);
+    *out = (X9Capture27Capabilities){1,mask,s->sensor,s->width,s->height,s->remaining,
+        minimum, !s->remaining && minimum < 1.f ? minimum * 16.f : 16.f,s->zoom,30};
+    return 0;
+}
+
+static void notify(X9Capture27 *s)
+{
+    if (!s->publish) return;
+    X9Capture27Capabilities snapshot;
+    if (X9Capture27CapabilitiesForSession(s, &snapshot)) {
+        s->publish(s->context, NULL);
+        s->publish = NULL;
+    } else s->publish(s->context, &snapshot);
+}
+
+int X9Capture27Publish(X9Capture27 *s, X9Capture27Publisher publish, void *context)
+{
+    if (!s || !publish) return EINVAL;
+    if (s->failed) return EIO;
+    if (s->publish) return EBUSY;
+    s->publish = publish;
+    s->context = context;
+    notify(s);
+    return 0;
+}
+
+static int invalidate(X9Capture27 *s, int error)
+{
+    s->failed = true;
+    notify(s);
+    return error;
+}
+
+int X9Capture27SetZoom(X9Capture27 *s, float factor)
+{
+    if (!s) return EINVAL;
+    if (s->failed) return EIO;
+    if (factor == s->zoom) return 0;
+    struct x9_zoom27 plan;
+    int e = x9_zoom27_session(s->mask, s->sensor, s->remaining, factor, &plan);
+    if (e) return e;
+    if (plan.sensor != s->sensor) {
+        if (x9_camera_backend_mask() != s->mask) return invalidate(s, ENODEV);
+        uint32_t remaining;
+        if (x9_camera_switch_remaining(&remaining) || remaining != s->remaining)
+            return invalidate(s, EIO);
+        // SENSOR performs serialized stop/start on the same exclusive fd.
+        // Explicit STOP would retire the fd permanently. A change can fail
+        // after retirement; never publish stale frames or retry on ambiguity.
+        struct hakios_camera_command cmd = {.command=HAKIOS_CAMERA_SENSOR,.a=plan.sensor,.b=~0u};
+        ssize_t n = write(s->fd, &cmd, sizeof(cmd));
+        if (n != sizeof(cmd)) return invalidate(s, n < 0 ? errno : EIO);
+        struct hakios_camera_frame first;
+        n = read(s->fd, &first, sizeof(first));
+        if (n < 0) return invalidate(s, errno);
+        if (n != sizeof(first) || !x9_camera_valid_frame(&first, plan.sensor) ||
+            sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
+            hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return invalidate(s, EPROTO);
+        if (x9_camera_switch_remaining(&s->remaining) || s->remaining != remaining - 1)
+            return invalidate(s, EIO);
+        s->peek = first;
+        s->seq = 0;
+        s->sensor = plan.sensor;
+        isp_init(&s->isp);
+    }
+    s->zoom = factor;
+    s->isp.zoom = plan.crop;
+    notify(s);
+    return 0;
+}
+
+static int render(X9Capture27 *s, CVPixelBufferRef image)
+{
+    const struct hakios_camera_frame *f = s->packet;
+    const uint8_t *raw = (const uint8_t *)(f + 1);
+    if (CVPixelBufferGetPlaneCount(image) != 2 ||
+        CVPixelBufferGetWidth(image) != s->width || CVPixelBufferGetHeight(image) != s->height ||
+        CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        return EPROTO;
+    if (CVPixelBufferLockBaseAddress(image, 0)) return EIO;
+    uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0);
+    uint8_t *uv = CVPixelBufferGetBaseAddressOfPlane(image, 1);
+    size_t ys = CVPixelBufferGetBytesPerRowOfPlane(image, 0);
+    size_t uvs = CVPixelBufferGetBytesPerRowOfPlane(image, 1);
+    bool ok = y && uv && ys >= s->width && uvs >= s->width &&
+        CVPixelBufferGetHeightOfPlane(image, 0) >= s->height &&
+        CVPixelBufferGetHeightOfPlane(image, 1) >= s->height / 2;
+    if (ok) {
+        struct isp_stats stats;
+        isp_measure(&s->isp, f, raw, &stats);
+        isp_awb(&s->isp, &stats);
+        ok = x9_render27_size(&s->isp, f, raw, y, ys, uv, uvs, s->width, s->height);
+    }
+    if (CVPixelBufferUnlockBaseAddress(image, 0)) return EIO;
+    return ok ? 0 : EPROTO;
+}
+
+int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
+{
+    if (!s || !sample) return EINVAL;
+    *sample = NULL;
+    if (s->failed) return EIO;
+    CVPixelBufferRef image = NULL;
+    CVReturn r = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, s->pool, s->limits, &image);
+    if (r) return r == kCVReturnWouldExceedAllocationThreshold ? EAGAIN : ENOMEM;
+    ssize_t n = read(s->fd, s->packet, s->bytes);
+    const struct hakios_camera_frame *f = s->packet;
+    int error = n < 0 ? errno : (size_t)n != s->bytes ? EMSGSIZE : 0;
+    if (!error && !x9_camera_valid_packet(f, &s->peek, s->sensor, s->bytes,
+        s->seq, s->sof, s->done))
+        error = EPROTO;
+    if (!error) {
+        s->seq = f->sequence; s->sof = hakios_camera_sof_time(f); s->done = f->time;
+        error = render(s, image);
+    }
+    if (!error && !s->format && CMVideoFormatDescriptionCreateForImageBuffer(NULL, image, &s->format))
+        error = EIO;
+    if (!error) {
+        CMSampleTimingInfo timing = { kCMTimeInvalid, CMClockMakeHostTimeFromSystemUnits(s->sof), kCMTimeInvalid };
+        if (!CMTIME_IS_NUMERIC(timing.presentationTimeStamp) ||
+            CMSampleBufferCreateReadyWithImageBuffer(NULL, image, s->format, &timing, sample))
+            error = EIO;
+    }
+    CVPixelBufferRelease(image);
+    if (error == EPROTO || error == EIO || error == ENODEV || error == EMSGSIZE)
+        return invalidate(s, error);
+    return error;
+}
+
+int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)
+{
+    if (!s || !renderer) return EINVAL;
+    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return EIO;
+    if (!renderer.readyForMoreMediaData) return EAGAIN;
+    CMSampleBufferRef sample = NULL;
+    int e = X9Capture27CopySample(s, &sample);
+    if (e) return e;
+    // Live view only. Keep the real SOF in the sample for other consumers.
+    CFArrayRef info = CMSampleBufferGetSampleAttachmentsArray(sample, true);
+    if (!info || CFArrayGetCount(info) != 1) e = EPROTO;
+    else if (!renderer.readyForMoreMediaData) e = EAGAIN;
+    else {
+        CFMutableDictionaryRef fields = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(info, 0);
+        CFDictionarySetValue(fields, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
+        [renderer enqueueSampleBuffer:sample];
+    }
+    CFRelease(sample);
+    return renderer.status == AVQueuedSampleBufferRenderingStatusFailed ? EIO : e;
+}

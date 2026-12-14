@@ -51,7 +51,7 @@ static uint32_t x9_camera_backend_mask(void)
     }
     return mask;
 }
-static bool x9_camera_backend_ready(void)
+static inline bool x9_camera_backend_ready(void)
 { return x9_camera_backend_mask()!=0; }
 
 /* Independent status vnode only. Conservatively refuse a new physical lens

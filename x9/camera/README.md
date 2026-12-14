@@ -2,7 +2,7 @@
 
 ## RAW10 v2 首帧连续性（主机离线）
 
-内核 cam_read 的 120 字节预读不消耗帧。Fig 和 cameractl 共用
+内核 cam_read 的 120 字节预读不消耗帧。Fig、独立 Capture27 和 cameractl 共用
 x9_camera_valid_packet：第一次完整读取可返回同一不可变帧头，也可跳到更高序号，
 但新帧的 SOF 与 DONE 必须分别前进。同一会话中继续逐帧核对序号与两个时间值。
 切换物理镜头时更新预读基线，序号可重新起算，上一镜头的时间下界保留。
@@ -11,6 +11,25 @@ x9_camera_valid_packet：第一次完整读取可返回同一不可变帧头，�
 在仓库根目录使用当前 macOS Command Line Tools，选未使用的输出名：
 `xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined x9/camera/test_frame_contract.c -o "$out" && "$out"`。
 仅用四种静态帧头测试边界，不打开设备，不读写图像。
+
+## 独立 Capture27 取景组件（仅离线验证）
+
+这是独立的相机库，不含手电筒控制、系统服务注册、宿主加载或安装。
+主线相机设备节点的访问策略未改。调用方必须自行满足原有系统权限与设备访问要求。
+生成库不表示系统宿主已接入，不证明真机出帧或预览、拍照、录像可用。
+
+在仓库根执行 `python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$out"`，独立生成 arm64e 的 libX9Capture27.dylib，使用 Xcode 15 的 iOS 17 最低部署版本。此模式不改旧桥和传感器表。服务端调用约定见 capture27.h。
+
+- 宿主负责权限、生命周期、相机使用指示和串行调度。会话指针初始为 NULL。Start 在独占打开后检查传感器可用性，按实帧头分配一次 RAW 缓冲。Stop 校验一次退役回执并关闭，不重发。切换独立会话前必须确认旧会话成功停止。会话内由 SetZoom 在同一独占 fd 上发 SENSOR，内核串行退役并启动目标镜头。不要在此路径先发 STOP。
+- CopySample 从真实 RAW10 读取并检查帧号、SOF 和 DONE，输出附带 SOF 时间戳的 CMSampleBuffer，调用方负责 CFRelease。仅实时预览时可用 Enqueue 将样本送到 AVSampleBufferVideoRenderer。渲染器无容量或池中三个缓冲均被持有时报 EAGAIN，应等待下次可用通知。其他错误应结束当前会话。不要在主线程执行阻塞读取。
+- StartFormat 接受 720p、1080p 和后置 UHD。前两种分四条带，3840×2160 用八条带全 Bayer 插值并只处理裁切所需列。按偶数行写入 IOSurface 全范围 NV12 平面，复用格式描述。任一条带失败丢弃整帧。test_capture27.c 对照串行结果，含方向翻转与独立行距。
+- X9Capture27Publish 在串行队列同步公布当前会话快照。成功变焦后更新，终止或不可恢复的切换失败时用 NULL 撤回。宿主不得重入。该回调仅供进程内订阅。
+- 后摄按 0.6、1、3 倍选超广、主摄、长焦。可选镜头要求 x9_camera_lenses=1 且实际探测通过。无长焦时主摄裁切，无超广时拒绝低于 1 倍。切换预算用尽后限制为当前镜头，数字裁切最多 16 倍且总倍率不超过 16。前摄独立。切换须等待首帧，未实现无缝融合。
+- build.py 的 --hs-tables 仅向指定输出目录生成高速表，核对 4096×2304 及各镜头行长、帧长。未接入内核模式选择、PHY、CAMSV 和曝光约束。当前 30 为传感器名义速率，60 请求返回 ENOTSUP。UHD 输出尺寸不承诺录像速率。
+
+主机测试（Mac SDK，使用未占用的输出文件）：
+`xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。
+比较固定算术输入在串行与分条渲染中的结果；耗时仅为本机数据。
 
 ## 24A446 离线适配（2026-12-14）
 

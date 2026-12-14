@@ -805,12 +805,31 @@ unpack_line(const struct hakios_camera_frame *f, const uint8_t *raw, int y, int 
 /* one line (y) at full size as 8-bit R, G, B, from the lines y - 1, y, y + 1 (l[0..2]) */
 static void
 full_line(const struct isp *isp, const struct hakios_camera_frame *f, const int *const l[3], uint32_t y, const int colour[4],
-    const struct pipe *p, uint8_t *rgb)
+    const struct pipe *p, uint8_t *rgb, uint32_t begin, uint32_t end)
 {
 	int w = (int)f->width;
 	float v_pos = f->height > 1 ? (float)y / (f->height - 1) : 0, gains[3] = { 1, 1, 1 };
 
-	for (int x = 0; x < w; x++) {
+	for (int x = (int)begin; x < (int)end; x++) {
+		/* Interior Bayer sites have fixed interpolation weights. RAW10 sums
+		 * are exact in int. Preserve the clamped reference at the edges. */
+		if (x > 0 && x + 1 < w && y && y + 1 < f->height) {
+			int site = (y & 1) * 2 + (x & 1), c = colour[site];
+			float v[3];
+			v[c] = l[1][x];
+			int horizontal = l[1][x - 1] + l[1][x + 1];
+			int vertical = l[0][x] + l[2][x];
+			if (c == 1) {
+				v[colour[site ^ 1]] = horizontal * 0.5f;
+				v[colour[site ^ 2]] = vertical * 0.5f;
+			} else {
+				v[1] = (horizontal + vertical) * 0.25f;
+				v[2 - c] = (l[0][x - 1] + l[0][x + 1] + l[2][x - 1] + l[2][x + 1]) * 0.25f;
+			}
+			if (isp->lsc.on) lsc_at(isp, (float)x / (w - 1), v_pos, gains);
+			pixel(isp, p, v[0] * gains[0], v[1] * gains[1], v[2] * gains[2], rgb + 3 * x);
+			continue;
+		}
 		float sum[3] = { 0, 0, 0 };
 		int n[3] = { 0, 0, 0 };
 
@@ -860,12 +879,12 @@ isp_render_full_nv12(const struct isp *isp, const struct hakios_camera_frame *f,
 /* one line (y) of the sensor demosaiced, as 8-bit R, G, B (the unpacked lines around it in this thread's l) */
 static void
 demosaic_row(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t row, const int colour[4],
-    const struct pipe *p, int *const l[3], uint8_t *rgb)
+    const struct pipe *p, int *const l[3], uint8_t *rgb, uint32_t begin, uint32_t end)
 {
 	for (int i = 0; i < 3; i++) {
 		unpack_line(f, raw, (int)row - 1 + i, l[i]);
 	}
-	full_line(isp, f, (const int *const *)l, row, colour, p, rgb);
+	full_line(isp, f, (const int *const *)l, row, colour, p, rgb, begin, end);
 }
 
 static bool
@@ -883,6 +902,8 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 	struct pipe p;
 	static __thread int *lines[3];
 	static __thread uint8_t *rows[2], *out[2];
+	struct sample_column { uint32_t left, right; float weight; };
+	static __thread struct sample_column *columns;
 	static __thread uint32_t have_fw, have_width;
 	int32_t cached[2] = { -1, -1 };
 
@@ -918,7 +939,9 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 	if (width > have_width) {
 		uint8_t *next[2] = { malloc(3 * (size_t)width), malloc(3 * (size_t)width) };
 
-		if (next[0] == NULL || next[1] == NULL) {
+		struct sample_column *map = malloc(sizeof(*map) * width);
+		if (!map || next[0] == NULL || next[1] == NULL) {
+			free(map);
 			free(next[0]);
 			free(next[1]);
 			return false;
@@ -927,12 +950,25 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 			free(out[i]);
 			out[i] = next[i];
 		}
+		free(columns);
+		columns = map;
 		have_width = width;
 	}
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
 	pipe_init(isp, f, &p);
 	float sx_step = 2.0f * cw / width, sy_step = 2.0f * ch / height;
+
+	/* The horizontal transform is invariant across rows. Include both
+	 * bilinear neighbours, even at the boundaries of a digital crop. */
+	for (uint32_t x = 0; x < width; x++) {
+		float sx = 2.0f * x0 + (x + 0.5f) * sx_step - 0.5f;
+		uint32_t left = sx < 0 ? 0 : (uint32_t)sx;
+		if (left >= fw) left = fw - 1;
+		columns[x] = (struct sample_column){left, left + 1 < fw ? left + 1 : left,
+		    sx < (float)left ? 0 : sx - left};
+	}
+	uint32_t begin = columns[0].left, end = columns[width - 1].right + 1;
 
 	for (uint32_t row = first_row; row < end_row && row < height; row += 2) {
 		for (int k = 0; k < 2; k++) {
@@ -953,19 +989,15 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 				}
 				/* (into the slot the other line does not need: sy0's for sy1, and sy1's kept for sy0) */
 				slot[n] = n == 1 ? slot[0] ^ 1 : cached[0] == (int32_t)sy1 ? 1 : 0;
-				demosaic_row(isp, f, raw, want, colour, &p, lines, rows[slot[n]]);
+				demosaic_row(isp, f, raw, want, colour, &p, lines, rows[slot[n]], begin, end);
 				cached[slot[n]] = (int32_t)want;
 			}
 			const uint8_t *a = rows[slot[0]], *b = rows[slot[1]];
 			uint8_t *o = out[k];
 
 			for (uint32_t x = 0; x < width; x++) {
-				float sx = 2.0f * x0 + (x + 0.5f) * sx_step - 0.5f, tx;
-				uint32_t sx0 = sx < 0 ? 0 : (uint32_t)sx, sx1;
-
-				sx0 = sx0 > fw - 1 ? fw - 1 : sx0;
-				sx1 = sx0 + 1 > fw - 1 ? fw - 1 : sx0 + 1;
-				tx = sx < (float)sx0 ? 0 : sx - sx0;
+				uint32_t sx0 = columns[x].left, sx1 = columns[x].right;
+				float tx = columns[x].weight;
 				uint8_t *px = o + 3 * (isp->turned ? width - 1 - x : x);
 
 				for (int c = 0; c < 3; c++) {
