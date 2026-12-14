@@ -949,40 +949,13 @@ impl Device {
         let tw = self.upload_read(g, tiler, 128);
         let binned = tw.as_ref().map_or(true, |b| b[4..8] != [0; 4] || b[96..100] != [0; 4]);
         if drew && !binned {
-            // 531: some draws were never binned (tiler words 1 and 24 stay 0), the same pipeline binned in
-            // between. The second such submission dumps itself and the kept one before it (full FT dump).
+            // A clipped draw can legitimately produce no tiles. Keep this diagnostic
+            // bounded and reserve synchronous submission dumps for faults or explicit requests.
             static MISS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             let m = MISS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            self.dump.lock().unwrap().push_back(format!("DG sub={id} drew but tiler binned nothing (miss #{})", m + 1));
-            if m == 1 {
-                let keep = std::mem::take(&mut *self.dump.lock().unwrap());
-                let was = g.dumped;
-                g.dumped = false;
-                self.dump_failure(g, id, 0);
-                g.dumped = was;
-                let mut q = self.dump.lock().unwrap();
-                let dumped = std::mem::take(&mut *q);
-                q.extend(keep);
-                q.extend(dumped);
+            if m < 4 {
+                self.dump.lock().unwrap().push_back(format!("DG sub={id} drew but tiler binned nothing (miss #{})", m + 1));
             }
-        }
-        // 532: CA's frames came out RGB 0. Dump the first submission whose draw binds a fragment resource
-        // table (FRAGMENT_SRT r2 nonzero: textures/samplers), so its texture and sampler descriptors are visible.
-        static TEXDUMP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        let srt = g.recent.iter().find(|d| d.id == id).is_some_and(|d| {
-            d.streams.iter().any(|(_, _, ws)| ws.iter().any(|w| w >> 56 == 1 && (w >> 48) & 0xff == 2 && w & 0xffff_ffff_ffff != 0))
-        });
-        if drew && srt && !TEXDUMP.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            let keep = std::mem::take(&mut *self.dump.lock().unwrap());
-            let was = g.dumped;
-            g.dumped = false;
-            self.dump_failure(g, id, 0);
-            g.dumped = was;
-            let mut q = self.dump.lock().unwrap();
-            let dumped = std::mem::take(&mut *q);
-            q.extend(keep);
-            q.push_back(format!("DG sub={id} first fragment-SRT draw dump follows (not a failure)"));
-            q.extend(dumped);
         }
         // r65: a requested full dump (x9nm_debug_dump_next), for the icon RGBA16F IOSurface submissions.
         if drew && DEBUG_DUMP_NEXT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
