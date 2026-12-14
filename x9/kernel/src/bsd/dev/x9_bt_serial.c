@@ -38,6 +38,7 @@ static struct {
     bool opened,node_worker,tx_claimed,transition,read_stopping;
     uint32_t baud,generation,rhead,rlen,thead,tlen;
     uint32_t claim_generation,claim_length;
+    uint64_t rx_floor;
     struct selinfo readers,writers;
     struct bt_termios64 line;
     uint8_t rx[BT_SERIAL_FIFO],tx[BT_SERIAL_FIFO];
@@ -76,12 +77,20 @@ int x9_bt_serial_power_begin(bool sleep)
     }
     lck_mtx_unlock(&serial_lock); return error;
 }
-uint32_t x9_bt_serial_rx(const uint8_t *p,uint32_t n)
+/* serial_lock held. Leave the board parser intact: a wire frame may be
+ * split across this boundary, queued behind WMT or blocked on FIFO room. */
+static void flush_rx_locked(void)
+{
+    serial.rx_floor=x9_bt_rx_watermark();
+    serial.rhead=serial.rlen=0;
+}
+uint32_t x9_bt_serial_rx(const uint8_t *p,uint32_t n,uint64_t first_byte)
 {
     if(!p || !n) return 0;
     lck_mtx_lock(&serial_lock);
-    /* No daemon: board may discard stale HCI, never queue pre-open events. */
-    if(!serial.opened || serial.boot) { lck_mtx_unlock(&serial_lock); return n; }
+    if(read_status() || first_byte<serial.rx_floor) {
+        lck_mtx_unlock(&serial_lock); return n;
+    }
     /* Atomic frame admission: truncating H4 to the available FIFO room
      * loses the tail and desynchronizes the daemon's native RxLoop. */
     if(n>BT_SERIAL_FIFO-serial.rlen) n=0;
@@ -152,7 +161,7 @@ static int serial_open(dev_t d __unused,int flags __unused,int type __unused,str
     if(!error) {
         serial.opened=true; serial.generation++;
         serial.read_stopping=false;
-        serial.rhead=serial.rlen=serial.thead=serial.tlen=0;
+        flush_rx_locked(); serial.thead=serial.tlen=0;
         memset(&serial.line,0,sizeof(serial.line));
         serial.line.cflag=0x300|0x800|0x8000|0x10000|0x20000;
         serial.line.ispeed=serial.line.ospeed=serial.baud;
@@ -261,7 +270,7 @@ static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unu
     case 0x80487414: case 0x80487415: case 0x80487416: /* SETA/W/F */
         error=(uint32_t)cmd==0x80487414?io_status():drain_locked();
         if(error) break;
-        if((uint32_t)cmd==0x80487416) serial.rhead=serial.rlen=0;
+        if((uint32_t)cmd==0x80487416) flush_rx_locked();
         memcpy(&serial.line,data,sizeof(serial.line)); break;
     case 0x80085402: { /* IOSSIOSPEED records host request; board owns 24M. */
         uint64_t speed; memcpy(&speed,data,sizeof(speed));
@@ -276,7 +285,7 @@ static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unu
         /* TX already peeked by the board cannot safely be withdrawn.
          * Reject a combined flush before discarding any input. */
         if((!what || (what&FWRITE)) && serial.tlen) { error=EBUSY; break; }
-        if(!what || (what&FREAD)) serial.rhead=serial.rlen=0;
+        if(!what || (what&FREAD)) flush_rx_locked();
         wake_io(); break;
     }
     case 0x2000745e: error=drain_locked(); break; /* TIOCDRAIN */

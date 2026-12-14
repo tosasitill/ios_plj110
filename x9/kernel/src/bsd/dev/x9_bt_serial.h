@@ -15,9 +15,13 @@ int x9_bt_serial_init(void);
 /* Only the complete board initializer may report error=0. ROM_READY is NOT
  * enough. A failure clears both FIFOs and wakes all blocked clients. */
 void x9_bt_serial_result(int error, uint32_t hardware_baud);
+/* Number of bytes captured by the board IRQ. Only sampled when the
+ * serial client opens or flushes input; does not consume the wire ring. */
+uint64_t x9_bt_rx_watermark(void);
 /* Whole-frame admission: zero means retain/retry, never a partial enqueue.
- * If no daemon is open, returns length to discard pre-open/stale traffic. */
-uint32_t x9_bt_serial_rx(const uint8_t *, uint32_t);
+ * first_byte is the zero-based IRQ stream position of the H4 type byte.
+ * Return length for discarded traffic, including retries from an old open. */
+uint32_t x9_bt_serial_rx(const uint8_t *, uint32_t, uint64_t first_byte);
 /* Claim a COMPLETE native H4 frame, retaining it in the queue until the
  * board's physical drain. A close cannot reopen while a claim is on wire.
  * The worker translates SCO to MTK wire framing, but finish counts ORIGINAL

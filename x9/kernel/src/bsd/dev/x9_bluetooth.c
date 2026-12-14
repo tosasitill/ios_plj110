@@ -65,7 +65,7 @@ enum { UART_INTID=0x148+32, IRQ_BIT=1u<<(UART_INTID%32), BANK=UART_INTID/32,
  * Keep the metadata ABI constant but size worker framing independently.
  * This also covers the actual1504 B ISO payload without fabricating MTUs. */
 #define BT_WIRE_FRAME_MAX 8192u
-struct bt_frame { uint32_t length; uint8_t data[BT_WIRE_FRAME_MAX]; };
+struct bt_frame { uint64_t first_byte; uint32_t length; uint8_t data[BT_WIRE_FRAME_MAX]; };
 static struct bt_frame assembling, pending[8];
 /* Sole worker owns these; no 8KiB packet is allocated on the kernel stack. */
 static struct bt_frame incoming;
@@ -260,12 +260,23 @@ static int irq_resume(void)
     if(!error && ((rd(gic,0)&(1u<<31)) || !(rd(gic,G_ENABLE)&IRQ_BIT))) error=EIO;
     return error;
 }
-static int rx_take(uint8_t *out,uint32_t capacity,uint32_t *n)
+static int rx_take_byte(uint8_t *out,uint64_t *position)
 {
-    boolean_t old=rx_lock(); *n=MIN(rx.len,capacity);
-    for(uint32_t i=0;i<*n;i++) out[i]=rx.bytes[(rx.head+i)%RX_RING];
-    rx.head=(rx.head+*n)%RX_RING; rx.len-=*n; int error=rx.error;
+    boolean_t old=rx_lock();
+    int error=rx.error;
+    if(!error && !rx.len) error=EAGAIN;
+    if(!error) {
+        *position=rx.received-rx.len;
+        *out=rx.bytes[rx.head]; rx.head=(rx.head+1)%RX_RING; rx.len--;
+    }
     rx_unlock(old); return error;
+}
+uint64_t x9_bt_rx_watermark(void)
+{
+    /* Lock order: serial_lock -> rx_lock. Neither the IRQ nor the worker
+     * calls into the serial queue while holding the ring's spin lock. */
+    boolean_t old=rx_lock(); uint64_t count=rx.received; rx_unlock(old);
+    return count;
 }
 static int raw_write(void *context,const uint8_t *p,size_t n,size_t *sent)
 {
@@ -354,14 +365,16 @@ static int next_frame(struct bt_frame *out)
     for(;;) {
         /* Expire a stalled partial frame even when no more bytes arrive. */
         if(assembling.length && now_ms(NULL)-frame_start>1000) return ETIMEDOUT;
-        uint8_t b; uint32_t count; int error=rx_take(&b,1,&count); if(error) return error;
-        if(!count) return EAGAIN;
+        uint8_t b; uint64_t position; int error=rx_take_byte(&b,&position); if(error) return error;
         /* btmtktty raw_filter, production node==1: only boundary0xff
          * (FW wake) and0x00 (UART noise). Never trim either byte from a
          * payload, or use the node==0-only0xf0 filter on this controller.
          * The power queue never calls this parser while UART is gated. */
         if(!assembling.length && (b==0xff || b==0)) continue;
-        if(!assembling.length) frame_start=now_ms(NULL);
+        if(!assembling.length) {
+            frame_start=now_ms(NULL);
+            assembling.first_byte=position;
+        }
         if(assembling.length>=sizeof(assembling.data)) return EMSGSIZE;
         assembling.data[assembling.length++]=b;
         int frame_bytes=frame_length(assembling.data,assembling.length);
@@ -907,7 +920,7 @@ static void worker(void *unused,wait_result_t result)
          * Closed-daemon packets are discarded by serial_rx, as before.
          * The bounded IRQ ring still makes a genuinely stalled consumer
          * fail explicitly, never truncate its H4 stream. */
-        if(have_rx && x9_bt_serial_rx(incoming.data,incoming.length)==incoming.length)
+        if(have_rx && x9_bt_serial_rx(incoming.data,incoming.length,incoming.first_byte)==incoming.length)
             have_rx=false;
         error=x9_bt_serial_tx_claim(native_tx,sizeof(native_tx),&n,&generation);
         if(error) break;
