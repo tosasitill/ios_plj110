@@ -2124,9 +2124,8 @@ worker(void *context)
 		}
 
 		const struct hakios_camera_frame *f = (const void *)buffer;
-		if (!x9_camera_valid_frame(f, s->physical_sensor) ||
-            bytes != sizeof(*f) + (size_t)f->stride * f->height ||
-            f->sequence<=last_sequence || f->time<=last_time || hakios_camera_sof_time(f)<=last_sof) {
+		if (!x9_camera_valid_packet(f, &head, s->physical_sensor, bytes,
+                last_sequence, last_sof, last_time)) {
             say("invalid/stale frame: sensor=%u expected=%u seq=%llu prior=%llu SOF=%llu prior=%llu "
                 "DONE=%llu prior=%llu size=%ux%u stride=%u bytes=%zu; not delivering",
                 f->sensor, s->physical_sensor, (unsigned long long)f->sequence, (unsigned long long)last_sequence,

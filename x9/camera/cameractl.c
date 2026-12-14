@@ -132,10 +132,7 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
         if (got < 0) { error = errno; break; }
         if ((size_t)got != size) { error = EMSGSIZE; break; }
         const struct hakios_camera_frame *f = (const void *)input;
-        if (!x9_camera_valid_frame(f, sensor) ||
-            size != sizeof(*f) + (size_t)f->stride * f->height ||
-            f->sequence < peek.sequence || f->sequence <= sequence ||
-            hakios_camera_sof_time(f) <= sof || f->time <= done) {
+        if (!x9_camera_valid_packet(f, &peek, sensor, size, sequence, sof, done)) {
             error = EPROTO;
             break;
         }

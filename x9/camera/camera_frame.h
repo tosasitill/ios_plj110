@@ -33,3 +33,20 @@ static inline bool x9_camera_valid_frame(const struct hakios_camera_frame *f, ui
         f->timing_flags==HAKIOS_CAMERA_TIMING_SOF && sof_time<=f->time &&
         f->time<=mach_absolute_time() && f->sequence && f->focus==HAKIOS_CAMERA_NO_FOCUS;
 }
+
+/* Both headers come from cam_read() in the same physical stream. The peek
+ * does not consume the frame. A full read may return that exact immutable
+ * header, or a later one if the producer advanced during allocation. Keep
+ * the previous output clocks across lens changes, but not its sequence. */
+static inline bool x9_camera_valid_packet(const struct hakios_camera_frame *f,
+    const struct hakios_camera_frame *peek, uint32_t sensor, size_t bytes,
+    uint64_t last_sequence, uint64_t last_sof, uint64_t last_done)
+{
+    if (!x9_camera_valid_frame(f, sensor) || peek->sensor != sensor ||
+        sizeof(*f) + (size_t)f->stride * f->height != bytes ||
+        f->sequence <= last_sequence || hakios_camera_sof_time(f) <= last_sof ||
+        f->time <= last_done) return false;
+    if (f->sequence == peek->sequence) return !memcmp(f, peek, sizeof(*f));
+    return f->sequence > peek->sequence &&
+        hakios_camera_sof_time(f) > hakios_camera_sof_time(peek) && f->time > peek->time;
+}
