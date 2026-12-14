@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline: exercise the actual iOS 27 display patches, ADT and C++ presenter."""
+import json
 import os
 from pathlib import Path
 import re
@@ -25,13 +26,44 @@ def child(tree, name):
     return next(n for n in tree.children if n.name == name)
 
 
-def apply_display(root, number):
+def patch_path(number):
     patch, = PATCHES.glob(number + '-*.patch')
+    return patch
+
+
+def resolve(numbers, mode=None):
+    env = os.environ.copy()
+    env.pop('X9_D93_DISPLAY', None)
+    if mode is not None:
+        env['X9_D93_DISPLAY'] = mode
+    env['X9_SWEET_EXTRA_PATCH'] = ':'.join(str(patch_path(n)) for n in numbers)
+    out = subprocess.run(['bash', X9 / 'xnu/build-xnu.sh', 'ios27', 'check', 'sweet-patches'],
+                         env=env, capture_output=True, text=True, check=True)
+    return [Path(line) for line in out.stdout.splitlines()]
+
+
+def apply_display(root, patch):
     subprocess.run(['git', '-C', root, 'apply', '--include=iokit/Kernel/arm/*',
                     '--include=' + str(PE), patch], check=True)
 
 
 class D93Tests(unittest.TestCase):
+    def test_build_defaults(self):
+        self.assertEqual(resolve([]), [])
+        self.assertEqual(resolve(['0047']), [patch_path('0047')])
+        steps = ['0046', '0049', '0070']
+        native = [patch_path(n) for n in steps]
+        self.assertEqual(resolve(['0046']), native)
+        self.assertEqual(resolve(steps[:2]), native)
+        self.assertEqual(resolve(steps, 'native'), native)
+        self.assertEqual(resolve(steps[:2], 'legacy'), native[:2])
+        for numbers, mode in [(steps, 'legacy'), (steps[:2], 'typo'), (['0070'], None)]:
+            with self.assertRaises(subprocess.CalledProcessError):
+                resolve(numbers, mode)
+        config = json.loads((X9 / 'build/boot-ios27.json').read_text())
+        self.assertFalse(any(str(token).startswith(('x9_fill=', 'x9_fill_layout='))
+                             for token in config['boot_args']))
+
     def test_reject_mismatch(self):
         self.assertEqual(mkadt.d93_display(b''), (False, False))
         with self.assertRaises(ValueError):
@@ -73,10 +105,15 @@ class D93Tests(unittest.TestCase):
                 (src / rel).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(X9 / 'kernel/src' / rel, src / rel)
             subprocess.run(['git', '-C', src, 'init', '-q'], check=True)
-            for number in ('0046', '0049', '0052'):
-                apply_display(src, number)
+            steps = ['0046', '0049', '0052']
+            legacy = resolve(steps, 'legacy')
+            default = resolve(steps)
+            self.assertEqual(legacy, [patch_path(n) for n in steps])
+            self.assertEqual(default, legacy + [patch_path('0070')])
+            for patch in legacy:
+                apply_display(src, patch)
             old = self.profile(src, False, (1206, 2622))
-            apply_display(src, '0070')
+            apply_display(src, default[-1])
             self.assertEqual(old, self.profile(src, True, (1254, 2760)))
 
             # Relative includes in test_fill.cpp must see the patched copy, not

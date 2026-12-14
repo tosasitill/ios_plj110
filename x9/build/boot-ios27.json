@@ -53,5 +53,5 @@
   "ug=5"
  ],
  "_comment_defaults": "Proven kernel feature switches are default-on (sweet_x9_arg); pass name=0 to disable. Bluetooth defaults to x9_bt=1 x9_bt_init=1 x9_bt_fc=1 (HW flow control); explicit x9_bt_init=0 keeps it passive. x9_submit_async/x9_gpu_park became default-on 2026-11-13 (freed 32 B for per-image tokens). x9_metal_render=1 stays because X9GeneralMetal reads kern.bootargs. dv=1 is the x9_dvfsrc=1 alias; ug=5 negotiates UFS max<=G5.",
- "_comment_display": "iOS 27 D93 uses 0049 full-screen layout. Disable the D22 UI bridge. Wi-Fi, modem mode, dual SIM and torch use the matching X9 board defaults in pe_serial.c."
+ "_comment_display": "iOS 27 D93 defaults to 0070 (1254x2760, native 1:1). Build with X9_D93_DISPLAY=legacy for 0049 stretch (1206x2622). Disable the D22 UI bridge. Wi-Fi, modem mode, dual SIM and torch use the matching X9 board defaults in pe_serial.c."
 }

@@ -2,6 +2,8 @@
 
 ### 24A446 的画布与触摸
 
+当前 D93 默认使用 0070 原生画布，见下文“D93 默认 1:1 全屏”。下面的 0046 是基础补丁，不是最后的画布配置。
+
 在 r50 的补丁列表后依次追加 `0046-x9-d93-canvas.patch` 和 `0047-x9-disable-retention-default.patch`。0046 的 framebuffer 标记让 `boot-xnu.py` 为 APFS 候选选择 D93 的 1206×2622 画布和 2622 artwork subtype。旧内核仍使用 D22。物理面板仍是 1256×2760，居中布局的左上角在 (25,69)。HID 与显示共用 `X9DisplayGeometry.h`，黑边触摸钳位到最近边缘。0047 默认关闭 GPU MCU retention，以避开 r50 的唤醒失败。该设置可能增加息屏功耗。
 
 ### 24A446 触摸事件队列
@@ -163,27 +165,36 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcom
 
 在 r1 的补丁列表末尾追加 `:$p/0011-x9-ramoops-atomic-publish.patch`。复用已有 console 的发布方式，在内核内存中维护 pmsg 已发布长度。保留原 pmsg 地址、头格式、CRC 记录、容量及读取工具。未新增采样点。
 
-## Fullscreen (0049)
+## Legacy fullscreen (0049)
 
-`0049-x9-d93-fullscreen.patch` makes the stretch layout the default for the
+With `X9_D93_DISPLAY=legacy`, `0049-x9-d93-fullscreen.patch` stretches the
 D93 1206x2622 canvas, so the whole 1256x2760 panel is used. `x9_fill_layout=1`
 (boot) or `debug.x9_fill_layout=1` (runtime) restores the bordered centre copy.
-HID already uses the matching stretch inverse map. Not yet hardware-verified.
+HID uses the matching stretch inverse map. This was the r87 layout.
 
-## D93 可选 1:1 全屏（0070，主机验证）
+## D93 默认 1:1 全屏（0070，主机验证）
 
 r87 的串口记录为 1206×2622、layout 0。最终一遍 CPU 最近邻放大到
 1256×2760 时会在图像内部重复 50 列和 138 行，可能改变字体笔画粗细。
-保留原有 0046、0049 和后续补丁顺序，在已有 iOS 27 补丁列表末尾**可选追加**
-`0070-x9-d93-native-display.patch`，用同一版本的 `boot-xnu.py` 打包。
-不追加则不变。不要用旧打包器，它不能识别新画布的 D93 标记。
+保留原有 `X9_SWEET_EXTRA_PATCH` 列表。iOS 27 的 `sweet-prepare` 与 `sweet`
+识别 0046 后会在计算构建标识前补齐 0049 和 0070（已显式提供则不重复）。
+不含 0046 的旧参考构建不变。请使用同版本的 `boot-xnu.py`，旧打包器不认识新标记。
 
+在**已有 D93 补丁列表**的环境里可离线预览，不需要准备内核或接手机：
+
+```sh
+bash x9/xnu/build-xnu.sh ios27 preview sweet-patches
+X9_D93_DISPLAY=legacy bash x9/xnu/build-xnu.sh ios27 preview sweet-patches
+```
+
+- 默认 `X9_D93_DISPLAY=native`。要退回原 1206×2622 拉伸，移除手动列出的
+  0070（如有），`export X9_D93_DISPLAY=legacy`，在两个构建阶段保持这个值，
+  再用匹配的内核打包。恢复默认用 `unset X9_D93_DISPLAY` 并重建。
 - 新档要求 `x9_fill=1`（默认），布局默认 1。ADT 的 `disp0`、AppleCLCD 和 HID
   统一为 1254×2760，即 418×920 pt @3。面板 1256×2760、stride 5120、
   产品和 artwork 2622 均不变。居中路径逐行从 x=1 起做 1:1 呈现，只有
   x=0、1255 复制最外列。HID 用同一原点，边列触摸落在最近的内容列。
-- 真正回退到 1206×2622 需要去掉 0070 并重建匹配的内核与 ADT。
-  `x9_fill_layout=0` 只在同一张新画布上改为拉伸，仍会在内部重复两列；
+- `x9_fill_layout=0` 只在同一张新画布上改为拉伸，仍会在内部重复两列；
   它不是回退。旧画布上的布局 1 仅适合清晰度对照，四边仍有黑边。
 - 只改变几何，不覆写 UIKit 布局或安全区。实机应核对 backboardd 新建的
   IOSurface、主层 src/dst 和 logical 均为 1254×2760、physical 为 1256×2760、

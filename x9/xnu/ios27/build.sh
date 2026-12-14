@@ -3,8 +3,8 @@
 set -euo pipefail
 profile=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$profile/../../.." && pwd)
-if [[ $# != 2 || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ || ( "$2" != prepare && "$2" != build && "$2" != reference && "$2" != kext-kernel && "$2" != kext-kernel-release && "$2" != sweet-prepare && "$2" != sweet ) ]]; then
-    echo "usage: x9/xnu/build-xnu.sh ios27 NAME {prepare|build|reference|kext-kernel|kext-kernel-release|sweet-prepare|sweet}" >&2
+if [[ $# != 2 || ! "$1" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ || ( "$2" != prepare && "$2" != build && "$2" != reference && "$2" != kext-kernel && "$2" != kext-kernel-release && "$2" != sweet-patches && "$2" != sweet-prepare && "$2" != sweet ) ]]; then
+    echo "usage: x9/xnu/build-xnu.sh ios27 NAME {prepare|build|reference|kext-kernel|kext-kernel-release|sweet-patches|sweet-prepare|sweet}" >&2
     exit 2
 fi
 out="$root/x9/out/$1"
@@ -17,6 +17,44 @@ identity() {
     shasum -a 256 < <(cat "$profile/port-kpi.py" "$profile/unixnu.series" "$profile/0001-x9-native-16k.patch" \
         "$profile/0002-x9-segmented-ram.patch" "$ram_ranges") | cut -d ' ' -f 1
 }
+# Resolve before sweet_identity: both build stages must hash and use the
+# same final list. Do not opt pre-D93 diagnostics into a new device profile.
+resolve_sweet_patches() {
+    local path mode=${X9_D93_DISPLAY:-native} d93=0 stretch=0 native=0
+    extra_patches=()
+    [[ -z "${X9_SWEET_EXTRA_PATCH:-}" ]] || IFS=: read -r -a extra_patches <<< "$X9_SWEET_EXTRA_PATCH"
+    for path in ${extra_patches[@]+"${extra_patches[@]}"}; do
+        case "${path##*/}" in
+            0046-x9-d93-canvas.patch) d93=1 ;;
+            0049-x9-d93-fullscreen.patch) stretch=1 ;;
+            0070-x9-d93-native-display.patch) native=1 ;;
+        esac
+    done
+    if [[ $d93 == 0 ]]; then
+        [[ $native == 0 ]] || { echo "0070 requires D93 patch 0046" >&2; return 2; }
+        return 0
+    fi
+    case "$mode" in
+        native) ;;
+        legacy) [[ $native == 0 ]] || { echo "Remove explicit 0070 for legacy display" >&2; return 2; } ;;
+        *) echo "X9_D93_DISPLAY must be native or legacy" >&2; return 2 ;;
+    esac
+    if [[ $stretch == 0 ]]; then
+        [[ $native == 0 ]] || { echo "Explicit 0070 must follow 0049" >&2; return 2; }
+        extra_patches+=("$profile/0049-x9-d93-fullscreen.patch")
+    fi
+    if [[ $mode == native && $native == 0 ]]; then
+        extra_patches+=("$profile/0070-x9-d93-native-display.patch")
+    fi
+}
+case "$2" in
+    sweet-prepare|sweet|sweet-patches) resolve_sweet_patches ;;
+esac
+# Offline preview of the same extra patches, without a prepared tree or build.
+if [[ "$2" == sweet-patches ]]; then
+    for path in ${extra_patches[@]+"${extra_patches[@]}"}; do printf '%s\n' "$path"; done
+    exit 0
+fi
 if [[ "$2" == prepare ]]; then
     [[ ! -e "$out" ]] || { echo "Choose a fresh x9/out name: $1" >&2; exit 1; }
     mkdir -p "$out"
@@ -48,9 +86,6 @@ fi
 # BCM2837 reference stays buildable. Overlay files are copied verbatim from
 # x9/kernel/src; 0004 carries the 12377 merge and everything else. Each input
 # revision gets its own OUT/sweet-<identity> directory (work, generated, reference).
-# Optional colon-separated patches applied after 0004 (fixes, diagnostics); part of the identity.
-extra_patches=()
-[[ -z "${X9_SWEET_EXTRA_PATCH:-}" ]] || IFS=: read -r -a extra_patches <<< "$X9_SWEET_EXTRA_PATCH"
 sweet_identity() {
     shasum -a 256 < <(cat "$out/prepare.identity" "$profile/sweet-overlay.list" "$profile/0004-x9-sweet.patch" ${extra_patches[@]+"${extra_patches[@]}"}
         while IFS= read -r f; do cat "$root/x9/kernel/src/$f"; done < "$profile/sweet-overlay.list"
