@@ -60,6 +60,98 @@ struct Fixture {
         regs[2][0] = regs[2][0x140/4] = 1u << 28;
     }
 };
+struct OneShot {
+    E dispatcher;
+    E::Bank banks[5];
+    E::Shot captured[2];
+    uint32_t regs[5][1024] = {};
+    unsigned ops = 0, ignored = 0, fail = 0, accepted = 0, trip = 0;
+    bool allow = true;
+    OneShot() {
+        for (unsigned b=0; b<5; ++b) banks[b] = {dt.base[b],4096,regs[b]};
+        regs[0][0] = (1u << 29) | (1u << 28); // SC8547D master + sibling
+        regs[2][0] = regs[2][0x140/4] = 1u << 28; // MFD
+        assert(dispatcher.bind({this,
+            [](void *, uint64_t g) { return g == 7; },
+            [](void *p, const E::Event &e) { return static_cast<OneShot *>(p)->deliver(e); },
+            [](void *, uint64_t) { return true; },
+            [](void *p, const E::Command &c) { return static_cast<OneShot *>(p)->issue(c); }
+        },7,banks));
+    }
+    bool issue(const E::Command &c) {
+        ++ops;
+        assert(c.event.generation == 7 && c.serial && c.bit == c.event.bit());
+        assert((c.event.gpio == 38 && c.event.bank == 0 && c.bit == (1u<<29)) ||
+               (c.event.gpio == 61 && c.event.bank == 2 && c.bit == (1u<<28)));
+        assert(!dispatcher.stop(this,7));
+        if (ops == fail) return false;
+        uint32_t *r = regs[c.event.bank];
+        uint32_t &mask = r[0x80/4];
+        if (c.op == E::Operation::Mask) {
+            assert(c.byteOffset == 0xc0 && !(mask & c.bit));
+            if (trip != 1) mask |= c.bit;
+            if (trip == 2) r[0x300/4] |= c.bit;
+        } else if (c.op == E::Operation::Ack) {
+            assert(c.byteOffset == 0x40 && (mask & c.bit));
+            r[0] &= ~c.bit;
+        } else {
+            assert(c.op == E::Operation::Rearm && c.byteOffset == 0x100 && (mask & c.bit));
+            if (!allow) return false;
+            if (trip != 3) mask &= ~c.bit;
+        }
+        return true;
+    }
+    bool deliver(const E::Event &e) {
+        if (e.gpio == 37) { ++ignored; return true; } // regular sibling path
+        const unsigned slot = e.gpio == 38 ? 0 : 1;
+        const unsigned type = slot ? 8 : 2;
+        E::Shot unused;
+        E::Event copy = e;
+        assert(!dispatcher.take(this,copy,type,unused));
+        assert(!dispatcher.take(&dt,e,type,unused));
+        assert(!dispatcher.take(this,e,4,unused));
+        if (!dispatcher.take(this,e,type,captured[slot])) return false;
+        assert(captured[slot].maskedAfter() & e.bit());
+        assert(!dispatcher.take(this,e,type,unused));
+        assert(!dispatcher.rearm(this,captured[slot]));
+        ++accepted;
+        return true;
+    }
+    ~OneShot() { assert(dispatcher.stop(this,7)); }
+};
+static void oneShot() {
+    {
+        OneShot f;
+        assert(f.dispatcher.dispatch(&f,7,446) && f.ignored == 1 && f.accepted == 2 && f.ops == 4);
+        assert(f.regs[0][0] == (1u<<28) && f.regs[0][0x80/4] == (1u<<29));
+        assert(f.captured[0].serial() != f.captured[1].serial());
+        assert(!f.dispatcher.rearm(&dt,f.captured[0]));
+        f.regs[0][0] |= 1u << 29; // subsequent edge must survive rearm
+        assert(f.dispatcher.rearm(&f,f.captured[0]) && !f.dispatcher.rearm(&f,f.captured[0]));
+        assert(f.regs[0][0] == ((1u<<29)|(1u<<28)));
+        assert(f.dispatcher.rearm(&f,f.captured[1]) && f.ops == 6);
+    }
+    for (unsigned i=0; i<9; ++i) {
+        OneShot f; f.regs[2][0] = 0;
+        if (i == 0) f.regs[0][0x80/4] = 1u << 29;
+        if (i == 1) f.regs[0][0x200/4] = 1u << 29;
+        if (i == 2) f.regs[0][0x140/4] = 1u << 29;
+        if (i == 3) f.regs[0][0x300/4] = 1u << 29;
+        if (i == 4) f.fail = 1;
+        if (i == 5) f.fail = 2;
+        if (i == 6) f.trip = 1;
+        if (i == 7) f.trip = 2;
+        if (i == 8) f.allow = false;
+        assert(f.dispatcher.dispatch(&f,7,446) == (i == 8));
+        assert(f.ignored == 1 && f.accepted == (i == 8));
+        assert(!f.dispatcher.rearm(&f,f.captured[0]));
+        unsigned after = f.ops;
+        assert(!f.dispatcher.rearm(&f,f.captured[0]) && after == f.ops);
+        if (i < 4) assert(!f.ops);
+        if (i == 6 || i == 7) assert(f.ops == 1);
+        if (i < 8) assert(f.regs[0][0] & (1u<<29));
+    }
+}
 int main() {
     assert(fread(&dt,1,sizeof(dt),stdin)==sizeof(dt) && x9_eint_layout_valid(&dt));
     {
@@ -92,5 +184,6 @@ int main() {
         Fixture f; assert(f.bind()); f.signal(); f.lose = true;
         assert(!f.dispatch() && f.visited == 1 && f.dispatcher.stop(&f,1));
     }
+    oneShot();
     puts("MT6993: 5 banks, 213 unique pins + all reserved bits, parent drain OK");
 }

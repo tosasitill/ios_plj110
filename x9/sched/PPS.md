@@ -180,3 +180,16 @@ MASK/SENS/POL/SOFT，逐位交给**所有**原有消费者。无法认领的位�
 IOKit 父设备。保留原来 BT、相机、音频和其他中断路径；不抢占 INTID 446，
 不配置域、复用或唤醒。父层还要持有所有消费者的分发权，包括 SPMI、触控、
 SIM、NFC、独立 SC8547D 主/从及 MT6379 的其他子功能。
+
+### 固定触发子线的单次交接
+
+符合条件的普通子线才允许父控制器在 deliver 内调用 take。对照
+`mtk-eint.c` 的 mask/ack/unmask 及 GKI `kernel/irq/chip.c` 的
+handle_level_irq：先复核本位 STAT/MASK/SENS/POL/SOFT，给授权父层
+一位 MASK_SET 操作，读回已屏蔽，再交付一位 ACK。返回的 Shot 保存
+屏蔽前状态和屏蔽后掩码。完成工作后同一父层以原 Shot 调用 rearm，
+父层要独立核实已完成回执再执行一位 MASK_CLR，并复核读回。不会再 ACK
+新到达的边沿；不确定的写和重复票据不重试。无 issue 回调则没有任何
+写入通道。issue 仍须在真实控制器锁内确认独占子线、原生模式及电源状态；
+此处没有提供实际 GIC/EINT 寄存器写后端。一次性票据表须随父设备常驻，
+不可临时放到中断栈。

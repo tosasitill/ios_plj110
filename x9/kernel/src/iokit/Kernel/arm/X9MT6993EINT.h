@@ -27,6 +27,25 @@ public:
             return (sensitivity & bit() ? 4u : 1u) << (polarity & bit() ? 0u : 1u);
         }
     };
+    enum class Operation { Mask, Ack, Rearm };
+    struct Command {
+        Event event;
+        uint64_t serial;
+        Operation op;
+        unsigned byteOffset;
+        uint32_t bit;
+    };
+    class Shot {
+        friend class X9MT6993EINT;
+        const X9MT6993EINT *source_ = nullptr;
+        Event event_ = {};
+        uint64_t serial_ = 0;
+        uint32_t maskedAfter_ = 0;
+    public:
+        const Event &event() const { return event_; }
+        uint32_t maskedAfter() const { return maskedAfter_; }
+        uint64_t serial() const { return serial_; }
+    };
     struct Parent {
         void *context;
         // Under parent serialization: all mappings pinned, powered, readable
@@ -38,6 +57,12 @@ public:
         // Called after closing delivery. Must synchronize IRQs and workers
         // before any owner/mapping can be released or a new generation bound.
         bool (*fenced)(void *, uint64_t);
+        // Optional authorized one-bit write, in the controller's own lock.
+        // Each call must confirm actual pin ownership, PM, fixed trigger,
+        // no dual-edge/debounce/wake-only use, and the current ticket. For
+        // Rearm also require a successful matching worker/platform receipt.
+        // A successful write includes the parent's device ordering barrier.
+        bool (*issue)(void *, const Command &) = nullptr;
     };
     X9MT6993EINT() = default;
     X9MT6993EINT(const X9MT6993EINT &) = delete;
@@ -79,6 +104,44 @@ public:
         running_ = false;
         return ok;
     }
+    // Only from deliver(), under the shared provider's IRQ serialization.
+    // Mirror handle_level_irq -> mask_ack_irq for fixed single-edge/level
+    // children. Do not acknowledge a declined, synthetic or unmapped bit.
+    bool take(const void *source, const Event &e, unsigned trigger, Shot &out) {
+        out = {};
+        if (!active_ || active_ != &e || source != parent_.context || !parent_.issue ||
+            e.reserved() || e.debounceCapable || trigger != e.trigger() ||
+            ((e.mask | e.software) & e.bit()) || pending_[e.gpio] ||
+            serial_ >= UINT64_MAX - 1) return false;
+        active_ = nullptr; // at most one attempt per actual delivered bit
+        uint32_t mask;
+        if (!checkLine(e, false, mask)) return false;
+        uint64_t serial = ++serial_;
+        pending_[e.gpio] = serial; // uncertain writes park this line until fence
+        if (!command(e, serial, Operation::Mask) || !checkLine(e, true, mask) ||
+            !command(e, serial, Operation::Ack)) return false;
+        out.source_ = this;
+        out.event_ = e;
+        out.serial_ = serial;
+        out.maskedAfter_ = mask;
+        return true;
+    }
+    // Only on the serialized worker after consuming this exact Shot. Never
+    // clear another pending edge while rearming, even when STAT is set.
+    bool rearm(const void *source, const Shot &shot) {
+        const Event &e = shot.event_;
+        if (!bound_ || running_ || closing_ || source != parent_.context ||
+            shot.source_ != this || e.generation != generation_ || !shot.serial_ ||
+            pending_[e.gpio] != shot.serial_) return false;
+        running_ = true;
+        pending_[e.gpio] = UINT64_MAX; // consume before any callback (no retry)
+        uint32_t mask;
+        bool ok = checkLine(e, true, mask) && command(e, shot.serial_, Operation::Rearm) &&
+                  checkLine(e, false, mask, false);
+        if (ok) pending_[e.gpio] = 0;
+        running_ = false;
+        return ok;
+    }
     bool stop(const void *source, uint64_t generation) {
         if (!bound_ || running_ || source != parent_.context || generation != generation_)
             return false;
@@ -86,6 +149,7 @@ public:
         if (parent_.fenced(parent_.context, generation_)) {
             bound_ = false;
             for (auto &r : regs_) r = nullptr;
+            for (auto &s : pending_) s = 0;
             parent_ = {};
         }
         running_ = false;
@@ -105,6 +169,21 @@ private:
         return x9_eint_layout_valid(&layout_);
     }
     bool held() const { return parent_.holds(parent_.context, generation_); }
+    bool checkLine(const Event &e, bool masked, uint32_t &mask, bool requireStat = true) {
+        if (!held()) return false;
+        const volatile uint32_t *r = regs_[e.bank] + e.local / 32;
+        uint32_t bit = e.bit();
+        mask = r[0x080 / 4];
+        return !!(mask & bit) == masked &&
+               (masked || !requireStat || (r[0] & bit)) &&
+               !((r[0x140 / 4] ^ e.sensitivity) & bit) &&
+               !((r[0x300 / 4] ^ e.polarity) & bit) && !(r[0x200 / 4] & bit);
+    }
+    bool command(const Event &e, uint64_t serial, Operation op) {
+        unsigned base = op == Operation::Mask ? 0x0c0u : op == Operation::Ack ? 0x040u : 0x100u;
+        Command c = {e, serial, op, base + 4u * (e.local / 32), e.bit()};
+        return held() && parent_.issue(parent_.context, c) && held();
+    }
     bool scan() {
         bool ok = true;
         // 3+2+2+2+1 STAT words. Regardless of hardware activity, no
@@ -131,7 +210,9 @@ private:
                     }
                     if (!held()) return false;
                     // A declined consumer cannot starve the other banks.
+                    active_ = &e;
                     if (!parent_.deliver(parent_.context, e)) ok = false;
+                    active_ = nullptr;
                 }
             }
         }
@@ -141,7 +222,8 @@ private:
     Parent parent_ = {};
     X9EINTLayout layout_ = {};
     const volatile uint32_t *regs_[X9_EINT_BANKS] = {};
-    uint64_t generation_ = 0;
+    const Event *active_ = nullptr;
+    uint64_t generation_ = 0, serial_ = 0, pending_[276] = {};
     bool running_ = false, bound_ = false, closing_ = false;
 };
 #endif
