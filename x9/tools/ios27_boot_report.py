@@ -19,12 +19,16 @@ AKS = re.compile(r'SWEET AKS: .*? sel (\d+) .*? -> (0x[0-9a-fA-F]+)')
 CAMERA = re.compile(r'X9 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
 SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
 REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
+PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
+ROUTE = re.compile(r'X9 CELL ROUTE: mux (\d+) bound (\d+) .*? TX \d+/(\d+)B RX \d+/(\d+)B')
+HEAP = re.compile(r'X9 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
 CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
 
 
 def interval():
     return dict(kernel_line=None, identity=None, plugin=None, events=[], crashes=collections.Counter(),
                 aks_results=collections.Counter(), bridge_errno={}, shader_failures=collections.Counter(), icon_samples=[],
+                texture_failures=collections.Counter(), last_routes={}, stitched_refusals=0,
                 display=collections.Counter(), last_time_s=None)
 
 
@@ -76,6 +80,19 @@ def read_log(lines):
         elif 'caller=iconservicesagent' in line and (match := ICON.search(line)):
             current['icon_samples'].append(dict(line=number, **dict(zip(
                 ('pass', 'nonzero', 'sampled', 'opaque'), map(int, match.groups())))))
+        elif match := PREBOOT.search(line):
+            event('mav24_stat', errno=int(match[1]))
+        elif match := ROUTE.search(line):
+            mux, bound, tx, rx = map(int, match.groups())
+            current['last_routes'][mux] = dict(line=number, bound=bound, tx_bytes=tx, rx_bytes=rx)
+        elif match := HEAP.search(line):
+            current['texture_failures'][match[1]] += 1
+        elif 'caller=iconservicesagent' in line and 'library refused: stitched libraries' in line:
+            current['stitched_refusals'] += 1
+        elif 'X9 JETSAM: iconservicesagent' in line:
+            event('icon_budget_applied')
+        elif 'process iconservicesagen' in line and 'crossed memory high watermark' in line:
+            event('icon_high_watermark')
         elif match := CADENCE.search(line):
             elapsed, copies, submits, missed, avg, maximum = map(int, match.groups())
             display = current['display']
