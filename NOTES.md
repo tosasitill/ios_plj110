@@ -3,6 +3,8 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- [420f → HEVC / HEIC](x9/hevc/encode27/README.md)（031ec2c8 → 38b126f5）：公开应用接口，不是系统相机、相册或 MT6993 硬编。M4 macOS 27.2.1，`x9/hevc/encode27/run.sh` exit 0，bench 61,320 B。合成运动色条、3 输入缓冲；1080p / 2160p 各 120 帧时间戳、颜色全过。VT 硬编 112.86 / 56.95 fps（含生成和排空，不含启动及解码），回调 P95 30.66 / 51.46 ms，编码前后至解码前进程峰值 40.95 / 67.77 MiB。HEIC 各 11 张全尺寸回读通过；首张 143.57 / 165.99 ms，热态中位 30.44 / 54.33 ms。`x9/hevc/encode27/run.sh --no-hw` exit 0，1080p 仅 9.05 fps，硬件属性未知。非真机或复杂画面性能。
+- `DEVELOPER_DIR=~/Downloads/Xcode.app/Contents/Developer x9/hevc/encode27/build-ios.sh` exit 0，SDK 17.0 arm64 独立链接 70,784 B。未安装、上机、CI 或 push。下一步在获准宿主接真实 420f，核对持续帧率、掉帧、温升及落盘后回放。
 - [HEVC / HEIF 首次接入](x9/hevc/SYSTEM_DECODE.md)（a439650a → 7f94c20d）：只供自有应用调用系统框架，非 20H392 专用硬解、系统相册或全局注册。r85–87 USB 日志未找到 HEVC/HEIF/VDEC 出帧证据。未操作设备、安装、CI 或推送。下一步是获准测试应用在目标系统同素材核查首帧、硬件状态、连续帧、颜色和实际显示。
 - d=x9/out/codec27-v1，按上述文档 CLT21 命令构建 sysdecode（58584 B），`python3 -I x9/hevc/test_system_decode.py "$d/sysdecode" "$d/test"` 及构建均 exit 0。Mac 1920×1080 合成图样，Main/Main10 默认、禁硬件均 60/60。默认 hardware=yes，首帧 116.433/105.009 ms，后 59 帧平均 0.702/0.836 ms；禁硬件会话属性查询 -12900 unknown，平均 1.445/1.870 ms。HEIC 主图 1920×1080，抽样 63–250，192.284 ms，PNG 按预期拒绝。仅一次主机测量，不外推真机。`unset SDKROOT; export DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer"; python3 -I x9/hevc/build.py --developer-dir "$DEVELOPER_DIR" --system-client --out "$d/ios-final"` exit 0，iOS arm64 静态库 8896 B，客户端 74920 B。
 - ECM 识别（906786c3 → e04e0fdb）：通用 MTU3 ready 行在 mux 下也打印，故只报 ue0 attach、静态 IPv4 错误码与 link up/down，不推断地址可用、通信或配对。下项测试首轮 exit 1（漏识别 USB 后冒号），修正后同命令 7/7、三份日志回放及差异检查 exit 0，均未见 ECM，仍为纯离线。
