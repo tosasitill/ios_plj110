@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the board's actual native serial callbacks, without hardware or a daemon."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 
@@ -42,9 +43,16 @@ def run():
         (out / "serial.inc").write_text(callbacks)
         (out / "parser.inc").write_text("\n".join(parser))
         exe = out / "native_serial"
-        subprocess.run(["xcrun", "clang", "-O1", "-Wall", "-Wextra", "-Werror",
+        # Prefer the host CLT sanitizer runtime, not the older board Xcode
+        # runtime. Respect an explicit caller override; never change xcode-select.
+        env = os.environ.copy()
+        clt = Path("/Library/Developer/CommandLineTools")
+        if (clt / "usr/bin/clang").is_file():
+            env.setdefault("DEVELOPER_DIR", str(clt))
+        env.pop("SDKROOT", None)
+        subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-O1", "-Wall", "-Wextra", "-Werror",
                         "-fsanitize=address,undefined", "-I", str(DEV), "-I", str(out),
-                        str(HERE / "test_native_serial.c"), "-o", str(exe)], check=True)
+                        str(HERE / "test_native_serial.c"), "-o", str(exe)], env=env, check=True)
         subprocess.run([str(exe)], check=True)
 
 
