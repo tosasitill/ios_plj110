@@ -500,6 +500,13 @@ extern "C" id<MTLTexture> x9nmv2_new_texture(id device, MTLTextureDescriptor *de
             x9nmv2_log("newTexture allocation failed bytes=%llu r=%d heap=%d align=%llu fmt=%lu usage=%#lx why=%s",
                        (unsigned long long)tl.size, r, heap != nil, (unsigned long long)tl.align,
                        (unsigned long)desc.pixelFormat, (unsigned long)desc.usage, x9nmv2_last_error(x9nmv2_state(device)).UTF8String);
+            if (heap) {
+                static std::atomic<unsigned> reports{0};
+                if (reports.fetch_add(1, std::memory_order_relaxed) < 8)
+                    x9nmv2_log("heap id=%llu capacity=%lu used=%lu largest=%lu type=%lu",
+                               (unsigned long long)heap->_id, (unsigned long)heap.size, (unsigned long)heap.usedSize,
+                               (unsigned long)[heap maxAvailableSizeWithAlignment:tl.align], (unsigned long)heap.type);
+            }
             return nil;
         }
         x9nmv2_adopt(t, device, i, options);
@@ -640,6 +647,11 @@ static uint64_t x9nmv2_allocation_id(id a) {
     b->_length = length;
     b->_deallocator = [deallocator copy];
     b->_noCopyPointer = pointer;
+    if (i.offset) {
+        static std::atomic<unsigned> imports{0};
+        if (imports.fetch_add(1, std::memory_order_relaxed) < 6)
+            x9nmv2_log("no-copy subrange bytes=%lu pageOffset=%llu", (unsigned long)length, (unsigned long long)i.offset);
+    }
     return b;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc {

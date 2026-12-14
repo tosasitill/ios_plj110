@@ -890,11 +890,15 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
                         ..Default::default()
                     }
                 } else {
-                    // Discarded attachment: the null-slot form, with the clear words kept.
+                    // Discarded attachment (DONT_CARE store, memoryless): no writeback, but the tile keeps the
+                    // attachment's own internal format. Fragment shaders still write it through the blend unit and
+                    // read it back with LD_TILE (framebuffer fetch) using this format's conversion; an RGBA8 tile
+                    // under an RG16F conversion read the coverage of iconservicesagent's mask pass as ~0, so every
+                    // icon came out transparent (r65 pass#37). PanVK never discards a bound colour attachment.
                     RGBRenderTarget {
                         internal_buffer_offset: cbuf_offset,
                         dithering_enable: true,
-                        internal_format: NULL_RT_INTERNAL_FORMAT,
+                        internal_format: f.rt_internal,
                         writeback_block_format: block_format::TILED_U_INTERLEAVED,
                         clear: clear_words_of(&c, &f)?,
                         ..Default::default()
@@ -1130,12 +1134,26 @@ mod tests {
         let p = pass(vec![color(80, load::DONT_CARE, store::DONT_CARE, [1.0; 4])]);
         let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
         let rt = &e.fbd[64..128];
-        // A discarded slot is the null form: no write, no clean tile, zero clear words.
-        let mut expect = RGBRenderTarget { internal_format: NULL_RT_INTERNAL_FORMAT, writeback_block_format: block_format::TILED_U_INTERLEAVED, dithering_enable: true, internal_buffer_offset: 0, ..Default::default() };
+        // A discarded attachment writes nothing back and has no clean tile or clear words, but keeps its format.
+        let mut expect = RGBRenderTarget { internal_format: fmt(80).rt_internal, writeback_block_format: block_format::TILED_U_INTERLEAVED, dithering_enable: true, internal_buffer_offset: 0, ..Default::default() };
         expect.clear = RTClear::default();
         let mut w = [0u32; 16];
         expect.pack_into(&mut w).unwrap();
         assert_eq!(rt, words_bytes(&w).as_slice());
+    }
+
+    #[test]
+    fn memoryless_attachment_keeps_its_tile_format_for_framebuffer_fetch() {
+        // iconservicesagent mask pass: RGBA16F IOSurface stored, RG16F coverage memoryless (read by LD_TILE).
+        let p = pass(vec![color(115, load::CLEAR, store::STORE, [0.0; 4]), color(65, load::CLEAR, store::DONT_CARE, [0.0; 4])]);
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        let rt1 = &e.fbd[128..192];
+        let w0 = u32::from_le_bytes(rt1[0..4].try_into().unwrap());
+        let w1 = u32::from_le_bytes(rt1[4..8].try_into().unwrap());
+        assert_eq!(fmt(65).rt_internal, color_buffer_internal_format::RG16F);
+        assert_eq!(w0 >> 26, color_buffer_internal_format::RG16F, "tile format follows the attachment");
+        assert_eq!(w1 & 1, 0, "no writeback");
+        assert_eq!((w0 >> 4) & 0xfff, fmt(115).tib_bytes * e.tile.tile_px >> 4, "offset after the RGBA16F tile");
     }
 
     fn words_bytes(w: &[u32; 16]) -> Vec<u8> {

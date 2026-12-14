@@ -696,3 +696,28 @@ impl Mock {
         self.mappings.len()
     }
 }
+
+#[test]
+fn host_subrange_preserves_cpu_gpu_offsets_and_releases_full_pages() {
+    let (m, dev) = open(Mock::default());
+    let mut info = X9nmResourceInfo::default();
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    for (delta, span) in [(0, 16384), (64, 16384), (4096, 16384), (8192, 32768)] {
+        let ptr = (0x10000usize + delta) as *mut core::ffi::c_void;
+        assert_eq!(unsafe { x9nm_buffer_import_host(dev, ptr, 10752, &mut info) }, OK);
+        assert_eq!(info.cpu, ptr);
+        assert_eq!((info.bytes, info.offset), (10752, delta as u64));
+        assert!(m.lock().unwrap().mappings.contains(&(info.bo_handle, 0, info.gpu_va - info.offset, span)));
+        assert_eq!(unsafe { x9nm_resource_did_modify(dev, info.id, 10752, 1) }, ERR_INVALID_ARG);
+        assert_eq!(unsafe { x9nm_resource_did_modify(dev, info.id, 5, 1) }, OK);
+        assert_eq!(commit(dev, q, |_| {}).0, OK);
+        assert!(m.lock().unwrap().cache_ops.contains(&(info.bo_handle, 1, info.offset & !255, 256)));
+        assert_eq!(unsafe { x9nm_resource_release(dev, info.id) }, OK);
+        assert!(!m.lock().unwrap().buffers.contains_key(&info.bo_handle));
+    }
+    for (ptr, len) in [(0usize, 16), (65536, 0), (usize::MAX - 10, 16), (65536, u64::MAX)] {
+        assert_eq!(unsafe { x9nm_buffer_import_host(dev, ptr as *mut _, len, &mut info) }, ERR_INVALID_ARG);
+    }
+    unsafe { x9nm_device_close(dev) };
+}

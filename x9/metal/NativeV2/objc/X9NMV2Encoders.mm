@@ -16,6 +16,7 @@
 //
 // UNCOMPILED: written against the iOS 16 Metal headers without an SDK on the Linux host.
 #import "X9NMV2Internal.h"
+#include <functional>
 #include "x9nm_record.h"
 #include "X9NMV2OXCore.h"
 #include <math.h>
@@ -448,10 +449,24 @@ static std::atomic<uint32_t> g_dbg_passes{0};
 
 struct X9NMV2DbgSample { uint32_t center, quarter, nonzero, opaque, hash, match; };
 
-static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32_t w, uint32_t h, uint32_t expect) {
+static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32_t w, uint32_t h, uint32_t expect, bool rgba16 = false) {
     X9NMV2DbgSample s = {};
-    if (!base || !w || !h || bpr < (size_t)w * 4) return s;
-    auto px = [&](uint32_t x, uint32_t y) { uint32_t v; memcpy(&v, base + (size_t)y * bpr + (size_t)x * 4, 4); return v; };
+    const size_t stride = rgba16 ? 8 : 4;
+    if (!base || !w || !h || bpr < (size_t)w * stride) return s;
+    auto px = [&](uint32_t x, uint32_t y) {
+        const uint8_t *p = base + (size_t)y * bpr + (size_t)x * stride;
+        uint32_t v = 0;
+        if (!rgba16) { memcpy(&v, p, 4); return v; }
+        // Quantize only the diagnostic sample. Never write into the IOSurface.
+        __fp16 channels[4];
+        memcpy(channels, p, sizeof channels);
+        for (unsigned c = 0; c < 4; ++c) {
+            float f = channels[c];
+            unsigned u = !(f > 0) ? 0 : f >= 1 ? 255 : (unsigned)(f * 255 + 0.5f);
+            v |= u << (c * 8);
+        }
+        return v;
+    };
     s.center = px(w / 2, h / 2);
     s.quarter = px(w / 4, h / 4);
     for (uint32_t y = 0; y < 16; ++y)
@@ -465,12 +480,13 @@ static X9NMV2DbgSample x9nmv2_dbg_sample(const uint8_t *base, size_t bpr, uint32
     return s;
 }
 
-// CPU view of a linear 32-bit colour texture after the GPU wrote it; false: no CPU-readable linear view.
+// CPU view of a linear colour texture after the GPU wrote it; false: no CPU-readable linear view.
 static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample *out, const char **how) {
     if (![(id)tex isKindOfClass:[X9NMV2Texture class]]) { *how = "foreign"; return false; }
     X9NMV2Texture *t = (X9NMV2Texture *)tex;
     MTLPixelFormat f = t->_format;
-    if (f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
+    const bool rgba16 = f == MTLPixelFormatRGBA16Float && t->_iosurface;
+    if (!rgba16 && f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
         f != MTLPixelFormatRGBA8Unorm_sRGB && f != MTLPixelFormatBGR10A2Unorm && f != MTLPixelFormatRGB10A2Unorm) { *how = "format"; return false; }
     uint32_t w = (uint32_t)t->_width, h = (uint32_t)t->_height;
     if (t->_iosurface) {
@@ -479,10 +495,14 @@ static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample
         size_t planes = IOSurfaceGetPlaneCount(surf);
         const uint8_t *b = (const uint8_t *)(planes ? IOSurfaceGetBaseAddressOfPlane(surf, t->_plane) : IOSurfaceGetBaseAddress(surf));
         size_t bpr = planes ? IOSurfaceGetBytesPerRowOfPlane(surf, t->_plane) : IOSurfaceGetBytesPerRow(surf);
-        *out = x9nmv2_dbg_sample(b, bpr, w, h, expect);
+        const bool valid = b && w && h && bpr >= (size_t)w * (rgba16 ? 8 : 4) &&
+            (!rgba16 || (!planes && IOSurfaceGetBytesPerElement(surf) == 8 &&
+                         w <= IOSurfaceGetWidth(surf) && h <= IOSurfaceGetHeight(surf) &&
+                         h <= IOSurfaceGetAllocSize(surf) / bpr));
+        if (valid) *out = x9nmv2_dbg_sample(b, bpr, w, h, expect, rgba16);
         IOSurfaceUnlock(surf, kIOSurfaceLockReadOnly, NULL);
-        *how = "iosurface";
-        return true;
+        *how = valid ? (rgba16 ? "iosurface-rgba16f" : "iosurface") : "bounds";
+        return valid;
     }
     if (t->_buffer) {
         *out = x9nmv2_dbg_sample((const uint8_t *)t->_buffer.contents + t->_bufferOffset, t->_bufferBytesPerRow, w, h, expect);
@@ -491,6 +511,44 @@ static bool x9nmv2_dbg_read(id<MTLTexture> tex, uint32_t expect, X9NMV2DbgSample
     }
     *how = t->_layout == X9NM_IMAGE_LAYOUT_LINEAR ? "linear-no-cpu" : "tiled";
     return false;
+}
+
+// r65 icon diagnostics: copy a private (no CPU view) colour target to a shared buffer in the same command buffer,
+// right after its pass, and sample it on completion. Answers whether the icon chain's offscreen passes (RGBA16F /
+// BGRA8, U-interleaved, 194x194) hold pixels before later passes sample them. Untouched bytes stay 0x5a.
+static void x9nmv2_dbg_gpu_readback(id<MTLCommandBuffer> cb, id<MTLTexture> tex, int idx) {
+    if (strcmp(getprogname(), "iconservicesagent") || ![(id)tex isKindOfClass:[X9NMV2Texture class]]) return;
+    X9NMV2Texture *t = (X9NMV2Texture *)tex;
+    if (t->_iosurface || t->_buffer || tex.storageMode != MTLStorageModePrivate) return;
+    const MTLPixelFormat f = t->_format;
+    const bool rgba16 = f == MTLPixelFormatRGBA16Float;
+    if (!rgba16 && f != MTLPixelFormatBGRA8Unorm && f != MTLPixelFormatBGRA8Unorm_sRGB && f != MTLPixelFormatRGBA8Unorm &&
+        f != MTLPixelFormatRGBA8Unorm_sRGB && f != MTLPixelFormatBGR10A2Unorm && f != MTLPixelFormatRGB10A2Unorm) {
+        x9nmv2_log("DBG pass#%d gpu-readback skipped fmt=%lu", idx, (unsigned long)f);
+        return;
+    }
+    const NSUInteger w = tex.width, h = tex.height, bpp = rgba16 ? 8 : 4, bpr = (w * bpp + 255) & ~(NSUInteger)255;
+    id<MTLBuffer> out = [cb.device newBufferWithLength:bpr * h options:MTLResourceStorageModeShared];
+    if (!out) { x9nmv2_log("DBG pass#%d gpu-readback: no buffer", idx); return; }
+    memset(out.contents, 0x5a, bpr * h);
+    id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+    if (!bl) { x9nmv2_log("DBG pass#%d gpu-readback: no blit encoder", idx); return; }
+    [bl copyFromTexture:tex sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, 1)
+               toBuffer:out destinationOffset:0 destinationBytesPerRow:bpr destinationBytesPerImage:bpr * h];
+    [bl endEncoding];
+    const unsigned layout = t->_layout;
+    const unsigned long long va = t->_gpuVA;
+    [cb addCompletedHandler:^(id<MTLCommandBuffer> b) {
+        const uint8_t *base = (const uint8_t *)out.contents;
+        X9NMV2DbgSample smp = x9nmv2_dbg_sample(base, bpr, (uint32_t)w, (uint32_t)h, 0, rgba16);
+        uint32_t c[4], q0[2];
+        memcpy(c, base + (h / 2) * bpr + (w / 2) * bpp, sizeof c);
+        memcpy(q0, base, sizeof q0);
+        x9nmv2_log("DBG pass#%d gpu-readback status=%ld err=%s fmt=%lu %lux%lu layout=%u va=%llx center=%08x quarter=%08x nonzero=%u/256 "
+                   "opaque=%u hash=%08x raw-center=%08x %08x %08x %08x raw-origin=%08x %08x",
+                   idx, (long)b.status, b.error ? b.error.localizedDescription.UTF8String : "-", (unsigned long)f, (unsigned long)w,
+                   (unsigned long)h, layout, va, smp.center, smp.quarter, smp.nonzero, smp.opaque, smp.hash, c[0], c[1], c[2], c[3], q0[0], q0[1]);
+    }];
 }
 
 // `plane` names the view a depth or stencil slot takes of a combined Depth32Float_Stencil8 texture: the Z32 plane
@@ -637,6 +695,13 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
 }
 
 @implementation X9NMV2RenderEncoder
+- (void)endEncoding {
+    if (_ended) return;
+    const int idx = _dbg;
+    id<MTLTexture> tex = _dbgTex;
+    [super endEncoding];
+    if (idx >= 0 && tex) x9nmv2_dbg_gpu_readback((id<MTLCommandBuffer>)_cb, tex, idx);
+}
 - (void)endPass {
     if (const X9nmRenderPassPayload *p = [self pass]) {
         // The encoder can override store actions after BEGIN_RENDER_PASS. Snapshot the
@@ -663,6 +728,8 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     if (_dbg < 0) return;
     id<MTLTexture> tex = _dbgTex;
     X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
+    /* r2074 asked for a synchronous FT dump here; printing two whole submissions stalled boot until reset (r65). */
+    (void)t;
     x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u shadow=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
                "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
                _dbg, (__bridge void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,
@@ -1371,7 +1438,10 @@ static NSString *const kX9DbgShaders =
      "fragment float4 st_fsv(VC in [[stage_in]]) { return in.c; }\n"
      "fragment float4 st_fst(VC in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, float2(0.5, 0.5)); }\n"
      "fragment float4 st_fsr(VC in [[stage_in]], texture2d<float> t [[texture(0)]]) { return t.read(uint2(32, 32)); }\n"
-     "fragment float4 st_fstv(VC in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }\n";
+     "fragment float4 st_fstv(VC in [[stage_in]], texture2d<float> t [[texture(0)]], sampler s [[sampler(0)]]) { return t.sample(s, in.uv); }\n"
+     // r65: shader-written depth (iconservicesagent pass#37 coverage draw).
+     "struct FD { float4 c [[color(0)]]; float d [[depth(any)]]; };\n"
+     "fragment FD st_fsd() { FD o; o.c = float4(1.0, 0.0, 0.0, 1.0); o.d = 0.75; return o; }\n";
 
 static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, const char *name, id<MTLTexture> target,
                                     id<MTLRenderPipelineState> pso, bool bytes, id<MTLBuffer> blitTo, uint32_t expect,
@@ -1425,6 +1495,142 @@ static void x9nmv2_dbg_selftest_one(id<MTLDevice> dev, id<MTLCommandQueue> q, co
             const auto *v = words + 4 * i;
             x9nmv2_log("DBG position %s vertex=%u xyzw=%08x %08x %08x %08x", name, i, v[0], v[1], v[2], v[3]);
         }
+    }
+}
+
+// r65 icon-chain selftests (backboardd). iconservicesagent renders into private RGBA16F / BGRA8 targets (194x194, not a
+// 16-pixel multiple), samples them in later passes, and finishes with a shader-depth coverage draw followed by a
+// depth-tested image draw into an RGBA16F IOSurface. The 529-532 selftests cover none of that: each case below
+// isolates one step. Expected colours as read: BGRA8 green ff00ff00; RGBA16F quantized R|G<<8|B<<16|A<<24, so green
+// ff00ff00, red ff0000ff, blue ffff0000 (BGRA8 red ffff0000, blue ff0000ff).
+static void x9nmv2_selftest_icon_chain(id<MTLDevice> dev, id<MTLCommandQueue> q, id<MTLLibrary> lib,
+                                       const std::function<id<MTLTexture>()> &bufTex) {
+    auto pipe = [&](NSString *vs, NSString *fs, MTLPixelFormat cf, MTLPixelFormat df) -> id<MTLRenderPipelineState> {
+        MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
+        d.vertexFunction = [lib newFunctionWithName:vs];
+        d.fragmentFunction = [lib newFunctionWithName:fs];
+        d.colorAttachments[0].pixelFormat = cf;
+        d.depthAttachmentPixelFormat = df;
+        NSError *e2 = nil;
+        id<MTLRenderPipelineState> p = [dev newRenderPipelineStateWithDescriptor:d error:&e2];
+        if (!p) x9nmv2_log("DBG selftest: pipeline %s/%s fmt=%lu failed: %s", vs.UTF8String, fs.UTF8String, (unsigned long)cf,
+                           e2.localizedDescription.UTF8String);
+        return p;
+    };
+    MTLSamplerDescriptor *sd = [MTLSamplerDescriptor new];
+    sd.minFilter = MTLSamplerMinMagFilterNearest;
+    sd.magFilter = MTLSamplerMinMagFilterNearest;
+    id<MTLSamplerState> smp = [dev newSamplerStateWithDescriptor:sd];
+    id<MTLRenderPipelineState> pSample = pipe(@"st_vsv", @"st_fst", MTLPixelFormatBGRA8Unorm, MTLPixelFormatInvalid);
+    const MTLPixelFormat fmts[2] = {MTLPixelFormatBGRA8Unorm, MTLPixelFormatRGBA16Float};
+    const NSUInteger sizes[2] = {64, 194};
+    for (MTLPixelFormat f : fmts) {
+        id<MTLRenderPipelineState> pf = pipe(@"st_vs", @"st_fs", f, MTLPixelFormatInvalid);
+        if (!pf) continue;
+        const bool f16 = f == MTLPixelFormatRGBA16Float;
+        for (NSUInteger n : sizes) {
+            char name[64];
+            MTLTextureDescriptor *pd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:f width:n height:n mipmapped:NO];
+            pd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+            pd.storageMode = MTLStorageModePrivate;
+            id<MTLTexture> priv = [dev newTextureWithDescriptor:pd];
+            const NSUInteger bpr = (n * (f16 ? 8 : 4) + 255) & ~(NSUInteger)255;
+            id<MTLBuffer> out = [dev newBufferWithLength:bpr * n options:MTLResourceStorageModeShared];
+            if (!priv || !out) {
+                x9nmv2_log("DBG selftest rt-private fmt=%lu %lu: allocation failed", (unsigned long)f, (unsigned long)n);
+                continue;
+            }
+            memset(out.contents, 0x5a, bpr * n);
+            id<MTLCommandBuffer> cb = [q commandBuffer];
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = priv;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(1, 0, 0, 1);
+            id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+            [e setRenderPipelineState:pf];
+            [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+            [e endEncoding];
+            id<MTLBlitCommandEncoder> bl = [cb blitCommandEncoder];
+            [bl copyFromTexture:priv sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(n, n, 1)
+                       toBuffer:out destinationOffset:0 destinationBytesPerRow:bpr destinationBytesPerImage:bpr * n];
+            [bl endEncoding];
+            [cb commit];
+            [cb waitUntilCompleted];
+            X9NMV2DbgSample s = x9nmv2_dbg_sample((const uint8_t *)out.contents, bpr, (uint32_t)n, (uint32_t)n, 0xff00ff00u, f16);
+            snprintf(name, sizeof name, "rt-private-%s-%lu-blit", f16 ? "rgba16f" : "bgra8", (unsigned long)n);
+            x9nmv2_log("DBG selftest %s %s status=%ld err=%s match=%u/256 center=%08x quarter=%08x nonzero=%u opaque=%u",
+                       name, s.match == 256 ? "PASS" : "FAIL", (long)cb.status, cb.error ? cb.error.localizedDescription.UTF8String : "-",
+                       s.match, s.center, s.quarter, s.nonzero, s.opaque);
+            snprintf(name, sizeof name, "rt-private-%s-%lu-sample", f16 ? "rgba16f" : "bgra8", (unsigned long)n);
+            if (pSample) x9nmv2_dbg_selftest_one(dev, q, name, bufTex(), pSample, false, nil, 0xff00ff00u, priv, smp);
+        }
+    }
+    // RGBA16F IOSurface targets (pass#37: 'RGhA', 8 bytes per pixel).
+    NSDictionary *hp = @{(id)kIOSurfaceWidth: @64, (id)kIOSurfaceHeight: @64, (id)kIOSurfaceBytesPerElement: @8,
+                         (id)kIOSurfaceBytesPerRow: @512, (id)kIOSurfacePixelFormat: @((uint32_t)'RGhA')};
+    MTLTextureDescriptor *hd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:64 height:64 mipmapped:NO];
+    hd.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+    auto halfSurface = [&]() -> id<MTLTexture> {
+        IOSurfaceRef surf = IOSurfaceCreate((__bridge CFDictionaryRef)hp);
+        if (!surf) { x9nmv2_log("DBG selftest: RGhA IOSurfaceCreate failed"); return nil; }
+        id<MTLTexture> t = [dev newTextureWithDescriptor:hd iosurface:surf plane:0];
+        CFRelease(surf);
+        return t;
+    };
+    id<MTLRenderPipelineState> pH = pipe(@"st_vs", @"st_fs", MTLPixelFormatRGBA16Float, MTLPixelFormatInvalid);
+    x9nmv2_dbg_selftest_one(dev, q, "clear-iosurface-rgba16f", halfSurface(), nil, false, nil, 0xff0000ffu);
+    if (pH) x9nmv2_dbg_selftest_one(dev, q, "draw-iosurface-rgba16f", halfSurface(), pH, false, nil, 0xff00ff00u);
+    // Shader depth, then a depth-tested colour draw (pass#37 coverage -> image). Depth clears to 0, colour to blue.
+    // Draw 1 writes red and depth 0.75 from the shader (ALWAYS, write). Draw 2 writes green at z=0 with LESS.
+    // Green: the shader depth reached the depth buffer. Red: it did not (0 < 0 fails). Blue: neither draw wrote colour.
+    MTLDepthStencilDescriptor *dw = [MTLDepthStencilDescriptor new];
+    dw.depthCompareFunction = MTLCompareFunctionAlways;
+    dw.depthWriteEnabled = YES;
+    MTLDepthStencilDescriptor *dt = [MTLDepthStencilDescriptor new];
+    dt.depthCompareFunction = MTLCompareFunctionLess;
+    dt.depthWriteEnabled = NO;
+    id<MTLDepthStencilState> sW = [dev newDepthStencilStateWithDescriptor:dw];
+    id<MTLDepthStencilState> sT = [dev newDepthStencilStateWithDescriptor:dt];
+    MTLTextureDescriptor *zd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatDepth32Float width:64 height:64 mipmapped:NO];
+    zd.usage = MTLTextureUsageRenderTarget;
+    zd.storageMode = MTLStorageModePrivate;
+    for (int half = 0; half < 2; ++half) {
+        const MTLPixelFormat cf = half ? MTLPixelFormatRGBA16Float : MTLPixelFormatBGRA8Unorm;
+        id<MTLRenderPipelineState> p1 = pipe(@"st_vs", @"st_fsd", cf, MTLPixelFormatDepth32Float);
+        id<MTLRenderPipelineState> p2 = pipe(@"st_vs", @"st_fs", cf, MTLPixelFormatDepth32Float);
+        id<MTLTexture> target = half ? halfSurface() : bufTex();
+        id<MTLTexture> z = [dev newTextureWithDescriptor:zd];
+        if (!p1 || !p2 || !target || !z || !sW || !sT) {
+            x9nmv2_log("DBG selftest shader-depth setup failed half=%d", half);
+            continue;
+        }
+        id<MTLCommandBuffer> cb = [q commandBuffer];
+        MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = target;
+        rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 1, 1);
+        rp.depthAttachment.texture = z;
+        rp.depthAttachment.loadAction = MTLLoadActionClear;
+        rp.depthAttachment.storeAction = MTLStoreActionDontCare;
+        rp.depthAttachment.clearDepth = 0.0;
+        id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
+        [e setRenderPipelineState:p1];
+        [e setDepthStencilState:sW];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e setRenderPipelineState:p2];
+        [e setDepthStencilState:sT];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+        [e endEncoding];
+        [cb commit];
+        [cb waitUntilCompleted];
+        X9NMV2DbgSample s = {};
+        const char *how = "?";
+        const bool ok = x9nmv2_dbg_read(target, 0xff00ff00u, &s, &how);
+        x9nmv2_log("DBG selftest shader-depth-%s %s status=%ld err=%s via=%s ok=%d match=%u/256 center=%08x quarter=%08x nonzero=%u",
+                   half ? "iosurface-rgba16f" : "bgra8", ok && s.match == 256 ? "PASS" : "FAIL", (long)cb.status,
+                   cb.error ? cb.error.localizedDescription.UTF8String : "-", how, ok ? 1 : 0, s.match, s.center, s.quarter, s.nonzero);
     }
 }
 
@@ -1582,4 +1788,5 @@ extern "C" void x9nmv2_selftest_draw(id<MTLDevice> dev) {
         x9nmv2_dbg_selftest_one(dev, q, "draw-iosurface", st, pso, false, nil, 0xff00ff00u);
         if (surf) CFRelease(surf);
     }
+    if (lib) x9nmv2_selftest_icon_chain(dev, q, lib, bufTex);
 }
