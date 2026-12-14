@@ -451,7 +451,7 @@ position 必须给出包含预填的单调游标，且不越 physical queued；u
 
 r87 的四组初始时间戳比上界晚约 77.5–77.7 ms，3840 帧预填在 48 kHz 下占
 80 ms。HAL 以 DMA 启动为零点，按内核同一 Q32 算式从 PCM anchor 减去预填。
-扬声器时间戳周期 4096 帧，比最大预填长且整除环长度。预填阶段只报告物理
+扬声器时间戳周期原为 4096 帧，r93 后离线修正为 16384 帧，比最大预填长且整除环长度。预填阶段只报告物理
 起点；之后将实际 PCM 游标加预填再按周期向下取整。WriteMix 先扣除预填再做
 原环边界检查，不能向预填区写入。Hawking 的时间线保持原样。HAL latency
 仍为 configured lead，safety offset 为 lead 加两个 period，均非实测声学延迟。
@@ -474,6 +474,36 @@ cc=/Library/Developer/CommandLineTools/usr/bin/clang
     x9/haptic/actuator_plugin.c -framework CoreFoundation -framework CoreAudio \
     -framework IOKit -o "$d/hal" && "$d/hal"
 ```
+
+### r93：扬声器就绪通知、零时间戳与系统路由（离线）
+
+串口第 5387、8148 行显示，HAL 初始化时未就绪，之后就绪而 IO 用户数仍为 0。
+旧版发出状态通知，但 livn、dflt、sflt 一直返回 1，静音反馈也可被当作默认输入。
+现在保持 Speaker 和 Hawking 枚举不变，Speaker 的 livn 反映实际控制状态，
+dflt、sflt 只在输出方向且后端可用时返回 1。不选择系统默认设备，不修改 UID。
+
+构建所用 Xcode 15 MacOSX.sdk 的 AudioServerPlugIn.h:432–437 规定
+kAudioDevicePropertyZeroTimeStampPeriod 至少 10923 帧。X9 的共享 PCM 环为
+65536 帧（SweetX9Audio.cpp:338、353、445），满足下限的最小整除周期是 16384。
+这只改变已播放帧时间戳的取整周期；PCM 环仍为 256 KiB，DMA 周期 480 帧，
+预填 960–3840 帧，latency、safety offset 与写入边界不变。没有实测声学延迟。
+
+沿用上段 SDKROOT、cc 设置，另建独立测试目录：
+
+```sh
+d=x9/out/r93-audiohost; mkdir -p "$d"
+for t in ready timestamp; do
+    "$cc" -std=c11 -Wall -Wextra -Werror -fblocks -fsanitize=address,undefined \
+        -fno-sanitize-recover=all "x9/audio/test_speaker_$t.c" -framework CoreFoundation \
+        -framework CoreAudio -framework IOKit -o "$d/$t" && "$d/$t"
+done
+```
+
+测试模拟控制页和宿主，直接调用属性、通知和时间戳回调，不启动设备。r93 提取的
+audiomxd.log 第 380–385 行仅见六个端口，未见 Speaker；第 389、778 行图配置
+构造或载入失败；另有 VirtualAudio 尚未初始化和设备 ID 为 0 的记录。后续应独立
+定位系统图配置不可用与端口发布，再验证实际 AddDeviceClient、StartIO 和 PCM。
+目前无法证明上述任一 HAL 问题导致了系统初始化失败，亦不能推断 r93 已装入新库。
 
 ## MTK DSP ABI 与物理后端
 
