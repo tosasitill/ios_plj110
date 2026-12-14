@@ -56,6 +56,14 @@ X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按
 `xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。
 比较固定算术输入在串行与分条渲染中的结果；耗时仅为本机数据。
 
+Capture27 只初始化一次只读 ISP 默认值；每次打开和切镜复制一份独立状态。普通 NV12
+预览在单位色彩矩阵、未启用镜头阴影补偿且无双线性放大时，对足够大的条带按本帧
+增益、黑电平和伽马建表。两个绿色采样分别扣除黑电平并截断，保留半级精度。
+主机 `test_preview.c` 用同一输入逐字节核对大条带与逐两行通用路径，覆盖四种
+Bayer 相位、黑电平、增益、转向、两种范围、行填充及放大/混色/阴影回退。
+`x9/hevc/export27/run.sh --timing` 测内存输入到首样本及随后一帧到 HEIC 数据，
+不测传感器启动、屏幕显示或相册落盘。
+
 ### 应用内预览回归（macOS 14.4+，非相机设备测试）
 
 在仓库根目录使用当前 macOS Command Line Tools，为 d 指定未占用的 x9/out 子目录并创建，再执行：

@@ -34,6 +34,7 @@ From the repository root:
 
 ```sh
 x9/hevc/export27/run.sh
+x9/hevc/export27/run.sh --timing
 DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
 ```
 
@@ -52,3 +53,11 @@ test checks HEIC patch centres after ImageIO decode to sRGB at quality 0.9
 (maximum absolute error ≤5 per 8-bit channel). It tests the colour pipeline,
 not physical sensor calibration, white balance under real light or visual quality.
 The iOS 17+ target links an independent arm64 library, not a plugin install.
+
+`--timing` is an independent macOS host benchmark (-O3). It uses the same
+prebuilt 4096×3072 chart, memory transport, 1080p output and quality 0.9.
+After three warm-ups, 21 new sessions report p50/p95 wall time: StartFormat
+alone; StartFormat through the first CopySample; the next CopySample through
+HEIC data; and just that HEIC encode. Colour and timestamp checks, fixture
+construction, decode and teardown are outside the intervals. These are warm
+process timings, not sensor start, visible preview, storage or PhotoKit latency.

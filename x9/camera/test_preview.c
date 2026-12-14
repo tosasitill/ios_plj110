@@ -81,8 +81,52 @@ static void check_nv12(void)
     }
 }
 
+/* A full strip can use the gain/gamma lookup. Two-line slices stay below
+ * its threshold and take the general path. Compare padding as well as pixels. */
+static void check_lookup(void)
+{
+    enum { W=126, H=68, YS=136, UVS=152, UV=YS*H, Bytes=UV+UVS*(H/2) };
+    struct hakios_camera_frame f = {.width=304, .height=200, .stride=388};
+    static const unsigned blacks[] = {0,64,129,1022};
+    uint8_t raw[388*200], full[Bytes], reference[Bytes];
+    uint32_t state = 1;
+    for (size_t i=0; i<sizeof raw; ++i) {
+        state = state*1664525u + 1013904223u;
+        raw[i] = state >> 24;
+    }
+    struct isp isp;
+    isp_init(&isp);
+    for (int c=0; c<3; ++c)
+        for (int i=0; i<LSC_H; ++i)
+            for (int j=0; j<LSC_W; ++j)
+                isp.lsc.gain[c][i][j] = 1.f + (c+i+j)*0.0125f;
+    for (unsigned mode=0; mode<5; ++mode) {
+        // Unit and fractional gains, then bilinear zoom, mixed CCM, shading.
+        isp.wb[0] = mode ? 1.712345f : 1.f;
+        isp.wb[2] = mode ? 0.698765f : 1.f;
+        isp.digital = mode ? 1.125f : 1.f;
+        isp.zoom = mode == 2 ? 2.25f : 1.f;
+        isp.ccm[0][1] = mode == 3 ? -0.25f : 0;
+        isp.ccm[0][0] = 1.f - isp.ccm[0][1];
+        isp.lsc.on = mode == 4;
+        for (unsigned n=0; n<64; ++n) {
+            f.bayer = n & 3;
+            f.black = blacks[(n>>2)&3];
+            isp.turned = (n & 16) != 0;
+            bool video = (n & 32) != 0;
+            memset(full,0xa5,Bytes);
+            memset(reference,0xa5,Bytes);
+            assert(isp_render_nv12(&isp,&f,raw,full,YS,full+UV,UVS,W,H,0,H,video));
+            for (int row=0; row<H; row+=2)
+                assert(isp_render_nv12(&isp,&f,raw,reference,YS,reference+UV,UVS,W,H,row,row+2,video));
+            assert(!memcmp(full,reference,Bytes));
+        }
+    }
+}
+
 int main(void)
 {
+    check_lookup();
     check_nv12();
     uniform(64,64,0);
     uniform(129,129,0);

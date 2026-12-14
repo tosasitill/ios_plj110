@@ -37,6 +37,16 @@ struct X9Capture27 {
 };
 struct X9Torch27 { int fd; };
 
+static void reset_isp(X9Capture27 *s)
+{
+    // The initial gamma curve is independent of the sensor. Build once,
+    // then give each open/switch its own clean AWB, zoom and gain state.
+    static struct isp defaults;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ isp_init(&defaults); });
+    s->isp = defaults;
+}
+
 static void dispose(X9Capture27 *s)
 {
     if (s->format) CFRelease(s->format);
@@ -90,7 +100,7 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
     if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &s->pool)) {
         dispose(s); return ENOMEM;
     }
-    isp_init(&s->isp);
+    reset_isp(s);
     s->fd = open(X9_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
     if (s->fd < 0) { e = errno; dispose(s); return e; }
     struct x9_camera_status st = {0};
@@ -192,7 +202,7 @@ int X9Capture27SetZoom(X9Capture27 *s, float factor)
         s->peek = first;
         s->seq = 0;
         s->sensor = plan.sensor;
-        isp_init(&s->isp);
+        reset_isp(s);
     }
     s->zoom = factor;
     s->isp.zoom = plan.crop;

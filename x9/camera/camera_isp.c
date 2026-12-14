@@ -53,6 +53,12 @@ cell_places(uint32_t bayer, int *r, int *b)
 	*b = blue[bayer & 3];
 }
 
+static inline int
+raw10_site(const uint8_t *group, unsigned i)
+{
+	return group[i] << 2 | ((group[4] >> (i * 2)) & 3);
+}
+
 /* the four values of the cell at cx of the pair of lines from `top' (above black, 0 and up) */
 static inline void
 cell(const uint8_t *top, size_t stride, uint32_t cx, int black, int v[4])
@@ -60,10 +66,10 @@ cell(const uint8_t *top, size_t stride, uint32_t cx, int black, int v[4])
 	const uint8_t *g0 = top + (size_t)(cx >> 1) * 5, *g1 = g0 + stride;
 	unsigned o = (cx & 1) * 2;
 
-	v[0] = (g0[o] << 2 | (g0[4] >> (o * 2) & 3)) - black;
-	v[1] = (g0[o + 1] << 2 | (g0[4] >> (o * 2 + 2) & 3)) - black;
-	v[2] = (g1[o] << 2 | (g1[4] >> (o * 2) & 3)) - black;
-	v[3] = (g1[o + 1] << 2 | (g1[4] >> (o * 2 + 2) & 3)) - black;
+	v[0] = raw10_site(g0, o) - black;
+	v[1] = raw10_site(g0, o + 1) - black;
+	v[2] = raw10_site(g1, o) - black;
+	v[3] = raw10_site(g1, o + 1) - black;
 	for (int i = 0; i < 4; i++) {
 		v[i] = v[i] < 0 ? 0 : v[i];
 	}
@@ -529,10 +535,37 @@ lsc_at(const struct isp *isp, float u, float v, float g[3])
 	}
 }
 
+/* With no shading or colour mixing, each RAW10 code has one exact output
+ * per strip. Green needs the sum of both black-clipped sites, not their
+ * rounded mean. Never reuse this table after a gain or frame change. */
+struct preview_lut {
+	uint8_t red[1024], green[2047], blue[1024];
+};
+
+static const struct preview_lut *
+preview_init(struct preview_lut *t, const struct isp *isp, const struct pipe *p,
+    const struct hakios_camera_frame *f, uint32_t width, uint32_t height, uint32_t rows)
+{
+	if (!p->identity || isp->lsc.on || width * rows < 4096)
+		return NULL;
+	uint32_t x0, y0, cw, ch;
+	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
+	if (cw < width && ch < height)
+		return NULL;  /* bilinear zoom has fractional site values */
+	for (int i = 0; i < 1024; i++) {
+		int v = i > (int)f->black ? i - (int)f->black : 0;
+		t->red[i] = curve(isp, v * p->m[0][0]);
+		t->blue[i] = curve(isp, v * p->m[2][2]);
+	}
+	for (int i = 0; i <= 2 * white_level(f); i++)
+		t->green[i] = curve(isp, (i * 0.5f) * p->m[1][1]);
+	return t;
+}
+
 /* one line of the picture as 8-bit R, G, B */
 static void
 render_line(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t width, uint32_t height,
-    uint32_t row, uint8_t *rgb, const struct pipe *p)
+    uint32_t row, uint8_t *rgb, const struct pipe *p, const struct preview_lut *lut)
 {
 	uint32_t x0, y0, cw, ch, cells_w = f->width / 2, cells_h = f->height / 2;
 	int r, b;
@@ -601,6 +634,24 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	uint64_t step = ((uint64_t)cw << 16) / width, at = (uint64_t)x0 << 16;
 	float v_pos = cells_h > 1 ? (float)cy / (cells_h - 1) : 0, gains[3] = { 1, 1, 1 };
 
+	if (lut) {
+		/* Pick the rows and phase once. The blue site is always
+		 * diagonally opposite the red site in the same 2x2 cell. */
+		const uint8_t *tr = top + (r >> 1) * f->stride, *tb = top + (b >> 1) * f->stride;
+		const int black = (int)f->black;
+		for (uint32_t x = 0; x < width; x++, at += step) {
+			uint32_t cx = (uint32_t)(at >> 16);
+			size_t off = (size_t)(cx >> 1) * 5;
+			unsigned i = (cx & 1) * 2 + (r & 1);
+			int g0 = raw10_site(tr + off, i ^ 1) - black;
+			int g1 = raw10_site(tb + off, i) - black;
+			uint8_t *out = rgb + 3 * (isp->turned ? width - 1 - x : x);
+			out[0] = lut->red[raw10_site(tr + off, i)];
+			out[1] = lut->green[(g0 > 0 ? g0 : 0) + (g1 > 0 ? g1 : 0)];
+			out[2] = lut->blue[raw10_site(tb + off, i ^ 1)];
+		}
+		return;
+	}
 	for (uint32_t x = 0; x < width; x++, at += step) {
 		uint32_t cx = (uint32_t)(at >> 16);
 		int v[4];
@@ -733,11 +784,13 @@ isp_render_nv12(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	}
 	struct pipe p;
 	pipe_init(isp, f, &p);
+	struct preview_lut table;
+	const struct preview_lut *lut = preview_init(&table, isp, &p, f, width, height, end_row - first_row);
 	for (uint32_t row = first_row & ~1u; row < end_row && row < height; row += 2) {
 		bool second = row + 1 < height;
 
-		render_line(isp, f, raw, width, height, row, line[0], &p);
-		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1], &p);
+		render_line(isp, f, raw, width, height, row, line[0], &p, lut);
+		render_line(isp, f, raw, width, height, second ? row + 1 : row, line[1], &p, lut);
 		nv12_pair(line[0], line[1], width, y + (size_t)row * y_stride, second ? y + (size_t)(row + 1) * y_stride : NULL,
 		    uv + (size_t)(row / 2) * uv_stride, video_range);
 	}
@@ -759,7 +812,7 @@ isp_render_bgra(const struct isp *isp, const struct hakios_camera_frame *f, cons
 	for (uint32_t row = first_row; row < end_row && row < height; row++) {
 		uint8_t *o = out + (size_t)row * stride;
 
-		render_line(isp, f, raw, width, height, row, line, &p);
+		render_line(isp, f, raw, width, height, row, line, &p, NULL);
 		for (uint32_t x = 0; x < width; x++) {
 			o[4 * x] = line[3 * x + 2];
 			o[4 * x + 1] = line[3 * x + 1];

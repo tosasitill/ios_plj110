@@ -72,10 +72,70 @@ static int check_chart(CFDataRef data)
     return worst;
 }
 
-int main(void)
+// Host-only timing: a new session per iteration, in-memory RAW transport;
+// no sensor, display scheduling, file I/O, PhotoKit or physical shutter lag.
+enum { Runs=21, Warmup=3 };
+static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static int compare(const void *a, const void *b)
+{
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+static void report(const char *name, uint64_t *values)
+{
+    qsort(values,Runs,sizeof(*values),compare);
+    printf(" %s_ms=%.3f/%.3f",name,values[Runs/2]/1e6,values[(Runs*95-1)/100]/1e6);
+}
+
+static void timing(void)
+{
+    uint64_t start[Runs], first[Runs], capture[Runs], heic[Runs];
+    for (int i=-Warmup; i<Runs; ++i) @autoreleasepool {
+        X9Capture27 *s = NULL;
+        CMSampleBufferRef preview = NULL, photo = NULL;
+        uint64_t a = now();
+        assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+        uint64_t b = now();
+        assert(!X9Capture27CopySample(s,&preview) && preview);
+        uint64_t c = now();
+        check_color(preview);
+        CMTime pts = CMSampleBufferGetPresentationTimeStamp(preview);
+        CFRelease(preview);
+        uint64_t d = now();
+        assert(!X9Capture27CopySample(s,&photo) && photo);
+        uint64_t e = now();
+        CFDataRef data = X9HEIC27CopyData(photo,0.9f);
+        assert(data && CFDataGetLength(data) > 0);
+        uint64_t f = now();
+        if (i >= 0) {
+            start[i] = b-a; first[i] = c-a; capture[i] = f-d; heic[i] = f-e;
+        }
+        check_color(photo);
+        assert(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(photo),pts) > 0);
+        if (i == Runs-1) assert(check_chart(data) <= 5);
+        CFRelease(data);
+        CFRelease(photo);
+        assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+    }
+    printf("Mac memory chart 1080p n=%d p50/p95",Runs);
+    report("start",start); report("start_to_sample",first);
+    report("copy_to_heic",capture); report("heic_only",heic);
+    puts("");
+}
+
+int main(int argc, const char **argv)
 {
     @autoreleasepool {
+        assert(argc == 1 || (argc == 2 && !strcmp(argv[1],"--timing")));
         uint8_t *raw = chart();
+        if (argc == 2) {
+            timing();
+            source.fixture = NULL;
+            free(raw);
+            return 0;
+        }
         X9Capture27 *s = NULL;
         assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
         CMSampleBufferRef sample = NULL;

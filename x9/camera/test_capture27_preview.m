@@ -361,8 +361,12 @@ static void check_first_frame(void)
     assert(source.starts == 1 && source.peeks == 2 && !source.stops && !source.reads);
     assert(!X9Capture27Publish(s, observe, &o));
     CFRelease(copy_checked(s,1280,720));
+    // A cached initial curve must never carry an earlier lens's mutable gains.
+    s->isp.wb[0] = 1.75f;
+    s->isp.digital = 1.25f;
     source.peekTimeouts = 1;
     assert(!X9Capture27SetZoom(s,3.f));
+    assert(s->isp.wb[0] == 1.f && s->isp.digital == 1.f);
     assert(source.starts == 2 && source.peeks == 4 && !source.stops);
     assert(o.updates == 2 && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
     CFRelease(copy_checked(s,1280,720));
