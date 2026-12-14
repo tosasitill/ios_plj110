@@ -35,7 +35,7 @@ static int sweet_x9_render_external_ready(void) {
  }
  for(unsigned i=0;i<sizeof(x9_external_files)/sizeof(x9_external_files[0]);i++) {
   const char *path=x9_external_files[i].path;
-  if(strstr(path,"/SILManagerAssets.framework/cam_mic.plist")) {
+  if(!strcmp(path,"/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework/cam_mic.plist")) {
    printf("X9 SIL: camera and microphone manifest verified after union\n");
    break;
   }
