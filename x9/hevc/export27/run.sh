@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+out=../../out/export27
+mkdir -p "$out"
+flags=(-fobjc-arc -fblocks -Wall -Wextra -Werror -O2 -framework Foundation -framework CoreGraphics -framework CoreImage -framework CoreMedia -framework CoreVideo -framework ImageIO -framework VideoToolbox -framework AVFoundation)
+if [[ "${1:-}" == --ios ]]; then
+    xcrun --sdk iphoneos clang -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -target arm64-apple-ios17.0 \
+        "${flags[@]}" -framework Photos -dynamiclib export27.m photos27.m ../encode27/encode27.m \
+        -install_name @rpath/libX9Export27.dylib -o "$out/libX9Export27.dylib"
+    exit 0
+fi
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
+xcrun --sdk macosx clang "${flags[@]}" -framework QuartzCore export27.m ../encode27/encode27.m \
+    ../../camera/camera_isp.c test_export27.m -o "$out/test-export"
+dir=$(mktemp -d "$out/media.XXXXXXXX")
+"$out/test-export" "$dir"
+echo "$dir"

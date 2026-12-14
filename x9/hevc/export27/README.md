@@ -1,0 +1,47 @@
+# Capture27 → HEIC / HEVC QuickTime → ordinary media consumers
+
+App-side export, not a system codec registration. Requires the app to already
+own a valid camera session and have consent to capture. No camera startup,
+automatic PhotoKit save or global hook is installed by this library.
+
+* On a serial background queue, take a borrowed 420f sample returned by
+  `X9Capture27CopySample`. For a still, call `X9WriteHEIC27` with quality
+  0…1 and a **new** local .heic file URL in the app's own private directory.
+* For video, create an `X9Movie27` with a fresh .mov URL and nominal FPS.
+  Pass `X9Movie27Receive` and `(__bridge void *)movie` to `X9HEVC27Create`.
+  Retain the movie through drain and finish. Submit each capture sample to
+  `X9HEVC27Encode`, then release the caller's sample. Drain with
+  `X9HEVC27Finish` even on submission failure. Pass the first nonzero status
+  (or zero on success) to `finishWithStatus:completion:` exactly once.
+  Only use the file on a successful completion. Do not race another writer.
+  A rejected/dropped sample or writer backpressure fails the whole recording;
+  discard partial output. The file is video-only, preserves relative SOF PTS
+  and adds one nominal frame duration at the tail. No audio, edit, HDR or
+  orientation metadata is inferred.
+* iOS only: after a successful export, **only on explicit Save to Photos**,
+  an app with `NSPhotoLibraryAddUsageDescription` and existing authorized
+  `PHAccessLevelAddOnly` can call `X9AddExportToPhotos27` with that new file.
+  Keep the file stable through completion. No read access or library search,
+  authorization request, automatic retries, deletion or moving the original.
+  The completion may run off main. An app must handle user authorization
+  itself. This opt-in call was **linked only**, never run against any library.
+  A successful PhotoKit change would not prove the system can display it.
+* A system reader still has to supply a functioning HEVC / HEIF decoder.
+  Custom Camera, Photos or Wallpaper services do not automatically discover
+  this library. Neither signed app deployment nor PLJ110 playback was tested.
+
+From the repository root:
+
+```sh
+x9/hevc/export27/run.sh
+DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
+```
+
+Host: macOS CLT with macOS 14.4+ SDK. The test reuses only the existing
+Capture27 test transport (synthetic two-tone RAW10 and clocks); real ISP,
+CoreVideo, VT, Core Image, AVAssetWriter, ImageIO and AVAssetReader. No
+personal content or hardware device. New gitignored output directory on each
+run. It checks file type and still pixels, 12 decoded 1080p video frames,
+timestamps and luma, plus rejection of wrong suffix, overwrite, repeated
+finish and frame loss. This is not a performance or real sensor test.
+The iOS 17+ target links an independent arm64 library, not a plugin install.
