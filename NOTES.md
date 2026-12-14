@@ -850,6 +850,8 @@ PATH=/opt/homebrew/opt/llvm@22/bin:$PATH \
 
 ## 5. 其他子系统
 
+- **iOS 27 / SEP（r85–r87，软件服务已启动，系统报告无 SEP）**：三次串口均见 MinimalACM 启动、软件 AppleKeyStore 注册（无密码、已解锁）和 `init_data_protection: No SEP present on this device`。r87 分别为 0.194、0.201、2.196 s。服务可调用不代表硬件密钥保护或生物认证通过验收；日志缺行也不能判为有 SEP。
+- **离线复核**（基线 `906786c3`）：在独立工作树执行 `python3 -IB x9/tools/ios27_boot_report.py ../../.local/x9/logs/ios27-r{85,86,87}-usb.txt`，exit 0。三份报告各自在同一启动段有 `software_keystore` 和 `sep_absent`；MinimalACM 启动另由串口原行核对。本次仅更新记录，未构建或操作设备。
 - **GPU / SharedEvent**：主线已有 SharedEvent 接线和 rev 284 Metal2Vulkan 热路径优化。止崩、高刷、性能和降温仍需匹配样本。见 [Metal README](x9/metal/README.md)及[SharedEvent 合同](docs/graphics/shared-event-contract-20261126.md)。
 - **相机 / 触觉**：主线保留 SMMU 队列表复用与会话重开路径。非黑多帧及稳定退役未验收。`diag35` 提前 reset 实验仅有旧构建证据。它及三个 A/B/bisect 分支已删除，经过 `git bundle verify` 的归档位于 `x9/out/retained-worktree-artifacts-20261127/`。见 [相机 README](x9/camera/README.md)。
 - **传感器 / 唤醒**：ALS、距离与姿态仍需物理动作对照。抬腕可先复核 SCP pickup type 75 的真实 ACK/DATA，触摸手势与 iOS 唤醒接受路径待证。
