@@ -3,6 +3,8 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- 24A446 通话/短信桥离线（基线 8ca06c70，afb9930a、fa3bd380）：拨号进度和挂断目标须同卡，不能把另一张卡的 ID 返回给拨号客户端；现有 090a 控制快照仍限 SIM2。4602/4606 的 WMS37 本地收执按客户端代次入队，队满仅重试收执，断开仅释放已交付的无基带应答指示，不重发或自动确认基带命令。
+- 在 fa3bd380：`export DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer; export SDKROOT="$DEVELOPER_DIR/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"; export CXX="/opt/homebrew/opt/llvm@22/bin/clang++ -isysroot $SDKROOT"`，`python3 -I x9/tools/test_x9_call_bridge.py -q` 88/88、`python3 -I -m unittest discover -s x9/baseband -p 'test_*.py' -q` 84/84（含 20 项短信收执），`git diff --check 8ca06c70 HEAD` 均 exit 0。只用合成输入；未访问手机、SIM、网络或用户日志，无镜像、安装、CI、推送。仍需独立验证 24A446 的实际 VOICE/WMS 请求、双向语音、短信送达和 Messages 持久化；本轮未改数据附着。
 - 相机后续整合（基线 6a212b3b）：从 38f9375e 单独移植 Capture27 相机提供器、首帧校验、变焦、分条 NV12、UHD 插值与高速表离线检查。不含手电筒控制和系统入口，未改设备节点权限、系统加载、内核或启动配置。库未接入宿主；未验收实拍、退役及 60 fps，无设备操作、镜像、CI 或 push。
 - d=x9/out/capture27-main-v1，沿用下面 CLT 主机命令，四类帧头、预览 ASan/UBSan、帧率 14/14 均 exit 0。`xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$d/parity" && "$d/parity"` 变焦边界及 5 组串并行一致 exit 0。unset SDKROOT，DEVELOPER_DIR=~/Downloads/Xcode.app/Contents/Developer，`python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$d/provider"` exit 0（106352 B），同命令使用 --preview-only --out "$d/reader" 和 --hs-tables --vendor-root ../../.local/vendor/oppo-camera-imgsensor-common --out "$d/hs" 均 exit 0（102464、11921 B）。私有输入与生成表不进 git。
 - 相机上一阶段：基线 bcf1a709，5209a05e 移植 RAW10 帧头连续性检查（原 a1e91905）。只含 Fig、cameractl 和主机测试；主线无独立 Capture27 与 24A446 工厂，未整并 r78。没有设备访问、系统安装、镜像、CI 或 push。未验收实帧、停流或预览显示。
