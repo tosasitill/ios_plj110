@@ -364,3 +364,10 @@ mkdir -p x9/out/storage-r94-test
 DEVELOPER_DIR=/Library/Developer/CommandLineTools SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk xcrun clang -std=c11 -Werror -Wall -Wextra -fsanitize=address,undefined x9/tools/test_x9_storage_capacity.c -o x9/out/storage-r94-test/test
 x9/out/storage-r94-test/test
 ```
+
+## 0061: snapshot QcomBaseband with the selected source tree
+
+The build applies 0061 after optional patches. Do not add it to
+`X9_SWEET_EXTRA_PATCH`. A prepared board-specific source snapshot carries
+the selected QcomBaseband sources; a shared output symlink must not choose a
+different checkout's header. A compiled bridge is not proof of a live modem.

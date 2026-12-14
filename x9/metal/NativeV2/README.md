@@ -118,3 +118,11 @@ from the repository root. This path needs rust-src for Rust 1.98.0 and llvm-objc
 It adapts Rust indirect calls and callbacks for arm64e before signing. The default
 arm64 build remains for iOS 16. Each new package requires a kernel with its matching
 allowlist and a separately authorized mailbox update.
+
+### Command history and IOSurface pitch
+
+Finished CPU command streams can move into the bounded diagnostic history
+rather than being cloned for each queue. This does not remove the GPU ring
+upload copy. 32-byte IOSurface pitches use the existing aligned shadow and
+copy-back path when needed; linear texture-buffer limits and hardware
+coherence rules are unchanged.
