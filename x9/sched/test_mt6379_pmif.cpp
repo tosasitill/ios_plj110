@@ -88,7 +88,7 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
         }
         bus.status = 0;
     } else {
-        assert((reg == 0 && n == 1) || (n == 2 && (reg == 0x400 || reg == 0x402 ||
+        assert(((reg == 0 || reg == 0x6a || reg == 0x8a || reg == 0xdf) && n == 1) || (n == 2 && (reg == 0x400 || reg == 0x402 ||
                reg == 0x410 || reg == 0x412 || (reg >= 0x430 && reg <= 0x44e && !(reg & 1)))));
         bus.receive = bus.pmic[reg] | ((unsigned)bus.pmic[reg + 1] << 8) | 0xabcd0000u;
         bus.status = 12;
@@ -107,7 +107,9 @@ using Access = PM::Access;
 struct Fixture {
     X9ChargePortLease port;
     Key session = {};
-    unsigned claims = 0, stops = 0, irq = 0;
+    unsigned claims = 0, stops = 0, finishes = 0;
+    bool replay = false, finish = true, fenced = true;
+    PM::Route route = {414, 4, 2, 0x13080000, 28, 61, 8, 120};
     bool allow = true, preempt = false, clockOverrun = false, fault = false;
     Access deny = Access::Trigger;
     PM parent;
@@ -121,10 +123,16 @@ struct Fixture {
     static Fixture &get(void *p) { return *static_cast<Fixture *>(p); }
     PM::Owner owner() {
         return {this, [](void *) { return bus.now; },
-            [](void *p, Key k, PM::Sink::Link &link) {
+            [](void *p, Key k, PM::Sink::Link &link, PM::Route &route) {
                 assert(!bus.lock); auto &f = get(p); f.session = k; ++f.claims;
+                route = f.route;
                 link = {14, 2, 0, 0, true, true, true, true, false, false, false, 7, 10, 20, 500};
                 return true;
+            },
+            [](void *p, Key k, uint8_t events, bool replay) {
+                assert(!bus.lock && events == bus.pmic[0x6a]);
+                auto &f = get(p); assert(k.ticket == f.session.ticket);
+                ++f.finishes; f.replay = replay; return f.finish;
             },
             [](void *p, Key k) {
                 auto &f = get(p);
@@ -158,15 +166,21 @@ struct Fixture {
             [](void *p, Key k, P::End, P::Fence &fence) {
                 assert(!bus.lock); ++get(p).stops;
                 fence = {k.epoch, k.ticket, bus.now, bus.now + 20, true};
-                return true;
+                return get(p).fenced;
             }};
     }
-    R start() { return parent.sink().attach(1, bus.now, bus.now + 10); }
+    R start() { return parent.attach(1, bus.now, bus.now + 10); }
+    PM::Notice edge() {
+        PM::Notice n;
+        assert(parent.capture(this, session, 1u << 28, bus.now, bus.now + 5, n));
+        return n;
+    }
     R inject(const uint8_t *bytes, unsigned n, bool tx = false) {
         ++bus.now;
         memcpy(bus.pmic + 0x430, bytes, n);
         bus.pmic[0x410] |= tx ? 0x44 : 4;
-        return parent.sink().service({session, ++irq, bus.now, bus.now + 5, tx ? 1u : 0u});
+        bus.pmic[0x8a] = 1;
+        return parent.service(edge());
     }
     R source() {
         uint8_t b[] = {11, 0, 0xa1, 0x21, 0x32, 0x90, 0x01, 0, 0x0a, 0x21, 0x76, 0xc0};
@@ -175,7 +189,7 @@ struct Fixture {
 };
 static void handshake() {
     Fixture f;
-    bus.pmic[0x411] = 0x80;
+    bus.pmic[0x6a] = 0; // MFD thread cleared this before the PD child
     assert(f.start() == R::Pending && bus.commands == 5 && bus.retired == 5);
     assert(f.source() == R::Pending && bus.triggers == 1 && bus.clearMask == 4);
     const uint8_t expected[] = {0x20, 6, 0x82, 0x10, 0x0a, 0xf4, 1, 0x20};
@@ -184,9 +198,9 @@ static void handshake() {
     uint8_t ready[] = {3, 0, 0xa6, 5};
     assert(f.inject(accept, sizeof(accept), true) == R::Pending && bus.clearMask == 0x44);
     assert(f.inject(ready, sizeof(ready)) == R::PPS && bus.clearMask == 4);
-    assert(bus.pmic[0x411] == 0x80 && bus.retired == bus.commands - bus.writes);
+    assert(f.finishes == 3 && !f.replay && bus.retired == bus.commands - bus.writes);
     assert(bus.writes == 8 && !f.parent.quarantined());
-    assert(f.parent.sink().cancel() == R::Off);
+    assert(f.parent.cancel() == R::Off);
 }
 static void gate() {
     for (int i = 0; i < 9; ++i) {
@@ -206,7 +220,7 @@ static void gate() {
     }
     Fixture f; auto ops = f.owner(); ops.permitLocked = nullptr;
     PM absent(f.port, ops);
-    assert(absent.sink().attach(1, 1, 2) == R::Off && !bus.commands && !f.claims);
+    assert(absent.attach(1, 1, 2) == R::Off && !bus.commands && !f.claims);
 }
 static void denial() {
     for (Access a : {Access::Status, Access::Receive, Access::Acknowledge,
@@ -240,11 +254,66 @@ static void busErrors() {
         if (i == 3) assert(bus.retired == 2);
         if (i == 0 || i == 2 || i == 4) assert(bus.waits == 1000);
         unsigned before = bus.commands; bus.status = 0;
-        assert(f.parent.sink().attach(2, bus.now, bus.now + 10) == R::Off);
+        assert(f.parent.attach(2, bus.now, bus.now + 10) == R::Off);
         assert(bus.commands == before && f.claims == 1);
     }
 }
+static void interrupts() {
+    for (unsigned i = 0; i != 8; ++i) {
+        Fixture f;
+        unsigned *field[] = {&f.route.spi, &f.route.spiType, &f.route.instance, &f.route.bankBase,
+                             &f.route.local, &f.route.gpio, &f.route.gpioType, &f.route.mfd};
+        ++*field[i];
+        assert(f.start() == R::Off && f.stops == 1 && !bus.commands && !f.port.busy());
+    }
+    {
+        Fixture f;
+        PM::Notice notice;
+        assert(f.start() == R::Pending);
+        unsigned before = bus.commands;
+        assert(!f.parent.capture(&bus, f.session, 1u << 28, 1, 6, notice));
+        assert(!f.parent.capture(&f, f.session, 1u << 27, 1, 6, notice));
+        assert(!f.parent.capture(&f, {1, 42}, 1u << 28, 1, 6, notice));
+        bus.pmic[0x6a] = 1;
+        auto foreign = f.edge();
+        assert(bus.commands == before && !bus.lock);
+        assert(f.parent.service(foreign) == R::Pending && !f.finishes);
+        assert(bus.commands == before + 2 && !bus.writes && bus.pmic[0x6a] == 1);
+        bus.pmic[0xdf] = 0x81;
+        assert(f.source() == R::Pending && f.replay && f.finishes == 1 && bus.triggers == 1);
+        assert(bus.pmic[0xdf] == 0x81 && bus.pmic[0x6a] == 1);
+        assert(f.parent.service(foreign) == R::Off && !f.port.busy());
+        assert(!f.parent.capture(&f, f.session, 1u << 28, 2, 6, notice));
+    }
+    for (int i = 0; i < 7; ++i) {
+        Fixture f; assert(f.start() == R::Pending);
+        if (i == 0) (void)f.edge(); // out of order
+        if (i == 1) bus.nack = 0x8a;
+        if (i == 2) bus.pmic[0x410] = 8; // simultaneous hard reset
+        if (i == 3) bus.pmic[0x411] = 0x80; // unsupported vendor event
+        if (i == 4) bus.pmic[0x410] = 0x40; // no in-flight TX
+        if (i == 5) f.port.setUsbPriority(true);
+        if (i == 6) { auto n = f.edge(); bus.now += 5; assert(f.parent.service(n) == R::Off); }
+        else assert(f.source() == R::Off);
+        assert(!bus.writes && !f.port.busy() && !f.finishes);
+    }
+    {
+        Fixture f; assert(f.start() == R::Pending);
+        f.finish = f.fenced = false;
+        assert(f.source() == R::Draining && f.port.busy());
+        PM::Notice n;
+        assert(!f.parent.capture(&f, f.session, 1u << 28, 2, 6, n));
+        f.fenced = true;
+        assert(f.parent.cancel() == R::Off && !f.port.busy());
+    }
+    {
+        Fixture f; assert(f.start() == R::Pending);
+        (void)f.edge();
+        assert(f.parent.tick() == R::Off && !bus.writes);
+    }
+}
 int main() {
+    interrupts();
     handshake();
     gate();
     denial();

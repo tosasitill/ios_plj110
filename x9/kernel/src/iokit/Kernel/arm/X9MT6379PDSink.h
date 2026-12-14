@@ -279,7 +279,7 @@ private:
                          current_.position, current_.mv, current_.ma};
         return policy_.receive(this, clock(), m, f ? f->caps : nullptr, f ? f->count : 0);
     }
-    Result handle(const IRQ &irq) {
+    Result handle(const IRQ &irq, const unsigned *snapshot = nullptr) {
         if (!live_ || draining_ || !verified_ || !matches(irq.key) ||
             !irq.serial || irq.serial != irqSerial_ + 1 || irq.observed < lastIRQ_ ||
             irq.observed > clock() || clock() >= irq.expires) return stop(Error::Stale);
@@ -290,6 +290,7 @@ private:
         }
         unsigned raw;
         if (!alerts(raw)) return stop(error_);
+        if (snapshot && *snapshot != raw) return stop(Error::Conflict);
         const unsigned tx = raw & TX;
         if ((tx && (!awaitingTX_ || irq.completedTransaction != current_.transaction ||
                     irq.observed < issued_ || (tx & (tx - 1)))) ||

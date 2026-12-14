@@ -14,13 +14,34 @@ public:
     using Sink = X9MT6379PDSink;
     using Key = Sink::Key;
     using Policy = Sink::Policy;
-    enum class Access { Status, Receive, Acknowledge, Stage, Trigger };
+    using Result = Sink::Result;
+    using Error = Sink::Error;
+    enum class Access { Status, Receive, Acknowledge, Stage, Trigger, Interrupt };
+    // Live resource descriptor, supplied by the qualified parent, not GIC
+    // numbers to program. PLJ110 live.dts: apirq -> pio -> mt6379@e -> tcpc.
+    struct Route {
+        unsigned spi, spiType, instance, bankBase, local, gpio, gpioType, mfd;
+        bool matches() const {
+            return spi == 414 && spiType == 4 && instance == 2 && bankBase == 0x13080000 &&
+                local == 28 && gpio == 61 && gpioType == 8 && mfd == 120;
+        }
+    };
+    class Notice {
+        friend class X9MT6379PMIF;
+        const X9MT6379PMIF *source = nullptr;
+        Key key = {};
+        uint64_t serial = 0, observed = 0, expires = 0;
+        unsigned transaction = 0;
+    };
     struct Owner {
         void *context;
         // clockMS and owns must also be safe under X9PMIF: no allocation,
         // sleep, nested regmap access or calls back into the protocol stack.
         uint64_t (*clockMS)(void *);
-        bool (*claim)(void *, Key, Sink::Link &);
+        bool (*claim)(void *, Key, Sink::Link &, Route &);
+        // The shared MFD parent owns GPIO EOI and 0x6a. On replay it
+        // must retire 0xdf bit 0 and schedule a fresh, bounded capture.
+        bool (*finishPD)(void *, Key, uint8_t parentEvents, bool replay);
         bool (*owns)(void *, Key);
         bool (*admit)(void *, Key, Policy::Grant &);
         // Mandatory nonblocking, serialized board guard. Revalidate live
@@ -35,7 +56,78 @@ public:
         : owner_(owner), sink_(port, callbacks()) {}
     X9MT6379PMIF(const X9MT6379PMIF &) = delete;
     X9MT6379PMIF &operator=(const X9MT6379PMIF &) = delete;
-    Sink &sink() { return sink_; }
+    // All methods except capture() execute on the serialized Type-C
+    // workloop. Keep the one-shot parent masked until attach has returned.
+    Result attach(uint64_t epoch, uint64_t at, uint64_t expires) {
+        Result r = sink_.attach(epoch, at, expires);
+        if (r == Result::Pending) {
+            serviced_ = 0;
+            lastEdge_ = at;
+            __atomic_store_n(&captured_, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&armed_, sink_.key_.ticket, __ATOMIC_RELEASE);
+        }
+        return r;
+    }
+    // Hard IRQ half: no locks, PMIF, callbacks or allocation. The parent
+    // supplies its EINT-W STAT word and queues this opaque descriptor by
+    // value. A new Request can never re-label an older queued interrupt.
+    bool capture(const void *source, Key k, uint32_t eintW, uint64_t at,
+                 uint64_t expires, Notice &n) {
+        static_assert(__atomic_always_lock_free(8, nullptr), "IRQ needs native atomics");
+        n = {};
+        if (!source || source != owner_.context || !(eintW & (1u << 28)) ||
+            !k.ticket || __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket)
+            return false;
+        n.key = k;
+        n.observed = at;
+        n.expires = expires;
+        n.transaction = __atomic_load_n(&inflight_, __ATOMIC_ACQUIRE);
+        n.serial = __atomic_add_fetch(&captured_, 1, __ATOMIC_ACQ_REL);
+        if (__atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket) return false;
+        n.source = this;
+        return true;
+    }
+    // One descriptor per wake, never a busy loop over a shared interrupt.
+    Result service(const Notice &n) {
+        return sink_.run([&]() {
+            if (n.source != this || !sink_.live_ || !sink_.verified_ ||
+                !sink_.matches(n.key) || !n.serial || n.serial != serviced_ + 1 ||
+                n.observed < lastEdge_ || n.observed > sink_.clock() ||
+                sink_.clock() >= n.expires) return sink_.stop(Error::Stale);
+            serviced_ = n.serial;
+            lastEdge_ = n.observed;
+            sink_.ioUntil_ = n.expires;
+            if (sink_.awaitingTX_ && sink_.txDeadline_ < sink_.ioUntil_)
+                sink_.ioUntil_ = sink_.txDeadline_;
+            // mt6379_irq_handler fans *every* PMIC IRQ out to pd_evt.
+            // Its threaded MFD sibling may already have W1C'd 0x6a.
+            // mt6379_pd_evt_handler gates on PD_STAT, not PD_EVT alone.
+            uint8_t events, status, replay;
+            if (!sink_.read(0x6a, &events, 1) || !sink_.read(0x8a, &status, 1))
+                return sink_.stop(sink_.error_);
+            if (!status) return Result::Pending; // foreign wake; never renew from it
+            unsigned raw;
+            if (!sink_.alerts(raw)) return sink_.stop(sink_.error_);
+            if (!raw || (raw & ~Sink::Owned)) return sink_.stop(Error::Unsupported);
+            Sink::IRQ irq = {n.key, sink_.irqSerial_ + 1, n.observed, n.expires,
+                             raw & Sink::TX ? n.transaction : 0};
+            Result r = sink_.handle(irq, &raw);
+            if (r == Result::Off || r == Result::Draining) return r;
+            if (!sink_.read(0xdf, &replay, 1)) return sink_.stop(sink_.error_);
+            if (!owner_.finishPD(owner_.context, n.key, events, (replay & 1u) != 0) ||
+                !sink_.gate()) return sink_.stop(Error::Ownership);
+            return r;
+        });
+    }
+    Result tick() {
+        if (__atomic_load_n(&captured_, __ATOMIC_ACQUIRE) != serviced_)
+            return sink_.cancel(); // missed IRQ: do not renew across a gap
+        return sink_.tick();
+    }
+    Result cancel() { return sink_.cancel(); }
+    Result detach(Key k) { return sink_.detach(k); }
+    uint64_t nextWakeMS() const { return sink_.nextWakeMS(); }
+    Error error() const { return sink_.error(); }
     bool quarantined() const { return quarantined_; }
 
 private:
@@ -68,7 +160,8 @@ private:
         return false;
     }
     static bool readable(unsigned addr, unsigned n) {
-        return (addr == 0 && n == 1) || (n == 2 && (addr == 0x400 || addr == 0x402 ||
+        return (n == 1 && (addr == 0 || addr == 0x6a || addr == 0x8a || addr == 0xdf)) ||
+            (n == 2 && (addr == 0x400 || addr == 0x402 ||
             addr == 0x410 || addr == 0x412 ||
             (addr >= 0x430 && addr <= 0x44e && !(addr & 1))));
     }
@@ -91,7 +184,8 @@ private:
             (r && (r->epoch != key.epoch || r->ticket != key.ticket))) return -1;
         Lock guard;
         if (!guard.held || !sink_.transferCurrent(key) || !(gr(gaugePMIF, 0) & 1)) return -1;
-        Access access = out ? (addr >= 0x430 ? Access::Receive : Access::Status) :
+        Access access = out && addr && addr < 0x400 ? Access::Interrupt :
+            out ? (addr >= 0x430 ? Access::Receive : Access::Status) :
             !r ? Access::Acknowledge : addr == 0x450 ? Access::Trigger : Access::Stage;
         bool error = false;
         if (!wait(Idle, error) || error) return uncertain();
@@ -102,15 +196,21 @@ private:
             !sink_.transferCurrent(key)) return -1;
         uint32_t command = (3u << 30) | (14u << 24) | ((n - 1) << 16) | addr;
         if (in) {
+            if (r && __atomic_load_n(&captured_, __ATOMIC_ACQUIRE) != serviced_) return -1;
             uint32_t data = in[0];
             if (n == 2) data |= (uint32_t)in[1] << 8;
             gw(gaugePMIF, WData, data);
+            if (access == Access::Trigger)
+                __atomic_store_n(&inflight_, r->transaction, __ATOMIC_RELEASE);
             gw(gaugePMIF, ACC, command | (1u << 29));
             bool done = wait(Idle, error);
             // The next reader might be a different X9PMIF client. Satisfy
             // the MT6379 >=8 us spacing before releasing the shared lock.
             IODelay(9);
-            return done && !error ? (int)n : uncertain();
+            if (!done || error) return uncertain();
+            if (access == Access::Acknowledge && (data & Sink::TX))
+                __atomic_store_n(&inflight_, 0, __ATOMIC_RELEASE);
+            return (int)n;
         }
         gw(gaugePMIF, ACC, command);
         if (!wait(Valid, error)) return uncertain();
@@ -127,17 +227,21 @@ private:
     static X9MT6379PMIF &self(void *p) { return *static_cast<X9MT6379PMIF *>(p); }
     Sink::Parent callbacks() {
         if (!owner_.context || !owner_.clockMS || !owner_.claim || !owner_.owns ||
-            !owner_.admit || !owner_.permitLocked || !owner_.readback || !owner_.quiesce)
+            !owner_.finishPD || !owner_.admit || !owner_.permitLocked || !owner_.readback || !owner_.quiesce)
             return {};
         return {this,
             [](void *p) { auto &o = self(p).owner_; return o.clockMS(o.context); },
             [](void *p, Key key, Sink::Link &link) {
                 auto &o = self(p).owner_;
-                return self(p).boardReady() && o.claim(o.context, key, link);
+                Route route = {};
+                if (!self(p).boardReady() || !o.claim(o.context, key, link, route)) return false;
+                // A claim that returned an invalid route must still be fenced.
+                self(p).routed_ = route.matches();
+                return true;
             },
             [](void *p, Key key) {
                 auto &o = self(p).owner_;
-                return !self(p).quarantined_ && o.owns(o.context, key);
+                return self(p).routed_ && !self(p).quarantined_ && o.owns(o.context, key);
             },
             [](void *p, Key key, Policy::Grant &g) {
                 auto &o = self(p).owner_;
@@ -156,10 +260,17 @@ private:
             },
             [](void *p, Key key, Policy::End why, Policy::Fence &f) {
                 auto &o = self(p).owner_;
+                // Parent fence must disable delivery and synchronize all ISR
+                // and worker users before granting a new ticket or removal.
+                __atomic_store_n(&self(p).armed_, 0, __ATOMIC_RELEASE);
+                __atomic_store_n(&self(p).inflight_, 0, __ATOMIC_RELEASE);
+                self(p).routed_ = false;
                 return o.quiesce(o.context, key, why, f);
             }};
     }
     const Owner owner_;
-    bool quarantined_ = false;
+    uint64_t armed_ = 0, captured_ = 0, serviced_ = 0, lastEdge_ = 0;
+    unsigned inflight_ = 0;
+    bool routed_ = false, quarantined_ = false;
     Sink sink_;
 };
