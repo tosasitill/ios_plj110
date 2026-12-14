@@ -3,6 +3,10 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。`nmv2-perf-r90` / 插件 `r2081` 已实测进入 iOS 27 桌面；用户观察桌面仍缺部分图标、蜂窝数据仍不通（与 r77 一致）。手机停在唯一 bootloader fastboot 槽 b，`boot_b` 为 `nmv2-perf-r90`。
 
 ## 1. 当前状态
+- **r92 三路离线修复**（基线 `d9714fbc`；对应实机日志 `.local/x9/logs/ios27-nmv2-perf-r92-usb.txt`，设备上未部署这些修复）：
+  - 相机：原独占 RAW 节点不能作为状态观察器；现 `cameractl status` 只读专用节点，保留实际拒绝原因。Capture27/CLI 的首帧头可在同一有效代遇一次 `EAGAIN` 后再读，不重发控制；镜头切换同样校验代和时间戳。ASan/UBSan CLI、AVFoundation 预览、RAW 头契约、HEIC/MOV 回读及 arm64e 构建通过。r92 有前后传感器 ID，无真实取流和首帧证据；系统服务加载及 `imgBlk` 未解决。
+  - 蜂窝：精确匹配 modem 回报的 SIM、接口和完整事务，拒绝用事务前缀移植其它接口的接入、关闭或 MTU；离线报告仅计握手、端点和 WDS 证据，不输出 IP 等数据。r90–r92 都没有走到数据端口激活或 WDS Start 日志，不能把已确认 DDS、EIF 或控制面就绪当成可上网。详见 [蜂窝基带 §4.1](x9/baseband/README.md)。
+  - 纹理：自动堆在符合对齐的特定尾部改为贴边分配，避免前段释放后被中间活纹理切成两块；三组 r92 尺寸事务的 FFI/fence 回归，始终等 GPU 完成且仍拒绝总容量不足。不扩大堆、挪动活资源，也不把回归当成壁纸或桌面图标真机恢复。
 - **r2081 + `nmv2-perf-r90` 上机实测通过（`5ca1df07` → `53732c45`）**：
   - **r88 / r2080 实测失败诊断**：`.local/x9/logs/ios27-nmv2-perf-r88-usb.txt` 显示 `X9GeneralMetal2080` 加载成功（`cache=on`），但 `backboardd` 启动 3 连崩（`pipeline refused r=-5 color=80,115,55 ... unsupported: render target format has no fixed-function memory format`）触发 recovery 重启。根因：`x9nm-plan/src/pipeline.rs` 对 `blend_fmt == 0` 的 raw tilebuffer 格式（如 `R32_FLOAT` / MTL 55、`R16G16B16A16_UNORM` / MTL 110）未按 Mesa `pan_dithered_format_from_pipe_format` 回退到 `fmt.hw`。
   - **修复与构建**：`5ca1df07` 在 `internal_desc` 和 `blend_state` 回退到 `fmt.hw` 并补单测 `raw_tilebuffer_formats_fallback_to_hw_memory_format`（`cargo test --locked -q -p x9nm-plan -p x9nm-ffi` 244/244 pass，1 ignored）。构建 `nmv2-plugins-r2081-arm64e-r1`（14,786,560 B）+ `plugins-sil-2081`（17,747,968 B，更新 `x9_render_external_manifest.h` 提交 `53732c45`）。注：`r89` 因漏设 `X9_SWEET_EXTRA_PATCH` 卡 shim；`r90` 补齐 `r77` 完整补丁表（`sweet-dadc25874652`，`kext-kernel` 38,598,824 B，`kernel.macho` 129,630,208 B，缺项/替代 0，`boot.img` 18,698,240 B）。
