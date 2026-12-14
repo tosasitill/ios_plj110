@@ -1,0 +1,253 @@
+// Only the platform primitives and trusted owner are emulated. The parent,
+// transport, SOP parser, sink and policy run unmodified in one translation unit.
+#include <cassert>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <initializer_list>
+
+static unsigned gaugePMIF = 1, gaugeType = 0x4231;
+struct SWINF {
+    bool board = true, enabled = true, lockFail = false, lock = false;
+    bool lockOverrun = false, staged = false, writeNeedsDelay = false;
+    int diagnostic = 0;
+    unsigned locks = 0, unlocks = 0, retired = 0, spacing = 0, waits = 0;
+    unsigned commands = 0, writes = 0, triggers = 0, approvals = 0, clearMask = 0;
+    unsigned status = 0, receive = 0, payload = 0, nack = ~0u, timeout = ~0u;
+    uint64_t now = 1;
+    uint8_t pmic[0x500] = {};
+    SWINF() {
+        pmic[0] = 0x75;
+        pmic[0x400] = 0xcf; pmic[0x401] = 0x29;
+        pmic[0x402] = 0x79; pmic[0x403] = 0x63;
+        pmic[0x412] = 0xff; pmic[0x413] = 0xff;
+    }
+};
+static SWINF bus;
+static bool sweet_board_x9() { return bus.board; }
+static int sweet_x9_arg(const char *k, int fallback) {
+    assert(!strcmp(k, "x9_tcpc_ro") && !fallback); return bus.diagnostic;
+}
+static int X9PMIFAcquire() {
+    assert(!bus.lock);
+    if (bus.lockFail) return -1;
+    bus.lock = true; ++bus.locks;
+    if (bus.lockOverrun) bus.now += 20;
+    return 0;
+}
+static void X9PMIFRelease() {
+    assert(bus.lock && !bus.staged && !bus.writeNeedsDelay);
+    bus.lock = false; ++bus.unlocks;
+}
+static void IODelay(unsigned us) {
+    assert(bus.lock);
+    if (us == 9) {
+        assert(bus.writeNeedsDelay); ++bus.spacing; bus.writeNeedsDelay = false;
+    } else { assert(us == 1); ++bus.waits; }
+}
+static uint32_t gr(unsigned base, unsigned off) {
+    assert(base == gaugePMIF && base && bus.lock);
+    if (off == 0) return bus.enabled;
+    if (off == 0x8a8) return bus.status;
+    assert(off == 0x894 && (bus.status & 14) == 12);
+    return bus.receive;
+}
+static void gw(unsigned base, unsigned off, uint32_t value) {
+    assert(base == gaugePMIF && base && bus.lock);
+    if (off == 0x8a4) {
+        assert(value == 1 && (bus.status & 14) == 12);
+        bus.status = 0; ++bus.retired; return;
+    }
+    assert(!bus.status);
+    if (off == 0x884) {
+        assert(!bus.staged); bus.payload = value; bus.staged = true; return;
+    }
+    assert(off == 0x880);
+    ++bus.commands;
+    const bool write = (value & (1u << 29)) != 0;
+    const unsigned n = ((value >> 16) & 255) + 1;
+    const unsigned reg = value & 0xffff;
+    assert((value >> 24) == (write ? 0xee : 0xce) && n <= 2 && reg + n <= sizeof(bus.pmic));
+    assert(bus.staged == write);
+    if (write) {
+        bus.staged = false;
+        bus.writeNeedsDelay = true;
+        ++bus.writes;
+        assert(bus.payload < (1u << (8 * n)));
+        if (reg == 0x410) {
+            assert(n == 2 && bus.payload && !(bus.payload & ~0x74u));
+            bus.clearMask = bus.payload;
+            bus.pmic[reg] &= (uint8_t)~bus.payload;
+        } else {
+            assert((reg == 0x450 && n == 1 && bus.payload == 0x20) ||
+                   (reg == 0x457 && n == 1) ||
+                   ((reg == 0x451 || reg == 0x453 || reg == 0x455) && n == 2));
+            if (reg == 0x450) { ++bus.triggers; assert(bus.approvals == bus.triggers); }
+            bus.pmic[reg] = (uint8_t)bus.payload;
+            if (n == 2) bus.pmic[reg + 1] = (uint8_t)(bus.payload >> 8);
+        }
+        bus.status = 0;
+    } else {
+        assert((reg == 0 && n == 1) || (n == 2 && (reg == 0x400 || reg == 0x402 ||
+               reg == 0x410 || reg == 0x412 || (reg >= 0x430 && reg <= 0x44e && !(reg & 1)))));
+        bus.receive = bus.pmic[reg] | ((unsigned)bus.pmic[reg + 1] << 8) | 0xabcd0000u;
+        bus.status = 12;
+    }
+    if (reg == bus.nack) bus.status |= 1u << 18;
+    if (reg == bus.timeout) bus.status = 2;
+}
+
+#include "X9MT6379PMIF.inc"
+
+using PM = X9MT6379PMIF;
+using Key = PM::Key;
+using P = PM::Policy;
+using R = PM::Sink::Result;
+using Access = PM::Access;
+struct Fixture {
+    X9ChargePortLease port;
+    Key session = {};
+    unsigned claims = 0, stops = 0, irq = 0;
+    bool allow = true, preempt = false, clockOverrun = false, fault = false;
+    Access deny = Access::Trigger;
+    PM parent;
+    Fixture() : parent(port, owner()) {
+        bus = {}; gaugeType = 0x4231; gaugePMIF = 1;
+        port.setUsbPriority(false);
+    }
+    ~Fixture() {
+        assert(!bus.lock && bus.locks == bus.unlocks && bus.spacing == bus.writes);
+    }
+    static Fixture &get(void *p) { return *static_cast<Fixture *>(p); }
+    PM::Owner owner() {
+        return {this, [](void *) { return bus.now; },
+            [](void *p, Key k, PM::Sink::Link &link) {
+                assert(!bus.lock); auto &f = get(p); f.session = k; ++f.claims;
+                link = {14, 2, 0, 0, true, true, true, true, false, false, false, 7, 10, 20, 500};
+                return true;
+            },
+            [](void *p, Key k) {
+                auto &f = get(p);
+                return f.port.owns(X9ChargePortMode::PD, k.epoch, k.ticket);
+            },
+            [](void *, Key k, P::Grant &g) {
+                assert(!bus.lock);
+                g = {k.epoch, bus.now, 1000, 5000, 500, 5000, 500, 500, 40, 60, true, true, true};
+                return true;
+            },
+            [](void *p, Key k, Access a, const P::Request *r) {
+                auto &f = get(p); assert(bus.lock);
+                if (a == Access::Trigger || a == Access::Stage) {
+                    assert(r && r->epoch == k.epoch && r->ticket == k.ticket);
+                    assert(r->mv == 5000 && r->ma == 500 && r->position == 2);
+                } else assert(!r);
+                if (!f.allow && a == f.deny) return false;
+                if (a == Access::Trigger) {
+                    if (f.preempt) f.port.setUsbPriority(true);
+                    if (f.clockOverrun) bus.now += 10;
+                    if (f.fault) return false;
+                    ++bus.approvals;
+                }
+                return true;
+            },
+            [](void *, Key k, P::PD::Readback &rb) {
+                assert(!bus.lock);
+                rb = {k.epoch, bus.now, 800, 1, 2, 5000, 500, P::PD::PPS, true, true};
+                return true;
+            },
+            [](void *p, Key k, P::End, P::Fence &fence) {
+                assert(!bus.lock); ++get(p).stops;
+                fence = {k.epoch, k.ticket, bus.now, bus.now + 20, true};
+                return true;
+            }};
+    }
+    R start() { return parent.sink().attach(1, bus.now, bus.now + 10); }
+    R inject(const uint8_t *bytes, unsigned n, bool tx = false) {
+        ++bus.now;
+        memcpy(bus.pmic + 0x430, bytes, n);
+        bus.pmic[0x410] |= tx ? 0x44 : 4;
+        return parent.sink().service({session, ++irq, bus.now, bus.now + 5, tx ? 1u : 0u});
+    }
+    R source() {
+        uint8_t b[] = {11, 0, 0xa1, 0x21, 0x32, 0x90, 0x01, 0, 0x0a, 0x21, 0x76, 0xc0};
+        return inject(b, sizeof(b));
+    }
+};
+static void handshake() {
+    Fixture f;
+    bus.pmic[0x411] = 0x80;
+    assert(f.start() == R::Pending && bus.commands == 5 && bus.retired == 5);
+    assert(f.source() == R::Pending && bus.triggers == 1 && bus.clearMask == 4);
+    const uint8_t expected[] = {0x20, 6, 0x82, 0x10, 0x0a, 0xf4, 1, 0x20};
+    assert(!memcmp(bus.pmic + 0x450, expected, sizeof(expected)));
+    uint8_t accept[] = {3, 0, 0xa3, 3};
+    uint8_t ready[] = {3, 0, 0xa6, 5};
+    assert(f.inject(accept, sizeof(accept), true) == R::Pending && bus.clearMask == 0x44);
+    assert(f.inject(ready, sizeof(ready)) == R::PPS && bus.clearMask == 4);
+    assert(bus.pmic[0x411] == 0x80 && bus.retired == bus.commands - bus.writes);
+    assert(bus.writes == 8 && !f.parent.quarantined());
+    assert(f.parent.sink().cancel() == R::Off);
+}
+static void gate() {
+    for (int i = 0; i < 9; ++i) {
+        Fixture f;
+        if (i == 0) bus.board = false;
+        if (i == 1) gaugePMIF = 0;
+        if (i == 2) gaugeType = 0;
+        if (i == 3) bus.diagnostic = 1;
+        if (i == 4) bus.lockFail = true;
+        if (i == 5) bus.enabled = false;
+        if (i == 6) bus.lockOverrun = true;
+        if (i == 7) bus.pmic[0] = 0x74;
+        if (i == 8) bus.pmic[0x402] = 0;
+        assert(f.start() == R::Off && !bus.writes && !f.port.busy());
+        if (i < 7) assert(!bus.commands);
+        if (i < 4) assert(!f.claims);
+    }
+    Fixture f; auto ops = f.owner(); ops.permitLocked = nullptr;
+    PM absent(f.port, ops);
+    assert(absent.sink().attach(1, 1, 2) == R::Off && !bus.commands && !f.claims);
+}
+static void denial() {
+    for (Access a : {Access::Status, Access::Receive, Access::Acknowledge,
+                     Access::Stage, Access::Trigger}) {
+        Fixture f; assert(f.start() == R::Pending);
+        f.allow = false; f.deny = a;
+        assert(f.source() == R::Off && !bus.triggers && f.stops == 1);
+        if (a == Access::Acknowledge) assert(!bus.writes && (bus.pmic[0x410] & 4));
+    }
+    for (int i = 0; i < 3; ++i) {
+        Fixture f; assert(f.start() == R::Pending);
+        f.clockOverrun = i == 0; f.preempt = i == 1; f.fault = i == 2;
+        assert(f.source() == R::Off && !bus.triggers);
+    }
+}
+static void busErrors() {
+    for (int i = 0; i < 6; ++i) {
+        Fixture f;
+        if (i == 0) bus.status = 12; // foreign pending read
+        if (i == 1) bus.status = 1u << 18;
+        if (i == 2) bus.timeout = 0;
+        if (i == 3) bus.nack = 0x400;
+        if (i >= 4) {
+            assert(f.start() == R::Pending);
+            if (i == 4) bus.timeout = 0x455;
+            if (i == 5) bus.nack = 0x453;
+            assert(f.source() == R::Off);
+        } else assert(f.start() == R::Off);
+        assert(f.parent.quarantined() && !bus.triggers && !f.port.busy());
+        if (i <= 2) assert(!bus.retired);
+        if (i == 3) assert(bus.retired == 2);
+        if (i == 0 || i == 2 || i == 4) assert(bus.waits == 1000);
+        unsigned before = bus.commands; bus.status = 0;
+        assert(f.parent.sink().attach(2, bus.now, bus.now + 10) == R::Off);
+        assert(bus.commands == before && f.claims == 1);
+    }
+}
+int main() {
+    handshake();
+    gate();
+    denial();
+    busErrors();
+    std::puts("MT6993 SWINF2 -> MT6379 regmap -> TCPCI -> PD policy: OK");
+}

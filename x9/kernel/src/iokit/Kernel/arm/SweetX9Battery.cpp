@@ -108,3 +108,4 @@ extern "C" void X9BatteryInvalidate(void) {
 }
 
 #include "X9Gauge.inc"
+#include "X9MT6379PMIF.inc"

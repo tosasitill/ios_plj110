@@ -86,6 +86,10 @@ public:
     Result cancel() { return run([&]() { return policy_.stop(); }); }
 
 private:
+    friend class X9MT6379PMIF;
+    // A sleeping SWINF lock acquisition may outlive the pre-callback check.
+    bool transferCurrent(Key key) { return inCall_ && matches(key) && gate(); }
+
     enum : unsigned {
         Alert = 0x410, RXCount = 0x430, Transmit = 0x450, TXCount = 0x451,
         RX = 1u << 2, HardReset = 1u << 3, Failed = 1u << 4,
