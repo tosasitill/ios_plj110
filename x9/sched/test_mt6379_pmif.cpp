@@ -101,6 +101,18 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
     if (reg == bus.timeout) bus.status = 2;
 }
 
+#include "X9MT6379Route.h"
+static constexpr int kSuccess = 0;
+using DTEntry = const void *;
+static X9MT6379Topology topology;
+static unsigned routeSize;
+static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
+    assert(!bus.lock && !strcmp(name, "/chosen")); *out = &topology; return 0;
+}
+static int SecureDTGetProperty(DTEntry chosen, const char *key, const void **v, unsigned *n) {
+    assert(!bus.lock && chosen == &topology && !strcmp(key, "x9-mt6379-route"));
+    *v = &topology; *n = routeSize; return 0;
+}
 #include "X9MT6379PMIF.inc"
 
 using PM = X9MT6379PMIF;
@@ -119,6 +131,7 @@ struct Fixture {
     PM parent;
     Fixture() : parent(port, owner()) {
         bus = {}; gaugeType = 0x4231; gaugePMIF = 1;
+        topology = {1, 0x6800000, 0x1c018000, 14, route}; routeSize = sizeof(topology);
         port.setUsbPriority(false);
     }
     ~Fixture() {
@@ -263,6 +276,12 @@ static void busErrors() {
     }
 }
 static void interrupts() {
+    for (unsigned i = 0; i < sizeof(topology) + 1; ++i) {
+        Fixture f;
+        if (i == sizeof(topology)) --routeSize;
+        else reinterpret_cast<uint8_t *>(&topology)[i] ^= 1u;
+        assert(f.start() == R::Off && !f.claims && !bus.commands && !f.port.busy());
+    }
     for (unsigned i = 0; i != 8; ++i) {
         Fixture f;
         unsigned *field[] = {&f.route.spi, &f.route.spiType, &f.route.instance, &f.route.bankBase,

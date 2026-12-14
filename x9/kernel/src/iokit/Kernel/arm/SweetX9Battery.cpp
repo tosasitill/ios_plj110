@@ -9,6 +9,7 @@
 #include "SweetBoard.h"
 #include "X9BatterySample.h"
 #include <kern/clock.h>
+#include <pexpert/device_tree.h>
 #include <kern/locks.h>
 LCK_GRP_DECLARE(x9_battery_guard_group, "x9-battery-guard");
 LCK_MTX_DECLARE(x9_battery_guard_lock, &x9_battery_guard_group);

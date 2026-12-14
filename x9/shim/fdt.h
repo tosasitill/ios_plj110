@@ -99,3 +99,6 @@ int fdt_scp_patch_adt(uintptr_t,void *,size_t);
 
 /* Read-only Wi-Fi DT facts into /chosen/x9-lk-wifi-dt: 0 written, 1 no placeholder, -1 FDT unusable. */
 int fdt_wifi_dump_adt(uintptr_t,void *,size_t);
+
+/* Current MT6379 topology only. Never grants controller ownership. */
+int fdt_mt6379_patch_adt(uintptr_t,void *,size_t);

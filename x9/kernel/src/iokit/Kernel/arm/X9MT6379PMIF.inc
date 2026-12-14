@@ -8,6 +8,7 @@
  * (2-byte transfers and overlapping write/read delay).
  */
 #include "X9MT6379PDSink.h"
+#include "X9MT6379Route.h"
 
 class X9MT6379PMIF {
 public:
@@ -19,13 +20,7 @@ public:
     enum class Access { Status, Receive, Acknowledge, Stage, Trigger, Interrupt, Receiver };
     // Live resource descriptor, supplied by the qualified parent, not GIC
     // numbers to program. PLJ110 live.dts: apirq -> pio -> mt6379@e -> tcpc.
-    struct Route {
-        unsigned spi, spiType, instance, bankBase, local, gpio, gpioType, mfd;
-        bool matches() const {
-            return spi == 414 && spiType == 4 && instance == 2 && bankBase == 0x13080000 &&
-                local == 28 && gpio == 61 && gpioType == 8 && mfd == 120;
-        }
-    };
+    using Route = X9MT6379Route;
     class Notice {
         friend class X9MT6379PMIF;
         const X9MT6379PMIF *source = nullptr;
@@ -143,6 +138,20 @@ private:
         Lock &operator=(const Lock &) = delete;
         const bool held;
     };
+    // Never accept a runtime owner's self-description without independent
+    // evidence of this boot's exact LK topology. No lookup in IRQ/PMIF locks.
+    static bool bootRoute() {
+        static_assert(sizeof(X9MT6379Topology) == X9_MT6379_ROUTE_BYTES, "route ABI");
+        DTEntry chosen;
+        const void *bytes = nullptr;
+        unsigned n = 0;
+        if (SecureDTLookupEntry(nullptr, "/chosen", &chosen) != kSuccess ||
+            SecureDTGetProperty(chosen, X9_MT6379_ROUTE_KEY, &bytes, &n) != kSuccess ||
+            !bytes || n != sizeof(X9MT6379Topology)) return false;
+        X9MT6379Topology topology;
+        __builtin_memcpy(&topology, bytes, sizeof(topology));
+        return x9_mt6379_topology_valid(&topology);
+    }
     bool boardReady() const {
         return !quarantined_ && sweet_board_x9() && gaugePMIF && gaugeType == 0x4231 &&
             sweet_x9_arg("x9_tcpc_ro", 0) == 0;
@@ -263,9 +272,10 @@ private:
             [](void *p, Key key, Sink::Link &link) {
                 auto &o = self(p).owner_;
                 Route route = {};
-                if (!self(p).boardReady() || !o.claim(o.context, key, link, route)) return false;
+                if (!self(p).boardReady() || !bootRoute() ||
+                    !o.claim(o.context, key, link, route)) return false;
                 // A claim that returned an invalid route must still be fenced.
-                self(p).routed_ = route.matches();
+                self(p).routed_ = x9_mt6379_route_valid(&route);
                 return true;
             },
             [](void *p, Key key) {

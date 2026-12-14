@@ -143,3 +143,24 @@ tcpci_core.h、std_tcpci_v10.h。后者的宏对 GoodCRC 使用 PD_REV20（1）
 字段，与邻近注释不一致；这里只匹配厂商代码生成的头，绝不试写猜测值。
 读回不是 GoodCRC 实际收发证明，亦不能替代防抖、先配头再打开接收、
 挂起/恢复和复位时序。参见 [USB-IF TCPCI §4.4.12–13](https://usb.org/sites/default/files/USB_TCPCI_R2_V1p3_30122_CLEAN.pdf#page=78)。
+
+### 本次启动的物理路由凭据
+
+`mkadt.py` 只预留 48 个零字节。独立的 `shim/mt6379_route.c` 使用现有
+有看门狗和时间上限的收集器，仅在 LK FDT 完整通过验证、相关 phandle
+全树唯一、PMIF-P/SID14 和 GPIO/EINT/TCPC/充电器资源全部匹配时填入
+`/chosen/x9-mt6379-route`。属性不匹配则保持空白，不会触发硬件操作。
+`X9MT6379PMIF` 在申请拥有权前用 SecureDT 独立核对；实际所有者交出的
+中断资源也须一致。验证的是拓扑，不是签名、板端设备状态或中断所有权。
+
+在仓库根目录运行 `python3 -IB x9/sched/test_mt6379_route.py -v`；
+可设置 `X9_MT6379_DTB` 指向本地已保存的 PLJ110 抓取以额外验证，不将
+原始 DTB 加入仓库。另由 `test_mt6379_pmif.py` 覆盖错误长度和每个字节
+损坏时拒绝申请。未执行引导、测量启动耗时或认定正式镜像已接收该属性。
+
+**未完成的物理桥接**：SPI 414 对应 INTID 446，由整个 EINT 共享。
+`osfmk/arm64/sleh.c` 的 BT、ADSP、相机专用 filter 不能替代多路分发。
+当前 ADT 没有可供 IOInterruptEventSource 使用的 MT6993 EINT/MT6379 子源。
+还需拥有该共享线的真实 EINT 提供者处理各 bank 及其原有消费者，再由
+MT6379 MFD 所有者分发、同步撤销 GPIO61 的 level-low 中断和 pd_evt，
+并串行化挂起、恢复、独立保护准入与合同回读。不得直接挂接或屏蔽共享 SPI。
