@@ -12,6 +12,7 @@
 #include <sys/conf.h>
 #include <sys/errno.h>
 #include <sys/proc.h>
+#include <sys/vm.h>
 #include <sys/kauth.h>
 #include <sys/uio.h>
 #include <miscfs/devfs/devfs.h>
@@ -34,7 +35,10 @@ LCK_MTX_DECLARE(x9_torch_lock, &x9_torch_group);
 static vm_offset_t bus;
 static struct x9_torch_status st = { .version = 1 };
 static uint64_t lit_at;
-static bool writer, owned;
+static bool owned;
+static dev_t writer_dev = NODEV;
+static uint64_t writer_proc;
+static uint32_t next_minor;
 static unsigned enable_mask;
 void sweet_x9_torch_init(void);
 
@@ -142,32 +146,63 @@ static int set_level(uint32_t level)
     printf("X9 TORCH: requested=%u confirmed=%u current=%uuA enable=%02x\n", level, st.level, st.current_ua, st.enable);
     return 0;
 }
-static int torch_open(__unused dev_t dev, int flags, __unused int type, struct proc *p)
+/* specfs closes only the last reference to a device. Give each mode-3
+ * lookup its own vnode, so a status reader cannot retain the writer's
+ * lease. A lookup (e.g. stat or failed open) need not have a d_close;
+ * never recycle an ID, or reserve ownership before authorized open. */
+static int torch_clone(__unused dev_t dev, int action)
 {
+    if (action != DEVFS_CLONE_ALLOC) return -1;
+    lck_mtx_lock(&x9_torch_lock);
+    int n = next_minor < 0xffffff ? (int)++next_minor : -1;
+    lck_mtx_unlock(&x9_torch_lock);
+    return n;
+}
+static bool torch_allowed(uid_t uid, const char *name)
+{
+    return uid == 0 || (uid == 501 && !strcmp(name, "mediaserverd"));
+}
+static int torch_open(dev_t dev, int flags, __unused int type, struct proc *p)
+{
+    if (!(flags & FWRITE)) {
+        lck_mtx_lock(&x9_torch_lock);
+        int e = dev == writer_dev ? EBUSY : 0;
+        lck_mtx_unlock(&x9_torch_lock);
+        return e;
+    }
+    char name[32] = {0}; proc_name(proc_pid(p), name, sizeof(name));
+    uid_t uid = kauth_cred_getuid(kauth_cred_get());
     int e = 0; lck_mtx_lock(&x9_torch_lock);
-    if (flags & FWRITE) {
-        char name[32]; proc_name(proc_pid(p), name, sizeof(name));
-        if (st.mode != 3) e = EPERM;
-        else if (kauth_cred_getuid(kauth_cred_get()) != 0 &&
-                 (kauth_cred_getuid(kauth_cred_get()) != 501 || strcmp(name, "mediaserverd"))) e = EPERM;
-        else if (writer) e = EBUSY;
-        else writer = true;
-        printf("X9 TORCH: writer open by %s uid=%u errno=%d\n", name,
-               kauth_cred_getuid(kauth_cred_get()), e);
+    if (st.mode != 3 || !torch_allowed(uid, name)) e = EPERM;
+    else if (dev == NODEV || !minor(dev)) e = ENXIO;
+    else if (writer_dev != NODEV) e = EBUSY;
+    else { writer_dev = dev; writer_proc = proc_uniqueid(p); }
+    lck_mtx_unlock(&x9_torch_lock);
+    printf("X9 TORCH: writer open by %s uid=%u errno=%d\n", name, uid, e);
+    return e;
+}
+static int torch_close(dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+    lck_mtx_lock(&x9_torch_lock);
+    int e = 0;
+    if (dev != NODEV && dev == writer_dev) {
+        e = dark(); /* A failed shutdown stays latched and owned by the watchdog. */
+        writer_dev = NODEV;
+        writer_proc = 0;
     }
     lck_mtx_unlock(&x9_torch_lock); return e;
 }
-static int torch_close(__unused dev_t dev, int flags, __unused int type, __unused struct proc *p)
-{
-    lck_mtx_lock(&x9_torch_lock);
-    int e = 0; if (flags & FWRITE) { e = dark(); writer = false; }
-    lck_mtx_unlock(&x9_torch_lock); return e;
-}
-static int torch_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+static int torch_write(dev_t dev, struct uio *uio, __unused int ioflag)
 {
     if (uio_resid(uio) != sizeof(uint32_t)) return EINVAL;
+    struct proc *p = current_proc();
+    char name[32] = {0}; proc_name(proc_pid(p), name, sizeof(name));
+    if (!torch_allowed(kauth_cred_getuid(kauth_cred_get()), name)) return EPERM;
     uint32_t level = 0; int e = uiomove((char *)&level, sizeof(level), uio); if (e) return e;
-    lck_mtx_lock(&x9_torch_lock); e = set_level(level); lck_mtx_unlock(&x9_torch_lock); return e;
+    lck_mtx_lock(&x9_torch_lock);
+    if (dev == NODEV || dev != writer_dev || writer_proc != proc_uniqueid(p)) e = EPERM;
+    else e = set_level(level);
+    lck_mtx_unlock(&x9_torch_lock); return e;
 }
 static int torch_read(__unused dev_t dev, struct uio *uio, __unused int ioflag)
 {
@@ -262,8 +297,11 @@ void sweet_x9_torch_init(void)
     }
     int major = cdevsw_add(-1, &torch_cdev);
     if (major < 0) return;
-    if (!devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL,
-                        mode == 3 ? 0666 : 0444, "x9-torch")) {
+    void *node = mode == 3
+        ? devfs_make_node_clone(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL,
+                                0666, torch_clone, "x9-torch")
+        : devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0444, "x9-torch");
+    if (!node) {
         (void)cdevsw_remove(major, &torch_cdev); return;
     }
     lck_mtx_lock(&x9_torch_lock); st.flags |= X9_TORCH_READY; lck_mtx_unlock(&x9_torch_lock);
