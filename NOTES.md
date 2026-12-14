@@ -859,6 +859,8 @@ PATH=/opt/homebrew/opt/llvm@22/bin:$PATH \
 
 ## 5. 其他子系统
 
+- [iOS 27 灭屏轮询](x9/sched/README.md)（a7a29862 → 8b53f228）：r87 灭屏后 14 个完整窗口 15,806 次 S3910 空读。32 次空读后 8→16 ms，亮屏事件打断；首触额外请求等待最多 8 ms。10 s、1 ms/读的主机模型旧/亮/暗 1112/1112/604，非实机功耗。r87 小核峰值 100% 原因未定；外接电源和 status=1 不证明净充入，未改充电、热控或 GPU retention。下一步对照首触、短触丢失、CPU 占用及净电流。
+- 首轮 CLI SDK 27.2 链接及旧 probe 源码断言 exit 1；改用 SDK 26.5 并修正断言。`export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk; for t in tools/test_touch_probe sched/test_sched_policy cpuoff/test_cpuoff_policy display/test_cadence; do python3 -B x9/$t.py; done` 14/14、调度 harness 172 项均过。`unset SDKROOT; python3 -IB x9/out/idle27/compile.py` 首次读取补丁编码失败，修后按 sweet-e8d6dcc9b7ed 的 .o.json 和 0004 对应段离线编译 exit 0，touch 58,664 B、gpu_dependencies 8,031,992 B。无全量链接、设备、CI 或推送。
 - **iOS 27 / SEP（r85–r87，软件服务已启动，系统报告无 SEP）**：三次串口均见 MinimalACM 启动、软件 AppleKeyStore 注册（无密码、已解锁）和 `init_data_protection: No SEP present on this device`。r87 分别为 0.194、0.201、2.196 s。服务可调用不代表硬件密钥保护或生物认证通过验收；日志缺行也不能判为有 SEP。
 - **离线复核**（基线 `906786c3`）：在独立工作树执行 `python3 -IB x9/tools/ios27_boot_report.py ../../.local/x9/logs/ios27-r{85,86,87}-usb.txt`，exit 0。三份报告各自在同一启动段有 `software_keystore` 和 `sep_absent`；MinimalACM 启动另由串口原行核对。本次仅更新记录，未构建或操作设备。
 - **GPU / SharedEvent**：主线已有 SharedEvent 接线和 rev 284 Metal2Vulkan 热路径优化。止崩、高刷、性能和降温仍需匹配样本。见 [Metal README](x9/metal/README.md)及[SharedEvent 合同](docs/graphics/shared-event-contract-20261126.md)。
