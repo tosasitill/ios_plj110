@@ -14,6 +14,13 @@ export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
 xcrun --sdk macosx clang "${flags[@]}" -O3 -framework QuartzCore ../encode27/encode27.m \
     ../../camera/camera_isp.c test_chart27.m -o "$out/test-chart"
+if [[ "${1:-}" == --first-photo ]]; then
+    # Fresh process per trial. Balance order of the two paced cases.
+    for mode in immediate overlap lazy prepared prepared lazy; do
+        "$out/test-chart" --first-photo "$mode"
+    done
+    exit 0
+fi
 if [[ "${1:-}" == --timing || "${1:-}" == --timing-uhd || "${1:-}" == --work ]]; then
     exec "$out/test-chart" "$1"
 fi

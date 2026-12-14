@@ -12,6 +12,10 @@ Call on a serial capture queue with an autorelease pool per iteration:
   its context nor its compressed sample. Retain output if needed after return.
   Submit to a muxer in callback order; check callback errors and dropped frames.
   Drain with `X9HEVC27Finish` before releasing any callback state.
+* In an explicitly selected photo mode, the [photo preview adapters](../export27/README.md)
+  call `X9HEIC27Prepare` after success. Preparation is submitted only once per
+  process. The cache holds at most one context; after eviction, the next real
+  export lazily recreates it. No dummy images or background capture.
 * For an individual still, pass the same capture sample to
   `X9HEIC27CopyData` and release the returned bytes when done. The cached CI
   context exports 8-bit sRGB HEIC, not HDR/auxiliary tracks or camera metadata.

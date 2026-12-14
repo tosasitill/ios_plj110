@@ -114,15 +114,44 @@ OSStatus X9HEVC27Finish(X9Encoder27 **ptr)
     return status;
 }
 
+static CIContext *photo_context(void)
+{
+    static NSCache<NSString *, CIContext *> *cache;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        cache = [NSCache new];
+        cache.countLimit = 1;
+    });
+    // Serialize only creation. A concurrent shutter can join a running
+    // prepare. The cache may shed an unused context under memory pressure;
+    // a caller keeps its own strong reference throughout an encode.
+    @synchronized (cache) {
+        CIContext *context = [cache objectForKey:@"still"];
+        if (!context) {
+            context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+            if (context) [cache setObject:context forKey:@"still"];
+        }
+        return context;
+    }
+}
+
+void X9HEIC27Prepare(void)
+{
+    // Optional, only for an explicitly opened photo session. No sample,
+    // capture state, file or caller-owned storage is retained by this work.
+    static dispatch_once_t submitted;
+    dispatch_once(&submitted, ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @autoreleasepool { (void)photo_context(); }
+        });
+    });
+}
+
 CFDataRef X9HEIC27CopyData(CMSampleBufferRef sample, float quality)
 {
     CVPixelBufferRef pixel = pixels(sample);
     if (!pixel || !(quality >= 0 && quality <= 1)) return NULL;
-    static CIContext *context;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
-    });
+    CIContext *context = photo_context();
     CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     if (!rgb) return NULL;
     CIImage *image = [CIImage imageWithCVPixelBuffer:pixel];

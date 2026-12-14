@@ -7,6 +7,7 @@
 #undef main
 #pragma clang diagnostic pop
 #import "export27.h"
+#import "photo_capture27.h"
 #import <ImageIO/ImageIO.h>
 
 enum { Bars=8 };
@@ -65,7 +66,12 @@ static int check_chart(CFDataRef data)
         }
         printf(" %u,%u,%u",patch[0],patch[1],patch[2]);
     }
-    printf(" max abs RGB error=%d\n",worst);
+    // Decode-side comparison only, outside every capture timing interval.
+    uint64_t hash = 14695981039346656037ULL;
+    const uint8_t *bytes = CGBitmapContextGetData(ctx);
+    for (size_t i=0; i<(size_t)W*H*4; ++i)
+        hash = (hash ^ bytes[i])*1099511628211ULL;
+    printf(" max abs RGB error=%d rgba=%016llx\n",worst,(unsigned long long)hash);
     CGContextRelease(ctx);
     CGColorSpaceRelease(space);
     CGImageRelease(image);
@@ -159,9 +165,69 @@ static void work(void)
     assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
 }
 
+// Fresh process per case. No trial photos to prime the encoder. With three
+// preview frames the request targets 100 ms after open; both cases follow
+// the same nominal 30 Hz SOFs and release each preview before the next one.
+static void first_photo(bool prepare, unsigned previews)
+{
+    X9Capture27 *s = NULL;
+    uint64_t start = now();
+    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+    uint64_t opened = now(), first = 0, firstWait = 0, firstDone = 0, hot[5];
+    for (unsigned i=0; i<previews+6; ++i) @autoreleasepool {
+        if (previews == 3 && i <= previews) {
+            uint64_t target = start + (uint64_t)i*NSEC_PER_SEC/30;
+            uint64_t t = now();
+            if (target > t) usleep((useconds_t)((target-t)/1000));
+        }
+        uint64_t sof = 100 + CMClockConvertHostTimeToSystemUnits(CMTimeMake(i,30));
+        assert(sof < UINT32_MAX-10);
+        source.head.sof_time_lo = (uint32_t)sof;
+        source.head.time = sof + 10;
+        CMSampleBufferRef sample = NULL;
+        uint64_t requested = now();
+        int rc = i < previews && prepare ? X9CopyPhotoPreview27(s,&sample)
+                                         : X9Capture27CopySample(s,&sample);
+        assert(!rc && sample);
+        if (!i) first = now();
+        if (i >= previews) {
+            CFDataRef data = X9HEIC27CopyData(sample,0.9f);
+            assert(data && CFDataGetLength(data) > 0);
+            uint64_t ready = now();
+            if (i == previews) {
+                firstWait = ready-requested;
+                firstDone = ready;
+                assert(check_chart(data) <= 5);
+            } else hot[i-previews-1] = ready-requested;
+            CFRelease(data);
+        }
+        check_color(sample);
+        assert(!CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample),
+                              CMClockMakeHostTimeFromSystemUnits(sof)));
+        CFRelease(sample);
+    }
+    assert(source.reads == previews+6 && renderCount == source.reads);
+    assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+    qsort(hot,5,sizeof(*hot),compare);
+    printf("Mac cold prepare=%u preview=%u open=%.3f first_sample=%.3f request_to_HEIC=%.3f start_to_HEIC=%.3f warm5_p50=%.3f ms\n",
+           prepare,previews,(opened-start)/1e6,(first-start)/1e6,firstWait/1e6,(firstDone-start)/1e6,hot[2]/1e6);
+}
+
 int main(int argc, const char **argv)
 {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[1],"--first-photo")) {
+            const char *mode = argv[2];
+            bool immediate = !strcmp(mode,"immediate");
+            bool overlap = !strcmp(mode,"overlap");
+            bool prepared = !strcmp(mode,"prepared");
+            assert(immediate || overlap || prepared || !strcmp(mode,"lazy"));
+            uint8_t *raw = chart();
+            first_photo(prepared || overlap,immediate ? 0 : overlap ? 1 : 3);
+            source.fixture = NULL;
+            free(raw);
+            return 0;
+        }
         bool uhd = argc == 2 && !strcmp(argv[1],"--timing-uhd");
         bool profile = argc == 2 && !strcmp(argv[1],"--work");
         assert(argc == 1 || profile || uhd || (argc == 2 && !strcmp(argv[1],"--timing")));
@@ -174,6 +240,16 @@ int main(int argc, const char **argv)
             return 0;
         }
         X9Capture27 *s = NULL;
+        assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+        DemandProbe *sink = [DemandProbe new];
+        sink.loseAt = UINT32_MAX;
+        AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
+        assert(X9EnqueuePhotoPreview27(s,renderer) == EAGAIN && !source.reads);
+        sink.untilRead = UINT32_MAX;
+        assert(!X9EnqueuePhotoPreview27(s,renderer) && sink.queued == 1);
+        // Stopping during prepare must not extend camera ownership. Immediately
+        // reopen and take a real test shot using the same evictable context.
+        assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
         assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
         CMSampleBufferRef sample = NULL;
         assert(!X9Capture27CopySample(s,&sample) && sample);

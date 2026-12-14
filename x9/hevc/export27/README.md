@@ -4,6 +4,14 @@ App-side export, not a system codec registration. Requires the app to already
 own a valid camera session and have consent to capture. No camera startup,
 automatic PhotoKit save or global hook is installed by this library.
 
+* For photo mode only, include `photo_capture27.h` and link the standalone
+  Capture27 and export libraries. Open the authorized session normally;
+  use `X9EnqueuePhotoPreview27` or `X9CopyPhotoPreview27` for its preview.
+  After a successful preview, they asynchronously prepare one shared,
+  evictable Core Image context. This does not capture a photo, retain frames,
+  change the pool limit or delay Stop. For a shot, take a **fresh** sample.
+  A shot without preview still works synchronously. A shot racing preparation
+  waits for the same context. Leave preview-only or movie clients unchanged.
 * On a serial background queue, take a borrowed 420f sample returned by
   `X9Capture27CopySample`. For a still, call `X9WriteHEIC27` with quality
   0…1 and a **new** local .heic file URL in the app's own private directory.
@@ -37,6 +45,7 @@ x9/hevc/export27/run.sh
 x9/hevc/export27/run.sh --timing
 x9/hevc/export27/run.sh --timing-uhd
 x9/hevc/export27/run.sh --work
+x9/hevc/export27/run.sh --first-photo
 DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
 ```
 
@@ -70,3 +79,12 @@ test-only demand probe. At 1080p with nominal 30 Hz timestamps (unpaced), it
 counts RAW reads, ISP renders and submissions for 30 requests with demand,
 no demand and demand withdrawn during a read. Wall and process CPU time are
 means per request, not measurements of device power, sensor or display cost.
+
+`--first-photo` starts a separate process per trial: no-preview immediate,
+one-preview unpaced overlap, then three-preview lazy/prepared/prepared/lazy.
+The latter target a first request at 100 ms from StartFormat, with 30 Hz
+synthetic SOFs, 1080p and quality 0.9. Compare both request→HEIC and
+StartFormat→HEIC to see work moved into preview. Each trial logs the first
+sample, the median of five subsequent unpaced shots, and the decoded RGBA
+checksum for same-host comparisons. No process launch, chart creation, decode,
+file or Photos save is charged to the request. These are not device timings.
