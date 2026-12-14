@@ -1,5 +1,26 @@
 # X9 原生相机桥
 
+## r92 首帧等待与只读观察（主机验证）
+
+r92 只记录了前后摄 ID 和注册成功。没有找到启动请求、STREAM-ON、RAW WAIT、
+RAW PUBLISH 或 RAW READ。旧桥返回 errno 30，另见 cameracaptured 的 imgBlk 拒绝。
+下述问题是用内存设备复现的独立缺陷，不能从这份日志认定已经触发，也不解决系统注册。
+
+- 原来首个 120 字节预读超时就放弃。Capture27 启动、物理换镜和独立读取器
+  现在只在首个 EAGAIN 后允许多等一次。每次受 cam_read 的一秒等待上限约束，
+  不含控制写入和硬件初始化。等待前后核对同一传感器、活动状态和 generation。
+  故障、代次变化或第二次超时均不再读取；不重发 SENSOR、STOP 或完整帧读取。
+  状态节点 I/O 错误保留原 errno，不再把 EACCES 当成没有镜头。
+- 默认无参和 `cameractl status` 只开独立状态节点，读取状态、镜头清单和历史
+  停止回执，不占用独占控制节点，不在权限错误时回退。frames 是累计量，
+  不能代替本代首帧。原来的额外缓存详情移至显式 `cameractl history`，
+  仍使用独占节点，可能因采集中而返回 EBUSY，不是旁路观察器。前后两种命令
+  不改变节点授权或内核 ioctl 范围。
+- macOS CLT：按下方应用内预览回归命令运行 `test_capture27_preview.m`；
+  另在相同环境执行
+  `xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined x9/camera/{test_cameractl.c,camera_isp.c} -o "$d/ctl" && "$d/ctl"`。
+  只用内存设备；CLI 测试中的 Permission denied 和 Resource busy 是预期的负例。
+
 ## RAW10 v2 首帧连续性（主机离线）
 
 内核 cam_read 的 120 字节预读不消耗帧。Fig、独立 Capture27 和 cameractl 共用
@@ -367,7 +388,7 @@ cameractl probe front
 
 上述 `probe` 命令不会写 `0x0100`，不加载 init/preview 表、不启动 ISP/DMA、不安装或注入 iOS 桥。`standby` 是下面的独立命令，不能混为只读 ID 探测。
 成功时 `probe_mask` 对应位与 `PROBED` 标志生效；**`supported_mask=0`、READY 不置位**。两枚 ID 都通过也不意味着能拍摄。
-每枚 sensor 每次启动最多成功探测一次；任何失败锁存，后续请求不会重复硬件访问。工具返回非零退出码并打印决定阶段、blockers、芯片 ID 和独立恢复错误；`status` 可读取保留的最后证据。
+每枚 sensor 每次启动最多成功探测一次；任何失败锁存，后续请求不会重复硬件访问。工具返回非零退出码并打印决定阶段、blockers、芯片 ID 和独立恢复错误；`history` 可读取保留的最后证据。
 
 当前实现刻意不接管未知的共享资源，前置条件包括：
 
@@ -536,12 +557,12 @@ probe v1 仍为 80B，把末尾四个 reserved 字用于 `hwv_vote`（入口 AP 
 ```bash
 cameractl status
 cameractl standby back
-cameractl status
+cameractl history
 # 主摄 last_errno=0、restore_errno=0 后，可以在同一 boot 单独配置前摄：
 cameractl standby front
 ```
 
-**每枚 sensor 在一个 boot 里选择 `probe` 或 `standby` 之一，不要先 probe 再 standby。** 两者共用每 sensor 一次成功/首次硬件错误锁存；任何硬件或恢复错误后不再访问硬件、不自动重试。表缺失/关键值不匹配在上电前拒绝，不消耗硬件事务；GET_CONFIG/status 保留缓存，重复请求不覆盖此前成功或失败证据。
+**每枚 sensor 在一个 boot 里选择 `probe` 或 `standby` 之一，不要先 probe 再 standby。** 两者共用每 sensor 一次成功/首次硬件错误锁存；任何硬件或恢复错误后不再访问硬件、不自动重试。表缺失/关键值不匹配在上电前拒绝，不消耗硬件事务；GET_CONFIG/history 保留缓存，重复请求不覆盖此前成功或失败证据。
 
 新 GET_CONFIG/CONFIG_STANDBY（`0x9a/0x9b`）为独立 **720B** v1 ABI，请求只能有 version1/sensor1或2，其余全零；旧 ioctl 和结构尺寸不变。执行顺序：
 
@@ -620,7 +641,7 @@ cameractl pipeline front
 cameractl receiver back
 # 下一次用户手动 clean boot 可选择：
 cameractl receiver front
-cameractl status                 # 只读缓存，不重新触碰硬件
+cameractl history                # 只读缓存，不重新触碰硬件
 ```
 
 `PROBE_RECEIVER` ioctl `0x99` / cache-only `GET_RECEIVER` `0x98` 是独立 **1192B v1** ABI，旧接口不变。输入仅 version1/sensor1或2，其余全零。
@@ -866,13 +887,13 @@ FBC 的信用限制与全链停写仍须完成：厂商 `mtk_cam_sv_check_fbc_cn
 
 ```bash
 cameractl resources
-cameractl status       # 读取缓存的资源快照，不再访问 MMIO
+cameractl history      # 读取缓存的资源快照，不再访问 MMIO
 ```
 
 这不是 `pipeline back|front` 的零 MMIO 计划：资源请求实际调用电源服务、申请 CSI 电源并恢复。
 两枚传感器共用这一生命周期；不重复按前后相机申请同一份资源，不改 sensor-probe 的电源顺序。
 请求 ABI 为独立 224B `X9_CAMERA_PROBE_RESOURCES`（version=1，其余全零）；`GET_RESOURCES` 只返回缓存。
-旧 status/probe/pipeline ABI 不变，工具读取旧内核的缓存 ioctl 遇到 `ENOTTY` 时仍可显示旧状态。
+旧 status/probe/pipeline ABI 不变，history 读取旧内核的缓存 ioctl 遇到 `ENOTTY` 时仍可显示旧状态。
 
 具体顺序和成功边界：
 
@@ -907,7 +928,7 @@ MT6993 上游启用 SEC/HYP，显示与相机共享实例，因此两种状态�
 
 ```bash
 cameractl clocks back  # 主摄 SENINF3；另一次干净启动可选 clocks front（SENINF0）
-cameractl status       # GET_MM_CLOCKS 只读缓存，没有 MMIO/SMC
+cameractl history      # GET_MM_CLOCKS 只读缓存，没有 MMIO/SMC
 ```
 
 独立 576B `PROBE_MM_CLOCKS(0x97)` 请求只含 version1/sensor1或2；`GET_MM_CLOCKS(0x96)` 返回最后结果。旧 ABI/命令不改。

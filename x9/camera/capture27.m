@@ -9,7 +9,7 @@
 #include <math.h>
 #include <unistd.h>
 #include "capture27.h"
-#include "camera_frame.h"
+#include "camera_first.h"
 #include "camera_stop.h"
 #include "camera_isp.h"
 #include "../torch/confirmed_level.h"
@@ -78,8 +78,8 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
     s->sensor = sensor;
     s->width = width; s->height = height;
     s->zoom = x9_zoom27_base(sensor);
-    s->mask = x9_camera_backend_mask();
-    if (!(s->mask & (1u << sensor))) { dispose(s); return ENODEV; }
+    int e = x9_camera_query_mask(&s->mask);
+    if (e || !(s->mask & (1u << sensor))) { dispose(s); return e ? e : ENODEV; }
     NSDictionary *attrs = @{
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
         (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height),
@@ -92,9 +92,9 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
     }
     isp_init(&s->isp);
     s->fd = open(X9_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
-    if (s->fd < 0) { int e = errno; dispose(s); return e; }
+    if (s->fd < 0) { e = errno; dispose(s); return e; }
     struct x9_camera_status st = {0};
-    int e = ioctl(s->fd, X9_CAMERA_GET_STATUS, &st) ? errno : 0;
+    e = ioctl(s->fd, X9_CAMERA_GET_STATUS, &st) ? errno : 0;
     if (!e && (st.version != 1 || st.mode != 2 || !(st.flags & X9_CAMERA_READY) ||
                !(st.supported_mask & (1u << sensor)) || st.cold_retained ||
                (st.flags & (X9_CAMERA_FAULT | X9_CAMERA_STREAMING | X9_CAMERA_RETAINED)))) e = ENODEV;
@@ -106,10 +106,8 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
         close(s->fd); dispose(s); return e;
     }
     struct hakios_camera_frame first;
-    n = read(s->fd, &first, sizeof(first));
-    if (n < 0) e = errno;
-    else if (n != sizeof(first) || !x9_camera_valid_frame(&first, sensor)) e = EPROTO;
-    else {
+    e = x9_camera_first_header(s->fd, sensor, &first);
+    if (!e) {
         s->bytes = sizeof(first) + (size_t)first.stride * first.height;
         s->packet = malloc(s->bytes);
         if (!s->packet) e = ENOMEM;
@@ -172,7 +170,9 @@ int X9Capture27SetZoom(X9Capture27 *s, float factor)
     int e = x9_zoom27_session(s->mask, s->sensor, s->remaining, factor, &plan);
     if (e) return e;
     if (plan.sensor != s->sensor) {
-        if (x9_camera_backend_mask() != s->mask) return invalidate(s, ENODEV);
+        uint32_t mask;
+        e = x9_camera_query_mask(&mask);
+        if (e || mask != s->mask) return invalidate(s, e ? e : ENODEV);
         uint32_t remaining;
         if (x9_camera_switch_remaining(&remaining) || remaining != s->remaining)
             return invalidate(s, EIO);
@@ -183,10 +183,9 @@ int X9Capture27SetZoom(X9Capture27 *s, float factor)
         ssize_t n = write(s->fd, &cmd, sizeof(cmd));
         if (n != sizeof(cmd)) return invalidate(s, n < 0 ? errno : EIO);
         struct hakios_camera_frame first;
-        n = read(s->fd, &first, sizeof(first));
-        if (n < 0) return invalidate(s, errno);
-        if (n != sizeof(first) || !x9_camera_valid_frame(&first, plan.sensor) ||
-            sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
+        e = x9_camera_first_header(s->fd, plan.sensor, &first);
+        if (e) return invalidate(s, e);
+        if (sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
             hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return invalidate(s, EPROTO);
         if (x9_camera_switch_remaining(&s->remaining) || s->remaining != remaining - 1)
             return invalidate(s, EIO);

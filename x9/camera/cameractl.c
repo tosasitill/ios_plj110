@@ -10,7 +10,7 @@
 #include "hakios.camera.h"
 #include "../kernel/src/bsd/dev/x9_camera.h"
 #include "camera_stop.h"
-#include "camera_frame.h"
+#include "camera_first.h"
 #include "camera_isp.h"
 _Static_assert(sizeof(struct x9_camera_mm_status)==576,"camera MM ABI");
 _Static_assert(sizeof(struct x9_camera_receiver)==1192,"camera receiver ABI");
@@ -100,9 +100,8 @@ static void print_receiver(const struct x9_camera_receiver *r)
 static int read_frames(int fd, uint32_t sensor, bool preview)
 {
     struct hakios_camera_frame peek;
-    ssize_t got = read(fd, &peek, sizeof(peek));
-    if (got < 0) return errno;
-    if (got != sizeof(peek) || !x9_camera_valid_frame(&peek, sensor)) return EPROTO;
+    int error = x9_camera_first_header(fd, sensor, &peek);
+    if (error) return error;
 
     enum { W = 1280, H = 720 };
     size_t size = sizeof(peek) + (size_t)peek.stride * peek.height;
@@ -110,7 +109,6 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
     uint8_t *output = preview ? malloc(W * H * 3 / 2) : NULL;
     struct isp isp;
     uint64_t sequence = 0, sof = 0, done = 0;
-    int error = 0;
     if (!input || (preview && !output)) {
         error = ENOMEM;
         goto out;
@@ -127,7 +125,7 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
     }
     for (unsigned i = 0; i < (preview ? 8u : 1u); ++i) {
         uint64_t before_read = mach_absolute_time();
-        got = read(fd, input, size);
+        ssize_t got = read(fd, input, size);
         uint64_t after_read = mach_absolute_time();
         if (got < 0) { error = errno; break; }
         if ((size_t)got != size) { error = EMSGSIZE; break; }
@@ -176,6 +174,8 @@ out:
 
 int main(int argc,char **argv)
 {
+    bool status=argc==1 || (argc==2 && !strcmp(argv[1],"status"));
+    bool history=argc==2 && !strcmp(argv[1],"history");
     bool preview=argc==3 && !strcmp(argv[1],"preview");
     bool probe=argc==3 && !strcmp(argv[1],"probe");
     bool pipeline=argc==3 && !strcmp(argv[1],"pipeline");
@@ -186,11 +186,15 @@ int main(int argc,char **argv)
     const char *which=(preview||probe||pipeline||clocks||receiver||standby)?argv[2]:argc==2?argv[1]:"status";
     unsigned sensor=!strcmp(which,"back")?1:!strcmp(which,"front")?2:!strcmp(which,"tele")?X9_CAMERA_TELEPHOTO:!strcmp(which,"ultrawide")?X9_CAMERA_ULTRAWIDE:0;
     if(argc>3 || (argc==3 && !preview && !probe && !pipeline && !clocks && !receiver && !standby) || ((preview||probe||pipeline||clocks||receiver||standby) && !sensor) ||
-       (argc>=2 && !sensor && !resources && strcmp(which,"status"))) {
-        fprintf(stderr,"usage: cameractl status|resources|{back,front,tele,ultrawide}|{preview,probe,standby,pipeline,clocks,receiver} {back,front,tele,ultrawide}\n");return 2;
+       (!status && !sensor && !resources && !history)) {
+        fprintf(stderr,"usage: cameractl status|history|resources|{back,front,tele,ultrawide}|{preview,probe,standby,pipeline,clocks,receiver} {back,front,tele,ultrawide}\n");return 2;
     }
-    int fd=open(X9_CAMERA_DEVICE,((sensor && !pipeline)||resources?O_RDWR:O_RDONLY)|O_CLOEXEC);
-    if(fd<0){perror(X9_CAMERA_DEVICE);return 1;}
+    // The RAW minor is exclusive even for O_RDONLY; its close can retire
+    // a generation. Never fall back to it for an observer. Cached diagnostics
+    // outside the status minor's allowlist require explicit "history".
+    const char *path=status?X9_CAMERA_STATUS_DEVICE:X9_CAMERA_DEVICE;
+    int fd=open(path,((sensor && !pipeline)||resources?O_RDWR:O_RDONLY)|O_CLOEXEC);
+    if(fd<0){perror(path);return 1;}
     bool physical=sensor && !probe && !pipeline && !clocks && !receiver && !standby;
     struct x9_camera_status s={0};
     if(ioctl(fd,X9_CAMERA_GET_STATUS,&s)){perror("status");return finish(fd,1,physical);}
@@ -198,6 +202,8 @@ int main(int argc,char **argv)
            s.version,s.mode,s.flags,s.supported_mask,s.sensor,s.last_errno,
            (unsigned long long)s.frames,(unsigned long long)s.rejected,s.chip_id[0],s.chip_id[1],s.probe_mask,s.probe_flags,
            s.cold_retained,s.cold_restore_step);
+    if(status)printf("generation=%llu streaming=%u (frames cumulative; not preview evidence)\n",
+        (unsigned long long)s.generation,!!(s.flags&X9_CAMERA_STREAMING));
     if(!sensor) {
         struct x9_camera_lenses lenses={0};
         if(ioctl(fd,X9_CAMERA_GET_LENSES,&lenses)) {
@@ -213,6 +219,7 @@ int main(int argc,char **argv)
             printf("historical stop receipt unavailable (not retirement proof)\n");
         } else print_stop(&receipt,"historical-only, no MMIO/no reissue");
     }
+    if(status)return finish(fd,0,false);
     if(standby || !sensor) {
         struct x9_camera_config r={.version=1,.sensor=standby?sensor:0};
         if(ioctl(fd,standby?X9_CAMERA_CONFIG_STANDBY:X9_CAMERA_GET_CONFIG,&r)) {

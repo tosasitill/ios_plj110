@@ -5,6 +5,7 @@
 #ifndef X9_CAMERA_STATUS_H
 #define X9_CAMERA_STATUS_H
 #include <stdbool.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
@@ -25,31 +26,42 @@ static inline void x9_camera_kernel_say(const char *text)
 }
 #define x9_dprintf2(...) do { char x9_line_[256]; int x9_n_ = snprintf(x9_line_, sizeof(x9_line_), __VA_ARGS__); \
     if (x9_n_ > 0) { (void)write(2, x9_line_, strnlen(x9_line_, sizeof(x9_line_))); x9_camera_kernel_say(x9_line_); } } while (0)
-static uint32_t x9_camera_backend_mask(void)
+/* Preserve status-node I/O errors for capture hosts: no permission is not
+ * the same as no admitted camera. Legacy mask-only callers still get zero. */
+static inline int x9_camera_query_mask(uint32_t *out)
 {
+    *out = 0;
     int fd = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return 0;
+    if (fd < 0) return errno;
     struct x9_camera_status status = {0};
     struct x9_camera_lenses lenses = {0};
     int query = ioctl(fd, X9_CAMERA_GET_STATUS, &status);
     if(!query)query=ioctl(fd,X9_CAMERA_GET_LENSES,&lenses);
-    int closed = close(fd);
+    int error = query ? errno : 0;
+    if (close(fd) && !error) error = errno;
+    if (error) return error;
     uint32_t mask=status.supported_mask;
-    if(query || closed || status.version!=1 || status.mode!=2 ||
+    if(status.version!=1 || status.mode!=2 ||
        !(status.flags&X9_CAMERA_READY) || (status.flags&(X9_CAMERA_FAULT|X9_CAMERA_RETAINED)) ||
        status.cold_retained || lenses.version!=1 || lenses.count!=X9_CAMERA_SENSOR_COUNT ||
        lenses.reserved || lenses.supported_mask!=mask ||
        ((mask&X9_CAMERA_DUAL_MASK)!=X9_CAMERA_DUAL_MASK || (mask&~X9_CAMERA_ALL_MASK)) ||
-       status.chip_id[0]!=0x9186 || status.chip_id[1]!=0x0615)return 0;
+       status.chip_id[0]!=0x9186 || status.chip_id[1]!=0x0615)return ENODEV;
     const uint32_t expected[X9_CAMERA_SENSOR_COUNT]={0x9186,0x0615,0x38e5,0x8202};
     for(unsigned i=0;i<X9_CAMERA_SENSOR_COUNT;i++) {
-        if(lenses.lens[i].sensor!=i+1 || lenses.lens[i].reserved)return 0;
+        if(lenses.lens[i].sensor!=i+1 || lenses.lens[i].reserved)return ENODEV;
         if((mask&(1u<<(i+1))) &&
            (lenses.lens[i].chip_id!=expected[i] ||
-            lenses.lens[i].flags!=(X9_CAMERA_PROBED|X9_CAMERA_READY)))return 0;
-        if(!(mask&(1u<<(i+1))) && (lenses.lens[i].flags&X9_CAMERA_READY))return 0;
+            lenses.lens[i].flags!=(X9_CAMERA_PROBED|X9_CAMERA_READY)))return ENODEV;
+        if(!(mask&(1u<<(i+1))) && (lenses.lens[i].flags&X9_CAMERA_READY))return ENODEV;
     }
-    return mask;
+    *out = mask;
+    return 0;
+}
+static inline uint32_t x9_camera_backend_mask(void)
+{
+    uint32_t mask;
+    return x9_camera_query_mask(&mask) ? 0 : mask;
 }
 static inline bool x9_camera_backend_ready(void)
 { return x9_camera_backend_mask()!=0; }

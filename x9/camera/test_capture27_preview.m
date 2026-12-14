@@ -23,7 +23,10 @@ static struct {
 static struct {
     bool statusOpen, streamOpen;
     uint32_t sensor, retired, reads, stops, closes, tick;
-    int readError;
+    uint32_t starts, peeks, peekTimeouts;
+    uint64_t generation;
+    bool advanceOnTimeout, advanceOnPeek, faultOnTimeout, dualOnly;
+    int readError, statusError;
     struct hakios_camera_frame head;
 } source;
 
@@ -36,6 +39,7 @@ static int test_open(const char *path, int flags)
     }
     if (!strcmp(path, X9_CAMERA_STATUS_DEVICE)) {
         assert(!source.statusOpen && flags == (O_RDONLY | O_CLOEXEC));
+        if (source.statusError) { errno = source.statusError; return -1; }
         source.statusOpen = true;
         return Status;
     }
@@ -77,19 +81,22 @@ static int test_ioctl(int fd, unsigned long request, void *data)
         return 0;
     }
     assert(fd == Status ? source.statusOpen : fd == Stream && source.streamOpen);
+    uint32_t mask = source.dualOnly ? X9_CAMERA_DUAL_MASK : X9_CAMERA_ALL_MASK;
     uint32_t live = X9_CAMERA_READY | X9_CAMERA_PROBED;
     uint32_t state = live | (source.sensor ? X9_CAMERA_STREAMING : 0);
+    if (source.faultOnTimeout && source.peeks) state |= X9_CAMERA_FAULT;
     switch (request) {
     case X9_CAMERA_GET_STATUS:
         *(struct x9_camera_status *)data = (struct x9_camera_status){
             .version=1, .mode=2, .flags=state, .sensor=source.sensor,
-            .supported_mask=X9_CAMERA_ALL_MASK, .generation=1, .chip_id={0x9186,0x0615}};
+            .supported_mask=mask, .generation=source.generation, .chip_id={0x9186,0x0615}};
         break;
     case X9_CAMERA_GET_LENSES:
         assert(fd == Status);
         *(struct x9_camera_lenses *)data = (struct x9_camera_lenses){
-            1,4,X9_CAMERA_ALL_MASK,0,{{1,0x9186,live,0},{2,0x0615,live,0},
-                                     {3,0x38e5,live,0},{4,0x8202,live,0}}};
+            1,4,mask,0,{{1,0x9186,live,0},{2,0x0615,live,0},
+                        {3,source.dualOnly?0:0x38e5,source.dualOnly?0:live,0},
+                        {4,source.dualOnly?0:0x8202,source.dualOnly?0:live,0}}};
         break;
     case X9_CAMERA_GET_SWITCH_CAPACITY:
         assert(fd == Status && source.retired <= 7);
@@ -99,10 +106,10 @@ static int test_ioctl(int fd, unsigned long request, void *data)
     case X9_CAMERA_STOP: {
         struct x9_camera_stop *r = data;
         assert(fd == Stream && source.sensor && r->sensor == source.sensor);
-        assert(r->version == 1 && r->generation_before == 1);
-        r->generation_after = 2;
+        assert(r->version == 1 && r->generation_before == source.generation);
+        r->generation_after = ++source.generation;
         r->state_before = state;
-        r->state_after = live;
+        r->state_after = state & ~X9_CAMERA_STREAMING;
         r->owned_before = X9_CAM_STOP_POWER | X9_CAM_STOP_CAPTURE | X9_CAM_STOP_STREAM;
         r->flags = X9_CAM_STOP_RETIRED;
         source.stops++;
@@ -126,6 +133,8 @@ static ssize_t test_write(int fd, const void *bytes, size_t n)
     assert(fd == Stream && source.streamOpen && n == sizeof(*cmd));
     assert(cmd->command == HAKIOS_CAMERA_SENSOR && cmd->b == ~0u && x9_camera_sensor_valid(cmd->a));
     if (source.sensor) source.retired++;
+    source.starts++;
+    source.generation++;
     source.sensor = cmd->a;
     source.head = test_frame_header(&modes[source.sensor-1]);
     source.head.sof_time_lo += source.tick;
@@ -137,9 +146,21 @@ static ssize_t test_read(int fd, void *bytes, size_t n)
 {
     assert(fd == Stream && source.streamOpen && source.sensor);
     struct hakios_camera_frame *f = &source.head;
+    if (n == sizeof(*f)) {
+        source.peeks++;
+        if (source.peekTimeouts) {
+            source.peekTimeouts--;
+            if (source.advanceOnTimeout) source.generation++;
+            errno = EAGAIN;
+            return -1;
+        }
+    }
     if (source.readError) { errno = source.readError; return -1; }
     memcpy(bytes, f, sizeof(*f));
-    if (n == sizeof(*f)) return n; // Non-consuming peek.
+    if (n == sizeof(*f)) {
+        if (source.advanceOnPeek) source.generation++;
+        return n; // Non-consuming peek.
+    }
     size_t half = (size_t)f->height * f->stride / 2;
     assert(n == sizeof(*f) + 2*half);
     uint8_t *raw = (uint8_t *)bytes + sizeof(*f);
@@ -244,6 +265,69 @@ static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t heigh
     return sample;
 }
 
+static void check_first_frame(void)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    source.statusError = EACCES;
+    assert(X9Capture27Start(X9_CAMERA_BACK, &s) == EACCES && !s);
+    assert(!source.starts && !source.streamOpen && !source.peeks && !source.stops);
+    source.statusError = 0;
+    source.peekTimeouts = 1;
+    assert(!X9Capture27Start(X9_CAMERA_BACK, &s) && s);
+    assert(source.starts == 1 && source.peeks == 2 && !source.stops && !source.reads);
+    assert(!X9Capture27Publish(s, observe, &o));
+    CFRelease(copy_checked(s,1280,720));
+    source.peekTimeouts = 1;
+    assert(!X9Capture27SetZoom(s,3.f));
+    assert(source.starts == 2 && source.peeks == 4 && !source.stops);
+    assert(o.updates == 2 && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
+    CFRelease(copy_checked(s,1280,720));
+    check_stop(&s,&o);
+
+    // The default r92 configuration admits just the main and front IDs.
+    memset(&source, 0, sizeof(source));
+    o = (struct observer){0};
+    source.dualOnly = true;
+    source.peekTimeouts = 1;
+    assert(!X9Capture27Start(X9_CAMERA_FRONT, &s) && s);
+    assert(!X9Capture27Publish(s, observe, &o) && o.last.sensorMask == (1u << X9_CAMERA_FRONT));
+    assert(source.starts == 1 && source.peeks == 2 && !source.reads);
+    CFRelease(copy_checked(s,1280,720));
+    check_stop(&s,&o);
+
+    // Limit waiting; no repeated sensor command or automatic reopen.
+    memset(&source, 0, sizeof(source));
+    source.peekTimeouts = 3;
+    assert(X9Capture27Start(X9_CAMERA_FRONT, &s) == EAGAIN && !s);
+    assert(source.starts == 1 && source.peeks == 2 && source.stops == 1 && source.closes == 1);
+
+    // A lost generation and hardware faults must never trigger another read.
+    memset(&source, 0, sizeof(source));
+    source.peekTimeouts = 1;
+    source.advanceOnTimeout = true;
+    assert(X9Capture27Start(X9_CAMERA_BACK, &s) == ESTALE && !s);
+    assert(source.peeks == 1 && source.stops == 1 && source.closes == 1);
+
+    memset(&source, 0, sizeof(source));
+    source.peekTimeouts = 1;
+    source.advanceOnPeek = true;
+    assert(X9Capture27Start(X9_CAMERA_BACK, &s) == ESTALE && !s);
+    assert(source.peeks == 2 && source.stops == 1 && source.closes == 1);
+
+    memset(&source, 0, sizeof(source));
+    source.peekTimeouts = 1;
+    source.faultOnTimeout = true;
+    assert(X9Capture27Start(X9_CAMERA_BACK, &s) == EIO && !s);
+    assert(source.peeks == 1 && source.stops == 1 && source.closes == 1);
+
+    memset(&source, 0, sizeof(source));
+    source.readError = ENXIO;
+    assert(X9Capture27Start(X9_CAMERA_BACK, &s) == ENXIO && !s);
+    assert(source.peeks == 1 && source.stops == 1 && source.closes == 1);
+}
+
 static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
 {
     memset(&source, 0, sizeof(source));
@@ -292,6 +376,7 @@ int main(void)
         dispatch_group_async(group,q,^{
             @autoreleasepool {
                 check_torch();
+                check_first_frame();
                 check_failure(ESTALE);
                 check_failure(ENXIO);
                 check_format(X9_CAMERA_FRONT,1920,1080);

@@ -1,0 +1,40 @@
+/* SPDX-License-Identifier: MIT
+ * Wait for a first, non-consuming RAW10 header. cam_read limits each wait to
+ * one second; a deadline by itself does not retire a live stream. Never retry
+ * a control write, STOP, full read or a failed/ambiguous generation.
+ */
+#pragma once
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include "camera_frame.h"
+
+static inline int x9_camera_live_generation(int fd, uint32_t sensor, uint64_t *generation)
+{
+    struct x9_camera_status st = {0};
+    if (ioctl(fd, X9_CAMERA_GET_STATUS, &st)) return errno;
+    if (st.version != 1 || st.mode != 2 || st.reserved[0] || st.reserved[1] ||
+        !st.generation || !x9_camera_sensor_valid(sensor)) return EPROTO;
+    if (st.sensor != sensor || (*generation && st.generation != *generation)) return ESTALE;
+    if (st.cold_retained || (st.flags & (X9_CAMERA_FAULT|X9_CAMERA_RETAINED))) return EIO;
+    const uint32_t required = X9_CAMERA_READY|X9_CAMERA_STREAMING;
+    if ((st.flags & required) != required || !(st.supported_mask & (1u << sensor))) return ENXIO;
+    *generation = st.generation;
+    return 0;
+}
+
+static inline int x9_camera_first_header(int fd, uint32_t sensor, struct hakios_camera_frame *first)
+{
+    uint64_t generation = 0;
+    int e = x9_camera_live_generation(fd, sensor, &generation);
+    if (e) return e;
+    ssize_t n = read(fd, first, sizeof(*first));
+    if (n < 0 && errno == EAGAIN) {
+        e = x9_camera_live_generation(fd, sensor, &generation);
+        if (e) return e;
+        n = read(fd, first, sizeof(*first));
+    }
+    if (n < 0) return errno;
+    if (n != sizeof(*first) || !x9_camera_valid_frame(first, sensor)) return EPROTO;
+    return x9_camera_live_generation(fd, sensor, &generation);
+}
