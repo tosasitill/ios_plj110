@@ -42,6 +42,27 @@ public:
         unsigned gpio;
         bool voocphyEnabled, ufcsEnabled;
     };
+    // Live parent resources. GPIO38 is EINT-E local 29, not GIC IRQ 38.
+    // The caller owns the shared SPI and every mask, ACK and rearm operation.
+    struct EINTRoute {
+        unsigned spi, spiType, instance, base, local, gpio, gpioType;
+        bool oneShot;
+        bool matches() const {
+            return spi == 414 && spiType == 4 && instance == 0 && base == 0x12080000 &&
+                local == 29 && gpio == 38 && gpioType == 2 && oneShot;
+        }
+    };
+    struct Edge {
+        uint32_t stat, maskedAfter, sensitivity, polarity, software;
+        bool voocphyEnabled, ufcsEnabled;
+        uint64_t observed, expires;
+    };
+    class Notice {
+        friend class X9SC8547DOwner;
+        const X9SC8547DOwner *source = nullptr;
+        IRQ irq = {};
+        bool coherent = false;
+    };
     struct Provider {
         void *context;
         // Lock or version the complete snapshot. finish must recheck the same
@@ -69,13 +90,28 @@ public:
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p, X9MT6993I2C1 &bus)
         : port_(port), provider_(p), bus_(&bus), session_(port, callbacks()) {}
 
+    X9SC8547DOwner(X9ChargePortLease &port, const Provider &p, X9MT6993I2C1 &bus,
+                    const EINTRoute &route)
+        : port_(port), provider_(p), bus_(&bus), routedParent_(true),
+          routeOK_(route.matches()), session_(port, callbacks()) {}
+
+    // Keep the parent line masked until begin returns. Stop must synchronize
+    // all hard captures and invalidate queued work before attesting workDrained.
     bool begin(Mode mode, uint64_t epoch, uint64_t now, uint64_t deadline, uint64_t wait) {
         if (session_.phase() == Phase::Idle) {
             lastIRQ_ = 0;
             lastIRQTime_ = now;
         }
         now_ = now;
-        return session_.begin(mode, epoch, now, deadline, wait);
+        if (!session_.begin(mode, epoch, now, deadline, wait)) return false;
+        if (routedParent_) {
+            __atomic_store_n(&captured_, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&queued_, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&armedEpoch_, epoch, __ATOMIC_RELAXED);
+            __atomic_store_n(&armedMode_, static_cast<unsigned>(mode), __ATOMIC_RELAXED);
+            __atomic_store_n(&armed_, key().ticket, __ATOMIC_RELEASE);
+        }
+        return true;
     }
     Phase phase() const { return session_.phase(); }
     Reason reason() const { return session_.reason(); }
@@ -84,11 +120,69 @@ public:
     void cancel(const Key &k, uint64_t now, Reason why = Reason::Cancelled) {
         session_.cancel(k, now, why);
     }
-    void service(uint64_t now) { now_ = now; session_.service(now); }
+    void service(uint64_t now) {
+        // A timer cannot silently step past a dropped work item.
+        if (routedParent_ && __atomic_load_n(&queued_, __ATOMIC_ACQUIRE) &&
+            (phase() == Phase::Waiting || phase() == Phase::Running)) {
+            cancel(key(), now, Reason::Fault);
+            return;
+        }
+        now_ = now;
+        session_.service(now);
+    }
+
+    // Hard half: only immutable context and lock-free atomics. A true return
+    // queues one opaque value for the serialized worker, not a hardware ACK.
+    // STAT is pre-ack, MASK is the parent's one-shot post-mask snapshot.
+    bool capture(const void *sender, Key k, const Edge &e, Notice &out) {
+        static_assert(__atomic_always_lock_free(8, nullptr), "native IRQ atomics required");
+        constexpr uint32_t bit = 1u << 29;
+        out = {};
+        if (!routedParent_ || !sender || sender != provider_.context || !(e.stat & bit) ||
+            !k.ticket || __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket ||
+            __atomic_load_n(&armedEpoch_, __ATOMIC_RELAXED) != k.epoch ||
+            __atomic_load_n(&armedMode_, __ATOMIC_RELAXED) != static_cast<unsigned>(k.mode))
+            return false;
+        uint64_t empty = 0;
+        if (!__atomic_compare_exchange_n(&queued_, &empty, k.ticket, false,
+                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return false;
+        if (__atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket) {
+            __atomic_compare_exchange_n(&queued_, &k.ticket, 0, false,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+            return false;
+        }
+        out.irq = {k, __atomic_add_fetch(&captured_, 1, __ATOMIC_RELAXED),
+                   e.observed, e.expires, 38, e.voocphyEnabled, e.ufcsEnabled};
+        out.coherent = (e.maskedAfter & bit) &&
+            !((e.sensitivity | e.polarity | e.software) & bit);
+        out.source = this;
+        return true;
+    }
+
+    // Only a successful, still-owned service permits the native parent to
+    // consider rearming this leaf. Never consume a different session's slot.
+    bool service(const Notice &n, uint64_t now) {
+        const Key k = n.irq.key;
+        if (n.source != this || !matches(key(), k) || !k.ticket ||
+            __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket ||
+            __atomic_load_n(&queued_, __ATOMIC_ACQUIRE) != k.ticket ||
+            __atomic_load_n(&captured_, __ATOMIC_RELAXED) != n.irq.sequence) return false;
+        if (!n.coherent) cancel(k, now, Reason::Fault);
+        const bool ok = n.coherent && dispatch(provider_.context, now, n.irq) &&
+            (phase() == Phase::Waiting || phase() == Phase::Running) &&
+            port_.owns(k.mode, k.epoch, k.ticket) && !port_.usbPriority();
+        __atomic_store_n(&queued_, 0, __ATOMIC_RELEASE);
+        return ok;
+    }
 
     // A stale ticket must not dispatch into, or tear down, its successor.
     // Let the session check USB, ownership and deadlines before any dispatch.
     bool interrupt(const void *sender, uint64_t now, const IRQ &irq) {
+        return !routedParent_ && dispatch(sender, now, irq);
+    }
+
+private:
+    bool dispatch(const void *sender, uint64_t now, const IRQ &irq) {
         if (!sender || sender != provider_.context || !matches(key(), irq.key) ||
             (phase() != Phase::Waiting && phase() != Phase::Running)) return false;
         if (pending_ || !irq.sequence || irq.sequence != lastIRQ_ + 1 ||
@@ -100,7 +194,8 @@ public:
         const IRQ event = irq;
         pending_ = &event;
         handled_ = false;
-        service(now);
+        now_ = now;
+        session_.service(now);
         pending_ = nullptr;
         return handled_;
     }
@@ -110,6 +205,7 @@ private:
     using Stage = Session::Stage;
     using Sample = Session::Sample;
     Session::Owner callbacks() {
+        if (routedParent_ && !routeOK_) return {};
         if (bus_ ? (provider_.readByte || !bus_->ready()) : !provider_.readByte) return {};
         if (!provider_.context || !provider_.capture ||
             !provider_.finish || !provider_.requestCPA || !provider_.stopAndRestore ||
@@ -134,7 +230,9 @@ private:
             Dispatch::Queued : Dispatch::Uncertain;
     }
     static Dispatch stop(void *ctx, const Key &k) {
-        const Provider &p = static_cast<X9SC8547DOwner *>(ctx)->provider_;
+        auto &a = *static_cast<X9SC8547DOwner *>(ctx);
+        __atomic_store_n(&a.armed_, 0, __ATOMIC_RELEASE);
+        const Provider &p = a.provider_;
         return p.stopAndRestore(p.context, k, protocol(k)) ?
             Dispatch::Queued : Dispatch::Uncertain;
     }
@@ -229,6 +327,9 @@ private:
     X9ChargePortLease &port_;
     const Provider provider_;
     X9MT6993I2C1 *const bus_ = nullptr;
+    const bool routedParent_ = false, routeOK_ = false;
+    uint64_t armed_ = 0, armedEpoch_ = 0, queued_ = 0, captured_ = 0;
+    unsigned armedMode_ = 0;
     Session session_;
     const IRQ *pending_ = nullptr;
     uint64_t lastIRQ_ = 0, lastIRQTime_ = 0, now_ = 0;

@@ -303,9 +303,11 @@ static void irqFailures() {
 }
 
 #include "test_mt6993_i2c1.inc"
+#include "test_sc8547d_eint.inc"
 
 int main() {
     mt6993I2C1();
+    sc8547dEINT();
     preflight();
     irqFailures();
     ufcsHandshake();
