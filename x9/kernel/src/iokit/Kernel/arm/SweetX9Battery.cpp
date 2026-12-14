@@ -38,7 +38,11 @@ public:
         OSSafeReleaseNULL(s);
     }
     void invalidate(void) {
+        // Invalid is not a measured unplug. Withdraw all live power claims;
+        // the validity flag distinguishes this from a coherent disconnect.
         flag("X9BatterySampleValid", false);
+        setExternalConnected(false); setExternalChargeCapable(false);
+        flag("AppleRawExternalConnected", false);
         setIsCharging(false); flag("FullyCharged", false);
         setTimeRemaining(-1); updateStatus();
     }

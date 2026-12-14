@@ -129,3 +129,22 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   实际亮屏延迟和耗电均待设备对照。该策略不控制深度睡眠、GPU retention 或充电。
 - `python3 -B x9/sched/test_sched_policy.py` 中的合成 10 s 无触点序列，每轮假定
   1 ms 读耗时，旧版和亮屏均 1112 次，灭屏 604 次。仅为代码路径对照，非实测唤醒。
+
+## 6. 充电状态与协议证据（只读）
+
+- r93 的两次采样同为 `SOC=62% external=1 status=1`，电池净电流却从
+  +484 mA 变为 −390 mA。OPPO MT6993 的 `mt6379-charger.c` 中，
+  `mt6379_get_charger_status` 把充电使能且处于 SLEEP 至 BKGND 的状态归为
+  charging。这是充电器状态，不等于电池有净增益，也不能推出 USB 输入功率。
+- `X9Gauge.inc` 延用原有读数与周期，额外在状态变化和恢复时记录
+  `pmic_stage`、`enabled`、`capable`、电池侧 `net=in/out/zero` 及
+  `contract=unobserved`。读失败、两次检测插拔状态不一致、未知阶段或样本被拒
+  时撤销外接和充电标志。先看 `X9BatterySampleValid`：无效不代表已拔线，
+  也不能继续使用上次电流。失败分支在主机复现，不是 r93 负电流的已证实原因。
+- 板级设备树有 MT6379 TCPC 和独立 VOOC/UFCS PHY，但本采样路径没有它们的协议事件。
+  不能把检测到供电或支持 APDO 当成 PPS 已生效；需同一次连接中的能力、
+  对应 PPS 请求与 Accept、PS_RDY 等控制器证据（[USB-IF PD 测试规范，p.39](https://www.usb.org/sites/default/files/USB%20PD3%20CTS%20r1.4%20V5_OR.pdf#page=39)）。
+  厂商协议也需要受支持接口的会话反馈。这里不发协商报文，不改变既有供电、
+  电流限制或保护策略，不宣称已接通快充。
+- `python3 -IB x9/sched/test_charge_state.py` 用主机内存桩运行实际
+  `gaugePoll → X9BatteryReport → SweetX9Battery`；不链接硬件访问代码。

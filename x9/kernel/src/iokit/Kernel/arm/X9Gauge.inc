@@ -93,6 +93,15 @@ static bool gaugePrepare(void) {
     gaugeType=id;return true;
 }
 static void gaugePoll(void) {
+    // Single timer worker; report transitions without increasing the poll rate.
+    static bool invalid, lastExternal, lastEnabled;
+    static unsigned lastStage;
+    static int lastFlow;
+    auto reject = [](const char *reason) {
+        X9BatteryInvalidate();
+        if (!invalid) IOLog("X9 BATTERY: sample invalid reason=%s\n", reason);
+        invalid = true;
+    };
     uint16_t soc,voltage,current,temp,rm,fcc,cycles;
     bool compact=gaugeType==0x0421;
     unsigned ir=(gaugeType==0x4231)?0x0c:(compact?0x10:0x14);
@@ -100,26 +109,37 @@ static void gaugePoll(void) {
        !gaugeWord(compact?4:8,&voltage)||!gaugeWord(ir,&current)||
        !gaugeWord(compact?2:6,&temp)||!gaugeWord(compact?0x0c:0x10,&rm)||
        !gaugeWord(compact?0x2c:0x12,&fcc)||!gaugeWord(compact?0x1e:0x2a,&cycles)) {
-        X9BatteryInvalidate();return;
+        reject("gauge"); return;
     }
     uint8_t detect,enable,state,detect2;
-    if(X9PMIFAcquire())return;
+    if(X9PMIFAcquire()) {reject("pmif-lock"); return;}
     bool ok=chargerByte(0x78,&detect)&&chargerByte(0x114,&enable)&&
         chargerByte(0x121,&state)&&chargerByte(0x78,&detect2);
     X9PMIFRelease();
-    if(!ok||((detect^detect2)&4)) {X9BatteryInvalidate();return;}
+    if(!ok) {reject("pmif-read"); return;}
+    if((detect^detect2)&4) {reject("attach-transition"); return;}
     unsigned st=state&15;
-    if(st>8&&st!=15){X9BatteryInvalidate();return;}
+    if(st>8&&st!=15) {reject("pmic-state"); return;}
+    bool enabled=(enable&16)!=0;
     bool ext=(detect&4)&&st!=15;
     X9BatterySample b={};b.size=sizeof(b);b.version=1;
     b.percent=soc;b.voltage_mv=voltage;b.current_ma=(int16_t)current;
     b.temperature_centi=(int)temp*10-27315;b.present=1;
-    b.external=ext;b.charge_capable=ext&&(enable&16)&&st<=7;
-    b.status=!ext?2:st==7?4:st<=6&&(enable&16)?1:3;
+    b.external=ext;b.charge_capable=ext&&enabled&&st<=7;
+    b.status=!ext?2:st==7?4:st<=6&&enabled?1:3;
     b.remaining_mah=rm;b.full_mah=fcc;b.cycles=cycles;
-    if(X9BatteryReport(&b,sizeof(b))) {X9BatteryInvalidate();return;}
-    if((sampleCount++%6)==0) IOLog("X9 BATTERY: SOC=%d%% %dmV %dmA temp=%d external=%d status=%d\n",
-        b.percent,b.voltage_mv,b.current_ma,b.temperature_centi,b.external,b.status);
+    if(X9BatteryReport(&b,sizeof(b))) {reject("report"); return;}
+    // MT6379 IC_STAT/CHG_EN describe the charger, not net battery current,
+    // a USB PD contract, or vendor fast-charge negotiation.
+    int flow=(b.current_ma>0)-(b.current_ma<0);
+    if((sampleCount++%6)==0 || invalid || ext!=lastExternal ||
+        enabled!=lastEnabled || st!=lastStage || flow!=lastFlow) {
+        IOLog("X9 BATTERY: SOC=%d%% %dmV %dmA temp=%d external=%d status=%d "
+              "pmic_stage=%u enabled=%d capable=%d net=%s contract=unobserved\n",
+              b.percent,b.voltage_mv,b.current_ma,b.temperature_centi,b.external,b.status,
+              st,enabled,b.charge_capable,flow>0?"in":flow<0?"out":"zero");
+    }
+    invalid=false; lastExternal=ext; lastEnabled=enabled; lastStage=st; lastFlow=flow;
 }
 class X9GaugeWorker : public OSObject {
     OSDeclareDefaultStructors(X9GaugeWorker);
