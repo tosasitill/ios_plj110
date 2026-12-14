@@ -28,18 +28,16 @@ static inline void x9_camera_kernel_say(const char *text)
     if (x9_n_ > 0) { (void)write(2, x9_line_, strnlen(x9_line_, sizeof(x9_line_))); x9_camera_kernel_say(x9_line_); } } while (0)
 /* Preserve status-node I/O errors for capture hosts: no permission is not
  * the same as no admitted camera. Legacy mask-only callers still get zero. */
-static inline int x9_camera_query_mask(uint32_t *out)
+// _fd helpers borrow a read-only status minor, never the control fd.
+// Each call still fetches current kernel state. No snapshot spans a switch.
+static inline int x9_camera_query_mask_fd(int fd, uint32_t *out)
 {
     *out = 0;
-    int fd = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno;
     struct x9_camera_status status = {0};
     struct x9_camera_lenses lenses = {0};
     int query = ioctl(fd, X9_CAMERA_GET_STATUS, &status);
     if(!query)query=ioctl(fd,X9_CAMERA_GET_LENSES,&lenses);
-    int error = query ? errno : 0;
-    if (close(fd) && !error) error = errno;
-    if (error) return error;
+    if (query) return errno;
     uint32_t mask=status.supported_mask;
     if(status.version!=1 || status.mode!=2 ||
        !(status.flags&X9_CAMERA_READY) || (status.flags&(X9_CAMERA_FAULT|X9_CAMERA_RETAINED)) ||
@@ -58,6 +56,15 @@ static inline int x9_camera_query_mask(uint32_t *out)
     *out = mask;
     return 0;
 }
+static inline int x9_camera_query_mask(uint32_t *out)
+{
+    *out = 0;
+    int fd = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno;
+    int error = x9_camera_query_mask_fd(fd, out);
+    if (close(fd) && !error) { *out = 0; error = errno; }
+    return error;
+}
 static inline uint32_t x9_camera_backend_mask(void)
 {
     uint32_t mask;
@@ -68,17 +75,24 @@ static inline bool x9_camera_backend_ready(void)
 
 /* Independent status vnode only. Conservatively refuse a new physical lens
  * BEFORE stopping the recording's live stream when pinned histories are full. */
+static inline int x9_camera_switch_remaining_fd(int fd, uint32_t *remaining)
+{
+    struct x9_camera_switch_capacity r = {0};
+    int query = ioctl(fd, X9_CAMERA_GET_SWITCH_CAPACITY, &r);
+    if (query || r.version != 1 || r.flags != X9_CAMERA_SWITCH_SERIAL || r.limit != 8 ||
+        r.retired > r.limit || r.remaining != (r.retired + 1 < r.limit ? r.limit - r.retired - 1 : 0) ||
+        r.reserved[0] || r.reserved[1] || r.reserved[2]) return -1;
+    *remaining = r.remaining;
+    return 0;
+}
 static inline int x9_camera_switch_remaining(uint32_t *remaining)
 {
     int fd = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -1;
-    struct x9_camera_switch_capacity r = {0};
-    int query = ioctl(fd, X9_CAMERA_GET_SWITCH_CAPACITY, &r);
-    int closed = close(fd);
-    if (query || closed || r.version != 1 || r.flags != X9_CAMERA_SWITCH_SERIAL || r.limit != 8 ||
-        r.retired > r.limit || r.remaining != (r.retired + 1 < r.limit ? r.limit - r.retired - 1 : 0) ||
-        r.reserved[0] || r.reserved[1] || r.reserved[2]) return -1;
-    *remaining = r.remaining;
+    uint32_t current;
+    int error = x9_camera_switch_remaining_fd(fd, &current);
+    if (close(fd) || error) return -1;
+    *remaining = current;
     return 0;
 }
 #endif

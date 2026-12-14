@@ -75,20 +75,16 @@ int X9Capture27Start(uint32_t sensor, X9Capture27 **session)
     return X9Capture27StartFormat(sensor, Width, Height, 0, session);
 }
 
-int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
-                           uint32_t fps, X9Capture27 **session)
+static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int observer,
+                         X9Capture27 **session)
 {
-    if (!session || *session || !x9_camera_sensor_valid(sensor)) return EINVAL;
-    if ((fps && fps != 30) ||
-        !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
-          (width == X9UHDWidth && height == X9UHDHeight && sensor != X9_CAMERA_FRONT)))
-        return ENOTSUP;
     X9Capture27 *s = calloc(1, sizeof(*s));
     if (!s) return ENOMEM;
     s->sensor = sensor;
     s->width = width; s->height = height;
     s->zoom = x9_zoom27_base(sensor);
-    int e = x9_camera_query_mask(&s->mask);
+    int e = observer < 0 ? x9_camera_query_mask(&s->mask)
+                         : x9_camera_query_mask_fd(observer, &s->mask);
     if (e || !(s->mask & (1u << sensor))) { dispose(s); return e ? e : ENODEV; }
     NSDictionary *attrs = @{
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
@@ -124,10 +120,34 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
         s->peek = first;
         s->seq = 0;
     }
-    if (!e && sensor != X9_CAMERA_FRONT && x9_camera_switch_remaining(&s->remaining)) e = EIO;
+    if (!e && sensor != X9_CAMERA_FRONT && x9_camera_switch_remaining_fd(observer, &s->remaining)) e = EIO;
     if (e) { int stop = X9Capture27Stop(&s); return stop ? stop : e; }
     *session = s;
     return 0;
+}
+
+int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
+                           uint32_t fps, X9Capture27 **session)
+{
+    if (!session || *session || !x9_camera_sensor_valid(sensor)) return EINVAL;
+    if ((fps && fps != 30) ||
+        !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
+          (width == X9UHDWidth && height == X9UHDHeight && sensor != X9_CAMERA_FRONT)))
+        return ENOTSUP;
+    // Rear capture uses the same read-only descriptor for admission and
+    // the post-peek switch budget. Front has no second query.
+    int observer = -1;
+    if (sensor != X9_CAMERA_FRONT) {
+        observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
+        if (observer < 0) return errno;
+    }
+    int error = start_checked(sensor, width, height, observer, session);
+    if (observer >= 0 && close(observer) && !error) {
+        int failure = errno;
+        int stop = X9Capture27Stop(session);
+        return stop ? stop : failure;
+    }
+    return error;
 }
 
 int X9Capture27CapabilitiesForSession(X9Capture27 *s, X9Capture27Capabilities *out)
@@ -171,6 +191,34 @@ static int invalidate(X9Capture27 *s, int error)
     return error;
 }
 
+static int switch_checked(X9Capture27 *s, uint32_t target, int observer)
+{
+    uint32_t mask;
+    int e = x9_camera_query_mask_fd(observer, &mask);
+    if (e || mask != s->mask) return e ? e : ENODEV;
+    uint32_t remaining;
+    if (x9_camera_switch_remaining_fd(observer, &remaining) || remaining != s->remaining)
+        return EIO;
+    // SENSOR performs serialized stop/start on the same exclusive fd.
+    // Explicit STOP would retire the fd permanently. A change can fail
+    // after retirement; never publish stale frames or retry on ambiguity.
+    struct hakios_camera_command cmd = {.command=HAKIOS_CAMERA_SENSOR,.a=target,.b=~0u};
+    ssize_t n = write(s->fd, &cmd, sizeof(cmd));
+    if (n != sizeof(cmd)) return n < 0 ? errno : EIO;
+    struct hakios_camera_frame first;
+    e = x9_camera_first_header(s->fd, target, &first);
+    if (e) return e;
+    if (sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
+        hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return EPROTO;
+    if (x9_camera_switch_remaining_fd(observer, &s->remaining) || s->remaining != remaining - 1)
+        return EIO;
+    s->peek = first;
+    s->seq = 0;
+    s->sensor = target;
+    reset_isp(s);
+    return 0;
+}
+
 int X9Capture27SetZoom(X9Capture27 *s, float factor)
 {
     if (!s) return EINVAL;
@@ -180,29 +228,11 @@ int X9Capture27SetZoom(X9Capture27 *s, float factor)
     int e = x9_zoom27_session(s->mask, s->sensor, s->remaining, factor, &plan);
     if (e) return e;
     if (plan.sensor != s->sensor) {
-        uint32_t mask;
-        e = x9_camera_query_mask(&mask);
-        if (e || mask != s->mask) return invalidate(s, e ? e : ENODEV);
-        uint32_t remaining;
-        if (x9_camera_switch_remaining(&remaining) || remaining != s->remaining)
-            return invalidate(s, EIO);
-        // SENSOR performs serialized stop/start on the same exclusive fd.
-        // Explicit STOP would retire the fd permanently. A change can fail
-        // after retirement; never publish stale frames or retry on ambiguity.
-        struct hakios_camera_command cmd = {.command=HAKIOS_CAMERA_SENSOR,.a=plan.sensor,.b=~0u};
-        ssize_t n = write(s->fd, &cmd, sizeof(cmd));
-        if (n != sizeof(cmd)) return invalidate(s, n < 0 ? errno : EIO);
-        struct hakios_camera_frame first;
-        e = x9_camera_first_header(s->fd, plan.sensor, &first);
+        int observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
+        if (observer < 0) return invalidate(s, errno);
+        e = switch_checked(s, plan.sensor, observer);
+        if (close(observer) && !e) e = errno;
         if (e) return invalidate(s, e);
-        if (sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
-            hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return invalidate(s, EPROTO);
-        if (x9_camera_switch_remaining(&s->remaining) || s->remaining != remaining - 1)
-            return invalidate(s, EIO);
-        s->peek = first;
-        s->seq = 0;
-        s->sensor = plan.sensor;
-        reset_isp(s);
     }
     s->zoom = factor;
     s->isp.zoom = plan.crop;

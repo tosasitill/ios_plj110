@@ -25,6 +25,8 @@ static struct {
     bool statusOpen, streamOpen;
     uint32_t sensor, retired, reads, stops, closes, tick;
     uint32_t starts, peeks, peekTimeouts;
+    unsigned statusOpens, statusCloses, capacityChecks, failCapacity;
+    int statusCloseError;
     uint64_t generation;
     bool advanceOnTimeout, advanceOnPeek, faultOnTimeout, dualOnly;
     int readError, statusError;
@@ -48,6 +50,7 @@ static int test_open(const char *path, int flags)
     if (!strcmp(path, X9_CAMERA_STATUS_DEVICE)) {
         assert(!source.statusOpen && flags == (O_RDONLY | O_CLOEXEC));
         if (source.statusError) { errno = source.statusError; return -1; }
+        ++source.statusOpens;
         source.statusOpen = true;
         return Status;
     }
@@ -68,6 +71,8 @@ static int test_close(int fd)
     } else if (fd == Status) {
         assert(source.statusOpen);
         source.statusOpen = false;
+        ++source.statusCloses;
+        if (source.statusCloseError) { errno = source.statusCloseError; return -1; }
     } else {
         assert(fd == Stream && source.streamOpen);
         source.streamOpen = false;
@@ -112,6 +117,7 @@ static int test_ioctl(int fd, unsigned long request, void *data)
         break;
     case X9_CAMERA_GET_SWITCH_CAPACITY:
         assert(fd == Status && source.retired <= 7);
+        if (++source.capacityChecks == source.failCapacity) { errno = EIO; return -1; }
         *(struct x9_camera_switch_capacity *)data = (struct x9_camera_switch_capacity){
             1,X9_CAMERA_SWITCH_SERIAL,8,source.retired,7-source.retired,{0}};
         break;
@@ -359,6 +365,50 @@ static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t heigh
     return sample;
 }
 
+static void check_observer_use(void)
+{
+    memset(&source,0,sizeof(source));
+    X9Capture27 *s = NULL;
+    assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+    unsigned openCount = source.statusOpens;
+    assert(!source.statusOpen && source.statusCloses == openCount && source.capacityChecks == 1);
+    assert(!X9Capture27SetZoom(s,3.f));
+    unsigned switchCount = source.statusOpens - openCount;
+    assert(!source.statusOpen && source.statusCloses == source.statusOpens && source.capacityChecks == 3);
+    assert(!X9Capture27SetZoom(s,3.1f));
+    assert(source.statusOpens == openCount + switchCount && source.starts == 2);
+    assert(!X9Capture27Stop(&s) && source.stops == 1 && source.closes == 1);
+    assert(openCount == 1 && switchCount == 1);
+    printf("read-only status opens: rear start=%u physical switch=%u, capacity checks=%u\n",
+           openCount,switchCount,source.capacityChecks);
+}
+
+static void check_observer_failure(void)
+{
+    X9Capture27 *s = NULL;
+    for (unsigned i=0; i<2; i++) {
+        memset(&source,0,sizeof(source));
+        if (i) source.statusCloseError = EINTR;
+        else source.failCapacity = 1;
+        assert(X9Capture27Start(X9_CAMERA_BACK,&s) == (i ? EINTR : EIO) && !s);
+        assert(source.statusOpens == 1 && source.statusCloses == 1 && !source.statusOpen);
+        assert(source.starts == 1 && source.stops == 1 && source.closes == 1 && !source.streamOpen);
+    }
+    for (unsigned i=0; i<3; ++i) {
+        memset(&source,0,sizeof(source));
+        struct observer o = {0};
+        assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+        assert(!X9Capture27Publish(s,observe,&o));
+        // Before SENSOR, after SENSOR, or closing the borrowed status handle.
+        if (i == 2) source.statusCloseError = EINTR;
+        else source.failCapacity = 2+i;
+        assert(X9Capture27SetZoom(s,3.f) == (i == 2 ? EINTR : EIO));
+        assert(source.starts == (i ? 2u : 1u) && s->failed && o.withdrawals == 1);
+        assert(source.statusOpens == 2 && source.statusCloses == 2 && !source.statusOpen);
+        check_stop(&s,&o);
+    }
+}
+
 static void check_first_frame(void)
 {
     memset(&source, 0, sizeof(source));
@@ -538,6 +588,8 @@ int main(void)
         dispatch_group_async(group,q,^{
             @autoreleasepool {
                 check_torch();
+                check_observer_use();
+                check_observer_failure();
                 check_first_frame();
                 check_demand();
                 check_failure(ESTALE);

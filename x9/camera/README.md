@@ -45,6 +45,9 @@ X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按
 在仓库根执行 `python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$out"`，独立生成 arm64e 的 libX9Capture27.dylib，使用 Xcode 15 的 iOS 17 最低部署版本。此模式不改旧桥和传感器表。服务端调用约定见 capture27.h。
 
 - 宿主负责权限、生命周期、相机使用指示和串行调度。会话指针初始为 NULL。Start 在独占打开后检查传感器可用性，按实帧头分配一次 RAW 缓冲。Stop 校验一次退役回执并关闭，不重发。切换独立会话前必须确认旧会话成功停止。会话内由 SetZoom 在同一独占 fd 上发 SENSOR，内核串行退役并启动目标镜头。不要在此路径先发 STOP。
+- 后摄启动和每次物理切镜各自只开一次只读状态节点。每个步骤仍重新读取当前状态：
+  启动先查镜头，首帧预读后查切换预算；切镜前后各查一次预算。检查完立即关闭，不跨事务缓存。
+  关闭出错不重试；启动已成功则退役当前流，切镜时则撤回能力并由宿主 Stop。前摄和纯数字变焦不变。
 - CopySample 从真实 RAW10 读取并检查帧号、SOF 和 DONE，输出附带 SOF 时间戳的 CMSampleBuffer，调用方负责 CFRelease。仅实时预览时可用 Enqueue 将样本送到 AVSampleBufferVideoRenderer。渲染器无容量或池中三个缓冲均被持有时报 EAGAIN，应等待下次可用通知。其他错误应结束当前会话。不要在主线程执行阻塞读取。
 - 420f 只规定全范围。每次复用图像都在缓存格式说明前设置可传播的 BT.601 矩阵、BT.709 原色与 sRGB 传递曲线，与 nv12_pair 和 gamma 表一致。主机回归核对像素缓冲与样本格式，另见 [HEIC 色卡和 MOV 回读](../hevc/export27/README.md)。不代表传感器白平衡、色彩矩阵或镜头已实测标定。
 - StartFormat 接受 720p、1080p 和后置 UHD。前两种分四条带，3840×2160 用八条带全 Bayer 插值并只处理裁切所需列。按偶数行写入 IOSurface 全范围 NV12 平面，复用格式描述。任一条带失败丢弃整帧。test_capture27.c 对照串行结果，含方向翻转与独立行距。
