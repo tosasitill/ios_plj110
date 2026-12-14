@@ -11,6 +11,15 @@ ARM = HERE.parent / "kernel" / "src" / "iokit" / "Kernel" / "arm"
 
 
 class TestChargeState(unittest.TestCase):
+    def test_unbound_pd_contract_evidence(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            exe = Path(tmp) / "pd"
+            subprocess.run(["clang++", "-std=c++17", "-Wall", "-Wextra", "-Werror",
+                            "-O1", "-fsanitize=address,undefined", "-I", str(ARM),
+                            str(HERE / "test_pd_contract_evidence.cpp"), "-o", str(exe)],
+                           check=True)
+            subprocess.run([str(exe)], check=True)
+
     def test_poll_and_publish(self):
         bridge = (ARM / "SweetX9Battery.cpp").read_text()
         gauge = (ARM / "X9Gauge.inc").read_text()

@@ -179,3 +179,22 @@ MT6993 和与 r93 相符的 0x4231 电量计上下文中，由原有 worker 在�
 - `python3 -IB x9/sched/test_charge_state.py` 运行 17 组主机用例，包括实际
   PMIF 单字节命令生成、地址白名单、身份拒绝、读超时、撕裂读、拔插和故障。
   测试以纯内存寄存器代替真实 MMIO，未触碰设备。
+
+### PD 协议事件消费接口（独立主机验证，未绑定）
+
+`X9PDContractEvidence.h` 仅接收未来合格的单端口控制器所有者归一化后的
+SPR 受电事件；没有注册入口、报文发送、设定电压电流或给充电器授权的能力。
+它不在运行时 overlay 中实例化。现有 10 秒端口观察器不能充当所有者。
+
+- 同一所有者在同一单调递增会话内按序提交 Source Capabilities、已发送的
+  Request、对应 Accept、PS_RDY。随后仍需最新的受电角色、明确合同、已选
+  PDO 位置、协议类型和电压/电流回读逐项匹配。事件顺序号与事务号是所有者
+  归一化的标识，不拿 PD 头中的循环 MessageID 做跨方向关联。
+- 原厂 `pd_dpm_reaction.c:dpm_get_pd_connect_state` 的 APDO 就绪值只看源端能力。
+  `pd_policy_engine_snk.c` 记录接受的 RDO 位置，`pd_process_evt_snk.c` 在
+  Transition Sink 中处理 PS_RDY，`tcpm.c:tcpm_inquire_pd_contract` 要求
+  explicit contract。仅有原厂任一单项回调均不足以证明选中了 PPS。
+- 错序、失去所有者、拔出、拒绝、复位、故障、过期或回读矛盾撤销证据。
+  事件截止时间须由合格所有者提供；这里不猜测协议计时常数。结果仅是
+  对日志/事件的保守判读，不改变实际合同。上面的主机测试还用合成事件
+  验证了 APDO 已提供但只选固定 PDO、旧会话重放和新会话恢复等分支。
