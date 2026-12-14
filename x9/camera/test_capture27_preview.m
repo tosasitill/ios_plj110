@@ -10,11 +10,16 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "test_frame_header.h"
+#include "../kernel/src/bsd/dev/x9_torch.h"
 #if !TARGET_OS_OSX || defined(NDEBUG)
 #error This test requires a macOS host and enabled assertions.
 #endif
 
-enum { Status = 51, Stream = 52 };
+enum { Status = 51, Stream = 52, Torch = 53 };
+static struct {
+    bool open, badOn, badOff;
+    uint32_t request, closes, writes;
+} lamp;
 static struct {
     bool statusOpen, streamOpen;
     uint32_t sensor, retired, reads, stops, closes, tick;
@@ -24,6 +29,11 @@ static struct {
 
 static int test_open(const char *path, int flags)
 {
+    if (!strcmp(path, X9_TORCH_DEVICE)) {
+        assert(!lamp.open && flags == (O_WRONLY | O_CLOEXEC));
+        lamp.open = true;
+        return Torch;
+    }
     if (!strcmp(path, X9_CAMERA_STATUS_DEVICE)) {
         assert(!source.statusOpen && flags == (O_RDONLY | O_CLOEXEC));
         source.statusOpen = true;
@@ -36,7 +46,11 @@ static int test_open(const char *path, int flags)
 
 static int test_close(int fd)
 {
-    if (fd == Status) {
+    if (fd == Torch) {
+        assert(lamp.open && lamp.request == 0);
+        lamp.open = false;
+        lamp.closes++;
+    } else if (fd == Status) {
         assert(source.statusOpen);
         source.statusOpen = false;
     } else {
@@ -49,6 +63,19 @@ static int test_close(int fd)
 
 static int test_ioctl(int fd, unsigned long request, void *data)
 {
+    if (fd == Torch) {
+        assert(lamp.open && request == X9_TORCH_GET_STATUS);
+        struct x9_torch_status st = {.version=1,.mode=3,.channel=1,.flags=X9_TORCH_READY,
+                                     .max_current_ua=100000};
+        if (lamp.request) {
+            assert(lamp.request == 537 || lamp.request == 1);
+            st.enable = lamp.badOn ? 0x14 : 0x12;
+            st.current_ua = lamp.request == 537 ? 50000 : 25000;
+            st.level = st.current_ua / 100;
+        } else if (lamp.badOff) st.flags |= X9_TORCH_OFF_FAILED;
+        *(struct x9_torch_status *)data = st;
+        return 0;
+    }
     assert(fd == Status ? source.statusOpen : fd == Stream && source.streamOpen);
     uint32_t live = X9_CAMERA_READY | X9_CAMERA_PROBED;
     uint32_t state = live | (source.sensor ? X9_CAMERA_STREAMING : 0);
@@ -89,6 +116,12 @@ static int test_ioctl(int fd, unsigned long request, void *data)
 
 static ssize_t test_write(int fd, const void *bytes, size_t n)
 {
+    if (fd == Torch) {
+        assert(lamp.open && n == sizeof(lamp.request));
+        memcpy(&lamp.request,bytes,n);
+        lamp.writes++;
+        return n;
+    }
     const struct hakios_camera_command *cmd = bytes;
     assert(fd == Stream && source.streamOpen && n == sizeof(*cmd));
     assert(cmd->command == HAKIOS_CAMERA_SENSOR && cmd->b == ~0u && x9_camera_sensor_valid(cmd->a));
@@ -150,6 +183,23 @@ static void check_stop(X9Capture27 **session, struct observer *o)
     assert(!X9Capture27Stop(session));
     assert(!source.statusOpen && !source.streamOpen && source.stops == 1 && source.closes == 1);
     assert(o->withdrawals == 1);
+}
+
+static void check_torch(void)
+{
+    X9Torch27 *t = NULL;
+    assert(X9Torch27Set(&t,NAN) == EINVAL && X9Torch27Set(&t,1.1f) == EINVAL);
+    assert(!X9Torch27Set(&t,0) && !t && !lamp.writes);
+    assert(!X9Torch27Set(&t,0.537f) && lamp.request == 537);
+    assert(!X9Torch27Set(&t,0.001f) && lamp.request == 1);
+    assert(!X9Torch27Stop(&t) && !t && lamp.closes == 1 && lamp.writes == 3);
+    lamp.badOn = true;
+    assert(X9Torch27Set(&t,0.537f) == EIO && !t && lamp.closes == 2 && lamp.writes == 5);
+    lamp.badOn = false;
+    assert(!X9Torch27Set(&t,0.537f));
+    lamp.badOff = true;
+    assert(X9Torch27Stop(&t) == EIO && !t && !lamp.open && lamp.closes == 3);
+    assert(!X9Torch27Stop(&t) && lamp.writes == 7);
 }
 
 static void check_failure(int error)
@@ -241,6 +291,7 @@ int main(void)
         dispatch_group_t group = dispatch_group_create();
         dispatch_group_async(group,q,^{
             @autoreleasepool {
+                check_torch();
                 check_failure(ESTALE);
                 check_failure(ENXIO);
                 check_format(X9_CAMERA_FRONT,1920,1080);
@@ -258,6 +309,6 @@ int main(void)
         }
         assert(renderer.status == AVQueuedSampleBufferRenderingStatusRendering);
         [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
-        puts("Mac synthetic RAW10 -> Capture27 -> 420f -> AVFoundation readyForDisplay; pool, switch, withdrawal, stop OK");
+        puts("Mac synthetic RAW10 -> Capture27 -> 420f -> AVFoundation readyForDisplay; pool, switch, withdrawal, stop and simulated torch OK");
     }
 }

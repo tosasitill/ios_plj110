@@ -12,6 +12,7 @@
 #include "camera_frame.h"
 #include "camera_stop.h"
 #include "camera_isp.h"
+#include "../torch/confirmed_level.h"
 
 #include "render27.h"
 #include "zoom27.h"
@@ -34,6 +35,7 @@ struct X9Capture27 {
     CFDictionaryRef limits;
     CMVideoFormatDescriptionRef format;
 };
+struct X9Torch27 { int fd; };
 
 static void dispose(X9Capture27 *s)
 {
@@ -258,6 +260,44 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
         error == ESTALE || error == ENXIO)
         return invalidate(s, error);
     return error;
+}
+
+static int torch_write_checked(int fd, uint32_t level)
+{
+    ssize_t n = write(fd, &level, sizeof(level));
+    if (n != sizeof(level)) return n < 0 ? errno : EIO;
+    struct x9_torch_status st = {0};
+    if (ioctl(fd, X9_TORCH_GET_STATUS, &st)) return errno;
+    return x9_torch_confirmed(&st, level) ? 0 : EIO;
+}
+
+int X9Torch27Stop(X9Torch27 **session)
+{
+    if (!session) return EINVAL;
+    X9Torch27 *s = *session;
+    if (!s) return 0;
+    *session = NULL;
+    int e = torch_write_checked(s->fd, 0);
+    if (close(s->fd) && !e) e = errno;
+    free(s);
+    return e;
+}
+
+int X9Torch27Set(X9Torch27 **session, float level)
+{
+    if (!session || !isfinite(level) || level < 0 || level > 1) return EINVAL;
+    uint32_t value = (uint32_t)lroundf(level * 1000);
+    if (!value) return X9Torch27Stop(session);
+    if (!*session) {
+        X9Torch27 *s = calloc(1, sizeof(*s));
+        if (!s) return ENOMEM;
+        s->fd = open(X9_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
+        if (s->fd < 0) { int e = errno; free(s); return e; }
+        *session = s;
+    }
+    int e = torch_write_checked((*session)->fd, value);
+    if (e) { int stop = X9Torch27Stop(session); return stop ? stop : e; }
+    return 0;
 }
 
 int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)

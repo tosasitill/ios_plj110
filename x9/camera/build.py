@@ -139,7 +139,7 @@ def main():
     mode.add_argument('--hs-tables', action='store_true',
                       help='Validate rear high-speed register tables in the output directory only')
     mode.add_argument('--capture27', action='store_true',
-                      help='Build the arm64e CoreMedia camera provider without legacy installers')
+                      help='Build the arm64e CoreMedia and torch provider without legacy installers')
     mode.add_argument('--preview-only', action='store_true',
                     help='Build only the standalone arm64e reader, preserving generated bridge and sensor inputs')
     a = ap.parse_args()
