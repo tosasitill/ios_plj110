@@ -48,6 +48,8 @@ static int x9_update_file(proc_t p,user_addr_t scratch,user_addr_t end,const str
  int32_t rv=0;
  int e,len;
  size_t n,destlen;
+ static const char exclave[]="/private/preboot/Cryptexes/ExclaveOS/";
+ bool preserve=!strncmp(f->path,exclave,sizeof(exclave)-1);
  if(!x9_render_external_check(f))return 0;
  len=snprintf(tmp,sizeof(tmp),"%s.x9-update-tmp",f->path);
  if(len<0||(size_t)len>=(size_t)sizeof(tmp))return E2BIG;
@@ -60,6 +62,9 @@ static int x9_update_file(proc_t p,user_addr_t scratch,user_addr_t end,const str
  e=vnode_lookup(f->path,VNODE_LOOKUP_NOFOLLOW,&v,vfs_context_kernel());
  if(!e) {
   vnode_put(v);
+  /* Exact matches already returned above. Preserve any pre-existing
+   * ExclaveOS files or symlinks instead of replacing vendor data. */
+  if(preserve)return EEXIST;
   int he=x9_update_file_hash(p,scratch,n,end,f);
   if(he==0)return 0;
   if(he!=EINVAL)return he;
@@ -86,7 +91,7 @@ static int x9_update_file(proc_t p,user_addr_t scratch,user_addr_t end,const str
  if(e)return e;
  /* A stale target whose bytes differed was decided above: unlink it here so
   * the hard link below can publish the fresh copy. PID1 ordering unchanged. */
- if(vnode_lookup(f->path,VNODE_LOOKUP_NOFOLLOW,&v,vfs_context_kernel())==0) {
+ if(!preserve&&vnode_lookup(f->path,VNODE_LOOKUP_NOFOLLOW,&v,vfs_context_kernel())==0) {
   vnode_put(v);
   destlen=strlen(f->path)+1;if(scratch>end||n+destlen>end-scratch)return E2BIG;
   e=copyout(f->path,scratch+n,destlen);if(e)return e;
@@ -110,7 +115,9 @@ static int x9_update_install(proc_t p,user_addr_t scratch,user_addr_t end) {
   e=x9_update_directory(p,scratch,end,x9_update_dirs[i]);if(e)return e;
  }
  for(unsigned i=0;i<sizeof(x9_external_files)/sizeof(x9_external_files[0]);i++) {
-  e=x9_update_file(p,scratch,end,&x9_external_files[i]);if(e){printf("X9 UPDATE: install error file=%u errno=%d\n",i,e);return e;}
+  const struct X9ExternalFile *file=&x9_external_files[i];
+  e=x9_update_file(p,scratch,end,file);
+  if(e){printf("X9 UPDATE: install error file=%u errno=%d\n",i,e);return e;}
  }
  printf("X9 UPDATE: payload installed and verified from reserved mailbox\n");return 0;
 }

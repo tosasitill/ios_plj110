@@ -33,6 +33,13 @@ static int sweet_x9_render_external_ready(void) {
   int error=x9_render_external_check(&x9_external_files[i]);
   if(error){printf("X9 RENDER EXTERNAL: missing/mismatched path=%s errno=%d; discovery disabled\n",x9_external_files[i].path,error);return error;}
  }
+ for(unsigned i=0;i<sizeof(x9_external_files)/sizeof(x9_external_files[0]);i++) {
+  const char *path=x9_external_files[i].path;
+  if(strstr(path,"/SILManagerAssets.framework/cam_mic.plist")) {
+   printf("X9 SIL: camera and microphone manifest verified after union\n");
+   break;
+  }
+ }
  /* Require one versioned General Metal bundle in the signed file allowlist.
   * Never independently hard-code a revision in accelerator discovery. */
  const char prefix[]="/System/Library/Extensions/";

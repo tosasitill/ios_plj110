@@ -24,7 +24,7 @@ and the installed revision must keep matching) and appends every file under
 --extra-root at its absolute path (e.g. the AppSync runtime and
 /Applications/X9Installer.app). Mode 0755 for Mach-O files, 0644 otherwise.
 The kernel creates every listed ancestor directory (mkdir is one level) and
-never replaces an existing file that differs.
+preserves conflicting ExclaveOS assets. Versioned plugins can be updated.
 """
 import argparse
 import hashlib
@@ -138,7 +138,9 @@ def package_extra(base, extra, out):
         shutil.copyfile(src, pkg / f['source'])
         files.append({k: f[k] for k in ('path', 'source', 'bytes', 'sha256', 'mode')})
     known = {f['path'] for f in files}
-    for p in sorted(extra.rglob('*')):
+    # The SIL manifest refers to the binary and constraints. Publish it last.
+    sil = extra / 'private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework/cam_mic.plist'
+    for p in sorted(extra.rglob('*'), key=lambda path: (path == sil, path)):
         if p.is_symlink():
             sys.exit(f'symlink not supported: {p}')
         if not p.is_file():

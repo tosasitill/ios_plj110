@@ -243,7 +243,7 @@ does, removes the cache with unlink1(UIO_SYSSPACE) in kernel context and writes
 the epoch to /private/var/db/x9-mg-epoch-20261213. This runs before
 MobileGestaltHelper (about 5.3 s).
 
-## 0058 D93 privacy indicator resources
+## D93 privacy indicator resources
 
 With D93AP identity, r65 through r67 recorded SpringBoard terminating with
 `CASecureIndicatorLayerInvalidName` for Camera. In the 24A446 cache, QuartzCore
@@ -253,8 +253,10 @@ volume. X9 currently mounts only SystemOS alongside the root and Data volumes.
 
 Use the 24A446 iPhone17,1 manifest entry Ap,ExclaveOS (043-69773-753.dmg.aea).
 With its decrypted volume mounted read-only, run
-`python3 -I x9/tools/sil_assets.py "$volume"` before sweet-prepare. The generated
-include is private. Add 0058 after 0057. PID 1 installs the four pinned files
+`python3 -I x9/tools/sil_assets.py "$volume" x9/out/sil-root` and then
+`python3 -I x9/build/scripts/package-plugins.py --base-package "$plugin/plugin-package" --extra-root x9/out/sil-root --out x9/out/plugins-sil`
+before sweet-prepare (through 0057). Keep this private package together with its
+matching kernel. Never put these assets in boot.img (r72 exceeded 20 MiB). PID 1 installs the four pinned files
 under /private/preboot/Cryptexes/ExclaveOS before the union, preserving conflicts
 and publishing cam_mic.plist last. Requires authorization for root installation.
 This supplies data only. It does not implement an Exclave, SEP or a trusted

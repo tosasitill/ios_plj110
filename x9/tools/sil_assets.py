@@ -20,24 +20,16 @@ def pack(root, output):
         raise ValueError("Missing privacy indicators")
     if hashlib.sha256(b"".join(assets)).hexdigest() != "e845859596339f996e7aba21108803afb51cc4029ff830cb1afaf6940d4c0b68":
         raise ValueError("Expected iPhone17,1 24A446 assets")
-    tmp = output.with_suffix(".tmp")
-    with tmp.open("x") as stream:
-        print('/* Private generated 24A446 data. */', file=stream)
-        for i, data in enumerate(assets):
-            print(f'static const uint8_t sil_data_{i}[] __attribute__((section("__DATA,__x9fw"))) = {{', file=stream)
-            for off in range(0, len(data), 32):
-                print(",".join(map(str, data[off:off+32])) + ",", file=stream)
-            print("};", file=stream)
-        print("static const struct x9_sil_asset x9_sil_assets[] = {", file=stream)
-        for i, (name, data) in enumerate(zip(FILES, assets)):
-            digest = ",".join(map(str, hashlib.sha256(data).digest()))
-            print(f'{{"{name}",sil_data_{i},sizeof(sil_data_{i}),{{{digest}}}}},', file=stream)
-        print("};", file=stream)
-    tmp.replace(output)
+    target = output / "private/preboot/Cryptexes/ExclaveOS" / DIRECTORY
+    output.mkdir()
+    target.mkdir(parents=True)
+    for name, data in zip(FILES, assets):
+        (target / name).write_bytes(data)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("volume", type=Path)
-    root = Path(__file__).resolve().parents[1]
-    pack(parser.parse_args().volume, root / "kernel/generated/x9_sil_assets.inc")
+    parser.add_argument("extra_root", type=Path, help="New staging directory for package-plugins.py")
+    args = parser.parse_args()
+    pack(args.volume, args.extra_root)
