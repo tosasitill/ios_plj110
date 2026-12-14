@@ -108,7 +108,7 @@ static bool bb_x9_call_result(uint32_t local,uint32_t node,uint64_t generation,c
  if(!call_batch_accept||generation!=bb_x9_call_identity(local,node)||
     (!x9cw_u16(sdu+10)&&fake_ms>=deadline))return false;
  qmi_error=x9cw_u16(sdu+12);coachz_baseband_qrtr(local,node,X9BB_PORT_BASE+9,sdu,size);
- free(owned);return true; // stand-in for later host read; not MD completion
+ IOFreeData(owned,room);return true; // count the stand-in host release, not MD completion
 }
 static bool bb_x9_call_registration(uint32_t local,uint32_t node,uint64_t generation,bb_x9_call_frame *f,uint32_t count,uint64_t deadline){
  assert(lock_depth==1&&count&&count<=9);call_batches++;call_batch_count=count;
@@ -1618,6 +1618,8 @@ static void handover_request_identity(){
  x9c_cmd_init.confirmed=true;x9c_rat_query[1].done=true;x9c_poll();x9mi_tick();assert(!writes&&!x9c_cmd_init.token);
 }
 static void handover_completed_changed(){
+ // Do not count an unrelated periodic 042f RAT read as a replay of 03.
+ x9c_rat_query[1].done=true;
  bind_voice();x9w_control_ready=true;x9c_cmd_init.confirmed=true;
  x9c_init[1].stage=X9_CI_DONE;x9c_init[1].registered=1;
  handover_begin();x9c_poll();
@@ -1661,6 +1663,10 @@ static void registration_queue_timeout(){
  x9c_init[1].stage=X9_CI_DONE;x9c_init[1].registered=1;handover_begin();
  call_batch_accept=false;x9c_poll();assert(!qmi_replies&&!x9c_clients[0].registered);
  fake_ms=25000;x9c_poll();
+ // A full host queue cannot accept the timeout either. The same lease
+ // must deliver NOT_READY exactly once when capacity returns.
+ assert(!qmi_replies&&x9c_reg_wait[0][0].answered&&x9c_response_find(x9c_reg_wait[0][0].reply));
+ call_batch_accept=true;x9c_response_poll();x9c_response_poll();
  assert(qmi_replies==1&&qmi_error==X9Q_NOT_READY&&!x9c_clients[0].registered&&!x9c_clients[0].handover);
  assert(call_batches==1&&x9c_reg_wait[0][0].answered);
 }
@@ -1762,7 +1768,10 @@ static void handover_live_overflow_disable(){
  for(unsigned i=0;i<9;i++){handover_frame(p,i&1);x9mi_rx(p,32);x9c_poll();}
  assert(x9c_clients[0].pending.blocked&&x9c_clients[0].pending.count==8);
  assert(!x9c_clients[0].handover&&!qmi_indications&&!x9_mc_poisoned);
- assert(qmi_error==X9Q_NOT_READY&&x9c_reg_wait[0][0].answered);
+ const auto &wait=x9c_reg_wait[0][0];
+ assert(!qmi_replies&&wait.answered&&wait.result==X9Q_NOT_READY&&x9c_response_find(wait.reply));
+ call_batch_accept=true;x9c_response_poll();x9c_response_poll();
+ assert(qmi_replies==1&&qmi_error==X9Q_NOT_READY&&x9c_clients[0].pending.blocked);
  handover_begin(0,1,93);assert(qmi_error==X9Q_NOT_READY&&x9c_clients[0].pending.blocked);
  call_batch_accept=true;handover_begin(0,0,94);x9c_poll();
  assert(!x9c_clients[0].pending.blocked&&!x9c_clients[0].pending.count&&!x9c_clients[0].handover);

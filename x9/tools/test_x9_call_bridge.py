@@ -41,6 +41,18 @@ CASES = (
     'handover_codec', 'handover_concurrent_bootstrap',
     'handover_repeat_enable_cursor', 'handover_subscription_fence', 'handover_pending_timeout', 'handover_rx_fence',
     'handover_pending_overflow', 'handover_transport_loss', 'handover_request_identity',
+    'ios_end_all_roundtrip', 'ios_end_all_reject', 'ios_end_all_pending_incoming',
+    'progress_identity_mo', 'progress_identity_mt', 'progress_identity_provenance',
+    'ios_end_take_generation', 'ios_end_snapshot_generation', 'ios_end_take_deadline',
+    'ios_end_snapshot_deadline', 'ios_end_submit_generation', 'ios_end_submit_deadline',
+    'ios_end_guard_admission_generation', 'ios_end_guard_admission_deadline', 'ios_end_guard_selection_generation',
+    'ios_end_guard_selection_deadline', 'ios_end_guard_selection_bb_generation', 'ios_end_guard_selection_bb_deadline',
+    'ios_end_guard_selected_release', 'ios_end_changed_duplicate', 'handover_completed_changed',
+    'registration_queue_wait', 'registration_queue_timeout', 'registration_alloc_oom',
+    'registration_alloc_poison', 'registration_alloc_deadline', 'registration_native_fence',
+    'registration_queue_lock_deadline', 'handover_live_queue_wait', 'handover_live_repeated_state',
+    'handover_live_partial_alloc', 'handover_live_alloc_poison', 'handover_live_generation_sim',
+    'handover_live_overflow_disable', 'handover_live_no_request_deadline', 'handover_live_queue_sequence',
 )
 
 

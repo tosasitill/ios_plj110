@@ -1234,6 +1234,36 @@ static bool x9c_dial_repeated_wire(uint32_t local,uint32_t node,uint32_t port,co
  return (j.used&&j.slot==slot&&j.transaction==x9cw_u16(req+1)&&x9c_live(j))||
         x9c_response_pending(slot,req);
 }
+/* END (including an already selected implicit target) and ANSWER own
+ * their transaction even after the original request bytes are erased.
+ * A retry cannot change target or race their terminal response. */
+static bool x9c_action_owned(unsigned slot,unsigned id,unsigned transaction){
+ if(id==0x21||id==0x31)return x9c_end_job.used&&x9c_end_job.slot==slot&&
+  x9c_end_job.operation==id&&x9c_end_job.transaction==transaction&&x9c_end_live(x9c_end_job);
+ return id==0x22&&x9c_answer_job.used&&x9c_answer_job.slot==slot&&
+  x9c_answer_job.transaction==transaction&&x9c_answer_live(x9c_answer_job);
+}
+/* A bad TLV envelope never reaches x9c_request. Inspect ONLY its fixed
+ * header to find a live owner before returning a generic BAD. No new
+ * operation, target, or binding can be created from this path. */
+static bool x9c_bad_repeat(uint32_t local,uint32_t node,uint32_t port,const uint8_t *req,unsigned len){
+ const unsigned slot=local-CBQ_PORT_BASE;
+ if(node!=X9BB_NODE||port!=X9BB_PORT_BASE+9||local<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||
+    !req||len<7||req[0]!=0)return false;
+ const unsigned id=x9cw_u16(req+3),txn=x9cw_u16(req+1);
+ if(id!=3&&id!=0x21&&id!=0x22&&id!=0x31)return false;
+ if(x9c_response_pending(slot,req))return true;
+ if(id!=3)return x9c_action_owned(slot,id,txn);
+ for(unsigned index=0;index<X9_C_REG_WAITS;index++){
+  const struct x9c_reg_wait &w=x9c_reg_wait[slot][index];
+  if(!w.used||w.transaction!=txn||!x9c_reg_live(slot,w))continue;
+  // Same malformed-reuse policy as the operation decoder: resolve the
+  // existing registration once, via its own retained terminal lease.
+  if(!w.answered){x9c_reg_answer(slot,index,X9Q_ARG);x9c_response_poll();}
+  return true;
+ }
+ return false;
+}
 static bool x9c_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned len){
  if(port!=X9BB_PORT_BASE+9)return false;
  if(!req||len<7)return true;
@@ -1241,7 +1271,7 @@ static bool x9c_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
  unsigned slot=local-CBQ_PORT_BASE;
  uint16_t err=X9Q_UNSUPPORTED;
  if(local>=CBQ_PORT_BASE&&slot<CBQ_MAX_CLIENTS&&req[0]==0){
-  if(x9c_response_pending(slot,req))return true;
+  if(x9c_response_pending(slot,req)||x9c_action_owned(slot,x9cw_u16(req+3),x9cw_u16(req+1)))return true;
   if(x9cw_u16(req+3)==0x44){
    unsigned sim;
    const uint64_t bridge=bb_x9_call_identity(local,X9BB_NODE);
@@ -1294,23 +1324,8 @@ static bool x9c_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
      x9cw_u16(req+1),live?c.sim+1:0u,live&&c.registered?1u:0u,err);
    }
   }else if(x9cw_u16(req+3)==0x21||x9cw_u16(req+3)==0x31){
-   /* The live allocation's validated host transaction already owns its
-    * target. Even a malformed retry cannot append ARG or a changed ID BUSY
-    * before the original success,
-    * or retarget its MD command. Keep identity after req is erased; actual
-    * QMUX allocation is fenced by end_live, not only the local generation. */
-   if(x9c_end_job.used&&
-      x9c_end_job.slot==slot&&x9c_end_job.generation==x9q_clients[slot].generation&&
-      x9c_end_job.operation==x9cw_u16(req+3)&&
-      x9c_end_job.transaction==x9cw_u16(req+1)&&x9c_end_live(x9c_end_job))return true;
    err=x9c_bind_pending(slot,true)?X9Q_BUSY:x9c_end_begin(slot,req,len);if(!err)return true; /* asynchronous owned reply */
   }else if(x9cw_u16(req+3)==0x22){
-   /* Same repeat-transaction fence as END: the live allocation owns its
-    * target; malformed/changed retries cannot append ARG/BUSY before the
-    * original result. */
-   if(x9c_answer_job.used&&
-      x9c_answer_job.slot==slot&&x9c_answer_job.generation==x9q_clients[slot].generation&&
-      x9c_answer_job.transaction==x9cw_u16(req+1)&&x9c_answer_live(x9c_answer_job))return true;
    err=x9c_bind_pending(slot,true)?X9Q_BUSY:x9c_answer_begin(slot,req,len);if(!err)return true;
   }
  }

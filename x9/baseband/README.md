@@ -504,10 +504,18 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
 5. IMSA20、WMS34 前台已接单的只读事务保留至原 QMUX 客户端实际入队或失效。
    队列满或分配失败只重试入队，不重新提交 MIPC；已过期或被更新覆盖的快照改回
    NOT_READY。按原服务、客户端代次、事务及就绪代次校验，不把注册快照当作能力声明。
-   入队不等于 CommCenter 消费，也不等于有双向音频；当前 USIP 探测仅构帧，未提交语音流。
+   入队不等于 CommCenter 消费，也不等于有双向音频。
+6. VOICE03、21、22、31 已有事务在 QMI 通用格式检查失败时先核实原归属。
+   坏 TLV 重试不会再额外发出 BAD 或改变通话目标。新事务、其他节点与已复用的端口
+   仍按通用规则拒绝。测试覆盖 `x9q_send` 的实际校验入口，而非只调 `x9c_request`。
 
-验证：`python3 -IB -m unittest discover -s x9/baseband -p 'test_*.py' -q`（144 项）及
-`python3 -IB x9/tools/test_x9_call_bridge.py -q`（92 项）。仅主机合成用例与
+可验证的入口从 `X9Baseband.cpp:x9bb_modem_send` 到 `X9QMIAT.inc:x9q_send`，
+再分发给 `X9Calls.inc` 和 `X9Messages.inc`。这不是 Phone 或 Messages 已发出请求的证据。
+`x9_voice_bbdev.h` 的设备资格要求实际的上行、下行流和非媒体设备 IOProc；
+`x9_modem.inc` 的 AD50 探测只构帧，不能替代真实流或其建立、拆除回执。
+
+验证：`python3 -IB -m unittest discover -s x9/baseband -p 'test_*.py' -q`（145 项）及
+`python3 -IB x9/tools/test_x9_call_bridge.py -q`（128 项）。仅主机合成用例与
 r94 arm64e 编译参数下的语法检查；未操作设备、改运营商配置或发起真实呼叫、短信。
 
 ## 回读与维护
