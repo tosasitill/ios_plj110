@@ -983,6 +983,11 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
   * writes back CPU-dirty lines (a clean never clobbers concurrent GPU
   * writes, which do not run through CPU cache lines). */
  if(c->exposed&&!st->pipeline)return kIOReturnNotReady;
+ struct PipelineExposedGuard {
+  X9RenderContext *ctx; bool restore;
+  PipelineExposedGuard(X9RenderContext *target,bool active):ctx(target),restore(active&&target->exposed){if(restore)ctx->exposed=false;}
+  ~PipelineExposedGuard(){if(restore)ctx->exposed=true;}
+ } pipeline_exposed_guard(c,st->pipeline);
  const uint64_t parked_root=resume?render_parked.root:0;
  render_parked={};   /* re-established only after reap */
  /* Early returns before any hardware step must leave the still-running idle
