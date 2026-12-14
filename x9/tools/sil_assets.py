@@ -24,7 +24,7 @@ def pack(root, output):
     with tmp.open("x") as stream:
         print('/* Private generated 24A446 data. */', file=stream)
         for i, data in enumerate(assets):
-            print(f"static const uint8_t sil_data_{i}[] = {{", file=stream)
+            print(f'static const uint8_t sil_data_{i}[] __attribute__((section("__DATA,__x9fw"))) = {{', file=stream)
             for off in range(0, len(data), 32):
                 print(",".join(map(str, data[off:off+32])) + ",", file=stream)
             print("};", file=stream)
