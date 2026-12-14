@@ -385,8 +385,6 @@ impl Device {
             Err(e) => return Err(fail(g, scratch, e)),
         };
         let image = std::mem::take(&mut emitted.upload);
-        // Fault triage keeps a copy (submit_inner records it with the streams).
-        g.last_upload = image[..image.len().min(super::DUMP_UPLOAD_MAX)].to_vec();
         let stream_bytes = emitted.stream.len_bytes() as u64;
         let mut total = image.len() as u64;
         let mut stream_off = None;
@@ -427,24 +425,28 @@ impl Device {
         unsafe {
             core::ptr::copy_nonoverlapping(image.as_ptr(), cpu.add(off as usize), image.len());
             if let Some(at) = stream_off {
-                let mut words = vec![0u8; stream_bytes as usize];
-                emitted.stream.write_le(&mut words);
-                core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
+                let dst = core::slice::from_raw_parts_mut(cpu.add((off + at) as usize), stream_bytes as usize);
+                emitted.stream.write_le(dst);
             }
             if let (Some(at), Some(f)) = (frag_off, emitted.fragment.as_ref()) {
-                let mut words = vec![0u8; frag_bytes as usize];
-                f.write_le(&mut words);
-                core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
+                let dst = core::slice::from_raw_parts_mut(cpu.add((off + at) as usize), frag_bytes as usize);
+                f.write_le(dst);
             }
             if let (Some(at), Some(c)) = (compute_off, emitted.compute.as_ref()) {
-                let mut words = vec![0u8; compute_bytes as usize];
-                c.write_le(&mut words);
-                core::ptr::copy_nonoverlapping(words.as_ptr(), cpu.add((off + at) as usize), words.len());
+                let dst = core::slice::from_raw_parts_mut(cpu.add((off + at) as usize), compute_bytes as usize);
+                c.write_le(dst);
             }
         }
         let owner = PENDING | seq;
         let uw = g.compute.upload.as_mut().expect("ensured");
         uw.ring.commit(total, owner).map_err(Error::from)?;
+        // The CPU image has no remaining consumers. Retain it for fault triage
+        // without a second allocation, bounding the retained capacity as before.
+        g.last_upload = if image.capacity() <= super::DUMP_UPLOAD_MAX {
+            image
+        } else {
+            image[..image.len().min(super::DUMP_UPLOAD_MAX)].to_vec()
+        };
         emitted.ranges.push(X9nmPhysRange { bo_handle: win_handle, op: x9nm_range_op::CLEAN, offset: off, bytes: total });
         let staged = Staged {
             owner,
