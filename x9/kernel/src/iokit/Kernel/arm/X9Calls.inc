@@ -558,7 +558,10 @@ static void x9c_init_poll(uint8_t *frame){
   * The 0430 CNF remains the source for CallList technology. */
  for(unsigned sim=0;sim<x9_md_sim_count();sim++){
   auto &q=x9c_rat_query[sim];
-  if(q.token&&now>=q.deadline){
+  /* A new NAS observation invalidates a pending read even if its old
+   * 0430 never arrives. Retire only 042f, keeping next_ms as the existing
+   * per-SIM rate limit; losing one reply must not stall the new RAT. */
+  if(q.token&&(q.superseded||now>=q.deadline)){
    x9_md_mipc_voice_rat_abandon(q.token);
    q.token=0;
    if(q.superseded)q.superseded=false;
@@ -568,7 +571,11 @@ static void x9c_init_poll(uint8_t *frame){
    uint32_t n=0;int rc=x9_md_mipc_take(q.token,frame,X9_MIPC_FRAME_MAX,&n);
    if(rc==1){
     unsigned networkType=0;
-    bool good=n>=16&&frame[8]==(1u<<sim)&&x9cw_u16(frame+12)==q.token&&x9cw_voice_rat(frame,n,&networkType);
+    /* Recheck after the sleepable MD lock, before the RAT can reach
+     * CallList or the per-SIM IMS bearer prerequisite. */
+    now=x9q_ms();
+    bool good=n>=16&&frame[8]==(1u<<sim)&&x9cw_u16(frame+12)==q.token&&
+     x9cw_voice_rat(frame,n,&networkType)&&x9c_event_transport_ready()&&x9q_ms()<q.deadline;
     q.token=0;
     if(q.superseded)q.superseded=false;
     else if(good){

@@ -20,6 +20,7 @@ CASES = (
     'duplicate_pending', 'changed_duplicate', 'duplicate_replied',
     'overflow_isolated', 'bounded_tombstones', 'fifo', 'fragmented',
     'late_cnf', 'finish_reason_timeout', 'sms_priority', 'staged_ios', 'voice20_dispatch',
+    'calllist_voice_rat_refresh', 'calllist_voice_rat_recovery', 'calllist_voice_rat_superseded', 'calllist_voice_rat_lock_deadline',
     'calllist_client_isolation', 'calllist_stale_publication', 'calllist_generation_fence',
     'dial_golden', 'dial_invalid', 'dial_whitelist',
     'dial_roundtrip', 'dial_tx_failure', 'dial_cnf_invalid',

@@ -265,6 +265,42 @@ static void calllist_voice_rat_recovery(){
  x9c_calllist_flush(0);
  assert(calllist_count==2);
 }
+static void calllist_voice_rat_replace(bool deadline){
+ calllist_fixture();
+ x9c_cmd_init.held=false;x9c_cmd_init.confirmed=true;
+ x9c_init[1].held=0;x9c_init[1].stage=X9_CI_DONE;
+ x9c_voice_rat_refresh(1);
+ uint8_t frame[X9_MIPC_FRAME_MAX]={};x9c_init_poll(frame);
+ auto &q=x9c_rat_query[1];uint64_t old=q.token;assert(old);
+ x9mi_tick();
+ auto confirm=[](uint64_t tx,unsigned rat){
+  uint8_t reply[40]={};x9cw_header(reply,sizeof(reply),0x430,2,(unsigned)tx);
+  x9cw_scalar(reply+16,0,0,4);x9cw_put16(reply+24,0x8100);
+  x9cw_put16(reply+26,10);x9cw_put16(reply+29,rat);
+  x9mi_rx(reply,sizeof(reply));
+ };
+ if(deadline){
+  confirm(old,4096);
+  // Poll-entry clock still live. MD take returns at the deadline.
+  md_lock_until_hook=3;during_md_lock=[](){fake_ms=x9c_rat_query[1].deadline;};
+  x9c_init_poll(frame);
+  assert(!during_md_lock&&fake_ms==25000&&!q.token&&!x9c_voice_rat[1].valid&&!q.done);
+  fake_ms+=10000;
+ }else{
+  // A new NAS generation must not wait 25s for the old one that never replies.
+  fake_ms=100;x9c_voice_rat_refresh(1);x9c_init_poll(frame);
+  assert(!q.token&&!q.superseded&&!q.retries&&!x9c_voice_rat[1].valid);
+  fake_ms=9999;x9c_init_poll(frame);assert(!q.token&&writes==1);
+  fake_ms=10000;
+ }
+ x9c_init_poll(frame);uint64_t next=q.token;assert(next>old);
+ x9mi_tick();confirm(old,4096);x9c_init_poll(frame);
+ assert(q.token==next&&!x9c_voice_rat[1].valid);
+ confirm(next,32768);x9c_init_poll(frame);
+ assert(!q.token&&q.done&&x9c_voice_rat[1].valid&&x9c_voice_rat[1].networkType==32768);
+}
+static void calllist_voice_rat_superseded(){calllist_voice_rat_replace(false);}
+static void calllist_voice_rat_lock_deadline(){calllist_voice_rat_replace(true);}
 static void calllist_stale_publication(){
  calllist_fixture();x9_mc_outbound.revision=2;
  md_lock_until_hook=4;during_md_lock=[](){x9_mc_outbound.revision=3;};
@@ -1804,6 +1840,7 @@ int main(int argc,char **argv){
   {"handover_live_generation_sim",handover_live_generation_sim},{"handover_live_overflow_disable",handover_live_overflow_disable},
   {"handover_live_no_request_deadline",handover_live_no_request_deadline},{"handover_live_queue_sequence",handover_live_queue_sequence},
   {"request_whitelist",request_whitelist},{"no_auto_policy",no_auto_policy},{"command_roundtrip",command_roundtrip},
+ {"calllist_voice_rat_superseded",calllist_voice_rat_superseded},{"calllist_voice_rat_lock_deadline",calllist_voice_rat_lock_deadline},
  {"calllist_client_isolation",calllist_client_isolation},{"calllist_voice_rat_refresh",calllist_voice_rat_refresh},
  {"calllist_voice_rat_recovery",calllist_voice_rat_recovery},{"calllist_stale_publication",calllist_stale_publication},
  {"calllist_generation_fence",calllist_generation_fence},
