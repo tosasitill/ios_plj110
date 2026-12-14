@@ -7,6 +7,7 @@
 // X9: output-only, split RO control/RW producer, bounded seqlock snapshots,
 // hardware readiness, explicit unmapping, no shared-cache patches or hooks.
 #include <CoreAudio/AudioServerPlugIn.h>
+#include "hal_frames.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <mach/mach_time.h>
@@ -20,7 +21,7 @@
 #include <stdio.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
-#include "../kernel/src/bsd/dev/x9_audio.h"
+#include "speaker_timeline.h"
 _Static_assert(sizeof(X9AudioControl) == 112, "PCM ABI v1 size");
 
 enum { kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream = 4, kVolume = 5,
@@ -45,6 +46,8 @@ static const Float64 kRate = X9_AUDIO_RATE;
 static const UInt32 kZeroPeriod = X9_AUDIO_RING;
 static AudioServerPlugInHostRef gHost;
 static pthread_mutex_t gLock = PTHREAD_MUTEX_INITIALIZER;
+_Static_assert(X9MaxFrames <= X9_AUDIO_RING, "HAL writes must fit the PCM ring");
+static UInt32 deviceFrames = X9DefaultFrames, hawkingFrames = X9DefaultFrames;
 static atomic_uint gRefs = 1;
 static uint32_t gVolumeBits = 0x3f800000;
 static uint32_t gStreamActive = 1;
@@ -370,7 +373,8 @@ static OSStatus GetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID o, p
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID o, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out) {
     (void)d; (void)pid;
     if (!out || !a) return kAudioHardwareIllegalOperationError;
-    *out = (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
+    *out = ((o == kDevice || o == kHawking) && a->mSelector == X9FrameSize && x9_frame_address(a)) ||
+           (o == kVolume && (a->mSelector == kAudioLevelControlPropertyScalarValue || a->mSelector == kAudioLevelControlPropertyDecibelValue)) ||
            ((o == kOutStream || o == kInStream || o == kHawkingIn) && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat ||
                                                      a->mSelector == kAudioStreamPropertyIsActive)) ||
            ((o == kDevice || o == kHawking) && a->mSelector == kAudioDevicePropertyNominalSampleRate);
@@ -383,6 +387,8 @@ static Float32 toScalar(Float32 db) {return db <= kMinDb ? 0.0f : db >= 0 ? 1.0f
 static Float32 gain(void) {return volume() <= 0.0f ? 0.0f : powf(10.0f, toDb(volume()) / 20.0f);}
 
 static OSStatus setProperty(AudioObjectID o, const AudioObjectPropertyAddress *a, UInt32 size, const void *data) {
+    if ((o == kDevice || o == kHawking) && a->mSelector == X9FrameSize && x9_frame_address(a))
+        return x9_set_frames(o == kDevice ? &deviceFrames : &hawkingFrames, size, data);
     if (o == kVolume && size >= sizeof(Float32)) {
         Float32 v = *(const Float32 *)data;
         if (!isfinite(v)) return kAudioHardwareIllegalOperationError;
@@ -458,6 +464,10 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
                              UInt32 *outDataSize, void *outData) {
     if (!a || !outDataSize || (!outData && inDataSize) || (!q && qs)) return kAudioHardwareIllegalOperationError;
     const AudioObjectPropertySelector s = a->mSelector;
+    if ((o == kDevice || o == kHawking) && x9_frame_address(a)) {
+        if (s == X9FrameRange) REPLY(AudioValueRange, ((AudioValueRange){X9MinFrames, X9MaxFrames}));
+        if (s == X9FrameSize) REPLY(UInt32, __atomic_load_n(o == kDevice ? &deviceFrames : &hawkingFrames, __ATOMIC_ACQUIRE));
+    }
     if (o <= kLastObject && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
         s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) ||
         ((s == 'taps') && (o == kOutStream || o == kInStream || o == kHawkingIn)))) {
@@ -515,7 +525,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyNominalSampleRate: REPLY(Float64, kRate);
         case kAudioDevicePropertyAvailableNominalSampleRates: REPLY(AudioValueRange, ((AudioValueRange){kRate, kRate}));
         case kAudioDevicePropertyIsHidden: REPLY(UInt32, 0);
-        case kAudioDevicePropertyZeroTimeStampPeriod: REPLY(UInt32, kZeroPeriod);
+        case kAudioDevicePropertyZeroTimeStampPeriod: REPLY(UInt32, X9SpeakerZeroPeriod);
         case kAudioDevicePropertyClockIsStable: REPLY(UInt32, 1);
         case kAudioDevicePropertyClockAlgorithm: REPLY(UInt32, kAudioDeviceClockAlgorithmRaw);
         case kAudioDevicePropertyPreferredChannelsForStereo: {
@@ -800,11 +810,10 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, 
     OSStatus r = kAudioHardwareNotRunningError;
     unsigned slot = findClient(client);
     if (slot != X9_AUDIO_HAL_CLIENTS && gClients[slot].running && !streamSnapshot(&s)) {
-        uint64_t frame = s.out_frames / kZeroPeriod * kZeroPeriod;
-        __uint128_t ticks = ((__uint128_t)frame * s.ticks_per_frame_q32) >> 32;
-        if (ticks <= UINT64_MAX - s.out_anchor_host) {
+        uint64_t frame, stamp;
+        if (x9_speaker_timestamp(&s, &frame, &stamp)) {
             *sample = (Float64)frame;
-            *host = s.out_anchor_host + (uint64_t)ticks;
+            *host = stamp;
             *seed = s.generation; r = 0;
         }
     }
@@ -845,10 +854,11 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
     unsigned clientSlot = findClient(c);
     if (clientSlot != X9_AUDIO_HAL_CLIENTS && gClients[clientSlot].running && !streamSnapshot(&s)) {
         if (!frames) { pthread_mutex_unlock(&gLock); return 0; }
-        uint64_t start = (uint64_t)t, written = __atomic_load_n(&gProducer->written, __ATOMIC_ACQUIRE);
+        uint64_t start, written = __atomic_load_n(&gProducer->written, __ATOMIC_ACQUIRE);
         /* Do not overwrite a queued slot or alias a slot in a future ring turn.
          * Explicit zeroing of gaps prevents stale PCM replay after wrap. */
-        if (start <= UINT64_MAX - X9_AUDIO_PREFILL_MAX - frames &&
+        if (x9_speaker_pcm_start((uint64_t)t, s.lead_frames, &start) &&
+            start <= UINT64_MAX - X9_AUDIO_PREFILL_MAX - frames &&
             start >= written && start >= s.out_queued && start - s.out_queued <= X9_AUDIO_RING &&
             frames <= X9_AUDIO_RING - (start - s.out_queued) &&
             (written < s.out_queued || written - s.out_queued <= X9_AUDIO_RING)) {

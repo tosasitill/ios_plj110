@@ -437,7 +437,7 @@ stop 失败不丢 lease。
 | physical played / queued | 包含启动静音的真实 backend 时间线，queued 只在完整复制成功后增加 |
 | PCM `written` / `out_queued` | 仍从0开始，只计用户 PCM，不把启动静音写入可写 producer |
 | PCM `out_frames` | `max(physical_played - lead_frames, 0)`，不按墙钟生成进度 |
-| PCM `out_anchor_host` | physical anchor + lead_frames 的 nominal Q32 frame ticks，HAL sample0 对齐用户 PCM |
+| PCM `out_anchor_host` | physical anchor + lead_frames 的 nominal Q32 frame ticks，PCM sample0 对齐用户 PCM |
 | stream-status v2 | 缓存预填长度／是否提交、物理 played/queued/anchor、position EAGAIN 累计次数和 stop lease |
 
 position 必须给出包含预填的单调游标，且不越 physical queued；underrun 每 Start
@@ -447,10 +447,33 @@ position 必须给出包含预填的单调游标，且不越 physical queued；u
 预算先按帧上限截断再换算，避免累计游标乘法溢出；HAL host-anchor 与提交时间线
 也检查溢出。空闲 worker 睡眠，Start 在锁内唤醒。
 
-HAL latency 继续发布 configured lead，safety offset 为 lead + 两个 period；这些是
-排队策略元数据，**不是测得的 PA／声学延迟**，也不保证原生 iOS 路由接受未来的
-logical sample0 anchor。时间戳来自物理游标和 nominal timebase，未验证硬件时钟
-漂移。预填、静音尾和软件调度都不能代替 DMA／PA 物理验收。
+### iOS 27 D93：扬声器时间线与帧数范围（仅离线）
+
+r87 的四组初始时间戳比上界晚约 77.5–77.7 ms，3840 帧预填在 48 kHz 下占
+80 ms。HAL 以 DMA 启动为零点，按内核同一 Q32 算式从 PCM anchor 减去预填。
+扬声器时间戳周期 4096 帧，比最大预填长且整除环长度。预填阶段只报告物理
+起点；之后将实际 PCM 游标加预填再按周期向下取整。WriteMix 先扣除预填再做
+原环边界检查，不能向预填区写入。Hawking 的时间线保持原样。HAL latency
+仍为 configured lead，safety offset 为 lead 加两个 period，均非实测声学延迟。
+
+fsiz / fsz# 仅在 global/main 暴露。Speaker、Hawking、麦克风各自初始 512 帧，
+范围 64–4096；Actuator 初始 192 帧，范围 64–1024，不超过单包。该属性记录
+请求帧数，不能证明实际回调长度、聚合层接受 256 帧或设备已工作。时钟域保持
+为 0，不假定不同设备的硬件时钟同步。未改写入权限、内核调度或系统包。
+
+从仓库根目录运行主机测试（CLT 21），仅链接源文件和查询属性，不初始化设备：
+
+```sh
+export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
+d=x9/out/r78-audiofix; mkdir -p "$d"
+cc=/Library/Developer/CommandLineTools/usr/bin/clang
+"$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
+    x9/audio/test_speaker_timeline.c -o "$d/timeline-asan" && "$d/timeline-asan"
+"$cc" -std=c11 -Wall -Wextra -Werror -fblocks -fsanitize=address,undefined \
+    x9/audio/test_hal_frames.c x9/audio/X9AudioPlugIn.c x9/audio/microphone_plugin.c \
+    x9/haptic/actuator_plugin.c -framework CoreFoundation -framework CoreAudio \
+    -framework IOKit -o "$d/hal" && "$d/hal"
+```
 
 ## MTK DSP ABI 与物理后端
 

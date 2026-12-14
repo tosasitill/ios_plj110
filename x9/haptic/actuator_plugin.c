@@ -19,6 +19,10 @@
 #include <unistd.h>
 #include <os/log.h>
 #include "../kernel/src/bsd/dev/x9_haptic.h"
+#include "../audio/hal_frames.h"
+/* D93 requests 256 frames. Never advertise more than one kernel packet. */
+static UInt32 actuator_frames=192;
+_Static_assert(X9_HAPTIC_MAX_FRAMES >= 256, "D93 Actuator buffer must fit");
 enum {PLUGIN=1,ACTUATOR=2,OUTPUT=3,MAX_CLIENTS=64,QUEUE=16,PERIOD=512};
 #define LEAD_NS 20000000ULL
 struct client {UInt32 id;bool used,running;};
@@ -240,6 +244,15 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyTransportType:WORD(kAudioDeviceTransportTypeBuiltIn);break;
         case kAudioDevicePropertyRelatedDevices:WORD(ACTUATOR);break;
         case kAudioDevicePropertyClockDomain:WORD(0);break;
+        case X9FrameSize:
+            if(x9_frame_address(a))WORD(__atomic_load_n(&actuator_frames,__ATOMIC_ACQUIRE));
+            break;
+        case X9FrameRange:
+            if(x9_frame_address(a)){
+                v.exists=true;v.size=sizeof(AudioValueRange);
+                v.data.range=(AudioValueRange){X9MinFrames,X9_HAPTIC_MAX_FRAMES};
+            }
+            break;
         case kAudioDevicePropertyDeviceIsAlive:WORD(ready);break;
         case kAudioDevicePropertyDeviceIsRunning:WORD(running && !fault && !stop_failed);break;
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:WORD(output);break; /* HakiOS: output devices answer 1 */
@@ -270,7 +283,8 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
 static Boolean has(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a)
 {pthread_mutex_lock(&lock);bool yes=property(o,a,0,NULL).exists;pthread_mutex_unlock(&lock);return yes;}
 static bool settable(AudioObjectID o,const AudioObjectPropertyAddress *a)
-{return a && !a->mElement && ((o==ACTUATOR && a->mSelector==kAudioDevicePropertyNominalSampleRate) ||
+{return a && !a->mElement && ((o==ACTUATOR && a->mSelector==X9FrameSize && x9_frame_address(a)) ||
+    (o==ACTUATOR && a->mSelector==kAudioDevicePropertyNominalSampleRate) ||
     (o==OUTPUT && (a->mSelector==kAudioStreamPropertyVirtualFormat || a->mSelector==kAudioStreamPropertyPhysicalFormat)));}
 static OSStatus is_settable(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a,Boolean *out)
 {if(!out)return '!siz';if(!has(d,o,p,a))return 'who?';*out=settable(o,a);return 0;}
@@ -283,6 +297,8 @@ static OSStatus get_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
 static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a,__unused UInt32 qs,__unused const void *q,UInt32 size,const void *data)
 {
     if(!settable(o,a))return 'who?';if(!data)return '!siz';
+    if(o==ACTUATOR && a->mSelector==X9FrameSize)
+        return x9_set_frames_bounded(&actuator_frames,size,data,X9_HAPTIC_MAX_FRAMES);
     if(o==ACTUATOR)return size==8 && *(const Float64 *)data==48000?0:'!dat';
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
     const AudioStreamBasicDescription *f=data,expected=format();

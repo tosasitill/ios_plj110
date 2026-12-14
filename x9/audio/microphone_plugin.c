@@ -4,6 +4,7 @@
  * when hardware is absent. The Apple VirtualAudio route is not yet verified
  * on PLJ110/20H392; exposing Codec is not proof of successful AVAudioSession. */
 #include <CoreAudio/AudioServerPlugIn.h>
+#include "hal_frames.h"
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <stdbool.h>
 #include "../kernel/src/bsd/dev/x9_microphone.h"
@@ -22,6 +23,8 @@ _Static_assert(sizeof(struct x9_mic_status)==104,"PCM status ABI size");
 
 enum {PLUGIN=1,CODEC=2,INPUT=3,SOURCE=4};
 #define MIC_SOURCE 'imic'
+static UInt32 codec_frames=X9DefaultFrames;
+_Static_assert(X9MaxFrames <= X9_MIC_MAX_READ_FRAMES, "HAL reads must fit one mic transfer");
 #define PERIOD 512u
 #define MAX_IO_FRAMES X9_MIC_MAX_READ_FRAMES
 #define MAX_CLIENTS 64u
@@ -307,6 +310,15 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyTransportType:WORD('bltn');break;
         case kAudioDevicePropertyRelatedDevices:WORD(CODEC);break;
         case kAudioDevicePropertyClockDomain:WORD(0);break;
+        case X9FrameSize:
+            if(x9_frame_address(a))WORD(__atomic_load_n(&codec_frames,__ATOMIC_ACQUIRE));
+            break;
+        case X9FrameRange:
+            if(x9_frame_address(a)){
+                v.exists=true;v.size=sizeof(AudioValueRange);
+                v.data.range=(AudioValueRange){X9MinFrames,X9MaxFrames};
+            }
+            break;
         case kAudioDevicePropertyDeviceIsAlive:WORD(ready);break;
         case kAudioDevicePropertyDeviceIsRunning:WORD(running!=0 && !io_fault && !stop_failed);break;
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:WORD(input && ready);break;
@@ -361,6 +373,7 @@ static Boolean has_property(__unused AudioServerPlugInDriverRef d,AudioObjectID 
 static Boolean settable(AudioObjectID o,const AudioObjectPropertyAddress *a)
 {
     return a && !a->mElement && ((o==SOURCE && a->mSelector==kAudioSelectorControlPropertyCurrentItem) ||
+        (o==CODEC && a->mSelector==X9FrameSize && x9_frame_address(a)) ||
         (o==CODEC && a->mSelector==kAudioDevicePropertyNominalSampleRate) ||
         (o==INPUT && (a->mSelector==kAudioStreamPropertyVirtualFormat || a->mSelector==kAudioStreamPropertyPhysicalFormat)));
 }
@@ -386,6 +399,7 @@ static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
     const AudioObjectPropertyAddress *a,__unused UInt32 n,__unused const void *q,UInt32 size,const void *data)
 {
     if(!settable(o,a))return 'who?';if(!data)return '!siz';
+    if(o==CODEC && a->mSelector==X9FrameSize)return x9_set_frames(&codec_frames,size,data);
     if(o==SOURCE)return size==4 && *(const UInt32 *)data==MIC_SOURCE?0:'!dat';
     if(o==CODEC)return size==sizeof(Float64) && *(const Float64 *)data==X9_MIC_RATE?0:'!dat';
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
