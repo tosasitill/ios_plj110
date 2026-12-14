@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MIT
+#pragma once
+#include <VideoToolbox/VideoToolbox.h>
+
+// Serial capture queue, not the UI thread. Input: borrowed 420f CMSampleBuffers
+// from X9Capture27CopySample. Consumer owns the callback context through Finish.
+// The callback must check status, dropped-frame flags and the borrowed sample.
+typedef struct X9Encoder27 X9Encoder27;
+OSStatus X9HEVC27Create(int width, int height, int nominalFPS, int bitsPerSecond,
+                         VTCompressionOutputCallback callback, void *context, X9Encoder27 **out);
+OSStatus X9HEVC27Encode(X9Encoder27 *encoder, CMSampleBufferRef sample, void *frameContext);
+// Drain even on early exit. Do not call from the callback.
+OSStatus X9HEVC27Finish(X9Encoder27 **encoder);
+// 1 hardware, 0 software, -1 unknown (including iOS).
+int X9HEVC27Hardware(X9Encoder27 *encoder);
+
+// Synchronous still capture; release the returned data with CFRelease.
+// Returns NULL if no working HEIC exporter is available. No JPEG substitution.
+CFDataRef X9HEIC27CopyData(CMSampleBufferRef sample, float quality) CF_RETURNS_RETAINED;

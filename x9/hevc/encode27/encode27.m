@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: MIT
+#import <CoreImage/CoreImage.h>
+#import <ImageIO/ImageIO.h>
+#import "encode27.h"
+
+struct X9Encoder27 {
+    VTCompressionSessionRef vt;
+    int width, height;
+    CMTime last;
+};
+
+static CVPixelBufferRef pixels(CMSampleBufferRef sample)
+{
+    if (!sample || !CMSampleBufferIsValid(sample) || !CMSampleBufferDataIsReady(sample))
+        return NULL;
+    CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sample);
+    if (!pixel || CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)
+        return NULL;
+    return pixel;
+}
+
+OSStatus X9HEVC27Create(int width, int height, int fps, int bps,
+                         VTCompressionOutputCallback callback, void *context, X9Encoder27 **out)
+{
+    if (!out) return kVTParameterErr;
+    *out = NULL;
+    if (width <= 0 || height <= 0 || ((width | height) & 1) || fps <= 0 || bps <= 0 || !callback)
+        return kVTParameterErr;
+    X9Encoder27 *e = calloc(1, sizeof(*e));
+    if (!e) return kVTAllocationFailedErr;
+    e->width = width;
+    e->height = height;
+    e->last = kCMTimeInvalid;
+    NSDictionary *spec = nil;
+#if TARGET_OS_OSX
+#if defined(X9_BENCH_NO_HW)
+    NSNumber *enabled = @NO;
+#else
+    NSNumber *enabled = @YES;
+#endif
+    spec = @{(__bridge id)kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder: enabled};
+#endif
+    NSDictionary *source = @{
+        (__bridge id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
+        (__bridge id)kCVPixelBufferIOSurfacePropertiesKey: @{}
+    };
+    OSStatus status = VTCompressionSessionCreate(NULL, width, height, kCMVideoCodecType_HEVC,
+        (__bridge CFDictionaryRef)spec, (__bridge CFDictionaryRef)source, NULL, callback, context, &e->vt);
+    if (status) { free(e); return status; }
+    NSDictionary *options = @{
+        (__bridge id)kVTCompressionPropertyKey_RealTime: @YES,
+        (__bridge id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
+        (__bridge id)kVTCompressionPropertyKey_ExpectedFrameRate: @(fps),
+        (__bridge id)kVTCompressionPropertyKey_AverageBitRate: @(bps),
+        (__bridge id)kVTCompressionPropertyKey_MaxKeyFrameInterval: @(fps)
+    };
+    status = VTSessionSetProperties(e->vt, (__bridge CFDictionaryRef)options);
+    if (!status) status = VTCompressionSessionPrepareToEncodeFrames(e->vt);
+    if (status) {
+        VTCompressionSessionInvalidate(e->vt);
+        CFRelease(e->vt);
+        free(e);
+        return status;
+    }
+    *out = e;
+    return noErr;
+}
+
+OSStatus X9HEVC27Encode(X9Encoder27 *e, CMSampleBufferRef sample, void *frameContext)
+{
+    CVPixelBufferRef pixel = pixels(sample);
+    if (!e || !pixel || CVPixelBufferGetWidth(pixel) != (size_t)e->width ||
+        CVPixelBufferGetHeight(pixel) != (size_t)e->height) return kVTParameterErr;
+    CMTime pts = CMSampleBufferGetPresentationTimeStamp(sample);
+    if (!CMTIME_IS_NUMERIC(pts) || (CMTIME_IS_VALID(e->last) && CMTimeCompare(pts, e->last) <= 0))
+        return kVTParameterErr;
+    // Preserve the camera's host timestamp and unknown duration. No RGB staging.
+    OSStatus status = VTCompressionSessionEncodeFrame(e->vt, pixel, pts,
+        CMSampleBufferGetDuration(sample), NULL, frameContext, NULL);
+    if (!status) e->last = pts;
+    return status;
+}
+
+int X9HEVC27Hardware(X9Encoder27 *e)
+{
+#if TARGET_OS_OSX
+    CFTypeRef value = NULL;
+    if (e && !VTSessionCopyProperty(e->vt, kVTCompressionPropertyKey_UsingHardwareAcceleratedVideoEncoder,
+                                    NULL, &value) && value) {
+        int result = value == kCFBooleanTrue ? 1 : value == kCFBooleanFalse ? 0 : -1;
+        CFRelease(value);
+        return result;
+    }
+#else
+    (void)e;
+#endif
+    return -1;
+}
+
+OSStatus X9HEVC27Finish(X9Encoder27 **ptr)
+{
+    if (!ptr || !*ptr) return kVTParameterErr;
+    X9Encoder27 *e = *ptr;
+    OSStatus status = VTCompressionSessionCompleteFrames(e->vt, kCMTimeInvalid);
+    VTCompressionSessionInvalidate(e->vt);
+    CFRelease(e->vt);
+    free(e);
+    *ptr = NULL;
+    return status;
+}
+
+CFDataRef X9HEIC27CopyData(CMSampleBufferRef sample, float quality)
+{
+    CVPixelBufferRef pixel = pixels(sample);
+    if (!pixel || !(quality >= 0 && quality <= 1)) return NULL;
+    static CIContext *context;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        context = [CIContext contextWithOptions:@{kCIContextCacheIntermediates: @NO}];
+    });
+    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!rgb) return NULL;
+    CIImage *image = [CIImage imageWithCVPixelBuffer:pixel];
+    NSDictionary *options = @{(__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(quality)};
+    NSData *data = [context HEIFRepresentationOfImage:image format:kCIFormatRGBA8
+                                          colorSpace:rgb options:options];
+    CGColorSpaceRelease(rgb);
+    return data.length ? (__bridge_retained CFDataRef)data : NULL;
+}
