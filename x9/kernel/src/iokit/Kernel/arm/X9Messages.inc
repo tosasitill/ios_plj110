@@ -1448,11 +1448,43 @@ static void x9m_reg_read_poll(x9m_job &j,uint8_t *p,unsigned room){
  if(taken==1){bzero(p,room);j.token=0;}
  x9m_reg_retire(j);
 }
+/* WMS34 waits for host-ready, but after submission its SMSC read must
+ * remain on that same ready epoch. A lost read is not a sent SMS or a
+ * provisioning transaction; only this tagged request may be abandoned. */
+static void x9m_smsc_retire(x9m_job &j){
+ if(j.token)x9_md_mipc_smsc_query_abandon(j.token);
+ bzero(&j,sizeof(j));
+}
+static bool x9m_smsc_current(const x9m_job &j){
+ return !j.answered&&x9m_live(j.slot,j.generation)&&x9q_clients[j.slot].sim_slot==j.sim&&
+  x9m_sims[j.sim].ready&&j.reg_epoch==x9m_sims[j.sim].ready_epoch&&
+  x9w_control_ready&&x9_md_mipc_message_online()&&x9q_ms()<j.deadline;
+}
+static void x9m_smsc_poll(x9m_job &j,uint8_t *p,unsigned room){
+ if(!j.token&&!j.answered&&x9m_live(j.slot,j.generation)&&x9q_ms()<j.deadline){
+  if(!x9m_sims[j.sim].ready||!x9w_control_ready||!x9_md_mipc_message_online())return;
+  j.reg_epoch=x9m_sims[j.sim].ready_epoch;
+  if(x9m_smsc_current(j)){
+   x9w_frame f(0x601,1u<<j.sim);f.byte(0x102,1);j.token=f.submit();
+   if(!j.token)return;
+  }
+ }
+ if(!j.token||!x9m_smsc_current(j)){
+  x9m_error(j,X9Q_NOT_READY);x9m_smsc_retire(j);return;
+ }
+ unsigned n=0;int taken=x9_md_mipc_take(j.token,p,room,&n);
+ if(!taken)return;
+ if(taken==1&&x9m_smsc_current(j))x9m_job_done(j,p,n);
+ else x9m_error(j,X9Q_NOT_READY);
+ if(taken==1){bzero(p,room);j.token=0;}
+ x9m_smsc_retire(j);
+}
 static void x9m_del(unsigned slot){
  bzero(&x9m_clients[slot],sizeof(x9m_clients[slot]));
  /* Sent SMS/ACK owners survive deletion and drain their late result. */
  for(x9m_job &j:x9m_jobs)if(j.op&&j.op!=X9M_DIAG&&j.slot==slot){
   if(j.op==X9M_REG){x9m_reg_retire(j);continue;}
+  if(j.op==X9M_SMSC){x9m_smsc_retire(j);continue;}
   if(j.op==X9M_TAG&&j.step==1&&j.token)
    x9_md_mipc_message_mark_read_abandon(j.token,j.slot,j.generation);
   j.answered=true;j.receipt_pending=false;j.receipt_len=0;bzero(j.receipt,sizeof(j.receipt));
@@ -1509,6 +1541,7 @@ static void x9m_poll(){
  }
  for(x9m_job &j:x9m_jobs)if(j.op){
   if(j.op==X9M_REG){x9m_reg_read_poll(j,p,sizeof(p));continue;}
+  if(j.op==X9M_SMSC){x9m_smsc_poll(j,p,sizeof(p));continue;}
   if(x9m_has_receipt(j.op)){
    x9m_receipt_retry(j);
    if(j.answered&&!j.token&&!j.follow&&!j.hold&&!j.receipt_pending){bzero(&j,sizeof(j));continue;}
@@ -1550,13 +1583,6 @@ static void x9m_poll(){
    if(!j.token)continue;
    j.follow=false;
    printf("X9 SMS: SIM%u stored op %u step %u submitted QMI txn %u\n",j.sim+1,j.op,j.step,x9q_u16(j.req+1));
-  }
-  if(j.op==X9M_SMSC&&!j.token){
-   if(j.answered||now>=j.deadline){x9m_error(j,X9Q_NOT_READY);bzero(&j,sizeof(j));continue;}
-   if(x9m_sims[j.sim].ready&&x9w_control_ready&&x9_md_mipc_message_online()){
-    x9w_frame f(0x601,1u<<j.sim);f.byte(0x102,1);j.token=f.submit();
-   }
-   if(!j.token)continue;
   }
   unsigned n=0;
   if(j.op==X9M_ACK){

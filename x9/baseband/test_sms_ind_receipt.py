@@ -28,7 +28,7 @@ class SmsReceipt(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-for case in re.findall(r'\{"((?:sms_(?:ind|ack|rebind)|ims_read)_\w+)"', SOURCE.read_text()):
+for case in re.findall(r'\{"((?:sms_(?:ind|ack|rebind)|ims_read|smsc_read)_\w+)"', SOURCE.read_text()):
     setattr(SmsReceipt, "test_" + case, lambda self, case=case: self.run_case(case))
 
 

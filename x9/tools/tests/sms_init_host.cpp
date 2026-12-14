@@ -702,17 +702,72 @@ static void ims_read_subscription_recovery(){
  x9mi_tick();ims_cnf(j.token);x9m_poll();
  assert(x9m_sims[0].reg_valid&&x9m_sims[0].reg==2&&replies==1);
 }
+static uint64_t smsc_read_start(unsigned tx=19){
+ uint8_t req[7]={0,(uint8_t)tx,0,0x34};x9m_sims[0].ready=true;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ x9m_poll();x9mi_tick();assert(x9q_u16(last_frame+10)==0x601&&x9mm_one(last_frame,last_length,0x102,1));
+ return x9q_u16(last_frame+12);
+}
+static void smsc_cnf(uint64_t token){
+ uint8_t p[32];x9cw_header(p,sizeof(p),0x602,1,(unsigned)token);
+ x9cw_scalar(p+16,0,0,4);x9cw_put16(p+24,0x8101);x9cw_put16(p+26,3);
+ p[28]='0';p[29]='1';p[30]=0;p[31]=0;x9mi_rx(p,sizeof(p));
+}
+static void smsc_read_reuse(){
+ for(unsigned i=1;i<=X9_MI_SLOTS;i++){
+  assert(smsc_read_start(i));x9m_del(0);x9q_clients[0].generation++;
+ }
+ // Lost reads from repeatedly recycled WMS clients must not strand all
+ // MIPC slots and prevent unrelated IMS / voice reads from entering.
+ uint8_t q[16]={};x9cw_header(q,sizeof(q),0x42f,2,0);
+ assert(x9_md_mipc_submit(q,sizeof(q)));
+ assert(writes==X9_MI_SLOTS&&!replies);
+}
+static void smsc_read_expiry(){
+ uint64_t token=smsc_read_start();fake_ms=20000;x9m_poll();
+ assert(!x9m_jobs[0].op&&!x9_mi_slots[0].state&&replies==1&&last_error==X9Q_NOT_READY);
+ uint64_t next=smsc_read_start(20);assert(next!=token);
+ smsc_cnf(token);x9m_poll();assert(replies==1&&x9m_jobs[0].token==next);
+ smsc_cnf(next);x9m_poll();assert(!x9m_jobs[0].op&&replies==2&&!last_error&&writes==2);
+}
+static void smsc_read_stale_ready(){
+ uint64_t token=smsc_read_start();smsc_cnf(token);
+ x9m_md_ready(0,false);x9m_md_ready(0,true);x9m_sims[0].ready=true;
+ x9m_poll();assert(replies==1&&last_error==X9Q_NOT_READY&&!x9m_jobs[0].op&&!x9_mi_slots[0].state);
+}
+static void smsc_read_no_mutation_drop(){
+ x9w_frame host(0x601);host.byte(0x100,0);host.byte(0x105,1);host.byte(0x106,2);
+ x9w_frame cfg(0x601);cfg.byte(0x108,1);
+ uint64_t h=host.submit(),c=cfg.submit();assert(h&&c);
+ x9_md_mipc_smsc_query_abandon(h);x9_md_mipc_smsc_query_abandon(c);
+ x9mi_tick();x9mi_tick();assert(writes==2);
+ cnf(h,0x602);cnf(c,0x602);
+ x9_md_mipc_smsc_query_abandon(h);x9_md_mipc_smsc_query_abandon(c);
+ uint8_t p[40];unsigned n;
+ assert(x9_md_mipc_take(h,p,sizeof(p),&n)==1);
+ assert(x9_md_mipc_take(c,p,sizeof(p),&n)==1);
+}
+static void smsc_read_take_deadline(){
+ uint64_t t=smsc_read_start();smsc_cnf(t);
+ auto &j=x9m_jobs[0];uint8_t p[X9_MIPC_FRAME_MAX]={};
+ during_md_lock=[](){during_md_lock=[](){fake_ms=x9m_jobs[0].deadline;during_md_lock=nullptr;};};
+ x9m_smsc_poll(j,p,sizeof(p));
+ assert(!during_md_lock&&fake_ms==20000&&!j.op&&replies==1&&last_error==X9Q_NOT_READY);
+ for(uint8_t c:p)assert(!c);
+}
 int main(int argc,char **argv){
  assert(argc==2);x9mi_online(1);x9w_control_ready=true;
  /* ACK tests count every native write. Park independent boot traffic
   * so a new 0307 or 0a1c cannot be mistaken for a duplicate physical ACK. */
- if(!strncmp(argv[1],"ims_read_",9)||!strncmp(argv[1],"sms_ack_",8)||!strncmp(argv[1],"sms_ind_",8)){
+ if(!strncmp(argv[1],"smsc_read_",10)||!strncmp(argv[1],"ims_read_",9)||!strncmp(argv[1],"sms_ack_",8)||!strncmp(argv[1],"sms_ind_",8)){
   x9m_init_stage=2;
   for(auto &s:x9m_sims){s.ims_hold=s.ind_hold=s.mem_hold=s.init_hold=s.fx_hold=true;}
  }
  struct {const char *name;void (*run)();} cases[]={
   {"sms_rebind_old_job",sms_rebind_old_job},{"sms_rebind_old_mt",sms_rebind_old_mt},
   {"sms_rebind_diag_not_client",sms_rebind_diag_not_client},
+  {"smsc_read_no_mutation_drop",smsc_read_no_mutation_drop},{"smsc_read_take_deadline",smsc_read_take_deadline},
+  {"smsc_read_reuse",smsc_read_reuse},{"smsc_read_expiry",smsc_read_expiry},{"smsc_read_stale_ready",smsc_read_stale_ready},
   {"ims_read_after_take",ims_read_after_take},{"ims_read_boot_after_take",ims_read_boot_after_take},
   {"ims_read_expiry",ims_read_expiry},{"ims_read_delete",ims_read_delete},{"ims_read_control_loss",ims_read_control_loss},
   {"ims_read_during_lock",ims_read_during_lock},{"ims_read_subscription_recovery",ims_read_subscription_recovery},

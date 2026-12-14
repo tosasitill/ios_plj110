@@ -12,7 +12,7 @@ static LCK_GRP_DECLARE(x9_mi_grp,"x9_mipc_bridge");
 static LCK_MTX_DECLARE(x9_mi_lock,&x9_mi_grp);
 struct x9_mi_slot {
  uint64_t token; unsigned state,len; uint16_t id,txid; uint8_t mask,cancelled;
- uint8_t call_guard,sip_registration;uint64_t call_revision;
+ uint8_t call_guard,sip_registration,smsc_query;uint64_t call_revision;
  uint64_t call_epoch;uint32_t call_id;unsigned call_direction;
  struct x9_mipc_call_owner call_owner;
  unsigned sms_guard,sms_owner;uint64_t sms_generation,sms_deadline_ms;
@@ -120,6 +120,9 @@ static int x9mi_allocate(void *context){
  if(x9_mi_online&&!x9_mi_poisoned&&x9_mi_next<65534)for(unsigned i=0;i<X9_MI_SLOTS;i++)if(!x9_mi_slots[i].state){
   struct x9_mi_slot *s=&x9_mi_slots[i];bzero(s,sizeof(*s));
   a->token=++x9_mi_next;s->token=a->token;s->txid=(uint16_t)a->token;s->id=(uint16_t)a->id;s->mask=a->frame[8];s->len=a->len;
+  /* 0601 is shared with host-ready and factory configuration. Remember
+   * the read-only discriminator now; a 0602 replaces the request bytes. */
+  s->smsc_query=a->id==0x601&&a->len==24&&x9mm_one(a->frame,a->len,0x102,1);
   s->sip_registration=a->id==0x307&&a->len==24&&x9mi_u16(a->frame+20)==0x4904;
   if(a->sms){s->sms_guard=1;s->sms_owner=a->sms->owner;s->sms_generation=a->sms->generation;s->sms_deadline_ms=a->sms->deadline_ms;}
   if(a->baseline){s->call_guard=1;s->call_revision=a->baseline->revision;s->call_owner=*a->owner;x9_mc_dial_token=a->token;x9_mc_dial_floor=a->baseline->epoch;}
@@ -411,12 +414,14 @@ static void x9mi_read_abandon(uint64_t token,unsigned id){
  for(unsigned slot=0;slot<X9_MI_SLOTS;slot++){
   struct x9_mi_slot *entry=&x9_mi_slots[slot];
   if(!entry->state||entry->id!=id||entry->token!=token)continue;
+  if(id==0x601&&!entry->smsc_query)break;
   bzero(entry,sizeof(*entry));break;
  }
  lck_mtx_unlock(&x9_mi_lock);
 }
 void x9_md_mipc_voice_rat_abandon(uint64_t token){x9mi_read_abandon(token,0x42f);}
 void x9_md_mipc_finish_reason_abandon(uint64_t token){x9mi_read_abandon(token,0x90f);}
+void x9_md_mipc_smsc_query_abandon(uint64_t token){x9mi_read_abandon(token,0x601);}
 void x9_md_mipc_ims_registration_abandon(uint64_t token){x9mi_read_abandon(token,0xa04);}
 void x9_md_mipc_ims_feature_abandon(uint64_t token){x9mi_read_abandon(token,0xa02);}
 void x9_md_mipc_sip_registration_abandon(uint64_t token){
