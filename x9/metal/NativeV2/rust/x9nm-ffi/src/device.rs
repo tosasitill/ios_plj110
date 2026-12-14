@@ -170,10 +170,22 @@ struct Inner {
     dumped: bool,
     /// Recently freed BO ranges (va, bytes, next_seq at free), for fault-address triage.
     freed: VecDeque<(u64, u64, u64)>,
-    /// The upload image of the batch being submitted (emit_gpu moves it out of Emitted).
-    last_upload: Vec<u8>,
-    /// Recycled upload scratch buffer (reclaimed from evicted SubDump entries).
-    upload_scratch: Vec<u8>,
+    /// Ring offset and byte length of the upload image written directly by emit_gpu.
+    last_upload_ring: Option<(usize, usize)>,
+}
+
+enum DumpUpload {
+    Owned(Vec<u8>),
+    Ring { off: usize, len: usize },
+}
+
+impl DumpUpload {
+    fn as_slice<'a>(&'a self, compute: &'a compute::ComputeState) -> &'a [u8] {
+        match self {
+            DumpUpload::Owned(v) => v.as_slice(),
+            DumpUpload::Ring { off, len } => compute.upload_slice(*off, *len),
+        }
+    }
 }
 
 /// What a submission handed the GPU: its streams (subqueue, GPU address, words) and the batch upload image.
@@ -181,7 +193,7 @@ struct SubDump {
     id: u64,
     streams: Vec<(u32, u64, Vec<u64>)>,
     upload_base: u64,
-    upload: Vec<u8>,
+    upload: DumpUpload,
 }
 
 const DUMP_KEEP: usize = 2;
@@ -268,8 +280,7 @@ impl Device {
                 recent: VecDeque::new(),
                 dumped: false,
                 freed: VecDeque::new(),
-                last_upload: Vec::new(),
-                upload_scratch: Vec::new(),
+                last_upload_ring: None,
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
@@ -711,15 +722,17 @@ impl Device {
             if let Some(c) = e.compute {
                 streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.into_words()));
             }
-            let up = if e.upload.is_empty() { std::mem::take(&mut g.last_upload) } else { e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)].to_vec() };
+            let up = if e.upload.is_empty() {
+                match g.last_upload_ring.take() {
+                    Some((off, len)) => DumpUpload::Ring { off, len: len.min(DUMP_UPLOAD_MAX) },
+                    None => DumpUpload::Owned(Vec::new()),
+                }
+            } else {
+                DumpUpload::Owned(e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)].to_vec())
+            };
             g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up });
             while g.recent.len() > DUMP_KEEP {
-                if let Some(old) = g.recent.pop_front() {
-                    if old.upload.capacity() > g.upload_scratch.capacity() && old.upload.capacity() <= DUMP_UPLOAD_MAX {
-                        g.upload_scratch = old.upload;
-                        g.upload_scratch.clear();
-                    }
-                }
+                g.recent.pop_front();
             }
         }
         let mut c = v1::Completion::default();
@@ -781,8 +794,9 @@ impl Device {
                         }
                     }
                 }
-                for off in (0..d.upload.len().saturating_sub(7)).step_by(4) {
-                    let v = u64::from_le_bytes(d.upload[off..off + 8].try_into().unwrap());
+                let up = d.upload.as_slice(&g.compute);
+                for off in (0..up.len().saturating_sub(7)).step_by(4) {
+                    let v = u64::from_le_bytes(up[off..off + 8].try_into().unwrap());
                     if near(v) && hits < 128 {
                         hits += 1;
                         out.push_back(format!("FADDR up sub={} at=0x{:x} v=0x{v:x}", d.id, d.upload_base + off as u64));
@@ -811,8 +825,9 @@ impl Device {
                 }
                 // 527: one non-pointer value (0xe4c00000, per draw) filled the list; group by value.
                 let mut uniq: std::collections::BTreeMap<u64, (u32, u64)> = std::collections::BTreeMap::new();
-                for off in (0..d.upload.len().saturating_sub(7)).step_by(8) {
-                    let v = u64::from_le_bytes(d.upload[off..off + 8].try_into().unwrap());
+                let up = d.upload.as_slice(&g.compute);
+                for off in (0..up.len().saturating_sub(7)).step_by(8) {
+                    let v = u64::from_le_bytes(up[off..off + 8].try_into().unwrap());
                     if dangling(v & 0x00ff_ffff_ffff_ffff) {
                         let e = uniq.entry(v).or_insert((0, d.upload_base + off as u64));
                         e.0 += 1;
@@ -835,8 +850,9 @@ impl Device {
                     raw.push_back(format!("CS {:x} {} h={:08x}", va + 16 * i as u64, ws.join(" "), fnv32(&bytes)));
                 }
             }
-            raw.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, d.upload.len(), fnv32(&d.upload)));
-            for (i, ch) in d.upload[..d.upload.len().min(DUMP_UPLOAD_PRINT)].chunks(32).enumerate() {
+            let up = d.upload.as_slice(&g.compute);
+            raw.push_back(format!("DUMP sub={} upload base=0x{:x} bytes={} h={:08x}", d.id, d.upload_base, up.len(), fnv32(up)));
+            for (i, ch) in up[..up.len().min(DUMP_UPLOAD_PRINT)].chunks(32).enumerate() {
                 if ch.iter().all(|&b| b == 0) {
                     continue;
                 }
@@ -864,9 +880,10 @@ impl Device {
         // shader PC) and whether each blend shader PC lies in a live shader BO. Read from the kept upload copy.
         let mut pcs = std::collections::BTreeSet::new();
         for d in &g.recent {
+            let up = d.upload.as_slice(&g.compute);
             let rd = |va: u64| -> Option<u32> {
                 let off = va.checked_sub(d.upload_base)? as usize;
-                d.upload.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                up.get(off..off + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             };
             for (q, _, words) in &d.streams {
                 let mut regs = [0u64; 128];
