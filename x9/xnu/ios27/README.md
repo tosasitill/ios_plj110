@@ -242,3 +242,21 @@ epoch string and defers; each exec of a launchd child checks whether
 does, removes the cache with unlink1(UIO_SYSSPACE) in kernel context and writes
 the epoch to /private/var/db/x9-mg-epoch-20261213. This runs before
 MobileGestaltHelper (about 5.3 s).
+
+## 0058 D93 privacy indicator resources
+
+With D93AP identity, r65 through r67 recorded SpringBoard terminating with
+`CASecureIndicatorLayerInvalidName` for Camera. In the 24A446 cache, QuartzCore
+0x18456fe48 dispatches name resolution to SILManager 0x29ea24c38 when available.
+The manager refers to SILManagerAssets.framework on the separate ExclaveOS
+volume. X9 currently mounts only SystemOS alongside the root and Data volumes.
+
+Use the 24A446 iPhone17,1 manifest entry Ap,ExclaveOS (043-69773-753.dmg.aea).
+With its decrypted volume mounted read-only, run
+`python3 -I x9/tools/sil_assets.py "$volume"` before sweet-prepare. The generated
+include is private. Add 0058 after 0057. PID 1 installs the four pinned files
+under /private/preboot/Cryptexes/ExclaveOS before the union, preserving conflicts
+and publishing cam_mic.plist last. Requires authorization for root installation.
+This supplies data only. It does not implement an Exclave, SEP or a trusted
+display path. Verify X9 SIL status, visible indicators, SpringBoard stability
+and desktop icons separately.

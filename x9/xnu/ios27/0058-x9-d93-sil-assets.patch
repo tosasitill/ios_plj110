@@ -1,0 +1,59 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8527,6 +8527,46 @@
+ 
+ #include "x9_render_external.inc"
+ #include "x9_baseband_firmware.inc"
++
++/* SILManager's private asset directory is normally supplied by ExclaveOS.
++ * Only publish missing resources. Leave the manifest until all dependencies
++ * have passed readback. This does not advertise secure display hardware. */
++struct x9_sil_asset {
++	const char *name;
++	const uint8_t *data;
++	uint32_t size;
++	uint8_t digest[32];
++};
++#include "../../../generated/x9_sil_assets.inc"
++
++static int
++x9_sil_install(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	static const char directory[] = "/private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit/"
++	    "System/Library/PrivateFrameworks/SILManagerAssets.framework";
++	char path[256];
++	int error = x9_bbfw_directory(p, scratch, end, directory);
++	unsigned written = 0;
++	for (unsigned i = 0; !error && i < sizeof(x9_sil_assets) / sizeof(x9_sil_assets[0]); i++) {
++		const struct x9_sil_asset *file = &x9_sil_assets[i];
++		int n = snprintf(path, sizeof(path), "%s/%s", directory, file->name);
++		if (n < 0 || (size_t)n >= sizeof(path)) {
++			return E2BIG;
++		}
++		int created = 0;
++		error = x9_bbfw_write(p, scratch, end, path, file->data, file->size, file->digest, &created);
++		if (!error && created) {
++			error = x9_bbfw_equal(path, file->digest, file->size);
++			written++;
++		}
++		if (error) {
++			printf("X9 SIL: %s errno=%d\n", file->name, error);
++		}
++	}
++	printf("X9 SIL: D93 privacy assets written=%u errno=%d\n", written, error);
++	return error;
++}
++
+ #include "x9_carrier_cbn_install.inc"
+ #include "x9_torch_install.inc"
+ #include "x9_motion_install.inc"
+@@ -11071,6 +11111,9 @@
+ 			printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
+ 		}
+ 		printf("X9 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
++		if (proc_getpid(p) == 1) {
++			(void)x9_sil_install(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		}
+ 		x9_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ #if defined(X9_BBFW24_PRESENT)
+ 		if (proc_getpid(p) == 1) {
