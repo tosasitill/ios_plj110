@@ -518,3 +518,67 @@ fn line_fill_indexed_draw_expands_the_index_contents_read_at_commit() {
     drop(mm);
     unsafe { x9nm_device_close(dev) };
 }
+
+#[test]
+fn tight_rgba16f_heap_pair_encodes_linear_views_and_load_store() {
+    // The earlier r62a trace has a real 86x86 RGBA16Float render target. The r92
+    // heap trace has byte sizes but not dimensions; this is a representative replay.
+    unsafe extern "C" fn preload(_ctx: *mut std::ffi::c_void, kind: u32, pf: u32, _dim: u32, _flags: u32, out: *mut X9nmMetaBlob) -> i32 {
+        if kind != x9nm_plan::emit::META_PRELOAD_COLOR || pf != 115 { return ERR_INVALID_ARG; }
+        unsafe {
+            (*out).binary = PRELOAD_BIN.as_ptr();
+            (*out).size = PRELOAD_BIN.len() as u64;
+            (*out).info = X9nmShaderInfo { stage: stage::FRAGMENT, work_reg_count: 16, texture_table: 1, texture_count: 1, ..Default::default() };
+        }
+        OK
+    }
+    let (m, dev) = open(Mock::default());
+    let q = queue(dev);
+    let ops = X9nmMetaOps { abi: X9NM_META_OPS_ABI, reserved: 0, ctx: core::ptr::null_mut(), build: Some(preload), release: Some(preload_release), build_preload_mrt: None, build_blend: None };
+    assert_eq!(unsafe { x9nm_device_set_meta_ops(dev, &ops) }, OK);
+    let mut heap = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_heap_create(dev, 131_072, 0, &mut heap) }, OK);
+    let mut v = view(0, 115, 115);
+    v.texture.width = 86;
+    v.texture.height = 86;
+    v.usage = plan::mtl::USAGE_SHADER_READ | plan::mtl::USAGE_RENDER_TARGET;
+    let linear = plan_texture_view(&v).unwrap();
+    let mut tiled = linear.clone();
+    tiled.texture.layout = x9nm_image_layout::U_INTERLEAVED_16X16;
+    assert_eq!(plan::texture_footprint(&tiled).unwrap(), 73_728);
+    let bytes = plan::texture_footprint(&linear).unwrap();
+    assert_eq!(bytes, 61_440);
+    let mut pair = [X9nmResourceInfo::default(); 2];
+    for info in &mut pair {
+        assert_eq!(unsafe { x9nm_heap_alloc(dev, heap.id, bytes, 4096, u64::MAX, x9nm_resource_kind::TEXTURE, info) }, OK);
+        assert_eq!(info.bo_handle, heap.bo_handle);
+        v.resource = info.id;
+        let (mut h, mut desc) = (0u64, [0u8; 32]);
+        assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK);
+        let surfaces = u64::from_le_bytes(desc[16..24].try_into().unwrap());
+        let (pool, _) = unsafe { (*dev).0.heap_probe(2, 0, 0) };
+        let (_, plane) = unsafe { (*dev).0.heap_probe(2, surfaces - pool, 32) };
+        assert_eq!(plane[1] & 15, x9nm_plan::mali_v14::enums::clump_ordering::LINEAR as u8);
+        assert_eq!(u32::from_le_bytes(plane[4..8].try_into().unwrap()), 704 * 86);
+        assert_eq!(u64::from_le_bytes(plane[8..16].try_into().unwrap()), info.gpu_va);
+        assert_eq!(u32::from_le_bytes(plane[16..20].try_into().unwrap()), 704);
+        // Exercise both the attachment writer and the sampled colour preload path.
+        for action in [load::CLEAR, load::LOAD] {
+            let mut p = X9nmRenderPassPayload { width: 86, height: 86, sample_count: 1, color_count: 1, flags: 1, ..Default::default() };
+            p.color[0] = attachment(h, action, store::STORE, [0.0; 4]);
+            let mut rec = Built::default();
+            rec.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&p));
+            rec.push(x9nm_opcode::END_RENDER_PASS, &[]);
+            let mut t = X9nmFenceToken::default();
+            assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut t) }, OK);
+            assert_eq!(unsafe { x9nm_fence_wait(dev, t, 0) }, OK);
+        }
+        unsafe { x9nm_texture_view_destroy(dev, h) };
+    }
+    assert!(pair[0].offset + bytes <= pair[1].offset);
+    assert_eq!(m.lock().unwrap().streams.iter().filter(|s| s.iter().any(|w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2)).count(), 4);
+    for id in [pair[0].id, pair[1].id, heap.id] {
+        assert_eq!(unsafe { x9nm_resource_release(dev, id) }, OK);
+    }
+    unsafe { x9nm_device_close(dev) };
+}

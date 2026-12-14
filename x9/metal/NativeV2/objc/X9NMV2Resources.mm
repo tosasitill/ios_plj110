@@ -4,8 +4,8 @@
 //  - MTLBuffer: x9nm_buffer_create / _import_host. Small buffers share cache-atom isolated slabs;
 //    memory returns only after every command buffer that named it completed (Rust side).
 //  - MTLTexture: Mali v14 layout from x9nm_texture_layout. CPU-visible storage uses LINEAR (CPU
-//    replaceRegion / getBytes work in place), Private uses U_INTERLEAVED_16X16. Memoryless has no
-//    backing. IOSurface textures address the plane inside one root import of the whole surface
+//    replaceRegion / getBytes work in place), Private normally uses U_INTERLEAVED_16X16.
+//    IOSurface textures address the plane inside one root import of the whole surface
 //    (x9nm_iosurface_import); only planes the GPU cannot address in place get a shadow.
 //  - MTLHeap: automatic and placement heaps, makeAliasable, purgeable state.
 //  - MTLResidencySet (iOS 18 SDK protocol; no iOS 16 client calls it): real set semantics,
@@ -13,6 +13,7 @@
 //  - Memory pressure trims the BO pool and discards idle Volatile resources.
 
 #import "X9NMV2Internal.h"
+#import "X9NMV2HeapLayout.h"
 #include <string.h>
 
 static inline X9nmDevice *x9nmv2_dev(id device) {
@@ -497,6 +498,8 @@ extern "C" id<MTLTexture> x9nmv2_new_texture(id device, MTLTextureDescriptor *de
                    (unsigned long)desc.height, (unsigned long)desc.depth, (unsigned long)desc.mipmapLevelCount, (unsigned long)desc.sampleCount);
         return nil;
     }
+    if (heap && heapOffset == UINT64_MAX && heap.type == MTLHeapTypeAutomatic && heap.storageMode == MTLStorageModePrivate)
+        x9nmv2_fit_heap_target(desc, heap.size, layout, tl);
     X9NMV2Texture *t = [X9NMV2Texture new];
     MTLResourceOptions options = desc.resourceOptions;
     // Memoryless textures get real backing too: the render path needs a texture view (a live
