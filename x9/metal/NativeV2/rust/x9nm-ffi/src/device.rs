@@ -15,7 +15,7 @@ mod compute;
 mod resources;
 pub use resources::{X9nmMemoryStats, X9nmResourceInfo};
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use x9nm_plan::batch::BatchView;
 use x9nm_plan::emit::{self, Emitted};
@@ -164,6 +164,7 @@ struct Inner {
     compute: compute::ComputeState,
     failed: bool,
     closed: bool,
+    active_waits: u32,
     /// The last submissions' streams and upload images, dumped once on the first GPU failure (fault triage).
     recent: VecDeque<SubDump>,
     dumped: bool,
@@ -171,6 +172,8 @@ struct Inner {
     freed: VecDeque<(u64, u64, u64)>,
     /// The upload image of the batch being submitted (emit_gpu moves it out of Emitted).
     last_upload: Vec<u8>,
+    /// Recycled upload scratch buffer (reclaimed from evicted SubDump entries).
+    upload_scratch: Vec<u8>,
 }
 
 /// What a submission handed the GPU: its streams (subqueue, GPU address, words) and the batch upload image.
@@ -261,10 +264,12 @@ impl Device {
                 compute: compute::ComputeState::default(),
                 failed: false,
                 closed: false,
+                active_waits: 0,
                 recent: VecDeque::new(),
                 dumped: false,
                 freed: VecDeque::new(),
                 last_upload: Vec::new(),
+                upload_scratch: Vec::new(),
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
@@ -367,6 +372,10 @@ impl Device {
             return;
         }
         g.closed = true;
+        self.cv.notify_all();
+        while g.active_waits > 0 {
+            g = self.cv.wait(g).unwrap();
+        }
         self.teardown(&mut g);
         drop(g);
         if let Some(c) = self.ops.close {
@@ -437,7 +446,8 @@ impl Device {
         if !g.events.cpu_signal(id, value) {
             return Err(Error::new(ERR_INVALID_ARG, "event id"));
         }
-        let r = self.release_held(&mut g);
+        let (ng, r) = self.release_held(g);
+        drop(ng);
         self.cv.notify_all();
         r
     }
@@ -446,11 +456,15 @@ impl Device {
     /// Returns the fence token of the commit.
     pub fn commit(&self, queue: u32, bytes: &[u8]) -> Result<X9nmFenceToken> {
         let view = BatchView::parse(bytes)?;
+        self.commit_view(queue, &view)
+    }
+
+    pub fn commit_view(&self, queue: u32, view: &BatchView<'_>) -> Result<X9nmFenceToken> {
         if view.header.address_space_generation != self.generation {
             return Err(Error::new(ERR_LOST, "batch recorded for another address-space generation"));
         }
         // Sync-only batches keep the Phase 1 lowering: same stream, no upload window.
-        let sync_only = if emit::needs_gpu_work(&view) { None } else { Some(emit::emit(&view)?) };
+        let sync_only = if emit::needs_gpu_work(view) { None } else { Some(emit::emit(view)?) };
         let mut g = self.inner.lock().unwrap();
         if g.closed || g.failed {
             return Err(Error::new(ERR_LOST, "device lost"));
@@ -462,54 +476,61 @@ impl Device {
             Some(e) => (e, None),
             None => {
                 let seq_next = g.next_seq + 1;
-                self.emit_gpu(&mut g, &view, seq_next)?
+                let (ng, res) = self.emit_gpu(g, view, seq_next);
+                g = ng;
+                res?
             }
         };
-        self.commit_prepared(&mut g, queue, &view, emitted, staged)
+        let (ng, res) = self.commit_prepared(g, queue, view, emitted, staged);
+        drop(ng);
+        res
     }
 
     /// Event check, commit bookkeeping, then hold or submit. A refused batch releases its window.
-    fn commit_prepared(&self, g: &mut Inner, queue: u32, view: &BatchView<'_>, mut emitted: Emitted, staged: Option<compute::Staged>) -> Result<X9nmFenceToken> {
+    fn commit_prepared<'a>(&'a self, mut g: MutexGuard<'a, Inner>, queue: u32, view: &BatchView<'_>, mut emitted: Emitted, staged: Option<compute::Staged>) -> (MutexGuard<'a, Inner>, Result<X9nmFenceToken>) {
         for d in emitted.event_waits.iter().chain(emitted.event_signals.iter()) {
             if g.events.is_shared(d.token.queue_id).is_none() {
-                compute::discard(g, staged);
-                return Err(Error::new(ERR_INVALID_ARG, "event id in batch"));
+                compute::discard(&mut g, staged);
+                return (g, Err(Error::new(ERR_INVALID_ARG, "event id in batch")));
             }
         }
         let seq_next = g.next_seq + 1;
-        let cleans = match Self::note_commit(g, view, queue, seq_next) {
+        let cleans = match Self::note_commit(&mut g, view, queue, seq_next) {
             Ok(c) => c,
             Err(e) => {
-                compute::discard(g, staged);
-                return Err(e);
+                compute::discard(&mut g, staged);
+                return (g, Err(e));
             }
         };
         emitted.ranges.extend(cleans);
         if let Err(e) = emit::merge_ranges(&mut emitted.ranges, v1::CACHE_ATOM) {
-            compute::discard(g, staged);
-            return Err(e.into());
+            compute::discard(&mut g, staged);
+            return (g, Err(e.into()));
         }
         g.next_seq += 1;
         let seq = g.next_seq;
         let token = X9nmFenceToken { backend_kind: x9nm_backend_kind::KERNEL_V1, queue_id: queue, generation: self.generation, value: seq };
         // Metal: command buffers of one queue execute in commit order, so anything behind a held one holds too.
-        let blocked = g.held.iter().any(|h| h.queue == queue) || !Self::waits_scheduled(g, &emitted);
+        let blocked = g.held.iter().any(|h| h.queue == queue) || !Self::waits_scheduled(&g, &emitted);
         if blocked {
             g.commits.insert(seq, CommitState::Held);
             g.held.push_back(Held { seq, queue, emitted, staged });
-            return Ok(token);
+            return (g, Ok(token));
         }
-        match self.submit(g, &emitted, staged) {
+        let (ng, sub_res) = self.submit(g, emitted, staged);
+        g = ng;
+        match sub_res {
             Ok(sub) => {
                 g.commits.insert(seq, CommitState::Submitted(sub));
-                self.settle(g);
-                let r = self.release_held(g);
+                self.settle(&mut g);
+                let (ng, r) = self.release_held(g);
+                g = ng;
                 self.cv.notify_all();
-                r.map(|_| token)
+                (g, r.map(|_| token))
             }
             Err(e) => {
                 g.commits.insert(seq, CommitState::Failed);
-                Err(e)
+                (g, Err(e))
             }
         }
     }
@@ -518,23 +539,25 @@ impl Device {
         e.event_waits.iter().all(|d| g.events.scheduled_at_least(d.token.queue_id, d.token.value).unwrap_or(false))
     }
 
-    fn release_held(&self, g: &mut Inner) -> Result<()> {
+    fn release_held<'a>(&'a self, mut g: MutexGuard<'a, Inner>) -> (MutexGuard<'a, Inner>, Result<()>) {
         loop {
             let mut progressed = false;
             let mut i = 0;
             while i < g.held.len() {
                 let q = g.held[i].queue;
                 let first_of_queue = g.held.iter().position(|h| h.queue == q) == Some(i);
-                if first_of_queue && Self::waits_scheduled(g, &g.held[i].emitted) {
+                if first_of_queue && Self::waits_scheduled(&g, &g.held[i].emitted) {
                     let h = g.held.remove(i).unwrap();
-                    match self.submit(g, &h.emitted, h.staged) {
+                    let (ng, sub_res) = self.submit(g, h.emitted, h.staged);
+                    g = ng;
+                    match sub_res {
                         Ok(sub) => {
                             g.commits.insert(h.seq, CommitState::Submitted(sub));
-                            self.settle(g);
+                            self.settle(&mut g);
                         }
                         Err(e) => {
                             g.commits.insert(h.seq, CommitState::Failed);
-                            return Err(e);
+                            return (g, Err(e));
                         }
                     }
                     progressed = true;
@@ -543,26 +566,34 @@ impl Device {
                 }
             }
             if !progressed {
-                return Ok(());
+                return (g, Ok(()));
             }
         }
     }
 
-    fn acquire_slot(&self, g: &mut Inner) -> Result<usize> {
-        for _ in 0..RING_SLOTS {
-            let s = g.ring_next;
-            g.ring_next = (g.ring_next + 1) % RING_SLOTS;
-            if g.ring_owner[s] == 0 || g.ring_owner[s] <= g.timeline.completed() {
-                return Ok(s);
+    fn acquire_slot<'a>(&'a self, mut g: MutexGuard<'a, Inner>) -> (MutexGuard<'a, Inner>, Result<usize>) {
+        loop {
+            if g.closed || g.failed {
+                return (g, Err(Error::new(ERR_LOST, "device lost")));
+            }
+            for _ in 0..RING_SLOTS {
+                let s = g.ring_next;
+                g.ring_next = (g.ring_next + 1) % RING_SLOTS;
+                if g.ring_owner[s] == 0 || g.ring_owner[s] <= g.timeline.completed() {
+                    return (g, Ok(s));
+                }
+            }
+            // Every slot is in flight: wait for the oldest owner (bounded by the policy).
+            let oldest = *g.ring_owner.iter().filter(|&&o| o != 0).min().unwrap_or(&0);
+            let (ng, res) = self.kernel_wait(g, oldest, Duration::from_millis(self.wait_timeout_ms));
+            g = ng;
+            if let Err(err) = res {
+                return (g, Err(err));
             }
         }
-        // Every slot is in flight: wait for the oldest owner (bounded by the policy).
-        let oldest = *g.ring_owner.iter().filter(|&&o| o != 0).min().unwrap_or(&0);
-        self.kernel_wait(g, oldest, Duration::from_millis(self.wait_timeout_ms))?;
-        self.acquire_slot(g)
     }
 
-    fn submit(&self, g: &mut Inner, e: &Emitted, staged: Option<compute::Staged>) -> Result<u64> {
+    fn submit<'a>(&'a self, mut g: MutexGuard<'a, Inner>, e: Emitted, staged: Option<compute::Staged>) -> (MutexGuard<'a, Inner>, Result<u64>) {
         use x9nm_plan::csf::{SUBQUEUE_COMPUTE, SUBQUEUE_FRAGMENT};
         let mut streams = 1u32 << e.subqueue;
         if e.fragment.is_some() {
@@ -571,49 +602,68 @@ impl Device {
         if e.compute.is_some() {
             streams |= 1 << SUBQUEUE_COMPUTE;
         }
-        // The kernel can publish two submissions together. Its WAIT-all is local to
-        // each subqueue, so only consecutive single-stream jobs on the same subqueue
-        // already have a dependency. Other jobs can read previous work or reuse its heap.
-        if g.last_submit_streams != streams || streams.count_ones() != 1 {
-            if let Err(err) = self.kernel_wait(g, g.timeline.submitted(), Duration::from_millis(self.wait_timeout_ms)) {
-                compute::discard(g, staged);
-                return Err(err);
+        // Allow up to 2 submissions in flight (matching kernel x9if depth-2 with
+        // hardware cross-subqueue SYNC_WAIT64 barriers between paired jobs).
+        while g.timeline.submitted().saturating_sub(g.timeline.completed()) >= 2 {
+            let wait_target = g.timeline.submitted().saturating_sub(1);
+            if wait_target <= g.timeline.completed() {
+                break;
+            }
+            let (ng, res) = self.kernel_wait(g, wait_target, Duration::from_millis(self.wait_timeout_ms));
+            g = ng;
+            if let Err(err) = res {
+                compute::discard(&mut g, staged);
+                return (g, Err(err));
+            }
+            if g.closed || g.failed {
+                compute::discard(&mut g, staged);
+                return (g, Err(Error::new(ERR_LOST, "device lost")));
             }
         }
-        match self.submit_inner(g, e, staged.as_ref()) {
+        let (ng, res) = self.submit_inner(g, e, staged.as_ref());
+        g = ng;
+        match res {
             Ok(id) => {
                 g.last_submit_streams = streams;
-                compute::bind(g, staged, id);
-                Ok(id)
+                compute::bind(&mut g, staged, id);
+                (g, Ok(id))
             }
             Err(err) => {
-                compute::abandon(g, staged);
-                Err(err)
+                compute::abandon(&mut g, staged);
+                (g, Err(err))
             }
         }
     }
 
-    fn submit_inner(&self, g: &mut Inner, e: &Emitted, staged: Option<&compute::Staged>) -> Result<u64> {
+    fn submit_inner<'a>(&'a self, mut g: MutexGuard<'a, Inner>, e: Emitted, staged: Option<&compute::Staged>) -> (MutexGuard<'a, Inner>, Result<u64>) {
         let bytes = e.stream.len_bytes() as u64;
         if bytes == 0 {
-            return Err(Error::new(ERR_UNSUPPORTED, "empty stream"));
+            return (g, Err(Error::new(ERR_UNSUPPORTED, "empty stream")));
         }
         // Streams that fit a ring slot go through the CS ring; larger ones live in the batch's upload window.
         let (stream_gpu, slot) = if bytes <= RING_SLOT {
-            let slot = self.acquire_slot(g)?;
+            let (ng, slot_res) = self.acquire_slot(g);
+            g = ng;
+            let slot = match slot_res {
+                Ok(s) => s,
+                Err(err) => return (g, Err(err)),
+            };
             let off = slot as u64 * RING_SLOT;
             // SAFETY: slot lies inside the RING_BYTES mapping; no GPU job owns it (checked above).
             let dst = unsafe { core::slice::from_raw_parts_mut(g.ring_cpu.add(off as usize), RING_SLOT as usize) };
             e.stream.write_le(dst);
-            let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: RING_SLOT };
+            let clean_bytes = ((bytes + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1)).min(RING_SLOT);
+            let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: clean_bytes };
             let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
             if kr != 0 {
-                return Err(Error::kernel("clean CS slot", kr));
+                return (g, Err(Error::kernel("clean CS slot", kr)));
             }
             (g.ring_va + off, Some(slot))
         } else {
-            let va = staged.and_then(|s| s.stream_va).ok_or_else(|| Error::new(ERR_UNSUPPORTED, "stream larger than a ring slot without an upload window"))?;
-            (va, None)
+            match staged.and_then(|s| s.stream_va) {
+                Some(va) => (va, None),
+                None => return (g, Err(Error::new(ERR_UNSUPPORTED, "stream larger than a ring slot without an upload window"))),
+            }
         };
         for r in &e.ranges {
             let lo = r.offset & !(v1::CACHE_ATOM - 1);
@@ -626,7 +676,7 @@ impl Device {
             let req = v1::CacheRequest { abi: v1::ABI, handle: r.bo_handle, operation: op, reserved: 0, offset: lo, bytes: hi - lo };
             let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&req), None);
             if kr != 0 {
-                return Err(Error::kernel("range maintenance", kr));
+                return (g, Err(Error::kernel("range maintenance", kr)));
             }
         }
         let id = g.timeline.next_value();
@@ -634,28 +684,40 @@ impl Device {
         s.streams[0] = v1::Stream { index: e.subqueue, reserved: 0, gpu_address: stream_gpu, bytes };
         if let Some(f) = e.fragment.as_ref() {
             // Render passes: the fragment subqueue stream rides in the same submission.
-            let fva = staged.and_then(|st| st.frag_va).ok_or_else(|| Error::new(ERR_UNSUPPORTED, "fragment stream without an upload window"))?;
+            let fva = match staged.and_then(|st| st.frag_va) {
+                Some(v) => v,
+                None => return (g, Err(Error::new(ERR_UNSUPPORTED, "fragment stream without an upload window"))),
+            };
             s.stream_count = 2;
             s.streams[1] = v1::Stream { index: x9nm_plan::csf::SUBQUEUE_FRAGMENT, reserved: 0, gpu_address: fva, bytes: f.len_bytes() as u64 };
         }
         if let Some(c) = e.compute.as_ref() {
             // Mixed batches: the compute subqueue stream rides in the same submission, ordered by the counters.
-            let cva = staged.and_then(|st| st.compute_va).ok_or_else(|| Error::new(ERR_UNSUPPORTED, "compute stream without an upload window"))?;
+            let cva = match staged.and_then(|st| st.compute_va) {
+                Some(v) => v,
+                None => return (g, Err(Error::new(ERR_UNSUPPORTED, "compute stream without an upload window"))),
+            };
             s.streams[s.stream_count as usize] = v1::Stream { index: x9nm_plan::csf::SUBQUEUE_COMPUTE, reserved: 0, gpu_address: cva, bytes: c.len_bytes() as u64 };
             s.stream_count += 1;
         }
         {
-            let mut streams = vec![(e.subqueue, stream_gpu, e.stream.words().to_vec())];
-            if let Some(f) = e.fragment.as_ref() {
-                streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.words().to_vec()));
+            let mut streams = Vec::with_capacity(s.stream_count as usize);
+            streams.push((e.subqueue, stream_gpu, e.stream.into_words()));
+            if let Some(f) = e.fragment {
+                streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.into_words()));
             }
-            if let Some(c) = e.compute.as_ref() {
-                streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.words().to_vec()));
+            if let Some(c) = e.compute {
+                streams.push((x9nm_plan::csf::SUBQUEUE_COMPUTE, s.streams[s.stream_count as usize - 1].gpu_address, c.into_words()));
             }
             let up = if e.upload.is_empty() { std::mem::take(&mut g.last_upload) } else { e.upload[..e.upload.len().min(DUMP_UPLOAD_MAX)].to_vec() };
             g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up });
             while g.recent.len() > DUMP_KEEP {
-                g.recent.pop_front();
+                if let Some(old) = g.recent.pop_front() {
+                    if old.upload.capacity() > g.upload_scratch.capacity() && old.upload.capacity() <= DUMP_UPLOAD_MAX {
+                        g.upload_scratch = old.upload;
+                        g.upload_scratch.clear();
+                    }
+                }
             }
         }
         let mut c = v1::Completion::default();
@@ -665,8 +727,8 @@ impl Device {
             // The kernel decides whether the failure was uncertain; either way this device stops here.
             g.failed = true;
             g.timeline.mark_failed(id);
-            self.dump_failure(g, id, c.fault_address);
-            return Err(Error::kernel("submit", kr));
+            self.dump_failure(&mut g, id, c.fault_address);
+            return (g, Err(Error::kernel("submit", kr)));
         }
         g.timeline.mark_submitted(id);
         if let Some(slot) = slot {
@@ -676,9 +738,9 @@ impl Device {
             g.events.schedule_signal(id, d.token.queue_id, d.token.value);
         }
         if !async_ {
-            self.complete(g, id, &c);
+            self.complete(&mut g, id, &c);
         }
-        Ok(id)
+        (g, Ok(id))
     }
 
     /// Fault triage (first failure only): every kept submission's stream instructions with their GPU addresses
@@ -1079,25 +1141,46 @@ impl Device {
         self.dump.lock().unwrap().extend(out);
     }
 
-    /// Kernel wait in <=10 s slices without holding the device lock between slices.
-    fn kernel_wait(&self, g: &mut Inner, id: u64, budget: Duration) -> Result<()> {
+    /// Kernel wait in <=10 s slices without holding the device lock during the blocking syscall.
+    fn kernel_wait<'a>(&'a self, mut g: MutexGuard<'a, Inner>, id: u64, budget: Duration) -> (MutexGuard<'a, Inner>, Result<()>) {
         if id <= g.timeline.completed() {
-            return Ok(());
+            return (g, Ok(()));
+        }
+        if g.closed {
+            return (g, Err(Error::new(ERR_LOST, "device closed")));
         }
         let start = Instant::now();
+        let group = g.group;
+        let op = if g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0 { v1::OP_FENCE_WAIT } else { v1::OP_WAIT };
         loop {
+            if id <= g.timeline.completed() {
+                let r = if g.failed { Err(Error::new(ERR_FAULT, "GPU fault")) } else { Ok(()) };
+                return (g, r);
+            }
+            if g.closed {
+                return (g, Err(Error::new(ERR_LOST, "device closed")));
+            }
             let left = budget.saturating_sub(start.elapsed());
             if left.is_zero() {
-                return Err(Error::new(ERR_TIMEOUT, format!("fence wait for submission {id} exceeded {} ms", budget.as_millis())));
+                return (g, Err(Error::new(ERR_TIMEOUT, format!("fence wait for submission {id} exceeded {} ms", budget.as_millis()))));
             }
-            let req = v1::WaitRequest { abi: v1::ABI, group: g.group, submission_id: id, timeout_ns: (left.as_nanos() as u64).min(v1::MAX_WAIT_NS) };
+            let req = v1::WaitRequest { abi: v1::ABI, group, submission_id: id, timeout_ns: (left.as_nanos() as u64).min(v1::MAX_WAIT_NS) };
             let mut c = v1::Completion::default();
-            let op = if g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0 { v1::OP_FENCE_WAIT } else { v1::OP_WAIT };
+            g.active_waits += 1;
+            drop(g);
             let kr = self.ops.call(op, Some(&req), Some(&mut c));
+            g = self.inner.lock().unwrap();
+            g.active_waits -= 1;
+            if g.active_waits == 0 && g.closed {
+                self.cv.notify_all();
+            }
             match kr {
                 0 => {
-                    self.complete(g, id, &c);
-                    return if g.failed { Err(Error::new(ERR_FAULT, "GPU fault")) } else { Ok(()) };
+                    if id > g.timeline.completed() {
+                        self.complete(&mut g, id, &c);
+                    }
+                    let r = if g.failed { Err(Error::new(ERR_FAULT, "GPU fault")) } else { Ok(()) };
+                    return (g, r);
                 }
                 v1::KIO_RETURN_TIMEOUT => continue,
                 _ => {
@@ -1106,8 +1189,8 @@ impl Device {
                         "submission {id} wait failed kr={kr:#x} fault={:#x} exception={:#x} address={:#x}",
                         c.fault_status, c.exception_type, c.fault_address
                     );
-                    self.dump_failure(g, id, c.fault_address);
-                    return Err(Error::kernel("fence wait", kr));
+                    self.dump_failure(&mut g, id, c.fault_address);
+                    return (g, Err(Error::kernel("fence wait", kr)));
                 }
             }
         }
@@ -1151,7 +1234,8 @@ impl Device {
             }
             match g.commits.get(&t.value).copied() {
                 Some(CommitState::Submitted(s)) => {
-                    let r = self.kernel_wait(&mut g, s, left);
+                    let (ng, r) = self.kernel_wait(g, s, left);
+                    g = ng;
                     self.cv.notify_all();
                     r?;
                 }

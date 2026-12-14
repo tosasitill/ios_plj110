@@ -32,6 +32,7 @@ pub(crate) struct Mock {
     imports: u32,
     root_imports: u32,
     residency_commits: u32,
+    wait_gate: Option<(Arc<std::sync::atomic::AtomicBool>, Arc<(Mutex<bool>, std::sync::Condvar)>)>,
 }
 
 unsafe fn rd<T: Copy>(p: *const c_void, n: usize) -> Option<T> {
@@ -48,8 +49,8 @@ unsafe fn wr<T: Copy>(p: *mut c_void, n: usize, v: T) -> bool {
 const BAD: i32 = v1::KIO_RETURN_BAD_ARGUMENT;
 
 unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: usize, o: *mut c_void, ol: usize) -> i32 {
-    let m = unsafe { &*(ctx as *const Mutex<Mock>) };
-    let mut m = m.lock().unwrap();
+    let mock_mu = unsafe { &*(ctx as *const Mutex<Mock>) };
+    let mut m = mock_mu.lock().unwrap();
     unsafe {
         match op {
             v1::OP_GET_CAPS => {
@@ -220,6 +221,21 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 if r.abi != 1 || r.submission_id == 0 || r.submission_id > m.next_submission || r.timeout_ns > v1::MAX_WAIT_NS {
                     return BAD;
                 }
+                let gate = m.wait_gate.clone();
+                if let Some((entered, gate)) = gate {
+                    drop(m);
+                    entered.store(true, std::sync::atomic::Ordering::Release);
+                    let (mu, cv) = &*gate;
+                    let mut go = mu.lock().unwrap();
+                    while !*go {
+                        go = cv.wait(go).unwrap();
+                    }
+                    let mut m = mock_mu.lock().unwrap();
+                    m.waited_submissions.push(r.submission_id);
+                    m.completed = m.completed.max(r.submission_id);
+                    let c = v1::Completion { abi: 1, group: r.group, submission_id: r.submission_id, completed_id: r.submission_id, ..Default::default() };
+                    return if wr(o, ol, c) { 0 } else { BAD };
+                }
                 m.waited_submissions.push(r.submission_id);
                 m.completed = m.completed.max(r.submission_id);
                 let c = v1::Completion { abi: 1, group: r.group, submission_id: r.submission_id, completed_id: r.submission_id, ..Default::default() };
@@ -293,7 +309,7 @@ fn empty_command_buffer_travels_the_real_submission_path() {
         {
             let m = m.lock().unwrap();
             assert_eq!(m.streams, vec![vec![0u64]], "one NOP word reached the GPU");
-            assert!(m.cache_ops.iter().any(|c| c.1 == v1::CACHE_CLEAN && c.3 == 1024), "CS slot cleaned before submit");
+            assert!(m.cache_ops.iter().any(|c| c.1 == v1::CACHE_CLEAN && c.3 == v1::CACHE_ATOM), "CS slot cleaned before submit");
         }
         unsafe { x9nm_device_close(dev) };
         let m = m.lock().unwrap();
@@ -719,5 +735,40 @@ fn host_subrange_preserves_cpu_gpu_offsets_and_releases_full_pages() {
     for (ptr, len) in [(0usize, 16), (65536, 0), (usize::MAX - 10, 16), (65536, u64::MAX)] {
         assert_eq!(unsafe { x9nm_buffer_import_host(dev, ptr as *mut _, len, &mut info) }, ERR_INVALID_ARG);
     }
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn fence_wait_releases_device_lock_for_concurrent_work() {
+    let entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let gate = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
+    let mock = Mock {
+        async_submit: true,
+        wait_gate: Some((entered.clone(), gate.clone())),
+        ..Mock::default()
+    };
+    let (_m, dev) = open(mock);
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    let (r1, tok1) = commit(dev, q, |_| {});
+    assert_eq!(r1, OK);
+    let dev_addr = dev as usize;
+    let waiter = std::thread::spawn(move || unsafe { x9nm_fence_wait(dev_addr as *mut X9nmDevice, tok1, 5000) });
+    while !entered.load(std::sync::atomic::Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+    let st = unsafe { x9nm_fence_status(dev, tok1) };
+    assert_eq!(st, x9nm_fence_status::PENDING);
+    let mut buf = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_buffer_create(dev, 4096, &mut buf) }, OK);
+    assert_eq!(unsafe { x9nm_resource_release(dev, buf.id) }, OK);
+    let (r2, _tok2) = commit(dev, q, |_| {});
+    assert_eq!(r2, OK);
+    {
+        let (mu, cv) = &*gate;
+        *mu.lock().unwrap() = true;
+        cv.notify_all();
+    }
+    assert_eq!(waiter.join().unwrap(), OK);
     unsafe { x9nm_device_close(dev) };
 }

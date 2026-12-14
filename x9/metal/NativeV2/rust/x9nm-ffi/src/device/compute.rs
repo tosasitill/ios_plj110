@@ -314,25 +314,37 @@ impl Device {
     }
 
     /// Reserves `bytes` of the upload window for one batch, waiting for the oldest submission if needed.
-    fn upload_reserve(&self, g: &mut Inner, bytes: u64) -> Result<u64> {
+    fn upload_reserve<'a>(&'a self, mut g: std::sync::MutexGuard<'a, Inner>, bytes: u64) -> (std::sync::MutexGuard<'a, Inner>, Result<u64>) {
         for _ in 0..RESERVE_ROUNDS {
+            if g.closed || g.failed {
+                return (g, Err(Error::new(ERR_LOST, "device lost")));
+            }
             let done = g.timeline.completed();
             let (res, oldest) = {
-                let ring = &mut g.compute.upload.as_mut().ok_or_else(|| Error::new(ERR_BACKEND, "upload window not created"))?.ring;
+                let ring = match g.compute.upload.as_mut() {
+                    Some(u) => &mut u.ring,
+                    None => return (g, Err(Error::new(ERR_BACKEND, "upload window not created"))),
+                };
                 ring.retire(done);
                 (ring.reserve(bytes), ring.oldest_owner())
             };
             match res {
-                Ok(off) => return Ok(off),
+                Ok(off) => return (g, Ok(off)),
                 Err(PlanError::Exhausted(what)) => match oldest {
                     // Held batches (placeholder owners) cannot be waited for; only submissions can.
-                    Some(id) if id < PENDING => self.kernel_wait(g, id, Duration::from_millis(self.wait_timeout_ms))?,
-                    _ => return Err(Error::new(ERR_NO_MEMORY, what)),
+                    Some(id) if id < PENDING => {
+                        let (ng, r) = self.kernel_wait(g, id, Duration::from_millis(self.wait_timeout_ms));
+                        g = ng;
+                        if let Err(err) = r {
+                            return (g, Err(err));
+                        }
+                    }
+                    _ => return (g, Err(Error::new(ERR_NO_MEMORY, what))),
                 },
-                Err(e) => return Err(e.into()),
+                Err(e) => return (g, Err(e.into())),
             }
         }
-        Err(Error::new(ERR_NO_MEMORY, "upload window stayed full"))
+        (g, Err(Error::new(ERR_NO_MEMORY, "upload window stayed full")))
     }
 
     fn scratch_alloc(&self, g: &mut Inner, bytes: u64, align: u64) -> Result<(u64, u64)> {
@@ -350,28 +362,39 @@ impl Device {
     /// Emits a batch with GPU work in a 1 MiB upload window; a batch that does not fit (CoreAnimation
     /// frames with many filter passes: 525/526/528 "batch upload exceeds its reservation" dropped the
     /// frame) is emitted again in a window of the whole ring, after the in-flight uploads drained.
-    pub(super) fn emit_gpu(&self, g: &mut Inner, view: &BatchView<'_>, seq: u64) -> Result<(Emitted, Option<Staged>)> {
-        match self.emit_gpu_window(g, view, seq, UPLOAD_BATCH_BYTES) {
+    pub(super) fn emit_gpu<'a>(&'a self, g: std::sync::MutexGuard<'a, Inner>, view: &BatchView<'_>, seq: u64) -> (std::sync::MutexGuard<'a, Inner>, Result<(Emitted, Option<Staged>)>) {
+        let (g, first) = self.emit_gpu_window(g, view, seq, UPLOAD_BATCH_BYTES);
+        match first {
             Err(e) if e.code == ERR_NO_MEMORY && e.message.contains("exceed") && UPLOAD_BYTES > UPLOAD_BATCH_BYTES => {
                 self.emit_gpu_window(g, view, seq, UPLOAD_BYTES)
             }
-            r => r,
+            r => (g, r),
         }
     }
 
-    fn emit_gpu_window(&self, g: &mut Inner, view: &BatchView<'_>, seq: u64, win: u64) -> Result<(Emitted, Option<Staged>)> {
-        self.compute_ensure(g)?;
+    fn emit_gpu_window<'a>(&'a self, mut g: std::sync::MutexGuard<'a, Inner>, view: &BatchView<'_>, seq: u64, win: u64) -> (std::sync::MutexGuard<'a, Inner>, Result<(Emitted, Option<Staged>)>) {
+        if let Err(e) = self.compute_ensure(&mut g) {
+            return (g, Err(e));
+        }
         let done = g.timeline.completed();
         if let Some(s) = g.compute.scratch.as_mut() {
-            s.pool.reap(done).map_err(Error::from)?;
+            if let Err(e) = s.pool.reap(done).map_err(Error::from) {
+                return (g, Err(e));
+            }
         }
-        let off = self.upload_reserve(g, win)?;
+        let (ng, off_res) = self.upload_reserve(g, win);
+        g = ng;
+        let off = match off_res {
+            Ok(o) => o,
+            Err(e) => return (g, Err(e)),
+        };
         let (base, cpu, win_handle) = {
             let u = g.compute.upload.as_ref().expect("ensured");
             (u.win.va + off, u.win.cpu, u.win.handle)
         };
         let mut scratch = Vec::new();
-        let mut up = Upload::new(base, win);
+        let buf = std::mem::take(&mut g.upload_scratch);
+        let mut up = Upload::with_buffer(base, win, buf);
         let res = {
             let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
             emit::emit_with(view, &mut r, &mut up)
@@ -385,7 +408,15 @@ impl Device {
         };
         let mut emitted = match res {
             Ok(e) => e,
-            Err(e) => return Err(fail(g, scratch, e)),
+            Err(e) => {
+                let recycled = up.take_image();
+                if recycled.capacity() <= super::DUMP_UPLOAD_MAX {
+                    g.upload_scratch = recycled;
+                    g.upload_scratch.clear();
+                }
+                let err = fail(&mut g, scratch, e);
+                return (g, Err(err));
+            }
         };
         let image = std::mem::take(&mut emitted.upload);
         let stream_bytes = emitted.stream.len_bytes() as u64;
@@ -396,7 +427,8 @@ impl Device {
         if stream_bytes > RING_SLOT {
             let at = total.div_ceil(256) * 256;
             if at + stream_bytes > win {
-                return Err(fail(g, scratch, PlanError::Exhausted("stream and upload exceed one batch window")));
+                let err = fail(&mut g, scratch, PlanError::Exhausted("stream and upload exceed one batch window"));
+                return (g, Err(err));
             }
             stream_off = Some(at);
             total = at + stream_bytes;
@@ -406,7 +438,8 @@ impl Device {
         if frag_bytes > 0 {
             let at = total.div_ceil(256) * 256;
             if at + frag_bytes > win {
-                return Err(fail(g, scratch, PlanError::Exhausted("fragment stream and upload exceed one batch window")));
+                let err = fail(&mut g, scratch, PlanError::Exhausted("fragment stream and upload exceed one batch window"));
+                return (g, Err(err));
             }
             frag_off = Some(at);
             total = at + frag_bytes;
@@ -416,13 +449,15 @@ impl Device {
         if compute_bytes > 0 {
             let at = total.div_ceil(256) * 256;
             if at + compute_bytes > win {
-                return Err(fail(g, scratch, PlanError::Exhausted("compute stream and upload exceed one batch window")));
+                let err = fail(&mut g, scratch, PlanError::Exhausted("compute stream and upload exceed one batch window"));
+                return (g, Err(err));
             }
             compute_off = Some(at);
             total = at + compute_bytes;
         }
         if total > win {
-            return Err(fail(g, scratch, PlanError::Exhausted("batch upload exceeds one window")));
+            let err = fail(&mut g, scratch, PlanError::Exhausted("batch upload exceeds one window"));
+            return (g, Err(err));
         }
         // SAFETY: [off, off + total) lies inside the window reserved above; no GPU job owns it.
         unsafe {
@@ -442,7 +477,9 @@ impl Device {
         }
         let owner = PENDING | seq;
         let uw = g.compute.upload.as_mut().expect("ensured");
-        uw.ring.commit(total, owner).map_err(Error::from)?;
+        if let Err(e) = uw.ring.commit(total, owner).map_err(Error::from) {
+            return (g, Err(e));
+        }
         // The CPU image has no remaining consumers. Retain it for fault triage
         // without a second allocation, bounding the retained capacity as before.
         g.last_upload = if image.capacity() <= super::DUMP_UPLOAD_MAX {
@@ -458,7 +495,7 @@ impl Device {
             compute_va: compute_off.map(|at| base + at),
             scratch,
         };
-        Ok((emitted, Some(staged)))
+        (g, Ok((emitted, Some(staged))))
     }
 }
 

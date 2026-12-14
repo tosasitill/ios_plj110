@@ -95,6 +95,7 @@ extern "C" size_t x9nmv2_compiler_status(char *out, size_t size) {
     X9nmCache *_cache;
     std::mutex _compileLock;                         // X9nmCompiler is used from one thread at a time
     NSMapTable<NSData *, X9NMV2Shader *> *_shaders;  // cache key -> live shader (dedupe across pipelines)
+    NSMapTable<NSData *, X9NMV2Shader *> *_fastShaders; // (libraryId, fn, state) -> live shader (avoids metallib scan)
     std::mutex _shaderLock;
     std::unordered_map<const uint8_t *, X9nmCompileResult *> _meta;   // blob binary -> owning result
     std::mutex _metaLock;
@@ -123,7 +124,8 @@ static NSString *x9nmv2_user_cache_dir(NSString *leaf) {
     if (getenv("NATIVE_METAL_NO_SHADER_CACHE")) return nil;
     NSString *caches = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject;
     if (!caches) caches = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Caches"];
-    NSString *path = [[caches stringByAppendingPathComponent:@"com.x9.nativemetal"] stringByAppendingPathComponent:leaf];
+    NSString *base = [caches stringByAppendingPathComponent:@"com.x9.nativemetal"];
+    NSString *path = leaf.length ? [base stringByAppendingPathComponent:leaf] : base;
     if (![[NSFileManager defaultManager] createDirectoryAtPath:path withIntermediateDirectories:YES attributes:nil error:nil]) return nil;
     return path;
 }
@@ -205,6 +207,54 @@ static NSString *x9nmv2_detail(const X9nmCompileResult *r, int32_t status) {
     return s.length ? s : @(x9nm_status_string((X9nmcStatus)status));
 }
 
+static NSData *x9nmv2_fast_shader_key(X9NMV2Function *fn, const X9nmCompileRequest *req) {
+    if (!fn || !fn->_library || !fn->_library->_libraryId || req->linked_function_count != 0) return nil;
+    NSMutableData *buf = [NSMutableData dataWithCapacity:256];
+    const uint64_t libId = fn->_library->_libraryId;
+    [buf appendBytes:&libId length:sizeof libId];
+    const char *name = req->function_name ? req->function_name : "";
+    const uint32_t nameLen = (uint32_t)strlen(name);
+    [buf appendBytes:&nameLen length:sizeof nameLen];
+    [buf appendBytes:name length:nameLen];
+    [buf appendBytes:req->color_formats length:sizeof req->color_formats];
+    [buf appendBytes:&req->depth_format length:sizeof req->depth_format];
+    [buf appendBytes:&req->stencil_format length:sizeof req->stencil_format];
+    [buf appendBytes:&req->sample_count length:sizeof req->sample_count];
+    [buf appendBytes:req->local_size_override length:sizeof req->local_size_override];
+    [buf appendBytes:&req->flags length:sizeof req->flags];
+    const uint32_t fcCount = req->function_constant_count;
+    [buf appendBytes:&fcCount length:sizeof fcCount];
+    for (uint32_t i = 0; i < fcCount; ++i) {
+        const X9nmFunctionConstant &fc = req->function_constants[i];
+        [buf appendBytes:&fc.index length:sizeof fc.index];
+        [buf appendBytes:&fc.type length:sizeof fc.type];
+        const uint32_t sz = fc.size <= sizeof fc.data ? fc.size : (uint32_t)sizeof fc.data;
+        [buf appendBytes:&sz length:sizeof sz];
+        if (sz) [buf appendBytes:fc.data length:sz];
+    }
+    const uint8_t hasVd = req->vertex_descriptor ? 1 : 0;
+    [buf appendBytes:&hasVd length:1];
+    if (req->vertex_descriptor) {
+        const X9nmVertexDescriptor *vd = req->vertex_descriptor;
+        [buf appendBytes:&vd->attribute_mask length:sizeof vd->attribute_mask];
+        [buf appendBytes:&vd->layout_mask length:sizeof vd->layout_mask];
+        for (uint32_t m = vd->attribute_mask; m; m &= m - 1) {
+            const unsigned a = (unsigned)__builtin_ctz(m);
+            if (a < X9NMC_MAX_VERTEX_ATTRIBS)
+                [buf appendBytes:&vd->attributes[a] length:sizeof(X9nmVertexAttribute)];
+        }
+        for (uint32_t m = vd->layout_mask; m; m &= m - 1) {
+            const unsigned l = (unsigned)__builtin_ctz(m);
+            if (l < X9NMC_MAX_VERTEX_BUFFERS)
+                [buf appendBytes:&vd->layouts[l] length:sizeof(X9nmVertexLayout)];
+        }
+    }
+    const uint32_t vlSize = (uint32_t)req->vs_varying_layout_size;
+    [buf appendBytes:&vlSize length:sizeof vlSize];
+    if (vlSize && req->vs_varying_layout) [buf appendBytes:req->vs_varying_layout length:vlSize];
+    return buf;
+}
+
 extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageRequest *sr, NSError **error) {
     if (error) *error = nil;
     X9NMV2CompilerContext *cc = x9nmv2_cc(device);
@@ -263,13 +313,26 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
     req.linked_functions = linked.empty() ? NULL : linked.data();
     req.linked_function_count = (uint32_t)linked.size();
 
+    NSData *fastKey = (!sr->store_archive && !(req.flags & X9NMC_FLAG_CAPTURE_NIR))
+                      ? x9nmv2_fast_shader_key(fn, &req) : nil;
+    if (fastKey) {
+        std::lock_guard<std::mutex> g(cc->_shaderLock);
+        X9NMV2Shader *live = [cc->_fastShaders objectForKey:fastKey];
+        if (live) { ++g_cc_reused; return live; }
+    }
+
     X9nmCacheKey key;
-    if (x9nm_cache_key(&req, &key) != X9NMC_OK) memset(&key, 0, sizeof key);
+    const bool haveKey = x9nm_cache_key(&req, &key) == X9NMC_OK;
+    if (!haveKey) memset(&key, 0, sizeof key);
     NSData *keyData = [NSData dataWithBytes:key.bytes length:sizeof key.bytes];
     {
         std::lock_guard<std::mutex> g(cc->_shaderLock);
         X9NMV2Shader *live = [cc->_shaders objectForKey:keyData];
-        if (live && !sr->store_archive) { ++g_cc_reused; return live; }
+        if (live && !sr->store_archive) {
+            if (fastKey) [cc->_fastShaders setObject:live forKey:fastKey];
+            ++g_cc_reused;
+            return live;
+        }
         if (live) {
             X9NMV2BinaryArchive *dst = sr->store_archive;
             std::lock_guard<std::mutex> ga(dst->_lock);
@@ -314,10 +377,27 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
     }
     if (!have) {
         X9nmcCacheSource src = X9NMC_CACHE_NONE;
-        X9nmcStatus s;
-        {
-            std::lock_guard<std::mutex> g(cc->_compileLock);
-            s = x9nm_compile_cached(cc->_compiler, cc->_cache, &req, &sh->_result, &src);
+        X9nmcStatus s = X9NMC_ERR_CACHE_MISS;
+        const bool useDiskCache = cc->_cache && haveKey && !(req.flags & X9NMC_FLAG_CAPTURE_NIR);
+        if (useDiskCache) {
+            s = x9nm_cache_lookup(cc->_cache, &key, &sh->_result, &src);
+            if (s != X9NMC_OK || sh->_result.status != X9NMC_OK) {
+                x9nm_result_free(&sh->_result);
+                memset(&sh->_result, 0, sizeof sh->_result);
+                s = X9NMC_ERR_CACHE_MISS;
+            } else if (req.flags & X9NMC_FLAG_CAPTURE_DISASM) {
+                sh->_result.disasm_text = x9nm_disassemble(sh->_result.binary, sh->_result.binary_size, 0);
+            }
+        }
+        if (s != X9NMC_OK) {
+            {
+                std::lock_guard<std::mutex> g(cc->_compileLock);
+                s = x9nm_compile(cc->_compiler, &req, &sh->_result);
+            }
+            if (s == X9NMC_OK && sh->_result.status == X9NMC_OK) {
+                src = X9NMC_CACHE_COMPILED;
+                if (useDiskCache) (void)x9nm_cache_store(cc->_cache, &key, &sh->_result);
+            }
         }
         if (s != X9NMC_OK || sh->_result.status != X9NMC_OK) {
             int32_t code = s != X9NMC_OK ? s : sh->_result.status;
@@ -400,6 +480,7 @@ extern "C" X9NMV2Shader *x9nmv2_compile_stage(id device, const X9NMV2StageReques
     {
         std::lock_guard<std::mutex> g(cc->_shaderLock);
         [cc->_shaders setObject:sh forKey:keyData];
+        if (fastKey) [cc->_fastShaders setObject:sh forKey:fastKey];
     }
     return sh;
 }
@@ -514,13 +595,14 @@ extern "C" void x9nmv2_compiler_attach(id device) {
     X9NMV2CompilerContext *cc = [X9NMV2CompilerContext new];
     cc->_device = device;
     cc->_shaders = [NSMapTable strongToWeakObjectsMapTable];
+    cc->_fastShaders = [NSMapTable strongToWeakObjectsMapTable];
     X9nmcStatus s = x9nm_compiler_create(st->_info.gpu_id, &cc->_compiler);
     if (s != X9NMC_OK) {
         x9nmv2_log("compiler unavailable gpu_id=0x%llx status=%d (%s): every pipeline will fail with an NSError",
                    (unsigned long long)st->_info.gpu_id, s, x9nm_status_string(s));
         cc->_compiler = NULL;
     }
-    NSString *user = x9nmv2_user_cache_dir(@"v3");
+    NSString *user = x9nmv2_user_cache_dir(nil);
     NSMutableArray<NSString *> *packs = [NSMutableArray array];
     NSString *seedDir = [kX9SystemCacheDir stringByAppendingPathComponent:@"seed"];
     for (NSString *f in [[[NSFileManager defaultManager] contentsOfDirectoryAtPath:seedDir error:nil] sortedArrayUsingSelector:@selector(compare:)])
@@ -780,5 +862,6 @@ extern "C" NSData *x9nmv2_compile_msl(id device, NSString *source, MTLCompileOpt
     if (!cc) return;
     std::lock_guard<std::mutex> g(cc->_shaderLock);
     [cc->_shaders removeAllObjects];
+    [cc->_fastShaders removeAllObjects];
 }
 @end

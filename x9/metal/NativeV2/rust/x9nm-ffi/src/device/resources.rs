@@ -700,7 +700,7 @@ impl Device {
     /// every member of the residency sets attached to its queue. Returns the CLEAN ranges of all
     /// pending CPU writes.
     pub(super) fn note_commit(g: &mut Inner, view: &BatchView<'_>, queue: u32, seq: u64) -> Result<Vec<X9nmPhysRange>> {
-        let mut ids: Vec<(u64, bool)> = Vec::new();
+        let mut ids: Vec<(u64, bool)> = Vec::with_capacity(view.header.resource_count as usize);
         for i in 0..view.header.resource_count {
             if let Some(d) = view.resource(i) {
                 ids.push((d.token.id, d.visibility.gpu_access & x9nm_access::WRITE != 0));
@@ -719,7 +719,14 @@ impl Device {
                 _ => return Err(Error::new(ERR_INVALID_ARG, "batch names a released or unknown resource")),
             }
         }
-        let set_members: Vec<u64> = g.res.queue_sets.get(&queue).into_iter().flatten().filter_map(|s| g.res.sets.get(s)).flat_map(|s| s.members().collect::<Vec<_>>()).collect();
+        let mut set_members: Vec<u64> = Vec::new();
+        if let Some(qsets) = g.res.queue_sets.get(&queue) {
+            for sid in qsets {
+                if let Some(s) = g.res.sets.get(sid) {
+                    set_members.extend(s.members());
+                }
+            }
+        }
         for (id, write) in ids.into_iter().chain(set_members.into_iter().map(|i| (i, false))) {
             let heap = if let Some(r) = g.res.resources.get_mut(&id) {
                 r.last_use = r.last_use.max(seq);

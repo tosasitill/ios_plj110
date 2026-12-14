@@ -1648,3 +1648,209 @@ fn direct_triangle_draw_pads_partial_vertex_group_with_limit() {
     assert_eq!(written(e_ix.stream.words(), idvs_sr::INDEX_COUNT), Some(9));
     assert_eq!(le32(&e_ix.upload, vertex_fau_offset(&e_ix) + limit_at as usize), 0);
 }
+
+#[test]
+#[ignore]
+fn bench_multi_draw_render_pass() {
+    use std::time::Instant;
+    const DRAWS: usize = 200;
+    const ITERS: usize = 1000;
+    const BENCH_UP_CAP: u64 = 16 * 1024 * 1024;
+
+    let bytes_one = batch(&frame(12, clear_pass(), vec![direct(3, 6)]));
+    let view_one = BatchView::parse(&bytes_one).unwrap();
+
+    let mut body_same = Vec::with_capacity(DRAWS);
+    for _ in 0..DRAWS {
+        body_same.push(direct(3, 6));
+    }
+    let bytes_same = batch(&frame(12, clear_pass(), body_same));
+    let view_same = BatchView::parse(&bytes_same).unwrap();
+
+    let mut body_rebind = Vec::with_capacity(DRAWS * 3);
+    for i in 0..DRAWS {
+        body_rebind.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::VERTEX,
+                kind: x9nm_bind_kind::BUFFER,
+                index: 0,
+                resource: tok(7),
+                offset: ((i & 7) * 64) as u64,
+                ..Default::default()
+            }),
+        ));
+        body_rebind.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::FRAGMENT,
+                kind: x9nm_bind_kind::TEXTURE,
+                index: 0,
+                handle: 30,
+                ..Default::default()
+            }),
+        ));
+        body_rebind.push(direct(3, 6));
+    }
+    let bytes_rebind = batch(&frame(12, clear_pass(), body_rebind));
+    let view_rebind = BatchView::parse(&bytes_rebind).unwrap();
+
+    let mut body_rebind_tex = Vec::with_capacity(DRAWS * 3);
+    for i in 0..DRAWS {
+        body_rebind_tex.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::VERTEX,
+                kind: x9nm_bind_kind::BUFFER,
+                index: 0,
+                resource: tok(7),
+                offset: ((i & 7) * 64) as u64,
+                ..Default::default()
+            }),
+        ));
+        body_rebind_tex.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::FRAGMENT,
+                kind: x9nm_bind_kind::TEXTURE,
+                index: 0,
+                handle: if (i & 1) == 0 { 30 } else { 99 },
+                ..Default::default()
+            }),
+        ));
+        body_rebind_tex.push(direct(3, 6));
+    }
+    let bytes_rebind_tex = batch(&frame(12, clear_pass(), body_rebind_tex));
+    let view_rebind_tex = BatchView::parse(&bytes_rebind_tex).unwrap();
+
+    let mut body_indexed = Vec::with_capacity(DRAWS * 3);
+    for i in 0..DRAWS {
+        body_indexed.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::VERTEX,
+                kind: x9nm_bind_kind::BUFFER,
+                index: 0,
+                resource: tok(7),
+                offset: ((i & 7) * 64) as u64,
+                ..Default::default()
+            }),
+        ));
+        body_indexed.push((
+            x9nm_opcode::SET_BINDINGS,
+            as_bytes(&X9nmBindPayload {
+                stage: x9nm_bind_stage::FRAGMENT,
+                kind: x9nm_bind_kind::TEXTURE,
+                index: 0,
+                handle: if (i & 1) == 0 { 30 } else { 99 },
+                ..Default::default()
+            }),
+        ));
+        body_indexed.push((
+            x9nm_opcode::DRAW_INDEXED,
+            as_bytes(&X9nmDrawIndexedPayload {
+                primitive: 3,
+                index_type: 0,
+                index_buffer: tok(7),
+                index_offset: 0,
+                index_count: 6,
+                instance_count: 1,
+                base_vertex: 0,
+                base_instance: 0,
+            }),
+        ));
+    }
+    let bytes_indexed = batch(&frame(12, clear_pass(), body_indexed));
+    let view_indexed = BatchView::parse(&bytes_indexed).unwrap();
+
+    let mut resolver = Mock::new();
+    if let Some((_, img)) = resolver.images.iter().find(|(h, _)| *h == 30).cloned() {
+        resolver.images.push((99, img));
+    }
+    let mut scratch = Vec::new();
+    // Warmup CPU frequency + allocator
+    for _ in 0..200 {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_same, &mut resolver, &mut up).unwrap();
+        scratch = e.upload;
+    }
+
+    let t_one = Instant::now();
+    for _ in 0..ITERS {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_one, &mut resolver, &mut up).unwrap();
+        scratch = e.upload;
+    }
+    let dt_one = t_one.elapsed();
+
+    let mut same_upload_bytes = 0;
+    let t0 = Instant::now();
+    for _ in 0..ITERS {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_same, &mut resolver, &mut up).unwrap();
+        same_upload_bytes = e.upload.len();
+        scratch = e.upload;
+    }
+    let dt_same = t0.elapsed();
+
+    let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+    let e = emit_with(&view_rebind, &mut resolver, &mut up).unwrap();
+    let rebind_upload_bytes = e.upload.len();
+    scratch = e.upload;
+
+    let t1 = Instant::now();
+    for _ in 0..ITERS {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_rebind, &mut resolver, &mut up).unwrap();
+        scratch = e.upload;
+    }
+    let dt_rebind = t1.elapsed();
+    let mut rebind_tex_upload_bytes = 0usize;
+    let t2 = Instant::now();
+    for _ in 0..ITERS {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_rebind_tex, &mut resolver, &mut up).unwrap();
+        rebind_tex_upload_bytes = e.upload.len();
+        scratch = e.upload;
+    }
+    let dt_rebind_tex = t2.elapsed();
+    let mut indexed_upload_bytes = 0usize;
+    let t3 = Instant::now();
+    for _ in 0..ITERS {
+        let mut up = Upload::with_buffer(UP_BASE, BENCH_UP_CAP, scratch);
+        let e = emit_with(&view_indexed, &mut resolver, &mut up).unwrap();
+        indexed_upload_bytes = e.upload.len();
+        scratch = e.upload;
+    }
+    let dt_indexed = t3.elapsed();
+    let _ = scratch;
+
+    println!(
+        "1-draw     (  1 draw ): {:.1} us/pass",
+        dt_one.as_secs_f64() * 1e6 / ITERS as f64,
+    );
+    println!(
+        "same-bind  (200 draws): {:.1} us/pass ({:.0} ns/draw), upload={} B",
+        dt_same.as_secs_f64() * 1e6 / ITERS as f64,
+        (dt_same.as_secs_f64() - dt_one.as_secs_f64()) * 1e9 / (ITERS * (DRAWS - 1)) as f64,
+        same_upload_bytes
+    );
+    println!(
+        "rebind     (200 draws): {:.1} us/pass ({:.0} ns/draw), upload={} B",
+        dt_rebind.as_secs_f64() * 1e6 / ITERS as f64,
+        (dt_rebind.as_secs_f64() - dt_one.as_secs_f64()) * 1e9 / (ITERS * (DRAWS - 1)) as f64,
+        rebind_upload_bytes
+    );
+    println!(
+        "rebind-tex (200 draws): {:.1} us/pass ({:.0} ns/draw), upload={} B",
+        dt_rebind_tex.as_secs_f64() * 1e6 / ITERS as f64,
+        (dt_rebind_tex.as_secs_f64() - dt_one.as_secs_f64()) * 1e9 / (ITERS * (DRAWS - 1)) as f64,
+        rebind_tex_upload_bytes
+    );
+    println!(
+        "idx-rebind (200 draws): {:.1} us/pass ({:.0} ns/draw), upload={} B",
+        dt_indexed.as_secs_f64() * 1e6 / ITERS as f64,
+        (dt_indexed.as_secs_f64() - dt_one.as_secs_f64()) * 1e9 / (ITERS * (DRAWS - 1)) as f64,
+        indexed_upload_bytes
+    );
+}

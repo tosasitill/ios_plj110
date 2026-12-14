@@ -85,6 +85,35 @@ pub(super) struct DrawVals {
     pub rt_conv: [u32; 8],
 }
 
+/// Pre-encoded CSF instruction template for consecutive direct or indexed draws with unchanged render state.
+pub(super) struct DirectDrawTemplate {
+    pub state_gen: u64,
+    pub prim: u32,
+    pub indexed_type: Option<u32>,
+    pub index_elem_bytes: u32,
+    pub index_buf_va: u64,
+    pub index_buf_size: u32,
+    pub vs_buf_gen: u64,
+    pub vs_tex_gen: u64,
+    pub vs_smp_gen: u64,
+    pub fs_buf_gen: u64,
+    pub fs_tex_gen: u64,
+    pub fs_smp_gen: u64,
+    pub has_draw_sysvals: bool,
+    pub has_vs_fau: bool,
+    pub has_fs_fau: bool,
+    pub has_fs: bool,
+    pub first_vertex_off: Option<usize>,
+    pub base_vertex_off: Option<usize>,
+    pub base_instance_off: Option<usize>,
+    pub vs_fau_base: Vec<u8>,
+    pub fs_fau_base: Vec<u8>,
+    pub fs_attr: Option<(u64, u64)>,
+    pub vertex_start: u32,
+    pub base_instance: u32,
+    pub run_word: u64,
+}
+
 impl DrawVals {
     pub(super) fn with_viewport(mut self, v: &dr::ViewportState) -> Self {
         // Metal NDC +Y goes up, while render-target rows increase downwards.
@@ -157,37 +186,6 @@ fn triangle_padding(first: u32, count: u32) -> Option<(u32, u32)> {
     Some((padded, first + count))
 }
 
-/// Whether the batch names a draw (fixes the counter protocol before the first pass).
-pub(super) fn batch_has_draws(batch: &BatchView<'_>) -> bool {
-    (0..batch.header.command_count).any(|i| {
-        batch.command(i).is_some_and(|c| {
-            matches!(c.opcode, x9nm_opcode::DRAW | x9nm_opcode::DRAW_INDEXED | x9nm_opcode::DRAW_INDIRECT | x9nm_opcode::DRAW_INDEXED_INDIRECT)
-        })
-    })
-}
-
-/// Whether the batch has render passes and compute or blit work: the two then order through the counters.
-pub(super) fn batch_is_ordered(batch: &BatchView<'_>) -> bool {
-    let mut render = false;
-    let mut compute = false;
-    for i in 0..batch.header.command_count {
-        let Some(c) = batch.command(i) else { continue };
-        render |= c.opcode == x9nm_opcode::BEGIN_RENDER_PASS;
-        compute |= matches!(
-            c.opcode,
-            x9nm_opcode::DISPATCH
-                | x9nm_opcode::DISPATCH_INDIRECT
-                | x9nm_opcode::BLIT_FILL_BUFFER
-                | x9nm_opcode::BLIT_COPY_BUFFER
-                | x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
-                | x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
-                | x9nm_opcode::BLIT_COPY_TEXTURE
-                | x9nm_opcode::BLIT_GENERATE_MIPMAPS
-        );
-    }
-    render && compute
-}
-
 /// A zeroed LOCAL_STORAGE descriptor (TLS and WLS are refused for render stages).
 pub(super) fn empty_local_storage() -> Result<[u8; 32], PlanError> {
     dispatch::pack_local_storage(&LocalStorageInfo { tls_shift: 0, tls_ptr: 0, wls_instances: 0, wls_scale: 0, wls_ptr: 0 })
@@ -230,8 +228,31 @@ fn emit_indirect_args(cs: &mut Cs, args_va: u64, indexed: bool, vs_fau: u64, run
 impl<'a, R: Resolver> Lower<'a, R> {
     /// Batch setup: the counters exist before the first pass when the batch has draws or mixes in compute.
     pub(super) fn prepare(&mut self, batch: &BatchView<'_>) -> Result<(), PlanError> {
-        self.has_draws = batch_has_draws(batch);
-        self.ordered = batch_is_ordered(batch);
+        let mut draws = 0usize;
+        let mut render = false;
+        let mut compute = false;
+        for i in 0..batch.header.command_count {
+            let Some(c) = batch.command(i) else { continue };
+            match c.opcode {
+                x9nm_opcode::DRAW
+                | x9nm_opcode::DRAW_INDEXED
+                | x9nm_opcode::DRAW_INDIRECT
+                | x9nm_opcode::DRAW_INDEXED_INDIRECT => draws += 1,
+                x9nm_opcode::BEGIN_RENDER_PASS => render = true,
+                x9nm_opcode::DISPATCH
+                | x9nm_opcode::DISPATCH_INDIRECT
+                | x9nm_opcode::BLIT_FILL_BUFFER
+                | x9nm_opcode::BLIT_COPY_BUFFER
+                | x9nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
+                | x9nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
+                | x9nm_opcode::BLIT_COPY_TEXTURE
+                | x9nm_opcode::BLIT_GENERATE_MIPMAPS => compute = true,
+                _ => {}
+            }
+        }
+        self.draw_hint = draws;
+        self.has_draws = draws > 0;
+        self.ordered = render && compute;
         if self.has_draws || self.ordered {
             self.counters = Some(self.up.put(&[0u8; SYNC_OBJECTS_BYTES], 16)?);
         }
@@ -239,7 +260,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     pub(super) fn bind_render_pipeline(&mut self, handle: u64) -> Result<(), PlanError> {
-        self.rpipe = Some(self.r.render_pipeline(handle)?);
+        self.rpipe = Some(std::rc::Rc::new(self.r.render_pipeline(handle)?));
+        self.rpipe_handle = handle;
+        self.state_gen = self.state_gen.wrapping_add(1);
         Ok(())
     }
 
@@ -247,6 +270,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let s = dr::RasterState { cull_mode: p.cull_mode, front_winding: p.front_winding, fill_mode: p.fill_mode, depth_clip_mode: p.depth_clip_mode };
         s.check()?;
         self.raster = s;
+        self.state_gen = self.state_gen.wrapping_add(1);
         Ok(())
     }
 
@@ -262,12 +286,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if p.flags & f::SCISSOR_VALID != 0 {
             self.scissor = Some(p.scissor);
         }
+        self.state_gen = self.state_gen.wrapping_add(1);
         Ok(())
     }
 
     pub(super) fn set_depth_stencil(&mut self, p: &X9nmDepthStencilPayload) -> Result<(), PlanError> {
         self.ds = Some(self.r.depth_stencil(p.state)?);
         self.ds_refs = [p.front_ref, p.back_ref];
+        self.state_gen = self.state_gen.wrapping_add(1);
         Ok(())
     }
 
@@ -275,6 +301,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         dr::occlusion_mode(p.mode)?;
         self.vis_mode = p.mode;
         self.vis_offset = p.offset;
+        self.state_gen = self.state_gen.wrapping_add(1);
         Ok(())
     }
 
@@ -423,7 +450,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
     /// The vertex/tiler stream, started at the first draw of the batch.
     fn vt_start(&mut self) -> Result<(), PlanError> {
         if self.vt.is_none() {
-            let mut c = Cs::new();
+            let mut c = Cs::with_capacity(self.draw_hint.saturating_mul(40).saturating_add(64));
             c.req_resource(false, false, true, true)?;
             c.init_scoreboards()?;
             c.clean_invalidate_all()?;
@@ -434,37 +461,88 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// Resource tables and FAU of one render stage; the stage's shader program addresses are set by the caller.
     /// The draw sysvals of the vertex stage get `vals` written into their FAU words.
-    fn stage_tables(&mut self, s: usize, sh: &ComputeShader, vals: DrawVals, attr: Option<(u64, u64)>, blend: Option<&BlendFau>) -> Result<dr::Stage, PlanError> {
+    fn stage_tables(
+        &mut self,
+        s: usize,
+        sh: &ComputeShader,
+        vals: DrawVals,
+        attr: Option<(u64, u64)>,
+        blend: Option<([u32; 4], [u64; 8])>,
+        allow_fau_cache: bool,
+    ) -> Result<dr::Stage, PlanError> {
         if sh.tls_size > 0 || sh.wls_size > 0 {
             return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
         }
-        let sysvals = stage_sysvals(sh, s == VERTEX)?;
-        let mut fau = bind_fau(&self.rbind[s], sh);
-        for (id, at) in sysvals {
-            let words: Vec<u32> = match id {
-                sysval::VIEWPORT_SCALE => vals.vp_scale.to_vec(),
-                sysval::VIEWPORT_OFFSET => vals.vp_offset.to_vec(),
-                sysval::NOPERSPECTIVE_MASK => vec![vals.noperspective_mask],
-                sysval::RT_CONVERSION => vals.rt_conv.to_vec(),
-                _ => vec![draw_value(id, vals)],
+        let vertex = s == VERTEX;
+        for sv in &sh.sysvals {
+            match sv.id {
+                sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT if vertex => {}
+                sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
+                sysval::RT_CONVERSION if !vertex => {}
+                sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
+                sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
+                sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT => {
+                    return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
+                }
+                _ => return Err(PlanError::Unsupported("compute system value in a render shader is not lowered")),
+            }
+        }
+        let mut fau_len = fau_bytes(sh);
+        if blend.is_some() {
+            fau_len = fau_len.max(pipeline::BLEND_DESC_FAU + 8 * 8);
+        }
+        if fau_len / 8 > FAU_MAX_WORDS as usize {
+            return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
+        }
+        let srt = self.bound_resource_tables(s, sh, attr)?;
+        if allow_fau_cache {
+            let bgen = self.rbind[s].buf_gen;
+            let pkey = self.rpipe_handle;
+            if let Some((_, _, _, _, fau_word)) = self.rbind[s].cached_fau.filter(|(g, p, v, b, _)| {
+                *g == bgen && *p == pkey && *v == vals && *b == blend
+            }) {
+                return Ok(dr::Stage { srt, fau: fau_word, spd: sh.spd_va, tsd: 0 });
+            }
+        }
+        let (fau_va, fau) = self.up.alloc_zeroed_mut(fau_len, 16)?;
+        bind_fau_into(fau, &self.rbind[s], sh);
+        for sv in &sh.sysvals {
+            let at = sv.fau_offset as usize;
+            let words: &[u32] = match sv.id {
+                sysval::VIEWPORT_SCALE => &vals.vp_scale,
+                sysval::VIEWPORT_OFFSET => &vals.vp_offset,
+                sysval::RT_CONVERSION => &vals.rt_conv,
+                sysval::NOPERSPECTIVE_MASK => std::slice::from_ref(&vals.noperspective_mask),
+                _ => {
+                    let v = draw_value(sv.id, vals);
+                    if at + 4 > fau.len() {
+                        return Err(PlanError::Malformed("render sysval outside the FAU block"));
+                    }
+                    put_u32(fau, at, v);
+                    continue;
+                }
             };
             if at + 4 * words.len() > fau.len() {
                 return Err(PlanError::Malformed("render sysval outside the FAU block"));
             }
             for (i, w) in words.iter().enumerate() {
-                put_u32(&mut fau, at + 4 * i, *w);
+                put_u32(fau, at + 4 * i, *w);
             }
         }
-        if let Some(b) = blend {
-            write_blend_fau(&mut fau, b)?;
+        if let Some((consts, descs)) = blend {
+            for (k, w) in consts.iter().enumerate() {
+                put_u32(fau, pipeline::BLEND_CONST_FAU + 4 * k, *w);
+            }
+            for (i, d) in descs.iter().enumerate() {
+                put_u64(fau, pipeline::BLEND_DESC_FAU + 8 * i, *d);
+            }
         }
-        if fau.len() / 8 > FAU_MAX_WORDS as usize {
-            return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
+        let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
+        if allow_fau_cache {
+            let bgen = self.rbind[s].buf_gen;
+            self.rbind[s].cached_fau = Some((bgen, self.rpipe_handle, vals, blend, fau_word));
         }
-        let (tex, smp) = encode_bound(&mut *self.up, &self.rbind[s], sh)?;
-        let srt = self.resource_tables_with(sh, tex, smp, attr)?;
-        let fau_va = self.up.put(&fau, 16)?;
-        Ok(dr::Stage { srt, fau: fau_va | ((fau.len() as u64 / 8) << 56), spd: sh.spd_va, tsd: 0 })
+        Ok(dr::Stage { srt, fau: fau_word, spd: sh.spd_va, tsd: 0 })
     }
 
     /// Blend descriptor words of one target for this draw (see select_blend_words).
@@ -481,8 +559,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if fs.varyings.is_empty() {
             return Err(PlanError::Unsupported("LD_VAR fragment shader reports no generic varyings"));
         }
+        if let Some((pkey, vsz, cached)) = self.last_vary_attr {
+            if pkey == self.rpipe_handle && vsz == vary_size {
+                return Ok(cached);
+            }
+        }
         let count = fs.varyings.iter().map(|v| v.index + 1).max().unwrap_or(0);
-        let mut table = vec![0u8; count as usize * DESC_BYTES];
+        let bytes = count as usize * DESC_BYTES;
+        let (va, table) = self.up.alloc_zeroed_mut(bytes, 64)?;
         for v in &fs.varyings {
             if v.offset < 0 {
                 return Err(PlanError::Unsupported("fragment varying the vertex stage does not write (or no vertex layout linked): LD_VAR descriptors not lowered"));
@@ -506,8 +590,9 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 table[at + 4 * k..at + 4 * k + 4].copy_from_slice(&word.to_le_bytes());
             }
         }
-        let va = self.up.put(&table, 64)?;
-        Ok((va, table.len() as u64))
+        let res = (va, bytes as u64);
+        self.last_vary_attr = Some((self.rpipe_handle, vary_size, res));
+        Ok(res)
     }
 
     /// The vertex ids a triangle line-fill draw expands, with the base vertex they are relative to. Refused:
@@ -542,6 +627,139 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// DRAW / DRAW_INDEXED / indirect draws: one RUN_IDVS2 on the vertex/tiler stream of the open pass.
     pub(super) fn draw(&mut self, prim_: u32, call: Call) -> Result<(), PlanError> {
+        if !matches!(call, Call::Indirect { .. }) {
+            if let Some(mut tmpl) = self.direct_tmpl.take() {
+                let call_params = match call {
+                    Call::Direct { vertex_start, vertex_count, instance_count, base_instance }
+                        if tmpl.indexed_type.is_none() =>
+                    {
+                        Some((vertex_start, vertex_count, instance_count, base_instance, None))
+                    }
+                    Call::Indexed { index, index_type: metal_index, index_offset, index_count, instance_count, base_vertex, base_instance }
+                        if tmpl.indexed_type == Some(metal_index) =>
+                    {
+                        Some((base_vertex as u32, index_count, instance_count, base_instance, Some((index, index_offset))))
+                    }
+                    _ => None,
+                };
+                let matches = call_params.is_some()
+                    && self.pass.is_some()
+                    && self.pass_draw.is_some()
+                    && tmpl.state_gen == self.state_gen
+                    && tmpl.prim == prim_
+                    && !self.r.draw_probes_enabled();
+                if matches {
+                    let (vertex_start, draw_count, instance_count, base_instance, idx_info) = call_params.unwrap();
+                    let vs_buf_dirty = tmpl.vs_buf_gen != self.rbind[VERTEX].buf_gen;
+                    let vs_sysval_dirty = tmpl.has_draw_sysvals
+                        && (tmpl.vertex_start != vertex_start || tmpl.base_instance != base_instance);
+                    let vs_srt_dirty = tmpl.vs_tex_gen != self.rbind[VERTEX].tex_gen
+                        || tmpl.vs_smp_gen != self.rbind[VERTEX].smp_gen;
+                    let fs_buf_dirty = tmpl.has_fs && tmpl.fs_buf_gen != self.rbind[FRAGMENT].buf_gen;
+                    let fs_srt_dirty = tmpl.has_fs
+                        && (tmpl.fs_tex_gen != self.rbind[FRAGMENT].tex_gen
+                            || tmpl.fs_smp_gen != self.rbind[FRAGMENT].smp_gen);
+                    let can_fast = (!vs_buf_dirty && !vs_sysval_dirty || tmpl.has_vs_fau)
+                        && (!fs_buf_dirty || tmpl.has_fs_fau);
+                    if can_fast {
+                        let mut delta = [0u64; 13];
+                        let mut n = 0usize;
+                        let mut index_offset_elems = 0u32;
+                        if let Some((index_tok, index_offset)) = idx_info {
+                            let elem_bytes = u64::from(tmpl.index_elem_bytes);
+                            if index_offset % elem_bytes != 0 {
+                                return Err(PlanError::Malformed("index offset alignment"));
+                            }
+                            let g = self.resolve_buffer_cached(index_tok)?;
+                            if index_offset + u64::from(draw_count) * elem_bytes > g.bytes {
+                                return Err(PlanError::Malformed("index range outside the buffer"));
+                            }
+                            let size = u32::try_from(g.bytes).map_err(|_| PlanError::Malformed("index buffer size"))?;
+                            index_offset_elems = (index_offset / elem_bytes) as u32;
+                            if g.va != tmpl.index_buf_va || size != tmpl.index_buf_size {
+                                tmpl.index_buf_va = g.va;
+                                tmpl.index_buf_size = size;
+                                delta[n] = crate::csf::move48(u64::from(idvs_sr::INDEX_BUFFER), g.va);
+                                delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::INDEX_BUFFER_SIZE), u64::from(size));
+                                n += 2;
+                            }
+                        }
+                        if vs_buf_dirty || vs_sysval_dirty {
+                            let pipe = self.rpipe.as_ref().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
+                            let sh = &pipe.vertex.sh;
+                            let fau_len = tmpl.vs_fau_base.len();
+                            let (fau_va, fau) = self.up.put_mut(&tmpl.vs_fau_base, 16)?;
+                            bind_fau_into(fau, &self.rbind[VERTEX], sh);
+                            tmpl.vs_buf_gen = self.rbind[VERTEX].buf_gen;
+                            if let Some(at) = tmpl.first_vertex_off {
+                                put_u32(fau, at, vertex_start);
+                            }
+                            if let Some(at) = tmpl.base_vertex_off {
+                                put_u32(fau, at, if tmpl.indexed_type.is_some() { vertex_start } else { 0 });
+                            }
+                            if let Some(at) = tmpl.base_instance_off {
+                                put_u32(fau, at, base_instance);
+                            }
+                            tmpl.vertex_start = vertex_start;
+                            tmpl.base_instance = base_instance;
+                            let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
+                            delta[n] = crate::csf::move32(u64::from(idvs_sr::VERTEX_FAU), fau_word & 0xffff_ffff);
+                            delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::VERTEX_FAU + 1), fau_word >> 32);
+                            n += 2;
+                        }
+                        if vs_srt_dirty {
+                            let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
+                            let srt = self.bound_resource_tables(VERTEX, &pipe.vertex.sh, None)?;
+                            tmpl.vs_tex_gen = self.rbind[VERTEX].tex_gen;
+                            tmpl.vs_smp_gen = self.rbind[VERTEX].smp_gen;
+                            delta[n] = crate::csf::move48(u64::from(idvs_sr::VERTEX_SRT), srt);
+                            n += 1;
+                        }
+                        if fs_buf_dirty {
+                            let pipe = self.rpipe.as_ref().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
+                            if let Some(fragment) = pipe.fragment.as_ref() {
+                                let fau_len = tmpl.fs_fau_base.len();
+                                let (fau_va, fau) = self.up.put_mut(&tmpl.fs_fau_base, 16)?;
+                                bind_fau_into(fau, &self.rbind[FRAGMENT], &fragment.sh);
+                                tmpl.fs_buf_gen = self.rbind[FRAGMENT].buf_gen;
+                                let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
+                                delta[n] = crate::csf::move32(u64::from(idvs_sr::FRAGMENT_FAU), fau_word & 0xffff_ffff);
+                                delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::FRAGMENT_FAU + 1), fau_word >> 32);
+                                n += 2;
+                            }
+                        }
+                        if fs_srt_dirty {
+                            let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
+                            if let Some(fragment) = pipe.fragment.as_ref() {
+                                let srt = self.bound_resource_tables(FRAGMENT, &fragment.sh, tmpl.fs_attr)?;
+                                tmpl.fs_tex_gen = self.rbind[FRAGMENT].tex_gen;
+                                tmpl.fs_smp_gen = self.rbind[FRAGMENT].smp_gen;
+                                delta[n] = crate::csf::move48(u64::from(idvs_sr::FRAGMENT_SRT), srt);
+                                n += 1;
+                            }
+                        }
+                        delta[n] = crate::csf::move32(u64::from(idvs_sr::INDEX_COUNT), u64::from(draw_count));
+                        delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::INSTANCE_COUNT), u64::from(instance_count));
+                        n += 2;
+                        if tmpl.indexed_type.is_some() {
+                            delta[n] = crate::csf::move32(u64::from(idvs_sr::INDEX_OFFSET), u64::from(index_offset_elems));
+                            n += 1;
+                        }
+                        delta[n] = crate::csf::move32(u64::from(idvs_sr::VERTEX_OFFSET), u64::from(vertex_start));
+                        delta[n + 1] = tmpl.run_word;
+                        n += 2;
+                        let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
+                        cs.words.extend_from_slice(&delta[..n]);
+                        if let Some(pd) = self.pass_draw.as_mut() {
+                            pd.draws += 1;
+                        }
+                        self.direct_tmpl = Some(tmpl);
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.direct_tmpl = None;
         if self.pass.is_none() {
             return Err(PlanError::Malformed("draw outside a render pass"));
         }
@@ -571,21 +789,31 @@ impl<'a, R: Resolver> Lower<'a, R> {
         if sc > 1 && pipe.alpha_to_one {
             return Err(PlanError::Unsupported("alpha-to-one in a multisampled draw is not lowered"));
         }
-        let (width, height, tiler, colors) = (pd.pin.width, pd.pin.height, pd.tiler, pd.pin.color.clone());
+        let (width, height, tiler) = (pd.pin.width, pd.pin.height, pd.tiler);
+        let color_len = pd.pin.color.len();
+        if color_len > 8 {
+            return Err(PlanError::Malformed("colour target count"));
+        }
+        let mut colors: [Option<(u32, u32, u32)>; 8] = [None; 8];
+        for (i, c) in pd.pin.color.iter().enumerate() {
+            if let Some(pl) = c.plane {
+                colors[i] = Some((pl.format.mtl, pl.format.chan_bits, pl.format.blend_fmt));
+            }
+        }
         let has_depth = pd.pin.depth.is_some();
         let has_stencil = pd.pin.stencil.is_some();
 
         // Colour targets: the pipeline's formats must match the pass attachments.
-        for i in 0..pipe.targets.len().max(colors.len()) {
+        for i in 0..pipe.targets.len().max(color_len) {
             let want = pipe.targets.get(i).map_or(0, |t| t.0);
-            let have = colors.get(i).and_then(|c| c.plane).map_or(0, |pl| pl.format.mtl);
+            let have = colors.get(i).and_then(|c| *c).map_or(0, |c| c.0);
             if want != have {
                 return Err(PlanError::Malformed("pipeline colour format differs from the render pass attachment"));
             }
         }
         let mut rt_bound = 0u32;
-        for (i, c) in colors.iter().enumerate() {
-            if c.plane.is_some() {
+        for (i, c) in colors[..color_len].iter().enumerate() {
+            if c.is_some() {
                 rt_bound |= 1 << i;
             }
         }
@@ -692,7 +920,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         vals.noperspective_mask = fragment.into_iter().flat_map(|f| &f.varyings)
             .filter(|v| v.noperspective && v.index < 32)
             .fold(0, |mask, v| mask | (1 << v.index));
-        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None)?;
+        let mut vs = self.stage_tables(VERTEX, &pipe.vertex.sh, vals.with_viewport(&vp), None, None, indirect.is_none())?;
         vs.spd = if prim_ == dr::prim::POINT { pipe.vertex.points_spd_va } else { pipe.vertex.sh.spd_va };
         // Blend descriptors: one per colour slot of the pass (null slots are off).
         // 522: always all 8 slots. A fragment shader not compiled with blend descriptors takes the BLEND descriptor of
@@ -701,23 +929,37 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // with PC 0 (AS1 execute fault at address 0). PanVK never meets this: every fragment shader reads driver blend
         // descriptors with the disabled one in unused slots (panvk_vX_shader.c:1554-1557, panvk_vX_blend.c:432-444).
         let rt_count = 8;
-        if colors.len() > rt_count {
-            return Err(PlanError::Malformed("colour target count"));
-        }
-        let mut bds = Vec::with_capacity(16 * rt_count);
-        let mut internal = Vec::with_capacity(rt_count);
-        for i in 0..rt_count {
-            let words = match (pipe.targets.get(i), colors.get(i).and_then(|c| c.plane)) {
-                (Some((fmt, st)), Some(pl)) if fragment.is_some() && *fmt != 0 => self.blend_words(st, pl.format.chan_bits)?,
-                _ => pipeline::blend_off()?.words,
+        let blend_color_bits = self.blend_color.map(f64::to_bits);
+        let (bds_va, internal) = if let Some((_, _, va, intern)) = self.last_bds.filter(|(p, bc, _, _)| {
+            *p == self.rpipe_handle && *bc == blend_color_bits
+        }) {
+            (va, intern)
+        } else {
+            let mut bds = [0u8; 16 * 8];
+            let mut internal = [0u64; 8];
+            static BLEND_OFF: std::sync::OnceLock<[u32; 4]> = std::sync::OnceLock::new();
+            let blend_off_words = match BLEND_OFF.get() {
+                Some(w) => *w,
+                None => {
+                    let w = pipeline::blend_off()?.words;
+                    let _ = BLEND_OFF.set(w);
+                    w
+                }
             };
-            internal.push(internal_half(&words));
-            bds.extend(words_bytes(&words));
-        }
-        if rt_count > 8 {
-            return Err(PlanError::Malformed("colour target count"));
-        }
-        let bds_va = self.up.put(&bds, 64)?;
+            for i in 0..rt_count {
+                let words = match (pipe.targets.get(i), colors[i]) {
+                    (Some((fmt, st)), Some((_, chan_bits, _))) if fragment.is_some() && *fmt != 0 => self.blend_words(st, chan_bits)?,
+                    _ => blend_off_words,
+                };
+                internal[i] = internal_half(&words);
+                for (k, w) in words.iter().enumerate() {
+                    bds[i * 16 + k * 4..i * 16 + k * 4 + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+            let va = self.up.put(&bds, 64)?;
+            self.last_bds = Some((self.rpipe_handle, blend_color_bits, va, internal));
+            (va, internal)
+        };
         let blend_desc = bds_va | rt_count as u64;
         // 521: the FAU slot holds the descriptor's internal half itself (load_blend_descriptor_pan reads it as the
         // descriptor), not its address. An address read as a descriptor is mode 0 (shader) with PC 0: the fragment
@@ -725,19 +967,19 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // PanVK prepare_fs: a null program still runs fixed-function
         // depth/stencil and occlusion. Clear the preceding draw's FS pointers.
         let mut fs = if let Some(fragment) = fragment {
-            let off = internal_half(&pipeline::blend_off()?.words);
-            let fs_blend = fragment.blend_descriptors.then(|| BlendFau {
-                consts: self.blend_color.map(|c| (c as f32).to_bits()),
-                descs: (0..8).map(|i| internal.get(i).copied().unwrap_or(off)).collect(),
+            let fs_blend = fragment.blend_descriptors.then(|| {
+                (self.blend_color.map(|c| (c as f32).to_bits()), internal)
             });
             let mut fs_vals = DrawVals::default().with_viewport(&vp);
-            for (i, c) in colors.iter().enumerate().take(8) {
-                if let Some(pl) = c.plane {
-                    let conv = crate::mali_v14::InternalConversion { memory_format: pl.format.blend_fmt, raw: false };
-                    fs_vals.rt_conv[i] = conv.pack().map_err(|_| PlanError::Unsupported("render target memory format does not pack"))?[0];
+            if fragment.sh.sysvals.iter().any(|sv| sv.id == sysval::RT_CONVERSION) {
+                for (i, c) in colors[..color_len].iter().enumerate() {
+                    if let Some((_, _, blend_fmt)) = *c {
+                        let conv = crate::mali_v14::InternalConversion { memory_format: blend_fmt, raw: false };
+                        fs_vals.rt_conv[i] = conv.pack().map_err(|_| PlanError::Unsupported("render target memory format does not pack"))?[0];
+                    }
                 }
             }
-            self.stage_tables(FRAGMENT, &fragment.sh, fs_vals, attr, fs_blend.as_ref())?
+            self.stage_tables(FRAGMENT, &fragment.sh, fs_vals, attr, fs_blend, true)?
         } else {
             dr::Stage::default()
         };
@@ -749,13 +991,34 @@ impl<'a, R: Resolver> Lower<'a, R> {
         } else {
             Vec::new()
         };
-        let tsd = self.up.put(&empty_local_storage()?, 64)?;
+        let tsd = if let Some(va) = self.empty_tsd {
+            va
+        } else {
+            let va = self.up.put(&empty_local_storage()?, 64)?;
+            self.empty_tsd = Some(va);
+            va
+        };
         vs.tsd = tsd;
         fs.tsd = tsd;
 
 
         // Viewport, scissor, depth/stencil (the depth compare is ALWAYS without a depth attachment).
-        let vr = dr::viewport_regs(&vp, self.scissor.unwrap_or([0, 0, width, height]))?;
+        let scissor = self.scissor.unwrap_or([0, 0, width, height]);
+        let vp_key = [
+            vp.x.to_bits(),
+            vp.y.to_bits(),
+            vp.width.to_bits(),
+            vp.height.to_bits(),
+            vp.znear.to_bits(),
+            vp.zfar.to_bits(),
+        ];
+        let vr = if let Some((_, _, cached)) = self.last_vp.filter(|(vk, sc_k, _)| *vk == vp_key && *sc_k == scissor) {
+            cached
+        } else {
+            let v = dr::viewport_regs(&vp, scissor)?;
+            self.last_vp = Some((vp_key, scissor, v));
+            v
+        };
         let mut ds = self.ds.unwrap_or(DepthStencilDesc { depth_compare: desc::mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() });
         if !has_depth {
             ds.depth_compare = desc::mtl::COMPARE_ALWAYS;
@@ -769,7 +1032,17 @@ impl<'a, R: Resolver> Lower<'a, R> {
             face.write_mask & 0xff != 0
                 && [face.fail, face.depth_fail, face.pass].iter().any(|&op| op != desc::mtl::STENCIL_KEEP)
         });
-        let zsd = self.up.put(&desc::depth_stencil_with(&ds, self.ds_refs, self.bias, fs_flags)?, 64)?;
+        let bias_bits = self.bias.map(f32::to_bits);
+        let zsd = if let Some((_, _, _, _, _, _, va)) = self.last_zsd.filter(|(d, r, b, f, hd, hs, _)| {
+            *d == self.ds && *r == self.ds_refs && *b == bias_bits && *f == fs_flags && *hd == has_depth && *hs == has_stencil
+        }) {
+            va
+        } else {
+            let zsd_bytes = desc::depth_stencil_with(&ds, self.ds_refs, self.bias, fs_flags)?;
+            let va = self.up.put(&zsd_bytes, 64)?;
+            self.last_zsd = Some((self.ds, self.ds_refs, bias_bits, fs_flags, has_depth, has_stencil, va));
+            va
+        };
 
         // Occlusion counting writes into the pass's visibility buffer.
         let (occlusion, oq) = if self.vis_mode == dr::mtl::VISIBILITY_COUNTING {
@@ -785,15 +1058,29 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
         let extended_fifo = pipe.vertex.flags & pipeline::refl::NEEDS_EXT_FIFO != 0
             || (draw_prim == dr::prim::POINT && pipe.vertex.flags & pipeline::refl::WRITES_POINT_SIZE != 0);
-        let (tiler_flags, tiler_flags2) = dr::primitive_flags(
-            dr::draw_mode(draw_prim)?,
+        let prim_key = (
+            draw_prim,
             idx_mali,
             self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP,
             pipe.vertex.secondary,
             extended_fifo,
             fs_flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
-        )?;
-        let dcd = dr::dcd_flags(&dr::DcdIn {
+        );
+        let (tiler_flags, tiler_flags2) = if let Some((_, cached)) = self.last_prim.filter(|(k, _)| *k == prim_key) {
+            cached
+        } else {
+            let pf = dr::primitive_flags(
+                dr::draw_mode(prim_key.0)?,
+                prim_key.1,
+                prim_key.2,
+                prim_key.3,
+                prim_key.4,
+                prim_key.5,
+            )?;
+            self.last_prim = Some((prim_key, pf));
+            pf
+        };
+        let dcd_in = dr::DcdIn {
             polygon: dr::is_polygon(draw_prim),
             cull_mode: self.raster.cull_mode,
             front_winding: self.raster.front_winding,
@@ -809,7 +1096,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             multisample: sc > 1,
             alpha_to_coverage: fragment.is_some() && pipe.alpha_to_coverage,
             evaluate_per_sample: fragment.is_some() && pipe.sample_shading && sc > 1,
-        })?;
+        };
+        let dcd = if let Some((_, cached)) = self.last_dcd.filter(|(k, _)| *k == dcd_in) {
+            cached
+        } else {
+            let d = dr::dcd_flags(&dcd_in)?;
+            self.last_dcd = Some((dcd_in, d));
+            d
+        };
 
         let regs = dr::IdvsRegs {
             vertex: vs,
@@ -834,6 +1128,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             line_width: dr::is_line(draw_prim).then_some(dr::LINE_WIDTH_ONE),
         };
         let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
+        let draw_start_word = cs.words.len();
         dr::emit_idvs(cs, &regs)?;
         if let Some((args_va, indexed)) = indirect {
             emit_indirect_args(cs, args_va, indexed, vs.fau & 0x00ff_ffff_ffff_ffff, &runtime)?;
@@ -898,6 +1193,92 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let cs = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
         cs.run_idvs2(0)?;
+        let tmpl_call = match call {
+            Call::Direct { vertex_start, base_instance, .. } => Some((None, 0u32, vertex_start, base_instance)),
+            Call::Indexed { index_type: metal_index, base_vertex, base_instance, .. } => {
+                let elem_bytes = dr::index_type(metal_index).map(|(_, b)| u32::from(b)).unwrap_or(0);
+                Some((Some(metal_index), elem_bytes, base_vertex as u32, base_instance))
+            }
+            Call::Indirect { .. } => None,
+        };
+        if let Some((indexed_type, index_elem_bytes, vertex_start, base_instance)) = tmpl_call {
+            let word_len = cs.words.len() - draw_start_word;
+            let has_vlimit = pipe.vertex.sh.sysvals.iter().any(|s| s.id == sysval::VERTEX_LIMIT);
+            if self.raster.fill_mode != dr::mtl::FILL_MODE_LINES && !has_vlimit && !self.r.draw_probes_enabled() && word_len > 0 {
+                let slice = &cs.words[draw_start_word..];
+                let has_move32 = |reg: u32| -> bool {
+                    let prefix = (0x02u64 << 56) | (u64::from(reg) << 48);
+                    slice.iter().any(|w| (*w >> 48) == (prefix >> 48))
+                };
+                let has_vs_fau = has_move32(idvs_sr::VERTEX_FAU) && has_move32(idvs_sr::VERTEX_FAU + 1);
+                let has_fs_fau = has_move32(idvs_sr::FRAGMENT_FAU) && has_move32(idvs_sr::FRAGMENT_FAU + 1);
+                let mut first_vertex_off = None;
+                let mut base_vertex_off = None;
+                let mut base_instance_off = None;
+                let mut has_draw_sysvals = false;
+                for s in &pipe.vertex.sh.sysvals {
+                    match s.id {
+                        sysval::FIRST_VERTEX => {
+                            first_vertex_off = Some(s.fau_offset as usize);
+                            has_draw_sysvals = true;
+                        }
+                        sysval::BASE_VERTEX => {
+                            base_vertex_off = Some(s.fau_offset as usize);
+                            has_draw_sysvals = true;
+                        }
+                        sysval::BASE_INSTANCE => {
+                            base_instance_off = Some(s.fau_offset as usize);
+                            has_draw_sysvals = true;
+                        }
+                        sysval::IS_INDEXED_DRAW => {
+                            has_draw_sysvals = true;
+                        }
+                        _ => {}
+                    }
+                }
+                let vs_fau_va = vs.fau & 0x00ff_ffff_ffff_ffff;
+                let vs_fau_len = ((vs.fau >> 56) as usize) * 8;
+                let vs_fau_base = if has_vs_fau && vs_fau_len > 0 {
+                    self.up.slice_at(vs_fau_va, vs_fau_len).map(|s| s.to_vec()).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let fs_fau_va = fs.fau & 0x00ff_ffff_ffff_ffff;
+                let fs_fau_len = ((fs.fau >> 56) as usize) * 8;
+                let fs_fau_base = if has_fs_fau && fs_fau_len > 0 {
+                    self.up.slice_at(fs_fau_va, fs_fau_len).map(|s| s.to_vec()).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                self.direct_tmpl = Some(DirectDrawTemplate {
+                    state_gen: self.state_gen,
+                    prim: prim_,
+                    indexed_type,
+                    index_elem_bytes,
+                    index_buf_va: index_buffer,
+                    index_buf_size: index_buffer_size,
+                    vs_buf_gen: self.rbind[VERTEX].buf_gen,
+                    vs_tex_gen: self.rbind[VERTEX].tex_gen,
+                    vs_smp_gen: self.rbind[VERTEX].smp_gen,
+                    fs_buf_gen: self.rbind[FRAGMENT].buf_gen,
+                    fs_tex_gen: self.rbind[FRAGMENT].tex_gen,
+                    fs_smp_gen: self.rbind[FRAGMENT].smp_gen,
+                    has_draw_sysvals,
+                    has_vs_fau: has_vs_fau && !vs_fau_base.is_empty(),
+                    has_fs_fau: has_fs_fau && !fs_fau_base.is_empty(),
+                    has_fs: fragment.is_some(),
+                    first_vertex_off,
+                    base_vertex_off,
+                    base_instance_off,
+                    vs_fau_base,
+                    fs_fau_base,
+                    fs_attr: attr,
+                    vertex_start,
+                    base_instance,
+                    run_word: *slice.last().unwrap(),
+                });
+            }
+        }
         if let Some(pd) = self.pass_draw.as_mut() {
             pd.draws += 1;
         }
@@ -910,6 +1291,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
 /// RGBA) at BLEND_CONST_FAU and, at BLEND_DESC_FAU + 8*rt, the internal half (words 2 and 3) of each colour target's
 /// BLEND descriptor, the disabled descriptor's for unused slots (PanVK fs.blend_descs[], panvk_vX_blend.c:432-444;
 /// the constant is the sysval of panvk_vX_cmd_draw.c:879-882).
+#[cfg(test)]
 pub(super) struct BlendFau {
     pub consts: [u32; 4],
     pub descs: Vec<u64>,
@@ -920,6 +1302,7 @@ pub(super) fn internal_half(words: &[u32; 4]) -> u64 {
     u64::from(words[2]) | u64::from(words[3]) << 32
 }
 
+#[cfg(test)]
 pub(super) fn write_blend_fau(fau: &mut Vec<u8>, b: &BlendFau) -> Result<(), PlanError> {
     if b.descs.len() > 8 {
         return Err(PlanError::Malformed("blend descriptor count"));
@@ -1012,3 +1395,4 @@ mod blend_tests {
         assert!(write_blend_fau(&mut fau, &BlendFau { consts: [0; 4], descs: vec![0; 9] }).is_err());
     }
 }
+use crate::mali_v14::enums::idvs_sr;

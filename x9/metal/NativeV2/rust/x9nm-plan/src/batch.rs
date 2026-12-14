@@ -204,13 +204,92 @@ impl BatchBuilder {
     }
 }
 
-/// A validated, read-only view of a serialized batch.
+enum BatchStorage<'a> {
+    Wire(&'a [u8]),
+    Recorded {
+        cmds: &'a [X9nmCommand],
+        resources: &'a [X9nmResourceToken],
+        ranges: &'a [X9nmPhysRange],
+        deps: &'a [X9nmFenceDependency],
+        arena: &'a [u8],
+    },
+}
+
+/// A validated, read-only view of a serialized or directly-recorded batch.
 pub struct BatchView<'a> {
-    bytes: &'a [u8],
+    storage: BatchStorage<'a>,
     pub header: X9nmBatchHeader,
 }
 
 impl<'a> BatchView<'a> {
+    /// Zero-copy validated view over already-recorded slices (skips wire serialization and CRC32).
+    pub fn from_recorded(
+        batch_id: u64,
+        address_space_generation: u64,
+        queue_id: u32,
+        mut flags: u32,
+        cmds: &'a [X9nmCommand],
+        resources: &'a [X9nmResourceToken],
+        ranges: &'a [X9nmPhysRange],
+        deps: &'a [X9nmFenceDependency],
+        arena: &'a [u8],
+    ) -> Result<Self, PlanError> {
+        if cmds.len() as u64 > X9NM_BATCH_MAX_COMMANDS
+            || resources.len() as u64 > X9NM_BATCH_MAX_RESOURCES
+            || ranges.len() as u64 > X9NM_BATCH_MAX_RANGES
+            || deps.len() as u64 > X9NM_BATCH_MAX_DEPENDENCIES
+            || arena.len() as u64 > X9NM_BATCH_MAX_BYTES / 2
+        {
+            return Err(PlanError::Exhausted("recorded batch exceeds limits"));
+        }
+        let mut total_payload = 0usize;
+        for c in cmds {
+            let end = (c.payload_offset as u64).checked_add(c.payload_bytes as u64).ok_or(PlanError::Malformed("payload overflow"))?;
+            if end > arena.len() as u64 || (c.payload_bytes != 0 && c.payload_offset % 8 != 0) {
+                return Err(PlanError::Malformed("recorder: command payload outside the arena or misaligned"));
+            }
+            if c.opcode == x9nm_opcode::PRESENT_DRAWABLE {
+                flags |= x9nm_batch_flags::HAS_PRESENT;
+            }
+            total_payload = total_payload.max(end as usize);
+        }
+        for t in resources {
+            if t.id == 0 {
+                return Err(PlanError::InvalidArgument("resource token id 0"));
+            }
+        }
+        let header = X9nmBatchHeader {
+            magic: X9NM_BATCH_MAGIC as u32,
+            abi_major: X9NM_COMMAND_BATCH_ABI_MAJOR as u16,
+            abi_minor: X9NM_COMMAND_BATCH_ABI_MINOR as u16,
+            total_bytes: (HEADER
+                + cmds.len() * core::mem::size_of::<X9nmCommand>()
+                + resources.len() * core::mem::size_of::<X9nmResourceDescriptor>()
+                + ranges.len() * core::mem::size_of::<X9nmPhysRange>()
+                + deps.len() * core::mem::size_of::<X9nmFenceDependency>()
+                + total_payload) as u32,
+            checksum: 0,
+            batch_id,
+            address_space_generation,
+            command_offset: 0,
+            command_count: cmds.len() as u32,
+            resource_offset: 0,
+            resource_count: resources.len() as u32,
+            range_offset: 0,
+            range_count: ranges.len() as u32,
+            dependency_offset: 0,
+            dependency_count: deps.len() as u32,
+            payload_offset: 0,
+            payload_bytes: arena.len() as u32,
+            queue_id,
+            flags,
+        };
+        Ok(Self {
+            storage: BatchStorage::Recorded { cmds, resources, ranges, deps, arena },
+            header,
+        })
+    }
+
     pub fn parse(bytes: &'a [u8]) -> Result<Self, PlanError> {
         let h: X9nmBatchHeader = read_at(bytes, 0).ok_or(PlanError::Malformed("short header"))?;
         if h.magic != X9NM_BATCH_MAGIC as u32 {
@@ -222,9 +301,8 @@ impl<'a> BatchView<'a> {
         if h.total_bytes as usize != bytes.len() || h.total_bytes as u64 > X9NM_BATCH_MAX_BYTES {
             return Err(PlanError::Malformed("total_bytes"));
         }
-        let mut copy = bytes.to_vec();
-        copy[12..16].fill(0);
-        if crc32_update(0, &copy) != h.checksum {
+        let crc = crc32_update(crc32_update(crc32_update(0, &bytes[..12]), &[0u8; 4]), &bytes[16..]);
+        if crc != h.checksum {
             return Err(PlanError::Malformed("checksum"));
         }
         let table = |off: u32, count: u32, size: usize, max: u64| -> Result<(), PlanError> {
@@ -243,7 +321,7 @@ impl<'a> BatchView<'a> {
         table(h.range_offset, h.range_count, core::mem::size_of::<X9nmPhysRange>(), X9NM_BATCH_MAX_RANGES)?;
         table(h.dependency_offset, h.dependency_count, core::mem::size_of::<X9nmFenceDependency>(), X9NM_BATCH_MAX_DEPENDENCIES)?;
         table(h.payload_offset, h.payload_bytes, 1, X9NM_BATCH_MAX_BYTES)?;
-        let v = Self { bytes, header: h };
+        let v = Self { storage: BatchStorage::Wire(bytes), header: h };
         for i in 0..h.command_count {
             let c = v.command(i).ok_or(PlanError::Malformed("command"))?;
             let end = (c.payload_offset as u64) + (c.payload_bytes as u64);
@@ -260,30 +338,54 @@ impl<'a> BatchView<'a> {
         Ok(v)
     }
 
-    fn item<T: Pod>(&self, off: u32, count: u32, i: u32) -> Option<T> {
+    fn item<T: Pod>(bytes: &[u8], off: u32, count: u32, i: u32) -> Option<T> {
         if i >= count {
             return None;
         }
-        read_at(self.bytes, off as usize + i as usize * core::mem::size_of::<T>())
+        read_at(bytes, off as usize + i as usize * core::mem::size_of::<T>())
     }
 
     pub fn command(&self, i: u32) -> Option<X9nmCommand> {
-        self.item(self.header.command_offset, self.header.command_count, i)
+        match self.storage {
+            BatchStorage::Wire(bytes) => Self::item(bytes, self.header.command_offset, self.header.command_count, i),
+            BatchStorage::Recorded { cmds, .. } => cmds.get(i as usize).copied(),
+        }
     }
     pub fn resource(&self, i: u32) -> Option<X9nmResourceDescriptor> {
-        self.item(self.header.resource_offset, self.header.resource_count, i)
+        match self.storage {
+            BatchStorage::Wire(bytes) => Self::item(bytes, self.header.resource_offset, self.header.resource_count, i),
+            BatchStorage::Recorded { resources, .. } => resources.get(i as usize).map(|&token| {
+                let mut d = X9nmResourceDescriptor { token, ..Default::default() };
+                d.gpu_addr.address_space_generation = self.header.address_space_generation;
+                d
+            }),
+        }
     }
     pub fn range(&self, i: u32) -> Option<X9nmPhysRange> {
-        self.item(self.header.range_offset, self.header.range_count, i)
+        match self.storage {
+            BatchStorage::Wire(bytes) => Self::item(bytes, self.header.range_offset, self.header.range_count, i),
+            BatchStorage::Recorded { ranges, .. } => ranges.get(i as usize).copied(),
+        }
     }
     pub fn dependency(&self, i: u32) -> Option<X9nmFenceDependency> {
-        self.item(self.header.dependency_offset, self.header.dependency_count, i)
+        match self.storage {
+            BatchStorage::Wire(bytes) => Self::item(bytes, self.header.dependency_offset, self.header.dependency_count, i),
+            BatchStorage::Recorded { deps, .. } => deps.get(i as usize).copied(),
+        }
     }
 
     /// The raw payload bytes of a command (variable-length records such as SET_BINDINGS with a BYTES tail).
     pub fn payload_bytes(&self, c: &X9nmCommand) -> Result<&'a [u8], PlanError> {
-        let start = self.header.payload_offset as usize + c.payload_offset as usize;
-        self.bytes.get(start..start + c.payload_bytes as usize).ok_or(PlanError::Malformed("payload"))
+        match self.storage {
+            BatchStorage::Wire(bytes) => {
+                let start = self.header.payload_offset as usize + c.payload_offset as usize;
+                bytes.get(start..start + c.payload_bytes as usize).ok_or(PlanError::Malformed("payload"))
+            }
+            BatchStorage::Recorded { arena, .. } => {
+                let start = c.payload_offset as usize;
+                arena.get(start..start + c.payload_bytes as usize).ok_or(PlanError::Malformed("payload"))
+            }
+        }
     }
 
     /// The leading record of a variable-length payload (SET_BINDINGS: the record, then the BYTES tail).
@@ -291,7 +393,10 @@ impl<'a> BatchView<'a> {
         if (c.payload_bytes as usize) < core::mem::size_of::<T>() {
             return Err(PlanError::Malformed("payload size"));
         }
-        read_at(self.bytes, self.header.payload_offset as usize + c.payload_offset as usize).ok_or(PlanError::Malformed("payload"))
+        match self.storage {
+            BatchStorage::Wire(bytes) => read_at(bytes, self.header.payload_offset as usize + c.payload_offset as usize).ok_or(PlanError::Malformed("payload")),
+            BatchStorage::Recorded { arena, .. } => read_at(arena, c.payload_offset as usize).ok_or(PlanError::Malformed("payload")),
+        }
     }
 
     /// The payload record of a command, refusing a size mismatch.
@@ -299,7 +404,10 @@ impl<'a> BatchView<'a> {
         if c.payload_bytes as usize != core::mem::size_of::<T>() {
             return Err(PlanError::Malformed("payload size"));
         }
-        read_at(self.bytes, self.header.payload_offset as usize + c.payload_offset as usize).ok_or(PlanError::Malformed("payload"))
+        match self.storage {
+            BatchStorage::Wire(bytes) => read_at(bytes, self.header.payload_offset as usize + c.payload_offset as usize).ok_or(PlanError::Malformed("payload")),
+            BatchStorage::Recorded { arena, .. } => read_at(arena, c.payload_offset as usize).ok_or(PlanError::Malformed("payload")),
+        }
     }
 }
 

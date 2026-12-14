@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "X9RenderKernel.h"
+#include "X9RenderMemory.h"
 #include "SweetSurface.h"
 #include "X9RenderPageTable.h"
 #include "X9RenderABIv2.h"
@@ -272,6 +273,38 @@ static void render_import_regions(task_t owner,uint64_t address,uint64_t bytes,u
   (unsigned long long)(at-address),(unsigned long long)bytes,spans,at<end?" incomplete":"");
  vm_map_deallocate(map);
 }
+static bool render_import_is_ro_immutable(task_t owner,uint64_t address,uint64_t bytes) {
+ if(!owner||!bytes||address+bytes<address)return false;
+ vm_map_t map=get_task_map_reference(owner);
+ if(!map)return false;
+ uint64_t at=address,end=address+bytes;
+ bool ok=true;
+ unsigned spans=0;
+ while(at<end&&spans<32) {
+  uint64_t next=end;
+  bool leaf=false;
+  for(unsigned level=0;level<8;level++) {
+   mach_vm_address_t start=at;mach_vm_size_t size=0;
+   natural_t depth=level;
+   vm_region_submap_short_info_data_64_t info={};
+   mach_msg_type_number_t count=VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+   kern_return_t kr=mach_vm_region_recurse(map,&start,&size,&depth,
+    (vm_region_recurse_info_t)&info,&count);
+   if(kr!=KERN_SUCCESS||start>at||!size||start+size<start||start+size<=at){ok=false;break;}
+   if(start+size<next)next=start+size;
+   if(!info.is_submap) {
+    if((info.protection&VM_PROT_WRITE)||(info.max_protection&VM_PROT_WRITE))ok=false;
+    leaf=true;break;
+   }
+  }
+  spans++;
+  if(!ok||!leaf||next<=at){ok=false;break;}
+  at=next;
+ }
+ if(at<end)ok=false;
+ vm_map_deallocate(map);
+ return ok;
+}
 /* Invoked by the existing accelerator's caller-scoped property lookup.
  * Desktop discovery may precede the async GPU worker: wait for actual service
  * registration, without holding the GPU owner lock or creating a fake device. */
@@ -468,9 +501,11 @@ class SweetX9RenderUserClient : public IOUserClient {
   IOReturn kr=memory->prepare(kIODirectionInOut);
   if(kr!=kIOReturnSuccess){memory->release();return kr;}
   context->next_handle=handle;
+  IOLockLock(context->submit_lock);
   auto &r=context->resources[slot];bzero(&r,sizeof(r));
   r.memory=memory;r.bytes=g.bytes;r.handle=handle;r.flags=X9RenderGPURead|X9RenderGPUWrite;r.prepared=true;
   r.initial_cache_clean=true;r.write_combined=true;r.created=mach_absolute_time();r.scanout=true;
+  IOLockUnlock(context->submit_lock);
   IOLog("X9 RENDER SCANOUT: pid=%d handle=%u slot=%u pa=%llx bytes=%llu %ux%u stride=%u\n",pid_from_task(context->owner),
    handle,g.slot,(unsigned long long)g.phys,(unsigned long long)g.bytes,g.width,g.height,g.stride);
   return kIOReturnSuccess;
@@ -478,7 +513,9 @@ class SweetX9RenderUserClient : public IOUserClient {
  void scanout_drop(X9RenderResource *r) {
   if(r->prepared)r->memory->complete(kIODirectionInOut);
   r->memory->release();
+  IOLockLock(context->submit_lock);
   bzero(r,sizeof(*r));
+  IOLockUnlock(context->submit_lock);
  }
 #include "SweetX9RenderV2.inc"
  IOReturn operation(uint32_t selector,IOExternalMethodArguments *a) {
@@ -641,18 +678,37 @@ class SweetX9RenderUserClient : public IOUserClient {
       (unsigned long long)request.bytes,import_wc?"wc":"cached",off?" (x9iw: skip disabled)":"");
    }
    uint32_t handle=++context->next_handle;
+  IOLockLock(context->submit_lock);
    context->resources[slot]={memory,request.bytes,handle,request.flags,true,selector==X9RenderImportHost,false,selector==X9RenderImportHost};
    context->resources[slot].write_combined=wc||import_wc;
    context->resources[slot].initial_cache_clean=wc||import_wc;
    context->resources[slot].created=mach_absolute_time();
    context->resources[slot].host_address=selector==X9RenderImportHost?request.host_address:0;
    context->resources[slot].surface_id=0;
+  context->resources[slot].ro_immutable=false;
    if(selector==X9RenderImportHost&&!import_wc) {
     static int lc=-1;
     if(lc<0){int v=0;lc=PE_parse_boot_argn("x9lc",&v,sizeof(v))&&v==1?1:0;
      IOLog("X9 RENDER LC: IOSurface lock-protocol cache maintenance %s (x9lc)\n",lc?"ON":"off");}
     if(lc)context->resources[slot].surface_id=sweet_surface_mapping_id(context->owner,request.host_address,request.bytes);
    }
+  IOLockUnlock(context->submit_lock);
+  if(selector==X9RenderImportHost&&!import_wc&&!(request.flags&X9RenderGPUWrite)&&
+     !context->resources[slot].surface_id&&
+     render_import_is_ro_immutable(context->owner,request.host_address,request.bytes)) {
+   X9RenderCacheRequest clean_once={X9_RENDER_ABI,handle,X9RenderClean,0,0,request.bytes};
+   if(x9_render_memory_cache(context,&context->resources[slot],&clean_once)==kIOReturnSuccess) {
+    IOLockLock(context->submit_lock);
+    context->resources[slot].ro_immutable=true;
+    context->resources[slot].initial_cache_clean=true;
+    IOLockUnlock(context->submit_lock);
+    static uint64_t ro_cnt=0,ro_bytes=0;
+    ro_cnt++;ro_bytes+=request.bytes;
+    if(ro_cnt<=4||!(ro_cnt&63))
+     IOLog("X9 RENDER IMPORT RO: immutable=%llu total_bytes=%llu last=%llu;cleaned once at import\n",
+      ro_cnt,ro_bytes,(unsigned long long)request.bytes);
+   }
+  }
    context->allocated_bytes+=request.bytes;
    context->window_allocs++;context->window_alloc_bytes+=request.bytes;
    if(selector==X9RenderAllocate&&context->allocated_bytes>=client_budget()*3/4)pressure_note(false);
@@ -671,7 +727,10 @@ class SweetX9RenderUserClient : public IOUserClient {
    if(r->prepared)r->memory->complete(r->memory->getDirection());
    r->memory->release();context->allocated_bytes-=r->bytes;
    context->window_releases++;context->window_release_bytes+=r->bytes;
-   bzero(r,sizeof(*r));return kIOReturnSuccess;
+  IOLockLock(context->submit_lock);
+  bzero(r,sizeof(*r));
+  IOLockUnlock(context->submit_lock);
+  return kIOReturnSuccess;
   }
   if(selector==X9RenderMap||selector==X9RenderUnmap) {
    if(a->structureInputSize!=sizeof(X9RenderMapping)||a->structureOutputSize)return kIOReturnBadArgument;
@@ -936,6 +995,18 @@ public:
     if(request.abi==X9_RENDER_ABI&&request.operation==(X9RenderClean|X9RenderDefer)) {
      if(!render_engine->cache_defer)return kIOReturnUnsupported;
      return render_engine->cache_defer(context,&request);
+    }
+    if(!context->scope_only&&context->submit_lock&&request.abi==X9_RENDER_ABI&&!request.reserved&&
+       request.operation&&!(request.operation&~3u)&&request.bytes&&
+       !((request.offset|request.bytes)&(X9_RENDER_CACHE_ATOM-1))) {
+     IOLockLock(context->submit_lock);
+     auto *r=resource(request.handle);
+     const bool wc_ok=r&&r->write_combined&&request.offset<=r->bytes&&request.bytes<=r->bytes-request.offset;
+     IOLockUnlock(context->submit_lock);
+     if(wc_ok) {
+      __asm__ volatile("dsb oshst":::"memory");
+      return kIOReturnSuccess;
+     }
     }
    }
   }

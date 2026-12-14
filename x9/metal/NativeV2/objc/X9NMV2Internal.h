@@ -151,6 +151,8 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     // views
     id<MTLTexture> _parent;
     NSUInteger _parentLevel, _parentSlice;
+    // lock-free cached default-format texture view handle (0 until first lookup)
+    std::atomic<uint64_t> _defaultViewHandle;
 }
 @end
 
@@ -159,6 +161,8 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     id<MTLDevice> _device;
     IOSurfaceRef _surface;      // retained
     X9nmSurfaceImport _import;
+    std::atomic<uint32_t> _lastSeed;
+    std::atomic<bool> _seedValid;
 }
 - (void)prepareForGPU;          // IOSurfaceGetSeed -> x9nm_iosurface_sync
 - (void)didCompleteGPUWrite;    // x9nm_iosurface_writeback after the writing command buffer completed
@@ -245,6 +249,7 @@ extern "C" NSError *x9nmv2_error(NSString *domain, NSInteger code, NSString *wha
 @interface X9NMV2Library : X9NMV2Object <MTLLibrary> {
 @public
     NSData *_metallib;          // MTLB bytes (immutable)
+    uint64_t _libraryId;        // unique monotonic id for immutable _metallib
     NSArray<NSString *> *_names, *_externNames;
     NSDictionary<NSString *, NSNumber *> *_stages;   // name -> MTLFunctionType
     NSString *_installName;

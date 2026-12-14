@@ -165,11 +165,26 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
         }
         ++g_st_views;
         views[@(fmt)] = v;
+        if (fmt == view->_format) {
+            view->_defaultViewHandle.store(v->_handle, std::memory_order_release);
+        }
         return v;
     }
 }
 
 extern "C" uint64_t x9nmv2_texture_view(id texture, MTLPixelFormat format, uint8_t descriptor_out[32], uint64_t *resource_id) {
+    if (__builtin_expect(format == MTLPixelFormatInvalid && !descriptor_out && !resource_id && texture != nil, 1)) {
+        static Class g_tex_class = Nil;
+        Class tex_cls = g_tex_class;
+        if (__builtin_expect(!tex_cls, 0)) {
+            tex_cls = [X9NMV2Texture class];
+            g_tex_class = tex_cls;
+        }
+        if (__builtin_expect(object_getClass(texture) == tex_cls, 1)) {
+            uint64_t h = ((X9NMV2Texture *)texture)->_defaultViewHandle.load(std::memory_order_acquire);
+            if (__builtin_expect(h != 0, 1)) return h;
+        }
+    }
     X9NMV2TextureView *v = x9nmv2_view_object(texture, format);
     if (!v) return 0;
     if (descriptor_out) memcpy(descriptor_out, v->_descriptor, 32);

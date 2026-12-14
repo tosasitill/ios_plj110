@@ -428,6 +428,9 @@ public:
 	IOBufferMemoryDescriptor *fX9FillCanvas; /* retained 1254x2760 logical pixels */
 	uint16_t      fX9FillColumns[X9_PANEL_W];
 	uint16_t      fX9FillRows[X9_PANEL_H];
+	struct x9_fill_run fX9FillRuns[X9_FILL_MAX_RUNS];
+	uint32_t      fX9FillRunCount;
+	bool          fX9FillCanvasStale;
 	void          presentFill(const uint8_t *rec);
 	void          fadeStep(const uint8_t *src, uint32_t srcStride, uint32_t step);
 
@@ -815,6 +818,8 @@ AppleCLCD::start(IOService *provider)
 			bzero(fX9FillCanvas->getBytesNoCopy(), (size_t)fRowBytes * fLogicalH);
 			x9_fill_columns(fX9FillColumns);
 			x9_fill_rows(fX9FillRows);
+			fX9FillRunCount = x9_fill_build_runs(fX9FillColumns, fX9FillRuns);
+			fX9FillCanvasStale = false;
 		}
 	}
 	/* Legacy panel window offset, rounded down to a 16-byte MDP address. */
@@ -3166,13 +3171,20 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const unsigned slot = !dbl ? 0 : fX9SubmitPending ? fX9PendSlot : (shown == 2 ? 0 : 2);
 	uint8_t *panel = slot == 2 ? fX9Slot2 : (uint8_t *)fPixels;
 	const uint32_t layout = x9_fill_layout_get();
-	const bool fuse_center = layout == X9_FILL_LAYOUT_CENTER &&
-	    __atomic_load_n(&sX9FillFused, __ATOMIC_RELAXED);
+	const bool fuse_enabled = __atomic_load_n(&sX9FillFused, __ATOMIC_RELAXED) != 0;
+	const bool fuse_center = layout == X9_FILL_LAYOUT_CENTER && fuse_enabled;
+	const bool fuse_stretch = layout == X9_FILL_LAYOUT_STRETCH && fuse_enabled;
 	bool center_fused = false;
+	bool stretch_fused = false;
+	const bool sample_next = (x9_fb_present_seq + 1 <= 12) || ((x9_fb_present_seq + 1) % (fTickHz * 2) == 0);
+	struct x9_fb_sample fused_sample = {};
+	bool has_fused_sample = false;
 	/* Exactly the legacy removal rule; mask is a changed-layer mask, not an
 	 * enable mask. Other retained layers are still drawn from the swap record. */
-	if ((mask & 1u) && get32(rec, 0x54) == 0)
+	if ((mask & 1u) && get32(rec, 0x54) == 0) {
 		bzero(canvas, (size_t)fRowBytes * fLogicalH);
+		fX9FillCanvasStale = false;
+	}
 	bool first = true;
 	unsigned drawn = 0, refused = 0;
 	const bool blend_enabled = x9_blend_enabled();
@@ -3219,12 +3231,13 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		const int32_t dx = (int32_t)get32(b, 0), dy = (int32_t)get32(b, 4);
 		/* Only a lone fullscreen BGRA primary replaces every logical pixel.
 		 * Preserve the retained canvas for the next clipped or blended swap. */
-		uint8_t *panel_content = nullptr;
-		if (fuse_center && layer == 0 && fmt == x9_display::FormatBGRA &&
+		const bool lone_fullscreen_bgra = layer == 0 && fmt == x9_display::FormatBGRA &&
 		    !get32(rec, 0x58) && !get32(rec, 0x5c) && !get32(rec, 0x60) &&
 		    !s->wrapped && !s->scanoutPhys && src != fPixels && src != (uintptr_t)fX9Slot2 &&
 		    sx == 0 && sy == 0 && dx == 0 && dy == 0 &&
-		    sw == (int32_t)fLogicalW && dw == sw && sh == (int32_t)fLogicalH && dh == sh) {
+		    sw == (int32_t)fLogicalW && dw == sw && sh == (int32_t)fLogicalH && dh == sh;
+		uint8_t *panel_content = nullptr;
+		if (fuse_center && lone_fullscreen_bgra) {
 			panel_content = panel + (uint64_t)X9_FILL_CENTER_Y * fRowBytes + X9_FILL_CENTER_X * 4;
 		}
 		/* Sample the same mapping and row pitch that draw_canvas consumes. */
@@ -3236,18 +3249,45 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			    x9_fb_present_seq + 1, layer, id, s->width, s->height, surface.bytes_per_row, s->bytesPerRow, surface.offset, s->pixelFormat, z.samples, z.nonblack, z.opaque, z.checksum,
 			    (int32_t)get32(a, 0), (int32_t)get32(a, 4), sw, sh, (int32_t)get32(b, 0), (int32_t)get32(b, 4), dw, dh);
 		}
-		bool ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
-		    sx, sy, sw, sh, dx, dy, dw, dh, fmt, !first && blend_enabled, panel_content);
-		center_fused |= ok && panel_content;
+		bool ok = false;
+		if (fuse_stretch && lone_fullscreen_bgra && src != 0 &&
+		    surface.bytes_per_element == 4 && surface.element_width == 1 && surface.element_height == 1 &&
+		    surface.width >= fLogicalW && surface.height >= fLogicalH &&
+		    (uint64_t)surface.bytes_per_row >= (uint64_t)fLogicalW * 4 &&
+		    surface.offset <= surface.memory_length &&
+		    (uint64_t)(fLogicalH - 1) * surface.bytes_per_row + (uint64_t)fLogicalW * 4 <=
+		        surface.memory_length - surface.offset) {
+			const uint8_t *surface_pixels = (const uint8_t *)(src + surface.offset);
+			x9_fill_expand_runs(panel, fRowBytes, surface_pixels, surface.bytes_per_row,
+			    fX9FillColumns, fX9FillRows, fX9FillRuns, fX9FillRunCount);
+			if (sample_next) {
+				fused_sample = x9_fb_sample_grid(surface_pixels, fLogicalW, fLogicalH, surface.bytes_per_row, 32);
+				has_fused_sample = true;
+			}
+			stretch_fused = true;
+			fX9FillCanvasStale = true;
+			ok = true;
+		} else {
+			if (fX9FillCanvasStale) {
+				if (!lone_fullscreen_bgra)
+					bzero(canvas, (size_t)fRowBytes * fLogicalH);
+				fX9FillCanvasStale = false;
+			}
+			ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
+			    sx, sy, sw, sh, dx, dy, dw, dh, fmt, !first && blend_enabled, panel_content);
+			center_fused |= ok && panel_content;
+		}
 		if (ok) { first = false; drawn++; } else refused++;
 		s->release();
 	}
 	if (layout == X9_FILL_LAYOUT_CENTER) {
 		if (center_fused) fCadenceCenterFused++;
 		x9_center_present(panel, fRowBytes, canvas, fRowBytes, center_fused);
+	} else if (stretch_fused) {
+		fCadenceCenterFused++;
 	} else {
-		x9_fill_expand(panel, fRowBytes, canvas, fRowBytes,
-		    fX9FillColumns, fX9FillRows);
+		x9_fill_expand_runs(panel, fRowBytes, canvas, fRowBytes,
+		    fX9FillColumns, fX9FillRows, fX9FillRuns, fX9FillRunCount);
 	}
 	/* WC stores must finish before the existing LK fresh-TE submit. */
 	__asm__ volatile("dsb sy" ::: "memory");
@@ -3291,7 +3331,9 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		    X9_CANVAS_W, X9_CANVAS_H, X9_PANEL_W, X9_PANEL_H, layout,
 		    layout == X9_FILL_LAYOUT_CENTER ? "point" : "stretch");
 		{   /* 529: unconditional (was x9vf only) */
-			struct x9_fb_sample z = x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
+			struct x9_fb_sample z = has_fused_sample
+			    ? fused_sample
+			    : x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
 			IOLog("X9 FILL canvas: sample=%u nonblack=%u opaque=%u checksum=%08x\n", z.samples, z.nonblack, z.opaque, z.checksum);
 		}
 	}

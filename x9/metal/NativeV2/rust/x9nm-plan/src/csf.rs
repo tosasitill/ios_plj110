@@ -37,6 +37,9 @@ impl StreamWriter {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn from_words(words: Vec<u64>) -> Self {
+        Self { words }
+    }
     pub fn push(&mut self, w: u64) {
         self.words.push(w);
     }
@@ -48,6 +51,9 @@ impl StreamWriter {
     }
     pub fn words(&self) -> &[u64] {
         &self.words
+    }
+    pub fn into_words(self) -> Vec<u64> {
+        self.words
     }
     pub fn write_le(&self, out: &mut [u8]) -> usize {
         let n = self.len_bytes().min(out.len() / 8 * 8);
@@ -68,6 +74,7 @@ mod tests {
     fn k_call(address: u64, length: u64) -> u64 { (length << 32) | (address << 40) | 0x2000000000000000 }
     fn k_wait(mask: u64) -> u64 { (mask << 16) | 0x300000000000000 }
     fn k_sync_set64(address: u64, data: u64) -> u64 { (data << 32) | (address << 40) | 0x3400000000000000 }
+    fn k_sync_wait64_gt(address: u64, data: u64) -> u64 { (1u64 << 28) | (data << 32) | (address << 40) | 0x3500000000000000 }
 
     #[test]
     fn matches_kernel_encodings() {
@@ -76,6 +83,17 @@ mod tests {
             assert_eq!(move32(reg, 0xdead_beef), k_move32(reg, 0xdead_beef));
             assert_eq!(call(reg, reg + 2), k_call(reg, reg + 2));
             assert_eq!(sync_set64(reg, reg + 2), k_sync_set64(reg, reg + 2));
+            let packed = crate::mali_v14::CSSYNCWAIT64 {
+                error_reject: false,
+                condition: crate::mali_v14::enums::cs_condition::GREATER,
+                data: (reg + 2) as u32,
+                address: reg as u32,
+                ..Default::default()
+            }
+            .pack()
+            .unwrap();
+            let expected = (packed[0] as u64) | ((packed[1] as u64) << 32);
+            assert_eq!(k_sync_wait64_gt(reg, reg + 2), expected);
         }
         assert_eq!(wait(0xffff), k_wait(0xffff));
         assert_eq!(nop(), 0);

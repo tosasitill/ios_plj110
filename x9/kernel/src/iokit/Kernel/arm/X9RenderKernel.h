@@ -37,6 +37,10 @@ struct X9RenderResource {
   * walk skips it. Reset on every submit, set only after the deferred clean
   * for the CURRENT submission succeeded. */
  bool dirty_maintained;
+ /* Read-only host import whose covering VM regions all lack VM_PROT_WRITE
+  * in both protection and max_protection: cleaned once at import, never
+  * dirtyable by CPU or GPU (GPU mapping is X9RenderGPURead only). */
+ bool ro_immutable;
  /* Rebuilt under the context + GPU owner locks from EVERY live GPU mapping,
   * not from a draw's resource list or dirty notifications. Bounding intervals
   * deliberately include holes between mappings and all indirect accesses.
