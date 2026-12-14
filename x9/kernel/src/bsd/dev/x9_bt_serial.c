@@ -15,6 +15,7 @@
 #include <sys/sysctl.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
+#include <kern/clock.h>
 #include <kern/locks.h>
 #include <kern/thread.h>
 #include <miscfs/devfs/devfs.h>
@@ -224,6 +225,28 @@ static int serial_select(dev_t d __unused,int which,void *wql,struct proc *p)
     if(!ready) selrecord(p,which==FREAD?&serial.readers:&serial.writers,wql);
     lck_mtx_unlock(&serial_lock); return ready;
 }
+/* serial_lock held. RX and TX share wake_io(), so a relative timeout on
+ * every wake never expires under RX traffic with a partial H4 write. */
+static int drain_locked(void)
+{
+    uint32_t generation=serial.generation;
+    int error=io_status();
+    if(error || !serial.tlen) return error;
+    uint64_t deadline;
+    clock_interval_to_deadline(2,NSEC_PER_SEC,&deadline);
+    do {
+        uint64_t now; clock_get_uptime(&now);
+        if(now>=deadline) return EWOULDBLOCK;
+        int waited=msleep1(&serial.tlen,&serial_lock,PZERO|PCATCH,"x9btdrain",deadline);
+        /* A worker fault also empties the queue. Preserve its errno, and
+         * never let a replacement session satisfy the original drain. */
+        error=io_status();
+        if(error) return error;
+        if(generation!=serial.generation) return ENXIO;
+        if(waited) return waited;
+    } while(serial.tlen);
+    return 0;
+}
 static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unused,struct proc *p __unused)
 {
     int error=0;
@@ -236,6 +259,9 @@ static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unu
         serial.read_stopping=true; wake_io(); break;
     case 0x40487413: memcpy(data,&serial.line,sizeof(serial.line)); break; /* GETA */
     case 0x80487414: case 0x80487415: case 0x80487416: /* SETA/W/F */
+        error=(uint32_t)cmd==0x80487414?io_status():drain_locked();
+        if(error) break;
+        if((uint32_t)cmd==0x80487416) serial.rhead=serial.rlen=0;
         memcpy(&serial.line,data,sizeof(serial.line)); break;
     case 0x80085402: { /* IOSSIOSPEED records host request; board owns 24M. */
         uint64_t speed; memcpy(&speed,data,sizeof(speed));
@@ -247,23 +273,13 @@ static int serial_ioctl(dev_t d __unused,u_long cmd,caddr_t data,int flags __unu
     case 0x40047473: { int n=(int)serial.tlen; memcpy(data,&n,sizeof(n)); break; }
     case 0x80047410: { /* Flush is serialized with queued userspace bytes. */
         int what; memcpy(&what,data,sizeof(what));
+        /* TX already peeked by the board cannot safely be withdrawn.
+         * Reject a combined flush before discarding any input. */
+        if((!what || (what&FWRITE)) && serial.tlen) { error=EBUSY; break; }
         if(!what || (what&FREAD)) serial.rhead=serial.rlen=0;
-        /* TX already peeked by the board cannot safely be withdrawn. */
-        if(!what || (what&FWRITE)) { if(serial.tlen) error=EBUSY; }
         wake_io(); break;
     }
-    case 0x2000745e: { /* Never report drain success after a timeout. */
-        struct timespec timeout={2,0};
-        error=io_status();
-        while(serial.tlen && !(error=io_status())) {
-            error=msleep(&serial.tlen,&serial_lock,PZERO|PCATCH,"x9btdrain",&timeout);
-            if(error) break;
-        }
-        /* A worker fault clears tlen while waking this waiter; an empty
-         * queue by itself is NOT successful physical drain. */
-        if(!error) error=io_status();
-        break;
-    }
+    case 0x2000745e: error=drain_locked(); break; /* TIOCDRAIN */
     case 0x2000740d: case 0x2000740e: /* Single-open ownership enforced above. */
     case 0x8004667e: break; /* FIONBIO: VFS records nonblocking state. */
     default: error=ENOTTY; break; /* Do not invent modem-line or async status. */
