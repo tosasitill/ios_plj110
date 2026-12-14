@@ -18,16 +18,19 @@ struct x9a_operation {
  uint8_t req[X9Q_REQ];
  struct waiter {bool used,reply;unsigned slot;uint64_t generation;uint8_t req[7];} waiters[8];
 };
-static x9a_operation x9a_op;
+// One submitted mutation. D93 also pushes the other SIM's final Action1
+// before 0102. Reserve that request, never a second in-flight transaction.
+static x9a_operation x9a_op,x9a_pending;
 static uint64_t x9a_epoch;
-static bool x9a_busy(){return x9a_op.used;}
+static bool x9a_busy(){return x9a_op.used||x9a_pending.used;}
 static bool x9a_live(const x9a_operation::waiter &w){return w.slot<CBQ_MAX_CLIENTS&&x9q_clients[w.slot].generation==w.generation;}
 static bool x9a_client_busy(unsigned slot){
+ for(const auto &w:x9a_pending.waiters)if(w.used&&w.slot==slot&&x9a_live(w))return true;
  if(x9a_op.used)for(const auto &w:x9a_op.waiters)if(w.used&&w.slot==slot&&x9a_live(w))return true;
  return false;
 }
-static void x9a_reply(unsigned error){
- for(auto &w:x9a_op.waiters){
+static void x9a_reply(unsigned error,x9a_operation &op=x9a_op){
+ for(auto &w:op.waiters){
   if(w.used&&w.reply&&x9a_live(w)){
    x9q_packet p(w.req,(uint16_t)error);p.send(CBQ_PORT_BASE+w.slot,X9BB_PORT_BASE+1);
   }w.reply=false;
@@ -35,14 +38,21 @@ static void x9a_reply(unsigned error){
 }
 static void x9a_del(unsigned slot){
  for(auto &w:x9a_op.waiters)if(w.used&&w.slot==slot&&x9a_live(w))w.reply=false;
- // never cancel the mutation, even if the last waiter is gone
+ for(auto &w:x9a_pending.waiters)if(w.used&&w.slot==slot&&x9a_live(w))w.reply=false;
+ // A sent mutation must drain even if the last waiter is gone.
 }
-static bool x9a_waiter(unsigned slot,const uint8_t *req){
- for(auto &w:x9a_op.waiters)if(!w.used){
+static bool x9a_waiter(unsigned slot,const uint8_t *req,x9a_operation &op=x9a_op){
+ for(auto &w:op.waiters)if(!w.used){
   w.used=w.reply=true;w.slot=slot;w.generation=x9q_clients[slot].generation;memcpy(w.req,req,7);return true;
- }return false;
+ }
+ return false;
+}
+static void x9a_drop_pending(unsigned error){
+ x9a_reply(error,x9a_pending);
+ bzero(&x9a_pending,sizeof(x9a_pending));
 }
 static void x9a_cards_changed(){
+ if(x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
  ++x9a_epoch;
  bzero(x9w_last_dnn,sizeof(x9w_last_dnn)); // learned DNN belongs to the old card pair
  if(x9a_op.used)x9a_reply(X9Q_NOT_READY); // late old-card CNF cannot ACK a new card
@@ -102,39 +112,42 @@ static void x9a_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
  unsigned slot=local-CBQ_PORT_BASE,sim=x9w_clients[slot].sim_slot,error=0;
  const char *why="owner-or-readiness";
  x9w_frame f(0x101,1u<<sim);
- if(x9a_op.used){
-  bool identical=n==x9a_op.len&&!memcmp(req+7,x9a_op.req+7,n-7)&&sim==x9a_op.sim_slot;
-  for(auto &w:x9a_op.waiters)if(w.used&&w.slot==slot&&x9a_live(w)&&x9q_u16(req+1)==x9q_u16(w.req+1)){
-   if(!identical){w.reply=false;error=X9Q_ARG;} // never later ACK a changed reused txn
-   else if(w.reply)return; // pending retransmit, only one real command
+ // Only a named, final no-detach request may wait behind the other SIM.
+ bool defer=x9a_op.used&&sim!=x9a_op.sim_slot;
+ x9a_operation &op=defer?x9a_pending:x9a_op;
+ if(op.used){
+  bool identical=n==op.len&&!memcmp(req+7,op.req+7,n-7)&&sim==op.sim_slot;
+  for(auto &w:op.waiters)if(w.used&&w.slot==slot&&x9a_live(w)&&x9q_u16(req+1)==x9q_u16(w.req+1)){
+   if(!identical){w.reply=false;error=X9Q_ARG;}
+   else if(w.reply)return;
    else error=X9Q_NOT_READY;
    break;
   }
-  if(!error){
-   // 186 sends txn2/3 to the SAME SIM1 within 26ms. Join only byte-identical
-   // payloads on this route/epoch. Every waiter gets the real 0102 outcome,
-   // not BUSY-induced reset and not a premature duplicate-success ACK.
-   if(identical&&!x9a_op.hold&&!x9a_op.timed_out&&x9q_ms()<x9a_op.deadline&&x9a_op.epoch==x9a_epoch&&x9_md_mipc_online()&&x9a_waiter(slot,req)){
-    printf("X9 ATTACH: coalesced SIM%u txn %u on token %llu; await same real CNF\n",sim+1,x9q_u16(req+1),x9a_op.token);return;
-   }error=X9Q_BUSY;
+  if(!error&&identical&&!op.hold&&!op.timed_out&&x9q_ms()<op.deadline&&op.epoch==x9a_epoch&&
+     x9_md_mipc_online()&&x9a_waiter(slot,req,op)){
+   printf("X9 ATTACH: coalesced SIM%u txn %u deferred %u; await same real CNF\n",sim+1,x9q_u16(req+1),defer);return;
   }
+  if(!error)error=X9Q_BUSY;
  }
  if(!error)error=x9a_args(req,n,f,why);
  if(!error)why="owner-or-readiness";
  if(!error&&x9ds_mutating())error=X9Q_BUSY;
  if(!error)for(const x9w_bearer &b:x9w_bearers)if(b.used){error=X9Q_BUSY;break;}
  if(!error&&(sim>=x9_md_sim_count()||!x9w_control_ready||!x9_md_mipc_online()))error=X9Q_NOT_READY;
+ unsigned action=x9a_scalar(req,n,0x91,4);
+ if(!error&&defer&&(!x9q_tlv(req,n,0x14).n||action!=1||x9a_op.action!=1||x9a_op.hold||x9a_op.timed_out||
+    x9a_op.epoch!=x9a_epoch||x9q_ms()>=x9a_op.deadline))error=X9Q_BUSY;
  if(!error){
-  uint64_t token=f.submit();
-  if(!token)error=X9Q_BUSY;
+  uint64_t token=defer?0:f.submit();
+  if(!defer&&!token)error=X9Q_BUSY;
   else{
-   bzero(&x9a_op,sizeof(x9a_op));x9a_op.used=true;x9a_waiter(slot,req);
-   x9a_op.slot=slot;x9a_op.sim_slot=sim;x9a_op.generation=x9q_clients[slot].generation;
-   x9a_op.epoch=x9a_epoch;x9a_op.token=token;x9a_op.deadline=x9q_ms()+300000;
-   x9a_op.action=x9a_scalar(req,n,0x91,4);x9a_op.phase=X9A_CONFIG;
-   x9a_op.len=n;memcpy(x9a_op.req,req,n);
-   printf("X9 ATTACH: WDS c8 SIM%u client 0x%x txn %u action %u -> typed 0101 token %llu; await real 0102 result (payload private)\n",
-    sim+1,local,x9q_u16(req+1),x9a_op.action,token);return;
+   bzero(&op,sizeof(op));op.used=true;x9a_waiter(slot,req,op);
+   op.slot=slot;op.sim_slot=sim;op.generation=x9q_clients[slot].generation;
+   op.epoch=x9a_epoch;op.token=token;op.deadline=x9q_ms()+300000;
+   op.action=action;op.phase=X9A_CONFIG;
+   op.len=n;memcpy(op.req,req,n);
+   printf("X9 ATTACH: WDS c8 SIM%u client 0x%x txn %u action %u deferred %u token %llu; await real 0102\n",
+    sim+1,local,x9q_u16(req+1),op.action,defer,token);return;
   }
  }
  printf("X9 ATTACH: WDS c8 SIM%u txn %u refused error %u reason %s; primary %u roaming41 %u roaming42 %u action %u append %u mask %u/%u; no mutation (payload private)\n",
@@ -161,24 +174,58 @@ static void x9a_next(){
  if(x9a_op.token)printf("X9 ATTACH: SIM%u action2 %s -> typed 040b token %llu; await real 040c\n",
   x9a_op.sim_slot+1,x9a_op.phase==X9A_REATTACH?"reattach":"detach",x9a_op.token);
 }
+static void x9a_promote(){
+ if(!x9a_pending.used)return;
+ x9a_operation &op=x9a_pending;
+ bool live=false;
+ for(auto &w:op.waiters)if(w.used&&w.reply&&x9a_live(w)&&x9w_clients[w.slot].sim_slot==op.sim_slot)live=true;
+ if(!live||x9a_op.hold||x9a_op.timed_out||op.epoch!=x9a_epoch||x9q_ms()>=op.deadline||
+    !x9_md_mipc_online()||!x9w_control_ready||op.sim_slot>=x9_md_sim_count()){
+  x9a_drop_pending(X9Q_NOT_READY);return;
+ }
+ if(x9a_op.used)return;
+ // DDS can be requested while it waits on x9a_busy(); do not start a
+ // second attach across that transition, or if a bearer was acquired.
+ if(x9ds_mutating()){x9a_drop_pending(X9Q_BUSY);return;}
+ for(const x9w_bearer &b:x9w_bearers)if(b.used){x9a_drop_pending(X9Q_BUSY);return;}
+ x9w_frame f(0x101,1u<<op.sim_slot);const char *why=nullptr;
+ unsigned error=x9a_args(op.req,op.len,f,why);
+ if(error){x9a_drop_pending(error);return;}
+ op.token=f.submit();
+ if(!op.token){x9a_drop_pending(X9Q_BUSY);return;}
+ x9a_op=op;bzero(&op,sizeof(op));
+ printf("X9 ATTACH: submitted deferred SIM%u token %llu; await real 0102\n",x9a_op.sim_slot+1,x9a_op.token);
+}
 static void x9a_poll(uint8_t *response,unsigned room){
  if(!x9a_op.used)return;
  // Expire the host BEFORE consuming a ready CNF. A delayed poll must not
  // ACK a deadline-expired transaction just because its CNF is ready now.
  if(!x9a_op.hold&&!x9a_op.timed_out&&x9q_ms()>=x9a_op.deadline){
   x9a_op.timed_out=true;x9a_reply(X9Q_NOT_READY);
+  if(x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
   printf("X9 ATTACH: SIM%u phase %u token %llu timeout; retain owner for late CNF, no sent-command retry/reset\n",x9a_op.sim_slot+1,x9a_op.phase,x9a_op.token);
  }
  bool online=x9_md_mipc_online();
- if(!online||x9a_op.epoch!=x9a_epoch)x9a_reply(X9Q_NOT_READY);
+ if(!x9w_control_ready&&x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
+ if(!online||x9a_op.epoch!=x9a_epoch||x9a_op.hold){
+  x9a_reply(X9Q_NOT_READY);
+  if(x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
+ }
  unsigned n=0,result=2;
  unsigned expected=x9a_op.phase==X9A_CONFIG?0x102:0x40c;
  int ready=x9a_op.token?x9_md_mipc_take(x9a_op.token,response,room,&n):0;
  if(ready==1){
+  // The native take can sleep across the owner's deadline. A late result
+  // may drain its token, but cannot revive a reply or start deferred work.
+  if(!x9a_op.timed_out&&x9q_ms()>=x9a_op.deadline){
+   x9a_op.timed_out=true;x9a_reply(X9Q_NOT_READY);
+   if(x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
+  }
   bool good=x9w_wire(response,n)&&x9q_u16(response+10)==expected&&x9w_word(response,n,0,result);
   bzero(response,room);
   if(!good){
    x9a_reply(X9Q_INTERNAL);x9a_op.hold=true;
+   if(x9a_pending.used)x9a_drop_pending(X9Q_NOT_READY);
    printf("X9 ATTACH: malformed %04x SIM%u token %llu; outcome unknown, reserved until boot\n",expected,x9a_op.sim_slot+1,x9a_op.token);
    return;
   }
@@ -195,7 +242,7 @@ static void x9a_poll(uint8_t *response,unsigned room){
   if(x9a_op.phase>=X9A_DETACH&&(result||!same)){
    x9a_op.hold=true;printf("X9 ATTACH: PS restore not confirmed on original card; retain barrier until boot\n");return;
   }
-  bzero(&x9a_op,sizeof(x9a_op));return;
+  bzero(&x9a_op,sizeof(x9a_op));x9a_promote();return;
  }
  x9a_next();
 }
