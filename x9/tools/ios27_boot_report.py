@@ -5,6 +5,10 @@ USB events report transport only, never Trust, pairing or TLS.
 Cellular counters are snapshots; WDS Start lines are not active calls.
 Counts are observations. An absent line does not prove a successful operation.
 No device access, symbol dumps, raw paths from the device, or image data.
+
+Optional, on macOS: --poster-archive R.logarchive R-usb.txt
+Separate signals: a /private/var capability warning is not evidence of a
+store migration failure. Archive and USB clocks have different origins.
 """
 import argparse
 import collections
@@ -17,6 +21,8 @@ TIME = re.compile(r'^\[\s*([0-9]+\.[0-9]+)\]')
 # The shim can leave its final lk50 timestamp glued to the kernel banner.
 SHIM_PREFIX = re.compile(r'^lk50:\d+:[0-9a-fA-F]{1,16}:?(?=\[)')
 LOCKDOWN_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ lockdownd$')
+UI_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ (PosterBoard|fontservicesd)$')
+VAR_NO_DP = 'mount point (/private/var) does not support Data Protection'
 # The worker prints "MTU3 USB2 ECM ready" in mux mode as well. Only
 # ue0-specific lines attest to ECM. Even err=0 may mean static IP was disabled.
 ECM_ATTACH = re.compile(r'X9 USB: native BSD ue0 attached, static IPv4 err=(-?\d{1,10});')
@@ -105,10 +111,16 @@ def read_log(lines):
 
         # A local listener probe is not a connection from the Mac. Neither
         # observation attests to an authenticated session. Keep only event tags.
-        if stamp and ('X9 USB' in line or 'X9 exec: ' in line):
+        if stamp and ('X9 USB' in line or 'X9 exec: ' in line or VAR_NO_DP in line):
             message = line[stamp.end():].strip()
             if LOCKDOWN_EXEC.fullmatch(message):
                 event('lockdownd_exec')
+            elif match := UI_EXEC.fullmatch(message):
+                event(match[1].lower() + '_exec')
+            elif message.startswith(VAR_NO_DP):
+                # The logger can append the next boot-argument fragment
+                # without a line break. Never copy it into the report.
+                event('var_data_protection_unsupported')
             elif match := ECM_ATTACH.match(message):
                 event('usb_ecm_attached', static_ipv4_errno=int(match[1]))
             for prefix, kind in USB_EVENTS.items():
@@ -187,5 +199,31 @@ def summarize(path):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('logs', nargs='+', type=Path)
+    parser.add_argument('--poster-archive', type=Path, help='D93 24A446 logarchive; '
+                        'separate archive evidence, exit 1 on a confirmed store failure')
     args = parser.parse_args()
-    print(json.dumps([dict(log=p.name, intervals=list(summarize(p))) for p in args.logs], indent=2))
+    if args.poster_archive is None:
+        print(json.dumps([dict(log=p.name, intervals=list(summarize(p))) for p in args.logs], indent=2))
+    else:
+        import sys
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from ios27_poster_report import summarize_archive
+
+        if len(args.logs) != 1:
+            parser.error('--poster-archive takes exactly one USB capture')
+        try:
+            archive = summarize_archive(args.poster_archive)
+            # Whitelist the USB side too. Do not attribute a different
+            # boot's warning to this archive or emit identifiers/filenames.
+            boots = []
+            for record in summarize(args.logs[0]):
+                stages = [e for e in record['events'] if e['kind'] in (
+                    'var_data_protection_unsupported', 'sep_absent',
+                    'posterboard_exec', 'fontservicesd_exec')]
+                boots.append(dict(last_time_s=record['last_time_s'], events=stages,
+                                  posterboard_sig5=record['crashes']['PosterBoard SIG5']))
+        except (OSError, ValueError):
+            parser.error('cannot read USB capture or D93 24A446 archive; use macOS, '
+                         'one boot, intact Persist/Special traces and the matching shared cache')
+        print(json.dumps(dict(usb_intervals=boots, poster_archive=archive), indent=2))
+        raise SystemExit(int(bool(archive['blockers'])))
