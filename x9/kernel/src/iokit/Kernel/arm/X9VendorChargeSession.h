@@ -58,7 +58,7 @@ public:
     Reason reason() const { return reason_; }
     Key key() const { return key_; }
     Mode activeMode(uint64_t now) const {
-        return phase_ == Phase::Running && owns() && !port_.usbPriority() &&
+        return !inCallback_ && phase_ == Phase::Running && owns() && !port_.usbPriority() &&
             now >= lastNow_ && now < expires_ ? key_.mode : Mode::None;
     }
 
@@ -67,7 +67,7 @@ public:
     // stop acknowledgement must never be turned into automatic bus takeover.
     bool begin(Mode mode, uint64_t epoch, uint64_t now, uint64_t deadline,
                uint64_t stopWait) {
-        if (phase_ != Phase::Idle) return false;
+        if (reentered() || phase_ != Phase::Idle) return false;
         if (!owner_.context || !owner_.sample || !owner_.request || !owner_.stop)
             return reject(Reason::Unbound);
         if ((mode != Mode::SuperVOOC && mode != Mode::UFCS) || !epoch ||
@@ -94,10 +94,12 @@ public:
         observed_ = now;
         phase_ = Phase::Waiting;
         reason_ = Reason::None;
+        enterCallback();
         const Dispatch result = owner_.request(owner_.context, key_, sequence_);
+        const bool clean = leaveCallback();
         if (result == Dispatch::Refused) return release(Reason::Denied);
         if (!owns()) return lostLease();
-        if (result != Dispatch::Queued || port_.usbPriority()) {
+        if (!clean || result != Dispatch::Queued || port_.usbPriority()) {
             stop(port_.usbPriority() ? Reason::USB : Reason::Uncertain);
             return false;
         }
@@ -107,7 +109,7 @@ public:
     // Call on every relevant provider event, priority change and deadline,
     // including while draining. No repeated request or stop on timeout.
     void service(uint64_t now) {
-        if (phase_ == Phase::Idle) return;
+        if (reentered() || phase_ == Phase::Idle) return;
         if (!owns()) { lostLease(); return; }
         if (now < lastNow_) {
             if (draining()) phase_ = Phase::Quarantined;
@@ -151,13 +153,21 @@ public:
     // Dispatch detach, sleep/cancel and fault notifications with the original
     // key; delayed notifications cannot cancel a newer attempt.
     void cancel(const Key &key, uint64_t now, Reason why = Reason::Cancelled) {
-        if (phase_ == Phase::Idle || draining() || !matches(key)) return;
+        if (reentered() || phase_ == Phase::Idle || draining() || !matches(key)) return;
         if (why != Reason::Detached && why != Reason::Fault) why = Reason::Cancelled;
         if (now >= lastNow_) lastNow_ = now;
         stop(why);
     }
 
 private:
+    // A broken synchronous provider must not recursively submit, stop or
+    // release. The outer callback treats nested mutation as unreliable.
+    bool reentered() {
+        if (inCallback_) interrupted_ = true;
+        return inCallback_;
+    }
+    void enterCallback() { inCallback_ = true; interrupted_ = false; }
+    bool leaveCallback() { inCallback_ = false; return !interrupted_; }
     bool matches(const Key &k) const {
         return k.epoch == key_.epoch && k.ticket == key_.ticket && k.mode == key_.mode;
     }
@@ -168,7 +178,9 @@ private:
             s.irq == Path::Idle && s.dpdm == Path::Idle;
     }
     bool read(uint64_t now, Sample &s) {
-        if (!owner_.sample(owner_.context, key_, s) || !matches(s.key) ||
+        enterCallback();
+        const bool valid = owner_.sample(owner_.context, key_, s);
+        if (!leaveCallback() || !valid || !matches(s.key) ||
             s.sequence <= sequence_ || s.observed < observed_ ||
             s.observed > now || now >= s.expires) return false;
         if (!s.usbIdle) port_.setUsbPriority(true);
@@ -201,13 +213,15 @@ private:
         reason_ = why;
         stopAt_ = lastNow_;
         phase_ = Phase::Stopping;
-        if (owner_.stop(owner_.context, key_) != Dispatch::Queued)
-            phase_ = Phase::Quarantined;
+        enterCallback();
+        const Dispatch result = owner_.stop(owner_.context, key_);
+        if (!leaveCallback() || result != Dispatch::Queued) phase_ = Phase::Quarantined;
     }
 
     X9ChargePortLease &port_;
     const Owner owner_;
     Key key_ = {};
+    bool inCallback_ = false, interrupted_ = false;
     Phase phase_ = Phase::Idle;
     Reason reason_ = Reason::None;
     uint64_t lastNow_ = 0, observed_ = 0, sequence_ = 0, expires_ = 0;

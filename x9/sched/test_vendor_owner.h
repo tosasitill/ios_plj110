@@ -24,6 +24,7 @@ struct Board {
     D requestResult = D::Queued, stopResult = D::Queued;
     bool readOK = true, wrongEpoch = false, wrongTicket = false, wrongMode = false;
     bool usbDuringRequest = false, stale = false;
+    bool reenterSample = false, reenterRequest = false, reenterStop = false;
     unsigned reads = 0, requests = 0, stops = 0;
 
     Board() : session(port, {this, sample, request, stop}) {
@@ -60,6 +61,7 @@ struct Board {
         Board &b = *static_cast<Board *>(ctx);
         assert(b.port.owns(k.mode, k.epoch, k.ticket));
         ++b.reads;
+        if (b.reenterSample) b.session.service(b.s.observed);
         if (!b.readOK) return false;
         if (!b.stale) ++b.s.sequence;
         out = b.s;
@@ -76,6 +78,7 @@ struct Board {
         assert(!b.port.acquire(M::PD, k.epoch));
         b.submitted = k;
         ++b.requests;
+        if (b.reenterRequest) b.session.cancel(k, b.s.observed);
         if (b.usbDuringRequest) b.port.setUsbPriority(true);
         b.s.stage = T::Pending;
         return b.requestResult;
@@ -85,6 +88,7 @@ struct Board {
         assert(b.port.owns(k.mode, k.epoch, k.ticket) && same(b.submitted, k));
         assert(!b.port.acquire(M::PD, k.epoch));
         ++b.stops;
+        if (b.reenterStop) b.session.service(b.s.observed);
         return b.stopResult;
     }
 };

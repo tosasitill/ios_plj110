@@ -152,6 +152,29 @@ static void interruption(M mode) {
     }
 }
 
+static void reentry() {
+    Board b;
+    b.reenterSample = true;
+    assert(!b.begin(M::UFCS) && !b.requests && !b.port.busy());
+    b.reenterSample = false;
+    b.reenterRequest = true;
+    assert(!b.begin(M::UFCS) && b.requests == 1 && b.stops == 1 && b.port.busy());
+    b.reenterSample = true;
+    b.ended(11); // nested service cannot release the port
+    assert(b.port.busy() && b.stops == 1);
+    b.reenterSample = false;
+    b.ended(12);
+    assert(!b.port.busy());
+    Board c;
+    assert(c.begin(M::SuperVOOC));
+    c.reenterSample = c.reenterStop = true;
+    c.service(11);
+    assert(c.session.phase() == F::Quarantined && c.stops == 1);
+    c.reenterSample = false;
+    c.ended(12);
+    assert(!c.port.busy() && c.stops == 1);
+}
+
 static void drain() {
     Board b;
     assert(b.begin(M::UFCS));
@@ -199,6 +222,7 @@ int main() {
     arbitration();
     rejection();
     admissionClock();
+    reentry();
     for (M m : {M::SuperVOOC, M::UFCS}) {
         cycle(m);
         interruption(m);
