@@ -9,7 +9,8 @@
 #import "export27.h"
 #import <ImageIO/ImageIO.h>
 
-enum { Bars=8, W=1920, H=1080 };
+enum { Bars=8 };
+static unsigned W=1920, H=1080;
 // Black-subtracted linear R, G, B. Saturated patches are excluded from AWB;
 // neutral midgrey is the reference. 480 / (1023-64) rounds to sRGB code 188.
 static const uint16_t linear[Bars][3] = {
@@ -119,7 +120,7 @@ static void timing(void)
         CFRelease(photo);
         assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
     }
-    printf("Mac memory chart 1080p n=%d p50/p95",Runs);
+    printf("Mac memory chart %up n=%d p50/p95",H,Runs);
     report("start",start); report("start_to_sample",first);
     report("copy_to_heic",capture); report("heic_only",heic);
     puts("");
@@ -128,7 +129,9 @@ static void timing(void)
 int main(int argc, const char **argv)
 {
     @autoreleasepool {
-        assert(argc == 1 || (argc == 2 && !strcmp(argv[1],"--timing")));
+        bool uhd = argc == 2 && !strcmp(argv[1],"--timing-uhd");
+        assert(argc == 1 || uhd || (argc == 2 && !strcmp(argv[1],"--timing")));
+        if (uhd) { W = X9UHDWidth; H = X9UHDHeight; }
         uint8_t *raw = chart();
         if (argc == 2) {
             timing();

@@ -64,6 +64,12 @@ Bayer 相位、黑电平、增益、转向、两种范围、行填充及放大/�
 `x9/hevc/export27/run.sh --timing` 测内存输入到首样本及随后一帧到 HEIC 数据，
 不测传感器启动、屏幕显示或相册落盘。
 
+UHD / 全插值路径在同一条带内按源行号复用相邻三行解包结果；转向、缩放及
+传感器边界按实际行号取样。内部点使用整数四分级（两邻点或四邻点的均值），
+仅单位色彩矩阵且无阴影补偿时建表；边界仍按原始邻点计数。`test_preview.c`
+另对照 64 组全插值 NV12 与 64 组奇数尺寸 BGRA 的整条带/短切片结果。
+`x9/hevc/export27/run.sh --timing-uhd` 用同一张色卡测 3840×2160 输出。
+
 ### 应用内预览回归（macOS 14.4+，非相机设备测试）
 
 在仓库根目录使用当前 macOS Command Line Tools，为 d 指定未占用的 x9/out 子目录并创建，再执行：
@@ -266,7 +272,7 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 
 `camera_device.c:deliver` 只有在实际输出池成功、CoreVideo lock 成功、锁定后的 allocation/plane/stride/span 不越界且不相交、全部分片渲染成功、unlock 成功及本帧 port/PTS metadata 绑定成功后，才调用 `PixelBufferHandler` 并返回成功。NV12 要求正确的两 plane 和偶数尺寸；BGRA 要求非 planar。池背压、非法 layout、分片分配失败或 attachment 失败都不消费 `StillImageCaptureNow`，不增加照片已交付计数。上限沿现有预览 renderer 的 8192 像素边长，涵盖已声明 D22 Photo 尺寸。
 
-所有 renderer 返回 `bool`，失败意味着整张 buffer 不可发布。still 的 scratch 分组全部分配成功才替换旧指针/容量，避免早项 malloc 失败但后项成功时误认为可用；完整 NV12 和 BGRA still 共用逐像素 demosaic/缩放路径，BGRA 照片不再使用 2×2-cell 预览算法。分片按行对划分，短或奇数高度 BGRA 不留缝、不重复写。
+所有 renderer 返回 `bool`，失败意味着整张 buffer 不可发布。still 每条带一次性分配工作区，失败立即返回 false，结束即释放，不给调度线程留下常驻指针；完整 NV12 和 BGRA still 共用逐像素 demosaic/缩放路径，BGRA 照片不再使用 2×2-cell 预览算法。分片按行对划分，短或奇数高度 BGRA 不留缝、不重复写。
 
 `AddAttachmentsToSampleBuffer` 只接受自身 pixelbuffer 上已绑定且 port/PTS 有效的 metadata；没有“最近帧”fallback。samplebuffer 已有 metadata 的 port/原始 PTS 与自身图像冲突时返回错误，其它 graph-added keys 保留。RAW header 同时核对 NO_FOCUS、精确 v2 timing_flags、非零 SOF≤DONE、两份剩余 reserved 全零及 SOF/DONE 单调前进。以上为源码与真实 SDK 编译结果，**没有实际照片、前后切换或相机硬件验证；native capture 全链仍继续实现**。
 

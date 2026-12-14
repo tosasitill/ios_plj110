@@ -837,28 +837,30 @@ cfa(uint32_t bayer, int colour[4])
 	}
 }
 
-/* line y of the frame as values above black (y clamped into the frame) */
+/* demosaic_row clamps y; render_shape requires whole four-site groups. */
 static void
 unpack_line(const struct hakios_camera_frame *f, const uint8_t *raw, int y, int *out)
 {
-	y = y < 0 ? 0 : y >= (int)f->height ? (int)f->height - 1 : y;
 	const uint8_t *line = raw + (size_t)y * f->stride;
-
-	for (uint32_t x = 0; x + 3 < f->width + 3 && x < f->width; x += 4) {
+	for (uint32_t x = 0; x < f->width; x += 4) {
 		const uint8_t *g = line + (x >> 2) * 5;
-
-		for (int i = 0; i < 4 && x + i < f->width; i++) {
-			int v = (g[i] << 2 | (g[4] >> (i * 2) & 3)) - (int)f->black;
-
+		for (unsigned i = 0; i < 4; i++) {
+			int v = raw10_site(g, i) - (int)f->black;
 			out[x + i] = v < 0 ? 0 : v;
 		}
 	}
 }
 
+/* Interior full-resolution Bayer interpolation is exact in quarter
+ * steps. Only unshaded, unmixed channels can be looked up independently. */
+struct still_lut {
+	uint8_t channel[3][4 * 1023 + 1];
+};
+
 /* one line (y) at full size as 8-bit R, G, B, from the lines y - 1, y, y + 1 (l[0..2]) */
 static void
 full_line(const struct isp *isp, const struct hakios_camera_frame *f, const int *const l[3], uint32_t y, const int colour[4],
-    const struct pipe *p, uint8_t *rgb, uint32_t begin, uint32_t end)
+    const struct pipe *p, const struct still_lut *lut, uint8_t *rgb, uint32_t begin, uint32_t end)
 {
 	int w = (int)f->width;
 	float v_pos = f->height > 1 ? (float)y / (f->height - 1) : 0, gains[3] = { 1, 1, 1 };
@@ -868,19 +870,24 @@ full_line(const struct isp *isp, const struct hakios_camera_frame *f, const int 
 		 * are exact in int. Preserve the clamped reference at the edges. */
 		if (x > 0 && x + 1 < w && y && y + 1 < f->height) {
 			int site = (y & 1) * 2 + (x & 1), c = colour[site];
-			float v[3];
-			v[c] = l[1][x];
+			int v[3];
+			v[c] = l[1][x] * 4;
 			int horizontal = l[1][x - 1] + l[1][x + 1];
 			int vertical = l[0][x] + l[2][x];
 			if (c == 1) {
-				v[colour[site ^ 1]] = horizontal * 0.5f;
-				v[colour[site ^ 2]] = vertical * 0.5f;
+				v[colour[site ^ 1]] = horizontal * 2;
+				v[colour[site ^ 2]] = vertical * 2;
 			} else {
-				v[1] = (horizontal + vertical) * 0.25f;
-				v[2 - c] = (l[0][x - 1] + l[0][x + 1] + l[2][x - 1] + l[2][x + 1]) * 0.25f;
+				v[1] = horizontal + vertical;
+				v[2 - c] = l[0][x - 1] + l[0][x + 1] + l[2][x - 1] + l[2][x + 1];
 			}
-			if (isp->lsc.on) lsc_at(isp, (float)x / (w - 1), v_pos, gains);
-			pixel(isp, p, v[0] * gains[0], v[1] * gains[1], v[2] * gains[2], rgb + 3 * x);
+			if (lut) {
+				for (int i = 0; i < 3; i++)
+					rgb[3 * x + i] = lut->channel[i][v[i]];
+			} else {
+				if (isp->lsc.on) lsc_at(isp, (float)x / (w - 1), v_pos, gains);
+				pixel(isp, p, v[0] * 0.25f * gains[0], v[1] * 0.25f * gains[1], v[2] * 0.25f * gains[2], rgb + 3 * x);
+			}
 			continue;
 		}
 		float sum[3] = { 0, 0, 0 };
@@ -929,15 +936,24 @@ isp_render_full_nv12(const struct isp *isp, const struct hakios_camera_frame *f,
 	    first_row, end_row, video_range);
 }
 
-/* one line (y) of the sensor demosaiced, as 8-bit R, G, B (the unpacked lines around it in this thread's l) */
+/* Any three successive RAW rows have distinct slots. Tags are valid only
+ * in this strip, including when zoom revisits a row or rotation reverses the scan. */
 static void
 demosaic_row(const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw, uint32_t row, const int colour[4],
-    const struct pipe *p, int *const l[3], uint8_t *rgb, uint32_t begin, uint32_t end)
+    const struct pipe *p, const struct still_lut *lut, int *const lines[3], int tags[3], uint8_t *rgb, uint32_t begin, uint32_t end)
 {
+	const int *l[3];
 	for (int i = 0; i < 3; i++) {
-		unpack_line(f, raw, (int)row - 1 + i, l[i]);
+		int y = (int)row - 1 + i;
+		y = y < 0 ? 0 : y >= (int)f->height ? (int)f->height - 1 : y;
+		int slot = y % 3;
+		if (tags[slot] != y) {
+			unpack_line(f, raw, y, lines[slot]);
+			tags[slot] = y;
+		}
+		l[i] = lines[slot];
 	}
-	full_line(isp, f, (const int *const *)l, row, colour, p, rgb, begin, end);
+	full_line(isp, f, l, row, colour, p, lut, rgb, begin, end);
 }
 
 static bool
@@ -953,63 +969,34 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 	uint32_t x0, y0, cw, ch, fw = f->width;
 	int colour[4];
 	struct pipe p;
-	static __thread int *lines[3];
-	static __thread uint8_t *rows[2], *out[2];
 	struct sample_column { uint32_t left, right; float weight; };
-	static __thread struct sample_column *columns;
-	static __thread uint32_t have_fw, have_width;
 	int32_t cached[2] = { -1, -1 };
+	int tags[3] = { -1, -1, -1 };
 
-	/* Grow each scratch group transactionally. Failed allocation cannot poison its capacity. */
-	if (fw > have_fw) {
-		int *next_lines[3] = { NULL };
-		uint8_t *next_rows[2] = { NULL };
-		bool ready = true;
-
-		for (int i = 0; i < 3; i++) {
-			next_lines[i] = malloc(sizeof(int) * fw);
-			ready = ready && next_lines[i] != NULL;
-		}
-		for (int i = 0; i < 2; i++) {
-			next_rows[i] = malloc(3 * (size_t)fw);
-			ready = ready && next_rows[i] != NULL;
-		}
-		if (!ready) {
-			for (int i = 0; i < 3; i++) free(next_lines[i]);
-			for (int i = 0; i < 2; i++) free(next_rows[i]);
-			return false;
-		}
-		for (int i = 0; i < 3; i++) {
-			free(lines[i]);
-			lines[i] = next_lines[i];
-		}
-		for (int i = 0; i < 2; i++) {
-			free(rows[i]);
-			rows[i] = next_rows[i];
-		}
-		have_fw = fw;
-	}
-	if (width > have_width) {
-		uint8_t *next[2] = { malloc(3 * (size_t)width), malloc(3 * (size_t)width) };
-
-		struct sample_column *map = malloc(sizeof(*map) * width);
-		if (!map || next[0] == NULL || next[1] == NULL) {
-			free(map);
-			free(next[0]);
-			free(next[1]);
-			return false;
-		}
-		for (int i = 0; i < 2; i++) {
-			free(out[i]);
-			out[i] = next[i];
-		}
-		free(columns);
-		columns = map;
-		have_width = width;
-	}
+	/* render_shape bounds both widths at 8192. One aligned allocation,
+	 * owned by this strip, not a growing cache on each dispatch worker. */
+	size_t map_bytes = sizeof(struct sample_column) * width;
+	size_t raw_bytes = sizeof(int) * 3 * fw;
+	struct sample_column *columns = malloc(map_bytes + raw_bytes + 6 * (size_t)(fw + width));
+	if (!columns)
+		return false;
+	int *base = (int *)(columns + width);
+	int *lines[3] = { base, base + fw, base + 2 * fw };
+	uint8_t *rgb = (uint8_t *)(base + 3 * fw);
+	uint8_t *rows[2] = { rgb, rgb + 3 * fw };
+	uint8_t *out[2] = { rgb + 6 * fw, rgb + 6 * fw + 3 * width };
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	cfa(f->bayer, colour);
 	pipe_init(isp, f, &p);
+	struct still_lut values;
+	const struct still_lut *lut = NULL;
+	if (p.identity && !isp->lsc.on && width * (end_row - first_row) >= 16384) {
+		for (int c = 0; c < 3; c++) {
+			for (int i = 0; i <= white_level(f) * 4; i++)
+				values.channel[c][i] = curve(isp, i * 0.25f * p.m[c][c]);
+		}
+		lut = &values;
+	}
 	float sx_step = 2.0f * cw / width, sy_step = 2.0f * ch / height;
 
 	/* The horizontal transform is invariant across rows. Include both
@@ -1042,7 +1029,7 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 				}
 				/* (into the slot the other line does not need: sy0's for sy1, and sy1's kept for sy0) */
 				slot[n] = n == 1 ? slot[0] ^ 1 : cached[0] == (int32_t)sy1 ? 1 : 0;
-				demosaic_row(isp, f, raw, want, colour, &p, lines, rows[slot[n]], begin, end);
+				demosaic_row(isp, f, raw, want, colour, &p, lut, lines, tags, rows[slot[n]], begin, end);
 				cached[slot[n]] = (int32_t)want;
 			}
 			const uint8_t *a = rows[slot[0]], *b = rows[slot[1]];
@@ -1079,6 +1066,7 @@ render_still(const struct isp *isp, const struct hakios_camera_frame *f, const u
 			    uv + (size_t)(row / 2) * uv_stride, video_range);
 		}
 	}
+	free(columns);
 	return true;
 }
 

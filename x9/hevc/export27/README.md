@@ -35,6 +35,7 @@ From the repository root:
 ```sh
 x9/hevc/export27/run.sh
 x9/hevc/export27/run.sh --timing
+x9/hevc/export27/run.sh --timing-uhd
 DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
 ```
 
@@ -56,6 +57,7 @@ The iOS 17+ target links an independent arm64 library, not a plugin install.
 
 `--timing` is an independent macOS host benchmark (-O3). It uses the same
 prebuilt 4096×3072 chart, memory transport, 1080p output and quality 0.9.
+`--timing-uhd` changes only the output to 3840×2160 (full demosaic).
 After three warm-ups, 21 new sessions report p50/p95 wall time: StartFormat
 alone; StartFormat through the first CopySample; the next CopySample through
 HEIC data; and just that HEIC encode. Colour and timestamp checks, fixture

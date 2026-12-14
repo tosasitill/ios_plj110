@@ -124,8 +124,47 @@ static void check_lookup(void)
     }
 }
 
+/* Full strips can use the quarter-step table and reuse unpacked rows.
+ * Tiny strips exercise the generic path and discard their caches each time. */
+static void check_still(void)
+{
+    enum { W=192, H=108, YS=W+12, UVS=W+16, UV=YS*H, Bytes=UV+UVS*(H/2),
+           BGRA=4*W+12, Raw=384*210 };
+    uint8_t raw[Raw], a[BGRA*H], b[BGRA*H];
+    struct isp isp;
+    isp_init(&isp);
+    for (size_t i=0; i<sizeof raw; ++i)
+        raw[i] = (uint8_t)((i*73u) ^ (i>>4) ^ (i/137));
+    for (unsigned n=0; n<64; ++n) {
+        static const unsigned black[] = {0,64,129,1022};
+        static const float zoom[] = {1.f,1.125f,2.25f,16.f};
+        struct hakios_camera_frame f = {.width=(n&16)?304:W, .height=(n&16)?210:H,
+            .stride=384, .bayer=n&3, .black=black[(n>>2)&3]};
+        isp.wb[0] = 1.712345f;
+        isp.wb[2] = 0.698765f;
+        isp.digital = 1.125f;
+        isp.turned = (n & 32) != 0;
+        isp.zoom = zoom[(n/4 + n%4) & 3];
+        bool video = (n & 4) != 0;
+        memset(a,0xa5,Bytes);
+        memset(b,0xa5,Bytes);
+        assert(isp_render_still_nv12(&isp,&f,raw,a,YS,a+UV,UVS,W,H,0,H,video));
+        for (int row=0; row<H; row+=2)
+            assert(isp_render_still_nv12(&isp,&f,raw,b,YS,b+UV,UVS,W,H,row,row+2,video));
+        assert(!memcmp(a,b,Bytes));
+        // Odd final row, non-vector width, padding and both scan directions.
+        memset(a,0xa5,sizeof a);
+        memset(b,0xa5,sizeof b);
+        assert(isp_render_still_bgra(&isp,&f,raw,a,BGRA,W-1,H-1,0,H-1));
+        for (int row=0; row<H-1; ++row)
+            assert(isp_render_still_bgra(&isp,&f,raw,b,BGRA,W-1,H-1,row,row+1));
+        assert(!memcmp(a,b,sizeof a));
+    }
+}
+
 int main(void)
 {
+    check_still();
     check_lookup();
     check_nv12();
     uniform(64,64,0);
