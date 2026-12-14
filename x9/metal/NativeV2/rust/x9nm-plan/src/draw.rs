@@ -331,7 +331,10 @@ pub fn primitive_flags(
             low_depth_cull: depth_clip,
             high_depth_cull: depth_clip,
             secondary_shader: secondary,
-            primitive_restart: false,
+            // Metal indexed strips use an all-ones separator. Without restart
+            // IDVS fetches vertex 65535 (or 0xffffffff) at a strip boundary.
+            primitive_restart: matches!(draw_mode_value, draw_mode::LINE_STRIP | draw_mode::TRIANGLE_STRIP)
+                && matches!(index_type_value, index_type::UINT16 | index_type::UINT32),
             layer_index_enable: false,
             position_fifo_format: if extended_fifo { fifo_format::EXTENDED } else { fifo_format::BASIC },
             ..PrimitiveFlags::default()
@@ -594,5 +597,18 @@ mod tests {
             .pack_into(&mut c)
             .unwrap();
         assert_eq!(ctx, c);
+    }
+}
+
+#[test]
+fn indexed_strip_restart_bit() {
+    for mode in [draw_mode::TRIANGLE_STRIP, draw_mode::LINE_STRIP, draw_mode::TRIANGLES, draw_mode::LINES, draw_mode::POINTS] {
+        for ty in [index_type::NONE, index_type::UINT16, index_type::UINT32] {
+            let (flags, _) = primitive_flags(mode, ty, true, true, false, false).unwrap();
+            let strip = mode == draw_mode::TRIANGLE_STRIP || mode == draw_mode::LINE_STRIP;
+            assert_eq!(flags & (1 << 19) != 0, strip && ty != index_type::NONE);
+            assert_eq!(flags & 15, mode);
+            assert_eq!((flags >> 8) & 7, ty);
+        }
     }
 }
