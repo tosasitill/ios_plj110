@@ -37,6 +37,14 @@ static void compare(unsigned w, unsigned h, unsigned bayer, unsigned width, unsi
             if (i>=2) { if (split) parallel+=ms; else serial+=ms; }
         }
         assert(!memcmp(a,b,bytes));
+        // Compare the 720/1080 column map with general two-row slices
+        // (below 4096 sites), not only with a second copy of the fast path.
+        if (width <= 1920 && i < 2) {
+            memset(a,0xa5,bytes);
+            for (unsigned row=0; row<height; row+=2)
+                assert(isp_render_nv12(&isp,&f,raw,a,ys,a+offset,uvs,width,height,row,row+2,false));
+            assert(!memcmp(a,b,bytes));
+        }
     }
     printf("host %ux%u -> %up, mean ms (4): serial %.3f parallel %.3f parity OK\n",
            w,h,height,serial/4,parallel/4);

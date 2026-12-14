@@ -540,18 +540,27 @@ lsc_at(const struct isp *isp, float u, float v, float g[3])
  * rounded mean. Never reuse this table after a gain or frame change. */
 struct preview_lut {
 	uint8_t red[1024], green[2047], blue[1024];
+	uint16_t column[2048];
 };
 
 static const struct preview_lut *
 preview_init(struct preview_lut *t, const struct isp *isp, const struct pipe *p,
     const struct hakios_camera_frame *f, uint32_t width, uint32_t height, uint32_t rows)
 {
-	if (!p->identity || isp->lsc.on || width * rows < 4096)
+	if (!p->identity || isp->lsc.on || width * rows < 4096 || width > 2048)
 		return NULL;
 	uint32_t x0, y0, cw, ch;
 	crop(isp, f, width, height, &x0, &y0, &cw, &ch);
 	if (cw < width && ch < height)
 		return NULL;  /* bilinear zoom has fractional site values */
+	/* Same 16.16 crop as the generic path. RAW width <=8192, so the
+	 * group offset and the red site index fit in one 16-bit value. */
+	uint64_t step = ((uint64_t)cw << 16) / width, at = (uint64_t)x0 << 16;
+	for (uint32_t x = 0; x < width; x++, at += step) {
+		uint32_t cx = (uint32_t)(at >> 16);
+		uint32_t dst = isp->turned ? width - 1 - x : x;
+		t->column[dst] = (uint16_t)((cx >> 1) * 20 + (cx & 1) * 2 + (f->bayer & 1));
+	}
 	for (int i = 0; i < 1024; i++) {
 		int v = i > (int)f->black ? i - (int)f->black : 0;
 		t->red[i] = curve(isp, v * p->m[0][0]);
@@ -639,13 +648,13 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 		 * diagonally opposite the red site in the same 2x2 cell. */
 		const uint8_t *tr = top + (r >> 1) * f->stride, *tb = top + (b >> 1) * f->stride;
 		const int black = (int)f->black;
-		for (uint32_t x = 0; x < width; x++, at += step) {
-			uint32_t cx = (uint32_t)(at >> 16);
-			size_t off = (size_t)(cx >> 1) * 5;
-			unsigned i = (cx & 1) * 2 + (r & 1);
+		for (uint32_t x = 0; x < width; x++) {
+			unsigned column = lut->column[x];
+			size_t off = column >> 2;
+			unsigned i = column & 3;
 			int g0 = raw10_site(tr + off, i ^ 1) - black;
 			int g1 = raw10_site(tb + off, i) - black;
-			uint8_t *out = rgb + 3 * (isp->turned ? width - 1 - x : x);
+			uint8_t *out = rgb + 3 * x;
 			out[0] = lut->red[raw10_site(tr + off, i)];
 			out[1] = lut->green[(g0 > 0 ? g0 : 0) + (g1 > 0 ? g1 : 0)];
 			out[2] = lut->blue[raw10_site(tb + off, i ^ 1)];
