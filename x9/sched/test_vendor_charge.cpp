@@ -86,6 +86,33 @@ static void rejection() {
     assert(!uncertain.port.busy() && uncertain.requests == 1);
 }
 
+static void admissionClock() {
+    Board b;
+    b.s.observed = 8;
+    assert(b.begin(M::UFCS, 2, 10));
+    b.charging(M::UFCS);
+    b.s.observed = 9; // newer than permit, but before the request
+    b.session.service(11);
+    assert(b.stops == 1 && b.session.reason() == R::LostEvidence);
+    b.ended(12);
+    b.reset(13);
+    assert(b.begin(M::SuperVOOC, 3, 14)); // fresh earlier sample on reattach
+    b.charging(M::SuperVOOC);
+    b.s.observed = 14;
+    b.session.service(15);
+    assert(b.session.activeMode(15) == M::SuperVOOC);
+    b.session.cancel(b.session.key(), 16);
+    b.ended(17);
+    for (unsigned i = 0; i < 4; ++i) {
+        Board c;
+        c.s.observed = i == 0 ? 11 : 8;
+        if (i == 1) c.s.expires = 10;
+        if (i == 2) c.wrongEpoch = true;
+        if (i == 3) c.wrongTicket = true;
+        assert(!c.begin(M::UFCS, 2, 10) && !c.requests && !c.port.busy());
+    }
+}
+
 static void interruption(M mode) {
     for (unsigned i = 0; i < 23; ++i) {
         Board b;
@@ -171,6 +198,7 @@ static void drain() {
 int main() {
     arbitration();
     rejection();
+    admissionClock();
     for (M m : {M::SuperVOOC, M::UFCS}) {
         cycle(m);
         interruption(m);

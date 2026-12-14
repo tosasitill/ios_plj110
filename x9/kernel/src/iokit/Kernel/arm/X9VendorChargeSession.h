@@ -77,8 +77,10 @@ public:
         const uint64_t ticket = port_.acquire(mode, epoch);
         if (!ticket) return reject(Reason::Busy);
         key_ = {mode, epoch, ticket};
-        lastNow_ = observed_ = now;
-        sequence_ = 0;
+        lastNow_ = now;
+        // A still-valid admission snapshot may predate this workloop tick.
+        // The owner rechecks its sequence atomically at request submission.
+        observed_ = sequence_ = 0;
         deadline_ = deadline;
         stopWait_ = stopWait;
         Sample s = {};
@@ -88,6 +90,8 @@ public:
             why = Reason::Conflict;
         if (why != Reason::None) return release(why);
 
+        // A pre-request snapshot cannot certify negotiation or charging.
+        observed_ = now;
         phase_ = Phase::Waiting;
         reason_ = Reason::None;
         const Dispatch result = owner_.request(owner_.context, key_, sequence_);
