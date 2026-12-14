@@ -90,7 +90,7 @@ def _batches(data, decode, boots):
             yield decode(part)
 
 
-def _events(data):
+def _records(data, keys):
     for tag, sub, page in _chunks(data):
         if tag != 0x6001:  # skip oversize/private, signpost and other non-Firehose data
             continue
@@ -109,39 +109,44 @@ def _events(data):
             if kind != 4 or flags & 0xE != 4:  # only shared-cache log records
                 continue
             key = offset + (0x80000000 if flags & 0x20 else 0)
-            if key not in EVENTS:
+            if key in keys:
+                seconds = (base + (stamp & 0xFFFFFFFFFFFF)) / 1e9
+                yield key, seconds, level, flags, page[begin:end]
+
+
+def _events(data):
+    for key, seconds, level, flags, payload in _records(data, EVENTS):
+        version = None
+        if key == MIGRATION:
+            # Skip optional activity ID, private-data descriptor (not its
+            # contents), caller, extended offset and subsystem. Read just
+            # the two public unsigned longs, never the optional object.
+            i = (8 if flags & 1 else 0) + (4 if flags & 0x40 else 0) + 6
+            i += 2 if flags & 0x200 else 0
+            if (len(payload) >= i + 22 and payload[i:i+4] == b'\x23\x03\x00\x08'
+                    and payload[i+12:i+14] == b'\x00\x08'):
+                to = struct.unpack_from('<Q', payload, i+4)[0]
+                old = struct.unpack_from('<Q', payload, i+14)[0]
+                version = f'{old}->{to}'
+        elif key == ASSERTION:
+            if level != 16 or not all(token in payload for token in (
+                    b'initWithScene:dataStore:\0', b'PBFModalRootViewController.m\0',
+                    b'Invalid condition not satisfying: _bs_assert_object != nil\0')):
                 continue
-            payload = page[begin:end]
-            version = None
-            if key == MIGRATION:
-                # Skip optional activity ID, private-data descriptor (not its
-                # contents), caller, extended offset and subsystem. Read just
-                # the two public unsigned longs, never the optional object.
-                i = (8 if flags & 1 else 0) + (4 if flags & 0x40 else 0) + 6
-                i += 2 if flags & 0x200 else 0
-                if (len(payload) >= i + 22 and payload[i:i+4] == b'\x23\x03\x00\x08'
-                        and payload[i+12:i+14] == b'\x00\x08'):
-                    to = struct.unpack_from('<Q', payload, i+4)[0]
-                    old = struct.unpack_from('<Q', payload, i+14)[0]
-                    version = f'{old}->{to}'
-            elif key == ASSERTION:
-                if level != 16 or not all(token in payload for token in (
-                        b'initWithScene:dataStore:\0', b'PBFModalRootViewController.m\0',
-                        b'Invalid condition not satisfying: _bs_assert_object != nil\0')):
-                    continue
-            elif key == SETTINGS:
-                if not all(token in payload for token in (
-                        b'PRSWallpaperPublisher\0', b'com.apple.Preferences:',
-                        b'Wallpaper Settings Transition Observer:')):
-                    continue
-            yield EVENTS[key], (base + (stamp & 0xFFFFFFFFFFFF)) / 1e9, version
+        elif key == SETTINGS:
+            if not all(token in payload for token in (
+                    b'PRSWallpaperPublisher\0', b'com.apple.Preferences:',
+                    b'Wallpaper Settings Transition Observer:')):
+                continue
+        yield EVENTS[key], seconds, version
 
 
-def summarize_archive(archive, decode=None):
-    """Read one boot only; failure evidence blocks acceptance, silence never passes."""
+def scan_archive(archive, visit, decode=None):
+    """Apply a public event visitor to a single D93 archive, never mixing boots."""
+    _require(not archive.is_symlink())
     if decode is None:
         decode = _decoder()
-    boots, counts, versions, first = set(), Counter(), Counter(), {}
+    boots = set()
     files = batches = 0
     for source in ('Persist', 'Special'):
         folder = archive / source
@@ -154,12 +159,23 @@ def summarize_archive(archive, decode=None):
             files += 1
             for batch in _batches(path.read_bytes(), decode, boots):
                 batches += 1
-                for name, seconds, version in _events(batch):
-                    counts[name] += 1
-                    first[name] = min(first.get(name, seconds), seconds)
-                    if version:
-                        versions[version] += 1
+                visit(batch)
     _require(batches > 0)
+    return files, batches
+
+
+def summarize_archive(archive, decode=None):
+    """Read one boot only; failure evidence blocks acceptance, silence never passes."""
+    counts, versions, first = Counter(), Counter(), {}
+
+    def visit(batch):
+        for name, seconds, version in _events(batch):
+            counts[name] += 1
+            first[name] = min(first.get(name, seconds), seconds)
+            if version:
+                versions[version] += 1
+
+    files, batches = scan_archive(archive, visit, decode)
     reasons = [key for key in BLOCKERS if counts[key]]
     return dict(files=files, chunksets=batches, counts=counts, migration_failures=versions,
                 first_archive_s=first, store_status='blocked' if reasons else 'unverified',
