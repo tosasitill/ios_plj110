@@ -80,6 +80,8 @@ public:
         // Check the latched route again before touching flags or the FIFO.
         bool (*handleVooc)(void *, const IRQ &);
         bool (*handleUfcs)(void *, const IRQ &);
+        // Monotonic milliseconds, safe inside capture/finish. No I/O.
+        uint64_t (*clockMS)(void *);
     };
 
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p)
@@ -101,6 +103,7 @@ public:
         if (session_.phase() == Phase::Idle) {
             lastIRQ_ = 0;
             lastIRQTime_ = now;
+            admissionDeadline_ = deadline;
         }
         now_ = now;
         if (!session_.begin(mode, epoch, now, deadline, wait)) return false;
@@ -114,6 +117,7 @@ public:
         return true;
     }
     Phase phase() const { return session_.phase(); }
+    uint64_t nextDeadlineMS() const { return session_.nextDeadlineMS(); }
     Reason reason() const { return session_.reason(); }
     Key key() const { return session_.key(); }
     Mode activeMode(uint64_t now) const { return session_.activeMode(now); }
@@ -207,10 +211,13 @@ private:
     Session::Owner callbacks() {
         if (routedParent_ && !routeOK_) return {};
         if (bus_ ? (provider_.readByte || !bus_->ready()) : !provider_.readByte) return {};
-        if (!provider_.context || !provider_.capture ||
+        if (!provider_.context || !provider_.clockMS || !provider_.capture ||
             !provider_.finish || !provider_.requestCPA || !provider_.stopAndRestore ||
             !provider_.handleVooc || !provider_.handleUfcs) return {};
-        return {this, sample, request, stop};
+        return {this, sample, request, stop, [](void *ctx) {
+            const Provider &p = static_cast<X9SC8547DOwner *>(ctx)->provider_;
+            return p.clockMS(p.context);
+        }};
     }
     static bool matches(const Key &a, const Key &b) {
         return a.mode == b.mode && a.epoch == b.epoch && a.ticket == b.ticket;
@@ -242,6 +249,13 @@ private:
     bool collect(const Key &k, Sample &s) {
         const Provider &p = provider_;
         const bool draining = phase() == Phase::Stopping || phase() == Phase::Quarantined;
+        // Drain is allowed beyond the stop timeout: a fresh positive fence
+        // can release an isolated owner. Never start new work on stale proof.
+        uint64_t until = draining ? UINT64_MAX :
+            phase() == Phase::Idle ? admissionDeadline_ : nextDeadlineMS();
+        if (pending_ && pending_->expires < until) until = pending_->expires;
+        uint64_t began = p.clockMS(p.context);
+        if (began < now_ || began >= until) return false;
         if (pending_) {
             if (draining || port_.usbPriority() || !matches(k, pending_->key)) return false;
             lastIRQ_ = pending_->sequence;
@@ -249,13 +263,17 @@ private:
             auto handler = k.mode == Mode::SuperVOOC ? p.handleVooc : p.handleUfcs;
             handled_ = handler(p.context, *pending_);
             if (!handled_ || port_.usbPriority()) return false;
+            const uint64_t after = p.clockMS(p.context);
+            if (after < began || after >= until) return false;
+            began = after;
         }
 
-        const uint64_t now = now_;
         Snapshot f = {};
         if (!p.capture(p.context, k, f)) return false;
+        const uint64_t now = p.clockMS(p.context);
         uint8_t id = 0, ctrl = 0, pump = 0;
-        const bool trusted = f.plj110 && f.selectedMain && f.exclusive && f.sequence &&
+        const bool trusted = now >= began && now < until &&
+            f.plj110 && f.selectedMain && f.exclusive && f.sequence &&
             matches(f.key, k) && f.observed <= now && now < f.expires &&
             port_.owns(k.mode, k.epoch, k.ticket) &&
             (phase() == Phase::Idle || f.observed >= lastIRQTime_);
@@ -269,6 +287,8 @@ private:
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x2b, ctrl) == 1 &&
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x07, pump) == 1);
         if (!p.finish(p.context, k, f.sequence) || !trusted) return false;
+        const uint64_t end = p.clockMS(p.context);
+        if (end < now || end >= until || end >= f.expires) return false;
         s.key = f.key;
         s.sequence = f.sequence;
         s.observed = f.observed;
@@ -332,7 +352,7 @@ private:
     unsigned armedMode_ = 0;
     Session session_;
     const IRQ *pending_ = nullptr;
-    uint64_t lastIRQ_ = 0, lastIRQTime_ = 0, now_ = 0;
+    uint64_t lastIRQ_ = 0, lastIRQTime_ = 0, now_ = 0, admissionDeadline_ = 0;
     bool handled_ = false;
 };
 

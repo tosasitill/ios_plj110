@@ -42,16 +42,16 @@ static void cycle(M mode) {
     b.service(14);
     b.service(31); // handshake deadline does not cap a confirmed session
     assert(b.session.activeMode(31) == mode && b.session.activeMode(110) == M::None);
-    b.session.cancel(k, 32);
-    b.session.cancel(k, 32);
+    b.session.cancel(k, b.at(32));
+    b.session.cancel(k, b.at(32));
     assert(b.stops == 1 && b.session.activeMode(32) == M::None && b.port.busy());
     b.ended(33);
     assert(!b.port.busy() && b.session.phase() == F::Idle);
     b.reset(34);
     assert(b.begin(other, 2, 34) && b.session.key().ticket != k.ticket);
-    b.session.cancel(k, 35, R::Detached);
+    b.session.cancel(k, b.at(35), R::Detached);
     assert(b.stops == 1 && b.session.phase() == F::Waiting);
-    b.session.cancel(b.session.key(), 36, R::Detached);
+    b.session.cancel(b.session.key(), b.at(36), R::Detached);
     b.ended(37);
     assert(b.stops == 2 && !b.port.busy() && b.session.reason() == R::Detached);
     assert(b.port.acquire(M::PD, 3));
@@ -92,16 +92,16 @@ static void admissionClock() {
     assert(b.begin(M::UFCS, 2, 10));
     b.charging(M::UFCS);
     b.s.observed = 9; // newer than permit, but before the request
-    b.session.service(11);
+    b.session.service(b.at(11));
     assert(b.stops == 1 && b.session.reason() == R::LostEvidence);
     b.ended(12);
     b.reset(13);
     assert(b.begin(M::SuperVOOC, 3, 14)); // fresh earlier sample on reattach
     b.charging(M::SuperVOOC);
     b.s.observed = 14;
-    b.session.service(15);
+    b.session.service(b.at(15));
     assert(b.session.activeMode(15) == M::SuperVOOC);
-    b.session.cancel(b.session.key(), 16);
+    b.session.cancel(b.session.key(), b.at(16));
     b.ended(17);
     for (unsigned i = 0; i < 4; ++i) {
         Board c;
@@ -192,7 +192,7 @@ static void drain() {
     assert(b.session.phase() == F::Quarantined && b.port.busy());
     b.wrongTicket = false;
     b.s.observed = 29;
-    b.session.service(36); // delayed pre-stop proof
+    b.session.service(b.at(36)); // delayed pre-stop proof
     assert(b.port.busy() && !b.begin(M::SuperVOOC, 3, 37) && b.requests == 1);
     b.ended(38);
     assert(!b.port.busy() && b.stops == 1);
@@ -218,12 +218,84 @@ static void drain() {
     assert(!d.port.busy());
 }
 
+static void callbackTime(M mode) {
+    Board preflight;
+    assert(!preflight.session.nextDeadlineMS());
+    preflight.sampleDelay = 20;
+    assert(!preflight.begin(mode) && preflight.session.reason() == R::Timeout);
+    assert(!preflight.requests && !preflight.stops && !preflight.port.busy());
+
+    Board late;
+    late.requestDelay = 20;
+    assert(!late.begin(mode) && late.session.reason() == R::Timeout);
+    assert(late.stops == 1 && late.port.busy() && late.session.nextDeadlineMS() == 35);
+    late.ended(31);
+    assert(!late.port.busy() && !late.session.nextDeadlineMS());
+
+    Board gap;
+    gap.s.expires = 14;
+    assert(gap.begin(mode) && gap.session.nextDeadlineMS() == 14);
+    gap.charging(mode);
+    gap.s.expires = 90;
+    gap.sampleDelay = 3;
+    gap.service(11); // a new sample may not bridge a gap at the old boundary
+    assert(gap.stops == 1 && gap.session.activeMode(14) == M::None);
+    assert(gap.session.reason() == R::Timeout && gap.session.nextDeadlineMS() == 19);
+    gap.sampleDelay = 0;
+    gap.ended(15);
+    assert(!gap.port.busy());
+
+    Board running;
+    assert(running.begin(mode) && running.session.nextDeadlineMS() == 30);
+    running.charging(mode);
+    running.service(11);
+    assert(running.session.nextDeadlineMS() == 110 && running.session.activeMode(11) == mode);
+    running.s.expires = 14;
+    running.sampleDelay = 2;
+    running.stopDelay = 5;
+    running.service(12); // late observation AND stop call used the entire drain budget
+    assert(running.stops == 1 && running.session.reason() == R::LostEvidence);
+    assert(running.session.phase() == F::Quarantined && !running.session.nextDeadlineMS());
+    assert(running.port.busy() && running.session.activeMode(19) == M::None);
+    running.reset(20);
+    running.s.expires = 22;
+    running.s.stage = T::Ended;
+    running.s.fenced = true;
+    running.service(20); // terminal fence expired while collecting
+    assert(running.port.busy());
+    running.sampleDelay = 0;
+    running.s.exclusive = false;
+    running.ended(23);
+    assert(running.port.busy());
+    running.s.exclusive = true;
+    running.ended(24);
+    assert(!running.port.busy() && running.stops == 1);
+
+    Board backwards;
+    assert(backwards.begin(mode));
+    backwards.clockRegressed = true;
+    backwards.service(11);
+    assert(backwards.session.reason() == R::LostEvidence && backwards.port.busy());
+    assert(backwards.session.phase() == F::Quarantined && backwards.stops == 1);
+    backwards.clockRegressed = false;
+    backwards.ended(12);
+    assert(!backwards.port.busy());
+
+    Board far;
+    assert(far.session.begin(mode, 7, 10, 99, UINT64_MAX));
+    far.session.cancel(far.session.key(), far.at(11));
+    assert(far.session.nextDeadlineMS() == UINT64_MAX && far.port.busy());
+    far.ended(12);
+    assert(!far.port.busy());
+}
+
 int main() {
     arbitration();
     rejection();
     admissionClock();
     reentry();
     for (M m : {M::SuperVOOC, M::UFCS}) {
+        callbackTime(m);
         cycle(m);
         interruption(m);
     }

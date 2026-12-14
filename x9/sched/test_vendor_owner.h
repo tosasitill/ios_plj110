@@ -27,7 +27,11 @@ struct Board {
     bool reenterSample = false, reenterRequest = false, reenterStop = false;
     unsigned reads = 0, requests = 0, stops = 0;
 
-    Board() : session(port, {this, sample, request, stop}) {
+    uint64_t ms = 10, sampleDelay = 0, requestDelay = 0, stopDelay = 0;
+    bool clockRegressed = false;
+    uint64_t at(uint64_t time) { if (ms < time) ms = time; return time; }
+    Board() : session(port, {this, sample, request, stop,
+        [](void *ctx) { return static_cast<Board *>(ctx)->ms; }}) {
         port.setUsbPriority(false);
         s.usbIdle = s.attachedSink = s.exclusive = s.protectionOK = true;
         reset(10);
@@ -42,9 +46,9 @@ struct Board {
         s.fenced = s.powerConfirmed = s.pumpOK = s.admitted = false;
     }
     bool begin(M mode, uint64_t epoch = 2, uint64_t now = 10) {
-        return session.begin(mode, epoch, now, now + 20, 5);
+        return session.begin(mode, epoch, at(now), now + 20, 5);
     }
-    void service(uint64_t now) { s.observed = now; session.service(now); }
+    void service(uint64_t now) { s.observed = now; session.service(at(now)); }
     void charging(M mode) {
         paths(mode == M::SuperVOOC ? P::VOOC : P::UFCS);
         s.stage = T::Charging;
@@ -61,6 +65,8 @@ struct Board {
         Board &b = *static_cast<Board *>(ctx);
         assert(b.port.owns(k.mode, k.epoch, k.ticket));
         ++b.reads;
+        b.ms += b.sampleDelay;
+        if (b.clockRegressed) --b.ms;
         if (b.reenterSample) b.session.service(b.s.observed);
         if (!b.readOK) return false;
         if (!b.stale) ++b.s.sequence;
@@ -78,6 +84,7 @@ struct Board {
         assert(!b.port.acquire(M::PD, k.epoch));
         b.submitted = k;
         ++b.requests;
+        b.ms += b.requestDelay;
         if (b.reenterRequest) b.session.cancel(k, b.s.observed);
         if (b.usbDuringRequest) b.port.setUsbPriority(true);
         b.s.stage = T::Pending;
@@ -88,6 +95,7 @@ struct Board {
         assert(b.port.owns(k.mode, k.epoch, k.ticket) && same(b.submitted, k));
         assert(!b.port.acquire(M::PD, k.epoch));
         ++b.stops;
+        b.ms += b.stopDelay;
         if (b.reenterStop) b.session.service(b.s.observed);
         return b.stopResult;
     }

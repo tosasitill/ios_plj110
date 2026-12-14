@@ -79,7 +79,7 @@ static void pdFirst(M mode, bool fixed) {
     b.charging(mode);
     b.service(15);
     assert(b.session.activeMode(15) == mode);
-    b.session.cancel(b.session.key(), 16);
+    b.session.cancel(b.session.key(), b.at(16));
     b.ended(17);
     assert(!b.port.busy());
 }

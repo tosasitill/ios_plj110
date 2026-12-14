@@ -17,6 +17,8 @@ struct Fixture {
     unsigned reads = 0, captures = 0, finishes = 0, submits = 0, stops = 0;
     unsigned voocIRQs = 0, ufcsIRQs = 0;
     A::CPA requested = A::Invalid;
+    uint64_t ms = 10, captureDelay = 0, finishDelay = 0, irqDelay = 0;
+    uint64_t at(uint64_t now) { if (ms < now) ms = now; return now; }
     A adapter;
 
     Fixture() : adapter(port, ops()) {
@@ -24,6 +26,7 @@ struct Fixture {
         reset(9);
     }
     void reset(uint64_t at) {
+        this->at(at);
         const uint64_t sequence = frame.sequence;
         frame = {};
         frame.sequence = sequence;
@@ -43,6 +46,7 @@ struct Fixture {
                 assert(!b.locked && b.port.owns(key.mode, key.epoch, key.ticket));
                 b.locked = true;
                 ++b.captures;
+                b.ms += b.captureDelay;
                 ++b.frame.sequence;
                 f = b.frame;
                 f.key = key;
@@ -66,6 +70,7 @@ struct Fixture {
                 assert(b.locked && seq == b.frame.sequence);
                 b.locked = false;
                 ++b.finishes;
+                b.ms += b.finishDelay;
                 return !b.torn;
             },
             [](void *p, const A::Key &k, uint64_t permit, A::CPA type) {
@@ -89,18 +94,22 @@ struct Fixture {
                 auto &b = *static_cast<Fixture *>(p);
                 assert(!b.locked && e.key.mode == M::SuperVOOC && e.gpio == 38);
                 ++b.voocIRQs;
+                b.ms += b.irqDelay;
                 return b.irqOK;
             },
             [](void *p, const A::IRQ &e) {
                 auto &b = *static_cast<Fixture *>(p);
                 assert(!b.locked && e.key.mode == M::UFCS && e.gpio == 38);
                 ++b.ufcsIRQs;
+                b.ms += b.irqDelay;
                 return b.irqOK;
-            }};
+            },
+            [](void *p) { return static_cast<Fixture *>(p)->ms; }};
     }
     bool begin(M mode) { return adapter.begin(mode, 4, 10, 40, 4); }
-    void service(uint64_t now) { frame.observed = now; adapter.service(now); }
+    void service(uint64_t now) { frame.observed = now; adapter.service(at(now)); }
     A::IRQ event(uint64_t seq, uint64_t now) {
+        at(now);
         const bool v = requested == A::VOOC;
         return {adapter.key(), seq, now, now + 2, 38, v, !v};
     }
@@ -305,7 +314,68 @@ static void irqFailures() {
 #include "test_mt6993_i2c1.inc"
 #include "test_sc8547d_eint.inc"
 
+static void boardTiming() {
+    Fixture missing;
+    auto ops = missing.ops();
+    ops.clockMS = nullptr;
+    A unbound(missing.port, ops);
+    assert(!unbound.begin(M::UFCS, 4, 10, 40, 4) && !missing.captures);
+    assert(unbound.reason() == R::Unbound);
+
+    Fixture slow;
+    slow.captureDelay = 30;
+    assert(!slow.begin(M::SuperVOOC) && !slow.submits && !slow.reads);
+    assert(slow.captures == 1 && slow.finishes == 1 && !slow.locked);
+
+    for (M mode : {M::SuperVOOC, M::UFCS}) {
+        Fifo f;
+        auto &b = f.b;
+        assert(f.adapter.begin(mode, 4, 10, 40, 4) && f.adapter.nextDeadlineMS() == 40);
+        b.charge();
+        b.frame.observed = 11;
+        b.frame.expires = 13;
+        b.finishDelay = 2;
+        f.adapter.service(b.at(11));
+        assert(f.adapter.activeMode(13) == M::None && f.adapter.phase() == F::Stopping);
+        assert(b.stops == 1 && b.port.busy() && f.pins == 2 && f.releases == 2);
+        assert(!b.locked && !f.pinned && f.adapter.nextDeadlineMS() == 17);
+        b.reset(14);
+        b.frame.stopConfirmed = b.frame.workDrained = true;
+        b.frame.expires = 16;
+        f.adapter.service(14);
+        assert(b.port.busy() && f.releases == 3); // returned an expired terminal sample
+        b.finishDelay = 0;
+        b.frame.expires = 30;
+        b.frame.observed = 17;
+        f.adapter.service(b.at(17));
+        assert(!b.port.busy() && b.stops == 1 && f.pins == f.releases);
+
+        const A::EINTRoute route = {414, 4, 0, 0x12080000, 29, 38, 2, true};
+        for (unsigned i = 0; i < 3; ++i) {
+            Fifo q;
+            auto &owner = q.b;
+            A a(owner.port, q.native(), q.bus, route);
+            assert(a.begin(mode, 4, 10, 40, 4));
+            owner.charge();
+            owner.frame.observed = 11;
+            const uint32_t bit = 1u << 29;
+            A::Edge e = {bit, bit, 0, 0, 0, mode == M::SuperVOOC, mode == M::UFCS, 11, 13};
+            A::Notice n;
+            assert(a.capture(&owner, a.key(), e, n));
+            if (i == 0) owner.at(13); // expired before worker dispatch
+            if (i == 1) owner.irqDelay = 2; // consumed but too late to sample
+            if (i == 2) owner.finishDelay = 2; // too late to rearm
+            assert(!a.service(n, owner.at(11)) && owner.stops == 1 && owner.port.busy());
+            assert(owner.voocIRQs + owner.ufcsIRQs == (i == 0 ? 0u : 1u));
+            assert(q.pins == (i == 2 ? 2u : 1u) && q.pins == q.releases);
+            assert(owner.captures == owner.finishes && !owner.locked);
+            assert(a.phase() == F::Stopping && !a.capture(&owner, a.key(), e, n));
+        }
+    }
+}
+
 int main() {
+    boardTiming();
     mt6993I2C1();
     sc8547dEINT();
     preflight();

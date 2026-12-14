@@ -120,9 +120,9 @@ static void mt6993I2C1() {
         assert(f.starts == 3 && f.acks == 3 && !b.reads && b.submits == 1);
         b.charge();
         b.frame.observed = 11;
-        f.adapter.service(11);
+        f.adapter.service(b.at(11));
         assert(f.adapter.activeMode(11) == mode);
-        f.adapter.cancel(f.adapter.key(), 12);
+        f.adapter.cancel(f.adapter.key(), b.at(12));
         b.reset(13);
         b.frame.stopConfirmed = b.frame.workDrained = true;
         f.adapter.service(13);
@@ -140,7 +140,7 @@ static void mt6993I2C1() {
         if (i > Fifo::WrongChip) {
             assert(f.bus.quarantined());
             if (i != Fifo::LostRelease) assert(f.isolated && !f.acks);
-            assert(!f.adapter.begin(M::SuperVOOC, 5, 11, 40, 4) && f.pins == 1);
+            assert(!f.adapter.begin(M::SuperVOOC, 5, f.b.at(11), 40, 4) && f.pins == 1);
         }
         if (i == Fifo::Timeout) assert(f.ns == 50000000);
     }

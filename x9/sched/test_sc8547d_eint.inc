@@ -42,26 +42,26 @@ static void sc8547dEINT() {
         assert(f.starts == 3 && !b.voocIRQs && !b.ufcsIRQs);
         b.routed();
         b.frame.observed = 11;
-        assert(a.service(n, 11) && a.phase() == F::Waiting);
-        assert(!a.service(n, 11));
+        assert(a.service(n, b.at(11)) && a.phase() == F::Waiting);
+        assert(!a.service(n, b.at(11)));
         edge.observed = 12;
         assert(a.capture(&b, k, edge, duplicate));
-        assert(!a.service(n, 12)); // old notice never consumes the new slot
+        assert(!a.service(n, b.at(12))); // old notice never consumes the new slot
         b.charge();
         b.frame.observed = 12;
-        assert(a.service(duplicate, 12) && a.activeMode(12) == m);
+        assert(a.service(duplicate, b.at(12)) && a.activeMode(12) == m);
         assert(b.voocIRQs + b.ufcsIRQs == 2 && f.starts == 9);
         edge.observed = 13;
         assert(a.capture(&b, k, edge, n));
-        a.cancel(k, 13);
+        a.cancel(k, b.at(13));
         assert(!a.capture(&b, k, edge, duplicate));
         b.reset(14);
         b.frame.stopConfirmed = b.frame.workDrained = true;
-        a.service(14);
+        a.service(b.at(14));
         assert(!b.port.busy());
         b.reset(15);
         assert(a.begin(m, 5, 15, 40, 4));
-        assert(!a.service(n, 15) && !a.capture(&b, k, edge, n));
+        assert(!a.service(n, b.at(15)) && !a.capture(&b, k, edge, n));
         assert(a.phase() == F::Waiting && b.stops == 1);
     }
     for (unsigned i = 0; i < 8; ++i) {
@@ -82,9 +82,9 @@ static void sc8547dEINT() {
             case 7: break; // lost queued notice
         }
         assert(a.capture(&b, a.key(), e, n));
-        if (i == 7) a.service(12);
-        else assert(!a.service(n, 12));
+        if (i == 7) a.service(b.at(12));
+        else assert(!a.service(n, b.at(12)));
         assert(!b.ufcsIRQs && !b.voocIRQs && b.stops == 1 && f.starts == 3);
-        assert(a.phase() == F::Stopping && !a.service(n, 13));
+        assert(a.phase() == F::Stopping && !a.service(n, b.at(13)));
     }
 }

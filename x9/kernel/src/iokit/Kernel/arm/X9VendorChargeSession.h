@@ -46,6 +46,9 @@ public:
         // Cancel/stop THIS request only, even if submission was uncertain.
         // Never act on a different attach. Queueing is not a release receipt.
         Dispatch (*stop)(void *, const Key &);
+        // Same monotonic milliseconds as deadlines; a workloop event time
+        // cannot bound time spent in provider callbacks or waiting on I2C.
+        uint64_t (*clockMS)(void *);
     };
 
     explicit X9VendorChargeSession(X9ChargePortLease &port) : port_(port), owner_{} {}
@@ -57,6 +60,15 @@ public:
     Phase phase() const { return phase_; }
     Reason reason() const { return reason_; }
     Key key() const { return key_; }
+    // Hard validity boundary, not a request to renew stale evidence. The
+    // provider must schedule its normal observations BEFORE this deadline.
+    uint64_t nextDeadlineMS() const {
+        if (phase_ == Phase::Waiting) return expires_ < deadline_ ? expires_ : deadline_;
+        if (phase_ == Phase::Running) return expires_;
+        if (phase_ == Phase::Stopping)
+            return UINT64_MAX - stopAt_ < stopWait_ ? UINT64_MAX : stopAt_ + stopWait_;
+        return 0;
+    }
     Mode activeMode(uint64_t now) const {
         return !inCallback_ && phase_ == Phase::Running && owns() && !port_.usbPriority() &&
             now >= lastNow_ && now < expires_ ? key_.mode : Mode::None;
@@ -68,7 +80,7 @@ public:
     bool begin(Mode mode, uint64_t epoch, uint64_t now, uint64_t deadline,
                uint64_t stopWait) {
         if (reentered() || phase_ != Phase::Idle) return false;
-        if (!owner_.context || !owner_.sample || !owner_.request || !owner_.stop)
+        if (!owner_.context || !owner_.clockMS || !owner_.sample || !owner_.request || !owner_.stop)
             return reject(Reason::Unbound);
         if ((mode != Mode::SuperVOOC && mode != Mode::UFCS) || !epoch ||
             now < lastNow_ || deadline <= now || !stopWait)
@@ -84,21 +96,29 @@ public:
         deadline_ = deadline;
         stopWait_ = stopWait;
         Sample s = {};
-        Reason why = inspect(now, s);
+        if (!refresh()) return release(Reason::LostEvidence);
+        if (lastNow_ >= deadline_) return release(Reason::Timeout);
+        Reason why = inspect(s);
+        if (lastNow_ >= deadline_) return release(Reason::Timeout);
         if (why == Reason::None && (s.stage != Stage::Available ||
             !idlePaths(s) || s.negotiated != Mode::None || s.powerConfirmed))
             why = Reason::Conflict;
         if (why != Reason::None) return release(why);
 
         // A pre-request snapshot cannot certify negotiation or charging.
-        observed_ = now;
+        observed_ = lastNow_;
         phase_ = Phase::Waiting;
         reason_ = Reason::None;
         enterCallback();
         const Dispatch result = owner_.request(owner_.context, key_, sequence_);
         const bool clean = leaveCallback();
+        const bool timed = refresh();
         if (result == Dispatch::Refused) return release(Reason::Denied);
         if (!owns()) return lostLease();
+        if (!timed || lastNow_ >= nextDeadlineMS()) {
+            stop(timed ? Reason::Timeout : Reason::LostEvidence);
+            return false;
+        }
         if (!clean || result != Dispatch::Queued || port_.usbPriority()) {
             stop(port_.usbPriority() ? Reason::USB : Reason::Uncertain);
             return false;
@@ -111,26 +131,27 @@ public:
     void service(uint64_t now) {
         if (reentered() || phase_ == Phase::Idle) return;
         if (!owns()) { lostLease(); return; }
-        if (now < lastNow_) {
-            if (draining()) phase_ = Phase::Quarantined;
-            else stop(Reason::LostEvidence);
-            return;
-        }
+        if (now < lastNow_) return clockFault();
         lastNow_ = now;
+        if (!refresh()) return clockFault();
         Sample s = {};
         if (draining()) {
-            if (now - stopAt_ >= stopWait_) phase_ = Phase::Quarantined;
+            const bool valid = read(s);
+            if (phase_ == Phase::Stopping && lastNow_ >= nextDeadlineMS())
+                phase_ = Phase::Quarantined;
             // Also allow recovery from a lost stop ACK, but only on a fresh
             // positive terminal fence from the same owner for the exact key.
-            if (read(now, s) && s.observed >= stopAt_ && s.stage == Stage::Ended &&
+            if (valid && s.exclusive && s.observed >= stopAt_ && s.stage == Stage::Ended &&
                 s.fenced && idlePaths(s) && !s.powerConfirmed && s.negotiated == Mode::None)
                 release(reason_);
             return;
         }
         if (port_.usbPriority()) return stop(Reason::USB);
-        if (now >= expires_ || (phase_ == Phase::Waiting && now >= deadline_))
-            return stop(Reason::Timeout);
-        const Reason why = inspect(now, s);
+        const uint64_t until = nextDeadlineMS();
+        if (lastNow_ >= until) return stop(Reason::Timeout);
+        const Reason why = inspect(s);
+        // A newer sample returned after a gap cannot extend an expired lease.
+        if (lastNow_ >= until) return stop(Reason::Timeout);
         if (why != Reason::None) return stop(why);
 
         const Path path = key_.mode == Mode::SuperVOOC ? Path::VOOC : Path::UFCS;
@@ -177,20 +198,33 @@ private:
         return s.cpa == Path::Idle && s.phy == Path::Idle &&
             s.irq == Path::Idle && s.dpdm == Path::Idle;
     }
-    bool read(uint64_t now, Sample &s) {
+    bool refresh() {
+        enterCallback();
+        const uint64_t at = owner_.clockMS(owner_.context);
+        const bool clean = leaveCallback();
+        if (at < lastNow_) return false;
+        lastNow_ = at;
+        return clean;
+    }
+    void clockFault() {
+        if (draining()) phase_ = Phase::Quarantined;
+        else stop(Reason::LostEvidence);
+    }
+    bool read(Sample &s) {
         enterCallback();
         const bool valid = owner_.sample(owner_.context, key_, s);
-        if (!leaveCallback() || !valid || !matches(s.key) ||
+        const bool clean = leaveCallback();
+        if (!refresh() || !clean || !valid || !matches(s.key) ||
             s.sequence <= sequence_ || s.observed < observed_ ||
-            s.observed > now || now >= s.expires) return false;
+            s.observed > lastNow_ || lastNow_ >= s.expires) return false;
         if (!s.usbIdle) port_.setUsbPriority(true);
         sequence_ = s.sequence;
         observed_ = s.observed;
         expires_ = s.expires;
         return true;
     }
-    Reason inspect(uint64_t now, Sample &s) {
-        if (!read(now, s)) return Reason::LostEvidence;
+    Reason inspect(Sample &s) {
+        if (!read(s)) return Reason::LostEvidence;
         if (port_.usbPriority()) return Reason::USB;
         if (!s.attachedSink) return Reason::Detached;
         if (s.fault || !s.protectionOK) return Reason::Fault;
@@ -211,11 +245,14 @@ private:
     void stop(Reason why) {
         if (!owns()) { lostLease(); return; }
         reason_ = why;
+        const bool timed = refresh();
         stopAt_ = lastNow_;
         phase_ = Phase::Stopping;
         enterCallback();
         const Dispatch result = owner_.stop(owner_.context, key_);
-        if (!leaveCallback() || result != Dispatch::Queued) phase_ = Phase::Quarantined;
+        const bool clean = leaveCallback();
+        if (!refresh() || !timed || !clean || result != Dispatch::Queued ||
+            lastNow_ >= nextDeadlineMS()) phase_ = Phase::Quarantined;
     }
 
     X9ChargePortLease &port_;
