@@ -9,6 +9,7 @@
 #undef main
 #pragma clang diagnostic pop
 #import "export27.h"
+#import "photo_capture27.h"
 #import <ImageIO/ImageIO.h>
 
 enum { Frames = 12, FPS = 30 };
@@ -78,6 +79,36 @@ static void checkStill(NSURL *url)
     puts("ImageIO HEIC primary 1920x1080 pixels OK");
 }
 
+// Simulate retirement while a requested frame is still pending. A prior
+// explicitly retained photo may finish encoding across Stop and reconfigure;
+// the failed request must never silently turn into that previous image.
+static void checkRetiredStill(NSURL *dir)
+{
+    memset(&source,0,sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,1920,1080,FPS,&s));
+    assert(!X9Capture27Publish(s,observe,&o));
+    CMSampleBufferRef held = copy_checked(s,1920,1080), next = held;
+    source.readError = EAGAIN;
+    source.advanceOnTimeout = true;
+    assert(X9CopyPhotoPreview27(s,&next) == ESTALE && !next && o.withdrawals == 1);
+    check_stop(&s,&o);
+    next = held;
+    assert(X9CopyPhotoPreview27(s,&next) == EINVAL && !next);
+    NSURL *url = [dir URLByAppendingPathComponent:@"held.heic"];
+    assert(!X9WriteHEIC27(next,0.9f,url) && ![NSFileManager.defaultManager fileExistsAtPath:url.path]);
+    source.readError = 0;
+    source.advanceOnTimeout = false;
+    assert(!X9Capture27Start(X9_CAMERA_FRONT,&s));
+    CFRelease(copy_checked(s,1280,720));
+    assert(X9WriteHEIC27(held,0.9f,url));
+    CFRelease(held);
+    assert(!X9Capture27Stop(&s) && source.stops == 2 && source.closes == 2);
+    checkStill(url);
+    puts("Mac synthetic RAW10: stale request produced no file; retained 1080p still survived 720p reopen");
+}
+
 int main(int argc, char **argv)
 {
     @autoreleasepool {
@@ -117,6 +148,7 @@ int main(int argc, char **argv)
         assert(!finish(bad));
         checkStill(still);
         checkMovie(video);
+        checkRetiredStill(dir);
         return 0;
     }
 }

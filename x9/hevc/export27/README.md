@@ -55,7 +55,10 @@ CoreVideo, VT, Core Image, AVAssetWriter, ImageIO and AVAssetReader. No
 personal content or hardware device. New gitignored output directory on each
 run. It checks file type and still pixels, 12 decoded 1080p video frames,
 timestamps and luma, plus rejection of wrong suffix, overwrite, repeated
-finish and frame loss. This is not a performance or real sensor test.
+finish and frame loss. A simulated RAW wait racing sensor retirement also
+checks that a failed request produces no file, while an explicitly retained
+1080p sample still exports and decodes after Stop and a 720p front-camera
+reopen. This is not a performance or real sensor test.
 The 420f input carries BT.601 matrix coefficients, BT.709 primaries and sRGB
 transfer. These are also set on the HEVC compression session: input tags alone
 left HD MOV decoding as BT.709 matrix and transfer on the test Mac. All decoded

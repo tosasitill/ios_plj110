@@ -18,6 +18,8 @@ typedef struct {
     float minimumZoom, maximumZoom, zoom;
     uint32_t nominalSensorFps;
 } X9Capture27Capabilities;
+// Output-only parameters are cleared on failure, including a NULL session
+// after Stop. Release each successful CopySample independently of Stop.
 int X9Capture27CapabilitiesForSession(X9Capture27 *session, X9Capture27Capabilities *out);
 int X9Capture27CopySample(X9Capture27 *session, CMSampleBufferRef *sample);
 int X9Capture27Stop(X9Capture27 **session);
@@ -46,5 +48,7 @@ int X9Capture27Enqueue(X9Capture27 *session, AVSampleBufferVideoRenderer *render
 
 // Serialized, non-reentrant host callback. A NULL snapshot withdraws the
 // stream. Snapshot and context are borrowed. Keep context alive until Stop.
+// After an error withdrawal, frame storage is released but the host must
+// still call Stop to retire and close the control fd.
 typedef void (*X9Capture27Publisher)(void *context, const X9Capture27Capabilities *snapshot);
 int X9Capture27Publish(X9Capture27 *session, X9Capture27Publisher publish, void *context);

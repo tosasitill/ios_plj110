@@ -23,7 +23,8 @@ static inline int x9_camera_live_generation(int fd, uint32_t sensor, uint64_t *g
     return 0;
 }
 
-static inline int x9_camera_first_header(int fd, uint32_t sensor, struct hakios_camera_frame *first)
+static inline int x9_camera_first_header_generation(int fd, uint32_t sensor,
+    struct hakios_camera_frame *first, uint64_t *verified_generation)
 {
     uint64_t generation = 0;
     int e = x9_camera_live_generation(fd, sensor, &generation);
@@ -36,5 +37,12 @@ static inline int x9_camera_first_header(int fd, uint32_t sensor, struct hakios_
     }
     if (n < 0) return errno;
     if (n != sizeof(*first) || !x9_camera_valid_frame(first, sensor)) return EPROTO;
-    return x9_camera_live_generation(fd, sensor, &generation);
+    e = x9_camera_live_generation(fd, sensor, &generation);
+    if (!e && verified_generation) *verified_generation = generation;
+    return e;
+}
+
+static inline int x9_camera_first_header(int fd, uint32_t sensor, struct hakios_camera_frame *first)
+{
+    return x9_camera_first_header_generation(fd, sensor, first, NULL);
 }

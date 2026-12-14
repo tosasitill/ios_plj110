@@ -94,8 +94,14 @@ xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,und
 预览在 RAW 读取前无需求时不读；等待读取期间下游可能撤回需求。有效帧仍更新
 序号、时间戳和白平衡，若此时渲染器失败或不再需要输入，立即归还缓冲，不分条转换
 或创建样本。提交前仍复查容量。照片和录像的独立 CopySample 不受此优化影响。
-完整读取遇到 ESTALE（代次变更）或 ENXIO（已停流）必须立即撤回发布且不可再读，
-调用方仍负责 Stop 一次；EAGAIN 不撤回。
+完整 RAW 读取超时或被中断时，内核可能先返回等待错误，未报告同时发生的退役。
+只在这两种情况下，用当前独占 fd 查询一次状态，与最近一次启动或换镜预读确认的
+镜头和代次核对。同代仍在取流则保留 EAGAIN/EINTR，不自动重读；换代、停流、
+故障或无法确认状态时撤回。正常读帧、渲染器和三槽池背压不增加状态查询。
+不可恢复的读帧、ISP 转换或换镜错误会在通知撤回前释放本会话的 RAW 分配和缓冲池引用，
+不影响调用方持有的样本。宿主仍负责调用一次 Stop 验证退役并关闭；不能以释放内存
+代替硬件退役。Stop 清空会话指针后，查询能力和复制样本返回 EINVAL，输出清零。
+主机用例覆盖换镜后同代恢复，以及换代、故障和状态查询失败的 5 组等待错误。
 
 这只验证进程内取景接口，不证明屏幕可见、真实镜头切换、帧率或物理退役。
 Apple 的 [Core Media I/O 相机扩展](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)

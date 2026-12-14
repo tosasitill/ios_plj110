@@ -26,7 +26,7 @@ struct X9Capture27 {
     void *context;
     float zoom;
     bool failed;
-    uint64_t seq, sof, done;
+    uint64_t generation, seq, sof, done;
     struct hakios_camera_frame peek;
     size_t bytes;
     void *packet;
@@ -47,12 +47,22 @@ static void reset_isp(X9Capture27 *s)
     s->isp = defaults;
 }
 
-static void dispose(X9Capture27 *s)
+static void release_frames(X9Capture27 *s)
 {
     if (s->format) CFRelease(s->format);
     if (s->pool) CVPixelBufferPoolRelease(s->pool);
     if (s->limits) CFRelease(s->limits);
     free(s->packet);
+    s->format = NULL;
+    s->pool = NULL;
+    s->limits = NULL;
+    s->packet = NULL;
+    s->bytes = 0;
+}
+
+static void dispose(X9Capture27 *s)
+{
+    release_frames(s);
     free(s);
 }
 
@@ -112,7 +122,7 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
         close(s->fd); dispose(s); return e;
     }
     struct hakios_camera_frame first;
-    e = x9_camera_first_header(s->fd, sensor, &first);
+    e = x9_camera_first_header_generation(s->fd, sensor, &first, &s->generation);
     if (!e) {
         s->bytes = sizeof(first) + (size_t)first.stride * first.height;
         s->packet = malloc(s->bytes);
@@ -152,8 +162,9 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
 
 int X9Capture27CapabilitiesForSession(X9Capture27 *s, X9Capture27Capabilities *out)
 {
-    if (!s || !out) return EINVAL;
+    if (!out) return EINVAL;
     *out = (X9Capture27Capabilities){0};
+    if (!s) return EINVAL;
     if (s->failed) return EIO;
     uint32_t mask = s->remaining ? s->mask & ~(1u << X9_CAMERA_FRONT) : 1u << s->sensor;
     float minimum = s->remaining ? ((mask & (1u << X9_CAMERA_ULTRAWIDE)) ? 0.6f : 1.f)
@@ -187,6 +198,10 @@ int X9Capture27Publish(X9Capture27 *s, X9Capture27Publisher publish, void *conte
 static int invalidate(X9Capture27 *s, int error)
 {
     s->failed = true;
+    // No further frame can be produced. Return the RAW allocation and our
+    // pool references before withdrawal, even if the host defers Stop. A
+    // consumer retains its own sample; only Stop retires and closes the fd.
+    release_frames(s);
     notify(s);
     return error;
 }
@@ -206,7 +221,7 @@ static int switch_checked(X9Capture27 *s, uint32_t target, int observer)
     ssize_t n = write(s->fd, &cmd, sizeof(cmd));
     if (n != sizeof(cmd)) return n < 0 ? errno : EIO;
     struct hakios_camera_frame first;
-    e = x9_camera_first_header(s->fd, target, &first);
+    e = x9_camera_first_header_generation(s->fd, target, &first, &s->generation);
     if (e) return e;
     if (sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
         hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return EPROTO;
@@ -265,8 +280,9 @@ static int render(X9Capture27 *s, CVPixelBufferRef image)
 
 static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBufferVideoRenderer *preview)
 {
-    if (!s || !sample) return EINVAL;
+    if (!sample) return EINVAL;
     *sample = NULL;
+    if (!s) return EINVAL;
     if (s->failed) return EIO;
     CVPixelBufferRef image = NULL;
     CVReturn r = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, s->pool, s->limits, &image);
@@ -274,6 +290,16 @@ static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBuffer
     ssize_t n = read(s->fd, s->packet, s->bytes);
     const struct hakios_camera_frame *f = s->packet;
     int error = n < 0 ? errno : (size_t)n != s->bytes ? EMSGSIZE : 0;
+    if (error == EAGAIN || error == EINTR) {
+        // cam_read can return a wait error before testing for retirement.
+        // Revalidate this lens's peeked generation only on interrupted or
+        // timed-out RAW I/O, not pool/renderer pressure or successful reads.
+        CVPixelBufferRelease(image);
+        int status = x9_camera_live_generation(s->fd, s->sensor, &s->generation);
+        if (!status) return error;
+        // EAGAIN is reserved for live backpressure, not an unverified stream.
+        return invalidate(s, status == EAGAIN ? EIO : status);
+    }
     if (!error && !x9_camera_valid_packet(f, &s->peek, s->sensor, s->bytes,
         s->seq, s->sof, s->done))
         error = EPROTO;
@@ -315,12 +341,8 @@ static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBuffer
             error = EIO;
     }
     CVPixelBufferRelease(image);
-    // cam_read reports a retired generation as ESTALE and a stopped
-    // stream as ENXIO. Neither can resume on this published session.
-    if (error == EPROTO || error == EIO || error == ENODEV || error == EMSGSIZE ||
-        error == ESTALE || error == ENXIO)
-        return invalidate(s, error);
-    return error;
+    // All recoverable read and downstream demand cases returned above.
+    return error ? invalidate(s, error) : 0;
 }
 
 int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
@@ -385,6 +407,7 @@ int X9Torch27Set(X9Torch27 **session, float level)
 int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)
 {
     if (!s || !renderer) return EINVAL;
+    if (s->failed) return EIO;
     if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return EIO;
     if (!renderer.readyForMoreMediaData) return EAGAIN;
     CMSampleBufferRef sample = NULL;

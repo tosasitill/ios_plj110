@@ -26,7 +26,8 @@ static struct {
     uint32_t sensor, retired, reads, stops, closes, tick;
     uint32_t starts, peeks, peekTimeouts;
     unsigned statusOpens, statusCloses, capacityChecks, failCapacity;
-    int statusCloseError;
+    unsigned fullAttempts, streamChecks;
+    int statusCloseError, streamCheckError;
     uint64_t generation;
     bool advanceOnTimeout, advanceOnPeek, faultOnTimeout, dualOnly;
     int readError, statusError;
@@ -104,6 +105,10 @@ static int test_ioctl(int fd, unsigned long request, void *data)
     if (source.faultOnTimeout && source.peeks) state |= X9_CAMERA_FAULT;
     switch (request) {
     case X9_CAMERA_GET_STATUS:
+        if (fd == Stream) {
+            ++source.streamChecks;
+            if (source.streamCheckError) { errno = source.streamCheckError; return -1; }
+        }
         *(struct x9_camera_status *)data = (struct x9_camera_status){
             .version=1, .mode=2, .flags=state, .sensor=source.sensor,
             .supported_mask=mask, .generation=source.generation, .chip_id={0x9186,0x0615}};
@@ -172,6 +177,10 @@ static ssize_t test_read(int fd, void *bytes, size_t n)
             errno = EAGAIN;
             return -1;
         }
+    } else {
+        ++source.fullAttempts;
+        if (source.advanceOnTimeout && (source.readError == EAGAIN || source.readError == EINTR))
+            ++source.generation;
     }
     if (source.readError) { errno = source.readError; return -1; }
     memcpy(bytes, f, sizeof(*f));
@@ -511,6 +520,65 @@ static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
 }
 @end
 
+// A timeout can race retirement. The transport emulates only the read
+// result and the status snapshot. No real sensor, DMA or Stop is exercised.
+static void check_wait_retirement(void)
+{
+    const struct {
+        int wait, status, result;
+        bool change, fault;
+    } cases[] = {
+        { EAGAIN, 0,      ESTALE, true,  false },
+        { EINTR,  0,      ESTALE, true,  false },
+        { EAGAIN, 0,      EIO,    false, true  },
+        { EAGAIN, EACCES, EACCES, false, false },
+        { EINTR,  EAGAIN, EIO,    false, false }
+    };
+    for (unsigned i=0; i<sizeof(cases)/sizeof(*cases); ++i) {
+        memset(&source,0,sizeof(source));
+        X9Capture27 *s = NULL;
+        struct observer o = {0};
+        assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+        assert(!X9Capture27Publish(s,observe,&o));
+        CMSampleBufferRef held = copy_checked(s,1280,720);
+        assert(!X9Capture27SetZoom(s,3.f) && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
+        // A real switch changes the expected generation. Neither a live
+        // timeout nor a live interruption should withdraw this new lens.
+        unsigned checks = source.streamChecks;
+        CMSampleBufferRef other = held;
+        source.readError = cases[i].wait;
+        assert(X9Capture27CopySample(s,&other) == cases[i].wait && !other);
+        assert(!o.withdrawals && source.streamChecks == checks+1 && source.fullAttempts == 2);
+        source.readError = 0;
+        CFRelease(copy_checked(s,1280,720));
+        assert(source.streamChecks == checks+1 && source.fullAttempts == 3);
+        assert(s->bytes == sizeof(source.head) + (size_t)source.head.stride*source.head.height);
+        assert(s->packet && s->format && s->pool && s->limits);
+        source.readError = cases[i].wait;
+        source.advanceOnTimeout = cases[i].change;
+        source.faultOnTimeout = cases[i].fault;
+        source.streamCheckError = cases[i].status;
+        assert(X9Capture27CopySample(s,&other) == cases[i].result && !other);
+        assert(source.streamChecks == checks+2 && source.fullAttempts == 4);
+        assert(o.withdrawals == 1 && source.starts == 2 && !source.stops && !source.closes);
+        assert(!s->bytes && !s->packet && !s->format && !s->pool && !s->limits);
+        source.streamCheckError = source.readError = 0;
+        DemandProbe *sink = [DemandProbe new];
+        assert(X9Capture27Enqueue(s,(AVSampleBufferVideoRenderer *)(id)sink) == EIO && !sink.polls);
+        assert(X9Capture27CopySample(s,&other) == EIO && !other && source.fullAttempts == 4);
+        assert(X9Capture27CapabilitiesForSession(s,&o.last) == EIO && !o.last.sensorMask);
+        check_stop(&s,&o);
+        other = held;
+        assert(X9Capture27CopySample(s,&other) == EINVAL && !other);
+        o.last.currentSensor = X9_CAMERA_TELEPHOTO;
+        assert(X9Capture27CapabilitiesForSession(s,&o.last) == EINVAL && !o.last.currentSensor);
+        check_color(held);
+        check_image(CMSampleBufferGetImageBuffer(held),1280,720);
+        CFRelease(held);
+    }
+    puts("Mac mock RAW wait: 5 failure paths, one withdrawal/Stop, held sample survives");
+}
+
 static void check_demand(void)
 {
     memset(&source, 0, sizeof(source));
@@ -521,7 +589,7 @@ static void check_demand(void)
     AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
     assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
     assert(!X9Capture27Publish(s,observe,&o));
-    unsigned start = renderCount;
+    unsigned start = renderCount, checks = source.streamChecks;
     sink.loseAt = 1;
     assert(X9Capture27Enqueue(s,renderer) == EAGAIN && !source.reads);
     for (int i=0; i<4; ++i) {
@@ -548,6 +616,7 @@ static void check_demand(void)
     sink.polls = 0;
     sink.loseAt = 2;
     for (int i=0; i<2; i++) CFRelease(held[i]);
+    assert(checks == source.streamChecks);
     source.readError = ESTALE;
     assert(X9Capture27Enqueue(s,renderer) == ESTALE && o.withdrawals == 1);
     check_stop(&s,&o);
@@ -568,7 +637,9 @@ static void check_preview(AVSampleBufferVideoRenderer *renderer)
     assert(X9Capture27CopySample(s, &other) == EAGAIN && !other && !o.withdrawals);
     source.readError = 0;
     for (unsigned i=0; i<3; ++i) held[i] = copy_checked(s,1280,720);
+    unsigned checks = source.streamChecks;
     assert(X9Capture27CopySample(s, &other) == EAGAIN && !other && source.reads == 3);
+    assert(checks == source.streamChecks);
     for (unsigned i=0; i<3; ++i) CFRelease(held[i]);
     assert(!X9Capture27SetZoom(s,3.f) && o.updates == 2 && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
     assert(o.last.switchesLeft == 6 && !o.withdrawals);
@@ -591,9 +662,11 @@ int main(void)
                 check_observer_use();
                 check_observer_failure();
                 check_first_frame();
+                check_wait_retirement();
                 check_demand();
                 check_failure(ESTALE);
                 check_failure(ENXIO);
+                check_failure(EBADF);
                 check_format(X9_CAMERA_FRONT,1920,1080);
                 check_format(X9_CAMERA_ULTRAWIDE,3840,2160);
                 check_preview(renderer);
