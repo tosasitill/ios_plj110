@@ -5,7 +5,11 @@
 /* The control page counts PCM after the private DMA prefill. CoreAudio
  * needs a timestamp for a frame that has already played. Make DMA frame
  * zero the HAL origin, without exposing prefill as writable PCM. */
-enum { X9SpeakerZeroPeriod = 4096 };
+/* AudioServerPlugIn.h: kAudioDevicePropertyZeroTimeStampPeriod must
+ * be at least 10923 frames. Select the smallest whole-ring divisor
+ * above that bound; neither the PCM ring nor the DMA period changes. */
+enum { X9SpeakerZeroPeriod = X9_AUDIO_RING / 4u };
+_Static_assert(X9SpeakerZeroPeriod >= 10923, "HAL zero timestamp period too short");
 _Static_assert(X9SpeakerZeroPeriod > X9_AUDIO_PREFILL_MAX, "first timestamp must precede prefill end");
 _Static_assert(X9_AUDIO_RING % X9SpeakerZeroPeriod == 0, "whole timestamp periods per ring");
 

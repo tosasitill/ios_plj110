@@ -61,7 +61,7 @@ int main(void)
     AudioServerPlugInDriverRef audio = X9Audio_Create(NULL, kAudioServerPlugInTypeUUID);
     check(audio, 2, 512, 4096);
     check(audio, 6, 512, 4096); /* Hawking must not inherit Speaker's new size. */
-    assert(read_word(audio, 2, kAudioDevicePropertyZeroTimeStampPeriod) == 4096);
+    assert(read_word(audio, 2, kAudioDevicePropertyZeroTimeStampPeriod) == 16384);
     assert(read_word(audio, 6, kAudioDevicePropertyZeroTimeStampPeriod) == 65536);
     check(X9Microphone_Create(NULL, kAudioServerPlugInTypeUUID), 2, 512, 4096);
     check(X9Haptic_Create(NULL, kAudioServerPlugInTypeUUID), 2, 192, X9_HAPTIC_MAX_FRAMES);
