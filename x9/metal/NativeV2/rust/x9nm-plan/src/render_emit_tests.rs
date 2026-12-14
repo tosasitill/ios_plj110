@@ -602,18 +602,102 @@ fn icon_mrt_outputs_survive_alternating_blend_masks() {
     }
     let bytes = batch(&frame(90, pass, body));
     let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
-    let values = |reg: u32| e.stream.words().iter().copied()
-        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE32) && (w >> 48) & 0xff == u64::from(reg))
-        .map(|w| w as u32).collect::<Vec<_>>();
-    assert_eq!(values(idvs_sr::DCD1).iter().map(|v| v >> 16).collect::<Vec<_>>(), [3, 3, 3]);
-    assert_eq!(values(idvs_sr::DCD2).iter().map(|v| v & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
-    let zsd: Vec<_> = e.stream.words().iter().copied()
-        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE48) && (w >> 48) & 0xff == u64::from(idvs_sr::ZSD))
-        .map(|w| le32(&e.upload, ((w & 0xffff_ffff_ffff) - e.upload_base) as usize + 16)).collect();
+    // Simulate the live Mali CSF register file at each RUN_IDVS2 so differential register writes
+    // are verified by the exact hardware state observed by every draw.
+    let mut regs = [0u32; 96];
+    let mut draw_snaps: Vec<[u32; 96]> = Vec::new();
+    for &w in e.stream.words() {
+        let op = (w >> 56) as u32;
+        let r = ((w >> 48) & 0xff) as usize;
+        if op == cs_opcode::MOVE32 && r < regs.len() {
+            regs[r] = w as u32;
+        } else if op == cs_opcode::MOVE48 && r + 1 < regs.len() {
+            regs[r] = w as u32;
+            regs[r + 1] = ((w >> 32) & 0xffff) as u32;
+        } else if op == cs_opcode::RUN_IDVS2 {
+            draw_snaps.push(regs);
+        }
+    }
+    assert_eq!(draw_snaps.len(), 3);
+    assert_eq!(draw_snaps.iter().map(|s| s[idvs_sr::DCD1 as usize] >> 16).collect::<Vec<_>>(), [3, 3, 3]);
+    assert_eq!(draw_snaps.iter().map(|s| s[idvs_sr::DCD2 as usize] & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
+    let zsd: Vec<_> = draw_snaps.iter().map(|s| {
+        let va = u64::from(s[idvs_sr::ZSD as usize]) | (u64::from(s[idvs_sr::ZSD as usize + 1]) << 32);
+        le32(&e.upload, (va - e.upload_base) as usize + 16)
+    }).collect();
     assert_eq!(zsd, [0xccc00000, 0xcec00000, 0xc4c00000]);
-    let fau = *values(idvs_sr::FRAGMENT_FAU).last().unwrap() as u64;
+    let last = draw_snaps.last().unwrap();
+    let fau = u64::from(last[idvs_sr::FRAGMENT_FAU as usize])
+        | (u64::from(last[idvs_sr::FRAGMENT_FAU as usize + 1] & 0xffff) << 32);
     let conv = (fau - e.upload_base) as usize + 624;
     assert_eq!([le32(&e.upload, conv), le32(&e.upload, conv + 4)], [0xdf000, 0xcf000]);
+}
+
+#[test]
+fn idvs_diff_and_scissor_template_preserve_exact_register_state() {
+    let mut m = Mock::new();
+    let base = m.pipes.iter().find(|(h, _)| *h == 5).unwrap().1.clone();
+    let mut p1 = base.clone();
+    p1.vertex.sh.spd_va = 0x3000_1000;
+    p1.fragment.as_mut().unwrap().sh.spd_va = 0x3000_2000;
+    let mut p2 = base;
+    p2.vertex.sh.spd_va = 0x3000_3000;
+    p2.fragment.as_mut().unwrap().sh.spd_va = 0x3000_4000;
+    m.pipes.push((101, p1));
+    m.pipes.push((102, p2));
+
+    let sc0 = [0u32, 0, 64, 48];
+    let sc1 = [8u32, 12, 24, 16];
+    let sc2 = [16u32, 4, 32, 20];
+    let vp = [0.0f32, 0.0, 64.0, 48.0, 0.0, 1.0];
+    let mut body = Vec::new();
+    // Draw 0: pipe 101, sc0, 3 verts
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc0, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 3));
+    // Draw 1: same pipe 101, sc1 (hits scissor-aware DirectDrawTemplate), 6 verts
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc1, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 6));
+    // Draw 2: switch to pipe 102, sc2 (hits emit_idvs_diff), 6 verts
+    body.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 102 })));
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc2, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 6));
+    // Draw 3: switch back to pipe 101 (hits pipe_cache + bds_cache + emit_idvs_diff), same sc2, 3 verts
+    body.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 101 })));
+    body.push(direct(dr::prim::TRIANGLE, 3));
+
+    let bytes = batch(&frame(101, clear_pass(), body));
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let mut regs = [0u32; 96];
+    let mut snaps = Vec::new();
+    for &w in e.stream.words() {
+        let op = (w >> 56) as u32;
+        let r = ((w >> 48) & 0xff) as usize;
+        if op == cs_opcode::MOVE32 && r < regs.len() {
+            regs[r] = w as u32;
+        } else if op == cs_opcode::MOVE48 && r + 1 < regs.len() {
+            regs[r] = w as u32;
+            regs[r + 1] = ((w >> 32) & 0xffff) as u32;
+        } else if op == cs_opcode::RUN_IDVS2 {
+            snaps.push(regs);
+        }
+    }
+    let r64 = |s: &[u32; 96], r: u32| u64::from(s[r as usize]) | (u64::from(s[r as usize + 1]) << 32);
+    assert_eq!(snaps.len(), 4);
+    assert_eq!(r64(&snaps[0], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc0).unwrap());
+    assert_eq!(r64(&snaps[1], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc1).unwrap());
+    assert_eq!(r64(&snaps[2], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc2).unwrap());
+    assert_eq!(r64(&snaps[3], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc2).unwrap());
+    assert_eq!(r64(&snaps[0], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[1], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[2], idvs_sr::VERTEX_SPD), 0x3000_3000);
+    assert_eq!(r64(&snaps[3], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[0], idvs_sr::FRAGMENT_SPD), 0x3000_2000);
+    assert_eq!(r64(&snaps[2], idvs_sr::FRAGMENT_SPD), 0x3000_4000);
+    assert_eq!(r64(&snaps[3], idvs_sr::FRAGMENT_SPD), 0x3000_2000);
+    assert_eq!(snaps[0][idvs_sr::INDEX_COUNT as usize], 3);
+    assert_eq!(snaps[1][idvs_sr::INDEX_COUNT as usize], 6);
+    assert_eq!(snaps[2][idvs_sr::INDEX_COUNT as usize], 6);
+    assert_eq!(snaps[3][idvs_sr::INDEX_COUNT as usize], 3);
 }
 
 #[test]

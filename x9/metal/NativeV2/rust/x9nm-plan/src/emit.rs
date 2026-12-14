@@ -703,6 +703,7 @@ struct Lower<'a, R: Resolver> {
     rpipe: Option<std::rc::Rc<RenderPipeline>>,
     rpipe_handle: u64,
     state_gen: u64,
+    scissor_gen: u64,
     raster: dr::RasterState,
     viewport: Option<dr::ViewportState>,
     scissor: Option<[u32; 4]>,
@@ -730,12 +731,14 @@ struct Lower<'a, R: Resolver> {
     draw_hint: usize,
     empty_tsd: Option<u64>,
     dummy_sampler: Option<[u8; DESC_BYTES]>,
-    last_bds: Option<(u64, [u64; 4], u64, [u64; 8])>,
+    bds_cache: [Option<(u64, [u64; 4], u64, [u64; 8])>; 4],
+    pipe_cache: [(u64, Option<std::rc::Rc<RenderPipeline>>); 8],
     last_zsd: Option<(Option<DepthStencilDesc>, [u32; 2], [u32; 3], u32, bool, bool, u64)>,
     last_vary_attr: Option<(u64, u32, (u64, u64))>,
     last_vp: Option<([u32; 6], [u32; 4], dr::ViewportRegs)>,
     last_dcd: Option<(dr::DcdIn, [u32; 3])>,
     last_prim: Option<((u32, u32, bool, bool, bool, bool), (u32, u32))>,
+    last_idvs: Option<dr::IdvsRegs>,
     direct_tmpl: Option<draw_emit::DirectDrawTemplate>,
     bind_cache: BindCache,
 }
@@ -1028,6 +1031,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             rpipe: None,
             rpipe_handle: 0,
             state_gen: 1,
+            scissor_gen: 1,
             raster: dr::RasterState::default(),
             viewport: None,
             scissor: None,
@@ -1057,12 +1061,14 @@ impl<'a, R: Resolver> Lower<'a, R> {
             persistent_heap: false,
             empty_tsd: None,
             dummy_sampler: None,
-            last_bds: None,
+            bds_cache: [None; 4],
+            pipe_cache: core::array::from_fn(|_| (0, None)),
             last_zsd: None,
             last_vary_attr: None,
             last_vp: None,
             last_dcd: None,
             last_prim: None,
+            last_idvs: None,
             direct_tmpl: None,
             bind_cache: BindCache::new(),
         }
@@ -1284,6 +1290,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
     fn end_pass(&mut self) -> Result<(), PlanError> {
         self.state_gen = self.state_gen.wrapping_add(1);
         self.direct_tmpl = None;
+        self.last_idvs = None;
         let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
         if p.tile_width != 0 || p.tile_height != 0 {
             return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
