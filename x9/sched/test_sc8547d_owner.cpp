@@ -302,7 +302,10 @@ static void irqFailures() {
     }
 }
 
+#include "test_mt6993_i2c1.inc"
+
 int main() {
+    mt6993I2C1();
     preflight();
     irqFailures();
     ufcsHandshake();

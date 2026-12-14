@@ -2,6 +2,7 @@
 #define X9_SC8547D_OWNER_H
 
 #include "X9VendorChargeSession.h"
+#include "X9MT6993I2C1.h"
 
 // PLJ110 main SC8547D adapter. No default binding. A single qualified owner
 // serializes this, USB and TCPM. Never a second consumer of IRQ flags/FIFOs.
@@ -63,6 +64,11 @@ public:
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p)
         : port_(port), provider_(p), session_(port, callbacks()) {}
 
+    // Select exactly one physical transport. Never fall back to a different
+    // bus after the MT6993 controller reports a fault.
+    X9SC8547DOwner(X9ChargePortLease &port, const Provider &p, X9MT6993I2C1 &bus)
+        : port_(port), provider_(p), bus_(&bus), session_(port, callbacks()) {}
+
     bool begin(Mode mode, uint64_t epoch, uint64_t now, uint64_t deadline, uint64_t wait) {
         if (session_.phase() == Phase::Idle) {
             lastIRQ_ = 0;
@@ -104,7 +110,8 @@ private:
     using Stage = Session::Stage;
     using Sample = Session::Sample;
     Session::Owner callbacks() {
-        if (!provider_.context || !provider_.capture || !provider_.readByte ||
+        if (bus_ ? (provider_.readByte || !bus_->ready()) : !provider_.readByte) return {};
+        if (!provider_.context || !provider_.capture ||
             !provider_.finish || !provider_.requestCPA || !provider_.stopAndRestore ||
             !provider_.handleVooc || !provider_.handleUfcs) return {};
         return {this, sample, request, stop};
@@ -159,9 +166,10 @@ private:
         const bool permitted = draining || (f.usbIdle && !port_.usbPriority() &&
             f.attachedSink && f.protectionOK && f.thermalOK && !f.fault && f.cpaPermitted);
         const bool measured = trusted && permitted &&
+            (bus_ ? bus_->status(port_, k, f.sequence, draining, ctrl, pump) :
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x36, id) == 1 && id == 0x49 &&
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x2b, ctrl) == 1 &&
-            p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x07, pump) == 1;
+            p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x07, pump) == 1);
         if (!p.finish(p.context, k, f.sequence) || !trusted) return false;
         s.key = f.key;
         s.sequence = f.sequence;
@@ -220,6 +228,7 @@ private:
 
     X9ChargePortLease &port_;
     const Provider provider_;
+    X9MT6993I2C1 *const bus_ = nullptr;
     Session session_;
     const IRQ *pending_ = nullptr;
     uint64_t lastIRQ_ = 0, lastIRQTime_ = 0, now_ = 0;
