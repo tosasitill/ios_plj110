@@ -3,6 +3,8 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- [Capture27 媒体输出](x9/hevc/export27/README.md)（ad58b0d7 → c3f90123）：应用侧公开 API。初次旧 SDK、测试 main 重命名及枚举转换编译失败，后测试首帧与预读时间戳不一致退出 134；已修夹具，不改相机代码。CLT21 `x9/hevc/export27/run.sh` exit 0，test-export 123,928 B。内存 RAW10 → 实际 ISP / 420f → HEIC 3,987 B 和 MOV 9,077 B，系统 ImageIO 主图及 AVAssetReader 12/12 帧 1080p 时间戳和亮度通过。ffprobe hvc1 0.400 s。
+- `DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios` exit 0，arm64 库 76,816 B。PhotoKit 入口只供显式保存，要求已有 add-only 授权和用途声明，仅链接，未询权、查询用户权限或写入。未接系统相机、图库显示或壁纸服务，无上机、部署、CI 或 push。下一步需获准宿主验证导出、系统原生解码与用户保存后显示。
 - r78 基带离线整合（ab19be37 → c37c0c8b、c72950c4、2be85e99）：SWEET 使用本工作树的 QcomBaseband 快照并校验构建身份。双卡的第二个具名 Action1 可等第一卡真实确认后再提交，卡变更、超时、失去控制或 DDS 切换会取消排队。仅具名且不分离的请求兼容一字节 0x48=0；原生编码不变。未采用 1b4cfd3a 的空 APN 推断、0067 的 IPC 改动或未提交的文件。
 - 在 2be85e99：沿用下文通话检查的 Xcode 15 / LLVM 22 环境。`python3 -I -m unittest discover -s x9/baseband -p 'test_*.py' -q` 101/101（含 15 个排队与参数用例、2 个构建快照用例），`python3 -I x9/tools/test_x9_call_bridge.py -q` 88/88，`python3 -IB x9/display/test_d93_fill.py -q D93Tests.test_build_defaults` 1/1；两个构建脚本 bash -n、`bash x9/xnu/build-xnu.sh ios27 check sweet-patches`、`git diff --check ab19be37 HEAD` 均 exit 0。没有构建完整 XNU、CI、手机、SIM、网络或安装操作。尚未证实蜂窝连接、复位消失、语音或短信端到端通过。
 - [iOS 27 默认 418 pt 全屏](x9/xnu/ios27/README.md#d93-默认-11-全屏0070主机验证)（0271ae67 → 2a0bb454）。r87 仍是 1206×2622 拉伸。含 0046 的 D93 构建现在默认补齐 0049、0070：1254×2760 @3 居中，左右各复制外侧 1 列；D93、artwork 2622 不变。两个阶段均设 `X9_D93_DISPLAY=legacy` 可回退。下一步核对实机主层尺寸、开孔和手势安全区、横竖屏、拨号、拷贝时间及功耗。
