@@ -788,24 +788,71 @@ static void stall_probe(void)
  * HCI Reset. Android always precedes it with Set Event Mask, Write LE Host
  * Support and LE Set Event Mask (exact parameters below). bluetoothd's own
  * later 0c01/0c6d/2001 overwrite these values. */
-static bool le_host_ready;
-static void le_host_prelude(void)
+/* These board-owned commands consume the credit for the pending native
+ * query. With zero credit, wait for a real opcode-zero credit update
+ * (Core, Vol 4 Part E, 4.1.1); retain unrelated traffic for its owner. */
+static int le_wait_credit(void)
+{
+    uint64_t start=now_ms(NULL);
+    while(now_ms(NULL)-start<1000) {
+        int error=next_frame(&incoming);
+        if(error==EAGAIN) { sleep_ms(NULL,1); continue; }
+        if(error) return error;
+        const uint8_t *p=incoming.data;
+        if(incoming.length==6 && p[0]==4 && p[1]==0x0e && p[2]==3 && !p[4] && !p[5]) {
+            if(p[3]) return 0;
+            continue;
+        }
+        if(incoming.length==7 && p[0]==4 && p[1]==0x0f && p[2]==4 && !p[5] && !p[6]) {
+            if(p[3]) return EIO;
+            if(p[4]) return 0;
+            continue;
+        }
+        if(pending_count>=8) return ENOBUFS;
+        pending[pending_count++]=incoming;
+    }
+    return ETIMEDOUT;
+}
+static int le_host_prelude(bool *have_rx,uint32_t generation)
 {
     static const uint8_t cmds[3][12]={
         {1,0x01,0x0c,8,0xff,0xff,0xff,0xff,0xff,0xff,0xbf,0x3d},
         {1,0x6d,0x0c,2,0x01,0x00},
         {1,0x01,0x20,8,0x7f,0xfe,0x02,0x7f,0x07,0xf8,0x07,0x00},
     };
-    for(unsigned i=0;i<3;i++) {
+    int error=0;
+    /* hci_exchange and credit updates both reuse incoming. Never overwrite
+     * a blocked native frame or send the query if its prerequisites fail. */
+    if(*have_rx) {
+        if(pending_count>=8) error=ENOBUFS;
+        else {
+            memmove(pending+1,pending,pending_count*sizeof(pending[0]));
+            pending[0]=incoming; pending_count++; *have_rx=false;
+        }
+    }
+    for(unsigned i=0;!error && i<3;i++) {
         size_t len=(size_t)cmds[i][3]+4;
         uint8_t reply[64]; size_t n=sizeof(reply);
         hci_trace("TX+",cmds[i],(uint32_t)len);
-        int error=hci_exchange(NULL,cmds[i],len,reply,&n,1000);
+        error=hci_exchange(NULL,cmds[i],len,reply,&n,1000);
+        int status=-1;
+        if(!error) {
+            /* All three commands return exactly one Status octet via
+             * Command Complete. Command Status alone is not completion. */
+            if(n!=7 || reply[0]!=4 || reply[2]!=4) error=EPROTO;
+            else if(reply[1]==0x0e && reply[4]==cmds[i][1] && reply[5]==cmds[i][2]) {
+                status=reply[6];
+                if(status) error=EIO;
+                else if(!reply[3]) error=le_wait_credit();
+            } else if(reply[1]==0x0f && reply[5]==cmds[i][1] && reply[6]==cmds[i][2]) {
+                status=reply[3]; error=status?EIO:EPROTO;
+            } else error=EPROTO;
+        }
         printf("X9 BT: LE host prelude %02x%02x errno=%d status=%d\n",cmds[i][2],cmds[i][1],
-            error,(!error && n>=7)?reply[6]:-1);
-        if(error) break;
+            error,status);
     }
-    le_host_ready=true;
+    if(error) x9_bt_serial_tx_finish(0,generation,error);
+    return error;
 }
 static void worker(void *unused,wait_result_t result)
 {
@@ -839,7 +886,7 @@ static void worker(void *unused,wait_result_t result)
     lck_mtx_lock(&bt_lock); bs.firmware_ready=1; bs.state=X9_BT_READY;
     power.live=true; power.state=0; power.error=0; lck_mtx_unlock(&bt_lock);
     printf("X9 BT: complete firmware session chip=%04x baud=%u driver-own verified\n",session.chip_id,session.baud);
-    bool have_rx=false;
+    bool have_rx=false,need_le_prelude=true;
     for(;;) {
         lck_mtx_lock(&bt_lock);
         bool requested=power.pending; int target=power.target;
@@ -927,7 +974,7 @@ static void worker(void *unused,wait_result_t result)
         if(n && native_tx[0]==1 && n>=3) {
             uint16_t op=native_tx[1]|((uint16_t)native_tx[2]<<8);
             if(op==0x0c03) {
-                le_host_ready=false;
+                need_le_prelude=true;
                 static bool rhw_baseline;
                 if(!rhw_baseline && !have_rx && !pending_count) {
                     /* Healthy-state reference before the daemon's first Reset. */
@@ -937,14 +984,13 @@ static void worker(void *unused,wait_result_t result)
                     rhw_section("BJ1",rhw_sel_j,sizeof(rhw_sel_j)/4);
                 }
             }
-            else if(op==0x0c6d) le_host_ready=true;
-            else if(op==0x203b && !le_host_ready) {
-                /* hci_exchange reuses incoming: keep an undelivered frame. */
-                if(have_rx && pending_count<8) {
-                    memmove(pending+1,pending,pending_count*sizeof(pending[0]));
-                    pending[0]=incoming; pending_count++; have_rx=false;
-                }
-                if(!have_rx) le_host_prelude();
+            /* Do not override an explicit native host setting. Its
+             * completion belongs to the daemon, not to this workaround. */
+            else if(op==0x0c6d) need_le_prelude=false;
+            else if(op==0x203b && need_le_prelude) {
+                error=le_host_prelude(&have_rx,generation);
+                if(error) break;
+                need_le_prelude=false;
             }
         }
         if(n) {

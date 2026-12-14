@@ -46,10 +46,14 @@ static int wait_relative(void *chan,bool *m,const char *why,struct timespec *ts)
 typedef int boolean_t;
 static bool bt_lock,irq_lock;
 static uint64_t frame_start;
+static unsigned pending_count;
 static struct { uint64_t rx_frames; } bs;
 static boolean_t rx_lock(void) { lck_mtx_lock(&irq_lock); return 0; }
 static void rx_unlock(boolean_t old) { assert(!old); lck_mtx_unlock(&irq_lock); }
 static uint64_t now_ms(void *ctx) { (void)ctx; return mock_time/1000000; }
+static void sleep_ms(void *ctx,uint32_t ms) { (void)ctx; mock_time+=ms*1000000ULL; }
+static int raw_write(void *,const uint8_t *,size_t,size_t *);
+#define hci_trace(dir,p,n) ((void)(dir),(void)(p),(void)(n))
 #include "parser.inc"
 
 static struct proc client={37};
@@ -99,6 +103,42 @@ static void receive_event(void)
 {
     feed(evt,sizeof(evt));
     assert(!next_frame(&incoming));
+}
+enum response {
+    SUCCESS, TIMEOUT, REFUSED, ACCEPTED_ONLY, FAILED_STATUS, BAD_LENGTH,
+    WRONG_OPCODE, CREDIT_COMPLETE, CREDIT_STATUS, CREDIT_TIMEOUT, PENDING_FULL
+};
+static enum response response;
+static unsigned exchanges,at_step;
+static int raw_write(void *ctx,const uint8_t *p,size_t n,size_t *sent)
+{
+    // Feed fixture bytes to the in-memory ring only. No controller exists.
+    static const uint16_t sequence[]={0x0c01,0x0c6d,0x2001};
+    assert(!ctx && n>=4 && n==4u+p[3] && p[0]==1 && exchanges<3);
+    assert((p[1]|(p[2]<<8))==sequence[exchanges]);
+    *sent=n;
+    uint8_t complete[]={4,0x0e,4,1,p[1],p[2],0,0x91};
+    uint8_t accepted[]={4,0x0f,4,0,1,p[1],p[2]};
+    uint8_t credit[]={4,0x0e,3,1,0,0};
+    uint8_t status_credit[]={4,0x0f,4,0,1,0,0};
+    if(++exchanges==at_step) {
+        switch(response) {
+        case TIMEOUT: return 0;
+        case REFUSED: complete[6]=0x0c; break;
+        case FAILED_STATUS: accepted[3]=0x0c; feed(accepted,7); return 0;
+        case ACCEPTED_ONLY: feed(accepted,7); return 0;
+        case BAD_LENGTH: complete[2]=5; feed(complete,8); return 0;
+        case WRONG_OPCODE: complete[4]^=0x80; break;
+        case CREDIT_COMPLETE: case CREDIT_STATUS: case CREDIT_TIMEOUT:
+            complete[3]=0; feed(complete,7); feed(evt,sizeof(evt));
+            if(response==CREDIT_COMPLETE) feed(credit,sizeof(credit));
+            if(response==CREDIT_STATUS) feed(status_credit,sizeof(status_credit));
+            return 0;
+        case SUCCESS: break;
+        case PENDING_FULL: assert(false);
+        }
+    }
+    feed(complete,7); return 0;
 }
 static void deliver_event(void)
 {
@@ -298,6 +338,37 @@ static void check_waiting_read(void)
     close_session();
 }
 
+static void check_prelude(enum response kind,unsigned step,int expected)
+{
+    open_ready();
+    uint8_t query[]={1,0x3b,0x20,0}, data[8];
+    struct uio w={query,sizeof(query),false};
+    assert(!serial_write(0,&w,0));
+    uint32_t n,gen;
+    assert(!x9_bt_serial_tx_claim(data,sizeof(data),&n,&gen) && n==sizeof(query));
+    bool held=true;
+    receive_event();
+    response=kind; at_step=step; exchanges=0;
+    pending_count=kind==PENDING_FULL?8:0;
+    assert(le_host_prelude(&held,gen)==expected);
+    assert(exchanges==(expected?step:3));
+    if(kind==PENDING_FULL) assert(held && pending_count==8);
+    else {
+        assert(!held && pending_count && pending[0].length==sizeof(evt));
+        assert(!memcmp(pending[0].data,evt,sizeof(evt)));
+    }
+    if(kind==CREDIT_STATUS || kind==CREDIT_COMPLETE || kind==CREDIT_TIMEOUT)
+        assert(pending_count==2 && !memcmp(pending[1].data,evt,sizeof(evt)));
+    if(expected) {
+        assert(!serial.tx_claimed && !serial.tlen && ctrl(TIOCDRAIN,NULL)==expected);
+    } else {
+        assert(serial.tx_claimed && serial.tlen==sizeof(query));
+        x9_bt_serial_tx_finish(n,gen,0);
+        assert(!ctrl(TIOCDRAIN,NULL));
+    }
+    assert(!rx.len); pending_count=0; close_session();
+}
+
 int main(void)
 {
     assert(serial_open(0,0,0,&client)==ENXIO);
@@ -341,6 +412,18 @@ int main(void)
     if(!check_copy_lifetime()) return 1;
     check_nonblock();
     check_waiting_read();
+    check_prelude(SUCCESS,1,0);
+    check_prelude(TIMEOUT,1,ETIMEDOUT);
+    check_prelude(REFUSED,2,EIO);
+    check_prelude(ACCEPTED_ONLY,3,EPROTO);
+    check_prelude(FAILED_STATUS,2,EIO);
+    check_prelude(BAD_LENGTH,1,EPROTO);
+    check_prelude(WRONG_OPCODE,2,ETIMEDOUT);
+    check_prelude(CREDIT_COMPLETE,1,0);
+    check_prelude(CREDIT_STATUS,3,0);
+    check_prelude(CREDIT_TIMEOUT,1,ETIMEDOUT);
+    check_prelude(PENDING_FULL,0,ENOBUFS);
+    puts("native serial: LE command completion, status, credits and pending traffic passed");
     assert(!serial_lock && !serial.reading && !serial.writing && !bt_lock && !irq_lock);
     puts("native serial: copy faults, short I/O, concurrent readers/writers and nonblocking progress passed");
     puts("native serial: ring, split frames, retry and RX lifetime passed");

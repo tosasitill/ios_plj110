@@ -14,6 +14,12 @@ HCI 双向传输、搜索、配对、重连和音频须分开验收。下面的 
 清空时不重置线上解析器，也不重放此前积压的事件。排空共用一次 2 秒
 期限；SETAW/F 仅在发送完成后才更新参数，SETAF 同时清空输入。
 
+板级 LE 前置三步只有逐条收到匹配的 Command Complete、状态为零才能继续；
+只有 Command Status、拒绝、格式错或超时，都结束当前发送并向等待者返回错误。
+命令额度为零时先等待真实的 opcode 0 额度更新，最多 1 秒，不丢弃无关事件。
+参照 [Bluetooth Core Vol 4 Part E](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-60/out/en/host-controller-interface/host-controller-interface-functional-specification.html)
+§4.1.1、§7.3.1、§7.3.79 和 §7.8.1。原生调用者自行发出的配置仍由它处理。
+
 ## iOS 16 历史适配
 
 目标是未修改的 iOS **16.7.16 / 20H392** `bluetoothd`，不是 AppleBT kernel user-client 的仿制品。
