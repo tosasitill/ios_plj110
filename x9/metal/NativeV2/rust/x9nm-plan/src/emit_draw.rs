@@ -102,14 +102,12 @@ pub(super) struct DirectDrawTemplate {
     pub fs_tex_gen: u64,
     pub fs_smp_gen: u64,
     pub has_draw_sysvals: bool,
-    pub has_vs_fau: bool,
-    pub has_fs_fau: bool,
     pub has_fs: bool,
     pub first_vertex_off: Option<usize>,
     pub base_vertex_off: Option<usize>,
     pub base_instance_off: Option<usize>,
-    pub vs_fau_base: Vec<u8>,
-    pub fs_fau_base: Vec<u8>,
+    pub vs_fau_base: Option<(u64, usize)>,
+    pub fs_fau_base: Option<(u64, usize)>,
     pub fs_attr: Option<(u64, u64)>,
     pub vertex_start: u32,
     pub base_instance: u32,
@@ -231,7 +229,7 @@ fn emit_indirect_args(cs: &mut Cs, args_va: u64, indexed: bool, vs_fau: u64, run
     cs.move32(sr::INSTANCE_OFFSET, 0)
 }
 
-impl<'a, R: Resolver> Lower<'a, R> {
+impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
     /// Batch setup: the counters exist before the first pass when the batch has draws or mixes in compute.
     pub(super) fn prepare(&mut self, batch: &BatchView<'_>) -> Result<(), PlanError> {
         let mut draws = 0usize;
@@ -270,12 +268,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
             return Ok(());
         }
         let slot = (handle as usize) & 7;
-        let pipe = if self.pipe_cache[slot].0 == handle {
-            self.pipe_cache[slot].1.as_ref().unwrap().clone()
+        let pipe = if (self.scratch.pipe_cache_mask & (1u8 << slot)) != 0 && self.scratch.pipe_cache[slot].0 == handle {
+            self.scratch.pipe_cache[slot].1.as_ref().unwrap().clone()
         } else {
-            let rc = std::rc::Rc::new(self.r.render_pipeline(handle)?);
-            self.pipe_cache[slot] = (handle, Some(rc.clone()));
-            rc
+            let arc = std::sync::Arc::new(self.r.render_pipeline(handle)?);
+            self.scratch.pipe_cache[slot] = (handle, Some(arc.clone()));
+            self.scratch.pipe_cache_mask |= 1u8 << slot;
+            arc
         };
         self.rpipe = Some(pipe);
         self.rpipe_handle = handle;
@@ -482,7 +481,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
     /// The vertex/tiler stream, started at the first draw of the batch.
     fn vt_start(&mut self) -> Result<(), PlanError> {
         if self.vt.is_none() {
-            let mut c = Cs::with_capacity(self.draw_hint.saturating_mul(40).saturating_add(64));
+            let min_cap = self.draw_hint.saturating_mul(12).saturating_add(96);
+            let mut c = Cs::from_vec(self.scratch.take_vt(), min_cap);
             c.req_resource(false, false, true, true)?;
             c.init_scoreboards()?;
             c.clean_invalidate_all()?;
@@ -528,16 +528,16 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let srt = self.bound_resource_tables(s, sh, attr)?;
         if allow_fau_cache {
-            let bgen = self.rbind[s].buf_gen;
+            let bgen = self.scratch.rbind[s].buf_gen;
             let pkey = self.rpipe_handle;
-            if let Some((_, _, _, _, fau_word)) = self.rbind[s].cached_fau.filter(|(g, p, v, b, _)| {
+            if let Some((_, _, _, _, fau_word)) = self.scratch.rbind[s].cached_fau.filter(|(g, p, v, b, _)| {
                 *g == bgen && *p == pkey && *v == vals && *b == blend
             }) {
                 return Ok(dr::Stage { srt, fau: fau_word, spd: sh.spd_va, tsd: 0 });
             }
         }
         let (fau_va, fau) = self.up.alloc_zeroed_mut(fau_len, 16)?;
-        bind_fau_into(fau, &self.rbind[s], sh);
+        bind_fau_into(fau, &self.scratch.rbind[s], sh);
         for sv in &sh.sysvals {
             let at = sv.fau_offset as usize;
             let words: &[u32] = match sv.id {
@@ -571,8 +571,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
         if allow_fau_cache {
-            let bgen = self.rbind[s].buf_gen;
-            self.rbind[s].cached_fau = Some((bgen, self.rpipe_handle, vals, blend, fau_word));
+            let bgen = self.scratch.rbind[s].buf_gen;
+            self.scratch.rbind[s].cached_fau = Some((bgen, self.rpipe_handle, vals, blend, fau_word));
         }
         Ok(dr::Stage { srt, fau: fau_word, spd: sh.spd_va, tsd: 0 })
     }
@@ -682,17 +682,17 @@ impl<'a, R: Resolver> Lower<'a, R> {
                     && !self.r.draw_probes_enabled();
                 if matches {
                     let (vertex_start, draw_count, instance_count, base_instance, idx_info) = call_params.unwrap();
-                    let vs_buf_dirty = tmpl.vs_buf_gen != self.rbind[VERTEX].buf_gen;
+                    let vs_buf_dirty = tmpl.vs_buf_gen != self.scratch.rbind[VERTEX].buf_gen;
                     let vs_sysval_dirty = tmpl.has_draw_sysvals
                         && (tmpl.vertex_start != vertex_start || tmpl.base_instance != base_instance);
-                    let vs_srt_dirty = tmpl.vs_tex_gen != self.rbind[VERTEX].tex_gen
-                        || tmpl.vs_smp_gen != self.rbind[VERTEX].smp_gen;
-                    let fs_buf_dirty = tmpl.has_fs && tmpl.fs_buf_gen != self.rbind[FRAGMENT].buf_gen;
+                    let vs_srt_dirty = tmpl.vs_tex_gen != self.scratch.rbind[VERTEX].tex_gen
+                        || tmpl.vs_smp_gen != self.scratch.rbind[VERTEX].smp_gen;
+                    let fs_buf_dirty = tmpl.has_fs && tmpl.fs_buf_gen != self.scratch.rbind[FRAGMENT].buf_gen;
                     let fs_srt_dirty = tmpl.has_fs
-                        && (tmpl.fs_tex_gen != self.rbind[FRAGMENT].tex_gen
-                            || tmpl.fs_smp_gen != self.rbind[FRAGMENT].smp_gen);
-                    let can_fast = (!vs_buf_dirty && !vs_sysval_dirty || tmpl.has_vs_fau)
-                        && (!fs_buf_dirty || tmpl.has_fs_fau);
+                        && (tmpl.fs_tex_gen != self.scratch.rbind[FRAGMENT].tex_gen
+                            || tmpl.fs_smp_gen != self.scratch.rbind[FRAGMENT].smp_gen);
+                    let can_fast = (!vs_buf_dirty && !vs_sysval_dirty || tmpl.vs_fau_base.is_some())
+                        && (!fs_buf_dirty || tmpl.fs_fau_base.is_some());
                     if can_fast {
                         let mut delta = [0u64; 16];
                         let mut n = 0usize;
@@ -743,10 +743,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
                         if vs_buf_dirty || vs_sysval_dirty {
                             let pipe = self.rpipe.as_ref().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
                             let sh = &pipe.vertex.sh;
-                            let fau_len = tmpl.vs_fau_base.len();
-                            let (fau_va, fau) = self.up.put_mut(&tmpl.vs_fau_base, 16)?;
-                            bind_fau_into(fau, &self.rbind[VERTEX], sh);
-                            tmpl.vs_buf_gen = self.rbind[VERTEX].buf_gen;
+                            let (base_va, fau_len) = tmpl.vs_fau_base.ok_or(PlanError::Malformed("missing vertex FAU template"))?;
+                            let (fau_va, fau) = self.up.copy_from_va_mut(base_va, fau_len, 16)?;
+                            bind_fau_into(fau, &self.scratch.rbind[VERTEX], sh);
+                            tmpl.vs_buf_gen = self.scratch.rbind[VERTEX].buf_gen;
                             if let Some(at) = tmpl.first_vertex_off {
                                 put_u32(fau, at, vertex_start);
                             }
@@ -769,8 +769,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
                         if vs_srt_dirty {
                             let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
                             let srt = self.bound_resource_tables(VERTEX, &pipe.vertex.sh, None)?;
-                            tmpl.vs_tex_gen = self.rbind[VERTEX].tex_gen;
-                            tmpl.vs_smp_gen = self.rbind[VERTEX].smp_gen;
+                            tmpl.vs_tex_gen = self.scratch.rbind[VERTEX].tex_gen;
+                            tmpl.vs_smp_gen = self.scratch.rbind[VERTEX].smp_gen;
                             if let Some(last) = self.last_idvs.as_mut() {
                                 last.vertex.srt = srt;
                             }
@@ -780,10 +780,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
                         if fs_buf_dirty {
                             let pipe = self.rpipe.as_ref().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
                             if let Some(fragment) = pipe.fragment.as_ref() {
-                                let fau_len = tmpl.fs_fau_base.len();
-                                let (fau_va, fau) = self.up.put_mut(&tmpl.fs_fau_base, 16)?;
-                                bind_fau_into(fau, &self.rbind[FRAGMENT], &fragment.sh);
-                                tmpl.fs_buf_gen = self.rbind[FRAGMENT].buf_gen;
+                                let (base_va, fau_len) = tmpl.fs_fau_base.ok_or(PlanError::Malformed("missing fragment FAU template"))?;
+                                let (fau_va, fau) = self.up.copy_from_va_mut(base_va, fau_len, 16)?;
+                                bind_fau_into(fau, &self.scratch.rbind[FRAGMENT], &fragment.sh);
+                                tmpl.fs_buf_gen = self.scratch.rbind[FRAGMENT].buf_gen;
                                 let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
                                 if let Some(last) = self.last_idvs.as_mut() {
                                     last.fragment.fau = fau_word;
@@ -797,8 +797,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
                             let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
                             if let Some(fragment) = pipe.fragment.as_ref() {
                                 let srt = self.bound_resource_tables(FRAGMENT, &fragment.sh, tmpl.fs_attr)?;
-                                tmpl.fs_tex_gen = self.rbind[FRAGMENT].tex_gen;
-                                tmpl.fs_smp_gen = self.rbind[FRAGMENT].smp_gen;
+                                tmpl.fs_tex_gen = self.scratch.rbind[FRAGMENT].tex_gen;
+                                tmpl.fs_smp_gen = self.scratch.rbind[FRAGMENT].smp_gen;
                                 if let Some(last) = self.last_idvs.as_mut() {
                                     last.fragment.srt = srt;
                                 }
@@ -1326,18 +1326,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 }
                 let vs_fau_va = vs.fau & 0x00ff_ffff_ffff_ffff;
                 let vs_fau_len = ((vs.fau >> 56) as usize) * 8;
-                let vs_fau_base = if vs_fau_len > 0 {
-                    self.up.slice_at(vs_fau_va, vs_fau_len).map(|s| s.to_vec()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                let vs_fau_base = (vs_fau_len > 0 && self.up.slice_at(vs_fau_va, vs_fau_len).is_some()).then_some((vs_fau_va, vs_fau_len));
                 let fs_fau_va = fs.fau & 0x00ff_ffff_ffff_ffff;
                 let fs_fau_len = ((fs.fau >> 56) as usize) * 8;
-                let fs_fau_base = if fs_fau_len > 0 {
-                    self.up.slice_at(fs_fau_va, fs_fau_len).map(|s| s.to_vec()).unwrap_or_default()
-                } else {
-                    Vec::new()
-                };
+                let fs_fau_base = (fs_fau_len > 0 && self.up.slice_at(fs_fau_va, fs_fau_len).is_some()).then_some((fs_fau_va, fs_fau_len));
                 self.direct_tmpl = Some(DirectDrawTemplate {
                     state_gen: self.state_gen,
                     scissor_gen: self.scissor_gen,
@@ -1347,15 +1339,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
                     index_elem_bytes,
                     index_buf_va: index_buffer,
                     index_buf_size: index_buffer_size,
-                    vs_buf_gen: self.rbind[VERTEX].buf_gen,
-                    vs_tex_gen: self.rbind[VERTEX].tex_gen,
-                    vs_smp_gen: self.rbind[VERTEX].smp_gen,
-                    fs_buf_gen: self.rbind[FRAGMENT].buf_gen,
-                    fs_tex_gen: self.rbind[FRAGMENT].tex_gen,
-                    fs_smp_gen: self.rbind[FRAGMENT].smp_gen,
+                    vs_buf_gen: self.scratch.rbind[VERTEX].buf_gen,
+                    vs_tex_gen: self.scratch.rbind[VERTEX].tex_gen,
+                    vs_smp_gen: self.scratch.rbind[VERTEX].smp_gen,
+                    fs_buf_gen: self.scratch.rbind[FRAGMENT].buf_gen,
+                    fs_tex_gen: self.scratch.rbind[FRAGMENT].tex_gen,
+                    fs_smp_gen: self.scratch.rbind[FRAGMENT].smp_gen,
                     has_draw_sysvals,
-                    has_vs_fau: !vs_fau_base.is_empty(),
-                    has_fs_fau: !fs_fau_base.is_empty(),
                     has_fs: fragment.is_some(),
                     first_vertex_off,
                     base_vertex_off,

@@ -163,6 +163,43 @@ impl Upload {
             }
         }
     }
+    /// Allocates `bytes` at `align`, initializing it by copying from an existing allocation
+    /// `[src_va, src_va + bytes)` inside this same upload window; returns the new GPU address
+    /// and mutable slice with zero heap allocation.
+    pub fn copy_from_va_mut(&mut self, src_va: u64, bytes: usize, align: u64) -> Result<(u64, &mut [u8]), PlanError> {
+        if !align.is_power_of_two() {
+            return Err(PlanError::InvalidArgument("upload alignment"));
+        }
+        let src_off = src_va.checked_sub(self.base_va).ok_or(PlanError::Malformed("upload address below base"))? as usize;
+        let src_end = src_off.checked_add(bytes).ok_or(PlanError::InvalidArgument("upload copy range"))?;
+        if (src_end as u64) > self.used() {
+            return Err(PlanError::InvalidArgument("upload copy outside an allocation"));
+        }
+        let off = round_up(self.used(), align);
+        let end = off.checked_add(bytes as u64).ok_or(PlanError::Exhausted("batch upload size"))?;
+        if end > self.cap {
+            return Err(PlanError::Exhausted("batch upload exceeds its reservation"));
+        }
+        let off_usize = off as usize;
+        let end_usize = end as usize;
+        match &mut self.backing {
+            Backing::Owned(image) => {
+                image.resize(end_usize, 0);
+                image.copy_within(src_off..src_end, off_usize);
+                Ok((self.base_va + off, &mut image[off_usize..end_usize]))
+            }
+            Backing::Mapped { ptr, len } => unsafe {
+                if off_usize > *len {
+                    core::ptr::write_bytes(ptr.add(*len), 0, off_usize - *len);
+                }
+                if bytes > 0 {
+                    core::ptr::copy_nonoverlapping(ptr.add(src_off), ptr.add(off_usize), bytes);
+                }
+                *len = end_usize;
+                Ok((self.base_va + off, core::slice::from_raw_parts_mut(ptr.add(off_usize), bytes)))
+            },
+        }
+    }
     /// Returns an immutable slice for an existing allocation inside this upload.
     pub fn slice_at(&self, va: u64, bytes: usize) -> Option<&[u8]> {
         let off = va.checked_sub(self.base_va)? as usize;
@@ -298,6 +335,31 @@ mod tests {
         assert_eq!(owned.used(), mapped.used());
         let used = mapped.used() as usize;
         assert!(mapped.take_image().is_empty());
+        assert_eq!(&raw[..used], owned.take_image().as_slice());
+    }
+
+    #[test]
+    fn upload_copy_from_va_mut_owned_and_mapped() {
+        let mut raw = vec![0xeeu8; 256];
+        let mut owned = Upload::new(0x4000, 256);
+        let mut mapped = unsafe { Upload::from_raw_parts(0x4000, raw.as_mut_ptr(), 256) };
+        let src_o = owned.put(&[1, 2, 3, 4, 5, 6], 16).unwrap();
+        let src_m = mapped.put(&[1, 2, 3, 4, 5, 6], 16).unwrap();
+        assert_eq!(src_o, src_m);
+
+        let (dst_o, sl_o) = owned.copy_from_va_mut(src_o, 6, 32).unwrap();
+        let (dst_m, sl_m) = mapped.copy_from_va_mut(src_m, 6, 32).unwrap();
+        assert_eq!(dst_o, 0x4020);
+        assert_eq!(dst_o, dst_m);
+        assert_eq!(sl_o, &[1, 2, 3, 4, 5, 6]);
+        assert_eq!(sl_m, &[1, 2, 3, 4, 5, 6]);
+        sl_o[0] = 99;
+        sl_m[0] = 99;
+        assert_eq!(owned.slice_at(src_o, 6), Some(&[1, 2, 3, 4, 5, 6][..]));
+        assert_eq!(mapped.slice_at(src_m, 6), Some(&[1, 2, 3, 4, 5, 6][..]));
+        assert!(mapped.copy_from_va_mut(0x4000, 128, 16).is_err(), "past used");
+        assert!(matches!(mapped.copy_from_va_mut(src_m, 6, 256), Err(PlanError::Exhausted(_))));
+        let used = mapped.used() as usize;
         assert_eq!(&raw[..used], owned.take_image().as_slice());
     }
 

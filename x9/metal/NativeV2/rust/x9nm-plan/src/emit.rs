@@ -338,6 +338,20 @@ pub fn emit(batch: &BatchView<'_>) -> Result<Emitted, PlanError> {
 
 /// Full lowering. `up` is the batch's upload window; its base is the GPU address the image lands at.
 pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload) -> Result<Emitted, PlanError> {
+    let mut scratch = EmitScratch::new();
+    emit_with_scratch(batch, r, up, &mut scratch)
+}
+
+/// Full lowering reusing caller-owned [`EmitScratch`] storage across batches to avoid per-batch
+/// stack zeroing and heap reallocations. All per-batch state is invalidated on entry and all
+/// pipeline references are dropped on exit (including error paths).
+pub fn emit_with_scratch<R: Resolver>(
+    batch: &BatchView<'_>,
+    r: &mut R,
+    up: &mut Upload,
+    scratch: &mut EmitScratch,
+) -> Result<Emitted, PlanError> {
+    scratch.reset_for_batch();
     let mut out = Emitted {
         stream: StreamWriter::new(),
         ranges: Vec::new(),
@@ -349,9 +363,10 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         fragment: None,
         compute: None,
     };
-    let mut l = Lower::new(r, up);
-    l.prepare(batch)?;
-    for i in 0..batch.header.command_count {
+    let mut l = Lower::new(r, up, scratch);
+    let res: Result<(), PlanError> = (|| {
+        l.prepare(batch)?;
+        for i in 0..batch.header.command_count {
         let c = batch.command(i).ok_or(PlanError::Malformed("command"))?;
         if l.pass.is_some() {
             match c.opcode {
@@ -514,8 +529,28 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         return Err(PlanError::Malformed("render pass without END_RENDER_PASS"));
     }
     l.finish()?;
-    let Lower { cs, frag, gpu, vt, ordered, .. } = l;
+        Ok(())
+    })();
+    let Lower { cs, frag, gpu, vt, ordered, scratch, .. } = l;
+    scratch.clear_pipe_cache();
+    if let Err(err) = res {
+        scratch.recycle_stream(csf::SUBQUEUE_COMPUTE, cs.into_words());
+        if let Some(v) = vt {
+            scratch.recycle_stream(csf::SUBQUEUE_VERTEX_TILER, v.into_words());
+        }
+        if let Some(f) = frag {
+            scratch.recycle_stream(csf::SUBQUEUE_FRAGMENT, f.into_words());
+        }
+        return Err(err);
+    }
     if frag.is_some() && gpu && !ordered {
+        scratch.recycle_stream(csf::SUBQUEUE_COMPUTE, cs.into_words());
+        if let Some(v) = vt {
+            scratch.recycle_stream(csf::SUBQUEUE_VERTEX_TILER, v.into_words());
+        }
+        if let Some(f) = frag {
+            scratch.recycle_stream(csf::SUBQUEUE_FRAGMENT, f.into_words());
+        }
         return Err(PlanError::Malformed("render pass and compute work without the ordering counters"));
     }
     // A batch with draws runs its main stream on the vertex/tiler subqueue; otherwise on compute. In a batch
@@ -525,6 +560,8 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
             out.subqueue = csf::SUBQUEUE_VERTEX_TILER;
             if gpu {
                 out.compute = Some(StreamWriter::from_words(cs.into_words()));
+            } else {
+                scratch.recycle_stream(csf::SUBQUEUE_COMPUTE, cs.into_words());
             }
             v
         }
@@ -595,18 +632,125 @@ struct TexSlot {
     desc: Option<[u8; DESC_BYTES]>,
 }
 
+const RECYCLE_STREAM_CAP_MAX: usize = 65536;
+
 struct BindCache {
-    bufs: [(u64, GpuRange); 16],
-    tex_descs: [(u64, [u8; DESC_BYTES]); 32],
-    single_tex_srt: [(u64, u64, u32, u32, Option<(u64, u64)>, u64); 16],
+    epoch: u64,
+    bufs: [(u64, u64, GpuRange); 16],
+    tex_descs: [(u64, u64, [u8; DESC_BYTES]); 32],
+    single_tex_srt: [(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64); 16],
 }
 
 impl BindCache {
     fn new() -> Self {
         Self {
-            bufs: [(0, GpuRange { va: 0, bytes: 0 }); 16],
-            tex_descs: [(0, [0u8; DESC_BYTES]); 32],
-            single_tex_srt: [(0, 0, 0, 0, None, 0); 16],
+            epoch: 1,
+            bufs: [(0, 0, GpuRange { va: 0, bytes: 0 }); 16],
+            tex_descs: [(0, 0, [0u8; DESC_BYTES]); 32],
+            single_tex_srt: [(0, 0, 0, 0, 0, None, 0); 16],
+        }
+    }
+
+    fn reset_fast(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        if self.epoch == 0 {
+            self.epoch = 1;
+            for entry in &mut self.bufs {
+                entry.0 = 0;
+            }
+            for entry in &mut self.tex_descs {
+                entry.0 = 0;
+            }
+            for entry in &mut self.single_tex_srt {
+                entry.0 = 0;
+            }
+        }
+    }
+}
+
+/// Reusable lowering workspace owned by the device across batches to eliminate per-batch
+/// binding-table zeroing and CSF stream heap allocations.
+pub struct EmitScratch {
+    cbind: Bindings,
+    rbind: [Bindings; 2],
+    bind_cache: BindCache,
+    pipe_cache: [(u64, Option<std::sync::Arc<RenderPipeline>>); 8],
+    pipe_cache_mask: u8,
+    cs_words: Vec<u64>,
+    vt_words: Vec<u64>,
+    frag_words: Vec<u64>,
+}
+
+impl Default for EmitScratch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EmitScratch {
+    pub fn new() -> Self {
+        Self {
+            cbind: Bindings::new(),
+            rbind: [Bindings::new(), Bindings::new()],
+            bind_cache: BindCache::new(),
+            pipe_cache: core::array::from_fn(|_| (0, None)),
+            pipe_cache_mask: 0,
+            cs_words: Vec::new(),
+            vt_words: Vec::new(),
+            frag_words: Vec::new(),
+        }
+    }
+
+    fn reset_for_batch(&mut self) {
+        self.cbind.reset_fast();
+        self.rbind[VERTEX].reset_fast();
+        self.rbind[FRAGMENT].reset_fast();
+        self.bind_cache.reset_fast();
+        self.clear_pipe_cache();
+    }
+
+    fn clear_pipe_cache(&mut self) {
+        let mut mask = self.pipe_cache_mask;
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            self.pipe_cache[slot] = (0, None);
+        }
+        self.pipe_cache_mask = 0;
+    }
+
+    fn take_cs(&mut self) -> Vec<u64> {
+        let mut words = core::mem::take(&mut self.cs_words);
+        words.clear();
+        words
+    }
+
+    fn take_vt(&mut self) -> Vec<u64> {
+        let mut words = core::mem::take(&mut self.vt_words);
+        words.clear();
+        words
+    }
+
+    fn take_frag(&mut self) -> Vec<u64> {
+        let mut words = core::mem::take(&mut self.frag_words);
+        words.clear();
+        words
+    }
+
+    /// Returns a completed stream buffer to the scratch pool so subsequent batches reuse its allocation.
+    pub fn recycle_stream(&mut self, subqueue: u32, mut words: Vec<u64>) {
+        let cap = words.capacity();
+        if cap == 0 || cap > RECYCLE_STREAM_CAP_MAX {
+            return;
+        }
+        words.clear();
+        let target = match subqueue {
+            csf::SUBQUEUE_VERTEX_TILER => &mut self.vt_words,
+            csf::SUBQUEUE_FRAGMENT => &mut self.frag_words,
+            _ => &mut self.cs_words,
+        };
+        if cap > target.capacity() {
+            *target = words;
         }
     }
 }
@@ -647,6 +791,43 @@ impl Bindings {
             cached_srt: None,
             cached_fau: None,
         }
+    }
+
+    fn reset_fast(&mut self) {
+        let mut bmask = self.buf_mask;
+        while bmask != 0 {
+            let idx = bmask.trailing_zeros() as usize;
+            bmask &= bmask - 1;
+            self.buf[idx] = None;
+        }
+        self.buf_mask = 0;
+        self.buf_gen = 1;
+
+        let mut tmask = self.tex_mask;
+        while tmask != 0 {
+            let idx = tmask.trailing_zeros() as usize;
+            tmask &= tmask - 1;
+            if idx < self.tex.len() {
+                self.tex[idx] = None;
+            }
+        }
+        self.tex_mask = 0;
+        self.tex_gen = 1;
+
+        let mut smask = self.smp_mask;
+        while smask != 0 {
+            let idx = smask.trailing_zeros() as usize;
+            smask &= smask - 1;
+            self.smp[idx] = None;
+            self.smp_handles[idx] = 0;
+        }
+        self.smp_mask = 0;
+        self.smp_gen = 1;
+
+        self.cached_tex_va = None;
+        self.cached_smp_va = None;
+        self.cached_srt = None;
+        self.cached_fau = None;
     }
 }
 
@@ -694,9 +875,10 @@ impl PassDraw {
 }
 
 /// Lowering state of one stream: the CS builder, the upload window and the encoder bindings.
-struct Lower<'a, R: Resolver> {
+struct Lower<'a, 's, R: Resolver> {
     r: &'a mut R,
     up: &'a mut Upload,
+    scratch: &'s mut EmitScratch,
     cs: Cs,
     /// The open render pass (between BEGIN_RENDER_PASS and END_RENDER_PASS).
     pass: Option<X9nmRenderPassPayload>,
@@ -727,14 +909,10 @@ struct Lower<'a, R: Resolver> {
     gpu: bool,
     /// Compute work was emitted since the last cache flush on the compute stream.
     cs_dirty_flush: bool,
-    /// Compute bindings.
-    cbind: Bindings,
-    /// Vertex (0) and fragment (1) bindings.
-    rbind: [Bindings; 2],
-    tg: Vec<u32>,
+    tg: [u32; THREADGROUP_SLOTS as usize],
     pipe: Option<ComputeShader>,
     /// The bound render pipeline and the encoder state of the render path.
-    rpipe: Option<std::rc::Rc<RenderPipeline>>,
+    rpipe: Option<std::sync::Arc<RenderPipeline>>,
     rpipe_handle: u64,
     state_gen: u64,
     scissor_gen: u64,
@@ -766,7 +944,6 @@ struct Lower<'a, R: Resolver> {
     empty_tsd: Option<u64>,
     dummy_sampler: Option<[u8; DESC_BYTES]>,
     bds_cache: [Option<(u64, [u64; 4], u64, [u64; 8])>; 4],
-    pipe_cache: [(u64, Option<std::rc::Rc<RenderPipeline>>); 8],
     last_zsd: Option<(Option<DepthStencilDesc>, [u32; 2], [u32; 3], u32, bool, bool, u64)>,
     last_vary_attr: Option<(u64, u32, (u64, u64))>,
     last_vp: Option<([u32; 6], [u32; 4], dr::ViewportRegs)>,
@@ -774,7 +951,6 @@ struct Lower<'a, R: Resolver> {
     last_prim: Option<((u32, u32, bool, bool, bool, bool), (u32, u32))>,
     last_idvs: Option<dr::IdvsRegs>,
     direct_tmpl: Option<draw_emit::DirectDrawTemplate>,
-    bind_cache: BindCache,
 }
 
 /// Applies one SET_BINDINGS slot to a stage's bindings.
@@ -800,11 +976,11 @@ fn bind_into<R: Resolver>(
             }
             let r = if let Some(c) = cache {
                 let slot = (p.resource.id as usize) & 15;
-                if c.bufs[slot].0 == p.resource.id {
-                    c.bufs[slot].1
+                if c.bufs[slot].0 == c.epoch && c.bufs[slot].1 == p.resource.id {
+                    c.bufs[slot].2
                 } else {
                     let gr = rs.buffer(p.resource)?;
-                    c.bufs[slot] = (p.resource.id, gr);
+                    c.bufs[slot] = (c.epoch, p.resource.id, gr);
                     gr
                 }
             } else {
@@ -848,12 +1024,12 @@ fn bind_into<R: Resolver>(
                 }
                 let slot_val = if let Some(c) = cache {
                     let cidx = (p.handle as usize) & 31;
-                    if c.tex_descs[cidx].0 == p.handle {
-                        TexSlot { handle: p.handle, view: None, desc: Some(c.tex_descs[cidx].1) }
+                    if c.tex_descs[cidx].0 == c.epoch && c.tex_descs[cidx].1 == p.handle {
+                        TexSlot { handle: p.handle, view: None, desc: Some(c.tex_descs[cidx].2) }
                     } else {
                         let view = rs.image(p.handle)?;
                         let desc = encode_image(up, &view, None)?;
-                        c.tex_descs[cidx] = (p.handle, desc);
+                        c.tex_descs[cidx] = (c.epoch, p.handle, desc);
                         TexSlot { handle: p.handle, view: None, desc: Some(desc) }
                     }
                 } else {
@@ -1047,21 +1223,21 @@ fn encode_image_with(up: &mut Upload, img: &ImageView, at: Option<(u32, u32)>, z
     Ok(enc.descriptor)
 }
 
-impl<'a, R: Resolver> Lower<'a, R> {
-    fn new(r: &'a mut R, up: &'a mut Upload) -> Self {
+impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
+    fn new(r: &'a mut R, up: &'a mut Upload, scratch: &'s mut EmitScratch) -> Self {
+        let cs = Cs::from_vec(scratch.take_cs(), 0);
         Self {
             r,
             up,
-            cs: Cs::new(),
+            scratch,
+            cs,
             pass: None,
             frag: None,
             sample_positions: None,
             started: false,
             gpu: false,
             cs_dirty_flush: false,
-            cbind: Bindings::new(),
-            rbind: [Bindings::new(), Bindings::new()],
-            tg: vec![0; THREADGROUP_SLOTS as usize],
+            tg: [0; THREADGROUP_SLOTS as usize],
             pipe: None,
             rpipe: None,
             rpipe_handle: 0,
@@ -1097,7 +1273,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
             empty_tsd: None,
             dummy_sampler: None,
             bds_cache: [None; 4],
-            pipe_cache: core::array::from_fn(|_| (0, None)),
             last_zsd: None,
             last_vary_attr: None,
             last_vp: None,
@@ -1105,17 +1280,18 @@ impl<'a, R: Resolver> Lower<'a, R> {
             last_prim: None,
             last_idvs: None,
             direct_tmpl: None,
-            bind_cache: BindCache::new(),
         }
     }
 
     pub(super) fn resolve_buffer_cached(&mut self, tok: X9nmResourceToken) -> Result<GpuRange, PlanError> {
         let slot = (tok.id as usize) & 15;
-        if self.bind_cache.bufs[slot].0 == tok.id {
-            return Ok(self.bind_cache.bufs[slot].1);
+        let bc = &mut self.scratch.bind_cache;
+        if bc.bufs[slot].0 == bc.epoch && bc.bufs[slot].1 == tok.id {
+            return Ok(bc.bufs[slot].2);
         }
         let gr = self.r.buffer(tok)?;
-        self.bind_cache.bufs[slot] = (tok.id, gr);
+        let bc = &mut self.scratch.bind_cache;
+        bc.bufs[slot] = (bc.epoch, tok.id, gr);
         Ok(gr)
     }
 
@@ -1378,7 +1554,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             regs.tiler = d.tiler;
         }
         if self.frag.is_none() {
-            let mut cs = Cs::new();
+            let mut cs = Cs::from_vec(self.scratch.take_frag(), 64);
             render::start_fragment(&mut cs)?;
             self.frag = Some(cs);
         }
@@ -1449,7 +1625,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         let regs = self.fragment_regs(&out, frames, None)?;
         if self.frag.is_none() {
-            let mut cs = Cs::new();
+            let mut cs = Cs::from_vec(self.scratch.take_frag(), 64);
             render::start_fragment(&mut cs)?;
             self.frag = Some(cs);
         }
@@ -1567,13 +1743,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
             if self.pass.is_some() {
                 return Err(PlanError::Malformed("compute binding inside a render pass"));
             }
-            bind_into(&mut self.cbind, &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
+            bind_into(&mut self.scratch.cbind, &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }
         if p.stage & x9nm_bind_stage::VERTEX != 0 {
-            bind_into(&mut self.rbind[VERTEX], &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
+            bind_into(&mut self.scratch.rbind[VERTEX], &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }
         if p.stage & x9nm_bind_stage::FRAGMENT != 0 {
-            bind_into(&mut self.rbind[FRAGMENT], &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
+            bind_into(&mut self.scratch.rbind[FRAGMENT], &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }
         Ok(())
     }
@@ -1629,8 +1805,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
 
     /// Binds the current buffers and textures and runs a dispatch of the pipeline's shader.
     fn user_dispatch(&mut self, sh: &ComputeShader, groups: Groups) -> Result<(), PlanError> {
-        let fau = bind_fau(&self.cbind, sh);
-        let (tex, smp) = encode_bound(&mut *self.up, &self.cbind, sh)?;
+        let fau = bind_fau(&self.scratch.cbind, sh);
+        let (tex, smp) = encode_bound(&mut *self.up, &self.scratch.cbind, sh)?;
         let dyn_tg: u32 = self.tg.iter().sum();
         self.dispatch_core(sh, fau, tex, smp, groups, dyn_tg)
     }
@@ -1666,24 +1842,24 @@ impl<'a, R: Resolver> Lower<'a, R> {
     /// directly into the upload buffer without temporary heap allocations.
     pub(super) fn bound_resource_tables(&mut self, stage: usize, sh: &ComputeShader, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
         let smp_va = if sh.sampler_count > 0 {
-            let sgen = self.rbind[stage].smp_gen;
+            let sgen = self.scratch.rbind[stage].smp_gen;
             let pkey = self.rpipe_handle;
-            if let Some((_, _, va)) = self.rbind[stage].cached_smp_va.filter(|(g, p, _)| *g == sgen && *p == pkey) {
+            if let Some((_, _, va)) = self.scratch.rbind[stage].cached_smp_va.filter(|(g, p, _)| *g == sgen && *p == pkey) {
                 va
             } else {
                 let dummy = self.dummy_sampler_cached()?;
                 let (va, dst) = self.up.alloc_zeroed_mut((SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES, 64)?;
-                let mut mask = self.rbind[stage].smp_mask;
+                let mut mask = self.scratch.rbind[stage].smp_mask;
                 while mask != 0 {
                     let i = mask.trailing_zeros() as usize;
                     mask &= mask - 1;
-                    if let Some(d) = self.rbind[stage].smp[i] {
+                    if let Some(d) = self.scratch.rbind[stage].smp[i] {
                         dst[i * DESC_BYTES..(i + 1) * DESC_BYTES].copy_from_slice(&d);
                     }
                 }
                 fill_entries(dst, &sh.inline_samplers, "inline sampler entry")?;
                 dst[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
-                self.rbind[stage].cached_smp_va = Some((sgen, pkey, va));
+                self.scratch.rbind[stage].cached_smp_va = Some((sgen, pkey, va));
                 va
             }
         } else {
@@ -1691,42 +1867,44 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
 
         let single_tex_handle = if sh.texture_count > 0
-            && self.rbind[stage].tex_mask == 1
+            && self.scratch.rbind[stage].tex_mask == 1
             && sh.texture_count <= 1
         {
-            self.rbind[stage].tex[0].as_ref().map_or(0, |s| s.handle)
+            self.scratch.rbind[stage].tex[0].as_ref().map_or(0, |s| s.handle)
         } else {
             0
         };
         if single_tex_handle != 0 {
-            let entry = self.bind_cache.single_tex_srt[(single_tex_handle as usize) & 15];
-            if entry.0 == single_tex_handle
-                && entry.1 == smp_va
-                && entry.2 == sh.texture_table
-                && entry.3 == sh.sampler_table
-                && entry.4 == attr
+            let bc = &self.scratch.bind_cache;
+            let entry = bc.single_tex_srt[(single_tex_handle as usize) & 15];
+            if entry.0 == bc.epoch
+                && entry.1 == single_tex_handle
+                && entry.2 == smp_va
+                && entry.3 == sh.texture_table
+                && entry.4 == sh.sampler_table
+                && entry.5 == attr
             {
-                return Ok(entry.5);
+                return Ok(entry.6);
             }
         }
 
         let (tex_va, tex_bytes) = if sh.texture_count > 0 {
-            let tgen = self.rbind[stage].tex_gen;
-            let mask_now = self.rbind[stage].tex_mask;
+            let tgen = self.scratch.rbind[stage].tex_gen;
+            let mask_now = self.scratch.rbind[stage].tex_mask;
             let tex_slots = if mask_now == 0 {
                 sh.texture_count.max(1).min(TEXTURE_SLOTS)
             } else {
                 (128 - mask_now.leading_zeros()).max(sh.texture_count).min(TEXTURE_SLOTS)
             };
             let bytes = u64::from(tex_slots) * DESC_BYTES as u64;
-            if let Some((_, _, va)) = self.rbind[stage].cached_tex_va.filter(|(g, s, _)| *g == tgen && *s == tex_slots) {
+            if let Some((_, _, va)) = self.scratch.rbind[stage].cached_tex_va.filter(|(g, s, _)| *g == tgen && *s == tex_slots) {
                 (va, bytes)
             } else {
                 let mut mask = mask_now;
                 while mask != 0 {
                     let i = mask.trailing_zeros() as usize;
                     mask &= mask - 1;
-                    if let Some(slot) = self.rbind[stage].tex[i].as_mut() {
+                    if let Some(slot) = self.scratch.rbind[stage].tex[i].as_mut() {
                         if slot.desc.is_none() {
                             let view = slot.view.as_ref().ok_or(PlanError::Malformed("missing texture view"))?;
                             slot.desc = Some(encode_image(&mut *self.up, view, None)?);
@@ -1738,11 +1916,11 @@ impl<'a, R: Resolver> Lower<'a, R> {
                 while mask != 0 {
                     let i = mask.trailing_zeros() as usize;
                     mask &= mask - 1;
-                    if let Some(desc) = self.rbind[stage].tex[i].as_ref().and_then(|s| s.desc) {
+                    if let Some(desc) = self.scratch.rbind[stage].tex[i].as_ref().and_then(|s| s.desc) {
                         dst[i * DESC_BYTES..(i + 1) * DESC_BYTES].copy_from_slice(&desc);
                     }
                 }
-                self.rbind[stage].cached_tex_va = Some((tgen, tex_slots, va));
+                self.scratch.rbind[stage].cached_tex_va = Some((tgen, tex_slots, va));
                 (va, bytes)
             }
         } else {
@@ -1750,7 +1928,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
 
         let key = (tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr);
-        if let Some((tv, tb, sv, tt, st, at, srt)) = self.rbind[stage].cached_srt {
+        if let Some((tv, tb, sv, tt, st, at, srt)) = self.scratch.rbind[stage].cached_srt {
             if (tv, tb, sv, tt, st, at) == key {
                 return Ok(srt);
             }
@@ -1795,10 +1973,11 @@ impl<'a, R: Resolver> Lower<'a, R> {
             va
         };
         let srt = srt_va | u64::from(count);
-        self.rbind[stage].cached_srt = Some((tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, srt));
+        self.scratch.rbind[stage].cached_srt = Some((tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, srt));
         if single_tex_handle != 0 {
-            self.bind_cache.single_tex_srt[(single_tex_handle as usize) & 15] =
-                (single_tex_handle, smp_va, sh.texture_table, sh.sampler_table, attr, srt);
+            let bc = &mut self.scratch.bind_cache;
+            bc.single_tex_srt[(single_tex_handle as usize) & 15] =
+                (bc.epoch, single_tex_handle, smp_va, sh.texture_table, sh.sampler_table, attr, srt);
         }
         Ok(srt)
     }

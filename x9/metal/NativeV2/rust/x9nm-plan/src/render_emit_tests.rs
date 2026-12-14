@@ -2029,3 +2029,77 @@ fn dirty_bbox_tracks_scissor_union_and_resets_across_passes() {
         (0, 0, 255, 255),
     ]);
 }
+
+#[test]
+fn emit_scratch_reuses_buffers_and_isolates_state_across_errors_and_handle_recreation() {
+    use crate::emit::{emit_with_scratch, EmitScratch};
+
+    let mut scratch = EmitScratch::new();
+    let mut m1 = Mock::new();
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    let bind_buf = X9nmBindPayload {
+        stage: u32::from(x9nm_bind_stage::VERTEX),
+        kind: u32::from(x9nm_bind_kind::BUFFER),
+        index: 0,
+        resource: X9nmResourceToken { id: 7, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 },
+        ..Default::default()
+    };
+    let bind_tex = X9nmBindPayload {
+        stage: u32::from(x9nm_bind_stage::FRAGMENT),
+        kind: u32::from(x9nm_bind_kind::TEXTURE),
+        index: 0,
+        handle: 30,
+        ..Default::default()
+    };
+    let cmds_ok = frame(
+        5,
+        p,
+        vec![
+            (x9nm_opcode::SET_BINDINGS, as_bytes(&bind_buf)),
+            (x9nm_opcode::SET_BINDINGS, as_bytes(&bind_tex)),
+            direct(dr::prim::TRIANGLE, 6),
+            direct(dr::prim::TRIANGLE, 6),
+        ],
+    );
+    let bytes_ok = batch(&cmds_ok);
+    let view_ok = BatchView::parse(&bytes_ok).unwrap();
+
+    // 1. First batch succeeds, populating bindings + caches inside EmitScratch.
+    let e1 = emit_with_scratch(&view_ok, &mut m1, &mut Upload::new(UP_BASE, UP_CAP), &mut scratch).unwrap();
+    scratch.recycle_stream(e1.subqueue, e1.stream.into_words());
+    if let Some(f) = e1.fragment {
+        scratch.recycle_stream(crate::csf::SUBQUEUE_FRAGMENT, f.into_words());
+    }
+
+    // 2. Second batch fails mid-pass due to upload window exhaustion; scratch must stay clean.
+    let err = emit_with_scratch(&view_ok, &mut m1, &mut Upload::new(UP_BASE, 128), &mut scratch);
+    assert!(matches!(err, Err(PlanError::Exhausted(_))));
+
+    // 3. Third batch reuses the same handle IDs with different VAs on a mutated resolver and MUST
+    // produce byte-for-byte identical streams & upload image to a fresh emit_with().
+    let mutate_mock = |m: &mut Mock| {
+        if let Some((_, g)) = m.buffers.iter_mut().find(|(id, _)| *id == 7) {
+            *g = GpuRange { va: 0x9900_0000, bytes: 8192 };
+        } else {
+            m.buffers.push((7, GpuRange { va: 0x9900_0000, bytes: 8192 }));
+        }
+        if let Some((_, img)) = m.images.iter_mut().find(|(id, _)| *id == 30) {
+            img.resource_va = 0x8800_0000;
+        }
+    };
+    let mut m2 = Mock::new();
+    mutate_mock(&mut m2);
+    let e_reused = emit_with_scratch(&view_ok, &mut m2, &mut Upload::new(UP_BASE, UP_CAP), &mut scratch).unwrap();
+    let mut m3 = Mock::new();
+    mutate_mock(&mut m3);
+    let e_fresh = emit_with(&view_ok, &mut m3, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+
+    assert_eq!(e_reused.subqueue, e_fresh.subqueue);
+    assert_eq!(e_reused.stream.words(), e_fresh.stream.words());
+    assert_eq!(
+        e_reused.fragment.as_ref().map(|f| f.words()),
+        e_fresh.fragment.as_ref().map(|f| f.words())
+    );
+    assert_eq!(e_reused.upload, e_fresh.upload);
+}

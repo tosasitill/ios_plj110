@@ -406,14 +406,16 @@ impl Device {
             (u.win.va + off, u.win.cpu, u.win.handle)
         };
         let mut scratch = Vec::new();
+        let mut emit_scratch = g.emit_scratch.take().unwrap_or_else(|| Box::new(emit::EmitScratch::new()));
         // SAFETY: [off, off + win) lies inside the upload window reserved above; no GPU job owns it.
         let (res, upload_bytes) = {
             let mut up = unsafe { Upload::from_raw_parts(base, cpu.add(off as usize), win) };
             let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
-            let res = emit::emit_with(view, &mut r, &mut up);
+            let res = emit::emit_with_scratch(view, &mut r, &mut up, &mut emit_scratch);
             let used = up.used();
             (res, used)
         };
+        g.emit_scratch = Some(emit_scratch);
         let fail = |g: &mut Inner, scratch: Vec<(u64, u64)>, e: PlanError| -> Error {
             if let Some(u) = g.compute.upload.as_mut() {
                 u.ring.cancel();

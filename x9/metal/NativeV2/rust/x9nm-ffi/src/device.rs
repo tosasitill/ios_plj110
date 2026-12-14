@@ -172,6 +172,8 @@ struct Inner {
     freed: VecDeque<(u64, u64, u64)>,
     /// Ring offset and byte length of the upload image written directly by emit_gpu.
     last_upload_ring: Option<(usize, usize)>,
+    /// Reusable lowering scratch (bindings, caches, stream Vecs) kept across batches.
+    emit_scratch: Option<Box<x9nm_plan::emit::EmitScratch>>,
 }
 
 enum DumpUpload {
@@ -281,6 +283,7 @@ impl Device {
                 dumped: false,
                 freed: VecDeque::new(),
                 last_upload_ring: None,
+                emit_scratch: Some(Box::new(x9nm_plan::emit::EmitScratch::new())),
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
@@ -732,7 +735,13 @@ impl Device {
             };
             g.recent.push_back(SubDump { id, streams, upload_base: e.upload_base, upload: up });
             while g.recent.len() > DUMP_KEEP {
-                g.recent.pop_front();
+                if let Some(old) = g.recent.pop_front() {
+                    if let Some(es) = g.emit_scratch.as_mut() {
+                        for (subq, _, words) in old.streams {
+                            es.recycle_stream(subq, words);
+                        }
+                    }
+                }
             }
         }
         let mut c = v1::Completion::default();
