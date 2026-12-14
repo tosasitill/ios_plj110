@@ -725,6 +725,8 @@ struct Lower<'a, R: Resolver> {
     started: bool,
     /// Compute work was emitted (barriers and pass ends then flush the caches).
     gpu: bool,
+    /// Compute work was emitted since the last cache flush on the compute stream.
+    cs_dirty_flush: bool,
     /// Compute bindings.
     cbind: Bindings,
     /// Vertex (0) and fragment (1) bindings.
@@ -1056,6 +1058,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             sample_positions: None,
             started: false,
             gpu: false,
+            cs_dirty_flush: false,
             cbind: Bindings::new(),
             rbind: [Bindings::new(), Bindings::new()],
             tg: vec![0; THREADGROUP_SLOTS as usize],
@@ -1190,7 +1193,10 @@ impl<'a, R: Resolver> Lower<'a, R> {
             return Ok(());
         }
         let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
-        self.cs.flush_all()?;
+        if self.cs_dirty_flush {
+            self.cs.flush_all()?;
+            self.cs_dirty_flush = false;
+        }
         self.cs.signal_counter(c + SYNC_COMPUTE)?;
         self.comp_segments += 1;
         self.comp_dirty = false;
@@ -1395,10 +1401,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
         }
         render::emit_fragment(frag, &regs)?;
         if let Some(c) = counters {
-            if ordered {
-                // Compute work after this pass reads what the fragment job wrote.
-                frag.flush_all()?;
-            }
             frag.signal_counter(c + SYNC_FRAGMENT)?;
         }
         self.passes_done += 1;
@@ -1455,9 +1457,6 @@ impl<'a, R: Resolver> Lower<'a, R> {
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
         render::emit_fragment(frag, &regs)?;
         if let Some(c) = counters {
-            if ordered {
-                frag.flush_all()?;
-            }
             frag.signal_counter(c + SYNC_FRAGMENT)?;
         }
         self.passes_done += 1;
@@ -1539,19 +1538,17 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     fn flush_if_gpu(&mut self) -> Result<(), PlanError> {
-        if self.gpu {
-            self.cs.flush_all()?;
-            self.cs.invalidate_all()?;
+        if self.cs_dirty_flush {
+            self.cs.clean_invalidate_all()?;
+            self.cs_dirty_flush = false;
         }
         Ok(())
     }
 
     fn finish(&mut self) -> Result<(), PlanError> {
-        if self.gpu {
+        if self.cs_dirty_flush {
             self.cs.flush_all()?;
-        }
-        if let Some(vt) = self.vt.as_mut() {
-            vt.flush_all()?;
+            self.cs_dirty_flush = false;
         }
         Ok(())
     }
@@ -1939,6 +1936,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         };
         dispatch::program(&mut self.cs, &prog, groups, &props)?;
         self.gpu = true;
+        self.cs_dirty_flush = true;
         self.comp_dirty = true;
         Ok(())
     }

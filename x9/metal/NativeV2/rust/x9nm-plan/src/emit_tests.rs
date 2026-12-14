@@ -315,7 +315,7 @@ fn barrier_after_compute_flushes_the_caches() {
         .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
         .map(|word| word & 0xfff)
         .collect();
-    assert_eq!(modes, [0x231, 0x011, 0x231, 0x011], "prologue, barrier clean and invalidate, final clean");
+    assert_eq!(modes, [0x231, 0x233], "prologue invalidate, barrier clean+invalidate (also covers final clean)");
 }
 
 #[test]
@@ -406,7 +406,11 @@ fn mipmaps_run_one_dispatch_per_level_with_barriers() {
     let w = e.stream.words();
     assert_eq!(count_op(w, cs_opcode::RUN_COMPUTE), 2, "levels 1 and 2 of a 3-level view");
     assert_eq!(m.meta_log.iter().filter(|x| x.0 == META_DOWNSAMPLE_IMAGE).count(), 1);
-    assert!(count_op(w, cs_opcode::FLUSH_CACHE2) >= 4, "a cache flush between the levels");
+    let runs: Vec<_> = w.iter().enumerate().filter_map(|(i, &word)| (crate::cs::opcode(word) == cs_opcode::RUN_COMPUTE).then_some(i)).collect();
+    assert_eq!(runs.len(), 2);
+    let between = w[runs[0]..runs[1]].iter().any(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2 && (word & 0xfff) == 0x233);
+    assert!(between, "clean+invalidate cache flush between the levels");
+    assert_eq!(count_op(w, cs_opcode::FLUSH_CACHE2), 3, "prologue, inter-level clean+invalidate, final clean");
 }
 
 #[test]
