@@ -176,7 +176,29 @@ static void lease() {
     assert(unbound.receive(nullptr, 2, attach) == R::Off && !empty.busy());
 }
 
+static void callbackFences() {
+    for (unsigned i = 1; i <= 7; ++i) {
+        Fixture p; auto &f = p.f;
+        f.start();
+        f.badFence = i;
+        assert(f.policy.stop() == R::Draining && !p.acquire(Mode::UFCS, 1));
+        f.badFence = 0;
+        assert(f.tick(10) == R::Off && !p.busy());
+    }
+    for (unsigned delay = 1; delay <= 3; ++delay) {
+        Fixture p; auto &f = p.f;
+        assert(f.attach() == R::Pending);
+        f.delayed = delay;
+        if (delay == 3) {
+            assert(f.offer() == R::Pending);
+            assert(f.complete() == R::Off);
+        } else assert(f.offer() == R::Off);
+        assert(!p.busy() && f.quiesces == 1 && f.sends == (delay == 1 ? 0u : 1u));
+    }
+}
+
 int main() {
+    callbackFences();
     refresh();
     fallback();
     limits();

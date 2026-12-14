@@ -32,8 +32,13 @@ public:
         uint64_t epoch, ticket;
         unsigned transaction, position, mv, ma;
     };
+    struct Fence {
+        uint64_t epoch, ticket, observed, expires;
+        bool quiescent;
+    };
     struct Owner {
         void *context;
+        uint64_t (*clockMS)(void *);
         // False means definite refusal without side effects. The software lease
         // is never a substitute for the protocol controller's ownership check.
         bool (*claim)(void *, uint64_t epoch, uint64_t ticket);
@@ -45,7 +50,7 @@ public:
         bool (*readback)(void *, uint64_t epoch, uint64_t ticket, PD::Readback &);
         // Idempotent. Cancel queued work, end PPS using the protected owner
         // policy and confirm quiescence before relinquishing the shared port.
-        bool (*quiesce)(void *, uint64_t epoch, uint64_t ticket, End);
+        bool (*quiesce)(void *, uint64_t epoch, uint64_t ticket, End, Fence &);
     };
 
     X9PPSPolicy(X9ChargePortLease &lease, const Owner &owner)
@@ -90,17 +95,40 @@ private:
     Result close(End why) {
         proof_.invalidate();
         if (phase_ == Idle) return Result::Off;
-        if (phase_ != Drain) reason_ = why;
-        phase_ = Drain;
-        if (!lease_.owns(mode, epoch_, ticket_) ||
-            !ops_.quiesce(ops_.context, epoch_, ticket_, reason_) ||
+        // A failed or nested operation may still be stopped. Reentry *during*
+        // the stop callback, however, cannot prove this ticket is drained.
+        interrupted_ = false;
+        if (phase_ != Drain) {
+            reason_ = why;
+            phase_ = Drain;
+            uint64_t at = ops_.clockMS(ops_.context);
+            stopAt_ = at < lastNow_ ? lastNow_ : at;
+        }
+        if (!lease_.owns(mode, epoch_, ticket_)) return Result::Draining;
+        Fence fence = {};
+        bool ok = ops_.quiesce(ops_.context, epoch_, ticket_, reason_, fence);
+        uint64_t at = ops_.clockMS(ops_.context);
+        if (at < lastNow_) return Result::Draining;
+        lastNow_ = at;
+        if (interrupted_ || !ok || !fence.quiescent || fence.epoch != epoch_ ||
+            fence.ticket != ticket_ || fence.observed < stopAt_ ||
+            fence.observed > at || at >= fence.expires ||
             !lease_.release(mode, epoch_, ticket_)) return Result::Draining;
         phase_ = Idle;
         return Result::Off;
     }
-    bool approved(uint64_t now) {
+    // The caller's event time cannot prove a callback returned before expiry.
+    bool current(uint64_t &now) {
+        uint64_t at = ops_.clockMS(ops_.context);
+        if (at < now || at < lastNow_ || !owned()) return false;
+        now = lastNow_ = at;
+        return now < deadline_ && now < renewBy_ &&
+            (!grant_.expires || now < grant_.expires) &&
+            (phase_ != Active || now < proofExpiry_);
+    }
+    bool approved(uint64_t &now) {
         Grant g = {};
-        if (!owned() || !ops_.admit(ops_.context, epoch_, ticket_, g) || !owned() ||
+        if (!current(now) || !ops_.admit(ops_.context, epoch_, ticket_, g) || !current(now) ||
             g.epoch != epoch_ || g.observed < grant_.observed || g.observed > now ||
             now >= g.expires || !g.attachedSink || !g.protectedPath ||
             !g.ceilingMV || !g.ceilingMA) return false;
@@ -133,12 +161,12 @@ private:
             (!fixed && UINT64_MAX - now < grant_.requestLifetimeMS))
             return close(End::Invalid);
         uint64_t until = 0;
+        queuedAt_ = now;
         Submit s = ops_.submit(ops_.context, r, until);
-        if (!owned()) return close(End::OwnerLost);
+        if (!current(now)) return close(End::OwnerLost);
         if (s == Submit::RefusedBeforeSend && !fixed) return fallback(now);
         if (s != Submit::Queued || until <= now) return close(End::Rejected);
         request_ = r;
-        queuedAt_ = now;
         phase_ = WaitSent;
         deadline_ = earlier(deadline_, until);
         return Result::Pending;
@@ -169,25 +197,27 @@ private:
         }
         return fallback(now);
     }
-    bool confirmed(uint64_t now) {
+    bool confirmed(uint64_t &now) {
         PD::Readback rb = {};
-        if (!owned() || !ops_.readback(ops_.context, epoch_, ticket_, rb) || !owned() ||
+        if (!owned() || !ops_.readback(ops_.context, epoch_, ticket_, rb) || !current(now) ||
             proof_.inspect(ops_.context, now, rb) != (pps(request_) ? PD::PPS : PD::Fixed))
             return false;
         proofExpiry_ = rb.expires;
         return true;
     }
     Result begin(uint64_t now, const PD::Message &m) {
-        if (!ops_.context || !ops_.claim || !ops_.admit || !ops_.submit ||
+        if (!ops_.context || !ops_.clockMS || !ops_.claim || !ops_.admit || !ops_.submit ||
             !ops_.readback || !ops_.quiesce ||
             !proof_.consume(ops_.context, now, m)) return Result::Off;
         epoch_ = m.epoch;
         ticket_ = lease_.acquire(mode, epoch_);
         if (!ticket_) return Result::Off;
-        if (!ops_.claim(ops_.context, epoch_, ticket_)) {
+        uint64_t at = ops_.clockMS(ops_.context);
+        if (!owned() || at < now || at >= m.expires || !ops_.claim(ops_.context, epoch_, ticket_)) {
             lease_.release(mode, epoch_, ticket_);
             return Result::Off;
         }
+        lastNow_ = at;
         phase_ = WaitCaps;
         grant_ = {};
         grant_.observed = m.observed;
@@ -244,8 +274,8 @@ private:
             return Result::Pending;
         }
         if (phase_ == WaitReady && m->event == PD::PowerReady) {
-            if (pps(request_) && now >= refreshAt_) return close(End::Timeout);
             if (!confirmed(now)) return close(End::Invalid);
+            if (pps(request_) && now >= refreshAt_) return close(End::Timeout);
             phase_ = Active;
             if (!pps(request_)) renewBy_ = UINT64_MAX;
             return pps(request_) ? Result::PPS : Result::Fixed;
@@ -272,6 +302,6 @@ private:
     Request request_ = {};
     unsigned nextTransaction_ = 0, position_ = 0, fixedMax_ = 0;
     uint64_t epoch_ = 0, ticket_ = 0, lastNow_ = 0, deadline_ = 0, queuedAt_ = 0;
-    uint64_t renewBy_ = 0, refreshAt_ = 0, proofExpiry_ = 0;
+    uint64_t renewBy_ = 0, refreshAt_ = 0, proofExpiry_ = 0, stopAt_ = 0;
 };
 #endif

@@ -23,6 +23,7 @@ struct FakePD {
     bool acceptClaim = true, validGrant = true, validProof = true;
     bool quiet = true, reenter = false, preempt = false;
     bool deadlineExpired = false, staleReadback = false;
+    unsigned badFence = 0, delayed = 0;
     S ppsResult = S::Queued, fixedResult = S::Queued;
     End reason = End::Cancel;
     Policy::Request last = {};
@@ -31,6 +32,7 @@ struct FakePD {
 
     Policy::Owner ops() {
         return {this,
+            [](void *ptr) { return static_cast<FakePD *>(ptr)->now; },
             [](void *ptr, uint64_t e, uint64_t t) {
                 auto &f = *static_cast<FakePD *>(ptr);
                 ++f.claims;
@@ -42,6 +44,7 @@ struct FakePD {
                 auto &f = *static_cast<FakePD *>(ptr);
                 assert(f.port.owns(X9ChargePortMode::PD, e, t));
                 g = f.grant;
+                if (f.delayed == 1) f.now = g.expires;
                 return f.validGrant;
             },
             [](void *ptr, const Policy::Request &r, uint64_t &deadline) {
@@ -55,6 +58,7 @@ struct FakePD {
                 deadline = f.now + (f.deadlineExpired ? 0 : 10);
                 if (f.reenter) assert(f.policy.tick(f.now) == R::Reentered);
                 if (f.preempt) f.port.setUsbPriority(true);
+                if (f.delayed == 2) f.now = deadline;
                 return r.action == A::Fixed ? f.fixedResult : f.ppsResult;
             },
             [](void *ptr, uint64_t e, uint64_t t, PD::Readback &rb) {
@@ -65,13 +69,24 @@ struct FakePD {
                       f.last.transaction, f.last.position, f.last.mv, f.last.ma,
                       f.last.action == A::Fixed ? PD::Fixed : PD::PPS,
                       true, f.validProof};
+                if (f.delayed == 3) f.now = rb.expires;
                 return true;
             },
-            [](void *ptr, uint64_t e, uint64_t t, End reason) {
+            [](void *ptr, uint64_t e, uint64_t t, End reason, Policy::Fence &receipt) {
                 auto &f = *static_cast<FakePD *>(ptr);
                 assert(f.port.owns(X9ChargePortMode::PD, e, t));
                 ++f.quiesces;
                 f.reason = reason;
+                receipt = {e, t, f.now, f.now + 10, true};
+                switch (f.badFence) {
+                    case 1: ++receipt.epoch; break;
+                    case 2: ++receipt.ticket; break;
+                    case 3: --receipt.observed; break;
+                    case 4: ++receipt.observed; break;
+                    case 5: receipt.expires = f.now; break;
+                    case 6: receipt.quiescent = false; break;
+                    case 7: assert(f.policy.stop() == R::Reentered); break;
+                }
                 return f.quiet;
             }};
     }
