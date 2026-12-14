@@ -12,6 +12,8 @@ struct X9NMV2Recording {
     NSMutableSet *keep = [NSMutableSet set];           // objects whose GPU handles the recording names
     NSHashTable *roots = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
     NSHashTable *writtenRoots = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+    const void *kept_fast[64] = {};
+    uint64_t used_tokens[64] = {};
     X9NMV2Recording() { x9nm_rec_init(&rec); }
     ~X9NMV2Recording() { x9nm_rec_free(&rec); }
 };
@@ -45,6 +47,8 @@ static inline void x9nmv2_finish_handlers(id<MTLCommandBuffer> cb, X9NMV2Recordi
         [r->writtenRoots removeAllObjects];
         [r->roots removeAllObjects];
         [r->keep removeAllObjects];
+        memset(r->kept_fast, 0, sizeof r->kept_fast);
+        memset(r->used_tokens, 0, sizeof r->used_tokens);
     }
     x9nmv2_active_completion() = previous;
     dispatch_semaphore_signal(done);

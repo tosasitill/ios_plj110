@@ -37,9 +37,22 @@ static const uint32_t kX9StageFragment = X9NM_BIND_STAGE_FRAGMENT;
 static const uint32_t kX9StageCompute = X9NM_BIND_STAGE_COMPUTE;
 static const uint32_t kX9StageBlit = X9NM_STAGE_MASK_BLIT;
 
+static std::mutex g_rec_pool_lock;
+static std::vector<X9NMV2Recording *> g_rec_pool;
+
 static X9NMV2Recording *x9nmv2_recording(X9NMV2CommandBuffer *cb) {
     std::lock_guard<std::mutex> g(cb->_lock);
-    if (!cb->_recording) cb->_recording = new X9NMV2Recording();
+    if (!cb->_recording) {
+        X9NMV2Recording *rec = nullptr;
+        {
+            std::lock_guard<std::mutex> pg(g_rec_pool_lock);
+            if (!g_rec_pool.empty()) {
+                rec = g_rec_pool.back();
+                g_rec_pool.pop_back();
+            }
+        }
+        cb->_recording = rec ? rec : new X9NMV2Recording();
+    }
     return cb->_recording;
 }
 
@@ -156,8 +169,25 @@ extern "C" int32_t x9nmv2_cb_commit(X9NMV2CommandBuffer *cb, X9nmBatch *batch, X
 }
 
 extern "C" void x9nmv2_cb_dealloc(X9NMV2CommandBuffer *cb) {
-    delete cb->_recording;
+    X9NMV2Recording *rec = cb->_recording;
     cb->_recording = NULL;
+    if (!rec) return;
+    if (rec->rec.payload_cap <= (256u << 10) && rec->rec.cmd_cap <= 4096u) {
+        x9nm_rec_reset(&rec->rec);
+        rec->flags = 0;
+        rec->openEncoder = nil;
+        [rec->keep removeAllObjects];
+        [rec->roots removeAllObjects];
+        [rec->writtenRoots removeAllObjects];
+        memset(rec->kept_fast, 0, sizeof rec->kept_fast);
+        memset(rec->used_tokens, 0, sizeof rec->used_tokens);
+        std::lock_guard<std::mutex> pg(g_rec_pool_lock);
+        if (g_rec_pool.size() < 8) {
+            g_rec_pool.push_back(rec);
+            return;
+        }
+    }
+    delete rec;
 }
 
 // Parallel render encoders (OX, X9NMV2ParallelDeferred.mm): splices the body of a child command
@@ -212,6 +242,15 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     uint64_t _fragmentBase0, _fragmentOffset0;
     BOOL _fragmentInline0;
     uint64_t _bufLen[3][31];     // per stage (vertex, fragment, compute): bound buffer length for offset-only rebinds
+    const void *_boundBuf[3][31];
+    uint64_t _boundBufOff[3][31];
+    uint32_t _boundBufValid[3];
+    const void *_boundTex[3][32];
+    uint32_t _boundTexValid[3];
+    const void *_boundSmp[3][16];
+    uint32_t _boundSmpLodMin[3][16];
+    uint32_t _boundSmpLodMax[3][16];
+    uint16_t _boundSmpValid[3];
 }
 @end
 
@@ -229,7 +268,14 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     if (_ended) { [self refuse:@"command recorded after endEncoding"]; return false; }
     return x9nm_rec_push(&_r->rec, op, p, n) != NULL;
 }
-- (void)keep:(id)object { if (object) [_r->keep addObject:object]; }
+- (void)keep:(id)object {
+    if (!object) return;
+    const void *ptr = (__bridge const void *)object;
+    size_t idx = (((uintptr_t)ptr) >> 4) & 63u;
+    if (_r->kept_fast[idx] == ptr) return;
+    _r->kept_fast[idx] = ptr;
+    [_r->keep addObject:object];
+}
 // Names a resource in the batch (residency + lifetime) and tracks IOSurface roots.
 - (X9nmResourceToken)use:(id)resource access:(uint32_t)access {
     X9nmResourceToken t = x9nmv2_token(resource);
@@ -241,14 +287,26 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
             [self refuse:[NSString stringWithFormat:@"foreign resource %s", class_getName([resource class])]];
         return t;
     }
-    x9nm_rec_use(&_r->rec, t);
-    // Always held to completion, even for unretained-reference command buffers: tokens are resolved at commit,
-    // not at encode as on Apple GPUs, and clients (544: MobileSlideShow, 282 batches) drop buffers between
-    // encode and commit, which made the whole batch "unknown or released resource".
-    [self keep:resource];
-    if (X9NMV2SurfaceRoot *root = x9nmv2_root_of(resource)) {
-        [_r->roots addObject:root];
-        if (access & X9NM_ACCESS_WRITE) [_r->writtenRoots addObject:root];
+    const void *ptr = (__bridge const void *)resource;
+    size_t kidx = (((uintptr_t)ptr) >> 4) & 63u;
+    size_t tidx = (size_t)(t.id & 63u);
+    bool already_used = (_r->used_tokens[tidx] == t.id && _r->kept_fast[kidx] == ptr);
+    if (!already_used) {
+        _r->used_tokens[tidx] = t.id;
+        x9nm_rec_use(&_r->rec, t);
+        // Always held to completion, even for unretained-reference command buffers: tokens are resolved at commit,
+        // not at encode as on Apple GPUs, and clients (544: MobileSlideShow, 282 batches) drop buffers between
+        // encode and commit, which made the whole batch "unknown or released resource".
+        _r->kept_fast[kidx] = ptr;
+        [_r->keep addObject:resource];
+        if (X9NMV2SurfaceRoot *root = x9nmv2_root_of(resource)) {
+            [_r->roots addObject:root];
+            if (access & X9NM_ACCESS_WRITE) [_r->writtenRoots addObject:root];
+        }
+    } else if (access & X9NM_ACCESS_WRITE) {
+        if (X9NMV2SurfaceRoot *root = x9nmv2_root_of(resource)) {
+            [_r->writtenRoots addObject:root];
+        }
     }
     return t;
 }
@@ -275,6 +333,13 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
 - (int)slot:(uint32_t)stage { return stage == kX9StageVertex ? 0 : stage == kX9StageFragment ? 1 : 2; }
 - (void)bindBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset index:(NSUInteger)index stage:(uint32_t)stage {
     if (index >= 31) { [self refuse:@"buffer index >= 31"]; return; }
+    int sl = [self slot:stage];
+    const void *bptr = (__bridge const void *)buffer;
+    uint32_t bit = 1u << index;
+    if ((_boundBufValid[sl] & bit) && _boundBuf[sl][index] == bptr && _boundBufOff[sl][index] == offset) return;
+    _boundBufValid[sl] |= bit;
+    _boundBuf[sl][index] = bptr;
+    _boundBufOff[sl][index] = offset;
     X9nmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -288,7 +353,7 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
         _fragmentOffset0 = offset;
         _fragmentInline0 = NO;
     }
-    _bufLen[[self slot:stage]][index] = len;
+    _bufLen[sl][index] = len;
     p.length = len > offset ? len - offset : 0;
     p.lod_min = NAN;
     p.lod_max = NAN;
@@ -296,6 +361,10 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
 }
 - (void)bindBufferOffset:(NSUInteger)offset index:(NSUInteger)index stage:(uint32_t)stage {
     if (index >= 31) { [self refuse:@"buffer index >= 31"]; return; }
+    int sl = [self slot:stage];
+    uint32_t bit = 1u << index;
+    if ((_boundBufValid[sl] & bit) && _boundBufOff[sl][index] == offset) return;
+    _boundBufOff[sl][index] = offset;
     X9nmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -303,7 +372,7 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     p.index = (uint32_t)index;
     p.offset = offset;
     if (stage == kX9StageFragment && index == 0) _fragmentOffset0 = offset;
-    uint64_t len = _bufLen[[self slot:stage]][index];
+    uint64_t len = _bufLen[sl][index];
     if (offset > len) {
         // 528 (chronod): the planner refused a batch with "buffer offset past the buffer"; name the binding.
         x9nmv2_log("setBufferOffset past the bound buffer: stage=%u index=%lu offset=%lu bound_len=%llu",
@@ -318,6 +387,8 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     if (index >= 31) { [self refuse:@"buffer index >= 31"]; return; }
     if (length > 4096 || (length && !bytes)) { [self refuse:@"setBytes: more than 4 KiB"]; return; }
     if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    int sl = [self slot:stage];
+    _boundBufValid[sl] &= ~(1u << index);
     X9nmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -331,11 +402,21 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
         _fragmentBase0 = _fragmentOffset0 = 0;
         _fragmentInline0 = YES;
     }
-    _bufLen[[self slot:stage]][index] = length;
+    _bufLen[sl][index] = length;
     x9nm_rec_push_inline(&_r->rec, X9NM_OPCODE_SET_BINDINGS, &p, sizeof p, bytes, (uint32_t)length);
 }
 - (void)bindTexture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage access:(uint32_t)access {
     if (index >= 128) { [self refuse:@"texture index >= 128"]; return; }
+    int sl = [self slot:stage];
+    if (index < 32 && !(access & X9NM_ACCESS_WRITE)) {
+        const void *tptr = (__bridge const void *)texture;
+        uint32_t bit = 1u << index;
+        if ((_boundTexValid[sl] & bit) && _boundTex[sl][index] == tptr) return;
+        _boundTexValid[sl] |= bit;
+        _boundTex[sl][index] = tptr;
+    } else if (index < 32) {
+        _boundTexValid[sl] &= ~(1u << index);
+    }
     X9nmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -349,6 +430,18 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
 - (void)bindSampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(uint32_t)stage lodMin:(float)lodMin lodMax:(float)lodMax {
     if (index >= 16) { [self refuse:@"sampler index >= 16"]; return; }
     if (sampler && ![(id)sampler isKindOfClass:[X9NMV2SamplerState class]]) { [self refuse:@"foreign sampler state"]; return; }
+    int sl = [self slot:stage];
+    const void *sptr = (__bridge const void *)sampler;
+    uint32_t mnBits = 0, mxBits = 0;
+    memcpy(&mnBits, &lodMin, 4);
+    memcpy(&mxBits, &lodMax, 4);
+    uint16_t bit = (uint16_t)(1u << index);
+    if ((_boundSmpValid[sl] & bit) && _boundSmp[sl][index] == sptr &&
+        _boundSmpLodMin[sl][index] == mnBits && _boundSmpLodMax[sl][index] == mxBits) return;
+    _boundSmpValid[sl] |= bit;
+    _boundSmp[sl][index] = sptr;
+    _boundSmpLodMin[sl][index] = mnBits;
+    _boundSmpLodMax[sl][index] = mxBits;
     X9nmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -415,6 +508,10 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
     X9NMV2DepthStencilState *_dss;
     uint32_t _frontRef, _backRef;
     X9nmRasterPayload _raster;
+    BOOL _vpValid, _scValid, _rasterPushed, _dssPushed, _blendValid;
+    float _lastVP[6];
+    uint32_t _lastSc[4];
+    float _lastBlend[4];
     NSUInteger _tileWidth, _tileHeight;
     // 529 black-screen diagnostics (first passes of each process): what the pass targets and draws.
     int _dbg;                    // -1: not sampled
@@ -812,6 +909,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
 // Pipeline and fixed-function state.
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
     if (![(id)state isKindOfClass:[X9NMV2RenderPipelineState class]]) { [self refuse:@"foreign or nil render pipeline state"]; return; }
+    if (_pipeline == (X9NMV2RenderPipelineState *)state) return;
     _pipeline = (X9NMV2RenderPipelineState *)state;
     [self keep:state];
     X9nmBindPipelinePayload p = {_pipeline->_pipeline};
@@ -827,6 +925,9 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.viewport[2] = (float)v[0].width; p.viewport[3] = (float)v[0].height;
     p.viewport[4] = (float)v[0].znear; p.viewport[5] = (float)v[0].zfar;
     p.flags = 1;
+    if (_vpValid && memcmp(_lastVP, p.viewport, sizeof _lastVP) == 0) return;
+    memcpy(_lastVP, p.viewport, sizeof _lastVP);
+    _vpValid = YES;
     if (_dbg >= 0 && !_dbgVPSet) { memcpy(_dbgVP, p.viewport, sizeof _dbgVP); _dbgVPSet = YES; }
     [self push:X9NM_OPCODE_SET_VIEWPORT_SCISSOR payload:&p bytes:sizeof p];
 }
@@ -838,13 +939,28 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.scissor[0] = (uint32_t)r[0].x; p.scissor[1] = (uint32_t)r[0].y;
     p.scissor[2] = (uint32_t)r[0].width; p.scissor[3] = (uint32_t)r[0].height;
     p.flags = 2;
+    if (_scValid && memcmp(_lastSc, p.scissor, sizeof _lastSc) == 0) return;
+    memcpy(_lastSc, p.scissor, sizeof _lastSc);
+    _scValid = YES;
     if (_dbg >= 0 && !_dbgScSet) { memcpy(_dbgSc, p.scissor, sizeof _dbgSc); _dbgScSet = YES; }
     [self push:X9NM_OPCODE_SET_VIEWPORT_SCISSOR payload:&p bytes:sizeof p];
 }
-- (void)setFrontFacingWinding:(MTLWinding)w { _raster.front_winding = (uint32_t)w; [self pushRaster]; }
-- (void)setCullMode:(MTLCullMode)m { _raster.cull_mode = (uint32_t)m; [self pushRaster]; }
-- (void)setTriangleFillMode:(MTLTriangleFillMode)m { _raster.fill_mode = (uint32_t)m; [self pushRaster]; }
-- (void)setDepthClipMode:(MTLDepthClipMode)m { _raster.depth_clip_mode = (uint32_t)m; [self pushRaster]; }
+- (void)setFrontFacingWinding:(MTLWinding)w {
+    if (_rasterPushed && _raster.front_winding == (uint32_t)w) return;
+    _raster.front_winding = (uint32_t)w; _rasterPushed = YES; [self pushRaster];
+}
+- (void)setCullMode:(MTLCullMode)m {
+    if (_rasterPushed && _raster.cull_mode == (uint32_t)m) return;
+    _raster.cull_mode = (uint32_t)m; _rasterPushed = YES; [self pushRaster];
+}
+- (void)setTriangleFillMode:(MTLTriangleFillMode)m {
+    if (_rasterPushed && _raster.fill_mode == (uint32_t)m) return;
+    _raster.fill_mode = (uint32_t)m; _rasterPushed = YES; [self pushRaster];
+}
+- (void)setDepthClipMode:(MTLDepthClipMode)m {
+    if (_rasterPushed && _raster.depth_clip_mode == (uint32_t)m) return;
+    _raster.depth_clip_mode = (uint32_t)m; _rasterPushed = YES; [self pushRaster];
+}
 - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
     X9nmDepthBiasPayload p;
     memset(&p, 0, sizeof p);
@@ -853,14 +969,25 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
 }
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state {
     if (state && ![(id)state isKindOfClass:[X9NMV2DepthStencilState class]]) { [self refuse:@"foreign depth-stencil state"]; return; }
+    if (_dssPushed && _dss == (X9NMV2DepthStencilState *)state) return;
     _dss = (X9NMV2DepthStencilState *)state;
+    _dssPushed = YES;
     [self keep:state];
     [self pushDepthStencil];
 }
-- (void)setStencilReferenceValue:(uint32_t)v { _frontRef = _backRef = v; [self pushDepthStencil]; }
-- (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b { _frontRef = f; _backRef = b; [self pushDepthStencil]; }
+- (void)setStencilReferenceValue:(uint32_t)v {
+    if (_dssPushed && _frontRef == v && _backRef == v) return;
+    _frontRef = _backRef = v; _dssPushed = YES; [self pushDepthStencil];
+}
+- (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b {
+    if (_dssPushed && _frontRef == f && _backRef == b) return;
+    _frontRef = f; _backRef = b; _dssPushed = YES; [self pushDepthStencil];
+}
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a {
     X9nmBlendColorPayload p = {{r, g, b, a}};
+    if (_blendValid && memcmp(_lastBlend, p.rgba, sizeof _lastBlend) == 0) return;
+    memcpy(_lastBlend, p.rgba, sizeof _lastBlend);
+    _blendValid = YES;
     [self push:X9NM_OPCODE_SET_BLEND_COLOR payload:&p bytes:sizeof p];
 }
 // sampleMask: the DCD sample mask of the draws that follow (the planner keeps 16 bits; 0xffff is all samples).

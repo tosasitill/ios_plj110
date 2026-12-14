@@ -24,15 +24,18 @@
 #include "air_to_nir/mtlb_parser.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <dirent.h>
@@ -107,6 +110,8 @@ std::string hex_of(const uint8_t *k, size_t n) {
 // ------------------------------------------------------------------------ filesystem ----
 bool mkdir_p(const std::string &path) {
     if (path.empty()) return false;
+    struct stat st{};
+    if (::stat(path.c_str(), &st) == 0) return S_ISDIR(st.st_mode);
     std::string cur;
     size_t i = 0;
     if (path[0] == '/') { cur = "/"; i = 1; }
@@ -115,9 +120,12 @@ bool mkdir_p(const std::string &path) {
         if (j == std::string::npos) j = path.size();
         if (j > i) {
             cur += path.substr(i, j - i);
-            if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) return false;
-            struct stat st{};
-            if (::stat(cur.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            if (::stat(cur.c_str(), &st) == 0) {
+                if (!S_ISDIR(st.st_mode)) return false;
+            } else {
+                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) return false;
+                if (::stat(cur.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+            }
             cur += '/';
         }
         i = j + 1;
@@ -511,44 +519,202 @@ void mtlb_entry_digest(const nm::air::MtlbFunctionEntry &e, uint8_t out[32]) {
     sha256(ew.b.data(), ew.b.size(), out);
 }
 
-// Sibling entries of the selected function's container. Visible-function and itanium-name
-// references resolve through them, so their bytes are part of the key. Entry order is not
-// (digests are sorted). An entry replaced by an explicit linked function (`shadowed`) is left
-// out: the compile never reads its body, so editing it cannot change the output.
-void put_sibling_set(W &w, const nm::air::MtlbArchive &arc, const nm::air::MtlbFunctionEntry *fe,
-                     const std::vector<std::string> &shadowed) {
-    std::vector<std::vector<uint8_t>> digests;
-    for (const auto &e : arc.functions) {
-        if (&e == fe) continue;
-        if (std::find(shadowed.begin(), shadowed.end(), e.name) != shadowed.end()) continue;
-        uint8_t ed[32];
-        mtlb_entry_digest(e, ed);
-        digests.emplace_back(ed, ed + 32);
+struct MtlbFingerprint {
+    size_t size = 0;
+    uint64_t h1 = 0;
+    uint64_t h2 = 0;
+    bool operator==(const MtlbFingerprint &o) const { return size == o.size && h1 == o.h1 && h2 == o.h2; }
+};
+
+uint64_t mix64(uint64_t v) {
+    v ^= v >> 30;
+    v *= 0xbf58476d1ce4e5b9ull;
+    v ^= v >> 27;
+    v *= 0x94d049bb133111ebull;
+    return v ^ (v >> 31);
+}
+
+MtlbFingerprint fingerprint_mtlb(const uint8_t *p, size_t n) {
+    static constexpr uint64_t kP1 = 0x9e3779b185ebca87ull;
+    static constexpr uint64_t kP2 = 0xc2b2ae3d27d4eb4full;
+    static constexpr uint64_t kP3 = 0x165667b19e3779f9ull;
+    static constexpr uint64_t kP4 = 0x85ebca77c2b2ae63ull;
+    const uint64_t len = static_cast<uint64_t>(n);
+    uint64_t v0 = kP1 ^ len;
+    uint64_t v1 = kP2 ^ (len * kP1);
+    uint64_t v2 = kP3 ^ (len * kP2);
+    uint64_t v3 = kP4 ^ (len * kP3);
+    uint64_t v4 = (kP1 + kP3) ^ (len * kP4);
+    uint64_t v5 = (kP2 + kP4) ^ len;
+    uint64_t v6 = (kP1 ^ kP4) + len;
+    uint64_t v7 = (kP2 ^ kP3) + (len * kP1);
+    size_t i = 0;
+    while (i + 64 <= n) {
+        uint64_t w[8];
+        std::memcpy(w, p + i, 64);
+        v0 = (v0 ^ w[0]) * kP2; v0 = (v0 << 31) | (v0 >> 33);
+        v1 = (v1 ^ w[1]) * kP2; v1 = (v1 << 31) | (v1 >> 33);
+        v2 = (v2 ^ w[2]) * kP2; v2 = (v2 << 31) | (v2 >> 33);
+        v3 = (v3 ^ w[3]) * kP2; v3 = (v3 << 31) | (v3 >> 33);
+        v4 = (v4 ^ w[4]) * kP2; v4 = (v4 << 31) | (v4 >> 33);
+        v5 = (v5 ^ w[5]) * kP2; v5 = (v5 << 31) | (v5 >> 33);
+        v6 = (v6 ^ w[6]) * kP2; v6 = (v6 << 31) | (v6 >> 33);
+        v7 = (v7 ^ w[7]) * kP2; v7 = (v7 << 31) | (v7 >> 33);
+        i += 64;
     }
-    std::sort(digests.begin(), digests.end());
-    w.u32(static_cast<uint32_t>(digests.size()));
-    for (const auto &dg : digests) w.bytes(dg.data(), dg.size());
+    while (i + 8 <= n) {
+        uint64_t w0;
+        std::memcpy(&w0, p + i, 8);
+        v0 = (v0 ^ w0) * kP2;
+        v0 = (v0 << 31) | (v0 >> 33);
+        i += 8;
+    }
+    uint64_t tail = 0;
+    for (size_t j = 0; i + j < n; ++j) tail |= uint64_t(p[i + j]) << (8 * j);
+    v1 = (v1 ^ tail) * kP2;
+    uint64_t h1 = mix64(v0 ^ (v2 * kP1)) ^ mix64(v4 ^ (v6 * kP3));
+    uint64_t h2 = mix64(v1 ^ (v3 * kP2)) ^ mix64(v5 ^ (v7 * kP4));
+    return {n, mix64(h1 ^ h2), mix64(h2 ^ (h1 * 0x9e3779b97f4a7c15ull))};
+}
+
+struct CachedMtlb {
+    struct FuncInfo {
+        bool has_bitcode = false;
+        std::array<uint8_t, 32> bitcode_sha256{};
+        size_t sorted_idx = 0;
+    };
+    struct SortedEntry {
+        std::array<uint8_t, 32> digest{};
+        std::string name;
+    };
+    MtlbFingerprint fp{};
+    bool parsed_ok = false;
+    bool has_whole_sha256 = false;
+    std::array<uint8_t, 32> whole_sha256{};
+    std::string single_name;
+    std::unordered_map<std::string, FuncInfo> by_name;
+    std::vector<SortedEntry> sorted_entries;
+};
+
+std::shared_ptr<const CachedMtlb> get_cached_mtlb(const uint8_t *mtlb, size_t mtlb_size) {
+    static constexpr size_t kMaxCachedMtlbs = 64;
+    static std::mutex mu;
+    static std::list<std::shared_ptr<CachedMtlb>> lru;
+    const MtlbFingerprint fp = fingerprint_mtlb(mtlb, mtlb_size);
+    {
+        std::lock_guard<std::mutex> g(mu);
+        for (auto it = lru.begin(); it != lru.end(); ++it) {
+            if ((*it)->fp == fp) {
+                if (it != lru.begin()) lru.splice(lru.begin(), lru, it);
+                return *it;
+            }
+        }
+    }
+    auto built = std::make_shared<CachedMtlb>();
+    built->fp = fp;
+    nm::air::MtlbArchive arc;
+    std::string err;
+    if (nm::air::parse_mtlb(mtlb, mtlb_size, false, arc, err)) {
+        built->parsed_ok = true;
+        const size_t n = arc.functions.size();
+        if (n == 1) built->single_name = arc.functions[0].name;
+        struct RawEntry {
+            std::array<uint8_t, 32> digest{};
+            size_t orig_idx = 0;
+        };
+        std::vector<RawEntry> raw;
+        raw.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            RawEntry re;
+            mtlb_entry_digest(arc.functions[i], re.digest.data());
+            re.orig_idx = i;
+            raw.push_back(re);
+        }
+        std::sort(raw.begin(), raw.end(), [](const RawEntry &a, const RawEntry &b) {
+            return a.digest < b.digest;
+        });
+        built->sorted_entries.reserve(n);
+        std::vector<size_t> orig_to_sorted(n, 0);
+        for (size_t s = 0; s < n; ++s) {
+            orig_to_sorted[raw[s].orig_idx] = s;
+            built->sorted_entries.push_back({raw[s].digest, arc.functions[raw[s].orig_idx].name});
+        }
+        built->by_name.reserve(n);
+        for (size_t i = 0; i < n; ++i) {
+            const auto &e = arc.functions[i];
+            if (built->by_name.find(e.name) != built->by_name.end()) continue;
+            CachedMtlb::FuncInfo fi;
+            fi.has_bitcode = e.has_bitcode && e.bitcode_ptr && e.bitcode_size;
+            if (fi.has_bitcode) sha256(e.bitcode_ptr, e.bitcode_size, fi.bitcode_sha256.data());
+            fi.sorted_idx = orig_to_sorted[i];
+            built->by_name.emplace(e.name, fi);
+        }
+    } else {
+        sha256(mtlb, mtlb_size, built->whole_sha256.data());
+        built->has_whole_sha256 = true;
+    }
+    {
+        std::lock_guard<std::mutex> g(mu);
+        for (auto it = lru.begin(); it != lru.end(); ++it) {
+            if ((*it)->fp == fp) {
+                if (it != lru.begin()) lru.splice(lru.begin(), lru, it);
+                return *it;
+            }
+        }
+        lru.push_front(built);
+        if (lru.size() > kMaxCachedMtlbs) lru.pop_back();
+    }
+    return built;
 }
 
 void put_code_hash(W &w, const uint8_t *mtlb, size_t mtlb_size, const uint8_t *bc, size_t bc_size,
                    const char *fn, const std::vector<std::string> &shadowed) {
     uint8_t d[32] = {};
     if (mtlb && mtlb_size) {
-        nm::air::MtlbArchive arc;
-        std::string err;
-        const nm::air::MtlbFunctionEntry *fe = nullptr;
-        if (nm::air::parse_mtlb(mtlb, mtlb_size, false, arc, err)) {
-            if (fn && fn[0]) fe = arc.find_function(fn);
-            else if (arc.functions.size() == 1) fe = &arc.functions[0];
+        const auto cm = get_cached_mtlb(mtlb, mtlb_size);
+        const CachedMtlb::FuncInfo *fi = nullptr;
+        if (cm->parsed_ok) {
+            if (fn && fn[0]) {
+                auto it = cm->by_name.find(fn);
+                if (it != cm->by_name.end()) fi = &it->second;
+            } else if (!cm->single_name.empty()) {
+                auto it = cm->by_name.find(cm->single_name);
+                if (it != cm->by_name.end()) fi = &it->second;
+            }
         }
-        if (fe && fe->has_bitcode && fe->bitcode_ptr && fe->bitcode_size) {
+        if (fi && fi->has_bitcode) {
             w.u32(1);
-            sha256(fe->bitcode_ptr, fe->bitcode_size, d);
-            w.bytes(d, 32);
-            put_sibling_set(w, arc, fe, shadowed);
+            w.bytes(fi->bitcode_sha256.data(), 32);
+            const size_t total = cm->sorted_entries.size();
+            if (shadowed.empty()) {
+                w.u32(static_cast<uint32_t>(total ? total - 1 : 0));
+                w.b.reserve(w.b.size() + (total ? (total - 1) * 32 : 0));
+                for (size_t i = 0; i < total; ++i) {
+                    if (i == fi->sorted_idx) continue;
+                    w.bytes(cm->sorted_entries[i].digest.data(), 32);
+                }
+            } else {
+                uint32_t count = 0;
+                for (size_t i = 0; i < total; ++i) {
+                    if (i == fi->sorted_idx) continue;
+                    if (std::find(shadowed.begin(), shadowed.end(), cm->sorted_entries[i].name) != shadowed.end()) continue;
+                    ++count;
+                }
+                w.u32(count);
+                w.b.reserve(w.b.size() + size_t(count) * 32);
+                for (size_t i = 0; i < total; ++i) {
+                    if (i == fi->sorted_idx) continue;
+                    if (std::find(shadowed.begin(), shadowed.end(), cm->sorted_entries[i].name) != shadowed.end()) continue;
+                    w.bytes(cm->sorted_entries[i].digest.data(), 32);
+                }
+            }
             return;
         } else {
             w.u32(2); // whole container (the compiler will resolve or reject the name)
+            if (cm->has_whole_sha256) {
+                w.bytes(cm->whole_sha256.data(), 32);
+                return;
+            }
             sha256(mtlb, mtlb_size, d);
         }
     } else if (bc && bc_size) {

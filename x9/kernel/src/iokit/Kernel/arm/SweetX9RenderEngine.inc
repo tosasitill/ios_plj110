@@ -2,7 +2,7 @@
 /* Included after SweetX9CSFResident.inc, inside SweetX9CSF's namespace. */
 #include "x9_render_cs.inc"
 constexpr unsigned render_ring_bytes=16384,render_storage_bytes=65536,render_packet_bytes=32;
-constexpr unsigned render_body_bytes=32*sizeof(uint64_t),render_history=64;
+constexpr unsigned render_body_bytes=48*sizeof(uint64_t),render_history=64;
 struct RenderKernelGroup {
  X9RenderGroup request;
  X9CSFRenderGroup control;
@@ -782,7 +782,7 @@ static uint64_t render_fence_offset(unsigned slot) {return 0x8000u+(uint64_t)slo
 struct RenderJobState {
  X9RenderContext *c; RenderKernelGroup *g;
  const X9RenderSubmission *request; X9RenderCompletion *reply;
- unsigned active; uint64_t expected[3];
+ unsigned active,prev_active; uint64_t expected[3],prev_submission_id;
  X9CSFQueueIO io; vm_offset_t gpu;
  bool resume,park,pipeline,done,plan_rebuilt,coherent,scope_on,scope_hold;
  uint64_t root; unsigned fence_slot,snoop_seen,polls,scope_count;
@@ -856,13 +856,21 @@ static IOReturn render_submit_uncertain(RenderJobState *st);
  * spin phase already does), then the old 1 ms cadence. Completion checks,
  * error/guard checks, deadlines and every cache/AS step are unchanged. */
 static constexpr unsigned render_fast_poll_limit=poll_spin_limit+200;
+static constexpr unsigned render_fence_spin_limit=4;   /* 64us spin, then 100us WFI sleep */
 static bool render_fence_poll_fast() {
  static int mode=-1;
  if(mode<0){mode=sweet_x9_perf(1)?1:0;IOLog("X9 RENDER WAIT: fence page acquire every poll, 100us quanta to ~20ms %s (x9g bit 1)\n",mode?"ON":"off");}
  return mode==1;
 }
 static void render_fence_pause(unsigned *polls) {
- if(!render_fence_poll_fast()||*polls<poll_spin_limit||*polls>=render_fast_poll_limit){poll_pause(polls);return;}
+ if(*polls<render_fence_spin_limit){poll_pause(polls);return;}
+ if(!render_fence_poll_fast()||*polls>=render_fast_poll_limit){
+  unsigned n=(*polls)++;
+  if(n>=poll_short_limit){sleep_ms();return;}
+  uint64_t until;clock_interval_to_deadline(100,NSEC_PER_USEC,&until);
+  (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
+  return;
+ }
  (*polls)++;
  uint64_t until;clock_interval_to_deadline(100,NSEC_PER_USEC,&until);
  (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
@@ -1098,6 +1106,7 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
    * skip. render_coh_pre_skip stays 0, so the COH-PROBE verdict line
    * reports the (now zero) unprobed exposure truthfully. */
   if(!r.cpu_exposed&&r.initial_cache_clean){st->private_skip[0]+=r.bytes;continue;}
+ if(r.ro_immutable){st->private_skip[0]+=r.bytes;continue;}
   if(r.cpu_exposed&&r.dirty_maintained){st->dirty_skip_res++;continue;}   /* x9dc: maintained above */
   /* x9lc: an IOSurface import needs a clean only when the CPU may have written
    * it since the last one (write unlock moved the seed). */
@@ -1146,37 +1155,47 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
    body[at+2]=(0x26ULL<<56)|((uint64_t)address<<40)|((uint64_t)data<<32);
    body[at+3]=x9_cs_wait(1);
   };
-  if(render_gpu_ts_enabled()) {
-   /* x9gt: same sequence without the three NOPs, plus a GPU timestamp
-    * (STORE_STATE, state 0) right before the client CALL and right after
-    * the wait-all, relative to the marker address still in the register. */
-   const uint64_t ts=render_gpu_ts_offset(st->fence_slot);
-   marker(0,0x8080,0x58490101);
-   body[4]=render_cs_store_timestamp(address,ts-0x8080);
-   body[5]=x9_cs_move48(address,stream.gpu_address);body[6]=x9_cs_move32(data,stream.bytes);body[7]=x9_cs_call(address,data);
-   marker(8,0x8100,0x58490102);
-   body[12]=x9_cs_wait(0xffff);body[13]=render_cs_store_timestamp(address,ts+8-0x8100);
-   marker(14,0x8200,0x58490104);
-   marker(18,0x8280,0x58490105);
-   body[22]=x9_cs_move48(address,render_va(g,i)+render_fence_offset(st->fence_slot));body[23]=x9_cs_move32(data,(uint32_t)request->submission_id);
-   body[24]=x9_cs_move32(data+1,(uint32_t)(request->submission_id>>32));body[25]=x9_cs_sync_set64(address,data);body[26]=x9_cs_wait(1);
-   marker(27,0x8180,0x58490103);
-   body[31]=0;
+ unsigned pc=0;
+ const bool gpu_ts=render_gpu_ts_enabled();
+ const uint64_t ts=render_gpu_ts_offset(st->fence_slot);
+ marker(pc,0x8080,0x58490101);pc+=4;
+ if(gpu_ts) {
+  body[pc++]=render_cs_store_timestamp(address,ts-0x8080);
    bzero(base+ts,16);
-  }else {
-  marker(0,0x8080,0x58490101);
-  body[4]=x9_cs_move48(address,stream.gpu_address);body[5]=x9_cs_move32(data,stream.bytes);body[6]=x9_cs_call(address,data);
-  marker(7,0x8100,0x58490102);
-  body[11]=x9_cs_wait(0xffff);marker(12,0x8200,0x58490104);
-  /* Completion is published only after all GPU work has drained. Cache
-   * ownership is handed back later, after group suspend and the existing
-   * GPU-control full flush succeeds; do not issue a second CS flush here. */
-  body[16]=0;body[17]=0;body[18]=0;
-  marker(19,0x8280,0x58490105);
-  body[23]=x9_cs_move48(address,render_va(g,i)+render_fence_offset(st->fence_slot));body[24]=x9_cs_move32(data,(uint32_t)request->submission_id);
-  body[25]=x9_cs_move32(data+1,(uint32_t)(request->submission_id>>32));body[26]=x9_cs_sync_set64(address,data);body[27]=x9_cs_wait(1);
-  marker(28,0x8180,0x58490103);
   }
+ /* x9if cross-subqueue barrier: when paired with an in-flight job 1, wait in
+  * GPU hardware for job 1's fence on every other active subqueue before
+  * starting job 2's client stream (orders VT after previous FRAGMENT/COMPUTE). */
+ if(st->prev_submission_id>0) {
+  const uint64_t wait_val=st->prev_submission_id-1;
+  for(unsigned other=0;other<3;other++) {
+   if(other==i||!(st->prev_active&(1u<<other)))continue;
+   body[pc++]=x9_cs_move48(address,render_va(g,other)+render_fence_offset(0));
+   body[pc++]=x9_cs_move32(data,(uint32_t)wait_val);
+   body[pc++]=x9_cs_move32(data+1,(uint32_t)(wait_val>>32));
+   body[pc++]=x9_cs_sync_wait64_gt(address,data);
+  }
+  /* Hardware L2/LSC clean+invalidate after job 1 finishes so job 2 sees new
+   * CPU-written buffers without evicting job 1's hot L2 cache mid-render. */
+  body[pc++]=x9_cs_move32(data,0);
+  body[pc++]=x9_cs_flush_cache2(data);
+  body[pc++]=x9_cs_wait(1);
+ }
+ body[pc++]=x9_cs_move48(address,stream.gpu_address);
+ body[pc++]=x9_cs_move32(data,stream.bytes);
+ body[pc++]=x9_cs_call(address,data);
+ marker(pc,0x8100,0x58490102);pc+=4;
+ body[pc++]=x9_cs_wait(0xffff);
+ if(gpu_ts)body[pc++]=render_cs_store_timestamp(address,ts+8-0x8100);
+ marker(pc,0x8200,0x58490104);pc+=4;
+ marker(pc,0x8280,0x58490105);pc+=4;
+ body[pc++]=x9_cs_move48(address,render_va(g,i)+render_fence_offset(st->fence_slot));
+ body[pc++]=x9_cs_move32(data,(uint32_t)request->submission_id);
+ body[pc++]=x9_cs_move32(data+1,(uint32_t)(request->submission_id>>32));
+ body[pc++]=x9_cs_sync_set64(address,data);
+ body[pc++]=x9_cs_wait(1);
+ marker(pc,0x8180,0x58490103);pc+=4;
+ while(pc<render_body_bytes/sizeof(uint64_t))body[pc++]=0;
   /* Clear only this job's fence slot: with two jobs in flight (x9if) the
    * other slot holds the previous job's still-unreaped fence value. The
    * SYNC_SET64 above must target the same per-slot address
@@ -1186,7 +1205,12 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
    * ever wrote - a guaranteed completion-wait timeout. Dormant only
    * because pairs form rarely; fixed 2026-11-28. */
   bzero(base+render_fence_offset(st->fence_slot),16);bzero(base+0x8080,8);bzero(base+0x8100,8);bzero(base+0x8180,8);
-  bzero(base+0x8200,8);bzero(base+0x8280,8);render_storage_clean(g->storage[i]);
+ bzero(base+0x8200,8);bzero(base+0x8280,8);
+ x9_gpu_clean((uint64_t)body,render_body_bytes,0);
+ x9_gpu_clean((uint64_t)(base+render_fence_offset(st->fence_slot)),64,0);
+ x9_gpu_clean((uint64_t)(base+0x8080),0x240,0);
+ if(gpu_ts)x9_gpu_clean((uint64_t)(base+ts),64,0);
+ __asm__ volatile("dsb sy":::"memory");
  }
  if(!st->active)return kIOReturnBadArgument;
  uint64_t root=resume?parked_root:x9_render_memory_publish(c);if(!root)return kIOReturnNotReady;
@@ -1196,7 +1220,7 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
  for(unsigned i=0;i<3;i++)if(((st->active)&(1u<<i))&&!render_range_sync(g->storage[i]))return render_submit_uncertain(st);
  st->times[3]=mach_absolute_time();
  st->phase=resume?"gpu-flush(parked AS1)":"gpu-flush-and-as-install";
- if(!flush_gpu(gpu)||(!resume&&!install_as(gpu,root,1)))return render_submit_uncertain(st);
+ if(!resume&&(!flush_gpu(gpu)||!install_as(gpu,root,1)))return render_submit_uncertain(st);
  {
   auto &slot=resident->slots[g->slot];X9CSFQueueIO io=x9_csf_queue_access_io(&slot.access);
   st->phase="user-io-prepare";
@@ -1257,7 +1281,7 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
    // Keep the same private-page sync and all fence/extract/guard checks.
    // While poll_pause() is still spinning, acquire on every poll so a short
    // job is seen within ~16us; after that, acquire at1ms as before.
-   st->next_sync=(st->polls<poll_spin_limit||(render_fence_poll_fast()&&st->polls<render_fast_poll_limit))?0:deadline_ms(1);
+   st->next_sync=(st->polls<render_fence_spin_limit||(render_fence_poll_fast()&&st->polls<render_fast_poll_limit))?0:deadline_ms(1);
    st->phase="completion-wait";
   }
   st->done=true;
@@ -1359,6 +1383,7 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
   // No CPU consumer exists for a never-exposed allocation. Keep GPU flush,
   // CSG suspend and AS detach above; a fence alone does not return ownership.
   if(!r.cpu_exposed){st->private_skip[1]+=r.bytes;continue;}
+ if(r.ro_immutable){st->private_skip[1]+=r.bytes;continue;}
   uint64_t bytes=0;
   IOReturn kr=render_cache_plan_resource(c,plan,r,1,&bytes);
   if(kr!=kIOReturnSuccess){c->disabled=true;resident->uncertain=true;return kr;}
@@ -1774,6 +1799,7 @@ static void render_async_worker(void *,wait_result_t) {
     X9RenderCompletion reply2={};
     st->pipeline=true;
     s2->c=c;s2->request=&job2.req;s2->reply=&reply2;s2->fence_slot=1;s2->pipeline=true;
+   s2->prev_active=st->active;s2->prev_submission_id=job.req.submission_id;
     render_pipeline_pairs++;
     s2->times[0]=mach_absolute_time();
     render_parked={c,st->g,st->root};   /* arm the resume detection for job 2 */

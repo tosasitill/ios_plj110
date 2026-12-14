@@ -453,15 +453,18 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
             x9nm_opcode::SET_BLEND_COLOR => {
                 let p: X9nmBlendColorPayload = batch.payload(&c)?;
                 l.blend_color = p.rgba.map(f64::from);
+                l.state_gen = l.state_gen.wrapping_add(1);
             }
             x9nm_opcode::SET_SAMPLE_MASK => {
                 let p: X9nmSampleMaskPayload = batch.payload(&c)?;
                 // Metal sampleMask: one bit per sample, of which the lowered sample counts (<= 4) use the low bits.
                 l.sample_mask = p.mask & 0xffff;
+                l.state_gen = l.state_gen.wrapping_add(1);
             }
             x9nm_opcode::SET_DEPTH_BIAS => {
                 let p: X9nmDepthBiasPayload = batch.payload(&c)?;
                 l.bias = [p.bias, p.slope, p.clamp];
+                l.state_gen = l.state_gen.wrapping_add(1);
             }
             x9nm_opcode::SET_VISIBILITY_RESULT => {
                 let p: X9nmVisibilityPayload = batch.payload(&c)?;
@@ -502,6 +505,9 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         }
     }
     for i in 0..batch.header.range_count {
+        if out.ranges.capacity() == 0 {
+            out.ranges.reserve(batch.header.range_count as usize);
+        }
         out.ranges.push(batch.range(i).ok_or(PlanError::Malformed("range"))?);
     }
     if l.pass.is_some() {
@@ -518,24 +524,18 @@ pub fn emit_with<R: Resolver>(batch: &BatchView<'_>, r: &mut R, up: &mut Upload)
         Some(v) => {
             out.subqueue = csf::SUBQUEUE_VERTEX_TILER;
             if gpu {
-                out.compute = Some(stream_of(&cs));
+                out.compute = Some(StreamWriter::from_words(cs.into_words()));
             }
             v
         }
         None => cs,
     };
-    for w in &main.words {
-        out.stream.push(*w);
-    }
+    out.stream = StreamWriter::from_words(main.into_words());
     if out.stream.is_empty() {
         out.stream.push(csf::nop());
     }
     if let Some(f) = frag {
-        let mut s = StreamWriter::new();
-        for w in &f.words {
-            s.push(*w);
-        }
-        out.fragment = Some(s);
+        out.fragment = Some(StreamWriter::from_words(f.into_words()));
     }
     out.upload = up.take_image();
     Ok(out)
@@ -547,15 +547,6 @@ pub const SUBMIT_RANGE_LIMIT: usize = 4096;
 /// Render passes one batch may carry: every draw pass keeps its tiler context and framebuffer descriptor in
 /// the batch's upload window, so the bound is the window's capacity, capped here.
 pub const MAX_RENDER_PASSES: u32 = 256;
-
-/// A copy of a compute stream as a stream writer.
-fn stream_of(cs: &Cs) -> StreamWriter {
-    let mut s = StreamWriter::new();
-    for w in &cs.words {
-        s.push(*w);
-    }
-    s
-}
 
 /// Coalesces maintenance ranges of the same BO and operation when there are more than the submit
 /// limit allows. Ranges are rounded to `atom` bytes first. Refused (Exhausted) when still too many.
@@ -589,7 +580,7 @@ pub fn merge_ranges(ranges: &mut Vec<X9nmPhysRange>, atom: u64) -> Result<(), Pl
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Buf {
     va: u64,
     len: u64,
@@ -598,15 +589,64 @@ struct Buf {
 
 /// The resource bindings of one shader stage (Metal slots).
 #[derive(Clone)]
+struct TexSlot {
+    handle: u64,
+    view: Option<ImageView>,
+    desc: Option<[u8; DESC_BYTES]>,
+}
+
+struct BindCache {
+    bufs: [(u64, GpuRange); 16],
+    tex_descs: [(u64, [u8; DESC_BYTES]); 32],
+    single_tex_srt: [(u64, u64, u32, u32, Option<(u64, u64)>, u64); 16],
+}
+
+impl BindCache {
+    fn new() -> Self {
+        Self {
+            bufs: [(0, GpuRange { va: 0, bytes: 0 }); 16],
+            tex_descs: [(0, [0u8; DESC_BYTES]); 32],
+            single_tex_srt: [(0, 0, 0, 0, None, 0); 16],
+        }
+    }
+}
+
+#[derive(Clone)]
 struct Bindings {
-    buf: Vec<Option<Buf>>,
-    tex: Vec<Option<ImageView>>,
-    smp: Vec<Option<[u8; DESC_BYTES]>>,
+    buf: [Option<Buf>; BUFFER_SLOTS as usize],
+    buf_mask: u32,
+    buf_gen: u64,
+    tex: Vec<Option<TexSlot>>,
+    tex_mask: u128,
+    tex_gen: u64,
+    smp: [Option<[u8; DESC_BYTES]>; SAMPLER_SLOTS as usize],
+    smp_handles: [u64; SAMPLER_SLOTS as usize],
+    smp_mask: u32,
+    smp_gen: u64,
+    cached_tex_va: Option<(u64, u32, u64)>,
+    cached_smp_va: Option<(u64, u64, u64)>,
+    cached_srt: Option<(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64)>,
+    cached_fau: Option<(u64, u64, draw_emit::DrawVals, Option<([u32; 4], [u64; 8])>, u64)>,
 }
 
 impl Bindings {
     fn new() -> Self {
-        Self { buf: vec![None; BUFFER_SLOTS as usize], tex: vec![None; TEXTURE_SLOTS as usize], smp: vec![None; SAMPLER_SLOTS as usize] }
+        Self {
+            buf: [None; BUFFER_SLOTS as usize],
+            buf_mask: 0,
+            buf_gen: 1,
+            tex: Vec::new(),
+            tex_mask: 0,
+            tex_gen: 1,
+            smp: [None; SAMPLER_SLOTS as usize],
+            smp_handles: [0; SAMPLER_SLOTS as usize],
+            smp_mask: 0,
+            smp_gen: 1,
+            cached_tex_va: None,
+            cached_smp_va: None,
+            cached_srt: None,
+            cached_fau: None,
+        }
     }
 }
 
@@ -660,7 +700,9 @@ struct Lower<'a, R: Resolver> {
     tg: Vec<u32>,
     pipe: Option<ComputeShader>,
     /// The bound render pipeline and the encoder state of the render path.
-    rpipe: Option<RenderPipeline>,
+    rpipe: Option<std::rc::Rc<RenderPipeline>>,
+    rpipe_handle: u64,
+    state_gen: u64,
     raster: dr::RasterState,
     viewport: Option<dr::ViewportState>,
     scissor: Option<[u32; 4]>,
@@ -685,19 +727,52 @@ struct Lower<'a, R: Resolver> {
     /// Per-subqueue sync objects (SYNC_VERTEX_TILER, SYNC_FRAGMENT, SYNC_COMPUTE offsets).
     counters: Option<u64>,
     has_draws: bool,
+    draw_hint: usize,
+    empty_tsd: Option<u64>,
+    dummy_sampler: Option<[u8; DESC_BYTES]>,
+    last_bds: Option<(u64, [u64; 4], u64, [u64; 8])>,
+    last_zsd: Option<(Option<DepthStencilDesc>, [u32; 2], [u32; 3], u32, bool, bool, u64)>,
+    last_vary_attr: Option<(u64, u32, (u64, u64))>,
+    last_vp: Option<([u32; 6], [u32; 4], dr::ViewportRegs)>,
+    last_dcd: Option<(dr::DcdIn, [u32; 3])>,
+    last_prim: Option<((u32, u32, bool, bool, bool, bool), (u32, u32))>,
+    direct_tmpl: Option<draw_emit::DirectDrawTemplate>,
+    bind_cache: BindCache,
 }
 
 /// Applies one SET_BINDINGS slot to a stage's bindings.
-fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9nmBindPayload, tail: &[u8]) -> Result<(), PlanError> {
+fn bind_into<R: Resolver>(
+    b: &mut Bindings,
+    rs: &mut R,
+    up: &mut Upload,
+    cache: Option<&mut BindCache>,
+    p: &X9nmBindPayload,
+    tail: &[u8],
+) -> Result<(), PlanError> {
     match p.kind {
         x9nm_bind_kind::BUFFER => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
             // setBuffer:nil is a legal unbind (547: 223 MobileSlideShow batches refused as "null resource token").
             if p.resource.id == 0 {
-                b.buf[idx] = None;
+                if b.buf[idx].is_some() {
+                    b.buf[idx] = None;
+                    b.buf_mask &= !(1u32 << idx);
+                    b.buf_gen = b.buf_gen.wrapping_add(1);
+                }
                 return Ok(());
             }
-            let r = rs.buffer(p.resource)?;
+            let r = if let Some(c) = cache {
+                let slot = (p.resource.id as usize) & 15;
+                if c.bufs[slot].0 == p.resource.id {
+                    c.bufs[slot].1
+                } else {
+                    let gr = rs.buffer(p.resource)?;
+                    c.bufs[slot] = (p.resource.id, gr);
+                    gr
+                }
+            } else {
+                rs.buffer(p.resource)?
+            };
             if p.offset > r.bytes {
                 return Err(PlanError::Malformed("buffer binding offset past the buffer"));
             }
@@ -705,7 +780,12 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
             if len > u64::from(u32::MAX) {
                 return Err(PlanError::Malformed("buffer length"));
             }
-            b.buf[idx] = Some(Buf { va: r.va, len, offset: p.offset });
+            let next = Buf { va: r.va, len, offset: p.offset };
+            if b.buf[idx] != Some(next) {
+                b.buf[idx] = Some(next);
+                b.buf_mask |= 1u32 << idx;
+                b.buf_gen = b.buf_gen.wrapping_add(1);
+            }
         }
         x9nm_bind_kind::BYTES => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
@@ -714,17 +794,57 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
             }
             let va = up.put(tail, 16)?;
             b.buf[idx] = Some(Buf { va, len: tail.len() as u64, offset: 0 });
+            b.buf_mask |= 1u32 << idx;
+            b.buf_gen = b.buf_gen.wrapping_add(1);
         }
         x9nm_bind_kind::TEXTURE => {
             let idx = slot(p.index, TEXTURE_SLOTS, "texture index")?;
-            b.tex[idx] = if p.handle == 0 { None } else { Some(rs.image(p.handle)?) };   // setTexture:nil unbinds
+            if p.handle == 0 {
+                if idx < b.tex.len() && b.tex[idx].is_some() {
+                    b.tex[idx] = None;
+                    b.tex_mask &= !(1u128 << idx);
+                    b.tex_gen = b.tex_gen.wrapping_add(1);
+                }
+            } else if b.tex.get(idx).and_then(|s| s.as_ref()).is_none_or(|s| s.handle != p.handle) {
+                if b.tex.len() <= idx {
+                    b.tex.resize_with(idx + 1, || None);
+                }
+                let slot_val = if let Some(c) = cache {
+                    let cidx = (p.handle as usize) & 31;
+                    if c.tex_descs[cidx].0 == p.handle {
+                        TexSlot { handle: p.handle, view: None, desc: Some(c.tex_descs[cidx].1) }
+                    } else {
+                        let view = rs.image(p.handle)?;
+                        let desc = encode_image(up, &view, None)?;
+                        c.tex_descs[cidx] = (p.handle, desc);
+                        TexSlot { handle: p.handle, view: None, desc: Some(desc) }
+                    }
+                } else {
+                    TexSlot { handle: p.handle, view: Some(rs.image(p.handle)?), desc: None }
+                };
+                b.tex[idx] = Some(slot_val);
+                b.tex_mask |= 1u128 << idx;
+                b.tex_gen = b.tex_gen.wrapping_add(1);
+            }
         }
         x9nm_bind_kind::SAMPLER => {
             let idx = slot(p.index, SAMPLER_SLOTS, "sampler index")?;
             if !p.lod_min.is_nan() || !p.lod_max.is_nan() {
                 return Err(PlanError::Unsupported("sampler LOD clamp override needs a sampler re-encode"));
             }
-            b.smp[idx] = if p.handle == 0 { None } else { Some(rs.sampler(p.handle)?) };   // setSamplerState:nil unbinds
+            if p.handle == 0 {
+                if b.smp[idx].is_some() {
+                    b.smp[idx] = None;
+                    b.smp_handles[idx] = 0;
+                    b.smp_mask &= !(1u32 << idx);
+                    b.smp_gen = b.smp_gen.wrapping_add(1);
+                }
+            } else if b.smp_handles[idx] != p.handle || b.smp[idx].is_none() {
+                b.smp[idx] = Some(rs.sampler(p.handle)?);
+                b.smp_handles[idx] = p.handle;
+                b.smp_mask |= 1u32 << idx;
+                b.smp_gen = b.smp_gen.wrapping_add(1);
+            }
         }
         x9nm_bind_kind::BUFFER_OFFSET => {
             let idx = slot(p.index, BUFFER_SLOTS, "buffer index")?;
@@ -735,8 +855,11 @@ fn bind_into<R: Resolver>(b: &mut Bindings, rs: &mut R, up: &mut Upload, p: &X9n
             }
             // setBufferOffset: moves the start and keeps the bound end, so the FAU length (get_ssbo_size,
             // arrayLength) is what lies past the new offset, not the length measured from the old one.
-            bf.offset = p.offset;
-            bf.len = end - p.offset;
+            if bf.offset != p.offset {
+                bf.offset = p.offset;
+                bf.len = end - p.offset;
+                b.buf_gen = b.buf_gen.wrapping_add(1);
+            }
         }
         _ => return Err(PlanError::Malformed("binding kind")),
     }
@@ -753,15 +876,22 @@ fn write_fau_consts(fau: &mut [u8], sh: &ComputeShader) {
 
 /// The FAU block of a stage: 64-bit buffer addresses at 8*b, 32-bit lengths at 256 + 4*b,
 /// and promoted FAU constants at 4 * (fau_const_offset + i).
-fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
-    let mut fau = vec![0u8; fau_bytes(sh)];
-    for (i, slot) in b.buf.iter().enumerate() {
-        if let Some(bf) = slot {
-            put_u64(&mut fau, FAU_BUF_ADDR as usize + 8 * i, bf.va + bf.offset);
-            put_u32(&mut fau, FAU_BUF_LEN as usize + 4 * i, bf.len as u32);
+fn bind_fau_into(fau: &mut [u8], b: &Bindings, sh: &ComputeShader) {
+    let mut mask = b.buf_mask;
+    while mask != 0 {
+        let i = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        if let Some(bf) = b.buf[i] {
+            put_u64(fau, FAU_BUF_ADDR as usize + 8 * i, bf.va + bf.offset);
+            put_u32(fau, FAU_BUF_LEN as usize + 4 * i, bf.len as u32);
         }
     }
-    write_fau_consts(&mut fau, sh);
+    write_fau_consts(fau, sh);
+}
+
+fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
+    let mut fau = vec![0u8; fau_bytes(sh)];
+    bind_fau_into(&mut fau, b, sh);
     fau
 }
 
@@ -769,17 +899,27 @@ fn bind_fau(b: &Bindings, sh: &ComputeShader) -> Vec<u8> {
 fn encode_bound(up: &mut Upload, b: &Bindings, sh: &ComputeShader) -> Result<(Vec<(u32, [u8; DESC_BYTES])>, Vec<(u32, [u8; DESC_BYTES])>), PlanError> {
     let mut tex = Vec::new();
     if sh.texture_count > 0 {
-        for (i, v) in b.tex.iter().enumerate() {
-            if let Some(img) = v {
-                tex.push((i as u32, encode_image(up, img, None)?));
+        let mut mask = b.tex_mask;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if let Some(slot) = b.tex.get(i).and_then(|s| s.as_ref()) {
+                let desc = match slot.desc {
+                    Some(d) => d,
+                    None => encode_image(up, slot.view.as_ref().ok_or(PlanError::Malformed("missing texture view"))?, None)?,
+                };
+                tex.push((i as u32, desc));
             }
         }
     }
     let mut smp = Vec::new();
     if sh.sampler_count > 0 {
-        for (i, d) in b.smp.iter().enumerate() {
-            if let Some(d) = d {
-                smp.push((i as u32, *d));
+        let mut mask = b.smp_mask;
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            if let Some(d) = b.smp[i] {
+                smp.push((i as u32, d));
             }
         }
     }
@@ -886,6 +1026,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
             tg: vec![0; THREADGROUP_SLOTS as usize],
             pipe: None,
             rpipe: None,
+            rpipe_handle: 0,
+            state_gen: 1,
             raster: dr::RasterState::default(),
             viewport: None,
             scissor: None,
@@ -903,6 +1045,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
             draw_passes: 0,
             counters: None,
             has_draws: false,
+            draw_hint: 0,
             ordered: false,
             passes_begun: 0,
             comp_segments: 0,
@@ -912,10 +1055,31 @@ impl<'a, R: Resolver> Lower<'a, R> {
             heap: None,
             heap_ctx: None,
             persistent_heap: false,
+            empty_tsd: None,
+            dummy_sampler: None,
+            last_bds: None,
+            last_zsd: None,
+            last_vary_attr: None,
+            last_vp: None,
+            last_dcd: None,
+            last_prim: None,
+            direct_tmpl: None,
+            bind_cache: BindCache::new(),
         }
     }
 
+    pub(super) fn resolve_buffer_cached(&mut self, tok: X9nmResourceToken) -> Result<GpuRange, PlanError> {
+        let slot = (tok.id as usize) & 15;
+        if self.bind_cache.bufs[slot].0 == tok.id {
+            return Ok(self.bind_cache.bufs[slot].1);
+        }
+        let gr = self.r.buffer(tok)?;
+        self.bind_cache.bufs[slot] = (tok.id, gr);
+        Ok(gr)
+    }
+
     fn begin_pass(&mut self, p: X9nmRenderPassPayload) -> Result<(), PlanError> {
+        self.state_gen = self.state_gen.wrapping_add(1);
         if self.pass.is_some() {
             return Err(PlanError::Malformed("nested render pass"));
         }
@@ -1118,6 +1282,8 @@ impl<'a, R: Resolver> Lower<'a, R> {
     /// Ends a render pass: a draw pass first finishes tiling and signals the tiler-done counter; the
     /// fragment stream waits for it, runs the pass's fragment job and signals the fragment-done counter.
     fn end_pass(&mut self) -> Result<(), PlanError> {
+        self.state_gen = self.state_gen.wrapping_add(1);
+        self.direct_tmpl = None;
         let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
         if p.tile_width != 0 || p.tile_height != 0 {
             return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
@@ -1361,13 +1527,13 @@ impl<'a, R: Resolver> Lower<'a, R> {
             if self.pass.is_some() {
                 return Err(PlanError::Malformed("compute binding inside a render pass"));
             }
-            bind_into(&mut self.cbind, &mut *self.r, &mut *self.up, p, tail)?;
+            bind_into(&mut self.cbind, &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
         }
         if p.stage & x9nm_bind_stage::VERTEX != 0 {
-            bind_into(&mut self.rbind[VERTEX], &mut *self.r, &mut *self.up, p, tail)?;
+            bind_into(&mut self.rbind[VERTEX], &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
         }
         if p.stage & x9nm_bind_stage::FRAGMENT != 0 {
-            bind_into(&mut self.rbind[FRAGMENT], &mut *self.r, &mut *self.up, p, tail)?;
+            bind_into(&mut self.rbind[FRAGMENT], &mut *self.r, &mut *self.up, Some(&mut self.bind_cache), p, tail)?;
         }
         Ok(())
     }
@@ -1447,40 +1613,137 @@ impl<'a, R: Resolver> Lower<'a, R> {
     }
 
     /// `resource_tables` with an attribute descriptor table (address, bytes) bound as entry `ATTRIBUTE_TABLE`.
-    fn resource_tables_with(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
-        // Resource tables (RESOURCE entries pointing at descriptor arrays).
-        let mut tables: Vec<(u32, u64, u64)> = Vec::new();
+    fn dummy_sampler_cached(&mut self) -> Result<[u8; DESC_BYTES], PlanError> {
+        if let Some(d) = self.dummy_sampler {
+            return Ok(d);
+        }
+        let d = self.r.dummy_sampler()?;
+        self.dummy_sampler = Some(d);
+        Ok(d)
+    }
+
+    /// Builds (or reuses cached) TEXTURE / SAMPLER / RESOURCE tables for render stage `stage` (0=VS, 1=FS)
+    /// directly into the upload buffer without temporary heap allocations.
+    pub(super) fn bound_resource_tables(&mut self, stage: usize, sh: &ComputeShader, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
+        let smp_va = if sh.sampler_count > 0 {
+            let sgen = self.rbind[stage].smp_gen;
+            let pkey = self.rpipe_handle;
+            if let Some((_, _, va)) = self.rbind[stage].cached_smp_va.filter(|(g, p, _)| *g == sgen && *p == pkey) {
+                va
+            } else {
+                let dummy = self.dummy_sampler_cached()?;
+                let (va, dst) = self.up.alloc_zeroed_mut((SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES, 64)?;
+                let mut mask = self.rbind[stage].smp_mask;
+                while mask != 0 {
+                    let i = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    if let Some(d) = self.rbind[stage].smp[i] {
+                        dst[i * DESC_BYTES..(i + 1) * DESC_BYTES].copy_from_slice(&d);
+                    }
+                }
+                fill_entries(dst, &sh.inline_samplers, "inline sampler entry")?;
+                dst[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
+                self.rbind[stage].cached_smp_va = Some((sgen, pkey, va));
+                va
+            }
+        } else {
+            0
+        };
+
+        let single_tex_handle = if sh.texture_count > 0
+            && self.rbind[stage].tex_mask == 1
+            && sh.texture_count <= 1
+        {
+            self.rbind[stage].tex[0].as_ref().map_or(0, |s| s.handle)
+        } else {
+            0
+        };
+        if single_tex_handle != 0 {
+            let entry = self.bind_cache.single_tex_srt[(single_tex_handle as usize) & 15];
+            if entry.0 == single_tex_handle
+                && entry.1 == smp_va
+                && entry.2 == sh.texture_table
+                && entry.3 == sh.sampler_table
+                && entry.4 == attr
+            {
+                return Ok(entry.5);
+            }
+        }
+
+        let (tex_va, tex_bytes) = if sh.texture_count > 0 {
+            let tgen = self.rbind[stage].tex_gen;
+            let mask_now = self.rbind[stage].tex_mask;
+            let tex_slots = if mask_now == 0 {
+                sh.texture_count.max(1).min(TEXTURE_SLOTS)
+            } else {
+                (128 - mask_now.leading_zeros()).max(sh.texture_count).min(TEXTURE_SLOTS)
+            };
+            let bytes = u64::from(tex_slots) * DESC_BYTES as u64;
+            if let Some((_, _, va)) = self.rbind[stage].cached_tex_va.filter(|(g, s, _)| *g == tgen && *s == tex_slots) {
+                (va, bytes)
+            } else {
+                let mut mask = mask_now;
+                while mask != 0 {
+                    let i = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    if let Some(slot) = self.rbind[stage].tex[i].as_mut() {
+                        if slot.desc.is_none() {
+                            let view = slot.view.as_ref().ok_or(PlanError::Malformed("missing texture view"))?;
+                            slot.desc = Some(encode_image(&mut *self.up, view, None)?);
+                        }
+                    }
+                }
+                let (va, dst) = self.up.alloc_zeroed_mut(bytes as usize, 64)?;
+                let mut mask = mask_now;
+                while mask != 0 {
+                    let i = mask.trailing_zeros() as usize;
+                    mask &= mask - 1;
+                    if let Some(desc) = self.rbind[stage].tex[i].as_ref().and_then(|s| s.desc) {
+                        dst[i * DESC_BYTES..(i + 1) * DESC_BYTES].copy_from_slice(&desc);
+                    }
+                }
+                self.rbind[stage].cached_tex_va = Some((tgen, tex_slots, va));
+                (va, bytes)
+            }
+        } else {
+            (0, 0)
+        };
+
+        let key = (tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr);
+        if let Some((tv, tb, sv, tt, st, at, srt)) = self.rbind[stage].cached_srt {
+            if (tv, tb, sv, tt, st, at) == key {
+                return Ok(srt);
+            }
+        }
+
+        let mut tables = [(0u32, 0u64, 0u64); 3];
+        let mut ntables = 0usize;
         if let Some((va, bytes)) = attr {
-            tables.push((ATTRIBUTE_TABLE, va, bytes));
+            tables[ntables] = (ATTRIBUTE_TABLE, va, bytes);
+            ntables += 1;
         }
         if sh.texture_count > 0 {
-            let mut t = vec![0u8; (TEXTURE_SLOTS * DESC_BYTES as u32) as usize];
-            fill_entries(&mut t, &tex, "texture entry")?;
-            let va = self.up.put(&t, 64)?;
-            tables.push((sh.texture_table, va, u64::from(TEXTURE_SLOTS) * DESC_BYTES as u64));
+            tables[ntables] = (sh.texture_table, tex_va, tex_bytes);
+            ntables += 1;
         }
         if sh.sampler_count > 0 {
-            let mut s = vec![0u8; (SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES];
-            fill_entries(&mut s, &smp, "sampler entry")?;
-            fill_entries(&mut s, &sh.inline_samplers, "inline sampler entry")?;
-            let dummy = self.r.dummy_sampler()?;
-            s[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
-            let va = self.up.put(&s, 64)?;
-            tables.push((sh.sampler_table, va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64));
+            tables[ntables] = (sh.sampler_table, smp_va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64);
+            ntables += 1;
         }
-        if (0..tables.len()).any(|i| tables[..i].iter().any(|t| t.0 == tables[i].0)) {
+        let slice = &tables[..ntables];
+        if (0..ntables).any(|i| slice[..i].iter().any(|t| t.0 == slice[i].0)) {
             return Err(PlanError::Malformed("resource tables share a number"));
         }
-        let count = tables.iter().map(|t| t.0 + 1).max().unwrap_or(0);
+        let count = slice.iter().map(|t| t.0 + 1).max().unwrap_or(0);
         if count > SRT_MAX_ENTRIES {
             return Err(PlanError::Unsupported("resource table count beyond the 6-bit field"));
         }
         let srt_va = if count == 0 {
             0
         } else {
-            let mut srt = vec![0u8; count as usize * 16];
+            let (va, srt) = self.up.alloc_zeroed_mut(count as usize * 16, 64)?;
             for i in 0..count {
-                let (address, size, contains) = tables.iter().find(|t| t.0 == i).map(|t| (t.1, t.2, true)).unwrap_or((0, 0, false));
+                let (address, size, contains) = slice.iter().find(|t| t.0 == i).map(|t| (t.1, t.2, true)).unwrap_or((0, 0, false));
                 let mut w = [0u32; 4];
                 crate::mali_v14::Resource { address, size, contains_descriptors: contains }
                     .pack_into(&mut w)
@@ -1489,7 +1752,72 @@ impl<'a, R: Resolver> Lower<'a, R> {
                     srt[i as usize * 16 + 4 * k..][..4].copy_from_slice(&word.to_le_bytes());
                 }
             }
-            self.up.put(&srt, 64)?
+            va
+        };
+        let srt = srt_va | u64::from(count);
+        self.rbind[stage].cached_srt = Some((tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, srt));
+        if single_tex_handle != 0 {
+            self.bind_cache.single_tex_srt[(single_tex_handle as usize) & 15] =
+                (single_tex_handle, smp_va, sh.texture_table, sh.sampler_table, attr, srt);
+        }
+        Ok(srt)
+    }
+
+    fn resource_tables_with(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
+        // Resource tables (RESOURCE entries pointing at descriptor arrays).
+        let mut tables = [(0u32, 0u64, 0u64); 3];
+        let mut ntables = 0usize;
+        if let Some((va, bytes)) = attr {
+            tables[ntables] = (ATTRIBUTE_TABLE, va, bytes);
+            ntables += 1;
+        }
+        if sh.texture_count > 0 {
+            let tex_slots = tex
+                .iter()
+                .map(|(i, _)| i.saturating_add(1))
+                .max()
+                .unwrap_or(0)
+                .max(sh.texture_count)
+                .max(1)
+                .min(TEXTURE_SLOTS);
+            let tex_bytes = u64::from(tex_slots) * DESC_BYTES as u64;
+            let (va, t) = self.up.alloc_zeroed_mut(tex_bytes as usize, 64)?;
+            fill_entries(t, &tex, "texture entry")?;
+            tables[ntables] = (sh.texture_table, va, tex_bytes);
+            ntables += 1;
+        }
+        if sh.sampler_count > 0 {
+            let dummy = self.dummy_sampler_cached()?;
+            let (va, s) = self.up.alloc_zeroed_mut((SAMPLER_TABLE_ENTRIES as usize) * DESC_BYTES, 64)?;
+            fill_entries(s, &smp, "sampler entry")?;
+            fill_entries(s, &sh.inline_samplers, "inline sampler entry")?;
+            s[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
+            tables[ntables] = (sh.sampler_table, va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64);
+            ntables += 1;
+        }
+        let slice = &tables[..ntables];
+        if (0..ntables).any(|i| slice[..i].iter().any(|t| t.0 == slice[i].0)) {
+            return Err(PlanError::Malformed("resource tables share a number"));
+        }
+        let count = slice.iter().map(|t| t.0 + 1).max().unwrap_or(0);
+        if count > SRT_MAX_ENTRIES {
+            return Err(PlanError::Unsupported("resource table count beyond the 6-bit field"));
+        }
+        let srt_va = if count == 0 {
+            0
+        } else {
+            let (va, srt) = self.up.alloc_zeroed_mut(count as usize * 16, 64)?;
+            for i in 0..count {
+                let (address, size, contains) = slice.iter().find(|t| t.0 == i).map(|t| (t.1, t.2, true)).unwrap_or((0, 0, false));
+                let mut w = [0u32; 4];
+                crate::mali_v14::Resource { address, size, contains_descriptors: contains }
+                    .pack_into(&mut w)
+                    .map_err(|e| PlanError::InvalidArgument(e.field))?;
+                for (k, word) in w.iter().enumerate() {
+                    srt[i as usize * 16 + 4 * k..][..4].copy_from_slice(&word.to_le_bytes());
+                }
+            }
+            va
         };
 
         Ok(srt_va | u64::from(count))
@@ -1810,13 +2138,13 @@ mod tests {
         b.buf[2] = Some(Buf { va: 0x4000_0000, len: 64, offset: 0 });
         let mut up = Upload::new(0x5000_0000, 4096);
         let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER, index: 2, lod_min: f32::NAN, lod_max: f32::NAN, ..Default::default() };
-        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        bind_into(&mut b, &mut NoResolver, &mut up, None, &p, &[]).unwrap();
         assert!(b.buf[2].is_none());
         for kind in [x9nm_bind_kind::TEXTURE, x9nm_bind_kind::SAMPLER] {
             let p = X9nmBindPayload { kind, index: 1, lod_min: f32::NAN, lod_max: f32::NAN, ..Default::default() };
-            bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+            bind_into(&mut b, &mut NoResolver, &mut up, None, &p, &[]).unwrap();
         }
-        assert!(b.tex[1].is_none() && b.smp[1].is_none());
+        assert!(b.tex.get(1).and_then(|s| s.as_ref()).is_none() && b.smp[1].is_none());
     }
 
     #[test]
@@ -1826,15 +2154,15 @@ mod tests {
         b.buf[3] = Some(Buf { va: 0x4000_0000, len: 4096, offset: 0 });
         let mut up = Upload::new(0x5000_0000, 4096);
         let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 256, ..Default::default() };
-        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        bind_into(&mut b, &mut NoResolver, &mut up, None, &p, &[]).unwrap();
         let bf = b.buf[3].unwrap();
         assert_eq!((bf.offset, bf.len), (256, 3840));
         let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 64, ..Default::default() };
-        bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).unwrap();
+        bind_into(&mut b, &mut NoResolver, &mut up, None, &p, &[]).unwrap();
         let bf = b.buf[3].unwrap();
         assert_eq!((bf.offset, bf.len), (64, 4032));
         let p = X9nmBindPayload { kind: x9nm_bind_kind::BUFFER_OFFSET, index: 3, offset: 4097, ..Default::default() };
-        assert!(bind_into(&mut b, &mut NoResolver, &mut up, &p, &[]).is_err());
+        assert!(bind_into(&mut b, &mut NoResolver, &mut up, None, &p, &[]).is_err());
     }
 
     #[test]

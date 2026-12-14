@@ -171,9 +171,15 @@ static void x9nmv2_adopt(X9NMV2Resource *r, id device, const X9nmResourceInfo &i
     if (_surface) CFRelease(_surface);
 }
 - (void)prepareForGPU {
+    if (!_import.shadow.id) return;
+    uint32_t seed = IOSurfaceGetSeed(_surface);
+    if (_seedValid.load(std::memory_order_acquire) && _lastSeed.load(std::memory_order_relaxed) == seed) return;
     X9nmDevice *d = x9nmv2_dev(_device);
     uint32_t copied = 0;
-    if (d) x9nm_iosurface_sync(d, _import.root.id, IOSurfaceGetSeed(_surface), &copied);
+    if (d && x9nm_iosurface_sync(d, _import.root.id, seed, &copied) == X9NM_OK) {
+        _lastSeed.store(seed, std::memory_order_relaxed);
+        _seedValid.store(true, std::memory_order_release);
+    }
 }
 - (void)didCompleteGPUWrite {
     X9nmDevice *d = x9nmv2_dev(_device);
@@ -182,7 +188,11 @@ static void x9nmv2_adopt(X9NMV2Resource *r, id device, const X9nmResourceInfo &i
     if (x9nm_iosurface_writeback(d, _import.root.id, &copied) == X9NM_OK && copied) {
         // The CPU wrote the pixels: the next GPU use must not re-upload stale shadow contents.
         uint32_t ignored = 0;
-        x9nm_iosurface_sync(d, _import.root.id, IOSurfaceGetSeed(_surface), &ignored);
+        uint32_t seed = IOSurfaceGetSeed(_surface);
+        if (x9nm_iosurface_sync(d, _import.root.id, seed, &ignored) == X9NM_OK) {
+            _lastSeed.store(seed, std::memory_order_relaxed);
+            _seedValid.store(true, std::memory_order_release);
+        }
     }
 }
 @end

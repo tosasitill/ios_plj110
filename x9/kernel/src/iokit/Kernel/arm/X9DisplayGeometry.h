@@ -77,11 +77,15 @@ x9_fill_rows(uint16_t rows[X9_PANEL_H])
 static inline void
 x9_fill_copy_run(uint8_t *dst, const uint8_t *src, uint32_t pixels)
 {
+	while (pixels >= 16) {
+		memcpy(dst, src, 64);
+		src += 64; dst += 64; pixels -= 16;
+	}
 	while (pixels >= 8) {
 		memcpy(dst, src, 32);
 		src += 32; dst += 32; pixels -= 8;
 	}
-	while (pixels >= 4) {
+	if (pixels >= 4) {
 		memcpy(dst, src, 16);
 		src += 16; dst += 16; pixels -= 4;
 	}
@@ -157,12 +161,10 @@ struct x9_fill_run {
 	uint16_t len;
 };
 
-static inline void
-x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
-    uint32_t src_stride, const uint16_t columns[X9_PANEL_W],
-    const uint16_t rows[X9_PANEL_H])
+static inline uint32_t
+x9_fill_build_runs(const uint16_t columns[X9_PANEL_W],
+    struct x9_fill_run runs[X9_FILL_MAX_RUNS])
 {
-	struct x9_fill_run runs[X9_FILL_MAX_RUNS];
 	uint32_t nruns = 0;
 	uint32_t x = 0;
 
@@ -178,12 +180,20 @@ x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 		nruns++;
 		x += run;
 	}
+	return x < X9_PANEL_W ? 0 : nruns;
+}
 
-	if (x < X9_PANEL_W) {
+static inline void
+x9_fill_expand_runs(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
+    uint32_t src_stride, const uint16_t columns[X9_PANEL_W],
+    const uint16_t rows[X9_PANEL_H],
+    const struct x9_fill_run *runs, uint32_t nruns)
+{
+	if (!nruns) {
 		for (uint32_t y = 0; y < X9_PANEL_H; y++) {
 			const uint8_t *s = src + (uint64_t)rows[y] * src_stride;
 			uint8_t *d = dst + (uint64_t)y * dst_stride;
-			for (x = 0; x < X9_PANEL_W; x++) {
+			for (uint32_t x = 0; x < X9_PANEL_W; x++) {
 				uint32_t pixel;
 				memcpy(&pixel, s + (uint64_t)columns[x] * 4, 4);
 				memcpy(d + (uint64_t)x * 4, &pixel, 4);
@@ -195,9 +205,21 @@ x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 	for (uint32_t y = 0; y < X9_PANEL_H; y++) {
 		const uint8_t *s = src + (uint64_t)rows[y] * src_stride;
 		uint8_t *d = dst + (uint64_t)y * dst_stride;
+		if (y + 1 < X9_PANEL_H)
+			__builtin_prefetch(src + (uint64_t)rows[y + 1] * src_stride, 0, 0);
 		for (uint32_t i = 0; i < nruns; i++)
 			x9_fill_copy_run(d + (uint64_t)runs[i].dst_x * 4,
 			    s + (uint64_t)runs[i].src_x * 4, runs[i].len);
 	}
+}
+
+static inline void
+x9_fill_expand(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
+    uint32_t src_stride, const uint16_t columns[X9_PANEL_W],
+    const uint16_t rows[X9_PANEL_H])
+{
+	struct x9_fill_run runs[X9_FILL_MAX_RUNS];
+	uint32_t nruns = x9_fill_build_runs(columns, runs);
+	x9_fill_expand_runs(dst, dst_stride, src, src_stride, columns, rows, runs, nruns);
 }
 #endif

@@ -67,10 +67,10 @@ extern "C" X9NMV2Library *x9nmv2_library_with_metallib(id device, NSData *metall
     X9NMV2Library *lib = [X9NMV2Library new];
     lib->_device = device;
     lib->_metallib = [metallib copy];
+    lib->_libraryId = ++g_lib_made;
     lib->_names = names;
     lib->_externNames = [externNames copy];
     lib->_stages = stages;
-    ++g_lib_made;
     return lib;
 }
 

@@ -127,7 +127,7 @@ fn submissions_wait_across_subqueues_and_keep_same_subqueue_fifo() {
     for rec in [&compute, &compute, &clear, &clear, &compute, &compute] {
         assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &rec.view(), core::ptr::null(), 0, 0, &mut token) }, OK);
     }
-    assert_eq!(m.lock().unwrap().waited_submissions, [2, 3, 4]);
+    assert_eq!(m.lock().unwrap().waited_submissions, [1, 2, 3, 4]);
     assert_eq!(unsafe { x9nm_fence_wait(dev, token, 0) }, OK);
     unsafe { x9nm_device_close(dev) };
 }

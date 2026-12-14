@@ -442,6 +442,7 @@ pub struct IdvsRegs {
 /// (base instance is refused by the emitter for direct draws).
 pub fn emit_idvs(cs: &mut Cs, r: &IdvsRegs) -> Result<(), PlanError> {
     use idvs_sr as sr;
+    cs.words.reserve(44);
     cs.move64(sr::VERTEX_SRT, r.vertex.srt)?;
     cs.move64(sr::FRAGMENT_SRT, r.fragment.srt)?;
     cs.move64(sr::VERTEX_FAU, r.vertex.fau)?;

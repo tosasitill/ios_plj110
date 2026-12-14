@@ -385,7 +385,14 @@ unsafe fn recorded_table<'a, T>(p: *const T, n: u32, cap: u32, max: u64) -> Resu
 
 /// Serializes a recorder into a builder. Every table is checked against its count and capacity; every
 /// command's payload must lie inside the arena and start on an 8-byte boundary.
-fn builder_from_recorded(r: &X9nmRecorder, deps: *const X9nmFenceDependency, dep_count: u32, flags: u32) -> Result<BatchBuilder> {
+fn commit_recorded_zero_copy(
+    dev: &Device,
+    queue: u32,
+    r: &X9nmRecorder,
+    deps: *const X9nmFenceDependency,
+    dep_count: u32,
+    flags: u32,
+) -> Result<X9nmFenceToken> {
     const KNOWN_FLAGS: u32 = x9nm_batch_flags::HAS_PRESENT | x9nm_batch_flags::NEEDS_TILER | x9nm_batch_flags::NEEDS_FRAGMENT | x9nm_batch_flags::NEEDS_COMPUTE;
     if r.error != 0 {
         return Err(Error::new(r.error, "recorder failed while recording (sticky error)"));
@@ -398,25 +405,57 @@ fn builder_from_recorded(r: &X9nmRecorder, deps: *const X9nmFenceDependency, dep
     let resources = unsafe { recorded_table(r.resources, r.resource_count, r.resource_cap, X9NM_BATCH_MAX_RESOURCES)? };
     let ranges = unsafe { recorded_table(r.ranges, r.range_count, r.range_cap, X9NM_BATCH_MAX_RANGES)? };
     let deps = unsafe { recorded_table(deps, dep_count, dep_count, X9NM_BATCH_MAX_DEPENDENCIES)? };
-    let mut b = BatchBuilder::new();
-    for c in cmds {
-        let end = u64::from(c.payload_offset) + u64::from(c.payload_bytes);
-        if end > u64::from(r.payload_bytes) || (c.payload_bytes != 0 && c.payload_offset % 8 != 0) {
-            return Err(Error::new(ERR_PLAN, "recorder: command payload outside the arena or misaligned"));
+
+    thread_local! {
+        static SCRATCH: core::cell::RefCell<(Vec<X9nmResourceToken>, Vec<X9nmPhysRange>)> =
+            const { core::cell::RefCell::new((Vec::new(), Vec::new())) };
+    }
+    SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let (dedup_res, merged_ranges) = &mut *scratch;
+        dedup_res.clear();
+        for &t in resources {
+            if t.id == 0 {
+                return Err(Error::new(ERR_INVALID_ARG, "resource token id 0"));
+            }
+            if !dedup_res.iter().any(|&x| x == t) {
+                dedup_res.push(t);
+            }
         }
-        b.push_recorded(c.opcode, c.flags, c.pass_id, &arena[c.payload_offset as usize..end as usize]).map_err(Error::from)?;
-    }
-    for t in resources {
-        b.add_resource(X9nmResourceDescriptor { token: *t, ..Default::default() }).map_err(Error::from)?;
-    }
-    for g in ranges {
-        b.add_range(*g).map_err(Error::from)?;
-    }
-    for d in deps {
-        b.add_dependency(*d).map_err(Error::from)?;
-    }
-    b.set_flags(flags);
-    Ok(b)
+        merged_ranges.clear();
+        for &rg in ranges {
+            if rg.bytes == 0 || rg.op == x9nm_range_op::NONE || rg.op > x9nm_range_op::CLEAN_INVALIDATE {
+                return Err(Error::new(ERR_INVALID_ARG, "range"));
+            }
+            let end = rg.offset.checked_add(rg.bytes).ok_or_else(|| Error::new(ERR_INVALID_ARG, "range overflow"))?;
+            let mut merged = false;
+            for e in merged_ranges.iter_mut() {
+                if e.bo_handle == rg.bo_handle && e.op == rg.op && rg.offset <= e.offset + e.bytes && e.offset <= end {
+                    let lo = e.offset.min(rg.offset);
+                    let hi = (e.offset + e.bytes).max(end);
+                    e.offset = lo;
+                    e.bytes = hi - lo;
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                merged_ranges.push(rg);
+            }
+        }
+        let view = x9nm_plan::batch::BatchView::from_recorded(
+            0,
+            dev.generation(),
+            queue,
+            flags,
+            cmds,
+            dedup_res,
+            merged_ranges,
+            deps,
+            arena,
+        ).map_err(Error::from)?;
+        dev.commit_view(queue, &view)
+    })
 }
 
 /// Commits a recorder as one batch: the same finish + commit path as x9nm_batch_commit. rec is only read.
@@ -428,15 +467,7 @@ pub unsafe extern "C" fn x9nm_batch_commit_recorded(dev: *const X9nmDevice, queu
             return ERR_INVALID_ARG;
         }
         let dev = &d.0;
-        let mut b = match builder_from_recorded(r, deps, dep_count, flags) {
-            Ok(b) => b,
-            Err(e) => return record(dev, e),
-        };
-        let bytes = match b.finish(0, dev.generation(), queue) {
-            Ok(v) => v,
-            Err(e) => return record(dev, e.into()),
-        };
-        match dev.commit(queue, &bytes) {
+        match commit_recorded_zero_copy(dev, queue, r, deps, dep_count, flags) {
             Ok(t) => {
                 unsafe { *out_fence = t };
                 OK

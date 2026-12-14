@@ -44,11 +44,17 @@ impl Cs {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn with_capacity(words: usize) -> Self {
+        Self { words: Vec::with_capacity(words) }
+    }
     pub fn len_bytes(&self) -> usize {
         self.words.len() * 8
     }
     pub fn is_empty(&self) -> bool {
         self.words.is_empty()
+    }
+    pub fn into_words(self) -> Vec<u64> {
+        self.words
     }
     fn push(&mut self, w: Result<u64, PlanError>) -> Result<(), PlanError> {
         self.words.push(w?);
@@ -77,12 +83,21 @@ impl Cs {
         Ok(())
     }
     pub fn move48(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
-        self.push(w2(CSMOVE48 { immediate: v, destination: Self::reg(reg)?, ..Default::default() }.pack()))
+        let r = Self::reg(reg)?;
+        if v >> 48 != 0 {
+            return Err(PlanError::InvalidArgument("immediate"));
+        }
+        self.words.push(crate::csf::move48(u64::from(r), v));
+        Ok(())
     }
+    #[inline]
     pub fn move32(&mut self, reg: u32, v: u32) -> Result<(), PlanError> {
-        self.push(w2(CSMOVE32 { immediate: v, destination: Self::reg(reg)?, ..Default::default() }.pack()))
+        let r = Self::reg(reg)?;
+        self.words.push(crate::csf::move32(u64::from(r), u64::from(v)));
+        Ok(())
     }
     /// cs_move64_to: one MOVE48 when the value fits 48 bits, else two MOVE32.
+    #[inline]
     pub fn move64(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
         if v >> 48 == 0 {
             self.move48(reg, v)

@@ -190,7 +190,7 @@ static int power_command(unsigned command,unsigned state,int32_t *count) {
  * 8.33 ms budget. Raise the active floor to <=1.3 GHz; x9_gpu_floor_khz=900000
  * restores the previous floor. Idle (>=250 ms without work) still drops to
  * the slowest OPP. */
-#define X9_GOV_FLOOR_KHZ 1300000u
+#define X9_GOV_FLOOR_KHZ 650000u
 volatile uint64_t sweet_x9_gpu_busy_ns;
 static uint32_t opp_khz[256];static int opp_count,gov_floor=-1,gov_ceiling=-1,gov_slowest=-1,gov_index=-1;
 static int render_active_refs=-1;
@@ -1107,12 +1107,17 @@ static void gov_thread(void *arg,wait_result_t result) {
    if(st.cur_fstack>base)base=st.cur_fstack;
    if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
    uint32_t wanted=x9sched_gpu_wanted_khz(sched_scene,sched_bit(4),sched_bit(8),base,util);
-   if(delta&&!dark&&wanted<opp_khz[gov_floor])wanted=opp_khz[gov_floor];
+   if(delta&&!dark) {
+    uint32_t active_floor=opp_khz[gov_floor];
+    if(scene==X9SCENE_INTERACT&&active_floor<858000u)active_floor=858000u;
+    else if(scene==X9SCENE_IDLE&&active_floor>450000u)active_floor=450000u;
+    if(wanted<active_floor)wanted=active_floor;
+   }
    int target=gpu_opp_at_least(wanted);
-   if(!delta&&(dark||idle_ns>=250000000ull))target=slowest;
+   if(!delta&&(dark||idle_ns>=100000000ull))target=slowest;
    if(target<fastest)target=fastest;if(target>slowest)target=slowest;
-   /* Lit downshifts wait 100ms; display-off and thermal caps apply now. */
-   if(gov_index>=0&&target>gov_index&&!dark&&gov_index>=fastest) {
+   /* Active lit downshifts wait 100ms; idle, display-off and thermal caps apply now. */
+   if(delta&&gov_index>=0&&target>gov_index&&!dark&&gov_index>=fastest) {
     uint64_t ns=0;if(!down_since)down_since=now;
     absolutetime_to_nanoseconds(now-down_since,&ns);
     if(ns<100000000ull)target=gov_index;

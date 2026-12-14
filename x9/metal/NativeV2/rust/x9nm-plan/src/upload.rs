@@ -25,6 +25,10 @@ impl Upload {
     pub fn new(base_va: u64, cap: u64) -> Self {
         Self { base_va, cap, image: Vec::new() }
     }
+    pub fn with_buffer(base_va: u64, cap: u64, mut image: Vec<u8>) -> Self {
+        image.clear();
+        Self { base_va, cap, image }
+    }
     pub fn base_va(&self) -> u64 {
         self.base_va
     }
@@ -45,11 +49,52 @@ impl Upload {
         self.image.resize(end as usize, 0);
         Ok(self.base_va + off)
     }
+    /// Zero-filled allocation of `bytes` at a multiple of `align`, returning its GPU address and mutable slice.
+    pub fn alloc_zeroed_mut(&mut self, bytes: usize, align: u64) -> Result<(u64, &mut [u8]), PlanError> {
+        if !align.is_power_of_two() {
+            return Err(PlanError::InvalidArgument("upload alignment"));
+        }
+        let off = round_up(self.used(), align);
+        let end = off.checked_add(bytes as u64).ok_or(PlanError::Exhausted("batch upload size"))?;
+        if end > self.cap {
+            return Err(PlanError::Exhausted("batch upload exceeds its reservation"));
+        }
+        self.image.resize(end as usize, 0);
+        Ok((self.base_va + off, &mut self.image[off as usize..end as usize]))
+    }
     /// Allocates and fills; returns the GPU address.
     pub fn put(&mut self, data: &[u8], align: u64) -> Result<u64, PlanError> {
-        let va = self.alloc(data.len() as u64, align)?;
-        self.write(va, data)?;
-        Ok(va)
+        if !align.is_power_of_two() {
+            return Err(PlanError::InvalidArgument("upload alignment"));
+        }
+        let off = round_up(self.used(), align);
+        let end = off.checked_add(data.len() as u64).ok_or(PlanError::Exhausted("batch upload size"))?;
+        if end > self.cap {
+            return Err(PlanError::Exhausted("batch upload exceeds its reservation"));
+        }
+        self.image.resize(off as usize, 0);
+        self.image.extend_from_slice(data);
+        Ok(self.base_va + off)
+    }
+    /// Allocates and copies `data` at a multiple of `align`, returning its GPU address and mutable slice.
+    pub fn put_mut(&mut self, data: &[u8], align: u64) -> Result<(u64, &mut [u8]), PlanError> {
+        if !align.is_power_of_two() {
+            return Err(PlanError::InvalidArgument("upload alignment"));
+        }
+        let off = round_up(self.used(), align);
+        let end = off.checked_add(data.len() as u64).ok_or(PlanError::Exhausted("batch upload size"))?;
+        if end > self.cap {
+            return Err(PlanError::Exhausted("batch upload exceeds its reservation"));
+        }
+        self.image.resize(off as usize, 0);
+        self.image.extend_from_slice(data);
+        Ok((self.base_va + off, &mut self.image[off as usize..end as usize]))
+    }
+    /// Returns an immutable slice for an existing allocation inside this upload.
+    pub fn slice_at(&self, va: u64, bytes: usize) -> Option<&[u8]> {
+        let off = va.checked_sub(self.base_va)? as usize;
+        let end = off.checked_add(bytes)?;
+        self.image.get(off..end)
     }
     /// Writes inside an allocation made by this upload.
     pub fn write(&mut self, va: u64, data: &[u8]) -> Result<(), PlanError> {
