@@ -269,3 +269,16 @@ After 0057, use 0058-x9-d93-boot-preferences.patch. A failed Data cache
 invalidation leaves the MobileGestalt epoch unchanged for the next boot.
 The 20H392 Siri byte editor skips the 24A446 launchd cache, whose layout
 differs. This does not establish a Siri preference on D93.
+
+## 0059 D93 icon service and Mav24
+
+Apply after 0058. r75 reported 21,529,896 bytes of process footprint when
+iconservicesagent crossed its 15 MiB high watermark. Give only that X9
+NativeMetal process a 32 MiB minimum positive inactive limit. Keep active
+limits and pressure eviction unchanged. This does not grow Metal heaps.
+
+CommCenter saw ENOENT twice at the personalized Mav24 path on r75.
+Reuse the existing D93 firmware view under the uppercase 48-byte chosen
+manifest hash before the SystemOS union. Preserve conflicting files there.
+Check the directory from CommCenter after union and follow PCIControl,
+data port and actual cellular TX/RX independently.
