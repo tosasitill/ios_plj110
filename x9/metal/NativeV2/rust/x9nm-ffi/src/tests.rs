@@ -490,6 +490,34 @@ fn did_modify_ranges_are_cleaned_at_commit() {
 }
 
 #[test]
+fn fullscreen_heap_reuse_waits_for_completion() {
+    let (_m, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    let (mut heap, mut frame, mut next) = (X9nmResourceInfo::default(), X9nmResourceInfo::default(), X9nmResourceInfo::default());
+    assert_eq!(unsafe { x9nm_heap_create(dev, 26_214_400, 0, &mut heap) }, OK);
+    let allocate = |out: &mut X9nmResourceInfo| unsafe {
+        x9nm_heap_alloc(dev, heap.id, 12_763_136, 4096, u64::MAX, x9nm_resource_kind::TEXTURE, out)
+    };
+    let mut other = X9nmResourceInfo::default();
+    assert_eq!(allocate(&mut frame), OK);
+    assert_eq!(allocate(&mut other), OK);
+    let (r, fence) = commit(dev, q, |b| assert_eq!(x9nm_batch_use_resource(b, tok(frame.id), x9nm_access::WRITE, 0), OK));
+    assert_eq!(r, OK);
+    assert_eq!(unsafe { x9nm_resource_release(dev, frame.id) }, OK);
+    assert_eq!(stats(dev).retired_pending, 1);
+    assert_ne!(allocate(&mut next), OK);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, fence, 0) }, OK);
+    assert_eq!(allocate(&mut next), OK);
+    assert_eq!(next.gpu_va, frame.gpu_va);
+    assert_eq!(next.bo_handle, heap.bo_handle);
+    for id in [next.id, other.id, heap.id] {
+        assert_eq!(unsafe { x9nm_resource_release(dev, id) }, OK);
+    }
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
 fn heaps_alias_and_outlive_their_resources() {
     let (_m, dev) = open(Mock::default());
     let mut h = X9nmResourceInfo::default();

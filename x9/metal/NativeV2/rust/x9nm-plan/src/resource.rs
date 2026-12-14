@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Phase 2 resource planning (host-testable, no OS dependency).
 //!
-//! - [RangeAllocator]: first-fit offsets inside a heap or slab, cache-atom (256 B) granular so
+//! - [RangeAllocator]: best-fit automatic heaps, first-fit slabs, cache-atom (256 B) granular so
 //!   independently owned resources never share a CPU cache line (the kernel's maintenance contract).
 //! - [BoPool]: capped, fence-gated reuse of whole kernel BOs (count and byte caps, age trim).
 //! - [Purgeable]: MTLPurgeableState machine; Volatile memory may be discarded under pressure.
@@ -49,28 +49,45 @@ impl RangeAllocator {
         align_up(bytes.max(1), self.gran)
     }
     pub fn alloc(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError> {
+        self.alloc_range(bytes, align, false)
+    }
+    fn alloc_range(&mut self, bytes: u64, align: u64, best_fit: bool) -> Result<u64, PlanError> {
         if bytes == 0 || !align.is_power_of_two() || bytes > self.size {
             return Err(PlanError::InvalidArgument("range size/align"));
         }
         let align = align.max(self.gran);
         let bytes = self.rounded(bytes);
-        for i in 0..self.free.len() {
-            let (s, l) = self.free[i];
-            let a = align_up(s, align);
-            let pad = a - s;
-            if pad + bytes <= l {
-                let mut repl = Vec::with_capacity(2);
-                if pad != 0 {
-                    repl.push((s, pad));
-                }
-                if l - pad - bytes != 0 {
-                    repl.push((a + bytes, l - pad - bytes));
-                }
-                self.free.splice(i..=i, repl);
-                return Ok(a);
+        // Only automatic heaps choose the smallest fitting hole. Avoid
+        // splitting a full-screen span for a small transient render target
+        // if a smaller aligned hole already exists. Never move live ranges.
+        let mut chosen = None;
+        for (i, &(s, len)) in self.free.iter().enumerate() {
+            let pad = s.wrapping_neg() & (align - 1);
+            if bytes > len || pad > len - bytes {
+                continue;
+            }
+            let key = (len, pad, i);
+            if chosen.is_none_or(|old| key < old) {
+                chosen = Some(key);
+            }
+            if !best_fit || len == bytes {
+                break;
             }
         }
-        Err(PlanError::Exhausted("range allocator"))
+        let (len, pad, i) = chosen.ok_or(PlanError::Exhausted("range allocator"))?;
+        let start = self.free[i].0;
+        let a = start + pad;
+        let tail = len - pad - bytes;
+        match (pad, tail) {
+            (0, 0) => { self.free.remove(i); }
+            (0, _) => self.free[i] = (a + bytes, tail),
+            (_, 0) => self.free[i] = (start, pad),
+            _ => {
+                self.free[i] = (start, pad);
+                self.free.insert(i + 1, (a + bytes, tail));
+            }
+        }
+        Ok(a)
     }
     pub fn free(&mut self, off: u64, bytes: u64) -> Result<(), PlanError> {
         let bytes = self.rounded(bytes);
@@ -114,7 +131,7 @@ pub struct HeapAllocation {
     pub aliasable: bool,
 }
 
-/// MTLHeap suballocation: automatic placement (first fit), explicit placement (offset given by the
+/// MTLHeap suballocation: automatic placement (best fit), explicit placement (offset given by the
 /// app) and makeAliasable (the range returns to the free pool while the object stays alive; its
 /// contents become undefined once another resource is placed over it).
 pub struct HeapPlan {
@@ -141,7 +158,7 @@ impl HeapPlan {
         if self.placement {
             return Err(PlanError::InvalidArgument("placement heap needs an explicit offset"));
         }
-        let offset = self.ranges.alloc(bytes, align)?;
+        let offset = self.ranges.alloc_range(bytes, align, true)?;
         let a = HeapAllocation { offset, bytes: self.ranges.rounded(bytes), aliasable: false };
         let id = self.next_id;
         self.next_id += 1;
@@ -798,6 +815,75 @@ mod tests {
         r.free(b, 300).unwrap();
         assert_eq!(r.free_bytes(), 65536);
         assert_eq!(r.max_available(4096), 65536);
+    }
+
+    #[test]
+    fn automatic_heap_preserves_fullscreen_span_for_reuse() {
+        // Synthetic layout, not a claim about the actual layer owner or release order.
+        let capacity = 26_214_400;
+        let icon = 524_288;
+        let desc = TextureDesc { format: MTL_BGRA8, width: 1206, height: 2622,
+            depth: 1, layers: 1, levels: 1, samples: 1, layout: x9nm_image_layout::U_INTERLEAVED_16X16, row_stride: 0 };
+        let frame = texture_layout(&desc).unwrap().size;
+        assert_eq!(frame, 12_763_136);
+        let mut h = HeapPlan::new(capacity, false).unwrap();
+        let (old, _) = h.alloc(frame, GPU_PAGE).unwrap();
+        let (guard, _) = h.alloc(GPU_PAGE, GPU_PAGE).unwrap();
+        let (tile, _) = h.alloc(icon, GPU_PAGE).unwrap();
+        let (tail, _) = h.alloc(capacity - frame - GPU_PAGE - icon, GPU_PAGE).unwrap();
+        assert_eq!(h.used(), capacity);
+
+        // A full-sized free region and an exactly matching small hole. A
+        // first-fit small allocation would split the only wide region.
+        h.free(old).unwrap();
+        h.free(tile).unwrap();
+        let (small, small_range) = h.alloc(icon, GPU_PAGE).unwrap();
+        assert_eq!(h.max_available(GPU_PAGE), frame);
+        let (large, full_range) = h.alloc(frame, GPU_PAGE).unwrap();
+        assert_eq!((small_range.offset, full_range.offset), (frame + GPU_PAGE, 0));
+        assert_eq!(h.used(), capacity);
+        assert!(h.alloc(GPU_PAGE, GPU_PAGE).is_err());
+        for id in [guard, tail, small, large] { h.free(id).unwrap(); }
+        assert_eq!((h.used(), h.max_available(GPU_PAGE), h.live_count()), (0, capacity, 0));
+
+        // Free totals from two observed failing heaps. No call can create
+        // capacity, mutate the previous allocation or silently switch heaps.
+        for used in [17_285_120u64, 19_156_992] {
+            let (busy, _) = h.alloc(used, GPU_PAGE).unwrap();
+            assert!(h.alloc(frame, GPU_PAGE).is_err());
+            assert_eq!((h.used(), h.live_count()), (used, 1));
+            h.free(busy).unwrap();
+        }
+
+        // For the newer display geometry, even two packed targets exceed 25 MiB.
+        let larger = texture_layout(&TextureDesc { width: 1254, height: 2760, ..desc }).unwrap().size;
+        assert_eq!(larger, 13_996_032);
+        let (only, _) = h.alloc(larger, GPU_PAGE).unwrap();
+        assert!(h.alloc(larger, GPU_PAGE).is_err());
+        h.free(only).unwrap();
+    }
+
+    #[test]
+    fn automatic_heap_checks_padding_and_coalesces_splits() {
+        // The first free page starts one atom past the required alignment.
+        let mut h = HeapPlan::new(4 * GPU_PAGE, false).unwrap();
+        let (first, _) = h.alloc(CACHE_ATOM, CACHE_ATOM).unwrap();
+        let (hole, _) = h.alloc(GPU_PAGE, CACHE_ATOM).unwrap();
+        let (guard, _) = h.alloc(CACHE_ATOM, CACHE_ATOM).unwrap();
+        h.free(hole).unwrap();
+        let (wide, range) = h.alloc(GPU_PAGE, GPU_PAGE).unwrap();
+        assert_eq!(range.offset, 2 * GPU_PAGE);
+        let (small, range) = h.alloc(GPU_PAGE, CACHE_ATOM).unwrap();
+        assert_eq!(range.offset, CACHE_ATOM);
+        for id in [wide, first, guard, small] { h.free(id).unwrap(); }
+        assert_eq!(h.max_available(GPU_PAGE), h.size());
+
+        // Slabs retain first fit even with a smaller, exactly matching hole.
+        let mut slab = RangeAllocator::new(4 * GPU_PAGE, CACHE_ATOM).unwrap();
+        let large = slab.alloc(2 * GPU_PAGE, GPU_PAGE).unwrap();
+        let _guard = slab.alloc(GPU_PAGE, GPU_PAGE).unwrap();
+        slab.free(large, 2 * GPU_PAGE).unwrap();
+        assert_eq!(slab.alloc(GPU_PAGE, GPU_PAGE).unwrap(), 0);
     }
 
     #[test]
