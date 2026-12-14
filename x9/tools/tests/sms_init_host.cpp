@@ -1,5 +1,5 @@
-/* Compile-only synthetic vectors for the actual SMS owner and MD transport.
- * No device PDU, vendor bytes, network, test runner or executable invocation. */
+/* Offline synthetic vectors for the actual SMS owner and MD transport.
+ * No device PDU, vendor bytes, or network. */
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
@@ -14,6 +14,8 @@ static void (*during_md_lock)();
 #define LCK_MTX_DECLARE(n, g) int n
 static void lck_mtx_lock(int *){assert(!lock_depth);lock_depth=1;if(during_md_lock)during_md_lock();}
 static void lck_mtx_unlock(int *){assert(lock_depth);lock_depth=0;}
+static int PE_parse_boot_argn(const char *,void *,int){return 0;}
+void x9_md_call_probe(unsigned,unsigned,unsigned){}
 static int x9_at_enabled(){return 1;}
 static bool sms_diag_enabled;
 static int sweet_x9_arg(const char *name,int def){
@@ -64,6 +66,7 @@ struct x9w_frame {
  ~x9w_frame(){bzero(p,sizeof(p));}
  void tlv(unsigned tag,const void *v,unsigned k){unsigned size=(k+11)&~7u;assert(k&&size<=sizeof(p)-n);
   x9cw_put16(p+n,tag);x9cw_put16(p+n+2,k);memcpy(p+n+4,v,k);n+=size;}
+ void word(unsigned tag,uint32_t v){uint8_t b[4];x9cw_put32(b,v);tlv(tag,b,4);}
  void byte(unsigned tag,uint8_t v){tlv(tag,&v,1);}
  uint64_t submit(){x9cw_put16(p+14,n-16);return x9_md_mipc_submit(p,n);}
 };
@@ -96,6 +99,13 @@ static bool bb_x9_sms_ack_result(uint32_t,uint32_t,uint64_t generation,const uin
  if(!bridge_ack_live||generation!=bridge_ack_generation||!queue_accept)return false;
  assert(!queued_frame);queued_frame=owned;replies++;last_error=x9q_u16(p+12);memcpy(last_packet,p,n);last_packet_len=n;return true;
 }
+/* The ACK fixture has no APN, P-CSCF or terminal storage service. */
+static char x9w_last_dnn[2][102];
+static bool x9w_apn(const uint8_t *,unsigned){return false;}
+static struct {unsigned v4_count,v6_count;} x9w_pcscf_lists[2];
+static void x9w_pcscf_publish(unsigned,const uint8_t *,unsigned){}
+static bool x9c_sim_camped(unsigned,unsigned *){return false;}
+static bool bb_x9_sms_terminal_result(uint32_t,uint32_t,uint64_t,const uint8_t *,unsigned,uint8_t *,unsigned){return false;}
 #include "../../kernel/src/iokit/Kernel/arm/X9Messages.inc"
 static void cnf(uint64_t token,unsigned id,unsigned mask=1,bool host=false){
  uint8_t p[32];unsigned n=host?32:24;x9cw_header(p,n,id,mask,(unsigned)token);x9cw_scalar(p+16,0,0,4);
@@ -411,6 +421,42 @@ static x9m_job &ack_result_pending(int result=0){
  auto &in=x9m_incoming_sms[0];in.token=7;in.delivered=in.replying=true;return *j;
 }
 static void release_ack_receipt(){assert(queued_frame);IOFreeData(queued_frame,20);queued_frame=nullptr;}
+static void sms_ind_ack(bool positive){
+ auto &in=x9m_incoming_sms[0];in.ind=true;in.delivered=true;in.generation=x9q_clients[0].generation;
+ in.token=positive?0x80000001u:0x81000002u;
+ uint8_t req[16]={0,9,0,0x37,0,9,0,1,6,0};x9cw_put32(req+10,in.token);req[14]=1;req[15]=positive;
+ queue_accept=false;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ auto &j=x9m_jobs[0];
+ assert(!in.token&&j.op==X9M_ACK&&j.ack_done&&j.ack_reply_pending&&!j.answered&&!j.ack_error);
+ assert(!writes&&!replies&&ack_queue_calls==1);
+ req[15]^=1;assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(!replies&&!x9m_jobs[1].op);
+ queue_accept=true;fake_ms=j.deadline;x9m_poll();
+ assert(!j.op&&replies==1&&!last_error&&!writes&&x9q_u16(last_packet+1)==9);
+ release_ack_receipt();x9m_poll();assert(replies==1&&!writes);
+}
+static void sms_ind_ack_positive(){sms_ind_ack(true);}
+static void sms_ind_ack_negative(){sms_ind_ack(false);}
+static void sms_ind_ack_missing_identity(){
+ auto &in=x9m_incoming_sms[0];in.ind=true;in.delivered=true;in.generation=x9q_clients[0].generation;
+ in.token=0x80000001u;
+ uint8_t req[16]={0,9,0,0x37,0,9,0,1,6,0};x9cw_put32(req+10,in.token);req[14]=req[15]=1;
+ bridge_ack_live=false;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(in.token&&!x9m_jobs[0].op&&!ack_queue_calls&&replies==1&&last_error==X9Q_NOT_READY&&!writes);
+ bridge_ack_live=true;
+ assert(x9m_request(CBQ_PORT_BASE,X9BB_PORT_BASE+5,req,sizeof(req)));
+ assert(!in.token&&!x9m_jobs[0].op&&replies==2&&!last_error&&!writes);
+ release_ack_receipt();
+}
+static void sms_ind_client_loss(){
+ auto &a=x9m_incoming_sms[0];a.token=0x80000001u;a.ind=a.delivered=true;
+ auto &b=x9m_incoming_sms[1];b=a;b.slot=1;
+ auto &c=x9m_incoming_sms[2];c=a;c.delivered=false;
+ auto &d=x9m_incoming_sms[3];d=a;d.ind=false;d.token=7;
+ x9m_del(0);assert(!a.token&&b.token&&c.token&&d.token==7&&!writes&&!replies);
+}
 static void sms_ack_completion_queue_retry(){
  auto &j=ack_result_pending();queue_accept=false;x9m_poll();
  assert(j.op==X9M_ACK&&j.ack_done&&j.ack_reply_pending&&!j.answered&&!j.ack_error&&!replies&&!writes);
@@ -561,6 +607,12 @@ static void sms_diag_status_failure(){
 }
 int main(int argc,char **argv){
  assert(argc==2);x9mi_online(1);x9w_control_ready=true;
+ /* ACK tests count every native write. Park independent boot traffic
+  * so a new 0307 or 0a1c cannot be mistaken for a duplicate physical ACK. */
+ if(!strncmp(argv[1],"sms_ack_",8)||!strncmp(argv[1],"sms_ind_",8)){
+  x9m_init_stage=2;
+  for(auto &s:x9m_sims){s.ims_hold=s.ind_hold=s.mem_hold=s.init_hold=s.fx_hold=true;}
+ }
  struct {const char *name;void (*run)();} cases[]={
   {"global_exact_deadline",global_exact_deadline},{"global_late_cnf",global_late_cnf},
   {"sim_exact_deadline",sim_exact_deadline},{"sim_independent_deadlines",sim_independent_deadlines},
@@ -584,6 +636,8 @@ int main(int argc,char **argv){
   {"sms_tag_guard_control_loss",sms_tag_guard_control_loss},{"sms_tag_guard_selected_late",sms_tag_guard_selected_late},
   {"sms_tag_guard_partial_late",sms_tag_guard_partial_late},{"sms_tag_guard_followup_irrevocable",sms_tag_guard_followup_irrevocable},
   {"sms_tag_guard_generic_unaffected",sms_tag_guard_generic_unaffected},
+  {"sms_ind_ack_positive",sms_ind_ack_positive},{"sms_ind_ack_negative",sms_ind_ack_negative},
+  {"sms_ind_client_loss",sms_ind_client_loss},{"sms_ind_ack_missing_identity",sms_ind_ack_missing_identity},
   {"sms_ack_completion_queue_retry",sms_ack_completion_queue_retry},{"sms_ack_completion_oom",sms_ack_completion_oom},
   {"sms_ack_completion_original_result",sms_ack_completion_original_result},{"sms_ack_completion_timeout_late",sms_ack_completion_timeout_late},
   {"sms_ack_completion_lock_deadline",sms_ack_completion_lock_deadline},

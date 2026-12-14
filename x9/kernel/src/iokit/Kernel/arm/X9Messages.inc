@@ -1252,15 +1252,19 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
   printf("X9 SMS: host ACK SIM%u txn %u owner %u validation %u; no payload logged\n",
    sim+1,x9q_u16(req+1),owner?1:0,err);
   if(!err){
-   if(owner->ind){
-    /* No MD command exists behind a no-ack indication: the host ACK
-     * closes the record locally and nothing is queued to the MD. */
-    printf("X9 SMS: SIM%u no-ack indication host ACK accepted; record closed without MD reply\n",sim+1);
-    bzero(owner,sizeof(*owner));return true;
-   }
    x9m_job *j=x9m_new(X9M_ACK,slot,sim,req,len);
    if(!j)err=X9Q_BUSY;
-   else{
+   else if(owner->ind){
+    /* 4602/4606 owe no MD reply, but WMS37 is still a host request.
+     * Reserve its generation-bound receipt before retiring the indication.
+     * Queue pressure retries only that local receipt, never the PDU or TX. */
+    if(!j->bridge_generation){bzero(j,sizeof(*j));err=X9Q_NOT_READY;}
+    else{
+     j->token=owner->token;j->ack_done=true;bzero(owner,sizeof(*owner));
+     x9m_error(*j,0);if(j->answered)bzero(j,sizeof(*j));
+     return true;
+    }
+   }else{
     int rc=j->bridge_generation?x9_md_mipc_message_reply(owner->token,info.p[5],cause):0;
     if(rc==1){j->token=owner->token;owner->replying=true;
      printf("X9 SMS: SIM%u command token %u host %s queued; waiting for physical ACK TX\n",
@@ -1421,6 +1425,10 @@ static void x9m_del(unsigned slot){
    x9_md_mipc_message_mark_read_abandon(j.token,j.slot,j.generation);
   j.answered=true;j.receipt_pending=false;j.receipt_len=0;bzero(j.receipt,sizeof(j.receipt));
  }
+ /* A delivered no-ack indication has no physical owner or retained PDU.
+  * Its departed client can never close it. Keep undelivered PDUs intact. */
+ for(x9m_incoming &in:x9m_incoming_sms)
+  if(in.ind&&in.delivered&&in.slot==slot)bzero(&in,sizeof(in));
  /* No successful auto-ACK on client loss. Commands remain bound to the old
   * generation, so a reused port/SIM cannot acknowledge someone else's SMS. */
 }
