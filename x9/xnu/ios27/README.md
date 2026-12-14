@@ -255,7 +255,7 @@ Use the 24A446 iPhone17,1 manifest entry Ap,ExclaveOS (043-69773-753.dmg.aea).
 With its decrypted volume mounted read-only, run
 `python3 -I x9/tools/sil_assets.py "$volume" x9/out/sil-root` and then
 `python3 -I x9/build/scripts/package-plugins.py --base-package "$plugin/plugin-package" --extra-root x9/out/sil-root --out x9/out/plugins-sil`
-before sweet-prepare (through 0057). Keep this private package together with its
+before sweet-prepare (through 0058). Keep this private package together with its
 matching kernel. Never put these assets in boot.img (r72 exceeded 20 MiB). PID 1 installs the four pinned files
 under /private/preboot/Cryptexes/ExclaveOS before the union, preserving conflicts
 and publishing cam_mic.plist last. Requires authorization for root installation.

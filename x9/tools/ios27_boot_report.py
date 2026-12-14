@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Summarize each X9 boot interval in USB logs, including truncated captures.
+
+Counts are observations. An absent line does not prove a successful operation.
+No device access, symbol dumps, raw paths from the device, or image data.
+"""
+import argparse
+import collections
+import json
+from pathlib import Path
+import re
+
+IDENTITY = re.compile(r'X9 IDENTITY: product=(\S+) board=(\S+)')
+TIME = re.compile(r'^\[\s*([0-9]+\.[0-9]+)\]')
+CRASH = re.compile(r'CRASH ([\w.-]+)\[\d+\] sig (\d+)')
+METAL = re.compile(r'X9 RENDER EXTERNAL: active plugin=X9GeneralMetal(\d+)')
+ICON = re.compile(r'DBG pass#(\d+) readback status=4 err=- via=iosurface-rgba16f ok=1 .*?nonzero=(\d+)/(\d+) opaque=(\d+)')
+AKS = re.compile(r'SWEET AKS: .*? sel (\d+) .*? -> (0x[0-9a-fA-F]+)')
+CAMERA = re.compile(r'X9 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
+SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
+REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
+CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
+
+
+def interval():
+    return dict(kernel_line=None, identity=None, plugin=None, events=[], crashes=collections.Counter(),
+                aks_results=collections.Counter(), bridge_errno={}, shader_failures=collections.Counter(), icon_samples=[],
+                display=collections.Counter(), last_time_s=None)
+
+
+def read_log(lines):
+    current = interval()
+    for number, line in enumerate(lines, 1):
+        if 'Darwin Kernel Version ' in line and TIME.match(line):
+            if current['kernel_line'] or current['identity'] or current['events'] or current['crashes']:
+                yield current
+                current = interval()
+            current['kernel_line'] = number
+        if match := IDENTITY.search(line):
+            if current['identity'] is not None:
+                yield current
+                current = interval()
+            current['identity'] = dict(product=match[1], board=match[2], line=number)
+        if match := TIME.match(line):
+            current['last_time_s'] = float(match[1])
+
+        def event(kind, **fields):
+            current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
+
+        if match := METAL.search(line):
+            current['plugin'] = int(match[1])
+        elif match := CRASH.search(line):
+            current['crashes'][f'{match[1]} SIG{match[2]}'] += 1
+        elif match := REBOOT.search(line):
+            event('critical_process_reboot', process=match[1])
+        elif '|SpringBoard|' in line and 'CASecureIndicatorLayerInvalidName' in line:
+            event('invalid_indicator', name='Camera' if 'name Camera' in line else 'unknown')
+        elif 'panic(cpu' in line:
+            event('panic')
+        elif 'X9 SIL: camera and microphone manifest verified' in line:
+            event('indicator_manifest_verified')
+        elif 'init_data_protection: No SEP present' in line:
+            event('sep_absent')
+        elif 'SWEET AKS: AppleKeyStore registered (no passcode, unlocked)' in line:
+            event('software_keystore')
+        elif 'X9 CAMERA NATIVE REGISTER: errno=0' in line:
+            event('camera_sensor_registration')
+        elif match := AKS.search(line):
+            current['aks_results'][f'sel {match[1]} {match[2]}'] += 1
+        elif match := CAMERA.search(line):
+            current['bridge_errno'][match[1]] = int(match[2])
+        elif 'X9 NMV2: pipeline refused:' in line:
+            event('render_pipeline_refused')
+        elif match := SHADER.search(line):
+            current['shader_failures'][match[1]] += 1
+        elif 'caller=iconservicesagent' in line and (match := ICON.search(line)):
+            current['icon_samples'].append(dict(line=number, **dict(zip(
+                ('pass', 'nonzero', 'sampled', 'opaque'), map(int, match.groups())))))
+        elif match := CADENCE.search(line):
+            elapsed, copies, submits, missed, avg, maximum = map(int, match.groups())
+            display = current['display']
+            display.update(windows=1, elapsed_ms=elapsed, copies=copies, submits=submits,
+                           missed=missed, weighted_us=copies*avg)
+            display['max_copy_us'] = max(display['max_copy_us'], maximum)
+    yield current
+
+
+def summarize(path):
+    with path.open(errors='replace', newline='\n') as lines:
+        for record in read_log(lines):
+            display = record['display']
+            weighted = display.pop('weighted_us', 0)
+            if display['copies']:
+                display['approx_mean_copy_us'] = round(weighted / display['copies'], 1)
+            yield record
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('logs', nargs='+', type=Path)
+    args = parser.parse_args()
+    print(json.dumps([dict(log=p.name, intervals=list(summarize(p))) for p in args.logs], indent=2))

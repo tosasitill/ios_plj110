@@ -17,7 +17,10 @@ BGRA 和 NV12 渲染按条带建立色彩矩阵，放大时复用相邻 Bayer �
 会构建 arm64e cameractl，保留现有传感器表和 20H392 桥。
 `cameractl preview back` 和 `cameractl preview front` 仅在明确授权实拍时使用。
 每次处理 8 帧，逐帧核对传感器、尺寸、增益、序号、SOF 和 DONE，
-做白平衡和 1280×720 全范围 NV12 转换，只输出亮度范围和时间计数。
+做白平衡和 1280×720 全范围 NV12 转换，输出亮度范围、序号间隙和微秒耗时。
+period_us 为相邻读到的帧的 SOF 间隔，首帧与 gap 均记 0。read_us 含等待及复制，
+stats_us 含测光和白平衡，render_us 为转换时间。sof_to_nv12_us 截止到转换结束，
+不含亮度扫描、打印和屏幕显示。序号间隙不能单独证明传感器丢帧。
 转换支持 NEON 和标量尾部。该命令不保存图像，不接管系统相机，
 不显示画面，也不证明系统相机可用。记录独立停止回执，失败不重试。
 在 x9/camera 下用 clang -O2 -fsanitize=address,undefined test_preview.c

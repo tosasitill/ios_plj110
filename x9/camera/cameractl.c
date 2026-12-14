@@ -115,9 +115,20 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
         error = ENOMEM;
         goto out;
     }
-    if (preview) isp_init(&isp);
+    double us_per_tick = 0;
+    if (preview) {
+        mach_timebase_info_data_t tb;
+        if (mach_timebase_info(&tb) != KERN_SUCCESS || !tb.denom || !tb.numer) {
+            error = EIO;
+            goto out;
+        }
+        us_per_tick = (double)tb.numer / tb.denom / 1000.0;
+        isp_init(&isp);
+    }
     for (unsigned i = 0; i < (preview ? 8u : 1u); ++i) {
+        uint64_t before_read = mach_absolute_time();
         got = read(fd, input, size);
+        uint64_t after_read = mach_absolute_time();
         if (got < 0) { error = errno; break; }
         if ((size_t)got != size) { error = EMSGSIZE; break; }
         const struct hakios_camera_frame *f = (const void *)input;
@@ -128,15 +139,18 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
             error = EPROTO;
             break;
         }
+        uint64_t gap = sequence ? f->sequence - sequence - 1 : 0;
+        uint64_t period = sof ? hakios_camera_sof_time(f) - sof : 0;
         sequence = f->sequence;
         sof = hakios_camera_sof_time(f);
         done = f->time;
-        printf("physical RAW10 sensor=%u %ux%u stride=%u sequence=%llu time=%llu\n",
+        if (!preview) printf("physical RAW10 sensor=%u %ux%u stride=%u sequence=%llu time=%llu\n",
                f->sensor, f->width, f->height, f->stride,
                (unsigned long long)sequence, (unsigned long long)done);
         if (!preview) continue;
         const uint8_t *raw = input + sizeof(*f);
         struct isp_stats stats;
+        uint64_t stats_start = mach_absolute_time();
         isp_measure(&isp, f, raw, &stats);
         isp_awb(&isp, &stats);
         uint64_t start = mach_absolute_time();
@@ -145,15 +159,17 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
             error = EINVAL;
             break;
         }
-        uint64_t ticks = mach_absolute_time() - start;
+        uint64_t finish = mach_absolute_time();
         uint8_t low = 255, high = 0;
         for (size_t j = 0; j < W*H; ++j) {
             if (output[j] < low) low = output[j];
             if (output[j] > high) high = output[j];
         }
-        printf("ISP offscreen 420f %ux%u seq=%llu sof=%llu render_ticks=%llu Y=%u..%u\n",
+        printf("ISP offscreen 420f %ux%u seq=%llu sof=%llu gap=%llu period_us=%.1f read_us=%.1f stats_us=%.1f render_us=%.1f sof_to_nv12_us=%.1f Y=%u..%u\n",
                W, H, (unsigned long long)sequence, (unsigned long long)sof,
-               (unsigned long long)ticks, low, high);
+               (unsigned long long)gap, period * us_per_tick,
+               (after_read - before_read) * us_per_tick, (start - stats_start) * us_per_tick,
+               (finish - start) * us_per_tick, (finish - sof) * us_per_tick, low, high);
     }
 out:
     free(output);

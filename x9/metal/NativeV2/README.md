@@ -4,7 +4,7 @@
 
 2078 leaves the diagnostic test queue, MSL test draws, shader success logs,
 private-target blits, tiler readbacks and pre-draw instrumentation off by
-default. Add the exact boot token `x9_gpu_diag=1` for the diagnostic build.
+default. Add the exact boot token `x9_gpu_diag=1` to enable diagnostics at boot.
 The explicit submission dump API, error reporting, fault snapshots and
 56×56 timeout guard work independently. Compare real workloads with the same
 settings. The display tick counter alone cannot establish delivered FPS.
