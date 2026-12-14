@@ -4,6 +4,8 @@
 #include "fdt.h"
 #include "hw.h"
 #include "../kernel/src/iokit/Kernel/arm/X9MT6379Route.h"
+#include "../kernel/src/iokit/Kernel/arm/X9MT6993EINTLayout.h"
+_Static_assert(sizeof(struct X9EINTLayout)==X9_EINT_BYTES,"EINT ABI");
 _Static_assert(sizeof(struct X9MT6379Topology)==X9_MT6379_ROUTE_BYTES,"route ABI");
 
 enum { Root,Soc,Gic,Pin,Eint,Spmi,Pmic,Chg,Tcpc,Count };
@@ -42,24 +44,24 @@ static int cells(unsigned node,const char *key,const uint32_t *v,size_t count)
 #define STR(node,key,s) bytes(node,key,s,sizeof(s))
 #define PROP(node,key) bytes(node,key,"",0)
 #define WORDS(node,key,...) cells(node,key,(const uint32_t[]){__VA_ARGS__},sizeof((const uint32_t[]){__VA_ARGS__})/4)
-static int matrix(void)
+static int matrix(struct X9EINTLayout *d)
 {
     // mtk-eint.c: (global GPIO, instance, local index, debounce).
-    const unsigned sizes[5]={82,36,38,33,24};
     uint32_t ids[9]={0}, seen[5][3]={{0}};
     const uint8_t *p;size_t n;unsigned found=0;
-    if(get(Eint,"mediatek,pins",&p,&n)!=1 || n!=213*16)return 0;
+    if(get(Eint,"mediatek,pins",&p,&n)!=1 || n!=X9_EINT_LINES*16)return 0;
     for(size_t i=0;i<n;i+=16) {
         uint32_t id=be(p+i), bank=be(p+i+4), index=be(p+i+8), debounce=be(p+i+12);
-        if(id>=276 || bank>=5 || index>=sizes[bank] || debounce>1)return 0;
+        if(id>=276 || bank>=X9_EINT_BANKS || index>=x9_eint_count(bank) || debounce>1)return 0;
         uint32_t a=1u<<(id%32), b=1u<<(index%32);
         if((ids[id/32]&a)||(seen[bank][index/32]&b))return 0;
         ids[id/32]|=a;seen[bank][index/32]|=b;
+        d->pin[x9_eint_first(bank)+index]=(uint16_t)(id|(debounce?X9_EINT_DEBOUNCE:0));
         if(id==61)found=bank==2 && index==28 && !debounce;
     }
     return found;
 }
-static int qualify(uintptr_t dt)
+static int qualify(uintptr_t dt,struct X9EINTLayout *d)
 {
     uint64_t budget=counter_frequency()/1000*2000;
     if(!budget || fdt_collect(&tree,dt,paths,Count,(1u<<Count)-1)!=1 || tree.ticks>budget)return 0;
@@ -89,7 +91,7 @@ static int qualify(uintptr_t dt)
        !WORDS(Eint,"reg",0,0x12080000,0,0x1000,0,0x12880000,0,0x1000,0,0x13080000,0,0x1000,
               0,0x13850000,0,0x1000,0,0x1c54a000,0,0x1000) ||
        !WORDS(Eint,"interrupts",0,414,4,0) || !WORDS(Eint,"mediatek,instance-num",5) ||
-       !WORDS(Eint,"mediatek,total-pin-number",276) || !matrix())return 0;
+       !WORDS(Eint,"mediatek,total-pin-number",276) || !matrix(d))return 0;
     if(!STR(Spmi,"compatible","mediatek,mt6993-spmi") ||
        !WORDS(Spmi,"#address-cells",2) || !WORDS(Spmi,"#size-cells",0) ||
        !STR(Spmi,"reg-names","pmif\0spmimst\0pmif-p\0spmimst-p") ||
@@ -110,8 +112,8 @@ static int qualify(uintptr_t dt)
         tree.ticks-first<=budget && ok==31;
 }
 
-// Validate the complete ADT and a single /chosen slot before writing.
-struct walk {uint8_t *p;size_t size,at,slot;unsigned nodes,chosen;};
+// Validate the complete ADT before writing. Older ADTs lack the optional EINT slot.
+struct walk {uint8_t *p;size_t size,at,slot,eint;unsigned nodes,chosen;};
 static uint32_t le(const uint8_t *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static int node(struct walk *w,unsigned depth)
@@ -119,7 +121,7 @@ static int node(struct walk *w,unsigned depth)
     if(depth>32 || ++w->nodes>1024 || w->at>w->size || w->size-w->at<8)return 0;
     unsigned props=le(w->p+w->at),children=le(w->p+w->at+4),named=0,chosen=0;
     w->at+=8;if(props>1024 || children>1024)return 0;
-    size_t slot=0;
+    size_t slot=0,eint=0;
     for(unsigned i=0;i<props;i++) {
         if(w->size-w->at<36)return 0;
         uint8_t *key=w->p+w->at;uint32_t raw=le(key+32);w->at+=36;
@@ -133,12 +135,20 @@ static int node(struct walk *w,unsigned depth)
             if(slot || raw!=X9_MT6379_ROUTE_BYTES)return 0;
             slot=w->at;
         }
+        if(eq(key,32,X9_EINT_KEY)) {
+            if(eint || raw!=X9_EINT_BYTES)return 0;
+            eint=w->at;
+        }
         w->at+=pad;
     }
     if(chosen && ++w->chosen!=1)return 0;
     if(slot) {
         if(!chosen || w->slot)return 0;
         w->slot=slot;
+    }
+    if(eint) {
+        if(!chosen || w->eint)return 0;
+        w->eint=eint;
     }
     for(unsigned i=0;i<children;i++)if(!node(w,depth+1))return 0;
     return 1;
@@ -149,9 +159,14 @@ int fdt_mt6379_patch_adt(uintptr_t dt,void *adt,size_t size)
     if(!adt || size>0x100000 || !node(&w,0) || w.at!=size || !w.slot)return -1;
     uint8_t *p=w.p+w.slot;
     for(unsigned i=0;i<X9_MT6379_ROUTE_BYTES;i++)p[i]=0;
-    if(!qualify(dt))return 0;
+    if(w.eint)for(unsigned i=0;i<X9_EINT_BYTES;i++)w.p[w.eint+i]=0;
+    struct X9EINTLayout d={.version=1,.gicd=0x6800000,.spi=414,.spiType=4,
+        .base={0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000}};
+    if(!qualify(dt,&d))return 0;
     const struct X9MT6379Topology t={1,0x6800000,0x1c018000,14,{414,4,2,0x13080000,28,61,8,120}};
     if(!x9_mt6379_topology_valid(&t))return 0;
     for(unsigned i=0;i<sizeof(t);i++)p[i]=((const uint8_t *)&t)[i];
+    if(w.eint && x9_eint_layout_valid(&d))
+        for(unsigned i=0;i<sizeof(d);i++)w.p[w.eint+i]=((const uint8_t *)&d)[i];
     return 1;
 }

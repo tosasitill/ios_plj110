@@ -409,6 +409,8 @@ iokit/Kernel/arm/X9Motion.h
 iokit/Kernel/arm/X9MT6379PDSink.h
 iokit/Kernel/arm/X9MT6379PMIF.inc
 iokit/Kernel/arm/X9MT6379Route.h
+iokit/Kernel/arm/X9MT6993EINTLayout.h
+iokit/Kernel/arm/X9MT6993EINT.h
 iokit/Kernel/arm/X9MT6379TCPC.inc
 iokit/Kernel/arm/X9NASRegistration.inc
 iokit/Kernel/arm/X9NativeUsbProbe.cpp

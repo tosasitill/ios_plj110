@@ -70,6 +70,8 @@ def sample(change=""):
     cell("mediatek,instance-num", 5); cell("mediatek,total-pin-number", 276)
     matrix = [[i,j] for i,n in enumerate((82,36,38,33,24)) for j in range(n)]
     matrix[61],matrix[146] = matrix[146],matrix[61]
+    matrix[37],matrix[28] = matrix[28],matrix[37]
+    matrix[38],matrix[29] = matrix[29],matrix[38]
     if change == "duplicate": matrix[62] = matrix[61]
     if change == "permutation": matrix[61],matrix[62] = matrix[62],matrix[61]
     cell("mediatek,pins", *(v for i,pair in enumerate(matrix) for v in (i,*pair,0)))
@@ -107,6 +109,7 @@ def sample(change=""):
 class TestRoute(unittest.TestCase):
     def test_handoff(self):
         raw = adt.serialize(build(seed=bytes(256)))
+        eint = raw.index(b"x9-mt6993-eint\0") + 36
         at = raw.index(KEY) + 36
         self.assertEqual(raw[at:at+48], bytes(48))
         dirty = raw[:at] + bytes([0xab])*48 + raw[at+48:]
@@ -120,10 +123,18 @@ class TestRoute(unittest.TestCase):
             header = Path("kernel/src/iokit/Kernel/arm/X9MT6379Route.h")
             (out/header).parent.mkdir(parents=True)
             shutil.copyfile(X9/header, out/header)
+            layout = header.with_name("X9MT6993EINTLayout.h")
+            shutil.copyfile(X9/layout, out/layout)
             (shim/"hw.h").write_text(STUB_HW_H)
             (shim/"main.c").write_text(MAIN)
             subprocess.run(["clang", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
                             "main.c", "fdt_collect.c", "mt6379_route.c", "-o", "test"], check=True, cwd=shim)
+
+            dispatcher = Path(__file__).with_name("test_mt6993_eint.cpp")
+            subprocess.run(["clang++", "-std=c++17", "-fno-rtti", "-fno-exceptions",
+                            "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-I", str((X9/layout).parent), str(dispatcher), "-o", "eint"],
+                           check=True, cwd=shim)
 
             def check(blob, expected, image=dirty, step=1):
                 (out/"dt").write_bytes(blob)
@@ -131,7 +142,17 @@ class TestRoute(unittest.TestCase):
                 run = subprocess.run([str(shim/"test"), str(out/"dt"), str(out/"adt")],
                                      stdout=subprocess.PIPE, env=dict(os.environ, STUB_STEP=str(step)), timeout=5)
                 self.assertEqual(run.returncode, expected+1)
-                self.assertEqual(run.stdout, {1:patched, 0:raw, -1:image}[expected])
+                result = run.stdout
+                if expected == 1:
+                    desc = struct.unpack_from("<9I214H",result,eint)
+                    self.assertEqual(desc[:9], (1,0x6800000,414,4,0x12080000,0x12880000,
+                                                0x13080000,0x13850000,0x1c54a000))
+                    pins = desc[9:-1]
+                    self.assertEqual((pins[28],pins[29],pins[146],desc[-1]),(37,38,61,0))
+                    self.assertEqual(len(set(x & 0x7fff for x in pins)),213)
+                    subprocess.run([str(shim/"eint")], input=result[eint:eint+464],check=True,timeout=5)
+                    result = result[:eint]+bytes(464)+result[eint+464:]
+                self.assertEqual(result, {1:patched, 0:raw, -1:image}[expected])
 
             check(sample(), 1)
             check(sample(), 0, step=3000000000)
