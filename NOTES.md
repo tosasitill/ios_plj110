@@ -1,8 +1,14 @@
 # ios-sweet / X9 当前交接（2026-12-14）
 
-OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。最近实测 r67，最后确认已恢复 Android _b completed=1，允许断开，之后仅离线。最新主机候选 r75 + 2078，未上机。
+OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。最近实测 r75 + 2078，已回唯一 bootloader fastboot b，boot_b 仍为 r75。用户确认图标仅一两个恢复，蜂窝数据仍不通。
 
 ## 1. 当前状态
+- 485cfa90，主目录 python3 -u x9/out/r67/device.py android、python3 -u x9/out/r75-device/cycle.py、python3 -I .worktrees/test75/x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r75-usb.txt >x9/out/r75-device/report.json 均 exit 0。Android PLJ110 _b completed=1，私有范围和 APFS 预检通过，2078 配套 mailbox 17707008 B 分段回读，logger、唯一 fastboot no/b/64 MiB、仅刷 boot_b 18694144 B、reboot。日志 .local/x9/logs/ios27-r75-usb.txt 1648281 B。图标服务 SIG9 触发提前结束采集，helper 成功且独立核验 fastboot no/b/64 MiB。无 CI。
+- 单段至 101.339s，D93AP，2.469s SIL 清单 union 后验证成功，2078 active。无 Camera 名称异常、SpringBoard 崩溃或自动重启。49 窗口 6633 copies，均值约 1903 us，非应用 FPS。相机/灯桥 errno 30，仍无 SEP。
+- 下一步对照图标首次缺失和后台退役。iconservicesagent 32 次堆分配失败，首次 24.122s 请求 102400 B，最大连续 98304 B。98.653s PID166 超 15 MiB 高水位 SIG9，关闭 footprint 21529896 B，native_bytes 单独统计。100.639s PID425 重建。不能据此断定早期空白根因。另有 gpsd、SiriAUSP、KonaSynthesizer SIG6。
+- 蜂窝优先定位 CommCenter 到数据端口握手。Mav24 两份共 38 文件 same，errno=0，有两次 UIM 0x0047，100.916s protocol queries 0、data port step 0、四路 bound 0、TX/RX 0。未验证数据会话。
+
+### 之前的候选构建记录
 - 源 f407e6b7，内核与插件源 669c6768。本地构建，无 CI。下一轮先核验 Android、设备和私有 extent 清单，配套安装 x9/out/plugins-sil-2078/plugin-package（8 文件 17707008 B，含 SIL 资源，勿单用基础包），按 §3.5 记录新日志和刷 x9/out/ios27-x9-fileset-sweet-r75-boot-r1/boot.img（18694144 B）。确认 2078 active、SIL 清单、Camera 名称解析、SpringBoard 稳定与桌面图标，最终回已验证 fastboot。r72 超限禁用。
 - 推断 D93 下 QuartzCore 通过 SILManager 查询的资源缺失。r75 配套包提供相机、麦克风清单、blob 和 D93 约束，实际挂载可见性及异常消除待验。0058 避免旧 Siri 编辑，MG 缓存失效失败后可重试。主机命令在 .worktrees/r67 执行，DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer。以下均 exit 0，sweet-412cf6817fc2 kernel.macho 129630208 B。输出移到主目录 x9/out，旧脚本的工作树相对路径仅供追溯。
 
