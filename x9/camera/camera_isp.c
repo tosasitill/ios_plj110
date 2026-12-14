@@ -614,6 +614,38 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	}
 }
 
+#if defined(__ARM_NEON) && !defined(X9_ISP_SCALAR)
+#include <arm_neon.h>
+
+/* Unsigned coefficients: green can exceed INT16_MAX in either range. */
+static inline uint8x8_t
+luma8(uint8x8x3_t pixels, const int32_t *k, int32_t bias)
+{
+	uint32x4_t lo = vdupq_n_u32(bias), hi = lo;
+	for (int c = 0; c < 3; ++c) {
+		uint16x8_t channel = vmovl_u8(pixels.val[c]);
+		lo = vmlal_n_u16(lo, vget_low_u16(channel), (uint16_t)k[c]);
+		hi = vmlal_n_u16(hi, vget_high_u16(channel), (uint16_t)k[c]);
+	}
+	return vmovn_u16(vcombine_u16(vshrn_n_u32(lo, 16), vshrn_n_u32(hi, 16)));
+}
+
+/* Each lane accumulates one 2x2 block. Preserve the scalar tie-down bias. */
+static inline uint8x8_t
+chroma8(uint8x8x3_t a, uint8x8x3_t b, const int32_t *k)
+{
+	int32x4_t cb = vdupq_n_s32((128 << 18) + (1 << 17) - 1), cr = cb;
+	for (int c = 0; c < 3; ++c) {
+		uint16x4_t sum = vadd_u16(vpaddl_u8(a.val[c]), vpaddl_u8(b.val[c]));
+		int32x4_t v = vreinterpretq_s32_u32(vmovl_u16(sum));
+		cb = vmlaq_n_s32(cb, v, k[3+c]);
+		cr = vmlaq_n_s32(cr, v, k[6+c]);
+	}
+	int16x4x2_t pairs = vzip_s16(vmovn_s32(vshrq_n_s32(cb, 18)), vmovn_s32(vshrq_n_s32(cr, 18)));
+	return vqmovun_s16(vcombine_s16(pairs.val[0], pairs.val[1]));
+}
+#endif
+
 /*
  * Two lines of 8-bit R, G, B as NV12 (BT.601's matrix, which CoreVideo's 420f and 420v and
  * tools/camraw.py take): each pixel's Y (y1 NULL: the second line has none, the picture's last of an
@@ -630,6 +662,21 @@ nv12_pair(const uint8_t *rgb0, const uint8_t *rgb1, uint32_t width, uint8_t *y0,
 	const int32_t *k = video_range ? video : full;
 	int32_t oy = (video_range ? 16 << 16 : 0) + (1 << 15);
 
+#if defined(__ARM_NEON) && !defined(X9_ISP_SCALAR)
+	/* Read each RGB row once for both Y and UV. The tail stays scalar. */
+	while (width >= 8 && y1) {
+		uint8x8x3_t a = vld3_u8(rgb0), b = vld3_u8(rgb1);
+		vst1_u8(y0, luma8(a, k, oy));
+		vst1_u8(y1, luma8(b, k, oy));
+		vst1_u8(uv, chroma8(a, b, k));
+		y0 += 8;
+		y1 += 8;
+		uv += 8;
+		rgb0 += 24;
+		rgb1 += 24;
+		width -= 8;
+	}
+#endif
 	for (int l = 0; l < 2; l++) {
 		const uint8_t *p = l ? rgb1 : rgb0;
 		uint8_t *out = l ? y1 : y0;

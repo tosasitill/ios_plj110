@@ -42,8 +42,48 @@ static void uniform(unsigned black, unsigned code, unsigned expected)
     }
 }
 
+/* Compare luma and 2x2 chroma against the corresponding BGRA pixels.
+ * The padded width exercises a vector group and a scalar tail. */
+static void check_nv12(void)
+{
+    struct hakios_camera_frame f = {.width=24, .height=16, .stride=32, .black=64};
+    uint8_t raw[16*32], bgra[12*4*8], y[16*8], uv[16*4];
+    struct isp isp;
+    isp_init(&isp);
+    for (unsigned i=0; i<sizeof raw; ++i) raw[i] = (uint8_t)(i*73 + i/11);
+    for (int video=0; video<=1; ++video) {
+        for (f.bayer=0; f.bayer<4; ++f.bayer) {
+            isp.zoom = f.bayer&1 ? 2.0f : 1.0f;
+            isp.turned = (f.bayer&2) != 0;
+            memset(y,0xa5,sizeof y);
+            memset(uv,0xa5,sizeof uv);
+            assert(isp_render_bgra(&isp,&f,raw,bgra,48,12,8,0,8));
+            for (int first=0; first<8; first+=2) {
+                assert(isp_render_nv12(&isp,&f,raw,y,16,uv,16,12,8,first,first+2,video));
+                for (int x=0; x<12; x+=2) {
+                    int r=0,g=0,b=0;
+                    for (int j=0; j<4; ++j) {
+                        int row=first+j/2, col=x+j%2;
+                        const uint8_t *p=bgra+48*row+4*col;
+                        r+=p[2]; g+=p[1]; b+=p[0];
+                        int l = video ? 16829*p[2]+33039*p[1]+6416*p[0] :
+                                        19595*p[2]+38470*p[1]+7471*p[0];
+                        assert(y[16*row+col] == (video ? 16 : 0) + ((l+32768)>>16));
+                    }
+                    int cb=video ? -9714*r-19070*g+28784*b : -11058*r-21710*g+32768*b;
+                    int cr=video ? 28784*r-24103*g-4681*b : 32768*r-27439*g-5329*b;
+                    assert(uv[first*8+x] == 128+((cb+131071)>>18));
+                    assert(uv[first*8+x+1] == 128+((cr+131071)>>18));
+                }
+                assert(y[16*first+12]==0xa5 && uv[8*first+12]==0xa5);
+            }
+        }
+    }
+}
+
 int main(void)
 {
+    check_nv12();
     uniform(64,64,0);
     uniform(129,129,0);
     uniform(129,127,0);
