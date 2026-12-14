@@ -38,6 +38,11 @@ int main() {
  d = good(); d.channels = 1;          assert(!x9_voice_bbdev_qualify(&d));
  d = good(); d.rate = 16000;          assert(!x9_voice_bbdev_qualify(&d));
  d = good(); d.format = 1;            assert(!x9_voice_bbdev_qualify(&d));
+ /* An enumeration failure or an unexpected count is not proof that
+  * exactly one input, one output and an IOProc exist. */
+ d = good(); d.has_input_stream = -1;  assert(!x9_voice_bbdev_qualify(&d));
+ d = good(); d.has_output_stream = 2;  assert(!x9_voice_bbdev_qualify(&d));
+ d = good(); d.has_ioproc = -1;        assert(!x9_voice_bbdev_qualify(&d));
  /* The media Speaker shape (streams + IOProc at 48k stereo) is
   * still refused: it is a media owner, not the baseband device. */
  d = good(); d.is_media_device = 1;   assert(!x9_voice_bbdev_qualify(&d));
@@ -53,7 +58,13 @@ int main() {
  assert(x9_voice_bbdev_register(&r, &d) == 0);
  assert(x9_voice_bbdev_ingress_open(&r));
  assert(x9_voice_bbdev_register(&r, &d) == -1);
+ /* Presence alone is not a lease on an IOProc whose owner is gone. */
+ r.desc.has_ioproc=0;assert(!x9_voice_bbdev_ingress_open(&r));
+ r.desc=d;r.desc.has_input_stream=0;assert(!x9_voice_bbdev_ingress_open(&r));
+ r.desc=d;r.desc.has_output_stream=0;assert(!x9_voice_bbdev_ingress_open(&r));
+ r.desc=d;r.desc.is_media_device=1;assert(!x9_voice_bbdev_ingress_open(&r));
  x9_voice_bbdev_unregister(&r);
+ assert(!r.desc.has_input_stream&&!r.desc.has_output_stream&&!r.desc.has_ioproc);
  assert(!x9_voice_bbdev_ingress_open(&r));
  printf("voice bbdev ok\n");
 }
@@ -63,7 +74,9 @@ int main() {
             exe = pathlib.Path(tmp) / 'test'
             src.write_text(code)
             subprocess.run(['c++', '-std=c++17', '-Wall', '-Werror', str(src), '-o', str(exe)], check=True)
-            out = subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout
+            result = subprocess.run([str(exe)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            out = result.stdout
         self.assertIn('voice bbdev ok', out)
 
 

@@ -72,8 +72,10 @@ struct x9_voice_bbdev_desc {
  * the wrapper enumerate phantom streams or stall its IOProc. */
 static inline int x9_voice_bbdev_qualify(const struct x9_voice_bbdev_desc *d){
  if (!d) return 0;
- if (!d->has_input_stream || !d->has_output_stream) return 0;
- if (!d->has_ioproc) return 0;
+ /* Nonzero includes failed enumeration (-1) and unexpected counts.
+  * These fields must each record one positively confirmed capability. */
+ if (d->has_input_stream != 1 || d->has_output_stream != 1) return 0;
+ if (d->has_ioproc != 1) return 0;
  if (d->is_media_device) return 0;
  if (d->channels != X9_VOICE_PCM_CHANNELS) return 0;
  if (d->rate != X9_VOICE_PCM_RATE) return 0;
@@ -107,14 +109,16 @@ static inline int x9_voice_bbdev_register(
 
 static inline void x9_voice_bbdev_unregister(
   struct x9_voice_bbdev_registry *r){
- if (r) r->present = 0;
+ if (r) x9_voice_bbdev_registry_init(r);
 }
 
 /* The factory ingress decision: an incoming object ID may only be
- * handed to the wrapper when a qualified provider is registered. */
+ * handed to the wrapper when a qualified provider is registered.
+ * Recheck the current descriptor rather than trusting a stale present
+ * bit. This structural gate cannot attest a stream or create an IOProc. */
 static inline int x9_voice_bbdev_ingress_open(
   const struct x9_voice_bbdev_registry *r){
- return r && r->present;
+ return r && r->present == 1 && x9_voice_bbdev_qualify(&r->desc);
 }
 
 #endif
