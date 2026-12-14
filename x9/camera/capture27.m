@@ -252,7 +252,10 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
             error = EIO;
     }
     CVPixelBufferRelease(image);
-    if (error == EPROTO || error == EIO || error == ENODEV || error == EMSGSIZE)
+    // cam_read reports a retired generation as ESTALE and a stopped
+    // stream as ENXIO. Neither can resume on this published session.
+    if (error == EPROTO || error == EIO || error == ENODEV || error == EMSGSIZE ||
+        error == ESTALE || error == ENXIO)
         return invalidate(s, error);
     return error;
 }

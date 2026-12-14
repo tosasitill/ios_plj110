@@ -31,6 +31,28 @@ x9_camera_valid_packet：第一次完整读取可返回同一不可变帧头，�
 `xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。
 比较固定算术输入在串行与分条渲染中的结果；耗时仅为本机数据。
 
+### 应用内预览回归（macOS 14.4+，非相机设备测试）
+
+在仓库根目录使用当前 macOS Command Line Tools，为 d 指定未占用的 x9/out 子目录并创建，再执行：
+
+```sh
+xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework QuartzCore x9/camera/{test_capture27_preview.m,camera_isp.c} -o "$d/preview" && "$d/preview"
+```
+
+测试只在本编译单元替换设备 I/O，输入为两段固定亮度的合成 RAW10，状态、时钟和停止回执均为测试值。
+不打开摄像头、不向设备送帧，不在发布库中提供模拟输入或回退路径。
+串行队列使用实际 Capture27 和 CoreMedia/CoreVideo。检查主摄 720p 的 SOF 时间戳、
+两平面 420f 和亮度对比、读超时与三帧池背压；切换长焦后将一帧送入
+[AVSampleBufferDisplayLayer](https://developer.apple.com/documentation/avfoundation/avsamplebufferdisplaylayer)
+的 sampleBufferRenderer，并在主线程确认离屏层从未就绪转为 readyForDisplay。
+前摄 1080p、超广角 UHD 另检取样与停止后样本所有权，不测显示。
+完整读取遇到 ESTALE（代次变更）或 ENXIO（已停流）必须立即撤回发布且不可再读，
+调用方仍负责 Stop 一次；EAGAIN 不撤回。
+
+这只验证进程内取景接口，不证明屏幕可见、真实镜头切换、帧率或物理退役。
+Apple 的 [Core Media I/O 相机扩展](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)
+是 macOS 机制。这里没有注册 iOS AVCaptureDevice，也没有接入系统相机。
+
 ## 24A446 离线适配（2026-12-14）
 
 r67 中 0.509 s 双传感器 ID 9186/0615、platform=4、flags=1；

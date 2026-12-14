@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: MIT
+// macOS only. No real camera or device descriptors. Only this translation
+// unit uses the in-memory transport; the provider and media APIs are real.
+#import <Foundation/Foundation.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreVideo/CoreVideo.h>
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include "test_frame_header.h"
+#if !TARGET_OS_OSX || defined(NDEBUG)
+#error This test requires a macOS host and enabled assertions.
+#endif
+
+enum { Status = 51, Stream = 52 };
+static struct {
+    bool statusOpen, streamOpen;
+    uint32_t sensor, retired, reads, stops, closes, tick;
+    int readError;
+    struct hakios_camera_frame head;
+} source;
+
+static int test_open(const char *path, int flags)
+{
+    if (!strcmp(path, X9_CAMERA_STATUS_DEVICE)) {
+        assert(!source.statusOpen && flags == (O_RDONLY | O_CLOEXEC));
+        source.statusOpen = true;
+        return Status;
+    }
+    assert(!strcmp(path, X9_CAMERA_DEVICE) && !source.streamOpen && flags == (O_RDWR | O_CLOEXEC));
+    source.streamOpen = true;
+    return Stream;
+}
+
+static int test_close(int fd)
+{
+    if (fd == Status) {
+        assert(source.statusOpen);
+        source.statusOpen = false;
+    } else {
+        assert(fd == Stream && source.streamOpen);
+        source.streamOpen = false;
+        source.closes++;
+    }
+    return 0;
+}
+
+static int test_ioctl(int fd, unsigned long request, void *data)
+{
+    assert(fd == Status ? source.statusOpen : fd == Stream && source.streamOpen);
+    uint32_t live = X9_CAMERA_READY | X9_CAMERA_PROBED;
+    uint32_t state = live | (source.sensor ? X9_CAMERA_STREAMING : 0);
+    switch (request) {
+    case X9_CAMERA_GET_STATUS:
+        *(struct x9_camera_status *)data = (struct x9_camera_status){
+            .version=1, .mode=2, .flags=state, .sensor=source.sensor,
+            .supported_mask=X9_CAMERA_ALL_MASK, .generation=1, .chip_id={0x9186,0x0615}};
+        break;
+    case X9_CAMERA_GET_LENSES:
+        assert(fd == Status);
+        *(struct x9_camera_lenses *)data = (struct x9_camera_lenses){
+            1,4,X9_CAMERA_ALL_MASK,0,{{1,0x9186,live,0},{2,0x0615,live,0},
+                                     {3,0x38e5,live,0},{4,0x8202,live,0}}};
+        break;
+    case X9_CAMERA_GET_SWITCH_CAPACITY:
+        assert(fd == Status && source.retired <= 7);
+        *(struct x9_camera_switch_capacity *)data = (struct x9_camera_switch_capacity){
+            1,X9_CAMERA_SWITCH_SERIAL,8,source.retired,7-source.retired,{0}};
+        break;
+    case X9_CAMERA_STOP: {
+        struct x9_camera_stop *r = data;
+        assert(fd == Stream && source.sensor && r->sensor == source.sensor);
+        assert(r->version == 1 && r->generation_before == 1);
+        r->generation_after = 2;
+        r->state_before = state;
+        r->state_after = live;
+        r->owned_before = X9_CAM_STOP_POWER | X9_CAM_STOP_CAPTURE | X9_CAM_STOP_STREAM;
+        r->flags = X9_CAM_STOP_RETIRED;
+        source.stops++;
+        source.sensor = 0;
+        break;
+    }
+    default: abort();
+    }
+    return 0;
+}
+
+static ssize_t test_write(int fd, const void *bytes, size_t n)
+{
+    const struct hakios_camera_command *cmd = bytes;
+    assert(fd == Stream && source.streamOpen && n == sizeof(*cmd));
+    assert(cmd->command == HAKIOS_CAMERA_SENSOR && cmd->b == ~0u && x9_camera_sensor_valid(cmd->a));
+    if (source.sensor) source.retired++;
+    source.sensor = cmd->a;
+    source.head = test_frame_header(&modes[source.sensor-1]);
+    source.head.sof_time_lo += source.tick;
+    source.head.time += source.tick;
+    return n;
+}
+
+static ssize_t test_read(int fd, void *bytes, size_t n)
+{
+    assert(fd == Stream && source.streamOpen && source.sensor);
+    struct hakios_camera_frame *f = &source.head;
+    if (source.readError) { errno = source.readError; return -1; }
+    memcpy(bytes, f, sizeof(*f));
+    if (n == sizeof(*f)) return n; // Non-consuming peek.
+    size_t half = (size_t)f->height * f->stride / 2;
+    assert(n == sizeof(*f) + 2*half);
+    uint8_t *raw = (uint8_t *)bytes + sizeof(*f);
+    memset(raw, 24, half);
+    memset(raw + half, 180, half);
+    source.reads++;
+    source.tick += 100000;
+    f->sof_time_lo += 100000;
+    f->time += 100000;
+    f->sequence++;
+    return n;
+}
+
+// Keep the production build free of alternate sources, flags and exports.
+#define open test_open
+#define close test_close
+#define ioctl test_ioctl
+#define read test_read
+#define write test_write
+#include "capture27.m"
+#undef open
+#undef close
+#undef ioctl
+#undef read
+#undef write
+
+struct observer {
+    unsigned updates, withdrawals;
+    X9Capture27Capabilities last;
+};
+static void observe(void *context, const X9Capture27Capabilities *caps)
+{
+    struct observer *o = context;
+    if (caps) { o->last = *caps; o->updates++; }
+    else o->withdrawals++;
+}
+
+static void check_stop(X9Capture27 **session, struct observer *o)
+{
+    assert(!X9Capture27Stop(session) && !*session);
+    assert(!X9Capture27Stop(session));
+    assert(!source.statusOpen && !source.streamOpen && source.stops == 1 && source.closes == 1);
+    assert(o->withdrawals == 1);
+}
+
+static void check_failure(int error)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    assert(!X9Capture27Start(X9_CAMERA_BACK, &s));
+    assert(!X9Capture27Publish(s, observe, &o) && o.updates == 1);
+    CMSampleBufferRef sample = NULL;
+    source.readError = error;
+    assert(X9Capture27CopySample(s, &sample) == error && !sample);
+    assert(o.withdrawals == 1);
+    source.readError = 0;
+    assert(X9Capture27CapabilitiesForSession(s, &o.last) == EIO);
+    assert(X9Capture27CopySample(s, &sample) == EIO && !sample && !source.reads);
+    check_stop(&s, &o);
+}
+
+static void check_image(CVPixelBufferRef image, size_t width, size_t height)
+{
+    assert(image && CVPixelBufferGetWidth(image) == width && CVPixelBufferGetHeight(image) == height);
+    assert(CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
+    assert(CVPixelBufferGetPlaneCount(image) == 2);
+    assert(!CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly));
+    const uint8_t *y = CVPixelBufferGetBaseAddressOfPlane(image, 0);
+    size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, 0);
+    assert(y && stride >= width);
+    int top = y[(height/4)*stride + width/2], bottom = y[(height*3/4)*stride + width/2];
+    assert(abs(top - bottom) > 32);
+    assert(!CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly));
+}
+
+static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t height)
+{
+    CMSampleBufferRef sample = NULL;
+    CMTime expected = CMClockMakeHostTimeFromSystemUnits(hakios_camera_sof_time(&source.head));
+    assert(!X9Capture27CopySample(s, &sample) && sample && CMSampleBufferDataIsReady(sample));
+    assert(CMSampleBufferGetNumSamples(sample) == 1);
+    assert(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), expected) == 0);
+    check_image(CMSampleBufferGetImageBuffer(sample), width, height);
+    return sample;
+}
+
+static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    assert(!X9Capture27StartFormat(sensor,width,height,0,&s));
+    assert(!X9Capture27Publish(s, observe, &o));
+    assert(o.last.currentSensor == sensor && o.last.width == width && o.last.height == height);
+    CMSampleBufferRef sample = copy_checked(s,width,height);
+    check_stop(&s, &o);
+    // Consumers retain their samples independently of the session lifetime.
+    check_image(CMSampleBufferGetImageBuffer(sample), width, height);
+    CFRelease(sample);
+}
+
+static void check_preview(AVSampleBufferVideoRenderer *renderer)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    assert(X9Capture27StartFormat(X9_CAMERA_BACK,1280,720,60,&s) == ENOTSUP && !s);
+    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,1280,720,30,&s));
+    assert(!X9Capture27Publish(s, observe, &o) && o.updates == 1 && o.last.switchesLeft == 7);
+    CMSampleBufferRef held[3], other = NULL;
+    source.readError = EAGAIN;
+    assert(X9Capture27CopySample(s, &other) == EAGAIN && !other && !o.withdrawals);
+    source.readError = 0;
+    for (unsigned i=0; i<3; ++i) held[i] = copy_checked(s,1280,720);
+    assert(X9Capture27CopySample(s, &other) == EAGAIN && !other && source.reads == 3);
+    for (unsigned i=0; i<3; ++i) CFRelease(held[i]);
+    assert(!X9Capture27SetZoom(s,3.f) && o.updates == 2 && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
+    assert(o.last.switchesLeft == 6 && !o.withdrawals);
+    assert(!X9Capture27Enqueue(s, renderer) && source.reads == 4);
+    check_stop(&s, &o);
+}
+
+int main(void)
+{
+    @autoreleasepool {
+        AVSampleBufferDisplayLayer *layer = [AVSampleBufferDisplayLayer layer];
+        layer.frame = CGRectMake(0,0,1280,720);
+        AVSampleBufferVideoRenderer *renderer = layer.sampleBufferRenderer;
+        assert(renderer && !layer.readyForDisplay);
+        dispatch_queue_t q = dispatch_queue_create("x9.test.preview", DISPATCH_QUEUE_SERIAL);
+        dispatch_group_t group = dispatch_group_create();
+        dispatch_group_async(group,q,^{
+            @autoreleasepool {
+                check_failure(ESTALE);
+                check_failure(ENXIO);
+                check_format(X9_CAMERA_FRONT,1920,1080);
+                check_format(X9_CAMERA_ULTRAWIDE,3840,2160);
+                check_preview(renderer);
+            }
+        });
+        // The live path runs on the host clock. copyDisplayedPixelBuffer
+        // requires a paused timebase; use the layer's readiness signal here.
+        NSDate *limit = [NSDate dateWithTimeIntervalSinceNow:15];
+        while (dispatch_group_wait(group, DISPATCH_TIME_NOW) || !layer.readyForDisplay) {
+            assert(renderer.status != AVQueuedSampleBufferRenderingStatusFailed);
+            assert(limit.timeIntervalSinceNow > 0);
+            [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+        }
+        assert(renderer.status == AVQueuedSampleBufferRenderingStatusRendering);
+        [renderer flushWithRemovalOfDisplayedImage:YES completionHandler:nil];
+        puts("Mac synthetic RAW10 -> Capture27 -> 420f -> AVFoundation readyForDisplay; pool, switch, withdrawal, stop OK");
+    }
+}
