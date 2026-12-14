@@ -579,10 +579,10 @@ pub fn with_blend_shader(st: &BlendState, pc: u32) -> Result<BlendState, PlanErr
 /// The internal OPAQUE descriptor (words 2..3 of the BLEND descriptor, as u64) that keys a blend shader of colour
 /// target rt (PanVK pan_blend_get_internal_desc; the conversion memory format is in the high word).
 pub fn internal_desc(fmt: &MtlFormat, rt: u32) -> Result<u64, PlanError> {
-    if fmt.blend_fmt == 0 {
+    let mut mem = if fmt.blend_fmt != 0 { fmt.blend_fmt } else { fmt.hw };
+    if mem == 0 {
         return Err(PlanError::Unsupported("render target format has no fixed-function memory format"));
     }
-    let mut mem = fmt.blend_fmt;
     if mem & 0xff == enums::rgb_component_order::RGB1 {
         mem = (mem & !0xff) | enums::rgb_component_order::RGBA;
     }
@@ -641,7 +641,7 @@ pub fn blend_state(t: &BlendTarget, target: Option<&MtlFormat>, rt: u32) -> Resu
             || (eq.enable
                 && !(can_fixed_function(eq.rgb_func, eq.rgb_src, eq.rgb_dst, false, is_float)
                     && can_fixed_function(eq.alpha_func, eq.alpha_src, eq.alpha_dst, true, is_float))));
-    let memory_format = fmt.blend_fmt;
+    let memory_format = if fmt.blend_fmt != 0 { fmt.blend_fmt } else { fmt.hw };
     if memory_format == 0 {
         return Err(PlanError::Unsupported("render target format has no fixed-function memory format"));
     }
@@ -934,5 +934,36 @@ mod tests {
         assert!(matches!(shader_programs(&cs, 0x4000_0040, 256), Err(PlanError::InvalidArgument(_))));
         let unknown = ShaderLayout { stage: 9, ..ShaderLayout::default() };
         assert!(matches!(shader_programs(&unknown, 0x4000_0000, 256), Err(PlanError::InvalidArgument(_))));
+    }
+
+    #[test]
+    fn raw_tilebuffer_formats_fallback_to_hw_memory_format() {
+        let r32f = lookup(55).unwrap();
+        let rgba16u = lookup(110).unwrap();
+        let opaque_r32f = BlendTarget {
+            pixel_format: 55,
+            blend_enabled: false,
+            ..target(mtl::blend_factor::ONE, mtl::blend_factor::ZERO)
+        };
+        let bs_r32f = blend_state(&opaque_r32f, Some(r32f), 2).unwrap();
+        assert!(!bs_r32f.shader_required);
+        assert_eq!(bs_r32f.words[3] & 0x3f_ffff, r32f.hw);
+        let opaque_rgba16u = BlendTarget { pixel_format: 110, ..opaque_r32f };
+        let bs_rgba16u = blend_state(&opaque_rgba16u, Some(rgba16u), 0).unwrap();
+        assert!(!bs_rgba16u.shader_required);
+        assert_eq!(bs_rgba16u.words[3] & 0x3f_ffff, rgba16u.hw);
+        let blended = BlendTarget {
+            pixel_format: 55,
+            blend_enabled: true,
+            rgb_op: mtl::blend_operation::ADD,
+            alpha_op: mtl::blend_operation::ADD,
+            src_rgb: mtl::blend_factor::SOURCE_ALPHA,
+            dst_rgb: mtl::blend_factor::ONE_MINUS_SOURCE_ALPHA,
+            src_alpha: mtl::blend_factor::ONE,
+            dst_alpha: mtl::blend_factor::ZERO,
+            write_mask: mtl::color_write_mask::ALL,
+        };
+        assert!(blend_state(&blended, Some(r32f), 2).unwrap().shader_required);
+        assert_eq!((internal_desc(r32f, 2).unwrap() >> 32) as u32 & 0x3f_ffff, r32f.hw & !0xff);
     }
 }
