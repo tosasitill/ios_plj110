@@ -3,6 +3,7 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。r77 / 2079 已实测。用户确认设置图标恢复、桌面仍缺图标、蜂窝数据仍不通。手机停在唯一 bootloader fastboot 槽 b，boot_b 为 r77。
 
 ## 1. 当前状态
+- ECM 识别（906786c3 → e04e0fdb）：通用 MTU3 ready 行在 mux 下也打印，故只报 ue0 attach、静态 IPv4 错误码与 link up/down，不推断地址可用、通信或配对。下项测试首轮 exit 1（漏识别 USB 后冒号），修正后同命令 7/7、三份日志回放及差异检查 exit 0，均未见 ECM，仍为纯离线。
 - USB 离线报告（3a42ab6d → a715b93d）：分开记录 EP0 日志、lockdownd 启动、本机监听、mux 配置、主机流量和 62078 回环连接；均不证明 Trust/TLS。识别 lk50 前缀粘连的内核分界。未改启动配置、设备、身份、认证或私有记录，无构建、CI、推送。
 - `python3 -B -m unittest discover -s x9/tools -p test_ios27_boot_report.py` 4/4、`python3 -IB x9/tools/ios27_boot_report.py .local/x9/logs/ios27-r{85,86,87}-usb.txt`、`git diff --cached --check` 均 exit 0。三次均见 EP0 日志 worker 与 lockdownd 启动，未见 mux 配置。iOS 27 的 Mac 配对未验收。
 - 相机主机预览（18c43e9c → d109a5a1）：旧版完整读 ESTALE 后未撤回发布，主机断言 exit 134；现 ESTALE、ENXIO 立即撤回一次，EAGAIN 仍可恢复。macOS 27.2.1 内存测试输入，主摄 720p → 长焦切换后 AVFoundation 离屏层 readyForDisplay，前摄 1080p、超广 UHD 另验样本。实时层不能用暂停时钟才支持的 copyDisplayedPixelBuffer 作判定，改为检查显示就绪和送入前像素。未接 iOS 系统宿主，未验证真机帧、屏显、帧率与停流。无设备操作、安装、CI 或 push。
