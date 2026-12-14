@@ -71,11 +71,36 @@ static void request(unsigned slot,unsigned txn,unsigned action=1,bool empty=fals
  q[5]=n-7;assert(x9q_valid(q,n));
  x9a_request(CBQ_PORT_BASE+slot,X9BB_PORT_BASE+1,q,n);
 }
+static unsigned encode(unsigned option,unsigned length,unsigned action,bool empty,x9w_frame &f){
+ uint8_t q[]={0,1,0,0xc8,0,0,0,
+  0x11,1,0,3,0x14,4,0,'t','e','s','t',0x1f,1,0,0,0x90,1,0,0,
+  0x91,4,0,(uint8_t)action,0,0,0,0xdd,8,0,1,0,0,0,0,0,0,0,
+  0x41,4,0,2,0,0,0,0x48,(uint8_t)length,0,(uint8_t)option,0};
+ unsigned n=sizeof(q)-2+length;
+ if(option==256)n-=length+3;
+ if(empty){q[12]=0;memmove(q+14,q+18,n-18);n-=4;}
+ q[5]=n-7;assert(x9q_valid(q,n));const char *why=nullptr;
+ return x9a_args(q,n,f,why);
+}
 static void poll(bool complete){
  uint8_t response[64]={};ready=complete;x9a_poll(response,sizeof(response));
 }
 int main(int argc,char **argv){
  assert(argc==2);const char *scenario=argv[1];x9w_clients[1].sim_slot=1;
+ if(!strcmp(scenario,"option")){
+  x9w_frame old(0x101),added(0x101);
+  assert(!encode(256,1,1,false,old)&&!encode(0,1,1,false,added));
+  assert(old.n==added.n&&!memcmp(old.p,added.p,old.n)&&!sends);
+  return 0;
+ }
+ if(!strcmp(scenario,"reject_option")){
+  x9w_frame f(0x101);
+  assert(encode(1,1,1,false,f)==X9Q_UNSUPPORTED);
+  assert(encode(0,1,2,false,f)==X9Q_UNSUPPORTED);
+  assert(encode(0,1,1,true,f)==X9Q_UNSUPPORTED);
+  assert(encode(0,2,1,false,f)==X9Q_ARG&&f.n==16&&!sends);
+  return 0;
+ }
  request(0,1);assert(sends==1&&masks[0]==1&&!replies[1]);
  if(!strcmp(scenario,"empty")){
   request(1,2,1,true);assert(replies[2]==1&&errors[2]==X9Q_BUSY&&!x9a_client_busy(1));return 0;
@@ -130,7 +155,7 @@ class AttachSchedule(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-for case in ("serial", "empty", "detach", "card", "lost", "route", "offline", "control", "late",
+for case in ("option", "reject_option", "serial", "empty", "detach", "card", "lost", "route", "offline", "control", "late",
              "sleep", "busy", "dds", "malformed"):
     setattr(AttachSchedule, "test_" + case, lambda self, case=case: self.run_case(case))
 

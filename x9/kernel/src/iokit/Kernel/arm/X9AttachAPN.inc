@@ -82,6 +82,12 @@ static unsigned x9a_args(const uint8_t *req,unsigned n,x9w_frame &f,const char *
   unsigned tag=req[at],k=x9q_u16(req+at+1);const uint8_t *v=req+at+3;
   switch(tag){
   case 0x11:case 0x14:case 0x1f:case 0x90:case 0x91:case 0xdd:break;
+  case 0x48:
+   // D93 r87: the zero option on a named no-detach request preserves
+   // the existing 0101 encoding. No empty-name or other policy inference.
+   why="option-48";if(k!=1)return X9Q_ARG;
+   if(v[0]||!apn.n||x9q_u32(action.p)!=1)return X9Q_UNSUPPORTED;
+   break;
   case 0x41:case 0x42:{
    why="roaming-shape";
    if(k!=4)return X9Q_ARG;
