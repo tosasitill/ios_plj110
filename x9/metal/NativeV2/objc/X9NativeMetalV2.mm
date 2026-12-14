@@ -54,14 +54,23 @@ static std::atomic<uint64_t> g_refused_encoders{0}, g_commits{0}, g_completed{0}
 // ---------------------------------------------------------------------------------------------
 // Boot gate: "x9_metal_native=1" selects this line; anything else keeps the legacy line.
 
-extern "C" bool x9nmv2_boot_selected(void) {
+static bool x9nmv2_has_token(const char *token) {
     char args[2048] = {0};
     size_t bytes = sizeof(args) - 1;
     if (sysctlbyname("kern.bootargs", args, &bytes, NULL, 0)) return false;
     char *save = NULL;
     for (char *t = strtok_r(args, " \t\r\n", &save); t; t = strtok_r(NULL, " \t\r\n", &save))
-        if (!strcmp(t, "x9_metal_native=1")) return true;
+        if (!strcmp(t, token)) return true;
     return false;
+}
+
+extern "C" bool x9nmv2_boot_selected(void) {
+    return x9nmv2_has_token("x9_metal_native=1");
+}
+
+extern "C" bool x9nmv2_diagnostics(void) {
+    static const bool enabled = x9nmv2_has_token("x9_gpu_diag=1");
+    return enabled;
 }
 
 // The IOKit seam lives in X9NMV2Backend.mm; this file names no IOKit call.
@@ -963,6 +972,7 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
     char reason[160] = {0};
     if (!x9nmv2_backend_open(&ops, &registryID, reason, sizeof(reason))) { x9nmv2_log("open refused: %s", reason); return nil; }
     X9nmDevice *dev = NULL;
+    x9nm_debug_draw_probes(x9nmv2_diagnostics() ? 1 : 0);
     int32_t r = x9nm_device_open(&ops, getenv("NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS"), &dev);
     if (r != X9NM_OK) {
         char why[256] = {0};
@@ -990,7 +1000,7 @@ extern "C" id x9nmv2_open_device(id shell, uint32_t accelerator_port) {
         std::set_terminate(x9nmv2_aegir_terminate);
     }
     device = obj;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    if (x9nmv2_diagnostics()) dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         x9nmv2_selftest((id<MTLDevice>)obj);
         // 529: draw self-test once, in backboardd only (it compiles MSL through MTLCompiler).
         if (!strcmp(getprogname(), "backboardd")) x9nmv2_selftest_draw((id<MTLDevice>)obj);

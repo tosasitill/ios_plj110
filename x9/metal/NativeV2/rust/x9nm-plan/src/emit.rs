@@ -234,6 +234,10 @@ pub trait Resolver {
     fn render_pipeline(&mut self, _pipeline: u64) -> Result<RenderPipeline, PlanError> {
         Err(PlanError::Unsupported("render pipelines need the device resolver"))
     }
+    /// GPU-side copies and waits are only needed during diagnostic runs.
+    fn draw_probes_enabled(&self) -> bool {
+        false
+    }
     /// The exact binary span of a small shader named by its SPD, for the pre-IDVS readback.
     fn draw_probe_binary(&self, _spd: u64) -> Option<GpuRange> {
         None

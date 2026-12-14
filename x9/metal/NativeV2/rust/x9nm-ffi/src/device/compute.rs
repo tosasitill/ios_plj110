@@ -112,6 +112,9 @@ impl Resolver for DeviceResolver<'_> {
         Device::render_view(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown render pipeline"))
     }
 
+    fn draw_probes_enabled(&self) -> bool {
+        super::DRAW_PROBES.load(std::sync::atomic::Ordering::Relaxed)
+    }
     fn draw_probe_binary(&self, spd: u64) -> Option<GpuRange> {
         Device::draw_probe_binary(self.g, spd)
     }

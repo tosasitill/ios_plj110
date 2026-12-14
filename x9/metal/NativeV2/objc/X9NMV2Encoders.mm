@@ -656,8 +656,11 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         e->_iconCoverageCandidate = a.texture.pixelFormat == MTLPixelFormatRGBA16Float &&
             a.texture.iosurface && a.loadAction == MTLLoadActionClear;
         // r2065: read-only description of the stalled icon pass (first few per process).
-        static uint32_t s_iconDiag;
-        e->_iconDiag = e->_iconCoverageCandidate && s_iconDiag < 3 ? (int)++s_iconDiag : 0;
+        static std::atomic<uint32_t> s_iconDiag{0};
+        if (e->_iconCoverageCandidate && x9nmv2_diagnostics()) {
+            uint32_t pass = s_iconDiag.fetch_add(1, std::memory_order_relaxed);
+            if (pass < 3) e->_iconDiag = (int)pass + 1;
+        }
         if (e->_iconDiag) {
             for (NSUInteger i = 0; i < 8; ++i) {
                 MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
@@ -681,7 +684,9 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
                        (unsigned long)d.defaultRasterSampleCount);
         }
     }
-    uint32_t n = g_dbg_passes++;
+    // Keep the 56x56 timeout guard above independent of instrumentation.
+    if (!x9nmv2_diagnostics()) return e;
+    uint32_t n = g_dbg_passes.fetch_add(1, std::memory_order_relaxed);
     if (n < 40 || n == 64 || n == 128 || n == 256 || n == 512) {
         e->_dbg = (int)n;
         MTLRenderPassColorAttachmentDescriptor *a0 = d.colorAttachments[0];
@@ -728,8 +733,6 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     if (_dbg < 0) return;
     id<MTLTexture> tex = _dbgTex;
     X9NMV2Texture *t = [(id)tex isKindOfClass:[X9NMV2Texture class]] ? (X9NMV2Texture *)tex : nil;
-    /* r2074 asked for a synchronous FT dump here; printing two whole submissions stalled boot until reset (r65). */
-    (void)t;
     x9nmv2_log("DBG pass#%d cb=%p tex=%lux%lu fmt=%lu surf=%u shadow=%u layout=%u va=%llx pass=%ux%u load=%u store=%u clear=%.2f,%.2f,%.2f,%.2f "
                "draws=%u prim=%u verts=%u vs=%s fs=%s vp=%s%.0f,%.0f,%.0f,%.0f,%.2f,%.2f sc=%s%u,%u,%u,%u",
                _dbg, (__bridge void *)_cb, tex ? (unsigned long)tex.width : 0ul, tex ? (unsigned long)tex.height : 0ul,

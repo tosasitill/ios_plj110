@@ -1292,8 +1292,14 @@ pub unsafe extern "C" fn x9nm_debug_fragment_pc_swap(dev: *const X9nmDevice, sha
     with_dev(dev, core::ptr::null_mut(), |d| d.set_probe_fragment_pc_swap([shader_a, shader_b], swap != 0))
 }
 
+/// Enable the bounded draw and completion probes for this process.
+#[unsafe(no_mangle)]
+pub extern "C" fn x9nm_debug_draw_probes(enabled: u32) {
+    device::DRAW_PROBES.store(enabled != 0, core::sync::atomic::Ordering::Relaxed);
+}
+
 /// Diagnostics: dump the next count (at most 4) drawing submissions of this process in full (FT DUMP lines),
-/// as the failure path does. r65: iconservicesagent asks for this at its first RGBA16F IOSurface pass.
+/// as the failure path does. Independent of the warmup probe setting.
 #[unsafe(no_mangle)]
 pub extern "C" fn x9nm_debug_dump_next(count: u32) {
     device::DEBUG_DUMP_NEXT.store(count.min(4), core::sync::atomic::Ordering::Relaxed);

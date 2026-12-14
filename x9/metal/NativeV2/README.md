@@ -1,5 +1,19 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
+### 24A446 performance and diagnostics
+
+2078 leaves the diagnostic test queue, MSL test draws, shader success logs,
+private-target blits, tiler readbacks and pre-draw instrumentation off by
+default. Add the exact boot token `x9_gpu_diag=1` for the diagnostic build.
+The explicit submission dump API, error reporting, fault snapshots and
+56×56 timeout guard work independently. Compare real workloads with the same
+settings. The display tick counter alone cannot establish delivered FPS.
+
+2075 preserved RG16F tile format on discarded attachments. In r67 the
+192×192 icon pass 37 returned 223/256 nonzero RGBA16F IOSurface samples,
+up from 0/256 in r65. SpringBoard still crashed while initializing the
+camera privacy indicator. Visible icon acceptance remains open.
+
 On PLJ110 with iOS 27 build 24A446, r2063 reached the lock screen using NativeV2.
 That run also exposed a fragment timeout in iconservicesagent. In both r48 and
 r49 the vertex stream finished but the fragment stream stayed on scoreboard
@@ -71,9 +85,9 @@ tools/run_host_checks.sh     # gen_schema --verify, check_ffi_header, reconcile 
 ```
 
 The ObjC++ files need the iOS SDK (Mac build through `x9/build/scripts/build-general-metal.py`,
-which also runs the schema/header checks). **They have not been compiled yet.**
+which also runs the schema/header checks). The 2078 arm64e build passed these checks.
 
-## Known facts that shape later phases
+## Historical Phase 1 assumptions
 
 - A new-line draw needs Phase 3 (AIR->NIR->Mali) and Phase 4 (encoders). Until then the
   64x64 triangle probe can only pass on the legacy line; Phase 1's device acceptance is the

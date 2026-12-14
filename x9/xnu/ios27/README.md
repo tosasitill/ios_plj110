@@ -262,3 +262,10 @@ and publishing cam_mic.plist last. Requires authorization for root installation.
 This supplies data only. It does not implement an Exclave, SEP or a trusted
 display path. Verify X9 SIL status, visible indicators, SpringBoard stability
 and desktop icons separately.
+
+## 0058 D93 boot preferences
+
+After 0057, use 0058-x9-d93-boot-preferences.patch. A failed Data cache
+invalidation leaves the MobileGestalt epoch unchanged for the next boot.
+The 20H392 Siri byte editor skips the 24A446 launchd cache, whose layout
+differs. This does not establish a Siri preference on D93.

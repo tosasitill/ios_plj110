@@ -842,7 +842,7 @@ impl<'a, R: Resolver> Lower<'a, R> {
         // and the full binaries of both stages when they fit the probe. MOVE48 r86 names the readback area.
         {
             static N: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-            if cfg!(not(test)) && fragment.is_some() && vs.fau & 0x00ff_ffff_ffff_ffff != 0 && N.load(core::sync::atomic::Ordering::Relaxed) < 64
+            if self.r.draw_probes_enabled() && fragment.is_some() && vs.fau & 0x00ff_ffff_ffff_ffff != 0 && N.load(core::sync::atomic::Ordering::Relaxed) < 64
                 && N.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 64 {
                 let binaries = self.r.draw_probe_binary(vs.spd).zip(self.r.draw_probe_binary(fs.spd));
                 let extra = binaries.map_or(0, |(vs, fs)| 32 + vs.bytes + fs.bytes);

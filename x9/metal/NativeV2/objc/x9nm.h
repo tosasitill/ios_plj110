@@ -273,6 +273,8 @@ void    x9nm_shader_destroy(const X9nmDevice *dev, uint64_t shader); /* deferred
 int32_t x9nm_debug_fragment_pc_swap(const X9nmDevice *dev, uint64_t shader_a, uint64_t shader_b, uint32_t swap);
 /* Diagnostics: dump the next count (at most 4) drawing submissions of this process in full (FT DUMP lines). */
 void x9nm_debug_dump_next(uint32_t count);
+/* Enable bounded GPU visibility probes before creating the device. */
+void x9nm_debug_draw_probes(uint32_t enabled);
 
 /* Metal values throughout (MTLBlendFactor, MTLBlendOperation, MTLColorWriteMask; pixel format MTLPixelFormat). */
 typedef struct X9nmBlendTarget { uint32_t pixel_format, write_mask, blend_enabled; uint32_t rgb_op, alpha_op, src_rgb, dst_rgb, src_alpha, dst_alpha; } X9nmBlendTarget;

@@ -15,6 +15,7 @@
 #pragma clang diagnostic ignored "-Wobjc-protocol-property-synthesis"
 #pragma clang diagnostic ignored "-Wincomplete-implementation"
 
+extern "C" bool x9nmv2_diagnostics(void);
 extern "C" void x9nmv2_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
 @class X9NMV2SharedEvent;

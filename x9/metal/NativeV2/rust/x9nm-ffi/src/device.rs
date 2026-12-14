@@ -924,7 +924,9 @@ impl Device {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         // After warmup avoid scanning every CS and invalidating the tiler cache
         // on the completion path. Explicit captures remain available.
-        if N.load(std::sync::atomic::Ordering::Relaxed) >= 40 && DEBUG_DUMP_NEXT.load(std::sync::atomic::Ordering::Relaxed) == 0 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let probe = DRAW_PROBES.load(Relaxed) && N.load(Relaxed) < 40;
+        if !probe && DEBUG_DUMP_NEXT.load(Relaxed) == 0 {
             return;
         }
         let Some(d) = g.recent.iter().find(|d| d.id == id) else { return };
@@ -951,7 +953,7 @@ impl Device {
         }
         // RUN_IDVS2 (opcode 12) on any stream: the submission drew.
         let drew = d.streams.iter().any(|(_, _, ws)| ws.iter().any(|w| w >> 56 == 12));
-        let tw = self.upload_read(g, tiler, 128);
+        let tw = if probe { self.upload_read(g, tiler, 128) } else { None };
         let binned = tw.as_ref().map_or(true, |b| b[4..8] != [0; 4] || b[96..100] != [0; 4]);
         if drew && !binned {
             // A clipped draw can legitimately produce no tiles. Keep this diagnostic
@@ -963,8 +965,8 @@ impl Device {
             }
         }
         // r65: a requested full dump (x9nm_debug_dump_next), for the icon RGBA16F IOSurface submissions.
-        if drew && DEBUG_DUMP_NEXT.load(std::sync::atomic::Ordering::Relaxed) > 0 {
-            DEBUG_DUMP_NEXT.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        if drew && DEBUG_DUMP_NEXT.load(Relaxed) > 0
+            && DEBUG_DUMP_NEXT.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
             let keep = std::mem::take(&mut *self.dump.lock().unwrap());
             let was = g.dumped;
             g.dumped = false;
@@ -976,7 +978,7 @@ impl Device {
             q.push_back(format!("DG sub={id} requested dump follows (not a failure)"));
             q.extend(dumped);
         }
-        if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= 40 {
+        if !probe || N.fetch_add(1, Relaxed) >= 40 {
             return;
         }
         let hex = |b: &[u8]| b.chunks(4).map(|w| format!("{:08x}", u32::from_le_bytes([w[0], w[1], w[2], w[3]]))).collect::<Vec<_>>().join(" ");
@@ -1196,6 +1198,8 @@ impl Device {
         self.inner.lock().unwrap().va.free(va, bytes).ok();
     }
 }
+
+pub static DRAW_PROBES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Remaining full submission dumps asked for by x9nm_debug_dump_next.
 pub static DEBUG_DUMP_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

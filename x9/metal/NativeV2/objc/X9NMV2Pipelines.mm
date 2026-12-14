@@ -441,7 +441,10 @@ static X9NMV2RenderPipelineState *x9nmv2_new_render_pipeline(id device, MTLRende
     pd.topology_class = (uint32_t)d.inputPrimitiveTopology;
     int32_t r = x9nm_render_pipeline_create(st->_dev, &pd, &p->_pipeline);
     if (r != X9NM_OK) {
-        if (error) *error = x9nmv2_pso_error([NSString stringWithFormat:@"x9nm_render_pipeline_create r=%d %@", r, x9nmv2_last_error(st)]);
+        if (error) *error = x9nmv2_pso_error([NSString stringWithFormat:@"x9nm_render_pipeline_create r=%d color=%u,%u,%u,%u,%u,%u,%u,%u z=%u s=%u samples=%u %@",
+            r, p->_colorFormats[0], p->_colorFormats[1], p->_colorFormats[2], p->_colorFormats[3],
+            p->_colorFormats[4], p->_colorFormats[5], p->_colorFormats[6], p->_colorFormats[7],
+            pd.depth_format, pd.stencil_format, pd.sample_count, x9nmv2_last_error(st)]);
         return nil;
     }
     p->_device = device;
