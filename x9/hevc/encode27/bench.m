@@ -5,6 +5,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "encode27.h"
+#import "pool27.h"
 #include "system_decode.h"
 
 #if !TARGET_OS_OSX
@@ -23,18 +24,29 @@ static double peak(void)
     return usage.ru_maxrss / 1048576.0;
 }
 
+static uint64_t processCPU(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
+static uint64_t fixtureCPU, retries;
+static X9InputPool27 *gate;
+
 static CMSampleBufferRef fixture(CVPixelBufferPoolRef pool, int i)
 {
     CVPixelBufferRef pixel = NULL;
+#if defined(X9_BENCH_POLL)
     NSDictionary *limit = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @3};
     uint64_t deadline = now() + 3000000000ull;
     CVReturn r;
     while ((r = CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL, pool,
         (__bridge CFDictionaryRef)limit, &pixel)) == kCVReturnWouldExceedAllocationThreshold) {
         REQUIRE(now() < deadline);
+        ++retries;
         usleep(100);
     }
     OK(r);
+#else
+    (void)pool;
+    OK([gate acquire:&pixel until:dispatch_time(DISPATCH_TIME_NOW, 3*NSEC_PER_SEC)]);
+#endif
+    uint64_t generate = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
     OK(CVPixelBufferLockBaseAddress(pixel, 0));
     size_t w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel);
     size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixel, 0);
@@ -58,6 +70,7 @@ static CMSampleBufferRef fixture(CVPixelBufferPoolRef pool, int i)
     OK(CMSampleBufferCreateReadyWithImageBuffer(NULL, pixel, desc, &timing, &sample));
     CFRelease(desc);
     CVPixelBufferRelease(pixel);
+    fixtureCPU += clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - generate;
     return sample;
 }
 
@@ -119,7 +132,7 @@ static void video(CVPixelBufferPoolRef pool, int w, int h)
     Slot slots[Frames] = {0};
     uint64_t begin = now();
     OK(X9HEVC27Create(w, h, FPS, w > 1920 ? 24000000 : 8000000, receive, NULL, &encoder));
-    uint64_t ready = now();
+    uint64_t ready = now(), before = processCPU();
     REQUIRE(X9HEVC27Encode(encoder, NULL, NULL) == kVTParameterErr);
     for (int i = 0; i < Frames; ++i) @autoreleasepool {
         CMSampleBufferRef sample = fixture(pool, i);
@@ -131,6 +144,8 @@ static void video(CVPixelBufferPoolRef pool, int w, int h)
     int hardware = X9HEVC27Hardware(encoder);
     OK(X9HEVC27Finish(&encoder));
     uint64_t end = now(), lat[Frames];
+    uint64_t cpu = processCPU() - before;
+    REQUIRE(cpu >= fixtureCPU);
     double rss = peak();
     for (int i = 0; i < Frames; ++i) {
         REQUIRE(slots[i].sample && CMSampleBufferGetTotalSampleSize(slots[i].sample) > 0);
@@ -140,22 +155,23 @@ static void video(CVPixelBufferPoolRef pool, int w, int h)
     qsort(lat, Frames, sizeof(*lat), compare);
     checkVideo(slots, w, h);
     printf("HEVC %dx%d n=%d hw=%d init_ms=%.2f first_ms=%.2f p50_ms=%.2f p95_ms=%.2f "
-           "total_ms=%.2f fps=%.2f peak_MiB=%.2f pixels=PASS\n", w, h, Frames, hardware,
+           "total_ms=%.2f fps=%.2f peak_MiB=%.2f process_cpu_ms=%.2f nonfill_cpu_ms=%.2f polls=%llu pixels=PASS\n", w, h, Frames, hardware,
            (ready - begin)/1e6, first/1e6, lat[Frames/2-1]/1e6, lat[Frames*95/100-1]/1e6,
-           (end-ready)/1e6, Frames*1e9/(end-ready), rss);
+           (end-ready)/1e6, Frames*1e9/(end-ready), rss, cpu/1e6, (cpu-fixtureCPU)/1e6, retries);
 }
 
 static void still(CVPixelBufferPoolRef pool, size_t w, size_t h)
 {
-    uint64_t times[Stills];
+    uint64_t times[Stills], warmCPU = 0;
     REQUIRE(!X9HEIC27CopyData(NULL, 0.9f));
     double rss = 0;
     for (int i = 0; i < Stills; ++i) @autoreleasepool {
         CMSampleBufferRef sample = fixture(pool, i);
         if (!i) REQUIRE(!X9HEIC27CopyData(sample, NAN));
-        uint64_t start = now();
+        uint64_t before = processCPU(), start = now();
         CFDataRef data = X9HEIC27CopyData(sample, 0.9f);
         times[i] = now() - start;
+        if (i) warmCPU += processCPU() - before;
         CFRelease(sample);
         REQUIRE(data);
         CGImageRef image = X9SystemCopyHEIFDataPreview(data, w);
@@ -177,8 +193,22 @@ static void still(CVPixelBufferPoolRef pool, size_t w, size_t h)
     }
     qsort(times+1, Stills-1, sizeof(*times), compare);
     printf("HEIC %zux%zu n=%d first_ms=%.2f warm_p50_ms=%.2f warm_max_ms=%.2f "
-           "roundtrip_peak_MiB=%.2f pixels=PASS\n", w, h, Stills, times[0]/1e6,
-           times[(Stills-1)/2]/1e6, times[Stills-1]/1e6, rss);
+           "roundtrip_peak_MiB=%.2f warm_cpu_ms_per_image=%.2f pixels=PASS\n", w, h, Stills, times[0]/1e6,
+           times[(Stills-1)/2]/1e6, times[Stills-1]/1e6, rss, warmCPU/(Stills-1)/1e6);
+}
+
+static void checkPool(CVPixelBufferPoolRef pool)
+{
+    X9InputPool27 *one = [[X9InputPool27 alloc] initWithPool:pool limit:1];
+    REQUIRE(one);
+    REQUIRE([one acquire:NULL until:DISPATCH_TIME_NOW] == kCVReturnInvalidArgument);
+    CVPixelBufferRef held = NULL, other = NULL;
+    OK([one acquire:&held until:DISPATCH_TIME_NOW]);
+    REQUIRE([one acquire:&other until:DISPATCH_TIME_NOW] == kCVReturnWouldExceedAllocationThreshold);
+    REQUIRE(!other);
+    CVPixelBufferRelease(held);
+    OK([one acquire:&other until:dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)]);
+    CVPixelBufferRelease(other);
 }
 
 int main(int argc, char **argv)
@@ -194,7 +224,14 @@ int main(int argc, char **argv)
         };
         CVPixelBufferPoolRef pool = NULL;
         OK(CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &pool));
+#if !defined(X9_BENCH_POLL)
+        gate = [[X9InputPool27 alloc] initWithPool:pool limit:3];
+        REQUIRE(gate);
+#endif
         if (!strcmp(argv[1], "video")) video(pool, w, h); else still(pool, w, h);
+        gate = nil;
+        CVPixelBufferPoolFlush(pool, kCVPixelBufferPoolFlushExcessBuffers);
+        checkPool(pool);
         CVPixelBufferPoolRelease(pool);
         return 0;
     }

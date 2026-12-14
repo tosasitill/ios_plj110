@@ -43,3 +43,43 @@ HEIC measures synchronous encode only (quality 0.9); report first call and
 nearest-rank median and maximum of the next ten. Decode all eleven at full
 size, draw and check colors. Peak RSS here includes image readback. This is a
 simple synthetic workload, not a quality, sustained thermal or device test.
+
+## Bounded producer and CPU comparison
+
+Apps that **own** a CVPixelBufferPool may link `pool27.m` (ARC) and create
+one `X9InputPool27` with a fixed limit before allocating. Use one producer,
+keep the same limit and don't preallocate more buffers than that limit. Call
+`acquire:until:` off the UI thread with a finite dispatch deadline and release
+the returned pixel normally. A threshold timeout returns
+`kCVReturnWouldExceedAllocationThreshold`; drop or defer work, don't busy
+retry. Buffer availability is a notification, not ownership. There is no
+need for a second pool when the camera already owns the samples; this is
+not wired into its private pool or a system service.
+
+`x9/hevc/encode27/run.sh --compare` runs three interleaved pairs per size
+with identical VT settings, synthetic images, timestamp checks and 3-buffer
+limit. Only the baseline waits by polling at 100 µs. `polls` counts manual
+backoffs, **not** OS wakeups. Process CPU from after VT startup through drain
+includes callbacks and sample preparation. `nonfill_cpu_ms` subtracts the
+producer thread's input fill, lock/unlock and sample construction, leaving
+pool acquisition, waiting overhead and encoder-side process work; this is
+not codec-only CPU, system CPU, GPU load or energy. HEIC warm CPU averages
+the ten synchronous export calls, excluding input creation and readback.
+
+M4 macOS 27.2.1, 120 frames per process, medians over three runs, polling →
+events. These synthetic results report tradeoffs rather than a speedup:
+
+| Metric | 1920×1080 | 3840×2160 |
+|---|---:|---:|
+| Manual backoffs | 4,997 → 0 | 14,361 → 0 |
+| Non-fill process CPU (ms) | 43.37 → 28.59 | 70.67 → 47.72 |
+| Total process CPU (ms) | 66.84 → 54.72 | 146.29 → 165.75 |
+| Throughput (fps) | 159.49 → 157.39 | 58.13 → 57.92 |
+| Callback P95 (ms) | 30.35 → 30.54 | 51.42 → 51.75 |
+| Peak RSS before decoding (MiB) | 40.78 → 40.97 | 67.58 → 67.73 |
+
+All 1,440 frames passed the pattern checks. The 4K process CPU including
+generation **rose**, despite lower non-fill CPU. The comparison does not
+establish a power reduction. An experimental 8-bit sRGB intermediate for
+4K HEIC did not produce a clear gain (warm medians 55.49 vs 55.34 ms,
+CPU per image 14.68 vs 14.60 ms, three runs each); not adopted.
