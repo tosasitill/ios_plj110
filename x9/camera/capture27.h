@@ -1,6 +1,7 @@
 #pragma once
 #include <CoreMedia/CoreMedia.h>
 #include <stdint.h>
+#include "../kernel/src/bsd/dev/x9_torch.h"
 
 // Called serially by the camera service on its capture queue, never on the UI
 // thread. Caller owns the consent/session lifetime and releases each sample.
@@ -21,11 +22,23 @@ int X9Capture27CapabilitiesForSession(X9Capture27 *session, X9Capture27Capabilit
 int X9Capture27CopySample(X9Capture27 *session, CMSampleBufferRef *sample);
 int X9Capture27Stop(X9Capture27 **session);
 // Separate, explicit torch session. No default activation or permission changes.
+// Query on the same serialized queue. NULL session uses only O_RDONLY.
+// Snapshot flags describe the driver, not permission or system availability.
+// The caller must check the return value: out is cleared on failure.
+int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out);
 int X9Torch27Set(X9Torch27 **session, float level);
 int X9Torch27Stop(X9Torch27 **session);
 
 #ifdef __OBJC__
-@class AVSampleBufferVideoRenderer;
+@class AVCaptureDevice, AVSampleBufferVideoRenderer;
+// Separate from /dev: read only the already-authorized host's existing
+// AVFoundation device. No discovery, permission prompt or configuration.
+typedef struct {
+    uint32_t hasTorch, available, active;
+    float level;
+} X9Torch27DeviceState;
+int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out);
+
 // One call per downstream demand, e.g. from the video renderer's serial
 // requestMediaDataWhenReadyOnQueue block. Do not spin on EAGAIN.
 int X9Capture27Enqueue(X9Capture27 *session, AVSampleBufferVideoRenderer *renderer);

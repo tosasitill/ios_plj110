@@ -15,9 +15,10 @@
 #error This test requires a macOS host and enabled assertions.
 #endif
 
-enum { Status = 51, Stream = 52, Torch = 53 };
+enum { Status = 51, Stream = 52, Torch = 53, Observer = 54 };
 static struct {
-    bool open, badOn, badOff;
+    bool open, observing, badOn, badOff;
+    int statusError;
     uint32_t request, closes, writes;
 } lamp;
 static struct {
@@ -33,6 +34,11 @@ static struct {
 static int test_open(const char *path, int flags)
 {
     if (!strcmp(path, X9_TORCH_DEVICE)) {
+        if (flags == (O_RDONLY | O_CLOEXEC)) {
+            assert(!lamp.observing && !lamp.open);
+            lamp.observing = true;
+            return Observer;
+        }
         assert(!lamp.open && flags == (O_WRONLY | O_CLOEXEC));
         lamp.open = true;
         return Torch;
@@ -50,7 +56,10 @@ static int test_open(const char *path, int flags)
 
 static int test_close(int fd)
 {
-    if (fd == Torch) {
+    if (fd == Observer) {
+        assert(lamp.observing);
+        lamp.observing = false;
+    } else if (fd == Torch) {
         assert(lamp.open && lamp.request == 0);
         lamp.open = false;
         lamp.closes++;
@@ -67,10 +76,11 @@ static int test_close(int fd)
 
 static int test_ioctl(int fd, unsigned long request, void *data)
 {
-    if (fd == Torch) {
-        assert(lamp.open && request == X9_TORCH_GET_STATUS);
+    if (fd == Torch || fd == Observer) {
+        assert((fd == Torch ? lamp.open : lamp.observing) && request == X9_TORCH_GET_STATUS);
+        if (lamp.statusError) { errno = lamp.statusError; return -1; }
         struct x9_torch_status st = {.version=1,.mode=3,.channel=1,.flags=X9_TORCH_READY,
-                                     .max_current_ua=100000};
+                                     .max_current_ua=100000,.max_seconds=15,.device_info=0x75};
         if (lamp.request) {
             assert(lamp.request == 537 || lamp.request == 1);
             st.enable = lamp.badOn ? 0x14 : 0x12;
@@ -174,13 +184,29 @@ static ssize_t test_read(int fd, void *bytes, size_t n)
     return n;
 }
 
+// No real device discovery or permission lookup, even on a Mac with a camera.
+static AVAuthorizationStatus accessStatus;
+@interface MemoryDevice : NSObject
+@property(nonatomic) BOOL isConnected, hasTorch, isTorchAvailable, isTorchActive;
+@property(nonatomic) float torchLevel;
+@end
+@implementation MemoryDevice
++ (AVAuthorizationStatus)authorizationStatusForMediaType:(AVMediaType)type
+{
+    assert([type isEqual:AVMediaTypeVideo]);
+    return accessStatus;
+}
+@end
+
 // Keep the production build free of alternate sources, flags and exports.
+#define AVCaptureDevice MemoryDevice
 #define open test_open
 #define close test_close
 #define ioctl test_ioctl
 #define read test_read
 #define write test_write
 #include "capture27.m"
+#undef AVCaptureDevice
 #undef open
 #undef close
 #undef ioctl
@@ -208,10 +234,39 @@ static void check_stop(X9Capture27 **session, struct observer *o)
 
 static void check_torch(void)
 {
+    X9Torch27DeviceState state = {.active=1};
+    MemoryDevice *camera = [MemoryDevice new];
+    assert(X9Torch27GetDeviceStatus(nil,&state) == ENODEV && !state.active);
+    accessStatus = AVAuthorizationStatusNotDetermined;
+    assert(X9Torch27GetDeviceStatus(camera,&state) == EACCES);
+    accessStatus = AVAuthorizationStatusAuthorized;
+    assert(X9Torch27GetDeviceStatus(camera,&state) == ENODEV);
+    camera.isConnected = YES;
+    assert(!X9Torch27GetDeviceStatus(camera,&state) && !state.hasTorch);
+    camera.hasTorch = YES;
+    assert(!X9Torch27GetDeviceStatus(camera,&state) && state.hasTorch && !state.available);
+    camera.isTorchAvailable = camera.isTorchActive = YES;
+    camera.torchLevel = 0.75f;
+    assert(!X9Torch27GetDeviceStatus(camera,&state) && state.active && state.level == 0.75f);
+    camera.torchLevel = NAN;
+    assert(X9Torch27GetDeviceStatus(camera,&state) == EPROTO && !state.available && !state.active);
+    assert(!lamp.open && !lamp.observing && !lamp.writes);
     X9Torch27 *t = NULL;
+    struct x9_torch_status st;
+    assert(X9Torch27GetStatus(NULL,NULL) == EINVAL);
+    assert(!X9Torch27GetStatus(NULL,&st) && st.mode == 3 && st.level == 0);
+    assert(!lamp.open && !lamp.observing && !lamp.writes);
+    lamp.statusError = EACCES;
+    assert(X9Torch27GetStatus(NULL,&st) == EACCES && !st.version && !st.flags);
+    assert(!lamp.open && !lamp.observing && !lamp.writes);
+    lamp.statusError = 0;
     assert(X9Torch27Set(&t,NAN) == EINVAL && X9Torch27Set(&t,1.1f) == EINVAL);
     assert(!X9Torch27Set(&t,0) && !t && !lamp.writes);
     assert(!X9Torch27Set(&t,0.537f) && lamp.request == 537);
+    assert(!X9Torch27GetStatus(t,&st) && lamp.open && st.level == 500 && lamp.writes == 1);
+    lamp.statusError = EIO;
+    assert(X9Torch27GetStatus(t,&st) == EIO && !st.level && lamp.open && lamp.writes == 1);
+    lamp.statusError = 0;
     assert(!X9Torch27Set(&t,0.001f) && lamp.request == 1);
     assert(!X9Torch27Stop(&t) && !t && lamp.closes == 1 && lamp.writes == 3);
     lamp.badOn = true;

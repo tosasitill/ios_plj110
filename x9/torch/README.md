@@ -1,14 +1,65 @@
 # X9 手电筒初步对接
 
-**目前是编译通过的初步实现，尚无实机点灯或控制中心验收结果。默认关闭。**
-仅支持 torch，不实现相机拍摄闪光、频闪、高电流或相机 ISP。
+**24A446：没有控制中心或实机点灯验收。** 默认参数未传时禁用；本仓库
+`boot-device.json` 显式选择模式 3，启动不点灯。只支持 torch，不含拍照闪光或频闪。
 
-## Capture27 独立接口
+## iOS 27：把系统、驱动和光学结果分开
 
-仅移植 r78 库中的 X9Torch27Set、X9Torch27Stop 和状态核对逻辑。没有扩展任何设备
-节点写权限，未接入系统宿主，不自动点灯。驱动状态确认不是光学证据。主机回归
-见 [Capture27](../camera/README.md) 的 test_capture27_preview.m，使用仅驻内存的
-虚拟读写端验证档位、通道不符及无法确认关闭时的错误处理。以下为原桥的启动说明。
+r93 USB 记录显示 MT6379 被识别、设备节点就绪，但旧桥安装报 EROFS。
+`cameracaptured` 创建 SpringBoard 的 AVFlashlight 对象时两次无法加载
+`CaptureDeviceCreate`。同轮归档 +33.532 秒的初始化通知原始值是
+`FlashlightAvailable=0`、`FlashlightOverheated=0`、`FlashlightLevel=0`。
+这是初始状态，不是用户按键的时间戳。未看到驱动 writer 或点亮确认，
+不能将其解释为权限被拒、热保护触发或灯珠故障。
+本机 UniXNU 参考 7b12379、e893717 未发现可直接适用的后端。
+旧 20H392 配置不提供本系统服务；本次不修改、不安装旧桥，也不发布系统能力。
+
+- [Capture27](../camera/capture27.h) 的 `X9Torch27GetDeviceStatus` 只读获准宿主传入的
+  已有 AVCaptureDevice。无对象或断连返回 ENODEV，未授权返回 EACCES，不弹窗、
+  不发现设备、不配置相机。成功时分别看 hasTorch、available、active 和 level。
+  这是应用可见的 AVFoundation 状态，不是控制中心的请求回执。
+- `X9Torch27GetStatus` 查询驱动快照。没有会话则临时只读打开；有会话就借用原描述符。
+  两个查询在错误时清空输出，调用方必须先检查返回值。快照可读不等于有写权限。
+  `X9_TORCH_OFF_FAILED` 或 `X9_TORCH_LEVEL_UNKNOWN` 表示不能确认档位，不可当成已熄灭。
+- 独立 `torchctl27` 只含 status、raw、wait，不含旧 AV 路径，不自动切换入口。
+  无参数和 status 只查快照。退出码 0 表示完成相应操作；1 表示设备或回执错误；
+  2 表示参数错误，整串参数通过检查前不打开设备。状态查询成功仍要读 state 和 flags。
+  显式写入与 `X9Torch27Set/Stop` 共用验证：开启前核对模式、标志和设备身份，
+  写后核对通道、使能、电流档及限制，等待后复核。错误不重试点亮；
+  明确关灯不依赖成功预检，流程退出前确认关灯并关闭写端，无法确认时报告失败。
+  不扩写权限，不更改限流、温控或 watchdog。驱动回执不代表真实光输出。
+
+### 主机验证和独立构建
+
+在仓库根目录选新输出目录 d。以下两项 macOS 测试只使用内存设备；
+测试中 CLI 的拒绝和回执错误是预期分支，最终退出状态应为 0。
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export SDKROOT="$DEVELOPER_DIR/SDKs/MacOSX.sdk"
+xcrun clang -O2 -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation x9/torch/test_torchctl.m -o "$d/ctl" && "$d/ctl"
+xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework QuartzCore x9/camera/{test_capture27_preview.m,camera_isp.c} -o "$d/preview" && "$d/preview"
+```
+
+切换到 Xcode 15 的 DEVELOPER_DIR 并 unset SDKROOT 后，以下只生成 arm64e
+独立工具和库，不生成旧桥，不安装、不操控设备：
+
+```sh
+python3 -I x9/torch/build.py --developer-dir "$DEVELOPER_DIR" --standalone --out "$d/direct"
+python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$d/provider"
+```
+
+### 分层实机验收（待获准、未执行）
+
+1. 先保留真实按键前后完整同一次日志，标记开关时间。分别看 SpringBoard 操作、
+   相机服务的可用性与档位变更、驱动 writer 的 errno 及 requested/confirmed。
+   不用初始化通知代替按键。核实实体灯亮灭；无对应记录时明确哪一层缺证。
+2. 另用获准宿主查看已有设备状态及独立驱动快照，勿在按键验收时占用独占写端。
+   两端返回值独立记录，不把驱动就绪改报为系统可用。
+3. 只有在另行获准点灯后，才在独立入口显式短时开关，记录设置与关闭读回、
+   超时/故障标志及实灯结果。遇到不可用或保护停机，停止测试，不自动重试。
+
+## 以下为历史 20H392 桥说明，不是 24A446 的系统接入路径
 
 ## 启动模式
 

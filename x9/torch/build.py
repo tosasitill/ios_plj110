@@ -17,11 +17,21 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
+    ap.add_argument('--standalone', action='store_true',
+                    help='Build only arm64e torchctl27 (status and explicit raw commands; no old bridge)')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     dev = a.developer_dir
     clang = dev / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
+    if a.standalone:
+        utility = a.out / 'torchctl27'
+        subprocess.run([str(clang), '-target', 'arm64e-apple-ios17.0', '-isysroot', str(sdk),
+                        '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-DX9_TORCH_STANDALONE',
+                        '-framework', 'Foundation', str(HERE / 'torchctl.m'), '-o', str(utility)], check=True)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
+                        str(utility)], check=True)
+        return
     library = a.out / 'libx9-torch.dylib'
     cmd = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
            '-Os', '-fobjc-arc', '-fblocks', '-Wall', '-Wextra', '-Wno-unused-parameter',

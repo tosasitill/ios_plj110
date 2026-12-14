@@ -12,7 +12,7 @@
 #include "camera_first.h"
 #include "camera_stop.h"
 #include "camera_isp.h"
-#include "../torch/confirmed_level.h"
+#include "../torch/driver_io.h"
 
 #include "render27.h"
 #include "zoom27.h"
@@ -261,13 +261,29 @@ int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
     return error;
 }
 
-static int torch_write_checked(int fd, uint32_t level)
+int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out)
 {
-    ssize_t n = write(fd, &level, sizeof(level));
-    if (n != sizeof(level)) return n < 0 ? errno : EIO;
-    struct x9_torch_status st = {0};
-    if (ioctl(fd, X9_TORCH_GET_STATUS, &st)) return errno;
-    return x9_torch_confirmed(&st, level) ? 0 : EIO;
+    if (!out) return EINVAL;
+    *out = (X9Torch27DeviceState){0};
+    if (!device) return ENODEV;
+    if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
+        return EACCES;
+    if (!device.isConnected) return ENODEV;
+    X9Torch27DeviceState state = { .hasTorch = device.hasTorch };
+    if (state.hasTorch) {
+        state.available = device.isTorchAvailable;
+        state.active = device.isTorchActive;
+        state.level = device.torchLevel;
+        if (!isfinite(state.level) || state.level < 0 || state.level > 1) return EPROTO;
+    }
+    if (!device.isConnected) return ENODEV;
+    *out = state;
+    return 0;
+}
+
+int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out)
+{
+    return x9_torch_status_read(session ? session->fd : -1, out);
 }
 
 int X9Torch27Stop(X9Torch27 **session)
@@ -276,7 +292,7 @@ int X9Torch27Stop(X9Torch27 **session)
     X9Torch27 *s = *session;
     if (!s) return 0;
     *session = NULL;
-    int e = torch_write_checked(s->fd, 0);
+    int e = x9_torch_write_checked(s->fd, 0, NULL);
     if (close(s->fd) && !e) e = errno;
     free(s);
     return e;
@@ -294,7 +310,7 @@ int X9Torch27Set(X9Torch27 **session, float level)
         if (s->fd < 0) { int e = errno; free(s); return e; }
         *session = s;
     }
-    int e = torch_write_checked((*session)->fd, value);
+    int e = x9_torch_write_checked((*session)->fd, value, NULL);
     if (e) { int stop = X9Torch27Stop(session); return stop ? stop : e; }
     return 0;
 }
