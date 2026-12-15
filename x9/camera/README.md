@@ -1,5 +1,18 @@
 # X9 原生相机桥
 
+## iOS 27（24A446）：系统已创建相机设备，尚未采集首帧
+
+**真机 r94 · 2026-12-14。** 启动后 5.486 秒，媒体服务创建了后置广角和前置两路流。
+5.546 秒和 5.657 秒分别预留，7.664 秒两路都在采集图启动前释放。
+本次记录中两路都是 `worker_started=0`、`frames=0`，没有实际驱动传感器取帧。
+稍后 `cameracaptured` 还记录了着色器编译失败，不能据此推断它导致了先前的释放。
+系统相机的预览、拍照、切镜和录像仍待实测。
+
+**Mac 回归 · 2026-12-15。** [Capture27](capture27.h) 的合成 RAW10 输入可以送到
+AVFoundation 离屏预览层。测试覆盖三帧池背压和 5 种等待异常；会话失效后撤回，
+先前交给调用方的样本仍可用。另见 [HEIC / MOV 文件回读](../hevc/export27/README.md)。
+这些测试不经过手机的相机服务或传感器。
+
 ## r92 首帧等待与只读观察（主机验证）
 
 r92 只记录了前后摄 ID 和注册成功。没有找到启动请求、STREAM-ON、RAW WAIT、
@@ -107,11 +120,11 @@ xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,und
 Apple 的 [Core Media I/O 相机扩展](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)
 是 macOS 机制。这里没有注册 iOS AVCaptureDevice，也没有接入系统相机。
 
-## 24A446 离线适配（2026-12-14）
+## 24A446 早期离线适配（r67，2026-12-14）
 
 r67 中 0.509 s 双传感器 ID 9186/0615、platform=4、flags=1；
 2.265 s 仍见 CAMERA 和 TORCH 各自 bridge unavailable errno=30。
-两个库的调用约定和入口校验仍针对 20H392。不可把旧库当成
+当时两个库的调用约定和入口校验仍针对 20H392。不可把旧库当成
 24A446 的媒体服务适配，不能从传感器识别推断预览可用。
 cameracaptured 另有四种 imgBlk 着色器拒绝及两次渲染目标格式拒绝。
 
@@ -134,7 +147,7 @@ stats_us 含测光和白平衡，render_us 为转换时间。sof_to_nv12_us 截�
 camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输入，
 仅验证数值和布局。另见 test_frame_rate.c。未验收真机取景、录像或退役。
 
-## 当前状态（2026-11-26）
+## 早期适配记录（2026-11-26，非 iOS 27 验收）
 
 - 历史 diag12–17 聚焦 close/TG gate-off 与 guard reuse。`CAM_GUARD_REUSE_NS=0` 时
   gate-off/receive/DMA stop/IRQ close 通过，但 close 约 100–190 s，随后在 SMMU
@@ -145,8 +158,7 @@ camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输�
   retire。候选方向是第二路“影子流”成功但不碰硬件，保持主摄多帧；仍未证明稳定出帧。
 - 当前没有非黑多帧、完整 read、PixelBufferHandler/屏幕预览、照片或视频验收。
 - 下文 2026-11-18 的 log 356 与各阶段实现记录是历史证据；其中“无 native caller”等描述只对应
-  当时状态，不能覆盖后续源码，也不能替代当前候选日志。当前交接见
-  [`../../NOTES.md`](../../NOTES.md)。
+  当时状态，不能覆盖后续源码。当前实测以本文开头和[项目总览](../../README.md)为准。
 
 ## 历史状态（2026-11-18，log 356）
 
@@ -247,7 +259,7 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 
 设备不支持临时 `fastboot boot`。只有用户明确授权时才写 `boot_b`，由用户手动启动并提供新日志；
 沿用 GPU280 时无需 mailbox。不默认启用 `x9_mgwipe=3` 缓存重建。确切提交、候选路径、构建结果与
-下一动作见 [`../../NOTES.md`](../../NOTES.md) 的相机交接。
+以上是旧版本的定位记录。当前系统相机的观测范围见本文开头。
 
 ## 基础接口与历史实现记录
 

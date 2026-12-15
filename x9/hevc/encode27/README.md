@@ -1,5 +1,17 @@
 # 420f camera samples → HEVC / HEIC
 
+## Mac 回读结果 · 2026-12-15
+
+在 1080p 和 4K 两种尺寸下，[合成图案测试](run.sh) 每种都通过了 **120 帧 HEVC**
+和 **11 张 HEIC** 的像素检查。VideoToolbox 报告两组 HEVC 均使用 Mac 的硬件编码器。
+视频不按实时速率送入，吞吐量不能当成手机录像帧率。下面的轮询对照是另一次实验；
+其中 4K 的进程总 CPU 时间反而增加，不能据此宣称省电。
+
+文件封装与读取见 [export27](../export27/README.md)。r94 未采集到手机相机帧，
+没有 PLJ110 镜头到文件的实测结果。
+
+## App-side encoder API
+
 Opt-in app-side public APIs, not a global registration, installer, camera session
 or muxer. Link `encode27.m` with ARC and the frameworks in `build-ios.sh`.
 Call on a serial capture queue with an autorelease pool per iteration:

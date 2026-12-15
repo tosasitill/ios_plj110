@@ -1,5 +1,17 @@
 # Capture27 → HEIC / HEVC QuickTime → ordinary media consumers
 
+## Mac 文件回读 · 2026-12-15
+
+[离线测试](run.sh) 以合成 RAW10 输入 [Capture27](../../camera/README.md)。
+1080p HEIC 的八色条回读最大通道误差为 **2/255**（测试上限 5/255）。
+仅含视频的 HEVC MOV **12/12 帧**通过像素、时间戳和色彩标记检查。
+已失效的采集请求不生成文件；调用方已保留的样本在停止和重开会话后仍可导出。
+
+r94 的真机相机流没有启动。这些结果不验证镜头色彩、手机编解码、系统相册写入
+或壁纸显示。[编码器](../encode27/README.md) 的独立测试与这里的文件回读分开计数。
+
+## App-side export API
+
 App-side export, not a system codec registration. Requires the app to already
 own a valid camera session and have consent to capture. No camera startup,
 automatic PhotoKit save or global hook is installed by this library.
@@ -46,7 +58,7 @@ x9/hevc/export27/run.sh --timing
 x9/hevc/export27/run.sh --timing-uhd
 x9/hevc/export27/run.sh --work
 x9/hevc/export27/run.sh --first-photo
-DEVELOPER_DIR="$HOME/Downloads/Xcode.app/Contents/Developer" x9/hevc/export27/run.sh --ios
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/hevc/export27/run.sh --ios
 ```
 
 Host: macOS CLT with macOS 14.4+ SDK. The test reuses only the existing

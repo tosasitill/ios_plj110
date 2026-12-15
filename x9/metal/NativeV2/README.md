@@ -1,6 +1,25 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
-### 24A446 performance and diagnostics
+## iOS 27（24A446）：r2083 真机记录与后续修复
+
+**真机 · 2026-12-14。** r93 进入桌面；r94 中 backboardd、SpringBoard 和
+iconservicesagent 都拿到了 NativeV2 设备。启动后 56.349 秒结束的 2 秒窗口内，
+`presents=240`、`submits=203`，分别统计软件呈现和显示提交。计数不能证明
+屏幕无闪烁、黑帧或缺失图标。两轮记录均早于以下修复。
+
+**Mac 回归 · 2026-12-15。** `23fdc37c` 清除渲染通道间残留的状态和绑定，
+`561e3fed` 在顶点或片元缓冲显式解绑时令旧 FAU 模板失效。
+从 [rust/](rust/) 运行以下命令通过 **258 项**、默认跳过 4 项。
+这些用例不驱动手机 GPU，也未证明上述缺陷就是真机闪烁或黑屏的原因。
+
+```sh
+cargo test --offline --locked -q -p x9nm-plan -p x9nm-ffi
+```
+
+[主机 A/B 方法与结果](#host-coverage-and-performance-comparison)使用的是更早的两个版本，
+不应把其中的 CPU 降幅归到这两次修复。下文的早期修订与阶段表只记录各阶段的状态。
+
+## Earlier 24A446 performance and diagnostics
 
 2079 enables fixed-index primitive restart on indexed triangle strips and
 line strips. The r76 faulting submission contained 23 UInt16 triangle strip
@@ -31,8 +50,12 @@ load/store actions and ten draws. A match fails the command buffer before
 submission through the normal error completion path. An affected icon may
 be missing. Keep this workaround scoped until the fragment workload can
 complete on the GPU. Earlier host-only qualification below is historical.
-Selected at run time by boot token `x9_metal_native=1`; without it the legacy
-metal2vulkan/PanVK line in `../General` runs unchanged.
+
+## Architecture
+
+The [dedicated V2 factory](plugin/X9NMV2PluginFactory.mm) used by the 2001+
+line does not contain the legacy metal2vulkan/PanVK backend. Earlier mixed
+bundles used a runtime selector. See the [backend overview](../README.md).
 
 ```
 Apple Metal API (backboardd / SpringBoard / QuartzCore / apps)
@@ -54,7 +77,7 @@ SweetX9Render (kernel: ABI v1 ops 0-14 unchanged; v2 ops in SweetX9RenderV2.inc,
 Reference design: UniXNU/NativeMetal `f884d7ea` (NativeMetal V2, not AdrenoMetal). Only
 contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, GOP) is used.
 
-## What Phase 1 contains
+## Phase 1 snapshot (historical)
 
 | Piece | State |
 |---|---|
@@ -67,7 +90,7 @@ contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, G
 | Device reconciliation (`docs/reconciliation/MTLDevice.tsv`) | see the current numbers from `tools/reconcile.py` |
 | Encoders, resources, compiler, present | refused honestly (nil encoder / refused commit), counted in `x9nmv2_status` |
 
-## What Phase 2 contains
+## Phase 2 snapshot (historical)
 
 | Piece | State |
 |---|---|
