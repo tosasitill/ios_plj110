@@ -7,6 +7,15 @@ objects**. This directory is the source of truth for the overlay;
 `x9/build/build.py` compiles and links it. That count is a host-build result,
 not a device feature claim.
 
+## What was verified on iOS 27
+
+The archived r94 device boot (24A446) entered the graphics session and reported
+a writable APFS container. That does not establish working call audio,
+fast-charge negotiation, or sensor capture. The later offline regressions cover
+stale modem messages, charge detach handling, and sensor-request retirement; the
+updated source has not been validated on device. See the [current status
+matrix](../../README.md).
+
 | Path | Contents |
 | --- | --- |
 | `src/` | Overlay sources and headers at their XNU-relative paths |

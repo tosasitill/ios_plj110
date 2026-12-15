@@ -1,6 +1,12 @@
 # OPPO Find X9（PLJ110 / MT6993）实现说明
 
-当前 iOS 27（24A446，D93）路线使用 arm64e fileset、32 GiB APFS 根盘和 NativeV2 Metal。r62a 已启动 SpringBoard，iconservicesagent 的 13-pass 提交可完成，无片元阶段提交失败已消失，桌面图标仍缺失。详见 [当前状态](../README.md) 和 [iOS 27 构建入口](xnu/ios27/README.md)。
+## 当前状态 · iOS 27（24A446，D93）
+
+最新保留的真机记录是 **r94**：APFS 已挂载，SpringBoard 加载了 NativeMetal，1254×2760 画布对应 1256×2760 面板。日志里的软件呈现次数不等于面板实际帧率。r93 曾进入桌面，但图标、壁纸、通话、相机及音频仍未完整验收。
+
+r94 之后的渲染状态、缓冲解绑和相机旧请求撤销修复已通过 Mac 离线回归，尚未上机。见[仓库首页](../README.md)的真机、主机与待验收清单；各模块见[内核](kernel/README.md)、[iOS 27 内核与 KEXT](xnu/ios27/README.md)、[图形](metal/README.md)、[相机](camera/README.md)和[基带](baseband/README.md)。
+
+## 历史配置 · iOS 16.7.16
 
 以下启动链记录 iOS 16.7.16（20H392，D22）的历史配置。
 
