@@ -3,6 +3,7 @@
 OPPO Find X9（PLJ110，MT6993，16 KiB），iOS 27 24A446，保留 D93。`nmv2-perf-r93` / 插件 `r2083`（基于 `main` `8475281a`）已写入 mailbox、刷写 `boot_b` 并实测进入 iOS 27 桌面；用户实测声音、振动、蜂窝数据、相机均不可用。手机停在唯一 bootloader fastboot 槽 b，`boot_b` 为 `nmv2-perf-r93`。
 
 ## 1. 当前状态
+- **2026-12-15 构建中断**：源码 `d7407bf5`；`python3 -I x9/build/prepare-local.py --check --ios27` exit 0。`SDKROOT=$(xcrun --sdk macosx --show-sdk-path) python3.13 -I x9/build/build.py plugins --revision 2084 --plugin-arch arm64e --name nmv2-plugins-r2084-arm64e-r1` exit 1：`rust-pac-rewrite.py` 对 `x9nm_plan::emit::emit_with_scratch` 的 `br x13`（0x90370）无法分类并 fail-closed；详见 `x9/out/nmv2-plugins-r2084-arm64e-r1/build.log`。未生成可用插件或配套 boot，未操作设备。下一步核对该分支指令及跳转表证据，修复并验证 PAC 分类后重新构建新名称。
 - **夜间首批 PLJ110 修复**：MT6993 I²C1 FIFO 已接 SC8547D 状态读取；PPS 改从父级 IRQ 快照捕获事务、通过 SWINF2 交给工作循环，不再让夹具补事务号；两条仍缺真实硬件接管。手电筒隔离只读和独占写的关闭生命周期，保持权限、温控、限流和关灯失败保护。主机 9 套调度/充电测试、torch owner 回归及 ARM64/arm64e 单对象检查通过。控制中心尚未接通、未上机。
 - **r94 对照及快充适配（无真机启用）**：接入 MT6379 与 X9 现有 PMIF-P/SWINF2 的受控访问，并为 SC8547D 的板级 I²C、IRQ 和厂商 CPA 回调接到会话层。UFCS 必须确认 PING 后的完整策略状态，不以瞬态握手位判断。9 套充电/调度及 17 项报告回归通过；适配代码均未注册为实机所有者。PPS 缺真实 pd_evt/受保护端口所有者；厂商模式缺 MT6993 I²C1/中断与鉴权保护所有者。r94 能创建相机设备，但相机提供方仍不支持 TorchLevel；/private/var 仍无 Data Protection，57.228 秒 USB 未覆盖壁纸点击。上游 sheng（639d6a0）的壁纸首帧隔离只诊断渲染，高通 UCSI/ADSP 也不是 MT6993 可移植驱动。未打包、刷写或改权限。
 - **MT6379 USB-PD 收发层（未绑定真机）**：TCPCI SOP 请求封包、收包解码与发送结果已接到主动 PPS 策略；父 regmap 内存桩验证固定 PD、PPS、短传输、拒绝回退、续约、同批中断及断线清退。7 套调度/充电回归与 ARM64 独立对象编译通过。真实可写 PMIF、`pd_evt`、GoodCRC 初始化和保护回调未绑定；不会在当前构建协商。未打包或改设备。[接口及缺项](x9/sched/PPS.md)
