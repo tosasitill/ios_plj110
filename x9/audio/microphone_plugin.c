@@ -25,7 +25,11 @@ enum {PLUGIN=1,CODEC=2,INPUT=3,SOURCE=4};
 #define MIC_SOURCE 'imic'
 static UInt32 codec_frames=X9DefaultFrames;
 _Static_assert(X9MaxFrames <= X9_MIC_MAX_READ_FRAMES, "HAL reads must fit one mic transfer");
-#define PERIOD 512u
+/* The host clock cadence is independent of the requested IO buffer.
+ * AudioServerPlugIn.h requires at least 10923 frames per zero stamp. */
+enum { X9MicZeroPeriod = X9_MIC_RING_FRAMES / 2u };
+_Static_assert(X9MicZeroPeriod >= 10923 && !(X9_MIC_RING_FRAMES % X9MicZeroPeriod),
+               "HAL microphone period must cover an integral part of the ring");
 #define MAX_IO_FRAMES X9_MIC_MAX_READ_FRAMES
 #define MAX_CLIENTS 64u
 struct client {UInt32 id;bool used,running;};
@@ -325,7 +329,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:WORD(0);break;
         case kAudioDevicePropertyLatency:WORD(256);break;
         case kAudioDevicePropertySafetyOffset:WORD(256);break;
-        case kAudioDevicePropertyZeroTimeStampPeriod:WORD(PERIOD);break;
+        case kAudioDevicePropertyZeroTimeStampPeriod:WORD(X9MicZeroPeriod);break;
         case kAudioDevicePropertyIsHidden:WORD(0);break;
         case kAudioDevicePropertyNominalSampleRate:NUMBER(X9_MIC_RATE);break;
         case kAudioDevicePropertyAvailableNominalSampleRates:
@@ -488,7 +492,7 @@ static OSStatus timestamp(__unused AudioServerPlugInDriverRef d,AudioObjectID o,
                 else {anchor=s.last_host_time-(UInt64)span;clock_valid=true;}
             }
             if(!e) {
-                Float64 frame=(Float64)(((s.captured_frames-1)/PERIOD)*PERIOD);
+                Float64 frame=(Float64)(((s.captured_frames-1)/X9MicZeroPeriod)*X9MicZeroPeriod);
                 long double offset=(long double)frame*ticks_per_frame;
                 if(offset>(long double)(UINT64_MAX-anchor))e=stream_fault();
                 else {*sample=frame;*time=anchor+(UInt64)offset;*out_seed=seed;}
