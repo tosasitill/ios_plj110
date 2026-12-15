@@ -22,6 +22,7 @@
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
 #include "speaker_timeline.h"
+#include "speaker_notices.h"
 _Static_assert(sizeof(X9AudioControl) == 112, "PCM ABI v1 size");
 
 enum { kPlugIn = kAudioObjectPlugInObject, kDevice = 2, kOutStream = 3, kInStream = 4, kVolume = 5,
@@ -687,24 +688,8 @@ static void refreshControlState(void *context) {
     gControlDirty = false;
     AudioServerPlugInHostRef host = gHost;
     pthread_mutex_unlock(&gLock);
-    if (!changed || !host) return;
-    /* Notify only from the non-realtime control queue, outside HAL lock.
-     * Publish the containing list before the device/stream properties. */
-    const AudioObjectPropertyAddress plugin[] = {
-        {kAudioPlugInPropertyDeviceList, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
-        {kAudioObjectPropertyOwnedObjects, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain}};
-    const AudioObjectPropertyAddress device[] = {
-        {kAudioDevicePropertyDeviceIsAlive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyDeviceIsRunning, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyClockIsStable, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyDeviceCanBeDefaultDevice, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyDeviceCanBeDefaultSystemDevice, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain},
-        {kAudioDevicePropertySafetyOffset, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain}};
-    AudioObjectPropertyAddress stream = {kAudioStreamPropertyIsActive, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-    host->PropertiesChanged(host, kPlugIn, 2, plugin);
-    host->PropertiesChanged(host, kDevice, 7, device);
-    host->PropertiesChanged(host, kOutStream, 1, &stream);
+    static X9SpeakerNotices notices;
+    x9_speaker_notify(&notices, host, changed, kPlugIn, kDevice, kOutStream);
 }
 static OSStatus stopDevice(void) {
     if (!gConnect) return gStopFailed ? kAudioHardwareUnspecifiedError : 0;
