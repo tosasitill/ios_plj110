@@ -21,6 +21,23 @@
 
 本地输入清单见 NOTES.md 第 2.2 节。除 prepare-local.py --check --ios27 外，还需 .local/x9/work/x9-metal-render 下的 mesa-nmv2-src、build-nmv2-ios-arm64e，local.json 的 camera_vendor_root，x9/out 下的 sil-root、ios27-xnu-ram-r1（UniXNU、prepare.identity、iig）、ios27-xnu-kext-r1（XnuPrelink、references-r1/kpi.macho），以及 .local/x9/ios27/baseband 的三个外置基带文件（Mav17-external.pack、baseband-firmware.json、baseband_firmware.h；boot 步骤把它们复制进每轮目录）。x9/kernel/generated 中缺少的私有生成头（*.inc）由 plj 从 .local/x9/ios27/generated 补齐，不覆盖已有文件；其中 x9_baseband_mav24.inc 必须存在且 X9_BBFW24_PRESENT 为 1。独立 Capture27 不随此流程安装。
 
+## D93 音频资源：根盘准备
+
+`plj boot` 在每轮先重编自有扬声器、麦克风、振动 HAL（arm64e），再回填其他私有生成头。
+这些是内核镜像的输入，不会补齐 System 根盘的原厂调校资源，也不代表真机已安装。
+
+`apfs_userdata.py check-d93-audio --apple-input .local/apple/ios27-24A446` 从 D93AP
+（iPhone17,1）24A446 原厂 BuildManifest 选择 OS、SystemOS、AppOS，分别核对其 SHA-384：
+`043-70165-666.dmg.aea`、`043-69419-713.dmg.aea`、`043-69297-793.dmg`。
+报缺失时只能使用用户已有的同版同机型官方输入，不能拿 D421/D431 或其他构建改名代替。
+
+如已有从同组原厂输入准备好的只读 System 源挂载，可加 `--source <挂载根>` 核对
+`Library/Audio/Tunings/D93/VAD`、Haptics 和系统请求的 D93 AU preset。布局检查不验证
+解包来源或实际图解析；源挂载和包装文件必须来自同一组输入。确认准备新本机容器时，
+原有 `seed-system` 流程可加 `--d93-audio-input <官方输入目录>`，在挂载目标前先拒绝缺包、
+摘要不匹配或布局不完整的源，复制后复查。它不支持就地修补现用根盘，不往 Data 伪装覆盖，
+也不写设备。验收需另行取得虚拟设备、扬声器/Actuator 端口、StartIO 和实际输出的证据。
+
 ## 构建耗时
 
 终端显示各命令耗时。kernel 的 +秒数从内核步骤开始累计，依次进入 prepare、xnu、link、prelink、boot。每次仍使用新目录。Metal 编译器让 make 检查所有对象，通过 ccache 复用相同编译输入。XNU 使用原生 CCACHE 接口，调试路径映射到 /x9/sweet，保留 .d 依赖文件，省略 -MJ 及 compile_commands.json。可在该次目录执行 `CCACHE_STATSLOG="$PWD/ccache.stats" ccache --show-log-stats` 查看统计。

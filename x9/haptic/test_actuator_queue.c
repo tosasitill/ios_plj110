@@ -131,6 +131,7 @@ static void check_availability(AudioServerPlugInDriverRef d,bool available)
 }
 
 static unsigned route_notices;
+static unsigned reject_list_notices, accepted_list_notices;
 static OSStatus observe_route(AudioServerPlugInHostRef h,AudioObjectID obj,UInt32 n,
                               const AudioObjectPropertyAddress *a)
 {
@@ -140,6 +141,15 @@ static OSStatus observe_route(AudioServerPlugInHostRef h,AudioObjectID obj,UInt3
     pthread_mutex_unlock(&lock);
     /* The host may re-enter the property callbacks synchronously. */
     check_availability(&driver,available);
+    if(obj==PLUGIN) {
+        assert(n==2 && a[0].mSelector==kAudioPlugInPropertyDeviceList &&
+               a[1].mSelector==kAudioObjectPropertyOwnedObjects);
+        if(reject_list_notices) {
+            --reject_list_notices;
+            return kAudioHardwareUnspecifiedError;
+        }
+        ++accepted_list_notices;
+    }
     for(UInt32 i=0;i<n;++i){
         if(obj==ACTUATOR && a[i].mScope==kAudioObjectPropertyScopeOutput){
             if(a[i].mSelector==kAudioDevicePropertyDeviceCanBeDefaultDevice)route_notices|=1;
@@ -173,8 +183,10 @@ static void check_discovery(AudioServerPlugInDriverRef d)
     check_availability(d,false);
     check_owned(d,PLUGIN,NULL,0,0);
     unsigned writes=attempts;
+    reject_list_notices=1;
     for(int i=0;i<500;i++)service(NULL);
-    assert(route_notices==7);route_notices=0;
+    assert(route_notices==7 && accepted_list_notices==0 && reject_list_notices==0);
+    route_notices=0;
     check_availability(d,true);
     check_owned(d,PLUGIN,NULL,0,ACTUATOR);
     check_owned(d,PLUGIN,&control,sizeof(control),0);
@@ -186,14 +198,21 @@ static void check_discovery(AudioServerPlugInDriverRef d)
     check_owned(d,ACTUATOR,NULL,sizeof(classes),0);
     check_owned(d,OUTPUT,&base,sizeof(base),0);
     for(int i=0;i<500;i++)service(NULL);
+    if(accepted_list_notices!=1) {
+        fputs("FAIL: host lost Actuator discovery after a transient DeviceList rejection\n",stderr);
+        exit(1);
+    }
     assert(route_notices==0);
     device.flags=X9_HAPTIC_FAULT;
-    for(int i=0;i<500;i++)service(NULL);
-    assert(route_notices==7);route_notices=0;
+    reject_list_notices=99;
+    for(int i=0;i<2500;i++)service(NULL);
+    assert(route_notices==7 && reject_list_notices==95 && accepted_list_notices==1);
+    route_notices=0;
     check_availability(d,false);check_owned(d,PLUGIN,NULL,0,0);
     device.flags=X9_HAPTIC_READY;
+    reject_list_notices=0;
     for(int i=0;i<500;i++)service(NULL);
-    assert(route_notices==7);route_notices=0;
+    assert(route_notices==7 && accepted_list_notices==2);route_notices=0;
     check_availability(d,true);
     assert(!running && fd<0 && writes==attempts);
     puts("PASS: actuator enumeration, class filters, ready/lost/recovered notifications without IO");

@@ -287,7 +287,73 @@ def attach_apfs(image):
         raise
 
 
-def seed_system(image, source, bootstrap_var=None):
+D93_SOURCE_COMPONENTS = ('OS', 'Cryptex1,SystemOS', 'Cryptex1,AppOS')
+D93_TUNINGS = Path('Library/Audio/Tunings')
+D93_SPATIAL_PRESET = Path('System/Library/Audio/Tunings/D93/AU/d93-aumx-3dem-appl.aupreset')
+
+
+def check_d93_source_inputs(directory):
+    """Compare the wrapped local images to the existing D93 donor manifest."""
+    sys.path.insert(0, str(ROOT / 'x9/xnu/ios27'))
+    try:
+        from donor import identity
+        manifest = identity(directory)
+    finally:
+        sys.path.pop(0)
+    components = []
+    for key in D93_SOURCE_COMPONENTS:
+        desc = manifest[key]
+        name = desc['Info']['Path']
+        if (Path(name).name != name or desc['Info']['HashMethod'] != 'sha2-384'
+                or len(desc['Digest']) != 48):
+            raise ValueError(f'Unexpected D93 {key} member in BuildManifest')
+        member = directory / name
+        if not member.is_file():
+            raise FileNotFoundError(f'Missing local Apple D93 {key} member: {name}')
+        components.append((key, member, desc['Digest']))
+    for key, member, expected in components:
+        with member.open('rb') as stream:
+            actual = hashlib.file_digest(stream, 'sha384').digest()
+        if actual != expected:
+            raise ValueError(f'D93 {key} member digest mismatch: {member.name}')
+
+
+def readonly_system_source(source):
+    source = source.resolve(strict=True)
+    info = plistlib.loads(run(['diskutil', 'info', '-plist', str(source)]).encode())
+    if info.get('MountPoint') != str(source) or info.get('WritableVolume') is not False:
+        raise ValueError('System source must be the root of a read-only mounted volume')
+    return source
+
+
+def check_d93_audio_tree(source):
+    """Verify loader-visible layout, not a signature or end-to-end audio check."""
+    def asset(rel):
+        path = source / rel
+        if not path.resolve().is_relative_to(source):
+            raise ValueError(f'D93 audio path escapes System root: {rel}')
+        return path
+
+    def has_files(rel):
+        directory = asset(rel)
+        return directory.is_dir() and any(asset(entry.relative_to(source)).is_file() and
+                                           entry.stat().st_size > 0
+                                           for entry in directory.rglob('*'))
+
+    with asset(Path('System/Library/CoreServices/SystemVersion.plist')).open('rb') as stream:
+        version = plistlib.load(stream)
+    if version.get('ProductBuildVersion') != '24A446':
+        raise ValueError('Expected a 24A446 System root for D93 audio')
+    if not has_files(D93_TUNINGS / 'D93/VAD'):
+        raise ValueError('Missing or empty Library/Audio/Tunings/D93/VAD; D421/D431 are not substitutes')
+    if not any(has_files(D93_TUNINGS / branch) for branch in ('D93/Haptics', 'Generic/Haptics')):
+        raise ValueError('No non-empty Haptics resources under Library/Audio/Tunings')
+    preset = asset(D93_SPATIAL_PRESET)
+    if not preset.is_file() or not preset.stat().st_size:
+        raise ValueError(f'Missing D93 audio preset: {D93_SPATIAL_PRESET}')
+
+
+def seed_system(image, source, bootstrap_var=None, *, d93_audio_input=None):
     if os.geteuid() != 0:
         raise ValueError('seed-system must run as root to preserve owners')
     sidecar = image.with_suffix(image.suffix + '.json')
@@ -295,10 +361,12 @@ def seed_system(image, source, bootstrap_var=None):
     seeded = report.get('system_seeded')
     if seeded and (not bootstrap_var or seeded.get('bootstrap_var')):
         raise ValueError('System volume is already seeded')
-    source = source.resolve()
-    info = plistlib.loads(run(['diskutil', 'info', '-plist', str(source)]).encode())
-    if info.get('MountPoint') != str(source) or info.get('WritableVolume') != False:
-        raise ValueError('System source must be the root of a read-only mounted volume')
+    source = readonly_system_source(source)
+    if d93_audio_input is not None:
+        if seeded:
+            raise ValueError('D93 audio seeding requires a fresh System volume, not in-place replacement')
+        check_d93_audio_tree(source)
+        check_d93_source_inputs(d93_audio_input)
     required = ('sbin/launchd', 'usr/lib/dyld', 'private/preboot/Cryptexes/OS',
                 'private/preboot/Cryptexes/App')
     if any(not (source / name).exists() for name in required):
@@ -355,6 +423,8 @@ def seed_system(image, source, bootstrap_var=None):
                 for name in required:
                     if not (target / name).exists():
                         raise ValueError('System copy missing ' + name)
+                if d93_audio_input is not None:
+                    check_d93_audio_tree(target.resolve(strict=True))
                 if (target / 'sbin/launchd').stat().st_uid != 0:
                     raise ValueError('System copy lost launchd ownership')
             finally:
@@ -364,6 +434,8 @@ def seed_system(image, source, bootstrap_var=None):
     result = inspect(image, report['data_role'])
     result.update({key: report[key] for key in ('built', 'host', 'seeded') if key in report})
     result['system_seeded'] = {'uuid': volume_uuid, 'at': now(), 'bootstrap_var': bool(bootstrap_var)}
+    if d93_audio_input is not None:
+        result['system_seeded']['d93_audio_host_preflight'] = '24A446'
     save(sidecar, result)
     if 'SUDO_UID' in os.environ:
         os.chown(sidecar, int(os.environ['SUDO_UID']), int(os.environ['SUDO_GID']))
@@ -786,6 +858,11 @@ def main():
     p.add_argument('image', type=Path)
     p.add_argument('--source', type=Path, required=True)
     p.add_argument('--bootstrap-var', type=Path, help='stock var tree for pre-mount PID 1 preparation')
+    p.add_argument('--d93-audio-input', type=Path,
+                   help='require the D93 24A446 Apple inputs and audio layout before seeding a fresh System volume')
+    p = sub.add_parser('check-d93-audio', help='offline check of local D93 Apple inputs and mounted audio resources')
+    p.add_argument('--apple-input', type=Path, required=True, help='local D93 BuildManifest and Apple image members')
+    p.add_argument('--source', type=Path, help='read-only mount of the matched System root')
     for name in ('provision', 'rewrite', 'adopt'):
         p = sub.add_parser(name, help='adopt: verify + publish a container written on-device by '
                            'apfs_device_install.sh' if name == 'adopt' else None)
@@ -803,8 +880,19 @@ def main():
     elif a.cmd == 'seed':
         r = seed_data(a.image, a.source, a.appsync_runtime, a.display_build,
                       skip_migration=a.skip_migration, skip_setup=a.skip_setup)
+    elif a.cmd == 'check-d93-audio':
+        try:
+            check_d93_source_inputs(a.apple_input)
+            if a.source is not None:
+                check_d93_audio_tree(readonly_system_source(a.source))
+        except (OSError, KeyError, ValueError, subprocess.CalledProcessError) as error:
+            ap.error(str(error))
+        print('D93 24A446 local members match the manifest; ' +
+              ('mounted audio layout checked (no device verification).'
+               if a.source is not None else 'mounted audio layout not checked.'))
+        return
     elif a.cmd == 'seed-system':
-        r = seed_system(a.image, a.source, a.bootstrap_var)
+        r = seed_system(a.image, a.source, a.bootstrap_var, d93_audio_input=a.d93_audio_input)
     else:
         provision(a, rewrite=a.cmd == 'rewrite', adopt=a.cmd == 'adopt')
         return

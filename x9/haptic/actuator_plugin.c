@@ -107,9 +107,22 @@ static OSStatus stop_device(void)
     if(fault){fault=false;++seed;dirty=true;HLOG("fault cleared after clean STOP gen=%llu",(unsigned long long)b.generation);}
     ready=qualified(&b);return 0;
 }
-static void notify(bool availability_changed)
+enum {NoticeList=1,NoticeDevice=2,NoticeRoute=4,NoticeStream=8};
+static unsigned changed_notices;
+/* Caller holds lock; the timer alone delivers/retries across the host ABI. */
+static void note_change(bool availability_changed)
 {
+    changed_notices|=NoticeList|NoticeDevice;
+    if(availability_changed)changed_notices|=NoticeRoute|NoticeStream;
+}
+static void notify(unsigned changed)
+{
+    static unsigned pending,remaining,wait;
     if(!host)return;
+    if(changed){pending|=changed;remaining=4;wait=0;}
+    if(!pending || !remaining)return;
+    if(wait){--wait;return;}
+    --remaining;wait=499; /* timer runs every 1 ms; at most 3 retries */
     AudioObjectPropertyAddress p[]={
         {kAudioPlugInPropertyDeviceList,kAudioObjectPropertyScopeGlobal,0},
         {kAudioObjectPropertyOwnedObjects,kAudioObjectPropertyScopeGlobal,0}};
@@ -119,9 +132,13 @@ static void notify(bool availability_changed)
         {kAudioDevicePropertyDeviceCanBeDefaultDevice,kAudioObjectPropertyScopeOutput,0},
         {kAudioDevicePropertyDeviceCanBeDefaultSystemDevice,kAudioObjectPropertyScopeOutput,0}};
     AudioObjectPropertyAddress stream={kAudioStreamPropertyIsActive,kAudioObjectPropertyScopeGlobal,0};
-    host->PropertiesChanged(host,PLUGIN,2,p);
-    host->PropertiesChanged(host,ACTUATOR,availability_changed?4:2,d);
-    if(availability_changed)host->PropertiesChanged(host,OUTPUT,1,&stream);
+    if((pending&NoticeList) && !host->PropertiesChanged(host,PLUGIN,2,p))
+        pending&=~NoticeList;
+    if((pending&NoticeDevice) && !host->PropertiesChanged(host,ACTUATOR,pending&NoticeRoute?4:2,d))
+        pending&=~(NoticeDevice|NoticeRoute);
+    if((pending&NoticeStream) && !host->PropertiesChanged(host,OUTPUT,1,&stream))
+        pending&=~NoticeStream;
+    if(!remaining)pending=0;
 }
 static OSStatus start_device(void)
 {
@@ -200,7 +217,9 @@ static void service(__unused void *context)
     }
     bool changed=dirty || was!=ready;dirty=false;
     bool output_changed=available!=output_available_locked();
-    pthread_mutex_unlock(&lock);if(changed || output_changed)notify(output_changed);
+    if(changed || output_changed)note_change(output_changed);
+    unsigned notices=changed_notices;changed_notices=0;
+    pthread_mutex_unlock(&lock);notify(notices);
 }
 static ULONG retain_driver(__unused void *d){return atomic_fetch_add(&refs,1)+1;}
 static ULONG release_driver(__unused void *d)
@@ -248,7 +267,8 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
     bool available=output_available_locked();
     OSStatus e=s?stop_client(s):0;if(s)memset(s,0,sizeof(*s));
     bool changed=available!=output_available_locked();
-    pthread_mutex_unlock(&lock);notify(changed);return e;
+    note_change(changed);
+    pthread_mutex_unlock(&lock);return e;
 }
 static OSStatus config(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt64 a,__unused void *i)
 {return o==ACTUATOR?0:'!obj';}
@@ -389,7 +409,8 @@ static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,U
         HLOG("start client=%u result=%d running=%u gen=%llu",(unsigned)id,(int)e,running,(unsigned long long)generation);
     }
     bool changed=available!=output_available_locked();
-    pthread_mutex_unlock(&lock);notify(changed);return e;
+    note_change(changed);
+    pthread_mutex_unlock(&lock);return e;
 }
 static OSStatus stop_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
@@ -399,7 +420,8 @@ static OSStatus stop_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UI
     struct client *c=client(id);
     OSStatus e=c?stop_client(c):'!obj';
     bool changed=available!=output_available_locked();
-    pthread_mutex_unlock(&lock);notify(changed);return e;
+    note_change(changed);
+    pthread_mutex_unlock(&lock);return e;
 }
 static OSStatus timestamp(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id,Float64 *sample,UInt64 *time,UInt64 *out_seed)
 {

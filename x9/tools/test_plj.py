@@ -1,6 +1,7 @@
 """Offline checks only. No USB subprocess is allowed."""
 from pathlib import Path
 import runpy
+import tempfile
 import unittest
 from threading import Event
 from unittest.mock import Mock
@@ -11,6 +12,45 @@ class Safety(unittest.TestCase):
         self.api = runpy.run_path(str(Path(__file__).resolve().parents[2] / 'plj'))['flash'].__globals__
         self.api.update(serial='target', fb=['fastboot', '-s', 'target'],
                         step=Mock(), query=Mock(), rows=Mock(), state={})
+
+    def test_compile_boot_refreshes_arm64e_mic_before_private_fallbacks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            generated = root / 'x9/kernel/generated'
+            generated.mkdir(parents=True)
+            (generated / 'x9_camera_sensor_tables.inc').write_text('X9_HHMAIN_INIT_COUNT 1u')
+            fallback = root / '.local/x9/ios27/generated'
+            fallback.mkdir(parents=True)
+            mic = generated / 'x9_microphone_hal.inc'
+            (fallback / mic.name).write_text('stale arm64')
+            (fallback / 'x9_baseband_mav24.inc').write_text('X9_BBFW24_PRESENT 1')
+            # Cover both a fresh worktree and a worktree with the stale header.
+            for previous in (None, 'stale arm64'):
+                if previous is not None:
+                    mic.write_text(previous)
+                work = root / 'work'
+                work.mkdir(exist_ok=True)
+                img = root / 'x9/out/ios27-x9-fileset-sweet-work-r1-boot-r1/boot.img'
+
+                def step(label, *args):
+                    if label == 'microphone':
+                        self.assertEqual(args, ('python3.13', '-I', 'x9/audio/build-microphone.py',
+                                                '--developer-dir', '/xcode', '--out', work / label,
+                                                '--arch', 'arm64e'))
+                        mic.write_text('fresh arm64e')
+                    elif label == 'kernel':
+                        self.assertEqual(mic.read_text(), 'fresh arm64e')
+                        img.parent.mkdir(parents=True, exist_ok=True)
+                        img.write_bytes(b'boot')
+
+                run_step = Mock(side_effect=step)
+                self.api.update(ROOT=root, OUT=root / 'x9/out', HEADER=generated / 'render.h',
+                                work=work, cfg={'developer_dir': '/xcode', 'camera_vendor_root': '/vendor'},
+                                step=run_step, revision=lambda: 1, ensure_appsync=Mock(),
+                                package=lambda: (None, 'id'))
+                self.assertEqual(self.api['compile_boot']('id'), img)
+                self.assertEqual([call.args[0] for call in run_step.call_args_list],
+                                 ['audio', 'microphone', 'haptic', 'torch', 'camera', 'kernel'])
 
     def test_build_overlaps_update_and_joins_before_test(self):
         started, staged = Event(), Event()

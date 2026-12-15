@@ -1,8 +1,12 @@
 """Offline checks of apfs_userdata: superblock parsing, iOS 16 allowlist, sparse plan."""
+import hashlib
+import json
+import plistlib
 import struct
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import apfs_userdata as au
 
@@ -81,6 +85,77 @@ class ApfsUserdataTests(unittest.TestCase):
         blocks = {3: apsb(0, 1, 'System', xid=2), 4: apsb(0, 0x40, 'Renamed', xid=5)}
         vols = au.scan_volumes(lambda i: blocks.get(i, bytes(4096)), 8)
         self.assertEqual([(v['role'], v['name']) for v in vols], [(0x40, 'Renamed')])
+
+    def test_d93_source_requires_exact_identity_and_wrapped_members(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest = {}
+            for i, key in enumerate(au.D93_SOURCE_COMPONENTS):
+                member = f'part-{i}.dmg.aea'
+                body = bytes((i,))
+                manifest[key] = {'Info': {'Path': member, 'HashMethod': 'sha2-384'},
+                                 'Digest': hashlib.sha384(body).digest()}
+                (root / member).write_bytes(body)
+            body = dict(ProductBuildVersion='24A446', ProductVersion='27.0.1',
+                        SupportedProductTypes=['iPhone17,1'],
+                        BuildIdentities=[{'Info': dict(DeviceClass='d93ap', RestoreBehavior='Erase',
+                                                       Variant='Customer Erase Install (IPSW)'),
+                                          'ApChipID': '0x8140', 'ApBoardID': '0x0C',
+                                          'Manifest': manifest}])
+            path = root / 'BuildManifest.plist'
+            path.write_bytes(plistlib.dumps(body))
+            au.check_d93_source_inputs(root)
+            (root / 'part-1.dmg.aea').write_bytes(b'tampered')
+            with self.assertRaisesRegex(ValueError, 'digest mismatch'):
+                au.check_d93_source_inputs(root)
+            (root / 'part-0.dmg.aea').unlink()
+            with self.assertRaisesRegex(FileNotFoundError, 'Missing local Apple D93 OS member'):
+                au.check_d93_source_inputs(root)
+            body['SupportedProductTypes'] = ['iPhone12,3', 'iPhone12,5']
+            path.write_bytes(plistlib.dumps(body))
+            with self.assertRaisesRegex(ValueError, 'Expected iPhone17,1'):
+                au.check_d93_source_inputs(root)
+
+    def test_d93_audio_tree_requires_model_specific_vad_and_preset(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+
+            def write(rel, data=b'fixture'):
+                path = source / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                return path
+
+            version = 'System/Library/CoreServices/SystemVersion.plist'
+            write(version, plistlib.dumps({'ProductBuildVersion': '24A446'}))
+            write(au.D93_TUNINGS / 'D421/VAD/d42_actuator.austrip')
+            write(au.D93_TUNINGS / 'Generic/Haptics/fixture')
+            with self.assertRaisesRegex(ValueError, 'D421/D431 are not substitutes'):
+                au.check_d93_audio_tree(source)
+            write(au.D93_TUNINGS / 'D93/VAD/empty', b'')
+            with self.assertRaisesRegex(ValueError, 'Missing or empty'):
+                au.check_d93_audio_tree(source)
+            write(au.D93_TUNINGS / 'D93/VAD/fixture')
+            with self.assertRaisesRegex(ValueError, 'Missing D93 audio preset'):
+                au.check_d93_audio_tree(source)
+            write(au.D93_SPATIAL_PRESET)
+            au.check_d93_audio_tree(source)
+            write(version, plistlib.dumps({'ProductBuildVersion': 'wrong'}))
+            with self.assertRaisesRegex(ValueError, 'Expected a 24A446'):
+                au.check_d93_audio_tree(source)
+
+    def test_d93_locked_seed_rejects_wrong_source_before_attach(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / 'unused.img'
+            image.with_suffix('.img.json').write_text(json.dumps({'data_role': True}))
+            with patch.object(au.os, 'geteuid', return_value=0), \
+                 patch.object(au, 'readonly_system_source', return_value=root), \
+                 patch.object(au, 'check_d93_audio_tree', side_effect=ValueError('wrong System source')), \
+                 patch.object(au, 'attach_apfs') as attach:
+                with self.assertRaisesRegex(ValueError, 'wrong System source'):
+                    au.seed_system(image, root, d93_audio_input=root)
+                attach.assert_not_called()
 
     def test_reclassify_removes_only_own_blocks(self):
         r = lambda p, n: {'partition_block': p, 'blocks': n}
