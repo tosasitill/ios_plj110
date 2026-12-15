@@ -2267,3 +2267,61 @@ fn emit_scratch_reuses_buffers_and_isolates_state_across_errors_and_handle_recre
     );
     assert_eq!(e_reused.upload, e_fresh.upload);
 }
+
+/// A new Metal encoder records only the setters it receives. In particular there is no
+/// SET_SAMPLE_MASK, SET_RASTER, depth state or explicit unbind for the default state.
+fn fresh_encoder_draw() -> Vec<(u16, Vec<u8>)> {
+    vec![
+        (x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&clear_pass())),
+        (x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })),
+        direct(3, 3),
+        (x9nm_opcode::END_RENDER_PASS, Vec::new()),
+    ]
+}
+
+#[test]
+fn fresh_encoder_does_not_inherit_visibility_queries() {
+    let mut pass = clear_pass();
+    pass.visibility_buffer = tok(7);
+    let count = (x9nm_opcode::SET_VISIBILITY_RESULT,
+                 as_bytes(&X9nmVisibilityPayload { mode: 2, reserved: 0, offset: 8 }));
+    let mut cmds = frame(5, pass, vec![count, direct(3, 3)]);
+    cmds.extend(fresh_encoder_draw());
+    let e = run(&cmds).expect("the second pass does not use a visibility result buffer");
+    let mut draws = e.stream.words().split(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2);
+    assert_eq!(reg64(draws.next().unwrap(), idvs_sr::OQ), Some(0x2000_0008));
+    assert_eq!(reg64(draws.next().unwrap(), idvs_sr::OQ), Some(0));
+    assert_eq!(count_op(e.stream.words(), cs_opcode::RUN_IDVS2), 2);
+}
+
+#[test]
+fn fresh_encoder_draw_uses_its_own_default_state() {
+    let mut cmds = frame(5, clear_pass(), vec![
+        (x9nm_opcode::SET_SAMPLE_MASK, as_bytes(&X9nmSampleMaskPayload { mask: 0 })),
+        (x9nm_opcode::SET_RASTER, as_bytes(&X9nmRasterPayload {
+            cull_mode: dr::mtl::CULL_BACK, front_winding: 1, fill_mode: 0, depth_clip_mode: 0,
+        })),
+        (x9nm_opcode::SET_DEPTH_BIAS, as_bytes(&X9nmDepthBiasPayload {
+            bias: 1.5, slope: 1.0, clamp: 1.0, ..Default::default()
+        })),
+        direct(3, 3),
+    ]);
+    let fresh = fresh_encoder_draw();
+    let isolated = run(&fresh).unwrap();
+    cmds.extend(fresh);
+    let combined = run(&cmds).unwrap();
+    let mut draws = combined.stream.words().split(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2);
+    let a = draws.next().unwrap();
+    let b = draws.next().unwrap();
+    assert_eq!(written(a, idvs_sr::DCD1).unwrap() & 0xffff, 0);
+    assert_eq!(written(b, idvs_sr::DCD1).unwrap() & 0xffff, 0xffff, "all samples enabled");
+    for reg in [idvs_sr::DCD0, idvs_sr::DCD1, idvs_sr::DCD2] {
+        assert_eq!(written(b, reg), written(isolated.stream.words(), reg), "DCD register {reg}");
+    }
+    let zsd = (reg64(b, idvs_sr::ZSD).unwrap() - combined.upload_base) as usize;
+    let reference = (reg64(isolated.stream.words(), idvs_sr::ZSD).unwrap() - isolated.upload_base) as usize;
+    assert_eq!(&combined.upload[zsd..zsd + 32], &isolated.upload[reference..reference + 32]);
+    let fau = ((reg64(b, idvs_sr::VERTEX_FAU).unwrap() & 0x00ff_ffff_ffff_ffff) - combined.upload_base) as usize;
+    assert_eq!(le64(&combined.upload, fau), 0, "previous encoder's vertex buffer");
+    assert_eq!(le32(&combined.upload, fau + 256), 0);
+}

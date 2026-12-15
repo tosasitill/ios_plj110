@@ -1586,6 +1586,24 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         if let Some(dst) = resolve_dst {
             self.resolve_job(&p, &pass, dst)?;
         }
+        // The next Metal encoder emits only setters the caller actually uses. A stale
+        // zero sample mask, culling mode or depth test can suppress its first draw;
+        // a stale visibility query even rejects a normal pass with no result buffer.
+        // Reset at END rather than BEGIN: the recorder also accepts pipeline binds
+        // before BEGIN. Keep the batch's immutable descriptor caches and fences.
+        self.rpipe = None;
+        self.rpipe_handle = 0;
+        self.raster = dr::RasterState::default();
+        self.ds = None;
+        self.ds_refs = [0; 2];
+        self.bias = [0.0; 3];
+        self.blend_color = [0.0; 4];
+        self.sample_mask = 0xffff;
+        self.vis_mode = dr::mtl::VISIBILITY_DISABLED;
+        self.vis_offset = 0;
+        self.pass_vis = None;
+        self.scratch.rbind[VERTEX].reset_fast();
+        self.scratch.rbind[FRAGMENT].reset_fast();
         Ok(())
     }
 
