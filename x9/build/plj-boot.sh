@@ -58,6 +58,7 @@ $W/0042-x9-grow-apfs-root.patch:\
 $W/0043-x9-panel-reserved-dram-wcomb.patch:\
 $W/0044-x9-metal-before-systemos.patch:\
 $W/0045-x9-24a446-setup-migration.patch:\
+$W/0045b-x9-migration-unseed.patch:\
 $W/0046-x9-d93-canvas.patch:\
 $W/0047-x9-disable-retention-default.patch:\
 $W/0048-x9-digitizer-wire.patch:\

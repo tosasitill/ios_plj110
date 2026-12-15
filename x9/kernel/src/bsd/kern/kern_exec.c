@@ -7382,22 +7382,6 @@ sweet_x9_seed_migration(proc_t p, user_addr_t scratch, user_addr_t end)
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>LastSystemVersion</key><string>20H392</string><key>DMLastMigrationResults</key><dict><key>success</key><true/><key>buildVersion</key><string>20H392</string></dict></dict></plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
  extern boolean_t sweet_x9_ufs_root_writable(void);
-  /* One-shot unseed: rename the migration-complete marker aside so datamigrator sees a real
-   * pre-migration state. Only with x9_migration_unseed=1; the original is kept as
-   * com.apple.migration.x9-before-unseed.plist. */
- if(sweet_x9_arg("x9_migration_unseed",0)==1){
-  static const char mig[]="/private/var/mobile/Library/Preferences/com.apple.migration.plist";
-  static const char moved[]="/private/var/mobile/Library/Preferences/com.apple.migration.x9-before-unseed.plist";
-  if(!sweet_x9_ufs_root_writable())return EROFS;
-  if(!proc_is64bit(p)||scratch>end||sizeof(mig)+sizeof(moved)>end-scratch)return E2BIG;
-  user_addr_t a=scratch,b=a+sizeof(mig);
-  if((error=copyout(mig,a,sizeof(mig)))||(error=copyout(moved,b,sizeof(moved))))return error;
-  struct rename_args r={.from=a,.to=b};
-  error=rename(p,&r,&rv);
-  printf("X9 migration unseed: rename errno=%d (ENOENT: no marker present)\n",error);
-  if(error==ENOENT)error=0;
-  return error;
- }
  if((enabled=sweet_x9_arg("x9_migration_seed",1))!=1)return 0;
  if(!sweet_x9_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
