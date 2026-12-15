@@ -1,0 +1,53 @@
+--- a/bsd/kern/x9_baseband_firmware.inc	2026-12-15 22:47:22
++++ b/bsd/kern/x9_baseband_firmware.inc	2026-12-15 22:47:22
+@@ -474,6 +474,7 @@
+  /* D93 CommCenter stats the personalized path before opening the radio.
+   * Keep both legacy views and derive the third from the current SHA-384. */
+  char personalized[256];
++ char ticket_dir[256]="";
+  const char *dirs[3]={"/usr/standalone/firmware/Baseband/" X9_BBFW24_DIR,
+   "/usr/local/standalone/firmware/Baseband/" X9_BBFW24_DIR};
+  int result=0;unsigned written=0,same=0,kept=0,originals=0;
+@@ -486,6 +487,8 @@
+   int n=snprintf(personalized,sizeof(personalized),
+    "/private/preboot/%s/usr/local/standalone/firmware/Baseband/" X9_BBFW24_DIR,hex);
+   if(n>0&&(size_t)n<sizeof(personalized))dirs[count++]=personalized;
++  n=snprintf(ticket_dir,sizeof(ticket_dir),"/private/preboot/%s/System/Library/Caches",hex);
++  if(n<=0||(size_t)n>=sizeof(ticket_dir))ticket_dir[0]=0;
+   else result=E2BIG;
+  }else result=EINVAL;
+  if(result)printf("X9 BBFW24: personalized path unavailable errno=%d\n",result);
+@@ -504,6 +507,33 @@
+    written++;
+   }
+  }
++  /* 0064: EUR20 BBUpdater (libBBUpdaterDynamic, new FDR flow for Mav24)
++   * opens <preboot>/System/Library/Caches/apticket.der for the libFDR
++   * options and aborts bootup with kBBUReturnAPTicketFileInitFailed (110)
++   * when the file is missing (r82).  X9 has no personalized ticket; BBU
++   * tolerates FDR "image not found" afterwards.  Create a minimal DER IM4M
++   * shell only when no ticket exists; an existing file is never touched. */
++  if(ticket_dir[0]){
++   static const uint8_t im4m[]={0x30,0x0d,0x16,0x04,'I','M','4','M',0x02,0x01,0x00,0x31,0x00,0x04,0x00};
++   static const struct x9_bbfw24_extent tx={0,sizeof(im4m),im4m};
++   static const struct x9_bbfw24_file tf={"apticket.der",sizeof(im4m),1,&tx,{0},{0}};
++   char tpath[288];int te=0;
++   int tn=snprintf(tpath,sizeof(tpath),"%s/apticket.der",ticket_dir);
++   if(tn<0||(size_t)tn>=sizeof(tpath))te=E2BIG;
++   if(!te)te=x9_bbfw_directory(p,scratch,end,ticket_dir);
++   if(!te){
++    struct vnode_attr va;vnode_t tvp=NULLVP;vfs_context_t tctx=vfs_context_current();
++    if(!vnode_lookup(tpath,0,&tvp,tctx)){
++     VATTR_INIT(&va);VATTR_WANTED(&va,va_data_size);
++     long long sz=(!vnode_getattr(tvp,&va,tctx))?(long long)va.va_data_size:-1;
++     vnode_put(tvp);
++     printf("X9 BBFW24: apticket %s present bytes=%lld (kept)\n",tpath,sz);
++    } else {
++     te=x9_bbfw24_write(p,scratch,end,tpath,&tf,false);
++     printf("X9 BBFW24: apticket %s minimal IM4M bytes=%u errno=%d\n",tpath,(unsigned)sizeof(im4m),te);
++    }
++   } else printf("X9 BBFW24: apticket dir %s errno=%d\n",ticket_dir,te);
++  }
+  printf("X9 BBFW24: Mav24 24A446 files %u x %u dirs written %u same %u kept %u original-bbcfg %u stored %u bytes errno=%d\n",
+   (unsigned)(sizeof(x9_bbfw24_files)/sizeof(x9_bbfw24_files[0])),count,written,same,kept,originals,
+   X9_BBFW24_STORED_BYTES,result);

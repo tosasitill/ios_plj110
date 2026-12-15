@@ -268,18 +268,26 @@ static inline int cbd_answer(struct cbd_setup *s, uint32_t service, const uint8_
 #define CBD_ACTIVATED 0u
 #define CBD_PROVISIONED 2u
 #define CBD_ACCEPTED 1u
+/* r84 (24A446 libCommCenterMCommandDrivers, activation parser +0xf1244):
+ * TLV 0x50/0x51 (ActivationCardProvisionedSlot1/2) are mapped through the
+ * byte table 0x000402010300, i.e. QMI 0->0, 1->3, 2->1 (kNotProvisioned),
+ * 3->2 (kProvisioned).  0x4f (legacy OTASP) uses 2 = kProvisioned and only
+ * overrides slot one, so slot two stayed kNotProvisioned, CommCenter sent
+ * kCTEventServiceProvisioningFailed and SpringBoard showed
+ * "iPhone is not activated".  Card TLVs therefore carry QMI 3. */
+#define CBD_CARD_PROVISIONED 3u
 #define CBD_ICCID_BYTES 10u
 #define CBD_IMSI_BYTES 8u
 #define CBD_ACTIVATION_TLVS 20u
 #define CBD_ACTIVATION_SIM_TLVS (CBD_ACTIVATION_TLVS + 3u + CBD_ICCID_BYTES + 3u + CBD_IMSI_BYTES)
 static inline uint32_t cbd_activation_state(uint8_t *tlvs, uint32_t room, const uint8_t *iccid, const uint8_t *imsi)
 {
-    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED, accepted = CBD_ACCEPTED;
+    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED, accepted = CBD_ACCEPTED, card = CBD_CARD_PROVISIONED;
     const uint32_t need = CBD_ACTIVATION_TLVS + (iccid ? 3u + CBD_ICCID_BYTES : 0u) + (iccid && imsi ? 3u + CBD_IMSI_BYTES : 0u);
     if (room < need) return 0;
     uint32_t w = cbd_tlv(tlvs, room, 0x01, &state, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x4f, &provisioned, 1);
-    w += cbd_tlv(tlvs + w, room - w, 0x50, &provisioned, 1);
+    w += cbd_tlv(tlvs + w, room - w, 0x50, &card, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x56, &accepted, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x57, &accepted, 1);
     if (iccid) w += cbd_tlv(tlvs + w, room - w, 0x42, iccid, CBD_ICCID_BYTES);
@@ -298,7 +306,7 @@ static inline uint32_t cbd_activation_dual_state(uint8_t *tlvs, uint32_t room,
     const uint8_t *iccid2, const uint8_t *imsi2, int dsds)
 {
     if (room < CBD_ACTIVATION_DUAL_TLVS) return 0;
-    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED;
+    const uint8_t state = CBD_ACTIVATED, provisioned = CBD_PROVISIONED, card = CBD_CARD_PROVISIONED;
     const uint8_t accepted = CBD_ACCEPTED, allowed = dsds ? 1u : 0u, physical = 0u;
     uint32_t w = cbd_tlv(tlvs, room, 0x01, &state, 1);
     w += cbd_tlv(tlvs + w, room - w, 0x53, &allowed, 1);
@@ -306,12 +314,12 @@ static inline uint32_t cbd_activation_dual_state(uint8_t *tlvs, uint32_t room,
     w += cbd_tlv(tlvs + w, room - w, 0x57, &accepted, 1);
     if (iccid1) {
         w += cbd_tlv(tlvs + w, room - w, 0x4f, &provisioned, 1);
-        w += cbd_tlv(tlvs + w, room - w, 0x50, &provisioned, 1);
+        w += cbd_tlv(tlvs + w, room - w, 0x50, &card, 1);
         w += cbd_tlv(tlvs + w, room - w, 0x42, iccid1, CBD_ICCID_BYTES);
         if (imsi1) w += cbd_tlv(tlvs + w, room - w, 0x43, imsi1, CBD_IMSI_BYTES);
     }
     if (dsds && iccid2) {
-        w += cbd_tlv(tlvs + w, room - w, 0x51, &provisioned, 1);
+        w += cbd_tlv(tlvs + w, room - w, 0x51, &card, 1);
         w += cbd_tlv(tlvs + w, room - w, 0x46, iccid2, CBD_ICCID_BYTES);
         if (imsi2) w += cbd_tlv(tlvs + w, room - w, 0x47, imsi2, CBD_IMSI_BYTES);
         w += cbd_tlv(tlvs + w, room - w, 0x58, &physical, 1);

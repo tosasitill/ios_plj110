@@ -57,7 +57,9 @@ static inline int cbc_call(struct cbc_state *s, uint32_t selector, const uint64_
     case CBC_COREDUMP_GPIO: CBC_NEED(1, 0); s->coredump_gpio = in[0] != 0; return CBC_OK;
     case CBC_CHARGER_DESENSE: CBC_NEED(1, 0); s->desense = in[0] != 0; return CBC_OK;
     case CBC_CLEAR_FREQ_LIST: CBC_NEED(1, 0); return CBC_OK;
-    case CBC_GET_RESET: CBC_NEED(0, 1); CBC_OUT(0); return CBC_OK;             /* not held in reset */
+    /* TelephonyBasebandGetReset stores 1 for a non-zero answer. libBasebandManagerICE's ResetDetect keeps that as its line
+     * state: 1 = reset asserted (as after IOKit message 0xe3ff8000), 0 = running (0xe3ff8001). A powered modem reads 0. */
+    case CBC_GET_RESET: CBC_NEED(0, 1); CBC_OUT(s->powered ? 0u : 1u); return CBC_OK;
     case CBC_GET_PMU_EXTON: CBC_NEED(0, 1); CBC_OUT(s->powered); return CBC_OK;
     case CBC_GET_DIAG_READY: CBC_NEED(0, 1); CBC_OUT(0); return CBC_OK;
     case CBC_GET_EFS_ERASE_DONE: CBC_NEED(0, 1); CBC_OUT(0); return CBC_OK;
