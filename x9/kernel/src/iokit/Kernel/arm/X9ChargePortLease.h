@@ -1,9 +1,7 @@
 #ifndef X9_CHARGE_PORT_LEASE_H
 #define X9_CHARGE_PORT_LEASE_H
 
-#include <stdint.h>
-
-enum class X9ChargePortMode : uint8_t { None, PD, PPS, SuperVOOC, UFCS };
+#include "X9ChargeFeedback.h"
 
 // One per physical port, shared by *all* protocol clients. All calls, including
 // USB notifications, must be serialized on the same owner workloop. This is
@@ -12,7 +10,10 @@ enum class X9ChargePortMode : uint8_t { None, PD, PPS, SuperVOOC, UFCS };
 // timeline, never a local protocol restart counter or a wire message ID.
 class X9ChargePortLease {
 public:
-    X9ChargePortLease() = default;
+    // The optional consumer receives *samples*, never authority to draw
+    // power. Workloop only; copy under its lock without reentering the lease.
+    using Report = void (*)(const X9ChargeFeedback::Reading &);
+    explicit X9ChargePortLease(Report report = nullptr) : report_(report) {}
     X9ChargePortLease(const X9ChargePortLease &) = delete;
     X9ChargePortLease &operator=(const X9ChargePortLease &) = delete;
 
@@ -20,9 +21,26 @@ public:
     // must stop even if a later event clears priority before its next tick.
     void setUsbPriority(bool requested) {
         usb_ = requested;
-        if (requested && busy()) preempted_ = true;
+        if (requested && busy()) {
+            preempted_ = true;
+            if (report_) report_({});
+        }
     }
-    bool usbPriority() const { return usb_ || preempted_; }
+    // PM parking is not just a transient USB demand. Stop the incumbent,
+    // retire the generation and require a new attach *and* USB arbitration
+    // on wake. The parent must fence live work before actually powering down.
+    void suspend() {
+        suspended_ = true;
+        retired_ = true;
+        setUsbPriority(true);
+    }
+    bool resume() {
+        if (!suspended_ || busy()) return false;
+        suspended_ = false;
+        usb_ = true;
+        return true;
+    }
+    bool usbPriority() const { return suspended_ || usb_ || preempted_; }
     bool busy() const { return mode_ != X9ChargePortMode::None; }
 
     uint64_t acquire(X9ChargePortMode mode, uint64_t epoch) {
@@ -46,6 +64,7 @@ public:
     // Never transfer the lines merely because of timeout, detach or USB demand.
     bool release(X9ChargePortMode mode, uint64_t epoch, uint64_t ticket) {
         if (!owns(mode, epoch, ticket)) return false;
+        if (report_) report_({});
         mode_ = X9ChargePortMode::None;
         preempted_ = false;
         return true;
@@ -61,9 +80,20 @@ public:
     }
 
 private:
+    friend class X9MT6379PMIF;
+    friend class X9SC8547DOwner;
+    void publish(X9ChargePortMode protocol, uint64_t epoch, uint64_t ticket,
+                 const X9ChargeFeedback::Reading &r, uint64_t now) {
+        if (!report_ || !owns(protocol, epoch, ticket)) return;
+        const bool matches = r.mode == protocol ||
+            (protocol == X9ChargePortMode::PD && r.mode == X9ChargePortMode::PPS);
+        if (matches && !usbPriority() && r.valid(now)) report_(r);
+        else report_({});
+    }
+    const Report report_;
     X9ChargePortMode mode_ = X9ChargePortMode::None;
     uint64_t epoch_ = 0, ticket_ = 0;
-    bool usb_ = true, preempted_ = false, retired_ = false;
+    bool usb_ = true, preempted_ = false, retired_ = false, suspended_ = false;
 };
 
 #endif

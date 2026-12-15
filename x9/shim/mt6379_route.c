@@ -8,11 +8,14 @@
 _Static_assert(sizeof(struct X9EINTLayout)==X9_EINT_BYTES,"EINT ABI");
 _Static_assert(sizeof(struct X9MT6379Topology)==X9_MT6379_ROUTE_BYTES,"route ABI");
 
-enum { Root,Soc,Gic,Pin,Eint,Spmi,Pmic,Chg,Tcpc,Count };
+_Static_assert(sizeof(struct X9SC8547DTopology)==X9_SC8547D_ROUTE_BYTES,"SC8547D ABI");
+enum { Root,Soc,Gic,Pin,Eint,Spmi,Pmic,Chg,Tcpc,I2c1,Main,I2c3,Slave,Count };
 static const char paths[Count][FDT_CAPTURE_PATH_BYTES]={
     "", "/soc", "/interrupt-controller@6800000", "/soc/pinctrl", "/soc/apirq@12080000",
     "/spmi@1c01a000", "/spmi@1c01a000/mt6379@e", "/spmi@1c01a000/mt6379@e/chg",
-    "/spmi@1c01a000/mt6379@e/tcpc"
+    "/spmi@1c01a000/mt6379@e/tcpc",
+    "/soc/i2c@13950000", "/soc/i2c@13950000/oplus,sc8547d@6A",
+    "/soc/i2c@12970000", "/soc/i2c@12970000/sc8547-charger-slave@6A"
 };
 static struct fdt_collect tree;
 static uint32_t be(const uint8_t *p)
@@ -64,8 +67,8 @@ static int matrix(struct X9EINTLayout *d)
 static int qualify(uintptr_t dt,struct X9EINTLayout *d)
 {
     uint64_t budget=counter_frequency()/1000*2000;
-    if(!budget || fdt_collect(&tree,dt,paths,Count,(1u<<Count)-1)!=1 || tree.ticks>budget)return 0;
-    for(unsigned i=0;i<Count;i++) {
+    if(!budget || fdt_collect(&tree,dt,paths,Count,(1u<<I2c1)-1)!=1 || tree.ticks>budget)return 0;
+    for(unsigned i=0;i<I2c1;i++) {
         if(!absent(i,"status") && !STR(i,"status","okay") && !STR(i,"status","ok"))return 0;
         if(!absent(i,"interrupt-map") || !absent(i,"interrupt-map-mask") ||
            (i!=Spmi && !absent(i,"interrupts-extended")))return 0;
@@ -112,8 +115,39 @@ static int qualify(uintptr_t dt,struct X9EINTLayout *d)
         tree.ticks-first<=budget && ok==31;
 }
 
-// Validate the complete ADT before writing. Older ADTs lack the optional EINT slot.
-struct walk {uint8_t *p;size_t size,at,slot,eint;unsigned nodes,chosen;};
+// Optional companion. Never use the I2C3 slave at the same address as
+// evidence for the main chip. The DT's type 0 does not configure an edge.
+static int vendor_route(void)
+{
+    const uint8_t *p;size_t n;
+    if(get(Pin,"phandle",&p,&n)!=1 || n!=4 || !WORDS(Pin,"#gpio-cells",2))return 0;
+    uint32_t pin=be(p); // globally unique, already checked in qualify
+    for(unsigned i=I2c1;i<Count;i++) {
+        if(!(tree.present&(1u<<i)) || (!STR(i,"status","ok") && !STR(i,"status","okay")) ||
+           !absent(i,"interrupt-map") || !absent(i,"interrupt-map-mask") ||
+           !absent(i,"interrupts-extended"))return 0;
+        if(i==I2c1 || i==I2c3) {
+            if(!STR(i,"compatible","mediatek,mt6991-i2c") ||
+               !WORDS(i,"clock-frequency",400000) || !WORDS(i,"clock-div",1))return 0;
+        } else {
+            uint32_t gpio=i==Main?38:37;
+            if(!STR(i,"compatible","oplus,sc8547d") || !WORDS(i,"reg",0x6a) ||
+               !absent(i,"oplus,irq_gpio") || !WORDS(i,"oplus_spec,irq_gpio",pin,gpio,0) ||
+               !WORDS(i,"interrupt-parent",pin) || !WORDS(i,"interrupts",gpio,0))return 0;
+        }
+    }
+    return WORDS(I2c1,"reg",0,0x13950000,0,0x80000,0,0x16380000,0,0x10000) &&
+        WORDS(I2c3,"reg",0,0x12970000,0,0x20000,0,0x163c0000,0,0x10000) &&
+        WORDS(I2c1,"#address-cells",1) && WORDS(I2c1,"#size-cells",0) &&
+        WORDS(I2c1,"scl-gpio-id",196) && WORDS(I2c1,"sda-gpio-id",197) &&
+        WORDS(I2c1,"i2c-clock-info",0x13a50e00,1) && PROP(I2c1,"mediatek,fifo-use-polling") &&
+        PROP(Main,"oplus,use_vooc_phy") && PROP(Main,"oplus,use_ufcs_phy") &&
+        absent(Main,"oplus,use_slave_cp") && PROP(Slave,"oplus,use_slave_cp") &&
+        absent(Slave,"oplus,use_vooc_phy") && absent(Slave,"oplus,use_ufcs_phy");
+}
+
+// Validate the complete ADT before writing. Older ADTs may lack optional slots.
+struct walk {uint8_t *p;size_t size,at,slot,eint,vendor;unsigned nodes,chosen;};
 static uint32_t le(const uint8_t *p)
 { return (uint32_t)p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static int node(struct walk *w,unsigned depth)
@@ -121,7 +155,7 @@ static int node(struct walk *w,unsigned depth)
     if(depth>32 || ++w->nodes>1024 || w->at>w->size || w->size-w->at<8)return 0;
     unsigned props=le(w->p+w->at),children=le(w->p+w->at+4),named=0,chosen=0;
     w->at+=8;if(props>1024 || children>1024)return 0;
-    size_t slot=0,eint=0;
+    size_t slot=0,eint=0,vendor=0;
     for(unsigned i=0;i<props;i++) {
         if(w->size-w->at<36)return 0;
         uint8_t *key=w->p+w->at;uint32_t raw=le(key+32);w->at+=36;
@@ -139,6 +173,10 @@ static int node(struct walk *w,unsigned depth)
             if(eint || raw!=X9_EINT_BYTES)return 0;
             eint=w->at;
         }
+        if(eq(key,32,X9_SC8547D_ROUTE_KEY)) {
+            if(vendor || raw!=X9_SC8547D_ROUTE_BYTES)return 0;
+            vendor=w->at;
+        }
         w->at+=pad;
     }
     if(chosen && ++w->chosen!=1)return 0;
@@ -150,6 +188,10 @@ static int node(struct walk *w,unsigned depth)
         if(!chosen || w->eint)return 0;
         w->eint=eint;
     }
+    if(vendor) {
+        if(!chosen || w->vendor)return 0;
+        w->vendor=vendor;
+    }
     for(unsigned i=0;i<children;i++)if(!node(w,depth+1))return 0;
     return 1;
 }
@@ -160,13 +202,18 @@ int fdt_mt6379_patch_adt(uintptr_t dt,void *adt,size_t size)
     uint8_t *p=w.p+w.slot;
     for(unsigned i=0;i<X9_MT6379_ROUTE_BYTES;i++)p[i]=0;
     if(w.eint)for(unsigned i=0;i<X9_EINT_BYTES;i++)w.p[w.eint+i]=0;
+    if(w.vendor)for(unsigned i=0;i<X9_SC8547D_ROUTE_BYTES;i++)w.p[w.vendor+i]=0;
     struct X9EINTLayout d={.version=1,.gicd=0x6800000,.spi=414,.spiType=4,
         .base={0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000}};
     if(!qualify(dt,&d))return 0;
     const struct X9MT6379Topology t={1,0x6800000,0x1c018000,14,{414,4,2,0x13080000,28,61,8,120}};
     if(!x9_mt6379_topology_valid(&t))return 0;
     for(unsigned i=0;i<sizeof(t);i++)p[i]=((const uint8_t *)&t)[i];
-    if(w.eint && x9_eint_layout_valid(&d))
+    if(w.eint && x9_eint_layout_valid(&d)) {
         for(unsigned i=0;i<sizeof(d);i++)w.p[w.eint+i]=((const uint8_t *)&d)[i];
+        const struct X9SC8547DTopology v={1,0x13950000,0x12970000,400000,0x6a,38,37,7};
+        if(w.vendor && vendor_route() && x9_sc8547d_topology_valid(&v))
+            for(unsigned i=0;i<sizeof(v);i++)w.p[w.vendor+i]=((const uint8_t *)&v)[i];
+    }
     return 1;
 }

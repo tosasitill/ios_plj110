@@ -95,6 +95,40 @@ public:
         return ok;
     }
 
+    // Audit while the physical source is parked, under exclusive pin/PM
+    // serialization. No writes. Unmapped pending/live bits are blockers,
+    // not permission to silently treat them as disabled.
+    template<class Includes>
+    bool checkConsumers(const void *source, uint64_t generation, Includes includes) {
+        if (!bound_ || running_ || closing_ || source != parent_.context ||
+            generation != generation_ || !live(generation)) return false;
+        bool ok = true;
+        for (unsigned bank = 0; bank < X9_EINT_BANKS; ++bank) {
+            const unsigned count = x9_eint_count(bank);
+            for (unsigned port = 0; port*32 < count; ++port) {
+                if (!held()) return false;
+                const volatile uint32_t *r = regs_[bank]+port;
+                const uint32_t stat = r[0], mask = r[0x080/4];
+                uint32_t bits = stat | ~mask;
+                while (bits) {
+                    const auto shift = unsigned(__builtin_ctz(bits));
+                    bits &= bits-1;
+                    const auto local = port*32+shift;
+                    const unsigned pin = local < count ?
+                        layout_.pin[x9_eint_first(bank)+local] : UINT32_MAX;
+                    // On reserved trailing bits only STAT is meaningful.
+                    if (pin == UINT32_MAX) {
+                        if (stat & (1u << shift)) ok = false;
+                    } else if (!includes(pin & ~X9_EINT_DEBOUNCE, bank, local)) {
+                        ok = false;
+                    }
+                }
+                if (r[0] != stat || r[0x080/4] != mask) return false;
+            }
+        }
+        return ok && held() && live(generation);
+    }
+
     // Called from the owner's normal chained IRQ callback, not sleh.c.
     // This returns whether *all* handoffs succeeded, never an EOI decision.
     bool dispatch(const void *source, uint64_t generation, unsigned intid) {
@@ -141,6 +175,13 @@ public:
     // Zero is required for attach and timers; only the matching worker
     // may proceed otherwise. A failed rearm poisons this pin until fence,
     // without withdrawing sibling lines. Does not grant pin ownership.
+    // Hard-half admission withdrawal even if the controller lock could not
+    // be entered. Does not drop the mappings, touch hardware or fence workers.
+    void revoke(const void *source, uint64_t generation) {
+        if (generation && source == parent_.context)
+            __atomic_compare_exchange_n(&published_, &generation, 0, false,
+                                        __ATOMIC_RELEASE, __ATOMIC_RELAXED);
+    }
     bool lineMatches(uint64_t generation, unsigned gpio, uint64_t serial) const {
         return gpio < 276 && serial != UINT64_MAX && live(generation) &&
             pending(gpio) == serial && live(generation);

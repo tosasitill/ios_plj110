@@ -18,7 +18,13 @@
    所有时刻使用同一单调毫秒时钟。功率目标和上限都来自授权，单位 mV、mA；
    不从适配器标称功率、SOC 或 PMIC 状态推断。只处理已由所有者解析和校验的
    SPR 固定 PDO / PPS APDO；保留原始 PDO 位置。拒绝越界或错误单位，
-   不对电压/电流向上取整。授权变化导致现有请求不再匹配时停止。
+   不对电压/电流向上取整。普通事件中授权变化导致现有请求不再匹配时停止。
+   只有所有者主动发起的 `retune(key)` 能换档，参数中没有电压电流。必须有晚于
+   现有合同回读和原授权的最新策略，原合同此时仍要安全；重新读回后只在同一
+   APDO 的有效区间内按新目标发单笔 Request，重新等待 Accept、PS_RDY 及回读。
+   旧确认不能用于新目标；不允许在途叠加、变更续约预算或用换档掩盖应停机的故障。
+   依据原厂 `oplus_chg_pps.c:oplus_pps_pdo_set` 及 CP 电压、电流反馈路径；
+   此处不移植或猜测原厂调节曲线。
 3. `receive` 收到实际 AttachSink 和 SourceCaps 后按授权匹配对象并调用
    `submit`。返回 Queued 只表示入队。必须收到同一次请求的 RequestSent、
    Accept、PS_RDY，随后 `readback` 确认相同会话、事务、选项位置、合同类型、
@@ -36,6 +42,14 @@
    若退出时重入、回执失效或未确认静止，保持 Draining 与票据，外部只可
    再次通知退出结果；不得以超时替代释放确认。
    所有者在销毁对象前必须调用 `stop` 并确认 Off。再次进入须新会话代号。
+   清退时才收到拔线也必须更新回执时间下限，最后以 `releaseAfterDetach` 让
+   所有协议拒绝旧连接。PM 先 `suspend()` 锁住端口并清退原票据；未排空不得
+   断电或 `resume()`。恢复后 USB 归属重新未知，仍需新连接代次和独立复核。
+   这是工作循环契约，不是已经接入真实 IOKit 休眠/唤醒通知。
+
+物理父层的 `admit` 及 `readback` 必须分别返回新鲜的 `X9ChargeFeedback::Frame`。
+未取得充电器、线缆身份和实时输入范围时，连 TX 暂存也拒绝。已建立合同后仍需
+按原事务读取真实输入总线，不能把请求上限乘积当作供电功率。见[共同反馈约束](CHARGING_ACCEPTANCE.md)。
 
 ## 依据及验证边界
 
@@ -126,18 +140,117 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
 - X9MT6379PMIF::capture 只接受本轮分发的 GPIO61 单次 Shot，固定大小描述符
   按值排队，不访问总线。事务号在触发命令前发布，在中断采集时锁定，不从
   延迟处理时的当前请求反推。service 在同一串行工作循环每次处理一项；
-  父级会把其他 PMIC 中断也分发给 PD，0x6a 可能已被清除，故按 0x8a
-  判断是否需要读 TCPCI，复核 ALERT 一致才处理。0xdf 位 0 通过
-  finishPD 交给原生所有者处理、限制重入并重新采集；不在此清父级中断。
-  过期、丢失、冲突、角色外事件或交接失败停机。quiesce 须同步撤销所有
-  采集和排队工作后才能报告静止并释放端口。测试同 test_mt6379_pmif.py。
+  先在同一票据下采集并完成 MT6379 MFD 兄弟事件，随后按 0x8a
+  判断是否需要读 TCPCI，复核 ALERT 一致才处理。0xdf 位 0 仍经
+  finishPD 交给原生所有者处理，必须限制重入并重新采集；不使用旧的软件
+  事件假装新 TX/RX。过期、丢失、冲突、角色外事件或交接失败停机。
+  quiesce 须同步撤销所有采集和排队工作后才能报告静止并释放端口。
 - 不再接受调用者自行提供的 STAT。父层必须由同一代共享控制器在 deliver 内
   调用 take、capture 并排队，确认所有兄弟 MFD 子项、受电端服务和真实工作
   回执后才能 rearm。共享控制器撤销或交接失败即撤回准入；即使再看到
   pd_evt 也不能重放旧票据。只读父域不提供受电端准入；attach 和定时器要求
   GPIO61 无待办，服务及各次总线事务只接受正在处理的 Shot。过早重开使旧工作
   失效，重开失败只隔离该子线到排空完成，不将其他 GPIO 一并停用。
-- 未接入共享 EINT 物理分发、原生安全策略和挂起恢复，不会在手机启动。
+- 已实现软件工作循环及挂起/清退契约，未接入持有物理中断和 PM 的真实驱动，
+  也没有原生安全策略，不会在手机启动。
+
+### GIC / EINT 原生父层（缺真实资源所有者，默认不挂接）
+
+`0064-x9-charging-eint-lease.patch` 在 SWEET 外部 IRQ 分派的 BT / ADSP /
+相机过滤后加一个仅针对 INTID 446 的分支。不改 IAR、EOI 或 GIC enable；
+未发布父所有者时保持原默认 handler。此处没有虚构 IOKit GIC nub。
+`X9MT6993NativeEINT` 只凭本次 LK handoff 映射已知 GICD 与五组 EINT，
+统一由共享父控制器锁及 PM 生命周期保护。确认为固定 affinity、已分配的
+Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
+在所获 IRQ 上还复核当前 CPU affinity、GIC active 和 enable。
+不猜测/重写 IROUTER、优先级和安全组，不借用蓝牙或相机的线号。
+
+- 挂接前审计五组的实际 MASK/STAT：未屏蔽或待处理位须逐项有现成消费者；
+  未知待处理位或掩码变化即拒绝。运行时父层必须掌管所有子 IRQ 以及后续
+  unmask。软件静态路由、空闲位或 DT 里的映射本身均不授予所有权。
+- `X9MT6993EINTParent` 仅允许同代现用票据的单比特写入 MASK_SET、ACK
+  和 MASK_CLR（`mtk-eint.c`），偏移按该 bank/word 独立核验，并使用
+  device barrier。其余 IRQ 交给真实兄弟所有者；无握手回执不重开。
+  分派失败立即撤回协议准入，并由共享拥有者负责停源。关停先证实 SPI
+  停放、IRQ 和工作循环同步，再用代次计数排空，排空前不释放映射或让新
+  所有者接手。无启动参数，无自动注册、enable 或快充尝试。
+- `test_mt6379_route.py` 的已保存 PLJ110 DTB 通过端到端原始拓扑检查；
+  内存模型覆盖错误 SPI/CPU/配置、非空线、错误屏蔽、遗漏兄弟、保留位、
+  重复票据、寄存器读回和关停在途等。`test_mt6379_pmif.py` 另外从
+  内存 GIC 注入 SPI，跑实际 EINT 后端、IOKit 队列逻辑、MT6379 PMIF
+  和 PPS Request→Accept→PS_RDY，再读经独立测试提供者返回的反馈；
+  不是手机或 USB-IF 真实认证。
+
+板级需要的真实所有者：保存的设备树中 GPIO61同时出现在 MT6379 和
+`/subpmic-pmu-eint` 拓扑别名，别名未见独立使用者，但仍不能默认抢占。
+其他 PIO 客户包括触控、连接子系统、NFC、PA、SIM 相关线和 SC8547D 主从。
+先在**原厂系统正常供电**下保留五组实际使能/掩码/触发类型与每个活跃 IRQ
+的消费者绑定、MT6379 的 pd_evt / 充电器/ADC/保护订阅、挂起及恢复时状态；
+仅设备树和已保存 USB 日志不足以证明 iOS 持有这些资源。没有全线共享所有权、
+安全策略和真实报文/功率回读时，保留原先基础充电，不运行此快充链。
+
+### MT6379 MFD 与 XNU 工作循环（代码接通，未注册物理 IRQ）
+
+- `X9MT6379MFD.h` 按原厂 `drivers/mfd/mt6379-core.c` 的十组 IRQ_IND、
+  EVT、MASK 表，由已取得 GPIO61 Shot 的工作循环读取真实 PMIF 寄存器。
+  EUSB、GM30、UFCS dummy 提供各自的归属；兄弟所有者必须先保留完整快照和消费能力，
+  否则不写一清除。允许的单字节 W1C 仅为本轮已取样、未掩码且仍在的位。
+  如果写入半途失败，交付回执带尝试及已确认位；后半截无证据不能强行清除或重开。
+- `mt6379-spmi.c:mt6379_spmi_check_of_irq` 在 GPIO-EINT 设置 bypass_retrigger，
+  因此 PLJ110 的这条路径**不写 RCS 0x2b**。REG_PD_STAT/0x8a 仍独立确认
+  是否存在 PD 事件，单独 ADC、USB 或充电器唤醒不代表 PD 合同。
+- `X9ChargeWorker` 只使用 IOKit 软件 `IOEventSource` 和 `IOTimerEventSource`，
+  自身不注册硬件中断。真实共享 EINT 父层仍须拥有原子单次屏蔽、
+  取票、提交和工作后重开权限；生产者只写固定单槽票据，收到队列重叠即挂起，
+  不覆盖旧票据。工作循环只服务通过的 PD/厂商事件，按最早期限定时；硬件仍要有
+  自己的保护时钟。休眠、逻辑故障或拆卸前由父层停 ISR 与同步，真实回执没到则
+  保留对象和资源。主机以无物理 IOKit 源及模拟 PMIF 验证。
+- 按原厂 `pd_policy_engine.c:pd_check_sink_tx_ok` 和
+  `pd_process_evt_snk.c:PD_TIMER_SNK_FLOW_DELAY`，已有合同时主动 PPS
+  续约/调档的 TX 提交，在同一 SWINF 锁下读当前 TCPC_CTRL、ROLE_CTRL、
+  CC_STATUS 和 ALERT；活跃 CC 必须确实是 Rp 3.0 (SinkTxOK)，另一条开路、
+  Rd 和极性一致、没有待处理告警。初次响应 SourceCaps 不走新发起 AMS 的条件。
+  这仍不能替代原生 TCPM 按规范处理碰撞、异常反馈和线缆限制。
+
+### MT6379 ADC 旁证（不推出总 USB 功率）
+
+`sampleADC` 必须由持有稳定 PD 合同且无在途工作的一方在同一工作循环调用，
+同时独占实际 ADC 转换器和 PM。只允许 PDVBUS 和 MT6379 支路 IBUS。
+按 `drivers/iio/adc/mt6379-adc.c` 观察转换开始、等最短转换时间、
+轮询有界、确认选择通道、读两个大端字节并恢复选择；共享 PMIF 锁在各次访问后
+立即释放，等待不持有总线。原厂处理值乘 1000 得 µV/µA，返回值是 mV/mA，
+无默认校准或电压安全假设。掉线、期限跨越或短读失败不返回样本；试写后不确定
+则要求父层隔离 ADC 并撤销充电，不重试。该接口不是独立合同回读、更不能把
+单支路电流当作主从泵活动时的总输入值。
+
+### PPS 专用原生绑定及 IOKit PM（当前没有物理提供者调用）
+
+`X9PPSNativeBinding` 将专用共享 GIC/EINT 父层、GPIO61 单次票据、真实
+`X9MT6379PMIF` 与 IOKit 工作循环实例化为一组。从静止绑定开始，只有板端
+`candidate` 给出当前物理连接、已初始化且隔离的接收端及时间窗后才允许
+`claim`；`armPD` 成功前不开放 GPIO61。IRQ 的时间/票据从同一有资格的父层
+取得，未处在 PD 所有权时照常交给本来持有的 MFD/兄弟驱动。
+调用方不能给出自制 EINT 域或旧代次，必须由真实内核提供者交付一次完整绑定。
+
+`X9PPSPowerInterest` 用 IOCommandGate 串行注册在**同一真实 power parent**。
+`WillChange` 先撤销租约、停交付并排空 PPS，只有收到真正静止回执才立即 ACK；
+否则以板端已知的清退时限等待真实完成。`DidChange` 已到而回执找不到时隔离，
+不得晚 ACK 或在下一轮直接恢复。注册和睡眠同时发生时，不能用初始 On 状态覆盖
+新睡眠。恢复只开放重新准入，仍需新连接和 USB 仲裁；不自动开始协商。
+这不是用软件阻止系统断电，硬件独立保护必须在 OS 超时的情况下仍成立。
+
+以下是仍须由该手机原生驱动供应、当前**未绑定**的输入，不是默认模拟实现：
+
+- DRV：GIC 446 全体 GPIO 当前消费者和 PM 所有权（`eint.held/covers/allow`），
+  实际 `parkPD/parkAll` 和中断/工作撤销回执。GIC 使能和 TCPC 初始化不由这里代做。
+- TCPM：`pmic.claim` 要求已由实际 Type-C 驱动初始化角色、极性、GoodCRC、
+  收发序号和保护；`candidate/armPD` 要求物理连线，`admit/permitLocked`
+  要求真实适配器、线缆、电池、热、看门狗和功率路径准入。
+- MEAS：`pmic.readback` 绑定真正的连接、合同事务和独立回读；与同窗实测
+  总输入一起发布。参见原厂 `tcpm_inquire_pd_contract`、`tcpm_dpm_pd_get_pps_status`
+  及[验收](CHARGING_ACCEPTANCE.md)。Linux API 的同名地址、APDO 就绪状态、
+  电量计净值、单支路 ADC 或复制 RDO 都不是此 iOS 接口的证据。厂商会话的
+  独立认证、DP/DM 和两路泵所有者也没有通过这个 PPS 专用桥自动获得。
 
 ### 已初始化接收器的读回核验
 
@@ -149,6 +262,19 @@ RECEIVE_DETECT 和告警掩码。只接受单路有效、极性一致、未切�
 接入重新核验。来源：mt6379_get_cc、mt6379_init_alert_mask、pd_core.h、
 tcpci_core.h、std_tcpci_v10.h。后者的宏对 GoodCRC 使用 PD_REV20（1）
 字段，与邻近注释不一致；这里只匹配厂商代码生成的头，绝不试写猜测值。
+每次准入及最后的 TX 提交还直接读取 MT6379 CHRDET_STAT、IC_STAT、原厂
+过压/欠压/过温、WDT、掉线和电芯监测故障位；MFD 清除故障前已保留同一
+Shot 的原始标志，清位并不恢复本次准入。TCPC 的 MTMASK/MTINT/MTST 则检查
+OTP、VCONN、VBUS 对 CC 短路、FOD 和活跃 CC。严格拒绝，不写保护、限流或
+掩码寄存器，也不以这些干净读数替代真正的板级保护。
+
+请求电流超过 3 A 还须在同一 TX 锁内读取同次连接的真实 SOP′ Discover
+Identity ACK，验证绑定代号、时间窗、被动线和 5 A VDO（原厂
+`pd_core.h:PD_VDO_CABLE_CURR`、`tcpm.c:tcpm_inquire_cable_inform`）。
+不凭 CC Rp、source PDO、标称或 USB 设备属性推断 e-marker；不主动开启
+VCONN 或发送 Discover，当前不承认主动线的大电流类型。时间跨过最后一次
+板端准入也作废，不用这个校验给线缆供电授权。
+
 读回不是 GoodCRC 实际收发证明，亦不能替代防抖、先配头再打开接收、
 挂起/恢复和复位时序。参见 [USB-IF TCPCI §4.4.12–13](https://usb.org/sites/default/files/USB_TCPCI_R2_V1p3_30122_CLEAN.pdf#page=78)。
 

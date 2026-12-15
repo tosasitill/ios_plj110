@@ -76,9 +76,19 @@ public:
             return policy_.tick(clock());
         });
     }
+    Result retune(Key key) {
+        return run([&]() {
+            if (!matches(key)) return draining_ ? Result::Draining : live_ ? Result::Pending : Result::Off;
+            if (draining_ || !live_) return policy_.stop();
+            ioUntil_ = UINT64_MAX;
+            if (!gate()) return stop(Error::Ownership);
+            return policy_.retune(this, key.epoch, key.ticket, clock());
+        });
+    }
     Result detach(Key key) {
         return run([&]() {
-            if (!matches(key)) return stop(Error::Stale);
+            if (!matches(key)) return draining_ ? Result::Draining : live_ ? Result::Pending : Result::Off;
+            if (draining_) return deliver(PD::Detached, clock(), UINT64_MAX);
             return stop(Error::Detached);
         });
     }

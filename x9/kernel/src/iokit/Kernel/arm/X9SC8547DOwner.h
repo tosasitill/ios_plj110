@@ -3,6 +3,7 @@
 
 #include "X9VendorChargeSession.h"
 #include "X9MT6993I2C1.h"
+#include "X9MT6379Route.h"
 
 // PLJ110 main SC8547D adapter. No default binding. A single qualified owner
 // serializes this, USB and TCPM. Never a second consumer of IRQ flags/FIFOs.
@@ -35,6 +36,7 @@ public:
         bool ufcsHandshakeSuccess; // ufcs_handshake_success(), after protocol PING
         bool adapterOK, cableOK, authOK, pumpsOK, powerConfirmed;
         bool stopConfirmed, workDrained; // keyed cancellation AND hardware quiescence
+        X9ChargeFeedback::Frame feedback;
     };
     struct IRQ {
         Key key;
@@ -52,8 +54,9 @@ public:
                 local == 29 && gpio == 38 && gpioType == 2 && oneShot;
         }
     };
+    // The protocol owner latches only these facts. GPIO identity and
+    // state come exclusively from take() on the shared EINT domain.
     struct Edge {
-        uint32_t stat, maskedAfter, sensitivity, polarity, software;
         bool voocphyEnabled, ufcsEnabled;
         uint64_t observed, expires;
     };
@@ -61,7 +64,7 @@ public:
         friend class X9SC8547DOwner;
         const X9SC8547DOwner *source = nullptr;
         IRQ irq = {};
-        bool coherent = false;
+        uint64_t shot = 0;
     };
     struct Provider {
         void *context;
@@ -84,6 +87,8 @@ public:
         uint64_t (*clockMS)(void *);
     };
 
+#if !defined(KERNEL)
+    // Only host fixtures may supply their own byte reader or synthetic IRQ.
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p)
         : port_(port), provider_(p), session_(port, callbacks()) {}
 
@@ -92,10 +97,12 @@ public:
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p, X9MT6993I2C1 &bus)
         : port_(port), provider_(p), bus_(&bus), session_(port, callbacks()) {}
 
+#endif
+    // Keep one provider generation pinned until the last worker is fenced.
     X9SC8547DOwner(X9ChargePortLease &port, const Provider &p, X9MT6993I2C1 &bus,
-                    const EINTRoute &route)
-        : port_(port), provider_(p), bus_(&bus), routedParent_(true),
-          routeOK_(route.matches()), session_(port, callbacks()) {}
+                    const EINTRoute &route, const X9MT6993EINT &domain, uint64_t generation)
+        : port_(port), provider_(p), bus_(&bus), domain_(&domain), generation_(generation),
+          routeOK_(route.matches() && generation), session_(port, callbacks()) {}
 
     // Keep the parent line masked until begin returns. Stop must synchronize
     // all hard captures and invalidate queued work before attesting workDrained.
@@ -107,7 +114,11 @@ public:
         }
         now_ = now;
         if (!session_.begin(mode, epoch, now, deadline, wait)) return false;
-        if (routedParent_) {
+        if (domain_) {
+            if (!line().current()) {
+                cancel(key(), now, Reason::Fault);
+                return false;
+            }
             __atomic_store_n(&captured_, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&queued_, 0, __ATOMIC_RELAXED);
             __atomic_store_n(&armedEpoch_, epoch, __ATOMIC_RELAXED);
@@ -121,29 +132,37 @@ public:
     Reason reason() const { return session_.reason(); }
     bool sawDetach() const { return session_.sawDetach(); }
     Key key() const { return session_.key(); }
-    Mode activeMode(uint64_t now) const { return session_.activeMode(now); }
+    Mode activeMode(uint64_t now) const {
+        // Do not expose a cached success during handoff or after revocation.
+        return !working_ && line().current() ? session_.activeMode(now) : Mode::None;
+    }
     void cancel(const Key &k, uint64_t now, Reason why = Reason::Cancelled) {
         session_.cancel(k, now, why);
     }
     void service(uint64_t now) {
         // A timer cannot silently step past a dropped work item.
-        if (routedParent_ && __atomic_load_n(&queued_, __ATOMIC_ACQUIRE) &&
+        if (domain_ && (!line().current() || __atomic_load_n(&queued_, __ATOMIC_ACQUIRE)) &&
             (phase() == Phase::Waiting || phase() == Phase::Running)) {
             cancel(key(), now, Reason::Fault);
             return;
         }
         now_ = now;
         session_.service(now);
+        record();
     }
 
     // Hard half: only immutable context and lock-free atomics. A true return
     // queues one opaque value for the serialized worker, not a hardware ACK.
     // STAT is pre-ack, MASK is the parent's one-shot post-mask snapshot.
-    bool capture(const void *sender, Key k, const Edge &e, Notice &out) {
+    bool capture(const void *sender, Key k, const X9MT6993EINT::Shot &shot,
+                 const Edge &e, Notice &out) {
         static_assert(__atomic_always_lock_free(8, nullptr), "native IRQ atomics required");
-        constexpr uint32_t bit = 1u << 29;
         out = {};
-        if (!routedParent_ || !sender || sender != provider_.context || !(e.stat & bit) ||
+        const auto &pin = shot.event();
+        if (!domain_ || !sender || sender != provider_.context ||
+            !domain_->duringDelivery(shot) || pin.generation != generation_ ||
+            pin.gpio != 38 || pin.bank != 0 || pin.local != 29 || pin.trigger() != 2 ||
+            !(shot.maskedAfter() & pin.bit()) || shot.serial() <= lastShot_ ||
             !k.ticket || __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket ||
             __atomic_load_n(&armedEpoch_, __ATOMIC_RELAXED) != k.epoch ||
             __atomic_load_n(&armedMode_, __ATOMIC_RELAXED) != static_cast<unsigned>(k.mode))
@@ -158,8 +177,8 @@ public:
         }
         out.irq = {k, __atomic_add_fetch(&captured_, 1, __ATOMIC_RELAXED),
                    e.observed, e.expires, 38, e.voocphyEnabled, e.ufcsEnabled};
-        out.coherent = (e.maskedAfter & bit) &&
-            !((e.sensitivity | e.polarity | e.software) & bit);
+        // Serialized by the shared parent inside deliver(), before EOI.
+        out.shot = lastShot_ = shot.serial();
         out.source = this;
         return true;
     }
@@ -172,21 +191,47 @@ public:
             __atomic_load_n(&armed_, __ATOMIC_ACQUIRE) != k.ticket ||
             __atomic_load_n(&queued_, __ATOMIC_ACQUIRE) != k.ticket ||
             __atomic_load_n(&captured_, __ATOMIC_RELAXED) != n.irq.sequence) return false;
-        if (!n.coherent) cancel(k, now, Reason::Fault);
-        const bool ok = n.coherent && dispatch(provider_.context, now, n.irq) &&
+        if (working_) return false;
+        working_ = n.shot;
+        const bool ok = working_ && line().current() &&
+            dispatch(provider_.context, now, n.irq) && line().current() &&
             (phase() == Phase::Waiting || phase() == Phase::Running) &&
-            port_.owns(k.mode, k.epoch, k.ticket) && !port_.usbPriority();
+            port_.owns(k.mode, k.epoch, k.ticket) && !port_.usbPriority() &&
+            record() && line().current();
+        working_ = 0;
+        if (!ok && (phase() == Phase::Waiting || phase() == Phase::Running))
+            cancel(k, now, Reason::Fault);
         __atomic_store_n(&queued_, 0, __ATOMIC_RELEASE);
         return ok;
     }
 
+#if !defined(KERNEL)
     // A stale ticket must not dispatch into, or tear down, its successor.
     // Let the session check USB, ownership and deadlines before any dispatch.
     bool interrupt(const void *sender, uint64_t now, const IRQ &irq) {
-        return !routedParent_ && dispatch(sender, now, irq);
+        return !domain_ && dispatch(sender, now, irq);
     }
+#endif
 
 private:
+    bool record() {
+        if (!domain_ || phase() != Phase::Running) return true;
+        const auto k = key();
+        const auto now = provider_.clockMS(provider_.context);
+        const auto r = feedback_.reading(nextDeadlineMS());
+        if (!line().current() || session_.activeMode(now) != k.mode || !r.valid(now)) {
+            cancel(k, now, Reason::LostEvidence);
+            return false;
+        }
+        port_.publish(k.mode, k.epoch, k.ticket, r, now);
+        const uint64_t end = provider_.clockMS(provider_.context);
+        if (!line().current() || end < now || !r.valid(end) || session_.activeMode(end) != k.mode) {
+            cancel(k, end, Reason::LostEvidence);
+            return false;
+        }
+        return true;
+    }
+    X9MT6993I2C1::Line line() const { return {domain_, generation_, working_}; }
     bool dispatch(const void *sender, uint64_t now, const IRQ &irq) {
         if (!sender || sender != provider_.context || !matches(key(), irq.key) ||
             (phase() != Phase::Waiting && phase() != Phase::Running)) return false;
@@ -209,8 +254,20 @@ private:
     using Path = Session::Path;
     using Stage = Session::Stage;
     using Sample = Session::Sample;
+    static bool bootRoute() {
+        static_assert(sizeof(X9SC8547DTopology) == X9_SC8547D_ROUTE_BYTES, "SC8547D boot ABI");
+        DTEntry chosen;
+        const void *bytes = nullptr;
+        unsigned n = 0;
+        if (!sweet_board_x9() || SecureDTLookupEntry(nullptr, "/chosen", &chosen) != kSuccess ||
+            SecureDTGetProperty(chosen, X9_SC8547D_ROUTE_KEY, &bytes, &n) != kSuccess ||
+            !bytes || n != sizeof(X9SC8547DTopology)) return false;
+        X9SC8547DTopology t;
+        __builtin_memcpy(&t, bytes, sizeof(t));
+        return x9_sc8547d_topology_valid(&t);
+    }
     Session::Owner callbacks() {
-        if (routedParent_ && !routeOK_) return {};
+        if (domain_ && (!routeOK_ || !bootRoute())) return {};
         if (bus_ ? (provider_.readByte || !bus_->ready()) : !provider_.readByte) return {};
         if (!provider_.context || !provider_.clockMS || !provider_.capture ||
             !provider_.finish || !provider_.requestCPA || !provider_.stopAndRestore ||
@@ -229,7 +286,7 @@ private:
     static CPA protocol(const Key &k) { return k.mode == Mode::SuperVOOC ? VOOC : UFCS; }
     static Dispatch request(void *ctx, const Key &k, uint64_t permit) {
         auto &a = *static_cast<X9SC8547DOwner *>(ctx);
-        if (!a.port_.owns(k.mode, k.epoch, k.ticket) || a.port_.usbPriority())
+        if (!a.line().current() || !a.port_.owns(k.mode, k.epoch, k.ticket) || a.port_.usbPriority())
             return Dispatch::Refused;
         const Provider &p = a.provider_;
         // protocol_identify_request can set pending bits BEFORE returning
@@ -240,6 +297,7 @@ private:
     static Dispatch stop(void *ctx, const Key &k) {
         auto &a = *static_cast<X9SC8547DOwner *>(ctx);
         __atomic_store_n(&a.armed_, 0, __ATOMIC_RELEASE);
+        a.port_.publish(k.mode, k.epoch, k.ticket, {}, 0);
         const Provider &p = a.provider_;
         return p.stopAndRestore(p.context, k, protocol(k)) ?
             Dispatch::Queued : Dispatch::Uncertain;
@@ -256,24 +314,24 @@ private:
             phase() == Phase::Idle ? admissionDeadline_ : nextDeadlineMS();
         if (pending_ && pending_->expires < until) until = pending_->expires;
         uint64_t began = p.clockMS(p.context);
-        if (began < now_ || began >= until) return false;
+        if (!line().current() || began < now_ || began >= until) return false;
         if (pending_) {
             if (draining || port_.usbPriority() || !matches(k, pending_->key)) return false;
             lastIRQ_ = pending_->sequence;
             lastIRQTime_ = pending_->observed;
             auto handler = k.mode == Mode::SuperVOOC ? p.handleVooc : p.handleUfcs;
             handled_ = handler(p.context, *pending_);
-            if (!handled_ || port_.usbPriority()) return false;
+            if (!line().current() || !handled_ || port_.usbPriority()) return false;
             const uint64_t after = p.clockMS(p.context);
             if (after < began || after >= until) return false;
             began = after;
         }
 
         Snapshot f = {};
-        if (!p.capture(p.context, k, f)) return false;
+        if (!line().current() || !p.capture(p.context, k, f)) return false;
         const uint64_t now = p.clockMS(p.context);
         uint8_t id = 0, ctrl = 0, pump = 0;
-        const bool trusted = now >= began && now < until &&
+        const bool trusted = line().current() && now >= began && now < until &&
             f.plj110 && f.selectedMain && f.exclusive && f.sequence &&
             matches(f.key, k) && f.observed <= now && now < f.expires &&
             port_.owns(k.mode, k.epoch, k.ticket) &&
@@ -282,14 +340,25 @@ private:
         // IRQ flag bank, RX buffer or watchdog; never write the controller.
         const bool permitted = draining || (f.usbIdle && !port_.usbPriority() &&
             f.attachedSink && f.protectionOK && f.thermalOK && !f.fault && f.cpaPermitted);
-        const bool measured = trusted && permitted &&
-            (bus_ ? bus_->status(port_, k, f.sequence, draining, ctrl, pump) :
+        // Check identity and the protection window before touching I2C,
+        // then check its remaining lifetime again after releasing the lock.
+        const bool supplying = f.voocCharging || f.ufcsCharging;
+        bool protectedSample = trusted && permitted;
+        if (domain_ && !draining && protectedSample) {
+            protectedSample = f.feedback.observed >= f.observed &&
+                feedback_.observe(f.feedback, k.epoch, k.ticket, now, supplying,
+                                  supplying ? k.mode : Mode::None) &&
+                (!supplying || f.feedback.inputMA);
+            if (f.feedback.expires < f.expires) f.expires = f.feedback.expires;
+        }
+        const bool measured = protectedSample &&
+            (bus_ ? bus_->status(line(), port_, k, f.sequence, draining, ctrl, pump) :
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x36, id) == 1 && id == 0x49 &&
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x2b, ctrl) == 1 &&
             p.readByte(p.context, k, f.sequence, 1, 0x6a, 0x07, pump) == 1);
         if (!p.finish(p.context, k, f.sequence) || !trusted) return false;
         const uint64_t end = p.clockMS(p.context);
-        if (end < now || end >= until || end >= f.expires) return false;
+        if (!line().current() || end < now || end >= until || end >= f.expires) return false;
         s.key = f.key;
         s.sequence = f.sequence;
         s.observed = f.observed;
@@ -345,10 +414,14 @@ private:
         return true;
     }
 
+    X9ChargeFeedback feedback_;
     X9ChargePortLease &port_;
     const Provider provider_;
     X9MT6993I2C1 *const bus_ = nullptr;
-    const bool routedParent_ = false, routeOK_ = false;
+    const X9MT6993EINT *const domain_ = nullptr;
+    const uint64_t generation_ = 0;
+    const bool routeOK_ = false;
+    uint64_t lastShot_ = 0, working_ = 0;
     uint64_t armed_ = 0, armedEpoch_ = 0, queued_ = 0, captured_ = 0;
     unsigned armedMode_ = 0;
     Session session_;

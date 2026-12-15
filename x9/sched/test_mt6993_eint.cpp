@@ -152,6 +152,8 @@ static void oneShot() {
         if (i < 8) assert(f.regs[0][0] & (1u<<29));
     }
 }
+#include "test_mt6993_eint_parent.inc"
+
 int main() {
     assert(fread(&dt,1,sizeof(dt),stdin)==sizeof(dt) && x9_eint_layout_valid(&dt));
     {
@@ -185,5 +187,7 @@ int main() {
         assert(!f.dispatch() && f.visited == 1 && f.dispatcher.stop(&f,1));
     }
     oneShot();
-    puts("MT6993: 5 banks, 213 unique pins + all reserved bits, parent drain OK");
+    nativeParent();
+    irqWithdrawal();
+    puts("MT6993: 5 EINT banks, 213 pins, SPI lease, native single-bit backend and drain OK");
 }

@@ -10,6 +10,8 @@ struct Fifo {
     bool isolated = false, pinned = false;
     enum Fault { None, Unavailable, Gate, Pins, BusyDMA, WrongRate, WrongChip,
         Nack, ExtraStatus, Short, Timeout, Revoked, LostWrite, LostRelease } fault = None;
+    void *afterStart = nullptr;
+    void (*onStart)(void *) = nullptr;
     Bus bus;
     A adapter;
     Fifo() : bus(io()), adapter(b.port, native(), bus) {
@@ -83,6 +85,7 @@ struct Fifo {
                         assert(r[0x14/4] == 1 && r[0x44/4] == 1 && r[0x18/4] == 2);
                         assert(r[0xf4/4] == 1 && !r[3]);
                         ++f.starts;
+                        if (f.onStart) f.onStart(f.afterStart);
                         if (f.fault == Timeout) { r[0x24/4] = 1; return true; }
                         r[3] = f.fault == Nack ? 2 : f.fault == ExtraStatus ? 9 : 1;
                         if (f.fault == Short) r[0xf4/4] = 0;

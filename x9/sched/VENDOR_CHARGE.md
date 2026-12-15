@@ -101,7 +101,8 @@
 
 ## MT6993 I²C1 父层（FIFO 实现，未取得实机总线）
 
-`X9SC8547DOwner(port, provider, bus)` 直接使用 `X9MT6993I2C1`；
+内核只提供带 `bus, route, domain, generation` 的构造器，直接使用 `X9MT6993I2C1`；
+简化构造器和合成 IRQ 入口只用于非内核测试。
 此时 `provider.readByte` 必须为空。两种传输同时给出会拒绝绑定，
 总线异常不得回退到另一入口。执行位置在 capture 与 finish 之间。
 `test_sc8547d_owner.py` 同时覆盖这个入口；内存桩只实现父层映射与寄存器行为，
@@ -134,14 +135,20 @@
   bit28 属于从泵 GPIO37。共享父线是高电平 GIC SPI 414，不是 GPIO 编号。
   `mtk-eint.c` 的四元组及触发类型翻译、`oplus_hal_sc8547d.c:sc8547_irq_register`
   要求实际子线配置为下降沿、one-shot，不能把 DTS 中类型 0 当作已配置。
-- 有真实资源描述符时用 `X9SC8547DOwner(port, provider, bus, route)`。
-  共享父驱动在 begin 完成前保持子线屏蔽。硬中断只把应答前 STAT、子线
-  屏蔽后 MASK、SENS、POL、SOFT、对应协议路由、时限及原票据给 capture。
-  成功时由父驱动按值排队一个 Notice，不改其他位。capture 自身不锁、
-  不分配、不碰 I²C，不读取工作循环的可变会话。
+- `mt6379_route.c` 在同一轮 LK 收集中校验 I²C1/3 总线资源、主从地址、
+  两种 PHY 声明、PIO 引用、主 GPIO38/从 GPIO37 及 EINT 逆映射。只在匹配时
+  发布 `/chosen/x9-sc8547d-route` 32 字节；缺项时保持为零，不授权所有权。
+  XNU 在申请总线前独立核对这份拓扑，仍需真实 `route` 和运行时主控制器回读。
+- 共享父驱动在 begin 完成前保持子线屏蔽。硬中断必须在 `deliver` 内
+  `take` GPIO38 后提交同一代 `X9MT6993EINT::Shot`；`Edge` 不再允许手填
+  STAT、MASK 等寄存器值，只带互斥协议路由及时限。成功时按值排队一个
+  Notice。capture 不锁、不分配、不碰 I²C，不读取可变会话。
 - 工作循环优先调用 `service(notice, now)`，此时才分派真实协议回调。
   队列丢失、边沿/屏蔽条件无效、过期或 USB 抢占按故障收尾。停止先关闭
   捕获，父层同步等待在途 ISR、撤销旧工作后才可确认 workDrained。
-  仅成功处理且仍持有线路时，父层才可考虑重新使能该子线。
+  只有成功处理且仍持有线路时才允许父层按原 Shot 重新使能该子线。撤销时由
+  原生父层独立收尾并核实停止，不能用重开掩盖丢失的工作。I²C FIFO 在各次
+  guard 中复核同代、同一待处理票据；中途失去凭据且事务有未明写入时隔离。
+  真正供电还须核对[保护和独立总输入反馈](CHARGING_ACCEPTANCE.md)。
   X9 尚无此共享 EINT 实例的物理分发器，本代码不写 EINT/GIC、GPIO 或
   任何屏蔽/应答寄存器。主机测试同 `test_sc8547d_owner.py`。

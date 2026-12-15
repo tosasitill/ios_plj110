@@ -2,6 +2,7 @@
 #define X9_MT6993_I2C1_H
 
 #include "X9VendorChargeSession.h"
+#include "X9MT6993EINT.h"
 
 // PLJ110 I2C1, MT6991-compatible v2 FIFO. The only operation is a fixed
 // SC8547D status sample. No chip writes, DMA, reset, remux or gate changes.
@@ -48,7 +49,20 @@ private:
         Config = 0x34, Clear = 0x38, Auxiliary = 0x44, Divider = 0x48,
         Address = 0x94, Fifo = 0xf4
     };
+    // Captured once by the owner on the workloop. Never follow a different
+    // EINT generation or a new edge in the middle of one FIFO transaction.
+    struct Line {
+        const X9MT6993EINT *domain;
+        uint64_t generation, shot;
+        bool current() const {
+#if !defined(KERNEL)
+            if (!domain) return true; // isolated FIFO host fixtures only
+#endif
+            return domain && domain->lineMatches(generation, 38, shot);
+        }
+    };
     struct Transfer {
+        Line line;
         const IO &io;
         const X9ChargePortLease &port;
         Key key;
@@ -58,8 +72,8 @@ private:
         bool dirty;
 
         bool valid() const {
-            return pin.generation && port.owns(key.mode, key.epoch, key.ticket) &&
-                (draining || !port.usbPriority()) && io.valid(io.context, key, sequence, pin);
+            return line.current() && pin.generation && port.owns(key.mode, key.epoch, key.ticket) &&
+                (draining || !port.usbPriority()) && io.valid(io.context, key, sequence, pin) && line.current();
         }
         bool check(uint32_t address, uint32_t mask, uint32_t value) const {
             uint32_t v = 0;
@@ -150,12 +164,12 @@ private:
         }
     };
 
-    bool status(const X9ChargePortLease &port, const Key &key, uint64_t sequence,
+    bool status(Line line, const X9ChargePortLease &port, const Key &key, uint64_t sequence,
                 bool draining, uint8_t &ctrl, uint8_t &pump) {
-        if (!ready() || active_ || !sequence || !port.owns(key.mode, key.epoch, key.ticket) ||
+        if (!line.current() || !ready() || active_ || !sequence || !port.owns(key.mode, key.epoch, key.ticket) ||
             (!draining && port.usbPriority())) return false;
         active_ = true;
-        Transfer t = {io_, port, key, sequence, draining, {}, false};
+        Transfer t = {line, io_, port, key, sequence, draining, {}, false};
         bool ok = false;
         uint8_t control = 0, enable = 0;
         if (io_.pin(io_.context, key, sequence, t.pin)) {
@@ -163,7 +177,7 @@ private:
             if (!io_.finish(io_.context, t.pin, !t.dirty) || t.dirty) quarantined_ = true;
         }
         active_ = false;
-        if (!ok || quarantined_) return false;
+        if (!ok || quarantined_ || !line.current()) return false;
         ctrl = control;
         pump = enable;
         return true;

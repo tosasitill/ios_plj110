@@ -75,6 +75,7 @@ $W/0060-x9-data-mount-diagnostics.patch:\
 $W/0061-x9-data-device-probe.patch:\
 $W/0062-x9-data-volume-under-container.patch:\
 $W/0063-x9-amfi-userclient.patch:\
+$W/0064-x9-charging-eint-lease.patch:\
 $W/0059-x9-icon-budget-mav24-preboot.patch:\
 $W/0064-x9-eur20-apticket-shell.patch:\
 $W/0065-x9-appsync-data-and-usb-udid.patch"
