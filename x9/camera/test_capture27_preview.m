@@ -503,13 +503,14 @@ static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
 // Drop demand before blocking, while waiting, and after rendering. The
 // renderer does not own the camera, nor can it override a bad RAW packet.
 @interface DemandProbe : NSObject
-@property(nonatomic) unsigned polls, loseAt, failAfterRead, queued, untilRead;
+@property(nonatomic) unsigned polls, loseAt, failAfterRead, failOnPoll, queued, untilRead;
 @end
 @implementation DemandProbe
 - (BOOL)isReadyForMoreMediaData { return ++_polls < _loseAt && source.reads < _untilRead; }
 - (AVQueuedSampleBufferRenderingStatus)status
 {
-    return _failAfterRead && source.reads >= _failAfterRead
+    return ((_failAfterRead && source.reads >= _failAfterRead) ||
+            (_failOnPoll && _polls >= _failOnPoll))
         ? AVQueuedSampleBufferRenderingStatusFailed : AVQueuedSampleBufferRenderingStatusRendering;
 }
 - (void)enqueueSampleBuffer:(CMSampleBufferRef)sample
@@ -624,6 +625,40 @@ static void check_demand(void)
     CFRelease(held[2]);
 }
 
+// The renderer can fail while answering any capacity query. Its last ready
+// bit can be either value, and a failed consumer cannot take another frame.
+static void check_renderer_transition(void)
+{
+    memset(&source, 0, sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+    assert(!X9Capture27Publish(s,observe,&o));
+    for (unsigned gate=1; gate<=3; ++gate) {
+        for (unsigned ready=0; ready<=1; ++ready) {
+            DemandProbe *sink = [DemandProbe new];
+            sink.untilRead = UINT32_MAX;
+            sink.loseAt = ready ? UINT32_MAX : gate;
+            sink.failOnPoll = gate;
+            unsigned reads = source.reads, renders = renderCount;
+            int result = X9Capture27Enqueue(s,(AVSampleBufferVideoRenderer *)(id)sink);
+            assert(result == EIO && sink.polls == gate && !sink.queued);
+            assert(source.reads - reads == (gate > 1));
+            assert(renderCount - renders == (gate > 2));
+            assert(!s->failed && !o.withdrawals);
+        }
+    }
+    // A fresh consumer can still preview, and no failed attempt leaked a slot.
+    DemandProbe *fresh = [DemandProbe new];
+    fresh.untilRead = fresh.loseAt = UINT32_MAX;
+    assert(!X9Capture27Enqueue(s,(AVSampleBufferVideoRenderer *)(id)fresh) && fresh.queued == 1);
+    CMSampleBufferRef held[3];
+    for (unsigned i=0; i<3; ++i) held[i] = copy_checked(s,1280,720);
+    for (unsigned i=0; i<3; ++i) CFRelease(held[i]);
+    check_stop(&s,&o);
+    puts("Mac mock preview: 6 renderer failure transitions, no stale enqueue, new sink and 3 slots OK");
+}
+
 static void check_preview(AVSampleBufferVideoRenderer *renderer)
 {
     memset(&source, 0, sizeof(source));
@@ -664,6 +699,7 @@ int main(void)
                 check_first_frame();
                 check_wait_retirement();
                 check_demand();
+                check_renderer_transition();
                 check_failure(ESTALE);
                 check_failure(ENXIO);
                 check_failure(EBADF);

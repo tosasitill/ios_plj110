@@ -278,6 +278,17 @@ static int render(X9Capture27 *s, CVPixelBufferRef image)
     return ok ? 0 : EPROTO;
 }
 
+// Readiness and renderer state are independent, non-atomic observations.
+// Recheck status after polling capacity, including before the final enqueue:
+// a failed renderer may have returned a stale YES, and NO is not necessarily
+// recoverable pressure. Only the owner may reset or replace the renderer.
+static int preview_demand(AVSampleBufferVideoRenderer *renderer)
+{
+    BOOL ready = renderer.readyForMoreMediaData;
+    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return EIO;
+    return ready ? 0 : EAGAIN;
+}
+
 static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBufferVideoRenderer *preview)
 {
     if (!sample) return EINVAL;
@@ -312,8 +323,7 @@ static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBuffer
         isp_measure(&s->isp, f, (const uint8_t *)(f+1), &stats);
         isp_awb(&s->isp, &stats);
         if (preview) {
-            int demand = preview.status == AVQueuedSampleBufferRenderingStatusFailed
-                ? EIO : preview.readyForMoreMediaData ? 0 : EAGAIN;
+            int demand = preview_demand(preview);
             if (demand) {
                 CVPixelBufferRelease(image);
                 return demand; // renderer state alone does not retire capture
@@ -408,16 +418,16 @@ int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)
 {
     if (!s || !renderer) return EINVAL;
     if (s->failed) return EIO;
-    if (renderer.status == AVQueuedSampleBufferRenderingStatusFailed) return EIO;
-    if (!renderer.readyForMoreMediaData) return EAGAIN;
+    int e = preview_demand(renderer);
+    if (e) return e;
     CMSampleBufferRef sample = NULL;
-    int e = copy_sample(s, &sample, renderer);
+    e = copy_sample(s, &sample, renderer);
     if (e) return e;
     // Live view only. Keep the real SOF in the sample for other consumers.
     CFArrayRef info = CMSampleBufferGetSampleAttachmentsArray(sample, true);
     if (!info || CFArrayGetCount(info) != 1) e = EPROTO;
-    else if (!renderer.readyForMoreMediaData) e = EAGAIN;
-    else {
+    else e = preview_demand(renderer);
+    if (!e) {
         CFMutableDictionaryRef fields = (CFMutableDictionaryRef)CFArrayGetValueAtIndex(info, 0);
         CFDictionarySetValue(fields, kCMSampleAttachmentKey_DisplayImmediately, kCFBooleanTrue);
         [renderer enqueueSampleBuffer:sample];
