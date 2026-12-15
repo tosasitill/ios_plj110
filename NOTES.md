@@ -23,6 +23,12 @@ OPPO Find X9（PLJ110，MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D9
 - **手机**：Android，adb 可用。
 - **已知未通过**（r93–r96 用户实测）：声音、振动、蜂窝数据、相机。r96 用户反馈交互卡顿。
   显示：D93 1254×2760 原生画布对应 1256×2760 面板，SpringBoard 可加载 NativeMetal 插件。
+- **蜂窝数据（12-15 23:29，真机观察，未联网）**：同轮 CommCenter 已创建 WDS 客户端，
+  SIM1 收到 5G SA 状态，IPv4/IPv6 控制通道都已初始化。Internet 激活检查仍报
+  `context is not assigned`。激活服务报找不到基带激活票据；完整快照为激活检查开启、
+  基带已激活、票据不可用。该快照早于 USB 记录的复位请求，之后未见新的完整快照。
+  USB 末次状态（220.565 s）：控制、会话、DPMAIF ready，未见 WDS Start，四路均未绑，
+  无有效收发。见[基带 README](x9/baseband/README.md#cellular-24a446)。
 - **App 开关闪屏（r2103，日志观察，未验收）**：12-15 22:51 一轮配套系统与 USB 日志
   录下设置与电话合计 5 次进前台、5 次退后台。用 RTC 对齐后，5 次退出区间均有 backboardd
   纹理堆分配失败（如 USB 76.051 s 请求 6.64 MiB，最大可用块仅 388 KiB）；
@@ -102,9 +108,9 @@ Python 3.13、`/opt/homebrew/bin` 和 `/opt/homebrew/opt/llvm@22/bin`（boot 打
 1. **Data 卷验证**：在 Android 下只读列出手机上 `ios27-24a446-new32g.img` 的 Data 卷根目录和
    `/private/var`，确认 `com.apple.migration.plist` 不存在、setup 标记已写。然后用 r2103（或重新
    `./plj build`）跑一轮 `./plj test`，看 tzinit 之后是否进入数据迁移并到桌面。
-2. **蜂窝数据**：r96 以前数据端口停在 step 0（0 endpoints/activations）；`bb_data_start` 只在主机拿到首个
-   WDS client 时触发，与用户态 `fWDSClient=null` 相符。先查 IMSI 返回和 WDS client 获取。见
-   [docs/ios27/cellular-mav24-plan.md](docs/ios27/cellular-mav24-plan.md)、[基带 README](x9/baseband/README.md)。
+2. **蜂窝数据**：先由受支持的系统激活流程确认有效票据已被接受，再检查同一开机、同一
+   CommCenter 的新快照及 Internet 可用性。未跨过此门前不改 APN、DDS 或强制拨号。
+   之后还需 WDS Start、真实承载、路由/IP/DNS 与收发证据；5G 标识不作验收。
 3. **相机**：相机桥 errno 30 来自 `x9_camera_install.inc` 的 UFS root 可写前置条件（APFS 根下不成立），
    不等于已定位 `CaptureDeviceCreate` 失败。需要 APFS 下的相机接入路径。见 [相机 README](x9/camera/README.md)。
 4. **音频与振动**：内核 ready 但 `io=0`；分别核对系统端口发布、HAL 开始 IO、请求到达及实际输出。

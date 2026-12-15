@@ -6,6 +6,42 @@
 
 主机回归覆盖换卡后迟到的响应、队列满时的重试、通话方向映射和语音流失效。仍需在真机分别确认数据包往返、运营商 IMS 注册、双向通话音频和短信投递。见[本轮时序、剩余接口与离线测试](#radio-r94)。
 
+<a id="cellular-24a446"></a>
+
+### 24A446：区分联网资格、数据控制通道与真实承载
+
+12-15 23:29 同一开机的 USB 和磁盘记录分别在
+`.local/x9/logs/plj-20261215-232904-d2b173ea-usb.txt` 与
+`.local/x9/logs/plj-20261215-232904-disk/la.logarchive`，均不入 Git。
+
+- **观察**：CommCenter 的 `pp.mas` 报没有基带激活票据，`pp.mdl` 报没有缓存票据；
+  23:29:51.209 的 Data Service 快照为 `fActivationEnabled=true`、
+  `fTicketAvailableSink=false`、`fBasebandActivatedSink=true`。此快照在基带状态转为
+  false（23:29:51.269）前，不可当作复位后的新快照。
+- **观察**：23:29:51.316 基带状态转回 true。WDS 两卡的 context 0 均完成 BindMux 与
+  IPv4/IPv6 首选族设置，SIM1 DSD 收到 5G SA，原始附着恢复，已有 Settings.1:0 的激活器。
+  23:30:22.257 的 Internet.1 观察器仍报告 `kDataNotSupported{context is not assigned}`。
+  USB 未见 Start，末次四路均未绑定，TX/RX 0，路由丢包 4。SIM2 早先的 Attach C8 拒绝
+  不是 SIM1 拨号失败的证据。`not DDS` 表示客户端绑定不是默认卡切换；native DPMAIF
+  不走 IPA 初始化，所以 `step 0` 本身也不是故障判据。
+- **推断**：对照同构建 CommCenter 的 Internet 可用性检查，缺票据且激活检查开启可导致
+  上述拒绝，即使有配置与 WDS 客户端。该提示不是运营商拒接，也不证明仅有这一个原因。
+  先核实系统受支持的激活结果与新快照；不要伪造票据、改检查结果、重放真实请求或强制拨号。
+  通道 INITIALIZED 不代表地址配置成功，仍需按第 5 节验证。
+
+离线复核：把同次开机 `unifiedlog_iterator` 原始 JSONL（可仅保留 CommCenter 完整记录）
+送至标准输入。解码器可能写 `issues.jsonl`，须在独立私有输出目录运行，不覆盖仓库文件。
+示例为已解码的本地文件：
+
+```sh
+python3 -IB x9/tools/ios27_cellular_report.py --usb "$USB_LOG" < "$CC_JSONL"
+python3 -IB -m unittest discover -s x9/tools -p 'test_ios27_cellular_report.py' -v
+```
+
+工具拒绝混合开机或进程，按 UTC 排序；仅输出固定字段、相对首条 CommCenter 记录的毫秒
+和独立 USB 区间。最后一份完整快照与末次基带停用以后的观测分开；快照缺失或不完整为
+`null`，字段缺失不代表 false。不得据此认定两路时间自动对齐或曾有联网成功。
+
 ## 历史基线 · iOS 16（2026-11-26）
 
 - 历史 CELL131 / log 189 有两卡信号、5G 与 attach 证据，但 `CreateProfile27` 被 94 拒绝 142 次，
