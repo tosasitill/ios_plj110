@@ -20,6 +20,7 @@
 //   ... blobs (16-byte aligned)
 #include "x9nm_compiler.h"
 #include "x9nm_internal.hpp"
+#include "x9nm_cache_dirs.hpp"
 #include "air_to_nir_internal.hpp"
 #include "air_to_nir/mtlb_parser.hpp"
 
@@ -109,28 +110,9 @@ std::string hex_of(const uint8_t *k, size_t n) {
 
 // ------------------------------------------------------------------------ filesystem ----
 bool mkdir_p(const std::string &path) {
-    if (path.empty()) return false;
-    struct stat st{};
-    if (::stat(path.c_str(), &st) == 0) return S_ISDIR(st.st_mode);
-    std::string cur;
-    size_t i = 0;
-    if (path[0] == '/') { cur = "/"; i = 1; }
-    while (i <= path.size()) {
-        size_t j = path.find('/', i);
-        if (j == std::string::npos) j = path.size();
-        if (j > i) {
-            cur += path.substr(i, j - i);
-            if (::stat(cur.c_str(), &st) == 0) {
-                if (!S_ISDIR(st.st_mode)) return false;
-            } else {
-                if (::mkdir(cur.c_str(), 0700) != 0 && errno != EEXIST) return false;
-                if (::stat(cur.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
-            }
-            cur += '/';
-        }
-        i = j + 1;
-    }
-    return true;
+    return x9nmc::ensure_cache_dir(path,
+        [](const char *p, struct stat *st) { return ::stat(p, st); },
+        [](const char *p, mode_t mode) { return ::mkdir(p, mode); });
 }
 
 bool write_all(int fd, const uint8_t *p, size_t n) {
@@ -836,7 +818,9 @@ X9nmcStatus x9nm_cache_open(const X9nmCacheConfig *cfg, X9nmCache **out) {
     if (cfg->user_dir && cfg->user_dir[0]) {
         c->user_dir = cfg->user_dir;
         if (!mkdir_p(c->user_dir + "/v3")) {
+            const int dir_errno = errno;
             delete c;
+            errno = dir_errno;
             return X9NMC_ERR_IO;
         }
     }
