@@ -17,6 +17,7 @@ static struct {
     unsigned readers, writers, closes, queries, ons, offs, waits;
     int fd, openError, closeError, failQuery, onError, offError;
     bool shortWrite, noLight, stale, wrongChannel, unknownOff, switched;
+    bool changedOnStop, changedOnWait, changedAfterStop;
     struct x9_torch_status status;
 } device;
 
@@ -74,6 +75,7 @@ static ssize_t test_write(int fd, const void *data, size_t size)
         device.status.current_ua = device.status.level = 0;
         device.status.enable = 0x20;
         device.status.flags &= ~X9_TORCH_NEEDS_ZERO;
+        if (device.changedOnStop) device.status.channel = 1;
         if (device.unknownOff) device.status.flags |= X9_TORCH_OFF_FAILED;
     }
     return sizeof(n);
@@ -82,6 +84,8 @@ static int test_wait(useconds_t us)
 {
     assert(us == 1000000);
     ++device.waits;
+    if (device.changedOnWait) device.status.device_info = 0x76;
+    if (device.changedAfterStop) device.status.max_current_ua = 50000;
     if (device.stale) {
         device.status.flags |= X9_TORCH_NEEDS_ZERO;
         device.status.current_ua = device.status.level = 0;
@@ -156,6 +160,29 @@ int main(void)
     reset(); device.stale = true;
     assert(RUN("torchctl27","raw","250","wait","1") == 1);
     assert(device.ons == 1 && device.offs == 1 && device.closes == 1);
+    // A valid snapshot from a different channel must not acknowledge off.
+    reset(); device.changedOnStop = true;
+    assert(RUN("torchctl27","raw","250","raw","0") == 1);
+    assert(!device.fd && device.ons == 1 && device.offs == 1 && device.closes == 1);
+    reset(); device.changedOnStop = true;
+    assert(RUN("torchctl27","raw","250") == 1);
+    assert(!device.fd && device.offs == 1 && device.closes == 1);
+    // Same output, different identity while waiting. Never issue the update.
+    reset(); device.changedOnWait = true;
+    assert(RUN("torchctl27","raw","250","wait","1","raw","537") == 1);
+    assert(!device.fd && device.ons == 1 && device.offs == 1 && device.closes == 1);
+    // A standalone zero also binds its first confirmed snapshot.
+    reset(); device.changedAfterStop = true;
+    assert(RUN("torchctl27","raw","0","wait","1","raw","250") == 1);
+    assert(!device.fd && device.ons == 0 && device.offs == 1 && device.closes == 1);
+    // A verified zero must still be confirmed after waiting, even when
+    // identity is unchanged. Do not confuse it with no previous request.
+    reset(); device.stale = true;
+    assert(RUN("torchctl27","raw","0","wait","1","raw","250") == 1);
+    assert(!device.fd && !device.ons && device.offs == 1 && device.closes == 1);
+    reset();
+    assert(RUN("torchctl27","raw","0","wait","1","raw","250","raw","0") == 0);
+    assert(!device.fd && device.ons == 1 && device.offs == 2 && device.closes == 1);
     reset(); device.unknownOff = true;
     assert(RUN("torchctl27","raw","250") == 1 && device.offs == 1 && device.closes == 1);
     reset(); device.offError = EIO;

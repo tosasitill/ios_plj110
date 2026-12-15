@@ -35,7 +35,6 @@ struct X9Capture27 {
     CFDictionaryRef limits;
     CMVideoFormatDescriptionRef format;
 };
-struct X9Torch27 { int fd; };
 
 static void reset_isp(X9Capture27 *s)
 {
@@ -387,7 +386,7 @@ int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out)
 
 int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out)
 {
-    return x9_torch_status_read(session ? session->fd : -1, out);
+    return x9_torch_status_read(session, out);
 }
 
 int X9Torch27Stop(X9Torch27 **session)
@@ -396,7 +395,7 @@ int X9Torch27Stop(X9Torch27 **session)
     X9Torch27 *s = *session;
     if (!s) return 0;
     *session = NULL;
-    int e = x9_torch_write_checked(s->fd, 0, NULL);
+    int e = x9_torch_write_checked(s, 0, NULL);
     if (close(s->fd) && !e) e = errno;
     free(s);
     return e;
@@ -414,7 +413,7 @@ int X9Torch27Set(X9Torch27 **session, float level)
         if (s->fd < 0) { int e = errno; free(s); return e; }
         *session = s;
     }
-    int e = x9_torch_write_checked((*session)->fd, value, NULL);
+    int e = x9_torch_write_checked(*session, value, NULL);
     if (e) { int stop = X9Torch27Stop(session); return stop ? stop : e; }
     return 0;
 }

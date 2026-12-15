@@ -27,6 +27,9 @@ int X9Capture27Stop(X9Capture27 **session);
 // Query on the same serialized queue. NULL session uses only O_RDONLY.
 // Snapshot flags describe the driver, not permission or system availability.
 // The caller must check the return value: out is cleared on failure.
+// A changed device ID, channel or safety limit within a writer's lifetime
+// returns ESTALE. Stop still uses the original fd once and consumes the
+// session on error; an error is NOT confirmation that the lamp is off.
 int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out);
 int X9Torch27Set(X9Torch27 **session, float level);
 int X9Torch27Stop(X9Torch27 **session);

@@ -17,7 +17,7 @@
 
 enum { Status = 51, Stream = 52, Torch = 53, Observer = 54 };
 static struct {
-    bool open, observing, badOn, badOff;
+    bool open, observing, badOn, badOff, changedChannel, changedLimit;
     int statusError;
     uint32_t request, closes, writes;
 } lamp;
@@ -95,6 +95,8 @@ static int test_ioctl(int fd, unsigned long request, void *data)
             st.current_ua = lamp.request == 537 ? 50000 : 25000;
             st.level = st.current_ua / 100;
         } else if (lamp.badOff) st.flags |= X9_TORCH_OFF_FAILED;
+        if (lamp.changedChannel) st.channel = 2;
+        if (lamp.changedLimit) st.max_seconds = 10;
         *(struct x9_torch_status *)data = st;
         return 0;
     }
@@ -311,6 +313,23 @@ static void check_torch(void)
     lamp.badOff = true;
     assert(X9Torch27Stop(&t) == EIO && !t && !lamp.open && lamp.closes == 3);
     assert(!X9Torch27Stop(&t) && lamp.writes == 7);
+    // Mode and state remain plausible, but this is not our writer's channel.
+    lamp.badOff = false;
+    assert(!X9Torch27Set(&t,0.537f));
+    lamp.changedChannel = true;
+    assert(X9Torch27Stop(&t) == ESTALE && !t && !lamp.open);
+    assert(lamp.closes == 4 && lamp.writes == 9);
+    // Reject a new bound before writing an update; always attempt off once
+    // via the original exclusive writer and close it even on a stale reply.
+    lamp.changedChannel = false;
+    assert(!X9Torch27Set(&t,0.537f));
+    lamp.changedLimit = true;
+    assert(X9Torch27GetStatus(t,&st) == ESTALE && !st.version && !st.level && lamp.open);
+    assert(X9Torch27Set(&t,0.001f) == ESTALE && !t && !lamp.open);
+    assert(lamp.closes == 5 && lamp.writes == 11);
+    assert(!X9Torch27Stop(&t) && lamp.writes == 11);
+    assert(!X9Torch27Set(&t,0.001f) && !X9Torch27Stop(&t));
+    assert(lamp.closes == 6 && lamp.writes == 13);
 }
 
 static void check_failure(int error)
