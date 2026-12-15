@@ -107,5 +107,5 @@ udid_args=()
 if [[ -f .local/x9/ios27/usb-mux-udid.txt ]]; then
     udid_args=(--usb-mux-udid-file .local/x9/ios27/usb-mux-udid.txt)
 fi
-python3 -I x9/build/build.py boot --kernel "$boot/kernel.macho" --boot-config x9/build/boot-ios27.json --boot-arg x9_initwait=8 --boot-arg x9_metal_native=1 "${udid_args[@]}" --name ios27-x9-fileset-sweet-$name-boot-r1
+python3 -I x9/build/build.py boot --kernel "$boot/kernel.macho" --boot-config x9/build/boot-ios27.json --boot-arg x9_initwait=8 --boot-arg x9_metal_native=1 ${udid_args[@]+"${udid_args[@]}"} --name ios27-x9-fileset-sweet-$name-boot-r1
 wc -c "$boot/boot.img"
