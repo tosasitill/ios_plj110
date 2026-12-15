@@ -12,6 +12,12 @@ int X9Capture27Start(uint32_t sensor, X9Capture27 **session);
 // preview driver has no high-speed mode. fps=0 selects native timing.
 int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
                            uint32_t fps, X9Capture27 **session);
+// Per session, opt into CPU-readable ISP output without requiring IOSurface
+// or Metal compatibility. Both pools use the same CPU Bayer conversion.
+// Start / StartFormat pass zero. Unknown bits are rejected, not ignored.
+enum { X9Capture27CPUISPOutput = 1u << 0 };
+int X9Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
+                                      uint32_t fps, uint32_t options, X9Capture27 **session);
 int X9Capture27SetZoom(X9Capture27 *session, float factor);
 typedef struct {
     uint32_t version, sensorMask, currentSensor, width, height, switchesLeft;

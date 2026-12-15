@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "test_frame_header.h"
+#include "test_raw10_color.h"
 #include "../kernel/src/bsd/dev/x9_torch.h"
 #if !TARGET_OS_OSX || defined(NDEBUG)
 #error This test requires a macOS host and enabled assertions.
@@ -392,6 +393,71 @@ static CMSampleBufferRef copy_checked(X9Capture27 *s, size_t width, size_t heigh
     check_image(CMSampleBufferGetImageBuffer(sample), width, height);
     check_color(sample);
     return sample;
+}
+
+// Open the opt-in pool first, then use the old API to prove the setting
+// does not leak. Each retained sample must survive its own session's Stop.
+static void check_cpu_output(unsigned width, unsigned height)
+{
+    memset(&source,0,sizeof(source));
+    X9Capture27 *s = NULL;
+    const uint32_t cpu = X9Capture27CPUISPOutput;
+    assert(X9Capture27StartFormatWithOptions(X9_CAMERA_BACK,width,height,0,cpu|2u,&s) == EINVAL);
+    assert(!s && !source.statusOpens && !source.starts);
+    source.statusError = EACCES;
+    assert(X9Capture27StartFormatWithOptions(X9_CAMERA_BACK,width,height,0,cpu,&s) == EACCES);
+    assert(!s && !source.starts && !source.streamOpen);
+
+    struct hakios_camera_frame f = test_frame_header(&modes[0]);
+    uint8_t *raw = test_raw10_color(&f);
+    CMSampleBufferRef sample[2];
+    CVPixelBufferRef image[2];
+    for (unsigned i=0; i<2; ++i) {
+        memset(&source,0,sizeof(source));
+        source.fixture = raw;
+        source.fixtureBytes = (size_t)f.stride * f.height;
+        if (i == 0)
+            assert(!X9Capture27StartFormatWithOptions(X9_CAMERA_BACK,width,height,0,cpu,&s));
+        else
+            assert(!X9Capture27StartFormat(X9_CAMERA_BACK,width,height,0,&s));
+        CFDictionaryRef attrs = CVPixelBufferPoolGetPixelBufferAttributes(s->pool);
+        assert(attrs && CFDictionaryContainsKey(attrs,kCVPixelBufferMetalCompatibilityKey) == (i != 0));
+        assert(CFDictionaryContainsKey(attrs,kCVPixelBufferIOSurfacePropertiesKey) == (i != 0));
+        sample[i] = copy_checked(s,width,height);
+        image[i] = CMSampleBufferGetImageBuffer(sample[i]);
+        assert((CVPixelBufferGetIOSurface(image[i]) != NULL) == (i != 0));
+        if (!i && width == 1280) {
+            CMSampleBufferRef a = copy_checked(s,width,height), b = copy_checked(s,width,height);
+            CMSampleBufferRef extra = NULL;
+            assert(X9Capture27CopySample(s,&extra) == EAGAIN && !extra && source.reads == 3);
+            CFRelease(a); CFRelease(b);
+        }
+        assert(!X9Capture27Stop(&s) && !s && source.stops == 1 && !source.streamOpen);
+        assert(!CVPixelBufferLockBaseAddress(image[i],kCVPixelBufferLock_ReadOnly));
+    }
+    for (size_t plane=0; plane<2; ++plane) {
+        size_t rows = height >> plane;
+        const uint8_t *base[2];
+        size_t stride[2];
+        for (unsigned i=0; i<2; ++i) {
+            assert(CVPixelBufferGetWidthOfPlane(image[i],plane) == (width >> plane));
+            assert(CVPixelBufferGetHeightOfPlane(image[i],plane) == rows);
+            base[i] = CVPixelBufferGetBaseAddressOfPlane(image[i],plane);
+            stride[i] = CVPixelBufferGetBytesPerRowOfPlane(image[i],plane);
+            assert(base[i] && stride[i] >= width);
+        }
+        for (size_t r=0; r<rows; ++r)
+            assert(!memcmp(base[0]+r*stride[0],base[1]+r*stride[1],width));
+        if (plane) assert(base[0][0] != 128 && base[0][1] != 128);
+        printf("%ux%u plane %zu CPU/default stride %zu/%zu: %zu visible bytes identical\n",
+               width,height,plane,stride[0],stride[1],width*rows);
+    }
+    for (unsigned i=0; i<2; ++i) {
+        assert(!CVPixelBufferUnlockBaseAddress(image[i],kCVPixelBufferLock_ReadOnly));
+        CFRelease(sample[i]);
+    }
+    memset(&source,0,sizeof(source));
+    free(raw);
 }
 
 static void check_observer_use(void)
@@ -806,6 +872,9 @@ int main(void)
                 check_failure(EBADF);
                 check_format(X9_CAMERA_FRONT,1920,1080);
                 check_format(X9_CAMERA_ULTRAWIDE,3840,2160);
+                check_cpu_output(1280,720);
+                check_cpu_output(1920,1080);
+                check_cpu_output(3840,2160);
                 check_preview(renderer);
             }
         });

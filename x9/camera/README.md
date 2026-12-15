@@ -82,6 +82,7 @@ X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按
 - CopySample 从真实 RAW10 读取并检查帧号、SOF 和 DONE，输出附带 SOF 时间戳的 CMSampleBuffer，调用方负责 CFRelease。仅实时预览时可用 Enqueue 将样本送到 AVSampleBufferVideoRenderer。渲染器无容量或池中三个缓冲均被持有时报 EAGAIN，应等待下次可用通知。其他错误应结束当前会话。不要在主线程执行阻塞读取。
 - 420f 只规定全范围。每次复用图像都在缓存格式说明前设置可传播的 BT.601 矩阵、BT.709 原色与 sRGB 传递曲线，与 nv12_pair 和 gamma 表一致。主机回归核对像素缓冲与样本格式，另见 [HEIC 色卡和 MOV 回读](../hevc/export27/README.md)。不代表传感器白平衡、色彩矩阵或镜头已实测标定。
 - StartFormat 接受 720p、1080p 和后置 UHD。前两种分四条带，3840×2160 用八条带全 Bayer 插值并只处理裁切所需列。按偶数行写入 IOSurface 全范围 NV12 平面，复用格式描述。任一条带失败丢弃整帧。test_capture27.c 对照串行结果，含方向翻转与独立行距。
+- 仅需要主存输出的获准调用方可用 `X9Capture27StartFormatWithOptions(sensor, 1280, 720, 0, X9Capture27CPUISPOutput, &session)`。此会话建池时不要求 IOSurface 或 Metal 兼容性，用 CopySample 读取 420f 时分别取 Y、UV 行距。Start、StartFormat 或 options=0 保留原池。两条路径均由 CPU ISP 处理 RAW10；选项不改变访问检查，不控制下游渲染器，也不接管系统相机。
 - X9Capture27Publish 在串行队列同步公布当前会话快照。成功变焦后更新，终止或不可恢复的切换失败时用 NULL 撤回。宿主不得重入。该回调仅供进程内订阅。
 - 后摄按 0.6、1、3 倍选超广、主摄、长焦。可选镜头要求 x9_camera_lenses=1 且实际探测通过。无长焦时主摄裁切，无超广时拒绝低于 1 倍。切换预算用尽后限制为当前镜头，数字裁切最多 16 倍且总倍率不超过 16。前摄独立。切换须等待首帧，未实现无缝融合。
 - build.py 的 --hs-tables 仅向指定输出目录生成高速表，核对 4096×2304 及各镜头行长、帧长。未接入内核模式选择、PHY、CAMSV 和曝光约束。当前 30 为传感器名义速率，60 请求返回 ENOTSUP。UHD 输出尺寸不承诺录像速率。

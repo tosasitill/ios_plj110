@@ -1,5 +1,7 @@
 /* Host-only RAW10 arithmetic and layout checks, independent of sensor capture. */
 #include "camera_isp.h"
+#include "test_raw10_color.h"
+#include <stdio.h>
 #include <assert.h>
 #include <string.h>
 
@@ -162,8 +164,44 @@ static void check_still(void)
     }
 }
 
+/* Compare independently padded Y and interleaved UV planes with exact-size
+ * tight allocations. Different sentinels catch unwritten visible pixels. */
+static void check_color_planes(void)
+{
+    enum { W=1280, H=720, YS=W+64, UVS=W+32, YBytes=YS*H, UVBytes=UVS*(H/2) };
+    struct hakios_camera_frame f = {.format=1, .width=2*W, .height=2*H,
+        .stride=(2*W/4*5)+48, .bayer=3, .black=64};
+    struct isp isp;
+    isp_init(&isp);
+    uint8_t *raw = test_raw10_color(&f);
+    uint8_t *y = malloc(YBytes), *uv = malloc(UVBytes);
+    uint8_t *yt = malloc(W*H), *uvt = malloc(W*H/2);
+    assert(y && uv && yt && uvt);
+    memset(y,0xa5,YBytes); memset(uv,0xa5,UVBytes);
+    memset(yt,0x5a,W*H); memset(uvt,0x5a,W*H/2);
+    assert(!isp_render_nv12(&isp,&f,raw,y,W-1,uv,UVS,W,H,0,H,false));
+    assert(!isp_render_nv12(&isp,&f,raw,y,YS,uv,W-1,W,H,0,H,false));
+    assert(isp_render_nv12(&isp,&f,raw,y,YS,uv,UVS,W,H,0,H,false));
+    assert(isp_render_nv12(&isp,&f,raw,yt,W,uvt,W,W,H,0,H,false));
+    for (unsigned r=0; r<H; ++r) {
+        assert(!memcmp(y+r*YS,yt+r*W,W));
+        for (unsigned x=W; x<YS; ++x) assert(y[r*YS+x] == 0xa5);
+    }
+    for (unsigned r=0; r<H/2; ++r) {
+        assert(!memcmp(uv+r*UVS,uvt+r*W,W));
+        for (unsigned x=W; x<UVS; ++x) assert(uv[r*UVS+x] == 0xa5);
+    }
+    const uint8_t *last = uv + (H/2-1)*UVS;
+    assert(y[0] && y[(H-1)*YS] > y[0]+32);
+    assert(uv[0]<128 && uv[1]>128 && last[0]>128 && last[1]<128);
+    printf("RAW10 -> %dx%d NV12 Y %d/%d UV %d/%d (stride/bytes); YUV %d,%d,%d / %d,%d,%d\n",
+        W,H,YS,YBytes,UVS,UVBytes,y[0],uv[0],uv[1],y[(H-1)*YS],last[0],last[1]);
+    free(uvt); free(yt); free(uv); free(y); free(raw);
+}
+
 int main(void)
 {
+    check_color_planes();
     check_still();
     check_lookup();
     check_nv12();

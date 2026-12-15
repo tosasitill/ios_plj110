@@ -85,7 +85,7 @@ int X9Capture27Start(uint32_t sensor, X9Capture27 **session)
 }
 
 static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int observer,
-                         X9Capture27 **session)
+                         uint32_t options, X9Capture27 **session)
 {
     X9Capture27 *s = calloc(1, sizeof(*s));
     if (!s) return ENOMEM;
@@ -95,12 +95,16 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
     int e = observer < 0 ? x9_camera_query_mask(&s->mask)
                          : x9_camera_query_mask_fd(observer, &s->mask);
     if (e || !(s->mask & (1u << sensor))) { dispose(s); return e ? e : ENODEV; }
-    NSDictionary *attrs = @{
+    // Only the output allocation changes. The CPU ISP writes both pools
+    // through the same locked NV12 planes and their individual row strides.
+    NSMutableDictionary *attrs = [@{
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
-        (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height),
-        (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
-        (id)kCVPixelBufferMetalCompatibilityKey: @YES
-    };
+        (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height)
+    } mutableCopy];
+    if (!(options & X9Capture27CPUISPOutput)) {
+        attrs[(id)kCVPixelBufferIOSurfacePropertiesKey] = @{};
+        attrs[(id)kCVPixelBufferMetalCompatibilityKey] = @YES;
+    }
     s->limits = CFBridgingRetain(@{(id)kCVPixelBufferPoolAllocationThresholdKey: @(PoolLimit)});
     if (CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &s->pool)) {
         dispose(s); return ENOMEM;
@@ -143,6 +147,13 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
 int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
                            uint32_t fps, X9Capture27 **session)
 {
+    return X9Capture27StartFormatWithOptions(sensor, width, height, fps, 0, session);
+}
+
+int X9Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
+                                      uint32_t fps, uint32_t options, X9Capture27 **session)
+{
+    if (options & ~(uint32_t)X9Capture27CPUISPOutput) return EINVAL;
     if (!session || *session || !x9_camera_sensor_valid(sensor)) return EINVAL;
     if ((fps && fps != 30) ||
         !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
@@ -155,7 +166,7 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
         observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
         if (observer < 0) return errno;
     }
-    int error = start_checked(sensor, width, height, observer, session);
+    int error = start_checked(sensor, width, height, observer, options, session);
     if (observer >= 0 && close(observer) && !error) {
         int failure = errno;
         int stop = X9Capture27Stop(session);
