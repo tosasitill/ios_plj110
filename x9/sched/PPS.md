@@ -154,7 +154,7 @@ tcpci_core.h、std_tcpci_v10.h。后者的宏对 GoodCRC 使用 PD_REV20（1）
 
 ### 本次启动的物理路由凭据
 
-`mkadt.py` 只预留 48 个零字节。独立的 `shim/mt6379_route.c` 使用现有
+`mkadt.py` 只预留 48 个零字节。独立的 `x9/shim/mt6379_route.c` 使用现有
 有看门狗和时间上限的收集器，仅在 LK FDT 完整通过验证、相关 phandle
 全树唯一、PMIF-P/SID14 和 GPIO/EINT/TCPC/充电器资源全部匹配时填入
 `/chosen/x9-mt6379-route`。属性不匹配则保持空白，不会触发硬件操作。

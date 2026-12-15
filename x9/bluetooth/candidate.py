@@ -130,12 +130,12 @@ def verify_isolated_source(dxb, abi, out, log):
                                      text=True).strip()
     if actual != XNU_COMMIT:
         raise ValueError('isolated XNU does not contain the pinned original source commit')
-    patches = [X9 / 'xnu/0001-x9-sweet-xnu-8796.141.3.patch']
+    patches = [X9 / 'xnu/ios16/0001-x9-sweet-xnu-8796.141.3.patch']
     if abi == 'ios':
         patches += [X9 / 'xnu' / name for name in (
             '0002-x9-ios-kext-cxx-abi.patch', '0003-x9-sparse-prelink-kext-memory.patch',
             '0004-x9-diag-unaligned-static-mfree.patch', '0005-x9-diag-prelinked-kext-load.patch')]
-    patches.append(X9 / 'xnu/0006-x9-bt-uart-irq.patch')
+    patches.append(X9 / 'xnu/ios16/0006-x9-bt-uart-irq.patch')
     with tempfile.TemporaryDirectory(prefix='source-preflight-', dir=out) as name:
         directory = Path(name)
         archive = directory / 'original.tar'

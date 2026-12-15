@@ -43,10 +43,15 @@ manifest they also require the live GPT UUID and geometry to match.
 The updater verifies mailbox identity, invalidates the commit
 marker, writes only mapped slices with old-content checks and raw readback, then
 publishes the marker. It never scans the iOS root volume or writes a boot
-partition. The owner then boots the candidate's `boot.img` by hand.
+partition. The owner then boots the candidate's `boot.img` by hand. On iOS 27,
+`./plj update` performs this staging for the package paired with the current
+allowlist (`./plj status`; see `x9/build/PLJ.md`).
 
 For 24A446, the updater also checks the SystemOS mapping and requires the
 container size to cover the full root including any extension. The arm64e
-NativeV2 package contains only the versioned X9GeneralMetal bundle. The latest staging status is in
+NativeV2 package carries the versioned X9GeneralMetal bundle; the SIL build
+(`plugins-sil-<rev>`) also carries the four ExclaveOS `SILManagerAssets` files named
+in the allowlist (see `x9/xnu/ios27/README.md`). The pairing record is
+`x9/out/plj.json` (`./plj status`); current status is in
 [`NOTES.md`](../../NOTES.md). Confirm the candidate's `mailbox.json` and
 check the installed files when verifying the iOS boot.

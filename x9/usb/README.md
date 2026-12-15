@@ -606,7 +606,7 @@ enable/validate/stage均拒绝，不会接管现有mode0/1/2或冒充原生Apple
 rearm/generation合同、abort gate命令、Family request flags/descriptor/object geometry
 和completion双向ABI、模块relocation/bootstrap。当前普通bulk合同不够装载原始
 DeviceFamily；不能启用native flag、声称Finder/Trust/Pair/TLS/App安装完成。
-编译及固定源码结果见`NOTES.md`活动交接；本轮无设备操作或额外测试套件。
+编译及固定源码结果见旧 NOTES（`git show 27ab81a0:NOTES.md`）的活动交接；本轮无设备操作或额外测试套件。
 
 ### USB-NATIVE11：显式 rearm／定点 abort／普通 IN ZLP（未安装）
 
@@ -640,7 +640,7 @@ controller workloop gate内调用，没有新的用户态selector、自动执行
 registry仍无installer、`native_apple_stack=0`；没有DeviceFamily装载或Mac配对。
 仍需native controller、EP0 SETUP/data/status与configuration/event路由、原生字段／
 flags／descriptor／Family双向dispatch与completion、模块relocation/bootstrap，再验
-真实枚举/Trust/Pair/TLS/安装。编译和源码来源见`NOTES.md`活动交接。
+真实枚举/Trust/Pair/TLS/安装。编译和源码来源见旧 NOTES（`git show 27ab81a0:NOTES.md`）的活动交接。
 
 ### USB-NATIVE12：原始普通 request 提交／完成适配器（未绑定）
 

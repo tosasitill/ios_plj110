@@ -1,5 +1,8 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
+Current plugin revision (2026-12-15): **2103** (`x9/kernel/generated/x9_render_external_manifest.h`);
+the r2083 / r2084 records below are historical device runs. iOS 27 builds go through `./plj` ([x9/build/PLJ.md](../../build/PLJ.md)).
+
 ## r96 / r2084：真机卡顿与着色器缓存（2026-12-15）
 
 r96 在 1.665 秒激活 r2084，21.276 秒 SpringBoard 查到该版本。用户反馈交互更卡。
@@ -210,7 +213,8 @@ set `SDKROOT=$(xcrun --sdk macosx --show-sdk-path)` in the environment and run
 from the repository root. This path needs rust-src for Rust 1.98.0 and llvm-objcopy.
 It adapts Rust indirect calls and callbacks for arm64e before signing. The default
 arm64 build remains for iOS 16. Each new package requires a kernel with its matching
-allowlist and a separately authorized mailbox update.
+allowlist and a separately authorized mailbox update (`./plj mailbox` runs this build and updates the
+tracked allowlist for iOS 27).
 
 ### Command history and IOSurface pitch
 

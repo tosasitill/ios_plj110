@@ -2,13 +2,13 @@
 
 ## 实测边界 · 2026-12-15
 
-r94 真机日志使用 24A446，记录了 APFS 挂载、SpringBoard 加载渲染插件，以及 1254×2760 画布对应 1256×2760 实体面板。r94 没有覆盖壁纸点击，也未验证后续渲染修复；旧补丁编号和下面各节的离线诊断不是当前设备的功能验收。参见[仓库首页](../../../README.md)的真机记录与主机回归。
+r94 真机日志使用 24A446，记录了 APFS 挂载、SpringBoard 加载渲染插件，以及 1254×2760 画布对应 1256×2760 实体面板。r94 没有覆盖壁纸点击，也未验证后续渲染修复；旧补丁编号和下面各节的离线诊断不是当前设备的功能验收。参见[仓库首页](../../../README.md)的真机记录与主机回归。最新候选 r2103 在 tzinit 时 panic（新 32 GiB 根容器的 Data 卷为空），根盘已重建但尚未启动验证，见 [NOTES.md](../../../NOTES.md) 第 1 节。
 
 ### 24A446 的画布与触摸
 
 当前 D93 默认使用 0070 原生画布，见下文“D93 默认 1:1 全屏”。下面的 0046 是基础补丁，不是最后的画布配置。
 
-在 r50 的补丁列表后依次追加 `0046-x9-d93-canvas.patch` 和 `0047-x9-disable-retention-default.patch`。0046 的 framebuffer 标记让 `boot-xnu.py` 为 APFS 候选选择 D93 的 1206×2622 画布和 2622 artwork subtype。旧内核仍使用 D22。物理面板仍是 1256×2760，居中布局的左上角在 (25,69)。HID 与显示共用 `X9DisplayGeometry.h`，黑边触摸钳位到最近边缘。0047 默认关闭 GPU MCU retention，以避开 r50 的唤醒失败。该设置可能增加息屏功耗。
+在 r50 的补丁列表后依次追加 `0046-x9-d93-canvas.patch` 和 `0047-x9-disable-retention-default.patch`。0046 的 framebuffer 标记让 `x9/tools/boot-xnu.py` 为 APFS 候选选择 D93 的 1206×2622 画布和 2622 artwork subtype。旧内核仍使用 D22。物理面板仍是 1256×2760，居中布局的左上角在 (25,69)。HID 与显示共用 `X9DisplayGeometry.h`，黑边触摸钳位到最近边缘。0047 默认关闭 GPU MCU retention，以避开 r50 的唤醒失败。该设置可能增加息屏功耗。
 
 ### 24A446 触摸事件队列
 
@@ -105,7 +105,7 @@ python3.13 -I x9/xnu/ios27/link-references.py "$d" "$d/references-r1"
 
 ### X9 设备候选
 
-`link-kext-kernel.py OUT release LABEL` 用 `board-objects.py` 把 X9 存储、供电、日志和根选择对象加入 RELEASE 链接，输出 `OUT/x9-LABEL/kernel.macho`。预链接在放置 native 前调用 `compact_fileset.py`，清零只属于被替换组件的整页，使 lz4 后的 boot.img 低于 20 MiB 上限。`mkpayload.py` 识别 arm64e fileset 时不改写 chained fixups，交由 XNU 处理。完整日志缓冲须在 VM 可用后分配，避免 `__DATA` 超出原厂前部空间。
+`link-kext-kernel.py OUT release LABEL` 用 `board-objects.py` 把 X9 存储、供电、日志和根选择对象加入 RELEASE 链接，输出 `OUT/x9-LABEL/kernel.macho`。预链接在放置 native 前调用 `compact_fileset.py`，清零只属于被替换组件的整页，使 lz4 后的 boot.img 低于 20 MiB 上限。`x9/tools/base/mkpayload.py` 识别 arm64e fileset 时不改写 chained fixups，交由 XNU 处理。完整日志缓冲须在 VM 可用后分配，避免 `__DATA` 超出原厂前部空间。
 
 ### SWEET 平台层
 
@@ -178,7 +178,7 @@ export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0009-x9-pre-vm-serror.patc
 export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$p/0010-x9-reserved-dram-wcomb.patch"
 ```
 
-仅修改 XNU pmap 对 X9 ramoops 保留区的 WCOMB 映射，保留原有持久化格式。详见[故障路径及映射依据](../../../docs/ios27-diag15-serror.md)。
+仅修改 XNU pmap 对 X9 ramoops 保留区的 WCOMB 映射，保留原有持久化格式。详见[故障路径及映射依据](../../../docs/ios27/diag15-serror.md)。
 
 ### ramoops-map-r2 原子访问修正
 
@@ -197,7 +197,7 @@ r87 的串口记录为 1206×2622、layout 0。最终一遍 CPU 最近邻放大�
 1256×2760 时会在图像内部重复 50 列和 138 行，可能改变字体笔画粗细。
 保留原有 `X9_SWEET_EXTRA_PATCH` 列表。iOS 27 的 `sweet-prepare` 与 `sweet`
 识别 0046 后会在计算构建标识前补齐 0049 和 0070（已显式提供则不重复）。
-不含 0046 的旧参考构建不变。请使用同版本的 `boot-xnu.py`，旧打包器不认识新标记。
+不含 0046 的旧参考构建不变。请使用同版本的 `x9/tools/boot-xnu.py`，旧打包器不认识新标记。
 
 在**已有 D93 补丁列表**的环境里可离线预览，不需要准备内核或接手机：
 
@@ -232,20 +232,20 @@ CXXFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' python3 -IB x9/d
 
 ## 蓝牙根载荷在 SystemOS 之前安装（0050）
 
-`0050-x9-bt-before-systemos.patch` 接在 0049 之后。仅在 APFS 根且启动参数 `x9_bt_root` 非 0 时，PID 1 在 SystemOS 只读联合挂载前调用 x9_bluetooth_root，联合挂载后只核对最终视图。日志：`X9 BT ROOT: before SystemOS install result errno=`，随后 `X9 BT ROOT: SystemOS view N/M files match errno=`。载荷由 x9/bluetooth/root_header.py 嵌入，24A446 载荷尚未构建，见 docs/ios27-bt-port.md。
+`0050-x9-bt-before-systemos.patch` 接在 0049 之后。仅在 APFS 根且启动参数 `x9_bt_root` 非 0 时，PID 1 在 SystemOS 只读联合挂载前调用 x9_bluetooth_root，联合挂载后只核对最终视图。日志：`X9 BT ROOT: before SystemOS install result errno=`，随后 `X9 BT ROOT: SystemOS view N/M files match errno=`。载荷由 x9/bluetooth/root_header.py 嵌入，24A446 载荷尚未构建，见 docs/ios27/bt-port.md。
 
-## 0051 电话/音频载荷在 SystemOS 联合之前安装
+## 0051 电话/音频载荷在 SystemOS 联合之前安装（补丁已删除）
 
-历史实验在 0049 之后追加 `0051-x9-radio-audio-before-systemos.patch`。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27-radio-audio-port-20261213.md](../../../docs/ios27-radio-audio-port-20261213.md)。
+`0051-x9-radio-audio-before-systemos.patch` 已在 2026-12-15 的仓库整理中删除（plj 的补丁表不含它，见 git 历史），下面只保留当时的设计说明。历史实验曾在 0049 之后追加该补丁。联合后根为只读上层，CBN、MIC/HAPTIC/SPEAKER HAL、UI bridge、BBFW 的写入全部 EROFS；0051 把这些既有安装器移到联合挂载之前，联合后只读核对合并视图（`X9 RADIO PRE:`），`x9_preunion=0` 回到旧顺序。载荷须用 `--arch arm64e` 重新生成。清单、证据和未知项见 [docs/ios27/radio-audio-port.md](../../../docs/ios27/radio-audio-port.md)。
 
 
 ## r58 的设备验证范围
 
-r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 NativeV2 r2069。设备已从 iOS 经 USB 回到 bootloader fastboot。0050 与 0051 是后续独立移植，已在 r58 源码副本按顺序应用通过，尚未构建和上机验证。图标渲染任务已完成，但桌面图标仍缺失。
+r58 在 0049 后使用 `0052-x9-bga-layer-and-early-fastboot.patch`，配套 NativeV2 r2069。设备已从 iOS 经 USB 回到 bootloader fastboot。0050 与 0051（0051 已删除）是后续独立移植，已在 r58 源码副本按顺序应用通过，尚未构建和上机验证。图标渲染任务已完成，但桌面图标仍缺失。
 
 ## 0053 上海时区与 D93 原生文件保留
 
-当前路线在 0049、0052 之后应用 `0053-x9-shanghai-radio-scope.patch`，**不要叠加 0051**。boot-ios27.json 设置 `x9_ui=0`。0053 在 APFS 路线跳过 D22 的 CBN、BBFW、音频和触觉 HAL、UI 插件安装与旧版蜂窝缓存修改。保留磁盘已有文件，不改变 Metal 安装流程。内核的基带桥、DPMAIF、音频和麦克风服务仍按板级配置启动。该版仅通过内核单文件编译。
+当前路线在 0049、0052 之后应用 `0053-x9-shanghai-radio-scope.patch`，**不要叠加 0051**（该补丁已删除）。boot-ios27.json 设置 `x9_ui=0`。0053 在 APFS 路线跳过 D22 的 CBN、BBFW、音频和触觉 HAL、UI 插件安装与旧版蜂窝缓存修改。保留磁盘已有文件，不改变 Metal 安装流程。内核的基带桥、DPMAIF、音频和麦克风服务仍按板级配置启动。该版仅通过内核单文件编译。
 
 `x9_shanghai=1` 默认关闭。打开时只接受原厂 US/Pacific 或已设置的 Asia/Shanghai。核实上海时区文件后用 RENAME_SWAP 切换，原链接留在同目录 localtime.x9-before-shanghai。其他时区和已有备份不会被覆盖。关闭选项不会撤销已完成的交换。RTC 继续使用 UTC。首次变更需要授权与私有清单预检。
 
@@ -343,6 +343,10 @@ manifest hash before the SystemOS union. Preserve conflicting files there.
 Check the directory from CommCenter after union and follow PCIControl,
 data port and actual cellular TX/RX independently.
 
+## 0059–0062 Data 卷挂载
+
+`0059-x9-data-after-systemos.patch`：`sweet_x9_mount_systemos` 在 SystemOS 联合挂载成功时即返回 true，原先在窗口打开路径上把 Data 挂到 `/private/var` 的步骤因此没有执行，keybagd 找不到 `/private/var/keybags`，keybag、迁移和 Data 种子阶段都被跳过。该补丁在联合挂载前记录原厂根设备，联合挂载成功后把它的 s2 挂到 `/private/var`。`0060-x9-data-mount-diagnostics.patch` 在 r2097 的 Data 挂载返回 ENOENT 后补充设备与挂载点查找、原厂根名称及 `/private/var` 是否为目录的打印。`0061-x9-data-device-probe.patch`（不是 `0061-x9-local-baseband.patch`）在同一次启动里查找 `/dev/disk0-3` 的 s1–s4 并逐项打印，因为 `/dev/disk1s2` 不在 devfs 中。`0062-x9-data-volume-under-container.patch` 依据 r2099 探测（devfs 只有 disk1s1 和 disk3s1），把 Data 卷作为原厂根容器的 `<root>s2` 挂到 `/private/var`，并在同次启动打印 `<root>s1`–`s4` 的查找结果。以上四个补丁都在 `x9/build/plj-boot.sh` 的补丁表里（0059 在 0058 之后，0062 在 `0059-x9-icon-budget-mav24-preboot.patch` 之前）。设备侧结果见 [NOTES.md](../../../NOTES.md)：r2103 因新根容器的 Data 卷为空在 tzinit panic，修复后的根盘尚未启动验证。
+
 ## 0042: APFS capacity on a SystemOS union
 
 The r94 USB trace distinguishes the 32 GiB writable window (disk1 spaceman:
@@ -371,7 +375,8 @@ x9/out/storage-r94-test/test
 
 ## 0061: snapshot QcomBaseband with the selected source tree
 
-The build applies 0061 after optional patches. Do not add it to
+The build applies `0061-x9-local-baseband.patch` (not
+`0061-x9-data-device-probe.patch`) after optional patches. Do not add it to
 `X9_SWEET_EXTRA_PATCH`. A prepared board-specific source snapshot carries
 the selected QcomBaseband sources; a shared output symlink must not choose a
 different checkout's header. A compiled bridge is not proof of a live modem.

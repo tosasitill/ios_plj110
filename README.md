@@ -37,7 +37,7 @@ r94 在启动后 56.349 秒结束的 **2 秒窗口**内记录了 240 次软件�
 - **[相机](x9/camera/README.md) 与 [HEIC / MOV 导出](x9/hevc/export27/README.md)**：采集会话失效后撤销旧请求并释放缓冲。合成 RAW10 经主机处理后，1080p HEIC 色卡回读的最大通道误差为 2/255；MOV 的 12 帧均通过时间戳、像素和色彩标记检查。未用真机镜头实拍，也不代表系统相册已接入。
 - **[基带](x9/baseband/README.md)、[蓝牙](x9/bluetooth/README.md) 与 [音频](x9/audio/README-speaker.md)**：补齐双卡会话切换、过期响应、蓝牙收发队列和音频就绪通知的处理。主机模拟能检查错误路径，无法代替运营商、耳机或扬声器测试。
 - **[手电筒](x9/torch/README.md) 与快充**：隔离手电筒状态读取和控制端关闭；[PPS](x9/sched/PPS.md) 与 [厂商协议](x9/sched/VENDOR_CHARGE.md) 增加过期回调、拔线和会话退出检查。协议测试使用模拟回调。
-- **[系统 App 清单](docs/ios27-app-inventory.md)**：跨启动记录区分未完成安装、应用占位和图标渲染问题。容量诊断分别查看根目录和数据目录，不再把只读层的剩余空间当成用户可用空间。
+- **[系统 App 清单](docs/ios27/app-inventory.md)**：跨启动记录区分未完成安装、应用占位和图标渲染问题。容量诊断分别查看根目录和数据目录，不再把只读层的剩余空间当成用户可用空间。
 
 **怎样理解性能数字？** 在同一台 Apple Silicon Mac 上，对比 `7193ab3b` 和 `d9e91664` 的模拟后端，120 层合成场景的 CPU 录制与提交耗时（每版 10 轮 P50 的中位数）从 **65.4 µs 降到 38.4 µs**，约减少 41%。另一项局部刷新测试中，绘制范围覆盖的 16×16 计数格从 13,667 降到 128。这不是 GPU 实际执行的瓦片数，更不是整机提速倍数或节电比例。
 
@@ -64,6 +64,14 @@ x9/hevc/export27/run.sh
 
 ## 源码与来源
 
-当前移植在 [x9/](x9/) 下：[内核适配](x9/kernel/src/)、[XNU 补丁](x9/xnu/ios27/)、[图形](x9/metal/NativeV2/)、[媒体](x9/hevc/) 和 [离线工具](x9/tools/)。iOS 16.7.16（20H392）及 [早期 sweet 项目](docs/sweet/) 只作历史参考，不能用旧版本的外设结果替代 iOS 27 验收。
+| 路径 | 内容 |
+| --- | --- |
+| [plj](plj) | iOS 27 构建与真机测试入口，见 [x9/build/PLJ.md](x9/build/PLJ.md) |
+| [x9/](x9/README.md) | 全部移植代码：[内核 overlay](x9/kernel/README.md)、[XNU 补丁（iOS 27 / iOS 16）](x9/xnu/README.md)、[图形](x9/metal/NativeV2/README.md)、[基带](x9/baseband/README.md)、[相机](x9/camera/README.md)、[媒体](x9/hevc/)、[工具](x9/tools/) |
+| [docs/](docs/README.md) | 按主题归档的研究与设计 |
+| [NOTES.md](NOTES.md) | 当前交接：状态、固定输入、下一步 |
+| [AGENTS.md](AGENTS.md) | 工作约定与设备安全规则 |
+
+iOS 16.7.16（20H392）的旧内核线保留在 [x9/xnu/ios16/](x9/xnu/ios16/) 供参考和构建，不能用旧版本的外设结果替代 iOS 27 验收。
 
 仓库以 [MIT 许可证](LICENSE) 发布，版权归属见许可证及各文件声明。参考来源包括 UniXNU、hackios-xnu-kernel、dali、OPPO MT6993 源码及对 Apple 20H392 的本地静态分析。第三方材料遵循各自许可。请勿提交 Apple 二进制、IPSW 内容、设备转储、设备标识符或原始日志。

@@ -1,6 +1,7 @@
 # X9 Metal 实现总览
 
-**iOS 27（24A446）的 r93、r94 都使用 [NativeMetal V2](NativeV2/README.md)，插件修订号 r2083。**
+**iOS 27（24A446）使用 [NativeMetal V2](NativeV2/README.md)；当前插件修订号 2103**（见 `x9/kernel/generated/x9_render_external_manifest.h`）。
+下文 r93、r94 的实测记录对应插件修订号 r2083。
 2026-12-14 的 r93 已进入桌面。r94 中，SpringBoard 在启动后 21.283 秒拿到 Metal 设备。
 末次 2 秒统计有 240 次软件呈现和 203 次显示提交，不能换算成面板实显帧率，也不能排除闪烁或黑屏。
 

@@ -5,6 +5,10 @@
 `apfs-display-d22-d1` 设备候选打包和候选离线验证均通过。没有运行 CI、写 mailbox、
 刷机、重启或操作设备。
 
+2026-12-15 注：本文是 D22（iOS 16.7.16，20H392）时期的计划与构建记录，命令里的 `build.py` 与
+`x9/build/boot-device.json` 属于 iOS 16 流程；当前主线 iOS 27（D93，1254×2760 原生画布）
+用 `./plj` 构建，见 `x9/build/PLJ.md`。
+
 **本次新增的决定**：UIKit 画布从非原生的 `1242x2760`（414x920 pt）改为原生
 `1125x2436`（375x812 pt @3x），由 `x9_fill` 在最终输出同时做横向和纵向像素中心拉伸，
 因此没有上下黑边。548 的 `existing injection chain kept; statusbar bridge skipped`

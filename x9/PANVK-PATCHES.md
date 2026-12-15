@@ -1,5 +1,7 @@
 # PanVK / metal2vulkan 补丁与诊断令牌参考
 
+> **范围**：本文记录 General Metal 旧线（插件修订号最高 1999，经 metal2vulkan + PanVK）的补丁和 boot-arg 令牌。iOS 27 当前使用的 NativeMetal V2（修订号 2001 起，当前 2103）不含 PanVK 和 metal2vulkan，见 [`metal/README.md`](metal/README.md)。下文的本地输入表、构建说明和验证记录是 2026-11 的 iOS 16 状态；当前固定输入见 [`../NOTES.md`](../NOTES.md) §2.2/§2.3。
+
 ## UniXNU Metal2Vulkan 热路径移植
 
 X9 继续使用 `963f0e64` 和原有 Mali/PanVK 补丁。在 `0100-x9-local-changes.patch` 后应用：
@@ -66,7 +68,7 @@ passes; cached IOSurfaces are not equivalent to those synchronized BOs.
 
 
 > 从 BUILD.md 拆出(原「Local migration status」)。记录构建时打的补丁和 boot-arg A/B 令牌;补丁文件在 `x9/build/third_party/`。
-> 提到的 pan2xx 验证产物是迁移当时(2026-11-01)的,已过时。
+> 提到的 pan2xx 验证产物是迁移当时(2026-11-01)的,已过时。`prepare-local.py` 现在检查 `.local/apple/ios16-20H392`，不再引用下表的 `.local/heliodarwin/...` 路径。
 
 
 The build Mac now keeps required inputs inside this repository's gitignored
@@ -160,10 +162,10 @@ appended at commit; after completion `X9 FRAME GPU CHECK` reports differing
 bytes (GPU copy vs encode snapshot) and CPU bytes changed since encode, with up
 to 24 `X9 FRAME GPU DIFF` rows. The blit is extra work after the original
 passes; original draws/state are unchanged. These are uptime windows, not app
-transition triggers. The current GPU277 full input is 603 bytes: appending a
-space and `x9vf` would be 608, past the 607-byte bound. Preserve the complete
-hardware/root arguments and plan equivalent compaction before a capture build;
-the old 602-byte examples are not the current input.
+transition triggers. The GPU277 full input (2026-11, iOS 16) was 603 bytes:
+appending a space and `x9vf` would be 608, past the 607-byte bound. Preserve the
+complete hardware/root arguments and plan equivalent compaction before a capture
+build; the old 602-byte examples did not match that input.
 
 `x9tile=1` only observes texture creation and explicit CPU/blit uploads for a
 width **or height** of 250..270, plus samplers (600 lines per process). It does
@@ -239,9 +241,10 @@ JSON through `build.py --boot-config <path>` for this diagnostic candidate.
 Validation: full kernel compile/link/boot packaging succeeded at
 `x9/out/migration-check/boot.img` (9,416,704 bytes). PanVK rebuilt successfully
 (836 Ninja steps) and a temporary revision 9999 bundle packaged/signed.
-Logs are in `x9/out/migration-check/`. No device operations were run, no
-allowlist changed, and the complete Metal Rust rebuild was not run after
-cache deletion. These artifacts are not hardware-verified.
+Logs are in `x9/out/migration-check/` (a one-off 2026-11-01 output; `x9/out` was
+cleaned on 2026-12-15, so it is not guaranteed to exist). No device operations
+were run, no allowlist changed, and the complete Metal Rust rebuild was not run
+after cache deletion. These artifacts are not hardware-verified.
 
 Historical diagnostic/recovery/install scripts (formerly `x9/legacy/`) were
 removed on 2026-11-03; recover them with `git show ca5b8d5:x9/legacy/<path>` and

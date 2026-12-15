@@ -1,5 +1,9 @@
 # Native Bluetooth 定点根盘安装
 
+> **iOS 16 旧线（2026-12-15 标注）：** 本页针对 iOS 16.7.16（20H392）的 HFSX 根盘；当前 iOS 27（24A446）
+> 的根盘是 pinned 的 32 GiB APFS 容器（System + Data 卷），不适用本页的 HFS 流程。页内「当前用户许可」
+> 指当时的许可，不是现行授权，现行授权范围见 [`../../AGENTS.md`](../../AGENTS.md) 第 5 节。
+>
 > 推荐改用内核首次启动安装（README「首次启动由内核安装」，`x9_bt_root=1`）。
 > 下述 Android 侧 `stage_targeted.py` 流程保留为备用，尚未实际执行过。
 

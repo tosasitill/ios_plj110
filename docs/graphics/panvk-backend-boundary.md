@@ -187,7 +187,7 @@ made `--panvk` exit 1 as intended and was then removed.
 
 Limitation, stated explicitly: this is a **direct-dependency** check. It does
 not follow transitive includes and does not inspect object undefined symbols.
-The link-level property recorded in `phase-1-report.md` §8 (factory/frontend
+The link-level property recorded in `phase-1-report.md` §8 (removed 2026-12-15; see git history) (factory/frontend
 objects have zero IOKit and zero `x9_render_*` undefined symbols) is still
 verified by hand, not by this script. `NOT IMPLEMENTED` for CI.
 

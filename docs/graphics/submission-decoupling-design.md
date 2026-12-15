@@ -2,7 +2,7 @@
 
 - Date: 2026-11-02
 - Based on: Task 1 audit at HEAD `5b3caad` (`architecture-inventory.md`, `call-graph.md`,
-  `refactor-issues.md`, `abi-map.md`, `phase-0-report.md`).
+  `abi-map.md`; `refactor-issues.md` and `phase-0-report.md` were removed 2026-12-15, see git history).
 - Status: **design only. No code was modified.** Implementation starts only after
   explicit approval.
 - Tags: `SOURCE CONFIRMED` / `VERIFIED` for current-state facts; `PROPOSED` for design

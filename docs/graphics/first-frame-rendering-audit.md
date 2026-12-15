@@ -289,5 +289,5 @@ prior bytes, and a later recomposition overwrites them.
 
 That is a hypothesis, not an established cause. It cannot be confirmed from existing
 logs because no draw was captured at the transition and no attachment was traced to
-the presented surface. The experiments in `first-frame-experiment-plan.md` are designed
+the presented surface. The experiments in `first-frame-experiment-plan.md` (removed 2026-12-15; see git history) were designed
 to separate it from the tile-level and framebuffer-fetch mechanisms.

@@ -39,7 +39,7 @@
 
 ### 频率（governor v1，已在树内）
 
-- CPU 调频不经 XNU cpufreq 框架（`bsd/dev/sweet_cpufreq.c` 是 SM6225 旧物），
+- CPU 调频不经 XNU cpufreq 框架（`bsd/dev/sweet_cpufreq.c` 是 SM6225 旧物，只在 `x9/xnu/ios16/0001` 补丁里），
   由 `sweet_x9_gpu_dependencies.c` 的 governor 线程独占：FDVFS 写频率请求
   （MCUPM 管电压），50 ms 周期（灭屏空闲 1000 ms），`x9g` bit32 门控，
   默认开（x9g 默认 61）。

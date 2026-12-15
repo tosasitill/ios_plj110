@@ -113,7 +113,7 @@
 - Data crossing: structs plus GPU VA and fence values. No pointers except host import
   addresses (validated as user task addresses).
 - Status: `PRESENT`.
-- Coupling notes: `Submit` is synchronous (see `refactor-issues.md` API-1/2), and the
+- Coupling notes: `Submit` is synchronous (see `refactor-issues.md` API-1/2, removed 2026-12-15; see git history), and the
   global `metal_service_lock` is taken inside this layer (`SweetX9CSF.cpp:657`).
 
 ## Layer 6 — Display / scanout
@@ -137,7 +137,7 @@
 
 - Boundary: generated kernel header `x9/kernel/generated/x9_render_external_manifest.h`,
   consumed at boot to validate the userspace plugin bundle (SHA-256, byte size, path).
-- Producer: the build (`x9/build/build.py`, allowlist generator).
+- Producer: the build (`x9/build/build.py`, allowlist generator; the iOS 27 flow drives the same header through `./plj`).
 - Consumer: kernel plugin loader.
 - Contract: exact bundle identity; any rebuild of the plugin requires regeneration
   (commits `f03f53d`, `5b3caad` are allowlist regenerations for revisions 228/229).

@@ -1,5 +1,7 @@
 # Native SharedEvent acceptance probe
 
+> Historical: this probe and review tool belong to the iOS 16.7.16 (20H392) line, 2026-11-26. They are not part of the current iOS 27 flow (`./plj`). The `x9/out/...` and `/tmp/iosurface.dis` inputs named below were one-off local artifacts and may no longer exist.
+
 This is a device-side, standalone probe for original iOS 20H392 IOSurface.framework, not the X9 Metal frontend. Build from the repository root:
 
 ```sh

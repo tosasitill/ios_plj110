@@ -22,5 +22,5 @@ def load(name, relative):
     return module
 
 
-adt = load('adt', 'tools/adt.py')
-payload = load('x9_shared_payload', 'tools/mkpayload.py')
+adt = load('adt', 'x9/tools/base/adt.py')
+payload = load('x9_shared_payload', 'x9/tools/base/mkpayload.py')

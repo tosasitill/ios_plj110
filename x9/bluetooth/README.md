@@ -38,7 +38,8 @@ MT6653 固件初始化。在约 57 秒的记录里没有看到 `X9 BT: native tt
 
 ## iOS 16 历史状态与证据（2026-11-26）
 
-- **完整设备配置**：`x9/build/boot-device.json` 已含 `x9_bt=1 x9_bt_init=1 x9_bt_fc=1`。
+- **完整设备配置**：iOS 16 的 `x9/build/boot-device.json` 已含 `x9_bt=1 x9_bt_init=1 x9_bt_fc=1`
+  （iOS 27 的 `x9/build/boot-ios27.json` 同样含 `x9_bt=1`）。
   `x9_bt_fc=1` 使用 MTK SW 流控；`x9_bt_init=0` 保留 metadata service 和
   `/dev/cu.bluetooth`，不启动完整硬件会话。
 - **历史设备观察**：`~/425.txt` 对应 `x9-bt-vendor-events-20261125`（提交 `414cbe3f`）。
@@ -133,7 +134,7 @@ attach hook 未触发且 MG 行为 0，即坐实门控在 MG；若 MG 为 1 而 
 - `x9_bluetooth.c`：将 session/下载器接入 worker；XO必须读取已有7个boot args且record长度25，不使用默认校准。
   UART3真实SPI0x148+32的IRQ收包、32KiB原始ring、worker WMT完整帧与opcode选择、保留无关包、实际partial TX。
   不宣称这是Linux APDMA，也不启用没有resume callback的wake-enhance。失败先关自己的IRQ、复位BT、按lease清理。
-  UART IRQ hook同步存于overlay与 `x9/xnu/0006-x9-bt-uart-irq.patch`；没有修改共用XNU源树。
+  UART IRQ hook同步存于overlay与 `x9/xnu/ios16/0006-x9-bt-uart-irq.patch`；没有修改共用XNU源树。
 - `bluetooth_board.py`：171 B production `sku/hw-0` BT connfem命令，3 B原顺序pinmap，七个必需flags；
   私有 `x9_bt_board.inc` 不入git。`x9_bt_session.c`严格执行 ROM→24M→XO→下载/connfem→真实FW flags→routing→ownership→WMT function-on→有效controller配置。
   function-on只接受完整opcode6 ACK；仅明确busy=2才50ms退避，超时/解析/TX失败不重发，busy耗尽不假报成功。
@@ -278,7 +279,7 @@ python3 -I x9/bluetooth/candidate.py --name <全新简单名字> \
 若安装候选显式指定 Settings 诊断，回滚将其替换为 `x9_bt_settings_diag=0`。
 不读整个根盘、不 macFUSE/COW、不需要 Android 侧 owner 修正（内核以 0:0 创建）。
 
-`stage_targeted.py` 是当前许可下的定点 root 安装器。用户禁止全盘读/备份：不运行旧
+`stage_targeted.py` 是 iOS 16 HFSX 根上、当时许可下的定点 root 安装器（备用；iOS 27 根是 APFS 容器，不是它的对象）。用户禁止全盘读/备份：不运行旧
 `stage.py --apply` 的 whole-root snapshot/clone/fullhash。私有 macFUSE RPC 只读取真实必要块，
 原生 HFS 的所有修改先入本机 COW；detach 后定点修七文件 owner、冻结并重验全部读依赖，
 再按现有 pinfile OLD-SHA compare-write。只保留必要块缓存和变化块回滚前像。

@@ -116,10 +116,13 @@ def compile_boot(ident):
              '--out', work / unit, *flags)
     tables = (HEADER.parent / 'x9_camera_sensor_tables.inc').read_text()
     require(re.search(r'X9_HHMAIN_INIT_COUNT [1-9]\d*u', tables), '主摄表为空')
+    # Private generated inputs (firmware, bridges) are gitignored; a fresh
+    # worktree takes them from the shared .local snapshot. Never overwrite.
+    for src in sorted((ROOT / '.local/x9/ios27/generated').glob('*.inc')):
+        if not (HEADER.parent / src.name).exists():
+            (HEADER.parent / src.name).write_bytes(src.read_bytes())
     mav = HEADER.parent / 'x9_baseband_mav24.inc'
-    if not mav.exists():
-        mav.write_bytes((OUT / 'r67/private-build/x9/kernel/generated' / mav.name).read_bytes())
-    require('X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24')
+    require(mav.exists() and 'X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24（.local/x9/ios27/generated）')
     name = f'{work.name}-r{revision()}'
     step('kernel', 'bash', 'x9/build/plj-boot.sh', work, name)
     image = OUT / f'ios27-x9-fileset-sweet-{name}-boot-r1/boot.img'

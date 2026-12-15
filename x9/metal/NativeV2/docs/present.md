@@ -6,7 +6,7 @@ The desktop still used the framebuffer's CPU full-screen path. This does not
 validate the scan-out hardware path. The current 1242x2760 drawable also differs
 from the 1256x2760 scan-out target, so the size-preserving RESOLVE path cannot
 display it as written. See the
-[display performance plan](/Users/tosasitill/ios_plj110/docs/graphics/nmv2-display-performance-plan-20261210.md:1)
+[display performance plan](../../../../docs/graphics/nmv2-display-performance-plan-20261210.md)
 for the measurement and staged plan.
 
 Original status when written: host-checked only. The original path had not been

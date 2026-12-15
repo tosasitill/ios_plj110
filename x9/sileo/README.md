@@ -1,5 +1,9 @@
 # X9 Sileo / storm 包管理前缀
 
+> **iOS 16.7.16（20H392）旧线（2026-12-15 标注）：** 本页的约束、前缀布局与主机构建都针对 iOS 16
+> （`arm64-apple-ios16.0`、`/private/var/x9/jailbreak/20H392/`、HFSX 根）。当前目标 iOS 27（24A446）
+> 没有对应的 storm 包验收；下文「现行系统」「NOTES.md」引用均指当时的 iOS 16 状态与旧 NOTES（`git show 27ab81a0:NOTES.md`）。
+
 机主决策（2026-11-27）：包管理前缀不用 Procursus 的 `/var/jb`，用自有前缀
 **`storm`**。本文是该前缀的布局规格与落地阶段定义；实现状态逐项标注，
 未上机验证的结论一律写「待上机判别」并给出判别方法，不把设计当验收。
@@ -8,10 +12,10 @@
 
 | 事实 | 出处 | 对布局的影响 |
 | --- | --- | --- |
-| iOS 根盘是 `userdata` 内 pinned/immutable 的 32 GiB HFSX extents，由 `ufsroot0` 挂载 | `NOTES.md:48` | 根盘新增文件只能走 mailbox pinned root-manifest 的专用 extent 流程（preflight + 回读校验）；落盘后不可变 |
+| iOS 16 根盘是 `userdata` 内 pinned/immutable 的 32 GiB HFSX extents，由 `ufsroot0` 挂载（iOS 27 根为同样 pinned 的 32 GiB APFS 容器，见 [`AGENTS.md`](../../AGENTS.md) 第 5 节） | 当时的 NOTES（旧 `NOTES.md`） | 根盘新增文件只能走 mailbox pinned root-manifest 的专用 extent 流程（preflight + 回读校验）；落盘后不可变 |
 | 根盘文件 staging 是唯一已确立的新增系统文件通道（AppSync runtime、蓝牙诊断 dylib、Metal 插件都走它） | `x9/appsync/README.md`、`x9/mailbox/` | bootstrap 的只读部分必须做成可 stage 的 root payload |
 | dpkg/APT 运行时需要持续可写状态：`var/lib/dpkg/status`、lock、`var/cache/apt`、源列表 | dpkg/apt 通用语义 | 可变状态不能放进 immutable extents，必须落在可写卷 |
-| Data 卷在线：SpringBoard、应用容器、`/private/var/mobile/...` 读写均在现行系统上工作 | `NOTES.md` §1 会话记录、`x9/appsync/jbctl.m`（对 `/private/var/mobile/Containers/...` 的实际操作） | 可变状态的候选落点是 Data 卷 |
+| Data 卷在线：SpringBoard、应用容器、`/private/var/mobile/...` 读写均在当时的 iOS 16 系统上工作 | 旧 `NOTES.md` §1 会话记录、`x9/appsync/jbctl.m`（对 `/private/var/mobile/Containers/...` 的实际操作） | 可变状态的候选落点是 Data 卷 |
 | 本机启动链（LK → SWEET）与分区布局里没有 Procursus 式独立 preboot 卷的任何记录 | 全树检索无 preboot 挂载/卷证据 | Procursus 的 `/var/jb → /private/preboot/<hash>/procursus` 映射在本机无对应物，不采用 |
 | 内核 AMFI/Sandbox 为非强制；exec 时按构建 manifest 的 size/SHA256 核对运行库后才注入 DYLD 环境 | `x9/appsync/README.md`、`x9/kernel/src/bsd/kern/x9_appsync_env.inc` | 未签名/自签二进制「能执行」的门槛低于正规越狱；新工具沿用哈希核对思路做调用方校验 |
 | 现有 X9 越狱用户态前缀 `/private/var/x9/jailbreak/20H392/` 已被内核哈希合同（`x9_appsync_runtime.inc`）绑定 | `x9/appsync/manifest.py` | 不迁移、不改名；storm 与之并存（见 §4） |

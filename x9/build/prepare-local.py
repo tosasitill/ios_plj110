@@ -53,6 +53,13 @@ def main():
     # Keep any individual 20H392 inputs still shared by native paths above.
     if not a.ios27:
         required.append(LOCAL / 'apple/ios16-20H392')
+    else:
+        # Pinned iOS 27 inputs used by x9/build/plj-boot.sh. The two x9/out trees
+        # are prepared once; never delete them in an x9/out cleanup.
+        required += [ROOT / 'x9/out/ios27-xnu-ram-r1/UniXNU', ROOT / 'x9/out/ios27-xnu-kext-r1/XnuPrelink']
+        required += [LOCAL / 'x9/ios27/baseband' / name for name in
+                     ('Mav17-external.pack', 'baseband-firmware.json', 'baseband_firmware.h')]
+        required.append(LOCAL / 'x9/ios27/generated/x9_baseband_mav24.inc')
     required += [LOCAL / 'x9/bluetooth/android-mt6653' / name for name in
                  ('libbluetooth_mtk.so', 'btinit.bin', 'properties.txt', 'BT_FW.cfg')]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]

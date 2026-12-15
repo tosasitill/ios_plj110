@@ -219,7 +219,7 @@ BACKUP_GRP0是共享资源：DPC/VMM也会以同一resource55投其它bit，但v
 
 后续源码核查又修正了 SMMU 的 CMDQ 使能顺序（8→12→13）、接入 DT 对应的普通
 wrapper 和34个 CAMSV DMA/CQI FIFO 默认配置，修复退休快照未初始化 padding，以及四摄使用
-两元素 IRQ slot 的越界。配置与原值恢复仍受真实电源/请求/退休守卫约束；确切新候选见 NOTES。
+两元素 IRQ slot 的越界。配置与原值恢复仍受真实电源/请求/退休守卫约束；当时的确切候选记录见旧版 NOTES（`git show 27ab81a0:NOTES.md`）。
 Android ISP8s runtime 冷复位、默认 DDR/COH/BW 请求与最终关闭复位已接入独立 journal，
 均未上机。SID80 的 DT 来源已核定；secure 平台策略与实际 DMA 路由仍需运行证据，
 没有因此宣告完整硬件初始化或实际画面已经通过。
@@ -394,6 +394,7 @@ kernel 与 iOS 在读取像素前验收非零 SOF≤DONE≤now，独立拒绝 SO
 
 ## 构建
 
+（iOS 16 / 20H392 旧流程；iOS 27 一轮使用 `./plj`，见 [x9/build/PLJ.md](../build/PLJ.md)。）
 常规 `x9/build/build.py kernel|all` 自动构建、ad-hoc 签名 iOS 16 arm64 的 `libx9-camera.dylib` 和 `cameractl`，内嵌自有/MIT 桥。
 生成头被 gitignore，Metal 插件/mailbox 不变。
 

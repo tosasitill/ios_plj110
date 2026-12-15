@@ -126,9 +126,11 @@ python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out
 
 ## 构建和手动复核
 
-常规 `x9/build/build.py kernel|all` 自动构建 iOS 16 arm64 桥和 `torchctl`。
-桥约 71 KiB，内嵌内核，生成头被 gitignore；torch 本身不改变 Metal 插件，当前 allowlist 为 **280**，
+这是 iOS 16（20H392）旧流程；iOS 27 一轮使用 `./plj`（[x9/build/PLJ.md](../build/PLJ.md)）。
+当时常规 `x9/build/build.py kernel|all` 自动构建 iOS 16 arm64 桥和 `torchctl`。
+桥约 71 KiB，内嵌内核，生成头被 gitignore；torch 本身不改变 Metal 插件，当时的 iOS 16 allowlist 为 **280**，
 kernel-only 且 allowlist 不变时无需 mailbox。完整设备候选使用 `boot-device.json` 和新的 `--name`。
+iOS 27 的插件允许列表现在是 `x9/kernel/generated/x9_render_external_manifest.h`（修订 2103）。
 
 只构建工具也可以（工具路径由仓库私有配置提供，不硬编码用户目录）：
 

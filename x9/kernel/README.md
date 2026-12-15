@@ -1,11 +1,17 @@
 # X9 kernel overlay
 
-The X9 kernel is the frozen SWEET XNU object tree (XNU `8796.141.3` plus the
-sweet/topaz lineage through patch 0185) relinked with X9 overlay objects. The
-current full builds report **104/104 overlay objects, including 3 prebuilt
-objects**. This directory is the source of truth for the overlay;
-`x9/build/build.py` compiles and links it. That count is a host-build result,
-not a device feature claim.
+This directory is the source of truth for the X9 kernel overlay. Two build flows
+consume it:
+
+- **iOS 16 (old line, still buildable):** the frozen SWEET XNU object tree (XNU
+  `8796.141.3` plus the sweet/topaz lineage through patch 0185) relinked with X9
+  overlay objects by `x9/build/build.py`, driven by `recipe.json` and
+  `link-order.txt`. Its full builds report **104/104 overlay objects, including 3
+  prebuilt objects**. That count is a host-build result, not a device feature claim.
+- **iOS 27 (current):** the `src/` files listed in `x9/xnu/ios27/sweet-overlay.list`
+  are copied verbatim into the prepared xnu-12377 tree, then `0004-x9-sweet.patch`
+  and the patch table in `x9/build/plj-boot.sh` are applied (`./plj`; see
+  [`../xnu/README.md`](../xnu/README.md)).
 
 ## What was verified on iOS 27
 
@@ -13,8 +19,10 @@ The archived r94 device boot (24A446) entered the graphics session and reported
 a writable APFS container. That does not establish working call audio,
 fast-charge negotiation, or sensor capture. The later offline regressions cover
 stale modem messages, charge detach handling, and sensor-request retirement; the
-updated source has not been validated on device. See the [current status
-matrix](../../README.md).
+updated source has not been validated on device. The newest candidate, r2103,
+panicked in tzinit because the Data volume of the new 32 GiB root was empty; the
+root was rebuilt and has not been booted yet (see [`NOTES.md`](../../NOTES.md)
+section 1). See also the [device record and host regressions](../../README.md).
 
 | Path | Contents |
 | --- | --- |
@@ -43,17 +51,18 @@ no effect until a compile command is reconstructed and the object moves into the
 normal recipe. `sleh.o` has a recipe entry and is not one of the three counted
 prebuilt objects.
 
-`x9/xnu-patches/` remains history and is not a build input. Current XNU source
-changes live in `x9/xnu/`; overlay changes live in `src/` plus `recipe.json` and
-`link-order.txt`.
+`x9/xnu-patches/` no longer exists (see git history). XNU source changes live in
+`x9/xnu/ios27/` (iOS 27) and `x9/xnu/ios16/` (iOS 16); overlay changes live in
+`src/`, plus `recipe.json` and `link-order.txt` for the iOS 16 flow.
 
 ## Current build and plugin contract
 
-Live candidate paths, boot arguments and evidence labels are in
-[`../../NOTES.md`](../../NOTES.md). Build commands are in
+Current status, candidates and fixed inputs are in
+[`../../NOTES.md`](../../NOTES.md). iOS 27 build commands are in
+[`../build/PLJ.md`](../build/PLJ.md); the iOS 16 build contract is in
 [`../BUILD.md`](../BUILD.md).
 
-The generated Metal allowlist currently names plugin revision **280**. Plugin
+The generated Metal allowlist currently names plugin revision **2103**. Plugin
 binaries are not linked into the kernel or boot.img: they are staged through the
 mailbox and installed on the iOS root. A revision/hash change requires a matching
 mailbox/root package; an unchanged allowlist needs no staging.

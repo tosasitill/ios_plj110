@@ -4,16 +4,26 @@ This directory holds the complete X9 work: the bare-metal shim, the kernel
 overlay, the Mali/PanVK/Metal userspace and the plugin update mailbox. Logs,
 device dumps, build outputs and `boot.img` artifacts are not committed.
 
+**Scope.** This file is the shared build contract plus the **iOS 16.7.16
+(20H392, D22, xnu-8796, HFSX root) `build.py all` flow, which is the old line**:
+it is still buildable but is not the current target. The current target is
+iOS 27 (24A446, D93): build and test it with `./plj` (see `build/PLJ.md`); its
+XNU patch series is `xnu/ios27/` (see `xnu/README.md`) and its render backend is
+NativeMetal V2 (see `metal/README.md`). Sections below describe iOS 16 unless
+they say otherwise. Paths in tables and prose are relative to `x9/`; shell
+commands run from the repository root.
+
 `../README.md` and `README.md` describe the architecture and status; `../NOTES.md`
-is the live handoff (current candidates, boot args, open problems). Patch and
-diagnostic-token reference for PanVK/metal2vulkan: `PANVK-PATCHES.md`.
+is the live handoff (current status, fixed inputs, next steps) and `../AGENTS.md`
+holds the standing rules. Patch and diagnostic-token reference for the General
+Metal line (metal2vulkan/PanVK): `PANVK-PATCHES.md`.
 Inputs that live outside git: `EXTERNAL-DEPENDENCIES.md`.
 
 ## What goes into one boot image
 
 | Component | Source in this repo | External input |
 | --- | --- | --- |
-| XNU kernel | `kernel/` overlay (104 objects in the current full build, 3 prebuilt; see `kernel/README.md`) | the frozen SWEET XNU object tree on the build Mac |
+| XNU kernel | `kernel/` overlay (104 objects in the iOS 16 full build, 3 prebuilt; see `kernel/README.md`) | the frozen SWEET XNU object tree on the build Mac |
 | Shim / loader | `shim/`, `tools/` | LLVM/lld 22 |
 | ADT + payload + boot.img | `tools/boot-xnu.py`, `build/boot-device.json` | `root-manifest.json` for the device's root extents |
 | Mali userspace (PanVK) | `build/third_party/00-mesa-panvk-x9.patch` | Mesa `300b5fd7b44120b80607d1c90b40bb126e8d3ec8` |
@@ -23,7 +33,8 @@ Inputs that live outside git: `EXTERNAL-DEPENDENCIES.md`.
 
 Plugin binaries are **not** in the boot partition. The kernel carries only an
 exact `path`/`size`/`SHA-256` allowlist (`kernel/generated/x9_render_external_manifest.h`,
-currently plugin revision **293**), checks the installed files at every boot,
+currently plugin revision **2103**: the NativeMetal V2 `X9GeneralMetal2103.bundle`
+plus the SIL ExclaveOS assets), checks the installed files at every boot,
 and disables Metal discovery when a file is missing or differs. Rebuilding the
 plugins means regenerating that header and staging the matching package.
 
@@ -68,10 +79,12 @@ python3 -I x9/build/build.py all --revision <N> --name <unique-name>
 ```
 
 `build/boot.json` only carries base arguments. **Use `build/boot-device.json` for
-a full device candidate**; it carries the current Wi-Fi, GPU, UFS, modem, sensor,
-camera and Bluetooth configuration. Add experiment tokens with `--boot-arg`.
-The current default Bluetooth configuration has only `x9_bt=1`; a full-init
-candidate explicitly adds `x9_bt_init=1 x9_bt_fc=1`.
+a full iOS 16 device candidate**; it carries the Wi-Fi, GPU, UFS, modem, sensor,
+camera and Bluetooth configuration of that line (iOS 27 uses
+`build/boot-ios27.json`, selected by `build/plj-boot.sh`). Add experiment tokens
+with `--boot-arg`. Bluetooth defaults to `x9_bt=1 x9_bt_init=1 x9_bt_fc=1` (see
+`_comment_defaults` in `boot-device.json`); an explicit `x9_bt_init=0` keeps it
+passive.
 
 Output directory names must be unique: reusing one overwrites its image.
 
@@ -81,8 +94,9 @@ to add an object, add its source, a template and an entry in
 `kernel/recipe.json`, and its place in `kernel/link-order.txt`.
 
 The XNU object tree is built from apple-oss `xnu-8796.141.3` plus the patches in
-`xnu/` (`0001` = the complete X9 source delta, `0002` = iOS kext C++ ABI) by
-`xnu/build-xnu.sh macos|ios [--setup]`; see `../NOTES.md` section 3.1.
+`xnu/ios16/` (`0001` = the complete X9 source delta, `0002` = iOS kext C++ ABI) by
+`xnu/build-xnu.sh macos|ios [--setup]`; see `xnu/README.md`. The iOS 27 patch
+series (`xnu/ios27/`) is a separate flow and is not built here.
 
 Parallel work must not edit or rebuild another session's shared `.local/dxb*`
 tree. Build a new scratch snapshot instead:
@@ -94,7 +108,7 @@ x9/xnu/build-xnu.sh macos --isolated x9/out/<unique-name>/dxb
 
 This APFS-clones the fixed bootstrap/object inputs (not hardlinks), restores
 XNU from the pinned tag and applies this worktree's complete patch set, including
-`0006-x9-bt-uart-irq.patch`. Copied text dependencies and symlinks are relocated
+`xnu/ios16/0006-x9-bt-uart-irq.patch`. Copied text dependencies and symlinks are relocated
 inside the new tree before `make install`. The original source, wrappers and
 objects remain untouched. The destination must be a new directory inside this
 worktree's gitignored `x9/out/`. To link the overlay against it, make a private
@@ -117,10 +131,11 @@ the actual `python3` compile tool for XNU's built-in dSYM macro installer. The
 build requires zero exit status from both `make` and `tee`, no compile error,
 and a fresh kernel link recorded in the log. It does not ignore dSYM failures.
 
-## Native Bluetooth root payload
+## Native Bluetooth root payload (iOS 16, 20H392)
 
 The H4 bridge and launch adapters are root filesystem files, **not** boot-image
-contents or Metal mailbox plugins. After the full native/power bridge build
+contents or Metal mailbox plugins. For iOS 27 (24A446) this payload has not been
+built; see `../docs/ios27/bt-port.md`. After the full native/power bridge build
 with both original 20H392 launch jobs, assemble their offline root payload:
 
 ```bash
@@ -151,6 +166,12 @@ not establish active-connection suspend, wake-enhance or a hardware wake IRQ.
 build inputs from the build Mac; it produced the current `kernel/` import.
 
 ## Original Mav17 firmware (ABM/BBUpdater)
+
+The paths below use the iOS 16 layout (`.local/x9/baseband/`). The iOS 27
+`build/plj-boot.sh` copies the same kind of external pack from
+`.local/x9/ios27/baseband/` (`Mav17-external.pack`, `baseband-firmware.json`,
+`baseband_firmware.h`) into every boot directory; the iOS 27 Mav24 firmware view
+is described under 0055 in `xnu/ios27/README.md`.
 
 **Do not embed the complete firmware in boot.img.** The historical 47 MB
 rev252eq image left the device black-screened until a full restart. The packer
@@ -240,7 +261,14 @@ For historical diagnostic builds only, `--exclude` also requires
 `--allow-incomplete` (`baseband_firmware_allow_incomplete: true` in local build
 configuration). External mode rejects exclusions even with that flag.
 
-## Metal/PanVK plugins
+## Metal/PanVK plugins (General line)
+
+This section is the General line (plugin revisions up to 1999: metal2vulkan +
+PanVK). The current NativeMetal V2 line (revisions >= 2001, currently 2103) has
+no PanVK or metal2vulkan input: `build.py plugins --revision <N> --plugin-arch
+arm64e` builds it through `build/scripts/build-native-metal.py` (the flag is
+rejected for revisions below 2001), and `./plj mailbox` drives that for iOS 27.
+See `metal/README.md` and `build/PLJ.md`.
 
 One command builds both plugins, packages them for the mailbox and points the
 kernel at them; with `all` it then builds the kernel and boot.img into the
@@ -293,6 +321,9 @@ With Android running, stage a candidate's `plugin-package/`:
 ```bash
 X9_SERIAL=<serial> python3 x9/mailbox/update.py x9/out/<name>
 ```
+
+On iOS 27, `./plj update` stages the package paired with the current allowlist
+(`./plj status`; see `build/PLJ.md`).
 
 Only needed when the build produced a new plugin package (new `--revision` or
 changed plugin hashes). A kernel-only rebuild with the same allowlist header

@@ -99,6 +99,6 @@ phase boot
 boot=x9/out/ios27-x9-fileset-sweet-$name-boot-r1
 mkdir "$boot"
 cp x9/out/ios27-24A446-fileset-sweet-$name/{kernel.macho,kernel.json} "$boot/"
-cp x9/out/ios27-x9-fileset-sweet-data-cam-r94-boot-r1/{Mav17-external.pack,baseband-firmware.json,baseband_firmware.h} "$boot/"
+cp .local/x9/ios27/baseband/{Mav17-external.pack,baseband-firmware.json,baseband_firmware.h} "$boot/"
 python3 -I x9/build/build.py boot --kernel "$boot/kernel.macho" --boot-config x9/build/boot-ios27.json --boot-arg x9_initwait=8 --boot-arg x9_metal_native=1 --name ios27-x9-fileset-sweet-$name-boot-r1
 wc -c "$boot/boot.img"

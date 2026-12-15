@@ -588,13 +588,13 @@ and address-space audit: `docs/graphics/panvk-backend-boundary.md`; enforced by
 
 ## Module K — Build, packaging and ABI pinning
 
-**Current implementation**
+**Current implementation** (as of the 2026-11-02 audit; the iOS 27 flow is now driven by `./plj`, see `x9/build/PLJ.md`)
 `x9/build/build.py all --revision N` drives the kernel, PanVK, metal2vulkan and payload
 build. The kernel imports a generated allowlist
 `x9/kernel/generated/x9_render_external_manifest.h` that pins the plugin bundle's
 SHA-256, byte size and path. Third-party pins are recorded in `x9/BUILD.md:180-300`
 (Mesa `300b5fd7…`, AIR `c84b4634…`, metal2vulkan `219f0136…`) and tree hashes in
-`x9/build/local-source-lock.json`. `x9/build/local.json` points at the current root
+`x9/build/local-source-lock.json`. `x9/build/local.json` pointed, at audit time, at the root
 manifest `.local/x9/x9/out/pan220-batched-cache-ranges/root-manifest.json`.
 
 **Entry points**
@@ -688,7 +688,7 @@ this process.
 **Evidence**
 `x9/metal/General/X9BufferManager.h`, `x9/metal/General/X9BufferManager.c`,
 `NativeBridgeMetalFrontend.mm` lines above, `docs/graphics/buffer-manager.md`,
-`docs/graphics/phase-3-report.md`.
+`docs/graphics/phase-3-report.md` (removed 2026-12-15; see git history).
 
 ---
 

@@ -131,7 +131,7 @@ which expects a Broadcom-shaped kernel interface.
 - Working and reusable: `IOMemoryDescriptor`/`IODMACommand` (UFS continuous DMA), GICv3 init,
   the mailbox + allowlist + `/System/Library/Extensions` bundle pipeline used by
   `X9GeneralMetal<N>`/`X9PanVK<N>` (`x9/mailbox/README.md`, `x9/build/scripts/package-plugins.py`).
-- Historical note: the USB-ECM `ue0` success in NOTES.md (~:3600) is the **SM7150** device;
+- Historical note: the USB-ECM `ue0` success in the old NOTES.md (~:3600 at the time, since rewritten; see `git log -S'ue0' -- NOTES.md`) is the **SM7150** device;
   those objects are not in the X9 link order. There is no working network on X9 today.
 
 ### Artifacts a driver needs from Android
@@ -144,7 +144,7 @@ which expects a Broadcom-shaped kernel interface.
 `connfem.cfg`, `connfem_internal`, `WMT.cfg`. MAC: `.is_support_efuse = TRUE` but
 `CFG_TC1_FEATURE` is off for this Kbuild → **MAC read from the NVRAM cal file**
 (`gl_init.c:2978-2987`); the QA/efuse bulk path (`gl_qa_agent.c:2027-2272`) is the alternative.
-Delivery must go through the mailbox pipeline; per `x9/AGENTS.md`, device dumps and
+Delivery must go through the mailbox pipeline; per `AGENTS.md` (section 8), device dumps and
 cal/nvram blobs stay out of git (`.local/` is gitignored — keep them there).
 
 ## Plan and difficulty

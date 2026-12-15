@@ -180,7 +180,7 @@
 4. 沙箱需要 `NativeSandboxGrantProcess` 点名 `audiomxd,mediaserverd`；
 5. host clock 修正（见 §4）。
 
-**与本项目现状的衔接（SOURCE CONFIRMED，来自 `NOTES.md` 与 `x9/README.md`）**：sweet 分支上 `mediaserverd` 之所以崩溃，正是因为没有真实音频硬件、默认虚拟设备 `VirtualAudioDevice_Default` 不存在 —— 当时把 `VirtualAudio.plugin` 移到 `HAL.disabled/` 只是**屏蔽症状**，不是解决方案。也就是说 iOS 侧"要什么"我们其实已经见过一次，缺的是硬件那一半。X9 分支的 `x9/README.md` 目前把 audio 列在"未实现/未验证"里。
+**与本项目现状的衔接（SOURCE CONFIRMED，来自当时的 `NOTES.md` 与 `x9/README.md`，两者已于 2026-12-15 改写）**：sweet 分支上 `mediaserverd` 之所以崩溃，正是因为没有真实音频硬件、默认虚拟设备 `VirtualAudioDevice_Default` 不存在 —— 当时把 `VirtualAudio.plugin` 移到 `HAL.disabled/` 只是**屏蔽症状**，不是解决方案。也就是说 iOS 侧"要什么"我们其实已经见过一次，缺的是硬件那一半。当时 X9 分支的 `x9/README.md` 把 audio 列在"未实现/未验证"里。现状见 `NOTES.md` 第 4 节与 `x9/audio/README-speaker.md`。
 
 **NOT TESTED**：`AudioServerPlugIn` bundle 在 X9 的插件白名单/mailbox 安装机制之外能否被 `coreaudited` 加载。X9 的 allowlist 只针对 `X9GeneralMetal*` / `X9PanVK*`；HAL bundle 走的是普通文件系统路径，理论上一视同仁，但要在设备上确认（并且注意任何 `--revision` 变更仍需要 mailbox re-staging，这与音频无关但容易误判为音频回归）。
 

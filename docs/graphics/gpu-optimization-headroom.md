@@ -19,7 +19,7 @@ reasoning.
 
 ## 1. Measured envelope (what we are optimizing against)
 
-**DEVICE**, rev231 log, 1,332 jobs / 31 windows ([rev231-submission-performance.md](/Users/tosasitill/ios_plj110/docs/graphics/rev231-submission-performance.md) §2):
+**DEVICE**, rev231 log, 1,332 jobs / 31 windows (`rev231-submission-performance.md` §2, removed 2026-12-15; see git history):
 
 | kernel phase | mean µs | share | what it contains (CODE) |
 |---|---|---|---|
@@ -32,20 +32,20 @@ reasoning.
 | post_cache | 1,605 | 13.3% | cache maintenance after GPU |
 | **sum** | **12,011** | | |
 
-- **DEVICE** 9 frames/s at 23% GPU utilisation, ~10 ms/job ([K/sweet_x9_gpu_dependencies.c:220](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/sweet_x9_gpu_dependencies.c#L220)).
+- **DEVICE** 9 frames/s at 23% GPU utilisation, ~10 ms/job ([K/sweet_x9_gpu_dependencies.c:220](/Users/tosasitill/ios_plj110/x9/kernel/src/bsd/dev/sweet_x9_gpu_dependencies.c#L220)).
   INFER: we are overhead-bound, not shader-bound.
 - **DEVICE** 59.2 MB pre + 33.5 MB post cache-maintenance bytes per job; 74,496 cache-range calls,
   54,681 B average range vs 62,937 B average BO; WC skipping saves ~362 MB/job; rev246 measured
   ~82 MB cleaned + ~47 MB invalidated per job across all imports.
 - **DEVICE** frontend `ctc` (commit→callback) p50 15,602 µs, p95 27,621 µs, p99 43,629 µs,
   max 47,101 µs; `T queue` p95 ≤32,767 µs, max 48 ms; in-flight `Q max=2`
-  ([rev231-runtime-audit.md](/Users/tosasitill/ios_plj110/docs/graphics/rev231-runtime-audit.md), [rev231-metal-latency.md](/Users/tosasitill/ios_plj110/docs/graphics/rev231-metal-latency.md)).
+  (`rev231-runtime-audit.md`, `rev231-metal-latency.md`, both removed 2026-12-15; see git history).
 - **DEVICE** table ceilings: 1,024-entry mapping table full at 65 s (~900 BOs)
   ([K/X9RenderKernel.h:8-13](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderKernel.h#L8));
   512 MiB budget reached in <1 min with no recovery
   ([K/SweetX9RenderService.cpp:126-128](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L126)).
 - **NOT MEASURED**: there is no FPS/stutter metric, no GPU-timestamp→stage join, no dropped-event
-  count anywhere in `docs/graphics`. `first-frame-experiment-plan.md` is design-only, every entry
+  count anywhere in `docs/graphics`. `first-frame-experiment-plan.md` (removed 2026-12-15; see git history) was design-only, every entry
   still `predicted`.
 
 ## 2. Rule-by-rule against the UniXNU playbook
@@ -144,7 +144,7 @@ exposed buffers but is documented as an unverified assumption
 (L2/SMMU config read-back + write-then-read race across CPU/GPU on WC, cached and imported IOSurface
 memory), then either (i) widen the coherent path with evidence and delete the reach-set walks, or
 (ii) keep maintenance and remove the opt-in. Today's state is simultaneously the top perf item and
-the top correctness risk (`refactor-issues.md` CACHE-3). Expected: −2…4 ms/job.
+the top correctness risk (`refactor-issues.md` CACHE-3, removed 2026-12-15; see git history). Expected: −2…4 ms/job.
 
 *Update 2026-11-28: by user directive the default was flipped before
 the proof completed -- `x9_gpu_acelite` is default-on, so the coherent
@@ -225,7 +225,7 @@ Expected: removes one full-screen copy (1256×2760×4 ≈ 13.9 MB) per presented
 
 **P2-C — Priority/QoS + governor + suspend timeouts.**
 No thread-priority code exists in the render paths (row (f)); the governor samples busy-ns every
-50 ms with a 900 MHz floor ([K/sweet_x9_gpu_dependencies.c:165-235](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/sweet_x9_gpu_dependencies.c#L165));
+50 ms with a 900 MHz floor ([K/sweet_x9_gpu_dependencies.c:165-235](/Users/tosasitill/ios_plj110/x9/kernel/src/bsd/dev/sweet_x9_gpu_dependencies.c#L165));
 `group_halt` waits up to 1 s while the vendor cut the equivalent suspend timeout to 150M cycles.
 Adopt: raise the render/completion worker priority (playbook's interactive QoS), shorten our CSG
 suspend/halt waits with a measured timeout, and feed DVFS from real per-engine utilisation.
@@ -237,7 +237,7 @@ timestamps calibrated onto `CLOCK_UPTIME_RAW` and joined to the CPU stages, per-
 pairs, separate static-desktop and lockscreen-transition rows, cache-build-id + warmup progress,
 event retention window and dropped count, and an explicit FPS/stutter counter. Until then no P0/P1
 claim can be called verified, and the queue-vs-GPU split inside `wait` stays unknown
-(`refactor-issues.md` names it unexplained).
+(`refactor-issues.md`, removed 2026-12-15, named it unexplained).
 
 ## 5. Deliberately not copied
 

@@ -59,7 +59,7 @@ Xcode 15 单对象编译 exit 0，`SweetSurface.o` 545488 B、12 warnings，日�
 
 显式 `x9_surf_events=1` 才把 36–41、45 接到事件实现；默认路径保持原行为。每个 Mach reference 独占一个 pending queue。36/38 通过任务内能力和只读映射返回实际 counter；37 经唯一队列推进，45 按实际 counter 等待；39 以本连接的 listener 注册，40/41 接管/撤销对应异步引用。撤销在 send lock 中标记 listener 后，跨活跃队列取消；已成功进入 Mach 队列的消息不能撤回。零超时发送遇队列满保留条目并延迟尝试，不能当成已投递。退役先从全局队列索引摘出，再关闭 worker，后释放映射与 counter。
 
-这是供设备复证的实验兼容层。未证明真实任务退出/no-senders、拥塞多 listener 公平性、42–44 特殊用途、Metal 前端自己的跨进程 handle 或 AegirPoster 止崩；不能从 host stub 推断这些结论。测试和候选见 NOTES §6.24。
+这是供设备复证的实验兼容层。未证明真实任务退出/no-senders、拥塞多 listener 公平性、42–44 特殊用途、Metal 前端自己的跨进程 handle 或 AegirPoster 止崩；不能从 host stub 推断这些结论。测试和候选见当时的 NOTES §6.24（NOTES 已于 2026-12-15 改写，旧章节用 `git log -S'<关键字>' -- NOTES.md` 追溯）。
 
 ## 多 listener 背压公平性修复（2026-11-26）
 

@@ -23,7 +23,7 @@ STORAGE_ROOT = "com.apple.iokit.IOStorageFamily"
 CRYPTO_ROOT = "com.apple.kec.corecrypto"
 ROOTS = ("com.apple.filesystems.apfs", STORAGE_ROOT, CRYPTO_ROOT)
 
-sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "x9/tools/base"))
 from adt import der
 from remotezip import central_dir, extract
 

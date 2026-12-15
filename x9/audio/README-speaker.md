@@ -71,7 +71,7 @@ MMU／D-cache 来掩盖问题。目标是减少整棵树的重复工作，不预
 验收必须看到 ADSP 返回／明确不授权退路 → boot_args／jump → Darwin。
 没有新的上机证据前，不标记 loader 回归已修或音频可用。
 
-完整证据和编译边界见 [`../../NOTES.md`](../../NOTES.md) 与 Git 历史中的 BOOT-AUDIO-AUDIT。
+完整证据和编译边界见 Git 历史中的 BOOT-AUDIO-AUDIT（旧版 NOTES 全文：`git show 27ab81a0:NOTES.md`）。
 原始日志仍在私有 `.local/x9/work/dual-sim-187/boot130-disk-20261110-164549/`；
 只读统计／冻结源码单位对象分析在 `.local/x9/work/audio-loader-audit-20261111/`，不入 git。
 本次仅补文档，无代码修改、构建、CI、测试套件或设备操作。
@@ -98,6 +98,9 @@ AFE/stream/resource 状态 selector 只返回缓存，不申请硬件资源。
 不能连续运行这三个事务。
 
 ## 构建
+
+以下为 iOS 16（20H392，`x9/build/build.py` + `boot-device.json`）旧构建流程，不是当前 iOS 27 的构建入口；
+iOS 27 一轮使用 `./plj`，见 [x9/build/PLJ.md](../build/PLJ.md)。
 
 仓库根目录，输出目录必须是新的。当前完整物理接线尚未齐，按单镜像目标
 **暂不执行以下 bundle 构建／签名或完整 kernel 构建命令**；开发阶段只直接 `-c` 编译。

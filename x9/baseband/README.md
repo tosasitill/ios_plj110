@@ -18,8 +18,8 @@
   信令仍未接通。MD→DSP `3D00` 不是 AP↔DSP REG_DMA，不能据此声称语音传输。
 - 短信 `0606` 只表示 modem 接受，不表示对端投递；生产 WMS tag→MIPC flag 为 `{2,1,3,4}`，
   `0608=0x210000` 可由 CPMS 或 CMGL 的失败确认产生，不能解释为空收件箱。
-  真实失败入口仍待采证，详见 [v1 确认链与下一步](../../docs/baseband/sms-result-path-20261126.md)。
-- 当时的候选、构建结果与待办见 [`../../NOTES.md`](../../NOTES.md)；`qcom/` 的 UniXNU 代码仅作为 portable 上游参考。
+  真实失败入口仍待采证，详见 [v1 确认链与下一步](../../docs/telephony/sms-result-path.md)。
+- 当时的候选、构建结果与待办见旧 NOTES（`git show 27ab81a0:NOTES.md`）（现 [`../../NOTES.md`](../../NOTES.md) 只保留当前交接）；`qcom/` 的 UniXNU 代码仅作为 portable 上游参考。
 
 `qcom/` 引入 UniXNU/QcomBaseband（BSD-2-Clause，HoshinoYumeka / chiba233；上游提交见
 `qcom/UPSTREAM.json`）。只使用 portable `baseband/`：AppleBaseband IOKit、QMUX/QRTR、
@@ -29,8 +29,9 @@ Sahara 兼容桥、PDP helper 与 VINYL Tape。Qualcomm IPA/GSI 不适用于 MT6
 ## 历史 hs 候选（不是当前测试要求）
 
 `x9-rev252hs-md` 是历史候选：当时使用 34 MiB external pinned/immutable 固件包与插件 275，
-boot.img 为 12,918,784 B；这些数字不描述当前主线。当前 allowlist 是 280，固件与 root manifest
-必须来自实际私有输入。历史 hn/hr 未上机，hm 不作为候选；旧日志不得拼接成 hs 的运行证据。
+boot.img 为 12,918,784 B；这些数字不描述当前主线。iOS 27 的插件 allowlist 在
+`x9/kernel/generated/x9_render_external_manifest.h`（当前为插件 r2103，与旧线的 275/280 无关）；
+固件与 root manifest 必须来自实际私有输入。历史 hn/hr 未上机，hm 不作为候选；旧日志不得拼接成 hs 的运行证据。
 
 本设备不支持临时 `fastboot boot`。只有用户明确授权时才写 `boot_b`，由用户手动启动并提供
 新日志。不得改 GPT、删除 Android、解除 root/插件/日志/固件专用文件的保护。构建成功后不额外
@@ -44,7 +45,7 @@ boot.img 为 12,918,784 B；这些数字不描述当前主线。当前 allowlist
 - 回退镜像：`x9/out/x9-rev252hl-md/boot.img`。hn/hr 为历史未上机候选；hm 不作为上机候选。
 - 新日志另存为新的 `~/N.txt`；不要把 156/157 的缓存拼接成 hs 的运行证据。
 
-直接重编（本机私有配置、固件/根盘 manifest 已准备时）：
+iOS 16 `build.py all` 流程下直接重编（本机私有配置、固件/根盘 manifest 已准备时）：
 
 ```sh
 python3 -I x9/build/build.py all --name x9-rev252hs-md \
@@ -142,7 +143,7 @@ CardStatus 中 unknown PIN state 为 `NOT_INITIALIZED=0`，其固定 retry 字�
 输入为原始 iPhone X / D22AP、iOS **16.7.16 / 20H392** 的 Mav17 bbfw，Apple 数据不入 git。
 `baseband_firmware.py --storage external` 生成独立压缩 pack/描述，不把 34 MiB pack 塞 boot。
 实际固件 extent、inode、pinned/immutable、payload 大小/hash 来自私有 manifest，不能编造 DMA/磁盘地址。
-首次 provisioning 的工具、失败恢复/旧 reservation 特例见 `x9/BUILD.md` 和 NOTES 历史交接；
+首次 provisioning 的工具、失败恢复/旧 reservation 特例见 `x9/BUILD.md` 和旧 NOTES（`git show 27ab81a0:NOTES.md`）；
 **已经 stage 的设备不执行首次创建步骤。**
 
 PID1、native writable X9 root、`x9_bb=1` 条件下：

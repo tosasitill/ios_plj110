@@ -1,5 +1,6 @@
 #!/bin/bash
-# Build the X9 SWEET XNU object tree (xnu-8796.141.3 + x9/xnu patches).
+# Build an X9 SWEET XNU tree. iOS 16: xnu-8796.141.3 + x9/xnu/ios16 patches.
+# iOS 27: "build-xnu.sh ios27 ..." hands off to x9/xnu/ios27/build.sh.
 #
 #   x9/xnu/build-xnu.sh [macos|ios] [--setup | --isolated x9/out/<name> |
 #                                  --isolated-existing x9/out/<name>]
@@ -45,7 +46,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$ISOLATED" ] || [ $SETUP = 0 ] || { echo 'error: --setup and --isolated are exclusive' >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-P=$ROOT/x9/xnu
+P=$ROOT/x9/xnu/ios16
 DEV=${DEVELOPER_DIR:-/Users/tosasitill/Downloads/Xcode.app/Contents/Developer}
 KDK=${KDKROOT:-/Library/Developer/KDKs/KDK_13.5_22G74.kdk}
 DXB_REPO=https://github.com/blacktop/darwin-xnu-build

@@ -19,7 +19,7 @@
 
 本机 x9/out/plj.json 只记录脚本成功操作，不读取设备安装版本。首次使用或外部改过 mailbox 时，先在 Android 执行 update。首次使用需用 boot 生成配套记录。脚本不自动提交或推送。
 
-沿用 r96 的本地输入。除 prepare-local.py --check --ios27 外，还需 .local/x9/work/x9-metal-render 下的 mesa-nmv2-src、build-nmv2-ios-arm64e，local.json 的 camera_vendor_root，x9/out 下的 sil-root、ios27-xnu-ram-r1（UniXNU、prepare.identity、iig）、ios27-xnu-kext-r1（XnuPrelink、references-r1/kpi.macho）和 ios27-x9-fileset-sweet-data-cam-r94-boot-r1 的三个外置基带打包文件。保留 x9/kernel/generated 的已有固件输入，Mav24 缺失时使用 x9/out/r67/private-build 的对应输入。独立 Capture27 不随此流程安装。
+本地输入清单见 NOTES.md 第 2.2 节。除 prepare-local.py --check --ios27 外，还需 .local/x9/work/x9-metal-render 下的 mesa-nmv2-src、build-nmv2-ios-arm64e，local.json 的 camera_vendor_root，x9/out 下的 sil-root、ios27-xnu-ram-r1（UniXNU、prepare.identity、iig）、ios27-xnu-kext-r1（XnuPrelink、references-r1/kpi.macho），以及 .local/x9/ios27/baseband 的三个外置基带文件（Mav17-external.pack、baseband-firmware.json、baseband_firmware.h；boot 步骤把它们复制进每轮目录）。x9/kernel/generated 中缺少的私有生成头（*.inc）由 plj 从 .local/x9/ios27/generated 补齐，不覆盖已有文件；其中 x9_baseband_mav24.inc 必须存在且 X9_BBFW24_PRESENT 为 1。独立 Capture27 不随此流程安装。
 
 ## 构建耗时
 

@@ -1,10 +1,15 @@
 # X9 AppSync / 越狱用户态接入
 
+> **iOS 16.7.16（20H392，D22）旧线（2026-12-15 标注）：** 本页描述的 runtime、路径与运行记录都属于
+> iOS 16 / HFSX 根这条旧线；当前目标 iOS 27（24A446，D93）的状态见 [`../../NOTES.md`](../../NOTES.md)，
+> 本页没有 iOS 27 的验收记录。kernel 侧的 `x9_appsync*`、`x9_installer_app`、`x9_local_storage`
+> 钩子仍在 `x9/xnu/ios27/0004-x9-sweet.patch` 中。iOS 16 线的逐轮记录见旧 NOTES（`git show 27ab81a0:NOTES.md`）。
+
 这是 **20H392、arm64 的离线候选**，不是已验收的完整越狱或 Mac 配对镜像。
-当前私有 runtime 为 **v6**，包含 storage repair 工具与注入/storage 链；历史 `~/428.txt`
+iOS 16 线最后的私有 runtime 为 **v6**，包含 storage repair 工具与注入/storage 链；历史 `~/428.txt`
 有 v6 注入/storage repair 运行证据，但没有 Mac 传输后的真实 IPA 安装、应用启动或持久性验收。
-kernel 只验证并注入精确 runtime 环境，不安装这些文件。当前 `.local/` v6 路径与候选 manifest
-是私有构建输入，不提交到 Git。实际状态以 [`../../NOTES.md`](../../NOTES.md) 为准。
+kernel 只验证并注入精确 runtime 环境，不安装这些文件。`.local/` 的 v6 路径与候选 manifest
+是私有构建输入，不提交到 Git。
 不改 Apple executable、launchd plist、dyld cache，也不移植 sheng 的
 arm64e/PAC、SPTM、trust-cache-v2、DWC3 或全局 vtable 补丁。
 
@@ -95,7 +100,7 @@ AppSync 是独立 GPL-3.0-or-later 用户库，归属见 `vendor/PROVENANCE.md`�
 
 `build.py` 只生成 gitignored `x9_appsync_runtime.inc` **哈希 metadata**。
 没有 manifest 的 `appsync=1` kernel build 拒绝，不暗中打包成功。
-默认不开启；不要直接把参数追加到当前 603B boot-args，607B 限制仍有效。
+默认不开启；iOS 16 配置当时的 boot-args 为 603B，不要直接追加参数，当时的 607B 限制仍按此处理。
 
 ## 部署和验收门槛
 

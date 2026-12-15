@@ -8,6 +8,10 @@
 
 配套：`x9/sched/README.md`（调度诊断与 x9sched 策略 v2）。
 
+> **2026-12-15 标注：** 本文是 2026-11-27 的离线设计。§2 的 XNU 侧盘点基于 iOS 16 冻结源码
+> （xnu-8796.141.3，`.local/dxb/xnu`），§6 的候选 `x9/out/cpuoff-final-20261127` 与 §7 的上机清单
+> 对应当时的 iOS 16 boot.json 配置，文中没有设备结果；本文没有针对 iOS 27（xnu-12377）重新核对。
+
 ## 1. 固件接口证据（PSCI）
 
 - 本机 DTS：`psci { compatible = "arm,psci-1.0"; method = "smc"; }`，
