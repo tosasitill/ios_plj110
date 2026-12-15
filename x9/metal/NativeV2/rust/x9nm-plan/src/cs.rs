@@ -44,6 +44,13 @@ impl Cs {
     pub fn new() -> Self {
         Self::default()
     }
+    pub fn from_vec(mut words: Vec<u64>, min_cap: usize) -> Self {
+        words.clear();
+        if words.capacity() < min_cap {
+            words.reserve(min_cap);
+        }
+        Self { words }
+    }
     pub fn with_capacity(words: usize) -> Self {
         Self { words: Vec::with_capacity(words) }
     }

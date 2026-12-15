@@ -728,11 +728,46 @@ pub fn preload_draw(i: &PreloadDrawIn) -> Result<[u8; 128], PlanError> {
 /// Encodes a render pass without draws for a framebuffer whose layer state lives at `fbd_va`
 /// (64-byte aligned). Pure: the same input gives the same descriptors. No frame shaders.
 pub fn encode_pass(p: &PassIn, fbd_va: u64, budget: TileBudget) -> Result<PassEncoding, PlanError> {
-    encode_pass_with(p, fbd_va, budget, FrameShaders::default())
+    encode_pass_with_bbox(p, fbd_va, budget, FrameShaders::default(), None)
 }
 
 /// [`encode_pass`] with the pass's frame shaders (the preload modes and the DCD array of its LOAD attachments).
 pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: FrameShaders) -> Result<PassEncoding, PlanError> {
+    encode_pass_with_bbox(p, fbd_va, budget, frames, None)
+}
+
+/// Returns true when skipping untouched tiles outside the drawn scissor union is semantically
+/// identical to processing the full framebuffer: no attachment clears and no MSAA resolve runs.
+pub fn can_narrow_bbox(p: &PassIn) -> bool {
+    for c in &p.color {
+        if c.plane.is_some()
+            && (c.load == load::CLEAR
+                || c.resolve.is_some()
+                || c.store == store::MULTISAMPLE_RESOLVE
+                || c.store == store::STORE_AND_MULTISAMPLE_RESOLVE)
+        {
+            return false;
+        }
+    }
+    if p.depth.is_some_and(|d| d.load == load::CLEAR) {
+        return false;
+    }
+    if p.stencil.is_some_and(|s| s.load == load::CLEAR) {
+        return false;
+    }
+    true
+}
+
+/// [`encode_pass_with`] with an optional inclusive pixel bounding box `[min_x, min_y, max_x, max_y]`
+/// covering every draw in the pass. Narrowed only when [`can_narrow_bbox`] holds, and aligned outward
+/// to Mali's effective tile edge so partial tiles are never written back without preload.
+pub fn encode_pass_with_bbox(
+    p: &PassIn,
+    fbd_va: u64,
+    budget: TileBudget,
+    frames: FrameShaders,
+    dirty_bbox: Option<[u32; 4]>,
+) -> Result<PassEncoding, PlanError> {
     if p.layers > 1 {
         return Err(PlanError::Unsupported("layered render target (renderTargetArrayLength > 1)"));
     }
@@ -948,8 +983,27 @@ pub fn encode_pass_with(p: &PassIn, fbd_va: u64, budget: TileBudget, frames: Fra
         }
         .pack_into(w)
     })?;
-    let bbox_min = word0(|w| FragmentBoundingBox { bound_min_x: 0, bound_min_y: 0, bound_max_x: p.width - 1, bound_max_y: p.height - 1 }.pack_into(w))?;
-    let bbox_max = word1(|w| FragmentBoundingBox { bound_min_x: 0, bound_min_y: 0, bound_max_x: p.width - 1, bound_max_y: p.height - 1 }.pack_into(w))?;
+    let (bx0, by0, bx1, by1) = match dirty_bbox.filter(|_| can_narrow_bbox(p)) {
+        Some([x0, y0, x1, y1]) if x0 <= x1 && y0 <= y1 && x0 < p.width && y0 < p.height => {
+            let cx1 = x1.min(p.width - 1);
+            let cy1 = y1.min(p.height - 1);
+            let align = if tile.tile_px >= 2048 {
+                64
+            } else if tile.tile_px >= 512 {
+                32
+            } else {
+                16
+            };
+            let ax0 = (x0 / align) * align;
+            let ay0 = (y0 / align) * align;
+            let ax1 = ((cx1 + 1).div_ceil(align) * align).saturating_sub(1).min(p.width - 1);
+            let ay1 = ((cy1 + 1).div_ceil(align) * align).saturating_sub(1).min(p.height - 1);
+            (ax0, ay0, ax1, ay1)
+        }
+        _ => (0, 0, p.width - 1, p.height - 1),
+    };
+    let bbox_min = word0(|w| FragmentBoundingBox { bound_min_x: bx0, bound_min_y: by0, bound_max_x: bx1, bound_max_y: by1 }.pack_into(w))?;
+    let bbox_max = word1(|w| FragmentBoundingBox { bound_min_x: bx0, bound_min_y: by0, bound_max_x: bx1, bound_max_y: by1 }.pack_into(w))?;
     let frame_size = word0(|w| FrameSize { width: p.width, height: p.height }.pack_into(w))?;
 
     let mut fbd = Vec::with_capacity(fbd_bytes(has_zs, p.color.len() as u32) as usize);
@@ -1299,5 +1353,70 @@ mod msaa_tests {
         let mut mismatch = base(store::STORE);
         mismatch.color[0].plane = Some(plane_ms(80, 2));
         assert!(matches!(encode_pass(&mismatch, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Malformed(_))));
+    }
+
+    #[test]
+    fn dirty_bbox_narrows_load_only_and_aligns_to_tile_grid() {
+        let mk_plane = |mtl: u32, w: u32, h: u32| -> Plane {
+            let f = *crate::formats::lookup(mtl).unwrap();
+            let row = ((w as u64) * (f.block_bytes as u64)).div_ceil(64) * 64;
+            Plane { base: 0x10_0000, format: f, width: w, height: h, samples: 1, linear: true, row_stride: row, surface_stride: row * (h as u64) }
+        };
+        let unpack_bbox = |f: FragmentRegs| {
+            (
+                f.bbox_min & 0xffff,
+                (f.bbox_min >> 16) & 0xffff,
+                f.bbox_max & 0xffff,
+                (f.bbox_max >> 16) & 0xffff,
+            )
+        };
+        // Portrait 1254x2760 BGRA8 (tile_px=4096 => 64px alignment): LOAD+STORE narrows & aligns.
+        let mut p = PassIn {
+            width: 1254,
+            height: 2760,
+            layers: 1,
+            sample_count: 1,
+            color: vec![ColorIn { plane: Some(mk_plane(80, 1254, 2760)), load: load::LOAD, store: store::STORE, clear: [0.0; 4], resolve: None }],
+            depth: None,
+            stencil: None,
+        };
+        assert!(can_narrow_bbox(&p));
+        let enc = encode_pass_with_bbox(&p, 0x9000, TileBudget::X9, FrameShaders::default(), Some([100, 200, 279, 309])).unwrap();
+        assert_eq!(unpack_bbox(enc.fragment), (64, 192, 319, 319));
+
+        // Clamping near right/bottom edge on rotated landscape 2760x1254.
+        let mut rot = PassIn {
+            width: 2760,
+            height: 1254,
+            layers: 1,
+            sample_count: 1,
+            color: vec![ColorIn { plane: Some(mk_plane(80, 2760, 1254)), load: load::LOAD, store: store::STORE, clear: [0.0; 4], resolve: None }],
+            depth: None,
+            stencil: None,
+        };
+        let enc_rot = encode_pass_with_bbox(&rot, 0x9000, TileBudget::X9, FrameShaders::default(), Some([2710, 1210, 2759, 1253])).unwrap();
+        assert_eq!(unpack_bbox(enc_rot.fragment), (2688, 1152, 2759, 1253));
+
+        // CLEAR color MUST keep full framebuffer.
+        p.color[0].load = load::CLEAR;
+        assert!(!can_narrow_bbox(&p));
+        let enc_clr = encode_pass_with_bbox(&p, 0x9000, TileBudget::X9, FrameShaders::default(), Some([100, 200, 279, 309])).unwrap();
+        assert_eq!(unpack_bbox(enc_clr.fragment), (0, 0, 1253, 2759));
+
+        // LOAD color + CLEAR depth MUST keep full framebuffer.
+        p.color[0].load = load::LOAD;
+        p.depth = Some(DepthIn { plane: mk_plane(252, 1254, 2760), load: load::CLEAR, store: store::STORE, clear: 1.0 });
+        assert!(!can_narrow_bbox(&p));
+        let enc_dclr = encode_pass_with_bbox(&p, 0x9000, TileBudget::X9, FrameShaders::default(), Some([100, 200, 279, 309])).unwrap();
+        assert_eq!(unpack_bbox(enc_dclr.fragment), (0, 0, 1253, 2759));
+
+        // MSAA resolve with LOAD MUST keep full framebuffer.
+        rot.sample_count = 4;
+        rot.color[0].plane = Some(Plane { samples: 4, ..mk_plane(80, 2760, 1254) });
+        rot.color[0].resolve = Some(mk_plane(80, 2760, 1254));
+        rot.color[0].store = store::MULTISAMPLE_RESOLVE;
+        assert!(!can_narrow_bbox(&rot));
+        let enc_ms = encode_pass_with_bbox(&rot, 0x9000, TileBudget::X9, FrameShaders::default(), Some([100, 100, 150, 150])).unwrap();
+        assert_eq!(unpack_bbox(enc_ms.fragment), (0, 0, 2759, 1253));
     }
 }

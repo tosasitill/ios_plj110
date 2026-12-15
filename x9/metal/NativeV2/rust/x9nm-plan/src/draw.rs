@@ -192,6 +192,21 @@ fn inclusive_max(max: i64, min: i64) -> i64 {
 }
 
 /// VIEWPORT and SCISSOR descriptors of prepare_vp (the IDVS branch: the scissor is the scissor rect alone).
+/// Packs a Metal scissor rectangle `[x, y, w, h]` into the Mali v14 `SCISSOR_BOX` register word.
+pub fn scissor_reg(scissor: [u32; 4]) -> Result<u64, PlanError> {
+    let [sx, sy, sw, sh] = scissor.map(i64::from);
+    let sc = pack_words(|w| {
+        Scissor {
+            scissor_minimum_x: clamp16(sx),
+            scissor_minimum_y: clamp16(sy),
+            scissor_maximum_x: clamp16(inclusive_max(sx + sw, sx)),
+            scissor_maximum_y: clamp16(inclusive_max(sy + sh, sy)),
+        }
+        .pack_into(w)
+    })?;
+    Ok(pack64(sc[0], sc[1]))
+}
+
 pub fn viewport_regs(v: &ViewportState, scissor: [u32; 4]) -> Result<ViewportRegs, PlanError> {
     if !(v.width >= 0.0) || !v.x.is_finite() || !v.y.is_finite() || !v.height.is_finite() {
         return Err(PlanError::Malformed("viewport"));
@@ -212,18 +227,9 @@ pub fn viewport_regs(v: &ViewportState, scissor: [u32; 4]) -> Result<ViewportReg
         }
         .pack_into(w)
     })?;
-    let [sx, sy, sw, sh] = scissor.map(i64::from);
-    let sc = pack_words(|w| {
-        Scissor {
-            scissor_minimum_x: clamp16(sx),
-            scissor_minimum_y: clamp16(sy),
-            scissor_maximum_x: clamp16(inclusive_max(sx + sw, sx)),
-            scissor_maximum_y: clamp16(inclusive_max(sy + sh, sy)),
-        }
-        .pack_into(w)
-    })?;
+    let scissor = scissor_reg(scissor)?;
     Ok(ViewportRegs {
-        scissor: pack64(sc[0], sc[1]),
+        scissor,
         viewport_high: pack64(vp[0], vp[1]),
         viewport_low: pack64(vp[2], vp[3]),
     })
@@ -475,6 +481,47 @@ pub fn emit_idvs(cs: &mut Cs, r: &IdvsRegs) -> Result<(), PlanError> {
         cs.move32(sr::LINE_WIDTH, w)?;
     }
     cs.move64(sr::OQ, r.oq)
+}
+
+/// Writes only the IDVS registers whose value differs from `prev` (or all registers when `prev` is `None`).
+pub fn emit_idvs_diff(cs: &mut Cs, r: &IdvsRegs, prev: Option<&IdvsRegs>) -> Result<(), PlanError> {
+    let Some(p) = prev else {
+        return emit_idvs(cs, r);
+    };
+    use idvs_sr as sr;
+    if r.vertex.srt != p.vertex.srt { cs.move64(sr::VERTEX_SRT, r.vertex.srt)?; }
+    if r.fragment.srt != p.fragment.srt { cs.move64(sr::FRAGMENT_SRT, r.fragment.srt)?; }
+    if r.vertex.fau != p.vertex.fau { cs.move64(sr::VERTEX_FAU, r.vertex.fau)?; }
+    if r.fragment.fau != p.fragment.fau { cs.move64(sr::FRAGMENT_FAU, r.fragment.fau)?; }
+    if r.vertex.spd != p.vertex.spd { cs.move64(sr::VERTEX_SPD, r.vertex.spd)?; }
+    if r.fragment.spd != p.fragment.spd { cs.move64(sr::FRAGMENT_SPD, r.fragment.spd)?; }
+    if r.vertex.tsd != p.vertex.tsd { cs.move64(sr::VERTEX_TSD, r.vertex.tsd)?; }
+    if r.fragment.tsd != p.fragment.tsd { cs.move64(sr::FRAGMENT_TSD, r.fragment.tsd)?; }
+    if r.index_count != p.index_count { cs.move32(sr::INDEX_COUNT, r.index_count)?; }
+    if r.instance_count != p.instance_count { cs.move32(sr::INSTANCE_COUNT, r.instance_count)?; }
+    if r.index_offset != p.index_offset { cs.move32(sr::INDEX_OFFSET, r.index_offset)?; }
+    if r.vertex_offset != p.vertex_offset { cs.move32(sr::VERTEX_OFFSET, r.vertex_offset)?; }
+    if r.tiler_ctx != p.tiler_ctx { cs.move64(sr::TILER_CTX, r.tiler_ctx)?; }
+    if r.scissor != p.scissor { cs.move64(sr::SCISSOR_BOX, r.scissor)?; }
+    if r.viewport_high != p.viewport_high { cs.move64(sr::VIEWPORT_HIGH, r.viewport_high)?; }
+    if r.viewport_low != p.viewport_low { cs.move64(sr::VIEWPORT_LOW, r.viewport_low)?; }
+    if r.index_buffer != p.index_buffer { cs.move64(sr::INDEX_BUFFER, r.index_buffer)?; }
+    if r.index_buffer_size != p.index_buffer_size { cs.move32(sr::INDEX_BUFFER_SIZE, r.index_buffer_size)?; }
+    if r.vary_size != p.vary_size { cs.move32(sr::VARY_SIZE, r.vary_size)?; }
+    if r.zsd != p.zsd { cs.move64(sr::ZSD, r.zsd)?; }
+    if r.blend_desc != p.blend_desc { cs.move64(sr::BLEND_DESC, r.blend_desc)?; }
+    if r.tiler_flags != p.tiler_flags { cs.move32(sr::TILER_FLAGS, r.tiler_flags)?; }
+    if r.tiler_flags2 != p.tiler_flags2 { cs.move32(sr::TILER_FLAGS2, r.tiler_flags2)?; }
+    if r.dcd[0] != p.dcd[0] { cs.move32(sr::DCD0, r.dcd[0])?; }
+    if r.dcd[1] != p.dcd[1] { cs.move32(sr::DCD1, r.dcd[1])?; }
+    if r.dcd[2] != p.dcd[2] { cs.move32(sr::DCD2, r.dcd[2])?; }
+    if let Some(w) = r.line_width {
+        if p.line_width != Some(w) {
+            cs.move32(sr::LINE_WIDTH, w)?;
+        }
+    }
+    if r.oq != p.oq { cs.move64(sr::OQ, r.oq)?; }
+    Ok(())
 }
 
 /// Pack a blend constant for a target (panvk pan_pack_blend_constant): the UNORM of the channel size,

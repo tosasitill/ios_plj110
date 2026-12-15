@@ -53,6 +53,19 @@ pub(super) struct ComputeState {
     render_heap: Option<Window>,
 }
 
+impl ComputeState {
+    pub(super) fn upload_slice(&self, off: usize, len: usize) -> &[u8] {
+        let Some(u) = self.upload.as_ref() else {
+            return &[];
+        };
+        let end = off.saturating_add(len);
+        if end > u.win.bytes as usize || len == 0 {
+            return &[];
+        }
+        unsafe { core::slice::from_raw_parts(u.win.cpu.add(off), len) }
+    }
+}
+
 /// What a batch holds in the windows until its submission exists.
 pub(super) struct Staged {
     owner: u64,
@@ -393,12 +406,16 @@ impl Device {
             (u.win.va + off, u.win.cpu, u.win.handle)
         };
         let mut scratch = Vec::new();
-        let buf = std::mem::take(&mut g.upload_scratch);
-        let mut up = Upload::with_buffer(base, win, buf);
-        let res = {
+        let mut emit_scratch = g.emit_scratch.take().unwrap_or_else(|| Box::new(emit::EmitScratch::new()));
+        // SAFETY: [off, off + win) lies inside the upload window reserved above; no GPU job owns it.
+        let (res, upload_bytes) = {
+            let mut up = unsafe { Upload::from_raw_parts(base, cpu.add(off as usize), win) };
             let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
-            emit::emit_with(view, &mut r, &mut up)
+            let res = emit::emit_with_scratch(view, &mut r, &mut up, &mut emit_scratch);
+            let used = up.used();
+            (res, used)
         };
+        g.emit_scratch = Some(emit_scratch);
         let fail = |g: &mut Inner, scratch: Vec<(u64, u64)>, e: PlanError| -> Error {
             if let Some(u) = g.compute.upload.as_mut() {
                 u.ring.cancel();
@@ -409,18 +426,12 @@ impl Device {
         let mut emitted = match res {
             Ok(e) => e,
             Err(e) => {
-                let recycled = up.take_image();
-                if recycled.capacity() <= super::DUMP_UPLOAD_MAX {
-                    g.upload_scratch = recycled;
-                    g.upload_scratch.clear();
-                }
                 let err = fail(&mut g, scratch, e);
                 return (g, Err(err));
             }
         };
-        let image = std::mem::take(&mut emitted.upload);
         let stream_bytes = emitted.stream.len_bytes() as u64;
-        let mut total = image.len() as u64;
+        let mut total = upload_bytes;
         let mut stream_off = None;
         let frag_bytes = emitted.fragment.as_ref().map_or(0, |f| f.len_bytes() as u64);
         let compute_bytes = emitted.compute.as_ref().map_or(0, |c| c.len_bytes() as u64);
@@ -461,7 +472,6 @@ impl Device {
         }
         // SAFETY: [off, off + total) lies inside the window reserved above; no GPU job owns it.
         unsafe {
-            core::ptr::copy_nonoverlapping(image.as_ptr(), cpu.add(off as usize), image.len());
             if let Some(at) = stream_off {
                 let dst = core::slice::from_raw_parts_mut(cpu.add((off + at) as usize), stream_bytes as usize);
                 emitted.stream.write_le(dst);
@@ -480,13 +490,8 @@ impl Device {
         if let Err(e) = uw.ring.commit(total, owner).map_err(Error::from) {
             return (g, Err(e));
         }
-        // The CPU image has no remaining consumers. Retain it for fault triage
-        // without a second allocation, bounding the retained capacity as before.
-        g.last_upload = if image.capacity() <= super::DUMP_UPLOAD_MAX {
-            image
-        } else {
-            image[..image.len().min(super::DUMP_UPLOAD_MAX)].to_vec()
-        };
+        // Fault triage reads directly from the upload ring slice when needed (DUMP_KEEP * 1 MiB < 4 MiB ring).
+        g.last_upload_ring = Some((off as usize, upload_bytes as usize));
         emitted.ranges.push(X9nmPhysRange { bo_handle: win_handle, op: x9nm_range_op::CLEAN, offset: off, bytes: total });
         let staged = Staged {
             owner,

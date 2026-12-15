@@ -602,18 +602,102 @@ fn icon_mrt_outputs_survive_alternating_blend_masks() {
     }
     let bytes = batch(&frame(90, pass, body));
     let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
-    let values = |reg: u32| e.stream.words().iter().copied()
-        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE32) && (w >> 48) & 0xff == u64::from(reg))
-        .map(|w| w as u32).collect::<Vec<_>>();
-    assert_eq!(values(idvs_sr::DCD1).iter().map(|v| v >> 16).collect::<Vec<_>>(), [3, 3, 3]);
-    assert_eq!(values(idvs_sr::DCD2).iter().map(|v| v & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
-    let zsd: Vec<_> = e.stream.words().iter().copied()
-        .filter(|w| w >> 56 == u64::from(cs_opcode::MOVE48) && (w >> 48) & 0xff == u64::from(idvs_sr::ZSD))
-        .map(|w| le32(&e.upload, ((w & 0xffff_ffff_ffff) - e.upload_base) as usize + 16)).collect();
+    // Simulate the live Mali CSF register file at each RUN_IDVS2 so differential register writes
+    // are verified by the exact hardware state observed by every draw.
+    let mut regs = [0u32; 96];
+    let mut draw_snaps: Vec<[u32; 96]> = Vec::new();
+    for &w in e.stream.words() {
+        let op = (w >> 56) as u32;
+        let r = ((w >> 48) & 0xff) as usize;
+        if op == cs_opcode::MOVE32 && r < regs.len() {
+            regs[r] = w as u32;
+        } else if op == cs_opcode::MOVE48 && r + 1 < regs.len() {
+            regs[r] = w as u32;
+            regs[r + 1] = ((w >> 32) & 0xffff) as u32;
+        } else if op == cs_opcode::RUN_IDVS2 {
+            draw_snaps.push(regs);
+        }
+    }
+    assert_eq!(draw_snaps.len(), 3);
+    assert_eq!(draw_snaps.iter().map(|s| s[idvs_sr::DCD1 as usize] >> 16).collect::<Vec<_>>(), [3, 3, 3]);
+    assert_eq!(draw_snaps.iter().map(|s| s[idvs_sr::DCD2 as usize] & 0xffffff).collect::<Vec<_>>(), [0x3000, 0x3000, 0x3003]);
+    let zsd: Vec<_> = draw_snaps.iter().map(|s| {
+        let va = u64::from(s[idvs_sr::ZSD as usize]) | (u64::from(s[idvs_sr::ZSD as usize + 1]) << 32);
+        le32(&e.upload, (va - e.upload_base) as usize + 16)
+    }).collect();
     assert_eq!(zsd, [0xccc00000, 0xcec00000, 0xc4c00000]);
-    let fau = *values(idvs_sr::FRAGMENT_FAU).last().unwrap() as u64;
+    let last = draw_snaps.last().unwrap();
+    let fau = u64::from(last[idvs_sr::FRAGMENT_FAU as usize])
+        | (u64::from(last[idvs_sr::FRAGMENT_FAU as usize + 1] & 0xffff) << 32);
     let conv = (fau - e.upload_base) as usize + 624;
     assert_eq!([le32(&e.upload, conv), le32(&e.upload, conv + 4)], [0xdf000, 0xcf000]);
+}
+
+#[test]
+fn idvs_diff_and_scissor_template_preserve_exact_register_state() {
+    let mut m = Mock::new();
+    let base = m.pipes.iter().find(|(h, _)| *h == 5).unwrap().1.clone();
+    let mut p1 = base.clone();
+    p1.vertex.sh.spd_va = 0x3000_1000;
+    p1.fragment.as_mut().unwrap().sh.spd_va = 0x3000_2000;
+    let mut p2 = base;
+    p2.vertex.sh.spd_va = 0x3000_3000;
+    p2.fragment.as_mut().unwrap().sh.spd_va = 0x3000_4000;
+    m.pipes.push((101, p1));
+    m.pipes.push((102, p2));
+
+    let sc0 = [0u32, 0, 64, 48];
+    let sc1 = [8u32, 12, 24, 16];
+    let sc2 = [16u32, 4, 32, 20];
+    let vp = [0.0f32, 0.0, 64.0, 48.0, 0.0, 1.0];
+    let mut body = Vec::new();
+    // Draw 0: pipe 101, sc0, 3 verts
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc0, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 3));
+    // Draw 1: same pipe 101, sc1 (hits scissor-aware DirectDrawTemplate), 6 verts
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc1, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 6));
+    // Draw 2: switch to pipe 102, sc2 (hits emit_idvs_diff), 6 verts
+    body.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 102 })));
+    body.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: sc2, flags: 3, reserved: 0 })));
+    body.push(direct(dr::prim::TRIANGLE, 6));
+    // Draw 3: switch back to pipe 101 (hits pipe_cache + bds_cache + emit_idvs_diff), same sc2, 3 verts
+    body.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 101 })));
+    body.push(direct(dr::prim::TRIANGLE, 3));
+
+    let bytes = batch(&frame(101, clear_pass(), body));
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let mut regs = [0u32; 96];
+    let mut snaps = Vec::new();
+    for &w in e.stream.words() {
+        let op = (w >> 56) as u32;
+        let r = ((w >> 48) & 0xff) as usize;
+        if op == cs_opcode::MOVE32 && r < regs.len() {
+            regs[r] = w as u32;
+        } else if op == cs_opcode::MOVE48 && r + 1 < regs.len() {
+            regs[r] = w as u32;
+            regs[r + 1] = ((w >> 32) & 0xffff) as u32;
+        } else if op == cs_opcode::RUN_IDVS2 {
+            snaps.push(regs);
+        }
+    }
+    let r64 = |s: &[u32; 96], r: u32| u64::from(s[r as usize]) | (u64::from(s[r as usize + 1]) << 32);
+    assert_eq!(snaps.len(), 4);
+    assert_eq!(r64(&snaps[0], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc0).unwrap());
+    assert_eq!(r64(&snaps[1], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc1).unwrap());
+    assert_eq!(r64(&snaps[2], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc2).unwrap());
+    assert_eq!(r64(&snaps[3], idvs_sr::SCISSOR_BOX), dr::scissor_reg(sc2).unwrap());
+    assert_eq!(r64(&snaps[0], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[1], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[2], idvs_sr::VERTEX_SPD), 0x3000_3000);
+    assert_eq!(r64(&snaps[3], idvs_sr::VERTEX_SPD), 0x3000_1000);
+    assert_eq!(r64(&snaps[0], idvs_sr::FRAGMENT_SPD), 0x3000_2000);
+    assert_eq!(r64(&snaps[2], idvs_sr::FRAGMENT_SPD), 0x3000_4000);
+    assert_eq!(r64(&snaps[3], idvs_sr::FRAGMENT_SPD), 0x3000_2000);
+    assert_eq!(snaps[0][idvs_sr::INDEX_COUNT as usize], 3);
+    assert_eq!(snaps[1][idvs_sr::INDEX_COUNT as usize], 6);
+    assert_eq!(snaps[2][idvs_sr::INDEX_COUNT as usize], 6);
+    assert_eq!(snaps[3][idvs_sr::INDEX_COUNT as usize], 3);
 }
 
 #[test]
@@ -2017,4 +2101,169 @@ fn dump_icon_filter_cb() {
 fn dump_icon_first_pass_sizes() {
     let l = load::LOAD;
     dump_icon_case("p0-194", &[(50, 100, 194, 194, l, None, 3)]);
+}
+
+#[test]
+fn dirty_bbox_tracks_scissor_union_and_resets_across_passes() {
+    let extract_bboxes = |frag: &[u64]| -> Vec<(u32, u32, u32, u32)> {
+        let (mut bmin, mut bmax) = (0u32, 0u32);
+        let mut out = Vec::new();
+        for &w in frag {
+            let op = (w >> 56) as u32;
+            let reg = ((w >> 48) & 0xff) as u32;
+            if op == cs_opcode::MOVE32 && reg == sr::BBOX_MIN {
+                bmin = w as u32;
+            } else if op == cs_opcode::MOVE32 && reg == sr::BBOX_MAX {
+                bmax = w as u32;
+            } else if op == cs_opcode::RUN_FRAGMENT2 {
+                out.push((bmin & 0xffff, bmin >> 16, bmax & 0xffff, bmax >> 16));
+            }
+        }
+        out
+    };
+
+    // 256x256 BGRA8 target so 64x64 tile alignment is observable.
+    let mut m = Mock::new();
+    let img = ImageView {
+        resource_va: 0x3000_0000,
+        desc: TextureViewDesc {
+            byte_offset: 0,
+            texture: TextureDesc {
+                format: BGRA8,
+                width: 256,
+                height: 256,
+                depth: 1,
+                layers: 1,
+                levels: 1,
+                samples: 1,
+                layout: x9nm_image_layout::LINEAR,
+                row_stride: 1024,
+            },
+            pixel_format: BGRA8,
+            texture_type: desc::mtl::TEXTURE_TYPE_2D,
+            base_level: 0,
+            level_count: 1,
+            base_layer: 0,
+            layer_count: 1,
+            swizzle: [2, 3, 4, 5],
+            usage: desc::mtl::USAGE_RENDER_TARGET | desc::mtl::USAGE_SHADER_READ,
+        },
+    };
+    m.images.push((701, img));
+    let mut load_pass = X9nmRenderPassPayload { width: 256, height: 256, sample_count: 1, color_count: 1, ..Default::default() };
+    load_pass.color[0] = X9nmAttachment { view: 701, load_action: load::LOAD, store_action: store::STORE, ..Default::default() };
+    let mut clr_pass = load_pass;
+    clr_pass.color[0].load_action = load::CLEAR;
+    let vp = [0.0f32, 0.0, 256.0, 256.0, 0.0, 1.0];
+
+    // Pass 1: LOAD with two draws at [70..110, 70..100] and [90..120, 80..125] => aligned to [64..127, 64..127].
+    // Pass 2: LOAD with no setScissorRect => MUST NOT inherit Pass 1's scissor; gets full [0..255, 0..255].
+    // Pass 3: CLEAR with small scissor => MUST keep full [0..255, 0..255].
+    // Pass 4: empty LOAD pass (0 draws) => keeps full [0..255, 0..255].
+    let mut cmds = Vec::new();
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [70, 70, 40, 30], flags: 3, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [90, 80, 30, 45], flags: 2, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&clr_pass)));
+    cmds.push((x9nm_opcode::BIND_RENDER_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 5 })));
+    cmds.push((x9nm_opcode::SET_VIEWPORT_SCISSOR, as_bytes(&X9nmViewportScissorPayload { viewport: vp, scissor: [70, 70, 40, 30], flags: 3, reserved: 0 })));
+    cmds.push(direct(dr::prim::TRIANGLE, 3));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    cmds.push((x9nm_opcode::BEGIN_RENDER_PASS, as_bytes(&load_pass)));
+    cmds.push((x9nm_opcode::END_RENDER_PASS, Vec::new()));
+
+    let bytes = batch(&cmds);
+    let e = emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let bboxes = extract_bboxes(e.fragment.as_ref().unwrap().words());
+    assert_eq!(bboxes, vec![
+        (64, 64, 127, 127),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+        (0, 0, 255, 255),
+    ]);
+}
+
+#[test]
+fn emit_scratch_reuses_buffers_and_isolates_state_across_errors_and_handle_recreation() {
+    use crate::emit::{emit_with_scratch, EmitScratch};
+
+    let mut scratch = EmitScratch::new();
+    let mut m1 = Mock::new();
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    let bind_buf = X9nmBindPayload {
+        stage: u32::from(x9nm_bind_stage::VERTEX),
+        kind: u32::from(x9nm_bind_kind::BUFFER),
+        index: 0,
+        resource: X9nmResourceToken { id: 7, generation: 0, kind: x9nm_resource_kind::BUFFER, flags: 0 },
+        ..Default::default()
+    };
+    let bind_tex = X9nmBindPayload {
+        stage: u32::from(x9nm_bind_stage::FRAGMENT),
+        kind: u32::from(x9nm_bind_kind::TEXTURE),
+        index: 0,
+        handle: 30,
+        ..Default::default()
+    };
+    let cmds_ok = frame(
+        5,
+        p,
+        vec![
+            (x9nm_opcode::SET_BINDINGS, as_bytes(&bind_buf)),
+            (x9nm_opcode::SET_BINDINGS, as_bytes(&bind_tex)),
+            direct(dr::prim::TRIANGLE, 6),
+            direct(dr::prim::TRIANGLE, 6),
+        ],
+    );
+    let bytes_ok = batch(&cmds_ok);
+    let view_ok = BatchView::parse(&bytes_ok).unwrap();
+
+    // 1. First batch succeeds, populating bindings + caches inside EmitScratch.
+    let e1 = emit_with_scratch(&view_ok, &mut m1, &mut Upload::new(UP_BASE, UP_CAP), &mut scratch).unwrap();
+    scratch.recycle_stream(e1.subqueue, e1.stream.into_words());
+    if let Some(f) = e1.fragment {
+        scratch.recycle_stream(crate::csf::SUBQUEUE_FRAGMENT, f.into_words());
+    }
+
+    // 2. Second batch fails mid-pass due to upload window exhaustion; scratch must stay clean.
+    let err = emit_with_scratch(&view_ok, &mut m1, &mut Upload::new(UP_BASE, 128), &mut scratch);
+    assert!(matches!(err, Err(PlanError::Exhausted(_))));
+
+    // 3. Third batch reuses the same handle IDs with different VAs on a mutated resolver and MUST
+    // produce byte-for-byte identical streams & upload image to a fresh emit_with().
+    let mutate_mock = |m: &mut Mock| {
+        if let Some((_, g)) = m.buffers.iter_mut().find(|(id, _)| *id == 7) {
+            *g = GpuRange { va: 0x9900_0000, bytes: 8192 };
+        } else {
+            m.buffers.push((7, GpuRange { va: 0x9900_0000, bytes: 8192 }));
+        }
+        if let Some((_, img)) = m.images.iter_mut().find(|(id, _)| *id == 30) {
+            img.resource_va = 0x8800_0000;
+        }
+    };
+    let mut m2 = Mock::new();
+    mutate_mock(&mut m2);
+    let e_reused = emit_with_scratch(&view_ok, &mut m2, &mut Upload::new(UP_BASE, UP_CAP), &mut scratch).unwrap();
+    let mut m3 = Mock::new();
+    mutate_mock(&mut m3);
+    let e_fresh = emit_with(&view_ok, &mut m3, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+
+    assert_eq!(e_reused.subqueue, e_fresh.subqueue);
+    assert_eq!(e_reused.stream.words(), e_fresh.stream.words());
+    assert_eq!(
+        e_reused.fragment.as_ref().map(|f| f.words()),
+        e_fresh.fragment.as_ref().map(|f| f.words())
+    );
+    assert_eq!(e_reused.upload, e_fresh.upload);
 }
