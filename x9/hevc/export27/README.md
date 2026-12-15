@@ -35,9 +35,19 @@ automatic PhotoKit save or global hook is installed by this library.
   (or zero on success) to `finishWithStatus:completion:` exactly once.
   Only use the file on a successful completion. Do not race another writer.
   A rejected/dropped sample or writer backpressure fails the whole recording;
-  discard partial output. The file is video-only, preserves relative SOF PTS
+  discard partial output. The default file is video-only, preserves relative SOF PTS
   and adds one nominal frame duration at the tail. No audio, edit, HDR or
   orientation metadata is inferred.
+* For explicitly authorized audio, use the separate `withAudio:YES` initializer.
+  Call `beginAtVideoPTS:` before the first video submission. Append packed
+  PCM16 or Float32 (mono/stereo, 44.1/48 kHz) on the same clock via `appendAudio:`. AAC
+  encoding is handled by AVAssetWriter. Invalid or missing audio, a gap
+  beyond one sample, a mid-recording input format change, or missing
+  tail audio beyond one video period fails the recording. Audio that extends
+  beyond the video's end is accepted only within 250 ms and trimmed to
+  the video time range. For the higher-level lifecycle and per-mode offline codec
+  checks, see [the camera matrix](../../camera/README.md). The test uses
+  synthetic tones and checks decoded PCM length, energy and timestamps.
 * iOS only: after a successful export, **only on explicit Save to Photos**,
   an app with `NSPhotoLibraryAddUsageDescription` and existing authorized
   `PHAccessLevelAddOnly` can call `X9AddExportToPhotos27` with that new file.

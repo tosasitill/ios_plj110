@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * HakiOS 63fc2b4 userland import, X9 adaptation 2026. See LICENSE.hakios.
  */
+/* X9_ENTRY27 selects the isolated, explicitly called D93 factory/layout
+ * from the r94 capture experiment. It does not build the 16.x installer.
+ * The D22 notes below describe the legacy default only. */
 /*
  * The phone's cameras as Darwin's capture stack wants them: a FigCaptureDevice with two FigCaptureStreams,
  * the wide camera as the back camera and the front one as the front camera, made for mediaserverd's
@@ -56,10 +59,17 @@
 #include "camera_isp.h"
 #include <stdatomic.h>
 #include <sys/ioctl.h>
+#ifdef X9_ENTRY27
+#include <ptrauth.h>
+#define X9_D93_GRAPH 1
+#if !__has_feature(ptrauth_calls)
+#error 24A446 MediaCapture requires an arm64e build
+#endif
+#endif
 #include "../kernel/src/bsd/dev/x9_camera.h"
 #include "camera_stop.h"
 #include "camera_status.h"
-#include "camera_frame.h"
+#include "camera_first.h"
 #include "camera_profile.h"
 _Static_assert(sizeof(struct hakios_camera_frame)==120,"RAW10 v2 wire layout");
 _Static_assert(__builtin_offsetof(struct hakios_camera_frame,sof_time_lo)==100,"RAW10 timing offset");
@@ -125,6 +135,50 @@ wd_thread(void *context)
 typedef struct OpaqueCMBaseObject *CMBaseObjectRef;
 typedef const void *CMBaseClassID;
 
+#ifdef X9_ENTRY27
+struct base_class {
+	uint64_t        version;
+	uint64_t        storage_size;
+	Boolean         (*equal)(CMBaseObjectRef, CMBaseObjectRef);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x3af8) invalidate)(CMBaseObjectRef);
+	void            (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x5680) finalize)(CMBaseObjectRef);
+	CFStringRef     (*copy_debug_description)(CMBaseObjectRef);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x9725) copy_property)(CMBaseObjectRef, CFStringRef, CFAllocatorRef, void *);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x2724) set_property)(CMBaseObjectRef, CFStringRef, CFTypeRef);
+	const void *    notification_barrier;
+	const void *    protocols;
+	const void *    reserved0;
+	const void *    reserved1;
+};
+struct device_class {
+	uint64_t        version;                /* 3 */
+	void * __ptrauth(ptrauth_key_process_independent_code, 1, 0x14b9) processing_session_create;
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x0d64) request_streams)(CMBaseObjectRef, CFArrayRef, CFDictionaryRef);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x8abf) relinquish_streams)(CMBaseObjectRef, CFArrayRef, CFDictionaryRef);
+	void * __ptrauth(ptrauth_key_process_independent_code, 1, 0x7227) pearl_calibration;
+	void *          reserved0;
+	void *          reserved1;
+	void *          reserved2;
+};
+struct stream_class {
+	uint64_t        version;                /* 2 */
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x0d9f) start)(CMBaseObjectRef);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0x82f5) stop)(CMBaseObjectRef);
+	OSStatus        (* __ptrauth(ptrauth_key_process_independent_code, 1, 0xd980) add_attachments)(CMBaseObjectRef, CMSampleBufferRef, CFDictionaryRef);
+	void *          reserved0;
+	void *          reserved1;
+};
+struct device_vtable {
+	const void *    reserved;
+	const struct base_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0xb911) base;
+	const struct device_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0xe0cc) derived;
+};
+struct stream_vtable {
+	const void *    reserved;
+	const struct base_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0xb911) base;
+	const struct stream_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0x49c6) derived;
+};
+#else
 struct base_class {
 	uint64_t        version;
 	uint64_t        storage_size;
@@ -156,12 +210,13 @@ struct vtable {
 	const struct base_class *base;
 	const void *    derived;
 };
+#endif
 
 #define ERR_PARAM               (-12780)
 #define ERR_NOT_AVAILABLE       (-12783)
 #define ERR_UNSUPPORTED         (-12782)
 
-static OSStatus (*derived_create)(CFAllocatorRef, const struct vtable *, CMBaseClassID, CMBaseObjectRef *);
+static OSStatus (*derived_create)(CFAllocatorRef, const void *, CMBaseClassID, CMBaseObjectRef *);
 static void *(*derived_storage)(CMBaseObjectRef);
 static CMBaseClassID (*device_class_id)(void);
 static CMBaseClassID (*stream_class_id)(void);
@@ -242,12 +297,15 @@ find_functions(void)
 		}
 	}
 	if (md_attachment == NULL || md_key[MD_PORT] == NULL || md_key[MD_PTS] == NULL) {
-		say("frame-bound metadata/port/PTS keys unavailable: no capture device");
+		say("frame-bound metadata/port/PTS keys unavailable (md=%d port=%d pts=%d): no capture device",
+		    md_attachment != NULL, md_key[MD_PORT] != NULL, md_key[MD_PTS] != NULL);
 		return false;
 	}
 	if (derived_create == NULL || derived_storage == NULL || device_class_id == NULL || stream_class_id == NULL || port_back == NULL ||
 	    port_front == NULL) {
-		say("CoreMedia's or CMCapture's functions are not there: no camera");
+		say("CoreMedia/CMCapture symbols missing (dc=%d ds=%d devid=%d stid=%d back=%d front=%d): no camera",
+		    derived_create != NULL, derived_storage != NULL, device_class_id != NULL,
+		    stream_class_id != NULL, port_back != NULL, port_front != NULL);
 		return false;
 	}
 	return true;
@@ -426,6 +484,94 @@ output_info(int width, int height)
 	return o;
 }
 
+#ifdef X9_D93_GRAPH
+struct format27_spec {
+	int sensor_w, sensor_h;
+	int hq_w, hq_h;
+	int fes_w, fes_h;
+	int sensor_crop_w, sensor_crop_h;
+	int fes_crop_w, fes_crop_h;
+	int out_w, out_h;
+	int max_fps;
+	bool binned;
+	bool sifr_enabled;
+	int sifr_binning;
+};
+
+static CFDictionaryRef
+format27(const struct format27_spec *spec, double fov, int raw_width, int raw_height)
+{
+	CFMutableDictionaryRef f = (CFMutableDictionaryRef)new_dict(), outputs = (CFMutableDictionaryRef)new_dict();
+	CMVideoFormatDescriptionRef fd = NULL;
+	int crop_w = spec->sensor_crop_w > 0 ? spec->sensor_crop_w : spec->sensor_w;
+	int crop_h = spec->sensor_crop_h > 0 ? spec->sensor_crop_h : spec->sensor_h;
+	/* D93 crop descriptors are preset lookup keys, not a license to
+	 * report more physical detail than the current sensor supplies. */
+	int width = spec->out_w, height = spec->out_h;
+	if (width > raw_width) {
+		width = raw_width;
+		height = (width * spec->out_h / spec->out_w) & ~1;
+	}
+	if (height > raw_height) {
+		height = raw_height;
+		width = (height * spec->out_w / spec->out_h) & ~15;
+	}
+
+	if (!f || !outputs || CMVideoFormatDescriptionCreate(NULL, PF_420F,
+	    spec->sensor_w, spec->sensor_h, NULL, &fd) || !fd) {
+		if (f) CFRelease(f);
+		if (outputs) CFRelease(outputs);
+		return NULL;
+	}
+	put(f, "FormatDescription", fd);
+	put(f, "VideoMinFrameRate", number_f(X9_CAMERA_MIN_FRAME_RATE));
+	put(f, "VideoMaxFrameRate", number_f(spec->max_fps));
+	put(f, "VideoIsBinned", CFRetain(spec->binned ? kCFBooleanTrue : kCFBooleanFalse));
+	put(f, "VideoBinningFactorHorizontal", number_i(spec->binned ? 2 : 1));
+	put(f, "VideoBinningFactorVertical", number_i(spec->binned ? 2 : 1));
+	put(f, "VideoFieldOfView", number_f(fov));
+	put(f, "VideoMinIntegrationTime", number_i(100));
+	put(f, "VideoMaxIntegrationTime", number_i(1000000 / 15));
+	put(f, "VideoRawBitDepth", number_i(10));
+	put(f, "VideoMaxWidth", number_i(width));
+	put(f, "VideoMaxHeight", number_i(height));
+	put(f, "Experimental", CFRetain(kCFBooleanFalse));
+	put(f, "SensorWidth", number_i(spec->sensor_w));
+	put(f, "SensorHeight", number_i(spec->sensor_h));
+	if (spec->hq_w > 0 && spec->hq_h > 0) {
+		put(f, "HighQualitySensorWidth", number_i(spec->hq_w));
+		put(f, "HighQualitySensorHeight", number_i(spec->hq_h));
+	}
+	if (spec->fes_w > 0 && spec->fes_h > 0) {
+		put(f, "FrontEndScalerOutputWidth", number_i(spec->fes_w));
+		put(f, "FrontEndScalerOutputHeight", number_i(spec->fes_h));
+	}
+	if (spec->fes_crop_w > 0 && spec->fes_crop_h > 0) {
+		put(f, "CropWidthForFES", number_i(spec->fes_crop_w));
+		put(f, "CropHeightForFES", number_i(spec->fes_crop_h));
+	}
+	put(f, "SIFREnabled", CFRetain(spec->sifr_enabled ? kCFBooleanTrue : kCFBooleanFalse));
+	if (spec->sifr_binning > 0) {
+		put(f, "SIFRBinningFactor", number_i(spec->sifr_binning));
+	}
+	put(f, "ISOBase", number_f(32));
+	put(f, "DefaultAEMaxGain", number_f(64));
+	put(f, "SensorCropWidth", number_i(crop_w));
+	put(f, "SensorCropHeight", number_i(crop_h));
+	put(f, "PreGDCSensorCropWidth", number_i(spec->out_w));
+	put(f, "PreGDCSensorCropHeight", number_i(spec->out_h));
+	put(f, "PostGDCCropWidth", number_i(spec->out_w));
+	put(f, "PostGDCCropHeight", number_i(spec->out_h));
+	put(f, "GeometricDistortionCorrectedNativeWidth", number_i(spec->out_w));
+	put(f, "GeometricDistortionCorrectedNativeHeight", number_i(spec->out_h));
+
+	put(outputs, "PrimaryScaler", output_info(width, height));
+	put(outputs, "SecondaryScaler", output_info(width, height));
+	put(outputs, "StillImage", output_info(width, height));
+	put(f, "SupportedOutputs", outputs);
+	return f;
+}
+#else
 static CFDictionaryRef
 format(int sensor_width, int sensor_height, int max_fps, bool binned, double fov)
 {
@@ -473,6 +619,7 @@ format(int sensor_width, int sensor_height, int max_fps, bool binned, double fov
 	put(f, "SupportedOutputs", outputs);
 	return f;
 }
+#endif
 
 /* ---- the stream ------------------------------------------------------------------------------------- */
 
@@ -848,8 +995,10 @@ outputs_set(struct stream *s, CFStringRef key, CFTypeRef value)
 		} else if (enabled) {
 			out->enabled = next_enabled[i];
 			out->enabled_known = true;
+			if (!out->enabled) detach_held(out, release[i]);
 		} else {
 			old_handler[i] = out->handler;
+			detach_held(out, release[i]);
 			out->handler = next_handler[i];
 			next_handler[i] = NULL;
 		}
@@ -893,6 +1042,15 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		 * D22 ids: PortTypeBack 0x0343, PortTypeFront 0x0354.
 		 */
 		CFMutableDictionaryRef info = (CFMutableDictionaryRef)new_dict();
+#ifdef X9_D93_GRAPH
+		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
+		bool tele = CFEqual(s->port, CFSTR("PortTypeBackTelephoto"));
+		put(info, "sensorID", number_i(front ? 0x0714 : tele ? 0x0913 : 0x0903));
+		put(info, "ModuleLensID", number_i(0));
+		put(info, "ModuleFocusID", number_i(0));
+		put(info, "ModuleActuatorID", number_i(0));
+		put(info, "ModuleIntegratorID", number_i(0));
+#else
 		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
 		put(info, "sensorID", number_i(front ? 0x0354 : 0x0343)); /* kFigCapturePropertyValue_SensorID */
 		/*
@@ -908,6 +1066,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 			put(info, "ModuleActuatorID", number_i(1));
 			put(info, "ModuleIntegratorID", number_i(1));
 		}
+#endif
 		value = info;
 		say_once("stream: ModuleInfo given", key, value);
 	} else if (key_is(key, "SupportedFormatsArray")) {
@@ -1064,9 +1223,8 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	if (key_is(key, "FormatIndex")) {
 		int64_t i = 0;
 
-		if (value != NULL && CFGetTypeID(value) == CFNumberGetTypeID()) {
-			CFNumberGetValue(value, kCFNumberSInt64Type, &i);
-		}
+		if (!value || CFGetTypeID(value) != CFNumberGetTypeID() ||
+		    !CFNumberGetValue(value, kCFNumberSInt64Type, &i)) return ERR_PARAM;
 		if (i < 0 || i >= CFArrayGetCount(s->formats)) {
 			return ERR_PARAM;
 		}
@@ -1112,8 +1270,9 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID() ||
 		    !CFNumberGetValue(value, kCFNumberDoubleType, &fps) || !isfinite(fps)) return ERR_PARAM;
 		bool minimum = key_is(key, "MinimumFrameRate"), allowed = key_is(key, "MaximumAllowedFrameRate");
-		if (allowed && fps == 0) fps = 30; /* remove extra ceiling, not the physical 30fps cap */
-		if (fps < X9_CAMERA_MIN_FRAME_RATE || fps > X9_CAMERA_MAX_FRAME_RATE) return ERR_UNSUPPORTED;
+		const double property_max_fps = (double)X9_CAMERA_MAX_FRAME_RATE;
+		if (allowed && fps == 0) fps = property_max_fps;
+		if (fps < X9_CAMERA_MIN_FRAME_RATE || fps > property_max_fps) return ERR_UNSUPPORTED;
 		pthread_mutex_lock(&s->lock);
 		/* These scalars do not replace/retire graph storage. Reconfiguration
 		 * after Stop (before the next Begin) and callback reentry are safe. */
@@ -1243,7 +1402,7 @@ struct render_job {
 	uint8_t *y, *uv;
 	size_t y_stride, uv_stride;
 	uint32_t format, width, height, pieces;
-	bool still;                     /* every pixel of the sensor, for both NV12 and BGRA */
+	bool full_bayer;                /* every pixel of the sensor, for both NV12 and BGRA */
 	_Atomic bool failed;
 };
 
@@ -1260,9 +1419,9 @@ render_piece(void *context, size_t i)
 	if (end > j->height) end = j->height;
 	if (first >= end || atomic_load_explicit(&j->failed, memory_order_relaxed)) return;
 	if (j->format == PF_BGRA) {
-		ok = j->still ? isp_render_still_bgra(j->isp, j->f, j->raw, j->y, j->y_stride, j->width, j->height, first, end) :
+		ok = j->full_bayer ? isp_render_still_bgra(j->isp, j->f, j->raw, j->y, j->y_stride, j->width, j->height, first, end) :
 		    isp_render_bgra(j->isp, j->f, j->raw, j->y, j->y_stride, j->width, j->height, first, end);
-	} else if (j->still) {
+	} else if (j->full_bayer) {
 		ok = isp_render_still_nv12(j->isp, j->f, j->raw, j->y, j->y_stride, j->uv, j->uv_stride,
 		    j->width, j->height, first, end, j->format == PF_420V);
 	} else {
@@ -1570,7 +1729,7 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 	uint64_t sof_time = hakios_camera_sof_time(f);
 	CVPixelBufferRef pb;
 	struct render_job job = { .isp = isp, .f = f, .raw = raw, .pieces = 8,
-	    .still = snapshot->still };
+	    .full_bayer = snapshot->still };
 
 	if (!metadata_time(metadata, s->port, &pts) ||
 	    CMTimeCompare(pts, CMClockMakeHostTimeFromSystemUnits(sof_time)) != 0)
@@ -1591,6 +1750,16 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 		CVPixelBufferRelease(pb);
 		return false;
 	}
+#ifdef X9_D93_GRAPH
+	if (job.width > f->width || job.height > f->height) {
+		snapshot_bad_shape(s, snapshot, "output exceeds the active RAW dimensions");
+		(void)CVPixelBufferUnlockBaseAddress(pb, 0);
+		CVPixelBufferRelease(pb);
+		return false;
+	}
+	/* A 3840-wide video must not enlarge the half-size preview image. */
+	if (job.width >= 3840 || job.height >= 2160) job.full_bayer = true;
+#endif
 	uint64_t began = mach_absolute_time();
 
 	atomic_init(&job.failed, false);
@@ -1606,7 +1775,7 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 	}
 	uint32_t width = job.width, height = job.height, pf = job.format;
 
-	if (job.still) {
+	if (snapshot->still) {
 		static mach_timebase_info_data_t tb;
 
 		if (tb.denom == 0) {
@@ -1617,7 +1786,8 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 	}
 	CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
 	CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2,
+	/* Match the sRGB transfer of ISP gamma, Capture27 and the HEVC encoder. */
+	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
 	    kCVAttachmentMode_ShouldPropagate);
 
 	CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, metadata);
@@ -1984,6 +2154,9 @@ worker(void *context)
 	struct af af = { 0 };
 	int device = s->camera_fd, error = 0;
     uint64_t last_sequence=0,last_time=0,last_sof=0;
+#ifdef X9_D93_GRAPH
+    uint64_t raw_generation = 0;
+#endif
     uint32_t candidate_sensor = 0;
     uint64_t candidate_since = 0, switched_at = 0, old_done = 0;
     uint64_t last_delivered_sof = 0, old_delivered_sof = 0;
@@ -2087,6 +2260,14 @@ worker(void *context)
 
 		if (buffer == NULL) {
 			wd_mark("read-header");
+#ifdef X9_D93_GRAPH
+			error = x9_camera_first_header_generation(device, s->physical_sensor, &head, &raw_generation);
+			if (!s->running) { error = 0; break; }
+			if (error) {
+				say("first RAW header rejected: sensor=%u errno=%d", s->physical_sensor, error);
+				break;
+			}
+#else
 			n = read(device, &head, sizeof(head));
 			int read_error = n < 0 ? errno : 0;
 
@@ -2102,6 +2283,7 @@ worker(void *context)
                     head.sensor, s->physical_sensor, head.format, head.bayer, head.width, head.height,
                     head.stride, head.header_bytes); error=EPROTO; break;
             }
+#endif
             bytes = sizeof(head) + (size_t)head.stride * head.height;
 			buffer = malloc(bytes);
             if (!buffer) { error=ENOMEM; break; }
@@ -2118,7 +2300,13 @@ worker(void *context)
 
 		if (!s->running) { say("worker: stream no longer running after RAW read n=%zd errno=%d", n, read_error); break; }
 		if (n != (ssize_t)bytes) {
-			if (n < 0 && (read_error == EAGAIN || read_error == EINTR)) continue;
+			if (n < 0 && (read_error == EAGAIN || read_error == EINTR)) {
+#ifdef X9_D93_GRAPH
+				error = x9_camera_live_generation(device, s->physical_sensor, &raw_generation);
+				if (error) break;
+#endif
+				continue;
+			}
 			error = n < 0 ? read_error : EMSGSIZE;
 			break;
 		}
@@ -2245,7 +2433,9 @@ worker(void *context)
 		previous_exposure_ns=(double)f->exposure_lines*f->line_ns;
 		previous_gain=(double)f->gain/f->gain_unity;
 		previous_green=st.mean[1]*presentation.digital;
-		CFDictionaryRef metadata = frame_metadata(&presentation, f, &st, s->port,s->applied_zoom);
+		/* Idle/disabled outputs do not consume a per-frame metadata dictionary.
+		 * One immutable source is sufficient for all admitted consumers. */
+		CFDictionaryRef metadata = NULL;
 		bool invoked = false;
 
 		/*
@@ -2257,7 +2447,7 @@ worker(void *context)
 		 */
         /* Capture at most one snapshot per graph state. The graph may start
          * after RAW begins, so keep both pre-start and started evidence. */
-        if(graph_admission_reported!=3u) {
+        if(!(graph_admission_reported & (s->graph_running ? 2u : 1u))) {
             pthread_mutex_lock(&s->lock);
             bool graph=s->graph_running, running=s->running;
             unsigned configured=0, handlers=0, enabled=0, known=0;
@@ -2280,6 +2470,7 @@ worker(void *context)
 			struct output_snapshot snapshot = { 0 };
 
 			if (!snapshot_take(s, i, hakios_camera_sof_time(f), &snapshot)) continue;
+			if (!metadata) metadata = frame_metadata(&presentation, f, &st, s->port, s->applied_zoom);
 			invoked |= deliver(s, &snapshot, &presentation, f, raw, metadata, &delivery_faults[i]);
 			snapshot_release(&snapshot);
 		}
@@ -2333,12 +2524,7 @@ worker(void *context)
 	return NULL;
 }
 
-/*
- * Reading frames from the kernel and giving them to the graph are two things: the first begins when
- * the capture graph reserves the stream (`graph` false, from the device's RequestStreams: the sensor
- * takes a moment to settle and the exposure longer), the second only when the graph starts the
- * stream itself (`graph` true, the FigCaptureStream start method).
- */
+/* Reservation is bookkeeping. Only graph Start owns a worker and a sensor. */
 static int capture_join_errno; /* protected by capture_control; a failed join is never blindly retried */
 
 static OSStatus
@@ -2450,6 +2636,13 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		 * phone reset in it. A real flip stops the active stream first, so only
 		 * refuse a concurrent start and keep the live sensor streaming. */
 		if (active->running && active->worker_started) {
+#ifdef X9_D93_GRAPH
+			/* No concurrent sensor and no success for a stream with zero
+			 * frames. Wait for a real Stop/retirement before flipping. */
+			say("concurrent graph rejected: camera=%u active=%u", s->camera->sensor, active->camera->sensor);
+			result = ERR_NOT_AVAILABLE;
+			goto done;
+#else
 			/* Refusing made mediaserverd relinquish the whole device (diag9/10).
 			 * Report this stream started as a shadow: no sensor, no frames. */
 			pthread_mutex_lock(&s->lock);
@@ -2463,6 +2656,7 @@ stream_begin(CMBaseObjectRef o, bool graph)
 			    was_shadow ? "update" : "start", s->camera->sensor, graph, active->camera->sensor);
 			result = 0;
 			goto done;
+#endif
 		}
 		result = stream_stop_locked(active_stream, &release, "stream-begin:replace-active");
 		if (result) goto done;
@@ -2487,7 +2681,9 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	struct hakios_camera_command select = { .command = HAKIOS_CAMERA_SENSOR, .a = choice.sensor, .b = ~0u };
 
 	if (fd < 0) {
-		stream_fault(s, errno);
+		int open_error = errno;
+		stream_fault(s, open_error);
+		say("camera controller open denied: sensor=%u errno=%d", choice.sensor, open_error);
 		result = ERR_NOT_AVAILABLE;
 		goto done;
 	}
@@ -2681,13 +2877,28 @@ stream_finalize(CMBaseObjectRef o)
 	}
 }
 
+#ifndef X9_ENTRY27
 static CFStringRef
 stream_description(CMBaseObjectRef o)
 {
 	(void)o;
 	return CFRetain(CFSTR("<X9CaptureStream: physical camera>"));
 }
+#endif
 
+#ifdef X9_ENTRY27
+static const struct base_class stream_base = {
+	1, sizeof(struct stream), NULL, stream_invalidate, stream_finalize, NULL, stream_copy_property, stream_set_property,
+	NULL, NULL, NULL, NULL
+};
+static const struct stream_class stream_derived = { 2, stream_start, stream_stop, stream_add_attachments, NULL, NULL };
+_Static_assert(sizeof(struct base_class) == 0x60, "24A446 base ABI");
+_Static_assert(sizeof(struct device_class) == 0x40, "24A446 device ABI");
+_Static_assert(sizeof(struct stream_class) == 0x30, "24A446 stream ABI");
+_Static_assert(sizeof(struct device_vtable) == 0x18, "24A446 device vtable ABI");
+_Static_assert(sizeof(struct stream_vtable) == 0x18, "24A446 stream vtable ABI");
+static const struct stream_vtable stream_vtable = { NULL, &stream_base, &stream_derived };
+#else
 static const struct base_class stream_base = {
 	1, sizeof(struct stream), NULL, stream_invalidate, stream_finalize, stream_description, stream_copy_property, stream_set_property,
 	NULL, NULL, NULL
@@ -2697,6 +2908,7 @@ _Static_assert(sizeof(struct base_class)==88, "20H392 base ABI");
 _Static_assert(sizeof(struct device_class)==40, "20H392 device ABI");
 _Static_assert(sizeof(struct stream_class)==32, "20H392 stream ABI");
 static const struct vtable stream_vtable = { NULL, &stream_base, &stream_derived };
+#endif
 
 static CMBaseObjectRef
 stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef port)
@@ -2720,7 +2932,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	atomic_init(&s->format_index, 0);
 	atomic_init(&s->min_fps, X9_CAMERA_MIN_FRAME_RATE);
 	atomic_init(&s->max_fps, 30);
-	atomic_init(&s->allowed_fps, 30);
+	atomic_init(&s->allowed_fps, X9_CAMERA_MAX_FRAME_RATE);
 	atomic_init(&s->recording, false);
 	atomic_init(&s->zoom, 1);
 	pthread_mutex_init(&s->lock, NULL);
@@ -2739,6 +2951,34 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		s->out[i].revision = 1;
 	}
 
+#ifdef X9_D93_GRAPH
+	/* Keep only D93 match rows within the MT6993 30 Hz ceiling. The
+	 * descriptor sizes identify graph presets, not Bayer readout sizes. */
+	static const struct format27_spec back_specs[] = {
+		{ 4224, 3024, 0, 0, 2464, 1764, 4224, 2640, 2464, 1540, 2464, 1540, 30, false, true, 2 },
+		{ 4224, 2640, 0, 0, 0, 0, 4224, 2640, 0, 0, 4224, 2640, 30, false, true, 2 },
+	};
+	static const struct format27_spec front_specs[] = {
+		{ 4032, 3024, 0, 0, 0, 0, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4032, 3024, 0, 0, 0, 0, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 2 },
+		{ 4032, 2268, 0, 0, 0, 0, 4032, 2268, 0, 0, 4032, 2268, 30, false, true, 2 },
+	};
+	bool is_front = CFEqual(port, CFSTR("PortTypeFront"));
+	const struct format27_spec *specs = is_front ? front_specs : back_specs;
+	size_t spec_count = is_front ? (sizeof(front_specs) / sizeof(front_specs[0])) :
+	    (sizeof(back_specs) / sizeof(back_specs[0]));
+	CFMutableArrayRef format_array = CFArrayCreateMutable(NULL, (CFIndex)spec_count, &kCFTypeArrayCallBacks);
+	if (!format_array) { CFRelease(o); return NULL; }
+	for (size_t idx = 0; idx < spec_count; idx++) {
+		CFDictionaryRef entry = format27(&specs[idx], camera->fov,
+		    camera->formats[1][0], camera->formats[1][1]);
+		if (!entry) { CFRelease(format_array); CFRelease(o); return NULL; }
+		CFArrayAppendValue(format_array, entry);
+		CFRelease(entry);
+	}
+	s->formats = format_array;
+	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));
+#else
 	CFDictionaryRef f[2] = { format(camera->formats[0][0], camera->formats[0][1], camera->formats[0][2], false, camera->fov),
 		format(camera->formats[1][0], camera->formats[1][1], camera->formats[1][2], false, camera->fov) };
 
@@ -2747,6 +2987,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));
 	CFRelease(f[0]);
 	CFRelease(f[1]);
+#endif
 	return o;
 }
 
@@ -2806,13 +3047,8 @@ device_request_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef op
 			say_once("device: the request's options", CFSTR("RequestStreams"), options);
 		}
 	}
-	/*
-	 * Requesting a stream is this device's cue to begin producing: mediaserverd's capture graph
-	 * configures the stream (it installs the PrimaryScaler PixelBufferHandler) and then reserves the
-	 * streams through here, but it never calls the FigCaptureStream start method, so start the stream's
-	 * frame worker from the reservation. stream_start is idempotent (it no-ops when already running),
-	 * and relinquish does not stop the worker, so the reservation thrash does not tear it down.
-	 */
+	/* Enumeration can request and release both streams without a user.
+	 * Only the subsequent graph Start can take camera ownership. */
 	if (streams != NULL) {
 		CFIndex n = CFArrayGetCount(streams);
 
@@ -2837,8 +3073,8 @@ device_request_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef op
 static OSStatus
 device_relinquish_streams(CMBaseObjectRef o, CFArrayRef streams, CFDictionaryRef options)
 {
-	(void)o;
 	(void)options;
+	if (streams && CFGetTypeID(streams) != CFArrayGetTypeID()) return ERR_PARAM;
 	if (relinquishes++ < 3) {
 		say("device: streams given back (%ld)", streams ? (long)CFArrayGetCount(streams) : 0L);
 	} else if (relinquishes % 1000 == 0) {
@@ -2886,19 +3122,30 @@ device_finalize(CMBaseObjectRef o)
 	}
 }
 
+#ifndef X9_ENTRY27
 static CFStringRef
 device_description(CMBaseObjectRef o)
 {
 	(void)o;
 	return CFRetain(CFSTR("<X9CaptureDevice: physical back and front cameras>"));
 }
+#endif
 
+#ifdef X9_ENTRY27
+static const struct base_class device_base = {
+	1, sizeof(struct device), NULL, device_invalidate, device_finalize, NULL, device_copy_property, device_set_property,
+	NULL, NULL, NULL, NULL
+};
+static const struct device_class device_derived = { 3, NULL, device_request_streams, device_relinquish_streams, NULL, NULL, NULL, NULL };
+static const struct device_vtable device_vtable = { NULL, &device_base, &device_derived };
+#else
 static const struct base_class device_base = {
 	1, sizeof(struct device), NULL, device_invalidate, device_finalize, device_description, device_copy_property, device_set_property,
 	NULL, NULL, NULL
 };
 static const struct device_class device_derived = { 3, NULL, device_request_streams, device_relinquish_streams, NULL };
 static const struct vtable device_vtable = { NULL, &device_base, &device_derived };
+#endif
 
 /* The vendor's device create function (as H10ISPCaptureDeviceCreate is called). */
 OSStatus x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out);
@@ -2907,19 +3154,23 @@ OSStatus
 x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out)
 {
 	CMBaseObjectRef device = NULL, stream[3]={0};
-    uint32_t ready_mask=x9_camera_backend_mask();
-    unsigned count=(ready_mask&(1u<<X9_CAMERA_TELEPHOTO))?3:2;
+    uint32_t ready_mask=0;
 	struct device *d;
 
 	(void)options;
     if (out) *out = NULL;
     if (atomic_load(&capture_retire_errno)) return ERR_NOT_AVAILABLE;
-    if (!x9_camera_backend_ready()) return ERR_NOT_AVAILABLE;
+    int error=x9_camera_query_mask(&ready_mask);
+    if (error || !ready_mask) {
+        say("camera discovery rejected: status_errno=%d", error);
+        return ERR_NOT_AVAILABLE;
+    }
+    unsigned count=(ready_mask&(1u<<X9_CAMERA_TELEPHOTO))?3:2;
 	pthread_once(&media_functions_once, media_functions_init);
 	if (!media_functions_usable || out == NULL) {
 		return ERR_UNSUPPORTED;
 	}
-    if(!ready_mask || (count==3 && (!port_telephoto || CFGetTypeID(port_telephoto)!=CFStringGetTypeID())))
+    if(count==3 && (!port_telephoto || CFGetTypeID(port_telephoto)!=CFStringGetTypeID()))
         return ERR_NOT_AVAILABLE;
     CFStringRef ports[3]={port_back,port_front,port_telephoto};
     for(unsigned i=0;i<count;i++) {
@@ -2944,7 +3195,7 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 	}
 	d->supported = supported(device_props, sizeof(device_props) / sizeof(device_props[0]));
     for(unsigned i=0;i<count;i++)CFRelease(stream[i]);
-	if (atomic_load(&capture_retire_errno) || !x9_camera_backend_ready()) {
+	if (atomic_load(&capture_retire_errno) || x9_camera_backend_mask() != ready_mask) {
 		CFRelease(device);
 		return ERR_NOT_AVAILABLE;
 	}

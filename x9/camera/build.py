@@ -8,6 +8,8 @@ an explicitly unavailable sensor backend, never reuses stale generated tables.
 import argparse
 import hashlib
 import json
+import os
+import struct
 import re
 import subprocess
 from pathlib import Path
@@ -22,10 +24,42 @@ def write_changed(path, data):
         path.write_text(data)
 
 
+def local_factory_receipt(library, developer_dir):
+    """Validate the local build artifact, not its eligibility for an iOS host."""
+    data = library.read_bytes()
+    if not 32 <= len(data) <= 512 * 1024:
+        raise ValueError('ISP.mediacapture outside local build size budget')
+    # Public Mach-O file header: native 64-bit arm64e dynamic library.
+    magic, cpu, subtype, kind = struct.unpack_from('<IIII', data)
+    if (magic, cpu, subtype & 0xffffff, kind) != (0xfeedfacf, 0x0100000c, 2, 6):
+        raise ValueError('factory is not an arm64e dylib')
+    env = dict(os.environ, DEVELOPER_DIR=str(developer_dir))
+
+    def xc(*args):
+        return subprocess.check_output(['/usr/bin/xcrun', *args, str(library)], env=env, text=True)
+
+    if not re.search(r'^\s*platform IOS\s*$', xc('vtool', '-show-build'), re.M):
+        raise ValueError('factory is not an iPhoneOS build')
+    exports = [r.split()[-1] for r in xc('nm', '-gU').splitlines() if r.strip()]
+    install_name = '@rpath/ISP.mediacapture'
+    if exports != ['_ISPCaptureDeviceCreate'] or xc('otool', '-D').splitlines()[1:] != [install_name]:
+        raise ValueError('factory exposes unexpected symbols or library identifier')
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(library)], check=True)
+    return {
+        'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
+        'kind': 'local-arm64e-abi-check', 'platform': 'iphoneos',
+        'profile': '24A446 / D93 / CMCapture 995fc22b-41bd-37b4-812f-2686b81c2694',
+        'exports': exports, 'library_identifier': install_name, 'signature': 'local-ad-hoc',
+        'standalone_only': True, 'installed': False, 'hardware_tested': False,
+        'platform_host_authorization': 'not verified',
+    }
+
+
 def sensor_tables(root, out, *, high_speed=False):
     lines = ['/* Generated from public OPPO/MediaTek sensor register data.',
              ' * Original licenses/notices follow. Not for git. */']
     manifest = {}
+    geometry = ['/* Vendor-checked scalar dimensions for the host ISP test. No hardware admission. */']
     for sensor in ('hhmain', 'hhfront', 'hhtele', 'hhuwide'):
         text = ob_text = ''
         if root:
@@ -49,10 +83,8 @@ def sensor_tables(root, out, *, high_speed=False):
         modes = ('pre_long', 'init_long', 'pre_short', 'init_short', 'preview') if word else ('init', 'preview')
         if sensor == 'hhtele':
             modes += ('ob_optimize_30db', 'ob_optimize_36db')
-        if high_speed and sensor != 'hhfront':
-            modes = ('hs_video',)
-        elif high_speed:
-            continue
+        if high_speed:
+            modes = ('normal_video','hs_video') if sensor in ('hhmain','hhfront') else ('hs_video',)
         for mode in modes:
             name = f'{sensor}_{mode}'
             values = []
@@ -112,11 +144,43 @@ def sensor_tables(root, out, *, high_speed=False):
                     def pair(reg):
                         return control[reg] if word else control[reg] * 256 + control[reg + 1]
                     actual = tuple(pair(r) for r in (0x034c, 0x034e, 0x0342, 0x0340))
-                    line, frame = {'hhmain': (9696, 3772), 'hhtele': (4616, 3171),
-                                   'hhuwide': (4784, 3204)}[sensor]
-                    if actual != (4096, 2304, line, frame):
-                        raise ValueError(f'{name}: unexpected geometry or timing {actual}')
-                    manifest[sensor]['geometry_timing'] = actual
+                    # The sensor register dump must agree with the same vendor
+                    # driver's actual scenario. Front and rear have different
+                    # clocks/crops; do not derive these from preview mode.
+                    scenario = (p.parent / (sensor + 'mipiraw_Sensor.c')).read_text()
+                    scenario = re.sub(r'/\*.*?\*/|//[^\n]*', '', scenario, flags=re.S)
+                    rows = re.split(r'\.mode_setting_table\s*=\s*', scenario)
+                    matches = [r for r in rows if r.startswith(original + ',')]
+                    if len(matches) != 1:
+                        raise ValueError(f'{name}: ambiguous high-speed scenario')
+                    def field(key):
+                        values = re.findall(r'\.' + key + r'\s*=\s*(\d+)\s*,',matches[0])
+                        if len(values) != 1:
+                            raise ValueError(f'{name}: ambiguous {key}')
+                        return int(values[0])
+                    expected = tuple(field(k) for k in ('w2_tg_size','h2_tg_size','linelength','framelength'))
+                    pclk, mipi = field('pclk'), field('mipi_pixel_rate')
+                    high = mode == 'hs_video'
+                    profile = ({
+                        'hhmain': (4096,2304,9696,3772,2196000000,1941940000),
+                        'hhfront': (3264,1836,3768,2038,460800000,445200000),
+                        'hhtele': (4096,2304,4616,3171,878400000,1072460000),
+                        'hhuwide': (4096,2304,4784,3204,920000000,1139200000),
+                    } if high else {
+                        'hhmain': (4096,2304,9696,7546,2196000000,1721140000),
+                        'hhfront': (3264,1836,3768,4076,460800000,445200000),
+                    })[sensor]
+                    fps = 60 if high else 30
+                    if actual != expected or actual + (pclk,mipi) != profile or field('max_framerate') != fps*10:
+                        raise ValueError(f'{name}: unexpected {fps} fps scenario {actual}, clocks {pclk}/{mipi}')
+                    info = dict(geometry_timing=actual, pclk=pclk, mipi_pixel_rate=mipi, nominal_fps=fps)
+                    if high:
+                        manifest[sensor].update(info)  # preserve the high-speed manifest format
+                    else:
+                        manifest[sensor][mode] = info
+                    label = 'HS' if high else 'VIDEO'
+                    for key,val in zip(('WIDTH','HEIGHT','LINE','FRAME','PCLK','MIPI'), profile):
+                        geometry.append(f'#define X9_{sensor.upper()}_{label}_{key} {val}u')
                 manifest[sensor][mode + '_pairs'] = len(values) // 2
             lines.append(f'#define X9_{name.upper()}_COUNT {len(values)}u')
             lines.append(f'static const uint16_t x9_{name}[] = {{')
@@ -126,6 +190,8 @@ def sensor_tables(root, out, *, high_speed=False):
                 lines.append('0 /* unavailable */')
             lines.append('};')
     target = out / 'x9_camera_hs.inc' if high_speed else GENERATED / 'x9_camera_sensor_tables.inc'
+    if high_speed:
+        write_changed(out / 'x9_camera_hs_profiles.h','\n'.join(geometry) + '\n')
     write_changed(target, '\n'.join(lines) + '\n')
     (out / 'sensor-tables.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
@@ -137,7 +203,9 @@ def main():
     ap.add_argument('--vendor-root', type=Path, help='OPPO modules/vendor/oplus/kernel/camera/imgsensor/common')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--hs-tables', action='store_true',
-                      help='Validate rear high-speed register tables in the output directory only')
+                      help='Validate normal and high-speed video register tables in the output directory only')
+    mode.add_argument('--entry27', action='store_true',
+                      help='Build a separate 24A446 MediaCapture factory dylib (ISP.mediacapture)')
     mode.add_argument('--capture27', action='store_true',
                       help='Build the arm64e CoreMedia and torch provider without legacy installers')
     mode.add_argument('--preview-only', action='store_true',
@@ -153,10 +221,29 @@ def main():
     clang = a.developer_dir / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = a.developer_dir / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     target = 'arm64e-apple-ios16.0' if a.preview_only else 'arm64-apple-ios16.0'
-    if a.capture27:
+    if a.capture27 or a.entry27:
         target = 'arm64e-apple-ios17.0'
     common = [str(clang), '-target', target, '-isysroot', str(sdk),
               '-fblocks', '-Wall', '-Wextra', '-Wno-deprecated-declarations']
+    if a.entry27:
+        library = a.out / 'ISP.mediacapture'
+        if library.exists() or library.is_symlink():
+            raise FileExistsError(library)
+        subprocess.run(common + ['-O3', '-dynamiclib', '-install_name',
+                                 '@rpath/ISP.mediacapture',
+                                 '-DX9_ENTRY27=1', '-fvisibility=hidden',
+                                 '-Wl,-exported_symbol,_ISPCaptureDeviceCreate',
+                                 '-framework', 'Foundation', '-framework', 'CoreMedia',
+                                 '-framework', 'CoreVideo', '-framework', 'IOSurface',
+                                 str(HERE / 'entry27.c'), str(HERE / 'camera_device.c'),
+                                 str(HERE / 'camera_isp.c'), '-o', str(library)], check=True)
+        subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
+                        str(library)], check=True)
+        receipt = local_factory_receipt(library, a.developer_dir)
+        (a.out / 'camera-isp27.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        print(f"X9 camera27 local ABI: {receipt['bytes']} bytes sha256={receipt['sha256'][:16]}; not registered",
+              flush=True)
+        return
     if a.capture27:
         library = a.out / 'libX9Capture27.dylib'
         subprocess.run(common + ['-O3', '-fobjc-arc', '-dynamiclib', '-framework', 'Foundation',
@@ -182,7 +269,7 @@ def main():
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(library)], check=True)
     data = library.read_bytes()
     if not data or len(data) > 512 * 1024:
-        raise ValueError('camera library outside 512 KiB embedding budget')
+        raise ValueError('camera library outside 512 KiB size budget')
     sha = hashlib.sha256(data).digest()
     path = f'/private/var/x9/camera/libx9-camera-{sha.hex()[:16]}.dylib'
     lines = ['/* Generated own/MIT-code bridge. Not for git. */',
