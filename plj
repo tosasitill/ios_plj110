@@ -15,6 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 OUT = ROOT / 'x9/out'
+APPSYNC = OUT / 'appsync-ios27-24A446-arm64e'
 STATE = OUT / 'plj.json'
 HEADER = ROOT / 'x9/kernel/generated/x9_render_external_manifest.h'
 RESTORE = Path('/Users/tosasitill/boot.img')
@@ -86,6 +87,15 @@ def package():
     return path, ident
 
 
+def ensure_appsync():
+    if not (APPSYNC / 'runtime.json').is_file():
+        step('appsync', 'python3.13', '-I', 'x9/appsync/build.py', '--arch', 'arm64e',
+             '--build-id', '24A446', '--developer-dir', cfg['developer_dir'], '--out', APPSYNC)
+    if not (work / 'appsync-manifest.log').exists():
+        step('appsync-manifest', 'python3.13', '-I', 'x9/appsync/manifest.py',
+             '--runtime', APPSYNC / 'runtime.json', '--out', HEADER.parent / 'x9_appsync_runtime.inc')
+
+
 def mailbox():
     render = ROOT / '.local/x9/work/x9-metal-render'
     n = max([revision()] + [int(m[1]) for p in OUT.iterdir()
@@ -93,6 +103,7 @@ def mailbox():
     name = f'nmv2-plugins-r{n}-arm64e-{work.name}'
     target = OUT / f'plugins-sil-{n}'
     require((OUT / 'sil-root').is_dir() and not target.exists(), '检查 SIL 输入和版本号')
+    ensure_appsync()
     step('compiler', 'bash', 'x9/metal/NativeV2/cpp/tools/build-ios.sh',
          PLJ_CCACHE=os.getenv('PLJ_CCACHE', '1'), MAKEFLAGS='-B', ARCH='arm64e', BUILD_DIR='build-ios-arm64e', MESA_SRC=str(render / 'mesa-nmv2-src'),
          MESA_BUILD_IOS=str(render / 'build-nmv2-ios-arm64e'))
@@ -101,7 +112,8 @@ def mailbox():
         step('plugins', 'python3.13', '-I', 'x9/build/build.py', 'plugins', '--revision', str(n),
              '--plugin-arch', 'arm64e', '--name', name, SDKROOT=query('xcrun', '--sdk', 'macosx', '--show-sdk-path'))
         step('package', 'python3.13', '-I', 'x9/build/scripts/package-plugins.py',
-             '--base-package', OUT / name / 'plugin-package', '--extra-root', OUT / 'sil-root', '--out', target)
+             '--base-package', OUT / name / 'plugin-package', '--extra-root', OUT / 'sil-root',
+             '--extra-root', APPSYNC / 'root', '--out', target)
         require(package()[0] == target, '插件版本错误')
     except BaseException:
         HEADER.write_bytes(old)
@@ -121,6 +133,7 @@ def compile_boot(ident):
     for src in sorted((ROOT / '.local/x9/ios27/generated').glob('*.inc')):
         if not (HEADER.parent / src.name).exists():
             (HEADER.parent / src.name).write_bytes(src.read_bytes())
+    ensure_appsync()
     mav = HEADER.parent / 'x9_baseband_mav24.inc'
     require(mav.exists() and 'X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24（.local/x9/ios27/generated）')
     name = f'{work.name}-r{revision()}'
@@ -183,7 +196,7 @@ def enter():
                     break
                 time.sleep(2)
         else:
-            step('ios-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb')
+            step('ios-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
     verify()
 
 
@@ -256,7 +269,7 @@ def test():
                     if b'panic(cpu' in data or data.count(b'USB shim log ready') > 1:
                         break
             if not rows('fastboot'):
-                step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb')
+                step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
             verify()
         finally:
             if logger.poll() is None:

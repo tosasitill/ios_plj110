@@ -35,7 +35,10 @@ extern int __mac_syscall(const char *, int, void *);
 - (NSURL *)bundleURL;
 @end
 
-static const char *const kPrefix = "/private/var/x9/jailbreak/20H392";
+#ifndef AS_PREFIX
+#define AS_PREFIX "/private/var/x9/jailbreak/20H392"
+#endif
+static const char *const kPrefix = AS_PREFIX;
 
 static int status(void) {
     uint64_t flags = 0;
@@ -43,9 +46,9 @@ static int status(void) {
     printf("uid=%u AMFI.query=%d errno=%d flags=0x%llx\n", getuid(), result,
            result ? errno : 0, (unsigned long long)flags);
     const char *paths[] = {
-        "/private/var/x9/jailbreak/20H392/lib/UniXNUAppSync.dylib",
-        "/private/var/x9/jailbreak/20H392/lib/libunixnu-ldid.dylib",
-        "/private/var/x9/jailbreak/20H392/bin/x9-appinst",
+        AS_PREFIX "/lib/UniXNUAppSync.dylib",
+        AS_PREFIX "/lib/libunixnu-ldid.dylib",
+        AS_PREFIX "/bin/x9-appinst",
         "/Applications/X9Installer.app/X9Installer",
         "/bin/sh", "/usr/sbin/sshd",
         "/private/var/x9/storm/prep.sh",

@@ -46,17 +46,19 @@ def install(library, output):
     output.chmod(0o755)
 
 
-def build(output, host=False):
+def build(output, host=False, target=None, install_name=None):
     # Resolve through scripts/appsync to share the cache with the assembled tree.
     cache = Path(os.environ.get('X9_APPSYNC_CACHE',
                  str(ROOT.parents[2] / '.local/x9/appsync-signer'))).resolve()
     cache.mkdir(parents=True, exist_ok=True)
     sdk_name = 'macosx' if host else 'iphoneos'
     sdk = subprocess.check_output(['xcrun', '--sdk', sdk_name, '--show-sdk-path'], text=True).strip()
-    target = 'arm64-apple-macos12.0' if host else 'arm64-apple-ios16.0'
+    target = target or ('arm64-apple-macos12.0' if host else 'arm64-apple-ios16.0')
+    install_name = install_name or INSTALL_NAME
     openssl_target = 'darwin64-arm64-cc' if host else 'unixnu-ios'
     identity = dict(sources=SOURCES, builder=sha(__file__), wrapper=sha(ROOT / 'ldid-library.cpp'), sdk=sdk,
-                    target=target, openssl_target=openssl_target, ldid_patch=sha(ROOT / 'ldid-adhoc.patch'),
+                    target=target, install_name=install_name,
+                    openssl_target=openssl_target, ldid_patch=sha(ROOT / 'ldid-adhoc.patch'),
                     compiler=subprocess.check_output(['xcrun', 'clang', '--version'], text=True))
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:16]
     destination = cache / key
@@ -142,7 +144,7 @@ def build(output, host=False):
             '-I', ldid, '-I', crypto / 'include', '-I', plist / 'include',
             '-c', ROOT / 'ldid-library.cpp', '-o', work / 'ldid-library.o')
         run('xcrun', 'clang++', *flags, '-dynamiclib', work / 'ldid-library.o', crypto / 'libcrypto.a',
-            work / 'libplist.a', '-install_name', INSTALL_NAME, '-Wl,-exported_symbol,' + EXPORT,
+            work / 'libplist.a', '-install_name', install_name, '-Wl,-exported_symbol,' + EXPORT,
             '-Wl,-dead_strip', '-o', work / LIBRARY)
         exported = subprocess.check_output(['xcrun', 'nm', '-gU', '-j', str(work / LIBRARY)], text=True).split()
         if exported != [EXPORT]:
@@ -168,7 +170,7 @@ def build(output, host=False):
                 source = sources[name] / filename
                 if source.is_file():
                     shutil.copyfile(source, licenses / (name + '-' + filename))
-        record = dict(identity, sha256=sha(library), library=INSTALL_NAME, export=EXPORT, cache=str(destination))
+        record = dict(identity, sha256=sha(library), library=install_name, export=EXPORT, cache=str(destination))
         if host:
             record['tool'] = str(tool)
         report.write_text(json.dumps(record, indent=2) + '\n')
@@ -179,10 +181,12 @@ def build(output, host=False):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', action='store_true')
+    parser.add_argument('--target', help='clang target triple (default: arm64-apple-ios16.0)')
+    parser.add_argument('--install-name', help='Mach-O install_name for libunixnu-ldid.dylib')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--metadata', type=Path)
     args = parser.parse_args()
-    result = build(args.output.resolve(), args.host)
+    result = build(args.output.resolve(), args.host, args.target, args.install_name)
     if args.metadata:
         with args.metadata.open('x') as stream:
             stream.write(json.dumps(result, indent=2) + '\n')

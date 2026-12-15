@@ -20,10 +20,13 @@ sys.path.insert(0, str(HERE / 'vendor'))
 import signer
 
 
-def build(out, developer):
+def build(out, developer, arch='arm64', build_id='20H392'):
     out = out.resolve()
     if not any(out.is_relative_to(p.resolve()) for p in (ROOT / '.local', ROOT / 'x9/out')):
         raise ValueError('output must be in .local or x9/out')
+    prefix = f'/private/var/x9/jailbreak/{build_id}'
+    target = f'{arch}-apple-ios16.0'
+    signer_install_name = f'{prefix}/lib/{signer.LIBRARY}'
     # Never reuse a successful output, even for a failed partial build.
     out.mkdir(parents=True, exist_ok=False)
     sdk = developer / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
@@ -31,11 +34,11 @@ def build(out, developer):
     env = dict(os.environ, DEVELOPER_DIR=str(developer),
                X9_APPSYNC_CACHE=str(ROOT / '.local/x9/appsync-signer'))
     root = out / 'root'
-    install = root / PREFIX.lstrip('/')
+    install = root / prefix.lstrip('/')
     lib, bin_dir = install / 'lib', install / 'bin'
     lib.mkdir(parents=True)
     bin_dir.mkdir()
-    flags = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
+    flags = [str(clang), '-target', target, '-isysroot', str(sdk),
              '-O2', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-framework', 'Foundation']
 
     def run(command):
@@ -44,16 +47,17 @@ def build(out, developer):
 
     dylib = lib / 'UniXNUAppSync.dylib'
     run(flags + ['-dynamiclib', HERE / 'vendor/AppSync.m', HERE / 'vendor/Signing.m',
-                 '-DAS_SIGNER_PATH="' + PREFIX + '/lib/' + signer.LIBRARY + '"',
-                 '-DAS_JBCTL_PATH="' + PREFIX + '/bin/x9-jbctl"',
-                 '-install_name', PREFIX + '/lib/UniXNUAppSync.dylib', '-o', dylib])
+                 '-DAS_SIGNER_PATH="' + signer_install_name + '"',
+                 '-DAS_JBCTL_PATH="' + prefix + '/bin/x9-jbctl"',
+                 '-install_name', prefix + '/lib/UniXNUAppSync.dylib', '-o', dylib])
     # Full in-process recursive signer; installd need not fork or execute ldid.
     run([sys.executable, '-I', HERE / 'vendor/signer.py', '--output', lib / signer.LIBRARY,
+         '--target', target, '--install-name', signer_install_name,
          '--metadata', out / 'signer.json'])
     appinst = bin_dir / 'x9-appinst'
     run(flags + [HERE / 'vendor/appinst.m', '-o', appinst])
     ctl = bin_dir / 'x9-jbctl'
-    run(flags + [HERE / 'jbctl.m', '-o', ctl])
+    run(flags + ['-DAS_PREFIX="' + prefix + '"', HERE / 'jbctl.m', '-o', ctl])
     entitlements = out / 'appinst-entitlements.plist'
     entitlements.write_bytes(plistlib.dumps({
         'application-identifier': 'org.x9.appinst', 'platform-application': True,
@@ -80,7 +84,7 @@ def build(out, developer):
     # signer's content-addressed cache
     # has licenses and linkable LGPL objects. Copy dependency notices into seed.
     value = json.loads((out / 'signer.json').read_text())
-    if value['target'] != 'arm64-apple-ios16.0' or value['library'] != signer.INSTALL_NAME:
+    if value['target'] != target or value['library'] != signer_install_name:
         raise ValueError('signer target/path mismatch')
     cache = Path(value['cache'])
     shutil.copytree(cache / 'licenses', license_dir / 'signer')
@@ -92,7 +96,7 @@ def build(out, developer):
             files['/' + path.relative_to(root).as_posix()] = {
                 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
                 'mode': '0755' if data[:4] == b'\xcf\xfa\xed\xfe' else '0644'}
-    files_manifest = dict(abi=1, build='20H392', target='arm64-apple-ios16.0', prefix=PREFIX,
+    files_manifest = dict(abi=1, build=build_id, target=target, prefix=prefix,
         files=files, hardware_verified=False, installed=False,
         native_usb_complete=False, bootstrap_included=False,
         signer_relink_objects=str(cache), activation='appsync=1 after explicit extent staging')
@@ -169,9 +173,11 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--developer-dir', type=Path)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64')
+    ap.add_argument('--build-id', default='20H392')
     a = ap.parse_args()
     developer = a.developer_dir or Path(json.loads((ROOT / 'x9/build/local.json').read_text())['developer_dir'])
-    build(a.out, developer.resolve())
+    build(a.out, developer.resolve(), arch=a.arch, build_id=a.build_id)
 
 
 if __name__ == '__main__':

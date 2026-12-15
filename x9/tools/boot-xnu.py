@@ -21,7 +21,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 from shared import adt, load
 import mkadt
-from product_identity import COMPATIBILITY_BOARD_ID
+from product_identity import COMPATIBILITY_BOARD_ID, D93_BOARD_ID
 import mkpayload
 import bootctl
 import x9_boot_defaults
@@ -115,6 +115,7 @@ def main():
                        island=x9_boot_defaults.value(bargs, 'x9_ui') == 1,
                        fill=fill,
                        haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('x9_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
+    board_id_added = False
     if a.usb_mux_udid_file:
         if 'x9_usb=3' not in bargs:
             ap.error('--usb-mux-udid-file requires x9_usb=3')
@@ -122,11 +123,15 @@ def main():
             udid = a.usb_mux_udid_file.read_bytes().strip()
         except OSError:
             ap.error('could not read the USB mux UDID input')
-        if not re.fullmatch(rb'[0-9a-fA-F]{40}', udid):
-            ap.error('expected the device’s 40-character lockdownd UniqueDeviceID')
+        if not re.fullmatch(rb'([0-9a-fA-F]{40}|[0-9a-fA-F]{8}-[0-9a-fA-F]{16})', udid):
+            ap.error('expected the device’s 40-char or 8-16 lockdownd UniqueDeviceID')
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('x9-usb-lockdown-udid', 0, udid + b'\0'))
-        chosen.props.append(('board-id', 0, mkadt.u32(COMPATIBILITY_BOARD_ID)))
+        chosen.props.append(('board-id', 0, mkadt.u32(D93_BOARD_ID if d93 else COMPATIBILITY_BOARD_ID)))
+        board_id_added = True
+    if d93 and 'x9_usb=3' in bargs and not board_id_added:
+        chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
+        chosen.props.append(('board-id', 0, mkadt.u32(D93_BOARD_ID)))
     if a.microphone_mode is not None:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('x9-microphone-mode', 0, a.microphone_mode.to_bytes(4, 'little')))

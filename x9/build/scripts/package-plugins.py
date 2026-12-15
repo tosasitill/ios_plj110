@@ -122,7 +122,7 @@ def layout(pkg, files):
     return offset
 
 
-def package_extra(base, extra, out):
+def package_extra(base, extras, out):
     desc = json.loads((base / 'mailbox.json').read_text())
     pkg = out / 'plugin-package'
     if pkg.exists():
@@ -138,23 +138,25 @@ def package_extra(base, extra, out):
         shutil.copyfile(src, pkg / f['source'])
         files.append({k: f[k] for k in ('path', 'source', 'bytes', 'sha256', 'mode')})
     known = {f['path'] for f in files}
-    # The SIL manifest refers to the binary and constraints. Publish it last.
-    sil = extra / 'private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework/cam_mic.plist'
-    for p in sorted(extra.rglob('*'), key=lambda path: (path == sil, path)):
-        if p.is_symlink():
-            sys.exit(f'symlink not supported: {p}')
-        if not p.is_file():
-            continue
-        path = '/' + p.relative_to(extra).as_posix()
-        if path in known or len(path) > 400:
-            sys.exit(f'bad or duplicate path {path}')
-        data = p.read_bytes()
-        source = 'extra' + path
-        (pkg / source).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(p, pkg / source)
-        files.append({'path': path, 'source': source, 'bytes': len(data),
-                      'sha256': hashlib.sha256(data).hexdigest(),
-                      'mode': 0o755 if data[:4] == b'\xcf\xfa\xed\xfe' else 0o644})
+    for extra in extras:
+        # The SIL manifest refers to the binary and constraints. Publish it last.
+        sil = extra / 'private/preboot/Cryptexes/ExclaveOS/System/ExclaveKit/System/Library/PrivateFrameworks/SILManagerAssets.framework/cam_mic.plist'
+        for p in sorted(extra.rglob('*'), key=lambda path: (path == sil, path)):
+            if p.is_symlink():
+                sys.exit(f'symlink not supported: {p}')
+            if not p.is_file():
+                continue
+            path = '/' + p.relative_to(extra).as_posix()
+            if path in known or len(path) > 400:
+                sys.exit(f'bad or duplicate path {path}')
+            known.add(path)
+            data = p.read_bytes()
+            source = 'extra' + path
+            (pkg / source).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(p, pkg / source)
+            files.append({'path': path, 'source': source, 'bytes': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest(),
+                          'mode': 0o755 if data[:4] == b'\xcf\xfa\xed\xfe' else 0o644})
     end = layout(pkg, files)
     return pkg, len(files), end
 
@@ -180,12 +182,12 @@ def main():
     ap.add_argument('--work', type=Path, default=WORK, help='directory holding the built bundles')
     ap.add_argument('--from-mailbox', type=Path, help="only regenerate the allowlist from this package's mailbox.json")
     ap.add_argument('--base-package', type=Path, help='existing plugin-package to reuse byte for byte')
-    ap.add_argument('--extra-root', type=Path, help='directory tree appended at absolute paths')
+    ap.add_argument('--extra-root', type=Path, action='append', help='directory tree appended at absolute paths (repeatable)')
     a = ap.parse_args()
     if a.base_package or a.extra_root:
         if not (a.base_package and a.extra_root and a.out):
             ap.error('--base-package, --extra-root and --out go together')
-        pkg, count, end = package_extra(a.base_package.resolve(), a.extra_root.resolve(), a.out.resolve())
+        pkg, count, end = package_extra(a.base_package.resolve(), [p.resolve() for p in a.extra_root], a.out.resolve())
         print(f'{pkg}: {count} files, payload {end} bytes; kernel allowlist {HEADER} updated')
         return
     if a.from_mailbox:

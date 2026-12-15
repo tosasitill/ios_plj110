@@ -461,7 +461,7 @@ class Builder:
                          'package plugins + kernel allowlist', True)
 
     # ---- boot.img --------------------------------------------------------------
-    def boot(self, kernel, boot_config, extra_args=()):
+    def boot(self, kernel, boot_config, extra_args=(), usb_mux_udid_file=None):
         opts = boot_options(boot_config, extra_args)
         require_bluetooth_inputs(self.cfg, opts['boot_args'])
         self.log(f'boot configuration: {boot_config}')
@@ -504,6 +504,8 @@ class Builder:
                    SDKROOT=dev + '/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk')
         cmd = [sys.executable, '-I', str(X9 / 'tools/boot-xnu.py'), '--kernel', str(kernel), '--out', str(self.out),
                '--ufs-native-manifest', manifest, '--boot-args', ' '.join(opts['boot_args'])] + opts['options']
+        if usb_mux_udid_file:
+            cmd += ['--usb-mux-udid-file', str(usb_mux_udid_file)]
         self.run_or_exit(cmd, ROOT, env, label='boot-xnu.py')
         img = self.out / 'boot.img'
         if not self.dry_run and img.is_file() and img.stat().st_size > 20 * 1024 * 1024 and not self.cfg.get('allow_large_boot'):
@@ -527,6 +529,8 @@ def main():
                     help='packaging/boot-args JSON; default unchanged, diagnostic overrides stay separate')
     ap.add_argument('--boot-arg', action='append', default=[], metavar='TOKEN',
                     help='append one boot-arg token to the boot config (repeatable), e.g. x9h0')
+    ap.add_argument('--usb-mux-udid-file', type=Path,
+                    help='private file with observed lockdownd UniqueDeviceID (x9_usb=3)')
     ap.add_argument('--dry-run', action='store_true', help='print commands, run nothing')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     a = ap.parse_args()
@@ -560,7 +564,7 @@ def main():
         for key in ('llvm_clang', 'lld'):
             if not cfg.get(key):
                 sys.exit(f'{a.config}: {key} is required to package boot.img')
-        b.boot(kernel, a.boot_config, a.boot_arg)
+        b.boot(kernel, a.boot_config, a.boot_arg, a.usb_mux_udid_file)
     b.log(f'output: {out}')
 
 

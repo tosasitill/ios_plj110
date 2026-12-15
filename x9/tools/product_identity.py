@@ -22,6 +22,7 @@ PRODUCT_ID = bytes.fromhex('fd079b298144a7deb4d7c87fef3eb474d8f0e7eb')
 D93_PRODUCT = 'iPhone17,1'
 D93_BOARD = 'D93AP'
 D93_TARGET = 'D93'
+D93_BOARD_ID = 0x0C  # D93AP ApBoardID in the signed 24A446 BuildManifest
 D93_PRODUCT_ID = bytes.fromhex('a351ffa1679865574bc0d49e674d563e3b996948')
 
 
