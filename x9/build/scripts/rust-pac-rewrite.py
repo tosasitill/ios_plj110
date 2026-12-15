@@ -136,6 +136,9 @@ def is_definitely_non_writing(w: int, reg: int) -> bool:
     if w in (0xD503201F, 0xD503203F, 0xD503205F, 0xD503207F, 0xD503209F, 0xD50320BF,
              0xD503221F, 0xD503229F) or (w & 0xFFFFFF3F) == 0xD503241F or (w & 0xFFFFF000) == 0xD5033000:
         return True
+    # MOV Vd.16B, Vn.16B aliases ORR with identical vector sources.
+    if (w & 0xFFE0FC00) == 0x4EA01C00 and ((w >> 16) & 31) == ((w >> 5) & 31):
+        return True
     # Pure stores (unsigned offset, unscaled, register offset — NO pre/post writeback)
     if (w & 0x3BC00000) == 0x39000000:
         return True
