@@ -3,6 +3,7 @@
 // NativeMetal V2 compiler C ABI.  Writes the Valhall binary and a text reflection dump.
 //
 //   x9nm_compile [options] <file> <function>
+//   x9nm_compile --check-cache DIR           initialize DIR/v3 without a shader or GPU
 //   x9nm_compile --list <file>                  one entry per line: name TAB stage TAB stage_name
 //
 // Options:
@@ -43,7 +44,8 @@ namespace {
                  "                    [--link SYM=FILE] [--color N=FMT] [--depth FMT] [--samples N]\n"
                  "                    [--local-size X,Y,Z] [--vs-layout FILE] [--cache DIR]\n"
                  "                    [--no-fp16] [--verify-sha] [--tier2-argbuf] [--no-idvs] <file> <function>\n"
-                 "       x9nm_compile --list <file>\n");
+                 "       x9nm_compile --list <file>\n"
+                 "       x9nm_compile --check-cache DIR\n");
     std::exit(1);
 }
 
@@ -154,6 +156,25 @@ std::string reflection_text(const X9nmReflection &r) {
     return o;
 }
 
+// Report the compiler status and filesystem error separately. X9NMC_ERR_IO
+// is not an errno, and downstream cleanup may itself change errno.
+bool open_user_cache(const char *dir, X9nmCache **cache) {
+    if (!dir || !*dir) usage("expected a non-empty cache directory");
+    X9nmCacheConfig cfg{};
+    cfg.user_dir = dir;
+    errno = 0;
+    const X9nmcStatus status = x9nm_cache_open(&cfg, cache);
+    const int cause = errno;
+    if (status == X9NMC_OK) return true;
+    std::fprintf(stderr, "x9nm_compile: cannot open cache status=%d", static_cast<int>(status));
+    if (status == X9NMC_ERR_IO) {
+        std::fprintf(stderr, " stage=user-v3 errno=%d (%s)", cause,
+                     cause ? std::strerror(cause) : "not recorded");
+    }
+    std::fputc('\n', stderr);
+    return false;
+}
+
 int list_mode(const std::string &file) {
     std::vector<uint8_t> bytes;
     if (!read_file(file, bytes)) {
@@ -178,6 +199,13 @@ int list_mode(const std::string &file) {
 
 int main(int argc, char **argv) {
     if (argc == 3 && std::strcmp(argv[1], "--list") == 0) return list_mode(argv[2]);
+    if (argc == 3 && std::strcmp(argv[1], "--check-cache") == 0) {
+        X9nmCache *cache = nullptr;
+        if (!open_user_cache(argv[2], &cache)) return 1;
+        x9nm_cache_close(cache);
+        std::puts("x9nm_compile: cache initialized stage=user-v3 (shader reads/writes not tested)");
+        return 0;
+    }
 
     std::string out_bin, out_refl, out_nir, cache_dir, vs_layout_path;
     bool want_disasm = false, bitcode = false;
@@ -200,7 +228,10 @@ int main(int argc, char **argv) {
         else if (a == "--nir") out_nir = next();
         else if (a == "--disasm") want_disasm = true;
         else if (a == "--bitcode") bitcode = true;
-        else if (a == "--cache") cache_dir = next();
+        else if (a == "--cache") {
+            cache_dir = next();
+            if (cache_dir.empty()) usage("expected a non-empty cache directory");
+        }
         else if (a == "--vs-layout") vs_layout_path = next();
         else if (a == "--no-fp16") flags |= X9NMC_FLAG_NO_FP16;
         else if (a == "--verify-sha") flags |= X9NMC_FLAG_VERIFY_MTLB_SHA;
@@ -281,14 +312,9 @@ int main(int argc, char **argv) {
         return 1;
     }
     X9nmCache *cache = nullptr;
-    if (!cache_dir.empty()) {
-        X9nmCacheConfig cfg{};
-        cfg.user_dir = cache_dir.c_str();
-        if (x9nm_cache_open(&cfg, &cache) != X9NMC_OK) {
-            std::fprintf(stderr, "x9nm_compile: cannot open cache %s\n", cache_dir.c_str());
-            x9nm_compiler_destroy(c);
-            return 1;
-        }
+    if (!cache_dir.empty() && !open_user_cache(cache_dir.c_str(), &cache)) {
+        x9nm_compiler_destroy(c);
+        return 1;
     }
 
     X9nmCompileResult res{};
