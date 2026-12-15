@@ -418,6 +418,39 @@ static void check_observer_failure(void)
     }
 }
 
+static void check_single_rear(void)
+{
+    X9Capture27 *s = NULL;
+    for (unsigned fail=0; fail<2; ++fail) {
+        memset(&source,0,sizeof(source));
+        struct observer o = {0};
+        source.dualOnly = true;
+        source.failCapacity = fail;
+        assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+        assert(source.statusOpens == 1 && source.statusCloses == 1 && !source.statusOpen);
+        assert(!X9Capture27Publish(s,observe,&o));
+        assert(!o.last.switchesLeft && o.last.sensorMask == (1u << X9_CAMERA_BACK));
+        assert(o.last.minimumZoom == 1.f && o.last.maximumZoom == 16.f);
+        CFRelease(copy_checked(s,1280,720));
+        assert(X9Capture27SetZoom(s,0.6f) == ENOTSUP);
+        assert(!X9Capture27SetZoom(s,3.f) && o.last.currentSensor == X9_CAMERA_BACK);
+        assert(o.last.zoom == 3.f && !o.last.switchesLeft);
+        CFRelease(copy_checked(s,1280,720));
+        assert(source.reads == 2 && source.starts == 1 && !source.capacityChecks);
+        check_stop(&s,&o);
+    }
+    // No alternate rear lens does not waive admission or stream validation.
+    memset(&source,0,sizeof(source));
+    source.dualOnly = true;
+    source.statusError = EACCES;
+    assert(X9Capture27Start(X9_CAMERA_BACK,&s) == EACCES && !s && !source.starts);
+    source.statusError = 0;
+    source.advanceOnPeek = true;
+    assert(X9Capture27Start(X9_CAMERA_BACK,&s) == ESTALE && !s);
+    assert(!source.capacityChecks && !source.reads && source.stops == 1 && source.closes == 1);
+    puts("Mac mock single rear: preview + digital zoom without switch query, denied/stale rejected");
+}
+
 static void check_first_frame(void)
 {
     memset(&source, 0, sizeof(source));
@@ -696,6 +729,7 @@ int main(void)
                 check_torch();
                 check_observer_use();
                 check_observer_failure();
+                check_single_rear();
                 check_first_frame();
                 check_wait_retirement();
                 check_demand();

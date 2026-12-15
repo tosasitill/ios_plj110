@@ -130,7 +130,12 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
         s->peek = first;
         s->seq = 0;
     }
-    if (!e && sensor != X9_CAMERA_FRONT && x9_camera_switch_remaining_fd(observer, &s->remaining)) e = EIO;
+    // With only BACK + FRONT admitted there is no other rear lens. A
+    // switch budget cannot be used by this session; leave it at zero and
+    // don't make preview depend on the optional capacity query. Inventory
+    // and first-header generation checks above are still mandatory.
+    if (!e && sensor != X9_CAMERA_FRONT && s->mask != X9_CAMERA_DUAL_MASK &&
+        x9_camera_switch_remaining_fd(observer, &s->remaining)) e = EIO;
     if (e) { int stop = X9Capture27Stop(&s); return stop ? stop : e; }
     *session = s;
     return 0;
@@ -144,8 +149,8 @@ int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
         !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
           (width == X9UHDWidth && height == X9UHDHeight && sensor != X9_CAMERA_FRONT)))
         return ENOTSUP;
-    // Rear capture uses the same read-only descriptor for admission and
-    // the post-peek switch budget. Front has no second query.
+    // Rear capture reuses the admission descriptor if it needs a switch
+    // budget after the first peek. Front has no second query.
     int observer = -1;
     if (sensor != X9_CAMERA_FRONT) {
         observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
