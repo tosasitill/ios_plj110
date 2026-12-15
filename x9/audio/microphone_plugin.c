@@ -39,7 +39,13 @@ static AudioServerPlugInHostRef host;
 static unsigned running;
 static int mic=-1;
 static bool ready,io_fault,stop_failed;
-static bool control_dirty;
+/* lock protects the last observed state as well as publication. The host
+ * may call back synchronously while accepting a device-list change. */
+enum { NoticeNone, NoticeList, NoticeRunning };
+static struct {
+    bool listed,active,sending;
+    unsigned pending,attempts;
+} notices;
 /* Like the static driver/vtable, retained for the audio-server process.
  * All observer work is on this private control queue, never the IO thread. */
 static dispatch_source_t control_timer;
@@ -58,7 +64,7 @@ static OSStatus bad_object= '!obj', unavailable= 'nope';
  * the IO path revokes cached PCM/clock state and returns an explicit error. */
 static OSStatus stream_fault(void)
 {
-    if(!io_fault){++seed;control_dirty=true;}
+    if(!io_fault)++seed;
     io_fault=true;ready=false;cycle_valid=clock_valid=false;
     memset(cycle_pcm,0,sizeof(cycle_pcm));return unavailable;
 }
@@ -145,6 +151,7 @@ static OSStatus initialize(__unused AudioServerPlugInDriverRef d,AudioServerPlug
     if(!control_timer){dispatch_release(queue);pthread_mutex_unlock(&lock);return unavailable;}
     ticks_per_frame=1e9*t.denom/t.numer/X9_MIC_RATE;host=h;
     ready=probe_ready();
+    notices.listed=ready; /* initial enumeration is performed by the host */
     fprintf(stderr,"X9 MIC HAL: Codec/imic hardware=%s; no fake input device\n",ready?"ready":"unavailable");
     dispatch_source_set_event_handler_f(control_timer,refresh_control_state);
     dispatch_source_set_timer(control_timer,dispatch_time(DISPATCH_TIME_NOW,500*NSEC_PER_MSEC),
@@ -191,8 +198,8 @@ static OSStatus stop_device(void)
     }
     /* A spent cold one-shot budget and a fault cannot remain DeviceIsAlive
      * merely because the last HAL refcount reached zero. */
-    ready=(after.flags&X9_MIC_READY) && !(after.flags&X9_MIC_FAULT);
     if(after.flags&X9_MIC_FAULT)io_fault=true;
+    ready=!io_fault && backend_ready(&after);
     int fd=mic;mic=-1;stop_failed=false;
     if(close(fd)<0){io_fault=true;ready=false;return unavailable;}
     return 0;
@@ -211,22 +218,42 @@ static OSStatus stop_client(struct client *c)
      * client's running bit and the HAL user count were already cleared. */
     return !running?stop_device():0;
 }
-static void notify_control_state(void)
+/* Enter with lock held, return unlocked. A change to ready adds/removes
+ * the entire Codec subtree. The host enumerates a newly listed device;
+ * after removal neither CODEC nor INPUT is a valid notification target.
+ * Only a running edge on an existing device is a child notification. */
+static void publish_control_and_unlock(void)
 {
-    /* Only control callbacks/observer, after releasing HAL lock. Host notifications
-     * must not block or reenter us from the real-time read/timestamp path. */
-    if(!host)return;
-    const AudioObjectPropertyAddress device[]={
-        {kAudioDevicePropertyDeviceIsRunning,kAudioObjectPropertyScopeGlobal,0},
-        {kAudioDevicePropertyDeviceIsAlive,kAudioObjectPropertyScopeGlobal,0}};
+    bool active=ready && running && !io_fault && !stop_failed;
+    if(ready!=notices.listed) {
+        notices.listed=ready;
+        notices.pending=NoticeList;
+        notices.attempts=4;
+    } else if(active!=notices.active) {
+        if(notices.pending!=NoticeList)notices.pending=NoticeRunning;
+        notices.attempts=4;
+    }
+    notices.active=active;
+    if(!host || notices.sending || !notices.pending || !notices.attempts) {
+        pthread_mutex_unlock(&lock);return;
+    }
+    unsigned kind=notices.pending;
+    notices.pending=NoticeNone;
+    notices.sending=true;
+    --notices.attempts;
+    pthread_mutex_unlock(&lock);
     const AudioObjectPropertyAddress plugin[]={
         {kAudioPlugInPropertyDeviceList,kAudioObjectPropertyScopeGlobal,0},
         {kAudioObjectPropertyOwnedObjects,kAudioObjectPropertyScopeGlobal,0}};
-    AudioObjectPropertyAddress input={kAudioStreamPropertyIsActive,kAudioObjectPropertyScopeGlobal,0};
-    /* Publish the containing list before the newly discoverable children. */
-    host->PropertiesChanged(host,PLUGIN,2,plugin);
-    host->PropertiesChanged(host,CODEC,2,device);
-    host->PropertiesChanged(host,INPUT,1,&input);
+    const AudioObjectPropertyAddress device={kAudioDevicePropertyDeviceIsRunning,kAudioObjectPropertyScopeGlobal,0};
+    OSStatus e=kind==NoticeList ? host->PropertiesChanged(host,PLUGIN,2,plugin)
+                                : host->PropertiesChanged(host,CODEC,1,&device);
+    /* The existing status timer can retry a refusal three times. A newer
+     * list edge always supersedes a running notice, even on reentry. */
+    pthread_mutex_lock(&lock);
+    notices.sending=false;
+    if(e && (kind==NoticeList || notices.pending==NoticeNone))notices.pending=kind;
+    pthread_mutex_unlock(&lock);
 }
 static void refresh_control_state(__unused void *context)
 {
@@ -235,8 +262,6 @@ static void refresh_control_state(__unused void *context)
      * Skip a busy HAL/PCM lock; transient contention must not withdraw a
      * qualified device or resurrect a latched IO/STOP fault. */
     if(pthread_mutex_trylock(&lock))return;
-    bool previous_ready=ready;
-    bool previous_running=running && !io_fault && !stop_failed;
     if(running && mic>=0 && ready && !io_fault && !stop_failed) {
         struct x9_mic_status s;
         (void)stream_status(&s); /* same producer freshness/generation/drop gate as IO */
@@ -245,13 +270,8 @@ static void refresh_control_state(__unused void *context)
         if(e!=EAGAIN && e!=EINTR)
             ready=!e && backend_ready(&s) && !(s.flags&X9_MIC_RUNNING);
     }
-    bool current_running=running && !io_fault && !stop_failed;
-    bool changed=control_dirty || ready!=previous_ready || current_running!=previous_running;
-    control_dirty=false;
-    pthread_mutex_unlock(&lock);
-    /* Reentrant host property queries must never run while our lock is held.
-     * This also publishes a revocation latched by the real-time fault path. */
-    if(changed)notify_control_state();
+    /* A fault latched by the real-time callback is published here. */
+    publish_control_and_unlock();
 }
 static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectID o,const AudioServerPlugInClientInfo *c)
 {
@@ -259,7 +279,7 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
     pthread_mutex_lock(&lock);struct client *slot=find_client(c->mClientID);
     OSStatus e=slot?stop_client(slot):0;
     if(slot)memset(slot,0,sizeof(*slot));
-    pthread_mutex_unlock(&lock);notify_control_state();return e;
+    publish_control_and_unlock();return e;
 }
 static OSStatus configuration(__unused AudioServerPlugInDriverRef d,AudioObjectID o,
     __unused UInt64 action,__unused void *info){return o==CODEC?0:bad_object;}
@@ -460,16 +480,14 @@ static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,U
         }
         if(!e){c->running=true;++running;}
     }
-    pthread_mutex_unlock(&lock);
-    notify_control_state();
+    publish_control_and_unlock();
     return e;
 }
 static OSStatus stop_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
     if(o!=CODEC)return bad_object;
     pthread_mutex_lock(&lock);struct client *c=find_client(id);
-    OSStatus e=c?stop_client(c):bad_object;pthread_mutex_unlock(&lock);
-    notify_control_state();
+    OSStatus e=c?stop_client(c):bad_object;publish_control_and_unlock();
     return e;
 }
 static OSStatus timestamp(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id,
