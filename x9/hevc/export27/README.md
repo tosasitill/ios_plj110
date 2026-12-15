@@ -45,9 +45,11 @@ automatic PhotoKit save or global hook is installed by this library.
   beyond one sample, a mid-recording input format change, or missing
   tail audio beyond one video period fails the recording. Audio that extends
   beyond the video's end is accepted only within 250 ms and trimmed to
-  the video time range. For the higher-level lifecycle and per-mode offline codec
-  checks, see [the camera matrix](../../camera/README.md). The test uses
-  synthetic tones and checks decoded PCM length, energy and timestamps.
+  the video time range. AAC output is mono at 48 kHz. A separate host check
+  using a synthesized tone verified 19,200 decoded PCM samples and the
+  video/audio timestamps, and rejected missing audio and an eight-sample gap.
+  The default `run.sh` checks the video-only path. For per-mode offline codec and
+  lifecycle checks, see [the camera matrix](../../camera/README.md).
 * iOS only: after a successful export, **only on explicit Save to Photos**,
   an app with `NSPhotoLibraryAddUsageDescription` and existing authorized
   `PHAccessLevelAddOnly` can call `X9AddExportToPhotos27` with that new file.
