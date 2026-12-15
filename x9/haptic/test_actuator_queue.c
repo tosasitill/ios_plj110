@@ -110,6 +110,95 @@ static UInt32 read_word(AudioServerPlugInDriverRef d,AudioObjectPropertySelector
     assert(used==sizeof(value));return value;
 }
 
+static UInt32 output_property(AudioServerPlugInDriverRef d,AudioObjectID obj,
+                              AudioObjectPropertySelector sel,AudioObjectPropertyScope scope)
+{
+    AudioObjectPropertyAddress address={sel,scope,0};
+    UInt32 used=0,value=0;
+    assert((*d)->GetPropertyData(d,obj,0,&address,0,NULL,sizeof(value),&used,&value)==0);
+    assert(used==sizeof(value));return value;
+}
+
+static void check_availability(AudioServerPlugInDriverRef d,bool available)
+{
+    const UInt32 keys[]={kAudioDevicePropertyDeviceCanBeDefaultDevice,
+                         kAudioDevicePropertyDeviceCanBeDefaultSystemDevice};
+    for(unsigned i=0;i<2;i++){
+        assert(output_property(d,ACTUATOR,keys[i],kAudioObjectPropertyScopeOutput)==available);
+        assert(output_property(d,ACTUATOR,keys[i],kAudioObjectPropertyScopeInput)==0);
+    }
+    assert(output_property(d,OUTPUT,kAudioStreamPropertyIsActive,kAudioObjectPropertyScopeGlobal)==available);
+}
+
+static unsigned route_notices;
+static OSStatus observe_route(AudioServerPlugInHostRef h,AudioObjectID obj,UInt32 n,
+                              const AudioObjectPropertyAddress *a)
+{
+    assert(h==host);
+    assert(!pthread_mutex_trylock(&lock));
+    bool available=output_available_locked();
+    pthread_mutex_unlock(&lock);
+    /* The host may re-enter the property callbacks synchronously. */
+    check_availability(&driver,available);
+    for(UInt32 i=0;i<n;++i){
+        if(obj==ACTUATOR && a[i].mScope==kAudioObjectPropertyScopeOutput){
+            if(a[i].mSelector==kAudioDevicePropertyDeviceCanBeDefaultDevice)route_notices|=1;
+            if(a[i].mSelector==kAudioDevicePropertyDeviceCanBeDefaultSystemDevice)route_notices|=2;
+        }
+        if(obj==OUTPUT && a[i].mScope==kAudioObjectPropertyScopeGlobal &&
+           a[i].mSelector==kAudioStreamPropertyIsActive)route_notices|=4;
+    }
+    return 0;
+}
+
+static void check_owned(AudioServerPlugInDriverRef d,AudioObjectID obj,
+                        const void *qualifier,UInt32 bytes,AudioObjectID expected_id)
+{
+    AudioObjectPropertyAddress a={kAudioObjectPropertyOwnedObjects,kAudioObjectPropertyScopeGlobal,0};
+    UInt32 need=0,n=0,id=0;
+    assert((*d)->GetPropertyDataSize(d,obj,0,&a,bytes,qualifier,&need)==0);
+    assert(need==(expected_id?sizeof(id):0));
+    assert((*d)->GetPropertyData(d,obj,0,&a,bytes,qualifier,sizeof(id),&n,&id)==0);
+    assert(n==need && id==expected_id);
+}
+
+static void check_discovery(AudioServerPlugInDriverRef d)
+{
+    static const AudioServerPlugInHostInterface observer={.PropertiesChanged=observe_route};
+    const AudioClassID control=kAudioControlClassID, base=kAudioObjectClassID;
+    const AudioClassID all=kAudioObjectClassIDWildcard, classes[]={control,kAudioStreamClassID};
+    uint8_t raw[sizeof(classes)+1];
+    memcpy(raw+1,classes,sizeof(classes));
+    host=&observer;
+    check_availability(d,false);
+    check_owned(d,PLUGIN,NULL,0,0);
+    unsigned writes=attempts;
+    for(int i=0;i<500;i++)service(NULL);
+    assert(route_notices==7);route_notices=0;
+    check_availability(d,true);
+    check_owned(d,PLUGIN,NULL,0,ACTUATOR);
+    check_owned(d,PLUGIN,&control,sizeof(control),0);
+    check_owned(d,PLUGIN,&base,sizeof(base),ACTUATOR);
+    check_owned(d,ACTUATOR,&all,sizeof(all),OUTPUT);
+    check_owned(d,ACTUATOR,&control,sizeof(control),0);
+    check_owned(d,ACTUATOR,raw+1,sizeof(classes),OUTPUT);
+    check_owned(d,ACTUATOR,raw+1,sizeof(classes)-1,0);
+    check_owned(d,ACTUATOR,NULL,sizeof(classes),0);
+    check_owned(d,OUTPUT,&base,sizeof(base),0);
+    for(int i=0;i<500;i++)service(NULL);
+    assert(route_notices==0);
+    device.flags=X9_HAPTIC_FAULT;
+    for(int i=0;i<500;i++)service(NULL);
+    assert(route_notices==7);route_notices=0;
+    check_availability(d,false);check_owned(d,PLUGIN,NULL,0,0);
+    device.flags=X9_HAPTIC_READY;
+    for(int i=0;i<500;i++)service(NULL);
+    assert(route_notices==7);route_notices=0;
+    check_availability(d,true);
+    assert(!running && fd<0 && writes==attempts);
+    puts("PASS: actuator enumeration, class filters, ready/lost/recovered notifications without IO");
+}
+
 static void check_clock(AudioServerPlugInDriverRef d)
 {
     assert(read_word(d,kAudioDevicePropertyZeroTimeStampPeriod)==12288);
@@ -151,7 +240,9 @@ static void check_reopen(AudioServerPlugInDriverRef d)
     Float64 sample=0;
     assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&old_seed)==0);
     assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==1);
+    route_notices=0;
     enqueue(d,0);reject=EIO;service(NULL);reject=0;
+    check_availability(d,false);assert(route_notices==7);route_notices=0;
     assert(fd<0 && !fault && !stop_failed && running==1 && !count);
     assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==0);
     assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)!=0);
@@ -161,12 +252,14 @@ static void check_reopen(AudioServerPlugInDriverRef d)
     deny_writer=true;
     for(unsigned i=0;i<500;i++)service(NULL);
     assert(fd<0 && !count && attempts==before);
+    check_availability(d,false);assert(route_notices==0);
     assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==0);
     assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)!=0);
     deny_writer=false;
     ++mock_ticks;
     for(unsigned i=0;i<500 && fd<0;i++)service(NULL);
     assert(fd==PCM_FD && running==1 && !count && attempts==before);
+    check_availability(d,true);assert(route_notices==7);
     assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==1);
     assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)==0);
     assert(timeline!=old_seed && sample==0 && stamp==mock_ticks);
@@ -185,6 +278,7 @@ int main(void)
     AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
     AudioServerPlugInClientInfo c={.mClientID=CLIENT_ID};
     assert(d && *d && (*d)->AddDeviceClient(d,ACTUATOR,&c)==0);
+    check_discovery(d);
     deny_writer=true;
     assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)!=0 && fd<0 && !running);
     deny_writer=false;

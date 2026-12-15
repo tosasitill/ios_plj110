@@ -83,6 +83,10 @@ static struct client *client(UInt32 id)
  * make a closed writer live or authorize the old clock during that gap. */
 static bool live_io_locked(void)
 {return running && fd>=0 && ready && !fault && !stop_failed;}
+/* A ready idle endpoint may be selected before StartIO. If clients still
+ * expect IO after a fault-stop, wait for the writer to actually reopen. */
+static bool output_available_locked(void)
+{return ready && !fault && !stop_failed && (!running || fd>=0);}
 static void fault_io(const char *why)
 {if(!fault){++seed;dirty=true;if(fault_logs<64){fault_logs++;HLOG("fault: %{public}s fd=%d running=%u queued=%u",why,fd,running,count);}}
  fault=true;ready=false;cycle_valid=false;}
@@ -103,7 +107,7 @@ static OSStatus stop_device(void)
     if(fault){fault=false;++seed;dirty=true;HLOG("fault cleared after clean STOP gen=%llu",(unsigned long long)b.generation);}
     ready=qualified(&b);return 0;
 }
-static void notify(void)
+static void notify(bool availability_changed)
 {
     if(!host)return;
     AudioObjectPropertyAddress p[]={
@@ -111,8 +115,13 @@ static void notify(void)
         {kAudioObjectPropertyOwnedObjects,kAudioObjectPropertyScopeGlobal,0}};
     AudioObjectPropertyAddress d[]={
         {kAudioDevicePropertyDeviceIsAlive,kAudioObjectPropertyScopeGlobal,0},
-        {kAudioDevicePropertyDeviceIsRunning,kAudioObjectPropertyScopeGlobal,0}};
-    host->PropertiesChanged(host,PLUGIN,2,p);host->PropertiesChanged(host,ACTUATOR,2,d);
+        {kAudioDevicePropertyDeviceIsRunning,kAudioObjectPropertyScopeGlobal,0},
+        {kAudioDevicePropertyDeviceCanBeDefaultDevice,kAudioObjectPropertyScopeOutput,0},
+        {kAudioDevicePropertyDeviceCanBeDefaultSystemDevice,kAudioObjectPropertyScopeOutput,0}};
+    AudioObjectPropertyAddress stream={kAudioStreamPropertyIsActive,kAudioObjectPropertyScopeGlobal,0};
+    host->PropertiesChanged(host,PLUGIN,2,p);
+    host->PropertiesChanged(host,ACTUATOR,availability_changed?4:2,d);
+    if(availability_changed)host->PropertiesChanged(host,OUTPUT,1,&stream);
 }
 static OSStatus start_device(void)
 {
@@ -135,7 +144,7 @@ static void service(__unused void *context)
 {
     static unsigned tick;
     if(pthread_mutex_trylock(&lock))return;
-    bool was=ready;
+    bool was=ready,available=output_available_locked();
     if(fd>=0 && !fault && running) {
         /* Never retry a partial write: that violates the packet contract.
          * EAGAIN means kernel accepted NOTHING, so retain this exact packet.
@@ -190,7 +199,8 @@ static void service(__unused void *context)
         }
     }
     bool changed=dirty || was!=ready;dirty=false;
-    pthread_mutex_unlock(&lock);if(changed)notify();
+    bool output_changed=available!=output_available_locked();
+    pthread_mutex_unlock(&lock);if(changed || output_changed)notify(output_changed);
 }
 static ULONG retain_driver(__unused void *d){return atomic_fetch_add(&refs,1)+1;}
 static ULONG release_driver(__unused void *d)
@@ -235,7 +245,10 @@ static OSStatus stop_client(struct client *c)
 static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectID o,const AudioServerPlugInClientInfo *c)
 {
     if(o!=ACTUATOR || !c)return '!obj';pthread_mutex_lock(&lock);struct client *s=client(c->mClientID);
-    OSStatus e=s?stop_client(s):0;if(s)memset(s,0,sizeof(*s));pthread_mutex_unlock(&lock);notify();return e;
+    bool available=output_available_locked();
+    OSStatus e=s?stop_client(s):0;if(s)memset(s,0,sizeof(*s));
+    bool changed=available!=output_available_locked();
+    pthread_mutex_unlock(&lock);notify(changed);return e;
 }
 static OSStatus config(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt64 a,__unused void *i)
 {return o==ACTUATOR?0:'!obj';}
@@ -244,6 +257,19 @@ static AudioStreamBasicDescription format(void)
 struct value {UInt32 size;bool exists,string;union {UInt32 words[2];Float64 number;CFStringRef str;
     AudioValueRange range;AudioStreamBasicDescription pcm;AudioStreamRangedDescription ranged;
     AudioBufferList buffers;AudioChannelLayout layout;} data;};
+/* OwnedObjects has an optional, possibly unaligned array of AudioClassIDs.
+ * The only owned children here are a device and its output stream. */
+static bool wants_class(UInt32 size,const void *classes,AudioClassID child)
+{
+    if(!size)return true;
+    if(!classes || size%sizeof(AudioClassID))return false;
+    for(UInt32 pos=0;pos<size;pos+=sizeof(AudioClassID)) {
+        AudioClassID c;
+        memcpy(&c,(const uint8_t *)classes+pos,sizeof(c));
+        if(c==child || c==kAudioObjectClassID || c==kAudioObjectClassIDWildcard)return true;
+    }
+    return false;
+}
 static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a,UInt32 qs,const void *q)
 {
     struct value v={0};if(!a || o<PLUGIN || o>OUTPUT || a->mElement)return v;
@@ -260,7 +286,10 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
     if(s==kAudioObjectPropertyManufacturer){STR("X9");return v;}
     if(s==kAudioObjectPropertyName){STR("Actuator");return v;}
     if(o==PLUGIN)switch(s) {
-        case kAudioObjectPropertyOwnedObjects:case kAudioPlugInPropertyDeviceList:if(ready)WORD(ACTUATOR);else EMPTY();break;
+        case kAudioObjectPropertyOwnedObjects:case kAudioPlugInPropertyDeviceList:
+            if(ready && (s==kAudioPlugInPropertyDeviceList || wants_class(qs,q,kAudioDeviceClassID)))WORD(ACTUATOR);
+            else EMPTY();
+            break;
         case kAudioPlugInPropertyTranslateUIDToDevice:
             WORD(qs==sizeof(CFStringRef) && q && *(CFStringRef const *)q && ready && CFEqual(*(CFStringRef const *)q,CFSTR("Actuator"))?ACTUATOR:0);break;
         case kAudioPlugInPropertyBoxList:case kAudioPlugInPropertyClockDeviceList:EMPTY();break;
@@ -269,7 +298,10 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
     } else if(o==ACTUATOR) {
         bool output=scope!=kAudioObjectPropertyScopeInput;
         switch(s) {
-        case kAudioObjectPropertyOwnedObjects:case kAudioDevicePropertyStreams:if(output)WORD(OUTPUT);else EMPTY();break;
+        case kAudioObjectPropertyOwnedObjects:case kAudioDevicePropertyStreams:
+            if(output && (s==kAudioDevicePropertyStreams || wants_class(qs,q,kAudioStreamClassID)))WORD(OUTPUT);
+            else EMPTY();
+            break;
         case kAudioObjectPropertyControlList:EMPTY();break;
         case kAudioDevicePropertyPreferredChannelsForStereo:
             v.exists=true;v.size=8;v.data.words[0]=v.data.words[1]=1;break;
@@ -292,7 +324,8 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
             break;
         case kAudioDevicePropertyDeviceIsAlive:WORD(ready);break;
         case kAudioDevicePropertyDeviceIsRunning:WORD(live_io_locked());break;
-        case kAudioDevicePropertyDeviceCanBeDefaultDevice:case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:WORD(output);break; /* HakiOS: output devices answer 1 */
+        case kAudioDevicePropertyDeviceCanBeDefaultDevice:case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
+            WORD(output && output_available_locked());break;
         case kAudioDevicePropertyIsHidden:WORD(0);break;
         case kAudioDevicePropertyLatency:WORD(480);break;
         case kAudioDevicePropertySafetyOffset:WORD(240);break;
@@ -302,7 +335,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         }
     } else switch(s) {
         case kAudioObjectPropertyOwnedObjects:EMPTY();break;
-        case kAudioStreamPropertyIsActive:WORD(ready);break;
+        case kAudioStreamPropertyIsActive:WORD(output_available_locked());break;
         case kAudioStreamPropertyDirection:WORD(0);break;
         case kAudioStreamPropertyTerminalType:WORD(kAudioStreamTerminalTypeUnknown);break;
         case kAudioStreamPropertyStartingChannel:WORD(1);break;
@@ -345,6 +378,7 @@ static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
 static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
     if(o!=ACTUATOR)return '!obj';pthread_mutex_lock(&lock);struct client *c=client(id);OSStatus e=0;
+    bool available=output_available_locked();
     if(c && fault && fd<0 && !stop_failed){fault=false;++seed;HLOG("start: stale fault cleared (device stopped)");}
     if(!c)e='!obj';else if(fault || stop_failed || (running && !live_io_locked())) {
         e='nope';HLOG("start refused: fault=%d stop_failed=%d",fault,stop_failed);
@@ -354,10 +388,19 @@ static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,U
         if(!e){c->running=true;++running;}
         HLOG("start client=%u result=%d running=%u gen=%llu",(unsigned)id,(int)e,running,(unsigned long long)generation);
     }
-    pthread_mutex_unlock(&lock);notify();return e;
+    bool changed=available!=output_available_locked();
+    pthread_mutex_unlock(&lock);notify(changed);return e;
 }
 static OSStatus stop_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
-{if(o!=ACTUATOR)return '!obj';pthread_mutex_lock(&lock);struct client *c=client(id);OSStatus e=c?stop_client(c):'!obj';pthread_mutex_unlock(&lock);notify();return e;}
+{
+    if(o!=ACTUATOR)return '!obj';
+    pthread_mutex_lock(&lock);
+    bool available=output_available_locked();
+    struct client *c=client(id);
+    OSStatus e=c?stop_client(c):'!obj';
+    bool changed=available!=output_available_locked();
+    pthread_mutex_unlock(&lock);notify(changed);return e;
+}
 static OSStatus timestamp(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id,Float64 *sample,UInt64 *time,UInt64 *out_seed)
 {
     if(o!=ACTUATOR || !sample || !time || !out_seed)return '!obj';
