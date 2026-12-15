@@ -92,6 +92,40 @@ tools/run_host_checks.sh     # gen_schema --verify, check_ffi_header, reconcile 
 The ObjC++ files need the iOS SDK (Mac build through `x9/build/scripts/build-general-metal.py`,
 which also runs the schema/header checks). The 2078 arm64e build passed these checks.
 
+### Host coverage and performance comparison
+
+From `x9/metal/NativeV2/rust`:
+
+```sh
+cargo test --offline --locked -p x9nm-ffi recorded_damage
+cargo test --offline --release --locked -p x9nm-ffi perf_ffi_baseline -- --ignored --nocapture
+```
+
+The recorded-ABI regression submits pairs of frames before waiting. It checks
+the **submitted** fragment bounds after switching portrait, landscape and
+odd-sized targets. A clipped one-pixel corner, boundary-crossing draw, CLEAR
+or subsequent unscissored LOAD fails; a conservative full-frame pass is valid.
+A mock completion is not evidence that pixels reached a display.
+
+For an A/B, use the same `perf_bench.rs` on both revisions. Run five ABBA
+cycles with fresh release test processes and take the median of each process's
+P50 or P95 (20 warmups and 200 samples per case per process). One arm64 Mac
+run with Rust 1.99.1, A = `7193ab3b`, B = `d9e91664`, measured the following
+record + mock commit costs. Timings are observations, not pass/fail thresholds.
+
+| Case | CPU P50 in µs, A → B | Command stream observation, A → B |
+| --- | --- | --- |
+| 120 scissored layers | 65.4 → 38.4 | VT words 4311 → 1152 |
+| Partial LOAD | 7.55 → 5.6 | Bounding-box pixels 3461040 → 32768 |
+| 200 indexed draws | 27.3 → 25.4 | VT words 1539 → 740 |
+| Multiple passes | 9.65 → 8.2 | Flushes 28 → 19, waits 68 → 59 |
+| Empty LOAD | 1.7 → 1.4 | 28 words on both builds |
+
+`bbox_tiles` counts 16×16 grid cells intersecting the emitted bounds, not
+hardware tile jobs. The partial LOAD's 13667 → 128 cells do **not** establish
+a 107× speedup, a DRAM transfer count or a power reduction. Device frame
+delivery, visual correctness and energy still require separate measurement.
+
 ## Historical Phase 1 assumptions
 
 - A new-line draw needs Phase 3 (AIR->NIR->Mali) and Phase 4 (encoders). Until then the

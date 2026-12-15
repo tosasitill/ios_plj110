@@ -218,12 +218,13 @@ struct StreamMetrics {
     flush_ops: usize,
     wait_ops: usize,
     run_idvs: usize,
-    run_frag: usize,
     bbox_pixels: u64,
     bbox_tiles: u64,
+    fragment_bounds: Vec<[u32; 4]>, // inclusive x0, y0, x1, y1 in submission order
 }
 
 fn analyze_streams(streams: &[Vec<u64>], indices: &[u32]) -> StreamMetrics {
+    assert_eq!(streams.len(), indices.len(), "missing subqueue metadata");
     let mut m = StreamMetrics::default();
     for (words, &idx) in streams.iter().zip(indices.iter()) {
         match idx {
@@ -232,8 +233,7 @@ fn analyze_streams(streams: &[Vec<u64>], indices: &[u32]) -> StreamMetrics {
             SUBQUEUE_COMPUTE => m.compute_words += words.len(),
             _ => {}
         }
-        let mut bbox_min = 0u32;
-        let mut bbox_max = 0u32;
+        let (mut bbox_min, mut bbox_max) = (None, None);
         for &w in words {
             let op = (w >> 56) as u32;
             if op == cs_opcode::FLUSH_CACHE2 {
@@ -243,28 +243,23 @@ fn analyze_streams(streams: &[Vec<u64>], indices: &[u32]) -> StreamMetrics {
             } else if op == cs_opcode::RUN_IDVS2 {
                 m.run_idvs += 1;
             } else if op == cs_opcode::RUN_FRAGMENT2 {
-                m.run_frag += 1;
-                let min_x = u64::from(bbox_min & 0xffff);
-                let min_y = u64::from((bbox_min >> 16) & 0xffff);
-                let max_x = u64::from(bbox_max & 0xffff);
-                let max_y = u64::from((bbox_max >> 16) & 0xffff);
-                if max_x >= min_x && max_y >= min_y {
-                    let pw = max_x - min_x + 1;
-                    let ph = max_y - min_y + 1;
-                    m.bbox_pixels += pw * ph;
-                    let tx0 = min_x / 16;
-                    let ty0 = min_y / 16;
-                    let tx1 = max_x / 16;
-                    let ty1 = max_y / 16;
-                    m.bbox_tiles += (tx1 - tx0 + 1) * (ty1 - ty0 + 1);
-                }
+                assert_eq!(idx, SUBQUEUE_FRAGMENT);
+                let lo: u32 = bbox_min.expect("no BBOX_MIN before fragment submission");
+                let hi: u32 = bbox_max.expect("no BBOX_MAX before fragment submission");
+                let bounds = [lo & 0xffff, lo >> 16, hi & 0xffff, hi >> 16];
+                let [min_x, min_y, max_x, max_y] = bounds.map(u64::from);
+                assert!(max_x >= min_x && max_y >= min_y, "inverted fragment bounds");
+                m.fragment_bounds.push(bounds);
+                m.bbox_pixels += (max_x - min_x + 1) * (max_y - min_y + 1);
+                // Uniform 16x16 accounting grid; not the hardware's chosen tile size.
+                m.bbox_tiles += (max_x / 16 - min_x / 16 + 1) * (max_y / 16 - min_y / 16 + 1);
             } else if op == cs_opcode::MOVE32 && idx == SUBQUEUE_FRAGMENT {
                 let reg = ((w >> 48) & 0xff) as u32;
                 let imm = (w & 0xffff_ffff) as u32;
                 if reg == fragment_sr::BBOX_MIN {
-                    bbox_min = imm;
+                    bbox_min = Some(imm);
                 } else if reg == fragment_sr::BBOX_MAX {
-                    bbox_max = imm;
+                    bbox_max = Some(imm);
                 }
             }
         }
@@ -351,7 +346,7 @@ where
         metrics.frag_words,
         metrics.compute_words,
         metrics.run_idvs,
-        metrics.run_frag,
+        metrics.fragment_bounds.len(),
         metrics.flush_ops,
         metrics.wait_ops,
         metrics.bbox_tiles,
@@ -429,7 +424,7 @@ fn perf_ffi_baseline() {
 
     println!("=== NativeMetal V2 Host Benchmark (Mock SweetX9Render, NOT real device) ===");
 
-    // S1: CoreAnimation / SpringBoard UI compositing (120 layers, per-layer scissor + alternating 2 pipelines)
+    // S1: Synthetic UI compositing (120 layers, per-layer scissor + two pipelines in a 1:3 pattern)
     run_scenario("S1_ui_scissor_120", dev, q, &mock, 20, 200, |frame| {
         let mut r = Rec::default();
         let mut pass = X9nmRenderPassPayload { width: 1254, height: 2760, sample_count: 1, color_count: 1, ..Default::default() };
@@ -463,7 +458,7 @@ fn perf_ffi_baseline() {
         r
     });
 
-    // S2: Partial-damage UI update (LOAD + STORE, 8 draws inside a 200x120 dirty rect on 1254x2760 screen)
+    // S2: Partial-damage UI update (LOAD + STORE, 8 draws inside a 180x110 dirty rect on 1254x2760 screen)
     run_scenario("S2_ui_partial_damage", dev, q, &mock, 20, 200, |frame| {
         let mut r = Rec::default();
         let mut pass = X9nmRenderPassPayload { width: 1254, height: 2760, sample_count: 1, color_count: 1, ..Default::default() };
@@ -679,5 +674,74 @@ fn lifecycle_first_frame_resize_rotate_surface_recreate_sync_soak() {
         m.indices.clear();
     }
 
+    unsafe { x9nm_device_close(dev) };
+}
+
+/// Exercise the recorded ABI, not just the encoder: consecutive submissions reuse
+/// the device scratch and upload ring. A successful commit alone says nothing about
+/// whether a stale scissor clipped the new surface. A full-frame fallback is valid.
+#[test]
+fn recorded_damage_survives_async_rotation_and_surface_recreation() {
+    let mut backend = Mock::default();
+    backend.async_submit = true;
+    let (mock, dev) = open(backend);
+    install_meta(dev);
+    let q = create_queue(dev);
+    let pipe = create_render_pipe(dev, 80, true, false, 79);
+    for (w, h) in [(1254, 2760), (2760, 1254), (321, 239)] {
+        let (tok, view) = create_tex(dev, w, h, 80, 4, plan::mtl::USAGE_RENDER_TARGET);
+        let full = [0, 0, w - 1, h - 1];
+        let origin = [0, 0, 1, 1];
+        let corner = [w - 1, h - 1, 1, 1];
+        let frames = [
+            (load::CLEAR, Some(origin), full),
+            (load::LOAD, Some(corner), [w - 1, h - 1, w - 1, h - 1]),
+            (load::LOAD, None, full),
+            (load::LOAD, Some(origin), [0, 0, 0, 0]),
+            (load::CLEAR, Some(corner), full),
+            (load::LOAD, Some([63, 63, 2, 2]), [63, 63, 64, 64]),
+        ];
+        for pair in frames.chunks_exact(2) {
+            let mut fences = [X9nmFenceToken::default(); 2];
+            for (&(load_action, scissor, _), f) in pair.iter().zip(&mut fences) {
+                let mut r = Rec::default();
+                let mut pass = X9nmRenderPassPayload { width: w, height: h, sample_count: 1, color_count: 1, ..Default::default() };
+                pass.color[0] = X9nmAttachment { view, load_action, store_action: store::STORE, ..Default::default() };
+                r.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&pass));
+                r.push(x9nm_opcode::BIND_RENDER_PIPELINE, bytes_of(&X9nmBindPipelinePayload { pipeline: pipe }));
+                if let Some(rect) = scissor {
+                    let vp = X9nmViewportScissorPayload {
+                        viewport: [0.0, 0.0, w as f32, h as f32, 0.0, 1.0],
+                        scissor: rect,
+                        flags: x9nm_viewport_scissor_flags::VIEWPORT_VALID | x9nm_viewport_scissor_flags::SCISSOR_VALID,
+                        reserved: 0,
+                    };
+                    r.push(x9nm_opcode::SET_VIEWPORT_SCISSOR, bytes_of(&vp));
+                }
+                r.push_bind_bytes(u32::from(x9nm_bind_stage::VERTEX), 0, &[0; 64]);
+                let draw = X9nmDrawPayload { primitive: dr::prim::TRIANGLE, vertex_count: 3, instance_count: 1, ..Default::default() };
+                r.push(x9nm_opcode::DRAW, bytes_of(&draw));
+                r.push(x9nm_opcode::END_RENDER_PASS, &[]);
+                assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &r.view(), core::ptr::null(), 0, 0, f) }, OK);
+            }
+            for f in fences {
+                assert_eq!(unsafe { x9nm_fence_wait(dev, f, 5000) }, OK);
+            }
+            let mut m = mock.lock().unwrap();
+            let metrics = analyze_streams(&m.streams, &m.indices);
+            assert_eq!(metrics.run_idvs, 2);
+            assert_eq!(metrics.fragment_bounds.len(), 2);
+            for (b, (_, scissor, need)) in metrics.fragment_bounds.iter().zip(pair) {
+                assert!(
+                    b[0] <= need[0] && b[1] <= need[1] && b[2] >= need[2] && b[3] >= need[3] && b[2] < w && b[3] < h,
+                    "{w}x{h} scissor={scissor:?} bounds={b:?} must cover {need:?} within surface"
+                );
+            }
+            m.streams.clear();
+            m.indices.clear();
+        }
+        unsafe { x9nm_texture_view_destroy(dev, view) };
+        assert_eq!(unsafe { x9nm_resource_release(dev, tok.id) }, OK);
+    }
     unsafe { x9nm_device_close(dev) };
 }
