@@ -3,6 +3,9 @@
 
 USB events report transport only, never Trust, pairing or TLS.
 Cellular counters are snapshots; WDS Start lines are not active calls.
+Control-ready, default-card acknowledgements and QMUX I/O do not imply
+a data route. handshake_tail counts the latest run of equal sampled
+query/accept/reset counters, not proof that the hardware stopped.
 Release lines may be sampled. Board resets are requests, not proof of a
 physical reset; a camera reservation or worker start is not a preview.
 Counts are observations. An absent line does not prove a successful operation.
@@ -47,11 +50,18 @@ CAMERA = re.compile(r'X9 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
 SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
 REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
 FIRMWARE_OPEN = re.compile(r'X9 CC OPEN: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24/[^ ]+ flags=\w+ errno=(\d+)')
-HANDSHAKE = re.compile(r'COACHZ baseband: handshake \d+ s: protocol queries (\d+) accepted (\d+).*? resets (\d+)')
+HANDSHAKE = re.compile(r'COACHZ baseband: handshake \d+ s: protocol queries (\d{1,20}) accepted (\d{1,20});'
+                       r'[^;\r\n]{0,100}(?:;[^;\r\n]{0,100})? resets (\d{1,20})(?=;|$)')
 CELL_PORT = re.compile(r'COACHZ baseband: \d+ s: \d+ QMI services, .*?; data port step (\d{1,10}), '
                        r'(\d{1,10}) endpoints named, (\d{1,10}) activations\b')
-CELL_PBL = re.compile(r'COACHZ baseband: pbl: user clients \d+ methods 0x[0-9a-fA-F]+ opens (\d{1,10}), '
-                      r'in (\d{1,10}) frames \d+ bytes, out (\d{1,10}) frames\b')
+CELL_DISCOVERY = re.compile(r'COACHZ baseband: \d+ s: \d+ QMI services, (\d{1,10}) clients, dropped \d+/\d+; '
+                            r'sahara state (\d{1,10}), \d+ executes, (\d{1,10}) requests;')
+CELL_CHANNEL = re.compile(r'COACHZ baseband: (pbl|sahara|qmux[12]): user clients \d+ methods 0x[0-9a-fA-F]+ '
+                          r'opens (\d{1,10}), in (\d{1,10}) frames \d+ bytes, out (\d{1,10}) frames\b')
+CELL_CONTROL = re.compile(r'X9 CELL CONTROL: online ([01]) stage (\d{1,10}) token \d+ hold [01] '
+                          r'control-ready ([01]) session-ready ([01]) dpmaif-ready ([01])\b')
+CELL_DDS = re.compile(r'X9 DDS: 020e result (-?\d{1,10}) target SIM[12] same-card-epoch ([01]) '
+                      r'current-known ([01]) late ([01])$')
 CELL_RX = re.compile(r'X9 CELL RX: totals accepted (\d{1,20}) descriptor-drop \d+ route (\d{1,20}) no-receiver\b')
 WDS_START = re.compile(r'X9 WDS: Start msg 0x0020 SIM[12] mux \d+ family \d+ APN length \d+ '
                        r'native-ready [01] session-ready [01]\b')
@@ -72,7 +82,7 @@ MEDIA_STAGE = {
 }
 FAULT = re.compile(r'X9 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
 PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
-ROUTE = re.compile(r'X9 CELL ROUTE: mux (\d+) bound (\d+) .*? TX \d+/(\d+)B RX \d+/(\d+)B')
+ROUTE = re.compile(r'X9 CELL ROUTE: mux ([1-4]) bound ([01]) [^\r\n]{0,200}? TX \d+/(\d{1,20})B RX \d+/(\d{1,20})B\b')
 HEAP = re.compile(r'X9 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
 CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
 
@@ -112,6 +122,50 @@ def record_camera(current, message, point):
             break
 
 
+def record_cellular(current, message, point):
+    """Record only timestamped stage counters, never a client ID, token or payload."""
+    cell = current['cellular']
+    number = point['line']
+    if match := HANDSHAKE.match(message):
+        counters = dict(zip(('queries', 'accepted', 'resets'), map(int, match.groups())))
+        previous = current['last_handshake']
+        if (previous and point['time_s'] > previous['time_s']
+                and all(previous[k] == v for k, v in counters.items())):
+            cell['handshake_tail']['samples'] += 1
+        else:
+            cell['handshake_tail'] = dict(first=point, samples=1)
+        current['last_handshake'] = dict(point, **counters)
+    elif match := CELL_PORT.match(message):
+        step, endpoints, activations = map(int, match.groups())
+        cell['last_port'] = dict(line=number, step=step, endpoints=endpoints, activations=activations)
+        if discovery := CELL_DISCOVERY.match(message):
+            clients, state, requests = map(int, discovery.groups())
+            cell['last_discovery'] = dict(point, clients=clients, sahara_state=state, sahara_requests=requests)
+    elif match := CELL_CHANNEL.match(message):
+        opens, inbound, outbound = map(int, match.groups()[1:])
+        counts = dict(line=number, opens=opens, in_frames=inbound, out_frames=outbound)
+        if match[1] == 'pbl':
+            cell['last_pbl'] = counts
+        else:
+            cell.setdefault('last_channels', {})[match[1]] = dict(counts, time_s=point['time_s'])
+    elif match := CELL_RX.match(message):
+        cell['last_rx'] = dict(line=number, accepted=int(match[1]), route_drops=int(match[2]))
+    elif match := ROUTE.match(message):
+        mux, bound, tx, rx = map(int, match.groups())
+        current['last_routes'][mux] = dict(line=number, bound=bound, tx_bytes=tx, rx_bytes=rx)
+    elif match := CELL_CONTROL.match(message):
+        online, stage, control, session, dpmaif = map(int, match.groups())
+        cell['last_control'] = dict(point, online=online, stage=stage, control_ready=control,
+                                    session_ready=session, dpmaif_ready=dpmaif)
+    elif match := CELL_DDS.match(message):
+        result, same_epoch, known, late = map(int, match.groups())
+        cell['last_dds'] = dict(point, result=result, same_card_epoch=same_epoch, current_known=known, late=late)
+    elif WDS_START.match(message):
+        cell['wds_start_lines'] += 1
+    else:
+        record_recovery(cell, message, point)
+
+
 def interval():
     return dict(kernel_line=None, identity=None, plugin=None, events=[], crashes=collections.Counter(),
                 aks_results=collections.Counter(), bridge_errno={}, shader_failures=collections.Counter(), icon_samples=[],
@@ -147,29 +201,14 @@ def read_log(lines):
             current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
 
         if stamp and ('COACHZ baseband:' in line or 'X9 QMI AT:' in line or 'X9 BB:' in line
+                      or 'X9 CELL ' in line or 'X9 DDS:' in line or 'X9 WDS: Start' in line
                       or MEDIA_PREFIX in line):
             message = line[stamp.end():].strip()
             point = dict(line=number, time_s=current['last_time_s'])
             if message.startswith(MEDIA_PREFIX):
                 record_camera(current, message[len(MEDIA_PREFIX):], point)
             else:
-                record_recovery(current['cellular'], message, point)
-
-        # Keep only numeric counters from the kernel's own stage lines.
-        # Unlike cumulative port/packet snapshots, Starts are observed logs.
-        if stamp and ('COACHZ baseband:' in line or 'X9 CELL RX:' in line or 'X9 WDS: Start' in line):
-            message = line[stamp.end():].lstrip()
-            cell = current['cellular']
-            if match := CELL_PORT.match(message):
-                step, endpoints, activations = map(int, match.groups())
-                cell['last_port'] = dict(line=number, step=step, endpoints=endpoints, activations=activations)
-            elif match := CELL_PBL.match(message):
-                opens, inbound, outbound = map(int, match.groups())
-                cell['last_pbl'] = dict(line=number, opens=opens, in_frames=inbound, out_frames=outbound)
-            elif match := CELL_RX.match(message):
-                cell['last_rx'] = dict(line=number, accepted=int(match[1]), route_drops=int(match[2]))
-            elif WDS_START.match(message):
-                cell['wds_start_lines'] += 1
+                record_cellular(current, message, point)
 
         # A local listener probe is not a connection from the Mac. Neither
         # observation attests to an authenticated session. Keep only event tags.
@@ -222,16 +261,10 @@ def read_log(lines):
         elif match := FAULT.search(line):
             event('gpu_fault', group=int(match[1]), slot=int(match[2]), submission=int(match[3]),
                   phase=match[4], status=match[5])
-        elif match := HANDSHAKE.search(line):
-            current['last_handshake'] = dict(line=number, time_s=current['last_time_s'] if stamp else None,
-                                             queries=int(match[1]), accepted=int(match[2]), resets=int(match[3]))
         elif match := FIRMWARE_OPEN.search(line):
             current['mav24_open_errno'][match[1]] += 1
         elif match := PREBOOT.search(line):
             event('mav24_stat', errno=int(match[1]))
-        elif match := ROUTE.search(line):
-            mux, bound, tx, rx = map(int, match.groups())
-            current['last_routes'][mux] = dict(line=number, bound=bound, tx_bytes=tx, rx_bytes=rx)
         elif match := HEAP.search(line):
             current['texture_failures'][match[1]] += 1
         elif 'caller=iconservicesagent' in line and 'library refused: stitched libraries' in line:

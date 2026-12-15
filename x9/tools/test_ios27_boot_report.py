@@ -87,6 +87,78 @@ class CellularReportTest(unittest.TestCase):
     PBL = ('COACHZ baseband: pbl: user clients 16 methods 0x23 opens 16, in 0 frames 0 bytes, '
            'out 0 frames 0 bytes, dropped 0, queued 0, reads waiting 0')
     START = ('X9 WDS: Start msg 0x0020 SIM1 mux 1 family 6 APN length 8 native-ready 1 session-ready 1')
+    HANDSHAKE = ('COACHZ baseband: handshake 20 s: protocol queries 304 accepted 32; '
+                 'user clients 1 failed 0; board last 1 badargs 0 manager 1 baseband 0 '
+                 'power 1 resets 15; PCIControl methods 0x0')
+    ROUTE = ('X9 CELL ROUTE: mux 2 bound 0 retiring 0 channel 0 families 0 epoch 0 '
+             'lifetime 0 MTU 0/0 TX 0/0B RX 0/0B drop 0/0')
+    CONTROL = ('X9 CELL CONTROL: online 1 stage 9 token 984713 hold 0 control-ready 1 '
+               'session-ready 1 dpmaif-ready 1 init-wait-left-ms 0; other-private')
+    DDS = 'X9 DDS: 020e result 0 target SIM2 same-card-epoch 1 current-known 1 late 0'
+
+    def test_r96_control_ready_with_no_discovery_or_data(self):
+        record, = read_log([
+            '[ 18.934] ' + self.CONTROL, '[ 21.164] ' + self.DDS,
+            '[ 30.893] ' + self.HANDSHAKE, '[ 43.048] ' + self.HANDSHAKE,
+            '[ 90.591] ' + self.PORT, '[ 90.591] ' + self.HANDSHAKE,
+            '[ 90.591] ' + self.PBL, '[ 90.592] ' + self.ROUTE,
+        ])
+        cell = record['cellular']
+        self.assertEqual(cell['last_control'], dict(line=1, time_s=18.934, online=1, stage=9,
+                                                   control_ready=1, session_ready=1, dpmaif_ready=1))
+        self.assertEqual(cell['last_dds'], dict(line=2, time_s=21.164, result=0,
+                                               same_card_epoch=1, current_known=1, late=0))
+        self.assertEqual(cell['handshake_tail'], dict(first=dict(line=3, time_s=30.893), samples=3))
+        self.assertEqual(cell['last_discovery'], dict(line=5, time_s=90.591, clients=1,
+                                                     sahara_state=0, sahara_requests=0))
+        self.assertNotIn('last_channels', cell)
+        self.assertEqual(cell['wds_start_lines'], 0)
+        self.assertEqual(record['last_routes'][2], dict(line=8, bound=0, tx_bytes=0, rx_bytes=0))
+        for private in ('SIM2', '984713', 'other-private'):
+            self.assertNotIn(private, json.dumps(record))
+
+    def test_r94_transport_activity_and_activations_are_not_bearer_data(self):
+        port = self.PORT.replace('state 0', 'state 6').replace('0 requests', '16 requests')
+        channel = self.PBL.replace('pbl:', 'qmux1:').replace('in 0 frames', 'in 43 frames')
+        record, = read_log([
+            '[ 18.988] ' + port.replace('0 activations', '1 activations'),
+            '[ 18.988] ' + channel, '[ 30.977] ' + channel.replace('in 43', 'in 52'),
+            '[ 30.977] ' + channel.replace('qmux1', 'qmux2'), '[ 30.977] ' + self.ROUTE,
+        ])
+        cell = record['cellular']
+        self.assertEqual(cell['last_discovery']['sahara_requests'], 16)
+        self.assertEqual(cell['last_port']['activations'], 1)
+        self.assertEqual(cell['last_channels']['qmux1']['in_frames'], 52)
+        self.assertEqual(cell['last_channels']['qmux2']['in_frames'], 43)
+        self.assertIsNone(cell['last_pbl'])
+        self.assertEqual(cell['wds_start_lines'], 0)
+        self.assertEqual(record['last_routes'][2]['rx_bytes'], 0)
+
+    def test_quotes_and_partial_numbers_cannot_overwrite_handshake_or_routes(self):
+        record, = read_log([
+            '[ 1.000] ' + self.HANDSHAKE, '[ 1.000] ' + self.ROUTE,
+            '[ 1.010] quoted: ' + self.HANDSHAKE, '[ 1.011] quoted: ' + self.ROUTE,
+            '[ 1.012] ' + self.HANDSHAKE.replace('resets 15;', 'resets 999x;'),
+            '[ 1.013] ' + self.ROUTE.replace('RX 0/0B', 'RX 0/100BAD'),
+            self.HANDSHAKE, self.ROUTE, '[ 1.014] another process: ' + self.CONTROL,
+            '[ 1.015] ' + self.DDS[:-1], '[ 1.016] ' + self.PBL.replace('pbl:', 'qmux3:'),
+        ])
+        self.assertEqual(record['last_handshake']['line'], 1)
+        self.assertEqual(record['last_routes'][2]['line'], 2)
+        for key in ('last_control', 'last_dds', 'last_channels'):
+            self.assertNotIn(key, record['cellular'])
+
+    def test_unchanged_handshake_span_restarts_on_change_time_reversal_or_boot(self):
+        changed = self.HANDSHAKE.replace('resets 15', 'resets 16')
+        first, second = read_log([
+            '[ 12.000] ' + self.HANDSHAKE, '[ 20.000] ' + changed,
+            '[ 21.000] ' + changed, '[ 19.000] ' + changed,
+            '[ 19.200] ' + self.CONTROL, '[ 0.000] Darwin Kernel Version 25.5.0:',
+            '[ 24.000] ' + changed,
+        ])
+        self.assertEqual(first['cellular']['handshake_tail'], dict(first=dict(line=4, time_s=19.), samples=1))
+        self.assertEqual(second['cellular']['handshake_tail'], dict(first=dict(line=7, time_s=24.), samples=1))
+        self.assertNotIn('last_control', second['cellular'])
 
     def test_r92_control_plane_does_not_imply_bearer(self):
         record, = read_log([
