@@ -13,9 +13,11 @@
  * every WDS start ineligible. Two READY, distinct physical ICCIDs are required. Sent mutation tokens
  * survive client death/timeouts; never retry an operation of unknown outcome.
  */
-struct x9ds_client {
- bool subscribed,query;uint8_t req[7];uint64_t deadline;
+struct x9ds_query {
+ bool pending,selected,failed;uint8_t req[7];unsigned current,attempts;
+ uint64_t deadline,next,generation,epoch;bb_dds_owner owner;
 };
+struct x9ds_client { bool subscribed; x9ds_query query; };
 static x9ds_client x9ds_clients[CBQ_MAX_CLIENTS];
 struct x9ds_operation {
  bool used,host,reply,timed_out,hold;unsigned slot,target;
@@ -55,6 +57,38 @@ static void x9ds_del(unsigned slot){
  if(x9ds_op.used&&!x9ds_op.host&&x9ds_op.slot==slot)x9ds_op.reply=false;
  // In particular, do not cancel an already queued/sent 020d.
 }
+// Retain the host transaction, never the radio command. A duplicate
+// in flight waits for its original result, not a competing BUSY response.
+static unsigned x9ds_query_begin(unsigned slot,const uint8_t *req){
+ x9ds_query &q=x9ds_clients[slot].query;
+ if(q.pending)return memcmp(q.req,req,7)?X9Q_BUSY:0;
+ const uint64_t now=x9q_ms();
+ if(now>UINT64_MAX-180000)return X9Q_NOT_READY;
+ if(!bb_dds_capture(slot,X9BB_NODE,X9BB_PORT_BASE+0x2a,q.owner))return X9Q_NOT_READY;
+ q.pending=true;q.generation=x9q_clients[slot].generation;q.deadline=now+180000;
+ memcpy(q.req,req,7);return 0;
+}
+static void x9ds_query_poll(unsigned slot){
+ x9ds_query &q=x9ds_clients[slot].query;if(!q.pending)return;
+ if(q.generation!=x9q_clients[slot].generation){bzero(&q,sizeof(q));return;}
+ const uint64_t now=x9q_ms();
+ const bool ready=x9ds_known&&x9ds_pair&&!x9ds_op.used;
+ // Never retarget a confirmed answer to a different card, epoch or switch.
+ // An unknown answer may still wait for the initial real device confirmation.
+ if(now>=q.deadline||(q.selected&&(!ready||q.epoch!=x9ds_epoch||q.current!=x9ds_current)))q.failed=true;
+ if(!q.failed&&!ready)return;
+ if(!q.failed&&!q.selected){q.selected=true;q.epoch=x9ds_epoch;q.current=x9ds_current;}
+ if(now<q.next)return;
+ x9q_packet p(q.req,q.failed?X9Q_NOT_READY:0);
+ if(!q.failed){uint8_t sub[4]={(uint8_t)(q.current+1),0,0,0};p.tlv(0x10,sub,4);}
+ p.p[5]=(uint8_t)(p.n-7);p.p[6]=(uint8_t)((p.n-7)>>8);
+ const bb_dds_receipt receipt=bb_dds_enqueue(slot,X9BB_NODE,X9BB_PORT_BASE+0x2a,q.owner,p.p,p.n,q.deadline);
+ // Bounded host-only backoff, 10..640 ms; never extend the original
+ // 180s wait for selection. One final NOT_READY attempt at timeout.
+ if(receipt!=BB_DDS_RETRY||now>=q.deadline||++q.attempts>=8){bzero(&q,sizeof(q));return;}
+ const uint64_t delay=10ull<<(q.attempts-1);
+ q.next=delay<q.deadline-now?now+delay:q.deadline;
+}
 static void x9ds_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned n){
  unsigned slot=local-CBQ_PORT_BASE,id=x9q_u16(req+3);x9ds_client &c=x9ds_clients[slot];
  unsigned error=0;
@@ -75,8 +109,7 @@ static void x9ds_request(uint32_t local,uint32_t port,const uint8_t *req,unsigne
    if(c.subscribed&&x9ds_known&&x9ds_pair&&!x9ds_op.used)x9ds_current_ind(slot);return;}
  }else if(id==0x4f){
   if(n!=7)error=X9Q_ARG;
-  else if(c.query)error=X9Q_BUSY;
-  else{c.query=true;memcpy(c.req,req,7);c.deadline=x9q_ms()+180000;return;}
+  else{error=x9ds_query_begin(slot,req);if(!error)return;}
  }else if(id==0x4e){
   x9q_view sub=x9q_tlv(req,n,1),type=x9q_tlv(req,n,0x10);
   if(n!=21||!sub.p||sub.n!=4||!type.p||type.n!=4||x9q_u32(sub.p)<1||x9q_u32(sub.p)>2||x9q_u32(type.p)>1)error=X9Q_ARG;
@@ -158,14 +191,7 @@ static void x9ds_poll(){
    }
   }
  }
- for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++){
-  x9ds_client &c=x9ds_clients[i];if(!c.query)continue;
-  bool ready=x9ds_known&&x9ds_pair&&!x9ds_op.used;
-  if(!ready&&now<c.deadline)continue;
-  x9q_packet p(c.req,ready?0:X9Q_NOT_READY);
-  if(ready){uint8_t sub[4]={(uint8_t)(x9ds_current+1),0,0,0};p.tlv(0x10,sub,4);}
-  p.send(CBQ_PORT_BASE+i,X9BB_PORT_BASE+0x2a);c.query=false;
- }
+ for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++)x9ds_query_poll(i);
 }
 
 /* 20H392 1f19febb8 builds UIM6e: 10 primary/11 secondary, each independently

@@ -1511,6 +1511,64 @@ extern "C" int coachz_baseband_qrtr(uint32_t dst_port, uint32_t src_node, uint32
 }
 
 #ifdef COACHZ_NATIVE_DPMAIF
+// A DDS query is a host read, not a modem mutation. A QRTR port match
+// is not a queue receipt. Pin both the original allocation and QMUX session.
+struct bb_dds_owner { uint64_t generation,session; uint8_t channel,cid; };
+enum bb_dds_receipt { BB_DDS_STALE, BB_DDS_RETRY, BB_DDS_QUEUED };
+static bool bb_dds_target_locked(unsigned slot,uint32_t node,uint32_t port,bb_dds_owner &out)
+{
+  if (slot>=CBQ_MAX_CLIENTS) return false;
+  const cbq_client &c=bb_qmux.client[slot];
+  const cbq_server *srv=cbq_server_find(&bb_qmux,0x2a);
+  if (!c.used || c.release_pending || c.private_service || c.service!=0x2a ||
+      c.channel>=CBQ_CHANNELS || !c.generation || !srv || srv->node!=node || srv->port!=port) return false;
+  const bb_channel &ch=bb_ch[c.channel==0 ? CBH_QMUX1 : CBH_QMUX2];
+  out={c.generation,ch.session,c.channel,c.cid};
+  return true;
+}
+static bool bb_dds_capture(unsigned slot,uint32_t node,uint32_t port,bb_dds_owner &out)
+{
+  if (!bb_lock) return false;
+  IOLockLock(bb_lock);
+  const bool live=bb_dds_target_locked(slot,node,port,out);
+  IOLockUnlock(bb_lock);
+  return live;
+}
+// The response buffer is allocated outside bb_lock. Transfer ownership
+// exactly once, at enqueue; wakeup is not a second commit point.
+static bb_dds_receipt bb_dds_enqueue(unsigned slot,uint32_t node,uint32_t port,const bb_dds_owner &original,
+                                     const uint8_t *sdu,unsigned size,uint64_t deadline)
+{
+  if (!bb_lock || !sdu || (size!=14 && size!=21) || sdu[0]!=CBQ_QMI_RESPONSE ||
+      cbq_rd16(sdu+3)!=0x4f || cbq_rd16(sdu+5)!=size-7 ||
+      sdu[7]!=2 || cbq_rd16(sdu+8)!=4) return BB_DDS_STALE;
+  const unsigned room=CBQ_HDR+size;
+  uint8_t *owned=static_cast<uint8_t *>(IOMallocData(room));
+  bb_dds_receipt status=BB_DDS_STALE;
+  IOLockLock(bb_lock);
+  bb_dds_owner current={};
+  if (bb_dds_target_locked(slot,node,port,current) && current.generation==original.generation &&
+      current.session==original.session && current.channel==original.channel && current.cid==original.cid) {
+    bb_channel &ch=bb_ch[current.channel==0 ? CBH_QMUX1 : CBH_QMUX2];
+    uint64_t ticks,ns; clock_get_uptime(&ticks); absolutetime_to_nanoseconds(ticks,&ns);
+    if (!owned || ch.count>=BB_QUEUE || (!cbq_rd16(sdu+10) && ns/1000000>=deadline)) {
+      status=BB_DDS_RETRY;
+    } else {
+      const cbq_result r=cbq_from_modem(&bb_qmux,CBQ_PORT_BASE+slot,node,sdu,size,owned,room);
+      if (r.kind==CBQ_TO_HOST && r.service==0x2a && r.channel==current.channel && r.len==room) {
+        ch.frames[(ch.head+ch.count++)%BB_QUEUE]={room,owned};
+        ch.frames_out++; ch.bytes_out+=room;
+        status=BB_DDS_QUEUED;
+        bb_trace_frame("to-host",current.channel+1,owned,room);
+        IOLockWakeup(bb_lock,&ch,false);
+        if (ch.reads_waiting && bb_complete_call) thread_call_enter(bb_complete_call);
+      }
+    }
+  }
+  IOLockUnlock(bb_lock);
+  if (owned && status!=BB_DDS_QUEUED) IOFreeData(owned,room);
+  return status;
+}
 // NAS03/45's original actual QMUX allocation, not x9q's differently based epoch.
 static uint64_t bb_x9_nas_registration_identity(uint32_t dst_port,uint32_t src_node)
 {
