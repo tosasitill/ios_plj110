@@ -1,0 +1,45 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8234,6 +8234,30 @@
+ 	return true;
+ }
+ 
++static char sweet_x9_stock_root[48];
++static void
++sweet_x9_capture_stock_root(void)
++{
++ vnode_t root=vfs_rootvnode();
++ if(root==NULLVP)return;
++ strlcpy(sweet_x9_stock_root,vfs_statfs(vnode_mount(root))->f_mntfromname,sizeof(sweet_x9_stock_root));
++ vnode_put(root);
++}
++/* SystemOS took window 1, so sweet_x9_apfs_window_open never ran and Data was never mounted
++ * on /private/var: keybagd, the migration seed and every Data stage were skipped. Mount the
++ * stock root container's s2 here instead. */
++static void
++sweet_x9_data_after_systemos(proc_t p,user_addr_t scratch,user_addr_t end)
++{
++ char data_dev[48]={0};
++ size_t n=strlen(sweet_x9_stock_root);
++ if(n<3||strcmp(sweet_x9_stock_root+n-2,"s1")){printf("X9 APFS DATA: stock root %s is not s1; Data not mounted\n",sweet_x9_stock_root);return;}
++ strlcpy(data_dev,sweet_x9_stock_root,sizeof(data_dev));
++ data_dev[n-1]='2';
++ int data=sweet_x9_apfs_mount(p,scratch,end,data_dev,"/private/var",MNT_NOATIME);
++ sweet_x9_apfs_data_mounted=!data;
++ printf("X9 APFS DATA: data %s on /private/var after SystemOS errno=%d\n",data_dev,data);
++}
+ static void
+ sweet_x9_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
+ {
+@@ -11102,8 +11126,11 @@
+ 		}
+ #endif
+ 	 }
++	 sweet_x9_capture_stock_root();
+ 	 if (!sweet_x9_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		sweet_x9_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++	 } else {
++		sweet_x9_data_after_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
+ 	 extern void x9_audio_handoff_report(void);
+ 	 x9_audio_handoff_report();

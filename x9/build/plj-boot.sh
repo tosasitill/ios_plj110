@@ -70,6 +70,7 @@ $W/0055-x9-d93-mav24-telephony.patch:\
 $W/0056-x9-d93-identity-mg-epoch.patch:\
 $W/0057-x9-mgwipe-after-data-mount.patch:\
 $W/0058-x9-d93-boot-preferences.patch:\
+$W/0059-x9-data-after-systemos.patch:\
 $W/0059-x9-icon-budget-mav24-preboot.patch"
 if command -v ccache >/dev/null && [[ ${PLJ_CCACHE:-1} == 1 ]]; then
     export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$W/plj-ccache.patch"
