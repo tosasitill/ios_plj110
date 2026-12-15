@@ -25,6 +25,8 @@ pub(crate) struct Mock {
     /// Subqueue index of each stream in `streams` (submission order).
     pub(crate) indices: Vec<u32>,
     pub(crate) waited_submissions: Vec<u64>,
+    polled_submissions: Vec<u64>,
+    poll_fault: bool,
     pub(crate) cache_ops: Vec<(u32, u32, u64, u64)>,
     closed: bool,
     fail_submit: bool,
@@ -220,6 +222,15 @@ unsafe extern "C" fn mock_call(ctx: *mut c_void, op: u32, i: *const c_void, il: 
                 let Some(r) = rd::<v1::WaitRequest>(i, il) else { return BAD };
                 if r.abi != 1 || r.submission_id == 0 || r.submission_id > m.next_submission || r.timeout_ns > v1::MAX_WAIT_NS {
                     return BAD;
+                }
+                if op == v1::OP_FENCE_WAIT && r.timeout_ns == 0 {
+                    m.polled_submissions.push(r.submission_id);
+                    if r.submission_id > m.completed {
+                        return v1::KIO_RETURN_TIMEOUT;
+                    }
+                    let c = v1::Completion { abi: 1, group: r.group, submission_id: r.submission_id, completed_id: r.submission_id,
+                        fault_status: u32::from(m.poll_fault), ..Default::default() };
+                    return if wr(o, ol, c) { 0 } else { BAD };
                 }
                 let gate = m.wait_gate.clone();
                 if let Some((entered, gate)) = gate {
@@ -568,6 +579,65 @@ fn fullscreen_heap_reuse_waits_for_completion() {
     assert_eq!(next.gpu_va, frame.gpu_va);
     assert_eq!(next.bo_handle, heap.bo_handle);
     for id in [next.id, other.id, heap.id] {
+        assert_eq!(unsafe { x9nm_resource_release(dev, id) }, OK);
+    }
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn automatic_heap_pressure_recovers_completed_retirement_before_waiter() {
+    // r2103 Settings return: 27 MiB heap, 388 KiB free, 6.64 MiB request.
+    // The device log does NOT identify its owners; model a 7 MiB transient
+    // whose GPU fence completes before the frontend's waiter observes it.
+    const SIZE: u64 = 28_311_552;
+    const USED: u64 = 27_914_240;
+    const TRANSIENT: u64 = 7 << 20;
+    const NEWER: u64 = 1 << 20;
+    const REQUEST: u64 = 6_963_200;
+    let (mock, dev) = open(Mock { async_submit: true, ..Default::default() });
+    let mut q = 0;
+    let (mut heap, mut live, mut old, mut next) = (X9nmResourceInfo::default(), X9nmResourceInfo::default(), X9nmResourceInfo::default(), X9nmResourceInfo::default());
+    let mut newer = X9nmResourceInfo::default();
+    assert_eq!(unsafe { x9nm_queue_create(dev, &mut q) }, OK);
+    assert_eq!(unsafe { x9nm_heap_create(dev, SIZE, 0, &mut heap) }, OK);
+    let alloc = |bytes, out: &mut X9nmResourceInfo| unsafe {
+        x9nm_heap_alloc(dev, heap.id, bytes, 4096, u64::MAX, x9nm_resource_kind::TEXTURE, out)
+    };
+    assert_eq!(alloc(USED - TRANSIENT - NEWER, &mut live), OK);
+    assert_eq!(alloc(TRANSIENT, &mut old), OK);
+    assert_eq!(alloc(NEWER, &mut newer), OK);
+    let mut usage = [0; 3];
+    assert_eq!(unsafe { x9nm_heap_usage(dev, heap.id, 4096, &mut usage) }, OK);
+    assert_eq!(usage, [USED, SIZE, SIZE - USED]);
+    let (r, fence) = commit(dev, q, |b| assert_eq!(x9nm_batch_use_resource(b, tok(old.id), x9nm_access::WRITE, 0), OK));
+    assert_eq!(r, OK);
+    let (r, later) = commit(dev, q, |b| assert_eq!(x9nm_batch_use_resource(b, tok(newer.id), x9nm_access::WRITE, 0), OK));
+    assert_eq!(r, OK);
+    assert_eq!(alloc(REQUEST, &mut next), ERR_NO_MEMORY, "a live object is not reclaimable");
+    assert!(mock.lock().unwrap().polled_submissions.is_empty());
+    assert_eq!(unsafe { x9nm_resource_release(dev, old.id) }, OK);
+    assert_eq!(unsafe { x9nm_resource_release(dev, newer.id) }, OK);
+    assert_eq!(alloc(REQUEST, &mut next), ERR_NO_MEMORY, "in-flight bytes must stay owned");
+    assert_eq!(stats(dev).retired_pending, 2);
+    {
+        let mut m = mock.lock().unwrap();
+        m.completed = 1; // kernel observes the work stop, not necessarily successfully
+        m.poll_fault = true;
+    }
+    assert_eq!(alloc(REQUEST, &mut next), ERR_NO_MEMORY, "a completion record with a fault does not free storage");
+    assert_eq!(stats(dev).retired_pending, 2);
+    mock.lock().unwrap().poll_fault = false; // isolate the successful completion case
+    assert_eq!(alloc(REQUEST, &mut next), OK, "confirmed completion makes the same heap usable");
+    assert_eq!((next.bo_handle, next.offset), (heap.bo_handle, old.offset));
+    assert_eq!(unsafe { x9nm_fence_status(dev, fence) }, x9nm_fence_status::COMPLETE);
+    assert_eq!(unsafe { x9nm_fence_status(dev, later) }, x9nm_fence_status::PENDING);
+    assert_eq!(stats(dev).retired_pending, 1);
+    let m = mock.lock().unwrap();
+    assert_eq!(m.polled_submissions, [2, 1, 2, 1, 2, 1]);
+    assert!(m.waited_submissions.is_empty(), "allocation may poll, never wait for GPU work");
+    drop(m);
+    assert_eq!(unsafe { x9nm_fence_wait(dev, later, 0) }, OK);
+    for id in [next.id, live.id, heap.id] {
         assert_eq!(unsafe { x9nm_resource_release(dev, id) }, OK);
     }
     unsafe { x9nm_device_close(dev) };

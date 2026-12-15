@@ -83,6 +83,15 @@ struct HeapState {
     plan: HeapPlan,
 }
 
+struct HeapPressure {
+    free: u64,
+    largest: u64,
+    retired: u64,
+    submitted: u64,
+    oldest: u64,
+    newest: u64,
+}
+
 struct SurfaceState {
     base: *mut u8,
     planes: Vec<(SurfacePlane, PlanePlacement)>,
@@ -471,13 +480,94 @@ impl Device {
     /// offset = u64::MAX: automatic placement.
     pub fn heap_alloc(&self, heap: u64, bytes: u64, align: u64, offset: u64, kind: u16) -> Result<X9nmResourceInfo> {
         let mut g = self.inner.lock().unwrap();
-        Self::check_live(&g)?;
-        let h = Self::live_mut(&mut g, heap)?;
-        let hs = h.heap.as_mut().ok_or(Error::new(ERR_INVALID_ARG, "not a heap"))?;
         let align = align.max(CACHE_ATOM);
+        let err = match self.heap_alloc_locked(&mut g, heap, bytes, align, offset, kind) {
+            Err(e) if e.code == ERR_NO_MEMORY && offset == u64::MAX && kind == x9nm_resource_kind::TEXTURE => e,
+            res => return res,
+        };
+        let pressure = Self::heap_pressure(&g, heap, align)?;
+        if g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0 && pressure.submitted != 0
+            && bytes <= pressure.free.saturating_add(pressure.submitted) {
+            // The kernel GPU fence may already be complete even if the
+            // asynchronous frontend completion waiter has not run. Only
+            // poll already-submitted work that owns released heap ranges.
+            // Try the newest first (one answer can retire multiple ranges);
+            // if it is pending, the oldest may still free enough to fit.
+            for id in [pressure.newest, if pressure.oldest != pressure.newest { pressure.oldest } else { 0 }] {
+                if id == 0 { break; }
+                let (ng, completed) = self.heap_poll_fence(g, id);
+                g = ng;
+                Self::check_live(&g)?;
+                if completed {
+                    match self.heap_alloc_locked(&mut g, heap, bytes, align, offset, kind) {
+                        Err(e) if e.code == ERR_NO_MEMORY => {}
+                        res => return res,
+                    }
+                    // Polling the newest successfully also covered the oldest.
+                    if id == pressure.newest { break; }
+                }
+            }
+        }
+        let p = Self::heap_pressure(&g, heap, align)?;
+        Err(Error::new(err.code, format!("{} free={} largest={} retired={} submitted_retired={}",
+                                         err.message, p.free, p.largest, p.retired, p.submitted)))
+    }
+
+    fn heap_alloc_locked(&self, g: &mut Inner, heap: u64, bytes: u64, align: u64, offset: u64, kind: u16) -> Result<X9nmResourceInfo> {
+        Self::check_live(g)?;
+        let h = Self::live_mut(g, heap)?;
+        let hs = h.heap.as_mut().ok_or(Error::new(ERR_INVALID_ARG, "not a heap"))?;
         let (alloc, a) = if offset == u64::MAX { hs.plan.alloc(bytes, align)? } else { hs.plan.place(offset, bytes, align)? };
-        let id = self.insert(&mut g, kind, bytes, Backing::Heap { heap, alloc, offset: a.offset });
-        Ok(Self::info_locked(&g, id).unwrap())
+        let id = self.insert(g, kind, bytes, Backing::Heap { heap, alloc, offset: a.offset });
+        Ok(Self::info_locked(g, id).unwrap())
+    }
+
+    fn heap_pressure(g: &Inner, heap: u64, align: u64) -> Result<HeapPressure> {
+        let h = g.res.resources.get(&heap).and_then(|r| r.heap.as_ref()).ok_or(Error::new(ERR_INVALID_ARG, "not a heap"))?;
+        let mut p = HeapPressure {
+            free: h.plan.size() - h.plan.used(), largest: h.plan.max_available(align),
+            retired: 0, submitted: 0, oldest: 0, newest: 0,
+        };
+        for &(seq, id) in &g.res.retired {
+            let Some(r) = g.res.resources.get(&id) else { continue };
+            let Backing::Heap { heap: owner, alloc, .. } = r.backing else { continue };
+            if owner != heap || h.plan.is_aliasable(alloc) != Some(false) { continue; }
+            let size = round(r.bytes, CACHE_ATOM);
+            p.retired += size;
+            if let Some(CommitState::Submitted(s)) = g.commits.get(&seq).copied() {
+                p.submitted += size;
+                p.oldest = if p.oldest == 0 { s } else { p.oldest.min(s) };
+                p.newest = p.newest.max(s);
+            }
+        }
+        Ok(p)
+    }
+
+    // Zero timeout takes the kernel poll path. The transport may still
+    // contend on its context lock, so don't block other frontend work on our
+    // mutex, and let device teardown wait for the query just like a waiter.
+    // A timeout or error never changes resource ownership on this path.
+    fn heap_poll_fence<'a>(&'a self, mut g: MutexGuard<'a, Inner>, id: u64) -> (MutexGuard<'a, Inner>, bool) {
+        if g.closed || g.failed { return (g, false); }
+        if id <= g.timeline.completed() { return (g, true); }
+        let req = v1::WaitRequest { abi: v1::ABI, group: g.group, submission_id: id, timeout_ns: 0 };
+        let mut c = v1::Completion::default();
+        g.active_waits += 1;
+        drop(g);
+        let kr = self.ops.call(v1::OP_FENCE_WAIT, Some(&req), Some(&mut c));
+        g = self.inner.lock().unwrap();
+        g.active_waits -= 1;
+        if g.closed || g.failed {
+            self.cv.notify_all();
+            return (g, false);
+        }
+        if id > g.timeline.completed() && kr == 0 && c.abi == v1::ABI && c.group == req.group
+            && c.submission_id == id && c.completed_id >= id && c.status == 0 && c.fault_status == 0 {
+            self.complete(&mut g, id, &c);
+            self.cv.notify_all();
+        }
+        let completed = id <= g.timeline.completed();
+        (g, completed)
     }
 
     pub fn heap_usage(&self, heap: u64, align: u64) -> Result<(u64, u64, u64)> {
