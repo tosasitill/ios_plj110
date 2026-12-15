@@ -6214,6 +6214,56 @@ private:
             out.ssa = apply_per_comp(a0(), [&](nir_def *c) { return _nir_build_shuffle(&b_, c, lane); });
             return true;
         }
+        if (starts_with(op, "air.simd_shuffle_and_fill_down.")) {
+            // Metal Shading Language 6.10.2, table 6.14. The three-argument MSL
+            // overload still has a fourth AIR operand: the SIMD-group width.
+            uint32_t nc = 0, bits = 0;
+            bool fp = false;
+            auto ushort_arg = [&](size_t i) {
+                return args[i].ssa && args[i].ssa->num_components == 1 && args[i].ssa->bit_size == 16 &&
+                       args[i].type_id < cur_mod_->types.size() &&
+                       cur_mod_->types[args[i].type_id].kind == TypeKind::Integer &&
+                       cur_mod_->types[args[i].type_id].bit_width == 16;
+            };
+            if (args.size() != 4 || !a0() || !a1() || !ushort_arg(2) || !ushort_arg(3) ||
+                !get_vec_info(inst.type_id, nc, bits, fp) || !fp || nc > 4 || (bits != 16 && bits != 32) ||
+                args[0].type_id != inst.type_id || args[1].type_id != inst.type_id ||
+                a0()->num_components != nc || a1()->num_components != nc ||
+                a0()->bit_size != bits || a1()->bit_size != bits ||
+                op != "air.simd_shuffle_and_fill_down." + (nc == 1 ? "" : "v" + std::to_string(nc)) +
+                      "f" + std::to_string(bits))
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "unsupported shuffle-and-fill signature: " + op);
+
+            uint64_t width = 0;
+            if (!eval_const_u64(args[3].ssa, width)) {
+                // Only the compiler-provided default is proven to fit. A dynamic
+                // modulo or a 32-lane request cannot safely span two Mali groups.
+                auto *cast = nir_def_as_alu_or_null(args[3].ssa);
+                auto *size = cast && cast->op == nir_op_u2u16
+                                 ? nir_def_as_intrinsic_or_null(cast->src[0].src.ssa) : nullptr;
+                if (!size || size->intrinsic != nir_intrinsic_load_subgroup_size)
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "dynamic shuffle-and-fill modulo: " + op);
+                width = target_.subgroup_size;
+            }
+            uint64_t delta = 0;
+            if (width < 2 || width > target_.subgroup_size || (width & (width - 1)) ||
+                (eval_const_u64(a2(), delta) && delta > width))
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, "unsupported shuffle-and-fill range: " + op);
+
+            // Delta is uniform by the MSL contract. Each source lane below
+            // delta contributes its filling value instead of its data. Select
+            // before shuffling to need only one shuffle per component.
+            meta_.uses_subgroups = true;
+            const int mask = static_cast<int>(width - 1);
+            nir_def *lane = nir_load_subgroup_invocation(&b_);
+            nir_def *d = as_u32(a2());
+            nir_def *fill = nir_ult(&b_, nir_iand_imm(&b_, lane, mask), d);
+            nir_def *source = nir_bcsel(&b_, fill, a1(), a0());
+            nir_def *index = nir_ior(&b_, nir_iand_imm(&b_, lane, ~mask),
+                                     nir_iand_imm(&b_, nir_iadd(&b_, lane, d), mask));
+            out.ssa = apply_per_comp(source, [&](nir_def *c) { return _nir_build_shuffle(&b_, c, index); });
+            return true;
+        }
         if (starts_with(op, "air.simd_shuffle_down.") && a0() && a1()) {
             meta_.uses_subgroups = true;
             nir_def *delta = as_u32(a1());
