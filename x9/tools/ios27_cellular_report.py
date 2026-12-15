@@ -25,6 +25,8 @@ DUMP = {
     "fActivationEnabled = ": "activation_enabled",
     "fBasebandActivatedSink = ": "baseband_activated",
 }
+ACTIVATION_STREAMS = frozenset(("pp", "pp.mdl", "pp.mas", "server.activation"))
+TICKET_STATUS = re.compile(r"isTicketAvailable = (true|false) source = [^\r\n]+")
 CHANNEL = re.compile(r"DATA\.QMIContext\.([12]):0:IPv([46])")
 READY = ("setQMIChannelState: Changing state from "
          "QMIDataContextIPBase::QMIContextCommunicationChannelState::WAITING_FOR_IP_PREF_RESPONSE "
@@ -44,6 +46,10 @@ def event(category, message):
                 return key, message.endswith("true")
     if category == "pp.mas" and message == "No baseband activation ticket found":
         return "ticket_missing", None
+    if category == "pp.mdl" and (match := TICKET_STATUS.fullmatch(message)):
+        return "ticket_status", match[1] == "true"
+    if category == "server.activation" and message == "No ticket dictionary to extract URL":
+        return "no_ticket_dictionary", None
     if match := CHANNEL.fullmatch(category):
         if message == READY:
             return "ipv" + match[2] + "_initialized", match[1]
@@ -61,7 +67,7 @@ def event(category, message):
 
 
 def summarize(lines):
-    first = owner = None
+    first = last = activation_last = owner = None
     events = []
     for seq, line in enumerate(lines):
         row = json.loads(line)
@@ -80,18 +86,28 @@ def summarize(lines):
         seconds = calendar.timegm(datetime.datetime.fromisoformat(stamp[1]).timetuple())
         ns = seconds * 10**9 + int((stamp[2] or "").ljust(9, "0"))
         first = ns if first is None else min(first, ns)
-        if item := event(row.get("category") or "", row.get("message") or ""):
+        last = ns if last is None else max(last, ns)
+        category = row.get("category") or ""
+        if category in ACTIVATION_STREAMS:
+            activation_last = ns if activation_last is None else max(activation_last, ns)
+        if item := event(category, row.get("message") or ""):
             events.append((ns, seq, *item))
     if owner is None:
         raise ValueError("no CommCenter records")
 
     # Archive iteration order is not chronological. Separate the last off/on
     # cycle from a complete service dump, even within the same boot and PID.
-    result = dict(last_dump=None, ticket_missing_ms=None, last_activation_off_ms=None,
-                  last_baseband=None, since_last_off={"sim1": {}, "sim2": {}})
+    def elapsed(ns):
+        return None if ns is None else (ns - first) // 10**6
+
+    result = dict(last_dump=None, ticket_missing_ms=None, ticket_status=None, last_activation_off_ms=None,
+                  last_baseband=None, capture_last_ms=elapsed(last),
+                  activation_stream_last_ms=elapsed(activation_last), post_cycle_ticket=None,
+                  since_last_off={"sim1": {}, "sim2": {}})
     snapshot = None
     for ns, _, key, value in sorted(events):
-        ms = (ns - first) // 10**6
+        ms = elapsed(ns)
+        post_cycle = result["post_cycle_ticket"]
         if key == "begin":
             result["last_dump"] = None
             snapshot = {}
@@ -107,10 +123,21 @@ def summarize(lines):
                     snapshot[key] = value
         elif key == "ticket_missing":
             result["ticket_missing_ms"] = ms
+            if post_cycle is not None:
+                post_cycle["missing_ms"] = ms
+        elif key == "ticket_status":
+            result["ticket_status"] = dict(at_ms=ms, available=value)
+            if post_cycle is not None:
+                post_cycle["status"] = result["ticket_status"]
+        elif key == "no_ticket_dictionary":
+            if post_cycle is not None:
+                previous = post_cycle["no_dictionary"]
+                post_cycle["no_dictionary"] = dict(last_ms=ms, lines=1 if previous is None else previous["lines"]+1)
         elif key == "baseband":
             result["last_baseband"] = dict(at_ms=ms, activated=value)
             if not value:
                 result["last_activation_off_ms"] = ms
+                result["post_cycle_ticket"] = dict(status=None, missing_ms=None, no_dictionary=None)
                 result["since_last_off"] = {"sim1": {}, "sim2": {}}
                 snapshot = None
         elif key == "attach":

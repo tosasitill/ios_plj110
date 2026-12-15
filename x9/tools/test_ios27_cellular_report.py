@@ -66,6 +66,42 @@ class CellularReportTest(unittest.TestCase):
         self.assertEqual(report["ticket_missing_ms"], 0)
         self.assertEqual(report["since_last_off"]["sim1"], {})
 
+    def test_keep_post_cycle_dictionary_checks_and_capture_coverage_separate(self):
+        rows = [
+            line("17", "pp.mas", "No baseband activation ticket found"),
+            line("18", "pp.mdl", "isTicketAvailable = false source = PRIVATE"),
+            line("19", "server.activation", "No ticket dictionary to extract URL"),
+            line("20", SC, "Baseband activation status: false"),
+            line("21", SC, "Baseband activation status: true"),
+            line("22", "server.activation", "No ticket dictionary to extract URL"),
+            line("23", "server.activation", "No ticket dictionary to extract URL"),
+            line("24", "pp", "Unlocking postponement ticket"),
+            line("29", "some.other.category", "PRIVATE"),
+        ]
+        report = summarize(reversed(rows))
+        self.assertEqual(report["capture_last_ms"], 12000)
+        self.assertEqual(report["activation_stream_last_ms"], 7000)
+        self.assertEqual(report["ticket_status"], dict(at_ms=1000, available=False))
+        self.assertEqual(report["post_cycle_ticket"], dict(
+            status=None, missing_ms=None, no_dictionary=dict(last_ms=6000, lines=2)))
+        self.assertIsNone(report["last_dump"])
+        self.assertNotIn("PRIVATE", json.dumps(report))
+
+    def test_unavailable_snapshot_and_new_availability_do_not_conflict(self):
+        rows = [
+            line("10", SC, "Baseband activation status: false"),
+            line("11", "pp.mdl", "isTicketAvailable = false source = PRIVATE"),
+            line("12", "pp.mas", "No baseband activation ticket found"),
+            line("13", "pp.mdl", "isTicketAvailable = true source = PRIVATE"),
+            line("14", "pp.mdl", "isTicketAvailable = false source = "),
+        ]
+        report = summarize(rows)
+        self.assertEqual(report["post_cycle_ticket"], dict(
+            status=dict(at_ms=3000, available=True), missing_ms=2000, no_dictionary=None))
+        self.assertEqual(report["activation_stream_last_ms"], 4000)
+        self.assertEqual(report["capture_last_ms"], 4000)
+        self.assertNotIn("PRIVATE", json.dumps(report))
+
     def test_ignore_unrelated_contexts_and_private_text(self):
         records = [line("20", SC, "DATA:: fTicketAvailableSink: false PRIVATE"),
                    line("20", "DATA.QMIContext.1:4:IPv4", READY),

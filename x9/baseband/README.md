@@ -17,7 +17,16 @@
 - **观察**：CommCenter 的 `pp.mas` 报没有基带激活票据，`pp.mdl` 报没有缓存票据；
   23:29:51.209 的 Data Service 快照为 `fActivationEnabled=true`、
   `fTicketAvailableSink=false`、`fBasebandActivatedSink=true`。此快照在基带状态转为
-  false（23:29:51.269）前，不可当作复位后的新快照。
+  false（23:29:51.269）前，不可当作复位后的新快照。四条成对的 DSD `0x24` 响应在
+  USB 和磁盘的相对偏差约 215–216 ms；按该对照，快照记录和 USB 复位请求近乎同刻，
+  不据此判两者毫秒级顺序。
+- **恢复后的激活证据**：23:29:51.933、51.984 的独立 `server.activation` 记录仍报
+  `No ticket dictionary to extract URL`。23:31:18 的 `Unlocking postponement ticket`
+  仅记录请求侧动作；没有票据可用或接受结果。CommCenter 捕获到 23:33:02，
+  mobileactivationd 的最后记录到 23:30:01，不能用后段无记录推断没有再尝试。
+  22:31、22:51、23:10 归档也各有一次找不到基带票据；22:51 和 23:10 的多次状态
+  恢复仍见无票据字典。现有 BSP 兼容应答不是有效票据的确认，USB 开机初期
+  `bbticket.der` 的 ENOENT 和 AP 启动票据不是同一验证机制。
 - **观察**：23:29:51.316 基带状态转回 true。WDS 两卡的 context 0 均完成 BindMux 与
   IPv4/IPv6 首选族设置，SIM1 DSD 收到 5G SA，原始附着恢复，已有 Settings.1:0 的激活器。
   23:30:22.257 的 Internet.1 观察器仍报告 `kDataNotSupported{context is not assigned}`。
@@ -39,8 +48,10 @@ python3 -IB -m unittest discover -s x9/tools -p 'test_ios27_cellular_report.py' 
 ```
 
 工具拒绝混合开机或进程，按 UTC 排序；仅输出固定字段、相对首条 CommCenter 记录的毫秒
-和独立 USB 区间。最后一份完整快照与末次基带停用以后的观测分开；快照缺失或不完整为
-`null`，字段缺失不代表 false。不得据此认定两路时间自动对齐或曾有联网成功。
+和独立 USB 区间。最后一份完整快照与末次基带停用以后的观测分开；后者单独统计找不到
+票据字典、票据未找到及实际可用性报告。CommCenter 整体和激活相关类别各有最后可见时刻，
+不是连续捕获或完整成功/失败的保证。缺失字段为 `null` 而非 false。不得据此认定两路
+时间自动对齐、系统已接受凭据或曾有联网成功。
 
 ## 历史基线 · iOS 16（2026-11-26）
 

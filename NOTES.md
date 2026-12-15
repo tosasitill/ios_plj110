@@ -26,8 +26,8 @@ OPPO Find X9（PLJ110，MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D9
 - **蜂窝数据（12-15 23:29，真机观察，未联网）**：同轮 CommCenter 已创建 WDS 客户端，
   SIM1 收到 5G SA 状态，IPv4/IPv6 控制通道都已初始化。Internet 激活检查仍报
   `context is not assigned`。激活服务报找不到基带激活票据；完整快照为激活检查开启、
-  基带已激活、票据不可用。该快照早于 USB 记录的复位请求，之后未见新的完整快照。
-  USB 末次状态（220.565 s）：控制、会话、DPMAIF ready，未见 WDS Start，四路均未绑，
+  BSP 兼容状态为已激活、票据不可用。快照先于 CommCenter 的停用通知；状态恢复后
+  激活服务仍两次报找不到票据字典，未见票据变可用。USB 末次状态（220.565 s）：控制、会话、DPMAIF ready，未见 WDS Start，四路均未绑，
   无有效收发。见[基带 README](x9/baseband/README.md#cellular-24a446)。
 - **App 开关闪屏（r2103，日志观察，未验收）**：12-15 22:51 一轮配套系统与 USB 日志
   录下设置与电话合计 5 次进前台、5 次退后台。用 RTC 对齐后，5 次退出区间均有 backboardd
