@@ -291,6 +291,9 @@ impl Resolver for NoResolver {
 }
 
 pub struct Emitted {
+    /// (Resource ID, GPU write) in descriptor order, then explicit USE_RESOURCE order.
+    /// Consumed by the device before submission, not part of the GPU stream or wire ABI.
+    pub resource_uses: Vec<(u64, bool)>,
     pub stream: StreamWriter,
     pub ranges: Vec<X9nmPhysRange>,
     pub event_waits: Vec<X9nmFenceDependency>,
@@ -352,7 +355,15 @@ pub fn emit_with_scratch<R: Resolver>(
     scratch: &mut EmitScratch,
 ) -> Result<Emitted, PlanError> {
     scratch.reset_for_batch();
+    // Fold residency collection into lowering. In particular, don't make the device
+    // walk all the draw/bind commands a second time to rediscover USE_RESOURCE.
+    let mut resource_uses = Vec::with_capacity(batch.header.resource_count.min(X9NM_BATCH_MAX_RESOURCES as u32) as usize);
+    for i in 0..batch.header.resource_count {
+        let d = batch.resource(i).ok_or(PlanError::Malformed("resource"))?;
+        resource_uses.push((d.token.id, d.visibility.gpu_access & x9nm_access::WRITE != 0));
+    }
     let mut out = Emitted {
+        resource_uses,
         stream: StreamWriter::new(),
         ranges: Vec::new(),
         event_waits: Vec::new(),
@@ -391,7 +402,8 @@ pub fn emit_with_scratch<R: Resolver>(
                 l.flush_if_gpu()?;
             }
             x9nm_opcode::USE_RESOURCE => {
-                let _: X9nmUseResourcePayload = batch.payload(&c)?;
+                let p: X9nmUseResourcePayload = batch.payload(&c)?;
+                out.resource_uses.push((p.resource.id, p.access & x9nm_access::WRITE != 0));
             }
             x9nm_opcode::WAIT_FENCE | x9nm_opcode::SIGNAL_FENCE => {
                 let p: X9nmFencePayload = batch.payload(&c)?;
@@ -2376,6 +2388,23 @@ mod tests {
         let e = emit(&BatchView::parse(&bytes).unwrap()).unwrap();
         assert_eq!(e.stream.words(), &[0]);
         assert_eq!(e.event_signals.len(), 1);
+    }
+
+    #[test]
+    fn wire_resource_uses_keep_access_and_explicit_duplicates() {
+        let mut b = BatchBuilder::new();
+        let token = |id| X9nmResourceToken { id, ..Default::default() };
+        let mut d = X9nmResourceDescriptor { token: token(7), ..Default::default() };
+        d.visibility.gpu_access = x9nm_access::WRITE;
+        b.add_resource(d).unwrap();
+        b.add_resource(X9nmResourceDescriptor { token: token(9), ..Default::default() }).unwrap();
+        for (id, access) in [(7, x9nm_access::READ), (9, x9nm_access::WRITE), (12, x9nm_access::READ)] {
+            b.push(x9nm_opcode::USE_RESOURCE, Some(&X9nmUseResourcePayload { resource: token(id), access, stages: 0 })).unwrap();
+        }
+        let bytes = b.finish(1, 1, 0).unwrap();
+        let e = emit(&BatchView::parse(&bytes).unwrap()).unwrap();
+        assert_eq!(e.resource_uses, [(7, true), (9, false), (7, false), (9, true), (12, false)]);
+        assert_eq!(e.stream.words(), &[0]);
     }
 
     #[test]

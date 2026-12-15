@@ -745,3 +745,112 @@ fn recorded_damage_survives_async_rotation_and_surface_recreation() {
     }
     unsafe { x9nm_device_close(dev) };
 }
+
+/// Pre-recorded resource lists, through the same FFI entry as the renderer. The recorder
+/// appends every reference (including repeats). Exclude allocation and buffer creation.
+#[test]
+#[ignore]
+fn perf_ffi_resource_lists() {
+    let (mock, dev) = open(Mock::default());
+    let q = create_queue(dev);
+    let rec = Rec::default();
+    let mut v = rec.view();
+    let buffers: Vec<_> = (0..8192).map(|_| create_buf(dev, 64)).collect();
+    for (n, repeats, iters) in [(8, 64, 200), (128, 4, 200), (1024, 2, 40), (8192, 2, 8)] {
+        let tokens = buffers[..n].repeat(repeats);
+        v.resources = tokens.as_ptr();
+        v.resource_count = tokens.len() as u32;
+        v.resource_cap = v.resource_count;
+        let mut times = Vec::with_capacity(iters);
+        for frame in 0..iters + 2 {
+            let mut f: X9nmFenceToken = unsafe { std::mem::zeroed() };
+            let start = Instant::now();
+            let rc = unsafe { x9nm_batch_commit_recorded(dev, q, &v, core::ptr::null(), 0, 0, &mut f) };
+            let us = start.elapsed().as_secs_f64() * 1e6;
+            assert_eq!(rc, OK);
+            if frame >= 2 {
+                times.push(us);
+            }
+            let mut m = mock.lock().unwrap();
+            m.streams.clear();
+            m.indices.clear();
+            m.cache_ops.clear();
+        }
+        times.sort_by(|a, b| a.total_cmp(b));
+        println!("[RES] n={n} repeats={repeats} p50={:.2} p95={:.2} us",
+                 percentile(&times, 0.50), percentile(&times, 0.95));
+    }
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn recorded_resource_index_preserves_full_tokens_and_resets() {
+    let mut scratch = RecorderScratch::default();
+    let token = |id| X9nmResourceToken { id, ..Default::default() };
+    let collisions: Vec<_> = (0..16).map(|i| token(1 + i * 256)).collect();
+    assert!(scratch.collect_resources(&collisions.repeat(20)).is_ok());
+    assert_eq!(scratch.resources, collisions);
+    for n in [0, 1, 31, 32, 33, 1024, 2, 64] {
+        let mut expected: Vec<_> = (1..=n).rev().map(token).collect();
+        if n > 0 {
+            expected.extend([
+                X9nmResourceToken { flags: 1, ..token(1) },
+                X9nmResourceToken { generation: 1, ..token(1) },
+                X9nmResourceToken { kind: 1, ..token(1) },
+            ]);
+        }
+        let mut input = expected.repeat(2);
+        input.push(token(0));
+        assert_eq!(scratch.collect_resources(&input).unwrap_err().code, ERR_INVALID_ARG);
+        input.pop();
+        assert!(scratch.collect_resources(&input).is_ok());
+        assert_eq!(scratch.resources, expected);
+    }
+}
+
+#[test]
+fn recorded_uses_validate_before_retirement_and_keep_the_fence() {
+    let mut backend = Mock::default();
+    backend.async_submit = true;
+    let (_, dev) = open(backend);
+    let q = create_queue(dev);
+    let table: Vec<_> = (0..40).map(|_| create_buf(dev, 64)).collect();
+    let refs = table.repeat(3);
+    let explicit = create_buf(dev, 64);
+    let commit = |r: &Rec| {
+        let mut v = r.view();
+        v.resources = refs.as_ptr();
+        v.resource_count = refs.len() as u32;
+        v.resource_cap = v.resource_count;
+        let mut f = X9nmFenceToken::default();
+        let rc = unsafe { x9nm_batch_commit_recorded(dev, q, &v, core::ptr::null(), 0, 0, &mut f) };
+        (rc, f)
+    };
+    let mut malformed = Rec::default();
+    malformed.push(x9nm_opcode::USE_RESOURCE, &[0; 8]);
+    assert_eq!(commit(&malformed).0, ERR_PLAN);
+
+    let usage = |resource| X9nmUseResourcePayload { resource, access: x9nm_access::WRITE, stages: 0 };
+    let spare = create_buf(dev, 64);
+    let mut rejected = Rec::default();
+    rejected.push(x9nm_opcode::USE_RESOURCE, bytes_of(&usage(spare)));
+    rejected.push(x9nm_opcode::USE_RESOURCE, bytes_of(&usage(X9nmResourceToken { id: u64::MAX, ..spare })));
+    assert_eq!(commit(&rejected).0, ERR_INVALID_ARG);
+    assert_eq!(unsafe { x9nm_resource_release(dev, spare.id) }, OK);
+    assert_eq!(crate::tests::stats(dev).retired_pending, 0, "no phantom use on failure");
+
+    let mut r = Rec::default();
+    r.push(x9nm_opcode::USE_RESOURCE, bytes_of(&usage(table[0])));
+    r.push(x9nm_opcode::NOP, &[]);
+    r.push(x9nm_opcode::USE_RESOURCE, bytes_of(&usage(explicit)));
+    let (rc, f) = commit(&r);
+    assert_eq!(rc, OK);
+    for t in table.iter().chain([&explicit]) {
+        assert_eq!(unsafe { x9nm_resource_release(dev, t.id) }, OK);
+    }
+    assert_eq!(crate::tests::stats(dev).retired_pending, 41);
+    assert_eq!(commit(&r).0, ERR_INVALID_ARG, "released IDs still in flight are not live");
+    assert_eq!(unsafe { x9nm_fence_wait(dev, f, 0) }, OK);
+    assert_eq!(crate::tests::stats(dev).retired_pending, 0);
+    unsafe { x9nm_device_close(dev) };
+}

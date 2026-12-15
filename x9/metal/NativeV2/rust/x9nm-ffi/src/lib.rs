@@ -383,7 +383,61 @@ unsafe fn recorded_table<'a, T>(p: *const T, n: u32, cap: u32, max: u64) -> Resu
     Ok(unsafe { core::slice::from_raw_parts(p, n as usize) })
 }
 
-/// Serializes a recorder into a builder. Every table is checked against its count and capacity; every
+// x9nm_rec_use appends every token, including repeated bindings. Keep first-use
+// order and compare the entire token. For few distinct resources a linear scan
+// is cheaper; after that, index the prefix once rather than rescan it per use.
+#[derive(Default)]
+struct RecorderScratch {
+    resources: Vec<X9nmResourceToken>,
+    ranges: Vec<X9nmPhysRange>,
+    seen: std::collections::HashSet<(u64, u32, u16, u16)>,
+}
+
+impl RecorderScratch {
+    fn collect_resources(&mut self, input: &[X9nmResourceToken]) -> Result<()> {
+        const LINEAR: usize = 32;
+        let key = |t: &X9nmResourceToken| (t.id, t.generation, t.kind, t.flags);
+        self.resources.clear();
+        // A short list of repeatedly bound textures can still name hundreds of tokens.
+        // Treat the direct-mapped slots strictly as hints: verify all fields on a hit,
+        // and fall back to the complete small list on collisions.
+        let mut recent = [0u8; LINEAR];
+        let mut tokens = input.iter().copied();
+        for t in tokens.by_ref() {
+            if t.id == 0 {
+                return Err(Error::new(ERR_INVALID_ARG, "resource token id 0"));
+            }
+            let slot = &mut recent[t.id as usize % LINEAR];
+            if self.resources.get(*slot as usize) == Some(&t) {
+                continue;
+            }
+            if let Some(i) = self.resources.iter().position(|&x| x == t) {
+                *slot = i as u8;
+            } else {
+                *slot = self.resources.len() as u8;
+                self.resources.push(t);
+                if self.resources.len() == LINEAR {
+                    break;
+                }
+            }
+        }
+        if tokens.len() != 0 {
+            self.seen.clear();
+            self.seen.extend(self.resources.iter().map(key));
+            for t in tokens {
+                if t.id == 0 {
+                    return Err(Error::new(ERR_INVALID_ARG, "resource token id 0"));
+                }
+                if self.seen.insert(key(&t)) {
+                    self.resources.push(t);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Validates and commits the recorder directly. Every table is checked against its count and capacity; every
 /// command's payload must lie inside the arena and start on an 8-byte boundary.
 fn commit_recorded_zero_copy(
     dev: &Device,
@@ -407,21 +461,12 @@ fn commit_recorded_zero_copy(
     let deps = unsafe { recorded_table(deps, dep_count, dep_count, X9NM_BATCH_MAX_DEPENDENCIES)? };
 
     thread_local! {
-        static SCRATCH: core::cell::RefCell<(Vec<X9nmResourceToken>, Vec<X9nmPhysRange>)> =
-            const { core::cell::RefCell::new((Vec::new(), Vec::new())) };
+        static SCRATCH: core::cell::RefCell<RecorderScratch> = core::cell::RefCell::default();
     }
     SCRATCH.with(|cell| {
         let mut scratch = cell.borrow_mut();
-        let (dedup_res, merged_ranges) = &mut *scratch;
-        dedup_res.clear();
-        for &t in resources {
-            if t.id == 0 {
-                return Err(Error::new(ERR_INVALID_ARG, "resource token id 0"));
-            }
-            if !dedup_res.iter().any(|&x| x == t) {
-                dedup_res.push(t);
-            }
-        }
+        scratch.collect_resources(resources)?;
+        let RecorderScratch { resources: dedup_res, ranges: merged_ranges, .. } = &mut *scratch;
         merged_ranges.clear();
         for &rg in ranges {
             if rg.bytes == 0 || rg.op == x9nm_range_op::NONE || rg.op > x9nm_range_op::CLEAN_INVALIDATE {

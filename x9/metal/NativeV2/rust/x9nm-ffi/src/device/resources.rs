@@ -699,20 +699,8 @@ impl Device {
     /// Records last use (and GPU writes to IOSurface shadows) of the resources a batch names, plus
     /// every member of the residency sets attached to its queue. Returns the CLEAN ranges of all
     /// pending CPU writes.
-    pub(super) fn note_commit(g: &mut Inner, view: &BatchView<'_>, queue: u32, seq: u64) -> Result<Vec<X9nmPhysRange>> {
-        let mut ids: Vec<(u64, bool)> = Vec::with_capacity(view.header.resource_count as usize);
-        for i in 0..view.header.resource_count {
-            if let Some(d) = view.resource(i) {
-                ids.push((d.token.id, d.visibility.gpu_access & x9nm_access::WRITE != 0));
-            }
-        }
-        for i in 0..view.header.command_count {
-            let c = view.command(i).ok_or(Error::new(ERR_PLAN, "command"))?;
-            if c.opcode == x9nm_opcode::USE_RESOURCE {
-                let p: X9nmUseResourcePayload = view.payload(&c)?;
-                ids.push((p.resource.id, p.access & x9nm_access::WRITE != 0));
-            }
-        }
+    pub(super) fn note_commit(g: &mut Inner, ids: Vec<(u64, bool)>, queue: u32, seq: u64) -> Result<Vec<X9nmPhysRange>> {
+        // Validate every ID before changing any last-use fence or shadow seed.
         for &(id, _) in &ids {
             match g.res.resources.get(&id) {
                 Some(r) if !r.released => {}

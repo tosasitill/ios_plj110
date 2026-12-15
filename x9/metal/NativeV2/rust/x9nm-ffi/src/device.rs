@@ -495,13 +495,13 @@ impl Device {
                 res?
             }
         };
-        let (ng, res) = self.commit_prepared(g, queue, view, emitted, staged);
+        let (ng, res) = self.commit_prepared(g, queue, emitted, staged);
         drop(ng);
         res
     }
 
     /// Event check, commit bookkeeping, then hold or submit. A refused batch releases its window.
-    fn commit_prepared<'a>(&'a self, mut g: MutexGuard<'a, Inner>, queue: u32, view: &BatchView<'_>, mut emitted: Emitted, staged: Option<compute::Staged>) -> (MutexGuard<'a, Inner>, Result<X9nmFenceToken>) {
+    fn commit_prepared<'a>(&'a self, mut g: MutexGuard<'a, Inner>, queue: u32, mut emitted: Emitted, staged: Option<compute::Staged>) -> (MutexGuard<'a, Inner>, Result<X9nmFenceToken>) {
         for d in emitted.event_waits.iter().chain(emitted.event_signals.iter()) {
             if g.events.is_shared(d.token.queue_id).is_none() {
                 compute::discard(&mut g, staged);
@@ -509,7 +509,9 @@ impl Device {
             }
         }
         let seq_next = g.next_seq + 1;
-        let cleans = match Self::note_commit(&mut g, view, queue, seq_next) {
+        // Held submissions need only their streams and waits, not the resource list.
+        let uses = core::mem::take(&mut emitted.resource_uses);
+        let cleans = match Self::note_commit(&mut g, uses, queue, seq_next) {
             Ok(c) => c,
             Err(e) => {
                 compute::discard(&mut g, staged);
