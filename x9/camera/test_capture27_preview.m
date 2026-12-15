@@ -24,7 +24,7 @@ static struct {
 static struct {
     bool statusOpen, streamOpen;
     uint32_t sensor, retired, reads, stops, closes, tick;
-    uint32_t starts, peeks, peekTimeouts;
+    uint32_t starts, peeks, peekTimeouts, interruptPeek;
     unsigned statusOpens, statusCloses, capacityChecks, failCapacity;
     unsigned fullAttempts, streamChecks;
     int statusCloseError, streamCheckError;
@@ -171,10 +171,11 @@ static ssize_t test_read(int fd, void *bytes, size_t n)
     struct hakios_camera_frame *f = &source.head;
     if (n == sizeof(*f)) {
         source.peeks++;
-        if (source.peekTimeouts) {
-            source.peekTimeouts--;
+        bool interrupted = source.peeks == source.interruptPeek;
+        if (interrupted || source.peekTimeouts) {
+            if (!interrupted) source.peekTimeouts--;
             if (source.advanceOnTimeout) source.generation++;
-            errno = EAGAIN;
+            errno = interrupted ? EINTR : EAGAIN;
             return -1;
         }
     } else {
@@ -518,6 +519,52 @@ static void check_first_frame(void)
     assert(source.peeks == 1 && source.stops == 1 && source.closes == 1);
 }
 
+static void check_interrupted_peek(void)
+{
+    memset(&source,0,sizeof(source));
+    X9Capture27 *s = NULL;
+    struct observer o = {0};
+    source.interruptPeek = 1;
+    assert(!X9Capture27Start(X9_CAMERA_BACK,&s));
+    assert(source.peeks == 2 && source.starts == 1 && !source.stops);
+    assert(!X9Capture27Publish(s,observe,&o));
+    CFRelease(copy_checked(s,1280,720));
+    source.interruptPeek = source.peeks + 1;
+    assert(!X9Capture27SetZoom(s,3.f));
+    assert(source.peeks == 4 && source.starts == 2 && !source.stops);
+    assert(o.updates == 2 && o.last.currentSensor == X9_CAMERA_TELEPHOTO);
+    CFRelease(copy_checked(s,1280,720));
+    assert(source.reads == 2 && source.fullAttempts == 2);
+    check_stop(&s,&o);
+
+    // EINTR and EAGAIN must not each buy a retry. Refuse another read on a
+    // generation change or fault, even if the first error was only a signal.
+    const struct {
+        unsigned interruptAt, timeouts;
+        int readError, result;
+        bool advance, fault;
+        unsigned attempts;
+    } cases[] = {
+        {1, 1, 0,     EAGAIN, false, false, 2},
+        {2, 1, 0,     EINTR,  false, false, 2},
+        {1, 0, EINTR, EINTR,  false, false, 2},
+        {1, 0, 0,     ESTALE, true,  false, 1},
+        {1, 0, 0,     EIO,    false, true,  1},
+    };
+    for (size_t i=0; i<sizeof(cases)/sizeof(*cases); ++i) {
+        memset(&source,0,sizeof(source));
+        source.interruptPeek = cases[i].interruptAt;
+        source.peekTimeouts = cases[i].timeouts;
+        source.readError = cases[i].readError;
+        source.advanceOnTimeout = cases[i].advance;
+        source.faultOnTimeout = cases[i].fault;
+        assert(X9Capture27Start(X9_CAMERA_FRONT,&s) == cases[i].result && !s);
+        assert(source.peeks == cases[i].attempts && !source.fullAttempts);
+        assert(source.starts == 1 && source.stops == 1 && source.closes == 1);
+    }
+    puts("Mac interrupted peek: start + switch recovered, 5 stop paths, no repeated control");
+}
+
 static void check_format(uint32_t sensor, uint32_t width, uint32_t height)
 {
     memset(&source, 0, sizeof(source));
@@ -731,6 +778,7 @@ int main(void)
                 check_observer_failure();
                 check_single_rear();
                 check_first_frame();
+                check_interrupted_peek();
                 check_wait_retirement();
                 check_demand();
                 check_renderer_transition();

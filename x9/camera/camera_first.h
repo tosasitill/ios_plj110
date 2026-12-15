@@ -30,7 +30,10 @@ static inline int x9_camera_first_header_generation(int fd, uint32_t sensor,
     int e = x9_camera_live_generation(fd, sensor, &generation);
     if (e) return e;
     ssize_t n = read(fd, first, sizeof(*first));
-    if (n < 0 && errno == EAGAIN) {
+    // A signal can interrupt the non-consuming peek before any bytes arrive.
+    // Interruption and timeout share a single extra wait, never a new SENSOR
+    // command. Verify that the same stream is still live before that wait.
+    if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
         e = x9_camera_live_generation(fd, sensor, &generation);
         if (e) return e;
         n = read(fd, first, sizeof(*first));
