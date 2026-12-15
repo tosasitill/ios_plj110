@@ -12,16 +12,30 @@
 #include "../kernel/src/bsd/dev/x9_microphone.h"
 
 static struct x9_mic_status page;
-static int probe_error;
+static int probe_error, open_error;
+static unsigned attempts, starts, stops;
 static int status_open(const char *path, int flags, ...)
 {
+    if (!strcmp(path, X9_MIC_DEVICE)) {
+        assert(flags == (O_RDONLY | O_NONBLOCK | O_CLOEXEC));
+        ++attempts;
+        if (open_error) { errno=open_error; return -1; }
+        return 46;
+    }
     assert(!strcmp(path, X9_MIC_STATUS_DEVICE) && flags == (O_RDONLY | O_CLOEXEC));
     return 45;
 }
 static int fake_close(int fd) { assert(fd == 45 || fd == 46); return 0; }
 static int fake_status(int fd, unsigned long request, ...)
 {
+    if (fd == 46 && request == X9_MIC_START) {
+        ++starts;
+        page.flags = X9_MIC_READY | X9_MIC_RUNNING;
+        ++page.generation;
+        return 0;
+    }
     if (fd == 46 && request == X9_MIC_STOP) {
+        ++stops;
         page.flags = X9_MIC_READY;
         ++page.generation;
         return 0;
@@ -135,6 +149,24 @@ int main(void)
     assert(!interface.StopIO(&driver,CODEC,7));
     assert(children==2 && lists==11 && listed && !stale);
     children=0;
+    /* A competing owner can acquire the exclusive fd after our status
+     * check. Unavailability is immediate, but the next explicit StartIO
+     * must remain eligible after a clean probe. Never start on a timer. */
+    open_error=EBUSY;
+    assert(interface.StartIO(&driver,CODEC,7)==unavailable);
+    assert(attempts==1 && !starts && stops==1 && mic<0 && !listed && !running);
+    open_error=0;
+    refresh_control_state(NULL);
+    if (io_fault || !listed) {
+        fprintf(stderr,"FAIL: transient open EBUSY latched a permanent microphone failure\n");
+        return 1;
+    }
+    assert(attempts==1 && !starts && stops==1);
+    assert(!interface.StartIO(&driver,CODEC,7));
+    assert(attempts==2 && starts==1 && stops==1 && running==1);
+    assert(!interface.StopIO(&driver,CODEC,7));
+    assert(!running && starts==1 && stops==2 && !io_fault && listed && !stale);
+    children=0;
     /* A real-time fault stays latched even after a successful STOP and
      * a healthy backend snapshot. The driver cannot start in that state. */
     mic=46; running=1; clients[0]=(struct client){.id=7,.used=true,.running=true};
@@ -146,6 +178,15 @@ int main(void)
     assert(mic<0 && io_fault && !listed && !has_codec());
     assert(interface.StartIO(&driver,CODEC,7)==unavailable);
     assert(!stale && !children);
-    puts("PASS: microphone withdrawal, recovery, reentrancy, bounded retry, faulted STOP");
+    /* Access denial is not contention. A good status snapshot cannot
+     * clear it, and a refused open owns nothing to start or stop. */
+    io_fault=false;
+    refresh_control_state(NULL);
+    assert(listed);
+    open_error=EPERM;
+    assert(interface.StartIO(&driver,CODEC,7)==unavailable);
+    refresh_control_state(NULL);
+    assert(io_fault && !listed && !running && attempts==3 && starts==1 && stops==3);
+    puts("PASS: microphone topology, reentrancy, bounded retry, EBUSY recovery, faulted STOP, EPERM");
     return 0;
 }
