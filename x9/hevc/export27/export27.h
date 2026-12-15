@@ -7,6 +7,15 @@
 // this object alive through X9HEVC27Finish. Only publish the new file on success.
 @interface X9Movie27 : NSObject
 - (instancetype)initWithURL:(NSURL *)url nominalFPS:(int)fps;
+// Explicit opt-in: existing permission. Packed PCM16 or Float32 mono/stereo
+// at 44.1 or 48 kHz on the same clock as video. Begin exactly once at the PTS of the first submitted video
+// frame, before audio or VT submission. Never silently lose the audio track.
+- (instancetype)initWithURL:(NSURL *)url nominalFPS:(int)fps withAudio:(BOOL)audio;
+- (BOOL)beginAtVideoPTS:(CMTime)pts;
+- (BOOL)setVideoTransformBeforeStart:(CGAffineTransform)transform;
+- (BOOL)appendAudio:(CMSampleBufferRef)pcm;
+@property(nonatomic,readonly) CMTime audioEnd; // last accepted audio endpoint
+@property(nonatomic,readonly) uint64_t videoCount; // read only after drain
 - (instancetype)init NS_UNAVAILABLE;
 // Call once after draining, passing the first submit/drain failure, if any.
 - (void)finishWithStatus:(OSStatus)status completion:(void (^)(BOOL success))done;
