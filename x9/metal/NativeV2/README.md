@@ -1,5 +1,41 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
+## r96 / r2084：真机卡顿与着色器缓存（2026-12-15）
+
+r96 在 1.665 秒激活 r2084，21.276 秒 SpringBoard 查到该版本。用户反馈交互更卡。
+下表汇总各自约 96 秒的 USB 日志，不是相同操作的 A/B，也不是实测屏幕帧率。
+
+| 日志计数或耗时 | r93 / r2083 | r96 / r2084 |
+| --- | ---: | ---: |
+| 软件呈现次数（各 47 个 `METRICS frames` 窗口） | 2,839 | 4,027 |
+| swap 到呈现结束 ≥17 ms（`METRICS latency` 分桶） | 6 | 5 |
+| 异步队列入队至完成最大值（已记录窗口） | 18.224 ms | 17.205 ms |
+| 纹理分配失败（backboardd / iconservicesagent） | 28 / 1 | 2 / 9 |
+| 着色器缓存初始化 I/O 失败 | 0 | 6 |
+
+r96 的一个长样本（2,521.9 ms）与 35.431–37.950 秒的熄屏区间重叠；
+其余窗口最大 19.1 ms。队列计时不含提交前的等待或编译，呈现计时也不反映
+应用迟迟未交帧，不能用这些数字排除交互卡顿。
+
+**本轮之后的主机修复。** r96 的 `backboardd`、`SpringBoard`、`cameracaptured`
+等 6 个进程报 `cache=off`。`-21` 是编译器的 `X9NMC_ERR_IO`，此处对应
+`x9nm_cache_open` 初始化用户目录下的 `v3` 失败，不是系统 errno。
+[缓存目录处理](cpp/air-to-nir/src/x9nm_cache_dirs.hpp)改为先创建缺失的末级目录，
+只在父目录确实缺失时向上查找，并重试被中断的调用。权限拒绝或路径被普通文件
+占用仍会失败。两种可复现的误失败已在 Mac 排除，日志没有记录本机失败时的
+errno，尚未验证 r96 的缓存是否会恢复或卡顿是否改善。
+
+在本目录下用 macOS 命令行工具单独验证缓存目录，无需 Mesa 或 GPU：
+
+```sh
+cd cpp
+testdir=$(mktemp -d)
+clang++ -std=c++20 -O1 -Wall -Wextra -Werror -Wl,-dead_strip \
+  -fsanitize=address,undefined -fno-omit-frame-pointer \
+  -Iinclude -Iair-to-nir/include -Iair-to-nir/src tests/test_x9nm_cache_dirs.cpp \
+  air-to-nir/src/x9nm_cache.cpp -o "$testdir/cache-dirs" && "$testdir/cache-dirs"
+```
+
 ## iOS 27（24A446）：r2083 真机记录与后续修复
 
 **真机 · 2026-12-14。** r93 进入桌面；r94 中 backboardd、SpringBoard 和
