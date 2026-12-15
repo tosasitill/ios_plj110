@@ -246,7 +246,7 @@ def test():
             time.sleep(5)
             require(logger.poll() is None, 'logger 启动失败')
             flash(image)
-            for _ in range(22):
+            for _ in range(int(os.environ.get('PLJ_TEST_SECONDS', '110')) // 5):
                 time.sleep(5)
                 require(logger.poll() is None, 'logger 异常退出')
                 if rows('fastboot'):

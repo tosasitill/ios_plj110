@@ -1,16 +1,6 @@
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8252,8 +8252,7 @@
-  char data_dev[48]={0};
-  size_t n=strlen(sweet_x9_stock_root);
-  if(n<3||strcmp(sweet_x9_stock_root+n-2,"s1")){printf("X9 APFS DATA: stock root %s is not s1; Data not mounted\n",sweet_x9_stock_root);return;}
-- strlcpy(data_dev,sweet_x9_stock_root,sizeof(data_dev));
-- data_dev[n-1]='2';
-+ snprintf(data_dev,sizeof(data_dev),"%ss2",sweet_x9_stock_root);
-  {
-   char nm[24];
-   for(int d=0;d<4;d++)for(int s=1;s<=4;s++){
-@@ -8262,6 +8261,16 @@
+@@ -8262,6 +8262,16 @@
     int ne=vnode_lookup(nm,0,&nv,vfs_context_kernel());
     if(!ne)vnode_put(nv);
     printf("X9 APFS DATA: probe %s errno=%d\n",nm,ne);
