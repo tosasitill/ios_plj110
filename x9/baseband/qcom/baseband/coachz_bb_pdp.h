@@ -15,6 +15,7 @@ struct cbp_client {
     uint16_t bind_txn, family_txn, start_txn, stop_txn;
     uint8_t bind_pending, family_pending, start_pending, stop_pending;
     uint8_t mux, next_mux, family, next_family, active, settings;
+    uint8_t start_family; /* Pending intent, never an active route. */
     uint32_t handle;
 };
 static inline uint32_t cbp_family_bit(uint32_t family) { return family == 4u ? 1u : family == 6u ? 2u : 0u; }
@@ -25,6 +26,21 @@ static inline uint32_t cbp_byte(const uint8_t *sdu, uint32_t n, uint32_t type)
     return v && len == 1u ? *v : 0u;
 }
 static inline int cbp_mux_ok(uint32_t mux) { return mux >= 1u && mux <= CBP_INTERFACES; }
+/* A completion for a previous binding or a terminated session must not
+ * resurrect it. Keep the client's configured mux and family, not its handle. */
+static inline void cbp_retire_session(struct cbp_client *c)
+{
+    c->start_pending = c->start_family = 0;
+    c->active = c->settings = 0;
+    c->handle = 0;
+}
+/* A connected notification alone has no family. Never publish a stale
+ * default while a first start for another family still awaits its result. */
+static inline void cbp_note_connected(struct cbp_client *c)
+{
+    if (!c->start_pending || !c->start_family || c->start_family == c->family)
+        c->active = 1;
+}
 static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t n)
 {
     if (!cbd_sdu_ok(sdu, n)) return 0;
@@ -42,7 +58,9 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
             c->start_txn = (uint16_t)txn;
             c->start_pending = 1;
             const uint32_t family = cbp_byte(sdu, n, 0x19);
-            if (cbp_family_bit(family)) c->family = (uint8_t)family;
+            /* Pollers intersect the active family with the confirmed route.
+             * Publishing intent here would withdraw a still-live family. */
+            c->start_family = cbp_family_bit(family) ? (uint8_t)family : 0;
         } else if (id == CBP_STOP) {
             c->stop_txn = (uint16_t)txn;
             c->stop_pending = 1;
@@ -53,19 +71,25 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
         const uint32_t error = cbd_error(sdu, n);
         if (id == CBD_WDS_BIND_MUX_DATA_PORT && c->bind_pending && txn == c->bind_txn) {
             c->bind_pending = 0;
-            if (!error) { c->mux = c->next_mux; c->active = c->settings = 0; c->handle = 0; }
+            if (!error) { c->mux = c->next_mux; cbp_retire_session(c); }
         } else if (id == CBP_FAMILY && c->family_pending && txn == c->family_txn) {
             c->family_pending = 0;
             if (!error) c->family = c->next_family;
         } else if (id == CBP_START && c->start_pending && txn == c->start_txn) {
-            c->start_pending = 0;
+            const uint8_t family = c->start_family ? c->start_family : c->family;
+            c->start_pending = c->start_family = 0;
             if (!error) {
                 const uint32_t handle = cbd_u32(sdu, n, 1);
-                if (handle != 0xffffffffu) { c->handle = handle; c->active = 1; }
+                if (handle != 0xffffffffu) {
+                    if (c->handle != handle || c->family != family) c->settings = 0;
+                    c->family = family;
+                    c->handle = handle;
+                    c->active = 1;
+                }
             }
         } else if (id == CBP_STOP && c->stop_pending && txn == c->stop_txn) {
             c->stop_pending = 0;
-            if (!error) { c->active = c->settings = 0; c->handle = 0; }
+            if (!error) cbp_retire_session(c);
         } else if (id == CBP_SETTINGS) {
             if (!error) {
                 uint32_t len;
@@ -73,8 +97,9 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
                 if (cbd_find(sdu, n, 0x25, &len) && len == 17u) c->settings |= 2u;
             }
         } else if (id == CBP_STATUS && !error) {
-            c->active = cbp_byte(sdu, n, 1) == 2u;
-            if (!c->active) c->settings = 0;
+            if (cbp_byte(sdu, n, 1) == 2u) cbp_note_connected(c);
+            else if (c->active) cbp_retire_session(c);
+            else c->settings = 0; /* Inactive while first start is in flight. */
         } else return 0;
         return 1;
     }
@@ -82,8 +107,8 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
         uint32_t len;
         const uint8_t *v = cbd_find(sdu, n, 1, &len);
         if (!v || len != 2u) return 0;
-        c->active = v[0] == 2u;
-        if (!c->active) { c->settings = 0; c->handle = 0; }
+        if (v[0] == 2u) cbp_note_connected(c);
+        else cbp_retire_session(c);
         return 1;
     }
     return 0;

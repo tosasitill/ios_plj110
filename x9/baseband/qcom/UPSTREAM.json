@@ -53,7 +53,8 @@
     {
       "source": "platform/coachz-prelink/pending/baseband/coachz_bb_pdp.h",
       "path": "baseband/coachz_bb_pdp.h",
-      "sha256": "1dd76eb9a03488075c0ee7e428291ff4ecb4af835718df2a18ddda239f736dab"
+      "sha256": "1dd76eb9a03488075c0ee7e428291ff4ecb4af835718df2a18ddda239f736dab",
+      "patched_sha256": "01ab7c18a7add63a69847a2f92bd069ef4e17100f039e0fec63551bf4661941a"
     },
     {
       "source": "platform/coachz-prelink/pending/baseband/coachz_bb_qmux.h",
@@ -211,7 +212,8 @@
       "x9_bb opt-in",
       "bounded iOS16 handshake diagnostics",
       "pre-launchd PDP helper publication and reusable traffic-gate lock",
-      "public mbuf KPI header"
+      "public mbuf KPI header",
+      "passive PDP observer: commit a pending address family only on matching start success; cancel stale completions"
     ],
     "board_integration": {
       "source": "platform/coachz/patches/coachz-prelink-baseband.patch",
