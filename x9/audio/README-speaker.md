@@ -156,7 +156,7 @@ HAL 原生发现位置是 **`/System/Library/Audio/Plug-Ins/HAL/X9Audio.driver`*
 内容身份为按上述顺序拼接每项 `name ASCII + NUL + size LE64 + SHA256(file)`
 后的SHA256；完整资源以原子替换方式生成。
 
-**额外开关 `x9_speaker_hal=1` 默认0，且同时要求 `x9_audio=1` 或 `2`。**
+**额外开关 `x9_speaker_hal` 默认1（内核默认开启，`x9_speaker_hal=0` 关闭），且要求 `x9_audio=1` 或 `2`；iOS 27 启动配置已默认 `x9_audio=1 x9_speaker_hal=1`。**
 现有 `x9_audio` 参数不会自动安装 speaker HAL；没有修改默认 boot-config。
 获确认后，PID1才在可写原生UFS根盘上，将当次四文件写入
 `/private/var/x9/speaker/<identity>/hal/X9Audio.driver` 并只读 union 到原生发现目录。

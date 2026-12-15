@@ -73,7 +73,9 @@ def main():
     ap.add_argument('--developer-dir', type=Path)
     ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64',
                     help='arm64e is the iOS 27 build (system processes are arm64e; dyld gives them no arm64 bundle)')
-    ap.add_argument('--embed', action='store_true', help='emit complete signed resources for a final kernel build; no installation')
+    ap.add_argument('--embed', dest='embed', action='store_true', default=True,
+                    help='emit complete signed resources for the kernel (default); no installation')
+    ap.add_argument('--no-embed', dest='embed', action='store_false', help='skip the embedded speaker HAL header')
     a = ap.parse_args()
     dev = a.developer_dir or Path(json.loads((HERE.parent / 'build/local.json').read_text())['developer_dir'])
     ios = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
@@ -113,7 +115,7 @@ def main():
         'hal_bundle': str(bundle), 'pcm_abi': 1, 'uid': 'X9SpeakerDevice',
         'embedded_hal': embedded, 'audioctl_embedded': False,
         'publication_opt_in': 'x9_speaker_hal=1 with x9_audio=1 or 2',
-        'publication_default': False, 'installation_executed': False,
+        'publication_default': True, 'installation_executed': False,
         'passive_ready_discovery': True, 'physical_backend_registered': None,
         'hardware_tested': False, 'route_tested': False}, indent=2) + '\n')
     print(f'Built {bundle} and {tool}; not installed, physical audio not verified')

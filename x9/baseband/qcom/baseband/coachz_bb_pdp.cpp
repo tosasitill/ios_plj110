@@ -5,6 +5,7 @@
 #include <sys/sockio.h>
 #include <sys/kpi_mbuf.h>
 #include <net/if.h>
+#include <net/if_media.h>
 #include <net/if_types.h>
 #include <net/kpi_interface.h>
 #include <net/kpi_protocol.h>
@@ -121,14 +122,24 @@ static errno_t bb_pdp_ioctl(ifnet_t ifp, unsigned long cmd, void *data)
     case SIOCSIFFLAGS: case SIOCSIFADDR: case SIOCSIFDSTADDR: return 0;
 #if COACHZ_NATIVE_DPMAIF
     case SIOCGIFMEDIA64: {
-      // Repeated 64-bit media queries span all PDP interfaces. Keep one
-      // aggregate counter; do not change the result or touch caller output.
-      static uint64_t count;
-      const uint64_t seen = __atomic_add_fetch(&count, uint64_t(1), __ATOMIC_RELAXED);
-      if (seen <= 4 || !(seen & (seen - 1)))
-        printf("COACHZ pdp: ioctl 0x%lx unit %u unsupported (aggregate seen %llu)\n",
-          cmd, ifnet_unit(ifp), seen);
-      return EOPNOTSUPP;
+      // 0xc02c6938 == _IOWR('i', 56, struct ifmediareq): 44 bytes under
+      // #pragma pack(4) (XNU bsd/net/if.h, xnu-12377.121.6). Answer it from
+      // the bearer state the poll path already publishes: AVALID always,
+      // ACTIVE only while a PDP family is up. No ulist, no IFM_ETHER claim.
+      auto *m = static_cast<struct ifmediareq *>(data);
+      auto *p = static_cast<bb_pdp_if *>(ifnet_softc(ifp));
+      uint32_t families = 0;
+      if (p && bb_pdp_lock) {
+        IOLockLock(bb_pdp_lock);
+        families = p->families;
+        IOLockUnlock(bb_pdp_lock);
+      }
+      m->ifm_current = IFM_AUTO;
+      m->ifm_mask = 0;
+      m->ifm_status = IFM_AVALID | (families ? IFM_ACTIVE : 0);
+      m->ifm_active = IFM_AUTO;
+      m->ifm_count = 0;
+      return 0;
     }
 #endif
     default:
