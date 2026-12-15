@@ -214,6 +214,26 @@ def emit(packets):
     return '\n'.join(text) + '\n'
 
 
+def d93_local_address():
+    """Return the board address in ADT/network order, never HCI wire order.
+
+    The iOS 27 build restores its generated header independently of the
+    Android input set. Do not publish a different identity if they drift.
+    """
+    header = ROOT / 'x9/kernel/generated/x9_bt_vendor.inc'
+    if not header.is_file() or not all((SOURCE / n).is_file() for n in INPUT_NAMES):
+        raise ValueError('D93 Bluetooth requires the private vendor inputs and generated header')
+    packets = construct(SOURCE)
+    if header.read_bytes() != emit(packets).encode():
+        raise ValueError('D93 Bluetooth vendor header differs from current board inputs')
+    addresses = [p for _, p in packets if p[1:3] == b'\x1a\xfc']
+    if (len(addresses) != 1 or len(addresses[0]) != 10 or
+            addresses[0][:4] != b'\x01\x1a\xfc\x06' or
+            addresses[0][4:] in (bytes(6), b'\xff' * 6)):
+        raise ValueError('D93 requires one valid MT6653 FC1A address')
+    return addresses[0][4:][::-1]
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--src', type=Path, default=SOURCE)

@@ -42,6 +42,8 @@ bsd/dev/x9_bt_hardware.c
 bsd/dev/x9_bt_hardware.h
 bsd/dev/x9_bt_serial.c
 bsd/dev/x9_bt_serial.h
+bsd/dev/x9_bt_uart_sk.inc
+bsd/dev/x9_bt_hci_meta.h
 bsd/dev/x9_bt_session.c
 bsd/dev/x9_bt_session.h
 bsd/dev/x9_call_handover.h

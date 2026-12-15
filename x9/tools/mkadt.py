@@ -13,6 +13,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared import adt
+from bluetooth_vendor import d93_local_address
 from nvram_proxy import chosen_properties as nvram_chosen_properties
 from product_identity import (product_properties, serial_property, model_properties,
                               COMPATIBILITY_PRODUCT, COMPATIBILITY_BOARD,
@@ -200,8 +201,10 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # device."), log 327 exit status 0 every 10 s) and for the
         # transport-encoding/-speed CFData4B LE it reads (1 = H4). The board
         # worker owns the 24 Mbaud line. No compatible: no driver matches.
+        # 24A446 sends its local address to BlueTool. Use the same board
+        # identity as the firmware's FC1A, not the old iOS 16 placeholder.
         node('bluetooth', [ph(), ('device_type', cstr('bluetooth')),
-            ('local-mac-address', bytes([0x02, 0x58, 0x39, 0x42, 0x54, 0x01])),
+            ('local-mac-address', d93_local_address() if d93 else bytes([0x02, 0x58, 0x39, 0x42, 0x54, 0x01])),
             ('transport-encoding', u32(1)), ('transport-speed', u32(24000000))])] if bluetooth else []) + ([
         # libMobileGestalt looks up IODeviceTree:/arm-io/aop/iop-aop-nub/als
         # (the D22 ALS sits behind AOP). Without it MG answers

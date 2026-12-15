@@ -867,6 +867,11 @@ static void worker(void *unused,wait_result_t result)
     lck_mtx_lock(&bt_lock); bs.chip_id=session.chip_id; bs.baud=session.baud; lck_mtx_unlock(&bt_lock);
     if(!error && (!session.driver_owned || !session.function_powered ||
                   session.stage!=X9_BT_SESSION_DONE)) error=ENXIO;
+#ifdef X9_BT_UART_SK
+    /* Register only after the verified controller session, before publishing
+     * serial/IOKit readiness. Do not wake or power a second controller. */
+    if(!error && sweet_x9_arg("x9_bt_sk",0)==1) error=x9_bt_uart_sk_register();
+#endif
     if(error) {
         irq_stop(); int stop_error=x9_bt_hardware_stop();
         state(X9_BT_FAILED,error); x9_bt_serial_result(error,session.baud);
@@ -992,6 +997,12 @@ static void worker(void *unused,wait_result_t result)
         }
         if(n) {
             hci_trace("TX",native_tx,n);
+#ifdef X9_BT_UART_SK
+            /* Preserve the native SCO header: native_to_wire rewrites it.
+             * The metadata reader only needs the first five bytes. */
+            uint8_t hci_header[5]={0};
+            memcpy(hci_header,native_tx,MIN(sizeof(hci_header),n));
+#endif
             uint32_t wire_length=0;
             size_t sent=0; error=native_to_wire(n,&wire_length);
             if(!error) error=raw_write(NULL,native_tx,wire_length,&sent);
@@ -1002,6 +1013,9 @@ static void worker(void *unused,wait_result_t result)
              * or acknowledge a partial write / incomplete UART drain. */
             x9_bt_serial_tx_finish(error?0:n,generation,error);
             if(error) break;
+#ifdef X9_BT_UART_SK
+            x9_bt_tx_evidence(hci_header,n,generation);
+#endif
             if(native_tx[0]==1 && n>=4) {
                 stall_opcode=(uint16_t)(native_tx[1]|((uint16_t)native_tx[2]<<8));
                 stall_generation=generation;

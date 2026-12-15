@@ -21,6 +21,10 @@
 #include <miscfs/devfs/devfs.h>
 
 extern kern_return_t thread_terminate(thread_t);
+#ifdef X9_BT_UART_SK
+static void x9_sk_notify(bool tx);
+static void x9_bt_rx_evidence(const uint8_t *,uint32_t,uint32_t);
+#endif
 #define BT_SERIAL_FIFO 16384u
 /* 64-bit iOS16 ttycom/filio/ioss wire layout, independent of kernel ABI. */
 struct bt_termios64 {
@@ -102,7 +106,17 @@ uint32_t x9_bt_serial_rx(const uint8_t *p,uint32_t n,uint64_t first_byte)
      * loses the tail and desynchronizes the daemon's native RxLoop. */
     if(n>BT_SERIAL_FIFO-serial.rlen) n=0;
     if(n) { put(serial.rx,serial.rhead,&serial.rlen,p,n); wake_io(); }
-    lck_mtx_unlock(&serial_lock); return n;
+#ifdef X9_BT_UART_SK
+    uint32_t generation=serial.generation;
+#endif
+    lck_mtx_unlock(&serial_lock);
+#ifdef X9_BT_UART_SK
+    if(n) {
+        x9_bt_rx_evidence(p,n,generation);
+        x9_sk_notify(false);
+    }
+#endif
+    return n;
 }
 int x9_bt_serial_tx_claim(uint8_t *p,uint32_t capacity,uint32_t *length,uint32_t *generation)
 {
@@ -153,6 +167,9 @@ void x9_bt_serial_tx_finish(uint32_t sent,uint32_t generation,int error)
         wake_io();
     }
     lck_mtx_unlock(&serial_lock);
+#ifdef X9_BT_UART_SK
+    if(sent || error) x9_sk_notify(true);
+#endif
     if(first) printf("X9 BT: native tty first TX drained generation=%u bytes=%u\n",generation,sent);
 }
 void x9_bt_serial_result(int error,uint32_t baud)
@@ -163,6 +180,9 @@ void x9_bt_serial_result(int error,uint32_t baud)
     if(!serial.boot) serial.baud=baud;
     else { serial.generation++; serial.rhead=serial.rlen=serial.thead=serial.tlen=0; }
     wake_io(); lck_mtx_unlock(&serial_lock);
+#ifdef X9_BT_UART_SK
+    if(error) { x9_sk_notify(false); x9_sk_notify(true); }
+#endif
 }
 static int serial_open(dev_t d __unused,int flags __unused,int type __unused,struct proc *p)
 {
@@ -375,6 +395,38 @@ int x9_bt_serial_init(void)
     }
     return error;
 }
+#ifdef X9_BT_UART_SK
+#include "x9_bt_uart_sk.inc"
+#include "x9_bt_hci_meta.h"
+#include <pexpert/pexpert.h>
+
+/* Sole board worker emits these. Only an explicit diagnostic boot enables
+ * up to 512 records. Mark when the configured record budget is exhausted. */
+static void observe_hci(const uint8_t *p,uint32_t n,uint32_t generation,bool tx)
+{
+    static int left=-1;
+    if(left<0) {
+        int count=0;
+        (void)PE_parse_boot_argn("x9_bt_evidence",&count,sizeof(count));
+        left=count<0?0:MIN(count,512);
+    }
+    if(!left) return;
+    lck_mtx_lock(&serial_lock);
+    bool current=sk.ready && !sk.closing && !io_status() && serial.generation==generation;
+    lck_mtx_unlock(&serial_lock);
+    if(!current) return;
+    struct x9_bt_hci_meta meta=x9_bt_hci_meta(p,n,tx);
+    if(!meta.kind) return;
+    printf("X9 BT EVIDENCE g=%u kind=%s code=%04x status=%02x\n",
+           generation,meta.kind,meta.code,meta.status);
+    if(!--left) printf("X9 BT EVIDENCE limit reached\n");
+}
+
+static void x9_bt_rx_evidence(const uint8_t *p,uint32_t n,uint32_t generation)
+{ observe_hci(p,n,generation,false); }
+void x9_bt_tx_evidence(const uint8_t *p,uint32_t n,uint32_t generation)
+{ observe_hci(p,n,generation,true); }
+#endif
 static int boot_sysctl SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1,arg2)

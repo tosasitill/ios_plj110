@@ -25,10 +25,10 @@ def run():
     parser = (
         section("#define RX_RING", "static uint64_t route_saved"),
         section("#define BT_WIRE_FRAME_MAX", "/* Bounded native HCI trace"),
-        section("static int hci_trace_left", "static uint8_t native_tx"),
+        section("static int hci_trace_left", "static uint16_t stall_opcode"),
         section("static uint16_t stall_opcode", "static bool stall_outstanding"),
         section("static int rx_take", "static int raw_write"),
-        section("static int frame_length", "static int native_to_wire"),
+        section("static int frame_length", "static int next_frame"),
         section("static int next_frame", "static int exchange_frame"),
         section("static int exchange_frame", "static int exchange("),
         section("static int hci_exchange", "static int connfem"),
@@ -38,9 +38,17 @@ def run():
         section("if(have_rx && x9_bt_serial_rx(", "error=x9_bt_serial_tx_claim("),
         "return !have_rx; }",
     )
+    # Compile the production UART.SK control, queue, notification, and teardown
+    # logic. Substitute only the kernel object API and allocation/registration.
+    sk = (DEV / "x9_bt_uart_sk.inc").read_text()
+    sk_callbacks = (sk[sk.index("static struct {"):sk.index("static void bt_sk_destroy")] +
+                    sk[sk.index("static errno_t sk_connect("):sk.index("static errno_t sk_send(")] +
+                    sk[sk.index("static int sk_owner_locked("):sk.index("int x9_bt_uart_sk_register(")])
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
-        (out / "serial.inc").write_text(callbacks)
+        (out / "serial.inc").write_text("static void x9_sk_notify(bool tx);\n"
+                                      "static void x9_bt_rx_evidence(const uint8_t *,uint32_t,uint32_t);\n" + callbacks)
+        (out / "sk.inc").write_text(sk_callbacks)
         (out / "parser.inc").write_text("\n".join(parser))
         exe = out / "native_serial"
         # Prefer the host CLT sanitizer runtime, not the older board Xcode
@@ -51,7 +59,7 @@ def run():
             env.setdefault("DEVELOPER_DIR", str(clt))
         env.pop("SDKROOT", None)
         subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-O1", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", "-I", str(DEV), "-I", str(out),
+                        "-fsanitize=address,undefined", "-DX9_BT_UART_SK=1", "-I", str(DEV), "-I", str(out),
                         str(HERE / "test_native_serial.c"), "-o", str(exe)], env=env, check=True)
         subprocess.run([str(exe)], check=True)
 

@@ -1,14 +1,126 @@
 # MT6653 native Bluetooth（进行中）
 
-## iOS 27（24A446）：固件初始化完成，尚未看到系统打开串口
+## iOS 27（24A446）：MT6653 启动适配与原生 H4 通道（未部署）
 
-**真机 r94 · 2026-12-14。** 启动后 0.308 秒创建原生串口节点，2.219 秒完成
-MT6653 固件初始化。在约 57 秒的记录里没有看到 `X9 BT: native tty open`。
-`X9BluetoothBootstrap` 只提供板级元数据；还没有系统端 HCI 收发、
-搜索、配对、重连或音频的实测结果。日志也不能说明用户是否尝试过扫描。
+**真机基线。** 2026-12-15 同轮 USB 与磁盘记录：`plj-20261215-225140`
+（USB 后缀 `bf0431a0`）和 `plj-20261215-231034`（`77272da0`）。
+18 条厂商命令与固件会话分别在 2.222 s、2.241 s 完成，driver-own 已确认。
+两轮原厂 bluetoothd 都选 H4；BlueTool 在 `xpcRunBuiltinScript` 找不到 AppleOLYHAL，
+进入 `NO_FW_FOUND`；bluetoothd 报 boot 脚本超时，分别 4 次、2 次。未见脚本完成或
+原生 HCI 收发。这里的“找不到固件”是 Apple 厂商脚本选择失败，**不是**板端固件下载失败。
+不据此推断扫描是否被用户触发；无配对或音频成功证据。
 
-**Mac 回归 · 2026-12-15。** [串口测试](test_native_serial.py) 的 5 组检查通过：
-会话隔离与日志脱敏、LE 命令响应与额度、短读写与并发、分帧和重试、排空与超时。
+**本地原件和边界。** [build_ios27.py](build_ios27.py) 固定 System 卷五件未改原件；
+两个系统进程的 UUID 和两轮磁盘日志一致，bluetoothd 的摘要还与本地
+UniXNU `reports/ipados27-bluetooth-native.md` 同版。下列地址只作离线 ABI 证据，不作补丁地址。
+
+- `bluetoothd` 8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01：0x1004d2600–26f8 构造
+  `RunBuiltinScript`、字符串 `script` 和可选 `btaddress`。0x1004d2a00–2af8 取
+  int64 `result`（10、13 另有语义）、字符串 `firmware`、int64 `manufacturer`。
+- `BlueTool` 4D871095-178B-3F28-BF38-04DE8CA22BE6：0x100045b1c–5d90 取
+  `kMsgId/kMsgArgs`，0x100045df0–5e0c 校验脚本类型，0x100046080–6140 构造返回。
+  原厂 job 是 `mobile`、`/usr/sbin/BlueTool -R`、`com.apple.BlueTool`。
+- 原厂启动核查 `/dev/cu.bluetooth`（0x1001f3dac）不是打开数据通道的证据。
+  H4 默认打开代码 0x10026fc88–ff78 查询 `com.apple.uart.sk.bluetooth`，走
+  CTLIOCGINFO、connect、TIOCGETA、通道规格（1024 B，TX/RX 各 63）和 nexus UUID，
+  再创建 Skywalk channel；0x100270188–1a0 使用 TIOCSETA。不能只开旧版字符设备。
+- `BTAudioHALPlugin` 20BFCF48-2B06-35D2-9730-807713E60C0E 的
+  `com.apple.BTAudioHALPlugin.xpc` 归 bluetoothd；`bluetoothaudiod`
+  3FF4358B-A3F5-3DD7-BE72-1A175DBBE98C 是另一个原厂 job。不能用字符设备、
+  SCO 帧或内置扬声器 HAL 冒充已建立 A2DP/HFP 路由。
+
+**板端契约。**
+
+1. D93 开启蓝牙时，ADT 地址来自与 MT6653 FC1A 相同的板端输入，网络序与命令线序相反；
+   与内核生成头不一致、缺失或无效则不生成。私有地址、校准、固件、日志和原件不入 Git。
+2. 仅 iOS 27 目标编译 [UART.SK 前端](../kernel/src/bsd/dev/x9_bt_uart_sk.inc)。
+   首次候选需显式 `x9_bt_sk=1`，默认未注册。真实固件、厂商命令和 driver-own 成功后才
+   注册；只读 `kern.x9_bt_uart_sk=1` 仅表示控制端已注册。校验 mobile、平台身份和
+   bluetoothd 标识，内核管道按 PID 绑定。和旧 tty 互斥，使用同一组串口队列和会话代号；
+   只在实际排空后确认发送。RX 挂包成功再消费，旧环回调不得清空新会话。
+   通道分配和槽位接口参考 UniXNU/QcaBluetooth 986d631 `src/qbt_transport.c`
+   （[APSL 2.0](APSL-2.0.txt)），不使用其高通供电、固件、速率或任意字节出队逻辑。
+3. [24A446 请求处理对象](X9BlueTool27.c) 独立于 iOS 16 的启动器、地址绑定和部署工具。
+   复用 [板级状态读取](X9Bootstrap16.c)，只处理 boot/init/deepsleep；等待板端初始化，睡眠后显式
+   恢复并校验实际状态。tty-only 旧内核、权限错误、未注册、忙、超时均失败。返回 `result=0/1`，
+   原始错误单列 `x9_errno`；未知厂商/版本为 -1 和空串，不冒充高通或 Apple。
+   入口仅供已经完成调用方鉴权的合规平台组件链接；没有 Mach listener、launchd job、可运行
+   入口或 Apple 服务名。不要把库对象暴露给未鉴权客户端。不在用户态写控制器地址、
+   重下固件、代管配对密钥或虚构 HCI 回包。
+
+**仅主机验证。** 输入目录使用私有副本（下例位于本工作树 gitignored 的 `x9/out`）。
+原件来自 24A446 System 卷的 `/usr/sbin/{BlueTool,bluetoothd,bluetoothaudiod}`、
+`/System/Library/xpc/launchd.plist` 和
+`/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver/BTAudioHALPlugin`，
+保留各自 basename。工具不改写、安装或执行原件。
+
+```sh
+python3.13 -I -B x9/tools/bluetooth_vendor.py --required
+python3.13 -I -B x9/bluetooth/test_d93_address.py
+python3.13 -I -B x9/bluetooth/build_ios27.py --stock x9/out/bt-24A446 --host-test --build
+python3.13 -I -B x9/bluetooth/test_native_serial.py
+python3.13 -I -B x9/audio/test_bluetooth_boundary.py
+python3.13 -I -B x9/bluetooth/test_ios27_evidence.py
+```
+
+28 例 macOS libxpc 回复和四组非法根对象检查（板端替身）、4 项 ADT（含当前板输入）、8 组
+ASan/UBSan（内存通道，不是真实 Skywalk）、2 项音频隔离及 6 项证据/审查包/公开路由检查。
+`--build` 只产出三个 arm64e Mach-O 对象与 `review.json`，`--check-bundle <目录>` 可复核类型、
+摘要、禁止入口/注册符号，不含固件、作业、权限变更或安装。SWEET 补丁表离线应用，
+两个修改过的内核源按已记录的 arm64e iOS 27 参数编成对象。这不等于已链接可启动的镜像。
+
+**原厂脚本路径已核实，不是可用的板端注册入口。** 原始 System APFS 中直接重算
+BlueTool / bluetoothd 的 SHA-256，与上面固定原件逐字一致；原始 System、OS 两张 APFS
+镜像内未列出 `etc/bluetool` 或 `private/etc/bluetool` 的脚本。不把未列出的文件当作
+已获授权或所有 24A446 产品都没有脚本。
+
+- 原厂 BlueTool 的型号/平台脚本查找（0x100014524、0x1000145d8）早于内置固件查找；
+  **能读脚本不意味着能可靠报告初始化结果**。两条路径在 0x100014e08、0x100014f18
+  调用逐行解释器后直接回读下一行，不检查命令返回；关闭文件后在 0x100014fe4 固定返回 0，
+  XPC handler 0x100046080–0x100046094 再把该结果编码为 `result`。即使脚本中的
+  串口打开、HCI 命令或供电失败，也没法经这个入口把失败交回 bluetoothd。
+- 24A446 BlueTool 的 `sysctlbyname` 调用只读 `kern.bootargs`，没有 X9 板端状态查询/转换
+  指令。其旧 H4 电源路径以打开并持有电源文件、关闭文件描述符来切换（0x100043b44–b60、
+  0x100043d48–d70）；命令正常退出给 0，不等价于验证 MT6653 固件/上电、SSPM 所有权、
+  已排空并且没有活跃 H4 会话。不能用空脚本、修改默认返回值、猜测指令或虚构电源文件
+  来越过这些条件。单独注册 UART.SK 也不提供原厂启动脚本结果。
+- Core Bluetooth / [AccessorySetupKit](https://developer.apple.com/documentation/accessorysetupkit)
+  管的是已由系统栈发现的外设；[DriverKit 的 iPadOS 支持](https://developer.apple.com/documentation/driverkit/creating-drivers-for-ipados)
+  是 M 系列 iPad 的外接设备驱动。这些普通开发入口不是 24A446 D93 的原生 H4 控制器注册。
+  16 的固定地址实现和 UniXNU 的 Qualcomm 参考实现也不是 24A446 原厂支持的 MT6653
+  配置。未知厂商返回后的原厂通用控制器分类、能力协商和媒体路径未获验证。
+
+**对应交付缺口。** 需要平台维护方提供 24A446/D93 上**合法接入原厂启动链的
+MT6653 板端提供者或确切受支持的板级接口契约**，涵盖：
+
+1. 执行方身份和已有授权，以及平台允许的构建、签名、注册和回退流程。普通开发签名、
+   自行添加保留作业名或改保护不能替代平台授权，不需要提供私钥。
+2. 原厂愿意采用的 controller/vendor 分类及 H4 启动顺序；接口要验证实际固件已启动、
+   UART.SK 已注册、收发独占、休眠/恢复完成，并把真实失败传回 bootstrap 调用方。
+3. 维护方认可的板端固件/校准版本、地址字节序和受支持功能；现在已知的是 X9 在自己
+   的 worker 中完成该板端会话，**不是** Apple 已提供 MT6653 的原厂脚本或签名驱动。
+
+以上材料缺失时不生成注册包、不改 job/系统卷/签名策略、不启用历史 0050。
+拿到受支持入口后再准备配套内核并按下面顺序实测；任何涉及 root 的写入仍需单独授权。
+
+**验收证据（只读）。** 受控候选可显式加 `x9_bt_evidence=512` 记录所选
+[标准 HCI 事件语义](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host-controller-interface/host-controller-interface-functional-specification.html)，
+默认关闭，满 512 条有界停止。不记录地址、标识、密钥、句柄或媒体。
+TX 记录在真实排空后，RX 仅表示帧进入该会话 FIFO；另需看到 Skywalk 发布（不是 daemon 已消费）。
+同一轮已有日志可用 `check_ios27_evidence.py --usb <USB日志> --unified <同轮JSONL>` 只读汇总，
+不会凭 HCI 发出成功扫描、同一设备重连、保存配对或有声结论。
+[X9BTAppEvidence](X9BTAppEvidence.m) 可选链接至正常签名的测试 app，通过 [AVAudioSession.currentRoute](https://developer.apple.com/documentation/avfaudio/avaudiosession/currentroute)
+读取本会话的端口类型，不启动会话、不播放、不录音；确认 A2DP 或双向 HFP 后仍要人工听/说验证。
+若测试 BLE GATT，使用授权 app 的 [CoreBluetooth 回调](https://developer.apple.com/documentation/corebluetooth/cbcentralmanagerdelegate)，
+连接并读一个需加密的特征；GATT 已连接不等于持久绑定，也不替代经典蓝牙的系统设置验收。
+
+1. 同轮确认完整固件会话、UART.SK 注册、适配器脚本 errno=0、原厂收到脚本完成。
+   开通通道，看到真实 TX 排空、RX 发布和匹配命令回包；核实命令/LE 能力，不能只看进程。
+2. 仅对明确授权的测试外设，在系统设置验证 Classic Inquiry、BLE 广播报告和实际设备出现；
+   再执行用户确认配对、ACL/LE 连接、断开、重连与开关循环。不得用扫启用命令当发现结果。
+3. 经系统蓝牙 HAL 选中耳机，验证 A2DP 双声道播放、暂停恢复、断连回退；支持通话时再验
+   HFP/SCO 双向音频、麦克风、路由恢复。留存脱敏结果，不存外设地址、密钥或媒体内容。
+
 下文的 20H392 用户态实现只作历史参考。
 
 ### 板级串口与 HCI（主机验证）

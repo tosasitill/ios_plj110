@@ -12,6 +12,11 @@
 extern "C" {
 #endif
 int x9_bt_serial_init(void);
+#if defined(XNU_TARGET_OS_IOS) && defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 270000
+#define X9_BT_UART_SK 1
+int x9_bt_uart_sk_register(void);
+void x9_bt_tx_evidence(const uint8_t *, uint32_t, uint32_t generation);
+#endif
 /* Only the complete board initializer may report error=0. ROM_READY is NOT
  * enough. A failure clears both FIFOs and wakes all blocked clients. */
 void x9_bt_serial_result(int error, uint32_t hardware_baud);

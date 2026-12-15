@@ -1,0 +1,87 @@
+/* 24A446 X9 board bootstrap provider, NOT a bluetoothd or firmware shim.
+ * See README for original jobs, wire types, ownership and verification limits.
+ * The kernel owns the complete vendor session including FC1A. HCI, keys,
+ * discovery, connection and audio remain with the system stack.
+ * This object provides no listener, Mach service or executable entry point.
+ * Any official integration must authenticate and authorize the caller first. */
+#include "X9Bootstrap16.h"
+#include "X9BlueTool27.h"
+#include <dispatch/dispatch.h>
+#include <errno.h>
+#include <string.h>
+#include <sys/sysctl.h>
+#include <TargetConditionals.h>
+#if !TARGET_OS_OSX
+/* Minimal C declarations shared with the 16 adapter, not its image bindings. */
+extern const struct _xpc_type_s _xpc_type_string;
+#define XPC_TYPE_STRING (&_xpc_type_string)
+#endif
+
+static const char *string_field(xpc_object_t dict, const char *key)
+{
+    xpc_object_t value = xpc_dictionary_get_value(dict, key);
+    return value && xpc_get_type(value) == XPC_TYPE_STRING ?
+        xpc_dictionary_get_string(dict, key) : NULL;
+}
+
+/* Reject the legacy, tty-only kernel even if its firmware is fully ready. */
+static int require_uart_sk(void)
+{
+    int registered=0;
+    size_t n=sizeof(registered);
+    if (sysctlbyname("kern.x9_bt_uart_sk", &registered, &n, NULL, 0)) return errno;
+    if (n != sizeof(registered)) return EPROTO;
+    return registered == 1 ? 0 : ENXIO;
+}
+
+/* No arbitrary script, controller command or device-address write. The
+ * optional btaddress string is metadata: the board already used its own
+ * immutable address, which also feeds the D93 ADT. Never log the value. */
+static int run_script(xpc_object_t args, const char **operation)
+{
+    if (!args || xpc_get_type(args) != XPC_TYPE_DICTIONARY) return EINVAL;
+    if (xpc_dictionary_get_value(args, "btaddress") && !string_field(args, "btaddress"))
+        return EINVAL;
+    const char *script = string_field(args, "script");
+    if (!script) return EINVAL;
+    if (!strcmp(script, "deepsleep")) {
+        *operation = "deepsleep";
+        /* Even an idempotent sleep must read back ASLEEP and EHOSTDOWN. */
+        int error = require_uart_sk();
+        return error ? error : x9_bootstrap16_sleep();
+    }
+    if (strcmp(script, "boot") && strcmp(script, "init")) return ENOTSUP;
+    *operation = script;
+    /* First wait for the existing worker. Cold boot never races a redundant
+     * power write. Only a sleeping board needs an explicit, verified wake. */
+    int error = x9_bootstrap16_wait(5);
+    if (error && error != EHOSTDOWN) return error;
+    int sk_error = require_uart_sk();
+    if (sk_error) return sk_error;
+    return error == EHOSTDOWN ? x9_bootstrap16_resume() : 0;
+}
+
+int x9_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
+{
+    if(!message || !reply || xpc_get_type(message)!=XPC_TYPE_DICTIONARY ||
+       xpc_get_type(reply)!=XPC_TYPE_DICTIONARY || message==reply) return EINVAL;
+    const char *id = string_field(message, "kMsgId");
+    const char *operation = "unsupported";
+    int error = id ? ENOTSUP : EINVAL;
+    if (id && !strcmp(id, "RunBuiltinScript")) {
+        error = run_script(xpc_dictionary_get_value(message, "kMsgArgs"), &operation);
+        /* The 24A446 callback formats firmware as a C string even when it
+         * has no value. These are BlueTool's unknown sentinels, not an
+         * invented version or a vendor classification. */
+        xpc_dictionary_set_string(reply, "firmware", "");
+        xpc_dictionary_set_int64(reply, "manufacturer", -1);
+    } else if (id && !strcmp(id, "RunCommand")) {
+        xpc_dictionary_set_string(reply, "output", "Unsupported controller command");
+    }
+    /* 10 and 13 are special script outcomes in 24A446. Never pass errno
+     * through that namespace, and never turn a denied request into success. */
+    xpc_dictionary_set_int64(reply, "result", error ? 1 : 0);
+    xpc_dictionary_set_int64(reply, "x9_errno", error);
+    x9_bt_note("X9 BlueTool27: script=%s errno=%d\n", operation, error);
+    return 0;
+}

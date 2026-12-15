@@ -433,6 +433,8 @@ static void check_diagnostics(void)
     assert(!strcmp(last_log,"X9 HCI RX len=7 type=02\n"));
 }
 
+#include "test_uart_sk.h"
+
 int main(void)
 {
     assert(serial_open(0,0,0,&client)==ENXIO);
@@ -488,6 +490,8 @@ int main(void)
     check_prelude(CREDIT_TIMEOUT,1,ETIMEDOUT);
     check_prelude(PENDING_FULL,0,ENOBUFS);
     check_diagnostics();
+    check_uart_sk();
+    check_evidence();
     puts("native serial: session diagnostics, no stale retry and HCI payload redaction passed");
     puts("native serial: LE command completion, status, credits and pending traffic passed");
     assert(!serial_lock && !serial.reading && !serial.writing && !bt_lock && !irq_lock);
