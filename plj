@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """PLJ110 iOS 27. No implicit device operations on build commands."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import json
 import os
@@ -27,8 +28,8 @@ COMMANDS = {
     'fb': 'Android 或已连接的 X9 iOS → bootloader，已在则核验',
     'android': '恢复指定 Android boot_b 并启动，已在 Android 则核验',
     'test': '刷入已配对 boot_b，采集日志，返回 fastboot',
-    'full': '恢复 Android 后执行 cycle（会刷两次 boot_b）',
-    'cycle': 'Android 下编译 mailbox、写入、编译 boot、执行 test',
+    'full': '恢复 Android 同时编译插件，再更新、构建、测试',
+    'cycle': 'Android 下编译插件，并行更新与构建内核，再测试',
 }
 
 
@@ -53,10 +54,22 @@ def query(*args):
 
 def step(label, *args, **env):
     log = work / (label + '.log')
+    start = time.monotonic()
     print(label, flush=True)
     with log.open('xb') as out:
-        result = sp.run(args, env={**os.environ, **env}, stdout=out, stderr=sp.STDOUT)
+        if label == 'kernel':
+            with sp.Popen(args, env={**os.environ, **env}, stdout=sp.PIPE, stderr=sp.STDOUT) as result:
+                for line in result.stdout:
+                    out.write(line)
+                    if line.startswith(b'PLJ '):
+                        phase = line.decode().strip()[4:]
+                        print(f'  +{time.monotonic()-start:.1f}s {phase}', flush=True)
+                        out.flush()
+                result.wait()
+        else:
+            result = sp.run(args, env={**os.environ, **env}, stdout=out, stderr=sp.STDOUT)
     require(result.returncode == 0, f'{label} exit {result.returncode} → {log}')
+    print(f'  {label} ✓ {time.monotonic()-start:.1f}s', flush=True)
 
 
 def revision():
@@ -81,7 +94,7 @@ def mailbox():
     target = OUT / f'plugins-sil-{n}'
     require((OUT / 'sil-root').is_dir() and not target.exists(), '检查 SIL 输入和版本号')
     step('compiler', 'bash', 'x9/metal/NativeV2/cpp/tools/build-ios.sh',
-         MAKEFLAGS='-B', ARCH='arm64e', BUILD_DIR='build-ios-arm64e', MESA_SRC=str(render / 'mesa-nmv2-src'),
+         PLJ_CCACHE=os.getenv('PLJ_CCACHE', '1'), MAKEFLAGS='-B', ARCH='arm64e', BUILD_DIR='build-ios-arm64e', MESA_SRC=str(render / 'mesa-nmv2-src'),
          MESA_BUILD_IOS=str(render / 'build-nmv2-ios-arm64e'))
     old = HEADER.read_bytes()
     try:
@@ -96,10 +109,7 @@ def mailbox():
     print(target)
 
 
-def boot():
-    _, ident = package()
-    state.pop('image', None)
-    save()
+def compile_boot(ident):
     for unit, flags in [('audio', ['--arch', 'arm64e', '--embed']), ('haptic', ['--arch', 'arm64e']),
                         ('torch', []), ('camera', ['--vendor-root', cfg['camera_vendor_root']])]:
         step(unit, 'python3.13', '-I', f'x9/{unit}/build.py', '--developer-dir', cfg['developer_dir'],
@@ -114,6 +124,17 @@ def boot():
     step('kernel', 'bash', 'x9/build/plj-boot.sh', work, name)
     image = OUT / f'ios27-x9-fileset-sweet-{name}-boot-r1/boot.img'
     require(package()[1] == ident and 0 < image.stat().st_size <= LIMIT, '镜像或配对异常')
+    return image
+
+
+def boot(stage=False):
+    _, ident = package()
+    state.pop('image', None)
+    save()
+    if stage:
+        image = overlap(compile_boot, update, ident)
+    else:
+        image = compile_boot(ident)
     state.update(image=str(image), built=ident, stamp=stamp(image))
     save()
     print(image, image.stat().st_size, 'B')
@@ -247,6 +268,23 @@ def test():
             print(lines[-1][:150].decode(errors='replace'))
 
 
+def overlap(host, device, *args):
+    # Keep USB commands on the main thread. The worker never publishes state.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        job = pool.submit(host, *args)
+        device()
+        return job.result()
+
+
+def cycle(from_restore=False):
+    if from_restore:
+        overlap(mailbox, restore)
+    else:
+        mailbox()
+    boot(stage=True)
+    test()
+
+
 def main():
     global state, work, serial, adb, fb, cfg
     parser = argparse.ArgumentParser(description='PLJ110 / iOS 27', formatter_class=argparse.RawTextHelpFormatter)
@@ -277,12 +315,13 @@ def main():
     if action in ('mailbox', 'boot', 'build', 'cycle', 'full'):
         os.environ['DEVELOPER_DIR'] = cfg['developer_dir']
         step('preflight', 'python3', '-I', 'x9/build/prepare-local.py', '--check', '--ios27')
-    actions = {'build': [mailbox, boot], 'cycle': [mailbox, update, boot, test],
+    actions = {'build': [mailbox, boot], 'cycle': [cycle], 'full': [lambda: cycle(True)],
                'mailbox': [mailbox], 'boot': [boot], 'update': [update],
                'test': [test], 'fb': [enter], 'android': [restore]}
-    actions['full'] = [restore, *actions['cycle']]
+    start = time.monotonic()
     for operation in actions[action]:
         operation()
+    print(f"{action} ✓ {time.monotonic()-start:.1f}s")
 
 
 if __name__ == '__main__':

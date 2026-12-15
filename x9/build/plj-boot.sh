@@ -4,6 +4,10 @@ set -eu
 : "${DEVELOPER_DIR:?}"
 d=$1
 base=$d
+phase() {
+    echo "PLJ $1"
+}
+phase prepare
 for item in UniXNU prepare.identity iig; do
     ln -s "$PWD/x9/out/ios27-xnu-ram-r1/$item" "$base/$item"
 done
@@ -66,15 +70,27 @@ $W/0056-x9-d93-identity-mg-epoch.patch:\
 $W/0057-x9-mgwipe-after-data-mount.patch:\
 $W/0058-x9-d93-boot-preferences.patch:\
 $W/0059-x9-icon-budget-mav24-preboot.patch"
+if command -v ccache >/dev/null && [[ ${PLJ_CCACHE:-1} == 1 ]]; then
+    export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$W/plj-ccache.patch"
+    export CCACHE="$(command -v ccache)"
+fi
 x9/xnu/build-xnu.sh ios27 "${d##*/}" sweet-prepare > "$d/prepare.log"
 id=$(basename "$(tail -1 "$d/prepare.log")")
 [[ "$id" =~ ^sweet-[0-9a-f]{12}$ ]] || exit 1
 echo "$id"
+phase xnu
+if [[ -n ${CCACHE:-} ]]; then
+    export CCACHE_BASEDIR="$base"
+    export CCACHE_STATSLOG="$d/ccache.stats"
+    export X9_DEBUG_MAP="-fdebug-prefix-map=$base/$id=/x9/sweet"
+fi
 JOBS=${JOBS:-12} x9/xnu/build-xnu.sh ios27 "${d##*/}" sweet
+phase link
 R=$base/$id/reference/obj/RELEASE_ARM64_SWEET/mach.release.sweet.unstripped.noctf
 python3 -I x9/xnu/ios27/link-kext-kernel.py "$base" sweet "$id" "$name"
+phase prelink
 python3.13 -I x9/xnu/ios27/donor.py prelink --prelink "$donor/XnuPrelink" --kernel "$base/$id/kext-kernel-$name/kernel.macho" --reference "$donor/references-r1/kpi.macho" --secondary-reference "$R" --name ios27-24A446-fileset-sweet-$name
-echo KERNEL-DONE
+phase boot
 boot=x9/out/ios27-x9-fileset-sweet-$name-boot-r1
 mkdir "$boot"
 cp x9/out/ios27-24A446-fileset-sweet-$name/{kernel.macho,kernel.json} "$boot/"

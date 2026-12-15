@@ -12,11 +12,17 @@
 | `./plj fb` | 从 Android 或 X9 iOS 返回 bootloader 并核验，已在则只核验 |
 | `./plj android` | 已在 Android 时只核验，否则恢复 /Users/tosasitill/boot.img 到 boot_b 并等待启动完成 |
 | `./plj test` | 使用脚本已成功 build 和 update 的配套产物，刷 boot_b，采集约 110 秒，再返回 fastboot |
-| `./plj cycle` | 从 Android 执行 mailbox → update → boot → test |
-| `./plj full` | android → cycle，从 fastboot 或 X9 iOS 开始会先恢复 Android |
+| `./plj cycle` | 从 Android 编译插件，并行执行 update 和 boot，均成功后 test |
+| `./plj full` | 恢复 Android 与编译插件并行，之后同 cycle |
 
-只有得到对应写入授权时才运行 update、cycle、full 或 android 恢复。cycle 在编译内核前写入插件，若内核构建失败，留在 Android 修复后用 boot、test 续跑。脚本不切槽。原始日志在 .local/x9/logs/plj-*-usb.txt。启动、功能验收和主机构建分别记录。
+只有得到对应写入授权时才运行 update、cycle、full 或 android 恢复。任一并行步骤失败即停止后续操作，已启动的另一项会执行到结束。若 update 成功但内核构建失败，留在 Android 修复后用 boot、test 续跑。脚本不切槽。原始日志在 .local/x9/logs/plj-*-usb.txt。启动、功能验收和主机构建分别记录。
 
 本机 x9/out/plj.json 只记录脚本成功操作，不读取设备安装版本。首次使用或外部改过 mailbox 时，先在 Android 执行 update。首次使用需用 boot 生成配套记录。脚本不自动提交或推送。
 
 沿用 r96 的本地输入。除 prepare-local.py --check --ios27 外，还需 .local/x9/work/x9-metal-render 下的 mesa-nmv2-src、build-nmv2-ios-arm64e，local.json 的 camera_vendor_root，x9/out 下的 sil-root、ios27-xnu-ram-r1（UniXNU、prepare.identity、iig）、ios27-xnu-kext-r1（XnuPrelink、references-r1/kpi.macho）和 ios27-x9-fileset-sweet-data-cam-r94-boot-r1 的三个外置基带打包文件。保留 x9/kernel/generated 的已有固件输入，Mav24 缺失时使用 x9/out/r67/private-build 的对应输入。独立 Capture27 不随此流程安装。
+
+## 构建耗时
+
+终端显示各命令耗时。kernel 的 +秒数从内核步骤开始累计，依次进入 prepare、xnu、link、prelink、boot。每次仍使用新目录。Metal 编译器让 make 检查所有对象，通过 ccache 复用相同编译输入。XNU 使用原生 CCACHE 接口，调试路径映射到 /x9/sweet，保留 .d 依赖文件，省略 -MJ 及 compile_commands.json。可在该次目录执行 `CCACHE_STATSLOG="$PWD/ccache.stats" ccache --show-log-stats` 查看统计。
+
+需要编译数据库时用 `PLJ_CCACHE=0 ./plj boot`。预链接默认串行。实验选项 `PLJ_PARALLEL_MATCH=1 ./plj boot` 并行计算第二份参考匹配，仍按原顺序合并并执行闭包校验。与其他编译争用资源时可能更慢。只改内核且本机已记录匹配的 update 时，直接运行 boot、test 即可。

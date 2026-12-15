@@ -176,7 +176,7 @@ if [[ "$2" == sweet ]]; then
         RC_DARWIN_KERNEL_VERSION=25.5.0 RC_ProjectSourceVersion=12377.121.6 \
         BUILD_LTO=0 BOUND_CHECKS=0 BUILD_WERROR=0 \
         LDFLAGS_KERNEL_ONLY_CONFIG_RELEASEARM64= \
-        "CFLAGS_EXTRA=-Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding" \
+        "CFLAGS_EXTRA=${X9_DEBUG_MAP:-} -Wno-reserved-identifier -Wno-pre-c11-compat -Wno-missing-designated-field-initializers -Wno-suggest-override -Wno-unnecessary-virtual-specifier -Wno-suggest-destructor-override -Wno-ms-bitfield-padding" \
         XNU_KERNEL_CHAINED_FIXUPS=0 MAKEJOBS="-j${JOBS:-4}" \
         OBJROOT="$release/obj" SYMROOT="$release/sym" DSTROOT="$release/dst"
 fi
