@@ -73,6 +73,7 @@ $W/0058-x9-d93-boot-preferences.patch:\
 $W/0059-x9-data-after-systemos.patch:\
 $W/0060-x9-data-mount-diagnostics.patch:\
 $W/0061-x9-data-device-probe.patch:\
+$W/0062-x9-data-volume-under-container.patch:\
 $W/0059-x9-icon-budget-mav24-preboot.patch"
 if command -v ccache >/dev/null && [[ ${PLJ_CCACHE:-1} == 1 ]]; then
     export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$W/plj-ccache.patch"
