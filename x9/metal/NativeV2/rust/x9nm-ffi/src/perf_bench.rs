@@ -854,3 +854,60 @@ fn recorded_uses_validate_before_retirement_and_keep_the_fence() {
     assert_eq!(crate::tests::stats(dev).retired_pending, 0);
     unsafe { x9nm_device_close(dev) };
 }
+
+#[test]
+fn empty_recorded_reload_keeps_submission_and_never_swallows_present_or_signal() {
+    let mut backend = Mock::default();
+    backend.async_submit = true;
+    let (mock, dev) = open(backend);
+    install_meta(dev);
+    let q = create_queue(dev);
+    let mut event = 0;
+    assert_eq!(unsafe { x9nm_event_create(dev, 0, &mut event) }, OK);
+    let (token, view) = create_tex(dev, 1254, 2760, 80, 4, plan::mtl::USAGE_RENDER_TARGET | plan::mtl::USAGE_SHADER_READ);
+    let mut p = X9nmRenderPassPayload {
+        width: 1254, height: 2760, color_count: 1, sample_count: 1,
+        flags: x9nm_render_pass_flags::DEFAULT_RASTER_SIZE, ..Default::default()
+    };
+    p.color[0] = X9nmAttachment { view, load_action: load::LOAD, store_action: store::STORE, ..Default::default() };
+    let mut r = Rec::default();
+    r.push(x9nm_opcode::BEGIN_RENDER_PASS, bytes_of(&p));
+    r.push(x9nm_opcode::END_RENDER_PASS, &[]);
+    let hints = x9nm_batch_flags::NEEDS_FRAGMENT | x9nm_batch_flags::NEEDS_TILER;
+    let submit = |r: &Rec, flags| {
+        let mut v = r.view();
+        v.resources = &token;
+        v.resource_count = 1;
+        v.resource_cap = 1;
+        let mut fence = X9nmFenceToken::default();
+        assert_eq!(unsafe { x9nm_batch_commit_recorded(dev, q, &v, core::ptr::null(), 0, flags, &mut fence) }, OK);
+        assert_eq!(unsafe { x9nm_fence_wait(dev, fence, 5000) }, OK);
+        let mut m = mock.lock().unwrap();
+        let metrics = analyze_streams(&m.streams, &m.indices);
+        m.streams.clear();
+        m.indices.clear();
+        (fence.value, metrics)
+    };
+    let (f1, idle) = submit(&r, hints);
+    assert!(f1 > 0 && idle.frag_words > 0 && idle.compute_words > 0);
+    assert_eq!((idle.run_idvs, idle.fragment_bounds.len(), idle.bbox_pixels), (0, 0, 0));
+    assert_eq!((idle.flush_ops, idle.wait_ops), (2, 2));
+    let (f2, present) = submit(&r, hints | x9nm_batch_flags::HAS_PRESENT);
+    assert!(f2 > f1);
+    assert_eq!(present.fragment_bounds, [[0, 0, 1253, 2759]]);
+    let sig = X9nmFencePayload {
+        dependency: X9nmFenceDependency {
+            token: X9nmFenceToken { queue_id: event, value: 7, ..Default::default() },
+            op_kind: x9nm_fence_op_kind::EVENT_SIGNAL,
+            ..Default::default()
+        },
+    };
+    r.push(x9nm_opcode::SIGNAL_FENCE, bytes_of(&sig));
+    let (f3, signalled) = submit(&r, hints);
+    assert!(f3 > f2);
+    assert_eq!(signalled.fragment_bounds, present.fragment_bounds);
+    let mut value = 0;
+    assert_eq!(unsafe { x9nm_event_value(dev, event, &mut value) }, OK);
+    assert_eq!(value, 7);
+    unsafe { x9nm_device_close(dev) };
+}

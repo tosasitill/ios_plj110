@@ -310,6 +310,28 @@ pub struct Emitted {
     pub compute: Option<StreamWriter>,
 }
 
+/// Restrict empty-pass elision to a whole, uncompressed, single-sample UNORM8 surface.
+/// Reinterpreted views, non-identity swizzles, resolves and other attachments are not
+/// assumed to survive a read/write round trip unchanged.
+fn plain_color_reload(p: &X9nmRenderPassPayload, v: &TextureViewDesc) -> bool {
+    use desc::mtl;
+    let a = &p.color[0];
+    let t = &v.texture;
+    p.color_count == 1 && p.flags & !x9nm_render_pass_flags::DEFAULT_RASTER_SIZE == 0 && p.reserved == [0; 2]
+        && p.sample_count == 1 && p.layers <= 1 && p.visibility_buffer.id == 0
+        && p.depth.view == 0 && p.depth.resolve_view == 0
+        && p.stencil.view == 0 && p.stencil.resolve_view == 0
+        && a.load_action == render::load::LOAD && a.store_action == render::store::STORE
+        && a.resolve_view == 0 && a.level == 0 && a.slice == 0
+        && t.layout == x9nm_image_layout::LINEAR && t.samples == 1
+        && t.width == p.width && t.height == p.height && t.depth == 1 && t.layers == 1 && t.levels == 1
+        && matches!(t.format, 70 | 80) && t.format == v.pixel_format // RGBA8Unorm / BGRA8Unorm
+        && v.texture_type == mtl::TEXTURE_TYPE_2D && v.byte_offset == 0
+        && v.base_level == 0 && v.level_count == 1 && v.base_layer == 0 && v.layer_count == 1
+        && v.usage == (mtl::USAGE_RENDER_TARGET | mtl::USAGE_SHADER_READ)
+        && v.swizzle == [mtl::SWIZZLE_RED, mtl::SWIZZLE_GREEN, mtl::SWIZZLE_BLUE, mtl::SWIZZLE_ALPHA]
+}
+
 /// True when a command needs the compute/blit lowering (and therefore an upload window).
 pub fn needs_gpu_work(batch: &BatchView<'_>) -> bool {
     (0..batch.header.command_count).any(|i| batch.command(i).is_some_and(|c| compute_opcode(c.opcode) || c.opcode == x9nm_opcode::BEGIN_RENDER_PASS))
@@ -394,7 +416,16 @@ pub fn emit_with_scratch<R: Resolver>(
                 let p: X9nmRenderPassPayload = batch.payload(&c)?;
                 l.begin_pass(p)?;
             }
-            x9nm_opcode::END_RENDER_PASS => l.end_pass()?,
+            x9nm_opcode::END_RENDER_PASS => {
+                // Only a standalone BEGIN/END pair. Keep the normal path for present,
+                // event, barrier, mixed or multi-pass batches and explicit cache ranges.
+                let h = &batch.header;
+                let hints = x9nm_batch_flags::NEEDS_TILER | x9nm_batch_flags::NEEDS_FRAGMENT;
+                let standalone = h.command_count == 2 && h.flags & !hints == 0 && h.dependency_count == 0
+                    && h.range_count == 0 && c.flags == 0 && c.payload_bytes == 0
+                    && batch.command(0).is_some_and(|begin| begin.flags == 0);
+                l.end_pass(standalone)?;
+            }
             x9nm_opcode::NOP | x9nm_opcode::BEGIN_COMPUTE_PASS | x9nm_opcode::BEGIN_BLIT_PASS => {}
             x9nm_opcode::END_COMPUTE_PASS | x9nm_opcode::END_BLIT_PASS => l.flush_if_gpu()?,
             x9nm_opcode::BARRIER => {
@@ -1406,11 +1437,12 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
     /// (pre_frame_0), the depth/stencil preload slot 1 (pre_frame_1); each runs its preload fragment shader over the
     /// attachment's current contents (a texture of that attachment). A pass with draws preloads the tiles its primitives
     /// cover (INTERSECT, as PanVK does); a pass without draws has no primitives, so every tile is preloaded (ALWAYS).
-    fn preload_frames(&mut self, p: &X9nmRenderPassPayload, pass: &PassIn, needs: render::PreloadNeeds, has_draws: bool) -> Result<render::FrameShaders, PlanError> {
+    fn preload_frames(&mut self, p: &X9nmRenderPassPayload, pass: &PassIn, needs: render::PreloadNeeds, has_draws: bool) -> Result<(render::FrameShaders, bool), PlanError> {
         use crate::mali_v14::enums::pre_post_frame_shader_mode as mode;
         if !needs.any() {
-            return Ok(render::FrameShaders::default());
+            return Ok((render::FrameShaders::default(), false));
         }
+        let mut identity_reload = false;
         let force_clean = render::clean_tile_any(pass);
         let slot = |s: u64| (s * render::DRAW_DESC_BYTES) as usize;
         let dcd_va = self.up.alloc(3 * render::DRAW_DESC_BYTES, 64)?;
@@ -1431,6 +1463,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                     (true, Some(plane)) => {
                         let a = p.color[i];
                         let img = self.r.image(a.view)?;
+                        identity_reload = !has_draws && plain_color_reload(p, &img.desc);
                         tex.push((tex.len() as u32, encode_image(self.up, &img, Some((a.level, a.slice)))?));
                         formats[i] = plane.format.mtl;
                         let t = pipeline::BlendTarget { pixel_format: plane.format.mtl, write_mask: pipeline::mtl::color_write_mask::ALL, blend_enabled: false, rgb_op: 0, alpha_op: 0, src_rgb: 0, dst_rgb: 0, src_alpha: 0, dst_alpha: 0 };
@@ -1492,7 +1525,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             frames.modes[1] = mode::PREPASS_ALWAYS;
         }
         self.up.write(dcd_va, &dcds)?;
-        Ok(frames)
+        Ok((frames, identity_reload))
     }
 
     /// The fragment resource table and FAU block of a preload shader. Returns (SRT word, FAU address, FAU words).
@@ -1516,7 +1549,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
 
     /// Ends a render pass: a draw pass first finishes tiling and signals the tiler-done counter; the
     /// fragment stream waits for it, runs the pass's fragment job and signals the fragment-done counter.
-    fn end_pass(&mut self) -> Result<(), PlanError> {
+    fn end_pass(&mut self, standalone: bool) -> Result<(), PlanError> {
         self.state_gen = self.state_gen.wrapping_add(1);
         self.direct_tmpl = None;
         self.last_idvs = None;
@@ -1559,7 +1592,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             pass.color[0].store = render::store::STORE;
         }
         let needs = render::preload_needs(&pass)?;
-        let frames = self.preload_frames(&p, &pass, needs, draw.is_some())?;
+        let (frames, identity_reload) = self.preload_frames(&p, &pass, needs, draw.is_some())?;
         let dirty_bbox = draw.as_ref().and_then(|d| d.dirty_bbox);
         let mut regs = self.fragment_regs(&pass, frames, dirty_bbox)?;
         if let Some(d) = draw.as_ref() {
@@ -1587,7 +1620,15 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 frag.heap_set(addr)?;
             }
         }
-        render::emit_fragment(frag, &regs)?;
+        if standalone && identity_reload && draw.is_none() && resolve_dst.is_none() {
+            // Validation (including preload, framebuffer and upload limits) has run.
+            // A zero-draw identity pass has no tiler heap or iterator to finish. Keep
+            // the fragment queue and its cache boundaries; omit only the pixel job.
+            frag.invalidate_all()?;
+            frag.flush_all()?;
+        } else {
+            render::emit_fragment(frag, &regs)?;
+        }
         if let Some(c) = counters {
             frag.signal_counter(c + SYNC_FRAGMENT)?;
         }

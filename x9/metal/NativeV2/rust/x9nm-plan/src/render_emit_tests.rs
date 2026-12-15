@@ -2349,3 +2349,65 @@ fn fast_draw_unbinds_template_buffers_in_both_stages() {
         }
     }
 }
+
+#[test]
+fn isolated_load_requires_plain_view_and_valid_pass() {
+    let mut p = clear_pass();
+    p.depth = Default::default();
+    p.color[0].load_action = load::LOAD;
+    let mut plain = view(BGRA8, BGRA8, x9nm_image_layout::LINEAR);
+    plain.usage |= mtl::USAGE_SHADER_READ;
+    assert!(plain_color_reload(&p, &plain));
+
+    let mut changed = plain.clone();
+    changed.texture.layout = x9nm_image_layout::U_INTERLEAVED_16X16;
+    assert!(!plain_color_reload(&p, &changed));
+    changed = plain.clone();
+    changed.swizzle.swap(0, 2);
+    assert!(!plain_color_reload(&p, &changed));
+    changed = plain.clone();
+    changed.pixel_format = 70;
+    assert!(!plain_color_reload(&p, &changed));
+    changed = plain.clone();
+    changed.texture.format = 81;
+    changed.pixel_format = 81;
+    assert!(!plain_color_reload(&p, &changed), "sRGB is not an identity view");
+    changed = plain.clone();
+    changed.texture.samples = 4;
+    assert!(!plain_color_reload(&p, &changed));
+
+    let run_plain = |cmds: &[(u16, Vec<u8>)]| {
+        let bytes = batch(cmds);
+        let mut m = Mock::new();
+        m.images[0].1.desc = plain.clone();
+        emit_with(&BatchView::parse(&bytes).unwrap(), &mut m, &mut Upload::new(UP_BASE, UP_CAP))
+    };
+    let jobs = |e: Emitted| count_op(e.fragment.unwrap().words(), cs_opcode::RUN_FRAGMENT2);
+    assert_eq!(jobs(run_plain(&pass_cmds(&p)).unwrap()), 0);
+    assert_eq!(jobs(run_plain(&frame(5, p, vec![direct(3, 3)])).unwrap()), 1);
+    let mut pair = pass_cmds(&p);
+    pair.extend(pass_cmds(&p));
+    assert_eq!(jobs(run_plain(&pair).unwrap()), 2);
+    let mut clear = p;
+    clear.color[0].load_action = load::CLEAR;
+    assert_eq!(jobs(run_plain(&pass_cmds(&clear)).unwrap()), 1);
+    let mut depth = p;
+    depth.depth = clear_pass().depth;
+    assert_eq!(jobs(run_plain(&pass_cmds(&depth)).unwrap()), 1);
+    let mut query = p;
+    query.visibility_buffer.id = 7;
+    assert_eq!(jobs(run_plain(&pass_cmds(&query)).unwrap()), 1);
+    let mut resolve = p;
+    resolve.color[0].resolve_view = 32;
+    assert_eq!(jobs(run_plain(&pass_cmds(&resolve)).unwrap()), 1);
+
+    let mut bad = p;
+    bad.color[0].view = 0xdead;
+    assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Malformed(_))));
+    bad = p;
+    bad.color[0].level = 1;
+    assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Malformed(_))));
+    bad = p;
+    bad.tile_width = 16;
+    assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Unsupported(_))));
+}
