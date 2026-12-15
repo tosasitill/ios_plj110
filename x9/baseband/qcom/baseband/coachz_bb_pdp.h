@@ -97,9 +97,10 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
                 if (cbd_find(sdu, n, 0x25, &len) && len == 17u) c->settings |= 2u;
             }
         } else if (id == CBP_STATUS && !error) {
-            if (cbp_byte(sdu, n, 1) == 2u) cbp_note_connected(c);
-            else if (c->active) cbp_retire_session(c);
-            else c->settings = 0; /* Inactive while first start is in flight. */
+            const uint32_t status = cbp_byte(sdu, n, 1);
+            if (status == 2u) cbp_note_connected(c);
+            else if (status == 1u && c->active) cbp_retire_session(c);
+            else c->active = c->settings = 0; /* A snapshot can precede first activation. */
         } else return 0;
         return 1;
     }
@@ -108,7 +109,12 @@ static inline int cbp_observe(struct cbp_client *c, const uint8_t *sdu, uint32_t
         const uint8_t *v = cbd_find(sdu, n, 1, &len);
         if (!v || len != 2u) return 0;
         if (v[0] == 2u) cbp_note_connected(c);
-        else cbp_retire_session(c);
+        else if (v[0] == 1u) cbp_retire_session(c);
+        else {
+            /* A transient non-connected state is not a cancellation. */
+            c->active = c->settings = 0;
+            c->handle = 0;
+        }
         return 1;
     }
     return 0;

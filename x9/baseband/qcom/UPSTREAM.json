@@ -54,7 +54,7 @@
       "source": "platform/coachz-prelink/pending/baseband/coachz_bb_pdp.h",
       "path": "baseband/coachz_bb_pdp.h",
       "sha256": "1dd76eb9a03488075c0ee7e428291ff4ecb4af835718df2a18ddda239f736dab",
-      "patched_sha256": "01ab7c18a7add63a69847a2f92bd069ef4e17100f039e0fec63551bf4661941a"
+      "patched_sha256": "988e77744841ae7bfd057e92c566831211e99aa34c80c550ec020c6ed76989cd"
     },
     {
       "source": "platform/coachz-prelink/pending/baseband/coachz_bb_qmux.h",

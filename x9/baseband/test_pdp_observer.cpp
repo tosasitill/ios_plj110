@@ -74,6 +74,8 @@ int main() {
         assert(observe(first, Intent, CBP_START, 19, requested));
         assert(observe(first, Completion, CBP_STATUS, 20, 1)); // still down
         assert(!first.active && first.start_pending);
+        assert(observe(first, Change, CBP_STATUS, 0, 3)); // transitional, not a disconnect
+        assert(!first.active && first.start_pending);
         assert(observe(first, Change, CBP_STATUS, 0, 2));
         assert(!cbp_active_families(&first, 1, 1)); // no stale default until confirmed
         assert(observe(first, Completion, CBP_START, 19, 0, 0, 87));
