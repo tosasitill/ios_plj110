@@ -1763,6 +1763,15 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             }
             bind_into(&mut self.scratch.cbind, &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }
+        // The fast draw path copies its original FAU image, then patches only live
+        // buffer slots. An unbind removes the slot from that mask: invalidate the
+        // template so the next draw starts from a zeroed FAU, not a stale address
+        // and length. Normal buffer and offset changes still use the fast path.
+        if self.direct_tmpl.is_some() && p.kind == x9nm_bind_kind::BUFFER && p.resource.id == 0
+            && p.stage & (x9nm_bind_stage::VERTEX | x9nm_bind_stage::FRAGMENT) != 0
+        {
+            self.direct_tmpl = None;
+        }
         if p.stage & x9nm_bind_stage::VERTEX != 0 {
             bind_into(&mut self.scratch.rbind[VERTEX], &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }

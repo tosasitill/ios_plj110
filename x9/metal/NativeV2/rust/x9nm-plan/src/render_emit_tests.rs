@@ -2325,3 +2325,27 @@ fn fresh_encoder_draw_uses_its_own_default_state() {
     assert_eq!(le64(&combined.upload, fau), 0, "previous encoder's vertex buffer");
     assert_eq!(le32(&combined.upload, fau + 256), 0);
 }
+
+#[test]
+fn fast_draw_unbinds_template_buffers_in_both_stages() {
+    let buffer = |stage, id| (x9nm_opcode::SET_BINDINGS, as_bytes(&X9nmBindPayload {
+        stage, kind: x9nm_bind_kind::BUFFER, index: 0,
+        resource: if id == 0 { Default::default() } else { tok(id) },
+        ..Default::default()
+    }));
+    let vs = x9nm_bind_stage::VERTEX;
+    let fs = x9nm_bind_stage::FRAGMENT;
+    let e = run(&frame(5, clear_pass(), vec![
+        buffer(fs, 7), direct(3, 3),
+        buffer(vs, 0), buffer(fs, 0), direct(3, 3),
+        buffer(vs, 7), buffer(fs, 7), direct(3, 3),
+    ])).unwrap();
+    let mut draws = e.stream.words().split(|w| (w >> 56) as u32 == cs_opcode::RUN_IDVS2);
+    for (i, expected) in [(0x2000_0000, 4096), (0, 0), (0x2000_0000, 4096)].into_iter().enumerate() {
+        let words = draws.next().unwrap();
+        for reg in [idvs_sr::VERTEX_FAU, idvs_sr::FRAGMENT_FAU] {
+            let off = ((reg64(words, reg).unwrap() & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+            assert_eq!((le64(&e.upload, off), le32(&e.upload, off + 256)), expected, "draw {i}, FAU register {reg}");
+        }
+    }
+}
