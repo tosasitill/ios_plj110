@@ -114,6 +114,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         ('x9-gpu-handoff', bytes(64)),  # populated only after live LK FDT verification
         ('x9-mt6993-eint', bytes(464)),  # LK EINT matrix; no mask/ACK or ownership
         ('x9-mt6379-route', bytes(48)),  # LK IRQ topology only; no EINT or PMIC ownership
+        ('x9-sc8547d-route', bytes(32)),  # LK main/slave topology; no bus, PHY or pump ownership
         ('x9-vcp-handoff', bytes(128)),  # topology/layout, never firmware READY/ownership
         ('x9-scp-handoff', bytes(512)),  # v2 layout only; never firmware READY
         ('x9-gps-handoff', bytes(64)),  # consys/HIF layout only, not MCU ownership/READY

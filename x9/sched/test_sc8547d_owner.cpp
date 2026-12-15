@@ -1,4 +1,33 @@
+#include <cstdint>
+#include <cstring>
+#include <utility>
+#include "X9MT6993EINTLayout.h"
+#include "X9MT6379Route.h"
+static X9SC8547DTopology topology = {1,0x13950000,0x12970000,400000,0x6a,38,37,7};
+static unsigned topologySize = sizeof(topology);
+static X9EINTLayout matrix;
+using DTEntry = const void *;
+static constexpr int kSuccess = 0;
+static bool sweet_board_x9() { return true; }
+static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
+    if (strcmp(name, "/chosen")) return -1;
+    *out = &matrix;
+    return 0;
+}
+static int SecureDTGetProperty(DTEntry e, const char *key, const void **bytes, unsigned *size) {
+    if (e != &matrix) return -1;
+    if (!strcmp(key, X9_SC8547D_ROUTE_KEY)) {
+        *bytes = &topology;
+        *size = topologySize;
+        return 0;
+    }
+    if (strcmp(key, X9_EINT_KEY)) return -1;
+    *bytes = e;
+    *size = sizeof(matrix);
+    return 0;
+}
 #include "X9SC8547DOwner.h"
+#include "test_charge_feedback.h"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
@@ -16,6 +45,7 @@ struct Fixture {
     int requestStatus = 0, badReg = -1;
     unsigned reads = 0, captures = 0, finishes = 0, submits = 0, stops = 0;
     unsigned voocIRQs = 0, ufcsIRQs = 0;
+    unsigned damage = badPaths;
     A::CPA requested = A::Invalid;
     uint64_t ms = 10, captureDelay = 0, finishDelay = 0, irqDelay = 0;
     uint64_t at(uint64_t now) { if (ms < now) ms = now; return now; }
@@ -50,6 +80,8 @@ struct Fixture {
                 ++b.frame.sequence;
                 f = b.frame;
                 f.key = key;
+                f.feedback = testPath(key.epoch,key.ticket,f.sequence,f.observed,key.mode);
+                damagePath(f.feedback, b.damage);
                 if (b.wrongKey) --f.key.ticket;
                 return true;
             },
@@ -354,22 +386,21 @@ static void boardTiming() {
         for (unsigned i = 0; i < 3; ++i) {
             Fifo q;
             auto &owner = q.b;
-            A a(owner.port, q.native(), q.bus, route);
+            IRQDomain irq;
+            A a(owner.port, q.native(), q.bus, route, irq.domain, 17);
             assert(a.begin(mode, 4, 10, 40, 4));
             owner.charge();
             owner.frame.observed = 11;
-            const uint32_t bit = 1u << 29;
-            A::Edge e = {bit, bit, 0, 0, 0, mode == M::SuperVOOC, mode == M::UFCS, 11, 13};
-            A::Notice n;
-            assert(a.capture(&owner, a.key(), e, n));
+            A::Edge e = {mode == M::SuperVOOC, mode == M::UFCS, 11, 13};
+            assert(irq.fire(a, owner, e));
             if (i == 0) owner.at(13); // expired before worker dispatch
             if (i == 1) owner.irqDelay = 2; // consumed but too late to sample
             if (i == 2) owner.finishDelay = 2; // too late to rearm
-            assert(!a.service(n, owner.at(11)) && owner.stops == 1 && owner.port.busy());
+            assert(!a.service(irq.n, owner.at(11)) && owner.stops == 1 && owner.port.busy());
             assert(owner.voocIRQs + owner.ufcsIRQs == (i == 0 ? 0u : 1u));
             assert(q.pins == (i == 2 ? 2u : 1u) && q.pins == q.releases);
             assert(owner.captures == owner.finishes && !owner.locked);
-            assert(a.phase() == F::Stopping && !a.capture(&owner, a.key(), e, n));
+            assert(a.phase() == F::Stopping && !a.service(irq.n, owner.at(13)));
         }
     }
 }

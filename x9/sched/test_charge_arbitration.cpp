@@ -105,12 +105,50 @@ static void detachedVendor(M mode) {
     assert(fresh.policy.stop() == PDResult::Off && !b.port.busy());
 }
 
+static void pdRetired(M mode) {
+    for (unsigned i = 0; i < 3; ++i) {
+        Board b;
+        FakePD pd(b.port);
+        pd.start();
+        assert(pd.complete() == PDResult::PPS);
+        if (i == 0) assert(pd.send(FakePD::PD::Detached) == PDResult::Off);
+        if (i == 1) {
+            pd.quiet = false;
+            assert(pd.policy.stop() == PDResult::Draining);
+            pd.quiet = true;
+            pd.badFence = 3; // previous stop time, before unplug
+            assert(pd.send(FakePD::PD::Detached) == PDResult::Draining);
+            pd.badFence = 0;
+            assert(pd.tick(9) == PDResult::Off && pd.reason == FakePD::End::Cancel);
+        }
+        if (i == 2) {
+            b.port.suspend();
+            b.port.setUsbPriority(false);
+            assert(b.port.usbPriority() && !b.port.resume());
+            assert(pd.tick(9) == PDResult::Off && b.port.resume());
+            assert(!b.begin(mode, 2, 10) && !b.requests); // no renewed USB grant
+            b.port.setUsbPriority(false);
+        }
+        b.reset(11);
+        assert(!b.begin(mode, 1, 11) && !b.requests);
+        assert(b.begin(mode, 2, 11) && b.requests == 1);
+        b.port.suspend();
+        b.service(12);
+        assert(!b.port.resume() && b.session.activeMode(12) == M::None);
+        b.ended(13);
+        assert(b.port.resume() && b.port.usbPriority());
+        b.port.setUsbPriority(false);
+        assert(!b.port.acquire(M::PD, 2) && b.port.acquire(M::PD, 3));
+    }
+}
+
 int main() {
     for (M mode : {M::SuperVOOC, M::UFCS}) {
+        pdRetired(mode);
         detachedVendor(mode);
         vendorFirst(mode);
         pdFirst(mode, false);
         pdFirst(mode, true);
     }
-    std::puts("shared PD/PPS <-> SUPERVOOC/UFCS arbitration: 6 handoffs and 2 detach fences OK");
+    std::puts("shared PD/PPS <-> SUPERVOOC/UFCS arbitration: handoffs, bidirectional detach and PM fences OK");
 }

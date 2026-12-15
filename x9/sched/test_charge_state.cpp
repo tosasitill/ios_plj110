@@ -1,6 +1,7 @@
 // Host-only substitutions. The real gaugePoll, X9BatteryReport, temperature
 // guard and SweetX9Battery run in one translation unit; no hardware I/O.
 #include "X9BatterySample.h"
+#include "X9ChargePortLease.h"
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -22,7 +23,8 @@ static bool sweet_board_x9() { return x9Board; }
 static int x9_battery_guard_lock;
 static void lck_mtx_lock(int *) {}
 static void lck_mtx_unlock(int *) {}
-static void clock_get_uptime(uint64_t *t) { *t = 1; }
+static uint64_t uptimeNS = 1;
+static void clock_get_uptime(uint64_t *t) { *t = uptimeNS; }
 static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 #define OSDeclareDefaultStructors(T)
 #define OSDefineMetaClassAndStructors(T, Base)
@@ -34,7 +36,8 @@ struct OSSymbol {
     static const OSSymbol *withCString(const char *s) { return new OSSymbol{s}; }
 };
 struct OSNumber {
-    static OSNumber *withNumber(uint32_t, unsigned) { return new OSNumber; }
+    uint64_t value;
+    static OSNumber *withNumber(uint64_t v, unsigned) { return new OSNumber{v}; }
 };
 struct IOService {
     static IOService *getPlatform() { static IOService provider; return &provider; }
@@ -49,9 +52,17 @@ struct IOService {
 struct IOPMPowerSource : IOService {
     bool valid{}, raw{}, connected{}, capable{}, charging{}, full{};
     int current{}, updates{};
-    void setPSProperty(const OSSymbol *, OSNumber *) {}
+    bool inputValid{};
+    uint64_t inputPower{}, inputMode{};
+    int32_t netPower{};
+    void setPSProperty(const OSSymbol *key, OSNumber *v) {
+        if (!strcmp(key->key, "X9InputSampleMicrowatts")) inputPower = v->value;
+        if (!strcmp(key->key, "X9InputSampleProtocol")) inputMode = v->value;
+        if (!strcmp(key->key, "X9BatteryNetMicrowatts")) netPower = int32_t(v->value);
+    }
     void setPSProperty(const OSSymbol *key, bool b) {
         if (!strcmp(key->key, "X9BatterySampleValid")) valid = b;
+        if (!strcmp(key->key, "X9InputSampleValid")) inputValid = b;
         if (!strcmp(key->key, "AppleRawExternalConnected")) raw = b;
         if (!strcmp(key->key, "FullyCharged")) full = b;
     }
@@ -161,6 +172,7 @@ static void poll(bool valid, bool input, bool capable, bool charging, bool full 
     assert(!locked && (!valid || reads == 4));
     assert(source && source->updates == updates + 1);
     assert(source->valid == valid);
+    assert(source->netPower == (valid ? 4068 * ma : 0));
     assert(source->raw == input && source->connected == input);
     assert(source->capable == capable && source->charging == charging && source->full == full);
     int temp;
@@ -174,7 +186,23 @@ static bool logged(const char *s) { return logLine.find(s) != std::string::npos;
 int main(int argc, char **argv) {
     assert(argc == 2);
     charging();
+    assert(!source->inputValid && !source->inputPower && !source->inputMode);
     if (!strcmp(argv[1], "read")) {
+        uptimeNS = 10000000;
+        guardInput = {X9ChargePortMode::PPS, 9, 11, 4980, 355};
+        ma = -120; charging();
+        assert(source->inputValid && source->inputPower == 1767900 && source->inputMode == 2);
+        assert(source->netPower == -488160 && logged("contract=PPS"));
+        uptimeNS = 11000000; charging();
+        assert(!source->inputValid && !source->inputPower && logged("contract=unobserved"));
+        guardInput = {X9ChargePortMode::UFCS, 10, 14, 4980, 355};
+        external = false; poll(true, false, false, false);
+        assert(!source->inputValid && !source->inputPower);
+        external = true; ma = 484; charging(); assert(!source->inputMode);
+        guardInput = {X9ChargePortMode::SuperVOOC, 11, 14, 4980, 355};
+        failGauge = true; invalid();
+        assert(!source->inputValid && !source->inputPower);
+        failGauge = false;
         for (int i = 0; i < 4; ++i) {
             failRead = i; invalid();
             failRead = -1; charging();

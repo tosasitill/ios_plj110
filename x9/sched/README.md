@@ -13,6 +13,12 @@
   test_vendor_charge test_sc8547d_owner)
 ```
 
+默认 Xcode 15 的 ASan 若在 macOS 27 初始化失败，可只在测试 shell 内
+使用 `export DEVELOPER_DIR=/Library/Developer/CommandLineTools` 及
+`export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)`。拓扑另测：
+`python3 -IB x9/sched/test_mt6379_route.py -v`，可选将 `X9_MT6379_DTB`
+指向已保存的 PLJ110 `live.dtb`，不访问设备。
+
 ## 策略 v2 的设计依据
 
 下文第 1 节为策略调整前的基线。结论标注：**实证** = 代码/原厂
@@ -153,7 +159,9 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   charging。这是充电器状态，不等于电池有净增益，也不能推出 USB 输入功率。
 - `X9Gauge.inc` 延用原有读数与周期，额外在状态变化和恢复时记录
   `pmic_stage`、`enabled`、`capable`、电池侧 `net=in/out/zero` 及
-  `contract=unobserved`。读失败、两次检测插拔状态不一致、未知阶段或样本被拒
+  `battery_net_uW`。当前没有真实协议所有者，`contract=unobserved`、
+  `input_valid=0`，零值不表示实测为零。新增[带时间戳的输入样本](CHARGING_ACCEPTANCE.md)
+  与电池侧净值独立。读失败、两次检测插拔状态不一致、未知阶段或样本被拒
   时撤销外接和充电标志。先看 `X9BatterySampleValid`：无效不代表已拔线，
   也不能继续使用上次电流。失败分支在主机复现，不是 r93 负电流的已证实原因。
 - 板级设备树有 MT6379 TCPC 和独立 VOOC/UFCS PHY，但本采样路径没有它们的协议事件。

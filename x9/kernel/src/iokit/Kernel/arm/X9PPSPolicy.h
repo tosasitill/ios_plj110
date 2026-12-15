@@ -13,7 +13,7 @@ class X9PPSPolicy {
 public:
     using PD = X9PDContractEvidence;
     enum class Result { Off, Pending, Fixed, PPS, Draining, Reentered };
-    enum class Action { StartPPS, RefreshPPS, Fixed };
+    enum class Action { StartPPS, RefreshPPS, Fixed, RetunePPS };
     enum class Submit { Unknown, Queued, RefusedBeforeSend };
     enum class End { Cancel, Invalid, OwnerLost, Timeout, Detached, Fault, Rejected };
 
@@ -64,6 +64,15 @@ public:
     }
     Result tick(uint64_t now) { return step(ops_.context, now, nullptr, nullptr, 0); }
 
+    // A separate, serialized owner policy event, never a user-supplied
+    // voltage/current. Neither an ordinary timer nor a stale grant may tune.
+    Result retune(const void *sender, uint64_t epoch, uint64_t ticket, uint64_t now) {
+        if (busy_) return interrupt();
+        if (sender != ops_.context || epoch != epoch_ || ticket != ticket_)
+            return phase_ == Idle ? Result::Off : Result::Pending;
+        return step(sender, now, nullptr, nullptr, 0, true);
+    }
+
     // Owner must drain to Off before destroying either object. Draining is
     // retried only on an owner wake/tick, not by resubmitting a power request.
     Result stop() {
@@ -113,7 +122,8 @@ private:
         if (interrupted_ || !ok || !fence.quiescent || fence.epoch != epoch_ ||
             fence.ticket != ticket_ || fence.observed < stopAt_ ||
             fence.observed > at || at >= fence.expires ||
-            !lease_.release(mode, epoch_, ticket_)) return Result::Draining;
+            !(detached_ ? lease_.releaseAfterDetach(mode, epoch_, ticket_) :
+                          lease_.release(mode, epoch_, ticket_))) return Result::Draining;
         phase_ = Idle;
         return Result::Off;
     }
@@ -158,6 +168,7 @@ private:
                      fixed ? 1u : position_, fixed ? 5000u : grant_.ppsMV,
                      fixed ? grant_.fixedMA : grant_.ppsMA};
         if (!permitted(r) || !r.position || (fixed && r.ma > fixedMax_) ||
+            (!fixed && (r.mv < apdo_.minMV || r.mv > apdo_.maxMV || r.ma > apdo_.maxMA)) ||
             (!fixed && UINT64_MAX - now < grant_.requestLifetimeMS))
             return close(End::Invalid);
         uint64_t until = 0;
@@ -191,6 +202,7 @@ private:
                 c.maxMA % 50) return close(End::Invalid);
             if (grant_.ppsMV >= c.minMV && grant_.ppsMV <= c.maxMV &&
                 grant_.ppsMA <= c.maxMA) {
+                apdo_ = c;
                 position_ = i + 1;
                 return enqueue(now, Action::StartPPS);
             }
@@ -203,12 +215,14 @@ private:
             proof_.inspect(ops_.context, now, rb) != (pps(request_) ? PD::PPS : PD::Fixed))
             return false;
         proofExpiry_ = rb.expires;
+        proofObserved_ = rb.observed;
         return true;
     }
     Result begin(uint64_t now, const PD::Message &m) {
         if (!ops_.context || !ops_.clockMS || !ops_.claim || !ops_.admit || !ops_.submit ||
             !ops_.readback || !ops_.quiesce ||
             !proof_.consume(ops_.context, now, m)) return Result::Off;
+        detached_ = false;
         epoch_ = m.epoch;
         ticket_ = lease_.acquire(mode, epoch_);
         if (!ticket_) return Result::Off;
@@ -228,7 +242,18 @@ private:
         return Result::Pending;
     }
     Result advance(const void *sender, uint64_t now, const PD::Message *m,
-                   const PD::Capability *caps, unsigned count) {
+                   const PD::Capability *caps, unsigned count, bool adjust) {
+        // A confirmed unplug retires *all* clients of this connection,
+        // including when it arrives during an earlier failed stop. Then a
+        // fence observed before the unplug is no longer sufficient.
+        if (phase_ != Idle && sender == ops_.context && m && m->event == PD::Detached &&
+            m->epoch == epoch_ && !detached_) {
+            detached_ = true;
+            if (phase_ == Drain) {
+                const uint64_t at = ops_.clockMS(ops_.context);
+                stopAt_ = at > lastNow_ ? at : lastNow_;
+            }
+        }
         if (phase_ == Drain) return close(reason_);
         if (sender != ops_.context || now < lastNow_) return close(End::Invalid);
         lastNow_ = now;
@@ -241,7 +266,18 @@ private:
         if ((m && m->event == PD::TimedOut) || now >= deadline_ || now >= grant_.expires ||
             now >= renewBy_ || (phase_ == Active && now >= proofExpiry_))
             return close(End::Timeout);
+        const uint64_t previous = grant_.observed;
         if (!approved(now)) return close(End::OwnerLost);
+        if (adjust) {
+            // The existing contract must still be safe during transition.
+            // No policy-selected downshift is a substitute for a fault stop.
+            if (phase_ != Active || !pps(request_) || !grant_.ppsAllowed ||
+                grant_.observed <= previous || grant_.observed <= proofObserved_ ||
+                request_.mv > grant_.ceilingMV || request_.ma > grant_.ceilingMA ||
+                (request_.mv == grant_.ppsMV && request_.ma == grant_.ppsMA) ||
+                !confirmed(now)) return close(End::Invalid);
+            return enqueue(now, Action::RetunePPS);
+        }
         if (phase_ != WaitCaps && !permitted(request_)) return close(End::Invalid);
         if (!m) {
             if (phase_ != Active) return Result::Pending;
@@ -283,11 +319,11 @@ private:
         return close(End::Invalid);
     }
     Result step(const void *sender, uint64_t now, const PD::Message *m,
-                const PD::Capability *caps, unsigned count) {
+                const PD::Capability *caps, unsigned count, bool adjust = false) {
         if (busy_) return interrupt();
         busy_ = true;
         interrupted_ = false;
-        Result r = advance(sender, now, m, caps, count);
+        Result r = advance(sender, now, m, caps, count, adjust);
         busy_ = false;
         return r;
     }
@@ -297,7 +333,9 @@ private:
     PD proof_;
     Phase phase_ = Idle;
     End reason_ = End::Cancel;
-    bool busy_ = false, interrupted_ = false;
+    bool busy_ = false, interrupted_ = false, detached_ = false;
+    PD::Capability apdo_ = {};
+    uint64_t proofObserved_ = 0;
     Grant grant_ = {};
     Request request_ = {};
     unsigned nextTransaction_ = 0, position_ = 0, fixedMax_ = 0;

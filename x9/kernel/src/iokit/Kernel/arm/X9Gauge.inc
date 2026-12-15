@@ -112,7 +112,7 @@ static void gaugePoll(void) {
        !gaugeWord(compact?0x2c:0x12,&fcc)||!gaugeWord(compact?0x1e:0x2a,&cycles)) {
         reject("gauge"); return;
     }
-    uint8_t detect,enable,state,detect2;
+    uint8_t detect=0,enable=0,state=0,detect2=0;
     if(X9PMIFAcquire()) {reject("pmif-lock"); return;}
     bool ok=chargerByte(0x78,&detect)&&chargerByte(0x114,&enable)&&
         chargerByte(0x121,&state)&&chargerByte(0x78,&detect2);
@@ -133,12 +133,18 @@ static void gaugePoll(void) {
     // MT6379 IC_STAT/CHG_EN describe the charger, not net battery current,
     // a USB PD contract, or vendor fast-charge negotiation.
     int flow=(b.current_ma>0)-(b.current_ma<0);
+    static X9ChargePortMode lastProtocol = X9ChargePortMode::None;
     if((sampleCount++%6)==0 || invalid || ext!=lastExternal ||
-        enabled!=lastEnabled || st!=lastStage || flow!=lastFlow) {
+        enabled!=lastEnabled || st!=lastStage || flow!=lastFlow ||
+        gaugeInput.mode!=lastProtocol) {
         IOLog("X9 BATTERY: SOC=%d%% %dmV %dmA temp=%d external=%d status=%d "
-              "pmic_stage=%u enabled=%d capable=%d net=%s contract=unobserved\n",
+              "pmic_stage=%u enabled=%d capable=%d net=%s contract=%s battery_net_uW=%d"
+              " input_valid=%d input_mV=%u input_mA=%u input_uW=%llu\n",
               b.percent,b.voltage_mv,b.current_ma,b.temperature_centi,b.external,b.status,
-              st,enabled,b.charge_capable,flow>0?"in":flow<0?"out":"zero");
+              st,enabled,b.charge_capable,flow>0?"in":flow<0?"out":"zero",
+              x9InputProtocol(),b.voltage_mv*b.current_ma,gaugeInput.mode!=X9ChargePortMode::None,
+              gaugeInput.mv,gaugeInput.ma,(unsigned long long)gaugeInput.microwatts());
+        lastProtocol=gaugeInput.mode;
     }
     (void)x9TcpcObserve(ext, invalid);
     invalid=false; lastExternal=ext; lastEnabled=enabled; lastStage=st; lastFlow=flow;

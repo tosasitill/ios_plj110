@@ -23,4 +23,17 @@ static inline int x9_mt6379_topology_valid(const struct X9MT6379Topology *t)
     return t && t->version == 1 && t->gicd == 0x06800000 && t->pmifP == 0x1c018000 &&
         t->sid == 14 && x9_mt6379_route_valid(&t->irq);
 }
+// Optional companion topology in the same validated LK boot tree.
+// GPIO interrupts are still subject to the separate runtime one-shot check.
+#define X9_SC8547D_ROUTE_KEY "x9-sc8547d-route"
+#define X9_SC8547D_ROUTE_BYTES 32u
+struct X9SC8547DTopology {
+    uint32_t version, mainBus, slaveBus, hz, address, mainGPIO, slaveGPIO, functions;
+};
+static inline int x9_sc8547d_topology_valid(const struct X9SC8547DTopology *t)
+{
+    return t && t->version == 1 && t->mainBus == 0x13950000 && t->slaveBus == 0x12970000 &&
+        t->hz == 400000 && t->address == 0x6a && t->mainGPIO == 38 && t->slaveGPIO == 37 &&
+        t->functions == 7; // main VOOC, main UFCS, slave CP
+}
 #endif

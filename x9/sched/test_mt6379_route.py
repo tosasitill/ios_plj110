@@ -59,7 +59,7 @@ def sample(change=""):
     b.begin("pinctrl")
     text("compatible", "mediatek,mt6993-pinctrl")
     cell("phandle", 2); cell("gpio-controller"); cell("interrupt-controller")
-    cell("#interrupt-cells", 2); cell("mediatek,eint", 3)
+    cell("#interrupt-cells", 2); cell("mediatek,eint", 3); cell("#gpio-cells", 2)
     b.end_node()
     b.begin("apirq@12080000")
     text("compatible", "mediatek,mt6983-eint"); cell("phandle", 3)
@@ -75,7 +75,35 @@ def sample(change=""):
     if change == "duplicate": matrix[62] = matrix[61]
     if change == "permutation": matrix[61],matrix[62] = matrix[62],matrix[61]
     cell("mediatek,pins", *(v for i,pair in enumerate(matrix) for v in (i,*pair,0)))
-    b.end_node(); b.end_node()
+    b.end_node()
+    if change.startswith("vendor"):
+        for main in (True, False):
+            base = 0x13950000 if main else 0x12970000
+            dma = 0x16380000 if main else 0x163c0000
+            b.begin(f"i2c@{base:x}")
+            text("compatible", "mediatek,mt6991-i2c"); text("status", "okay")
+            cell("reg", 0, base, 0, 0x80000 if main else 0x20000, 0, dma, 0, 0x10000)
+            cell("clock-frequency", 1000000 if change == "vendor-rate" else 400000)
+            cell("clock-div", 1)
+            if main:
+                cell("#address-cells", 1); cell("#size-cells", 0)
+                cell("scl-gpio-id", 196); cell("sda-gpio-id", 197)
+                cell("i2c-clock-info", 0x13a50e00, 1); cell("mediatek,fifo-use-polling")
+            b.begin("oplus,sc8547d@6A" if main else "sc8547-charger-slave@6A")
+            text("compatible", "oplus,sc8547d")
+            text("status", "disabled" if not main and change == "vendor-disabled" else "okay")
+            cell("reg", 0x6b if main and change == "vendor-addr" else 0x6a)
+            gpio = 38 if main else 37
+            cell("interrupts", gpio, 0); cell("interrupt-parent", 2)
+            cell("oplus_spec,irq_gpio", 2, 37 if change == "vendor-swapped" else gpio, 0)
+            if main:
+                cell("oplus,use_vooc_phy")
+                if change != "vendor-phy": cell("oplus,use_ufcs_phy")
+                if change == "vendor-override": cell("oplus,irq_gpio", 2, 37, 0)
+            else:
+                cell("oplus,use_slave_cp")
+            b.end_node(); b.end_node()
+    b.end_node()
     b.begin("spmi@1c01a000")
     text("compatible", "mediatek,mt6993-spmi")
     text("reg-names", "pmif\0spmimst\0pmif-p\0spmimst-p")
@@ -112,7 +140,10 @@ class TestRoute(unittest.TestCase):
         eint = raw.index(b"x9-mt6993-eint\0") + 36
         at = raw.index(KEY) + 36
         self.assertEqual(raw[at:at+48], bytes(48))
+        vendor = raw.index(b"x9-sc8547d-route\0") + 36
+        self.assertEqual(raw[vendor:vendor+32], bytes(32))
         dirty = raw[:at] + bytes([0xab])*48 + raw[at+48:]
+        dirty = dirty[:vendor] + bytes([0xcd])*32 + dirty[vendor+32:]
         patched = raw[:at] + ROUTE + raw[at+48:]
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
@@ -136,7 +167,7 @@ class TestRoute(unittest.TestCase):
                             "-I", str((X9/layout).parent), str(dispatcher), "-o", "eint"],
                            check=True, cwd=shim)
 
-            def check(blob, expected, image=dirty, step=1):
+            def check(blob, expected, image=dirty, step=1, sc=False):
                 (out/"dt").write_bytes(blob)
                 (out/"adt").write_bytes(image)
                 run = subprocess.run([str(shim/"test"), str(out/"dt"), str(out/"adt")],
@@ -144,6 +175,9 @@ class TestRoute(unittest.TestCase):
                 self.assertEqual(run.returncode, expected+1)
                 result = run.stdout
                 if expected == 1:
+                    vendor_route = struct.pack("<8I", 1,0x13950000,0x12970000,400000,0x6a,38,37,7)
+                    self.assertEqual(result[vendor:vendor+32], vendor_route if sc else bytes(32))
+                    result = result[:vendor] + bytes(32) + result[vendor+32:]
                     desc = struct.unpack_from("<9I214H",result,eint)
                     self.assertEqual(desc[:9], (1,0x6800000,414,4,0x12080000,0x12880000,
                                                 0x13080000,0x13850000,0x1c54a000))
@@ -155,6 +189,10 @@ class TestRoute(unittest.TestCase):
                 self.assertEqual(result, {1:patched, 0:raw, -1:image}[expected])
 
             check(sample(), 1)
+            check(sample("vendor"), 1, sc=True)
+            for fault in ("rate","disabled","addr","swapped","phy","override"):
+                with self.subTest(fault=fault):
+                    check(sample("vendor-" + fault), 1)
             check(sample(), 0, step=3000000000)
             check(sample(), -1, dirty[:-1])
             check(sample(), -1, dirty.replace(KEY, bytes(len(KEY))))
@@ -163,7 +201,7 @@ class TestRoute(unittest.TestCase):
                 with self.subTest(change=change):
                     check(sample(change), 0)
             if os.getenv("X9_MT6379_DTB"):
-                check(Path(os.environ["X9_MT6379_DTB"]).read_bytes(), 1)
+                check(Path(os.environ["X9_MT6379_DTB"]).read_bytes(), 1, sc=True)
 
 
 if __name__ == "__main__":

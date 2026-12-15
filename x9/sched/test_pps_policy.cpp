@@ -33,6 +33,42 @@ static void refresh() {
     assert(f.policy.stop() == R::Off && !p.busy());
 }
 
+static void retune() {
+    for (unsigned i = 0; i < 12; ++i) {
+        Fixture p; auto &f = p.f;
+        f.start();
+        if (i != 8) assert(f.complete() == R::PPS);
+        f.grant.observed = ++f.now;
+        f.grant.ppsMV = 4980;
+        switch (i) {
+            case 0: f.grant.observed = 2; break; // recycled grant
+            case 1: f.grant.ppsMV = 5000; break; // unchanged
+            case 2: f.grant.ceilingMV = 4980; break; // existing path no longer safe
+            case 3: f.grant.ppsMA = f.grant.ceilingMA = 550; break; // above APDO
+            case 4: f.grant.ppsMV = f.grant.ceilingMV = 6000; break;
+            case 5: f.grant.ppsMV = 4979; break;
+            case 6: f.grant.ppsAllowed = false; break;
+            case 7: f.validProof = false; break;
+            case 8: break; // first request still in flight
+            case 9: f.grant.refreshAfterMS++; break;
+            case 10: p.setUsbPriority(true); break;
+            case 11: f.grant.protectedPath = false; break;
+        }
+        assert(f.policy.retune(&f, 1, f.ticket, f.now) == R::Off);
+        assert(f.sends == 1 && f.quiesces == 1 && !p.busy());
+    }
+    Fixture p; auto &f = p.f;
+    f.start();
+    assert(f.complete() == R::PPS);
+    f.grant.observed = ++f.now;
+    f.grant.ppsMA = 450;
+    assert(f.policy.retune(&f, 1, f.ticket, f.now) == R::Pending);
+    assert(f.sends == 2 && f.last.action == A::RetunePPS && f.last.ma == 450);
+    assert(f.send(PD::RequestSent) == R::Pending && f.send(PD::Rejected) == R::Pending);
+    assert(f.sends == 3 && f.last.action == A::Fixed && f.complete() == R::Fixed);
+    assert(f.policy.stop() == R::Off);
+}
+
 static void fallback() {
     for (int i = 0; i < 5; ++i) {
         Fixture p; auto &f = p.f;
@@ -200,6 +236,7 @@ static void callbackFences() {
 int main() {
     callbackFences();
     refresh();
+    retune();
     fallback();
     limits();
     failure();
