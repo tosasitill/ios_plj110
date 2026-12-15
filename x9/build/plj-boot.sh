@@ -75,7 +75,8 @@ $W/0060-x9-data-mount-diagnostics.patch:\
 $W/0061-x9-data-device-probe.patch:\
 $W/0062-x9-data-volume-under-container.patch:\
 $W/0063-x9-amfi-userclient.patch:\
-$W/0059-x9-icon-budget-mav24-preboot.patch"
+$W/0059-x9-icon-budget-mav24-preboot.patch:\
+$W/0064-x9-eur20-apticket-shell.patch"
 if command -v ccache >/dev/null && [[ ${PLJ_CCACHE:-1} == 1 ]]; then
     export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$W/plj-ccache.patch"
     export CCACHE="$(command -v ccache)"

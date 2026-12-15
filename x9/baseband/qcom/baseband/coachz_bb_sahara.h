@@ -98,11 +98,25 @@ static inline void cbs_hello(struct cbs_out *o, uint32_t mode)
  * an image: this modem runs its own firmware. Other registers read as zero. `out` holds `size` bytes. */
 static const uint8_t cbs_default_pk_hash[32] = { 0xcc, 0x31, 0x53, 0xa8, 0x02, 0x93, 0x93, 0x9b, 0x90, 0xd0, 0x2d, 0x3b, 0xf8, 0xb2, 0x3e, 0x02, 0x92, 0xe4, 0x52, 0xfe, 0xf6, 0x62, 0xc7, 0x49, 0x98, 0x42, 0x1a, 0xda, 0xd4, 0x2a, 0x38, 0x0f };
 
+/* 24A446 BBUEUR20Loader (Mav24, chip 0x2af0e1): its constructor copies this 48-byte default from libBBUpdaterDynamic
+ * __TEXT 0x20ee28bc0 into the loader (+0x10, getter vtable+0x50, length 0x30 at vtable+0x48). The chip-info query
+ * (0x20edee3a8..0x20edee76c) reads 0x60 bytes of register 4 and memcmps the first 0x30 against it: equal stores
+ * fusingState 1 ("Detect as unfused BB"), anything else 3. With 3 and no manifest source, pushImages returns
+ * kBBUReturnUnPersonalizedImageError (34) and ABM resets the radio (r77 disk log, 15 resets). The Mav16 32-byte
+ * default above padded with zeros is not equal, which is why r77 logged fusingState: 3. */
+static const uint8_t cbs_eur20_pk_hash[48] = {
+    0xd4, 0x0e, 0xee, 0x56, 0xf3, 0x19, 0x46, 0x65, 0x57, 0x41, 0x09, 0xa3, 0x92, 0x67, 0x72, 0x4a,
+    0xe7, 0x94, 0x41, 0x34, 0xcd, 0x53, 0xcb, 0x76, 0x7e, 0x29, 0x3d, 0x3c, 0x40, 0x49, 0x79, 0x55,
+    0xbc, 0x8a, 0x45, 0x19, 0xff, 0x99, 0x2b, 0x03, 0x1f, 0xad, 0xc6, 0x35, 0x50, 0x15, 0xac, 0x87 };
+#define CBS_CHIP_ID_MAV24 0x002af0e1u
+
 static inline void cbs_read_register(uint32_t reg, uint8_t *out, uint32_t size)
 {
     __builtin_memset(out, 0, size);
     if (reg == 0u && size >= 4u) cbs_put32(out, CBS_SERIAL);
     else if (reg == 3u && size >= 8u) cbs_put32(out + 4, CBS_CHIP_ID);
+    else if (reg == 4u && CBS_CHIP_ID == CBS_CHIP_ID_MAV24)
+        __builtin_memcpy(out, cbs_eur20_pk_hash, size < sizeof cbs_eur20_pk_hash ? size : sizeof cbs_eur20_pk_hash);
     else if (reg == 4u) __builtin_memcpy(out, cbs_default_pk_hash, size < sizeof cbs_default_pk_hash ? size : sizeof cbs_default_pk_hash);
 }
 
