@@ -1,11 +1,17 @@
 # X9 基带桥：AT 控制面、MIPC IPv4 WDS、DPMAIF 与通话状态
 
-## 当前状态（2026-11-26）
+## iOS 27 · 24A446（2026-12-15）
+
+**蜂窝联网、VoLTE 和短信收发均未验收。** r93 反馈蜂窝数据不可用。r94 的 57 秒 USB 记录中，两卡短信服务均收到主机就绪确认，基带也接受了两卡的 IMS 激活重试，但没有看到拨号或发送短信的请求。IMS 注册快照的变化早于重试，不能把它算作重试成功建立语音服务的证据。
+
+主机回归覆盖换卡后迟到的响应、队列满时的重试、通话方向映射和语音流失效。仍需在真机分别确认数据包往返、运营商 IMS 注册、双向通话音频和短信投递。见[本轮时序、剩余接口与离线测试](#radio-r94)。
+
+## 历史基线 · iOS 16（2026-11-26）
 
 - 历史 CELL131 / log 189 有两卡信号、5G 与 attach 证据，但 `CreateProfile27` 被 94 拒绝 142 次，
   没有 Start20/ACT201/GET205/EIF4302，PDP TX/RX=0。后续 RAM profile、ACT/队列修正没有新的
   蜂窝设备验收；不能把注册或 5G 图标写成联网成功。
-- 当前源码发布一次 **VOICE09**；**VOICE20** 带 SIM2 owner/transport/transaction retry fencing；
+- 当时的源码发布一次 **VOICE09**；**VOICE20** 带 SIM2 owner/transport/transaction retry fencing；
   **CallList46** 已启用并带 client deduplication、generation/epoch/revision 与真实 RAT gating。
   这些是主机编译/源码状态，不是可拨号或可通话验收。
 - stock typed `ims::Call`/FSM/delegate owner、双向 voice PCM、AudioObject/IOProc 与 IMS SIP
@@ -13,8 +19,7 @@
 - 短信 `0606` 只表示 modem 接受，不表示对端投递；生产 WMS tag→MIPC flag 为 `{2,1,3,4}`，
   `0608=0x210000` 可由 CPMS 或 CMGL 的失败确认产生，不能解释为空收件箱。
   真实失败入口仍待采证，详见 [v1 确认链与下一步](../../docs/baseband/sms-result-path-20261126.md)。
-- 没有新的完整蜂窝设备候选。当前候选、构建结果与下一动作以 [`../../NOTES.md`](../../NOTES.md)
-  为准；`qcom/` 的 UniXNU 代码仅作为 portable 上游参考。
+- 当时的候选、构建结果与待办见 [`../../NOTES.md`](../../NOTES.md)；`qcom/` 的 UniXNU 代码仅作为 portable 上游参考。
 
 `qcom/` 引入 UniXNU/QcomBaseband（BSD-2-Clause，HoshinoYumeka / chiba233；上游提交见
 `qcom/UPSTREAM.json`）。只使用 portable `baseband/`：AppleBaseband IOKit、QMUX/QRTR、
@@ -475,6 +480,8 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
 
 只能在真实请求、状态、投递/存储与双向音频闭环通过后报告可通话或短信已送达，不能用 LTE/5G
 注册、VOICE20 可构造或 ACK 替代。
+
+<a id="radio-r94"></a>
 
 ### 6.1 24A446 语音、短信和 IMS 分层验证（r94，离线）
 

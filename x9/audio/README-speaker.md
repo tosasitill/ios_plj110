@@ -1,5 +1,13 @@
 # X9 扬声器 / ADSP 音频接口
 
+## iOS 27 · 24A446（2026-12-15）
+
+**后端注册成功，尚未验证系统能出声。** r93 中扬声器从未就绪变为就绪时，仍没有音频流；系统音频服务列出的六个端口中也没有 Speaker。麦克风采样来自内核自检。r94 记录了后端注册，不能说明系统选中了输出设备或开始播放。
+
+主机测试验证了扬声器可用性通知，以及 65,536 帧环形缓冲区上的 16,384 帧零时间戳周期。下一步要在同一轮真机记录中核对端口发布、系统路由、`StartIO` 和 PCM 消费，再确认实际听感。参见[就绪与时间戳回归](#speaker-r93)。
+
+## 历史记录 · 早期音频交接与回退
+
 **2026-11-10 启动回归回退：MIC DMA 与 ADSP（含 AUDIO IRQ）的 FDT/DRAM
 交接已从 shim 的调用链及编译列表移除，不再使用 `X9_ADSP_LOADER` 开关。**
 保留实现源码供后续分析，但不会链接或执行；三个 ADT ABI placeholder 保持生成时
@@ -68,9 +76,9 @@ MMU／D-cache 来掩盖问题。目标是减少整棵树的重复工作，不预
 只读统计／冻结源码单位对象分析在 `.local/x9/work/audio-loader-audit-20261111/`，不入 git。
 本次仅补文档，无代码修改、构建、CI、测试套件或设备操作。
 
-## 当前输出链路状态
+## 早期输出链路状态（后端注册前）
 
-**当前是可编译的输出链路基础实现，不是已经出声的驱动。**
+**当时只有可编译的输出链路基础实现，没有实际播放验证。**
 没有 MT6993 物理 backend 注册者；`Ready=0`，`Start` 返回
 `kIOReturnNotReady`。不访问 off-domain MMIO、不自动起 DSP、不写功放／root，
 默认没有自动安装 HAL；新增独立的发布 opt-in 只用于获确认后的最终部署。
@@ -474,6 +482,8 @@ cc=/Library/Developer/CommandLineTools/usr/bin/clang
     x9/haptic/actuator_plugin.c -framework CoreFoundation -framework CoreAudio \
     -framework IOKit -o "$d/hal" && "$d/hal"
 ```
+
+<a id="speaker-r93"></a>
 
 ### r93：扬声器就绪通知、零时间戳与系统路由（离线）
 

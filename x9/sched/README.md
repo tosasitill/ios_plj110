@@ -1,10 +1,25 @@
 # X9 调度与功耗策略（MT6993）
 
-现状诊断、OPPO 原厂对照与本分支落地的策略 v2。结论标注：**实证** = 代码/原厂
+## iOS 27 · 24A446（2026-12-15）
+
+- **灭屏轮询**：主机模拟 10 秒无触点，亮屏轮询 1,112 次，逻辑灭屏后 604 次。代价是灭屏首触的最长请求等待增加 8 ms。第 5 节列出触发条件；真机唤醒、漏触和耗电还未对照测量。
+- **充电**：r93 的两次采样都有外接电源，电池净电流却一正一负。r93、r94 的记录均不足以确认快充。[PD / PPS](PPS.md) 和 [SUPERVOOC / UFCS](VENDOR_CHARGE.md) 已用模拟事件验证，仍缺实际端口与共享中断接入。
+
+从仓库根目录运行以下主机回归（macOS Command Line Tools，9 项）。这些用例不接触硬件，也不需要设备树文件：
+
+```sh
+(cd x9/sched && python3 -B -m unittest -q test_sched_policy test_charge_state \
+  test_charge_arbitration test_pps_policy test_tcpci_transport test_mt6379_pmif \
+  test_vendor_charge test_sc8547d_owner)
+```
+
+## 策略 v2 的设计依据
+
+下文第 1 节为策略调整前的基线。结论标注：**实证** = 代码/原厂
 源码可直接核对；**推断** = 由结构推导，未上机测量。性能与温升效果一律以
 上机验证清单的数据为准，本文件不声称已提升。
 
-## 1. 现状诊断
+## 1. 调整前的调度基线
 
 ### 拓扑与调度器
 
