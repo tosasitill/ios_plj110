@@ -221,8 +221,11 @@ def add_native_adt(tree,manifest):
         props += [('x9-cryptex-os-uuid',apfs['cryptex_volume_uuid'].upper().encode()+b'\0'),
                   ('x9-cryptex-os-path',apfs['mount_point'].encode()+b'\0')]
     for name,value in props:chosen.props.append((name,0,value))
-    # The 20H392 Data-volume fstab does not apply to the 24A446 APFS root.
-    if data.get('apfs_policy') and not data.get('root_apfs'):
+    # Publish the Data-volume fstab for the 24A446 APFS root too. The kernel window path does not
+    # mount Data on this device (r2099-r2100: no volume named disk1s2 or disk1s1s2), and without
+    # this node the stock mount-phase-2 logs 'data volume missing, but not required' and never
+    # mounts /private/var, so the keybag, SEP-less data protection and every Data app stay down.
+    if data.get('apfs_policy'):
         # 20H392 /sbin/mount -P queries getfsent() -> sysctl
         # vfs.generic.apfs.edt_fstab -> apfs.kext DT_get_fstab_entries on
         # IODeviceTree:/filesystems/fstab. DT_get_fstab_entries requires
