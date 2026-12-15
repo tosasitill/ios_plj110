@@ -79,7 +79,8 @@ static ssize_t mock_write(int f,const void *buffer,size_t bytes)
 }
 
 /* Keep the test independent of scheduler stalls; an expired entry has due=0. */
-static uint64_t mock_absolute_time(void){return 5000000000ULL;}
+static uint64_t mock_ticks=5000000000ULL;
+static uint64_t mock_absolute_time(void){return mock_ticks;}
 #define mach_absolute_time mock_absolute_time
 #define open mock_open
 #define close mock_close
@@ -101,6 +102,84 @@ static void enqueue(AudioServerPlugInDriverRef d,unsigned cycle_index)
     assert((*d)->DoIOOperation(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,
                                 FRAMES,&cycle,pcm,NULL)==0);
 }
+static UInt32 read_word(AudioServerPlugInDriverRef d,AudioObjectPropertySelector sel)
+{
+    AudioObjectPropertyAddress address={sel,kAudioObjectPropertyScopeGlobal,0};
+    UInt32 used=0,value=0;
+    assert((*d)->GetPropertyData(d,ACTUATOR,0,&address,0,NULL,sizeof(value),&used,&value)==0);
+    assert(used==sizeof(value));return value;
+}
+
+static void check_clock(AudioServerPlugInDriverRef d)
+{
+    assert(read_word(d,kAudioDevicePropertyZeroTimeStampPeriod)==12288);
+    assert(read_word(d,X9FrameSize)==192); /* unrelated client mix buffer */
+    const mach_timebase_info_data_t rates[]={{1,1},{125,3},{7,3}};
+    for(unsigned i=0;i<sizeof(rates)/sizeof(rates[0]);++i){
+        clock_base=rates[i];
+        assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)==0);
+        UInt64 start=mock_ticks, stamp=0, timeline=0, initial=0;
+        Float64 sample=-1;
+        assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&initial)==0);
+        assert(sample==0 && stamp==start);
+        for(unsigned i=1;i<=65;i++){
+            UInt64 n=i==65?100000000:i;
+            UInt64 ticks=(n*256000000ULL*clock_base.denom+clock_base.numer-1)/clock_base.numer;
+            UInt64 prior=((n-1)*256000000ULL*clock_base.denom+clock_base.numer-1)/clock_base.numer;
+            for(int delta=-1;delta<=1;delta++){
+                mock_ticks=start+ticks+delta;
+                assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)==0);
+                assert(timeline==initial && stamp<=mock_ticks);
+                assert(stamp==start+(delta<0?prior:ticks));
+                assert(sample==(Float64)(n-(delta<0))*12288);
+            }
+        }
+        mock_ticks=start-1;
+        assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)!=0);
+        mock_ticks=start;
+        assert((*d)->StopIO(d,ACTUATOR,CLIENT_ID)==0);
+    }
+    puts("PASS: actuator clock: 3 timebases, 585 boundary samples and no future timestamps");
+}
+
+static void check_reopen(AudioServerPlugInDriverRef d)
+{
+    AudioServerPlugInClientInfo other={.mClientID=CLIENT_ID+1};
+    assert((*d)->AddDeviceClient(d,ACTUATOR,&other)==0);
+    assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)==0);
+    UInt64 stamp=0, old_seed=0, timeline=0;
+    Float64 sample=0;
+    assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&old_seed)==0);
+    assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==1);
+    enqueue(d,0);reject=EIO;service(NULL);reject=0;
+    assert(fd<0 && !fault && !stop_failed && running==1 && !count);
+    assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==0);
+    assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)!=0);
+    assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)!=0);
+    assert((*d)->StartIO(d,ACTUATOR,other.mClientID)!=0 && running==1);
+    unsigned before=attempts;
+    deny_writer=true;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    assert(fd<0 && !count && attempts==before);
+    assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==0);
+    assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)!=0);
+    deny_writer=false;
+    ++mock_ticks;
+    for(unsigned i=0;i<500 && fd<0;i++)service(NULL);
+    assert(fd==PCM_FD && running==1 && !count && attempts==before);
+    assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==1);
+    assert((*d)->GetZeroTimeStamp(d,ACTUATOR,CLIENT_ID,&sample,&stamp,&timeline)==0);
+    assert(timeline!=old_seed && sample==0 && stamp==mock_ticks);
+    assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)==0 && running==1);
+    assert((*d)->StartIO(d,ACTUATOR,other.mClientID)==0 && running==2);
+    enqueue(d,0);service(NULL);
+    assert(expected==1 && attempts==before+1);
+    assert((*d)->RemoveDeviceClient(d,ACTUATOR,&other)==0 && running==1);
+    assert((*d)->StopIO(d,ACTUATOR,CLIENT_ID)==0);
+    assert(read_word(d,kAudioDevicePropertyDeviceIsRunning)==0);
+    puts("PASS: no stale running, timestamp, or StartIO while stopped; fresh restart, two clients");
+}
+
 int main(void)
 {
     AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
@@ -144,6 +223,8 @@ int main(void)
         fail_stop=false;reject=0;accepted=-1;
         assert((*d)->StopIO(d,ACTUATOR,CLIENT_ID)==0 && fd<0 && !count);
     }
+    check_clock(d);
+    check_reopen(d);
     assert((*d)->RemoveDeviceClient(d,ACTUATOR,&c)==0);
     puts("PASS: actuator HAL drop, retry, wrap, generation, short write, STOP quarantine");
     return 0;

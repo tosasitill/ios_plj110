@@ -22,7 +22,13 @@
 /* D93 requests 256 frames. Never advertise more than one kernel packet. */
 static UInt32 actuator_frames=192;
 _Static_assert(X9_HAPTIC_MAX_FRAMES >= 256, "D93 Actuator buffer must fit");
-enum {PLUGIN=1,ACTUATOR=2,OUTPUT=3,MAX_CLIENTS=64,QUEUE=16,PERIOD=512};
+/* The HAL software clock is not the IO buffer size or a physical FIFO
+ * cursor. The SDK requires at least 10923 frames per zero timestamp.
+ * 12288 is three whole 4096-frame rings, or exactly 256 ms at 48 kHz. */
+enum {PLUGIN=1,ACTUATOR=2,OUTPUT=3,MAX_CLIENTS=64,QUEUE=16,PERIOD=12288};
+#define PERIOD_NS 256000000ULL
+_Static_assert(PERIOD >= 10923 && PERIOD % X9_HAPTIC_RING == 0, "invalid clock period");
+_Static_assert(PERIOD * 1000000000ULL == PERIOD_NS * X9_HAPTIC_INPUT_RATE, "invalid clock rate");
 #define LEAD_NS 20000000ULL
 struct client {UInt32 id;bool used,running;};
 static struct client clients[MAX_CLIENTS];
@@ -31,7 +37,8 @@ static uint64_t due_at[QUEUE];
 static unsigned first,count,running;
 static int fd=-1;
 static bool ready,fault,stop_failed,dirty,cycle_valid;
-static Float64 last_sample,ticks_per_frame;
+static Float64 last_sample;
+static mach_timebase_info_data_t clock_base;
 static UInt32 last_frames,last_hash;
 static uint64_t generation,sequence,anchor,seed=1,last_due;
 /* diag32: a fault used to be permanent until mediaserverd restarted; every
@@ -72,6 +79,10 @@ static bool discover(void)
 }
 static struct client *client(UInt32 id)
 {for(unsigned i=0;i<MAX_CLIENTS;i++)if(clients[i].used && clients[i].id==id)return &clients[i];return NULL;}
+/* Client intent survives a fault-stop for deferred reopen. It does not
+ * make a closed writer live or authorize the old clock during that gap. */
+static bool live_io_locked(void)
+{return running && fd>=0 && ready && !fault && !stop_failed;}
 static void fault_io(const char *why)
 {if(!fault){++seed;dirty=true;if(fault_logs<64){fault_logs++;HLOG("fault: %{public}s fd=%d running=%u queued=%u",why,fd,running,count);}}
  fault=true;ready=false;cycle_valid=false;}
@@ -200,7 +211,7 @@ static OSStatus initialize(__unused AudioServerPlugInDriverRef d,AudioServerPlug
     dispatch_queue_t q=dispatch_queue_create("com.x9.haptic.actuator",NULL);
     timer=q?dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q):NULL;
     if(!timer){if(q)dispatch_release(q);pthread_mutex_unlock(&lock);return 'nope';}
-    ticks_per_frame=1e9*t.denom/t.numer/48000;host=h;ready=discover();
+    clock_base=t;host=h;ready=discover();
     dispatch_source_set_event_handler_f(timer,service);
     dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),NSEC_PER_MSEC,100000);
     bool initial_ready=ready;
@@ -280,7 +291,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
             }
             break;
         case kAudioDevicePropertyDeviceIsAlive:WORD(ready);break;
-        case kAudioDevicePropertyDeviceIsRunning:WORD(running && !fault && !stop_failed);break;
+        case kAudioDevicePropertyDeviceIsRunning:WORD(live_io_locked());break;
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:WORD(output);break; /* HakiOS: output devices answer 1 */
         case kAudioDevicePropertyIsHidden:WORD(0);break;
         case kAudioDevicePropertyLatency:WORD(480);break;
@@ -335,7 +346,9 @@ static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,U
 {
     if(o!=ACTUATOR)return '!obj';pthread_mutex_lock(&lock);struct client *c=client(id);OSStatus e=0;
     if(c && fault && fd<0 && !stop_failed){fault=false;++seed;HLOG("start: stale fault cleared (device stopped)");}
-    if(!c)e='!obj';else if(fault || stop_failed){e='nope';HLOG("start refused: fault=%d stop_failed=%d",fault,stop_failed);}
+    if(!c)e='!obj';else if(fault || stop_failed || (running && !live_io_locked())) {
+        e='nope';HLOG("start refused: fault=%d stop_failed=%d",fault,stop_failed);
+    }
     else if(!c->running) {
         if(!running)e=start_device();
         if(!e){c->running=true;++running;}
@@ -349,13 +362,18 @@ static OSStatus timestamp(__unused AudioServerPlugInDriverRef d,AudioObjectID o,
 {
     if(o!=ACTUATOR || !sample || !time || !out_seed)return '!obj';
     if(pthread_mutex_trylock(&lock))return 'nope';struct client *c=client(id);OSStatus e=0;
-    if(!c || !c->running || !ready || fault || stop_failed)e='nope';
+    const uint64_t now=mach_absolute_time();
+    if(!c || !c->running || !live_io_locked() || !clock_base.numer ||
+       !clock_base.denom || now<anchor)e='nope';
     else {
-        /* Software render clock, NOT a measured AW oscillator/playback
-         * cursor. Physical completion lives in kernel FIFO/standby status. */
-        uint64_t elapsed=mach_absolute_time()-anchor;
-        Float64 frames=floor((elapsed/ticks_per_frame)/PERIOD)*PERIOD;
-        *sample=frames;*time=anchor+(uint64_t)(frames*ticks_per_frame);*out_seed=seed;
+        /* Quantize from a fixed anchor, never by repeated rounded additions.
+         * Return the first tick at or after the most recent boundary, not a
+         * future tick. This is a software clock, not measured playback. */
+        const uint64_t scaled=PERIOD_NS*clock_base.denom;
+        const uint64_t periods=(uint64_t)((__uint128_t)(now-anchor)*clock_base.numer/scaled);
+        const uint64_t ticks=(uint64_t)(((__uint128_t)periods*scaled+
+                                        clock_base.numer-1)/clock_base.numer);
+        *sample=(Float64)periods*PERIOD;*time=anchor+ticks;*out_seed=seed;
     }
     pthread_mutex_unlock(&lock);return e;
 }
@@ -373,7 +391,7 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
        floor(cycle->mOutputTime.mSampleTime)!=cycle->mOutputTime.mSampleTime)return '!dat';
     if(pthread_mutex_trylock(&lock))return 'nope';
     struct client *c=client(id);OSStatus e=0;
-    if(!c || !c->running || !running || fd<0 || !ready || fault || stop_failed)e='nope';
+    if(!c || !c->running || !live_io_locked())e='nope';
     Float64 sample=cycle->mOutputTime.mSampleTime;
     uint32_t hash=2166136261u;const uint8_t *bytes=buffer;
     for(unsigned i=0;i<frames*2;i++)hash=(hash^bytes[i])*16777619u;
