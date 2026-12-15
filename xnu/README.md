@@ -1,5 +1,7 @@
 # XNU sources for ios-sweet / X9
 
+> The build notes below include historical iOS 16 inputs. For current iOS 27 (24A446) device observations, host regression results, and what remains unverified, see the [repository status](../README.md).
+
 This directory's `patches/` tree is the historical **sweet / SM7150** patch
 series. It is not the current X9 kernel build input. Current X9 work uses XNU
 `xnu-8796.141.3` plus the patches in [`x9/xnu/`](../x9/xnu/) and the overlay in

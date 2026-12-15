@@ -1,5 +1,7 @@
 # X9Mtu3Xdci: MTU3 device controller behind Apple's USB device stack
 
+> **iOS 27 validation:** The archived r93/r94 runs captured USB logs. That does not verify pairing, data transfer, or this controller's full D93 service lifecycle. The ABI notes below are historical. See the [current status](../../../README.md).
+
 > **Static ABI and preparation only (2026-11-26).** This directory documents the
 > native-controller design and verified ABI work. It is not an installed or
 > device-verified Apple USB stack. The runnable X9 path remains CDC-ECM plus the
