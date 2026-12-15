@@ -93,8 +93,13 @@ case " $archs " in
     *) echo "build-ios.sh: $probe is not an $ARCH archive (lipo: '$archs')" >&2; exit 1 ;;
 esac
 
-clang="xcrun --sdk iphoneos clang -arch $ARCH -miphoneos-version-min=$IOS_MIN"
-clangxx="xcrun --sdk iphoneos clang++ -arch $ARCH -miphoneos-version-min=$IOS_MIN -stdlib=libc++"
+driver="xcrun --sdk iphoneos clang"
+if [ "${PLJ_CCACHE:-0}" = 1 ] && command -v ccache >/dev/null; then
+    driver="ccache $(xcrun --sdk iphoneos --find clang)"
+    export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
+fi
+clang="$driver -arch $ARCH -miphoneos-version-min=$IOS_MIN"
+clangxx="${driver}++ -arch $ARCH -miphoneos-version-min=$IOS_MIN -stdlib=libc++"
 
 ios_defs="-DNM_AIR_HAS_MESA=1 -DHAVE_FUNC_ATTRIBUTE_PACKED=1 -DMESA_DEBUG=0 -DHAVE_PTHREAD=1 \
  -DHAVE_STRUCT_TIMESPEC=1 -D__STDC_CONSTANT_MACROS -D__STDC_FORMAT_MACROS \

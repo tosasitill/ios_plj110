@@ -1,11 +1,23 @@
 --- a/fileset_match.py
 +++ b/fileset_match.py
-@@ -999,7 +999,7 @@
+@@ -999,7 +999,19 @@
          return payload
 
 
 -def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True):
 +def match_images(raw, native_data, entry_name='com.apple.kernel', max_rounds=40, reference_data=None, pure_leaves=True, secondary_data=None):
++    # Only the two independent reference matches overlap.
++    args = (raw, native_data, entry_name, max_rounds, reference_data, pure_leaves, secondary_data)
++    import os
++    if secondary_data is None or os.environ.get('PLJ_PARALLEL_MATCH') != '1':
++        return _match_images(*args)
++    from concurrent.futures import ProcessPoolExecutor
++    with ProcessPoolExecutor(max_workers=1) as pool:
++        other = pool.submit(match_images, raw, secondary_data, entry_name, max_rounds, pure_leaves=False)
++        return _match_images(*args, other)
++
++
++def _match_images(raw, native_data, entry_name, max_rounds, reference_data, pure_leaves, secondary_data, other=None):
      """Build a map bound to the exact two input images."""
      cache = Image(raw)
      if entry_name not in cache.entries:
@@ -15,7 +27,7 @@
              break
 +    if secondary_data is not None:
 +        extra = secondary_data
-+        secondary = match_images(raw, extra, entry_name, max_rounds, pure_leaves=False)
++        secondary = other.result() if other else match_images(raw, extra, entry_name, max_rounds, pure_leaves=False)
 +        image = Image(extra)
 +        side = Side(image, image.fixups(), image.mapped())
 +        trial = Matcher(original, native)
