@@ -1,0 +1,30 @@
+// !$*UTF8*$!
+{
+archiveVersion = 1;
+classes = {};
+objectVersion = 56;
+objects = {
+000000000000000000000001 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "main.m"; sourceTree = "<group>"; };
+00000000000000000000000B = { isa = PBXBuildFile; fileRef = 000000000000000000000001; };
+000000000000000000000002 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "../record27.m"; sourceTree = "<group>"; };
+00000000000000000000000C = { isa = PBXBuildFile; fileRef = 000000000000000000000002; };
+000000000000000000000003 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "../../hevc/export27/export27.m"; sourceTree = "<group>"; };
+00000000000000000000000D = { isa = PBXBuildFile; fileRef = 000000000000000000000003; };
+000000000000000000000004 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "../../hevc/export27/photos27.m"; sourceTree = "<group>"; };
+00000000000000000000000E = { isa = PBXBuildFile; fileRef = 000000000000000000000004; };
+000000000000000000000005 = { isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = "../../hevc/encode27/encode27.m"; sourceTree = "<group>"; };
+00000000000000000000000F = { isa = PBXBuildFile; fileRef = 000000000000000000000005; };
+000000000000000000000006 = { isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Info.plist"; sourceTree = "<group>"; };
+000000000000000000000007 = { isa = PBXFileReference; explicitFileType = wrapper.application; path = CameraCheck.app; sourceTree = BUILT_PRODUCTS_DIR; };
+000000000000000000000015 = { isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (00000000000000000000000B, 00000000000000000000000C, 00000000000000000000000D, 00000000000000000000000E, 00000000000000000000000F, ); runOnlyForDeploymentPostprocessing = 0; };
+000000000000000000000016 = { isa = PBXGroup; children = (000000000000000000000001, 000000000000000000000002, 000000000000000000000003, 000000000000000000000004, 000000000000000000000005, 000000000000000000000006, 000000000000000000000017, ); sourceTree = "<group>"; };
+000000000000000000000017 = { isa = PBXGroup; children = (000000000000000000000007, ); name = Products; sourceTree = "<group>"; };
+000000000000000000000018 = { isa = PBXNativeTarget; buildConfigurationList = 00000000000000000000001C; buildPhases = (000000000000000000000015, ); buildRules = (); dependencies = (); name = CameraCheck; productName = CameraCheck; productReference = 000000000000000000000007; productType = "com.apple.product-type.application"; };
+000000000000000000000019 = { isa = PBXProject; attributes = { LastUpgradeCheck = 1500; }; buildConfigurationList = 00000000000000000000001D; compatibilityVersion = "Xcode 14.0"; developmentRegion = zh_CN; hasScannedForEncodings = 0; knownRegions = (zh_CN, Base, ); mainGroup = 000000000000000000000016; productRefGroup = 000000000000000000000017; projectDirPath = ""; projectRoot = ""; targets = (000000000000000000000018, ); };
+00000000000000000000001A = { isa = XCBuildConfiguration; buildSettings = { CODE_SIGN_STYLE = Automatic; INFOPLIST_FILE = Info.plist; IPHONEOS_DEPLOYMENT_TARGET = 17.0; PRODUCT_BUNDLE_IDENTIFIER = org.x9.CameraCheck; TARGETED_DEVICE_FAMILY = 1; SDKROOT = iphoneos; CLANG_ENABLE_OBJC_ARC = YES; CLANG_ENABLE_MODULES = YES; GCC_TREAT_WARNINGS_AS_ERRORS = YES; OTHER_LDFLAGS = ("-framework", UIKit, "-framework", AVKit, "-framework", AVFoundation, "-framework", Photos, "-framework", VideoToolbox, "-framework", CoreMedia, "-framework", CoreVideo, "-framework", ImageIO, "-framework", CoreImage, "-framework", CoreGraphics, ); }; name = Release; };
+00000000000000000000001B = { isa = XCBuildConfiguration; buildSettings = {}; name = Release; };
+00000000000000000000001C = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000001A, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+00000000000000000000001D = { isa = XCConfigurationList; buildConfigurations = (00000000000000000000001B, ); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+};
+rootObject = 000000000000000000000019;
+}

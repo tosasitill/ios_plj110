@@ -2,6 +2,114 @@
 
 ## iOS 27（24A446）：前后摄已识别，系统桥仍不可用
 
+### 接口、实测边界和验收矩阵（24A446 / D93）
+
+**同轮观察**：`plj-20261215-225140-bf0431a0-usb.txt` 的 0.470 s 只证明 9186 / 0615
+通过物理 ID 探测；2.897 s 的 errno 30 来自旧版安装器对根盘类型和可写性的前置条件，
+3.036 s 验证的是相机/麦克风指示清单。配套 `plj-20261215-225140-disk/out.jsonl`
+30552–30559 行显示 `cameracaptured` 无法加载 `CaptureDeviceCreate`、内建 backing 为 0，
+31631 行总数仍为 0。这一轮没有系统首帧。旧版 UFS 安装失败和原生工厂缺失不是同一个错误；
+单改只读检查、延迟首帧或改着色器都不能补齐接入。
+
+**对照**：`ios27-data-cam-r94-usb.txt` 的 0.525 s 发布发现服务，5.486 s
+`ISPCaptureDeviceCreate` 成功，5.546 / 5.657 s 各预留一条流，7.664 s 在图启动前释放。
+历史原型和本分支的代码、启动容器不同。不能将另一轮的注册、这一轮的驱动探测和 Mac 回读
+拼成一条成功记录。
+
+| 环节 | 本分支已实现 / 已验证 | 仍需的真机证据 |
+| --- | --- | --- |
+| 发现、工厂 | 从仓库 r94 原型复用自有 MIT 工厂和 24A446 布局，保留目标进程、版本、实际镜头清单校验。独立 arm64e 构建。Mac 用普通存储模拟宿主，不调用系统私有符号。 | 受支持的系统发现和工厂注册；当前候选未安装该工厂。须同轮看到非零前后置 backing、系统 Camera 和获准调用方各能枚举、建立输入。 |
+| 传输、首帧、切镜 | 两个预留不触发控制打开。图 Start 后至多额外等一次首帧，核对镜头和代次；并发镜头拒绝。测试覆盖后置首帧、在快门之后的照片、关闭、前置首帧、停止回执与异镜头元数据拒绝。 | 当前主线控制节点不向 `cameracaptured` 授权；仍需合法系统宿主连接、真正的 SOF/DONE 递增、屏显和前后切换后旧帧不再出现。 |
+| 照片 | 原生 StillImage 内存回调 → HEIC → ImageIO 1280×720 回读；前台接口使用 AVCapturePhotoOutput 的原生单张照片，保留 HEIF 或 JPEG 元数据。 | 实际按快门、PhotoKit 成功回执、用户从系统照片重新打开，核对内容、方向和颜色。没有访问个人图库。 |
+| 有声视频 | 真实 ISP、VideoToolbox、AVAssetWriter、AVAssetReader，合成 RAW 与 48 kHz 单声道 PCM16、44.1 kHz 双声道 Float32。五段共 210 张不同图案，逐帧校验画面、尺寸与 PTS；每段解出 48,000 个非静音 PCM 采样。 | 手机编码器、麦克风格式、音画同步、回放、显式保存、在照片中重开并拖动进度条。图库写入入口仅链接。 |
+| 功耗、停止 | 输出撤回立即释放旧帧；无消费者不构造元数据；预览不常开第二路数据输出。开麦只在用户要求有声录制时，结束撤麦。前台宿主退后台、运行中断或超温时停止，无自动重启。 | 同亮度和环境温度下分空闲/预览/录像/关闭测电流、温度、掉帧，关闭后核对指示灯、相机和麦克风释放。不从主机数据推断耗电。 |
+
+#### 模式界限
+
+- 原厂 `normal_video` / `hs_video` 模式的寄存器宽高、行长、帧长与驱动场景的时钟、
+  MIPI 和帧率分别交叉核对。`build.py --hs-tables` 只向独立输出写表和标量，不改内核生成头。
+  主摄 4096×2304，行长 9696、帧长 7546 / 3772；前摄 3264×1836，行长 3768、
+  帧长 4076 / 2038，视频 PCLK 为 460.8 MHz，不能套用预览档 864 MHz。
+- 前后摄 1920×1080 的 30 / 60，主摄 3840×2160 的 30，均有**合成时轴**的独立成片回读。
+  4K 走全 Bayer 插值；不把 1080p 输入放大为 UHD。图层所报可输出尺寸以实际 RAW 为上限。
+  60 和 UHD 除时序外还检查输入序号，缺帧、压缩器丢帧、写端背压或有声录制缺音频均不交付。
+  这些测试主动节流，没有测传感器、手机编解码吞吐或持续帧率。
+- 原厂前摄 6560×4928 仅 15 fps，30/60 视频宽度不足，拒绝前摄 4K；后摄 4K60 也拒绝，
+  直至接收端、ISP、缓存、编码、热和功耗都实测通过。前台调用方另需 AVFoundation 报出
+  **精确**尺寸和速率，设置后复核周期并检查首张实帧。主线物理传感器、CLK/PHY、CAMSV、
+  RAW 契约与曝光时序仍为预览档，设备工厂最高 30，未给未经验证的 60 模式放行。
+  将前端的 60 fps 请求能力和文件的合成时间戳视作硬件支持是错误的。
+
+#### 构建及宿主使用
+
+从仓库根运行（各次使用独立 `x9/out/camera27.*`，不会部署到手机）：
+
+```sh
+x9/camera/check27.sh
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/camera/check27.sh --ios
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/camera/check27.sh --app
+```
+
+第一条使用默认原厂目录，可将另一份受信任的本机供应商目录作为唯一参数；测试传输只在
+Mac 的测试编译单元内。第二条分别构建 `ISP.mediacapture` 和应用侧
+`libX9Recording27.dylib`。不改系统镜像、不修改签名/沙盒/权限、不安装旧注入桥。
+两个库不相互加载；库编译通过不等于系统 Camera 调用了它。
+
+`--app` 构建独立 [CameraCheck](CameraCheck/CameraCheck.xcodeproj) 验收 App，仅链接公开 SDK，
+不链接工厂、不访问相机设备节点、不安装或使用特殊授权。手机测试需在获准后由项目持有人
+使用正常 Xcode 团队签名与设备配置，打开后由用户授予 Camera / Microphone / Photos Add Only
+三项用途所需权限。Xcode 15 的 CLI 在当前 Mac 遇到重复 DVT 框架崩溃；直接 iPhoneOS SDK
+编译、链接与 plist 校验已经通过，不表示跑过 UI、签过生产包或装过机。
+
+授权前台 App 可以单独使用 [record27.h](record27.h)。App 持有 `X9ForegroundCamera27`，
+传私有可写目录，在主线程显式请求 `openFacing:size:fps:completion:`。成功后把返回的
+会话绑定到系统预览层。下一次打开新镜头先查目标支持，再停止旧镜头。拍照用 `takePhoto:`，
+由系统照片输出处理此请求的原生单帧，有 HEIF 才选择 HEIF，否则使用系统明确提供的 JPEG。
+不会以预览截帧冒充原生照片。录像用 `beginRecordingWithAudio:completion:` 和 `endRecording`，
+应用不再需要时主动 `close`。回调给出的成功资产由调用方管理，`playbackItem` 不自动播放；
+用户明确选择保存后，在前台主线程调用 `saveToPhotos:`，保持文件稳定至完成。
+使用既有相机、麦克风和仅添加照片授权及各自的用途声明。缺授权、没有对应镜头、不是 420f 或音频格式不兼容时失败，不在录制中请求权限，不静默降档。
+录像作者保持记录的数据方向；CameraCheck 的竖屏显示方向用 MOV track 矩阵表达，不额外旋转
+每一帧。结束有声录像先停视频，至多等 250 ms 收尾音频，超时或有音频空洞则不发布。
+该前台实现是服务的客户端，不能使原本不可见的硬件自行注册。
+
+#### 未接的系统登记与模式选择
+
+- [Apple Camera Extensions](https://developer.apple.com/documentation/coremediaio/creating-a-camera-extension-with-core-media-i-o)
+  是 macOS 系统扩展；[USBDriverKit](https://developer.apple.com/documentation/usbdriverkit)
+  和 [iPadOS DriverKit](https://developer.apple.com/documentation/driverkit/creating-drivers-for-ipados)
+  是支持的 Mac / M 系列 iPad 所用外部设备驱动路径。未找到能在 iPhone 的 iOS 环境将 PLJ110
+  内接 MIPI 传感器登记为系统 Camera 的公开扩展契约。当前 SIL cam_mic 资产只提供指示数据，
+  不证明工厂安装或已给宿主控制能力。需 Apple 或平台维护方提供受支持的 OEM 工厂登记、
+  系统签名以及明确可使用该 vnode 的受信宿主授权；普通应用签名不够。没有把原型的临时授权和
+  文件布置合入。本分支不改原有权限/签名/沙盒。苹果的 [平台签名及库验证](https://support.apple.com/guide/security/app-code-signing-process-sec7c917bf14/web)
+  和 [签名系统卷](https://support.apple.com/guide/security/signed-system-volume-security-secd698747c9/web)
+  是两个不同的约束。设备管理允许使用相机、开发者模式可运行开发者自己的 App，
+  均不授权向 Apple 服务加载这个工厂。
+- **交给有权限的平台维护方的材料**：`--ios` 的 `ISP.mediacapture` 和本机构建收据
+  `camera-isp27.json`，可核对 iPhoneOS arm64e、唯一导出、动态库标识和文件散列，本地
+  ad-hoc 签名没有 Team ID，不是系统发行授权。系统端需要维护方提供 24A446 / D93 的受信
+  注册契约（设备匹配、加载器如何识别合法包），以及由该平台受信链签发、绑定目标设备、
+  明确授权宿主打开控制端的发行物或已批准的系统构建流程。只需要这些可公开的契约和
+  验证回执，不需要共享签名私钥、账户或设备编号。仓库旧实验的加载记录不能补这些凭据。
+- **下一次验收顺序**（同一获准候选、同轮日志）：可归因于受支持注册流程的工厂加载成功 →
+  前、后两个可枚举的内建 backing → 用户打开系统 Camera 后，获准宿主实际取得控制端、
+  图请求 Start 且出现前/后首帧 → 屏幕显示、镜头切换、拍摄与播放。首帧证据不能用
+  `AppleCamera` 名称、SIL 清单验证、工厂符号存在或两路预留计数替代。
+- 30 fps 后置原有预览读出 4096×3072；在这个源中裁出 16:9 再以全 Bayer 输出 UHD 不等于
+  启用了厂商另外的 4096×2304 normal_video。后者不仅是裁切，MIPI 时钟也不同。启用任一
+  新模式都要同轮核对实际 PHY 速率、CAMSV 传输/缓冲尺寸、带宽、曝光和数据生代。
+  当前 `cam_sensor_tables` 只移交 preview，BW 拒绝小于该预览档最小帧长，RAW v2 校验
+  也固定在预览几何；不添加只把 fps / 属性设为 60 的猜测变更。
+- 公有 App 能验实际输出的 PTS / 数据尺寸 / 报告的丢帧，不能得到 PLJ110 硬件序号。
+  真机 60 还须同轮提供硬件连续 RAW 序号和 SOF、处理后 60 样本/秒、有声 MOV 解码及
+  热稳定；计算结果不以文件标称 fps 代替真实传感器节拍。4K30 同样需实际 4K 档的输入
+  和原生尺寸输出，各项先通过才考虑 4K60。
+
+后续整机验证应在同一获准候选中进行，遵守仓库约定等到 uptime 约 60 s 后再由用户开启
+系统相机拍摄非敏感图案；保留同轮服务发现、权限、首帧、输出和停止结果。不要把进程存活、
+预留、第一帧回调、照片库写入成功或可播放文件互相替代。
+
 **真机 2026-12-15 10:21 批次 · 渲染插件 2085。** USB 记录
 `plj-20261215-102136-c4422e47` 到 96.380 秒。0.513 秒识别并注册两颗传感器，
 1.461 秒相机桥和手电筒桥均报 errno 30，未见相机流预留、RAW 读出或 HEIC 成片。
@@ -85,7 +193,7 @@ X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按
 - 仅需要主存输出的获准调用方可用 `X9Capture27StartFormatWithOptions(sensor, 1280, 720, 0, X9Capture27CPUISPOutput, &session)`。此会话建池时不要求 IOSurface 或 Metal 兼容性，用 CopySample 读取 420f 时分别取 Y、UV 行距。Start、StartFormat 或 options=0 保留原池。两条路径均由 CPU ISP 处理 RAW10；选项不改变访问检查，不控制下游渲染器，也不接管系统相机。
 - X9Capture27Publish 在串行队列同步公布当前会话快照。成功变焦后更新，终止或不可恢复的切换失败时用 NULL 撤回。宿主不得重入。该回调仅供进程内订阅。
 - 后摄按 0.6、1、3 倍选超广、主摄、长焦。可选镜头要求 x9_camera_lenses=1 且实际探测通过。无长焦时主摄裁切，无超广时拒绝低于 1 倍。切换预算用尽后限制为当前镜头，数字裁切最多 16 倍且总倍率不超过 16。前摄独立。切换须等待首帧，未实现无缝融合。
-- build.py 的 --hs-tables 仅向指定输出目录生成高速表，核对 4096×2304 及各镜头行长、帧长。未接入内核模式选择、PHY、CAMSV 和曝光约束。当前 30 为传感器名义速率，60 请求返回 ENOTSUP。UHD 输出尺寸不承诺录像速率。
+- build.py 的 --hs-tables 仅向指定输出目录生成视频表，核对前后摄各自的宽高、行长、帧长和时钟。未接入内核模式选择、PHY、CAMSV 和曝光约束。当前 30 为传感器名义速率，60 请求返回 ENOTSUP。UHD 输出尺寸不承诺录像速率。
 
 主机测试（Mac SDK，使用未占用的输出文件）：
 `xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。

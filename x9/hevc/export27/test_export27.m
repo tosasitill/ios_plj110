@@ -37,6 +37,9 @@ static void checkMovie(NSURL *url)
         dispatch_semaphore_signal(loaded);
     }];
     assert(!dispatch_semaphore_wait(loaded,dispatch_time(DISPATCH_TIME_NOW,15*NSEC_PER_SEC)));
+    // Portrait is stored in the track matrix, not a rotated pixel copy.
+    CGAffineTransform t = track.preferredTransform;
+    assert(fabs(t.a)<0.001 && fabs(t.b-1)<0.001 && fabs(t.c+1)<0.001 && fabs(t.d)<0.001);
     // Ask AVFoundation to decode the on-disk movie; no X9 decoder or renderer.
     AVAssetReader *reader = [[AVAssetReader alloc] initWithAsset:asset error:NULL];
     NSDictionary *settings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)};
@@ -117,7 +120,7 @@ int main(int argc, char **argv)
         NSURL *video = [dir URLByAppendingPathComponent:@"capture.mov"];
         NSURL *still = [dir URLByAppendingPathComponent:@"capture.heic"];
         X9Movie27 *movie = [[X9Movie27 alloc] initWithURL:video nominalFPS:FPS];
-        assert(movie);
+        assert(movie && [movie setVideoTransformBeforeStart:CGAffineTransformMakeRotation(M_PI_2)]);
         X9Encoder27 *encoder = NULL;
         assert(!X9HEVC27Create(1920,1080,FPS,8000000,X9Movie27Receive,(__bridge void *)movie,&encoder));
         X9Capture27 *s = NULL;
@@ -141,6 +144,7 @@ int main(int argc, char **argv)
         assert(!X9HEVC27Finish(&encoder));
         assert(!X9Capture27Stop(&s));
         assert(finish(movie) && !finish(movie));
+        assert(![movie setVideoTransformBeforeStart:CGAffineTransformIdentity]);
         assert(![[X9Movie27 alloc] initWithURL:video nominalFPS:FPS]);
         X9Movie27 *bad = [[X9Movie27 alloc] initWithURL:[dir URLByAppendingPathComponent:@"bad.mov"] nominalFPS:FPS];
         assert(bad);
