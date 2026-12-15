@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""PLJ110 iOS 27. No implicit device operations on build commands."""
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess as sp
+import sys
+import secrets
+import time
+
+ROOT = Path(__file__).resolve().parent
+OUT = ROOT / 'x9/out'
+STATE = OUT / 'plj.json'
+HEADER = ROOT / 'x9/kernel/generated/x9_render_external_manifest.h'
+RESTORE = Path('/Users/tosasitill/boot.img')
+LIMIT = 64 * 1024 * 1024
+COMMANDS = {
+    'status': '本地配对记录，不连接设备',
+    'mailbox': '新版本 arm64e 插件 + SIL，更新内核允许列表',
+    'boot': '按当前允许列表编译新 boot.img',
+    'build': 'mailbox + boot，仅主机',
+    'update': 'Android 下预检并写入当前 mailbox',
+    'fb': 'Android 或已连接的 X9 iOS → bootloader，已在则核验',
+    'android': '恢复指定 Android boot_b 并启动，已在 Android 则核验',
+    'test': '刷入已配对 boot_b，采集日志，返回 fastboot',
+    'full': '恢复 Android 后执行 cycle（会刷两次 boot_b）',
+    'cycle': 'Android 下编译 mailbox、写入、编译 boot、执行 test',
+}
+
+
+def require(ok, message):
+    if not ok:
+        sys.exit('STOP ' + message)
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def save():
+    tmp = work / 'state.json'
+    tmp.write_text(json.dumps(state, indent=2) + '\n')
+    tmp.replace(STATE)
+
+
+def query(*args):
+    return sp.check_output(args, stderr=sp.STDOUT, text=True, timeout=15).strip()
+
+
+def step(label, *args, **env):
+    log = work / (label + '.log')
+    print(label, flush=True)
+    with log.open('xb') as out:
+        result = sp.run(args, env={**os.environ, **env}, stdout=out, stderr=sp.STDOUT)
+    require(result.returncode == 0, f'{label} exit {result.returncode} → {log}')
+
+
+def revision():
+    return int(re.search(r'X9GeneralMetal(\d+)\.bundle', HEADER.read_text())[1])
+
+
+def package():
+    path = OUT / f'plugins-sil-{revision()}'
+    meta = read(path / 'plugin-package/mailbox.json')
+    ident = meta['identity']
+    encoded = ','.join(f'0x{x:02x}' for x in bytes.fromhex(ident))
+    require(len(ident) == 64 and 'x9_update_identity[32]={' + encoded + '};' in HEADER.read_text(),
+            'mailbox 与当前内核允许列表不匹配')
+    return path, ident
+
+
+def mailbox():
+    render = ROOT / '.local/x9/work/x9-metal-render'
+    n = max([revision()] + [int(m[1]) for p in OUT.iterdir()
+                            if (m := re.match(r'(?:plugins-sil-|nmv2-plugins-r)(\d+)', p.name))]) + 1
+    name = f'nmv2-plugins-r{n}-arm64e-{work.name}'
+    target = OUT / f'plugins-sil-{n}'
+    require((OUT / 'sil-root').is_dir() and not target.exists(), '检查 SIL 输入和版本号')
+    step('compiler', 'bash', 'x9/metal/NativeV2/cpp/tools/build-ios.sh',
+         MAKEFLAGS='-B', ARCH='arm64e', BUILD_DIR='build-ios-arm64e', MESA_SRC=str(render / 'mesa-nmv2-src'),
+         MESA_BUILD_IOS=str(render / 'build-nmv2-ios-arm64e'))
+    old = HEADER.read_bytes()
+    try:
+        step('plugins', 'python3.13', '-I', 'x9/build/build.py', 'plugins', '--revision', str(n),
+             '--plugin-arch', 'arm64e', '--name', name, SDKROOT=query('xcrun', '--sdk', 'macosx', '--show-sdk-path'))
+        step('package', 'python3.13', '-I', 'x9/build/scripts/package-plugins.py',
+             '--base-package', OUT / name / 'plugin-package', '--extra-root', OUT / 'sil-root', '--out', target)
+        require(package()[0] == target, '插件版本错误')
+    except BaseException:
+        HEADER.write_bytes(old)
+        raise
+    print(target)
+
+
+def boot():
+    _, ident = package()
+    state.pop('image', None)
+    save()
+    for unit, flags in [('audio', ['--arch', 'arm64e', '--embed']), ('haptic', ['--arch', 'arm64e']),
+                        ('torch', []), ('camera', ['--vendor-root', cfg['camera_vendor_root']])]:
+        step(unit, 'python3.13', '-I', f'x9/{unit}/build.py', '--developer-dir', cfg['developer_dir'],
+             '--out', work / unit, *flags)
+    tables = (HEADER.parent / 'x9_camera_sensor_tables.inc').read_text()
+    require(re.search(r'X9_HHMAIN_INIT_COUNT [1-9]\d*u', tables), '主摄表为空')
+    mav = HEADER.parent / 'x9_baseband_mav24.inc'
+    if not mav.exists():
+        mav.write_bytes((OUT / 'r67/private-build/x9/kernel/generated' / mav.name).read_bytes())
+    require('X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24')
+    name = f'{work.name}-r{revision()}'
+    step('kernel', 'bash', 'x9/build/plj-boot.sh', work, name)
+    image = OUT / f'ios27-x9-fileset-sweet-{name}-boot-r1/boot.img'
+    require(package()[1] == ident and 0 < image.stat().st_size <= LIMIT, '镜像或配对异常')
+    state.update(image=str(image), built=ident, stamp=stamp(image))
+    save()
+    print(image, image.stat().st_size, 'B')
+
+
+def stamp(path):
+    st = path.stat()
+    return [st.st_ino, st.st_size, st.st_mtime_ns]
+
+
+def rows(tool):
+    lines = query(tool, 'devices').splitlines()
+    return [line.split() for line in lines if line.strip() and not line.startswith('List of devices attached')]
+
+
+def android():
+    require(rows('adb') == [[serial, 'device']] and not rows('fastboot'), '需要唯一匹配的 Android')
+    for prop, want in [('ro.product.model', 'PLJ110'), ('ro.boot.slot_suffix', '_b'), ('sys.boot_completed', '1')]:
+        require(query(*adb, 'shell', 'getprop', prop) == want, prop)
+    print('Android PLJ110 _b completed=1')
+
+
+def verify():
+    require(rows('fastboot') == [[serial, 'fastboot']] and not rows('adb'), '需要唯一匹配的 fastboot')
+    for key, value in [('is-userspace', 'no'), ('current-slot', 'b'), ('product', 'k6993v1_64'),
+                       ('partition-size:boot_b', '4000000')]:
+        line = query(*fb, 'getvar', key).splitlines()[0]
+        allowed = [key + ': ' + value]
+        if key.startswith('partition'):
+            allowed.append(key + ': 0x' + value)
+        require(line in allowed, key)
+    print('fastboot b 64 MiB verified', flush=True)
+
+
+def enter():
+    if not rows('fastboot'):
+        if rows('adb'):
+            android()
+            step('sync', *adb, 'shell', 'sync')
+            step('enter', *adb, 'reboot', 'bootloader')
+            for _ in range(60):
+                if rows('fastboot'):
+                    break
+                time.sleep(2)
+        else:
+            step('ios-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb')
+    verify()
+
+
+def update():
+    path, ident = package()
+    android()
+    state.pop('staged', None)
+    save()
+    step('update', 'python3', '-u', 'x9/mailbox/update.py', path, X9_SERIAL=serial)
+    state['staged'] = ident
+    save()
+    print('mailbox committed', path.name)
+
+
+def flash(path):
+    verify()
+    prefix = 'android-' if path == RESTORE else 'ios-'
+    step(prefix + 'flash', *fb, 'flash', 'boot_b', path)
+    step(prefix + 'reboot', *fb, 'reboot')
+
+
+def restore():
+    if rows('adb'):
+        android()
+        return
+    require(RESTORE.is_file() and RESTORE.stat().st_size == LIMIT, 'Android 恢复镜像大小错误')
+    enter()
+    flash(RESTORE)
+    for _ in range(120):
+        time.sleep(2)
+        found = rows('adb')
+        if not found:
+            continue
+        require(len(found) == 1 and found[0][0] == serial, 'Android 目标不匹配')
+        if found[0] == [serial, 'offline']:
+            continue
+        require(found == [[serial, 'device']], 'adb 未授权')
+        if query(*adb, 'shell', 'getprop', 'sys.boot_completed') == '1':
+            android()
+            return
+    sys.exit('STOP Android 启动超时')
+
+
+def test():
+    _, ident = package()
+    require(state.get('image') and state.get('built') == ident == state.get('staged'),
+            '需要同一版本的 boot 和 update 成功记录')
+    image = Path(state['image'])
+    require(image.parent.parent == OUT and image.name == 'boot.img' and stamp(image) == state['stamp'],
+            '镜像已变动，请重建')
+    log = ROOT / '.local/x9/logs' / (work.name + '-usb.txt')
+    log.parent.mkdir(parents=True, exist_ok=True)
+    require(not log.exists(), '日志已存在')
+    enter()
+    print(log, flush=True)
+    with (work / 'logger.log').open('xb') as err:
+        logger = sp.Popen(['python3', '-u', 'x9/tools/usb-live/usb_log.py', '--apple-mux',
+                           '--quiet', '--output', log], stderr=err)
+        try:
+            time.sleep(5)
+            require(logger.poll() is None, 'logger 启动失败')
+            flash(image)
+            for _ in range(22):
+                time.sleep(5)
+                require(logger.poll() is None, 'logger 异常退出')
+                if rows('fastboot'):
+                    break
+                if log.exists():
+                    data = log.read_bytes()
+                    if b'panic(cpu' in data or data.count(b'USB shim log ready') > 1:
+                        break
+            if not rows('fastboot'):
+                step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb')
+            verify()
+        finally:
+            if logger.poll() is None:
+                logger.send_signal(signal.SIGINT)
+                logger.wait(timeout=10)
+    require(log.exists() and log.stat().st_size, '无 USB 日志，启动状态未知')
+    data = log.read_bytes()
+    print(len(data), 'B', 'panic', data.count(b'panic(cpu'), 'CRASH', len(re.findall(rb'CRASH \S+\[\d+\] sig', data)))
+    for marker in [b'X9 UPDATE:', b'active plugin=', b'caller=SpringBoard property=MetalPluginName', b'gpu_completed=']:
+        lines = [line for line in data.splitlines() if marker in line]
+        if lines:
+            print(lines[-1][:150].decode(errors='replace'))
+
+
+def main():
+    global state, work, serial, adb, fb, cfg
+    parser = argparse.ArgumentParser(description='PLJ110 / iOS 27', formatter_class=argparse.RawTextHelpFormatter)
+    parser.add_argument('action', choices=COMMANDS, help='\n'.join(f'{k:9} {v}' for k, v in COMMANDS.items()))
+    if len(sys.argv) == 1:
+        parser.print_help()
+        return
+    action = parser.parse_args().action
+    os.chdir(ROOT)
+    OUT.mkdir(exist_ok=True)
+    lock = (OUT / 'plj.lock').open('a')
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    state = read(STATE) if STATE.exists() else {}
+    if action == 'status':
+        path, ident = package()
+        print(path, 'update记录', state.get('staged') == ident)
+        print('boot', state.get('image') if state.get('built') == ident else '无配套构建记录')
+        return
+    work = OUT / (time.strftime('plj-%Y%m%d-%H%M%S-') + secrets.token_hex(4))
+    work.mkdir(mode=0o700)
+    print(work, flush=True)
+    cfg = read(Path('x9/build/local.json'))
+    if action in ('full', 'cycle', 'update', 'test', 'fb', 'android'):
+        serial = read(Path(cfg['root_manifest']).expanduser())['device_serial']
+        require(serial, '设备清单缺少序列号')
+        adb = ['adb', '-s', serial]
+        fb = ['fastboot', '-s', serial]
+    if action in ('mailbox', 'boot', 'build', 'cycle', 'full'):
+        os.environ['DEVELOPER_DIR'] = cfg['developer_dir']
+        step('preflight', 'python3', '-I', 'x9/build/prepare-local.py', '--check', '--ios27')
+    actions = {'build': [mailbox, boot], 'cycle': [mailbox, update, boot, test],
+               'mailbox': [mailbox], 'boot': [boot], 'update': [update],
+               'test': [test], 'fb': [enter], 'android': [restore]}
+    actions['full'] = [restore, *actions['cycle']]
+    for operation in actions[action]:
+        operation()
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, KeyError, sp.SubprocessError) as error:
+        sys.exit('STOP ' + type(error).__name__ + ' ' + str(error).replace(globals().get('serial') or '\0', '<device>'))
