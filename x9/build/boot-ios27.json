@@ -51,6 +51,7 @@
   "x9_camera=2",
   "x9_audio=2",
   "x9_speaker_hal=1",
+  "x9_migration_unseed=1",
   "x9_ui=0",
   "ug=5"
  ],
