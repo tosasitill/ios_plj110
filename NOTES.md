@@ -111,9 +111,10 @@ Python 3.13、`/opt/homebrew/bin` 和 `/opt/homebrew/opt/llvm@22/bin`（boot 打
 1. **Data 卷验证**：在 Android 下只读列出手机上 `ios27-24a446-new32g.img` 的 Data 卷根目录和
    `/private/var`，确认 `com.apple.migration.plist` 不存在、setup 标记已写。然后用 r2103（或重新
    `./plj build`）跑一轮 `./plj test`，看 tzinit 之后是否进入数据迁移并到桌面。
-2. **蜂窝数据**：r96 以前数据端口停在 step 0（0 endpoints/activations）；`bb_data_start` 只在主机拿到首个
-   WDS client 时触发，与用户态 `fWDSClient=null` 相符。先查 IMSI 返回和 WDS client 获取。见
-   [docs/ios27/cellular-mav24-plan.md](docs/ios27/cellular-mav24-plan.md)、[基带 README](x9/baseband/README.md)。
+2. **蜂窝数据**：较新一轮 CommCenter 已创建 WDS 客户端并初始化 IPv4/IPv6 控制通道，
+   但 Internet 检查未通过，恢复后未见有效激活票据、WDS Start 或可用承载。先通过受支持的系统流程
+   确认激活被接受，再验收同一开机中的承载、路由、IP/DNS 和双向收发；5G 标识不算联网。
+   见[基带 README](x9/baseband/README.md#cellular-24a446)。
 3. **相机**：相机桥 errno 30 来自 `x9_camera_install.inc` 的 UFS root 可写前置条件（APFS 根下不成立），
    不等于已定位 `CaptureDeviceCreate` 失败。需要 APFS 下的相机接入路径。见 [相机 README](x9/camera/README.md)。
 4. **音频与振动**：内核 ready 但 `io=0`；分别核对系统端口发布、HAL 开始 IO、请求到达及实际输出。
