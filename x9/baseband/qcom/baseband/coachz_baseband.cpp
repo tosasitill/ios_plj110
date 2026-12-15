@@ -1276,6 +1276,7 @@ public:
     bb_read ended[CBQ_CHANNELS * BB_READS];
     uint32_t nended = 0;
     IOLockLock(bb_lock);
+    const bool was_powered = bb_control.powered != 0;
     const int result = cbc_call(&bb_control, selector, args->scalarInput, args->scalarInputCount, out, &nout);
     bb_board_last_selector = selector;
     if (result == CBC_BAD_ARGUMENT) bb_board_badargs++;
@@ -1302,6 +1303,28 @@ public:
     }
     IOLockUnlock(bb_lock);
     for (uint32_t i = 0; i < nended; ++i) bb_finish_read(&ended[i], kIOReturnAborted, nullptr, 0);
+    // libBasebandManagerICE ResetDetect (24A446, handler 0x20ee06634) learns the reset-detect line only from these
+    // kIOGeneralInterest messages on AppleBaseband (TelephonyBasebandRegisterForReset forwards them unchanged):
+    // 0xe3ff8000 = reset asserted, 0xe3ff8001 = released. Without them the detection ABM arms after each bootup never
+    // completes; the next bootup re-arms the same key, cancels the old one (0xe020e003) and ABM reports
+    // "** baseband crash detected" and hard-resets, forever (plj-20261215-225140 / -231034).
+    const bool reset_pulse = !result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE);
+    const bool power_off = !result && selector == CBC_POWER && was_powered && !powered;
+    const bool power_on = !result && selector == CBC_POWER && !was_powered && powered;
+    if (reset_pulse || power_off || power_on) {
+      IOService *board = getProvider();
+      if (board) {
+        if (reset_pulse || power_off) board->messageClients(0xe3ff8000u);
+        if (reset_pulse || power_on) board->messageClients(0xe3ff8001u);
+      }
+      static unsigned reset_line_traced;
+      if (reset_line_traced < 32u) {
+        reset_line_traced++;
+        printf("COACHZ baseband: reset line %s via selector %u (board %s)\n",
+               reset_pulse ? "pulse 0xe3ff8000+0xe3ff8001" : power_off ? "asserted 0xe3ff8000" : "released 0xe3ff8001",
+               selector, board ? "messaged" : "missing");
+      }
+    }
     if (call <= 64u)
       printf("COACHZ baseband: board #%u selector %u scalar-in %u scalar-out %u/%u struct-in %llu struct-out %llu -> 0x%x state-input %u value %llu manager %llu baseband %llu power %u resets %u\n",
              call, selector, args->scalarInputCount, nout, room,
