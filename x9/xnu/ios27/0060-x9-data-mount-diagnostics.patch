@@ -1,0 +1,17 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8254,6 +8254,14 @@
+  if(n<3||strcmp(sweet_x9_stock_root+n-2,"s1")){printf("X9 APFS DATA: stock root %s is not s1; Data not mounted\n",sweet_x9_stock_root);return;}
+  strlcpy(data_dev,sweet_x9_stock_root,sizeof(data_dev));
+  data_dev[n-1]='2';
++ {
++  vnode_t dv=NULLVP,mv=NULLVP;
++  int de=vnode_lookup(data_dev,0,&dv,vfs_context_kernel());
++  if(!de)vnode_put(dv);
++  int me=vnode_lookup("/private/var",0,&mv,vfs_context_kernel());
++  if(!me){printf("X9 APFS DATA: /private/var isdir=%d\n",vnode_isdir(mv));vnode_put(mv);}
++  printf("X9 APFS DATA: stock root %s lookup %s errno=%d; /private/var lookup errno=%d\n",sweet_x9_stock_root,data_dev,de,me);
++ }
+  int data=sweet_x9_apfs_mount(p,scratch,end,data_dev,"/private/var",MNT_NOATIME);
+  sweet_x9_apfs_data_mounted=!data;
+  printf("X9 APFS DATA: data %s on /private/var after SystemOS errno=%d\n",data_dev,data);
