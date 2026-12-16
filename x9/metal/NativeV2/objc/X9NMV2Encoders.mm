@@ -161,7 +161,7 @@ extern "C" int32_t x9nmv2_cb_commit(X9NMV2CommandBuffer *cb, X9nmBatch *batch, X
             for (X9NMV2SurfaceRoot *root in written) [root didCompleteGPUWrite];
         };
         std::lock_guard<std::mutex> g(cb->_lock);
-        [cb->_completed insertObject:[writeback copy] atIndex:0];   // before the client's handlers read the surface
+        x9nmv2_add_handler(cb->_completed, writeback, true);   // before the client's handlers read the surface
     }
     X9NMV2State *st = x9nmv2_state(cb->_device);
     ++g_oe_recorded_commits;

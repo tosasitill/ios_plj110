@@ -5,6 +5,15 @@
 #import <Metal/Metal.h>
 #include "x9nm_record.h"
 
+// Caller holds the command lock. No arrays for command buffers with no handlers.
+// A writeback can be the first (or only) callback; allocate on that path too.
+static inline void x9nmv2_add_handler(NSMutableArray<MTLCommandBufferHandler> *__strong &handlers,
+                                     MTLCommandBufferHandler block, bool writeback = false) {
+    if (!handlers) handlers = [NSMutableArray array];
+    if (writeback) [handlers insertObject:[block copy] atIndex:0];
+    else [handlers addObject:[block copy]];
+}
+
 struct X9NMV2Recording {
     X9nmRecorder rec;
     uint32_t flags = 0;

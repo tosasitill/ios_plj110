@@ -16,8 +16,6 @@
 @implementation HostCommand
 - (instancetype)init {
     if ((self = [super init])) {
-        scheduled = [NSMutableArray array];
-        completed = [NSMutableArray array];
         done = dispatch_semaphore_create(0);
     }
     return self;
@@ -43,16 +41,16 @@ static void check_lifetime() {
         [cb->recording.keep addObject:t];
         [cb->recording.roots addObject:s];
         [cb->recording.writtenRoots addObject:s];
-        [cb->scheduled addObject:^(id<MTLCommandBuffer> b) {
+        x9nmv2_add_handler(cb->scheduled, ^(id<MTLCommandBuffer> b) {
             assert(b && texture && surface && ++sequence == 1);
-        }];
-        [cb->completed addObject:^(id<MTLCommandBuffer> b) {
+        });
+        x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
+            assert(b && texture && surface && ++sequence == 3);
+        });
+        x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
             assert(texture && surface && ++sequence == 2); // IOSurface writeback first
             [b waitUntilCompleted]; // existing reentrant check must not deadlock
-        }];
-        [cb->completed addObject:^(id<MTLCommandBuffer> b) {
-            assert(b && texture && surface && ++sequence == 3);
-        }];
+        }, true);
     }
     @autoreleasepool {
         assert(texture && surface);
@@ -62,6 +60,24 @@ static void check_lifetime() {
     assert(sequence == 3);
     assert(!texture && !surface);
     assert(cb->recording.keep.count == 0 && cb->recording.roots.count == 0 && cb->recording.writtenRoots.count == 0);
+}
+
+static void check_lazy_callbacks() {
+    HostCommand *empty = [HostCommand new];
+    assert(!empty->scheduled && !empty->completed);
+    [empty finish:YES];
+    [empty waitUntilCompleted];
+    assert(!empty->scheduled && !empty->completed);
+    HostCommand *onlyWriteback = [HostCommand new];
+    __block unsigned calls = 0;
+    x9nmv2_add_handler(onlyWriteback->completed, ^(id<MTLCommandBuffer> b) {
+        assert(b.status == MTLCommandBufferStatusCompleted);
+        ++calls;
+    }, true);
+    assert(!onlyWriteback->scheduled && onlyWriteback->completed.count == 1);
+    [onlyWriteback finish:YES];
+    [onlyWriteback waitUntilCompleted];
+    assert(calls == 1);
 }
 
 static void check_owners() {
@@ -103,7 +119,7 @@ static void check_faults() {
             [cb->recording.keep addObject:t];
         }
         @autoreleasepool {
-            [cb->completed addObject:^(id<MTLCommandBuffer> b) { assert(b && resource); }];
+            x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) { assert(b && resource); });
             [cb finish:x9nmv2_terminal_wait(fault ? X9NM_ERR_FAULT : X9NM_ERR_TIMEOUT, X9NM_FENCE_STATUS_ERROR)];
             [cb waitUntilCompleted];
         }
@@ -146,11 +162,11 @@ static void check_waiters() {
     [cb->recording.keep addObject:[NSObject new]];
     dispatch_group_t readers = dispatch_group_create();
     dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    [cb->completed addObject:^(id<MTLCommandBuffer> b) {
+    x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
         assert(b);
         dispatch_semaphore_signal(entered);
         dispatch_semaphore_wait(resume, DISPATCH_TIME_FOREVER);
-    }];
+    });
     dispatch_async(q, ^{ [cb finish:YES]; });
     dispatch_semaphore_wait(entered, DISPATCH_TIME_FOREVER);
     for (unsigned i = 0; i != 3; ++i) {
@@ -171,6 +187,7 @@ int main(int argc, char **) {
     @autoreleasepool {
         if (argc == 1) {
             check_lifetime();
+            check_lazy_callbacks();
             check_owners();
             check_faults();
             check_repeated_retained_commands();

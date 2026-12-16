@@ -383,8 +383,6 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
     if (!st || x9nm_batch_create(st->_dev, queue->_queue, &_batch) != X9NM_OK) { _slotReturned = true; return nil; } // caller returns the slot
     _status = MTLCommandBufferStatusNotEnqueued;
     _retainedReferences = retained;
-    _scheduled = [NSMutableArray array];
-    _completed = [NSMutableArray array];
     _scheduledSem = dispatch_semaphore_create(0);
     _completedSem = dispatch_semaphore_create(0);
     return self;
@@ -413,7 +411,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         dispatch_async(x9nmv2_state(_device)->_completion, ^{ block(self); });
         return;
     }
-    [_scheduled addObject:[block copy]];
+    x9nmv2_add_handler(_scheduled, block);
 }
 - (void)addCompletedHandler:(MTLCommandBufferHandler)block {
     if (!block) return;
@@ -422,7 +420,7 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         dispatch_async(x9nmv2_state(_device)->_completion, ^{ block(self); });
         return;
     }
-    [_completed addObject:[block copy]];
+    x9nmv2_add_handler(_completed, block);
 }
 
 - (void)enqueue {
@@ -473,8 +471,8 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         _error = error;
         scheduled = _scheduled;
         completed = _completed;
-        _scheduled = [NSMutableArray array];
-        _completed = [NSMutableArray array];
+        _scheduled = nil;
+        _completed = nil;
         _status = error ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
     }
     x9nmv2_finish_handlers(self, _recording, scheduled, completed, _completedSem, terminal);
@@ -522,11 +520,11 @@ static NSError *x9nmv2_cb_error(MTLCommandBufferError code, NSString *what) {
         std::lock_guard<std::mutex> g(_lock);
         _status = MTLCommandBufferStatusScheduled;
         scheduled = _scheduled;
-        _scheduled = [NSMutableArray array];
+        _scheduled = nil;
     }
     dispatch_semaphore_signal(_scheduledSem);
     X9nmFenceToken fence = _fence;
-    dispatch_async(st->_completion, ^{
+    if (scheduled) dispatch_async(st->_completion, ^{
         for (MTLCommandBufferHandler h in scheduled) h(self);
     });
     // Completion: wait off the caller's thread on the queue's serial waiter, so completion handlers run in
