@@ -39,6 +39,34 @@ clang++ -std=c++20 -O1 -Wall -Wextra -Werror -Wl,-dead_strip \
   air-to-nir/src/x9nm_cache.cpp -o "$testdir/cache-dirs" && "$testdir/cache-dirs"
 ```
 
+## Objective-C++ 前端：回调与编译线程
+
+只借鉴 UniXNU NativeMetal 的两项前端策略，未引入 Adreno 数据结构或提交路径。
+
+- [按需创建集合](https://github.com/UniXNU/NativeMetal/commit/2312695f465792408f33f78657f2c9741f74608e)：
+  回调数组在持锁注册时才分配。没有 scheduled 回调时仍通知等待者，但不投递空任务。
+  IOSurface 回写即使是唯一回调，也要在客户完成回调读取之前执行。
+- [复用大栈线程](https://github.com/UniXNU/NativeMetal/commit/078fad79b2123d9fb2c809a9a027bb40c7a35a01)：
+  X9 只有一个 MSL 服务，不能直接套用多服务并行。首次缓存未命中才启动一个串行线程，
+  每个请求同步交接、独立释放临时对象，空闲时阻塞。每个启动过线程的进程保留一个
+  16 MiB 虚拟栈直至销毁；这不是常驻物理内存实测值。缓存格式、命中路径和回复校验不变。
+
+Mac 主机回归（本目录执行，无设备）：
+
+```sh
+testdir=$(mktemp -d)
+for t in completion compiler_worker; do
+  xcrun --sdk macosx clang++ -fobjc-arc -fblocks -std=c++17 -Wall -Wextra -Werror -O2 \
+    -Iobjc "tools/tests/test_${t}_host.mm" -framework Foundation -o "$testdir/$t" && "$testdir/$t" || exit 1
+done
+```
+
+M4 对照基线 `c3f06a14`：抽取前后版本的线程交接、回调注册及完成方法，替代真实编译和 GPU
+工作，模拟立即完成。-O2，先热身 100 次，ABBA 六轮，每版 12 个进程取批均值的中位数。
+每进程 1,000 个空编译请求的交接从 16.287 降至 1.791 µs/次；30,000 个命令缓冲区
+（每 64 次排空队列）无回调从 0.724 降至 0.377 µs/次，scheduled 和 completed 各一次从
+0.835 降至 0.678 µs/次。这仅衡量主机前端开销，不是实际编译耗时、手机帧率或 iDroid 性能。
+
 ## iOS 27（24A446）：r2083 真机记录与后续修复
 
 **真机 · 2026-12-14。** r93 进入桌面；r94 中 backboardd、SpringBoard 和
