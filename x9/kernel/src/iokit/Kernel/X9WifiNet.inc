@@ -333,10 +333,33 @@ struct assoc_request {
   uint32_t version; uint16_t mode, auth_lower, auth_upper, unused0; uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused1[2];
   uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64]; uint8_t rest[0x250 - 0x88];
 };
+// 24A446 Apple80211 association wire layout. The authorization fields
+// grew to 32 bits; never interpret a new-layout request as a legacy one.
+struct assoc_request_ios27 {
+  uint32_t version;
+  uint16_t mode, reserved;
+  uint32_t auth_lower, auth_upper, ssid_length;
+  uint8_t ssid[32], bssid[6], unused[2];
+  uint32_t key_version, key_length, key_cipher;
+  uint16_t key_flags, key_index;
+  uint8_t key[64], key_tail[0x44];
+  uint16_t rsn_ie_length;
+  uint8_t rsn_ie[0x106];
+  uint32_t pmk_length;
+  uint8_t tail[0xb4];
+};
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
 static_assert(sizeof(scan_result) == 2280 && __builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
               __builtin_offsetof(scan_result, elements) == 0x8c, "scan result layout");
 static_assert(sizeof(assoc_request) == 592 && __builtin_offsetof(assoc_request, key) == 0x48, "association layout");
+static_assert(sizeof(assoc_request_ios27) == 656 &&
+              __builtin_offsetof(assoc_request_ios27, ssid_length) == 0x10 &&
+              __builtin_offsetof(assoc_request_ios27, ssid) == 0x14 &&
+              __builtin_offsetof(assoc_request_ios27, bssid) == 0x34 &&
+              __builtin_offsetof(assoc_request_ios27, key_length) == 0x40 &&
+              __builtin_offsetof(assoc_request_ios27, key) == 0x4c &&
+              __builtin_offsetof(assoc_request_ios27, rsn_ie_length) == 0xd0 &&
+              __builtin_offsetof(assoc_request_ios27, pmk_length) == 0x1d8, "iOS 27 association layout");
 static_assert(sizeof(channels_list) == 4824, "channel list layout");
 static_assert(sizeof(channels_info) == 10016 &&
               __builtin_offsetof(channels_info, count) == 0x000c &&
@@ -479,6 +502,41 @@ int copy_in(const apple80211req &rq, void *dst, size_t size) {
   memset(dst, 0, size);
   return copyin(rq.req_data, dst, rq.req_len < size ? rq.req_len : size);
 }
+void clear_assoc_bytes(void *data, size_t size) {
+  volatile uint8_t *p = static_cast<volatile uint8_t *>(data);
+  while (size--) *p++ = 0;
+}
+
+int read_assoc_request(const apple80211req &rq, assoc_request &out) {
+  if (rq.req_len == sizeof(assoc_request)) {
+    const int err = copy_in(rq, &out, sizeof out);
+    if (err) return err;
+    return out.ssid_length <= sizeof out.ssid && out.key_length <= sizeof out.key ? 0 : EINVAL;
+  }
+  if (rq.req_len != sizeof(assoc_request_ios27)) return EINVAL;
+  assoc_request_ios27 wire = {};
+  const int err = copy_in(rq, &wire, sizeof wire);
+  struct Clear { assoc_request_ios27 &w; ~Clear() { clear_assoc_bytes(&w, sizeof w); } } clear{wire};
+  if (err) return err;
+  if (wire.ssid_length > sizeof wire.ssid || wire.key_length > sizeof wire.key) return EINVAL;
+  // This adapter handles the existing join backend's inline credentials
+  // only. Never downgrade an unsupported credential extension to open.
+  if (wire.pmk_length || wire.key_cipher == 10) return EOPNOTSUPP;
+  if (wire.rsn_ie_length &&
+      (wire.rsn_ie_length < 20 || wire.rsn_ie_length > sizeof wire.rsn_ie ||
+       wire.rsn_ie[0] != 48 || wire.rsn_ie[1] + 2u != wire.rsn_ie_length)) return EINVAL;
+  out.version = wire.version; out.mode = wire.mode;
+  out.auth_lower = static_cast<uint16_t>(wire.auth_lower);
+  out.auth_upper = static_cast<uint16_t>(wire.auth_upper);
+  out.ssid_length = wire.ssid_length;
+  memcpy(out.ssid, wire.ssid, wire.ssid_length);
+  memcpy(out.bssid, wire.bssid, sizeof out.bssid);
+  out.key_version = wire.key_version; out.key_length = wire.key_length; out.key_cipher = wire.key_cipher;
+  out.key_flags = wire.key_flags; out.key_index = wire.key_index;
+  memcpy(out.key, wire.key, wire.key_length);
+  memcpy(out.rest, wire.rsn_ie, wire.rsn_ie_length);
+  return 0;
+}
 void country(char cc[3]) {
   cc[0] = 'X'; cc[1] = 'X'; cc[2] = 0; int best = -200; bss_info b;
   for (int i = 0, n = sta_bss_count(); i < n; ++i) {
@@ -512,8 +570,10 @@ int apple80211(bool set, apple80211req &rq) {
         reset_scan_cursors(); __atomic_store_n(&gResultsShown, 24u, __ATOMIC_RELAXED); uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
       reset_scan_cursors(); __atomic_store_n(&gResultsShown, 0u, __ATOMIC_RELAXED); sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
     case kAssociate: {
-      assoc_request a; if (copy_in(rq, &a, sizeof a)) return EFAULT;
-      if (a.ssid_length > 32) return EINVAL;
+      assoc_request a = {};
+      struct Clear { assoc_request &r; ~Clear() { clear_assoc_bytes(&r, sizeof r); } } clear{a};
+      const int err = read_assoc_request(rq, a);
+      if (err) return err;
       const bool hasBssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] | a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
       const bool hasKey = a.key_length != 0 && a.key_length <= 64; char pass[65]; memset(pass, 0, sizeof pass); if (hasKey) memcpy(pass, a.key, a.key_length);
       unsigned keyLength = a.key_length;
@@ -524,7 +584,7 @@ int apple80211(bool set, apple80211req &rq) {
         using namespace fake;
         const uint8_t *ab = reinterpret_cast<const uint8_t *>(&a);
         joinRsnLen = 0; pmkSet = false;
-        for (unsigned o = 0x88; o + 4 <= sizeof a; o++)
+        for (unsigned o = 0x88; o + 7 <= sizeof a; o++)
           if (ab[o] == 48 && ab[o + 1] >= 18 && ab[o + 1] <= sizeof joinRsn - 2 && o + 2u + ab[o + 1] <= sizeof a &&
               ab[o + 2] == 1 && ab[o + 3] == 0 && ab[o + 4] == 0x00 && ab[o + 5] == 0x0f && ab[o + 6] == 0xac) {
             joinRsnLen = (uint8_t)(2 + ab[o + 1]); memcpy(joinRsn, ab + o, joinRsnLen);
@@ -536,7 +596,7 @@ int apple80211(bool set, apple80211req &rq) {
         if (hasKey && a.key_cipher == 6 && a.key_length == 32) { memcpy(pmk, a.key, 32); pmkSet = true; log("join: PSK PMK given (32 B)"); }
       }
       gKeyed = hasKey; int r = sta_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
-      memset(pass, 0, sizeof pass); memset(&a, 0, sizeof a);
+      clear_assoc_bytes(pass, sizeof pass);
       return r ? EINVAL : 0; }
     case kDisassociate: case kDeauth: log("leave"); sta_disconnect(); post_link(false); return 0;
     case kCipherKey: {   /* rev252cm2: apple80211_key {version, key_len, cipher, u16 flags, u16 index, key[64], ...} */
