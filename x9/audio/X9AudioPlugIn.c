@@ -591,10 +591,27 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyAvailableNominalSampleRates: REPLY(AudioValueRange, ((AudioValueRange){kRate, kRate}));
         case kAudioDevicePropertyIsHidden: REPLY(UInt32, 0);
         case kAudioDevicePropertyZeroTimeStampPeriod: REPLY(UInt32, kZeroPeriod);
+        /* This input is clocked solely from mach_absolute_time() in
+         * GetZeroTimeStamp. No physical speaker feedback is implied. */
+        case kAudioDevicePropertyClockAlgorithm: REPLY(UInt32, kAudioDeviceClockAlgorithmRaw);
+        case kAudioDevicePropertyClockIsStable: REPLY(UInt32, 1);
         case kAudioDevicePropertyPreferredChannelsForStereo: {
+            if (a->mScope != kAudioObjectPropertyScopeInput && a->mScope != kAudioObjectPropertyScopeGlobal)
+                return kAudioHardwareUnknownPropertyError;
             if (inDataSize < 2 * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
-            ((UInt32 *)outData)[0] = 1; ((UInt32 *)outData)[1] = 2;
+            /* kHawkingIn exposes only channel 1, not the Speaker's pair. */
+            const UInt32 pair[2] = {1, 1};
+            memcpy(outData, pair, sizeof(pair));
             *outDataSize = 2 * sizeof(UInt32); return 0;
+        }
+        case kAudioDevicePropertyPreferredChannelLayout: {
+            if (a->mScope != kAudioObjectPropertyScopeInput && a->mScope != kAudioObjectPropertyScopeGlobal)
+                return kAudioHardwareUnknownPropertyError;
+            const UInt32 bytes = (UInt32)offsetof(AudioChannelLayout, mChannelDescriptions);
+            if (inDataSize < bytes) return kAudioHardwareBadPropertySizeError;
+            const AudioChannelLayout layout = { .mChannelLayoutTag = kAudioChannelLayoutTag_Mono };
+            memcpy(outData, &layout, bytes);
+            *outDataSize = bytes; return 0;
         }
         case kAudioObjectPropertyOwnedObjects:
         case kAudioDevicePropertyStreams: {

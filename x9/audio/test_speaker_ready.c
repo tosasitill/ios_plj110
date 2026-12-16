@@ -15,6 +15,61 @@ static UInt32 get(AudioObjectID object, AudioObjectPropertySelector key, AudioOb
     return result;
 }
 
+static void check_hawking_input(void)
+{
+    const AudioObjectPropertyScope global = kAudioObjectPropertyScopeGlobal;
+    const AudioObjectPropertyScope input = kAudioObjectPropertyScopeInput;
+    AudioObjectPropertyAddress a = {kAudioStreamPropertyPhysicalFormat,global,0};
+    AudioStreamBasicDescription format;
+    UInt32 n = 0;
+    assert(!(*driver)->GetPropertyData(driver,kHawkingIn,0,&a,0,NULL,sizeof(format),&n,&format));
+    assert(n==sizeof(format) && format.mChannelsPerFrame==1);
+    a=(AudioObjectPropertyAddress){kAudioDevicePropertyPreferredChannelsForStereo,input,0};
+    UInt32 pair[2]={0};
+    assert(!(*driver)->GetPropertyData(driver,kHawking,0,&a,0,NULL,sizeof(pair),&n,pair));
+    assert(n==sizeof(pair) && pair[0]==1 && pair[1]==1);
+    a.mScope=kAudioObjectPropertyScopeOutput;
+    assert(!(*driver)->HasProperty(driver,kHawking,0,&a));
+    /* The real stereo Speaker output is independent of the mono companion. */
+    assert(!(*driver)->GetPropertyData(driver,kDevice,0,&a,0,NULL,sizeof(pair),&n,pair));
+    assert(n==sizeof(pair) && pair[0]==1 && pair[1]==2);
+    a=(AudioObjectPropertyAddress){kAudioDevicePropertyPreferredChannelLayout,input,0};
+    const UInt32 bytes=offsetof(AudioChannelLayout,mChannelDescriptions);
+    AudioChannelLayout layout={0};
+    assert(!(*driver)->GetPropertyDataSize(driver,kHawking,0,&a,0,NULL,&n) && n==bytes);
+    assert((*driver)->GetPropertyData(driver,kHawking,0,&a,0,NULL,bytes-1,&n,&layout)==
+           kAudioHardwareBadPropertySizeError);
+    assert(!(*driver)->GetPropertyData(driver,kHawking,0,&a,0,NULL,bytes,&n,&layout));
+    assert(n==bytes && layout.mChannelLayoutTag==kAudioChannelLayoutTag_Mono &&
+           !layout.mChannelBitmap && !layout.mNumberChannelDescriptions);
+    a.mScope=kAudioObjectPropertyScopeOutput;
+    assert(!(*driver)->HasProperty(driver,kHawking,0,&a));
+    assert(get(kHawking,kAudioDevicePropertyClockAlgorithm,global)==kAudioDeviceClockAlgorithmRaw);
+    assert(get(kHawking,kAudioDevicePropertyClockIsStable,global)==1);
+}
+
+/* Device readiness is not evidence of measured speaker protection. The
+ * current control page provides no such measurement. Do not advertise it. */
+static void check_no_unverified_protection(void)
+{
+    const AudioObjectPropertyScope scopes[] = {
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyScopeOutput,
+        kAudioObjectPropertyScopeInput, 2
+    };
+    for (size_t i=0; i<sizeof(scopes)/sizeof(scopes[0]); ++i) {
+        for (UInt32 element=0; element<=1; ++element) {
+            const AudioObjectPropertyAddress a = {0x73706163, scopes[i], element};
+            UInt32 bytes = 0, value = ~0u;
+            assert(!(*driver)->HasProperty(driver,kDevice,0,&a));
+            assert((*driver)->GetPropertyDataSize(driver,kDevice,0,&a,0,NULL,&bytes)
+                   ==kAudioHardwareUnknownPropertyError);
+            assert((*driver)->GetPropertyData(driver,kDevice,0,&a,0,NULL,
+                   sizeof(value),&bytes,&value)==kAudioHardwareUnknownPropertyError);
+            assert(value==~0u);
+        }
+    }
+}
+
 static void check(void)
 {
     const AudioObjectPropertyScope global = kAudioObjectPropertyScopeGlobal;
@@ -60,6 +115,7 @@ static void tick(unsigned ready, unsigned count)
     expected = ready;
     refreshControlState(NULL);
     assert(notices == count); check();
+    check_no_unverified_protection();
 }
 
 int main(void)
@@ -74,6 +130,8 @@ int main(void)
     const AudioServerPlugInHostInterface host = {.PropertiesChanged=changed};
     driver = X9Audio_Create(NULL,kAudioServerPlugInTypeUUID);
     assert(driver && *driver);
+    check_hawking_input();
+    check_no_unverified_protection();
     gHost = &host; gControl = &page;
     tick(0,0); /* r93 initial ready=0, lead=960 */
     page.state=X9AudioReady; tick(1,1); /* r93 ready=1, io=0 */

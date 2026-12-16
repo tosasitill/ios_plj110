@@ -332,8 +332,11 @@ static int hconfigure(void)
     if((e=hget(0x67,&q)))return e;if(!(q&128))return ENODEV;
     hcfg_diffs=hcfg_len=0;hcfg_log[0]=0;
     /* OPPO never gates init on SYSST (0x01); record it, keep only the
-     * not-standby check (0x3f) so we never reconfigure a playing chip. */
-    e=hstate();if(e && e!=EIO)return e;
+     * not-standby check (0x3f) so we never reconfigure a playing chip.
+     * hnote_fault only records transient SYSST bits. An hstate error,
+     * including EIO, means the read failed and hs.hw_state is stale.
+     * Require successful reads both before programming and before READY. */
+    e=hstate();if(e)return e;
     uint8_t sysst_before=(uint8_t)hs.hw_fault;if(hs.hw_state)return EBUSY;
     /* Readback each documented configuration. No trigger input: IRQ29
      * stays untouched; triggers off, broadcast uses our sole slave address.
@@ -361,7 +364,7 @@ static int hconfigure(void)
     e=hcfg(0x7c,0x14);if(!e)e=hcfg(0x7f,0x41);
     if(!e)e=hcfg_bits(0x60,0x20,0);int lock=hcfg_raw(0x5d,0); /* reg_unlock(false) */
     if(e || lock)return e?e:lock;
-    e=hstate();if(e && e!=EIO)return e;if(hs.hw_state)return EBUSY;
+    e=hstate();if(e)return e;if(hs.hw_state)return EBUSY;
     printf("X9 HAPTIC: config as OPPO: sysst before=%02x after=%02x readback diffs=%u%s\n",
         sysst_before,(unsigned)hs.hw_fault,hcfg_diffs,hcfg_log);
     hb.configured=true;hs.gain=0x80;
