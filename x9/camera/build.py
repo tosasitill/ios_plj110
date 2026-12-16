@@ -210,8 +210,12 @@ def main():
                       help='Build the arm64e CoreMedia and torch provider without legacy installers')
     mode.add_argument('--preview-only', action='store_true',
                     help='Build only the standalone arm64e reader, preserving generated bridge and sensor inputs')
+    ap.add_argument('--embed-entry27', action='store_true',
+                    help='With --entry27, write x9/kernel/generated/x9_isp_mediacapture.inc')
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
+    if a.embed_entry27 and not a.entry27:
+        ap.error('--embed-entry27 requires --entry27')
 
     if a.hs_tables:
         if not a.vendor_root:
@@ -227,7 +231,7 @@ def main():
               '-fblocks', '-Wall', '-Wextra', '-Wno-deprecated-declarations']
     if a.entry27:
         library = a.out / 'ISP.mediacapture'
-        if library.exists() or library.is_symlink():
+        if (library.exists() or library.is_symlink()) and not a.embed_entry27:
             raise FileExistsError(library)
         subprocess.run(common + ['-O3', '-dynamiclib', '-install_name',
                                  '@rpath/ISP.mediacapture',
@@ -241,6 +245,16 @@ def main():
                         str(library)], check=True)
         receipt = local_factory_receipt(library, a.developer_dir)
         (a.out / 'camera-isp27.json').write_text(json.dumps(receipt, indent=2) + '\n')
+        if a.embed_entry27:
+            data = library.read_bytes()
+            sha = hashlib.sha256(data).digest()
+            lines = ['/* Generated own/MIT-code 24A446 MediaCapture factory. Not for git. */',
+                     '#define X9_ISP_MEDIACAPTURE_PRESENT 1',
+                     'static const uint8_t x9_isp_mediacapture_sha[32] = {' + ','.join(str(b) for b in sha) + '};',
+                     'static const uint8_t x9_isp_mediacapture_data[] = {']
+            lines += [','.join(str(b) for b in data[i:i+24]) + ',' for i in range(0, len(data), 24)]
+            lines.append('};')
+            write_changed(GENERATED / 'x9_isp_mediacapture.inc', '\n'.join(lines) + '\n')
         print(f"X9 camera27 local ABI: {receipt['bytes']} bytes sha256={receipt['sha256'][:16]}; not registered",
               flush=True)
         return

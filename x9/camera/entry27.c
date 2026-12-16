@@ -36,14 +36,24 @@ static bool supported_host(void)
 }
 
 __attribute__((visibility("default")))
-OSStatus ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFDictionaryRef options,
+OSStatus ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFTypeRef options,
                                 CMBaseObjectRef *out)
 {
     if (!out) return -12780;
     *out = NULL;
     if (!supported_host()) return -12782;
-    if (options && CFGetTypeID(options) != CFDictionaryGetTypeID()) return -12780;
-    OSStatus status = x9_camera_device_create(allocator, options, out);
+    CFDictionaryRef options_dict = NULL;
+    if (options) {
+        CFTypeID type = CFGetTypeID(options);
+        if (type == CFDictionaryGetTypeID()) {
+            options_dict = (CFDictionaryRef)options;
+        } else if (type != CFStringGetTypeID()) {
+            hakios_camera_say("entry27: ISPCaptureDeviceCreate unsupported options type=%lu",
+                              (unsigned long)type);
+            return -12780;
+        }
+    }
+    OSStatus status = x9_camera_device_create(allocator, options_dict, out);
     if (!status && !*out) status = -12783;
     hakios_camera_say("entry27: ISPCaptureDeviceCreate status=%d created=%d", (int)status, *out != NULL);
     return status;

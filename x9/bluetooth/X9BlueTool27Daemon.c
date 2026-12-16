@@ -1,0 +1,60 @@
+#include "X9BlueTool27.h"
+#include "X9Bootstrap16.h"
+#include <TargetConditionals.h>
+#include <dispatch/dispatch.h>
+#include <string.h>
+#include <unistd.h>
+
+#if !TARGET_OS_OSX
+extern uid_t xpc_connection_get_euid(xpc_connection_t);
+extern void xpc_connection_cancel(xpc_connection_t);
+#endif
+
+static void handle_message(xpc_connection_t peer, xpc_object_t event)
+{
+    if (xpc_get_type(event) != XPC_TYPE_DICTIONARY) {
+        return;
+    }
+    xpc_object_t reply = xpc_dictionary_create_reply(event);
+    if (!reply) {
+        return;
+    }
+    if (x9_bt27_script_reply(event, reply) == 0) {
+        xpc_connection_send_message(peer, reply);
+    }
+    xpc_release(reply);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 2 || strcmp(argv[1], "-R") != 0 || geteuid() != 501) {
+        return 2;
+    }
+    dispatch_queue_t queue = dispatch_queue_create("org.x9.bluetooth.bootstrap27",
+        DISPATCH_QUEUE_SERIAL);
+    if (!queue) {
+        return 1;
+    }
+    xpc_connection_t listener = xpc_connection_create_mach_service("com.apple.BlueTool",
+        queue, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+    if (!listener) {
+        return 1;
+    }
+    xpc_connection_set_event_handler(listener, ^(xpc_object_t peer) {
+        if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) {
+            return;
+        }
+        xpc_connection_t connection = (xpc_connection_t)peer;
+        if (xpc_connection_get_euid(connection) != 501) {
+            xpc_connection_cancel(connection);
+            return;
+        }
+        xpc_connection_set_target_queue(connection, queue);
+        xpc_connection_set_event_handler(connection, ^(xpc_object_t event) {
+            handle_message(connection, event);
+        });
+        xpc_connection_resume(connection);
+    });
+    xpc_connection_resume(listener);
+    dispatch_main();
+}

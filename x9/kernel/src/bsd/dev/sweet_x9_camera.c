@@ -694,7 +694,7 @@ static int cam_open(dev_t d,int f,__unused int t,struct proc *p)
         char name[32];proc_name(proc_pid(p),name,sizeof(name));
         uid_t uid=kauth_cred_getuid(kauth_cred_get());
         if(st.mode==3) { if(uid)return CAM_FAIL(EPERM); }
-        else if(st.mode!=2 || (uid && (uid!=501 || strcmp(name,"mediaserverd"))))return CAM_FAIL(EPERM);
+        else if(st.mode!=2 || (uid && (uid!=501 || (strcmp(name,"mediaserverd") && strcmp(name,"cameracaptured")))))return CAM_FAIL(EPERM);
     }
     if(cam_start_busy)return CAM_FAIL(EBUSY);
     lck_mtx_lock(&camera_control_lock);lck_mtx_lock(&camera_lock);

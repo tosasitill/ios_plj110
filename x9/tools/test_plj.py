@@ -50,7 +50,7 @@ class Safety(unittest.TestCase):
                                 package=lambda: (None, 'id'))
                 self.assertEqual(self.api['compile_boot']('id'), img)
                 self.assertEqual([call.args[0] for call in run_step.call_args_list],
-                                 ['audio', 'microphone', 'haptic', 'torch', 'camera', 'kernel'])
+                                 ['audio', 'microphone', 'haptic', 'torch', 'camera', 'camera27', 'bluetool27', 'kernel'])
 
     def test_build_overlaps_update_and_joins_before_test(self):
         started, staged = Event(), Event()

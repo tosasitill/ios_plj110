@@ -24,6 +24,7 @@ x9/kernel/generated/x9_bt_payload.inc
 x9/kernel/generated/x9_bt_board.inc
 x9/kernel/generated/x9_bt_vendor.inc
 x9/kernel/generated/x9_bt_root.inc
+x9/kernel/generated/x9_bluetool27.inc
 x9/kernel/generated/x9_gps_firmware.inc
 # device Wi-Fi NVRAM (MAC + calibration) embedded at build time (x9/tools/wifi_nvram.py)
 x9/kernel/generated/x9_wifi_nvram.inc
@@ -37,6 +38,7 @@ x9/kernel/generated/x9_torch_bridge.inc
 x9/kernel/generated/x9_motion_bridge.inc
 x9/kernel/generated/x9_ui_bridge.inc
 x9/kernel/generated/x9_camera_bridge.inc
+x9/kernel/generated/x9_isp_mediacapture.inc
 x9/kernel/generated/x9_hevc_bridge.inc
 x9/kernel/generated/x9_microphone_hal.inc
 x9/kernel/generated/x9_haptic_hal.inc

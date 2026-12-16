@@ -66,22 +66,28 @@ static void report(void)
         m.stage,m.flags,m.last_errno,m.restore_errno,m.last_register,m.active_memifs,
         m.base,m.cur_after,m.observed_frames,m.dropped_frames,m.journal_count,m.journal_restored);
 }
-int x9_mic_bringup_run(unsigned ms)
+int x9_mic_bringup_bind(void)
 {
-    printf("X9 MIC: boot capture %u ms (record only; statistics, nothing stored or played)\n",ms);IOSleep(250);
     if(sweet_x9_microphone_mode()!=2){printf("X9 MIC: x9_mic mode %d, need 2\n",sweet_x9_microphone_mode());return ENXIO;}
-    int e=0;
     if(!bound) {
         if(!afe)afe=(volatile uint32_t *)ml_io_map(X9_MIC_AFE_PHYS,X9_MIC_AFE_BYTES);
         if(!afe){printf("X9 MIC: AFE map failed\n");return ENOMEM;}
         const struct x9_mic_plj110_native_dma p={.version=2,
             .flags=X9_MIC_PLJ110_AIN0_VERIFIED|X9_MIC_PLJ110_DMA_DRAIN_VERIFIED,
             .afe=afe,.ring_bytes=65536,.context=NULL,.quiesce=vul1_quiesce};
-        e=x9_mic_plj110_register_native_dma(&p);
-        printf("X9 MIC: native DMA bind -> %d\n",e);IOSleep(250);
-        if(e){report();return e;}
+        int err=x9_mic_plj110_register_native_dma(&p);
+        printf("X9 MIC: native DMA bind -> %d\n",err);
+        if(err){report();return err;}
         bound=true;
     }
+    return 0;
+}
+int x9_mic_bringup_run(unsigned ms)
+{
+    printf("X9 MIC: boot capture %u ms (record only; statistics, nothing stored or played)\n",ms);IOSleep(250);
+    int e=x9_mic_bringup_bind();
+    if(e)return e;
+    IOSleep(250);
     struct x9_mic_capture_result r;
     e=x9_mic_kernel_capture(ms,&r);
     uint64_t rms=r.frames?isqrt(r.sum_squares/r.frames):0;

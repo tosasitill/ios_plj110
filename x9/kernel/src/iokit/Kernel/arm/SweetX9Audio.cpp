@@ -381,6 +381,13 @@ bool X9Audio::start(IOService *p)
             if (armed) thread_deallocate(t);
             IOLog("X9 AUDIO DSPBOOT: %s (x9_dsp_boot=%d board_init=%d)\n",
                   armed ? "armed, one dsp-boot after delay" : "NOT armed", dspDelay, boardError);
+        } else if (!boardError && sweet_x9_arg("x9_spk_boot", 1) &&
+                   sweet_x9_arg("x9_spk_backend", 1) && sweet_x9_arg("x9_spk_lazy", 1)) {
+            lck_mtx_lock(&audioLock);
+            int spkErr = haveBackend || (control && (control->state & X9AudioRunning)) ? EBUSY : x9_speaker_bringup_run();
+            lck_mtx_unlock(&audioLock);
+            if (!spkErr) spkErr = x9_speaker_backend_register();
+            IOLog("X9 AUDIO: lazy speaker backend register -> %d\n", spkErr);
         }
     }
     registerService();

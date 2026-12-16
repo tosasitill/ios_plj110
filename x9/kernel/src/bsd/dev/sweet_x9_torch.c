@@ -160,7 +160,7 @@ static int torch_clone(__unused dev_t dev, int action)
 }
 static bool torch_allowed(uid_t uid, const char *name)
 {
-    return uid == 0 || (uid == 501 && !strcmp(name, "mediaserverd"));
+    return uid == 0 || (uid == 501 && (!strcmp(name, "mediaserverd") || !strcmp(name, "cameracaptured")));
 }
 static int torch_open(dev_t dev, int flags, __unused int type, struct proc *p)
 {

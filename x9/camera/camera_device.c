@@ -71,6 +71,9 @@
 #include "camera_status.h"
 #include "camera_first.h"
 #include "camera_profile.h"
+#ifdef X9_D93_GRAPH
+#include "../torch/driver_io.h"
+#endif
 _Static_assert(sizeof(struct hakios_camera_frame)==120,"RAW10 v2 wire layout");
 _Static_assert(__builtin_offsetof(struct hakios_camera_frame,sof_time_lo)==100,"RAW10 timing offset");
 _Static_assert(sizeof(struct x9_camera_switch_capacity)==32,"read-only switch capacity ABI");
@@ -442,6 +445,15 @@ static const struct prop stream_props[] = {
 	{ "StreamArray", "Collection", "ReadOnly" }, { "Clock", "Clock", "ReadOnly" }, { "ClientIsActive", "Boolean", "ReadWrite" },
 	{ "SupportedSynchronizedStreamsGroups", "Collection", "ReadOnly" }, { "MemoryPoolID", "Number", "ReadWrite" },
 };
+#ifdef X9_D93_GRAPH
+static const struct prop back_torch_props[] = {
+	{ "TorchLevel", "Number", "ReadWrite" },
+	{ "TorchActive", "Boolean", "ReadOnly" },
+	{ "TorchOverheated", "Boolean", "ReadOnly" },
+	{ "LowCurrentTorchEnabled", "Boolean", "ReadOnly" },
+	{ "HighCurrentTorchEnabled", "Boolean", "ReadOnly" },
+};
+#endif
 
 static CFDictionaryRef
 supported(const struct prop *p, size_t n)
@@ -457,6 +469,52 @@ supported(const struct prop *p, size_t n)
 	}
 	return all;
 }
+
+#ifdef X9_D93_GRAPH
+static CFDictionaryRef
+supported_stream(bool include_torch)
+{
+	CFMutableDictionaryRef all = (CFMutableDictionaryRef)supported(stream_props,
+	    sizeof(stream_props) / sizeof(stream_props[0]));
+
+	if (include_torch) {
+		for (size_t idx = 0; idx < sizeof(back_torch_props) / sizeof(back_torch_props[0]); idx++) {
+			CFMutableDictionaryRef one = (CFMutableDictionaryRef)new_dict();
+
+			put(one, "PropertyType", CFStringCreateWithCString(NULL, back_torch_props[idx].type, kCFStringEncodingUTF8));
+			put(one, "ReadWriteStatus", CFStringCreateWithCString(NULL, back_torch_props[idx].access, kCFStringEncodingUTF8));
+			put(all, back_torch_props[idx].name, one);
+		}
+	}
+	return all;
+}
+
+static pthread_once_t cmcapture_profile_once = PTHREAD_ONCE_INIT;
+static bool cmcapture_profile_d421;
+
+static void
+cmcapture_profile_init(void)
+{
+	char target[PATH_MAX];
+	ssize_t length = readlink("/System/Library/PrivateFrameworks/CMCapture.framework/D93",
+	    target, sizeof(target) - 1);
+
+	if (length > 0) {
+		target[length] = '\0';
+		if ((size_t)length >= 4 && strcmp(target + length - 4, "D421") == 0 &&
+		    ((size_t)length == 4 || target[length - 5] == '/')) {
+			cmcapture_profile_d421 = true;
+		}
+	}
+}
+
+static bool
+cmcapture_uses_d421(void)
+{
+	pthread_once(&cmcapture_profile_once, cmcapture_profile_init);
+	return cmcapture_profile_d421;
+}
+#endif
 
 /* ---- the formats ----------------------------------------------------------------------------------- */
 
@@ -836,7 +894,11 @@ struct stream {
 	_Atomic bool    graph_running;  /* the capture graph has started this stream: frames may be given out */
 	bool            worker_started;
 	bool            shadow;  /* begun while another stream streams: no hardware, no frames (protected by capture_control) */
+#ifdef X9_D93_GRAPH
+	struct X9Torch27 torch_writer;
+#else
 	int             torch;
+#endif
 	_Atomic uint64_t frames, stills_given;
 	_Atomic int     first_errno, stop_errno, close_errno;
 	int             camera_fd; /* owned by this worker; selected synchronously */
@@ -1045,11 +1107,21 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 #ifdef X9_D93_GRAPH
 		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
 		bool tele = CFEqual(s->port, CFSTR("PortTypeBackTelephoto"));
-		put(info, "sensorID", number_i(front ? 0x0714 : tele ? 0x0913 : 0x0903));
-		put(info, "ModuleLensID", number_i(0));
-		put(info, "ModuleFocusID", number_i(0));
-		put(info, "ModuleActuatorID", number_i(0));
-		put(info, "ModuleIntegratorID", number_i(0));
+		if (cmcapture_uses_d421()) {
+			put(info, "sensorID", number_i(front ? 0x0514 : tele ? 0x0356 : 0x0503));
+			put(info, "ModuleLensID", number_i(1));
+			if (!front) {
+				put(info, "ModuleFocusID", number_i(1));
+				put(info, "ModuleActuatorID", number_i(1));
+				put(info, "ModuleIntegratorID", number_i(1));
+			}
+		} else {
+			put(info, "sensorID", number_i(front ? 0x0714 : tele ? 0x0913 : 0x0903));
+			put(info, "ModuleLensID", number_i(0));
+			put(info, "ModuleFocusID", number_i(0));
+			put(info, "ModuleActuatorID", number_i(0));
+			put(info, "ModuleIntegratorID", number_i(0));
+		}
 #else
 		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
 		put(info, "sensorID", number_i(front ? 0x0354 : 0x0343)); /* kFigCapturePropertyValue_SensorID */
@@ -1083,8 +1155,40 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = CFRetain(s->recording ? kCFBooleanTrue : kCFBooleanFalse);
 	} else if (key_is(key, "Clock")) {
 		value = CFRetain(CMClockGetHostTimeClock());
-	} else if (key_is(key, "TorchLevel") || key_is(key, "ExposureBias")) {
+	} else if (key_is(key, "ExposureBias")) {
 		value = number_f(0);
+	} else if (key_is(key, "TorchLevel")) {
+#ifdef X9_D93_GRAPH
+		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
+		struct x9_torch_status torch_status;
+		pthread_mutex_lock(&s->lock);
+		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		pthread_mutex_unlock(&s->lock);
+		value = number_f(torch_err ? 0.0 : (double)torch_status.level / 1000.0);
+#else
+		value = number_f(0);
+#endif
+#ifdef X9_D93_GRAPH
+	} else if (key_is(key, "TorchActive")) {
+		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
+		struct x9_torch_status torch_status;
+		pthread_mutex_lock(&s->lock);
+		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		pthread_mutex_unlock(&s->lock);
+		bool active = !torch_err && (torch_status.flags & X9_TORCH_READY) && torch_status.level > 0;
+		value = CFRetain(active ? kCFBooleanTrue : kCFBooleanFalse);
+	} else if (key_is(key, "TorchOverheated")) {
+		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
+		struct x9_torch_status torch_status;
+		pthread_mutex_lock(&s->lock);
+		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		pthread_mutex_unlock(&s->lock);
+		bool overheated = !torch_err && (torch_status.flags & X9_TORCH_LATCHED) != 0;
+		value = CFRetain(overheated ? kCFBooleanTrue : kCFBooleanFalse);
+	} else if (key_is(key, "LowCurrentTorchEnabled")) {
+		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
+		value = CFRetain(kCFBooleanFalse);
+#endif
 	} else if (key_is(key, "VideoOutputConfigurations") || key_is(key, "VideoOutputsEnabled")) {
 		/*
 		 * ReadWrite, but the capture-graph builder READS these back while it builds the graph
@@ -1352,7 +1456,6 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	}
 	if (key_is(key, "TorchLevel")) {
 		return torch_set(s, value);
-		return 0;
 	}
 	if (key_is(key, "AutoFocusNow") || key_is(key, "ContinuousAutoFocusNow") || key_is(key, "FocusNow") ||
 	    key_is(key, "PeakTrackingFocusNow") || key_is(key, "LockAFNow") || key_is(key, "ManualFocusNow") ||
@@ -1385,12 +1488,57 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 }
 
 /* the flashlight: TorchLevel (0 to 1) as thousandths to the kernel's /dev/x9-torch (torch=3) */
+#ifdef X9_D93_GRAPH
+static int
+torch_close_locked(struct stream *s)
+{
+	if (s->torch_writer.fd < 0) return 0;
+	int error = x9_torch_write_checked(&s->torch_writer, 0, NULL);
+	if (close(s->torch_writer.fd) && !error) error = errno;
+	s->torch_writer = (struct X9Torch27){ .fd = -1 };
+	return error;
+}
+#endif
+
 static OSStatus
 torch_set(struct stream *s, CFTypeRef value)
 {
+#ifdef X9_D93_GRAPH
+	if (!CFEqual(s->port, port_back)) return ERR_UNSUPPORTED;
+	if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID()) return ERR_PARAM;
+	double requested = 0.0;
+	if (!CFNumberGetValue(value, kCFNumberDoubleType, &requested) ||
+	    !isfinite(requested) || requested < 0.0 || requested > 1.0) return ERR_PARAM;
+	uint32_t level = (uint32_t)lround(requested * 1000.0);
+	if (requested > 0.0 && level == 0) level = 1;
+	pthread_mutex_lock(&s->lock);
+	int error = 0;
+	struct x9_torch_status torch_status = { 0 };
+	if (level == 0) {
+		error = torch_close_locked(s);
+	} else {
+		if (s->torch_writer.fd < 0) {
+			int fd = open(X9_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
+			if (fd < 0) error = errno;
+			else s->torch_writer = (struct X9Torch27){ .fd = fd };
+		}
+		if (!error) {
+			error = x9_torch_write_checked(&s->torch_writer, level, &torch_status);
+			if (error) {
+				int stop_error = torch_close_locked(s);
+				if (stop_error) error = stop_error;
+			}
+		}
+	}
+	pthread_mutex_unlock(&s->lock);
+	say("torch: requested=%.3f level=%u confirmed=%u errno=%d",
+	    requested, level, torch_status.level, error);
+	return error ? ERR_NOT_AVAILABLE : 0;
+#else
     (void)s; (void)value;
     /* Keep the separately gated X9 flashlight bridge; no simulated success. */
     return ERR_UNSUPPORTED;
+#endif
 }
 
 /* ---- the frames ------------------------------------------------------------------------------------- */
@@ -2844,6 +2992,12 @@ stream_add_attachments(CMBaseObjectRef o, CMSampleBufferRef sbuf, CFDictionaryRe
 static OSStatus
 stream_invalidate(CMBaseObjectRef o)
 {
+#ifdef X9_D93_GRAPH
+	struct stream *s = stream_of(o);
+	pthread_mutex_lock(&s->lock);
+	(void)torch_close_locked(s);
+	pthread_mutex_unlock(&s->lock);
+#endif
 	return stream_stop_reason(o, "stream-invalidate");
 }
 
@@ -2872,9 +3026,15 @@ stream_finalize(CMBaseObjectRef o)
 	if (s->colour_info) {
 		CFRelease(s->colour_info);
 	}
+#ifdef X9_D93_GRAPH
+	pthread_mutex_lock(&s->lock);
+	(void)torch_close_locked(s);
+	pthread_mutex_unlock(&s->lock);
+#else
 	if (s->torch >= 0) {
 		close(s->torch);
 	}
+#endif
 }
 
 #ifndef X9_ENTRY27
@@ -2936,7 +3096,11 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	atomic_init(&s->recording, false);
 	atomic_init(&s->zoom, 1);
 	pthread_mutex_init(&s->lock, NULL);
+#ifdef X9_D93_GRAPH
+	s->torch_writer = (struct X9Torch27){ .fd = -1 };
+#else
 	s->torch = -1;
+#endif
     s->camera_fd = -1;
 	s->min_fps = X9_CAMERA_MIN_FRAME_RATE;
 	s->zoom = 1;
@@ -2963,10 +3127,40 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		{ 4032, 3024, 0, 0, 0, 0, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 2 },
 		{ 4032, 2268, 0, 0, 0, 0, 4032, 2268, 0, 0, 4032, 2268, 30, false, true, 2 },
 	};
+	static const struct format27_spec d421_back_specs[] = {
+		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4224, 3168, 4032, 3024, 2304, 1728, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4224, 3168, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
+	};
+	static const struct format27_spec d421_tele_specs[] = {
+		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4224, 3168, 4032, 3024, 2304, 1728, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4224, 3024, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
+	};
+	static const struct format27_spec d421_front_specs[] = {
+		{ 4032, 3024, 4032, 3024, 2112, 1584, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4032, 3024, 0, 0, 0, 0, 4032, 2268, 0, 0, 4032, 2268, 30, false, true, 0 },
+	};
 	bool is_front = CFEqual(port, CFSTR("PortTypeFront"));
-	const struct format27_spec *specs = is_front ? front_specs : back_specs;
-	size_t spec_count = is_front ? (sizeof(front_specs) / sizeof(front_specs[0])) :
-	    (sizeof(back_specs) / sizeof(back_specs[0]));
+	bool is_tele = CFEqual(port, CFSTR("PortTypeBackTelephoto"));
+	const struct format27_spec *specs;
+	size_t spec_count;
+	if (cmcapture_uses_d421()) {
+		if (is_front) {
+			specs = d421_front_specs;
+			spec_count = sizeof(d421_front_specs) / sizeof(d421_front_specs[0]);
+		} else if (is_tele) {
+			specs = d421_tele_specs;
+			spec_count = sizeof(d421_tele_specs) / sizeof(d421_tele_specs[0]);
+		} else {
+			specs = d421_back_specs;
+			spec_count = sizeof(d421_back_specs) / sizeof(d421_back_specs[0]);
+		}
+	} else {
+		specs = is_front ? front_specs : back_specs;
+		spec_count = is_front ? (sizeof(front_specs) / sizeof(front_specs[0])) :
+		    (sizeof(back_specs) / sizeof(back_specs[0]));
+	}
 	CFMutableArrayRef format_array = CFArrayCreateMutable(NULL, (CFIndex)spec_count, &kCFTypeArrayCallBacks);
 	if (!format_array) { CFRelease(o); return NULL; }
 	for (size_t idx = 0; idx < spec_count; idx++) {
@@ -2977,7 +3171,13 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		CFRelease(entry);
 	}
 	s->formats = format_array;
-	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));
+	bool has_torch = false;
+	if (CFEqual(port, port_back)) {
+		struct x9_torch_status torch_status;
+		has_torch = x9_torch_status_read(NULL, &torch_status) == 0 &&
+		    torch_status.mode == 3 && (torch_status.flags & X9_TORCH_READY) != 0;
+	}
+	s->supported = supported_stream(has_torch);
 #else
 	CFDictionaryRef f[2] = { format(camera->formats[0][0], camera->formats[0][1], camera->formats[0][2], false, camera->fov),
 		format(camera->formats[1][0], camera->formats[1][1], camera->formats[1][2], false, camera->fov) };
@@ -3101,7 +3301,14 @@ device_invalidate(CMBaseObjectRef o)
 	OSStatus first = 0;
 
 	for (CFIndex i = 0; d->streams != NULL && i < CFArrayGetCount(d->streams); i++) {
-		OSStatus error = stream_stop_reason((CMBaseObjectRef)CFArrayGetValueAtIndex(d->streams, i), "device-invalidate");
+		CMBaseObjectRef item = (CMBaseObjectRef)CFArrayGetValueAtIndex(d->streams, i);
+#ifdef X9_D93_GRAPH
+		struct stream *stream_obj = stream_of(item);
+		pthread_mutex_lock(&stream_obj->lock);
+		(void)torch_close_locked(stream_obj);
+		pthread_mutex_unlock(&stream_obj->lock);
+#endif
+		OSStatus error = stream_stop_reason(item, "device-invalidate");
 
 		if (!first) first = error;
 	}

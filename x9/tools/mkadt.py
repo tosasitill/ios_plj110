@@ -226,15 +226,30 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
     fb = node('sweet-fbcon', [ph(), ('reg', u64(FB, FB_SIZE)),
         ('width', u32(FB_W)), ('height', u32(FB_H)), ('stride', u32(FB_STRIDE))])
     product = node('product', [ph()] + product_properties(island=island, d93=d93))
+    if d93:
+        product.props.append(('builtin-mics', 0, u32(4)))
+        if bluetooth:
+            product.props.append(('bluetooth-le', 0, u32(1)))
+            product.props.append(('bluetooth-lea2', 0, u32(1)))
+        product.children.append(node('audio', [ph(), ('acoustic-id', u32(0x1f50)),
+            ('stereo-sound-recording', u32(1)), ('supportedChannels', u32(0x0f)),
+            ('enabledChannels', u32(0x0f))]))
     if haptic:
         # HakiOS D22 Actuator discovery. Physical READY is separately gated
         # by the native HAL; these are capabilities, not Apple GPIO/MMIO.
-        product.children.append(node('haptics', [ph(), ('closed-loop', u32(1)),
-            ('supports-3rd-party-haptics', u32(1))]))
+        haptic_props = [ph(), ('closed-loop', u32(1)), ('supports-3rd-party-haptics', u32(1))]
+        if d93:
+            haptic_props.append(('power-control-features', u32(2)))
+        product.children.append(node('haptics', haptic_props))
     if torch or camera:
         # The node itself is video-camera discovery; flash is independent.
         # Neither describes an Apple ISP/MMIO/GPIO route or capture READY.
-        product.children.append(node('camera', [ph()] + ([('flash', u32(1))] if torch else [])))
+        camera_props = [ph()]
+        if torch:
+            camera_props.append(('flash', u32(1)))
+            if d93:
+                camera_props.append(('front-flash-capability', u32(1)))
+        product.children.append(node('camera', camera_props))
     board, product_type, target = (D93_BOARD, D93_PRODUCT, D93_TARGET) if d93 else \
         (COMPATIBILITY_BOARD, COMPATIBILITY_PRODUCT, 'D22')
     root = node('device-tree', [ph(),

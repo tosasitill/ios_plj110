@@ -39,7 +39,7 @@ static void x9h_lock(lck_mtx_t *m,unsigned w,const char *fn)
     if(lck_mtx_try_lock(m)){x9h_holder[w]=fn;x9h_since[w]=x9h_now();return;}
     uint64_t t0=x9h_now(),held=t0-x9h_since[w];const char *h=x9h_holder[w];
     char name[32]={0};proc_selfname(name,sizeof(name));
-    bool media=!strncmp(name,"mediaserverd",12);
+    bool media=!strncmp(name,"mediaserverd",12) || !strcmp(name,"audiomxd");
     static unsigned busy_logs;
     if((media || held>=50000000ULL) && busy_logs<60){busy_logs++;
         printf("X9 HAPTIC LOCK BUSY: lock=%s caller=%s in %s holder=%s held_ms=%llu\n",
@@ -55,7 +55,7 @@ static void x9h_call(const char *what,dev_t d,unsigned long cmd)
 {
     char name[32]={0};proc_selfname(name,sizeof(name));
     static unsigned logs;
-    if(strncmp(name,"mediaserverd",12) || logs>=120)return;
+    if((strncmp(name,"mediaserverd",12) && strcmp(name,"audiomxd")) || logs>=120)return;
     logs++;printf("X9 HAPTIC CALL: %s minor=%d cmd=%lx by %s\n",what,minor(d),cmd,name);
 }
 static struct x9_haptic_status hs={.version=X9_HAPTIC_VERSION,
@@ -119,7 +119,7 @@ static bool allowed(struct proc *p)
 {
     uid_t uid=kauth_cred_getuid(kauth_cred_get());if(!uid)return true;
     char name[32]={0};proc_name(proc_pid(p),name,sizeof(name));
-    return uid==501 && !strcmp(name,"mediaserverd");
+    return uid==501 && (!strcmp(name,"mediaserverd") || !strcmp(name,"audiomxd"));
 }
 /* Per-stream aggregate (first 16): proves whether non-zero RTP samples
  * reached the FIFO in RTP_GO, without per-sample serial lines. */

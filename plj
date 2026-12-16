@@ -130,6 +130,8 @@ def compile_boot(ident):
         ('haptic', 'haptic/build.py', ['--arch', 'arm64e']),
         ('torch', 'torch/build.py', []),
         ('camera', 'camera/build.py', ['--vendor-root', cfg['camera_vendor_root']]),
+        ('camera27', 'camera/build.py', ['--entry27', '--embed-entry27']),
+        ('bluetool27', 'bluetooth/build_bluetool27_daemon.py', []),
     ]:
         step(unit, 'python3.13', '-I', f'x9/{script}', '--developer-dir', cfg['developer_dir'],
              '--out', work / unit, *flags)

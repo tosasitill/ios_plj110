@@ -1,4 +1,4 @@
-# ios_plj110 当前交接（2026-12-15）
+# ios_plj110 当前交接（2026-12-16）
 
 OPPO Find X9（PLJ110，MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D93 身份）。长期规则见
 [AGENTS.md](AGENTS.md)。本页只放当前状态、固定输入和下一步；逐轮历史见第 6 节。
@@ -38,6 +38,54 @@ OPPO Find X9（PLJ110，MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D9
 - **壁纸（离线定位，未修复）**：已有开机记录证实 Data 挂载成功。PosterBoard 数据库 59→61 迁移反复失败，
   发布端未建立仓库，SpringBoard 没拿到活动壁纸场景；设置弹页另见空数据断言。
   首次迁移失败的底层错误未公开，不能据此把原因归为 GPU、文件保护或缺图。
+- **iOS 27 外设整合分支（候选已构建，主机验证通过，未上机验收）**：工作树
+  `.worktrees/ios27-peripherals`（分支 `feat/ios27-peripherals`，未提交），覆盖音频、振动、手电筒、
+  蓝牙与未加密 APFS 数据保护五条链路：
+  - 补丁 `0066-x9-apfs-unencrypted-dataprotect.patch`：在未启用 `MNT_CPROTECT` 的 APFS 卷上，
+    于 `VNOP_COMPOUND_OPEN` / `VNOP_CREATE` / `VNOP_MKDIR` / `VNOP_COMPOUND_MKDIR` / `VNOP_SETATTR`
+    校验并剥离 `va_dataprotect_class`（返回前恢复 active/supported），在 `VNOP_GETATTR` 与
+    `vfs_attrlist.c` 对未返回类回填 `PROTECTION_CLASS_D`。
+  - 补丁 `0067-x9-d93-peripherals-setup.patch`：注册 `AppleCamera` IOService；PID 1 挂 SystemOS 前
+    建立 D93/AID8016 音频、AU 预设与 CMCapture 指向 D421 的符号链接，按哈希原子刷新 arm64e HAL
+    与嵌入的 `/System/Library/MediaCapture/ISP.mediacapture`、`/usr/libexec/x9/BlueTool`，并在
+    `x9_bt_sk=1` 时将 `/usr/sbin/BlueTool` exec 重定向到 `/usr/libexec/x9/BlueTool`；MobileGestalt
+    epoch 升至 `D93AP2`。
+  - 内核设备权限与启动参数：`audiomxd` 可访问 `/dev/x9-haptic` 与 `/dev/x9-mic`（并补齐麦克风与扬声器
+    懒绑定），`cameracaptured` 可访问 `/dev/x9-torch` 与 `/dev/hakios-camera`；`mkadt.py` 补齐
+    `/product/audio`、`builtin-mics`、`power-control-features`、`front-flash-capability`、`bluetooth-le`
+    与 `bluetooth-lea2`；`boot-ios27.json` 开启 `x9_bt_sk=1`、`x9_camera=2`、`x9_dsp_boot=0`、
+    `x9_mic_boot=0`；`plj` 的 `compile_boot` 集成 `camera27` 与 `bluetool27` 生成步骤。
+  - **115627 实机日志观察**（`.local/x9/logs/plj-20261216-115627-d979f3c4-usb.txt` + 磁盘统一日志，
+    0 panic，手机已回 Android 断开）：
+    - **MGWIPE**：`X9 MGWIPE: cache not removed errno=30`，原因是 `/private/var` 已挂 RW 但 `/` 为 RO，
+      `x9_update_directory` 先调 `mkdir("/private")` 在只读根上直接返回 `EROFS`，导致新 ADT 能力未生效。
+    - **相机**：`ISP.mediacapture` 已安装并被 `cameracaptured[64]` 载入，但 `ISPCaptureDeviceCreate`
+      返回 `-12780`。反汇编 24A446 `BWFigCaptureDeviceVendor` 证实第 2 参数为 `CFStringRef`
+      （`"com.apple.CMCapture"`）而非 `CFDictionaryRef`，被 `entry27.c` 类型检查直接拒掉。
+    - **音频与振动**：`X9Audio`/`X9Haptic`/`X9Microphone` 均加载并激活；`audiomxd` 报
+      `/System/Library/Audio/Tunings/AID8016/AU/aumx-3dem-appl.aupreset` 缺失，`VAD [vdef]`
+      建 `Speaker` `PreDSP` 后未建 `PostDSP` 即退回 `Null_Device`（`'nopt'`），`com.apple.audio.hapticd`
+      XPC 超时（`Code=4099`）。需在 MGWIPE 生效后复测。
+    - **蓝牙**：MT6653 固件会话、`X9BlueTool27Daemon`、`UART.SK` 与约 40 条标准 HCI 命令均成功；
+      原厂 24A446 `bluetoothd`（UUID `8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01`）默认走 Broadcom 路径，
+      发 8 条 Broadcom 私有指令（`0xfd3c`..`0xfce2`）收到 `0x0f Unknown Command` 后每 ~16 s 退出 1。
+    - **移动数据**：5G NR SA 注册、WDS 绑定（`0x00A2`/`0x00AF`/`0x004D`）与 DPMAIF 正常；`CommCenter`
+      因激活票据门控（`kDataContextDeactivateServiceNotProvisioned`）未发 `WDS 0x0020`（按仓库约定
+      不伪造票据或绕过激活校验）；另 `ApplePDPHelper` 对未挂载的 `unit >= 4` 有 24 次 `Block PDP traffic`
+      `0xE00002C2`。
+  - **本轮离线修复与主机验证（新候选未上机）**：
+    - `0067-x9-d93-peripherals-setup.patch`：修 `bsd/kern/x9_update_install.inc` 中 `x9_update_directory`
+      先 `vnode_lookup` 确认已有目录再按需 `mkdir`（解决只读根上 `MGWIPE errno=30`）；补建
+      `/System/Library/Audio/Tunings/AID8016/AU/aumx-3dem-appl.aupreset` → `D421` 符号链接。
+    - `x9/camera/entry27.c`：`ISPCaptureDeviceCreate` 接受 `CFStringRef` 参数并向 `x9_camera_device_create`
+      传入 `NULL` options 字典。
+    - **主机验证**：`x9/camera/check27.sh` 与 `check27.sh --ios`（`ISP.mediacapture` sha256 `bd1a2b6896b70e72`）
+      通过；`0066`/`0067` 零 fuzz 应用；完整 `./plj boot` 成功，产出
+      `x9/out/ios27-x9-fileset-sweet-plj-20261216-130820-22dbad4a-r2103-boot-r1/boot.img`（18,743,296 B，
+      与 `r2103` mailbox 配对，无需重写 mailbox）。
+  - **待真机验收**：重连手机后刷入上述 `130820` 候选，确认 `MGWIPE` 成功清缓存、相机打开出图、
+    以及新 MobileGestalt 缓存下音频/触感是否恢复；蓝牙 24A446 `bluetoothd` type-0 适配与移动数据激活门控
+    仍为独立边界。
 - **状态栏（离线定位，未修复）**：解锁桌面与设置页同见信号靠左、时间不显示。日志仍有分钟回调，
   共享布局选择优先排查；新旧 418/402 pt 画布与安全区记录仅是线索，尚无同版真机 A/B。
 - **NativeMetal V2（既有主机结果）**：隔离分支上的增量状态、损坏区裁剪、上传环与屏障优化已在 main。

@@ -15,6 +15,7 @@
 #include <pexpert/device_tree.h>
 #include "x9_microphone.h"
 #include "x9_mic_mt6993.h"
+#include "x9_mic_bringup.h"
 _Static_assert(sizeof(struct x9_mic_status)==104,"PCM status ABI size");
 
 extern int sweet_early_is_x9(void);
@@ -44,7 +45,7 @@ static bool permitted(struct proc *p)
     char name[32]={0};
     if(!uid)return true;
     proc_name(proc_pid(p),name,sizeof(name));
-    return uid==501 && !strcmp(name,"mediaserverd");
+    return uid==501 && (!strcmp(name,"mediaserverd") || !strcmp(name,"audiomxd"));
 }
 /* control + PCM locks held; no backend may wait for a worker with PCM locked. */
 static int stop_locked(void)
@@ -278,6 +279,8 @@ void sweet_x9_microphone_init(void)
     if(major<0){st.last_errno=ENXIO;return;}
     if(!devfs_make_node(makedev(major,0),DEVFS_CHAR,501,501,0644,"x9-mic-status") ||
        !devfs_make_node(makedev(major,1),DEVFS_CHAR,501,501,0600,"x9-mic"))st.last_errno=ENOMEM;
+    if(mode==2 && !st.last_errno && !sweet_x9_arg("x9_mic_boot",0) && sweet_x9_arg("x9_mic_bind",1))
+        (void)x9_mic_bringup_bind();
     printf("X9 MIC: mode=%d PCM=48000/mono/S16; backend=%u; no synthetic samples\n",mode,hw.version);
 }
 static void capture_account(struct x9_mic_capture_result *r)

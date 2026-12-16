@@ -15,6 +15,7 @@
 static ssize_t graph_write(int fd, const void *buf, size_t n)
 {
     if (fd == STDERR_FILENO) return write(fd,buf,n);
+    if (fd == Torch) return test_write(fd,buf,n);
     const struct hakios_camera_command *cmd = buf;
     assert(fd == Stream && n == sizeof(*cmd));
     if (cmd->command == HAKIOS_CAMERA_EXPOSURE) {
@@ -239,6 +240,31 @@ CMSampleBufferRef test_graph27(void)
     assert(source.starts==2 && source.stops==2 && source.closes==2 && !source.streamOpen);
     assert(!stream_stop(front) && source.stops==2);
     assert(stream_add_attachments(front,still,NULL)==ERR_NOT_AVAILABLE);
+    CFTypeRef torch_val = NULL;
+    assert(!stream_copy_property(back,CFSTR("TorchActive"),NULL,&torch_val) && torch_val == kCFBooleanFalse);
+    CFRelease(torch_val);
+    assert(stream_copy_property(front,CFSTR("TorchActive"),NULL,&torch_val) == ERR_NOT_AVAILABLE);
+    CFNumberRef torch_mid = number_f(0.537);
+    assert(!stream_set_property(back,CFSTR("TorchLevel"),torch_mid) && lamp.open && lamp.request == 537);
+    assert(stream_set_property(front,CFSTR("TorchLevel"),torch_mid) == ERR_UNSUPPORTED);
+    CFRelease(torch_mid);
+    assert(!stream_copy_property(back,CFSTR("TorchActive"),NULL,&torch_val) && torch_val == kCFBooleanTrue);
+    CFRelease(torch_val);
+    double torch_level = 0.0;
+    assert(!stream_copy_property(back,CFSTR("TorchLevel"),NULL,&torch_val));
+    assert(CFNumberGetValue((CFNumberRef)torch_val,kCFNumberDoubleType,&torch_level) && fabs(torch_level - 0.5) < 0.01);
+    CFRelease(torch_val);
+    CFNumberRef torch_min = number_f(0.0001);
+    assert(!stream_set_property(back,CFSTR("TorchLevel"),torch_min) && lamp.open && lamp.request == 1);
+    CFRelease(torch_min);
+    CFNumberRef torch_off = number_f(0.0);
+    assert(!stream_set_property(back,CFSTR("TorchLevel"),torch_off) && !lamp.open && lamp.request == 0);
+    CFRelease(torch_off);
+    lamp.badOn = true;
+    CFNumberRef torch_fail = number_f(0.537);
+    assert(stream_set_property(back,CFSTR("TorchLevel"),torch_fail) == ERR_NOT_AVAILABLE && !lamp.open && lamp.request == 0);
+    CFRelease(torch_fail);
+    lamp.badOn = false;
     assert(!device_invalidate(dev));
     stream_finalize(back);
     stream_finalize(front);

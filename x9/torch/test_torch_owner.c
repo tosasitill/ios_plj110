@@ -146,6 +146,11 @@ int main(void)
     assert(!owned && en == 0x20 && (st.flags & X9_TORCH_LATCHED));
     dev_t fourth = lookup(); assert(!acquire(fourth,FWRITE));
     assert(send_level(fourth,250) == EIO && !release(fourth,FWRITE));
+    caller = (struct proc){501, 104, "cameracaptured"};
+    dev_t fifth = lookup(); assert(!acquire(fifth,FWRITE));
+    assert(!release(fifth,FWRITE));
+    caller = (struct proc){501, 105, "SpringBoard"};
+    assert(acquire(lookup(),FWRITE) == EPERM);
     assert(!locked);
     puts("torch owner: last-writer shutdown, reader isolation, stale IDs and guards OK (memory only)");
     return 0;
