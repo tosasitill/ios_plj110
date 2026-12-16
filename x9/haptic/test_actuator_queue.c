@@ -20,7 +20,8 @@ static struct x9_haptic_status device = {
 };
 static uint64_t expected;
 static unsigned attempts, stops;
-static int reject;
+static int reject,probe_error;
+static unsigned blocking_probes,passive_probes;
 static ssize_t accepted= -1;
 static bool deny_writer, fail_stop;
 static int mock_open(const char *path,int flags,...)
@@ -44,6 +45,11 @@ static int mock_ioctl(int f,unsigned long cmd,...)
     va_start(ap,cmd);
     if(cmd==X9_HAPTIC_GET_STATUS || cmd==X9_HAPTIC_GET_STATUS_NOWAIT) {
         assert(f==STATUS_FD || f==PCM_FD);
+        if(f==STATUS_FD) {
+            if(cmd==X9_HAPTIC_GET_STATUS)++blocking_probes;
+            else ++passive_probes;
+            if(probe_error){va_end(ap);errno=probe_error;return -1;}
+        }
         *va_arg(ap,struct x9_haptic_status *)=device;
     } else if(cmd==X9_HAPTIC_START) {
         assert(f==PCM_FD && device.flags==X9_HAPTIC_READY);
@@ -170,6 +176,39 @@ static void check_owned(AudioServerPlugInDriverRef d,AudioObjectID obj,
     assert(need==(expected_id?sizeof(id):0));
     assert((*d)->GetPropertyData(d,obj,0,&a,bytes,qualifier,sizeof(id),&n,&id)==0);
     assert(n==need && id==expected_id);
+}
+
+static void check_idle_probe(AudioServerPlugInDriverRef d)
+{
+    /* Losing a single nonblocking poll must not flap the Actuator route.
+     * Sustained contention cannot keep an old READY observation forever. */
+    assert(passive_probes && !blocking_probes);
+    unsigned old=passive_probes;
+    probe_error=EAGAIN;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,true);
+    assert(!route_notices && passive_probes==old+1);
+    probe_error=EINTR;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,false);
+    assert(route_notices==7);route_notices=0;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,false);
+    assert(!route_notices);
+    probe_error=0;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,true);
+    assert(route_notices==7);route_notices=0;
+    probe_error=EIO;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,false);
+    assert(route_notices==7);route_notices=0;
+    probe_error=0;
+    for(unsigned i=0;i<500;i++)service(NULL);
+    check_availability(d,true);
+    assert(route_notices==7);route_notices=0;
+    assert(!blocking_probes && passive_probes==old+6 && !running && fd<0 && !attempts);
+    puts("PASS: nonblocking idle discovery, bounded busy grace, hard failure and recovery");
 }
 
 static void check_discovery(AudioServerPlugInDriverRef d)
@@ -314,6 +353,12 @@ int main(void)
     AudioServerPlugInClientInfo c={.mClientID=CLIENT_ID};
     assert(d && *d && (*d)->AddDeviceClient(d,ACTUATOR,&c)==0);
     check_discovery(d);
+    check_idle_probe(d);
+    probe_error=EAGAIN;
+    assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)!=0 && fd<0 && !running);
+    assert(blocking_probes==1);
+    check_availability(d,false);
+    probe_error=0;
     deny_writer=true;
     assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)!=0 && fd<0 && !running);
     deny_writer=false;

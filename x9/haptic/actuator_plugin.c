@@ -58,15 +58,20 @@ static bool qualified(const struct x9_haptic_status *s)
         (s->chip_id==0x9371 || s->chip_id==0x9381) &&
         (s->flags&(X9_HAPTIC_READY|X9_HAPTIC_FAULT|X9_HAPTIC_OFF_FAILED))==X9_HAPTIC_READY;
 }
-static bool discover(void)
+static bool discover(bool passive)
 {
     /* Probe runs under lock, never in the realtime mix callback. Bounded
      * unified-log evidence distinguishes open, ioctl and unqualified status. */
     static unsigned probes;
+    static bool previous_busy;
     int f=open("/dev/x9-haptic-status",O_RDONLY|O_CLOEXEC);
     struct x9_haptic_status s={0};
     int open_error=f<0?errno:0;
-    int result=f>=0?ioctl(f,X9_HAPTIC_GET_STATUS,&s):-1;
+    /* Do not hold the HAL property mutex waiting for the driver's write
+     * and device locks on every idle poll. An explicit StartIO still needs
+     * its own fresh status; it never inherits a cached READY. */
+    unsigned long cmd=passive?X9_HAPTIC_GET_STATUS_NOWAIT:X9_HAPTIC_GET_STATUS;
+    int result=f>=0?ioctl(f,cmd,&s):-1;
     int status_error=f>=0 && result<0?errno:0;
     bool ok=result==0 && qualified(&s);
     if(f>=0)close(f);
@@ -75,7 +80,12 @@ static bool discover(void)
         HLOG("probe open_errno=%d status_errno=%d mode=%u flags=%x qualified=%d",
              open_error,status_error,s.mode,s.flags,ok);
     }
-    return ok;
+    /* A single busy poll is inconclusive, not a hot-unplug. Never create
+     * readiness from it, and revoke stale readiness at the second miss. */
+    bool busy=passive && (status_error==EAGAIN || status_error==EINTR);
+    bool retain=busy && !previous_busy && ready;
+    previous_busy=busy;
+    return ok || retain;
 }
 static struct client *client(UInt32 id)
 {for(unsigned i=0;i<MAX_CLIENTS;i++)if(clients[i].used && clients[i].id==id)return &clients[i];return NULL;}
@@ -142,7 +152,7 @@ static void notify(unsigned changed)
 }
 static OSStatus start_device(void)
 {
-    ready=discover();if(!ready){HLOG("start: status device not qualified");return 'nope';}
+    ready=discover(false);if(!ready){HLOG("start: status device not qualified");return 'nope';}
     fd=open("/dev/x9-haptic",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
     struct x9_haptic_start s={.version=1,.conversion=X9_HAPTIC_RETUNE,.intensity=1000,.sharpness=650};
     if(fd<0 || ioctl(fd,X9_HAPTIC_START,&s)<0) {
@@ -203,7 +213,7 @@ static void service(__unused void *context)
     }
     if(fault && fd>=0 && !stop_failed)(void)stop_device();
     if(++tick%500==0) {
-        if(!running && fd<0 && !fault && !stop_failed)ready=discover();
+        if(!running && fd<0 && !fault && !stop_failed)ready=discover(true);
         /* Clients still running after a fault-stop: reopen like StartIO. */
         if(running && fd<0 && !fault && !stop_failed && restarts<64) {
             OSStatus r=start_device();restarts++;HLOG("restart after fault: %d",(int)r);dirty=true;
@@ -246,7 +256,7 @@ static OSStatus initialize(__unused AudioServerPlugInDriverRef d,AudioServerPlug
     dispatch_queue_t q=dispatch_queue_create("com.x9.haptic.actuator",NULL);
     timer=q?dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q):NULL;
     if(!timer){if(q)dispatch_release(q);pthread_mutex_unlock(&lock);return 'nope';}
-    clock_base=t;host=h;ready=discover();
+    clock_base=t;host=h;ready=discover(true);
     dispatch_source_set_event_handler_f(timer,service);
     dispatch_source_set_timer(timer,dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_MSEC),NSEC_PER_MSEC,100000);
     bool initial_ready=ready;
