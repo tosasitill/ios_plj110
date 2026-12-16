@@ -13,6 +13,7 @@
 //
 // UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
 #import "X9NMV2Internal.h"
+#import "X9NMV2TextureUsage.h"
 #include <string.h>
 
 static std::atomic<uint64_t> g_st_samplers{0}, g_st_dss{0}, g_st_views{0}, g_st_view_failed{0};
@@ -139,25 +140,18 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
         vd.swizzle[1] = view->_swizzle.green;
         vd.swizzle[2] = view->_swizzle.blue;
         vd.swizzle[3] = view->_swizzle.alpha;
-        vd.usage = (uint32_t)view->_usage;
-        // 24A446 backboardd uses 0x10005 for BGRA8 shader-read/render
-        // targets. Preserve the public usage and pass only the two known
-        // operations to the descriptor planner for this observed combination.
-        if (fmt == MTLPixelFormatBGRA8Unorm && view->_type == MTLTextureType2D &&
-            vd.usage == 0x10005u) {
-            vd.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
-        }
+        vd.usage = (uint32_t)x9nmv2_planner_usage(fmt, view->_type, view->_usage);
         X9NMV2TextureView *v = [X9NMV2TextureView new];
         v->_device = view->_device;
         int32_t r = x9nm_texture_view_create(d, &vd, &v->_handle, v->_descriptor);
         if (r != X9NM_OK) {
             uint64_t n = ++g_st_view_failed;
             if (n <= 8 || n % 256 == 0)
-                x9nmv2_log("texture view refused r=%d format=%lu type=%lu %ux%u levels=%u+%u layers=%u+%u total=%llu why=\"%s\" root: res=%llu off=%llu fmt=%u levels=%u layout=%u stride=%u iosurface=%d buffer=%d parent=%d",
+                x9nmv2_log("texture view refused r=%d format=%lu type=%lu %ux%u levels=%u+%u layers=%u+%u total=%llu why=\"%s\" root: res=%llu off=%llu fmt=%u levels=%u layout=%u stride=%llu iosurface=%d buffer=%d parent=%d",
                            r, (unsigned long)fmt, (unsigned long)view->_type, vd.texture.width, vd.texture.height, vd.base_level, vd.level_count,
                            vd.base_layer, vd.layer_count, (unsigned long long)n, x9nmv2_last_error(x9nmv2_state(view->_device)).UTF8String,
                            (unsigned long long)vd.resource, (unsigned long long)vd.byte_offset, vd.texture.pixel_format, vd.texture.levels,
-                           vd.texture.layout, vd.texture.row_stride, root->_iosurface != NULL, root->_buffer != nil, root != view);
+                           vd.texture.layout, (unsigned long long)vd.texture.row_stride, root->_iosurface != NULL, root->_buffer != nil, root != view);
             if (n <= 8) x9nmv2_log("texture view refused root detail: options=0x%lx storage=%lu usage=0x%lx heap=%d owner=%s", (unsigned long)root->_options,
                                    (unsigned long)((root->_options & MTLResourceStorageModeMask) >> MTLResourceStorageModeShift), (unsigned long)root->_usage,
                                    root->_heap != nil, root->_owner ? class_getName(object_getClass(root->_owner)) : "-");
