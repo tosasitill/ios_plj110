@@ -33,6 +33,27 @@ impl ComputeProps {
     pub fn unverified(core_count: u32) -> Self {
         Self { max_threads_per_core: 2048, max_tasks_per_core: 4, max_threads_per_wg: 1024, registers_per_core: 65536, core_count, core_id_range: core_count }
     }
+
+    /// Builds occupancy properties from kernel capability registers, falling back to `unverified`
+    /// defaults only for fields left zero by minimal host mocks.
+    pub fn from_caps(shader_present: u64, max_threads: u32, max_workgroup_threads: u32, thread_features: u32, tls_alloc: u32) -> Self {
+        let core_count = shader_present.count_ones();
+        let core_id_range = if shader_present == 0 { 0 } else { 64 - shader_present.leading_zeros() };
+        let max_threads_per_core = match (tls_alloc, max_threads) {
+            (0, 0) => 2048,
+            (t, m) => t.max(m),
+        };
+        let max_tasks_per_core = match thread_features >> 24 {
+            0 => 4,
+            n => n,
+        };
+        let max_threads_per_wg = if max_workgroup_threads != 0 { max_workgroup_threads } else { 1024 };
+        let registers_per_core = match thread_features & 0x3f_ffff {
+            0 => 65536,
+            r => r,
+        };
+        Self { max_threads_per_core, max_tasks_per_core, max_threads_per_wg, registers_per_core, core_count, core_id_range }
+    }
 }
 
 /// Where the workgroup counts of one dispatch come from.
@@ -79,6 +100,15 @@ pub fn stack_shift(size: u32) -> u32 {
     } else {
         log2_ceil(size.div_ceil(16))
     }
+}
+
+/// pan_get_total_stack_size: hardware TLS stride per thread is 16 << stack_shift(size).
+pub fn total_tls_bytes(tls_size: u32, max_threads_per_core: u32, core_id_range: u32) -> u64 {
+    if tls_size == 0 {
+        return 0;
+    }
+    let per_thread = 16u64 << stack_shift(tls_size);
+    per_thread.saturating_mul(u64::from(max_threads_per_core)).saturating_mul(u64::from(core_id_range))
 }
 
 /// pan_wls_adjust_size.
@@ -264,5 +294,19 @@ mod tests {
         let expect = LocalStorage { wls_instances: 32, wls_size_scale: 2, wls_base_pointer: 0x9000, ..expect };
         assert_eq!(both, ls_bytes(&expect));
         assert_ne!(tls, both);
+    }
+
+    #[test]
+    fn tls_size_and_sparse_core_id_range() {
+        let p = ComputeProps::from_caps(0x3300ff, 2048, 1024, (4 << 24) | 65536, 2048);
+        assert_eq!(p.core_count, 12);
+        assert_eq!(p.core_id_range, 22);
+        assert_eq!(p.max_threads_per_core, 2048);
+        assert_eq!(p.max_tasks_per_core, 4);
+        assert_eq!(p.max_threads_per_wg, 1024);
+        assert_eq!(p.registers_per_core, 65536);
+        assert_eq!(stack_shift(104), 3);
+        assert_eq!(total_tls_bytes(104, p.max_threads_per_core, p.core_id_range), 128 * 2048 * 22);
+        assert_eq!(total_tls_bytes(0, p.max_threads_per_core, p.core_id_range), 0);
     }
 }

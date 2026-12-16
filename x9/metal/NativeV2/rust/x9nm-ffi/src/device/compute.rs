@@ -367,7 +367,13 @@ impl Device {
     }
 
     pub(super) fn compute_props(&self, g: &Inner) -> ComputeProps {
-        ComputeProps::unverified(popcount(g.caps.shader_present))
+        ComputeProps::from_caps(
+            g.caps.shader_present,
+            g.caps.max_threads,
+            g.caps.max_workgroup_threads,
+            g.caps.thread_features,
+            g.caps.tls_alloc,
+        )
     }
 
     /// Emits a batch that has compute or blit work: reserves the upload window, lowers, copies the
