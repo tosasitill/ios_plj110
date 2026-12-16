@@ -46,6 +46,51 @@ class Evidence(unittest.TestCase):
         self.assertEqual(case([FW, CH, TX, CC])['first_unverified'], 'rx_publication')
         self.assertEqual(case([FW, CH, TX, CC, RX])['first_unverified'], 'supervised_device_acceptance')
 
+    def test_publication_and_reset_must_share_current_channel(self):
+        stale = RX.replace('generation=1', 'generation=4')
+        for records in ([RX, CH, TX, CC], [CH, TX, CC, stale],
+                        [CH, TX, CC, RX.replace('bytes=7', 'bytes=0')],
+                        [CH, TX, CC, RX, CH, TX, CC]):
+            self.assertEqual(case([FW, *records])['first_unverified'], 'rx_publication')
+        for records in ([CH, TX, CH, CC, RX], [CH, TX, CC, RX, CH],
+                        [CH, TX, CC, RX, TX],
+                        [CH, TX, CC, RX, TX, CC.replace('status=00', 'status=01')],
+                        [CH, TX, CC.replace('status=00', 'status=01'), CC, RX],
+                        [CH, TX, TX.replace('tx-command', 'command-status').replace(
+                            'status=00', 'status=01'), CC, RX]):
+            self.assertEqual(case([FW, *records])['first_unverified'], 'drained_tx_and_matching_rx')
+        r = case([FW, CH, TX, CC, CC, RX])
+        self.assertEqual(r['channel_evidence'][0]['reset_round_trip'], 1)
+
+    def test_stock_vendor_restart_is_not_an_hci_status_guess(self):
+        p = '/usr/sbin/bluetoothd'
+        def record(message):
+            return dict(process=p, process_uuid=STOCK_UUID[p], message=message)
+        command = 'BD_VSC_OLYMPIC_SET_DIAG_DEBUG_EVENT_BEHAVIOR'
+        why = record('Bluetooth error - restarting { build=release, reason=3602, '
+                     f'context="{command}" }}')
+        timeout = record(command + ' timedout waiting for controller')
+        bcm = record('BCM_4399 supports the following VSCs')
+        records = [FW, CH, TX, CC, RX, 'X9 HCI RX len=7 event=0f']
+        for wrong in (dict(why, process_uuid='wrong'),
+                      record(why['message'].replace(command, 'UNRELATED'))):
+            r = case(records, (bcm, wrong))
+            self.assertEqual(r['first_unverified'], 'supervised_device_acceptance')
+        r = case(records, (bcm, timeout, why))
+        self.assertEqual(r['counts']['stock_bcm4399_selection'], 1)
+        self.assertEqual(r['counts']['stock_diag_vsc_timeout'], 1)
+        self.assertEqual(r['counts']['stock_diag_vsc_restart'], 1)
+        self.assertEqual(r['first_unverified'], 'stock_vendor_initialization')
+        self.assertNotIn(command, str(r))
+        # Optional extra HCI evidence was off on the affected device.
+        self.assertEqual(case([FW, CH, RX], (why,))['first_unverified'],
+                         'stock_vendor_initialization')
+
+    def test_dynamic_reload_failure_overrides_successful_reset(self):
+        r = case([FW, CH, TX, CC, RX,
+                  'X9 BT: dynamic FW section 2 failed errno=60 bytes=1978 ready=0'])
+        self.assertEqual(r['first_unverified'], 'dynamic_firmware_reload')
+
     def test_never_claims_bond_or_audio(self):
         records = [FW, CH, TX, CC, RX,
                    'X9 BT EVIDENCE g=1 kind=tx-command code=200c status=00',

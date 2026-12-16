@@ -941,12 +941,16 @@ static void worker(void *unused,wait_result_t result)
             static unsigned dynamic_logs;
             bool log=dynamic_logs<8;
             if(log) { dynamic_logs++; printf("X9 BT: dynamic FW section %u requested\n",bin); }
-            struct x9_bt_download_result dr;
+            struct x9_bt_download_result dr={0};
             int derr=x9_bt_download_dynamic(&ops.io,bin,&dr);
-            if(log)
+            if(log || derr)
                 printf("X9 BT: dynamic FW section %u %s errno=%d bytes=%llu ready=%u\n",
                     bin,derr?"failed":"loaded",derr,(unsigned long long)dr.bytes,
                     dr.already_ready);
+            /* A partial WMT transfer leaves the requested section unverified.
+             * Preserve its errno and use normal worker teardown before the
+             * next HCI claim can overwrite it or send into a failed session. */
+            if(derr) { error=derr; break; }
             stall_outstanding=false; stall_probed=false;
             have_rx=false;
         }

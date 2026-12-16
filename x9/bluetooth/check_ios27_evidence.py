@@ -2,7 +2,7 @@
 """Read already captured Bluetooth logs; emit only allowlisted counts.
 
 No live facilities, changes, addresses, keys, media, or raw messages. USB
-ordering matters; unified log supplies stock boot-script counts separately.
+ordering matters; unified log supplies stock bootstrap and restart counts.
 Callers must select files from the same boot. A supervised route/listening or
 pairing observation is never inferred from controller traffic.
 """
@@ -17,6 +17,10 @@ RADIO = re.compile(
     rb'classic-report|le-report|classic-link|le-link|disconnect|authentication|encrypted|'
     rb'encryption-off|classic-key-event|simple-pairing|sync-link) code=([0-9a-f]{4}) status=([0-9a-f]{2})\s*$')
 CHANNEL = b'X9 BT: UART.SK channel ready=1'
+PUBLISHED = re.compile(
+    rb'X9 BT: UART.SK first RX published generation=(\d{1,10}) bytes=[1-9]\d{0,9}\s*$')
+RELOAD_FAILED = re.compile(rb'X9 BT: dynamic FW section \d+ failed errno=[1-9]\d*\b')
+DIAG_VSC = 'BD_VSC_OLYMPIC_SET_DIAG_DEBUG_EVENT_BEHAVIOR'
 STOCK_UUID = {
     '/usr/sbin/BlueTool': '4D871095178B3F28BF3804DE8CA22BE6',
     '/usr/sbin/bluetoothd': '8E49197BE6BC3F3BA8D3DF4BEDD37F01',
@@ -30,6 +34,10 @@ BLUE = {
         'HCI Transport is set to H4': 'stock_h4_selected',
         'BlueTool timed out running boot script!': 'stock_boot_timeout',
         'BlueTool finished running boot script': 'stock_boot_reply',
+        'BCM_4399 supports the following VSCs': 'stock_bcm4399_selection',
+        DIAG_VSC + ' timedout waiting for controller': 'stock_diag_vsc_timeout',
+        'Bluetooth error - restarting { build=release, reason=3602, '
+        f'context="{DIAG_VSC}" }}': 'stock_diag_vsc_restart',
     }
 }
 RECORD_LIMIT = 64 * 1024
@@ -48,19 +56,30 @@ def rows(path, e):
 
 
 def usb(path, counters):
-    generations = {}
+    generations = []
     channel = False
+    current = published = None
+    reset_state = 'idle'
+    g = None
     for line in rows(path, counters):
         if FIRMWARE in line:
             counters['board_firmware_ready'] += 1
         if b'X9 BT: UART.SK control register errno=' in line:
             counters['uartsk_registered' if b'control register errno=0' in line
                      else 'uartsk_register_failed'] += 1
-        if CHANNEL in line:
-            counters['uartsk_channel_ready'] += 1
-            channel = True
-        if b'X9 BT: UART.SK first RX published' in line:
+        if RELOAD_FAILED.search(line):
+            counters['dynamic_reload_failed'] += 1
+        if b'X9 BT: UART.SK channel ready=' in line:
+            # Even the same generation number cannot bridge two channels.
+            channel = line.rstrip().endswith(CHANNEL)
+            if channel:
+                counters['uartsk_channel_ready'] += 1
+            current = published = g = None
+            reset_state = 'idle'
+        publication = PUBLISHED.search(line)
+        if channel and publication:
             counters['uartsk_rx_published'] += 1
+            published = publication[1]
         if b'X9 BT USER:' in line and b'X9 BlueTool27: script=boot errno=' in line:
             counters['adapter_boot_ok' if b'script=boot errno=0' in line
                      else 'adapter_boot_failed'] += 1
@@ -72,14 +91,22 @@ def usb(path, counters):
         epoch, name, code, status = match.groups()
         code, status = int(code, 16), int(status, 16)
         name = name.decode('ascii')
-        if len(generations) >= 512 and epoch not in generations:
+        if current is None and len(generations) < 512:
+            current = epoch
+            g = Counter()
+            generations.append(g)
+        if current != epoch:
             counters['discarded_epoch'] += 1
             continue
-        g = generations.setdefault(epoch, Counter())
-        if name == 'tx-command' and code == 0x0c03:
-            g['tx_reset'] += 1
-        if name == 'reset-complete' and code == 0x0c03 and not status and g['tx_reset']:
-            g['reset_round_trip'] += 1
+        if code == 0x0c03:
+            if name == 'tx-command' and not status:
+                g['tx_reset'] += 1
+                reset_state = 'pending'
+            elif reset_state == 'pending' and (
+                    name == 'reset-complete' or (name == 'command-status' and status)):
+                reset_state = 'failed' if status else 'complete'
+                if not status:
+                    g['reset_round_trip'] += 1
         if status:
             counters['controller_event_failure'] += 1
             continue
@@ -95,7 +122,8 @@ def usb(path, counters):
         elif name in ('rx-data', 'tx-data') and code in (2,3,5):
             g[name + '-' + {2:'acl',3:'sco',5:'iso'}[code]] += 1
     # Never emit the generation identifiers or imply same accessory identity.
-    return list(generations.values())
+    # Historical channels are still useful for diagnosis, not acceptance.
+    return generations, reset_state == 'complete', current is not None and current == published
 
 
 def disk(path, counters):
@@ -126,18 +154,24 @@ def disk(path, counters):
 
 def report(usb_path, disk_path=None):
     counts = Counter()
-    epochs = usb(usb_path, counts)
+    epochs, reset, published = usb(usb_path, counts)
     if disk_path:
         disk(disk_path, counts)
     if counts['board_firmware_ready'] != 1:
         first = 'firmware_not_established_or_multiple_boots'
+    elif counts['dynamic_reload_failed']:
+        first = 'dynamic_firmware_reload'
+    elif counts['stock_diag_vsc_restart'] or counts['stock_diag_vsc_timeout']:
+        # Stock bluetoothd's explicit failure, not an assumed meaning of
+        # event 0x0f (Command Status) or a vendor opcode in a USB dump.
+        first = 'stock_vendor_initialization'
     elif not counts['uartsk_channel_ready'] and not counts['stock_boot_reply'] and counts['stock_boot_timeout']:
         first = 'stock_boot_script'
     elif not counts['uartsk_channel_ready']:
         first = 'uartsk_channel'
-    elif not any(g['reset_round_trip'] for g in epochs):
+    elif not reset:
         first = 'drained_tx_and_matching_rx'
-    elif not counts['uartsk_rx_published']:
+    elif not published:
         first = 'rx_publication'
     else:
         first = 'supervised_device_acceptance'

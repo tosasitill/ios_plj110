@@ -1,8 +1,18 @@
 # MT6653 native Bluetooth（进行中）
 
-## iOS 27（24A446）：MT6653 启动适配与原生 H4 通道（未部署）
+## iOS 27（24A446）：MT6653 启动适配与原生 H4 通道
 
-**真机基线。** 2026-12-15 同轮 USB 与磁盘记录：`plj-20261215-225140`
+**当前实机阻塞：原厂栈的厂商初始化，不是固件未启动。** 12 月 16 日 14:27 的磁盘
+归档中，按原厂 `bluetoothd` 路径及 UUID 筛选，同一开机 26 个进程有 boot 回复；
+其中 25 个进程各记录一次 `BCM_4399 supports the following VSCs`、8 条厂商指令
+`STATUS 701` 以及 `BD_VSC_OLYMPIC_SET_DIAG_DEBUG_EVENT_BEHAVIOR` 超时，
+随后明确因该操作重启（`reason=3602`）。另一次 15:17:33 USB 记录独立确认
+完整 MT6653 会话、5 次通道就绪与首包发布；不要跨轮拼接。USB 的 `event=0f`
+只是 Command Status 事件，单凭事件码不能认定控制器的具体错误或推断主机已收包。
+尚未证实原厂支持的 MT6653 厂商接口；不能把 0x6653 芯片编号当作 HCI 厂商号、
+改写控制器身份或模拟厂商成功回包。扫描、配对与蓝牙音频仍未验收。
+
+**旧版真机基线。** 2026-12-15 同轮 USB 与磁盘记录：`plj-20261215-225140`
 （USB 后缀 `bf0431a0`）和 `plj-20261215-231034`（`77272da0`）。
 18 条厂商命令与固件会话分别在 2.222 s、2.241 s 完成，driver-own 已确认。
 两轮原厂 bluetoothd 都选 H4；BlueTool 在 `xpcRunBuiltinScript` 找不到 AppleOLYHAL，
@@ -34,7 +44,7 @@ UniXNU `reports/ipados27-bluetooth-native.md` 同版。下列地址只作离线 
 1. D93 开启蓝牙时，ADT 地址来自与 MT6653 FC1A 相同的板端输入，网络序与命令线序相反；
    与内核生成头不一致、缺失或无效则不生成。私有地址、校准、固件、日志和原件不入 Git。
 2. 仅 iOS 27 目标编译 [UART.SK 前端](../kernel/src/bsd/dev/x9_bt_uart_sk.inc)。
-   首次候选需显式 `x9_bt_sk=1`，默认未注册。真实固件、厂商命令和 driver-own 成功后才
+   需显式 `x9_bt_sk=1`（当前 27 候选已启用）。真实固件、厂商命令和 driver-own 成功后才
    注册；只读 `kern.x9_bt_uart_sk=1` 仅表示控制端已注册。校验 mobile、平台身份和
    bluetoothd 标识，内核管道按 PID 绑定。和旧 tty 互斥，使用同一组串口队列和会话代号；
    只在实际排空后确认发送。RX 挂包成功再消费，旧环回调不得清空新会话。
@@ -44,9 +54,12 @@ UniXNU `reports/ipados27-bluetooth-native.md` 同版。下列地址只作离线 
    复用 [板级状态读取](X9Bootstrap16.c)，只处理 boot/init/deepsleep；等待板端初始化，睡眠后显式
    恢复并校验实际状态。tty-only 旧内核、权限错误、未注册、忙、超时均失败。返回 `result=0/1`，
    原始错误单列 `x9_errno`；未知厂商/版本为 -1 和空串，不冒充高通或 Apple。
-   入口仅供已经完成调用方鉴权的合规平台组件链接；没有 Mach listener、launchd job、可运行
-   入口或 Apple 服务名。不要把库对象暴露给未鉴权客户端。不在用户态写控制器地址、
-   重下固件、代管配对密钥或虚构 HCI 回包。
+   该对象本身没有 Mach listener，仓库另有候选守护进程；实验启动记录不等于平台认可的
+   板端注册。不要把库对象暴露给未鉴权客户端。不在用户态写控制器地址、重下固件、
+   代管配对密钥或虚构 HCI 回包。
+4. 运行时 `FE01` 动态分段下载由同一板端 worker 处理，下载失败时保留原错误并退出到
+   既有清理流程，在此之前不再领取下一条 HCI 发送。该故障分支仅主机注入验证，
+   与上述原厂栈的厂商命令超时是两个独立问题。
 
 **仅主机验证。** 输入目录使用私有副本（下例位于本工作树 gitignored 的 `x9/out`）。
 原件来自 24A446 System 卷的 `/usr/sbin/{BlueTool,bluetoothd,bluetoothaudiod}`、
@@ -63,8 +76,8 @@ python3.13 -I -B x9/audio/test_bluetooth_boundary.py
 python3.13 -I -B x9/bluetooth/test_ios27_evidence.py
 ```
 
-28 例 macOS libxpc 回复和四组非法根对象检查（板端替身）、4 项 ADT（含当前板输入）、8 组
-ASan/UBSan（内存通道，不是真实 Skywalk）、2 项音频隔离及 6 项证据/审查包/公开路由检查。
+28 例 macOS libxpc 回复和四组非法根对象检查（板端替身）、4 项 ADT（含当前板输入）、9 组
+ASan/UBSan（内存通道，不是真实 Skywalk）、2 项音频隔离及 9 项证据/审查包/公开路由检查。
 `--build` 只产出三个 arm64e Mach-O 对象与 `review.json`，`--check-bundle <目录>` 可复核类型、
 摘要、禁止入口/注册符号，不含固件、作业、权限变更或安装。SWEET 补丁表离线应用，
 两个修改过的内核源按已记录的 arm64e iOS 27 参数编成对象。这不等于已链接可启动的镜像。
@@ -108,7 +121,9 @@ MT6653 板端提供者或确切受支持的板级接口契约**，涵盖：
 默认关闭，满 512 条有界停止。不记录地址、标识、密钥、句柄或媒体。
 TX 记录在真实排空后，RX 仅表示帧进入该会话 FIFO；另需看到 Skywalk 发布（不是 daemon 已消费）。
 同一轮已有日志可用 `check_ios27_evidence.py --usb <USB日志> --unified <同轮JSONL>` 只读汇总，
-不会凭 HCI 发出成功扫描、同一设备重连、保存配对或有声结论。
+只用最后一次通道内同代的发送、匹配完成及非空发布作为验收前置条件。原厂上述超时或
+明确重启标记为 `stock_vendor_initialization`，动态分段错误标记为
+`dynamic_firmware_reload`；不会凭 HCI 发出成功扫描、同一设备重连、保存配对或有声结论。
 [X9BTAppEvidence](X9BTAppEvidence.m) 可选链接至正常签名的测试 app，通过 [AVAudioSession.currentRoute](https://developer.apple.com/documentation/avfaudio/avaudiosession/currentroute)
 读取本会话的端口类型，不启动会话、不播放、不录音；确认 A2DP 或双向 HFP 后仍要人工听/说验证。
 若测试 BLE GATT，使用授权 app 的 [CoreBluetooth 回调](https://developer.apple.com/documentation/corebluetooth/cbcentralmanagerdelegate)，

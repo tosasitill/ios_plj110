@@ -84,6 +84,22 @@ static void stall_collect(const char *what,const uint8_t *p,size_t n,uint32_t ms
     assert((!strcmp(what,"FC3A") && n==6) || (!strcmp(what,"1001") && n==4));
     observations++;
 }
+// Inject only the WMT executor's result; run the production FE01 handler
+// and subsequent serial handoff/claim against the in-memory native FIFO.
+#include "x9_bt_download.h"
+static struct { struct x9_bt_download_ops io; } ops;
+static bool stall_outstanding,stall_probed;
+static int dynamic_error;
+static unsigned dynamic_calls;
+int x9_bt_download_dynamic(const struct x9_bt_download_ops *io,unsigned bin,
+                           struct x9_bt_download_result *r)
+{
+    assert(io==&ops.io && bin==2);
+    ++dynamic_calls;
+    *r=(struct x9_bt_download_result){.selected=1,.bytes=1978};
+    if(!dynamic_error) r->downloaded=1;
+    return dynamic_error;
+}
 #include "parser.inc"
 #undef printf
 
@@ -400,6 +416,34 @@ static void check_prelude(enum response kind,unsigned step,int expected)
     assert(!rx.len); pending_count=0; close_session();
 }
 
+static void check_dynamic_fw(void)
+{
+    const uint8_t request[]={4,0x0e,4,1,1,0xfe,2};
+    const int errors[]={0,ETIMEDOUT,EIO,EPROTO,ENOENT,ENOBUFS,EBUSY,EINVAL,ETIMEDOUT};
+    for(unsigned i=0;i<sizeof(errors)/sizeof(errors[0]);i++) {
+        open_ready();
+        enqueue(sizeof(cmd));
+        feed(request,sizeof(request));
+        assert(!next_frame(&incoming));
+        dynamic_error=errors[i]; dynamic_calls=0;
+        stall_outstanding=stall_probed=true;
+        int error=dynamic_then_claim();
+        assert(error==dynamic_error && dynamic_calls==1 && !serial.rlen);
+        if(error) {
+            // No new native TX may be claimed after an incomplete WMT transfer.
+            assert(!serial.tx_claimed && serial.tlen==sizeof(cmd));
+            x9_bt_serial_result(error,24000000);
+            assert(!serial.tlen && ctrl(TIOCDRAIN,NULL)==error);
+        } else {
+            assert(!stall_outstanding && !stall_probed && serial.tx_claimed);
+            x9_bt_serial_tx_finish(sizeof(cmd),serial.generation,0);
+            assert(!serial.tlen);
+        }
+        close_session();
+    }
+    puts("native serial: dynamic firmware success, no TX after failure and original errno passed");
+}
+
 static void check_diagnostics(void)
 {
     open_ready(); first_tx=first_rx=0;
@@ -489,6 +533,7 @@ int main(void)
     check_prelude(CREDIT_STATUS,3,0);
     check_prelude(CREDIT_TIMEOUT,1,ETIMEDOUT);
     check_prelude(PENDING_FULL,0,ENOBUFS);
+    check_dynamic_fw();
     check_diagnostics();
     check_uart_sk();
     check_evidence();
