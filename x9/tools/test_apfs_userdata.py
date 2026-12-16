@@ -139,10 +139,118 @@ class ApfsUserdataTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Missing D93 audio preset'):
                 au.check_d93_audio_tree(source)
             write(au.D93_SPATIAL_PRESET)
+            with self.assertRaisesRegex(ValueError, 'graph_configurations'):
+                au.check_d93_audio_tree(source)
+            self.write_layout(source)
             au.check_d93_audio_tree(source)
             write(version, plistlib.dumps({'ProductBuildVersion': 'wrong'}))
-            with self.assertRaisesRegex(ValueError, 'Expected a 24A446'):
+            with self.assertRaisesRegex(ValueError, '24A446'):
                 au.check_d93_audio_tree(source)
+
+    @staticmethod
+    def write_layout(source):
+        def put(rel, body):
+            path = source / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(body)
+        put('System/Library/CoreServices/SystemVersion.plist',
+            plistlib.dumps(dict(ProductBuildVersion='24A446')))
+        put(au.D93_SPATIAL_PRESET, b'fixture')
+        board = au.D93_TUNINGS / 'D93'
+        put(board / 'Haptics/hapticengineconfig.plist', plistlib.dumps(dict(Events=[{}])))
+        put(board / 'HAL/speaker_hal.dspg', b'fixture')
+        put(board / 'VAD/d93_front_mic_general.dspg', b'fixture')
+        put(board / 'VAD/graph_configurations.plist', plistlib.dumps(dict(
+            CommonData=dict(tuningPath='/Library/Audio/Tunings/D93/VAD', tuningFilePrefix='d93_'),
+            Configurations=dict(speaker_general=dict(chainType='fixture'),
+                                actuator_general=dict(chainType='fixture'),
+                                front_mic_general=dict(graph='front_mic_general')))))
+
+    def test_model_alias_cannot_satisfy_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+            self.write_layout(source)
+            root = source / au.D93_TUNINGS
+            (root / 'D93').rename(root / 'D421')
+            (root / 'D93').symlink_to('D421')
+            with self.assertRaisesRegex(ValueError, 'model alias'):
+                au.check_d93_audio_tree(source)
+
+    def test_existing_aid_alias_must_resolve_to_board(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp).resolve()
+            self.write_layout(source)
+            aid = source / au.D93_TUNINGS / 'AID8016'
+            aid.symlink_to('D421')
+            with self.assertRaisesRegex(ValueError, 'AID8016'):
+                au.check_d93_audio_tree(source)
+            aid.unlink()
+            aid.symlink_to('D93')
+            au.check_d93_audio_tree(source)
+            (aid / 'HAL/speaker_hal.dspg').write_bytes(b'')
+            with self.assertRaisesRegex(ValueError, 'speaker_hal'):
+                au.check_d93_audio_tree(source)
+
+    def test_protection_tuning_and_haptic_engine_are_required(self):
+        for rel in ('HAL/speaker_hal.dspg', 'Haptics/hapticengineconfig.plist'):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp).resolve()
+                self.write_layout(source)
+                path = source / au.D93_TUNINGS / 'D93' / rel
+                path.unlink()
+                with self.assertRaises(ValueError):
+                    au.check_d93_audio_tree(source)
+                path.symlink_to(source / au.D93_SPATIAL_PRESET)
+                with self.assertRaises(ValueError):
+                    au.check_d93_audio_tree(source)
+
+    def test_mismatched_graph_map_rejected(self):
+        for case in ('speaker_general', 'actuator_general', 'wrong_prefix',
+                     'wrong_directory', 'traversal', 'invalid'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                source = Path(tmp).resolve()
+                self.write_layout(source)
+                graph = source / au.D93_TUNINGS / 'D93/VAD/graph_configurations.plist'
+                mapping = plistlib.loads(graph.read_bytes())
+                if case == 'wrong_prefix':
+                    mapping['CommonData']['tuningFilePrefix'] = 'd93'
+                elif case == 'wrong_directory':
+                    mapping['CommonData']['tuningPath'] = '/Library/Audio/Tunings/D421/VAD'
+                elif case == 'traversal':
+                    mapping['Configurations']['front_mic_general']['graph'] = '../../other'
+                elif case != 'invalid':
+                    del mapping['Configurations'][case]
+                graph.write_bytes(b'invalid' if case == 'invalid' else plistlib.dumps(mapping))
+                with self.assertRaises(ValueError):
+                    au.check_d93_audio_tree(source)
+
+    def test_adt_metadata_presence_is_not_playback_or_calibration_validation(self):
+        from base.adt import Node, serialize
+        tree, product, audio = Node(), Node(), Node()
+        tree.children.append(product)
+        product.props.append(('name', 0, b'product'))
+        product.children.append(audio)
+        audio.props = [('name', 0, b'audio'), ('acoustic-id', 0, struct.pack('<I', 8016))]
+        with tempfile.TemporaryDirectory() as tmp:
+            adt = Path(tmp) / 'fixture.adt'
+
+            def observe():
+                adt.write_bytes(serialize(tree))
+                return au.d93_audio_board_evidence(adt)
+
+            self.assertEqual('absent', observe())
+            audio.props.append(('speaker-thiele-small-0', 1, b'syscfg/placeholder'))
+            self.assertEqual('placeholder', observe())
+            audio.props[-1] = ('speaker-thiele-small-0', 0, b'not-real-calibration')
+            self.assertEqual('unexpected layout', observe())
+            audio.props.append(('speaker-thiele-small-key-cnt', 0, struct.pack('<I', 1)))
+            self.assertIn('unverified', observe())
+            audio.props.append(audio.props[-1])
+            with self.assertRaises(ValueError):
+                observe()
+            adt.write_bytes(b'truncated')
+            with self.assertRaises(ValueError):
+                au.d93_audio_board_evidence(adt)
 
     def test_d93_locked_seed_rejects_wrong_source_before_attach(self):
         with tempfile.TemporaryDirectory() as tmp:

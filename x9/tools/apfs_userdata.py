@@ -40,6 +40,7 @@ import stat
 import struct
 import subprocess
 import sys
+from xml.parsers.expat import ExpatError
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -349,8 +350,117 @@ def check_d93_audio_tree(source):
     if not any(has_files(D93_TUNINGS / branch) for branch in ('D93/Haptics', 'Generic/Haptics')):
         raise ValueError('No non-empty Haptics resources under Library/Audio/Tunings')
     preset = asset(D93_SPATIAL_PRESET)
-    if not preset.is_file() or not preset.stat().st_size:
+    if (not preset.is_file() or not preset.stat().st_size
+            or not preset.resolve().is_relative_to(source / D93_SPATIAL_PRESET.parent)):
         raise ValueError(f'Missing D93 audio preset: {D93_SPATIAL_PRESET}')
+
+    # This build uses GraphConfig, not the presence of legacy .austrip
+    # files.  A D93 -> D421 alias passes a non-empty-directory check while
+    # supplying neither the actuator/speaker entries nor the HAL graph.
+    tunings = asset(D93_TUNINGS)
+    d93 = tunings / 'D93'
+    if d93.resolve() != d93:
+        raise ValueError('Expected native D93 tunings, not a model alias')
+
+    def required(rel, root):
+        file = asset(rel)
+        if (not file.resolve().is_relative_to(root) or not file.is_file()
+                or file.stat().st_size == 0):
+            raise ValueError(f'Missing or mismatched D93 resource: {rel}')
+        return file
+
+    def load_map(file):
+        if file.stat().st_size > 8 * 1024 * 1024:
+            raise ValueError(f'Unrecognized tuning size: {file.name}')
+        try:
+            parsed = plistlib.loads(file.read_bytes())
+        except (ValueError, plistlib.InvalidFileException, OverflowError, struct.error, ExpatError) as err:
+            raise ValueError(f'Invalid tuning plist: {file.name}') from err
+        if not isinstance(parsed, dict):
+            raise ValueError(f'Expected tuning dictionary: {file.name}')
+        return parsed
+
+    graph = load_map(required(D93_TUNINGS / 'D93/VAD/graph_configurations.plist', d93))
+    config, common = graph.get('Configurations'), graph.get('CommonData')
+    if not isinstance(config, dict) or not isinstance(common, dict):
+        raise ValueError('Invalid 24A446 graph configuration map')
+    for key in ('actuator_general', 'speaker_general'):
+        if not isinstance(config.get(key), dict) or not config[key]:
+            raise ValueError(f'Missing D93 virtual audio graph entry: {key}')
+
+    # AID8016 is the runtime path. During preparation it may not have been
+    # linked to D93 yet. An existing, broken or mismatched alias is not
+    # repaired by the setup code, so never fall back around it.
+    aid = tunings / 'AID8016'
+    if aid.is_symlink() and aid.resolve() != d93:
+        raise ValueError('AID8016 does not point at D93')
+    board = aid if aid.exists() else d93
+    required((board / 'HAL/speaker_hal.dspg').relative_to(source), board.resolve())
+    prefix = common.get('tuningFilePrefix', '')
+    if (not isinstance(prefix, str) or '/' in prefix or '\x00' in prefix
+            or '..' in prefix or prefix.lower().startswith(('d42', 'd43'))):
+        raise ValueError('Unsupported D93 DSP tuning prefix')
+    directory = common.get('tuningPath')
+    if directory not in ('/Library/Audio/Tunings/D93/VAD', '/Library/Audio/Tunings/AID8016/VAD'):
+        raise ValueError('Graph configuration targets another tuning directory')
+    root = d93 if directory.endswith('/D93/VAD') else board
+    for entry in config.values():
+        if not isinstance(entry, dict):
+            raise ValueError('Invalid D93 graph entry')
+        if 'graph' not in entry:
+            continue
+        name = entry['graph']
+        if (not isinstance(name, str) or not name or '/' in name or '..' in name
+                or '\x00' in name):
+            raise ValueError('Unsafe D93 graph reference')
+        # Match the actual concatenation logged by 24A446; do not invent
+        # a separator even if an alternative filename exists.
+        required((root / 'VAD' / (prefix + name + '.dspg')).relative_to(source), root.resolve())
+
+    haptics = d93 / 'Haptics/hapticengineconfig.plist'
+    if haptics.exists() or haptics.is_symlink():
+        hp = required(haptics.relative_to(source), d93)
+    else:
+        hp = required(D93_TUNINGS / 'Generic/Haptics/Config/hapticengineconfig.plist',
+                      tunings / 'Generic')
+    if not load_map(hp):
+        raise ValueError('Empty haptic engine configuration')
+
+
+def d93_audio_board_evidence(adt_path):
+    """Report metadata presence only; no calibration bytes or authenticity claims."""
+    from base.adt import parse
+    if not adt_path.is_file() or not 8 <= adt_path.stat().st_size <= 4 * 1024 * 1024:
+        raise ValueError('Expected a bounded raw X9 ADT')
+    data = adt_path.read_bytes()
+    try:
+        tree, end = parse(data)
+    except (IndexError, RecursionError, struct.error, UnicodeError) as err:
+        raise ValueError('Malformed raw X9 ADT') from err
+    if end != len(data):
+        raise ValueError('Expected one complete raw X9 ADT')
+
+    def single_child(parent, name):
+        children = [node for node in parent.children if node.name == name]
+        if len(children) != 1:
+            raise ValueError(f'Expected exactly one {name} node in board ADT')
+        return children[0]
+
+    audio = single_child(single_child(tree, 'product'), 'audio')
+    if audio.prop('acoustic-id') != struct.pack('<I', 8016):
+        raise ValueError('ADT does not describe AID8016')
+    props = {key: (flags, value) for key, flags, value in audio.props}
+    if len(props) != len(audio.props):
+        raise ValueError('Duplicate ADT audio fields')
+    count = props.get('speaker-thiele-small-key-cnt')
+    part = props.get('speaker-thiele-small-0')
+    if not part or not part[1]:
+        return 'absent'
+    if part[0] or part[1].startswith(b'syscfg/'):
+        return 'placeholder'
+    if count != (0, struct.pack('<I', 1)):
+        return 'unexpected layout'
+    return 'present, board identity and calibration unverified'
 
 
 def seed_system(image, source, bootstrap_var=None, *, d93_audio_input=None):
@@ -863,6 +973,7 @@ def main():
     p = sub.add_parser('check-d93-audio', help='offline check of local D93 Apple inputs and mounted audio resources')
     p.add_argument('--apple-input', type=Path, required=True, help='local D93 BuildManifest and Apple image members')
     p.add_argument('--source', type=Path, help='read-only mount of the matched System root')
+    p.add_argument('--x9-adt', type=Path, help='report AID8016 calibration metadata presence only')
     for name in ('provision', 'rewrite', 'adopt'):
         p = sub.add_parser(name, help='adopt: verify + publish a container written on-device by '
                            'apfs_device_install.sh' if name == 'adopt' else None)
@@ -882,6 +993,9 @@ def main():
                       skip_migration=a.skip_migration, skip_setup=a.skip_setup)
     elif a.cmd == 'check-d93-audio':
         try:
+            if a.x9_adt is not None:
+                print('X9 speaker Thiele-Small metadata: ' + d93_audio_board_evidence(a.x9_adt) +
+                      '; this does not authorize playback or verify protection.', flush=True)
             check_d93_source_inputs(a.apple_input)
             if a.source is not None:
                 check_d93_audio_tree(readonly_system_source(a.source))

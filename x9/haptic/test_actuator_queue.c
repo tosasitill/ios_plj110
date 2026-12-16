@@ -292,8 +292,24 @@ static void check_reopen(AudioServerPlugInDriverRef d)
     puts("PASS: no stale running, timestamp, or StartIO while stopped; fresh restart, two clients");
 }
 
+static void check_lifetime(void)
+{
+    assert(!X9Haptic_Create(NULL,NULL));
+    AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
+    assert(d && *d);
+    void *other=NULL;
+    assert(!(*d)->QueryInterface(d,CFUUIDGetUUIDBytes(kAudioServerPlugInDriverInterfaceUUID),&other));
+    assert(other==d);
+    /* Balance the factory and QI references; the static timer still owns one. */
+    assert((*d)->Release(d)==2);
+    assert((*d)->Release(d)==1);
+    assert((*d)->Release(d)==1);
+    assert((*d)->AddRef(d)==2 && (*d)->Release(d)==1);
+}
+
 int main(void)
 {
+    check_lifetime();
     AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
     AudioServerPlugInClientInfo c={.mClientID=CLIENT_ID};
     assert(d && *d && (*d)->AddDeviceClient(d,ACTUATOR,&c)==0);

@@ -223,7 +223,13 @@ static void service(__unused void *context)
 }
 static ULONG retain_driver(__unused void *d){return atomic_fetch_add(&refs,1)+1;}
 static ULONG release_driver(__unused void *d)
-{unsigned n=atomic_load(&refs);while(n && !atomic_compare_exchange_weak(&refs,&n,n-1)){}return n?n-1:0;}
+{
+    /* The singleton and its dispatch timer live for the audio server's
+     * lifetime. Releasing an interface must never advertise unloadability. */
+    unsigned n=atomic_load(&refs);
+    while(n>1 && !atomic_compare_exchange_weak(&refs,&n,n-1)){}
+    return n>1?n-1:1;
+}
 static HRESULT query(void *d,REFIID iid,LPVOID *out)
 {
     if(!out)return E_POINTER;*out=NULL;
@@ -492,4 +498,8 @@ static AudioServerPlugInDriverInterface interface={NULL,query,retain_driver,rele
     start_io,stop_io,timestamp,will,begin_end,do_io,begin_end};
 static AudioServerPlugInDriverInterface *driver=&interface;
 void *X9Haptic_Create(__unused CFAllocatorRef allocator,CFUUIDRef type)
-{return type && CFEqual(type,kAudioServerPlugInTypeUUID)?&driver:NULL;}
+{
+    if(!type || !CFEqual(type,kAudioServerPlugInTypeUUID))return NULL;
+    retain_driver(&driver);
+    return &driver;
+}
