@@ -178,15 +178,28 @@ static int touch_reset_release(void)
  mmwr(touch_gpio,0x104,1u<<3);
  mmwr(touch_gpio,0x300,mode&~(31u<<24));
  mmwr(touch_gpio,4,1u<<3);
- delay(100000);
+ delay(150000);
  mode=mmrd(touch_gpio,0x300);dir=mmrd(touch_gpio,0);
  dout=mmrd(touch_gpio,0x100);din=mmrd(touch_gpio,0x200);
- printf("X9 TOUCH: reset released mode=%u dir=%u out=%u in=%u irq=%u waited=100ms\n",
+ printf("X9 TOUCH: reset released mode=%u dir=%u out=%u in=%u irq=%u waited=150ms\n",
    (mode>>24)&31,(dir>>3)&1,(dout>>3)&1,(din>>3)&1,(din>>4)&1);
  if(((mode>>24)&31)||!(dir&(1u<<3))||!(dout&(1u<<3))){
   printf("X9 TOUCH: reset output readback rejected\n");return -1;
  }
  return 0;
+}
+static int touch_hw_reset_pulse(void)
+{
+ /* Android syna_spi_hw_reset: reset-on-state=0, active=10ms, delay=80ms+. */
+ mmwr(touch_gpio,0x108,1u<<3);
+ delay(15000);
+ mmwr(touch_gpio,0x104,1u<<3);
+ delay(150000);
+ uint32_t mode=mmrd(touch_gpio,0x300),dir=mmrd(touch_gpio,0),
+   dout=mmrd(touch_gpio,0x100),din=mmrd(touch_gpio,0x200);
+ printf("X9 TOUCH: hw reset pulse done mode=%u dir=%u out=%u in=%u irq=%u\n",
+   (mode>>24)&31,(dir>>3)&1,(dout>>3)&1,(din>>3)&1,(din>>4)&1);
+ return (((mode>>24)&31)||!(dir&(1u<<3))||!(dout&(1u<<3)))?-1:0;
 }
 /* Vendor sw_cs: CS_POL=1 asserts low, CS_PIN_SEL selects software CS. */
 static int transfer(const uint8_t *tx,uint8_t *rx,unsigned length)
@@ -317,11 +330,20 @@ static int identify(uint8_t *response,unsigned *n)
 static int startup_identity(uint8_t *response,unsigned *n)
 {
  uint8_t magic=7,code;
- if(transfer(&magic,NULL,1)){printf("X9 TOUCH: detection magic write failed\n");return -1;}
- if(message(&code,response,n))return -1;
- printf("X9 TOUCH: startup code=%02x payload=%u\n",code,*n);
- if(code==0x10)return accept_identity(response,*n);
- return identify(response,n);
+ for(unsigned pass=0;pass<2;pass++){
+  if(pass>0&&touch_hw_reset_pulse())return -1;
+  if(transfer(&magic,NULL,1)){printf("X9 TOUCH: detection magic write failed\n");return -1;}
+  for(unsigned attempt=0;attempt<10;attempt++){
+   delay(attempt==0?2000:20000);
+   if(message(&code,response,n)==0){
+    printf("X9 TOUCH: startup pass=%u attempt=%u code=%02x payload=%u\n",pass,attempt,code,*n);
+    if(code==0x10)return accept_identity(response,*n);
+    return identify(response,n);
+   }
+  }
+  printf("X9 TOUCH: startup pass=%u no valid TCMv1 header\n",pass);
+ }
+ return -1;
 }
 
 extern int sweet_x9_perf(unsigned bit);   /* x9g mask, pexpert/arm/pe_serial.c */

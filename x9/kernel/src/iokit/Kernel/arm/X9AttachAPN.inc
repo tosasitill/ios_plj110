@@ -83,10 +83,10 @@ static unsigned x9a_args(const uint8_t *req,unsigned n,x9w_frame &f,const char *
   switch(tag){
   case 0x11:case 0x14:case 0x1f:case 0x90:case 0x91:case 0xdd:break;
   case 0x48:
-   // D93 r87: the zero option on a named no-detach request preserves
-   // the existing 0101 encoding. No empty-name or other policy inference.
+   // D93 r87: the zero option on a no-detach request preserves the existing
+   // 0101 encoding (including empty network-default attach APN on SIM2).
    why="option-48";if(k!=1)return X9Q_ARG;
-   if(v[0]||!apn.n||x9q_u32(action.p)!=1)return X9Q_UNSUPPORTED;
+   if(v[0]||x9q_u32(action.p)!=1)return X9Q_UNSUPPORTED;
    break;
   case 0x41:case 0x42:{
    why="roaming-shape";
@@ -156,9 +156,9 @@ static void x9a_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
     sim+1,local,x9q_u16(req+1),op.action,defer,token);return;
   }
  }
- printf("X9 ATTACH: WDS c8 SIM%u txn %u refused error %u reason %s; primary %u roaming41 %u roaming42 %u action %u append %u mask %u/%u; no mutation (payload private)\n",
+ printf("X9 ATTACH: WDS c8 SIM%u txn %u refused error %u reason %s; primary %u roaming41 %u roaming42 %u action %u append %u opt48 %u mask %u/%u; no mutation (payload private)\n",
   sim+1,x9q_u16(req+1),error,why,x9a_scalar(req,n,0x11,1),x9a_scalar(req,n,0x41,4),x9a_scalar(req,n,0x42,4),
-  x9a_scalar(req,n,0x91,4),x9a_scalar(req,n,0x90,1),x9a_scalar(req,n,0xdd,8),
+  x9a_scalar(req,n,0x91,4),x9a_scalar(req,n,0x90,1),x9a_scalar(req,n,0x48,1),x9a_scalar(req,n,0xdd,8),
   x9q_tlv(req,n,0xdd).n==8?x9q_u32(x9q_tlv(req,n,0xdd).p+4):~0u);
  x9bb_reply_error(local,port,req,n,(uint16_t)error);
 }

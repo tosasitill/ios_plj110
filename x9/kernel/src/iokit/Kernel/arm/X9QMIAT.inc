@@ -365,7 +365,7 @@ static void x9q_nas(x9q_job &j){
   }
   uint8_t systems[17]={};systems[0]=(uint8_t)(rat!=0);systems[5]=(uint8_t)rat;
   for(unsigned k=0;k<8;k++)systems[9+k]=(uint8_t)(so>>(8*k));
-  p.tlv(0x10,systems,rat?17:1);x9q_finish(j,p,0x24);return;
+  p.tlv(0x10,systems,rat?17:1);x9q_finish(j,p,0x26);return;
  }
  if(j.id==0x5556){
   /* 237/239 logd: CellMonitor kept "[RAT: kRatUnknown ... MCC: , MNC: ]" and
@@ -627,7 +627,7 @@ static void x9q_start(x9q_job &j){
   else x9q_error(j,X9Q_UNSUPPORTED);
  }else if(service==2){
   const char *cmd=j.id==0x21?"AT+CGMI\r":j.id==0x22?"AT+CGMM\r":j.id==0x23?"AT+CGMR\r":
-   j.id==0x25?"AT+CGSN\r":j.id==0x2d?"AT+CFUN?\r":"AT+CIMI\r";
+   j.id==0x25?"AT+CGSN\r":(j.id==0x2d||j.id==0x01)?"AT+CFUN?\r":"AT+CIMI\r";
   x9q_command(j,cmd,20);
  }else x9q_error(j,X9Q_UNSUPPORTED);
 }
@@ -766,10 +766,16 @@ static void x9q_result(x9q_job &j,const char *r,int result){
  }
  if(j.stage==21){x9q_packet p(j.req);x9q_finish(j,p);return;} /* CFUN final OK (errors returned above) */
  if(j.stage==20){x9q_packet p(j.req);char text[256];
-  if(j.id==0x2d){const char *v=text;unsigned mode;
+  if(j.id==0x2d||j.id==0x01){const char *v=text;unsigned mode;
    if(!x9q_line(r,"+CFUN:",text,sizeof(text))||!x9q_number(v,mode)||*v||(mode!=0&&mode!=1&&mode!=4)){x9q_error(j,X9Q_NOT_READY);return;}
    /* CFUN 0/4 is minimum/RF-disabled, not QMI RESET or persistent NV. */
-   uint8_t qmi=(uint8_t)(mode==1?0:1);p.tlv(1,&qmi,1);
+   uint8_t qmi=(uint8_t)(mode==1?0:1);
+   if(j.id==0x01){
+    p.tlv(0x14,&qmi,1);
+    printf("X9 QMI AT: DMS 0x0001 operating mode IND -> %u (AT+CFUN=%u)\n",qmi,mode);
+    x9q_finish(j,p,0x0001);return;
+   }
+   p.tlv(1,&qmi,1);
   }else{
    const char *tag=j.id==0x21?"+CGMI:":j.id==0x22?"+CGMM:":j.id==0x23?"+CGMR:":nullptr;
    bool got=tag&&x9q_line(r,tag,text,sizeof(text));
@@ -954,7 +960,12 @@ static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *r
   if(logged<8){logged++;printf("X9 QMI AT: service 0x%x msg 0x%04x %s acknowledged, %s\n",service,id,
    service==3&&id==0x6c?"threshold/LQI configuration":"registration",
    service==3&&id==0x6c?"configuration not applied; NAS03 subscription unchanged":"no indications generated");}
-  x9q_packet p(req);p.send(local,port);return;
+  x9q_packet p(req);p.send(local,port);
+  if(service==2&&id==1){
+   x9q_view opm=x9q_tlv(req,len,0x14);
+   if(opm.p&&opm.n==1&&opm.p[0]==1)x9q_enqueue(local,port,req,len,true);
+  }
+  return;
  }
  /* NAS 0x0073 GetImsPreferenceInfo stays UNSUPPORTED by default. Only the
   * default-off x9_ims_pref_diag experiment answers, with the proven

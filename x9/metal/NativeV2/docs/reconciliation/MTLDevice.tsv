@@ -367,3 +367,4 @@ counterSets	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
 newCounterSampleBufferWithDescriptor:error:	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
 supportsYCBCRFormats12	x9-only	real	P1	yes	unverified	capability answer
 supportsYCBCRPackedFormats12	x9-only	real	P1	yes	unverified	capability answer
+targetDeviceArchitecture	x9-only	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value

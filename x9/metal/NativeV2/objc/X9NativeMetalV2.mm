@@ -169,10 +169,10 @@ static NSMethodSignature *x9nmv2_dev_sig_imp(id self, SEL _cmd, SEL sel) { retur
 // in FigMetalContext both faulted at far 0x10). Report the selector absent so the builder takes its
 // explicit fallback, as the legacy frontend does (NativeBridgeMetalFrontend.mm deviceRespondsToSelector).
 static BOOL x9nmv2_dev_responds_imp(id self, SEL _cmd, SEL query) {
-    static SEL info = sel_registerName("targetDeviceInfo"), arch = sel_registerName("targetDeviceArchitecture");
-    if (query == info || query == arch) {
+    static SEL info = sel_registerName("targetDeviceInfo");
+    if (query == info) {
         static std::atomic<bool> told{false};
-        if (!told.exchange(true)) x9nmv2_log("targetDeviceInfo/Architecture reported absent (framework fallback)");
+        if (!told.exchange(true)) x9nmv2_log("targetDeviceInfo reported absent (framework fallback)");
         return NO;
     }
     struct objc_super parent = {self, class_getSuperclass(object_getClass(self))};
@@ -900,6 +900,15 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 // shadows planes that need a stricter GPU stride, including copy-back.
 - (NSUInteger)iosurfaceTextureAlignmentBytes { return 32; }
 - (NSUInteger)iosurfaceReadOnlyTextureAlignmentBytes { return 32; }
+- (id)targetDeviceArchitecture {
+    static id cached = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class archClass = objc_getClass("MTLTargetDeviceArchitecture");
+        if (archClass) cached = [[archClass alloc] init];
+    });
+    return cached;
+}
 @end
 
 // ---------------------------------------------------------------------------------------------

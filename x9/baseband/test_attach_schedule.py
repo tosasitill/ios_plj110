@@ -88,16 +88,19 @@ static void poll(bool complete){
 int main(int argc,char **argv){
  assert(argc==2);const char *scenario=argv[1];x9w_clients[1].sim_slot=1;
  if(!strcmp(scenario,"option")){
-  x9w_frame old(0x101),added(0x101);
+  x9w_frame old(0x101),added(0x101),old_empty(0x101),added_empty(0x101);
   assert(!encode(256,1,1,false,old)&&!encode(0,1,1,false,added));
   assert(old.n==added.n&&!memcmp(old.p,added.p,old.n)&&!sends);
+  assert(!encode(256,1,1,true,old_empty)&&!encode(0,1,1,true,added_empty));
+  assert(old_empty.n==added_empty.n&&!memcmp(old_empty.p,added_empty.p,old_empty.n)&&!sends);
   return 0;
  }
  if(!strcmp(scenario,"reject_option")){
   x9w_frame f(0x101);
   assert(encode(1,1,1,false,f)==X9Q_UNSUPPORTED);
+  assert(encode(1,1,1,true,f)==X9Q_UNSUPPORTED);
   assert(encode(0,1,2,false,f)==X9Q_UNSUPPORTED);
-  assert(encode(0,1,1,true,f)==X9Q_UNSUPPORTED);
+  assert(encode(0,1,2,true,f)==X9Q_UNSUPPORTED);
   assert(encode(0,2,1,false,f)==X9Q_ARG&&f.n==16&&!sends);
   return 0;
  }
