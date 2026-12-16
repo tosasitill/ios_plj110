@@ -3,6 +3,7 @@
 Use the current macOS CLT, not the historical XNU compiler's sanitizer runtime:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools python3 x9/tools/test_wifi_scan.py
 """
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,7 +33,11 @@ def host_source():
 #else
 using user_addr_t = uintptr_t;
 #endif
+static int copy_error;
+static void (*during_copy)();
 static int copyout(const void *src, user_addr_t dest, size_t n) {
+    if (copy_error) return copy_error;
+    if (during_copy) during_copy();
     memcpy(reinterpret_cast<void *>(dest), src, n);
     return 0;
 }
@@ -41,7 +46,7 @@ static void log(const char *, ...) {}
         'struct apple80211req {', 'struct assoc_request {') + section(
         'static_assert(sizeof(scan_result)', 'static_assert(sizeof(assoc_request)') + section(
         'static_assert(sizeof(channels_list)', 'static_assert(sizeof(link_event)') + section(
-        'unsigned gScanCursor,', 'uint32_t gLogged[') + section(
+        'struct scan_cursor {', 'uint32_t gLogged[') + section(
         'void fill_channel(', 'int answer_value(') + section('union Out {', 'int apple80211(') + r'''
 static bss_info cache[2];
 static int sta_bss_count() { return 2; }
@@ -105,6 +110,25 @@ int main() {
     assert(query(11, &reply, 2280) == 0 && reply.ch.channel == 1);
     assert(query(390, &reply, 2280) == 0 && reply.ch.channel == 1);
     assert(query(207, nullptr, 10016) == EINVAL);
+
+    // A rejected or failed read must not consume the pending network.
+    const int kinds[] = {11, 390};
+    for (int kind : kinds) {
+        assert(query(90, nullptr, 0) == 0);
+        assert(query(kind, &reply, 0) == EINVAL);
+        assert(query(kind, &reply, 2280) == 0 && reply.ch.channel == 1);
+        copy_error = EFAULT;
+        assert(query(kind, &reply, 2280) == EFAULT);
+        copy_error = 0;
+        assert(query(kind, &reply, 2280) == 0 && reply.ch.channel == 36);
+
+        // Simulate completion/reset while the previous copyout is in flight.
+        assert(query(90, nullptr, 0) == 0);
+        during_copy = [] { assert(query(90, nullptr, 0) == 0); };
+        assert(query(kind, &reply, 2280) == EAGAIN);
+        during_copy = nullptr;
+        assert(query(kind, &reply, 2280) == 0 && reply.ch.channel == 1);
+    }
 }
 '''
 
@@ -112,12 +136,18 @@ int main() {
 @unittest.skipUnless(shutil.which('clang++'), 'requires clang++')
 class WifiScanTests(unittest.TestCase):
     def test_discovery(self):
+        env = os.environ.copy()
+        # XNU builds use a pinned SDK. Select a host sanitizer for this test
+        # only, leaving any explicitly selected developer directory intact.
+        clt = Path('/Library/Developer/CommandLineTools')
+        if (clt / 'usr/bin/clang++').exists():
+            env.setdefault('DEVELOPER_DIR', str(clt))
         with tempfile.TemporaryDirectory() as d:
             exe = Path(d) / 'wifi-scan'
             subprocess.run(['clang++', '-std=c++17', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                             '-x', 'c++', '-', '-o', str(exe)], input=host_source(), text=True,
-                           check=True)
+                           env=env, check=True)
             subprocess.run([str(exe)], check=True)
 
 

@@ -356,7 +356,23 @@ bool gPower = true;
 bool gKeyed;
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
 int gAssocResult = kAssocOk;
-unsigned gScanCursor, gBeaconCursor, gScanning, gResultsShown;
+// Copyout can sleep across a cache reset. Keep an epoch above the index so
+// even a reset from index 0 to index 0 invalidates the outstanding read.
+struct scan_cursor {
+  uint64_t state;
+  uint64_t snapshot() const { return __atomic_load_n(&state, __ATOMIC_ACQUIRE); }
+  static uint64_t next_epoch(uint64_t old) { return ((old >> 32) + 1) << 32; }
+  bool advance(uint64_t old, uint64_t next) {
+    return __atomic_compare_exchange_n(&state, &old, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  }
+  void reset() {
+    uint64_t old;
+    do { old = snapshot(); } while (!advance(old, next_epoch(old)));
+  }
+};
+scan_cursor gScanCursor, gBeaconCursor;
+unsigned gResultsShown;
+void reset_scan_cursors() { gScanCursor.reset(); gBeaconCursor.reset(); }
 uint32_t gLogged[256 / 32];
 uint32_t gRequests, gRefused;
 thread_call_t gCachedScan;
@@ -380,7 +396,7 @@ void post_link(bool up) {
   x9_kev_post(&msg);
 }
 
-void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; gBeaconCursor = 0; post_event(kEvScanDone, nullptr, 0); }
+void on_scan_done() { reset_scan_cursors(); post_event(kEvScanDone, nullptr, 0); }
 void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
 void on_connect_done(int result) {
   gAssocResult = result == RES_OK ? kAssocOk : result == RES_BAD_KEY ? kAssocBadKey : result == RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
@@ -493,8 +509,8 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;
       if (st.state >= STA_AUTH && sta_bss_count() > 0) {   /* joined: answer from the cache */
         if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
-        gScanning = 1; gScanCursor = 0; gBeaconCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
-      gScanning = 1; gScanCursor = 0; gBeaconCursor = 0; gResultsShown = 0; sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
+        reset_scan_cursors(); __atomic_store_n(&gResultsShown, 24u, __ATOMIC_RELAXED); uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
+      reset_scan_cursors(); __atomic_store_n(&gResultsShown, 0u, __ATOMIC_RELAXED); sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
     case kAssociate: {
       assoc_request a; if (copy_in(rq, &a, sizeof a)) return EFAULT;
       if (a.ssid_length > 32) return EINVAL;
@@ -541,7 +557,7 @@ int apple80211(bool set, apple80211req &rq) {
       }
       memset(kb, 0, sizeof kb);
       return 0; }
-    case kScanCacheClear: gScanCursor = 0; gBeaconCursor = 0; return 0;
+    case kScanCacheClear: reset_scan_cursors(); return 0;
     case kLocale: case kCountryCode: case kPowerSave: case kAuthType: return 0;
     default: return EOPNOTSUPP;
     }
@@ -586,17 +602,22 @@ int apple80211(bool set, apple80211req &rq) {
     }
     out.chinfo.count = static_cast<uint16_t>(count);
     return copy_out(rq, &out.chinfo, sizeof out.chinfo); }
-  case kScanResult: {
-    bss_info b; const int count = sta_bss_count();
-    if (gScanCursor >= static_cast<unsigned>(count) || sta_bss_get(static_cast<int>(gScanCursor), &b)) { gScanCursor = 0; return EIO; }
-    gScanCursor++; fill_result(out.res, b);
-    if (gResultsShown < 24) { ++gResultsShown; log("scan result %u: %u MHz, %d dBm, %.*s", gScanCursor, b.freq_mhz, b.signal_dbm, b.ssid_len, reinterpret_cast<const char *>(b.ssid)); }
-    return copy_out(rq, &out.res, sizeof out.res); }
-  case kBeaconCache: {
-    bss_info bss; const int count = sta_bss_count();
-    if (gBeaconCursor >= static_cast<unsigned>(count) || sta_bss_get(static_cast<int>(gBeaconCursor), &bss)) { gBeaconCursor = 0; return EIO; }
-    gBeaconCursor++; fill_result(out.res, bss);
-    return copy_out(rq, &out.res, sizeof out.res); }
+  case kScanResult: case kBeaconCache: {
+    scan_cursor &cursor = type == kScanResult ? gScanCursor : gBeaconCursor;
+    const uint64_t snapshot = cursor.snapshot();
+    const unsigned idx = static_cast<uint32_t>(snapshot);
+    bss_info b;
+    if (idx >= static_cast<unsigned>(sta_bss_count()) || sta_bss_get(static_cast<int>(idx), &b)) {
+      return cursor.advance(snapshot, scan_cursor::next_epoch(snapshot)) ? EIO : EAGAIN;
+    }
+    fill_result(out.res, b);
+    const int err = copy_out(rq, &out.res, sizeof out.res);
+    if (err) return err;
+    if (!cursor.advance(snapshot, snapshot + 1)) return EAGAIN;
+    if (type == kScanResult && __atomic_load_n(&gResultsShown, __ATOMIC_RELAXED) < 24 &&
+        __atomic_fetch_add(&gResultsShown, 1u, __ATOMIC_RELAXED) < 24)
+      log("scan result %u: %u MHz, %d dBm", idx + 1, b.freq_mhz, b.signal_dbm);
+    return 0; }
   case kCurrentNetwork: {
     if (st.state < STA_ASSOC) return ENOENT;
     bss_info b; const int count = sta_bss_count();
