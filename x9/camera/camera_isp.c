@@ -25,6 +25,8 @@ static inline int white_level(const struct hakios_camera_frame *f)
 }
 #define LUT_WHITE       3836            /* gamma table saturation index */
 
+#define ISP_GAMMA_MAX 4096
+
 void
 isp_init(struct isp *isp)
 {
@@ -35,11 +37,24 @@ isp_init(struct isp *isp)
 	for (int i = 0; i < 3; i++) {
 		isp->ccm[i][i] = 1;
 	}
-	for (int i = 0; i < 4096; i++) {
+	for (int i = 0; i < ISP_GAMMA_MAX; i++) {
 		double v = i >= LUT_WHITE ? 1 : (double)i / LUT_WHITE;
 
 		v = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055;
 		isp->gamma[i] = (uint8_t)(v * 255 + 0.5);
+	}
+}
+
+/* BT.709 OETF on the same linear RGB as the ordinary sRGB renderer.
+ * Rec.709 and sRGB share primaries. The YCbCr matrix is selected separately. */
+void
+isp_fill_bt709_transfer(uint8_t gamma[ISP_GAMMA_MAX])
+{
+	for (int i = 0; i < ISP_GAMMA_MAX; ++i) {
+		double v = i >= LUT_WHITE ? 1 : (double)i / LUT_WHITE;
+
+		v = v < 0.018 ? 4.5 * v : 1.099 * pow(v, 0.45) - 0.099;
+		gamma[i] = (uint8_t)(v * 255 + 0.5);
 	}
 }
 

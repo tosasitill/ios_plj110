@@ -688,6 +688,9 @@ struct output {
 	CFDictionaryRef config;                 /* from VideoOutputConfigurations */
 	bool            enabled;
 	bool            enabled_known;          /* an explicit false must not be overridden by the preview default */
+#ifdef X9_D93_GRAPH
+	bool            bt709;                  /* real transfer function, covered by revision */
+#endif
 	void *          handler;                /* a block: ^(CVPixelBufferRef, CMTime) */
 	uint64_t        revision;               /* config/handler/enable admission, monotonic within this object */
 	bool            said_shape;
@@ -866,7 +869,9 @@ still_options_copy(CFTypeRef value, CFDictionaryRef *result)
 struct stream {
 	CFArrayRef      formats;
 	CFDictionaryRef supported;
-	CFDictionaryRef colour_info;    /* from VideoOutputsColorInfo */
+#ifndef X9_D93_GRAPH
+	CFDictionaryRef colour_info;    /* legacy VideoOutputsColorInfo round-trip */
+#endif
 	unsigned        stills_wanted;  /* photographs asked for by StillImageCaptureNow, not yet given */
 	uint64_t        stills_issued, stills_consumed, run_epoch;
 	struct still_request *stills_head, *stills_tail;
@@ -982,6 +987,94 @@ output_key(unsigned i)
 	default: return NULL;
 	}
 }
+
+#ifdef X9_D93_GRAPH
+/* 24A446's 15588 error checks the StillImage output's nested colour
+ * dictionary even before the first frame. Its ordinary 601/709 still
+ * format uses the BT.709 transfer, not the sRGB transfer of our preview.
+ * Expose only conversions that deliver() can actually perform. */
+static CFStringRef
+output_transfer(bool bt709)
+{
+	return bt709 ? kCVImageBufferTransferFunction_ITU_R_709_2 :
+	    kCVImageBufferTransferFunction_sRGB;
+}
+
+static CFDictionaryRef
+output_color_info_copy(struct stream *s)
+{
+	bool bt709[OUTPUTS];
+	pthread_mutex_lock(&s->lock);
+	for (unsigned i = 0; i < OUTPUTS; ++i) bt709[i] = s->out[i].bt709;
+	pthread_mutex_unlock(&s->lock);
+	CFMutableDictionaryRef info = CFDictionaryCreateMutable(NULL, OUTPUTS,
+	    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+	if (!info) return NULL;
+	const void *keys[] = { kCVImageBufferColorPrimariesKey, kCVImageBufferYCbCrMatrixKey,
+	    kCVImageBufferTransferFunctionKey };
+	for (unsigned i = 0; i < OUTPUTS; ++i) {
+		const void *values[] = { kCVImageBufferColorPrimaries_ITU_R_709_2,
+		    kCVImageBufferYCbCrMatrix_ITU_R_601_4, output_transfer(bt709[i]) };
+		CFDictionaryRef row = CFDictionaryCreate(NULL, keys, values, 3,
+		    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+		if (!row) { CFRelease(info); return NULL; }
+		CFDictionarySetValue(info, output_key(i), row);
+		CFRelease(row);
+	}
+	return info;
+}
+
+static bool
+color_value_is(CFDictionaryRef d, CFStringRef key, CFStringRef expected)
+{
+	CFTypeRef v = CFDictionaryGetValue(d, key);
+	return v && CFGetTypeID(v) == CFStringGetTypeID() && CFEqual(v, expected);
+}
+
+static OSStatus
+output_color_info_set(struct stream *s, CFTypeRef value)
+{
+	if (value && CFGetTypeID(value) != CFDictionaryGetTypeID()) return ERR_PARAM;
+	CFDictionaryRef info = value;
+	bool bt709[OUTPUTS] = { false, false, true }; /* null or absent output resets to native default */
+	CFIndex known = 0;
+	for (unsigned i = 0; info && i < OUTPUTS; ++i) {
+		CFTypeRef entry = CFDictionaryGetValue(info, output_key(i));
+		if (!entry) continue;
+		++known;
+		if (CFGetTypeID(entry) != CFDictionaryGetTypeID()) return ERR_PARAM;
+		CFDictionaryRef row = entry;
+		if (CFDictionaryGetCount(row) != 3 ||
+		    !color_value_is(row, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2) ||
+		    !color_value_is(row, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4))
+			return ERR_UNSUPPORTED;
+		bt709[i] = color_value_is(row, kCVImageBufferTransferFunctionKey, output_transfer(true));
+		if (!bt709[i] && !color_value_is(row, kCVImageBufferTransferFunctionKey, output_transfer(false)))
+			return ERR_UNSUPPORTED;
+	}
+	if (info && known != CFDictionaryGetCount(info)) return ERR_UNSUPPORTED;
+
+	/* Reject active callback reentry or a saturated revision without
+	 * altering any output. An old rendered frame can never cross the
+	 * negotiated colour boundary, even when its pool hasn't changed. */
+	pthread_mutex_lock(&s->lock);
+	for (unsigned i = 0; i < OUTPUTS; ++i) {
+		if (bt709[i] != s->out[i].bt709 &&
+		    (s->callback_active || s->out[i].revision == UINT64_MAX)) {
+			pthread_mutex_unlock(&s->lock);
+			return ERR_NOT_AVAILABLE;
+		}
+	}
+	for (unsigned i = 0; i < OUTPUTS; ++i) {
+		if (bt709[i] != s->out[i].bt709) {
+			s->out[i].bt709 = bt709[i];
+			++s->out[i].revision;
+		}
+	}
+	pthread_mutex_unlock(&s->lock);
+	return 0;
+}
+#endif
 
 static bool
 handler_is_block(CFTypeRef handler)
@@ -1215,18 +1308,14 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		pthread_mutex_unlock(&s->lock);
 		value = d;
 	} else if (key_is(key, "VideoOutputsColorInfo")) {
-		/*
-		 * ReadWrite, and the capture graph READS it before it starts the session:
-		 * -[BWMultiStreamCameraSourceNode _verifyColorSpacePropertiesForAllOutputs] does a
-		 * getProperty:error: for it, and an error there fails the session's transition to running
-		 * and tears the whole graph down again. What it holds matters only for an output whose
-		 * colour space is not sRGB (_verifyColorSpacePropertiesForOutputID: returns at once when
-		 * the output's colour space is 0), and sRGB is the only one this stream offers, so what
-		 * the graph set is given back as it is.
-		 */
+#ifdef X9_D93_GRAPH
+		value = output_color_info_copy(s);
+		if (!value) return ERR_NOT_AVAILABLE;
+#else
 		pthread_mutex_lock(&s->lock);
 		value = s->colour_info != NULL ? CFRetain(s->colour_info) : new_dict();
 		pthread_mutex_unlock(&s->lock);
+#endif
 	} else if (key_is(key, "SupportedPropertiesDictionary")) {
 		value = CFRetain(s->supported);
 	} else if (key_is(key, "FocalLength")) {
@@ -1446,6 +1535,9 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		return 0; /* Explicit OFF only. No physical shutter-flash capability is advertised. */
 	}
 	if (key_is(key, "VideoOutputsColorInfo")) {
+#ifdef X9_D93_GRAPH
+		return output_color_info_set(s, value);
+#else
 		pthread_mutex_lock(&s->lock);
 		if (s->colour_info != NULL) {
 			CFRelease(s->colour_info);
@@ -1453,6 +1545,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		s->colour_info = value != NULL && CFGetTypeID(value) == CFDictionaryGetTypeID() ? CFRetain(value) : NULL;
 		pthread_mutex_unlock(&s->lock);
 		return 0;
+#endif
 	}
 	if (key_is(key, "TorchLevel")) {
 		return torch_set(s, value);
@@ -1587,6 +1680,9 @@ struct output_snapshot {
 	uint64_t revision, run_epoch, still_ticket;
 	unsigned slot;
 	bool still;
+#ifdef X9_D93_GRAPH
+	bool bt709;
+#endif
 };
 
 /* Caller holds s->lock. Config is immutable and the registered handler has already been Block_copy'd. */
@@ -1620,6 +1716,9 @@ snapshot_take(struct stream *s, unsigned slot, uint64_t sof_time, struct output_
 	    .still_options = still ? CFRetain(s->stills_head->options) : NULL,
 	    .handler_identity = out->handler, .name = out->name, .revision = out->revision, .run_epoch = s->run_epoch,
 	    .still_ticket = still ? s->stills_head->ticket : 0, .slot = slot, .still = still };
+#ifdef X9_D93_GRAPH
+	snapshot->bt709 = out->bt709;
+#endif
 	pthread_mutex_unlock(&s->lock);
 	if (snapshot->handler == NULL) {
 		if (snapshot->still_options != NULL) CFRelease(snapshot->still_options);
@@ -1869,6 +1968,17 @@ report_delivery_fault(unsigned *reported, const struct output_snapshot *snapshot
 	return false;
 }
 
+#ifdef X9_D93_GRAPH
+static uint8_t bt709_gamma[sizeof(((struct isp *)0)->gamma)];
+static pthread_once_t bt709_gamma_once = PTHREAD_ONCE_INIT;
+
+static void
+prepare_bt709_gamma(void)
+{
+	isp_fill_bt709_transfer(bt709_gamma);
+}
+#endif
+
 static bool
 deliver(struct stream *s, const struct output_snapshot *snapshot, const struct isp *isp, const struct hakios_camera_frame *f, const uint8_t *raw,
     CFDictionaryRef metadata, unsigned *reported)
@@ -1910,6 +2020,15 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 #endif
 	uint64_t began = mach_absolute_time();
 
+#ifdef X9_D93_GRAPH
+	struct isp bt709_isp;
+	if (snapshot->bt709) {
+		pthread_once(&bt709_gamma_once, prepare_bt709_gamma);
+		bt709_isp = *isp;
+		memcpy(bt709_isp.gamma, bt709_gamma, sizeof(bt709_gamma));
+		job.isp = &bt709_isp;
+	}
+#endif
 	atomic_init(&job.failed, false);
 	wd_mark("deliver:render");
 	dispatch_apply_f(job.pieces, dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), &job, render_piece);
@@ -1934,9 +2053,12 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 	}
 	CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
 	CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-	/* Match the sRGB transfer of ISP gamma, Capture27 and the HEVC encoder. */
-	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB,
-	    kCVAttachmentMode_ShouldPropagate);
+#ifdef X9_D93_GRAPH
+	CFStringRef transfer = output_transfer(snapshot->bt709);
+#else
+	CFStringRef transfer = kCVImageBufferTransferFunction_sRGB;
+#endif
+	CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, transfer, kCVAttachmentMode_ShouldPropagate);
 
 	CFMutableDictionaryRef m = CFDictionaryCreateMutableCopy(NULL, 0, metadata);
 
@@ -3023,9 +3145,11 @@ stream_finalize(CMBaseObjectRef o)
 	if (s->supported) {
 		CFRelease(s->supported);
 	}
+#ifndef X9_D93_GRAPH
 	if (s->colour_info) {
 		CFRelease(s->colour_info);
 	}
+#endif
 #ifdef X9_D93_GRAPH
 	pthread_mutex_lock(&s->lock);
 	(void)torch_close_locked(s);
@@ -3116,6 +3240,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	}
 
 #ifdef X9_D93_GRAPH
+	s->out[2].bt709 = true; /* ordinary still output, not the recording/preview default */
 	/* Keep only D93 match rows within the MT6993 30 Hz ceiling. The
 	 * descriptor sizes identify graph presets, not Bayer readout sizes. */
 	static const struct format27_spec back_specs[] = {
@@ -3127,10 +3252,18 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		{ 4032, 3024, 0, 0, 0, 0, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 2 },
 		{ 4032, 2268, 0, 0, 0, 0, 4032, 2268, 0, 0, 4032, 2268, 30, false, true, 2 },
 	};
+	/* D421 distinguishes a main format from its FES companion by the
+	 * absence of the scaler dimensions. Do not fold the two into one row.
+	 * Back Photo_NoVerticalOverScan can use the existing 30 Hz path;
+	 * Back Photo (4224x3168 non-FES at 60 Hz) cannot. Its 30 Hz companion
+	 * is not evidence of 60 Hz physical capture. */
 	static const struct format27_spec d421_back_specs[] = {
+		{ 4224, 3024, 4032, 3024, 0, 0, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4224, 3168, 4032, 3024, 2304, 1728, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4224, 3168, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
+		/* Video-FullSensor-FES-30: crop the 4:3 scaler to 16:9. */
+		{ 4224, 3168, 0, 0, 2304, 1728, 4224, 2376, 2304, 1296, 2304, 1296, 30, false, true, 0 },
 	};
 	static const struct format27_spec d421_tele_specs[] = {
 		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
@@ -3138,8 +3271,16 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		{ 4224, 3024, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
 	};
 	static const struct format27_spec d421_front_specs[] = {
+		/* Profile coordinates only. format27 caps output at the actual
+		 * 3264x2448 front readout; never upscale to the donor's 12 MP. */
+		{ 4032, 3024, 4032, 3024, 0, 0, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4032, 3024, 4032, 3024, 2112, 1584, 4032, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4032, 3024, 0, 0, 0, 0, 4032, 3024, 0, 0, 3264, 2448, 30, false, false, 0 },
+		/* Photo-3088x2316 and its single-frame companion. */
+		{ 4032, 3024, 0, 0, 0, 0, 3088, 2316, 0, 0, 3088, 2316, 30, false, true, 0 },
+		{ 4032, 3024, 0, 0, 0, 0, 3088, 2316, 0, 0, 3088, 2316, 30, false, false, 0 },
 		{ 4032, 3024, 0, 0, 0, 0, 4032, 2268, 0, 0, 4032, 2268, 30, false, true, 0 },
+		{ 4032, 3024, 0, 0, 2112, 1584, 4032, 2268, 2112, 1188, 2112, 1188, 30, false, true, 0 },
 	};
 	bool is_front = CFEqual(port, CFSTR("PortTypeFront"));
 	bool is_tele = CFEqual(port, CFSTR("PortTypeBackTelephoto"));

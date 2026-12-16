@@ -55,7 +55,34 @@ def local_factory_receipt(library, developer_dir):
     }
 
 
-def sensor_tables(root, out, *, high_speed=False):
+def check_custom8_raw(scenario, control, field):
+    """Check the hhmain 4:3 mode independently of the 16:9 high-speed profile."""
+    # Verify the scenario actually binds this CSI-2 descriptor. The second
+    # channel carries PDAF statistics, not another image or exposure.
+    binding = (r'\.frame_desc\s*=\s*frame_desc_cus8\s*,\s*'
+               r'\.num_entries\s*=\s*ARRAY_SIZE\(frame_desc_cus8\)\s*,\s*'
+               r'\.mode_setting_table\s*=\s*hhmain_custom8_setting\s*,')
+    desc = re.findall(r'\bframe_desc_cus8\s*\[\s*\]\s*=\s*\{(.*?)\}\s*;', scenario, re.S)
+    if len(desc) != 1 or len(re.findall(binding, scenario)) != 1:
+        raise ValueError('hhmain_custom8: missing/ambiguous CSI-2 descriptor')
+    streams = []
+    for item in re.findall(r'\.bus\.csi2\s*=\s*\{([^{}]+)\}', desc[0]):
+        stream = []
+        for key in ('channel', 'data_type', 'hsize', 'vsize'):
+            values = re.findall(r'\.' + key + r'\s*=\s*(0x[0-9a-fA-F]+|[0-9]+)\s*,', item)
+            if len(values) != 1:
+                raise ValueError(f'hhmain_custom8: ambiguous CSI-2 {key}')
+            stream.append(int(values[0], 0))
+        streams.append(tuple(stream))
+    if (streams != [(1, 0x2b, 4096, 3072), (3, 0x30, 4096, 768)] or
+            (control.get(0x0112), control.get(0x0113), control.get(0x0110)) != (10, 10, 1) or
+            field('raw_cnt') != 1 or field('exp_cnt') != 1):
+        raise ValueError('hhmain_custom8: unexpected RAW10, channel layout or exposure count')
+
+
+def sensor_tables(root, out, *, high_speed=False, custom8=False):
+    if custom8 and (not high_speed or not root):
+        raise ValueError('custom8 requires offline high-speed tables and a vendor root')
     lines = ['/* Generated from public OPPO/MediaTek sensor register data.',
              ' * Original licenses/notices follow. Not for git. */']
     manifest = {}
@@ -85,6 +112,8 @@ def sensor_tables(root, out, *, high_speed=False):
             modes += ('ob_optimize_30db', 'ob_optimize_36db')
         if high_speed:
             modes = ('normal_video','hs_video') if sensor in ('hhmain','hhfront') else ('hs_video',)
+            if custom8 and sensor == 'hhmain':
+                modes += ('custom8',)
         for mode in modes:
             name = f'{sensor}_{mode}'
             values = []
@@ -170,7 +199,10 @@ def sensor_tables(root, out, *, high_speed=False):
                         'hhmain': (4096,2304,9696,7546,2196000000,1721140000),
                         'hhfront': (3264,1836,3768,4076,460800000,445200000),
                     })[sensor]
-                    fps = 60 if high else 30
+                    if mode == 'custom8':
+                        check_custom8_raw(scenario, control, field)
+                        profile = (4096,3072,9696,3772,2196000000,1374170000)
+                    fps = 60 if high or mode == 'custom8' else 30
                     if actual != expected or actual + (pclk,mipi) != profile or field('max_framerate') != fps*10:
                         raise ValueError(f'{name}: unexpected {fps} fps scenario {actual}, clocks {pclk}/{mipi}')
                     info = dict(geometry_timing=actual, pclk=pclk, mipi_pixel_rate=mipi, nominal_fps=fps)
@@ -178,7 +210,7 @@ def sensor_tables(root, out, *, high_speed=False):
                         manifest[sensor].update(info)  # preserve the high-speed manifest format
                     else:
                         manifest[sensor][mode] = info
-                    label = 'HS' if high else 'VIDEO'
+                    label = {'hs_video': 'HS', 'normal_video': 'VIDEO', 'custom8': 'CUSTOM8'}[mode]
                     for key,val in zip(('WIDTH','HEIGHT','LINE','FRAME','PCLK','MIPI'), profile):
                         geometry.append(f'#define X9_{sensor.upper()}_{label}_{key} {val}u')
                 manifest[sensor][mode + '_pairs'] = len(values) // 2
@@ -201,6 +233,8 @@ def main():
     ap.add_argument('--developer-dir', required=True, type=Path)
     ap.add_argument('--out', required=True, type=Path)
     ap.add_argument('--vendor-root', type=Path, help='OPPO modules/vendor/oplus/kernel/camera/imgsensor/common')
+    ap.add_argument('--custom8', action='store_true',
+                    help='Include the rear 4:3 60 Hz RAW10 profile in offline --hs-tables only')
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument('--hs-tables', action='store_true',
                       help='Validate normal and high-speed video register tables in the output directory only')
@@ -213,6 +247,8 @@ def main():
     ap.add_argument('--embed-entry27', action='store_true',
                     help='With --entry27, write x9/kernel/generated/x9_isp_mediacapture.inc')
     a = ap.parse_args()
+    if a.custom8 and not a.hs_tables:
+        ap.error('--custom8 requires --hs-tables')
     a.out.mkdir(parents=True, exist_ok=True)
     if a.embed_entry27 and not a.entry27:
         ap.error('--embed-entry27 requires --entry27')
@@ -220,7 +256,7 @@ def main():
     if a.hs_tables:
         if not a.vendor_root:
             ap.error('--hs-tables requires --vendor-root')
-        sensor_tables(a.vendor_root, a.out, high_speed=True)
+        sensor_tables(a.vendor_root, a.out, high_speed=True, custom8=a.custom8)
         return
     clang = a.developer_dir / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = a.developer_dir / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
