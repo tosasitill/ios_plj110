@@ -52,7 +52,7 @@ static struct {
     uint64_t dma_bus;
     bool tfa,afe_held,afe_prepared,pads,clock,dsp,pa_on[2];
     bool held; /* backend mode: chain held from a start until the mic asks for it */
-    bool lazy; /* backend registered, hardware taken on the first start */
+    bool lazy; /* shared base may be taken later; not a playback grant */
     bool afe_registered; /* x9_speaker_afe has no unregister: register once */
     bool broken; /* a yield teardown did not complete: never re-hold */
 } b;
@@ -619,22 +619,43 @@ int x9_speaker_bringup_run(void)
     if(!sweet_x9_arg("x9_spk_backend",1))return bringup_oneshot();
     if(sweet_x9_arg("x9_spk_lazy",1)) {
         b.lazy=true;
-        printf("X9 SPK: backend registered lazily: no speaker hardware until the first X9Audio start\n");
+        printf("X9 SPK: lazy shared base configured, speaker hardware not acquired\n");
         return 0;
     }
     int e=bringup_hold(false);
     if(e){teardown();printf("X9 SPK: backend hold failed -> %d\n",e);return e;}
     b.held=true;
-    printf("X9 SPK: backend chain held (PA PWDN=1, AFE idle); waiting for X9Audio start\n");
+    printf("X9 SPK: shared base held (PA PWDN=1, AFE idle); output not qualified\n");
     return 0;
 }
 int x9_speaker_backend_register(void)
 {
-    if(!b.held && !b.lazy)return ENXIO;
-    static const struct x9_audio_backend be={X9_AUDIO_BACKEND_VERSION,X9_AUDIO_REQUIRED,
+    /* This AP-only path has callbacks and, after a successful hold, its own
+     * mapped DMA ring. Neither the AP power vote nor an idle TFA session
+     * proves DSP firmware/mailbox, a prepared route, or both calibrated and
+     * protected amplifiers. Only credit evidence this path actually has.
+     * Do not acquire hardware on discovery or tear down a mic-borrowed base. */
+    struct x9_audio_backend be={X9_AUDIO_BACKEND_VERSION,X9AudioNeedBackend,
         BE_LEAD_FRAMES,NULL,be_start,be_stop,be_submit,be_position};
-    int e=x9_audio_register_backend(&be);
-    printf("X9 SPK: X9Audio backend register lead=%u -> %d\n",BE_LEAD_FRAMES,e);
-    if(e){if(b.held)teardown();b.held=b.lazy=false;}
-    return e;
+    int e=0;
+    lck_mtx_lock(&spk_be_lock);
+    if(b.broken)e=EIO;
+    else if(!b.held && !b.lazy)e=ENXIO;
+    else if(b.held) {
+        X9AudioResourceStatus owner={0};
+        e=x9_audio_resources_status(&owner);
+        if(!e && (owner.version!=X9_AUDIO_RESOURCE_STATUS_VERSION ||
+           owner.owner!=X9AudioResourceSpeaker || !b.ticket || owner.ticket!=b.ticket))e=ESTALE;
+        if(!e && owner.held_error)e=EIO;
+        if(!e && b.afe_registered && b.dma && b.dma_bus)be.verified|=X9AudioNeedMemory;
+    }
+    lck_mtx_unlock(&spk_be_lock);
+    if(e)return e;
+    if(be.verified!=X9_AUDIO_REQUIRED) {
+        printf("X9 SPK: AP-only output unavailable; missing verification mask=0x%x\n",
+            X9_AUDIO_REQUIRED & ~be.verified);
+        return ENXIO;
+    }
+    /* The service takes audioLock. Never call it under spk_be_lock. */
+    return x9_audio_register_backend(&be);
 }

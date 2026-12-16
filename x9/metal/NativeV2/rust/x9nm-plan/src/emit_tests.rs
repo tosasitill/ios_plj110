@@ -64,6 +64,7 @@ struct Mock {
     images: HashMap<u64, ImageView>,
     meta_log: Vec<(u32, u32, u32, u32)>,
     scratch_next: u64,
+    compute_props: Option<ComputeProps>,
 }
 
 impl Mock {
@@ -109,7 +110,7 @@ impl Resolver for Mock {
         Ok(s)
     }
     fn props(&self) -> ComputeProps {
-        ComputeProps::unverified(4)
+        self.compute_props.unwrap_or_else(|| ComputeProps::unverified(4))
     }
     fn scratch(&mut self, bytes: u64, _align: u64) -> Result<u64, PlanError> {
         let va = self.scratch_next;
@@ -211,6 +212,43 @@ fn dispatch_programs_the_compute_registers() {
     assert_eq!([u32_at(fb, 512), u32_at(fb, 516), u32_at(fb, 520)], [4, 2, 1]);
     assert_eq!([u32_at(fb, 528), u32_at(fb, 532), u32_at(fb, 536)], [8, 8, 1]);
     assert!(r.reg64(compute_sr::TSD_0) >= UP_BASE, "LOCAL_STORAGE descriptor is in the upload window");
+}
+
+#[test]
+fn compute_scratch_matches_encoded_tls_and_sparse_workgroup_storage() {
+    // 12 active shaders, highest id 21. 8 groups use 8 WLS instances per core,
+    // even when a one-unit TLS stack is encoded as a zero size exponent.
+    for (requested, stride, shift) in [(0, 0u64, 0), (1, 16, 0), (16, 16, 0), (17, 32, 1), (104, 128, 3)] {
+        let mut m = Mock::new();
+        m.compute_props = Some(ComputeProps::from_caps(0x3300ff, 2048, 1024, (4 << 24) | 65536, 2048));
+        let sh = m.pipelines.get_mut(&1).unwrap();
+        sh.tls_size = requested;
+        sh.wls_size = 129;
+        let base = m.scratch_next;
+        let e = run(
+            &[
+                (x9nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&X9nmBindPipelinePayload { pipeline: 1 })),
+                (x9nm_opcode::DISPATCH, dispatch_payload([4, 2, 1])),
+            ],
+            &mut m,
+        ).unwrap();
+        let wls = base + stride * 2048 * 22;
+        assert_eq!(m.scratch_next, wls + 256 * 8 * 22);
+        let expected = crate::mali_v14::LocalStorage {
+            tls_size: shift,
+            tls_address_mode: u32::from(requested != 0),
+            tls_base_pointer: if requested == 0 { 0 } else { base >> 8 },
+            wls_base_pointer: wls,
+            wls_instances: 8,
+            wls_size_scale: 9,
+            ..Default::default()
+        }.pack().unwrap();
+        let tsd = Regs::of(e.stream.words()).reg64(compute_sr::TSD_0);
+        let b = up_bytes(&e, tsd, 32);
+        for (i, word) in expected.into_iter().enumerate() {
+            assert_eq!(u32_at(b, 4 * i), word, "TLS {requested} bytes, word {i}");
+        }
+    }
 }
 
 #[test]

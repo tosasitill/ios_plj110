@@ -14,24 +14,44 @@ use crate::mali_v14::ComputeSizeWorkgroup;
 use crate::pipeline::register_allocation;
 use crate::PlanError;
 
-/// Device occupancy properties (pan_kmod_dev_props). The kernel does not report these yet:
-/// see `ComputeProps::unverified` and NV/docs/emitter.md.
+/// Device occupancy properties (pan_kmod_dev_props). Host-only fixtures may omit the registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ComputeProps {
     pub max_threads_per_core: u32,
+    /// TLS residency can be reported separately; it is not a scheduling limit.
+    pub tls_instances_per_core: u32,
     pub max_tasks_per_core: u32,
     pub max_threads_per_wg: u32,
     pub registers_per_core: u32,
     /// Shader cores (util_bitcount64(compute_core_mask)).
     pub core_count: u32,
-    /// Highest core id + 1 (pan_query_core_id_range); the device uses the core count.
+    /// Highest core id + 1 (pan_query_core_id_range), including holes in a sparse mask.
     pub core_id_range: u32,
 }
 
 impl ComputeProps {
-    /// Placeholder values until the kernel reports the MT6993 properties. Not verified on hardware.
+    /// Placeholder values for host resolvers without device registers.
     pub fn unverified(core_count: u32) -> Self {
-        Self { max_threads_per_core: 2048, max_tasks_per_core: 4, max_threads_per_wg: 1024, registers_per_core: 65536, core_count, core_id_range: core_count }
+        Self { max_threads_per_core: 2048, tls_instances_per_core: 2048, max_tasks_per_core: 4, max_threads_per_wg: 1024,
+               registers_per_core: 65536, core_count, core_id_range: core_count }
+    }
+
+    /// Builds occupancy properties from kernel capability registers, falling back to `unverified`
+    /// defaults only for fields left zero by minimal host mocks.
+    pub fn from_caps(shader_present: u64, max_threads: u32, max_workgroup_threads: u32, thread_features: u32, tls_alloc: u32) -> Self {
+        let core_count = shader_present.count_ones();
+        let defaults = Self::unverified(core_count);
+        let nonzero = |value, fallback| if value != 0 { value } else { fallback };
+        let max_threads_per_core = nonzero(max_threads, defaults.max_threads_per_core);
+        Self {
+            max_threads_per_core,
+            tls_instances_per_core: nonzero(tls_alloc, max_threads_per_core),
+            max_tasks_per_core: nonzero(thread_features >> 24, defaults.max_tasks_per_core),
+            max_threads_per_wg: nonzero(max_workgroup_threads, defaults.max_threads_per_wg),
+            registers_per_core: nonzero(thread_features & 0x3f_ffff, defaults.registers_per_core),
+            core_count,
+            core_id_range: 64 - shader_present.leading_zeros(),
+        }
     }
 }
 
@@ -81,6 +101,15 @@ pub fn stack_shift(size: u32) -> u32 {
     }
 }
 
+/// pan_get_total_stack_size: hardware TLS stride per thread is 16 << stack_shift(size).
+pub fn total_tls_bytes(tls_size: u32, instances_per_core: u32, core_id_range: u32) -> u64 {
+    if tls_size == 0 {
+        return 0;
+    }
+    let per_thread = 16u64 << stack_shift(tls_size);
+    per_thread.saturating_mul(u64::from(instances_per_core)).saturating_mul(u64::from(core_id_range))
+}
+
 /// pan_wls_adjust_size.
 pub fn wls_adjust(size: u32) -> u32 {
     size.max(128).next_power_of_two()
@@ -103,7 +132,11 @@ pub fn wls_instances(local: [u32; 3], p: &ComputeProps, dim: Option<[u32; 3]>) -
     let max_per_core = (workgroups_per_task(local, p) * p.max_tasks_per_core).next_power_of_two();
     match dim {
         None => max_per_core,
-        Some(d) => d.iter().map(|x| x.next_power_of_two()).product::<u32>().min(max_per_core),
+        // A large 3D grid can have more than u32::MAX groups even when
+        // the per-core result is tiny. Cap before multiplying dimensions.
+        Some(d) => d.into_iter().fold(1u32, |instances, n| {
+            instances.saturating_mul(n.min(max_per_core).next_power_of_two()).min(max_per_core)
+        }),
     }
 }
 
@@ -149,10 +182,14 @@ pub struct LocalStorageInfo {
 pub fn pack_local_storage(i: &LocalStorageInfo) -> Result<[u8; 32], PlanError> {
     use crate::mali_v14::LocalStorage;
     let mut ls = LocalStorage::default();
-    if i.tls_shift != 0 {
+    // A 1..=16 byte stack also has shift zero. Only the absence of a scratch
+    // allocation means this dispatch has no TLS.
+    if i.tls_ptr != 0 {
         ls.tls_size = i.tls_shift;
         ls.tls_address_mode = 1; // MALI_ADDRESS_MODE_PACKED
         ls.tls_base_pointer = i.tls_ptr >> 8;
+    } else if i.tls_shift != 0 {
+        return Err(PlanError::InvalidArgument("TLS allocation missing"));
     }
     if i.wls_instances != 0 {
         ls.wls_base_pointer = i.wls_ptr;
@@ -230,6 +267,8 @@ mod tests {
         assert_eq!(max_thread_count(&p8(), 40), 1024.min(2048).min(65536 / 64));
         // 8 workgroups per task x 4 tasks per core = 32 (already a power of two).
         assert_eq!(wls_instances([8, 8, 1], &p8(), None), 32);
+        assert_eq!(wls_instances([8, 8, 1], &p8(), Some([2048; 3])), 32);
+        assert_eq!(wls_instances([8, 8, 1], &p8(), Some([2, 3, 1])), 8);
         assert_eq!(total_wls_bytes(100, 2, 4), 128 * 2 * 4);
     }
 
@@ -264,5 +303,30 @@ mod tests {
         let expect = LocalStorage { wls_instances: 32, wls_size_scale: 2, wls_base_pointer: 0x9000, ..expect };
         assert_eq!(both, ls_bytes(&expect));
         assert_ne!(tls, both);
+    }
+
+    #[test]
+    fn tls_size_and_sparse_core_id_range() {
+        let p = ComputeProps::from_caps(0x3300ff, 2048, 1024, (4 << 24) | 65536, 2048);
+        assert_eq!(p.core_count, 12);
+        assert_eq!(p.core_id_range, 22);
+        assert_eq!(p.max_threads_per_core, 2048);
+        assert_eq!(p.max_tasks_per_core, 4);
+        assert_eq!(p.max_threads_per_wg, 1024);
+        assert_eq!(p.registers_per_core, 65536);
+        assert_eq!(stack_shift(104), 3);
+        assert_eq!(total_tls_bytes(104, p.tls_instances_per_core, p.core_id_range), 128 * 2048 * 22);
+        assert_eq!(total_tls_bytes(0, p.tls_instances_per_core, p.core_id_range), 0);
+    }
+
+    #[test]
+    fn tls_residency_is_not_thread_occupancy() {
+        for (tls, expected) in [(0, 1024), (512, 512), (2048, 2048)] {
+            let p = ComputeProps::from_caps(0x1001, 1024, 1024, (4 << 24) | 65536, tls);
+            assert_eq!(p.tls_instances_per_core, expected);
+            assert_eq!(workgroups_per_task([8, 8, 1], &p), 4);
+            assert_eq!(wls_instances([8, 8, 1], &p, None), 16);
+        }
+        assert_eq!(ComputeProps::from_caps(0x0f, 0, 0, 0, 0), ComputeProps::unverified(4));
     }
 }

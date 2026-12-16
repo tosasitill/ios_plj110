@@ -22,11 +22,30 @@ static void check(MTLTextureDescriptor *desc, uint64_t capacity, bool compact) {
 
 int main() {
     @autoreleasepool {
+        constexpr auto hdr = MTLPixelFormatRGBA16Float;
+        constexpr MTLTextureUsage target = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+        constexpr MTLTextureUsage hinted = target | 0x10000UL;
+        assert(x9nmv2_planner_usage(MTLPixelFormatBGRA8Unorm, MTLTextureType2D, hinted) == target);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, hinted) == target);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, target) == target);
+        assert(x9nmv2_planner_usage(MTLPixelFormatRGBA8Unorm, MTLTextureType2D, hinted) == hinted);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2DArray, hinted) == hinted);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x10001UL) == 0x10001UL);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x10007UL) == 0x10007UL);
+        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x30005UL) == 0x30005UL);
         auto *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                     width:86 height:86 mipmapped:NO];
         d.storageMode = MTLStorageModePrivate;
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         check(d, 131072, true);   // two fit instead of one
+        d.usage = hinted;
+        check(d, 131072, true);   // 24A446 private usage flag 0x10000 still compacts
+        assert(d.usage == hinted);
+        d.usage = hinted | MTLTextureUsageShaderWrite;
+        check(d, 131072, false);
+        d.usage = hinted | 0x20000UL;
+        check(d, 131072, false);
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         check(d, 65536, true);    // one fits instead of none
         check(d, 147456, false);  // two already fit
         check(d, 98304, false);   // either way, just one

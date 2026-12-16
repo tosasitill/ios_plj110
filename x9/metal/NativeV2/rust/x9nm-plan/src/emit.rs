@@ -2159,10 +2159,12 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         let mut tls_shift = 0;
         let mut tls_ptr = 0;
         if sh.tls_size > 0 {
-            let per_thread = sh.tls_size.div_ceil(16) * 16;
-            let threads = props.max_threads_per_core.saturating_mul(props.core_id_range.max(1));
-            tls_ptr = self.r.scratch(u64::from(per_thread) * u64::from(threads), ScratchPool::GRANULE)?;
             tls_shift = dispatch::stack_shift(sh.tls_size);
+            let bytes = dispatch::total_tls_bytes(sh.tls_size, props.tls_instances_per_core, props.core_id_range.max(1));
+            tls_ptr = self.r.scratch(bytes, ScratchPool::GRANULE)?;
+            if tls_ptr == 0 || tls_ptr % ScratchPool::GRANULE != 0 {
+                return Err(PlanError::InvalidArgument("invalid TLS allocation"));
+            }
         }
         let (mut wls_instances, mut wls_scale, mut wls_ptr) = (0, 0, 0);
         let wls_total = sh.wls_size.saturating_add(dyn_tg);

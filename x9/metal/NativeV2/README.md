@@ -39,6 +39,28 @@ clang++ -std=c++20 -O1 -Wall -Wextra -Werror -Wl,-dead_strip \
   air-to-nir/src/x9nm_cache.cpp -o "$testdir/cache-dirs" && "$testdir/cache-dirs"
 ```
 
+## 24A446：2D 颜色视图与自动堆
+
+`backboardd` 对 110×14、170×72、170×74 的 RGBA16Float 2D 视图报告
+`invalid argument: view usage`，相邻的根纹理记录均为 `usage=0x10005`。
+[视图和堆布局](objc/X9NMV2TextureUsage.h)只把 BGRA8Unorm / RGBA16Float 的 **2D、0x10005**
+映射为规划器的 ShaderRead | RenderTarget；不改对外 usage，不泛化到其他位、类型或格式。
+Rust 仍会拒绝未经转换的私有位。这能解释这些视图被拒，不能据此判定壁纸过曝或新增失败已修好。
+
+本目录下的主机验证（不需要 GPU；要求已安装 Apple 命令行工具和 Rust）：
+
+```sh
+export DEVELOPER_DIR=/Library/Developer/CommandLineTools
+export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
+export CARGO_TARGET_DIR="$PWD/rust/target"
+cargo build --offline --locked --manifest-path rust/Cargo.toml -p x9nm-ffi &&
+xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -fblocks -Iobjc -fsanitize=address,undefined \
+  tools/tests/test_heap_layout_host.mm -framework Foundation -framework Metal \
+  "$CARGO_TARGET_DIR/debug/libx9nm_ffi.a" -o "$CARGO_TARGET_DIR/heap-test" &&
+"$CARGO_TARGET_DIR/heap-test"
+cargo test --offline --locked --manifest-path rust/Cargo.toml -p x9nm-plan backboard_color_targets
+```
+
 ## Objective-C++ 前端：回调与编译线程
 
 只借鉴 UniXNU NativeMetal 的两项前端策略，未引入 Adreno 数据结构或提交路径。

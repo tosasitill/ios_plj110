@@ -300,27 +300,54 @@ enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254, kBeaconCache = 390,
 };
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
 enum { kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
 
 struct channel { uint32_t version, channel, flags; };
 struct channels_list { uint32_t version, count; channel list[401]; uint32_t unused; };
+struct channels_info {
+  uint32_t version;
+  uint8_t pad0[8];
+  uint16_t count;
+  uint8_t pad1[0x320];
+  uint8_t ch_num[400];
+  uint8_t indoor_restricted[400];
+  uint8_t dfs[400];
+  uint8_t passive[400];
+  uint8_t is_40mhz[400];
+  uint8_t is_80mhz[400];
+  uint8_t pad2[0x642];
+  uint32_t ch_bitmap[400];
+  uint8_t pad3[0x190];
+  uint8_t is_6g[400];
+  uint8_t pad4[0xaf0];
+};
 struct scan_result {
   uint32_t version; channel ch; uint16_t noise_known; int16_t noise, snr, rssi; uint16_t beacon_interval, capability; uint8_t bssid[6];
   uint8_t rate_count, unused0; uint32_t rates[15]; uint8_t ssid_length, ssid[32], unused1[3]; uint32_t age_ms; uint8_t flags, unused2;
-  uint16_t elements_length; uint8_t elements[1024];
+  uint16_t elements_length; uint8_t elements[2048]; uint8_t tail[92];
 };
 struct assoc_request {
   uint32_t version; uint16_t mode, auth_lower, auth_upper, unused0; uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused1[2];
   uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64]; uint8_t rest[0x250 - 0x88];
 };
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
-static_assert(sizeof(scan_result) == 1164 && __builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
+static_assert(sizeof(scan_result) == 2280 && __builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
               __builtin_offsetof(scan_result, elements) == 0x8c, "scan result layout");
 static_assert(sizeof(assoc_request) == 592 && __builtin_offsetof(assoc_request, key) == 0x48, "association layout");
 static_assert(sizeof(channels_list) == 4824, "channel list layout");
+static_assert(sizeof(channels_info) == 10016 &&
+              __builtin_offsetof(channels_info, count) == 0x000c &&
+              __builtin_offsetof(channels_info, ch_num) == 0x032e &&
+              __builtin_offsetof(channels_info, indoor_restricted) == 0x04be &&
+              __builtin_offsetof(channels_info, dfs) == 0x064e &&
+              __builtin_offsetof(channels_info, passive) == 0x07de &&
+              __builtin_offsetof(channels_info, is_40mhz) == 0x096e &&
+              __builtin_offsetof(channels_info, is_80mhz) == 0x0afe &&
+              __builtin_offsetof(channels_info, ch_bitmap) == 0x12d0 &&
+              __builtin_offsetof(channels_info, is_6g) == 0x1aa0, "channels info layout");
 static_assert(sizeof(link_event) == 32, "link event layout");
 
 ifnet_t gIf;
@@ -329,7 +356,23 @@ bool gPower = true;
 bool gKeyed;
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
 int gAssocResult = kAssocOk;
-unsigned gScanCursor, gScanning, gResultsShown;
+// Copyout can sleep across a cache reset. Keep an epoch above the index so
+// even a reset from index 0 to index 0 invalidates the outstanding read.
+struct scan_cursor {
+  uint64_t state;
+  uint64_t snapshot() const { return __atomic_load_n(&state, __ATOMIC_ACQUIRE); }
+  static uint64_t next_epoch(uint64_t old) { return ((old >> 32) + 1) << 32; }
+  bool advance(uint64_t old, uint64_t next) {
+    return __atomic_compare_exchange_n(&state, &old, next, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+  }
+  void reset() {
+    uint64_t old;
+    do { old = snapshot(); } while (!advance(old, next_epoch(old)));
+  }
+};
+scan_cursor gScanCursor, gBeaconCursor;
+unsigned gResultsShown;
+void reset_scan_cursors() { gScanCursor.reset(); gBeaconCursor.reset(); }
 uint32_t gLogged[256 / 32];
 uint32_t gRequests, gRefused;
 thread_call_t gCachedScan;
@@ -353,7 +396,7 @@ void post_link(bool up) {
   x9_kev_post(&msg);
 }
 
-void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); gScanCursor = 0; post_event(kEvScanDone, nullptr, 0); }
+void on_scan_done() { reset_scan_cursors(); post_event(kEvScanDone, nullptr, 0); }
 void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
 void on_connect_done(int result) {
   gAssocResult = result == RES_OK ? kAssocOk : result == RES_BAD_KEY ? kAssocBadKey : result == RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
@@ -411,6 +454,7 @@ void if_event_stub(ifnet_t, const struct kev_msg *) {}
 
 void fill_channel(channel &c, uint32_t mhz) {
   c.version = 1;
+  if (mhz == 0) { c.channel = 0; c.flags = 0; return; }
   if (mhz >= 4900) { c.channel = (mhz - 5000) / 5; c.flags = 0x2 | 0x10; } else { c.channel = mhz == 2484 ? 14 : (mhz - 2407) / 5; c.flags = 0x2 | 0x8; }
 }
 void fill_result(scan_result &r, const bss_info &b) {
@@ -446,7 +490,7 @@ void country(char cc[3]) {
 }
 int map_state(unsigned s) { switch (s) { case STA_SCANNING: return 1; case STA_AUTH: return 2; case STA_ASSOC: case STA_KEYS: return 3; case STA_UP: return 4; default: return 0; } }
 
-union Out { uint8_t raw[5120]; channels_list chans; scan_result res; };
+union Out { uint8_t raw[10016]; channels_list chans; channels_info chinfo; scan_result res; };
 
 int apple80211(bool set, apple80211req &rq) {
   sta_status st; sta_status_get(&st);
@@ -465,8 +509,8 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;
       if (st.state >= STA_AUTH && sta_bss_count() > 0) {   /* joined: answer from the cache */
         if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
-        gScanning = 1; gScanCursor = 0; gResultsShown = 24; uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
-      gScanning = 1; gScanCursor = 0; gResultsShown = 0; sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
+        reset_scan_cursors(); __atomic_store_n(&gResultsShown, 24u, __ATOMIC_RELAXED); uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
+      reset_scan_cursors(); __atomic_store_n(&gResultsShown, 0u, __ATOMIC_RELAXED); sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
     case kAssociate: {
       assoc_request a; if (copy_in(rq, &a, sizeof a)) return EFAULT;
       if (a.ssid_length > 32) return EINVAL;
@@ -513,7 +557,8 @@ int apple80211(bool set, apple80211req &rq) {
       }
       memset(kb, 0, sizeof kb);
       return 0; }
-    case kScanCacheClear: case kLocale: case kCountryCode: case kPowerSave: case kAuthType: return 0;
+    case kScanCacheClear: reset_scan_cursors(); return 0;
+    case kLocale: case kCountryCode: case kPowerSave: case kAuthType: return 0;
     default: return EOPNOTSUPP;
     }
   }
@@ -545,12 +590,34 @@ int apple80211(bool set, apple80211req &rq) {
     static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };
     for (uint16_t f : known) { fill_channel(out.chans.list[n], f); out.chans.list[n].flags |= 0x80; n++; }
     out.chans.count = n; return copy_out(rq, &out.chans, sizeof out.chans); }
-  case kScanResult: {
-    bss_info b; const int count = sta_bss_count();
-    if (gScanCursor >= static_cast<unsigned>(count) || sta_bss_get(static_cast<int>(gScanCursor), &b)) { gScanCursor = 0; return EIO; }
-    gScanCursor++; fill_result(out.res, b);
-    if (gResultsShown < 24) { ++gResultsShown; log("scan result %u: %u MHz, %d dBm, %.*s", gScanCursor, b.freq_mhz, b.signal_dbm, b.ssid_len, reinterpret_cast<const char *>(b.ssid)); }
-    return copy_out(rq, &out.res, sizeof out.res); }
+  case kChannelsInfo: {
+    out.chinfo.version = 1; unsigned count = 0;
+    static const uint16_t known[] = { 2412, 2417, 2422, 2427, 2432, 2437, 2442, 2447, 2452, 2457, 2462, 5180, 5200, 5220, 5240, 5745, 5765, 5785, 5805, 5825 };
+    for (uint16_t freq : known) {
+      channel ch = {};
+      fill_channel(ch, freq);
+      out.chinfo.ch_num[count] = static_cast<uint8_t>(ch.channel);
+      out.chinfo.ch_bitmap[count] = ch.flags | 0x80u;
+      count++;
+    }
+    out.chinfo.count = static_cast<uint16_t>(count);
+    return copy_out(rq, &out.chinfo, sizeof out.chinfo); }
+  case kScanResult: case kBeaconCache: {
+    scan_cursor &cursor = type == kScanResult ? gScanCursor : gBeaconCursor;
+    const uint64_t snapshot = cursor.snapshot();
+    const unsigned idx = static_cast<uint32_t>(snapshot);
+    bss_info b;
+    if (idx >= static_cast<unsigned>(sta_bss_count()) || sta_bss_get(static_cast<int>(idx), &b)) {
+      return cursor.advance(snapshot, scan_cursor::next_epoch(snapshot)) ? EIO : EAGAIN;
+    }
+    fill_result(out.res, b);
+    const int err = copy_out(rq, &out.res, sizeof out.res);
+    if (err) return err;
+    if (!cursor.advance(snapshot, snapshot + 1)) return EAGAIN;
+    if (type == kScanResult && __atomic_load_n(&gResultsShown, __ATOMIC_RELAXED) < 24 &&
+        __atomic_fetch_add(&gResultsShown, 1u, __ATOMIC_RELAXED) < 24)
+      log("scan result %u: %u MHz, %d dBm", idx + 1, b.freq_mhz, b.signal_dbm);
+    return 0; }
   case kCurrentNetwork: {
     if (st.state < STA_ASSOC) return ENOENT;
     bss_info b; const int count = sta_bss_count();

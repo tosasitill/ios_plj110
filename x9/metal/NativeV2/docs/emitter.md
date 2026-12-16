@@ -44,9 +44,10 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Unverified on hardware
 
-- `ComputeProps` is a guess (2048 threads, 4 tasks, 1024 per workgroup, 65536 registers, core count from the
-  shader-present mask). `ComputeProps::unverified` marks it. Task axis and WLS instance counts depend on it.
-- TLS and WLS sizing: the rounding and instance arithmetic are mirrored from PanVK but not measured on X9.
+- The FFI passes the device's thread, task, workgroup, register and TLS limits to `ComputeProps::from_caps`.
+  Missing fields in minimal host fixtures use `ComputeProps::unverified` defaults. Scheduling uses the number
+  of active cores, but TLS and WLS span the highest core ID plus one. A nonempty 1–16 byte stack is packed
+  with shift zero and still needs a TLS base. Host tests inspect emitted descriptors, not device execution.
 - RESOURCE table alignment: the table is assumed to need only 1-byte alignment in the upload window.
 - Dynamic threadgroup memory layout: the offset of each threadgroup-memory binding is not checked against
   a shader that reads it.
@@ -89,7 +90,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 - Upload window: 4 MiB GPU-read ring, 1 MiB reservable per batch. A batch whose image plus stream exceed the
   window is refused with ERR_NO_MEMORY; a full window waits for the oldest submission first.
-- Scratch pool (TLS/WLS, tiler heap): 8 MiB GPU read/write, 4 KiB granules. Blocks return when the batch completes.
+- Scratch pool (TLS/WLS, tiler heap): 48 MiB GPU read/write, 4 KiB granules. Blocks return when the batch completes.
   A batch's draw passes share one tiler heap and geometry area (1 MiB chunk and 512 KiB geometry, about 1.5 MiB), so
   the pool does not grow with the number of passes.
 - Ranges: at most 4096 per submit after merging per buffer object and cache operation; more is refused with ERR_NO_MEMORY.

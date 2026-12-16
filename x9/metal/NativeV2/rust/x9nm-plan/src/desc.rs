@@ -925,6 +925,21 @@ mod tests {
     const PAYLOAD: u64 = 0x2000_0000;
 
     #[test]
+    fn backboard_color_targets_need_only_public_planner_bits() {
+        for fmt in [BGRA8, 115 /* RGBA16Float */] {
+            for layout in [x9nm_image_layout::LINEAR, x9nm_image_layout::U_INTERLEAVED_16X16] {
+                let mut v = view(fmt, 170, 74, 1, mtl::TEXTURE_TYPE_2D, 1, 1, layout);
+                v.usage = 0x10005;
+                assert!(matches!(texture_payload_bytes(&v), Err(PlanError::InvalidArgument("view usage"))));
+                v.usage = mtl::USAGE_SHADER_READ | mtl::USAGE_RENDER_TARGET;
+                let bytes = texture_payload_bytes(&v).unwrap();
+                assert!(bytes > 0);
+                assert_eq!(texture(&v, BASE, PAYLOAD).unwrap().planes.len() as u64, bytes);
+            }
+        }
+    }
+
+    #[test]
     fn linear_buffer_view_footprint_is_tight() {
         // 528: CA's A8Unorm 435x138 texture over a buffer at offset 64, bytesPerRow 448.
         let mut v = view(1, 435, 138, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
