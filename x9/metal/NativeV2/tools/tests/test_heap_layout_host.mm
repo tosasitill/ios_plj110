@@ -27,6 +27,9 @@ int main() {
         d.storageMode = MTLStorageModePrivate;
         d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         check(d, 131072, true);   // two fit instead of one
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget | 0x10000UL;
+        check(d, 131072, true);   // 24A446 private usage flag 0x10000 still compacts
+        d.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         check(d, 65536, true);    // one fits instead of none
         check(d, 147456, false);  // two already fit
         check(d, 98304, false);   // either way, just one

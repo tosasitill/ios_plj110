@@ -13,7 +13,7 @@ static inline void x9nmv2_fit_heap_target(MTLTextureDescriptor *desc, uint64_t c
         desc.pixelFormat != MTLPixelFormatRGBA16Float || desc.storageMode != MTLStorageModePrivate ||
         desc.textureType != MTLTextureType2D || desc.depth != 1 || desc.arrayLength != 1 ||
         desc.mipmapLevelCount != 1 || desc.sampleCount != 1 ||
-        desc.usage != (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)) return;
+        (desc.usage & ~0x10000UL) != (MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget)) return;
 
     const X9nmTextureDesc linear = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height,
                                     1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, 0};
