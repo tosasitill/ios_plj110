@@ -16,6 +16,7 @@
 //
 // UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
 #import "X9NMV2Internal.h"
+#include "X9NMV2CompilerWorker.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -645,19 +646,6 @@ extern "C" void x9nmv2_compiler_attach(id device) {
 
 typedef void (^X9NMV2CodeGenReply)(int32_t status, const void *reply, size_t length, const char *message);
 
-static void *x9nmv2_run_block(void *block) { @autoreleasepool { ((__bridge void (^)(void))block)(); } return nullptr; }
-// The compiler recurses deeply; a dispatch worker's 512 KiB stack is not enough (legacy finding), so a
-// request runs on its own 16 MiB-stack thread with the caller waiting.
-static bool x9nmv2_on_large_stack(void (^body)(void)) {
-    pthread_attr_t attr;
-    pthread_t thread;
-    if (pthread_attr_init(&attr)) return false;
-    const bool made = !pthread_attr_setstacksize(&attr, 16u << 20) && !pthread_create(&thread, &attr, x9nmv2_run_block, (__bridge void *)body);
-    pthread_attr_destroy(&attr);
-    if (!made) return false;
-    return pthread_join(thread, nullptr) == 0;
-}
-
 struct X9NMV2MslCacheHeader { uint32_t magic, warningBytes; uint64_t metallibBytes; unsigned char digest[CC_SHA256_DIGEST_LENGTH]; };
 static const uint32_t kX9MslCacheMagic = 0x32435358;   // "XSC2"
 
@@ -716,7 +704,6 @@ static NSData *x9nmv2_codegen_request(uint32_t type, const std::vector<uint8_t> 
     static void (*build)(void *, void *, uint32_t, const void *, size_t, X9NMV2CodeGenReply);
     static unsigned char compilerUuid[16];
     static dispatch_once_t once;
-    static std::mutex lock;
     dispatch_once(&once, ^{
         static const char kFramework[] = "/System/Library/PrivateFrameworks/MTLCompiler.framework";
         // The system top-level path, the version Metal.framework itself names, or Current; never a guess
@@ -772,8 +759,8 @@ static NSData *x9nmv2_codegen_request(uint32_t type, const std::vector<uint8_t> 
     __block NSString *warned = nil, *message = nil;
     __block bool called = false;
     {
-        std::lock_guard<std::mutex> guard(lock);
-        const bool ran = x9nmv2_on_large_stack(^{
+        static X9NMV2CompilerWorker worker;
+        const bool ran = worker.run(^{
             build(service, nullptr, type, request.data(), request.size(), ^(int32_t status, const void *reply, size_t length, const char *why) {
                 called = true;
                 uint32_t header = 0, warning = 0;
@@ -787,7 +774,7 @@ static NSData *x9nmv2_codegen_request(uint32_t type, const std::vector<uint8_t> 
                 metallib = [NSData dataWithBytes:(const uint8_t *)reply + header + warning length:length - header - warning];
             });
         });
-        if (!ran) message = @"Metal compiler worker could not create/join its 16 MiB stack";
+        if (!ran) message = @"Metal compiler worker could not run on its 16 MiB stack";
     }
     if (!called && !message) message = @"the Metal compiler did not answer synchronously";
     *warnings = warned;
