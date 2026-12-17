@@ -104,8 +104,176 @@ struct Slab {
     ranges: RangeAllocator,
 }
 
+/// Open-addressing map from a sequentially-issued id/handle to its entry. Ids are issued sequentially and
+/// looked up on every bind, resolve and commit (note_commit touches every resource a
+/// batch names); a BTreeMap made that a pointer-chasing tree walk per lookup. This is
+/// one or two cache lines per lookup, with tombstone cleanup on rehash. Iteration
+/// order is slot order, not id order: callers only count, collect-then-sort, or
+/// discard volatile resources, none of which depend on order.
+pub(super) struct IdMap<V> {
+    slots: Vec<Option<(u64, Option<Box<V>>)>>,
+    len: usize,
+    tombs: usize,
+}
+
+impl<V> IdMap<V> {
+    fn new() -> Self {
+        Self { slots: Vec::new(), len: 0, tombs: 0 }
+    }
+    fn hash(id: u64) -> u64 {
+        // splitmix64 finalizer: sequential ids spread across the table.
+        let mut z = id.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+    fn probe(&self, id: u64) -> Option<usize> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::hash(id) as usize) & mask;
+        loop {
+            match &self.slots[i] {
+                None => return None,
+                Some((k, _)) if *k == id => return Some(i),
+                Some((k, _)) if *k == u64::MAX => {} // tombstone: keep probing
+                Some(_) => {}
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    pub(super) fn get(&self, id: &u64) -> Option<&V> {
+        self.probe(*id).map(|i| &**self.slots[i].as_ref().unwrap().1.as_ref().unwrap())
+    }
+    pub(super) fn get_mut(&mut self, id: &u64) -> Option<&mut V> {
+        let i = self.probe(*id)?;
+        Some(&mut **self.slots[i].as_mut().unwrap().1.as_mut().unwrap())
+    }
+    pub(super) fn contains_key(&self, id: &u64) -> bool {
+        self.probe(*id).is_some()
+    }
+    pub(super) fn insert(&mut self, id: u64, r: V) {
+        debug_assert!(id != u64::MAX, "tombstone sentinel");
+        if self.slots.is_empty() || (self.len + self.tombs + 1) * 10 > self.slots.len() * 7 {
+            self.rehash();
+        }
+        let mask = self.slots.len() - 1;
+        let mut i = (Self::hash(id) as usize) & mask;
+        let mut tomb = None;
+        loop {
+            match &self.slots[i] {
+                None => {
+                    let at = tomb.unwrap_or(i);
+                    if tomb.is_some() {
+                        self.tombs -= 1;
+                    }
+                    self.slots[at] = Some((id, Some(Box::new(r))));
+                    self.len += 1;
+                    return;
+                }
+                Some((k, _)) if *k == id => {
+                    self.slots[i] = Some((id, Some(Box::new(r))));
+                    return;
+                }
+                Some((k, _)) if *k == u64::MAX => {
+                    tomb.get_or_insert(i);
+                }
+                Some(_) => {}
+            }
+            i = (i + 1) & mask;
+        }
+    }
+    pub(super) fn remove(&mut self, id: &u64) -> Option<V> {
+        let i = self.probe(*id)?;
+        let (_, r) = self.slots[i].replace((u64::MAX, None))?;
+        let r = r?;
+        self.len -= 1;
+        self.tombs += 1;
+        Some(*r)
+    }
+    fn rehash(&mut self) {
+        let cap = if self.slots.is_empty() {
+            64
+        } else if (self.len + 1) * 10 > self.slots.len() * 7 {
+            self.slots.len() * 2
+        } else {
+            self.slots.len()
+        };
+        let mut fresh: Vec<Option<(u64, Option<Box<V>>)>> = Vec::new();
+        fresh.resize_with(cap, || None);
+        let mask = cap - 1;
+        for slot in self.slots.drain(..) {
+            if let Some((k, v)) = slot {
+                if k == u64::MAX {
+                    continue;
+                }
+                let mut i = (Self::hash(k) as usize) & mask;
+                while fresh[i].is_some() {
+                    i = (i + 1) & mask;
+                }
+                fresh[i] = Some((k, v));
+            }
+        }
+        self.slots = fresh;
+        self.tombs = 0;
+    }
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&u64, &V)> {
+        self.slots.iter().flatten().filter(|(k, _)| *k != u64::MAX).map(|(k, v)| (k, &**v.as_ref().unwrap()))
+    }
+    pub(super) fn values(&self) -> impl Iterator<Item = &V> {
+        self.iter().map(|(_, v)| v)
+    }
+    pub(super) fn keys(&self) -> impl Iterator<Item = &u64> {
+        self.iter().map(|(k, _)| k)
+    }
+}
+
+impl<'a, V> IntoIterator for &'a IdMap<V> {
+    type Item = (&'a u64, &'a V);
+    type IntoIter = Box<dyn Iterator<Item = Self::Item> + 'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(self.iter())
+    }
+}
+
+impl<V: 'static> IntoIterator for IdMap<V> {
+    type Item = (u64, V);
+    type IntoIter = Box<dyn Iterator<Item = Self::Item>>;
+    fn into_iter(self) -> Self::IntoIter {
+        Box::new(
+            self.slots
+                .into_iter()
+                .flatten()
+                .filter(|(k, _)| *k != u64::MAX)
+                .map(|(k, v)| (k, *v.unwrap())),
+        )
+    }
+}
+
+impl<V> core::ops::Index<&u64> for IdMap<V> {
+    type Output = V;
+    fn index(&self, id: &u64) -> &V {
+        self.get(id).expect("IdMap index of unknown id")
+    }
+}
+
+impl<V> Default for IdMap<V> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<V> IdMap<V> {
+    pub(super) fn clear(&mut self) {
+        self.slots.clear();
+        self.len = 0;
+        self.tombs = 0;
+    }
+}
+
 pub(super) struct ResState {
-    resources: BTreeMap<u64, Resource>,
+    resources: IdMap<Resource>,
     next_id: u64,
     pool: BoPool<Bo>,
     slabs: Vec<Option<Slab>>,
@@ -127,7 +295,7 @@ unsafe impl Send for ResState {}
 impl Default for ResState {
     fn default() -> Self {
         Self {
-            resources: BTreeMap::new(),
+            resources: IdMap::new(),
             next_id: 1,
             pool: BoPool::new(PoolCaps::DEFAULT),
             slabs: Vec::new(),
@@ -350,24 +518,31 @@ impl Device {
     }
 
     fn info_locked(g: &Inner, id: u64) -> Option<X9nmResourceInfo> {
-        let r = g.res.resources.get(&id)?;
-        let (va, cpu, offset, handle): (u64, *mut u8, u64, u32) = match &r.backing {
-            Backing::Own(b) => (b.va, b.cpu, 0, b.handle),
-            Backing::HostView { bo, offset } => (bo.va + offset, bo.cpu.wrapping_add(*offset as usize), *offset, bo.handle),
-            Backing::Discarded { va, .. } => (*va, core::ptr::null_mut(), 0, 0),
+        Self::info_of(g, id, g.res.resources.get(&id)?).map(|(info, _)| info)
+    }
+
+    /// [info_locked] for an already-looked-up resource, plus the byte size of the BO
+    /// behind it (what didModifyRange: needs for cache maintenance). One map lookup
+    /// total instead of a lookup per question plus a scan of every resource for the BO.
+    fn info_of(g: &Inner, id: u64, r: &Resource) -> Option<(X9nmResourceInfo, u64)> {
+        let (va, cpu, offset, handle, bo_bytes): (u64, *mut u8, u64, u32, u64) = match &r.backing {
+            Backing::Own(b) => (b.va, b.cpu, 0, b.handle, b.bytes),
+            Backing::HostView { bo, offset } => (bo.va + offset, bo.cpu.wrapping_add(*offset as usize), *offset, bo.handle, bo.bytes),
+            Backing::Discarded { va, .. } => (*va, core::ptr::null_mut(), 0, 0, 0),
             Backing::Slab { slab, offset } => {
                 let s = g.res.slabs[*slab].as_ref()?;
-                (s.bo.va + offset, unsafe { s.bo.cpu.add(*offset as usize) }, *offset, s.bo.handle)
+                (s.bo.va + offset, unsafe { s.bo.cpu.add(*offset as usize) }, *offset, s.bo.handle, s.bo.bytes)
             }
             Backing::Heap { heap, offset, .. } => {
                 let h = g.res.resources.get(heap)?;
                 match &h.backing {
-                    Backing::Own(b) => (b.va + offset, unsafe { b.cpu.add(*offset as usize) }, *offset, b.handle),
+                    Backing::Own(b) => (b.va + offset, unsafe { b.cpu.add(*offset as usize) }, *offset, b.handle, b.bytes),
                     _ => return None,
                 }
             }
         };
-        Some(X9nmResourceInfo { id, gpu_va: va, cpu: cpu.cast(), bytes: r.bytes, offset, bo_handle: handle, kind: r.kind, purgeable: r.purge.state() as u16 })
+        let info = X9nmResourceInfo { id, gpu_va: va, cpu: cpu.cast(), bytes: r.bytes, offset, bo_handle: handle, kind: r.kind, purgeable: r.purge.state() as u16 };
+        Some((info, bo_bytes))
     }
 
     fn live_mut(g: &mut Inner, id: u64) -> Result<&mut Resource> {
@@ -394,11 +569,11 @@ impl Device {
 
     /// CPU address and size of a live resource (the line-fill expansion reads index contents at lowering).
     pub(super) fn live_cpu_range(g: &Inner, id: u64) -> Result<(*const u8, u64)> {
-        match g.res.resources.get(&id) {
-            Some(r) if !r.released => {}
+        let r = match g.res.resources.get(&id) {
+            Some(r) if !r.released => r,
             _ => return Err(Error::new(ERR_INVALID_ARG, "resource id")),
-        }
-        let info = Self::info_locked(g, id).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
+        };
+        let (info, _) = Self::info_of(g, id, r).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
         if info.cpu.is_null() {
             return Err(Error::new(ERR_INVALID_ARG, "resource has no CPU mapping"));
         }
@@ -416,11 +591,11 @@ impl Device {
     }
 
     pub(super) fn live_gpu_range(g: &Inner, id: u64) -> Result<(u64, u64)> {
-        match g.res.resources.get(&id) {
-            Some(r) if !r.released => {}
+        let r = match g.res.resources.get(&id) {
+            Some(r) if !r.released => r,
             _ => return Err(Error::new(ERR_INVALID_ARG, "resource id")),
-        }
-        let info = Self::info_locked(g, id).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
+        };
+        let (info, _) = Self::info_of(g, id, r).ok_or_else(|| Error::new(ERR_INVALID_ARG, "discarded resource"))?;
         Ok((info.gpu_va, info.bytes))
     }
 
@@ -600,7 +775,7 @@ impl Device {
     pub fn resource_info(&self, id: u64) -> Result<X9nmResourceInfo> {
         let g = self.inner.lock().unwrap();
         match g.res.resources.get(&id) {
-            Some(r) if !r.released => Self::info_locked(&g, id).ok_or(Error::new(ERR_INVALID_ARG, "resource backing")),
+            Some(r) if !r.released => Self::info_of(&g, id, r).map(|(info, _)| info).ok_or(Error::new(ERR_INVALID_ARG, "resource backing")),
             _ => Err(Error::new(ERR_INVALID_ARG, "resource id")),
         }
     }
@@ -608,30 +783,16 @@ impl Device {
     /// didModifyRange: / CPU writes the frontend declares; cleaned before the next submission.
     pub fn did_modify(&self, id: u64, offset: u64, bytes: u64) -> Result<()> {
         let mut g = self.inner.lock().unwrap();
-        let r = Self::live_mut(&mut g, id)?;
+        let r = match g.res.resources.get(&id) {
+            Some(r) if !r.released => r,
+            _ => return Err(Error::new(ERR_INVALID_ARG, "resource id")),
+        };
         if offset.checked_add(bytes).is_none_or(|e| e > r.bytes) {
             return Err(Error::new(ERR_INVALID_ARG, "range beyond resource"));
         }
-        let info = Self::info_locked(&g, id).ok_or(Error::new(ERR_INVALID_ARG, "discarded resource"))?;
-        let bo_bytes = Self::bo_bytes(&g, info.bo_handle);
+        let (info, bo_bytes) = Self::info_of(&g, id, r).ok_or(Error::new(ERR_INVALID_ARG, "discarded resource"))?;
         g.res.dirty.mark(info.bo_handle, bo_bytes, info.offset + offset, bytes)?;
         Ok(())
-    }
-
-    fn bo_bytes(g: &Inner, handle: u32) -> u64 {
-        for r in g.res.resources.values() {
-            if let Backing::Own(b) | Backing::HostView { bo: b, .. } = &r.backing {
-                if b.handle == handle {
-                    return b.bytes;
-                }
-            }
-        }
-        for s in g.res.slabs.iter().flatten() {
-            if s.bo.handle == handle {
-                return s.bo.bytes;
-            }
-        }
-        0
     }
 
     /// setPurgeableState: returns the previous state. Empty releases backing now (when idle);
@@ -790,38 +951,57 @@ impl Device {
     /// every member of the residency sets attached to its queue. Returns the CLEAN ranges of all
     /// pending CPU writes.
     pub(super) fn note_commit(g: &mut Inner, ids: Vec<(u64, bool)>, queue: u32, seq: u64) -> Result<Vec<X9nmPhysRange>> {
-        // Validate every ID before changing any last-use fence or shadow seed.
-        for &(id, _) in &ids {
-            match g.res.resources.get(&id) {
-                Some(r) if !r.released => {}
+        // One map lookup per named resource (validate and record last use together).
+        // If a later ID is refused, earlier last-use bumps stand: they only delay
+        // reclamation until this seq, which the next successful commit reuses, so a
+        // refused batch can never free memory early. IOSurface shadow seeds are the
+        // one state that must not move for a refused batch, so those are deferred
+        // until every ID validated.
+        let mut shadow_writes: Vec<u64> = Vec::new();
+        for &(id, write) in &ids {
+            let heap = match g.res.resources.get_mut(&id) {
+                Some(r) if !r.released => {
+                    r.last_use = r.last_use.max(seq);
+                    if write && r.kind == x9nm_resource_kind::IOSURFACE_SHADOW {
+                        shadow_writes.push(id);
+                    }
+                    match r.backing {
+                        Backing::Heap { heap, .. } => Some(heap),
+                        _ => None,
+                    }
+                }
                 _ => return Err(Error::new(ERR_INVALID_ARG, "batch names a released or unknown resource")),
+            };
+            if let Some(h) = heap.and_then(|h| g.res.resources.get_mut(&h)) {
+                h.last_use = h.last_use.max(seq); // a heap outlives every job using its memory
             }
         }
-        let mut set_members: Vec<u64> = Vec::new();
+        for id in shadow_writes {
+            if let Some(s) = g.res.resources.get_mut(&id).and_then(|r| r.surface.as_mut()) {
+                s.seed.gpu_wrote();
+            }
+        }
         if let Some(qsets) = g.res.queue_sets.get(&queue) {
+            // Residency members only extend lifetime; unknown/released ones are skipped.
+            let mut set_members: Vec<u64> = Vec::new();
             for sid in qsets {
                 if let Some(s) = g.res.sets.get(sid) {
                     set_members.extend(s.members());
                 }
             }
-        }
-        for (id, write) in ids.into_iter().chain(set_members.into_iter().map(|i| (i, false))) {
-            let heap = if let Some(r) = g.res.resources.get_mut(&id) {
-                r.last_use = r.last_use.max(seq);
-                if write && r.kind == x9nm_resource_kind::IOSURFACE_SHADOW {
-                    if let Some(s) = r.surface.as_mut() {
-                        s.seed.gpu_wrote();
+            for id in set_members {
+                let heap = if let Some(r) = g.res.resources.get_mut(&id) {
+                    r.last_use = r.last_use.max(seq);
+                    match r.backing {
+                        Backing::Heap { heap, .. } => Some(heap),
+                        _ => None,
                     }
+                } else {
+                    None
+                };
+                if let Some(h) = heap.and_then(|h| g.res.resources.get_mut(&h)) {
+                    h.last_use = h.last_use.max(seq);
                 }
-                match r.backing {
-                    Backing::Heap { heap, .. } => Some(heap),
-                    _ => None,
-                }
-            } else {
-                None
-            };
-            if let Some(h) = heap.and_then(|h| g.res.resources.get_mut(&h)) {
-                h.last_use = h.last_use.max(seq); // a heap outlives every job using its memory
             }
         }
         Ok(g.res.dirty.take_cleans())
@@ -1079,5 +1259,53 @@ impl Device {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod id_map_tests {
+    use super::*;
+
+    fn res(bytes: u64) -> Resource {
+        Resource {
+            kind: 0,
+            bytes,
+            backing: Backing::Discarded { va: 0, bytes },
+            last_use: 0,
+            purge: Purgeable::default(),
+            heap: None,
+            surface: None,
+            released: false,
+        }
+    }
+
+    #[test]
+    fn id_map_insert_remove_churn() {
+        let mut m = IdMap::new();
+        assert!(m.get(&1).is_none() && !m.contains_key(&1) && m.remove(&1).is_none());
+        for id in 1..=5000u64 {
+            m.insert(id, res(id * 10));
+        }
+        for id in 1..=5000u64 {
+            assert_eq!(m.get(&id).unwrap().bytes, id * 10);
+        }
+        // Remove every other id, then reinsert fresh ids over the tombstones.
+        for id in (2..=5000u64).step_by(2) {
+            assert_eq!(m.remove(&id).unwrap().bytes, id * 10);
+            assert!(m.get(&id).is_none() && m.remove(&id).is_none());
+        }
+        for id in 5001..=9000u64 {
+            m.insert(id, res(id));
+        }
+        assert_eq!(m.iter().count(), 2500 + 4000);
+        assert_eq!(m.keys().count(), 6500);
+        assert_eq!(m.values().filter(|r| r.bytes > 5000).count(), 4000 + 2250);
+        for id in (1..=5000u64).step_by(2) {
+            assert_eq!(m.get_mut(&id).unwrap().bytes, id * 10);
+        }
+        // Replace in place keeps one entry.
+        m.insert(1, res(42));
+        assert_eq!(m.get(&1).unwrap().bytes, 42);
+        assert_eq!(m.iter().count(), 6500);
     }
 }

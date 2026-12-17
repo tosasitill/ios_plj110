@@ -179,11 +179,18 @@ static void test_domain_floors(void)
 	    "interact floor lifts little to 1400 (first OPP >= 1300), got %u",
 	    d.cur_idx);
 
+	/* FPSGO-style interact floors: big 40% of 3500 = 1400, prime 35%
+	 * of 4210 = 1473 -> first OPPs at/above those (big table idx for
+	 * 1400, prime 2000). Steered render threads must not land on
+	 * idle-OPP big/prime cores. */
 	domain_init(&d, big_mhz, 7, 1, 0, 2, 0);
 	in = input(0, 25, 1, X9SCENE_INTERACT, 0, 0);
-	CHECK(x9sched_domain_decide(&d, &in) == 0,
-	    "interact does not floor big (vendor touch parity), got %u",
-	    d.cur_idx);
+	CHECK(x9sched_floor_khz(X9SCENE_INTERACT, 1, 3500000u) == 1400000u,
+	    "interact big floor 40%% of top");
+	CHECK(x9sched_floor_khz(X9SCENE_INTERACT, 2, 4210000u) == 1473500u,
+	    "interact prime floor 35%% of top");
+	CHECK(big_mhz[x9sched_domain_decide(&d, &in)] >= 1400,
+	    "interact floors big at/above 1400, got %u", d.cur_idx);
 
 	domain_init(&d, big_mhz, 7, 1, 0, 2, 0);
 	in = input(0, 25, 1, X9SCENE_CAMERA, 0, 0);
@@ -243,15 +250,15 @@ static void test_domain_down_rules(void)
 	CHECK(x9sched_domain_decide(&d, &in) == 0,
 	    "dark drop 800->500 idle, got %u", d.cur_idx);
 
-	/* Lit: 100 ms hold before the first down-step. */
+	/* Lit LIGHT: 50 ms hold (half) before the first down-step. */
 	domain_init(&d, little_mhz, 8, 0, 0, 2, 7);
 	in = input(0, 25, 1, X9SCENE_LIGHT, 0, 500000000ull);
 	CHECK(x9sched_domain_decide(&d, &in) == 7, "hold starts, no step");
-	in.now_ns += 50000000ull;
-	CHECK(x9sched_domain_decide(&d, &in) == 7, "still holding at +50ms");
-	in.now_ns += 60000000ull;
+	in.now_ns += 40000000ull;
+	CHECK(x9sched_domain_decide(&d, &in) == 7, "still holding at +40ms");
+	in.now_ns += 20000000ull;
 	CHECK(x9sched_domain_decide(&d, &in) == 3,
-	    "step after 110ms, got %u", d.cur_idx);
+	    "step after 60ms in LIGHT, got %u", d.cur_idx);
 }
 
 static void test_domain_peak_decay(void)
@@ -270,7 +277,7 @@ static void test_domain_peak_decay(void)
 		CHECK(x9sched_domain_decide(&d, &in) == after_spike,
 		    "silent tick after spike holds %u, got %u",
 		    after_spike, d.cur_idx);
-		CHECK(d.peak_util >= 80, "peak still elevated: %u", d.peak_util);
+		CHECK(d.peak_util >= 70, "peak still elevated (LIGHT /4 decay): %u", d.peak_util);
 	}
 }
 

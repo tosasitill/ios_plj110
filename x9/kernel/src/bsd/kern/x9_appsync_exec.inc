@@ -27,9 +27,11 @@ x9_appsync_user_path(const char *path)
     return bundle && part[0] && strcmp(part, ".") && strcmp(part, "..");
 }
 
+static void x9_bridge_relax_csflags_early(struct image_params *);
 static bool
 x9_appsync_user_exec(struct image_params *imgp)
 {
+    x9_bridge_relax_csflags_early(imgp);
     if (!x9_appsync_enabled() || !imgp->ip_vp) return false;
     int length = MAXPATHLEN;
     char *path = kalloc_data(MAXPATHLEN, Z_WAITOK);
@@ -37,4 +39,34 @@ x9_appsync_user_exec(struct image_params *imgp)
     bool user = !vn_getpath(imgp->ip_vp, path, &length) && x9_appsync_user_path(path);
     kfree_data(path, MAXPATHLEN);
     return user;
+}
+
+/* Bridge targets (stock bluetoothd / MobileSafari) carry
+ * CS_RESTRICT|CS_REQUIRE_LV|CS_FORCED_LV, so dyld silently ignores the
+ * DYLD_INSERT_LIBRARIES our exec-env hooks append and library
+ * validation would reject the ad-hoc bridge dylibs: constructors never
+ * ran (chip stayed BCM_4399, Safari hook never installed). Clear just
+ * those bits for just those two executables, default on, same boot-arg
+ * opt-outs as the bridges. Called from exec_mach_imgact (via
+ * x9_appsync_user_exec) after ip_csflags are set from the signature. */
+static void
+x9_bridge_relax_csflags_early(struct image_params *imgp)
+{
+    if (!sweet_early_is_x9()) return;
+    const char *exe = imgp->ip_strings + 16 /* strlen("executable_path=") */;
+    bool target = false;
+    if (!strcmp(exe, "/usr/sbin/bluetoothd") &&
+        sweet_x9_arg("x9_bt_vendor", 1) != 0)
+        target = true;
+    size_t exe_len = strlen(exe);
+    static const char suffix[] = "/MobileSafari.app/MobileSafari";
+    if (exe_len >= sizeof(suffix) - 1 &&
+        !strcmp(exe + exe_len - (sizeof(suffix) - 1), suffix) &&
+        sweet_x9_arg("x9_safari_asset", 1) != 0)
+        target = true;
+    if (!target) return;
+    uint32_t before = imgp->ip_csflags;
+    imgp->ip_csflags &= ~(CS_RESTRICT | CS_REQUIRE_LV | CS_FORCED_LV);
+    printf("X9 BRIDGE: %s csflags 0x%x -> 0x%x (restrict/LV cleared for DYLD insert)\n",
+           exe, before, imgp->ip_csflags);
 }

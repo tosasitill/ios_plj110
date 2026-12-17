@@ -416,6 +416,32 @@ int x9_camera_smmu_discard(struct x9_camera_smmu **map)
     lck_mtx_unlock(&camera_smmu_lock);return e;
 }
 
+static inline void cam_live_stage(bool trace,const char *step)
+{
+    if(!trace)return;
+    if(cam_progress_step!=step) {
+        cam_progress_t0=mach_absolute_time();
+        cam_mmio_reads=0;
+    }
+    cam_mmio_region=0;
+    cam_mmio_off=0;
+    cam_progress_step=step;
+}
+
+static inline uint64_t cam_live_read(struct x9_camera_smmu *m,unsigned off,bool wide,bool trace)
+{
+    if(trace) {
+        cam_mmio_off=off;
+        cam_mmio_region=wide?3:1;
+    }
+    uint64_t value=wide?cam_smmu_rr64(m,off):cam_smmu_rr(m,off);
+    if(trace) {
+        cam_mmio_reads++;
+        cam_mmio_region=0;
+    }
+    return value;
+}
+
 /* Consume only this native host's exported EVTQ while camera_smmu_lock is
  * held. The producer publishes the 32-byte entries before advancing PROD;
  * the allocation is device-owned, so invalidate before reading, never clean
@@ -423,15 +449,14 @@ int x9_camera_smmu_discard(struct x9_camera_smmu **map)
  * copying the four words. This synchronous path is also usable by the future
  * IRQ thread. Fault reporting is not yet the Android device-fault callback:
  * return EIO after reporting so the active caller cannot claim success. */
-static int cam_smmu_evtq_service_locked(struct x9_camera_smmu *m)
+static int cam_smmu_evtq_service_locked(struct x9_camera_smmu *m,bool trace)
 {
     const uint32_t ring=1u<<m->evt_shift, mask=2u*ring-1u, ovf=1u<<31;
-    uint32_t prod,cons=cam_smmu_rr(m,0x100ac);
+    uint32_t prod=m->evt_prod,cons=m->evt_cons;
     unsigned count=0,rounds=0;int e;
     if((cons&~(mask|ovf)) || cons!=m->evt_owned_cons)return CAM_FAIL(ESTALE);
     for(;;) {
         uint32_t next;
-        prod=cam_smmu_rr(m,0x100a8);
         if((prod&~(mask|ovf)) || (((prod&mask)-(cons&mask))&mask)>ring)return CAM_FAIL(ESTALE);
         if((prod^m->evt_last_prod)&ovf) {
             m->evt_overflows++;
@@ -449,7 +474,9 @@ static int cam_smmu_evtq_service_locked(struct x9_camera_smmu *m)
                 printf("X9 CAMERA SMMU EVTQ: drain bound prod=%x cons=%x count=%u\n",prod,cons,count-1);
                 return CAM_FAIL(EOVERFLOW);
             }
+            cam_live_stage(trace,"smmu:live-evtq-cache");
             e=cam_cache_range(m->evt.va,CAM_S1_PAGE,CAM_CACHE_CPU);if(e)return e;
+            cam_live_stage(trace,"smmu:live-evtq-entry");
             entry=(const volatile uint64_t *)m->evt.va+(cons&(ring-1u))*4u;
             w0=entry[0];w1=entry[1];w2=entry[2];w3=entry[3];
             __asm__ volatile("dsb sy":::"memory");
@@ -463,20 +490,23 @@ static int cam_smmu_evtq_service_locked(struct x9_camera_smmu *m)
             /* queue_sync_cons_out: CPU reads complete before the CONS store. */
             cons=(cons&ovf)|(((cons&mask)+1u)&mask);
             __asm__ volatile("dsb sy":::"memory");
+            cam_live_stage(trace,"smmu:live-evtq-write");
             cam_smmu_rw(m,0x100ac,cons);m->evt_owned_cons=cons;
         }
         /* Android re-reads PROD after draining, including the overflow bit.
          * Do not overlook arrivals while the first snapshot was processed. */
-        next=cam_smmu_rr(m,0x100a8);
+        next=(uint32_t)cam_live_read(m,0x100a8,false,trace);
         if(next==prod)break;
         if(++rounds>=4u*ring) {
             m->evt_prod=prod;m->evt_cons=cons;
             printf("X9 CAMERA SMMU EVTQ: producer changes exceed bound prod=%x cons=%x rounds=%u\n",prod,cons,rounds);
             return CAM_FAIL(EOVERFLOW);
         }
+        prod=next;
     }
     if((prod^cons)&ovf) {
         cons=(cons&mask)|(prod&ovf);
+        cam_live_stage(trace,"smmu:live-evtq-write");
         cam_smmu_rw(m,0x100ac,cons);m->evt_owned_cons=cons;
     }
     if(count>16)printf("X9 CAMERA SMMU EVTQ: consumed=%u additional_logs_suppressed=%u\n",count,count-16);
@@ -575,33 +605,40 @@ static int cam_smmu_live_impl(struct x9_camera_smmu *m, bool irq_observed)
 {
     uint32_t mask=(1u<<(m->cmd_shift+1))-1u;
     uint32_t evt_mask=(1u<<(m->evt_shift+1))-1u;
+    bool trace=m->native && !m->native_live && !m->native_started && !irq_observed;
     int first_error=0;
     if(!m->exported)return CAM_FAIL(ENXIO);
     if(m->native) {
+        cam_live_stage(trace,"smmu:live-power");
         int e=x9_mm_power_validate(m->native_power,X9_MM_POWER_CAMERA);
-        if(!e)e=cam_native_wp_guard(m);
+        if(!e) {
+            cam_live_stage(trace,"smmu:live-policy");
+            e=cam_native_wp_guard(m);
+        }
         if(e)return e;
     }
-    if(cam_smmu_rr(m,0)!=m->idr0 || cam_smmu_rr(m,4)!=m->idr1 ||
-        cam_smmu_rr(m,0x14)!=m->idr5 ||
-        cam_smmu_rr64(m,0x80)!=m->view.strtab_base || cam_smmu_rr(m,0x88)!=m->view.strtab_cfg ||
-        cam_smmu_rr64(m,0x90)!=m->view.cmdq_base ||
-        cam_smmu_rr64(m,0xa0)!=(m->native && !m->native_evtq_programmed ?
+    cam_live_stage(trace,"smmu:live-registers");
+    if((uint32_t)cam_live_read(m,0,false,trace)!=m->idr0 || (uint32_t)cam_live_read(m,4,false,trace)!=m->idr1 ||
+        (uint32_t)cam_live_read(m,0x14,false,trace)!=m->idr5 ||
+        cam_live_read(m,0x80,true,trace)!=m->view.strtab_base || (uint32_t)cam_live_read(m,0x88,false,trace)!=m->view.strtab_cfg ||
+        cam_live_read(m,0x90,true,trace)!=m->view.cmdq_base ||
+        cam_live_read(m,0xa0,true,trace)!=(m->native && !m->native_evtq_programmed ?
             m->native_prior_base[2] : m->view.evtq_base) ||
-        cam_smmu_rr(m,0x20)!=(m->native?m->native_cr0:CAM_SMMU_CR0) ||
-        cam_smmu_rr(m,0x24)!=(m->native?m->native_cr0:CAM_SMMU_CR0) ||
-        cam_smmu_rr(m,0x28)!=CAM_SMMU_CR1 || cam_smmu_rr(m,0x2c)!=CAM_SMMU_CR2 ||
-        (m->native?cam_smmu_rr(m,0x44)!=m->native_gbpa:
-          (cam_smmu_rr(m,0x44)&((1u<<31)|(1u<<20)))!=(1u<<20)) ||
-        cam_smmu_rr(m,0x50)!=(m->native?m->native_irq_ctrl:0) ||
-        cam_smmu_rr(m,0x54)!=(m->native?m->native_irq_ctrl:0))return CAM_FAIL(ESTALE);
-    m->last_prod=cam_smmu_rr(m,0x98);m->last_cons=cam_smmu_rr(m,0x9c);
-    m->gerror=cam_smmu_rr(m,0x60);m->gerrorn=cam_smmu_rr(m,0x64);
+        (uint32_t)cam_live_read(m,0x20,false,trace)!=(m->native?m->native_cr0:CAM_SMMU_CR0) ||
+        (uint32_t)cam_live_read(m,0x24,false,trace)!=(m->native?m->native_cr0:CAM_SMMU_CR0) ||
+        (uint32_t)cam_live_read(m,0x28,false,trace)!=CAM_SMMU_CR1 || (uint32_t)cam_live_read(m,0x2c,false,trace)!=CAM_SMMU_CR2 ||
+        (m->native?(uint32_t)cam_live_read(m,0x44,false,trace)!=m->native_gbpa:
+          ((uint32_t)cam_live_read(m,0x44,false,trace)&((1u<<31)|(1u<<20)))!=(1u<<20)) ||
+        (uint32_t)cam_live_read(m,0x50,false,trace)!=(m->native?m->native_irq_ctrl:0) ||
+        (uint32_t)cam_live_read(m,0x54,false,trace)!=(m->native?m->native_irq_ctrl:0))return CAM_FAIL(ESTALE);
+    m->last_prod=(uint32_t)cam_live_read(m,0x98,false,trace);m->last_cons=(uint32_t)cam_live_read(m,0x9c,false,trace);
+    m->gerror=(uint32_t)cam_live_read(m,0x60,false,trace);m->gerrorn=(uint32_t)cam_live_read(m,0x64,false,trace);
     /* Android combined handler services GERROR, wrapper IRQ counts, then
      * the EVTQ thread. Only a real IAR authorizes wrapper ACKs here. */
     if(m->gerror^m->gerrorn) {
         int e;
         if(!m->native)return CAM_FAIL(EIO);
+        cam_live_stage(trace,"smmu:live-gerror");
         e=cam_smmu_gerror_service_locked(m);
         if(e && (e!=EIO || m->gerror!=m->gerrorn))return e;
         if(e)first_error=e;
@@ -611,12 +648,13 @@ static int cam_smmu_live_impl(struct x9_camera_smmu *m, bool irq_observed)
         if(e && !first_error)first_error=e;
     }
     /* EVTQ page1, NOT CMDQ's page0. */
-    m->evt_prod=cam_smmu_rr(m,0x100a8);m->evt_cons=cam_smmu_rr(m,0x100ac);
+    cam_live_stage(trace,"smmu:live-evtq");
+    m->evt_prod=(uint32_t)cam_live_read(m,0x100a8,false,trace);m->evt_cons=(uint32_t)cam_live_read(m,0x100ac,false,trace);
     __asm__ volatile("dsb sy":::"memory");
     if((m->evt_prod&~(evt_mask|(1u<<31))) ||
         (m->evt_cons&~(evt_mask|(1u<<31))))return first_error?first_error:EIO;
     if(m->native && m->native_evtq_programmed) {
-        int e=cam_smmu_evtq_service_locked(m);
+        int e=cam_smmu_evtq_service_locked(m,trace);
         if(e && !first_error)first_error=e;
     } else if(m->evt_cons || m->evt_prod) {
         if(!first_error)first_error=EIO;

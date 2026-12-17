@@ -14,6 +14,57 @@ fn round_up(v: u64, a: u64) -> u64 {
     v.div_ceil(a) * a
 }
 
+/// Copy of `n` bytes between non-overlapping ranges. The per-draw uploads (FAU blocks,
+/// descriptor tables, setBytes) are tens to hundreds of bytes; a libc memmove call per
+/// draw costs more than the copy, so small copies go through unaligned word stores.
+#[inline]
+unsafe fn copy_bytes(dst: *mut u8, src: *const u8, n: usize) {
+    if n > 256 {
+        unsafe { core::ptr::copy_nonoverlapping(src, dst, n) };
+        return;
+    }
+    let mut i = 0;
+    while i + 8 <= n {
+        unsafe { core::ptr::write_unaligned(dst.add(i).cast::<u64>(), core::ptr::read_unaligned(src.add(i).cast::<u64>())) };
+        i += 8;
+    }
+    if i < n {
+        // Tail: one overlapping word (src/dst do not overlap each other), or bytes.
+        if n >= 8 {
+            unsafe { core::ptr::write_unaligned(dst.add(n - 8).cast::<u64>(), core::ptr::read_unaligned(src.add(n - 8).cast::<u64>())) };
+        } else {
+            while i < n {
+                unsafe { *dst.add(i) = *src.add(i) };
+                i += 1;
+            }
+        }
+    }
+}
+
+/// Zero `n` bytes; same small-size reasoning as [copy_bytes].
+#[inline]
+unsafe fn zero_bytes(dst: *mut u8, n: usize) {
+    if n > 256 {
+        unsafe { core::ptr::write_bytes(dst, 0, n) };
+        return;
+    }
+    let mut i = 0;
+    while i + 8 <= n {
+        unsafe { core::ptr::write_unaligned(dst.add(i).cast::<u64>(), 0) };
+        i += 8;
+    }
+    if i < n {
+        if n >= 8 {
+            unsafe { core::ptr::write_unaligned(dst.add(n - 8).cast::<u64>(), 0) };
+        } else {
+            while i < n {
+                unsafe { *dst.add(i) = 0 };
+                i += 1;
+            }
+        }
+    }
+}
+
 enum Backing {
     Owned(Vec<u8>),
     Mapped { ptr: *mut u8, len: usize },
@@ -67,7 +118,7 @@ impl Upload {
             Backing::Mapped { ptr, len } => {
                 let end_usize = end as usize;
                 unsafe {
-                    core::ptr::write_bytes(ptr.add(*len), 0, end_usize - *len);
+                    zero_bytes(ptr.add(*len), end_usize - *len);
                 }
                 *len = end_usize;
             }
@@ -93,7 +144,7 @@ impl Upload {
                 let off_usize = off as usize;
                 let end_usize = end as usize;
                 unsafe {
-                    core::ptr::write_bytes(ptr.add(*len), 0, end_usize - *len);
+                    zero_bytes(ptr.add(*len), end_usize - *len);
                     *len = end_usize;
                     Ok((self.base_va + off, core::slice::from_raw_parts_mut(ptr.add(off_usize), bytes)))
                 }
@@ -120,10 +171,10 @@ impl Upload {
                 let end_usize = end as usize;
                 unsafe {
                     if off_usize > *len {
-                        core::ptr::write_bytes(ptr.add(*len), 0, off_usize - *len);
+                        zero_bytes(ptr.add(*len), off_usize - *len);
                     }
                     if !data.is_empty() {
-                        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(off_usize), data.len());
+                        copy_bytes(ptr.add(off_usize), data.as_ptr(), data.len());
                     }
                 }
                 *len = end_usize;
@@ -152,10 +203,10 @@ impl Upload {
                 let end_usize = end as usize;
                 unsafe {
                     if off_usize > *len {
-                        core::ptr::write_bytes(ptr.add(*len), 0, off_usize - *len);
+                        zero_bytes(ptr.add(*len), off_usize - *len);
                     }
                     if !data.is_empty() {
-                        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(off_usize), data.len());
+                        copy_bytes(ptr.add(off_usize), data.as_ptr(), data.len());
                     }
                     *len = end_usize;
                     Ok((self.base_va + off, core::slice::from_raw_parts_mut(ptr.add(off_usize), data.len())))
@@ -190,10 +241,10 @@ impl Upload {
             }
             Backing::Mapped { ptr, len } => unsafe {
                 if off_usize > *len {
-                    core::ptr::write_bytes(ptr.add(*len), 0, off_usize - *len);
+                    zero_bytes(ptr.add(*len), off_usize - *len);
                 }
                 if bytes > 0 {
-                    core::ptr::copy_nonoverlapping(ptr.add(src_off), ptr.add(off_usize), bytes);
+                    copy_bytes(ptr.add(off_usize), ptr.add(src_off), bytes);
                 }
                 *len = end_usize;
                 Ok((self.base_va + off, core::slice::from_raw_parts_mut(ptr.add(off_usize), bytes)))
@@ -227,7 +278,7 @@ impl Upload {
             Backing::Mapped { ptr, .. } => {
                 if !data.is_empty() {
                     unsafe {
-                        core::ptr::copy_nonoverlapping(data.as_ptr(), ptr.add(off as usize), data.len());
+                        copy_bytes(ptr.add(off as usize), data.as_ptr(), data.len());
                     }
                 }
             }

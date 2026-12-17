@@ -235,7 +235,12 @@ static void x9m_error(x9m_job &j,uint16_t err){
 static void x9m_ready_ind(unsigned sim){
  uint8_t req[7]={};
  for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++)if(x9m_clients[i].ready_ind&&x9q_clients[i].sim_slot==sim){
-  x9q_packet p(req);x9m_number(p,0x10,x9m_sims[sim].ready?1:0,1);
+  /* 24A446: the 0x5d IND reaches QMUX but CommCenter never leaves
+   * SMSServiceState::kNotReady (bb:false in all three 2026-12-17 boots),
+   * while its 0x5c query reads TLV 0x11. Carry the same WMSReadyStatus
+   * value (1=k3GPP) under both tags; QMI parsers ignore unknown TLVs. */
+  x9q_packet p(req);unsigned v=x9m_sims[sim].ready?1:0;
+  x9m_number(p,0x10,v,1);x9m_number(p,0x11,v,1);
   p.send(CBQ_PORT_BASE+i,X9BB_PORT_BASE+5,true,0x5d);
  }
 }
@@ -1204,7 +1209,11 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
   }
   /* These are subscriptions, not synthesized transport/MWI/storage state.
    * Only service-ready is currently produced; other events remain absent. */
-  if(!err)c.ready_ind=ready;
+  if(!err){bool was=c.ready_ind;c.ready_ind=ready;
+   /* A client registering after host-ready (CommCenter restart/client
+    * rotation) otherwise never sees the transition IND. Replay the
+    * current real state once; this is not a synthesized ready. */
+   if(ready&&!was&&x9m_sims[sim].ready)x9m_ready_ind(sim);}
  }else if(service==0x21&&id==0x22){
   bool reg=c.ims_ind;
   for(unsigned at=7;at<len;at+=3+x9q_u16(req+at+1)){

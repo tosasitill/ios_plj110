@@ -1,13 +1,13 @@
 --- a/iokit/conf/files.arm64
 +++ b/iokit/conf/files.arm64
-@@ -41,3 +41,4 @@ iokit/Kernel/arm/SweetX9Audio.cpp		optional iokitcpp
+@@ -41,3 +41,4 @@
  iokit/Kernel/arm/X9NativeUsbProbe.cpp		optional iokitcpp
  iokit/Kernel/arm/MinimalAppleACM.cpp		optional iokitcpp
  iokit/Kernel/arm/SweetAMFIService.cpp		optional iokitcpp
 +iokit/Kernel/arm/SweetAppleCameraService.cpp		optional iokitcpp
 --- /dev/null
 +++ b/iokit/Kernel/arm/SweetAppleCameraService.cpp
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,127 @@
 +#include <pexpert/arm64/board_config.h>
 +
 +#if defined(SWEET)
@@ -69,28 +69,95 @@
 +	printf("X9 CAMERA SVC: AppleCamera service registered\n");
 +}
 +
++class AHSFirmwareReadyNotifier : public IOService {
++	OSDeclareDefaultStructors(AHSFirmwareReadyNotifier)
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AHSFirmwareReadyNotifier, IOService)
++
++static AHSFirmwareReadyNotifier *gSweetAhsFirmwareReady;
++static bool gSweetAhsReadyRequested;
++static uint32_t gSweetAhsPublishing;
++
++bool
++AHSFirmwareReadyNotifier::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setName("AHSFirmwareReadyNotifier");
++	registerService();
++	return true;
++}
++
++static void
++sweet_ahs_firmware_ready_try_publish(void)
++{
++	if (!sweet_early_is_x9() || !__atomic_load_n(&gSweetAhsReadyRequested, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (__atomic_exchange_n(&gSweetAhsPublishing, 1u, __ATOMIC_ACQ_REL)) {
++		return;
++	}
++	if (!gSweetAhsFirmwareReady) {
++		IOService *root = IOService::getPlatform();
++		if (root) {
++			AHSFirmwareReadyNotifier *service = OSTypeAlloc(AHSFirmwareReadyNotifier);
++			if (!service || !service->init() || !service->attach(root)) {
++				OSSafeReleaseNULL(service);
++				printf("X9 HAPTIC SVC: AHSFirmwareReadyNotifier attach failed\n");
++			} else if (!service->start(root)) {
++				service->detach(root);
++				OSSafeReleaseNULL(service);
++				printf("X9 HAPTIC SVC: AHSFirmwareReadyNotifier start failed\n");
++			} else {
++				gSweetAhsFirmwareReady = service;
++				printf("X9 HAPTIC SVC: AHSFirmwareReadyNotifier registered\n");
++			}
++		}
++	}
++	__atomic_store_n(&gSweetAhsPublishing, 0u, __ATOMIC_RELEASE);
++}
++
++extern "C" void
++sweet_ahs_firmware_ready_publish(void)
++{
++	__atomic_store_n(&gSweetAhsReadyRequested, true, __ATOMIC_RELEASE);
++	sweet_ahs_firmware_ready_try_publish();
++}
++
++extern "C" void
++sweet_ahs_firmware_ready_platform_ready(void)
++{
++	sweet_ahs_firmware_ready_try_publish();
++}
++
 +#endif
 --- a/iokit/Kernel/arm/SweetPlatformExpert.cpp
 +++ b/iokit/Kernel/arm/SweetPlatformExpert.cpp
-@@ -17,6 +17,7 @@ extern "C" int sweet_early_is_x9(void);
+@@ -17,6 +145,8 @@
  extern "C" void x9_native_usb_probe_schedule(void);
  extern "C" void minimal_appleacm_probe(void);
  extern "C" void sweet_amfi_service_probe(void);
 +extern "C" void sweet_apple_camera_service_probe(void);
++extern "C" void sweet_ahs_firmware_ready_platform_ready(void);
  #include <arm64/sweet_early.h>
  extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
  
-@@ -61,6 +62,7 @@ SweetPlatformExpert::start(IOService *provider)
+@@ -61,6 +191,8 @@
  	x9_native_usb_probe_schedule();
  	minimal_appleacm_probe();
  	sweet_amfi_service_probe();
 +	sweet_apple_camera_service_probe();
++	sweet_ahs_firmware_ready_platform_ready();
  	IOLog("SWEET: platform expert registered\n");
  	return true;
  }
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -1971,6 +1971,8 @@ sweet_proc_match(const char *arg, const char *name)
+@@ -1971,6 +2103,8 @@
  	}
  	return false;
  }
@@ -99,7 +166,7 @@
  #include "sweet_execswap.h"
  static LCK_MTX_DECLARE(sweet_execswap_lock, &proc_lck_grp);
  static const char *
-@@ -3089,6 +3091,11 @@ exec_activate_image(struct image_params *imgp)
+@@ -3089,6 +3223,11 @@
  
  #if defined(ARM64_BOARD_CONFIG_SWEET)
   const char *replacement=sweet_exec_swap(excpath,proc_getpid(p));
@@ -111,7 +178,7 @@
   if(replacement) {
    imgp->ip_flags |= IMGPF_SWEET_EXECSWAP;
    exec_reset_save_path(imgp);
-@@ -8782,28 +8789,354 @@ x9_hal_set_aside_arm64(proc_t p, user_addr_t scratch, user_addr_t end,
+@@ -8782,28 +8921,658 @@
  	return e;
  }
  
@@ -134,9 +201,168 @@
 +#endif
 +
 +static int
-+x9_atomic_file_install(proc_t process, user_addr_t scratch, user_addr_t end,
++x9_file_equal_owned(const char *path, const uint8_t digest[32], uint32_t size,
++    mode_t mode, uid_t uid, gid_t gid)
++{
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx = vfs_context_kernel();
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	if (!vnode_isreg(vp)) {
++		vnode_put(vp);
++		return EEXIST;
++	}
++	struct vnode_attr attributes;
++	VATTR_INIT(&attributes);
++	VATTR_WANTED(&attributes, va_data_size);
++	VATTR_WANTED(&attributes, va_mode);
++	VATTR_WANTED(&attributes, va_uid);
++	VATTR_WANTED(&attributes, va_gid);
++	error = vnode_getattr(vp, &attributes, ctx);
++	if (!error && (attributes.va_data_size != size ||
++	    (attributes.va_mode & 07777) != mode ||
++	    attributes.va_uid != uid || attributes.va_gid != gid)) {
++		error = EEXIST;
++	}
++	SHA256_CTX hash;
++	uint8_t sum[32];
++	const size_t chunk = 4096;
++	uint8_t *buffer = error ? NULL : kalloc_data(chunk, Z_WAITOK);
++	if (!error && !buffer) {
++		error = ENOMEM;
++	}
++	SHA256_Init(&hash);
++	for (uint32_t off = 0; !error && off < size;) {
++		int to_read = (int)((size - off) < chunk ? size - off : chunk);
++		int resid = 0;
++		error = vn_rdwr(UIO_READ, vp, (caddr_t)buffer, to_read, off,
++		    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, current_proc());
++		if (!error && resid) {
++			error = EIO;
++		}
++		if (!error) {
++			SHA256_Update(&hash, buffer, to_read);
++		}
++		off += (uint32_t)to_read;
++	}
++	SHA256_Final(sum, &hash);
++	if (buffer) {
++		kfree_data(buffer, chunk);
++	}
++	if (!error && memcmp(sum, digest, 32) != 0) {
++		error = EEXIST;
++	}
++	vnode_put(vp);
++	return error;
++}
++
++static int
++x9_ensure_dir_owned(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *path, uid_t uid, gid_t gid, mode_t mode, int *created)
++{
++	*created = 0;
++	if (!path || path[0] != '/') {
++		return EINVAL;
++	}
++	size_t path_len = strlen(path);
++	if (path_len >= 288) {
++		return E2BIG;
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (error == ENOENT) {
++		char parent[288];
++		memcpy(parent, path, path_len + 1);
++		char *slash = strrchr(parent, '/');
++		if (slash && slash != parent) {
++			*slash = '\0';
++			vnode_t parent_vp = NULLVP;
++			int parent_err = vnode_lookup(parent, 0, &parent_vp, ctx);
++			if (parent_err == 0) {
++				vnode_put(parent_vp);
++			} else if (parent_err == ENOENT) {
++				error = x9_bbfw_directory(process, scratch, end, parent);
++				if (error) {
++					return error;
++				}
++			} else {
++				return parent_err;
++			}
++		}
++		if (scratch > end || path_len + 1 > end - scratch) {
++			return E2BIG;
++		}
++		error = copyout(path, scratch, path_len + 1);
++		if (error) {
++			return error;
++		}
++		int32_t retval = 0;
++		struct mkdir_args mkdir_req = { .path = scratch, .mode = mode };
++		error = mkdir(process, &mkdir_req, &retval);
++		if (error == 0) {
++			*created = 1;
++		} else if (error != EEXIST) {
++			return error;
++		}
++		error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	}
++	if (error) {
++		return error;
++	}
++	if (!vnode_isdir(vp)) {
++		vnode_put(vp);
++		return ENOTDIR;
++	}
++	struct vnode_attr attr;
++	VATTR_INIT(&attr);
++	VATTR_WANTED(&attr, va_uid);
++	VATTR_WANTED(&attr, va_gid);
++	error = vnode_getattr(vp, &attr, ctx);
++	vnode_put(vp);
++	if (error) {
++		return error;
++	}
++	if (*created || attr.va_uid != uid || attr.va_gid != gid) {
++		if (scratch > end || path_len + 1 > end - scratch) {
++			return E2BIG;
++		}
++		error = copyout(path, scratch, path_len + 1);
++		if (error) {
++			return error;
++		}
++		int32_t retval = 0;
++		struct open_args open_req = {
++			.path = scratch,
++			.flags = O_RDONLY | O_NOFOLLOW,
++			.mode = 0
++		};
++		error = open(process, &open_req, &retval);
++		if (error) {
++			return error;
++		}
++		int dir_fd = retval;
++		struct fchown_args chown_req = { .fd = dir_fd, .uid = uid, .gid = gid };
++		error = fchown(process, &chown_req, &retval);
++		if (!error && *created) {
++			struct fchmod_args chmod_req = { .fd = dir_fd, .mode = mode };
++			error = fchmod(process, &chmod_req, &retval);
++		}
++		struct close_args close_req = { .fd = dir_fd };
++		int close_err = sys_close(process, &close_req, &retval);
++		if (!error) {
++			error = close_err;
++		}
++	}
++	return error;
++}
++
++static int
++x9_atomic_file_install_owned(proc_t process, user_addr_t scratch, user_addr_t end,
 +    const char *path, const uint8_t *data, uint32_t bytes,
-+    const uint8_t sha[32], mode_t mode, int *updated)
++    const uint8_t sha[32], mode_t mode, uid_t uid, gid_t gid, int *updated)
 +{
 +	*updated = 0;
 +	if (!path || !data || !bytes) {
@@ -150,7 +376,7 @@
 +	if (memcmp(digest, sha, sizeof(digest)) != 0) {
 +		return EIO;
 +	}
-+	int error = x9_bbfw_equal_mode(path, sha, bytes, mode);
++	int error = x9_file_equal_owned(path, sha, bytes, mode, uid, gid);
 +	if (error == 0) {
 +		return 0;
 +	}
@@ -181,7 +407,12 @@
 +		return EINVAL;
 +	}
 +	*slash = '\0';
-+	error = x9_bbfw_directory(process, scratch, end, parent);
++	if (uid || gid) {
++		int parent_made = 0;
++		error = x9_ensure_dir_owned(process, scratch, end, parent, uid, gid, 0755, &parent_made);
++	} else {
++		error = x9_bbfw_directory(process, scratch, end, parent);
++	}
 +	if (error) {
 +		return error;
 +	}
@@ -217,7 +448,7 @@
 +	struct fchmod_args chmod_req = { .fd = file_fd, .mode = mode };
 +	error = fchmod(process, &chmod_req, &retval);
 +	if (!error) {
-+		struct fchown_args chown_req = { .fd = file_fd, .uid = 0, .gid = 0 };
++		struct fchown_args chown_req = { .fd = file_fd, .uid = uid, .gid = gid };
 +		error = fchown(process, &chown_req, &retval);
 +	}
 +	for (uint32_t offset = 0; !error && offset < bytes;) {
@@ -245,7 +476,7 @@
 +		error = close_err;
 +	}
 +	if (!error) {
-+		error = x9_bbfw_equal_mode(temp_path, sha, bytes, mode);
++		error = x9_file_equal_owned(temp_path, sha, bytes, mode, uid, gid);
 +	}
 +	if (!error) {
 +		struct renameatx_np_args rename_req = {
@@ -260,11 +491,20 @@
 +		(void)unlink(process, &cleanup, &retval);
 +		return error;
 +	}
-+	error = x9_bbfw_equal_mode(path, sha, bytes, mode);
++	error = x9_file_equal_owned(path, sha, bytes, mode, uid, gid);
 +	if (!error) {
 +		*updated = 1;
 +	}
 +	return error;
++}
++
++static int
++x9_atomic_file_install(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *path, const uint8_t *data, uint32_t bytes,
++    const uint8_t sha[32], mode_t mode, int *updated)
++{
++	return x9_atomic_file_install_owned(process, scratch, end, path, data, bytes,
++	    sha, mode, 0, 0, updated);
 +}
 +
 +static int
@@ -364,6 +604,42 @@
 +	return error;
 +}
 +
++
++/* 2026-12-17 night: graph_configurations.plist exists in D93/AID8016
++ * but is incomplete (VA: missing actuator_general/speaker_general),
++ * so symlink-if-absent no-ops (GRAPH SUPPLY all 0). Force-replace
++ * the incomplete file with a symlink to the D421 collection. */
++static int
++x9_force_symlink(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *link_path, const char *target_rel, const char *target_abs,
++    int *created)
++{
++	*created = 0;
++	if (strcmp(link_path, target_abs) == 0) {
++		return 0; /* native D93 file: never unlink/replace itself */
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t target = NULLVP;
++	int error = vnode_lookup(target_abs, 0, &target, ctx);
++	if (error) {
++		return error;
++	}
++	vnode_put(target);
++	size_t link_size = strlen(link_path) + 1;
++	if (scratch > end || link_size > end - scratch) {
++		return E2BIG;
++	}
++	error = copyout(link_path, scratch, link_size);
++	if (error) {
++		return error;
++	}
++	int32_t retval = 0;
++	struct unlink_args stale = { .path = scratch };
++	(void)unlink(process, &stale, &retval);
++	return x9_ensure_symlink_if_absent(process, scratch, end, link_path,
++	    target_rel, target_abs, created);
++}
++
 +static void
 +x9_d93_peripherals_setup(proc_t process, user_addr_t scratch, user_addr_t end)
 +{
@@ -407,6 +683,101 @@
 +	    "D421", "/System/Library/PrivateFrameworks/CMCapture.framework/D421", &cam_made);
 +	printf("X9 D93 TUNINGS: d93=%d(%d) aid8016=%d(%d) preset=%d(%d) aid_preset=%d(%d) cmcapture=%d(%d)\n",
 +	    d93_err, made, aid_err, aid_made, preset_err, preset_made, aid_preset_err, aid_preset_made, cam_err, cam_made);
++	int cx_syslib_made = 0, cx_usr_made = 0, cx_lib_made = 0;
++	int cx_syslib_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/System/Library", "/System/Library", "/System/Library", &cx_syslib_made);
++	int cx_usr_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/usr", "/usr", "/usr", &cx_usr_made);
++	int cx_lib_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/Library", "/Library", "/Library", &cx_lib_made);
++	printf("X9 CRYPTEX ALIAS: System/Library=%d(%d) usr=%d(%d) Library=%d(%d)\n",
++	    cx_syslib_err, cx_syslib_made, cx_usr_err, cx_usr_made, cx_lib_err, cx_lib_made);
++	int mobile_tmp_made = 0;
++	int mobile_tmp_err = x9_ensure_dir_owned(process, scratch, end,
++	    "/private/var/mobile/tmp", 501, 501, 0755, &mobile_tmp_made);
++	printf("X9 D93 MOBILE TMP: /private/var/mobile/tmp created=%d errno=%d\n",
++	    mobile_tmp_made, mobile_tmp_err);
++	static const char va_plist[] =
++	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
++	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++	    "<plist version=\"1.0\">\n"
++	    "<dict>\n"
++	    "\t<key>ProductIDOverride</key>\n"
++	    "\t<string>195</string>\n"
++	    "</dict>\n"
++	    "</plist>\n";
++	static const uint8_t va_plist_sha[32] = {
++		0xd1, 0x1d, 0x01, 0xa5, 0xd1, 0x95, 0xd8, 0x15,
++		0x22, 0xfe, 0xf5, 0x1d, 0xc6, 0xf7, 0x1f, 0xd2,
++		0xca, 0xfc, 0xe4, 0x67, 0x77, 0x08, 0x03, 0x94,
++		0xa1, 0x77, 0xe1, 0xa8, 0x15, 0xbe, 0x58, 0xee,
++	};
++	int va_updated = 0;
++	int va_err = x9_atomic_file_install_owned(process, scratch, end,
++	    "/private/var/mobile/Library/Preferences/com.apple.audio.virtualaudio.plist",
++	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
++	    va_plist_sha, 0644, 501, 501, &va_updated);
++	printf("X9 D93 AUDIO PREF: virtualaudio ProductIDOverride=195 updated=%d errno=%d\n",
++	    va_updated, va_err);
++	/* 2026-12-17: mobile-domain copy alone was not honored (VirtualAudio
++	 * still reported ProductID 42, N71 routing, speaker protection missing).
++	 * Mirror the same plist into root and system preference domains. */
++	int va_root_updated = 0, va_sys_updated = 0;
++	int va_root_err = x9_atomic_file_install_owned(process, scratch, end,
++	    "/private/var/root/Library/Preferences/com.apple.audio.virtualaudio.plist",
++	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
++	    va_plist_sha, 0644, 0, 0, &va_root_updated);
++	int va_sys_err = x9_atomic_file_install_owned(process, scratch, end,
++	    "/Library/Preferences/com.apple.audio.virtualaudio.plist",
++	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
++	    va_plist_sha, 0644, 0, 0, &va_sys_updated);
++	printf("X9 D93 AUDIO PREF MIRROR: root=%d(%d) system=%d(%d)\n",
++	    va_root_err, va_root_updated, va_sys_err, va_sys_updated);
++	/* 2026-12-17 evening: still ProductID 42 with integer override;
++	 * VA logs "ProductID to int is: 42" (string conversion), so the
++	 * value above is now string "195". No ProductIDOverride string
++	 * exists in the 24A446 DSC; if 42 persists the key is dead in 27.
++	 * Fallback: supply the DSP graph collection VA expects
++	 * (actuator_general, speaker_general, ...) by linking the D421
++	 * collection into incomplete D93/AID8016 tuning dirs (missing OS
++	 * member). No-op when present or dir already symlinks to D421. */
++	int graph_aid_made = 0, graph_d93_made = 0;
++	int graph_aid_err = x9_force_symlink(process, scratch, end,
++	    "/Library/Audio/Tunings/AID8016/VAD/graph_configurations.plist",
++	    "../../D93/VAD/graph_configurations.plist",
++	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
++	    &graph_aid_made);
++	int graph_d93_err = x9_force_symlink(process, scratch, end,
++	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
++	    "../../D93/VAD/graph_configurations.plist",
++	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
++	    &graph_d93_made);
++	int hap_aid_made = 0, hap_d93_made = 0;
++	int hap_aid_err = x9_force_symlink(process, scratch, end,
++	    "/Library/Audio/Tunings/AID8016/Haptics/hapticengineconfig.plist",
++	    "../../D93/Haptics/hapticengineconfig.plist",
++	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
++	    &hap_aid_made);
++	int hap_d93_err = x9_force_symlink(process, scratch, end,
++	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
++	    "../../D93/Haptics/hapticengineconfig.plist",
++	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
++	    &hap_d93_made);
++	int adm_aid_made = 0, adm_d93_made = 0;
++	int adm_aid_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/AID8016/ADM/config.plist",
++	    "../../D93/ADM/config.plist",
++	    "/Library/Audio/Tunings/D93/ADM/config.plist", &adm_aid_made);
++	int adm_d93_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/D93/ADM/config.plist",
++	    "../../D93/ADM/config.plist",
++	    "/Library/Audio/Tunings/D93/ADM/config.plist", &adm_d93_made);
++	printf("X9 D93 GRAPH SUPPLY: aid8016=%d(%d) d93=%d(%d) hap_aid=%d(%d) hap_d93=%d(%d) adm_aid=%d(%d) adm_d93=%d(%d)\n",
++	    graph_aid_err, graph_aid_made, graph_d93_err, graph_d93_made,
++	    hap_aid_err, hap_aid_made, hap_d93_err, hap_d93_made,
++	    adm_aid_err, adm_aid_made, adm_d93_err, adm_d93_made);
++
 +#if X9_ISP_MEDIACAPTURE_PRESENT
 +	if (sweet_x9_arg("x9_camera", 0) == 2 || sweet_x9_arg("x9_torch", 3) == 3) {
 +		int isp_updated = 0;
@@ -470,7 +841,7 @@
  	}
  }
  #include "x9_bluetooth_root.inc"
-@@ -10552,7 +10885,7 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
+@@ -10552,7 +11318,7 @@
  		SHA256_CTX epoch_hash;
  		epoch_bytes = snprintf(epoch_data, sizeof(epoch_data),
  		    "mode=%d ui=%d bt=%d als=%d camera=%d id=%s", mode, island, bluetooth, als, camera,
@@ -479,17 +850,18 @@
  		if (epoch_bytes < 0 || (size_t)epoch_bytes >= sizeof(epoch_data)) {
  			return E2BIG;
  		}
-@@ -11148,6 +11481,7 @@ load_init_program_internal(proc_t p, user_addr_t init_path)
+@@ -11148,6 +11914,8 @@
  		}
  		printf("X9 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
  		x9_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
 +		x9_d93_peripherals_setup(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		sweet_x9_installer_app(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end); /* before SystemOS union, same writable-root window as HAL */
  #if defined(X9_BBFW24_PRESENT)
  		if (proc_getpid(p) == 1) {
  			int bbfw24 = x9_bbfw24_install(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
 --- a/bsd/kern/x9_update_install.inc
 +++ b/bsd/kern/x9_update_install.inc
-@@ -12,10 +12,13 @@
+@@ -12,10 +780,13 @@
   SHA256_Final(sum,&h);return memcmp(sum,file->sha256,32)?EINVAL:0;
  }
  static int x9_update_directory(proc_t p,user_addr_t scratch,user_addr_t end,const char *path) {

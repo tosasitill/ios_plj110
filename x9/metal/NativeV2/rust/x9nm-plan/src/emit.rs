@@ -984,7 +984,10 @@ struct Lower<'a, 's, R: Resolver> {
     counters: Option<u64>,
     has_draws: bool,
     draw_hint: usize,
-    empty_tsd: Option<u64>,
+    /// Shared LOCAL_STORAGE descriptor for all render work in this batch (VS, FS, preload and resolve).
+    render_tsd_va: Option<u64>,
+    /// Largest per-thread TLS size requested by any render shader in this batch.
+    render_tls_size: u32,
     dummy_sampler: Option<[u8; DESC_BYTES]>,
     bds_cache: [Option<(u64, [u64; 4], u64, [u64; 8])>; 4],
     last_zsd: Option<(Option<DepthStencilDesc>, [u32; 2], [u32; 3], u32, bool, bool, u64)>,
@@ -1313,7 +1316,8 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             heap: None,
             heap_ctx: None,
             persistent_heap: false,
-            empty_tsd: None,
+            render_tsd_va: None,
+            render_tls_size: 0,
             dummy_sampler: None,
             bds_cache: [None; 4],
             last_zsd: None,
@@ -1448,7 +1452,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         let dcd_va = self.up.alloc(3 * render::DRAW_DESC_BYTES, 64)?;
         let mut dcds = vec![0u8; 3 * render::DRAW_DESC_BYTES as usize];
         let mut frames = render::FrameShaders { modes: [0; 3], dcd_pointer: dcd_va };
-        let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
+        let tsd = self.render_tsd()?;
         if needs.color() {
             let sflags = render::preload_sample_flags(pass.sample_count)?;
             // One blend descriptor per colour attachment of the pass: loaded outputs write all channels, the others
@@ -1534,15 +1538,21 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         if gfx.ld_var {
             return Err(PlanError::Unsupported("preload shader reads varyings through descriptors (LD_VAR)"));
         }
-        if sh.tls_size > 0 || sh.wls_size > 0 {
-            return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
-        }
-        if !sh.sysvals.is_empty() {
+        self.request_render_tls(sh)?;
+        if sh.sysvals.iter().any(|sv| sv.id != draw_emit::sysval::CORE_MAX_ID) {
             return Err(PlanError::Unsupported("preload shader with system values"));
         }
+        let fau_len = fau_bytes(sh);
+        if fau_len / 8 > FAU_MAX_WORDS as usize {
+            return Err(PlanError::Unsupported("FAU block larger than the 8-bit count"));
+        }
         let srt = self.resource_tables(sh, tex, Vec::new())?;
-        let mut fau = vec![0u8; fau_bytes(sh)];
+        let mut fau = vec![0u8; fau_len];
         write_fau_consts(&mut fau, sh);
+        let core_max_id = self.r.props().core_max_id();
+        for sv in &sh.sysvals {
+            put_u32(&mut fau, sv.fau_offset as usize, core_max_id);
+        }
         let va = self.up.put(&fau, 16)?;
         Ok((srt, va, (fau.len() / 8) as u32))
     }
@@ -1719,7 +1729,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         use crate::mali_v14::enums::pre_post_frame_shader_mode as mode;
         let dcd_va = self.up.alloc(3 * render::DRAW_DESC_BYTES, 64)?;
         let mut dcds = vec![0u8; 3 * render::DRAW_DESC_BYTES as usize];
-        let tsd = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
+        let tsd = self.render_tsd()?;
         let tex = vec![(0u32, encode_image(self.up, img, Some((src.level, src.slice)))?)];
         let gfx = self.r.preload_shader(META_RESOLVE_COLOR, dst.format.mtl, render::preload_sample_flags(samples)?)?;
         let (srt, fau, fau_words) = self.preload_tables(&gfx, tex)?;
@@ -1793,10 +1803,55 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
     }
 
     fn finish(&mut self) -> Result<(), PlanError> {
+        self.finish_render_tls()?;
         if self.cs_dirty_flush {
             self.cs.flush_all()?;
             self.cs_dirty_flush = false;
         }
+        Ok(())
+    }
+
+    /// Registers one render shader's TLS requirement. WLS remains explicitly unsupported for render stages.
+    fn request_render_tls(&mut self, sh: &ComputeShader) -> Result<(), PlanError> {
+        if sh.wls_size > 0 {
+            return Err(PlanError::Unsupported("render-stage WLS is not lowered"));
+        }
+        if sh.sysvals.iter().any(|sv| sv.id == draw_emit::sysval::CORE_MAX_ID && sv.size != 4) {
+            return Err(PlanError::Malformed("CORE_MAX_ID must occupy one 32-bit word"));
+        }
+        self.render_tls_size = self.render_tls_size.max(sh.tls_size);
+        Ok(())
+    }
+
+    /// Returns the batch's single render LOCAL_STORAGE descriptor, allocating its upload slot on first use.
+    fn render_tsd(&mut self) -> Result<u64, PlanError> {
+        if let Some(va) = self.render_tsd_va {
+            return Ok(va);
+        }
+        let va = self.up.put(&draw_emit::empty_local_storage()?, 64)?;
+        self.render_tsd_va = Some(va);
+        Ok(va)
+    }
+
+    /// Allocates the batch-wide render TLS scratch once, after every stage has contributed its maximum,
+    /// and patches the already-referenced LOCAL_STORAGE descriptor.
+    fn finish_render_tls(&mut self) -> Result<(), PlanError> {
+        let size = self.render_tls_size;
+        if size == 0 {
+            return Ok(());
+        }
+        let tsd = self.render_tsd_va.ok_or(PlanError::Malformed("render TLS without thread storage descriptor"))?;
+        let props = self.r.props();
+        let bytes = dispatch::total_tls_bytes(size, props.max_threads_per_core, props.core_id_range.max(1));
+        let tls_ptr = self.r.scratch(bytes, ScratchPool::GRANULE)?;
+        let packed = dispatch::pack_local_storage(&LocalStorageInfo {
+            tls_shift: dispatch::stack_shift(size),
+            tls_ptr,
+            wls_instances: 0,
+            wls_scale: 0,
+            wls_ptr: 0,
+        })?;
+        self.up.write(tsd, &packed)?;
         Ok(())
     }
 

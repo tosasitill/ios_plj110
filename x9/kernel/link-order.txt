@@ -366,6 +366,7 @@ x9:sweet_x9_camera.o
 x9:sweet_x9_vdec.o
 x9:x9_vcp_wire.o
 x9:x9_vcp_bus.o
+x9:x9_vcp_cold_owner.o
 x9:x9_mm_smmu.o
 x9:x9_mm_smmu_owner.o
 x9:x9_mm_power.o
@@ -1075,6 +1076,8 @@ x9:SweetPlatformExpert.cpo
 x9:X9NativeUsbProbe.cpo
 x9:MinimalAppleACMRegistry.o
 x9:MinimalAppleACM.o
+x9:MinimalAppleSEPRegistry.o
+x9:MinimalAppleSEP.o
 x9:SweetCPU.cpo
 xnu:iokit/DEVELOPMENT/TopazModem.cpo
 xnu:iokit/DEVELOPMENT/SweetBusy.cpo

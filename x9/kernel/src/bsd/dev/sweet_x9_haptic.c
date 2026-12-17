@@ -497,6 +497,10 @@ void sweet_x9_haptic_init(void)
         kern_return_t kr=kernel_thread_start(haptic_worker,NULL,&thread);
         if(kr==KERN_SUCCESS)thread_deallocate(thread);
         else {hs.last_errno=ENOMEM;hs.flags=X9_HAPTIC_FAULT;(void)hoff();}
+        if((hs.flags&X9_HAPTIC_READY)&&!(hs.flags&X9_HAPTIC_FAULT)) {
+            extern void sweet_ahs_firmware_ready_publish(void) __attribute__((weak));
+            if(sweet_ahs_firmware_ready_publish)sweet_ahs_firmware_ready_publish();
+        }
         devfs_make_node(makedev(major,1),DEVFS_CHAR,501,501,0600,"x9-haptic");
         if(mode==3) {
             stock_peak_tap=wave_peak_scan(x9_stock_tap,x9_stock_wave_tap.len);

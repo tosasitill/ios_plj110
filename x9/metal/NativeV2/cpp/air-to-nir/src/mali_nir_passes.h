@@ -65,6 +65,19 @@ bool nm_mali_guard_padded_vertices(nir_shader *nir);
 nir_def *nm_mali_build_fb_fetch(nir_builder *b, unsigned rt, unsigned bit_size, nir_alu_type type,
                                 nir_def *sample);
 
+/* Metal imageblock, colour-layout own-pixel case (fragment [[color(rt)]] fields):
+ * read = LD_TILE (same as fb fetch), write = ST_TILE of the same tile-buffer slot.
+ * This is the ONLY imageblock form Mali Valhall tile memory can express directly:
+ * LD_TILE/ST_TILE address the invoking fragment sample of one render target, with
+ * format conversion from the RT descriptor.  Arbitrary imageblock coordinates,
+ * neighbour access, non-colour layout fields and compute tile shaders have no
+ * tile-buffer equivalent and must go through threadgroup shared memory (compute)
+ * or a planner-owned scratch attachment (fragment), never a silent stub. */
+nir_def *nm_mali_build_imageblock_read(nir_builder *b, unsigned rt, unsigned bit_size,
+                                       nir_alu_type type, nir_def *sample);
+void nm_mali_build_imageblock_write(nir_builder *b, unsigned rt, nir_def *value,
+                                    nir_alu_type type, nir_def *sample);
+
 struct nm_mali_buffer_usage {
    uint32_t addr_mask; /* [[buffer(b)]] addresses read from FAU */
    uint32_t len_mask;  /* buffer lengths read from FAU */

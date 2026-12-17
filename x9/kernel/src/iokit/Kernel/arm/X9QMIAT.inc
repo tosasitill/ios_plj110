@@ -836,8 +836,10 @@ static void x9q_reject(uint32_t local,uint32_t port,const uint8_t *req,unsigned 
  * names 0 kNoService, 8 kLTE, 12 kNR5g and renders other values unknown.
  * The u64 field's semantics are NOT established by the extracted inputs
  * (the consuming delegate lives in the CommCenter executable, which is not
- * in the DSC extract), so the answer below exists only behind the
- * default-off x9_ims_pref_diag experiment gate and always sends u64=0.
+ * in the DSC extract), so the answer always sends u64=0. It is answered by
+ * default (2026-12-17): rejecting it left CommCenter with bb_mask=0 /
+ * IMS pref 0 and IMS Feature OFF on 24A446 despite a matched CMCC carrier
+ * bundle and VoLTE switch carrier-default 1.
  * sys_mode comes from the freshest real serving sample for the SIM
  * (x9q_data_radios, same 30 s freshness rule as WDS); no fresh sample is
  * reported as kNoService, never as a capability claim. */
@@ -967,16 +969,15 @@ static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *r
   }
   return;
  }
- /* NAS 0x0073 GetImsPreferenceInfo stays UNSUPPORTED by default. Only the
-  * default-off x9_ims_pref_diag experiment answers, with the proven
+ /* NAS 0x0073 GetImsPreferenceInfo, answered by default with the proven
   * IpPrefInfo shape and a sys_mode byte from real serving state; the
   * trailing u64 is 0 because its semantics are unproven (see
   * x9q_ims_sys_mode). Malformed lengths fall through to the normal reject. */
- if(service==3&&id==0x73&&len==7&&sweet_x9_arg("x9_ims_pref_diag",0)==1){
+ if(service==3&&id==0x73&&len==7){
   uint8_t info[9]={};info[0]=x9q_ims_sys_mode(c.sim_slot);
   x9q_packet p(req);p.tlv(0x10,info,9);
   static unsigned logged;
-  if(logged<16){logged++;printf("X9 IMS: NAS73 GetImsPreferenceInfo SIM%u sysmode %u (x9_ims_pref_diag experiment; IpPrefInfo u64=0, semantics unproven)\n",c.sim_slot+1,info[0]);}
+  if(logged<16){logged++;printf("X9 IMS: NAS73 GetImsPreferenceInfo SIM%u sysmode %u (IpPrefInfo u64=0, semantics unproven)\n",c.sim_slot+1,info[0]);}
   p.send(local,port);return;
  }
  /* WDA/DPM must not open a fabricated IPA endpoint. Unsupported WDS operations

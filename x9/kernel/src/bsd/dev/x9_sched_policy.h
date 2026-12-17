@@ -228,6 +228,10 @@ x9sched_floor_khz(int scene, unsigned domain_id, uint32_t top_khz)
 	case X9SCENE_INTERACT:
 		if (domain_id == 0) {
 			fixed = 1300000u;
+		} else if (domain_id == 1) {
+			pct = 40;
+		} else {
+			pct = 35;
 		}
 		break;
 	case X9SCENE_CAMERA:
@@ -271,12 +275,18 @@ x9sched_domain_decide(struct x9sched_domain *d,
 	uint32_t demand, wanted, cap;
 	unsigned next;
 
-	/* Peak-decayed demand: bursts hold the effective util up for
-	 * roughly half a second instead of collapsing between windows. */
+	/* Peak-decayed demand: bursts hold the effective util up instead of
+	 * collapsing between windows. Decay is scene-paced (Android
+	 * schedutil rate-limit analogue): sustained scenes keep the slow
+	 * /8 decay (~0.5 s tail at the 50 ms tick); LIGHT decays /4 and
+	 * IDLE /2 so a finished burst stops paying for frequency sooner
+	 * when nothing is interacting. Up-steps stay immediate. */
 	if (in->util > d->peak_util) {
 		d->peak_util = in->util;
 	} else if (d->peak_util > 0) {
-		unsigned decay = d->peak_util / 8;
+		unsigned div = in->scene == X9SCENE_IDLE ? 2 :
+		    in->scene == X9SCENE_LIGHT ? 4 : 8;
+		unsigned decay = d->peak_util / div;
 		d->peak_util -= decay ? decay : 1;
 	}
 	util_eff = in->util;
@@ -333,11 +343,15 @@ x9sched_domain_decide(struct x9sched_domain *d,
 		return next;
 	}
 	if (!in->dark) {
+		/* LIGHT holds half as long: no interaction to protect, so
+		 * return to the efficient OPP sooner after a burst. */
+		uint64_t hold = in->scene == X9SCENE_LIGHT ?
+		    X9SCHED_DOWN_HOLD_NS / 2 : X9SCHED_DOWN_HOLD_NS;
 		if (!d->down_since_ns) {
 			d->down_since_ns = in->now_ns;
 			return d->cur_idx;
 		}
-		if (in->now_ns - d->down_since_ns < X9SCHED_DOWN_HOLD_NS) {
+		if (in->now_ns - d->down_since_ns < hold) {
 			return d->cur_idx;
 		}
 	}

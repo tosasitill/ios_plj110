@@ -1,4 +1,4 @@
-/* Opt-in own-code VT bridge. Never alter an Apple library or launch plist.
+/* Default-on own-code VT bridge (capability-gated injection). Never alter an Apple library or launch plist.
  * Included after BBFW helpers. Publication is distinct from native readiness. */
 #include "../../../generated/x9_hevc_bridge.inc"
 extern int x9_vdec_autoload_available(void);
@@ -45,7 +45,7 @@ x9_hevc_directories(proc_t p, user_addr_t scratch, user_addr_t end, bool create)
 static int
 x9_hevc_install(proc_t p, user_addr_t scratch, user_addr_t end)
 {
-    if (!sweet_early_is_x9() || sweet_x9_arg("x9_hevc", 0) != 1 || proc_getpid(p) != 1)
+    if (!sweet_early_is_x9() || proc_getpid(p) != 1)
         return 0;
     if (!sweet_x9_ufs_root_active() || !sweet_x9_ufs_root_writable()) return EROFS;
     SHA256_CTX hash;
@@ -82,7 +82,7 @@ x9_hevc_target(const char *path)
 static void
 x9_hevc_exec_env(struct image_params *imgp)
 {
-    if (!sweet_early_is_x9() || sweet_x9_arg("x9_hevc", 0) != 1 ||
+    if (!sweet_early_is_x9() ||
         !__atomic_load_n(&x9_hevc_bridge_installed, __ATOMIC_ACQUIRE) ||
         !(imgp->ip_flags & IMGPF_IS_64BIT_ADDR) ||
         imgp->ip_origcputype != CPU_TYPE_ARM64 ||

@@ -120,6 +120,12 @@ static int vcontrol_alloc(void *cookie, uint64_t epoch, uint64_t end,
     struct x9_vdec_control *c = cookie;
     return x9_vdec_memory_alloc(c->memory,epoch,end,q,out);
 }
+static int vcontrol_free(void *cookie, uint64_t epoch, uint64_t end,
+    const struct x9_vcp_mem_request *q, int32_t *status)
+{
+    struct x9_vdec_control *c = cookie;
+    return x9_vdec_memory_free(c->memory,epoch,end,q,status);
+}
 static int vcontrol_clock(void *cookie, uint64_t epoch, uint64_t end,
     const struct x9_vcp_clock_request *q)
 {
@@ -951,7 +957,8 @@ int x9_vdec_control_create(struct x9_vcp_bus *bus, struct x9_vdec_shared *s,
     c->hardware = *hardware; c->status.epoch = s->epoch;
     c->reverse = (struct x9_vcp_bus_reverse_ops){ .cookie = c,
         .route_enter = vcontrol_route_enter, .route_leave = vcontrol_route_leave,
-        .shm = vcontrol_shm, .alloc = vcontrol_alloc, .clock = vcontrol_clock,
+        .shm = vcontrol_shm, .alloc = vcontrol_alloc, .free = vcontrol_free,
+        .clock = vcontrol_clock,
         .wait = vcontrol_wait, .vp = vcontrol_vp, .notification = vcontrol_notification,
         .observe_start_reply = vcontrol_observe_start_reply,
         .observe_query_reply = vcontrol_observe_query,

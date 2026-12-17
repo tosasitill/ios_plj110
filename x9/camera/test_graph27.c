@@ -118,11 +118,15 @@ static void check_d421_formats(bool front)
     assert(o);
     CFArrayRef formats = NULL;
     assert(!stream_copy_property(o, CFSTR("SupportedFormatsArray"), NULL, &formats));
+    assert(CFArrayGetCount(formats) == (front ? 7 : 7)); /* +Photo/Video-60 geometry at real 30 */
     bool photo = false, companion = false, video = false, single = false;
+    bool fullsensor30 = false, forbidden_video30 = false;
+    int maximum_width = 0;
     for (CFIndex i = 0; i < CFArrayGetCount(formats); ++i) {
         CFDictionaryRef f = CFArrayGetValueAtIndex(formats, i);
         int w = dict_number(f, "VideoMaxWidth", 0), h = dict_number(f, "VideoMaxHeight", 0);
         assert(w > 0 && h > 0 && w <= camera->formats[1][0] && h <= camera->formats[1][1]);
+        if (w > maximum_width) maximum_width = w;
         assert(dict_number(f, "VideoMaxFrameRate", 0) == 30);
         int sw = dict_number(f, "SensorWidth", 0), sh = dict_number(f, "SensorHeight", 0);
         int fw = dict_number(f, "FrontEndScalerOutputWidth", 0);
@@ -142,8 +146,16 @@ static void check_d421_formats(bool front)
             fh == (front ? 1584 : 1728) && dict_number(f, "CropWidthForFES", 0) == w &&
             dict_number(f, "CropHeightForFES", 0) == h && w == fw && h == (front ? 1188 : 1296))
             video = true;
+        if (!fw && !fh && sw == (front ? 4032 : 4224) && sh == (front ? 3024 : 3168) &&
+            cw == sw && ch == (front ? 2268 : 2376) &&
+            w == (front ? 3264 : 4096) && h == (front ? 1836 : 2304) &&
+            CFDictionaryGetValue(f, CFSTR("SIFREnabled")) == kCFBooleanTrue)
+            fullsensor30 = true;
+        if (front && !fw && !fh && sw == 4032 && sh == 2272 && cw == 4032 && ch == 2268)
+            forbidden_video30 = true;
     }
-    assert(photo && companion && video && (!front || single));
+    assert(maximum_width == (front ? 3264 : 4096));
+    assert(photo && companion && video && fullsensor30 && (!front || (single && !forbidden_video30)));
     CFRelease(formats);
     stream_finalize(o);
     CFRelease(o);
@@ -347,7 +359,9 @@ CMSampleBufferRef test_graph27(void)
         CFRelease(one);
     }
     assert(!device_relinquish_streams(dev,streams,NULL));
-    assert(!source.starts && !source.reads && !source.streamOpen);
+    /* Prewarm disabled 2026-12-17: device create is boot enumeration and
+     * must not cold-start hardware; relinquish is pure bookkeeping. */
+    assert(source.starts==0 && source.stops==0 && source.closes==0 && !source.streamOpen);
     check_color_rendering();
     check_color_info(back);
     check_color_info(front);
@@ -365,7 +379,7 @@ CMSampleBufferRef test_graph27(void)
     assert(!stream_stop(back));
     assert(still && CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(still),
                                   CMSampleBufferGetPresentationTimeStamp(first[0]))>0);
-    assert(source.stops==1 && source.closes==1 && !source.sensor);
+    assert(source.starts==1 && source.stops==1 && source.closes==1 && !source.sensor);
     assert(!stream_start(front));
     wait_frame(front);
     withdraw_preview(front);

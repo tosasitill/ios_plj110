@@ -8,7 +8,7 @@ static struct {
     uint64_t epoch;
     uint32_t sensor,slave,reads,pid,origin,control_pos,last_dac;
     uint32_t position_issued,position_acked,positions[12];
-    uint32_t mode_issued,mode_acked,mode_observed;
+    uint32_t mode_issued,mode_acked,mode_observed,stream_writes;
     bool attempted,complete,pid_read,origin_read,position_known,close_attempted,closed;
     int error,close_error;
 } cam_vcm;
@@ -82,6 +82,33 @@ static int cam_vcm_position(uint64_t deadline,uint32_t position)
         e=cam_vcm_guard(deadline); /* ACK remains recorded on timeout. */
     }
     return e; /* No guessed readable DAC/physical-settled predicate. */
+}
+/* Streaming focus: the userland contrast-AF loop drives the AK7316 DAC
+ * while frames flow (main/tele only). Separate from the open/close ledger
+ * above so the bounded park sequence at close keeps its accounting; the
+ * close park starts from control_pos, which this keeps current. Caller
+ * holds camera_control_lock; camera_lock is dropped around the transfer
+ * by the caller, as for exposure. ACKed DAC only, no settled claim. */
+static int cam_vcm_stream_focus(uint32_t position)
+{
+    uint16_t dac=(uint16_t)(position<<6);
+    uint8_t tx[3]={0,(uint8_t)(dac>>8),(uint8_t)dac};
+    int e;
+    if(position>1023 || !cam_vcm.complete || cam_vcm.close_attempted ||
+       cam_vcm.closed || cam_vcm.error ||
+       cam_vcm.sensor!=cam_sensor_live.probe.sensor ||
+       !cam_sensor_open_slave(cam_vcm.sensor))return CAM_FAIL(EPERM);
+    e=cam_bus_transfer(&cam_journal.sensor,(uint8_t)cam_vcm.slave,tx,3,NULL);
+    if(!e){
+        cam_vcm.control_pos=position;cam_vcm.last_dac=position;
+        cam_vcm.position_known=true;cam_vcm.stream_writes++;
+    }
+    return e;
+}
+static uint32_t cam_vcm_focus_position(uint32_t sensor)
+{
+    return cam_vcm.position_known && cam_vcm.sensor==sensor &&
+        !cam_vcm.closed ? cam_vcm.last_dac : HAKIOS_CAMERA_NO_FOCUS;
 }
 static int cam_vcm_mode(uint64_t deadline)
 {

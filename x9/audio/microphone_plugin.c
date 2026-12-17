@@ -23,6 +23,7 @@ _Static_assert(sizeof(struct x9_mic_status)==104,"PCM status ABI size");
 
 enum {PLUGIN=1,CODEC=2,INPUT=3,SOURCE=4};
 #define MIC_SOURCE 'imic'
+enum { X9StreamConfiguration = 'slay' }; /* kAudioDevicePropertyStreamConfiguration */
 static UInt32 codec_frames=X9DefaultFrames;
 _Static_assert(X9MaxFrames <= X9_MIC_MAX_READ_FRAMES, "HAL reads must fit one mic transfer");
 /* The host clock cadence is independent of the requested IO buffer.
@@ -285,7 +286,8 @@ static OSStatus configuration(__unused AudioServerPlugInDriverRef d,AudioObjectI
     __unused UInt64 action,__unused void *info){return o==CODEC?0:bad_object;}
 
 struct value {UInt32 size;bool exists,string;union {UInt32 words[4];Float64 number;CFStringRef str;
-    AudioValueRange range;AudioStreamBasicDescription format;AudioStreamRangedDescription ranged;} data;};
+    AudioValueRange range;AudioStreamBasicDescription format;AudioStreamRangedDescription ranged;
+    AudioBufferList buffers;AudioChannelLayout layout;} data;};
 static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a,UInt32 qsize,const void *q)
 {
     struct value v={0};if(!a)return v;
@@ -333,7 +335,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyModelUID:STR(CFSTR("X9-MT6681-Microphone"));break;
         case kAudioDevicePropertyTransportType:WORD('bltn');break;
         case kAudioDevicePropertyRelatedDevices:WORD(CODEC);break;
-        case kAudioDevicePropertyClockDomain:WORD(0);break;
+        case kAudioDevicePropertyClockDomain:WORD(1);break;
         case X9FrameSize:
             if(x9_frame_address(a))WORD(__atomic_load_n(&codec_frames,__ATOMIC_ACQUIRE));
             break;
@@ -354,6 +356,33 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyNominalSampleRate:NUMBER(X9_MIC_RATE);break;
         case kAudioDevicePropertyAvailableNominalSampleRates:
             v.exists=true;v.size=sizeof(AudioValueRange);v.data.range=(AudioValueRange){X9_MIC_RATE,X9_MIC_RATE};break;
+        /* HAL/VirtualAudio derive the device input channel count from the
+         * stream configuration, not the stream format. Without it Codec
+         * reported 0 input channels: the record route failed with
+         * translatedSubPorts > GetMaximumNumberOfInputChannels, the
+         * session input channel count stayed 0, BWAudioSourceNode set a
+         * 0-channel pull format (-10868) and CMCapture tore the whole
+         * graph down right after the first displayed preview frame
+         * (2026-12-17, exactly 4 frames per stream). */
+        case X9StreamConfiguration: /* 'slay', AudioHardware.h is macOS-only */
+            v.exists=true;v.size=sizeof(AudioBufferList);
+            v.data.buffers.mNumberBuffers=input?1:0;
+            if(input) {
+                v.data.buffers.mBuffers[0].mNumberChannels=1;
+                v.data.buffers.mBuffers[0].mDataByteSize=0;
+                v.data.buffers.mBuffers[0].mData=NULL;
+            }
+            break;
+        case kAudioDevicePropertyPreferredChannelsForStereo:
+            if(input){v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=1;}
+            break;
+        case kAudioDevicePropertyPreferredChannelLayout:
+            if(input){
+                v.exists=true;
+                v.size=(UInt32)offsetof(AudioChannelLayout,mChannelDescriptions);
+                v.data.layout.mChannelLayoutTag=kAudioChannelLayoutTag_Mono;
+            }
+            break;
         }
     } else if(o==INPUT) {
         switch(s) {

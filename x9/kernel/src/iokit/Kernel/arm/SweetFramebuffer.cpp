@@ -592,6 +592,142 @@ public:
 
 OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, IOService);
 
+
+/*
+ * CPU scaler for IOSurfaceAccelerator sel 1 (transform, 0x1b0-byte struct;
+ * layout reversed from the 24A446 DSC, see NOTES): src/dst ids at +0x00/+0x04,
+ * completion triple at +0x08, flags +0x20, srcRect fixed-point +0x28, src
+ * dims +0x48, dstRect i32 +0x60, dst dims +0x70, shared events +0x78/+0x90,
+ * CommApi array +0x110. Only the observed safe shape is done here: same
+ * 4-byte format, full-frame rects, no rotation/flip/CSC/border/histogram/
+ * shared-event/completion-callback. Everything else keeps returning
+ * kIOReturnUnsupported so VideoToolbox falls back to its Metal path instead
+ * of getting a silently untouched destination.
+ */
+static uint32_t sweet_scaler_u32(const uint8_t *b, uint32_t off) { uint32_t v; memcpy(&v, b + off, 4); return v; }
+static uint64_t sweet_scaler_u64(const uint8_t *b, uint32_t off) { uint64_t v; memcpy(&v, b + off, 8); return v; }
+
+static IOReturn
+sweet_scaler_transform(IOExternalMethodArguments *args)
+{
+	uint8_t buf[0x1b0];
+	uint32_t len = args->structureInputDescriptor != NULL
+	    ? (uint32_t)args->structureInputDescriptor->getLength() : args->structureInputSize;
+	if (len != sizeof(buf)) {
+		return kIOReturnUnsupported;
+	}
+	if (args->structureInputDescriptor != NULL) {
+		IOMemoryDescriptor *in = args->structureInputDescriptor;
+		if (in->prepare() != kIOReturnSuccess) return kIOReturnUnsupported;
+		IOByteCount read = in->readBytes(0, buf, sizeof(buf));
+		IOReturn done = in->complete();
+		if (read != sizeof(buf) || done != kIOReturnSuccess) return kIOReturnUnsupported;
+	} else if (args->structureInput != NULL) {
+		memcpy(buf, args->structureInput, sizeof(buf));
+	} else {
+		return kIOReturnUnsupported;
+	}
+	const uint32_t srcID = sweet_scaler_u32(buf, 0x00), dstID = sweet_scaler_u32(buf, 0x04);
+	const uint64_t flags = sweet_scaler_u64(buf, 0x20);
+	/* Allowed: nearest(7) opt-out-clip(8) lock-in-scaler(9) skip-async(10)
+	 * fix-upscaling(12) dither(13-14) pixel-averaging(32). */
+	const uint64_t allowed = (1ull << 7) | (1ull << 8) | (1ull << 9) | (1ull << 10) |
+	    (1ull << 12) | (3ull << 13) | (1ull << 32);
+	static unsigned logged;
+	if (logged++ < 16) {
+		IOLog("SWEET SCALER: transform src %u dst %u flags %#llx srcRect %llu,%llu %llux%llu dstRect %d,%d %dx%d cb %#llx\n",
+		    srcID, dstID, flags,
+		    sweet_scaler_u64(buf, 0x28), sweet_scaler_u64(buf, 0x30),
+		    sweet_scaler_u64(buf, 0x38), sweet_scaler_u64(buf, 0x40),
+		    (int32_t)sweet_scaler_u32(buf, 0x60), (int32_t)sweet_scaler_u32(buf, 0x64),
+		    (int32_t)sweet_scaler_u32(buf, 0x68), (int32_t)sweet_scaler_u32(buf, 0x6c),
+		    sweet_scaler_u64(buf, 0x10));
+	}
+	if (flags & ~allowed) return kIOReturnUnsupported;
+	/* Completion callback via notification port is not implemented; refuse
+	 * unless the caller said to skip it, so it takes its fallback. */
+	if (sweet_scaler_u64(buf, 0x10) != 0 && !(flags & (1ull << 10))) return kIOReturnUnsupported;
+	if (sweet_scaler_u32(buf, 0x78) != 0 || sweet_scaler_u32(buf, 0x90) != 0) return kIOReturnUnsupported;
+	for (uint32_t off = 0x110; off < sizeof(buf); off += 8) {
+		if (sweet_scaler_u64(buf, off) != 0) return kIOReturnUnsupported;   /* CommApi */
+	}
+	SweetSurface *src = sweet_surface_copy(srcID);
+	SweetSurface *dst = sweet_surface_copy(dstID);
+	IOReturn ret = kIOReturnUnsupported;
+	if (src == NULL || dst == NULL || src == dst) goto out;
+	if (src->pixelFormat != dst->pixelFormat || src->bytesPerElement != 4 || dst->bytesPerElement != 4 ||
+	    src->elementWidth != 1 || src->elementHeight != 1 || dst->elementWidth != 1 || dst->elementHeight != 1 ||
+	    src->planeCount > 1 || dst->planeCount > 1 || src->width == 0 || src->height == 0 ||
+	    dst->width == 0 || dst->height == 0) goto out;
+	/* Declared dims, when present, must match the surfaces. */
+	if ((sweet_scaler_u32(buf, 0x48) != 0 && sweet_scaler_u32(buf, 0x48) != src->width) ||
+	    (sweet_scaler_u32(buf, 0x4c) != 0 && sweet_scaler_u32(buf, 0x4c) != src->height) ||
+	    (sweet_scaler_u32(buf, 0x70) != 0 && sweet_scaler_u32(buf, 0x70) != dst->width) ||
+	    (sweet_scaler_u32(buf, 0x74) != 0 && sweet_scaler_u32(buf, 0x74) != dst->height)) goto out;
+	/* Full-frame rects only: zero rect, or exactly the surface. srcRect is
+	 * 16.16 fixed point (sub-pixel bits in the low half are refused). */
+	{
+		const uint64_t sx = sweet_scaler_u64(buf, 0x28), sy = sweet_scaler_u64(buf, 0x30);
+		const uint64_t sw = sweet_scaler_u64(buf, 0x38), sh = sweet_scaler_u64(buf, 0x40);
+		const bool srcZero = sx == 0 && sy == 0 && sw == 0 && sh == 0;
+		const bool srcFull = sx == 0 && sy == 0 && sw == ((uint64_t)src->width << 16) && sh == ((uint64_t)src->height << 16);
+		const int32_t dx = (int32_t)sweet_scaler_u32(buf, 0x60), dy = (int32_t)sweet_scaler_u32(buf, 0x64);
+		const int32_t dw = (int32_t)sweet_scaler_u32(buf, 0x68), dh = (int32_t)sweet_scaler_u32(buf, 0x6c);
+		const bool dstZero = dx == 0 && dy == 0 && dw == 0 && dh == 0;
+		const bool dstFull = dx == 0 && dy == 0 && dw == (int32_t)dst->width && dh == (int32_t)dst->height;
+		if ((!srcZero && !srcFull) || (!dstZero && !dstFull)) goto out;
+	}
+	{
+		sweet_surface_cpu_acquire(src);
+		const uint8_t *sp = (const uint8_t *)src->kernelAddress();
+		uint8_t *dp = (uint8_t *)dst->kernelAddress();
+		if (sp == NULL || dp == NULL) goto out;
+		sp += src->offset;
+		dp += dst->offset;
+		const bool nearest = (flags & (1ull << 7)) != 0;
+		for (uint32_t y = 0; y < dst->height; ++y) {
+			uint8_t *drow = dp + (uint64_t)y * dst->bytesPerRow;
+			/* Centre-aligned source coordinate, 16.16 fixed point. */
+			const uint64_t fy = ((uint64_t)(2 * y + 1) * src->height << 15) / dst->height;
+			for (uint32_t x = 0; x < dst->width; ++x) {
+				const uint64_t fx = ((uint64_t)(2 * x + 1) * src->width << 15) / dst->width;
+				uint8_t *d = drow + (uint64_t)x * 4;
+				if (nearest || (src->width == dst->width && src->height == dst->height)) {
+					uint32_t sxp = (uint32_t)(fx >> 16), syp = (uint32_t)(fy >> 16);
+					if (sxp >= src->width) sxp = src->width - 1;
+					if (syp >= src->height) syp = src->height - 1;
+					memcpy(d, sp + (uint64_t)syp * src->bytesPerRow + (uint64_t)sxp * 4, 4);
+					continue;
+				}
+				/* Bilinear, weights in 1/256. */
+				int64_t gx = (int64_t)fx - 0x8000, gy = (int64_t)fy - 0x8000;
+				int32_t x0 = (int32_t)(gx >> 16), y0 = (int32_t)(gy >> 16);
+				const uint32_t tx = (uint32_t)((gx & 0xffff) >> 8), ty = (uint32_t)((gy & 0xffff) >> 8);
+				if (x0 < 0) x0 = 0;
+				if (y0 < 0) y0 = 0;
+				uint32_t x1 = (uint32_t)x0 + 1, y1 = (uint32_t)y0 + 1;
+				if (x1 >= src->width) x1 = src->width - 1;
+				if (y1 >= src->height) y1 = src->height - 1;
+				const uint8_t *p00 = sp + (uint64_t)y0 * src->bytesPerRow + (uint64_t)x0 * 4;
+				const uint8_t *p10 = sp + (uint64_t)y0 * src->bytesPerRow + (uint64_t)x1 * 4;
+				const uint8_t *p01 = sp + (uint64_t)y1 * src->bytesPerRow + (uint64_t)x0 * 4;
+				const uint8_t *p11 = sp + (uint64_t)y1 * src->bytesPerRow + (uint64_t)x1 * 4;
+				for (int c = 0; c < 4; ++c) {
+					const uint32_t top = p00[c] * (256 - tx) + p10[c] * tx;
+					const uint32_t bot = p01[c] * (256 - tx) + p11[c] * tx;
+					d[c] = (uint8_t)((top * (256 - ty) + bot * ty + 32768) >> 16);
+				}
+			}
+		}
+		sweet_surface_cpu_wrote(dst);
+		ret = kIOReturnSuccess;
+	}
+out:
+	OSSafeReleaseNULL(src);
+	OSSafeReleaseNULL(dst);
+	return ret;
+}
+
 class AppleM2ScalerCSCDriverUserClient : public IOUserClient {
 	OSDeclareDefaultStructors(AppleM2ScalerCSCDriverUserClient);
 public:
@@ -600,7 +736,7 @@ public:
 	    IOExternalMethodDispatch *dispatch, OSObject *target,
 	    void *reference) APPLE_KEXT_OVERRIDE {
 		/*
-		 * No scaler is implemented. Reporting success made every
+		 * Reporting success without writing made every
 		 * IOSurfaceAccelerator transfer "complete" with the destination
 		 * untouched (blank or stale surfaces). Refuse instead so callers take
 		 * their failure/fallback path. sweet_scaler_stub=1 restores the old
@@ -611,6 +747,17 @@ public:
 			int arg = 0;
 			PE_parse_boot_argn("sweet_scaler_stub", &arg, sizeof(arg));
 			stub = arg != 0 || !sweet_board_x9();  /* other boards keep the stub */
+		}
+		/* Selector 10 is the accelerator credit/client-info setup (24-byte
+		 * struct, sent right after open by backboardd/SpringBoard/VT). It
+		 * carries no pixels; accepting it stops every accelerator creation
+		 * from starting with a failure. Transform (sel 1) goes to the CPU scaler above; shapes it does
+		 * not accept still refuse so VT falls back to Metal. */
+		if (selector == 10 && args->structureInputSize == 24) {
+			return kIOReturnSuccess;
+		}
+		if (selector == 1 && sweet_board_x9() && !stub) {
+			return sweet_scaler_transform(args);
 		}
 		static unsigned logged;
 		if (sweet_board_x9() && logged++ < 16) {
@@ -1513,6 +1660,13 @@ x9_frame_fence_state(const uint8_t *rec, const uint64_t seqs[4], uint64_t fallba
 		uint64_t seq = seqs[i];
 		if (id == 0) continue;
 		int state;
+		/* The producer may already be rendering the NEXT frame into this
+		 * same surface (app open/close and scrolling reuse it at touch
+		 * rate). Copying now reads the surface mid-clear/draw and the app
+		 * layer flashes black, faster the faster frames arrive. Wait for
+		 * the newest queued writer, not only the one sampled at SwapEnd. */
+		uint64_t queued_now = sweet_surface_gpu_queued_seq(id);
+		if (queued_now > seq) seq = queued_now;
 		if (seq != 0) {
 			state = x9_display_fence_state(seq,
 			    sweet_surface_gpu_completed_seq(id),
@@ -1546,7 +1700,10 @@ AppleCLCD::x9FrameFencePendingLocked(void)
 		return x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
 		    X9_DISPLAY_FENCE_PENDING;
 	}
-	return fPendSeq > sweet_x9_render_async_completed();
+	if (fPendSeq > sweet_x9_render_async_completed()) return true;
+	uint64_t wait = 0;
+	return x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
+	    X9_DISPLAY_FENCE_PENDING;
 }
 
 /* The request is published by the sysctl handler and consumed here, on the
@@ -1795,6 +1952,19 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 				}
 			} else {
 				fenced = fb->fPendSeq > sweet_x9_render_async_completed();
+				if (!fenced) {
+					/* Mode 0's global watermark cannot see work queued
+					 * into a pending layer surface after SwapEnd; the
+					 * per-surface check above can. Defer the CPU copy
+					 * until that writer completes (see fence helper). */
+					uint64_t surf_wait = 0;
+					if (x9_frame_fence_state(fb->fPending,
+					    fb->fPendProducerSeq, fb->fPendSeq,
+					    &surf_wait) == X9_DISPLAY_FENCE_PENDING) {
+						fenced = true;
+						waitSeq = surf_wait;
+					}
+				}
 				useReady = fenced && fb->fReadyValid;
 			}
 		}

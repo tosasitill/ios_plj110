@@ -719,7 +719,21 @@ impl Device {
         {
             // Ring/window copies are complete. Keep ownership of the CPU words
             // for postmortems instead of allocating another copy of each queue.
-            let mut streams = Vec::with_capacity(s.stream_count as usize);
+            // The oldest dump's streams Vec is recycled for this submission.
+            let mut streams = if g.recent.len() >= DUMP_KEEP {
+                let old = g.recent.pop_front().unwrap();
+                let mut streams = old.streams;
+                if let Some(es) = g.emit_scratch.as_mut() {
+                    for (subq, _, words) in streams.drain(..) {
+                        es.recycle_stream(subq, words);
+                    }
+                } else {
+                    streams.clear();
+                }
+                streams
+            } else {
+                Vec::with_capacity(s.stream_count as usize)
+            };
             streams.push((e.subqueue, stream_gpu, e.stream.into_words()));
             if let Some(f) = e.fragment {
                 streams.push((x9nm_plan::csf::SUBQUEUE_FRAGMENT, s.streams[1].gpu_address, f.into_words()));

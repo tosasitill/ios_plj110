@@ -93,6 +93,8 @@ static_assert(0x88 + SWEET_SURFACE_MAX_PLANES * 0x98 == SWEET_SURFACE_RESULT_27,
 #define SWEET_SURFACE_STATE_VSIZE       0x28    /* u32 room the values need when fetched, 0: none */
 #define SWEET_SURFACE_STATE_BULK        0x30    /* 0x70 bytes of bulk attachments */
 #define SWEET_SURFACE_BULK_SIZE         0x70
+#define SWEET_SURFACE_STATE_BULK_IOS27  0x34    /* 0x84 bytes of bulk attachments on iOS 27 */
+#define SWEET_SURFACE_BULK_SIZE_IOS27   0x84
 #define kIOSurfaceLockReadOnly          0x1
 
 static IOLock       *sweet_surface_lock;
@@ -320,6 +322,18 @@ sweet_surface_gpu_wrote(uint32_t id)
 	}
 	__atomic_store_n(&s->gpuDirty, true, __ATOMIC_RELEASE);
 	s->release();
+}
+/* Kernel CPU wrote the pixels (scaler transform): bump the seed so the next
+ * GPU import cleans instead of reusing a stale shadow, and drop any pending
+ * GPU-dirty acquire (the CPU copy is now the newest). */
+void
+sweet_surface_cpu_wrote(SweetSurface *s)
+{
+	if (s == NULL) {
+		return;
+	}
+	OSIncrementAtomic((volatile SInt32 *)sweet_surface_seed(s));
+	__atomic_store_n(&s->gpuDirty, false, __ATOMIC_RELEASE);
 }
 static void
 sweet_surface_seq_max(uint64_t *slot, uint64_t seq)
@@ -1573,15 +1587,18 @@ IOSurfaceRootUserClient::valueCall(uint32_t selector, IOExternalMethodArguments 
 IOReturn
 IOSurfaceRootUserClient::bulkAttachments(IOExternalMethodArguments *args)
 {
-	static const uint8_t field[15][2] = {
-		{ 0x00, 0x20 }, { 0x20, 0x30 }, { 0x30, 0x38 }, { 0x38, 0x39 }, { 0x39, 0x3a }, { 0x3a, 0x3b }, { 0x3b, 0x3c },
-		{ 0x3c, 0x3d }, { 0x3d, 0x3e }, { 0x3e, 0x3f }, { 0x3f, 0x40 }, { 0x40, 0x58 }, { 0x58, 0x5c }, { 0x5c, 0x64 },
-		{ 0x64, 0x65 },
+	static const uint8_t field[22][2] = {
+		{ 0x00, 0x20 }, { 0x20, 0x30 }, { 0x30, 0x38 }, { 0x38, 0x39 },
+		{ 0x39, 0x3a }, { 0x3a, 0x3b }, { 0x3b, 0x3c }, { 0x3c, 0x3d },
+		{ 0x3d, 0x3e }, { 0x3e, 0x3f }, { 0x3f, 0x40 }, { 0x40, 0x58 },
+		{ 0x58, 0x5c }, { 0x5c, 0x64 }, { 0x64, 0x65 }, { 0x68, 0x70 },
+		{ 0x70, 0x74 }, { 0x65, 0x66 }, { 0x66, 0x67 }, { 0x74, 0x80 },
+		{ 0x80, 0x82 }, { 0x82, 0x84 },
 	};
 	uint32_t len = 0, id;
 	uint64_t size, mask;
 	uint8_t *in = sweet_struct_in(args, &len);
-	SweetSurface *s;
+	SweetSurface *surface;
 
 	if (in == NULL || len < 0x84) {
 		if (in != NULL) {
@@ -1589,23 +1606,27 @@ IOSurfaceRootUserClient::bulkAttachments(IOExternalMethodArguments *args)
 		}
 		return kIOReturnBadArgument;
 	}
-	memcpy(&size, in + 0x70, 8);
-	memcpy(&mask, in + 0x78, 8);
-	memcpy(&id, in + 0x80, 4);
-	if (size > SWEET_SURFACE_BULK_SIZE || (s = sweet_surface_copy(id)) == NULL) {
+	const bool ios27 = len >= 0x9c;
+	const uint64_t max_bulk = ios27 ? SWEET_SURFACE_BULK_SIZE_IOS27 : SWEET_SURFACE_BULK_SIZE;
+	const uint32_t state_off = ios27 ? SWEET_SURFACE_STATE_BULK_IOS27 : SWEET_SURFACE_STATE_BULK;
+	const unsigned field_count = ios27 ? 22u : 15u;
+	memcpy(&size, in + (ios27 ? 0x88 : 0x70), 8);
+	memcpy(&mask, in + (ios27 ? 0x90 : 0x78), 8);
+	memcpy(&id, in + (ios27 ? 0x98 : 0x80), 4);
+	if (size > max_bulk || (surface = sweet_surface_copy(id)) == NULL) {
 		IOFreeData(in, len);
-		return size > SWEET_SURFACE_BULK_SIZE ? kIOReturnBadArgument : kIOReturnNotFound;
+		return size > max_bulk ? kIOReturnBadArgument : kIOReturnNotFound;
 	}
-	uint8_t *bulk = (uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_BULK;
+	uint8_t *bulk = (uint8_t *)surface->state->getBytesNoCopy() + state_off;
 	IOLockLock(sweet_surface_lock);
-	for (unsigned i = 0; i < 15; i++) {
-		if ((mask & (1ull << i)) && field[i][1] <= size) {
-			memcpy(bulk + field[i][0], in + field[i][0], field[i][1] - field[i][0]);
+	for (unsigned idx = 0; idx < field_count; idx++) {
+		if ((mask & (1ull << idx)) && field[idx][1] <= size) {
+			memcpy(bulk + field[idx][0], in + field[idx][0], field[idx][1] - field[idx][0]);
 		}
 	}
 	IOLockUnlock(sweet_surface_lock);
 	IOFreeData(in, len);
-	s->release();
+	surface->release();
 	return kIOReturnSuccess;
 }
 
@@ -1755,7 +1776,17 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 		uint8_t limits[0x28] = { 0 };
 		put32(limits, 0x0, SWEET_SURFACE_ROW_ALIGN - 1);
 		put32(limits, 0x4, SWEET_SURFACE_ROW_ALIGN - 1);
-		limits[ios27 ? 0x22 : 0x16] = 1;
+		if (ios27) {
+			put64(limits, 0x08, (uint64_t)SWEET_SURFACE_MAX_DIM * 16);
+			put64(limits, 0x10, SWEET_SURFACE_MAX_DIM);
+			put64(limits, 0x18, SWEET_SURFACE_MAX_DIM);
+			limits[0x22] = 1;
+		} else {
+			put32(limits, 0x08, SWEET_SURFACE_MAX_DIM * 16);
+			put32(limits, 0x0c, SWEET_SURFACE_MAX_DIM);
+			put32(limits, 0x10, SWEET_SURFACE_MAX_DIM);
+			limits[0x16] = 1;
+		}
 		sweet_surf_log_once("sel", selector);
 		return sweet_struct_out(args, limits, ios27 ? sizeof(limits) : 0x18);
 	}

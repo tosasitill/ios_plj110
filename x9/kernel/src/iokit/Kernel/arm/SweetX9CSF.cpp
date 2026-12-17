@@ -211,12 +211,19 @@ static void sleep_ms(void) {
 static uint64_t deadline_ms(unsigned ms) {
  uint64_t until;clock_interval_to_deadline(ms,NSEC_PER_MSEC,&until);return until;
 }
-/* Cache flushes, AS updates and short jobs finish in microseconds, but every
- * sleep_ms() costs at least one 1ms timer wakeup. Spin ~1ms in 16us steps,
- * then sleep in 100us quanta for ~2ms (pan219), then fall back to the original
- * 1ms backoff. Observation latency only: callers keep absolute deadlines,
+/* Power: cache flushes, AS updates and short jobs finish in microseconds,
+ * but spinning for them burns a full CPU core (and blocks cluster idle) for
+ * the whole hardware latency, and every sleep_ms() costs a 1ms timer wakeup.
+ * Spin only ~128us in 16us steps, then sleep in graded quanta (50us to
+ * ~0.9ms, 250us to ~2.9ms, then 1ms): the CPU reaches WFI instead of yield
+ * while the GPU works, at a mean notice delay of half the current quantum.
+ * Observation latency only: callers keep absolute deadlines,
  * completion/error checks and all cache/AS ordering. */
-static constexpr unsigned poll_spin_limit=64,poll_short_limit=poll_spin_limit+20;
+static void sleep_us(unsigned us) {
+ uint64_t until;clock_interval_to_deadline(us,NSEC_PER_USEC,&until);
+ (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
+}
+static constexpr unsigned poll_spin_limit=8;
 static void poll_pause(unsigned *polls) {
  unsigned n=(*polls)++;
  if(n<poll_spin_limit) {
@@ -224,9 +231,9 @@ static void poll_pause(unsigned *polls) {
   while(mach_absolute_time()<until)__asm__ volatile("yield");
   return;
  }
- if(n>=poll_short_limit){sleep_ms();return;}
- uint64_t until;clock_interval_to_deadline(100,NSEC_PER_USEC,&until);
- (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
+ if(n<poll_spin_limit+16){sleep_us(50);return;}
+ if(n<poll_spin_limit+24){sleep_us(250);return;}
+ sleep_ms();
 }
 static void invalidate_cpu(void *base,size_t length) {
  if(!length)return;

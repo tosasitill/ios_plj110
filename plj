@@ -132,6 +132,8 @@ def compile_boot(ident):
         ('camera', 'camera/build.py', ['--vendor-root', cfg['camera_vendor_root']]),
         ('camera27', 'camera/build.py', ['--entry27', '--embed-entry27']),
         ('bluetool27', 'bluetooth/build_bluetool27_daemon.py', []),
+        ('vendor27', 'bluetooth/build_vendor27.py', []),
+        ('safariasset', 'safari/build_safari_asset.py', []),
     ]:
         step(unit, 'python3.13', '-I', f'x9/{script}', '--developer-dir', cfg['developer_dir'],
              '--out', work / unit, *flags)
@@ -277,8 +279,19 @@ def test():
                     data = log.read_bytes()
                     if b'panic(cpu' in data or data.count(b'USB shim log ready') > 1:
                         break
-            if not rows('fastboot'):
-                step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
+            for attempt in range(2):
+                if rows('fastboot'):
+                    break
+                try:
+                    step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
+                except SystemExit:
+                    if attempt:
+                        raise
+                    print('return-fb failed; resending once', flush=True)
+                for _ in range(30):
+                    if rows('fastboot'):
+                        break
+                    time.sleep(2)
             verify()
         finally:
             if logger.poll() is None:

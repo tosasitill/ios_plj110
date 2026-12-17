@@ -2082,10 +2082,113 @@ private:
                 b_.shader->num_inputs = std::max(b_.shader->num_inputs, loc + 1);
                 break;
             }
+            case AirArgKind::ImageBlock: {
+                // Tile-kernel [[imageblock]]: access goes through
+                // air.load/store.*_imageblock intrinsics with an explicit tile
+                // coordinate (cross-pixel capable). Mali LD_TILE/ST_TILE only
+                // address the invoking fragment sample, so there is no honest
+                // own-pixel lowering for this form yet.
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                            "unsupported tile-kernel imageblock argument " +
+                                std::to_string(arg.arg_index) + " (" + arg.arg_name + ", type " +
+                                arg.type_name + ") in " + entry_.func_name +
+                                ": cross-pixel imageblock access has no Mali LD_TILE/ST_TILE equivalent");
+            }
+            case AirArgKind::ImageBlockData: {
+                // Fragment [[imageblock_data]] explicit-layout struct, passed by
+                // value: the invoking pixel's tile data (cameracaptured
+                // VCPRender/relightFullsizeInput arg0 "imgBlk"). Colour-layout
+                // case: every field is a vec4 colour at packed offsets, field i
+                // overlays render target i, so reading it is exactly
+                // framebuffer fetch (LD_TILE, as RenderTargetInput above) and
+                // the planner must load that attachment (fb_fetch_mask).
+                // Anything else (scalar/non-colour fields, layout gaps, more
+                // than 8 fields, non-fragment stage) has no tile-buffer
+                // equivalent and fails with parameter/field evidence.
+                auto ib_fail = [&](const std::string &why) {
+                    std::string fields;
+                    for (const auto &f : arg.argbuf_fields) {
+                        if (!fields.empty()) fields += ", ";
+                        fields += f.field_name + ":" + f.type_name + "@" +
+                                  std::to_string(f.byte_offset) + "+" + std::to_string(f.byte_size);
+                    }
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                "unsupported imageblock_data argument " +
+                                    std::to_string(arg.arg_index) + " (" + arg.arg_name + ", type " +
+                                    arg.type_name + ") in " + entry_.func_name + ": " + why +
+                                    " [fields: " + (fields.empty() ? std::string("none parsed") : fields) + "]");
+                };
+                if (entry_.stage != AirStage::Fragment) {
+                    return ib_fail("only fragment own-pixel imageblock_data is lowered");
+                }
+                const bool is_struct = tid < cur_mod_->types.size() &&
+                                       cur_mod_->types[tid].kind == TypeKind::Struct;
+                std::vector<uint32_t> field_tids;
+                if (is_struct) {
+                    field_tids = cur_mod_->types[tid].fields;
+                } else {
+                    field_tids.push_back(tid); // flattened single-field form
+                }
+                if (field_tids.empty() || field_tids.size() > 8u) {
+                    return ib_fail("field count " + std::to_string(field_tids.size()) + " out of range");
+                }
+                const bool is_ms = !opts_.single_sample &&
+                                   (arg.sample_interp || opts_.raster_sample_count > 1u ||
+                                    opts_.local_size_override[0] > 1u);
+                nir_def *sample = is_ms ? nir_load_sample_id(&b_) : nir_imm_int(&b_, 0);
+                uint32_t expect_off = 0;
+                std::vector<AirVal> elems;
+                for (size_t fi = 0; fi < field_tids.size(); ++fi) {
+                    uint32_t nc = 0, bs = 0;
+                    bool fp = false;
+                    if (!get_vec_info(field_tids[fi], nc, bs, fp) || nc != 4u ||
+                        (bs != 8u && bs != 16u && bs != 32u)) {
+                        return ib_fail("field " + std::to_string(fi) + " is not a vec4 colour field");
+                    }
+                    // Storage size from the LLVM type (bs may be fp16-promoted).
+                    uint32_t storage_bytes = 4u * bs / 8u;
+                    const AirType &ft = cur_mod_->types[field_tids[fi]];
+                    if (ft.kind == TypeKind::Vector && ft.elem_type < cur_mod_->types.size()) {
+                        const AirType &et = cur_mod_->types[ft.elem_type];
+                        const uint32_t ebits = (et.kind == TypeKind::Half)    ? 16u
+                                               : (et.kind == TypeKind::Float) ? 32u
+                                               : (et.kind == TypeKind::Integer) ? et.bit_width
+                                                                                : 0u;
+                        if (ebits) storage_bytes = 4u * ebits / 8u;
+                    }
+                    if (fi < arg.argbuf_fields.size()) {
+                        const auto &f = arg.argbuf_fields[fi];
+                        if (f.byte_offset != expect_off || f.byte_size != storage_bytes) {
+                            return ib_fail("field " + std::to_string(fi) + " (" + f.field_name + ":" +
+                                           f.type_name + ") is not packed colour layout");
+                        }
+                    }
+                    expect_off += storage_bytes;
+                    const uint32_t rt_idx = static_cast<uint32_t>(fi);
+                    meta_.fb_fetch_mask |= (1u << rt_idx);
+                    AirArgMeta fb_arg = arg;
+                    fb_arg.location_index = rt_idx;
+                    record_binding(NM_AIR_BIND_FRAMEBUFFER_FETCH, fb_arg, 192u + rt_idx);
+                    const nir_alu_type T = fp ? static_cast<nir_alu_type>(nir_type_float | bs)
+                                              : static_cast<nir_alu_type>(nir_type_uint | bs);
+                    AirVal ev;
+                    ev.type_id = field_tids[fi];
+                    ev.ssa = nm_mali_build_imageblock_read(&b_, rt_idx, bs, T, sample);
+                    elems.push_back(std::move(ev));
+                }
+                if (is_struct) {
+                    av.is_agg = true;
+                    av.agg = std::move(elems);
+                } else {
+                    av.ssa = elems[0].ssa;
+                }
+                break;
+            }
             default:
                 return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
                             "unsupported AIR entry argument metadata for arg " +
-                                std::to_string(arg.arg_index) + " (" + arg.arg_name + ")");
+                                std::to_string(arg.arg_index) + " (" + arg.arg_name + ", type " +
+                                arg.type_name + ") in " + entry_.func_name);
         }
         return true;
     }
@@ -6481,6 +6584,65 @@ private:
                                 "unable to evaluate dynamic [[index(expr)]] output index");
                 }
                 om.rt_color_idx = cv;
+            }
+            if (om.kind == AirOutputKind::ImageBlockData) {
+                // [[imageblock_data]] return: own-pixel colour writeback, the
+                // ST_TILE counterpart of the LD_TILE read in bind_single_entry_arg.
+                // The value is either the whole layout struct (agg of vec4
+                // fields, field i -> render target i) or one vec4 field (rt =
+                // ordinal among imageblock_data outputs). Non-vec4 fields, a
+                // non-fragment stage, or a render-target output for the same rt
+                // (double write, blending would be bypassed) fail honestly.
+                auto ib_out_fail = [&](const std::string &why) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                "unsupported imageblock_data output (" + om.arg_name + ", type " +
+                                    om.type_name + ") in " + entry_.func_name + ": " + why);
+                };
+                if (entry_.stage != AirStage::Fragment) {
+                    return ib_out_fail("only fragment own-pixel imageblock_data is lowered");
+                }
+                uint32_t ordinal = 0;
+                for (const auto &o : outputs_list) {
+                    if (o.kind == AirOutputKind::ImageBlockData &&
+                        o.struct_elem_index < om.struct_elem_index) {
+                        ++ordinal;
+                    }
+                }
+                std::vector<AirVal> fields;
+                if (val.is_agg) {
+                    if (ordinal != 0u) return ib_out_fail("multiple imageblock_data layout structs");
+                    fields = val.agg;
+                } else if (val.ssa) {
+                    fields.push_back(val);
+                } else {
+                    return true; // predicated/dead value, nothing to write
+                }
+                if (fields.empty() || ordinal + fields.size() > 8u) {
+                    return ib_out_fail("field count out of range");
+                }
+                const bool is_ms = !opts_.single_sample &&
+                                   (opts_.raster_sample_count > 1u || opts_.local_size_override[0] > 1u);
+                nir_def *sample = is_ms ? nir_load_sample_id(&b_) : nir_imm_int(&b_, 0);
+                for (size_t fi = 0; fi < fields.size(); ++fi) {
+                    const AirVal &fv = fields[fi];
+                    if (!fv.ssa || fv.ssa->num_components != 4u) {
+                        return ib_out_fail("field " + std::to_string(fi) + " is not a vec4 colour field");
+                    }
+                    const uint32_t rt_idx = ordinal + static_cast<uint32_t>(fi);
+                    for (const auto &o : outputs_list) {
+                        if (o.kind == AirOutputKind::RenderTarget &&
+                            o.rt_index_global_val_id == UINT32_MAX && o.rt_index == rt_idx) {
+                            return ib_out_fail("render target " + std::to_string(rt_idx) +
+                                               " also written as a colour output");
+                        }
+                    }
+                    const nir_alu_type T = is_fp_type(fv.type_id)
+                                               ? static_cast<nir_alu_type>(nir_type_float | fv.ssa->bit_size)
+                                               : static_cast<nir_alu_type>(nir_type_uint | fv.ssa->bit_size);
+                    nm_mali_build_imageblock_write(&b_, rt_idx, fv.ssa, T, sample);
+                    meta_.output_compmask_by_slot[FRAG_RESULT_DATA0 + rt_idx] = 0xfu;
+                }
+                return true;
             }
             if (entry_.stage == AirStage::Vertex && om.kind == AirOutputKind::PointSize) {
                 if (val.ssa) {

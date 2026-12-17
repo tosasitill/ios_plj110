@@ -105,7 +105,12 @@ static vm_offset_t vcp_diag_pwr, vcp_diag_clk, vcp_diag_slp, vcp_diag_sec, vcp_d
 static vm_offset_t vcp_diag_intc1, vcp_diag_busdbg;
 static vm_offset_t vcp_mem_va;
 static uint64_t vcp_mem_pa;
-static bool power_fault, vote_owned, vote_held, vcp_booted, vcp_fault;
+static bool power_fault, vote_owned, vote_held;
+/* MMUP (core1) and VCP (core0) boot latches are separate: MMUP services
+ * HWCCF votes, core0 is the VCP client core. A core0 READY timeout must
+ * not poison MM power/camera (2026-12-17 log: stage=6, mmup READY ok,
+ * core0 timeout, camera then got EIO from the shared latch). */
+static bool mmup_booted, mmup_fault, core0_booted, core0_fault;
 static uint32_t holders;
 struct vcp_core_snap {
     uint32_t status, pc, lr, sp, pc_latch, lr_latch, sp_latch, wptr, sys, rstn_clr, rstn_set;
@@ -220,7 +225,7 @@ static uint64_t vcp_smc(uint32_t op, uint32_t val)
             "x12", "x13", "x14", "x15", "x16", "x17");
     return x0;
 }
-/* Runs by default in vcp_boot_ensure (x9_mmup_smmu_init=0 opts out).
+/* Runs by default in mmup_boot_ensure (x9_mmup_smmu_init=0 opts out).
  * Android arm-smmu-v3.c smmu_hw_sec_init(): MTK_IOMMU_SECURE_CONTROL
  * (0xC2000514) cmd INIT(0), MM_SMMU, sec bit 11. ATF 0x33c54->0x47c9c builds
  * the secure STEs whose stage-2 table (domain 1) holds the MMUP loader map at
@@ -519,7 +524,7 @@ void x9_mm_power_stall_dump(void)
         uint32_t c = mm_read(topck, 0x10);
         printf("X9 MM STALL CLK: top+10=%x mm_mminfra_sel=%x\n", c, (c >> 16) & 0xffu);
     }
-    if (!(vcp_booted || vcp_fault) || !vcp_cfg_core1) {
+    if (!(mmup_booted || mmup_fault) || !vcp_cfg_core1) {
         printf("X9 MM STALL MMUP: not released\n");
         return;
     }
@@ -703,17 +708,22 @@ static void vcp_boot_diag_log(const struct vcp_core_snap *pre, const struct vcp_
     vcp_smmu_snapshot();
 }
 
-static int vcp_boot_ensure(void)
+/* MMUP (core1) phase: MM SMMU secure INIT, RESET_SET both cores (Android
+ * order; core0 stays held), release core1, wait real READY_1. This is the
+ * only firmware phase MM power needs: MMUP runs the HWCCF voter
+ * (hwvoter_dbg_init / _v1_hwccf_irq_voter in its log; mm_vote_take dummy-
+ * reads mmup+0x1ec and polls STA/DONE it services). */
+static int mmup_boot_ensure(void)
 {
     int e;
     uint32_t init_c0, init_c1;
-    uint64_t smc_s0 = 0, smc_s1 = 0, smc_r1 = 0, smc_r0 = 0;
-    uint32_t mmup_sz = 0, mmup_clr = 0, vcp_sz = 0, vcp_clr = 0;
+    uint64_t smc_s0 = 0, smc_s1 = 0, smc_r1 = 0;
+    uint32_t mmup_sz = 0, mmup_clr = 0;
     struct vcp_core_snap snap_pre = {0}, snap_rst = {0}, snap_1ms = {0};
     bool snap_1ms_ok = false;
     unsigned stage = 1;
-    if (vcp_booted) return 0;
-    if (vcp_fault) return EIO;
+    if (mmup_booted) return 0;
+    if (mmup_fault) return EIO;
     e = vcp_alloc_reserved();
     if (e) return e;
     init_c0 = mm_read(vcp_cfg_core0, VCP_CORE_STATUS_OFF);
@@ -755,7 +765,7 @@ static int vcp_boot_ensure(void)
     if (!e) {
         vcp_snap_core1(&snap_rst);
         stage = 3;
-        vcp_fault = true; /* Never free or re-release after first release attempt */
+        mmup_fault = true; /* Never free or re-release after first release attempt */
         mm_write_reg(vcp_cfg_core1, VCP_DRAM_RESV_ADDR_OFF, VCP_PACK_IOVA(vcp_mem_pa));
         mm_write_reg(vcp_cfg_core1, VCP_DRAM_RESV_SIZE_OFF, VCP_MEM_TOTAL_SIZE);
         mm_write_reg(vcp_cfg_core1, VCP_DRAM_RESV_LOGGER_OFF,
@@ -764,29 +774,69 @@ static int vcp_boot_ensure(void)
         if (!e) { stage = 4; e = vcp_poll_ready(mmup_mbox4, &mmup_sz, &mmup_clr, &snap_1ms, &snap_1ms_ok); }
     }
     if (!e) {
-        stage = 5;
-        mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_ADDR_OFF, VCP_PACK_IOVA(vcp_mem_pa));
-        mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_SIZE_OFF, VCP_MEM_TOTAL_SIZE);
-        mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_LOGGER_OFF,
-            VCP_PACK_IOVA(vcp_mem_pa + VCP_MEM_LOGGER_OFFSET + VCP_MEM_LOGGER_SIZE));
-        e = vcp_smc_ok(VCP_OP_RESET_RELEASE, 1, &smc_r0);
-        if (!e) { stage = 6; e = vcp_poll_ready(vcp_mbox2, &vcp_sz, &vcp_clr, NULL, NULL); }
-    }
-    if (!e) {
-        vcp_fault = false;
-        vcp_booted = true;
+        mmup_fault = false;
+        mmup_booted = true;
     }
     printf("X9 MM VCP BOOT: stage=%u pa=%llx init=%x/%x end=%x/%x pc=%x/%x rstn=%x/%x "
-        "smc=%llx/%llx/%llx/%llx mmup=%x/%x vcp=%x/%x errno=%d\n",
+        "smc=%llx/%llx/%llx/0 mmup=%x/%x vcp=0/0 errno=%d core=mmup\n",
         stage, (unsigned long long)vcp_mem_pa, init_c0, init_c1,
         mm_read(vcp_cfg_core0, VCP_CORE_STATUS_OFF), mm_read(vcp_cfg_core1, VCP_CORE_STATUS_OFF),
         mm_read(vcp_cfg_core0, VCP_CORE_MON_PC_OFF), mm_read(vcp_cfg_core1, VCP_CORE_MON_PC_OFF),
         mm_read(vcp_cfg_core0, VCP_CORE_RSTN_CLR_OFF), mm_read(vcp_cfg_core1, VCP_CORE_RSTN_CLR_OFF),
         (unsigned long long)smc_s0, (unsigned long long)smc_s1,
-        (unsigned long long)smc_r1, (unsigned long long)smc_r0,
-        mmup_clr, mmup_sz, vcp_clr, vcp_sz, e);
+        (unsigned long long)smc_r1,
+        mmup_clr, mmup_sz, e);
     if (e) vcp_boot_diag_log(&snap_pre, &snap_rst, &snap_1ms, snap_1ms_ok);
     return e;
+}
+/* VCP (core0) phase: GPR publication, release, wait real READY_0. Only
+ * VCP clients need this; failure latches core0 alone (never re-release,
+ * READY is never faked) and leaves MMUP/MM power usable. */
+static int core0_boot_ensure(void)
+{
+    int e;
+    uint64_t smc_r0 = 0;
+    uint32_t vcp_sz = 0, vcp_clr = 0;
+    unsigned stage = 5;
+    if (core0_booted) return 0;
+    if (core0_fault) return EIO;
+    if (!mmup_booted) return EIO;
+    core0_fault = true; /* Never re-release after first release attempt */
+    mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_ADDR_OFF, VCP_PACK_IOVA(vcp_mem_pa));
+    mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_SIZE_OFF, VCP_MEM_TOTAL_SIZE);
+    mm_write_reg(vcp_cfg_core0, VCP_DRAM_RESV_LOGGER_OFF,
+        VCP_PACK_IOVA(vcp_mem_pa + VCP_MEM_LOGGER_OFFSET + VCP_MEM_LOGGER_SIZE));
+    e = vcp_smc_ok(VCP_OP_RESET_RELEASE, 1, &smc_r0);
+    if (!e) { stage = 6; e = vcp_poll_ready(vcp_mbox2, &vcp_sz, &vcp_clr, NULL, NULL); }
+    if (!e) {
+        core0_fault = false;
+        core0_booted = true;
+    }
+    printf("X9 MM VCP BOOT: stage=%u pa=%llx init=0/0 end=%x/%x pc=%x/%x rstn=%x/%x "
+        "smc=0/0/0/%llx mmup=0/0 vcp=%x/%x errno=%d core=vcp0\n",
+        stage, (unsigned long long)vcp_mem_pa,
+        mm_read(vcp_cfg_core0, VCP_CORE_STATUS_OFF), mm_read(vcp_cfg_core1, VCP_CORE_STATUS_OFF),
+        mm_read(vcp_cfg_core0, VCP_CORE_MON_PC_OFF), mm_read(vcp_cfg_core1, VCP_CORE_MON_PC_OFF),
+        mm_read(vcp_cfg_core0, VCP_CORE_RSTN_CLR_OFF), mm_read(vcp_cfg_core1, VCP_CORE_RSTN_CLR_OFF),
+        (unsigned long long)smc_r0, vcp_clr, vcp_sz, e);
+    if (e) vcp_boot_diag_log(NULL, NULL, NULL, false);
+    return e;
+}
+static int vcp_boot_ensure(uint32_t client)
+{
+    int e = mmup_boot_ensure();
+    if (e) return e;
+    if (client == X9_MM_POWER_CAMERA) {
+        /* Camera MM vote/CSI/SMMU need MM_2 + MM_INFRA ACKs only; no
+         * camera path uses core0 or READY_0. Bypass core0 by default so
+         * its READY timeout cannot lock out the sensor; boot-arg
+         * x9_mm_camera_core0=1 restores the old coupling for A/B. */
+        uint32_t need_core0 = 0;
+        (void)PE_parse_boot_argn("x9_mm_camera_core0", &need_core0,
+            sizeof(need_core0));
+        if (!need_core0) return 0;
+    }
+    return core0_boot_ensure();
 }
 /* Android regmap_read_poll_timeout_atomic uses an elapsed-time budget and
  * takes one final sample when the deadline has passed. */
@@ -1037,7 +1087,7 @@ int x9_mm_power_acquire(uint32_t client, uint64_t *token, uint32_t *a0)
     if (!mmup_mbox4) mmup_mbox4 = ml_io_map(0x31bc0000, 0x1000);
     if (!hwv || !mmup || !power_ack || !vcp_cfg_core0 || !vcp_cfg_core1 ||
         !vcp_mbox2 || !mmup_mbox4) { e = ENOMEM; goto out; }
-    e = vcp_boot_ensure();
+    e = vcp_boot_ensure(client);
     if (e) goto out;
     if (!holders) {
         if (vote_held || vote_owned) { e = EIO; goto out; }

@@ -357,8 +357,8 @@ static int cam_native_live_reopen(uint64_t token,uint64_t iova,uint32_t bytes,
     CAM_LIVE_STEP("combined-irq",cam_smmu_irq_bind_locked(m,entry));
     CAM_LIVE_STEP("live-check",cam_smmu_live(m));
 #undef CAM_LIVE_STEP
-    if(!e){m->native_started=true;step="started";}
-    else {cam_smmu_latch(m,e);if(e==ETIMEDOUT)cam_smmu_retire_timeout(m);}
+    if(!e){cam_live_stage(true,"smmu:live-record");m->native_started=true;step="started";}
+    else {cam_live_stage(true,"smmu:live-latch");cam_smmu_latch(m,e);if(e==ETIMEDOUT){cam_live_stage(true,"smmu:live-timeout");cam_smmu_retire_timeout(m);}}
     lck_mtx_unlock(&camera_smmu_lock);
     if(e) {
         int irq_cleanup=cam_smmu_irq_shutdown(m);
@@ -521,8 +521,8 @@ static int cam_native_smmu_start_impl(uint64_t token,uint64_t iova,uint32_t byte
     CAM_NATIVE_STEP("smmu-enable-ack",cam_native_enable(m,&entry,CAM_SMMU_CR0));
     CAM_NATIVE_STEP("live-check",cam_smmu_live(m));
 #undef CAM_NATIVE_STEP
-    if(!e){m->native_started=true;m->native_live=true;cam_native_bank_record(m);step="started";}
-    else {cam_smmu_latch(m,e);if(e==ETIMEDOUT)cam_smmu_retire_timeout(m);}
+    if(!e){cam_live_stage(true,"smmu:live-record");m->native_started=true;m->native_live=true;cam_native_bank_record(m);step="started";}
+    else {cam_live_stage(true,"smmu:live-latch");cam_smmu_latch(m,e);if(e==ETIMEDOUT){cam_live_stage(true,"smmu:live-timeout");cam_smmu_retire_timeout(m);}}
     printf("X9 CAMERA NATIVE SMMU: step=%s sidbits=%u bypass=%u cr0=%x started=%u tcu_pf=%u "
         "prod=%x cons=%x errno=%d (own normal storage, retain MM power/backing)\n",
         step,sidbits,m->native_bypass,m->native_cr0,m->native_started,

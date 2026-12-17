@@ -121,7 +121,7 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
             X9nmResourceInfo info;
             if (x9nm_resource_info(d, vd.resource, &info) == X9NM_OK && root->_gpuVA >= info.gpu_va) vd.byte_offset = root->_gpuVA - info.gpu_va;
         }
-        vd.texture.pixel_format = (uint32_t)root->_format;
+        vd.texture.pixel_format = root->_ycbcrConverted ? (uint32_t)MTLPixelFormatRGBA8Unorm : (uint32_t)root->_format;
         vd.texture.width = (uint32_t)root->_width;
         vd.texture.height = (uint32_t)root->_height;
         vd.texture.depth = (uint32_t)root->_depth;
@@ -130,7 +130,8 @@ static X9NMV2TextureView *x9nmv2_view_object(id texture, MTLPixelFormat format) 
         vd.texture.samples = (uint32_t)root->_samples;
         vd.texture.layout = root->_layout;
         vd.texture.row_stride = root->_buffer ? root->_bufferBytesPerRow : root->_iosurface ? root->_tl.level_row_stride[0] : 0;
-        vd.pixel_format = (uint32_t)fmt;
+        vd.pixel_format = (root->_ycbcrConverted && (fmt == (MTLPixelFormat)500 || fmt == (MTLPixelFormat)540))
+                              ? (uint32_t)MTLPixelFormatRGBA8Unorm : (uint32_t)fmt;
         vd.texture_type = (uint32_t)view->_type;
         vd.base_level = baseLevel;
         vd.level_count = (uint32_t)view->_levels;

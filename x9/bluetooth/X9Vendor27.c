@@ -1,0 +1,204 @@
+/* 24A446 type-zero vendor routing for stock bluetoothd, mirroring the
+ * 20H392 X9Vendor16 approach: in-process COW text edits only, no Apple
+ * file rewritten, no vendor success faked.
+ *
+ * Binary evidence (bluetoothd UUID 8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01,
+ * SHA256 cfd94854...cb1, arm64e):
+ *  - Chip enum lives at object+0x350. 0 = THIRD_PARTY_DONGLE,
+ *    1..1999 Broadcom (25 = BCM_4399), 2000..3999 Apple,
+ *    3000 Apple N1, 4000 APPLE_VIRTUAL, 5000/5001 MTK/SRS.
+ *  - Derived ctor 0x1004a4560 and base ctor 0x1004a5190 both take the
+ *    enum in w1 and save it with `mov x20, x1` (0xaa0103f4) at
+ *    0x1004a4580 / 0x1004a51a4 -- the same shape X9Vendor16 patched.
+ *  - Vtable slot 503 (derived) / 499 (base) is the chip setter
+ *    `str w1, [x0, #0x350]; mov w0, #0; ret` at 0x1004a7654 /
+ *    0x1004ed784.
+ *  - VSC support computation 0x1004e9d9c zeroes a 0x2a6-byte bitmap at
+ *    object+0xa8, then sets bits per chip range. Chip 0 falls through
+ *    every range (BCM/Apple/MTK/virtual) to 0x1004ea9b4, which only
+ *    special-cases chip 6000 and otherwise leaves the bitmap empty:
+ *    a third-party dongle supports no vendor VSCs, so the stock stack
+ *    never issues Broadcom private commands the MT6653 must reject,
+ *    and unsupported vendor operations keep their native
+ *    NOT_IMPLEMENTED answers. Standard HCI is untouched.
+ *
+ * The bridge therefore forces the enum to 0 at construction and at the
+ * setter. It does not rewrite controller identity (HCI manufacturer
+ * stays whatever the MT6653 reports), does not invent completions, and
+ * does not translate Broadcom VSCs into MTK commands: inapplicable
+ * vendor steps are skipped by the stock stack's own type-0 path.
+ *
+ * Injected by the kernel exec-env hook (x9_bt_vendor_exec_env.inc),
+ * default on, opt out with boot-arg x9_bt_vendor=0 or env
+ * X9_BT_VENDOR=0. Any contract mismatch leaves bluetoothd unmodified.
+ */
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach/mach.h>
+#include <os/log.h>
+#include <sys/sysctl.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <stdio.h>
+#include <libkern/OSCacheControl.h>
+
+static const uint8_t kBluetoothdUUID[16] = {
+    0x8e, 0x49, 0x19, 0x7b, 0xe6, 0xbc, 0x3f, 0x3b,
+    0xa8, 0xd3, 0xdf, 0x4b, 0xed, 0xd3, 0x7f, 0x01,
+};
+
+struct edit {
+    uint64_t va;
+    uint32_t before;
+    uint32_t after;
+};
+
+static const struct edit kEdits[] = {
+    /* Derived ctor: mov x20, x1 -> mov x20, xzr (chip = THIRD_PARTY_DONGLE).
+     * Derived capability defaults keyed on x20 must not keep BCM values. */
+    {0x1004a4580, 0xaa0103f4, 0xaa1f03f4},
+    /* Base ctor: mov x20, x1 -> mov x20, xzr; stored to object+0x350. */
+    {0x1004a51a4, 0xaa0103f4, 0xaa1f03f4},
+    /* Derived chip setter: str w1, [x0, #0x350] -> str wzr, [x0, #0x350]. */
+    {0x1004a7654, 0xb9035001, 0xb903501f},
+    /* Base chip setter: same. */
+    {0x1004ed784, 0xb9035001, 0xb903501f},
+};
+
+/* Read-only guards beyond the edit sites: ctor prologues, setter tails,
+ * and the chip-0 fallthrough of the VSC support computation. */
+static const struct edit kGuards[] = {
+    {0x1004a4560, 0xd503237f, 0}, /* derived ctor pacibsp */
+    {0x1004a5190, 0xd503237f, 0}, /* base ctor pacibsp */
+    {0x1004a4588, 0x94000302, 0}, /* derived -> base ctor bl */
+    {0x1004a51f4, 0xb9035274, 0}, /* base str w20, [x19, #0x350] */
+    {0x1004a7658, 0x52800000, 0}, /* derived setter mov w0, #0 */
+    {0x1004ed788, 0x52800000, 0}, /* base setter mov w0, #0 */
+    {0x1004e9d9c, 0xd503237f, 0}, /* VSC support fn pacibsp */
+    {0x1004ea9b4, 0x5282ee08, 0}, /* chip-0 fallthrough mov w8, #6000 */
+    {0x1004ea9bc, 0x540066c1, 0}, /* b.ne to empty-bitmap log path */
+};
+
+/* Observable even if os_log format strings are not extracted by the
+ * offline decoder: append one line per stage to a file PID1's bridge
+ * directory already owns. bluetoothd runs as root, so this is writable. */
+static void x9_mark(const char *stage)
+{
+    int fd = open("/private/var/x9/bluetooth/24A446/vendor27.log",
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        char buf[160];
+        int n = snprintf(buf, sizeof(buf), "pid=%d stage=%s\n",
+                         (int)getpid(), stage);
+        if (n > 0) (void)write(fd, buf, (size_t)n);
+        close(fd);
+    }
+    os_log(OS_LOG_DEFAULT, "X9 vendor27: stage %{public}s", stage);
+    char note[192]; int nn=snprintf(note,sizeof(note),"vendor27 pid=%d stage=%s",(int)getpid(),stage);
+    if(nn>0) sysctlbyname("kern.x9_ui_note",NULL,NULL,note,(size_t)nn);
+}
+
+static os_log_t x9_log(void)
+{
+    static os_log_t log;
+    if (!log) log = os_log_create("com.x9.bluetooth", "vendor27");
+    return log;
+}
+
+__attribute__((constructor))
+static void x9_vendor27_install(void)
+{
+    x9_mark("constructor-enter");
+    const char *selection = getenv("X9_BT_VENDOR");
+    if (selection && !strcmp(selection, "0")) { x9_mark("disabled-env"); return; }
+
+    const struct mach_header_64 *header =
+        (const struct mach_header_64 *)_dyld_get_image_header(0);
+    const char *path = _dyld_get_image_name(0);
+    if (!header || !path || strcmp(path, "/usr/sbin/bluetoothd")) {
+        x9_mark("path-mismatch"); return;
+    }
+    if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
+        x9_mark("header-mismatch"); return;
+    }
+
+    const uint8_t *cursor = (const uint8_t *)(header + 1);
+    const uint8_t *uuid = NULL;
+    for (uint32_t i = 0; i < header->ncmds; i++) {
+        const struct load_command *lc = (const struct load_command *)cursor;
+        if (lc->cmd == LC_UUID && lc->cmdsize >= sizeof(struct uuid_command))
+            uuid = ((const struct uuid_command *)lc)->uuid;
+        cursor += lc->cmdsize;
+    }
+    if (!uuid || memcmp(uuid, kBluetoothdUUID, sizeof(kBluetoothdUUID))) {
+        x9_mark("uuid-mismatch");
+        os_log_error(x9_log(), "X9 vendor27: unexpected bluetoothd UUID; no text changed");
+        return;
+    }
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+
+    for (size_t i = 0; i < sizeof(kGuards) / sizeof(kGuards[0]); i++) {
+        uint32_t word = *(const uint32_t *)(uintptr_t)(kGuards[i].va + slide);
+        if (word != kGuards[i].before) {
+            x9_mark("guard-mismatch");
+            os_log_error(x9_log(),
+                         "X9 vendor27: unexpected guard at %{public}llx; no text changed",
+                         (unsigned long long)kGuards[i].va);
+            return;
+        }
+    }
+    for (size_t i = 0; i < sizeof(kEdits) / sizeof(kEdits[0]); i++) {
+        uint32_t word = *(const uint32_t *)(uintptr_t)(kEdits[i].va + slide);
+        if (word != kEdits[i].before) {
+            x9_mark("instruction-mismatch");
+            os_log_error(x9_log(),
+                         "X9 vendor27: unexpected instruction at %{public}llx; no text changed",
+                         (unsigned long long)kEdits[i].va);
+            return;
+        }
+    }
+
+    /* Preflight every page before modifying any instruction, the way a
+     * debugger plants a breakpoint: R|W|COPY, write, back to R|X.
+     * Single-word edits only, so arm64e PAC return signing is untouched. */
+    vm_size_t page = (vm_size_t)vm_page_size;
+    vm_address_t pages[sizeof(kEdits) / sizeof(kEdits[0])];
+    unsigned page_count = 0;
+    for (size_t i = 0; i < sizeof(kEdits) / sizeof(kEdits[0]); i++) {
+        vm_address_t p = (vm_address_t)(kEdits[i].va + slide) & ~(page - 1);
+        unsigned j;
+        for (j = 0; j < page_count && pages[j] != p; j++) {}
+        if (j != page_count) continue;
+        kern_return_t kr = vm_protect(mach_task_self(), p, page, FALSE,
+                                      VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY);
+        if (kr) {
+            for (j = 0; j < page_count; j++)
+                vm_protect(mach_task_self(), pages[j], page, FALSE,
+                           VM_PROT_READ | VM_PROT_EXECUTE);
+            x9_mark("cow-protect-failed");
+            os_log_error(x9_log(), "X9 vendor27: COW text protection failed (%d); no text changed", kr);
+            return;
+        }
+        pages[page_count++] = p;
+    }
+    for (size_t i = 0; i < sizeof(kEdits) / sizeof(kEdits[0]); i++) {
+        uint32_t *at = (uint32_t *)(uintptr_t)(kEdits[i].va + slide);
+        *at = kEdits[i].after;
+        sys_icache_invalidate(at, sizeof(uint32_t));
+    }
+    for (unsigned j = 0; j < page_count; j++) {
+        kern_return_t kr = vm_protect(mach_task_self(), pages[j], page, FALSE,
+                                      VM_PROT_READ | VM_PROT_EXECUTE);
+        if (kr) {
+            os_log_fault(x9_log(), "X9 vendor27: patched text page R|X failed (%d)", kr);
+            abort();
+        }
+    }
+    x9_mark("type0-installed");
+    os_log(x9_log(),
+           "X9 vendor27: native type0 routing installed; unsupported vendor ops stay NOT_IMPLEMENTED");
+}

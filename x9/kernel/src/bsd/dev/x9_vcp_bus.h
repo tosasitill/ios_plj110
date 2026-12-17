@@ -143,7 +143,7 @@ int x9_vcp_bus_discard(struct x9_vcp_bus **);
  * and durable ownership bookkeeping completed, not a promise to do it later.
  * Missing handlers/unknown messages fail closed, retain the packet journal
  * and quarantine; no generic successful ACK, retry or resource release.
- * c008 is handled natively for clear HEVC; c006 free is not yet supported.
+ * c008 is handled natively for clear HEVC; c006 free goes through ops->free.
  * The first AP request triggers service SHM from the firmware worker. Dispatch
  * its sentinel/type8 variant while awaiting b000/b100; do NOT wait for an
  * unsolicited SHM request before sending INIT/QUERY. Once replied, a duplicate
@@ -233,6 +233,13 @@ struct x9_vcp_bus_reverse_ops {
         const struct x9_vcp_shm_request *, struct x9_vcp_shm_mapping *);
     int (*alloc)(void *, uint64_t epoch, uint64_t deadline_ns,
         const struct x9_vcp_mem_request *, struct x9_vcp_mem_allocation *);
+    /* Required for c006. Must exact-match a live provider record (all mem
+     * bytes + instance token) and durably retire it BEFORE d006 is sent;
+     * duplicate/stale/foreign frees fail closed with errno and no reply.
+     * Retirement never reuses DEVICE DMA: slices stay quarantined until
+     * whole-domain retirement. *status is 0 or negative Linux wire value. */
+    int (*free)(void *, uint64_t epoch, uint64_t deadline_ns,
+        const struct x9_vcp_mem_request *, int32_t *status);
     int (*clock)(void *, uint64_t epoch, uint64_t deadline_ns,
         const struct x9_vcp_clock_request *);
     int (*wait)(void *, uint64_t epoch, uint64_t deadline_ns,

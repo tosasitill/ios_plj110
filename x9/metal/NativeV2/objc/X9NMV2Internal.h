@@ -153,7 +153,15 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     NSUInteger _parentLevel, _parentSlice;
     // lock-free cached default-format texture view handle (0 until first lookup)
     std::atomic<uint64_t> _defaultViewHandle;
+    // Combined private YCbCr formats (500/540) over a two-plane 420v/420f IOSurface: the
+    // backing allocation holds an RGBA8 conversion of the surface (Mali has no combined
+    // YCbCr sampler here), refreshed when the surface seed changes. _format stays 500/540;
+    // texture views are planned as RGBA8Unorm.
+    BOOL _ycbcrConverted;
+    uint32_t _ycbcrSeed;
+    BOOL _ycbcrSeedValid;
 }
+- (void)x9nmv2_refreshYcbcr;   // no-op unless _ycbcrConverted and the IOSurface seed moved
 @end
 
 @interface X9NMV2SurfaceRoot : NSObject {

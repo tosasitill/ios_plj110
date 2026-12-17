@@ -31,7 +31,18 @@ static int sweet_x9_render_external_ready(void) {
  int mode=0;if(!sweet_early_is_x9()||(mode=sweet_x9_arg("x9_metal_render",1))!=1)return 0;
  for(unsigned i=0;i<sizeof(x9_external_files)/sizeof(x9_external_files[0]);i++) {
   int error=x9_render_external_check(&x9_external_files[i]);
-  if(error){printf("X9 RENDER EXTERNAL: missing/mismatched path=%s errno=%d; discovery disabled\n",x9_external_files[i].path,error);return error;}
+  if(!error)continue;
+  /* Only the Metal bundle gates GPU discovery. Other payload files
+   * (X9Installer, jailbreak tools) have their own installers whose
+   * embedded copies can legitimately differ from this manifest;
+   * letting them veto discovery disabled the GPU for a whole boot
+   * (2026-12-17: early installer overwrote X9Installer, errno=22). */
+  const char *path=x9_external_files[i].path;
+  if(strncmp(path,"/System/Library/Extensions/X9GeneralMetal",sizeof("/System/Library/Extensions/X9GeneralMetal")-1)) {
+   printf("X9 RENDER EXTERNAL: non-Metal payload missing/mismatched path=%s errno=%d; discovery unaffected\n",path,error);
+   continue;
+  }
+  printf("X9 RENDER EXTERNAL: missing/mismatched path=%s errno=%d; discovery disabled\n",path,error);return error;
  }
  for(unsigned i=0;i<sizeof(x9_external_files)/sizeof(x9_external_files[0]);i++) {
   const char *path=x9_external_files[i].path;

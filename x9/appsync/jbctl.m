@@ -6,6 +6,7 @@
 // app under /Applications registered as ApplicationType System.
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
+#import <objc/message.h>
 #import <dlfcn.h>
 #import <unistd.h>
 #import <dispatch/dispatch.h>
@@ -144,7 +145,32 @@ static int registerApp(NSString *path) {
     dict[@"Entitlements"] = entitlements;
     dict[@"_LSBundlePlugins"] = @{};
     BOOL ok = [ws registerApplicationDictionary:dict];
+    // iOS 27: registerApplicationDictionary: is hard-deprecated ("You cannot
+    // use ... to register applications anymore", DSC string) and returns NO
+    // (exit=1). Fall back to rebuilding the LS databases (jbctl carries
+    // com.apple.lsapplicationworkspace.rebuildappdatabases), which reseeds
+    // from /Applications and registers the bundle.
+    if (!ok) {
+        SEL rebuild = NSSelectorFromString(@"rebuildApplicationDatabasesForSystem:internal:user:completionHandler:");
+        SEL rebuild2 = NSSelectorFromString(@"_rebuildApplicationDatabasesForSystem:internal:user:completionHandler:");
+        id target = [ws respondsToSelector:rebuild] ? ws : ([ws respondsToSelector:rebuild2] ? ws : nil);
+        SEL sel = [ws respondsToSelector:rebuild] ? rebuild : rebuild2;
+        if (target) {
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block BOOL rebuilt = NO;
+            ((void (*)(id, SEL, BOOL, BOOL, BOOL, id))objc_msgSend)(target, sel, YES, NO, YES, ^(BOOL success, NSError *error) {
+                rebuilt = success;
+                NSLog(@"[X9 JBCTL] rebuild databases -> %d error=%@", success, error);
+                dispatch_semaphore_signal(sem);
+            });
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
+            ok = rebuilt;
+        } else {
+            NSLog(@"[X9 JBCTL] no rebuild-databases selector on workspace %@", ws);
+        }
+    }
     BOOL installed = [ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:bundleID];
+    if (installed) ok = YES;
     printf("x9-jbctl: register %s (%s) -> %s, installed=%d\n", path.UTF8String, bundleID.UTF8String,
            ok ? "ok" : "failed", installed);
     NSLog(@"[X9 JBCTL] register %@ (%@) -> %d installed=%d", path, bundleID, ok, installed);

@@ -846,7 +846,13 @@ public:
   /* 528: PosterBoard / mediaserverd / AegirPoster opens were refused intermittently with one log line for every
    * cause; name the cause (caller pid is the opening task). */
   if(type>X9_RENDER_SCOPE_CLIENT){IOLog("X9 RENDER CLIENT: refuse pid=%d why=type %u\n",proc_selfpid(),type);return false;}
-  if(clientHasPrivilege(task,kIOClientPrivilegeForeground)!=kIOReturnSuccess){IOLog("X9 RENDER CLIENT: refuse pid=%d why=not foreground\n",proc_selfpid());return false;}
+  IOReturn privilege=clientHasPrivilege(task,kIOClientPrivilegeForeground);
+  if(privilege!=kIOReturnSuccess){
+   char caller[32]={0};proc_selfname(caller,sizeof(caller));
+   IOLog("X9 RENDER CLIENT: refuse pid=%d why=not foreground caller=%s type=%u kr=0x%x\n",
+    proc_selfpid(),caller,type,privilege);
+   return false;
+  }
   if(!IOUserClient::initWithTask(task,security,type,props))return false;
   context=(X9RenderContext *)IOMallocZero(sizeof(X9RenderContext));if(!context)return false;
   context->lock=IOLockAlloc();if(!context->lock)return false;

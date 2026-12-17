@@ -175,6 +175,10 @@ static OSStatus copy_property(Base object, CFStringRef key, CFAllocatorRef alloc
     Boolean ready = !s->invalid && s->fd >= 0 && hardware_status(s->fd, &status) &&
                     status.generation == s->generation && hardware_sessions(s->fd, &status, &caps);
     *(CFTypeRef *)out = CFRetain(ready ? kCFBooleanTrue : kCFBooleanFalse);
+    if (ready) { static int logged;
+        if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
+            fprintf(stderr, "X9 HEVC: UsingHardware=true profiles=0x%x generation=%llu\n",
+                    status.profiles, status.generation); }
     pthread_mutex_unlock(&s->lock);
     return noErr;
 }
@@ -381,7 +385,9 @@ __attribute__((visibility("default"))) OSStatus X9HEVCRegisterDecoder(void)
     if (!info) { e = kVTAllocationFailedErr; goto done; }
     e = register_decoder(kCMVideoCodecType_HEVC, info, (void *)factory);
     CFRelease(info);
-    if (!e) registered = true;
+    if (!e) { registered = true;
+        fprintf(stderr, "X9 HEVC: VT decoder registered profiles=0x%x max=%ux%u generation=%llu UsingHardware=pending-session\n",
+                status.profiles, status.max_width, status.max_height, status.generation); }
 done:
     if (fd >= 0) close(fd);
     pthread_mutex_unlock(&registration_lock);

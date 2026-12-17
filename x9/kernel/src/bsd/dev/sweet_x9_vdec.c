@@ -21,8 +21,11 @@ static struct x9_vdec_platform platform;
 static struct x9_vdec_session_ops session_ops;
 #include "x9_vdec_dma.inc"
 #include "x9_vdec_memory.inc"
+#include "x9_vdec_smmu.inc"
 #include "x9_vdec_shared.inc"
 #include "x9_vdec_control.inc"
+#include "x9_vdec_provider.inc"
+#include "x9_vdec_integrate.inc"
 
 int x9_vdec_register_platform(const struct x9_vdec_platform *p)
 {
@@ -44,6 +47,7 @@ int x9_vdec_register_platform(const struct x9_vdec_platform *p)
         status.prerequisites = p->prerequisites; status.profiles = p->profiles;
         status.max_width = p->max_width; status.max_height = p->max_height;
         status.generation++; status.ready = 1; status.last_errno = 0;
+        printf("X9 VDEC: provider registered profiles=0x%x max=%ux%u generation=%llu ready=1\n", status.profiles, status.max_width, status.max_height, status.generation);
     }
     lck_mtx_unlock(&vdec_lock);
     return e;
@@ -225,7 +229,7 @@ static struct cdevsw vdec_cdev = {
 void sweet_x9_vdec_init(void)
 {
     if (!sweet_early_is_x9()) return;
-    int mode = sweet_x9_arg("x9_vdec", 0);
+    int mode = sweet_x9_arg("x9_vdec", 2); /* default-on; ready/profiles gate hardware */
     if (mode != 1 && mode != 2) return;
     status.mode = (uint32_t)mode;
     int major = cdevsw_add(-1, &vdec_cdev);
@@ -234,5 +238,5 @@ void sweet_x9_vdec_init(void)
                               vdec_clone, "x9-vdec")) {
         (void)cdevsw_remove(major, &vdec_cdev); status.last_errno = ENOMEM;
     }
-    printf("X9 VDEC: mode=%d ready=0; VCP rv_v2/IPI/MM-SMMU provider absent, no hardware writes\n", mode);
+    printf("X9 VDEC: mode=%d ready=0; bringup integrator gates hardware writes\n", mode);
 }

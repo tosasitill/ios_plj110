@@ -53,7 +53,21 @@ static void check(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 initial,
     assert(!(*d)->HasProperty(d, o, 0, &a));
     assert((*d)->SetPropertyData(d, o, 0, &a, 0, NULL, 4, values) != 0);
     assert(read_word(d, o, a.mSelector) == 256);
-    assert(read_word(d, o, kAudioDevicePropertyClockDomain) == 0);
+    assert(read_word(d, o, kAudioDevicePropertyClockDomain) == 1);
+}
+
+static void check_stream_config(AudioServerPlugInDriverRef d, AudioObjectID o,
+                                AudioObjectPropertyScope scope, UInt32 buffers, UInt32 channels)
+{
+    AudioObjectPropertyAddress a = {kAudioDevicePropertyStreamConfiguration, scope, 0};
+    AudioBufferList list;
+    UInt32 n = 0;
+    assert((*d)->HasProperty(d, o, 0, &a));
+    assert((*d)->GetPropertyDataSize(d, o, 0, &a, 0, NULL, &n) == 0 && n == sizeof(list));
+    assert((*d)->GetPropertyData(d, o, 0, &a, 0, NULL, sizeof(list), &n, &list) == 0);
+    assert(n == sizeof(list) && list.mNumberBuffers == buffers);
+    if (buffers)
+        assert(list.mBuffers[0].mNumberChannels == channels && !list.mBuffers[0].mData);
 }
 
 int main(void)
@@ -63,7 +77,17 @@ int main(void)
     check(audio, 6, 512, 4096); /* Hawking must not inherit Speaker's new size. */
     assert(read_word(audio, 2, kAudioDevicePropertyZeroTimeStampPeriod) == 16384);
     assert(read_word(audio, 6, kAudioDevicePropertyZeroTimeStampPeriod) == 65536);
-    check(X9Microphone_Create(NULL, kAudioServerPlugInTypeUUID), 2, 512, 4096);
+    /* Channel counts HAL/VirtualAudio route on: without these the Codec
+     * mic had 0 input channels and CMCapture tore down the camera graph
+     * after the first displayed frame (2026-12-17). */
+    check_stream_config(audio, 2, kAudioObjectPropertyScopeInput, 1, 2);
+    check_stream_config(audio, 2, kAudioObjectPropertyScopeOutput, 1, 2);
+    check_stream_config(audio, 6, kAudioObjectPropertyScopeInput, 1, 1);
+    check_stream_config(audio, 6, kAudioObjectPropertyScopeOutput, 0, 0);
+    AudioServerPlugInDriverRef mic = X9Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
+    check(mic, 2, 512, 4096);
+    check_stream_config(mic, 2, kAudioObjectPropertyScopeInput, 1, 1);
+    check_stream_config(mic, 2, kAudioObjectPropertyScopeOutput, 0, 0);
     check(X9Haptic_Create(NULL, kAudioServerPlugInTypeUUID), 2, 192, X9_HAPTIC_MAX_FRAMES);
     return 0;
 }

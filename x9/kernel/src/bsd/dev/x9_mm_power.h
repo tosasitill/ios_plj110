@@ -13,7 +13,10 @@
  * smc_a0 is a legacy ABI field, always zero: this backend issues no SMC.
  * A failed SET returns a NONZERO token when the physical mutation was issued;
  * keep it/dependencies as a faulted journal, never retry or compensate.
- * Exhaustion/invalid arguments produce no vote. No init-time acquisition. */
+ * Exhaustion/invalid arguments produce no vote. No init-time acquisition.
+ * CAMERA requires only MMUP (core1, HWCCF voter) + MM SMMU INIT; VCP
+ * core0 READY is required only for the VCP client (x9_mm_camera_core0=1
+ * restores the coupling). A core0 timeout never blocks CAMERA. */
 int x9_mm_power_acquire(uint32_t client, uint64_t *token, uint32_t *smc_a0);
 /* Checks the live software reference, AP/global MM_2 vote, idle BACKUP1_STA,
  * DT MM_2 two-bit power ACK and MM_INFRA ACK/STA twice before MM bus access.

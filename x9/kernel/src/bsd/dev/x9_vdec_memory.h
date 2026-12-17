@@ -29,6 +29,13 @@ int x9_vdec_memory_create(struct x9_vdec_dma *hfrp, struct x9_vdec_dma *codec,
  */
 int x9_vdec_memory_alloc(void *, uint64_t epoch, uint64_t deadline_ns,
     const struct x9_vcp_mem_request *, struct x9_vcp_mem_allocation *);
+/* Signature matches bus reverse_ops.free. Exact-match a live record and
+ * durably mark it retired before d006; duplicate/stale/foreign c006 returns
+ * ENOENT/ESTALE with no reply (stock replies status0 on not-found; we fail
+ * closed). The DEVICE slice is NOT freed or reused here: it stays in the
+ * ledger for discard after whole-domain retirement. *status=0 on success. */
+int x9_vdec_memory_free(void *, uint64_t epoch, uint64_t deadline_ns,
+    const struct x9_vcp_mem_request *, int32_t *status);
 /* Exact c006 record lookup only; does NOT free/ACK or grant DMA retirement. */
 int x9_vdec_memory_match_free(struct x9_vdec_memory *,
     const struct x9_vcp_mem_request *, struct x9_vdec_dma_slice *);

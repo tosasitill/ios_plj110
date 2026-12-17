@@ -1132,11 +1132,18 @@ static void gov_thread(void *arg,wait_result_t result) {
    if(st.cur_fstack>base)base=st.cur_fstack;
    if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
    uint32_t wanted=x9sched_gpu_wanted_khz(sched_scene,sched_bit(4),sched_bit(8),base,util);
-   if(delta&&!dark) {
-    uint32_t active_floor=opp_khz[gov_floor];
-    if(scene==X9SCENE_INTERACT&&active_floor<858000u)active_floor=858000u;
-    else if(scene==X9SCENE_IDLE&&active_floor>450000u)active_floor=450000u;
-    if(wanted<active_floor)wanted=active_floor;
+   if(delta) {
+    /* IDLE implies dark, so the old delta&&!dark gate made the 450MHz
+     * dark cap unreachable and background GPU work inherited the lit
+     * active floor. Cap dark requests at 450MHz; lit scenes keep the
+     * active floor (858MHz while interacting). */
+    if(scene==X9SCENE_IDLE||dark) {
+     if(wanted>450000u)wanted=450000u;
+    } else {
+     uint32_t active_floor=opp_khz[gov_floor];
+     if(scene==X9SCENE_INTERACT&&active_floor<858000u)active_floor=858000u;
+     if(wanted<active_floor)wanted=active_floor;
+    }
    }
    int target=gpu_opp_at_least(wanted);
    if(!delta&&(dark||idle_ns>=100000000ull))target=slowest;

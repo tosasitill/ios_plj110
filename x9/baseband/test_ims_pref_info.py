@@ -3,8 +3,8 @@
 
 The response shape (TLV 0x10, 9-byte IpPrefInfo {u8 sys_mode, u64}) is
 static evidence from 20H392 libCommCenterMCommandDrivers; the sys_mode
-byte must come from the freshest real serving sample, and the default
-(no x9_ims_pref_diag) behavior must stay UNSUPPORTED.
+byte must come from the freshest real serving sample, and it is answered by
+default (rejecting it left bb_mask=0 / IMS Feature OFF on 24A446).
 """
 import pathlib
 import subprocess
@@ -70,11 +70,11 @@ int main(){
         s0 = source.index('static bool x9q_supported(')
         s1 = source.index('\n}\n', s0)
         self.assertNotIn('0x73', source[s0:s1])
-        # The only 0x73 answer is the gated experiment in x9q_send.
+        # The only 0x73 answer is the default-on handler in x9q_send.
         h0 = source.index('if(service==3&&id==0x73')
         h1 = source.index('p.send(local,port);return;', h0)
         block = source[h0:h1]
-        self.assertIn('sweet_x9_arg("x9_ims_pref_diag",0)==1', block)
+        self.assertNotIn('x9_ims_pref_diag', block)
         self.assertIn('len==7', block)
         self.assertIn('uint8_t info[9]={};info[0]=x9q_ims_sys_mode(c.sim_slot);', block)
         self.assertIn('p.tlv(0x10,info,9);', block)

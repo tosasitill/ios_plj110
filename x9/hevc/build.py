@@ -2,7 +2,7 @@
 """Build/sign the iOS VT bridge, optionally embed its own bytes. No device IO.
 
 Embedding does not grant hardware readiness or enable boot-time installation.
-The opt-in kernel loader and VT registration both require real capabilities.
+The default-on kernel loader and VT registration both require real capabilities.
 """
 import argparse
 import hashlib
@@ -91,7 +91,7 @@ def main():
         'hevc_session_output_delivery_runtime_verified': False,
         'automatic_injection': False,
         'automatic_injection_code': True,
-        'automatic_injection_policy': 'opt-in x9_hevc=1, installed exact own-code file and live native capabilities; selected processes only',
+        'automatic_injection_policy': 'default-on, installed exact own-code file and live native capabilities (ready/profiles); selected processes only',
         'automatic_injection_runtime_verified': False,
         'embedded': a.embed, 'ios_path': installed_path,
         'required_specification': None,

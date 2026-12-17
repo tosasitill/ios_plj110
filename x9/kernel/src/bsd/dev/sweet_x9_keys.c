@@ -78,16 +78,11 @@ static int reboot_halt_restart(unsigned int type)
   uint32_t wanted = reboot_mode_value(before);
   reboot_mode_write(wanted);
   uint32_t actual = reboot_mode_read();
-  printf("X9 BOOTLOADER: 1c010024 %08x -> %08x (read %08x); PSCI SYSTEM_RESET\n",
+  printf("X9 BOOTLOADER: 1c010024 %08x -> %08x (read %08x); TOPRGU SWRST\n",
       before, wanted, actual);
-  __asm__ volatile("dsb sy" ::: "memory");
-  {
-   register uint64_t x0 __asm__("x0") = 0x84000009u;
-   __asm__ volatile("smc #0" : "+r"(x0) ::
-       "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
-       "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
-  }
-  printf("X9 BOOTLOADER: PSCI SYSTEM_RESET returned; watchdog fallback\n");
+  /* PSCI SYSTEM_RESET is classified by LK as an ordinary reboot and the
+   * bootloader magic is ignored; TOPRGU SWRST is the abnormal-reset path
+   * LK classifies via the mode bits, so it is the primary reset. */
   reboot_watchdog_reset();
  }
  return prior_halt_restart ? prior_halt_restart(type) : -1;

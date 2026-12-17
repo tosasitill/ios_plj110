@@ -399,6 +399,8 @@ static int x9_appsync_exec_env(struct image_params *, int);
 static int x9_ui_exec_env(struct image_params *, int);
 static int x9_bt_settings_exec_env(struct image_params *, int);
 static int x9_bt_audio_exec_env(struct image_params *, int);
+static int x9_bt_vendor27_exec_env(struct image_params *, int);
+static int x9_safari_asset_exec_env(struct image_params *, int);
 static void x9_hevc_exec_env(struct image_params *);
 #endif
 
@@ -5859,6 +5861,10 @@ exec_extract_strings(struct image_params *imgp)
 	if (error) goto bad;
 	error = x9_bt_audio_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
+	error = x9_bt_vendor27_exec_env(imgp, new_ptr_size);
+	if (error) goto bad;
+	error = x9_safari_asset_exec_env(imgp, new_ptr_size);
+	if (error) goto bad;
 #endif
 	if (imgp->ip_argspace < new_ptr_size) {
 		error = E2BIG;
@@ -7352,6 +7358,59 @@ x9_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigne
  return renameatx_np(p, &request, &rv);
 }
 
+/* X9Installer is published into /Applications after LaunchServices has
+ * already seeded its database, so no icon appears. Invalidate the LS
+ * database caches once (marker-gated) to force a reseed that registers
+ * org.x9.installer. Candidate paths cover the versioned csstore names
+ * seen in the 24A446 DSC (%s-%03llu-v2.csstore) and the MobileCoreServices
+ * seeding plist. */
+static int
+x9_installer_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
+    const char *path)
+{
+ size_t n = strlen(path) + 1;
+ if (scratch > end || n > end - scratch) return E2BIG;
+ int error = copyout(path, scratch, n);
+ if (error) return error;
+ int32_t rv = 0;
+ struct unlink_args u = { .path = scratch };
+ return unlink(p, &u, &rv);
+}
+
+static void
+x9_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
+{
+ static const char marker[] =
+     "/private/var/mobile/Library/Caches/.x9-installer-ls-v1";
+ vnode_t vp = NULLVP;
+ if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp,
+     vfs_context_kernel())) {
+  vnode_put(vp);
+  return;
+ }
+ unsigned removed = 0;
+ char path[160];
+ for (unsigned v = 90; v <= 140; v++) {
+  snprintf(path, sizeof(path),
+      "/private/var/mobile/Library/Caches/"
+      "com.apple.LaunchServices-%03u-v2.csstore", v);
+  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+  snprintf(path, sizeof(path),
+      "/private/var/mobile/Library/Caches/"
+      "com.apple.LaunchServices-%03u.csstore", v);
+  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+  snprintf(path, sizeof(path),
+      "/private/var/db/lsd/com.apple.LaunchServices-%03u-v2.csstore", v);
+  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+ }
+ if (!x9_installer_unlink(p, scratch, end,
+     "/private/var/mobile/Library/Preferences/com.apple.MobileCoreServices/"
+     "com.apple.LaunchServices.plist")) removed++;
+ int error = x9_bbfw_directory(p, scratch, end, marker);
+ printf("X9 INSTALLER LS: invalidated removed=%u marker errno=%d\n",
+     removed, error);
+}
+
 static void
 sweet_x9_installer_app(proc_t p, user_addr_t scratch, user_addr_t end)
 {
@@ -7360,6 +7419,7 @@ sweet_x9_installer_app(proc_t p, user_addr_t scratch, user_addr_t end)
  int error = x9_publish_installer_app(p, scratch, end, &created);
  printf("X9 INSTALLER APP: /Applications/X9Installer.app files=%u created=%u errno=%d\n",
      (unsigned)(sizeof(x9_installer_files) / sizeof(x9_installer_files[0])), created, error);
+ if (!error || error == EEXIST) x9_installer_ls_invalidate(p, scratch, end);
 }
 #else
 static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
@@ -7371,6 +7431,8 @@ static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end)
 #include "x9_bluetooth_root.inc"
 #include "x9_bt_settings_exec_env.inc"
 #include "x9_bt_audio_exec_env.inc"
+#include "x9_bt_vendor27_exec_env.inc"
+#include "x9_safari_asset_exec_env.inc"
 /* Explicit opt-in: seed migration preferences before original launchd starts.
  * Preserve any previous preference through a same-directory hard-link backup. */
 static int
@@ -7417,7 +7479,7 @@ sweet_x9_seed_springboard(proc_t p, user_addr_t scratch, user_addr_t end)
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.springboard.plist";
  static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.springboard.x9-before-seed.plist";
  static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.springboard.x9-seed.tmp";
- static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>BKNoWatchdogs</key>\n\t<true/>\n\t<key>FBLaunchWatchdogScale</key>\n\t<real>20.0</real>\n\t<key>MCForceShowCloudConfigurationUI</key>\n\t<false/>\n\t<key>SBDisableAutoDim</key>\n\t<true/>\n\t<key>SBDontDimOrLockOnAC</key>\n\t<true/>\n\t<key>SBDisableIdleSleep</key>\n\t<true/>\n</dict>\n</plist>\n";
+ static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>BKNoWatchdogs</key>\n\t<true/>\n\t<key>FBLaunchWatchdogScale</key>\n\t<real>20.0</real>\n\t<key>MCForceShowCloudConfigurationUI</key>\n\t<false/>\n\t<key>SBDisableAutoDim</key>\n\t<true/>\n\t<key>SBDontDimOrLockOnAC</key>\n\t<true/>\n\t<key>SBDisableIdleSleep</key>\n\t<true/>\n\t<key>ForceSplitStatusBar</key>\n\t<true/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
  extern boolean_t sweet_x9_ufs_root_writable(void);
  if((enabled=sweet_x9_arg("x9_watchdog_prefs",1))!=1)return 0;
@@ -7437,7 +7499,7 @@ sweet_x9_seed_springboard(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 watchdog prefs: springboard scale=20 BKNoWatchdogs=1 no-auto-dim=1 no-idle-sleep=1 errno=%d; existing preference backed up if present\n",error);
+ printf("X9 watchdog prefs: springboard scale=20 BKNoWatchdogs=1 no-auto-dim=1 no-idle-sleep=1 force-split=1 errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
@@ -7483,18 +7545,28 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.plist";
  static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-before-seed.plist";
  static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-seed.tmp";
- /* x9_statusbar_provider=1: rectangular LegacyPhone; =2 / =3: the iOS 16 Dynamic Island
-  * providers (iPhone 14 Pro family, class names read from 20H392 SystemOS dyld cache):
-  * DynamicSplitMedium / DynamicSplit. The split bar leaves the centre free, which
-  * matches the Find X9 centre punch-hole camera. */
- static const char body1[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_LegacyPhone</string>\n</dict>\n</plist>\n";
- static const char body2[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_DynamicSplitMedium</string>\n</dict>\n</plist>\n";
- static const char body3[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_DynamicSplit</string>\n</dict>\n</plist>\n";
- const char *body=body1;size_t body_size=sizeof(body1);
+ /* x9_statusbar_provider=1: rectangular LegacyPhone; =2 / =3: Dynamic Island
+  * split providers. Verified 2026-12-17 against the 24A446 DSC
+  * (.local/x9/ios27/logarchive-base/dsc): the ONLY visual-provider class
+  * present is STUIStatusBarVisualProvider_Fallback; neither the STUI nor
+  * the 20H392 DynamicSplit/LegacyPhone names exist, so seeding any of them
+  * forces the Fallback bar (signal left, no time, no island layout).
+  * iOS 27 selects the split layout natively from artwork subtype 2622 +
+  * display geometry, so the default (0) now seeds an empty dict, clearing
+  * any stale override and letting native selection run on the real
+  * 418x920pt canvas. =1..6 keep named classes for A/B only. */
+ static const char body1[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_LegacyPhone</string>\n</dict>\n</plist>\n";
+ static const char body2[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_DynamicSplitMedium</string>\n</dict>\n</plist>\n";
+ static const char body3[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_DynamicSplit</string>\n</dict>\n</plist>\n";
+ static const char body4[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_LegacyPhone</string>\n</dict>\n</plist>\n";
+ static const char body5[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_DynamicSplitMedium</string>\n</dict>\n</plist>\n";
+ static const char body6[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>_UIStatusBarVisualProvider_DynamicSplit</string>\n</dict>\n</plist>\n";
+ static const char body0[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict/>\n</plist>\n";
+ const char *body=body0;size_t body_size=sizeof(body0);
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
  extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_statusbar_provider",2))<1||enabled>3)return 0;
- if(enabled==2){body=body2;body_size=sizeof(body2);}else if(enabled==3){body=body3;body_size=sizeof(body3);}
+ if((enabled=sweet_x9_arg("x9_statusbar_provider",0))<0||enabled>6)return 0;
+ if(enabled==1){body=body1;body_size=sizeof(body1);}else if(enabled==2){body=body2;body_size=sizeof(body2);}else if(enabled==3){body=body3;body_size=sizeof(body3);}else if(enabled==4){body=body4;body_size=sizeof(body4);}else if(enabled==5){body=body5;body_size=sizeof(body5);}else if(enabled==6){body=body6;body_size=sizeof(body6);}
  if(!sweet_x9_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+body_size>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
@@ -7512,7 +7584,7 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
  printf("X9 STATUSBAR: UIKit provider %s preference errno=%d; original file backed up if present\n",
-  enabled==2?"DynamicSplitMedium":enabled==3?"DynamicSplit":"LegacyPhone",error);
+  enabled==0?"native(cleared)":enabled==2||enabled==5?"DynamicSplitMedium":enabled==3||enabled==6?"DynamicSplit":"LegacyPhone",error);
  return error;
 }
 
@@ -9497,6 +9569,10 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(haptic_error)printf("X9 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
 	 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
+	 int bt_vendor27_error=x9_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
+	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
 	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
@@ -10140,6 +10216,9 @@ process_signature(proc_t p, struct image_params *imgp)
 	 * ones for the process that is being successfully
 	 * loaded
 	 */
+#if defined(ARM64_BOARD_CONFIG_SWEET)
+	x9_bridge_relax_csflags(imgp);
+#endif
 	proc_lock(p);
 	proc_csflags_update(p, imgp->ip_csflags);
 	proc_unlock(p);

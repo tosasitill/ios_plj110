@@ -676,8 +676,13 @@ sweet_x9_amfi_policy_syscall(struct proc *p,int call,user_addr_t arg)
  if(call==0x60){uint64_t state=0x86;return copyout(&state,arg,sizeof(state));}
  if(call==0x5a){
   struct {uint64_t input_flags;user_addr_t output_flags;} req;
-  uint64_t flags=0xff;int error=copyin(arg,&req,sizeof(req));
-  return error?error:copyout(&flags,req.output_flags,sizeof(flags));
+  uint64_t flags=0x3ff;int error=copyin(arg,&req,sizeof(req));
+  if(!error)error=copyout(&flags,req.output_flags,sizeof(flags));
+  static unsigned int dyld_logged;
+  char name[32];proc_name(proc_pid(p),name,sizeof(name));
+  if(!strcmp(name,"bluetoothd")||!strcmp(name,"MobileSafari")||os_atomic_inc_orig(&dyld_logged,relaxed)<16)
+   printf("SWEET AMFI: %s[%d] dyld policy in=0x%llx out=0x3ff errno=%d\n",name,proc_pid(p),(unsigned long long)req.input_flags,error);
+  return error;
  }
  /*
   * 0x66: match a lightweight code requirement (LWCR) against a process. iOS 27

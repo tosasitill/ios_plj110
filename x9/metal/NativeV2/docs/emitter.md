@@ -48,6 +48,10 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   Missing fields in minimal host fixtures use `ComputeProps::unverified` defaults. Scheduling uses the number
   of active cores, but TLS and WLS span the highest core ID plus one. A nonempty 1–16 byte stack is packed
   with shift zero and still needs a TLS base. Host tests inspect emitted descriptors, not device execution.
+- `ComputeProps::from_caps` uses the kernel capability registers with defaults for absent fields. The highest
+  set bit of the shader-present mask supplies `CORE_MAX_ID` for vertex, fragment and frame shaders. For
+  example, mask `0x3300ff` has 12 active cores and a highest ID of 21, so the TLS allocation spans 22 IDs.
+- TLS and WLS sizing: the rounding and instance arithmetic are mirrored from PanVK but not measured on X9.
 - RESOURCE table alignment: the table is assumed to need only 1-byte alignment in the upload window.
 - Dynamic threadgroup memory layout: the offset of each threadgroup-memory binding is not checked against
   a shader that reads it.
@@ -58,9 +62,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Refused (Unsupported, the whole batch)
 
-- Render-stage system values other than the draw sysvals (first vertex, base vertex, base instance, is-indexed on the
-  vertex stage): viewport scale/offset, per-stage data. Any sysval on the fragment stage.
-- Render-stage TLS and WLS.
+- Vertex-only draw values in fragment shaders, render target conversion in vertex shaders and compute-only
+  system values in either render stage.
+- Render-stage WLS. Render TLS uses the shared descriptor described below.
 - Depth-only pipelines (no fragment stage), rasterization-disabled draws,
   indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and blend targets that need
   a blend shader (or take a non-uniform blend constant) while the fragment shader was not compiled with
@@ -91,6 +95,12 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Upload window: 4 MiB GPU-read ring, 1 MiB reservable per batch. A batch whose image plus stream exceed the
   window is refused with ERR_NO_MEMORY; a full window waits for the oldest submission first.
 - Scratch pool (TLS/WLS, tiler heap): 48 MiB GPU read/write, 4 KiB granules. Blocks return when the batch completes.
+- The device provides a 48 MiB GPU scratch pool for TLS, WLS and the tiler heap in 4 KiB granules.
+  Blocks return when the batch completes. Vertex, fragment, preload and resolve shaders share one
+  `LOCAL_STORAGE` descriptor per batch. The emitter records their largest TLS request and fills the descriptor
+  after the last pass. A nonzero request uses a power-of-two stride of at least 16 bytes per thread, multiplied
+  by the thread count per core and the full core ID range. A 16-byte stride has shift zero and still needs a
+  packed base pointer. A zero-byte request consumes no TLS scratch.
   A batch's draw passes share one tiler heap and geometry area (1 MiB chunk and 512 KiB geometry, about 1.5 MiB), so
   the pool does not grow with the number of passes.
 - Ranges: at most 4096 per submit after merging per buffer object and cache operation; more is refused with ERR_NO_MEMORY.

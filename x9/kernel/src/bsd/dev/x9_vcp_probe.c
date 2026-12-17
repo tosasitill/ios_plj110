@@ -1,5 +1,6 @@
 /* P0 read-only VCP residency + MM-SMMU owner probe (hevc-ios-bridge.md §5.1/§9).
- * x9_vcp_probe=<1..600>: report at init and once more after <N> seconds.
+ * Default on: report at init and once more after 20s (x9_vcp_probe=0 off,
+ * 1..600 overrides delay).
  * x9_vcp_probe_dram=1 reads the VCP DRAM carveout (default off: the AP
  * aborts on it, boot 496). x9_vcp_probe_tcm=1 additionally reads VCP SRAM (default off: SRAM access
  * while the tinysys domain state is unproven is the one untested bus class).
@@ -173,7 +174,7 @@ static void report(const char *when)
     memset(tcm, 0, sizeof(tcm));
     memset(mbox, 0, sizeof(mbox));
     memset(smmu, 0, sizeof(smmu));
-    if (mm_on && have_h) {
+    if (mm_on && have_h) { /* cfg/mbox/tcm need handoff; SMMU below does not */
         for (unsigned core = 0; core < 2; core++) {
             m = probe_map(h.cfg_base[core], 0x1000);
             if (!m) { halt[core][0] = halt[core][1] = 0xffffffff; continue; }
@@ -202,6 +203,8 @@ static void report(const char *when)
         }
         printf("X9 VCP PROBE %s: mbox recv(+10c) vcp0=%x vcp1=%x vcp2=%x mmup0=%x mmup1=%x (bit7=READY pin latch, transport only)\n",
             when, mbox[0], mbox[1], mbox[2], mbox[3], mbox[4]);
+    }
+    if (mm_on) {
         /* MM-SMMU 0x30800000 (mt6993.dts mm_smmu; camera precedent maps the
          * same bank). Offsets from x9_mm_smmu_owner.c owner_io_regs. Values
          * are AP-visible: if a pKVM protected handler were installed they
@@ -215,12 +218,26 @@ static void report(const char *when)
             smmu[8] = rd(m, 0x88); smmu[9] = rd(m, 0x98); smmu[10] = rd(m, 0x9c);
             smmu[11] = rd(m, 0xa8); smmu[12] = rd(m, 0xac);
             uint64_t stb = rd64(m, 0x80), cqb = rd64(m, 0x90), eqb = rd64(m, 0xa0);
-            probe_unmap(m, 0x20000);
             printf("X9 VCP PROBE %s: smmu idr0=%x idr1=%x idr5=%x cr0=%x cr0ack=%x gbpa=%x gerror=%x/%x\n",
                 when, smmu[0], smmu[1], smmu[2], smmu[3], smmu[4], smmu[5], smmu[6], smmu[7]);
             printf("X9 VCP PROBE %s: smmu strtab=%llx cfg=%x cmdq=%llx prod=%x cons=%x evtq=%llx prod=%x cons=%x\n",
                 when, (unsigned long long)stb, smmu[8], (unsigned long long)cqb,
                 smmu[9], smmu[10], (unsigned long long)eqb, smmu[11], smmu[12]);
+            {
+                uint64_t el; __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
+                uint32_t cr1 = rd(m, 0x28), cr2 = rd(m, 0x2c);
+                uint32_t prod2 = rd(m, 0x98), cons2 = rd(m, 0x9c);
+                uint32_t eprod2 = rd(m, 0xa8), econs2 = rd(m, 0xac);
+                printf("X9 VCP PROBE %s: smmu el=%llu cr1=%x cr2=%x cmdq prod/cons2=%x/%x evtq prod/cons2=%x/%x strtab_fmt=%u split=%u bits=%u\n",
+                    when, (unsigned long long)(el >> 2), cr1, cr2, prod2, cons2,
+                    eprod2, econs2, (smmu[8] >> 16) & 3, (smmu[8] >> 6) & 31,
+                    smmu[8] & 63);
+                printf("X9 VCP PROBE %s: smmu B1-candidate=%s (needs shim boot-EL log + strtab/cmdq/evtq residency to adopt; shadow cannot be excluded from EL1 reads alone)\n",
+                    when, (smmu[3] & 1) && stb && cqb && eqb &&
+                    prod2 == cons2 && eprod2 == econs2 ?
+                    "installed+idle queues: adopt-installed shape present" :
+                    "no");
+            }
             printf("X9 VCP PROBE %s: smmu owner evidence: %s (AP-visible only; pKVM shadow possible, not NS delegation)\n",
                 when, (smmu[3] & 1) && stb && cqb ?
                 "SMMUEN+installed strtab/cmdq: an owner initialized this bank" :
@@ -228,6 +245,8 @@ static void report(const char *when)
                 "no initialized owner visible (cr0/strtab/cmdq zero)" :
                 "partial/ambiguous init state");
         } else printf("X9 VCP PROBE %s: smmu map failed\n", when);
+    }
+    if (mm_on && have_h) {
         if (sweet_x9_arg("x9_vcp_probe_tcm", 0) == 1 && cfg_sane) {
             static const uint32_t off[4] = {0, 0x2000, 0x2d000, 0x30000};
             m = probe_map(VCP_SRAM_BASE, 0x80000);
@@ -285,8 +304,11 @@ static void probe_delayed(void *arg, wait_result_t wr)
 void sweet_x9_vcp_probe_init(void)
 {
     if (!sweet_early_is_x9()) return;
-    int delay = sweet_x9_arg("x9_vcp_probe", 0);
-    if (delay < 1 || delay > 600) return;
+    /* Default on (20s delayed second report); x9_vcp_probe=0 disables,
+     * 1..600 overrides the delay. Read-only, so no opt-in needed. */
+    int delay = sweet_x9_arg("x9_vcp_probe", 20);
+    if (delay == 0) return;
+    if (delay < 1 || delay > 600) delay = 20;
     report("init");
     thread_t t;
     if (kernel_thread_start(probe_delayed, (void *)(uintptr_t)delay, &t) == KERN_SUCCESS)

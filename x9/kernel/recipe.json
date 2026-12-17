@@ -6241,6 +6241,11 @@
    "template": "bsd-c-4"
   },
   {
+   "name": "x9_vcp_cold_owner.o",
+   "source": "bsd/dev/x9_vcp_cold_owner.c",
+   "template": "bsd-c-4"
+  },
+  {
    "name": "x9_vcp_bus.o",
    "source": "bsd/dev/x9_vcp_bus.c",
    "template": "bsd-c-4"
@@ -6728,6 +6733,16 @@
   {
    "name": "MinimalAppleACM.o",
    "source": "iokit/Kernel/arm/MinimalAppleACM.cpp",
+   "template": "iokit-cxx-3"
+  },
+  {
+   "name": "MinimalAppleSEPRegistry.o",
+   "source": "iokit/Kernel/arm/MinimalAppleSEPRegistry.c",
+   "template": "bsd-c-11"
+  },
+  {
+   "name": "MinimalAppleSEP.o",
+   "source": "iokit/Kernel/arm/MinimalAppleSEP.cpp",
    "template": "iokit-cxx-3"
   }
  ],

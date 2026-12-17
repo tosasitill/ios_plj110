@@ -106,7 +106,7 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   bit128 的 prime 绑核窗口。调度器自有饥饿 failsafe 不受影响。
 - bit4 CPU/GPU 协同：load/camera 场景 GPU governor 目标 80% → 70%。
 - bit8 交互 GPU 滞回带（2026-11-29）：interact 场景下 GPU 利用率在 25–55% 之间保持当前频率；超出这个区间时，按 util=40% 计算所需频率（`x9sched_gpu_wanted_khz`）。最初的纯 40% 目标在 493 上造成振荡：挂死前 4 s 内提交 26–30 次 OPP 切换，在 858↔1716 MHz 之间来回跳，两次挂死均发生在此期间。形态参考 OPPO mt6993 GED loading-based 策略（`ged_dvfs.c`，high=100-margin(30)、low=high×f[i+1]/f[i]，区间内保持，≥95 升 5 档，<20 降 2 档）。由于本 governor 的周期是 50 ms，区间取得更宽。主机模拟使用 485/486 实测的抖动负载：旧目标 40 个 tick 内切换 40 次，新滞回带只切换 1 次，稳定在 1248 MHz。属推断修复，尚未上机。
-- 默认值：bit1/2/4 在 486 实测（滑动帧率中位数 32.8→43.7），2026-11-29 起默认开启；`x9sched=7` 复现 486，`x9sched=0` 逐字回旧行为。尚未完成 10 分钟重度使用稳定性验收。已知缺口：interact 场景的 CPU 下限只覆盖小核（1300 MHz），大核和超大核没有下限。
+- 默认值：bit1/2/4 在 486 实测（滑动帧率中位数 32.8→43.7），2026-11-29 起默认开启；`x9sched=7` 复现 486，`x9sched=0` 逐字回旧行为。尚未完成 10 分钟重度使用稳定性验收。interact 大核/超大核下限已于 2026-12-17 补上（见 §3.1）。
 - 相机场景经 `sweet_x9_sched_camera_active()` 提示进入；当前无调用方
   （预定接入点是 `sweet_x9_camera.c` 的会话起止，本分支未动相机文件
   以免与并行相机工作冲突），接入前 camera 场景不可达，其余场景不受
@@ -116,6 +116,24 @@ kernel_device_modules-6.12` 与 `.local/references/oppo-kernel-mt6993`（GKI）�
   tick、steer 掩码），与既有 `X9 CPUFREQ:`/`X9 GPU GOV:` 同周期。
 - 前置条件：依赖 x9g bit32（默认开）与 governor 就绪
   （`cpu_boost_ready`）；任一 bit 单独可关，`x9sched=0` 逐字回旧行为。
+
+### 3.1 2026-12-17 整机调度/睡眠增量（默认开，随 x9sched bit1）
+
+- INTERACT 场景大核下限 = 顶频 40%、超大核 35%（FPSGO 式）：场景转向已把渲染
+  线程放到 cpu0+大核+超大核，此前大核/超大核无下限，线程可能落在 idle OPP
+  上等比例爬升。场景只在触摸/swap 后保持 100 ms，能耗窗口有界，热 cap 仍优先。
+- peak util 衰减分场景：LOAD/CAMERA/INTERACT 维持 /8，LIGHT /4、IDLE /2，
+  LIGHT 降频保持 100→50 ms。突发结束后更快回到高效 OPP（schedutil 速率限制
+  的等价物）；升频仍立即。
+- 修灭屏 GPU floor 不可达 bug：原 delta-and-not-dark 门控使 IDLE（必然灭屏）的
+  450 MHz cap 永不生效，后台 GPU 工作继承亮屏 active floor。现灭屏/IDLE
+  请求 cap 450 MHz，亮屏保持 active floor。
+- 未做：CPU 下线（x9cpuoff 仍默认关，PSCI 热下线从未真机验证，贸然默认开
+  有 panic/挂死风险，需按 x9/cpuoff/README 清单上机探测后再默认开）；
+  相机场景提示仍无调用方（相机文件并行工作中）；DDR 仍 INIT 锁定高档
+  （DVFSRC 动态投票未做）；系统深度睡眠（suspend）无实现，灭屏靠
+  idle OPP + 1000 ms governor 周期 + 触摸轮询降频 + GPU retention。
+- 主机测试 test_sched_policy 通过（含新下限/衰减断言）；未刷机。
 
 ## 4. 上机验证清单
 

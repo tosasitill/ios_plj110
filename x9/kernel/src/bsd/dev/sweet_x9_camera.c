@@ -614,7 +614,7 @@ int x9_camera_deliver(const struct x9_camera_completed_frame *completed)
             1024*f.gain_code/s->gain_unity:1024*s->gain_unity/(s->gain_unity-f.gain_code);
         head.gain_unity=1024;head.gain_max=65536;
         head.frame_lines=f.frame_lines;head.frame_lines_min=s->frame_lines;head.frame_lines_max=s->frame_max;
-        head.margin=s->margin;head.sensor=f.sensor;head.focus=HAKIOS_CAMERA_NO_FOCUS;
+        head.margin=s->margin;head.sensor=f.sensor;head.focus=cam_vcm_focus_position(f.sensor);
         { /* diag46: per-frame timing and MIPI receive errors, every 32 frames.
            * CSIRX_MAC_CSI2_IRQ_STATUS latches without IRQ_EN; Android treats
            * anything outside 0x324 (ECC ok, CRC ok, FS, FE) as an error and
@@ -944,7 +944,13 @@ static int cam_write(dev_t d,struct uio *uio,__unused int flags)
             lck_mtx_lock(&camera_lock);
             if(e){st.flags|=X9_CAMERA_FAULT;st.last_errno=e;(void)stop();}
         }
-    } else e=CAM_FAIL(ENOTSUP); /* no fake focus, KEEP host export or arbitrary writes */
+    } else if(c.command==HAKIOS_CAMERA_FOCUS && (st.flags&X9_CAMERA_STREAMING)) {
+        /* Contrast AF in userland; kernel only moves the DAC it owns. */
+        lck_mtx_unlock(&camera_lock);
+        e=cam_vcm_stream_focus(c.a);
+        lck_mtx_lock(&camera_lock);
+        if(e){st.last_errno=e;}
+    } else e=CAM_FAIL(ENOTSUP); /* no KEEP host export or arbitrary writes */
     lck_mtx_unlock(&camera_lock);lck_mtx_unlock(&camera_control_lock);
     { static unsigned write_logs;
       if(write_logs<24){write_logs++;

@@ -444,6 +444,7 @@ static void minimal_appleacm_start(unsigned mode) {
     minimal_appleacm_stats[0] = 1;
 }
 
+extern "C" void minimal_applesep_probe(void);
 extern "C" void minimal_appleacm_probe(void) {
     if (minimal_appleacm_stats[0] != 0) {
         return;
@@ -455,6 +456,8 @@ extern "C" void minimal_appleacm_probe(void) {
         return;
     }
     minimal_appleacm_start(mode);
+    /* MinimalAppleSEP companion vault: default-on via its own probe. */
+    minimal_applesep_probe();
 }
 
 #endif /* defined(SWEET) */

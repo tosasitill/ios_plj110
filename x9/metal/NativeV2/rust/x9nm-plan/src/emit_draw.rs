@@ -150,7 +150,7 @@ fn stage_sysvals(sh: &ComputeShader, vertex: bool) -> Result<Vec<(u32, usize)>, 
             sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
             // 510: backboardd's blend-shader / tile-read fragment shaders.
             sysval::RT_CONVERSION if !vertex => {}
-            sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
+            sysval::CORE_MAX_ID => {}
             sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
             sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT => {
                 return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
@@ -190,7 +190,8 @@ fn triangle_padding(first: u32, count: u32) -> Option<(u32, u32)> {
     Some((padded, first + count))
 }
 
-/// A zeroed LOCAL_STORAGE descriptor (TLS and WLS are refused for render stages).
+/// A zeroed LOCAL_STORAGE descriptor. The batch patches TLS into this shared render descriptor in
+/// `Lower::finish_render_tls`; WLS remains refused for render stages.
 pub(super) fn empty_local_storage() -> Result<[u8; 32], PlanError> {
     dispatch::pack_local_storage(&LocalStorageInfo { tls_shift: 0, tls_ptr: 0, wls_instances: 0, wls_scale: 0, wls_ptr: 0 })
 }
@@ -502,16 +503,14 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         blend: Option<([u32; 4], [u64; 8])>,
         allow_fau_cache: bool,
     ) -> Result<dr::Stage, PlanError> {
-        if sh.tls_size > 0 || sh.wls_size > 0 {
-            return Err(PlanError::Unsupported("render-stage TLS/WLS is not lowered"));
-        }
+        self.request_render_tls(sh)?;
         let vertex = s == VERTEX;
         for sv in &sh.sysvals {
             match sv.id {
                 sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT if vertex => {}
                 sysval::VIEWPORT_SCALE | sysval::VIEWPORT_OFFSET | sysval::NOPERSPECTIVE_MASK => {}
                 sysval::RT_CONVERSION if !vertex => {}
-                sysval::CORE_MAX_ID => return Err(PlanError::Unsupported("render shader system value CORE_MAX_ID (TLS) is not lowered")),
+                sysval::CORE_MAX_ID => {}
                 sysval::RT_CONVERSION => return Err(PlanError::Unsupported("RT_CONVERSION read by a vertex shader")),
                 sysval::FIRST_VERTEX | sysval::BASE_VERTEX | sysval::BASE_INSTANCE | sysval::IS_INDEXED_DRAW | sysval::VERTEX_LIMIT => {
                     return Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))
@@ -538,6 +537,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         let (fau_va, fau) = self.up.alloc_zeroed_mut(fau_len, 16)?;
         bind_fau_into(fau, &self.scratch.rbind[s], sh);
+        let core_max_id = self.r.props().core_max_id();
         for sv in &sh.sysvals {
             let at = sv.fau_offset as usize;
             let words: &[u32] = match sv.id {
@@ -545,6 +545,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 sysval::VIEWPORT_OFFSET => &vals.vp_offset,
                 sysval::RT_CONVERSION => &vals.rt_conv,
                 sysval::NOPERSPECTIVE_MASK => std::slice::from_ref(&vals.noperspective_mask),
+                sysval::CORE_MAX_ID => std::slice::from_ref(&core_max_id),
                 _ => {
                     let v = draw_value(sv.id, vals);
                     if at + 4 > fau.len() {
@@ -1085,13 +1086,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         } else {
             Vec::new()
         };
-        let tsd = if let Some(va) = self.empty_tsd {
-            va
-        } else {
-            let va = self.up.put(&empty_local_storage()?, 64)?;
-            self.empty_tsd = Some(va);
-            va
-        };
+        let tsd = self.render_tsd()?;
         vs.tsd = tsd;
         fs.tsd = tsd;
 

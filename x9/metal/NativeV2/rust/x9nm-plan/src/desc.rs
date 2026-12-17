@@ -409,6 +409,11 @@ struct View {
     layer_count: u32,
     /// ASTC 2D view: (block_width, block_height) as Mali astc_2d_dimension, and decode_wide.
     astc: Option<(u32, u32, bool)>,
+    /// MTLTextureTypeBuffer view: encoded as a 1D texture over a single linear plane
+    /// (Mesa pan_buffer_texture_emit), so the plane is tight (no row stride padding).
+    is_buffer: bool,
+    /// Bytes per texel of the view format (the tight plane size of a buffer view).
+    block_bytes: u32,
 }
 
 impl View {
@@ -420,20 +425,17 @@ impl View {
 }
 
 fn resolve(v: &TextureViewDesc) -> Result<View, PlanError> {
-    resolve_view(v, false)
-}
-
-/// [resolve]; `zs_sampled` admits depth and stencil views (the LOAD preload samples the attachment's contents).
-fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError> {
     let t = &v.texture;
     // A combined Depth32Float_Stencil8 texture is viewed through its Z32 or S8 plane (zs_plane gives its offset).
     let (base_offset, tex) = zs_plane(t, v.pixel_format)?;
     let f = formats::lookup(v.pixel_format).ok_or(PlanError::Unsupported("view pixel format"))?;
-    if (f.is_depth() || f.is_stencil()) && !zs_sampled {
-        return Err(PlanError::Unsupported("depth/stencil texture views"));
-    }
-    // ASTC is sampled through an ASTC 2D plane (Mesa pan_texture.c emit_astc_plane); other block formats
-    // (ETC2/EAC) still need their plane lowering.
+    // Depth and stencil views encode like any other sampled view: their format rows carry the
+    // hardware format and clump format (bind includes SAMPLER_VIEW), and the LOAD preload has
+    // always sampled attachments through this same encoding. Whether a depth/stencil view also
+    // gets a descriptor-heap slot is the caller's usage decision, not an encoding difference.
+    // ASTC is sampled through an ASTC 2D plane (Mesa pan_texture.c emit_astc_plane); the other
+    // block formats (ETC2/EAC) take a generic plane whose clump format names the compression
+    // (Mesa pan_emit_iview_plane: generic plane + pan_clump_format, extent in texels).
     let astc = if f.is_astc() {
         let dim = |n: u32| match n {
             4 => Ok(enums::astc_2d_dimension::_4),
@@ -446,8 +448,6 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
         };
         // sRGB decodes to RGBA8 sRGB (narrow); linear LDR decodes wide (RGBA16F), Mesa's default.
         Some((dim(u32::from(f.block_w))?, dim(u32::from(f.block_h))?, !f.is_srgb()))
-    } else if f.is_compressed() {
-        return Err(PlanError::Unsupported("compressed texture views (ETC2/EAC block formats need plane lowering)"));
     } else {
         None
     };
@@ -470,18 +470,19 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
         };
         swizzle |= ch << (3 * i);
     }
-    // (dimension, arrayed, cube, 3D, multisampled)
-    let (dimension, arrayed, cube, is_3d, multisample) = match v.texture_type {
-        mtl::TEXTURE_TYPE_1D => (enums::texture_dimension::_1D, false, false, false, false),
-        mtl::TEXTURE_TYPE_1D_ARRAY => (enums::texture_dimension::_1D, true, false, false, false),
-        mtl::TEXTURE_TYPE_2D => (enums::texture_dimension::_2D, false, false, false, false),
-        mtl::TEXTURE_TYPE_2D_ARRAY => (enums::texture_dimension::_2D, true, false, false, false),
-        mtl::TEXTURE_TYPE_2D_MULTISAMPLE => (enums::texture_dimension::_2D, false, false, false, true),
-        mtl::TEXTURE_TYPE_CUBE => (enums::texture_dimension::CUBE, false, true, false, false),
-        mtl::TEXTURE_TYPE_CUBE_ARRAY => (enums::texture_dimension::CUBE, true, true, false, false),
-        mtl::TEXTURE_TYPE_3D => (enums::texture_dimension::_3D, false, false, true, false),
-        mtl::TEXTURE_TYPE_2D_MULTISAMPLE_ARRAY => (enums::texture_dimension::_2D, true, false, false, true),
-        mtl::TEXTURE_TYPE_BUFFER => return Err(PlanError::Unsupported("texture buffer views")),
+    // (dimension, arrayed, cube, 3D, multisampled, buffer)
+    let (dimension, arrayed, cube, is_3d, multisample, is_buffer) = match v.texture_type {
+        mtl::TEXTURE_TYPE_1D => (enums::texture_dimension::_1D, false, false, false, false, false),
+        mtl::TEXTURE_TYPE_1D_ARRAY => (enums::texture_dimension::_1D, true, false, false, false, false),
+        mtl::TEXTURE_TYPE_2D => (enums::texture_dimension::_2D, false, false, false, false, false),
+        mtl::TEXTURE_TYPE_2D_ARRAY => (enums::texture_dimension::_2D, true, false, false, false, false),
+        mtl::TEXTURE_TYPE_2D_MULTISAMPLE => (enums::texture_dimension::_2D, false, false, false, true, false),
+        mtl::TEXTURE_TYPE_CUBE => (enums::texture_dimension::CUBE, false, true, false, false, false),
+        mtl::TEXTURE_TYPE_CUBE_ARRAY => (enums::texture_dimension::CUBE, true, true, false, false, false),
+        mtl::TEXTURE_TYPE_3D => (enums::texture_dimension::_3D, false, false, true, false, false),
+        mtl::TEXTURE_TYPE_2D_MULTISAMPLE_ARRAY => (enums::texture_dimension::_2D, true, false, false, true, false),
+        // A texture buffer is a 1D texture over one linear plane (Mesa pan_buffer_texture_emit).
+        mtl::TEXTURE_TYPE_BUFFER => (enums::texture_dimension::_1D, false, false, false, false, true),
         _ => return Err(PlanError::InvalidArgument("view texture type")),
     };
     if v.level_count == 0 || v.base_level.checked_add(v.level_count).is_none_or(|e| e > t.levels) {
@@ -515,6 +516,21 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
     } else if t.samples != 1 {
         return Err(PlanError::Unsupported("single-sample view of a multisample texture"));
     }
+    if multisample && f.is_compressed() {
+        return Err(PlanError::InvalidArgument("multisample compressed view"));
+    }
+    if is_buffer {
+        // One row of tight texels: no mips, layers, tiling, compression or depth/stencil.
+        if t.height != 1 || v.base_level != 0 || v.level_count != 1 || v.base_layer != 0 || v.layer_count != 1 {
+            return Err(PlanError::InvalidArgument("texture buffer view geometry"));
+        }
+        if f.is_compressed() || f.is_depth() || f.is_stencil() {
+            return Err(PlanError::Unsupported("texture buffer view format"));
+        }
+        if t.layout != x9nm_image_layout::LINEAR {
+            return Err(PlanError::Unsupported("texture buffer view layout (linear only)"));
+        }
+    }
     let (clump_ordering, interleaved) = match t.layout {
         x9nm_image_layout::LINEAR => (enums::clump_ordering::LINEAR, false),
         x9nm_image_layout::U_INTERLEAVED_16X16 => (enums::clump_ordering::TILED_U_INTERLEAVED, true),
@@ -528,7 +544,7 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
         clump_ordering,
         dimension,
         width: base.width,
-        height: base.height,
+        height: if is_buffer { 1 } else { base.height },
         depth: if is_3d { base.depth } else { 1 },
         samples: if is_3d { 1 } else { t.samples },
         array_size: if cube { v.layer_count / 6 } else { v.layer_count },
@@ -540,6 +556,8 @@ fn resolve_view(v: &TextureViewDesc, zs_sampled: bool) -> Result<View, PlanError
         first_layer: v.base_layer,
         layer_count: v.layer_count,
         astc,
+        is_buffer,
+        block_bytes: f.block_bytes,
         tex,
     })
 }
@@ -562,8 +580,9 @@ pub fn texture_footprint(v: &TextureViewDesc) -> Result<u64, PlanError> {
     v.byte_offset.checked_add(tight).ok_or(PlanError::InvalidArgument("view byte offset"))
 }
 
-/// True for a depth or stencil pixel format: such a view is a render attachment only (no sampled
-/// TEXTURE descriptor; the emitter reads its plane through the texture layout).
+/// True for a depth or stencil pixel format. Such a view with no shader usage is a render
+/// attachment only (no descriptor-heap slot); with shader read/write usage it also encodes a
+/// sampled TEXTURE descriptor through [texture], like the LOAD preload always has.
 pub fn attachment_only_format(pixel_format: u32) -> bool {
     formats::lookup(pixel_format).is_some_and(|f| f.is_depth() || f.is_stencil())
 }
@@ -573,12 +592,69 @@ pub fn texture_payload_bytes(v: &TextureViewDesc) -> Result<u64, PlanError> {
     Ok(resolve(v)?.plane_count() * DESC_BYTES as u64)
 }
 
+/// Plane descriptor bytes of one view. The common view (one layer, few levels) fits
+/// inline, so encoding a texture per draw does not heap-allocate; larger plane arrays
+/// (cube arrays, deep mip chains) fall back to a Vec. Derefs to the byte slice.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PlaneBytes {
+    buf: [u8; 2 * DESC_BYTES],
+    len: usize,
+    heap: Option<Vec<u8>>,
+}
+
+impl PlaneBytes {
+    fn with_capacity(bytes: usize) -> Self {
+        Self {
+            buf: [0; 2 * DESC_BYTES],
+            len: 0,
+            heap: (bytes > 2 * DESC_BYTES).then(|| Vec::with_capacity(bytes)),
+        }
+    }
+    fn extend_from_slice(&mut self, data: &[u8]) {
+        match &mut self.heap {
+            Some(v) => v.extend_from_slice(data),
+            None => {
+                self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+                self.len += data.len();
+            }
+        }
+    }
+}
+
+impl core::ops::Deref for PlaneBytes {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match &self.heap {
+            Some(v) => v,
+            None => &self.buf[..self.len],
+        }
+    }
+}
+
+impl core::fmt::Debug for PlaneBytes {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl PartialEq<Vec<u8>> for PlaneBytes {
+    fn eq(&self, other: &Vec<u8>) -> bool {
+        &**self == other.as_slice()
+    }
+}
+
+impl PartialEq<PlaneBytes> for Vec<u8> {
+    fn eq(&self, other: &PlaneBytes) -> bool {
+        self.as_slice() == &**other
+    }
+}
+
 /// A TEXTURE descriptor and the plane array it points at.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TextureEncoding {
     pub descriptor: [u8; DESC_BYTES],
     /// Plane descriptors, layer-major then level (pan_emit_iview_texture_payload order).
-    pub planes: Vec<u8>,
+    pub planes: PlaneBytes,
 }
 
 /// Lowers a view to a TEXTURE descriptor and its plane array.
@@ -586,22 +662,22 @@ pub struct TextureEncoding {
 /// 64-byte aligned. payload_va: GPU address the plane array will live at (32-byte aligned,
 /// texture_payload_bytes long); the descriptor surfaces field points there.
 pub fn texture(v: &TextureViewDesc, base_va: u64, payload_va: u64) -> Result<TextureEncoding, PlanError> {
-    texture_with(v, base_va, payload_va, false)
+    texture_with(v, base_va, payload_va)
 }
 
 /// [texture] of a depth or stencil view read as a sampled texture (the LOAD preload of a depth/stencil attachment).
-/// The hardware format is the format table's (unverified on X9).
+/// The same encoding as [texture]; kept as its own entry point for the preload callers.
 pub fn texture_zs_sampled(v: &TextureViewDesc, base_va: u64, payload_va: u64) -> Result<TextureEncoding, PlanError> {
-    texture_with(v, base_va, payload_va, true)
+    texture_with(v, base_va, payload_va)
 }
 
 /// Bytes of the plane array of [texture_zs_sampled].
 pub fn texture_payload_bytes_zs_sampled(v: &TextureViewDesc) -> Result<u64, PlanError> {
-    Ok(resolve_view(v, true)?.plane_count() * DESC_BYTES as u64)
+    texture_payload_bytes(v)
 }
 
-fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: bool) -> Result<TextureEncoding, PlanError> {
-    let g = resolve_view(v, zs_sampled)?;
+fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64) -> Result<TextureEncoding, PlanError> {
+    let g = resolve(v)?;
     if base_va % SLICE_ALIGN != 0 {
         return Err(PlanError::InvalidArgument("texture base alignment"));
     }
@@ -609,8 +685,8 @@ fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: 
         return Err(PlanError::InvalidArgument("plane array alignment"));
     }
     let base_va = base_va + g.base_offset;
-    let mut planes = Vec::with_capacity(g.plane_count() as usize * DESC_BYTES);
-    let layers: Vec<u32> = if g.is_3d { vec![0] } else { (g.first_layer..g.first_layer + g.layer_count).collect() };
+    let mut planes = PlaneBytes::with_capacity(g.plane_count() as usize * DESC_BYTES);
+    let layers = if g.is_3d { 0..1 } else { g.first_layer..g.first_layer + g.layer_count };
     for layer in layers {
         for level in g.first_level..g.first_level + g.level_count {
             let l = g.tex.levels[level as usize];
@@ -642,17 +718,24 @@ fn texture_with(v: &TextureViewDesc, base_va: u64, payload_va: u64, zs_sampled: 
                 .pack()
                 .map_err(pack_err)?
             } else {
+                // A buffer view's plane is tight: size is the texels alone and there is no row
+                // stride (Mesa pan_emit_bview_plane). Every other plane covers its layout slice.
+                let (size, row_stride, plane_height) = if g.is_buffer {
+                    (u64::from(g.width) * u64::from(g.block_bytes), 0, 1)
+                } else {
+                    (size, l.row_stride as u32, l.height)
+                };
                 GenericPlane {
                     clump_ordering: g.clump_ordering,
                     clump_format: g.clump_format,
                     size: lo32(size),
                     size_hi: hi32(size),
                     pointer,
-                    row_stride: l.row_stride as u32,
+                    row_stride,
                     slice_stride_hi: hi32(slice_stride),
                     slice_stride: lo32(slice_stride),
                     width: l.width,
-                    height: l.height,
+                    height: plane_height,
                     ..GenericPlane::default()
                 }
                 .pack()
@@ -1061,14 +1144,100 @@ mod tests {
     }
 
     #[test]
+    fn etc2_eac_views_emit_generic_planes_with_clump_formats() {
+        // ETC2_RGBA8 (178): generic plane, clump format 37, extent in texels at every level.
+        let v = view(178, 64, 40, 3, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        let e = texture(&v, BASE, PAYLOAD).unwrap();
+        assert_eq!(field(&e.descriptor, 10, 22), lookup(178).unwrap().hw as u64, "decoded RGBA8 hw word");
+        assert_eq!(field(&e.descriptor, 32, 16), 63);
+        assert_eq!(field(&e.descriptor, 48, 16), 39);
+        let tl = texture_layout(&v.texture).unwrap();
+        assert_eq!(tl.levels[0].row_stride, 256, "16 blocks of 16 B");
+        for (i, (w, h)) in [(64u64, 40u64), (32, 20), (16, 10)].iter().enumerate() {
+            let pl = &e.planes[32 * i..32 * i + 32];
+            assert_eq!(field(pl, 4, 4), enums::plane_type::GENERIC as u64, "level {i} generic plane");
+            assert_eq!(field(pl, 24, 8), 37, "level {i} ETC2_RGBA8 clump format");
+            assert_eq!(field(pl, 224, 16), w - 1, "level {i} plane width in texels");
+            assert_eq!(field(pl, 240, 16), h - 1, "level {i} plane height in texels");
+            assert_eq!(field(pl, 128, 27), tl.levels[i].row_stride, "level {i} row stride");
+        }
+        // EAC R11 (170, 8 B blocks) and ETC2_RGB8 (180) on the tiled layout keep their clump formats.
+        for (fmt, clump) in [(170u32, 33u64), (172, 34), (174, 35), (176, 36), (179, 37), (180, 32), (181, 32), (182, 38), (183, 38)] {
+            let v = view(fmt, 32, 32, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::U_INTERLEAVED_16X16);
+            let e = texture(&v, BASE, PAYLOAD).unwrap();
+            assert_eq!(field(&e.descriptor, 10, 22), lookup(fmt).unwrap().hw as u64, "format {fmt} hw word");
+            assert_eq!(field(&e.planes, 24, 8), clump, "format {fmt} clump format");
+            assert_eq!(field(&e.planes, 8, 4), enums::clump_ordering::TILED_U_INTERLEAVED as u64, "format {fmt} ordering");
+        }
+    }
+
+    #[test]
+    fn depth_stencil_views_encode_as_sampled_textures() {
+        // Depth16, Depth32Float, Stencil8, Depth24_Stencil8: the format table's hw/clump words.
+        for fmt in [250u32, 252, 253, 255] {
+            let v = view(fmt, 64, 48, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+            let e = texture(&v, BASE, PAYLOAD).unwrap();
+            assert_eq!(e, texture_zs_sampled(&v, BASE, PAYLOAD).unwrap(), "format {fmt} plain == preload encoding");
+            assert_eq!(field(&e.descriptor, 10, 22), lookup(fmt).unwrap().hw as u64, "format {fmt} hw word");
+            assert_eq!(field(&e.planes, 24, 8), lookup(fmt).unwrap().clump as u64, "format {fmt} clump format");
+            assert_eq!(texture_payload_bytes(&v).unwrap(), 32);
+        }
+        // X24Stencil8 view (262) of a Depth24_Stencil8 texture (255): same 4-byte texel, X24S8 clump.
+        let mut v = view(255, 64, 48, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
+        v.pixel_format = 262;
+        let e = texture(&v, BASE, PAYLOAD).unwrap();
+        assert_eq!(field(&e.descriptor, 10, 22), lookup(262).unwrap().hw as u64);
+        assert_eq!(field(&e.planes, 24, 8), lookup(262).unwrap().clump as u64);
+        // Multisample depth view (depth2d_ms) keeps its sample count.
+        let mut v = view(252, 64, 48, 1, mtl::TEXTURE_TYPE_2D_MULTISAMPLE, 1, 1, x9nm_image_layout::U_INTERLEAVED_16X16);
+        v.texture.samples = 4;
+        let e = texture(&v, BASE, PAYLOAD).unwrap();
+        assert_eq!(field(&e.descriptor, 109, 3), 2, "four samples stored as log2");
+    }
+
+    #[test]
+    fn texture_buffer_view_is_a_tight_1d_plane() {
+        let v = view(RGBA8, 100, 1, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
+        assert_eq!(texture_payload_bytes(&v).unwrap(), 32, "one plane");
+        let e = texture(&v, BASE, PAYLOAD).unwrap();
+        assert_eq!(field(&e.descriptor, 4, 3), enums::texture_dimension::_1D as u64, "1D dimension");
+        assert_eq!(field(&e.descriptor, 32, 16), 99, "width in elements");
+        assert_eq!(field(&e.descriptor, 48, 16), 0, "height 1");
+        assert_eq!(field(&e.descriptor, 80, 5), 0, "one level");
+        let pl = &e.planes[..];
+        assert_eq!(field(pl, 4, 4), enums::plane_type::GENERIC as u64);
+        assert_eq!(field(pl, 8, 4), enums::clump_ordering::LINEAR as u64);
+        assert_eq!(field(pl, 24, 8), lookup(RGBA8).unwrap().clump as u64);
+        assert_eq!(field(pl, 32, 32), 400, "tight size: 100 texels x 4 B, no row padding");
+        assert_eq!(field(pl, 64, 48), BASE, "plane pointer");
+        assert_eq!(field(pl, 128, 27), 0, "no row stride (pan_emit_bview_plane)");
+        assert_eq!(field(pl, 224, 16), 99);
+        assert_eq!(field(pl, 240, 16), 0);
+        // An explicit bytesPerRow (buffer-backed) does not change the tight plane.
+        let mut vb = v;
+        vb.texture.row_stride = 448;
+        assert_eq!(texture(&vb, BASE, PAYLOAD).unwrap(), e);
+        // Refusals: tiled layout, compressed/depth formats, mip or layer ranges, tall geometry.
+        let tiled = view(RGBA8, 100, 1, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::U_INTERLEAVED_16X16);
+        assert_eq!(kind(&texture_payload_bytes(&tiled)), "unsupported", "tiled texture buffer");
+        let etc = view(178, 64, 1, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
+        assert_eq!(kind(&texture_payload_bytes(&etc)), "unsupported", "compressed texture buffer");
+        let depth = view(252, 64, 1, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
+        assert_eq!(kind(&texture_payload_bytes(&depth)), "unsupported", "depth texture buffer");
+        let tall = view(RGBA8, 8, 8, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
+        assert_eq!(kind(&texture_payload_bytes(&tall)), "invalid", "buffer view of a tall texture");
+        let mut mips = v;
+        mips.texture.levels = 2;
+        mips.level_count = 2;
+        assert_eq!(kind(&texture_payload_bytes(&mips)), "invalid", "buffer view with mips");
+    }
+
+    #[test]
     fn texture_views_refuse_what_is_not_lowered_or_does_not_fit() {
-        // texture buffer, depth, compressed, reinterpreting views
-        let v = view(RGBA8, 8, 8, 1, mtl::TEXTURE_TYPE_BUFFER, 1, 1, x9nm_image_layout::LINEAR);
-        assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported");
-        let v = view(252, 8, 8, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
-        assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "depth view");
-        let v = view(170, 16, 16, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
-        assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "EAC R11 view");
+        // multisample compressed view
+        let mut v = view(178, 16, 16, 1, mtl::TEXTURE_TYPE_2D_MULTISAMPLE, 1, 1, x9nm_image_layout::LINEAR);
+        v.texture.samples = 4;
+        assert_eq!(kind(&texture_payload_bytes(&v)), "invalid", "multisample ETC2 view");
         let mut v = view(RGBA8, 8, 8, 1, mtl::TEXTURE_TYPE_2D, 1, 1, x9nm_image_layout::LINEAR);
         v.pixel_format = 20;
         assert_eq!(kind(&texture_payload_bytes(&v)), "unsupported", "R16 view over RGBA8 changes the texel size");
@@ -1141,6 +1310,12 @@ mod zs_view_tests {
     #[test]
     fn combined_pixel_format_views_stay_refused() {
         assert!(matches!(texture_zs_sampled(&combined(260), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))));
-        assert!(matches!(texture(&combined(253), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))), "plain views of depth and stencil stay refused");
+        assert!(matches!(texture(&combined(260), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))), "the combined format itself is not a view");
+        assert!(matches!(texture(&combined(261), 0x1000_0000, 0x2000_0000), Err(PlanError::Unsupported(_))), "X32Stencil8 over the two-plane layout is not lowered");
+        // The plane views encode through the plain entry point too (sampled depth/stencil).
+        assert_eq!(texture(&combined(252), 0x1000_0000, 0x2000_0000).unwrap(),
+                   texture_zs_sampled(&combined(252), 0x1000_0000, 0x2000_0000).unwrap());
+        assert_eq!(texture(&combined(253), 0x1000_0000, 0x2000_0000).unwrap(),
+                   texture_zs_sampled(&combined(253), 0x1000_0000, 0x2000_0000).unwrap());
     }
 }

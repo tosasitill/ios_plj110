@@ -135,11 +135,66 @@ fn bad_resource_ids_and_oversized_views_are_refused() {
     let big_enough = new_buffer(dev, 1 << 20);
     let mut unsupported = view_in(big_enough.id, &pv);
     unsupported.texture_type = plan::mtl::TEXTURE_TYPE_BUFFER;
-    assert_eq!(unsafe { x9nm_texture_view_create(dev, &unsupported, &mut h, desc.as_mut_ptr()) }, ERR_UNSUPPORTED, "texture buffer views are not lowered");
+    unsupported.texture.height = 1;
+    unsupported.texture.levels = 1;
+    unsupported.level_count = 1;
+    assert_eq!(unsafe { x9nm_texture_view_create(dev, &unsupported, &mut h, desc.as_mut_ptr()) }, ERR_UNSUPPORTED, "tiled texture buffer views are not lowered");
     let mut bad_layout = view_in(big_enough.id, &pv);
     bad_layout.texture.layout = 0x1_0000;
     assert_eq!(unsafe { x9nm_texture_view_create(dev, &bad_layout, &mut h, desc.as_mut_ptr()) }, ERR_INVALID_ARG);
     assert_eq!(unsafe { x9nm_texture_view_create(dev, std::ptr::null(), &mut h, desc.as_mut_ptr()) }, ERR_INVALID_ARG);
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
+fn sampled_depth_etc2_and_buffer_views_get_descriptor_slots() {
+    let (_m, dev) = open(Mock::default());
+    let buf = new_buffer(dev, 1 << 20);
+    let mk = |format: u32, w: u32, h: u32, ttype: u32, layout: u16, usage: u32| {
+        let pv = plan::TextureViewDesc {
+            texture: TextureDesc { format, width: w, height: h, depth: 1, layers: 1, levels: 1, samples: 1, layout, row_stride: 0 },
+            byte_offset: 0,
+            pixel_format: format,
+            texture_type: ttype,
+            base_level: 0,
+            level_count: 1,
+            base_layer: 0,
+            layer_count: 1,
+            swizzle: [2, 3, 4, 5],
+            usage,
+        };
+        (pv, view_in(buf.id, &pv))
+    };
+    let linear = x9nm_schema::x9nm_image_layout::LINEAR;
+    // Depth32Float with shaderRead|renderTarget (shadow map): slot + sampled descriptor.
+    let (pv, v) = mk(252, 64, 48, plan::mtl::TEXTURE_TYPE_2D, linear, plan::mtl::USAGE_SHADER_READ | plan::mtl::USAGE_RENDER_TARGET);
+    let (mut h, mut desc) = (0u64, [0u8; 32]);
+    assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK, "sampled depth view");
+    let mut id = u64::MAX;
+    assert_eq!(unsafe { x9nm_texture_view_resource_id(dev, h, &mut id) }, OK);
+    assert_eq!(id, 0, "sampled depth view takes TEXTURE slot 0");
+    assert_ne!(desc, [0u8; 32], "sampled depth descriptor is encoded, not zeroed");
+    let surfaces = u64::from_le_bytes(desc[16..24].try_into().unwrap());
+    assert_eq!(plan::texture(&pv, buf.gpu_va, surfaces).unwrap().descriptor, desc, "descriptor matches the planner");
+    unsafe { x9nm_texture_view_destroy(dev, h) };
+    // Depth32Float render-target only: attachment view, no slot, zero descriptor (unchanged path).
+    let (_, v) = mk(252, 64, 48, plan::mtl::TEXTURE_TYPE_2D, linear, plan::mtl::USAGE_RENDER_TARGET);
+    assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK, "attachment depth view");
+    assert_eq!(desc, [0u8; 32], "attachment-only depth descriptor stays zero");
+    assert_eq!(unsafe { x9nm_texture_view_resource_id(dev, h, &mut id) }, ERR_INVALID_ARG, "attachment-only view has no slot");
+    unsafe { x9nm_texture_view_destroy(dev, h) };
+    // Stencil8 sampled, ETC2_RGBA8 sampled, and a texture buffer view all take slots.
+    for (format, w, hgt, ttype) in [
+        (253u32, 64u32, 48u32, plan::mtl::TEXTURE_TYPE_2D),
+        (178, 64, 40, plan::mtl::TEXTURE_TYPE_2D),
+        (70, 100, 1, plan::mtl::TEXTURE_TYPE_BUFFER),
+    ] {
+        let (_, v) = mk(format, w, hgt, ttype, linear, plan::mtl::USAGE_SHADER_READ);
+        assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK, "format {format} view");
+        assert_eq!(unsafe { x9nm_texture_view_resource_id(dev, h, &mut id) }, OK, "format {format} slot");
+        assert_ne!(desc, [0u8; 32], "format {format} descriptor encoded");
+        unsafe { x9nm_texture_view_destroy(dev, h) };
+    }
     unsafe { x9nm_device_close(dev) };
 }
 

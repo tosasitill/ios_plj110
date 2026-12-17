@@ -11,7 +11,7 @@
 //! (seq_done), and a commit that failed keeps it forever (the resources quarantine rule). A shader
 //! still named by a live pipeline stays until that pipeline is destroyed.
 
-use super::resources::Bo;
+use super::resources::{Bo, IdMap};
 use super::*;
 use crate::{X9nmBlendTarget, X9nmComputePipelineDesc, X9nmMetaBlob, X9nmMetaKeyBlend, X9nmMetaKeyMrt, X9nmMetaOps, X9nmRenderPipelineDesc, X9nmShaderInfo, X9NM_META_OPS_ABI};
 use x9nm_plan::emit::{ComputeShader, GfxShader, GpuRange, PreloadColorKey, RenderPipeline, SysvalSlot, VaryingAttr};
@@ -93,8 +93,8 @@ impl Pipeline {
 
 #[derive(Default)]
 pub(super) struct PipelineState {
-    shaders: BTreeMap<u64, ShaderEntry>,
-    pipelines: BTreeMap<u64, Pipeline>,
+    shaders: IdMap<ShaderEntry>,
+    pipelines: IdMap<Pipeline>,
     /// (kind, pixel_format, dim, flags) -> shader handle of the meta provider's build.
     meta_cache: BTreeMap<(u32, u32, u32, u32), u64>,
     /// (loaded_mask, formats) -> shader handle of the multi-output colour preload (kind 9).

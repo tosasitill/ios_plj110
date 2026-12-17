@@ -349,6 +349,12 @@ iokit/Kernel/arm/MinimalAppleACM.h
 iokit/Kernel/arm/MinimalAppleACMAbi.h
 iokit/Kernel/arm/MinimalAppleACMRegistry.c
 iokit/Kernel/arm/MinimalAppleACMRegistry.h
+iokit/Kernel/arm/MinimalAppleSEP.cpp
+iokit/Kernel/arm/MinimalAppleSEP.h
+iokit/Kernel/arm/MinimalAppleSEPAbi.h
+iokit/Kernel/arm/MinimalAppleSEPBackend.h
+iokit/Kernel/arm/MinimalAppleSEPRegistry.c
+iokit/Kernel/arm/MinimalAppleSEPRegistry.h
 iokit/Kernel/arm/SweetBattery.cpp
 iokit/Kernel/arm/SweetBoard.h
 iokit/Kernel/arm/SweetCPU.cpp
@@ -471,3 +477,10 @@ osfmk/arm64/x9_lockup_policy.h
 osfmk/arm64/x9_lockup.inc
 osfmk/arm64/x9_pac_probe.s
 pexpert/arm/x9_lk_console.h
+bsd/dev/x9_vdec_provider.h
+bsd/dev/x9_vdec_provider.inc
+bsd/dev/x9_vdec_smmu.h
+bsd/dev/x9_vdec_smmu.inc
+bsd/dev/x9_vdec_integrate.inc
+bsd/kern/x9_bt_vendor27_exec_env.inc
+bsd/kern/x9_safari_asset_exec_env.inc

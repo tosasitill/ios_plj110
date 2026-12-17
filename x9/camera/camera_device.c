@@ -899,6 +899,7 @@ struct stream {
 	_Atomic bool    graph_running;  /* the capture graph has started this stream: frames may be given out */
 	bool            worker_started;
 	bool            shadow;  /* begun while another stream streams: no hardware, no frames (protected by capture_control) */
+	bool            prewarm_only; /* sensor started at device create, graph not started yet (protected by capture_control) */
 #ifdef X9_D93_GRAPH
 	struct X9Torch27 torch_writer;
 #else
@@ -1844,7 +1845,7 @@ metadata_time(CFTypeRef metadata, CFStringRef port, CMTime *pts)
 
 /* the frame's metadata, as H10ISP's stream gives them (see md_names) */
 static CFDictionaryRef
-frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port,float applied_zoom)
+frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const struct isp_stats *st, CFStringRef port,float applied_zoom,int af_status,bool af_locked)
 {
 	CFMutableDictionaryRef m;
 	double exposure = f->exposure_lines * (double)f->line_ns / 1e9, analog = f->gain_unity ? (double)f->gain / f->gain_unity : 1;
@@ -1870,13 +1871,15 @@ frame_metadata(const struct isp *isp, const struct hakios_camera_frame *f, const
 	md_put(m, MD_FRAME_RATE, number_f(fps));
 	md_put(m, MD_LUX, number_i((int64_t)(lux + 0.5)));
 	md_put(m, MD_SNR, number_f(40 - 10 * log10(total < 1 ? 1 : total)));
-	md_put(m, MD_AF_STATUS, number_i(0));
-	md_put(m, MD_FOCUSING, number_i(0));
+	/* AFStatus 2 = coarse scan (see BWFrameStatistics note above); the
+	 * contrast loop reports 2 while searching, 0 settled/watching. */
+	md_put(m, MD_AF_STATUS, number_i(af_status));
+	md_put(m, MD_FOCUSING, number_i(af_status ? 1 : 0));
 	md_put(m, MD_AE_STABLE, CFRetain(kCFBooleanTrue));
 	md_put(m, MD_AE_LOCKED, CFRetain(kCFBooleanFalse));
 	md_put(m, MD_AWB_STABLE, CFRetain(kCFBooleanTrue));
 	md_put(m, MD_AWB_LOCKED, CFRetain(kCFBooleanFalse));
-	md_put(m, MD_AF_LOCKED, CFRetain(kCFBooleanFalse));
+	md_put(m, MD_AF_LOCKED, CFRetain(af_locked ? kCFBooleanTrue : kCFBooleanFalse));
 	/*
 	 * The zoom the picture was made with: the source node takes it for what the ISP applied
 	 * (-[BWMultiStreamCameraSourceNode _ispAppliedZoomFactorFromSampleBufferMetadataDictionary:outputIndex:])
@@ -2257,11 +2260,13 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	float level, sharpness;
 	unsigned needed = f->gain >= 16 * f->gain_unity ? 2 : 1;      /* (in the dark, two frames to a measurement) */
 
-	if (f->focus == HAKIOS_CAMERA_NO_FOCUS) {
-		return;
+	if (f->focus == HAKIOS_CAMERA_NO_FOCUS && f->sensor != X9_CAMERA_TELEPHOTO) {
+		return;         /* front/ultrawide have no lens motor */
 	}
 	if (af->at == 0 && af->target == 0) {
-		af->at = af->target = f->focus;         /* (where the kernel put it) */
+		/* Telephoto DAC is not written at open (vendor goto_last_pos cache
+		 * 511); start the search there, first FOCUS write establishes it. */
+		af->at = af->target = f->focus == HAKIOS_CAMERA_NO_FOCUS ? 511 : f->focus;
 	}
 	if (af->wait > 0) {
 		af->wait--;
@@ -2440,13 +2445,41 @@ worker(void *context)
 	camera_worker_thread = true;
 	camera_worker_stream = s;
 	pthread_setname_np("hakios-camera");
+	/* Sensor cold start (open + SENSOR select) runs here, not on the graph
+	 * Start thread: the kernel write takes seconds on a cold sensor and
+	 * hung outright on 2026-12-17 (stream begin logged, then nothing;
+	 * session stuck in Starting Running with 0 frames). Graph Start must
+	 * return so CMCapture can finish starting; frames arrive async, and
+	 * a start failure faults the stream like any other worker error. */
 	if (device < 0) {
-		stream_fault(s, EBADF);
-		s->graph_running = false;
-		s->running = false;
-		camera_worker_thread = false;
-		camera_worker_stream = NULL;
-		return NULL;
+		device = open(HAKIOS_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
+		if (device < 0) {
+			int open_error = errno;
+			stream_fault(s, open_error);
+			say("camera controller open denied: sensor=%u errno=%d", s->physical_sensor, open_error);
+			s->graph_running = false;
+			s->running = false;
+			camera_worker_thread = false;
+			camera_worker_stream = NULL;
+			return NULL;
+		}
+		s->camera_fd = device;
+		struct hakios_camera_command select = { .command = HAKIOS_CAMERA_SENSOR,
+		    .a = s->physical_sensor, .b = ~0u };
+		ssize_t sent = write(device, &select, sizeof(select));
+		if (sent != sizeof(select)) {
+			int error = sent < 0 ? errno : EMSGSIZE;
+			stream_fault(s, error);
+			(void)close_camera_once(s, device);
+			say("physical sensor start rejected: first_errno=%d stop_errno=%d close_errno=%d", error,
+			    atomic_load(&s->stop_errno), atomic_load(&s->close_errno));
+			s->graph_running = false;
+			s->running = false;
+			camera_worker_thread = false;
+			camera_worker_stream = NULL;
+			return NULL;
+		}
+		say("stream: physical frames begin (format %d)", s->format_index);
 	}
 	isp_init(&isp);
 	{
@@ -2740,7 +2773,9 @@ worker(void *context)
 			struct output_snapshot snapshot = { 0 };
 
 			if (!snapshot_take(s, i, hakios_camera_sof_time(f), &snapshot)) continue;
-			if (!metadata) metadata = frame_metadata(&presentation, f, &st, s->port, s->applied_zoom);
+			if (!metadata) metadata = frame_metadata(&presentation, f, &st, s->port, s->applied_zoom,
+			    (af.state == AF_CLIMB || af.state == AF_SWEEP || af.state == AF_FINE_SEARCH) ? 2 : 0,
+			    af_locked);
 			invoked |= deliver(s, &snapshot, &presentation, f, raw, metadata, &delivery_faults[i]);
 			snapshot_release(&snapshot);
 		}
@@ -2846,6 +2881,15 @@ stream_stop_locked(CMBaseObjectRef o, CMBaseObjectRef *release, const char *reas
 	pthread_mutex_unlock(&s->lock);
 	for (unsigned i = 0; i < OUTPUTS; i++)
 		for (unsigned h = 0; h < HELD; h++) if (held[i][h] != NULL) CVPixelBufferRelease(held[i][h]);
+	/* A prewarm-only failure is speculative: worker joined above, so
+	 * clear latched errnos and allow a later real graph start to retry
+	 * instead of pinning this stream object forever. */
+	if (s->prewarm_only && !s->graph_running) {
+		atomic_store(&s->first_errno, 0);
+		atomic_store(&s->stop_errno, 0);
+		atomic_store(&s->close_errno, 0);
+		s->prewarm_only = false;
+	}
 	int error = atomic_load(&s->first_errno), stop_error = atomic_load(&s->stop_errno),
 	    close_error = atomic_load(&s->close_errno);
 
@@ -2871,7 +2915,7 @@ stream_stop_locked(CMBaseObjectRef o, CMBaseObjectRef *release, const char *reas
 }
 
 static OSStatus
-stream_begin(CMBaseObjectRef o, bool graph)
+stream_begin_prewarm(CMBaseObjectRef o, bool graph, bool prewarm)
 {
 	struct stream *s = stream_of(o);
 	CMBaseObjectRef release = NULL;
@@ -2905,7 +2949,13 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		 * Replacing a live stream forced the SMMU retire every time and the
 		 * phone reset in it. A real flip stops the active stream first, so only
 		 * refuse a concurrent start and keep the live sensor streaming. */
-		if (active->running && active->worker_started) {
+		if (active->running && active->worker_started && active->prewarm_only && !active->graph_running) {
+			/* A prewarm-only sensor yields to a real start of another stream
+			 * (e.g. Camera opens on the front lens): retire it, then proceed. */
+			say("stream prewarm preempted by camera=%u", s->camera->sensor);
+			result = stream_stop_locked(active_stream, &release, "stream-begin:preempt-prewarm");
+			if (result) goto done;
+		} else if (active->running && active->worker_started) {
 #ifdef X9_D93_GRAPH
 			/* No concurrent sensor and no success for a stream with zero
 			 * frames. Wait for a real Stop/retirement before flipping. */
@@ -2933,6 +2983,7 @@ stream_begin(CMBaseObjectRef o, bool graph)
 	}
 	if (s->running) {
 		if (active_stream != o || !s->worker_started) { result = ERR_NOT_AVAILABLE; goto done; }
+		if (graph) s->prewarm_only = false;
 		if (graph) {
 			pthread_mutex_lock(&s->lock);
 			s->graph_running = true;
@@ -2946,30 +2997,11 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		result = stream_stop_locked(o, &release, "stream-begin:reap-exited");
 		if (result) goto done;
 	}
-	int fd = open(HAKIOS_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
     struct lens_choice choice=rear_lens(s->camera->sensor,s->ready_mask,atomic_load(&s->zoom));
-	struct hakios_camera_command select = { .command = HAKIOS_CAMERA_SENSOR, .a = choice.sensor, .b = ~0u };
-
-	if (fd < 0) {
-		int open_error = errno;
-		stream_fault(s, open_error);
-		say("camera controller open denied: sensor=%u errno=%d", choice.sensor, open_error);
-		result = ERR_NOT_AVAILABLE;
-		goto done;
-	}
-	s->camera_fd = fd;
-	ssize_t sent = write(fd, &select, sizeof(select));
-
-	if (sent != sizeof(select)) {
-		int error = sent < 0 ? errno : EMSGSIZE;
-
-		stream_fault(s, error);
-		(void)close_camera_once(s, fd);
-		say("physical sensor start rejected: first_errno=%d stop_errno=%d close_errno=%d", error,
-		    atomic_load(&s->stop_errno), atomic_load(&s->close_errno));
-		result = ERR_NOT_AVAILABLE;
-		goto done;
-	}
+	/* Open + sensor select happen in worker() (see there): doing the
+	 * cold-start write here blocked graph Start for seconds, and hung
+	 * it entirely when the kernel start stalled. */
+	s->camera_fd = -1;
 	s->frames = 0;
 	pthread_mutex_lock(&s->lock);
 	s->run_epoch++;
@@ -2987,7 +3019,6 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		s->running = false;
 		s->graph_running = false;
 		stream_fault(s, error);
-		(void)close_camera_once(s, fd);
 		/* release can already be the previous sensor; do not release either under this mutex. */
 		CMBaseObjectRef failed = active_stream;
 
@@ -2998,18 +3029,70 @@ stream_begin(CMBaseObjectRef o, bool graph)
 		return ERR_NOT_AVAILABLE;
 	}
 	s->worker_started = true;
+	s->prewarm_only = prewarm;
 	result = 0;
-	say("stream: physical frames begin (format %d, graph=%u)", s->format_index, graph);
+	say("stream: worker started, sensor start async (format %d, graph=%u)", s->format_index, graph);
 done:
 	pthread_mutex_unlock(&capture_control);
 	if (release != NULL) CFRelease(release);
 	return result;
 }
 
+static OSStatus stream_stop_reason(CMBaseObjectRef o, const char *reason);
+
+static OSStatus
+stream_begin(CMBaseObjectRef o, bool graph)
+{
+	return stream_begin_prewarm(o, graph, false);
+}
+
 static OSStatus
 stream_start(CMBaseObjectRef o)
 {
 	return stream_begin(o, true);
+}
+
+/* Sensor prewarm: cameracaptured creates the device (prewarmDefaultVideoDevice)
+ * seconds before the graph starts, while the kernel SENSOR select takes
+ * ~2.4 s cold on the back lens. Starting the back stream then (graph=false:
+ * frames read and discarded, exposure settles) overlaps that cold start with
+ * app launch and graph build, so graph Start only flips graph_running and the
+ * first preview frame is already flowing. Bounded: a prewarm nobody adopts
+ * is stopped after 8 s, and a real start of another stream preempts it. */
+static void *
+prewarm_timeout(void *context)
+{
+	CMBaseObjectRef o = context;
+	struct timespec ts = { .tv_sec = 8, .tv_nsec = 0 };
+	nanosleep(&ts, NULL);
+	for (int attempt = 0; attempt < 50 && pthread_mutex_trylock(&capture_control) != 0; attempt++) {
+		struct timespec retry = { .tv_sec = 0, .tv_nsec = 100000000 };
+		nanosleep(&retry, NULL);
+		if (attempt == 49) { CFRelease(o); return NULL; }
+	}
+	{
+		struct stream *s = stream_of(o);
+		bool stale = active_stream == o && s->prewarm_only && !s->graph_running;
+		pthread_mutex_unlock(&capture_control);
+		if (stale) {
+			say("stream prewarm timeout: stopping unadopted sensor");
+			(void)stream_stop_reason(o, "prewarm-timeout");
+		}
+	}
+	CFRelease(o);
+	return NULL;
+}
+
+static void __attribute__((unused))
+prewarm_back_stream(CMBaseObjectRef back)
+{
+	if (stream_begin_prewarm(back, false, true) != 0) return;
+	say("stream prewarm: back sensor starting ahead of graph");
+	pthread_t timer;
+	if (pthread_create(&timer, NULL, prewarm_timeout, (void *)CFRetain(back)) == 0)
+		pthread_detach(timer);
+	else
+		CFRelease(back);
 }
 
 static OSStatus
@@ -3264,11 +3347,26 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		{ 4224, 3168, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
 		/* Video-FullSensor-FES-30: crop the 4:3 scaler to 16:9. */
 		{ 4224, 3168, 0, 0, 2304, 1728, 4224, 2376, 2304, 1296, 2304, 1296, 30, false, true, 0 },
+		/* Photo main row geometry (4224x3168, HQ 4032x3024, no FES; the
+		 * 2304x1728 FES companion is the row above). D421 marks it
+		 * MaxFrameRate 60, but the physical readout is 30 and both the
+		 * preset and 12MP device format cap at 30, so report the real
+		 * 30: if the resolver matches on geometry this unlocks
+		 * 12MP/Iris (Live Photo) and pano honestly; if fps is an exact
+		 * key it stays unresolved until the hs_video mode lands. */
+		{ 4224, 3168, 4032, 3024, 0, 0, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
+		/* Video-60 geometry at the real 30 (UHD30 rides this format with
+		 * MaxFrameRateOverride=30; UHD60 must wait for hs_video). */
+		{ 4224, 2384, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
 	};
 	static const struct format27_spec d421_tele_specs[] = {
 		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4224, 3168, 4032, 3024, 2304, 1728, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
 		{ 4224, 3024, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
+		/* Tele Photo per D421 tele override: 4224x3024@30, FES
+		 * companion 2304x1648 (not the back camera geometry above). */
+		{ 4224, 3024, 4032, 3024, 0, 0, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
+		{ 4224, 3024, 4032, 3024, 2304, 1648, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
 	};
 	static const struct format27_spec d421_front_specs[] = {
 		/* Profile coordinates only. format27 caps output at the actual
@@ -3548,6 +3646,16 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 		return ERR_NOT_AVAILABLE;
 	}
 	*out = device;
+#ifdef X9_D93_GRAPH
+	/* Prewarm disabled 2026-12-17: first device_create is boot enumeration,
+	 * not Camera launch; relinquish arrives mid cold-start and a failed
+	 * speculative start latches first_errno + kernel FAULT, burning the
+	 * device before the user opens Camera (evening log: relinquish at
+	 * 12.77s, receiver-open EIO at 14.77s, discovery rejected after).
+	 * Re-enable only when create is gated to a real session and prewarm
+	 * failure is discardable. (void)ready_mask; */
+	(void)ready_mask;
+#endif
 	say("the device made: %u real streams (wide/front%s), exclusive physical switching; no fusion",count,count==3?"/telephoto":"");
 	return 0;
 }

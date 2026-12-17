@@ -55,15 +55,17 @@ x9/out/             构建产物（gitignored）
 - SDK：CLT 的 MacOSX27.2 SDK 会让主机链接器出错（tapi arm64e.x1），需要时
   `export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)`。`llvm-objcopy` 用 `/opt/homebrew/opt/llvm@22/bin`，追加到 PATH。
 - 构建成功后不额外解包、重算 hash、反汇编或跑测试套件，除非用户要求；内置检查保留。
+- 修好/接近修好的功能默认开启，不靠堆 boot 参数启用；打包测试镜像时参数从简（用户长期要求）。
 - 不在 `.local/` 下建实验目录，不把构建指向仓库外的源码树（例如 `~/HelioDarwin`）。
 
 ## 4. 分支与工作树
 
-- 一个任务一个分支：`feat/<topic>`、`fix/<topic>`。并行工作用
-  `git worktree add .worktrees/<topic> -b <branch>`，再 `ln -s ../../.local .local`。
-  在工作树里构建 iOS 27 还需要：复制 `x9/build/local.json`，并把第 3 节的固定 `x9/out` 输入
-  用软链接接到工作树的 `x9/out/`。私有生成头由 `./plj` 从 `.local/x9/ios27/generated` 自动补齐。
-- 完成的工作提交后合入 `main`，只删除本任务建的工作树和分支。用户要求时才 push。
+- 默认在主树（本 checkout）直接修改，不新建 worktree、不新建分支（用户 2026-12-17 明确）。
+  只有用户明确要求并行隔离时才建工作树：`git worktree add .worktrees/<topic> -b <branch>`，
+  再 `ln -s ../../.local .local`；在工作树里构建 iOS 27 还需要复制 `x9/build/local.json`，
+  并把第 3 节的固定 `x9/out` 输入用软链接接到工作树的 `x9/out/`，私有生成头由 `./plj`
+  从 `.local/x9/ios27/generated` 自动补齐。
+- 完成的工作按用户要求提交/合入；若建过工作树，只删除本任务建的工作树和分支。用户要求时才 push。
 - 不覆盖、提交或删除其他窗口未提交的工作、`issues.jsonl`、旧候选、私有清单或备份。
 
 ## 5. 设备操作
@@ -102,8 +104,27 @@ x9/out/             构建产物（gitignored）
   （例如 `io_submap` 耗尽，看 `X9 IOMAP` 余量行），把最后一行日志对到下一段要执行的代码。
   整机复位会丢掉最后约 1 KiB USB 输出。
 - 串口长行会在折行处丢字节；十六进制行只在长度对得上时可信，优先用设备上算好的聚合值（fnv、均值、计数）。
-- 串口说不清时读 iOS 磁盘统一日志：Android 下 `x9/tools/pull_ios_logs.py` 只拉
-  `private/var/db/diagnostics`（需要时再加 CrashReporter），配 uuidtext 解码。
+- 串口说不清或 USB 日志提前中断时，在 Android 下只读提取 iOS 27 硬盘日志（详见 [NOTES.md](NOTES.md) §3.1）：
+  1. **UFS 内核盘日志（`X9UFSLOG` / `console.bin`）**：
+     `python3.13 x9/tools/pull_disk_log.py --manifest .local/x9/stage-new32g/root-manifest.json --serial <serial> --out <prefix>`
+     只读核验并解出 `<prefix>.log`。
+  2. **APFS Data 卷统一日志（`db/diagnostics`，按需加 `mobile/Library/Logs/CrashReporter`）**：
+     用 `x9/tools/apfs_pull.py`（配合 `pull_ios_logs.Raw`）。**注意两点**：
+     ① 32 GiB APFS 容器在 `.local/x9/stage-new32g/root-manifest.json` 顶层的 `device_file`/`bytes`
+     （`ios27-24a446-new32g.img`），**不要**读 `apfs_policy`（那是只读 `cryptex-os.img`）；
+     ② 设备侧 `pinfile` 路径需显式设为 `/data/local/tmp/x9-bootlog-20261027-012658/pinfile`。
+     先非递归列出时间戳，再只拉目标启动窗口的精确文件。现成封装（2026-12-17）：
+     `.local/x9/tools/extract_unified_logs.py --list` 列时间戳，`--since <UTC>` 拉取并自动解码
+     （手机须切 Android 且 adb 已授权；`--crashreporter` 附带拉 CrashReporter）。
+  3. **离线解码（持久位于 `.local/`，不依赖 `/tmp`）**：macOS 自带 `/usr/bin/log show` 对这类局部
+     `.logarchive` 会报 metadata 缺失并空输出。统一用持久化工具与 24A446 格式串基座：
+     - 工具：`.local/x9/tools/unifiedlog/decode_dir.py`（调用同目录 release 编译的 `unifiedlog-decode`，
+       基于 `macos-unifiedlogs = 0.8.0`，源码在 `crate/`）；格式串基座：`.local/x9/ios27/logarchive-base/`
+       （`Info.plist`、`dsc/`、`uuidtext/`）。
+     - 命令：`python3.13 .local/x9/tools/unifiedlog/decode_dir.py <pull_dir> --out <pull_dir>/decoded.tsv`
+       （默认过滤 `rapportd` 的 `"After pruning 0 records, 0 records remain cached"` 刷屏行，加 `--keep-rapportd-prune` 保留）。
+     - 若需补缺格式串，用 `.local/x9/tools/unifiedlog/formats.py <mach-o...>` 从本地 24A446 Mach-O 抽取写入 `.local/x9/ios27/logarchive-base/uuidtext/` 后重跑。
+  4. 旧 HFSX（iOS 16）根盘仍用 `x9/tools/pull_ios_logs.py`。
 
 ## 7. 调试方法
 

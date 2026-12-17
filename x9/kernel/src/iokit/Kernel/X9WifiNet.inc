@@ -148,7 +148,13 @@ void make(bss_info &b, const char *ssid, uint8_t last, uint32_t mhz, int8_t dbm,
   if (rsn) at = ie_put(b.ie, at, 48, rsnie, sizeof rsnie);
   b.ie_len = (uint16_t)at;
 }
+void after(thread_call_t call, unsigned ms);
+unsigned scanWaitRounds;
 void scan_fired(thread_call_param_t, thread_call_param_t) {
+  if (realWanted && !realUp && scanWaitRounds < 30) {   /* radio still coming up (~23 s): keep the scan queued for it */
+    scanWaitRounds++; after(scanCall, 2000); return; }
+  if (realWanted && realUp) return;   /* the radio thread owns completion and posts scan_done itself */
+  scanWaitRounds = 0;
   IOLockLock(lock);
   if (status.state == STA_SCANNING) status.state = STA_IDLE;
   bss_count = realWanted ? 0 : 2; stats.scans++;
@@ -191,9 +197,9 @@ int sta_scan(const uint8_t *, size_t) {
   IOLockLock(lock);
   if (status.state == STA_IDLE) status.state = STA_SCANNING;
   bool up = realUp;
-  if (up) { scanReq = true; IOLockWakeup(lock, (event_t)&scanReq, false); }
+  if (up || realWanted) { scanReq = true; scanWaitRounds = 0; IOLockWakeup(lock, (event_t)&scanReq, false); }
   IOLockUnlock(lock);
-  if (!up) after(scanCall, 800);     /* fake radio, or the real one is not up yet: 0 networks */
+  if (!up) after(scanCall, 800);     /* fake radio completes here; the real one re-arms until it is up, then serves scanReq */
   return 0;
 }
 int sta_bss_count(void) {
@@ -298,9 +304,13 @@ struct apple80211req {
 };
 enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
-  kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kAssociate = 20, kAssociateResult = 21,
+  kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kHostApMode = 25, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kCurrentNetwork = 103, kChannelsInfo = 207, kHwSupportedChannels = 254, kBeaconCache = 390,
+  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kVirtualIfRole = 96, kVirtualIfParent = 97,
+  kCurrentNetwork = 103, kRssiBounds = 106, kPowerDebugInfo = 115, kChannelsInfo = 207, kHwSupportedChannels = 254,
+  kBeaconCache = 390, kCountryBandSupport = 423, kMimoConfig = 473, kHeartbeat = 481, kExternalPowerState = 483,
+  kAppState = 485, kTriggerDisconnect = 511, kInfraEnumerated = 512, kFilterMonitorEvents = 564,
+  kAccessoryState = 572, kRealTime3PartyApp = 582,
 };
 enum { kEvPowerChanged = 1, kEvSsidChanged = 2, kEvBssidChanged = 3, kEvLinkChanged = 4, kEvAssocDone = 9, kEvScanDone = 10 };
 enum { kAssocOk = 1, kAssocFailed = 2, kAssocTimeout = 9, kAssocBadKey = 21 };
@@ -333,33 +343,42 @@ struct assoc_request {
   uint32_t version; uint16_t mode, auth_lower, auth_upper, unused0; uint32_t ssid_length; uint8_t ssid[32]; uint8_t bssid[6], unused1[2];
   uint32_t key_version, key_length, key_cipher; uint16_t key_flags, key_index; uint8_t key[64]; uint8_t rest[0x250 - 0x88];
 };
-// 24A446 Apple80211 association wire layout. The authorization fields
-// grew to 32 bits; never interpret a new-layout request as a legacy one.
 struct assoc_request_ios27 {
   uint32_t version;
-  uint16_t mode, reserved;
-  uint32_t auth_lower, auth_upper, ssid_length;
-  uint8_t ssid[32], bssid[6], unused[2];
+  uint16_t mode, unused0;
+  uint32_t auth_lower, auth_upper;
+  uint32_t ssid_length;
+  uint8_t ssid[32];
+  uint8_t bssid[6], unused1[2];
   uint32_t key_version, key_length, key_cipher;
   uint16_t key_flags, key_index;
-  uint8_t key[64], key_tail[0x44];
-  uint16_t rsn_ie_length;
-  uint8_t rsn_ie[0x106];
-  uint32_t pmk_length;
-  uint8_t tail[0xb4];
+  uint8_t key[64];
+  uint8_t key_tail[0xd0 - 0x8c];
+  uint16_t rsn_ie_len;
+  uint8_t rsn_ie[0x1d8 - 0xd2];
+  uint32_t pmk_len;
+  uint8_t pmk[32];
+  uint8_t tail[0x290 - 0x1fc];
 };
 struct link_event { uint8_t down, unused0[3]; int32_t rssi; uint16_t snr, noise; uint8_t unused1[4]; uint8_t involuntary, unused2[3]; uint32_t reason, subreason; uint8_t unused3[4]; };
 static_assert(sizeof(scan_result) == 2280 && __builtin_offsetof(scan_result, ssid_length) == 0x60 && __builtin_offsetof(scan_result, age_ms) == 0x84 &&
               __builtin_offsetof(scan_result, elements) == 0x8c, "scan result layout");
 static_assert(sizeof(assoc_request) == 592 && __builtin_offsetof(assoc_request, key) == 0x48, "association layout");
 static_assert(sizeof(assoc_request_ios27) == 656 &&
+              __builtin_offsetof(assoc_request_ios27, auth_lower) == 0x08 &&
+              __builtin_offsetof(assoc_request_ios27, auth_upper) == 0x0c &&
               __builtin_offsetof(assoc_request_ios27, ssid_length) == 0x10 &&
               __builtin_offsetof(assoc_request_ios27, ssid) == 0x14 &&
               __builtin_offsetof(assoc_request_ios27, bssid) == 0x34 &&
+              __builtin_offsetof(assoc_request_ios27, key_version) == 0x3c &&
               __builtin_offsetof(assoc_request_ios27, key_length) == 0x40 &&
+              __builtin_offsetof(assoc_request_ios27, key_cipher) == 0x44 &&
               __builtin_offsetof(assoc_request_ios27, key) == 0x4c &&
-              __builtin_offsetof(assoc_request_ios27, rsn_ie_length) == 0xd0 &&
-              __builtin_offsetof(assoc_request_ios27, pmk_length) == 0x1d8, "iOS 27 association layout");
+              __builtin_offsetof(assoc_request_ios27, rsn_ie_len) == 0xd0 &&
+              __builtin_offsetof(assoc_request_ios27, rsn_ie) == 0xd2 &&
+              __builtin_offsetof(assoc_request_ios27, pmk_len) == 0x1d8 &&
+              __builtin_offsetof(assoc_request_ios27, pmk) == 0x1dc,
+              "ios27 association layout");
 static_assert(sizeof(channels_list) == 4824, "channel list layout");
 static_assert(sizeof(channels_info) == 10016 &&
               __builtin_offsetof(channels_info, count) == 0x000c &&
@@ -394,9 +413,9 @@ struct scan_cursor {
   }
 };
 scan_cursor gScanCursor, gBeaconCursor;
-unsigned gResultsShown;
+unsigned gScanning, gResultsShown;
 void reset_scan_cursors() { gScanCursor.reset(); gBeaconCursor.reset(); }
-uint32_t gLogged[256 / 32];
+uint32_t gLogged[640 / 32];
 uint32_t gRequests, gRefused;
 thread_call_t gCachedScan;
 
@@ -419,7 +438,7 @@ void post_link(bool up) {
   x9_kev_post(&msg);
 }
 
-void on_scan_done() { reset_scan_cursors(); post_event(kEvScanDone, nullptr, 0); }
+void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); reset_scan_cursors(); post_event(kEvScanDone, nullptr, 0); }
 void cached_scan_done(thread_call_param_t, thread_call_param_t) { on_scan_done(); }
 void on_connect_done(int result) {
   gAssocResult = result == RES_OK ? kAssocOk : result == RES_BAD_KEY ? kAssocBadKey : result == RES_TIMEOUT ? kAssocTimeout : kAssocFailed;
@@ -502,41 +521,7 @@ int copy_in(const apple80211req &rq, void *dst, size_t size) {
   memset(dst, 0, size);
   return copyin(rq.req_data, dst, rq.req_len < size ? rq.req_len : size);
 }
-void clear_assoc_bytes(void *data, size_t size) {
-  volatile uint8_t *p = static_cast<volatile uint8_t *>(data);
-  while (size--) *p++ = 0;
-}
 
-int read_assoc_request(const apple80211req &rq, assoc_request &out) {
-  if (rq.req_len == sizeof(assoc_request)) {
-    const int err = copy_in(rq, &out, sizeof out);
-    if (err) return err;
-    return out.ssid_length <= sizeof out.ssid && out.key_length <= sizeof out.key ? 0 : EINVAL;
-  }
-  if (rq.req_len != sizeof(assoc_request_ios27)) return EINVAL;
-  assoc_request_ios27 wire = {};
-  const int err = copy_in(rq, &wire, sizeof wire);
-  struct Clear { assoc_request_ios27 &w; ~Clear() { clear_assoc_bytes(&w, sizeof w); } } clear{wire};
-  if (err) return err;
-  if (wire.ssid_length > sizeof wire.ssid || wire.key_length > sizeof wire.key) return EINVAL;
-  // This adapter handles the existing join backend's inline credentials
-  // only. Never downgrade an unsupported credential extension to open.
-  if (wire.pmk_length || wire.key_cipher == 10) return EOPNOTSUPP;
-  if (wire.rsn_ie_length &&
-      (wire.rsn_ie_length < 20 || wire.rsn_ie_length > sizeof wire.rsn_ie ||
-       wire.rsn_ie[0] != 48 || wire.rsn_ie[1] + 2u != wire.rsn_ie_length)) return EINVAL;
-  out.version = wire.version; out.mode = wire.mode;
-  out.auth_lower = static_cast<uint16_t>(wire.auth_lower);
-  out.auth_upper = static_cast<uint16_t>(wire.auth_upper);
-  out.ssid_length = wire.ssid_length;
-  memcpy(out.ssid, wire.ssid, wire.ssid_length);
-  memcpy(out.bssid, wire.bssid, sizeof out.bssid);
-  out.key_version = wire.key_version; out.key_length = wire.key_length; out.key_cipher = wire.key_cipher;
-  out.key_flags = wire.key_flags; out.key_index = wire.key_index;
-  memcpy(out.key, wire.key, wire.key_length);
-  memcpy(out.rest, wire.rsn_ie, wire.rsn_ie_length);
-  return 0;
-}
 void country(char cc[3]) {
   cc[0] = 'X'; cc[1] = 'X'; cc[2] = 0; int best = -200; bss_info b;
   for (int i = 0, n = sta_bss_count(); i < n; ++i) {
@@ -567,37 +552,116 @@ int apple80211(bool set, apple80211req &rq) {
       uint32_t ssidLength; memcpy(&ssidLength, buf + 16, 4); const uint8_t *ssid = buf + 20;
       if (st.state >= STA_AUTH && sta_bss_count() > 0) {   /* joined: answer from the cache */
         if (!gCachedScan) gCachedScan = thread_call_allocate(cached_scan_done, nullptr);
-        reset_scan_cursors(); __atomic_store_n(&gResultsShown, 24u, __ATOMIC_RELAXED); uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
-      reset_scan_cursors(); __atomic_store_n(&gResultsShown, 0u, __ATOMIC_RELAXED); sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
+        __atomic_store_n(&gScanning, 1u, __ATOMIC_RELEASE); reset_scan_cursors(); __atomic_store_n(&gResultsShown, 24u, __ATOMIC_RELAXED); uint64_t at; clock_interval_to_deadline(2000, kMillisecondScale, &at); thread_call_enter_delayed(gCachedScan, at); return 0; }
+      __atomic_store_n(&gScanning, 1u, __ATOMIC_RELEASE); reset_scan_cursors(); __atomic_store_n(&gResultsShown, 0u, __ATOMIC_RELAXED); sta_scan(ssidLength && ssidLength <= 32 ? ssid : nullptr, ssidLength <= 32 ? ssidLength : 0); return 0; }
     case kAssociate: {
-      assoc_request a = {};
-      struct Clear { assoc_request &r; ~Clear() { clear_assoc_bytes(&r, sizeof r); } } clear{a};
-      const int err = read_assoc_request(rq, a);
-      if (err) return err;
-      const bool hasBssid = (a.bssid[0] | a.bssid[1] | a.bssid[2] | a.bssid[3] | a.bssid[4] | a.bssid[5]) != 0;
-      const bool hasKey = a.key_length != 0 && a.key_length <= 64; char pass[65]; memset(pass, 0, sizeof pass); if (hasKey) memcpy(pass, a.key, a.key_length);
-      unsigned keyLength = a.key_length;
-      if (hasKey && a.key_cipher == 6 && a.key_length == 32) { static const char hex[] = "0123456789abcdef"; for (int i = 0; i < 32; i++) { pass[2 * i] = hex[a.key[i] >> 4]; pass[2 * i + 1] = hex[a.key[i] & 15]; } keyLength = 64; }
+      const bool ios27Layout = rq.req_len >= sizeof(assoc_request_ios27);
+      union {
+        assoc_request legacy;
+        assoc_request_ios27 ios27;
+      } assocBuf = {};
+      const uint8_t *rawReq = nullptr;
+      size_t rawSize = 0;
+      uint32_t mode = 0, authLower = 0, authUpper = 0, ssidLength = 0;
+      uint32_t keyLength = 0, keyCipher = 0, pmkLength = 0;
+      const uint8_t *ssidPtr = nullptr, *bssidPtr = nullptr, *keyPtr = nullptr, *pmkPtr = nullptr;
+      const uint8_t *rsnPtr = nullptr;
+      size_t rsnSearchStart = 0;
+      uint16_t rsnIeLen = 0;
+      if (ios27Layout) {
+        if (copy_in(rq, &assocBuf.ios27, sizeof assocBuf.ios27)) return EFAULT;
+        rawReq = reinterpret_cast<const uint8_t *>(&assocBuf.ios27);
+        rawSize = sizeof assocBuf.ios27;
+        mode = assocBuf.ios27.mode;
+        authLower = assocBuf.ios27.auth_lower;
+        authUpper = assocBuf.ios27.auth_upper;
+        ssidLength = assocBuf.ios27.ssid_length;
+        ssidPtr = assocBuf.ios27.ssid;
+        bssidPtr = assocBuf.ios27.bssid;
+        keyLength = assocBuf.ios27.key_length;
+        keyCipher = assocBuf.ios27.key_cipher;
+        keyPtr = assocBuf.ios27.key;
+        rsnIeLen = assocBuf.ios27.rsn_ie_len;
+        rsnPtr = assocBuf.ios27.rsn_ie;
+        rsnSearchStart = 0x8c;
+        pmkLength = assocBuf.ios27.pmk_len;
+        pmkPtr = assocBuf.ios27.pmk;
+      } else {
+        if (copy_in(rq, &assocBuf.legacy, sizeof assocBuf.legacy)) return EFAULT;
+        rawReq = reinterpret_cast<const uint8_t *>(&assocBuf.legacy);
+        rawSize = sizeof assocBuf.legacy;
+        mode = assocBuf.legacy.mode;
+        authLower = assocBuf.legacy.auth_lower;
+        authUpper = assocBuf.legacy.auth_upper;
+        ssidLength = assocBuf.legacy.ssid_length;
+        ssidPtr = assocBuf.legacy.ssid;
+        bssidPtr = assocBuf.legacy.bssid;
+        keyLength = assocBuf.legacy.key_length;
+        keyCipher = assocBuf.legacy.key_cipher;
+        keyPtr = assocBuf.legacy.key;
+        rsnSearchStart = 0x88;
+      }
+      if (ssidLength > 32) { memset(&assocBuf, 0, sizeof assocBuf); return EINVAL; }
+      const bool hasBssid = (bssidPtr[0] | bssidPtr[1] | bssidPtr[2] | bssidPtr[3] | bssidPtr[4] | bssidPtr[5]) != 0;
+      const bool hasKey = keyLength != 0 && keyLength <= 64;
+      char pass[65]; memset(pass, 0, sizeof pass);
+      if (hasKey) memcpy(pass, keyPtr, keyLength);
+      unsigned passLength = keyLength;
+      if (hasKey && keyCipher == 6 && keyLength == 32) {
+        static const char hex[] = "0123456789abcdef";
+        for (int idx = 0; idx < 32; idx++) { pass[2 * idx] = hex[keyPtr[idx] >> 4]; pass[2 * idx + 1] = hex[keyPtr[idx] & 15]; }
+        passLength = 64;
+      }
       gAssocResult = kAssocFailed;
-      log("join: ssid length %u, bssid given %d, key length %u cipher %u", a.ssid_length, hasBssid, a.key_length, a.key_cipher);
+      log("join: req len %u (%s), ssid length %u, bssid given %d, key length %u cipher %u pmk length %u",
+          rq.req_len, ios27Layout ? "ios27" : "legacy", ssidLength, hasBssid, keyLength, keyCipher, pmkLength);
       {   /* rev252cm2: RSN element and PMK for WPA2 (layout of the rest learned from the log) */
         using namespace fake;
-        const uint8_t *ab = reinterpret_cast<const uint8_t *>(&a);
         joinRsnLen = 0; pmkSet = false;
-        for (unsigned o = 0x88; o + 7 <= sizeof a; o++)
-          if (ab[o] == 48 && ab[o + 1] >= 18 && ab[o + 1] <= sizeof joinRsn - 2 && o + 2u + ab[o + 1] <= sizeof a &&
-              ab[o + 2] == 1 && ab[o + 3] == 0 && ab[o + 4] == 0x00 && ab[o + 5] == 0x0f && ab[o + 6] == 0xac) {
-            joinRsnLen = (uint8_t)(2 + ab[o + 1]); memcpy(joinRsn, ab + o, joinRsnLen);
-            log("join: RSN element at +0x%x, %u B, auth lower %u upper 0x%x mode %u", o, joinRsnLen, a.auth_lower,
-                a.auth_upper, a.mode);
-            break;
+        if (ios27Layout && rsnIeLen >= 20 && rsnIeLen <= sizeof(assocBuf.ios27.rsn_ie)) {
+          for (unsigned off = 0; off + 7 <= rsnIeLen; off++) {
+            if (rsnPtr[off] == 48 && rsnPtr[off + 1] >= 18 && rsnPtr[off + 1] <= sizeof joinRsn - 2 &&
+                off + 2u + rsnPtr[off + 1] <= rsnIeLen &&
+                rsnPtr[off + 2] == 1 && rsnPtr[off + 3] == 0 &&
+                rsnPtr[off + 4] == 0x00 && rsnPtr[off + 5] == 0x0f && rsnPtr[off + 6] == 0xac) {
+              joinRsnLen = (uint8_t)(2 + rsnPtr[off + 1]);
+              memcpy(joinRsn, rsnPtr + off, joinRsnLen);
+              log("join: RSN element in rsn_ie+0x%x, %u B, auth lower %u upper 0x%x mode %u",
+                  off, joinRsnLen, authLower, authUpper, mode);
+              break;
+            }
           }
-        if (!joinRsnLen) log("join: no RSN element in the request; auth lower %u upper 0x%x mode %u", a.auth_lower, a.auth_upper, a.mode);
-        if (hasKey && a.key_cipher == 6 && a.key_length == 32) { memcpy(pmk, a.key, 32); pmkSet = true; log("join: PSK PMK given (32 B)"); }
+        }
+        if (!joinRsnLen) {
+          for (unsigned off = rsnSearchStart; off + 7 <= rawSize; off++) {
+            if (rawReq[off] == 48 && rawReq[off + 1] >= 18 && rawReq[off + 1] <= sizeof joinRsn - 2 &&
+                off + 2u + rawReq[off + 1] <= rawSize &&
+                rawReq[off + 2] == 1 && rawReq[off + 3] == 0 &&
+                rawReq[off + 4] == 0x00 && rawReq[off + 5] == 0x0f && rawReq[off + 6] == 0xac) {
+              joinRsnLen = (uint8_t)(2 + rawReq[off + 1]);
+              memcpy(joinRsn, rawReq + off, joinRsnLen);
+              log("join: RSN element at +0x%x, %u B, auth lower %u upper 0x%x mode %u",
+                  off, joinRsnLen, authLower, authUpper, mode);
+              break;
+            }
+          }
+        }
+        if (!joinRsnLen) log("join: no RSN element in the request; auth lower %u upper 0x%x mode %u", authLower, authUpper, mode);
+        if (hasKey && keyCipher == 6 && keyLength == 32) {
+          memcpy(pmk, keyPtr, 32); pmkSet = true; log("join: PSK PMK given in key (32 B)");
+        } else if (ios27Layout && pmkLength == 32) {
+          uint8_t pmkOr = 0;
+          for (int idx = 0; idx < 32; idx++) pmkOr |= pmkPtr[idx];
+          if (pmkOr != 0) {
+            memcpy(pmk, pmkPtr, 32); pmkSet = true; log("join: PSK PMK given in ios27 pmk field (32 B)");
+          }
+        }
       }
-      gKeyed = hasKey; int r = sta_connect(a.ssid, a.ssid_length, hasBssid ? a.bssid : nullptr, hasKey ? pass : nullptr, hasKey ? keyLength : 0);
-      clear_assoc_bytes(pass, sizeof pass);
-      return r ? EINVAL : 0; }
+      gKeyed = hasKey || fake::pmkSet;
+      int connRes = sta_connect(ssidPtr, ssidLength, hasBssid ? bssidPtr : nullptr,
+                                hasKey ? pass : nullptr, hasKey ? passLength : 0);
+      memset(pass, 0, sizeof pass); memset(&assocBuf, 0, sizeof assocBuf);
+      return connRes ? EINVAL : 0; }
     case kDisassociate: case kDeauth: log("leave"); sta_disconnect(); post_link(false); return 0;
     case kCipherKey: {   /* rev252cm2: apple80211_key {version, key_len, cipher, u16 flags, u16 index, key[64], ...} */
       uint8_t kb[0x60]; if (copy_in(rq, kb, sizeof kb)) return EFAULT;
@@ -619,6 +683,17 @@ int apple80211(bool set, apple80211req &rq) {
       return 0; }
     case kScanCacheClear: reset_scan_cursors(); return 0;
     case kLocale: case kCountryCode: case kPowerSave: case kAuthType: return 0;
+    case kFilterMonitorEvents: {   /* 33 B event filter; events themselves go out as KEV (post_event) */
+      uint8_t filter[33]; if (copy_in(rq, filter, sizeof filter)) return EFAULT;
+      static bool said; if (!said) { said = true; log("event filter set (len %u); KEV event monitoring accepted", rq.req_len); }
+      return 0; }
+    case kTriggerDisconnect:
+      if (st.state > STA_IDLE) { log("trigger disconnect"); sta_disconnect(); post_link(false); }
+      return 0;
+    case kHostApMode: case kMimoConfig: case kHeartbeat: case kExternalPowerState: case kAppState:
+    case kInfraEnumerated: case kAccessoryState: case kRealTime3PartyApp:
+    case 365: case 383: case 541: case 542: case 543: case 544: case 545: case 547: case 548: case 560:
+      return 0;   /* advisory / MWS coexistence setters: nothing to program on MT6653 yet, but not an error */
     default: return EOPNOTSUPP;
     }
   }
@@ -678,6 +753,11 @@ int apple80211(bool set, apple80211req &rq) {
         __atomic_fetch_add(&gResultsShown, 1u, __ATOMIC_RELAXED) < 24)
       log("scan result %u: %u MHz, %d dBm", idx + 1, b.freq_mhz, b.signal_dbm);
     return 0; }
+  case kVirtualIfRole: return answer_value(rq, 0);   /* infrastructure station, no virtual interfaces */
+  case kVirtualIfParent: return copy_out(rq, out.raw, 16);   /* empty parent name */
+  case kRssiBounds: w[0] = 1; return copy_out(rq, w, 16);
+  case kPowerDebugInfo: w[0] = 1; return copy_out(rq, w, 2568);
+  case kCountryBandSupport: return answer_value(rq, 0x3);   /* 2.4 + 5 GHz; no 6 GHz claim */
   case kCurrentNetwork: {
     if (st.state < STA_ASSOC) return ENOENT;
     bss_info b; const int count = sta_bss_count();
@@ -694,8 +774,8 @@ errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data) {
     const uint32_t len = rq->req_len; const int32_t val = rq->req_val;
     int e = apple80211(cmd == X9_SIOCSA80211, *rq);
     gRequests++; if (e == EOPNOTSUPP) gRefused++;
-    static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 256 && !(gLogged[type / 32] & (1u << (type % 32)));
-    if (type >= 0 && type < 256) gLogged[type / 32] |= 1u << (type % 32);
+    static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 640 && !(gLogged[type / 32] & (1u << (type % 32)));
+    if (type >= 0 && type < 640) gLogged[type / 32] |= 1u << (type % 32);
     if (shown < 300 || first) {
       ++shown; char who[24] = "?"; proc_selfname(who, sizeof who);
       IOLog("X9 WIFI REQ: %u %s[%d] type %d %s len %u val %d -> %d (len %u val %d)\n", shown, who, proc_selfpid(), type,
@@ -3019,6 +3099,7 @@ x9_wifi_radio_loop(x9_wdma *d)
     IOLockUnlock(lock);
     IOLog("X9 WIFI RADIO: up; MAC %02x:%02x:%02x:%02x:%02x:%02x, serving scans\n", mac[0], mac[1], mac[2], mac[3],
         mac[4], mac[5]);
+    x9wifi::post_event(x9wifi::kEvPowerChanged, nullptr, 0);   /* wifid bound long before the radio: tell it to look again */
     uint8_t seq = 0;
     unsigned idle_logs = 0;
     static uint8_t txf[x9wifi::fake::TXQ_MAX];

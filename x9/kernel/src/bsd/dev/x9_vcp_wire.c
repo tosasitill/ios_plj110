@@ -452,6 +452,45 @@ int x9_vcp_match_mem_free(const struct x9_vcp_mem_request *r,
     return 0;
 }
 
+int x9_vcp_encode_mem_free_reply(const struct x9_vcp_init *request,
+                                 const struct x9_vcp_mem_request *reverse,
+                                 int32_t status,
+                                 uint8_t out[X9_VCP_WIRE_BYTES])
+{
+    struct x9_vcp_init q;
+    struct x9_vcp_mem_request r;
+    uint8_t *p;
+    int err;
+    if (!out) return EINVAL;
+    if (!request || !reverse) {
+        memset(out, 0, X9_VCP_WIRE_BYTES);
+        return EINVAL;
+    }
+    memcpy(&q, request, sizeof(q));
+    memcpy(&r, reverse, sizeof(r));
+    memset(out, 0, X9_VCP_WIRE_BYTES);
+    if (!instance_matches(&q, r.service_id, r.instance_token) ||
+        r.message_id != X9_VCP_MEM_FREE || status > 0) return EINVAL;
+    err = mem_request_valid(&r);
+    if (err) return err;
+    put32(out, q.service_id);
+    put32(out + 4, X9_VCP_MEM_OP_BYTES);
+    p = out + 8;
+    put32(p, X9_VCP_MEM_FREE_DONE);
+    put32(p + 4, q.context_id);
+    put64(p + 8, q.instance_token);
+    put32(p + 16, (uint32_t)status);
+    put32(p + 20, r.reserved);
+    put32(p + 24, r.mem.type);
+    put32(p + 28, r.mem.bytes);
+    put64(p + 32, r.mem.iova);
+    put64(p + 40, r.mem.dma_address);
+    put64(p + 48, r.mem.allocation_token);
+    put32(p + 56, r.tail[0]);
+    put32(p + 60, r.tail[1]);
+    return 0;
+}
+
 int x9_vcp_parse_wait_request(const struct x9_vcp_init *request, const uint8_t *input,
                                uint32_t bytes, struct x9_vcp_wait_request *out)
 {

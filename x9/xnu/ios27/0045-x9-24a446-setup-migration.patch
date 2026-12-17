@@ -35,7 +35,10 @@
 + static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.x9-before-24A446.plist";
 + static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.x9-24A446.tmp";
   static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>LockdownActivationIndicatesCloudConfigurationAvailable</key>\n\t<false/>\n</dict>\n</plist>\n";
-@@ -10641,2 +10641,34 @@
+@@ -10638,7 +10638,39 @@
+  printf("X9 Setup seed: managedconfiguration.notbackedup errno=%d; existing preference backed up if present\n",error);
+  return error;
+ }
  
 +/* 24A446 on X9 keeps /private/var on the writable root. Apply the four
 + * mobile preferences before the read-only SystemOS union, once per build.
@@ -70,6 +73,8 @@
 +
 +
  static int
+ sweet_x9_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
+     user_addr_t *envp)
 @@ -10796,2 +10828,7 @@
  		}
 +	 }

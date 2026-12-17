@@ -20,7 +20,7 @@ identity() {
 # Resolve before sweet_identity: both build stages must hash and use the
 # same final list. Do not opt pre-D93 diagnostics into a new device profile.
 resolve_sweet_patches() {
-    local path mode=${X9_D93_DISPLAY:-native} d93=0 stretch=0 native=0
+    local path mode=${X9_D93_DISPLAY:-native} d93=0 stretch=0 native=0 # native 418x920pt@3x 1254x2760 1:1 default; legacy stretch opt-in only
     extra_patches=()
     [[ -z "${X9_SWEET_EXTRA_PATCH:-}" ]] || IFS=: read -r -a extra_patches <<< "$X9_SWEET_EXTRA_PATCH"
     for path in ${extra_patches[@]+"${extra_patches[@]}"}; do

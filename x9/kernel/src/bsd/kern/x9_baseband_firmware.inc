@@ -105,6 +105,29 @@ static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
  return error;
 }
 
+/* Own-code bridge libraries under /private/var/x9 are rebuilt every
+ * compile; a stale copy from a previous boot differs by hash, so
+ * x9_bbfw_write returns EEXIST and the caller never marks the bridge
+ * installed -- the exec-env hook then silently appends nothing and
+ * dyld never sees DYLD_INSERT_LIBRARIES (2026-12-17: bluetoothd chip
+ * stayed BCM_4399, Safari hook absent, csflags 0x22000001 unchanged
+ * because no RESTRICT/LV bits were ever set). For our own paths only,
+ * unlink the stale file and retry once; the retry still hash-verifies
+ * the published bytes. */
+static int x9_bbfw_write_own(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
+{
+ int error=x9_bbfw_write(p,scratch,end,path,data,bytes,digest,created);
+ if(error!=EEXIST)return error;
+ size_t pn=strlen(path)+1;
+ if(scratch>end||pn>end-scratch)return E2BIG;
+ error=copyout(path,scratch,pn);if(error)return error;
+ int32_t rv=0;struct unlink_args stale={.path=scratch};
+ error=unlink(p,&stale,&rv);if(error)return error;
+ printf("X9 BBFW: replaced stale own file %s\n",path);
+ return x9_bbfw_write(p,scratch,end,path,data,bytes,digest,created);
+}
+
 /* Reference logd subsystem options; existing owner settings are not changed.
  * Private logs may include modem/SIM identities and remain local. */
 static int x9_bbfw_logging(proc_t p,user_addr_t scratch,user_addr_t end)

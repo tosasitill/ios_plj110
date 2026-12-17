@@ -206,9 +206,11 @@ bash x9/xnu/build-xnu.sh ios27 preview sweet-patches
 X9_D93_DISPLAY=legacy bash x9/xnu/build-xnu.sh ios27 preview sweet-patches
 ```
 
-- 默认 `X9_D93_DISPLAY=native`。要退回原 1206×2622 拉伸，移除手动列出的
-  0070（如有），`export X9_D93_DISPLAY=legacy`，在两个构建阶段保持这个值，
-  再用匹配的内核打包。恢复默认用 `unset X9_D93_DISPLAY` 并重建。
+- 默认 `X9_D93_DISPLAY=native`（1254×2760，418×920pt@3x 精确 1:1，边列复制）。
+  拉伸方案已否决：402×874pt 凑 1254×2760 非整数倍必然失真。状态栏/灵动岛
+  布局不改画布 pt 尺寸，靠状态栏 provider 种子使用 iOS 27 的 STUI 类名
+  （旧 _UIStatusBarVisualProvider_* 是 20H392 名，27 上不存在会落 Fallback
+  信号靠左）；artwork subtype 保持 2622。`X9_D93_DISPLAY=legacy` 仅作 A/B 对照。
 - 新档要求 `x9_fill=1`（默认），布局默认 1。ADT 的 `disp0`、AppleCLCD 和 HID
   统一为 1254×2760，即 418×920 pt @3。面板 1256×2760、stride 5120、
   产品和 artwork 2622 均不变。居中路径逐行从 x=1 起做 1:1 呈现，只有

@@ -268,9 +268,9 @@ fn f32_to_f16_bits(v: f32) -> u16 {
 
 /// The clear words of a colour attachment (pan_pack_color): RT clear colour words in the tile
 /// buffer's layout. Float targets take one 32-bit word per 32-bit channel (channel index order);
-/// every other format packs its channels into word 0, in the memory order of MtlFormat.chans.
-/// Formats whose channels need more than 32 bits, 16-bit floats, depth/stencil and compressed
-/// formats are refused.
+/// every other format packs its channels at their memory shifts (MtlFormat.chans), spilling
+/// across words for the raw 64/128-bit formats (RGBA16*, RG32*, RGBA32* integer and unorm/snorm).
+/// Depth/stencil and compressed formats are refused (they never reach a colour clear).
 pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError> {
     if f.is_depth() || f.is_stencil() || f.is_compressed() || f.is_astc() {
         return Err(PlanError::Unsupported("clear of a depth, stencil or compressed format"));
@@ -305,14 +305,16 @@ pub fn clear_words(f: &MtlFormat, rgba: [f64; 4]) -> Result<[u32; 4], PlanError>
         return Ok(out);
     }
     let bits: u32 = chans.iter().map(|c| c.size).sum();
-    if bits > 32 {
-        return Err(PlanError::Unsupported("clear of a format wider than 32 bits"));
+    if bits > 128 {
+        return Err(PlanError::Unsupported("clear of a format wider than 128 bits"));
     }
-    let mut packed = 0u64;
+    let mut packed = 0u128;
     for ch in &chans {
-        packed |= quantize(value(ch), ch)? << ch.shift;
+        packed |= u128::from(quantize(value(ch), ch)?) << ch.shift;
     }
-    out[0] = packed as u32;
+    for (i, w) in out.iter_mut().enumerate() {
+        *w = (packed >> (32 * i)) as u32;
+    }
     Ok(out)
 }
 
@@ -1116,6 +1118,19 @@ mod tests {
         // RGBA32Float (125): four 32-bit channels.
         let w = clear_words(&fmt(125), [1.0, 2.0, -0.5, 4.0]).unwrap();
         assert_eq!(w, [1.0f32.to_bits(), 2.0f32.to_bits(), (-0.5f32).to_bits(), 4.0f32.to_bits()]);
+    }
+
+    #[test]
+    fn clear_words_pack_wide_raw_formats_across_words() {
+        // RGBA16Unorm (110): 16-bit channels at shifts 0/16/32/48.
+        assert_eq!(clear_words(&fmt(110), [1.0, 0.5, 0.0, 1.0]).unwrap(), [0x8000_ffff, 0xffff_0000, 0, 0]);
+        // RGBA16Snorm (112): signed normalized, -1 packs as -32767.
+        assert_eq!(clear_words(&fmt(112), [1.0, -1.0, 0.0, 0.5]).unwrap(), [0x8001_7fff, 0x4000_0000, 0, 0]);
+        // RG32Sint (104) and RGBA32Uint (123): one 32-bit channel per word.
+        assert_eq!(clear_words(&fmt(104), [-1.0, 2.0, 0.0, 0.0]).unwrap(), [0xffff_ffff, 2, 0, 0]);
+        assert_eq!(clear_words(&fmt(123), [1.0, 2.0, 3.0, 4.0]).unwrap(), [1, 2, 3, 4]);
+        // RGBA16Uint (113) clamps like the narrow integer formats.
+        assert_eq!(clear_words(&fmt(113), [70000.0, -1.0, 0.0, 0.0]).unwrap(), [0x0000_ffff, 0, 0, 0]);
     }
 
     #[test]

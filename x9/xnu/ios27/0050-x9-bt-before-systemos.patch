@@ -60,10 +60,14 @@
  	 if (sweet_x9_apfs_root() && sweet_early_is_x9()) {
  		int seed_error = sweet_x9_seed_24a446(p,
  		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
-@@ -10853,7 +10863,8 @@
+@@ -10853,11 +10863,12 @@
  	 if(haptic_error)printf("X9 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
  	 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
+ 	 int bt_vendor27_error=x9_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
+ 	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
 -	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +	 int bt_root_error=x9_bt_early?x9_bluetooth_root_view():
 +	     x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

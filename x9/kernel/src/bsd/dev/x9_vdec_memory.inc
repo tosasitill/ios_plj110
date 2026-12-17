@@ -6,6 +6,7 @@ struct vmem_record {
     struct x9_vcp_mem_record wire;
     struct x9_vdec_dma_slice slice;
     uint32_t arena;
+    bool freed; /* c006 retired; slice still quarantined until domain retire */
 };
 struct x9_vdec_memory {
     uint64_t magic, epoch;
@@ -158,8 +159,42 @@ int x9_vdec_memory_match_free(struct x9_vdec_memory *m,
     else if (q.instance_token != m->init.instance_token) e = ESTALE;
     else for (unsigned i = 0; i < X9_VDEC_DMA_MAX_SLICES; i++) {
         struct vmem_record *r = &m->records[i];
-        if (r->slice.token && !x9_vcp_match_mem_free(&q,&r->wire)) {
+        if (r->slice.token && !r->freed && !x9_vcp_match_mem_free(&q,&r->wire)) {
             *out = r->slice; e = 0; break;
+        }
+    }
+    lck_mtx_unlock(&m->lock);
+    return e;
+}
+int x9_vdec_memory_free(void *cookie, uint64_t epoch, uint64_t end,
+    const struct x9_vcp_mem_request *request, int32_t *status)
+{
+    struct x9_vdec_memory *m = cookie;
+    struct x9_vcp_mem_request q;
+    int e = ENOENT;
+    if (!status) return EINVAL;
+    *status = 0;
+    if (!request) return EINVAL;
+    q = *request;
+    if (!m || m->magic != VMEM_MAGIC) return EINVAL;
+    lck_mtx_lock(&m->lock);
+    if (m->closing) e = EBUSY;
+    else if (epoch != m->epoch || q.instance_token != m->init.instance_token ||
+             q.service_id != m->init.service_id) e = ESTALE;
+    else if (q.message_id != X9_VCP_MEM_FREE) e = EINVAL;
+    else if ((e = vmem_deadline(end)) == 0) {
+        e = ENOENT;
+        for (unsigned i = 0; i < X9_VDEC_DMA_MAX_SLICES; i++) {
+            struct vmem_record *r = &m->records[i];
+            if (r->slice.token && !r->freed &&
+                !x9_vcp_match_mem_free(&q,&r->wire)) {
+                /* Retire the record durably before d006. The DEVICE slice
+                 * stays quarantined in the ledger; discard frees it only
+                 * after whole-domain retirement. Never reuse it here. */
+                r->freed = true;
+                e = 0;
+                break;
+            }
         }
     }
     lck_mtx_unlock(&m->lock);

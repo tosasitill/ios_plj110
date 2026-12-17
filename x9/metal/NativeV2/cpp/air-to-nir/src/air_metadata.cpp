@@ -164,6 +164,36 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node) {
             if (i < node.operands.size()) {
                 arg.array_type_info_md_id = node.operands[i++];
             }
+        } else if (key == "air.imageblock") {
+            // Kernel [[imageblock]] tile argument. Layout arrives via the
+            // following air.struct_type_info (handled generically below);
+            // an optional location index may follow the key.
+            arg.kind = AirArgKind::ImageBlock;
+            uint32_t gvid = UINT32_MAX;
+            if (i < node.operands.size() && md_is_uint(mod, node.operands[i], v)) {
+                arg.location_index = static_cast<uint32_t>(v);
+                arg.has_location_index = true;
+                ++i;
+            } else if (i < node.operands.size() && md_is_global(mod, node.operands[i], gvid)) {
+                arg.location_index_global_val_id = gvid;
+                arg.has_location_index = true;
+                ++i;
+            }
+        } else if (key == "air.imageblock_data" || key == "air.imageblock_master") {
+            // Fragment [[imageblock_data]] struct argument (cameracaptured
+            // VCPRender/relightFullsizeInput arg0 "imgBlk"). Master form is
+            // the narrow-projection variant; both carry struct_type_info.
+            arg.kind = AirArgKind::ImageBlockData;
+            uint32_t gvid = UINT32_MAX;
+            if (i < node.operands.size() && md_is_uint(mod, node.operands[i], v)) {
+                arg.location_index = static_cast<uint32_t>(v);
+                arg.has_location_index = true;
+                ++i;
+            } else if (i < node.operands.size() && md_is_global(mod, node.operands[i], gvid)) {
+                arg.location_index_global_val_id = gvid;
+                arg.has_location_index = true;
+                ++i;
+            }
         } else if (key == "air.texture") {
             arg.kind = AirArgKind::Texture;
         } else if (key == "air.sampler") {
@@ -347,6 +377,15 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node) {
     if (arg.kind == AirArgKind::Texture) {
         parse_texture_type_name(arg.type_name, arg);
     }
+    if (arg.kind == AirArgKind::Unknown &&
+        arg.type_name.find("imageblock") != std::string::npos) {
+        // Defensive: some AIR vintages tag the arg only via arg_type_name
+        // (e.g. "imageblock<...>") with no air.imageblock* key. Classify
+        // instead of falling into the Unknown/unsupported-metadata path.
+        arg.kind = (arg.type_name.find("imageblock_data") != std::string::npos)
+                       ? AirArgKind::ImageBlockData
+                       : AirArgKind::ImageBlock;
+    }
     return arg;
 }
 
@@ -408,6 +447,8 @@ AirOutputMeta parse_output_node(const AirModule &mod, const AirMetadata &node, u
             out.kind = AirOutputKind::Layer;
         } else if (key == "air.viewport_array_index") {
             out.kind = AirOutputKind::ViewportIndex;
+        } else if (key == "air.imageblock_data" || key == "air.imageblock_master") {
+            out.kind = AirOutputKind::ImageBlockData;
         } else if (key == "air.clip_distance") {
             out.kind = AirOutputKind::ClipDistance;
         } else if (key == "air.arg_type_name") {

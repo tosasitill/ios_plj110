@@ -530,8 +530,8 @@ pub fn format_block(fmt: u32) -> Option<(u32, u32, u32)> {
     Some(match fmt {
         1 | 10..=14 | 253 => (1, 1, 1),                    // A8, R8*, Stencil8
         20 | 22 | 23 | 24 | 25 | 30..=34 | 40..=44 | 250 => (2, 1, 1), // R16*, RG8*, B5G6R5.., Depth16
-        53..=55 | 60 | 62..=65 | 70..=75 | 80 | 81 | 90..=94 | 252 | 255 | 554 | 555 => (4, 1, 1),
-        103..=105 | 110 | 112..=115 | 260 | 552 | 553 => (8, 1, 1),
+        53..=55 | 60 | 62..=65 | 70..=75 | 80 | 81 | 90..=94 | 252 | 255 | 262 | 554 | 555 => (4, 1, 1),
+        103..=105 | 110 | 112..=115 | 260 | 261 | 552 | 553 => (8, 1, 1), // + X32Stencil8 / X24Stencil8 views
         123..=125 => (16, 1, 1),
         170 | 172 | 180..=183 => (8, 4, 4),                // EAC R11, ETC2 RGB8 / RGB8A1
         174 | 176 | 178 | 179 => (16, 4, 4),               // EAC RG11, EAC RGBA8
@@ -564,9 +564,62 @@ pub struct LevelLayout {
     pub depth: u32,
 }
 
+/// The level layouts of one texture. One or two levels (the common view) are stored
+/// inline so resolving a view does not heap-allocate; deeper mip chains fall back to
+/// a Vec. Derefs to the level slice (`levels[i]`, `levels.len()`, `levels.get(i)`).
+/// Kept small on purpose: [TextureLayout] is returned by value on the draw path.
+#[derive(Clone, Default)]
+pub struct LevelLayouts {
+    buf: [LevelLayout; 2],
+    len: u8,
+    heap: Option<Vec<LevelLayout>>,
+}
+
+impl LevelLayouts {
+    fn push(&mut self, l: LevelLayout) {
+        match &mut self.heap {
+            Some(v) => v.push(l),
+            None if (self.len as usize) < self.buf.len() => {
+                self.buf[self.len as usize] = l;
+                self.len += 1;
+            }
+            None => {
+                let mut v = Vec::with_capacity(16);
+                v.extend_from_slice(&self.buf[..self.len as usize]);
+                v.push(l);
+                self.heap = Some(v);
+            }
+        }
+    }
+}
+
+impl core::ops::Deref for LevelLayouts {
+    type Target = [LevelLayout];
+    fn deref(&self) -> &[LevelLayout] {
+        match &self.heap {
+            Some(v) => v,
+            None => &self.buf[..self.len as usize],
+        }
+    }
+}
+
+impl core::fmt::Debug for LevelLayouts {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        core::fmt::Debug::fmt(&**self, f)
+    }
+}
+
+impl PartialEq for LevelLayouts {
+    fn eq(&self, other: &Self) -> bool {
+        &**self == &**other
+    }
+}
+
+impl Eq for LevelLayouts {}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TextureLayout {
-    pub levels: Vec<LevelLayout>,
+    pub levels: LevelLayouts,
     pub array_stride: u64, // one array layer (all levels)
     pub size: u64,
     pub align: u64,
@@ -644,8 +697,11 @@ fn layout_of(d: &TextureDesc, format: u32) -> Result<TextureLayout, PlanError> {
     if samples > 1 && (d.levels != 1 || d.depth != 1) {
         return Err(PlanError::InvalidArgument("multisample texture with mips/depth"));
     }
+    if d.levels > 16 {
+        return Err(PlanError::InvalidArgument("mip count"));
+    }
     let (bpb, bw, bh) = (block.0 as u64, block.1, block.2);
-    let mut levels = Vec::with_capacity(d.levels as usize);
+    let mut levels = LevelLayouts::default();
     let mut off = 0u64;
     for l in 0..d.levels {
         let w = (d.width >> l).max(1);

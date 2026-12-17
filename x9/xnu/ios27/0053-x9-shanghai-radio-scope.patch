@@ -90,7 +90,7 @@
  	 int torch_error=x9_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(torch_error)printf("X9 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
  	 int motion_error=x9_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-@@ -10847,16 +10913,20 @@
+@@ -10847,20 +10913,24 @@
  	 if(camera_error)printf("X9 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
  	 int hevc_error=x9_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(hevc_error)printf("X9 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
@@ -108,6 +108,10 @@
 +		 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +		 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
 +	 }
+ 	 int bt_vendor27_error=x9_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
+ 	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
  	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 -	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

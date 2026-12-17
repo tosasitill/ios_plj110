@@ -85,6 +85,7 @@ void sweet_surface_gpu_cleaned(uint32_t id, uint32_t seed);
 bool sweet_surface_task_mapping(task_t task, uint32_t id, uint64_t *base, uint64_t *length);
 void sweet_surface_gpu_wrote(uint32_t id);
 void sweet_surface_cpu_acquire(SweetSurface *s);
+void sweet_surface_cpu_wrote(SweetSurface *s);
 /* Async submission fences, keyed by the global render_async sequence. */
 void sweet_surface_gpu_queued(uint32_t id, uint64_t seq);
 void sweet_surface_gpu_completed(uint32_t id, uint64_t seq);

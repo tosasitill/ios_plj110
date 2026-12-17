@@ -833,9 +833,17 @@ static int reverse_reply(const struct x9_vcp_init *q,
         if (!e) e = x9_vcp_encode_vp_reply(q,&r,&common,bitdepth,out);
         return e;
     }
+    case X9_VCP_MEM_FREE: {
+        struct x9_vcp_mem_request r;
+        int32_t status = 0;
+        e = x9_vcp_parse_mem_request(q,in,X9_VCP_WIRE_BYTES,&r);
+        if (!e && (!ops || !ops->free)) e = ENOTSUP;
+        if (!e) e = ops->free(ops->cookie,epoch,end,&r,&status);
+        if (!e) e = x9_vcp_encode_mem_free_reply(q,&r,status,out);
+        return e;
+    }
     default:
-        /* Includes c006: record matching alone cannot justify d006/free.
-         * No guessing another instance's ACK/notification. Keep the bytes. */
+        /* No guessing another instance's ACK/notification. Keep the bytes. */
         return ENOTSUP;
     }
 }

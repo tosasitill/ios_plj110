@@ -58,6 +58,13 @@ impl StreamWriter {
     }
     pub fn write_le(&self, out: &mut [u8]) -> usize {
         let n = self.len_bytes().min(out.len() / 8 * 8);
+        #[cfg(target_endian = "little")]
+        // SAFETY: n <= words byte length and n <= out.len(); the ranges do not overlap
+        // (out is the ring/window mapping, words are heap-owned).
+        unsafe {
+            core::ptr::copy_nonoverlapping(self.words.as_ptr().cast::<u8>(), out.as_mut_ptr(), n);
+        }
+        #[cfg(not(target_endian = "little"))]
         for (i, w) in self.words.iter().take(n / 8).enumerate() {
             out[i * 8..i * 8 + 8].copy_from_slice(&w.to_le_bytes());
         }

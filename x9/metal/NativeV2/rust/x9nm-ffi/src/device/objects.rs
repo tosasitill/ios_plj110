@@ -8,7 +8,7 @@
 //! before the destroy has completed (the commit-sequence gate the resources use, seq_done). A
 //! commit that names a descriptor by handle is not tracked, so this gate is the only protection.
 
-use super::resources::Bo;
+use super::resources::{Bo, IdMap};
 use super::*;
 use x9nm_plan::desc::{self, DepthStencilDesc, SamplerDesc, TextureViewDesc, DESC_BYTES};
 use x9nm_plan::resource::RangeAllocator;
@@ -80,7 +80,7 @@ pub(super) struct ObjectState {
     texture_slots: Slots,
     sampler_slots: Slots,
     next_handle: u64,
-    entries: BTreeMap<u64, Entry>,
+    entries: IdMap<Entry>,
     deferred: Vec<(u64, Pending)>,
 }
 
@@ -231,10 +231,14 @@ impl Device {
         let mut g = self.inner.lock().unwrap();
         Self::check_live(&g)?;
         Self::objects_reap(&mut g);
-        if desc::attachment_only_format(view.pixel_format) {
-            // Depth/stencil: a render attachment only. The sampled TEXTURE path refuses these formats.
+        if desc::attachment_only_format(view.pixel_format)
+            && view.usage & (desc::mtl::USAGE_SHADER_READ | desc::mtl::USAGE_SHADER_WRITE) == 0
+        {
+            // Depth/stencil with no shader usage: a render attachment only, no descriptor slot.
+            // With shader read/write usage it falls through and encodes a sampled TEXTURE
+            // descriptor like any other view (shadow-map sampling, stencil reads).
             if view.usage & !(desc::mtl::USAGE_RENDER_TARGET | desc::mtl::USAGE_PIXEL_FORMAT_VIEW) != 0 {
-                return Err(Error::new(ERR_INVALID_ARG, "depth/stencil view is a render attachment only"));
+                return Err(Error::new(ERR_INVALID_ARG, "depth/stencil view usage"));
             }
             let (res_va, res_bytes) = Self::live_gpu_range(&g, resource)?;
             let _ = res_va;

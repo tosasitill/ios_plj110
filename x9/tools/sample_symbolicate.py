@@ -1,16 +1,32 @@
 import re,sys,struct,os,subprocess,bisect,collections
 LOG=sys.argv[1];PROC=sys.argv[2];ROOT=sys.argv[3]
 slide=None;mh=None;rows=[];rnd=0
-for l in open(LOG,errors='replace'):
-    if 'X9 SAMPLE: begin' in l: rnd=int(l.split('begin')[1])
-    m=re.search(r'SAMPLE: %s\[(\d+)\] slide=(0x[0-9a-f]+) mh=(0x[0-9a-f]+)'%PROC,l)
-    if m: slide=int(m.group(2),16);mh=int(m.group(3),16);continue
-    m=re.search(r'SAMPLE: %s\[\d+\] (t\d+) (.*)'%PROC,l)
+data = open(LOG, errors="replace").read()
+data = re.sub(r"0x[0-9a-f]+(?=X9 SAMPLE:)", "", data)
+records = re.split(r"(?=X9 SAMPLE:)", data)
+current = {}
+for l in records:
+    m = re.search(r"SAMPLE: begin (\d+)", l)
     if m:
-        d=m.group(2);pc=re.search(r'pc=(0x[0-9a-f]+)',d);lr=re.search(r'lr=(0x[0-9a-f]+)',d);bt=re.search(r'bt ((?:0x[0-9a-f]+ ?)*)',d)
-        sl=re.search(r'sleep=(\d+)',d);run=re.search(r'run=(\d+)',d)
-        frames=[int(pc.group(1),16)]+([int(lr.group(1),16)] if lr else [])+([int(x,16) for x in bt.group(1).split()] if bt else [])
-        rows.append((rnd,m.group(1),run.group(1) if run else '?',frames))
+        rnd=int(m.group(1)); current={}; continue
+    m=re.search(r'SAMPLE: %s\[(\d+)\] slide=(0x[0-9a-f]+) mh=(0x[0-9a-f]+)'%re.escape(PROC),l)
+    if m:
+        slide=int(m.group(2),16);mh=int(m.group(3),16);current={};continue
+    m=re.search(r'SAMPLE: %s\[(\d+)\] (t\d+) (.*)'%re.escape(PROC),l)
+    if not m: continue
+    pid,t,d=m.groups(); key=(pid,t)
+    pc=re.search(r'pc=(0x[0-9a-f]+)',d);lr=re.search(r'lr=(0x[0-9a-f]+)',d)
+    if pc:
+        run=re.search(r'run=(\d+)',d)
+        frames=[int(pc.group(1),16)]+([int(lr.group(1),16)] if lr else [])
+        bt=re.search(r'bt ((?:0x[0-9a-f]+ ?)*)',d)
+        if bt: frames.extend(int(x,16) for x in bt.group(1).split())
+        row=(rnd,t,run.group(1) if run else '?',frames);rows.append(row);current[key]=row
+    else:
+        bt=re.search(r'\bbt (\d+) (0x[0-9a-f]+)',d)
+        if bt and key in current: current[key][3].append(int(bt.group(2),16))
+if slide is None or mh is None:
+    sys.exit("No matching sample image map")
 print('slide',hex(slide),'rows',len(rows),file=sys.stderr)
 # image map
 imgs=[]
@@ -48,6 +64,7 @@ def syms(p):
         symcache[p]=(L,[x[0] for x in L])
     return symcache[p]
 def sym(a):
+    a &= 0x7fffffffff
     u=a-slide
     im=find(u)
     if not im:

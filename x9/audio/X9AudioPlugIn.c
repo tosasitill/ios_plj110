@@ -370,6 +370,21 @@ static AudioStreamBasicDescription format(UInt32 channels) {
     f.mChannelsPerFrame = channels; f.mBitsPerChannel = 32;
     return f;
 }
+/* Stream configuration is how HAL/VirtualAudio count a device's channels
+ * per scope; a device that does not answer it has 0 channels there (the
+ * Codec mic lost the record route that way and CMCapture killed the
+ * camera graph after the first displayed frame, 2026-12-17). */
+enum { X9StreamConfiguration = 'slay' }; /* kAudioDevicePropertyStreamConfiguration */
+static OSStatus replyStreamConfiguration(UInt32 channels, UInt32 inDataSize,
+                                         UInt32 *outDataSize, void *outData) {
+    if (inDataSize < sizeof(AudioBufferList)) return kAudioHardwareBadPropertySizeError;
+    AudioBufferList *list = outData;
+    memset(list, 0, sizeof(*list));
+    list->mNumberBuffers = channels ? 1 : 0;
+    if (channels) list->mBuffers[0].mNumberChannels = channels;
+    *outDataSize = sizeof(*list);
+    return 0;
+}
 #define REPLY(type, value) do { if (inDataSize < sizeof(type)) return kAudioHardwareBadPropertySizeError; *(type *)outData = (value); *outDataSize = sizeof(type); return 0; } while (0)
 #define REPLY_STR(text) REPLY(CFStringRef, CFSTR(text))
 static UInt32 latencyFrames(void) {return leadFrames();}
@@ -524,7 +539,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyConfigurationApplication: REPLY_STR("com.apple.Preferences");
         case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: REPLY(AudioObjectID, kDevice);
-        case kAudioDevicePropertyClockDomain: REPLY(UInt32, 0);
+        case kAudioDevicePropertyClockDomain: REPLY(UInt32, 1);
         case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, speakerAvailable());
         case kAudioDevicePropertyDeviceIsRunning: REPLY(UInt32, running());
         case kAudioDevicePropertyDeviceCanBeDefaultDevice:
@@ -538,6 +553,8 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyZeroTimeStampPeriod: REPLY(UInt32, X9SpeakerZeroPeriod);
         case kAudioDevicePropertyClockIsStable: REPLY(UInt32, 1);
         case kAudioDevicePropertyClockAlgorithm: REPLY(UInt32, kAudioDeviceClockAlgorithmRaw);
+        case X9StreamConfiguration: /* 'slay', AudioHardware.h is macOS-only */
+            return replyStreamConfiguration(X9_AUDIO_CHANNELS, inDataSize, outDataSize, outData);
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             if (inDataSize < 2 * sizeof(UInt32)) return kAudioHardwareBadPropertySizeError;
             ((UInt32 *)outData)[0] = 1; ((UInt32 *)outData)[1] = 2;
@@ -581,7 +598,7 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         case kAudioDevicePropertyModelUID: REPLY_STR(kHawkingUID);
         case kAudioDevicePropertyTransportType: REPLY(UInt32, kAudioDeviceTransportTypeBuiltIn);
         case kAudioDevicePropertyRelatedDevices: REPLY(AudioObjectID, kHawking);
-        case kAudioDevicePropertyClockDomain: REPLY(UInt32, 0);
+        case kAudioDevicePropertyClockDomain: REPLY(UInt32, 1);
         case kAudioDevicePropertyDeviceIsAlive: REPLY(UInt32, 1);
         case kAudioDevicePropertyDeviceIsRunning: REPLY(UInt32, __atomic_load_n(&gHawkUsers, __ATOMIC_ACQUIRE) != 0);
         case kAudioDevicePropertyDeviceCanBeDefaultDevice: REPLY(UInt32, 0);
@@ -596,6 +613,10 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
          * GetZeroTimeStamp. No physical speaker feedback is implied. */
         case kAudioDevicePropertyClockAlgorithm: REPLY(UInt32, kAudioDeviceClockAlgorithmRaw);
         case kAudioDevicePropertyClockIsStable: REPLY(UInt32, 1);
+        case X9StreamConfiguration: /* 'slay', AudioHardware.h is macOS-only */
+            return replyStreamConfiguration(
+                a->mScope == kAudioObjectPropertyScopeOutput ? 0 : 1,
+                inDataSize, outDataSize, outData);
         case kAudioDevicePropertyPreferredChannelsForStereo: {
             if (a->mScope != kAudioObjectPropertyScopeInput && a->mScope != kAudioObjectPropertyScopeGlobal)
                 return kAudioHardwareUnknownPropertyError;

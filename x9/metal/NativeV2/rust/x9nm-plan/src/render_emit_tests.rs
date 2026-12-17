@@ -58,7 +58,11 @@ fn view(format: u32, pixel: u32, layout: u16) -> TextureViewDesc {
 struct Mock {
     cpipes: Vec<(u64, ComputeShader)>,
     scratch_calls: u32,
+    scratch_requests: Vec<(u64, u64)>,
     persistent_heap: Option<u64>,
+    preload_tls: u32,
+    preload_sysvals: Vec<SysvalSlot>,
+    props: ComputeProps,
     images: Vec<(u64, ImageView)>,
     buffers: Vec<(u64, GpuRange)>,
     /// Contents of resources read at lowering (index buffers of the line-fill expansion).
@@ -201,7 +205,11 @@ impl Mock {
             },
             cpipes: vec![(3, compute_shader())],
             scratch_calls: 0,
+            scratch_requests: Vec::new(),
             persistent_heap: None,
+            preload_tls: 0,
+            preload_sysvals: Vec::new(),
+            props: ComputeProps::unverified(4),
             index_data: vec![(7, [0u16, 1, 2, 2, 3, 0].iter().flat_map(|v| v.to_le_bytes()).collect())],
             dss: vec![(6, DepthStencilDesc { depth_compare: mtl::COMPARE_ALWAYS, depth_write: false, stencil_enabled: false, front: Default::default(), back: Default::default() })],
         }
@@ -249,22 +257,41 @@ impl Resolver for Mock {
             META_RESOLVE_COLOR => (RESOLVE_SPD, 1),
             _ => (PRELOAD_ZS_SPD, 2),
         };
-        let sh = ComputeShader { spd_va, work_reg_count: 16, texture_count, texture_table: 1, sampler_count: 0, ..compute_shader() };
+        let sh = ComputeShader {
+            spd_va,
+            work_reg_count: 16,
+            tls_size: self.preload_tls,
+            sysvals: self.preload_sysvals.clone(),
+            texture_count,
+            texture_table: 1,
+            sampler_count: 0,
+            ..compute_shader()
+        };
         Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() })
     }
     /// Mock multi-output colour preload: one texture per loaded output.
     fn preload_color_mrt(&mut self, key: &PreloadColorKey) -> Result<GfxShader, PlanError> {
-        let sh = ComputeShader { spd_va: PRELOAD_MRT_SPD, work_reg_count: 16, texture_count: key.loaded_mask.count_ones(), texture_table: 1, sampler_count: 0, ..compute_shader() };
+        let sh = ComputeShader {
+            spd_va: PRELOAD_MRT_SPD,
+            work_reg_count: 16,
+            tls_size: self.preload_tls,
+            sysvals: self.preload_sysvals.clone(),
+            texture_count: key.loaded_mask.count_ones(),
+            texture_table: 1,
+            sampler_count: 0,
+            ..compute_shader()
+        };
         Ok(GfxShader { sh, points_spd_va: 0, varying_size: 0, secondary: false, ld_var: false, blend_descriptors: false, fb_fetch_mask: 0, color_outputs: 1, flags: 0, varyings: Vec::new() })
     }
     fn props(&self) -> ComputeProps {
-        ComputeProps::unverified(4)
+        self.props
     }
     fn render_heap(&mut self, _: u64) -> Result<Option<u64>, PlanError> {
         Ok(self.persistent_heap)
     }
-    fn scratch(&mut self, _: u64, _: u64) -> Result<u64, PlanError> {
+    fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError> {
         self.scratch_calls += 1;
+        self.scratch_requests.push((bytes, align));
         Ok(0x5000_0000)
     }
 }
@@ -357,6 +384,26 @@ fn reg64(words: &[u64], reg: u32) -> Option<u64> {
     let lo = written(words, reg)?;
     let is48 = words.iter().any(|w| ((w >> 48) & 0xff) as u32 == reg && (w >> 56) as u8 == (csf::move48(0, 0) >> 56) as u8);
     Some(if is48 { lo } else { lo | (written(words, reg + 1).unwrap_or(0) << 32) })
+}
+
+/// The live vertex and fragment FAU addresses at each RUN_IDVS2 in the stream.
+fn draw_fau_addresses(e: &Emitted) -> Vec<(u64, u64)> {
+    let mut regs = [0u32; 96];
+    let mut out = Vec::new();
+    for &w in e.stream.words() {
+        let op = (w >> 56) as u32;
+        let reg = ((w >> 48) & 0xff) as usize;
+        if op == cs_opcode::MOVE32 && reg < regs.len() {
+            regs[reg] = w as u32;
+        } else if op == cs_opcode::MOVE48 && reg + 1 < regs.len() {
+            regs[reg] = w as u32;
+            regs[reg + 1] = ((w >> 32) & 0xffff) as u32;
+        } else if op == cs_opcode::RUN_IDVS2 {
+            let pair = |r: usize| u64::from(regs[r]) | (u64::from(regs[r + 1]) << 32);
+            out.push((pair(idvs_sr::VERTEX_FAU as usize), pair(idvs_sr::FRAGMENT_FAU as usize)));
+        }
+    }
+    out
 }
 
 /// The draw part of a vertex/tiler stream: what follows the pass's heap setup (header stores + HEAP_SET).
@@ -1186,6 +1233,22 @@ fn vertex_fau_offset(e: &Emitted) -> usize {
     ((fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize
 }
 
+fn sparse_core_props() -> ComputeProps {
+    ComputeProps::from_caps(0x3300ff, 2048, 1024, (4 << 24) | 65536, 2048)
+}
+
+fn add_core_max_pipeline(m: &mut Mock, handle: u64) -> (usize, usize) {
+    let vs_at = 512 + 88;
+    let fs_at = 512 + 96;
+    let mut pipe = m.render_pipeline(5).unwrap();
+    pipe.vertex.sh.sysvals =
+        vec![SysvalSlot { id: draw_emit::sysval::CORE_MAX_ID, fau_offset: vs_at as u32, size: 4 }];
+    pipe.fragment.as_mut().unwrap().sh.sysvals =
+        vec![SysvalSlot { id: draw_emit::sysval::CORE_MAX_ID, fau_offset: fs_at as u32, size: 4 }];
+    m.pipes.push((handle, pipe));
+    (vs_at, fs_at)
+}
+
 #[test]
 fn vertex_shader_with_varyings_sets_the_secondary_flag_and_vary_size() {
     let e = run(&frame(11, clear_pass(), vec![direct(3, 3)])).unwrap();
@@ -1286,6 +1349,27 @@ fn direct_draw_writes_the_draw_sysvals_into_the_vertex_fau() {
 }
 
 #[test]
+fn direct_draw_writes_sparse_core_max_id_to_vs_and_fs_faus() {
+    let mut m = Mock::new();
+    m.props = sparse_core_props();
+    let (vs_at, fs_at) = add_core_max_pipeline(&mut m, 100);
+    m.pipes.iter_mut().find(|(h, _)| *h == 100).unwrap().1.vertex.sh.sysvals.push(
+        SysvalSlot { id: draw_emit::sysval::FIRST_VERTEX, fau_offset: 512 + 48, size: 4 },
+    );
+    let bytes = batch(&frame(100, clear_pass(), vec![draw_with_sysvals(7), direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let draws = draw_fau_addresses(&e);
+    assert_eq!(draws.len(), 2);
+    for (i, (vs_fau, fs_fau)) in draws.into_iter().enumerate() {
+        let vs_off = ((vs_fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+        let fs_off = ((fs_fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+        assert_eq!(le32(&e.upload, vs_off + vs_at), 21, "VS core max id, draw {i}");
+        assert_eq!(le32(&e.upload, fs_off + fs_at), 21, "FS core max id, draw {i}");
+    }
+}
+
+#[test]
 fn fragment_sampler_table_keeps_inline_runtime_and_dummy_slots_distinct() {
     let mut resolver = Mock::new();
     let pipe = &mut resolver.pipes.iter_mut().find(|(id, _)| *id == 5).unwrap().1;
@@ -1336,6 +1420,38 @@ fn indirect_draw_loads_the_arguments_and_patches_the_sysvals_on_the_gpu() {
     assert_eq!(reg64(vt, crate::cs::SCRATCH), Some(0x2000_0010), "from the argument address");
     assert_eq!(count_op(vt, cs_opcode::STORE_MULTIPLE), 2, "first vertex and base instance are patched into the FAU block");
     assert_eq!(le32(&e.upload, vertex_fau_offset(&e) + 512 + 60), 0, "is-indexed is 0 for DRAW_INDIRECT");
+}
+
+#[test]
+fn indirect_draw_writes_sparse_core_max_id_to_vs_and_fs_faus_without_a_store() {
+    let mut m = Mock::new();
+    m.props = sparse_core_props();
+    let (vs_at, fs_at) = add_core_max_pipeline(&mut m, 100);
+    let args = X9nmDrawIndirectPayload { primitive: 3, reserved: 0, indirect: tok(7), indirect_offset: 16 };
+    let bytes = batch(&frame(100, clear_pass(), vec![(x9nm_opcode::DRAW_INDIRECT, as_bytes(&args))]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let vt = after_heap_set(e.stream.words());
+    assert_eq!(count_op(vt, cs_opcode::LOAD_MULTIPLE), 1, "indirect arguments are still loaded");
+    assert_eq!(count_op(vt, cs_opcode::STORE_MULTIPLE), 0, "core max id is constant, not patched on the GPU");
+    let (vs_fau, fs_fau) = draw_fau_addresses(&e).into_iter().next().unwrap();
+    let vs_off = ((vs_fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+    let fs_off = ((fs_fau & 0x00ff_ffff_ffff_ffff) - e.upload_base) as usize;
+    assert_eq!(le32(&e.upload, vs_off + vs_at), 21);
+    assert_eq!(le32(&e.upload, fs_off + fs_at), 21);
+}
+
+#[test]
+fn other_render_sysvals_remain_refused() {
+    let mut m = Mock::new();
+    let mut pipe = m.render_pipeline(5).unwrap();
+    pipe.fragment.as_mut().unwrap().sh.sysvals =
+        vec![SysvalSlot { id: draw_emit::sysval::FIRST_VERTEX, fau_offset: 512 + 48, size: 4 }];
+    m.pipes.push((100, pipe));
+    let bytes = batch(&frame(100, clear_pass(), vec![direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let result = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP));
+    assert!(matches!(result, Err(PlanError::Unsupported("draw system value read by the fragment stage is not lowered"))));
 }
 
 #[test]
@@ -2410,4 +2526,169 @@ fn isolated_load_requires_plain_view_and_valid_pass() {
     bad = p;
     bad.tile_width = 16;
     assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Unsupported(_))));
+}
+
+fn local_storage_fields(e: &Emitted, va: u64) -> (u32, u64, u32) {
+    let at = (va - e.upload_base) as usize;
+    let shift = le32(&e.upload, at) & 0x1f;
+    let ptr = (le64(&e.upload, at + 8) & 0x0000_ffff_ffff_ffff) << 8;
+    let mode = (le32(&e.upload, at + 12) >> 28) & 0xf;
+    (shift, ptr, mode)
+}
+
+fn dcd_for_program<'a>(e: &'a Emitted, spd: u64) -> &'a [u8] {
+    for at in (0..=e.upload.len().saturating_sub(DRAW_DESC)).step_by(8) {
+        if le64(&e.upload, at + 26 * 4) == spd {
+            return &e.upload[at..at + DRAW_DESC];
+        }
+    }
+    panic!("no frame-shader DCD for program {spd:#x}");
+}
+
+#[test]
+fn render_short_tls_packs_pointer_with_zero_shift() {
+    let mut m = Mock::new();
+    let mut pipe = m.render_pipeline(5).unwrap();
+    pipe.vertex.sh.tls_size = 8;
+    m.pipes.push((100, pipe));
+
+    let bytes = batch(&frame(100, clear_pass(), vec![direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&view, &mut m, &mut up).unwrap();
+    let vt = e.stream.words();
+    let vtsd = reg64(vt, idvs_sr::VERTEX_TSD).unwrap();
+    assert_ne!(vtsd, 0);
+    assert_eq!(reg64(vt, idvs_sr::FRAGMENT_TSD), Some(vtsd), "VS and FS share the batch TSD");
+    assert_eq!(local_storage_fields(&e, vtsd), (0, SCRATCH_HEAP, 1), "8-byte TLS has shift 0 but still packs its pointer and packed mode");
+    let expected = crate::dispatch::total_tls_bytes(8, 2048, 4);
+    assert_eq!(expected, 16 * 2048 * 4);
+    assert_eq!(m.scratch_requests.iter().filter(|r| r.0 == expected).count(), 1);
+}
+
+#[test]
+fn render_tls_is_allocated_once_at_the_batch_stage_maximum() {
+    let mut m = Mock::new();
+    let mut first = m.render_pipeline(5).unwrap();
+    first.vertex.sh.tls_size = 32;
+    m.pipes.push((100, first));
+    let mut second = m.render_pipeline(5).unwrap();
+    second.fragment.as_mut().unwrap().sh.tls_size = 104;
+    m.pipes.push((101, second));
+
+    let mut cmds = frame(100, clear_pass(), vec![direct(3, 3), direct(3, 3)]);
+    cmds.extend(frame(101, clear_pass(), vec![direct(3, 3), direct(3, 3)]));
+    let bytes = batch(&cmds);
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&view, &mut m, &mut up).unwrap();
+    let vt = e.stream.words();
+    assert_eq!(count_op(vt, cs_opcode::RUN_IDVS2), 4);
+    let vtsd = reg64(vt, idvs_sr::VERTEX_TSD).unwrap();
+    assert_ne!(vtsd, 0);
+    assert_eq!(reg64(vt, idvs_sr::FRAGMENT_TSD), Some(vtsd));
+    for reg in [idvs_sr::VERTEX_TSD, idvs_sr::FRAGMENT_TSD] {
+        for w in vt.iter().filter(|w| (((**w >> 48) & 0xff) as u32 == reg) && ((**w >> 56) as u8 == (csf::move48(0, 0) >> 56) as u8)) {
+            assert_eq!(w & 0xffff_ffff_ffff, vtsd, "every draw reuses the same batch TSD");
+        }
+    }
+    assert_eq!(local_storage_fields(&e, vtsd), (3, SCRATCH_HEAP, 1), "104 bytes per thread encodes shift 3");
+    let expected = crate::dispatch::total_tls_bytes(104, 2048, 4);
+    let smaller = crate::dispatch::total_tls_bytes(32, 2048, 4);
+    assert_eq!(expected, 128 * 2048 * 4);
+    assert_eq!(m.scratch_requests.iter().filter(|r| r.0 == expected).count(), 1, "one TLS allocation at the batch maximum");
+    assert!(!m.scratch_requests.iter().any(|r| r.0 == smaller), "the earlier 32-byte stage does not allocate its own TLS");
+    assert_eq!(m.scratch_calls, 2, "one tiler heap allocation plus one TLS allocation");
+}
+
+#[test]
+fn render_stage_wls_is_explicitly_refused() {
+    let mut m = Mock::new();
+    let mut pipe = m.render_pipeline(5).unwrap();
+    pipe.fragment.as_mut().unwrap().sh.wls_size = 128;
+    m.pipes.push((100, pipe));
+    let bytes = batch(&frame(100, clear_pass(), vec![direct(3, 3)]));
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let result = emit_with(&view, &mut m, &mut up);
+    assert!(matches!(result, Err(PlanError::Unsupported("render-stage WLS is not lowered"))));
+}
+
+#[test]
+fn preload_and_resolve_reuse_the_batch_render_tsd() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.color[0].load_action = load::LOAD;
+    p.color[0].store_action = store::STORE_AND_MULTISAMPLE_RESOLVE;
+    p.color[0].resolve_view = 32;
+    let mut m = Mock::new();
+    m.preload_tls = 24;
+    for (id, img) in &mut m.images {
+        if *id == 30 || *id == 31 {
+            img.desc.texture.samples = 4;
+        }
+    }
+    let bytes = batch(&pass_cmds(&p));
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&view, &mut m, &mut up).unwrap();
+
+    let preload = dcd_for_program(&e, PRELOAD_COLOR_SPD);
+    let resolve = dcd_for_program(&e, RESOLVE_SPD);
+    let preload_tsd = le64(preload, 28 * 4);
+    let resolve_tsd = le64(resolve, 28 * 4);
+    assert_ne!(preload_tsd, 0);
+    assert_eq!(preload_tsd, resolve_tsd, "preload and resolve DCDs name the same batch TSD");
+    assert_eq!(local_storage_fields(&e, preload_tsd), (1, SCRATCH_HEAP, 1));
+    let expected = crate::dispatch::total_tls_bytes(24, 2048, 4);
+    assert_eq!(expected, 32 * 2048 * 4);
+    assert_eq!(m.scratch_requests.iter().filter(|r| r.0 == expected).count(), 1);
+    assert_eq!(m.scratch_calls, 1, "no tiler heap; one shared render TLS allocation");
+}
+
+#[test]
+fn preload_writes_sparse_core_max_id_to_the_actual_fau_slot() {
+    let mut p = clear_pass();
+    p.color[0].load_action = load::LOAD;
+    let at = 512 + 96;
+    let mut m = Mock::new();
+    m.props = sparse_core_props();
+    m.preload_sysvals = vec![SysvalSlot { id: draw_emit::sysval::CORE_MAX_ID, fau_offset: at as u32, size: 4 }];
+    let bytes = batch(&pass_cmds(&p));
+    let view = BatchView::parse(&bytes).unwrap();
+    let e = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP)).unwrap();
+    let preload = dcd_for_program(&e, PRELOAD_COLOR_SPD);
+    let fau = le64(preload, 30 * 4) & 0x00ff_ffff_ffff_ffff;
+    let off = ((fau - e.upload_base) as usize) + at;
+    assert_eq!(le64(&e.upload, off), 21, "CORE_MAX_ID writes only the 4-byte value at its reflected slot");
+}
+
+#[test]
+fn preload_other_sysvals_remain_refused() {
+    let mut p = clear_pass();
+    p.color[0].load_action = load::LOAD;
+    let mut m = Mock::new();
+    m.preload_sysvals = vec![SysvalSlot { id: draw_emit::sysval::FIRST_VERTEX, fau_offset: 512 + 48, size: 4 }];
+    let bytes = batch(&pass_cmds(&p));
+    let view = BatchView::parse(&bytes).unwrap();
+    let result = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP));
+    assert!(matches!(result, Err(PlanError::Unsupported("preload shader with system values"))));
+}
+
+#[test]
+fn preload_rejects_invalid_core_id_slots_before_allocating_the_fau() {
+    let mut p = clear_pass();
+    p.color[0].load_action = load::LOAD;
+    let bytes = batch(&pass_cmds(&p));
+    let view = BatchView::parse(&bytes).unwrap();
+    for (fau_offset, size) in [(612, 1), (FAU_MAX_WORDS * 8, 4)] {
+        let mut m = Mock::new();
+        m.preload_sysvals = vec![SysvalSlot { id: draw_emit::sysval::CORE_MAX_ID, fau_offset, size }];
+        let result = emit_with(&view, &mut m, &mut Upload::new(UP_BASE, UP_CAP));
+        if size == 4 {
+            assert!(matches!(result, Err(PlanError::Unsupported("FAU block larger than the 8-bit count"))));
+        } else {
+            assert!(matches!(result, Err(PlanError::Malformed("CORE_MAX_ID must occupy one 32-bit word"))));
+        }
+    }
 }

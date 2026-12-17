@@ -136,6 +136,33 @@ nm_mali_build_fb_fetch(nir_builder *b, unsigned rt, unsigned bit_size, nir_alu_t
                             .io_semantics = sem);
 }
 
+nir_def *
+nm_mali_build_imageblock_read(nir_builder *b, unsigned rt, unsigned bit_size,
+                              nir_alu_type type, nir_def *sample)
+{
+   nir_def *texel = nm_mali_build_fb_fetch(b, rt, bit_size, type, sample);
+   b->shader->info.outputs_read |= BITFIELD64_BIT(FRAG_RESULT_DATA0 + rt);
+   b->shader->info.fs.uses_fbfetch_output = true;
+   return texel;
+}
+
+void
+nm_mali_build_imageblock_write(nir_builder *b, unsigned rt, nir_def *value,
+                               nir_alu_type type, nir_def *sample)
+{
+   const gl_frag_result loc = (gl_frag_result)(FRAG_RESULT_DATA0 + rt);
+   nir_io_semantics sem = {0};
+   sem.location = loc;
+   sem.num_slots = 1;
+   sem.fb_fetch_output = 1;
+   nir_def *conv = nir_load_rt_conversion_pan(b, .base = rt, .src_type = type);
+   /* src order per Mesa bi_emit_st_tile: value, position, coverage, conversion. */
+   nir_store_tile_pan(b, value, pan_nir_tile_location_sample(b, loc, sample),
+                      pan_nir_tile_default_coverage(b), conv,
+                      .src_type = type, .io_semantics = sem);
+   b->shader->info.outputs_written |= BITFIELD64_BIT(loc);
+}
+
 /* ------------------------------------------------------------------------- */
 /* Buffers -> global memory                                                   */
 /* ------------------------------------------------------------------------- */

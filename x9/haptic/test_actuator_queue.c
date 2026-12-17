@@ -102,7 +102,7 @@ static uint64_t mock_absolute_time(void){return mock_ticks;}
 static void enqueue(AudioServerPlugInDriverRef d,unsigned cycle_index)
 {
     AudioServerPlugInIOCycleInfo cycle={0};
-    int16_t pcm[FRAMES]={1};
+    int16_t pcm[FRAMES*2]={1,1};
     cycle.mOutputTime.mFlags=kAudioTimeStampSampleTimeValid;
     cycle.mOutputTime.mSampleTime=(double)cycle_index*FRAMES;
     assert((*d)->DoIOOperation(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,

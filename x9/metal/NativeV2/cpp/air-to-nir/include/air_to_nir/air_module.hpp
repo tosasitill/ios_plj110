@@ -230,6 +230,11 @@ enum class AirArgKind : uint8_t {
     RenderTargetInput,
     ArgumentBuffer,
     VisibleFunctionTable,
+    // Metal tile-memory imageblock (kernel [[imageblock]] / fragment
+    // [[imageblock_data]]). Appended last: existing values are persisted
+    // in shader-cache keys / reflection, do not renumber.
+    ImageBlock,
+    ImageBlockData,
 };
 
 enum class AirInterpMode : uint8_t {
@@ -299,6 +304,7 @@ enum class AirOutputKind : uint8_t {
     Layer,
     ViewportIndex,
     ClipDistance,
+    ImageBlockData, // fragment [[imageblock_data]] return struct (appended, no renumber)
 };
 
 struct AirOutputMeta {

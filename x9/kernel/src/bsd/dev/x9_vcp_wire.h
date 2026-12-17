@@ -66,6 +66,7 @@
 #define X9_VCP_MEM_ALLOC 0xc005u /* per-instance variant, not service SHM */
 #define X9_VCP_MEM_ALLOC_DONE 0xd005u
 #define X9_VCP_MEM_FREE 0xc006u
+#define X9_VCP_MEM_FREE_DONE 0xd006u
 #define X9_VCP_MEM_OP_BYTES 64u
 #define X9_VCP_MEM_ABI_MT6993_CAPTURE1 1u
 #define X9_VCP_MEM_SW 0u
@@ -467,6 +468,18 @@ int x9_vcp_encode_mem_alloc_reply(const struct x9_vcp_init *,
  */
 int x9_vcp_match_mem_free(const struct x9_vcp_mem_request *,
                           const struct x9_vcp_mem_record *);
+/* Encode c006->d006 after the provider has durably retired the exact matched
+ * record. Stock handle_vdec_mem_free (vdec_vcp_if.c:518-558, dispatch :883)
+ * replies with the same mem_op, only msg_id flipped and status set by the
+ * free; mem fields are echoed unchanged. status must be 0 or negative Linux
+ * wire value. Unlike stock, a not-found free never reaches this encoder:
+ * the provider fails closed instead of replying status0 for a foreign,
+ * stale or duplicate object. Record retirement is NOT DMA reuse: DEVICE
+ * slices stay quarantined until whole-domain retirement. */
+int x9_vcp_encode_mem_free_reply(const struct x9_vcp_init *,
+                                 const struct x9_vcp_mem_request *,
+                                 int32_t status,
+                                 uint8_t out[X9_VCP_WIRE_BYTES]);
 
 struct x9_vcp_wait_request {
     uint32_t service_id, request_context_id, hardware_id, reserved;

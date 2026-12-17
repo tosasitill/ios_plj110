@@ -316,6 +316,20 @@ attach hook 未触发且 MG 行为 0，即坐实门控在 MG；若 MG 为 1 而 
 - `X9Vendor16.c`仅在显式 `X9_BT_VENDOR=MT6653`、正确UUID/指令与完整board结果为0时安装type0路由；
   null vendor ops返回原生NOT_IMPLEMENTED，不伪造BCM私有能力或成功；保留generic callback及supported-commands真实status。
   LE features回调的日志分支也保留入口status（x20保存，不把日志返回值当作成功），原生8 B mask存储不改。
+- `X9Vendor27.c`（24A446 type-0 兼容桥，默认开，`x9_bt_vendor=0` 或 env
+  `X9_BT_VENDOR=0` 关）：bluetoothd 二进制证据——chip 枚举 0=THIRD_PARTY_DONGLE，
+  type-0 下 VSC 支持位图全空、原厂栈不发厂商 VSC、不伪造成功。桥 dylib 构造器
+  校验进程路径+UUID+9 处 guard 后 COW 改 4 个字（两构造器 `mov x20,xzr`、两
+  setter `str wzr`），任一不符不改。`build_vendor27.py` 构建 arm64e dylib 并把
+  字节+SHA256 生成进 `x9/kernel/generated/x9_bt_vendor27.inc`；PID1 按 camera
+  bridge 模式安装到 `/private/var/x9/bluetooth/24A446/lib/X9Vendor27.dylib`，
+  kern_exec 按 AppSync 模式 hash 校验后注入 `/usr/sbin/bluetoothd`。
+  `test_vendor27.py` 对 pinned 原件核 4 edit/9 guard/vtable 槽位（原件不在
+  `x9/out/bt-24A446/` 时 skip）。`X9BluetoothTransport` 默认名改为 `bluetooth`
+  （`x9_bt_discovery=0` 恢复 bootstrap 名）并发布 ADT
+  `/arm-io/bluetooth` 的真实 `local-mac-address`。真机验收：bluetoothd 日志
+  `X9 vendor27: native type0 routing installed`、无 Broadcom VSC STATUS 701
+  重启循环、扫描/配对。
 - `X9Capabilities16.c`绑定真实supported commands/local/LE features，发布扩展扫描/广播、periodic、PAST、coded/2M PHY及广播数量。
   广播数量通过真实203b查询（软件容量上限5），回包前不发布部分能力；原provider once初始化后才同步缓存和标准HCI selector。
   日志分开报告controller实际数量和native分配slots，拒绝203b成功回复中超出0..0xf0的数量，避免MIN把畸形回复变成5。

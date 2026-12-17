@@ -16,7 +16,7 @@ struct RenderKernelGroup {
   * group holds no hardware slot; its CSG state (if it was ever started) is in
   * saved[] and comes back through RESUME on whatever slot it gets next. */
  unsigned va_index;
- bool bound,saved_valid;
+ bool bound,saved_valid,storage_synced[3];
  X9RenderContext *ctx;
  uint64_t last_use;
  uint8_t *saved;uint32_t saved_bytes;
@@ -393,7 +393,8 @@ static IOReturn render_group_bind(X9RenderContext *c,RenderKernelGroup *g,unsign
  g->slot=s;g->bound=true;g->ctx=c;render_slot_groups[s]=g;
  return kIOReturnSuccess;
 }
-static bool render_span_sync(X9RenderResource &r,uint64_t off,uint64_t bytes) {
+static bool render_span_sync(X9RenderResource &r,uint64_t off,uint64_t bytes);
+static bool render_span_sync_segment(X9RenderResource &r,uint64_t off,uint64_t bytes) {
  vm_offset_t gpu=resident->gpu;
  if(!bytes||((off|bytes)&(gpu_page-1))||off>r.bytes||bytes>r.bytes-off)return false;
  IOByteCount span=0;uint64_t pa=r.memory->getPhysicalSegment(off,&span,kIOMemoryMapperNone);
@@ -409,6 +410,22 @@ static bool render_span_sync(X9RenderResource &r,uint64_t off,uint64_t bytes) {
  }while(mach_absolute_time()<end);
  if(!done)return false;
  gw(gpu,0x24,1u<<20);gw64(gpu,0xd0,old0);gw64(gpu,0xd8,old1);return true;
+}
+/* Storage need not be physically contiguous: a span crossing a segment
+ * boundary must sync per segment (as render_range_sync always did).
+ * Requiring one segment for the whole span made the second submit of a
+ * fragmented storage fail here and quarantine the client (2026-12-17
+ * iconservicesagent id=2, phase=storage-sync, insert=extract). */
+static bool render_span_sync(X9RenderResource &r,uint64_t off,uint64_t bytes) {
+ if(!bytes||((off|bytes)&(gpu_page-1))||off>r.bytes||bytes>r.bytes-off)return false;
+ while(bytes) {
+  IOByteCount span=0;
+  if(!r.memory->getPhysicalSegment(off,&span,kIOMemoryMapperNone))return false;
+  if(span>bytes)span=bytes;
+  if(!span||(span&(gpu_page-1))||!render_span_sync_segment(r,off,span))return false;
+  off+=span;bytes-=span;
+ }
+ return true;
 }
 static bool render_page_sync(X9RenderResource &r,uint64_t off) {
  return render_span_sync(r,off,gpu_page);
@@ -795,7 +812,7 @@ struct RenderJobState {
  unsigned coh_samples;
  uint64_t scope_uncovered,scope_uncovered_bytes,scope_uncovered_max;
  uint64_t scope_hold_bytes[2];
- uint64_t dirty_entries,dirty_bytes,dirty_skip_res;
+ uint64_t dirty_entries,dirty_bytes,dirty_skip_res,storage_sync_bytes;
  bool dirty_overflow;
  uint64_t end,next_sync;
  uint64_t gts_ring,gts_seen;   /* x9gt: GPU TIMESTAMP after the doorbell / when the fence was seen */
@@ -848,32 +865,31 @@ static void render_gpu_ts_account(RenderJobState *st) {
 }
 static IOReturn render_submit_uncertain(RenderJobState *st);
 /* gpu-wait (x9g bit 1). 306: wait_us 2.7 ms/job (76% of the kernel time),
- * run ~2.9 ms. poll_pause() spins 64x16us (~1 ms), then sleeps 100 us for 20
- * polls, then 1 ms; and the fence page was re-acquired only every 1 ms once
- * the spin ended, so a job finishing at 1-3 ms was noticed up to 1 ms late.
- * Now: same spin, then 100 us sleeps up to ~20 ms with the fence page
- * re-acquired on every poll (one 4 KiB PA-range GPU cache op, same as the
- * spin phase already does), then the old 1 ms cadence. Completion checks,
- * error/guard checks, deadlines and every cache/AS step are unchanged. */
-static constexpr unsigned render_fast_poll_limit=poll_spin_limit+200;
-static constexpr unsigned render_fence_spin_limit=4;   /* 64us spin, then 100us WFI sleep */
+ * run ~2.9 ms. The fence page is re-acquired on every poll (one 4 KiB
+ * PA-range GPU cache op per poll) so a finished job is noticed within one
+ * sleep quantum. Power: a flat 100us quantum for 20ms meant ~27 wakeups
+ * plus ~27 GPU cache ops for an average 2.7ms job (thousands per second at
+ * frame rate, each keeping a CPU cluster out of idle). The quantum now
+ * grades with elapsed wait: 100us to ~1.5ms (short jobs keep the old notice
+ * latency), 250us to ~4.5ms, 500us to ~8.5ms, then 1ms. An average job
+ * takes ~23 polls instead of ~31, a 10ms job ~40 instead of ~104; mean
+ * notice delay grows by at most half the current quantum (<=125us in the
+ * common 1.5-4.5ms band). Completion checks, error/guard checks, deadlines
+ * and every cache/AS step are unchanged. */
+static constexpr unsigned render_fence_spin_limit=4;   /* 64us spin, then graded WFI sleep */
 static bool render_fence_poll_fast() {
  static int mode=-1;
- if(mode<0){mode=sweet_x9_perf(1)?1:0;IOLog("X9 RENDER WAIT: fence page acquire every poll, 100us quanta to ~20ms %s (x9g bit 1)\n",mode?"ON":"off");}
+ if(mode<0){mode=sweet_x9_perf(1)?1:0;IOLog("X9 RENDER WAIT: fence page acquire every poll, graded 100/250/500us quanta %s (x9g bit 1)\n",mode?"ON":"off");}
  return mode==1;
 }
 static void render_fence_pause(unsigned *polls) {
  if(*polls<render_fence_spin_limit){poll_pause(polls);return;}
- if(!render_fence_poll_fast()||*polls>=render_fast_poll_limit){
-  unsigned n=(*polls)++;
-  if(n>=poll_short_limit){sleep_ms();return;}
-  uint64_t until;clock_interval_to_deadline(100,NSEC_PER_USEC,&until);
-  (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
-  return;
- }
- (*polls)++;
- uint64_t until;clock_interval_to_deadline(100,NSEC_PER_USEC,&until);
- (void)assert_wait_deadline(&sleep_cookie,THREAD_UNINT,until);thread_block(THREAD_CONTINUE_NULL);
+ unsigned n=(*polls)++;
+ if(!render_fence_poll_fast()){sleep_ms();return;}
+ if(n<render_fence_spin_limit+14){sleep_us(100);return;}
+ if(n<render_fence_spin_limit+26){sleep_us(250);return;}
+ if(n<render_fence_spin_limit+34){sleep_us(500);return;}
+ sleep_ms();
 }
 /* One snapshot buffer serves the whole engine: the worker is the only caller
  * and its phases run sequentially (publish1, publish2, reap1, reap2). */
@@ -1222,7 +1238,21 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
  st->root=root;
  park_restore.armed=false;   /* hardware phase: failures are uncertain, success re-parks */
  if(resume)c->exposed=true;  /* cold path: x9_render_memory_publish set it */
- for(unsigned i=0;i<3;i++)if(((st->active)&(1u<<i))&&!render_range_sync(g->storage[i]))return render_submit_uncertain(st);
+ for(unsigned i=0;i<3;i++)if((st->active)&(1u<<i)) {
+  /* Power: the PA-range FULL sync used to cover the whole 64 KiB storage
+   * on every submit. Only the rotating body page and the fence/marker page
+   * (0x8000) are rewritten per job; the ring (0..0x4000) is immutable after
+   * group creation and 0x9000.. is guard/unused. First submit still syncs
+   * everything (a recycled PA may hold stale GPU L2 lines for the ring);
+   * later submits sync body-page..0x9000 only (8-20 KiB, ~14 KiB average
+   * instead of 64 KiB per stream). */
+  uint64_t body_off=host_page+((g->producer[i]/render_packet_bytes)%4)*gpu_page;
+  uint64_t sync_bytes=g->storage_synced[i]?0x9000-body_off:render_storage_bytes;
+  bool synced=g->storage_synced[i]?render_span_sync(g->storage[i],body_off,sync_bytes)
+                                   :render_range_sync(g->storage[i]);
+  if(!synced)return render_submit_uncertain(st);
+  g->storage_synced[i]=true;st->storage_sync_bytes+=sync_bytes;
+ }
  st->times[3]=mach_absolute_time();
  st->phase=resume?"gpu-flush(parked AS1)":"gpu-flush-and-as-install";
  if(!resume&&(!flush_gpu(gpu)||!install_as(gpu,root,1)))return render_submit_uncertain(st);
@@ -1286,7 +1316,7 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
    // Keep the same private-page sync and all fence/extract/guard checks.
    // While poll_pause() is still spinning, acquire on every poll so a short
    // job is seen within ~16us; after that, acquire at1ms as before.
-   st->next_sync=(st->polls<render_fence_spin_limit||(render_fence_poll_fast()&&st->polls<render_fast_poll_limit))?0:deadline_ms(1);
+   st->next_sync=(st->polls<render_fence_spin_limit||render_fence_poll_fast())?0:deadline_ms(1);
    st->phase="completion-wait";
   }
   st->done=true;
@@ -1416,6 +1446,7 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
   static uint64_t lc_total[2]={0,0},lc_clean_total=0;
   static uint64_t wc_total[2]={0,0};
   static uint64_t dirty_total_entries=0,dirty_total_bytes=0,dirty_total_skip=0;
+  static uint64_t fence_poll_total=0,storage_sync_total=0;
   static uint64_t scope_total[2]={0,0},scope_entries=0,scope_holds=0;
   static uint64_t unc_n=0,unc_bytes=0,unc_max=0;
   unc_n+=st->scope_uncovered;unc_bytes+=st->scope_uncovered_bytes;if(st->scope_uncovered_max>unc_max)unc_max=st->scope_uncovered_max;
@@ -1430,7 +1461,8 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
   for(unsigned i=0;i<7;i++){uint64_t ns=0;absolutetime_to_nanoseconds(st->times[i+1]-st->times[i],&ns);total[i]+=ns;}
   if(st->plan_rebuilt)plan_rebuilds++;else plan_reuses++;
   for(unsigned i=0;i<2;i++){hole_total[i]+=st->holes_saved[i];span_total[i]+=plan->count[i];}
-  count++;absolutetime_to_nanoseconds(st->times[7]-began,&elapsed);
+  count++;fence_poll_total+=st->polls;storage_sync_total+=st->storage_sync_bytes;
+  absolutetime_to_nanoseconds(st->times[7]-began,&elapsed);
   cache_total[0]+=st->cache_bytes[0];cache_total[1]+=st->cache_bytes[1];ready_mask|=st->shader_ready_seen;
   skipped_total[0]+=st->private_skip[0];skipped_total[1]+=st->private_skip[1];
   initial_total+=st->initial_bytes;fallback_total+=st->fallback_bytes;
@@ -1440,8 +1472,8 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
    IOLog("X9 RENDER timing: elapsed_ms=%llu jobs=%llu owner_us=%llu pre_cache_us=%llu storage_us=%llu start_us=%llu wait_us=%llu retire_us=%llu post_cache_us=%llu max_job_us=%llu;averages,not shader time\n",
     elapsed/1000000,count,total[0]/count/1000,total[1]/count/1000,total[2]/count/1000,total[3]/count/1000,
     total[4]/count/1000,total[5]/count/1000,total[6]/count/1000,max_ns/1000);
-   IOLog("X9 RENDER cache: jobs=%llu pre_bytes_avg=%llu post_bytes_avg=%llu shader_ready_seen=%llx allowed=%llx;READY snapshots,not utilization\n",
-    count,cache_total[0]/count,cache_total[1]/count,ready_mask,resident->caps.shader_present);
+   IOLog("X9 RENDER cache: jobs=%llu pre_bytes_avg=%llu post_bytes_avg=%llu fence_polls_avg=%llu storage_sync_avg=%llu shader_ready_seen=%llx allowed=%llx;READY snapshots,not utilization\n",
+    count,cache_total[0]/count,cache_total[1]/count,fence_poll_total/count,storage_sync_total/count,ready_mask,resident->caps.shader_present);
    IOLog("X9 RENDER cache-scope: jobs=%llu private_pre_skip_avg=%llu private_post_skip_avg=%llu initial_clean_avg=%llu full_fallback_avg=%llu;exact union of all GPU mappings,indirect included\n",
     count,skipped_total[0]/count,skipped_total[1]/count,initial_total/count,fallback_total/count);
    IOLog("X9 RENDER cache-dirty: jobs=%llu entries_avg=%llu bytes_avg=%llu skipped_res_avg=%llu;client clean ranges maintained at publish (x9dc)\n",
@@ -1487,7 +1519,7 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
    lc_clean_total=0;
    cache_total[0]=cache_total[1]=ready_mask=0;
    skipped_total[0]=skipped_total[1]=initial_total=fallback_total=0;
-   began=st->times[7];count=0;bzero(total,sizeof(total));max_ns=0;
+   began=st->times[7];count=0;bzero(total,sizeof(total));max_ns=0;fence_poll_total=storage_sync_total=0;
   }
  }
  if(request->submission_id<=4||request->submission_id%120==0)

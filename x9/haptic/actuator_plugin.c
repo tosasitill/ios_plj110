@@ -1,6 +1,8 @@
 /* Native iOS Actuator HAL. Property/COM convention: HakiOS audio_plugin.c
  * and X9Microphone (MIT; LICENSE.hakios). No Apple file patching or UIKit
- * swizzling: VirtualAudio/CoreHaptics deliver their original mixed S16 PCM.
+ * swizzling: VirtualAudio/CoreHaptics deliver stereo S16 PCM (HapticSynth AU haptic bus
+ * is 2-chan 48 kHz; a mono device format made AVHapticServer bail with
+ * -10868 on 2026-12-17). WriteMix downmixes to the mono kernel queue.
  * IO only copies into a bounded queue; all syscalls/notifications are deferred.
  */
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -288,8 +290,9 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
 }
 static OSStatus config(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt64 a,__unused void *i)
 {return o==ACTUATOR?0:'!obj';}
+enum { X9StreamConfiguration = 0x736c6179 }; /* slay; AudioHardware.h is macOS-only */
 static AudioStreamBasicDescription format(void)
-{return (AudioStreamBasicDescription){48000,kAudioFormatLinearPCM,kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,2,1,2,1,16,0};}
+{return (AudioStreamBasicDescription){48000,kAudioFormatLinearPCM,kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,4,1,4,2,16,0};}
 struct value {UInt32 size;bool exists,string;union {UInt32 words[2];Float64 number;CFStringRef str;
     AudioValueRange range;AudioStreamBasicDescription pcm;AudioStreamRangedDescription ranged;
     AudioBufferList buffers;AudioChannelLayout layout;} data;};
@@ -339,16 +342,26 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
             else EMPTY();
             break;
         case kAudioObjectPropertyControlList:EMPTY();break;
+        /* HAL/VirtualAudio count channels from the stream configuration,
+         * not the stream format (speaker/mic lost their routes that way,
+         * 2026-12-17). Actuator is stereo out, no input. */
+        case X9StreamConfiguration: /* kAudioDevicePropertyStreamConfiguration */
+            v.exists=true;v.size=sizeof(AudioBufferList);
+            v.data.buffers.mNumberBuffers=output?1:0;
+            if(output){v.data.buffers.mBuffers[0].mNumberChannels=2;
+                v.data.buffers.mBuffers[0].mDataByteSize=0;
+                v.data.buffers.mBuffers[0].mData=NULL;}
+            break;
         case kAudioDevicePropertyPreferredChannelsForStereo:
-            v.exists=true;v.size=8;v.data.words[0]=v.data.words[1]=1;break;
+            v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=2;break;
         case kAudioDevicePropertyPreferredChannelLayout:
             v.exists=true;v.size=offsetof(AudioChannelLayout,mChannelDescriptions);
-            v.data.layout.mChannelLayoutTag=output?kAudioChannelLayoutTag_Mono:kAudioChannelLayoutTag_UseChannelDescriptions;break;
+            v.data.layout.mChannelLayoutTag=output?kAudioChannelLayoutTag_Stereo:kAudioChannelLayoutTag_UseChannelDescriptions;break;
         case kAudioDevicePropertyDeviceUID:STR("Actuator");break;
         case kAudioDevicePropertyModelUID:STR("Actuator");break; /* HakiOS D22: VirtualAudio keys d22_actuator_general on UID==ModelUID */
         case kAudioDevicePropertyTransportType:WORD(kAudioDeviceTransportTypeBuiltIn);break;
         case kAudioDevicePropertyRelatedDevices:WORD(ACTUATOR);break;
-        case kAudioDevicePropertyClockDomain:WORD(0);break;
+        case kAudioDevicePropertyClockDomain:WORD(1);break;
         case X9FrameSize:
             if(x9_frame_address(a))WORD(__atomic_load_n(&actuator_frames,__ATOMIC_ACQUIRE));
             break;
@@ -409,7 +422,7 @@ static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
     const AudioStreamBasicDescription *f=data,expected=format();
     return f->mSampleRate==48000 && f->mFormatID==expected.mFormatID && f->mFormatFlags==expected.mFormatFlags &&
-        f->mBytesPerPacket==2 && f->mFramesPerPacket==1 && f->mBytesPerFrame==2 && f->mChannelsPerFrame==1 && f->mBitsPerChannel==16?0:'!dat';
+        f->mBytesPerPacket==4 && f->mFramesPerPacket==1 && f->mBytesPerFrame==4 && f->mChannelsPerFrame==2 && f->mBitsPerChannel==16?0:'!dat';
 }
 static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
@@ -475,7 +488,7 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(!c || !c->running || !live_io_locked())e='nope';
     Float64 sample=cycle->mOutputTime.mSampleTime;
     uint32_t hash=2166136261u;const uint8_t *bytes=buffer;
-    for(unsigned i=0;i<frames*2;i++)hash=(hash^bytes[i])*16777619u;
+    for(unsigned i=0;i<frames*4;i++)hash=(hash^bytes[i])*16777619u;
     bool duplicate=cycle_valid && sample==last_sample && frames==last_frames && hash==last_hash;
     if(!e && !duplicate) {
         if(cycle_valid && sample<last_sample+last_frames)e='!dat';
@@ -497,7 +510,7 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
             if(e){pthread_mutex_unlock(&lock);return e;}
             unsigned n=(first+count)%QUEUE;struct x9_haptic_packet *p=&queue[n];
             p->version=1;p->frames=frames;p->generation=generation;
-            memcpy(p->samples,buffer,frames*2);due_at[n]=due;++count;
+            const int16_t *stereo=buffer;for(unsigned i=0;i<frames;i++)p->samples[i]=(int16_t)(((int32_t)stereo[2*i]+stereo[2*i+1])/2);due_at[n]=due;++count;
             last_sample=sample;last_frames=frames;last_hash=hash;last_due=due;cycle_valid=true;
         }
     }

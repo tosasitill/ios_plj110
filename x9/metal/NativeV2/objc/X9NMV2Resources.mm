@@ -15,6 +15,7 @@
 #import "X9NMV2Internal.h"
 #import "X9NMV2HeapLayout.h"
 #include <string.h>
+#include <memory>
 
 static inline X9nmDevice *x9nmv2_dev(id device) {
     X9NMV2State *st = x9nmv2_state(device);
@@ -248,6 +249,183 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
     }
 }
 
+// YCbCr 4:2:0 -> RGBA8 conversion, optimized path.
+// Chroma contributions are computed once per 2x2 block (the scalar version recomputed
+// them 4x) and, on arm64, 8 pixels at a time with NEON. Large frames split row pairs
+// across cores. Arithmetic matches the original BT.601 fixed-point coefficients.
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include <arm_neon.h>
+#define X9NM_YCBCR_NEON 1
+#endif
+
+struct X9nmYcbcrCtx {
+    const uint8_t *yPlane;
+    const uint8_t *cPlane;
+    size_t yStride;
+    size_t cStride;
+    uint8_t *dst;
+    uint64_t dstStride;
+    NSUInteger w;
+    NSUInteger h;
+    bool full;
+};
+
+static inline void x9nm_ycbcr_chroma_adds(bool full, int cb, int cr, int *rAdd, int *gAdd, int *bAdd) {
+    if (full) {
+        *rAdd = 91881 * cr >> 16;
+        *gAdd = -(22554 * cb >> 16) - (46802 * cr >> 16);
+        *bAdd = 116130 * cb >> 16;
+    } else {
+        *rAdd = 104597 * cr >> 16;
+        *gAdd = -(25675 * cb >> 16) - (53279 * cr >> 16);
+        *bAdd = 132252 * cb >> 16;
+    }
+}
+
+static inline uint8_t x9nm_ycbcr_clamp(int v) { return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+// Convert one pair of rows (yy and yy+1 when present) sharing one chroma row.
+static void x9nm_ycbcr_convert_row_pair(const X9nmYcbcrCtx *c, NSUInteger yy) {
+    const uint8_t *yRow0 = c->yPlane + yy * c->yStride;
+    const uint8_t *yRow1 = (yy + 1 < c->h) ? c->yPlane + (yy + 1) * c->yStride : NULL;
+    const uint8_t *cRow = c->cPlane + (yy / 2) * c->cStride;
+    uint8_t *dst0 = c->dst + yy * c->dstStride;
+    uint8_t *dst1 = yRow1 ? c->dst + (yy + 1) * c->dstStride : NULL;
+    NSUInteger xx = 0;
+#if X9NM_YCBCR_NEON
+    // 8 pixels per iteration: 4 chroma pairs duplicated horizontally, adds reused for both rows.
+    static const uint8_t cbIdx[8] = {0, 0, 2, 2, 4, 4, 6, 6};
+    static const uint8_t crIdx[8] = {1, 1, 3, 3, 5, 5, 7, 7};
+    const uint8x8_t cbSel = vld1_u8(cbIdx);
+    const uint8x8_t crSel = vld1_u8(crIdx);
+    const int32_t rCoef = c->full ? 91881 : 104597;
+    const int32_t gCbCoef = c->full ? 22554 : 25675;
+    const int32_t gCrCoef = c->full ? 46802 : 53279;
+    const int32_t bCoef = c->full ? 116130 : 132252;
+    for (; xx + 8 <= c->w; xx += 8) {
+        uint8x8_t c8 = vld1_u8(cRow + xx);   // xx even: byte offset == pixel offset (2 bytes / 2 px)
+        int16x8_t cb16 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vtbl1_u8(c8, cbSel))), vdupq_n_s16(128));
+        int16x8_t cr16 = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vtbl1_u8(c8, crSel))), vdupq_n_s16(128));
+        int32x4_t cb[2] = {vmovl_s16(vget_low_s16(cb16)), vmovl_s16(vget_high_s16(cb16))};
+        int32x4_t cr[2] = {vmovl_s16(vget_low_s16(cr16)), vmovl_s16(vget_high_s16(cr16))};
+        int32x4_t rAdd[2], gAdd[2], bAdd[2];
+        for (int k = 0; k < 2; ++k) {
+            rAdd[k] = vshrq_n_s32(vmulq_n_s32(cr[k], rCoef), 16);
+            gAdd[k] = vnegq_s32(vaddq_s32(vshrq_n_s32(vmulq_n_s32(cb[k], gCbCoef), 16),
+                                          vshrq_n_s32(vmulq_n_s32(cr[k], gCrCoef), 16)));
+            bAdd[k] = vshrq_n_s32(vmulq_n_s32(cb[k], bCoef), 16);
+        }
+        const uint8_t *yRows[2] = {yRow0, yRow1};
+        uint8_t *dstRows[2] = {dst0, dst1};
+        for (int row = 0; row < 2; ++row) {
+            if (!yRows[row]) continue;
+            uint16x8_t y16 = vmovl_u8(vld1_u8(yRows[row] + xx));
+            int32x4_t yv[2] = {vmovl_s16(vreinterpret_s16_u16(vget_low_u16(y16))),
+                               vmovl_s16(vreinterpret_s16_u16(vget_high_u16(y16)))};
+            uint16x4_t r16[2], g16[2], b16[2];
+            for (int k = 0; k < 2; ++k) {
+                int32x4_t base = c->full ? yv[k]
+                    : vshrq_n_s32(vmulq_n_s32(vsubq_s32(yv[k], vdupq_n_s32(16)), 76309), 16);
+                r16[k] = vqmovun_s32(vaddq_s32(base, rAdd[k]));
+                g16[k] = vqmovun_s32(vaddq_s32(base, gAdd[k]));
+                b16[k] = vqmovun_s32(vaddq_s32(base, bAdd[k]));
+            }
+            uint8x8x4_t out;
+            out.val[0] = vqmovn_u16(vcombine_u16(r16[0], r16[1]));
+            out.val[1] = vqmovn_u16(vcombine_u16(g16[0], g16[1]));
+            out.val[2] = vqmovn_u16(vcombine_u16(b16[0], b16[1]));
+            out.val[3] = vdup_n_u8(255);
+            vst4_u8(dstRows[row] + xx * 4, out);
+        }
+    }
+#endif
+    for (; xx < c->w; xx += 2) {
+        int cb = cRow[xx] - 128, cr = cRow[xx + 1] - 128;   // xx even or last odd pixel: pair offset == xx (xx even here unless w odd tail handled below)
+        if (xx & 1) { cb = cRow[xx - 1] - 128; cr = cRow[xx] - 128; }
+        int rAdd, gAdd, bAdd;
+        x9nm_ycbcr_chroma_adds(c->full, cb, cr, &rAdd, &gAdd, &bAdd);
+        const uint8_t *yRows[2] = {yRow0, yRow1};
+        uint8_t *dstRows[2] = {dst0, dst1};
+        for (int row = 0; row < 2; ++row) {
+            if (!yRows[row]) continue;
+            for (NSUInteger px = xx; px < MIN(xx + 2, c->w); ++px) {
+                int Y = yRows[row][px];
+                int base = c->full ? Y : (76309 * (Y - 16) >> 16);
+                uint8_t *d = dstRows[row] + px * 4;
+                d[0] = x9nm_ycbcr_clamp(base + rAdd);
+                d[1] = x9nm_ycbcr_clamp(base + gAdd);
+                d[2] = x9nm_ycbcr_clamp(base + bAdd);
+                d[3] = 255;
+            }
+        }
+    }
+}
+
+static void x9nm_ycbcr_convert(const X9nmYcbcrCtx *c) {
+    NSUInteger pairs = (c->h + 1) / 2;
+    // Parallelize only where it pays: >=1 Mpx. Chunks of row pairs, bounded fan-out.
+    if ((uint64_t)c->w * c->h >= (1u << 20) && pairs >= 8) {
+        NSUInteger chunks = MIN((NSUInteger)8, pairs);
+        dispatch_apply(chunks, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t chunk) {
+            NSUInteger begin = pairs * chunk / chunks;
+            NSUInteger end = pairs * (chunk + 1) / chunks;
+            for (NSUInteger p = begin; p < end; ++p) x9nm_ycbcr_convert_row_pair(c, p * 2);
+        });
+    } else {
+        for (NSUInteger p = 0; p < pairs; ++p) x9nm_ycbcr_convert_row_pair(c, p * 2);
+    }
+}
+
+// Cross-texture cache: compositors may recreate the MTLTexture for the same IOSurface
+// every frame; seed equality then makes conversion pure waste. Retaining the surface
+// prevents IOSurfaceID reuse from aliasing a different image. Bounded: 4 entries / 64 MB.
+struct X9nmYcbcrCacheEntry {
+    IOSurfaceRef surface;   // retained
+    uint32_t seed;
+    NSUInteger w, h;
+    OSType fourcc;
+    std::shared_ptr<const std::vector<uint8_t>> rgba;   // tight rows, w*4
+};
+static std::mutex &x9nm_ycbcr_cache_lock() { static std::mutex m; return m; }
+static std::vector<X9nmYcbcrCacheEntry> &x9nm_ycbcr_cache() { static std::vector<X9nmYcbcrCacheEntry> v; return v; }
+
+static std::shared_ptr<const std::vector<uint8_t>> x9nm_ycbcr_cache_get(IOSurfaceRef surface, uint32_t seed,
+                                                                        NSUInteger w, NSUInteger h, OSType fourcc) {
+    std::lock_guard<std::mutex> g(x9nm_ycbcr_cache_lock());
+    auto &v = x9nm_ycbcr_cache();
+    for (size_t i = 0; i < v.size(); ++i) {
+        if (v[i].surface == surface && v[i].seed == seed && v[i].w == w && v[i].h == h && v[i].fourcc == fourcc) {
+            auto hit = v[i].rgba;
+            if (i + 1 != v.size()) { auto e = v[i]; v.erase(v.begin() + i); v.push_back(e); }   // LRU touch
+            return hit;
+        }
+    }
+    return nullptr;
+}
+
+static void x9nm_ycbcr_cache_put(IOSurfaceRef surface, uint32_t seed, NSUInteger w, NSUInteger h, OSType fourcc,
+                                  const uint8_t *dst, uint64_t dstStride) {
+    size_t bytes = (size_t)w * 4 * h;
+    if (!bytes || bytes > (64u << 20)) return;
+    auto rgba = std::make_shared<std::vector<uint8_t>>(bytes);
+    for (NSUInteger yy = 0; yy < h; ++yy) memcpy(rgba->data() + yy * w * 4, dst + yy * dstStride, w * 4);
+    std::lock_guard<std::mutex> g(x9nm_ycbcr_cache_lock());
+    auto &v = x9nm_ycbcr_cache();
+    for (size_t i = 0; i < v.size();) {
+        if (v[i].surface == surface) { CFRelease(v[i].surface); v.erase(v.begin() + i); }
+        else ++i;
+    }
+    CFRetain(surface);
+    v.push_back({surface, seed, w, h, fourcc, rgba});
+    size_t total = 0;
+    for (auto &e : v) total += e.rgba->size();
+    while (v.size() > 4 || total > (64u << 20)) {
+        total -= v.front().rgba->size();
+        CFRelease(v.front().surface);
+        v.erase(v.begin());
+    }
+}
+
 @implementation X9NMV2Texture
 // This backend has no per-task attribution channel.
 - (void)setResponsibleProcess:(pid_t)pid { (void)pid; }
@@ -256,6 +434,36 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
 }
 // NSDiscardableContent (544: MobileSlideShow): NativeMetal textures are never purged behind the client.
 - (BOOL)beginContentAccess { return YES; }
+// Convert the two-plane 420v/420f IOSurface into this texture's RGBA8 backing (BT.601;
+// 420f full range, 420v limited). Seed-gated: static thumbnails convert once.
+- (void)x9nmv2_refreshYcbcr {
+    if (!_ycbcrConverted || !_iosurface || !_cpu) return;
+    uint32_t seed = IOSurfaceGetSeed(_iosurface);
+    if (_ycbcrSeedValid && _ycbcrSeed == seed) return;
+    NSUInteger w = MIN(_width, IOSurfaceGetWidth(_iosurface));
+    NSUInteger h = MIN(_height, IOSurfaceGetHeight(_iosurface));
+    if (!w || !h) return;
+    OSType fourcc = IOSurfaceGetPixelFormat(_iosurface);
+    uint64_t dstStride = _tl.level_row_stride[0];
+    // Same surface+seed already converted for another texture object: copy, don't reconvert.
+    if (auto hit = x9nm_ycbcr_cache_get(_iosurface, seed, w, h, fourcc)) {
+        for (NSUInteger yy = 0; yy < h; ++yy) memcpy(_cpu + yy * dstStride, hit->data() + yy * w * 4, w * 4);
+    } else {
+        if (IOSurfaceLock(_iosurface, kIOSurfaceLockReadOnly, NULL) != 0) return;
+        X9nmYcbcrCtx ctx{(const uint8_t *)IOSurfaceGetBaseAddressOfPlane(_iosurface, 0),
+                         (const uint8_t *)IOSurfaceGetBaseAddressOfPlane(_iosurface, 1),
+                         IOSurfaceGetBytesPerRowOfPlane(_iosurface, 0),
+                         IOSurfaceGetBytesPerRowOfPlane(_iosurface, 1),
+                         _cpu, dstStride, w, h, fourcc == 0x34323066};   // '420f' full, '420v' limited
+        x9nm_ycbcr_convert(&ctx);
+        IOSurfaceUnlock(_iosurface, kIOSurfaceLockReadOnly, NULL);
+        x9nm_ycbcr_cache_put(_iosurface, seed, w, h, fourcc, _cpu, dstStride);
+    }
+    _ycbcrSeed = seed;
+    _ycbcrSeedValid = YES;
+    X9nmDevice *d = x9nmv2_dev(_device);
+    if (d && _id) x9nm_resource_did_modify(d, _id, 0, _length);
+}
 - (void)endContentAccess {}
 - (void)discardContentIfPossible {}
 - (BOOL)isContentDiscarded { return NO; }
@@ -347,7 +555,9 @@ static size_t x9nmv2_layer_count(MTLTextureType t, NSUInteger arrayLength) {
     // A combined Depth32Float_Stencil8 texture is two planes: its Depth32Float and Stencil8 views name them (the
     // planner's zs_plane gives the offsets). Every other view keeps the element size.
     const BOOL zsPlane = _format == MTLPixelFormatDepth32Float_Stencil8 && (f == MTLPixelFormatDepth32Float || f == MTLPixelFormatStencil8);
-    X9nmTextureDesc probe = {(uint32_t)f, 1, 1, 1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, 0};
+    // A converted YCbCr texture views as its RGBA8 backing (same 4-byte element).
+    MTLPixelFormat probeFmt = (_ycbcrConverted && (f == (MTLPixelFormat)500 || f == (MTLPixelFormat)540)) ? MTLPixelFormatRGBA8Unorm : f;
+    X9nmTextureDesc probe = {(uint32_t)probeFmt, 1, 1, 1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, 0};
     X9nmTextureLayout pl;
     if (!zsPlane && (x9nm_texture_layout(&probe, &pl) != X9NM_OK || pl.block_bytes != _tl.block_bytes)) return nil; // views keep the element size
     // The plane's layout and its offset inside the combined allocation (Z32 at 0, S8 after the Z32 plane).
@@ -476,7 +686,9 @@ extern "C" id<MTLTexture> x9nmv2_new_texture(id device, MTLTextureDescriptor *de
 static uint32_t x9nmv2_choose_layout(MTLTextureDescriptor *desc) {
     // CPU-visible storage stays linear so CPU access needs no (de)tiling; Private storage and
     // render targets tile (u-interleaved 16x16) for GPU locality. Compressed formats tile too.
-    if (desc.storageMode == MTLStorageModePrivate && desc.textureType != MTLTextureType1D && desc.textureType != MTLTextureType1DArray)
+    // 1D and texture-buffer texels are one tight row, so they stay linear at any storage mode.
+    if (desc.storageMode == MTLStorageModePrivate && desc.textureType != MTLTextureType1D && desc.textureType != MTLTextureType1DArray &&
+        desc.textureType != MTLTextureTypeTextureBuffer)
         return X9NM_IMAGE_LAYOUT_U_INTERLEAVED_16X16;
     return X9NM_IMAGE_LAYOUT_LINEAR;
 }
@@ -671,11 +883,40 @@ static uint64_t x9nmv2_allocation_id(id a) {
     return x9nmv2_new_texture(self, desc, nil, UINT64_MAX);
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)desc iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
-    // Private 4:2:0 formats describe both planes. Reject before importing a
-    // root BO until the view can preserve their sampling and usage semantics.
+    // Private 4:2:0 formats describe both planes. Mali sampling here has no combined
+    // YCbCr conversion, so a two-plane 420v/420f surface gets an RGBA8 conversion
+    // backing (seed-refreshed); anything else keeps the honest refusal below.
     constexpr MTLPixelFormat ycbcr8_420_2p = (MTLPixelFormat)500;
     constexpr MTLPixelFormat rgb8_420_2p = (MTLPixelFormat)540;
     MTLPixelFormat format = desc.pixelFormat;
+    if (surface && (format == ycbcr8_420_2p || format == rgb8_420_2p) && plane == 0 &&
+        IOSurfaceGetPlaneCount(surface) == 2 &&
+        (IOSurfaceGetPixelFormat(surface) == 0x34323066 || IOSurfaceGetPixelFormat(surface) == 0x34323076) &&
+        desc.mipmapLevelCount == 1 && desc.sampleCount == 1) {
+        X9nmTextureDesc td = {(uint32_t)MTLPixelFormatRGBA8Unorm, (uint32_t)desc.width, (uint32_t)desc.height,
+                              1, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, 0};
+        X9nmTextureLayout tl;
+        X9nmResourceInfo info;
+        X9NMV2State *st = x9nmv2_state(self);
+        if (!st || x9nm_texture_layout(&td, &tl) != X9NM_OK ||
+            x9nm_buffer_create(st->_dev, tl.size, &info) != X9NM_OK) return nil;
+        X9NMV2Texture *t = [X9NMV2Texture new];
+        x9nmv2_adopt(t, self, info, desc.resourceOptions);
+        t->_cpu = (uint8_t *)info.cpu;   // conversion writes CPU-side regardless of storage mode
+        t->_type = desc.textureType;
+        t->_format = format;
+        t->_width = desc.width; t->_height = desc.height; t->_depth = 1; t->_levels = 1; t->_samples = 1; t->_arrayLength = 1;
+        t->_usage = desc.usage;
+        t->_swizzle = desc.swizzle;
+        t->_layout = X9NM_IMAGE_LAYOUT_LINEAR;
+        t->_tl = tl;
+        t->_length = tl.size;
+        t->_iosurface = (IOSurfaceRef)CFRetain(surface);
+        t->_plane = 0;
+        t->_ycbcrConverted = YES;
+        [t x9nmv2_refreshYcbcr];
+        return t;
+    }
     if (surface && (format == ycbcr8_420_2p || format == rgb8_420_2p)) {
         static std::atomic<uint64_t> refusals[2]{};
         uint64_t count = refusals[format == rgb8_420_2p].fetch_add(1, std::memory_order_relaxed) + 1;
@@ -789,10 +1030,64 @@ extern "C" void x9nmv2_resources_attach(id device) {
 
 static X9nmTextureLayout x9nmv2_linear_layout(MTLTextureDescriptor *desc, uint64_t rowBytes, BOOL *ok) {
     X9nmTextureLayout tl = {};
-    X9nmTextureDesc td = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height, (uint32_t)desc.depth, 1, 1, 1, X9NM_IMAGE_LAYOUT_LINEAR, rowBytes};
-    *ok = desc.mipmapLevelCount == 1 && desc.sampleCount == 1 && x9nm_texture_layout(&td, &tl) == X9NM_OK;
+    // Mipmapped descriptors still have a level-0 linear layout; answering 0/nil for them
+    // zeroed ImageIO's untwiddle temp buffer (decodeRGBXFromTwiddled sliceBytes check).
+    X9nmTextureDesc td = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height, (uint32_t)desc.depth,
+                          (uint32_t)x9nmv2_layer_count(desc.textureType, desc.arrayLength),
+                          (uint32_t)MAX(desc.mipmapLevelCount, (NSUInteger)1), 1, X9NM_IMAGE_LAYOUT_LINEAR, rowBytes};
+    *ok = desc.sampleCount == 1 && x9nm_texture_layout(&td, &tl) == X9NM_OK;
     return tl;
 }
+
+// MTLTextureLayout SPI (IOGPUMetalTextureLayout on AGX): callers (CG/ImageIO/RenderBox)
+// size a temp linear buffer from -size and move pixels with the copy methods. Our texture
+// memory is LINEAR, so size/alignment are the linear layout's and copies are row copies.
+// Returning nil here zeroed tempLinearBufferSize and broke ATX pre-twiddled ASTC wallpaper
+// thumbnails (SpringBoard decodeRGBXFromTwiddled, 314x690 blocks).
+@interface X9NMV2TextureLayout : NSObject {
+@public
+    X9nmTextureLayout _tl;
+    NSUInteger _width, _height, _depth;
+}
+@end
+@implementation X9NMV2TextureLayout
+- (uint64_t)size { return _tl.size; }
+- (uint64_t)alignment { return MAX(_tl.align, (uint64_t)64); }
+- (MTLSize)copyGranularity { return MTLSizeMake(_tl.block_width, _tl.block_height, 1); }
+- (void)initializeTextureMemory:(void *)memory { if (memory) memset(memory, 0, (size_t)_tl.size); }
+- (void)finalizeTextureMemory:(void *)memory {}
+- (void)x9nmv2_copy:(BOOL)toTexture linear:(void *)linear linearOffset:(NSUInteger)lo linearBytesPerRow:(NSUInteger)lbpr
+    linearBytesPerImage:(NSUInteger)lbpi texture:(void *)texture slice:(NSUInteger)slice level:(NSUInteger)level region:(MTLRegion)region {
+    if (!linear || !texture || level >= _tl.level_count) return;
+    NSUInteger lw = MAX(_width >> level, (NSUInteger)1), lh = MAX(_height >> level, (NSUInteger)1);
+    if (region.origin.x + region.size.width > lw || region.origin.y + region.size.height > lh) return;
+    if (region.origin.x % _tl.block_width || region.origin.y % _tl.block_height) return;
+    NSUInteger rows = (region.size.height + _tl.block_height - 1) / _tl.block_height;
+    NSUInteger rowLen = (region.size.width + _tl.block_width - 1) / _tl.block_width * _tl.block_bytes;
+    uint8_t *texBase = (uint8_t *)texture + slice * _tl.array_stride + _tl.level_offset[level]
+        + (region.origin.y / _tl.block_height) * _tl.level_row_stride[level]
+        + (region.origin.x / _tl.block_width) * _tl.block_bytes;
+    uint8_t *linBase = (uint8_t *)linear + lo;
+    for (NSUInteger z = 0; z < MAX(region.size.depth, (NSUInteger)1); ++z)
+        for (NSUInteger y = 0; y < rows; ++y) {
+            uint8_t *t = texBase + z * _tl.level_surface_stride[level] + y * _tl.level_row_stride[level];
+            uint8_t *l = linBase + z * lbpi + y * lbpr;
+            if (toTexture) memcpy(t, l, rowLen); else memcpy(l, t, rowLen);
+        }
+}
+- (void)copyFromLinearBytes:(const void *)bytes linearOffset:(NSUInteger)lo linearBytesPerRow:(NSUInteger)lbpr
+    linearBytesPerImage:(NSUInteger)lbpi toTextureMemory:(void *)texture textureSlice:(NSUInteger)slice
+    textureLevel:(NSUInteger)level textureRegion:(MTLRegion)region {
+    [self x9nmv2_copy:YES linear:(void *)bytes linearOffset:lo linearBytesPerRow:lbpr linearBytesPerImage:lbpi
+              texture:texture slice:slice level:level region:region];
+}
+- (void)copyFromTextureMemory:(const void *)texture textureSlice:(NSUInteger)slice textureLevel:(NSUInteger)level
+    textureRegion:(MTLRegion)region toLinearBytes:(void *)bytes linearOffset:(NSUInteger)lo
+    linearBytesPerRow:(NSUInteger)lbpr linearBytesPerImage:(NSUInteger)lbpi {
+    [self x9nmv2_copy:NO linear:bytes linearOffset:lo linearBytesPerRow:lbpr linearBytesPerImage:lbpi
+              texture:(void *)texture slice:slice level:level region:region];
+}
+@end
 
 @implementation X9NMV2DeviceMethods (ResourcesSPI)
 - (uint64_t)dedicatedMemorySize { return 0; }   // unified memory
@@ -835,7 +1130,58 @@ static X9nmTextureLayout x9nmv2_linear_layout(MTLTextureDescriptor *desc, uint64
     id<MTLBuffer> b = [(id)self newBufferWithBytesNoCopy:bytes length:length options:desc.resourceOptions deallocator:deallocator];
     return [b newTextureWithDescriptor:desc offset:0 bytesPerRow:(NSUInteger)tl.level_row_stride[0]];
 }
-// Apple GPU twiddled layouts of client bytes do not exist on Mali: honest nil.
-- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr { return nil; }
-- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length deallocator:(id)deallocator descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr { return nil; }
+// Texture layout object for CG/ImageIO temp-buffer sizing (see X9NMV2TextureLayout above).
+- (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)desc isHeapOrBufferBacked:(BOOL)backed {
+    BOOL ok = NO;
+    X9nmTextureLayout tl = x9nmv2_linear_layout(desc, 0, &ok);
+    if (!ok) {
+        x9nmv2_log("newTextureLayout refused: format=%lu %lux%lu levels=%lu", (unsigned long)desc.pixelFormat,
+                   (unsigned long)desc.width, (unsigned long)desc.height, (unsigned long)desc.mipmapLevelCount);
+        return nil;
+    }
+    X9NMV2TextureLayout *l = [X9NMV2TextureLayout new];
+    l->_tl = tl; l->_width = desc.width; l->_height = desc.height; l->_depth = desc.depth;
+    return l;
+}
+// "Tiled" on this backend is the linear layout above: client bytes filled through
+// X9NMV2TextureLayout (or ImageIO's untwiddle into a linear temp buffer) are linear, so
+// copy them into a linear texture instead of refusing. Bytes still in Apple twiddle
+// order are the caller's watermark problem, exactly as on AGX.
+- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr {
+    BOOL ok = NO;
+    X9nmTextureLayout tl = x9nmv2_linear_layout(desc, bpr, &ok);
+    if (!bytes || !ok || offset > length || tl.size > length - offset) {
+        x9nmv2_log("newTiledTexture refused: format=%lu %lux%lu length=%lu offset=%lu bpr=%lu",
+                   (unsigned long)desc.pixelFormat, (unsigned long)desc.width, (unsigned long)desc.height,
+                   (unsigned long)length, (unsigned long)offset, (unsigned long)bpr);
+        return nil;
+    }
+    MTLTextureDescriptor *shared = [desc copy];
+    shared.storageMode = MTLStorageModeShared;   // linear + CPU-visible so the copy below lands
+    id<MTLTexture> t = [(id)self newTextureWithDescriptor:shared];
+    X9NMV2Texture *tex = (X9NMV2Texture *)t;
+    if (!tex || !tex->_cpu || tex->_layout != X9NM_IMAGE_LAYOUT_LINEAR) return nil;
+    // Row-copy honouring the caller's pitch; destination pitch is our linear stride.
+    const uint8_t *src = (const uint8_t *)bytes + offset;
+    NSUInteger srcPitch = bpr ?: (NSUInteger)tl.level_row_stride[0];
+    for (NSUInteger level = 0; level < tl.level_count; ++level) {
+        NSUInteger lh = MAX(desc.height >> level, (NSUInteger)1);
+        NSUInteger rows = (lh + tl.block_height - 1) / tl.block_height;
+        NSUInteger rowLen = MIN(srcPitch, (NSUInteger)tl.level_row_stride[level]);
+        for (NSUInteger y = 0; y < rows; ++y)
+            memcpy(tex->_cpu + tl.level_offset[level] + y * tl.level_row_stride[level],
+                   src + tl.level_offset[level] + y * srcPitch, rowLen);
+    }
+    X9nmDevice *d = x9nmv2_dev(self);
+    if (d && tex->_id) x9nm_resource_did_modify(d, tex->_id, 0, tl.size);
+    return t;
+}
+- (id<MTLTexture>)newTiledTextureWithBytesNoCopy:(void *)bytes length:(NSUInteger)length deallocator:(id)deallocator descriptor:(MTLTextureDescriptor *)desc offset:(NSUInteger)offset bytesPerRow:(NSUInteger)bpr {
+    id<MTLTexture> t = [self newTiledTextureWithBytesNoCopy:bytes length:length descriptor:desc offset:offset bytesPerRow:bpr];
+    if (t && deallocator) {
+        void (^block)(void *, NSUInteger) = (void (^)(void *, NSUInteger))deallocator;
+        block(bytes, length);   // bytes were copied above; ownership ends here
+    }
+    return t;
+}
 @end

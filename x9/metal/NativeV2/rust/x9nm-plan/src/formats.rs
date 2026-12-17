@@ -49,9 +49,31 @@ pub fn varying_hw(pipe: u32) -> Option<u32> {
     crate::formats_v14::VARYING_HW.iter().find(|(f, hw)| *f == pipe && *hw != 0).map(|(_, hw)| *hw)
 }
 
+/// MTLPixelFormat -> row index into the generated table (-1 = no row), built at
+/// compile time. Lookup used to linearly scan ~100 wide rows on every view resolve;
+/// this is one indexed load. Formats past the table's range answer None.
+const INDEX: [i16; 264] = {
+    let t = crate::formats_v14::TABLE;
+    let mut idx = [-1i16; 264];
+    let mut i = 0;
+    while i < t.len() {
+        assert!((t[i].mtl as usize) < idx.len(), "formats_v14 row past INDEX range");
+        assert!(idx[t[i].mtl as usize] < 0, "duplicate MTLPixelFormat row");
+        idx[t[i].mtl as usize] = i as i16;
+        i += 1;
+    }
+    idx
+};
+
 /// Row of a Metal pixel format, or None when Mali v14 has no hardware format for it.
+#[inline]
 pub fn lookup(mtl: u32) -> Option<&'static MtlFormat> {
-    crate::formats_v14::TABLE.iter().find(|f| f.mtl == mtl && f.hw != 0)
+    let i = *INDEX.get(mtl as usize)?;
+    if i < 0 {
+        return None;
+    }
+    let f = &crate::formats_v14::TABLE[i as usize];
+    (f.hw != 0).then_some(f)
 }
 
 impl MtlFormat {

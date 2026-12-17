@@ -287,6 +287,11 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
             [self refuse:[NSString stringWithFormat:@"foreign resource %s", class_getName([resource class])]];
         return t;
     }
+    if ([resource isKindOfClass:[X9NMV2Texture class]]) {
+        X9NMV2Texture *tex = (X9NMV2Texture *)resource;
+        while (tex->_parent && [(id)tex->_parent isKindOfClass:[X9NMV2Texture class]]) tex = (X9NMV2Texture *)tex->_parent;
+        [tex x9nmv2_refreshYcbcr];
+    }
     const void *ptr = (__bridge const void *)resource;
     size_t kidx = (((uintptr_t)ptr) >> 4) & 63u;
     size_t tidx = (size_t)(t.id & 63u);
