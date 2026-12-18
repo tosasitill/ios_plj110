@@ -27,6 +27,7 @@ struct x9_bt_section {
 extern "C" {
 #endif
 void x9_bluetooth_start(void);
+void x9_bluetooth_firmware_ready_publish(int ready);
 bool x9_bluetooth_irq_filter(uint32_t intid);
 void x9_bluetooth_status(struct x9_bt_status *status);
 int x9_bluetooth_section(uint32_t index, struct x9_bt_section *section);

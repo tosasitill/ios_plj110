@@ -41,6 +41,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
@@ -84,12 +85,16 @@ static const struct edit kGuards[] = {
 };
 
 /* Observable even if os_log format strings are not extracted by the
- * offline decoder: append one line per stage to a file PID1's bridge
- * directory already owns. bluetoothd runs as root, so this is writable. */
+ * offline decoder. The sysctl note is authoritative: the marker file
+ * lives in a root-owned 0755 directory and bluetoothd does not run as
+ * root, so its open fails (2026-12-17: no vendor27.log despite the
+ * constructor running); report that errno in the note instead of
+ * silently dropping it. */
 static void x9_mark(const char *stage)
 {
     int fd = open("/private/var/x9/bluetooth/24A446/vendor27.log",
                   O_WRONLY | O_CREAT | O_APPEND, 0644);
+    int file_errno = fd >= 0 ? 0 : errno;
     if (fd >= 0) {
         char buf[160];
         int n = snprintf(buf, sizeof(buf), "pid=%d stage=%s\n",
@@ -98,8 +103,11 @@ static void x9_mark(const char *stage)
         close(fd);
     }
     os_log(OS_LOG_DEFAULT, "X9 vendor27: stage %{public}s", stage);
-    char note[192]; int nn=snprintf(note,sizeof(note),"vendor27 pid=%d stage=%s",(int)getpid(),stage);
-    if(nn>0) sysctlbyname("kern.x9_ui_note",NULL,NULL,note,(size_t)nn);
+    char note[192];
+    int nn = snprintf(note, sizeof(note),
+                      "vendor27 pid=%d stage=%s file_errno=%d",
+                      (int)getpid(), stage, file_errno);
+    if (nn > 0) sysctlbyname("kern.x9_ui_note", NULL, NULL, note, (size_t)nn);
 }
 
 static os_log_t x9_log(void)
@@ -116,10 +124,24 @@ static void x9_vendor27_install(void)
     const char *selection = getenv("X9_BT_VENDOR");
     if (selection && !strcmp(selection, "0")) { x9_mark("disabled-env"); return; }
 
-    const struct mach_header_64 *header =
-        (const struct mach_header_64 *)_dyld_get_image_header(0);
-    const char *path = _dyld_get_image_name(0);
-    if (!header || !path || strcmp(path, "/usr/sbin/bluetoothd")) {
+    /* Image 0 is not the main executable once DYLD_INSERT_LIBRARIES is
+     * set -- it is this bridge. Assuming image 0 made every bluetoothd
+     * restart exit at path-mismatch before the UUID/guard checks, so
+     * the chip stayed BCM_4399 (plj-20261217-224639). Pick the one
+     * MH_EXECUTE image, as X9H4Transport does, and take its slide. */
+    const struct mach_header_64 *header = NULL;
+    const char *path = NULL;
+    uint32_t exe_index = UINT32_MAX;
+    for (uint32_t i = 0, count = _dyld_image_count(); i < count; i++) {
+        const struct mach_header_64 *m =
+            (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (m && m->magic == MH_MAGIC_64 && m->filetype == MH_EXECUTE) {
+            header = m; path = _dyld_get_image_name(i); exe_index = i; break;
+        }
+    }
+    const char *base = path ? strrchr(path, '/') : NULL;
+    base = base ? base + 1 : path;
+    if (!header || !base || strcmp(base, "bluetoothd")) {
         x9_mark("path-mismatch"); return;
     }
     if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
@@ -139,7 +161,7 @@ static void x9_vendor27_install(void)
         os_log_error(x9_log(), "X9 vendor27: unexpected bluetoothd UUID; no text changed");
         return;
     }
-    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    intptr_t slide = _dyld_get_image_vmaddr_slide(exe_index);
 
     for (size_t i = 0; i < sizeof(kGuards) / sizeof(kGuards[0]); i++) {
         uint32_t word = *(const uint32_t *)(uintptr_t)(kGuards[i].va + slide);

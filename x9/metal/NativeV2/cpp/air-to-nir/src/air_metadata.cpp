@@ -110,6 +110,13 @@ void parse_struct_type_info(const AirModule &mod,
                         f.tex_array = sub.tex_array;
                         f.tex_depth = sub.tex_depth;
                     }
+                } else if (tag == "air.render_target" && j + 1 < ops.size()) {
+                    // Implicit-layout imageblock field: [[color(N)]] index.
+                    uint64_t rt = 0;
+                    if (md_is_uint(mod, ops[j + 1], rt)) {
+                        f.render_target_index = static_cast<int32_t>(rt);
+                    }
+                    j += 2;
                 } else if (tag == "air.struct_type_info" && j + 1 < ops.size()) {
                     const AirMetadata *sub_sti = get_md(mod, ops[j + 1]);
                     j += 2;
@@ -169,6 +176,15 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node) {
             // following air.struct_type_info (handled generically below);
             // an optional location index may follow the key.
             arg.kind = AirArgKind::ImageBlock;
+            // Real AIR: !"air.imageblock", !"implicit"|!"explicit", ...
+            // (verified against metalfe output for tile kernels).
+            std::string layout;
+            if (i < node.operands.size() && md_is_string(mod, node.operands[i], layout) &&
+                (layout == "implicit" || layout == "explicit")) {
+                arg.imageblock_layout_known = true;
+                arg.imageblock_explicit = (layout == "explicit");
+                ++i;
+            }
             uint32_t gvid = UINT32_MAX;
             if (i < node.operands.size() && md_is_uint(mod, node.operands[i], v)) {
                 arg.location_index = static_cast<uint32_t>(v);
@@ -192,6 +208,11 @@ AirArgMeta parse_arg_node(const AirModule &mod, const AirMetadata &node) {
             } else if (i < node.operands.size() && md_is_global(mod, node.operands[i], gvid)) {
                 arg.location_index_global_val_id = gvid;
                 arg.has_location_index = true;
+                ++i;
+            }
+        } else if (key == "air.imageblock_data_size") {
+            if (i < node.operands.size() && md_is_uint(mod, node.operands[i], v)) {
+                arg.imageblock_data_size = static_cast<uint32_t>(v);
                 ++i;
             }
         } else if (key == "air.texture") {

@@ -24,6 +24,17 @@ public:
     bool start(IOService *) APPLE_KEXT_OVERRIDE;
 };
 OSDefineMetaClassAndStructors(X9BluetoothTransport, IOService);
+static X9BluetoothTransport *gX9BluetoothTransport;
+/* The BSD worker owns the real session result; it publishes through
+ * here so X9BluetoothFirmwareReady tracks bs.firmware_ready instead
+ * of staying at the false value set in start() (2026-12-17: complete
+ * session at 2.234s, IOKit property still firmware-ready=0). */
+extern "C" void x9_bluetooth_firmware_ready_publish(int ready)
+{
+    if (gX9BluetoothTransport)
+        gX9BluetoothTransport->setProperty("X9BluetoothFirmwareReady",
+            ready ? kOSBooleanTrue : kOSBooleanFalse);
+}
 IOService *X9BluetoothTransport::probe(IOService *p, SInt32 *score)
 {
     if (!sweet_early_is_x9() || sweet_x9_arg("x9_bt", 0) != 1) return nullptr;
@@ -55,18 +66,25 @@ bool X9BluetoothTransport::start(IOService *p)
             OSData *data = OSData::withBytes(mac, mac_len);
             if (data) {
                 setProperty("local-mac-address", data);
-                /* IONameMatch=bluetooth resolves to the ADT provider nub
-                 * (IOPlatformDevice), not this transport, and marconi-bt
-                 * reads local-mac-address from the matched service.
-                 * Publish the same real ADT address on the nub so that
-                 * lookup does not see an all-zero MAC. */
-                if (p) p->setProperty("local-mac-address", data);
+                /* IONameMatch=bluetooth resolves to the ADT nub, not
+                 * this transport, and marconi-bt reads
+                 * local-mac-address from the matched service. Our
+                 * provider p is IOResources (KernelConfigTables), so
+                 * publishing on p put the address on the wrong entry;
+                 * publish on the actual /arm-io/bluetooth nub. */
+                IORegistryEntry *nub =
+                    IORegistryEntry::fromPath("IODeviceTree:/arm-io/bluetooth");
+                if (nub) {
+                    nub->setProperty("local-mac-address", data);
+                    nub->release();
+                }
                 data->release();
             }
         } else {
             IOLog("X9 BT: ADT local-mac-address unavailable; not published\n");
         }
     }
+    gX9BluetoothTransport = this;
     x9_bluetooth_start();
     registerService();
     IOLog("X9 BT: %s registered; bootstrap ABI v%u, not AppleBT, not radio-ready\n", getName(), X9_BT_ABI_VERSION);

@@ -52,7 +52,7 @@ static int memory(uintptr_t dt,struct x9_scp_handoff *h)
  if(!str(dt,scp,"scp-mem-key","mediatek,reserve-memory-scp_share")||
     !str(dt,rmem,"compatible","mediatek,reserve-memory-scp_share")||
     !fdt_property(dt,rmem,"no-map",&p,&n)||n||!cells(dt,rmem,"reg",&p,&n,4)||n!=16||
-    be(p)||be(p+8)||be(p+4)!=0xe8000000||be(p+12)!=0x18c0000)return 0;
+    be(p)||be(p+8)||be(p+4)!=0xe8000000||(be(p+12)!=0x18c0000&&be(p+12)!=0x17e0000))return 0;
  h->reserve_base=be(p+4);h->reserve_size=be(p+12);
  for(unsigned i=0;i<5;i++) {
   uint32_t v;if(!word(dt,scp,fields[i],&v)||!v||v>h->reserve_size-h->dump_size)return 0;
@@ -147,7 +147,7 @@ static int qualify(uintptr_t dt,struct x9_scp_handoff *h)
     !cells(dt,vlp,"reg",&p,&n,4)||n!=16||be(p)||be(p+8)||be(p+4)!=0x1c200000||be(p+12)!=0x1000)return 0;
  h->vlp_base=be(p+4);
  if(!cells(dt,"/reserved-memory/mblock-44-SCP-reserved","reg",&p,&n,4)||n!=16||
-    be(p)||be(p+8)||be(p+4)!=0xea000000||be(p+12)!=0x15a0000)return 0;
+    be(p)||be(p+8)||be(p+4)!=0xea000000||(be(p+12)!=0x15a0000&&be(p+12)!=0x15c0000))return 0;
  h->firmware_base=be(p+4);h->firmware_size=be(p+12);
  h->version=2;h->flags=X9_SCP_LAYOUT_VERIFIED|X9_SCP_BOOT_VERIFIED;return 1;
 }

@@ -46,6 +46,11 @@ def main():
     args = parser.parse_args()
 
     source = (HERE / 'X9Vendor27.c').read_text()
+    # Image 0 is the inserted bridge, not bluetoothd: the constructor
+    # must locate the MH_EXECUTE image and use its slide.
+    assert 'MH_EXECUTE' in source and '_dyld_get_image_vmaddr_slide(exe_index)' in source
+    assert '_dyld_get_image_header(0)' not in source
+    assert '_dyld_get_image_name(0)' not in source
     for va, before, after in EDITS:
         for word in (before, after):
             assert f'0x{word:08x}' in source, f'edit word {word:#x} not in source'

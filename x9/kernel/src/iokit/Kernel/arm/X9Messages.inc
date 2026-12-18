@@ -1,7 +1,9 @@
 /* Unmodified iOS 20H392 QMISMSCommandDriver -> native MTK MIPC.
  * Apple wire contracts, checked in the actual driver: WMS47 indication
  * registration (13=service-ready), 4c BindSubscription (01/u8, 0/1),
- * 5c ready response (11/u8: 1=3GPP, NOT 2), 5d ready IND (10/u8),
+ * 5c ready response (11/u8: 1=3GPP, NOT 2; parked up to 10 s while
+ * init is still in progress, see x9m_ready_query), 5d ready IND
+ * (01/10/11/u8, re-sent every 15 s while ready),
  * RawSend20/SendAck37, ListMessages31/RawRead22/ModifyTag23 (MT read only).
  * Standard WMS transfer-route TLVs are byte encoded. RawRead preserves tags;
  * ModifyTag pre-reads, marks one MT message read, then verifies by readback.
@@ -82,6 +84,7 @@ struct x9m_sim {
  uint64_t fx_act_next,fx_wait_since; unsigned fx_act_tries; bool fx_wait_noted,fx_camp_noted,fx_wait_over;
  bool mem_sent,mem_hold; uint64_t mem_token,mem_deadline;
  unsigned ind_stage; uint64_t ind_token,ind_deadline; bool ind_hold;
+ uint64_t ready_ind_next;
 };
 static x9m_sim x9m_sims[2];
 static unsigned x9m_init_stage;
@@ -232,16 +235,83 @@ static void x9m_error(x9m_job &j,uint16_t err){
  if(!j.answered&&!j.background&&x9m_live(j.slot,j.generation))x9m_reply(j.slot,x9m_service(j),j.req,err);
  j.answered=true;
 }
+/* WMS 0x5c GetReadyStatus: CommCenter asks once early, before the real
+ * host-ready CNF, and latches the 0 for the boot (bb:false in all three
+ * 2026-12-17 boots) even though the 0x5d IND later reports ready. While
+ * this SIM's init is still in progress the query is therefore parked per
+ * client slot and answered 0x11=1 as soon as ready+online holds, or 0 at
+ * a 10 s deadline -- never a synthesized ready. Init held/done without
+ * ready answers 0 at once, as before. x9m_del cancels the park. */
+struct x9m_ready_park {bool used;unsigned sim;uint64_t generation,deadline;uint8_t req[7];};
+static x9m_ready_park x9m_ready_parks[CBQ_MAX_CLIENTS];
+static bool x9m_ready_online(unsigned sim){
+ return x9m_sims[sim].ready&&x9w_control_ready&&x9_md_mipc_message_online();
+}
+static bool x9m_init_in_progress(unsigned sim){
+ const x9m_sim &s=x9m_sims[sim];
+ return !s.ready&&!s.init_hold&&!x9m_init_hold&&s.init!=X9M_INIT_DONE;
+}
+/* 0 keep waiting, 1 answer ready, 2 answer not-ready at the deadline. */
+static int x9m_ready_park_decide(uint64_t now,uint64_t deadline,bool ready_online){
+ return ready_online?1:now>=deadline?2:0;
+}
+static void x9m_ready_answer(unsigned slot,const uint8_t *req,unsigned sim,unsigned v,const char *how){
+ x9q_packet p(req);x9m_number(p,0x11,v,1);
+ static unsigned logged;
+ if(logged<16){logged++;printf("X9 SMS: SIM%u WMS5c ready query -> %u (%s)\n",sim+1,v,how);}
+ p.send(CBQ_PORT_BASE+slot,X9BB_PORT_BASE+5);
+}
+static void x9m_ready_park_flush(unsigned slot){
+ x9m_ready_park &k=x9m_ready_parks[slot];if(!k.used)return;
+ if(!x9m_live(slot,k.generation)||x9q_clients[slot].sim_slot!=k.sim){k.used=false;return;}
+ int decide=x9m_ready_park_decide(x9q_ms(),k.deadline,x9m_ready_online(k.sim));
+ if(!decide)return;
+ uint8_t req[7];memcpy(req,k.req,7);unsigned sim=k.sim;k.used=false;
+ x9m_ready_answer(slot,req,sim,decide==1?1:0,
+  decide==1?"parked until ready+online":"parked deadline, still not ready");
+}
+static void x9m_ready_query(unsigned slot,unsigned sim,const uint8_t *req){
+ x9m_ready_park_flush(slot);
+ x9m_ready_park &k=x9m_ready_parks[slot];
+ if(k.used){
+  if(x9q_u16(k.req+1)==x9q_u16(req+1))return; /* retransmit owns the park */
+  uint8_t old[7];memcpy(old,k.req,7);unsigned osim=k.sim;k.used=false;
+  x9m_ready_answer(slot,old,osim,0,"superseded by a newer query");
+ }
+ if(x9m_ready_online(sim)){x9m_ready_answer(slot,req,sim,1,"ready+online");return;}
+ if(x9m_init_in_progress(sim)){
+  k.used=true;k.sim=sim;k.generation=x9q_clients[slot].generation;
+  k.deadline=x9q_ms()+10000;memcpy(k.req,req,7);
+  static unsigned parked;
+  if(parked<16){parked++;printf("X9 SMS: SIM%u WMS5c query before ready, response parked up to 10 s\n",sim+1);}
+  return;
+ }
+ x9m_ready_answer(slot,req,sim,0,"not ready, init not in progress");
+}
 static void x9m_ready_ind(unsigned sim){
- uint8_t req[7]={};
+ uint8_t req[7]={};unsigned v=x9m_sims[sim].ready?1:0;
+ /* Re-arm the 15 s ready-period resend (x9m_ready_poll); a not-ready
+  * IND stops it. CommCenter may miss or ignore the single transition
+  * IND, so the current real state is repeated while it holds. */
+ x9m_sims[sim].ready_ind_next=v?x9q_ms()+15000:0;
  for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++)if(x9m_clients[i].ready_ind&&x9q_clients[i].sim_slot==sim){
   /* 24A446: the 0x5d IND reaches QMUX but CommCenter never leaves
    * SMSServiceState::kNotReady (bb:false in all three 2026-12-17 boots),
    * while its 0x5c query reads TLV 0x11. Carry the same WMSReadyStatus
-   * value (1=k3GPP) under both tags; QMI parsers ignore unknown TLVs. */
-  x9q_packet p(req);unsigned v=x9m_sims[sim].ready?1:0;
-  x9m_number(p,0x10,v,1);x9m_number(p,0x11,v,1);
+   * value (1=k3GPP) under 0x01, 0x10 and 0x11; QMI parsers ignore
+   * unknown TLVs. */
+  x9q_packet p(req);
+  x9m_number(p,0x01,v,1);x9m_number(p,0x10,v,1);x9m_number(p,0x11,v,1);
   p.send(CBQ_PORT_BASE+i,X9BB_PORT_BASE+5,true,0x5d);
+ }
+}
+static void x9m_ready_poll(){
+ for(unsigned slot=0;slot<CBQ_MAX_CLIENTS;slot++)x9m_ready_park_flush(slot);
+ uint64_t now=x9q_ms();
+ for(unsigned sim=0;sim<x9_md_sim_count()&&sim<2;sim++){
+  x9m_sim &s=x9m_sims[sim];
+  if(s.ready&&s.ready_ind_next&&now>=s.ready_ind_next&&
+   x9w_control_ready&&x9_md_mipc_message_online())x9m_ready_ind(sim);
  }
 }
 static void x9m_md_ready(unsigned sim,bool ready){
@@ -1245,7 +1315,7 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
    if(c.status_reports)x9m_number(p,0x10,1,1);p.send(local,port);return true;
   }
  }else if(service==5&&id==0x5c&&len==7){
-  x9q_packet p(req);x9m_number(p,0x11,x9m_sims[sim].ready&&x9w_control_ready&&x9_md_mipc_message_online()?1:0,1);p.send(local,port);return true;
+  x9m_ready_query(slot,sim,req);return true;
  }else if(service==5&&id==0x30&&len==7){
   if(!x9m_sims[sim].ready||!x9w_control_ready||!x9_md_mipc_message_online())err=X9Q_NOT_READY;
   else{x9q_packet p(req);x9m_number(p,1,1,1);p.send(local,port);return true;}
@@ -1557,6 +1627,7 @@ static void x9m_smsc_poll(x9m_job &j,uint8_t *p,unsigned room){
  x9m_smsc_retire(j);
 }
 static void x9m_del(unsigned slot){
+ x9m_ready_parks[slot].used=false; /* parked 0x5c dies with its client */
  bzero(&x9m_clients[slot],sizeof(x9m_clients[slot]));
  /* Sent SMS/ACK owners survive deletion and drain their late result. */
  for(x9m_job &j:x9m_jobs)if(j.op&&j.op!=X9M_DIAG&&j.slot==slot){
@@ -1721,6 +1792,7 @@ static void x9m_poll(){
  x9m_ind_poll(p,sizeof(p));
  x9m_init_poll(p,sizeof(p)); // Consume pending readiness INDs before submitting config.
  x9m_mem_status_poll(p,sizeof(p));
+ x9m_ready_poll(); /* after init: flush parks, resend ready IND */
  x9m_synth_poll();
  for(x9m_incoming &in:x9m_incoming_sms)if(in.token&&!in.held){
   if(in.delivered){

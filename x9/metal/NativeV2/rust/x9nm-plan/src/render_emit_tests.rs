@@ -196,6 +196,7 @@ impl Mock {
                 (31, ImageView { desc: view(DEPTH32, DEPTH32, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA }),
                 (33, ImageView { desc: view(STENCIL8, STENCIL8, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA + 0x4_0000 }),
                 (32, ImageView { desc: view(BGRA8, BGRA8, x9nm_image_layout::U_INTERLEAVED_16X16), resource_va: COLOR_VA + 0x10_0000 }),
+                (34, ImageView { desc: view(DEPTH32, DEPTH32, x9nm_image_layout::LINEAR), resource_va: DEPTH_VA + 0x8_0000 }),
             ],
             buffers: vec![(7, GpuRange { va: 0x2000_0000, bytes: 4096 })],
             pipes: {
@@ -1702,6 +1703,23 @@ fn multisample_resolve_writes_the_resolve_view_with_average() {
 }
 
 #[test]
+fn depth_multisample_resolve_writes_sample0_to_the_resolve_view() {
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.depth.store_action = store::MULTISAMPLE_RESOLVE;
+    p.depth.resolve_view = 34;
+    let e = ms_run(&p, 4).unwrap();
+    let w = e.fragment.as_ref().unwrap().words().to_vec();
+    let dbd = written_pair(&w, sr::DBD_POINTER);
+    let zs = &e.upload[(dbd - UP_BASE) as usize..][..64];
+    assert_eq!((le32(zs, 0) >> 8) & 3, msaa::SINGLE, "depth resolve is sample 0 (SINGLE), not AVERAGE or LAYERED");
+    assert_eq!(u64::from_le_bytes(zs[32..40].try_into().unwrap()), DEPTH_VA + 0x8_0000, "the resolve view is the ZS writeback target");
+    // Two samples resolve the same way.
+    p.sample_count = 2;
+    assert!(ms_run(&p, 2).is_ok(), "2x depth MultisampleResolve");
+}
+
+#[test]
 fn multisample_refusals_are_unsupported_or_malformed() {
     let mut p = clear_pass();
     p.sample_count = 8;
@@ -1721,8 +1739,12 @@ fn multisample_refusals_are_unsupported_or_malformed() {
     let mut p = clear_pass();
     p.sample_count = 4;
     p.depth.store_action = store::MULTISAMPLE_RESOLVE;
-    p.depth.resolve_view = 32;
-    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "depth MultisampleResolve");
+    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "depth MultisampleResolve without a resolve view");
+    let mut p = clear_pass();
+    p.sample_count = 4;
+    p.depth.store_action = store::STORE_AND_MULTISAMPLE_RESOLVE;
+    p.depth.resolve_view = 34;
+    assert!(matches!(ms_run(&p, 4), Err(PlanError::Unsupported(_))), "depth StoreAndMultisampleResolve");
     let mut p = clear_pass();
     p.color[0].store_action = store::MULTISAMPLE_RESOLVE;
     p.color[0].resolve_view = 32;

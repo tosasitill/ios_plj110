@@ -298,3 +298,31 @@ not honor persona-99, the follow-up patch must force the
 giveMeRoot branch when `Bootstrap.x9_storm` is set, landing on
 this round's rootexec chain. Deciding input = discriminator 5
 (on-device), unchanged.
+
+## iOS 27 内置 (24A446, 2026-12-18)
+
+Built-in shape follows the proven AppSync iOS 27 overlay
+(`x9/out/appsync-ios27-24A446-arm64e/root/`: `private/var/x9/jailbreak/24A446/`
++ `Applications/X9Installer.app`, all arm64e, minos 16.0, staged via the
+root-manifest flow). Storm rides the same overlay, no new channel:
+
+1. Bootstrap: `build.py --arch arm64e --build-id 24A446 --out
+   x9/out/storm-bootstrap-24A446-arm64e`, then `verify.py` (now also checks
+   arm64e subtype when the manifest target says arm64e), then
+   `payload.py --version 0.3.0-24A446` -> overlay
+   `private/var/x9/storm/payload/<ver>/` + `prep.sh` +
+   `private/var/storm` symlink, merged into the same root overlay as
+   AppSync before root-manifest staging. Baking/staging/flashing remains
+   owner-authorized; nothing here touches a device.
+2. Root channel: `rootexec/build.py --arch arm64e` (host policy tests
+   21/21, arm64e Mach-O verified 2026-12-18). `x9-rootexec` installs
+   mode 4755; Sileo caller stays unpinned (fail-closed) until Sileo.app
+   exists.
+3. Sileo.app itself is still NOT produced: Xcode is still 15.0.1
+   (xcodebuild DVTAssertions abort, stage-5 blocker 2) and
+   Deps/DepictionKit is still unfetched. Built-in today = bootstrap +
+   rootexec + payload; do not claim a Sileo icon.
+4. On-device discriminators unchanged and still open: Data-volume exec
+   (2.1.1), setuid effectiveness (2.1.3), persona-99 override (stage 5).
+   First boot with the overlay: run prep, `x9-jbctl --status`, then
+   `dpkg --version` / local `.deb` install before any remote source.

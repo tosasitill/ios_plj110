@@ -258,6 +258,7 @@ struct AirArgBufField {
     uint32_t tex_dim = 2;
     bool tex_array = false;
     bool tex_depth = false;
+    int32_t render_target_index = -1; // imageblock implicit-layout field [[color(N)]], -1 = none
 };
 
 struct AirArgMeta {
@@ -287,6 +288,11 @@ struct AirArgMeta {
     bool tex_array = false;
     bool tex_depth = false;
     // Argument buffer / buffer struct_type_info metadata (raw MD IDs preserved for full reflection)
+    // Tile-kernel [[imageblock]] layout (air.imageblock !"implicit"/!"explicit"
+    // plus air.imageblock_data_size for the explicit form).
+    bool imageblock_layout_known = false;
+    bool imageblock_explicit = false;
+    uint32_t imageblock_data_size = 0;
     uint32_t struct_type_info_md_id = 0;
     uint32_t array_type_info_md_id = 0;
     std::vector<AirArgBufField> argbuf_fields;

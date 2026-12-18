@@ -5,6 +5,9 @@ The response shape (TLV 0x10, 9-byte IpPrefInfo {u8 sys_mode, u64}) is
 static evidence from 20H392 libCommCenterMCommandDrivers; the sys_mode
 byte must come from the freshest real serving sample, and it is answered by
 default (rejecting it left bb_mask=0 / IMS Feature OFF on 24A446).
+CommCenter asks once at NAS bind, before any serving sample exists, so a
+request with no sample must be parked until a real sample lands (60 s
+deadline), not answered kNoService for the whole boot.
 """
 import pathlib
 import subprocess
@@ -27,7 +30,7 @@ class ImsPrefInfo(unittest.TestCase):
     def test_sys_mode_from_real_serving_sample(self):
         source = SOURCE.read_text()
         b0 = source.index('static uint8_t x9q_ims_sys_mode(')
-        b1 = source.index('static void x9q_send(', b0)
+        b1 = source.index('static void x9q_ims_answer(', b0)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -59,6 +62,15 @@ int main(){
  x9q_data_radios[1]={clock_ms,1u<<5};
  assert(x9q_ims_sys_mode(0)==12);
  assert(x9q_ims_sys_mode(1)==8);
+ // Parked NAS73 decision: a sampled mode answers at once, no sample waits
+ // until the deadline, then kNoService is reported honestly.
+ assert(!x9q_ims_parks[0].used&&!x9q_ims_parks[1].used);
+ assert(x9q_ims_park_decide(1000,61000,12)==1);
+ assert(x9q_ims_park_decide(61000,61000,8)==1);
+ assert(x9q_ims_park_decide(1000,61000,0)==0);
+ assert(x9q_ims_park_decide(60999,61000,0)==0);
+ assert(x9q_ims_park_decide(61000,61000,0)==2);
+ assert(x9q_ims_park_decide(99999,61000,0)==2);
  return 0;
 }
 '''
@@ -70,14 +82,27 @@ int main(){
         s0 = source.index('static bool x9q_supported(')
         s1 = source.index('\n}\n', s0)
         self.assertNotIn('0x73', source[s0:s1])
-        # The only 0x73 answer is the default-on handler in x9q_send.
+        # The only 0x73 answer is the default-on handler in x9q_send: fresh
+        # sample answers at once, no sample parks instead of latching 0.
         h0 = source.index('if(service==3&&id==0x73')
-        h1 = source.index('p.send(local,port);return;', h0)
+        h1 = source.index('/* WDA/DPM', h0)
         block = source[h0:h1]
         self.assertNotIn('x9_ims_pref_diag', block)
         self.assertIn('len==7', block)
-        self.assertIn('uint8_t info[9]={};info[0]=x9q_ims_sys_mode(c.sim_slot);', block)
-        self.assertIn('p.tlv(0x10,info,9);', block)
+        self.assertIn('x9q_ims_answer(local,port,req,c.sim_slot,mode', block)
+        self.assertIn('x9q_ims_park &k=x9q_ims_parks[c.sim_slot];', block)
+        self.assertIn('k.deadline=x9q_ms()+60000;', block)
+        # The IpPrefInfo shape lives in the shared answer helper.
+        a0 = source.index('static void x9q_ims_answer(')
+        a1 = source.index('static void x9q_ims_park_flush(', a0)
+        self.assertIn('uint8_t info[9]={};info[0]=mode;', source[a0:a1])
+        self.assertIn('p.tlv(0x10,info,9);', source[a0:a1])
+        # Poll flushes the parked response once a sample lands and drives the
+        # read-only probe cycles, and client teardown drops the park.
+        self.assertIn('x9q_ims_park_flush(sim);', source)
+        self.assertNotIn('x9q_ims_park_flush(j.sim_slot);', source)
+        self.assertIn('k.next_probe=now+2000;', source)
+        self.assertIn('for(x9q_ims_park &k:x9q_ims_parks)if(k.used&&k.local==local)k.used=false;', source)
 
 
 if __name__ == '__main__':

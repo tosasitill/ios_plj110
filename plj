@@ -3,6 +3,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -87,13 +88,48 @@ def package():
     return path, ident
 
 
+def appsync_stale():
+    # runtime.json existing is not enough: a jbctl.m/AppSync.m edit after the
+    # runtime was built used to package the stale binary silently (r2120:
+    # jbctl.m newer than the runtime, candidate still carried the old jbctl
+    # behaviour on device). Any appsync source newer than runtime.json
+    # forces a rebuild.
+    runtime = APPSYNC / 'runtime.json'
+    if not runtime.is_file():
+        return True
+    built = runtime.stat().st_mtime_ns
+    return any(path.is_file() and '__pycache__' not in path.parts
+               and path.suffix != '.pyc' and path.stat().st_mtime_ns > built
+               for path in (ROOT / 'x9/appsync').rglob('*'))
+
+
 def ensure_appsync():
-    if not (APPSYNC / 'runtime.json').is_file():
+    if appsync_stale():
+        # build.py refuses an existing --out; build fresh, then swap, keeping
+        # the stale runtime aside instead of deleting a fixed input.
+        fresh = OUT / f'appsync-build-{work.name}'
         step('appsync', 'python3.13', '-I', 'x9/appsync/build.py', '--arch', 'arm64e',
-             '--build-id', '24A446', '--developer-dir', cfg['developer_dir'], '--out', APPSYNC)
+             '--build-id', '24A446', '--developer-dir', cfg['developer_dir'], '--out', fresh)
+        if APPSYNC.exists():
+            APPSYNC.rename(OUT / f'appsync-stale-{work.name}')
+        fresh.rename(APPSYNC)
     if not (work / 'appsync-manifest.log').exists():
         step('appsync-manifest', 'python3.13', '-I', 'x9/appsync/manifest.py',
              '--runtime', APPSYNC / 'runtime.json', '--out', HEADER.parent / 'x9_appsync_runtime.inc')
+
+
+def verify_appsync_packaged():
+    # The candidate is mailbox payload + boot image; jbctl only reaches the
+    # device through the mailbox package. Fail loudly if the packaged copy
+    # is not byte-identical to the current runtime instead of shipping a
+    # candidate whose jbctl predates the source.
+    rel = 'private/var/x9/jailbreak/24A446/bin/x9-jbctl'
+    want = hashlib.sha256((APPSYNC / 'root' / rel).read_bytes()).hexdigest()
+    packaged = package()[0] / 'plugin-package/extra' / rel
+    require(packaged.is_file()
+            and hashlib.sha256(packaged.read_bytes()).hexdigest() == want,
+            '候选包 x9-jbctl 与 AppSync runtime 不一致，请跑 ./plj build 重新组装 mailbox')
+    print('appsync jbctl packaged ✓', want[:16], flush=True)
 
 
 def mailbox():
@@ -115,6 +151,7 @@ def mailbox():
              '--base-package', OUT / name / 'plugin-package', '--extra-root', OUT / 'sil-root',
              '--extra-root', APPSYNC / 'root', '--out', target)
         require(package()[0] == target, '插件版本错误')
+        verify_appsync_packaged()
     except BaseException:
         HEADER.write_bytes(old)
         raise
@@ -145,6 +182,7 @@ def compile_boot(ident):
         if not (HEADER.parent / src.name).exists():
             (HEADER.parent / src.name).write_bytes(src.read_bytes())
     ensure_appsync()
+    verify_appsync_packaged()
     mav = HEADER.parent / 'x9_baseband_mav24.inc'
     require(mav.exists() and 'X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24（.local/x9/ios27/generated）')
     name = f'{work.name}-r{revision()}'
@@ -283,7 +321,7 @@ def test():
                 if rows('fastboot'):
                     break
                 try:
-                    step('return-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
+                    step(f'return-fb-{attempt + 1}', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
                 except SystemExit:
                     if attempt:
                         raise

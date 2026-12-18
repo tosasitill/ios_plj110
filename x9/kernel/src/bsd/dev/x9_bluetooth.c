@@ -22,6 +22,7 @@
 #include "x9_bt_hardware.h"
 #include "../../../generated/x9_bt_firmware.inc"
 extern int sweet_x9_arg(const char *, int);
+extern void x9_bluetooth_firmware_ready_publish(int) __attribute__((weak));
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 static LCK_GRP_DECLARE(bt_group,"x9_bluetooth");
 static LCK_MTX_DECLARE(bt_lock,&bt_group);
@@ -115,7 +116,10 @@ static void state(enum x9_bt_state s,int error)
 {
     lck_mtx_lock(&bt_lock); bs.state=s; bs.error=error;
     if(error) bs.firmware_ready=0;
+    int ready=bs.firmware_ready;
     lck_mtx_unlock(&bt_lock);
+    if(x9_bluetooth_firmware_ready_publish)
+        x9_bluetooth_firmware_ready_publish(ready);
 }
 /* A real IAR is the only invocation; no timer produces synthetic deliveries. */
 bool x9_bluetooth_irq_filter(uint32_t intid)
@@ -482,6 +486,8 @@ static void power_publish(bool asleep)
     bs.state=asleep?X9_BT_ASLEEP:X9_BT_READY;
     bs.error=asleep?EHOSTDOWN:0; bs.firmware_ready=1;
     lck_mtx_unlock(&bt_lock);
+    if(x9_bluetooth_firmware_ready_publish)
+        x9_bluetooth_firmware_ready_publish(1);
 }
 static int ownership_rx_barrier(bool wake_ack)
 {
@@ -887,6 +893,8 @@ static void worker(void *unused,wait_result_t result)
      * completed session during this otherwise harmless publication window. */
     lck_mtx_lock(&bt_lock); bs.firmware_ready=1; bs.state=X9_BT_READY;
     power.live=true; power.state=0; power.error=0; lck_mtx_unlock(&bt_lock);
+    if(x9_bluetooth_firmware_ready_publish)
+        x9_bluetooth_firmware_ready_publish(1);
     printf("X9 BT: complete firmware session chip=%04x baud=%u driver-own verified\n",session.chip_id,session.baud);
     bool have_rx=false,need_le_prelude=true;
     for(;;) {
@@ -944,7 +952,7 @@ static void worker(void *unused,wait_result_t result)
             struct x9_bt_download_result dr={0};
             int derr=x9_bt_download_dynamic(&ops.io,bin,&dr);
             if(log || derr)
-                printf("X9 BT: dynamic FW section %u %s errno=%d bytes=%llu ready=%u\n",
+                printf("X9 BT: dynamic FW section %u %s errno=%d bytes=%llu already-ready=%u\n",
                     bin,derr?"failed":"loaded",derr,(unsigned long long)dr.bytes,
                     dr.already_ready);
             /* A partial WMT transfer leaves the requested section unverified.
@@ -1048,7 +1056,7 @@ void x9_bluetooth_start(void)
     if(error) { state(X9_BT_FAILED,error); return; }
     lck_mtx_lock(&bt_lock); bs.state=X9_BT_PASSIVE; bs.firmware_bytes=X9_BT_FW_BYTES;
     bs.firmware_sections=X9_BT_FW_SECTIONS; lck_mtx_unlock(&bt_lock);
-    printf("X9 BT: complete-session backend; old x9_bt_probe/raw paths removed, firmware-ready=0\n");
+    printf("X9 BT: complete-session backend; old x9_bt_probe/raw paths removed, firmware session pending\n");
     /* X9 defaults enable initialization; x9_bt_init=0 keeps the radio passive.
      * Runtime ACK/profile gates remain mandatory. */
     if(sweet_x9_arg("x9_bt_init",0)!=1) return;

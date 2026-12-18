@@ -16,6 +16,7 @@
 #include <unistd.h>
 #include <stdio.h>
 #include <sys/sysctl.h>
+#include <dlfcn.h>
 
 static IMP orig_startQuery;
 
@@ -51,6 +52,18 @@ static void x9_startQuery(id self, SEL _cmd, id arg)
     });
 }
 
+static int x9_try_install(void)
+{
+    if (orig_startQuery) return 1;
+    Class cls = NSClassFromString(@"ASAssetQuery");
+    if (!cls) return 0;
+    Method m = class_getInstanceMethod(cls, NSSelectorFromString(@"startQuery:"));
+    if (!m) return 0;
+    orig_startQuery = method_setImplementation(m, (IMP)x9_startQuery);
+    x9_mark("hook-installed");
+    return 1;
+}
+
 __attribute__((constructor))
 static void x9_safari_asset_init(void)
 {
@@ -59,16 +72,18 @@ static void x9_safari_asset_init(void)
     if (!prog || strcmp(prog, "MobileSafari") != 0) { x9_mark("prog-mismatch"); return; }
     const char *off = getenv("X9_SAFARI_ASSET");
     if (off && strcmp(off, "0") == 0) { x9_mark("disabled-env"); return; }
-    Class cls = NSClassFromString(@"ASAssetQuery");
-    if (!cls) {
-        x9_mark("class-not-found");
-        return;
-    }
-    Method m = class_getInstanceMethod(cls, NSSelectorFromString(@"startQuery:"));
-    if (!m) {
-        x9_mark("method-not-found");
-        return;
-    }
-    orig_startQuery = method_setImplementation(m, (IMP)x9_startQuery);
-    x9_mark("hook-installed");
+    if (x9_try_install()) return;
+    /* ASAssetQuery lives in MobileAsset, which Safari loads lazily after
+     * our constructor runs; class-not-found here used to abandon the hook
+     * for the whole process lifetime. dlopen it and keep retrying briefly
+     * on a background queue so a late load still gets hooked before the
+     * first startQuery: can block the main thread. */
+    x9_mark("class-not-found-retrying");
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        dlopen("/System/Library/PrivateFrameworks/MobileAsset.framework/MobileAsset",
+               RTLD_NOW | RTLD_GLOBAL);
+        for (int i = 0; i < 120 && !x9_try_install(); i++)
+            usleep(250 * 1000);
+        if (!orig_startQuery) x9_mark("class-not-found-gave-up");
+    });
 }

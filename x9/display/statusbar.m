@@ -1,14 +1,23 @@
-/* 20H392 UIKitCore and MobilePhone own-code method replacements; no text
- * patch/W+X/SpringBoard aperture hook. Native SystemAperture is selected
- * separately by MG artwork.
+/* 20H392 UIKitCore and MobilePhone own-code method replacements, plus the
+ * iOS 27 island/statusbar adaptation below (hakios components/island and
+ * components/statusbar, oosexgang/hakios-xnu-kernel, adapted 2026-12-18:
+ * D93 already has island identity, so MobileGestalt is only forced when it
+ * currently answers no, no punch-hole geometry is assumed, and every hook
+ * is contract-checked and fails closed with a log line). Default on via
+ * x9_ui (kernel default 1); x9_ui=0 disables the whole bridge.
  */
 #import <UIKit/UIKit.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <dlfcn.h>
+#include <libkern/OSCacheControl.h>
+#include <mach/mach.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
 #include <os/log.h>
+#include <ptrauth.h>
 #include <stdarg.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
@@ -221,8 +230,190 @@ static void probe_frame_rate(void)
     measure_link(NO, ^{ measure_link(YES, NULL); });
 }
 
+/* ---- hakios island/statusbar adaptation (see header) ---- */
+
+typedef CFTypeRef (*x9_mg_copy_fn)(CFStringRef);
+typedef CFTypeRef (*x9_mg_copy_err_fn)(CFStringRef, void *, int *);
+static x9_mg_copy_err_fn x9_mg_copy_with_error;
+
+static BOOL x9_is_island_key(CFStringRef key)
+{
+    return key && CFGetTypeID(key) == CFStringGetTypeID() &&
+        CFStringCompare(key, CFSTR("DeviceSupportsDynamicIsland"), 0) == kCFCompareEqualTo;
+}
+
+static BOOL x9_our_mg_bool(CFStringRef key)
+{
+    if (x9_is_island_key(key)) return YES;
+    CFTypeRef answer = x9_mg_copy_with_error(key, NULL, NULL);
+    BOOL yes = answer == kCFBooleanTrue;
+    if (answer) CFRelease(answer);
+    return yes;
+}
+
+static CFTypeRef x9_our_mg_copy(CFStringRef key)
+{
+    if (x9_is_island_key(key)) return kCFBooleanTrue;
+    return x9_mg_copy_with_error(key, NULL, NULL);
+}
+
+/* Make the named MobileGestalt entry branch to ours (hakios island: DSC
+ * callers bind libMobileGestalt directly, __interpose never reaches them).
+ * Only called when the island answer is currently not yes. */
+static BOOL x9_mg_branch(const char *name, const void *to)
+{
+    void *at = dlsym(RTLD_DEFAULT, name);
+    if (!at) { ui_note("X9 ISLAND: no %s; MobileGestalt left alone", name); return NO; }
+    uint64_t where = (uint64_t)(uintptr_t)ptrauth_strip(at, ptrauth_key_function_pointer);
+    uint64_t target = (uint64_t)(uintptr_t)ptrauth_strip(to, ptrauth_key_function_pointer);
+    uint32_t words[4] = { 0x58000050, 0xd61f0200, (uint32_t)target, (uint32_t)(target >> 32) };
+    vm_address_t page = (vm_address_t)(where & ~(uint64_t)(vm_page_size - 1));
+    vm_size_t len = (vm_size_t)(((where + sizeof(words) + vm_page_size - 1) &
+        ~(uint64_t)(vm_page_size - 1)) - page);
+    if (vm_protect(mach_task_self(), page, len, 0,
+            VM_PROT_READ | VM_PROT_WRITE | VM_PROT_COPY) != KERN_SUCCESS) {
+        ui_note("X9 ISLAND: %s not writable; left alone", name);
+        return NO;
+    }
+    memcpy((void *)(uintptr_t)where, words, sizeof(words));
+    vm_protect(mach_task_self(), page, len, 0, VM_PROT_READ | VM_PROT_EXECUTE);
+    sys_icache_invalidate((void *)(uintptr_t)where, sizeof(words));
+    return YES;
+}
+
+static void x9_island_mg(void)
+{
+    x9_mg_copy_fn copy = (x9_mg_copy_fn)dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+    x9_mg_copy_with_error = (x9_mg_copy_err_fn)dlsym(RTLD_DEFAULT, "MGCopyAnswerWithError");
+    if (!copy || !x9_mg_copy_with_error) {
+        ui_note("X9 ISLAND: MGCopyAnswer%s missing; MobileGestalt left alone",
+            copy ? "WithError" : "");
+        return;
+    }
+    CFTypeRef answer = copy(CFSTR("DeviceSupportsDynamicIsland"));
+    BOOL yes = answer == kCFBooleanTrue;
+    ui_note("X9 ISLAND: MG DeviceSupportsDynamicIsland=%s",
+        yes ? "yes (native, unforced)" : (answer ? "no/other" : "nil"));
+    if (answer && answer != kCFBooleanTrue && answer != kCFBooleanFalse) CFRelease(answer);
+    if (yes) return;
+    if (x9_mg_branch("MGCopyAnswer", (const void *)x9_our_mg_copy) &&
+        x9_mg_branch("MGGetBoolAnswer", (const void *)x9_our_mg_bool))
+        ui_note("X9 ISLAND: MobileGestalt now answers DeviceSupportsDynamicIsland=yes");
+}
+
+/* Island black is a CAGainMapLayer the display pipe darkens; our render
+ * path leaves gain maps out, so SpringBoard's own substitute view (kept
+ * hidden, layer masked off-display) must draw it instead (hakios island
+ * draw_black). Contract-checked; absent class logs and does nothing. */
+static IMP x9_super_set_hidden;
+static Class x9_substitute_layer;
+static IMP x9_super_disable_mask;
+
+static void x9_substitute_set_hidden(id self, SEL sel, BOOL hidden)
+{
+    (void)hidden;
+    ((void (*)(id, SEL, BOOL))x9_super_set_hidden)(self, sel, NO);
+}
+
+static Class x9_substitute_layer_class(id self, SEL sel)
+{
+    (void)self; (void)sel;
+    return x9_substitute_layer;
+}
+
+static void x9_substitute_disable_mask(id self, SEL sel, unsigned long long mask)
+{
+    (void)mask;
+    ((void (*)(id, SEL, unsigned long long))x9_super_disable_mask)(self, sel, 0);
+}
+
+static BOOL x9_typed(Method m, const char *want)
+{
+    const char *t = m ? method_getTypeEncoding(m) : NULL;
+    char types[64]; size_t n = 0;
+    for (; t && *t && n + 1 < sizeof(types); t++)
+        if (*t < '0' || *t > '9') types[n++] = *t;
+    types[n] = '\0';
+    return strcmp(types, want) == 0;
+}
+
+static void x9_island_draw_black(void)
+{
+    Class view = objc_getClass("SBGainMapSubstituteView");
+    Class layer = objc_getClass("CALayer");
+    SEL hidden = sel_registerName("setHidden:");
+    SEL mask = sel_registerName("setDisableUpdateMask:");
+    Method super_hidden = view ? class_getInstanceMethod(class_getSuperclass(view), hidden) : NULL;
+    Method super_mask = layer ? class_getInstanceMethod(layer, mask) : NULL;
+    BOOL mask_typed = x9_typed(super_mask, "v@:I") || x9_typed(super_mask, "v@:i") ||
+        x9_typed(super_mask, "v@:Q") || x9_typed(super_mask, "v@:q");
+    if (!view || !layer || !x9_typed(super_hidden, "v@:B") || !mask_typed ||
+        class_getInstanceMethod(view, hidden) != super_hidden) {
+        ui_note("X9 ISLAND: SBGainMapSubstituteView %s; island left to gain maps",
+            view ? "contract mismatch" : "absent on this build");
+        return;
+    }
+    x9_substitute_layer = objc_allocateClassPair(layer, "X9IslandSubstituteLayer", 0);
+    if (!x9_substitute_layer) return;
+    x9_super_disable_mask = method_getImplementation(super_mask);
+    class_addMethod(x9_substitute_layer, mask, (IMP)x9_substitute_disable_mask,
+        method_getTypeEncoding(super_mask));
+    objc_registerClassPair(x9_substitute_layer);
+    x9_super_set_hidden = method_getImplementation(super_hidden);
+    class_addMethod(view, hidden, (IMP)x9_substitute_set_hidden,
+        method_getTypeEncoding(super_hidden));
+    class_addMethod(object_getClass((id)view), sel_registerName("layerClass"),
+        (IMP)x9_substitute_layer_class, "#16@0:8");
+    ui_note("X9 ISLAND: drawn black by substitute views, not gain maps");
+}
+
+/* Diagnostics only: aperture metrics and which status-bar providers exist
+ * on 24A446, so placement/provider work uses device numbers, not guesses.
+ * No leading shift is applied (center hole; hakios shift is for a top-left
+ * punch) and no sensor-region geometry is overridden. */
+static void x9_island_statusbar_note(const char *when)
+{
+    Class metrics = objc_getClass("SBUISystemApertureLayoutMetrics");
+    SEL shared = sel_registerName("sharedInstanceForEmbeddedDisplay");
+    id m = metrics && class_respondsToSelector(object_getClass((id)metrics), shared)
+        ? ((id (*)(id, SEL))objc_msgSend)((id)metrics, shared) : nil;
+    SEL size_sel = sel_registerName("sensorRegionSize");
+    if (m && class_respondsToSelector(object_getClass(m), size_sel)) {
+        CGSize s = ((CGSize (*)(id, SEL))objc_msgSend)(m, size_sel);
+        ui_note("X9 ISLAND: %s sensorRegion %.2fx%.2f pt, screen %.0fx%.0f pt @%.0fx",
+            when, s.width, s.height, UIScreen.mainScreen.bounds.size.width,
+            UIScreen.mainScreen.bounds.size.height, UIScreen.mainScreen.nativeScale);
+    } else {
+        ui_note("X9 ISLAND: %s metrics class=%s instance=%s sensorRegionSize=%s",
+            when, metrics ? "yes" : "no", m ? "yes" : "no",
+            m && class_respondsToSelector(object_getClass(m), size_sel) ? "yes" : "no");
+    }
+    static const char *providers[] = {
+        "STUIStatusBarVisualProvider_Fallback", "STUIStatusBarVisualProvider_DynamicSplit",
+        "STUIStatusBarVisualProvider_DynamicSplitMedium", "STUIStatusBarVisualProvider_LegacyPhone",
+        "STUIStatusBarVisualProvider_FixedSplit", "_UIStatusBarVisualProvider_DynamicSplit",
+        "_UIStatusBarVisualProvider_LegacyPhone",
+    };
+    SEL offset = sel_registerName("leadingCenteringOffset");
+    for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); i++) {
+        Class cls = objc_getClass(providers[i]);
+        if (!cls) continue;
+        Method own = class_getInstanceMethod(cls, offset);
+        Class parent = class_getSuperclass(cls);
+        BOOL is_own = own && (!parent || own != class_getInstanceMethod(parent, offset));
+        ui_note("X9 STATUSBAR: %s present, leadingCenteringOffset own=%s",
+            providers[i], is_own ? "yes" : "no");
+    }
+}
+
 static void install_springboard(void)
 {
+    x9_island_mg();
+    x9_island_draw_black();
+    x9_island_statusbar_note("ctor");
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        x9_island_statusbar_note("+30s");
+    });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         probe_frame_rate();
     });

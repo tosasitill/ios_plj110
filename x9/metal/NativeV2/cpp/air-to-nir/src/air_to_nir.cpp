@@ -104,6 +104,25 @@ struct PointerRef {
     bool is_constant_space = false; // Metal addrspace(2) immutable constant buffer pointer
 };
 
+// Tile-kernel [[imageblock]] scratch layout. Mali LD_TILE/ST_TILE only address
+// the invoking fragment sample, so cross-pixel tile access is lowered to a
+// workgroup-shared area indexed [sample plane][y][x] with a per-pixel stride.
+// The tile dimensions are a compile-time contract (see LoweredReflectionMeta):
+// they come from local_size_override / reqd_workgroup_size, which the tile PSO
+// must set to the imageblock width/height; without them binding fails closed
+// instead of guessing a scratch size.
+struct ImageBlockScratch {
+    bool active = false;
+    bool explicit_layout = false;
+    uint32_t shared_base = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0; // bytes per pixel per sample plane
+    uint32_t sample_count = 1;
+    std::vector<AirArgBufField> fields;
+    std::string arg_name;
+};
+
 static uint64_t mask_for_bits(unsigned bs) {
     if (bs >= 64u) return ~uint64_t(0);
     if (bs == 0u) return 0u;
@@ -635,6 +654,7 @@ private:
     const LoweringOptions &opts_;
     const std::unordered_map<uint32_t, FuncConstBinding> *cur_func_constants_ = nullptr;
     bool uses_buffer_va_table_ = false;
+    ImageBlockScratch imageblock_scratch_;
     std::vector<nir_load_const_instr *> dyn_tg_base_lcs_;
     std::vector<uint32_t> dyn_tg_slot_index_; // [[threadgroup(N)]] index of each dyn_tg_base_lcs_ entry
     nir_builder b_{};
@@ -1083,6 +1103,104 @@ private:
         return (ptr.shared_base != 0u)
                    ? nir_iadd_imm(&b_, off, static_cast<int>(ptr.shared_base))
                    : off;
+    }
+
+
+    // ---- Tile-kernel imageblock scratch helpers ----
+    bool ib_const_u32(const AirVal &v, uint32_t &out) const {
+        uint64_t u = 0;
+        if (!v.ssa || !eval_const_u64(v.ssa, u) || u > 0xffffffffull) return false;
+        out = static_cast<uint32_t>(u);
+        return true;
+    }
+
+    bool ib_require_scratch(const std::string &name) {
+        if (imageblock_scratch_.active) return true;
+        return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                    name + " in " + entry_.func_name +
+                        ": no bound tile-kernel [[imageblock]] scratch (the imageblock "
+                        "argument was not bound, or tile dimensions were not supplied)");
+    }
+
+    // AIR rate operand: 0 = default/colour, 1 = imageblock_data_rate::color,
+    // 2 = imageblock_data_rate::sample (index = sample). Colour-rate access
+    // maps to plane 0; with MSAA that is only coherent if the kernel does not
+    // also expect colour-rate to resolve the sample planes, which Metal does
+    // not guarantee -- sample-rate access beyond the compiled sample count and
+    // dynamic rate/index fail closed.
+    bool ib_plane(const std::string &name, const AirVal &rate_v, const AirVal &index_v,
+                  uint32_t &plane) {
+        uint32_t rate = 0, index = 0;
+        if (!ib_const_u32(rate_v, rate) || !ib_const_u32(index_v, index)) {
+            return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                        name + " in " + entry_.func_name +
+                            ": dynamic imageblock data rate/index is not supported by "
+                            "the shared-scratch lowering");
+        }
+        if (rate == 0u || rate == 1u) {
+            if (index != 0u) {
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                            name + " in " + entry_.func_name + ": colour-rate imageblock "
+                            "index " + std::to_string(index) + " is not supported");
+            }
+            plane = 0;
+            return true;
+        }
+        if (rate == 2u) {
+            if (index >= imageblock_scratch_.sample_count) {
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                            name + " in " + entry_.func_name + ": sample-rate imageblock "
+                            "index " + std::to_string(index) + " >= compiled sample count " +
+                                std::to_string(imageblock_scratch_.sample_count));
+            }
+            plane = index;
+            return true;
+        }
+        return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                    name + " in " + entry_.func_name + ": unknown imageblock data rate " +
+                        std::to_string(rate));
+    }
+
+    nir_def *ib_scratch_offset(nir_def *coord, uint32_t plane, uint32_t field_off) {
+        const ImageBlockScratch &ib = imageblock_scratch_;
+        nir_def *x = as_u32(nir_channel(&b_, coord, 0));
+        nir_def *y = (coord->num_components > 1) ? as_u32(nir_channel(&b_, coord, 1))
+                                                 : nir_imm_int(&b_, 0);
+        nir_def *row = nir_iadd_imm(&b_, y, static_cast<int>(plane * ib.height));
+        nir_def *idx = nir_iadd(&b_, nir_imul_imm(&b_, row, static_cast<int>(ib.width)), x);
+        nir_def *off = nir_imul_imm(&b_, idx, static_cast<int>(ib.stride));
+        if (field_off) off = nir_iadd_imm(&b_, off, static_cast<int>(field_off));
+        return off;
+    }
+
+    PointerRef ib_ptr(nir_def *coord, uint32_t plane, uint32_t field_off) {
+        PointerRef ptr;
+        ptr.kind = PtrKind::ThreadgroupBuffer;
+        ptr.shared_base = imageblock_scratch_.shared_base;
+        ptr.byte_offset = ib_scratch_offset(coord, plane, field_off);
+        ptr.address_space = 4; // threadgroup_imageblock
+        ptr.access = 3;
+        return ptr;
+    }
+
+    const AirArgBufField *ib_field_for_color(const std::string &name, uint32_t color) {
+        const auto &fields = imageblock_scratch_.fields;
+        for (const auto &f : fields) {
+            if (f.render_target_index >= 0 &&
+                static_cast<uint32_t>(f.render_target_index) == color) {
+                return &f;
+            }
+        }
+        // Metadata without per-field air.render_target tags: fall back to the
+        // field ordinal, which is how metalfe orders implicit-layout fields.
+        bool any_rt = false;
+        for (const auto &f : fields) any_rt = any_rt || f.render_target_index >= 0;
+        if (!any_rt && color < fields.size()) return &fields[color];
+        fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+             name + " in " + entry_.func_name + ": imageblock colour index " +
+                 std::to_string(color) + " has no field in the parsed layout (" +
+                 std::to_string(fields.size()) + " fields)");
+        return nullptr;
     }
 
     bool finalize_dynamic_threadgroup_layout() {
@@ -2084,15 +2202,130 @@ private:
             }
             case AirArgKind::ImageBlock: {
                 // Tile-kernel [[imageblock]]: access goes through
-                // air.load/store.*_imageblock intrinsics with an explicit tile
-                // coordinate (cross-pixel capable). Mali LD_TILE/ST_TILE only
-                // address the invoking fragment sample, so there is no honest
-                // own-pixel lowering for this form yet.
-                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
-                            "unsupported tile-kernel imageblock argument " +
-                                std::to_string(arg.arg_index) + " (" + arg.arg_name + ", type " +
-                                arg.type_name + ") in " + entry_.func_name +
-                                ": cross-pixel imageblock access has no Mali LD_TILE/ST_TILE equivalent");
+                // air.load/store.*_imageblock intrinsics (implicit layout) or
+                // air.imageblock_data pointers (explicit layout) with an
+                // explicit tile coordinate, i.e. cross-pixel capable. Mali
+                // LD_TILE/ST_TILE only address the invoking fragment sample,
+                // so this lowers to a workgroup-shared scratch area indexed
+                // by tile coordinate (see ImageBlockScratch). The scratch is
+                // sized by the tile dimensions, which AIR does not carry:
+                // the tile PSO must supply them as local_size_override (or
+                // the kernel must pin reqd_workgroup_size) equal to the
+                // imageblock width/height. Without them, fail closed rather
+                // than guess a size and silently corrupt neighbouring data.
+                auto ib_fail = [&](const std::string &why) {
+                    std::string fields;
+                    for (const auto &f : arg.argbuf_fields) {
+                        if (!fields.empty()) fields += ", ";
+                        fields += f.field_name + ":" + f.type_name + "@" +
+                                  std::to_string(f.byte_offset) + "+" +
+                                  std::to_string(f.byte_size);
+                        if (f.render_target_index >= 0) {
+                            fields += "[[color(" + std::to_string(f.render_target_index) + ")]]";
+                        }
+                    }
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                "unsupported tile-kernel imageblock argument " +
+                                    std::to_string(arg.arg_index) + " (" + arg.arg_name +
+                                    ", type " + arg.type_name + ") in " + entry_.func_name +
+                                    ": " + why + " [layout: " +
+                                    (arg.imageblock_layout_known
+                                         ? (arg.imageblock_explicit ? "explicit" : "implicit")
+                                         : "unknown") +
+                                    ", fields: " +
+                                    (fields.empty() ? std::string("none parsed") : fields) + "]");
+                };
+                if (entry_.stage != AirStage::Compute) {
+                    return ib_fail("only tile-kernel (compute) [[imageblock]] is lowered to "
+                                   "shared scratch; fragment own-pixel data uses "
+                                   "[[imageblock_data]]");
+                }
+                if (imageblock_scratch_.active) {
+                    return ib_fail("multiple [[imageblock]] arguments are not supported");
+                }
+                if (arg.argbuf_fields.empty()) {
+                    return ib_fail("no air.struct_type_info layout was parsed");
+                }
+                uint32_t width = opts_.local_size_override[0]
+                                     ? opts_.local_size_override[0]
+                                     : entry_.reqd_workgroup_size[0];
+                uint32_t height = opts_.local_size_override[1]
+                                      ? opts_.local_size_override[1]
+                                      : entry_.reqd_workgroup_size[1];
+                if (width == 0u || height == 0u) {
+                    return ib_fail("tile dimensions unknown: compile with "
+                                   "local_size_override set to the imageblock width/height "
+                                   "(tile PSO threadgroup size) so the shared scratch can "
+                                   "be sized; refusing to guess");
+                }
+                if (width > 1024u || height > 1024u) {
+                    return ib_fail("tile dimensions " + std::to_string(width) + "x" +
+                                   std::to_string(height) + " out of range");
+                }
+                uint32_t fields_end = 0;
+                uint32_t color_mask = 0;
+                for (const auto &f : arg.argbuf_fields) {
+                    fields_end = std::max(fields_end, f.byte_offset + f.byte_size);
+                    if (f.render_target_index >= 0 && f.render_target_index < 32) {
+                        color_mask |= 1u << static_cast<uint32_t>(f.render_target_index);
+                    }
+                }
+                const uint32_t align = std::max(4u, arg.type_align);
+                uint32_t stride = (fields_end + align - 1u) & ~(align - 1u);
+                if (arg.imageblock_explicit && arg.imageblock_data_size > 0u) {
+                    stride = arg.imageblock_data_size;
+                }
+                if (stride == 0u || stride < fields_end || stride > 65536u) {
+                    return ib_fail("imageblock stride " + std::to_string(stride) +
+                                   " does not cover the parsed layout (" +
+                                   std::to_string(fields_end) + " bytes)");
+                }
+                const uint32_t sample_count =
+                    opts_.single_sample ? 1u : std::max(1u, opts_.raster_sample_count);
+                if (sample_count > 8u) {
+                    return ib_fail("imageblock sample count " +
+                                   std::to_string(sample_count) + " out of range");
+                }
+                const uint64_t total = static_cast<uint64_t>(width) * height * stride *
+                                       sample_count;
+                const uint32_t base = (b_.shader->info.shared_size + 15u) & ~15u;
+                if (static_cast<uint64_t>(base) + total > target_.max_shared_bytes) {
+                    return ib_fail("imageblock scratch " + std::to_string(width) + "x" +
+                                   std::to_string(height) + "x" + std::to_string(stride) +
+                                   "B x" + std::to_string(sample_count) + " samples = " +
+                                   std::to_string(total) + "B exceeds the " +
+                                   std::to_string(target_.max_shared_bytes / 1024u) +
+                                   " KiB shared-memory limit");
+                }
+                ImageBlockScratch &ib = imageblock_scratch_;
+                ib.active = true;
+                ib.explicit_layout = arg.imageblock_explicit;
+                ib.shared_base = base;
+                ib.width = width;
+                ib.height = height;
+                ib.stride = stride;
+                ib.sample_count = sample_count;
+                ib.fields = arg.argbuf_fields;
+                ib.arg_name = arg.arg_name;
+                b_.shader->info.shared_size =
+                    static_cast<uint32_t>((base + total + 15u) & ~15ull);
+                meta_.uses_shared_mem = true;
+                meta_.uses_imageblock_scratch = true;
+                meta_.imageblock_explicit_layout = ib.explicit_layout;
+                meta_.imageblock_width = width;
+                meta_.imageblock_height = height;
+                meta_.imageblock_stride = stride;
+                meta_.imageblock_sample_count = sample_count;
+                meta_.imageblock_shared_offset = base;
+                meta_.imageblock_color_mask = color_mask;
+                av.is_ptr = true;
+                av.ptr.kind = PtrKind::ThreadgroupBuffer;
+                av.ptr.shared_base = base;
+                av.ptr.byte_offset = nir_imm_int(&b_, 0);
+                av.ptr.address_space = 4; // threadgroup_imageblock
+                av.ptr.access = 3;
+                av.ptr.buffer_size = static_cast<uint32_t>(total);
+                break;
             }
             case AirArgKind::ImageBlockData: {
                 // Fragment [[imageblock_data]] explicit-layout struct, passed by
@@ -5437,6 +5670,153 @@ private:
                 ? nir_imm_intN_t(&b_, ns, 16)
                 : nir_imm_int(&b_, static_cast<int>(ns));
             return true;
+        }
+
+        // Tile-kernel imageblock access -> shared scratch (see
+        // ImageBlockScratch). Operand shapes verified against metalfe AIR:
+        //   air.load.implicit_imageblock.<ty>(i32 colour, <2 x i16> coord,
+        //                                     i32 rate, i16 index)
+        //   air.store.implicit_imageblock.<ty>(<ty> val, i32 colour, coord,
+        //                                      i32 rate, i16 index)
+        //   air.store.implicit_imageblock.mask.<ty>(val, i32 colour, coord,
+        //                                           i16 sample_mask)
+        //   air.imageblock_data(coord, i32 rate, i16 index)
+        //       -> i8 addrspace(4)* (explicit layout; ordinary load/store)
+        //   air.store.imageblock.mask.<ty>(val, <ty> addrspace(4)* ptr,
+        //                                  i16 sample_mask, i32 align, i1 volatile)
+        //   air.get_imageblock_{width,height,samples}() -> i16
+        // Cross-pixel visibility follows shared-memory rules: the kernel's
+        // own threadgroup barriers order scratch accesses, exactly as Metal
+        // requires barriers for tile-memory reuse.
+        if (starts_with(name, "air.load.implicit_imageblock.") ||
+            starts_with(name, "air.store.implicit_imageblock.") ||
+            name == "air.imageblock_data" ||
+            starts_with(name, "air.store.imageblock.mask.") ||
+            starts_with(name, "air.get_imageblock_") ||
+            name == "air.get_color_coverage_mask" ||
+            contains(name, "imageblock")) {
+            if (!ib_require_scratch(name)) return false;
+            if (name == "air.get_imageblock_width" || name == "air.get_imageblock_height" ||
+                name == "air.get_imageblock_samples") {
+                const uint32_t v = (name == "air.get_imageblock_width")
+                                       ? imageblock_scratch_.width
+                                       : (name == "air.get_imageblock_height")
+                                             ? imageblock_scratch_.height
+                                             : imageblock_scratch_.sample_count;
+                out.ssa = cast_sysval_to_type(nir_imm_int(&b_, static_cast<int>(v)),
+                                              inst.type_id);
+                return true;
+            }
+            if (starts_with(name, "air.get_imageblock_") ||
+                name == "air.get_color_coverage_mask") {
+                // Coverage / per-coordinate colour counts describe rasteriser
+                // state the scratch does not have; do not fabricate them.
+                return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                            name + " in " + entry_.func_name +
+                                ": rasteriser coverage state is not available in the "
+                                "imageblock shared-scratch lowering");
+            }
+            if (name == "air.imageblock_data") {
+                if (args.size() < 3 || !args[0].ssa) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, name + " invalid operands");
+                }
+                uint32_t plane = 0;
+                if (!ib_plane(name, args[1], args[2], plane)) return false;
+                out.is_ptr = true;
+                out.ptr = ib_ptr(args[0].ssa, plane, 0);
+                return true;
+            }
+            if (starts_with(name, "air.store.imageblock.mask.")) {
+                if (args.size() < 5 || !args[0].ssa || !args[1].is_ptr || !args[2].ssa) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, name + " invalid operands");
+                }
+                uint32_t vol = 0;
+                if (ib_const_u32(args[4], vol) && vol != 0u) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                name + " volatile imageblock store is not supported");
+                }
+                if (args[1].ptr.kind != PtrKind::ThreadgroupBuffer ||
+                    args[1].ptr.shared_base != imageblock_scratch_.shared_base) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                name + " in " + entry_.func_name +
+                                    ": pointer does not originate from air.imageblock_data");
+                }
+                const uint64_t plane_bytes =
+                    static_cast<uint64_t>(imageblock_scratch_.width) *
+                    imageblock_scratch_.height * imageblock_scratch_.stride;
+                for (uint32_t plane = 0; plane < imageblock_scratch_.sample_count; ++plane) {
+                    nir_def *bit = nir_iand_imm(&b_, as_u32(args[2].ssa),
+                                                static_cast<int>(1u << plane));
+                    nir_if *nif = nir_push_if(&b_, nir_ine_imm(&b_, bit, 0));
+                    PointerRef ptr = args[1].ptr;
+                    if (plane > 0) {
+                        nir_def *off = ptr.byte_offset ? ptr.byte_offset
+                                                       : nir_imm_int(&b_, 0);
+                        ptr.byte_offset = nir_iadd_imm(
+                            &b_, off, static_cast<int>(plane * plane_bytes));
+                    }
+                    const bool ok = lower_store(ptr, args[0], 1);
+                    nir_pop_if(&b_, nif);
+                    if (!ok) return false;
+                }
+                return true;
+            }
+            const bool is_mask_store =
+                starts_with(name, "air.store.implicit_imageblock.mask.");
+            const bool is_load = starts_with(name, "air.load.implicit_imageblock.");
+            if (is_load || starts_with(name, "air.store.implicit_imageblock.")) {
+                // Load: (colour, coord, rate, index); store: (val, colour,
+                // coord, rate, index); mask store: (val, colour, coord, mask).
+                const size_t base = is_load ? 0u : 1u;
+                if (args.size() < base + (is_mask_store ? 3u : 4u) ||
+                    !args[base + 1].ssa || (!is_load && !args[0].ssa)) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC, name + " invalid operands");
+                }
+                uint32_t color = 0;
+                if (!ib_const_u32(args[base], color)) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                name + " in " + entry_.func_name +
+                                    ": dynamic imageblock colour index is not supported");
+                }
+                const AirArgBufField *field = ib_field_for_color(name, color);
+                if (!field) return false;
+                const uint32_t val_tid = is_load ? inst.type_id : args[0].type_id;
+                uint32_t nc = 1, bs = 32;
+                bool fp = false;
+                if (!get_vec_info(val_tid, nc, bs, fp) ||
+                    nc * (bs / 8u) > field->byte_size) {
+                    return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                                name + " in " + entry_.func_name + ": value does not fit "
+                                "imageblock field " + field->field_name + ":" +
+                                    field->type_name + " (" +
+                                    std::to_string(field->byte_size) + "B)");
+                }
+                nir_def *coord = args[base + 1].ssa;
+                if (is_mask_store) {
+                    for (uint32_t plane = 0; plane < imageblock_scratch_.sample_count;
+                         ++plane) {
+                        nir_def *bit = nir_iand_imm(&b_, as_u32(args[base + 2].ssa),
+                                                    static_cast<int>(1u << plane));
+                        nir_if *nif = nir_push_if(&b_, nir_ine_imm(&b_, bit, 0));
+                        const bool ok = lower_store(
+                            ib_ptr(coord, plane, field->byte_offset), args[0], 1);
+                        nir_pop_if(&b_, nif);
+                        if (!ok) return false;
+                    }
+                    return true;
+                }
+                uint32_t plane = 0;
+                if (!ib_plane(name, args[base + 2], args[base + 3], plane)) return false;
+                if (is_load) {
+                    return lower_load(ib_ptr(coord, plane, field->byte_offset),
+                                      inst.type_id, 1, out);
+                }
+                return lower_store(ib_ptr(coord, plane, field->byte_offset), args[0], 1);
+            }
+            return fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC,
+                        "unsupported imageblock intrinsic: " + name + " in " +
+                            entry_.func_name +
+                            " (slice/coverage forms are not in the shared-scratch lowering)");
         }
 
         // Texture, depth-texture & image operations

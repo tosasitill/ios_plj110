@@ -45,8 +45,7 @@ static int x9_safari_asset_exec_env(struct image_params *imgp, int ptr_size)
         return 0;
     const char *s = imgp->ip_endargv;
     for (int i = 0; i < imgp->ip_envc; i++, s += strlen(s) + 1)
-        if (!strncmp(s, "DYLD_INSERT_LIBRARIES=", 22) ||
-            !strncmp(s, "X9_SAFARI_ASSET=", 13)) {
+        if (!strncmp(s, "X9_SAFARI_ASSET=", 13)) {
             printf("X9 SAFARI ASSET: existing environment kept; bridge skipped\n");
             return 0;
         }
@@ -55,15 +54,19 @@ static int x9_safari_asset_exec_env(struct image_params *imgp, int ptr_size)
         printf("X9 SAFARI ASSET: installed bridge rejected; MobileSafari unmodified\n");
         return 0;
     }
-    static const char env[] = "DYLD_INSERT_LIBRARIES=" X9_SAFARI_ASSET_LIBRARY;
-    if (imgp->ip_argspace < sizeof(env) + (size_t)ptr_size) return E2BIG;
-    int e = exec_add_user_string(imgp, CAST_USER_ADDR_T(env), UIO_SYSSPACE, TRUE);
-    if (!e) {
-        imgp->ip_argspace -= ptr_size;
-        imgp->ip_envc++;
-        printf("X9 SAFARI ASSET: hash-verified type0 bridge appended to MobileSafari\n");
-    }
-    return e;
+    /* Merge into an existing DYLD_INSERT_LIBRARIES chain (AppSync etc.)
+     * instead of skipping: skipping silently dropped the bridge whenever
+     * another own-code hook ran first. */
+    int merged = x9_ui_env_append_path(imgp->ip_endargv, &imgp->ip_strendp,
+        &imgp->ip_envc, &imgp->ip_strspace, &imgp->ip_argspace,
+        (size_t)ptr_size, "DYLD_INSERT_LIBRARIES=", X9_SAFARI_ASSET_LIBRARY);
+    if (merged == 0)
+        printf("X9 SAFARI ASSET: hash-verified bridge merged into MobileSafari\n");
+    else if (merged == 1)
+        printf("X9 SAFARI ASSET: bridge already present in injection chain\n");
+    else
+        printf("X9 SAFARI ASSET: injection chain malformed or full; unmodified\n");
+    return 0;
 }
 #else
 static int x9_safari_asset_install(proc_t p, user_addr_t s, user_addr_t e)

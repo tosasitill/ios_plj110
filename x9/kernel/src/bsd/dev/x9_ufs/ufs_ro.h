@@ -5,14 +5,17 @@
 #include <stdint.h>
 
 /* Kernel-only bounce aperture. Each PRD is limited to 256 KiB (UFSHCI);
- * four PRDs permit 1 MiB, while bring-up defaults to one 256 KiB PRD.
+ * eight PRDs permit 2 MiB in one polled command.
  * The shim retains its separate, qualified 64 KiB allocation/layout. */
 #define X9U_DATA_OFFSET 0x4000U
-#define X9U_DATA_SIZE 0x100000U
+#define X9U_DATA_SIZE 0x200000U
 #define X9U_DMA_SIZE (X9U_DATA_OFFSET + X9U_DATA_SIZE)
 #define X9U_PRD_SIZE 0x40000U
 #define X9U_PRD_COUNT (X9U_DATA_SIZE / X9U_PRD_SIZE)
-#define X9U_DEFAULT_DATA_SIZE X9U_PRD_SIZE
+/* Default to the full 2 MiB bounce window (8 PRDs): single-slot polling
+ * under the global transport mutex makes command count the large-IO cost.
+ * x9_ufs_xfer_kb=1024 restores the previous 1 MiB cap. */
+#define X9U_DEFAULT_DATA_SIZE X9U_DATA_SIZE
 #define X9U_COMMAND_TIMEOUT_US 1000000U
 
 enum x9u_error {

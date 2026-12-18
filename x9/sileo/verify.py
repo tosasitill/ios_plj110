@@ -35,7 +35,7 @@ def macho_info(data):
     """(arch, platform, minos) for thin arm64 Mach-O; None if not thin."""
     if data[:4] != b'\xcf\xfa\xed\xfe':
         return None
-    cpu, _sub, _ftype, ncmds = struct.unpack_from('<IIII', data, 4)
+    cpu, sub, _ftype, ncmds = struct.unpack_from('<IIII', data, 4)
     off = 32
     platform = minos = None
     for _ in range(ncmds):
@@ -44,7 +44,7 @@ def macho_info(data):
             platform, sdk = struct.unpack_from('<II', data, off + 8)
             minos = sdk
         off += size
-    return cpu, platform, minos
+    return cpu, platform, minos, sub
 
 
 def dylib_names(data):
@@ -95,9 +95,11 @@ def main():
             if info is None:
                 continue  # fat binary: none expected in this tree
             machos += 1
-            cpu, platform, _ = info
+            cpu, platform, _, subtype = info
             if cpu != 0x0100000C:
                 problems.append(f'{rel}: cpu is not arm64 ({cpu:#x})')
+            if 'arm64e' in manifest.get('target', '') and (subtype & 0x00FFFFFF) != 2:  # mask CPU_SUBTYPE_LIB64
+                problems.append(f'{rel}: subtype is not arm64e ({subtype})')
             if platform != PLATFORM_IOS:
                 problems.append(f'{rel}: platform is not iOS ({platform})')
             sig = subprocess.run(['codesign', '-dv', str(path)],

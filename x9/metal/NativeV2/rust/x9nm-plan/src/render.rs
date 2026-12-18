@@ -11,10 +11,12 @@
 //!
 //! LOAD (preserve) lowers to the preload fragment shaders of PanVK v14 (pre-frame DCDs, see [`preload_needs`]).
 //! Multisampled passes (sample count 1, 2 or 4) follow PanVK v14 (see [`encode_pass_with`]): the tile holds every
-//! sample, a multisample attachment writes back LAYERED, and MultisampleResolve writes its single-sample resolve view
-//! with AVERAGE at writeback (pan_desc.c mali_sampling_mode, panvk_vX_cmd_draw.c resolve modes).
-//! Refused (PlanError::Unsupported, the whole batch): sample counts above 4; LOAD in a multisampled pass (no per-sample
-//! preload); StoreAndMultisampleResolve; depth/stencil MultisampleResolve; layered targets; the combined
+//! sample, a multisample attachment writes back LAYERED, colour MultisampleResolve writes its single-sample resolve
+//! view with AVERAGE at writeback, and depth/stencil MultisampleResolve writes sample 0 there (SINGLE; pan_fb.c:
+//! Z/S only supports SAMPLE_0, and the Sample0 depth resolve filter is the only one that reaches the planner).
+//! Refused (PlanError::Unsupported, the whole batch): sample counts above 4; LOAD of depth/stencil in a multisampled
+//! pass (no per-sample ZS preload); colour StoreAndMultisampleResolve in this encoder (the emitter lowers it as a
+//! store plus a RESOLVE_COLOR job) and depth/stencil StoreAndMultisampleResolve; layered targets; the combined
 //! Depth32Float_Stencil8 format (see [`encode_pass`]); explicit tile sizes.
 //! Depth and stencil attachments may be separate planes (Depth32Float / Depth16Unorm with Stencil8), and a
 //! stencil-only pass has the S target alone (PanVK panvk_vX_cmd_draw.c: s_format without z_format).
@@ -407,6 +409,8 @@ pub struct DepthIn {
     pub load: u32,
     pub store: u32,
     pub clear: f64,
+    /// The single-sample resolve view of a MultisampleResolve attachment (None otherwise).
+    pub resolve: Option<Plane>,
 }
 
 /// The render pass, after the emitter resolved its views.
@@ -529,17 +533,33 @@ fn store_write(store_action: u32) -> Result<bool, PlanError> {
     }
 }
 
-/// The store of a depth or stencil attachment. MultisampleResolve of a depth/stencil plane is not lowered.
+/// The store of a depth or stencil attachment. MultisampleResolve writes sample 0 to the resolve view (see
+/// [`zs_target`]); StoreAndMultisampleResolve would need the one ZS writeback to store every sample and resolve
+/// sample 0 at once, so it is not lowered.
 fn zs_write(store_action: u32, samples: u32) -> Result<bool, PlanError> {
-    if samples > 1 && matches!(store_action, store::MULTISAMPLE_RESOLVE | store::STORE_AND_MULTISAMPLE_RESOLVE) {
-        return Err(PlanError::Unsupported("depth/stencil MultisampleResolve is not lowered"));
+    if samples > 1 && store_action == store::STORE_AND_MULTISAMPLE_RESOLVE {
+        return Err(PlanError::Unsupported("depth/stencil StoreAndMultisampleResolve is not lowered"));
     }
     store_write(store_action)
 }
 
-/// MSAA mode of a depth or stencil plane written back in place (pan_desc.c mali_sampling_mode): LAYERED per sample.
-fn zs_msaa(samples: u32) -> u32 {
-    if samples > 1 { msaa::LAYERED } else { msaa::SINGLE }
+/// The buffer a written depth or stencil attachment writes back to, and its MSAA mode. A stored multisample
+/// plane writes every sample (LAYERED). MultisampleResolve writes the single-sample resolve view with SINGLE:
+/// PanVK's Z/S resolve only supports SAMPLE_0 (pan_fb.c resolve_msaa_can_fold) and translate_msaa_copy_op maps
+/// SAMPLE_0 to MALI_MSAA_SINGLE, which is Metal's MTLMultisampleDepthResolveFilterSample0 (min/max are refused
+/// before the planner, so no other filter reaches here). Stencil resolves sample 0 the same way.
+fn zs_target(d: &DepthIn, samples: u32) -> Result<(Plane, u32), PlanError> {
+    if samples == 1 {
+        if d.resolve.is_some() {
+            return Err(PlanError::Unsupported("resolve view on a single-sample render pass"));
+        }
+        return Ok((d.plane, msaa::SINGLE));
+    }
+    if d.store == store::MULTISAMPLE_RESOLVE {
+        let r = d.resolve.ok_or(PlanError::Unsupported("depth/stencil MultisampleResolve without a resolve view"))?;
+        return Ok((r, msaa::SINGLE));
+    }
+    Ok((d.plane, msaa::LAYERED))
 }
 
 /// The buffer a written colour attachment writes back to, and its MSAA mode (pan_desc.c mali_sampling_mode and
@@ -751,10 +771,16 @@ pub fn can_narrow_bbox(p: &PassIn) -> bool {
             return false;
         }
     }
-    if p.depth.is_some_and(|d| d.load == load::CLEAR) {
+    let zs_blocks = |d: &DepthIn| {
+        d.load == load::CLEAR
+            || d.resolve.is_some()
+            || d.store == store::MULTISAMPLE_RESOLVE
+            || d.store == store::STORE_AND_MULTISAMPLE_RESOLVE
+    };
+    if p.depth.is_some_and(|d| zs_blocks(&d)) {
         return false;
     }
-    if p.stencil.is_some_and(|s| s.load == load::CLEAR) {
+    if p.stencil.is_some_and(|s| zs_blocks(&s)) {
         return false;
     }
     true
@@ -812,12 +838,26 @@ pub fn encode_pass_with_bbox(
             }
             _ => return Err(PlanError::Unsupported("depth attachment format")),
         }
+        if let Some(r) = d.resolve {
+            check_plane(&r, p.width, p.height, 1, "depth resolve attachment smaller than the render pass")?;
+            if r.format.mtl != d.plane.format.mtl {
+                return Err(PlanError::Unsupported("depth resolve view format differs from the depth attachment"));
+            }
+        }
+        zs_target(&d, sc)?;
     }
     if let Some(s) = p.stencil {
         check_plane(&s.plane, p.width, p.height, sc, "stencil attachment smaller than the render pass")?;
         if s.plane.format.mtl != mtl_zs::STENCIL8 {
             return Err(PlanError::Unsupported("stencil attachment format (Stencil8 only, separate view)"));
         }
+        if let Some(r) = s.resolve {
+            check_plane(&r, p.width, p.height, 1, "stencil resolve attachment smaller than the render pass")?;
+            if r.format.mtl != s.plane.format.mtl {
+                return Err(PlanError::Unsupported("stencil resolve view format differs from the stencil attachment"));
+            }
+        }
+        zs_target(&s, sc)?;
     }
     let tile = select_tile(tib, sc, budget)?;
     let rt_count = p.color.len().max(1) as u32;
@@ -844,14 +884,15 @@ pub fn encode_pass_with_bbox(
             if clear {
                 z_clear = depth_clear_bits(d.clear);
             }
-            let (lo, hi) = split64(d.plane.surface_stride);
+            let (target, target_msaa) = zs_target(&d, sc)?;
+            let (lo, hi) = split64(target.surface_stride);
             zs.zs = Some(ZSTarget {
                 write_format,
-                block_format: block_of(d.plane.linear),
-                msaa: zs_msaa(sc),
+                block_format: block_of(target.linear),
+                msaa: target_msaa,
                 clean_tile_write_enable: clear && write,
-                base: d.plane.base,
-                row_stride: d.plane.row_stride as u32,
+                base: target.base,
+                row_stride: target.row_stride as u32,
                 surface_stride_hi: hi,
                 surface_stride: lo,
             });
@@ -863,14 +904,15 @@ pub fn encode_pass_with_bbox(
             if clear {
                 s_clear = stencil_clear_value(s.clear);
             }
-            let (lo, hi) = split64(s.plane.surface_stride);
+            let (target, target_msaa) = zs_target(&s, sc)?;
+            let (lo, hi) = split64(target.surface_stride);
             zs.s = Some(STarget {
                 write_format: s_format::S8,
-                block_format: block_of(s.plane.linear),
-                msaa: zs_msaa(sc),
+                block_format: block_of(target.linear),
+                msaa: target_msaa,
                 clean_tile_write_enable: clear && write,
-                base: s.plane.base,
-                row_stride: s.plane.row_stride as u32,
+                base: target.base,
+                row_stride: target.row_stride as u32,
                 surface_stride_hi: hi,
                 surface_stride: lo,
             });
@@ -1252,7 +1294,7 @@ mod tests {
 
     #[test]
     fn depth_and_stencil_attachments_take_the_accepted_formats() {
-        let d = DepthIn { plane: plane(252, 64, 48), load: load::CLEAR, store: store::STORE, clear: 0.5 };
+        let d = DepthIn { plane: plane(252, 64, 48), load: load::CLEAR, store: store::STORE, clear: 0.5, resolve: None };
         let mut p = pass(vec![]);
         p.depth = Some(d);
         let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
@@ -1261,18 +1303,18 @@ mod tests {
         assert_eq!(e.fbd.len() as u64, fbd_bytes(true, 1));
         // Depth32Float_Stencil8 in the depth slot: the split plane is not lowered.
         let mut split = pass(vec![]);
-        split.depth = Some(DepthIn { plane: plane(260, 64, 48), load: load::CLEAR, store: store::STORE, clear: 1.0 });
+        split.depth = Some(DepthIn { plane: plane(260, 64, 48), load: load::CLEAR, store: store::STORE, clear: 1.0, resolve: None });
         assert!(matches!(encode_pass(&split, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
         // Stencil-only passes take the S target alone (no Z target, default D24 internal format); a stencil slot needs Stencil8.
         let mut only_s = pass(vec![]);
-        only_s.stencil = Some(DepthIn { plane: plane(253, 64, 48), load: load::CLEAR, store: store::STORE, clear: 3.0 });
+        only_s.stencil = Some(DepthIn { plane: plane(253, 64, 48), load: load::CLEAR, store: store::STORE, clear: 3.0, resolve: None });
         let e = encode_pass(&only_s, 0x9000, TileBudget::UNVERIFIED).unwrap();
         assert_eq!(e.fragment.z_clear, 0, "no depth clear without a depth attachment");
         assert_eq!(e.fbd.len() as u64, fbd_bytes(true, 0));
         assert_eq!(e.fragment.flags2 & 0xff, 3, "FragmentFlags2.s_clear holds the stencil clear value");
         let mut wrong_s = pass(vec![]);
-        wrong_s.depth = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
-        wrong_s.stencil = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0 });
+        wrong_s.depth = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0, resolve: None });
+        wrong_s.stencil = Some(DepthIn { plane: plane(252, 64, 48), load: load::DONT_CARE, store: store::DONT_CARE, clear: 0.0, resolve: None });
         assert!(matches!(encode_pass(&wrong_s, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
     }
 }
@@ -1337,6 +1379,43 @@ mod msaa_tests {
     }
 
     #[test]
+    fn depth_and_stencil_multisample_resolve_write_sample0_to_the_resolve_view() {
+        // ZS_CRC_EXTENSION sits after the 64-byte layer state: Z msaa is bits 8..10 of its first word and the Z
+        // base at bit 256; S msaa is bits 24..26 and the S base at bit 384 (mali_v14 ZSTarget / STarget).
+        let word0 = |e: &PassEncoding| u32::from_le_bytes(e.fbd[64..68].try_into().unwrap());
+        let mut p = PassIn { width: 64, height: 48, layers: 1, sample_count: 4, color: Vec::new(), depth: None, stencil: None };
+        let resolve = Plane { base: 0x8000, ..plane_ms(252, 1) };
+        p.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 1.0, resolve: Some(resolve) });
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((word0(&e) >> 8) & 3, msaa::SINGLE, "depth resolve writes sample 0, not an average or every sample");
+        assert_eq!(u64::from_le_bytes(e.fbd[96..104].try_into().unwrap()), 0x8000, "the resolve view is the writeback target");
+        assert!(!can_narrow_bbox(&p), "a depth resolve runs over the full framebuffer");
+        // The same attachment stored (no resolve) writes every sample back LAYERED to its own plane.
+        p.depth.as_mut().unwrap().store = store::STORE;
+        p.depth.as_mut().unwrap().resolve = None;
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((word0(&e) >> 8) & 3, msaa::LAYERED);
+        assert_eq!(u64::from_le_bytes(e.fbd[96..104].try_into().unwrap()), 0x4000);
+        // Stencil resolves sample 0 into its resolve view the same way.
+        p.depth = None;
+        p.stencil = Some(DepthIn { plane: plane_ms(253, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 3.0, resolve: Some(Plane { base: 0x9000, ..plane_ms(253, 1) }) });
+        let e = encode_pass(&p, 0x9000, TileBudget::UNVERIFIED).unwrap();
+        assert_eq!((word0(&e) >> 24) & 3, msaa::SINGLE);
+        assert_eq!(u64::from_le_bytes(e.fbd[112..120].try_into().unwrap()), 0x9000);
+        // Refused: StoreAndMultisampleResolve (one writeback, two destinations), a resolve view of another
+        // format, and a resolve view on a single-sample pass.
+        p.stencil.as_mut().unwrap().store = store::STORE_AND_MULTISAMPLE_RESOLVE;
+        assert!(matches!(encode_pass(&p, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))), "stencil StoreAndMultisampleResolve");
+        p.stencil = None;
+        p.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 1.0, resolve: Some(plane_ms(80, 1)) });
+        assert!(matches!(encode_pass(&p, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))), "depth resolve view format differs");
+        p.sample_count = 1;
+        p.depth.as_mut().unwrap().plane = plane_ms(252, 1);
+        p.depth.as_mut().unwrap().resolve = Some(resolve);
+        assert!(matches!(encode_pass(&p, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))), "resolve view on a single-sample pass");
+    }
+
+    #[test]
     fn multisample_passes_refuse_what_is_not_lowered() {
         let base = |store_action: u32| PassIn {
             width: 64,
@@ -1356,11 +1435,11 @@ mod msaa_tests {
         assert_eq!(preload_needs(&loads).unwrap().color_mask, 1);
         let mut zs_load = base(store::STORE);
         zs_load.color.clear();
-        zs_load.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::LOAD, store: store::STORE, clear: 0.0 });
+        zs_load.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::LOAD, store: store::STORE, clear: 0.0, resolve: None });
         assert!(matches!(preload_needs(&zs_load), Err(PlanError::Unsupported(_))));
         let mut depth = base(store::STORE);
         depth.color.clear();
-        depth.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 1.0 });
+        depth.depth = Some(DepthIn { plane: plane_ms(252, 4), load: load::CLEAR, store: store::MULTISAMPLE_RESOLVE, clear: 1.0, resolve: None });
         assert!(matches!(encode_pass(&depth, 0x9000, TileBudget::UNVERIFIED), Err(PlanError::Unsupported(_))));
         let mut eight = base(store::STORE);
         eight.sample_count = 8;
@@ -1420,7 +1499,7 @@ mod msaa_tests {
 
         // LOAD color + CLEAR depth MUST keep full framebuffer.
         p.color[0].load = load::LOAD;
-        p.depth = Some(DepthIn { plane: mk_plane(252, 1254, 2760), load: load::CLEAR, store: store::STORE, clear: 1.0 });
+        p.depth = Some(DepthIn { plane: mk_plane(252, 1254, 2760), load: load::CLEAR, store: store::STORE, clear: 1.0, resolve: None });
         assert!(!can_narrow_bbox(&p));
         let enc_dclr = encode_pass_with_bbox(&p, 0x9000, TileBudget::X9, FrameShaders::default(), Some([100, 200, 279, 309])).unwrap();
         assert_eq!(unpack_bbox(enc_dclr.fragment), (0, 0, 1253, 2759));

@@ -114,10 +114,17 @@ x9_center_present(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 	for (uint32_t y = 0; y < X9_CANVAS_H; y++) {
 		const uint8_t *s = src + (uint64_t)y * src_stride;
 		uint8_t *d = dst + (uint64_t)y * dst_stride;
-		if (!content_copied)
+		if (!content_copied) {
 			memcpy(d + X9_FILL_CENTER_X * 4, s, X9_CANVAS_W * 4);
-		memcpy(d, s, 4);
-		memcpy(d + (X9_PANEL_W - 1) * 4, s + (X9_CANVAS_W - 1) * 4, 4);
+			memcpy(d, s, 4);
+			memcpy(d + (X9_PANEL_W - 1) * 4, s + (X9_CANVAS_W - 1) * 4, 4);
+		} else {
+			/* Fused present wrote only the panel slot; the retained canvas
+			 * is stale, so clamp the edges from the content just written. */
+			memcpy(d, d + X9_FILL_CENTER_X * 4, 4);
+			memcpy(d + (X9_PANEL_W - 1) * 4,
+			    d + (X9_FILL_CENTER_X + X9_CANVAS_W - 1) * 4, 4);
+		}
 	}
 #else
 	static_assert(X9_PANEL_W >= X9_CANVAS_W && X9_PANEL_H >= X9_CANVAS_H,

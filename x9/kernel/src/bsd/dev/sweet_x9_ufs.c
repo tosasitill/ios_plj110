@@ -405,10 +405,10 @@ static int initialize(void)
  struct x9u_io io={NULL,read32,write32,sync_dma,now_us,delay_us,high_platform_check};
  int result=x9u_open(&xu.host,&io,(void *)xu.dma,xu.dma_pa,1);
  if(result){printf("X9 UFS: native attach failed %d\n",result);return ENXIO;}
- /* One 256 KiB PRD by default; 64 restores the previous transfer cap,
-  * 512/1024 exercise multiple PRDs. Invalid input never silently rounds up. */
+ /* Full 2 MiB bounce window (8 PRDs) by default; x9_ufs_xfer_kb=1024
+  * restores the previous cap. Invalid input never silently rounds up. */
  int xfer_kb=sweet_x9_arg("x9_ufs_xfer_kb",X9U_DEFAULT_DATA_SIZE/1024);
- if(xfer_kb<64||xfer_kb>1024||(xfer_kb&(xfer_kb-1)))return EINVAL;
+ if(xfer_kb<64||xfer_kb>2048||(xfer_kb&(xfer_kb-1)))return EINVAL;
  xu.host.data_limit=(uint32_t)xfer_kb*1024;
  printf("X9 UFS transport: max_xfer=%u KiB PRD_max=%u KiB slots=1 short_poll=2us bounce retained on timeout\n",
     xu.host.data_limit/1024,X9U_PRD_SIZE/1024);

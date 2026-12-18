@@ -484,3 +484,4 @@ bsd/dev/x9_vdec_smmu.inc
 bsd/dev/x9_vdec_integrate.inc
 bsd/kern/x9_bt_vendor27_exec_env.inc
 bsd/kern/x9_safari_asset_exec_env.inc
+bsd/dev/x9_touch_wake.h

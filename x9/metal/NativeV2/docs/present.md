@@ -3,9 +3,18 @@
 Device status (2026-12-10, boot 548): the kernel logged `native scan-out ON` with
 slots 3 and 2 at 1256x2760, but the session has no `present queued` and no `flip`.
 The desktop still used the framebuffer's CPU full-screen path. This does not
-validate the scan-out hardware path. The current 1242x2760 drawable also differs
-from the 1256x2760 scan-out target, so the size-preserving RESOLVE path cannot
-display it as written. See the
+validate the scan-out hardware path. Root cause of the size mismatch: the
+frontend asked ALLOC_SCANOUT for the drawable extent (1242x2760), the kernel
+only allocates the panel extent (1256x2760) and refused, the refusal was
+remembered as "no scan-out", and every present fell back to CPU_COPY; even
+with a scan-out, `classify_source` refused any source not exactly panel-sized.
+Fixed in `present.rs`: `scanout_create` allocates the panel geometry from
+QUERY_CAPS2 for any request that fits inside it (larger is refused, not
+cropped), and a source no larger than the scan-out classifies RESOLVE — the
+COPY_IMAGE copies it 1:1 at the origin, never stretched; the uncovered strip
+keeps the slot's prior contents. Host-tested
+(`smaller_drawable_allocates_panel_scanout_and_resolves`, classification);
+not yet device-validated. See the
 [display performance plan](../../../../docs/graphics/nmv2-display-performance-plan-20261210.md)
 for the measurement and staged plan.
 
@@ -21,7 +30,7 @@ Chosen per drawable in `x9nmv2_present_drawable` (encode time) by `x9nm_present_
 | Path (`X9nmPresentResult.path`) | Condition | Result |
 |---|---|---|
 | ZERO_COPY (1) | source flagged `SOURCE_IS_SCANOUT`, BGRA8, 1 sample, linear, scan-out size | the drawable is the scan-out; queued at commit. Not reachable from ObjC yet: no V2 texture is a scan-out. |
-| RESOLVE (2) | other colour format in the resolvable list, 1 sample, same size as the scan-out | a meta COPY_IMAGE (BLIT_COPY_TEXTURE, destination = the scan-out view) is recorded into the buffer before commit, so it is part of the buffer's final submission. The present is queued after that submission. A source that is not a texture of this device is refused (counted). |
+| RESOLVE (2) | other colour format in the resolvable list, 1 sample, no larger than the scan-out (1:1 copy at the origin, never stretched; larger is refused) | a meta COPY_IMAGE (BLIT_COPY_TEXTURE, destination = the scan-out view) is recorded into the buffer before commit, so it is part of the buffer's final submission. The present is queued after that submission. A source that is not a texture of this device is refused (counted). |
 | CPU_COPY (3) | boot token `x9_present_cpu_copy=1`, or no kernel scan-out | the drawable presents itself through CoreAnimation (`present`, `presentAtTime:`, `presentAfterMinimumDuration:`) once the buffer reports Completed. |
 | REFUSE (0) | MSAA, scaling, compressed, unknown format | command buffer fails with NotPermitted; counted. |
 
@@ -31,7 +40,7 @@ Nothing is shown stale: a refused buffer never reaches the kernel.
 
 - Encode time (`x9nmv2_present_drawable`): `x9nmv2_cb_resolve_to_scanout` (X9NMV2Encoders.mm) pushes a blit pass
   with one `BLIT_COPY_TEXTURE` record: `src` = the drawable texture's view, `dst` = the scan-out id
-  (`SCANOUT_ID_BIT` set), size = min of drawable and scan-out width/height. The emitter lowers it to
+  (`SCANOUT_ID_BIT` set), size = min of drawable and scan-out width/height (the drawable extent for a narrower drawable). The emitter lowers it to
   `META_COPY_IMAGE` (contract section 4) with the scan-out as the write image.
 - Plan time: `DeviceResolver::image` maps a scan-out id to an `ImageView` (`present::scanout_image`): linear BGRA8,
   the scan-out's width, height and stride, base address = the scan-out's GPU VA.

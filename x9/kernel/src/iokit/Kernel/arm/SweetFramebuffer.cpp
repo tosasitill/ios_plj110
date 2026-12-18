@@ -431,6 +431,7 @@ public:
 	struct x9_fill_run fX9FillRuns[X9_FILL_MAX_RUNS];
 	uint32_t      fX9FillRunCount;
 	bool          fX9FillCanvasStale;
+	bool          fX9FillCanvasSeedable; /* stale canvas reseeds from shown slot */
 	void          presentFill(const uint8_t *rec);
 	void          fadeStep(const uint8_t *src, uint32_t srcStride, uint32_t step);
 
@@ -967,6 +968,7 @@ AppleCLCD::start(IOService *provider)
 			x9_fill_rows(fX9FillRows);
 			fX9FillRunCount = x9_fill_build_runs(fX9FillColumns, fX9FillRuns);
 			fX9FillCanvasStale = false;
+			fX9FillCanvasSeedable = false;
 		}
 	}
 	/* Legacy panel window offset, rounded down to a 16-byte MDP address. */
@@ -1012,8 +1014,15 @@ AppleCLCD::start(IOService *provider)
 		fX9ModeRequest = UINT32_MAX;
 		bzero(fPendProducerSeq, sizeof(fPendProducerSeq));
 		bzero(fReadyProducerSeq, sizeof(fReadyProducerSeq));
-		x9_display_switch_init(&fX9Mode, X9_DISPLAY_MODE_GLOBAL_CPU);
-		__atomic_store_n(&sX9DisplayModeActive, X9_DISPLAY_MODE_GLOBAL_CPU, __ATOMIC_RELEASE);
+		/* Producer fence by default: mode 0 waits for the global FIFO
+		 * watermark sampled at SwapEnd, so unrelated jobs queued before
+		 * the swap defer the present (gpu_defer 120-183/2s, 23-47fps in
+		 * the 2026-12-17 lock-screen scroll log). Every fence path below
+		 * already gates on sweet_x9_render_async_on(), which is still off
+		 * at FB init, so defaulting to mode 1 here is safe; the sysctl
+		 * can still switch back to mode 0 at runtime. */
+		x9_display_switch_init(&fX9Mode, X9_DISPLAY_MODE_PRODUCER_CPU);
+		__atomic_store_n(&sX9DisplayModeActive, X9_DISPLAY_MODE_PRODUCER_CPU, __ATOMIC_RELEASE);
 		fX9PresentTimer=IOTimerEventSource::timerEventSource(this,&AppleCLCD::x9PresentFired);
 		if(!fX9PresentTimer || fWorkLoop->addEventSource(fX9PresentTimer)!=kIOReturnSuccess) {
 			IOLog("X9 DISPLAY: no asynchronous TE timer;setup refused\n");return false;
@@ -1481,7 +1490,8 @@ AppleCLCD::start(IOService *provider)
 		fVsync->wakeAtTime(fTickDeadline);
 		IOLog("X9 DISPLAY cadence: target=%u Hz absolute deadlines;panel mode inherited from LK,not reprogrammed\n", fTickHz);
 		x9_scanout_init(fTickHz, fRowBytes);
-		IOLog("X9 DISPLAY MODE: active=0 supported=0..1 producer_fence=%s debug.x9_display_mode root-only\n",
+		IOLog("X9 DISPLAY MODE: active=%u supported=0..1 producer_fence=%s debug.x9_display_mode root-only\n",
+		    fX9Mode.active,
 		    sweet_x9_render_async_on() ? "available" : "unavailable (async submission off)");
 	} else {
 		fFlushTicks = (hz == 0 || hz >= 60) ? 1 : 60 / hz;
@@ -1660,16 +1670,20 @@ x9_frame_fence_state(const uint8_t *rec, const uint64_t seqs[4], uint64_t fallba
 		uint64_t seq = seqs[i];
 		if (id == 0) continue;
 		int state;
-		/* The producer may already be rendering the NEXT frame into this
-		 * same surface (app open/close and scrolling reuse it at touch
-		 * rate). Copying now reads the surface mid-clear/draw and the app
-		 * layer flashes black, faster the faster frames arrive. Wait for
-		 * the newest queued writer, not only the one sampled at SwapEnd. */
-		uint64_t queued_now = sweet_surface_gpu_queued_seq(id);
-		if (queued_now > seq) seq = queued_now;
 		if (seq != 0) {
+			/* Decoupled producer fence: wait only for the writer sampled
+			 * at SwapEnd. The render worker completes jobs in FIFO order,
+			 * so the global completed watermark reaching seq proves that
+			 * producer finished. Comparing against the per-surface
+			 * completed seq instead re-couples the fence to the NEXT
+			 * writer: surface completion is suppressed while a newer job
+			 * has retagged the surface (x9_display_job_completes_surface),
+			 * so during scrolling the fence chases the newest queued
+			 * writer and never passes. A newer writer still in flight is
+			 * handled separately by x9_frame_surface_busy() at copy time,
+			 * which shows the ready frame instead of deferring. */
 			state = x9_display_fence_state(seq,
-			    sweet_surface_gpu_completed_seq(id),
+			    sweet_x9_render_async_completed(),
 			    sweet_surface_gpu_failed_seq(id));
 		} else {
 			/* An untagged surface can be the CPU-only canonical surface or a
@@ -1691,19 +1705,47 @@ x9_frame_fence_state(const uint8_t *rec, const uint64_t seqs[4], uint64_t fallba
 	return result;
 }
 
+/* True when a writer queued after the sampled producer is still in
+ * flight on one of the frame's surfaces: copying now would read the
+ * surface mid-clear/draw (black flash). Callers show the ready frame
+ * or defer only in this narrow case (surf_gpu_after_swap_busy was
+ * 1-9 per 2s window in the 2026-12-17 scroll log, vs gpu_defer
+ * 120-183). *wait receives the newest such writer sequence. */
+static bool
+x9_frame_surface_busy(const uint8_t *rec, const uint64_t seqs[4],
+    uint64_t *wait)
+{
+	bool busy = false;
+	if (wait != NULL) *wait = 0;
+	if (rec == NULL) return false;
+	uint64_t completed = sweet_x9_render_async_completed();
+	for (unsigned i = 0; i < 4; i++) {
+		uint32_t id = get32(rec, 0x54 + 4 * i);
+		if (id == 0) continue;
+		uint64_t queued_now = sweet_surface_gpu_queued_seq(id);
+		if (queued_now > seqs[i] && queued_now > completed &&
+		    sweet_surface_gpu_failed_seq(id) < queued_now) {
+			busy = true;
+			if (wait != NULL && queued_now > *wait) *wait = queued_now;
+		}
+	}
+	return busy;
+}
+
 bool
 AppleCLCD::x9FrameFencePendingLocked(void)
 {
 	if (!sweet_x9_render_async_on()) return false;
-	if (fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
-		uint64_t wait = 0;
-		return x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
-		    X9_DISPLAY_FENCE_PENDING;
-	}
-	if (fPendSeq > sweet_x9_render_async_completed()) return true;
 	uint64_t wait = 0;
-	return x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
-	    X9_DISPLAY_FENCE_PENDING;
+	if (fX9Mode.active != X9_DISPLAY_MODE_PRODUCER_CPU &&
+	    fPendSeq > sweet_x9_render_async_completed()) return true;
+	if (x9_frame_fence_state(fPending, fPendProducerSeq, fPendSeq, &wait) ==
+	    X9_DISPLAY_FENCE_PENDING) return true;
+	/* Producer done but a newer writer owns the surface: not copyable
+	 * yet unless a clean ready frame can be shown instead. */
+	return x9_frame_surface_busy(fPending, fPendProducerSeq, &wait) &&
+	    !(fReadyValid &&
+	      !x9_frame_surface_busy(fReady, fReadyProducerSeq, NULL));
 }
 
 /* The request is published by the sysctl handler and consumed here, on the
@@ -1926,11 +1968,15 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 		static int lockFree=-1;
 		if(lockFree<0){int v=0;lockFree=PE_parse_boot_argn("x9qd",&v,sizeof(v))||sweet_x9_render_async_on()?1:0;
 			IOLog("X9 DISPLAY: present %s the GPU owner lock (x9qd / async submission %s)\n",lockFree?"without":"with",
-			 sweet_x9_render_async_on()?"on: present waits on global enqueue watermark sampled at swap":"off");}
+			 sweet_x9_render_async_on()?"on: present waits on the producer fence sampled at swap":"off");}
 		/* Mode 0 keeps the historical global watermark. Mode 1 samples each
 		 * layer's producer sequence at SwapEnd and waits for those surfaces to
 		 * complete (or fail), independent of unrelated jobs queued later. */
 		if (sweet_x9_render_async_on()) {
+			/* Ready double buffer: the fallback frame is only shown when
+			 * no newer writer is overwriting its surfaces either. */
+			bool readyClean = fb->fReadyValid &&
+			    !x9_frame_surface_busy(fb->fReady, fb->fReadyProducerSeq, NULL);
 			if (fb->fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
 				fenceState = x9_frame_fence_state(fb->fPending,
 				    fb->fPendProducerSeq, fb->fPendSeq, &waitSeq);
@@ -1942,30 +1988,42 @@ AppleCLCD::x9TryPresentLocked(bool tick, uint64_t count)
 					fb->fDirty = false;
 					fb->fCadenceDroppedFence++;
 					fenced = false;
-					useReady = fb->fReadyValid;
+					useReady = readyClean;
 					if (!useReady) flush = false;
 					IOLog("X9 DISPLAY FENCE: producer failed;frame dropped,ready=%u\n",
 					    useReady ? 1u : 0u);
 				} else {
 					fenced = fenceState == X9_DISPLAY_FENCE_PENDING;
-					useReady = fenced && fb->fReadyValid;
+					if (!fenced) {
+						/* Producer done, but the next writer already owns
+						 * the surface: show the clean ready frame now
+						 * instead of deferring to that writer. Only
+						 * when no clean ready exists does the present
+						 * wait (gpu-wait arms on the writer seq). */
+						uint64_t busy_wait = 0;
+						if (x9_frame_surface_busy(fb->fPending,
+							fb->fPendProducerSeq, &busy_wait)) {
+							fenced = true;
+							waitSeq = busy_wait;
+						}
+					}
+					useReady = fenced && readyClean;
 				}
 			} else {
 				fenced = fb->fPendSeq > sweet_x9_render_async_completed();
 				if (!fenced) {
-					/* Mode 0's global watermark cannot see work queued
-					 * into a pending layer surface after SwapEnd; the
-					 * per-surface check above can. Defer the CPU copy
-					 * until that writer completes (see fence helper). */
-					uint64_t surf_wait = 0;
-					if (x9_frame_fence_state(fb->fPending,
-					    fb->fPendProducerSeq, fb->fPendSeq,
-					    &surf_wait) == X9_DISPLAY_FENCE_PENDING) {
+					/* Mode 0's global watermark cannot see a writer queued
+					 * into a pending layer surface after SwapEnd. Show the
+					 * clean ready frame, or defer until that writer
+					 * completes when none exists. */
+					uint64_t busy_wait = 0;
+					if (x9_frame_surface_busy(fb->fPending,
+						fb->fPendProducerSeq, &busy_wait)) {
 						fenced = true;
-						waitSeq = surf_wait;
+						waitSeq = busy_wait;
 					}
 				}
-				useReady = fenced && fb->fReadyValid;
+				useReady = fenced && readyClean;
 			}
 		}
 		displayOwner=(lockFree||fenced)?0:sweet_x9_render_display_try_enter();
@@ -2394,14 +2452,17 @@ AppleCLCD::swap(const uint8_t *rec)
 	}
 	IOLockLock(fLock);
 	SweetSurface *dropped[4];
-	bool pendingComplete = fDirty && sweet_x9_render_async_on() &&
-	    fPendSeq <= sweet_x9_render_async_completed();
-	if (fDirty && sweet_x9_render_async_on() &&
-	    fX9Mode.active == X9_DISPLAY_MODE_PRODUCER_CPU) {
+	/* Ready promotion uses the decoupled producer fence in both modes:
+	 * the replaced frame becomes the ready fallback as soon as its own
+	 * producer finished, not when the global FIFO drains to the swap
+	 * watermark. A frame a newer writer is already overwriting is not
+	 * promoted; its contents are no longer the swapped frame. */
+	bool pendingComplete = false;
+	if (fDirty && sweet_x9_render_async_on()) {
 		uint64_t wait = 0;
 		pendingComplete = x9_frame_fence_state(fPending, fPendProducerSeq,
-		    fPendSeq, &wait) ==
-		    X9_DISPLAY_FENCE_DONE;
+		    fPendSeq, &wait) == X9_DISPLAY_FENCE_DONE &&
+		    !x9_frame_surface_busy(fPending, fPendProducerSeq, NULL);
 	}
 	if (pendingComplete) {
 		/* The frame being replaced already finished rendering but was never
@@ -3354,6 +3415,7 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	if ((mask & 1u) && get32(rec, 0x54) == 0) {
 		bzero(canvas, (size_t)fRowBytes * fLogicalH);
 		fX9FillCanvasStale = false;
+		fX9FillCanvasSeedable = false;
 	}
 	bool first = true;
 	unsigned drawn = 0, refused = 0;
@@ -3436,16 +3498,46 @@ AppleCLCD::presentFill(const uint8_t *rec)
 			}
 			stretch_fused = true;
 			fX9FillCanvasStale = true;
+			fX9FillCanvasSeedable = false; /* expanded panel must not seed canvas */
 			ok = true;
 		} else {
-			if (fX9FillCanvasStale) {
-				if (!lone_fullscreen_bgra)
+			if (fX9FillCanvasStale && !panel_content) {
+				/* A clipped/blended swap reads the retained canvas. Reseed
+				 * it once from the shown slot (the last fused frame)
+				 * instead of writing it on every fused present. */
+				if (fX9FillCanvasSeedable) {
+					const uint8_t *shown = x9_lk_gui_shown() == 2 && fX9Slot2 != NULL
+					    ? fX9Slot2 : (const uint8_t *)fPixels;
+					for (uint32_t y = 0; y < fLogicalH; y++)
+						memcpy(canvas + (uint64_t)y * fRowBytes,
+						    shown + (uint64_t)(y + X9_FILL_CENTER_Y) * fRowBytes + X9_FILL_CENTER_X * 4,
+						    (size_t)fLogicalW * 4);
+				} else if (!lone_fullscreen_bgra) {
 					bzero(canvas, (size_t)fRowBytes * fLogicalH);
+				}
 				fX9FillCanvasStale = false;
+				fX9FillCanvasSeedable = false;
 			}
-			ok = x9_display::draw_canvas(canvas, fRowBytes, fLogicalW, fLogicalH, surface,
+			/* Lone fullscreen fused: panel slot only, canvas goes stale. */
+			ok = x9_display::draw_canvas(panel_content ? nullptr : canvas,
+			    fRowBytes, fLogicalW, fLogicalH, surface,
 			    sx, sy, sw, sh, dx, dy, dw, dh, fmt, !first && blend_enabled, panel_content);
 			center_fused |= ok && panel_content;
+			if (ok && panel_content) {
+				fX9FillCanvasStale = true;
+				fX9FillCanvasSeedable = true;
+			} else if (!ok && panel_content && fX9FillCanvasSeedable) {
+				/* Fused draw refused: centre present falls back to the
+				 * canvas, so reseed it from the shown slot first. */
+				const uint8_t *shown = x9_lk_gui_shown() == 2 && fX9Slot2 != NULL
+				    ? fX9Slot2 : (const uint8_t *)fPixels;
+				for (uint32_t y = 0; y < fLogicalH; y++)
+					memcpy(canvas + (uint64_t)y * fRowBytes,
+					    shown + (uint64_t)(y + X9_FILL_CENTER_Y) * fRowBytes + X9_FILL_CENTER_X * 4,
+					    (size_t)fLogicalW * 4);
+				fX9FillCanvasStale = false;
+				fX9FillCanvasSeedable = false;
+			}
 		}
 		if (ok) { first = false; drawn++; } else refused++;
 		s->release();
@@ -3465,13 +3557,15 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const bool sample_frame = x9_fb_present_seq <= 12 || x9_fb_present_seq % (fTickHz * 2) == 0;
 	if (layout == X9_FILL_LAYOUT_CENTER && sample_frame) {
 #if X9_CENTER_NATIVE
-		/* Compare the duplicated outer columns to the retained logical frame. */
+		/* Compare the duplicated outer columns to the logical content.
+		 * A fused present leaves the canvas stale; sample the panel then. */
 		static const uint32_t rows[] = {0, X9_PANEL_H / 2, X9_PANEL_H - 1};
 		unsigned mismatches = 0;
 		for (uint32_t y : rows) {
 			const uint64_t offset = (uint64_t)y * fRowBytes;
 			const auto *actual = (const volatile uint32_t *)(panel + offset);
-			const auto *expected = (const uint32_t *)(canvas + offset);
+			const auto *expected = (const uint32_t *)(fX9FillCanvasStale
+				? panel + offset + X9_FILL_CENTER_X * 4 : canvas + offset);
 			mismatches += actual[0] != expected[0];
 			mismatches += actual[X9_PANEL_W - 1] != expected[X9_CANVAS_W - 1];
 		}
@@ -3503,7 +3597,9 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		{   /* 529: unconditional (was x9vf only) */
 			struct x9_fb_sample z = has_fused_sample
 			    ? fused_sample
-			    : x9_fb_sample_grid(canvas, fLogicalW, fLogicalH, fRowBytes, 32);
+			    : x9_fb_sample_grid(fX9FillCanvasStale
+				? panel + (uint64_t)X9_FILL_CENTER_Y * fRowBytes + X9_FILL_CENTER_X * 4
+				: canvas, fLogicalW, fLogicalH, fRowBytes, 32);
 			IOLog("X9 FILL canvas: sample=%u nonblack=%u opaque=%u checksum=%08x\n", z.samples, z.nonblack, z.opaque, z.checksum);
 		}
 	}

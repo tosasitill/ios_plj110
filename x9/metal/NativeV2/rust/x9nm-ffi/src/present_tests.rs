@@ -287,12 +287,37 @@ fn classification() {
     assert_eq!(classify_source(false, Some(&t), &src(80, 1256, 2760, 1, 0)), PATH_RESOLVE, "a private BGRA8 texture is copied");
     assert_eq!(classify_source(false, Some(&t), &src(70, 1256, 2760, 1, 0)), PATH_RESOLVE);
     assert_eq!(classify_source(false, Some(&t), &src(115, 1256, 2760, 1, 0)), PATH_RESOLVE, "RGBA16F");
-    assert_eq!(classify_source(false, Some(&t), &src(80, 1242, 2760, 1, 0)), PATH_REFUSE, "COPY_IMAGE does not scale");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 1242, 2760, 1, 0)), PATH_RESOLVE, "narrower drawable resolves 1:1, never stretched");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 1254, 2760, 1, 0)), PATH_RESOLVE, "canvas-width drawable resolves 1:1");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 1256, 2700, 1, 0)), PATH_RESOLVE, "shorter source resolves 1:1");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 1257, 2760, 1, 0)), PATH_REFUSE, "wider than the scan-out would crop");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 1256, 2761, 1, 0)), PATH_REFUSE, "taller than the scan-out would crop");
+    assert_eq!(classify_source(false, Some(&t), &src(80, 0, 2760, 1, 0)), PATH_REFUSE, "empty source");
     assert_eq!(classify_source(false, Some(&t), &src(80, 1256, 2760, 4, 0)), PATH_REFUSE, "single-sample policy: resolve in the pass");
     assert_eq!(classify_source(false, Some(&t), &src(130, 1256, 2760, 1, 0)), PATH_REFUSE, "BC1");
     assert_eq!(classify_source(false, Some(&t), &src(80, 1256, 2760, 1, SOURCE_IS_SCANOUT | 0)), PATH_ZERO_COPY);
     assert_eq!(classify_source(true, Some(&t), &src(80, 1256, 2760, 1, SOURCE_IS_SCANOUT)), PATH_CPU_COPY, "x9_present_cpu_copy=1");
     assert_eq!(classify_source(false, None, &src(80, 1256, 2760, 1, 0)), PATH_CPU_COPY, "no kernel scan-out");
+}
+
+#[test]
+fn smaller_drawable_allocates_panel_scanout_and_resolves() {
+    // The desktop drawable is narrower than the panel; ALLOC_SCANOUT only
+    // accepts the panel extent, so scanout_create must ask the kernel for
+    // 1256x2760 and report that geometry, not the requested 1242x2760.
+    let (k, dev) = open(K::default());
+    let mut si = X9nmScanoutInfo::default();
+    assert_eq!(unsafe { x9nm_scanout_create(dev, 80, 1242, 2760, &mut si) }, OK);
+    assert_eq!((si.width, si.height, si.stride), (1256, 2760, 5120), "panel geometry, not drawable geometry");
+    let src = X9nmPresentSource { pixel_format: 80, width: 1242, height: 2760, sample_count: 1, ..Default::default() };
+    let mut path = 9;
+    assert_eq!(unsafe { x9nm_present_classify(dev, si.id, &src, &mut path) }, OK);
+    assert_eq!(path, PATH_RESOLVE, "GPU resolve instead of the CPU full-screen copy");
+    // Larger than the panel is refused before the kernel is asked.
+    assert_eq!(unsafe { x9nm_scanout_create(dev, 80, 1257, 2760, &mut si) }, ERR_UNSUPPORTED);
+    assert_eq!(k.lock().unwrap().scanouts.len(), 1, "only the panel scan-out was allocated");
+    unsafe { x9nm_present_detach(dev) };
+    unsafe { x9nm_device_close(dev) };
 }
 
 #[test]

@@ -4137,7 +4137,7 @@ diff --git a/bsd/dev/x9_bluetooth.c b/bsd/dev/x9_bluetooth.c
 index f7c162b23ef8ee7df990621bc8ef23bc061f9ed5..04e2e448b187de8386097e787092fb3d1f3809bf 100644
 --- a/bsd/dev/x9_bluetooth.c
 +++ b/bsd/dev/x9_bluetooth.c
-@@ -20,7 +20,9 @@
+@@ -20,8 +20,10 @@
  #include "x9_bluetooth.h"
  #include "x9_bt_serial.h"
  #include "x9_bt_hardware.h"
@@ -4145,6 +4145,7 @@ index f7c162b23ef8ee7df990621bc8ef23bc061f9ed5..04e2e448b187de8386097e787092fb3d
  #include "../../../generated/x9_bt_firmware.inc"
 +#pragma clang section rodata=""
  extern int sweet_x9_arg(const char *, int);
+ extern void x9_bluetooth_firmware_ready_publish(int) __attribute__((weak));
  extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
  static LCK_GRP_DECLARE(bt_group,"x9_bluetooth");
 diff --git a/bsd/dev/x9_bt_download.c b/bsd/dev/x9_bt_download.c

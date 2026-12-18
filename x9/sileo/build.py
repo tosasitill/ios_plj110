@@ -3,7 +3,9 @@
 
 Downloads the pinned sources in sources.json (SHA256 verified, content-
 addressed cache under .local/x9/sileo-cache), cross-compiles for
-arm64-apple-ios16.0 with the public prefix /var/storm, assembles a
+<arch>-apple-ios16.0 (default arm64/20H392; iOS 27 built-in uses
+--arch arm64e --build-id 24A446, minos stays 16.0 like x9-jbctl)
+with the public prefix /var/storm, assembles a
 prefix-relative bootstrap tree and emits a runtime.json-style manifest.
 
 Built here: libmd, liblzma (xz), dash (as sh), dpkg, the apt dependency
@@ -26,6 +28,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 PREFIX = '/var/storm'
 TARGET = 'arm64-apple-ios16.0'
+BUILD_ID = '20H392'
 SOURCES = json.loads((HERE / 'sources.json').read_text())
 CACHE = ROOT / '.local/x9/sileo-cache'
 
@@ -597,8 +600,8 @@ static int x9_system(const char *command)
             'set(CMAKE_OSX_ARCHITECTURES arm64)\n'
             f'set(CMAKE_C_COMPILER "{self.clang}")\n'
             f'set(CMAKE_CXX_COMPILER "{self.clang}++")\n'
-            'set(CMAKE_C_COMPILER_TARGET arm64-apple-ios16.0)\n'
-            'set(CMAKE_CXX_COMPILER_TARGET arm64-apple-ios16.0)\n'
+            f'set(CMAKE_C_COMPILER_TARGET {TARGET})\n'
+            f'set(CMAKE_CXX_COMPILER_TARGET {TARGET})\n'
             f'set(CMAKE_FIND_ROOT_PATH "{pfx}" "{self.sdk}")\n'
             f'set(CMAKE_PREFIX_PATH "{pfx}")\n'
             'set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)\n'
@@ -746,7 +749,7 @@ def assemble(out):
             data = path.read_bytes()
         files['/' + rel] = {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
                             'mode': oct(path.stat().st_mode & 0o777)}
-    manifest = {'abi': 1, 'build': '20H392', 'target': TARGET, 'prefix': PREFIX,
+    manifest = {'abi': 1, 'build': BUILD_ID, 'target': TARGET, 'prefix': PREFIX,
                 'files': files,
                 'not_included': []}
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
@@ -760,7 +763,12 @@ def main():
     ap.add_argument('--only', action='append',
                     help='repeat to limit steps (see Builder.STEPS)')
     ap.add_argument('--assemble-only', action='store_true')
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64')
+    ap.add_argument('--build-id', default='20H392')
     a = ap.parse_args()
+    global TARGET, BUILD_ID
+    TARGET = f'{a.arch}-apple-ios16.0'
+    BUILD_ID = a.build_id
     out = a.out.resolve()
     if not any(out.is_relative_to(p.resolve()) for p in (ROOT / '.local', ROOT / 'x9/out')):
         raise ValueError('output must be in .local or x9/out')

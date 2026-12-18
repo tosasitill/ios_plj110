@@ -320,6 +320,51 @@ static uint8_t x9q_radio(int act){
 // Registration is not an IP route; WDS additionally checks its owned bearer.
 struct x9q_data_radio { uint64_t sampled; uint32_t rat; };
 static x9q_data_radio x9q_data_radios[2];
+/* NAS 0x0073 GetImsPreferenceInfo sys_mode (see x9q_send for the wire
+ * evidence): from the freshest real serving sample for the SIM (same 30 s
+ * freshness rule as WDS); no fresh sample is kNoService, never a capability
+ * claim. CommCenter asks exactly once per SIM while binding the NAS
+ * subscription, which on 24A446 happens ~10 s before the SIM reports ready /
+ * serving PLMN (2026-12-17 unified log: ImsPrefUpdate 0 at 11:37:50.625,
+ * PLMN 460-2 at 11:38:00.245), so answering synchronously from the cache
+ * latched sysmode 0, bb_mask=[None], Pref[0]/Connectivity[0] and
+ * qualifiedToBringupPDN/Register[0] for the whole boot. The
+ * ImsPreferenceInfo::Indication message id is not established by the
+ * extracted inputs and must not be guessed, so a request that arrives
+ * before any serving sample is parked instead: x9q_poll drives read-only
+ * NAS probe cycles for that SIM and the parked response is sent from
+ * x9q_poll as soon as a real sample lands (not nested in x9q_nas: the
+ * 1.5 KiB x9q_packet must not stack on the NAS job frame), or with
+ * kNoService at a 60 s deadline. */
+static uint8_t x9q_ims_sys_mode(unsigned sim){
+ const x9q_data_radio &r=x9q_data_radios[sim];
+ uint32_t rat=r.sampled&&x9q_ms()-r.sampled<=30000?r.rat:0;
+ return rat&(1u<<10)?12:rat&(1u<<5)?8:0;
+}
+struct x9q_ims_park {bool used;uint32_t local,port;uint64_t generation,deadline,next_probe;uint8_t req[7];};
+static x9q_ims_park x9q_ims_parks[2];
+/* 0 keep waiting, 1 answer with the sampled mode, 2 answer kNoService. */
+static int x9q_ims_park_decide(uint64_t now,uint64_t deadline,uint8_t mode){
+ return mode?1:now>=deadline?2:0;
+}
+static void x9q_ims_answer(uint32_t local,uint32_t port,const uint8_t *req,unsigned sim,uint8_t mode,const char *how){
+ uint8_t info[9]={};info[0]=mode;
+ x9q_packet p(req);p.tlv(0x10,info,9);
+ static unsigned logged;
+ if(logged<16){logged++;printf("X9 IMS: NAS73 GetImsPreferenceInfo SIM%u sysmode %u (%s, IpPrefInfo u64=0, semantics unproven)\n",sim+1,mode,how);}
+ p.send(local,port);
+}
+static void x9q_ims_park_flush(unsigned sim){
+ x9q_ims_park &k=x9q_ims_parks[sim];if(!k.used)return;
+ unsigned slot=k.local-CBQ_PORT_BASE;
+ if(k.local<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||x9q_clients[slot].generation!=k.generation){k.used=false;return;}
+ uint8_t mode=x9q_ims_sys_mode(sim);
+ int decide=x9q_ims_park_decide(x9q_ms(),k.deadline,mode);
+ if(!decide)return;
+ uint32_t local=k.local,port=k.port;uint8_t req[7];memcpy(req,k.req,7);k.used=false;
+ x9q_ims_answer(local,port,req,sim,decide==1?mode:0,
+  decide==1?"deferred until serving sample":"deferred deadline, still no serving sample");
+}
 static void x9c_voice_rat_refresh(unsigned sim);
 static void x9q_nas(x9q_job &j){
  x9q_data_radio &data=x9q_data_radios[j.sim_slot];data.sampled=x9q_ms();data.rat=0;
@@ -828,26 +873,15 @@ static void x9q_reject(uint32_t local,uint32_t port,const uint8_t *req,unsigned 
 /* NAS 0x0073 GetImsPreferenceInfo (20H392 libCommCenterMCommandDrivers):
  * QMINetworkRegistrationDriver::getImsPreferenceInfo_sync constructs msg
  * 0x73 with no request TLVs, once per SIM while binding the NAS
- * subscription; device logs show the bare 7-byte request rejected
- * UNSUPPORTED. Its SendProxy completion fetches TLV 0x10 and parses it as
- * nas::tlv::IpPrefInfo (tlv::parse<nas::tlv::IpPrefInfo> 0x1f194cb4c):
- * exactly 9 bytes, {u8 sys_mode, u64}. Byte 0 is passed as
- * nas::RadioInterface to dataModesFromSysMode; nas::asString(nas::ImsSysMode)
- * names 0 kNoService, 8 kLTE, 12 kNR5g and renders other values unknown.
+ * subscription. Its SendProxy completion fetches TLV 0x10 and parses it as
+ * nas::tlv::IpPrefInfo: exactly 9 bytes, {u8 sys_mode, u64}. Byte 0 is
+ * passed as nas::RadioInterface to dataModesFromSysMode;
+ * nas::asString(nas::ImsSysMode) names 0 kNoService, 8 kLTE, 12 kNR5g.
  * The u64 field's semantics are NOT established by the extracted inputs
  * (the consuming delegate lives in the CommCenter executable, which is not
- * in the DSC extract), so the answer always sends u64=0. It is answered by
- * default (2026-12-17): rejecting it left CommCenter with bb_mask=0 /
- * IMS pref 0 and IMS Feature OFF on 24A446 despite a matched CMCC carrier
- * bundle and VoLTE switch carrier-default 1.
- * sys_mode comes from the freshest real serving sample for the SIM
- * (x9q_data_radios, same 30 s freshness rule as WDS); no fresh sample is
- * reported as kNoService, never as a capability claim. */
-static uint8_t x9q_ims_sys_mode(unsigned sim){
- const x9q_data_radio &r=x9q_data_radios[sim];
- uint32_t rat=r.sampled&&x9q_ms()-r.sampled<=30000?r.rat:0;
- return rat&(1u<<10)?12:rat&(1u<<5)?8:0;
-}
+ * in the DSC extract), so the answer always sends u64=0. Answered by
+ * default (2026-12-17); sys_mode and the bind-time parking live with
+ * x9q_data_radios above. */
 static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *req,unsigned len){
  // Only the scoped owners below consume repeats before generic TLV
  // validation. New transactions and every other route still validate.
@@ -971,14 +1005,19 @@ static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *r
  }
  /* NAS 0x0073 GetImsPreferenceInfo, answered by default with the proven
   * IpPrefInfo shape and a sys_mode byte from real serving state; the
-  * trailing u64 is 0 because its semantics are unproven (see
-  * x9q_ims_sys_mode). Malformed lengths fall through to the normal reject. */
+  * trailing u64 is 0 because its semantics are unproven. Asked once at
+  * NAS bind, usually before any serving sample exists: park it (see
+  * x9q_ims_parks) instead of latching kNoService for the boot. Malformed
+  * lengths fall through to the normal reject. */
  if(service==3&&id==0x73&&len==7){
-  uint8_t info[9]={};info[0]=x9q_ims_sys_mode(c.sim_slot);
-  x9q_packet p(req);p.tlv(0x10,info,9);
-  static unsigned logged;
-  if(logged<16){logged++;printf("X9 IMS: NAS73 GetImsPreferenceInfo SIM%u sysmode %u (IpPrefInfo u64=0, semantics unproven)\n",c.sim_slot+1,info[0]);}
-  p.send(local,port);return;
+  uint8_t mode=x9q_ims_sys_mode(c.sim_slot);
+  if(mode){x9q_ims_answer(local,port,req,c.sim_slot,mode,"fresh serving sample");return;}
+  x9q_ims_park &k=x9q_ims_parks[c.sim_slot];
+  k.used=true;k.local=local;k.port=port;k.generation=c.generation;
+  k.deadline=x9q_ms()+60000;k.next_probe=0;memcpy(k.req,req,7);
+  static unsigned parked;
+  if(parked<16){parked++;printf("X9 IMS: NAS73 SIM%u no serving sample yet, response parked up to 60 s\n",c.sim_slot+1);}
+  return;
  }
  /* WDA/DPM must not open a fabricated IPA endpoint. Unsupported WDS operations
   * must not promote CGATT to an IP route. */
@@ -999,6 +1038,7 @@ static void x9q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_t *r
 }
 static void x9q_del(uint32_t local){
  unsigned slot=local-CBQ_PORT_BASE;if(local<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return;
+ for(x9q_ims_park &k:x9q_ims_parks)if(k.used&&k.local==local)k.used=false;
  x9r_del(slot);
  x9g_del(slot);
  x9n_del(slot);
@@ -1066,6 +1106,24 @@ static void x9q_poll(){
      b.sim_slot+1,j.record,i+1,b.generation,now-t0[i],b.cid,b.channel);
     round[i]++;queued=true;break;
    }
+  }
+ }
+ /* Parked NAS73: flush on a landed sample / deadline, and keep a read-only
+  * NAS probe cycle going for that SIM until one does (2 s cadence, one
+  * probe at a time; the probe itself sends no QMI response). */
+ for(unsigned sim=0;sim<2;sim++){
+  x9q_ims_park_flush(sim);
+  x9q_ims_park &k=x9q_ims_parks[sim];
+  if(!k.used||now<k.next_probe||!x9_md_at_online())continue;
+  if(x9_md_sim_count()==2&&!x9w_control_ready)continue;
+  bool queued=false;
+  for(const x9q_job &q:x9q_jobs)if(q.used&&q.probe&&q.id==0x4d&&q.sim_slot==sim)queued=true;
+  if(queued){k.next_probe=now+2000;continue;}
+  for(x9q_job &j:x9q_jobs)if(!j.used){
+   bzero(&j,sizeof(j));j.used=j.probe=j.background=true;j.local=CBQ_PORT_BASE;
+   j.port=X9BB_PORT_BASE+3;j.id=0x4d;j.sim_slot=(uint8_t)sim;j.req[3]=0x4d;
+   j.len=7;j.order=++x9q_order;j.deadline=now+180000;k.next_probe=now+2000;
+   break;
   }
  }
  for(unsigned i=0;i<X9Q_JOBS;i++)if(x9q_jobs[i].used&&now>=x9q_jobs[i].deadline){

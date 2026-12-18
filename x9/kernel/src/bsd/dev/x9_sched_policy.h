@@ -1,5 +1,5 @@
 /*
- * X9 scheduler policy v2: pure decision logic for the MT6993 CPU frequency
+ * X9 scheduler policy v3: pure decision logic for the MT6993 CPU frequency
  * domains, scene classification and thermal capping. No kernel deps; the
  * governor glue in sweet_x9_gpu_dependencies.c feeds measured inputs and
  * commits the returned OPP index. Host-tested by x9/sched/.
@@ -141,7 +141,7 @@ struct x9sched_scene_state {
 /* Load entry needs ~1 s of sustained GPU+CPU pressure at the 50 ms tick;
  * exit is immediate below the holding band (hysteresis 75/70 in, 60/50 hold,
  * below that out). Priority: dark > camera > load > interact > light. */
-#define X9SCHED_LOAD_ENTER_TICKS 20
+#define X9SCHED_LOAD_ENTER_TICKS 10
 
 static inline int
 x9sched_scene_update(struct x9sched_scene_state *st,
@@ -171,8 +171,11 @@ x9sched_scene_update(struct x9sched_scene_state *st,
 	} else {
 		st->load_ticks = 0;
 	}
-	scene = (s->touch_age_ms <= 100 || s->swap_age_ms <= 100) ?
-	    X9SCENE_INTERACT : X9SCENE_LIGHT;
+	/* CPU burst (e.g. widget-extension cold-start storm after unlock)
+	 * gets INTERACT caps/floors even without touch/swap, else LIGHT
+	 * caps stretch dyld/page-in past chronod 32s watchdog. */
+	scene = (s->touch_age_ms <= 100 || s->swap_age_ms <= 100 ||
+	    s->cpu_peak >= 70) ? X9SCENE_INTERACT : X9SCENE_LIGHT;
 	st->scene = scene;
 	return scene;
 }
@@ -392,10 +395,13 @@ x9sched_gpu_target_pct(int scene, int coord_load, int coord_interact)
  * between its low and high bounds; this keeps that shape with a wider band
  * suited to a 50 ms tick: above `hi` or below `lo` the request is the clock
  * that would put util at `mid`; inside the band it is the current clock.
- * Interact: hi 55, mid 40, lo 25. Every other scene (and bit 8 off) keeps
+ * Interact: hi 45, mid 40, lo 25. Hi was 55: glass blur sits at
+ * util 54-59% at the 858 MHz floor, so ticks just under 55 held the
+ * floor and blur jobs stayed 12-17 ms; hi 45 ramps those ticks to
+ * ~1.16 GHz (858*54/40) while the band still settles (harness sim). Every other scene (and bit 8 off) keeps
  * the plain proportional request with x9sched_gpu_target_pct().
  */
-#define X9SCHED_GPU_BAND_HI  55u
+#define X9SCHED_GPU_BAND_HI  45u
 #define X9SCHED_GPU_BAND_MID 40u
 #define X9SCHED_GPU_BAND_LO  25u
 
@@ -411,6 +417,49 @@ x9sched_gpu_wanted_khz(int scene, int coord_load, int coord_interact,
 	}
 	return (uint32_t)((uint64_t)base_khz * util /
 	    x9sched_gpu_target_pct(scene, coord_load, 0));
+}
+
+/* ---- DDR/EMI DVFSRC level (load-based, like Android dvfsrc voting) ----
+ * MT6993 DT: 10 DRAM OPPs, SW_REQ level 0..9, higher = faster. Android
+ * does not lock the top OPP: mtk_gpu_qos/dvfsrc voters raise the level
+ * with load and drop it when idle. Scene floors keep display scanout
+ * (1254x2760) fed while lit; sustained GPU/CPU load reaches the top;
+ * thermal caps converge before the wall. Pure logic, host-tested. */
+static inline unsigned
+x9sched_ddr_level(int scene, int dark, unsigned gpu_util,
+    unsigned cpu_peak, int temp_c, int temp_known)
+{
+	unsigned level;
+	if (dark || scene == X9SCENE_IDLE)
+		level = 2;
+	else if (scene == X9SCENE_LOAD || scene == X9SCENE_CAMERA)
+		level = 9;
+	else if (scene == X9SCENE_INTERACT)
+		level = 7;
+	else
+		level = 5; /* LIGHT: lit scanout + composition headroom */
+	if (gpu_util >= 70 || cpu_peak >= 90)
+		level = 9;
+	else if ((gpu_util >= 40 || cpu_peak >= 70) && level < 7 && !dark)
+		level = 7;
+	if (temp_known && temp_c >= 90 && level > 5)
+		level = 5;
+	else if (temp_known && temp_c >= 85 && level > 7)
+		level = 7;
+	return level;
+}
+
+/* v3 adaptive governor period: dark idle 1s, quiet LIGHT 200ms, else 50ms.
+ * Wake on work/touch via gov_events, so longer period only cuts polling. */
+static inline unsigned
+x9sched_gov_period_ms(int scene, int dark, unsigned gpu_util,
+    unsigned cpu_peak, int gpu_idle)
+{
+	if (dark && gpu_idle && cpu_peak < 5)
+		return 1000;
+	if (scene == X9SCENE_LIGHT && gpu_util < 10 && cpu_peak < 20)
+		return 200;
+	return 50;
 }
 
 #endif /* X9_SCHED_POLICY_H */

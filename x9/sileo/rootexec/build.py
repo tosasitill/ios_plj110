@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build x9-rootexec + giveMeRoot for arm64-apple-ios16.0.
+"""Build x9-rootexec + giveMeRoot for <arch>-apple-ios16.0
+(default arm64; iOS 27 built-in: --arch arm64e).
 
 x9-rootexec's caller table comes from callers.json (the Sileo app; its
 hash stays unpinned/null until the Sileo packaging step supplies the real
@@ -25,7 +26,10 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--developer-dir', type=Path, required=True)
+    ap.add_argument('--arch', choices=('arm64', 'arm64e'), default='arm64')
     a = ap.parse_args()
+    global TARGET
+    TARGET = f'{a.arch}-apple-ios16.0'
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     dev = a.developer_dir

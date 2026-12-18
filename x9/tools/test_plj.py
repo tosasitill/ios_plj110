@@ -46,11 +46,11 @@ class Safety(unittest.TestCase):
                 run_step = Mock(side_effect=step)
                 self.api.update(ROOT=root, OUT=root / 'x9/out', HEADER=generated / 'render.h',
                                 work=work, cfg={'developer_dir': '/xcode', 'camera_vendor_root': '/vendor'},
-                                step=run_step, revision=lambda: 1, ensure_appsync=Mock(),
+                                step=run_step, revision=lambda: 1, ensure_appsync=Mock(), verify_appsync_packaged=Mock(),
                                 package=lambda: (None, 'id'))
                 self.assertEqual(self.api['compile_boot']('id'), img)
                 self.assertEqual([call.args[0] for call in run_step.call_args_list],
-                                 ['audio', 'microphone', 'haptic', 'torch', 'camera', 'camera27', 'bluetool27', 'kernel'])
+                                 ['audio', 'microphone', 'haptic', 'torch', 'camera', 'camera27', 'bluetool27', 'vendor27', 'safariasset', 'kernel'])
 
     def test_build_overlaps_update_and_joins_before_test(self):
         started, staged = Event(), Event()
@@ -119,8 +119,26 @@ class Safety(unittest.TestCase):
         self.api['step'].side_effect = SystemExit(1)
         with self.assertRaises(SystemExit):
             self.api['enter']()
-        self.api['step'].assert_called_once_with('ios-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb')
+        self.api['step'].assert_called_once_with('ios-fb', 'python3', '-u', 'x9/tools/ios-reboot-bootloader-usb', '--apple-mux')
 
+
+    def test_appsync_stale_when_source_newer_than_runtime(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            runtime = root / 'out/appsync/runtime.json'
+            runtime.parent.mkdir(parents=True)
+            runtime.write_text('{}')
+            src = root / 'x9/appsync/jbctl.m'
+            src.parent.mkdir(parents=True)
+            src.write_text('// old')
+            os.utime(src, ns=(1, 1))
+            self.api.update(ROOT=root, APPSYNC=runtime.parent)
+            self.assertFalse(self.api['appsync_stale']())
+            os.utime(src, ns=(runtime.stat().st_mtime_ns + 10**9,) * 2)
+            self.assertTrue(self.api['appsync_stale']())
+            runtime.unlink()
+            self.assertTrue(self.api['appsync_stale']())
 
 if __name__ == '__main__':
     unittest.main()

@@ -87,7 +87,7 @@ fi
 # x9/kernel/src; 0004 carries the 12377 merge and everything else. Each input
 # revision gets its own OUT/sweet-<identity> directory (work, generated, reference).
 sweet_identity() {
-    shasum -a 256 < <(cat "$out/prepare.identity" "$profile/sweet-overlay.list" "$profile/0004-x9-sweet.patch" ${extra_patches[@]+"${extra_patches[@]}"}
+    shasum -a 256 < <(cat "$out/prepare.identity" "$profile/sweet-overlay.list" "$profile/0004-x9-sweet.patch" "$profile/0072-x9-wifi-association-event.patch" "$profile/0073-x9-non-cprotect-compat.patch" "$profile/0074-x9-ktrace-bg-policy.patch" "$profile/0075-x9-bindfs-stable-fsid-uuid.patch" "$profile/0076-x9-owner-compat-inject.patch" ${extra_patches[@]+"${extra_patches[@]}"}
         while IFS= read -r f; do cat "$root/x9/kernel/src/$f"; done < "$profile/sweet-overlay.list"
         cat "$profile/0061-x9-local-baseband.patch"
         printf '%s\n' "$bb_identity"
@@ -112,6 +112,8 @@ if [[ "$2" == sweet-prepare ]]; then
     # Own repository: git apply skips paths when run inside the main checkout.
     git -C "$sweet" init -q
     git -C "$sweet" apply --whitespace=nowarn "$profile/0004-x9-sweet.patch"
+    # UniXNU PR #381 generic patches + owner-compat-inject (ios-auth-compat).
+    for x in 0072-x9-wifi-association-event 0073-x9-non-cprotect-compat 0074-x9-ktrace-bg-policy 0075-x9-bindfs-stable-fsid-uuid 0076-x9-owner-compat-inject; do git -C "$sweet" apply --whitespace=nowarn "$profile/$x.patch"; done
     # Optional diagnostic patch on top (e.g. 0005-x9-sweet-bootdiag.patch); part of the identity.
     for x in ${extra_patches[@]+"${extra_patches[@]}"}; do git -C "$sweet" apply --whitespace=nowarn "$x"; done
     sweet_bb_stage "$bb_source" "$sweet_dir" "$bb_identity"

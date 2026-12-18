@@ -61,7 +61,7 @@ void x9_gps_init(void)
 {
  int start = 0;
  lck_mtx_lock(&gps_control); lck_mtx_lock(&gps_lock);
- if (!active && sweet_early_is_x9() && sweet_x9_arg("x9_gps", (sweet_x9_arg("x9s", 0)&4) ? 1 : 0) == 1) {
+ if (!active && sweet_early_is_x9() && sweet_x9_arg("x9_gps", 1) == 1) {
   active = 1; st.generation = st.hardware_generation = 1; st.interval_ms = 1000;
   gps_copy_layout();
   if (st.layout_valid) {

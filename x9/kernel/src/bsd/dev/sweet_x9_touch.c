@@ -11,18 +11,21 @@
  * It adds no bus traffic and no MMIO writes, and takes no recovery action. */
 #include <sys/systm.h>
 #include <kern/clock.h>
+#include <mach/mach_time.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <mach/mach_types.h>
 #include <pexpert/pexpert.h>
 #include <libkern/libkern.h>
 #include "x9_touch_poll.h"
+#include "x9_touch_wake.h"
 extern volatile int sweet_x9_display_dark;
 extern unsigned sweet_x9_touch_idle_event;
 extern vm_offset_t ml_io_map(vm_offset_t,vm_size_t);
 extern int sweet_early_is_x9(void);
 extern int sweet_x9_arg(const char *name, int def);
 extern void sweet_hid_touch(int,int,int,int);
+extern void sweet_hid_key(int,int); /* key 0 = power, sweet_x9_keys.c */
 extern kern_return_t thread_terminate(thread_t);
 static volatile uint32_t *tp;
 static uint32_t command;
@@ -86,13 +89,17 @@ static int spi_prepare(void)
  }
  /* mtk_spi_reset: peripheral software reset, not a touch IC reset. */
  wr(0x18,1u<<2);wr(0x18,0);
- /* 26MHz / (32+32) = 406250Hz. setup/hold=64 ticks, idle=64. */
- wr(0,0x003f003f);wr(4,63);wr(0x28,0x001f001f);
+ /* 26MHz / (2+2) = 6.5MHz SCLK (captured DT max 19MHz; Android
+  * spi-mt65xx div=4 gives sck_time=2). The old 406250Hz divider made
+  * one ~111-byte report read take ~2.2ms, capping the sample rate
+  * near 128Hz and adding milliseconds of latency. setup/hold/idle
+  * ticks are parent-clock cycles, unchanged. */
+ wr(0,0x003f003f);wr(4,63);wr(0x28,0x00010001);
  wr(0x40,0);wr(0x68,0);wr(0x24,1);
  wr(0x5c,(rd(0x5c)&~0x3fu)|0x12u); /* pad1 RX/TX slice */
- printf("X9 TOUCH: SPI6 ready cfg0=%08x cfg2=%08x slice=%08x pins=%08x reset=%08x clock=406250Hz\n",
+ printf("X9 TOUCH: SPI6 ready cfg0=%08x cfg2=%08x slice=%08x pins=%08x reset=%08x clock=6500000Hz\n",
    rd(0),rd(0x28),rd(0x5c),pins,mmrd(peri,0));
- if(rd(0)!=0x003f003f||rd(0x28)!=0x001f001f||(rd(0x5c)&0x3f)!=0x12||
+ if(rd(0)!=0x003f003f||rd(0x28)!=0x00010001||(rd(0x5c)&0x3f)!=0x12||
    !(mmrd(touch_iocfg,0x60)&(1u<<17)))return -1;
  return 0;
 }
@@ -414,6 +421,7 @@ static void touch_run(void)
  printf("X9 TOUCH: LBP reporting enabled; waiting for actual contacts\n");
  touch_probe_on=sweet_x9_arg("x9_touch_probe",1)==1;
  unsigned quiet=0;
+ x9_tap_wake_t tap_wake={0,0};
  unsigned reports=0,stream_errors=0;uint64_t heartbeat=0;clock_interval_to_deadline(10,NSEC_PER_SEC,&heartbeat);
  uint64_t gap_deadline=0;
  for(;;){
@@ -453,17 +461,38 @@ static void touch_run(void)
     unsigned status=response[i*5],x=le16(response+i*5+1),y=le16(response+i*5+3);
     if((status==1||status==2)&&x<=maxx&&y<=maxy){
      mask|=1u<<i;lastx[i]=(int)((uint64_t)x*1255/maxx);lasty[i]=(int)((uint64_t)y*2759/maxy);
-     if(touch_probe_on)probe_hid++;
-     sweet_hid_touch((int)i,1,lastx[i],lasty[i]);
-    }else if(downmask&(1u<<i)){if(touch_probe_on)probe_hid++;sweet_hid_touch((int)i,0,lastx[i],lasty[i]);}
+    }
+   }
+   const unsigned previous=downmask;
+   const int dark_now=__atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE);
+   if(dark_now||x9_tap_wake_consumed(&tap_wake,mask)){
+    /* Tap-to-wake: dark contacts never reach HID. An armed tap emits one
+     * power-key press, the same event the physical button produces. */
+    if(x9_tap_wake_step(&tap_wake,dark_now,mask)){
+     printf("X9 TOUCH: tap-to-wake contacts=%03x; power key tap\n",mask);
+     /* Hold 40ms: a zero-duration down/up pair can be debounced
+      * away; a physical press is never that short. Blocking here
+      * is safe, the wake finger stays consumed until release. */
+     sweet_hid_key(0,1);delay(40000);sweet_hid_key(0,0);
+    }
+    release_all();
+   }else{
+    (void)x9_tap_wake_step(&tap_wake,0,mask);
+    for(unsigned i=0;i<objects;i++){
+     if(mask&(1u<<i)){if(touch_probe_on)probe_hid++;sweet_hid_touch((int)i,1,lastx[i],lasty[i]);}
+     else if(downmask&(1u<<i)){if(touch_probe_on)probe_hid++;sweet_hid_touch((int)i,0,lastx[i],lasty[i]);}
+    }
+    downmask=mask;
    }
    reports++;
-   if(mask!=downmask||reports<=3)printf("X9 TOUCH: report=%u contacts=%03x previous=%03x HID dispatched\n",reports,mask,downmask);
-   downmask=mask;
+   if(mask!=previous||reports<=3)printf("X9 TOUCH: report=%u contacts=%03x previous=%03x HID dispatched\n",reports,mask,previous);
   }else if(code==0x10){release_all();printf("X9 TOUCH: controller reset; stopped\n");return;}
   else if((code>=0x08&&code<0x10)||code>=0xfe||code==3){
    release_all();printf("X9 TOUCH: stream error code=%02x len=%u; contacts released\n",code,n);return;
   }
+  if((code==0||code==2||code==4)&&
+     __atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE))
+   (void)x9_tap_wake_step(&tap_wake,1,0); /* idle dark sample arms tap-to-wake */
   if(mach_absolute_time()>=heartbeat){
    printf("X9 TOUCH: alive reports=%u contacts=%03x irq=%u\n",reports,downmask,(mmrd(touch_gpio,0x200)>>4)&1);
    if(touch_probe_on){
@@ -477,10 +506,8 @@ static void touch_run(void)
    }
    clock_interval_to_deadline(10,NSEC_PER_SEC,&heartbeat);
   }
-  /* gpu-wait (x9g bit 8), from hackios-xnu-kernel 66b8e63: the window
-   * server draws a scroll/swipe frame when a touch sample arrives; 8 ms
-   * polls (plus the ~1 ms SPI read) gave ~110 samples/s for 120 refreshes.
-   * 4 ms while a finger is down, 8 ms idle while lit. */
+  /* gpu-wait (x9g bit 8): 2 ms while a finger is down, 4 ms idle
+   * while lit; the ATTN slice below usually wakes far sooner. */
   if(downmask)sweet_x9_ui_touch();
   const int dark=__atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE);
   const unsigned period_ms=x9_touch_poll_ms(&quiet,dark,code,downmask,
@@ -491,14 +518,46 @@ static void touch_run(void)
    /* A display-on request can precede our wait registration. */
    if(!__atomic_load_n(&sweet_x9_display_dark,__ATOMIC_ACQUIRE))
     clear_wait(current_thread(),THREAD_AWAKENED);
-  }else (void)assert_wait_deadline(&downmask,THREAD_UNINT,deadline);
-  thread_block(THREAD_CONTINUE_NULL);
+   thread_block(THREAD_CONTINUE_NULL);
+  }else{
+   /* ATTN early wake: probe data shows ATTN asserted on 237/238 real
+    * reports and never on idle polls, so slice the lit wait at 250 us
+    * and read as soon as the controller signals a pending report
+    * instead of sleeping the whole poll period. Android is ATTN-IRQ
+    * driven; this is the poll-loop equivalent until GPIO4 IRQ
+    * routing exists. */
+   for(;;){
+    if(!touch_irq_level())break;
+    uint64_t slice;clock_interval_to_deadline(250,NSEC_PER_USEC,&slice);
+    if(slice>deadline)slice=deadline;
+    (void)assert_wait_deadline(&downmask,THREAD_UNINT,slice);
+    thread_block(THREAD_CONTINUE_NULL);
+    if(!touch_irq_level()||mach_absolute_time()>=deadline)break;
+   }
+  }
  }
 }
 static void touch_thread(void *arg,wait_result_t result)
 {
- (void)arg;(void)result;touch_run();
- (void)thread_terminate(current_thread());
+ (void)arg;(void)result;
+ /* Self-recovery: every touch_run exit is a failure (stream errors,
+  * controller reset, invalid payload). Previously the thread simply
+  * terminated, so one transient fault froze touch until reboot.
+  * Release contacts, back off, and re-run bring-up. */
+ unsigned backoff_ms=500;
+ for(;;){
+  uint64_t started=mach_absolute_time();
+  touch_run();
+  uint64_t ran_ns;absolutetime_to_nanoseconds(mach_absolute_time()-started,&ran_ns);
+  if(ran_ns>=60ull*NSEC_PER_SEC)backoff_ms=500; /* sustained run: not a fault loop */
+  release_all();
+  tcm_crc_enabled=tcm_rc_enabled=tcm_tail_known=0;tcm_messages=0;
+  printf("X9 TOUCH: worker exited; restarting in %u ms\n",backoff_ms);
+  uint64_t deadline;clock_interval_to_deadline(backoff_ms,NSEC_PER_MSEC,&deadline);
+  (void)assert_wait_deadline(&downmask,THREAD_UNINT,deadline);
+  thread_block(THREAD_CONTINUE_NULL);
+  if(backoff_ms<5000)backoff_ms*=2;
+ }
 }
 extern void sweet_x9_keys_init(void);
 extern void sweet_x9_gpu_dependencies(void);

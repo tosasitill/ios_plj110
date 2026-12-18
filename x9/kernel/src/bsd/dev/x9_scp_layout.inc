@@ -11,7 +11,7 @@ static int x9_scp_read_layout(struct x9_scp_handoff *out)
      size != sizeof(h)) return EAGAIN;
  memcpy(&h, p, sizeof(h));
  if (h.version != 2 || h.flags != (X9_SCP_LAYOUT_VERIFIED|X9_SCP_BOOT_VERIFIED) ||
-     h.reserve_base != 0xe8000000 || h.reserve_size != 0x18c0000 ||
+     h.reserve_base != 0xe8000000 || (h.reserve_size != 0x18c0000 && h.reserve_size != 0x17e0000) ||
      !h.dump_size || h.memory[0].size != h.dump_size ||
      h.allocated_size > h.reserve_size ||
      h.mbox_base != 0x1dfb0000 || h.mbox_set != 0x1dfb0100 ||
@@ -45,7 +45,7 @@ static int x9_scp_read_layout(struct x9_scp_handoff *out)
      h.mbox0_clear != 0x1dfa010c || h.mbox0_init != 0x1df2a020 ||
      h.core0_base != 0x1df30000 || h.core1_base != 0x1df40000 ||
      h.scpsys_base != 0x10001000 || h.vlp_base != 0x1c200000 ||
-     h.firmware_base != 0xea000000 || h.firmware_size != 0x15a0000) return EAGAIN;
+     h.firmware_base != 0xea000000 || (h.firmware_size != 0x15a0000 && h.firmware_size != 0x15c0000)) return EAGAIN;
  for (unsigned i = 0; i < 18; i++) if (h.boot_reserved[i]) return EAGAIN;
  *out = h; return 0;
 }

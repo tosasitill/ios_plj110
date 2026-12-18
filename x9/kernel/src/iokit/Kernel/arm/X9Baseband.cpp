@@ -104,7 +104,7 @@ void x9bb_thread(void *, wait_result_t)
   coachz_baseband_configure(x9bb_modem_send, x9bb_del_client);
   x9d_prepare();
   int gb = 0; PE_parse_boot_argn("x9s", &gb, sizeof(gb));
-  int gps = (gb&4) ? 1 : 0; PE_parse_boot_argn("x9_gps", &gps, sizeof(gps));
+  int gps = 1; /* default on, x9_gps=0 opts out */ PE_parse_boot_argn("x9_gps", &gps, sizeof(gps));
   x9g_enabled = gps == 1; x9_gps_init();
   if (x9g_enabled) coachz_baseband_new_server(6, 1, X9BB_NODE, X9BB_PORT_BASE+6);
   for (const x9bb_service &s : x9bb_services)

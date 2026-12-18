@@ -119,6 +119,21 @@ struct LoweredReflectionMeta {
     bool uses_discard = false;
     bool uses_subgroups = false;
     bool uses_shared_mem = false;
+    // Tile-kernel [[imageblock]] lowered to a workgroup-shared scratch area
+    // (Mali has no cross-pixel tile addressing). This is a contract, not a
+    // native tile path: the runtime must only dispatch it as a tile kernel
+    // whose imageblock width/height/sample count match these dimensions and
+    // must seed the scratch from / write it back to the render targets in
+    // imageblock_color_mask (implicit layout). Until that wiring exists the
+    // tile PSO must keep refusing dispatch.
+    bool uses_imageblock_scratch = false;
+    bool imageblock_explicit_layout = false;
+    uint32_t imageblock_width = 0;
+    uint32_t imageblock_height = 0;
+    uint32_t imageblock_stride = 0;      // bytes per pixel per sample plane
+    uint32_t imageblock_sample_count = 0;
+    uint32_t imageblock_shared_offset = 0;
+    uint32_t imageblock_color_mask = 0;  // implicit [[color(N)]] fields present
 };
 
 struct LoweringResult {

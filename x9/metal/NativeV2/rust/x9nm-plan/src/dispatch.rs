@@ -58,27 +58,6 @@ impl ComputeProps {
     pub fn core_max_id(&self) -> u32 {
         self.core_id_range.saturating_sub(1)
     }
-
-    /// Builds occupancy properties from kernel capability registers, falling back to `unverified`
-    /// defaults only for fields left zero by minimal host mocks.
-    pub fn from_caps(shader_present: u64, max_threads: u32, max_workgroup_threads: u32, thread_features: u32, tls_alloc: u32) -> Self {
-        let core_count = shader_present.count_ones();
-        let core_id_range = if shader_present == 0 { 0 } else { 64 - shader_present.leading_zeros() };
-        let max_threads_per_core = match (tls_alloc, max_threads) {
-            (0, 0) => 2048,
-            (t, m) => t.max(m),
-        };
-        let max_tasks_per_core = match thread_features >> 24 {
-            0 => 4,
-            n => n,
-        };
-        let max_threads_per_wg = if max_workgroup_threads != 0 { max_workgroup_threads } else { 1024 };
-        let registers_per_core = match thread_features & 0x3f_ffff {
-            0 => 65536,
-            r => r,
-        };
-        Self { max_threads_per_core, max_tasks_per_core, max_threads_per_wg, registers_per_core, core_count, core_id_range }
-    }
 }
 
 /// Where the workgroup counts of one dispatch come from.

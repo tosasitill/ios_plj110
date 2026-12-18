@@ -315,9 +315,11 @@ pick_opp(uint32_t khz)
 
 static void test_gpu_band(void)
 {
-	/* Inside 25..55% the interact request is the current clock. */
+	/* Inside 25..45% the interact request is the current clock. */
 	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 40) == 1180000, "mid holds");
-	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 54) == 1180000, "below hi holds");
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 44) == 1180000, "below hi holds");
+	/* Glass blur at the floor: util 54 must ramp, not hold 858. */
+	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 858000, 54) == 858000u * 54 / 40, "blur util ramps");
 	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 1180000, 26) == 1180000, "above lo holds");
 	/* Outside it, the clock that puts util at 40%. */
 	CHECK(x9sched_gpu_wanted_khz(X9SCENE_INTERACT, 1, 1, 858000, 60) == 1287000, "up to mid");
@@ -393,10 +395,11 @@ static void test_touch_poll(void)
 	CHECK(counts[0] == 1112 && counts[1] == counts[0] && counts[2] == 604, "idle poll counts");
 }
 
+static void test_v3_period(void){CHECK(x9sched_gov_period_ms(X9SCENE_IDLE,1,0,0,1)==1000,"dark");CHECK(x9sched_gov_period_ms(X9SCENE_LIGHT,0,0,0,1)==200,"light");CHECK(x9sched_gov_period_ms(X9SCENE_INTERACT,0,50,50,0)==50,"interact");}
 int main(void)
 {
 	test_opp_helpers();
-	test_thermal_cap();
+	test_thermal_cap(); test_v3_period();
 	test_scene();
 	test_domain_ramp();
 	test_domain_floors();

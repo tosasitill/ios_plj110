@@ -238,7 +238,8 @@ static int gov_commit(int index) {
 static vm_offset_t dvfsrc;
 static LCK_GRP_DECLARE(x9_dvfsrc_grp,"x9_dvfsrc");
 static LCK_MTX_DECLARE(x9_dvfsrc_lock,&x9_dvfsrc_grp);
-static unsigned dvfsrc_ready,ufs_vcore_floor;
+static unsigned dvfsrc_ready,ufs_vcore_floor,dvfsrc_started,ddr_auto;
+static int ddr_level_cur=-1;static uint64_t ddr_down_since;
 /* MT6993 regulator selectors: 575/600/650/725/825/950 mV. UFS high clocks
  * require selector2 (650 mV). Own only SW_REQ[6:4]; preserve DRAM/EMI and any
  * stronger inherited AP vote. A one-time high current gear is not a floor. */
@@ -292,9 +293,12 @@ done:
  * mtk-dvfsrc-start.c the INIT stage "locks high opp" until late-init sends
  * MTK_SIP_DVFSRC_START=1, after which DVFSRC free-runs on the votes.
  * x9_dvfsrc=1: INIT only (DRAM held at the high OPP). x9_dvfsrc=2: INIT +
- * START (then x9_ddr_level/x9_emi_level votes apply). With no explicit
- * x9_dvfsrc/dv argument, ug=4/5 defaults to INIT-only as qualified in log180;
- * ug=0 keeps the previous no-INIT default. Explicit DVFSRC settings win. */
+ * START (DVFSRC free-runs on votes). Default (ug=4/5, no explicit arg) is
+ * now INIT+START with load-based voting from the governor tick, like
+ * Android: scene/util/cpu/thermal pick the level (x9sched_ddr_level),
+ * up immediately, down after 500 ms sustained. x9_dvfsrc=1 restores the
+ * old INIT-only lock; explicit x9_ddr_level/x9_emi_level pins the vote
+ * and disables auto. ug=0 keeps the no-INIT default. */
 static uint64_t dvfsrc_smc(uint64_t cmd,uint64_t a2,uint64_t a3,uint64_t *a1_out) {
  register uint64_t x0 __asm__("x0")=0xc2000506;
  register uint64_t x1 __asm__("x1")=cmd;
@@ -319,7 +323,7 @@ static void dvfsrc_setup(void) {
  if(!dvfsrc){lck_mtx_unlock(&x9_dvfsrc_lock);printf("X9 DDR: DVFSRC map failed\n");return;}
  dvfsrc_dump("boot");
  int high=sweet_x9_arg("ug",X9U_DEFAULT_HIGH_GEAR);
- uint32_t mode=(high==4||high==5)?1:0;
+ uint32_t mode=(high==4||high==5)?2:0;
  /* Legacy name takes priority over the alias, including an explicit zero. */
  if(!PE_parse_boot_argn("x9_dvfsrc",&mode,sizeof(mode)))PE_parse_boot_argn("dv",&mode,sizeof(mode));
  if(mode==1||mode==2) {
@@ -329,6 +333,7 @@ static void dvfsrc_setup(void) {
   dvfsrc_dump("after-init");
   if(mode==2&&!r) {
    r=dvfsrc_smc(1,0,0,NULL);
+   if(!r)dvfsrc_started=1;
    for(int i=0;i<20;i++)pause_ms();
    printf("X9 DDR: SMC VCOREFS START -> a0=%lld\n",(long long)r);
    dvfsrc_dump("after-start");
@@ -349,6 +354,34 @@ static void dvfsrc_setup(void) {
  }
  uint32_t basic=rd(dvfsrc,0);
  dvfsrc_ready=basic!=0xffffffffu&&(basic&1)&&((basic>>20)&0x7f)>0;
+ ddr_auto=dvfsrc_ready&&dvfsrc_started&&!ddr&&!emi;
+ if(ddr_auto)printf("X9 DDR: load-based DVFS voting on (scene/util/cpu/thermal, down-hold 500ms)\n");
+ lck_mtx_unlock(&x9_dvfsrc_lock);
+}
+/* Governor-tick DDR/EMI vote. Owns only SW_REQ DRAM[15:12]+EMI[3:0];
+ * the UFS vcore floor bits [6:4] and any other voter are preserved.
+ * Other DVFSRC voters (SCP/modem/display firmware) can still hold the
+ * gear above our vote; lowering ours never forces it below theirs. */
+static void ddr_vote(int scene,int dark,unsigned util,unsigned cpu_peak,
+ int temp,int known,uint64_t now) {
+ if(!ddr_auto)return;
+ unsigned want=x9sched_ddr_level(scene,dark,util,cpu_peak,temp,known);
+ if(ddr_level_cur>=0&&(int)want<ddr_level_cur&&!dark) {
+  uint64_t ns=0;if(!ddr_down_since)ddr_down_since=now;
+  absolutetime_to_nanoseconds(now-ddr_down_since,&ns);
+  if(ns<500000000ull)return; /* sustained-low only; dark drops now */
+ }else ddr_down_since=0;
+ if((int)want==ddr_level_cur)return;
+ lck_mtx_lock(&x9_dvfsrc_lock);
+ uint32_t req=rd(dvfsrc,0x18);
+ if(req!=0xffffffffu) {
+  uint32_t v=(req&~((0xfu<<12)|0xfu))|(want<<12)|want;
+  wr(dvfsrc,0x18,v);
+  uint32_t gear=rd(dvfsrc,0x6ac);
+  printf("X9 DDR: vote level %d->%u scene=%s util=%u cpu=%u dark=%d gear=%u vcore=%u\n",
+   ddr_level_cur,want,x9sched_scene_name(scene),util,cpu_peak,dark,gear&0xf,(gear>>8)&7);
+  ddr_level_cur=(int)want;
+ }
  lck_mtx_unlock(&x9_dvfsrc_lock);
 }
 /*
@@ -1100,6 +1133,7 @@ static void gov_thread(void *arg,wait_result_t result) {
   const int scene=sched_update_scene(dark,touch,util,now);
   const unsigned cpu_peak=sched_bit(1)?cpu_govern2(touch,temp,dark,scene):cpu_govern(touch,temp,dark);
   sched_last_peak=cpu_peak;
+  ddr_vote(scene,dark,util,cpu_peak,temp,known,now);
   cpuoff_tick(scene,now);
   int steer=!dark&&touch&&boost_cool&&cpu_peak>=80;
   if(sched_bit(2)) {
@@ -1116,7 +1150,11 @@ static void gov_thread(void *arg,wait_result_t result) {
    else if(temp>=65&&gov_floor>gov_ceiling)fastest=gov_ceiling+(gov_floor-gov_ceiling)*(temp>=82?17:temp-65)/17;
    if(known&&temp>=88)fastest=gov_slowest;
    if(sweet_x9_arg("x9_power_cap",1)!=0&&scene!=X9SCENE_LOAD) {
-    uint32_t gpu_ui_cap=scene==X9SCENE_LIGHT&&util<40?858000u:1050000u;
+    /* INTERACT blur/scroll at util>=40 must reach the governor ceiling:
+     * the 1.05GHz UI cap clamped wanted (~1.18GHz at util 55) and pinned
+     * glass blur near half speed. LIGHT keeps the power cap. */
+    uint32_t gpu_ui_cap=scene==X9SCENE_LIGHT&&util<40?858000u:
+     (scene==X9SCENE_INTERACT&&util>=40?opp_khz[gov_ceiling]:1050000u);
     int ui_fastest=gov_slowest;
     for(int i=0;i<opp_count;i++)
      if(opp_khz[i]<=gpu_ui_cap&&opp_khz[i]>opp_khz[ui_fastest])ui_fastest=i;
@@ -1164,7 +1202,7 @@ static void gov_thread(void *arg,wait_result_t result) {
    if(idle<0){gpu_fault=true;printf("X9 GPU GOV: retention transition uncertain;GPU owner retains all resources\n");}
   }
   busy_acc+=delta;elapsed_acc+=elapsed;
-  unsigned period=dark&&!delta&&cpu_peak<5&&idle==1?1000:50;
+  unsigned period=x9sched_gov_period_ms(scene,dark,util,cpu_peak,idle==1&&!delta);
   if((int)period!=sleep_state) {
    if(period==1000||sleep_state==1000)printf("X9 POWER: %s governor period=%ums background_peak=%u%%\n",period==1000?"display-idle":"active",period,cpu_peak);
    sleep_state=(int)period;

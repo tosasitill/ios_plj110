@@ -246,13 +246,29 @@ pub(crate) fn set_cpu_copy(dev: &Arc<Device>, on: bool) {
 }
 
 pub(crate) fn scanout_create(dev: &Arc<Device>, pixel_format: u32, width: u32, height: u32) -> Result<X9nmScanoutInfo> {
+    if pixel_format != MTL_BGRA8_UNORM && pixel_format != MTL_BGRA8_SRGB {
+        return Err(Error::new(ERR_UNSUPPORTED, "scan-out is linear BGRA8 only (afbc_scanout 0)"));
+    }
+    // The kernel only allocates panel-sized scan-outs (ALLOC_SCANOUT refuses
+    // any other extent), while the desktop drawable is narrower than the
+    // panel (1242/1254 vs 1256). Asking for the drawable size therefore
+    // always failed and every present fell back to the CPU full-screen
+    // copy. Allocate the panel geometry instead and let classify_source
+    // GPU-resolve the smaller drawable into it 1:1 (never stretched).
+    // A request larger than the panel is refused, not cropped.
+    let c = caps(dev);
+    let (width, height) = if c.scanout_count != 0 && c.width != 0 && c.height != 0 {
+        if width == 0 || height == 0 || width > c.width || height > c.height {
+            return Err(Error::new(ERR_UNSUPPORTED, "scan-out request larger than the panel"));
+        }
+        (c.width, c.height)
+    } else {
+        (width, height)
+    };
     let st = state(dev);
     let mut s = st.lock().unwrap();
     if s.cpu_copy {
         return Err(Error::new(ERR_UNSUPPORTED, "x9_present_cpu_copy=1: CPU-copy present path"));
-    }
-    if pixel_format != MTL_BGRA8_UNORM && pixel_format != MTL_BGRA8_SRGB {
-        return Err(Error::new(ERR_UNSUPPORTED, "scan-out is linear BGRA8 only (afbc_scanout 0)"));
     }
     // The bits are the same for _sRGB; the kernel only knows BGRA8.
     let req = X9RenderScanoutRequest { abi: 2, pixel_format: MTL_BGRA8_UNORM, width, height, layout: x9nm_image_layout::LINEAR as u32, flags: 0 };
@@ -376,9 +392,13 @@ pub fn classify_source(cpu_copy: bool, target: Option<&X9nmScanoutInfo>, src: &X
     if src.flags & SOURCE_IS_SCANOUT != 0 {
         return if bgra && single && src.width == t.width && src.height == t.height && src.layout == x9nm_image_layout::LINEAR as u32 { PATH_ZERO_COPY } else { PATH_REFUSE };
     }
-    // COPY_IMAGE copies texels 1:1: same extent, no MSAA (the render pass resolves first), a
-    // colour format the meta shader converts to BGRA8.
-    if !single || src.width != t.width || src.height != t.height || !resolvable_format(src.pixel_format) {
+    // COPY_IMAGE copies texels 1:1 at the origin: a source no larger than
+    // the scan-out resolves without scaling (the desktop drawable is
+    // narrower than the panel; the uncovered strip keeps the slot's prior
+    // contents, it is never stretched over). Larger than the scan-out
+    // would crop, MSAA must resolve in the pass first, and the format must
+    // be one the meta shader converts to BGRA8.
+    if !single || src.width == 0 || src.height == 0 || src.width > t.width || src.height > t.height || !resolvable_format(src.pixel_format) {
         return PATH_REFUSE;
     }
     PATH_RESOLVE

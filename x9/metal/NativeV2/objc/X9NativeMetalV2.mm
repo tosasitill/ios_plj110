@@ -845,8 +845,11 @@ static BOOL x9nmv2_feature_set(id self, NSUInteger set) {
 - (BOOL)supportsYCBCRFormats { return NO; }
 - (BOOL)supportsYCBCRFormats12 { return NO; }
 - (BOOL)supportsYCBCRPackedFormats12 { return NO; }
-- (BOOL)supportsBCTextureCompression { return NO; }
-- (BOOL)isBCTextureCompressionSupported { return NO; }
+// BC1-BC7 sampled textures: Mali v14 generic planes with clump formats 48-57 (Mesa pan_format.c
+// FMTC + pan_texture.c special_clump_formats), the same encoding path as ETC2/EAC. Sample-only
+// (bind SAMPLER_VIEW, no render target), matching the format rows.
+- (BOOL)supportsBCTextureCompression { return YES; }
+- (BOOL)isBCTextureCompressionSupported { return YES; }
 - (BOOL)supportsASTCTextureCompression { return NO; }
 - (BOOL)supportsMemorylessRenderTargets { return NO; } // memoryless textures are backed like private ones (r2011)
 - (BOOL)supportsTextureSwizzle { return YES; }

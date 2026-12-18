@@ -41,6 +41,15 @@ pub mod mtl {
     pub const DEPTH32_FLOAT_STENCIL8: u32 = 260;
     pub const X32_STENCIL8: u32 = 261;
     pub const X24_STENCIL8: u32 = 262;
+    /// BC1-BC7 (MTLPixelFormatBC1_RGBA .. BC7_RGBAUnorm_sRGB; note the gaps: BC4 starts at 140,
+    /// BC6H at 150). Hardware rows exist in formats_v14.rs (clump formats 48-57).
+    pub const BC_FIRST: u32 = 130;
+    pub const BC_LAST: u32 = 153;
+    /// PVRTC 2bpp/4bpp RGB/RGBA (+sRGB). No Mali v14 hardware format: see pvrtc_cpu_decode_fallback.
+    pub const PVRTC_FIRST: u32 = 160;
+    pub const PVRTC_LAST: u32 = 167;
+    pub const RGBA8_UNORM: u32 = 70;
+    pub const RGBA8_SRGB: u32 = 71;
 }
 
 /// Mali attribute format word of a varying format (enum pipe_format of the varying in memory), from Mesa's
@@ -76,6 +85,49 @@ pub fn lookup(mtl: u32) -> Option<&'static MtlFormat> {
     (f.hw != 0).then_some(f)
 }
 
+/// CPU-decode fallback descriptor for a PVRTC format, or None for any other format.
+///
+/// Mali v14 has no PVRTC hardware format: the v14 genxml format/clump enums list ETC2, BC1-BC7 and
+/// ASTC but no PVRTC value, and Mesa's panfrost tree has no PVRTC pipe format at all. So PVRTC must
+/// never get a formats_v14 row or a capability claim: `lookup` stays None for 160..=167 and texture
+/// creation refuses it today.
+///
+/// This is the minimal接点 for a future CPU decode fallback, deliberately not wired into texture
+/// creation yet: the caller (texture creation / upload, outside this module) would allocate the
+/// backing texture as `decode_target`, CPU-decode each mip level from PVRTC blocks of
+/// `block_w` x `block_h` texels / `block_bytes` bytes on upload, and expose views as the target
+/// format. Until that caller exists, returning Some here must not be read as PVRTC support.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PvrtcFallback {
+    /// MTLPixelFormat of the decoded backing texture (RGBA8, sRGB variant for sRGB PVRTC).
+    pub decode_target: u32,
+    /// PVRTC block geometry: 2bpp is 8x4 texels, 4bpp is 4x4 texels, both 8 bytes per block.
+    pub block_w: u32,
+    pub block_h: u32,
+    pub block_bytes: u32,
+    pub srgb: bool,
+    pub alpha: bool,
+}
+
+pub fn pvrtc_cpu_decode_fallback(mtl: u32) -> Option<PvrtcFallback> {
+    // MTLPixelFormatPVRTC_RGB_2BPP=160, _sRGB=161, RGB_4BPP=162, _sRGB=163,
+    // RGBA_2BPP=164, _sRGB=165, RGBA_4BPP=166, _sRGB=167.
+    if !(mtl::PVRTC_FIRST..=mtl::PVRTC_LAST).contains(&mtl) {
+        return None;
+    }
+    let v = mtl - mtl::PVRTC_FIRST;
+    let srgb = v % 2 == 1;
+    let four_bpp = (v / 2) % 2 == 1;
+    Some(PvrtcFallback {
+        decode_target: if srgb { mtl::RGBA8_SRGB } else { mtl::RGBA8_UNORM },
+        block_w: if four_bpp { 4 } else { 8 },
+        block_h: 4,
+        block_bytes: 8,
+        srgb,
+        alpha: v >= 4,
+    })
+}
+
 impl MtlFormat {
     pub fn is_depth(&self) -> bool {
         self.flags & flag::DEPTH != 0
@@ -88,6 +140,11 @@ impl MtlFormat {
     }
     pub fn is_astc(&self) -> bool {
         self.flags & flag::ASTC != 0
+    }
+    /// BC1-BC7 block-compressed sampled format (clump formats 48-57). Derived from the
+    /// MTLPixelFormat value so regenerated rows need no extra flag bit.
+    pub fn is_bc(&self) -> bool {
+        matches!(self.mtl, 130..=135 | 140..=143 | 150..=153)
     }
     pub fn is_srgb(&self) -> bool {
         self.flags & flag::SRGB != 0
@@ -134,6 +191,59 @@ mod tests {
         let t = crate::formats_v14::TABLE;
         for (i, a) in t.iter().enumerate() {
             assert!(t[i + 1..].iter().all(|b| b.mtl != a.mtl), "duplicate {}", a.mtl);
+        }
+    }
+
+    #[test]
+    fn bc_rows_are_sample_only_block_formats() {
+        // (mtl, clump, block_bytes, srgb) for BC1/2/3/4/5/6H/7; clump = Mali v14 clump format
+        // (Mesa pan_texture.c special_clump_formats), hw = interchange format word.
+        let expect: [(u32, u32, u32, bool); 14] = [
+            (130, 48, 8, false), (131, 48, 8, true),
+            (132, 49, 16, false), (133, 49, 16, true),
+            (134, 50, 16, false), (135, 50, 16, true),
+            (140, 51, 8, false), (141, 52, 8, false),
+            (142, 53, 16, false), (143, 54, 16, false),
+            (150, 56, 16, false), (151, 55, 16, false),
+            (152, 57, 16, false), (153, 57, 16, true),
+        ];
+        for (mtl, clump, bytes, srgb) in expect {
+            let f = lookup(mtl).unwrap_or_else(|| panic!("BC format {mtl} has no row"));
+            assert!(f.is_bc() && f.is_compressed() && !f.is_astc(), "{mtl}");
+            assert!(f.sampleable() && !f.renderable() && !f.blendable(), "{mtl} sample-only");
+            assert_eq!((f.clump, f.block_bytes, f.block_w, f.block_h), (clump, bytes, 4, 4), "{mtl}");
+            assert_eq!(f.is_srgb(), srgb, "{mtl}");
+            assert_ne!(f.hw, 0, "{mtl}");
+        }
+        // interchange hw words: RGBA8 for BC1/2/3/7, R16/RG16 for BC4/BC5, RGBA16F(RGB1) for BC6H
+        assert_eq!(lookup(130).unwrap().hw, 0x0bb000);
+        assert_eq!(lookup(153).unwrap().hw, 0x1bb000);
+        assert_eq!(lookup(140).unwrap().hw, 0x0a4010);
+        assert_eq!(lookup(143).unwrap().hw, 0x06c010);
+        assert_eq!(lookup(150).unwrap().hw, 0x0df010);
+        // gaps in the BC enum range stay unsupported, as do non-BC formats for is_bc
+        for gap in [136, 137, 138, 139, 144, 149, 154] {
+            assert!(lookup(gap).is_none(), "gap {gap}");
+        }
+        assert!(!lookup(70).unwrap().is_bc() && !lookup(178).unwrap().is_bc());
+    }
+
+    #[test]
+    fn pvrtc_has_no_hardware_row_only_cpu_fallback_descriptor() {
+        for mtl in mtl::PVRTC_FIRST..=mtl::PVRTC_LAST {
+            assert!(lookup(mtl).is_none(), "PVRTC {mtl} must not claim a hardware row");
+            let fb = pvrtc_cpu_decode_fallback(mtl).unwrap();
+            assert_eq!(fb.block_bytes, 8);
+            assert_eq!(fb.block_h, 4);
+            assert!(lookup(fb.decode_target).is_some(), "decode target must be a real format");
+        }
+        let rgb2 = pvrtc_cpu_decode_fallback(160).unwrap();
+        assert_eq!((rgb2.decode_target, rgb2.block_w, rgb2.srgb, rgb2.alpha), (70, 8, false, false));
+        let rgba4_srgb = pvrtc_cpu_decode_fallback(167).unwrap();
+        assert_eq!((rgba4_srgb.decode_target, rgba4_srgb.block_w, rgba4_srgb.srgb, rgba4_srgb.alpha), (71, 4, true, true));
+        // non-PVRTC formats have no PVRTC fallback, BC included (it has hardware rows instead)
+        for mtl in [0, 70, 130, 153, 159, 168, 178, 204] {
+            assert!(pvrtc_cpu_decode_fallback(mtl).is_none(), "{mtl}");
         }
     }
 }

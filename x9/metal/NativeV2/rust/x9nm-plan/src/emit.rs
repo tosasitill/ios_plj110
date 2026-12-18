@@ -1381,19 +1381,21 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             let resolve = self.resolve_plane(a)?;
             color.push(ColorIn { plane, load: a.load_action, store: a.store_action, clear: a.clear, resolve });
         }
-        if (p.depth.store_action == render::store::MULTISAMPLE_RESOLVE && p.depth.resolve_view != 0)
-            || (p.stencil.store_action == render::store::MULTISAMPLE_RESOLVE && p.stencil.resolve_view != 0)
-        {
-            return Err(PlanError::Unsupported("depth/stencil MultisampleResolve is not lowered"));
+        // Depth/stencil MultisampleResolve (Sample0 filter; min/max refused before the planner) writes sample 0
+        // to the resolve view at ZS writeback (render::zs_target). StoreAndMultisampleResolve of a ZS plane is
+        // refused there: one writeback cannot store every sample and resolve sample 0.
+        let depth_plane = self.attachment_plane(&p.depth)?;
+        let depth_resolve = self.resolve_plane(&p.depth)?;
+        if depth_plane.is_none() && depth_resolve.is_some() {
+            return Err(PlanError::Malformed("depth resolve view without a depth attachment"));
         }
-        let depth = match self.attachment_plane(&p.depth)? {
-            Some(plane) => Some(DepthIn { plane, load: p.depth.load_action, store: p.depth.store_action, clear: p.depth.clear[0] }),
-            None => None,
-        };
-        let stencil = match self.attachment_plane(&p.stencil)? {
-            Some(plane) => Some(DepthIn { plane, load: p.stencil.load_action, store: p.stencil.store_action, clear: p.stencil.clear[0] }),
-            None => None,
-        };
+        let depth = depth_plane.map(|plane| DepthIn { plane, load: p.depth.load_action, store: p.depth.store_action, clear: p.depth.clear[0], resolve: depth_resolve });
+        let stencil_plane = self.attachment_plane(&p.stencil)?;
+        let stencil_resolve = self.resolve_plane(&p.stencil)?;
+        if stencil_plane.is_none() && stencil_resolve.is_some() {
+            return Err(PlanError::Malformed("stencil resolve view without a stencil attachment"));
+        }
+        let stencil = stencil_plane.map(|plane| DepthIn { plane, load: p.stencil.load_action, store: p.stencil.store_action, clear: p.stencil.clear[0], resolve: stencil_resolve });
         if first_plane.is_none() && depth.is_none() && stencil.is_none() {
             // Nothing to draw into: the pass is empty but still needs a framebuffer, so it is refused.
             return Err(PlanError::Unsupported("render pass without attachments"));

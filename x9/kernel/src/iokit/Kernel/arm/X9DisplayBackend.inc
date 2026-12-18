@@ -144,16 +144,24 @@ rows(uint8_t *dst, uint32_t dst_stride, const uint8_t *src, uint32_t src_stride,
 	}
 }
 
-/* One source load feeds both the retained canvas and the panel slot. */
+/* One source load feeds the panel slot and, when canvas is non-null, the
+ * retained canvas. The steady-state lone-fullscreen present passes a null
+ * canvas: writing both copies ~28 MB per frame (copy_avg ~2.0 ms at
+ * 120 Hz), while the retained canvas is only read by a later clipped or
+ * blended swap, which reseeds it once from the shown panel slot. */
 inline void
 copy_rows_to_canvas_and_panel(uint8_t *canvas, uint8_t *panel, uint32_t stride,
     const uint8_t *src, uint32_t src_stride, uint32_t width, uint32_t height)
 {
 	const size_t row_bytes = (size_t)width * 4;
 	for (uint32_t y = 0; y < height; y++) {
-		uint8_t *canvas_row = canvas + (uint64_t)y * stride;
+		uint8_t *canvas_row = canvas ? canvas + (uint64_t)y * stride : nullptr;
 		uint8_t *panel_row = panel + (uint64_t)y * stride;
 		const uint8_t *src_row = src + (uint64_t)y * src_stride;
+		if (!canvas_row) {
+			memcpy(panel_row, src_row, row_bytes);
+			continue;
+		}
 		size_t offset = 0;
 		for (; row_bytes - offset >= 32; offset += 32) {
 			uint8_t pixels[32];
@@ -221,7 +229,7 @@ draw_canvas(uint8_t *dst, uint32_t stride, uint32_t width, uint32_t height,
     int32_t dx, int32_t dy, int32_t dw, int32_t dh, Format fmt, bool blend,
     uint8_t *panel_content = nullptr)
 {
-	if (!dst || !s.kernel_address || fmt == FormatUnsupported ||
+	if ((!dst && !panel_content) || !s.kernel_address || fmt == FormatUnsupported ||
 	    s.bytes_per_element != 4 || s.element_width != 1 || s.element_height != 1 ||
 	    !width || !height || width > 0x7fffffffu || height > 0x7fffffffu ||
 	    s.width > 0x7fffffffu || s.height > 0x7fffffffu ||
