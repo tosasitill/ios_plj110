@@ -133,12 +133,15 @@ static const struct x9_mux_ops mux_ops = {
     mux_glue_tx, mux_glue_open, mux_glue_send, mux_glue_close
 };
 
+extern void x9_usb_mux_iokit_publish(void);
+
 static void x9_mux_glue_ensure(void)
 {
     if (!mux_engine_ready) {
         x9_mux_init(&mux_engine, &mux_ops, NULL,
             (uint32_t)(mach_absolute_time() >> 7) | 0x1000u);
         mux_engine_ready = 1;
+        x9_usb_mux_iokit_publish();
     }
 }
 
@@ -201,10 +204,15 @@ static void mux_service_sockets(void)
         if (!err && got)
             x9_mux_local_data(&mux_engine, c->handle, mux_scratch,
                 (uint32_t)got);
-        else if (!err)
-            x9_mux_local_eof(&mux_engine, c->handle);
-        else if (err != EWOULDBLOCK && err != EAGAIN)
-            x9_mux_local_error(&mux_engine, c->handle);
+        else if ((!err && !c->local_eof) || (err && err != EWOULDBLOCK && err != EAGAIN)) {
+            static unsigned closed;
+            if (closed++ < 12)
+                printf("X9 USB MUX: service closed err=%d pending=%u tx=%u total_in=%llu total_out=%llu\n",
+                    err, (unsigned)c->pend_len, (unsigned)c->tx_len,
+                    mux_engine.stat_bytes_in, mux_engine.stat_bytes_out);
+            if (err) x9_mux_local_error(&mux_engine, c->handle);
+            else x9_mux_local_eof(&mux_engine, c->handle);
+        }
     }
 }
 

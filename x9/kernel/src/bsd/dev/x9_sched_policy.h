@@ -171,11 +171,14 @@ x9sched_scene_update(struct x9sched_scene_state *st,
 	} else {
 		st->load_ticks = 0;
 	}
-	/* CPU burst (e.g. widget-extension cold-start storm after unlock)
-	 * gets INTERACT caps/floors even without touch/swap, else LIGHT
-	 * caps stretch dyld/page-in past chronod 32s watchdog. */
-	scene = (s->touch_age_ms <= 100 || s->swap_age_ms <= 100 ||
-	    s->cpu_peak >= 70) ? X9SCENE_INTERACT : X9SCENE_LIGHT;
+	/* Trigger INTERACT only on actual user interaction (touch or recent
+	 * presented frames). Triggering INTERACT on background cpu_peak>=70
+	 * locked the entire SoC into 858MHz GPU floor + 0xf1 steering + 50ms
+	 * polling under a single busy background thread, heating to 78-81C
+	 * and causing cap_hot to throttle CPU to 1.0-1.2GHz (a feedback loop
+	 * seen in 665/687 samples of plj-20261219-021840). */
+	scene = (s->touch_age_ms <= 100 || s->swap_age_ms <= 100) ?
+	    X9SCENE_INTERACT : X9SCENE_LIGHT;
 	st->scene = scene;
 	return scene;
 }

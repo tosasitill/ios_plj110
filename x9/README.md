@@ -1,7 +1,10 @@
 # OPPO Find X9（PLJ110 / MT6993）实现说明
 
-当前状态和下一步见 [../NOTES.md](../NOTES.md)，长期规则见 [../AGENTS.md](../AGENTS.md)，构建见
-[build/PLJ.md](build/PLJ.md)（iOS 27）和 [BUILD.md](BUILD.md)（构建契约与 iOS 16 旧流程）。
+当前方向：**iOS 27（24A446，D93）+ NativeMetal V2 直达架构**（AIR → NIR → IR3 → PM4，
+零 metal2vulkan / Vulkan）。画布 1254×2760 原生 1:1，不拉伸。
+最新实测状态见 [../README.md](../README.md)（2026-12-18 r2156 分级口径）；
+当前交接见 [../NOTES.md](../NOTES.md)，长期规则见 [../AGENTS.md](../AGENTS.md)，
+构建见 [build/PLJ.md](build/PLJ.md)（iOS 27）和 [BUILD.md](BUILD.md)（构建契约与 iOS 16 旧流程）。
 
 ## 启动链 · iOS 27（24A446，D93）
 
@@ -31,14 +34,22 @@ MediaTek LK
 | `audio/`、`haptic/`、`torch/` | 扬声器/麦克风 HAL、ADSP、振动、闪光灯 |
 | `display/`、`sched/`、`cpuoff/`、`motion/`、`proximity/`、`lockup/` | 显示节拍、调度与充电、CPU 下线、传感器、卡死诊断 |
 | `usb/`、`appsync/`、`sileo/` | USB 后端、AppSync、Sileo 包 |
+| `apple-auth/`、`nfc/` | Apple 账号/APNs 兼容套件（未真机通，见其 README）、NFC 读卡（未通） |
 | `re/` | 逆向笔记 |
-| `out/` | gitignored 构建/分析产物；固定输入见 NOTES §2.2 |
+| `out/` | gitignored 构建/分析产物；固定输入见 NOTES |
 
 ## 操作边界
 
-- 设备不支持临时 `fastboot boot`，只写 `boot_b`；不得改 GPT 或其他分区。
+- 设备不支持临时 `fastboot boot`，**只写 `boot_b`**；不改 slot A、GPT、bootloader、
+  modem、persist，不 set_active。刷机/重启前核对镜像身份与槽位。
+- 在主树直接修改，不新建 worktree/分支（明确要求并行隔离时除外）。
 - 插件 staging、iOS 根盘写入、设备重启是独立操作，构建工具不会自动执行。
-- 构建成功、主机回归通过、设备启动和功能验收分别记录。
+- 构建成功、主机回归通过、设备启动、功能验收分别记录；主机测试过不等于真机修好。
+- 被 patch 携带的文件改源码必须同步 patch；普通构建前检查
+  `kernel/generated/x9_bt_root.inc` 不存在；内核变体用 radio boot-device 配置，
+  默认 `build/boot.json` 会丢 radio 配置。
+- APNs p12 及含私钥的生成文件/镜像绝不提交或外传。
+- 命名规范化审计进行中（sweet / x9 混层），定稿前不擅自批量改名。
 
 ## 加载契约（稳定部分）
 
@@ -63,9 +74,13 @@ MediaTek LK
 
 ## 日志与测试
 
-- `./plj test` 的 USB 日志写在 `.local/x9/logs/<plj 目录名>-usb.txt`；用户手动采集的在 Mac `~/NNN.txt`。
+- 统一日志：手机切 Android + adb 授权后，Mac 上
+  `.local/x9/tools/extract_unified_logs.py --list` / `--since <UTC>` 只读拉取并解码。
+- `./plj test` 的 USB 日志写在 `.local/x9/logs/<plj 目录名>-usb.txt`；
   pstore 与磁盘统一日志是辅助来源。没有日志不等于没启动。
 - USB EP0 只读采集见 [tools/usb-live/README.md](tools/usb-live/README.md)。
+- Mac 构建环境：裸 `python3`（系统 3.9、缺 lz4）不要用，用 python3.15 或框架版 3.13；
+  PATH 含 LLVM；主机单测需 MacOSX26.5.sdk 的 c++ shim。
 - 主机回归入口：
 
 ```bash

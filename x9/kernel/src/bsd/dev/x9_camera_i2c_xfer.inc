@@ -55,20 +55,18 @@ static int cam_bus_transfer_n(struct cam_probe_bus *b,uint8_t slave,
     uint32_t control=(b->saved[1]&~((1u<<1)|(1u<<2)|(1u<<4)|(1u<<8)|(1u<<9)))|
         (1u<<3)|(1u<<5);
     if(rx)control|=(1u<<1)|(1u<<4);
-    e=cam_bus_control_write(b,CAM_I2C_CTRL,control,false);
-    if(!e)e=cam_bus_control_write(b,CAM_I2C_MASK,0,false);
-    if(!e)e=cam_bus_control_write(b,CAM_I2C_ADDR,(uint32_t)slave<<1,false);
-    if(!e)e=cam_bus_control_write(b,CAM_I2C_LEN,count,false);
-    if(!e)e=cam_bus_control_write(b,CAM_I2C_AUX,rx_count,false);
-    if(!e)e=cam_bus_control_write(b,CAM_I2C_TRANS,rx?2:1,false);
-    if(!e)e=cam_bus_idle(b); /* no newly active channel before FIFO clear */
-    if(!e)e=cam_bus_controls(b,false); /* fresh pin/clock/CSR guard before FIFO mutation */
+    e=cam_bus_control_write_batch(b,CAM_I2C_CTRL,control);
+    if(!e)e=cam_bus_control_write_batch(b,CAM_I2C_MASK,0);
+    if(!e)e=cam_bus_control_write_batch(b,CAM_I2C_ADDR,(uint32_t)slave<<1);
+    if(!e)e=cam_bus_control_write_batch(b,CAM_I2C_LEN,count);
+    if(!e)e=cam_bus_control_write_batch(b,CAM_I2C_AUX,rx_count);
+    if(!e)e=cam_bus_control_write_batch(b,CAM_I2C_TRANS,rx?2:1);
     if(e)return e;
     b->fifo_owned=true; /* BEFORE first possibly ambiguous FIFO mutation */
     cam_rw(b->base,CAM_I2C_FIFO_CLR,1);
     for(unsigned i=0;i<count;i++)*(volatile uint8_t *)(b->base+CAM_I2C_DATA)=tx[i];
     __asm__ volatile("dsb sy" ::: "memory");
-    e=cam_bus_controls(b,false);if(!e)e=cam_bus_other_idle(b);
+    e=cam_bus_other_idle(b);
     if(!e && ((cam_rr(b->base,CAM_I2C_START)&1) || cam_rr(b->base,CAM_I2C_STAT)))e=CAM_FAIL(EBUSY);
     if(!e && (cam_rr(b->base,CAM_I2C_FIFO)&31)!=count)e=CAM_FAIL(EIO);
     if(e)return cam_bus_request_fault(b,e,UINT32_MAX,UINT32_MAX);
@@ -115,23 +113,16 @@ static int cam_bus_transfer_n(struct cam_probe_bus *b,uint8_t slave,
         return cam_bus_request_fault(b,EIO,status,start);
     uint8_t bytes[CAM_I2C_FIFO_BYTES]={0};
     if(!result)for(unsigned i=0;i<rx_count;i++)bytes[i]=*(volatile uint8_t *)(b->base+CAM_I2C_DATA);
-    /* Recheck after consuming RX, before the first cleanup write. */
-    e=cam_bus_terminal_check(b,status);
-    if(!e) {
-        pending=cam_rr(b->base,CAM_I2C_FIFO)&31;
-        if((!result && pending) || (result && pending>count))e=CAM_FAIL(EIO);
-    }
-    if(e)return cam_bus_request_fault(b,e,status,start);
+    pending=cam_rr(b->base,CAM_I2C_FIFO)&31;
+    if((!result && pending) || (result && pending>count))
+        return cam_bus_request_fault(b,EIO,status,start);
     if(!b->failed_status)b->last_status=status;
     cam_rw(b->base,CAM_I2C_STAT,status); /* only qualified own COMP/NACK bits */
-    /* Do not continue cleanup if W1C was ambiguous or new status/START/
-     * DMA/configuration activity appeared. These checks are not atomic. */
-    e=cam_bus_terminal_check(b,0);
-    if(e)return cam_bus_request_fault(b,e,status,UINT32_MAX);
+    if(cam_rr(b->base,CAM_I2C_STAT))
+        return cam_bus_request_fault(b,ESTALE,status,UINT32_MAX);
     cam_rw(b->base,CAM_I2C_FIFO_CLR,1);
-    e=cam_bus_terminal_check(b,0);
-    if(!e && (cam_rr(b->base,CAM_I2C_FIFO)&31))e=CAM_FAIL(EIO);
-    if(e)return cam_bus_request_fault(b,e,status,UINT32_MAX);
+    if(cam_rr(b->base,CAM_I2C_FIFO)&31)
+        return cam_bus_request_fault(b,EIO,status,UINT32_MAX);
     cam_rw(b->base,CAM_I2C_START,0);
     e=cam_bus_controls(b,false);if(!e)e=cam_bus_idle(b);
     if(e)return cam_bus_request_fault(b,e,status,start);

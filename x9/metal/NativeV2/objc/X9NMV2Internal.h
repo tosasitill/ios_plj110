@@ -157,6 +157,9 @@ extern "C" bool x9nmv2_surface_events_enabled(void);
     // backing allocation holds an RGBA8 conversion of the surface (Mali has no combined
     // YCbCr sampler here), refreshed when the surface seed changes. _format stays 500/540;
     // texture views are planned as RGBA8Unorm.
+    // PVRTC1 (160..167) over an RGBA8/RGBA8_sRGB linear backing: _format stays PVRTC,
+    // upload CPU-decodes (x9nm_pvrtc_decode), views are planned as the backing format.
+    BOOL _pvrtcDecoded;
     BOOL _ycbcrConverted;
     uint32_t _ycbcrSeed;
     BOOL _ycbcrSeedValid;
@@ -285,7 +288,7 @@ extern "C" NSArray *x9nmv2_function_arguments(X9NMV2Function *fn, NSError **erro
     uint64_t _pipeline;
     X9NMV2Shader *_vs, *_fs;
     BOOL _supportICB;
-    uint32_t _colorFormats[8], _depthFormat, _stencilFormat, _sampleCount;
+    uint32_t _colorFormats[8], _depthFormat, _stencilFormat, _sampleCount, _imageblockSampleLength;
 }
 @end
 
@@ -338,6 +341,7 @@ extern "C" MTLResourceID x9nmv2_texture_gpu_resource_id(id texture);   // Tier-2
 // encodedLength 0 = derived from the members. From descriptors: newArgumentEncoderWithArguments:.
 extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_struct(id device, MTLStructType *type, NSUInteger encodedLength, NSUInteger alignment);
 extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_arguments(id device, NSArray<MTLArgumentDescriptor *> *arguments);
+extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_function(X9NMV2Function *fn, NSUInteger bufferIndex);
 
 // Function handles and visible function tables (pipeline states call these from
 // functionHandleWithFunction:(stage:) / newVisibleFunctionTableWithDescriptor:(stage:)).

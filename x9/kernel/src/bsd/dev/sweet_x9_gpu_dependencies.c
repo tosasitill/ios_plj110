@@ -987,6 +987,8 @@ static unsigned cpu_govern2(int touch __unused, int temp, int dark,
   in.scene = scene;
   in.dark = dark;
   in.now_ns = now_ns;
+  unsigned prev_idx = sched_d[d].cur_idx;
+  uint32_t prev_up = sched_d[d].up_commits;
   unsigned next = x9sched_domain_decide(&sched_d[d], &in);
   if (sweet_x9_arg("x9_power_cap", 1) != 0) {
    static const uint32_t cap_idle[X9_NCLUSTER] = {600000u, 600000u, 600000u};
@@ -1004,6 +1006,10 @@ static unsigned cpu_govern2(int touch __unused, int temp, int dark,
    if ((uint32_t)cpud[d].mhz[next] * 1000u > pcap) {
     next = x9sched_opp_at_most(cpud[d].mhz, cpud[d].n, pcap);
     sched_d[d].cur_idx = next;
+    /* Do not count a cap-reverted no-op step as a real up_commit. */
+    if (next == prev_idx && sched_d[d].up_commits != prev_up) {
+     sched_d[d].up_commits = prev_up;
+    }
    }
   }
   if (next == cpud[d].cur) {

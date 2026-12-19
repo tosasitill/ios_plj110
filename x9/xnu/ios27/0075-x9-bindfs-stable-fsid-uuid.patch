@@ -1,11 +1,15 @@
-Note (ios_plj110): kern_exec.c LS-store hunks dropped; native_ls_store_drop does not exist in this tree.
+Assign deterministic f_fsid and persistent RFC-4122 ATTR_VOL_UUID to bindfs
+mounts keyed by f_mntonname so LaunchServices and IconServices caches stay
+valid across reboots.
 
-Assign deterministic f_fsid and persistent RFC-4122 ATTR_VOL_UUID to boot-time
-bindfs mounts keyed by f_mntonname, and preserve LaunchServices .csstore across
-reboots (ls-store-rebuilt-3) with native-ls-refresh=1 kill switch.
-
-Ported from unixnu-xigua bindfs-stable-fsid-uuid-and-ls-store-persist.patch and
-adapted to mainline zzyb-native-cryptex-os-view.patch.
+Ported from unixnu-xigua bindfs-stable-fsid-uuid-and-ls-store-persist.patch.
+ios_plj110 adaptations vs UniXNU main 4a8355f: kern_exec.c LS-store hunks
+dropped (native_ls_store_drop does not exist in this tree, and upstream
+dropped them too); no native_bindfs_boot_mount / BINDM_FORCE_ROOT gating
+symbols exist here, so the stable fsid/UUID apply to every bindfs mount
+instead of boot/force-root mounts only. The stable-fsid call sits after the
+lower-attr stat fill, matching 4a8355f, so a failed mount never rewrites
+f_fsid.
 
 --- a/bsd/miscfs/bindfs/bind_vfsops.c
 +++ b/bsd/miscfs/bindfs/bind_vfsops.c
@@ -66,14 +70,14 @@ adapted to mainline zzyb-native-cryptex-os-view.patch.
  #define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"
  
  static int
-@@ -236,6 +287,7 @@
- 
- 	vfs_setfsprivate(mp, xmp);
- 	vfs_getnewfsid(mp);
+@@ -285,6 +336,7 @@
+ 	sp->f_bsize  = bsize;
+ 	sp->f_iosize = iosize;
+ 	sp->f_blocks = blocks;
 +	bindfs_stable_boot_fsid(mp);
- 	vfs_setlocklocal(mp);
- 
- 	/* fill in the stat block */
+ 	sp->f_bfree  = bfree;
+ 	sp->f_bavail = bavail;
+ 	sp->f_bused  = bused;
 @@ -513,9 +564,20 @@
  		volattr->nativeattr.fileattr   = 0;
  		volattr->nativeattr.forkattr   = 0;

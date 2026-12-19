@@ -53,14 +53,18 @@ static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
     if (!sweet_early_is_x9() || sweet_x9_arg("x9_ui", 0) != 1 ||
         !__atomic_load_n(&x9_ui_bridge_installed, __ATOMIC_ACQUIRE)) return 0;
     const char *exe = imgp->ip_strings + strlen(EXECUTABLE_KEY);
-    /* Keep injection scoped to the two processes whose 20H392 binaries this
-     * bridge was validated against. The MobilePhone hook must not leak into
-     * other apps or replace UIKitCore's global screen-size selection. */
+    /* The D93 bridge also supplies display layout to UIKit applications.
+     * Its legacy keypad adjustment remains exclusive to MobilePhone. */
     const bool springboard = !strcmp(exe,
         "/System/Library/CoreServices/SpringBoard.app/SpringBoard");
     const bool mobile_phone = sweet_x9_arg("x9_fill", 0) == 1 &&
         !strcmp(exe, "/Applications/MobilePhone.app/MobilePhone");
-    if (!springboard && !mobile_phone) return 0;
+    const bool uikit_app = !strnstr(exe, ".appex/", 256) && !strnstr(exe, ".xpc/", 256) &&
+        (!strncmp(exe, "/Applications/", 14) ||
+         !strncmp(exe, "/System/Applications/", 21) ||
+         !strncmp(exe, "/var/containers/Bundle/Application/", 35) ||
+         !strncmp(exe, "/private/var/containers/Bundle/Application/", 43));
+    if (!springboard && !mobile_phone && !uikit_app) return 0;
     if (x9_bbfw_equal(X9_UI_BRIDGE_PATH, x9_ui_bridge_sha, sizeof(x9_ui_bridge_data))) {
         printf("X9 UI: bridge changed/unreadable; target left unmodified\n");
         return 0;
@@ -73,7 +77,7 @@ static int x9_ui_exec_env(struct image_params *imgp, int ptr_size)
         (size_t)ptr_size, "DYLD_INSERT_LIBRARIES=", X9_UI_BRIDGE_PATH);
     if (merged == 0)
         printf("X9 UI: verified %s UI environment merged\n",
-            mobile_phone ? "MobilePhone" : "SpringBoard");
+            springboard ? "SpringBoard" : mobile_phone ? "MobilePhone" : "UIKit app");
     else if (merged == 1)
         printf("X9 UI: UI bridge already present in injection chain\n");
     else

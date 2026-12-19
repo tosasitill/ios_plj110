@@ -1,5 +1,7 @@
 # X9 Metal 实现总览
 
+> **状态更新 · 2026-12-18 r2156：** 下文插件修订号 2103 与 r93/r94 记录已过时。r2156 真机 GPU enqueued/completed 3286/3286，活跃窗 presented 约 38.8 fps、dropped 9、gpu_defer 46；不宣称 120 Hz 实显，滑动流畅度仍未验收。
+
 **iOS 27（24A446）使用 [NativeMetal V2](NativeV2/README.md)；当前插件修订号 2103**（见 `x9/kernel/generated/x9_render_external_manifest.h`）。
 下文 r93、r94 的实测记录对应插件修订号 r2083。
 2026-12-14 的 r93 已进入桌面。r94 中，SpringBoard 在启动后 21.283 秒拿到 Metal 设备。

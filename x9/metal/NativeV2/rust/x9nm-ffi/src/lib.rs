@@ -812,6 +812,28 @@ pub unsafe extern "C" fn x9nm_texture_layout(desc: *const X9nmTextureDesc, out: 
     })
 }
 
+
+/// PVRTC1 software decode of one mip level to RGBA8 (Mali v14 has no PVRTC hardware
+/// format; texture creation backs PVRTC with RGBA8/RGBA8_sRGB and upload decodes here).
+/// src is the level's Morton-ordered word array; dst rows are dst_row_stride bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn x9nm_pvrtc_decode(pixel_format: u32, width: u32, height: u32, src: *const u8, src_len: u64, dst: *mut u8, dst_len: u64, dst_row_stride: u64) -> i32 {
+    guard(|| {
+        if src.is_null() || dst.is_null() {
+            return ERR_INVALID_ARG;
+        }
+        let (Ok(src_len), Ok(dst_len), Ok(dst_row_stride)) = (usize::try_from(src_len), usize::try_from(dst_len), usize::try_from(dst_row_stride)) else {
+            return ERR_INVALID_ARG;
+        };
+        let src = unsafe { core::slice::from_raw_parts(src, src_len) };
+        let dst = unsafe { core::slice::from_raw_parts_mut(dst, dst_len) };
+        match x9nm_plan::formats::pvrtc_decode_rgba8(pixel_format, width, height, src, dst, dst_row_stride) {
+            Some(()) => OK,
+            None => ERR_UNSUPPORTED,
+        }
+    })
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct X9nmPlaneFormat {

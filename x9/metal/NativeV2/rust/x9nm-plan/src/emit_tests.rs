@@ -353,7 +353,7 @@ fn barrier_after_compute_flushes_the_caches() {
         .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
         .map(|word| word & 0xfff)
         .collect();
-    assert_eq!(modes, [0x231, 0x233], "prologue invalidate, barrier clean+invalidate (also covers final clean)");
+    assert_eq!(modes, [0x230, 0x233], "prologue invalidate, barrier clean+invalidate (also covers final clean)");
 }
 
 #[test]

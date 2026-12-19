@@ -31,7 +31,8 @@ static inline bool x9_camera_valid_frame(const struct hakios_camera_frame *f, ui
         (!tele || (!(f->frame_lines%4) && !(f->exposure_lines%4))) &&
         f->exposure_lines <= f->frame_lines - f->margin && f->time && sof_time &&
         f->timing_flags==HAKIOS_CAMERA_TIMING_SOF && sof_time<=f->time &&
-        f->time<=mach_absolute_time() && f->sequence && f->focus==HAKIOS_CAMERA_NO_FOCUS;
+        f->time<=mach_absolute_time() && f->sequence &&
+        (f->focus==HAKIOS_CAMERA_NO_FOCUS || f->focus<=1023u);
 }
 
 /* Both headers come from cam_read() in the same physical stream. The peek

@@ -258,6 +258,22 @@ static bool x9nmv2_specialize(X9NMV2Library *lib, NSString *name, MTLFunctionCon
         return _constantsDictionary;
     }
 }
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex {
+    return x9nmv2_argument_encoder_with_function(self, bufferIndex);
+}
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)bufferIndex reflection:(MTLAutoreleasedArgument *)reflection {
+    if (reflection) {
+        *reflection = nil;
+        NSArray *args = x9nmv2_function_arguments(self, NULL);
+        for (MTLArgument *arg in args) {
+            if (arg.type == MTLArgumentTypeBuffer && arg.index == bufferIndex) {
+                *reflection = arg;
+                break;
+            }
+        }
+    }
+    return [self newArgumentEncoderWithBufferIndex:bufferIndex];
+}
 - (NSString *)description { return [NSString stringWithFormat:@"<X9NMV2Function %@ type %lu constants %zu>", _name, (unsigned long)_functionType, _constants.size()]; }
 @end
 

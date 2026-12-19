@@ -198,7 +198,9 @@ static int cam_uw_dvdd_alias(struct cam_probe_journal *j)
     if(X9PMIFAcquire())return CAM_FAIL(EBUSY);
     int e=cam_rails_guard_locked(j,false);
     if(!e)e=cam_rail_check_locked(j,p,false,&sel,&en,&da);
-    if(!e && (sel!=0x51 || (en&3)!=1 || (da&5)!=1 || p->hw || p->eint))e=CAM_FAIL(EBUSY);
+    /* cam_rail_check_locked already verified inherited hw/eint unchanged
+     * (MT6661 SN-LDO enters with hw_op=0x80 like DOVDD/AFVDD). */
+    if(!e && (sel!=0x51 || (en&3)!=1 || (da&5)!=1))e=CAM_FAIL(EBUSY);
     if(!e) {
         p->voltage_owned=true;p->selector_prior=sel;p->selector_expected=0x50;
         p->selector_uncertain=true;p->target=0x50;

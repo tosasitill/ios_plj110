@@ -48,7 +48,7 @@ static void check(xpc_object_t message, int expected, int script)
     assert(xpc_dictionary_get_int64(reply, "result") == !!expected);
     assert(xpc_dictionary_get_int64(reply, "x9_errno") == expected);
     if (script) {
-        assert(xpc_dictionary_get_int64(reply, "manufacturer") == -1);
+        assert(xpc_dictionary_get_int64(reply, "manufacturer") == (expected ? -1 : 0x0046));
         assert(!strcmp(xpc_dictionary_get_string(reply, "firmware"), ""));
     }
     assert(!xpc_dictionary_get_value(reply, "btaddress"));

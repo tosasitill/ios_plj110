@@ -156,7 +156,8 @@ def build_installer(root, install, flags, run):
     (app / 'PkgInfo').write_bytes(b'APPL????')
     ents = {
         'application-identifier': 'org.x9.installer', 'platform-application': True,
-        'com.apple.private.mobileinstall.allowedSPI': ['Install', 'InstallForLaunchServices'],
+        'com.apple.private.mobileinstall.allowedSPI': ['Install', 'InstallForLaunchServices',
+                                                       'InstallForInstallCoordination'],
         'com.apple.security.exception.mach-lookup.global-name': ['com.apple.mobile.installd'],
         'com.apple.private.security.no-container': True,
         'com.apple.private.security.no-sandbox': True,

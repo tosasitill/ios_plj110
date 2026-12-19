@@ -1163,6 +1163,8 @@ static void gps_runtime_worker(void *unused, wait_result_t result)
   * A stable inherited vote cannot replace the actual connv2 supplier. */
  if(sweet_x9_arg("x9_gps_power",0)==1)gps_power_observe();
  lck_mtx_lock(&gps_runtime_lock);
+ if (!gps_rt.provider.version)
+  printf("X9 GPS: HIF flags=%x; waiting for CONNV2 provider, no power or EMI lease\n",gps_layout.flags);
  while (!gps_rt.provider.version)
   lck_mtx_sleep(&gps_runtime_lock,LCK_SLEEP_DEFAULT,
       (event_t)&gps_rt.provider.version,THREAD_UNINT);

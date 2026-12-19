@@ -1,5 +1,7 @@
 # X9 Sileo / storm 包管理前缀
 
+> **状态更新 · 2026-12-18 r2156：** 内置 Sileo 本体未产出（构建工具链崩溃），iOS 27 无 Sileo 验收。下文为 iOS 16 旧线规格。
+
 > **iOS 16.7.16（20H392）旧线（2026-12-15 标注）：** 本页的约束、前缀布局与主机构建都针对 iOS 16
 > （`arm64-apple-ios16.0`、`/private/var/x9/jailbreak/20H392/`、HFSX 根）。当前目标 iOS 27（24A446）
 > 没有对应的 storm 包验收；下文「现行系统」「NOTES.md」引用均指当时的 iOS 16 状态与旧 NOTES（`git show 27ab81a0:NOTES.md`）。

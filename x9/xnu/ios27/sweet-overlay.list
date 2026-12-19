@@ -40,6 +40,8 @@ bsd/dev/x9_bt_download.c
 bsd/dev/x9_bt_download.h
 bsd/dev/x9_bt_hardware.c
 bsd/dev/x9_bt_hardware.h
+bsd/dev/x9_bt_scan.h
+bsd/dev/x9_bt_continuity.h
 bsd/dev/x9_bt_serial.c
 bsd/dev/x9_bt_serial.h
 bsd/dev/x9_bt_uart_sk.inc
@@ -359,6 +361,8 @@ iokit/Kernel/arm/SweetBattery.cpp
 iokit/Kernel/arm/SweetBoard.h
 iokit/Kernel/arm/SweetCPU.cpp
 iokit/Kernel/arm/SweetFramebuffer.cpp
+iokit/Kernel/arm/NativeKeyStoreIdentityFile.h
+iokit/Kernel/arm/NativeKeyStoreRefKey.h
 iokit/Kernel/arm/SweetKeyStore.cpp
 iokit/Kernel/arm/SweetPlatformExpert.cpp
 iokit/Kernel/arm/SweetSharedEventCounter.inc
@@ -414,6 +418,7 @@ iokit/Kernel/arm/X9DSDS.inc
 iokit/Kernel/arm/X9Gauge.inc
 iokit/Kernel/arm/X9GPSPDS.inc
 iokit/Kernel/arm/X9GPUCache.h
+iokit/Kernel/arm/X9IMS.inc
 iokit/Kernel/arm/X9Messages.inc
 iokit/Kernel/arm/X9MetalABI.h
 iokit/Kernel/arm/X9MetalPolicy.h
@@ -438,8 +443,10 @@ iokit/Kernel/arm/X9PDCableProof.h
 iokit/Kernel/arm/X9PDContractEvidence.h
 iokit/Kernel/arm/X9PPSPolicy.h
 iokit/Kernel/arm/X9PPSNativeBinding.inc
+iokit/Kernel/arm/X9Phonebook.inc
 iokit/Kernel/arm/X9Proximity.h
 iokit/Kernel/arm/X9QMIAT.inc
+iokit/Kernel/arm/X9QMIReceipt.inc
 iokit/Kernel/arm/X9RenderABI.h
 iokit/Kernel/arm/X9RenderABIv2.h
 iokit/Kernel/arm/X9RenderCachePlan.inc
@@ -471,6 +478,10 @@ iokit/Kernel/arm/X9WDSProfiles.inc
 iokit/Kernel/arm/X9WDSResult.inc
 iokit/Kernel/SweetX9NetworkStack.cpp
 iokit/Kernel/X9WifiNet.inc
+iokit/Kernel/x9_awdl_roc.h
+iokit/Kernel/x9_awdl_rx.h
+iokit/Kernel/x9_awdl_data.h
+iokit/Kernel/x9_awdl_tx.h
 osfmk/arm64/sweet_early.c
 osfmk/arm64/sweet_irq_entropy.h
 osfmk/arm64/x9_lockup_policy.h
@@ -484,4 +495,7 @@ bsd/dev/x9_vdec_smmu.inc
 bsd/dev/x9_vdec_integrate.inc
 bsd/kern/x9_bt_vendor27_exec_env.inc
 bsd/kern/x9_safari_asset_exec_env.inc
+bsd/kern/x9_apple_auth_install.inc
 bsd/dev/x9_touch_wake.h
+bsd/dev/sweet_x9_nfc.c
+bsd/dev/x9_nfc_i2c14.h

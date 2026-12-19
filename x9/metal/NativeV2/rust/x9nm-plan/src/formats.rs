@@ -92,11 +92,11 @@ pub fn lookup(mtl: u32) -> Option<&'static MtlFormat> {
 /// never get a formats_v14 row or a capability claim: `lookup` stays None for 160..=167 and texture
 /// creation refuses it today.
 ///
-/// This is the minimal接点 for a future CPU decode fallback, deliberately not wired into texture
-/// creation yet: the caller (texture creation / upload, outside this module) would allocate the
-/// backing texture as `decode_target`, CPU-decode each mip level from PVRTC blocks of
-/// `block_w` x `block_h` texels / `block_bytes` bytes on upload, and expose views as the target
-/// format. Until that caller exists, returning Some here must not be read as PVRTC support.
+/// Wired caller: texture creation allocates the backing texture as `decode_target`
+/// (RGBA8 / RGBA8_sRGB, linear), `replaceRegion` CPU-decodes each uploaded mip level with
+/// `pvrtc_decode_rgba8`, and texture views are planned as the decode target (the YCbCr
+/// converted-texture precedent). `lookup` staying None is what keeps every hardware-format
+/// claim (renderable / blendable / clump) off PVRTC.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PvrtcFallback {
     /// MTLPixelFormat of the decoded backing texture (RGBA8, sRGB variant for sRGB PVRTC).
@@ -126,6 +126,154 @@ pub fn pvrtc_cpu_decode_fallback(mtl: u32) -> Option<PvrtcFallback> {
         srgb,
         alpha: v >= 4,
     })
+}
+
+/// PVRTC1 software decode of one mip level to RGBA8 (Khronos DataFormat `pvrtc.txt`,
+/// derived from the PVRTC Texture Compression User Guide): reflected-Morton word order,
+/// bilinear upscale of the two low-resolution colour images, then per-texel modulation
+/// (4bpp standard / punch-through; 2bpp direct and checkerboard/H/V-interpolated).
+/// `src` is the level's word array (at least word_w*word_h*8 bytes, word dims are the
+/// next power of two >= max(ceil(dim/block), 2)); `dst` rows are `dst_row_stride` bytes.
+/// RGB formats decode with alpha 255; sRGB formats decode to sRGB-encoded bytes, matching
+/// the RGBA8_sRGB backing. Returns None (fail closed) for non-PVRTC formats,
+/// zero/oversized dimensions, or short buffers.
+pub fn pvrtc_decode_rgba8(mtl: u32, width: u32, height: u32, src: &[u8], dst: &mut [u8], dst_row_stride: usize) -> Option<()> {
+    let fb = pvrtc_cpu_decode_fallback(mtl)?;
+    if width == 0 || height == 0 || width > 16384 || height > 16384 {
+        return None;
+    }
+    let (bw, bh) = (fb.block_w as i64, fb.block_h as i64);
+    let word_w = (((width as i64 + bw - 1) / bw).max(2) as u32).next_power_of_two() as i64;
+    let word_h = (((height as i64 + bh - 1) / bh).max(2) as u32).next_power_of_two() as i64;
+    if src.len() < (word_w * word_h * 8) as usize
+        || dst_row_stride < width as usize * 4
+        || dst.len() < dst_row_stride * (height as usize - 1) + width as usize * 4
+    {
+        return None;
+    }
+    let word = |x: i64, y: i64| -> u64 {
+        let (x, y) = (x.rem_euclid(word_w) as u32, y.rem_euclid(word_h) as u32);
+        let min_dim = word_w.min(word_h) as u32;
+        let (mut offset, mut shift, mut mask) = (0u32, 0u32, 1u32);
+        while mask < min_dim {
+            offset |= ((y & mask) | ((x & mask) << 1)) << shift;
+            shift += 1;
+            mask <<= 1;
+        }
+        offset |= ((x | y) >> shift) << (shift * 2);
+        let at = offset as usize * 8;
+        u64::from_le_bytes(src[at..at + 8].try_into().unwrap())
+    };
+    fn expand(c: u32, bits: u32) -> u32 { match bits {
+        5 => c,
+        4 => (c << 1) | (c >> 3),
+        _ => (c << 2) | (c >> 1),
+    } }
+    fn colour_a(w: u64) -> [u32; 4] {
+        let a = (((w >> 32) & 0xfffe) >> 1) as u32;
+        if a & 0x4000 != 0 {
+            [(a >> 9) & 31, (a >> 4) & 31, expand(a & 15, 4), 15]
+        } else {
+            [expand((a >> 7) & 15, 4), expand((a >> 3) & 15, 4), expand(a & 7, 3), ((a >> 11) & 7) << 1]
+        }
+    }
+    fn colour_b(w: u64) -> [u32; 4] {
+        let b = ((w >> 48) & 0xffff) as u32;
+        if b & 0x8000 != 0 {
+            [(b >> 10) & 31, (b >> 5) & 31, b & 31, 15]
+        } else {
+            [expand((b >> 8) & 15, 4), expand((b >> 4) & 15, 4), expand(b & 15, 4), ((b >> 12) & 7) << 1]
+        }
+    }
+    const WEIGHTS: [u32; 4] = [0, 3, 5, 8];
+    let stored_weight = |x: i64, y: i64| -> Option<(u32, bool)> {
+        let w = word(x.div_euclid(bw), y.div_euclid(bh));
+        let (ox, oy) = (x.rem_euclid(bw), y.rem_euclid(bh));
+        let m = (w >> 32) & 1 != 0;
+        if bw == 4 {
+            let bits = ((w >> (2 * (oy * 4 + ox))) & 3) as usize;
+            if m {
+                Some(([0, 4, 4, 8][bits], bits == 2))
+            } else {
+                Some((WEIGHTS[bits], false))
+            }
+        } else if !m {
+            Some((if (w >> (oy * 8 + ox)) & 1 != 0 { 8 } else { 0 }, false))
+        } else if ox % 2 != oy % 2 {
+            None
+        } else {
+            const ORDER: [(i64, i64); 16] = [
+                (0, 0), (2, 0), (4, 0), (6, 0), (1, 1), (3, 1), (5, 1), (7, 1),
+                (0, 2), (2, 2), (4, 2), (6, 2), (1, 3), (3, 3), (5, 3), (7, 3),
+            ];
+            let i = ORDER.iter().position(|&p| p == (ox, oy))?;
+            let v = if i == 0 {
+                if (w >> 1) & 1 != 0 { 3 } else { 0 }
+            } else if i == 10 && w & 1 != 0 {
+                if (w >> 21) & 1 != 0 { 3 } else { 0 }
+            } else {
+                ((w >> (2 * i)) & 3) as usize
+            };
+            Some((WEIGHTS[v], false))
+        }
+    };
+    let weight = |x: i64, y: i64| -> (u32, bool) {
+        if let Some(v) = stored_weight(x, y) {
+            return v;
+        }
+        let w = word(x.div_euclid(bw), y.div_euclid(bh));
+        let at = |dx: i64, dy: i64| {
+            stored_weight((x + dx).rem_euclid(width as i64), (y + dy).rem_euclid(height as i64))
+                .map(|v| v.0)
+                .unwrap_or(0)
+        };
+        let v = if w & 1 == 0 {
+            (at(-1, 0) + at(1, 0) + at(0, -1) + at(0, 1) + 2) / 4
+        } else if (w >> 20) & 1 != 0 {
+            (at(0, -1) + at(0, 1) + 1) / 2
+        } else {
+            (at(-1, 0) + at(1, 0) + 1) / 2
+        };
+        (v, false)
+    };
+    for y in 0..height as i64 {
+        let y_low = (y - 2).div_euclid(4);
+        let yr = (y - 2).rem_euclid(4) as u32;
+        for x in 0..width as i64 {
+            let x_low = (x - bw / 2).div_euclid(bw);
+            let xr = (x - bw / 2).rem_euclid(bw) as u32;
+            let corners = [
+                (word(x_low, y_low), (bw as u32 - xr) * (4 - yr)),
+                (word(x_low + 1, y_low), xr * (4 - yr)),
+                (word(x_low, y_low + 1), (bw as u32 - xr) * yr),
+                (word(x_low + 1, y_low + 1), xr * yr),
+            ];
+            let image = |pick: fn(u64) -> [u32; 4]| -> [u32; 4] {
+                let mut c = [0u32; 4];
+                for (w, k) in corners {
+                    let col = pick(w);
+                    for ch in 0..4 {
+                        c[ch] += col[ch] * k;
+                    }
+                }
+                if bw == 4 {
+                    [c[0] / 2 + c[0] / 64, c[1] / 2 + c[1] / 64, c[2] / 2 + c[2] / 64, c[3] + c[3] / 16]
+                } else {
+                    [c[0] / 4 + c[0] / 128, c[1] / 4 + c[1] / 128, c[2] / 4 + c[2] / 128, c[3] / 2 + c[3] / 32]
+                }
+            };
+            let (a, b) = (image(colour_a), image(colour_b));
+            let (wgt, punch) = weight(x, y);
+            let at = y as usize * dst_row_stride + x as usize * 4;
+            for ch in 0..4 {
+                dst[at + ch] = ((a[ch] * (8 - wgt) + b[ch] * wgt) / 8).min(255) as u8;
+            }
+            if punch || !fb.alpha {
+                dst[at + 3] = if punch && fb.alpha { 0 } else { 255 };
+            }
+        }
+    }
+    Some(())
 }
 
 impl MtlFormat {
@@ -246,4 +394,38 @@ mod tests {
             assert!(pvrtc_cpu_decode_fallback(mtl).is_none(), "{mtl}");
         }
     }
+    fn pvrtc_word(a15: u64, b16: u64, m: u64, modulation: u64) -> [u8; 8] {
+        (((b16 << 16) | (a15 << 1) | m) << 32 | modulation).to_le_bytes()
+    }
+
+    #[test]
+    fn pvrtc_decode_solid_punch_and_direct() {
+        let red_a = (1 << 14) | (31 << 9);
+        let red_b = (1 << 15) | (31 << 10);
+        let green_b = (1 << 15) | (31 << 5);
+        let src: Vec<u8> = pvrtc_word(red_a, green_b, 0, 0).repeat(4);
+        let mut dst = vec![0u8; 8 * 8 * 4];
+        pvrtc_decode_rgba8(166, 8, 8, &src, &mut dst, 32).unwrap();
+        assert!(dst.chunks(4).all(|p| p == [255, 0, 0, 255]), "modulation 0 is image A");
+        let src: Vec<u8> = pvrtc_word(red_a, green_b, 0, 0xffff_ffff).repeat(4);
+        pvrtc_decode_rgba8(166, 8, 8, &src, &mut dst, 32).unwrap();
+        assert!(dst.chunks(4).all(|p| p == [0, 255, 0, 255]), "modulation 3 is image B");
+        let src: Vec<u8> = pvrtc_word(red_a, red_b, 1, 0xaaaa_aaaa).repeat(4);
+        pvrtc_decode_rgba8(166, 8, 8, &src, &mut dst, 32).unwrap();
+        assert!(dst.chunks(4).all(|p| p == [255, 0, 0, 0]), "punch-through alpha");
+        pvrtc_decode_rgba8(162, 8, 8, &src, &mut dst, 32).unwrap();
+        assert!(dst.chunks(4).all(|p| p[3] == 255), "RGB PVRTC is opaque");
+        let src: Vec<u8> = pvrtc_word(red_a, green_b, 0, 0xffff_ffff).repeat(4);
+        let mut dst2 = vec![0u8; 16 * 8 * 4];
+        pvrtc_decode_rgba8(164, 16, 8, &src, &mut dst2, 64).unwrap();
+        assert!(dst2.chunks(4).all(|p| p == [0, 255, 0, 255]), "2bpp direct B");
+        let src: Vec<u8> = pvrtc_word(red_a, green_b, 0, 0).repeat(4);
+        pvrtc_decode_rgba8(164, 16, 8, &src, &mut dst2, 64).unwrap();
+        assert!(dst2.chunks(4).all(|p| p == [255, 0, 0, 255]), "2bpp direct A");
+        assert!(pvrtc_decode_rgba8(70, 8, 8, &src, &mut dst, 32).is_none());
+        assert!(pvrtc_decode_rgba8(166, 8, 8, &src[..8], &mut dst, 32).is_none());
+        assert!(pvrtc_decode_rgba8(166, 8, 8, &src, &mut dst[..16], 32).is_none());
+        assert!(pvrtc_decode_rgba8(166, 0, 8, &src, &mut dst, 32).is_none());
+    }
+
 }

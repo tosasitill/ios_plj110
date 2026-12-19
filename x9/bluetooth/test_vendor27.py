@@ -21,13 +21,17 @@ BASE = 0x100000000
 
 # (va, before, after) -- must match kEdits in X9Vendor27.c.
 EDITS = [
-    (0x1004a4580, 0xaa0103f4, 0xaa1f03f4),  # derived mov x20, x1 -> xzr
+    # Derived ctor x20 is intentionally not edited: capability defaults
+    # keyed on it carry extended advertising / advertising sets /
+    # maxAdvHandles. Zeroing it left a single legacy instance and no
+    # advertising HCI commands were ever issued.
     (0x1004a51a4, 0xaa0103f4, 0xaa1f03f4),  # base mov x20, x1 -> xzr
     (0x1004a7654, 0xb9035001, 0xb903501f),  # derived str w1 -> wzr, +0x350
     (0x1004ed784, 0xb9035001, 0xb903501f),  # base str w1 -> wzr, +0x350
 ]
 GUARDS = [
     (0x1004a4560, 0xd503237f),
+    (0x1004a4580, 0xaa0103f4),  # derived mov x20, x1 kept for capability defaults
     (0x1004a5190, 0xd503237f),
     (0x1004a4588, 0x94000302),
     (0x1004a51f4, 0xb9035274),

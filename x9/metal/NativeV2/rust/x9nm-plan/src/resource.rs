@@ -20,6 +20,7 @@ use x9nm_schema::*;
 pub const CACHE_ATOM: u64 = 256;
 pub const GPU_PAGE: u64 = 4096;
 pub const HOST_PAGE: u64 = 16384;
+pub const PADDED_256K: u64 = (256 << 10) + HOST_PAGE;
 pub const LINEAR_ROW_ALIGN: u64 = 64;
 pub const SLICE_ALIGN: u64 = 64;
 
@@ -250,7 +251,7 @@ pub struct PoolStats {
     pub trimmed: u64,
 }
 
-/// Fence-gated reuse of whole BOs of power-of-two size classes. An item parked with retire value
+/// Fence-gated reuse of whole BOs in size classes. An item parked with retire value
 /// R may be handed out only after the timeline completed R. Everything is capped; what does not
 /// fit is handed back to the caller for release.
 pub struct BoPool<T> {
@@ -269,7 +270,16 @@ impl<T> BoPool<T> {
         if bytes == 0 || bytes > self.caps.max_class {
             return None;
         }
-        Some(bytes.next_power_of_two().max(self.caps.min_class))
+        // Keep small classes compact. Multiple live 5–6 MiB render targets
+        // otherwise each consume 8 MiB before any can be recycled.
+        let class = if bytes == PADDED_256K {
+            PADDED_256K
+        } else if bytes > 1 << 20 {
+            bytes.checked_next_multiple_of(256 << 10)?
+        } else {
+            bytes.next_power_of_two()
+        }.max(self.caps.min_class);
+        (class <= self.caps.max_class).then_some(class)
     }
     pub fn take(&mut self, bytes: u64, completed: u64) -> Option<T> {
         let class = self.class_of(bytes)?;
@@ -1003,6 +1013,23 @@ mod tests {
         let (_, y) = p.place(0, 4096, 256).unwrap();
         assert_eq!(x.offset, y.offset, "placement heaps allow overlap");
         assert!(p.place(1 << 20, 1, 1).is_err());
+    }
+
+    #[test]
+    fn pool_render_targets_use_bounded_padding() {
+        let mut p = BoPool::new(PoolCaps::DEFAULT);
+        for bytes in [1_048_577, 5_029_888, 6_303_744, 8 << 20] {
+            let class = p.class_of(bytes).unwrap();
+            assert!(class >= bytes && class - bytes < 256 << 10);
+            assert_eq!(class % HOST_PAGE, 0);
+            p.give(class, bytes, 7, 0).unwrap();
+            assert_eq!(p.parked_bytes(), class);
+            assert_eq!(p.take(bytes, 6), None);
+            assert_eq!(p.take(class + 1, 7), None);
+            assert_eq!(p.take(bytes, 7), Some(bytes));
+            assert_eq!(p.parked_bytes(), 0);
+        }
+        assert_eq!(p.class_of((8 << 20) + 1), None);
     }
 
     #[test]

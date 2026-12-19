@@ -1,8 +1,8 @@
 /* Native iOS Actuator HAL. Property/COM convention: HakiOS audio_plugin.c
  * and X9Microphone (MIT; LICENSE.hakios). No Apple file patching or UIKit
- * swizzling: VirtualAudio/CoreHaptics deliver stereo S16 PCM (HapticSynth AU haptic bus
- * is 2-chan 48 kHz; a mono device format made AVHapticServer bail with
- * -10868 on 2026-12-17). WriteMix downmixes to the mono kernel queue.
+ * swizzling: The single actuator takes one
+ * 48 kHz Float32 stream. AUHapticSynth's SamplerBase rejects integer PCM
+ * and interleaved multichannel output. Quantize only at the kernel queue.
  * IO only copies into a bounded queue; all syscalls/notifications are deferred.
  */
 #include <CoreAudio/AudioServerPlugIn.h>
@@ -46,7 +46,7 @@ static uint64_t generation,sequence,anchor,seed=1,last_due;
 /* diag32: a fault used to be permanent until mediaserverd restarted; every
  * later StartIO failed and AQMEIO timed out (CMSession hang, mediaserverd
  * killed when Camera re-routed audio). Faults now end with a clean STOP. */
-static unsigned late_drops,fault_logs,restarts;
+static unsigned late_drops,fault_logs,restarts,full_rejects,expired_at_start;
 #define HLOG(...) os_log(OS_LOG_DEFAULT,"X9 HAPTIC HAL: " __VA_ARGS__)
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static AudioServerPlugInHostRef host;
@@ -113,6 +113,9 @@ static OSStatus stop_device(void)
         (b.flags&(X9_HAPTIC_RUNNING|X9_HAPTIC_OFF_FAILED)) || b.hw_state) {
         stop_failed=true;fault_io("STOP not confirmed");return 'nope'; /* retain fd for STOP retry */
     }
+    HLOG("stop gen=%llu writes=%llu pending=%u expired=%u full=%u",
+         (unsigned long long)generation,(unsigned long long)sequence,count,
+         late_drops-expired_at_start,full_rejects);
     int old=fd;fd=-1;stop_failed=false;first=count=0;cycle_valid=false;
     memset(queue,0,sizeof(queue));
     if(close(old)<0){fault_io("close");return 'nope';}
@@ -166,8 +169,18 @@ static OSStatus start_device(void)
        !(state.flags&X9_HAPTIC_RUNNING) || state.generation!=s.generation) {
         fault_io("start status");(void)stop_device();return 'nope';
     }
+    expired_at_start=late_drops;full_rejects=0;
     generation=s.generation;sequence=0;anchor=mach_absolute_time();
     first=count=0;cycle_valid=false;++seed;return 0;
+}
+/* Both paths hold lock. A delayed dispatch timer must not let expired
+ * feedback block a new event. Only completed writes advance sequence. */
+static bool discard_expired_head(uint64_t now)
+{
+    if(!count || now<=due_at[first] || now-due_at[first]<=50000000ULL)return false;
+    ++late_drops;
+    first=(first+1)%QUEUE;--count;
+    return true;
 }
 static void service(__unused void *context)
 {
@@ -184,13 +197,7 @@ static void service(__unused void *context)
              * prefill (+ boost startup) by the presentation time instead
              * of starting it there (log 329/330 "delayed"). */
             if(now_ns()+LEAD_NS<due_at[first])break;
-            if(now_ns()>due_at[first]+50000000ULL) {
-                /* Stale feedback is dropped, never replayed late and never
-                 * a device fault (was: one late packet disabled haptics). */
-                if(late_drops++<32)HLOG("late packet dropped by %llu ms (drops=%u)",
-                    (unsigned long long)((now_ns()-due_at[first])/1000000ULL),late_drops);
-                memset(&queue[first],0,sizeof(queue[first]));first=(first+1)%QUEUE;--count;continue;
-            }
+            if(discard_expired_head(now_ns()))continue;
             struct x9_haptic_packet *p=&queue[first];
             size_t bytes=24+(size_t)p->frames*2;
             /* The driver increments its counter only when it commits the
@@ -291,8 +298,12 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
 static OSStatus config(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt64 a,__unused void *i)
 {return o==ACTUATOR?0:'!obj';}
 enum { X9StreamConfiguration = 0x736c6179 }; /* slay; AudioHardware.h is macOS-only */
+/* Single-actuator 48 kHz mono Float32 matching d42_actuator_general.dspg
+ * (busChannelCounts [[1,1]]) and AUHapticSynth SamplerBase. */
+enum { X9ActuatorChannels = 2 };
 static AudioStreamBasicDescription format(void)
-{return (AudioStreamBasicDescription){48000,kAudioFormatLinearPCM,kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,4,1,4,2,16,0};}
+{return (AudioStreamBasicDescription){48000,kAudioFormatLinearPCM,kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked,
+    4*X9ActuatorChannels,1,4*X9ActuatorChannels,X9ActuatorChannels,32,0};}
 struct value {UInt32 size;bool exists,string;union {UInt32 words[2];Float64 number;CFStringRef str;
     AudioValueRange range;AudioStreamBasicDescription pcm;AudioStreamRangedDescription ranged;
     AudioBufferList buffers;AudioChannelLayout layout;} data;};
@@ -344,19 +355,19 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioObjectPropertyControlList:EMPTY();break;
         /* HAL/VirtualAudio count channels from the stream configuration,
          * not the stream format (speaker/mic lost their routes that way,
-         * 2026-12-17). Actuator is stereo out, no input. */
+         * 2026-12-17). Actuator is mono out, no input. */
         case X9StreamConfiguration: /* kAudioDevicePropertyStreamConfiguration */
             v.exists=true;v.size=sizeof(AudioBufferList);
             v.data.buffers.mNumberBuffers=output?1:0;
-            if(output){v.data.buffers.mBuffers[0].mNumberChannels=2;
+            if(output){v.data.buffers.mBuffers[0].mNumberChannels=X9ActuatorChannels;
                 v.data.buffers.mBuffers[0].mDataByteSize=0;
                 v.data.buffers.mBuffers[0].mData=NULL;}
             break;
         case kAudioDevicePropertyPreferredChannelsForStereo:
-            v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=2;break;
+            v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=1;break;
         case kAudioDevicePropertyPreferredChannelLayout:
             v.exists=true;v.size=offsetof(AudioChannelLayout,mChannelDescriptions);
-            v.data.layout.mChannelLayoutTag=output?kAudioChannelLayoutTag_Stereo:kAudioChannelLayoutTag_UseChannelDescriptions;break;
+            v.data.layout.mChannelLayoutTag=output?kAudioChannelLayoutTag_Mono:kAudioChannelLayoutTag_UseChannelDescriptions;break;
         case kAudioDevicePropertyDeviceUID:STR("Actuator");break;
         case kAudioDevicePropertyModelUID:STR("Actuator");break; /* HakiOS D22: VirtualAudio keys d22_actuator_general on UID==ModelUID */
         case kAudioDevicePropertyTransportType:WORD(kAudioDeviceTransportTypeBuiltIn);break;
@@ -421,8 +432,8 @@ static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
     if(o==ACTUATOR)return size==8 && *(const Float64 *)data==48000?0:'!dat';
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
     const AudioStreamBasicDescription *f=data,expected=format();
-    return f->mSampleRate==48000 && f->mFormatID==expected.mFormatID && f->mFormatFlags==expected.mFormatFlags &&
-        f->mBytesPerPacket==4 && f->mFramesPerPacket==1 && f->mBytesPerFrame==4 && f->mChannelsPerFrame==2 && f->mBitsPerChannel==16?0:'!dat';
+    return f->mSampleRate==48000 && f->mFormatID==expected.mFormatID && (f->mFormatFlags & ~kAudioFormatFlagIsNonInterleaved)==expected.mFormatFlags &&
+        f->mBytesPerPacket==4 && f->mFramesPerPacket==1 && f->mBytesPerFrame==4 && f->mChannelsPerFrame==expected.mChannelsPerFrame && f->mBitsPerChannel==expected.mBitsPerChannel?0:'!dat';
 }
 static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
@@ -475,6 +486,13 @@ static OSStatus will(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unu
 {if(o!=ACTUATOR || !out || !in_place)return '!obj';*out=operation==kAudioServerPlugInIOOperationWriteMix;*in_place=true;return 0;}
 static OSStatus begin_end(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt32 id,__unused UInt32 operation,__unused UInt32 frames,__unused const AudioServerPlugInIOCycleInfo *cycle)
 {return o==ACTUATOR?0:'!obj';}
+static int16_t actuator_sample(float x)
+{
+    if (!isfinite(x)) return 0;
+    if (x >= 1.0f) return INT16_MAX;
+    if (x <= -1.0f) return INT16_MIN;
+    return (int16_t)(x * 32768.0f);
+}
 static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,AudioObjectID stream,UInt32 id,UInt32 operation,UInt32 frames,const AudioServerPlugInIOCycleInfo *cycle,void *buffer,__unused void *secondary)
 {
     if(o!=ACTUATOR || stream!=OUTPUT || operation!=kAudioServerPlugInIOOperationWriteMix)return '!obj';
@@ -488,11 +506,11 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(!c || !c->running || !live_io_locked())e='nope';
     Float64 sample=cycle->mOutputTime.mSampleTime;
     uint32_t hash=2166136261u;const uint8_t *bytes=buffer;
-    for(unsigned i=0;i<frames*4;i++)hash=(hash^bytes[i])*16777619u;
+    for(unsigned i=0;i<frames*(4*X9ActuatorChannels);i++)hash=(hash^bytes[i])*16777619u;
     bool duplicate=cycle_valid && sample==last_sample && frames==last_frames && hash==last_hash;
     if(!e && !duplicate) {
         if(cycle_valid && sample<last_sample+last_frames)e='!dat';
-        else if(count==QUEUE)e='nope';
+        else if(count==QUEUE && !discard_expired_head(now_ns())){++full_rejects;e='nope';}
         else {
             /* Preserve scheduled inter-event gaps instead of appending the
              * next tap immediately behind earlier PCM. A valid host time
@@ -510,7 +528,13 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
             if(e){pthread_mutex_unlock(&lock);return e;}
             unsigned n=(first+count)%QUEUE;struct x9_haptic_packet *p=&queue[n];
             p->version=1;p->frames=frames;p->generation=generation;
-            const int16_t *stereo=buffer;for(unsigned i=0;i<frames;i++)p->samples[i]=(int16_t)(((int32_t)stereo[2*i]+stereo[2*i+1])/2);due_at[n]=due;++count;
+            const Float32 *in=buffer;
+            for(unsigned i=0;i<frames;i++) {
+                float s=in[i*X9ActuatorChannels];
+                if(X9ActuatorChannels>1)s+=in[i*X9ActuatorChannels+1];
+                p->samples[i]=actuator_sample(s);
+            }
+            due_at[n]=due;++count;
             last_sample=sample;last_frames=frames;last_hash=hash;last_due=due;cycle_valid=true;
         }
     }

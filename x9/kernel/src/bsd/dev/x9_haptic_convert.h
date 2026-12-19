@@ -46,7 +46,7 @@ static inline int x9_haptic_convert_sample(struct x9_haptic_converter *c,int16_t
     c->decimator=0;int32_t value=c->sum/4;c->sum=0;
     c->phase+=c->step; /* scene synthesis continues the same phase */
     value=(int32_t)((int64_t)value*c->intensity/1000);
-    int32_t limit=c->conversion==X9_HAPTIC_RETUNE?127:96; /* raw: legacy <=96 */
+    int32_t limit=127; /* full signed RTP range [-127,127], matches OPPO stock waves */
     value=(int32_t)(((int64_t)value*limit+(value<0?-16384:16384))/32768);
     if(value>limit)value=limit;if(value< -limit)value= -limit;
     *out=(int8_t)value;return 1;
@@ -99,8 +99,8 @@ static inline int8_t x9_haptic_scene_sample(const struct x9_haptic_pattern *p,
         uint32_t sh=q->sharpness*sharpness/1000;
         int32_t sine=(x9_haptic_sine(phase)*(4000-(int32_t)sh)+
             x9_haptic_sine(phase*3)*(int32_t)sh)/4000;
-        value+=(int32_t)((int64_t)sine*amp*96/(32768LL*1000));
+        value+=(int32_t)((int64_t)sine*amp*127/(32768LL*1000));
     }
-    if(value>96)value=96;if(value< -96)value= -96;return (int8_t)value;
+    if(value>127)value=127;if(value< -127)value= -127;return (int8_t)value;
 }
 #endif

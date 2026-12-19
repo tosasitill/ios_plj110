@@ -191,6 +191,7 @@ int32_t x9nm_iosurface_import(const X9nmDevice *dev, uint32_t surface_id, void *
 int32_t x9nm_iosurface_sync(const X9nmDevice *dev, uint64_t root, uint32_t seed, uint32_t *out_copied);
 int32_t x9nm_iosurface_writeback(const X9nmDevice *dev, uint64_t root, uint32_t *out_copied);
 int32_t x9nm_texture_layout(const X9nmTextureDesc *desc, X9nmTextureLayout *out);
+int32_t x9nm_pvrtc_decode(uint32_t pixel_format, uint32_t width, uint32_t height, const uint8_t *src, uint64_t src_len, uint8_t *dst, uint64_t dst_len, uint64_t dst_row_stride);
 int32_t x9nm_ycbcr_planes(uint32_t fourcc, uint32_t width, uint32_t height, X9nmPlaneFormat out[4], uint32_t *out_count);
 
 /* ---- Phase 4 (R): descriptor objects (rust/x9nm-plan/src/desc.rs, rust/x9nm-ffi/src/device/objects.rs; contract section 3) ---- */

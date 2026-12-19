@@ -1,0 +1,117 @@
+Complete Darwin 26 FD_CLOFORK / F_DUPFD_CLOFORK / fchflagsat / fsctlat
+semantics (UniXNU PR #373 delta on top of darwin26-syscalls.patch, which
+this tree already carries via unixnu.series):
+
+- fcntl(F_DUPFD_CLOFORK=115): define it and pass FP_CLOFORK to finishdup().
+- fcntl(F_SETFD, FD_CLOFORK): set/clear FP_CLOFORK, preserving it on guarded
+  descriptors and kernel-enforced non-inheritable types (kqueue, netpolicy,
+  channel, nexus) so fdt_fork() invariants cannot be violated by userland.
+- fchflagsat(): reject AT_UNIQUE with EINVAL (Darwin 26 flag mask).
+- fsctlat(): propagate FSOPT_RESOLVE_BENEATH to NAMEI_RESOLVE_BENEATH.
+
+diff --git a/bsd/sys/fcntl.h b/bsd/sys/fcntl.h
+--- a/bsd/sys/fcntl.h
++++ b/bsd/sys/fcntl.h
+@@ -400,6 +400,7 @@
+ 
+ #if __DARWIN_C_LEVEL >= 200809L
+ #define F_DUPFD_CLOEXEC         67      /* mark the dup with FD_CLOEXEC */
++#define F_DUPFD_CLOFORK         115     /* mark the dup with FD_CLOFORK */
+ #endif
+ 
+ /* file descriptor flags (F_GETFD, F_SETFD) */
+diff --git a/bsd/kern/kern_descrip.c b/bsd/kern/kern_descrip.c
+--- a/bsd/kern/kern_descrip.c
++++ b/bsd/kern/kern_descrip.c
+@@ -2880,6 +2880,29 @@ outdrop:
+ 	return sys_fcntl_outdrop(p, fd, fp, vp, error);
+ }
+ 
++static inline bool
++fd_clofork_enforced(const struct fileproc *fp)
++{
++	/*
++	 * xnu-12377 fdt_fork() asserts ofp->fp_guard_attrs == 0 for every fd
++	 * inherited across fork(), and guarded_open_np() sets FP_CLOFORK even
++	 * when GUARD_CLOSE is absent. Kernel-forced non-inheritable fd types
++	 * likewise rely on FP_CLOFORK staying set across F_SETFD.
++	 */
++	if (fp->fp_guard_attrs != 0) {
++		return true;
++	}
++	switch (FILEGLOB_DTYPE(fp->fp_glob)) {
++	case DTYPE_KQUEUE:
++	case DTYPE_NETPOLICY:
++	case DTYPE_CHANNEL:
++	case DTYPE_NEXUS:
++		return true;
++	default:
++		return false;
++	}
++}
++
+ int
+ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ {
+@@ -2940,6 +2963,7 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ 	switch (cmd) {
+ 	case F_DUPFD:
+ 	case F_DUPFD_CLOEXEC:
++	case F_DUPFD_CLOFORK:
+ 		if (fp_isguarded(fp, GUARD_DUP)) {
+ 			error = fp_guard_exception(p, fd, fp, kGUARD_EXC_DUP);
+ 			goto out;
+@@ -2952,7 +2976,8 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ 		}
+ 		p_cred = current_cached_proc_cred(p);
+ 		error = finishdup(p, p_cred, fd, i,
+-		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC : 0, retval);
++		    cmd == F_DUPFD_CLOEXEC ? FP_CLOEXEC :
++		    (cmd == F_DUPFD_CLOFORK ? FP_CLOFORK : 0), retval);
+ 		goto out;
+ 
+ 	case F_GETFD:
+@@ -2963,6 +2988,11 @@ sys_fcntl_nocancel(proc_t p, struct fcntl_nocancel_args *uap, int32_t *retval)
+ 
+ 	case F_SETFD:
+ 		AUDIT_ARG(value32, (uint32_t)uap->arg);
++		if (uap->arg & FD_CLOFORK) {
++			fp->fp_flags |= FP_CLOFORK;
++		} else if (!fd_clofork_enforced(fp)) {
++			fp->fp_flags &= ~(fileproc_flags_t)FP_CLOFORK;
++		}
+ 		if (uap->arg & FD_CLOEXEC) {
+ 			fp->fp_flags |= FP_CLOEXEC;
+ 			error = 0;
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -8214,7 +8214,7 @@ fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *retval)
+ 	struct nameidata nd;
+ 	uint32_t wantparent = 0;
+ 
+-	if (uap->flag & ~(AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH | AT_UNIQUE)) {
++	if (uap->flag & ~(AT_SYMLINK_NOFOLLOW | AT_SYMLINK_NOFOLLOW_ANY | AT_RESOLVE_BENEATH)) {
+ 		return EINVAL;
+ 	}
+ 
+@@ -8233,9 +8233,6 @@ fchflagsat(__unused proc_t p, struct fchflagsat_args *uap, __unused int32_t *retval)
+ 	if (uap->flag & AT_RESOLVE_BENEATH) {
+ 		nd.ni_flag |= NAMEI_RESOLVE_BENEATH;
+ 	}
+-	if (uap->flag & AT_UNIQUE) {
+-		nd.ni_flag |= NAMEI_UNIQUE;
+-	}
+ 	error = nameiat(&nd, uap->fd);
+ 	if (error) {
+ 		return error;
+@@ -14120,6 +14117,9 @@ fsctlat_internal(proc_t p, int fd, user_addr_t path, u_long cmd,
+ 	if (options & FSOPT_NOFOLLOW_ANY) {
+ 		nd.ni_flag |= NAMEI_NOFOLLOW_ANY;
+ 	}
++	if (options & FSOPT_RESOLVE_BENEATH) {
++		nd.ni_flag |= NAMEI_RESOLVE_BENEATH;
++	}
+ 	if (options & FSOPT_UNIQUE) {
+ 		nd.ni_flag |= NAMEI_UNIQUE;
+ 	}

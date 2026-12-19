@@ -156,7 +156,7 @@ static int cam_smi_clock_guard(void)
     uint64_t t0=mach_absolute_time(),span;
     int e;
     nanoseconds_to_absolutetime(CAM_GUARD_REUSE_NS,&span);
-    if(ok.valid && ok.rw==cam_rw_count && t0-ok.at<span && ok.epoch==cam_smi.epoch &&
+    if(ok.valid && t0-ok.at<span && ok.epoch==cam_smi.epoch &&
        ok.seen==cam_smi.seen && ok.completed==cam_smi.completed && ok.pending==cam_smi.pending &&
        ok.pending_slot==cam_smi.pending_slot && ok.held==cam_smi.held)return 0;
     ok.valid=false;

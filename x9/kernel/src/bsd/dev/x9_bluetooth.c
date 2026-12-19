@@ -66,8 +66,9 @@ enum { UART_INTID=0x148+32, IRQ_BIT=1u<<(UART_INTID%32), BANK=UART_INTID/32,
  * Keep the metadata ABI constant but size worker framing independently.
  * This also covers the actual1504 B ISO payload without fabricating MTUs. */
 #define BT_WIRE_FRAME_MAX 8192u
+#define BT_PENDING_MAX 32u
 struct bt_frame { uint64_t first_byte; uint32_t length; uint8_t data[BT_WIRE_FRAME_MAX]; };
-static struct bt_frame assembling, pending[8];
+static struct bt_frame assembling, pending[BT_PENDING_MAX];
 /* Sole worker owns these; no 8KiB packet is allocated on the kernel stack. */
 static struct bt_frame incoming;
 /* Bounded native HCI trace (log bt4: 203b Command Complete never seen by
@@ -87,6 +88,26 @@ static void hci_trace(const char *dir,const uint8_t *p,uint32_t n)
     else if(n>=3 && p[0]==4 && n==3u+p[2])
         printf("X9 HCI %s len=%u event=%02x\n",dir,n,p[1]);
     else printf("X9 HCI %s len=%u type=%02x\n",dir,n,n?p[0]:0);
+}
+#include "x9_bt_scan.h"
+#include "x9_bt_continuity.h"
+
+/* Bounded, sanitized Continuity/RPA evidence: address class, own-address
+ * type, Apple TLV type mask and HCI status only -- never addresses, IRKs
+ * or identity hashes. Default on; x9_bt_cont=0 silences it. */
+static void cont_log(const char *dir, struct x9_bt_cont_event e,
+                     const struct x9_bt_continuity *s)
+{
+    static unsigned logs;
+    if (!e.kind || sweet_x9_arg("x9_bt_cont", 1) != 1) return;
+    if (e.kind == X9_CONT_RX_REPORT && logs >= 64) return;
+    if (logs++ >= 128) return;
+    printf("X9 BT CONT %s kind=%u op=%04x a=%u b=%u types=%08x status=%d "
+           "rpa=%u/%u adv=%u/%u/%u ext=%u resolv=%u/%u rxapple=%u\n",
+           dir, e.kind, e.opcode, e.a, e.b, e.types, e.status,
+           s->rpa_sets, s->random_addr_sets, s->adv_params, s->apple_data,
+           s->adv_on, s->ext_adv_cmds, s->resolving_adds, s->resolution_on,
+           s->rx_apple_reports);
 }
 static uint8_t native_tx[BT_WIRE_FRAME_MAX];
 /* Stall probe state (log bt5): last native HCI command and whether any
@@ -430,7 +451,7 @@ static int exchange_frame(void *context,const uint8_t *tx,size_t txlen,
             }
             /* Preserve unrelated complete packets; don't let a native/raw
              * client steal the decisive initialization ACK. */
-            if(pending_count==8) return ENOBUFS;
+            if(pending_count==BT_PENDING_MAX) return ENOBUFS;
             pending[pending_count++]=incoming;
         }
         if(now_ms(NULL)>=end) return ETIMEDOUT;
@@ -509,7 +530,7 @@ static int ownership_rx_barrier(bool wake_ack)
                    memcmp(incoming.data,ack,sizeof(ack))) return EPROTO;
                 seen=true;
             } else {
-                if(pending_count==8) return ENOBUFS;
+                if(pending_count==BT_PENDING_MAX) return ENOBUFS;
                 pending[pending_count++]=incoming;
             }
         } else if(!assembling.length && (!wake_ack || seen)) return 0;
@@ -811,7 +832,7 @@ static int le_wait_credit(void)
             if(p[4]) return 0;
             continue;
         }
-        if(pending_count>=8) return ENOBUFS;
+        if(pending_count>=BT_PENDING_MAX) return ENOBUFS;
         pending[pending_count++]=incoming;
     }
     return ETIMEDOUT;
@@ -827,7 +848,7 @@ static int le_host_prelude(bool *have_rx,uint32_t generation)
     /* hci_exchange and credit updates both reuse incoming. Never overwrite
      * a blocked native frame or send the query if its prerequisites fail. */
     if(*have_rx) {
-        if(pending_count>=8) error=ENOBUFS;
+        if(pending_count>=BT_PENDING_MAX) error=ENOBUFS;
         else {
             memmove(pending+1,pending,pending_count*sizeof(pending[0]));
             pending[0]=incoming; pending_count++; *have_rx=false;
@@ -896,6 +917,9 @@ static void worker(void *unused,wait_result_t result)
     if(x9_bluetooth_firmware_ready_publish)
         x9_bluetooth_firmware_ready_publish(1);
     printf("X9 BT: complete firmware session chip=%04x baud=%u driver-own verified\n",session.chip_id,session.baud);
+    struct x9_bt_scan scan={0};
+    unsigned scan_logs=0;
+    struct x9_bt_continuity cont={0};
     bool have_rx=false,need_le_prelude=true;
     for(;;) {
         lck_mtx_lock(&bt_lock);
@@ -935,6 +959,17 @@ static void worker(void *unused,wait_result_t result)
                 if(error && error!=EAGAIN) break;
                 have_rx=error==0;
                 if(have_rx) { hci_trace("RX",incoming.data,incoming.length); stall_outstanding=false; }
+            }
+            if(have_rx && x9_bt_serial_current(scan.generation)) {
+                uint8_t *p=incoming.data;
+                if(incoming.length==7 && p[0]==4 && p[1]==0x0e && p[5]==0x20 &&
+                   (p[4]==0x0b || p[4]==0x0c || p[4]==0x41 || p[4]==0x42) && scan_logs++<32)
+                    printf("X9 BT: scan wire=20%02x status=%02x ext=%u rand=%u t=%u own=%u pol=%u en=%u dup=%u gen=%u\n",
+                           p[4],p[6],scan.supported,scan.have_random_addr,
+                           scan.last_type,scan.last_own,scan.last_policy,
+                           scan.last_enable,scan.last_dup,scan.generation);
+                x9_scan_rx(&scan,p,incoming.length);
+                cont_log("RX",x9_cont_rx(&cont,p,incoming.length),&cont);
             }
         }
         /* connac3 FE01: Android drops this command complete in btmtk_rx_work
@@ -1017,6 +1052,10 @@ static void worker(void *unused,wait_result_t result)
 #endif
             uint32_t wire_length=0;
             size_t sent=0; error=native_to_wire(n,&wire_length);
+            if(!error && native_tx[0]==1)
+                cont_log("TX",x9_cont_tx(&cont,native_tx,n,generation),&cont);
+            if(!error && native_tx[0]==1)
+                wire_length=x9_scan_tx(&scan,native_tx,n,sizeof(native_tx),generation);
             if(!error) error=raw_write(NULL,native_tx,wire_length,&sent);
             if(!error && sent!=wire_length) error=EIO;
             if(!error) error=drain(NULL,1000);

@@ -1,0 +1,32 @@
+--- a/osfmk/vm/vm_map.c
++++ b/osfmk/vm/vm_map.c
+@@ -192,6 +192,19 @@ extern int proc_selfpid(void);
+ extern char *proc_name_address(void *p);
+ extern const char *proc_best_name(struct proc *p);
+ 
++#if XNU_TARGET_OS_OSX
++#define X9_COREFP_JIT_COMPAT(task) 0
++#else
++static bool
++x9_corefp_jit_compat(task_t task)
++{
++	void *bsd = get_bsdtask_info(task);
++	const char *name = bsd ? proc_name_address(bsd) : NULL;
++	return name != NULL && strncmp(name, "unixnu-corefp-he", 16) == 0;
++}
++#define X9_COREFP_JIT_COMPAT(task) x9_corefp_jit_compat(task)
++#endif
++
+ #if VM_MAP_DEBUG_APPLE_PROTECT
+ int vm_map_debug_apple_protect = 0;
+ #endif /* VM_MAP_DEBUG_APPLE_PROTECT */
+@@ -3217,7 +3230,8 @@
+ 	}
+ 
+ 	if (entry_for_jit
+-	    && cur_protection != VM_PROT_ALL) {
++	    && cur_protection != VM_PROT_ALL
++	    && !X9_COREFP_JIT_COMPAT(current_task())) {
+ 		/*
+ 		 * Native macOS processes and all non-macOS processes are
+ 		 * expected to create JIT regions via mmap(MAP_JIT, RWX) but

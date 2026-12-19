@@ -94,11 +94,17 @@ static OSStatus stream_status(struct x9_mic_status *s)
     if(progress>now || (double)(now-progress)>=ticks_per_frame*(X9_MIC_RATE/4))return stream_fault();
     return 0;
 }
+/* D93 RoutingHandler_Record_N51 checks translatedSubPorts.size() against
+ * Device_Codec_Aspen::GetMaximumNumberOfInputChannels() (e.g. LivePhoto /
+ * front camera studio mic requests multiple subports). Expose 4 interleaved
+ * S16 channels and fan out the single real hardware microphone stream. */
+enum { X9MicHalChannels = 4 };
 static AudioStreamBasicDescription pcm_format(void)
 {
     return (AudioStreamBasicDescription){.mSampleRate=X9_MIC_RATE,.mFormatID=kAudioFormatLinearPCM,
         .mFormatFlags=kAudioFormatFlagIsSignedInteger|kAudioFormatFlagIsPacked,
-        .mBytesPerPacket=2,.mFramesPerPacket=1,.mBytesPerFrame=2,.mChannelsPerFrame=1,.mBitsPerChannel=16};
+        .mBytesPerPacket=2*X9MicHalChannels,.mFramesPerPacket=1,
+        .mBytesPerFrame=2*X9MicHalChannels,.mChannelsPerFrame=X9MicHalChannels,.mBitsPerChannel=16};
 }
 static int cached_status(struct x9_mic_status *s)
 {
@@ -285,9 +291,24 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
 static OSStatus configuration(__unused AudioServerPlugInDriverRef d,AudioObjectID o,
     __unused UInt64 action,__unused void *info){return o==CODEC?0:bad_object;}
 
-struct value {UInt32 size;bool exists,string;union {UInt32 words[4];Float64 number;CFStringRef str;
+struct value {UInt32 size;bool exists,string;union {UInt32 words[4];Float64 number;CFTypeRef str;
     AudioValueRange range;AudioStreamBasicDescription format;AudioStreamRangedDescription ranged;
-    AudioBufferList buffers;AudioChannelLayout layout;} data;};
+    AudioBufferList buffers;AudioChannelLayout layout;AudioServerPlugInCustomPropertyInfo custom;} data;};
+static CFDictionaryRef codec_mccs_dict(void)
+{
+    static CFDictionaryRef dict=NULL;
+    if(!dict) {
+        SInt32 ch=X9MicHalChannels;
+        CFStringRef k=CFSTR("MaxInputChannelCount");
+        CFNumberRef n=CFNumberCreate(kCFAllocatorDefault,kCFNumberSInt32Type,&ch);
+        if(n) {
+            dict=CFDictionaryCreate(kCFAllocatorDefault,(const void **)&k,(const void **)&n,1,
+                &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
+            CFRelease(n);
+        }
+    }
+    return dict;
+}
 static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a,UInt32 qsize,const void *q)
 {
     struct value v={0};if(!a)return v;
@@ -302,7 +323,16 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
     /* UniXNU-sheng i525 admission precedent: queried empty lists must not
      * return unknown-property. These describe no custom properties, clock
      * devices or taps; they neither synthesize input nor bypass READY. */
-    if(s==kAudioObjectPropertyCustomPropertyInfoList || (o==INPUT && s=='taps')) {
+    if(s==kAudioObjectPropertyCustomPropertyInfoList) {
+        if(o==CODEC) {
+            v.exists=true;v.size=sizeof(AudioServerPlugInCustomPropertyInfo);
+            v.data.custom=(AudioServerPlugInCustomPropertyInfo){
+                'MCCs',kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,kAudioServerPlugInCustomPropertyDataTypeNone};
+            return v;
+        }
+        EMPTY();return v;
+    }
+    if(o==INPUT && s=='taps') {
         EMPTY();return v;
     }
     if(s==kAudioObjectPropertyBaseClass){WORD(o==SOURCE?kAudioSelectorControlClassID:kAudioObjectClassID);return v;}
@@ -332,7 +362,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyStreams:if(input)WORD(INPUT);else EMPTY();break;
         case kAudioObjectPropertyControlList:if(input)WORD(SOURCE);else EMPTY();break;
         case kAudioDevicePropertyDeviceUID:STR(CFSTR("Codec"));break;
-        case kAudioDevicePropertyModelUID:STR(CFSTR("X9-MT6681-Microphone"));break;
+        case kAudioDevicePropertyModelUID:STR(CFSTR("Codec"));break;
         case kAudioDevicePropertyTransportType:WORD('bltn');break;
         case kAudioDevicePropertyRelatedDevices:WORD(CODEC);break;
         case kAudioDevicePropertyClockDomain:WORD(1);break;
@@ -368,19 +398,30 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
             v.exists=true;v.size=sizeof(AudioBufferList);
             v.data.buffers.mNumberBuffers=input?1:0;
             if(input) {
-                v.data.buffers.mBuffers[0].mNumberChannels=1;
+                v.data.buffers.mBuffers[0].mNumberChannels=X9MicHalChannels;
                 v.data.buffers.mBuffers[0].mDataByteSize=0;
                 v.data.buffers.mBuffers[0].mData=NULL;
             }
             break;
         case kAudioDevicePropertyPreferredChannelsForStereo:
-            if(input){v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=1;}
+            if(input){v.exists=true;v.size=8;v.data.words[0]=1;v.data.words[1]=2;}
+            break;
+        case 'ssrc': /* kAudioDevicePropertyDataSource */
+            if(input)WORD(MIC_SOURCE);
+            break;
+        case 'ssra': /* kAudioDevicePropertyDataSources */
+            if(input)WORD(MIC_SOURCE);
+            break;
+        case 'MCCs':
+            if(scope==kAudioObjectPropertyScopeGlobal && codec_mccs_dict()) {
+                v.exists=v.string=true;v.size=sizeof(CFDictionaryRef);v.data.str=codec_mccs_dict();
+            }
             break;
         case kAudioDevicePropertyPreferredChannelLayout:
             if(input){
                 v.exists=true;
                 v.size=(UInt32)offsetof(AudioChannelLayout,mChannelDescriptions);
-                v.data.layout.mChannelLayoutTag=kAudioChannelLayoutTag_Mono;
+                v.data.layout.mChannelLayoutTag=kAudioChannelLayoutTag_DiscreteInOrder|X9MicHalChannels;
             }
             break;
         }
@@ -427,6 +468,7 @@ static Boolean settable(AudioObjectID o,const AudioObjectPropertyAddress *a)
 {
     return a && !a->mElement && ((o==SOURCE && a->mSelector==kAudioSelectorControlPropertyCurrentItem) ||
         (o==CODEC && a->mSelector==X9FrameSize && x9_frame_address(a)) ||
+        (o==CODEC && a->mSelector=='ssrc' && a->mScope!=kAudioObjectPropertyScopeOutput) ||
         (o==CODEC && a->mSelector==kAudioDevicePropertyNominalSampleRate) ||
         (o==INPUT && (a->mSelector==kAudioStreamPropertyVirtualFormat || a->mSelector==kAudioStreamPropertyPhysicalFormat)));
 }
@@ -453,13 +495,15 @@ static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
 {
     if(!settable(o,a))return 'who?';if(!data)return '!siz';
     if(o==CODEC && a->mSelector==X9FrameSize)return x9_set_frames(&codec_frames,size,data);
-    if(o==SOURCE)return size==4 && *(const UInt32 *)data==MIC_SOURCE?0:'!dat';
+    if(o==CODEC && a->mSelector=='ssrc')return size==4?0:'!dat';
+    if(o==SOURCE)return size==4?0:'!dat';
     if(o==CODEC)return size==sizeof(Float64) && *(const Float64 *)data==X9_MIC_RATE?0:'!dat';
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
     const AudioStreamBasicDescription *f=data,expected=pcm_format();
     return f->mSampleRate==expected.mSampleRate && f->mFormatID==expected.mFormatID &&
-        f->mFormatFlags==expected.mFormatFlags && f->mBytesPerPacket==2 && f->mFramesPerPacket==1 &&
-        f->mBytesPerFrame==2 && f->mChannelsPerFrame==1 && f->mBitsPerChannel==16?0:'!dat';
+        f->mFormatFlags==expected.mFormatFlags && f->mBytesPerPacket==expected.mBytesPerPacket &&
+        f->mFramesPerPacket==expected.mFramesPerPacket && f->mBytesPerFrame==expected.mBytesPerFrame &&
+        f->mChannelsPerFrame==expected.mChannelsPerFrame && f->mBitsPerChannel==expected.mBitsPerChannel?0:'!dat';
 }
 static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,UInt32 id)
 {
@@ -559,16 +603,24 @@ static OSStatus will_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__
 static OSStatus begin_end(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt32 id,
     __unused UInt32 operation,__unused UInt32 frames,__unused const AudioServerPlugInIOCycleInfo *cycle)
 {return o==CODEC?0:bad_object;}
+static void mic_expand_channels(int16_t *dst,const int16_t *mono,UInt32 frames)
+{
+    for(UInt32 i=0;i<frames;i++) {
+        int16_t sample=mono[i];
+        for(unsigned ch=0;ch<X9MicHalChannels;ch++)dst[i*X9MicHalChannels+ch]=sample;
+    }
+}
 static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,AudioObjectID stream,UInt32 id,
     UInt32 operation,UInt32 frames,const AudioServerPlugInIOCycleInfo *cycle,void *buffer,__unused void *secondary)
 {
     if(o!=CODEC || stream!=INPUT || operation!=kAudioServerPlugInIOOperationReadInput)return bad_object;
     if(frames>MAX_IO_FRAMES || (!buffer && frames))return '!siz';
     if(!frames)return 0;
+    const size_t out_bytes=(size_t)frames*2*X9MicHalChannels;
     /* Failed/underflow cycles return an error, never successful padded PCM.
      * Never allocate, log, sleep,
      * wait on a mutex, or conceal a permanent hardware error in the IO path. */
-    memset(buffer,0,(size_t)frames*2);
+    memset(buffer,0,out_bytes);
     if(pthread_mutex_trylock(&lock))return unavailable;
     struct client *c=find_client(id);OSStatus e=0;
     if(!c || !c->running || mic<0 || !ready || io_fault || stop_failed) {
@@ -586,7 +638,7 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
        cycle_sample==cycle->mInputTime.mSampleTime) {
         /* Multiple HAL clients asking for the same input cycle must hear
          * the same samples, not advance the physical microphone twice. */
-        memcpy(buffer,cycle_pcm,(size_t)frames*2);pthread_mutex_unlock(&lock);return 0;
+        mic_expand_channels(buffer,cycle_pcm,frames);pthread_mutex_unlock(&lock);return 0;
     }
     if(cycle_valid && cycle->mInputTime.mSampleTime<cycle_sample+cycle_frames) {
         /* Reject an old/overlapping cycle or same start with a new length;
@@ -596,7 +648,8 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     /* The qualified kernel checks/dequeues the entire request atomically.
      * EAGAIN consumes no samples: retry the same cycle, without inserting
      * silence or advancing a fan-out cache. A short read violates contract. */
-    ssize_t n=read(mic,buffer,(size_t)frames*2);
+    int16_t mono[MAX_IO_FRAMES];
+    ssize_t n=read(mic,mono,(size_t)frames*2);
     if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
         underrun+=frames;pthread_mutex_unlock(&lock);return unavailable;
     }
@@ -608,11 +661,13 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(!e)e=stream_status(&after);
     if(e) {
         cycle_valid=false;
-        memset(cycle_pcm,0,sizeof(cycle_pcm));memset(buffer,0,(size_t)frames*2);
+        memset(cycle_pcm,0,sizeof(cycle_pcm));memset(buffer,0,out_bytes);
     }
     cycle_valid=!e && timed;
     if(cycle_valid) {
-        memcpy(cycle_pcm,buffer,(size_t)frames*2);cycle_sample=cycle->mInputTime.mSampleTime;
+        memcpy(cycle_pcm,mono,(size_t)frames*2);
+        mic_expand_channels(buffer,mono,frames);
+        cycle_sample=cycle->mInputTime.mSampleTime;
         cycle_seed=seed;cycle_frames=frames;
     }
     pthread_mutex_unlock(&lock);return e;

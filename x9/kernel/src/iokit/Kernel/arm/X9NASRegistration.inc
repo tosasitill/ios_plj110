@@ -65,9 +65,9 @@ static uint16_t x9r_begin(unsigned slot,const uint8_t *req,unsigned len){
  uint8_t mask=0,values=0;char unserved[96];unsigned used=0;unserved[0]=0;
  for(unsigned i=7;i<len;i+=3+x9q_u16(req+i+1)){
   const unsigned k=x9q_u16(req+i+1);const uint8_t tag=req[i];
-  if(tag==0x13||tag==0x18||tag==0x19){
+  if(tag==0x13||tag==0x18||tag==0x19||tag==0x25){
    if(k!=1||req[i+3]>1)return X9Q_ARG;
-   const uint8_t bit=tag==0x13?1:tag==0x18?2:4;mask|=bit;if(req[i+3])values|=bit;
+   const uint8_t bit=tag==0x13?1:tag==0x18?2:tag==0x19?4:8;mask|=bit;if(req[i+3])values|=bit;
   }else if(used+8<sizeof(unserved))used+=(unsigned)snprintf(unserved+used,sizeof(unserved)-used," %02x",tag);
  }
  // A pending route change must not invalidate a newly accepted NAS03 owner.
@@ -133,16 +133,23 @@ static void x9r_poll(){
   // Only queue receipt grants the atomic patch. Untouched options use CURRENT
   // flags, not a stale admission snapshot from an earlier pending transaction.
   if(!first->error){
-   if(first->bind)c.sim_slot=(uint8_t)first->route;
+   if(first->bind){
+    if(c.sim_slot!=first->route)c.ims_delivered=false;
+    c.sim_slot=(uint8_t)first->route;
+   }
    else{
     if(first->mask&1)c.serving=(first->values&1)!=0;
     if(first->mask&2)c.system=(first->values&2)!=0;
     if(first->mask&4)c.signal=(first->values&4)!=0;
+    if(first->mask&8){
+     c.ims_pref=(first->values&8)!=0;c.ims_host=c.ims_pref?first->bridge_generation:0;
+     c.ims_delivered=false;
+    }
    }
    c.next=0;
   }
-  printf("X9 NAS: SIM%u msg %04x txn %u result %u host queue receipt; route SIM%u serving %u system %u signal %u (not network registration/ready)\n",
-   first->sim+1,x9q_u16(first->req+3),x9q_u16(first->req+1),first->error,c.sim_slot+1,c.serving,c.system,c.signal);
+  printf("X9 NAS: SIM%u msg %04x txn %u result %u host queue receipt; route SIM%u serving %u system %u signal %u ims_pref %u (not network registration/ready)\n",
+   first->sim+1,x9q_u16(first->req+3),x9q_u16(first->req+1),first->error,c.sim_slot+1,c.serving,c.system,c.signal,c.ims_pref);
   cache=*first;cache.sim=c.sim_slot;cache.deadline=0;cache.replay=false;bzero(first,sizeof(*first));
  }
 }

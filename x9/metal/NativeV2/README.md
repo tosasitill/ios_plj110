@@ -1,5 +1,7 @@
 # NativeMetal V2 (Mali) — X9 direct Metal line
 
+> **状态更新 · 2026-12-18 r2156：** 下文修订号 2103 与 r96/r2084 记录为历史。r2156 GPU 3286/3286 完成，presented 约 38.8 fps（活跃窗），fence 解耦已进镜像，滑动验收未过。
+
 Current plugin revision (2026-12-15): **2103** (`x9/kernel/generated/x9_render_external_manifest.h`);
 the r2083 / r2084 records below are historical device runs. iOS 27 builds go through `./plj` ([x9/build/PLJ.md](../../build/PLJ.md)).
 

@@ -36,8 +36,8 @@ reflectionWithOptions:completionHandler:	nativemetal	real	P3	no	unverified
 debugInstrumentationData	nativemetal	real	P3	no	unverified	
 bitCodeHash	nativemetal	real	P3	no	unverified	
 dealloc	nativemetal	real	P3	no	unverified	
-newArgumentEncoderWithBufferIndex:	nativemetal	real	P3	no	unverified	
-newArgumentEncoderWithBufferIndex:reflection:	nativemetal	real	P3	no	unverified	
+newArgumentEncoderWithBufferIndex:	nativemetal	real	P3	yes	unverified	
+newArgumentEncoderWithBufferIndex:reflection:	nativemetal	real	P3	yes	unverified	
 description	x9-only	real	P3	yes	unverified	
 resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
 methodSignatureForSelector:	x9-only	real	P3	yes	unverified	

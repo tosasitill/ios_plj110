@@ -1,5 +1,7 @@
 # UniXNU iOS/iPadOS Apple ID, iCloud & APNs Compatibility Suite
 
+> **状态更新 · 2026-12-18 r2156（未通）：** 本套件已 staging 进构建（含 APNs p12），但真机 akd 的 ADI provisioning 反复失败（-43004）、BAA 卡 reference key、ctkd selector 43 仍 Unsupported；loopback Anisette 是否被 akd 实际使用未证明。无 SEP、无出厂 attestation，Apple ID 登录与 APNs 不可用，不要把本页的组件清单读成已跑通。p12 及含私钥的生成文件绝不提交/外传。
+
 Standalone, default-on userspace compatibility suite for non-SEP iOS/iPadOS targets on UniXNU.
 
 ## Attribution

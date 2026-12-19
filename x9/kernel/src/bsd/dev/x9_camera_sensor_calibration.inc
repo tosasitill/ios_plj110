@@ -97,7 +97,7 @@ static int cam_cal_preload(uint32_t which)
     for(unsigned b=0;b<3;b++)cam_sensor_cal.bytes+=p->block[b].bytes;
     if(cam_sensor_cal.bytes>CAM_CAL_MAX_BYTES)return cam_cal_fault(CAM_FAIL(EOVERFLOW));
     nanoseconds_to_absolutetime(15000000000ULL,&span);end=mach_absolute_time()+span;
-    for(unsigned pass=0;pass<2 && !e;pass++) {
+    for(unsigned pass=0;pass<1 && !e;pass++) {
         uint8_t header[4]={0};
         unsigned index=0;
         cam_sensor_cal.pass=pass;

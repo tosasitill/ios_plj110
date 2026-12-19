@@ -763,7 +763,7 @@ static bool render_cache_bounds(X9RenderContext *c) {
  * by submission-id parity (two in-flight jobs under x9if). */
 static bool render_dirty_enabled() {
  static int mode=-1;
- if(mode<0){mode=sweet_x9_arg("x9dc",0)==1?1:0;
+ if(mode<0){mode=sweet_x9_arg("x9dc",1)==1?1:0;
   IOLog("X9 RENDER DIRTY: deferred client clean ranges %s (x9dc)\n",mode?"ON":"off");}
  return mode==1;
 }
@@ -920,20 +920,21 @@ static void render_dirty_consume(RenderJobState *st) {
  unsigned slot=(unsigned)(st->request->submission_id%X9_RENDER_DIRTY_SLOTS);
  unsigned count=p->dirty_pending_count[slot];
  if(p->dirty_pending_overflow[slot])count=0;
+ const uint32_t hw=st->c->resource_high_water<=X9_RENDER_KERNEL_MAPPINGS?st->c->resource_high_water:X9_RENDER_KERNEL_MAPPINGS;
  if(count) {
-  for(auto &r:st->c->resources)r.dirty_maintained=false;   /* stale marks from an earlier submit */
+  for(uint32_t ri=0;ri<hw;ri++)st->c->resources[ri].dirty_maintained=false;   /* stale marks from an earlier submit */
   X9RenderResource *last=nullptr;uint32_t last_handle=0;
   for(unsigned i=0;i<count;i++) {
    const auto &e=p->dirty_pending[slot][i];
    X9RenderResource *r=last_handle==e.handle?last:nullptr;
-   if(!r)for(auto &cand:st->c->resources)if(cand.memory&&cand.handle==e.handle){r=&cand;break;}
+   if(!r)for(uint32_t ri=0;ri<hw;ri++){auto &cand=st->c->resources[ri];if(cand.memory&&cand.handle==e.handle){r=&cand;break;}}
    last=r;last_handle=r?e.handle:0;
    if(!r||e.offset>r->bytes||e.bytes>r->bytes-e.offset)continue;
    X9RenderCacheRequest req={X9_RENDER_ABI,e.handle,X9RenderClean,0,e.offset,e.bytes};
    if(x9_render_memory_cache(st->c,r,&req)!=kIOReturnSuccess)continue;
    r->dirty_maintained=true;st->dirty_entries++;st->dirty_bytes+=e.bytes;
   }
- }else for(auto &r:st->c->resources)r.dirty_maintained=false;
+ }else for(uint32_t ri=0;ri<hw;ri++)st->c->resources[ri].dirty_maintained=false;
  p->dirty_pending_count[slot]=0;p->dirty_pending_overflow[slot]=false;
 }
 /* Submit enqueue (c->lock held, engine submit paths only): everything recorded
@@ -1112,7 +1113,8 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
  if(scope_on)scope_count=x9_render_scope_snapshot(c->owner,render_scope_view,X9_RENDER_SCOPE_VIEW,&scope_hold);
  st->scope_on=scope_on;st->scope_count=scope_count;st->scope_hold=scope_hold;
  st->scope_uncovered=0;st->scope_uncovered_bytes=0;st->scope_uncovered_max=0;
- for(auto &r:c->resources)if(r.memory) {
+ const uint32_t pre_hw=c->resource_high_water<=X9_RENDER_KERNEL_MAPPINGS?c->resource_high_water:X9_RENDER_KERNEL_MAPPINGS;
+ for(uint32_t ri=0;ri<pre_hw;ri++){auto &r=c->resources[ri];if(!r.memory)continue;
   if(r.write_combined){st->wc_skip[0]+=r.bytes;continue;}   // never cached, see X9RenderResource
   if(scope_on&&r.imported&&r.cpu_exposed) {
    if(!render_scope_covered(st,r)) {
@@ -1128,7 +1130,7 @@ static IOReturn render_submit_publish(RenderJobState *st,const RenderOwner &owne
    * reports the (now zero) unprobed exposure truthfully. */
   if(!r.cpu_exposed&&r.initial_cache_clean){st->private_skip[0]+=r.bytes;continue;}
  if(r.ro_immutable){st->private_skip[0]+=r.bytes;continue;}
-  if(r.cpu_exposed&&r.dirty_maintained){st->dirty_skip_res++;continue;}   /* x9dc: maintained above */
+  if(r.cpu_exposed&&r.dirty_maintained&&!r.imported){st->dirty_skip_res++;continue;}   /* x9dc: maintained above; imported keeps fallback safety net */
   /* x9lc: an IOSurface import needs a clean only when the CPU may have written
    * it since the last one (write unlock moved the seed). */
   uint32_t lc_seed=0;const bool lc_linked=r.imported&&r.cpu_exposed&&r.surface_id;
@@ -1378,7 +1380,8 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
   * maintenance, so this job's referenced ranges are still held. */
  st->scope_count=0;st->scope_hold=true;
  if(st->scope_on)st->scope_count=x9_render_scope_snapshot(c->owner,render_scope_view,X9_RENDER_SCOPE_VIEW,&st->scope_hold);
- for(auto &r:c->resources)if(r.memory&&(r.flags&X9RenderGPUWrite)) {
+ const uint32_t post_hw=c->resource_high_water<=X9_RENDER_KERNEL_MAPPINGS?c->resource_high_water:X9_RENDER_KERNEL_MAPPINGS;
+ for(uint32_t ri=0;ri<post_hw;ri++){auto &r=c->resources[ri];if(!r.memory||!(r.flags&X9RenderGPUWrite))continue;
   if(r.write_combined){st->wc_skip[1]+=r.bytes;continue;}
   if(st->coherent&&r.cpu_exposed) {
    st->coherent_skip[1]+=r.write_end>r.write_begin?r.write_end-r.write_begin:0;

@@ -1,5 +1,7 @@
 # X9 kernel overlay
 
+> **状态更新 · 2026-12-18 r2156：** 下文「r2103 tzinit panic、根盘重建未启动」已过时；r2136/r2156 已刷 boot_b 并开机无 panic。当前状态见根 README。
+
 This directory is the source of truth for the X9 kernel overlay. Two build flows
 consume it:
 

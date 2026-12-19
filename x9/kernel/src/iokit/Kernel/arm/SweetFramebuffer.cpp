@@ -577,7 +577,7 @@ public:
 OSDefineMetaClassAndStructors(SweetMaliUserClient, IOUserClient);
 
 /*
- * AppleM2ScalerCSCDriver stub service and user client.
+ * AppleM2ScalerCSCDriver service and user client.
  *
  * IOSurfaceAccelerator in userland matches "AppleM2ScalerCSCDriver" to perform
  * hardware image scaling / color space conversion. Providing this service
@@ -599,14 +599,191 @@ OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, IOService);
  * layout reversed from the 24A446 DSC, see NOTES): src/dst ids at +0x00/+0x04,
  * completion triple at +0x08, flags +0x20, srcRect fixed-point +0x28, src
  * dims +0x48, dstRect i32 +0x60, dst dims +0x70, shared events +0x78/+0x90,
- * CommApi array +0x110. Only the observed safe shape is done here: same
- * 4-byte format, full-frame rects, no rotation/flip/CSC/border/histogram/
- * shared-event/completion-callback. Everything else keeps returning
+ * CommApi array +0x110. Full-frame packed surfaces and same-range
+ * two-plane NV12 use separate paths. Other shapes return
  * kIOReturnUnsupported so VideoToolbox falls back to its Metal path instead
  * of getting a silently untouched destination.
  */
 static uint32_t sweet_scaler_u32(const uint8_t *b, uint32_t off) { uint32_t v; memcpy(&v, b + off, 4); return v; }
 static uint64_t sweet_scaler_u64(const uint8_t *b, uint32_t off) { uint64_t v; memcpy(&v, b + off, 8); return v; }
+
+// 24A446 FigM2MController reads the filter fields first and stops at the
+// first absent key. Zero scale limits force BWPixelTransferNode through
+// a 16x16 intermediate even at ordinary preview sizes.
+static bool
+sweet_scaler_caps(IOService *service)
+{
+	static const struct { const char *name; unsigned value; } caps[] = {
+		{"IOSurfaceAcceleratorFilterHorizontalTapsCount", 2},
+		{"IOSurfaceAcceleratorFilterVerticalTapsCount", 2},
+		{"IOSurfaceAcceleratorFilterHorizontalPhasesCount", 256},
+		{"IOSurfaceAcceleratorFilterVerticalPhasesCount", 256},
+		{"IOSurfaceAcceleratorFilterCoefficientsPrePointBits", 2},
+		{"IOSurfaceAcceleratorFilterCoefficientsPostPointBits", 8},
+		{"IOSurfaceAcceleratorCapabilitiesMaxHUpscale", 8},
+		{"IOSurfaceAcceleratorCapabilitiesMaxVUpscale", 8},
+		{"IOSurfaceAcceleratorCapabilitiesMaxHDownscale", 8},
+		{"IOSurfaceAcceleratorCapabilitiesMaxVDownscale", 8},
+		{"IOSurfaceAcceleratorCapabilitiesSymmetricScaling", 0},
+		{"IOSurfaceAcceleratorCapabilitiesMinSourceWidth", 2},
+		{"IOSurfaceAcceleratorCapabilitiesMinSourceHeight", 2},
+		{"IOSurfaceAcceleratorCapabilitiesMinDestWidth", 2},
+		{"IOSurfaceAcceleratorCapabilitiesMinDestHeight", 2},
+	};
+	OSDictionary *dict = OSDictionary::withCapacity(sizeof(caps) / sizeof(caps[0]));
+	if (!dict) return false;
+	bool ok = true;
+	for (const auto &entry : caps) {
+		OSNumber *n = OSNumber::withNumber((unsigned long long)entry.value, 32);
+		ok = n && dict->setObject(entry.name, n);
+		OSSafeReleaseNULL(n);
+		if (!ok) break;
+	}
+	ok = ok && service->setProperty("IOSurfaceAcceleratorCapabilitiesDict", dict);
+	dict->release();
+	return ok;
+}
+
+static bool
+sweet_nv12_layout(const SweetSurface *s)
+{
+	if (s->planeCount != 2 || !s->width || !s->height || ((s->width | s->height) & 1)) return false;
+	for (unsigned i = 0; i < 2; i++) {
+		const auto &p = s->planes[i];
+		if (p.width != (s->width >> i) || p.height != (s->height >> i) ||
+		    p.elementWidth != 1 || p.elementHeight != 1 || p.bytesPerElement != (1u << i) ||
+		    p.bytesPerRow < s->width || (uint64_t)p.bytesPerRow * p.height > p.size ||
+		    (uint64_t)p.offset + p.size > s->allocSize) return false;
+	}
+	return (uint64_t)s->planes[0].offset + s->planes[0].size <= s->planes[1].offset;
+}
+
+// Pixel centres in the 16.16 source crop. The UV plane has half the
+// dimensions on both axes; keep each interleaved chroma pair together.
+static inline uint32_t
+sweet_sample_coord(uint32_t pos, uint32_t count, uint64_t origin, uint64_t span,
+    uint32_t limit, bool nearest)
+{
+	int64_t v = origin + ((2ull * pos + 1) * span) / (2 * count);
+	if (nearest) v &= ~65535ll;
+	else v -= 32768;
+	return v < 0 ? 0 : v > ((int64_t)(limit - 1) << 16) ? (limit - 1) << 16 : (uint32_t)v;
+}
+
+static IOReturn
+sweet_nv12_transform(SweetSurface *src, SweetSurface *dst, const uint8_t *buf, uint64_t flags)
+{
+	if (!sweet_nv12_layout(src) || !sweet_nv12_layout(dst) || src->memory == dst->memory)
+		return kIOReturnUnsupported;
+	uint64_t sx = sweet_scaler_u64(buf, 0x28), sy = sweet_scaler_u64(buf, 0x30);
+	uint64_t sw = sweet_scaler_u64(buf, 0x38), sh = sweet_scaler_u64(buf, 0x40);
+	const uint64_t w = (uint64_t)src->width << 16, h = (uint64_t)src->height << 16;
+	if (!(sx | sy | sw | sh)) { sw = w; sh = h; }
+	if (!sw || !sh || sw > w || sh > h || sx > w - sw || sy > h - sh) return kIOReturnUnsupported;
+	const uint32_t dx = sweet_scaler_u32(buf, 0x60), dy = sweet_scaler_u32(buf, 0x64);
+	uint32_t dw = sweet_scaler_u32(buf, 0x68), dh = sweet_scaler_u32(buf, 0x6c);
+	if (!(dx | dy | dw | dh)) { dw = dst->width; dh = dst->height; }
+	if (!dw || !dh || ((dx | dy | dw | dh) & 1) || dw > dst->width || dh > dst->height ||
+	    dx > dst->width - dw || dy > dst->height - dh) return kIOReturnUnsupported;
+	if (dw != dst->width || dh != dst->height) sweet_surface_cpu_acquire(dst);
+	sweet_surface_cpu_acquire(src);
+	const uint8_t *sp = (const uint8_t *)src->kernelAddress();
+	uint8_t *dp = (uint8_t *)dst->kernelAddress();
+	if (!sp || !dp || sp == dp) return kIOReturnUnsupported;
+	const bool rotate = (flags & 4) != 0, nearest = (flags & 128) != 0;
+	for (unsigned i = 0; i < 2; i++) {
+		const auto &a = src->planes[i], &b = dst->planes[i];
+		const unsigned step = 1u << i;
+		const uint8_t *base = sp + a.offset;
+		const unsigned cols = dw >> i, rows = dh >> i;
+		const uint64_t psx = sx >> i, psy = sy >> i, psw = sw >> i, psh = sh >> i;
+		// In NV12 both planes advance dx bytes for dx luma pixels.
+		if ((flags & (1ull << 30)) && (dw != dst->width || dh != dst->height))
+			for (unsigned r = 0; r < b.height; ++r)
+				memset(dp + b.offset + (uint64_t)r * b.bytesPerRow, 0, dst->width);
+		// Fast 1:1 integer-aligned copy/crop (no flip/rotate, 1x scale, whole-pixel origin).
+		if (!(flags & 7) && ((psx | psy | psw | psh) & 0xffffull) == 0 &&
+		    (psw >> 16) == cols && (psh >> 16) == rows) {
+			const uint64_t src_x_bytes = (psx >> 16) * step;
+			const uint64_t src_y0 = psy >> 16;
+			for (unsigned y = 0; y < rows; y++) {
+				uint8_t *out = dp + b.offset + (uint64_t)(y + (dy >> i)) * b.bytesPerRow + dx;
+				memcpy(out, base + (src_y0 + y) * a.bytesPerRow + src_x_bytes, cols * step);
+			}
+			continue;
+		}
+		// Fast non-rotated path: hoist Y coordinate per row and step X without per-pixel division.
+		if (!rotate) {
+			const uint64_t x_step = psw / cols;
+			const uint64_t x_rem = psw % cols;
+			const uint32_t x_max = (a.width - 1) << 16;
+			const bool flip_x = (flags & 1) != 0, flip_y = (flags & 2) != 0;
+			for (unsigned y = 0; y < rows; y++) {
+				uint8_t *out = dp + b.offset + (uint64_t)(y + (dy >> i)) * b.bytesPerRow + dx;
+				const unsigned v = flip_y ? rows - 1 - y : y;
+				const unsigned fy = sweet_sample_coord(v, rows, psy, psh, a.height, nearest);
+				const unsigned iy = fy >> 16, ty = (fy >> 8) & 255;
+				const uint8_t *row0 = base + (uint64_t)iy * a.bytesPerRow;
+				const uint8_t *row1 = row0 + (ty ? a.bytesPerRow : 0);
+				const unsigned wy0 = 256 - ty, wy1 = ty;
+				// Accumulate 2*u*psw + psw = (2*u+1)*psw via incremental quotient/remainder.
+				uint64_t q = psx + psw / (2 * cols);
+				uint64_t r = psw % (2 * cols);
+				const uint64_t denom = 2 * (uint64_t)cols;
+				for (unsigned x = 0; x < cols; x++) {
+					uint8_t *dst_px = out + (size_t)(flip_x ? cols - 1 - x : x) * step;
+					int64_t fx_s = (int64_t)q;
+					if (nearest) fx_s &= ~65535ll;
+					else fx_s -= 32768;
+					const unsigned fx = fx_s < 0 ? 0 : fx_s > (int64_t)x_max ? x_max : (uint32_t)fx_s;
+					const unsigned ix = fx >> 16, tx = (fx >> 8) & 255;
+					const unsigned off0 = ix * step;
+					const unsigned off1 = off0 + (tx ? step : 0);
+					const unsigned wx0 = 256 - tx, wx1 = tx;
+					if (step == 1) {
+						unsigned top = row0[off0] * wx0 + row0[off1] * wx1;
+						unsigned bot = row1[off0] * wx0 + row1[off1] * wx1;
+						dst_px[0] = (uint8_t)((top * wy0 + bot * wy1 + 32768) >> 16);
+					} else {
+						unsigned top0 = row0[off0] * wx0 + row0[off1] * wx1;
+						unsigned bot0 = row1[off0] * wx0 + row1[off1] * wx1;
+						dst_px[0] = (uint8_t)((top0 * wy0 + bot0 * wy1 + 32768) >> 16);
+						unsigned top1 = row0[off0 + 1] * wx0 + row0[off1 + 1] * wx1;
+						unsigned bot1 = row1[off0 + 1] * wx0 + row1[off1 + 1] * wx1;
+						dst_px[1] = (uint8_t)((top1 * wy0 + bot1 * wy1 + 32768) >> 16);
+					}
+					q += x_step;
+					r += 2 * x_rem;
+					if (r >= denom) { q++; r -= denom; }
+				}
+			}
+			continue;
+		}
+		for (unsigned y = 0; y < rows; y++) {
+			uint8_t *out = dp + b.offset + (uint64_t)(y + (dy >> i)) * b.bytesPerRow + dx;
+			const unsigned v = (flags & 2) ? rows - 1 - y : y;
+			const unsigned fx = sweet_sample_coord(v, rows, psx, psw, a.width, nearest);
+			const unsigned ix = fx >> 16, tx = (fx >> 8) & 255;
+			const unsigned right = tx ? step : 0;
+			const unsigned wx0 = 256 - tx, wx1 = tx;
+			for (unsigned x = 0; x < cols; x++, out += step) {
+				const unsigned u = (flags & 1) ? cols - 1 - x : x;
+				const unsigned fy = sweet_sample_coord(cols - 1 - u, cols, psy, psh, a.height, nearest);
+				const unsigned iy = fy >> 16, ty = (fy >> 8) & 255;
+				const uint8_t *p = base + (uint64_t)iy * a.bytesPerRow + ix * step;
+				const unsigned below = ty ? a.bytesPerRow : 0;
+				const unsigned wy0 = 256 - ty, wy1 = ty;
+				for (unsigned c = 0; c < step; c++) {
+					unsigned top = p[c] * wx0 + p[right + c] * wx1;
+					unsigned bot = p[below + c] * wx0 + p[below + right + c] * wx1;
+					out[c] = (uint8_t)((top * wy0 + bot * wy1 + 32768) >> 16);
+				}
+			}
+		}
+	}
+	sweet_surface_cpu_wrote(dst);
+	return kIOReturnSuccess;
+}
 
 static IOReturn
 sweet_scaler_transform(IOExternalMethodArguments *args)
@@ -635,7 +812,9 @@ sweet_scaler_transform(IOExternalMethodArguments *args)
 	const uint64_t allowed = (1ull << 7) | (1ull << 8) | (1ull << 9) | (1ull << 10) |
 	    (1ull << 12) | (3ull << 13) | (1ull << 32);
 	static unsigned logged;
-	if (logged++ < 16) {
+	static unsigned previewLogs;
+	if (logged++ < 16 || ((sweet_scaler_u32(buf, 0x68) >= 640 || sweet_scaler_u32(buf, 0x68) == 16) &&
+	    previewLogs++ < 24)) {
 		IOLog("SWEET SCALER: transform src %u dst %u flags %#llx srcRect %llu,%llu %llux%llu dstRect %d,%d %dx%d cb %#llx\n",
 		    srcID, dstID, flags,
 		    sweet_scaler_u64(buf, 0x28), sweet_scaler_u64(buf, 0x30),
@@ -644,7 +823,8 @@ sweet_scaler_transform(IOExternalMethodArguments *args)
 		    (int32_t)sweet_scaler_u32(buf, 0x68), (int32_t)sweet_scaler_u32(buf, 0x6c),
 		    sweet_scaler_u64(buf, 0x10));
 	}
-	if (flags & ~allowed) return kIOReturnUnsupported;
+	const uint64_t nvExtras = 7ull | (1ull << 30) | (1ull << 51);
+	if (flags & ~(allowed | nvExtras)) return kIOReturnUnsupported;
 	/* Completion callback via notification port is not implemented; refuse
 	 * unless the caller said to skip it, so it takes its fallback. */
 	if (sweet_scaler_u64(buf, 0x10) != 0 && !(flags & (1ull << 10))) return kIOReturnUnsupported;
@@ -656,15 +836,25 @@ sweet_scaler_transform(IOExternalMethodArguments *args)
 	SweetSurface *dst = sweet_surface_copy(dstID);
 	IOReturn ret = kIOReturnUnsupported;
 	if (src == NULL || dst == NULL || src == dst) goto out;
-	if (src->pixelFormat != dst->pixelFormat || src->bytesPerElement != 4 || dst->bytesPerElement != 4 ||
-	    src->elementWidth != 1 || src->elementHeight != 1 || dst->elementWidth != 1 || dst->elementHeight != 1 ||
-	    src->planeCount > 1 || dst->planeCount > 1 || src->width == 0 || src->height == 0 ||
-	    dst->width == 0 || dst->height == 0) goto out;
 	/* Declared dims, when present, must match the surfaces. */
 	if ((sweet_scaler_u32(buf, 0x48) != 0 && sweet_scaler_u32(buf, 0x48) != src->width) ||
 	    (sweet_scaler_u32(buf, 0x4c) != 0 && sweet_scaler_u32(buf, 0x4c) != src->height) ||
 	    (sweet_scaler_u32(buf, 0x70) != 0 && sweet_scaler_u32(buf, 0x70) != dst->width) ||
 	    (sweet_scaler_u32(buf, 0x74) != 0 && sweet_scaler_u32(buf, 0x74) != dst->height)) goto out;
+	if ((src->pixelFormat == 0x34323076 || src->pixelFormat == 0x34323066) &&
+	    src->pixelFormat == dst->pixelFormat) {
+		ret = sweet_nv12_transform(src, dst, buf, flags);
+		static unsigned nvLogged;
+		if (nvLogged++ < 16)
+			IOLog("SWEET SCALER: NV12 %u %ux%u -> %u %ux%u flags=%#llx ret=%#x\n",
+			    srcID, src->width, src->height, dstID, dst->width, dst->height, flags, ret);
+		goto out;
+	}
+	if (flags & ~allowed) goto out;
+	if (src->pixelFormat != dst->pixelFormat || src->bytesPerElement != 4 || dst->bytesPerElement != 4 ||
+	    src->elementWidth != 1 || src->elementHeight != 1 || dst->elementWidth != 1 || dst->elementHeight != 1 ||
+	    src->planeCount > 1 || dst->planeCount > 1 || src->width == 0 || src->height == 0 ||
+	    dst->width == 0 || dst->height == 0) goto out;
 	/* Full-frame rects only: zero rect, or exactly the surface. srcRect is
 	 * 16.16 fixed point (sub-pixel bits in the low half are refused). */
 	{
@@ -779,6 +969,7 @@ AppleM2ScalerCSCDriver::start(IOService *provider)
 	if (!IOService::start(provider)) {
 		return false;
 	}
+	if (sweet_board_x9() && !sweet_scaler_caps(this)) return false;
 	setProperty(kIOUserClientClassKey, "AppleM2ScalerCSCDriverUserClient");
 	registerService();
 	IOLog("SWEET SCALER: AppleM2ScalerCSCDriver registered\n");

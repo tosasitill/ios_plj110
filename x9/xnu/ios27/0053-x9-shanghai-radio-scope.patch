@@ -90,7 +90,7 @@
  	 int torch_error=x9_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(torch_error)printf("X9 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
  	 int motion_error=x9_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-@@ -10847,20 +10913,24 @@
+@@ -10847,22 +10913,26 @@
  	 if(camera_error)printf("X9 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
  	 int hevc_error=x9_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(hevc_error)printf("X9 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
@@ -116,10 +116,12 @@
  	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 -	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 -	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
-+	 if (!sweet_x9_apfs_root()) {
++	 { /* UI bridge has a content-addressed arm64e install on APFS too. */
 +		 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +		 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
 +	 }
+ 	 int apple_auth_error=x9_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(apple_auth_error)printf("X9 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);
  	}
  	sweet_x9_init_stage="objc-trampolines";
  	error=sweet_x9_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

@@ -327,17 +327,28 @@ static void x9m_md_ready(unsigned sim,bool ready){
   if(s.init>=X9M_HOST_READY)s.init_hold=true;
  }
 }
+static void x9m_ims_ind(unsigned slot,unsigned sim,unsigned reg){
+ uint8_t req[7]={};
+ x9q_packet p(req);x9m_number(p,0x11,reg);
+ p.send(CBQ_PORT_BASE+slot,X9BB_PORT_BASE+0x21,true,0x23);
+}
 static void x9m_reg(unsigned sim,unsigned reg){
  if(sim>=x9_md_sim_count()||reg>2)return;
  x9m_sim &s=x9m_sims[sim];bool changed=!s.reg_valid||s.reg!=reg;
  s.reg_valid=true;s.reg=reg;s.sampled=x9q_ms();
  if(!changed)return;
- uint8_t req[7]={};
  for(unsigned i=0;i<CBQ_MAX_CLIENTS;i++)if(x9m_clients[i].ims_ind&&x9q_clients[i].sim_slot==sim){
-  x9q_packet p(req);x9m_number(p,0x11,reg);
-  p.send(CBQ_PORT_BASE+i,X9BB_PORT_BASE+0x21,true,0x23);
+  x9m_ims_ind(i,sim,reg);
  }
  printf("X9 IMS: SIM%u real registration snapshot %u; service capabilities unknown\n",sim+1,reg);
+}
+/* A new AIMS client can subscribe after the boot snapshot. Replay only a
+ * state that came from a real MIPC read; unknown state stays unknown. */
+static void x9m_ims_subscribe(unsigned slot,unsigned sim,bool reg){
+ x9m_client &c=x9m_clients[slot];bool was=c.ims_ind;
+ c.ims_ind=reg;c.reg_next=0;
+ if(reg&&!was&&sim<x9_md_sim_count()&&x9m_sims[sim].reg_valid)
+  x9m_ims_ind(slot,sim,x9m_sims[sim].reg);
 }
 static x9m_job *x9m_new(unsigned op,unsigned slot,unsigned sim,const uint8_t *req,unsigned len,bool background=false){
  for(x9m_job &j:x9m_jobs)if(!j.op){
@@ -811,6 +822,13 @@ static void x9m_factory_ims_bytes(uint8_t out[6]){
  out[0]=(uint8_t)((volte?1:0)|(vonr?2:0));
  out[1]=(uint8_t)((vilte?1:0)|(vinr?2:0));
  out[2]=wfc?1:0;out[3]=viwifi?1:0;out[4]=sms?1:0;out[5]=ims?1:0;
+}
+/* sd::ImsServiceType::{kVoice=0x1,kSms=0x2} in the NAS73 IMS preference
+ * mask. Derive it from the same policy bytes provisioned into the modem so
+ * disabling either carrier feature also withdraws that advertised service. */
+static unsigned x9m_ims_service_mask(void){
+ uint8_t f[6];x9m_factory_ims_bytes(f);
+ return ((f[0]&3)?1u:0u)|(f[4]?2u:0u);
 }
 static void x9m_factory_poll(uint8_t *p,unsigned room){
  if(!x9m_factory_enabled())return;
@@ -1290,7 +1308,7 @@ static bool x9m_request(uint32_t local,uint32_t port,const uint8_t *req,unsigned
    if(req[at]!=0x10||x9q_u16(req+at+1)!=1||req[at+3]>1){err=X9Q_UNSUPPORTED;break;}
    reg=req[at+3];
   }
-  if(!err){c.ims_ind=reg;c.reg_next=0;}
+  if(!err)x9m_ims_subscribe(slot,sim,reg);
  }else if(service==5&&id==0x32){
   x9q_view v=x9q_tlv(req,len,1),reports=x9q_tlv(req,len,0x10);uint8_t route[6]={};bool seen[6]={};
   if(!v.p||v.n<2||x9q_u16(v.p)>6||v.n!=2+4u*x9q_u16(v.p))err=X9Q_ARG;

@@ -178,7 +178,7 @@
   if(replacement) {
    imgp->ip_flags |= IMGPF_SWEET_EXECSWAP;
    exec_reset_save_path(imgp);
-@@ -8782,28 +8921,658 @@
+@@ -8782,28 +8921,615 @@
  	return e;
  }
  
@@ -605,41 +605,30 @@
 +}
 +
 +
-+/* 2026-12-17 night: graph_configurations.plist exists in D93/AID8016
-+ * but is incomplete (VA: missing actuator_general/speaker_general),
-+ * so symlink-if-absent no-ops (GRAPH SUPPLY all 0). Force-replace
-+ * the incomplete file with a symlink to the D421 collection. */
++/* AID8016 -> D93 -> D421 may name the same directory. Never unlink
++ * a file through an alias: that removed the donor before symlink creation.
++ * Restore only missing plists from the matching System image. Leave
++ * existing regular files and links alone, and verify the resolved path. */
++#pragma clang section rodata="__DATA,__x9fw"
++#include "../../../generated/x9_tunings27.inc"
++#pragma clang section rodata=""
 +static int
-+x9_force_symlink(proc_t process, user_addr_t scratch, user_addr_t end,
-+    const char *link_path, const char *target_rel, const char *target_abs,
-+    int *created)
++x9_tuning_restore(proc_t p, user_addr_t scratch, user_addr_t end, const char *path,
++    const uint8_t *data, uint32_t bytes, const uint8_t sha[32])
 +{
-+	*created = 0;
-+	if (strcmp(link_path, target_abs) == 0) {
-+		return 0; /* native D93 file: never unlink/replace itself */
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, 0, &vp, vfs_context_kernel());
++	if (!error) {
++		bool regular = vnode_isreg(vp);
++		vnode_put(vp);
++		return regular ? 0 : EINVAL;
 +	}
-+	vfs_context_t ctx = vfs_context_kernel();
-+	vnode_t target = NULLVP;
-+	int error = vnode_lookup(target_abs, 0, &target, ctx);
-+	if (error) {
-+		return error;
-+	}
-+	vnode_put(target);
-+	size_t link_size = strlen(link_path) + 1;
-+	if (scratch > end || link_size > end - scratch) {
-+		return E2BIG;
-+	}
-+	error = copyout(link_path, scratch, link_size);
-+	if (error) {
-+		return error;
-+	}
-+	int32_t retval = 0;
-+	struct unlink_args stale = { .path = scratch };
-+	(void)unlink(process, &stale, &retval);
-+	return x9_ensure_symlink_if_absent(process, scratch, end, link_path,
-+	    target_rel, target_abs, created);
++	if (error != ENOENT) return error;
++	int made = 0;
++	error = x9_atomic_file_install(p, scratch, end, path, data, bytes, sha, 0644, &made);
++	printf("X9 AUDIO TUNING: %s restored=%d errno=%d\n", path, made, error);
++	return error;
 +}
-+
 +static void
 +x9_d93_peripherals_setup(proc_t process, user_addr_t scratch, user_addr_t end)
 +{
@@ -697,86 +686,54 @@
 +	    "/private/var/mobile/tmp", 501, 501, 0755, &mobile_tmp_made);
 +	printf("X9 D93 MOBILE TMP: /private/var/mobile/tmp created=%d errno=%d\n",
 +	    mobile_tmp_made, mobile_tmp_err);
-+	static const char va_plist[] =
-+	    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-+	    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
-+	    "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
-+	    "<plist version=\"1.0\">\n"
-+	    "<dict>\n"
-+	    "\t<key>ProductIDOverride</key>\n"
-+	    "\t<string>195</string>\n"
-+	    "</dict>\n"
-+	    "</plist>\n";
-+	static const uint8_t va_plist_sha[32] = {
-+		0xd1, 0x1d, 0x01, 0xa5, 0xd1, 0x95, 0xd8, 0x15,
-+		0x22, 0xfe, 0xf5, 0x1d, 0xc6, 0xf7, 0x1f, 0xd2,
-+		0xca, 0xfc, 0xe4, 0x67, 0x77, 0x08, 0x03, 0x94,
-+		0xa1, 0x77, 0xe1, 0xa8, 0x15, 0xbe, 0x58, 0xee,
-+	};
-+	int va_updated = 0;
-+	int va_err = x9_atomic_file_install_owned(process, scratch, end,
-+	    "/private/var/mobile/Library/Preferences/com.apple.audio.virtualaudio.plist",
-+	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
-+	    va_plist_sha, 0644, 501, 501, &va_updated);
-+	printf("X9 D93 AUDIO PREF: virtualaudio ProductIDOverride=195 updated=%d errno=%d\n",
-+	    va_updated, va_err);
-+	/* 2026-12-17: mobile-domain copy alone was not honored (VirtualAudio
-+	 * still reported ProductID 42, N71 routing, speaker protection missing).
-+	 * Mirror the same plist into root and system preference domains. */
-+	int va_root_updated = 0, va_sys_updated = 0;
-+	int va_root_err = x9_atomic_file_install_owned(process, scratch, end,
-+	    "/private/var/root/Library/Preferences/com.apple.audio.virtualaudio.plist",
-+	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
-+	    va_plist_sha, 0644, 0, 0, &va_root_updated);
-+	int va_sys_err = x9_atomic_file_install_owned(process, scratch, end,
-+	    "/Library/Preferences/com.apple.audio.virtualaudio.plist",
-+	    (const uint8_t *)va_plist, (uint32_t)(sizeof(va_plist) - 1),
-+	    va_plist_sha, 0644, 0, 0, &va_sys_updated);
-+	printf("X9 D93 AUDIO PREF MIRROR: root=%d(%d) system=%d(%d)\n",
-+	    va_root_err, va_root_updated, va_sys_err, va_sys_updated);
-+	/* 2026-12-17 evening: still ProductID 42 with integer override;
-+	 * VA logs "ProductID to int is: 42" (string conversion), so the
-+	 * value above is now string "195". No ProductIDOverride string
-+	 * exists in the 24A446 DSC; if 42 persists the key is dead in 27.
-+	 * Fallback: supply the DSP graph collection VA expects
-+	 * (actuator_general, speaker_general, ...) by linking the D421
-+	 * collection into incomplete D93/AID8016 tuning dirs (missing OS
-+	 * member). No-op when present or dir already symlinks to D421. */
-+	int graph_aid_made = 0, graph_d93_made = 0;
-+	int graph_aid_err = x9_force_symlink(process, scratch, end,
-+	    "/Library/Audio/Tunings/AID8016/VAD/graph_configurations.plist",
-+	    "../../D93/VAD/graph_configurations.plist",
-+	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
-+	    &graph_aid_made);
-+	int graph_d93_err = x9_force_symlink(process, scratch, end,
-+	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
-+	    "../../D93/VAD/graph_configurations.plist",
-+	    "/Library/Audio/Tunings/D93/VAD/graph_configurations.plist",
-+	    &graph_d93_made);
-+	int hap_aid_made = 0, hap_d93_made = 0;
-+	int hap_aid_err = x9_force_symlink(process, scratch, end,
-+	    "/Library/Audio/Tunings/AID8016/Haptics/hapticengineconfig.plist",
-+	    "../../D93/Haptics/hapticengineconfig.plist",
-+	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
-+	    &hap_aid_made);
-+	int hap_d93_err = x9_force_symlink(process, scratch, end,
-+	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
-+	    "../../D93/Haptics/hapticengineconfig.plist",
-+	    "/Library/Audio/Tunings/D93/Haptics/hapticengineconfig.plist",
-+	    &hap_d93_made);
-+	int adm_aid_made = 0, adm_d93_made = 0;
-+	int adm_aid_err = x9_ensure_symlink_if_absent(process, scratch, end,
-+	    "/Library/Audio/Tunings/AID8016/ADM/config.plist",
-+	    "../../D93/ADM/config.plist",
-+	    "/Library/Audio/Tunings/D93/ADM/config.plist", &adm_aid_made);
-+	int adm_d93_err = x9_ensure_symlink_if_absent(process, scratch, end,
-+	    "/Library/Audio/Tunings/D93/ADM/config.plist",
-+	    "../../D93/ADM/config.plist",
-+	    "/Library/Audio/Tunings/D93/ADM/config.plist", &adm_d93_made);
-+	printf("X9 D93 GRAPH SUPPLY: aid8016=%d(%d) d93=%d(%d) hap_aid=%d(%d) hap_d93=%d(%d) adm_aid=%d(%d) adm_d93=%d(%d)\n",
-+	    graph_aid_err, graph_aid_made, graph_d93_err, graph_d93_made,
-+	    hap_aid_err, hap_aid_made, hap_d93_err, hap_d93_made,
-+	    adm_aid_err, adm_aid_made, adm_d93_err, adm_d93_made);
++	/* 24A446 logs ProductID 42 even after ProductIDOverride=195.
++	 * Use its real D421 collection and the stock generic ADM directory.
++	 * Never substitute a microphone graph for output or actuator DSP. */
++	int adm_made = 0;
++	int adm_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/ADM", "../Generic/ADM",
++	    "/Library/Audio/Tunings/Generic/ADM", &adm_made);
++	/* Walk real D421 parents because x9_bbfw_directory rejects symlinks. */
++	int adm_config = 0;
++	int config_err = x9_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/ADM/config.plist",
++	    "/Library/Audio/Tunings/Generic/ADM/config.plist",
++	    "/Library/Audio/Tunings/Generic/ADM/config.plist", &adm_config);
++	int graph_upd = 0, act_upd = 0, spk_upd = 0;
++	int bm_upd = 0, bkm_upd = 0, fm_upd = 0, bm2_upd = 0;
++	int graph_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/graph_configurations.plist",
++	    x9_tuning_graph, (uint32_t)sizeof(x9_tuning_graph), x9_tuning_graph_sha, 0644, &graph_upd);
++	int act_dspg_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_actuator_general.dspg",
++	    x9_tuning_actuator_dspg, (uint32_t)sizeof(x9_tuning_actuator_dspg),
++	    x9_tuning_actuator_dspg_sha, 0644, &act_upd);
++	int spk_dspg_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_speaker_general.dspg",
++	    x9_tuning_speaker_dspg, (uint32_t)sizeof(x9_tuning_speaker_dspg),
++	    x9_tuning_speaker_dspg_sha, 0644, &spk_upd);
++	int bm_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_bottom_mic_general.dspg",
++	    x9_tuning_bottom_mic_dspg, (uint32_t)sizeof(x9_tuning_bottom_mic_dspg),
++	    x9_tuning_bottom_mic_dspg_sha, 0644, &bm_upd);
++	int bkm_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_back_mic_general.dspg",
++	    x9_tuning_back_mic_dspg, (uint32_t)sizeof(x9_tuning_back_mic_dspg),
++	    x9_tuning_back_mic_dspg_sha, 0644, &bkm_upd);
++	int fm_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_front_mic_general.dspg",
++	    x9_tuning_front_mic_dspg, (uint32_t)sizeof(x9_tuning_front_mic_dspg),
++	    x9_tuning_front_mic_dspg_sha, 0644, &fm_upd);
++	int bm2_err = x9_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_bottom_mic2_general.dspg",
++	    x9_tuning_bottom_mic2_dspg, (uint32_t)sizeof(x9_tuning_bottom_mic2_dspg),
++	    x9_tuning_bottom_mic2_dspg_sha, 0644, &bm2_upd);
++	int haptic_err = x9_tuning_restore(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/Haptics/hapticengineconfig.plist",
++	    x9_tuning_haptic, sizeof(x9_tuning_haptic), x9_tuning_haptic_sha);
++	printf("X9 D93 GRAPH SUPPLY: graph=%d(%d) act_dspg=%d(%d) spk_dspg=%d(%d) mic_dspg=%d/%d/%d/%d haptic=%d adm=%d config=%d\n",
++	    graph_err, graph_upd, act_dspg_err, act_upd, spk_dspg_err, spk_upd,
++	    bm_err, bkm_err, fm_err, bm2_err, haptic_err, adm_err, config_err);
 +
 +#if X9_ISP_MEDIACAPTURE_PRESENT
 +	if (sweet_x9_arg("x9_camera", 0) == 2 || sweet_x9_arg("x9_torch", 3) == 3) {
@@ -841,7 +798,7 @@
  	}
  }
  #include "x9_bluetooth_root.inc"
-@@ -10552,7 +11318,7 @@
+@@ -10552,7 +11275,7 @@
  		SHA256_CTX epoch_hash;
  		epoch_bytes = snprintf(epoch_data, sizeof(epoch_data),
  		    "mode=%d ui=%d bt=%d als=%d camera=%d id=%s", mode, island, bluetooth, als, camera,
@@ -850,7 +807,7 @@
  		if (epoch_bytes < 0 || (size_t)epoch_bytes >= sizeof(epoch_data)) {
  			return E2BIG;
  		}
-@@ -11148,6 +11914,8 @@
+@@ -11148,6 +11871,8 @@
  		}
  		printf("X9 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
  		x9_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);

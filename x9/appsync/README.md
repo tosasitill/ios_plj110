@@ -1,5 +1,7 @@
 # X9 AppSync / 越狱用户态接入
 
+> **状态更新 · 2026-12-18 r2156：** iOS 27 侧安装器已写入 /Applications，但桌面注册、Finder 配对、AppSync 签名绕过的真实 IPA 安装均未真机验收。下文 iOS 16 记录不构成 iOS 27 证据。
+
 > **iOS 16.7.16（20H392，D22）旧线（2026-12-15 标注）：** 本页描述的 runtime、路径与运行记录都属于
 > iOS 16 / HFSX 根这条旧线；当前目标 iOS 27（24A446，D93）的状态见 [`../../NOTES.md`](../../NOTES.md)，
 > 本页没有 iOS 27 的验收记录。kernel 侧的 `x9_appsync*`、`x9_installer_app`、`x9_local_storage`

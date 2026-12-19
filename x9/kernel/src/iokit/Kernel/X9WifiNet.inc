@@ -46,6 +46,7 @@ extern "C" {
 #include <mach/mach_time.h>
 #include <stdarg.h>
 #include "../../bsd/dev/x9_conn_power.h"
+#include "x9_awdl_data.h"
 
 /* the header declares it without C linkage; the symbol is the C one */
 extern "C" int x9_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
@@ -124,6 +125,17 @@ uint8_t txq[TXQ_N][TXQ_MAX];
 uint16_t txq_len[TXQ_N];
 unsigned txq_head, txq_tail;
 uint32_t txq_drop;
+/* AWDL data plane: awdl0 Ethernet/IPv6 frames queue here; the radio
+ * thread drains them only inside an ROC window (or x9_awdl_tx_now=1
+ * probe), because sending on the station channel would be wrong air.
+ * Frames older than 2 s at drain time expire instead of going out
+ * stale (ND/mDNS retransmit above us). One slot stays empty. */
+enum : unsigned { AWDL_TXQ_N = 32, AWDL_TXQ_MAX = 1498 };
+uint8_t awdl_txq[AWDL_TXQ_N][AWDL_TXQ_MAX];
+uint16_t awdl_txq_len[AWDL_TXQ_N];
+uint64_t awdl_txq_at[AWDL_TXQ_N];
+unsigned awdl_txq_head, awdl_txq_tail;
+uint32_t awdl_txq_drop;
 
 unsigned ie_put(uint8_t *p, unsigned at, uint8_t id, const uint8_t *v, uint8_t n) {
   p[at] = id; p[at + 1] = n; memcpy(p + at + 2, v, n); return at + 2u + n;
@@ -292,6 +304,23 @@ int sta_tx(const uint8_t *frame, size_t len) {
   IOLockUnlock(lock);
   return r;     /* the fake radio swallows frames */
 }
+int awdl_tx(const uint8_t *frame, size_t len) {
+  using namespace fake;
+  int r = 0;
+  IOLockLock(lock);
+  unsigned next = (awdl_txq_head + 1) % AWDL_TXQ_N;
+  if (!realUp || len < 54 || len > AWDL_TXQ_MAX || next == awdl_txq_tail) {
+    awdl_txq_drop++; r = -1;
+  } else {
+    memcpy(awdl_txq[awdl_txq_head], frame, len);
+    awdl_txq_len[awdl_txq_head] = (uint16_t)len;
+    awdl_txq_at[awdl_txq_head] = mach_absolute_time();
+    awdl_txq_head = next;
+    IOLockWakeup(lock, (event_t)&scanReq, false);   /* radio thread re-checks the ROC gate */
+  }
+  IOLockUnlock(lock);
+  return r;
+}
 void sta_status_get(sta_status *st) { IOLockLock(fake::lock); *st = fake::status; IOLockUnlock(fake::lock); }
 
 /* ============================ network side (WifiNet.cpp) ============================ */
@@ -306,7 +335,8 @@ enum {
   kSsid = 1, kAuthType = 2, kCipherKey = 3, kChannel = 4, kPowerSave = 5, kTxPower = 7, kRate = 8, kBssid = 9, kScanReq = 10, kScanResult = 11,
   kCardCaps = 12, kState = 13, kPhyMode = 14, kOpMode = 15, kRssi = 16, kNoise = 17, kPower = 19, kHostApMode = 25, kAssociate = 20, kAssociateResult = 21,
   kDisassociate = 22, kSupportedChannels = 27, kLocale = 28, kDeauth = 29, kDriverVersion = 43, kHardwareVersion = 44, kCountryCode = 51,
-  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kVirtualIfRole = 96, kVirtualIfParent = 97,
+  kRadioInfo = 54, kScanReqMultiple = 86, kScanCacheClear = 90, kVirtualIfCreate = 94, kVirtualIfDelete = 95,
+  kVirtualIfRole = 96, kVirtualIfParent = 97,
   kCurrentNetwork = 103, kRssiBounds = 106, kPowerDebugInfo = 115, kChannelsInfo = 207, kHwSupportedChannels = 254,
   kBeaconCache = 390, kCountryBandSupport = 423, kMimoConfig = 473, kHeartbeat = 481, kExternalPowerState = 483,
   kAppState = 485, kTriggerDisconnect = 511, kInfraEnumerated = 512, kFilterMonitorEvents = 564,
@@ -394,6 +424,24 @@ static_assert(sizeof(link_event) == 32, "link event layout");
 
 ifnet_t gIf;
 uint8_t gMac[6];
+/* AWDL (AirDrop) second interface. The MT6653 firmware has no native AWDL;
+ * this is the BSD/Apple80211 surface sharingd/wifip2pd drive (awdl0 +
+ * VIRTUAL_IF_CREATE role 6 + the AWDL setter range). The data plane
+ * (x9_awdl_data.h) queues validated IPv6 frames for the radio thread,
+ * which sends them as QoS-data MPDUs inside ROC windows only; RX peer
+ * frames are decapsulated back into awdl0. No window yet = queued,
+ * then expired, never sent on the wrong channel.
+ * Default on; x9_awdl=0 removes the capability bit and the interface. */
+ifnet_t gAwdlIf;
+uint8_t gAwdlMac[6];
+bool gAwdlUp;
+uint32_t gAwdlTxDrop, gAwdlTxFrames, gAwdlRxFrames;
+struct awdl_cfg { int32_t type; int32_t val; uint32_t len; uint8_t data[512]; };
+awdl_cfg gAwdlCfg[64];   /* apple80211 types 108..171, last payload per type */
+static const uint8_t kAwdlBssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
+bool awdl_enabled() { return sweet_x9_arg("x9_awdl", 1) == 1; }
+int awdl_create_if(const uint8_t mac[6]);
+void awdl_set_up(bool up);
 bool gPower = true;
 bool gKeyed;
 uint32_t gRxFrames, gRxErrors; int gRxLastError;
@@ -419,14 +467,15 @@ uint32_t gLogged[640 / 32];
 uint32_t gRequests, gRefused;
 thread_call_t gCachedScan;
 
-void post_event(uint32_t code, const void *payload, size_t length) {
+void post_event_if(const char *ifname, uint32_t code, const void *payload, size_t length) {
   uint8_t data[128]; if (length > sizeof data - 16) length = sizeof data - 16;
-  memset(data, 0, 16); snprintf(reinterpret_cast<char *>(data), 16, "en0"); if (length) memcpy(data + 16, payload, length);
+  memset(data, 0, 16); snprintf(reinterpret_cast<char *>(data), 16, "%s", ifname); if (length) memcpy(data + 16, payload, length);
   struct kev_msg msg; memset(&msg, 0, sizeof msg);
   msg.vendor_code = KEV_VENDOR_APPLE; msg.kev_class = 6; msg.kev_subclass = 1; msg.event_code = code;
   msg.dv[0].data_length = static_cast<uint32_t>(16 + length); msg.dv[0].data_ptr = data;
   x9_kev_post(&msg);
 }
+void post_event(uint32_t code, const void *payload, size_t length) { post_event_if("en0", code, payload, length); }
 void post_link(bool up) {
   if (!gIf) return;
   ifnet_set_flags(gIf, up ? IFF_RUNNING : 0, IFF_RUNNING);
@@ -458,8 +507,8 @@ void on_link_lost(int reason) {
   link_event ev; memset(&ev, 0, sizeof ev); ev.down = 1; ev.involuntary = 1; ev.reason = static_cast<uint32_t>(reason);
   post_event(kEvLinkChanged, &ev, sizeof ev);
 }
-void on_rx(const uint8_t *eth, size_t length) {
-  if (!gIf || length < 14) return;
+void on_rx_if(ifnet_t ifp, const uint8_t *eth, size_t length) {
+  if (!ifp || length < 14) return;
   enum : size_t { Align = 2 };
   mbuf_t m = nullptr;
   if (mbuf_allocpacket(MBUF_DONTWAIT, length + Align, nullptr, &m) || !m) { gRxErrors++; return; }
@@ -471,12 +520,16 @@ void on_rx(const uint8_t *eth, size_t length) {
     memcpy(mbuf_data(n), eth + done, take); mbuf_setlen(n, take); done += take; first = false;
   }
   if (done != length) { gRxErrors++; mbuf_freem(m); return; }
-  mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, gIf);
+  mbuf_pkthdr_setlen(m, length); mbuf_pkthdr_setrcvif(m, ifp);
   mbuf_pkthdr_setheader(m, mbuf_data(m)); mbuf_adj(m, 14);
   struct ifnet_stat_increment_param inc; memset(&inc, 0, sizeof inc); inc.packets_in = 1; inc.bytes_in = static_cast<uint32_t>(length);
-  const errno_t e = ifnet_input(gIf, m, &inc);
-  if (e) { gRxErrors++; gRxLastError = e; } else gRxFrames++;
+  const errno_t e = ifnet_input(ifp, m, &inc);
+  if (e) { gRxErrors++; gRxLastError = e; } else if (ifp == gAwdlIf) gAwdlRxFrames++; else gRxFrames++;
 }
+void on_rx(const uint8_t *eth, size_t length) { on_rx_if(gIf, eth, length); }
+/* Backend hook: deliver a decapsulated Ethernet frame (IPv6 peer traffic)
+ * received over AWDL into awdl0. No caller until the radio backend lands. */
+void awdl_rx_inject(const uint8_t *eth, size_t length) { on_rx_if(gAwdlIf, eth, length); }
 const sta_events gEvents = { on_scan_done, on_connect_done, on_link_lost, on_rx };
 
 errno_t if_output(ifnet_t, mbuf_t m) {
@@ -488,6 +541,34 @@ errno_t if_output(ifnet_t, mbuf_t m) {
       if (!sta_tx(frame, length)) ifnet_stat_increment_out(gIf, 1, static_cast<uint32_t>(length), 0);
       IOFree(frame, length);
     }
+  }
+  mbuf_freem(m);
+  return 0;
+}
+errno_t awdl_output(ifnet_t, mbuf_t m) {
+  size_t length = mbuf_pkthdr_len(m);
+  static unsigned said;
+  if (!gAwdlUp || length < 54 || length > X9_AWDLD_ETH_MAX) {
+    gAwdlTxDrop++;
+    if (said++ < 8) log("awdl0 tx dropped (%zu B): %s", length, gAwdlUp ? "bad length" : "interface down");
+    mbuf_freem(m);
+    return 0;
+  }
+  uint8_t *frame = static_cast<uint8_t *>(IOMalloc(length));
+  if (frame) {
+    mbuf_copydata(m, 0, length, frame);
+    enum x9_awdld_bad bad = x9_awdld_check_eth(frame, (unsigned)length);
+    if (bad != X9_AWDLD_OK) {
+      gAwdlTxDrop++;
+      if (said++ < 8) log("awdl0 tx dropped (%zu B): not AWDL IPv6 (reason %d, type %02x%02x)",
+                          length, (int)bad, frame[12], frame[13]);
+    } else if (!awdl_tx(frame, length)) {
+      ifnet_stat_increment_out(gAwdlIf, 1, static_cast<uint32_t>(length), 0);
+    } else {
+      gAwdlTxDrop++;
+      if (said++ < 8) log("awdl0 tx dropped (%zu B): queue full or radio down", length);
+    }
+    IOFree(frame, length);
   }
   mbuf_freem(m);
   return 0;
@@ -535,7 +616,7 @@ int map_state(unsigned s) { switch (s) { case STA_SCANNING: return 1; case STA_A
 
 union Out { uint8_t raw[10016]; channels_list chans; channels_info chinfo; scan_result res; };
 
-int apple80211(bool set, apple80211req &rq) {
+int apple80211(bool set, apple80211req &rq, bool isAwdl = false) {
   sta_status st; sta_status_get(&st);
   const int type = rq.req_type;
   Out *outp = static_cast<Out *>(IOMalloc(sizeof(Out)));
@@ -690,27 +771,62 @@ int apple80211(bool set, apple80211req &rq) {
     case kTriggerDisconnect:
       if (st.state > STA_IDLE) { log("trigger disconnect"); sta_disconnect(); post_link(false); }
       return 0;
+    case kVirtualIfCreate: {
+      /* wifip2pd creates awdl0: 32 B payload, MAC at +4, role at +12
+       * (6 = AWDL), driver writes the BSD name back at +16. */
+      if (rq.req_len < 32) return EINVAL;
+      uint8_t buf[32]; if (copy_in(rq, buf, sizeof buf)) return EFAULT;
+      uint32_t role; memcpy(&role, buf + 12, 4);
+      log("virtual if create: role %u mac %02x:%02x:%02x:%02x:%02x:%02x", role,
+          buf[4], buf[5], buf[6], buf[7], buf[8], buf[9]);
+      if (role != 6 || !awdl_enabled()) return EOPNOTSUPP;
+      const int e = awdl_create_if(buf + 4);
+      if (e) return e;
+      memcpy(buf + 4, gAwdlMac, 6);
+      memset(buf + 16, 0, 16); snprintf(reinterpret_cast<char *>(buf + 16), 16, "awdl0");
+      return copy_out(rq, buf, sizeof buf);
+    }
+    case kVirtualIfDelete:
+      log("virtual if delete (awdl0 kept, marked down)");
+      awdl_set_up(false);
+      return 0;
     case kHostApMode: case kMimoConfig: case kHeartbeat: case kExternalPowerState: case kAppState:
     case kInfraEnumerated: case kAccessoryState: case kRealTime3PartyApp:
     case 365: case 383: case 541: case 542: case 543: case 544: case 545: case 547: case 548: case 560:
       return 0;   /* advisory / MWS coexistence setters: nothing to program on MT6653 yet, but not an error */
-    default: return EOPNOTSUPP;
+    default:
+      /* AWDL setter range (sync params, channel sequence, service TLVs,
+       * peer-manager configure/enable chain: 116/117/122/125/129/132/134/
+       * 135/155 are fatal if refused). Accept and keep the last payload
+       * per type for the radio backend; do not claim radio effect. */
+      if (type >= 108 && type <= 171) {
+        awdl_cfg &cfg = gAwdlCfg[type - 108];
+        const uint32_t n = rq.req_len < sizeof cfg.data ? rq.req_len : static_cast<uint32_t>(sizeof cfg.data);
+        cfg.type = type; cfg.val = rq.req_val; cfg.len = n;
+        if (n && rq.req_data && copyin(rq.req_data, cfg.data, n)) return EFAULT;
+        static unsigned said;
+        if (said++ < 40) log("awdl set type %d len %u val %d stored (backend pending)", type, rq.req_len, rq.req_val);
+        return 0;
+      }
+      return EOPNOTSUPP;
     }
   }
   switch (type) {
   case kPower: w[0] = 1; w[1] = 1; w[2] = gPower ? 1 : 0; return copy_out(rq, w, 24);
-  case kState: return answer_value(rq, static_cast<uint32_t>(gPower ? map_state(st.state) : 0));
+  case kState: return answer_value(rq, isAwdl ? (gAwdlUp ? 4u : 0u) : static_cast<uint32_t>(gPower ? map_state(st.state) : 0));
   case kOpMode: return answer_value(rq, 1);
   case kAuthType: w[0] = 1; w[1] = 1; w[2] = gKeyed ? 0x8 : 0; return copy_out(rq, w, 12);
   case kPowerSave: return answer_value(rq, 0);
   case kCardCaps: {
     static const uint8_t has[] = { 2, 3, 6, 9, 10, 14, 17, 19 };
     for (uint8_t b : has) out.raw[b / 8] |= static_cast<uint8_t>(1u << (b % 8));
+    if (awdl_enabled()) out.raw[8] |= 1u;   /* capability 64: AWDL; wifip2pd gates awdl0 creation on this bit */
     return answer_bytes(rq, out.raw, 12); }
   case kPhyMode: w[0] = 1; w[1] = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x40; w[2] = st.state == STA_UP ? 0x8 : 0; return copy_out(rq, w, 12);
-  case kSsid: if (st.state < STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
-  case kBssid: if (st.state < STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
-  case kChannel: if (st.state < STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), st.freq_mhz); return copy_out(rq, w, 16);
+  case kSsid: if (isAwdl || st.state < STA_ASSOC) return ENOENT; return answer_bytes(rq, st.ssid, st.ssid_len);
+  case kBssid: if (isAwdl) return answer_bytes(rq, kAwdlBssid, 6);
+  if (st.state < STA_ASSOC) return ENOENT; return answer_bytes(rq, st.bssid, 6);
+  case kChannel: if (!isAwdl && st.state < STA_AUTH) return ENOENT; w[0] = 1; fill_channel(*reinterpret_cast<channel *>(out.raw + 4), isAwdl ? 5745 : st.freq_mhz); return copy_out(rq, w, 16);
   case kRssi: case kNoise: {
     if (type == kRssi && st.state != STA_UP) return ENOENT;
     const uint32_t v = static_cast<uint32_t>(type == kRssi ? static_cast<int32_t>(st.signal_dbm) : -95);
@@ -753,8 +869,10 @@ int apple80211(bool set, apple80211req &rq) {
         __atomic_fetch_add(&gResultsShown, 1u, __ATOMIC_RELAXED) < 24)
       log("scan result %u: %u MHz, %d dBm", idx + 1, b.freq_mhz, b.signal_dbm);
     return 0; }
-  case kVirtualIfRole: return answer_value(rq, 0);   /* infrastructure station, no virtual interfaces */
-  case kVirtualIfParent: return copy_out(rq, out.raw, 16);   /* empty parent name */
+  case kVirtualIfRole: return answer_value(rq, isAwdl ? 6u : 0u);   /* awdl0 = AirLink role 6, en0 = station */
+  case kVirtualIfParent:
+    if (isAwdl) snprintf(reinterpret_cast<char *>(out.raw), 16, "en0");
+    return copy_out(rq, out.raw, 16);
   case kRssiBounds: w[0] = 1; return copy_out(rq, w, 16);
   case kPowerDebugInfo: w[0] = 1; return copy_out(rq, w, 2568);
   case kCountryBandSupport: return answer_value(rq, 0x3);   /* 2.4 + 5 GHz; no 6 GHz claim */
@@ -763,16 +881,23 @@ int apple80211(bool set, apple80211req &rq) {
     bss_info b; const int count = sta_bss_count();
     for (int i = 0; i < count; i++) if (!sta_bss_get(i, &b) && !memcmp(b.bssid, st.bssid, 6)) { fill_result(out.res, b); return copy_out(rq, &out.res, sizeof out.res); }
     return ENOENT; }
-  default: return EOPNOTSUPP;
+  default:
+    if (type >= 108 && type <= 171) {
+      const awdl_cfg &cfg = gAwdlCfg[type - 108];
+      if (cfg.type == type && cfg.len) return copy_out(rq, cfg.data, cfg.len);
+      return answer_value(rq, 0);
+    }
+    return EOPNOTSUPP;
   }
 }
 
-errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data) {
+errno_t if_ioctl(ifnet_t ifp, unsigned long cmd, void *data) {
+  const bool isAwdl = ifp != nullptr && ifp == gAwdlIf;
   switch (cmd) {
   case X9_SIOCGA80211: case X9_SIOCSA80211: {
     apple80211req *rq = static_cast<apple80211req *>(data);
     const uint32_t len = rq->req_len; const int32_t val = rq->req_val;
-    int e = apple80211(cmd == X9_SIOCSA80211, *rq);
+    int e = apple80211(cmd == X9_SIOCSA80211, *rq, isAwdl);
     gRequests++; if (e == EOPNOTSUPP) gRefused++;
     static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 640 && !(gLogged[type / 32] & (1u << (type % 32)));
     if (type >= 0 && type < 640) gLogged[type / 32] |= 1u << (type % 32);
@@ -786,16 +911,24 @@ errno_t if_ioctl(ifnet_t, unsigned long cmd, void *data) {
   case SIOCGIFMEDIA: {
     struct ifmediareq *m = static_cast<struct ifmediareq *>(data);
     sta_status st; sta_status_get(&st);
-    m->ifm_current = IFM_IEEE80211 | IFM_AUTO; m->ifm_mask = 0; m->ifm_status = IFM_AVALID | (st.state == STA_UP ? IFM_ACTIVE : 0);
+    m->ifm_current = IFM_IEEE80211 | IFM_AUTO; m->ifm_mask = 0;
+    m->ifm_status = IFM_AVALID | ((isAwdl ? gAwdlUp : st.state == STA_UP) ? IFM_ACTIVE : 0);
     m->ifm_active = IFM_IEEE80211 | IFM_AUTO; m->ifm_count = 1;
     return 0;
   }
   case SIOCGIFDEVMTU: {   /* current, min, max */
     struct ifreq *r = static_cast<struct ifreq *>(data);
-    r->ifr_devmtu.ifdm_current = 1500; r->ifr_devmtu.ifdm_min = 1280; r->ifr_devmtu.ifdm_max = 1500;
+    r->ifr_devmtu.ifdm_current = isAwdl ? 1484 : 1500; r->ifr_devmtu.ifdm_min = 1280; r->ifr_devmtu.ifdm_max = isAwdl ? 1484 : 1500;
     return 0;
   }
-  case SIOCSIFFLAGS: case SIOCSIFMTU: case SIOCADDMULTI: case SIOCDELMULTI: case SIOCSIFADDR: case SIOCSIFMEDIA: return 0;
+  case SIOCSIFFLAGS: {
+    if (isAwdl) {
+      struct ifreq *r = static_cast<struct ifreq *>(data);
+      awdl_set_up((r->ifr_flags & IFF_UP) != 0);
+    }
+    return 0;
+  }
+  case SIOCSIFMTU: case SIOCADDMULTI: case SIOCDELMULTI: case SIOCSIFADDR: case SIOCSIFMEDIA: return 0;
   default: {
     static unsigned said;
     if (said++ < 16) { char who[24] = "?"; proc_selfname(who, sizeof who); log("interface request %lx from %s not handled", cmd, who); }
@@ -849,6 +982,57 @@ void publish_registry(const char *ifname) {
   controller->release();
 }
 
+void publish_awdl_registry() {
+  IOService *platform = IOService::getPlatform();
+  IO80211Interface *wlan = OSTypeAlloc(IO80211Interface);
+  if (!platform || !wlan || !wlan->init()) { OSSafeReleaseNULL(wlan); log("awdl registry object not made"); return; }
+  wlan->setProperty("IOInterfaceName", "awdl0"); wlan->setProperty("BSD Name", "awdl0");
+  wlan->setProperty("IOInterfaceNamePrefix", "awdl");
+  if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wlan->setProperty("IOInterfaceType", n); n->release(); }
+  if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { wlan->setProperty("IOInterfaceUnit", n); n->release(); }
+  wlan->setProperty("IOBuiltin", true);
+  wlan->setProperty("IO80211VirtualInterfaceRole", "AirLink");
+  wlan->setProperty("IO80211InterfaceRole", "AirLink");
+  wlan->setProperty("IO80211VirtualInterfaceParent", "en0");
+  if (OSData *mac = OSData::withBytes(gAwdlMac, 6)) { wlan->setProperty("IOMACAddress", mac); mac->release(); }
+  if (!publish(wlan, platform, "X9AWDL")) log("the awdl interface service did not start"); else wlan->release();
+}
+void awdl_set_up(bool up) {
+  gAwdlUp = up;
+  if (gAwdlIf) ifnet_set_flags(gAwdlIf, up ? (IFF_UP | IFF_RUNNING) : 0, IFF_UP | IFF_RUNNING);
+  log("awdl0 %s", up ? "up" : "down");
+}
+int awdl_create_if(const uint8_t mac[6]) {
+  if (gAwdlIf) { awdl_set_up(true); return 0; }
+  const bool given = mac && (mac[0] | mac[1] | mac[2] | mac[3] | mac[4] | mac[5]);
+  if (given) memcpy(gAwdlMac, mac, 6);
+  else { memcpy(gAwdlMac, gMac, 6); gAwdlMac[0] |= 0x02; gAwdlMac[5] ^= 0x01; }
+  struct ifnet_init_eparams p; memset(&p, 0, sizeof p);
+  p.ver = IFNET_INIT_CURRENT_VERSION; p.len = sizeof p; p.flags = IFNET_INIT_LEGACY | IFNET_INIT_NX_NOAUTO;
+  p.name = "awdl"; p.unit = 0; p.family = IFNET_FAMILY_ETHERNET; p.subfamily = IFNET_SUBFAMILY_WIFI; p.type = IFT_ETHER;
+  p.output = awdl_output; p.demux = ether_demux; p.add_proto = ether_add_proto; p.del_proto = ether_del_proto;
+  p.check_multi = ether_check_multi; p.framer = ether_frameout;
+  p.ioctl = if_ioctl; p.event = if_event_stub;
+  static const uint8_t bcast[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff }; p.broadcast_addr = bcast; p.broadcast_len = 6;
+  ifnet_t ifp = nullptr; errno_t e = ifnet_allocate_extended(&p, &ifp);
+  if (e || !ifp) { log("awdl0 ifnet allocation failed: %d", e); return e ? e : ENOMEM; }
+  ifnet_set_mtu(ifp, 1484);
+  ifnet_set_flags(ifp, IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST, 0xffff);
+  ifnet_set_baudrate(ifp, 54000000ULL);
+  ifnet_set_hdrlen(ifp, 14); ifnet_set_addrlen(ifp, 6);
+  ifnet_set_eflags(ifp, IFEF_ENQUEUE_MULTI, IFEF_ENQUEUE_MULTI);
+  e = ifnet_attach(ifp, nullptr);
+  if (e) { log("awdl0 ifnet attach failed: %d", e); ifnet_release(ifp); return e; }
+  ifnet_set_lladdr(ifp, gAwdlMac, 6);
+  e = bpf_attach(ifp, DLT_EN10MB, 14, nullptr, nullptr); if (e) log("awdl0 packet filter attach failed: %d", e);
+  gAwdlIf = ifp;
+  publish_awdl_registry();
+  awdl_set_up(true);
+  log("awdl0 created, mac %02x:%02x:%02x:%02x:%02x:%02x (radio backend pending, no peer traffic yet)",
+      gAwdlMac[0], gAwdlMac[1], gAwdlMac[2], gAwdlMac[3], gAwdlMac[4], gAwdlMac[5]);
+  return 0;
+}
+
 /* every 10 s: requests seen, address, packet counts */
 void stats_thread(void *, wait_result_t) {
   for (unsigned round = 1; round <= 360; ++round) {
@@ -859,8 +1043,9 @@ void stats_thread(void *, wait_result_t) {
         if (!ifaddr_address(list[0], reinterpret_cast<struct sockaddr *>(&a), sizeof a)) { const uint8_t *b = reinterpret_cast<const uint8_t *>(&a.sin_addr); snprintf(text, sizeof text, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]); } }
       ifnet_free_address_list(list); }
     sta_status st; sta_status_get(&st);
-    IOLog("X9 WIFI STATS: requests=%u refused=%u state=%u scans=%u joins=%u tx=%u/%u rx=%u rx_err=%u en0=%s\n",
-          gRequests, gRefused, st.state, fake::stats.scans, fake::stats.joins, fake::stats.tx_frames, fake::stats.tx_bytes, gRxFrames, gRxErrors, text);
+    IOLog("X9 WIFI STATS: requests=%u refused=%u state=%u scans=%u joins=%u tx=%u/%u rx=%u rx_err=%u en0=%s awdl_up=%d awdl_tx=%u awdl_txdrop=%u awdl_rx=%u\n",
+          gRequests, gRefused, st.state, fake::stats.scans, fake::stats.joins, fake::stats.tx_frames, fake::stats.tx_bytes, gRxFrames, gRxErrors, text,
+          gAwdlUp ? 1 : 0, gAwdlTxFrames, gAwdlTxDrop, gAwdlRxFrames);
   }
   thread_terminate(current_thread());
 }
@@ -887,6 +1072,9 @@ void start(void) {
   gIf = ifp; ifnet_set_flags(ifp, IFF_UP, IFF_UP);
   sta_set_events(&gEvents);
   publish_registry("en0");
+  /* iOS sharingd expects awdl0 to exist; macOS-style wifip2pd creates it via
+   * VIRTUAL_IF_CREATE. Pre-create (idempotent) covers both. */
+  if (awdl_enabled()) awdl_create_if(nullptr);
   thread_t t = nullptr; if (kernel_thread_start(stats_thread, nullptr, &t) == KERN_SUCCESS) thread_deallocate(t);
   log("en0 is up (%s radio), hardware address %02x:%02x:%02x:%02x:%02x:%02x", fake::realWanted ? "MT6653" : "FAKE", gMac[0], gMac[1], gMac[2], gMac[3], gMac[4], gMac[5]);
 }
@@ -1442,9 +1630,16 @@ x9_wd_rx(x9_wdma *d, unsigned ms, uint8_t *out, unsigned cap)
             break;
         }
         if (x9_ms_since(t0) > ms) {
-            IOLog("X9 WIFI DMA: no event on RX7[%u] after %u ms: cidx=%u didx=%u glo=%08x int_sta=%08x\n",
-                i, ms, x9_wd_rd(d, 0x578), x9_wd_rd(d, 0x57c), x9_wd_rd(d, 0x208), x9_wd_rd(d, 0x200));
-            x9_wifi_rc_diag("no event");
+            static uint64_t no_evt_logs = 0;
+            static uint64_t no_evt_diag = 0;
+            if (++no_evt_logs <= 4 || !(no_evt_logs & 255)) {
+                IOLog("X9 WIFI DMA: no event on RX7[%u] after %u ms (count=%llu): cidx=%u didx=%u glo=%08x int_sta=%08x\n",
+                    i, ms, (unsigned long long)no_evt_logs, x9_wd_rd(d, 0x578), x9_wd_rd(d, 0x57c),
+                    x9_wd_rd(d, 0x208), x9_wd_rd(d, 0x200));
+            }
+            if (ms > 50 && (++no_evt_diag <= 4 || !(no_evt_diag & 31))) {
+                x9_wifi_rc_diag("no event");
+            }
             return -1;
         }
         IODelay(20);
@@ -1572,16 +1767,23 @@ x9_wd_unicmd(x9_wdma *d, uint16_t cid, uint8_t opt, const void *payload, unsigne
         unsigned left = x9_ms_since(tw) >= wait_ms ? 0 : wait_ms - (unsigned)x9_ms_since(tw);
         int n = x9_wd_rx(d, left ? left : 1, out, cap);
         if (n < 0) {
-            IOLog("X9 WIFI UNI: cid 0x%04x seq %u: no eid 0x%02x in %u ms\n", cid, seq, want, wait_ms);
+            static uint64_t uni_miss_logs = 0;
+            if (++uni_miss_logs <= 8 || !(uni_miss_logs & 255)) {
+                IOLog("X9 WIFI UNI: cid 0x%04x seq %u: no eid 0x%02x in %u ms (count=%llu)\n",
+                    cid, seq, want, wait_ms, (unsigned long long)uni_miss_logs);
+            }
             return -1;
         }
         uint16_t elen = 0, etype = 0;
         memcpy(&elen, out + 32, 2);
         memcpy(&etype, out + 34, 2);
         uint8_t eid = out[36], eseq = out[37], eopt = out[38];
-        IOLog("X9 WIFI UNI: cid 0x%04x seq %u -> rx len=%d evt len=%u type=%04x eid=0x%02x seq=%u opt=%02x ext=%02x after %llu ms data=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-            cid, seq, n, elen, etype, eid, eseq, eopt, out[40], x9_ms_since(tw), out[44], out[45], out[46], out[47],
-            out[48], out[49], out[50], out[51]);
+        static uint64_t uni_rx_logs = 0;
+        if (++uni_rx_logs <= 8 || !(uni_rx_logs & 255)) {
+            IOLog("X9 WIFI UNI: cid 0x%04x seq %u -> rx len=%d evt len=%u type=%04x eid=0x%02x seq=%u opt=%02x ext=%02x after %llu ms data=%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                cid, seq, n, elen, etype, eid, eseq, eopt, out[40], x9_ms_since(tw), out[44], out[45], out[46], out[47],
+                out[48], out[49], out[50], out[51]);
+        }
         if (eid == want && (eseq == seq || (eopt & 4))) {
             return n;
         }
@@ -1589,6 +1791,11 @@ x9_wd_unicmd(x9_wdma *d, uint16_t cid, uint8_t opt, const void *payload, unsigne
     return -1;
 }
 
+/* MAC_CAP (tag 9) geometry; defaults are the MT6653 values read on device
+ * (hwBss=4 wmmSet=4 wtbl=32 swBss=6) until the cap query overwrites them.
+ * gen4m: P2P-device BSS index = ucSwBssIdNum, its own-mac index =
+ * ucHwBssIdNum (nicCfgChipCapMacCap / cnmGetBssInfoAndInit). */
+static uint8_t x9_cap_hw_bss = 4, x9_cap_sw_bss = 6, x9_cap_wtbl = 32, x9_cap_wmm_set = 4;
 /* gen4m nicUniCmdNicCapability / wlanQueryNicCapabilityV2: UNI_CMD_ID_CHIP_CONFIG 0x0E, query (opt UNI_CMD b1),
  * payload {4 rsv, TLV tag UNI_CMD_CHIP_CONFIG_TAG_NIC_CAPABILITY 3, len 4}; answer UNI_EVENT_ID_CHIP_CAPABILITY 0x43:
  * {u16 u2TotalElementNum, 2 pad} + TLVs {u16 tag, u16 len incl. 4-byte header} (TAG_CAP_*: 0 TX_RESOURCE,
@@ -1620,7 +1827,10 @@ x9_wifi_nic_cap(x9_wdma *d)
         }
         const uint8_t *v = ev + off + 4;
         unsigned vl = tl - 4u;
-        if (tag == 7 && vl >= 6) {
+        if (tag == 9 && vl >= 4) {
+            x9_cap_hw_bss = v[0]; x9_cap_wmm_set = v[1]; x9_cap_wtbl = v[2]; x9_cap_sw_bss = v[3];
+            IOLog("X9 WIFI CAP: MAC_CAP hwBss=%u wmmSet=%u wtbl=%u swBss=%u\n", v[0], v[1], v[2], v[3]);
+        } else if (tag == 7 && vl >= 6) {
             IOLog("X9 WIFI CAP: tag 7 MAC_ADDR %02x:%02x:%02x:%02x:%02x:%02x\n", v[0], v[1], v[2], v[3], v[4], v[5]);
         } else {
             uint32_t w[6] = {};
@@ -1732,6 +1942,27 @@ x9_r4_done(x9_wdma *d)
 
 /* Find an 802.11 beacon / probe response inside an RX packet (RXD length varies with the RXD groups, so search
  * the first 160 bytes for a mgmt header whose fixed fields and SSID element are consistent) and add it. */
+#include "x9_awdl_rx.h"
+static bool x9_rx_awdl_data(const uint8_t *p, unsigned n);
+#include "x9_awdl_tx.h"
+static struct x9_awdl_rx_counters x9_awdl_rx_c;
+static unsigned x9_awdl_rx_logs;
+/* AWDL RX probe: open the firmware action-frame RX filter (gen4m
+ * PARAM_PACKET_FILTER_ACTION_FRAME via BAND_CONFIG tag 2, band ALL).
+ * Without this bit MT6653 may never deliver broadcast action frames
+ * outside a P2P role; beacons already arrive, action is the question.
+ * Default on with AWDL; x9_awdl=0 skips. Failure is non-fatal. */
+static void
+x9_awdl_rx_filter_on(x9_wdma *d)
+{
+    if (sweet_x9_arg("x9_awdl", 1) != 1) return;
+    uint8_t pl[12];
+    unsigned n = x9_awdl_rx_filter_payload(pl, sizeof pl, X9_RXF_AWDL_PROBE);
+    static uint8_t ev[256];
+    int r = x9_wd_unicmd(d, X9_AWDL_BAND_CONFIG_CMD, 0x07, pl, n, 0x01, ev, sizeof ev, 1000);
+    IOLog("X9 AWDL RX: action-frame RX filter %08x -> %s\n", X9_RXF_AWDL_PROBE,
+          r > 0 ? "answered" : "NO CMD_RESULT");
+}
 static unsigned x9_scan_frames, x9_scan_bcn;
 /* rev252bw: probe responses (fc 0x50) apart from beacons. A probe response answers the firmware's probe request, so
  * any at all proves our radio transmits on air (86.txt: Auth got MPDU_ERROR, no ACK, 15 tries). */
@@ -1741,6 +1972,22 @@ static unsigned x9_scan_dumps;
 static void
 x9_scan_take(const uint8_t *p, unsigned n)
 {
+    if (x9_rx_awdl_data(p, n)) return;   /* AWDL peer data -> awdl0, not a beacon */
+    {   /* AWDL action-frame probe: counts every packet scan_take sees
+         * (scan RX4/RX7 + connected RX4-other). PSF/MIF are broadcast
+         * DA + AWDL BSSID; see x9_awdl_rx.h for outcome reading. */
+        struct x9_awdl_rx_hit hit;
+        bool found = x9_awdl_rx_probe(p, n, nullptr, &hit);
+        x9_awdl_rx_count(&x9_awdl_rx_c, found ? &hit : nullptr);
+        if (found && hit.awdl && x9_awdl_rx_logs < 16) {
+            x9_awdl_rx_logs++;
+            IOLog("X9 AWDL RX: PSF/MIF subtype %u ver %u from %02x:%02x:%02x:%02x:%02x:%02x "
+                  "sync=%u svc=%u tlvs=%u (awdl %u, action %u, pkts %u)\n",
+                  hit.subtype, hit.version, hit.sa[0], hit.sa[1], hit.sa[2], hit.sa[3],
+                  hit.sa[4], hit.sa[5], hit.has_sync_tlv, hit.has_service_tlv, hit.tlv_count,
+                  x9_awdl_rx_c.awdl, x9_awdl_rx_c.action_any, x9_awdl_rx_c.packets);
+        }
+    }
     x9_scan_frames++;
     if (x9_scan_frames <= 2 && x9_scan_dumps < 6) {         /* rev252ca: what rx4 carries (89: 40 frames, 0 beacons) */
         x9_scan_dumps++;
@@ -1894,6 +2141,287 @@ x9_radio_activate(x9_wdma *d, const uint8_t mac[6])
     IOLog("X9 WIFI RADIO: BSSINFO basic+mld -> %s\n", n > 0 ? "answered" : "no CMD_RESULT");
 }
 
+/* AWDL second BSS: a P2P-device BSS exactly as gen4m brings one up
+ * (p2pDevFsmInit -> cnmGetBssInfoAndInit(P2P, fgIsP2pDevice) ->
+ * nicActivateNetworkEx -> nicUniCmdBssActivateCtrl), because the MT6653
+ * firmware has no native AWDL and this is the BSS the software AWDL stack
+ * (ROC windows + action frames, separate lines) transmits from.
+ *   BssIndex = ucSwBssIdNum (6), OwnMacIdx = ucHwBssIdNum (4),
+ *   DEVINFO dbdc = ENUM_BAND_ALL 0xfe (P2P-dev special case; AIS uses
+ *   AUTO 0xff), BSSINFO dbdc = AUTO, ConnType = CONNECTION_P2P_DEVICE
+ *   (NETWORK_P2P = BIT(17)), WMM = MAX_HW_WMM_INDEX (wmmSet-1 = 3),
+ *   BSSID = own (AWDL) MAC, OwnMldId = 32 + BssIndex, group/remap/link
+ *   = 0xff. BcMcWlanidx: gen4m allocates a WTBL BC entry
+ *   (secPrivacySeekForBcEntry); BSS0 owns widx 0 and the join STAREC is
+ *   widx 1, so this BSS takes widx 2 (no STAREC is created for it yet;
+ *   firmware acceptance of the index is part of device verification).
+ * Activation order is DEVINFO then BSSINFO, as gen4m. Default on with
+ * the awdl0 surface; x9_awdl=0 skips it. Failure is logged, never fatal
+ * to the station BSS. */
+static uint8_t x9_awdl_bss_idx, x9_awdl_omac, x9_awdl_bc_widx = 2;
+static bool x9_awdl_bss_active;
+static void
+x9_radio_activate_awdl(x9_wdma *d, const uint8_t mac[6])
+{
+    if (sweet_x9_arg("x9_awdl", 1) != 1) return;
+    uint8_t awdl_mac[6];
+    memcpy(awdl_mac, x9wifi::gAwdlMac, 6);
+    if (!(awdl_mac[0] | awdl_mac[1] | awdl_mac[2] | awdl_mac[3] | awdl_mac[4] | awdl_mac[5])) {
+        memcpy(awdl_mac, mac, 6); awdl_mac[0] |= 0x02; awdl_mac[5] ^= 0x01;   /* same derivation as awdl_create_if */
+    }
+    x9_awdl_bss_idx = x9_cap_sw_bss;
+    x9_awdl_omac = x9_cap_hw_bss;
+    static uint8_t ev[2048];
+    uint8_t dev[16] = { x9_awdl_omac, 0xfe, 0, 0,  0, 0, 12, 0,  1, 0 };
+    memcpy(dev + 10, awdl_mac, 6);
+    int n = x9_wd_unicmd(d, 0x01, 0x07, dev, sizeof dev, 0x01, ev, sizeof ev, 1000);
+    IOLog("X9 AWDL BSS: DEVINFO omac=%u dbdc=all mac=%02x:%02x:%02x:%02x:%02x:%02x -> %s\n",
+        x9_awdl_omac, awdl_mac[0], awdl_mac[1], awdl_mac[2], awdl_mac[3], awdl_mac[4], awdl_mac[5],
+        n > 0 ? "answered" : "no CMD_RESULT");
+    uint8_t bss[4 + 32 + 20] = {};
+    bss[0] = x9_awdl_bss_idx;
+    uint8_t *b = bss + 4;                                          /* BASIC tag */
+    b[0] = 0; b[2] = 32;
+    b[4] = 1; b[5] = x9_awdl_omac; b[6] = x9_awdl_omac; b[7] = 0xff;
+    uint32_t ct = 1u << 17;                                        /* CONNECTION_P2P_DEVICE */
+    memcpy(b + 8, &ct, 4);
+    b[12] = 0;                                                     /* ConnState disconnected (device BSS) */
+    b[13] = x9_cap_wmm_set ? (uint8_t)(x9_cap_wmm_set - 1) : 0;   /* MAX_HW_WMM_INDEX */
+    memcpy(b + 14, awdl_mac, 6);                                   /* BSSID = own MAC */
+    uint16_t bc = x9_awdl_bc_widx;
+    memcpy(b + 20, &bc, 2);
+    uint16_t sta = 0xfe;
+    memcpy(b + 26, &sta, 2);                                       /* u2StaRecIdxOfAP = NOT_FOUND */
+    uint8_t *m = bss + 36;                                         /* MLD tag 0x1a */
+    m[0] = 0x1a; m[2] = 20;
+    m[4] = 0xff; m[5] = (uint8_t)(32 + x9_awdl_bss_idx);
+    memcpy(m + 6, awdl_mac, 6);
+    m[12] = 0xff; m[13] = 0xff;
+    n = x9_wd_unicmd(d, 0x02, 0x07, bss, sizeof bss, 0x01, ev, sizeof ev, 1000);
+    x9_awdl_bss_active = n > 0;
+    IOLog("X9 AWDL BSS: BSSINFO idx=%u omac=%u connType=P2P_DEVICE bcWidx=%u ownMldId=%u -> %s\n",
+        x9_awdl_bss_idx, x9_awdl_omac, x9_awdl_bc_widx, 32 + x9_awdl_bss_idx,
+        n > 0 ? "answered" : "no CMD_RESULT");
+}
+
+
+/* ROC timer glue: executes x9_awdl_roc.h plans on the radio loop thread.
+ * Root cause this exists: the scheduler header was pure logic with no
+ * timer, so no CNM ROC request was ever sent and awdl0 had no airtime.
+ * The glue deliberately runs on the radio loop, not a thread_call: the
+ * loop owns the unicmd command buffer and RX rings, and a second thread
+ * issuing unicmd would race scan/join/data event consumption. The loop
+ * sleep deadline is capped at the next request/abort instant instead.
+ * Grant wait is the same bounded unicmd pattern as the join privilege
+ * (wait <= 16 ms, once per window); a late/denied/no grant aborts at
+ * once so firmware never holds a stale privilege into the next slot.
+ * Arming: the sync/chanseq line calls x9_awdl_roc_arm() with learned
+ * local/peer sequences. Until then, while awdl0 is up, a probe sequence
+ * (slot 0 = ch149 only, ~16 ms per 262 ms period) proves ROC
+ * grant/abort on device without claiming peer sync. x9_awdl=0 disables.
+ * Scan/join preempts: a pending scan/join aborts any held window first,
+ * so ROC privilege never fights the scan channel list. */
+// X9_AWDL_ROC_GLUE_BEGIN
+#include "x9_awdl_roc.h"
+#define X9_AWDL_ROC_TOKEN 0xa1u   /* join privilege uses token 3 on BSS0 */
+static struct x9_awdl_roc_cfg x9_roc_cfg;
+static struct x9_awdl_roc_plan x9_roc_plan;
+static struct x9_awdl_roc_stats x9_roc_stats;
+static bool x9_roc_armed;         /* real sequences from the sync line */
+static bool x9_roc_probe;         /* default ch149 probe while awdl0 up */
+static bool x9_roc_in_window;     /* ROC grant held; abort owed */
+static bool x9_roc_on_chan;       /* STA already on channel; no ROC held */
+static uint8_t x9_roc_dbdc = 0xff;
+static unsigned x9_roc_logs;
+static uint32_t x9_roc_aborts, x9_roc_late_aborts, x9_roc_no_grant;
+
+static uint64_t
+x9_roc_now_us(void)
+{
+    uint64_t ns;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000;
+}
+
+static void
+x9_roc_send_abort(x9_wdma *d, const char *why)
+{
+    uint8_t pl[X9_AWDL_ROC_ABORT_LEN];
+    x9_awdl_roc_build_abort(&x9_roc_cfg, pl);
+    int n = x9_wd_unicmd(d, X9_AWDL_CNM_CMD, 0x06, pl, sizeof pl, 0, nullptr, 0, 0);
+    x9_roc_aborts++;
+    x9_roc_in_window = false;
+    if (x9_roc_logs < 16) {
+        x9_roc_logs++;
+        IOLog("X9 AWDL ROC: abort ch%u (%s) %s; planned=%u granted=%u missed=%u denied=%u aborts=%u\n",
+            x9_roc_plan.channel, why, n == 0 ? "sent" : "not consumed",
+            x9_roc_stats.windows_planned, x9_roc_stats.windows_granted,
+            x9_roc_stats.windows_missed_late, x9_roc_stats.windows_denied, x9_roc_aborts);
+    }
+}
+
+/* Sync/chanseq line entry: learned local/peer sequences + anchor. */
+static void
+x9_awdl_roc_arm(const uint8_t local_seq[X9_AWDL_SEQ_LEN],
+    const uint8_t peer_seq[X9_AWDL_SEQ_LEN], uint64_t anchor_us, uint32_t slot_us)
+{
+    memset(&x9_roc_cfg, 0, sizeof x9_roc_cfg);
+    memcpy(x9_roc_cfg.local_seq, local_seq, X9_AWDL_SEQ_LEN);
+    memcpy(x9_roc_cfg.peer_seq, peer_seq, X9_AWDL_SEQ_LEN);
+    x9_roc_cfg.anchor_us = anchor_us;
+    x9_roc_cfg.slot_us = slot_us;
+    x9_roc_cfg.guard_us = 1000;
+    x9_roc_armed = true;
+    x9_roc_probe = false;
+    IOLog("X9 AWDL ROC: armed with learned sequences slot_us=%u\n",
+        slot_us ? slot_us : X9_AWDL_SLOT_US);
+}
+
+static void
+x9_awdl_roc_disarm(x9_wdma *d)
+{
+    if (x9_roc_in_window) x9_roc_send_abort(d, "disarm");
+    x9_roc_armed = x9_roc_probe = x9_roc_on_chan = false;
+}
+
+/* Action-TX line entry: true only inside a granted/on-channel window. */
+static bool
+x9_awdl_roc_airtime(uint8_t *channel_out, uint8_t *dbdc_out)
+{
+    if (!x9_roc_in_window && !x9_roc_on_chan) return false;
+    if (x9_roc_now_us() >= x9_roc_plan.abort_at_us) return false;
+    if (channel_out) *channel_out = x9_roc_plan.channel;
+    if (dbdc_out) *dbdc_out = x9_roc_dbdc;
+    return true;
+}
+
+/* Next instant the radio loop must wake for ROC, 0 = no deadline. */
+static uint64_t
+x9_awdl_roc_next_deadline_us(void)
+{
+    if (!x9_roc_armed && !x9_roc_probe) return 0;
+    if (x9_roc_in_window || x9_roc_on_chan) return x9_roc_plan.abort_at_us;
+    if (x9_roc_plan.action != X9_AWDL_ROC_NONE) return x9_roc_plan.request_at_us;
+    return 0;
+}
+
+static void
+x9_awdl_roc_tick(x9_wdma *d, uint8_t sta_channel, bool radio_busy)
+{
+    if (sweet_x9_arg("x9_awdl", 1) != 1) {
+        if (x9_roc_in_window) x9_roc_send_abort(d, "x9_awdl=0");
+        x9_roc_on_chan = false;
+        return;
+    }
+    if (!x9_awdl_bss_active) {
+        static bool said;
+        if (!said) { said = true; IOLog("X9 AWDL ROC: AWDL BSS not active; ROC not started\n"); }
+        return;
+    }
+    uint64_t now = x9_roc_now_us();
+    if (!x9_roc_armed && !x9_roc_probe) {
+        if (!x9wifi::gAwdlUp) return;
+        memset(&x9_roc_cfg, 0, sizeof x9_roc_cfg);
+        x9_roc_cfg.local_seq[0] = x9_roc_cfg.peer_seq[0] = 149;
+        x9_roc_cfg.anchor_us = now;
+        x9_roc_cfg.guard_us = 1000;
+        x9_roc_probe = true;
+        IOLog("X9 AWDL ROC: probe armed (slot0 ch149) while awdl0 up; no peer sync yet\n");
+    }
+    if (x9_roc_probe && !x9wifi::gAwdlUp) {
+        if (x9_roc_in_window) x9_roc_send_abort(d, "awdl0 down");
+        x9_roc_probe = x9_roc_on_chan = false;
+        return;
+    }
+    x9_roc_cfg.bss_index = x9_awdl_bss_idx;
+    x9_roc_cfg.token = X9_AWDL_ROC_TOKEN;
+    x9_roc_cfg.sta_channel = sta_channel;
+    x9_roc_cfg.lead_us = x9_awdl_roc_adaptive_lead_us(&x9_roc_stats);
+    if (radio_busy) {                     /* scan/join owns the radio next */
+        if (x9_roc_in_window) x9_roc_send_abort(d, "scan/join preempt");
+        x9_roc_on_chan = false;
+        return;
+    }
+    if (x9_roc_in_window || x9_roc_on_chan) {
+        if (now < x9_roc_plan.abort_at_us) return;
+        if (x9_roc_in_window) {
+            if (now > x9_roc_plan.abort_at_us + x9_awdl_slot_us(&x9_roc_cfg))
+                x9_roc_late_aborts++;
+            x9_roc_send_abort(d, "window end");
+        }
+        x9_roc_on_chan = false;
+        now = x9_roc_now_us();
+    }
+    if (!x9_awdl_roc_plan_next(&x9_roc_cfg, now, &x9_roc_plan)) return;
+    if (x9_roc_plan.request_at_us > now) return;   /* loop deadline wakes us */
+    x9_roc_stats.windows_planned++;
+    if (x9_roc_plan.action == X9_AWDL_ROC_ON_CHANNEL) {
+        x9_roc_on_chan = true;
+        x9_roc_dbdc = 0xff;
+        if (x9_roc_logs < 16) {
+            x9_roc_logs++;
+            IOLog("X9 AWDL ROC: STA already on ch%u; window without ROC\n", x9_roc_plan.channel);
+        }
+        return;
+    }
+    uint8_t pl[X9_AWDL_ROC_REQ_LEN];
+    x9_awdl_roc_build_req(&x9_roc_cfg, &x9_roc_plan, pl);
+    uint64_t sent = x9_roc_now_us();
+    uint64_t remain_ms = x9_roc_plan.abort_at_us > sent
+        ? (x9_roc_plan.abort_at_us - sent) / 1000 : 0;
+    unsigned wait_ms = remain_ms > 16 ? 16 : remain_ms ? (unsigned)remain_ms : 1;
+    static uint8_t ev[512];
+    int n = x9_wd_unicmd(d, X9_AWDL_CNM_CMD, 0x06, pl, sizeof pl, 0x27, ev, sizeof ev, wait_ms);
+    uint64_t got = x9_roc_now_us();
+    if (n < 68) {
+        x9_roc_no_grant++;
+        if (x9_roc_logs < 16) {
+            x9_roc_logs++;
+            IOLog("X9 AWDL ROC: no grant event for ch%u in %u ms (len %d)\n",
+                x9_roc_plan.channel, wait_ms, n);
+        }
+        x9_roc_in_window = true;          /* privilege may land late: release it */
+        x9_roc_send_abort(d, "no grant");
+        return;
+    }
+    uint8_t status = 0xff, dbdc = 0xff;
+    uint32_t interval = 0;
+    bool ok = x9_awdl_roc_parse_grant(ev + 48, (unsigned)n - 48,
+        X9_AWDL_ROC_TOKEN, x9_roc_plan.channel, &status, &dbdc, &interval);
+    if (status == 0xff) {                 /* stray grant, not ours */
+        IOLog("X9 AWDL ROC: stray grant ignored (not token/channel match)\n");
+        x9_roc_in_window = true;
+        x9_roc_send_abort(d, "stray grant");
+        return;
+    }
+    bool usable = x9_awdl_roc_on_grant(&x9_roc_stats, &x9_roc_cfg, &x9_roc_plan,
+        sent, got, status);
+    if (!ok || status != 0) {
+        if (x9_roc_logs < 16) {
+            x9_roc_logs++;
+            IOLog("X9 AWDL ROC: grant denied ch%u status=%u\n", x9_roc_plan.channel, status);
+        }
+        return;
+    }
+    if (!usable) {
+        x9_roc_in_window = true;
+        x9_roc_send_abort(d, "grant too late");
+        return;
+    }
+    x9_roc_in_window = true;
+    x9_roc_dbdc = dbdc;
+    if (x9_roc_logs < 16 || x9_roc_stats.windows_planned % 64 == 0) {
+        if (x9_roc_logs < 16) x9_roc_logs++;
+        IOLog("X9 AWDL ROC: grant ch%u dbdc=%u interval=%u ms latency=%llu us "
+              "planned=%u granted=%u missed=%u denied=%u no_grant=%u late_aborts=%u\n",
+            x9_roc_plan.channel, dbdc, interval, got - sent,
+            x9_roc_stats.windows_planned, x9_roc_stats.windows_granted,
+            x9_roc_stats.windows_missed_late, x9_roc_stats.windows_denied,
+            x9_roc_no_grant, x9_roc_late_aborts);
+    }
+}
+// X9_AWDL_ROC_GLUE_END
+
 /* gen4m nicUniCmdScanReqV2 with Android's values: active, SSID type 1 (wildcard, no list), channel type 4 with
  * 1-13, 36-64, 149-165, func mask 0x11, source 1, zero BSSID, random MAC in MISC. */
 static void
@@ -1970,7 +2498,8 @@ x9_join_rsn(const x9wifi::bss_info *b, uint8_t *out)
 }
 
 static unsigned
-x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype)
+x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype,
+            uint16_t widx, uint8_t omac, uint8_t tgid, uint8_t tx_count, bool force_rts)
 {
     uint32_t dw[8] = {};
     unsigned total = 32 + framelen;
@@ -1979,11 +2508,11 @@ x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype)
      * MGNT_2_CMD_QUE (nic_txd_v5.c nicConnac3TxGetTxDestQueue); rev252bt..ce used 17 (MCU_Q1 | ALTX), and 91.txt
      * still had every Auth unACKed on 5 GHz while firmware probe requests were answered. */
     dw[0] = (total & 0xffff) | ((etoff & 0x7f) << 16) | (2u << 23) | (16u << 25);  /* COMMAND, MCU_Q0|ALTX */
-    dw[1] = (X9_JOIN_WIDX & 0xfff) | ((uint32_t)(x9_join_tgid & 3) << 12) | (2u << 14) | (((machdr >> 1) & 0x1f) << 16)
-        | (0u << 21) | (X9_JOIN_OMAC << 25)
+    dw[1] = (widx & 0xfff) | ((uint32_t)(tgid & 3) << 12) | (2u << 14) | (((machdr >> 1) & 0x1f) << 16)
+        | (0u << 21) | ((uint32_t)omac << 25)
         | (1u << 31);                                          /* FIXED_RATE (Android: Rate mode 1 = MANUAL_DESC) */
     dw[2] = (subtype & 0xf) | (0u << 4) | (0x7fu << 16);       /* subtype, type MGMT 0, life-time max */
-    dw[3] = (30u << 11);                                       /* remaining tx count 30 (Android's Auth TXD), HW SN */
+    dw[3] = ((uint32_t)tx_count << 11);                                       /* remaining tx count 30 (Android's Auth TXD), HW SN */
     dw[5] = X9_JOIN_PID | (1u << 9);                           /* u2DW5_0: PID, TX_STATUS_TO_MCU (-> EVENT_TX_DONE) */
     /* DW6: msdu_count 1, DA_SRC_SEL, fixed-rate index 1 = FIXED_RATE_INDEX_OFDM_6M (Android RateIdx=1), FR_BW 8.
      * VALID_TXD_ARRIVAL_TIME (b28) left clear: MT6653 builds CFG_WIFI_TX_FIXED_RATE_NO_VTA=1. */
@@ -1993,20 +2522,77 @@ x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype)
     dw[6] = (1u << 10) | (1u << 2) | (1u << 3) | (1u << 16) | (8u << 22);
     /* DW7: TXD_LENGTH 1 page (0); FORCE_RTS_CTS b13 (CFG_CONNAC3X_DS_VER >= 3500), as gen4m nicTxSetForceRts for Auth
      * (an AP that never answers then shows TX_DONE status 2 RTS_ERROR instead of 3 MPDU_ERROR). */
-    dw[7] = (1u << 13);
+    dw[7] = force_rts ? (1u << 13) : 0;
     memcpy(buf, dw, 32);
     return total;
 }
 
 /* Send a prebuilt 802.11 mgmt frame (at X9_B_FW+32 already, with TXD space at X9_B_FW) on TX15. */
 static bool
-x9_tx_mgmt(x9_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen)
+x9_tx_mgmt_bss(x9_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen,
+               uint16_t widx, uint8_t omac, uint8_t tgid, uint8_t tx_count, bool force_rts)
 {
     uint8_t *b = d->va + X9_B_FW;
-    unsigned total = x9_txd_mgmt(b, framelen, 24, subtype);
+    unsigned total = x9_txd_mgmt(b, framelen, 24, subtype, widx, omac, tgid, tx_count, force_rts);
     memcpy(b + 32, frame, framelen);
     return x9_wd_tx(d, 15, X9_B_FW, total);
 }
+static bool
+x9_tx_mgmt(x9_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen)
+{
+    /* Station join path unchanged: BSS0 widx/omac, grant TGID, 30 tries, RTS. */
+    return x9_tx_mgmt_bss(d, subtype, frame, framelen, X9_JOIN_WIDX, X9_JOIN_OMAC,
+                          x9_join_tgid, 30, true);
+}
+
+/* AWDL PSF/MIF TX glue: builds action frames (x9_awdl_tx.h) and queues
+ * them on the AWDL BSS (bc widx / omac from x9_radio_activate_awdl),
+ * only inside a granted ROC / on-channel window (x9_awdl_roc_airtime),
+ * because the sync TLV channel must match the actual TX channel and
+ * broadcast action frames must not pollute the STA channel. Broadcast
+ * mgmt gets one TX try and no RTS/CTS (no ACK exists to wait for).
+ * Election TLV payload is not supplied yet (election line owns it), so
+ * MIF currently carries sync+service+chanseq only. Default on with
+ * AWDL; x9_awdl=0 disables. Runs on the radio loop thread. */
+// X9_AWDL_TX_GLUE_BEGIN
+static struct x9_awdl_tx_state x9_awdl_tx_st;
+static unsigned x9_awdl_tx_logs;
+static void
+x9_awdl_tx_tick(x9_wdma *d, const uint8_t mac[6])
+{
+    if (sweet_x9_arg("x9_awdl", 1) != 1 || !x9wifi::gAwdlUp || !x9_awdl_bss_active) return;
+    uint8_t channel = 0, dbdc = 0xff;
+    if (!x9_awdl_roc_airtime(&channel, &dbdc) || !channel) return;
+    uint64_t now = x9_roc_now_us();
+    struct x9_awdl_tx_cfg cfg = {};
+    memcpy(cfg.own_mac, x9wifi::gAwdlMac, 6);
+    if (!(cfg.own_mac[0] | cfg.own_mac[1] | cfg.own_mac[2] |
+          cfg.own_mac[3] | cfg.own_mac[4] | cfg.own_mac[5])) {
+        memcpy(cfg.own_mac, mac, 6); cfg.own_mac[0] |= 0x02; cfg.own_mac[5] ^= 0x01;
+    }
+    cfg.current_channel = channel;
+    if (x9_roc_armed) memcpy(cfg.seq, x9_roc_cfg.local_seq, X9_AWDL_SEQ_ENTRIES);
+    else cfg.seq[0] = channel;   /* probe window only; claim no other EAWs */
+    int subtype = x9_awdl_tx_due(&x9_awdl_tx_st, &cfg, now);
+    if (subtype < 0) return;
+    struct x9_awdl_tx_timing tm;
+    x9_awdl_tx_timing_at(&cfg, x9_awdl_tx_st.anchor_us, now, &tm);
+    static uint8_t fr[X9_AWDL_FRAME_MAX];
+    unsigned n = x9_awdl_build_action(fr, sizeof fr, &cfg, (uint8_t)subtype, &tm,
+                                      (uint32_t)now, (uint32_t)now, x9_awdl_tx_st.seq_ctrl);
+    if (!n) { x9_awdl_tx_st.build_fail++; return; }
+    uint8_t tgid = dbdc <= 1 ? dbdc : (channel > 14 ? 1 : 0);
+    bool ok = x9_tx_mgmt_bss(d, 0xd, fr, n, x9_awdl_bc_widx, x9_awdl_omac, tgid, 1, false);
+    if (ok) x9_awdl_tx_mark_sent(&x9_awdl_tx_st, &cfg, (uint8_t)subtype, now);
+    if (x9_awdl_tx_logs < 16 || (x9_awdl_tx_st.psf_sent + x9_awdl_tx_st.mif_sent) % 256 == 0) {
+        if (x9_awdl_tx_logs < 16) x9_awdl_tx_logs++;
+        IOLog("X9 AWDL TX: %s ch%u len %u %s (psf=%u mif=%u build_fail=%u widx=%u omac=%u tgid=%u)\n",
+              subtype == X9_AWDL_SUBTYPE_MIF ? "MIF" : "PSF", channel, n,
+              ok ? "queued" : "TX FAILED", x9_awdl_tx_st.psf_sent, x9_awdl_tx_st.mif_sent,
+              x9_awdl_tx_st.build_fail, x9_awdl_bc_widx, x9_awdl_omac, tgid);
+    }
+}
+// X9_AWDL_TX_GLUE_END
 
 /* Locate an 802.11 mgmt frame of a given subtype addressed to us inside an RX7/RX4 packet. Returns body offset or 0. */
 static unsigned
@@ -2570,6 +3156,109 @@ x9_tx_data(x9_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8
     return ok;
 }
 
+/* ======================= AWDL data plane (IPv6) =======================
+ * TX: drain the awdl0 queue as QoS-data MPDUs (A3 = AWDL BSSID) on the
+ * second BSS, but only while an ROC window is open -- the ROC line sets
+ * x9_awdl_window_open/x9_awdl_tgid from its grant; x9_awdl_tx_now=1 is
+ * the single-channel probe override. RX: decapsulate peer MPDUs found
+ * in any RX packet (x9_scan_take paths + connected RX7) and inject the
+ * Ethernet/IPv6 frame into awdl0; learn peer MAC<->IPv6 bindings.
+ * Unicast TX still uses the BSS broadcast WTBL entry (bcWidx) until a
+ * per-peer STAREC line lands -- logged, not hidden. */
+static struct x9_awdld_counters x9_awdld_c;
+static struct x9_awdld_peers x9_awdld_peer_tab;
+volatile bool x9_awdl_window_open;
+static uint8_t x9_awdl_tgid;
+static unsigned x9_awdld_tx_logs, x9_awdld_rx_logs, x9_awdld_gate_logs;
+
+static bool
+x9_tx_awdl_data(x9_wdma *d, const uint8_t *eth, unsigned len)
+{
+    static uint8_t mpdu[X9_AWDLD_HDR_LEN + 8 + X9_AWDLD_MTU];
+    unsigned ml = x9_awdld_encap(eth, len, x9wifi::gAwdlMac, mpdu, sizeof mpdu);
+    if (!ml) { x9_awdld_c.tx_drop_bad++; return false; }
+    uint8_t *b = d->va + X9_B_FW;
+    memcpy(b + 32, mpdu, ml);
+    uint32_t dw[8];
+    x9_awdld_txd(dw, ml, x9_awdld_tid(eth, len), (eth[0] & 1) != 0,
+                 x9_awdl_bc_widx, x9_awdl_tgid, x9_awdl_omac);
+    memcpy(b, dw, 32);
+    bool ok = x9_wd_tx(d, 15, X9_B_FW, 32 + ml);
+    if (ok) {
+        x9_awdld_c.tx_sent++;
+        x9wifi::gAwdlTxFrames++;
+        struct x9_awdld_peer *p = x9_awdld_peer_find(&x9_awdld_peer_tab, eth);
+        if (p) p->tx++;
+    }
+    if (x9_awdld_tx_logs++ < 8)
+        IOLog("X9 AWDL DATA: TX %s len %u to %02x:%02x:%02x:%02x:%02x:%02x nh %u tid %u widx %u tgid %u\n",
+              ok ? "queued-to-fw" : "FAILED", len, eth[0], eth[1], eth[2], eth[3], eth[4], eth[5],
+              len >= 14 + 7 ? eth[14 + 6] : 0, x9_awdld_tid(eth, len), x9_awdl_bc_widx, x9_awdl_tgid);
+    return ok;
+}
+
+static void
+x9_awdl_data_drain(x9_wdma *d)
+{
+    using namespace x9wifi::fake;
+    if (!x9wifi::awdl_enabled() || !lock) return;
+    bool gate = x9_awdl_bss_active &&
+                (x9_awdl_window_open || sweet_x9_arg("x9_awdl_tx_now", 0) == 1);
+    static uint8_t frame[AWDL_TXQ_MAX];
+    for (unsigned k = 0; k < 16; k++) {
+        unsigned fl = 0;
+        bool expired = false, queued = false;
+        IOLockLock(lock);
+        if (awdl_txq_head != awdl_txq_tail) {
+            queued = true;
+            if (x9_ms_since(awdl_txq_at[awdl_txq_tail]) > 2000) {
+                expired = true;
+                awdl_txq_tail = (awdl_txq_tail + 1) % AWDL_TXQ_N;
+            } else if (gate) {
+                fl = awdl_txq_len[awdl_txq_tail];
+                memcpy(frame, awdl_txq[awdl_txq_tail], fl);
+                awdl_txq_tail = (awdl_txq_tail + 1) % AWDL_TXQ_N;
+            }
+        }
+        IOLockUnlock(lock);
+        if (expired) { x9_awdld_c.tx_expired++; continue; }
+        if (!queued) break;
+        if (!fl) {   /* head frame is fresh but the window is closed */
+            if (x9_awdld_gate_logs++ < 4)
+                IOLog("X9 AWDL DATA: tx queued, ROC window closed (bss_active=%d); holding, expires in 2 s\n",
+                      x9_awdl_bss_active ? 1 : 0);
+            break;
+        }
+        x9_tx_awdl_data(d, frame, fl);
+    }
+}
+
+/* Deliver one validated Ethernet/IPv6 peer frame into awdl0. */
+static void
+x9_rx_awdl_eth(const uint8_t *eth, unsigned len)
+{
+    x9_awdld_c.rx_frames++;
+    if (eth[0] & 1) x9_awdld_c.rx_mcast++;
+    x9_awdld_peer_learn(&x9_awdld_peer_tab, eth, len, x9_ms_since(0));
+    if (x9_awdld_rx_logs++ < 8)
+        IOLog("X9 AWDL DATA: RX len %u from %02x:%02x:%02x:%02x:%02x:%02x nh %u peers %u -> awdl0\n",
+              len, eth[6], eth[7], eth[8], eth[9], eth[10], eth[11],
+              len >= 14 + 7 ? eth[14 + 6] : 0,
+              x9_awdld_peer_count(&x9_awdld_peer_tab, x9_ms_since(0), 60000));
+    x9wifi::awdl_rx_inject(eth, len);
+}
+
+static bool
+x9_rx_awdl_data(const uint8_t *p, unsigned n)
+{
+    if (!x9wifi::awdl_enabled()) return false;
+    static uint8_t eth[X9_AWDLD_ETH_MAX];
+    unsigned el = x9_awdld_find_rx(p, n, x9wifi::gAwdlMac, eth, sizeof eth);
+    if (!el) return false;
+    x9_rx_awdl_eth(eth, el);
+    return true;
+}
+
 /* ======================= rev252cm6: WPA2 stage 2, 4-way handshake + keys ======================= *
  * gen4m order (android-join-2 kmsg 55.93, RUC-Mobile 802.1X): M1 (KeyInfo 0x008a) -> M2 (0x010a) -> M3 (0x13ca)
  * -> PTK install (STAREC INSTALL_KEY_V3, wlanIdx = the AP's, pairwise CCMP-128 TK 16 B) -> M4 (0x030a) -> GTK
@@ -2973,6 +3662,14 @@ x9_rx_data(x9_wdma *d, const uint8_t *p, unsigned n, const uint8_t mac[6], const
         else if (dw2 & (1u << 7)) {                            /* HEADER_TRAN: Ethernet II already (FW decrypted) */
             unsigned el = cnt - off;
             if (el > sizeof x9_drx_eth) x9_drx_bad++;
+            else if (!memcmp(p + off, x9wifi::gAwdlMac, 6)) {
+                /* FW translated an AWDL-BSS frame to Ethernet: dst is the
+                 * AWDL MAC, so this is awdl0 traffic, never en0's. */
+                memcpy(x9_drx_eth, p + off, el);
+                if (x9_awdld_check_eth(x9_drx_eth, el) == X9_AWDLD_OK)
+                    x9_rx_awdl_eth(x9_drx_eth, el);
+                else x9_awdld_c.rx_bad++;
+            }
             else if (memcmp(p + off, mac, 6) && !(p[off] & 1)) x9_drx_other++;
             else { memcpy(x9_drx_eth, p + off, el); r = el; }
         } else r = x9_rx_80211(p + off, cnt - off, mac);
@@ -3093,6 +3790,8 @@ x9_wifi_radio_loop(x9_wdma *d)
     if (sweet_x9_arg("x9_wifi_domain", 1) == 1) x9_radio_domain(d);   /* Android: rlmDomainSendCmd, then NVRAM */
     x9_radio_nvram(d);                                   /* Android: wlanLoadManufactureData before networks */
     x9_radio_activate(d, mac);
+    x9_radio_activate_awdl(d, mac);   /* second BSS for software AWDL; failure non-fatal */
+    x9_awdl_rx_filter_on(d);           /* action-frame RX filter for AWDL probe */
     IOLockLock(lock);
     rcount = 0;
     realUp = true;
@@ -3110,14 +3809,31 @@ x9_wifi_radio_loop(x9_wdma *d)
         bool conn = status.state == x9wifi::STA_UP;
         if (!scanReq && !joinReq && txq_head == txq_tail) {
             uint64_t dl;                                       /* associated: poll the RX rings every 4 ms */
-            clock_interval_to_deadline(conn ? 4 : 200, kMillisecondScale, &dl);
+            unsigned sleep_ms = conn ? 4 : 200;
+            uint64_t roc_dl = x9_awdl_roc_next_deadline_us();  /* ROC request/abort instants */
+            if (roc_dl) {
+                uint64_t roc_now = x9_roc_now_us();
+                unsigned until = roc_dl > roc_now
+                    ? (unsigned)((roc_dl - roc_now + 999) / 1000) : 1;
+                if (until < sleep_ms) sleep_ms = until ? until : 1;
+            }
+            clock_interval_to_deadline(sleep_ms, kMillisecondScale, &dl);
             IOLockSleepDeadline(lock, (event_t)&scanReq, dl, THREAD_UNINT);
         }
         conn = status.state == x9wifi::STA_UP;
         uint8_t cbssid[6];
         memcpy(cbssid, status.bssid, 6);
+        uint16_t cfreq = status.freq_mhz;
+        bool roc_busy = scanReq || joinReq || leaveReq;
         const x9wifi::sta_events *dev = events;
         IOLockUnlock(lock);
+        {   /* AWDL ROC timer tick (radio-loop owned unicmd; see glue above) */
+            uint8_t sta_ch = !conn || !cfreq ? 0
+                : cfreq >= 4900 ? (uint8_t)((cfreq - 5000) / 5)
+                                : (uint8_t)((cfreq - 2407) / 5);
+            x9_awdl_roc_tick(d, sta_ch, roc_busy);
+            x9_awdl_tx_tick(d, mac);   /* PSF/MIF inside the ROC window */
+        }
         if (conn) {
             /* rev252cm: send what if_output queued, then deliver what the rings hold */
             for (unsigned k = 0; k < 32; k++) {
@@ -3132,6 +3848,7 @@ x9_wifi_radio_loop(x9_wdma *d)
                 if (!fl) break;
                 x9_tx_data(d, mac, cbssid, txf, fl);
             }
+            x9_awdl_data_drain(d);   /* no-op unless an ROC window is open */
             if (whKick) {          /* rev252cm6: the 1X PMK arrived while an M1 was stored: start the handshake */
                 IOLockLock(lock);
                 whKick = false;
@@ -3175,6 +3892,7 @@ x9_wifi_radio_loop(x9_wdma *d)
                 if ((rxd0 >> 27) != 7 || (ev[36] != 0x2d && ev[36] != 0x01)) {
                     unsigned el = x9_rx_data(d, ev, cap, mac, cbssid);   /* data on RX7 too (M1 can arrive here) */
                     if (el) { if (dev && dev->rx) dev->rx(x9_drx_eth, el); continue; }
+                    if (x9_rx_awdl_data(ev, cap)) continue;   /* AWDL peer data on RX7 */
                     int kr = x9_rx_kick(ev, cap, mac, cbssid);
                     if (kr >= 0) { kick = kr; continue; }
                 }
@@ -3248,6 +3966,7 @@ x9_wifi_radio_loop(x9_wdma *d)
         /* keep the rings moving between scans (associated: the data path above drains them) */
         const uint8_t *pk;
         int pn;
+        if (!conn) x9_awdl_data_drain(d);
         while (!conn && (pn = x9_r4_try(d, &pk)) >= 0) { x9_scan_take(pk, (unsigned)pn); x9_r4_done(d); }
         while (!conn && (pn = x9_wd_rx7_try(d, ev, sizeof ev)) >= 0) {
             uint32_t rxd0;

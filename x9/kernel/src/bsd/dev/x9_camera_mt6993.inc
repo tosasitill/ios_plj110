@@ -115,7 +115,7 @@ static uint32_t cam_rr(vm_offset_t base, unsigned off)
  * SMI guard 1437 calls/18.5 s before stream-on, ~55 s start). Failures are
  * never cached; external changes are still caught within the window. */
 static uint64_t cam_rw_count;
-#define CAM_GUARD_REUSE_NS 20000000ull
+#define CAM_GUARD_REUSE_NS 500000000ull
 static void cam_rw(vm_offset_t base, unsigned off, uint32_t value)
 {
     cam_rw_count++;
@@ -278,12 +278,12 @@ static int cam_bus_controls(struct cam_probe_bus *b, bool restoring)
     }
     return 0;
 }
-static int cam_bus_control_write(struct cam_probe_bus *b, unsigned reg, uint32_t value,
-                                  bool restoring)
+static int cam_bus_control_write_impl(struct cam_probe_bus *b, unsigned reg, uint32_t value,
+                                       bool restoring, bool check_controls)
 {
     unsigned i=0;while(i<CAM_I2C_SAVED_COUNT && cam_i2c_saved_regs[i]!=reg)i++;
     if(i==CAM_I2C_SAVED_COUNT || !b->owned)return CAM_FAIL(EINVAL);
-    int e=cam_bus_controls(b,restoring);if(e)return e;
+    if(check_controls) { int e=cam_bus_controls(b,restoring);if(e)return e; }
     uint32_t before=cam_rr(b->base,reg),bit=1u<<i;
     if(before!=b->expected[i] && !(restoring && (b->uncertain&bit) && before==b->prior[i]))
         return cam_bus_conflict(b,reg,b->expected[i],before);
@@ -304,6 +304,11 @@ static int cam_bus_control_write(struct cam_probe_bus *b, unsigned reg, uint32_t
     b->uncertain&=~bit;if(restoring)b->dirty&=~bit;
     return 0;
 }
+static int cam_bus_control_write(struct cam_probe_bus *b, unsigned reg, uint32_t value,
+                                  bool restoring)
+{ return cam_bus_control_write_impl(b,reg,value,restoring,true); }
+static int cam_bus_control_write_batch(struct cam_probe_bus *b, unsigned reg, uint32_t value)
+{ return cam_bus_control_write_impl(b,reg,value,false,false); }
 #include "x9_camera_i2c_timing.inc"
 static int cam_bus_take(struct cam_probe_bus *b)
 {

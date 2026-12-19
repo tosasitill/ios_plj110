@@ -37,7 +37,9 @@ struct Slots {
 
 impl Slots {
     fn with_cap(cap: u32) -> Self {
-        Self { cap, next: 0, free: Vec::new() }
+        // Reserve slot 0 as the invalid/null MTLResourceID sentinel so
+        // ArgumentEncoder and shaders can test `id != 0`.
+        Self { cap, next: 1.min(cap), free: Vec::new() }
     }
     fn take(&mut self) -> Option<u32> {
         if let Some(s) = self.free.pop() {

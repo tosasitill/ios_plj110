@@ -251,8 +251,8 @@ static bool x9nmv2_wants_reflection(MTLPipelineOption o) { return o & (MTLPipeli
 }
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return 0; }   // tile shading is not supported
 - (BOOL)threadgroupSizeMatchesTileSize { return NO; }
-- (NSUInteger)imageblockSampleLength { return 0; }
-- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return 0; }
+- (NSUInteger)imageblockSampleLength { return _imageblockSampleLength; }
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return _imageblockSampleLength * d.width * d.height * d.depth * (_sampleCount ?: 1); }
 - (BOOL)supportIndirectCommandBuffers { return _supportICB; }
 - (NSUInteger)maxTotalThreadsPerObjectThreadgroup { return 0; }   // mesh/object shaders are not supported
 - (NSUInteger)maxTotalThreadsPerMeshThreadgroup { return 0; }
@@ -454,6 +454,7 @@ static X9NMV2RenderPipelineState *x9nmv2_new_render_pipeline(id device, MTLRende
     p->_depthFormat = pd.depth_format;
     p->_stencilFormat = pd.stencil_format;
     p->_sampleCount = pd.sample_count;
+    if (fs && fs->_result.reflection.fb_fetch_mask) { uint32_t bytes=0; for (uint32_t i=0;i<8;++i) if (fs->_result.reflection.fb_fetch_mask & (1u<<i)) bytes += (p->_colorFormats[i]==MTLPixelFormatRGBA16Float||p->_colorFormats[i]==MTLPixelFormatRGBA16Unorm||p->_colorFormats[i]==MTLPixelFormatRGBA16Sint||p->_colorFormats[i]==MTLPixelFormatRGBA16Uint)?8:(p->_colorFormats[i]==MTLPixelFormatRGBA32Float||p->_colorFormats[i]==MTLPixelFormatRGBA32Sint||p->_colorFormats[i]==MTLPixelFormatRGBA32Uint)?16:4; p->_imageblockSampleLength=bytes; }
     p.label = d.label;
     if (reflection && x9nmv2_wants_reflection(options)) {
         X9NMV2RenderPipelineReflection *refl = [X9NMV2RenderPipelineReflection new];

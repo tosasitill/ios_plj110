@@ -78,11 +78,16 @@ static int reboot_halt_restart(unsigned int type)
   uint32_t wanted = reboot_mode_value(before);
   reboot_mode_write(wanted);
   uint32_t actual = reboot_mode_read();
-  printf("X9 BOOTLOADER: 1c010024 %08x -> %08x (read %08x); TOPRGU SWRST\n",
+  printf("X9 BOOTLOADER: 1c010024 %08x -> %08x (read %08x); PSCI SYSTEM_RESET\n",
       before, wanted, actual);
-  /* PSCI SYSTEM_RESET is classified by LK as an ordinary reboot and the
-   * bootloader magic is ignored; TOPRGU SWRST is the abnormal-reset path
-   * LK classifies via the mode bits, so it is the primary reset. */
+  __asm__ volatile("dsb sy" ::: "memory");
+  {
+   register uint64_t x0 __asm__("x0") = 0x84000009u;
+   __asm__ volatile("smc #0" : "+r"(x0) ::
+       "x1", "x2", "x3", "x4", "x5", "x6", "x7", "x8", "x9",
+       "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "memory");
+  }
+  printf("X9 BOOTLOADER: PSCI SYSTEM_RESET returned; watchdog fallback\n");
   reboot_watchdog_reset();
  }
  return prior_halt_restart ? prior_halt_restart(type) : -1;
@@ -185,8 +190,38 @@ static void emit(unsigned key,int down) {
  sweet_hid_key((int)key,down);
  printf("X9 KEYS: key=%u %s HID dispatched\n",key,down?"down":"up");
 }
+/* OPPO Snap Key (left side, oplus_magic_key in captured DT): GPIO14 on
+ * pinctrl 0x1002d000, pin14 mode0, active-low, debounce 32ms, wakeup.
+ * Mapped to iOS Action Button (key 4); driver emits raw down/up only,
+ * long-press semantics belong to SpringBoard. Default on, x9_action_key=0 off. */
+static vm_offset_t action_gpio;
+static int action_state=-1,action_candidate=-1,action_stable;
+static uint32_t agr(unsigned off){return *(volatile uint32_t *)(action_gpio+off);}
+static void action_init(void){
+ if(sweet_x9_arg("x9_action_key",1)!=1)return;
+ action_gpio=ml_io_map(0x1002d000,0x1000);
+ if(!action_gpio){printf("X9 ACTION: gpio map failed; disabled\n");return;}
+ unsigned mode=(agr(0x330)>>16)&31;
+ if(mode!=0){printf("X9 ACTION: GPIO14 mode=%u !=0 fail-closed; disabled\n",mode);action_gpio=0;return;}
+ /* DIR bank 0x000 clear bit14 via CLR offset +8: input. */
+ *(volatile uint32_t *)(action_gpio+8)=1u<<14;
+ __asm__ volatile("dsb sy" ::: "memory");
+ action_state=action_candidate=((agr(0x200)>>14)&1)?0:1;
+ printf("X9 ACTION: GPIO14 mode0 input din=%u initial %s; polling with keys 8ms debounce 32ms\n",
+     (agr(0x200)>>14)&1,action_state?"down":"up");
+}
+static void action_poll(void){
+ if(!action_gpio)return;
+ int down=((agr(0x200)>>14)&1)?0:1;
+ if(down!=action_candidate){action_candidate=down;action_stable=1;return;}
+ if(++action_stable<4||down==action_state)return;
+ action_state=down;
+ printf("X9 ACTION: GPIO14 %s\n",down?"down":"up");
+ emit(4,down);
+}
 static void run(void) {
  uint8_t id=0,en=0,events=0,raw=0;
+ action_init();
  key_pmif=ml_io_map(0x1c01a000,0x1000);
  if(!key_pmif)return;
  printf("X9 KEYS: PMIF-M init=%08x sta=%08x SID4\n",kr(0),kr(0x8a8));
@@ -201,6 +236,7 @@ static void run(void) {
  }
  printf("X9 KEYS: ready power/volume-up/volume-down, latched IRQ polling 8ms\n");
  for(;;) {
+  action_poll();
   /* Key latency triage: the poll shares X9PMIF with gauge/RTC/modem/camera; report any read
    * that waited longer than 20 ms so a late HID event can be attributed. */
   uint64_t t0=mach_absolute_time();
@@ -230,6 +266,7 @@ static void run(void) {
   thread_block(THREAD_CONTINUE_NULL);
  }
  for(unsigned k=0;k<3;k++)emit(k,0);
+ emit(4,0);
  printf("X9 KEYS: transport failed sta=%08x; all held keys released, stopped\n",kr(0x8a8));
 }
 static void worker(void *arg,wait_result_t result) {

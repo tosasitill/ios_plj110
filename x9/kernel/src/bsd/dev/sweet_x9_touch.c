@@ -89,17 +89,15 @@ static int spi_prepare(void)
  }
  /* mtk_spi_reset: peripheral software reset, not a touch IC reset. */
  wr(0x18,1u<<2);wr(0x18,0);
- /* 26MHz / (2+2) = 6.5MHz SCLK (captured DT max 19MHz; Android
-  * spi-mt65xx div=4 gives sck_time=2). The old 406250Hz divider made
-  * one ~111-byte report read take ~2.2ms, capping the sample rate
-  * near 128Hz and adding milliseconds of latency. setup/hold/idle
-  * ticks are parent-clock cycles, unchanged. */
- wr(0,0x003f003f);wr(4,63);wr(0x28,0x00010001);
+ /* 26 MHz / (32+32) = 406250 Hz. At 6.5 MHz the S3910 startup
+  * header reads 4a 20 38 00 instead of a5 10 1c 00 on PLJ110. */
+ const uint32_t cfg2=0x001f001f;
+ wr(0,0x003f003f);wr(4,63);wr(0x28,cfg2);
  wr(0x40,0);wr(0x68,0);wr(0x24,1);
  wr(0x5c,(rd(0x5c)&~0x3fu)|0x12u); /* pad1 RX/TX slice */
- printf("X9 TOUCH: SPI6 ready cfg0=%08x cfg2=%08x slice=%08x pins=%08x reset=%08x clock=6500000Hz\n",
+ printf("X9 TOUCH: SPI6 ready cfg0=%08x cfg2=%08x slice=%08x pins=%08x reset=%08x clock=406250Hz\n",
    rd(0),rd(0x28),rd(0x5c),pins,mmrd(peri,0));
- if(rd(0)!=0x003f003f||rd(0x28)!=0x00010001||(rd(0x5c)&0x3f)!=0x12||
+ if(rd(0)!=0x003f003f||rd(0x28)!=cfg2||(rd(0x5c)&0x3f)!=0x12||
    !(mmrd(touch_iocfg,0x60)&(1u<<17)))return -1;
  return 0;
 }

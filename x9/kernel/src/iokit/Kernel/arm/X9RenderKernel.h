@@ -79,7 +79,7 @@ struct X9RenderContext {
  X9RenderResource resources[X9_RENDER_KERNEL_MAPPINGS];
  X9RenderVMEntry mappings[X9_RENDER_KERNEL_MAPPINGS];
  uint64_t allocated_bytes,next_submission,completed_submission;
- uint32_t next_handle,mapping_count;
+ uint32_t next_handle,mapping_count,resource_high_water;
  /* Live-resource telemetry window (X9 RENDER LIVE), under the context lock. */
  uint64_t live_report_at,window_alloc_bytes,window_release_bytes;
  uint32_t window_allocs,window_releases;

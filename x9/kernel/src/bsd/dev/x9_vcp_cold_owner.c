@@ -15,6 +15,7 @@
 #include "x9_vcp_cold_owner.h"
 
 extern int sweet_early_is_x9(void);
+extern int sweet_x9_arg(const char *, int);
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void IOSleep(unsigned int);
 
@@ -197,6 +198,10 @@ static int boot_resources_retired(void *cookie, uint64_t epoch)
 void sweet_x9_vcp_boot_init(void)
 {
     if (!sweet_early_is_x9()) return;
+    /* Defer early-boot VCP MM power acquire by default: booting MMUP/VCP0 at
+     * ~0.3 s (inside UFS init) hits HWCCF IRQ vote timeout (err 19) and
+     * asserts MMUP, wedging MM_2 bit 3 for Camera. Opt in with x9_vcp_boot_early=1. */
+    if (sweet_x9_arg("x9_vcp_boot_early", 0) != 1) return;
     lck_mtx_lock(&vcp_boot_lock);
     if (boot.state != X9_VCP_BOOT_UNINIT) { lck_mtx_unlock(&vcp_boot_lock); return; }
     uint32_t smc_a0 = 0;

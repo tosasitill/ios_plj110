@@ -211,7 +211,7 @@ static int32_t env_get_var(const MinimalACMRegistry *reg,
     }
 
     *inOutSize = 0u;
-    return kMinimalACMStatusNotFound;
+    return kMinimalACMStatusVariableUnset;
 }
 
 static int32_t context_get_data(MinimalACMContextSlot *ctx,
@@ -415,16 +415,22 @@ int32_t minimal_acm_registry_perform_command(MinimalACMRegistry *reg,
                     return kMinimalACMStatusNotFound;
                 }
                 /*
-                 * Fail-closed policy evaluation:
-                 *   out[0..3]   = 0 (satisfied = false -> prompt user for credential)
-                 *   out[4..7]   = 1 (leaf credential requirement type)
-                 *   out[8..11]  = 0 (state = unsatisfied)
-                 *   out[12..15] = 0 (priority)
-                 *   out[16..19] = 0 (payload length = 0)
+                 * 24A446 LocalAuthenticationCore DeserializeRequirement
+                 * (0x2068bd114) / CreateRequirement(type=1):
+                 *   out[0..3]   = 1 (satisfied = true; SWEET/X9 has no passcode)
+                 *   out[4..7]   = 1 (type = kACMRequirementTypePassphrase)
+                 *   out[8..11]  = 2 (state = satisfied)
+                 *   out[12..15] = 1 (flags = 1)
+                 *   out[16..19] = 4 (payload_len = 4; <4 fails with -16)
+                 *   out[20..23] = 0 (4-byte type=1 payload)
                  */
                 uint8_t resp[MINIMAL_ACM_VERIFY_POLICY_OUTSIZE];
                 memset(resp, 0, sizeof(resp));
-                resp[4] = 1u;
+                write_le32(resp + 0u, 1u);
+                write_le32(resp + 4u, 1u);
+                write_le32(resp + 8u, 2u);
+                write_le32(resp + 12u, 1u);
+                write_le32(resp + 16u, 4u);
                 memcpy(outBuf, resp, sizeof(resp));
                 *inOutSize = sizeof(resp);
                 return kMinimalACMStatusSuccess;

@@ -147,9 +147,10 @@ def mailbox():
     try:
         step('plugins', 'python3.13', '-I', 'x9/build/build.py', 'plugins', '--revision', str(n),
              '--plugin-arch', 'arm64e', '--name', name, SDKROOT=query('xcrun', '--sdk', 'macosx', '--show-sdk-path'))
+        corefp_extra = ['--extra-root', OUT / 'corefp-root'] if (OUT / 'corefp-root').is_dir() else []
         step('package', 'python3.13', '-I', 'x9/build/scripts/package-plugins.py',
              '--base-package', OUT / name / 'plugin-package', '--extra-root', OUT / 'sil-root',
-             '--extra-root', APPSYNC / 'root', '--out', target)
+             '--extra-root', APPSYNC / 'root', *corefp_extra, '--out', target)
         require(package()[0] == target, '插件版本错误')
         verify_appsync_packaged()
     except BaseException:
@@ -159,9 +160,11 @@ def mailbox():
 
 
 def compile_boot(ident):
+    step("tunings27", "python3.13", "-I", "x9/audio/tunings27.py")
     # Refresh all three D93 HAL headers before copying any private fallbacks.
     # Otherwise a thin arm64 microphone snapshot is silently embedded on a fresh worktree.
     for unit, script, flags in [
+        ('display', 'display/build.py', ['--arch', 'arm64e']),
         ('audio', 'audio/build.py', ['--arch', 'arm64e', '--embed']),
         ('microphone', 'audio/build-microphone.py', ['--arch', 'arm64e']),
         ('haptic', 'haptic/build.py', ['--arch', 'arm64e']),
@@ -171,6 +174,7 @@ def compile_boot(ident):
         ('bluetool27', 'bluetooth/build_bluetool27_daemon.py', []),
         ('vendor27', 'bluetooth/build_vendor27.py', []),
         ('safariasset', 'safari/build_safari_asset.py', []),
+        ('appleauth', 'apple-auth/build_staging.py', []),
     ]:
         step(unit, 'python3.13', '-I', f'x9/{script}', '--developer-dir', cfg['developer_dir'],
              '--out', work / unit, *flags)
@@ -183,6 +187,8 @@ def compile_boot(ident):
             (HEADER.parent / src.name).write_bytes(src.read_bytes())
     ensure_appsync()
     verify_appsync_packaged()
+    step('installer-app', 'python3.13', '-I', 'x9/build/scripts/gen-installer-app.py',
+         APPSYNC / 'root/Applications/X9Installer.app')
     mav = HEADER.parent / 'x9_baseband_mav24.inc'
     require(mav.exists() and 'X9_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24（.local/x9/ios27/generated）')
     name = f'{work.name}-r{revision()}'
@@ -210,9 +216,43 @@ def stamp(path):
     return [st.st_ino, st.st_size, st.st_mtime_ns]
 
 
-def rows(tool):
-    lines = query(tool, 'devices').splitlines()
-    return [line.split() for line in lines if line.strip() and not line.startswith('List of devices attached')]
+import socket as _socket
+
+
+def adb_reset():
+    cur = int(os.environ.get('ANDROID_ADB_SERVER_PORT', '5037'))
+    sp.run(['adb', 'kill-server'], stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=10)
+    sp.run(['pkill', '-x', 'adb'], stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=5)
+    time.sleep(0.3)
+    # Try current port first, then enumerate free ports 5037..5099 if smartsocket EADDRINUSE
+    candidates = [cur] + [p for p in range(5037, 5100) if p != cur]
+    for port in candidates:
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        try:
+            s.bind(('127.0.0.1', port))
+        except OSError:
+            continue
+        finally:
+            s.close()
+        os.environ['ANDROID_ADB_SERVER_PORT'] = str(port)
+        r = sp.run(['adb', 'start-server'], stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=15)
+        if r.returncode == 0:
+            if port != cur:
+                print(f'adb port switched {cur} -> {port}', flush=True)
+            return
+
+
+def rows(tool, retry_adb=True):
+    try:
+        lines = query(tool, 'devices').splitlines()
+    except (sp.CalledProcessError, sp.TimeoutExpired):
+        if tool == 'adb' and retry_adb:
+            adb_reset()
+            return rows(tool, retry_adb=False)
+        raise
+    out = [line.split() for line in lines if line.strip() and not line.startswith('List of devices attached')
+           and not line.startswith('* ')]
+    return out
 
 
 def android():
@@ -274,9 +314,9 @@ def restore():
     require(RESTORE.is_file() and RESTORE.stat().st_size == LIMIT, 'Android 恢复镜像大小错误')
     enter()
     flash(RESTORE)
-    for _ in range(120):
+    for tick in range(120):
         time.sleep(2)
-        found = rows('adb')
+        found = rows('adb', retry_adb=(tick > 0 and tick % 10 == 0))
         if not found:
             continue
         require(len(found) == 1 and found[0][0] == serial, 'Android 目标不匹配')

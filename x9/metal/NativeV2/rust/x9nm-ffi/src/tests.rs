@@ -461,6 +461,21 @@ pub(crate) fn stats(dev: *mut X9nmDevice) -> X9nmMemoryStats {
 }
 
 #[test]
+fn index_buffer_tail_is_mapped_but_not_exposed() {
+    let (m, dev) = open(Mock::default());
+    let mut info = X9nmResourceInfo::default();
+    let mut first = None;
+    for _ in 0..2 {
+        assert_eq!(unsafe { x9nm_buffer_create(dev, 0x40000, &mut info) }, OK);
+        assert_eq!(info.bytes, 0x40000);
+        assert!(m.lock().unwrap().mappings.contains(&(info.bo_handle, 0, info.gpu_va, 0x44000)));
+        assert_eq!(*first.get_or_insert(info.bo_handle), info.bo_handle);
+        assert_eq!(unsafe { x9nm_resource_release(dev, info.id) }, OK);
+    }
+    unsafe { x9nm_device_close(dev) };
+}
+
+#[test]
 fn buffers_slab_pool_and_deferred_release() {
     let (m, dev) = open(Mock { async_submit: true, ..Default::default() });
     let mut q = 0;

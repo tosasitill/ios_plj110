@@ -610,7 +610,10 @@ SweetHIDTouch::touch(int finger, bool down, int x, int y)
 	collection->release();
 }
 
-/* key: 0 power (side button), 1 volume up, 2 volume down, 3 home */
+/* key: 0 power (side button), 1 volume up, 2 volume down, 3 home,
+ * 4 Action Button (OPPO Snap Key GPIO14). Action usage not publicly
+ * documented; default Consumer Mute 0xe2 (ringer-switch legacy usage),
+ * overridable via x9_action_usage=<decimal> for device A/B. */
 extern "C" void
 sweet_hid_key(int key, int down)
 {
@@ -619,7 +622,17 @@ sweet_hid_key(int key, int down)
 		kHIDUsage_Csmr_VolumeDecrement, kHIDUsage_Csmr_Menu,
 	};
 
-	if (gSweetButtons && key >= 0 && key < (int)(sizeof(usages) / sizeof(usages[0]))) {
+	if (!gSweetButtons)
+		return;
+	if (key == 4) {
+		static int actionUsage = -1;
+		if (actionUsage < 0) {
+			actionUsage = sweet_x9_arg("x9_action_usage", 0xe2);
+			IOLog("SWEET HID: action button usage=0x%x page=consumer\n",
+			    actionUsage);
+		}
+		gSweetButtons->key((UInt32)actionUsage, down != 0);
+	} else if (key >= 0 && key < (int)(sizeof(usages) / sizeof(usages[0]))) {
 		gSweetButtons->key(usages[key], down != 0);
 	}
 }

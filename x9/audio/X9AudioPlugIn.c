@@ -5,7 +5,7 @@
 // "Hawking" companion) follows HakiOS userland/src/audio_plugin.c
 // (xm6661885/hakios-xnu-kernel-umi-fixes 05f7477, MIT, LICENSE.hakios).
 // X9: output-only, split RO control/RW producer, bounded seqlock snapshots,
-// hardware readiness, explicit unmapping, no shared-cache patches or hooks.
+// hardware readiness, explicit unmapping, CoreAudio host clock synchronization.
 #include <CoreAudio/AudioServerPlugIn.h>
 #include "hal_frames.h"
 #include <CoreFoundation/CoreFoundation.h>
@@ -54,7 +54,7 @@ static uint32_t gVolumeBits = 0x3f800000;
 static uint32_t gStreamActive = 1;
 static UInt32 gIoUsers;
 static int gStopFailed;
-static bool gReady, gIOFault, gControlDirty;
+static bool gGuardedAP, gReady, gIOFault, gControlDirty;
 static uint32_t gGeneration;
 static uint64_t gActiveAnchor, gActiveTicks;
 static uint32_t gLeadFrames = X9_AUDIO_PREFILL_MIN;
@@ -170,11 +170,12 @@ static bool controlValid(const X9AudioControl *s) {
         s->ring_frames == X9_AUDIO_RING && s->period_frames == X9_AUDIO_PERIOD &&
         s->ticks_per_frame_q32 && s->lead_frames >= X9_AUDIO_PREFILL_MIN &&
         s->lead_frames <= X9_AUDIO_PREFILL_MAX && !(s->lead_frames % X9_AUDIO_PERIOD) &&
-        !(s->state & ~(X9AudioReady | X9AudioRunning | X9AudioFault)) &&
+        !(s->state & ~(X9AudioReady | X9AudioRunning | X9AudioFault | X9AudioGuardedAP)) &&
+        !((s->state & X9AudioReady) && (s->state & X9AudioGuardedAP)) &&
         !(s->seq & 1) && s->out_frames <= s->out_queued;
 }
 static bool controlReady(const X9AudioControl *s) {
-    return controlValid(s) && (s->state & X9AudioReady) && !(s->state & X9AudioFault) &&
+    return controlValid(s) && (s->state & (X9AudioReady | X9AudioGuardedAP)) && !(s->state & X9AudioFault) &&
         !s->blockers && !s->error;
 }
 /* Passive discovery and explicit StartIO's capability check open type0.
@@ -235,8 +236,8 @@ static int disconnect(void) {
     gConnect = 0; return 0;
 }
 static void setHostClock(void);
-static int connectService(void) {
-    if (gControl) return 0;
+static int openWriter(void) {
+    if (gConnect) return -1;
     io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(X9_AUDIO_CLASS));
     if (!service) return -1;
     io_connect_t connection = 0;
@@ -244,6 +245,12 @@ static int connectService(void) {
     IOObjectRelease(service);
     if (r) return -1;
     gConnect = connection;
+    return 0;
+}
+static int connectService(void) {
+    if (gControl) return 0;
+    if (openWriter()) return -1;
+    kern_return_t r;
     const uint64_t minSizes[] = { sizeof(X9AudioControl), sizeof(X9AudioProducer), X9_AUDIO_RING_BYTES };
     for (unsigned i = 0; i < 3; i++) {
         r = IOConnectMapMemory64(gConnect, i, mach_task_self(), &gMaps[i], &gSizes[i],
@@ -279,7 +286,8 @@ static void setHostClock(void) {
             in[0] = ((uintptr_t)code & ~(uintptr_t)0xfff) + (uint64_t)(page << 12) + ((ldr >> 10) & 0xfffu) * 8;
         }
     }
-    (void)IOConnectCallScalarMethod(gConnect, X9AudioSetHostClockSelector, in, 2, NULL, NULL);
+    kern_return_t result = IOConnectCallScalarMethod(gConnect, X9AudioSetHostClockSelector, in, 2, NULL, NULL);
+    if (result) halLog("host clock sync failed: %x", result);
 }
 static HRESULT QueryInterface(void *, REFIID, LPVOID *);
 static ULONG AddRef(void *self) { (void)self; return atomic_fetch_add(&gRefs, 1) + 1; }
@@ -307,10 +315,23 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     X9AudioControl s;
     kern_return_t pe = probeControl(&s);
     gReady = !pe && controlReady(&s) && !(s.state & X9AudioRunning);
+    /* Actuator starts before Speaker. CoreAudio builds both IO engines
+     * after plug-in discovery, so waiting for Speaker StartIO leaves the
+     * first Actuator timeline using the donor clock. Use the same exclusive
+     * session as StartIO, release it immediately and never start DMA here. */
+    if (gReady) {
+        if (openWriter()) {
+            halLog("host clock deferred: writer unavailable at discovery");
+        } else {
+            setHostClock();
+            gStopFailed = disconnect() != 0;
+            if (gStopFailed) gReady = false;
+        }
+    }
     { mach_timebase_info_data_t tb; mach_timebase_info(&tb);
       gHostTicksPerFrame = 1e9 * (double)tb.denom / (double)tb.numer / kRate; }
     halLog("init uid=%s+" kHawkingUID " probe=%x ready=%d state=%x lead=%u", kDeviceUID, pe, gReady, pe ? 0 : s.state, pe ? 0 : s.lead_frames);
-    if (gReady) gLeadFrames = s.lead_frames;
+    if (gReady) { gLeadFrames = s.lead_frames; gGuardedAP = !!(s.state & X9AudioGuardedAP); }
     gHost = host;
     dispatch_source_set_event_handler_f(gControlTimer, refreshControlState);
     dispatch_source_set_timer(gControlTimer, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
@@ -493,6 +514,15 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         if (s == X9FrameRange) REPLY(AudioValueRange, ((AudioValueRange){X9MinFrames, X9MaxFrames}));
         if (s == X9FrameSize) REPLY(UInt32, __atomic_load_n(o == kDevice ? &deviceFrames : &hawkingFrames, __ATOMIC_ACQUIRE));
     }
+    if (o == kDevice && s == kAudioObjectPropertyCustomPropertyInfoList) {
+        static const AudioServerPlugInCustomPropertyInfo custom[] = {
+            { 'spac', kAudioServerPlugInCustomPropertyDataTypeNone, kAudioServerPlugInCustomPropertyDataTypeNone },
+        };
+        if (inDataSize < sizeof(custom)) return kAudioHardwareBadPropertySizeError;
+        memcpy(outData, custom, sizeof(custom));
+        *outDataSize = (UInt32)sizeof(custom);
+        return 0;
+    }
     if (o <= kLastObject && (s == kAudioObjectPropertyCustomPropertyInfoList || ((s == kAudioPlugInPropertyBoxList ||
         s == kAudioPlugInPropertyClockDeviceList) && o == kPlugIn) ||
         ((s == 'taps') && (o == kOutStream || o == kInStream || o == kHawkingIn)))) {
@@ -524,6 +554,21 @@ static OSStatus propertyData(AudioObjectID o, const AudioObjectPropertyAddress *
         }
     case kDevice:
         switch (s) {
+        case 'spac': {
+            /* Route capability only. Guarding is compulsory in kernel submit
+             * and before AMPE. No DSP calibration or feedback is implied. */
+            if (a->mElement || (a->mScope != 2 && a->mScope != kAudioObjectPropertyScopeGlobal &&
+                                a->mScope != kAudioObjectPropertyScopeOutput))
+                return kAudioHardwareUnknownPropertyError;
+            pthread_mutex_lock(&gLock);
+            bool guarded = gGuardedAP && gReady && !gIOFault && !gStopFailed;
+            pthread_mutex_unlock(&gLock);
+            static unsigned spacLogs;
+            if (spacLogs++ < 8)
+                halLog("spac query scope=%u guarded=%d ready=%d fault=%d", (unsigned)a->mScope, guarded, gReady, gIOFault);
+            if (!guarded) return kAudioHardwareUnknownPropertyError;
+            REPLY(UInt32, guarded);
+        }
         case kAudioObjectPropertyBaseClass: REPLY(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass: REPLY(AudioClassID, kAudioDeviceClassID);
         case kAudioObjectPropertyOwner: REPLY(AudioObjectID, kPlugIn);
@@ -709,7 +754,7 @@ static void refreshControlState(void *context) {
     /* No lifecycle call or writer connection on this queue. Do not wait for
      * realtime/control callbacks holding gLock, or kernel physical work. */
     if (pthread_mutex_trylock(&gLock)) return;
-    bool wasReady = gReady;
+    bool wasReady = gReady, wasGuarded = gGuardedAP;
     uint32_t wasLead = gLeadFrames;
     X9AudioControl s;
     kern_return_t e = gControl ? (snapshot(&s) ? kIOReturnBusy : 0) : probeControl(&s);
@@ -719,9 +764,9 @@ static void refreshControlState(void *context) {
                 s.out_anchor_host == gActiveAnchor && s.ticks_per_frame_q32 == gActiveTicks &&
                 s.out_frames <= 9007199254740991ULL : !(s.state & X9AudioRunning));
         if (gIoUsers && !gReady) gIOFault = true;
-        if (gReady) gLeadFrames = s.lead_frames;
+        if (gReady) { gLeadFrames = s.lead_frames; gGuardedAP = !!(s.state & X9AudioGuardedAP); }
     }
-    bool changed = wasReady != gReady || wasLead != gLeadFrames || gControlDirty;
+    bool changed = wasReady != gReady || wasGuarded != gGuardedAP || wasLead != gLeadFrames || gControlDirty;
     if (wasReady != gReady) halLog("kernel ready %d -> %d (probe=%x io=%u fault=%d stopfail=%d)", wasReady, gReady, e, gIoUsers, gIOFault, gStopFailed);
     gControlDirty = false;
     AudioServerPlugInHostRef host = gHost;

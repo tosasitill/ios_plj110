@@ -26,6 +26,25 @@
 #include <libkern/c++/OSString.h>
 #include <sys/proc.h>
 #include <libkern/OSAtomic.h>
+#include <pexpert/pexpert.h>
+#include <sys/random.h>
+#include <sys/mount.h>
+#include <sys/vnode.h>
+
+/*
+ * Selector 43 (aks_ref_key_*) + persistent identity file: adapted from
+ * UniXNU/AppleKeyStoreState (NativeKeyStoreRefKey.h /
+ * NativeKeyStoreIdentityFile.h, BSD-2-Clause-Patent; see
+ * NativeKeyStoreState.LICENSE beside this file). Only the ref-key engine
+ * and identity safeguard are taken: no soft screen-lock (8/32), and the
+ * existing HKwr wrap/unwrap below is unchanged so stored keychain items
+ * keep unwrapping. akpu (class 12) still answers NotFound in the engine,
+ * so Apple-auth akpu->cku downgrade stays required. This is software
+ * key storage keyed by a Data-volume identity file, not SEP hardware
+ * protection and not attestation.
+ */
+#include "NativeKeyStoreRefKey.h"
+#include "NativeKeyStoreIdentityFile.h"
 
 /* libaks selectors (AppleKeyStore.framework, iOS 16.7). */
 enum {
@@ -51,6 +70,8 @@ enum {
 	kAKSNotifyStateSet   = 102,
 	kAKSNotifyStateIsSet = 103,
 	kAKSAssertConsume    = 101,     /* aks_assert_consume */
+	kAKSRefKey           = 43,      /* aks_ref_key_* */
+	kAKSVerifyPassword   = 42,      /* _aks_verify_password (24A446 0x23ecd9bd0) */
 };
 
 /* The system (device) bag handle. */
@@ -269,6 +290,249 @@ sweet_aks_struct_out_size(IOExternalMethodArguments *args)
 	       (uint32_t)args->structureOutputDescriptor->getLength() : args->structureOutputSize;
 }
 
+/* ---- Selector 43 ref-key engine glue (AppleKeyStoreState) ---- */
+
+/* Self-contained SHA-256 (from AppleKeyStoreState NativeKeyStoreEvents.cpp)
+ * so ref-key crypto does not depend on kernel crypto provider timing. */
+class SweetAksSha256 {
+	uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+	    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+	uint8_t buffer[64];
+	uint64_t total = 0;
+	size_t fill = 0;
+	static uint32_t rotate(uint32_t v, unsigned n) { return (v >> n) | (v << (32 - n)); }
+	void block(const uint8_t *p) {
+		static const uint32_t k[64] = {
+		    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+		    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+		    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+		    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+		    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+		    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+		    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+		    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
+		uint32_t w[64];
+		for (unsigned i = 0; i < 16; ++i)
+			w[i] = (uint32_t)p[i * 4] << 24 | (uint32_t)p[i * 4 + 1] << 16 |
+			    (uint32_t)p[i * 4 + 2] << 8 | p[i * 4 + 3];
+		for (unsigned i = 16; i < 64; ++i) {
+			uint32_t s0 = rotate(w[i - 15], 7) ^ rotate(w[i - 15], 18) ^ (w[i - 15] >> 3);
+			uint32_t s1 = rotate(w[i - 2], 17) ^ rotate(w[i - 2], 19) ^ (w[i - 2] >> 10);
+			w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+		}
+		uint32_t t[8];
+		for (unsigned i = 0; i < 8; ++i) t[i] = h[i];
+		for (unsigned i = 0; i < 64; ++i) {
+			uint32_t t1 = t[7] + (rotate(t[4], 6) ^ rotate(t[4], 11) ^ rotate(t[4], 25)) +
+			    ((t[4] & t[5]) ^ (~t[4] & t[6])) + k[i] + w[i];
+			uint32_t t2 = (rotate(t[0], 2) ^ rotate(t[0], 13) ^ rotate(t[0], 22)) +
+			    ((t[0] & t[1]) ^ (t[0] & t[2]) ^ (t[1] & t[2]));
+			for (unsigned j = 7; j > 0; --j) t[j] = t[j - 1];
+			t[4] += t1;
+			t[0] = t1 + t2;
+		}
+		for (unsigned i = 0; i < 8; ++i) h[i] += t[i];
+	}
+public:
+	void update(const void *data, size_t n) {
+		const uint8_t *p = (const uint8_t *)data;
+		total += n;
+		while (n) {
+			if (!fill && n >= sizeof buffer) { block(p); p += sizeof buffer; n -= sizeof buffer; continue; }
+			size_t take = sizeof buffer - fill < n ? sizeof buffer - fill : n;
+			for (size_t i = 0; i < take; ++i) buffer[fill + i] = p[i];
+			fill += take; p += take; n -= take;
+			if (fill == sizeof buffer) { block(buffer); fill = 0; }
+		}
+	}
+	void final(uint8_t out[32]) {
+		uint64_t bits = total * 8;
+		const uint8_t one = 0x80, zero = 0;
+		update(&one, 1);
+		while (fill != 56) update(&zero, 1);
+		uint8_t length[8];
+		for (unsigned i = 0; i < 8; ++i) length[i] = (uint8_t)(bits >> (56 - 8 * i));
+		update(length, 8);
+		for (unsigned i = 0; i < 8; ++i)
+			for (unsigned j = 0; j < 4; ++j) out[i * 4 + j] = (uint8_t)(h[i] >> (24 - 8 * j));
+	}
+};
+
+/* Expected Data device = block device backing /private/var itself, so the
+ * identity file must live on the same mount as its parent directory. */
+static bool
+sweet_aks_data_device(dev_t *devOut)
+{
+	vfs_context_t context = vfs_context_kernel();
+	vnode_t dir = NULL;
+	if (vnode_lookup(unixnu::aks_identity::kDefaultIdentityDir,
+	    VNODE_LOOKUP_NOFOLLOW_ANY, &dir, context) != 0) {
+		return false;
+	}
+	vnode_t device = vfs_devvp(vnode_mount(dir));
+	bool ok = device != NULL;
+	if (ok) {
+		*devOut = vnode_specrdev(device);
+		vnode_put(device);
+	}
+	vnode_put(dir);
+	return ok;
+}
+
+/*
+ * Device key from the persistent identity file
+ * (/private/var/.unixnu-aks-identity-v1, root 0600, created on first use).
+ * Success is cached; failure is not, so an early call before Data is ready
+ * retries on the next selector 43 instead of latching a wrong identity.
+ * No identity -> fail closed (ref-key call errors), never a fixed pattern.
+ */
+static bool
+sweet_aks_ref_device_key(uint8_t key[32])
+{
+	static uint8_t cached[32];
+	static volatile bool ready;
+	if (!ready) {
+		dev_t dataDev = 0;
+		uint8_t identity[unixnu::aks_identity::kIdentityBytes];
+		if (!sweet_aks_data_device(&dataDev)) {
+			return false;
+		}
+		int error = unixnu::aks_identity::loadOrCreateDataIdentity(
+		    dataDev, identity, true);
+		if (error != 0) {
+			static SInt32 identity_logs;
+			if (OSIncrementAtomic(&identity_logs) < 8) {
+				IOLog("SWEET AKS: ref-key identity load/create errno %d\n", error);
+			}
+			return false;
+		}
+		static const char domain[] = "UniXNU AppleKeyStore v1";
+		SweetAksSha256 hash;
+		hash.update(domain, sizeof domain - 1);
+		hash.update(identity, sizeof identity);
+		hash.final(cached);
+		unixnu::aks_refkey::wipeBytes(identity, sizeof identity);
+		ready = true;
+		IOLog("SWEET AKS: ref-key identity ready\n");
+	}
+	memcpy(key, cached, 32);
+	return true;
+}
+
+static void
+sweet_aks_ref_wrap_tag(const uint8_t key[32], const uint8_t *plain, size_t n,
+    uint8_t tag[unixnu::aks_refkey::kRefTagSize])
+{
+	uint8_t digest[32];
+	const uint8_t label = 'T';
+	SweetAksSha256 hash;
+	hash.update(key, 32);
+	hash.update(&label, 1);
+	if (plain && n) hash.update(plain, n);
+	hash.final(digest);
+	memcpy(tag, digest, unixnu::aks_refkey::kRefTagSize);
+}
+
+static void
+sweet_aks_ref_wrap_stream(const uint8_t key[32],
+    const uint8_t tag[unixnu::aks_refkey::kRefTagSize],
+    const uint8_t *in, uint8_t *out, size_t n)
+{
+	const uint8_t label = 'S';
+	for (size_t at = 0; at < n; at += 32) {
+		uint8_t counter[4] = {(uint8_t)(at >> 5), (uint8_t)(at >> 13),
+		    (uint8_t)(at >> 21), (uint8_t)(at >> 29)};
+		uint8_t digest[32];
+		SweetAksSha256 hash;
+		hash.update(key, 32);
+		hash.update(&label, 1);
+		hash.update(tag, unixnu::aks_refkey::kRefTagSize);
+		hash.update(counter, 4);
+		hash.final(digest);
+		for (size_t i = 0; i < 32 && at + i < n; ++i) {
+			out[at + i] = in[at + i] ^ digest[i];
+		}
+	}
+}
+
+static void
+sweet_aks_ref_sha256_parts(const uint8_t *p0, size_t n0, const uint8_t *p1, size_t n1,
+    const uint8_t *p2, size_t n2, const uint8_t *p3, size_t n3, uint8_t digestOut[32])
+{
+	SweetAksSha256 hash;
+	if (p0 && n0) hash.update(p0, n0);
+	if (p1 && n1) hash.update(p1, n1);
+	if (p2 && n2) hash.update(p2, n2);
+	if (p3 && n3) hash.update(p3, n3);
+	hash.final(digestOut);
+}
+
+static bool
+sweet_aks_ref_random(uint8_t *dst, size_t len)
+{
+	read_random(dst, (unsigned int)len);
+	return true;
+}
+
+static bool
+sweet_aks_ref_key_enabled(void)
+{
+	uint32_t arg = 1;
+	(void)PE_parse_boot_argn("aks-refkey", &arg, sizeof arg);
+	return arg != 0;
+}
+
+#define SWEET_AKS_REF_IN_CAP  8192
+#define SWEET_AKS_REF_OUT_CAP 3584
+
+static IOReturn
+sweet_aks_ref_key(IOExternalMethodArguments *args)
+{
+	if (!sweet_aks_ref_key_enabled()) {
+		return kIOReturnUnsupported;
+	}
+	if (args->scalarInputCount != 1) {
+		return kIOReturnBadArgument;
+	}
+	args->scalarOutputCount = 0;
+	uint8_t *inRaw = (uint8_t *)IOMallocData(SWEET_AKS_REF_IN_CAP);
+	uint8_t *outRaw = (uint8_t *)IOMallocData(SWEET_AKS_REF_OUT_CAP);
+	if (inRaw == NULL || outRaw == NULL) {
+		if (inRaw) IOFreeData(inRaw, SWEET_AKS_REF_IN_CAP);
+		if (outRaw) IOFreeData(outRaw, SWEET_AKS_REF_OUT_CAP);
+		return kIOReturnNoMemory;
+	}
+	uint32_t inLen = 0;
+	IOReturn ret = sweet_aks_struct_in(args, inRaw, SWEET_AKS_REF_IN_CAP, &inLen);
+	if (ret == kIOReturnSuccess) {
+		const unixnu::aks_refkey::CryptoOps crypto = {
+			sweet_aks_ref_device_key,
+			sweet_aks_ref_sha256_parts,
+			sweet_aks_ref_wrap_tag,
+			sweet_aks_ref_wrap_stream,
+			sweet_aks_ref_random,
+		};
+		unixnu::aks_refkey::DerBuf outBuf{outRaw, SWEET_AKS_REF_OUT_CAP};
+		int32_t bag = (int32_t)(uint32_t)args->scalarInput[0];
+		int32_t rc = unixnu::aks_refkey::handleRefKeyMethod(
+		    crypto, bag, inRaw, inLen, outBuf);
+		if (rc != unixnu::aks_refkey::kReturnSuccess) {
+			ret = (IOReturn)rc;
+		} else if (outBuf.len > 0) {
+			ret = sweet_aks_struct_out(args, outBuf.data, (uint32_t)outBuf.len);
+		} else if (args->structureOutputDescriptor != NULL) {
+			args->structureOutputDescriptorSize = 0;
+		} else {
+			args->structureOutputSize = 0;
+		}
+	}
+	unixnu::aks_refkey::wipeBytes(inRaw, SWEET_AKS_REF_IN_CAP);
+	unixnu::aks_refkey::wipeBytes(outRaw, SWEET_AKS_REF_OUT_CAP);
+	IOFreeData(inRaw, SWEET_AKS_REF_IN_CAP);
+	IOFreeData(outRaw, SWEET_AKS_REF_OUT_CAP);
+	return ret;
+}
+
 IOReturn
 AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target,
@@ -336,6 +600,22 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 	case kAKSUnwrapKey:
 		ret = sweet_aks_unwrap(args);
 		break;
+	case kAKSVerifyPassword:
+		/*
+		 * 24A446 _aks_verify_password(bag, flags, pass_ptr, pass_len, opt):
+		 * SWEET has no passcode configured (unlocked system keybag 0), so
+		 * treat a well-formed 5-scalar check against the system bag as
+		 * satisfied instead of failing with kIOReturnUnsupported.
+		 */
+		if (in_scalars != 5 || (arg0 != 0 && arg0 != SWEET_AKS_SYSTEM_HANDLE)) {
+			ret = kIOReturnBadArgument;
+			break;
+		}
+		args->scalarOutputCount = 0;
+		break;
+	case kAKSRefKey:
+		ret = sweet_aks_ref_key(args);
+		break;
 	default:
 		ret = kIOReturnUnsupported;
 		break;
@@ -345,8 +625,8 @@ AppleKeyStoreUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
 	/* Wrap/unwrap run once per keychain item: log the first few successes. */
 	static SInt32 wrap_logs;
 	bool quiet = sweet_early_is_x9() && ret == kIOReturnSuccess &&
-	    (selector == 17 || ((selector == kAKSWrapKey || selector == kAKSUnwrapKey) &&
-	    OSIncrementAtomic(&wrap_logs) >= 8));
+	    (selector == 17 || ((selector == kAKSWrapKey || selector == kAKSUnwrapKey ||
+	    selector == kAKSRefKey) && OSIncrementAtomic(&wrap_logs) >= 8));
 	if (!quiet) {
 		char name[32];
 		proc_selfname(name, sizeof(name));

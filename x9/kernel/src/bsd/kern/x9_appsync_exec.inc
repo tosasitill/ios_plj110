@@ -64,6 +64,28 @@ x9_bridge_relax_csflags_early(struct image_params *imgp)
         !strcmp(exe + exe_len - (sizeof(suffix) - 1), suffix) &&
         sweet_x9_arg("x9_safari_asset", 1) != 0)
         target = true;
+    /* 0076-x9-owner-compat-inject.patch targets: dyld silently ignores
+     * DYLD_INSERT_LIBRARIES on platform binaries with CS_RESTRICT or
+     * library validation bits still set. */
+    if (!target && sweet_x9_arg("x9_apple_auth", 1) != 0 &&
+        sweet_x9_arg("ios-auth-compat", 1) != 0) {
+        static const char *const kIosAuthNames[] = {
+            "akd", "accountsd", "appleaccountd", "Preferences", "ind",
+            "familycircled", "cdpd", "cloudd", "bird", "cloudphotod",
+            "photolibraryd", "dataaccessd", "calaccessd", "com.apple.sbd",
+            "ProtectedCloudKeySyncing", "apsd", "identityservicesd",
+            "appstored", "AppStore", "itunesstored", "nsurlsessiond",
+            "ckdiscretionaryd", "rapportd",
+        };
+        const char *base = strrchr(exe, '/');
+        base = base ? base + 1 : exe;
+        for (size_t i = 0; i < sizeof(kIosAuthNames) / sizeof(kIosAuthNames[0]); i++) {
+            if (!strcmp(base, kIosAuthNames[i])) {
+                target = true;
+                break;
+            }
+        }
+    }
     if (!target) return;
     uint32_t before = imgp->ip_csflags;
     imgp->ip_csflags &= ~(CS_RESTRICT | CS_REQUIRE_LV | CS_FORCED_LV);

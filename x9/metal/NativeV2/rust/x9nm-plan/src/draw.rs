@@ -372,7 +372,9 @@ pub fn tiler_context(t: &TilerIn) -> Result<[u32; 32], PlanError> {
             polygon_list: 0,
             hierarchy_mask: 0,
             sample_pattern: t.sample_pattern,
-            first_provoking_vertex: false,
+            // Metal always uses the first vertex of each primitive for [[flat]]
+            // interpolation (MSL §5.4.1), unlike Vulkan's last-vertex default.
+            first_provoking_vertex: true,
             effective_tile_size: t.tile_px,
             fb_width: t.width,
             fb_height: t.height,
@@ -641,7 +643,7 @@ mod tests {
         assert_eq!(heap, w);
         let ctx = tiler_context(&TilerIn { heap_desc: 0x2000, geometry: 0x3000, geometry_bytes: 4096, width: 64, height: 48, tile_px: 1024, sample_pattern: sample_pattern::SINGLE_SAMPLED }).unwrap();
         let mut c = [0u32; 32];
-        TilerContext { heap: 0x2000, geometry_buffer: 0x3000, geometry_buffer_size: 4096, fb_width: 64, fb_height: 48, effective_tile_size: 1024, layer_count: 1, ..TilerContext::default() }
+        TilerContext { heap: 0x2000, geometry_buffer: 0x3000, geometry_buffer_size: 4096, fb_width: 64, fb_height: 48, effective_tile_size: 1024, layer_count: 1, first_provoking_vertex: true, ..TilerContext::default() }
             .pack_into(&mut c)
             .unwrap();
         assert_eq!(ctx, c);

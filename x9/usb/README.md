@@ -1,5 +1,7 @@
 # X9 USB2 device 开发
 
+> **状态更新 · 2026-12-18 r2156：** Finder 配对未通（UDID 文件缺失、无 Trust），IPA 安装链未真机验收；USB 日志链路可用不等于配对/传输可用。
+
 > **iOS 27 状态（2026-12-15）：** r93/r94 留存了真机 USB 日志，但这仅证明日志链路可用。当前记录未验收 Finder 配对、文件传输或 IPA 安装。下文 2026-11-26 状态和候选入口属于历史资料，不能当作 D93 验收。参见[当前项目状态](../../README.md)。
 
 ## 当前状态（2026-11-26）
@@ -881,8 +883,10 @@ lockdownd `UniqueDeviceID` 是不同的 40 位十六进制串。Mac 报短标识
 路径错误，Finder 未出现 Trust。479 的硬件序列号仍用于平台身份。
 
 要构建 USB 配对候选，先从目标机的 `GetValue(UniqueDeviceID)` 读取实际值，
-在私有构建文件中保存一行 40 位十六进制串，把
-`--usb-mux-udid-file <path>` 加入该候选 boot-device JSON 的 `options`。
+把原样值保存为私有文件 `.local/x9/ios27/usb-mux-udid.txt`（权限 0600）。
+D93/24A446 使用 8 位十六进制、连字符、16 位十六进制，共 25 字符。旧目标可用 40 位十六进制。
+不可用平台序列号代替。核对 BuildVersion 和唯一 USB 设备，切换目标时重新核验。
+`./plj boot` 自动传递 `--usb-mux-udid-file`，单独改变该输入不需要改 mailbox。
 打包工具将其放在 `/chosen/x9-usb-lockdown-udid`，mode 3 用于 USB iSerial。
 启动日志只报告标识来源与长度。上机时通过同一 usbmuxd 连接再次读取
 `UniqueDeviceID`，比对二者相等后再测 Trust 和 TLS。未给该输入的 mode 3

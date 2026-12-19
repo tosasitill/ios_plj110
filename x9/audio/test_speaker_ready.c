@@ -115,7 +115,37 @@ static void tick(unsigned ready, unsigned count)
     expected = ready;
     refreshControlState(NULL);
     assert(notices == count); check();
+    if (ready && gControl->state == X9AudioGuardedAP) return;
     check_no_unverified_protection();
+}
+
+static void check_speaker_mix(X9AudioControl *page)
+{
+    static int16_t output[X9_AUDIO_RING * X9_AUDIO_CHANNELS];
+    X9AudioProducer producer = {0};
+    const AudioObjectPropertyAddress db = {kAudioLevelControlPropertyDecibelValue,
+        kAudioObjectPropertyScopeGlobal, 0};
+    Float32 unity = 0;
+    assert(!setProperty(kVolume, &db, sizeof(unity), &unity));
+    assert(gain() == 1.0f);
+    page->state = X9AudioGuardedAP | X9AudioRunning;
+    page->lead_frames = 3840;
+    gActiveTicks = page->ticks_per_frame_q32;
+    gActiveAnchor = page->out_anchor_host = 15000000000ULL;
+    gGeneration = page->generation = 1;
+    gClients[0].used = gClients[0].running = true;
+    gClients[0].id = 143;
+    gIoUsers = 1; gControl = page; gProducer = &producer; gOut = output;
+    AudioServerPlugInIOCycleInfo cycle = {0};
+    cycle.mOutputTime.mFlags = kAudioTimeStampSampleTimeValid;
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 2 * X9_AUDIO_PERIOD;
+    Float32 stereo[512] = {0.5f, -0.5f};
+    assert(!DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                          256,&cycle,stereo,NULL));
+    assert(producer.written == 1216 && output[1920] == 16383 && output[1921] == -16383);
+    assert(DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                         256,&cycle,stereo,NULL) == kAudioHardwareIllegalOperationError);
+    gControl = NULL; gProducer = NULL; gOut = NULL; gIoUsers = 0;
 }
 
 int main(void)
@@ -142,6 +172,11 @@ int main(void)
     page.blockers=0; tick(1,3);
     page.error=1; tick(0,4);
     page.error=0; gStopFailed=1; tick(0,4);
+    gStopFailed=0; page.state=X9AudioGuardedAP; tick(1,5);
+    assert(get(kDevice,'spac',2)==1);
+    page.state|=X9AudioReady; tick(0,6);
+    check_no_unverified_protection();
     gControl=NULL; gHost=NULL;
+    check_speaker_mix(&page);
     return 0;
 }

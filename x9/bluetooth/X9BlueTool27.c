@@ -71,10 +71,13 @@ int x9_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
     if (id && !strcmp(id, "RunBuiltinScript")) {
         error = run_script(xpc_dictionary_get_value(message, "kMsgArgs"), &operation);
         /* The 24A446 callback formats firmware as a C string even when it
-         * has no value. These are BlueTool's unknown sentinels, not an
-         * invented version or a vendor classification. */
+         * has no value. On success report the real MT6653 Bluetooth SIG
+         * company code (0x0046, MediaTek; see check_ios27_vendor_path.py) so
+         * Stack.VSC does not truncate -1 to 65535 ("Invalid chipset 65535");
+         * X9Vendor27 keeps object+0x350=0 (THIRD_PARTY_DONGLE) so no Broadcom
+         * VSCs are issued. Keep -1 on error. */
         xpc_dictionary_set_string(reply, "firmware", "");
-        xpc_dictionary_set_int64(reply, "manufacturer", -1);
+        xpc_dictionary_set_int64(reply, "manufacturer", error ? -1 : 0x0046);
     } else if (id && !strcmp(id, "RunCommand")) {
         xpc_dictionary_set_string(reply, "output", "Unsupported controller command");
     }

@@ -1,15 +1,15 @@
 --- a/bsd/kern/sweet_amfi.c
 +++ b/bsd/kern/sweet_amfi.c
-@@ -410,7 +410,7 @@
+@@ -413,7 +413,7 @@
  extern int sweet_x9_arg(const char *name, int def);
  
  static int
--sweet_sandbox_container_path(user_addr_t arg)
+-sweet_sandbox_container_path(struct proc *caller, user_addr_t arg)
 +sweet_sandbox_container_query(user_addr_t arg, proc_t caller, uint64_t *expected)
  {
  	struct {
  		int64_t     pid;
-@@ -429,11 +429,17 @@
+@@ -432,11 +432,17 @@
  	user_addr_t user_stack;
  	size_t argslen, len;
  	const char *s, *end;
@@ -31,8 +31,8 @@
 +		}
  	}
  	p = proc_find((int)args.pid);
- 	if (p == PROC_NULL) {
-@@ -489,6 +495,10 @@
+ 	if (p == PROC_NULL || (args.check_pidversion &&
+@@ -508,6 +514,10 @@
  		    strncmp(s, SWEET_SANDBOX_CONTAINER_VAR, prefix_len) == 0) {
  			s += prefix_len;
  			len -= prefix_len;
@@ -43,7 +43,7 @@
  			sweet_sandbox_container_len = len;
  			error = len < args.size ?
  			    copyout(s, args.buffer, len + 1) : ENAMETOOLONG;
-@@ -503,7 +513,7 @@
+@@ -522,7 +532,7 @@
  	 * aborted on initFileURLWithPath:nil and downloads said "storage not
  	 * available"; on error it asks LaunchServices instead. x9_sbcont=0 keeps
  	 * the old answer. */
@@ -52,7 +52,7 @@
  	    sweet_x9_arg("x9_sbcont", 1) == 1) {
  		error = ENOENT;
  	}
-@@ -609,22 +619,28 @@
+@@ -630,22 +640,28 @@
  extern int sweet_x9_root_rw_state[3];
  
  static int
@@ -88,16 +88,16 @@
  	return error;
  }
  
-@@ -645,7 +661,7 @@
+@@ -666,7 +682,7 @@
  	}
  	sweet_sandbox_container_len = 0;
  	if (call == SWEET_SANDBOX_CONTAINER_PATH) {
--		ret = sweet_sandbox_container_path(arg);
+-		ret = sweet_sandbox_container_path(p, arg);
 +		ret = sweet_sandbox_container_query(arg, p, NULL);
  		sweet_sandbox_op_log(p, call, ret);
  		return ret;
  	}
-@@ -676,7 +692,7 @@
+@@ -697,7 +713,7 @@
  		sweet_sandbox_op_log(p, call, ret);
  		break;
  	case 0x43:

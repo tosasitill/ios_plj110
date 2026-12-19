@@ -136,7 +136,7 @@ static void test_mode3_context_lifecycle(void) {
         &hdr, &shouldLog, &hits, &isNew);
     assert(rc == kMinimalACMStatusSuccess);
 
-    /* 2c) cmd=0x03 VerifyPolicy: in=66, out=4096 -> 20B (satisfied=0 + 16B leaf req) */
+    /* 2c) cmd=0x03 VerifyPolicy: in=66, out=4096 -> 24B (satisfied=1 + 16B hdr + 4B type=1 payload) */
     uint8_t polReq[66];
     memset(polReq, 0, sizeof(polReq));
     uint8_t polHdr[8] = { 0x44, 0x52, 0x43, 0x53, 0x03, 0x00, 0x00, 0x02 };
@@ -150,8 +150,9 @@ static void test_mode3_context_lifecycle(void) {
         &hdr, &shouldLog, &hits, &isNew);
     assert(rc == kMinimalACMStatusSuccess);
     assert(polOutSz == MINIMAL_ACM_VERIFY_POLICY_OUTSIZE);
-    assert(polOut[0] == 0u && polOut[1] == 0u && polOut[2] == 0u && polOut[3] == 0u);
-    assert(polOut[4] == 1u);
+    assert(polOut[0] == 1u && polOut[1] == 0u && polOut[2] == 0u && polOut[3] == 0u);
+    assert(polOut[4] == 1u && polOut[8] == 2u && polOut[12] == 1u && polOut[16] == 4u);
+    assert(polOut[20] == 0u && polOut[21] == 0u && polOut[22] == 0u && polOut[23] == 0u);
 
     /* 2d) cmd=0x29 GetData (credentialEncodingSeed, dynamic type=13):
      *   Call 1: p[28]=1 (getSizeOnly), out=4 -> 4-byte LE length (32)
@@ -338,6 +339,22 @@ static void test_mode3_context_lifecycle(void) {
     assert(poolOut[2] == 0xc0u && poolOut[3] == 0x00u); /* maxDisposable = 192 */
     assert(poolOut[4] == 1u && poolOut[5] == 0u);       /* activeTotal = 1 */
     assert(poolOut[6] == 1u && poolOut[7] == 0u);       /* activeDisposable = 1 */
+
+    /* A fresh environment has no stored value. Do not return a zero-filled
+     * value or turn absence into a generic IOKit storage failure. */
+    envGetReq[8] = 0x11u;
+    memset(poolOut, 0xa5, sizeof(poolOut));
+    poolOutSz = sizeof(poolOut);
+    rc = minimal_acm_registry_perform_command(
+        &reg, 3u, envGetReq, sizeof(envGetReq), poolOut, &poolOutSz, 0u,
+        &hdr, &shouldLog, &hits, &isNew);
+    assert(rc == -7 && rc == kMinimalACMStatusVariableUnset && poolOutSz == 0u);
+    assert(poolOut[0] == 0xa5);
+    poolOutSz = sizeof(poolOut);
+    rc = minimal_acm_registry_perform_command(
+        &reg, 3u, envGetReq, sizeof(envGetReq)-1, poolOut, &poolOutSz, 0u,
+        &hdr, &shouldLog, &hits, &isNew);
+    assert(rc == kMinimalACMStatusInvalidParam && poolOutSz == 0u);
 
     /* 2g) cmd=0x2c SetEnvVar(0x11) + cmd=0x19 GetEnvVar(0x11) round-trip */
     uint8_t envSetReq[20] = { 0x44, 0x52, 0x43, 0x53, 0x2c, 0x00, 0x00, 0x02,

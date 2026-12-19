@@ -7433,6 +7433,7 @@ static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end)
 #include "x9_bt_audio_exec_env.inc"
 #include "x9_bt_vendor27_exec_env.inc"
 #include "x9_safari_asset_exec_env.inc"
+#include "x9_apple_auth_install.inc"
 /* Explicit opt-in: seed migration preferences before original launchd starts.
  * Preserve any previous preference through a same-directory hard-link backup. */
 static int
@@ -7533,28 +7534,28 @@ sweet_x9_seed_frontboard(proc_t p, user_addr_t scratch, user_addr_t end)
  return error;
 }
 
-/* Original 20H392 UIKit __UIStatusBarGetVisualProviderClassForScreen reads
- * com.apple.UIKit / UIStatusBarVisualProviderClassName before native geometry
- * selection, verifies the named class inherits the visual-provider base.
- * Keep physical geometry and use the original rectangular phone provider.
- * Opt-in suite replacement preserves the previous plist as a hard-link backup;
- * persistent preferences are changed only when the owner boots this image. */
+/* UIKitCore checks the UIStatusBarVisualProviderClassName preference
+ * against its own _UIStatusBarVisualProvider protocol. SystemStatusUI
+ * reads separate root settings and checks STUIStatusBarVisualProvider.
+ * Keep the two families separate. The first suite replacement preserves
+ * the previous plist as a hard-link backup. Preferences are changed only
+ * when the owner boots this image. */
 static int
 sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.plist";
  static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-before-seed.plist";
  static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-seed.tmp";
- /* x9_statusbar_provider=1: rectangular LegacyPhone; =2 / =3: Dynamic Island
-  * split providers. Verified 2026-12-17 against the 24A446 DSC
-  * (.local/x9/ios27/logarchive-base/dsc): the ONLY visual-provider class
-  * present is STUIStatusBarVisualProvider_Fallback; neither the STUI nor
-  * the 20H392 DynamicSplit/LegacyPhone names exist, so seeding any of them
-  * forces the Fallback bar (signal left, no time, no island layout).
-  * iOS 27 selects the split layout natively from artwork subtype 2622 +
-  * display geometry, so the default (0) now seeds an empty dict, clearing
-  * any stale override and letting native selection run on the real
-  * 418x920pt canvas. =1..6 keep named classes for A/B only. */
+ /* 24A446 UIKitCore 0x185bc5348 reads this key before geometry selection.
+  * It walks the class hierarchy for _UIStatusBarVisualProvider. STUI
+  * belongs to a separate protocol, so use UIKit split (5) for apps.
+  * 0 clears the key. Keep 1..3 (STUI) and 4..6 (UIKit) for comparison. */
+#ifdef X9_UI_BRIDGE_ARM64E
+ const int provider_default=5;
+#else
+ const int provider_default=0;
+#endif
+
  static const char body1[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_LegacyPhone</string>\n</dict>\n</plist>\n";
  static const char body2[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_DynamicSplitMedium</string>\n</dict>\n</plist>\n";
  static const char body3[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_DynamicSplit</string>\n</dict>\n</plist>\n";
@@ -7565,7 +7566,7 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  const char *body=body0;size_t body_size=sizeof(body0);
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
  extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_statusbar_provider",0))<0||enabled>6)return 0;
+ if((enabled=sweet_x9_arg("x9_statusbar_provider",provider_default))<0||enabled>6)return 0;
  if(enabled==1){body=body1;body_size=sizeof(body1);}else if(enabled==2){body=body2;body_size=sizeof(body2);}else if(enabled==3){body=body3;body_size=sizeof(body3);}else if(enabled==4){body=body4;body_size=sizeof(body4);}else if(enabled==5){body=body5;body_size=sizeof(body5);}else if(enabled==6){body=body6;body_size=sizeof(body6);}
  if(!sweet_x9_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+body_size>end-scratch)return E2BIG;
@@ -9577,6 +9578,8 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
+	 int apple_auth_error=x9_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(apple_auth_error)printf("X9 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);
 	}
 	sweet_x9_init_stage="objc-trampolines";
 	error=sweet_x9_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

@@ -1,77 +1,90 @@
-# ios-x9 · 在 OPPO Find X9 上运行 iOS 27
+# ios_plj110 · 在 OPPO Find X9 上运行 iOS 27
 
-这是面向 **OPPO Find X9（PLJ110，天玑 MT6993）** 的系统移植实验。项目把 SWEET XNU、16 KiB 页、APFS 和 Mali 上的 NativeMetal V2 接到这台手机的硬件上，当前目标是 iOS 27（24A446，D93）。
+面向 **OPPO Find X9（PLJ110，天玑 MT6993）** 的系统移植实验。当前方向（2026-12-07 拍板）：
+**iOS 27（24A446）+ NativeMetal V2 直达架构**——着色器经 AIR → NIR → IR3 → PM4 直达 Mali，
+零 metal2vulkan / Vulkan。设备身份 D93（iPhone17,1），画布 1254×2760 原生像素 1:1 整数放大，
+不等比拉伸。旧 iOS 16 / metal2vulkan 线仅作历史参考保留，不再是主线。
 
-**真机已进入过 SpringBoard 桌面，但不适合日常使用。** 蜂窝数据、通话、相机和音频等功能还没有完整跑通，显示仍有闪烁和黑屏反馈。实验环境的安全保证不同于原厂系统，请勿存放个人数据。仓库不提供可直接安装的系统镜像。
+**真机能开机进桌面，但不适合日常使用。** 多个子系统仍未通（见下表）。实验环境的安全保证
+不同于原厂系统，请勿存放个人数据。仓库不提供可直接安装的系统镜像。
 
-## 真机记录 · 2026-12-15
+## 最新实测 · 2026-12-18 r2156
 
-最新的 **r96** 日志覆盖约 96 秒，确认 SpringBoard 使用 Metal 插件 **r2084**。本轮有交互卡顿反馈，蜂窝数据和相机仍不可用：
+证据：统一日志约 89 秒开机窗（20:28:38–20:30:07）+ USB 日志。以下严格分三级：
+**真机成立**（本轮日志直接证明）/ **落码未验**（代码已进树或主机测试过，真机未验收）/
+**未通**（本轮明确失败或阻塞）。窗口没覆盖的写「未覆盖」，不推断。
 
-- **显示**：六个进程因 I/O 错误未启用着色器磁盘缓存。35.431 秒熄屏、37.950 秒亮屏，暗屏约 2.52 秒；紧接着统计出现一次 2.52 秒的提交到呈现延迟，同组另四次为 8–17 毫秒。该长样本与暗屏区间重合，不能作为亮屏操作时 GPU 耗时的证据。没有同一交互脚本的前后对照，暂不能把整体卡顿归因于 GPU 计算或缓存失败。
-- **蜂窝数据**：识别默认 SIM，控制面上线，但未观察到数据端点建立、数据会话启动或实际收发。与 r94 相比，r96 没有达到同一轮基带握手进度。
-- **相机**：检测到前后两个传感器，随后相机桥报告只读文件系统错误，未观察到采集启动或首帧。r94 至少走到两路流预留，仍未产出帧。
+### 真机成立
 
-**r93**（约 96 秒）和 **r94**（约 57 秒）使用 **r2083**，下表保留这两轮的其他观察。r94 来自当时独立的工作树，不能把它和 r96 视为只替换渲染插件的 A/B 测试。表中的“未见”仅指对应观测窗口，并不说明用户已逐项操作。
+- 开机无 panic；GPU enqueued/completed **3286/3286**，DISPLAY MODE active=1。
+  活跃窗 presented 约 38.8 fps、dropped 9、gpu_defer 46——流畅度仍未达标，不宣称 120 Hz 实显。
+- 触摸恢复：连续 reports，reports=80、err=0（r2136 曾失效）。
+- 蓝牙 vendor27 桥 `type0-installed` 多次成立（路径不匹配根因已修）；但 bluetoothd 多次重启、
+  file_errno=13，**配对 / A2DP / HFP 未验收**。
+- 内核 AWDL 已跑：第二 BSS 被固件接受（bcWidx=2）、ROC 256/256 granted、PSF/MIF 已 queued、
+  awdl0 已创建。这是内核层成立，不等于 AirDrop 可用（见未通）。
+- 灵动岛 `drawn black` 已出现、force-split=1；但 provider 仍是 Fallback，几何未验收。
 
-| 子系统 | 真机观察 | 还不能确认的部分 |
-| --- | --- | --- |
-| 启动与显示 | r94 挂载 APFS，图形界面接管显示，SpringBoard 加载了 Metal 插件。1254×2760 画布对应 1256×2760 面板。 | 持续帧率、长时间运行、休眠唤醒和无闪烁显示。 |
-| 桌面与壁纸 | r93 的图标服务仍有纹理分配失败。壁纸库迁移反复失败，设置打开壁纸时出现空数据断言并崩溃。 | 图标是否完整、锁屏时钟布局及壁纸设置。r94 没有覆盖壁纸点击，不能把黑屏归因于解码。 |
-| 储存与系统 App | r94 启动时，32 GiB 可写 APFS 容器约有 20.69 GiB 空闲；只读 SystemOS 是另一层。r93 归档中有 23 个可识别的系统 App 同时出现安装进度订阅和“已卸载”标记。 | 设置页能否正确读取容量、各 App 包是否完整及缺失原因。两个数字来自不同轮次，不能据此认定空间不足或有人删过 App。 |
-| 相机与手电筒 | r94 创建相机设备，前后两路流都曾被预留，但在启动采集前就释放了，未产出帧。手电筒驱动节点已创建。 | 系统相机的首帧、预览、拍照、录像，以及控制中心实际开关灯。 |
-| 蜂窝、通话与短信 | r93 用户反馈蜂窝数据不可用。r94 双卡短信服务均收到主机就绪确认，基带接受了两次 IMS 重试；未见实际拨号或短信发送请求。 | 数据联网、VoLTE 注册与呼叫、双向语音、短信收发和投递。 |
-| Wi‑Fi 与蓝牙 | r94 末次 Wi‑Fi 统计的扫描、加入计数均为 0。MT6653 蓝牙固件初始化完成，未见系统打开原生串口。 | Wi‑Fi 联网、蓝牙搜索、配对、重连和音频。 |
-| 音频与振动 | r93 的麦克风采样来自内核自检，扬声器后端就绪时尚无音频流。r94 注册了扬声器后端和振动设备节点。 | r93 用户实测无声、无振动；后续仍需验证系统录放音、扬声器路由和触感输出。 |
-| 充电与电源 | r93 有电量与外接供电采样，未记录快充协议协商成功。 | PPS、SUPERVOOC、UFCS 尚缺实际端口和硬件事件接入；没有整机功耗或续航结论。 |
+### 未通 / 阻塞
 
-### 为什么不能把日志里的 120 FPS 当成屏幕实测帧率？
+- **AirDrop**：wifip2pd 仍 Sandbox 失败循环（8 个 pid），wifid 报 AWDL not supported，
+  CoreWiFi 不认 awdl0。这是当前第一阻塞；同账号发现与传输均未做。
+- **Apple ID / APNs**：akd 的 ADI provisioning 反复失败（-43004），BAA 卡在 reference key，
+  ctkd selector 43 仍 Unsupported。APNs 身份（p12）已 staging 进构建，但 loopback Anisette
+  是否被 akd 实际使用**未证明**。无 SEP、无出厂 attestation，Apple 账号登录与 APNs
+  **不能写成可用**，也不伪造 attestation。
+- **NFC**：SN220T 引脚/时钟正常，CORE_RESET 写失败（errno=6），未通。目标仅 CoreNFC 读卡，
+  不做 Apple Pay / eSE。
+- **Safari**：本轮未启动，未覆盖（桥 hook 两处修复已落码，待真机验收 scene ready / WebContent 拉起）。
+- **相机预览、振动/音频、短信/IMS**：均未真机验收。相机 tile-kernel imageblock 的
+  RT seed/writeback 仍缺；短信/IMS 的 park 修复已落码，qualified 仍待证明。
+- **HEVC/HEIF 硬解**：ready=0，缺 MM-SMMU authority。不用 stub 伪造授权。
+- **IPA 安装**：安装器已写入 /Applications，但桌面注册、Finder 配对、AppSync 签名绕过的
+  真实安装均未验收；内置 Sileo 本体未产出（构建工具链崩溃）。
+- Wi-Fi 能扫描，未手动关联验收；GPS 仍报 HIF layout pending；睡眠只有熄屏、无 SoC suspend。
 
-r94 在启动后 56.349 秒结束的 **2 秒窗口**内记录了 240 次软件呈现（`presents`），同期有 203 次显示提交（`submits`）。两者统计的是不同环节。日志里的 `presented_fps=120.0` 不能证明面板每秒完整显示了 120 个不同画面，也不能排除黑帧、闪烁或局部残影。
+### 落码未验（主机测试过 ≠ 修好）
 
-## 源码与主机验证 · 2026-12-15
+Action Button（左侧 Snap Key 映射，GPIO14）、UFS bounce 扩 2 MiB、DDR 负载投票、
+调度 v3、天气小组件冷启动修复、PVRTC1、相机 imageblock ObjC 层等均已落码并过主机测试，
+真机验收前不宣称修复。
 
-以下结果来自 Mac 上的代码回归或合成输入，**不是新一轮手机实测**。源码核对到 `561e3fed`。
+## 构建须知
 
-- **[NativeMetal V2](x9/metal/NativeV2/README.md)**：修正渲染通道之间的状态和资源绑定残留，显式解绑顶点或片元缓冲时使旧绘制模板失效。主机回归覆盖异步提交、旋转、重建画面和局部刷新边界。这些缺陷是否造成真机闪烁或黑屏，仍需在设备上复测。
-- **[相机](x9/camera/README.md) 与 [HEIC / MOV 导出](x9/hevc/export27/README.md)**：采集会话失效后撤销旧请求并释放缓冲。合成 RAW10 经主机处理后，1080p HEIC 色卡回读的最大通道误差为 2/255；MOV 的 12 帧均通过时间戳、像素和色彩标记检查。未用真机镜头实拍，也不代表系统相册已接入。
-- **[基带](x9/baseband/README.md)、[蓝牙](x9/bluetooth/README.md) 与 [音频](x9/audio/README-speaker.md)**：补齐双卡会话切换、过期响应、蓝牙收发队列和音频就绪通知的处理。主机模拟能检查错误路径，无法代替运营商、耳机或扬声器测试。
-- **[手电筒](x9/torch/README.md) 与快充**：隔离手电筒状态读取和控制端关闭；[PPS](x9/sched/PPS.md) 与 [厂商协议](x9/sched/VENDOR_CHARGE.md) 增加过期回调、拔线和会话退出检查。协议测试使用模拟回调。
-- **[系统 App 清单](docs/ios27/app-inventory.md)**：跨启动记录区分未完成安装、应用占位和图标渲染问题。容量诊断分别查看根目录和数据目录，不再把只读层的剩余空间当成用户可用空间。
+- **在主树直接改，不新建 worktree、不新建分支**（2026-12-17 约定），只有明确要求并行隔离时才建。
+- **只刷 `boot_b`**。不改 slot A、bootloader、GPT、modem、persist，不 set_active。
+  刷机/重启前核对镜像身份与当前槽位，不盲刷。
+- **patch 镜像教训**：被 patch 携带的文件（如 `sweet_amfi.c` 经 `0004-x9-sweet.patch`）
+  改源码必须同步改 patch，否则修复不进镜像、prepare 还会失败。构建前在 prepared tree /
+  候选清单里查修复标记，不只看工作区 diff。
+- **蓝牙候选污染**：`x9/kernel/generated/x9_bt_root.inc` 若存在会污染普通内核构建，
+  普通构建前检查并移走。
+- **boot 配置**：内核变体构建必须用 radio boot-device 配置；默认 `x9/build/boot.json`
+  会静默丢掉 radio 配置（modem、双卡、相机、Wi-Fi）。
+- **Mac 环境**：构建在 Mac 上做。非登录 shell 的裸 `python3` 是系统 3.9 且缺 lz4，
+  用 `/opt/homebrew/opt/python@3.15/bin/python3.15`（或框架版 python3.13）；
+  PATH 需含 LLVM；主机单测需 SDK shim（`c++` 指向 MacOSX26.5.sdk），
+  否则默认 CLT SDK 链接报错是环境问题、不是回归。
+- **日志提取**：手机切 Android + adb 授权后，Mac 上跑
+  `.local/x9/tools/extract_unified_logs.py --list` 列时间戳、`--since <UTC>` 只读拉取并解码。
+- **密钥红线**：APNs p12 及任何含私钥的生成文件/镜像绝不提交、绝不外传；
+  含私钥的生成头必须保持 gitignored。
+- **命名**：仓库存在 sweet / x9 等命名混层问题，命名规范化审计进行中；
+  在规范定稿前不要擅自批量改名（boot 参数、日志前缀、patch 文件名改名会断兼容）。
 
-**怎样理解性能数字？** 在同一台 Apple Silicon Mac 上，对比 `7193ab3b` 和 `d9e91664` 的模拟后端，120 层合成场景的 CPU 录制与提交耗时（每版 10 轮 P50 的中位数）从 **65.4 µs 降到 38.4 µs**，约减少 41%。另一项局部刷新测试中，绘制范围覆盖的 16×16 计数格从 13,667 降到 128。这不是 GPU 实际执行的瓦片数，更不是整机提速倍数或节电比例。
-
-## 在 Mac 上复现离线检查
-
-从仓库根目录运行。需要 Rust / Cargo、Python 3 和 macOS Command Line Tools；媒体测试需要 macOS 14.4 或更新的 SDK。以下命令不连接手机，不读取个人照片，也不构建设备镜像。
-
-```sh
-# 渲染计划与 C 接口；第二条单独运行默认跳过的微基准
-(
-  cd x9/metal/NativeV2/rust
-  cargo test --offline --locked -q -p x9nm-plan -p x9nm-ffi
-  cargo test --offline --locked --release -q -p x9nm-ffi perf_ffi_baseline -- --ignored --nocapture
-)
-
-# 应用清单和服务报告解析器，使用测试样例
-(cd x9/tools && python3 -m unittest test_ios27_app_inventory test_ios27_service_report)
-
-# 从合成 RAW10 到 HEIC / MOV，再读取并检查输出
-x9/hevc/export27/run.sh
-```
-
-在 `561e3fed` 上，第一条 Cargo 命令通过 **258 项**、默认跳过 4 项；微基准单独运行通过，Python 通过 12 项。Rust 1.99.1 会提示既有的 `fetch_update` 弃用警告。单次微基准只测当前代码，复现历史差异需要相同测试脚本及交替运行的两个版本，详见 [NativeMetal 测量方法](x9/metal/NativeV2/README.md#host-coverage-and-performance-comparison)。
+构建入口与命令见 [x9/build/PLJ.md](x9/build/PLJ.md)；长期规则见 [AGENTS.md](AGENTS.md)；
+当前状态与下一步见 [NOTES.md](NOTES.md)（与本页冲突时以更新日期更近者为准，并回头修正旧页）。
 
 ## 源码与来源
 
 | 路径 | 内容 |
 | --- | --- |
 | [plj](plj) | iOS 27 构建与真机测试入口，见 [x9/build/PLJ.md](x9/build/PLJ.md) |
-| [x9/](x9/README.md) | 全部移植代码：[内核 overlay](x9/kernel/README.md)、[XNU 补丁（iOS 27 / iOS 16）](x9/xnu/README.md)、[图形](x9/metal/NativeV2/README.md)、[基带](x9/baseband/README.md)、[相机](x9/camera/README.md)、[媒体](x9/hevc/)、[工具](x9/tools/) |
-| [docs/](docs/README.md) | 按主题归档的研究与设计 |
+| [x9/](x9/README.md) | 全部移植代码：[内核 overlay](x9/kernel/README.md)、[XNU 补丁](x9/xnu/README.md)、[图形](x9/metal/NativeV2/README.md)、[基带](x9/baseband/README.md)、[相机](x9/camera/README.md)、[媒体](x9/hevc/)、[工具](x9/tools/) |
+| [docs/](docs/README.md) | 按主题归档的研究与设计（多为带日期的历史记录，不是当前状态） |
 | [NOTES.md](NOTES.md) | 当前交接：状态、固定输入、下一步 |
 | [AGENTS.md](AGENTS.md) | 工作约定与设备安全规则 |
 
-iOS 16.7.16（20H392）的旧内核线保留在 [x9/xnu/ios16/](x9/xnu/ios16/) 供参考和构建，不能用旧版本的外设结果替代 iOS 27 验收。
-
-仓库以 [MIT 许可证](LICENSE) 发布，版权归属见许可证及各文件声明。参考来源包括 UniXNU、hackios-xnu-kernel、dali、OPPO MT6993 源码及对 Apple 20H392 的本地静态分析。第三方材料遵循各自许可。请勿提交 Apple 二进制、IPSW 内容、设备转储、设备标识符或原始日志。
+仓库以 [MIT 许可证](LICENSE) 发布。参考来源包括 UniXNU、hackios-xnu-kernel、dali、
+OPPO MT6993 源码及本地静态分析；第三方材料遵循各自许可。请勿提交 Apple 二进制、
+IPSW 内容、设备转储、设备标识符、原始日志或任何私钥材料。

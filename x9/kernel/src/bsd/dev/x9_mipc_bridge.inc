@@ -48,7 +48,7 @@ static int x9mi_at_read(const char *cmd){
   "AT+CGACT?","AT+CGDCONT?","AT+CGPADDR","AT+CGCONTRDP","AT+C5GQOSRDP",
   "AT+CGEQOSRDP","AT+CGTFTRDP","AT+CSCON?",
   /* 242: 27.007 UE usage setting / MTK IMS config reads per SIM. */
-  "AT+CEUS?","AT+EIMSCFG?",
+  "AT+CEUS?","AT+EIMSCFG?","AT+CIREG?",
   /* The ONLY write on this entrypoint (243): UE usage setting = data centric,
    * so a SIM without IMS voice keeps N1 mode (242: SIM1 stayed on NR SA
    * across an RRC release, the voice-centric SIM2 fell back to LTE). Gated by

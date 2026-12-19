@@ -58,6 +58,23 @@ isp_fill_bt709_transfer(uint8_t gamma[ISP_GAMMA_MAX])
 	}
 }
 
+/* Keep the preview look in sRGB coordinates. Convert the adjusted
+ * signal back to linear light before encoding a BT.709 output. */
+void
+isp_fill_tuned_transfer(uint8_t gamma[ISP_GAMMA_MAX], bool bt709)
+{
+	for (int i = 0; i < ISP_GAMMA_MAX; ++i) {
+		double v = i >= LUT_WHITE ? 1 : (double)i / LUT_WHITE;
+		double s = v <= 0.0031308 ? 12.92 * v : 1.055 * pow(v, 1 / 2.4) - 0.055;
+		s = 0.80 * s + 0.20 * s * s * (3 - 2 * s);
+		if (bt709) {
+			v = s <= 0.04045 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4);
+			s = v < 0.018 ? 4.5 * v : 1.099 * pow(v, 0.45) - 0.099;
+		}
+		gamma[i] = (uint8_t)(s * 255 + 0.5);
+	}
+}
+
 /* where red and blue are in a cell (0 top left, 1 top right, 2 bottom left, 3 bottom right) */
 static void
 cell_places(uint32_t bayer, int *r, int *b)

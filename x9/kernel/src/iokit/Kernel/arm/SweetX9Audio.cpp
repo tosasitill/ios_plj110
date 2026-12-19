@@ -36,10 +36,12 @@ static X9AudioProducer *producer;
 static int16_t *output;
 static x9_audio_backend backend;
 static bool haveBackend, haveWorker;
+static uint32_t backendState; // DSP Ready or guarded AP start eligibility
 static bool backendHeld;
 static int stopError;
 static uint64_t physicalPlayed, physicalQueued, physicalAnchor, lastPosition, lastProgress;
 static uint32_t prefillFrames, positionRetries;
+static unsigned submittedPeak; /* absolute S16 peak of successful PCM submissions */
 static uint64_t silenceFills; /* periods of silence submitted while the HAL was behind */
 static bool prefillCommitted;
 /* Never pass user-writable output pages as the initial DMA prefill. */
@@ -63,6 +65,11 @@ static int stopState(X9AudioControl *s, int error)
         stopped = backend.stop(backend.context); s->stops++; stopError = stopped;
         if (!stopped) backendHeld = false;
     }
+    if (s->state & X9AudioRunning)
+        IOLog("X9 AUDIO PCM: gen=%u written=%llu queued=%llu played=%llu silence_periods=%llu peak=%u\n",
+              s->generation, (unsigned long long)__atomic_load_n(&producer->written, __ATOMIC_ACQUIRE),
+              (unsigned long long)s->out_queued, (unsigned long long)s->out_frames,
+              (unsigned long long)silenceFills, submittedPeak);
     s->state &= ~X9AudioRunning;
     if (error) s->error = error;
     else if (!s->error) s->error = stopped;
@@ -171,7 +178,14 @@ static void worker(void *, wait_result_t)
             }
             e = backend.submit(backend.context, period, X9_AUDIO_PERIOD);
             if (e == EAGAIN) { e = 0; break; }
-            if (!e) { s.out_queued += X9_AUDIO_PERIOD; physicalQueued += X9_AUDIO_PERIOD; }
+            if (!e) {
+                if (data) for (unsigned i = 0; i < X9_AUDIO_PERIOD * X9_AUDIO_CHANNELS; ++i) {
+                    int sample = period[i];
+                    unsigned amplitude = (unsigned)(sample < 0 ? -sample : sample);
+                    if (amplitude > submittedPeak) submittedPeak = amplitude;
+                }
+                s.out_queued += X9_AUDIO_PERIOD; physicalQueued += X9_AUDIO_PERIOD;
+            }
         }
         if (e) {
             uint64_t now = mach_absolute_time(), el = 0, st = 0;
@@ -285,18 +299,22 @@ static void dspBootOnce(void *arg, wait_result_t)
 extern "C" int x9_audio_register_backend(const x9_audio_backend *b)
 {
     if (!sweet_early_is_x9() || (sweet_x9_arg("x9_audio", 0) != 1 && sweet_x9_arg("x9_audio", 0) != 2)) return ENXIO;
-    if (!b || b->version != X9_AUDIO_BACKEND_VERSION || b->verified != X9_AUDIO_REQUIRED ||
+    const bool ap = b == &x9_speaker_guarded_ap;
+    if (ap && sweet_x9_arg("x9_audio", 0) != 2) return ENXIO;
+    if (!b || b->version != X9_AUDIO_BACKEND_VERSION ||
+        b->verified != (ap ? (uint32_t)X9AudioNeedBackend : X9_AUDIO_REQUIRED) ||
         b->lead_frames < X9_AUDIO_PREFILL_MIN || b->lead_frames > X9_AUDIO_PREFILL_MAX ||
         b->lead_frames % X9_AUDIO_PERIOD || !b->start || !b->stop || !b->submit || !b->position) return EINVAL;
     lck_mtx_lock(&audioLock);
     int e = haveBackend ? EBUSY : 0;
     if (!e) {
+        backendState = ap ? X9AudioGuardedAP : X9AudioReady;
         backend = *b; haveBackend = true;
         e = ensureWorker();
         if (e) { haveBackend = false; bzero(&backend, sizeof(backend)); }
         if (control) {
             beginUpdate(); control->blockers = e ? X9AudioNeedBackend : 0;
-            control->state = e ? X9AudioFault : X9AudioReady; control->error = e;
+            control->state = e ? X9AudioFault : backendState; control->error = e;
             control->lead_frames = b->lead_frames; endUpdate();
         }
     }
@@ -356,7 +374,7 @@ bool X9Audio::start(IOService *p)
     control->ticks_per_frame_q32 = ((1000000000ULL * tb.denom / tb.numer) << 32) / X9_AUDIO_RATE;
     int e = ensureWorker();
     control->blockers = haveBackend && !e ? 0 : X9_AUDIO_REQUIRED;
-    control->state = e ? X9AudioFault : haveBackend ? X9AudioReady : 0;
+    control->state = e ? X9AudioFault : haveBackend ? backendState : 0;
     control->error = e ? e : haveBackend ? 0 : ENXIO;
     lck_mtx_unlock(&audioLock);
     if (sweet_x9_arg("x9_audio", 0) == 2) {
@@ -502,11 +520,17 @@ extern "C" int x9_copyin(uint64_t uaddr, void *kaddr, size_t len) __asm__("_copy
 static IOReturn setHostClock(task_t task, uint64_t address, uint64_t words)
 {
     constexpr uint64_t kApple = 0x4176e36000000000ULL; /* 24000000.0 */
+    constexpr uint64_t kAppleInv = 0x3e665e9f80f29212ULL; /* 1.0 / 24000000.0 */
+    constexpr uint64_t kNsInv = 0x3e112e0be826d695ULL; /* 1.0 / 1000000000.0 */
+    static_assert(kAppleInv == __builtin_bit_cast(uint64_t, 1.0 / 24000000.0), "24 MHz reciprocal");
+    static_assert(kNsInv == __builtin_bit_cast(uint64_t, 1.0 / 1000000000.0), "1 GHz reciprocal");
     mach_timebase_info_data_t tb; clock_timebase_info(&tb);
     const uint64_t hz = 1000000000ULL * tb.denom / tb.numer;
     const unsigned top = 63 - (unsigned)__builtin_clzll(hz);
     const uint64_t bits = (uint64_t)(1023 + top) << 52 | ((hz << (52 - top)) & ((1ULL << 52) - 1));
     IOReturn r = kIOReturnBadArgument; uint64_t seen = 0, pa = 0;
+    int invPatched = 0;
+    uint32_t patched125 = 0, patched3 = 0;
     if (task && !(address & 7) && address >= 0x180000000ULL && address < 0x400000000ULL) {
         IOMemoryDescriptor *m = IOMemoryDescriptor::withAddressRange(address, 8, kIODirectionOut, task);
         r = m ? m->prepare() : kIOReturnNoMemory;
@@ -522,9 +546,98 @@ static IOReturn setHostClock(task_t task, uint64_t address, uint64_t words)
             m->complete();
         }
         if (m) m->release();
+        /* CoreAudio also hardcodes 1/24e6 (near the 24 MHz constant, offset
+         * varies across builds: +0x1a8 missed on 24A446!) and inline 125/3 &
+         * 3/125 mach_absolute_time<->ns conversions in __TEXT. Scan the const
+         * page and its immediate neighbors for kAppleInv and rewrite every
+         * match to 1e-9. */
+        if (r == kIOReturnSuccess && hz == 1000000000ULL) {
+            void *pmap = x9_get_task_pmap(task);
+            uint64_t constBase = address & ~0x3fffULL;
+            int64_t invOff = 0;
+            for (int64_t pOff = -0x40000LL; pOff <= 0x40000LL; pOff += 0x4000LL) {
+                uint64_t pva = constBase + (uint64_t)pOff;
+                if (pva < 0x180000000ULL || pva >= 0x400000000ULL) continue;
+                IOMemoryDescriptor *im = IOMemoryDescriptor::withAddressRange(pva, 0x4000ULL, kIODirectionOut, task);
+                if (!im) continue;
+                if (im->prepare() == kIOReturnSuccess) {
+                    uint64_t invPa = x9_pmap_find_pa(pmap, pva);
+                    if (invPa) {
+                        volatile uint64_t *iv = (volatile uint64_t *)x9_phystokv(invPa);
+                        for (uint32_t j = 0; j < 2048u; j++) {
+                            if (iv[j] == kAppleInv) {
+                                iv[j] = kNsInv;
+                                __asm__ volatile("dsb sy" ::: "memory");
+                                if (!invPatched) invOff = (int64_t)(pva + (uint64_t)j * 8ULL) - (int64_t)address;
+                                invPatched++;
+                            } else if (iv[j] == kNsInv) {
+                                if (!invPatched) invOff = (int64_t)(pva + (uint64_t)j * 8ULL) - (int64_t)address;
+                                invPatched++;
+                            }
+                        }
+                    }
+                    im->complete();
+                }
+                im->release();
+            }
+            if (invPatched) IOLog("X9 AUDIO CLOCK: kAppleInv hit=%d first_off=%+lld\n", invPatched, (long long)invOff);
+            static bool coreAudioCodePatched = false;
+            if (!coreAudioCodePatched && address > 0x5c8000ULL) {
+                uint64_t scanStart = (address - 0x5c8000ULL) & ~0x3fffULL;
+                uint64_t scanEnd = address & ~0x3fffULL;
+                for (uint64_t pva = scanStart; pva < scanEnd; pva += 0x4000ULL) {
+                    IOMemoryDescriptor *pm = IOMemoryDescriptor::withAddressRange(pva, 0x4000ULL, kIODirectionOut, task);
+                    if (!pm) continue;
+                    if (pm->prepare() == kIOReturnSuccess) {
+                        uint64_t ppa = x9_pmap_find_pa(pmap, pva);
+                        if (ppa) {
+                            volatile uint32_t *ins = (volatile uint32_t *)x9_phystokv(ppa);
+                            for (uint32_t i = 0; i + 9u < 4096u; i++) {
+                                uint32_t w = ins[i];
+                                if ((w & 0xffffffe0u) == 0x52800fa0u) {
+                                    for (uint32_t j = 1; j <= 6u; j++) {
+                                        if (ins[i + j] == 0x52800062u) {
+                                            bool hasBl = false;
+                                            for (uint32_t k = 1; k <= 3u && i + j + k < 4096u; k++)
+                                                if ((ins[i + j + k] & 0xfc000000u) == 0x94000000u) { hasBl = true; break; }
+                                            if (hasBl) {
+                                                ins[i] = 0x52800060u | (w & 31u);
+                                                __asm__ volatile("dc cvau, %0" :: "r"(&ins[i]) : "memory");
+                                                patched125++;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                } else if ((w & 0xffffffe0u) == 0x52800060u) {
+                                    for (uint32_t j = 1; j <= 6u; j++) {
+                                        if (ins[i + j] == 0x52800fa2u) {
+                                            bool hasBl = false;
+                                            for (uint32_t k = 1; k <= 3u && i + j + k < 4096u; k++)
+                                                if ((ins[i + j + k] & 0xfc000000u) == 0x94000000u) { hasBl = true; break; }
+                                            if (hasBl) {
+                                                ins[i + j] = 0x52800062u;
+                                                __asm__ volatile("dc cvau, %0" :: "r"(&ins[i + j]) : "memory");
+                                                patched3++;
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        pm->complete();
+                    }
+                    pm->release();
+                }
+                if (patched125 || patched3) {
+                    __asm__ volatile("dsb ish\n ic ialluis\n dsb ish\n isb" ::: "memory");
+                    coreAudioCodePatched = true;
+                }
+            }
+        }
     }
-    IOLog("X9 AUDIO CLOCK: host clock addr=%llx code=%llx pa=%llx seen=%llx -> %llx hz=%llu r=%x\n",
-          address, words, pa, seen, r == kIOReturnSuccess ? bits : seen, hz, r);
+    IOLog("X9 AUDIO CLOCK: host clock addr=%llx code=%llx pa=%llx seen=%llx -> %llx hz=%llu r=%x inv=%d p125=%u p3=%u\n",
+          address, words, pa, seen, r == kIOReturnSuccess ? bits : seen, hz, r, invPatched, patched125, patched3);
     return r;
 }
 IOReturn X9AudioUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments *a,
@@ -714,7 +827,7 @@ IOReturn X9AudioUserClient::externalMethod(uint32_t sel, IOExternalMethodArgumen
              * (recording); the backend acquired nothing, retry is safe. */
             IOLog("X9 AUDIO UC: stream fault %d cleared by STOP (silence fills %llu)\n", s.error,
                   (unsigned long long)silenceFills);
-            s.error = 0; s.state = X9AudioReady;
+            s.error = 0; s.state = backendState;
         }
     }
     else if (s.state & X9AudioRunning) { /* idempotent Start */ }
@@ -726,7 +839,7 @@ IOReturn X9AudioUserClient::externalMethod(uint32_t sel, IOExternalMethodArgumen
         prefillFrames = backend.lead_frames;
         bzero(prefill, prefillFrames * X9_AUDIO_CHANNELS * sizeof(*prefill));
         physicalPlayed = physicalQueued = physicalAnchor = lastPosition = lastProgress = 0;
-        prefillCommitted = false; positionRetries = 0; silenceFills = 0;
+        prefillCommitted = false; positionRetries = 0; silenceFills = 0; submittedPeak = 0;
         backendHeld = true; stopError = 0; /* start failure may own resources */
         e = backend.start(backend.context, prefill, prefillFrames, &anchor);
         if (!e) { prefillCommitted = true; physicalQueued = prefillFrames; physicalAnchor = anchor; }
@@ -741,7 +854,7 @@ IOReturn X9AudioUserClient::externalMethod(uint32_t sel, IOExternalMethodArgumen
         else {
             s.generation++; s.out_anchor_host = anchor + leadTicks;
             s.out_frames = s.out_queued = s.underruns = 0;
-            s.state = X9AudioReady | X9AudioRunning; s.starts++;
+            s.state = backendState | X9AudioRunning; s.starts++;
             thread_wakeup((event_t)&haveWorker);
         }
     }

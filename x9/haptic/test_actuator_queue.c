@@ -102,7 +102,7 @@ static uint64_t mock_absolute_time(void){return mock_ticks;}
 static void enqueue(AudioServerPlugInDriverRef d,unsigned cycle_index)
 {
     AudioServerPlugInIOCycleInfo cycle={0};
-    int16_t pcm[FRAMES*2]={1,1};
+    Float32 pcm[FRAMES*X9ActuatorChannels]={0.5f,0.0f,-0.5f,0.0f};
     cycle.mOutputTime.mFlags=kAudioTimeStampSampleTimeValid;
     cycle.mOutputTime.mSampleTime=(double)cycle_index*FRAMES;
     assert((*d)->DoIOOperation(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,
@@ -348,6 +348,12 @@ static void check_lifetime(void)
 
 int main(void)
 {
+    AudioStreamBasicDescription fmt=format();
+    assert(fmt.mChannelsPerFrame==X9ActuatorChannels && fmt.mBitsPerChannel==32 && fmt.mBytesPerFrame==4*X9ActuatorChannels);
+    assert(fmt.mFormatFlags==(kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked));
+    assert(actuator_sample(NAN)==0 && actuator_sample(INFINITY)==0);
+    assert(actuator_sample(-1.5f)==INT16_MIN && actuator_sample(1.5f)==INT16_MAX);
+    assert(actuator_sample(0.5f)==16384 && actuator_sample(-0.5f)==-16384);
     check_lifetime();
     AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
     AudioServerPlugInClientInfo c={.mClientID=CLIENT_ID};
@@ -380,6 +386,25 @@ int main(void)
     assert(count==1 && expected==2+QUEUE*2);
     reject=0;service(NULL);
     assert(!count && expected==3+QUEUE*2);
+    assert((*d)->StopIO(d,ACTUATOR,CLIENT_ID)==0);
+
+    /* A delayed worker leaves a full queue. Preserve live entries and
+     * admit the next cycle as soon as the oldest packet expires. */
+    assert((*d)->StartIO(d,ACTUATOR,CLIENT_ID)==0);
+    for(unsigned i=0;i<QUEUE;++i)enqueue(d,i);
+    assert(count==QUEUE && !discard_expired_head(due_at[first]+50000000ULL));
+    AudioServerPlugInIOCycleInfo next={0};
+    next.mOutputTime.mFlags=kAudioTimeStampSampleTimeValid;
+    next.mOutputTime.mSampleTime=QUEUE*FRAMES;
+    Float32 samples[FRAMES*X9ActuatorChannels]={0};
+    assert(do_io(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,
+                 FRAMES,&next,samples,NULL)=='nope');
+    assert(full_rejects==1 && count==QUEUE && !sequence);
+    due_at[first]=0;
+    enqueue(d,QUEUE);
+    assert(count==QUEUE && late_drops==3 && !sequence);
+    while(count)service(NULL);
+    assert(expected==QUEUE);
     assert((*d)->StopIO(d,ACTUATOR,CLIENT_ID)==0);
 
     /* Short, zero and fatal returns are terminal, never resubmitted. A

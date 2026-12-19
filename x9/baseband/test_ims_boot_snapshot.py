@@ -116,4 +116,52 @@ int main(){uint8_t p[32]={};
         self.assertIn('feature cache raw=030300000101 volte=1 vonr=1 vilte=1 vinr=1 '
                       'wfc=0 viwifi=0 sms=1 ims=1', self.compile_run(code))
 
+    def test_new_aims_client_receives_only_real_cached_registration(self):
+        source = SOURCE.read_text()
+        a0 = source.index('static void x9m_ims_ind(')
+        a1 = source.index('static x9m_job *x9m_new(', a0)
+        code = r'''
+#include <cassert>
+#include <cstdio>
+#include <cstdint>
+#include <cstring>
+struct x9m_client { bool ims_ind=false; uint64_t reg_next=99; };
+enum { CBQ_PORT_BASE=100, X9BB_PORT_BASE=200, CBQ_MAX_CLIENTS=2 };
+uint64_t x9q_ms(){return 500;}
+struct x9m_sim { bool reg_valid=false; unsigned reg=0; uint64_t sampled=0; };
+x9m_client x9m_clients[2]; x9m_sim x9m_sims[2];
+unsigned sent=0, sent_slot=0, sent_reg=0;
+unsigned x9_md_sim_count(){return 2;}
+struct x9q_client { unsigned sim_slot; }; x9q_client x9q_clients[2]={{0},{1}};
+struct x9q_packet {
+ unsigned char b[16]{};
+ explicit x9q_packet(const uint8_t*){}
+ void tlv(unsigned,const void*,unsigned){}
+ void send(uint32_t port,uint32_t service,bool indication,unsigned msg){
+  assert(service==X9BB_PORT_BASE+0x21 && indication && msg==0x23);
+  sent++;sent_slot=port-CBQ_PORT_BASE;
+ }
+};
+void x9m_number(x9q_packet&,unsigned,unsigned v){sent_reg=v;}
+''' + source[a0:a1] + r'''
+int main(){
+ // An unknown real state must not be synthesized on subscription.
+ x9m_ims_subscribe(0,0,true);
+ assert(x9m_clients[0].ims_ind&&!sent);
+ // A later real snapshot goes to the subscribed client.
+ x9m_reg(0,2);assert(x9m_sims[0].sampled==500);
+ assert(sent==1&&sent_slot==0&&sent_reg==2);
+ // A new client receives the already observed real state once.
+ sent=0;x9m_ims_subscribe(1,1,true);x9m_sims[1]={true,2};
+ x9m_ims_subscribe(1,1,false);x9m_ims_subscribe(1,1,true);
+ assert(sent==1&&sent_slot==1&&sent_reg==2);
+ // A duplicate enable on the same client does not replay repeatedly.
+ x9m_ims_subscribe(1,1,true);assert(sent==1);
+ // A fresh client on the same SIM also replays the cached state.
+ x9m_ims_subscribe(0,0,false);x9q_clients[0].sim_slot=1;
+ x9m_ims_subscribe(0,1,true);assert(sent==2&&sent_slot==0&&sent_reg==2);
+}
+'''
+        self.compile_run(code)
+
 if __name__ == '__main__': unittest.main()

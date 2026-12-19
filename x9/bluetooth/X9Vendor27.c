@@ -22,11 +22,23 @@
  *    and unsupported vendor operations keep their native
  *    NOT_IMPLEMENTED answers. Standard HCI is untouched.
  *
- * The bridge therefore forces the enum to 0 at construction and at the
- * setter. It does not rewrite controller identity (HCI manufacturer
- * stays whatever the MT6653 reports), does not invent completions, and
- * does not translate Broadcom VSCs into MTK commands: inapplicable
- * vendor steps are skipped by the stock stack's own type-0 path.
+ * The bridge therefore forces the stored enum to 0 in the base ctor
+ * and at the setter. The derived ctor's x20 is deliberately left
+ * alone: its capability defaults are keyed on x20, and zeroing it
+ * disabled every modern LE capability (extended advertising,
+ * advertising sets, maxAdvHandles=0, a single advertising instance),
+ * so the non-connectable secondary instance that carries NearbyInfo
+ * could never allocate and no advertising HCI command was ever
+ * issued (unified-20261218-1419: background sessions AppleMFG:0,
+ * Stack supports 1 instance, only LE Set Random Address on the wire).
+ * The MT6653 does support extended advertising/scanning in HCI, so
+ * the stock capability defaults describe the controller truthfully;
+ * the stored chip stays 0, the VSC bitmap stays empty, and no
+ * Broadcom private command is issued. It does not rewrite controller
+ * identity (HCI manufacturer stays whatever the MT6653 reports),
+ * does not invent completions, and does not translate Broadcom VSCs
+ * into MTK commands: inapplicable vendor steps are skipped by the
+ * stock stack's own type-0 path.
  *
  * Injected by the kernel exec-env hook (x9_bt_vendor_exec_env.inc),
  * default on, opt out with boot-arg x9_bt_vendor=0 or env
@@ -59,10 +71,9 @@ struct edit {
 };
 
 static const struct edit kEdits[] = {
-    /* Derived ctor: mov x20, x1 -> mov x20, xzr (chip = THIRD_PARTY_DONGLE).
-     * Derived capability defaults keyed on x20 must not keep BCM values. */
-    {0x1004a4580, 0xaa0103f4, 0xaa1f03f4},
-    /* Base ctor: mov x20, x1 -> mov x20, xzr; stored to object+0x350. */
+    /* Derived ctor x20 is NOT edited (see header): capability defaults
+     * keyed on it must keep the modern LE advertising capabilities.
+     * Base ctor: mov x20, x1 -> mov x20, xzr; stored to object+0x350. */
     {0x1004a51a4, 0xaa0103f4, 0xaa1f03f4},
     /* Derived chip setter: str w1, [x0, #0x350] -> str wzr, [x0, #0x350]. */
     {0x1004a7654, 0xb9035001, 0xb903501f},
@@ -74,6 +85,7 @@ static const struct edit kEdits[] = {
  * and the chip-0 fallthrough of the VSC support computation. */
 static const struct edit kGuards[] = {
     {0x1004a4560, 0xd503237f, 0}, /* derived ctor pacibsp */
+    {0x1004a4580, 0xaa0103f4, 0}, /* derived mov x20, x1 kept for capability defaults */
     {0x1004a5190, 0xd503237f, 0}, /* base ctor pacibsp */
     {0x1004a4588, 0x94000302, 0}, /* derived -> base ctor bl */
     {0x1004a51f4, 0xb9035274, 0}, /* base str w20, [x19, #0x350] */

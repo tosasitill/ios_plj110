@@ -70,7 +70,7 @@ enum {
 #define MINIMAL_ACM_CREATE_OUTSIZE        21u
 #define MINIMAL_ACM_CREATE_EXT_LEG_OUT    5u  /* 4B valid=1 + 1B flag */
 #define MINIMAL_ACM_CREATE_EXT_OUTSIZE    9u  /* 4B valid=1 + 1B flag + 4B info */
-#define MINIMAL_ACM_VERIFY_POLICY_OUTSIZE 20u /* 4B satisfied=0 + 16B leaf requirement */
+#define MINIMAL_ACM_VERIFY_POLICY_OUTSIZE 24u /* 4B satisfied=0 + 16B hdr + 4B type=1 payload */
 #define MINIMAL_ACM_CRED_QUERY_INSIZE     32u /* 8B cmd + 16B handle + 4B credType + 4B purpose/scope */
 #define MINIMAL_ACM_CRED_QUERY_OUTSIZE    4u  /* 4B uint32_t present (0 or 1) */
 #define MINIMAL_ACM_SET_DATA_HDR_SIZE     32u /* 8B cmd + 16B handle + 4B type + 4B len */
@@ -87,7 +87,10 @@ enum {
     kMinimalACMStatusNotFound       = -3,
     kMinimalACMStatusAccessDenied   = -4,
     kMinimalACMStatusNotSupported   = -5, /* matches ACMContextCreateWithFlags rc=-5 */
-    kMinimalACMStatusBusy           = -6
+    kMinimalACMStatusBusy           = -6,
+    /* 24A446 LACSecureStorage _variable:completionHandler: distinguishes
+     * an unset variable (no value) from a failed storage transaction. */
+    kMinimalACMStatusVariableUnset  = -7
 };
 
 /*

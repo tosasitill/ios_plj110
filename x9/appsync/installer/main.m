@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-// X9 Installer: install .ipa files on the phone through MobileInstallation
-// (LSApplicationWorkspace installApplication, as x9-appinst does). Signature
-// acceptance is AppSync's job in installd; this app only moves files and asks.
+// Keep the original IPA. Only the system installer decides whether to accept it.
 // Sources of .ipa files: "Open in" / share from Safari or Files (they arrive in
 // Documents/Inbox), the Files app's "On My iPhone > X9 Installer" folder,
 // the + button (document picker, imported as a copy), and a pasted http(s)
@@ -21,42 +19,51 @@ static NSString *documents(void) {
     return NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
 }
 
-// Install one IPA. MobileInstallation may consume its input, so it gets a copy.
-static BOOL installIPA(NSString *ipa, NSString **message) {
-    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
-    Class cls = objc_getClass("LSApplicationWorkspace");
-    id ws = [cls respondsToSelector:@selector(defaultWorkspace)] ? [cls defaultWorkspace] : nil;
-    if (![ws respondsToSelector:@selector(installApplication:withOptions:error:)]) {
-        *message = @"系统安装接口不可用（LSApplicationWorkspace）";
-        return NO;
-    }
+// 24A446 LSApplicationWorkspace returns unimpErr even when its selector exists.
+// MIInstallerClient replies asynchronously; its callback owns the staging copy.
+#import "SystemInstall.h"
+
+static void installIPA(NSString *ipa, X9InstallProgress progress, X9InstallReply reply) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSError *error = nil;
     if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:&error]) {
-        *message = error.localizedDescription;
-        return NO;
+        reply(NO, error);
+        return;
     }
     NSString *copy = [dir stringByAppendingPathComponent:@"install.ipa"];
-    BOOL ok = NO;
     @try {
+        if (progress) progress(@"正在准备安装包…");
         if ([fm copyItemAtPath:ipa toPath:copy error:&error]) {
             NSString *bundleID = X9IPABundleIdentifier(copy, &error);
-            if (bundleID)
-                ok = [ws installApplication:[NSURL fileURLWithPath:copy]
-                    withOptions:@{@"ApplicationType": @"User", @"CFBundleIdentifier": bundleID}
-                    error:&error];
+            if (bundleID) {
+                NSURL *url = [NSURL fileURLWithPath:copy];
+                X9InstallReply finish = ^(BOOL ok, NSError *failure) {
+                    [fm removeItemAtPath:dir error:NULL];
+                    reply(ok, failure);
+                };
+                if (@available(iOS 27.0, *)) {
+                    dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",
+                           RTLD_NOW);
+                    X9SystemInstallWithProgress(url, bundleID, progress, finish,
+                                                NSClassFromString(@"MIAppIdentity"),
+                                                NSClassFromString(@"MIInstallOptions"),
+                                                NSClassFromString(@"MIInstallerClient"));
+                } else {
+                    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
+                    id ws = [objc_getClass("LSApplicationWorkspace") defaultWorkspace];
+                    BOOL ok = [ws installApplication:url withOptions:@{@"ApplicationType": @"User",
+                        @"CFBundleIdentifier": bundleID} error:&error];
+                    finish(ok, error);
+                }
+                return;
+            }
         }
     } @catch (NSException *e) {
         error = [NSError errorWithDomain:@"X9Installer" code:1 userInfo:@{NSLocalizedDescriptionKey: e.reason ?: e.name}];
-    } @finally {
-        [fm removeItemAtPath:dir error:NULL];
     }
-    NSLog(@"[X9 Installer] install %@ -> %d %@", ipa.lastPathComponent, ok, error);
-    *message = ok ? @"安装完成，回到主屏幕即可看到。" : (error.localizedDescription ?: @"安装失败");
-    if (!ok && error.userInfo[NSUnderlyingErrorKey])
-        *message = [*message stringByAppendingFormat:@"\n\n%@", [error.userInfo[NSUnderlyingErrorKey] localizedDescription]];
-    return ok;
+    [fm removeItemAtPath:dir error:NULL];
+    reply(NO, error);
 }
 
 // A name for a downloaded file: the server's suggestion, else the URL's last
@@ -152,16 +159,24 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
     UIAlertController *busy = [UIAlertController alertControllerWithTitle:@"正在安装…"
         message:path.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:busy animated:YES completion:^{
-        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSString *message = nil;
-            BOOL ok = installIPA(path, &message);
+        X9InstallProgress progress = ^(NSString *status) {
+            NSLog(@"[X9 Installer] progress: %@", status);
             dispatch_async(dispatch_get_main_queue(), ^{
-                [busy dismissViewControllerAnimated:YES completion:^{
-                    UIAlertController *done = [UIAlertController alertControllerWithTitle:ok ? @"成功" : @"失败"
-                        message:message preferredStyle:UIAlertControllerStyleAlert];
-                    [done addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
-                    [self presentViewController:done animated:YES completion:nil];
-                }];
+                busy.message = [NSString stringWithFormat:@"%@\n%@", path.lastPathComponent, status];
+            });
+        };
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            installIPA(path, progress, ^(BOOL ok, NSError *error) {
+                NSLog(@"[X9 Installer] install result=%d domain=%@ code=%ld", ok, error.domain, (long)error.code);
+                NSString *message = X9InstallMessage(ok, error);
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [busy dismissViewControllerAnimated:YES completion:^{
+                        UIAlertController *done = [UIAlertController alertControllerWithTitle:ok ? @"成功" : @"失败"
+                            message:message preferredStyle:UIAlertControllerStyleAlert];
+                        [done addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+                        [self presentViewController:done animated:YES completion:nil];
+                    }];
+                });
             });
         });
     }];

@@ -470,6 +470,42 @@ static struct { unsigned state; uint64_t t0; } pa;
  * this depth with silence while the HAL is behind, so it is also the
  * scheduling-hiccup tolerance (log 298: 40 ms + 10 ms caps faulted). */
 #define BE_LEAD_FRAMES (X9_AUDIO_PERIOD*8u)
+/* The AP drives DL24 directly. Keep the protection in the producer so
+ * every client, including a non-HAL writer, traverses it. Per OPPO TFA986x
+ * field table (tfa986x_tfafieldnames.h): 0x00[11] = BYPOCP (OPPO's speaker
+ * profile sets 0x00[10] BYPUVP=1), 0x10[3:1] = flag_otpok/uvpok/ovpok
+ * (1=OK, 0=alarm), and 0x10[4] = flag_ocp_alarm (1=alarm). Never clear alarms. */
+static int pa_guard(unsigned i)
+{
+    uint16_t ctrl=0, alarm=0;
+    int e=x9_tfa_plj110_read16(slaves[i],0,&ctrl);
+    if(!e)e=x9_tfa_plj110_read16(slaves[i],0x10,&alarm);
+    if(!e && ((ctrl&0x800) || ((alarm&0x0e)!=0x0e) || (alarm&0x10)))e=EIO;
+    if(e)printf("X9 SPK: PA%x guard ctrl=%04x status=%04x err=%d\n",slaves[i],ctrl,alarm,e);
+    return e==EAGAIN?EIO:e; /* position EAGAIN would defer shutdown */
+}
+
+/* DC rejection, fixed headroom and a stereo-linked peak ceiling per
+ * 10 ms block. State advances only when the AFE accepts the whole block.
+ * The board route has no ADSP excursion model or speaker feedback. */
+struct ap_filter { int32_t dc[2]; };
+static struct ap_filter ap_filter_state;
+static void ap_filter_period(struct ap_filter *state,const int16_t *in,int16_t *out)
+{
+    unsigned peak=0;
+    for(unsigned n=0;n<X9_AUDIO_PERIOD*2;n++) {
+        int32_t delta=(int32_t)in[n]*16384-state->dc[n&1];
+        state->dc[n&1]+=delta/64;
+        int32_t v=delta/(16384*8);
+        unsigned mag=(unsigned)(v<0?-v:v);
+        if(mag>peak)peak=mag;
+        out[n]=(int16_t)v;
+    }
+    if(peak>2048)for(unsigned n=0;n<X9_AUDIO_PERIOD*2;n++)
+        out[n]=(int16_t)((int32_t)out[n]*2048/(int32_t)peak);
+}
+static uint64_t guard_frame;
+static unsigned guard_channel;
 static int be_pa_step(void)
 {
     int e=0;
@@ -483,6 +519,7 @@ static int be_pa_step(void)
     case PaClocks: {
         uint16_t c0=0,c1=0;e=bf_get(0,0x1100,&c0);if(!e)e=bf_get(1,0x1100,&c1);
         if(!e && c0==1 && c1==1) {
+            for(unsigned i=0;!e && i<2;i++)e=pa_guard(i);
             for(unsigned i=0;!e && i<2;i++) {
                 e=bf_set(i,0x0030,1);uint16_t v=0;if(!e)e=bf_get(i,0x0030,&v);
                 if(!e && v!=1)e=EIO;if(!e)b.pa_on[i]=true;
@@ -592,6 +629,13 @@ static int be_start_locked(const int16_t *prefill,uint32_t frames,uint64_t *anch
         }
         b.held=true;printf("X9 SPK BACKEND: lazy hold -> 0\n");
     }
+    if(!b.tfa || !b.clock || !b.pads || !b.afe_registered || !b.dma || !b.dma_bus ||
+       !b.ticket || !b.dsp || !x9_adsp_mt6993_speaker_ap_only())return ENXIO;
+    if(!prefill || frames!=BE_LEAD_FRAMES)return EINVAL;
+    for(unsigned n=0;n<frames*X9_AUDIO_CHANNELS;n++)if(prefill[n])return EINVAL;
+    for(unsigned i=0;i<2;i++){int err=pa_guard(i);if(err)return err;}
+    ap_filter_state=(struct ap_filter){0};
+    guard_frame=0;guard_channel=0;
     int e=x9_speaker_afe_prepare_on_ticket(b.ticket);b.afe_prepared=true;
     if(!e)e=x9_speaker_afe_start(prefill,frames,anchor);
     if(!e){pa.state=PaPower0;pa.t0=mach_absolute_time();}
@@ -603,14 +647,25 @@ static int be_submit(void *ctx,const int16_t *pcm,uint32_t frames)
     (void)ctx;
     static int16_t scaled[X9_AUDIO_PERIOD*X9_AUDIO_CHANNELS];
     if(!pcm || frames!=X9_AUDIO_PERIOD)return EINVAL;
-    for(uint32_t n=0;n<frames*X9_AUDIO_CHANNELS;n++)scaled[n]=(int16_t)(pcm[n]>>3); /* -18 dB */
-    return x9_speaker_afe_submit(scaled,frames);
+    struct ap_filter next=ap_filter_state;
+    ap_filter_period(&next,pcm,scaled);
+    int e=x9_speaker_afe_submit(scaled,frames);
+    if(!e)ap_filter_state=next;
+    return e;
 }
 static int be_position(void *ctx,uint64_t *frames,uint64_t *underruns)
 {
     (void)ctx;
     int e=x9_speaker_afe_position(frames);
-    if(!e){*underruns=0;if(pa.state!=PaOn)e=be_pa_step();}
+    if(!e) {
+        *underruns=0;
+        if(pa.state!=PaOn)e=be_pa_step();
+        else if(*frames>=guard_frame) {
+            e=pa_guard(guard_channel);
+            guard_channel^=1;
+            guard_frame=*frames+X9_AUDIO_RATE/20;
+        }
+    }
     return e;
 }
 int x9_speaker_bringup_run(void)
@@ -628,16 +683,17 @@ int x9_speaker_bringup_run(void)
     printf("X9 SPK: shared base held (PA PWDN=1, AFE idle); output not qualified\n");
     return 0;
 }
+/* Only this immutable callback set may use the guarded AP contract. */
+const struct x9_audio_backend x9_speaker_guarded_ap={
+    X9_AUDIO_BACKEND_VERSION,X9AudioNeedBackend,BE_LEAD_FRAMES,NULL,
+    be_start,be_stop,be_submit,be_position
+};
 int x9_speaker_backend_register(void)
 {
-    /* This AP-only path has callbacks and, after a successful hold, its own
-     * mapped DMA ring. Neither the AP power vote nor an idle TFA session
-     * proves DSP firmware/mailbox, a prepared route, or both calibrated and
-     * protected amplifiers. Only credit evidence this path actually has.
-     * Do not acquire hardware on discovery or tear down a mic-borrowed base. */
-    struct x9_audio_backend be={X9_AUDIO_BACKEND_VERSION,X9AudioNeedBackend,
-        BE_LEAD_FRAMES,NULL,be_start,be_stop,be_submit,be_position};
-    int e=0;
+    uint32_t left=0,right=0;
+    int e=cnt_device(0x34,&left);
+    if(!e)e=cnt_device(0x35,&right);
+    if(e || left==right)return e?e:EINVAL;
     lck_mtx_lock(&spk_be_lock);
     if(b.broken)e=EIO;
     else if(!b.held && !b.lazy)e=ENXIO;
@@ -647,15 +703,10 @@ int x9_speaker_backend_register(void)
         if(!e && (owner.version!=X9_AUDIO_RESOURCE_STATUS_VERSION ||
            owner.owner!=X9AudioResourceSpeaker || !b.ticket || owner.ticket!=b.ticket))e=ESTALE;
         if(!e && owner.held_error)e=EIO;
-        if(!e && b.afe_registered && b.dma && b.dma_bus)be.verified|=X9AudioNeedMemory;
+        if(!e && (!b.afe_registered || !b.dma || !b.dma_bus || !b.tfa ||
+                  !b.clock || !b.pads || !b.dsp))e=ENXIO;
     }
     lck_mtx_unlock(&spk_be_lock);
     if(e)return e;
-    if(be.verified!=X9_AUDIO_REQUIRED) {
-        printf("X9 SPK: AP-only output unavailable; missing verification mask=0x%x\n",
-            X9_AUDIO_REQUIRED & ~be.verified);
-        return ENXIO;
-    }
-    /* The service takes audioLock. Never call it under spk_be_lock. */
-    return x9_audio_register_backend(&be);
+    return x9_audio_register_backend(&x9_speaker_guarded_ap);
 }

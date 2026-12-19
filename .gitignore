@@ -37,6 +37,8 @@ x9/kernel/generated/x9_mic_android_ref.inc
 x9/kernel/generated/x9_torch_bridge.inc
 x9/kernel/generated/x9_motion_bridge.inc
 x9/kernel/generated/x9_ui_bridge.inc
+x9/kernel/generated/x9_apple_auth.inc
+x9/kernel/generated/x9_tunings27.inc
 x9/kernel/generated/x9_camera_bridge.inc
 x9/kernel/generated/x9_isp_mediacapture.inc
 x9/kernel/generated/x9_hevc_bridge.inc
@@ -74,3 +76,8 @@ acp-*.jsonl
 # feature worktrees (git worktree add .worktrees/<topic>)
 .worktrees/
 x9/kernel/generated/x9_installer_app.inc
+
+# plj110-rename baseline exclusions (2026-12-19): build cache, log dump, identity bundles
+.cache/
+issues.jsonl
+*.p12

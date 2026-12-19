@@ -36,7 +36,7 @@ enum { X9AudioStatus, X9AudioStart, X9AudioStop, X9AudioDSPStatusSelector,
  * No fallback to selector0 in the passive HAL observer; no MMIO/callback,
  * writer acquisition, mapping, START/STOP or readiness mutation. */
 enum { X9AudioControlMemory, X9AudioProducerMemory, X9AudioOutputMemory };
-enum { X9AudioReady = 1u, X9AudioRunning = 2u, X9AudioFault = 4u };
+enum { X9AudioReady = 1u, X9AudioRunning = 2u, X9AudioFault = 4u, X9AudioGuardedAP = 8u };
 enum {
     X9AudioNeedPower = 1u, X9AudioNeedFirmware = 2u,
     X9AudioNeedMailbox = 4u, X9AudioNeedMemory = 8u,
@@ -101,7 +101,10 @@ typedef struct {
 #ifdef __cplusplus
 extern "C" {
 #endif
-/* A physical driver registers only after owning clocks, firmware/mailboxes,
+/* GuardedAP is a separate, lazy CPU producer. It can accept a Start
+ * request but makes no firmware/mailbox or calibrated DSP readiness claim.
+ * The only accepted implementation is the board-owned descriptor below.
+ * A DSP driver registers only after owning clocks, firmware/mailboxes,
  * EMI/cache policy, AFE, actual PA model+calibration and speaker routing.
  * All callbacks are serialized by the service. submit must copy a complete
  * period before returning 0; submit EAGAIN consumes nothing. position returns
@@ -123,6 +126,7 @@ struct x9_audio_backend {
     int (*submit)(void *, const int16_t *, uint32_t frames);
     int (*position)(void *, uint64_t *frames, uint64_t *underruns);
 };
+extern const struct x9_audio_backend x9_speaker_guarded_ap;
 int x9_audio_register_backend(const struct x9_audio_backend *);
 #ifdef __cplusplus
 }

@@ -220,6 +220,10 @@ IOReturn AppleCredentialManager::performCommand(const void *inBuf,
     if (acmRc == kMinimalACMStatusSuccess) {
         return kIOReturnSuccess;
     }
+    if (hdr.command == kMinimalACMCmdGetEnvVar && acmRc == kMinimalACMStatusVariableUnset) {
+        // Return the ACM status without synthesizing a value or a policy decision.
+        return static_cast<IOReturn>(kMinimalACMStatusVariableUnset);
+    }
     if (acmRc == kMinimalACMStatusNotFound) {
         return kIOReturnNotFound;
     }

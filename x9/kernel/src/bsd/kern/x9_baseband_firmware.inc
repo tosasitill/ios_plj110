@@ -67,10 +67,10 @@ static int x9_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size
 /* An existing different file or symlink is a conflict, not permission to
  * truncate it. All sources have already passed their built-in SHA256.
  * A matching leftover temp can be published after an interrupted prior boot. */
-static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
- const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
+static int x9_bbfw_write_mode(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
 {
- *created=0;int error=x9_bbfw_equal(path,digest,bytes);
+ *created=0;int error=x9_bbfw_equal_mode(path,digest,bytes,mode);
  if(!error)return 0;if(error!=ENOENT)return error;
  char temporary[288];int n=snprintf(temporary,sizeof(temporary),"%s.x9-bbfw-temp",path);
  if(n<0||(size_t)n>=sizeof(temporary))return E2BIG;
@@ -79,13 +79,13 @@ static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
  user_addr_t target=scratch+tn,buffer=target+pn;
  if((error=copyout(temporary,scratch,tn))||(error=copyout(path,target,pn)))return error;
  int32_t rv=0;int fd=-1;
- struct open_args request={.path=scratch,.flags=O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,.mode=0644};
+ struct open_args request={.path=scratch,.flags=O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,.mode=mode};
  error=open(p,&request,&rv);
- if(error==EEXIST){error=x9_bbfw_equal(temporary,digest,bytes);if(error)return error;}
+ if(error==EEXIST){error=x9_bbfw_equal_mode(temporary,digest,bytes,mode);if(error)return error;}
  else if(error)return error;
  else{
   fd=rv;
-  struct fchmod_args mode={.fd=fd,.mode=0644};error=fchmod(p,&mode,&rv);
+  struct fchmod_args chmod_request={.fd=fd,.mode=mode};error=fchmod(p,&chmod_request,&rv);
   struct fchown_args owner={.fd=fd,.uid=0,.gid=0};if(!error)error=fchown(p,&owner,&rv);
   for(uint32_t off=0;!error&&off<bytes;){
    uint32_t count=bytes-off<4096?bytes-off:4096;
@@ -98,11 +98,17 @@ static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
   if(error){struct unlink_args cleanup={.path=scratch};(void)unlink(p,&cleanup,&rv);return error;}
  }
  struct link_args publish={.path=scratch,.link=target};error=link(p,&publish,&rv);
- if(error==EEXIST)error=x9_bbfw_equal(path,digest,bytes);
+ if(error==EEXIST)error=x9_bbfw_equal_mode(path,digest,bytes,mode);
  if(error)return error;
  struct unlink_args cleanup={.path=scratch};error=unlink(p,&cleanup,&rv);
  if(!error)*created=1;
  return error;
+}
+
+static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
+{
+ return x9_bbfw_write_mode(p,scratch,end,path,data,bytes,digest,0644,created);
 }
 
 /* Own-code bridge libraries under /private/var/x9 are rebuilt every
@@ -114,10 +120,10 @@ static int x9_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
  * because no RESTRICT/LV bits were ever set). For our own paths only,
  * unlink the stale file and retry once; the retry still hash-verifies
  * the published bytes. */
-static int x9_bbfw_write_own(proc_t p,user_addr_t scratch,user_addr_t end,
- const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
+static int x9_bbfw_write_own_mode(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
 {
- int error=x9_bbfw_write(p,scratch,end,path,data,bytes,digest,created);
+ int error=x9_bbfw_write_mode(p,scratch,end,path,data,bytes,digest,mode,created);
  if(error!=EEXIST)return error;
  size_t pn=strlen(path)+1;
  if(scratch>end||pn>end-scratch)return E2BIG;
@@ -125,7 +131,12 @@ static int x9_bbfw_write_own(proc_t p,user_addr_t scratch,user_addr_t end,
  int32_t rv=0;struct unlink_args stale={.path=scratch};
  error=unlink(p,&stale,&rv);if(error)return error;
  printf("X9 BBFW: replaced stale own file %s\n",path);
- return x9_bbfw_write(p,scratch,end,path,data,bytes,digest,created);
+ return x9_bbfw_write_mode(p,scratch,end,path,data,bytes,digest,mode,created);
+}
+static int x9_bbfw_write_own(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
+{
+ return x9_bbfw_write_own_mode(p,scratch,end,path,data,bytes,digest,0644,created);
 }
 
 /* Reference logd subsystem options; existing owner settings are not changed.

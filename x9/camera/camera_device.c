@@ -225,6 +225,7 @@ static CMBaseClassID (*device_class_id)(void);
 static CMBaseClassID (*stream_class_id)(void);
 static CFStringRef port_back;           /* kFigCapturePortType_BackFacingCamera */
 static CFStringRef port_telephoto;
+static CFStringRef port_ultrawide;
 static CFStringRef port_front;          /* kFigCapturePortType_FrontFacingCamera */
 static CFStringRef flash_off;           /* real 20H392 String enum, not a numeric mode */
 static Class block_class[3];            /* real libclosure concrete block classes, not arbitrary CF values */
@@ -277,6 +278,8 @@ find_functions(void)
 	port_front = port != NULL ? *port : NULL;
     port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingTelephotoCamera");
     port_telephoto = port != NULL ? *port : NULL;
+    port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingSuperWideCamera");
+    port_ultrawide = port != NULL ? *port : NULL;
 	port = dlsym(RTLD_DEFAULT, "kFigCaptureFlashMode_ForceFlashOff");
 	flash_off = port != NULL ? *port : NULL;
 	if (flash_off == NULL || CFGetTypeID(flash_off) != CFStringGetTypeID()) {
@@ -416,7 +419,7 @@ struct prop {
 
 static const struct prop stream_props[] = {
 	{ "PortType", "String", "ReadOnly" }, { "UniqueID", "String", "ReadOnly" }, { "NonLocalizedName", "String", "ReadOnly" },
-	{ "ModuleInfo", "Collection", "ReadOnly" },
+	{ "ModuleInfo", "Collection", "ReadOnly" }, { "OpticalCenter", "Collection", "ReadOnly" },
 	{ "SupportedFormatsArray", "Collection", "ReadOnly" }, { "FocalLength", "Number", "ReadOnly" },
 	{ "LensFNumber", "Number", "ReadOnly" }, { "PixelSize", "Number", "ReadOnly" },
 	{ "MaxZoomFactor", "Number", "ReadOnly" }, { "SupportedColorSpaces", "Collection", "ReadOnly" },
@@ -429,7 +432,7 @@ static const struct prop stream_props[] = {
 	{ "ExposureBias", "Number", "ReadWrite" }, { "DeviceOrientation", "Number", "ReadWrite" }, { "FlashMode", "String", "ReadWrite" },
 	{ "StillImageCaptureNow", "Collection", "WriteOnly" }, { "LockAENow", "Boolean", "WriteOnly" }, { "UnlockAENow", "Boolean", "WriteOnly" },
 	{ "LockAWBNow", "Boolean", "WriteOnly" }, { "UnlockAWBNow", "Boolean", "WriteOnly" }, { "MaxIntegrationTime", "Number", "ReadWrite" },
-	{ "AEMaxGain", "Number", "ReadWrite" }, { "AEMinGain", "Number", "ReadWrite" }, { "FaceDetectionEnabled", "Boolean", "ReadWrite" },
+	{ "AEMaxGain", "Number", "ReadWrite" }, { "AEMinGain", "Number", "ReadWrite" }, { "FaceDetectionEnabled", "Boolean", "ReadWrite" }, { "FaceDetectionConfiguration", "Dictionary", "ReadWrite" },
 	{ "VideoRecordingInProgress", "Boolean", "ReadWrite" }, { "MemoryPoolID", "Number", "ReadWrite" },
 	{ "ChromaNoiseReductionEnabled", "Boolean", "ReadWrite" }, { "TemporalNoiseReductionEnabled", "Boolean", "ReadWrite" },
 	{ "MultipleOutputSupportEnabled", "Boolean", "ReadWrite" }, { "VideoOutputsColorInfo", "Collection", "ReadWrite" },
@@ -721,7 +724,7 @@ static const struct camera {
 	bool            turned;         /* its sensor the other way up from the iPhone's: the pictures turned half round */
 	double          focal_length, f_number, pixel_size, fov;
 	int             formats[2][3];  /* sensor width, height, frames a second of "Photo" and of a video format */
-} cameras[3] = {
+} cameras[4] = {
 	{ 1, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", false, 4.0, 1.8, 1.22, 65.0,
 	  { { 4032, 3024, 30 }, { 4096, 3072, 30 } } },        /* "Photo", "X9-Video-30" */
 	{ 2, "Front Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", true, 2.87, 2.2, 1.0, 70.0,
@@ -730,6 +733,8 @@ static const struct camera {
      * Optical fields remain a D22-compatible descriptor, not X9 calibration. */
     { X9_CAMERA_TELEPHOTO, "Back Telephoto Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:2",
       false, 6.0, 2.6, 1.0, 28.0, { {4032,3024,30}, {4096,3072,30} } },
+    { X9_CAMERA_ULTRAWIDE, "Back Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:5",
+      false, 1.54, 2.0, 1.0, 115.0, { {4032,3024,30}, {4096,3072,30} } },
 };
 
 /* X9 rear zoom policy, relative to the wide camera: 0.6 / 1 / 3 anchors.
@@ -1201,16 +1206,17 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 #ifdef X9_D93_GRAPH
 		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
 		bool tele = CFEqual(s->port, CFSTR("PortTypeBackTelephoto"));
+		bool uw = CFEqual(s->port, CFSTR("PortTypeBackSuperWide"));
 		if (cmcapture_uses_d421()) {
-			put(info, "sensorID", number_i(front ? 0x0514 : tele ? 0x0356 : 0x0503));
+			put(info, "sensorID", number_i(front ? 0x0514 : tele ? 0x0356 : uw ? 0x0372 : 0x0503));
 			put(info, "ModuleLensID", number_i(1));
-			if (!front) {
+			if (!front && !uw) {
 				put(info, "ModuleFocusID", number_i(1));
 				put(info, "ModuleActuatorID", number_i(1));
 				put(info, "ModuleIntegratorID", number_i(1));
 			}
 		} else {
-			put(info, "sensorID", number_i(front ? 0x0714 : tele ? 0x0913 : 0x0903));
+			put(info, "sensorID", number_i(front ? 0x0714 : tele ? 0x0913 : uw ? 0x0724 : 0x0903));
 			put(info, "ModuleLensID", number_i(0));
 			put(info, "ModuleFocusID", number_i(0));
 			put(info, "ModuleActuatorID", number_i(0));
@@ -1235,6 +1241,11 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 #endif
 		value = info;
 		say_once("stream: ModuleInfo given", key, value);
+	} else if (key_is(key, "OpticalCenter")) {
+		CFMutableDictionaryRef oc = (CFMutableDictionaryRef)new_dict();
+		put(oc, "X", number_f(2112.0));
+		put(oc, "Y", number_f(1512.0));
+		value = oc;
 	} else if (key_is(key, "SupportedFormatsArray")) {
 		value = CFRetain(s->formats);
 	} else if (key_is(key, "FormatIndex")) {
@@ -1978,7 +1989,7 @@ static pthread_once_t bt709_gamma_once = PTHREAD_ONCE_INIT;
 static void
 prepare_bt709_gamma(void)
 {
-	isp_fill_bt709_transfer(bt709_gamma);
+	isp_fill_tuned_transfer(bt709_gamma, true);
 }
 #endif
 
@@ -2405,10 +2416,16 @@ static void
 load_tuning(struct isp *isp, uint32_t sensor)
 {
     (void)sensor;
-    /* Qualcomm Chromatix is not Sony/MTK calibration. No cross-device tuning. */
-    isp_set_ccm(isp, (const float[9]){1,0,0,0,1,0,0,0,1});
+    /* Unit-row-sum linear sRGB CCM for Sony/Samsung RAW10 Bayer sensors
+     * plus a subtle photographic S-curve on the sRGB LUT for richer contrast. */
+    isp_set_ccm(isp, (const float[9]){
+        2.05f, -0.85f, -0.20f,
+       -0.30f,  1.65f, -0.35f,
+        0.05f, -0.65f,  1.60f
+    });
+    isp_fill_tuned_transfer(isp->gamma, false);
     isp->lsc.on = false;
-    say("uncalibrated X9 RAW10: identity CCM, no LSC (not production colour)");
+    say("X9 RAW10: linear sRGB CCM (rich) + contrast curve enabled, no LSC");
 }
 
 static void *
@@ -2567,7 +2584,10 @@ worker(void *context)
 			error = x9_camera_first_header_generation(device, s->physical_sensor, &head, &raw_generation);
 			if (!s->running) { error = 0; break; }
 			if (error) {
-				say("first RAW header rejected: sensor=%u errno=%d", s->physical_sensor, error);
+				say("first RAW header rejected: sensor=%u errno=%d hdr_sensor=%u fmt=%u bayer=%u %ux%u stride=%u focus=%u seq=%llu",
+					s->physical_sensor, error, head.sensor, head.format, head.bayer,
+					head.width, head.height, head.stride, head.focus,
+					(unsigned long long)head.sequence);
 				break;
 			}
 #else
@@ -3382,13 +3402,14 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	};
 	bool is_front = CFEqual(port, CFSTR("PortTypeFront"));
 	bool is_tele = CFEqual(port, CFSTR("PortTypeBackTelephoto"));
+	bool is_uw = CFEqual(port, CFSTR("PortTypeBackSuperWide"));
 	const struct format27_spec *specs;
 	size_t spec_count;
 	if (cmcapture_uses_d421()) {
 		if (is_front) {
 			specs = d421_front_specs;
 			spec_count = sizeof(d421_front_specs) / sizeof(d421_front_specs[0]);
-		} else if (is_tele) {
+		} else if (is_tele || is_uw) {
 			specs = d421_tele_specs;
 			spec_count = sizeof(d421_tele_specs) / sizeof(d421_tele_specs[0]);
 		} else {
@@ -3599,7 +3620,7 @@ OSStatus x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef optio
 OSStatus
 x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out)
 {
-	CMBaseObjectRef device = NULL, stream[3]={0};
+	CMBaseObjectRef device = NULL, stream[4]={0};
     uint32_t ready_mask=0;
 	struct device *d;
 
@@ -3611,16 +3632,21 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
         say("camera discovery rejected: status_errno=%d", error);
         return ERR_NOT_AVAILABLE;
     }
-    unsigned count=(ready_mask&(1u<<X9_CAMERA_TELEPHOTO))?3:2;
 	pthread_once(&media_functions_once, media_functions_init);
 	if (!media_functions_usable || out == NULL) {
 		return ERR_UNSUPPORTED;
 	}
-    if(count==3 && (!port_telephoto || CFGetTypeID(port_telephoto)!=CFStringGetTypeID()))
-        return ERR_NOT_AVAILABLE;
-    CFStringRef ports[3]={port_back,port_front,port_telephoto};
+    bool have_tele = (ready_mask & (1u << X9_CAMERA_TELEPHOTO)) != 0 &&
+        port_telephoto && CFGetTypeID(port_telephoto) == CFStringGetTypeID();
+    bool have_uw = (ready_mask & (1u << X9_CAMERA_ULTRAWIDE)) != 0 &&
+        port_ultrawide && CFGetTypeID(port_ultrawide) == CFStringGetTypeID();
+    const struct camera *cams[4] = { &cameras[0], &cameras[1], NULL, NULL };
+    CFStringRef ports[4] = { port_back, port_front, NULL, NULL };
+    unsigned count = 2;
+    if (have_tele) { cams[count] = &cameras[2]; ports[count] = port_telephoto; count++; }
+    if (have_uw)   { cams[count] = &cameras[3]; ports[count] = port_ultrawide; count++; }
     for(unsigned i=0;i<count;i++) {
-        stream[i]=stream_create(allocator,&cameras[i],ports[i]);
+        stream[i]=stream_create(allocator,cams[i],ports[i]);
         if(!stream[i]) {
             for(unsigned k=0;k<i;k++)CFRelease(stream[k]);
             return ERR_NOT_AVAILABLE;
@@ -3656,6 +3682,7 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 	 * failure is discardable. (void)ready_mask; */
 	(void)ready_mask;
 #endif
-	say("the device made: %u real streams (wide/front%s), exclusive physical switching; no fusion",count,count==3?"/telephoto":"");
+	say("the device made: %u real streams (wide/front%s%s), exclusive physical switching; no fusion",
+	    count, have_tele ? "/telephoto" : "", have_uw ? "/ultrawide" : "");
 	return 0;
 }

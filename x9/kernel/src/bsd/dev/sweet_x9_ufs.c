@@ -474,6 +474,8 @@ static int initialize(void)
  sweet_x9_microphone_init();
  extern void sweet_x9_haptic_init(void);
  sweet_x9_haptic_init();
+ extern void sweet_x9_nfc_init(void);
+ sweet_x9_nfc_init();
  return 0;
 }
 /* Read-only query; never initializes hardware from an exec path. */
@@ -509,20 +511,46 @@ int sweet_x9_media_info(unsigned window,uint64_t *bytes,int *writable)
  if(writable)*writable=(window?xa.writable:xu.writable)?1:0;
  return 0;
 }
+static struct {
+ uint64_t rd_calls,rd_bytes,rd_us,rd_max_us;
+ uint64_t wr_calls,wr_bytes,wr_us,wr_max_us;
+ uint64_t sync_calls,sync_us,sync_max_us;
+ uint64_t lock_wait_us,report_at_us;
+} xm;
+static bool media_report_take(uint64_t now,typeof(xm) *snap)
+{
+ if(now<xm.report_at_us)return false;
+ if(!xm.rd_calls&&!xm.wr_calls&&!xm.sync_calls)return false;
+ *snap=xm;bzero(&xm,sizeof(xm));xm.report_at_us=now+5000000ULL;
+ return true;
+}
+static void media_report_print(const typeof(xm) *s)
+{
+ printf("X9 MEDIA IO(5s): rd=%llu/%lluKiB/%lluus(max=%llu) wr=%llu/%lluKiB/%lluus(max=%llu) sync=%llu/%lluus(max=%llu) lock=%lluus\n",
+  s->rd_calls,s->rd_bytes>>10,s->rd_us,s->rd_max_us,
+  s->wr_calls,s->wr_bytes>>10,s->wr_us,s->wr_max_us,
+  s->sync_calls,s->sync_us,s->sync_max_us,s->lock_wait_us);
+}
 int sweet_x9_media_read(unsigned window,uint64_t offset,void *data,size_t length)
 {
  if(!media_window_ok(window))return ENXIO;
  uint64_t size=window?xa.bytes:xu.bytes;
  if(!data||offset>size||length>size-offset)return EINVAL;
  if(!length)return 0;
+ uint64_t l0=now_us(NULL);
  lck_mtx_lock(&x9ufs_lock);
+ uint64_t t0=now_us(NULL);xm.lock_wait_us+=t0-l0;
  if(!media_window_ok(window)){lck_mtx_unlock(&x9ufs_lock);return ENXIO;}
  pet();
  int result=window?
   x9u_image_read_mapped(&xu.host,2,&xu.partition,xa.extents,xa.count,xa.bytes/4096,offset,data,length):
   x9u_image_read_mapped(&xu.host,2,&xu.partition,xu.extents,xu.extent_count,xu.bytes/4096,offset,data,length);
+ uint64_t t1=now_us(NULL),dt=t1-t0;
+ xm.rd_calls++;xm.rd_bytes+=length;xm.rd_us+=dt;if(dt>xm.rd_max_us)xm.rd_max_us=dt;
+ typeof(xm) snap;bool emit=media_report_take(t1,&snap);
  media_poison_check(&xu.host);
  lck_mtx_unlock(&x9ufs_lock);
+ if(emit)media_report_print(&snap);
  return result?EIO:0;
 }
 int sweet_x9_media_write(unsigned window,uint64_t offset,const void *data,size_t length)
@@ -532,25 +560,37 @@ int sweet_x9_media_write(unsigned window,uint64_t offset,const void *data,size_t
  if(!data||offset>size||length>size-offset)return EINVAL;
  if(!(window?xa.writable:xu.writable))return EROFS;
  if(!length)return 0;
+ uint64_t l0=now_us(NULL);
  lck_mtx_lock(&x9ufs_lock);
+ uint64_t t0=now_us(NULL);xm.lock_wait_us+=t0-l0;
  if(!media_window_ok(window)){lck_mtx_unlock(&x9ufs_lock);return ENXIO;}
  pet();
  struct x9u_host *host=window?&xa.host:&xu.host;
  int result=x9u_image_write(host,offset,data,length);
+ uint64_t t1=now_us(NULL),dt=t1-t0;
+ xm.wr_calls++;xm.wr_bytes+=length;xm.wr_us+=dt;if(dt>xm.wr_max_us)xm.wr_max_us=dt;
+ typeof(xm) snap;bool emit=media_report_take(t1,&snap);
  media_poison_check(host);
  lck_mtx_unlock(&x9ufs_lock);
+ if(emit)media_report_print(&snap);
  return result?EIO:0;
 }
 int sweet_x9_media_sync(unsigned window)
 {
  if(!media_window_ok(window))return ENXIO;
  if(!(window?xa.writable:xu.writable))return 0;
+ uint64_t l0=now_us(NULL);
  lck_mtx_lock(&x9ufs_lock);
+ uint64_t t0=now_us(NULL);xm.lock_wait_us+=t0-l0;
  if(!media_window_ok(window)){lck_mtx_unlock(&x9ufs_lock);return ENXIO;}
  struct x9u_host *host=window?&xa.host:&xu.host;
  pet();int error=x9u_sync_image(host);
+ uint64_t t1=now_us(NULL),dt=t1-t0;
+ xm.sync_calls++;xm.sync_us+=dt;if(dt>xm.sync_max_us)xm.sync_max_us=dt;
+ typeof(xm) snap;bool emit=media_report_take(t1,&snap);
  media_poison_check(host);
  lck_mtx_unlock(&x9ufs_lock);
+ if(emit)media_report_print(&snap);
  return error?EIO:0;
 }
 int sweet_x9_ufs_rootdev(dev_t *device)

@@ -16,6 +16,7 @@
 
 #import "X9NMV2Internal.h"
 #include "X9NMV2OXCore.h"
+#include "../cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
 #include <memory>
 #include <string.h>
 
@@ -212,6 +213,67 @@ extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_struct(id device,
         return nil;
     }
     return x9nmv2_arg_encoder(device, table, 0);
+}
+
+extern "C" id<MTLArgumentEncoder> x9nmv2_argument_encoder_with_function(X9NMV2Function *fn, NSUInteger bufferIndex) {
+    if (![(id)fn isKindOfClass:[X9NMV2Function class]] || !fn->_library || !fn->_library->_metallib.length ||
+        !fn->_name.length || bufferIndex > UINT32_MAX) {
+        x9nmv2_ox_refuse("newArgumentEncoderWithBufferIndex: invalid function or buffer index");
+        return nil;
+    }
+    NmAirInspectedArgBuf inspected;
+    memset(&inspected, 0, sizeof inspected);
+    NmAirStatus st = nm_air_metallib_inspect_argument_buffer(
+        (const uint8_t *)fn->_library->_metallib.bytes, fn->_library->_metallib.length,
+        fn->_name.UTF8String, (uint32_t)bufferIndex,
+        fn->_constants.empty() ? NULL : (const NmAirFuncConstValue *)fn->_constants.data(),
+        (uint32_t)fn->_constants.size(), &inspected);
+    if (st != NM_AIR_OK || !inspected.layouts || inspected.layout_count == 0) {
+        x9nmv2_log("newArgumentEncoderWithBufferIndex:%lu fn=%s inspect failed status=%d layouts=%u",
+                   (unsigned long)bufferIndex, fn->_name.UTF8String, (int)st, inspected.layout_count);
+        nm_air_free_inspected_argument_buffer(&inspected);
+        x9nmv2_ox_refuse("newArgumentEncoderWithBufferIndex: AIR argument buffer inspection failed");
+        return nil;
+    }
+    auto table = std::make_shared<ArgTable>();
+    table->layouts.resize(inspected.layout_count);
+    bool ok = true;
+    for (uint32_t li = 0; li < inspected.layout_count && ok; ++li) {
+        const NmAirArgBufLayout &L = inspected.layouts[li];
+        if (L.slot_start > inspected.slot_count || L.slot_count > inspected.slot_count - L.slot_start) {
+            ok = false;
+            break;
+        }
+        ArgLayout &out = table->layouts[li];
+        out.slots.reserve(L.slot_count);
+        for (uint32_t si = 0; si < L.slot_count; ++si) {
+            const NmAirArgBufSlot &S = inspected.slots[L.slot_start + si];
+            uint32_t kind = x9nmv2::ARG_UNSUPPORTED;
+            switch (S.kind) {
+            case NM_AIR_ARGBUF_CONSTANT: kind = x9nmv2::ARG_CONSTANT; break;
+            case NM_AIR_ARGBUF_BUFFER:   kind = x9nmv2::ARG_BUFFER; break;
+            case NM_AIR_ARGBUF_TEXTURE:  kind = x9nmv2::ARG_TEXTURE; break;
+            case NM_AIR_ARGBUF_SAMPLER:  kind = x9nmv2::ARG_SAMPLER; break;
+            case NM_AIR_ARGBUF_VFT:      kind = x9nmv2::ARG_FUNCTION_TABLE; break;
+            default: ok = false; break;
+            }
+            if (!ok) break;
+            int32_t nested = (S.nested_layout != UINT32_MAX && S.nested_layout < inspected.layout_count)
+                                 ? (int32_t)S.nested_layout
+                                 : -1;
+            out.slots.push_back(ArgSlot{S.argument_index, kind, S.byte_offset, S.byte_size, nested});
+        }
+        if (ok && !x9nmv2::layout_finalize_explicit(out, L.encoded_length, L.alignment ? L.alignment : 1))
+            ok = false;
+    }
+    nm_air_free_inspected_argument_buffer(&inspected);
+    if (!ok) {
+        x9nmv2_log("newArgumentEncoderWithBufferIndex:%lu fn=%s layout rejected",
+                   (unsigned long)bufferIndex, fn->_name.UTF8String);
+        x9nmv2_ox_refuse("newArgumentEncoderWithBufferIndex: AIR argument buffer layout rejected");
+        return nil;
+    }
+    return x9nmv2_arg_encoder(fn->_device, table, 0);
 }
 
 @implementation X9NMV2ArgumentEncoder

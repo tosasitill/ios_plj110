@@ -164,13 +164,14 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
  if(fdt_audio_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
   plog_str("X9 AUDIO FDT: missing/invalid ADT placeholders; no DMA/shared DRAM grant\n");
  /* One bounded camera collection fills only the two existing metadata
-  * slots. No per-field walkers or GNSS path, and no IRQ/PHY/DMA grant. */
+  * slots. No per-field walkers and no IRQ/PHY/DMA grant. */
  if(fdt_camera_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
   plog_str("X9 CAMERA FDT: missing/invalid ADT placeholders; metadata absent\n");
  /* Nonfatal, read-only evidence. No EINT/TCPC registration or enable. */
  if(fdt_mt6379_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)!=1)
   plog_str("X9 MT6379 FDT: route unavailable; PD remains unbound\n");
- plog_str("X9 GPS FDT: loader handoff remains removed; no hardware grant\n");
+ if(fdt_gps_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
+  plog_str("X9 GPS FDT: invalid ADT placeholder; no hardware grant\n");
  { int wd=fdt_wifi_dump_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size);   /* never fatal */
    plog_str(wd==0?"X9 LK DT: Wi-Fi facts copied to ADT\n":wd>0?"X9 LK DT: no ADT placeholder\n":"X9 LK DT: FDT walk refused\n"); }
  if(p->phys_base==X9_RAM_LO && p->mem_size==X9_RAM_SPAN &&

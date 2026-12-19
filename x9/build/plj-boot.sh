@@ -81,7 +81,13 @@ $W/0064-x9-eur20-apticket-shell.patch:\
 $W/0065-x9-appsync-data-and-usb-udid.patch:\
 $W/0066-x9-apfs-unencrypted-dataprotect.patch:\
 $W/0067-x9-d93-peripherals-setup.patch:\
-$W/0071-x9-duetexpertd-off.patch"
+$W/0071-x9-duetexpertd-off.patch:\
+$W/0080-x9-union-traverse-nofollow.patch:\
+$W/0081-x9-union-root-fsid-attrlist.patch:\
+$W/0082-x9-rt-min-quantum-clamp.patch:\
+$W/0083-x9-storm-daemons-off.patch:\
+$W/0084-x9-sample-sched.patch:\
+$W/0085-x9-corefp-jit-rwx.patch"
 if command -v ccache >/dev/null && [[ ${PLJ_CCACHE:-1} == 1 ]]; then
     export X9_SWEET_EXTRA_PATCH="$X9_SWEET_EXTRA_PATCH:$W/plj-ccache.patch"
     export CCACHE="$(command -v ccache)"
@@ -111,7 +117,7 @@ udid_args=()
 if [[ -f .local/x9/ios27/usb-mux-udid.txt ]]; then
     udid_args=(--usb-mux-udid-file .local/x9/ios27/usb-mux-udid.txt)
 else
-    echo "WARNING: .local/x9/ios27/usb-mux-udid.txt missing; mode-3 USB iSerial will not match lockdownd UniqueDeviceID and Finder pairing/Trust will fail (479). Read GetValue(UniqueDeviceID) from the device and save the 40-hex value there." >&2
+    echo "WARNING: .local/x9/ios27/usb-mux-udid.txt missing; mode-3 USB iSerial will not match lockdownd UniqueDeviceID and Finder pairing/Trust will fail (479). Read GetValue(UniqueDeviceID) from the device and save the observed 8-16 (D93) or 40-hex identifier there." >&2
 fi
 python3 -I x9/build/build.py boot --kernel "$boot/kernel.macho" --boot-config x9/build/boot-ios27.json --boot-arg x9_initwait=8 --boot-arg x9_metal_native=1 ${udid_args[@]+"${udid_args[@]}"} --name ios27-x9-fileset-sweet-$name-boot-r1
 wc -c "$boot/boot.img"

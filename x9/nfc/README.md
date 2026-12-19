@@ -1,5 +1,7 @@
 # NFC read-card (CoreNFC/NDEF) — status 2026-12-17
 
+> **状态更新 · 2026-12-18 r2156（未通）：** SN220T 接线已进内核并上机，引脚/时钟正常，但 CORE_RESET 写失败 errno=6，CoreNFC 读卡未通；不做 Apple Pay/eSE。下文为 bring-up 记录。
+
 Root cause / blocker: board DT overlay is not in .local trees.
 mt6993.dts nfc node is empty; vendor drivers offer nq330 (nxp,pn553),
 sn_nci, thn31 with different transport/fw flows. Chip+bus+IRQ/EN GPIO
@@ -36,3 +38,5 @@ i2c-clock-info gate 0x16300e00 bit3. Constants landed in sn220.h +
 host-test asserts. Remaining before kernel glue runs: clock-enable
 sequence for imp_iic_wrap id5, GPIO182/183 pinmux mode (no pinctrl
 node in DT), APDMA path for NCI packets >16B FIFO, nfcd DSC check.
+
+Update 2026-12-18d: kernel glue sweet_x9_nfc.c wired (overlay+ufs init, x9_nfc=0 off): I2C14 gate bit3 CLR at wrap+0xe04 (camera-proven), pinmux snapshot 182/183 fail-closed if mode>1 else mode1, VEN19/IRQ213, FIFO CORE_RESET/INIT probe logging. APDMA plan x9_nfc_i2c14.h (regs/con/slave, >16B) host-tested, NOT enabled until FIFO rsp device-proven (needs DMA buffer+cache). nfcd DSC: com.apple.nfcd + hwmanager + tagreading assertion present; bridge = next layer after CORE_INIT rsp, CoreNFC only.

@@ -81,14 +81,14 @@ fn sampler_fills_its_heap_slot_and_slots_are_reused() {
     let (a, a_bytes) = create_sampler(dev);
     let (b, _) = create_sampler(dev);
     assert_ne!(a, b, "handles are distinct");
-    assert_eq!(sampler_slot(dev, a), 0);
-    assert_eq!(sampler_slot(dev, b), 1);
-    let (_, heap) = unsafe { (*dev).0.heap_probe(1, 0, 32) };
-    assert_eq!(heap, a_bytes.to_vec(), "descriptor bytes are in SAMPLER slot 0");
+    assert_eq!(sampler_slot(dev, a), 1);
+    assert_eq!(sampler_slot(dev, b), 2);
+    let (_, heap) = unsafe { (*dev).0.heap_probe(1, 32, 32) };
+    assert_eq!(heap, a_bytes.to_vec(), "descriptor bytes are in SAMPLER slot 1");
     unsafe { x9nm_sampler_destroy(dev, a) };
     assert_eq!(unsafe { x9nm_sampler_resource_id(dev, a, &mut 0) }, ERR_INVALID_ARG, "destroyed handle is gone");
     let (c, _) = create_sampler(dev);
-    assert_eq!(sampler_slot(dev, c), 0, "slot 0 is reused once no commit is pending");
+    assert_eq!(sampler_slot(dev, c), 1, "slot 1 is reused once no commit is pending");
     unsafe { x9nm_device_close(dev) };
 }
 
@@ -102,9 +102,9 @@ fn texture_view_writes_descriptor_and_plane_array_matching_the_planner() {
     assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK);
     let mut id = u64::MAX;
     assert_eq!(unsafe { x9nm_texture_view_resource_id(dev, h, &mut id) }, OK);
-    assert_eq!(id, 0, "first TEXTURE slot");
-    let (_, heap) = unsafe { (*dev).0.heap_probe(0, 0, 32) };
-    assert_eq!(heap, desc.to_vec(), "descriptor bytes are in TEXTURE slot 0");
+    assert_eq!(id, 1, "first TEXTURE slot (0 reserved as null sentinel)");
+    let (_, heap) = unsafe { (*dev).0.heap_probe(0, 32, 32) };
+    assert_eq!(heap, desc.to_vec(), "descriptor bytes are in TEXTURE slot 1");
     // surfaces (bits 128..191) point into the plane pool; the planes there are the planner's encoding
     let surfaces = u64::from_le_bytes(desc[16..24].try_into().unwrap());
     let (pool_va, _) = unsafe { (*dev).0.heap_probe(2, 0, 0) };
@@ -172,7 +172,7 @@ fn sampled_depth_etc2_and_buffer_views_get_descriptor_slots() {
     assert_eq!(unsafe { x9nm_texture_view_create(dev, &v, &mut h, desc.as_mut_ptr()) }, OK, "sampled depth view");
     let mut id = u64::MAX;
     assert_eq!(unsafe { x9nm_texture_view_resource_id(dev, h, &mut id) }, OK);
-    assert_eq!(id, 0, "sampled depth view takes TEXTURE slot 0");
+    assert_eq!(id, 1, "sampled depth view takes TEXTURE slot 1 (0 reserved)");
     assert_ne!(desc, [0u8; 32], "sampled depth descriptor is encoded, not zeroed");
     let surfaces = u64::from_le_bytes(desc[16..24].try_into().unwrap());
     assert_eq!(plan::texture(&pv, buf.gpu_va, surfaces).unwrap().descriptor, desc, "descriptor matches the planner");
@@ -201,11 +201,11 @@ fn sampled_depth_etc2_and_buffer_views_get_descriptor_slots() {
 #[test]
 fn heap_exhaustion_is_no_memory_and_a_destroyed_slot_comes_back() {
     let (_m, dev) = open(Mock::default());
-    let handles: Vec<u64> = (0..SAMPLER_HEAP_CAP).map(|_| create_sampler(dev).0).collect();
+    let handles: Vec<u64> = (1..SAMPLER_HEAP_CAP).map(|_| create_sampler(dev).0).collect();
     let (mut h, mut bytes) = (0u64, [0u8; 32]);
     let s = sampler_in();
     assert_eq!(unsafe { x9nm_sampler_create(dev, &s, &mut h, bytes.as_mut_ptr()) }, ERR_NO_MEMORY);
-    unsafe { x9nm_sampler_destroy(dev, handles[5]) };
+    unsafe { x9nm_sampler_destroy(dev, handles[4]) };
     let (again, _) = create_sampler(dev);
     assert_eq!(sampler_slot(dev, again), 5);
     unsafe { x9nm_device_close(dev) };
@@ -243,7 +243,7 @@ fn depth_stencil_states_and_handle_kinds_stay_separate() {
     unsafe { x9nm_texture_view_destroy(dev, s) };
     unsafe { x9nm_depth_stencil_destroy(dev, s) };
     unsafe { x9nm_depth_stencil_destroy(dev, 0xdead_beef) };
-    assert_eq!(sampler_slot(dev, s), 0, "sampler untouched by the wrong-kind destroys");
+    assert_eq!(sampler_slot(dev, s), 1, "sampler untouched by the wrong-kind destroys");
     unsafe { x9nm_depth_stencil_destroy(dev, state) };
     unsafe { x9nm_device_close(dev) };
 }

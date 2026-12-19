@@ -1021,6 +1021,7 @@ pub fn encode_pass_with_bbox(
             sample_count: sc,
             sample_pattern: pattern,
             effective_tile_size: tile.tile_px,
+            first_provoking_vertex: true,
             render_target_count: rt_count,
             color_buffer_allocation: tile.rt_alloc_bytes,
             ..Default::default()

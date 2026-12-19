@@ -413,7 +413,7 @@ sweet_sandbox_op_log(struct proc *p, int call, int ret)
 extern int sweet_x9_arg(const char *name, int def);
 
 static int
-sweet_sandbox_container_path(user_addr_t arg)
+sweet_sandbox_container_path(struct proc *caller, user_addr_t arg)
 {
 	struct {
 		int64_t     pid;
@@ -439,12 +439,32 @@ sweet_sandbox_container_path(user_addr_t arg)
 		return error;
 	}
 	p = proc_find((int)args.pid);
-	if (p == PROC_NULL) {
-		return ESRCH;
-	}
-	if (args.check_pidversion && (uint64_t)proc_pidversion(p) != args.pidversion) {
-		proc_rele(p);
-		return ESRCH;
+	if (p == PROC_NULL || (args.check_pidversion &&
+	    (uint64_t)proc_pidversion(p) != args.pidversion)) {
+		/*
+		 * wifip2pd (user/501) asks this at init and treats ESRCH as
+		 * fatal ("Sandbox check failed with error: No such process",
+		 * exit(1), launchd respawn every 10s; 2026-12-18 unified log,
+		 * the only daemon failing this way, so AirDrop/AWDL never
+		 * starts). SWEET has no containers to report; answer ENOENT
+		 * (no container, the answer callers already tolerate) instead
+		 * of ESRCH. x9_sbcont=0 restores ESRCH.
+		 */
+		static int esrch_logged;
+		if (esrch_logged < 8) {
+			char cname[32];
+			esrch_logged++;
+			proc_name(proc_pid(caller), cname, sizeof(cname));
+			printf("SWEET Sandbox: %s[%d] container path target=%lld "
+			    "check_pidversion=%llu found=%d -> ENOENT\n", cname,
+			    proc_pid(caller), (long long)args.pid,
+			    (unsigned long long)args.check_pidversion,
+			    p != PROC_NULL);
+		}
+		if (p != PROC_NULL) {
+			proc_rele(p);
+		}
+		return sweet_x9_arg("x9_sbcont", 1) == 1 ? ENOENT : ESRCH;
 	}
 	user_stack = p->user_stack;
 	argslen = p->p_argslen;
@@ -590,15 +610,34 @@ sweet_sandbox_check(user_addr_t arg)
 	if (a.operation != 0 || a.result == 0 || a.pid <= 0 || a.pid > INT32_MAX) {
 		return 0;
 	}
+	bool is_blastdoor = false;
 	name[0] = '\0';
 	proc_name((int)a.pid, name, sizeof(name));
-	if (strnstr(name, "BlastDoo", sizeof(name)) == NULL) {
+	if (strnstr(name, "BlastDoo", sizeof(name)) != NULL) {
+		is_blastdoor = true;
+	} else {
+		/*
+		 * MAXCOMLEN (15 chars + NUL) truncates longer service names
+		 * such as UnknownSendersBlastDoorService -> "UnknownSendersBl".
+		 * Check the full code-signing identity before giving up.
+		 */
+		proc_t target = proc_find((int)a.pid);
+		if (target != PROC_NULL) {
+			struct cs_blob *blob = csproc_get_blob(target);
+			const char *csid = blob ? csblob_get_identity(blob) : NULL;
+			if (csid != NULL && strnstr(csid, "BlastDoor", 128) != NULL) {
+				is_blastdoor = true;
+			}
+			proc_rele(target);
+		}
+	}
+	if (!is_blastdoor) {
 		return 0;
 	}
 	uint64_t sandboxed = 1;
 	int e = copyout(&sandboxed, (user_addr_t)a.result, sizeof(sandboxed));
 	static int logged;
-	if (logged++ < 4) {
+	if (logged++ < 8) {
 		printf("SWEET Sandbox: %s[%d] reported sandboxed to sandbox_check(NULL) errno=%d\n",
 		    name, (int)a.pid, e);
 	}
@@ -622,7 +661,7 @@ sweet_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
 	}
 	sweet_sandbox_container_len = 0;
 	if (call == SWEET_SANDBOX_CONTAINER_PATH) {
-		ret = sweet_sandbox_container_path(arg);
+		ret = sweet_sandbox_container_path(p, arg);
 		sweet_sandbox_op_log(p, call, ret);
 		return ret;
 	}

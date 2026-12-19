@@ -33,6 +33,8 @@ def main():
         lines.append('};')
         sha = ','.join(f'0x{b:02x}' for b in hashlib.sha256(data).digest())
         mode = '0755' if rel == EXEC else '0644'
+        identity.update(rel.encode('utf-8') + b'\0' + mode.encode('ascii'))
+        identity.update(hashlib.sha256(data).digest())
         table.append(f'{{"{rel}",{len(data)},x9_installer_data_{i},{{{sha}}},{mode}}},')
     lines.append('static const struct x9_installer_file x9_installer_files[] = {')
     lines += table

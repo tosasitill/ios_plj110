@@ -83,6 +83,7 @@ static bool g_is_akd = false;
 static bool g_is_apsd = false;
 static bool g_is_cdpd = false;
 static bool g_is_cloudd = false;
+static bool g_is_rapportd = false;
 static bool g_is_icloud_auth_client = false;
 static bool g_needs_kc_compat = false;
 static bool g_verbose = false;
@@ -238,8 +239,63 @@ unixnu_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate)
     return st;
 }
 
+static CFDictionaryRef
+unixnu_adjust_seckey_dict(CFDictionaryRef dict)
+{
+    if (dict == NULL || CFGetTypeID(dict) != CFDictionaryGetTypeID()) {
+        return NULL;
+    }
+    CFTypeRef tok = CFDictionaryGetValue(dict, kSecAttrTokenID);
+    bool is_sep = (tok != NULL && CFGetTypeID(tok) == CFStringGetTypeID() &&
+                   CFEqual(tok, kSecAttrTokenIDSecureEnclave));
+    CFDictionaryRef base_adj = unixnu_adjust_kc_dict(dict);
+    CFTypeRef priv = CFDictionaryGetValue(dict, kSecPrivateKeyAttrs);
+    CFDictionaryRef priv_adj = NULL;
+    if (priv != NULL && CFGetTypeID(priv) == CFDictionaryGetTypeID()) {
+        priv_adj = unixnu_adjust_kc_dict((CFDictionaryRef)priv);
+    }
+    if (!is_sep && base_adj == NULL && priv_adj == NULL) {
+        return NULL;
+    }
+    CFMutableDictionaryRef copy = base_adj != NULL
+                                      ? CFDictionaryCreateMutableCopy(NULL, 0, base_adj)
+                                      : CFDictionaryCreateMutableCopy(NULL, 0, dict);
+    if (base_adj != NULL) {
+        CFRelease(base_adj);
+    }
+    if (copy != NULL) {
+        if (is_sep) {
+            CFDictionaryRemoveValue(copy, kSecAttrTokenID);
+        }
+        if (priv_adj != NULL) {
+            CFDictionarySetValue(copy, kSecPrivateKeyAttrs, priv_adj);
+        }
+    }
+    if (priv_adj != NULL) {
+        CFRelease(priv_adj);
+    }
+    return copy;
+}
+
+static SecKeyRef
+unixnu_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *error)
+{
+    if (g_disabled || !g_needs_kc_compat || t_in_sec_item > 0) {
+        return SecKeyCreateRandomKey(parameters, error);
+    }
+    t_in_sec_item++;
+    CFDictionaryRef adj = unixnu_adjust_seckey_dict(parameters);
+    SecKeyRef key = SecKeyCreateRandomKey(adj != NULL ? adj : parameters, error);
+    if (adj != NULL) {
+        CFRelease(adj);
+    }
+    t_in_sec_item--;
+    return key;
+}
+
 DYLD_INTERPOSE(unixnu_SecItemAdd, SecItemAdd);
 DYLD_INTERPOSE(unixnu_SecItemUpdate, SecItemUpdate);
+DYLD_INTERPOSE(unixnu_SecKeyCreateRandomKey, SecKeyCreateRandomKey);
 
 /* ============================================================================
  * Module 2 & 3: Default-On Loopback Anisette-v3 Relay, GSA 4-tuple, BAA
@@ -2176,6 +2232,127 @@ install_apsd_hooks(void)
 }
 
 /* ============================================================================
+ * Module 7: AirDrop / rapportd SameAccountDevice Suppression (RPPairing only)
+ * ============================================================================
+ * Modeled on zus12873/unixnu-huanmeng 2026-12-06-airdrop-a2-1-rapport-compat:
+ * When com.apple.private.alloy.nearby is unregistered (no SEP/BAA), same-Apple-ID
+ * peers deadlock because RPPairing PairVerify succeeds with SameAccountDevice
+ * (RPIdentity type 2) and suppresses the 6-digit AirDrop Code endpoint.
+ * Strictly scoped to rapportd CUPairingSession labels starting with "RPPairing"
+ * and sessionType 3 (PairVerifyClient) or 4 (PairVerifyServer). Leaves
+ * CLinkCnx-*, AirPlay, HomePod, and all non-SameAccountDevice types untouched.
+ */
+
+static _Thread_local uint32_t t_rp_pairing_verify_depth = 0;
+static void (*orig_cu_pairing_activate)(id, SEL) = NULL;
+static BOOL (*orig_rp_verify_sig)(id, SEL, NSData *, NSData *, NSError **) = NULL;
+static BOOL (*orig_rp_verify_sig_ptr)(id, SEL, const void *, size_t, const void *, size_t, NSError **) = NULL;
+static NSData *(*orig_rp_ed_pk_data)(id, SEL) = NULL;
+static const void *kUnixnuRPPairingWrappedKey = &kUnixnuRPPairingWrappedKey;
+
+static bool
+unixnu_rp_identity_is_same_account(id obj)
+{
+    SEL typeSel = sel_registerName("type");
+    if (obj == nil || ![obj respondsToSelector:typeSel]) {
+        return false;
+    }
+    int (*getType)(id, SEL) = (int (*)(id, SEL))objc_msgSend;
+    return getType(obj, typeSel) == 2; /* RPIdentityTypeSameAccountDevice */
+}
+
+static void
+unixnu_set_not_found_error(NSError **outError)
+{
+    if (outError != NULL) {
+        *outError = [NSError errorWithDomain:NSOSStatusErrorDomain code:-6727 userInfo:nil];
+    }
+}
+
+static BOOL
+hook_rp_verify_sig(id self, SEL _cmd, NSData *sig, NSData *data, NSError **outError)
+{
+    if (!g_disabled && t_rp_pairing_verify_depth > 0 && unixnu_rp_identity_is_same_account(self)) {
+        unixnu_set_not_found_error(outError);
+        return NO;
+    }
+    BOOL (*fn)(id, SEL, NSData *, NSData *, NSError **) = __atomic_load_n(&orig_rp_verify_sig, __ATOMIC_ACQUIRE);
+    return fn != NULL ? fn(self, _cmd, sig, data, outError) : NO;
+}
+
+static BOOL
+hook_rp_verify_sig_ptr(id self, SEL _cmd, const void *sigPtr, size_t sigLen,
+                       const void *dataPtr, size_t dataLen, NSError **outError)
+{
+    if (!g_disabled && t_rp_pairing_verify_depth > 0 && unixnu_rp_identity_is_same_account(self)) {
+        unixnu_set_not_found_error(outError);
+        return NO;
+    }
+    BOOL (*fn)(id, SEL, const void *, size_t, const void *, size_t, NSError **) =
+        __atomic_load_n(&orig_rp_verify_sig_ptr, __ATOMIC_ACQUIRE);
+    return fn != NULL ? fn(self, _cmd, sigPtr, sigLen, dataPtr, dataLen, outError) : NO;
+}
+
+static NSData *
+hook_rp_ed_pk_data(id self, SEL _cmd)
+{
+    if (!g_disabled && t_rp_pairing_verify_depth > 0 && unixnu_rp_identity_is_same_account(self)) {
+        return nil;
+    }
+    NSData *(*fn)(id, SEL) = __atomic_load_n(&orig_rp_ed_pk_data, __ATOMIC_ACQUIRE);
+    return fn != NULL ? fn(self, _cmd) : nil;
+}
+
+static void
+hook_cu_pairing_activate(id self, SEL _cmd)
+{
+    if (!g_disabled && self != nil && objc_getAssociatedObject(self, kUnixnuRPPairingWrappedKey) == nil) {
+        SEL labelSel = sel_registerName("label");
+        SEL sessionTypeSel = sel_registerName("sessionType");
+        SEL getHandlerSel = sel_registerName("verifySignatureHandler");
+        SEL setHandlerSel = sel_registerName("setVerifySignatureHandler:");
+        if ([self respondsToSelector:labelSel] && [self respondsToSelector:sessionTypeSel] &&
+            [self respondsToSelector:getHandlerSel] && [self respondsToSelector:setHandlerSel]) {
+            NSString *label = ((NSString *(*)(id, SEL))objc_msgSend)(self, labelSel);
+            int stype = ((int (*)(id, SEL))objc_msgSend)(self, sessionTypeSel);
+            if ([label isKindOfClass:[NSString class]] && [label hasPrefix:@"RPPairing"] &&
+                (stype == 3 || stype == 4)) {
+                typedef BOOL (^VerifyBlock)(uint32_t, NSData *, NSData *, NSError **);
+                VerifyBlock orig = ((VerifyBlock (*)(id, SEL))objc_msgSend)(self, getHandlerSel);
+                if (orig != nil) {
+                    VerifyBlock origCopy = [orig copy];
+                    VerifyBlock wrapped = ^BOOL(uint32_t flags, NSData *data, NSData *sig, NSError **outError) {
+                        t_rp_pairing_verify_depth++;
+                        BOOL ok = origCopy(flags, data, sig, outError);
+                        t_rp_pairing_verify_depth--;
+                        return ok;
+                    };
+                    ((void (*)(id, SEL, VerifyBlock))objc_msgSend)(self, setHandlerSel, wrapped);
+                    objc_setAssociatedObject(self, kUnixnuRPPairingWrappedKey, @YES, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+    }
+    void (*fn)(id, SEL) = __atomic_load_n(&orig_cu_pairing_activate, __ATOMIC_ACQUIRE);
+    if (fn != NULL) {
+        fn(self, _cmd);
+    }
+}
+
+static void
+install_rapportd_hooks(void)
+{
+    (void)unixnu_swizzle_method("CUPairingSession", "activate", false,
+                                (IMP)hook_cu_pairing_activate, (IMP *)&orig_cu_pairing_activate);
+    (void)unixnu_swizzle_method("RPIdentity", "verifySignature:data:error:", false,
+                                (IMP)hook_rp_verify_sig, (IMP *)&orig_rp_verify_sig);
+    (void)unixnu_swizzle_method("RPIdentity", "verifySignaturePtr:signatureLen:dataPtr:dataLen:error:", false,
+                                (IMP)hook_rp_verify_sig_ptr, (IMP *)&orig_rp_verify_sig_ptr);
+    (void)unixnu_swizzle_method("RPIdentity", "edPKData", false,
+                                (IMP)hook_rp_ed_pk_data, (IMP *)&orig_rp_ed_pk_data);
+}
+
+/* ============================================================================
  * Entrypoint & Lazy Framework Image Hook
  * ============================================================================ */
 
@@ -2197,6 +2374,9 @@ unixnu_install_active_hooks(void)
     }
     if (g_is_apsd) {
         install_apsd_hooks();
+    }
+    if (g_is_rapportd) {
+        install_rapportd_hooks();
     }
     if (g_is_icloud_auth_client) {
         install_auth_hooks();
@@ -2235,6 +2415,7 @@ unixnu_ios_auth_compat_init(void)
     g_is_apsd = (strcmp(g_proc, "apsd") == 0);
     g_is_cdpd = (strcmp(g_proc, "cdpd") == 0);
     g_is_cloudd = (strcmp(g_proc, "cloudd") == 0);
+    g_is_rapportd = (strcmp(g_proc, "rapportd") == 0);
     g_is_icloud_auth_client = g_is_akd ||
                               strcmp(g_proc, "accountsd") == 0 ||
                               strcmp(g_proc, "appleaccountd") == 0 ||
@@ -2256,10 +2437,11 @@ unixnu_ios_auth_compat_init(void)
                         strcmp(g_proc, "nsurlsessiond") == 0 ||
                         strcmp(g_proc, "appstored") == 0 ||
                         strcmp(g_proc, "AppStore") == 0 ||
-                        strcmp(g_proc, "itunesstored") == 0;
+                        strcmp(g_proc, "itunesstored") == 0 ||
+                        g_is_rapportd;
 
     unixnu_install_active_hooks();
-    if (g_is_cdpd || g_is_cloudd || g_is_apsd || g_is_icloud_auth_client) {
+    if (g_is_cdpd || g_is_cloudd || g_is_apsd || g_is_rapportd || g_is_icloud_auth_client) {
         __atomic_store_n(&g_in_add_image, 1, __ATOMIC_RELEASE);
         _dyld_register_func_for_add_image(unixnu_image_added);
         __atomic_store_n(&g_in_add_image, 0, __ATOMIC_RELEASE);

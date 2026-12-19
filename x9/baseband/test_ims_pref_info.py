@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Exercise the NAS 0x0073 GetImsPreferenceInfo experiment answer.
+"""Exercise the NAS 0x0073 GetImsPreferenceInfo answer.
 
 The response shape (TLV 0x10, 9-byte IpPrefInfo {u8 sys_mode, u64}) is
-static evidence from 20H392 libCommCenterMCommandDrivers; the sys_mode
+static evidence from 24A446 libCommCenterMCommandDrivers; the sys_mode
 byte must come from the freshest real serving sample, and it is answered by
 default (rejecting it left bb_mask=0 / IMS Feature OFF on 24A446).
 CommCenter asks once at NAS bind, before any serving sample exists, so a
 request with no sample must be parked until a real sample lands (60 s
-deadline), not answered kNoService for the whole boot.
+deadline), not answered kNoService for the whole boot. The low 32 bits of
+the trailing u64 are sd::ImsServiceType's mask (Voice=1, SMS=2), derived
+from the carrier policy configured into the modem, not from registration.
 """
 import pathlib
 import subprocess
@@ -30,7 +32,7 @@ class ImsPrefInfo(unittest.TestCase):
     def test_sys_mode_from_real_serving_sample(self):
         source = SOURCE.read_text()
         b0 = source.index('static uint8_t x9q_ims_sys_mode(')
-        b1 = source.index('static void x9q_ims_answer(', b0)
+        b1 = source.index('static unsigned x9m_ims_service_mask(', b0)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -78,7 +80,7 @@ int main(){
 
     def test_default_behavior_and_gate_boundary(self):
         source = SOURCE.read_text()
-        # x9q_supported must not admit 0x73: default stays UNSUPPORTED.
+        # NAS73 is handled before the regular AT allowlist.
         s0 = source.index('static bool x9q_supported(')
         s1 = source.index('\n}\n', s0)
         self.assertNotIn('0x73', source[s0:s1])
@@ -96,6 +98,9 @@ int main(){
         a0 = source.index('static void x9q_ims_answer(')
         a1 = source.index('static void x9q_ims_park_flush(', a0)
         self.assertIn('uint8_t info[9]={};info[0]=mode;', source[a0:a1])
+        self.assertIn('unsigned services=mode?x9i_services(sim):0;', source[a0:a1])
+        self.assertIn('info[1]=(uint8_t)services;', source[a0:a1])
+        self.assertIn('info[4]=(uint8_t)(services>>24);', source[a0:a1])
         self.assertIn('p.tlv(0x10,info,9);', source[a0:a1])
         # Poll flushes the parked response once a sample lands and drives the
         # read-only probe cycles, and client teardown drops the park.
@@ -103,6 +108,23 @@ int main(){
         self.assertNotIn('x9q_ims_park_flush(j.sim_slot);', source)
         self.assertIn('k.next_probe=now+2000;', source)
         self.assertIn('for(x9q_ims_park &k:x9q_ims_parks)if(k.used&&k.local==local)k.used=false;', source)
+
+    def test_service_mask_follows_configured_carrier_policy(self):
+        messages = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc').read_text()
+        b0 = messages.index('static void x9m_factory_ims_bytes(')
+        b1 = messages.index('static void x9m_factory_poll(', b0)
+        code = r'''
+#include <cassert>
+#include <cstdint>
+''' + messages[b0:b1] + r'''
+int main(){
+ // Current CMCC_cn and CBN_cn policy is Voice+SMS. The value is the
+ // sd::ImsServiceType mask consumed by CommCenter, not registration.
+ assert(x9m_ims_service_mask()==3u);
+ return 0;
+}
+'''
+        self.compile_run(code)
 
 
 if __name__ == '__main__':

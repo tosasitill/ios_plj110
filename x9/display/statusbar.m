@@ -21,6 +21,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/sysctl.h>
+#include <unistd.h>
+#include <errno.h>
 #include "statusbar_geometry.h"
 
 static void (*original_layout)(id, SEL);
@@ -69,13 +71,19 @@ static BOOL compatible_image(const char *path_fragment,
     return NO;
 }
 
+static const unsigned char d93UIKit[16] = {
+    0xaa,0xc8,0x4a,0x00,0x13,0xab,0x3b,0x06,
+    0xb6,0x22,0xa4,0xe6,0x76,0x97,0x1e,0xb8
+};
+
 static BOOL compatible_uikit(void)
 {
     static const unsigned char expected[16] = {
         0x12,0x42,0x97,0x8a,0x2c,0x2c,0x37,0x81,
         0x8d,0x6c,0x97,0x77,0xed,0xce,0x28,0x04
     };
-    return compatible_image("/UIKitCore.framework/UIKitCore", expected);
+    return compatible_image("/UIKitCore.framework/UIKitCore", expected) ||
+           compatible_image("/UIKitCore.framework/UIKitCore", d93UIKit);
 }
 
 static BOOL compatible_mobile_phone(void)
@@ -163,7 +171,7 @@ static void shifted_layout(UIView *wrapper, SEL sel)
     double dy = x9_statusbar_offset(screen.nativeScale, bounds.size.height > bounds.size.width);
     if (dy == 0.0) return;
     CGRect frame = bar.frame;
-    frame.origin.y += dy;
+    frame.origin.y = CGRectGetMinY(wrapper.bounds) + dy;
     bar.frame = frame;
     if (observations++ < 4)
         ui_note("X9 UI: entire inner status bar shifted 20 native px (%.6f pt), y=%.6f; wrapper h=%.1f clips=%d screen h=%.1f",
@@ -367,54 +375,176 @@ static void x9_island_draw_black(void)
     ui_note("X9 ISLAND: drawn black by substitute views, not gain maps");
 }
 
-/* Diagnostics only: aperture metrics and which status-bar providers exist
- * on 24A446, so placement/provider work uses device numbers, not guesses.
- * No leading shift is applied (center hole; hakios shift is for a top-left
- * punch) and no sensor-region geometry is overridden. */
-static void x9_island_statusbar_note(const char *when)
+/* SBApplication uses this getter both for the launching size and when it
+ * prepares the display context returned to an application. Fix that decision
+ * before the scene, hit regions and snapshots diverge. No resizing of layers.
+ * The getter may run on a worker queue: never ask UIScreen there. */
+#if X9_NATIVE_D93
+static NSInteger (*originalClassicMode)(id, SEL);
+static CGSize d93LaunchSize;
+static NSInteger nativeSceneMode(id app, SEL sel)
 {
-    Class metrics = objc_getClass("SBUISystemApertureLayoutMetrics");
-    SEL shared = sel_registerName("sharedInstanceForEmbeddedDisplay");
-    id m = metrics && class_respondsToSelector(object_getClass((id)metrics), shared)
-        ? ((id (*)(id, SEL))objc_msgSend)((id)metrics, shared) : nil;
-    SEL size_sel = sel_registerName("sensorRegionSize");
-    if (m && class_respondsToSelector(object_getClass(m), size_sel)) {
-        CGSize s = ((CGSize (*)(id, SEL))objc_msgSend)(m, size_sel);
-        ui_note("X9 ISLAND: %s sensorRegion %.2fx%.2f pt, screen %.0fx%.0f pt @%.0fx",
-            when, s.width, s.height, UIScreen.mainScreen.bounds.size.width,
-            UIScreen.mainScreen.bounds.size.height, UIScreen.mainScreen.nativeScale);
-    } else {
-        ui_note("X9 ISLAND: %s metrics class=%s instance=%s sensorRegionSize=%s",
-            when, metrics ? "yes" : "no", m ? "yes" : "no",
-            m && class_respondsToSelector(object_getClass(m), size_sel) ? "yes" : "no");
-    }
-    static const char *providers[] = {
-        "STUIStatusBarVisualProvider_Fallback", "STUIStatusBarVisualProvider_DynamicSplit",
-        "STUIStatusBarVisualProvider_DynamicSplitMedium", "STUIStatusBarVisualProvider_LegacyPhone",
-        "STUIStatusBarVisualProvider_FixedSplit", "_UIStatusBarVisualProvider_DynamicSplit",
-        "_UIStatusBarVisualProvider_LegacyPhone",
+    NSInteger mode = originalClassicMode(app, sel);
+    NSInteger selected = x9_scene_mode(mode, X9_NATIVE_D93, d93LaunchSize.width, d93LaunchSize.height);
+    if (selected == mode) return mode;
+    static unsigned notes;
+    if (__atomic_fetch_add(&notes, 1, __ATOMIC_RELAXED) < 4)
+        ui_note("X9 SCENE: D93 mode=11 402x874 -> display bounds (mode=0)");
+    return selected;
+}
+
+static void installNativeScenes(void)
+{
+    static const unsigned char uuid[16] = {
+        0xa6,0x5b,0x93,0x09,0x2a,0x11,0x3a,0x22,
+        0x85,0xb3,0xc5,0x7f,0x56,0x63,0x78,0xb0
     };
-    SEL offset = sel_registerName("leadingCenteringOffset");
-    for (size_t i = 0; i < sizeof(providers) / sizeof(providers[0]); i++) {
-        Class cls = objc_getClass(providers[i]);
-        if (!cls) continue;
-        Method own = class_getInstanceMethod(cls, offset);
-        Class parent = class_getSuperclass(cls);
-        BOOL is_own = own && (!parent || own != class_getInstanceMethod(parent, offset));
-        ui_note("X9 STATUSBAR: %s present, leadingCenteringOffset own=%s",
-            providers[i], is_own ? "yes" : "no");
+    if (!compatible_image("/SpringBoard.framework/SpringBoard", uuid)) {
+        ui_note("X9 SCENE: SpringBoard framework mismatch");
+        return;
+    }
+    Class cls = objc_getClass("SBApplication");
+    SEL mode = sel_registerName("_classicMode");
+    SEL size = sel_registerName("_defaultLaunchingSizeForClassicMode:");
+    Method getter = class_getInstanceMethod(cls, mode);
+    Method dimensions = class_getClassMethod(cls, size);
+    if (!getter || !dimensions || getter == class_getInstanceMethod(class_getSuperclass(cls), mode) ||
+        strcmp(method_getTypeEncoding(getter), "q16@0:8") ||
+        strcmp(method_getTypeEncoding(dimensions), "{CGSize=dd}24@0:8q16")) {
+        ui_note("X9 SCENE: SBApplication classic mode contract mismatch");
+        return;
+    }
+    /* 24A446's class method is a constant CGSize table. Call its typed
+     * implementation without starting SpringBoard or querying a display. */
+    CGSize d93 = ((CGSize (*)(id, SEL, NSInteger))method_getImplementation(dimensions))(cls, size, 11);
+    if (x9_scene_mode(11, X9_NATIVE_D93, d93.width, d93.height) != 0) {
+        ui_note("X9 SCENE: unexpected mode 11 size %.1fx%.1f", d93.width, d93.height);
+        return;
+    }
+    d93LaunchSize = d93;
+    originalClassicMode = (NSInteger (*)(id, SEL))method_getImplementation(getter);
+    method_setImplementation(getter, (IMP)nativeSceneMode);
+    ui_note("X9 SCENE: D93 native sizing installed");
+}
+#endif
+
+/* These are two separate ObjC protocols. Select the provider in the
+ * phone factory before the system caches a class or constructs an instance.
+ * The _setVisualProviderClass: setter alone only stores the class ivar. */
+typedef Class (*PhoneFactory)(id, SEL, UIScreen *, id);
+typedef struct {
+    PhoneFactory original;
+    Class phone, split;
+    unsigned notes;
+} X9PhoneProvider;
+static X9PhoneProvider statusUI, uiKit;
+
+static Class phoneProvider(X9PhoneProvider *family, id cls, SEL sel, UIScreen *screen, id info)
+{
+    Class selected = family->original(cls, sel, screen, info);
+    if (cls != family->phone || !screen || screen != UIScreen.mainScreen) return selected;
+    CGSize size = screen.bounds.size;
+    if (!x9_phone_statusbar(size.width, size.height)) return selected;
+    if (__atomic_fetch_add(&family->notes, 1, __ATOMIC_RELAXED) < 3)
+        ui_note("X9 STATUSBAR: %s screen=%.0fx%.0f original=%s selected=%s",
+                class_getName(cls), size.width, size.height, selected ? class_getName(selected) : "nil",
+                class_getName(family->split));
+    return family->split;
+}
+static Class statusPhone(id cls, SEL sel, UIScreen *screen, id info)
+{
+    return phoneProvider(&statusUI, cls, sel, screen, info);
+}
+static Class kitPhone(id cls, SEL sel, UIScreen *screen, id info)
+{
+    return phoneProvider(&uiKit, cls, sel, screen, info);
+}
+static bool installPhoneFactory(X9PhoneProvider *family, const char *phoneName,
+                                const char *splitName, PhoneFactory replacement)
+{
+    if (family->original) return true;
+    Class phone = objc_getClass(phoneName), split = objc_getClass(splitName);
+    if (!phone || !split) return false;
+    SEL selector = sel_registerName("visualProviderSubclassForScreen:visualProviderInfo:");
+    Method method = class_getClassMethod(phone, selector);
+    Class ancestor = split;
+    while (ancestor && ancestor != phone) ancestor = class_getSuperclass(ancestor);
+    if (!ancestor || !method || method == class_getClassMethod(class_getSuperclass(phone), selector) ||
+        strcmp(method_getTypeEncoding(method), "#32@0:8@16@24")) {
+        ui_note("X9 STATUSBAR: %s factory contract mismatch", phoneName);
+        return false;
+    }
+    family->phone = phone;
+    family->split = split;
+    family->original = (PhoneFactory)method_getImplementation(method);
+    method_setImplementation(method, (IMP)replacement);
+    ui_note("X9 STATUSBAR: %s factory installed", phoneName);
+    return true;
+}
+
+static bool statusui_installed;
+static bool statusui_watcher;
+static void installStatusUI(void);
+static void statusui_image_added(const struct mach_header *mh, intptr_t slide)
+{
+    (void)slide;
+    // An image-added notification can precede Objective-C class registration.
+    // Retry on the main queue after dyld releases the loader lock.
+    static int pending;
+    if (!mh || __atomic_exchange_n(&pending, 1, __ATOMIC_ACQ_REL)) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __atomic_store_n(&pending, 0, __ATOMIC_RELEASE);
+        installStatusUI();
+    });
+}
+static void installStatusUI(void)
+{
+    if (statusui_installed) return;
+    if (!uiKit.original && compatible_image("/UIKitCore.framework/UIKitCore", d93UIKit))
+        installPhoneFactory(&uiKit, "_UIStatusBarVisualProvider_Phone",
+                            "_UIStatusBarVisualProvider_DynamicSplitMedium", kitPhone);
+    static const unsigned char uuid[16]={0xe0,0xf4,0x0c,0xa4,0xaf,0x47,0x3c,0x85,
+        0x9a,0x0f,0xc2,0x6f,0x2a,0x6f,0x54,0xe4};
+    if (!compatible_image("/SystemStatusUI.framework/SystemStatusUI",uuid)) {
+        if (!statusui_watcher) {
+            statusui_watcher = true;
+            _dyld_register_func_for_add_image(statusui_image_added);
+        }
+        return;
+    }
+    statusui_installed = installPhoneFactory(&statusUI, "STUIStatusBarVisualProvider_Phone",
+                                             "STUIStatusBarVisualProvider_DynamicSplitMedium", statusPhone);
+    if (!statusui_installed) {
+        static bool retried;
+        if (!retried) {
+            retried = true;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC),
+                           dispatch_get_main_queue(), ^{ installStatusUI(); });
+        }
     }
 }
 
 static void install_springboard(void)
 {
+#if X9_NATIVE_D93
+    installNativeScenes();
+#endif
     x9_island_mg();
     x9_island_draw_black();
-    x9_island_statusbar_note("ctor");
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        x9_island_statusbar_note("+30s");
-    });
+    installStatusUI();
+    /* Aperture metrics require a running SpringBoard. Do not create them during dyld startup. */
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        int plist=access("/Applications/X9Installer.app/Info.plist",R_OK)?errno:0;
+        int exe=access("/Applications/X9Installer.app/X9Installer",X_OK)?errno:0;
+        ui_note("X9 INSTALLER: SpringBoard plist=%d executable=%d",plist,exe);
+        Class workspace=objc_getClass("LSApplicationWorkspace");
+        SEL shared=sel_registerName("defaultWorkspace");
+        SEL installed=sel_registerName("applicationIsInstalled:");
+        id ws=class_getClassMethod(workspace,shared) ?
+            ((id(*)(id,SEL))objc_msgSend)(workspace,shared) : nil;
+        if ([ws respondsToSelector:installed])
+            ui_note("X9 INSTALLER: LaunchServices installed=%d",
+                ((BOOL(*)(id,SEL,id))objc_msgSend)(ws,installed,@"org.x9.installer"));
         probe_frame_rate();
     });
     if (!compatible_uikit()) {
@@ -426,14 +556,15 @@ static void install_springboard(void)
     statusbar_selector = sel_registerName("statusBar");
     Method method = class_getInstanceMethod(cls, layout);
     Method getter = class_getInstanceMethod(cls, statusbar_selector);
-    if (!method || !getter || strcmp(method_getTypeEncoding(method), "v16@0:8") ||
+    if (!method || !getter || method == class_getInstanceMethod(class_getSuperclass(cls), layout) ||
+        strcmp(method_getTypeEncoding(method), "v16@0:8") ||
         strcmp(method_getTypeEncoding(getter), "@16@0:8")) {
         ui_note("X9 UI: original Modern layout/getter contract mismatch; no hook");
         return;
     }
     original_layout = (void (*)(id, SEL))method_getImplementation(method);
     method_setImplementation(method, (IMP)shifted_layout);
-    ui_note("X9 UI: 20H392 Modern root layout hook installed; 20 native px, portrait main display only");
+    ui_note("X9 UI: Modern root layout hook installed; 20 native px, portrait main display only");
 }
 
 static const char *main_executable_path(void)
@@ -465,8 +596,9 @@ __attribute__((constructor)) static void install_ui_bridge(void)
         ui_log = os_log_create("com.x9.display", "phone");
         ui_note("X9 UI: MobilePhone bridge constructor entered");
         install_mobile_phone();
+        installStatusUI();
     } else {
-        ui_log = os_log_create("com.x9.display", "bridge");
-        ui_note("X9 UI: bridge constructor skipped for exe=%.120s", exe);
+        ui_log = os_log_create("com.x9.display", "statusbar");
+        installStatusUI();
     }
 }

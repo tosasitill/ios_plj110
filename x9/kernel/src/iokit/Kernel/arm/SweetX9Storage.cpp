@@ -84,7 +84,10 @@ class SweetX9BlockStorageDevice;
 static SweetX9BlockStorageDevice *x9_storage_devices[X9_MEDIA_WINDOWS];
 
 #define X9_MEDIA_BLOCK_SIZE 4096ULL
-#define X9_MEDIA_BOUNCE_BYTES (128ULL * 1024ULL)
+#define X9_MEDIA_BOUNCE_BYTES (1024ULL * 1024ULL)
+
+static IOLock *x9_media_bounce_lock;
+static uint8_t *x9_media_bounce;
 
 /* The family's IOBlockStorageDevice metaclass, bound at publish time.
  * Also what getMetaClass() reports, so it must be set before any
@@ -450,9 +453,17 @@ SweetX9BlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer,
 	 * device read (data flows into the buffer). */
 	bool reading = (buffer->getDirection() == kIODirectionIn);
 	uint8_t *bounce = NULL;
+	bool own_bounce = false;
 
-	if (total > 0)
-		bounce = (uint8_t *)IOMalloc((size_t)X9_MEDIA_BOUNCE_BYTES);
+	if (total > 0) {
+		if (x9_media_bounce_lock && x9_media_bounce) {
+			IOLockLock(x9_media_bounce_lock);
+			bounce = x9_media_bounce;
+		} else {
+			bounce = (uint8_t *)IOMalloc((size_t)X9_MEDIA_BOUNCE_BYTES);
+			own_bounce = (bounce != NULL);
+		}
+	}
 	if (total > 0 && bounce == NULL)
 		status = kIOReturnNoMemory;
 
@@ -486,8 +497,12 @@ SweetX9BlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer,
 		done += chunk;
 	}
 
-	if (bounce)
-		IOFree(bounce, (size_t)X9_MEDIA_BOUNCE_BYTES);
+	if (bounce) {
+		if (own_bounce)
+			IOFree(bounce, (size_t)X9_MEDIA_BOUNCE_BYTES);
+		else
+			IOLockUnlock(x9_media_bounce_lock);
+	}
 	sweet_storage_complete(completion, status, done);
 	return kIOReturnSuccess;
 }
@@ -643,6 +658,11 @@ sweet_x9_storage_publish_window(unsigned window)
 		IOLog("X9 IOMEDIA: apfs explicit load result 0x%x\n",
 		    (unsigned)apfsResult);
 	}
+
+	if (!x9_media_bounce_lock)
+		x9_media_bounce_lock = IOLockAlloc();
+	if (!x9_media_bounce)
+		x9_media_bounce = (uint8_t *)IOMalloc((size_t)X9_MEDIA_BOUNCE_BYTES);
 
 	SweetX9BlockStorageDevice *device =
 	    new SweetX9BlockStorageDevice(family);

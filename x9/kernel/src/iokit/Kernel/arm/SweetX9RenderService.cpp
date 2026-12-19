@@ -338,6 +338,9 @@ class SweetX9RenderUserClient : public IOUserClient {
  static bool good_flags(uint32_t flags) {return flags&&(flags&~7u)==0&&(!(flags&4u)||!(flags&2u));}
  void footprint(const char *phase) {
   if(!context||!context->owner)return;
+  static uint64_t fp_logs=0;
+  bool always=(phase[0]=='o'||phase[0]=='b'||phase[0]=='s'); /* open / budget / soft */
+  if(!always&&++fp_logs>8&&(fp_logs&255))return;
   IOLog("X9 RENDER FOOTPRINT: phase=%s pid=%d native_bytes=%llu footprint=%llu limit=%llu;task ledger,native allocation bytes separate\n",
    phase,pid_from_task(context->owner),(unsigned long long)context->allocated_bytes,
    (unsigned long long)get_task_phys_footprint(context->owner),
@@ -429,7 +432,8 @@ class SweetX9RenderUserClient : public IOUserClient {
   if(!force&&context->live_report_at&&now-context->live_report_at<period)return;
   context->live_report_at=now;
   uint32_t count=0,wc=0,imported=0,aged=0,big=0;uint64_t bytes=0,wc_bytes=0,imported_bytes=0,aged_bytes=0;
-  for(auto &r:context->resources)if(r.memory) {
+  const uint32_t hw=context->resource_high_water<=X9_RENDER_KERNEL_MAPPINGS?context->resource_high_water:X9_RENDER_KERNEL_MAPPINGS;
+  for(uint32_t ri=0;ri<hw;ri++){const auto &r=context->resources[ri];if(!r.memory)continue;
    count++;bytes+=r.bytes;
    if(r.write_combined){wc++;wc_bytes+=r.bytes;}
    if(r.imported){imported++;imported_bytes+=r.bytes;}
@@ -471,7 +475,8 @@ class SweetX9RenderUserClient : public IOUserClient {
    live[5][0],live[5][1],live[5][2],aged[5][0],aged[5][1],aged[5][2]);
  }
  X9RenderResource *resource(uint32_t handle) {
-  for(auto &r:context->resources)if(r.memory&&r.handle==handle)return &r;
+  const uint32_t hw=context->resource_high_water<=X9_RENDER_KERNEL_MAPPINGS?context->resource_high_water:X9_RENDER_KERNEL_MAPPINGS;
+  for(uint32_t ri=0;ri<hw;ri++){auto &r=context->resources[ri];if(r.memory&&r.handle==handle)return &r;}
   return nullptr;
  }
  bool mapping_exists(X9RenderResource *r) {
@@ -505,6 +510,7 @@ class SweetX9RenderUserClient : public IOUserClient {
   auto &r=context->resources[slot];bzero(&r,sizeof(r));
   r.memory=memory;r.bytes=g.bytes;r.handle=handle;r.flags=X9RenderGPURead|X9RenderGPUWrite;r.prepared=true;
   r.initial_cache_clean=true;r.write_combined=true;r.created=mach_absolute_time();r.scanout=true;
+  if(slot+1>context->resource_high_water)context->resource_high_water=slot+1;
   IOLockUnlock(context->submit_lock);
   IOLog("X9 RENDER SCANOUT: pid=%d handle=%u slot=%u pa=%llx bytes=%llu %ux%u stride=%u\n",pid_from_task(context->owner),
    handle,g.slot,(unsigned long long)g.phys,(unsigned long long)g.bytes,g.width,g.height,g.stride);
@@ -515,6 +521,7 @@ class SweetX9RenderUserClient : public IOUserClient {
   r->memory->release();
   IOLockLock(context->submit_lock);
   bzero(r,sizeof(*r));
+  while(context->resource_high_water>0&&!context->resources[context->resource_high_water-1].memory)context->resource_high_water--;
   IOLockUnlock(context->submit_lock);
  }
 #include "SweetX9RenderV2.inc"
@@ -550,7 +557,11 @@ class SweetX9RenderUserClient : public IOUserClient {
       (unsigned long long)request.bytes,(unsigned long long)context->allocated_bytes,(unsigned long long)X9_RENDER_CLIENT_LIMIT,(unsigned long long)X9_RENDER_BUFFER_LIMIT,request.flags,request.abi);
     return kIOReturnBadArgument;
    }
-   if(request.bytes>=(4u<<20))IOLog("X9 RENDER MEM: alloc size=%llu used=%llu\n",(unsigned long long)request.bytes,(unsigned long long)context->allocated_bytes);
+   if(request.bytes>=(4u<<20)) {
+    static uint64_t big_allocs=0;
+    if(++big_allocs<=8||!(big_allocs&255))
+     IOLog("X9 RENDER MEM: alloc size=%llu used=%llu count=%llu\n",(unsigned long long)request.bytes,(unsigned long long)context->allocated_bytes,big_allocs);
+   }
    if(selector==X9RenderAllocate&&request.host_address)return kIOReturnBadArgument;
    if(selector==X9RenderImportHost&&(!request.host_address||(request.host_address&16383)||request.host_address+request.bytes<request.host_address||
       request.host_address>=0x0000800000000000ULL||request.bytes>0x0000800000000000ULL-request.host_address))return kIOReturnBadArgument;
@@ -630,10 +641,15 @@ class SweetX9RenderUserClient : public IOUserClient {
    }
    IOReturn kr=memory->prepare(direction);
    if(kr!=kIOReturnSuccess) {
-    IOLog("X9 RENDER IMPORT: prepare refused op=%u host=%llx bytes=%llu kr=%x;no handle published\n",
-     selector,(unsigned long long)request.host_address,(unsigned long long)request.bytes,kr);
-    if(selector==X9RenderImportHost&&kr==KERN_PROTECTION_FAILURE)
-     render_import_regions(context->owner,request.host_address,request.bytes,request.flags);
+    const bool expected_ro=(selector==X9RenderImportHost&&kr==KERN_PROTECTION_FAILURE&&(request.flags&X9RenderGPUWrite));
+    static uint64_t ro_refusals=0;
+    const bool log_it=!expected_ro||(++ro_refusals<=4||!(ro_refusals&255));
+    if(log_it) {
+     IOLog("X9 RENDER IMPORT: prepare refused op=%u host=%llx bytes=%llu kr=%x count=%llu;no handle published\n",
+      selector,(unsigned long long)request.host_address,(unsigned long long)request.bytes,kr,expected_ro?ro_refusals:0ULL);
+     if(selector==X9RenderImportHost&&kr==KERN_PROTECTION_FAILURE)
+      render_import_regions(context->owner,request.host_address,request.bytes,request.flags);
+    }
     memory->release();
     return selector==X9RenderImportHost&&kr==KERN_PROTECTION_FAILURE?kIOReturnNotPermitted:kr;
    }
@@ -685,7 +701,8 @@ class SweetX9RenderUserClient : public IOUserClient {
    context->resources[slot].created=mach_absolute_time();
    context->resources[slot].host_address=selector==X9RenderImportHost?request.host_address:0;
    context->resources[slot].surface_id=0;
-  context->resources[slot].ro_immutable=false;
+   context->resources[slot].ro_immutable=false;
+   if(slot+1>context->resource_high_water)context->resource_high_water=slot+1;
    if(selector==X9RenderImportHost&&!import_wc) {
     static int lc=-1;
     if(lc<0){int v=0;lc=PE_parse_boot_argn("x9lc",&v,sizeof(v))&&v==1?1:0;
@@ -729,6 +746,7 @@ class SweetX9RenderUserClient : public IOUserClient {
    context->window_releases++;context->window_release_bytes+=r->bytes;
   IOLockLock(context->submit_lock);
   bzero(r,sizeof(*r));
+  while(context->resource_high_water>0&&!context->resources[context->resource_high_water-1].memory)context->resource_high_water--;
   IOLockUnlock(context->submit_lock);
   return kIOReturnSuccess;
   }
@@ -757,10 +775,14 @@ class SweetX9RenderUserClient : public IOUserClient {
     const auto &m=context->mappings[i];
     if(request.gpu_address<m.address+m.bytes&&m.address<request.gpu_address+request.bytes)return kIOReturnBadArgument;
    }
-   for(uint64_t offset=0;offset<request.bytes;offset+=4096) {
+   for(uint64_t offset=0;offset<request.bytes;) {
     IOByteCount span=0;uint64_t pa=r->memory->getPhysicalSegment(request.buffer_offset+offset,&span,kIOMemoryMapperNone);
-    if(!pa||(pa&4095)||span<4096||pa>=(1ULL<<40)||
-       (pa<0xfc910000ULL+5120u*2760u&&pa+4096>0xfc910000ULL))return kIOReturnBadArgument;
+    uint64_t step=span;
+    if(step>request.bytes-offset)step=request.bytes-offset;
+    step&=~4095ULL;
+    if(!pa||(pa&4095)||step<4096||pa>=(1ULL<<40)||step>(1ULL<<40)-pa||
+       (pa<0xfc910000ULL+5120u*2760u&&pa+step>0xfc910000ULL))return kIOReturnBadArgument;
+    offset+=step;
    }
    X9RenderVMEntry entry={r,request.buffer_offset,request.gpu_address,request.bytes,request.flags};
    IOReturn kr=render_engine->map(context,&entry);

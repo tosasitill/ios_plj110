@@ -290,6 +290,14 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
     if ([resource isKindOfClass:[X9NMV2Texture class]]) {
         X9NMV2Texture *tex = (X9NMV2Texture *)resource;
         while (tex->_parent && [(id)tex->_parent isKindOfClass:[X9NMV2Texture class]]) tex = (X9NMV2Texture *)tex->_parent;
+        if (tex->_ycbcrConverted && (access & X9NM_ACCESS_WRITE) &&
+            ((_fenceStages == kX9StageBlit) || (tex->_usage & MTLTextureUsageShaderWrite))) {
+            static std::atomic<unsigned> convertedBindings{0};
+            if (convertedBindings.fetch_add(1, std::memory_order_relaxed) < 8)
+                x9nmv2_log("YCBCR converted binding id=%u fmt=%lu usage=%lx stages=%x",
+                           IOSurfaceGetID(tex->_iosurface), (unsigned long)tex->_format,
+                           (unsigned long)tex->_usage, _fenceStages);
+        }
         [tex x9nmv2_refreshYcbcr];
     }
     const void *ptr = (__bridge const void *)resource;
@@ -317,7 +325,17 @@ extern "C" __attribute__((visibility("default"))) bool x9nmv2_cb_adopt_child(X9N
 }
 - (uint64_t)view:(id<MTLTexture>)texture access:(uint32_t)access {
     if (!texture) return 0;
-    [self use:texture access:access];
+    X9nmResourceToken token = [self use:texture access:access];
+    // The recorder's token list carries no write bit. Compute and blit have
+    // no endPass store actions, so record shadow destinations here.
+    if (token.id && token.kind == X9NM_RESOURCE_KIND_IOSURFACE_SHADOW &&
+        (access & X9NM_ACCESS_WRITE) && (_fenceStages == X9NM_STAGE_MASK_COMPUTE || _fenceStages == kX9StageBlit)) {
+        X9nmUseResourcePayload use = {};
+        use.resource = token;
+        use.access = access;
+        use.stages = _fenceStages;
+        [self push:X9NM_OPCODE_USE_RESOURCE payload:&use bytes:sizeof use];
+    }
     uint64_t v = x9nmv2_texture_view(texture, MTLPixelFormatInvalid, NULL, NULL);
     if (!v) [self refuse:[NSString stringWithFormat:@"no texture view for %s format %lu", class_getName([(id)texture class]), (unsigned long)texture.pixelFormat]];
     return v;
@@ -506,9 +524,9 @@ static bool x9nmv2_begin_encoder(X9NMV2CommandBuffer *cb, X9NMV2Encoder *e) {
     BOOL _iconCoverageCandidate;
     int _iconDiag;               // r2065 ICONDIAG pass ordinal (0 = not logged)
     uint32_t _iconDraws;
-    // Eight colour slots, then depth and stencil. Only shadowed IOSurface planes need CPU writeback.
-    X9NMV2Texture *_storeShadow[10];
-    X9NMV2Texture *_resolveShadow[10];
+    // Eight colour slots, then depth and stencil. Track both shadow copies and direct multi-plane seed updates.
+    X9NMV2Texture *_storeSurface[10];
+    X9NMV2Texture *_resolveSurface[10];
     X9NMV2RenderPipelineState *_pipeline;
     X9NMV2DepthStencilState *_dss;
     uint32_t _frontRef, _backRef;
@@ -645,10 +663,12 @@ static void x9nmv2_dbg_gpu_readback(id<MTLCommandBuffer> cb, id<MTLTexture> tex,
 // `plane` names the view a depth or stencil slot takes of a combined Depth32Float_Stencil8 texture: the Z32 plane
 // (Depth32Float) for the depth slot, the S8 plane (Stencil8) for the stencil slot. Mali has no combined format, so the
 // planner gets the two plane views (X9NMV2Resources: newTextureViewWithPixelFormat; planner: zs_plane).
-static X9NMV2Texture *x9nmv2_attachment_shadow(id<MTLTexture> texture) {
+static X9NMV2Texture *x9nmv2_attachment_surface(id<MTLTexture> texture) {
     if (![(id)texture isKindOfClass:[X9NMV2Texture class]]) return nil;
     X9NMV2Texture *t = (X9NMV2Texture *)texture;
-    return t->_info.kind == X9NM_RESOURCE_KIND_IOSURFACE_SHADOW ? t : nil;
+    if (t->_info.kind == X9NM_RESOURCE_KIND_IOSURFACE_SHADOW) return t;
+    // Direct planes need no copy, but a store must still invalidate consumers' seed caches.
+    return t->_root && t->_root->_import.plane_count > 1 ? t : nil;
 }
 
 static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDescriptor *a,
@@ -661,13 +681,13 @@ static void x9nmv2_attachment(X9NMV2RenderEncoder *e, MTLRenderPassAttachmentDes
         if (!t) { [e refuse:@"combined Depth32Float_Stencil8 plane view could not be created"]; return; }
     }
     out->view = [e view:t access:X9NM_ACCESS_READ];
-    e->_storeShadow[slot] = x9nmv2_attachment_shadow(t);
+    e->_storeSurface[slot] = x9nmv2_attachment_surface(t);
     out->level = (uint32_t)a.level;
     out->slice = (uint32_t)a.slice;
     out->depth_plane = (uint32_t)a.depthPlane;
     if (a.resolveTexture) {
         out->resolve_view = [e view:a.resolveTexture access:X9NM_ACCESS_READ];
-        e->_resolveShadow[slot] = x9nmv2_attachment_shadow(a.resolveTexture);
+        e->_resolveSurface[slot] = x9nmv2_attachment_surface(a.resolveTexture);
         out->resolve_level = (uint32_t)a.resolveLevel;
         out->resolve_slice = (uint32_t)a.resolveSlice;
         out->resolve_depth_plane = (uint32_t)a.resolveDepthPlane;
@@ -729,7 +749,7 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
     p.tile_height = (uint32_t)d.tileHeight;
     e->_tileWidth = d.tileWidth;
     e->_tileHeight = d.tileHeight;
-    if (d.threadgroupMemoryLength || d.imageblockSampleLength) [e refuse:@"tile shading / imageblocks are not supported"];
+    if (d.imageblockSampleLength > 32768) [e refuse:@"imageblock sample length exceeds tile memory"];
     if (d.rasterizationRateMap) [e refuse:@"rasterization rate maps are not supported"];
     for (NSUInteger i = 0; i < 4; ++i)
         if (d.sampleBufferAttachments[i].sampleBuffer) [e refuse:@"counter sample buffers are not supported"];
@@ -814,10 +834,10 @@ extern "C" id x9nmv2_cb_render_encoder(X9NMV2CommandBuffer *cb, MTLRenderPassDes
         // shadow tracker the GPU writes also need a copy back to the IOSurface.
         for (unsigned i = 0; i < 10; ++i) {
             uint32_t action = actions[i];
-            if (_storeShadow[i] && (action == MTLStoreActionStore || action == MTLStoreActionStoreAndMultisampleResolve))
-                [self useResourceObject:_storeShadow[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
-            if (_resolveShadow[i] && (action == MTLStoreActionMultisampleResolve || action == MTLStoreActionStoreAndMultisampleResolve))
-                [self useResourceObject:_resolveShadow[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
+            if (_storeSurface[i] && (action == MTLStoreActionStore || action == MTLStoreActionStoreAndMultisampleResolve))
+                [self useResourceObject:_storeSurface[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
+            if (_resolveSurface[i] && (action == MTLStoreActionMultisampleResolve || action == MTLStoreActionStoreAndMultisampleResolve))
+                [self useResourceObject:_resolveSurface[i] usage:MTLResourceUsageWrite stages:X9NM_STAGE_MASK_FRAGMENT];
         }
     }
     [self push:X9NM_OPCODE_END_RENDER_PASS payload:NULL bytes:0];
@@ -1296,7 +1316,7 @@ extern "C" id x9nmv2_cb_compute_encoder(X9NMV2CommandBuffer *cb, MTLDispatchType
     X9nmThreadgroupMemoryPayload p = {(uint32_t)index, (uint32_t)((length + 15) & ~(NSUInteger)15)};   // Metal: multiple of 16
     [self push:X9NM_OPCODE_SET_THREADGROUP_MEMORY payload:&p bytes:sizeof p];
 }
-- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { if (w || h) [self refuse:@"imageblocks are not supported"]; }
+- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { if (w > 1024 || h > 1024 || ((w==0) != (h==0))) [self refuse:@"invalid imageblock dimensions"]; }
 - (void)setStageInRegion:(MTLRegion)region { [self refuse:@"compute stage-in is not supported"]; }
 - (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o { [self refuse:@"compute stage-in is not supported"]; }
 // A visible function table bound as a buffer: the OX function-table object exposes its backing buffer.

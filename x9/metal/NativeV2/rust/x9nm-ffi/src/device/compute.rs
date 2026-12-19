@@ -17,7 +17,7 @@ use x9nm_plan::upload::{ScratchPool, Upload};
 use x9nm_plan::PlanError;
 
 /// Upload ring window (CPU-written, GPU-read).
-pub(super) const UPLOAD_BYTES: u64 = 4 << 20;
+pub(super) const UPLOAD_BYTES: u64 = 16 << 20;
 /// What one batch may reserve from the window.
 pub(super) const UPLOAD_BATCH_BYTES: u64 = 1 << 20;
 /// TLS / WLS pool (GPU-only).
@@ -50,6 +50,7 @@ pub(super) struct ScratchWindow {
 pub(super) struct ComputeState {
     upload: Option<UploadWindow>,
     scratch: Option<ScratchWindow>,
+    large_scratch: Option<Window>,
     render_heap: Option<Window>,
 }
 
@@ -77,7 +78,7 @@ pub(super) struct Staged {
     scratch: Vec<(u64, u64)>,
 }
 
-fn plan_err(e: Error) -> PlanError {
+fn plan_err(e: &Error) -> PlanError {
     match e.code {
         ERR_UNSUPPORTED => PlanError::Unsupported("compute resource not available"),
         ERR_NO_MEMORY => PlanError::Exhausted("compute resource"),
@@ -91,6 +92,15 @@ pub(super) struct DeviceResolver<'a> {
     pub(super) g: &'a mut Inner,
     pub(super) seq: u64,
     pub(super) scratch: &'a mut Vec<(u64, u64)>,
+    pub(super) last_err: Option<Error>,
+}
+
+impl DeviceResolver<'_> {
+    fn map_err(&mut self, e: Error) -> PlanError {
+        let pe = plan_err(&e);
+        self.last_err = Some(e);
+        pe
+    }
 }
 
 fn nearest_clamp() -> SamplerDesc {
@@ -118,7 +128,7 @@ fn linear_clamp() -> SamplerDesc {
 impl Resolver for DeviceResolver<'_> {
     fn compute_pipeline(&mut self, pipeline: u64) -> std::result::Result<ComputeShader, PlanError> {
         let shader = Device::compute_pipeline_shader(self.g, pipeline).map_err(|_| PlanError::Malformed("unknown compute pipeline"))?;
-        Device::compute_shader_of(self.g, shader).map_err(plan_err)
+        Device::compute_shader_of(self.g, shader).map_err(|e| self.map_err(e))
     }
 
     fn render_pipeline(&mut self, pipeline: u64) -> std::result::Result<RenderPipeline, PlanError> {
@@ -175,18 +185,18 @@ impl Resolver for DeviceResolver<'_> {
     }
 
     fn meta_shader(&mut self, kind: u32, pixel_format: u32, dim: u32, flags: u32) -> std::result::Result<ComputeShader, PlanError> {
-        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, dim, flags).map_err(plan_err)?;
-        Device::compute_shader_of(self.g, shader).map_err(plan_err)
+        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, dim, flags).map_err(|e| self.map_err(e))?;
+        Device::compute_shader_of(self.g, shader).map_err(|e| self.map_err(e))
     }
 
     fn preload_shader(&mut self, kind: u32, pixel_format: u32, flags: u32) -> std::result::Result<GfxShader, PlanError> {
-        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, 1, flags).map_err(plan_err)?;
-        Device::fragment_meta_view(self.g, shader).map_err(plan_err)
+        let shader = self.dev.meta_shader_locked(self.g, kind, pixel_format, 1, flags).map_err(|e| self.map_err(e))?;
+        Device::fragment_meta_view(self.g, shader).map_err(|e| self.map_err(e))
     }
 
     fn preload_color_mrt(&mut self, key: &emit::PreloadColorKey) -> std::result::Result<GfxShader, PlanError> {
-        let shader = self.dev.preload_shader_mrt_locked(self.g, key).map_err(plan_err)?;
-        Device::fragment_meta_view(self.g, shader).map_err(plan_err)
+        let shader = self.dev.preload_shader_mrt_locked(self.g, key).map_err(|e| self.map_err(e))?;
+        Device::fragment_meta_view(self.g, shader).map_err(|e| self.map_err(e))
     }
 
     fn props(&self) -> ComputeProps {
@@ -194,7 +204,22 @@ impl Resolver for DeviceResolver<'_> {
     }
 
     fn scratch(&mut self, bytes: u64, align: u64) -> std::result::Result<u64, PlanError> {
-        let (off, va) = self.dev.scratch_alloc(self.g, bytes, align).map_err(plan_err)?;
+        if bytes > SCRATCH_BYTES {
+            let need = bytes.next_multiple_of(v1::HOST_PAGE);
+            if need > (384 << 20) {
+                return Err(self.map_err(Error::new(ERR_NO_MEMORY, format!("scratch request {bytes} exceeds 384 MiB"))));
+            }
+            let reuse = self.g.compute.large_scratch.as_ref().is_some_and(|w| w.bytes >= need);
+            if !reuse {
+                if let Some(old) = self.g.compute.large_scratch.take() {
+                    self.dev.window_release(self.g, old);
+                }
+                let win = self.dev.window_alloc(self.g, need, v1::GPU_READ | v1::GPU_WRITE, false).map_err(|e| self.map_err(e))?;
+                self.g.compute.large_scratch = Some(win);
+            }
+            return Ok(self.g.compute.large_scratch.as_ref().unwrap().va);
+        }
+        let (off, va) = self.dev.scratch_alloc(self.g, bytes, align).map_err(|e| self.map_err(e))?;
         self.scratch.push((off, bytes));
         Ok(va)
     }
@@ -202,7 +227,7 @@ impl Resolver for DeviceResolver<'_> {
     fn render_heap(&mut self, bytes: u64) -> std::result::Result<Option<u64>, PlanError> {
         if self.g.compute.render_heap.is_none() {
             let bytes = bytes.next_multiple_of(v1::HOST_PAGE);
-            let win = self.dev.window_alloc(self.g, bytes, v1::GPU_READ | v1::GPU_WRITE, false).map_err(plan_err)?;
+            let win = self.dev.window_alloc(self.g, bytes, v1::GPU_READ | v1::GPU_WRITE, false).map_err(|e| self.map_err(e))?;
             self.g.compute.render_heap = Some(win);
         }
         Ok(self.g.compute.render_heap.as_ref().map(|win| win.va))
@@ -321,6 +346,9 @@ impl Device {
         if let Some(s) = g.compute.scratch.take() {
             self.window_release(g, s.win);
         }
+        if let Some(ls) = g.compute.large_scratch.take() {
+            self.window_release(g, ls);
+        }
         if let Some(heap) = g.compute.render_heap.take() {
             self.window_release(g, heap);
         }
@@ -414,12 +442,12 @@ impl Device {
         let mut scratch = Vec::new();
         let mut emit_scratch = g.emit_scratch.take().unwrap_or_else(|| Box::new(emit::EmitScratch::new()));
         // SAFETY: [off, off + win) lies inside the upload window reserved above; no GPU job owns it.
-        let (res, upload_bytes) = {
+        let (res, upload_bytes, last_err) = {
             let mut up = unsafe { Upload::from_raw_parts(base, cpu.add(off as usize), win) };
-            let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch };
+            let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch, last_err: None };
             let res = emit::emit_with_scratch(view, &mut r, &mut up, &mut emit_scratch);
             let used = up.used();
-            (res, used)
+            (res, used, r.last_err)
         };
         g.emit_scratch = Some(emit_scratch);
         let fail = |g: &mut Inner, scratch: Vec<(u64, u64)>, e: PlanError| -> Error {
@@ -433,7 +461,7 @@ impl Device {
             Ok(e) => e,
             Err(e) => {
                 let err = fail(&mut g, scratch, e);
-                return (g, Err(err));
+                return (g, Err(last_err.unwrap_or(err)));
             }
         };
         let stream_bytes = emitted.stream.len_bytes() as u64;

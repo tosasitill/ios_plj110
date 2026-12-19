@@ -174,6 +174,8 @@ struct Inner {
     last_upload_ring: Option<(usize, usize)>,
     /// Reusable lowering scratch (bindings, caches, stream Vecs) kept across batches.
     emit_scratch: Option<Box<x9nm_plan::emit::EmitScratch>>,
+    /// Reusable SUBMIT_PLAN cache range table (avoids per-commit heap allocations).
+    plan_ranges: Vec<X9nmPhysRange>,
 }
 
 enum DumpUpload {
@@ -284,6 +286,7 @@ impl Device {
                 freed: VecDeque::new(),
                 last_upload_ring: None,
                 emit_scratch: Some(Box::new(x9nm_plan::emit::EmitScratch::new())),
+                plan_ranges: Vec::new(),
             }),
             cv: Condvar::new(),
             last_error: Mutex::new(String::new()),
@@ -656,6 +659,9 @@ impl Device {
         if bytes == 0 {
             return (g, Err(Error::new(ERR_UNSUPPORTED, "empty stream")));
         }
+        let use_submit_plan = g.kernel_abi >= 2 && (g.caps.capabilities & v1::CAP_DEFERRED_CACHE != 0);
+        let mut plan_ranges = core::mem::take(&mut g.plan_ranges);
+        plan_ranges.clear();
         // Streams that fit a ring slot go through the CS ring; larger ones live in the batch's upload window.
         let (stream_gpu, slot) = if bytes <= RING_SLOT {
             let (ng, slot_res) = self.acquire_slot(g);
@@ -669,10 +675,19 @@ impl Device {
             let dst = unsafe { core::slice::from_raw_parts_mut(g.ring_cpu.add(off as usize), RING_SLOT as usize) };
             e.stream.write_le(dst);
             let clean_bytes = ((bytes + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1)).min(RING_SLOT);
-            let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: clean_bytes };
-            let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
-            if kr != 0 {
-                return (g, Err(Error::kernel("clean CS slot", kr)));
+            if use_submit_plan {
+                plan_ranges.push(X9nmPhysRange {
+                    bo_handle: g.ring_handle,
+                    op: x9nm_range_op::CLEAN,
+                    offset: off,
+                    bytes: clean_bytes,
+                });
+            } else {
+                let clean = v1::CacheRequest { abi: v1::ABI, handle: g.ring_handle, operation: v1::CACHE_CLEAN, reserved: 0, offset: off, bytes: clean_bytes };
+                let kr = self.ops.call::<_, ()>(v1::OP_CACHE, Some(&clean), None);
+                if kr != 0 {
+                    return (g, Err(Error::kernel("clean CS slot", kr)));
+                }
             }
             (g.ring_va + off, Some(slot))
         } else {
@@ -684,6 +699,15 @@ impl Device {
         for r in &e.ranges {
             let lo = r.offset & !(v1::CACHE_ATOM - 1);
             let hi = (r.offset + r.bytes + v1::CACHE_ATOM - 1) & !(v1::CACHE_ATOM - 1);
+            if use_submit_plan && r.op == x9nm_range_op::CLEAN && plan_ranges.len() < 4096 && hi > lo {
+                plan_ranges.push(X9nmPhysRange {
+                    bo_handle: r.bo_handle,
+                    op: x9nm_range_op::CLEAN,
+                    offset: lo,
+                    bytes: hi - lo,
+                });
+                continue;
+            }
             let op = match r.op {
                 x9nm_range_op::CLEAN => v1::CACHE_CLEAN,
                 x9nm_range_op::INVALIDATE => v1::CACHE_INVALIDATE,
@@ -762,7 +786,37 @@ impl Device {
         }
         let mut c = v1::Completion::default();
         let async_ = g.caps.capabilities & v1::CAP_ASYNC_SUBMIT != 0;
-        let kr = self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c));
+        let kr = if use_submit_plan {
+            let mut plan = rpc_protocol::X9RenderSubmitPlan {
+                abi: 2,
+                group: g.group,
+                flags: 0,
+                stream_count: s.stream_count,
+                submission_id: id,
+                streams: Default::default(),
+                range_table: if plan_ranges.is_empty() { 0 } else { plan_ranges.as_ptr() as u64 },
+                range_count: plan_ranges.len() as u32,
+                dependency_count: 0,
+                dependency_table: 0,
+                timeline_id: 0,
+                timeline_value: id,
+            };
+            for i in 0..(s.stream_count as usize) {
+                plan.streams[i] = rpc_protocol::X9RenderStreamV2 {
+                    index: s.streams[i].index,
+                    reserved: 0,
+                    gpu_address: s.streams[i].gpu_address,
+                    bytes: s.streams[i].bytes,
+                };
+            }
+            let kr = self.ops.call(rpc_protocol::x9_render_operation_v2::SUBMIT_PLAN, Some(&plan), Some(&mut c));
+            plan_ranges.clear();
+            g.plan_ranges = plan_ranges;
+            kr
+        } else {
+            g.plan_ranges = plan_ranges;
+            self.ops.call(if async_ { v1::OP_SUBMIT_ASYNC } else { v1::OP_SUBMIT }, Some(&s), Some(&mut c))
+        };
         if kr != 0 {
             // The kernel decides whether the failure was uncertain; either way this device stops here.
             g.failed = true;
@@ -905,6 +959,7 @@ impl Device {
         // shader PC) and whether each blend shader PC lies in a live shader BO. Read from the kept upload copy.
         let mut pcs = std::collections::BTreeSet::new();
         for d in &g.recent {
+            let mut seen_bases = std::collections::BTreeSet::new();
             let up = d.upload.as_slice(&g.compute);
             let rd = |va: u64| -> Option<u32> {
                 let off = va.checked_sub(d.upload_base)? as usize;
@@ -931,6 +986,11 @@ impl Device {
                                     }
                                     _ => slots.push("?".into()),
                                 }
+                            }
+                            // The next submission may report failure without a fault VA.
+                            if regs[48] != 0 && seen_bases.insert((regs[48], regs[50])) {
+                                out.push_back(format!("BO sub={} n={n} r48={:x} r50={:x} {}", d.id,
+                                    regs[48], regs[50], Self::dump_bo_owner(g, regs[48])));
                             }
                             // FRAGMENT_FAU is a MOVE32 pair for a nonzero FAU count.
                             // Read only the retained upload copy, never dereference a shader VA.

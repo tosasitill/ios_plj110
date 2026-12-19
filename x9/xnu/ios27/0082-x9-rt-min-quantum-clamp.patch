@@ -1,0 +1,19 @@
+diff --git a/osfmk/kern/thread_policy.c b/osfmk/kern/thread_policy.c
+--- a/osfmk/kern/thread_policy.c
++++ b/osfmk/kern/thread_policy.c
+@@ -405,6 +405,15 @@ thread_policy_set_internal(
+ 		info = (thread_time_constraint_with_priority_policy_t)policy_info;
+ 
+ 
++		if (info->computation > 0 && info->computation < min_rt_quantum) {
++			info->computation = min_rt_quantum;
++			if (info->constraint < info->computation) {
++				info->constraint = info->computation;
++			}
++			if (info->period > 0 && info->period < info->constraint) {
++				info->period = info->constraint;
++			}
++		}
+ 		if (info->constraint < info->computation ||
+ 		    info->computation > max_rt_quantum ||
+ 		    info->computation < min_rt_quantum) {

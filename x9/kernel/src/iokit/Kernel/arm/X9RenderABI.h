@@ -9,7 +9,7 @@
 #define X9_RENDER_MAX_MAPPINGS 1024u
 #define X9_RENDER_MIN_VA 0x40000000ULL
 #define X9_RENDER_MAX_VA 0x400000000ULL /* 16GiB; PanVK data heap starts at 4GiB */
-#define X9_RENDER_BUFFER_LIMIT (128ULL<<20)
+#define X9_RENDER_BUFFER_LIMIT (384ULL<<20)
 #define X9_RENDER_CLIENT_LIMIT (512ULL<<20)
 enum X9RenderOperation {
  X9RenderGetCaps=0, X9RenderAllocate=1, X9RenderImportHost=2,

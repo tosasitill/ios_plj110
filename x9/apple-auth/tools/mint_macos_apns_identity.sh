@@ -8,7 +8,7 @@
 #
 # Usage:
 #   ./mint_macos_apns_identity.sh --out-dir "$HOME/.local/share/nx789j-apns"
-#   ./mint_macos_apns_identity.sh --out-dir /secure/dir [--arch x86_64|arm64] [--timeout 30]
+#   ./mint_macos_apns_identity.sh --out-dir /secure/dir [--arch x86_64|arm64|arm64e] [--timeout 30]
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,7 +26,9 @@ Usage: mint_macos_apns_identity.sh --out-dir <DIR_OUTSIDE_GIT> [options]
 Options:
   --out-dir <DIR>         Output directory outside Git for apns_identity.p12 (0600),
                           identity.der (0644), and activation-private.der (0600)
-  --arch <x86_64|arm64>   Target slice to thin from apsd (default: host uname -m)
+  --arch <x86_64|arm64|arm64e>
+                          Target slice to thin from apsd (default: host uname -m,
+                          auto-falling back to arm64e when apsd has no arm64 slice)
   --timeout <SEC>         Albert provisioning timeout in seconds (default: 30)
   --p12-pass-file <PATH>  Optional single-line passphrase file for apns_identity.p12
                           (default: empty passphrase, matching inject_store26.m default)
@@ -61,7 +63,12 @@ if [ ! -f "$APSD_SRC" ]; then
   echo "ERROR: Missing macOS apsd binary: $APSD_SRC" >&2
   exit 1
 fi
-for bin in clang lipo codesign openssl shasum; do
+# Prefer Apple clang: a Homebrew LLVM earlier on PATH (login shells) emits
+# objc_msgSendClass$... selector stubs that the system ld cannot synthesize,
+# and -fno-objc-msgsend-selector-stubs does not stop it. /usr/bin/clang works.
+CLANG=clang
+[ -x /usr/bin/clang ] && CLANG=/usr/bin/clang
+for bin in "$CLANG" lipo codesign openssl shasum; do
   if ! command -v "$bin" >/dev/null 2>&1; then
     echo "ERROR: Missing required tool on PATH: $bin" >&2
     exit 1
@@ -74,6 +81,32 @@ fi
 case "$ARCH" in
   x86_64|arm64|arm64e) ;;
   *) echo "ERROR: Unsupported --arch: $ARCH" >&2; exit 2 ;;
+esac
+
+# Newer macOS (seen on 27.3) ships apsd with only arm64e / arm64e.x1 slices,
+# no plain arm64, while uname -m still reports arm64. Thinning arm64 then
+# fails in lipo, and an arm64 dylib cannot be injected into an arm64e
+# process anyway. Probe the actual slices and fall back to arm64e.
+APSD_ARCHS="$(lipo -archs "$APSD_SRC" 2>/dev/null || true)"
+case " $APSD_ARCHS " in
+  *" $ARCH "*) ;;
+  *)
+    if [ "$ARCH" = "arm64" ]; then
+      case " $APSD_ARCHS " in
+        *" arm64e "*)
+          echo "[apns-mint] apsd has no arm64 slice (slices: $APSD_ARCHS); using arm64e"
+          ARCH="arm64e"
+          ;;
+        *)
+          echo "ERROR: apsd has no $ARCH slice (slices: $APSD_ARCHS)" >&2
+          exit 1
+          ;;
+      esac
+    else
+      echo "ERROR: apsd has no $ARCH slice (slices: $APSD_ARCHS)" >&2
+      exit 1
+    fi
+    ;;
 esac
 
 if command -v csrutil >/dev/null 2>&1; then
@@ -92,9 +125,33 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[apns-mint] Compiling macos_apns_mint.m ($ARCH)..."
-clang -arch "$ARCH" -dynamiclib -fobjc-arc -O2 -Wall -Wextra -Werror \
-  -framework Foundation -framework Security \
-  "$SRC" -o "$WORKDIR/macos_apns_mint.dylib"
+compile_mint() {
+  "$CLANG" -arch "$ARCH" -dynamiclib -fobjc-arc -O2 -Wall -Wextra -Werror \
+    "$@" \
+    -framework Foundation -framework Security \
+    "$SRC" -o "$WORKDIR/macos_apns_mint.dylib"
+}
+# Old Apple clang (e.g. Xcode 15) paired with a much newer CLT SDK fails to
+# link: the SDK .tbd files name architectures the old tapi/ld do not know.
+# Try known-compatible SDKs first (selector stubs off), then the default.
+COMPILED=0
+for SDK in \
+  /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
+  "$HOME/Library/Developer/X9-Xcode-15.0.1.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk" \
+  "$(xcode-select -p 2>/dev/null)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"; do
+  if [ -d "$SDK" ] && compile_mint -fno-objc-msgsend-selector-stubs -isysroot "$SDK" 2>/dev/null; then
+    echo "[apns-mint] Compiled with $CLANG, SDK: $SDK"
+    COMPILED=1
+    break
+  fi
+done
+if [ "$COMPILED" != "1" ] && compile_mint; then
+  COMPILED=1
+fi
+if [ "$COMPILED" != "1" ]; then
+  echo "ERROR: Failed to compile macos_apns_mint.m with compatible and default SDKs" >&2
+  exit 1
+fi
 
 cp "$APSD_SRC" "$WORKDIR/apsd_fat"
 if lipo -info "$WORKDIR/apsd_fat" 2>/dev/null | grep -q "Non-fat"; then

@@ -800,14 +800,9 @@ static int cam_native_capture_next_locked(uint64_t epoch)
         st.sensor==r.frame.sensor && st.generation==r.frame.generation &&
         session.capture && session.stream && !session.stopping && !session.latched;
     lck_mtx_unlock(&camera_lock);cam_native_next_stage="current";if(!current)return CAM_FAIL(ECANCELED);
-    cam_native_next_stage="cpu-boundary";
-    e=cam_repeat_cpu_boundary_locked(epoch);if(e)return e;
     cam_native_next_stage="ae-next";
     e=cam_native_ae_next_locked(epoch,&r.frame);if(e)return e;
     cam_native_next_stage="publish";
-    /* next() may spend up to the real settling deadline. Preserve/check
-     * old authority again before the wrapper's final old-to-new handoff. */
-    e=cam_repeat_cpu_boundary_locked(epoch);if(e)return e;
     lck_mtx_lock(&camera_native_capture_lock);
     e=!c->repeat_admission || c->epoch!=epoch?ECANCELED:c->error;
     if(!e) {

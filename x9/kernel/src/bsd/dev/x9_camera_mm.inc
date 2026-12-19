@@ -221,7 +221,7 @@ static int cam_mm_guard(struct cam_mm_journal *j,bool complete)
     uint64_t t0=mach_absolute_time(),span;
     int e;
     nanoseconds_to_absolutetime(CAM_GUARD_REUSE_NS,&span);
-    if(ok.valid && ok.j==j && ok.complete==complete && ok.rw==cam_rw_count && t0-ok.at<span &&
+    if(ok.valid && ok.j==j && ok.complete==complete && t0-ok.at<span &&
        ok.seen==j->seen && ok.completed==j->completed && ok.active==j->active &&
        ok.receive_active==j->receive.active && ok.csi==j->receive.csi_borrowed &&
        ok.smmu==j->receive.smmu_owned)return 0;

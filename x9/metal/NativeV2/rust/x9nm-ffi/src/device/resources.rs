@@ -13,6 +13,10 @@ use super::*;
 use x9nm_plan::resource::*;
 
 pub const SLAB_BYTES: u64 = 256 * 1024;
+/// Zeroed guard page at the tail of every slab BO so Valhall FAU/constant/buffer
+/// prefetches near the last suballocation never cross into an unmapped page
+/// (r2173 backboardd AS1 FAULT at 0x52c00000 right past u1.lo=0x52bff840).
+pub const SLAB_TAIL_GUARD: u64 = 16 * 1024;
 pub const SLAB_MAX_ALLOC: u64 = 8 * 1024;
 const BIG_VA_ALIGN: u64 = 65536;
 
@@ -318,6 +322,24 @@ fn round(v: u64, a: u64) -> u64 {
 }
 
 impl Device {
+    // Failure-time snapshot only. A retained stream may outlive its resources.
+    pub(super) fn dump_bo_owner(g: &Inner, base: u64) -> String {
+        for slab in g.res.slabs.iter().flatten() {
+            if slab.bo.va == base {
+                return format!("slab h={} bytes={:x} guard={:x}", slab.bo.handle, slab.bo.bytes, SLAB_TAIL_GUARD);
+            }
+        }
+        for (id, r) in g.res.resources.iter() {
+            if let Backing::Own(b) = &r.backing {
+                if b.va == base {
+                    let owner = if r.heap.is_some() { "heap" } else { "own" };
+                    return format!("{owner} h={} id={id} kind={} len={:x} bytes={:x}", b.handle, r.kind, r.bytes, b.bytes);
+                }
+            }
+        }
+        "unknown".into()
+    }
+
     fn ticks(g: &Inner) -> u64 {
         g.res.epoch.elapsed().as_millis() as u64
     }
@@ -451,7 +473,10 @@ impl Device {
     }
 
     fn bo_alloc_pooled(&self, g: &mut Inner, bytes: u64) -> Result<Bo> {
-        let class = g.res.pool.class_of(bytes);
+        // r2175: index BO ended exactly at the fault VA. Keep the
+        // Metal length and IDVS bounds unchanged, including on pool hits.
+        let physical = if bytes == 256 << 10 { PADDED_256K } else { bytes };
+        let class = g.res.pool.class_of(physical);
         if let Some(c) = class {
             let done = g.timeline.completed();
             if let Some(bo) = g.res.pool.take(c, done) {
@@ -461,7 +486,7 @@ impl Device {
                 return Ok(bo);
             }
         }
-        let size = class.unwrap_or(round(bytes, v1::HOST_PAGE));
+        let size = class.unwrap_or(round(physical, v1::HOST_PAGE));
         match self.bo_new(g, size, None) {
             Err(e) if e.code == ERR_NO_MEMORY => {
                 // Pressure: give parked memory back and retry once.
@@ -494,7 +519,7 @@ impl Device {
             }
         }
         let bo = self.bo_new(g, SLAB_BYTES, None)?;
-        let mut ranges = RangeAllocator::new(SLAB_BYTES, CACHE_ATOM)?;
+        let mut ranges = RangeAllocator::new(SLAB_BYTES - SLAB_TAIL_GUARD, CACHE_ATOM)?;
         let off = ranges.alloc(bytes, CACHE_ATOM)?;
         let slab = Slab { bo, ranges };
         let i = match g.res.slabs.iter().position(|s| s.is_none()) {

@@ -13,25 +13,56 @@ static uint32_t le(const uint8_t *p)
 {return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static int eq(const uint8_t *p,size_t n,const char *s)
 {size_t i=0;while(i<n&&s[i]&&p[i]==(uint8_t)s[i])i++;return i<n&&!s[i]&&!p[i];}
+/* The shim is single-threaded. Keep one complete, watchdog-serviced
+ * collection in BSS, never one full FDT scan per property. */
+static struct fdt_collect gps_tree;
+static const char gps_paths[][FDT_CAPTURE_PATH_BYTES] = {
+    "",
+    "/clock-controller@1c040000",
+    "/clock-controller@1c210000",
+    "/connsys-emi-config",
+    "/reserved-memory",
+    "/reserved-memory/mblock-52-consys_wifi_emi",
+    "/reserved-memory/mblock-53-consys_emi",
+    "/soc",
+    "/soc/consys@40000000",
+    "/soc/gps@40c00000",
+    "/soc/nsmpu@11073000",
+    "/spmi@1c01a000",
+    "/spmi@1c01a000/mt6661-3@3",
+    "/spmi@1c01a000/mt6661-3@3/regulators",
+    "/spmi@1c01a000/mt6661-3@3/regulators/mt6661-3-lnc0-8",
+    "/syscon@1c040000",
+};
+#define GPS_PATH_COUNT (sizeof(gps_paths)/sizeof(gps_paths[0]))
+static int gps_property(uintptr_t dt,const char *path,const char *key,
+                        const uint8_t **value,size_t *bytes)
+{
+ if(dt!=gps_tree.fdt)return 0;
+ for(unsigned i=0;i<GPS_PATH_COUNT;i++)
+  if(eq((const uint8_t *)gps_paths[i],FDT_CAPTURE_PATH_BYTES,path))
+   return fdt_collect_get(&gps_tree,i,key,value,bytes)==FDT_PROPERTY_PRESENT;
+ return 0;
+}
 static int str(uintptr_t dt,const char *path,const char *key,const char *v)
-{const uint8_t *p;size_t n;return fdt_property(dt,path,key,&p,&n)&&eq(p,n,v);}
+{const uint8_t *p;size_t n;return gps_property(dt,path,key,&p,&n)&&eq(p,n,v);}
 static int word(uintptr_t dt,const char *path,const char *key,uint32_t *v)
-{const uint8_t *p;size_t n;if(!fdt_property(dt,path,key,&p,&n)||n!=4)return 0;*v=be(p);return 1;}
+{const uint8_t *p;size_t n;if(!gps_property(dt,path,key,&p,&n)||n!=4)return 0;*v=be(p);return 1;}
 static int value(uintptr_t dt,const char *path,const char *key,uint32_t v)
 {uint32_t got;return word(dt,path,key,&got)&&got==v;}
 static int pair(uintptr_t dt,const char *path,const char *key,uint32_t a,uint32_t b)
-{const uint8_t *p;size_t n;return fdt_property(dt,path,key,&p,&n)&&n==8&&be(p)==a&&be(p+4)==b;}
+{const uint8_t *p;size_t n;return gps_property(dt,path,key,&p,&n)&&n==8&&be(p)==a&&be(p+4)==b;}
 static int range(uintptr_t dt,const char *path,uint32_t *base,uint32_t *size)
 {
  const uint8_t *p;size_t n;
- if(!fdt_property(dt,path,"reg",&p,&n)||n!=16||be(p)||be(p+8))return 0;
+ if(!gps_property(dt,path,"reg",&p,&n)||n!=16||be(p)||be(p+8))return 0;
  *base=be(p+4);*size=be(p+12);return *size&&*base<=UINT32_MAX-*size;
 }
 static int named_reg(uintptr_t dt,const char *path,const char *name,uint32_t base,uint32_t size)
 {
  const uint8_t *names,*r;size_t nb,rb;
- if(!fdt_property(dt,path,"reg-names",&names,&nb)||nb>2048||
-    !fdt_property(dt,path,"reg",&r,&rb)||!rb||rb>4096||rb%16)return 0;
+ if(!gps_property(dt,path,"reg-names",&names,&nb)||nb>2048||
+    !gps_property(dt,path,"reg",&r,&rb)||!rb||rb>4096||rb%16)return 0;
  size_t at=0;unsigned idx=0,matches=0;
  while(at<nb) {
   size_t end=at;while(end<nb&&names[end])end++;
@@ -47,7 +78,7 @@ static int named_reg(uintptr_t dt,const char *path,const char *name,uint32_t bas
 static int enabled(uintptr_t dt,const char *path)
 {
  const uint8_t *p;size_t n;
- return !fdt_property(dt,path,"status",&p,&n)||eq(p,n,"okay")||eq(p,n,"ok");
+ return !gps_property(dt,path,"status",&p,&n)||eq(p,n,"okay")||eq(p,n,"ok");
 }
 static int power_topology(uintptr_t dt)
 {
@@ -94,7 +125,7 @@ static int pos_topology(uintptr_t dt,unsigned rf)
      {5,0x40012000,0xbc},{10,0x4004d000,0x41c},
      {12,0x40060000,0xbf8},{16,0x1c011000,0x918}};
  if(!enabled(dt,"/soc/consys@40000000")||
-    !fdt_property(dt,"/soc/consys@40000000","reg",&r,&n)||n!=17*16)return 0;
+    !gps_property(dt,"/soc/consys@40000000","reg",&r,&n)||n!=17*16)return 0;
  for(unsigned i=0;i<(rf==2 ? 12u : rf ? 6u : 4u);i++) {
   const uint8_t *p=r+tuple[i][0]*16;
   if(be(p)||be(p+4)!=tuple[i][1]||be(p+8)||be(p+12)!=tuple[i][2])return 0;
@@ -126,11 +157,16 @@ static int smpu_topology(uintptr_t dt)
     !range(dt,path,&base,&size)||base!=0x11073000||size!=0x1000||
     !value(dt,path,"sr-cnt",63)||!value(dt,path,"aid-cnt",256)||
     !value(dt,path,"aid-num-per-set",32)||
-    !fdt_property(dt,"/connsys-emi-config","emi-mpu-region",&p,&n)||
+    !gps_property(dt,"/connsys-emi-config","emi-mpu-region",&p,&n)||
     n!=sizeof(regions))return 0;
  for(unsigned i=0;i<5;i++)for(unsigned j=0;j<3;j++)
   if(be(p+(i*3+j)*4)!=regions[i][j])return 0;
  return 1;
+}
+static int gps_refuse(const char *reason)
+{
+ plog_str("X9 GPS FDT: mismatch: ");plog_str(reason);plog_str("\n");
+ return 0;
 }
 static int qualify(uintptr_t dt,struct x9_gps_handoff *h)
 {
@@ -139,46 +175,46 @@ static int qualify(uintptr_t dt,struct x9_gps_handoff *h)
  const uint32_t sizes[]={0xc00000,0x3c0000,0x85000,0x4b000,0x12000,0xe000,
      0x40000,0x140000,0x2fa000,0xd6000,0x100000,0x1900000};
  const uint8_t *p;size_t n;uint32_t wifi_base,wifi_size,at=0,base,size,off,gsize;
- for(unsigned i=0;i<3;i++)if(!value(dt,paths[i],"#address-cells",2)||!value(dt,paths[i],"#size-cells",2))return 0;
- if(!fdt_property(dt,"/soc","ranges",&p,&n)||n||
-    !fdt_property(dt,"/reserved-memory","ranges",&p,&n)||n)return 0;
+ for(unsigned i=0;i<3;i++)if(!value(dt,paths[i],"#address-cells",2)||!value(dt,paths[i],"#size-cells",2))return gps_refuse("cells");
+ if(!gps_property(dt,"/soc","ranges",&p,&n)||n||
+    !gps_property(dt,"/reserved-memory","ranges",&p,&n)||n)return gps_refuse("ranges");
  if(!str(dt,"/soc/gps@40c00000","compatible","mediatek,mt6993-gps")||
     !str(dt,consys,"compatible","mediatek,mt6993-consys")||
     !str(dt,consys,"radio-support","gps")||
     !str(dt,"/reserved-memory/mblock-53-consys_emi","compatible","mediatek,consys_emi")||
-    !fdt_property(dt,"/reserved-memory/mblock-53-consys_emi","no-map",&p,&n)||n||
+    !gps_property(dt,"/reserved-memory/mblock-53-consys_emi","no-map",&p,&n)||n||
     !range(dt,"/reserved-memory/mblock-53-consys_emi",&h->reserve_base,&h->reserve_size)||
     !str(dt,"/reserved-memory/mblock-52-consys_wifi_emi","compatible","mediatek,consys_wifi_emi")||
-    !fdt_property(dt,"/reserved-memory/mblock-52-consys_wifi_emi","no-map",&p,&n)||n||
+    !gps_property(dt,"/reserved-memory/mblock-52-consys_wifi_emi","no-map",&p,&n)||n||
     !range(dt,"/reserved-memory/mblock-52-consys_wifi_emi",&wifi_base,&wifi_size)||
     (wifi_base&0xffffff)||wifi_size!=sizes[0]||wifi_base+wifi_size!=h->reserve_base||
     !value(dt,cfg,"emi-alignment",0x1000000)||
     !pair(dt,cfg,"emi-region-to-atf",1,7)||!pair(dt,cfg,"gps-emi-to-atf",7,7)||
-    !fdt_property(dt,cfg,"emi-layout-region",&p,&n)||n!=sizeof(sizes)*2)return 0;
+    !gps_property(dt,cfg,"emi-layout-region",&p,&n)||n!=sizeof(sizes)*2)return gps_refuse("node identities and EMI reservations");
  for(unsigned i=0;i<12;i++) {
-  if(be(p+8*i)!=i||be(p+8*i+4)!=sizes[i])return 0;
+  if(be(p+8*i)!=i||be(p+8*i+4)!=sizes[i])return gps_refuse("region index or size");
   if(i==7)h->legacy_offset=at;
   if(i>0)at+=sizes[i];
   if(i==7)h->layout_size=at;
-  if(i==9 && at!=h->reserve_size)return 0;
+  if(i==9 && at!=h->reserve_size)return gps_refuse("reserve length");
  }
- if(!fdt_property(dt,consys,"emi-addr",&p,&n)||n!=8||be(p)||be(p+4)!=h->reserve_base||
+ if(!gps_property(dt,consys,"emi-addr",&p,&n)||n!=8||be(p)||be(p+4)!=h->reserve_base||
     /* LK advertises the whole multi-block allocation (including Wi-Fi).
      * Only the actual no-map consys reserved tuple is safe to access. */
     !word(dt,consys,"emi-size",&size)||size!=at+wifi_size||
     !word(dt,consys,"gps-emi-offset",&off)||off!=h->legacy_offset||
     !word(dt,consys,"gps-emi-size",&gsize)||gsize!=sizes[7]||
     !word(dt,cfg,"emi-min-addr",&base)||wifi_base<base||
-    !word(dt,cfg,"emi-max-addr",&base)||h->reserve_base+h->reserve_size>base)return 0;
+    !word(dt,cfg,"emi-max-addr",&base)||h->reserve_base+h->reserve_size>base)return gps_refuse("CONNSYS offsets");
  /* Verify the separately served GPS legacy area lies in region7. */
  if(!word(dt,"/soc/gps@40c00000","emi-addr",&base)||base!=h->reserve_base+off||
-    !value(dt,"/soc/gps@40c00000","emi-size",0x100000))return 0;
+    !value(dt,"/soc/gps@40c00000","emi-size",0x100000))return gps_refuse("legacy GPS address");
  h->legacy_size=0x78000;
  h->ap2mcu_offset=off+0x78000+0xc0000;h->mcu2ap_offset=h->ap2mcu_offset+0x4000;
  h->region_size=0x4000;h->data_offset=0x70;h->data_size=0x1000;
- if(h->mcu2ap_offset+h->region_size!=h->layout_size||h->layout_size>h->reserve_size)return 0;
+ if(h->mcu2ap_offset+h->region_size!=h->layout_size||h->layout_size>h->reserve_size)return gps_refuse("HIF bounds");
  /* v062 gps_dl_bus_read resolves the CCIF bus address within conn_gps_base. */
- if(!named_reg(dt,"/soc/gps@40c00000","conn_gps_base",0x40000000,0x100000))return 0;
+ if(!named_reg(dt,"/soc/gps@40c00000","conn_gps_base",0x40000000,0x100000))return gps_refuse("CCIF register");
  h->mcu_bus_base=0x70000000;h->ccif_base=0x4003d000;h->ccif_size=0x100;
  h->version=1;h->flags=X9_GPS_LAYOUT_VERIFIED;
  if(power_topology(dt))h->flags|=X9_GPS_POWER_LAYOUT_VERIFIED;
@@ -215,6 +251,9 @@ int fdt_gps_patch_adt(uintptr_t dt,void *adt,size_t size)
  if(!node(&w,0)||w.at!=size||w.matches!=1)return -1;
  uint8_t *dst=w.p+w.found;for(unsigned i=0;i<X9_GPS_HANDOFF_BYTES;i++)dst[i]=0;
  struct x9_gps_handoff h={0};
+ if(fdt_collect(&gps_tree,dt,gps_paths,GPS_PATH_COUNT,0)!=FDT_PROPERTY_PRESENT){
+  plog_str("X9 GPS FDT: collection failed; no hardware grant\n");return 0;
+ }
  if(!qualify(dt,&h)){plog_str("X9 GPS FDT: consys/HIF contract refused; no GNSS hardware access\n");return 0;}
  const uint8_t *src=(const uint8_t *)&h;for(unsigned i=0;i<X9_GPS_HANDOFF_BYTES;i++)dst[i]=src[i];
  plog_str("X9 GPS FDT: soc721a consys EMI / HIF +0x70 qualified; MCU not yet owned/ready\n");

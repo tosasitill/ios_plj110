@@ -221,10 +221,15 @@ impl Cs {
         self.wait(1 << SB_IMM_FLUSH)
     }
     /// Invalidate the texture / other caches and the LSC after waiting on a producer stream.
+    /// L2 mode is NONE: a clean neither drops stale L2 lines nor adds visibility
+    /// (the producer's flush_all already cleaned its writes, and L2 is the
+    /// coherent point the consumer reads through), so cleaning L2 again on
+    /// every pass boundary only re-walks dirty lines the previous flush just
+    /// wrote back. The read-side invalidation that matters is LSC + other.
     pub fn invalidate_all(&mut self) -> Result<(), PlanError> {
         let flush_id = SCRATCH + 20;
         self.move32(flush_id, 0)?;
-        self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN_AND_INVALIDATE, cs_other_flush_mode::INVALIDATE, flush_id, 0, SB_IMM_FLUSH)?;
+        self.flush_cache2(cs_flush_mode::NONE, cs_flush_mode::CLEAN_AND_INVALIDATE, cs_other_flush_mode::INVALIDATE, flush_id, 0, SB_IMM_FLUSH)?;
         self.wait(1 << SB_IMM_FLUSH)
     }
     /// `*sync += 1` once every iterator job of this stream completed (cs_sync64_add with
@@ -319,6 +324,19 @@ mod tests {
         assert_eq!(c.words[1], crate::csf::move32(SCRATCH as u64 + 1, 0x0100_0000));
         assert!(c.move48(SCRATCH_END, 0).is_err());
         assert!(c.move48(0, 1 << 48).is_err());
+    }
+
+    #[test]
+    fn invalidate_all_skips_redundant_l2_clean() {
+        let mut c = Cs::new();
+        c.invalidate_all().unwrap();
+        let flush = c.words.iter().copied().find(|&w| opcode(w) == cs_opcode::FLUSH_CACHE2).unwrap();
+        // Low nibbles: L2 mode, LSC mode, other mode.
+        assert_eq!(flush & 0xfff, 0x230, "L2 none, LSC clean+invalidate, other invalidate");
+        let mut f = Cs::new();
+        f.flush_all().unwrap();
+        let flush = f.words.iter().copied().find(|&w| opcode(w) == cs_opcode::FLUSH_CACHE2).unwrap();
+        assert_eq!(flush & 0xfff, 0x011, "producer flush still cleans L2 and LSC");
     }
 
     #[test]

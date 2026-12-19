@@ -77,7 +77,7 @@ static struct x9_camera_status st = { .version = 1, .sensor = X9_CAMERA_BACK };
 static struct x9_camera_platform hw;
 static bool opened;
 static uint32_t cam_chip_ids[X9_CAMERA_SENSOR_COUNT];
-static uint32_t cam_native_mask=X9_CAMERA_DUAL_MASK;
+static uint32_t cam_native_mask=X9_CAMERA_DUAL_MASK|(1u<<X9_CAMERA_ULTRAWIDE);
 static bool control_stop_issued; /* sealed until a genuinely new cdev open */
 static struct x9_camera_stop cam_stop_last; /* historical, not a live lease */
 static uint8_t *frame;
@@ -525,19 +525,16 @@ int x9_camera_register_platform(const struct x9_camera_platform *p)
             }
             if(!e)e=off; if(!e && id!=sensors[i].chip_id)e=CAM_FAIL(ENODEV);
             if(!e){cam_sensor_id_record(sensors[i].sensor,id);probed|=1u<<sensors[i].sensor;}
-            else if(!off && (e==ENXIO || e==ENODEV) &&
+            else if(!off &&
                     !(X9_CAMERA_DUAL_MASK&(1u<<sensors[i].sensor))) {
-                /* Optional lens (ultra-wide/telephoto) whose ID stage failed
-                 * with a clean power cycle: exclude only this lens from the
+                /* Optional lens (ultra-wide/telephoto) whose probe failed
+                 * with a clean power-off: exclude only this lens from the
                  * effective mask instead of faulting the whole camera, so
-                 * x9_camera_lenses=1 degrades to the proven dual pair when
-                 * an optional module is absent or a variant. A dirty
-                 * power-off or a power-stage error still fails everything:
-                 * the WL rails and buses are shared, so their state is not
-                 * per-sensor. st.supported_mask below carries the effective
-                 * mask; GET_LENSES and the userland backend check both read
-                 * it, so the exclusion is consistent end to end. */
-                printf("X9 CAMERA REGISTER: optional sensor=%u ID failed errno=%d; excluded, remaining lenses continue\n",sensors[i].sensor,e);
+                 * the proven dual pair (wide/front) stays usable even if an
+                 * optional module fails power or ID admission. A dirty
+                 * power-off (off!=0) still fails everything because shared
+                 * WL rails and buses may remain dirty. */
+                printf("X9 CAMERA REGISTER: optional sensor=%u probe failed errno=%d (clean off); excluded, remaining lenses continue\n",sensors[i].sensor,e);
                 e=0;
             }
             else if(e==ENXIO && !off) {
@@ -1041,7 +1038,7 @@ void sweet_x9_camera_init(void)
     /* Additional physical lenses are opt-in pending device acceptance. */
     if(sweet_x9_arg("x9_camera_tele",0)==1)cam_native_mask|=1u<<X9_CAMERA_TELEPHOTO;
     if(sweet_x9_arg("x9_camera_uw",0)==1)cam_native_mask|=1u<<X9_CAMERA_ULTRAWIDE;
-    if(sweet_x9_arg("x9_camera_lenses",0)==1)cam_native_mask=X9_CAMERA_ALL_MASK;
+    if(sweet_x9_arg("x9_camera_lenses",1)==0)cam_native_mask=X9_CAMERA_DUAL_MASK;
     if(!sweet_early_is_x9())return;
     int mode=sweet_x9_arg("x9_camera",0);if(mode<1 || mode>3)return;
     if(st.mode)return;st.mode=mode;

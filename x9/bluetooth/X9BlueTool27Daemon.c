@@ -8,6 +8,7 @@
 #if !TARGET_OS_OSX
 extern uid_t xpc_connection_get_euid(xpc_connection_t);
 extern void xpc_connection_cancel(xpc_connection_t);
+extern int64_t xpc_dictionary_get_int64(xpc_object_t, const char *);
 #endif
 
 static void handle_message(xpc_connection_t peer, xpc_object_t event)
@@ -20,6 +21,16 @@ static void handle_message(xpc_connection_t peer, xpc_object_t event)
         return;
     }
     if (x9_bt27_script_reply(event, reply) == 0) {
+        static unsigned int fail_streak = 0;
+        if (xpc_dictionary_get_int64(reply, "x9_errno") != 0) {
+            if (++fail_streak >= 3) {
+                /* Avoid turning a latched kernel UART error (e.g. EOVERFLOW=84)
+                 * into a ~90 Hz bluetoothd/BlueTool retry & unified-log storm. */
+                sleep(fail_streak < 10 ? 1 : 5);
+            }
+        } else {
+            fail_streak = 0;
+        }
         xpc_connection_send_message(peer, reply);
     }
     xpc_release(reply);

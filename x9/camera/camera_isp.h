@@ -88,6 +88,7 @@ struct isp {
 
 void isp_init(struct isp *isp);
 /* Optional, for callers that negotiate the BT.709 OETF instead of sRGB. */
+void isp_fill_tuned_transfer(uint8_t gamma[4096], bool bt709);
 void isp_fill_bt709_transfer(uint8_t gamma[4096]);
 /*
  * How sharp the picture is in a part of the frame (fractions of it, x0 < x1, y0 < y1): the squares of

@@ -1151,7 +1151,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             draw_prim,
             idx_mali,
             self.raster.depth_clip_mode == dr::mtl::DEPTH_CLIP_CLIP,
-            pipe.vertex.secondary,
+            pipe.vertex.secondary && fragment.is_some(),
             extended_fifo,
             fs_flags & pipeline::refl::READS_PRIMITIVE_ID != 0,
         );
