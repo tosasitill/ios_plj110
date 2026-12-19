@@ -222,6 +222,7 @@ bsd/dev/plj110_mipc_messages.inc
 bsd/dev/plj110_mm_power.c
 bsd/dev/plj110_mm_power.h
 bsd/dev/plj110_mm_smmu_owner.c
+bsd/dev/plj110_vdec_tcu.inc
 bsd/dev/plj110_mm_smmu_owner.h
 bsd/dev/plj110_mm_smmu.c
 bsd/dev/plj110_mm_smmu.h

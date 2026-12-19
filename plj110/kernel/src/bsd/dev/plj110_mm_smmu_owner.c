@@ -1,5 +1,5 @@
-/* Native installed-storage adapter. No private whole-controller template,
- * global reset, secure register write, HVC probe or automatic registration. */
+/* Installed storage and serialized MM-SMMU leases. The cold VDEC
+ * supplier below is separate from the inherited bank adoption API. */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
@@ -46,10 +46,13 @@ struct plj110_mm_smmu_owner {
 };
 static struct plj110_mm_smmu_owner *owner_namespace;
 static uint64_t owner_next_token=1;
+static const struct plj110_mm_smmu_owner_adoption *cold_reservation;
 static uint32_t owner_rr(struct plj110_mm_smmu_owner *o,unsigned off)
-{ uint32_t v=*(volatile uint32_t *)(o->mmio+off);__asm__ volatile("dsb sy":::"memory");return v; }
+{ if(!plj110_mm_power_smmu_live())return UINT32_MAX;
+  uint32_t v=*(volatile uint32_t *)(o->mmio+off);__asm__ volatile("dsb sy":::"memory");return v; }
 static uint64_t owner_rr64(struct plj110_mm_smmu_owner *o,unsigned off)
-{ uint64_t v=*(volatile uint64_t *)(o->mmio+off);__asm__ volatile("dsb sy":::"memory");return v; }
+{ if(!plj110_mm_power_smmu_live())return UINT64_MAX;
+  uint64_t v=*(volatile uint64_t *)(o->mmio+off);__asm__ volatile("dsb sy":::"memory");return v; }
 static bool owner_overlap(uint64_t a,uint64_t ab,uint64_t b,uint64_t bb)
 { return a<b+bb && b<a+ab; } /* only prevalidated nonwrapping intervals */
 static int owner_pin(struct plj110_mm_smmu_owner *o)
@@ -242,7 +245,7 @@ int plj110_mm_smmu_owner_adopt(const struct plj110_mm_smmu_owner_adoption *a,
     if(!a || !out || *out || !a->epoch || !a->power_token || a->reserved ||
        !a->authority.enter || !a->authority.guard || !a->authority.leave)return EINVAL;
     lck_mtx_lock(&mm_owner_lock);
-    if(owner_namespace){lck_mtx_unlock(&mm_owner_lock);return EBUSY;}
+    if(owner_namespace || (cold_reservation && a!=cold_reservation)){lck_mtx_unlock(&mm_owner_lock);return EBUSY;}
     o=kalloc_type(struct plj110_mm_smmu_owner,Z_WAITOK|Z_ZERO);
     if(!o){lck_mtx_unlock(&mm_owner_lock);return ENOMEM;}
     o->magic=OWNER_MAGIC;o->adoption=*a;o->op=PLJ110_MM_OWNER_ADOPT;
@@ -458,6 +461,7 @@ static int owner_io_publish(void *cookie,uint32_t old,uint32_t next)
     if(memcmp(o->staged,expected,sizeof(expected)))return EACCES;
     __asm__ volatile("dsb sy":::"memory");
     o->prod=next;o->pending=true;
+    if(!plj110_mm_power_smmu_live())return ENXIO;
     *(volatile uint32_t *)(o->mmio+0x98)=next;
     __asm__ volatile("dsb sy":::"memory");
     return owner_rr(o,0x98)==next?0:EIO;
@@ -576,3 +580,5 @@ int plj110_mm_smmu_owner_stream_guard(void *cookie,uint64_t token,uint32_t sid,
        !o->authority_held || o->fault)return ESTALE;
     return memcmp(words,(const void *)(o->expected_ste+sid*64u),64)?ESTALE:0;
 }
+
+#include "plj110_vdec_tcu.inc"

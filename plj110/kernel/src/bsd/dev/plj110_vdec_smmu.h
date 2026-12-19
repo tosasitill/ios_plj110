@@ -21,7 +21,8 @@ struct plj110_vdec_smmu;
  * until the VCP transport proves it runs unprivileged. */
 #define PLJ110_VDEC_SMMU_ACCESS (PLJ110_MM_SMMU_READ | PLJ110_MM_SMMU_WRITE)
 
-/* On success *out owns both leases and installed arenas; the provider
+/* hfrp_bytes=0 selects the exclusive VDEC parent and only SID176.
+ * Otherwise on success *out owns both leases and installed arenas; the provider
  * route creates the memory ledger from plj110_vdec_smmu_arena() (exactly one
  * ledger per arena pair). On failure everything safely releasable is
  * unwound; anything installed-but-unretired is retained in a quarantine

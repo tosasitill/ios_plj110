@@ -10,7 +10,7 @@ struct plj110_vdec_dma_request {
     struct plj110_mm_smmu_regs regs; /* current owned controller IDRs, not a DT guess */
     uint64_t epoch, iova;
     uint64_t power_token; /* native VCP parent GET, NOT the reset epoch */
-    uint32_t sid, asid, bytes, access;
+    uint32_t sid, asid, bytes, access, power_client;
 };
 /* One native arena per SID, not one STE/CD per firmware allocation. A second
  * live object for the same SID returns EBUSY (including a quarantined object).

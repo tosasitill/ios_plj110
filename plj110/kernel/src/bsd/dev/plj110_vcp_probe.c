@@ -213,12 +213,12 @@ static void report(const char *when)
         m = probe_map(MM_SMMU_PA, 0x20000);
         if (m) {
             smmu[0] = rd(m, 0x00); smmu[1] = rd(m, 0x04); smmu[2] = rd(m, 0x14);
-            smmu[3] = rd(m, 0x20); smmu[4] = rd(m, 0x24); smmu[5] = rd(m, 0x28);
+            smmu[3] = rd(m, 0x20); smmu[4] = rd(m, 0x24); smmu[5] = rd(m, 0x44);
             smmu[6] = rd(m, 0x60); smmu[7] = rd(m, 0x64);
             smmu[8] = rd(m, 0x88); smmu[9] = rd(m, 0x98); smmu[10] = rd(m, 0x9c);
-            smmu[11] = rd(m, 0xa8); smmu[12] = rd(m, 0xac);
+            smmu[11] = rd(m, 0x100a8); smmu[12] = rd(m, 0x100ac);
             uint64_t stb = rd64(m, 0x80), cqb = rd64(m, 0x90), eqb = rd64(m, 0xa0);
-            printf("PLJ110 VCP PROBE %s: smmu idr0=%x idr1=%x idr5=%x cr0=%x cr0ack=%x gbpa=%x gerror=%x/%x\n",
+            printf("PLJ110 SMMU: %s IDR0=%x IDR1=%x IDR5=%x CR0=%x ACK=%x GBPA=%x GERROR=%x/%x\n",
                 when, smmu[0], smmu[1], smmu[2], smmu[3], smmu[4], smmu[5], smmu[6], smmu[7]);
             printf("PLJ110 VCP PROBE %s: smmu strtab=%llx cfg=%x cmdq=%llx prod=%x cons=%x evtq=%llx prod=%x cons=%x\n",
                 when, (unsigned long long)stb, smmu[8], (unsigned long long)cqb,
@@ -227,7 +227,7 @@ static void report(const char *when)
                 uint64_t el; __asm__ volatile("mrs %0, CurrentEL" : "=r"(el));
                 uint32_t cr1 = rd(m, 0x28), cr2 = rd(m, 0x2c);
                 uint32_t prod2 = rd(m, 0x98), cons2 = rd(m, 0x9c);
-                uint32_t eprod2 = rd(m, 0xa8), econs2 = rd(m, 0xac);
+                uint32_t eprod2 = rd(m, 0x100a8), econs2 = rd(m, 0x100ac);
                 printf("PLJ110 VCP PROBE %s: smmu el=%llu cr1=%x cr2=%x cmdq prod/cons2=%x/%x evtq prod/cons2=%x/%x strtab_fmt=%u split=%u bits=%u\n",
                     when, (unsigned long long)(el >> 2), cr1, cr2, prod2, cons2,
                     eprod2, econs2, (smmu[8] >> 16) & 3, (smmu[8] >> 6) & 31,

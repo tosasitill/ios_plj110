@@ -56,19 +56,22 @@ int plj110_vdec_smmu_bringup(struct plj110_mm_smmu_owner *owner,
     struct plj110_vdec_smmu *s;
     int e = 0;
     if (!owner || !regs || !epoch || !power_token || !out || *out ||
-        !deadline_ms || deadline_ms > 30000)
+        !deadline_ms || deadline_ms > 1000)
         return EINVAL;
-    for (unsigned i = 0; i < 2; i++)
+    /* A running MMUP owns HFRP. Zero requests codec-only operation. */
+    unsigned first = hfrp_bytes ? 0 : 1;
+    for (unsigned i = first; i < 2; i++)
         if (!bytes[i] || bytes[i] > PLJ110_MM_SMMU_MAX_CHECK_BYTES)
             return EINVAL;
     s = kalloc_type(struct plj110_vdec_smmu, Z_WAITOK | Z_ZERO);
     if (!s) return ENOMEM;
     s->magic = VSMMU_MAGIC; s->epoch = epoch; s->owner = owner;
-    for (unsigned i = 0; i < 2 && !e; i++)
+    for (unsigned i = first; i < 2 && !e; i++)
         e = plj110_mm_smmu_owner_lease(owner, vsmmu_sid[i], epoch,
                                    &s->lease[i], &s->asid[i]);
-    for (unsigned i = 0; i < 2 && !e; i++) {
+    for (unsigned i = first; i < 2 && !e; i++) {
         struct plj110_vdec_dma_request req = {
+            .power_client = first ? PLJ110_MM_POWER_VDEC : PLJ110_MM_POWER_VCP,
             .regs = *regs, .epoch = epoch, .iova = vsmmu_iova[i],
             .power_token = power_token, .sid = vsmmu_sid[i],
             .asid = s->asid[i], .bytes = bytes[i],
@@ -76,7 +79,7 @@ int plj110_vdec_smmu_bringup(struct plj110_mm_smmu_owner *owner,
         };
         e = plj110_vdec_dma_create(&req, &s->arena[i]);
     }
-    for (unsigned i = 0; i < 2 && !e; i++) {
+    for (unsigned i = first; i < 2 && !e; i++) {
         struct plj110_mm_smmu_install_io io;
         e = plj110_mm_smmu_owner_install_io(owner, s->lease[i], &io);
         if (!e) e = plj110_vdec_dma_install(s->arena[i], &io, deadline_ms);
@@ -87,7 +90,9 @@ int plj110_vdec_smmu_bringup(struct plj110_mm_smmu_owner *owner,
         printf("PLJ110 VDEC SMMU: bringup failed e=%d unwind=%d\n", e, r);
         return e;
     }
-    printf("PLJ110 VDEC SMMU: installed a0 asid=%u %uMiB b0 asid=%u %uMiB epoch=%llu\n",
+    if (first) printf("PLJ110 SMMU: SID=176 mapped asid=%u bytes=%u IOVA=%llx SYNC complete\n",
+        s->asid[1], bytes[1], (unsigned long long)vsmmu_iova[1]);
+    else printf("PLJ110 VDEC SMMU: installed a0 asid=%u %uMiB b0 asid=%u %uMiB epoch=%llu\n",
            s->asid[0], bytes[0] >> 20, s->asid[1], bytes[1] >> 20,
            (unsigned long long)epoch);
     *out = s;
@@ -101,7 +106,7 @@ struct plj110_vdec_dma *plj110_vdec_smmu_arena(struct plj110_vdec_smmu *s, unsig
 int plj110_vdec_smmu_teardown(struct plj110_vdec_smmu **smmu, uint32_t deadline_ms)
 {
     if (!smmu || !*smmu || (*smmu)->magic != VSMMU_MAGIC ||
-        !deadline_ms || deadline_ms > 30000)
+        !deadline_ms || deadline_ms > 1000)
         return EINVAL;
     struct plj110_vdec_smmu *s = *smmu;
     int e = vsmmu_unwind(s, deadline_ms);

@@ -713,7 +713,7 @@ static void vcp_boot_diag_log(const struct vcp_core_snap *pre, const struct vcp_
  * only firmware phase MM power needs: MMUP runs the HWCCF voter
  * (hwvoter_dbg_init / _v1_hwccf_irq_voter in its log; mm_vote_take dummy-
  * reads mmup+0x1ec and polls STA/DONE it services). */
-static int mmup_boot_ensure(void)
+static int mmup_boot_ensure(uint32_t client)
 {
     int e;
     uint32_t init_c0, init_c1;
@@ -747,15 +747,15 @@ static int mmup_boot_ensure(void)
             mm_smmu_hwv_snap("pre");
             rg = mm_smmu_smc_timed("PM_GET", 0x803u);
             mm_smmu_hwv_snap("after-get");
-            mm_smmu_ns_probe("after-get");
+            if (client != PLJ110_MM_POWER_VDEC) mm_smmu_ns_probe("after-get");
             if (rg == 0) {
                 rw = mm_smmu_smc_timed("WPCFG", 0x80cu);
-                mm_smmu_ns_probe("after-wpcfg");
-                mm_smmu_wp_init();
+                if (client != PLJ110_MM_POWER_VDEC) mm_smmu_ns_probe("after-wpcfg");
+                if (client != PLJ110_MM_POWER_VDEC) mm_smmu_wp_init();
             }
             ri = mm_smmu_smc_timed("INIT", MM_SMMU_SECURE_INIT_ARG);
             mm_smmu_hwv_snap("after-init");
-            mm_smmu_ns_probe("after-init");
+            if (client != PLJ110_MM_POWER_VDEC) mm_smmu_ns_probe("after-init");
             printf("PLJ110 MM VCP SMMU INIT: get=%llx wpcfg=%llx init=%llx (0=ok, 2=fail, c2000514=not handled; ref %s)\n",
                 rg, rw, ri, rg == 0 ? "held" : "not taken");
         }
@@ -824,8 +824,9 @@ static int core0_boot_ensure(void)
 }
 static int vcp_boot_ensure(uint32_t client)
 {
-    int e = mmup_boot_ensure();
+    int e = mmup_boot_ensure(client);
     if (e) return e;
+    if (client == PLJ110_MM_POWER_VDEC) return 0;
     if (client == PLJ110_MM_POWER_CAMERA) {
         /* Camera MM vote/CSI/SMMU need MM_2 + MM_INFRA ACKs only; no
          * camera path uses core0 or READY_0. Bypass core0 by default so
@@ -1013,7 +1014,7 @@ out:
     return e;
 }
 static bool mm_client(uint32_t client)
-{ return client == PLJ110_MM_POWER_CAMERA || client == PLJ110_MM_POWER_VCP; }
+{ return client == PLJ110_MM_POWER_CAMERA || client == PLJ110_MM_POWER_VCP || client == PLJ110_MM_POWER_VDEC; }
 static int mm_parent(uint64_t token, uint32_t client, unsigned *index)
 {
     if (!token || !mm_client(client)) return EINVAL;
@@ -1064,6 +1065,58 @@ static bool mm_output_overlap(const void *a, size_t an, const void *b, size_t bn
         (x < y + bn && y < x + an);
 }
 
+/* MT6993 clk-mt6993-vcodec HWV status + mtk-pd-chk MMPC. These
+ * are AO voter observations, not proof that a VDEC gate is clocked. */
+void plj110_mm_vdec_snapshot(void)
+{
+    lck_mtx_lock(&mm_power_lock);
+    if (!hwv) hwv = ml_io_map(0x31c00000, 0x22000);
+    if (!power_ack) power_ack = ml_io_map(0x31b50000, 0x1000);
+    if (hwv && power_ack) {
+        printf("PLJ110 SMMU: VDEC power-in-vcp=1 MMPC VDE0=%x VDE1=%x VCORE=%x HWV LAT=%x CKEN0=%x CKEN1=%x\n",
+            mm_read(power_ack,0x20), mm_read(power_ack,0x24), mm_read(power_ack,0x28),
+            mm_read(hwv,0x12600), mm_read(hwv,0x12604), mm_read(hwv,0x12608));
+        if (!mm_smmu_domains_on(NULL) || (mm_read(hwv,MM_DOM_STA0) & MM_DOM_ACK0_ALL) ||
+            (mm_read(hwv,MM_DOM_STA1) & MM_DOM_INFRA2) || (mm_read(hwv,MM_POWER_STA) & MM_POWER_BIT)) {
+            printf("PLJ110 SMMU: NS skipped MM_INFRA ACK=%x/%x/%x/%x HWV=%x/%x\n",
+                mm_read(power_ack,0xa4), mm_read(power_ack,0x9c), mm_read(power_ack,0xa0),
+                mm_read(power_ack,0xa8), mm_read(hwv,0x12900), mm_read(hwv,0x12904));
+        } else {
+            static vm_offset_t bank;
+            if (!bank) bank = ml_io_map(0x30800000, 0x1000);
+            if (bank && mm_smmu_domains_on(NULL))
+                printf("PLJ110 SMMU: NS IDR0=%x IDR1=%x IDR5=%x CR0=%x ACK=%x GBPA=%x\n",
+                    mm_read(bank,0),mm_read(bank,4),mm_read(bank,0x14),
+                    mm_read(bank,0x20),mm_read(bank,0x24),mm_read(bank,0x44));
+        }
+    } else printf("PLJ110 SMMU: AO map failed\n");
+    lck_mtx_unlock(&mm_power_lock);
+}
+
+/* MMUP startup asserted RESET_SET on core0 and only released core1.
+ * No VDEC power transition, active endpoint or other AP client allowed. */
+int plj110_mm_vdec_stopped(uint64_t token)
+{
+    unsigned i = 0;
+    lck_mtx_lock(&mm_power_lock);
+    int e = mm_live(token, PLJ110_MM_POWER_VDEC, &i);
+    if (!e && (holders != 1 || !mmup_booted || mmup_fault || core0_booted ||
+               core0_fault || !mm_smmu_domains_on(NULL))) e = ENXIO;
+    for (unsigned pass = 0; !e && pass < 2; pass++) {
+        if ((mm_read(power_ack,0x20) | mm_read(power_ack,0x24) |
+             mm_read(power_ack,0x28)) & MM_POWER_ACK_MASK ||
+            ((mm_read(hwv,MM_DOM_STA0) | mm_read(hwv,MM_DOM_ACK0)) & 7u)) e = EBUSY;
+    }
+    lck_mtx_unlock(&mm_power_lock);
+    return e;
+}
+int plj110_mm_vdec_wrapper(uint64_t token)
+{
+    int e = plj110_mm_vdec_stopped(token);
+    if (e) return e;
+    mm_smmu_wp_init();
+    return mm_smmu_wp && plj110_mm_power_smmu_live() ? 0 : ENXIO;
+}
 int plj110_mm_power_acquire(uint32_t client, uint64_t *token, uint32_t *a0)
 {
     unsigned slot;
@@ -1074,6 +1127,14 @@ int plj110_mm_power_acquire(uint32_t client, uint64_t *token, uint32_t *a0)
     if (!plj110_early_is()) return ENXIO;
     lck_mtx_lock(&mm_power_lock);
     if (power_fault) { e = EIO; goto out; }
+    /* Camera still has its own CMDQ producer. Exclude it BEFORE any
+     * MMUP/reset activity and until the normal bank has been retired. */
+    for (unsigned j = 0; j < MM_POWER_PARENTS; j++)
+        if (parents[j].token && (client == PLJ110_MM_POWER_VDEC ||
+            parents[j].client == PLJ110_MM_POWER_VDEC)) { e = EBUSY; goto out; }
+    if (client == PLJ110_MM_POWER_VDEC && (core0_booted || core0_fault || smmu_refs)) {
+        e = EBUSY; goto out;
+    }
     if (!next_token || next_token == UINT64_MAX) { e = EOVERFLOW; goto out; }
     for (slot = 0; slot < MM_POWER_PARENTS; slot++) if (!parents[slot].token) break;
     if (slot == MM_POWER_PARENTS) { e = ENOSPC; goto out; }
@@ -1087,6 +1148,14 @@ int plj110_mm_power_acquire(uint32_t client, uint64_t *token, uint32_t *a0)
     if (!mmup_mbox4) mmup_mbox4 = ml_io_map(0x31bc0000, 0x1000);
     if (!hwv || !mmup || !power_ack || !vcp_cfg_core0 || !vcp_cfg_core1 ||
         !vcp_mbox2 || !mmup_mbox4) { e = ENOMEM; goto out; }
+    /* Only bootstrap MMUP from an idle, powered infra and stopped VDE.
+     * Do not let its RESET_SET sequence disturb another running decoder. */
+    if (client == PLJ110_MM_POWER_VDEC &&
+        (((mm_read(hwv, MM_DOM_ACK0) & (MM_INFRA_BITS | 7u)) != MM_INFRA_BITS) ||
+         (mm_read(hwv, MM_DOM_STA0) & (MM_INFRA_BITS | 7u)) ||
+         (mm_read(hwv, MM_POWER_STA) & MM_POWER_BIT) ||
+         ((mm_read(power_ack,0x20) | mm_read(power_ack,0x24) |
+           mm_read(power_ack,0x28)) & MM_POWER_ACK_MASK))) { e = EBUSY; goto out; }
     e = vcp_boot_ensure(client);
     if (e) goto out;
     if (!holders) {

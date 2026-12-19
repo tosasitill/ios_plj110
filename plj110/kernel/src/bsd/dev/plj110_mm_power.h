@@ -6,6 +6,11 @@
 #include <stdint.h>
 #define PLJ110_MM_POWER_CAMERA 1u
 #define PLJ110_MM_POWER_VCP 2u
+/* Exclusive normal-bank setup window, MMUP only. Never start core0. */
+#define PLJ110_MM_POWER_VDEC 3u
+void plj110_mm_vdec_snapshot(void);
+int plj110_mm_vdec_stopped(uint64_t token);
+int plj110_mm_vdec_wrapper(uint64_t token);
 /* Outputs must be writable/disjoint host storage, token initially zero.
  * The first parent adds AP BACKUP1 bit3 if absent, or borrows its existing
  * vote. Subsequent parents share it until the last parent releases.

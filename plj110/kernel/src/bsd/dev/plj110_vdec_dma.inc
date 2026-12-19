@@ -225,6 +225,9 @@ int plj110_vdec_dma_create(const struct plj110_vdec_dma_request *r, struct plj11
         return EINVAL;
     if (r->sid != PLJ110_MM_SMMU_HFRP_SID && r->sid != PLJ110_MM_SMMU_CODEC_SID)
         return ENOTSUP;
+    if (r->power_client != PLJ110_MM_POWER_VCP &&
+        (r->power_client != PLJ110_MM_POWER_VDEC || r->sid != PLJ110_MM_SMMU_CODEC_SID))
+        return EINVAL;
     if (PAGE_SHIFT != 14 || !(r->regs.idr5 & 16)) return ENOTSUP;
     encoding = r->regs.idr5 & 7;
     if (encoding >= 7) return ENOTSUP;
@@ -355,7 +358,7 @@ static int vdma_enter(void *cookie, const struct plj110_mm_smmu_private_mapping 
     struct plj110_mm_smmu_regs r = {0};
     int e = m != &v->dma->map ? EINVAL :
         plj110_mm_power_validate_pin(v->dma->request.power_token,
-                                  v->dma->power_child, PLJ110_MM_POWER_VCP);
+                                  v->dma->power_child, v->dma->request.power_client);
     if (!e) e = vdma_backing(v->dma);
     if (!e && (!v->platform->reader.range_count ||
         v->platform->reader.range_count > PLJ110_MM_SMMU_MAX_RANGES)) e = EINVAL;
@@ -366,7 +369,7 @@ static int vdma_enter(void *cookie, const struct plj110_mm_smmu_private_mapping 
     if (!e) e = v->platform->enter(v->platform->cookie, m);
     if (e) return e; /* platform enter must unwind its own failed acquisition */
     e = plj110_mm_power_validate_pin(v->dma->request.power_token,
-                                  v->dma->power_child, PLJ110_MM_POWER_VCP);
+                                  v->dma->power_child, v->dma->request.power_client);
     if (!e) e = v->platform->guard(v->platform->cookie, v->dma->request.epoch);
     if (!e) e = v->platform->read_regs(v->platform->cookie, &r);
     if (!e) {
@@ -385,7 +388,7 @@ static int vdma_guard(void *cookie, uint64_t epoch)
     int e;
     if (epoch != v->dma->request.epoch) return ESTALE;
     e = plj110_mm_power_validate_pin(v->dma->request.power_token,
-                                      v->dma->power_child, PLJ110_MM_POWER_VCP);
+                                      v->dma->power_child, v->dma->request.power_client);
     if (e) return e;
     return v->platform->guard(v->platform->cookie, epoch);
 }
@@ -497,10 +500,10 @@ static int vdma_operation(struct plj110_vdec_dma *d,
      * preventing a parent's PUT even between separate install/retire calls.
      * The reset/domain/endpoint authority remains the platform's job. */
     if (!retire && !d->power_child)
-        e = plj110_mm_power_pin(d->request.power_token, PLJ110_MM_POWER_VCP, &d->power_child);
+        e = plj110_mm_power_pin(d->request.power_token, d->request.power_client, &d->power_child);
     else
         e = plj110_mm_power_validate_pin(d->request.power_token, d->power_child,
-                                      PLJ110_MM_POWER_VCP);
+                                      d->request.power_client);
     if (e) {
         if (retire) d->state = PLJ110_MM_SMMU_QUARANTINED;
         goto done;
@@ -526,7 +529,7 @@ static int vdma_operation(struct plj110_vdec_dma *d,
         vdma_reclaim_retired_slices(d);
     if (d->state == PLJ110_MM_SMMU_UNEXPOSED || d->state == PLJ110_MM_SMMU_RETIRED) {
         int off = plj110_mm_power_unpin(d->request.power_token, &d->power_child,
-                                     PLJ110_MM_POWER_VCP);
+                                     d->request.power_client);
         if (!e) e = off; /* preserve installer first error; retain failed pin */
     }
 done:
@@ -571,7 +574,7 @@ int plj110_vdec_dma_discard(struct plj110_vdec_dma **slot)
     }
     if (d->power_child) {
         int e = plj110_mm_power_unpin(d->request.power_token, &d->power_child,
-                                   PLJ110_MM_POWER_VCP);
+                                   d->request.power_client);
         if (e) { lck_mtx_unlock(&d->lock); return e; }
     }
     *slot = NULL;
@@ -640,7 +643,7 @@ static int vdma_slice_cpu_domain(struct plj110_vdec_dma *d)
 {
     if (d->state == PLJ110_MM_SMMU_UNEXPOSED || d->state == PLJ110_MM_SMMU_RETIRED) return 0;
     if (d->state != PLJ110_MM_SMMU_INSTALLED) return EBUSY;
-    return plj110_mm_power_validate_pin(d->request.power_token,d->power_child,PLJ110_MM_POWER_VCP);
+    return plj110_mm_power_validate_pin(d->request.power_token,d->power_child,d->request.power_client);
 }
 static int vdma_nc_mair(void)
 {

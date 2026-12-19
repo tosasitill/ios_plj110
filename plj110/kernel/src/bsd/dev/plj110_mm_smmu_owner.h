@@ -46,6 +46,11 @@ struct plj110_mm_smmu_owner_adoption {
     struct plj110_mm_smmu_owner_region strtab, strtab_l2, cmdq, evtq;
     struct plj110_mm_smmu_owner_authority authority;
 };
+/* One use per boot. On ambiguous exposure the exclusive parent and
+ * controller storage remain pinned. Close only after retiring all leases. */
+int plj110_mm_vdec_open(struct plj110_mm_smmu_owner **, struct plj110_mm_smmu_regs *,
+    uint64_t *epoch, uint64_t *parent);
+int plj110_mm_vdec_close(struct plj110_mm_smmu_owner *);
 /* Once per boot; imports only REAL installed storage, independently pmap
  * checks every resident16K page, snapshots all L1 plus SID0..255, pins power.
  * No global register writes, new queues, table replacement or takeover.
