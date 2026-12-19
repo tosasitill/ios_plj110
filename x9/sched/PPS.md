@@ -1,16 +1,18 @@
 # PLJ110：USB PD / PPS 受电策略（未绑定硬件）
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 **iOS 27 · 2026-12-15：未确认 PPS 合同。** r93 的外接电源状态和电池电流是采样值，不能说明协商结果。主机用模拟寄存器验证了 MT6379 收发、续约、超时与回退；真机还缺共享中断分发、端口仲裁和独立保护策略。验收时需核对同一事务的请求、接受、供电就绪和合同回读。见[离线回归入口](README.md)及[厂商协议的独立路径](VENDOR_CHARGE.md)。
 
-`X9PPSPolicy.h` 是主动的策略客户端，**不是** TCPC 硬件所有者。它调用
+`PLJ110PPSPolicy.h` 是主动的策略客户端，**不是** TCPC 硬件所有者。它调用
 `Owner::submit` 提交请求，并根据真实所有者必须回送的事件推进或撤销状态。
 当前仓库没有合格的 XNU 端口所有者：没有内核注册、默认开启、启动参数或
-设备控制入口。现有 X9TCPC 只读采样不提供事件，也不能替代此接口。
+设备控制入口。现有 PLJ110TCPC 只读采样不提供事件，也不能替代此接口。
 主机测试唯一的实现是内存桩，没有屏蔽验证、改保护阈值或向设备发送报文。
 
 ## 所有者契约
 
-1. 必须在同一串行工作循环上共享一份 `X9ChargePortLease`。USB 状态未知时拒绝；
+1. 必须在同一串行工作循环上共享一份 `PLJ110ChargePortLease`。USB 状态未知时拒绝；
    从接入到固定回退/续约全程持有 PD 票据，与 SUPERVOOC、UFCS 互斥。
    租约只是软件互斥；实际所有者还须在提交时原子复核端口、线缆、适配器、
    电池、热、输入和充电泵等保护条件。无法确认不得绑定。
@@ -47,7 +49,7 @@
    断电或 `resume()`。恢复后 USB 归属重新未知，仍需新连接代次和独立复核。
    这是工作循环契约，不是已经接入真实 IOKit 休眠/唤醒通知。
 
-物理父层的 `admit` 及 `readback` 必须分别返回新鲜的 `X9ChargeFeedback::Frame`。
+物理父层的 `admit` 及 `readback` 必须分别返回新鲜的 `PLJ110ChargeFeedback::Frame`。
 未取得充电器、线缆身份和实时输入范围时，连 TX 暂存也拒绝。已建立合同后仍需
 按原事务读取真实输入总线，不能把请求上限乘积当作供电功率。见[共同反馈约束](CHARGING_ACCEPTANCE.md)。
 
@@ -63,15 +65,15 @@
 - [USB-IF PPS 概览，第 15 页](https://www.usb.org/sites/default/files/D2T2-1%20-%20USB%20Power%20Delivery.pdf#page=15)：
   定期请求及保护要求。[USB PD CTS，第 146–149 页](https://www.usb.org/sites/default/files/USB%20PD3%20CTS%20r1.4%20V5_OR.pdf#page=146)：
   续约、超时、切回固定 PDO 的验证语义。这里没有执行合规性认证。
-- `python3 -IB x9/sched/test_pps_policy.py`：ASan/UBSan 下用内存所有者
+- `python3 -IB plj110/sched/test_pps_policy.py`：ASan/UBSan 下用内存所有者
   验证提交、续约、回退、拒绝、时效、错序、重入、故障、跨协议互斥及延迟释放。
   夹具中的数值和加速时钟仅用于回归，不是硬件配置。
-- `python3 -IB x9/sched/test_charge_state.py`：现有读路径和合同证据回归。
+- `python3 -IB plj110/sched/test_charge_state.py`：现有读路径和合同证据回归。
   单个 ARM64 测试对象成功编译不表示 iOS 已拥有中断、PHY、策略准入或真实合同。
 
 ## MT6379 的 TCPCI v1 收发（标准 SPR 受电端，未绑定硬件）
 
-`X9MT6379PDSink.h` 把 `X9PPSPolicy` 的提交回调接到 MT6379 父设备
+`PLJ110MT6379PDSink.h` 把 `PLJ110PPSPolicy` 的提交回调接到 MT6379 父设备
 regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内核注册点，
 **当前 iOS 镜像不会因此发出请求**。现有只读观察器没有 RX、IRQ 归属，
 不能作为这个接口的所有者。也不使用本路径操作 SUPERVOOC 或 UFCS。
@@ -99,7 +101,7 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   关联其描述符（不能事后猜 ID）；③ 实时 CC/角色/VBUS、SinkTxOK、线缆、
   适配器和电池/温度/充电泵保护准入，提交时原子复核，电源切换及独立合同
   回读、中止和安全静止回执。缺任一项不得注册，亦不能和另一个 TCPM 并发。
-- 运行 `python3 -IB x9/sched/test_tcpci_transport.py -v`。内存桩仅提供父级
+- 运行 `python3 -IB plj110/sched/test_tcpci_transport.py -v`。内存桩仅提供父级
   寄存器、时间及保护回调，收发和策略代码与待集成版本相同。测试覆盖
   精确的 PD2 固定档和 PD3 PPS 帧、续约、拒绝回退、合并中断、重复和长帧、
   非本方告警保留、过期/冲突/故障/撕裂/短传输、回调重入以及设备撤离。
@@ -107,8 +109,8 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
 
 ## PLJ110 的 MT6379 PMIF-P 父适配器（代码已接，未实例化）
 
-`X9MT6379PMIF.inc` 在 `SweetX9Battery.cpp` 中复用已有的 `gaugePMIF` 映射、
-`X9PMIFAcquire/Release` 和 MMIO 屏障。其内嵌的收发器使用这些实际父级回调，
+`PLJ110MT6379PMIF.inc` 在 `PLJ110Battery.cpp` 中复用已有的 `gaugePMIF` 映射、
+`PLJ110PMIFAcquire/Release` 和 MMIO 屏障。其内嵌的收发器使用这些实际父级回调，
 而不是内存 regmap。iOS 27 overlay 已列入依赖；没有自动创建实例、额外映射或
 新启动开关。未提供合格的板级所有者时不能运行。
 
@@ -124,7 +126,7 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   原子核实已认证的线缆、适配器、功率目标、SinkTxOK 与全部保护条件，
   同时将唯一在途事务关联到收发中断。缺少准入回调、独占条件、匹配的
   设备身份或启用了只读观察器都不得发送。
-- `python3 -IB x9/sched/test_mt6379_pmif.py -v` 以主机内存替换最底层的
+- `python3 -IB plj110/sched/test_mt6379_pmif.py -v` 以主机内存替换最底层的
   SWINF 寄存器、时钟和硬件所有者，实际运行父适配器、TCPCI 收发、合同和
   策略。覆盖完整请求、合并中断、时限、锁释放、拒绝授权、NACK、超时、
   已有待读结果的保留及异常隔离。未验证真实中断时序、板端保护或输入功率。
@@ -137,7 +139,7 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
   核对；不映射或改写 EINT/GIC，不操作 RCS。依据 OPPO MT6993
   pinctrl/mediatek/mtk-eint.c、mfd/mt6379-{core,spmi}.c 和
   tcpc_mt6379.c 的 mt6379_pd_evt_handler、rg_xlate。
-- X9MT6379PMIF::capture 只接受本轮分发的 GPIO61 单次 Shot，固定大小描述符
+- PLJ110MT6379PMIF::capture 只接受本轮分发的 GPIO61 单次 Shot，固定大小描述符
   按值排队，不访问总线。事务号在触发命令前发布，在中断采集时锁定，不从
   延迟处理时的当前请求反推。service 在同一串行工作循环每次处理一项；
   先在同一票据下采集并完成 MT6379 MFD 兄弟事件，随后按 0x8a
@@ -156,10 +158,10 @@ regmap，并将实际 RX 字节、发送结果反向交给策略。它没有内�
 
 ### GIC / EINT 原生父层（缺真实资源所有者，默认不挂接）
 
-`0064-x9-charging-eint-lease.patch` 在 SWEET 外部 IRQ 分派的 BT / ADSP /
+`0064-charging-eint-lease.patch` 在 PLJ110 外部 IRQ 分派的 BT / ADSP /
 相机过滤后加一个仅针对 INTID 446 的分支。不改 IAR、EOI 或 GIC enable；
 未发布父所有者时保持原默认 handler。此处没有虚构 IOKit GIC nub。
-`X9MT6993NativeEINT` 只凭本次 LK handoff 映射已知 GICD 与五组 EINT，
+`PLJ110MT6993NativeEINT` 只凭本次 LK handoff 映射已知 GICD 与五组 EINT，
 统一由共享父控制器锁及 PM 生命周期保护。确认为固定 affinity、已分配的
 Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
 在所获 IRQ 上还复核当前 CPU affinity、GIC active 和 enable。
@@ -168,7 +170,7 @@ Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
 - 挂接前审计五组的实际 MASK/STAT：未屏蔽或待处理位须逐项有现成消费者；
   未知待处理位或掩码变化即拒绝。运行时父层必须掌管所有子 IRQ 以及后续
   unmask。软件静态路由、空闲位或 DT 里的映射本身均不授予所有权。
-- `X9MT6993EINTParent` 仅允许同代现用票据的单比特写入 MASK_SET、ACK
+- `PLJ110MT6993EINTParent` 仅允许同代现用票据的单比特写入 MASK_SET、ACK
   和 MASK_CLR（`mtk-eint.c`），偏移按该 bank/word 独立核验，并使用
   device barrier。其余 IRQ 交给真实兄弟所有者；无握手回执不重开。
   分派失败立即撤回协议准入，并由共享拥有者负责停源。关停先证实 SPI
@@ -191,7 +193,7 @@ Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
 
 ### MT6379 MFD 与 XNU 工作循环（代码接通，未注册物理 IRQ）
 
-- `X9MT6379MFD.h` 按原厂 `drivers/mfd/mt6379-core.c` 的十组 IRQ_IND、
+- `PLJ110MT6379MFD.h` 按原厂 `drivers/mfd/mt6379-core.c` 的十组 IRQ_IND、
   EVT、MASK 表，由已取得 GPIO61 Shot 的工作循环读取真实 PMIF 寄存器。
   EUSB、GM30、UFCS dummy 提供各自的归属；兄弟所有者必须先保留完整快照和消费能力，
   否则不写一清除。允许的单字节 W1C 仅为本轮已取样、未掩码且仍在的位。
@@ -199,7 +201,7 @@ Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
 - `mt6379-spmi.c:mt6379_spmi_check_of_irq` 在 GPIO-EINT 设置 bypass_retrigger，
   因此 PLJ110 的这条路径**不写 RCS 0x2b**。REG_PD_STAT/0x8a 仍独立确认
   是否存在 PD 事件，单独 ADC、USB 或充电器唤醒不代表 PD 合同。
-- `X9ChargeWorker` 只使用 IOKit 软件 `IOEventSource` 和 `IOTimerEventSource`，
+- `PLJ110ChargeWorker` 只使用 IOKit 软件 `IOEventSource` 和 `IOTimerEventSource`，
   自身不注册硬件中断。真实共享 EINT 父层仍须拥有原子单次屏蔽、
   取票、提交和工作后重开权限；生产者只写固定单槽票据，收到队列重叠即挂起，
   不覆盖旧票据。工作循环只服务通过的 PD/厂商事件，按最早期限定时；硬件仍要有
@@ -225,14 +227,14 @@ Group 1 视图和 level SPI；挂接前确认尚无 enable/active/pending。
 
 ### PPS 专用原生绑定及 IOKit PM（当前没有物理提供者调用）
 
-`X9PPSNativeBinding` 将专用共享 GIC/EINT 父层、GPIO61 单次票据、真实
-`X9MT6379PMIF` 与 IOKit 工作循环实例化为一组。从静止绑定开始，只有板端
+`PLJ110PPSNativeBinding` 将专用共享 GIC/EINT 父层、GPIO61 单次票据、真实
+`PLJ110MT6379PMIF` 与 IOKit 工作循环实例化为一组。从静止绑定开始，只有板端
 `candidate` 给出当前物理连接、已初始化且隔离的接收端及时间窗后才允许
 `claim`；`armPD` 成功前不开放 GPIO61。IRQ 的时间/票据从同一有资格的父层
 取得，未处在 PD 所有权时照常交给本来持有的 MFD/兄弟驱动。
 调用方不能给出自制 EINT 域或旧代次，必须由真实内核提供者交付一次完整绑定。
 
-`X9PPSPowerInterest` 用 IOCommandGate 串行注册在**同一真实 power parent**。
+`PLJ110PPSPowerInterest` 用 IOCommandGate 串行注册在**同一真实 power parent**。
 `WillChange` 先撤销租约、停交付并排空 PPS，只有收到真正静止回执才立即 ACK；
 否则以板端已知的清退时限等待真实完成。`DidChange` 已到而回执找不到时隔离，
 不得晚 ACK 或在下一轮直接恢复。注册和睡眠同时发生时，不能用初始 On 状态覆盖
@@ -280,15 +282,15 @@ VCONN 或发送 Discover，当前不承认主动线的大电流类型。时间�
 
 ### 本次启动的物理路由凭据
 
-`mkadt.py` 只预留 48 个零字节。独立的 `x9/shim/mt6379_route.c` 使用现有
+`mkadt.py` 只预留 48 个零字节。独立的 `plj110/shim/mt6379_route.c` 使用现有
 有看门狗和时间上限的收集器，仅在 LK FDT 完整通过验证、相关 phandle
 全树唯一、PMIF-P/SID14 和 GPIO/EINT/TCPC/充电器资源全部匹配时填入
-`/chosen/x9-mt6379-route`。属性不匹配则保持空白，不会触发硬件操作。
-`X9MT6379PMIF` 在申请拥有权前用 SecureDT 独立核对；实际所有者交出的
+`/chosen/plj110-mt6379-route`。属性不匹配则保持空白，不会触发硬件操作。
+`PLJ110MT6379PMIF` 在申请拥有权前用 SecureDT 独立核对；实际所有者交出的
 中断资源也须一致。验证的是拓扑，不是签名、板端设备状态或中断所有权。
 
-在仓库根目录运行 `python3 -IB x9/sched/test_mt6379_route.py -v`；
-可设置 `X9_MT6379_DTB` 指向本地已保存的 PLJ110 抓取以额外验证，不将
+在仓库根目录运行 `python3 -IB plj110/sched/test_mt6379_route.py -v`；
+可设置 `PLJ110_MT6379_DTB` 指向本地已保存的 PLJ110 抓取以额外验证，不将
 原始 DTB 加入仓库。另由 `test_mt6379_pmif.py` 覆盖错误长度和每个字节
 损坏时拒绝申请。未执行引导、测量启动耗时或认定正式镜像已接收该属性。
 
@@ -301,8 +303,8 @@ MT6379 MFD 所有者分发、同步撤销 GPIO61 的 level-low 中断和 pd_evt�
 
 ### MT6993 共享 EINT 分发核心（没有注册 GIC）
 
-同一次 LK 收集额外发布 `/chosen/x9-mt6993-eint`：464 字节，保存五个
-bank 和本次启动的 213 项逆映射及去抖能力。X9MT6993EINT 只接受已由
+同一次 LK 收集额外发布 `/chosen/plj110-mt6993-eint`：464 字节，保存五个
+bank 和本次启动的 213 项逆映射及去抖能力。PLJ110MT6993EINT 只接受已由
 共享父设备持有、固定并供电的映射，使用 SecureDT 验证。按厂商
 `pinctrl/mediatek/mtk-eint.c` 的端口步幅读取十个 STAT 字；非空时读取
 MASK/SENS/POL/SOFT，逐位交给**所有**原有消费者。无法认领的位、掩码位、

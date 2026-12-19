@@ -1,5 +1,7 @@
 # Task 2 — Submission Decoupling Design
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Date: 2026-11-02
 - Based on: Task 1 audit at HEAD `5b3caad` (`architecture-inventory.md`, `call-graph.md`,
   `abi-map.md`; `refactor-issues.md` and `phase-0-report.md` were removed 2026-12-15, see git history).
@@ -31,7 +33,7 @@
 
 - No change to CSF firmware, register programming, doorbell addresses, AS layout, fence
   page offset (`+0x8000`), guard bytes, or group start/halt sequencing.
-- No change to cache instructions or to the `X9_RENDER_CACHE_ATOM` contract.
+- No change to cache instructions or to the `PLJ110_RENDER_CACHE_ATOM` contract.
 - No change to Metal `commit` semantics, command-buffer completion handlers, or
   `vkQueueSubmit` ordering rules.
 - No direct scanout, no display hardware change, no IOV A/IOVA unification.
@@ -42,16 +44,16 @@
 
 | # | Constraint | Evidence | Tag |
 |---|---|---|---|
-| C1 | `externalMethod` rejects descriptors and caps structure input at `sizeof(X9RenderSubmission)` (96 B) | `SweetX9RenderService.cpp:438-440` | `SOURCE CONFIRMED` |
+| C1 | `externalMethod` rejects descriptors and caps structure input at `sizeof(PLJ110RenderSubmission)` (96 B) | `PLJ110RenderService.cpp:438-440` | `SOURCE CONFIRMED` |
 | C2 | `externalMethod` holds the per-context lock for the whole selector | `:441-443` | `SOURCE CONFIRMED` |
-| C3 | `render_submit` holds `metal_service_lock` across maintenance + submit + poll | `SweetX9RenderEngine.inc:269`; `SweetX9CSF.cpp:657` | `SOURCE CONFIRMED` |
-| C4 | Completion is polled; `render_wait` is a 64-entry history lookup | `SweetX9RenderEngine.inc:400-455,593-597` | `SOURCE CONFIRMED` |
+| C3 | `render_submit` holds `metal_service_lock` across maintenance + submit + poll | `PLJ110RenderEngine.inc:269`; `PLJ110CSF.cpp:657` | `SOURCE CONFIRMED` |
+| C4 | Completion is polled; `render_wait` is a 64-entry history lookup | `PLJ110RenderEngine.inc:400-455,593-597` | `SOURCE CONFIRMED` |
 | C5 | PanVK has no submit-time user-resource list; only internal `panvk_priv_bo` refs exist | `mesa-render-source/src/panfrost/vulkan`: `panvk_priv_bo_ref` used in mempool/device/descriptor internals only | `SOURCE CONFIRMED` |
 | C6 | metal2vulkan does track per-command-buffer resources (`used_resources()`) | `NativeMetalObjects.rs:1672-1684` | `SOURCE CONFIRMED` |
-| C7 | Two identical copies of `X9RenderABI.h` exist (kernel and userspace), kept in sync manually | `diff` returns identical; `x9/metal/General/X9RenderABI.h` | `SOURCE CONFIRMED` |
-| C8 | Plugin allowlist pins exact bundle SHA/bytes/path; any plugin change needs regeneration | `x9/kernel/generated/x9_render_external_manifest.h` | `SOURCE CONFIRMED` |
-| C9 | One connection, one VM, one group in practice | `X9PanVKMemory.c:187-203,261` | `SOURCE CONFIRMED` |
-| C10 | Display uses TryLock and defers; lock order `fLock → GPU owner` | `SweetFramebuffer.cpp:1041-1056`; `SweetX9CSF.cpp:664` | `SOURCE CONFIRMED` |
+| C7 | Two identical copies of `PLJ110RenderABI.h` exist (kernel and userspace), kept in sync manually | `diff` returns identical; `plj110/metal/General/PLJ110RenderABI.h` | `SOURCE CONFIRMED` |
+| C8 | Plugin allowlist pins exact bundle SHA/bytes/path; any plugin change needs regeneration | `plj110/kernel/generated/plj110_render_external_manifest.h` | `SOURCE CONFIRMED` |
+| C9 | One connection, one VM, one group in practice | `PLJ110PanVKMemory.c:187-203,261` | `SOURCE CONFIRMED` |
+| C10 | Display uses TryLock and defers; lock order `fLock → GPU owner` | `PLJ110Framebuffer.cpp:1041-1056`; `PLJ110CSF.cpp:664` | `SOURCE CONFIRMED` |
 
 C1 and C2 directly shape the ABI: a resource-set payload cannot be passed as an
 `IOExternalMethod` descriptor under the current method, and a blocking fence wait cannot
@@ -67,8 +69,8 @@ run under the current per-context lock.
 Metal.framework shim                     M1  unchanged
 metal2vulkan                             M2  unchanged (optional resource hint later)
 ─────────────────────────────────────────────────────────────
-PanVK + X9 Integration                   M3  Submission Front-End
-  builds X9SubmissionDesc, owns CALL buffers, maps Vulkan fences
+PanVK + PLJ110 Integration                   M3  Submission Front-End
+  builds PLJ110SubmissionDesc, owns CALL buffers, maps Vulkan fences
         │  enqueue (ABI v2)
         ▼
 Kernel Submission Queue                  M4  FIFO, state machine, backpressure
@@ -94,7 +96,7 @@ processes (spec §1 note).
 
 | Module | Owns | Must not do |
 |---|---|---|
-| M3 Front-End | Submission descriptor, CALL/stream buffers, resource refs, Vulkan→X9 fence mapping, queue order | program CSF, build page tables, dereference `IOMemoryDescriptor`, touch display |
+| M3 Front-End | Submission descriptor, CALL/stream buffers, resource refs, Vulkan→PLJ110 fence mapping, queue order | program CSF, build page tables, dereference `IOMemoryDescriptor`, touch display |
 | M4 Queue | FIFO of submissions, submission state, backpressure, id allocation | interpret resources, do cache maintenance, wait for completion |
 | M5 Backend | BO/VM lifetime, AS install/remove, doorbell, halt, cache maintenance, health | decide Metal/Vulkan semantics, own display |
 | M6 Fence | fence identity, signal state, waiter list, deadlines, completion record | hold GPU locks while waking waiters |
@@ -104,9 +106,9 @@ processes (spec §1 note).
 
 | Current location | Current responsibility | Target |
 |---|---|---|
-| `render_submit` (`SweetX9RenderEngine.inc:269`) | plan + maintenance + AS + doorbell + poll + halt + post-invalidate | split: M4 dequeue → M5 execute → M6 signal |
+| `render_submit` (`PLJ110RenderEngine.inc:269`) | plan + maintenance + AS + doorbell + poll + halt + post-invalidate | split: M4 dequeue → M5 execute → M6 signal |
 | `render_wait` (`:593`) | history lookup | M6 fence query (v1 Wait maps to it) |
-| `SweetX9RenderService::externalMethod` context lock | serializes all selectors | M4/M6 use their own locks; context lock only for registry ops |
+| `PLJ110RenderService::externalMethod` context lock | serializes all selectors | M4/M6 use their own locks; context lock only for registry ops |
 | `metal_service_lock` | CSF + desktop + submit | M5 `hw_lock` only around hardware programming; desktop wrapper stops holding it |
 | `RenderCachePlan` over all mappings | maintenance scope | M5d takes M3 resource set; fallback = current plan |
 | 64-entry completion history | completion records | M6 ring + fence objects (v1 Wait compatibility view) |
@@ -117,121 +119,121 @@ processes (spec §1 note).
 
 ### 3.1 Userspace ↔ kernel ABI v2 (additive; v1 untouched)
 
-Keep `X9_RENDER_ABI 1` for every v1 struct and selector. Add a capability bit and four
-selectors after `X9RenderTimestamp = 11`:
+Keep `PLJ110_RENDER_ABI 1` for every v1 struct and selector. Add a capability bit and four
+selectors after `PLJ110RenderTimestamp = 11`:
 
 ```
-X9RenderSubmitAsync = 12
-X9RenderFenceWait   = 13
-X9RenderFenceQuery  = 14
-X9RenderSubmissionRelease = 15   (optional; only if refs are not dropped at signal)
+PLJ110RenderSubmitAsync = 12
+PLJ110RenderFenceWait   = 13
+PLJ110RenderFenceQuery  = 14
+PLJ110RenderSubmissionRelease = 15   (optional; only if refs are not dropped at signal)
 ```
 
-Capability bit (next free after `X9RenderSubmissionCacheOwnership = 32`):
+Capability bit (next free after `PLJ110RenderSubmissionCacheOwnership = 32`):
 
 ```
-X9RenderAsyncSubmit = 64
+PLJ110RenderAsyncSubmit = 64
 ```
 
 Structures (new, with explicit `size` so future growth is detectable):
 
 ```c
-#define X9_RENDER_MAX_RESOURCES 64u
+#define PLJ110_RENDER_MAX_RESOURCES 64u
 
-struct X9RenderResourceRange {
-    uint32_t abi;          /* X9_RENDER_ABI */
-    uint32_t handle;       /* X9RenderBuffer.handle */
-    uint32_t flags;        /* X9RenderGPURead|Write|Execute + role bits below */
+struct PLJ110RenderResourceRange {
+    uint32_t abi;          /* PLJ110_RENDER_ABI */
+    uint32_t handle;       /* PLJ110RenderBuffer.handle */
+    uint32_t flags;        /* PLJ110RenderGPURead|Write|Execute + role bits below */
     uint32_t reserved;
     uint64_t offset;       /* 256 B aligned */
     uint64_t bytes;        /* 256 B aligned, > 0 */
 };                          /* 32 B */
 
-enum X9RenderResourceRole {
-    X9RenderResourceRenderTarget = 0x100u,
-    X9RenderResourceSampled    = 0x200u,
-    X9RenderResourceVertex     = 0x400u,
-    X9RenderResourceIndex      = 0x800u,
-    X9RenderResourceIndirect   = 0x1000u,
+enum PLJ110RenderResourceRole {
+    PLJ110RenderResourceRenderTarget = 0x100u,
+    PLJ110RenderResourceSampled    = 0x200u,
+    PLJ110RenderResourceVertex     = 0x400u,
+    PLJ110RenderResourceIndex      = 0x800u,
+    PLJ110RenderResourceIndirect   = 0x1000u,
 };
 
-struct X9RenderSubmissionV2 {
+struct PLJ110RenderSubmissionV2 {
     uint32_t abi, size, group, stream_count;
     uint32_t flags, resource_count, reserved0, reserved1;
     uint64_t submission_id;
-    struct X9RenderStream streams[X9_RENDER_MAX_STREAMS];
-    struct X9RenderResourceRange resources[X9_RENDER_MAX_RESOURCES];
+    struct PLJ110RenderStream streams[PLJ110_RENDER_MAX_STREAMS];
+    struct PLJ110RenderResourceRange resources[PLJ110_RENDER_MAX_RESOURCES];
 };                          /* 16 + 8 + 3*24 + 64*32 = 2144 B */
 
-struct X9RenderFenceWait {
+struct PLJ110RenderFenceWait {
     uint32_t abi, size, flags, group;
     uint64_t submission_id;
     uint64_t timeout_ns;    /* 0 = poll; -1 = 10 s clamp as today */
 };
 
-struct X9RenderFenceState {
+struct PLJ110RenderFenceState {
     uint32_t abi, size, status, group;
     uint64_t submission_id, completed_id;
     uint32_t fault_status, exception_type;
     uint64_t fault_address;
-};                          /* same semantic fields as X9RenderCompletion */
+};                          /* same semantic fields as PLJ110RenderCompletion */
 ```
 
-Flag bits for `X9RenderSubmissionV2.flags`:
+Flag bits for `PLJ110RenderSubmissionV2.flags`:
 
 ```
-X9RenderSubmissionAsync      = 1   /* return after enqueue, not after completion */
-X9RenderSubmissionExactSet   = 2   /* resource list is complete; no fallback needed */
+PLJ110RenderSubmissionAsync      = 1   /* return after enqueue, not after completion */
+PLJ110RenderSubmissionExactSet   = 2   /* resource list is complete; no fallback needed */
 ```
 
 Rules:
 - `size` must equal the compiled size; unknown size → `kIOReturnBadArgument`.
-- `abi` must be `X9_RENDER_ABI`; the v2 capability bit gates all four selectors.
+- `abi` must be `PLJ110_RENDER_ABI`; the v2 capability bit gates all four selectors.
 - `resource_count == 0` or `ExactSet` absent → kernel uses the Task 1 reachability plan.
 - `resource_count > 64` → `kIOReturnBadArgument` (userspace falls back to reachability).
 - Offsets/bytes must be 256 B aligned and inside the resource (same checks as
   `render_cache_plan_build`).
 - Handles are resolved under the connection registry; unknown/foreign handle → error.
 
-**C1 workaround:** raise the input ceiling from `sizeof(X9RenderSubmission)` to
-`sizeof(X9RenderSubmissionV2)` in `externalMethod`, but only for selectors 12–15; v1
+**C1 workaround:** raise the input ceiling from `sizeof(PLJ110RenderSubmission)` to
+`sizeof(PLJ110RenderSubmissionV2)` in `externalMethod`, but only for selectors 12–15; v1
 selectors keep the 96 B ceiling. No descriptors are used, so the existing rejection of
 `structureInputDescriptor` stays.
 
-### 3.2 PanVK ↔ X9 backend (C)
+### 3.2 PanVK ↔ PLJ110 backend (C)
 
-Add to `X9PanVKMemory.h` / backend, without changing `pan_kmod_ops` semantics for old
+Add to `PLJ110PanVKMemory.h` / backend, without changing `pan_kmod_ops` semantics for old
 callers:
 
 ```c
-struct x9_submit_resource {
+struct plj110_submit_resource {
     uint32_t handle;
     uint32_t flags;
     uint64_t offset, bytes;
 };
 
-struct x9_submit_desc {
+struct plj110_submit_desc {
     uint32_t group;
     uint32_t stream_count;
     uint32_t resource_count;
-    uint32_t flags;                 /* X9_SUBMIT_ASYNC | X9_SUBMIT_EXACT_SET */
+    uint32_t flags;                 /* PLJ110_SUBMIT_ASYNC | PLJ110_SUBMIT_EXACT_SET */
     uint64_t submission_id;
-    struct X9RenderStream streams[3];
-    struct x9_submit_resource resources[X9_RENDER_MAX_RESOURCES];
+    struct PLJ110RenderStream streams[3];
+    struct plj110_submit_resource resources[PLJ110_RENDER_MAX_RESOURCES];
 };
 
-int x9_pan_kmod_submit_async(struct pan_kmod_dev *dev,
-                             const struct x9_submit_desc *desc,
+int plj110_pan_kmod_submit_async(struct pan_kmod_dev *dev,
+                             const struct plj110_submit_desc *desc,
                              uint64_t *submission_id);
-int x9_pan_kmod_fence_wait(struct pan_kmod_dev *dev, uint32_t group,
+int plj110_pan_kmod_fence_wait(struct pan_kmod_dev *dev, uint32_t group,
                            uint64_t submission_id, uint64_t timeout_ns,
-                           struct X9RenderCompletion *out);
-int x9_pan_kmod_fence_query(struct pan_kmod_dev *dev, uint32_t group,
+                           struct PLJ110RenderCompletion *out);
+int plj110_pan_kmod_fence_query(struct pan_kmod_dev *dev, uint32_t group,
                             uint64_t submission_id,
-                            struct X9RenderCompletion *out);
+                            struct PLJ110RenderCompletion *out);
 ```
 
-`x9_pan_kmod_submit()` keeps its present signature and becomes:
+`plj110_pan_kmod_submit()` keeps its present signature and becomes:
 
 ```
 submit_async(desc{flags=0}) + fence_wait(submission_id, 10 s)
@@ -239,54 +241,54 @@ submit_async(desc{flags=0}) + fence_wait(submission_id, 10 s)
 
 so the existing PanVK call sites and the Mesa code paths do not change until M3 opts in.
 
-The `pan_kmod_ops` vtable gains **no** new pointer: the added functions are X9-specific
+The `pan_kmod_ops` vtable gains **no** new pointer: the added functions are PLJ110-specific
 symbols, not generic kmod ops, so upstream-shaped Mesa code stays intact.
 
 ### 3.3 Kernel-internal interfaces
 
 ```c
-struct x9_submission {
-    struct x9_conn *conn;
-    struct x9_group *group;          /* ref */
-    struct x9_vm *vm;                /* ref */
-    struct x9_bo *bos[64];           /* refs, resource_count */
+struct plj110_submission {
+    struct plj110_conn *conn;
+    struct plj110_group *group;          /* ref */
+    struct plj110_vm *vm;                /* ref */
+    struct plj110_bo *bos[64];           /* refs, resource_count */
     uint32_t resource_count;
-    struct x9_packet packet;         /* 3 stream copies, as render_submit builds today */
+    struct plj110_packet packet;         /* 3 stream copies, as render_submit builds today */
     uint64_t fence_value;
-    struct x9_fence *fence;          /* M6 */
+    struct plj110_fence *fence;          /* M6 */
     uint32_t state;
-    struct x9_submission *next;
+    struct plj110_submission *next;
 };
 
-int  x9_queue_enqueue(struct x9_submit_queue *, struct x9_submission *);
-struct x9_submission *x9_queue_dequeue(struct x9_submit_queue *);
-int  x9_backend_execute(struct x9_submission *);      /* maintenance + AS + doorbell + halt */
-int  x9_backend_complete(struct x9_submission *, struct X9RenderCompletion *);
-struct x9_fence *x9_fence_create(struct x9_conn *, uint32_t group, uint64_t value);
-int  x9_fence_wait(struct x9_fence *, uint64_t timeout_ns, struct X9RenderCompletion *);
-int  x9_fence_query(struct x9_fence *, struct X9RenderCompletion *);
+int  plj110_queue_enqueue(struct plj110_submit_queue *, struct plj110_submission *);
+struct plj110_submission *plj110_queue_dequeue(struct plj110_submit_queue *);
+int  plj110_backend_execute(struct plj110_submission *);      /* maintenance + AS + doorbell + halt */
+int  plj110_backend_complete(struct plj110_submission *, struct PLJ110RenderCompletion *);
+struct plj110_fence *plj110_fence_create(struct plj110_conn *, uint32_t group, uint64_t value);
+int  plj110_fence_wait(struct plj110_fence *, uint64_t timeout_ns, struct PLJ110RenderCompletion *);
+int  plj110_fence_query(struct plj110_fence *, struct PLJ110RenderCompletion *);
 ```
 
 M5 internal interfaces (unchanged behavior, extracted from current code):
-- `x9_backend_prepare(submission)` — resolve BOs, build `RenderCachePlan` from the
+- `plj110_backend_prepare(submission)` — resolve BOs, build `RenderCachePlan` from the
   resource set; fall back to reachability.
-- `x9_backend_clean_before(submission)` — current pre-CIVAC logic, no `hw_lock`.
-- `x9_backend_program(submission)` — `flush_gpu`, `install_as`, doorbell; **holds
-  `hw_lock`**; same instructions as `SweetX9RenderEngine.inc:396-455`.
-- `x9_backend_quiesce(submission)` — halt(SUSPEND), `flush_gpu`, `remove_as`, detached;
+- `plj110_backend_clean_before(submission)` — current pre-CIVAC logic, no `hw_lock`.
+- `plj110_backend_program(submission)` — `flush_gpu`, `install_as`, doorbell; **holds
+  `hw_lock`**; same instructions as `PLJ110RenderEngine.inc:396-455`.
+- `plj110_backend_quiesce(submission)` — halt(SUSPEND), `flush_gpu`, `remove_as`, detached;
   holds `hw_lock`.
-- `x9_backend_invalidate_after(submission)` — current post-CIVAC, no `hw_lock`.
+- `plj110_backend_invalidate_after(submission)` — current post-CIVAC, no `hw_lock`.
 
 ### 3.4 Display interface (defined now, used later)
 
 ```c
-struct x9_present_fence { uint32_t group; uint64_t submission_id; };
+struct plj110_present_fence { uint32_t group; uint64_t submission_id; };
 
 /* Lock-free, non-blocking; never takes hw_lock or submit locks. */
-bool x9_present_fence_signaled(const struct x9_present_fence *f);
+bool plj110_present_fence_signaled(const struct plj110_present_fence *f);
 ```
 
-M7 behavior in phase 1 is unchanged: it keeps using `sweet_x9_desktop_frame_poll`'s
+M7 behavior in phase 1 is unchanged: it keeps using `plj110_desktop_frame_poll`'s
 generation match and CPU verification. The fence query is the seam for Task 7 and is not
 wired to panel behavior by this design.
 
@@ -304,9 +306,9 @@ wired to panel behavior by this design.
 
 | Object | Owner | Lifetime rule |
 |---|---|---|
-| `x9_submission` | M4 queue | Allocated at enqueue; freed after completion record is observed or after `SubmissionRelease`; refcount starts at 1 for the queue + 1 per waiter |
+| `plj110_submission` | M4 queue | Allocated at enqueue; freed after completion record is observed or after `SubmissionRelease`; refcount starts at 1 for the queue + 1 per waiter |
 | CALL/stream buffer | M3 PanVK | Ref held by submission; released to PanVK quarantine only after fence signal |
-| BO | M5a registry | `x9_bo_ref` at enqueue for each resource; `x9_bo_unref` at completion; free deferred until refs drop |
+| BO | M5a registry | `plj110_bo_ref` at enqueue for each resource; `plj110_bo_unref` at completion; free deferred until refs drop |
 | VM | M5b | Ref held by every submission; `vm_destroy` refuses/defer until refs drop (fixes LIFE-1) |
 | Group | M5c | Ref held by queue while a submission is queued/running; group destroy waits for drain (no new `d->failed` on late destroy) |
 | Fence | M6 | Created before enqueue; signaled exactly once; freed when submission and waiters release; value is `(group, submission_id)` |
@@ -321,7 +323,7 @@ Rules:
    (current code retains them forever; the design keeps retention but makes it explicit
    and bounded to the connection lifetime).
 4. VM/group teardown becomes drain-then-destroy, replacing the current
-   "destroy after groups, else poison" rule (`X9PanVKMemory.c:196-203`).
+   "destroy after groups, else poison" rule (`PLJ110PanVKMemory.c:196-203`).
 
 ---
 
@@ -367,7 +369,7 @@ submission Running (health permitting).
 Fence:
 ```
 Unsignaled → Signaled
-           └→ Faulted  (carries X9RenderCompletion fault fields)
+           └→ Faulted  (carries PLJ110RenderCompletion fault fields)
 ```
 
 Group:
@@ -384,27 +386,27 @@ Ready → Faulted (terminal)
 ### 5.3 Execution sequence in the worker (one submission)
 
 1. Dequeue (no lock held afterwards).
-2. `x9_backend_prepare`: resolve resource set, build plan. Fallback: reachability.
-3. `x9_backend_clean_before`: pre-CIVAC; no `hw_lock`; per-BO serialization.
+2. `plj110_backend_prepare`: resolve resource set, build plan. Fallback: reachability.
+3. `plj110_backend_clean_before`: pre-CIVAC; no `hw_lock`; per-BO serialization.
 4. `hw_lock`: `flush_gpu` → `install_as` → doorbell → unlock.
 5. Observe completion: poll fence page + health (current cadence) or an IRQ if one is
    proven available. `UNKNOWN` whether an IRQ path exists for these submissions.
 6. `hw_lock`: `halt(SUSPEND)` → `flush_gpu` → `remove_as` → unlock.
-7. `x9_render_memory_detached`.
-8. `x9_backend_invalidate_after`: post-CIVAC.
-9. Build completion record; `x9_fence_signal`; release BO/VM/group refs; notify waiters.
+7. `plj110_render_memory_detached`.
+8. `plj110_backend_invalidate_after`: post-CIVAC.
+9. Build completion record; `plj110_fence_signal`; release BO/VM/group refs; notify waiters.
 
 Step 8 precedes step 9 so that a signaled fence still means "CPU-visible data is
 coherent", preserving today's contract.
 
 ### 5.4 Wait semantics
 
-- `X9RenderFenceWait`: deadline-based. `timeout_ns == 0` polls and returns immediately;
+- `PLJ110RenderFenceWait`: deadline-based. `timeout_ns == 0` polls and returns immediately;
   `-1` clamps to 10 s (current clamp in `wait_bo`). Timeout → `kIOReturnTimeout`, no
   poisoning by itself.
-- `X9RenderFenceQuery`: non-blocking; returns the same record fields as
-  `X9RenderCompletion`.
-- v1 `X9RenderWait` maps to query + historical record, preserving its current
+- `PLJ110RenderFenceQuery`: non-blocking; returns the same record fields as
+  `PLJ110RenderCompletion`.
+- v1 `PLJ110RenderWait` maps to query + historical record, preserving its current
   non-blocking contract.
 - Completion handlers in Metal stay on the runtime's thread; the runtime already polls
   fences, so no change above PanVK is required.
@@ -444,7 +446,7 @@ Resource-set inputs to the governor:
 |---|---|---|---|---|---|
 | ABI v2 structs + selectors | yes | yes (header copy) | no | no | yes |
 | Queue + fence service | yes | no | no | no | no |
-| `submit_async` in X9 backend | no | yes | no | no | yes |
+| `submit_async` in PLJ110 backend | no | yes | no | no | yes |
 | PanVK resource tracking | no | yes | no | no | yes |
 | Resource-set cache plan | yes | yes (sends set) | no | no | yes |
 | Narrow `hw_lock` | yes | no | no | no | no |
@@ -457,7 +459,7 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 
 ### 6.2 Build-time correctness checks (PROPOSED)
 
-1. `diff` the two `X9RenderABI.h` copies as a build step; fail on mismatch (C7).
+1. `diff` the two `PLJ110RenderABI.h` copies as a build step; fail on mismatch (C7).
 2. `static_assert` sizes for every new struct in both C and C++ builds.
 3. Generate the allowlist in the same build invocation that builds the plugin; fail if
    the bundle hash is stale.
@@ -466,8 +468,8 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 ### 6.3 What must not be rebuilt
 
 - metal2vulkan and the Metal shim are unchanged by all stages of this design.
-- Mesa changes are limited to PanVK's X9 integration; no upstream-shaped code outside
-  `#ifdef X9_NATIVE_KMOD` blocks.
+- Mesa changes are limited to PanVK's PLJ110 integration; no upstream-shaped code outside
+  `#ifdef PLJ110_NATIVE_KMOD` blocks.
 
 ---
 
@@ -477,7 +479,7 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 
 - v1 structs and selectors are frozen; no field is added, removed or reinterpreted.
 - v2 is capability-gated: old userspace never sees the new selectors; new userspace
-  checks `X9RenderAsyncSubmit` before using them.
+  checks `PLJ110RenderAsyncSubmit` before using them.
 - Kernel accepts both; the synchronous path is `submit_async` + `fence_wait` internally,
   so there is one execution engine, not two.
 
@@ -485,9 +487,9 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 
 | Setting | Behavior |
 |---|---|
-| `x9_submit_async=0` (default for first boot) | PanVK uses v1 sync submit; kernel may still queue internally but the caller waits |
-| `x9_submit_async=1` | PanVK uses SubmitAsync; `vkQueueSubmit` returns after enqueue |
-| `X9RenderSubmissionExactSet` off | reachability cache plan (current behavior) |
+| `plj110_submit_async=0` (default for first boot) | PanVK uses v1 sync submit; kernel may still queue internally but the caller waits |
+| `plj110_submit_async=1` | PanVK uses SubmitAsync; `vkQueueSubmit` returns after enqueue |
+| `PLJ110RenderSubmissionExactSet` off | reachability cache plan (current behavior) |
 | `ExactSet` on | resource-set plan; used only after device validation |
 
 ### 7.3 Staged rollout (each stage independently revertible)
@@ -503,7 +505,7 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 
 ### 7.4 Rollback
 
-- Runtime: set `x9_submit_async=0`; v1 path is unchanged.
+- Runtime: set `plj110_submit_async=0`; v1 path is unchanged.
 - Source: revert the stage's patch; D1/D2 are kernel-only, D3/D4 need a matching plugin
   revision. Kernel and plugin must be reflashed together because the allowlist pins the
   bundle hash.
@@ -521,7 +523,7 @@ a plugin rebuild and allowlist regeneration (revision bump), exactly like commit
 | R4 | Lock inversion with display `fLock` | Low | High | Display never takes GPU locks; fence query is lock-free | Lock-order annotations; boot with heavy GUI |
 | R5 | BO freed while in flight | Medium | High | BO/VM refs at enqueue, drop at completion | Alloc/free stress; leak counters after close |
 | R6 | Worker starves or adds latency | Medium | Medium | Poll cadence same as today; health checks; no sleep in submit caller | Submit-to-fence latency histogram (kernel log) |
-| R7 | Timeout semantics mask a real fault | Medium | Medium | On timeout run `x9_csf_group_health`; only poison on failed health/fault fields | Fault-injection build (no hardware changes) |
+| R7 | Timeout semantics mask a real fault | Medium | Medium | On timeout run `plj110_csf_group_health`; only poison on failed health/fault fields | Fault-injection build (no hardware changes) |
 | R8 | ABI header drift between two copies | Medium | High | Build-step diff + static asserts | CI build failure |
 | R9 | Allowlist mismatch after partial rebuild | High | High | Generate allowlist in the same invocation; revision bump | Boot log plugin hash check |
 | R10 | Async gives no GPU speedup on one group | High | Low (expectation) | Document that stage 1 removes CPU blocking, not GPU serialization | Benchmarks before/after, measured only |
@@ -560,7 +562,7 @@ Performance numbers are `NOT TESTED` until measured; no claim of speedup is made
    prototype but leaks Metal knowledge below Vulkan.
 4. **Resource-set bound**: 64 ranges per submission (proposed). Larger sets fall back to
    reachability.
-5. **Default for first candidate**: `x9_submit_async=0` and `ExactSet` off (proposed), so
+5. **Default for first candidate**: `plj110_submit_async=0` and `ExactSet` off (proposed), so
    the first build is behavior-neutral.
 
 No implementation begins until these are confirmed.

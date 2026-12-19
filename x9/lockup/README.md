@@ -1,20 +1,22 @@
-# X9 lockup detector
+# PLJ110 lockup detector
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 Kernel-side diagnostics for system freezes that leave no panic. Boots 445,
 451–453, 479 and 483 froze this way: the USB log stopped mid-stream, the device
 stayed enumerated on the Mac but answered no requests, and nothing reset it
-(`SweetWatchdog` accepts check-ins and never fires; the shim's previous-boot
+(`PLJ110Watchdog` accepts check-ins and never fires; the shim's previous-boot
 console tail is disabled). This detector reports from interrupt context, so the
 report does not depend on the scheduler or on printf's console locks.
 
-Source: `x9/kernel/src/osfmk/arm64/x9_lockup.inc` (included by `sleh.c`),
-decision functions in `x9_lockup_policy.h`, USB hooks in
-`bsd/dev/x9_usb_device.c` (mode 3) and `bsd/dev/x9_usb_log.c` (mode 0).
+Source: `plj110/kernel/src/osfmk/arm64/plj110_lockup.inc` (included by `sleh.c`),
+decision functions in `plj110_lockup_policy.h`, USB hooks in
+`bsd/dev/plj110_usb_device.c` (mode 3) and `bsd/dev/plj110_usb_log.c` (mode 0).
 
 ## Behaviour
 
-Boot-arg `x9_lockup` (default 3, so no boot-arg space is needed): bit 1
-enables detection and reports, bit 2 enables the USB pump. `x9_lockup=0`
+Boot-arg `plj110_lockup` (default 3, so no boot-arg space is needed): bit 1
+enables detection and reports, bit 2 enables the USB pump. `plj110_lockup=0`
 disables everything: no timers and no per-interrupt sampling.
 
 - **Sampling:** every interrupt stores the CPU's time of last interrupt. Every
@@ -38,30 +40,30 @@ disables everything: no timers and no per-interrupt sampling.
   DMA or data endpoints, so the host logger can keep pulling the report. A bus
   reset only rearms EP0, so the host cannot re-enumerate during a freeze.
 - **Output:** formatted locally and appended to the lock-free log ring
-  (`sweet_log_append`), which also mirrors into pstore. One CPU reports at a
+  (`plj110_log_append`), which also mirrors into pstore. One CPU reports at a
   time. A condition is reported at once, then every 10 s while it persists,
   each time with a per-CPU table.
 
 Cost: 16 extra timer wakeups per second (8 CPUs × 2), one timestamp per
 interrupt, and a ≤12-frame walk per timer interrupt. The tree's existing
-`sweet_kprof_sample` already does a comparable walk.
+`plj110_kprof_sample` already does a comparable walk.
 
 ## Log lines
 
 ```
-X9 LOCKUP: armed mode=3 period=500ms ... slide=0x... stext=0x... cpus=8
-X9 LOCKUP: HARD cpuN no interrupt for Mms (reporter cpuR); ipi since ping=n/a|acked|none
-X9 LOCKUP: SOFT cpuN one thread in kernel for Mms without a dispatch
-X9 LOCKUP: USB log worker idle for Mms; pump=on pumps=K; worker thread=... wait=0x...
-X9 LOCKUP {hard|soft|table} cpuN: running=… irq_age=… dispatch_age=… sample_age=… mode=… pc=… lr=… active thread=… pid=… proc=… tname=… state=… wait=…
-X9 LOCKUP {sample-stack|usb-worker-saved} cpuN frames=K: <return addresses>
-X9 LOCKUP live cpuN: kthread=0|1 continuation=<pc> stack=<base> pri=<n>
-X9 LOCKUP live-stack cpuN <offset>><next offset>:<return address> ...   (first HARD only; offsets from the stack top, may include stale frames)
+PLJ110 LOCKUP: armed mode=3 period=500ms ... slide=0x... stext=0x... cpus=8
+PLJ110 LOCKUP: HARD cpuN no interrupt for Mms (reporter cpuR); ipi since ping=n/a|acked|none
+PLJ110 LOCKUP: SOFT cpuN one thread in kernel for Mms without a dispatch
+PLJ110 LOCKUP: USB log worker idle for Mms; pump=on pumps=K; worker thread=... wait=0x...
+PLJ110 LOCKUP {hard|soft|table} cpuN: running=… irq_age=… dispatch_age=… sample_age=… mode=… pc=… lr=… active thread=… pid=… proc=… tname=… state=… wait=…
+PLJ110 LOCKUP {sample-stack|usb-worker-saved} cpuN frames=K: <return addresses>
+PLJ110 LOCKUP live cpuN: kthread=0|1 continuation=<pc> stack=<base> pri=<n>
+PLJ110 LOCKUP live-stack cpuN <offset>><next offset>:<return address> ...   (first HARD only; offsets from the stack top, may include stale frames)
 ```
 
 Addresses are slid kernel addresses. Subtract `slide` from the banner and
 look them up in the matching unslid kernel
-(`x9/out/<name>-kernel/`, or the prelinked kernel of the same candidate).
+(`plj110/out/<name>-kernel/`, or the prelinked kernel of the same candidate).
 
 ## Reading a freeze
 
@@ -79,7 +81,7 @@ look them up in the matching unslid kernel
 
 ## Tests
 
-`SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I x9/lockup/test_lockup_policy.py`
+`SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" python3 -I plj110/lockup/test_lockup_policy.py`
 covers the decision header: hard staleness, soft streaks, USB stall, report
 pacing and the frame-walk bounds. The interrupt paths and the EP0 pump are
 verified only on the device.

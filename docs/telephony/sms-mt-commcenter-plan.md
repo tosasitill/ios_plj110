@@ -1,5 +1,7 @@
 # 短信入站：CommCenter 消费后不完成的定因与最小判别方案
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 **结论：桥帧与驱动侧路径已逐项验清、等价于原厂输入；断裂收窄到 CommCenter
 核心的 consumer/response 一层——最可能 producer 给出 raw2/null Model，
 consumer 按原厂语义直接日志/返回、永不调用 ACK callback，于是无 ACK、
@@ -17,7 +19,7 @@ consumer 按原厂语义直接日志/返回、永不调用 ACK callback，于是
 ## 1. 消费后路径图与每环完成条件
 
 ```text
-桥 bb_x9_sms_event 入队 → CommCenter QMUX 读走（= 设备日志 "host read"）
+桥 bb_plj110_sms_event 入队 → CommCenter QMUX 读走（= 设备日志 "host read"）
   → qmi::ClientRouter 按 (WMS, msg 0x0001) 分发
   → QMISMSCommandDriver registerIndications_sync::$_1 handler
       ├─ 门 A：(driver+0x70 成员, slot) 导入查询 bit0=1
@@ -58,7 +60,7 @@ consumer 按原厂语义直接日志/返回、永不调用 ACK callback，于是
   → QMISMSCommandDriver::sendAck(...)：**无阻塞门**，被调即组帧发送
     QMI WMS msg 0x37（必备 TLV1 = {txn, format!=0 标志, 失败字节}；
     可选 TLV 0x12 = boolC；失败时 TLV 0x11 = cause 2/3 + code 102/103）
-  → 桥 bb_x9_sms_ack_result 收下 → 回 MTK 层 ACK，所有权释放
+  → 桥 bb_plj110_sms_ack_result 收下 → 回 MTK 层 ACK，所有权释放
 ```
 
 要点：除 status 9 与 callback 未被调用两种情形外，**任何** callback
@@ -72,8 +74,8 @@ consumer 按原厂语义直接日志/返回、永不调用 ACK callback，于是
 | format 值错 | MessageFormat 表（asString @ VA 0x20dd1f380）：6 = GW Point to Point，桥发 6 正确；7 才是广播支 |
 | ack_indicator 语义反了导致 callback 门关 | 门字节 +0x41 = (ack_indicator==0)，由 handler 在构造 __func 时逐指令确认；桥发 0 → 门开。sendAck 本体无任何阻塞门 |
 | TLV 形制不合 | 桥帧（0x11 值 = ack u8 / txn u32 / format u8 / len u16 / SMSC+TPDU；附加 0x12=1、0x16=0）与原厂 parseField 逐字节一致（先行结论复核通过）；0x12 不被 handler 读取，无害 |
-| PDU 形态错 | in.pdu 为标准 PDU 形态（pdu[0]=SMSC 长度，pdu[pdu[0]+1] 为首 TPDU 字节，MTI=0 DELIVER）；桥分类 x9ms_pdu_class 与路由均已在设备上走通（帧确被入队并读走） |
-| handler 没注册 / 订阅没武装 | 设备日志实锤：`X9 SMS: SIM1/SIM2 event subscription MT 1 MWI 1`（24.361s）——CommCenter 对双卡都发了 WMS Set Event Report 且 MT=1；registerEvents 用的与 handler 入口同款 (driver+0x70, slot) 门在双卡均通过 |
+| PDU 形态错 | in.pdu 为标准 PDU 形态（pdu[0]=SMSC 长度，pdu[pdu[0]+1] 为首 TPDU 字节，MTI=0 DELIVER）；桥分类 plj110ms_pdu_class 与路由均已在设备上走通（帧确被入队并读走） |
+| handler 没注册 / 订阅没武装 | 设备日志实锤：`PLJ110 SMS: SIM1/SIM2 event subscription MT 1 MWI 1`（24.361s）——CommCenter 对双卡都发了 WMS Set Event Report 且 MT=1；registerEvents 用的与 handler 入口同款 (driver+0x70, slot) 门在双卡均通过 |
 | details 构造与原厂不等价 | MTSmsDetails ctor 的全部入参（slot、常数 1、format 映射、PDU 向量、0、ack_ind==0）均由原厂 handler 代码从解析结果派生，我们的帧解析结果与真机帧同值 → details 必同值；"decoder class (+8) 被映射坏"随之证伪 |
 | status 9 静默 | 9 = CMASSuccess，由 CMAS/ETWS 类路径产生；普通 SMS-DELIVER 在 consumer 内的 status 演化只有 4→5（decoder class 2 / SIM-download / details+4==2）或 4→7（语音信箱指示），到不了 9 |
 | callback 是空 std::function | callback 由 handler 现场构造 __func 后随提交传入，槽 +0x18 即 __func 指针，非空；提交面为进程内 dylib（libCommCenterMCommandDrivers 由 CommCenter 进程加载），不存在跨进程丢函数的序列化边界 |
@@ -125,13 +127,13 @@ parser-model 报告的开放端：Controller+9c0 的外部 consumer/supplier
   进步骤 2，不重复尝试。
 
 ### 步骤 2（小代码）：桥侧合成 PDU A/B
-- 实现：新门控 `x9_sms_synth`（默认关，纯诊断，不与"修好默认开"
+- 实现：新门控 `plj110_sms_synth`（默认关，纯诊断，不与"修好默认开"
   口径冲突——它不是功能开关）。SIM2 host-ready 后 5s，用与
-  `x9m_deliver` **完全相同**的构帧/入队路径（抽共用 helper，禁止
+  `plj110m_deliver` **完全相同**的构帧/入队路径（抽共用 helper，禁止
   另写一份构帧）注入一条教科书合法的 SMS-DELIVER（固定字节：
   常用 SMSC + GSM7 默认字母表纯文本、无 UDH），token 走原生分配器，
   sim=SIM2，ind 语义与真实 4602/8601 路径一致。
-- 判读（30s 窗口，看既有 X9M_ACK/所有权行）：
+- 判读（30s 窗口，看既有 PLJ110M_ACK/所有权行）：
   - 合成帧拿到 host ACK（0x37 到达）→ 真实帧的 **PDU 内容**是缺口
     （G1 的内容子因）：下一步逐字节 diff 真实捕获 PDU 与合成 PDU
     （首疑 SMSC 的 TON/NPI 与长度口径），桥侧可修，届时转 (a) 路线。
@@ -139,12 +141,12 @@ parser-model 报告的开放端：Controller+9c0 的外部 consumer/supplier
     桥侧无可改，进步骤 3 或转 producer 静态资格。
 
 ### 步骤 3（前两步仍分不开 G1/G2 时）：CommCenter 诊断 dylib
-- 沿 X9BTAudioDiag 的 GOT 重绑定先例做只读诊断 dylib，注入
+- 沿 PLJ110BTAudioDiag 的 GOT 重绑定先例做只读诊断 dylib，注入
   CommCenter，挂 libCommCenterMCommandDrivers 的**导入发送路径**
   （sendAck 最终经导入的 QMI client 发送调用出帧），按
   (service=WMS, msg=0x37) 过滤计数并经既有诊断通道回报。
 - 判读：计数 >0 而桥未收到 0x37 → 问题在桥侧 ACK 入队（回炉查
-  bb_x9_sms_ack_result 的准入）；计数 =0 且步骤 1 显示 handler
+  bb_plj110_sms_ack_result 的准入）；计数 =0 且步骤 1 显示 handler
   已运行 → 断点在 handler 门 B 与 consumer 之间，结合步骤 1 的
   consumer 日志行有无分 G2/G1。
 

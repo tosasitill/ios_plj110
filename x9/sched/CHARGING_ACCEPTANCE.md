@@ -1,5 +1,7 @@
 # PLJ110 充电验收
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 ## 先确认版本和证据
 
 - 记录源码提交、系统版本、充电器和线缆类型，以及本轮是主机模拟还是 PLJ110 真机。先用同一组线缆和充电器在原厂系统做对照。不需要为本轮测试更改电流、温控、签名或启动策略。
@@ -19,9 +21,9 @@
 
 拒绝、延迟事件、断线、超时、写入结果不确定、异常温度和停止失败等场景，先在主机模拟，不在实机人为制造电气或热故障。若真实日志只记录到探针或请求阶段，就记录为「未通过」，并注明停在哪一步。
 
-## 共同反馈约束（X9ChargeFeedback.h）
+## 共同反馈约束（PLJ110ChargeFeedback.h）
 
-**未绑定真机。** iOS 电池驱动已提供私有 `X9BatteryChargePort` 的样本回调；
+**未绑定真机。** iOS 电池驱动已提供私有 `PLJ110BatteryChargePort` 的样本回调；
 只有具备完整板级保护的端口所有者才可实例化，并由 PD 与厂商协议共用。
 当前只有类型和采样消费者，不实例化、不对外提供写入入口。时钟统一为
 XNU uptime 毫秒。禁止把合成输入、静态设备树、缓存命令或电量计当作此提供者。
@@ -49,17 +51,17 @@ XNU uptime 毫秒。禁止把合成输入、静态设备树、缓存命令或电
   request 电压及电流，不是测量值；`tcpm_dpm_pd_get_pps_status` 是源端
   独立旁证，不是总输入校准仪表。缺路径所有权、校准或其他输入支路数据，
   不从请求值或泵使能标志推算。
-- `X9InputSampleValid` 仅指**最近一次电量报告中的快照**。协议码
-  `X9InputSampleProtocol`：0 未观测、1 固定 PD、2 PPS、3 SUPERVOOC、4 UFCS。
-  同一前缀 `X9InputSample` 的其余字段为 `UptimeMS`、`ExpiresMS`、`MV`、`MA` 和 `Microwatts`。
+- `PLJ110InputSampleValid` 仅指**最近一次电量报告中的快照**。协议码
+  `PLJ110InputSampleProtocol`：0 未观测、1 固定 PD、2 PPS、3 SUPERVOOC、4 UFCS。
+  同一前缀 `PLJ110InputSample` 的其余字段为 `UptimeMS`、`ExpiresMS`、`MV`、`MA` 和 `Microwatts`。
   输入功率按实测 mV × mA，以 64 位 µW 记录；只在时间窗内解释。样本过期、
-  电量读失败或拔线时撤回。电池侧 `X9BatteryNetMicrowatts` 是有符号 32 位
+  电量读失败或拔线时撤回。电池侧 `PLJ110BatteryNetMicrowatts` 是有符号 32 位
   电量计电压 × 净电流，正值进电池，负值出电池，不是 USB 功率或整包功率。
   不用上述字段伪造系统充电状态。
 
 ## 进入实机验收前
 
-1. 先由原生、独占的共享 EINT/MFD/I²C1 所有者向 `X9ChargeWorker` 提供
+1. 先由原生、独占的共享 EINT/MFD/I²C1 所有者向 `PLJ110ChargeWorker` 提供
    真实映射、共享分发和其他消费者处理，明确板级资源归属与 PM 生命周期，并核验
    接收器初始化、停机和休眠恢复凭据。厂商路径另需可用的 CPA、UFCS/VOOC
    处理器、真实鉴权、主从泵和独立 DP/DM 回读。任一缺失均停在主机验证。

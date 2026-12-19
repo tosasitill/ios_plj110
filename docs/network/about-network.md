@@ -1,5 +1,7 @@
 # iOS 16 / 20H392「关于本机 → 网络」显示逻辑
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 日期：2026-11-11。只读分析原 Apple 组件、已有 214 启动日志与桥源码；未修改设备、系统组件或运行代码。
 
 ## 结论
@@ -93,12 +95,12 @@ LF8339  30.990s  reject service0x3 msg0x0044 txn15 error94
 覆盖约 30.988–99.018 秒。单独的 request 格式只打印了 6 条，不能将其误报为
 只有 6 个事务；拒绝日志和请求摘要的数量不必一致。
 
-`x9/kernel/src/iokit/Kernel/arm/X9QMIAT.inc`：
+`plj110/kernel/src/iokit/Kernel/arm/PLJ110QMIAT.inc`：
 
-- 第 8 行定义 `X9Q_UNSUPPORTED = 94`。
-- `x9q_supported`（626–630 行）NAS 普通查询白名单只有
+- 第 8 行定义 `PLJ110Q_UNSUPPORTED = 94`。
+- `plj110q_supported`（626–630 行）NAS 普通查询白名单只有
   `0x20/0x24/0x4d/0x4f`，没有 `0x44`。
-- 第 724 行未支持请求直接 `x9q_reject(..., X9Q_UNSUPPORTED)`。
+- 第 724 行未支持请求直接 `plj110q_reject(..., PLJ110Q_UNSUPPORTED)`。
 - COPS 解析（501 行起）接受 numeric 格式提取 MCC/MNC 和 AcT，并没有因此完成
   Get PLMN Name 或运营商文本名称更新。
 - 此文件与 214 实跑源码基线 `0e3681b` 无 diff，源码与拒绝日志一致。
@@ -127,16 +129,16 @@ LF8339  30.990s  reject service0x3 msg0x0044 txn15 error94
 
 ## 本地证据与重放
 
-私有目录：`.local/x9/work/about-network-20261111/`。不将 Apple 原文件或设备日志入 Git。
+私有目录：`.local/plj110/work/about-network-20261111/`。不将 Apple 原文件或设备日志入 Git。
 
 ```sh
-python3 .local/x9/work/about-network-20261111/trace.py
-python3 .local/x9/work/about-network-20261111/collect-runtime.py
-git diff 0e3681b -- x9/kernel/src/iokit/Kernel/arm/X9QMIAT.inc
+python3 .local/plj110/work/about-network-20261111/trace.py
+python3 .local/plj110/work/about-network-20261111/collect-runtime.py
+git diff 0e3681b -- plj110/kernel/src/iokit/Kernel/arm/PLJ110QMIAT.inc
 ```
 
 `trace.py` 依赖已有 `cc-5gsa-20H392/macho_evidence.py`、Capstone、本地 dsc 提取树
-与 `/tmp/x9root` 根盘快照的 cache stub islands；不执行 iOS 组件。10 段函数原字节
+与 `/tmp/plj110root` 根盘快照的 cache stub islands；不执行 iOS 组件。10 段函数原字节
 均与现有根盘快照 cache 相同，记录于 `range-verification.json`；这只是快照一致性，
 不是当前设备进程的内存采样。辅助反汇编器会启发式注释 ADRP/LDR，不能将无关
 字符串猜测当作运行证据；上述结论使用明确符号、指令、CFString 和分支。

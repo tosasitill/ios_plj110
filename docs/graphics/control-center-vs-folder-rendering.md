@@ -1,5 +1,7 @@
 # Control Center vs folder/App Library rendering — comparative audit
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Task 10 / investigation E. Read-only source audit; no production code was modified.
 - Audit date: 2026-11-02. Branch `feat/G1Ultra`, HEAD `646b7cd` (runtime/Mesa sources
   unchanged from `681f64e`; the working tree also holds a rev 232 manifest and a
@@ -18,17 +20,17 @@
 
 | Field | Folder / App Library | Control Center |
 |---|---|---|
-| Runtime log | rev 211 + rev 212, `X9 GRAPH` + `X9 FRAME` | **not available** |
+| Runtime log | rev 211 + rev 212, `PLJ110 GRAPH` + `PLJ110 FRAME` | **not available** |
 | Render-target identity per draw | partial: texture trace ID, format, size, mip/slice; no base address | not available |
 | Attachment load/store | captured for the 90 / 142 draws before the per-pair cap | not available |
 | Attachment buffer identity across frames | trace ID + kernel `source id=` (2/3); no address | not available |
-| Scissor / viewport | only under frame capture (`X9 FRAME STATE`); absent from both logs | not available |
+| Scissor / viewport | only under frame capture (`PLJ110 FRAME STATE`); absent from both logs | not available |
 | Damage / present region | none exists in the stack (`damage-tracking-audit.md` §2) | none exists |
 | Framebuffer fetch use | no trace field; inferred only from pass shape | not available |
 | Tile preload / store decision | no trace field; `SOURCE CONFIRMED` code path only | not available |
 | GPU fence / dependency | kernel submit/complete rows, no per-draw fence | not available |
-| Cache operations | kernel-level only (`SweetX9RenderEngine.inc:269-481`) | not available |
-| Per-pixel result | `X9 FRAME` 1024-point sampler only; no dump | one screenshot, opaque RGBA |
+| Cache operations | kernel-level only (`PLJ110RenderEngine.inc:269-481`) | not available |
+| Per-pixel result | `PLJ110 FRAME` 1024-point sampler only; no dump | one screenshot, opaque RGBA |
 
 The rest of this document therefore compares **captured pass data for the folder path**
 against **measured pixel data for Control Center**, and is explicit where the two cannot
@@ -55,7 +57,7 @@ in rev 212, always inside a drawable-sized `load1/store1` pass (e.g. rev 212 id=
 
 ### 2.2 The `attachment_clear` pipeline writes only colour attachment 1
 
-`X9 GRAPH BLEND` logs the pipeline descriptor's `MTLRenderPipelineColorAttachmentDescriptor.writeMask`
+`PLJ110 GRAPH BLEND` logs the pipeline descriptor's `MTLRenderPipelineColorAttachmentDescriptor.writeMask`
 (`NativeBridgeMetalFrontend.mm:1818`). For every `attachment_clear` draw in both runs:
 
 ```
@@ -96,12 +98,12 @@ same targets:
 `CAPTURE`. So the captured healing-side work is: the *blur intermediates* are cleared
 once when the blur is recomputed, later passes load them, and the composite of the
 blurred result is not captured (per-pair cap of six draws,
-`X9RenderGraphCapture.inc:21-25`). Whether the composite redraws the previously
+`PLJ110RenderGraphCapture.inc:21-25`). Whether the composite redraws the previously
 corrupted pixels cannot be shown from this log.
 
 ### 2.4 Attachment lifecycle on the presented surface
 
-`X9 FRAME` gives only the kernel's 32×32 lattice sample of the surface, not per-pixel
+`PLJ110 FRAME` gives only the kernel's 32×32 lattice sample of the surface, not per-pixel
 coverage. In rev 211 both samples around the folder open (`[43.790]` seq 120 and
 `[51.141]` seq 240) report `nonblack=1024 alpha=1024`. In rev 212 the sample at
 `[157.556]` (seq 120, surface id=3) is also `nonblack=1024 alpha=1024`; at
@@ -223,10 +225,10 @@ they do not show the composite. So "the swipe redraws the corrupted region" rema
 
 | Missing datum | Where it would have to be emitted |
 |---|---|
-| per-draw footprint on the presented surface | vertex positions and scissor in `X9 FRAME STATE`, or a small pixel window at the transition (`X9RenderGraphCapture.inc:21`) |
+| per-draw footprint on the presented surface | vertex positions and scissor in `PLJ110 FRAME STATE`, or a small pixel window at the transition (`PLJ110RenderGraphCapture.inc:21`) |
 | which attachment is display-bound | map trace texture ID → IOSurface ID for the pass's c0 when it is presented |
 | per-triangle shading inputs | provoking vertex / varying values for `path_blit_vert_lph`, not traced today |
-| CC pass structure | an `X9 GRAPH` capture with Control Center open, after raising the per-pair cap or selecting a pixel window |
+| CC pass structure | an `PLJ110 GRAPH` capture with Control Center open, after raising the per-pair cap or selecting a pixel window |
 | redraw proof | a pre/post pixel window over the corrupted region across the swipe |
 
 Until then the comparison supports a per-quad shading explanation for Control Center

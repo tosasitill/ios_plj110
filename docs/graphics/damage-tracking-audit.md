@@ -1,11 +1,13 @@
 # Damage Tracking and Partial Rendering Audit
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Task 10 / investigation B. Read-only source audit; no production code was modified.
 - Audit date: 2026-11-02. Branch `feat/G1Ultra`, HEAD `646b7cd` (runtime/Mesa sources
   unchanged from `681f64e`; the working tree also holds a rev 232 manifest and a
   frontend histogram edit that are outside this audit).
-- Sources: `metal2vulkan-pan205-source` (runtime), X9 Mesa `mesa-source` (PanVK v14 +
-  panfrost), `x9/metal/General` (Metal frontend), `x9/kernel` (framebuffer sampler).
+- Sources: `metal2vulkan-pan205-source` (runtime), PLJ110 Mesa `mesa-source` (PanVK v14 +
+  panfrost), `plj110/metal/General` (Metal frontend), `plj110/kernel` (framebuffer sampler).
 - Evidence tags: `SOURCE CONFIRMED` = read at the cited line; `CAPTURE` = read from a
   local runtime log; `INFERENCE` = follows from source but not measured; `UNKNOWN` =
   needs instrumentation that does not exist.
@@ -29,22 +31,22 @@ draw at the transition moments.
 
 | Layer | Damage region? | Evidence |
 |---|---|---|
-| CoreAnimation / backboardd | Not exposed to this stack | No `presentRegion`, `damage`, `updateRegion` or `setNeedsDisplayInRect` handling in `x9/metal/General`; the frontend records surfaces (`_surfaces`) but never a region (`NativeBridgeMetalFrontend.mm:1142-1184`) `SOURCE CONFIRMED` |
-| X9 Metal frontend → runtime | None | `setScissorRect:` forwards one rectangle; there is no region API in the MTL surface (`NativeBridgeMetalFrontend.mm:900-909`) `SOURCE CONFIRMED` |
+| CoreAnimation / backboardd | Not exposed to this stack | No `presentRegion`, `damage`, `updateRegion` or `setNeedsDisplayInRect` handling in `plj110/metal/General`; the frontend records surfaces (`_surfaces`) but never a region (`NativeBridgeMetalFrontend.mm:1142-1184`) `SOURCE CONFIRMED` |
+| PLJ110 Metal frontend → runtime | None | `setScissorRect:` forwards one rectangle; there is no region API in the MTL surface (`NativeBridgeMetalFrontend.mm:900-909`) `SOURCE CONFIRMED` |
 | metal2vulkan runtime | None | The Vulkan render area is the smallest attachment extent (`render_pass.rs:1392-1427`, `render.rs:5025-5029`); no region enters `PassLayout` `SOURCE CONFIRMED` |
 | Mesa WSI (Metal backend) | Accepted, then **discarded** | `wsi_metal_swapchain_queue_present(..., const VkPresentRegionKHR *damage)` never reads `damage` (`wsi_common_metal.c:688-723`); generic WSI only forwards it (`wsi_common.c:2901-2907`) `SOURCE CONFIRMED` |
 | PanVK | None | No software dirty-tile mask; incremental rendering exists only for tiler OOM (§5) `SOURCE CONFIRMED` |
-| X9 kernel display | None | The panel copy samples a 32×32 grid of points and composites whole layers (`SweetFramebuffer.cpp:1154-1168, 1847-1860`) `SOURCE CONFIRMED` |
+| PLJ110 kernel display | None | The panel copy samples a 32×32 grid of points and composites whole layers (`PLJ110Framebuffer.cpp:1154-1168, 1847-1860`) `SOURCE CONFIRMED` |
 
 Two supporting facts:
 
 - `VK_KHR_incremental_present` is advertised by PanVK
   (`panvk_vX_physical_device.c:125`), but that only means `wsi_common_queue_present`
-  may receive a region. The X9 path has no consumer, and the Metal WSI backend
+  may receive a region. The PLJ110 path has no consumer, and the Metal WSI backend
   ignores the pointer. Advertising the extension therefore does not create partial
   presentation. `SOURCE CONFIRMED`.
 - The runtime has a debug-only pixel window (`tracePixelSelect`,
-  `X9RenderGraphCapture.inc:16`). It selects what is logged, never what is rendered.
+  `PLJ110RenderGraphCapture.inc:16`). It selects what is logged, never what is rendered.
 
 ## 3. What per-draw region control exists
 
@@ -116,11 +118,11 @@ Everything else is full-attachment:
 
 ## 6. Captured evidence
 
-Method: parse `X9 GRAPH PASS` from the two logs. `MTLLoadAction` `0`=DontCare,
+Method: parse `PLJ110 GRAPH PASS` from the two logs. `MTLLoadAction` `0`=DontCare,
 `1`=Load, `2`=Clear; `MTLStoreAction` `0`=DontCare, `1`=Store
 (`NativeBridgeMetalFrontend.mm:1171-1176`). The capture caps at six draws per
 vertex/fragment pair unless a pixel window is selected
-(`X9RenderGraphCapture.inc:25`), and starts at the first blur draw (`:21`).
+(`PLJ110RenderGraphCapture.inc:25`), and starts at the first blur draw (`:21`).
 
 ### 6.1 Folder run, rev 211 (`.local/analysis-blur211/runtime.raw.log`)
 
@@ -174,7 +176,7 @@ builds the quad from `vertex_id & 1` and `vertex_id & 2` over an `AxisAlignedRec
 (`path_blit_vert_lph.ll:11-51`). `CAPTURE` + `SOURCE CONFIRMED`.
 
 The pipeline state for this draw, however, is `c0 mask0` / `c1 mask15`
-(`X9 GRAPH BLEND`, same id). `MTLColorWriteMask` 0 is `None`, so **the draw does not
+(`PLJ110 GRAPH BLEND`, same id). `MTLColorWriteMask` 0 is `None`, so **the draw does not
 write colour attachment 0**; it writes zeros only to colour attachment 1, whose pass
 state is `DontCare`/`DontCare`. This holds for all six rev 211 and eight rev 212
 occurrences. `CAPTURE`, enum meaning `SOURCE CONFIRMED`.
@@ -185,7 +187,7 @@ Consequences, stated at the level the evidence supports:
    colour 0 target. The earlier reading of this section — "the compositor clears the
    presented surface by drawing a two-triangle quad" — is **not supported** by the
    pipeline state and is withdrawn.
-2. Which attachment is presented is not instrumented (`X9 GRAPH PASS` logs texture
+2. Which attachment is presented is not instrumented (`PLJ110 GRAPH PASS` logs texture
    IDs, not IOSurface IDs), so the asymmetric write mask is `UNKNOWN` in intent.
 3. The quad's geometry (two triangles sharing the bottom-left → top-right diagonal)
    still matches the measured Control Center seam orientation
@@ -222,16 +224,16 @@ different histories, and the existing logs cannot separate them:
 
 Missing instrumentation, each with the reason it cannot be substituted:
 
-- **No per-draw pixel footprint.** `X9 FRAME DRAW` records primitive type and count,
-  not the pixels covered (`X9FrameCapture.inc:344-367`), and it did not run in either
-  capture (no `X9 FRAME DRAW` rows). Vertex positions exist only as logged hex under
+- **No per-draw pixel footprint.** `PLJ110 FRAME DRAW` records primitive type and count,
+  not the pixels covered (`PLJ110FrameCapture.inc:344-367`), and it did not run in either
+  capture (no `PLJ110 FRAME DRAW` rows). Vertex positions exist only as logged hex under
   frame capture.
 - **No surface diff across frames.** The kernel sampler reads 1024 points on a 32×32
-  lattice (`SweetFramebuffer.cpp:1160-1166`). A triangular region of tens of thousands
+  lattice (`PLJ110Framebuffer.cpp:1160-1166`). A triangular region of tens of thousands
   of pixels can fall entirely between samples; `nonblack=1024 alpha=1024` does not
   mean the frame was correct.
-- **Probe gating.** `X9 FRAME destination` is emitted only while `x9_probe` is set,
-  which is enabled by a black/non-black transition (`SweetFramebuffer.cpp:1876-1889`).
+- **Probe gating.** `PLJ110 FRAME destination` is emitted only while `plj110_probe` is set,
+  which is enabled by a black/non-black transition (`PLJ110Framebuffer.cpp:1876-1889`).
   Neither capture has destination samples at the folder or swipe event.
 - **No damage rects** exist to compare against (§2).
 - **No tile write mask.** PanVK does not expose which tiles a pass dirtied; the

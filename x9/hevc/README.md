@@ -1,4 +1,6 @@
-# X9 · HEVC 视频与 HEIF 图像
+# PLJ110 · HEVC 视频与 HEIF 图像
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 真机 HEVC/HEIF 硬解 ready=0，缺 MM-SMMU authority，不用 stub 伪造授权。下文 Mac 编码/回读结果与真机解码无关。
 
@@ -16,6 +18,6 @@ PLJ110 已有系统级编解码。** 真机 r94 的[相机流](../camera/README.
 和 macOS 14.4 或更新的 SDK 运行，不需要连接手机或提供个人照片：
 
 ```sh
-x9/hevc/encode27/run.sh
-x9/hevc/export27/run.sh
+plj110/hevc/encode27/run.sh
+plj110/hevc/export27/run.sh
 ```

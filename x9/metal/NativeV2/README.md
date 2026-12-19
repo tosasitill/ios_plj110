@@ -1,9 +1,11 @@
-# NativeMetal V2 (Mali) — X9 direct Metal line
+# NativeMetal V2 (Mali) — PLJ110 direct Metal line
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 下文修订号 2103 与 r96/r2084 记录为历史。r2156 GPU 3286/3286 完成，presented 约 38.8 fps（活跃窗），fence 解耦已进镜像，滑动验收未过。
 
-Current plugin revision (2026-12-15): **2103** (`x9/kernel/generated/x9_render_external_manifest.h`);
-the r2083 / r2084 records below are historical device runs. iOS 27 builds go through `./plj` ([x9/build/PLJ.md](../../build/PLJ.md)).
+Current plugin revision (2026-12-15): **2103** (`plj110/kernel/generated/plj110_render_external_manifest.h`);
+the r2083 / r2084 records below are historical device runs. iOS 27 builds go through `./plj110` ([plj110/build/PLJ110.md](../../build/PLJ110.md)).
 
 ## r96 / r2084：真机卡顿与着色器缓存（2026-12-15）
 
@@ -23,9 +25,9 @@ r96 的一个长样本（2,521.9 ms）与 35.431–37.950 秒的熄屏区间重�
 应用迟迟未交帧，不能用这些数字排除交互卡顿。
 
 **本轮之后的主机修复。** r96 的 `backboardd`、`SpringBoard`、`cameracaptured`
-等 6 个进程报 `cache=off`。`-21` 是编译器的 `X9NMC_ERR_IO`，此处对应
-`x9nm_cache_open` 初始化用户目录下的 `v3` 失败，不是系统 errno。
-[缓存目录处理](cpp/air-to-nir/src/x9nm_cache_dirs.hpp)改为先创建缺失的末级目录，
+等 6 个进程报 `cache=off`。`-21` 是编译器的 `PLJ110NMC_ERR_IO`，此处对应
+`plj110nm_cache_open` 初始化用户目录下的 `v3` 失败，不是系统 errno。
+[缓存目录处理](cpp/air-to-nir/src/plj110nm_cache_dirs.hpp)改为先创建缺失的末级目录，
 只在父目录确实缺失时向上查找，并重试被中断的调用。权限拒绝或路径被普通文件
 占用仍会失败。两种可复现的误失败已在 Mac 排除，日志没有记录本机失败时的
 errno，尚未验证 r96 的缓存是否会恢复或卡顿是否改善。
@@ -37,15 +39,15 @@ cd cpp
 testdir=$(mktemp -d)
 clang++ -std=c++20 -O1 -Wall -Wextra -Werror -Wl,-dead_strip \
   -fsanitize=address,undefined -fno-omit-frame-pointer \
-  -Iinclude -Iair-to-nir/include -Iair-to-nir/src tests/test_x9nm_cache_dirs.cpp \
-  air-to-nir/src/x9nm_cache.cpp -o "$testdir/cache-dirs" && "$testdir/cache-dirs"
+  -Iinclude -Iair-to-nir/include -Iair-to-nir/src tests/test_plj110nm_cache_dirs.cpp \
+  air-to-nir/src/plj110nm_cache.cpp -o "$testdir/cache-dirs" && "$testdir/cache-dirs"
 ```
 
 ## 24A446：2D 颜色视图与自动堆
 
 `backboardd` 对 110×14、170×72、170×74 的 RGBA16Float 2D 视图报告
 `invalid argument: view usage`，相邻的根纹理记录均为 `usage=0x10005`。
-[视图和堆布局](objc/X9NMV2TextureUsage.h)只把 BGRA8Unorm / RGBA16Float 的 **2D、0x10005**
+[视图和堆布局](objc/PLJ110NMV2TextureUsage.h)只把 BGRA8Unorm / RGBA16Float 的 **2D、0x10005**
 映射为规划器的 ShaderRead | RenderTarget；不改对外 usage，不泛化到其他位、类型或格式。
 Rust 仍会拒绝未经转换的私有位。这能解释这些视图被拒，不能据此判定壁纸过曝或新增失败已修好。
 
@@ -55,12 +57,12 @@ Rust 仍会拒绝未经转换的私有位。这能解释这些视图被拒，不
 export DEVELOPER_DIR=/Library/Developer/CommandLineTools
 export SDKROOT=$(xcrun --sdk macosx --show-sdk-path)
 export CARGO_TARGET_DIR="$PWD/rust/target"
-cargo build --offline --locked --manifest-path rust/Cargo.toml -p x9nm-ffi &&
+cargo build --offline --locked --manifest-path rust/Cargo.toml -p plj110nm-ffi &&
 xcrun --sdk macosx clang++ -std=c++17 -fobjc-arc -fblocks -Iobjc -fsanitize=address,undefined \
   tools/tests/test_heap_layout_host.mm -framework Foundation -framework Metal \
-  "$CARGO_TARGET_DIR/debug/libx9nm_ffi.a" -o "$CARGO_TARGET_DIR/heap-test" &&
+  "$CARGO_TARGET_DIR/debug/libplj110nm_ffi.a" -o "$CARGO_TARGET_DIR/heap-test" &&
 "$CARGO_TARGET_DIR/heap-test"
-cargo test --offline --locked --manifest-path rust/Cargo.toml -p x9nm-plan backboard_color_targets
+cargo test --offline --locked --manifest-path rust/Cargo.toml -p plj110nm-plan backboard_color_targets
 ```
 
 ## Objective-C++ 前端：回调与编译线程
@@ -71,7 +73,7 @@ cargo test --offline --locked --manifest-path rust/Cargo.toml -p x9nm-plan backb
   回调数组在持锁注册时才分配。没有 scheduled 回调时仍通知等待者，但不投递空任务。
   IOSurface 回写即使是唯一回调，也要在客户完成回调读取之前执行。
 - [复用大栈线程](https://github.com/UniXNU/NativeMetal/commit/078fad79b2123d9fb2c809a9a027bb40c7a35a01)：
-  X9 只有一个 MSL 服务，不能直接套用多服务并行。首次缓存未命中才启动一个串行线程，
+  PLJ110 只有一个 MSL 服务，不能直接套用多服务并行。首次缓存未命中才启动一个串行线程，
   每个请求同步交接、独立释放临时对象，空闲时阻塞。每个启动过线程的进程保留一个
   16 MiB 虚拟栈直至销毁；这不是常驻物理内存实测值。缓存格式、命中路径和回复校验不变。
 
@@ -104,7 +106,7 @@ iconservicesagent 都拿到了 NativeV2 设备。启动后 56.349 秒结束的 2
 这些用例不驱动手机 GPU，也未证明上述缺陷就是真机闪烁或黑屏的原因。
 
 ```sh
-cargo test --offline --locked -q -p x9nm-plan -p x9nm-ffi
+cargo test --offline --locked -q -p plj110nm-plan -p plj110nm-ffi
 ```
 
 [主机 A/B 方法与结果](#host-coverage-and-performance-comparison)使用的是更早的两个版本，
@@ -119,7 +121,7 @@ alone cannot establish the cause of the MMU fault.
 
 Since 2078 the driver leaves the diagnostic test queue, MSL test draws, shader success logs,
 private-target blits, tiler readbacks and pre-draw instrumentation off by
-default. Add the exact boot token `x9_gpu_diag=1` to enable diagnostics at boot.
+default. Add the exact boot token `plj110_gpu_diag=1` to enable diagnostics at boot.
 The explicit submission dump API, error reporting, fault snapshots and
 56×56 timeout guard work independently. Compare real workloads with the same
 settings. The display tick counter alone cannot establish delivered FPS.
@@ -144,25 +146,25 @@ complete on the GPU. Earlier host-only qualification below is historical.
 
 ## Architecture
 
-The [dedicated V2 factory](plugin/X9NMV2PluginFactory.mm) used by the 2001+
+The [dedicated V2 factory](plugin/PLJ110NMV2PluginFactory.mm) used by the 2001+
 line does not contain the legacy metal2vulkan/PanVK backend. Earlier mixed
 bundles used a runtime selector. See the [backend overview](../README.md).
 
 ```
 Apple Metal API (backboardd / SpringBoard / QuartzCore / apps)
    │
-objc/X9NativeMetalV2.mm     dynamic _MTLDevice subclass "X9NMV2MetalDevice", queues, command buffers, events
-objc/X9NMV2Resources.mm     MTLBuffer / MTLTexture / MTLHeap / MTLResidencySet, IOSurface roots, memory pressure
-objc/X9NMV2Internal.h       private interfaces shared by the .mm files
-objc/X9NMV2Backend.mm       the only IOKit seam: SweetX9Render user client -> X9nmBackendOps
-   │  x9nm_* C ABI v0 (objc/x9nm.h)
-rust/x9nm-ffi               device, shared render group, CS ring, submission timeline, event holds,
+objc/PLJ110NativeMetalV2.mm     dynamic _MTLDevice subclass "PLJ110NMV2MetalDevice", queues, command buffers, events
+objc/PLJ110NMV2Resources.mm     MTLBuffer / MTLTexture / MTLHeap / MTLResidencySet, IOSurface roots, memory pressure
+objc/PLJ110NMV2Internal.h       private interfaces shared by the .mm files
+objc/PLJ110NMV2Backend.mm       the only IOKit seam: PLJ110Render user client -> PLJ110NmBackendOps
+   │  plj110nm_* C ABI v0 (objc/plj110nm.h)
+rust/plj110nm-ffi               device, shared render group, CS ring, submission timeline, event holds,
                             resource layer (BOs, slabs, pool, heaps, purgeable, residency, IOSurface root/shadow)
-rust/x9nm-plan              CommandPlan arena + checked reader, fence/event tables, VA allocator, CSF encoder, emitter
-rust/x9nm-schema            generated #[repr(C)] bindings
+rust/plj110nm-plan              CommandPlan arena + checked reader, fence/event tables, VA allocator, CSF encoder, emitter
+rust/plj110nm-schema            generated #[repr(C)] bindings
 schema/*.schema             the four contracts (single source of truth; tools/gen_schema.py)
    │
-SweetX9Render (kernel: ABI v1 ops 0-14 unchanged; v2 ops in SweetX9RenderV2.inc, records generated into X9RenderABIv2.h)
+PLJ110Render (kernel: ABI v1 ops 0-14 unchanged; v2 ops in PLJ110RenderV2.inc, records generated into PLJ110RenderABIv2.h)
 ```
 
 Reference design: UniXNU/NativeMetal `f884d7ea` (NativeMetal V2, not AdrenoMetal). Only
@@ -173,13 +175,13 @@ contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, G
 | Piece | State |
 |---|---|
 | Four contracts (`schema/`), C headers + Rust bindings generated | done; `gen_schema.py --verify`: 182 layout rows agree across JSON, cc `offsetof`, Rust `offset_of!` |
-| `x9nm_*` C ABI v0 (26 functions) | done; `check_ffi_header.py` keeps `objc/x9nm.h` in step |
+| `plj110nm_*` C ABI v0 (26 functions) | done; `check_ffi_header.py` keeps `objc/plj110nm.h` in step |
 | Queues decoupled from CSG slots | done in user space: one render group per device, queues are planner FIFOs (kernel lease model is Phase 4) |
 | Empty / sync-only command buffer -> real CSF submission (1 NOP word; kernel adds CALL/WAIT/SYNC_SET64) | done, mock-kernel tested |
 | MTLEvent / MTLSharedEvent: wait-before-signal holds, per-queue commit order, CPU signal releases, listeners | done, mock-kernel tested; cross-process handles are P2 |
 | Bounded fence wait (30 s, `NATIVE_METAL_FENCE_WAIT_TIMEOUT_MS` clamped 1–120 s) | done |
 | Device reconciliation (`docs/reconciliation/MTLDevice.tsv`) | see the current numbers from `tools/reconcile.py` |
-| Encoders, resources, compiler, present | refused honestly (nil encoder / refused commit), counted in `x9nmv2_status` |
+| Encoders, resources, compiler, present | refused honestly (nil encoder / refused commit), counted in `plj110nmv2_status` |
 
 ## Phase 2 snapshot (historical)
 
@@ -194,8 +196,8 @@ contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, G
 | IOSurface: one root import of the whole mapping per surface; shadow only for planes the GPU cannot address in place; `IOSurfaceGetSeed`-gated refresh, write-back after GPU writes | done, mock-kernel tested |
 | YCbCr: native per-plane formats for 420v/420f/x420/xf20/422v/422f (R8+RG8, R16+RG16) | done |
 | MTLResidencySet + queue attach (lifetime through every commit) | done (iOS 18 protocol attached at run time; iOS 16 clients never call it) |
-| Cross-process MTLSharedEvent handles over IOSurfaceSharedEvent | done in the frontend; needs the kernel's `x9_surf_events` path, otherwise honest nil |
-| Kernel ABI v2: QUERY_CAPS2, IMPORT_IOSURFACE_ROOT (caller's own mapping only), RESIDENCY_COMMIT (handle validation), FENCE_TIMELINE query | done; `x9/tools/tests/x9_render_v2_host.cpp` runs the real include against stubs. SUBMIT_PLAN (P4) and ALLOC_SCANOUT (P5) still answer Unsupported |
+| Cross-process MTLSharedEvent handles over IOSurfaceSharedEvent | done in the frontend; needs the kernel's `plj110_surf_events` path, otherwise honest nil |
+| Kernel ABI v2: QUERY_CAPS2, IMPORT_IOSURFACE_ROOT (caller's own mapping only), RESIDENCY_COMMIT (handle validation), FENCE_TIMELINE query | done; `plj110/tools/tests/plj110_render_v2_host.cpp` runs the real include against stubs. SUBMIT_PLAN (P4) and ALLOC_SCANOUT (P5) still answer Unsupported |
 
 ## Checks
 
@@ -203,16 +205,16 @@ contracts and structure are carried over; no Adreno code (IR3, PM4, UBWC/GMEM, G
 tools/run_host_checks.sh     # gen_schema --verify, check_ffi_header, reconcile --check, cargo test -D warnings, kernel v2 host fixture
 ```
 
-The ObjC++ files need the iOS SDK (Mac build through `x9/build/scripts/build-general-metal.py`,
+The ObjC++ files need the iOS SDK (Mac build through `plj110/build/scripts/build-general-metal.py`,
 which also runs the schema/header checks). The 2078 arm64e build passed these checks.
 
 ### Host coverage and performance comparison
 
-From `x9/metal/NativeV2/rust`:
+From `plj110/metal/NativeV2/rust`:
 
 ```sh
-cargo test --offline --locked -p x9nm-ffi recorded_damage
-cargo test --offline --release --locked -p x9nm-ffi perf_ffi_baseline -- --ignored --nocapture
+cargo test --offline --locked -p plj110nm-ffi recorded_damage
+cargo test --offline --release --locked -p plj110nm-ffi perf_ffi_baseline -- --ignored --nocapture
 ```
 
 The recorded-ABI regression submits pairs of frames before waiting. It checks
@@ -244,13 +246,13 @@ delivery, visual correctness and energy still require separate measurement.
 
 - A new-line draw needs Phase 3 (AIR->NIR->Mali) and Phase 4 (encoders). Until then the
   64x64 triangle probe can only pass on the legacy line; Phase 1's device acceptance is the
-  self-test (`X9 NMV2: selftest PASS`).
+  self-test (`PLJ110 NMV2: selftest PASS`).
 - iOS 16.7's Metal.framework predates `MTLResidencySet` and the MTL4 protocols (iOS 18+). The
   ResidencySet object will exist for the contract, but no iOS 16 client calls it.
   The `ios16` column of the reconciliation table stays `unverified` until it is filled from the iOS 16.7 SDK / dyld cache.
-- The bundle can carry only one Rust runtime, so `x9nm-ffi` is linked as an rlib into the existing
-  bridge staticlib (`extern crate x9nm_ffi` in `../General/bridge/NativeMetalBridge.rs`). Phase 6
-  removes metal2vulkan/PanVK, and x9nm-ffi then becomes the staticlib itself.
+- The bundle can carry only one Rust runtime, so `plj110nm-ffi` is linked as an rlib into the existing
+  bridge staticlib (`extern crate plj110nm_ffi` in `../General/bridge/NativeMetalBridge.rs`). Phase 6
+  removes metal2vulkan/PanVK, and plj110nm-ffi then becomes the staticlib itself.
 - NativeMetal's `cpp/air-to-nir` is MIT, and everything except `ir3_pipeline.cpp` is a Mesa-NIR front end
   (bitcode reader, AIR metadata, AIR->NIR). It is the starting point for Phase 3, with the Panfrost/Bifrost
   backend in place of IR3.
@@ -261,11 +263,11 @@ New-line plugin revisions use their own range starting at **2001** (legacy line:
 For 24A446, build the compiler with `ARCH=arm64e BUILD_DIR=build-ios-arm64e`
 and the matching arm64e Mesa libraries. With the Xcode developer directory selected,
 set `SDKROOT=$(xcrun --sdk macosx --show-sdk-path)` in the environment and run
-`python3.13 -I x9/build/build.py plugins --revision N --plugin-arch arm64e --name NAME`
+`python3.13 -I plj110/build/build.py plugins --revision N --plugin-arch arm64e --name NAME`
 from the repository root. This path needs rust-src for Rust 1.98.0 and llvm-objcopy.
 It adapts Rust indirect calls and callbacks for arm64e before signing. The default
 arm64 build remains for iOS 16. Each new package requires a kernel with its matching
-allowlist and a separately authorized mailbox update (`./plj mailbox` runs this build and updates the
+allowlist and a separately authorized mailbox update (`./plj110 mailbox` runs this build and updates the
 tracked allowlist for iOS 27).
 
 ### Command history and IOSurface pitch

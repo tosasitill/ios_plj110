@@ -1,6 +1,8 @@
 # NativeMetal V2 emitter (compute and blit)
 
-The planner (`rust/x9nm-plan`) lowers a recorded batch into Mali v14 CSF streams. Render passes (with or without
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
+The planner (`rust/plj110nm-plan`) lowers a recorded batch into Mali v14 CSF streams. Render passes (with or without
 draws), direct and indirect draws, and batches that mix render passes with compute or blit work are lowered (see
 "Render passes and draws" and "Mixed batches"). Sync-only batches (barriers, ranges, events) take the Phase 1 path
 and produce the same stream as before.
@@ -51,12 +53,12 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - `ComputeProps::from_caps` uses the kernel capability registers with defaults for absent fields. The highest
   set bit of the shader-present mask supplies `CORE_MAX_ID` for vertex, fragment and frame shaders. For
   example, mask `0x3300ff` has 12 active cores and a highest ID of 21, so the TLS allocation spans 22 IDs.
-- TLS and WLS sizing: the rounding and instance arithmetic are mirrored from PanVK but not measured on X9.
+- TLS and WLS sizing: the rounding and instance arithmetic are mirrored from PanVK but not measured on PLJ110.
 - RESOURCE table alignment: the table is assumed to need only 1-byte alignment in the upload window.
 - Dynamic threadgroup memory layout: the offset of each threadgroup-memory binding is not checked against
   a shader that reads it.
 - Serialization: the per-dispatch wait is conservative; no overlap between dispatches is attempted.
-- Image write entry: `META_WRITE_ENTRY = 1` is hard-coded because `X9nmShaderInfo` does not report it yet.
+- Image write entry: `META_WRITE_ENTRY = 1` is hard-coded because `PLJ110NmShaderInfo` does not report it yet.
 - Grid-size sysval: the compiler enum does not expose it, so indirect dispatch relies on the group counts
   loaded into the job size registers instead.
 
@@ -68,7 +70,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Depth-only pipelines (no fragment stage), rasterization-disabled draws,
   indirect draws with triangle fill mode Lines, culled draws with triangle fill mode Lines, and blend targets that need
   a blend shader (or take a non-uniform blend constant) while the fragment shader was not compiled with
-  X9NMC_FLAG_BLEND_DESCRIPTORS (see "Blend shaders" below). Line primitives and triangle fill mode Lines are lowered
+  PLJ110NMC_FLAG_BLEND_DESCRIPTORS (see "Blend shaders" below). Line primitives and triangle fill mode Lines are lowered
   (see "Lines and triangle line fill").
 - Boolean occlusion (SET_VISIBILITY_RESULT mode boolean) and counting results without a visibility buffer.
 - Explicit render pass tile sizes.
@@ -126,7 +128,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   texture is refused (`Unsupported`). Plane views encode exactly like a standalone texture of that format at the plane
   offset (test `plane_views_encode_like_the_standalone_planes`).
 - Frontend: the depth slot takes a Depth32Float view and the stencil slot a Stencil8 view of the combined texture
-  (ObjC `x9nmv2_attachment` with `newTextureViewWithPixelFormat`; `X9NMV2Resources` creates the plane views with the
+  (ObjC `plj110nmv2_attachment` with `newTextureViewWithPixelFormat`; `PLJ110NMV2Resources` creates the plane views with the
   plane offset in its own layout). The planner then sees two separate planes, so the Mali ZS_CRC targets get their
   own base and stride as for separate textures.
 - Clear, store and LOAD preload behave as for separate planes (the preload samples each plane view).
@@ -169,17 +171,17 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 
 ## Blend shaders
 
-- Compiler: `x9nm_compile_blend` (`X9nmcBlendKey`, cpp/include/x9nm_compiler.h) builds the blend shader of one colour
+- Compiler: `plj110nm_compile_blend` (`PLJ110NmcBlendKey`, cpp/include/plj110nm_compiler.h) builds the blend shader of one colour
   target like PanVK `pan_blend_create_shader` (src/panfrost/lib/pan_blend.c): `nir_load_blend_input_pan` for the source,
   `nir_load_tile_pan` for the destination, `nir_color_blend` with the Metal equation (min/max, saturate, constant
   factors, dual-source when src1_type is given), `nir_blend_pan` with the internal OPAQUE descriptor (`internal_desc`), and
   `nir_blend_return_pan`. The blend constant is lowered to push words 0:3 (PanVK `lower_load_blend_const`), so the
   shader does not depend on the constant value. The compile sets `is_blend` (Panfrost `pan_compile_inputs.is_blend`).
-- Provider: ABI 3 adds `X9nmMetaOps.build_blend` (`X9nmMetaKeyBlend`, 72 bytes); the Rust device caches one blob per key
-  (`blend_shader`, `blend_shader_locked`) and the ObjC provider calls `x9nm_compile_blend`.
-- Host tests: `test_blend_shader_compile` (test_x9nm_unit: src-alpha-saturate RGBA8, min/max BGRA8, float32 add, constant
+- Provider: ABI 3 adds `PLJ110NmMetaOps.build_blend` (`PLJ110NmMetaKeyBlend`, 72 bytes); the Rust device caches one blob per key
+  (`blend_shader`, `blend_shader_locked`) and the ObjC provider calls `plj110nm_compile_blend`.
+- Host tests: `test_blend_shader_compile` (test_plj110nm_unit: src-alpha-saturate RGBA8, min/max BGRA8, float32 add, constant
   factors, replace RGBA16F compile with a non-empty binary and BLEND in the disassembly; dual-source without src1,
-  multisampling, unknown format, mask and flag errors are refused), `blend_provider_builds_once_per_key` (x9nm-ffi).
+  multisampling, unknown format, mask and flag errors are refused), `blend_provider_builds_once_per_key` (plj110nm-ffi).
 - Unverified on hardware: the Valhall blend ABI (the blend_return jump, the load_tile conversion word, the internal
   descriptor value the planner must pass), the constant words, and the ObjC provider (no iOS SDK on this host).
 - Predicate: `pipeline::blend_state` sets `shader_required` where PanVK `blend_needs_shader` does (panvk_vX_blend.c:212-265):
@@ -187,29 +189,29 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   Opaque targets and logic ops stay fixed-function (logic ops are not lowered yet). `shader_base` holds the shader-mode
   BLEND words with PC 0; `with_blend_shader(pc)` patches the PC into word 3 bits 4..31. v14 has no BLEND return field
   (PanVK sets `return_value` only for PAN_ARCH < 9, panvk_vX_blend.c:146-152), so no return offset is exported.
-- FAU layout (cpp mali_nir_passes.h, x9nm_compiler.h; Rust `pipeline::BLEND_CONST_FAU`/`BLEND_DESC_FAU`): the blend
+- FAU layout (cpp mali_nir_passes.h, plj110nm_compiler.h; Rust `pipeline::BLEND_CONST_FAU`/`BLEND_DESC_FAU`): the blend
   constant is four f32 at byte 768 and colour target rt's BLEND descriptor address at byte 784 + 8*rt. PanVK keeps the
   constant at FAU 0:3 (panvk_vX_cmd_draw.c:879-882), but our FAU 0..255 holds buffer addresses.
-- Fragment shader: `X9NMC_FLAG_BLEND_DESCRIPTORS` lowers outputs with `pan_nir_lower_fs_outputs` and reads each
+- Fragment shader: `PLJ110NMC_FLAG_BLEND_DESCRIPTORS` lowers outputs with `pan_nir_lower_fs_outputs` and reads each
   descriptor from `nir_load_blend_descriptor_pan` at the FAU slot (PanVK fs.blend_descs[], panvk_vX_blend.c:439-442);
-  the reflection reports `X9NMC_REFL_BLEND_DESCRIPTORS` (bit 29).
+  the reflection reports `PLJ110NMC_REFL_BLEND_DESCRIPTORS` (bit 29).
 - Draw: `stage_tables` writes the blend FAU words into a fragment stage compiled with the flag; the BLEND table is
   uploaded before the fragment FAU so the descriptor addresses are known (`BlendFau`, `select_blend_words`). A shader
   target uses its shader-mode words; a fixed-function target with a non-uniform constant uses its shader words.
 - Pipeline creation (render_pipeline_create): a target that needs a shader, or uses the blend constant, builds its blend
   shader through `blend_shader_locked` (key: target format, factors, colour mask, internal descriptor, FS output type)
   and patches the PC from the blob's code address. If the fragment shader lacks the flag, shader-required targets are
-  refused with ERR_UNSUPPORTED naming X9NMC_FLAG_BLEND_DESCRIPTORS.
-- Choosing the variant (ObjC): `x9nm_render_needs_blend_shader` (the same predicate, plus constant-reading targets)
-  decides per pipeline whether `x9nmv2_render_stages` compiles the fragment function with
-  `X9NMC_FLAG_BLEND_DESCRIPTORS` (`X9NMV2StageRequest.compile_flags`). The flag is in the compile cache key
-  (`x9nm_cache_key`, test `test_blend_descriptor_flag_key`), so the flagged variant is cached alongside the plain one.
+  refused with ERR_UNSUPPORTED naming PLJ110NMC_FLAG_BLEND_DESCRIPTORS.
+- Choosing the variant (ObjC): `plj110nm_render_needs_blend_shader` (the same predicate, plus constant-reading targets)
+  decides per pipeline whether `plj110nmv2_render_stages` compiles the fragment function with
+  `PLJ110NMC_FLAG_BLEND_DESCRIPTORS` (`PLJ110NMV2StageRequest.compile_flags`). The flag is in the compile cache key
+  (`plj110nm_cache_key`, test `test_blend_descriptor_flag_key`), so the flagged variant is cached alongside the plain one.
   Plain pipelines compile exactly as before.
-- Host-verified: the planner and FFI accept a shader-required blend with a flagged fragment (x9nm-ffi
+- Host-verified: the planner and FFI accept a shader-required blend with a flagged fragment (plj110nm-ffi
   `shader_blend_pipeline_needs_a_flagged_fragment_and_is_accepted_with_one`) and the draw emits the shader-mode BLEND
   descriptor (PC in word 3) with the blend constant and descriptor address in the fragment FAU
-  (x9nm-plan `shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau`).
-- Unverified: the ObjC wiring (X9NMV2Pipelines.mm, X9NMV2Compiler.mm) is not compiled on this host (no iOS SDK; the Mac
+  (plj110nm-plan `shader_blend_draw_emits_shader_mode_descriptor_and_blend_fau`).
+- Unverified: the ObjC wiring (PLJ110NMV2Pipelines.mm, PLJ110NMV2Compiler.mm) is not compiled on this host (no iOS SDK; the Mac
   tunnel was down). The Valhall blend ABI, the internal descriptor value (num_comps fixed at 4, where PanVK uses the
   format's channel count) and the constant words are unverified on hardware. Alpha-to-one is not part of the predicate.
 
@@ -230,43 +232,43 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   colour DRAW has one blend descriptor with every channel written; the depth/stencil DRAW writes depth from the shader
   (`depth_source` SHADER) and stencil from the shader, with ALWAYS compares.
 - Depth and stencil views are sampled as TEXTURE descriptors with the format table's hardware formats
-  (`desc::texture_zs_sampled`); this path is unverified on X9. Other depth/stencil texture views stay refused.
+  (`desc::texture_zs_sampled`); this path is unverified on PLJ110. Other depth/stencil texture views stay refused.
 - Colour outputs: a pass whose only loaded output is colour 0 keeps the single-output shader (kind 7). Any other set of loaded
-  colour outputs, on any attachment index up to 8, uses one multi-output shader (kind 9, `X9nmcMetaKeyMrt`, PanVK's one preload
+  colour outputs, on any attachment index up to 8, uses one multi-output shader (kind 9, `PLJ110NmcMetaKeyMrt`, PanVK's one preload
   shader for all bound RTs, panvk_vX_cmd_frame_shaders.c `cmd_emit_dcd`): output i of the loaded mask is a texel fetch of the
   k-th loaded attachment (TEXTURE k, ascending), and the key carries each loaded output's pixel format. Built through
-  `X9nmMetaOps.build_preload_mrt` (ABI 2); a provider without it refuses the batch as Unsupported.
+  `PLJ110NmMetaOps.build_preload_mrt` (ABI 2); a provider without it refuses the batch as Unsupported.
 - Multi-output DRAW (`render::preload_draw` with `rt_mask`): RENDER_TARGET_MASK and the write mask hold the loaded set; BLEND
   holds one 16-byte descriptor per colour attachment of the pass (`blend_count` = attachment count), every channel written
   for loaded outputs and the write mask off for the others (emit.rs `preload_frames`, as PanVK `fill_bds` per RT).
 - Unverified on hardware: the sampled depth/stencil hardware formats, the INTERSECT coverage of draw passes, the depth preload
   mode (PREPASS_ALWAYS, as PanVK uses on v13 and later), and the multi-output colour preload (kind 9): the output-to-texture
   mapping, the N-entry BLEND array, and the RT mask of the unloaded outputs. The compiler's frontend lowers the MRT shader
-  for every loaded set in the host tests only (no X9 run). PanVK preloads every bound RT in one shader; here only the loaded
+  for every loaded set in the host tests only (no PLJ110 run). PanVK preloads every bound RT in one shader; here only the loaded
   ones are written (a deliberate difference, the others have no preload to do).
 - Planner entry points: `render::preload_needs`, `render::encode_pass_with`, `render::preload_draw`, and in
   `emit.rs`: `Lower::preload_frames`, `Lower::preload_tables`.
 
 ## Vertex shaders with varyings
 
-- A vertex shader with a secondary IDVS section (`X9NMC_REFL_IDVS_SECONDARY`) is lowered like PanVK v14 does: the draw's
+- A vertex shader with a secondary IDVS section (`PLJ110NMC_REFL_IDVS_SECONDARY`) is lowered like PanVK v14 does: the draw's
   PRIMITIVE_FLAGS carry `secondary_shader` (when the pass has a fragment shader), VARY_SIZE is the generic varying size
   of the shader, and RUN_IDVS2 (MALLOC) lets the hardware allocate the varying buffer from the tiler heap per pass.
 - The planner still builds a Varying SHADER_PROGRAM at `secondary_offset` (`ProgramRole::Varying`), but the emitter never
   binds it: PanVK v14 (`PAN_ARCH >= 12`, panvk_vX_shader.c) creates no `spds.var`, and the v14 IDVS register file
   (`idvs_sr`) has no VERTEX_VARY_SPD. The position program is the only SPD of a draw.
 - Fragment shaders that read varyings through LD_VAR_BUF are lowered (the hardware varying buffer, no descriptors).
-  Shaders that need attribute descriptors (`X9NMC_REFL_USES_LD_VAR`) are lowered as described in the next section.
+  Shaders that need attribute descriptors (`PLJ110NMC_REFL_USES_LD_VAR`) are lowered as described in the next section.
 
 ## Fragment varyings through attribute descriptors (LD_VAR)
 
-- Used when the fragment shader has `X9NMC_REFL_USES_LD_VAR` (some input lies beyond the LD_VAR_BUF immediate range; PanVK
-  `fs_varying_attr_desc_count`). Each generic input the reflection reports (`X9nmVarying`, section GENERIC, VAR index below 32)
+- Used when the fragment shader has `PLJ110NMC_REFL_USES_LD_VAR` (some input lies beyond the LD_VAR_BUF immediate range; PanVK
+  `fs_varying_attr_desc_count`). Each generic input the reflection reports (`PLJ110NmVarying`, section GENERIC, VAR index below 32)
   gets one 32-byte ATTRIBUTE descriptor at its index. The LD_VAR base is that index (the FS layout slot), so the descriptor
   table is indexed by the Metal VAR index, with holes zeroed.
 - The descriptor describes the vertex stage's memory slot, not the fragment input: VERTEX_PACKET, hardware varying table 61 at
   offset `1024 + offset` (the VS's offset, from the VS layout blob linked into the FS), buffer 1 (the IDVS varying buffer),
-  attribute stride = VS generic size, packet stride = that + 16, format = the VS's memory format (`X9nmVarying.format` of a
+  attribute stride = VS generic size, packet stride = that + 16, format = the VS's memory format (`PLJ110NmVarying.format` of a
   linked FS is the VS's format: FS base type with the VS bit size and components, PanVK `emit_varying_descs`). The hardware
   word of a format is Mesa's `pan_format_from_pipe_format(f)->hw` for PAN_ARCH=14, generated into `formats_v14::VARYING_HW`.
 - Bound per draw: the table is uploaded with the draw and is resource table entry 0 of the fragment stage
@@ -278,7 +280,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 - Unverified on hardware: that LD_VAR's attribute index is resolved through resource table entry 0 (as PanVK's driver set is),
   the table 61 offset `1024 + offset` and buffer 1 for a fragment read, the 32-byte descriptor stride, and the packet stride.
   The host tests check the bytes and the table placement only (`fragment_shader_reading_varyings_through_descriptors_lowers_an_attribute_table`); the compiler test
-  (test_x9nm_unit, v8 block 10d) checks the memory format of a linked input, not a run on X9.
+  (test_plj110nm_unit, v8 block 10d) checks the memory format of a linked input, not a run on PLJ110.
 
 ## Multisampling (sample counts 1, 2, 4)
 
@@ -299,9 +301,9 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   (pan_desc.c `cfg.sample_locations`).
 - Draws (`draw::dcd_flags`, `emit_draw`): the pipeline's sample count must equal the pass's (Malformed otherwise). DCD flags:
   multisample_enable, alpha_to_coverage (panvk_vX_cmd_draw.c `cfg.alpha_to_coverage`), evaluate_per_sample from the fragment
-  reflection X9NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), and shader_modifies_coverage
+  reflection PLJ110NMC_REFL_SAMPLE_SHADING (panvk_vX_cmd_draw.c `cfg.evaluate_per_sample`), and shader_modifies_coverage
   when the fragment shader can discard or write the sample mask, or alpha-to-coverage is enabled.
-- Metal sampleMask: `setSampleMask:` encodes SET_SAMPLE_MASK (opcode 56, `X9nmSampleMaskPayload`, mask & 0xffff); the planner
+- Metal sampleMask: `setSampleMask:` encodes SET_SAMPLE_MASK (opcode 56, `PLJ110NmSampleMaskPayload`, mask & 0xffff); the planner
   keeps it in the layout state and writes it to DCD Flags 1 sample_mask of every draw after it (default 0xffff). Preload
   DRAWs keep 0xffff. The mask applies to a pass's samples, so it is meaningful only for multisampled passes.
 - StoreAndMultisampleResolve (PanVK: the attachment stores its samples, then a second job resolves them): the pass's own
@@ -314,13 +316,13 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   nir_load_sample_id, info.fs.uses_sample_shading) and the preload DRAW sets DCD evaluate_per_sample, so each sample is
   preloaded. The multisample view of the attachment is the texture (`texture_type` MULTISAMPLE). Depth/stencil LOAD in a
   multisampled pass is still refused (PRELOAD_ZS has no per-sample form here).
-- RESOLVE_COLOR (kind 10, `X9NMC_META_RESOLVE_COLOR`, `mali_meta.c build_resolve_color`): colour output 0 <- the average of
+- RESOLVE_COLOR (kind 10, `PLJ110NMC_META_RESOLVE_COLOR`, `mali_meta.c build_resolve_color`): colour output 0 <- the average of
   the samples of TEXTURE 0 (float and sRGB: sum of txf_ms over the samples, divided by the count; PanVK combine_samples).
   Integer formats take sample 0, as Metal does. Flags SAMPLES_2 (4) or SAMPLES_4 (8) give the source sample count (kinds 7,
   9 and 10); other flag combinations and PRELOAD_ZS sample flags are refused by the compiler.
 - Unverified on hardware: the LAYERED sample stride, the AVERAGE resolve, the 2x and 4x patterns and LUT offsets, the
   evaluate_per_sample, alpha-to-coverage and coverage DCD bits, and the per-sample texture plane stride. Metal's sampleMask
-  sampleMask is forwarded to DCD sample_mask, but its effect on hardware is unverified. The ObjC change (X9NMV2States: supportsTextureSampleCount 1, 2, 4) and the FFI
+  sampleMask is forwarded to DCD sample_mask, but its effect on hardware is unverified. The ObjC change (PLJ110NMV2States: supportsTextureSampleCount 1, 2, 4) and the FFI
   sample-count gate were not compiled against the iOS SDK (none on this host); the FFI gate is host-tested.
 
 ## Lines and triangle line fill
@@ -345,8 +347,8 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
   rules); the sysvals of an expanded direct draw (lowered as indexed, IS_INDEXED set, base vertex = vertex_start);
   the LINE_WIDTH register write; the read of index contents through the device mapping. The host tests check the
   edge list, the register values and the upload bytes (`line_fill_*`, `line_draws_set_line_width` in render_emit_tests,
-  `line_fill_indexed_draw_expands_the_index_contents_read_at_commit` in render_tests); no X9 run.
-- The ObjC frontend forwards setTriangleFillMode and the line draw types unchanged (X9NMV2Encoders.mm); no refusal there,
+  `line_fill_indexed_draw_expands_the_index_contents_read_at_commit` in render_tests); no PLJ110 run.
+- The ObjC frontend forwards setTriangleFillMode and the line draw types unchanged (PLJ110NMV2Encoders.mm); no refusal there,
   so nothing changed in objc/.
 
 ## Draw sysvals and indirect draws
@@ -385,7 +387,7 @@ Packing uses the generated `mali_v14.rs` packers only; no field offsets are writ
 ## Measured or assumed (draws, sysvals, mixed batches)
 
 - The counter waits of mixed batches, the varying section reached through the position program, and the draw sysval
-  ids are mirrored from PanVK and the compiler headers, not executed on X9.
+  ids are mirrored from PanVK and the compiler headers, not executed on PLJ110.
 - Base instance reaches the shader only through the draw sysvals. A shader that reads per-instance attributes with
   base instance through descriptors would need the PanVK descriptor patch, which the emitter does not have.
 

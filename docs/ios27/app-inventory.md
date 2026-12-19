@@ -1,22 +1,24 @@
 # 24A446：区分已卸载占位项、待装包和实际应用
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 如何判断“已卸载”（2026-12-15）
 
 - **安装状态**：r93 有 23 个可识别的系统 App 既订阅了安装进度，又被标记为已卸载。早期 r47 已把这批应用识别为不完整。不能只靠重绘图标解决，也不能推断用户删除了它们。
-- **存储容量**：r94 启动时，32 GiB 可写 APFS 容器约有 20.69 GiB 空闲。这个数不能解释另一轮安装时的空间情况，也不等于设置页显示的可用容量。[容量诊断](../../x9/kernel/src/bsd/kern/x9_storage_capacity.inc)分别查询根目录、`/private/var` 和 `/private/var/db`，区分空闲块和可用块；[主机测试](../../x9/tools/test_x9_storage_capacity.c)还覆盖只读上层和查询失败。
-- **壁纸与桌面**：壁纸库迁移失败和页面初始化断言由独立的 [PosterBoard 报告](../../x9/tools/ios27_poster_report.py)检查，不计入 App 卸载数量。r94 没有覆盖壁纸点击，无法据此判定页面已恢复。
+- **存储容量**：r94 启动时，32 GiB 可写 APFS 容器约有 20.69 GiB 空闲。这个数不能解释另一轮安装时的空间情况，也不等于设置页显示的可用容量。[容量诊断](../../plj110/kernel/src/bsd/kern/plj110_storage_capacity.inc)分别查询根目录、`/private/var` 和 `/private/var/db`，区分空闲块和可用块；[主机测试](../../plj110/tools/test_plj110_storage_capacity.c)还覆盖只读上层和查询失败。
+- **壁纸与桌面**：壁纸库迁移失败和页面初始化断言由独立的 [PosterBoard 报告](../../plj110/tools/ios27_poster_report.py)检查，不计入 App 卸载数量。r94 没有覆盖壁纸点击，无法据此判定页面已恢复。
 
 ## 离线复核
 
 以下只读检查不连接手机，不读账号或应用数据，不修改安装登记、签名、缓存及权限。主机运行：
 
 ```sh
-python3 -IB x9/tools/ios27_app_inventory.py \
-  --archive x9/out/ios27-r93-extract/r93.logarchive \
-  --earlier-d22-archive x9/out/ios27-r47-offline/r47.logarchive \
-  --usb .local/x9/logs/ios27-nmv2-perf-r93-usb.txt \
-  --usb .local/x9/logs/ios27-data-cam-r94-usb.txt
-python3 -IB -m unittest discover -s x9/tools -p 'test_ios27*.py' -q
+python3 -IB plj110/tools/ios27_app_inventory.py \
+  --archive plj110/out/ios27-r93-extract/r93.logarchive \
+  --earlier-d22-archive plj110/out/ios27-r47-offline/r47.logarchive \
+  --usb .local/plj110/logs/ios27-nmv2-perf-r93-usb.txt \
+  --usb .local/plj110/logs/ios27-data-cam-r94-usb.txt
+python3 -IB -m unittest discover -s plj110/tools -p 'test_ios27*.py' -q
 ```
 
 **实际记录。** r93 归档（同一启动，5 个文件、2,617 个 ZBM 块）在归档时间 24.217–24.219 秒依次出现 250 次加入应用、24 次加入占位项。随后有 24 次订阅安装进度，36.267–36.270 秒有 24 次被最近使用列表忽略为 offloaded。后两组各有 23 个不同的、完整可读的 Apple 命名空间标识，交集 23。这两组各限于已知的单参数公开布局，每组余下一条不计入。没有把小组件占位、渲染计数、普通路径查找失败等同于卸载。另有 9 次应用记录没有 bundleExecutable；不能据此说有 9 个应用的可执行文件已删除，或把它们归给那 23 项。
@@ -35,7 +37,7 @@ python3 -IB -m unittest discover -s x9/tools -p 'test_ios27*.py' -q
 
 **范围。** 能说明系统把部分条目视作未完整安装，而非仅图标画错。不能由此确定谁曾删除过应用、为何发生转变或当时是否空间不足。记录不包含逐项发起安装和成功回执。r94 只核对了 USB 证据，没有用 r93 的应用数量冒充 r94 的实测值。
 
-**卷不是应用清单。** 两轮 USB 都有 OS、SystemCryptex 完成挂载，也都各有一次 App cryptex 下 webinspectord、webbookmarksd 的缺执行文件报告。D93AP BuildManifest 的 Cryptex1,AppOS 与 Cryptex1,SystemOS 是两个不同组件；当前 x9/tools/ios27_root_manifest.py 只配置 OS 和 SystemOS。App 层缺口需单独核对，不能外推它包含所有被标记的应用。不要把只读上层的容量当作可写目录的容量。
+**卷不是应用清单。** 两轮 USB 都有 OS、SystemCryptex 完成挂载，也都各有一次 App cryptex 下 webinspectord、webbookmarksd 的缺执行文件报告。D93AP BuildManifest 的 Cryptex1,AppOS 与 Cryptex1,SystemOS 是两个不同组件；当前 plj110/tools/ios27_root_manifest.py 只配置 OS 和 SystemOS。App 层缺口需单独核对，不能外推它包含所有被标记的应用。不要把只读上层的容量当作可写目录的容量。
 
 **应优先核对的分叉。** 项目记录 r34 的 /private/var/staged_system_apps 约有 408 MiB，随后根容器扩至 32 GiB；没有同一批待装包迁移成功的证明。UniXNU 固定版本 7b12379 的 staged-system-apps 说明描述的是较早版本 21H461 的首次迁移，不能当成 24A446 适配或本机故障结论。其同版本号 iPadOS profile 只给出 OS 和可选 SystemOS 两只窗口。
 

@@ -1,5 +1,7 @@
 # 551 实机：GPU 掉线、全屏清晰度与 fastboot 收尾
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 551 运行 r2057，桌面居中且边框无可见日志。用户报告打开键盘后卡顿至几乎冻结。
 两份 USB 原始记录留在仓库外；当时的文件校验与设备操作记录在整理前的 NOTES.md 交接里（NOTES.md 已于 2026-12-15 改写为短交接，旧内容用 `git log -S'<关键字>' -- NOTES.md` 追溯）。本文是 iOS 16.7.16（20H392，D22）时期的实机记录；当前主线是 iOS 27，见 [NOTES.md](../../NOTES.md)。
 
@@ -14,7 +16,7 @@
 按 `FT DUMP sub=… stream` 的起始地址和声明的 word 数核对 3300、3301 的命令流，
 用 `FT CS` 的 MOVE48、MOVE32 更新寄存器状态，在 IDVS 绘制指令处查看 r48、r50、
 r33、r35、r56。寄存器定义在
-[mali_v14.rs](../../x9/metal/NativeV2/rust/x9nm-plan/src/mali_v14.rs)。
+[mali_v14.rs](../../plj110/metal/NativeV2/rust/plj110nm-plan/src/mali_v14.rs)。
 
 | 命令流 | 解码结果 |
 | --- | --- |
@@ -33,10 +35,10 @@ NativeMetal 的直接 indexed draw 在编码前校验 Metal 的 offset、count �
 551 的 Rust 转储头里 `fault_addr=0x0`，与内核已看到的 AS1 地址脱节。
 r2058 源码 `5c5860e5` 补通了这条观测链。内核用 `RenderFaultSnapshot` 一次读取
 IRQ、MMU、MCU、GPU 以及 AS0/AS1 的 status/address，`render_submit_uncertain()`
-把选中的 fault status/address 写入 `X9RenderCompletion`，Rust 的
+把选中的 fault status/address 写入 `PLJ110RenderCompletion`，Rust 的
 `kernel_wait()` 再把真实地址交给 `dump_failure()`，因此历史记录、立即失败的
 completion 和 FT 的 `FADDR` 共用同一地址。记录首个故障时还输出
-`X9 RENDER FAULT`，并在 context 锁内扫描全部 live mapping，打印 fault 地址
+`PLJ110 RENDER FAULT`，并在 context 锁内扫描全部 live mapping，打印 fault 地址
 所在区间或前后最近区间，以及 resource handle、GPU 区间、surface、imported 和
 write-combined 属性。`0x49c30000` 若正是
 `0x49bf0000 + 0x40000` 的尾部，下一份日志会直接给出该映射的 handle 和资源类别。
@@ -47,9 +49,9 @@ write-combined 属性。`0x49c30000` 若正是
 描述符指向和索引器越界读取。
 
 r2058 主机验证为 Rust 65/65、NativeMetal 355 schema rows 与
-`x9_render_v2_host`/record header 全部通过；Mesa compiler 套件因本地没有对应
+`plj110_render_v2_host`/record header 全部通过；Mesa compiler 套件因本地没有对应
 build 目录按脚本跳过。候选
-`x9/out/gpu-fault-map-r2058-r1/boot.img` 为 16,240,640 B，SHA-256
+`plj110/out/gpu-fault-map-r2058-r1/boot.img` 为 16,240,640 B，SHA-256
 `660fbd86f26edef641e78ac0c5d3c818731063f0fc541b188cd4438935fdbc7f`；
 内核为 34,025,416 B，SHA-256
 `056c871cba3f13b9866ae0d2dd58d6256f3ebd4d00fd1419992e7df5478304ed`。
@@ -108,7 +110,7 @@ GPU 或显示控制器执行同样的缩放时也会产生同样的采样结果�
 launchd 和非系统卷完成关机阶段。213.905 s 开始卸载系统卷，213.907 s 打印
 `unmount(0) /`。到 387.149 s 内核与 USB 仍输出，未出现系统卷卸载结束、
 `reboot_halt_restart` 或 PSCI reset 的日志。说明自动流程的阻塞在关机阶段，
-现场栈还不足以定位具体等待条件。两次 `x9-mdlog.bin` 的 vnode 写回出现在
+现场栈还不足以定位具体等待条件。两次 `plj110-mdlog.bin` 的 vnode 写回出现在
 卸载开始后，原 capture 已于 63.512 s 报告保存成功，可作为仍有写回的线索。
 需要在现有关机路径记录根卷卸载前后的 VFS/存储等待，查明并收敛活跃写入，
 验证正常同步及卸载完成后才进入 PSCI。551 helper 超时后由用户手动进
@@ -124,8 +126,8 @@ r2057。开机后先保留健康窗口，查看 `shown_gpu_seq`、GPU fence、
 
 故障后的第一验收点是：
 
-1. `X9 RENDER FAULT` 的 group、slot、submission、phase、status、address；
-2. `X9 RENDER FAULT RANGE` 是否命中 `0x49bf0000+0x40000` 的尾部；
+1. `PLJ110 RENDER FAULT` 的 group、slot、submission、phase、status、address；
+2. `PLJ110 RENDER FAULT RANGE` 是否命中 `0x49bf0000+0x40000` 的尾部；
 3. 对应 `FAULT MAP` 的 handle、surface、imported 和 write-combined；
 4. FT `DUMP failed_sub` 的 `fault_addr` 与 `FADDR` 是否等于内核地址。
 

@@ -1,17 +1,19 @@
-# X9Mtu3Xdci: MTU3 device controller behind Apple's USB device stack
+# PLJ110Mtu3Xdci: MTU3 device controller behind Apple's USB device stack
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **iOS 27 validation:** The archived r93/r94 runs captured USB logs. That does not verify pairing, data transfer, or this controller's full D93 service lifecycle. The ABI notes below are historical. See the [current status](../../../README.md).
 
 > **Static ABI and preparation only (2026-11-26).** This directory documents the
 > native-controller design and verified ABI work. It is not an installed or
-> device-verified Apple USB stack. The runnable X9 path remains CDC-ECM plus the
+> device-verified Apple USB stack. The runnable PLJ110 path remains CDC-ECM plus the
 > private bulk interface described in [`../README.md`](../README.md); there is no
-> installer/binder for `X9Mtu3Xdci`, and Mac enumeration/pairing is unverified.
+> installer/binder for `PLJ110Mtu3Xdci`, and Mac enumeration/pairing is unverified.
 
-Goal: a kernel `X9Mtu3Xdci : IOUSBDeviceController` drives the MT6993 MTU3 device
+Goal: a kernel `PLJ110Mtu3Xdci : IOUSBDeviceController` drives the MT6993 MTU3 device
 controller so the unmodified 20H392 `IOUSBDeviceFamily`, `AppleUSBDeviceMux`,
 configd `USBDeviceConfiguration` and `lockdownd` enumerate as an iPhone and pair
-with a Mac (the UniXNU QcomDwc3 model). The existing X9 USB log stays reachable
+with a Mac (the UniXNU QcomDwc3 model). The existing PLJ110 USB log stays reachable
 through vendor control requests 0x46/0x47 on EP0, which the controller answers
 itself before handing other setup packets to the family (`usb_log.py` then has to
 open the Apple VID/PID).
@@ -19,7 +21,7 @@ open the Apple VID/PID).
 ## Why not AppleUSBXDCI
 
 QcomDwc3 derives from Apple's `AppleUSBXDCI` because SM8550 has a DWC3 core, the
-IP Apple's class programs. MTU3 is MediaTek IP, so X9 implements the controller
+IP Apple's class programs. MTU3 is MediaTek IP, so PLJ110 implements the controller
 interface itself, the way Apple's DWC2 driver `AppleSynopsysOTGDevice`
 (KDK `AppleT7000USBOTGDevice.kext`, with symbols) derives directly from
 `IOUSBDeviceController`.
@@ -66,8 +68,8 @@ Non-virtual APIs the DWC2 driver imports (all a controller needs):
    fields a controller reads/writes, base-class fields it touches, and the EP0
    setup/data/status flow (ep0OutIntOccurred -> inputSetupPacket -> processSetupPacket
    -> handleControlRequestStateChange; ioGated -> hardware -> completeEndpointIO).
-3. Generate `X9UsbDeviceControllerABI.h` + bindings; compile and compare every
+3. Generate `PLJ110UsbDeviceControllerABI.h` + bindings; compile and compare every
    mangled name against the KDK list.
-4. `X9Mtu3Xdci`: MTU3/QMU from `x9/kernel/src/bsd/dev/x9_usb_device.c` (already
+4. `PLJ110Mtu3Xdci`: MTU3/QMU from `plj110/kernel/src/bsd/dev/plj110_usb_device.c` (already
    enumerates on this board), EP0 vendor 0x46/0x47 for the log, publish after the
-   kexts load (X9NativeUsbProbe).
+   kexts load (PLJ110NativeUsbProbe).

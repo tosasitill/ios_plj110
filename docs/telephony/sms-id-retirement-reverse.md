@@ -1,5 +1,7 @@
 # SMS 同 ID map 退休与 ACK owner 边界
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 > 2026-11-16。**已资格的是 CommCenter 内存 Operation map 退休，不是物理 ACK 或
 > Messages COMMIT。** 完整通话短信目标仍 active，无生产行为修改或设备验收。
 
@@ -10,7 +12,7 @@
 `feat/sms-ack-owner`，clean parent `ff9e900f`；原 CommCenter UUID 为
 `20b0ce28-18a1-3eea-aa2d-ef53e33c039a`。
 
-私有证据：`x9/out/sms-ack-owner-20261116/`，包含 `scope.md`、`timeline.md`、
+私有证据：`plj110/out/sms-ack-owner-20261116/`，包含 `scope.md`、`timeline.md`、
 `ack-owner-contract.json`、命令 `*.exit.json`、原读记录及完整 FS 资格。
 所有函数从上一轮保留的 NEW 原 text 库存 promote；不重扫原件 text，也不重新
 遍历原件的 80 页 chains。新 bounded 字符串与必要 metadata/import 读均 ≤1024B。
@@ -30,7 +32,7 @@
 | E-003 | `root-model-ack-core-invoke.asm`、`root-ack-tree-detach.*`、`root-ack-operation-pair-release.*`、`ack-node-free-import.json` | 同 ID match 分支更新 begin、size减1、detach、release node pair、delete，返回1；miss返回0 |
 | E-004 | `ack-control-slot.json`、`ack-operation-dtor-slot.json`、`root-ack-control-last-owner.*`、`root-sms-operation-deleting-dtor.*`、`root-ack-registry-pair-release.*` | 原 admitted SmsOperation 的 control last-owner→Operation deleting dtor；释放字符串与 Registry pair |
 | E-005 | `ack-count-slot.json`、`root-model-incoming-count.*`、`root-incoming-count-*.asm` | 原 incoming-count +d8 slot101528de8→1000c0264；core1000c6b40读同Model+68 |
-| E-006 | 当前仓库 `X9Messages.inc`、`x9_mipc_messages.inc`、`coachz_baseband.cpp`（详见下节） | 当前 kernel WMS37 按原 native command token/QMI owner 工作；与 app Operation 通知ID不是同一命名空间 |
+| E-006 | 当前仓库 `PLJ110Messages.inc`、`plj110_mipc_messages.inc`、`coachz_baseband.cpp`（详见下节） | 当前 kernel WMS37 按原 native command token/QMI owner 工作；与 app Operation 通知ID不是同一命名空间 |
 
 ### F-001：原 ID 条件调用，非 MO 不自动代表 modem ACK
 
@@ -97,11 +99,11 @@ path_type: callflow。
 
 source_ref 与静态读范围：
 
-- `x9/kernel/src/iokit/Kernel/arm/X9Messages.inc`：`x9m_ack_repeated`、
-  `x9m_ack_response`、`x9m_deliver`、WMS37分支、ACK poll。
-- `x9/kernel/src/bsd/dev/x9_mipc_messages.inc`：message publish/reply。
-- `x9/kernel/src/bsd/dev/x9_mipc_bridge.inc`：唯一 writer `x9mi_tick`。
-- `x9/baseband/qcom/baseband/coachz_baseband.cpp`：actual QMUX ACK identity/result。
+- `plj110/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc`：`plj110m_ack_repeated`、
+  `plj110m_ack_response`、`plj110m_deliver`、WMS37分支、ACK poll。
+- `plj110/kernel/src/bsd/dev/plj110_mipc_messages.inc`：message publish/reply。
+- `plj110/kernel/src/bsd/dev/plj110_mipc_bridge.inc`：唯一 writer `plj110mi_tick`。
+- `plj110/baseband/qcom/baseband/coachz_baseband.cpp`：actual QMUX ACK identity/result。
 
 当前 source 的 WMS37取请求中的原 native command token，并核 delivered owner的
 SIM、QMI slot/local generation及actual QMUX generation；再以原 MIPC command
@@ -120,12 +122,12 @@ txid提交8602/8604、由唯一 writer取物理 TX结果并向原 host queue送 
 `timeline.md`。
 
 ```bash
-cat x9/out/sms-ack-owner-20261116/ack-owner-contract.json
+cat plj110/out/sms-ack-owner-20261116/ack-owner-contract.json
 grep -n -E '1000c78a8:|1000c78cc:|1000c7930:|1000c7938:|1000c7940:|1000c7948:|1000c7950:' \
-  x9/out/sms-ack-owner-20261116/root-model-ack-core-invoke.asm
-cat x9/out/sms-ack-owner-20261116/root-incoming-count-core.asm
-cat x9/out/sms-ack-owner-20261116/root-ack-control-last-owner.asm
-cat x9/out/sms-ack-owner-20261116/ack-node-free-import-r1.exit.json
+  plj110/out/sms-ack-owner-20261116/root-model-ack-core-invoke.asm
+cat plj110/out/sms-ack-owner-20261116/root-incoming-count-core.asm
+cat plj110/out/sms-ack-owner-20261116/root-ack-control-last-owner.asm
+cat plj110/out/sms-ack-owner-20261116/ack-node-free-import-r1.exit.json
 ```
 
 ## 本轮范围与下一窄边

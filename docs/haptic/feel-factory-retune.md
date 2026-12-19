@@ -1,12 +1,14 @@
 # 模式 3 手感二轮调校：原厂 wave_lib 波形对标（light 波形替换 + tap 裁尾）
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 背景
 
-`x9_haptic_feel` 四项改进（分级/保活/包络/排队）随 rev288 上机后，用户仍
+`plj110_haptic_feel` 四项改进（分级/保活/包络/排队）随 rev288 上机后，用户仍
 反馈手感"散"。本轮用 2026-11-27 晚从本机 Android 侧拉到的原厂波形库
-（`x9/out/android-evidence-20261127/haptics/`，/odm/etc/wave_lib 全套）
+（`plj110/out/android-evidence-20261127/haptics/`，/odm/etc/wave_lib 全套）
 做参照标尺，只动波形数据与一处峰值常量，不动引擎逻辑、曲线与门控；
-`x9_haptic_feel=0` 回退语义不变。
+`plj110_haptic_feel=0` 回退语义不变。
 
 ## 原厂波形特征摘录（判读口径）
 
@@ -36,14 +38,14 @@ LOW 0.6129 / MEDIUM 1.0 / HIGH 2.6129；VibrationScaler 五档
 
 ## 与我方映射的差异清单
 
-1. **轻档波形太长、包络太滚（主嫌）**：旧 `x9_stock_tap_light`
+1. **轻档波形太长、包络太滚（主嫌）**：旧 `plj110_stock_tap_light`
    （stepable_regulate）182 采样 @12 kHz = 15.2 ms，原生峰值仅 12/127，
    半周期峰 12/10/11/11/9/9/6 几乎平坦滚动，>25% 峰值时长 10.8 ms。
    播放时按目标峰值（22-39）等比放大，形状不变——一发 15 ms 的低幅
    滚振。原厂最短波 _4 同为 tick 类，只有 8.75 ms 且包络明确收尾。
    键盘/selection 是最高频反馈且大多落在 LIGHT 档，这是"散"的最合
    理代码级解释（feel 引擎一轮只改了选波与力度，没改波形本身）。
-2. **标准 tap 拖尾**：`x9_stock_tap` 声明 180 采样（15 ms），但
+2. **标准 tap 拖尾**：`plj110_stock_tap` 声明 180 采样（15 ms），但
    >10% 峰值的内容只有 6.8 ms，最后约 5.6 ms 是 <=2/127 的重采样
    残渣。播放 busy 持续到 ring 排空，残渣段白占排队/丢弃窗口。
 3. **满幅 tap 衰减"不够脆"不成立**：我方 tap 半周期峰
@@ -57,30 +59,30 @@ LOW 0.6129 / MEDIUM 1.0 / HIGH 2.6129；VibrationScaler 五档
 
 ## 改动
 
-- `x9_haptic_stock_waves.h`：
-  - `x9_stock_tap_light` 换为原厂 `wave_he_short_f0_174_4`，用与既有
+- `plj110_haptic_stock_waves.h`：
+  - `plj110_stock_tap_light` 换为原厂 `wave_he_short_f0_174_4`，用与既有
     波形相同的 32-tap Hamming sinc（5.4 kHz）+ ×2 抽取从 24 kHz 重
     采样到 12 kHz：105 采样（8.75 ms），原生峰值 126，半周期峰序列
     与源一致（103/116/126/116/88/1）。新增
-    `#define X9_STOCK_TAP_LIGHT_PEAK 126` 作为表与播放侧的单一事实源。
-  - `x9_stock_tap` 按其一贯的 |x|>2 约定（前 6 / 后 12）裁尾：
+    `#define PLJ110_STOCK_TAP_LIGHT_PEAK 126` 作为表与播放侧的单一事实源。
+  - `plj110_stock_tap` 按其一贯的 |x|>2 约定（前 6 / 后 12）裁尾：
     180 → 113 采样，内容逐样本不变，被裁的只是 <=2/127 残渣。
-- `sweet_x9_haptic.c`：`stock_peak_light` 初值由写死的 12 改为
-  `X9_STOCK_TAP_LIGHT_PEAK`。这是必须同步的一处：旧值会把新波按
+- `plj110_haptic.c`：`stock_peak_light` 初值由写死的 12 改为
+  `PLJ110_STOCK_TAP_LIGHT_PEAK`。这是必须同步的一处：旧值会把新波按
   level*1000/12 放大近 10 倍并削顶成方波；改后缩放为只降不升
   （intensity = level*1000/126 <= 310），输出峰值仍由曲线决定。
-- 引擎（`x9_haptic_stock.h`）与场景路径（notify/buzz）未动。
+- 引擎（`plj110_haptic_stock.h`）与场景路径（notify/buzz）未动。
 
 ## 验证
 
-- 主机行为测试 `x9/haptic/test_haptic_stock.py`：64 项断言全过
+- 主机行为测试 `plj110/haptic/test_haptic_stock.py`：64 项断言全过
   （原 55 + 新增 9）。新增断言覆盖：light 波时长 96-120 采样、原生
   峰值与 define 一致且 >=100（只降不升）、>25% 峰值跨度 <=7 ms、
   收尾归零、峰值半周期后单调衰减；tap 裁尾后长度 <=120 且尾 12
   采样 <=2/127。双击排队与队列满丢弃两项测试因 tap 变短调整了
   脉冲时序（间隔 6 ms→1 ms、突发 4 ms→3 ms），断言意图不变
   （第二发在播放结束点被提升、队列满恰丢一发），双击时序期望改为
-  由 `x9_stock_wave_tap.len` 推导而非写死 720。
+  由 `plj110_stock_wave_tap.len` 推导而非写死 720。
 - 未构建设备镜像（本轮任务约定）；内核侧改动仅一处常量初值替换。
 
 ## 上机判别点（下轮候选）

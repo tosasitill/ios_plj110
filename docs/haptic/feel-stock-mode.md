@@ -1,8 +1,10 @@
 # 模式 3（库存波形）手感四项改进：分级力度 / 去死区 / 包络跟随 / 快速重武装
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 背景
 
-模式 3（`x9_haptic=3`，默认）把 iOS 的 48 kHz PCM 只当事件提示：onset 后播一发
+模式 3（`plj110_haptic=3`，默认）把 iOS 的 48 kHz PCM 只当事件提示：onset 后播一发
 固定的满幅库存 tap。手感"散"的代码级成因（调研结论 A1–A4）：
 
 - **A1 力度全丢**：HAL START 写死 intensity=1000，worker 恒满幅缩放；
@@ -15,17 +17,17 @@
 - **A4 播放/draining 期间的 onset 被吞**：<~20 ms 间隔的双击第二下会丢。
 
 已排除：硬件 auto-brake 是开着的（BRK_EN 与原厂一致），本次未动刹车；
-未改 `/dev/x9-haptic` 包协议与状态 ABI，未动模式 0–2 的 PCM 透传路径。
+未改 `/dev/plj110-haptic` 包协议与状态 ABI，未动模式 0–2 的 PCM 透传路径。
 
 ## 架构
 
 模式 3 的事件逻辑抽成纯头文件引擎
-`x9/kernel/src/bsd/dev/x9_haptic_stock.h`（与 `x9_haptic_convert.h` 同一
+`plj110/kernel/src/bsd/dev/plj110_haptic_stock.h`（与 `plj110_haptic_convert.h` 同一
 惯例：无内核依赖，主机测试直接跑生产代码）。内核侧
-`sweet_x9_haptic.c` 只做播放胶水：write 路径逐样本喂引擎，worker 按引擎
+`plj110_haptic.c` 只做播放胶水：write 路径逐样本喂引擎，worker 按引擎
 事件启动/循环/排队库存波形。
 
-总开关：boot arg `x9_haptic_feel`（位掩码，默认 15 = 全开）：
+总开关：boot arg `plj110_haptic_feel`（位掩码，默认 15 = 全开）：
 
 | bit | 值 | 项目 |
 | --- | --- | --- |
@@ -34,7 +36,7 @@
 | 2 | 4 | ENV 包络跟随 |
 | 3 | 8 | QUEUE 快速重武装 + 排队 + 尾巴守卫 |
 
-**回退**：`x9_haptic_feel=0` 即逐项恢复旧行为（固定满幅、播完退役、无
+**回退**：`plj110_haptic_feel=0` 即逐项恢复旧行为（固定满幅、播完退役、无
 buzz、1 ms 武装且播放中吞 onset）；也可只关单个 bit 做 A/B。
 
 ## 1. 分级力度（GRADE）
@@ -46,10 +48,10 @@ buzz、1 ms 武装且播放中吞 onset）；也可只关单个 bit 做 A/B。
   32767→127、8192→63、2048→31、1024→22。线性映射会把 iOS 强度下半区
   压成一团，平方根曲线让轻档之间仍有区别、满档仍是满档。
 - 按期望输出峰值选波：<40 走轻档，其余走标准 tap。轻档波形
-  `x9_stock_tap_light` 是新搬的 ColorOS `aw8697_stepable_regulate_RTP_105`
+  `plj110_stock_tap_light` 是新搬的 ColorOS `aw8697_stepable_regulate_RTP_105`
   （步进调节 tick，原生峰值仅 12/127），用与既有波形相同的 32-tap Hamming
   sinc + ×2 抽取重采样（方法对拍验证：能逐样本复现已入库的
-  `x9_stock_tap`）。播放时按波形原生峰值反算 intensity，使其实际输出峰值
+  `plj110_stock_tap`）。播放时按波形原生峰值反算 intensity，使其实际输出峰值
   落在曲线上——轻波形被放大、标准 tap 被缩放，输出峰值只由 PCM 峰值决定。
 - 效果预期：selection/键盘类轻事件第一次有了"轻"的落点，impact 类保持
   满幅，中间档连续可分。EFFECT ioctl 的场景路径不变（仍按场景固定波形 +
@@ -98,7 +100,7 @@ buzz、1 ms 武装且播放中吞 onset）；也可只关单个 bit 做 A/B。
 
 ## 验证
 
-- 主机行为测试 `x9/haptic/test_haptic_stock.py`（harness 编译生产头文件
+- 主机行为测试 `plj110/haptic/test_haptic_stock.py`（harness 编译生产头文件
   + 已入库波形，合成 PCM 断言）：轻/中/重 onset 的选波与输出峰值、强度
   单调性、legacy 等价（固定满幅、1 ms 武装）、hold 到期/取消、250 ms
   连续事件的 tap+buzz 开关时序、包络跟随 6000→24000 幅值台阶、双击排队
@@ -113,7 +115,7 @@ buzz、1 ms 武装且播放中吞 onset）；也可只关单个 bit 做 A/B。
 - **首发延迟**：20 ms 预填与 GO/boost 启动未动，实测延迟构成以日志为准。
 - **f0 实测**：173 Hz 仍是默认值，未做机械共振实测（不要读 `f0_save`，
   有重启前科）。
-- **分级边界与曲线**：`X9_HS_LIGHT_MAX_LEVEL=40` 与平方根曲线是首版
+- **分级边界与曲线**：`PLJ110_HS_LIGHT_MAX_LEVEL=40` 与平方根曲线是首版
   猜测值，selection 与键盘在真机上是否分得开、轻波形放大后是否失真，
   需要手感 A/B 后微调（改引擎头常量即可，测试断言跟着改）。
 - **buzz 的音色**：库存 buzz 循环点在整波首尾，包络台阶的平滑度与

@@ -1,5 +1,7 @@
 # SMS acknowledge 入口逆向 checkpoint
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 > 2026-11-16。只确认原注册名、handler 的 ID 转换及条件 virtual 调用。
 > **尚未证明同 ID map 退休、Messages COMMIT、物理 MT ACK 或完整通话短信。**
 
@@ -11,7 +13,7 @@
   不重新扫描其 16998412B 原 text 库存或遍历 80 页 chains。
 - 本轮资格 3 个完整原 `LC_FUNCTION_STARTS` 函数，共 1940B；函数均从保留
   NEW 原字节 promote，无新原 text 读取、无新 import 资格。
-- 私有证据位于 `x9/out/sms-retire-ack-20261116/`，包括 `scope.md`、
+- 私有证据位于 `plj110/out/sms-retire-ack-20261116/`，包括 `scope.md`、
   `timeline.md`、`checkpoint-contract.json` 与每条命令的 `*.exit.json`。
   原字节、转储及日志不进 git。
 - 未执行测试/人工向量、设备、数据库、mount、构建或已成功 kernel 的二次检查。
@@ -74,11 +76,11 @@ path_type: callflow。
 分发，因此另一机器必须先具备这些保留产物；不要用本节触发新的采样。
 
 ```bash
-cat x9/out/sms-retire-ack-20261116/real-ack-handler-promote-r1.exit.json
-cat x9/out/sms-retire-ack-20261116/registered-names-data-r1.exit.json
+cat plj110/out/sms-retire-ack-20261116/real-ack-handler-promote-r1.exit.json
+cat plj110/out/sms-retire-ack-20261116/registered-names-data-r1.exit.json
 grep -n -E '1004badc0:|1004badf0:|1004bae04:|1004bae0c:|1004bae10:|1004bae6c:|1004bae70:|1004bae74:' \
-  x9/out/sms-retire-ack-20261116/root-acknowledge-message-handler.asm
-cat x9/out/sms-retire-ack-20261116/checkpoint-contract.json
+  plj110/out/sms-retire-ack-20261116/root-acknowledge-message-handler.asm
+cat plj110/out/sms-retire-ack-20261116/checkpoint-contract.json
 ```
 
 原始 reader/promote 的真实 argv、cwd、数值 exit 分别保存在相应 `*.exit.json`；

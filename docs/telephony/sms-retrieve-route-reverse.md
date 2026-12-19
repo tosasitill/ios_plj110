@@ -1,5 +1,7 @@
 # SMS retrieve：真实注册、同 ID 取件与 reply 边界
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 结论
 
 本轮是 **progress，不是完整短信或通话验收**。补上了静态的
@@ -17,7 +19,7 @@
 
 没有改生产代码、编译、CI、运行测试/人工向量、打包或操作设备。
 既有 CALL/SMS kernel 输入仍是 `41deaefb` 的
-`x9/out/x9-call-end-native-owner-20261116/kernel.development.sweet`（2026-11-16 时点；该产物大多已在 2026-12-15 清理 `x9/out` 时删除），本轮没有复检它。
+`plj110/out/plj110-call-end-native-owner-20261116/kernel.development.plj110`（2026-11-16 时点；该产物大多已在 2026-12-15 清理 `plj110/out` 时删除），本轮没有复检它。
 
 | Evidence | Finding | Path |
 |---|---|---|
@@ -31,7 +33,7 @@
   `20b0ce28-18a1-3eea-aa2d-ef53e33c039a`。本机原件路径见 case `scope.md`。
 - 实际 feature 基线：`3e4d50e737714bed3d77cea8e59657606c081d3c`，不是首核对的
   `f3425e5b`；两次核对间有同期 main 推进。
-- case：`x9/out/sms-retrieve-route-20261116/`，所有 Apple bytes、raw reads、反汇编
+- case：`plj110/out/sms-retrieve-route-20261116/`，所有 Apple bytes、raw reads、反汇编
   留在 gitignored out，不提交。
 - 原 format6 数据链库存复用 11 旧页、遍历 69 新页，合 80 页；后续 selected slots
   复用此 chain membership，不重复遍历。
@@ -153,7 +155,7 @@ Operation virtual+c8/f8 本轮未展开，不把这些 field 写入升格为完�
 无需重复原件采样即可复核：
 
 ```bash
-CASE=x9/out/sms-retrieve-route-20261116
+CASE=plj110/out/sms-retrieve-route-20261116
 cat "$CASE/retrieve-route-contract.json"
 cat "$CASE/root-server-exact-handler-find.asm" "$CASE/root-model-retrieve-queue-inner.asm"
 sed -n '66,153p' "$CASE/root-retrieve-registered-handler.asm"

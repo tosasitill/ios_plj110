@@ -1,5 +1,7 @@
 # CommCenter parser response 到 SMS Model/status 的静态证据
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 **结论：同 Controller 的 parser response → concrete Model → 原 callback 的 status/pair
 已闭合；未reset分支带同强Model，reset分支返回raw1/null pair；app通知ID尚未闭合。** 原 `details+0/u32 → Model+8/u32`
 是 **SIM slot**，不是通知 ID。这是静态进展，不是短信保存、COMMIT、物理 ACK 或设备验收。
@@ -7,7 +9,7 @@
 基线为 `1960aedd`，分析分支 `feat/sms-parser-model-owner`。原件来自现有 root clone
 的 `System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter`；不修改 Apple
 用户态。私有原件、解码、读记录及 reader 保存在
-`x9/out/sms-parser-model-owner-20261116/`，不入 git。
+`plj110/out/sms-parser-model-owner-20261116/`，不入 git。
 
 ## 1. Evidence → Finding → Path
 
@@ -139,9 +141,9 @@ r2使用前轮proof的exact `segment_starts_offset`，逐read追加 `data-r2.rea
 不重写原生成物，也未重采成功code。
 若以后确需重放采样，必须使用**fresh worktree/fresh out**，不得覆盖已成功目录：
 
-1. 将本轮reader复制到fresh树的 `x9/out/sms-parser-model-owner-20261116/`，不要复制其
-   输出；复制前轮 `x9/out/sms-controller-dispatch/` 元数据及
-   `x9/out/call-context-capture-review/qualified-selection-r1/` 的fixup proof/starts原件。
+1. 将本轮reader复制到fresh树的 `plj110/out/sms-parser-model-owner-20261116/`，不要复制其
+   输出；复制前轮 `plj110/out/sms-controller-dispatch/` 元数据及
+   `plj110/out/call-context-capture-review/qualified-selection-r1/` 的fixup proof/starts原件。
 2. 原件需已存在上述root clone路径；reader不mount、不修改它。text按表顺序执行，
    data资格reader在postparse及pair-mutation之前执行；`actual-reader-commands-r2.json` 是
    命令清单，实际采样先后顺序见 `timeline.md`。执行

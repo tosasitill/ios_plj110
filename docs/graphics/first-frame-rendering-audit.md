@@ -1,11 +1,13 @@
 # First-Frame Rendering Audit — Metal pass semantics, attachment contents, tile clear reach
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Task 10 / investigation A. Read-only source audit; no production code was modified.
 - Audit date: 2026-11-02. Branch `feat/G1Ultra`, HEAD `646b7cd` (the runtime and
   Mesa sources read here are unchanged from `681f64e`; the working tree also holds a
   rev 232 manifest and a frontend histogram edit that are outside this audit).
-- Sources read: `metal2vulkan-pan205-source` (runtime + frontend), X9 Mesa
-  `mesa-source` (PanVK v14 + panfrost common), `x9/metal/General` frontend.
+- Sources read: `metal2vulkan-pan205-source` (runtime + frontend), PLJ110 Mesa
+  `mesa-source` (PanVK v14 + panfrost common), `plj110/metal/General` frontend.
 - Evidence tags: `SOURCE CONFIRMED` = read at the cited line; `CAPTURE` = read from a
   local runtime log; `LIKELY` = implied by code, not measured; `UNKNOWN` = needs new
   instrumentation. Nothing here is `DEVICE VERIFIED` for the defect itself.
@@ -165,7 +167,7 @@ never recycled. The risk is confined to internal attachments.
 
 ## 6. Captured passes
 
-`X9 GRAPH PASS` records, per draw, the requested size and each color attachment as
+`PLJ110 GRAPH PASS` records, per draw, the requested size and each color attachment as
 `cN=<traceID>/<pixelFormat>/<WxH>/m<level>/s<slice>/load<action>/store<action>/resolve<id>`
 (`NativeBridgeMetalFrontend.mm:1171-1176`). `MTLLoadAction`: `0`=DontCare, `1`=Load,
 `2`=Clear. `MTLStoreAction`: `0`=DontCare, `1`=Store.
@@ -184,15 +186,15 @@ never recycled. The risk is confined to internal attachments.
   `c0 load1/store1` plus `c1 load0/store0`; only ids 75, 76 and 81 at `42.9–44.4 s`
   use `c0 load2/store1`. No panel-sized colour-0 pass uses `Clear` at or near the
   folder open. `CAPTURE`.
-- `X9 GRAPH PASS` records texture IDs, not surface IDs, so which of these textures is
+- `PLJ110 GRAPH PASS` records texture IDs, not surface IDs, so which of these textures is
   the presented IOSurface is not established by this log.
-- `X9 FRAME source` samples at `[43.790]` (seq 120) and `[51.141]` (seq 240) both
+- `PLJ110 FRAME source` samples at `[43.790]` (seq 120) and `[51.141]` (seq 240) both
   report `nonblack=1024 alpha=1024` on a 1024-sample grid, i.e. the 32×32 grid samples
   saw no black or alpha-zero region around the folder open in this run.
 
 `CAPTURE`. The draw log stops early because `traceGraph` logs at most six draws per
 vertex/fragment pair unless a pixel window is selected
-(`X9RenderGraphCapture.inc:21-25`); the window composite hit that cap during startup.
+(`PLJ110RenderGraphCapture.inc:21-25`); the window composite hit that cap during startup.
 **There is no draw-level capture at the moment of the folder transition.**
 
 ### 6.2 Swipe run (rev 212, `.local/analysis-blur212/runtime-latest.raw.log`)
@@ -217,7 +219,7 @@ Both runs contain a 4-vertex `path_blit_vert_lph` / `attachment_clear_frag_lph` 
 inside a panel-sized `load1/store1` pass (6× in rev 211, 8× in rev 212; e.g. rev 212
 id=96 at `[40.013]`, c0 tex 20 / c1 tex 21). The shader returns `zeroinitializer` for
 both declared outputs (`attachment_clear_frag_lph.ll:9-11, 38-39`). Its pipeline
-descriptor, as logged by `X9 GRAPH BLEND`
+descriptor, as logged by `PLJ110 GRAPH BLEND`
 (`NativeBridgeMetalFrontend.mm:1818`), has `c0 mask0` and `c1 mask15` on every
 occurrence. `MTLColorWriteMask` 0 is `None`, so the draw **does not write colour
 attachment 0** — the panel-sized target it is bound with — and writes zeros to colour
@@ -252,7 +254,7 @@ region exists in this log.
    limited to internal attachments. Always reads zero, never prior-frame pixels.
 5. **`DontCare` store discarding content** — effectively **not a mechanism** on PanVK:
    the runtime emits `STORE` because the driver fact is absent (§2.1).
-6. **HSR/FPK dropping a triangle** — **not supported**: the X9 patches only *remove*
+6. **HSR/FPK dropping a triangle** — **not supported**: the PLJ110 patches only *remove*
    culling relative to upstream (`04-panvk-hsr-cull-all-rts.patch:13-19, 133-140`;
    `07-panvk-fpk-write-masks.patch:29-31, 117-125`). They cannot turn a drawn triangle
    into a missing one.
@@ -261,12 +263,12 @@ region exists in this log.
 
 - No captured draw at the folder/App Library/Control Center transition; the graph
   capture caps at six draws per shader pair and starts at the first blur draw.
-- `X9 GRAPH PASS` gives attachment identity and load/store, but not the pass's scissor,
+- `PLJ110 GRAPH PASS` gives attachment identity and load/store, but not the pass's scissor,
   framebuffer-fetch use, tile preload decision, fence/dependency, or cache operations.
-- `X9 GRAPH BLEND` gives the pipeline's write mask, but not which attachment is
-  display-bound; `X9 GRAPH PASS` records texture IDs, not IOSurface IDs, so a
+- `PLJ110 GRAPH BLEND` gives the pipeline's write mask, but not which attachment is
+  display-bound; `PLJ110 GRAPH PASS` records texture IDs, not IOSurface IDs, so a
   panel-sized pass cannot be tied to the presented surface from the log alone.
-- `X9 FRAME STATE` gives viewport/scissor per draw, but only under frame capture, and
+- `PLJ110 FRAME STATE` gives viewport/scissor per draw, but only under frame capture, and
   multi-viewport/scissor arrays are not traced
   (`NativeMetalAPISupplement.inc:138-147`).
 - No CA damage/update region is emitted or consumed anywhere in the stack (§

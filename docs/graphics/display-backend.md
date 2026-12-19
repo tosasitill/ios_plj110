@@ -1,5 +1,7 @@
 # Display Backend and Scanout Boundary (Task 7)
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 Status date: 2026-11-02. Revision 230 (`feat/G1Ultra`, HEAD `5b3caad`). No
 device run. The display service is the kernel's built-in IOMobileFramebuffer;
 this task does not reimplement it and does not change panel timing, brightness,
@@ -9,7 +11,7 @@ TE handling, holds or the selected present path.
 
 ### 1.1 Service and selectors
 
-`x9/kernel/src/iokit/Kernel/arm/SweetFramebuffer.cpp` implements `AppleCLCD`
+`plj110/kernel/src/iokit/Kernel/arm/PLJ110Framebuffer.cpp` implements `AppleCLCD`
 (IOMobileFramebuffer). CoreAnimation uses selectors 3/4/5/6/7/8/12/18/28/72
 (`:140-151`). `SwapBegin` returns an id; `SwapEnd` carries up to four layer
 surface ids, source rects, destination rects and an enabled mask
@@ -18,7 +20,7 @@ surface ids, source rects, destination rects and an enabled mask
 ### 1.2 Frame admission and holds
 
 - `swap()` copies each enabled surface reference, increments the IOSurface
-  in-use counter with `sweet_hold()` (`:58-72`), and replaces `fPending` /
+  in-use counter with `plj110_hold()` (`:58-72`), and replaces `fPending` /
   `fPendHold` (`:1195-1199`). A surface replaced before it was shown is
   released immediately.
 - `vsyncFired()` moves `fPendHold → fShowHold → fRetireHold` and releases
@@ -32,16 +34,16 @@ surface ids, source rects, destination rects and an enabled mask
 1. `directPresent()` (`:1482`) when exactly one enabled layer exists and its
    surface is scanout-registered.
 2. A staged GPU path for the default panel surface when the kernel LK GUI is
-   idle (`sweet_x9_desktop_frame_begin/queue`, `:1723-1729`, `:1969-1980`).
+   idle (`plj110_desktop_frame_begin/queue`, `:1723-1729`, `:1969-1980`).
 3. CPU composition into a cached back buffer or the panel mapping, including
    per-layer format conversion, premultiplied blending, nearest-neighbour
-   scaling and a multi-layer shadow (`fX9Compose`) when the panel mapping is
+   scaling and a multi-layer shadow (`fPLJ110Compose`) when the panel mapping is
    write-combined (`:1753-1972`).
 4. `flipBack()` when a double-buffered console/back buffer exists, otherwise
-   `x9QueuePresent()` → LK GUI submit on a 100 µs timer with a 50 ms bound and
+   `plj110QueuePresent()` → LK GUI submit on a 100 µs timer with a 50 ms bound and
    a fresh-TE requirement (`:917-944`).
 
-`SweetX9DesktopWorker.inc` runs the staged GPU path on a kernel thread with its
+`PLJ110DesktopWorker.inc` runs the staged GPU path on a kernel thread with its
 own pool, at most three published frames, CPU verification and generation
 matching.
 
@@ -64,8 +66,8 @@ named "direct" but is not direct client-surface scanout.
 
 ## 2. What was extracted (`BUILD VERIFIED`)
 
-New `x9/kernel/src/iokit/Kernel/arm/X9DisplayBackend.inc`, included at
-`SweetFramebuffer.cpp:1474`. It is a display-backend boundary, not a new
+New `plj110/kernel/src/iokit/Kernel/arm/PLJ110DisplayBackend.inc`, included at
+`PLJ110Framebuffer.cpp:1474`. It is a display-backend boundary, not a new
 service:
 
 | Element | Purpose |
@@ -73,12 +75,12 @@ service:
 | `Surface` (`:20`) | explicit description of one candidate buffer: scanout address, offset, mapping, format, element size, geometry, stride |
 | `Scanout` (`:34`) | computed window: fetch address, kernel address, cleaned window, stride, logical offsets |
 | `Format`, `format()` (`:54`) | the three accepted input formats; anything else is unsupported |
-| `blend_enabled()` (`:71`) | the existing `sweetfb_blend` policy |
+| `blend_enabled()` (`:71`) | the existing `plj110fb_blend` policy |
 | `to_bgra`, `blend_pixel`, `row`, `rows`, `scaled` (`:115-191`) | the legacy CPU copy presenter primitives, moved verbatim |
 | `validate()` (`:194`) | the **same** pre-mapping acceptance conditions `directPresent()` applied inline, plus a `Reject` reason for diagnostics |
 | `mapped_addresses()` (`:262`) | fills the kernel/cache windows after the caller has obtained the mapping |
 
-`SweetFramebuffer.cpp` now builds a `Surface`, calls `validate()`, then calls
+`PLJ110Framebuffer.cpp` now builds a `Surface`, calls `validate()`, then calls
 `s->kernelAddress()` and `mapped_addresses()` (`:1488-1535`). The mapping call
 stays behind the same checks and in the same order as before, because
 `kernelAddress()` may create a mapping lazily. The former helper functions are
@@ -95,7 +97,7 @@ so it can be reverted independently.
 |---|---|---|
 | Display mode / resolution | `start()` from device tree, logical iPhone-X size | `SOURCE CONFIRMED` |
 | Pixel format | `validate()` (4-byte) and `format()` (BGRA/RGBA/ARGB) | `SOURCE CONFIRMED`; no 10-bit |
-| Display buffer | `SweetSurface`, `scanoutPhys`, `sweet_hold` | `SOURCE CONFIRMED` |
+| Display buffer | `PLJ110Surface`, `scanoutPhys`, `plj110_hold` | `SOURCE CONFIRMED` |
 | Layer / plane | four IOMFB layers composed on CPU; one display plane | `SOURCE CONFIRMED` |
 | Buffer queue | pending/show/retire hold arrays; one pending swap | partial, `SOURCE CONFIRMED` |
 | VSync / TE | 60 Hz `IOTimerEventSource` and LK fresh-TE submit | `SOURCE CONFIRMED` |
@@ -110,7 +112,7 @@ so it can be reverted independently.
 |---|---|
 | Pixel formats | 4-byte BGRA/RGBA/ARGB inputs; 8-bit scanout only (`NativeBridgeMetalFrontend.mm:1826` withholds XR10) |
 | Width/height | surface must be at least the 1080×2400 panel window |
-| Row stride | taken from `SweetSurface::bytesPerRow`; no separate display-stride check |
+| Row stride | taken from `PLJ110Surface::bytesPerRow`; no separate display-stride check |
 | Alignment | fetch address must be 16-byte aligned |
 | Plane count | one plane; planar/tiled surfaces are not direct-eligible |
 | Modifier | none modelled; `NOT IMPLEMENTED` |

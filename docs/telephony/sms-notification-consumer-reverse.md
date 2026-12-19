@@ -1,5 +1,7 @@
 # SMS Controller 外部 owner 与通知 ID 生产链
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 **静态生产关联已推进到通知 payload：Controller+9c0 的 owner 是同源
 `MessageCenterModel`，其队列构造独立 `SmsOperation`，分配/保存 operation ID，
 再写入真实 `kCTMessageIdKey`。这不是 app 通知送达、Messages COMMIT 或物理 ACK 验收。**
@@ -7,7 +9,7 @@
 分支 `feat/sms-notification-consumer`，基线 `ea32708b`，单代理。原件是现有 root clone
 中的 CommCenter；本轮新读 header/commands/FS 均与保留资格相符，Mach-O UUID 为
 `20b0ce28-18a1-3eea-aa2d-ef53e33c039a`。所有 Apple bytes、解码、reader/offset/exit
-保存在 gitignored `x9/out/sms-notification-consumer-20261116/`，不修改 Apple 用户态。
+保存在 gitignored `plj110/out/sms-notification-consumer-20261116/`，不修改 Apple 用户态。
 没有生产代码 delta、测试/人工向量、compile/build、CI、构建后产物检查或设备动作。
 
 ## 1. Evidence → Finding → Path
@@ -49,7 +51,7 @@ flowchart TD
 原 RTTI name **25MessageCenterModelFactory**，该 slot 是 +10。
 对该 wrapper 的新 direct-BL 库存零命中，只说明没有新 direct call，不说明 dead code。
 
-关键 caller 已在旧 `x9/out/call-provider-install/factory-install-functions.asm`：
+关键 caller 已在旧 `plj110/out/call-provider-install/factory-install-functions.asm`：
 
 - `100b936d4` 分配0x18；`100b936d8..100b936e0` 安装 AP10154f170。
 - `100b93704` 把 factory 保存到 sp+20；`100b93714..100b93720` 以 x1=&factory、
@@ -172,7 +174,7 @@ BL mining纠正。这也解释额外304B/1260B候选body为何**未闭factory安
 离线复核不需要重新采样：
 
 ```bash
-OUT=x9/out/sms-notification-consumer-20261116
+OUT=plj110/out/sms-notification-consumer-20261116
 cat "$OUT/notification-consumer-contract-r2.json"
 cat "$OUT/timeline.md"
 cat "$OUT/root-factory-install.cached.json"
@@ -194,4 +196,4 @@ cat "$OUT/message-id-fields-r1-proof.json"
 完整通话短信goal继续active：逐动作CALL record/Client/UUID/native退休、typed DIAL、
 CallList/handover/双向DSP、Messages durable保存与物理MT ACK/MO对端均未验收。
 2026-11-16 时点最新有效END kernel是41deaefb输入的
-`x9/out/x9-call-end-native-owner-20261116/kernel.development.sweet`（该产物大多已在 2026-12-15 清理 `x9/out` 时删除），此轮未改它。
+`plj110/out/plj110-call-end-native-owner-20261116/kernel.development.plj110`（该产物大多已在 2026-12-15 清理 `plj110/out` 时删除），此轮未改它。

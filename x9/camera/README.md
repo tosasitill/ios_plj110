@@ -1,4 +1,6 @@
-# X9 原生相机桥
+# PLJ110 原生相机桥
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 相机预览仍未真机验收。tile-kernel imageblock 的 ObjC 层已落码，RT seed/writeback 仍缺；r2156 窗口未覆盖相机。下文矩阵仍是验收标准，不代表已通过。
 
@@ -6,9 +8,9 @@
 
 ### 接口、实测边界和验收矩阵（24A446 / D93）
 
-**同轮观察**：`plj-20261215-225140-bf0431a0-usb.txt` 的 0.470 s 只证明 9186 / 0615
+**同轮观察**：`plj110-20261215-225140-bf0431a0-usb.txt` 的 0.470 s 只证明 9186 / 0615
 通过物理 ID 探测；2.897 s 的 errno 30 来自旧版安装器对根盘类型和可写性的前置条件，
-3.036 s 验证的是相机/麦克风指示清单。配套 `plj-20261215-225140-disk/out.jsonl`
+3.036 s 验证的是相机/麦克风指示清单。配套 `plj110-20261215-225140-disk/out.jsonl`
 30552–30559 行显示 `cameracaptured` 无法加载 `CaptureDeviceCreate`、内建 backing 为 0，
 31631 行总数仍为 0。这一轮没有系统首帧。旧版 UFS 安装失败和原生工厂缺失不是同一个错误；
 单改只读检查、延迟首帧或改着色器都不能补齐接入。
@@ -44,17 +46,17 @@
 
 #### 构建及宿主使用
 
-从仓库根运行（各次使用独立 `x9/out/camera27.*`，不会部署到手机）：
+从仓库根运行（各次使用独立 `plj110/out/camera27.*`，不会部署到手机）：
 
 ```sh
-x9/camera/check27.sh
-DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/camera/check27.sh --ios
-DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/camera/check27.sh --app
+plj110/camera/check27.sh
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer plj110/camera/check27.sh --ios
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer plj110/camera/check27.sh --app
 ```
 
 第一条使用默认原厂目录，可将另一份受信任的本机供应商目录作为唯一参数；测试传输只在
 Mac 的测试编译单元内。第二条分别构建 `ISP.mediacapture` 和应用侧
-`libX9Recording27.dylib`。不改系统镜像、不修改签名/沙盒/权限、不安装旧注入桥。
+`libPLJ110Recording27.dylib`。不改系统镜像、不修改签名/沙盒/权限、不安装旧注入桥。
 两个库不相互加载；库编译通过不等于系统 Camera 调用了它。
 
 `--app` 构建独立 [CameraCheck](CameraCheck/CameraCheck.xcodeproj) 验收 App，仅链接公开 SDK，
@@ -63,7 +65,7 @@ Mac 的测试编译单元内。第二条分别构建 `ISP.mediacapture` 和应�
 三项用途所需权限。Xcode 15 的 CLI 在当前 Mac 遇到重复 DVT 框架崩溃；直接 iPhoneOS SDK
 编译、链接与 plist 校验已经通过，不表示跑过 UI、签过生产包或装过机。
 
-授权前台 App 可以单独使用 [record27.h](record27.h)。App 持有 `X9ForegroundCamera27`，
+授权前台 App 可以单独使用 [record27.h](record27.h)。App 持有 `PLJ110ForegroundCamera27`，
 传私有可写目录，在主线程显式请求 `openFacing:size:fps:completion:`。成功后把返回的
 会话绑定到系统预览层。下一次打开新镜头先查目标支持，再停止旧镜头。拍照用 `takePhoto:`，
 由系统照片输出处理此请求的原生单帧，有 HEIF 才选择 HEIF，否则使用系统明确提供的 JPEG。
@@ -113,13 +115,13 @@ Mac 的测试编译单元内。第二条分别构建 `ISP.mediacapture` 和应�
 预留、第一帧回调、照片库写入成功或可播放文件互相替代。
 
 **真机 2026-12-15 10:21 批次 · 渲染插件 2085。** USB 记录
-`plj-20261215-102136-c4422e47` 到 96.380 秒。0.513 秒识别并注册两颗传感器，
+`plj110-20261215-102136-c4422e47` 到 96.380 秒。0.513 秒识别并注册两颗传感器，
 1.461 秒相机桥和手电筒桥均报 errno 30，未见相机流预留、RAW 读出或 HEIC 成片。
 10.887 秒才出现第一条 `cameracaptured` 的 `imgBlk` 编译失败；共 17 条，涉及
 16 个着色器名称。没有证据表明下述独立库首帧等待已在这次运行中触发。
 
 **真机 r96 · 2026-12-15。** 96 秒的 USB 日志中，0.512 秒两颗传感器
-（9186 / 0615）注册成功，1.462 秒报 `X9 CAMERA: bridge unavailable errno=30`
+（9186 / 0615）注册成功，1.462 秒报 `PLJ110 CAMERA: bridge unavailable errno=30`
 （只读文件系统）。与同属性能测试的 r93 一样，未见两路媒体流预留、启动、
 RAW 读出或 HEIC 成片。没有日志能确定具体哪个文件触发了只读错误。首条
 `cameracaptured` 的 `imgBlk` 着色器错误出现在 10.755 秒，不能解释更早的报错。
@@ -157,31 +159,31 @@ RAW PUBLISH 或 RAW READ。旧桥返回 errno 30，另见 cameracaptured 的 img
   不改变节点授权或内核 ioctl 范围。
 - macOS CLT：按下方应用内预览回归命令运行 `test_capture27_preview.m`；
   另在相同环境执行
-  `xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined x9/camera/{test_cameractl.c,camera_isp.c} -o "$d/ctl" && "$d/ctl"`。
+  `xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined plj110/camera/{test_cameractl.c,camera_isp.c} -o "$d/ctl" && "$d/ctl"`。
   只用内存设备；CLI 测试中的 Permission denied 和 Resource busy 是预期的负例。
 
 ## RAW10 v2 首帧连续性（主机离线）
 
 内核 cam_read 的 120 字节预读不消耗帧。Fig、独立 Capture27 和 cameractl 共用
-x9_camera_valid_packet：第一次完整读取可返回同一不可变帧头，也可跳到更高序号，
+plj110_camera_valid_packet：第一次完整读取可返回同一不可变帧头，也可跳到更高序号，
 但新帧的 SOF 与 DONE 必须分别前进。同一会话中继续逐帧核对序号与两个时间值。
 切换物理镜头时更新预读基线，序号可重新起算，上一镜头的时间下界保留。
 这是一致性检查，不表明真机曾出现倒序，也不证明出图或宿主接入。
 
 在仓库根目录使用当前 macOS Command Line Tools，选未使用的输出名：
-`xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined x9/camera/test_frame_contract.c -o "$out" && "$out"`。
+`xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined plj110/camera/test_frame_contract.c -o "$out" && "$out"`。
 仅用四种静态帧头测试边界，不打开设备，不读写图像。
 
 ## 独立 Capture27 取景组件（仅离线验证）
 
 这是独立的相机和手电筒库，不含系统服务注册、宿主加载或安装。
-X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按驱动快照核对通道、
+PLJ110Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按驱动快照核对通道、
 电流档位及关闭结果。无法确认时返回错误。没有扩展写端权限，也没有绑定控制中心。
 测试仅使用内存状态，不代表真机发光或关闭成功。
 主线相机设备节点的访问策略未改。调用方必须自行满足原有系统权限与设备访问要求。
 生成库不表示系统宿主已接入，不证明真机出帧或预览、拍照、录像可用。
 
-在仓库根执行 `python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$out"`，独立生成 arm64e 的 libX9Capture27.dylib，使用 Xcode 15 的 iOS 17 最低部署版本。此模式不改旧桥和传感器表。服务端调用约定见 capture27.h。
+在仓库根执行 `python3 -I plj110/camera/build.py --developer-dir "$DEVELOPER_DIR" --capture27 --out "$out"`，独立生成 arm64e 的 libPLJ110Capture27.dylib，使用 Xcode 15 的 iOS 17 最低部署版本。此模式不改旧桥和传感器表。服务端调用约定见 capture27.h。
 
 - 宿主负责权限、生命周期、相机使用指示和串行调度。会话指针初始为 NULL。Start 在独占打开后检查传感器可用性，按实帧头分配一次 RAW 缓冲。Stop 校验一次退役回执并关闭，不重发。切换独立会话前必须确认旧会话成功停止。会话内由 SetZoom 在同一独占 fd 上发 SENSOR，内核串行退役并启动目标镜头。不要在此路径先发 STOP。
 - 后摄启动和每次物理切镜各自只开一次只读状态节点。启动先查镜头并核对首帧代次。
@@ -192,13 +194,13 @@ X9Torch27Set / Stop 仅由获准调用方显式发起，单独管理会话，按
 - CopySample 从真实 RAW10 读取并检查帧号、SOF 和 DONE，输出附带 SOF 时间戳的 CMSampleBuffer，调用方负责 CFRelease。仅实时预览时可用 Enqueue 将样本送到 AVSampleBufferVideoRenderer。渲染器无容量或池中三个缓冲均被持有时报 EAGAIN，应等待下次可用通知。其他错误应结束当前会话。不要在主线程执行阻塞读取。
 - 420f 只规定全范围。每次复用图像都在缓存格式说明前设置可传播的 BT.601 矩阵、BT.709 原色与 sRGB 传递曲线，与 nv12_pair 和 gamma 表一致。主机回归核对像素缓冲与样本格式，另见 [HEIC 色卡和 MOV 回读](../hevc/export27/README.md)。不代表传感器白平衡、色彩矩阵或镜头已实测标定。
 - StartFormat 接受 720p、1080p 和后置 UHD。前两种分四条带，3840×2160 用八条带全 Bayer 插值并只处理裁切所需列。按偶数行写入 IOSurface 全范围 NV12 平面，复用格式描述。任一条带失败丢弃整帧。test_capture27.c 对照串行结果，含方向翻转与独立行距。
-- 仅需要主存输出的获准调用方可用 `X9Capture27StartFormatWithOptions(sensor, 1280, 720, 0, X9Capture27CPUISPOutput, &session)`。此会话建池时不要求 IOSurface 或 Metal 兼容性，用 CopySample 读取 420f 时分别取 Y、UV 行距。Start、StartFormat 或 options=0 保留原池。两条路径均由 CPU ISP 处理 RAW10；选项不改变访问检查，不控制下游渲染器，也不接管系统相机。
-- X9Capture27Publish 在串行队列同步公布当前会话快照。成功变焦后更新，终止或不可恢复的切换失败时用 NULL 撤回。宿主不得重入。该回调仅供进程内订阅。
-- 后摄按 0.6、1、3 倍选超广、主摄、长焦。可选镜头要求 x9_camera_lenses=1 且实际探测通过。无长焦时主摄裁切，无超广时拒绝低于 1 倍。切换预算用尽后限制为当前镜头，数字裁切最多 16 倍且总倍率不超过 16。前摄独立。切换须等待首帧，未实现无缝融合。
+- 仅需要主存输出的获准调用方可用 `PLJ110Capture27StartFormatWithOptions(sensor, 1280, 720, 0, PLJ110Capture27CPUISPOutput, &session)`。此会话建池时不要求 IOSurface 或 Metal 兼容性，用 CopySample 读取 420f 时分别取 Y、UV 行距。Start、StartFormat 或 options=0 保留原池。两条路径均由 CPU ISP 处理 RAW10；选项不改变访问检查，不控制下游渲染器，也不接管系统相机。
+- PLJ110Capture27Publish 在串行队列同步公布当前会话快照。成功变焦后更新，终止或不可恢复的切换失败时用 NULL 撤回。宿主不得重入。该回调仅供进程内订阅。
+- 后摄按 0.6、1、3 倍选超广、主摄、长焦。可选镜头要求 plj110_camera_lenses=1 且实际探测通过。无长焦时主摄裁切，无超广时拒绝低于 1 倍。切换预算用尽后限制为当前镜头，数字裁切最多 16 倍且总倍率不超过 16。前摄独立。切换须等待首帧，未实现无缝融合。
 - build.py 的 --hs-tables 仅向指定输出目录生成视频表，核对前后摄各自的宽高、行长、帧长和时钟。未接入内核模式选择、PHY、CAMSV 和曝光约束。当前 30 为传感器名义速率，60 请求返回 ENOTSUP。UHD 输出尺寸不承诺录像速率。
 
 主机测试（Mac SDK，使用未占用的输出文件）：
-`xcrun clang -O3 -fblocks -Wall -Wextra -Werror x9/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。
+`xcrun clang -O3 -fblocks -Wall -Wextra -Werror plj110/camera/{test_capture27.c,camera_isp.c} -o "$out" && "$out"`。
 比较固定算术输入在串行与分条渲染中的结果；耗时仅为本机数据。
 
 Capture27 只初始化一次只读 ISP 默认值；每次打开和切镜复制一份独立状态。普通 NV12
@@ -209,21 +211,21 @@ Capture27 只初始化一次只读 ISP 默认值；每次打开和切镜复制�
 更宽的常规 NV12 输出使用通用路径，UHD 仍单独做全插值。
 主机 `test_preview.c` 用同一输入逐字节核对大条带与逐两行通用路径，覆盖四种
 Bayer 相位、黑电平、增益、转向、两种范围、行填充及放大/混色/阴影回退。
-`x9/hevc/export27/run.sh --timing` 测内存输入到首样本及随后一帧到 HEIC 数据，
+`plj110/hevc/export27/run.sh --timing` 测内存输入到首样本及随后一帧到 HEIC 数据，
 不测传感器启动、屏幕显示或相册落盘。
 
 UHD / 全插值路径在同一条带内按源行号复用相邻三行解包结果；转向、缩放及
 传感器边界按实际行号取样。内部点使用整数四分级（两邻点或四邻点的均值），
 仅单位色彩矩阵且无阴影补偿时建表；边界仍按原始邻点计数。`test_preview.c`
 另对照 64 组全插值 NV12 与 64 组奇数尺寸 BGRA 的整条带/短切片结果。
-`x9/hevc/export27/run.sh --timing-uhd` 用同一张色卡测 3840×2160 输出。
+`plj110/hevc/export27/run.sh --timing-uhd` 用同一张色卡测 3840×2160 输出。
 
 ### 应用内预览回归（macOS 14.4+，非相机设备测试）
 
-在仓库根目录使用当前 macOS Command Line Tools，为 d 指定未占用的 x9/out 子目录并创建，再执行：
+在仓库根目录使用当前 macOS Command Line Tools，为 d 指定未占用的 plj110/out 子目录并创建，再执行：
 
 ```sh
-xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework QuartzCore x9/camera/{test_capture27_preview.m,camera_isp.c} -o "$d/preview" && "$d/preview"
+xcrun clang -O2 -fblocks -fobjc-arc -Wall -Wextra -Werror -fsanitize=address,undefined -framework Foundation -framework CoreMedia -framework CoreVideo -framework AVFoundation -framework QuartzCore plj110/camera/{test_capture27_preview.m,camera_isp.c} -o "$d/preview" && "$d/preview"
 ```
 
 测试只在本编译单元替换设备 I/O，输入为两段固定亮度的合成 RAW10，状态、时钟和停止回执均为测试值。
@@ -270,7 +272,7 @@ BGRA 和 NV12 渲染按条带建立色彩矩阵，放大时复用相邻 Bayer �
 
 ### 独立取景处理检查
 
-`python3 -I x9/camera/build.py --developer-dir "$DEVELOPER_DIR" --preview-only --out x9/out/reader`
+`python3 -I plj110/camera/build.py --developer-dir "$DEVELOPER_DIR" --preview-only --out plj110/out/reader`
 会构建 arm64e cameractl，保留现有传感器表和 20H392 桥。
 `cameractl preview back` 和 `cameractl preview front` 仅在明确授权实拍时使用。
 每次处理 8 帧，逐帧核对传感器、尺寸、增益、序号、SOF 和 DONE，
@@ -280,7 +282,7 @@ stats_us 含测光和白平衡，render_us 为转换时间。sof_to_nv12_us 截�
 不含亮度扫描、打印和屏幕显示。序号间隙不能单独证明传感器丢帧。
 转换支持 NEON 和标量尾部。该命令不保存图像，不接管系统相机，
 不显示画面，也不证明系统相机可用。记录独立停止回执，失败不重试。
-在 x9/camera 下用 clang -O2 -fsanitize=address,undefined test_preview.c
+在 plj110/camera 下用 clang -O2 -fsanitize=address,undefined test_preview.c
 camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输入，
 仅验证数值和布局。另见 test_frame_rate.c。未验收真机取景、录像或退役。
 
@@ -301,7 +303,7 @@ camera_isp.c -o ../out/preview 运行主机算术测试，测试帧为固定输�
 
 首帧错误按驱动实际执行顺序定位。`NATIVE CONFIG stage=9 completed=1fe errno=0` 表示 receiver 到 OUTMUX 全部通过。接下来 `NATIVE PREPARE step=` 覆盖 RAW 规划、控制线程和 SMMU 导出，`NATIVE FIRST ARM` / `IRQ ARM` 覆盖 DMA、CAMSV 请求、GIC、FBC 和接收源切换，随后才执行 `SENSOR STREAM`。cdev 在首个 RAW 尚未发布时按代记录一次 `RAW WAIT`。已取得 RAW 的 iOS worker 会分输出记录首次 PTS metadata、像素锁、渲染及 metadata 挂载错误。`first picture given` 表示相应输出已实际调用 handler。
 
-`x9_mm_power.c` 的 IRQ voter 轮询已按 OPPO `regmap_read_poll_timeout_atomic()` 对齐。EN 以 2 µs 为采样间隔、1250 µs 为总预算。pre-STA/final STA 使用 1 µs 间隔及 10000 µs 总预算。GET 在 pre-STA 前识别已有的 AP EN，借用票仍需通过 global EN 和 final STA。`x9_mm_power.o` 单对象编译 exit 0。最近一次实机日志仍是 356。
+`plj110_mm_power.c` 的 IRQ voter 轮询已按 OPPO `regmap_read_poll_timeout_atomic()` 对齐。EN 以 2 µs 为采样间隔、1250 µs 为总预算。pre-STA/final STA 使用 1 µs 间隔及 10000 µs 总预算。GET 在 pre-STA 前识别已有的 AP EN，借用票仍需通过 global EN 和 final STA。`plj110_mm_power.o` 单对象编译 exit 0。最近一次实机日志仍是 356。
 
 `GLB_EN` 按 Android v1 `wait_done()` 每次读值后延迟 1 µs，再判断该次读值。采样上限为 10001 次，通过后进入 final STA。Android `mtk_mminfra_is_on()` 在 HWCCF 完成后单次检查 MM_2 ACK。native 在同一位置另以 MM_2 和 infra0/AO ACK 作为 token 发放条件。现有 Android MMINFRA 运行记录证实 CG_LINK、CMDQ、SMI 均使用过 MM_2，启动首笔请求的调用者尚未确认。出处见 `NOTES.md` §5。
 
@@ -315,7 +317,7 @@ BACKUP_GRP0是共享资源：DPC/VMM也会以同一resource55投其它bit，但v
 
 这些共享票在Android里属于后续runtime PM：`mtk_cam.c`的CAMSYS CAM_SEL、`mtk_imgsys-sys.c`/`mtk_imgsys-cmdq.c`的IMG/IPE_SEL都在resume/suspend成对调用`vmm_enable/disable_cvfs()`，再经`hwccf_irq_voter_ctrl/multi_voter_ctrl`投bit14/15/16；DPC的bit0属于显示runtime路径。356在MM_2 acquire就返回errno60，尚未到这些阶段，不能提前补票来替代STA bit3。
 
-`irqhis=` 记录 `HW_CCF_VOTE_IRQ_HIS_INDEX_POINTER`（`0x124cc`）。MM_2 GET 的 final STA 超时还会输出 `X9 MM POWER IRQ HISTORY`，包含采样前后的指针和 `0x124d0..0x1253c` 的 14 组原始地址和数据字。指针变化表示采样期间发生更新。单对象编译 exit 0。
+`irqhis=` 记录 `HW_CCF_VOTE_IRQ_HIS_INDEX_POINTER`（`0x124cc`）。MM_2 GET 的 final STA 超时还会输出 `PLJ110 MM POWER IRQ HISTORY`，包含采样前后的指针和 `0x124d0..0x1253c` 的 14 组原始地址和数据字。指针变化表示采样期间发生更新。单对象编译 exit 0。
 
 `int_raw=` 保存与 `int=` 同一次 `CCF_INT_STATUS` 读取的完整值。bit5/21 对应 BACKUP1 VIP/AP timeout，bit9/25 对应 VIP/AP vote-before-ready。原始字段、`int=` 和 `irqhis=` 尚无实机值。live DT 的 `vcp-gipc` 使 `mminfra-debug` 的 `init-clk-on` 只增加软件计数。Android GCE0 本地 mailbox 在相应首末引用中管理 AO 和 MM_2。
 
@@ -325,7 +327,7 @@ BACKUP_GRP0是共享资源：DPC/VMM也会以同一resource55投其它bit，但v
 
 静态复查补充：`hwccf_drv_probe()`只做syscon→regmap、MMUP GPR映射和回调注册，不写HWCCF控制寄存器；参考树里的`HWCCF_INIT_DONE_REG`没有probe使用点。native的`0x31c00000+0x22000`覆盖所有已用XPU/诊断偏移，`0x31a04000+0x1000`和`0x31b50000+0x1000`覆盖MMUP dummy read与ACK。351–356从WL/EEPROM、校准FIFO推进到MM_2，355/356在`apply/mode/VCM INIT`通过后稳定停在`sta=8`。没有漏掉的Android HWCCF probe初始化或MMIO映射错误；`CCF_BACKUP1_VIP_STA_CLR`/`CCF_INT_STATUS`只是寄存器定义，v1 IRQ voter成功路径不清W1C，不能拿来伪造通过。Android SMI的MM_2入口同样只是`mtk_mminfra_on_off()`，larb/common resume不外加剧BACKUP1 bit3动作。新增只读`en6`日志用于观察`HWCCF_REG_EN6/block_voting`，不调用freeze/unfreeze、不绕过STA；单对象编译exit0，没有镜像。`ack2=c2f10152`和`infra=e3fc0000`按DT/HWV mask检查均满足，唯一硬失败仍是`STA bit3`。
 
-**最新日志 `~/356.txt` 已在 mode2 读到后/前摄真实 ID `9186/0615`、完成 native 注册、sensor-open 与 EEPROM 校准 preload（3456/3456 B）；r44的校准apply/mode与VCM init继续通过：`phase=apply writes=250 acked=250 applied=1 errno=0`、`phase=mode mode=1/1 errno=0`、`VCM INIT complete=1 errno=0`。** 当前最早失败仍是MM_2：`X9 MM POWER GET ... stage=4 ... ap=8 global=8 sta=8 done=fffffff7 ack2=c2f10152 infra=e3fc0000 all_sta=0 fsm=80000001 mt0sta=0 mt1sta=0 errno=60`，随后 NATIVE CONFIG stage1 errno60。按Android `hwccf_api.c`的v1 IRQ voter源码对照，356已达到v1 IRQ voter最后的`STA` bit3检查，`done`仅用于诊断。`fsm=80000001`的bit31不属于`hwccf_api.c:325`的`(val & 0xffff) <= 0x1` FSM idle判据；`all_sta/mt0sta/mt1sta=0`排除普通嵌套MTCMOS未完成解释。Android v1 ctrl失败后只assert+返回，注册的CG47 retrigger对BACKUP资源直接bypass，不能照搬。r44新增的`all_sta/fsm/mt0sta/mt1sta`只读日志不改变投票/等待/写入语义，不忽略`sta=8`。尚无真实预览、拍照、录像或切镜验收；详见`NOTES.md` §5。
+**最新日志 `~/356.txt` 已在 mode2 读到后/前摄真实 ID `9186/0615`、完成 native 注册、sensor-open 与 EEPROM 校准 preload（3456/3456 B）；r44的校准apply/mode与VCM init继续通过：`phase=apply writes=250 acked=250 applied=1 errno=0`、`phase=mode mode=1/1 errno=0`、`VCM INIT complete=1 errno=0`。** 当前最早失败仍是MM_2：`PLJ110 MM POWER GET ... stage=4 ... ap=8 global=8 sta=8 done=fffffff7 ack2=c2f10152 infra=e3fc0000 all_sta=0 fsm=80000001 mt0sta=0 mt1sta=0 errno=60`，随后 NATIVE CONFIG stage1 errno60。按Android `hwccf_api.c`的v1 IRQ voter源码对照，356已达到v1 IRQ voter最后的`STA` bit3检查，`done`仅用于诊断。`fsm=80000001`的bit31不属于`hwccf_api.c:325`的`(val & 0xffff) <= 0x1` FSM idle判据；`all_sta/mt0sta/mt1sta=0`排除普通嵌套MTCMOS未完成解释。Android v1 ctrl失败后只assert+返回，注册的CG47 retrigger对BACKUP资源直接bypass，不能照搬。r44新增的`all_sta/fsm/mt0sta/mt1sta`只读日志不改变投票/等待/写入语义，不忽略`sta=8`。尚无真实预览、拍照、录像或切镜验收；详见`NOTES.md` §5。
 
 后续源码核查又修正了 SMMU 的 CMDQ 使能顺序（8→12→13）、接入 DT 对应的普通
 wrapper 和34个 CAMSV DMA/CQI FIFO 默认配置，修复退休快照未初始化 padding，以及四摄使用
@@ -342,7 +344,7 @@ native 单路 MMQoS 的 L19/P0 OSTD 按 Android interconnect v2 计算：
 原实现将枚举3误认作`OSTDL_2`，已修正；有限带宽请求不套用 display/max-BW override。
 MMPC channel 的10/7 occupancy与16MB/s向上取整静态供给单独保留，不参与端口OSTD计算；
 它仍为字节需求的保守上界，可能高于Android按KB/s逐步向下取整的动态供给。
-`X9 CAMERA MMQOS TAKE` 同时记录 `mix_MBps` 与实际目标 OSTD，仍需新实机日志验证。
+`PLJ110 CAMERA MMQOS TAKE` 同时记录 `mix_MBps` 与实际目标 OSTD，仍需新实机日志验证。
 
 传感器会话另按 Android `get_sensor_cali/set_sensor_cali` 接入本模组 EEPROM 校准载荷：
 主摄/长焦 `0x50` 的3072B QSC与384B SPC，前摄 `0x54` 的1560B QSC与260B LRC。
@@ -383,8 +385,8 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 
 | 路径 | 源码能力与边界 |
 |---|---|
-| 原生采集 | `x9_camera=2` 才准入；真实 ID/probe/close、PHY/CSI/CAMSV、IRQ、SID80、RAW 与退休守卫必须逐项成功，不以注册代替画面 |
-| 镜头 | 默认广角/前置；`x9_camera_lenses=1` 候选才开启超广角与长焦的四路准入；没有多路并发 grant |
+| 原生采集 | `plj110_camera=2` 才准入；真实 ID/probe/close、PHY/CSI/CAMSV、IRQ、SID80、RAW 与退休守卫必须逐项成功，不以注册代替画面 |
+| 镜头 | 默认广角/前置；`plj110_camera_lenses=1` 候选才开启超广角与长焦的四路准入；没有多路并发 grant |
 | 后置变焦 | 后置广角逻辑流的 `ZoomFactor`：`0.6≤z<1` 超广角，`1≤z<3` 广角，`z≥3` 长焦；缺长焦时广角数字裁切。D22 保留独立长焦 ID:2，尚无原生 0.6/3 按钮或虚拟三摄合同 |
 | 切镜 | 目标稳定120ms、驻留至少450ms；先真实 STOP/close，再启动新镜头；保持 graph/输出池/host clock，曝光 seed 等待实际控制记录，8个真实新帧作有限亮度过渡。**仍有冷启动采集缺口，不是 iPhone 双路预热的无间断切换** |
 | 视频配置 | 精确20H392 UUID/IMP 守卫，原 D22 plist 读入后仅在内存适配单源 Photo、1080p30/720p30/640×480；保留原音频节点，禁用未实现的 HDR/防抖/depth/AF/闪光等能力；不改 Apple 磁盘资产 |
@@ -395,7 +397,7 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 **尚未闭合的验收**：Camera.app 图标与视频模式是否出现、四 ID/close→真实 RAW→handler→移动画面、编码器真实选中/编码、视频 start/stop、QuickTime 音视频封装、Photos 保存/重开播放、切镜 `source_gap` 和画面。保持同 graph 或软件工厂 `result=0` 都不是录像完成证明。真正同步预热/无采集中断需要底层多路采集及 iOS 同步源合同；硬件 VENC、镜头标定、AF/OIS 与原生三摄 UI 仍未完成。
 
 设备不支持临时 `fastboot boot`。只有用户明确授权时才写 `boot_b`，由用户手动启动并提供新日志；
-沿用 GPU280 时无需 mailbox。不默认启用 `x9_mgwipe=3` 缓存重建。确切提交、候选路径、构建结果与
+沿用 GPU280 时无需 mailbox。不默认启用 `plj110_mgwipe=3` 缓存重建。确切提交、候选路径、构建结果与
 以上是旧版本的定位记录。当前系统相机的观测范围见本文开头。
 
 ## 基础接口与历史实现记录
@@ -409,7 +411,7 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 | 层 | 当前实现 |
 |---|---|
 | 传感器 | Android 日志确认的 `hhmain_mipi_raw` / `hhfront_mipi_raw`；ID 检查、init/preview 表、stream-on/off、曝光/帧长、Sony 倒数增益与线性 Q10 转换 |
-| XNU | `/dev/x9-camera` 独占控制；只读状态；16 MiB 上限 RAW10；1 s 有界等待；generation 拒绝旧 DMA 完成；CPU staging 在用户复制期间 pin，关闭时停止、排空、恢复 |
+| XNU | `/dev/plj110-camera` 独占控制；只读状态；16 MiB 上限 RAW10；1 s 有界等待；generation 拒绝旧 DMA 完成；CPU staging 在用户复制期间 pin，关闭时停止、排空、恢复 |
 | 软件 ISP | HakiOS MIT 软件去马赛克、灰世界 AWB、AE、sRGB、NV12/BGRA；不使用高通 Chromatix；CCM 为单位矩阵，无 LSC |
 | iOS | HakiOS `CMDerivedObjectCreate` 设备类 v3/流类 v2，前后 `FigCaptureStream`；输出池、PixelBufferHandler、帧 metadata；先确认真实 start 再返回成功 |
 | sensor-probe | MT6993 CAMTG voter/parent 申请与释放、AP I2C 父时钟及单控制器门控/FIFO/WRRD；WL28681C 指定通道电压/启停；reset/MCLK pinmux；真实 ID 检查与恢复日志。闲置 AP timing 初始化、禁用共享 rail 的申请/还原、GPIO203 局部唤醒。**I2C 父时钟可有条件从 off 开启；HWCCF autolink/所选 PLL 仍需已就绪，未上机验证** |
@@ -421,16 +423,16 @@ RAW v2 中的真实 SOF 观察值。RAW `time` 仍为 DONE，保留独立 SOF/DO
 | 持久 sensor/receiver 生命周期 | kernel-private 冷会话可在 verified standby 后持有同一 MM 时钟与 CSI/secure 电源 journal；后续请求及撤销前检查完整已消费依赖与原始接收控制，先隔离 sensor reset/MCLK，再退休 MM，最后还原 sensor 供电。**无 native capture caller，不 stream-on；不是 DMA lease/drain** |
 | MAC/async 包配置 | verified standby/receiver 后，真实配置前 DPHY／后 CPHY 包格式、正常 RAW10 DT、unsplit async/CAM_MAIN AFIFO，并仅追加选定 async CG；逐控制 journal/guard/逆序恢复，保留其它端口及原 IRQ policy。**已局部编译，未运行；不启用 PHY mux/MAC lane，不是完整 PHY 或采集后端** |
 | OUTMUX 配置引擎 | 同一已持有会话可显式配置 inactive OUTMUX0 的固定 image tag0，真实 masked shadow 写入；CFG_DONE 需 fresh masked STATUSX 事件和完整实际 inner target，再单 bit W1C 退休。WCLR policy 独立 journal/恢复，不启 AP/CCU IRQ 或 DL/DMA。**已局部编译，未运行；无 GIC/PHY/rate/SMI/SID80 grant/native capture caller** |
-| CAMSV GIC/worker | 本次 LK FDT 的四 cell GIC 拓扑→SWEET Group1 分发→单次 SOF/hybrid/debug 采样→有界队列→既有逐页 cache/RAW10 finish；未启采集的配置路径只准备 dormant worker，close 先退休 GIC/worker。**已局部编译，未运行；begin 仍必须真实 normal domain/route/AP-IRQ/IMG0A lease，没有 native capture caller；已接后文 receive/TG consumer arm，仍不启 PHY/source 或置 READY** |
+| CAMSV GIC/worker | 本次 LK FDT 的四 cell GIC 拓扑→PLJ110 Group1 分发→单次 SOF/hybrid/debug 采样→有界队列→既有逐页 cache/RAW10 finish；未启采集的配置路径只准备 dormant worker，close 先退休 GIC/worker。**已局部编译，未运行；begin 仍必须真实 normal domain/route/AP-IRQ/IMG0A lease，没有 native capture caller；已接后文 receive/TG consumer arm，仍不启 PHY/source 或置 READY** |
 | normal SID80 映射引擎 | 自有 IAS34/16K RAW/CD/PTE；已启用normal NS控制器上的STE80 BBM/CFGI/CD/TLBI/SYNC安装、原STE80恢复与live check；支持linear8或SPLIT8两级表及实际CMDQ2..19，保留实际STRTable/CMDQ/其它流。**接口需实际host跨firmware独占权限及power/cache/backing/drain证明；无注册者/运行结果，不能用private模板替换共享控制器或据此发DMA** |
 | 采集后端 | **缺失**：完整 DVFS/rate/SMI ownership、PHY 校准/速率、SENINF 路由提交、MM-SMMUv3 映射、RAW DMA 完成/排空队列 |
 
-原始 X9 DT 与 Android 启动日志确定：主摄为 i2c4/7-bit `0x1a`，ID 寄存器 `0x16/0x17` 返回 `0x9186`；前摄 i2c2/`0x10`，返回 `0x0615`。
+原始 PLJ110 DT 与 Android 启动日志确定：主摄为 i2c4/7-bit `0x1a`，ID 寄存器 `0x16/0x17` 返回 `0x9186`；前摄 i2c2/`0x10`，返回 `0x0615`。
 不把厂商宏中加了 offset 的软件 sensor ID 当成芯片读数。
 当前模式来自厂商 preview：主摄 4096×3072 / C-PHY 3 trio，前摄 3264×2448 / D-PHY 4 lane，均标称 30 fps。
 
 目前只向 D22 用户态提供 Photo-compatible 格式（4032×3024 / 3088×2320），不声明 60/120 fps、视频录制、HDR、OIS、马达 AF 或拍摄闪光能力。
-光学字段沿用 D22 兼容描述，不是 X9 的标定参数；图像朝向、Bayer 顺序、曝光时序、实际帧率和色彩均待物理帧验证。
+光学字段沿用 D22 兼容描述，不是 PLJ110 的标定参数；图像朝向、Bayer 顺序、曝光时序、实际帧率和色彩均待物理帧验证。
 
 ### iOS 仅交付完整、本帧绑定的输出
 
@@ -448,19 +450,19 @@ worker 的 fatal read、短记录、非法/重复帧、malloc、曝光命令失�
 
 仅完整成功的显式 Stop 取消未交付的旧 still 请求，取消不增加已交付照片数；停止期间拒绝新 shutter ticket。图像 zoom/AF 取本帧快照，计数与可并发读写的标量使用 atomic；符号初始化用 pthread_once。此处的 iOS 错误传播/serialization **不授予硬件 lease，不证明 source/AXI/SMMU drain 已实现或成功**。XNU 源码 `fg_drop→fo_close→vn_closefile→vn_close→spec_close→cam_close` 保留错误返回，但只有最后 fileglob/vnode 引用才执行 driver close；不能把普通 `close()==0` 单独当作完整退休凭证。
 
-显式 `X9_CAMERA_STOP` 使用独立 **64B** 回执，旧 88B status 不变。请求只能携带 version=1、实际 sensor/generation，其他字节必须零；mode2/FWRITE 且原 open 身份授权，控制锁内先检查同 sensor/generation，过期请求不执行停止。接受后封闭本次 open，重复 STOP 返回 EALREADY，不重发硬件操作，SENSOR/EXPOSURE 返回 ESHUTDOWN；真正新 open 才重置封闭标记。回执记录前后 generation、attempted power/capture/stream、CPU readers 与状态：IDLE 只说明没有 attempted scope；RETIRED 必须实际 stop 成功且 after scope/readers/streaming/retained/latched 都清空；失败返回 RETAINED/LATCHED 与原 errno，不能把 ioctl 返回0当成功。generation 耗尽锁存 EOVERFLOW、不回绕；已有 open/保留状态拒绝 platform 注册，避免注册探测擦掉旧故障。
+显式 `PLJ110_CAMERA_STOP` 使用独立 **64B** 回执，旧 88B status 不变。请求只能携带 version=1、实际 sensor/generation，其他字节必须零；mode2/FWRITE 且原 open 身份授权，控制锁内先检查同 sensor/generation，过期请求不执行停止。接受后封闭本次 open，重复 STOP 返回 EALREADY，不重发硬件操作，SENSOR/EXPOSURE 返回 ESHUTDOWN；真正新 open 才重置封闭标记。回执记录前后 generation、attempted power/capture/stream、CPU readers 与状态：IDLE 只说明没有 attempted scope；RETIRED 必须实际 stop 成功且 after scope/readers/streaming/retained/latched 都清空；失败返回 RETAINED/LATCHED 与原 errno，不能把 ioctl 返回0当成功。generation 耗尽锁存 EOVERFLOW、不回绕；已有 open/保留状态拒绝 platform 注册，避免注册探测擦掉旧故障。
 
 用户态共享 `camera_stop.h` 先取实际 status，再发唯一 STOP，严格核对版本、sensor、前后 generation、状态/attempted bits、reader 数、reserved 与 disposition；不对 ENOTTY/EINTR/ESTALE/EALREADY 或坏回执自动重发，也不 fallback 到 close0。已显式 STOP 的 driver close 只验证成功回执仍匹配当前已退休 scope，或返回原停机错误，不再次调用 stop/递增 generation；CPU staging 只有实际无 scope/readers/retained/latched 才释放，S1 export backing 不动。`cameractl back/front` 的所有退出路径都消费显式 STOP 并传播清理错误；只读/mode3诊断不发 STOP，close 错误仍传播。`GET_STOP`/status 打印的是历史缓存，初始 version0 表示没有回执，不发 MMIO、不赋予当前权限。**此为真实控制调用与源码编译结果，仍没有 native capture 注册/SID80 attach/物理帧；full AXI/SMI/SMMU/EMI 退休和完整采集后端继续实现。**
 
 ### STOP 不发布旧帧，但可退休真实 owned DONE
 
-core STOP 在下层回调前递增 generation、清除 STREAMING，阻止旧 RAW 交给 iOS。原 worker/公开 finish 只按该 generation 拒绝，会把已经排队、实际 SOF/DONE/FBC 完成的自有请求留在 DEVICE/RETAINED，导致后续局部停机所需的 CPU RETIRED 资格无法成立。现在仅 native IRQ worker 有私有 current-or-canceled finish；公开 `x9_camera_camsv_finish` 仍在 owner/cache 回调前拒绝过期 generation。
+core STOP 在下层回调前递增 generation、清除 STREAMING，阻止旧 RAW 交给 iOS。原 worker/公开 finish 只按该 generation 拒绝，会把已经排队、实际 SOF/DONE/FBC 完成的自有请求留在 DEVICE/RETAINED，导致后续局部停机所需的 CPU RETIRED 资格无法成立。现在仅 native IRQ worker 有私有 current-or-canceled finish；公开 `plj110_camera_camsv_finish` 仍在 owner/cache 回调前拒绝过期 generation。
 
 私有取消分支要求实际 core STOP journal、同一 sensor、原 attempted power/capture/stream 仍保持、没有 latched/FAULT、core generation 恰好为原 generation+1。worker 在 finish 的 camera_lock 内重新判断，覆盖 STOP 发生在首次 core 检查前、检查后/FBC 验收期间及 finish 准入后的不同窗口；`ECANCELED` 只表示可继续验证，不是退休成功。若 finish 准入后才发生 STOP，原 delivery 的 generation 检查仍拒绝交付，再按原完成路径退休。
 
-取消帧还必须有原 native lease/request、真实 SOF/DONE/tag/group/sequence、已验收两次的双 bank FBC 原单 credit WCNT+1/CNT0、实际 GIC mapping/power/route/priority 和无 IRQ/FBC/source 错误。spin 内新采样仅重核普通 FBC control/count，不重读或清除 IRQ 历史。资格成立后依次执行原 owner check→真实逐页 CPU IVAC→owner check，**不调用 `x9_camera_deliver`**，再 owner check→S1 RAW_IDLE→slot RETIRED。只有实际 slot RETIRED 才允许 worker 将该丢弃的 ESTALE 归为局部完成并 mask 自己的 GIC；其他 stale、缺 SOF/DONE、非法计数、启动 FAULT 或回调失败仍锁存并保留依赖。
+取消帧还必须有原 native lease/request、真实 SOF/DONE/tag/group/sequence、已验收两次的双 bank FBC 原单 credit WCNT+1/CNT0、实际 GIC mapping/power/route/priority 和无 IRQ/FBC/source 错误。spin 内新采样仅重核普通 FBC control/count，不重读或清除 IRQ 历史。资格成立后依次执行原 owner check→真实逐页 CPU IVAC→owner check，**不调用 `plj110_camera_deliver`**，再 owner check→S1 RAW_IDLE→slot RETIRED。只有实际 slot RETIRED 才允许 worker 将该丢弃的 ESTALE 归为局部完成并 mask 自己的 GIC；其他 stale、缺 SOF/DONE、非法计数、启动 FAULT 或回调失败仍锁存并保留依赖。
 
-`X9 CAMERA STOP DONE` 日志记录 generation/capture_id/sequence/core_cancel/slot state/errno。这是源码修复与真实 kernel 单位编译结果，**无 native caller 或运行证明；不等于 full AXI/SMI/SMMU/EMI drain，不取消 credit、不 unmap、不撤供电，也不放行 rearm**。后续原 consumer-stop/spent 检查必须继续逐项通过，完整采集后端仍未完成。
+`PLJ110 CAMERA STOP DONE` 日志记录 generation/capture_id/sequence/core_cancel/slot state/errno。这是源码修复与真实 kernel 单位编译结果，**无 native caller 或运行证明；不等于 full AXI/SMI/SMMU/EMI drain，不取消 credit、不 unmap、不撤供电，也不放行 rearm**。后续原 consumer-stop/spent 检查必须继续逐项通过，完整采集后端仍未完成。
 
 ### 锁外回调绑定实际配置与下一完成帧
 
@@ -504,11 +506,11 @@ kernel 与 iOS 在读取像素前验收非零 SOF≤DONE≤now，独立拒绝 SO
 
 ## 构建
 
-（iOS 16 / 20H392 旧流程；iOS 27 一轮使用 `./plj`，见 [x9/build/PLJ.md](../build/PLJ.md)。）
-常规 `x9/build/build.py kernel|all` 自动构建、ad-hoc 签名 iOS 16 arm64 的 `libx9-camera.dylib` 和 `cameractl`，内嵌自有/MIT 桥。
+（iOS 16 / 20H392 旧流程；iOS 27 一轮使用 `./plj110`，见 [plj110/build/PLJ110.md](../build/PLJ110.md)。）
+常规 `plj110/build/build.py kernel|all` 自动构建、ad-hoc 签名 iOS 16 arm64 的 `libplj110-camera.dylib` 和 `cameractl`，内嵌自有/MIT 桥。
 生成头被 gitignore，Metal 插件/mailbox 不变。
 
-如要编入公开厂商 init/preview 寄存器数据，在私有 `x9/build/local.json` 添加绝对路径键 `camera_vendor_root`，指向：
+如要编入公开厂商 init/preview 寄存器数据，在私有 `plj110/build/local.json` 添加绝对路径键 `camera_vendor_root`，指向：
 
 ```text
 <OPPO modules>/vendor/oplus/kernel/camera/imgsensor/common
@@ -521,9 +523,9 @@ kernel 与 iOS 在读取像素前验收非零 SOF≤DONE≤now，独立拒绝 SO
 单独构建用户态工具（不操作设备）：
 
 ```bash
-python3 -I x9/camera/build.py \
+python3 -I plj110/camera/build.py \
   --developer-dir /Users/tosasitill/Downloads/Xcode.app/Contents/Developer \
-  --out .local/x9/camera-tools
+  --out .local/plj110/camera-tools
 ```
 
 ## 启动模式与 iOS 对接
@@ -532,14 +534,14 @@ python3 -I x9/camera/build.py \
 
 | 参数 | 行为 |
 |---|---|
-| 不传 / `x9_camera=0` | 不创建设备节点，不安装/注入桥 |
-| `x9_camera=1` | 创建设备节点，只能查询状态；不访问 MMIO/I2C、电源，不安装桥 |
-| `x9_camera=2` | 允许硬件后端注册和控制；在 iOS 根盘创建 hash-addressed 自有 dylib，并为 mediaserverd 注入；**当前仍没有硬件后端** |
-| `x9_camera=3` | 诊断模式，节点 root:root/0600；启动与状态查询不访问 MMIO、不上电、不安装桥；只有 root 的显式 sensor/standby/resource/MM-clocks/receiver ioctl 才访问硬件 |
+| 不传 / `plj110_camera=0` | 不创建设备节点，不安装/注入桥 |
+| `plj110_camera=1` | 创建设备节点，只能查询状态；不访问 MMIO/I2C、电源，不安装桥 |
+| `plj110_camera=2` | 允许硬件后端注册和控制；在 iOS 根盘创建 hash-addressed 自有 dylib，并为 mediaserverd 注入；**当前仍没有硬件后端** |
+| `plj110_camera=3` | 诊断模式，节点 root:root/0600；启动与状态查询不访问 MMIO、不上电、不安装桥；只有 root 的显式 sensor/standby/resource/MM-clocks/receiver ioctl 才访问硬件 |
 
 模式 2 的首次设备运行涉及根盘写入，需要先确认；本模块没有自动 staging/flash/boot。
-安装只创建 `/private/var/x9/camera/libx9-camera-<hash>.dylib`，校验内容与属性，不覆盖 Apple 文件、symlink、不同内容文件或 launchd plist。
-现有 `DYLD_INSERT_LIBRARIES` 链保留，**不会合并/覆盖**；启用了 `x9_torch=3` 等已有注入时，相机桥会跳过并记录日志。
+安装只创建 `/private/var/plj110/camera/libplj110-camera-<hash>.dylib`，校验内容与属性，不覆盖 Apple 文件、symlink、不同内容文件或 launchd plist。
+现有 `DYLD_INSERT_LIBRARIES` 链保留，**不会合并/覆盖**；启用了 `plj110_torch=3` 等已有注入时，相机桥会跳过并记录日志。
 初步相机桥应单独启用，不能把多桥同时开启视为已支持。
 
 桥只接受 20H392 CMCapture UUID `45d37488-2cc7-3028-8a4d-936bce7a220b` 和已核对的 vendor IMP。
@@ -557,7 +559,7 @@ cameractl front
 
 ## 手动探测芯片，不启动采集
 
-仅在带 `x9_camera=3` 的系统中，由 root 手动执行（本项目不自动部署或上机）：
+仅在带 `plj110_camera=3` 的系统中，由 root 手动执行（本项目不自动部署或上机）：
 
 ```bash
 cameractl status
@@ -575,7 +577,7 @@ cameractl probe front
 - UNIVPLL 的已有 PCW/postdiv 配置在 `/104` 后为标称 24MHz（容差 ±1kHz）。不重编 PLL、不初始化 HWCCF 的全局/autolink 表；DONE 不就绪时有界退出。没有其他 XPU 投票且 CAMTG FENC 为 off 时，才允许把目标 mux 改为 parent7。已有投票则只接受正确 parent 和 FENC-on，不改 live parent。
 - i2c4/i2c2 和 **i2c12** 的共享 I2C_EAST/I2C_PERI parent 必须 CKSTA-idle，选用 PLL 时该 PLL 已 FENC-on；不修改共同 source。已 FENC-on 且 PDN-off 的 parent 只借用。若 FENC-off、PDN-on、该分组**全部**物理子控制器 gate-off（IMPE mask `0x3f`、IMPC mask `0x0d`），两次入口快照及源 PCW 稳定，才记录 journal 并单 bit CLR 父 PDN，等待 FENC-on。随后只 ungate 目标 IMPE/IMPC bit，退出恢复自己增加的门控。所有暴露 bank 必须无事务/IRQ/FIFO 残留，所有 DMA bank 均未运行；主/前各 8 个 I2C、3 个 DMA bank，WL 为 4/1。TIMING 非零时仅借用经 divider/high/low/EXT 资格检查的 20–100kHz 标准模式、open-drain/非 HS 配置；TIMING 为零且 MULTI 为零时，可按已验证 parent PCW 推导标准模式 ≤98kHz 的 high/low sample、step、divider 和 5µs EXT，保存/恢复 14 个 CSR。不会 reset 整个控制器、改 MCU IRQ 或共享 shadow mode。实际 DT 没有 `ch-offset-i2c`，使用 channel0，不能猜成 `+0x10000`。
 - AP I2C 引脚按每个 pin 的 AP 功能号判定：sensor SCL/SDA（172-175、190/191、200/201）的 AP 功能是 mode1；WL28681C/RT5133 所在 i2c12 的 GPIO162/163 **mode1 是 SCP_SCL2/SDA2，AP SCL12/SDA12 是 mode2**（live DT 把唯一的另一组 SDA12 引脚 GPIO187 当作 WL28681C reset 组 GPIO 使用）。已处于该 AP 功能则借用，mode0/input 时只切到该 AP 功能，退出恢复；SCP 功能、GPIO output 等未知 owner 一律拒绝。日志 331 中旧代码把 162/163 只认 mode1，LK 交接的 mode2（AP i2c12）被判为 ROUTE blocker，主摄冷上电在读 ID 前 ENOTSUP。GPIO203 已 output-high 时只借用；output-low 或 mode0/input 且 DIN-low 时可记录 DIR/DOUT，先低→output→高，等 1ms 后读 WL ID。退出前必须读整个 WL enable 字节为零才恢复自己拉高的203；GPIO187/202 和 UVP 控制始终不写。
-- SID3 LN60_7 DOVDD、主摄 SID6 LDC0_3 AFVDD：已启用时只借精确电压/normal/DA-enabled。禁用时还必须 DA-off/HW_OP_EN0=0，AF 另要求 EINT_EN=0，才能记录 selector，设置电压并单 bit EN_SET。DOVDD 的实际编码是 **0xd0=1.8V**（coarse 高 nibble、fine 低 nibble），AF 0x0a=3V；此前 0x0d 检查不正确。每次 snapshot→ownership→写入→readback 同持共享 X9PMIF 锁；模糊写入保留 journal。主摄仅申请 SID3 0x178a 的 VS mask4，最后撤销自己的 vote，不清其他 bit。
+- SID3 LN60_7 DOVDD、主摄 SID6 LDC0_3 AFVDD：已启用时只借精确电压/normal/DA-enabled。禁用时还必须 DA-off/HW_OP_EN0=0，AF 另要求 EINT_EN=0，才能记录 selector，设置电压并单 bit EN_SET。DOVDD 的实际编码是 **0xd0=1.8V**（coarse 高 nibble、fine 低 nibble），AF 0x0a=3V；此前 0x0d 检查不正确。每次 snapshot→ownership→写入→readback 同持共享 PLJ110PMIF 锁；模糊写入保留 journal。主摄仅申请 SID3 0x178a 的 VS mask4，最后撤销自己的 vote，不清其他 bit。
 - 目标 sensor 的 reset 为 GPIO output-low，或 mode0/input 且 DIN-low（保存 DIR/DOUT 后可转 output-low）；MCLK pinmux 为 off、它的 WL 通道均 disabled。主摄使用 WL4/7/2，前摄使用 WL3/1；其他通道保持。
 
 `blockers` 位：`1=clock`、`2=shared rail`、`4=AP route`、`8=I2C state`、`16=inherited active/reset state`。
@@ -585,56 +587,56 @@ cameractl probe front
 
 **恢复采用首错即停的依赖屏障**：reset-low 和 MCLK-off 均确认后，先检查 sensor/WL AP 请求 journal、配置和空闲状态，再允许撤任何供电；未退休 FIFO/START、wedged 或可见配置/parent 冲突立即止于 bus 阶段，保留 supply/pins/bus/clock/VS。任一 rail/WL 通道失败不再撤更早启用的 supply，也不恢复 pins/撤 bus、clock、VS。sensor bus 或 gate 恢复失败，不继续撤 WL bus、AP routes 或 CAMTG。PMIF pending/fault 先尝试本地 reset/MCLK 隔离，再保留依赖退出，不冒领后来响应。此前“累计错误但继续恢复”会破坏保留依赖，这一行为已修正。
 
-GET_STATUS 仍为 **88B**，原 reserved 前两字现为 `cold_retained/cold_restore_step`；旧工具和 ioctl 尺寸兼容。它们是最后冷事务的**软件 journal 缓存，不是实际硬件状态或 lease**。保留 mask：`1=pins`、`2=MCLK mux/vote`、`4=sensor bus/gate`、`8=WL bus/gate`、`16=WL rails`、`32=DOVDD`、`64=AFVDD`、`128=VS`、`256=WL wake`、`512=AP routes`、`1024=PMIF fault/pending`、`2048=sensor I2C parent`、`4096=WL I2C parent`。restore_step：1=quiesce、2=DOVDD、3=WL（日志另给 channel）、4=AFVDD、5=wake、6=pins、7=sensor bus、8=WL bus、9=routes、10=clock、11=VS、13=PMIF、14=WL I2C parent、15=sensor I2C parent；成功时缓存 step=0。失败看 `X9 CAMERA COLD RESTORE`，不在同一 boot 重试。
+GET_STATUS 仍为 **88B**，原 reserved 前两字现为 `cold_retained/cold_restore_step`；旧工具和 ioctl 尺寸兼容。它们是最后冷事务的**软件 journal 缓存，不是实际硬件状态或 lease**。保留 mask：`1=pins`、`2=MCLK mux/vote`、`4=sensor bus/gate`、`8=WL bus/gate`、`16=WL rails`、`32=DOVDD`、`64=AFVDD`、`128=VS`、`256=WL wake`、`512=AP routes`、`1024=PMIF fault/pending`、`2048=sensor I2C parent`、`4096=WL I2C parent`。restore_step：1=quiesce、2=DOVDD、3=WL（日志另给 channel）、4=AFVDD、5=wake、6=pins、7=sensor bus、8=WL bus、9=routes、10=clock、11=VS、13=PMIF、14=WL I2C parent、15=sensor I2C parent；成功时缓存 step=0。失败看 `PLJ110 CAMERA COLD RESTORE`，不在同一 boot 重试。
 **这补齐了冷启动供电/AP timing 的局部 ownership 和有条件 I2C 父时钟开启，但 HWCCF autolink/所选 PLL 仍要求已就绪；未知 HW/EINT 用户或 SCP owner 会拒绝。没有本轮实机 ID，不能宣称冷 LK 已全部打通，更不是可拍摄镜像。**
 
 ### 冷引脚按字段确认，不用入口状态覆盖后来的使用者
 
-`x9_camera_pins.inc` 已接入真实 `probe/standby` 的 reset/MCLK、四枚 AP route、GPIO203 wake 与目标 MCLK drive。MODE/DIR/DOUT 分别记录 expected/prior/dirty/uncertain；每次写入前记 journal，读回确认后立即取消该字段的 prior 例外。只有尚未确认写的精确 prior 可供 cleanup 使用，第三值锁存冲突；确认后又变回入口值不再视为合法。借用 mode1 route、output-high wake 也检查三个字段，但没有 dirty 的字段不写恢复。
+`plj110_camera_pins.inc` 已接入真实 `probe/standby` 的 reset/MCLK、四枚 AP route、GPIO203 wake 与目标 MCLK drive。MODE/DIR/DOUT 分别记录 expected/prior/dirty/uncertain；每次写入前记 journal，读回确认后立即取消该字段的 prior 例外。只有尚未确认写的精确 prior 可供 cleanup 使用，第三值锁存冲突；确认后又变回入口值不再视为合法。借用 mode1 route、output-high wake 也检查三个字段，但没有 dirty 的字段不写恢复。
 
 MT6993 厂商 `FLAG_RACE_FREE_ACCESS` 路径使用 MODE `+0xc` MWR（每 pin 的 bit4 为修改使能），不再整字 RMW；DIR/DOUT 与 IOCFG drive 使用 masked `+4/+8` SET/CLR。drive 仅处理目标 pin 的低三位，SET 单笔确认后才从新读数计算 CLR，模糊 SET 后不继续另一笔写，也不在 MCLK mode1 时调 drive。邻接字段保持，仍不是硬件原子 lease 或 ABA 保护。
 
 POWER、每次 AP control/FIFO/START/完成收尾、WL guard 及 PMIC rail 变更前检查已消费 pin/drive。隔离分别尝试已知的 reset-low 和 MCLK mode0：一枚冲突不会阻止隔离另一枚已知 pin，未知字段不会被覆盖。reset 必须 MODE0/DIR-output/DOUT0 都可确认才允许撤任何供电；DIR 未确认为 output 不重新申请或补写来制造“隔离成功”。隔离失败停在 quiesce；其他 pin/drive 冲突在任何撤电前停于原 pins step6，保留依赖。
 
-恢复只处理 dirty 字段；reset/wake 先保持低，再恢复输入 DIR，最后恢复可能为高的入口 DOUT latch，避免在输出状态恢复高 latch 形成脉冲。自己拉高的 wake 仍要求整个 WL ENABLE 为零后才恢复；借用高 wake 只核对并退休，不脉冲，也不要求无关通道关闭。旧 `cold_retained` 的 pins/wake/routes 位涵盖 borrowed references、dirty/uncertain/conflict，88B ABI 不扩展。`X9 CAMERA PIN CONFLICT/DRIVE CONFLICT` 记录决定差异，结束后的 `X9 CAMERA COLD PIN/DRIVE` 只输出软件 journal，不补读已撤电硬件。
+恢复只处理 dirty 字段；reset/wake 先保持低，再恢复输入 DIR，最后恢复可能为高的入口 DOUT latch，避免在输出状态恢复高 latch 形成脉冲。自己拉高的 wake 仍要求整个 WL ENABLE 为零后才恢复；借用高 wake 只核对并退休，不脉冲，也不要求无关通道关闭。旧 `cold_retained` 的 pins/wake/routes 位涵盖 borrowed references、dirty/uncertain/conflict，88B ABI 不扩展。`PLJ110 CAMERA PIN CONFLICT/DRIVE CONFLICT` 记录决定差异，结束后的 `PLJ110 CAMERA COLD PIN/DRIVE` 只输出软件 journal，不补读已撤电硬件。
 
 源码反例（未运行测试，也非实机故障证据）：已确认 reset DIR1 后被改为 DIR0，旧 restore 直接写 DOUT0 并读回成功，不能证明输入 pin 实际拉低；mode1 route 确认后被改回入口 mode0，旧 restore 仍可当作入口例外。现在拒绝上述变化并保留供电/clock/bus，不盲写恢复。**没有本轮实机 ID/standby 或合法 SID80 mapping/RAW10，不能据此宣称冷启动或拍摄完成。**
 
 ### I2C 父时钟遵循厂商 PDN/FENC 路径，不冒领 CAMTG voter
 
-`x9_camera_i2c_clock.inc` 接在现有 `probe/standby → cam_board_prepare → cam_bus_take`，不是等待注册的后端。厂商 A0/B0 两表均把这两个 mux 定义为 `MUX_GATE_FENC_CLR_SET_UPD_CHK`，实际 enable/disable 只写 CKSYS `+0x118/+0x114` 的 PDN 位：EAST bit23、PERI bit7。**不发 UPDATE、不 reparent、不伪造 HWV vote、不写 PLL。** FENC `+0x278` 的 bit29/31 是 on，CKSTA `+0x338` 的 bit27/29 是 busy。
+`plj110_camera_i2c_clock.inc` 接在现有 `probe/standby → cam_board_prepare → cam_bus_take`，不是等待注册的后端。厂商 A0/B0 两表均把这两个 mux 定义为 `MUX_GATE_FENC_CLR_SET_UPD_CHK`，实际 enable/disable 只写 CKSYS `+0x118/+0x114` 的 PDN 位：EAST bit23、PERI bit7。**不发 UPDATE、不 reparent、不伪造 HWV vote、不写 PLL。** FENC `+0x278` 的 bit29/31 是 on，CKSTA `+0x338` 的 bit27/29 是 busy。
 
 自己的父时钟持有期间，每次控制 CSR 校验（含 timing 写、FIFO 前、START 前及完成后）检查完整 mux byte、源 PCW、FENC 和所有 sibling gate；变化立即停止后续写入。恢复须先完成两条 bus/timing/子 gate 及 AP pins，再按 WL parent→sensor parent→CAMTG→VS 逆序撤依赖。借用的父时钟不 SET；自己的 CLR 模糊写仅允许精确入口/预期 byte，任意第三种值或子 gate 被其他用户开启便保留，不关未知使用者的时钟。SET/FENC 恢复失败同样保留，boot 内不重试。
 
-这只能检测可见的配置冲突，不能消除检查与写入之间的 AP/SCP 竞态，也不是长期硬件 lease。`X9 CAMERA AP CLOCK` 为申请结果，`X9 CAMERA COLD CLOCK` 为事务结束后的 journal；后者不重新读取已撤供电的硬件。mode/用户 ioctl/READY 不变，仍需真实 ID/standby 及 SID80 mapping/CSI RAW10 实测。
+这只能检测可见的配置冲突，不能消除检查与写入之间的 AP/SCP 竞态，也不是长期硬件 lease。`PLJ110 CAMERA AP CLOCK` 为申请结果，`PLJ110 CAMERA COLD CLOCK` 为事务结束后的 journal；后者不重新读取已撤供电的硬件。mode/用户 ioctl/READY 不变，仍需真实 ID/standby 及 SID80 mapping/CSI RAW10 实测。
 
 ### WL28681C enable 只更新一个通道，冲突时不撤共享供电
 
-厂商 regulator 的 enable_mask 是 `BIT(channel-1)`；芯片 `0x03` 的实际写入仍是一个共享字节。此前 X9 按整个 main/front mask 允许差分，可能把两次读取之间同组其他通道的变化覆盖。`x9_camera_wl.inc` 现接入 cold `probe/standby` 的实际启停：独立保留已预期 enable 字节、最后写前字节、唯一未确认通道 bit；普通 selector helper 不再接受 enable 寄存器写入。
+厂商 regulator 的 enable_mask 是 `BIT(channel-1)`；芯片 `0x03` 的实际写入仍是一个共享字节。此前 PLJ110 按整个 main/front mask 允许差分，可能把两次读取之间同组其他通道的变化覆盖。`plj110_camera_wl.inc` 现接入 cold `probe/standby` 的实际启停：独立保留已预期 enable 字节、最后写前字节、唯一未确认通道 bit；普通 selector helper 不再接受 enable 寄存器写入。
 
 源码反例（不是实机测试）：main mask `0x4a`，准备把 channel7 从 `enable=0x08` 设为 `0x48`；随后读取到 `0x0a`（channel2 新启用），旧 mask 检查仍允许写 `0x48`，会清掉 channel2。新路径在受控 enable 与 journal 不符处返回 `EBUSY`，不发该写入。
 
 每次 enable 更新从最后一次读取的字节仅改目标 bit，保留非目标通道；相机控制组的任何其他 bit 必须仍符合 journal。起始目标通道全部 off 的既有约束不放宽，不清借用通道。未知其他组通道的变化不回写入口值；若写后整字节读回不一致则锁存冲突，而不是宣称启停成功。模糊 SET 仅在 cleanup 时接受该 bit 的精确 prior/expected；如果确认仍 off，退休此次 SET journal，不再发冗余 disable。
 
-在启用目标通道前、启停时、interleaved AFVDD/DOVDD 申请前、MCLK/reset 放行前及恢复共享 rail 前，核对实际已申请且仍 enabled 通道的 selector 是自己的目标电压。发现 enable 或 live selector 变化便保留，**先 reset-low/MCLK-off 隔离，再停在 WL 恢复屏障；不先把 DOVDD/AFVDD 降下去，也不先清 enable 才发现 selector 已被改**。`X9 CAMERA WL CONFLICT` 给首次决定字段，`X9 CAMERA COLD WL` 仅输出最后软件 journal；ioctl/结构尺寸/READY 不变。
+在启用目标通道前、启停时、interleaved AFVDD/DOVDD 申请前、MCLK/reset 放行前及恢复共享 rail 前，核对实际已申请且仍 enabled 通道的 selector 是自己的目标电压。发现 enable 或 live selector 变化便保留，**先 reset-low/MCLK-off 隔离，再停在 WL 恢复屏障；不先把 DOVDD/AFVDD 降下去，也不先清 enable 才发现 selector 已被改**。`PLJ110 CAMERA WL CONFLICT` 给首次决定字段，`PLJ110 CAMERA COLD WL` 仅输出最后软件 journal；ioctl/结构尺寸/READY 不变。
 
 这修正的是可见变化下的单通道 RMW 和恢复依赖顺序，仍不能消除最后一次 read 与整字节 write 之间的竞态、识别同值 ABA 或证明 SCP 硬件 lease。未上机、不 stream-on，不能据此声称共享供电实测通过或已经拍摄。
 
 ### DOVDD/AFVDD 冲突须在撤任何相关供电之前发现
 
-`x9_camera_rails.inc` 替换原 cold `probe/standby` 的 PMIC rail 申请/恢复实现，不注册采集后端。selector 和 enable 分别记录当前预期值、精确写前值及未确认位；成功写入不再把入口值当作任意时候都可接受的恢复分支。借用的已启用 rail 也记录 `taken` 引用，供电期间检查目标电压、EN/DA 正常模式与入口 HW_OP_EN/EINT，退出仅退休引用，不发 CLR 或恢复电压。
+`plj110_camera_rails.inc` 替换原 cold `probe/standby` 的 PMIC rail 申请/恢复实现，不注册采集后端。selector 和 enable 分别记录当前预期值、精确写前值及未确认位；成功写入不再把入口值当作任意时候都可接受的恢复分支。借用的已启用 rail 也记录 `taken` 引用，供电期间检查目标电压、EN/DA 正常模式与入口 HW_OP_EN/EINT，退出仅退休引用，不发 CLR 或恢复电压。
 
 确定的源码反例（未执行测试、不代表实机发生）：DOVDD 入口 selector=0x80、EN/DA=0；相机已成功设 d0 并启用，随后 live selector 被改回0x80。旧恢复因为同时允许 target/entry，仍能清 enable；前摄还会先撤 WL DVDD，再检查 DOVDD。新 guard 在 live selector 不再等于 d0 时锁存 `EBUSY`，先 reset-low/MCLK-off 隔离，然后保留供电及 bus/pins/parent/CAMTG/VS 依赖，不发该 CLR、不撤更早 rail。
 
-入口 snapshot、每次申请和最终检查、恢复共享屏障均持同一个 X9PMIF 锁；WL guard 在最终 fresh ENABLE 读取之前也检查所有已使用/未恢复的 PMIC rails，覆盖 interleaved 申请、WL 启停及 MCLK/reset 放行。恢复前检查整个已消费 PMIC 集合，不等到 reverse-order 后段才检查前摄 DOVDD/主摄 AFVDD。EN_CLR 确认、DA-off 和 selector/EN/HW/EINT 再检查通过后，才退休 enable journal；selector 仅在 EN/DA-off 时回写。
+入口 snapshot、每次申请和最终检查、恢复共享屏障均持同一个 PLJ110PMIF 锁；WL guard 在最终 fresh ENABLE 读取之前也检查所有已使用/未恢复的 PMIC rails，覆盖 interleaved 申请、WL 启停及 MCLK/reset 放行。恢复前检查整个已消费 PMIC 集合，不等到 reverse-order 后段才检查前摄 DOVDD/主摄 AFVDD。EN_CLR 确认、DA-off 和 selector/EN/HW/EINT 再检查通过后，才退休 enable journal；selector 仅在 EN/DA-off 时回写。
 
 未确认写入仅在 cleanup 接受该字段的精确 prior/expected，第三种值或已确认字段后来变化一律保留；任何 enabled rail 必须仍为 target，不能借“未确认”允许 live prior 电压。未确认 SET 如果已证实保持原 off，不补发冗余 CLR；仍按原有有界 DA 检查退出，不延长请求预算、不做硬件重试。EN-on/DA 尚 off 仅在 cleanup 的未确认 enable 写入中作为可能 settling 状态接受；LP、EN-off/DA-on 拒绝。
 
-`X9 CAMERA RAIL CONFLICT` 给首次决定字段；`X9 CAMERA COLD RAIL` 只输出结束后的软件 journal，不补读撤电后的 PMIC。原88B状态不变，retained 的 DOVDD/AFVDD 位也包括尚未退休的 borrowed reference，**不是独占硬件 lease 或当前电压证明**。这是可见状态冲突屏障，不能消除 AP/SCP 最后读→写竞态、同值 ABA、其他用户的同值请求或保证完整长期供电所有权。未上机、READY/supported0，不能据此称共享供电或拍摄已验收。
+`PLJ110 CAMERA RAIL CONFLICT` 给首次决定字段；`PLJ110 CAMERA COLD RAIL` 只输出结束后的软件 journal，不补读撤电后的 PMIC。原88B状态不变，retained 的 DOVDD/AFVDD 位也包括尚未退休的 borrowed reference，**不是独占硬件 lease 或当前电压证明**。这是可见状态冲突屏障，不能消除 AP/SCP 最后读→写竞态、同值 ABA、其他用户的同值请求或保证完整长期供电所有权。未上机、READY/supported0，不能据此称共享供电或拍摄已验收。
 
 ### 非零 AP TIMING 也必须通过标准模式资格检查
 
-`probe/standby → cam_bus_take` 原来只检查非 HS、open-drain；非零 TIMING 不能证明本次 FIFO 事务的速度、high/low 或 START/STOP 设置可用。`x9_camera_i2c_timing.inc` 现在同时用于已有配置准入和零 TIMING 初始化，不增加诊断 ioctl、不修改用户态 ABI。
+`probe/standby → cam_bus_take` 原来只检查非 HS、open-drain；非零 TIMING 不能证明本次 FIFO 事务的速度、high/low 或 START/STOP 设置可用。`plj110_camera_i2c_timing.inc` 现在同时用于已有配置准入和零 TIMING 初始化，不增加诊断 ioctl、不修改用户态 ABI。
 
 确定的源码反例（未执行测试、不代表实机状态）：26MHz source、TIMING=1、LTIMING=1、DIV=0、HS=0、IO=3，原借用分支会接受；high/low 各仅2计数，显然不是本次标准模式 profile。新分支在 bus 阶段拒绝，尚未发 WL ID 或 sensor 请求。
 
@@ -642,11 +644,11 @@ POWER、每次 AP control/FIFO/START/完成收尾、WL guard 及 PMIC rail 变�
 
 零 TIMING 求解仍优选 45% duty、上界 ≤98kHz；EXT 改为完整表达式向上取整，避免二次截断使其短于5µs。编码在第一笔 timing 写之前通过同一 profile 检查，全部写后沿原 journal 再检查；已有非零配置不通过时直接拒绝，不重新定时、不清 FIFO/IRQ、不发 START，不修改已有 timing。原 dirty/uncertain 和恢复屏障保持。
 
-`X9 CAMERA AP TIMING` 输出借用/初始化、raw CSR、source/rate **配置上界**和 errno；原 `COLD timing_hz` 现在也为上界（并补齐借用时此前为零的字段），不是测得的总线频率。资格只证明这个窄配置模型，不证明波形、rise time、stretch、AP/SCP 独占或真实传感器应答。继承400kHz/HS/其他profile会明确拒绝，不能借此称冷启动或拍摄已实测通过。
+`PLJ110 CAMERA AP TIMING` 输出借用/初始化、raw CSR、source/rate **配置上界**和 errno；原 `COLD timing_hz` 现在也为上界（并补齐借用时此前为零的字段），不是测得的总线频率。资格只证明这个窄配置模型，不证明波形、rise time、stretch、AP/SCP 独占或真实传感器应答。继承400kHz/HS/其他profile会明确拒绝，不能借此称冷启动或拍摄已实测通过。
 
 ### AP timing/control 冲突时保留，而不是覆盖
 
-14 个可恢复 CSR 现在分别记录入口值、当前预期值、最后一次写前值、dirty/uncertain bit。第一次 timing/control 写之前、每次 FIFO 请求、START 之前及完成后都核对配置；每次 CSR 写再核对该项写前值。共享 MULTI 必须保持零。检测到配置变化时记录 `X9 CAMERA AP CONFLICT`，不再写配置、清 IRQ/FIFO 或发 START；已填 FIFO 或已发请求的冲突另置 wedged，保留依赖。
+14 个可恢复 CSR 现在分别记录入口值、当前预期值、最后一次写前值、dirty/uncertain bit。第一次 timing/control 写之前、每次 FIFO 请求、START 之前及完成后都核对配置；每次 CSR 写再核对该项写前值。共享 MULTI 必须保持零。检测到配置变化时记录 `PLJ110 CAMERA AP CONFLICT`，不再写配置、清 IRQ/FIFO 或发 START；已填 FIFO 或已发请求的冲突另置 wedged，保留依赖。
 
 恢复只回写实际尝试改过的 dirty CSR，不再无条件回写整个快照；没有变化的 CSR 不写。模糊写入仅在当前值等于本次预期值或精确写前值时允许单次恢复，第三种值立即止于冷恢复屏障。dirty 仅在恢复读回确认后清除。
 
@@ -654,27 +656,27 @@ POWER、每次 AP control/FIFO/START/完成收尾、WL guard 及 PMIC rail 变�
 
 ### AP FIFO 请求完成与撤电屏障
 
-`probe/standby → cam_bus_transfer` 实际调用 `x9_camera_i2c_xfer.inc`。FIFO mutation 和 START **写前**分别标记 `fifo_owned/request_owned`，它们只是已尝试操作的 journal，不是硬件所有权。填完后要求 FIFO count 等于 tx 字节数；该寄存器定义来自厂商 common FIFO，厂商显式填充检查位于 SCP FIFO 分支，**本板 AP channel0 的行为尚待实测**。
+`probe/standby → cam_bus_transfer` 实际调用 `plj110_camera_i2c_xfer.inc`。FIFO mutation 和 START **写前**分别标记 `fifo_owned/request_owned`，它们只是已尝试操作的 journal，不是硬件所有权。填完后要求 FIFO count 等于 tx 字节数；该寄存器定义来自厂商 common FIFO，厂商显式填充检查位于 SCP FIFO 分支，**本板 AP channel0 的行为尚待实测**。
 
 任意非零状态都会结束轮询；只接受停止且配置稳定、其他暴露 bank/APDMA 空闲的 COMP/ACKERR/HS_NACK（bits0–2）。沿用Android最终STAT采样，线程恢复后观察到的terminal仍须完整资格检查；不按wall time推断物理完成时刻。若最终仍无terminal则锁存，不再回头尝试读成成功。ARB_LOST、CONFERR、RS_TRANSFER、未知位、仍运行的 START 或模糊 FIFO/配置直接锁存，**不清 W1C/FIFO/START、不发 resume/reset、不重试**。合格 NACK 以 `ENXIO` 返回，不冒充应答成功。
 
 成功read的FIFO count必须恰好等于本次请求的RX长度（1..16B），write必须无残留；RX先放局部数组，只有状态、FIFO、START收尾及最终完整空闲检查全部通过后才发布输出。sensor/VCM的寄存器和长度检查不变，仅EEPROM使用16B连续读。收尾的 W1C 与 FIFO clear 后再次检查配置/其他 bank/START/新状态，失败立即停，不继续剩余清理。hot journal 只有确认完成收尾后才能退休；START 后来清零不能自行解除它，重复访问返回EBUSY而非参数错误EINVAL。
 
-冷恢复先隔离 reset/MCLK，再在 PMIC/WL/DOVDD/AFVDD 撤销前执行 AP 屏障；bus restore 与 parent restore 也拒绝 hot journal。`cold_retained` 原有 sensor/WL bus 位包含这些未退休状态，restore_step 仍用7/8，无 ABI 扩展。`X9 CAMERA AP REQUEST` 记录捕获状态和停止原因，`X9 CAMERA COLD AP` 仅输出最后 journal，撤时钟后不补读硬件。
+冷恢复先隔离 reset/MCLK，再在 PMIC/WL/DOVDD/AFVDD 撤销前执行 AP 屏障；bus restore 与 parent restore 也拒绝 hot journal。`cold_retained` 原有 sensor/WL bus 位包含这些未退休状态，restore_step 仍用7/8，无 ABI 扩展。`PLJ110 CAMERA AP REQUEST` 记录捕获状态和停止原因，`PLJ110 CAMERA COLD AP` 仅输出最后 journal，撤时钟后不补读硬件。
 
 多次 CSR 检查仍不是原子 lease，不能消除 AP/SCP check→write 竞态或同值 ABA。这一修复不建立 SID80/domain 映射，也不启动 SENINF/CAMSV DMA；**未上机、READY/supported0、无真实 RAW10，不能拍摄**。
 
 ### RAW10 复制与关闭不占住 DMA 完成锁
 
-沿用 HakiOS `PLACE_READING/ios_readers` 的生命周期原则，但保留 X9 单份 CPU staging、原始 RAW10 ABI 和内存上限：完整 read 在锁内固定 header/raw/sequence 并 pin，随后释放相机锁执行可能 page-fault 的 `uiomove`。header peek 只复制局部快照。复制期间新 delivery 返回 `EBUSY`、丢弃该帧，不覆盖 staging，也不让 completion worker 等待用户页；提供者不得重放或占住硬件 slot 等待。
+沿用 HakiOS `PLACE_READING/ios_readers` 的生命周期原则，但保留 PLJ110 单份 CPU staging、原始 RAW10 ABI 和内存上限：完整 read 在锁内固定 header/raw/sequence 并 pin，随后释放相机锁执行可能 page-fault 的 `uiomove`。header peek 只复制局部快照。复制期间新 delivery 返回 `EBUSY`、丢弃该帧，不覆盖 staging，也不让 completion worker 等待用户页；提供者不得重放或占住硬件 slot 等待。
 
-stop 先失效 generation 并按原顺序 drain 硬件，再最多等 1 s 排空 CPU reader；只有排空后才能复用/释放 staging。CPU drain 超时记录 `X9 CAMERA COPY DRAIN`、锁存 FAULT/RETAINED，close/另一 sensor 不重试。复制完成只确认其快照 sequence，不误消费更新的 `st.frames`；跨 generation 的完成报告 `ESTALE`。这不保证已经复制到用户空间的字节能被撤销。
+stop 先失效 generation 并按原顺序 drain 硬件，再最多等 1 s 排空 CPU reader；只有排空后才能复用/释放 staging。CPU drain 超时记录 `PLJ110 CAMERA COPY DRAIN`、锁存 FAULT/RETAINED，close/另一 sensor 不重试。复制完成只确认其快照 sequence，不误消费更新的 `st.frames`；跨 generation 的完成报告 `ESTALE`。这不保证已经复制到用户空间的字节能被撤销。
 
-**上述 pin 是 CPU 内存生命周期，不是 MM-SMMUv3 映射、CAMSV PASS1_DONE 或硬件 drain 的证明。** `x9_camera_deliver` 仍要求真实 provider 在 thread context 提交已完成、cache-visible 且调用返回前不变的 RAW10；SENINF/RAW DMA provider 仍缺失，READY/supported 仍为零，不能拍摄。
+**上述 pin 是 CPU 内存生命周期，不是 MM-SMMUv3 映射、CAMSV PASS1_DONE 或硬件 drain 的证明。** `plj110_camera_deliver` 仍要求真实 provider 在 thread context 提交已完成、cache-visible 且调用返回前不变的 RAW10；SENINF/RAW DMA provider 仍缺失，READY/supported 仍为零，不能拍摄。
 
 ### 完成帧的曝光 metadata 不再从后来的寄存器读数拼接
 
-内核采集接口现为 **platform version3**，提交一个72B `x9_camera_completed_frame`：sensor、generation、非零 capture_id、完成 time、同请求 SOF 观察 sof_time、raw/stride/bytes，以及该帧实际应用的 exposure_lines、Sony gain_code、frame_lines。`x9_camera_deliver` 不再执行 I2C 读；旧的“DMA 完成后读当前曝光/增益/帧长”不能证明这些值属于已完成的帧，因此不保留该降级路径。没有已注册的 MT6993 provider，升级不会移除现有可工作的硬件后端。
+内核采集接口现为 **platform version3**，提交一个72B `plj110_camera_completed_frame`：sensor、generation、非零 capture_id、完成 time、同请求 SOF 观察 sof_time、raw/stride/bytes，以及该帧实际应用的 exposure_lines、Sony gain_code、frame_lines。`plj110_camera_deliver` 不再执行 I2C 读；旧的“DMA 完成后读当前曝光/增益/帧长”不能证明这些值属于已完成的帧，因此不保留该降级路径。没有已注册的 MT6993 provider，升级不会移除现有可工作的硬件后端。
 
 provider 必须先确认真实 PASS1_DONE/group/tag/inner sequence 与本次 owned slot/request 对应、检查错误并完成 CPU cache 同步，按 SOF/控制生效延迟绑定该帧 metadata。无法确认绑定时不交付；不能把最新 AP 命令、晚读寄存器或未资格化 IRQ 当作完成证明。capture_id 是 generation 内严格递增的 64-bit owned-request 标识，不是直接放宽/截断硬件 32-bit counter。
 
@@ -688,15 +690,15 @@ OB逐条记录attempt/ACK与最后一次table/serial，八条ACK齐全只更新`
 
 ### CAMSV 单 tag 的完成资格层
 
-`x9_camera_camsv_arm/finish` 为真实 provider 提供 kernel-only 的 owned-slot 完成路径，不注册后端、不改变 READY，也不读取 MMIO 或新增 ioctl。**kernel-private CAMSV version 已为3**：沿用具体 S1 cache 路径，不恢复空 `sync_cpu` 回调，强制提供 `x9_camera_s1_export` 返回的 `backing`。旧版1/2不能混用；RAW10现为v2，ioctl ABI不变。arm 保存96B immutable request 的已绑定 metadata、64-bit capture_id、预期硬件 inner sequence、tag/group 和 IOVA；time/sof_time 输入都必须零，只由实际资格化 finish 填入；合法 domain/route/slot 的 `check` 回调仍必需。16KiB 对齐、16GiB dma-range、backing 指针或 cache state 都不能证明授权映射；PM_GET、CPU PA 和空成功 check 均不是 lease。
+`plj110_camera_camsv_arm/finish` 为真实 provider 提供 kernel-only 的 owned-slot 完成路径，不注册后端、不改变 READY，也不读取 MMIO 或新增 ioctl。**kernel-private CAMSV version 已为3**：沿用具体 S1 cache 路径，不恢复空 `sync_cpu` 回调，强制提供 `plj110_camera_s1_export` 返回的 `backing`。旧版1/2不能混用；RAW10现为v2，ioctl ABI不变。arm 保存96B immutable request 的已绑定 metadata、64-bit capture_id、预期硬件 inner sequence、tag/group 和 IOVA；time/sof_time 输入都必须零，只由实际资格化 finish 填入；合法 domain/route/slot 的 `check` 回调仍必需。16KiB 对齐、16GiB dma-range、backing 指针或 cache state 都不能证明授权映射；PM_GET、CPU PA 和空成功 check 均不是 lease。
 
 arm 的实际路径为 **lease check → 完整 S1/PTE/wired-page 核对 → 每一16KiB RAW物理页对应VA的 `DC CIVAC` → 再核对S1和lease → ARMED**。backing 的软件状态在首笔 cache op 前绑定唯一 slot/context、lease 与完整 request；DEVICE/CPU/RETAINED 都不得重发/rebind。已退休 backing 的 generation/capture_id/inner sequence 也独立核对，不依赖 slot 被外部清零后丢失的历史。同 generation 不得换 lease；新 generation 可在同 slot/context 上取得新的真实 lease，但不能换 backing/回调/图像sensor/tag/group。
 
 唯一 IRQ owner 必须提供88B version3、一次**一致的原始快照**：outer DONE `+0x348`、inner ERR `+0x350`、CQ STATUS `+0x1c`、inner FIRST/LAST_TAG 与该 tag 的 FH_SPARE，group_tags 和 sof_time 来自该帧 SOF 的有效原始绑定。读清状态只消费一次，worker 不补读；快照的 generation/capture_id 来自实际 slot journal，不能由硬件 counter 猜出。native SOF 分支在实际 IAR/完整该帧 snapshot 后只采一次 mach_absolute_time；hybrid DONE 仅拷贝已锁存 SOF 的时间，并核同 generation/capture_id/inner cookie。FBC IAR 和每次 native finish（包括正常与 core-STOP 取消）在 cache 前仍核原 SOF/DONE/FBC receipt 与精确时间，不用晚到 worker 时间替换。
 
-finish 优先拒绝错误；CQ setting-done 或普通 GP_DONE 单独返回 `EAGAIN`，不是帧。只接受目标 `SW_GP_PASS1_DONE`（bit16..19）、单 tag/group 及精确 inner sequence，outer 即使超前也不当作完成凭据。先核非零 SOF≤DONE≤now、native original SOF/DONE/FBC receipt，再实际执行 **lease check → S1精确request匹配 → CPU pin/逐页 `DC IVAC` → 再验证S1和lease → `x9_camera_deliver` 同步复制 → 再验证lease/S1 → CPU pin退休/slot RETIRED**，此前不读取 RAW。完成后只 invalidate，绝不 clean+invalidate 将旧CPU dirty bytes写回覆盖DMA图像。成功、CPU 背压或同步期间 stop 都退休 source；重复 finish 不重放。tag/group/序号歧义或 lease/cache 失败使slot及其已绑定backing终态 RETAINED，保存首错，不 rearm、free、unmap 或撤依赖。其他slot误用正在使用的backing仅拒绝/保留其错误尝试，不替合法worker取得或更改缓存所有权。重用退休 slot 时 capture_id 必须前进，32-bit inner sequence 只接受小于半周期的非零向前差值，允许 wrap 到零但不自动扩展成 capture_id。
+finish 优先拒绝错误；CQ setting-done 或普通 GP_DONE 单独返回 `EAGAIN`，不是帧。只接受目标 `SW_GP_PASS1_DONE`（bit16..19）、单 tag/group 及精确 inner sequence，outer 即使超前也不当作完成凭据。先核非零 SOF≤DONE≤now、native original SOF/DONE/FBC receipt，再实际执行 **lease check → S1精确request匹配 → CPU pin/逐页 `DC IVAC` → 再验证S1和lease → `plj110_camera_deliver` 同步复制 → 再验证lease/S1 → CPU pin退休/slot RETIRED**，此前不读取 RAW。完成后只 invalidate，绝不 clean+invalidate 将旧CPU dirty bytes写回覆盖DMA图像。成功、CPU 背压或同步期间 stop 都退休 source；重复 finish 不重放。tag/group/序号歧义或 lease/cache 失败使slot及其已绑定backing终态 RETAINED，保存首错，不 rearm、free、unmap 或撤依赖。其他slot误用正在使用的backing仅拒绝/保留其错误尝试，不替合法worker取得或更改缓存所有权。重用退休 slot 时 capture_id 必须前进，32-bit inner sequence 只接受小于半周期的非零向前差值，允许 wrap 到零但不自动扩展成 capture_id。
 
-本地冻结 SWEET `caches.c` 的 coherent-IO 分支将通用 `clean_dcache/flush_dcache` 实现为仅屏障，`*64` assembly入口跳转到它们；不能据API名称保证NC相机硬件能看到数据。相机局部 `x9_camera_cache.inc` 直接使用 `CTR_EL0.DminLine`、`DSB SY` 和PoC指令，不依赖该分支，也不改变其它子系统的cache政策。读取CTR前禁preemption，直到该页的最终DSB后才恢复；相机mutex不能阻止CPU迁移，不能把某CPU的line步长用于另一个CPU。该区间最多一页，没有callback/VM/MMIO/分配/等待；每个拒绝出口也恢复preemption。**这是源码上的迁移缺口修复，未观察本机各CPU实际DminLine差异。** 所有range限定在一个已核对的wired物理页；RAW包括末页padding都拥有整行，只做全页invalidate，无相邻分配partial-line丢弃。S1/CD/STE/CMDQ/EVTQ首次发布与每笔CMDQ command也已接实际CVAC/CIVAC，只有成功同步并再验证storage后才返回export或提交producer；不能用第一物理页+整个非连续虚拟长度同步。RAW ownership首错单独保存在 `raw_errno`，不伪装为PTE/storage损坏来阻断未来合法owner的abort/TLBI/drain；RAW仍终态不可重用，现有代码不新增map退休/授权。
+本地冻结 PLJ110 `caches.c` 的 coherent-IO 分支将通用 `clean_dcache/flush_dcache` 实现为仅屏障，`*64` assembly入口跳转到它们；不能据API名称保证NC相机硬件能看到数据。相机局部 `plj110_camera_cache.inc` 直接使用 `CTR_EL0.DminLine`、`DSB SY` 和PoC指令，不依赖该分支，也不改变其它子系统的cache政策。读取CTR前禁preemption，直到该页的最终DSB后才恢复；相机mutex不能阻止CPU迁移，不能把某CPU的line步长用于另一个CPU。该区间最多一页，没有callback/VM/MMIO/分配/等待；每个拒绝出口也恢复preemption。**这是源码上的迁移缺口修复，未观察本机各CPU实际DminLine差异。** 所有range限定在一个已核对的wired物理页；RAW包括末页padding都拥有整行，只做全页invalidate，无相邻分配partial-line丢弃。S1/CD/STE/CMDQ/EVTQ首次发布与每笔CMDQ command也已接实际CVAC/CIVAC，只有成功同步并再验证storage后才返回export或提交producer；不能用第一物理页+整个非连续虚拟长度同步。RAW ownership首错单独保存在 `raw_errno`，不伪装为PTE/storage损坏来阻断未来合法owner的abort/TLBI/drain；RAW仍终态不可重用，现有代码不新增map退休/授权。
 
 返回码不能单独决定 slot 归属：`EAGAIN + ARMED` 才是继续等完成，`EBUSY + RETIRED` 才是 CPU 背压丢帧；lease/cache 回调也可能返回同样 errno，但此时是 `RETAINED`，不能重试或回收。终态保留最初失败 errno。
 
@@ -719,20 +721,20 @@ probe v1 仍为 80B，把末尾四个 reserved 字用于 `hwv_vote`（入口 AP 
 
 ### CAMTG 已确认配置不得回退为“模糊中间值”
 
-`x9_camera_mclk.inc` 接入实际 cold `probe/standby`，不是新 provider。parent nibble、保留 bits4–6 和目标 AP vote 各有当前预期；CLR/SET 及 AP vote 写前分别记录精确 prior/uncertain，读回确认后立即撤销 prior 例外。UPDATE 单独记录 pending，以 CKSTA-idle 和预期配置核对收尾。**bit7/PDN 由硬件 voter 控制，仅观察，不写、不还原。**
+`plj110_camera_mclk.inc` 接入实际 cold `probe/standby`，不是新 provider。parent nibble、保留 bits4–6 和目标 AP vote 各有当前预期；CLR/SET 及 AP vote 写前分别记录精确 prior/uncertain，读回确认后立即撤销 prior 例外。UPDATE 单独记录 pending，以 CKSTA-idle 和预期配置核对收尾。**bit7/PDN 由硬件 voter 控制，仅观察，不写、不还原。**
 
 旧恢复路径不区分 SET 是否已确认，始终接受 entry、parent0 和 parent7。源码反例（未运行测试/非实机状态）：parent7 已确认后，其他用户改成0，旧代码仍可能回写 entry；新路径在该变化处锁存 `EBUSY`，不撤 AP vote 或覆盖 parent。只有真正未确认的那笔 CLR/SET，cleanup 才允许其精确 prior；未确认 SET 已在 entry/AP-off 时不补冗余写。借用 AP vote 永不 CLR，aggregate vote、PLL 编程及其他 mux 字段不写。
 
 每次 AP 控制 CSR 检查（包括 FIFO/START 和完成收尾）、POWER 入口、MCLK/reset 放行前，核对 CAMTG DONE/CKSTA、预期 parent/保留位、目标 AP vote 和同一 PLL CON1；活跃使用另要求 CAMTG/PLL FENC-on。冷恢复先做本地 reset/MCLK 隔离，再在任何 supply teardown 前执行该检查；发生冲突止于原 clock step10，保留依赖。最终 unvote/parent 恢复前同样核对，不等到撤供电后才发现源已变化。
 
-`X9 CAMERA MCLK CONFLICT` 输出决定差异；`X9 CAMERA COLD MCLK` 仅为末尾 journal，`active` 是尚未退休的已资格化使用，不是 live FENC/独占 lease。原 retained 的 MCLK 位含未确认写/UPDATE/冲突，88B/ioctl/READY 不变。AP REQUEST 的“no further cleanup”表示故障后不再继续剩余清理，不否认故障前可能已执行的合格 W1C。
+`PLJ110 CAMERA MCLK CONFLICT` 输出决定差异；`PLJ110 CAMERA COLD MCLK` 仅为末尾 journal，`active` 是尚未退休的已资格化使用，不是 live FENC/独占 lease。原 retained 的 MCLK 位含未确认写/UPDATE/冲突，88B/ioctl/READY 不变。AP REQUEST 的“no further cleanup”表示故障后不再继续剩余清理，不否认故障前可能已执行的合格 W1C。
 
 多次寄存器读取不能排除 AP/SCP check→write 竞态、同值 ABA 或同一 AP bit 的未知同值用户；CON1/FENC 也不是测频。本轮不建立 SID80/domain/IOVA 映射、不启动 SENINF/CAMSV DMA；**未上机、没有真实 RAW10，仍不能拍摄**。
 `flags & 16` 表示 voter/CAMTG/PLL FENC 检查通过，不表示实测频率、更不表示 capture READY；`cameractl` 输出 raw 证据并明确标注标称配置。
 
 ## 冷启动配置 sensor standby，再复位恢复
 
-仅在 `x9_camera=3` 的设备 **root shell** 中手动执行。工具来自该次构建的 `camera/cameractl`，不会自动部署：
+仅在 `plj110_camera=3` 的设备 **root shell** 中手动执行。工具来自该次构建的 `camera/cameractl`，不会自动部署：
 
 ```bash
 cameractl status
@@ -760,7 +762,7 @@ cameractl standby front
 
 B4/01 分支在 init 后、preview 前仅写 `0x574b=1`、`0x5765=0x33`，并纳入最后稳定读回。静态 preflight 拒绝会无条件写入/覆盖这两项的前摄表。普通分支不写 patch；读取成功但 ready!=1 时按厂商 fallback 使用普通表，**不宣称识别到 B4**。此处是 OTP **read-port**，不读 EEPROM/QSC/LRC，不进行 OTP programming、page 扫描或重试。
 
-新增 flags `0x80=FAB_READ`（三字节已读且退出写获 ACK）、`0x100=FAB_B4`（识别到 B4 分支，是否 patch 完成还须 WRITTEN/VERIFIED）。退出寄存器没有强行读回，ACK 不冒充额外硬件状态观察；事务最终还必须通过 reset/供电恢复。`X9 CAMERA FAB` 日志保留成功读字节数、raw ready/fab、原错误与独立 port_exit 错误；未读字节的零不能当结果。预期成功写入数：主930；前普通 **336**（333+三个读端口命令），前 B4 **338**（再加两项 patch）。稳定 read_count 不包括先前三个 fab 观察字节。完整成功 flags 主3f、前普通bf、前B4为1bf；这些是验收条件，不是已上机结果。
+新增 flags `0x80=FAB_READ`（三字节已读且退出写获 ACK）、`0x100=FAB_B4`（识别到 B4 分支，是否 patch 完成还须 WRITTEN/VERIFIED）。退出寄存器没有强行读回，ACK 不冒充额外硬件状态观察；事务最终还必须通过 reset/供电恢复。`PLJ110 CAMERA FAB` 日志保留成功读字节数、raw ready/fab、原错误与独立 port_exit 错误；未读字节的零不能当结果。预期成功写入数：主930；前普通 **336**（333+三个读端口命令），前 B4 **338**（再加两项 patch）。稳定 read_count 不包括先前三个 fab 观察字节。完整成功 flags 主3f、前普通bf、前B4为1bf；这些是验收条件，不是已上机结果。
 
 厂商模式的主要核对项：
 
@@ -779,7 +781,7 @@ B4/01 分支在 init 后、preview 前仅写 `0x574b=1`、`0x5765=0x33`，并纳
 读用户本次日志与缓存（无需自动操作设备）：
 
 ```bash
-rg -n 'X9 CAMERA (STANDBY|FAB|PROBE|COLD|CLOCK)' ~/N.txt
+rg -n 'PLJ110 CAMERA (STANDBY|FAB|PROBE|COLD|CLOCK)' ~/N.txt
 ```
 
 先按该次日志证明 ID→表写→读回→恢复的完整路径，再接 rate/SMI/SMMUv3 owner 与 SENINF/CAMSV，不把构建成功当作硬件验收。
@@ -810,12 +812,12 @@ cameractl pipeline front
 - 当前 `blockers`：1=该 sensor ID 未匹配且还原，2=MM power/clock ownership，4=PHY，8=路由申请/提交，16=DMA映射，32=完成/排空。
   只有1会在真实 probe 成功后清掉；其余 provider 尚未实现，不因计划生成成功变成 READY。
 - 当前驱动 `mtk_irq_camsv_hybrid()` 用 central `+0x348` 的 **SW_GP_PASS1_DONE [19:16]**，active group/tag 和 inner frame sequence 判断帧完成；SCQ `+0x2000` 的 setting-done 不是帧。
-  还须错误状态检查、cache同步、timeout隔离、stop/drain 后才释放 IOVA/buffer，再交给 `x9_camera_deliver()`。
+  还须错误状态检查、cache同步、timeout隔离、stop/drain 后才释放 IOVA/buffer，再交给 `plj110_camera_deliver()`。
 - 尚需 port 对应 eFuse/PHY settle/速率、CKSYS_MM/CAM/SENINF/CSI_BS 的共同 provider；不从 source-only 配置推出实机已收包。
 
 ## 在 MM 时钟持有期间预检接收寄存器
 
-仅 `x9_camera=3`、root、显式读写打开节点；**每 boot 选择 receiver 或 clocks 的一个事务，不先运行 clocks 再运行 receiver**：
+仅 `plj110_camera=3`、root、显式读写打开节点；**每 boot 选择 receiver 或 clocks 的一个事务，不先运行 clocks 再运行 receiver**：
 
 ```bash
 cameractl receiver back
@@ -847,7 +849,7 @@ cameractl history                # 只读缓存，不重新触碰硬件
 
 厂商正常路径是 `arm_smmu_attach_dev → arm_smmu_domain_finalise → ARM_64_LPAE_S1`，分配 ASID、建立 CD/STE 并同步命令队列；之后 `mtk_smmu_map_pages` 调用该 domain 的 `io_pgtable_ops.map_pages` 建立 IOVA→PA。仅有电源引用、可用 IOVA 范围或空闲控制寄存器，都没有提供这套主机映射服务。
 
-native STE还须经过Android `arm_smmu_install_ste_for_dev → mtk_smmu_setup_features`的实际平台策略。本机MM节点`tcu-prefetch=2`，SID80非ATS且使用有效S1 CD pointer时，写到STE word1 bits57:56。shim在原bounded两遍FDT收集内核定controller完整compatible/resource、SOC寻址、SID80 master引用及影响STE的属性，再经独立32B `/chosen/x9-camera-smmu-policy`传入本次值；未知/冲突只留下零占位。内核在MMIO和export前验证并保存该policy，安装及全表校验用相同word1构造；BBM phase1保留原字段，phase2/3清除为原abort/bypass目标，已pin namespace保留完整本次policy。旧IRQ64B/校准32B与公开ioctl ABI不变。该元数据不是MM上电、SID独占或DMA授权，继承host API不套用native policy；没有本boot输入不能回退到captured DT常数。日志新增`SMMU FDT ... prefetch2`与`NATIVE SMMU ... tcu_pf=2`，尚未证明实机TCU策略或RAW效果。
+native STE还须经过Android `arm_smmu_install_ste_for_dev → mtk_smmu_setup_features`的实际平台策略。本机MM节点`tcu-prefetch=2`，SID80非ATS且使用有效S1 CD pointer时，写到STE word1 bits57:56。shim在原bounded两遍FDT收集内核定controller完整compatible/resource、SOC寻址、SID80 master引用及影响STE的属性，再经独立32B `/chosen/plj110-camera-smmu-policy`传入本次值；未知/冲突只留下零占位。内核在MMIO和export前验证并保存该policy，安装及全表校验用相同word1构造；BBM phase1保留原字段，phase2/3清除为原abort/bypass目标，已pin namespace保留完整本次policy。旧IRQ64B/校准32B与公开ioctl ABI不变。该元数据不是MM上电、SID独占或DMA授权，继承host API不套用native policy；没有本boot输入不能回退到captured DT常数。日志新增`SMMU FDT ... prefetch2`与`NATIVE SMMU ... tcu_pf=2`，尚未证明实机TCU策略或RAW效果。
 
 `pkvm_smmu_host.c::smmu_host_hvc` 注册的 secure MAP/UNMAP 是另一条链：
 
@@ -857,28 +859,28 @@ native STE还须经过Android `arm_smmu_install_ste_for_dev → mtk_smmu_setup_f
 
 captured DT 区分 normal camera **SID80**、protected camera **SID89**、display **SID90**（其 `mtk,smmu-dma-mode="bypass"` 是配置描述，不是本轮状态），三者都引用 `mm_common`。不能用 SID89 授权替代 SID80，或只建一张 SID80 表而破坏显示与其它共享 stream。LK 的 `platform_mtksmmu_mpool` reservation 也不是相机 buffer/IOVA 分配权。
 
-下一具体工作是落实 **MM-SMMUv3 主机初始化/委派契约及正常 SID80 attach**：明确当前 NS/HYP 归属、合法的 STRTAB/CMDQ owner、CD/ASID/IOVA 分配与显示保留方式，再实现 map/unmap、TLBI/cache 和真实 CAMSV producer。当前仓库只有受供电保护的 MM-SMMUv3 快照，没有这套 mapper，也没有 `x9_camera_register_platform` 的调用者。该缺口不能由新的 completion adapter 或 diagnostic 镜像补齐。
+下一具体工作是落实 **MM-SMMUv3 主机初始化/委派契约及正常 SID80 attach**：明确当前 NS/HYP 归属、合法的 STRTAB/CMDQ owner、CD/ASID/IOVA 分配与显示保留方式，再实现 map/unmap、TLBI/cache 和真实 CAMSV producer。当前仓库只有受供电保护的 MM-SMMUv3 快照，没有这套 mapper，也没有 `plj110_camera_register_platform` 的调用者。该缺口不能由新的 completion adapter 或 diagnostic 镜像补齐。
 
 ### 自有转换 backing 与 CMDQ 超时收尾
 
-`x9_camera_s1` 与 `x9_camera_smmu` 已提供真实wired RAW/16KiB页表/CD/STE/CMDQ/EVTQ分配、PoC发布及固定SID80/SSID0/ASID1的CFGI/TLBI/SYNC命令实体，**尚不是正常主机bootstrap/attach或授权mapping服务**。模板保留display90 bypass、其他STE abort，不能未经prior-preservation和native NS授权安装。export之后永久保留所有分配；本节不新增controller注册、PM票据或READY。
+`plj110_camera_s1` 与 `plj110_camera_smmu` 已提供真实wired RAW/16KiB页表/CD/STE/CMDQ/EVTQ分配、PoC发布及固定SID80/SSID0/ASID1的CFGI/TLBI/SYNC命令实体，**尚不是正常主机bootstrap/attach或授权mapping服务**。模板保留display90 bypass、其他STE abort，不能未经prior-preservation和native NS授权安装。export之后永久保留所有分配；本节不新增controller注册、PM票据或READY。
 
 每个批次保存最多三个完整16B command record（最后一笔固定CS_NONE SYNC），写入自有wired队列并实际CVAC；提交PROD前及观察CONS时核对原record、批次起点/目标、own storage/bases/config、actual PROD/CONS和GERROR/EVTQ。private CPU record相同也不是firmware grant，controller仍必须排除其他producer和HYP重定向。
 
 命令10ms deadline在每次观察前后检查；超过deadline的CONS即使已经到目标也不能返回正常成功。只有明确的`ETIMEDOUT + pending`在**同一owner-pinned调用与锁内**进入一次额外、有界的10ms close观察，真实批次/自有storage完整保持且两个actual CONS样本均等于已发PROD目标才退休这笔pending。第一次实际到目标后，原forward-window已收缩为零，任何回退或外部producer/config/batch变化都拒绝。其它queue/global/EVTQ错误不沿timeout例外收尾。
 
-close不写任何MMIO，不重发PROD、不写CONS/GERRORN/EVTQ、不cancel/reset，也不新增命令。即使实际迟到消费已确认，**原调用仍返回首个ETIMEDOUT，namespace保持终态，不接受后续命令或重试**；`X9 CAMERA SMMU CLOSE`缓存日志区分original、qualify、pending、retired、samples与actual/target。两次CONS到目标只资格化这一批含SYNC命令，不是RAW/AXI/IRQ/worker drain，更不是释放backing/shared power、恢复继承policy或unmap的许可。仍需完整native正常控制器与真实采集producer。
+close不写任何MMIO，不重发PROD、不写CONS/GERRORN/EVTQ、不cancel/reset，也不新增命令。即使实际迟到消费已确认，**原调用仍返回首个ETIMEDOUT，namespace保持终态，不接受后续命令或重试**；`PLJ110 CAMERA SMMU CLOSE`缓存日志区分original、qualify、pending、retired、samples与actual/target。两次CONS到目标只资格化这一批含SYNC命令，不是RAW/AXI/IRQ/worker drain，更不是释放backing/shared power、恢复继承policy或unmap的许可。仍需完整native正常控制器与真实采集producer。
 
 ## 硬件后端接入契约
 
 ### 持有冷传感器与接收时钟
 
-`kernel/src/bsd/dev/x9_camera_sensor_session.h` 的 kernel-private 调用顺序为：
-`open → configure → prepare_receiver → read8 → close`。`prepare_receiver` 可省略，原 probe/standby 不因此增加 MM 操作。准备 receiver 后可显式 `prepare_smi_clocks → configure_mac → prepare_analog → configure_timing → configure_ctle → configure_outmux`（均为 `x9_camera_sensor_session_*`）；SMI clocks 需要 configured standby 且必须在 MAC/PHY/OUTMUX 之前，analog 需要先成功配置 MAC，timing/CTLE 需要已校准 analog，各阶段均可省略，原诊断不会自动写这些配置。MAC/analog/timing/CTLE 必须先于 OUTMUX；已持有 OUTMUX 时再配置返回 `EBUSY`，不能改变已 posted 命令的输入环境。timing 不能在 CTLE 已尝试后追加；后续接入的 generic PHY 配置也须在最终 CTLE override 之前完成。
+`kernel/src/bsd/dev/plj110_camera_sensor_session.h` 的 kernel-private 调用顺序为：
+`open → configure → prepare_receiver → read8 → close`。`prepare_receiver` 可省略，原 probe/standby 不因此增加 MM 操作。准备 receiver 后可显式 `prepare_smi_clocks → configure_mac → prepare_analog → configure_timing → configure_ctle → configure_outmux`（均为 `plj110_camera_sensor_session_*`）；SMI clocks 需要 configured standby 且必须在 MAC/PHY/OUTMUX 之前，analog 需要先成功配置 MAC，timing/CTLE 需要已校准 analog，各阶段均可省略，原诊断不会自动写这些配置。MAC/analog/timing/CTLE 必须先于 OUTMUX；已持有 OUTMUX 时再配置返回 `EBUSY`，不能改变已 posted 命令的输入环境。timing 不能在 CTLE 已尝试后追加；后续接入的 generic PHY 配置也须在最终 CTLE override 之前完成。
 
 `prepare_smi_clocks(epoch, &smi_clock_status)` 先补 **CAMSV0 的真实 SMI 时钟前置条件**，再配置单图像 A0 端口的默认参数，仍不等于 `mtk_smi_larb_enable` 的全部 port/common 配置。设备树 `camsv1@3a600000` 的实际 `camsv-id=0`，larb 顺序为 **19/14/29**：19→cam-subcomm3→disp-common0，14→cam-subcomm1→subcomm1_1→disp-common0，29→cam-subcomm2→mdp-common1。common0/1 均为 skip-rpm-cb 且没有 clocks，不触其 VCP/display 状态；subcomm1 与 1_1 共用一个物理 gate，不能重复申请或提前释放。
 
-实际写入为 supplier **CAM_VCORE_R1A `3c80d000` / CG35 bits13/14/15**，随后 consumer **CAM_MRAW `3a680000` / CG34 LARB14/19/29 bits1/2/5**；`3c800000` 是邻接 CCU，不能替代 R1A。只追加缺失的 AP raw HWV bit，等待真实 AP readback/global enable/STA0，按 vendor normal path 必要时 masked CG_CLR，并确认实际 CG0。完整 MM/CSI/secure power 已持有，MMINFRA AL parent 的 CFG_0+10 整 byte、CKSTA/FENC 必须稳定；不写其 AP/parent/PDN/PLL，不把 FENC 当成速率/吞吐 lease。私有 status 和实体 `x9_camera_smi_clocks.inc/.h` 不改变既有公开 ioctl ABI。
+实际写入为 supplier **CAM_VCORE_R1A `3c80d000` / CG35 bits13/14/15**，随后 consumer **CAM_MRAW `3a680000` / CG34 LARB14/19/29 bits1/2/5**；`3c800000` 是邻接 CCU，不能替代 R1A。只追加缺失的 AP raw HWV bit，等待真实 AP readback/global enable/STA0，按 vendor normal path 必要时 masked CG_CLR，并确认实际 CG0。完整 MM/CSI/secure power 已持有，MMINFRA AL parent 的 CFG_0+10 整 byte、CKSTA/FENC 必须稳定；不写其 AP/parent/PDN/PLL，不把 FENC 当成速率/吞吐 lease。私有 status 和实体 `plj110_camera_smi_clocks.inc/.h` 不改变既有公开 ioctl ABI。
 
 每组独立保存 before/expected/owned/borrowed 与 posted SET/CG_CLR/CLR pending；拒绝 voted-but-gated 修复和 unvoted direct-clock 接管。原 borrowed AP/global/effect 必须保持，失败不能重发原请求或以 prior 控制值证明消费。pending 只有确认 target/effect 与 voter STA0 才允许唯一 close 继续；仍未知时保留所有依赖。receiver/PHY/AP 的既有 guard 现在也检查该 optional lifetime；原 MM close 在 SMI held 时拒绝卸依赖。关闭顺序 OUTMUX→PHY→MAC/async→SMI consumer→supplier→MM/sensor rails，只撤新增 AP bit，physical gate 由最后 aggregate vote 恢复，不强制 CG_SET。新 owner 保持原 gated 位时拒绝继续撤低层依赖。
 
@@ -886,17 +888,17 @@ close不写任何MMIO，不重发PROD、不写CONS/GERRORN/EVTQ、不cancel/rese
 
 #### 共享时钟打开前保持其他 CAMSV inactive
 
-Captured DT 中，A 的 L19 与 B 共用，L14 与 C 共用，L29 与 D/E/F 共用。只采样 A 的 disabled controls 和 LARB STAT0，不能保证共享 clock 打开后这些 producer 不会恢复运行。`x9_camera_sv_siblings.inc` 已接实际 MM take/guard/restore：既有 receive PM/CSI reference 申请后、**MM journal 第一笔 backup/domain/clock vote 之前**双采样 CG34 bits15..19（B～F）的全部十个 XPU EN、global 和 STA，必须全0；不等 foreign vote 消失、不追加 sibling vote。这没有前移或替换 receive provider 的 secure PM/CSI 申请。
+Captured DT 中，A 的 L19 与 B 共用，L14 与 C 共用，L29 与 D/E/F 共用。只采样 A 的 disabled controls 和 LARB STAT0，不能保证共享 clock 打开后这些 producer 不会恢复运行。`plj110_camera_sv_siblings.inc` 已接实际 MM take/guard/restore：既有 receive PM/CSI reference 申请后、**MM journal 第一笔 backup/domain/clock vote 之前**双采样 CG34 bits15..19（B～F）的全部十个 XPU EN、global 和 STA，必须全0；不等 foreign vote 消失、不追加 sibling vote。这没有前移或替换 receive provider 的 secure PM/CSI 申请。
 
 CG34 bit12/13/14 实际是 CAMTG/TOP/A，不是三个 CAMSV engine。MRAW domain8 真正消费后，在仍 held 的 `seen` 和 fresh domain AP/global/PM_ACK/STA 资格下读取 CG34，B～F 的 physical gate 必须全部为1。partial take 的 MRAW SET 即使尚未 `completed`，也必须证明实际完整 target 才能检查 CG 和继续唯一 close；入口 off/prior 不能退休已发请求。未消费/未发 MRAW 引用或已退休 domain 时只读受 secure/infra authority 保护的 HWV，不读断电 CG；不为了检查而启用 B～F，也不读它们的 producer、CQ 或 IRQ banks。
 
-上述 guard 覆盖每笔 MM SET/CG_CLR/CLR、receiver/MAC/PHY/OUTMUX/SMI 配置及整个 MM 逆序恢复。准入后出现 foreign vote、direct ungate 或电源资格变化会 terminal latch，即使之后回到0也不恢复操作；保留尚未退休的依赖。初次准入被拒且尚未发 MM vote，只恢复自己的 receive power 引用。关闭后 `X9 CAMERA SV SIBLING JOURNAL/XPU` 只输出保存的实际采样，不回读已撤电硬件；失败路径也不为了补日志再读失去资格的 effect。
+上述 guard 覆盖每笔 MM SET/CG_CLR/CLR、receiver/MAC/PHY/OUTMUX/SMI 配置及整个 MM 逆序恢复。准入后出现 foreign vote、direct ungate 或电源资格变化会 terminal latch，即使之后回到0也不恢复操作；保留尚未退休的依赖。初次准入被拒且尚未发 MM vote，只恢复自己的 receive power 引用。关闭后 `PLJ110 CAMERA SV SIBLING JOURNAL/XPU` 只输出保存的实际采样，不回读已撤电硬件；失败路径也不为了补日志再读失去资格的 effect。
 
 SMI 共享快照同时冻结实际消费的 **CG35 bits13/14/15 和 CG34 bits1/2/5** 的全部 foreign EN，不再只检查 COMM33/L19 单位。新增 L14/L29、COMM1/2 的外部 owner 即使被本 AP aggregate 隐藏也会拒绝；COMM33/L19 冷 misc 的资格仍只按各自 bit15/bit2 scope 计算，不因此取得或写入其它 common 的配置。这里是 inactive 时钟准入和可见冲突保护，**不是硬件 lease、ABA 防护、SMMUv3 ownership、完整 DMA drain 或拍摄就绪**；已有工作的 sibling 会被拒绝，未来需要真正共享 owner 才能支持并行使用。
 
 #### 初始化冷启动的共享 SMI misc
 
-`x9_camera_smi_shared.inc` 在同一个准备入口中，先于 SMI clock votes 捕获共享资格，clock 消费后才初始化 misc。**这不是以新增 AP clock 冒充全局独占：已有共享 owner 的不匹配配置仍返回 `EOPNOTSUPP`，不接管、不 reset。** Captured COMM33 不只供应 L19，还供应 **L27/CAM_MAIN 和 L44/RAW_C**；L44 的两路 SMI clock 实际为 RAW_C larbx bit0、cam bit1，不能只检查 L19。
+`plj110_camera_smi_shared.inc` 在同一个准备入口中，先于 SMI clock votes 捕获共享资格，clock 消费后才初始化 misc。**这不是以新增 AP clock 冒充全局独占：已有共享 owner 的不匹配配置仍返回 `EOPNOTSUPP`，不接管、不 reset。** Captured COMM33 不只供应 L19，还供应 **L27/CAM_MAIN 和 L44/RAW_C**；L44 的两路 SMI clock 实际为 RAW_C larbx bit0、cam bit1，不能只检查 L19。
 
 资格与守护覆盖以下真实 RO 状态：
 
@@ -922,7 +924,7 @@ COMM33 的 scoped cold 条件还要求 L19/L27/L44 全部上述条件成立；L1
 
 #### 准备 CAMSV A0 的默认 SMI 端口
 
-共享引擎消费冷写入或确认继承配置后，`x9_camera_smi_a0.inc` 在同一会话里再次检查 COMM33 `0x3c808000` 的 `L1LEN=a / PREULTRA_MASK1=4146 / DUMMY=1`，以及 L19 的 `CMD_THRT_CON=370456 / SW_FLAG=1`。A0 本身不修复共享字段。所有八个 L1ARB、BUS_SEL 及五个合法 L19 端口的 NONSEC/OSTD 都按最初消费快照持续检查；不把 MT6993 mutable common BW 表初始全0当成覆盖其它 masters 的授权。
+共享引擎消费冷写入或确认继承配置后，`plj110_camera_smi_a0.inc` 在同一会话里再次检查 COMM33 `0x3c808000` 的 `L1LEN=a / PREULTRA_MASK1=4146 / DUMMY=1`，以及 L19 的 `CMD_THRT_CON=370456 / SW_FLAG=1`。A0 本身不修复共享字段。所有八个 L1ARB、BUS_SEL 及五个合法 L19 端口的 NONSEC/OSTD 都按最初消费快照持续检查；不把 MT6993 mutable common BW 表初始全0当成覆盖其它 masters 的授权。
 
 只有 **L19/P0=`CAMSV_TOP_A0`，AXID `0x260`** 的三个字段可写：
 
@@ -950,9 +952,9 @@ MAC 服务使用独立 MAC-top／MAC-A banks（前 `0x13884000/0x13885000`，后
 
 每个写入在 MMIO 前记录 dirty/pending，确认后才更新 receiver expected；失败只接受 exact old/new 观察资格化，再还原 owned 字段，不重做失败写。sensor close 隔离 reset/MCLK 后先恢复 OUTMUX 并确认其 commit，再停止/恢复 analog（若请求仍 pending 则在 OUTMUX 恢复之前拒绝退休），最后恢复 MAC/async 并撤本次 async CG，然后退休 MM/rails，避免 OUTMUX 恢复时先丢 async 时钟。任一冲突/恢复失败保留尚未退休依赖，不 reset/retry。MAC 的 `CONFIGURED/RESTORED` 不是 PHY 校准、packet arrival、IRQ/event/AXI drain 或独占证明。
 
-analog 服务（`x9_camera_phy.h/.inc`）使用前摄 A/B `13880000/13881000`、后摄 A/B `13898000/13899000`；两个 unsplit profile 都初始化并校准两个 banks。要求 analog CORE/LPF/OS_RSTB、calibration/force/scan、digital lanes/BIST/IRQ off，并对命名控制双采样、持续比较本 journal expected。写入仅影响 LP/ALP/VREF、终端电阻、EQ/CDR、16-bit AFIFO、普通 split/dummy 与 reference/source 字段；不重放 AFIFO CLEAR/IRQ CLR 或任意 RO 结果。
+analog 服务（`plj110_camera_phy.h/.inc`）使用前摄 A/B `13880000/13881000`、后摄 A/B `13898000/13899000`；两个 unsplit profile 都初始化并校准两个 banks。要求 analog CORE/LPF/OS_RSTB、calibration/force/scan、digital lanes/BIST/IRQ off，并对命名控制双采样、持续比较本 journal expected。写入仅影响 LP/ALP/VREF、终端电阻、EQ/CDR、16-bit AFIFO、普通 split/dummy 与 reference/source 字段；不重放 AFIFO CLEAR/IRQ CLR 或任意 RO 结果。
 
-校准数据不是 `10160000` 的直接 MMIO。上游 `mtk-devinfo.c` 从 `/chosen`（或唯一 `/chosen@0`）的 **little-endian** `atag,devinfo` 取 `data[reg/4]`。shim 本次启动资格化 CSI0/3 的 nvmem consumer/phandle/cell（offset `1d0/1dc`），只转交两个 word 至 32B `x9-camera-calibration`；全表/设备标识不转交、不打印或写入 git。缺失/长度错误/重复/未知 cell mapping 不给数据；明确存在的 all-zero word 才使用 vendor 默认 termination16，不能把缺失当 zero。
+校准数据不是 `10160000` 的直接 MMIO。上游 `mtk-devinfo.c` 从 `/chosen`（或唯一 `/chosen@0`）的 **little-endian** `atag,devinfo` 取 `data[reg/4]`。shim 本次启动资格化 CSI0/3 的 nvmem consumer/phandle/cell（offset `1d0/1dc`），只转交两个 word 至 32B `plj110-camera-calibration`；全表/设备标识不转交、不打印或写入 git。缺失/长度错误/重复/未知 cell mapping 不给数据；明确存在的 all-zero word 才使用 vendor 默认 termination16，不能把缺失当 zero。
 
 标称 front2160Mbps、main3300.004166Msps 仅用于 preview band 配置，不是测频/SMI 票或吞吐保证。CPHY 的上游 `setting0=0x322` 会覆盖早先 source setter 的 REF_CK_SEL 为0；本实现保留该已确认调用顺序，不能擅自改成32a并声称 oscillator 已持有。DPHY A 使用 upstream oscillator1/gating2。下面的单次 timing 服务已写 settle/trail/prepare/CPHY POST 与 inactive lane-map/deskew/protocol 配置；**PHY lane、AFIFO flush、IRQ/DMA 启动仍未接通**，无 native capture caller 或本机运行证据。
 
@@ -960,7 +962,7 @@ analog 服务（`x9_camera_phy.h/.inc`）使用前摄 A/B `13880000/13881000`、
 
 两次 count 差≤2 tick且独立换算后的寄存器数完全一致才写 timing。`csi_clock_hz=count*26000000*2/1024`：主CPHY data/clock settle=`ceil(57ns*clk)`、prepare/trail enable0，POST valid1；前DPHY data settle=`ceil(100ns*clk)-6`、clock settle0，prepare0/en1，trail=`ceil((floor(224000/2160)-64)ns*clk)`，仅非零才TRAIL_EN。校验8-bit settle和10-bit trail范围，无nominal312MHz或外部频率fallback。例如**仅公式示例**，312MHz会得到主settle18、前settle26/trail13，不是本机测量结果。写4个data HS、2个clock HS及主POST enable后才应用以下固定数字配置；保留非参数字段、拒绝继承LP00-start，PHY lanes/IRQ仍off。模拟校准 pending 只允许 A/B 的 ANA8 `+0x20` 置位；DPHY_TOP 同偏移的 HS timing 不能误发模拟校准。
 
-`x9_camera_phy_digital.inc` 是上述既有 `configure_timing` 的内部实现，不新增用户 ioctl 或独立 reset 接口。前摄 unsplit4 最终 lane-map **LC0=2/LC1=0/LD0=1/LD1=3/LD2=0/LD3=4**，DPHY_TOP `+4` masked value **`0x80403102`**；按上游最后一次 setter 保持 `CK_DATA_MUX_EN=1`，没有任何 LC/LD/HSRX lane enable。两路 DPHY_TOP `SPARE0 +f0=0x31`，不是模拟 A/B 同偏移的 SETTING0。主摄不猜 CPHY trio-swap；上游只在 start 中启用实际 trio0..2，当前仍off。
+`plj110_camera_phy_digital.inc` 是上述既有 `configure_timing` 的内部实现，不新增用户 ioctl 或独立 reset 接口。前摄 unsplit4 最终 lane-map **LC0=2/LC1=0/LD0=1/LD1=3/LD2=0/LD3=4**，DPHY_TOP `+4` masked value **`0x80403102`**；按上游最后一次 setter 保持 `CK_DATA_MUX_EN=1`，没有任何 LC/LD/HSRX lane enable。两路 DPHY_TOP `SPARE0 +f0=0x31`，不是模拟 A/B 同偏移的 SETTING0。主摄不猜 CPHY trio-swap；上游只在 start 中启用实际 trio0..2，当前仍off。
 
 前摄 >1500Mbps 的 generic deskew 分支即使 sensor 的 init/periodic-deskew support0 也执行：专用 inactive `DESKEW_SW_RST` 已按 1→2us→0→2us 写入并核对，随后 generic DESKEW_EN/LP11_IDLE_EN=1、CODE_UNIT_SEL=2、DELAY_APPLY_OPT=1、DATA_SEL=1、APPLY_SEL/ACC_MODE/INITIAL_SETUP=0；setup1、hold **0x66**（vendor `0x66666666` 被字段 mask 截断）、initial-detect2、periodic-detect0、compare-length3、APPLY_ONLY_1ST_PAT1、patternff/mask0。四路 DELAY_EN/PERIODIC/APPLY 始终0；不搬 vendor 的全开 IRQ，不读/ack RO delay/calibration/IRQ result。`deskew_reset_released` 仅记录观察到控制释放，**不是校准完成、旧 IRQ 历史清除、接收或 READY**；中途不确定 reset 保留 pending，不 late reset/cancel/retry。
 
@@ -988,7 +990,7 @@ OUTMUX 引擎只接受选定 bank 的 TOP CG 原为 off、当前 IRQ policy 为 
 
 ### CAMSV0 inactive RAW10 硬件配置
 
-`x9_camera_sv_hw.inc` 实际接在 `configure_outmux` 的 route 消费之后，不是另一个未调用的 capture adapter。固定 CAMSV A/id0 的三个合法 bank 与 inner views（`3a600000/3a601000/3a602000`，inner `+8000`），只写十个字段：tag0 `GRAB_PXL/GRAB_LIN/FORMAT`、A0 `BASIC` 的 stride/MAX_BURST、四组 tag mask 和 FIRST/LAST。前后摄均采用原 pipeline 的 packed RAW10/start0；FORMAT 的 UNPACK/MQE/UFE/QBN 等功能清零，保留 reserved 位；BASIC 的 reserved 位保留。group0/first/last=tag0，group1～3=0。**不写任何 DMA base/IOVA、FBC enable/RCNT、CMOS/VF、IRQ enable 或 CQ**。
+`plj110_camera_sv_hw.inc` 实际接在 `configure_outmux` 的 route 消费之后，不是另一个未调用的 capture adapter。固定 CAMSV A/id0 的三个合法 bank 与 inner views（`3a600000/3a601000/3a602000`，inner `+8000`），只写十个字段：tag0 `GRAB_PXL/GRAB_LIN/FORMAT`、A0 `BASIC` 的 stride/MAX_BURST、四组 tag mask 和 FIRST/LAST。前后摄均采用原 pipeline 的 packed RAW10/start0；FORMAT 的 UNPACK/MQE/UFE/QBN 等功能清零，保留 reserved 位；BASIC 的 reserved 位保留。group0/first/last=tag0，group1～3=0。**不写任何 DMA base/IOVA、FBC enable/RCNT、CMOS/VF、IRQ enable 或 CQ**。
 
 准入双采样 central/DMA/SCQ 的命名普通配置，必须稳定且 outer/inner 完全相同，防止 DB toggle 消费继承的其它 staged tag/address/CQ 配置。所有 DMA/IRQ/CMOS/VF/CQ-threshold/reset/trigger 必须关闭，八个 FBC 的 `RCNT_INC bit7 / RESET bit8 / LOCK bit12 / SUB_EN bit14 / EN bit15` 必须0。receiver 的 FBC 准入也补上了原来漏掉的 bit14。全局 DMA SLC_CTRL 是 **`+102c`**，tag0 的才是 `+123c`；不会按错误全局 offset 读写。只读普通 controls，不读 DONE/ERR/SOF/COMMON/CHANNEL/FBC1/VF_ST/FIFO_STAT/CQ status；PDP/STG 和其它 CAMSV instances 不配置，不以这三个 bank 的 inactive 状态宣称全局 owner。
 
@@ -1002,7 +1004,7 @@ OUTMUX 引擎只接受选定 bank 的 TOP CG 原为 off、当前 IRQ policy 为 
 
 **尚无 native capture caller，不能拍摄；此路径不新增 ioctl、READY 或供测镜像。** `configure_outmux` 在实际 CAMSV 配置消费后调用 `cam_irq_prepare_locked`，只核对本次启动的拓扑、物理 MMIO alias 与当前 GIC 配置，准备 dormant worker；不读取 IRQ 历史、不修改 GIC prior、不启任何 IRQ/DMA source。
 
-shim 的 `camera_irq_handoff.c` 从本次 LK FDT 一次完整 capture 验证 root→soc→CAMSV 的父节点继承/覆盖、唯一 GIC phandle、`#interrupt-cells=4`、十个命名 bank 和三笔中断 specifier。`/soc` 可以合法继承根节点，不能要求它必须重复 interrupt-parent。第四 cell 必须0，SPI cell 必须加32得到 INTID；拒绝 alternate parent、interrupt-map/extended、错误 bank 或 specifier。只向 `/chosen/x9-camera-irq-layout` 的唯一64B placeholder 复制拓扑，不传设备身份/转储或 MM-SMMU owner 标志。无效 FDT 保持全零；缺失或旧 ADT 不偷偷回退到 captured 常量。
+shim 的 `camera_irq_handoff.c` 从本次 LK FDT 一次完整 capture 验证 root→soc→CAMSV 的父节点继承/覆盖、唯一 GIC phandle、`#interrupt-cells=4`、十个命名 bank 和三笔中断 specifier。`/soc` 可以合法继承根节点，不能要求它必须重复 interrupt-parent。第四 cell 必须0，SPI cell 必须加32得到 INTID；拒绝 alternate parent、interrupt-map/extended、错误 bank 或 specifier。只向 `/chosen/plj110-camera-irq-layout` 的唯一64B placeholder 复制拓扑，不传设备身份/转储或 MM-SMMU owner 标志。无效 FDT 保持全零；缺失或旧 ADT 不偷偷回退到 captured 常量。
 
 | role | INTID | 该 handler 的单次 read-clear 采样 |
 |---|---:|---|
@@ -1010,11 +1012,11 @@ shim 的 `camera_irq_handoff.c` 从本次 LK FDT 一次完整 capture 验证 roo
 | SOF | 659 | outer SOF `+360`、CHANNEL `+370`；同时锁存 inner FIRST/LAST、四 GROUP_TAG 与对应 FH_SPARE |
 | debug | 665 | outer COMMON `+368`、TOP `+378`、DMA FIFO_STAT `+104c`；**不重复读 CHANNEL，不写 debug selector/CCU** |
 
-正常 controller 才能调用 `cam_irq_begin_locked`（同一翻译单元、已持控制锁）或独立包装 `x9_camera_camsv_irq_begin`。该调用先经真实 `.check`/export backing 与逐页 CIVAC 绑定一个 tag0/group0 request，再发布并确认其 inactive 地址/FH metadata，以及无信用 FBC_EN 初始化（见下两节），才对这三路已 disabled/pending0/active0 的 Group1NS、level IRQ 保存/配置 route 与 priority。`.check` **还必须证明 AP 而非 CCU/他方的 IRQ/tag0 FBC policy、prior source/request 历史已实际退休**；GIC masked、拓扑正确、PM_GET、FBC_CNT0 或 all-zero 不提供此授权。每笔 prior mutation 前复核整个已消费 route/priority 集合及真实 owner，允许 unresolved posted prior/target，但 accepted target 不能回退。GIC 只写该三路 route/priority/enable/mask，不改 CTLR/IGROUP/ICFGR/redistributor/timer/IPI；每笔 begin unmask 前再次核对完整 request/地址/metadata/FBC/owner/power/GIC。三路实际 GIC publication 完成后只提交一次 RCNT 命令并确认完整计数/control 接受（见末节）；然后按末节实际确认限定的 source IRQ/IMG0A receive arm 与正常 CMOS/FLUSH/VF；仍不设置 CQ、PHY/MAC lanes、OUTMUX DL 或 sensor stream-on。
+正常 controller 才能调用 `cam_irq_begin_locked`（同一翻译单元、已持控制锁）或独立包装 `plj110_camera_camsv_irq_begin`。该调用先经真实 `.check`/export backing 与逐页 CIVAC 绑定一个 tag0/group0 request，再发布并确认其 inactive 地址/FH metadata，以及无信用 FBC_EN 初始化（见下两节），才对这三路已 disabled/pending0/active0 的 Group1NS、level IRQ 保存/配置 route 与 priority。`.check` **还必须证明 AP 而非 CCU/他方的 IRQ/tag0 FBC policy、prior source/request 历史已实际退休**；GIC masked、拓扑正确、PM_GET、FBC_CNT0 或 all-zero 不提供此授权。每笔 prior mutation 前复核整个已消费 route/priority 集合及真实 owner，允许 unresolved posted prior/target，但 accepted target 不能回退。GIC 只写该三路 route/priority/enable/mask，不改 CTLR/IGROUP/ICFGR/redistributor/timer/IPI；每笔 begin unmask 前再次核对完整 request/地址/metadata/FBC/owner/power/GIC。三路实际 GIC publication 完成后只提交一次 RCNT 命令并确认完整计数/control 接受（见末节）；然后按末节实际确认限定的 source IRQ/IMG0A receive arm 与正常 CMOS/FLUSH/VF；仍不设置 CQ、PHY/MAC lanes、OUTMUX DL 或 sensor stream-on。
 
-SWEET `sleh.c` 保留 timer/IPI、ADSP filter、后备 `interrupt_handler` 和原来的唯一 EOI。camera filter 仅在已绑定的 actual IAR 下先 mask 对应 line，再从永久映射单次采样；不用 mutex、owner callback、缓存/PTE/RAW 访问。SOF 保持 masked 直到下一 request，hybrid 可以独立到达。DONE 只使用该 request **先前 SOF 锁存**的 group/last/inner sequence，缺 SOF 或迟到/歧义绑定直接保留，不能在 DONE 时晚读 group 猜 frame。四槽有界队列不能覆盖旧事件；溢出、错误/unknown/debug 或丢失 power/config 立即 mask 并保留。
+PLJ110 `sleh.c` 保留 timer/IPI、ADSP filter、后备 `interrupt_handler` 和原来的唯一 EOI。camera filter 仅在已绑定的 actual IAR 下先 mask 对应 line，再从永久映射单次采样；不用 mutex、owner callback、缓存/PTE/RAW 访问。SOF 保持 masked 直到下一 request，hybrid 可以独立到达。DONE 只使用该 request **先前 SOF 锁存**的 group/last/inner sequence，缺 SOF 或迟到/歧义绑定直接保留，不能在 DONE 时晚读 group 猜 frame。四槽有界队列不能覆盖旧事件；溢出、错误/unknown/debug 或丢失 power/config 立即 mask 并保留。
 
-worker 在线程上下文调用已有 `x9_camera_camsv_finish`；CQ-only/input 事件不进入 frame copy。首个真实 DONE 若抢在 sensor stream-on ACK 后的 core flag 发布之前，最多等待500ms的实际发布事件，不伪置 STREAMING；stop 先失效 generation/唤醒该事件再 drain，所以不与控制锁形成循环等待。前后各有固定独立 slot/backing 历史，IRQ lane 仍单 request 串行。完成或明确背压/并发 stop 的 RETIRED 只 mask，不增 FBC/RCNT、不自动重写 RAW；前32笔事件及错误输出缓存日志，避免每帧持续打印。
+worker 在线程上下文调用已有 `plj110_camera_camsv_finish`；CQ-only/input 事件不进入 frame copy。首个真实 DONE 若抢在 sensor stream-on ACK 后的 core flag 发布之前，最多等待500ms的实际发布事件，不伪置 STREAMING；stop 先失效 generation/唤醒该事件再 drain，所以不与控制锁形成循环等待。前后各有固定独立 slot/backing 历史，IRQ lane 仍单 request 串行。完成或明确背压/并发 stop 的 RETIRED 只 mask，不增 FBC/RCNT、不自动重写 RAW；前32笔事件及错误输出缓存日志，避免每帧持续打印。
 
 receiver close **先**停止 filter 接受新采样，再排空 queued/running worker pin（500ms界限）和实际 GIC RWP/PENDING/ACTIVE（1ms观察、两个 idle 样本），之后才恢复 CAMSV/OUTMUX/PHY/SMI/MM/sensor。每笔 route/priority 恢复仍复核 owner 和完整 prior/consumed set；不写 ICPENDR/ICACTIVER，不重发 EOI、不吞未退休 source 历史。未完成或 RETAINED RAW slot、未消失 GIC event、authority/config 变化均阻止撤电。成功只是 **GIC/worker retirement**，不是 RAW/AXI/TLBI/unmap 或全链 drain；永久 S1 export retention 不变。
 
@@ -1022,7 +1024,7 @@ receiver close **先**停止 filter 接受新采样，再排空 queued/running w
 
 **这是地址/metadata 发布实现，不是已启动的 DMA producer；没有 native capture caller 或真实帧。** 本地 UniXNU 的设备入口未提供本板 CAMSV 实现；HakiOS redwood 的地址在 SOF 切换、晚写可能覆盖同一 buffer 的规则不能当作 MT6993 的 FBC 语义。这里只沿 ISP8s 命名 WDMA 地址寄存器和正常 SOF/hybrid 的 inner `FH_SPARE` reader 接入本板 journal，不移植 QCOM 常量、stress buffer 或伪帧。
 
-`cam_irq_begin_locked` 在本次实际 `x9_camera_camsv_arm`/S1 逐页 CIVAC 成功后，调用 `cam_sv_request_prepare_locked`，只写 outer 的三个整字字段：
+`cam_irq_begin_locked` 在本次实际 `plj110_camera_camsv_arm`/S1 逐页 CIVAC 成功后，调用 `cam_sv_request_prepare_locked`，只写 outer 的三个整字字段：
 
 | kernel-private field | CAMSV view offset | 来自已绑定 request 的值 |
 |---|---:|---|
@@ -1030,7 +1032,7 @@ receiver close **先**停止 filter 接受新采样，再排空 queued/running w
 | 11: A0 BASE_ADDR_MSB | `+1204` | `(uint32_t)(request.iova >> 32)` |
 | 12: tag0 FH_SPARE | `+57c` | `request.inner_sequence`，不截断 capture_id、不从晚读 I2C 拼接 |
 
-前后摄均保留固定独立 slot/backing，要求 tag0/group0、同一 sensor epoch、16KiB 对齐且位于实际 DMA range 的非零 IOVA；此前 arm 还必须证明它正是 exported S1 的全部 RAW bytes。发布器保存 immutable request/lease/backing，再在每笔写前复核 owner 与完整 MM/SMI/receiver/MAC/PHY/OUTMUX/CAMSV 集合；沿原 pending/dirty/DB down→up 状态机确认两 bank 的实际目标，之后才能设置 `X9_CAM_SV_HW_REQUEST`。重复相同 target 只观察，不因已有 geometry dirty history 再发一次 DB pulse。这个 flag 只表示 inactive 地址/FH 消费，不授予 source/FBC/IRQ/DMA 资格。
+前后摄均保留固定独立 slot/backing，要求 tag0/group0、同一 sensor epoch、16KiB 对齐且位于实际 DMA range 的非零 IOVA；此前 arm 还必须证明它正是 exported S1 的全部 RAW bytes。发布器保存 immutable request/lease/backing，再在每笔写前复核 owner 与完整 MM/SMI/receiver/MAC/PHY/OUTMUX/CAMSV 集合；沿原 pending/dirty/DB down→up 状态机确认两 bank 的实际目标，之后才能设置 `PLJ110_CAM_SV_HW_REQUEST`。重复相同 target 只观察，不因已有 geometry dirty history 再发一次 DB pulse。这个 flag 只表示 inactive 地址/FH 消费，不授予 source/FBC/IRQ/DMA 资格。
 
 错 epoch、未配置、busy/pending 或不合法 slot 在地址写入前拒绝。实际 arm 后的发布、DB 或 authority 失败保留本次 slot 和全部依赖，不换 sensor、不重试、不把 late prior 当取消。没有 issued credit 时，下一合法 rearm 在改变 S1 request **之前**检查旧 authority，改变之后只核对新的 immutable binding，不能以旧 request callback 拒绝自己的新 frame。尚未 issued credit 的 GIC/worker 退休后，CAMSV close 仍持有同一 request lease，先恢复无信用 FBC，再逆序恢复本次改变的 FH/high/low、geometry 和 DB policy；全部原 snapshot 实际回归才解除本 journal 的绑定，export storage 仍永久保留。kernel-private `sv` result 现为14字段（增加下节 FBC0）并保留 request generation/capture_id/sequence/errno；用户态 RAW10/frame/ioctl ABI 不变。
 
@@ -1042,19 +1044,19 @@ FBC 的信用限制与全链停写仍须完成：厂商 `mtk_cam_sv_check_fbc_cn
 
 本次实际 arm 与地址/FH 两 bank 消费成功后，`cam_sv_fbc_prepare_locked` 在同一 owner/cold epoch 下双采样 tag0 `FBC1 +544`，要求稳定、两 bank 相同且 CNT[19:16]=0。这里只选择无信用配置基线，**不是独占、旧请求退休或 AXI drain 证明**；这些仍由真实 `.check` 证明。之后仅 journal outer `FBC0 +540` 的命名字段：EN15=1，RCNT7/RESET8/LOCK12/SUB_EN14/VALID_NUM/SUB_RATIO=0，保留 reserved 位。只用原 DB down→up、完整 actual outer/inner 确认，不写 inner FBC 控制；没有信用、source IRQ/DMA/CMOS/VF/CQ 启动。
 
-在尚未 issued credit 的 FBC 初始化、GIC 每笔发布、rearm 与关闭恢复中，FBC1 都要求 **完整原值不变**（包括 RCNT/WCNT/CNT/DROP），不以计数局部++、读回bit7或新的稳定值重新建立基线。counter/config/authority 变化或未知副作用锁存并保留 slot/供电/映射；初次双采样失败不写 FBC。cold admission 仍拒绝所有八 tag 的 FBC enable；live receiver/OUTMUX 仅在同一实际 journal 检查后豁免本次 tag0 EN15；独立 RCNT pending 期间另有下面的精确命令比较，其它 FBC 命令/他方 tag/所有 source 和 DMA 仍严格拒绝。`X9_CAM_SV_HW_FBC_EMPTY=64` 只表示已确认的无信用 FBC 初始化；缓存保存 fbc_before/after、sampled 和 first errno，不是 READY/frame/drain。
+在尚未 issued credit 的 FBC 初始化、GIC 每笔发布、rearm 与关闭恢复中，FBC1 都要求 **完整原值不变**（包括 RCNT/WCNT/CNT/DROP），不以计数局部++、读回bit7或新的稳定值重新建立基线。counter/config/authority 变化或未知副作用锁存并保留 slot/供电/映射；初次双采样失败不写 FBC。cold admission 仍拒绝所有八 tag 的 FBC enable；live receiver/OUTMUX 仅在同一实际 journal 检查后豁免本次 tag0 EN15；独立 RCNT pending 期间另有下面的精确命令比较，其它 FBC 命令/他方 tag/所有 source 和 DMA 仍严格拒绝。`PLJ110_CAM_SV_HW_FBC_EMPTY=64` 只表示已确认的无信用 FBC 初始化；缓存保存 fbc_before/after、sampled 和 first errno，不是 READY/frame/drain。
 
 没有 issued credit 时，close 先恢复本次 FBC0，再 FH/high/low 和 geometry，全部实际回原并核原 counter evidence 后才恢复 DB policy/解绑；不为清理发 RCNT/RESET。合法 rearm 保留原 counter evidence，不能暗中加信用或覆写 RAW；未来实际 producer 必须有明确的信用/完成/停写状态转换，不能直接放宽这里的“counter 不变”门。正常 SID80 authority/attach、持续 rate/MMQoS、PHY/AFIFO/source 启停、全 RAW/AXI/map 退休与 native→iOS 预览/照片仍需完成，最终链接通后才出唯一镜像。
 
 ### 接通采集回调
 
-`kernel/src/bsd/dev/x9_camera.h` 定义 `x9_camera_platform`：
+`kernel/src/bsd/dev/plj110_camera.h` 定义 `plj110_camera_platform`：
 
 1. `power` 按 sensor 配置的顺序执行，并记录/恢复共享资源的原状态；失败半途也必须可恢复。
 2. `read8/write8` 是 16-bit register / 8-bit data I2C；只在上电及总线归 AP 后调用。
 3. `capture(on)` 在 stream-on 前完成 SENINF、主摄 VC1／前摄 VC0 的 DT0x2b 图像过滤、RAW10 DMA、SMMU 配置；`capture(off)` 在返回前停止并排空，即使初始化只做了一半。
 4. 注册会分别上电读 ID 并恢复，只有两枚真实 ID 相符才发布 READY。调用发生在线程上下文；所有回调都不可重入相机 API。
-5. provider.version 必须为 `X9_CAMERA_PLATFORM_VERSION`（3）；version1/2 不接受。DMA worker 在真实 completion/slot/metadata 绑定及缓存同步后调用 `x9_camera_deliver(&completed)`，其中 completed 为 version3 的 `x9_camera_completed_frame`；不得在硬中断调用。generation 来自本次 `capture(on)`，time 为帧完成的 `mach_absolute_time`，sof_time 为 sole IRQ owner 对同请求 SOF 的原始观察时间，capture_id 为该代已资格化 owned-request 标识。record/raw 直到返回都保持不变；EBUSY 丢帧并释放硬件 slot，不重放。记录验证不能代替 provider 的硬件、映射或控制生效证明。
+5. provider.version 必须为 `PLJ110_CAMERA_PLATFORM_VERSION`（3）；version1/2 不接受。DMA worker 在真实 completion/slot/metadata 绑定及缓存同步后调用 `plj110_camera_deliver(&completed)`，其中 completed 为 version3 的 `plj110_camera_completed_frame`；不得在硬中断调用。generation 来自本次 `capture(on)`，time 为帧完成的 `mach_absolute_time`，sof_time 为 sole IRQ owner 对同请求 SOF 的原始观察时间，capture_id 为该代已资格化 owned-request 标识。record/raw 直到返回都保持不变；EBUSY 丢帧并释放硬件 slot，不重放。记录验证不能代替 provider 的硬件、映射或控制生效证明。
 
 控制层在调用 power/capture/stream 前记录 attempted 阶段及原始 generation；半途错误只清理实际尝试过的阶段。stop 先失效 generation/唤醒读者，再退出帧锁等待 capture(off)，因此完成 worker 不会被 start/stop 持帧锁堵住。**sensor 0100-off 或 capture(off) 非零时不调用 power(false)**；0100-off 不确定时也不调用后续 capture(off)，保持映射/时钟/供电依赖并置 FAULT/RETAINED；power(false) 失败也保留 journal。后续 close 不重试硬件清理、不释放保留的 staging buffer、不切换另一 sensor。注册时的 ID 供电恢复失败同样锁存。非零返回不是已经恢复或可以重新开始，只有明确 drain 成功后才能撤依赖。
 
@@ -1063,7 +1065,7 @@ FBC 的信用限制与全链停写仍须完成：厂商 `mtk_cam_sv_check_fbc_cn
 
 ## 申请并还原共享接收电源（不启动 PHY/DMA）
 
-仅在 `x9_camera=3` 下，由 root 显式执行一次：
+仅在 `plj110_camera=3` 下，由 root 显式执行一次：
 
 ```bash
 cameractl resources
@@ -1072,29 +1074,29 @@ cameractl history      # 读取缓存的资源快照，不再访问 MMIO
 
 这不是 `pipeline back|front` 的零 MMIO 计划：资源请求实际调用电源服务、申请 CSI 电源并恢复。
 两枚传感器共用这一生命周期；不重复按前后相机申请同一份资源，不改 sensor-probe 的电源顺序。
-请求 ABI 为独立 224B `X9_CAMERA_PROBE_RESOURCES`（version=1，其余全零）；`GET_RESOURCES` 只返回缓存。
+请求 ABI 为独立 224B `PLJ110_CAMERA_PROBE_RESOURCES`（version=1，其余全零）；`GET_RESOURCES` 只返回缓存。
 旧 status/probe/pipeline ABI 不变，history 读取旧内核的缓存 ioctl 遇到 `ENOTTY` 时仍可显示旧状态。
 
 具体顺序和成功边界：
 
 1. 映射虚拟 MMIO 窗口，采集 HWCCF 的 CSI 投票基线。MM-SMMU 快照安排在供电校验通过后。
-2. 使用 `x9_mm_power_acquire()` 取得 MM_2 的 HWCCF 引用。若本次 SET 已发布但等待失败，保留带错误的 token。
+2. 使用 `plj110_mm_power_acquire()` 取得 MM_2 的 HWCCF 引用。若本次 SET 已发布但等待失败，保留带错误的 token。
 3. 验证 HWCCF 的 MM_INFRA_AO/infra0 `PM_ACK`（bank0 bits31/29）且对应 `STA=0`，之后才为 CSI voter 读 MMUP 的 GPR11 dummy register。
 4. CSI_BS_RX 使用 **MM HWCCF bank1 bit11**：XPU0 SET/CLR/EN 为 `+0x2070c/+0x20710/+0x20714`。
    按 `STA=0 → FSM idle → SET → AP EN → global EN → STA=0 → PM_ACK=1` 申请新增 vote。
    AP EN 总期限为 200 µs，pre-STA、FSM、global EN 和 final STA 各为 10000 µs，轮询间隔为 1 µs。
-   `X9 CAMERA CSI POWER` 记录失败阶段，以及 HWCCF 超时对应的 `timeout_off/timeout_raw`。
+   `PLJ110 CAMERA CSI POWER` 记录失败阶段，以及 HWCCF 超时对应的 `timeout_off/timeout_raw`。
    `DONE` 只作证据，**不能套 AP CAMTG 的 DONE 判据**。已继承 AP vote 仅借用；未知未投票但上电状态拒绝接管。
 5. 在 MM_2 引用内读取 MM-SMMUv3 的 IDR0/1/3/5、CR0/ACK、CR1/2、GBPA、STRTAB、CMDQ、EVTQ 和 GERROR/N。
    EVTQ prod/cons 位于架构 page1 `+0x100a8/+0x100ac`；不读保留的 IDR2/4，不解引用继承的表地址。
    配置需两次快照一致；支持 stage1、SID80、SSID、16KiB granule 仅是未来映射的必要条件。
 6. 自有 CSI vote 按 CLR → AP EN=0 → 100 µs → STA=0 收尾。若全局 CSI vote 已消失，再等 PM_ACK=0。
-   借用票只复核状态。最后由 `x9_mm_power_release()` 释放 MM_2 引用，失败时锁存并保存尚未退休的票与供电依赖。
+   借用票只复核状态。最后由 `plj110_mm_power_release()` 释放 MM_2 引用，失败时锁存并保存尚未退休的票与供电依赖。
 
 `RESTORED` 只表示本次新增资源已释放/借用关系已验证，不表示其他 XPU 的 CSI/整个 MM 电源必须为 off。
 `CSI_POWER/SMMU_POWER/SMMU_SNAPSHOT` 是这次操作的历史观察，不是请求返回后仍然持有的资源。
 任何失败锁存本 boot 的后续 sensor/resource probe；成功的资源请求也不重复执行，第二次返回 `EALREADY`，不会再 MMIO/SMC。
-失败阶段、原始 SMC 返回、独立 restore errno、前/中/后 PM_ACK 和保留 journal 会在工具与 `X9 CAMERA RESOURCES:` 日志中显示。
+失败阶段、原始 SMC 返回、独立 restore errno、前/中/后 PM_ACK 和保留 journal 会在工具与 `PLJ110 CAMERA RESOURCES:` 日志中显示。
 
 MM-SMMU 的 `QUIESCENT` 只说明稳定 NS 配置为空且 GBPA.ABORT 生效，**不证明独占**；`INHERITED` 表示存在/无法排除继承配置。
 MT6993 上游启用 SEC/HYP，显示与相机共享实例，因此两种状态都保留 `NEED_SMMU_OWNER/NEED_DMA_MAP`。
@@ -1140,7 +1142,7 @@ AO/infra BACKUP 撤票后不要求物理 PM_ACK=0，因为 secure PM_GET 仍独�
 `POWER/CLOCKS` 是本次持有期间的历史观察，`RESTORED` 表示自己的事务已还原，**不是返回后仍有采集资源**。
 
 任何失败将 sensor/resources/clocks 全部锁存；重复 clocks 返回 `EALREADY`（失败则 EIO），不再访问硬件。
-`X9 CAMERA MM:` / `X9 CAMERA MM SLOT:` / `X9 CAMERA MM RESTORE:` 保留决定 stage/slot 与恢复错误。
+`PLJ110 CAMERA MM:` / `PLJ110 CAMERA MM SLOT:` / `PLJ110 CAMERA MM RESTORE:` 保留决定 stage/slot 与恢复错误。
 工具应确认 errno0、restore0、RESTORED、retained0，但 supported/READY 仍须0。
 
 后续采集仍要求 VMM/DVFS与实际 rate 所有权、SMI larb/公共保留区、共享 SMMUv3 SID80/SSID/map/unmap、PHY/eFuse/settle、async/outmux、SW_PASS1_DONE与cache/timeout/drain。
@@ -1203,13 +1205,13 @@ close 在 GIC mask 前先关闭后述 input-inactive receive path，再最多一
 
 真正 SOF/hybrid IAR 的既有唯一 STATUS 采样之后，`cam_irq_fbc_event_locked` 读取上述 ordinary counters/controls，每 bank 立即留账再读下一个 bank；不重读/清 IRQ STATUS、不开其它 tag，不调用 owner/cache/PTE/RAW。队列保留 raw control/counter 和 sampled 两bit（未采样的0不算实际读值）。没有实际匹配的 owned SOF 前，只接受原 counter；DONE 必须使用原 SOF group/last/sequence/time 与同一 immutable request，拒绝重复/foreign/error completion。单请求不更新 outer FH，所以本层同时要求 outer/inner cookie 精确匹配，不采用 next-CQ 解释掩盖变化。
 
-实际 IRQ worker 在 `cam_irq_core_ready` 的真实 STREAMING 发布后、`x9_camera_camsv_finish` 的 CIVAC/CPU copy **之前**，调用 `cam_irq_fbc_done_locked`。仅一次10ms、10000poll上限的 readonly 两bank观察；每次 native `.check` 在 spin 外，真实 power/GIC/config 与 counters 在安全资格内检查，要求两次完整 final targets，最后 owner check 后再实际核 final controls/counters 与 deadline。超时/unknown/回退/冲突保留同一slot/backing/映射/依赖，不重试命令、补 RCNT、reset、取消信用或使用 caller consumed boolean。原 IRQ 日志输出 raw FBC/control/sampled，`X9 CAMERA DONE FBC` 输出 actual/seen/samples/count_accepted/errno。
+实际 IRQ worker 在 `cam_irq_core_ready` 的真实 STREAMING 发布后、`plj110_camera_camsv_finish` 的 CIVAC/CPU copy **之前**，调用 `cam_irq_fbc_done_locked`。仅一次10ms、10000poll上限的 readonly 两bank观察；每次 native `.check` 在 spin 外，真实 power/GIC/config 与 counters 在安全资格内检查，要求两次完整 final targets，最后 owner check 后再实际核 final controls/counters 与 deadline。超时/unknown/回退/冲突保留同一slot/backing/映射/依赖，不重试命令、补 RCNT、reset、取消信用或使用 caller consumed boolean。原 IRQ 日志输出 raw FBC/control/sampled，`PLJ110 CAMERA DONE FBC` 输出 actual/seen/samples/count_accepted/errno。
 
 锁序仍 control→IRQ→slot；新的 record 由 IRQ spin 保护，worker **不取得 control mutex、不修改 SV journal**，避免 stop 持control锁 drain worker 的死锁。**count_accepted 仅表示该 DONE 的计数观察，不是 RAW/AXI/map drain，不能复用或撤 backing。** control-locked SV 的 cold/no-source strict guard 保持；实际 source issue 后按下一节在同一 IRQ spin 内读取并记录 immutable live credit。自然消费后 stop/full bus/map retirement 与合法 repeat 仍须接通。下述 PHY/MAC/OUTMUX input-inactive 通路不补 normal NS SID80 attach、持续 rate/MMQoS、native capture caller 或 iOS 实帧链，因此不出中间镜像、不声称已拍摄。
 
 ### 实际 PHY/MAC/OUTMUX 接收通路与 input-inactive 关闭
 
-**代码已接到真实 begin/close，不是 sensor stream-on、完整采集或可拍摄结果。** `x9_camera_source.inc` 的 admission 在 S1 arm 前检查同一 epoch 的 MAC、PHY calibration/timing/digital/CTLE、OUTMUX route 消费及 SMI clocks/A0/shared 全部已配置，无 pending/error；经现有 AP engine 实读两次 sensor `0100=0/0104=0`。这些配置 flags 与 standby 只作前提，真实 DMA `.check` 仍须独立证明完整 normal domain/route/rate/PHY/AP IRQ 与 retained range，不能用空闲或 nominal pclk 授权。
+**代码已接到真实 begin/close，不是 sensor stream-on、完整采集或可拍摄结果。** `plj110_camera_source.inc` 的 admission 在 S1 arm 前检查同一 epoch 的 MAC、PHY calibration/timing/digital/CTLE、OUTMUX route 消费及 SMI clocks/A0/shared 全部已配置，无 pending/error；经现有 AP engine 实读两次 sensor `0100=0/0104=0`。这些配置 flags 与 standby 只作前提，真实 DMA `.check` 仍须独立证明完整 normal domain/route/rate/PHY/AP IRQ 与 retained range，不能用空闲或 nominal pclk 授权。
 
 begin 在 accepted FBC bind 后，直接执行一次以下固定正常字段序列。依据是 ISP8s PHY3.0 `csirx_mac_top_setting/mac_csi_setting/dphy_setting/cphy_setting`，不是旧 Qualcomm PHY 或 stress/reset 路线。
 
@@ -1226,7 +1228,7 @@ begin 在 accepted FBC bind 后，直接执行一次以下固定正常字段序�
 
 独立 source ledger 为每项保存 immutable prior/target、issued 与每 bank seen；先留 issued，再唯一 masked ordinary RW store，保留其它 controls。每次 receiver/MAC/PHY/OUTMUX 实际采样在下一读之前记目标，目标不能退回 prior；仅当前已发字段允许 exact prior/target 的历史比较跨度，第三值与任何真实回退锁存。非 OUTMUX 字段需两次完整实际 target，DL 先确认 outer 两次，然后**复用现有 `cam_out_commit`**：独立唯一 `+1c`，fresh WCLR-qualified CFG_DONE 与全 inner target，再单 bit W1C 退休，最后两次完整 both-bank target。不写 inner DL/tag/route、不扫历史或重触发。嵌套 commit/ack 的每次 full guard 也检查同一 native request 与 actual input-inactive GIC，callback 不在 spin。10ms 总 deadline 包含嵌套 commit 和最终 guard。
 
-close 在 TG/receive/GIC 之前，限定逆序关闭同一**完整** ARMED path：DL0及其 fresh commit → PHY/AFIFO → MAC lanes → mux，再原 TG stop/receive quiesce。失败的部分 arm、未知 commit、sampled input、自然计数变化或 owner 冲突均保留原 slot/backing/映射/供电，不补 enable/off/reset/RCNT。core 的 `session.stream` 在 `0100=1` **发出前**已记录，任何该 attempt 都禁止直接套用这个 inactive close，即使尚无 SOF 服务；下面新增的 streamed-stop 分支还要求独立实际 OFF/owned DONE/CPU/worker/GIC receipt，不是 caller drained boolean。source ledger 不修改 PHY cold owned bits，也不授予 credit 取消、RAW/AXI/map 退休或合法 repeat。日志 `X9 CAMERA RX PATH` 记录 epoch/request/sensor/off/phase/issued/pending/errno。
+close 在 TG/receive/GIC 之前，限定逆序关闭同一**完整** ARMED path：DL0及其 fresh commit → PHY/AFIFO → MAC lanes → mux，再原 TG stop/receive quiesce。失败的部分 arm、未知 commit、sampled input、自然计数变化或 owner 冲突均保留原 slot/backing/映射/供电，不补 enable/off/reset/RCNT。core 的 `session.stream` 在 `0100=1` **发出前**已记录，任何该 attempt 都禁止直接套用这个 inactive close，即使尚无 SOF 服务；下面新增的 streamed-stop 分支还要求独立实际 OFF/owned DONE/CPU/worker/GIC receipt，不是 caller drained boolean。source ledger 不修改 PHY cold owned bits，也不授予 credit 取消、RAW/AXI/map 退休或合法 repeat。日志 `PLJ110 CAMERA RX PATH` 记录 epoch/request/sensor/off/phase/issued/pending/errno。
 
 真实 sensor source publication 与 live immutable FBC 观察已按下一节接线，仍必须完成 actual source-on 后 stop、full RAW/AXI/IRQ/worker/map 退休及 repeat、normal NS/prior-preserving SID80、持续 rate/MMQoS、native owner/capture caller 和 iOS 前后实帧预览/照片。现有对象编译不能替代这些，完整链就绪后才构建唯一最终镜像。
 
@@ -1235,7 +1237,7 @@ close 在 TG/receive/GIC 之前，限定逆序关闭同一**完整** ARMED path�
 
 **代码接线和局部对象编译，不是 native capture provider 已注册或相机可用。** core `write8(0100)` 现在调用 `cam_stream_set_locked`；只有同一 configured sensor epoch、完整 source path、原 S1/request/generation/FBC credit 和 actual power/GIC/config 资格才能进入。生成表的 generic writer 仍禁止 0100/hold/reset，不借任意 backend 的 write8 返回值发命令。实际使用既有 `cam_bus_transfer` 发 `{01,00,01}` 或 `{01,00,00}`，ON/OFF issued 各只留一次且在 AP START 前留账。
 
-命令前实际读取两次 0100 prior、0104 hold0；ON 另读 0005=FF。正常 ISP8s `adaptor-subdrv-ctrl.c:4295,4360..4415` 的 stop sentinel 为 0005=FF，hhmain/hhfront 也明确 stream register0100、frame count0005。命令后一个500ms总deadline内读取 actual0100 prior→target，只在两次目标、hold0、最后 owner/control 检查后发布 ACK；OFF 另要求两次及最后 fresh0005=FF。见目标后回 prior、异常 control、未知 AP completion或超时都保留原请求，不用反向命令修复。日志 `X9 CAMERA SENSOR STREAM` 分开 prior/command control、frame_count、sampled、issued/ack/seen、phase 和首错；未采样零值不是实际观察。**OFF/FF 是 sensor 协议观察，不是 RAW/AXI/IRQ/worker/map drain。**
+命令前实际读取两次 0100 prior、0104 hold0；ON 另读 0005=FF。正常 ISP8s `adaptor-subdrv-ctrl.c:4295,4360..4415` 的 stop sentinel 为 0005=FF，hhmain/hhfront 也明确 stream register0100、frame count0005。命令后一个500ms总deadline内读取 actual0100 prior→target，只在两次目标、hold0、最后 owner/control 检查后发布 ACK；OFF 另要求两次及最后 fresh0005=FF。见目标后回 prior、异常 control、未知 AP completion或超时都保留原请求，不用反向命令修复。日志 `PLJ110 CAMERA SENSOR STREAM` 分开 prior/command control、frame_count、sampled、issued/ack/seen、phase 和首错；未采样零值不是实际观察。**OFF/FF 是 sensor 协议观察，不是 RAW/AXI/IRQ/worker/map drain。**
 
 source ON 真正 issued 后，原单 credit 的 CNT0/WCNT+1 可先于 SOF 服务被观察；没有 source issue 时仍严格原 accepted 值。control guard 和实际 IAR 均在同一 IRQ spin 内读取并立即记录 FBC0/FBC1，避免旧 counter sample 排到新 IAR sample 后造成假回退。所有 native owner/cache/PTE callback 在 spin 外；不更改原 accepted baseline 或 SV expected control。DONE/CPU 必须同时有 source ON ACK 与真实 owned SOF/DONE；计数不能制造 IRQ。CPU slot RETIRED 后继续观察同一 live credit，以便停流资格检查，但不能取消 credit 或授权释放。
 
@@ -1248,35 +1250,35 @@ source ON 真正 issued 后，原单 credit 的 CNT0/WCNT+1 可先于 SOF 服务
 
 实际关闭顺序仍是唯一逆序 source **DL0+fresh CFG_DONE→PHY/AFIFO→MAC lanes→mux**，然后正常 **TG_MODE_OFF→VF0→TG DB down/up→CMOS0**，再原 restricted **DONE/ERR/SOF→IMG0A DMA0**。每一store、嵌套OUTMUX commit/W1C以及目标poll仍核同一独立receipt和实际counter，native callback不在spin，不写inner/RESET/新RCNT、不改变immutable accepted baseline。new receipt的checking不是publication，只有两次fresh观察完成才admitted；partial或首次错误不可重试。cold/on分支仍原credit/ARMED/no-input门，不按off布尔或CPU RETIRED独自放宽。
 
-controls完成后才标 `X9 CAMERA STREAM CONTROLS` 的stopped并进入下一节普通DMA停止观察，再原GIC/worker关闭；**原issued credit、S1 backing、namespace及所有supplier保留**。本control receipt单独仍不能恢复地址、unmap、撤电或repeat；普通CAMSV配置恢复另需后文真实自然spent receipt。原close后续worker timeout不覆盖更早的source/control首错。GIC route/priority逆序恢复期间，live FBC只在controls完整receipt后改用原dirty/uncertain精确journal比较，不能因本次已合法恢复第一项prior就用旧all-target门拒绝自己；普通close标志或masked line没有该豁免。完整下游AXI/SMMU退休、合法复用和native/iOS实帧闭环仍须实现；不要把此receipt当全链STOP成功，不制作中间镜像。
+controls完成后才标 `PLJ110 CAMERA STREAM CONTROLS` 的stopped并进入下一节普通DMA停止观察，再原GIC/worker关闭；**原issued credit、S1 backing、namespace及所有supplier保留**。本control receipt单独仍不能恢复地址、unmap、撤电或repeat；普通CAMSV配置恢复另需后文真实自然spent receipt。原close后续worker timeout不覆盖更早的source/control首错。GIC route/priority逆序恢复期间，live FBC只在controls完整receipt后改用原dirty/uncertain精确journal比较，不能因本次已合法恢复第一项prior就用旧all-target门拒绝自己；普通close标志或masked line没有该豁免。完整下游AXI/SMMU退休、合法复用和native/iOS实帧闭环仍须实现；不要把此receipt当全链STOP成功，不制作中间镜像。
 
 ### 正常 CAMSV0 DMA-top 停止与必要下游观察
 
-`x9_camera_dma_stop.inc` 已接到实际 `cam_irq_close_locked`：完整streamed-controls receipt后、GIC恢复前执行。依据普通 ISP8s `common_disable` 的 DMA DCM inhibit（outer `+7c=1`）及 `sv_reset` 的 DMA-top `+1020=1`/poll ACK bit1，不搬它后续STG/CQ/central/inner/debug reset。当前仍无实际native `.check` 注册者；接口要求独立证明exclusive CAMSV0 DMA-top stop scope，并排除其他image/LEN/CQ users，不能凭空闲CSR自授权限。
+`plj110_camera_dma_stop.inc` 已接到实际 `cam_irq_close_locked`：完整streamed-controls receipt后、GIC恢复前执行。依据普通 ISP8s `common_disable` 的 DMA DCM inhibit（outer `+7c=1`）及 `sv_reset` 的 DMA-top `+1020=1`/poll ACK bit1，不搬它后续STG/CQ/central/inner/debug reset。当前仍无实际native `.check` 注册者；接口要求独立证明exclusive CAMSV0 DMA-top stop scope，并排除其他image/LEN/CQ users，不能凭空闲CSR自授权限。
 
 首先实际核两bank原stop CSR为0、DCM prior仅0/1。outer DCM prior0时先记issued，再唯一store1并两次实际readback；prior1只borrow、不重写/释放。随后先记DMA issued，再唯一outer request1；100ms单总deadline覆盖DCM、ACK、SMI观察及最后guard。vendor只要求ACK bit1，未证明request bit0保持，所以ACK完整值2或3均合法；见ACK不得回0/1，见ACK2后bit0不得再出现。reserved/其他reset bits拒绝。inner可保持原值，不猜inner ACK或写DB/inner。actual在下一sample/比较前记录，不修改原SV expected、accepted credit或S1 range。
 
-ACK后要求实际held的同epoch L19/P0 mapping、SMI/A0、原native request/power/config；读取普通`mtk-smi.c` external `+280`、internal `+780` monitor pair，两次0及最后fresh pair0，保存raw/sample masks。每store/poll仍核同一actual source/TG/receive/PHY/MAC/OUTMUX/FBC/S1。首错/回退/timeout保留请求和依赖；失败请求不重复、不release/clear/reset或补RCNT。`X9 CAMERA DMA STOP`输出issued/DCM/ACK/sample/OSTD/errno。
+ACK后要求实际held的同epoch L19/P0 mapping、SMI/A0、原native request/power/config；读取普通`mtk-smi.c` external `+280`、internal `+780` monitor pair，两次0及最后fresh pair0，保存raw/sample masks。每store/poll仍核同一actual source/TG/receive/PHY/MAC/OUTMUX/FBC/S1。首错/回退/timeout保留请求和依赖；失败请求不重复、不release/clear/reset或补RCNT。`PLJ110 CAMERA DMA STOP`输出issued/DCM/ACK/sample/OSTD/errno。
 
-成功的原stop现在继续实际恢复本次局部 DMA 控制，仍在 GIC priority/route unwind 前、同一 control/IRQ mutex 和 request/lease 下。先重新验证完整原 OFF/DONE/CPU/worker/GIC/两bank实际 WCNT+1/CNT0，并取得两次新 ACK/P0 monitor0；单个100ms deadline包含全部restore操作。按上游 `sv_reset` 的局部终序：**只对自己曾改变的 DCM inhibit 写一次原值并确认两bank目标两次，再对自己已 ACK 的 DMA-top stop 写一次原值0并确认两bank目标两次**。借用DCM1不写、不释放；不搬central SW_CTL/STG/CQ/inner reset。所有 issued 先于唯一store，pending只允许原已消费状态到精确prior，观察到prior后再出现请求/ACK或DCM目标回退即失败，不能靠重发修复。初次restore失败锁存、任何晚到目标不重置错误。`X9 CAMERA DMA RESTORE`保存phase/issued/seen/sample/实际DCM-stop/OSTD/errno；RESTORED只描述这两项局部控制，不是credit/map/namespace退休凭证。
+成功的原stop现在继续实际恢复本次局部 DMA 控制，仍在 GIC priority/route unwind 前、同一 control/IRQ mutex 和 request/lease 下。先重新验证完整原 OFF/DONE/CPU/worker/GIC/两bank实际 WCNT+1/CNT0，并取得两次新 ACK/P0 monitor0；单个100ms deadline包含全部restore操作。按上游 `sv_reset` 的局部终序：**只对自己曾改变的 DCM inhibit 写一次原值并确认两bank目标两次，再对自己已 ACK 的 DMA-top stop 写一次原值0并确认两bank目标两次**。借用DCM1不写、不释放；不搬central SW_CTL/STG/CQ/inner reset。所有 issued 先于唯一store，pending只允许原已消费状态到精确prior，观察到prior后再出现请求/ACK或DCM目标回退即失败，不能靠重发修复。初次restore失败锁存、任何晚到目标不重置错误。`PLJ110 CAMERA DMA RESTORE`保存phase/issued/seen/sample/实际DCM-stop/OSTD/errno；RESTORED只描述这两项局部控制，不是credit/map/namespace退休凭证。
 
 **DMA ACK、port zeros及局部控制恢复都不是full downstream AXI/SMMU/EMI/map退休。** 不取消原issued credit，不释放request/S1/supplier，不允许repeat；CAMSV close仍拒绝没有真实spent receipt的issued credit。仍必须实现完整退休、normal NS controller/prior-preserving SID80 attach、持续rate/MMQoS、actual native provider和iOS前后实帧链。只有全链完成后才构建唯一最终镜像。
 
 ### 在 sensor 隔离前停止 consumer，确认自然 credit 消费
 
-**这是可编译的真实局部停机实现，不是已注册 native capture 或完整 DMA drain。** 新的内核入口 `x9_camera_camsv_irq_stop(epoch)` 获取 control mutex；同TU的native callback用 `cam_irq_stop_locked`，不能重入公开入口。必须在原owned sensor OFF已完成、sensor仍configured/AP可访问、`session.power/capture/stream`仍保持attempted时调用，先于sensor-close的reset/MCLK隔离。它实际执行原stream receipt→source/TG/receive逆序停机→DMA stop/DCM恢复→GIC priority/route恢复→自然spent确认。若只等power-close再执行，capture已被清除且sensor已隔离，原fresh AP资格必然失败；不能通过放宽这些门来修复顺序。**目前没有实际native caller**，后续provider须调用此入口，并继续独立full bus/map drain成功后才能让capture(off)返回0。
+**这是可编译的真实局部停机实现，不是已注册 native capture 或完整 DMA drain。** 新的内核入口 `plj110_camera_camsv_irq_stop(epoch)` 获取 control mutex；同TU的native callback用 `cam_irq_stop_locked`，不能重入公开入口。必须在原owned sensor OFF已完成、sensor仍configured/AP可访问、`session.power/capture/stream`仍保持attempted时调用，先于sensor-close的reset/MCLK隔离。它实际执行原stream receipt→source/TG/receive逆序停机→DMA stop/DCM恢复→GIC priority/route恢复→自然spent确认。若只等power-close再执行，capture已被清除且sensor已隔离，原fresh AP资格必然失败；不能通过放宽这些门来修复顺序。**目前没有实际native caller**，后续provider须调用此入口，并继续独立full bus/map drain成功后才能让capture(off)返回0。
 
-`x9_camera_credit_retire.inc` 不接收“consumed/drained”布尔，不写RCNT、FBC1、RESET或重新建立accepted baseline。只有原epoch/request/lease、真实owned SOF/DONE、count_accepted、两bank原单credit WCNT+1/CNT0、CPU slot RETIRED与实际S1 `RAW_IDLE`、worker busy/count0、GIC enable/pending/active0及全部route/priority回原、source STOPPED、TG/receive停机、DMA stop/DCM已恢复并fresh P0 external/internal monitor0时，才进行两个新AP OFF0/hold0/frame-countFF样本。100ms总deadline覆盖owner、PTE/S1、GIC/SMI与AP操作，末次仍重采两bankFBC；首次attempt先留账，错误终态锁存SV/IRQ/slot并保留所有依赖。owner callback在spin及slot/S1锁外，锁序为control→IRQ→slot→S1。
+`plj110_camera_credit_retire.inc` 不接收“consumed/drained”布尔，不写RCNT、FBC1、RESET或重新建立accepted baseline。只有原epoch/request/lease、真实owned SOF/DONE、count_accepted、两bank原单credit WCNT+1/CNT0、CPU slot RETIRED与实际S1 `RAW_IDLE`、worker busy/count0、GIC enable/pending/active0及全部route/priority回原、source STOPPED、TG/receive停机、DMA stop/DCM已恢复并fresh P0 external/internal monitor0时，才进行两个新AP OFF0/hold0/frame-countFF样本。100ms总deadline覆盖owner、PTE/S1、GIC/SMI与AP操作，末次仍重采两bankFBC；首次attempt先留账，错误终态锁存SV/IRQ/slot并保留所有依赖。owner callback在spin及slot/S1锁外，锁序为control→IRQ→slot→S1。
 
 成功只保存不可变spent counters与 `CREDIT_SPENT`：**`credit_issued=true`、原 `credit_phase=ACCEPTED` 和原native lease/S1仍保留，begin仍拒绝新credit/rearm**。失败保持IRQ prepared/close-attempted，不能被下一次prepared=false快路径吞掉；成功后的power-close也重新核原spent receipt，不重发物理停机。每次spent后的SV environment（包括DB/field目标poll）仍重查原native authority、GIC原配置、slot/S1与actual counters/stop/DCM/P0；不是只在第一store前查一次。
 
 普通CAMSV close仅在该receipt后允许恢复自己的原FBC control；双bank消费后，唯一outer SEN_MODE store只还原自己改过的TG_MODE_OFF/FLUSH字段，CMOS/VF始终0，PATH/TGDB必须已回原。TG restore使用独立RESTORING/RESTORED、issued-before-store、双bank两次目标/seen及10ms总deadline；见原值后再回stopped值、未知位、timeout均不可重放。随后只还原原FH/address/geometry和原DB policy（除正常DB_EN down/up外不得改变其它policy）；不写inner/新TG DB/reset/credit return。历史receiver comparison可跨本次精确FBC/SEN变化，但live spin sampler仍拒绝任何counter变化或target回退。
 
-私有status和日志 `X9 CAMERA CREDIT SPENT` / `X9 CAMERA TG RESTORE`记录实际phase、attempt、issued、seen、samples、count与errno；旧用户态status/STOP/frame ioctl ABI未改。**局部配置restore不授予namespace/unpower或合法repeat**。normal host/current STRTable+CMDQ映射及跨firmware排他、full AXI/SMI/SMMU/EMI退休、native power/I2C/config/capture注册、持续rate/MMQoS和iOS真实前后RAW preview/photo仍继续；不出中间镜像。
+私有status和日志 `PLJ110 CAMERA CREDIT SPENT` / `PLJ110 CAMERA TG RESTORE`记录实际phase、attempt、issued、seen、samples、count与errno；旧用户态status/STOP/frame ioctl ABI未改。**局部配置restore不授予namespace/unpower或合法repeat**。normal host/current STRTable+CMDQ映射及跨firmware排他、full AXI/SMI/SMMU/EMI退休、native power/I2C/config/capture注册、持续rate/MMQoS和iOS真实前后RAW preview/photo仍继续；不出中间镜像。
 
 ### 保留共享 normal NS 控制器的 SID80 安装/退休
 
-`x9_camera_smmu_attach.inc` 实现 `x9_camera_smmu_attach`、`x9_camera_smmu_attached_check` 和 `x9_camera_smmu_detach`。不是把已有private whole-table模板写进共享控制器；**当前没有实际host/capture注册者，没有SID80实际attach或拍摄结果**。本路径使用当前已启用的NS SMMU，支持linear LOG2SIZE8或上游普通SPLIT8两级STRTAB、实际LOG2SIZE2..19 CMDQ；能力不符返回错误，不reset/bootstrap、换表/队列或回退到Android转储。这些是可执行实现的支持范围，**没有据此断言本机运行控制器已经使用两级表或大队列**。
+`plj110_camera_smmu_attach.inc` 实现 `plj110_camera_smmu_attach`、`plj110_camera_smmu_attached_check` 和 `plj110_camera_smmu_detach`。不是把已有private whole-table模板写进共享控制器；**当前没有实际host/capture注册者，没有SID80实际attach或拍摄结果**。本路径使用当前已启用的NS SMMU，支持linear LOG2SIZE8或上游普通SPLIT8两级STRTAB、实际LOG2SIZE2..19 CMDQ；能力不符返回错误，不reset/bootstrap、换表/队列或回退到Android转储。这些是可执行实现的支持范围，**没有据此断言本机运行控制器已经使用两级表或大队列**。
 
 host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/queue序列化，并独立证明正常NS权限、SID80/SSID0/ASID1独占、actual power/cache及私有RAW/CD/PTE backing。传入的是常驻、当前coherent的真实表/队列CPU映射；逐16K页用pmap核实际PA对应，拒绝alias私有RAW/PTE/CD/queue和EVTQ。INSTALL要求原endpoint/DMA/history已退休；CHECK允许本stream运行；RETIRE另须完整source/AXI/IRQ/worker退休，不能以47/48 controls、ACK/port zeros或CPU IDLE代替。callback不能回调camera API，leave只退出serialization，不释放依赖。`export.map`描述真实自有RAW/CD；export里private STRTAB/CMDQ/EVTQ地址在此路径从不安装。
 
@@ -1290,13 +1292,13 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
 
 实际安装：atomic64清V→PoC clean→targeted CFGI80/SYNC消费；只写STE80的私有CD描述→valid-last→CFGI80/CD80/SYNC→TLBI NH/ASID1/SYNC，最后fresh guard。全部命令直接写当前真实CMDQ的已消费空slot并clean，issued/pending先于唯一actual PROD store；原producer/wrap不归零，两个actual目标CONS及最后fresh record/config/lease/deadline核对才消费该batch。不写CONS/GERRORN/EVTQ/IRQ、global TLBI/CR0/GBPA/STRTable/queue bases，不whole-table copy、cancel/retry。一个100ms总deadline包含所有BBM/store/cache/batch/最后观察，unknown/第三值/foreign producer/error/timeout终结并保留暴露资源。
 
-实际退休：只有host RETIRE证明和原RAW cache PRIVATE/IDLE等必要条件成立后，invalid-first→targeted CFGI/CD/TLBI/SYNC→只还原原STE80→最后CFGI/SYNC；不释放已export的RAW/CD/PTE或共享supplier。`x9_camera_smmu_check`在shared attempt后走保留host的真实live check，原private own-base CFGI/TLBI/SYNC入口拒绝，防止往未安装的private队列写入。日志`X9 CAMERA SID80`记录operation/phase/l1_entries/batches/pending/actual PROD/CONS/samples/errno；l1_entries只记录解析结构，0为linear，不能作DMA/权限grant。这些观察不是READY或完整capture-off成功。
+实际退休：只有host RETIRE证明和原RAW cache PRIVATE/IDLE等必要条件成立后，invalid-first→targeted CFGI/CD/TLBI/SYNC→只还原原STE80→最后CFGI/SYNC；不释放已export的RAW/CD/PTE或共享supplier。`plj110_camera_smmu_check`在shared attempt后走保留host的真实live check，原private own-base CFGI/TLBI/SYNC入口拒绝，防止往未安装的private队列写入。日志`PLJ110 CAMERA SID80`记录operation/phase/l1_entries/batches/pending/actual PROD/CONS/samples/errno；l1_entries只记录解析结构，0为linear，不能作DMA/权限grant。这些观察不是READY或完整capture-off成功。
 
-共享CMDQ的100ms INSTALL/RETIRE操作超时后，若原批次已发布且仍pending，在原`enter`排他范围内、锁存首错及`leave`之前，最多追加一次10ms**只读**收尾。private own-base的37收尾不适用于继承队列，不能读`m->cmd`代替当前CMDQ。新路径核原batch_start/count及原CONS→目标PROD的wrap窗口、全部命令（含CS_NONE SYNC）、实际resident mappings、完整原config/foreign STE和原host权限；必须两次fresh全target CONS才能退休**这一批次的pending账本**。第一次目标使forward窗口剩余0，后续回退/foreign wrap/record或权限变化均失败。无PROD/CONS/STE/cache/IRQ store、新`enter`、重发或补偿命令；未知/超时仍pending。原返回值和terminal latch始终是ETIMEDOUT，即使`X9 CAMERA SID80 CLOSE`记录retired1/qualify0，也不继续BBM、不发布INSTALLED/RETIRED、不detach/unmap/释放backing或供电，更不当作完整DMA/AXI drain。仅描述实现，没有实际host或硬件消费结果。
+共享CMDQ的100ms INSTALL/RETIRE操作超时后，若原批次已发布且仍pending，在原`enter`排他范围内、锁存首错及`leave`之前，最多追加一次10ms**只读**收尾。private own-base的37收尾不适用于继承队列，不能读`m->cmd`代替当前CMDQ。新路径核原batch_start/count及原CONS→目标PROD的wrap窗口、全部命令（含CS_NONE SYNC）、实际resident mappings、完整原config/foreign STE和原host权限；必须两次fresh全target CONS才能退休**这一批次的pending账本**。第一次目标使forward窗口剩余0，后续回退/foreign wrap/record或权限变化均失败。无PROD/CONS/STE/cache/IRQ store、新`enter`、重发或补偿命令；未知/超时仍pending。原返回值和terminal latch始终是ETIMEDOUT，即使`PLJ110 CAMERA SID80 CLOSE`记录retired1/qualify0，也不继续BBM、不发布INSTALLED/RETIRED、不detach/unmap/释放backing或供电，更不当作完整DMA/AXI drain。仅描述实现，没有实际host或硬件消费结果。
 
 当前私有原ATF的只读调查区分了服务可达性和权限：FID514在已选kernel的两种whitelist中都有registry-index分支，仍受实际phase/feature gate和运行时registry初始化约束；HYP0831在primary分支存在，在secondary拒绝。IOMMU handler op12仅对wrapper+218/+21c低8bits做配置RMW（配置值为0时可无store仍返回0），HYP0831仅PM GET/PUT(ref_id2)，均没有返回normal STRTAB/CMDQ常驻CPU映射或跨firmware排他grant。LK的`set_mm_smmu_address`实际写`mtk,iommu-dma-range`到group节点，是DMA aperture描述，**不是表/队列handoff**。不执行这些SMC/HVC、不把返回0/命名“WPCFG/硬件semaphore”视作host授权。当前normal owner、实际storage来源/serialization及full DMA链仍须实现。
 
-继续读取同一原ATF后，MM first/last reference实际走`28d48/28f08`：条件分支调用`21424(type1, group0x37, bit3)`，使用MM HWV的BACKUP1；不是返回normal表/队列的服务。`28f08`在最后引用的HWV调用后丢弃其返回值，并最终返回0，因此外层PM_PUT的0**不能排除内部HWV超时**。共享`x9_mm_power`现在在每次live资格检查及最后PUT返回0后各读两次AO `BACKUP1_STA +0x1135c` bit3（厂商`hwccf.h`亦独立定义此状态）；任一样本busy即拒绝。最后PUT已发出时busy会保留调用方软件token/依赖账本、锁存全局fault且不再GET/PUT、补偿或延长轮询；日志`X9 MM POWER PUT`保留原a0和两次完整STA。其它bits不参与bit3的判断，不读/写固件XPU3 vote bank。**保留账本不证明ATF保留旧refcount或硬件仍供电；两次idle也不是enable目标、NS所有权或DMA退休证明**。此次未观察到实际PUT故障或硬件结果。
+继续读取同一原ATF后，MM first/last reference实际走`28d48/28f08`：条件分支调用`21424(type1, group0x37, bit3)`，使用MM HWV的BACKUP1；不是返回normal表/队列的服务。`28f08`在最后引用的HWV调用后丢弃其返回值，并最终返回0，因此外层PM_PUT的0**不能排除内部HWV超时**。共享`plj110_mm_power`现在在每次live资格检查及最后PUT返回0后各读两次AO `BACKUP1_STA +0x1135c` bit3（厂商`hwccf.h`亦独立定义此状态）；任一样本busy即拒绝。最后PUT已发出时busy会保留调用方软件token/依赖账本、锁存全局fault且不再GET/PUT、补偿或延长轮询；日志`PLJ110 MM POWER PUT`保留原a0和两次完整STA。其它bits不参与bit3的判断，不读/写固件XPU3 vote bank。**保留账本不证明ATF保留旧refcount或硬件仍供电；两次idle也不是enable目标、NS所有权或DMA退休证明**。此次未观察到实际PUT故障或硬件结果。
 
 原SEC_INIT的`46048`不是只读enabled predicate：它写的是`base+0x8020`并等待`+0x8024`，会禁用secure bank；后续配置亦写`+0x8028/802c/8080/8088/8090/8098/809c/80a0/80a8/80ac`。这些精确分支不能当normal STRTAB/CMDQ bootstrap，也不能据本次已追的secure路径断言所有固件路径都不改normal bank。TEE4d走自己的opaque memory/IOVA配置，仍不提供当前normal storage映射。实际旧启动日志是EL1入口；shim存在清HCR的EL2分支、DT存在GZ/pKVM reservation均不证明本次EL2状态或授权，不能用它们造host lease。
 
@@ -1311,7 +1313,7 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
 
 | 段 | 区间 | 耗时 | 性质 |
 |---|---|---|---|
-| 上电/轨道/ID 读 | 114.685→114.782 | ≈0.10 s | 硬件必需（含条件性 1 s POR 等待，本次未触发：仅 WL 轨道在进入时已被继承打开才走 `x9_camera_mt6993.inc` 的 `delay(1000000)`） |
+| 上电/轨道/ID 读 | 114.685→114.782 | ≈0.10 s | 硬件必需（含条件性 1 s POR 等待，本次未触发：仅 WL 轨道在进入时已被继承打开才走 `plj110_camera_mt6993.inc` 的 `delay(1000000)`） |
 | EEPROM 校准预载 | 114.804→115.354 | ≈0.55 s | 每 epoch 两遍全量重读（主/长焦 3456 B 以 16 B FIFO 分块 = 432 次 I2C 读 + 头尾 fence；前置 1820 B）。Android 在 probe 期只读一次 |
 | 传感器配置 | 115.354→116.419 | ≈1.07 s | 初始化表 + 校准应用 250 写 + 预览表 + 48 采样回读；约 1300 次带 guard 的单寄存器 I2C 事务（guard 已在 20 ms 窗口内复用 WL/PMIC 观察）。属传输方式下限，非等待浪费 |
 | 接收器配置 | 116.436→117.865 | ≈1.43 s | 其中 OUTMUX cfg_done 等待 116.788→117.790 整 **1.00 s**（见修复 A） |
@@ -1321,7 +1323,7 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
 
 ### 已修（本分支）
 
-- **修复 A（内核 `x9_camera_outmux.inc`）**：`cam_out_commit` 原先无条件轮询 cfg_done
+- **修复 A（内核 `plj110_camera_outmux.inc`）**：`cam_out_commit` 原先无条件轮询 cfg_done
   最长 1 s。该锁存靠参考 VSYNC 退休，VSYNC 只在传感器 stream-on（0100=1）后存在，
   而启动路径的全部 commit 都发生在 stream-on 之前——等待**必然超时**，每次冷开白付
   两次共 ≈2 s（日志 395 曾累计 10 s）。代码注释本就写明「Android never waits」。
@@ -1330,10 +1332,10 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
   settle 在 stream-on 时即刻锁存）；流式期间的 commit 保持 Android 的 1 s 等待不变。
   defer 日志文案去掉「after 1s」字样（两种路径共用）。关流路径的 commit 仍走原轮询
   （stream 标志在断电完成时才清），行为不变。
-- **修复 B（内核 `sweet_x9_camera.c`）**：`cam_progress()` 的 20 ms 排空延时是
+- **修复 B（内核 `plj110_camera.c`）**：`cam_progress()` 的 20 ms 排空延时是
   diag34 时代 USB 控制台防丢日志手段，diag46 实测每冷开 ≈45 次 ≈0.9 s。改为
-  boot-arg `x9_cam_drain=1` 才启用（默认关）；`cam_drain_mark` 的停流路径延时
-  不动（关流复位仍是活跃诊断对象）。需要复现挂死定位时带 `x9_cam_drain=1` 构建。
+  boot-arg `plj110_cam_drain=1` 才启用（默认关）；`cam_drain_mark` 的停流路径延时
+  不动（关流复位仍是活跃诊断对象）。需要复现挂死定位时带 `plj110_cam_drain=1` 构建。
 - **修复 C（用户态 `camera_isp.c` `isp_frame_rate`）**：标称 30 fps 的模式原生帧长
   7546 行 × 4415 ns = 30.03 fps，严格上限算出 7550 行、按曝光步长 2 取整为 7552，
   高于模式自身最小帧长——每次启动/切镜头的头几帧都以原生帧长到达并被准入门以
@@ -1342,7 +1344,7 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
   前置 7644→7642、超广 6411→6408 均落在此内）；真实客户上限远在误差外不受影响
   （24 fps 在主摄算出 9438 行）。长焦原生 3888×8538 ns = 30.13 fps 是真实 0.43%
   超速，不在豁免内，仍由 AE 拉长帧解决——这是正确路径而非丢帧 bug。准入门本身
-  （新帧率合同生效前不发图）保留。主机测试 `x9/camera/test_frame_rate.c` 14/14。
+  （新帧率合同生效前不发图）保留。主机测试 `plj110/camera/test_frame_rate.c` 14/14。
 - 预期（推断，未上机）：冷开黑屏 ≈5.97 s → ≈2.4 s（A 省 ≈2 s、B 省 ≈0.9 s、
   C 省 ≈0.3–0.6 s）。剩余地板 ≈1.6 s 为单寄存器 I2C 配置事务，降它需改为
   Android adaptor 式突发写传输，无硬件在手不盲改；EEPROM 预载缓存（≈0.5 s/次，
@@ -1351,24 +1353,24 @@ host的enter/guard/leave必须真实取得跨所有CPU/firmware producers的STE/
 ### 三摄注册与切换：现状与本轮补齐
 
 四颗传感器（主 0x9186 / 前 0x0615 / 超广 JN5 0x38e5 / 长焦 0x8202）的内核流水线、
-桥接流与 `cameractl` 路径在源码层已齐备，但出厂 boot 配置只有 `x9_camera=2`，
-**没有** `x9_camera_lenses=1`（或 `x9_camera_uw/tele=1`），故真机上超广/长焦从未
+桥接流与 `cameractl` 路径在源码层已齐备，但出厂 boot 配置只有 `plj110_camera=2`，
+**没有** `plj110_camera_lenses=1`（或 `plj110_camera_uw/tele=1`），故真机上超广/长焦从未
 被准入——这是「三摄没做」在用户侧的实际形态。准入后切换路径：长焦是独立
 AVCaptureDevice（`:2`，mask 含 TELE 时桥与 plist 两侧都注册）；超广没有独立设备
 （见下），经后置主流的 ZoomFactor 路由到达（0.6→超广、1→主、≥3→长焦，目标稳定
 120 ms、驻留 ≥450 ms 后整流冷切换）。全启动切换次数有硬上限 8 次（pinned epoch
 史），耗尽时桥在停流前拒绝。
 
-- **本轮代码（内核注册隔离）**：`x9_camera_register_platform` 原先任一准入传感器的
+- **本轮代码（内核注册隔离）**：`plj110_camera_register_platform` 原先任一准入传感器的
   ID 失败都使整个相机 FAULT（干净 NACK 亦然，只是继续探完其余传感器后仍以首个
   错误失败）。改为：可选镜头（超广/长焦）ID 阶段失败（ENXIO/ENODEV）且断电干净时，
   只把该镜头排除出有效 `supported_mask`，双摄照常 READY；主/前失败、供电阶段错误、
   断电不净仍按原样整机失败（WL 轨道与总线是共享资源，其状态不能按传感器分割）。
   `GET_LENSES` 与用户态后端校验都读同一 `st.supported_mask`，排除端到端一致。
-  这使 `x9_camera_lenses=1` 可安全进入候选构建：一颗可选镜头缺失/变体只降级，
+  这使 `plj110_camera_lenses=1` 可安全进入候选构建：一颗可选镜头缺失/变体只降级，
   不再拖垮已验证的双摄。**默认 boot 配置仍未加该参数**——超广/长焦首帧均未获
   运行验收（长焦从未上机；超广校准在原厂侧即空实现、VCM 合同未闭合），按项目
-  纪律先候选（`--boot-arg x9_camera_lenses=1`）验证再谈默认开启。
+  纪律先候选（`--boot-arg plj110_camera_lenses=1`）验证再谈默认开启。
 - **超广独立设备的缺口（证据边界）**：库存根盘 D22 与 D221 的
   `AVCaptureSession.plist` 设备表逐项相同，均无超广设备；D22 的双摄是
   deviceType 4 的**同步**双设备（`synchronizedStreamUniqueIDs [:0,:2]`），桥无
@@ -1378,7 +1380,7 @@ AVCaptureDevice（`:2`，mask 含 TELE 时桥与 plist 两侧都注册）；超�
   CMCapture 误路由。在拿到含超广设备的板级 plist 或真机确认 deviceType→端口
   映射之前，超广只经变焦路由可达，不合成 plist 设备。
 - 参数证据纪律：桥接描述符里的焦距/FOV（4.0/2.87/6.0 mm、65/70/28°）是代码内
-  明示的「D22 兼容描述符，非 X9 标定」，不作为本机光学事实引用；有据的只有
+  明示的「D22 兼容描述符，非 PLJ110 标定」，不作为本机光学事实引用；有据的只有
   传感器表（分辨率 4096×3072 等、行时、帧长）与 Android 厂商模式表（超广预览
   pclk 920 MHz / 线长 4784 / 帧长 6408 / 标称 30 fps 与内核表一致）。四颗传感器
   在本内核都只有预览模式一条，原厂的 capture/hs_video（60 fps）等模式未实现、
@@ -1391,17 +1393,17 @@ AVCaptureDevice（`:2`，mask 含 TELE 时桥与 plist 两侧都注册）；超�
   「D22 physical-only mask=…」**一次都没有**——`capture_plist` 在真机上从未替换过
   plist，且其全部拒绝路径原本无日志。于是库存 D22 的 H10ISP 格式（Video-60
   4224×2376、Video-120、FES/binning）与预设（avc1 Common / UHD30 / 1080p60）留在
-  原地，其中没有一条能与 X9 唯一 4096×3072@30 源匹配，录像自然无格式可选
+  原地，其中没有一条能与 PLJ110 唯一 4096×3072@30 源匹配，录像自然无格式可选
   （预览/拍照走 Photo 4032×3024，与桥格式恰好一致，故一直正常）。拒绝点候选按
   可能性排序：① 本机身份解析出的板型是 D221，加载的是 D221 的 plist 而 hook 只
   认 D22 路径；② plist 加载时后端 mask 尚未就绪（CMCapture 只加载一次并缓存）；
   ③ 加载未经过 mediaserverd 内该方法。
-- **本轮修复（`x9/camera/media_profile.m`）**：路径同时接受 D22 与 D221（两份
+- **本轮修复（`plj110/camera/media_profile.m`）**：路径同时接受 D22 与 D221（两份
   plist 的设备表已逐项核对相同）；新增一次性结果日志（首个被请求的 plist 路径、
   每种拒绝原因各一行，含 mask 值），下一轮上机即可定性①/②/③；替换内容补齐库存
   plist 声明而旧替换曾静默丢弃的预设——Medium（480×360）、Low（192×144）、
   352x288、iFrame960x540（540p30）、iFrame1280x720，全部 hvc1@30、挂在同一
-  `X9-Video-30` 源流上（桥渲染下限 1/32 缩放覆盖 192×144）。编码边界不变：
+  `PLJ110-Video-30` 源流上（桥渲染下限 1/32 缩放覆盖 192×144）。编码边界不变：
   只有 Apple **软件** HEVC（VCPHEVC，经 VideoToolbox 注册，日志有
   registration=0/result=0 实证）就绪时才声明视频；MT6993 的 VENC 硬编在本项目
   从未实现，**不声明任何硬件编码**；上限仍 1080p30——软件 ISP + 软件编码的
@@ -1414,8 +1416,8 @@ AVCaptureDevice（`:2`，mask 含 TELE 时桥与 plist 两侧都注册）；超�
 
 ### 本轮验证
 
-- 主机测试：`x9/camera/test_frame_rate.c` 14/14 通过（系统 clang + MacOSX26.5 SDK）。
-- 用户态桥：`x9/camera/build.py` 构建通过（libx9-camera.dylib 162,928 B）。
+- 主机测试：`plj110/camera/test_frame_rate.c` 14/14 通过（系统 clang + MacOSX26.5 SDK）。
+- 用户态桥：`plj110/camera/build.py` 构建通过（libplj110-camera.dylib 162,928 B）。
 - 基带主机套件 39/39 通过（系统 clang + MacOSX26.5 SDK 配方，基线不变）；
   整树构建 `build.py all --name camera-fixes-20261127` 通过（候选 boot.img
   已产出，仅构建验证，未 stage mailbox、未刷机）。

@@ -1,8 +1,10 @@
 # PLJ110 厂商协议会话（未绑定）
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 **iOS 27 · 2026-12-15：SUPERVOOC / UFCS 未在真机完成验证。** 主机回归覆盖回调超时、退出期间拔线和跨协议争用。旧会话的回调不能重新启用中断；拔线后必须取得新的停止确认才能释放端口。板上仍缺共享总线与中断管理、厂商认证和热保护接入。r93 外接供电不代表任何厂商协议已握手。见[离线回归入口](README.md)及[独立的 PD / PPS 路径](PPS.md)。
 
-`X9VendorChargeSession.h` 是正常厂商策略的客户端。它实际调用 owner 的
+`PLJ110VendorChargeSession.h` 是正常厂商策略的客户端。它实际调用 owner 的
 `sample → request → sample → stop → sample`，没有默认 owner、用户态入口、
 电压或电流设置、寄存器操作或鉴权替代。当前只有主机测试绑定内存回调；
 没有在 iOS 运行时接入物理控制器，不能据此判断实机支持快充。
@@ -24,7 +26,7 @@
 
 ## 所有者约束
 
-1. 同一物理端口、所有协议共享一个常驻 `X9ChargePortLease`，所有调用和
+1. 同一物理端口、所有协议共享一个常驻 `PLJ110ChargePortLease`，所有调用和
    事件在一个串行工作循环执行，回调不重入。默认 USB 归属未知，确认仲裁后
    才可由所有者解除优先状态。当前保守策略阻止所有快充客户端抢占 USB；
    厂商路径与 USB 争用 DP/DM，标准 PD 在 CC 上通信，这个准入门槛不是
@@ -54,11 +56,11 @@
    代际，必须以更高 epoch 重新接入。仅失去 sink 角色不视为物理拔出；普通
    取消仍允许同一连接在确认静止后切换协议。
 
-主机验证：`python3 -IB x9/sched/test_vendor_charge.py`。仅内存、ASan/UBSan。
+主机验证：`python3 -IB plj110/sched/test_vendor_charge.py`。仅内存、ASan/UBSan。
 
 ## SC8547D 主控制器适配（未绑定实机）
 
-`X9SC8547DOwner.h` 实例化上面的会话，连接板级 I²C 读、主 IRQ 分派、
+`PLJ110SC8547DOwner.h` 实例化上面的会话，连接板级 I²C 读、主 IRQ 分派、
 原厂 CPA 请求、取消和终态。下列源文件相对于上述 OPPO `charger/v2/`。
 
 - `live.dts:8742,8775,9092,9135`：主芯片 I²C1 地址 0x6a、GPIO 38；
@@ -84,7 +86,7 @@
 ### 真实绑定仍缺的输入
 
 1. PLJ110 的 MT6993 I²C1 串行访问及版本一致性保障，包括休眠/唤醒和总线错误；
-   `SweetBattery.cpp` 的 Qualcomm GENI I²C1 不能代用。capture 必须核对本次
+   `PLJ110Battery.cpp` 的 Qualcomm GENI I²C1 不能代用。capture 必须核对本次
    连接和实际绑定的主芯片；`hal/oplus_virtual_ufcs.c` 经
    `ufcs_get_ufcs_device()` 取运行时设备，不能仅凭设备树断定当前后端。
 2. 主 GPIO 38 中断归属与两个原厂处理器；由真实所有者在消费中断前再次
@@ -96,12 +98,12 @@
    并按原票据出具硬件静止凭据。缺任一条件不绑定；不提供裸寄存器写接口
    或用户态绕行入口。
 
-运行 `python3 -IB x9/sched/test_sc8547d_owner.py` 以主机内存桩验证该适配器
+运行 `python3 -IB plj110/sched/test_sc8547d_owner.py` 以主机内存桩验证该适配器
 和实际会话调用链。通过不代表已取得实机 I²C、IRQ 或厂商策略所有权。
 
 ## MT6993 I²C1 父层（FIFO 实现，未取得实机总线）
 
-内核只提供带 `bus, route, domain, generation` 的构造器，直接使用 `X9MT6993I2C1`；
+内核只提供带 `bus, route, domain, generation` 的构造器，直接使用 `PLJ110MT6993I2C1`；
 简化构造器和合成 IRQ 入口只用于非内核测试。
 此时 `provider.readByte` 必须为空。两种传输同时给出会拒绝绑定，
 总线异常不得回退到另一入口。执行位置在 capture 与 finish 之间。
@@ -137,10 +139,10 @@
   要求实际子线配置为下降沿、one-shot，不能把 DTS 中类型 0 当作已配置。
 - `mt6379_route.c` 在同一轮 LK 收集中校验 I²C1/3 总线资源、主从地址、
   两种 PHY 声明、PIO 引用、主 GPIO38/从 GPIO37 及 EINT 逆映射。只在匹配时
-  发布 `/chosen/x9-sc8547d-route` 32 字节；缺项时保持为零，不授权所有权。
+  发布 `/chosen/plj110-sc8547d-route` 32 字节；缺项时保持为零，不授权所有权。
   XNU 在申请总线前独立核对这份拓扑，仍需真实 `route` 和运行时主控制器回读。
 - 共享父驱动在 begin 完成前保持子线屏蔽。硬中断必须在 `deliver` 内
-  `take` GPIO38 后提交同一代 `X9MT6993EINT::Shot`；`Edge` 不再允许手填
+  `take` GPIO38 后提交同一代 `PLJ110MT6993EINT::Shot`；`Edge` 不再允许手填
   STAT、MASK 等寄存器值，只带互斥协议路由及时限。成功时按值排队一个
   Notice。capture 不锁、不分配、不碰 I²C，不读取可变会话。
 - 工作循环优先调用 `service(notice, now)`，此时才分派真实协议回调。
@@ -150,5 +152,5 @@
   原生父层独立收尾并核实停止，不能用重开掩盖丢失的工作。I²C FIFO 在各次
   guard 中复核同代、同一待处理票据；中途失去凭据且事务有未明写入时隔离。
   真正供电还须核对[保护和独立总输入反馈](CHARGING_ACCEPTANCE.md)。
-  X9 尚无此共享 EINT 实例的物理分发器，本代码不写 EINT/GIC、GPIO 或
+  PLJ110 尚无此共享 EINT 实例的物理分发器，本代码不写 EINT/GIC、GPIO 或
   任何屏蔽/应答寄存器。主机测试同 `test_sc8547d_owner.py`。

@@ -1,18 +1,20 @@
-# OPPO Find X9（PLJ110 / MT6993）实现说明
+# PLJ110（MT6993）实现说明
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 当前方向：**iOS 27（24A446，D93）+ NativeMetal V2 直达架构**（AIR → NIR → IR3 → PM4，
 零 metal2vulkan / Vulkan）。画布 1254×2760 原生 1:1，不拉伸。
 最新实测状态见 [../README.md](../README.md)（2026-12-18 r2156 分级口径）；
 当前交接见 [../NOTES.md](../NOTES.md)，长期规则见 [../AGENTS.md](../AGENTS.md)，
-构建见 [build/PLJ.md](build/PLJ.md)（iOS 27）和 [BUILD.md](BUILD.md)（构建契约与 iOS 16 旧流程）。
+构建见 [build/PLJ110.md](build/PLJ110.md)（iOS 27）和 [BUILD.md](BUILD.md)（构建契约与 iOS 16 旧流程）。
 
 ## 启动链 · iOS 27（24A446，D93）
 
 ```text
 MediaTek LK
   -> boot.img v4（legacy LZ4 arm64 Image）
-  -> x9 shim（MMU/FDT/UFS、LK 控制台、USB 日志、payload 装载）
-  -> SWEET XNU 12377 arm64e fileset（16 KiB 页，D93 ADT + boot-args）
+  -> plj110 shim（MMU/FDT/UFS、LK 控制台、USB 日志、payload 装载）
+  -> PLJ110 XNU 12377 arm64e fileset（16 KiB 页，D93 ADT + boot-args）
   -> 原生 UFS -> userdata 内 pinned 的 32 GiB APFS 容器（System + Data 卷）+ SystemOS cryptex 联合挂载
   -> launchd -> daemons -> backboardd / SpringBoard（NativeMetal V2 插件经 mailbox 安装）
 ```
@@ -21,7 +23,7 @@ MediaTek LK
 
 | 路径 | 内容 |
 | --- | --- |
-| `build/` | 构建入口：`build.py`、`plj-boot.sh`、`boot-ios27.json`（iOS 27）、`boot-device.json`/`boot.json`（iOS 16）、`prepare-local.py` |
+| `build/` | 构建入口：`build.py`、`plj110-boot.sh`、`boot-ios27.json`（iOS 27）、`boot-device.json`/`boot.json`（iOS 16）、`prepare-local.py` |
 | `xnu/` | XNU 补丁：`ios27/`（当前）、`ios16/`（旧）；见 [xnu/README.md](xnu/README.md) |
 | `kernel/` | XNU overlay 源码、`recipe.json`、`link-order.txt`、生成头与 prebuilt；见 [kernel/README.md](kernel/README.md) |
 | `shim/` | 裸机入口、FDT、UFS、显示/USB 日志、payload 装载 |
@@ -46,10 +48,10 @@ MediaTek LK
 - 插件 staging、iOS 根盘写入、设备重启是独立操作，构建工具不会自动执行。
 - 构建成功、主机回归通过、设备启动、功能验收分别记录；主机测试过不等于真机修好。
 - 被 patch 携带的文件改源码必须同步 patch；普通构建前检查
-  `kernel/generated/x9_bt_root.inc` 不存在；内核变体用 radio boot-device 配置，
+  `kernel/generated/plj110_bt_root.inc` 不存在；内核变体用 radio boot-device 配置，
   默认 `build/boot.json` 会丢 radio 配置。
 - APNs p12 及含私钥的生成文件/镜像绝不提交或外传。
-- 命名规范化审计进行中（sweet / x9 混层），定稿前不擅自批量改名。
+- 全面 PLJ110 命名重写进行中，规范见 [../NAMING.md](../NAMING.md)；B1 文档已先行，代码按 B2–B13 分批迁移，批次外不擅自批量改名。
 
 ## 加载契约（稳定部分）
 
@@ -75,8 +77,8 @@ MediaTek LK
 ## 日志与测试
 
 - 统一日志：手机切 Android + adb 授权后，Mac 上
-  `.local/x9/tools/extract_unified_logs.py --list` / `--since <UTC>` 只读拉取并解码。
-- `./plj test` 的 USB 日志写在 `.local/x9/logs/<plj 目录名>-usb.txt`；
+  `.local/plj110/tools/extract_unified_logs.py --list` / `--since <UTC>` 只读拉取并解码。
+- `./plj110 test` 的 USB 日志写在 `.local/plj110/logs/<plj110 目录名>-usb.txt`；
   pstore 与磁盘统一日志是辅助来源。没有日志不等于没启动。
 - USB EP0 只读采集见 [tools/usb-live/README.md](tools/usb-live/README.md)。
 - Mac 构建环境：裸 `python3`（系统 3.9、缺 lz4）不要用，用 python3.15 或框架版 3.13；
@@ -84,9 +86,9 @@ MediaTek LK
 - 主机回归入口：
 
 ```bash
-python3 -I -m unittest discover -s x9/tools -p 'test_*.py' -v
+python3 -I -m unittest discover -s plj110/tools -p 'test_*.py' -v
 ```
 
 这些测试检查 ADT、FDT、镜像边界、入口与打包等主机夹具，不模拟手机。日常构建后不自动追加测试。
 
-iOS 16（20H392，D22）时期的启动链、外设状态表和 HFSX 根盘说明已删除，见 `git show 27ab81a0:x9/README.md`。
+iOS 16（20H392，D22）时期的启动链、外设状态表和 HFSX 根盘说明已删除，见 `git show 27ab81a0:plj110/README.md`。

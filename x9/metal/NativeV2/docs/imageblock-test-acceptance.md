@@ -1,12 +1,14 @@
 # ImageBlock 测试与验收设计（路5，2026-12-17）
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 ## 失败基线（真机证据）
 - cameracaptured `VCPRender`/`relightFullsizeInput` shader 编译失败：
   `unsupported AIR entry argument metadata for arg 0 (imgBlk)`
 - 代码定位：`cpp/air-to-nir/include/air_to_nir/air_module.hpp` 的 `AirArgKind`
   无 ImageBlock，解析落 Unknown；`cpp/air-to-nir/src/air_to_nir.cpp:2087`
   bind_single_entry_arg default 分支 fail(NM_AIR_ERR_UNSUPPORTED_INTRINSIC)。
-- ObjC 侧现状：tile pipeline 全 refuse（X9NMV2Pipelines.mm
+- ObjC 侧现状：tile pipeline 全 refuse（PLJ110NMV2Pipelines.mm
   newRenderPipelineStateWithTileDescriptor / addTileRenderPipelineFunctions），
   encoder setImageblockWidth/Height 非零 refuse，imageblockSampleLength=0。
   注意 cameracaptured 走的是普通 fragment + imageblock 参数，未必走 tile PSO；
@@ -30,7 +32,7 @@
   无 unsupported 报错。
 - 语义层（host 模拟或 golden IR3 对比）：read-only 输出 == 输入像素；
   rw 输出 == 变换后像素；同 tile 内写后读可见（tile memory 语义，非全局内存别名）。
-- 回归：现有 test_x9nm_unit/cache/capi + smoke 全过；boundary/tier1 suite 不退化。
+- 回归：现有 test_plj110nm_unit/cache/capi + smoke 全过；boundary/tier1 suite 不退化。
 - 构建：cpp/Makefile TESTS 加入 test_imageblock；run_host_checks.sh compiler 段追加运行。
   Mesa build 缺失时与现有 compiler tests 同样 skip 并打印，不许假绿。
 

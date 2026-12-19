@@ -1,5 +1,7 @@
 # 420f camera samples → HEVC / HEIC
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 ## Mac 回读结果 · 2026-12-15
 
 在 1080p 和 4K 两种尺寸下，[合成图案测试](run.sh) 每种都通过了 **120 帧 HEVC**
@@ -16,20 +18,20 @@ Opt-in app-side public APIs, not a global registration, installer, camera sessio
 or muxer. Link `encode27.m` with ARC and the frameworks in `build-ios.sh`.
 Call on a serial capture queue with an autorelease pool per iteration:
 
-* Call `X9HEVC27Create` once per format. For each successful
-  `X9Capture27CopySample`, submit that sample directly to `X9HEVC27Encode`,
+* Call `PLJ110HEVC27Create` once per format. For each successful
+  `PLJ110Capture27CopySample`, submit that sample directly to `PLJ110HEVC27Encode`,
   then release the caller's reference. No RGB staging or synthetic duration.
   Keep timestamps increasing. Handle capture backpressure rather than spinning;
   VT may hold input frames. The potentially asynchronous callback owns neither
   its context nor its compressed sample. Retain output if needed after return.
   Submit to a muxer in callback order; check callback errors and dropped frames.
-  Drain with `X9HEVC27Finish` before releasing any callback state.
+  Drain with `PLJ110HEVC27Finish` before releasing any callback state.
 * In an explicitly selected photo mode, the [photo preview adapters](../export27/README.md)
-  call `X9HEIC27Prepare` after success. Preparation is submitted only once per
+  call `PLJ110HEIC27Prepare` after success. Preparation is submitted only once per
   process. The cache holds at most one context; after eviction, the next real
   export lazily recreates it. No dummy images or background capture.
 * For an individual still, pass the same capture sample to
-  `X9HEIC27CopyData` and release the returned bytes when done. The cached CI
+  `PLJ110HEIC27CopyData` and release the returned bytes when done. The cached CI
   context exports 8-bit sRGB HEIC, not HDR/auxiliary tracks or camera metadata.
   A failed export returns NULL. Availability depends on the host system.
 * Errors are not a reason to silently substitute a different codec. This code
@@ -39,9 +41,9 @@ Call on a serial capture queue with an autorelease pool per iteration:
 From repository root:
 
 ```sh
-x9/hevc/encode27/run.sh
-x9/hevc/encode27/run.sh --no-hw   # macOS: request hardware-disabled HEVC, 1080p
-DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/hevc/encode27/build-ios.sh
+plj110/hevc/encode27/run.sh
+plj110/hevc/encode27/run.sh --no-hw   # macOS: request hardware-disabled HEVC, 1080p
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer plj110/hevc/encode27/build-ios.sh
 ```
 
 Each host case runs in a new process. Three-buffer 420f IOSurface pool, moving
@@ -63,7 +65,7 @@ simple synthetic workload, not a quality, sustained thermal or device test.
 ## Bounded producer and CPU comparison
 
 Apps that **own** a CVPixelBufferPool may link `pool27.m` (ARC) and create
-one `X9InputPool27` with a fixed limit before allocating. Use one producer,
+one `PLJ110InputPool27` with a fixed limit before allocating. Use one producer,
 keep the same limit and don't preallocate more buffers than that limit. Call
 `acquire:until:` off the UI thread with a finite dispatch deadline and release
 the returned pixel normally. A threshold timeout returns
@@ -72,7 +74,7 @@ retry. Buffer availability is a notification, not ownership. There is no
 need for a second pool when the camera already owns the samples; this is
 not wired into its private pool or a system service.
 
-`x9/hevc/encode27/run.sh --compare` runs three interleaved pairs per size
+`plj110/hevc/encode27/run.sh --compare` runs three interleaved pairs per size
 with identical VT settings, synthetic images, timestamp checks and 3-buffer
 limit. Only the baseline waits by polling at 100 µs. `polls` counts manual
 backoffs, **not** OS wakeups. Process CPU from after VT startup through drain

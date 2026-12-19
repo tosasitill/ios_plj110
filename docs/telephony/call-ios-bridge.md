@@ -1,10 +1,12 @@
 # 通话 iOS 桥：已核实子集与启用边界
 
-> 2026-12-15 整理说明：本文按 20H392（iOS 16.7.16）取证；iOS 27 的蜂窝/基带方案见 [cellular-mav24-plan](../ios27/cellular-mav24-plan.md)。文中「见 NOTES」「NOTES」均指整理前的 NOTES.md（最后一版 `git show 27ab81a0:NOTES.md`，更早的用 `git log -S'<关键字>' -- NOTES.md`）；现 NOTES.md 只放当前状态。文中 `x9/out/...` 产物路径大多已在同日清理中删除，仅作记录。
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
+> 2026-12-15 整理说明：本文按 20H392（iOS 16.7.16）取证；iOS 27 的蜂窝/基带方案见 [cellular-mav24-plan](../ios27/cellular-mav24-plan.md)。文中「见 NOTES」「NOTES」均指整理前的 NOTES.md（最后一版 `git show 27ab81a0:NOTES.md`，更早的用 `git log -S'<关键字>' -- NOTES.md`）；现 NOTES.md 只放当前状态。文中 `plj110/out/...` 产物路径大多已在同日清理中删除，仅作记录。
 
 ## 当前源码边界（2026-11-26）
 
-当前源码发布一次 VOICE09，受限 VOICE20 和 CallList46 已接入，仍要求真实 SIM/承载状态和 owner fencing。MD 来电许可不等于接听；typed dial/answer 与同动作的 record、Client、UUID、native epoch 关联，以及双向音频均未验收。见 [typed action 合同](call-typed-action-contract.md) 与 [baseband README](../../x9/baseband/README.md)。现有 WMS/IMSA 短信实现保持独立。
+当前源码发布一次 VOICE09，受限 VOICE20 和 CallList46 已接入，仍要求真实 SIM/承载状态和 owner fencing。MD 来电许可不等于接听；typed dial/answer 与同动作的 record、Client、UUID、native epoch 关联，以及双向音频均未验收。见 [typed action 合同](call-typed-action-contract.md) 与 [baseband README](../../plj110/baseband/README.md)。现有 WMS/IMSA 短信实现保持独立。
 
 ## 历史交付状态（截至 2026-11-20）
 
@@ -27,17 +29,17 @@
 | 超时 / 重复 / 失败 | 无自动重发；重复 outstanding CMD 去重；内容变化及未知退休规则隔离 calls；不清空 mutation owner |
 | 默认启动 | **不发布 QMI VOICE09、不发拨号/接听请求、无强制开启 bootarg**；CALL 注册与已测量子集来电 auto-approve 随 MD 在线启动（2026-11-20）；approve 不是 answer，iOS 无来电 UI |
 
-`X9Calls.inc` 当前接明确的 VOICE44 路由绑定、VOICE03 已核实13=0/14=0或1注册与handover订阅，以及 VOICE21 单普通 MO 挂断；其它 VOICE 请求仍拒绝。
+`PLJ110Calls.inc` 当前接明确的 VOICE44 路由绑定、VOICE03 已核实13=0/14=0或1注册与handover订阅，以及 VOICE21 单普通 MO 挂断；其它 VOICE 请求仍拒绝。
 2026-11-20 起 CALL 注册随 MD 在线自动启动，已测量 SIM2 mode20 来电按安卓 RSP 形状自动 approve（见末节）；仍不发布 VOICE09、不发 ANSWER。
 绑定成功只代表本地路由保存，不代表 bootstrap 或音频已可用；VOICE09 仍不发布。
-`x9cw_action()` 仅生成报文，生产 VOICE21 调用它后还必须过 MD 锁内 / writer 的 target guard；VOICE22 接听尚未准入，CallList 尚未发布。
-`x9cw_dial()` 同样仅编码：必须显式提供已验证的卡2 profile、无现存通话；当前没有 profile provider。
+`plj110cw_action()` 仅生成报文，生产 VOICE21 调用它后还必须过 MD 锁内 / writer 的 target guard；VOICE22 接听尚未准入，CallList 尚未发布。
+`plj110cw_dial()` 同样仅编码：必须显式提供已验证的卡2 profile、无现存通话；当前没有 profile provider。
 原 transport 已允许这一严格 DIAL 子集；上一版宿主测试闭合发送/CNF。新增异步 join / 空快照 / 发送前 guard 目前只有编译结果，没有执行验证，也没有 iOS 自动拨号调用者。
 
 ### VOICE44 的 owned receipt 与换绑边界（2026-11-16）
 
 旧44成功路径先清client/registration waiters、轮转binding并写SIM，再用void/best-effort
-`x9q_packet::send`回复。queue-full/OOM可使host未收到结果却已换路由；旧注册waiter已answered、
+`plj110q_packet::send`回复。queue-full/OOM可使host未收到结果却已换路由；旧注册waiter已answered、
 但其terminal03尚在response pool时，换绑还可能使旧response-live失效而静默丢失结果。
 这是源码确认的窗口，不是本轮设备复现。
 
@@ -45,7 +47,7 @@
 真实QMUX allocation generation、**旧binding完整身份snapshot（允许initial unbound）**，
 以及预留的nonwrapping新lease。预留消耗全局allocator但不激活route；跨client不共用lease，
 queue/OOM仅重试本地结果，不重新分配lease、不发送或取消MD请求。
-`bb_x9_call_result`只新增exact14B44 Result，仍在bb锁内核实际allocation、service9、node、
+`bb_plj110_call_result`只新增exact14B44 Result，仍在bb锁内核实际allocation、service9、node、
 non-release_pending、完整queue容量及deadline；成功转交buffer才算receipt。
 仅此receipt之后，唯一QMI线程同步commit新binding；不设会产生“已发success却不commit”的
 post-receipt fallible gate。same-SIM/同allocation是no-op，不清registration/handover或轮转lease。
@@ -66,7 +68,7 @@ changed txn复用保留first owner/result，不为changed输入造第二结果�
 
 这只闭logical binding/receipt前置，不给44添加record/revision/native epoch语义；
 typed caller/profile/CallList/media及当前SMS最终验收仍未完成，VOICE09仍关闭、20无生产caller。
-三路静态review和只编译记录见NOTES及`x9/out/call-bind-{receipt,review,contract,lifecycle}/`。
+三路静态review和只编译记录见NOTES及`plj110/out/call-bind-{receipt,review,contract,lifecycle}/`。
 
 ## 原件证据（2026-11-15）
 
@@ -84,21 +86,21 @@ Router的实际属性名为`sim`，same-key分支**替换**强pair并释放旧ow
 内部另有State/capture所有权，不把该要求扩大成所有callback都继续借Client对象。
 
 原ABP type0 selectors2/write、3/read是已有内核入口：复制输入→`bb_host_write`（bb锁内）→
-`cbq_from_host`→`bb_to_modem/bb_queue_tx`→现有bridge poll→`x9bb_modem_send`→
-`x9q_send`→`x9c_request`。channel open对第二owner返回`kIOReturnExclusiveAccess`，
+`cbq_from_host`→`bb_to_modem/bb_queue_tx`→现有bridge poll→`plj110bb_modem_send`→
+`plj110q_send`→`plj110c_request`。channel open对第二owner返回`kIOReturnExclusiveAccess`，
 新provider应复用原broker/逻辑client，不能与原读者竞争。319已有qmux1/2打开、异步selector2及
 WMS4c两个client的运行证据，但镜像SHA未对齐，**不是新typed通话flow已执行**；本轮未逐条闭合
 ATCS至libIOABP的所有virtual边，也没有新增用户态callable API。09仍未公告，20无生产准入。
-12处当前root原cache小切片及窄export读取在`x9/out/call-native-ingress/`；独立peer确认21条
+12处当前root原cache小切片及窄export读取在`plj110/out/call-native-ingress/`；独立peer确认21条
 所选export及5处owner/key原字节，不代表整个库只有21个export。
 
 当前CommCenter launchd cache/plist没有call注入环境。原dyld真实链是AMFI op5a→Security flags→
 `DYLD_INSERT_LIBRARIES` owner→getLoader→initializer list→imageBase+offset→constructor BLR。
-现`sweet_amfi`已按真实5a ABI返回ff，无依据再放宽`CS_RESTRICT`；16处当前root原字节相符。
+现`plj110_amfi`已按真实5a ABI返回ff，无依据再放宽`CS_RESTRICT`；16处当前root原字节相符。
 原CommandDriversFactory仅按vendor选固定M/K库并初始化真实command-driver owner，
 不是通用插件发现、也不是单独IMS CallFactory插入口。**完整功能provider具备后**才接正常
 builder、签名后manifest、PID1原子发布与精确CommCenter exec注入；不先添加空loader。
-原loading及独立ATCS review在`x9/out/call-runtime-loading/`，实际已在主checkout，无需重搬。
+原loading及独立ATCS review在`plj110/out/call-runtime-loading/`，实际已在主checkout，无需重搬。
 
 Android原`RFX_MSG_REQUEST_IMS_DIAL/cf33`→`requestDial381410`明确
 emergency=false/video=false/IMS=true，六TLV为`8100/string、108/u8、101/102/103/104/u32`。
@@ -109,13 +111,13 @@ copied request并非实际send对象，requestToMcl仍接原引用，其owned CL
 104每次依赖MCL72 preferredRat/31 voice RAT，ordinary cf33不执行已发现的ECC reset caller。
 完整配置/两privacy byte/RTT/relay语义尚未映射，不能静默丢弃、造ready或借实包充当生产profile。
 当前encoder在该窄链无已证错误；字段来源、原日志及精确owned copy在
-`x9/out/call-md-profile-owner/`。本节没有生产行为修改、编译、测试、设备操作或最终镜像。
+`plj110/out/call-md-profile-owner/`。本节没有生产行为修改、编译、测试、设备操作或最终镜像。
 
 ### 真实 per-personality 路由与强 owner getter（2026-11-16）
 
 这是新的原件 ABI 前置，不是已接线 provider。当前根盘 Cryptex cache 的九个
 选定 text 范围及九个选定 export 已读取，text与对应 extracted dylib相符：
-`x9/out/call-personality-context/{original-context-proof.json,original-context-proof-v2.json}`。
+`plj110/out/call-personality-context/{original-context-proof.json,original-context-proof-v2.json}`。
 不重复 CallList第七byte的旧排除，也不凭这些 helper公告09或指定默认SIM。
 
 - 真导出 `PersonalityIDToSimSlot1f0323a38` 接 `x0` 强 Registry pair 的借用地址、
@@ -194,7 +196,7 @@ weak-control `lock()`成功且weak identity非空才invoke；flag为零仍可inv
 赋予UUID/native epoch归属，也不替代派生backend的expected message-id/route核对或真实
 typed terminal delegate。这里仅闭合可复用的原传输ABI，不造新的成功回执/ACTIVE。
 
-证据 `x9/out/call-context-backend/`：`broker-owned-contract.json`、六组原件汇编、
+证据 `plj110/out/call-context-backend/`：`broker-owned-contract.json`、六组原件汇编、
 `qualify-broker-original.py` / `broker-current-cache-qualification.json`，22处本轮原件
 范围均匹配当前root Cryptex cache；`read-owner-islands.py` 将四个原cache支岛实际解至
 `_Block_copy/_Block_release/__shared_weak_count::lock/__release_weak`，不凭nearest-symbol
@@ -229,7 +231,7 @@ NAS03 `6200/620c/6210` 构造03并写独立tag19，`6238` 是IndicationRegister 
 因此6c是threshold/delta/LQI配置而不是订阅。本桥仍ACK但未应用这些配置，日志明确该限制；
 不会把删除隐式enable说成完整阈值实现。具体生产提交/固定构建结果见NOTES。
 
-`coachz_baseband_poll`在原唯一线程中运行send/del后再进入`x9q_poll→x9r_poll`；
+`coachz_baseband_poll`在原唯一线程中运行send/del后再进入`plj110q_poll→plj110r_poll`；
 BB通知只完成host read/Mach通知，host后续write和release只排队到下一owner poll，
 不会在receipt与flags commit之间直接重入同owner。这是实际callsite串行证据，非
 设备时序测试。严格host及真实recipe对象只编译，人工向量未执行；不代表iOS已经
@@ -278,14 +280,14 @@ handover后的ID/RAT/profile迁移、运行DIAL profile/admission和voice音频�
 
 #### 注册Result / retained54的原子host queue准入
 
-源码review确认旧`x9c_reg_answer`使用`x9q_packet::send`，底层
+源码review确认旧`plj110c_reg_answer`使用`plj110q_packet::send`，底层
 `coachz_baseband_qrtr`只返回“port recognized”，不返回`bb_push`的实际queue/OOM结果。
 因此队列满时仍会设置registered/handover并擦除尚未入队的START/COMPLETE；
 Result与各事件分开入队也可能只有前半批成功。此前getter与host入队之间另有CALL poison窗口。
 这些是可达源码缺口，不是新增设备复现。
 
 生产`4e30917`（原`4b2619b`）仅修注册publication：原Result03和启用期间保留的最多8条54在锁外预分配，
-`x9_md_mipc_call_publish(floor,callback,context)`持同一MD锁检查online/CALL poison/RX floor，
+`plj110_md_mipc_call_publish(floor,callback,context)`持同一MD锁检查online/CALL poison/RX floor，
 受信callback再检查原client/generation、control-ready及原25s deadline，
 以MD→bb mutex顺序覆盖**整批真实host queue准入**。bb锁内验证非release_pending的真实VOICE
 client、service/node/route及整批容量，只header/copy/入队，不malloc、不MD重入；两mutex仍可等待。
@@ -307,7 +309,7 @@ peer-review再发现callback检查后可能等待bb锁跨deadline，`051bc35`将
 旧live路径同样只调用`coachz_baseband_qrtr`，消费CALL inbox后没有保留队列失败的事件。
 现在每个已绑定client独立保留最多8条真实54状态及最后RX sequence，按原SIM/generation/floor
 接收，**不合并重复START/COMPLETE**。poll锁外预分配全部QMUX buffer，再复用native
-`x9_md_mipc_call_publish`持MD锁复核online/CALL poison/floor，受信callback复核当前control、
+`plj110_md_mipc_call_publish`持MD锁复核online/CALL poison/floor，受信callback复核当前control、
 subscription/generation/SIM，以MD→bb锁顺序调用与注册共用的整批publication helper。
 真实VOICE service/node/route、non-release_pending及完整queue容量都在bb锁内检查。
 成功才清本地events；queue-full或任一分配失败不转半批ownership，擦除释放临时buffer，
@@ -322,7 +324,7 @@ deadline。收到第9条/非单调sequence使该subscription的publication stick
 新增8项人工源码向量仅严格C++17 `-c`；shared header C11 strict syntax和真实recipe的
 两对象编译均exit0，**没有执行向量/套件**。这仅修host queue receipt/有序保留，不能替代
 iOS实际消费、handover后身份迁移或声音验收；VOICE09仍关闭，未生成最终boot.img。
-编译原日志在`x9/out/handover-live-compile/`，固定kernel结果见NOTES。
+编译原日志在`plj110/out/handover-live-compile/`，固定kernel结果见NOTES。
 
 ### SRVCC / Apple handover54（2026-11-15，源码接入，未设备验收）
 
@@ -340,7 +342,7 @@ iOS实际消费、handover后身份迁移或声音验收；VOICE09仍关闭，�
   `asString193a040`为START1/FAIL2/COMPLETE3/CANCEL4，10是LIKELY但本原件SRVCC0..3
   没有对应来源，不合成LIKELY。映射 `{0,1,2,3}→{1,3,2,4}`。
 
-`x9_call_handover.h`只接受完整4902、唯一100/115、两个u32、32B及合法state；
+`plj110_call_handover.h`只接受完整4902、唯一100/115、两个u32、32B及合法state；
 非EVENT3不生成handover通知。iOS完整11B indication为
 `04 00 00 54 00 04 00 01 01 00 <state>`，不写Result、默认ID/RAT/profile。
 
@@ -355,7 +357,7 @@ MD收到有效SIM2 SRVCC时在锁内、writer选择之前invalidate旧空基线�
 RIL `RtmCallController::handleSrvcc26a2a0..`完成时清IMS列表，证明不能继续用交接前ID/profile。
 **当前没有实现交接后的身份重建/CS动作策略，不能宣称handover后仍可控制通话。**
 
-私有派生材料：`x9/out/call-status-analysis/{md-call-event,ril-event-dispatch,ril-handover,
+私有派生材料：`plj110/out/call-status-analysis/{md-call-event,ril-event-dispatch,ril-handover,
 ril-srvcc-notify,ril-srvcc-controller,ril-urc-route,ios-handover,ios-ho-dispatch}.asm`和
 `android16-radio-types.hal`；真实10086材料没有SRVCC完成，不能算handover验收。
 新增8项人工向量只编译，未运行；旧overflow向量改用合法MD RING事件6，以免畸形4901在首帧就隔离而掩盖FIFO容量。
@@ -395,8 +397,8 @@ ril-srvcc-notify,ril-srvcc-controller,ril-urc-route,ios-handover,ios-ho-dispatch
 
 root当前Cryptex cache的14处有界原代码/表读取均与提取原件逐字一致；仅资格原件，
 不是新运行流量或构建产物检查。独立peer复读上述分支、四处8B表和实际ID setter。
-材料在`x9/out/call-handover-typed-owner/{handover-contract,current-cache-qualification}.json`；
-peer在`x9/out/call-md-voice-owner/handover-peer-contract.json`。
+材料在`plj110/out/call-handover-typed-owner/{handover-contract,current-cache-qualification}.json`；
+peer在`plj110/out/call-md-voice-owner/handover-peer-contract.json`。
 仍缺MD交接后的同epoch身份producer、第三字节资格和真实CS/profile/action/media迁移，
 不能直接把MD4902翻成该ID表；VOICE09继续关闭，没有handover功能验收。
 
@@ -420,10 +422,10 @@ Base `remoteNumberAvailabilityToString1f03906c0`直接0基表`20dad4d50`为Avail
 因此wire0/1/2对应这三项，未知拒绝不猜。MD号码presentation真实来源为8114/detail_info[0]，
 RIL `3854ac..bc→3855e8→388380`，不是105/107的整word。
 
-`x9cw_number`现有128B含NUL的有界owner：progress8104与current8111分别保存原号码、
+`plj110cw_number`现有128B含NUL的有界owner：progress8104与current8111分别保存原号码、
 length（不含NUL）及8106/8114的原始presentation byte。先验证全帧再提交out，不持有会被重用的RX指针；
 生产owned-current路径随原快照复制，stale/error快照不替换。只标记实际成功解析的metadata为valid，
-不能把zero-init对象的0当Available。`x9cw_number_presentation()`明确native0→Available0、
+不能把zero-init对象的0当Available。`plj110cw_number_presentation()`明确native0→Available0、
 1→Restricted1、2/3/4→Unavailable2；未知返回失败且不改输出，**不沿用RIL的未知→Available fallback**。
 未来publisher仍须只在有效owner/正确epoch下使用，Restricted/Unavailable不得发布原value[]；
 尚未实现号码格式/TOA转换、最终显示号码合并或CallList46生产编码/发布；progress原身份owner见下。
@@ -444,7 +446,7 @@ MT新CMD清旧owner，foreign/late/rejected/revision失败不改；legacy valid0
 current仍是独立owned-query快照，**不倒填MO/MT**。这是最后accepted整帧的raw身份，不是显示号码。
 来源commit`c7008018`，原集成`3143ca5b`，保留main后为`bf96e0dc`；3项新增人工向量、C11 header、host C++17 `-c`、
 两真实recipe对象均编译exit0，未执行。精确切片/编译日志原在identity树
-`x9/out/call-identity-owner-analysis/`，收尾迁回主checkout同名out。
+`plj110/out/call-identity-owner-analysis/`，收尾迁回主checkout同名out。
 
 RIL `26931c/269c44→26e000→270120`显示合并还有真实slot状态输入：178控制既有号码/ECPI
 更新，179影响MO是否解析PAU，180影响sip/tel选择；不是固定PAU>ECPI。PAU parser的真实
@@ -481,7 +483,7 @@ matching MD原因空间及完整源到10a链已闭合：
    `91392d86..92db6`保留presence/u16cause，send`91392ae0..92aea`把session+4/+6
    拷至IND+231/+232，serializer`9132587e..25894`仅presence==1才LHU零扩展写10a/u32。
 
-真实 retained radio日志`x9/out/android-incoming-20261115-192820/retained-radio-logcat.txt`
+真实 retained radio日志`plj110/out/android-incoming-20261115-192820/retained-radio-logcat.txt`
 2977..2979行，19:27:31.399的完整0910同时含code16和`CM_NORMAL_CALL_CLR`；
 matching RIL`385848..5894`保留code和字符串。0910没有通话ID，**只佐证原因语义，不倒填4901的ID、
 不把前一通话的cause补给后一通话**。已有真实4901日志只保留486B，声明512/520/528/536B；
@@ -494,7 +496,7 @@ matching RIL`385848..5894`保留code和字符串。0910没有通话ID，**只佐
 NEW130与新的MT CMD begin清前一epoch的metadata。没有改注册、MT approval/answer、运行profile、
 CallList/END编码或VOICE09；本节不是END发布完成。
 
-私有窄反汇编现复制到`x9/out/call-end-reason-analysis/`（含`ios-end-reason-*`、
+私有窄反汇编现复制到`plj110/out/call-end-reason-analysis/`（含`ios-end-reason-*`、
 `md-ims-*-cause-source.asm`、`md-vdm-*`、`md-end-*`、`md-ceer-*`、`ril-last-cause-*`）；
 人工provenance/MO/MT三项向量、C11 header及真实recipe两对象仅编译，未运行套件或设备验收。
 
@@ -511,17 +513,17 @@ RIL真实voice注册查询是`requestVoiceRegistrationState30f8f0→042f→8100/
 networkType来自value+1/u16LE，再经convertCSNetworkType进入ServiceState.voiceRat；
 独立于PS/data RAT和IMSA注册快照。此处只记录原件路径，未新增query或准入默认值。
 
-`convertCSNetworkType2fd710`原件表已离线解码（实测，`x9/out/call-privacy-policy/ril-cs-rat-map.asm`）：
+`convertCSNetworkType2fd710`原件表已离线解码（实测，`plj110/out/call-privacy-policy/ril-cs-rat-map.asm`）：
 networkType→RIL voiceRat：{1,2}→16(GSM)；{4,8,16,24,32,48,64,72,96,136,152,160,176,200,224}→3(UMTS)；
 256→6(1xRTT)；512→8(EVDO_A)；1024→13(EHRPD)；{4096,8192,16384}→14(LTE)；32768→20(NR)；其余→0。
 这只是MIPC networkType→Android voiceRat一段；voiceRat→Apple WirelessTechnology→CallTechnology
-全链已离线折叠为`x9cw_calltechnology`（见下，唯一推断步显式标注）。内核侧042f只读query/8100解析
-**已实现并编译验证**（`x9cw_voice_rat`+`x9c_voice_rat_submit`+`x9c_init_poll`查询job），缓存待实机0430响应填充，
+全链已离线折叠为`plj110cw_calltechnology`（见下，唯一推断步显式标注）。内核侧042f只读query/8100解析
+**已实现并编译验证**（`plj110cw_voice_rat`+`plj110c_voice_rat_submit`+`plj110c_init_poll`查询job），缓存待实机0430响应填充，
 故technology provider在缓存有效前仍fail-closed（见下）。
 
 ### CallList46 编码器/发布 owner 已实现，technology 与公告双门仍闭合（2026-11-20）
 
-`x9cw_calllist`（`x9_call_state.h`）纯编码QMI VOICE 0x2E指示：SDU [0]=4/[1..2]=txn0/[3..4]=0x2e/[5..6]=TLV长；
+`plj110cw_calllist`（`plj110_call_state.h`）纯编码QMI VOICE 0x2E指示：SDU [0]=4/[1..2]=txn0/[3..4]=0x2e/[5..6]=TLV长；
 CallList tag1值=count/u8+一个7字节item。item七字节全部有原件依据：+0 id、+1 CallEventStatus（ reducer观测集
 {1,2,3,5,9}）、+2 Call_Type=0（普通语音，sendDialReq Normal1→0/Emergency2→9交叉证明+consumer jump table 0/9）、
 +3 direction（MO1/MT2，callDirectionToString1f03908b4）、+4 CallTechnology、+5 multiparty=0（准入单呼非multiparty，
@@ -529,18 +531,18 @@ end/answer目标拒flags&1）、+6 dead byte=0（handler从不消费，编码0�
 END(status9)仅在end_reason.known时附CallEndReasonList tag14 {count1,id,reason/u16LE}（apple145 NORMAL_CALL_CLEARING）；
 未知cause省略tag14，绝不Apple0 OFFLINE。本轮不发布RemoteNumberList（443-453号码合并边界）。
 
-bb侧`bb_x9_call_publication`扩为kind 0/1/2（handover54/registration03+54/CallList46），新增`bb_x9_call_calllist`
-严格校验18/25B形状后入队（仅queue admission，不授予订阅/就绪）。host侧`x9c_calllist_flush`（`X9Calls.inc`）
-revision-tracked reconciliation单呼（MT优先，其次MO），经`x9_md_mipc_call_publish`→callback→`bb_x9_call_calllist`
-转移IOMallocData-owned帧。**双门fail-closed**：(1)`x9c_calllist_announced=false`，VOICE09公告边界仍闭合
-（audio/拨号/状态/SIM路由未 reconcile，无bootarg override，沿用header既有政策）；(2)`x9c_call_technology`
-读per-slot `x9c_voice_rat[2]`缓存（042f查询已实现，待实机0430响应填充，当前为空）经`x9cw_calltechnology`映射，缓存无效则返回0。
-两门任一未开则不发布。这是完整机制（非empty encoder冒充完成），已接入x9c_poll但被门 inert；
+bb侧`bb_plj110_call_publication`扩为kind 0/1/2（handover54/registration03+54/CallList46），新增`bb_plj110_call_calllist`
+严格校验18/25B形状后入队（仅queue admission，不授予订阅/就绪）。host侧`plj110c_calllist_flush`（`PLJ110Calls.inc`）
+revision-tracked reconciliation单呼（MT优先，其次MO），经`plj110_md_mipc_call_publish`→callback→`bb_plj110_call_calllist`
+转移IOMallocData-owned帧。**双门fail-closed**：(1)`plj110c_calllist_announced=false`，VOICE09公告边界仍闭合
+（audio/拨号/状态/SIM路由未 reconcile，无bootarg override，沿用header既有政策）；(2)`plj110c_call_technology`
+读per-slot `plj110c_voice_rat[2]`缓存（042f查询已实现，待实机0430响应填充，当前为空）经`plj110cw_calltechnology`映射，缓存无效则返回0。
+两门任一未开则不发布。这是完整机制（非empty encoder冒充完成），已接入plj110c_poll但被门 inert；
 042f查询job已实现并编译验证（CS注册confirmed后每SIM一次，离线invalidate缓存），technology门待实机响应即可开；
 audio契约门仍闭合，故iOS来电UI仍不出现（预期边界，需实机验收）。
 
 **technology真实来源链（2026-11-20离线反汇编闭合，唯一推断步显式标注；
-证据`x9/out/call-ios-flow-20261120/q7-tech-tables.txt`）：**
+证据`plj110/out/call-ios-flow-20261120/q7-tech-tables.txt`）：**
 真实源=语音注册RAT，非NAS GetSignalInfo(0x4d)。RIL `requestVoiceRegistrationState`@30f8f0→
 `obtainMipcData(0x042f,slot)`@30f948 **header-only请求**（仅16B MIPC头、无addMipcVal，timeout0x493e0=300000ms）→
 响应`getMipcVal(0x8100)`@30f9ec，`cmp w5,#0xa`@30fa04强制10B，`ldurh w8,[x22,#1]`@30fa5c→
@@ -554,15 +556,15 @@ WT0x20→CT4 LTE、其余含0/0x28/0x80→CT6 Unknown；旧记录"4→6/else→2
 **唯一推断步**：voiceRat→Apple RAT无二进制转换器（Apple只经QMI NAS SysInfo msg78
 processSystemInfo_sync1f191c440吃QMI rat，RIL voiceRat仅供Android ServiceStateTracker），
 按语义枚举对应16→0/3→2/6→3/8→4/13→9/14→7/20→10（推断，非实测）。
-`x9cw_calltechnology`把全链折叠为networkType→CT：LTE{4096,8192,16384}→4；NR32768→6；{256,512}→1；
+`plj110cw_calltechnology`把全链折叠为networkType→CT：LTE{4096,8192,16384}→4；NR32768→6；{256,512}→1；
 {1,2}/1024/UMTS集→2；其余→6。**CT6对NR/无服务是实测真实映射(WT0x80→CT6)，非Unknown占位绕过**，
 故495-506禁令不被违反（禁的是CLCC rat2→LTE4臆造与无源占位，真实查询RAT经此映射是已证来源）。
 tech字节唯一消费点=setPreferredFormatter(1f1abf374)：{2,3,5}→GSM、1→C2K、{0,4,6,7}→不改（INCOMING UI路径null-guarded）。
-内核侧042f只读查询/8100解析填`x9c_voice_rat`缓存**已实现**（2026-11-20，编译+整包构建验证，待实机）：
-`x9mi_submit`白名单接受header-only 042f（n==16，mask per-SIM）；`x9cw_voice_rat`（`x9_call_wire.h`）校验0430帧（RX通用CNF匹配`id==s->id+1`+txid echo，`x9_mipc_bridge.inc:520`），
-镜像已证042a NW query（`x9n_result`）要求**CNF result tag0/u32==0**，再取8100/10B、networkType u16LE@+1
+内核侧042f只读查询/8100解析填`plj110c_voice_rat`缓存**已实现**（2026-11-20，编译+整包构建验证，待实机）：
+`plj110mi_submit`白名单接受header-only 042f（n==16，mask per-SIM）；`plj110cw_voice_rat`（`plj110_call_wire.h`）校验0430帧（RX通用CNF匹配`id==s->id+1`+txid echo，`plj110_mipc_bridge.inc:520`），
+镜像已证042a NW query（`plj110n_result`）要求**CNF result tag0/u32==0**，再取8100/10B、networkType u16LE@+1
 （libmipc TLV key=`tag&0x7fff`，wire 0x8100≡0x0100皆接受）；regState@+0与+3..+9 libmipc从不解释，只消费networkType；
-`x9c_voice_rat_submit`+`x9c_init_poll`查询job在CS注册confirmed（`x9c_cmd_init.confirmed`且`x9c_init[sim].stage==X9_CI_DONE`）后
+`plj110c_voice_rat_submit`+`plj110c_init_poll`查询job在CS注册confirmed（`plj110c_cmd_init.confirmed`且`plj110c_init[sim].stage==PLJ110_CI_DONE`）后
 每SIM一次，offline invalidate缓存fail-closed。缓存有效后technology门即开；audio门仍闭合（需实机验收）。
 
 ### Apple 普通号码类型不证明 IMS command context（原件架构纠错）
@@ -620,7 +622,7 @@ slot+38/sendMessage、+78/sendMessageViaBestTransport、+80/SipIPSecTransportGro
 因此该原件的`IMSStartCall`主信令是一套**AP SIP流程**，不是普通Eureka VOICE20的上游。
 上述静态链不证明本机iOS已选择IPSec、成功IMS注册/拨号或建立media；IMSA registered、NAS/UAC
 辅助请求不能替代真实client、SIP registration及call-state readiness。
-私有可复读材料在主checkout`x9/out/dial-profile-remaining-analysis/`，包括
+私有可复读材料在主checkout`plj110/out/dial-profile-remaining-analysis/`，包括
 `ios-ims-callstart-handler.asm`、`ios-ims-sip-invite.asm`、`ios-ims-transport-vtables.txt`、
 `ios-ims-udp-socket-send.asm`与`ios-iptelephony-indirect.txt`；未修改原件或操作设备。
 
@@ -651,7 +653,7 @@ bootstrap`1f2e67398..3a0`注入controller+90的IMSSubscriberEventInterface，rea
 **尚缺返回并持续驱动MTK IMS provider的实际接口实现**，包括Personality、capability、delegate、
 初始化和网络状态，不能补ready常量/普通VOICE20 TLV代替。本窄段未找到可直接启用的modem-managed
 provider，不据此宣称全系统不存在；没有production hook。
-私有复读材料主checkout`x9/out/ims-provider-boundary/`的
+私有复读材料主checkout`plj110/out/ims-provider-boundary/`的
 `ims-controller-createclient.asm`、`ims-controller-ready.asm`、`ims-root-vtables.txt`、
 `ims-call-driver-ready-handler.asm`及`root-query.py`。
 
@@ -679,7 +681,7 @@ ACTIVE callback`1007c4d3c`按uuid string→CFUUIDCreateFromString，经model com
 +e0找到原CallInfo，再同步状态/通知。生产provider必须同时保有typed client/call、UUID↔
 native epoch/真实ID映射以及delegate生命周期；**单独替换CC factory返回对象不足以修好拨号、
 state/END或handover**。不新增hook/ready常量。
-私有精确切片在IMS树`x9/out/ims-call-provider-contract/`；这是静态契约，不是设备已选此路径。
+私有精确切片在IMS树`plj110/out/ims-call-provider-contract/`；这是静态契约，不是设备已选此路径。
 
 CallInfo原`toString`证明`+40=PhoneNumberType`、`+44=PhoneCallSubType`、
 `+57=Is Listed As Emergency`，最后bool不是video；`100dd7560`是CallConfig copy ctor，
@@ -742,7 +744,7 @@ owned UUID string、reason和DisconnectInfo；需要上述真实client record、
 本轮尚无证据支持完整生产provider替换：最早缺口是按原Personality初始化且具真实有效SipStack/注册状态的
 owned client，随后才是完整配置语义→Android请求及UUID↔epoch/native-ID适配，不能以空factory或直接ACTIVE绕过。
 只读切片、登记key解码、完整dial/owner JSON及原cache export读取脚本在
-`x9/out/call-typed-dial-context/`（收尾归档主checkout；原件及转储不入git）。
+`plj110/out/call-typed-dial-context/`（收尾归档主checkout；原件及转储不入git）。
 
 typed hangup沿`CallHandle+20→1b7c434b4→MainQueue→endCall(uuid,reason)1b7b39be0`
 找真实IMSCallInfo，再经Info+80的BambiCall调用`endWithReason1b7bc4500`；最终模型mutation
@@ -814,12 +816,12 @@ key31不是任意radio整数：`requestVoiceRegistrationState30f8f0`的042f resp
 要求8100/10B，value+1/u16LE进入slot CS cache+10；`updateServiceStateValue30e370`
 经`convertCSNetworkType2fd710`构造RfxNwServiceState的voice RAT并set MCL31。
 其中0x8000→RIL20；CS不in-service且isAlwaysReportRatAndCellIdentityInfo假时voice RAT为0。
-当前kernel `X9QMIAT.inc`的CREG/CEREG/C5GREG及COPS AcT生成serving/data NAS快照；
-`X9Messages.inc`的0a05/100(type)/101(state)只生成IMS-registration快照。
+当前kernel `PLJ110QMIAT.inc`的CREG/CEREG/C5GREG及COPS AcT生成serving/data NAS快照；
+`PLJ110Messages.inc`的0a05/100(type)/101(state)只生成IMS-registration快照。
 **NAS radio12、COPS AcT11、IMSA registered均不是上述owned MCL31.voiceRadioTech20，
 也不提供MCL1/MCL72生命周期。** 本轮不新增query、探针、provider假ready或encoder字段。
 
-私有证据为`x9/out/call-privacy-policy/`的`privacy-policy-original-proof.json`、
+私有证据为`plj110/out/call-privacy-policy/`的`privacy-policy-original-proof.json`、
 `read-original-privacy-policy.py`、`privacy-*.numbered.asm`及`ril-voice-gsm-rat.asm`/
 `ril-is-gsm-rat.asm`；30个固定code切片直接读取当前root原cache、root CommCenter及匹配RIL，
 cache text与提取镜像对应切片全部一致。只是原件静态qualification；未运行设备、测试或编译，
@@ -860,7 +862,7 @@ notification sender具体type/后续UI publish仍未闭合。
 本项闭合的是已有typed事件到真实模型mutation，不提供MTK producer、UUID↔native
 epoch映射或运行dial admission，也不绕过Bambi owner/MediaSession门直接调用ACTIVE。
 它不解决CallList46 producer/offset6，不能将FSM/CallState/ECPI或wire CallEventStatus
-编号混用。原件/枚举/窄asm与复读脚本在 `x9/out/calllist-handler-closure-analysis/typed-model/`；
+编号混用。原件/枚举/窄asm与复读脚本在 `plj110/out/calllist-handler-closure-analysis/typed-model/`；
 无生产hook、设备操作、测试或新镜像。复查可在该typed-model目录运行
 `python3 root-query.py f:0x100693d28 f:0x101018528 f:0x101018e18`，仅读原件；
 旧文件 underlying-active-end-lookup.asm / underlying-real-uuid-lookup.asm 曾误将
@@ -896,9 +898,9 @@ InProgress 的 command+38 另经 `10068e834→10068e6ec`，不是上述 RINGING 
 这是原件静态闭合，不是已经安装 MD producer 或用户态 provider。仍须真实
 `(clientId, UUID, epoch, native ID)` 映射、可达 admission、完整生命周期和媒体准入；
 不直接广播 ACTIVE，不构造未知的七byte CallList46，不把 void callback 当最终UI验收。
-新原件切片/派生契约在 gitignored `x9/out/calllist-production/`，
+新原件切片/派生契约在 gitignored `plj110/out/calllist-production/`，
 `typed-publication-contract.json` 保存精确地址/字节；表来源复用
-`x9/out/calllist-handler-closure-analysis/typed-model/stateengine-tables-init-range.asm`。
+`plj110/out/calllist-handler-closure-analysis/typed-model/stateengine-tables-init-range.asm`。
 无测试、设备操作或新镜像。
 
 #### typed初始化 / 注册 / 注销的原件契约
@@ -937,7 +939,7 @@ factory shared_ptr deleter`100315b00`仅ret，release不等于delete；cleanup�
 实际导入dispatch_async，原removeClient block捕获clientId裸指针；不模仿此未闭合时序，
 不声称原件UAF。最窄替换边界是per-personality真实typed Client+StackDelegate owner/queue，
 仍需真实MD服务mask、URI、expiry/retry、PDN/DataMode、failure/注销确认及call/media生命周期。
-精确原件与复读脚本保存在`x9/out/ims-call-provider-contract/`，本项没有production hook。
+精确原件与复读脚本保存在`plj110/out/ims-call-provider-contract/`，本项没有production hook。
 
 #### 实际typed Client接口与拨号的非virtual边界
 
@@ -966,13 +968,13 @@ AP SIP/Bambi owner链，不会因Client初始化回调换成MD-backed就自动�
 **初始化与注册子边界**。完整生产桥至少还要同时闭合正常CallFactory+40所创建的
 真实typed Call/UUID、dial/action实际入口、client/epoch/native-ID owner以及真实state/media
 消费者；不以只替Client或CC legacy factory、复制常量registered、直接ACTIVE回调代替。
-当前`X9Calls.inc::x9c_dial_submit`仍无生产admission caller，service09亦未公告。
+当前`PLJ110Calls.inc::plj110c_dial_submit`仍无生产admission caller，service09亦未公告。
 现有AppSync exec注入不覆盖CommCenter，日常构建没有call用户态provider，未添加空注入stub。
 这是实际调用链与当前构建源码的静态结论，不是设备已经选中或执行该路径。
 
-原件切片与44槽注释保存在`x9/out/call-provider-integration/`：
+原件切片与44槽注释保存在`plj110/out/call-provider-integration/`：
 `typed-call-dial-direct-manager.asm`、`typed-client-slot-map.txt`；ctor及dial上游原件在
-`x9/out/ims-call-provider-contract/`。复读只反汇编固定原件：
+`plj110/out/ims-call-provider-contract/`。复读只反汇编固定原件：
 `/opt/homebrew/opt/llvm@22/bin/llvm-objdump -d --demangle --start-address=0x1b7c41878 --stop-address=0x1b7c41904 .local/apple/dsc-20H392/System/Library/PrivateFrameworks/IPTelephony.framework/Support/libIPTelephony.dylib`。
 本项没有生产改码、编译、设备操作、测试或镜像。
 
@@ -1010,10 +1012,10 @@ BambiClient::invalidateStack1b7da7e0c。末步仍不是completion fence，且blo
 client-ID pointer；新provider须own-copy身份并建立真实终态/队列退休条件，而不是仿照
 异步裸指针或把uninitialized当全对象销毁。
 
-精确原cache切片、修订后的自动槽表与复读脚本在`x9/out/ims-client-lifecycle/`：
+精确原cache切片、修订后的自动槽表与复读脚本在`plj110/out/ims-client-lifecycle/`：
 `actual-cache-client-vtable.txt`、`actual-cache-sd-cleanup-slot.txt`、
 `actual-cache-typed-call-dial-block140.txt`、`lifecycle-decoded.json`、`static.py`。
-可从主目录用`python3 x9/out/ims-client-lifecycle/static.py ip dis 0x1b7c34e30 reread-update-stack.asm`
+可从主目录用`python3 plj110/out/ims-client-lifecycle/static.py ip dis 0x1b7c34e30 reread-update-stack.asm`
 只读原件。固定UniXNU/hackios-xnu-kernel/QcomBaseband及其tracked patches的窄typed-provider
 名称查询未找到直接可复用实现；QcomBaseband已核入口是QRTR/QMI wire/board transport，
 不把限定零命中升级成全系统不存在。无生产改码、构建、测试或设备动作。
@@ -1043,9 +1045,9 @@ Call RTTI`1d90b81d0`和vtable symbol`1d90b7db8`也导出；Call D0/D1/D2仅本�
 外部目标仍未解。Call字段+10 UUID/+28 clientId、+8/+9 CLIR、+40 TextMediaSessionMode/+44 relay有据；
 answer/end调用manager+20/+28，end reason先经原enum→string，不直猜MD cause；mute+60的ret不证明媒体静音。
 本HEAD无call用户态provider builder/CommCenter loader，exec allowlist不含CommCenter；
-`x9c_dial_submit`无生产caller，`x9c_request`没有VOICE20 admission，现有内核C ABI未证明用户态callable面。
+`plj110c_dial_submit`无生产caller，`plj110c_request`没有VOICE20 admission，现有内核C ABI未证明用户态callable面。
 因此本轮不加仅loading/空handler，尚须owned factory替换、profile/UUID/epoch/native-ID、内核入口及真实媒体生命周期。
-原表/汇编/导出复读脚本与准确decision在`x9/out/call-typed-actions/`。
+原表/汇编/导出复读脚本与准确decision在`plj110/out/call-typed-actions/`。
 
 #### provider-install：真实 factory 返回面、临时 action handle 与 AP 漏路（静态闭合，未安装）
 
@@ -1080,10 +1082,10 @@ relay+30 `1b7c43898`除写+44还派block `1b7c43970→1b7b3acac setRelayMode`。
 未实现不能回落AP；原mute仅ret不证明媒体静音。当前缺native user provider context/admission，
 仅内核内部dial入口、VOICE20仍拒绝，故本轮不写unused installer或空factory，亦无生产编译/上机结论。
 
-精确汇编、原件UUID和facts/design分层见`x9/out/call-provider-install/provider-install-contract.json`；
+精确汇编、原件UUID和facts/design分层见`plj110/out/call-provider-install/provider-install-contract.json`；
 `factory40-actual-callsite.asm`、`call-helper-other-action-and-config.asm`、`driver-normal-pair-release.asm`、
 `call-original-d0-d1.asm`及`text-config-ap-leak.asm/relay-config-ap-leak.asm`可原件复读。
-原typed callback最终消费者由`x9/out/calllist-production/`独立追踪；返回真Call不等于state发布，
+原typed callback最终消费者由`plj110/out/calllist-production/`独立追踪；返回真Call不等于state发布，
 不要用TRYING忽略通知、未知状态数值映射或fake ACTIVE冒充通话流程。
 
 ### 通话专用voice音频契约（仅原件静态，不冒充媒体speaker）
@@ -1123,12 +1125,12 @@ immediate，仅限定这两个范围；`spcIO_sendMsgViaCCCI90652c34`直接走CC
 另一SPC stream producer907ff728在907ff8e0调用AFxx mapper907ff500、907ff972调用
 ccci_write。两条legacy链均不是已证MD→DSP3D00，不把不同caller混成同一wrapper调用链。
 
-当前`X9Calls.inc`没有native audio/DSP/REG_DMA生产调用，原core0/IPIA/scene14或32
+当前`PLJ110Calls.inc`没有native audio/DSP/REG_DMA生产调用，原core0/IPIA/scene14或32
 owner也未拥有scene0通话。生产接入仍需独立call epoch/SIM/modem-index生命周期，
 以实际task-info确认core/pool选择（若core1则B）的双region及同generation强pin、真实AD20与完整DSP reply，
 然后闭合MD3D00 producer/payload、同版DSP consumer/ACK、MD PCM地址/权限/codec节拍。
 不能借用SmartPA owner或新增stub宣称通话音频修好。本轮只读材料归档
-`x9/out/call-voice-md-handshake/`（原asm、源码切片、task-route-and-dma-decoded.json）；
+`plj110/out/call-voice-md-handshake/`（原asm、源码切片、task-route-and-dma-decoded.json）；
 没有生产改码、编译、测试、设备操作或镜像。
 
 iOS原件VirtualAudio factory21ebc8比较CFString62e790的UID`Baseband Voice`，匹配后21ee7c
@@ -1138,7 +1140,7 @@ CTAudioSampleRateSwitchDidComplete；CT callback328944的type0..2经table524698�
 `vcdt`/`vcdr`/`thsr`并通知。root/os20H392的VirtualAudio LC_UUID同
 `3196333F-5A48-373B-B427-0146DC1177FB`，原件build metadata为20H392/16.7.16。
 不能仅广告设备UID或复用Speaker/Hawking媒体设备就称voice接通。
-全部窄切片/私有原件在主checkout`x9/out/call-audio-analysis/`；没有生产改动/编译/设备验收。
+全部窄切片/私有原件在主checkout`plj110/out/call-audio-analysis/`；没有生产改动/编译/设备验收。
 
 新增stream入口静态证据：Baseband Voice factory调用base ctor `20c078`，`20c110`把真实
 输入AudioObjectID保存于device+b8；slot88/`327b18`分别调用`20a4c4(dir0/dir1)`。
@@ -1148,7 +1150,7 @@ GetPropertyData取得真实stream ID，再由virtual+188/`20a29c→231740`构造
 shared owner（`217124`调用CTServerConnectionCreateOnTargetQueue），**不是MD DMA/media指针**。
 模块内CreateIOProcID helper `322d3c`检查错误及非NULL IOProc，但它从voice入口的完整caller/
 真实硬件provider仍未闭合，不把模块级API引用当voice streaming成功。窄切片/复读
-`x9/out/voice-provider-analysis/{voice-provider-boundary.json,macho_functions.py}`；原件静态，
+`plj110/out/voice-provider-analysis/{voice-provider-boundary.json,macho_functions.py}`；原件静态，
 没有audio生产改动、构建或设备动作。
 
 #### USIP AD50 前置与实际 MD SpeechOn：不同层、不同 owner
@@ -1163,7 +1165,7 @@ payload两个u64 `{USIP_AP_PA+0x30000,0x30000}`。main scene0及enh bit1时sub s
 BYPASS_ACK，send_result0不等于DSP回执。范围包含PHONECALL8000和SMARTPA28000，
 不能借SmartPA core-A/ticket替代独立call owner。当前实际LK ID24 descriptor为
 AP=f0d00000/MD=42d00000/size60000/flags2；这是日志事实，不硬编码为构建参数。
-当前`x9_modem.inc`明确跳过ID24映射/清零，ap_off=ffffffff不是NC offset。
+当前`plj110_modem.inc`明确跳过ID24映射/清零，ap_off=ffffffff不是NC offset。
 未来只能先按锁内crs/regs配对读真实descriptor并取得独立访问/lifetime资格，不能盲map/clear/start/ready。
 
 另外`SpeechOnByApplication1ad1d0/1ad300`真发 **MD2f20/sub25/128B sph_info**；
@@ -1171,12 +1173,12 @@ MD body校验并保存配置→Spc_SpeechOn→SP_SpeechOn→af20已由原件及A
 此控制响应仍不证明MD PCM环、iOS双向声音或AD50消费者。
 同版AD50 DSP consumer、真实8B task-info/core、独立USIP生命周期、MD3D00/D300和UL/DL PCM地址/节拍仍缺；
 不用另一SPC空sendIpcCmd返回0、参考路由或REG_DMA两个65536B来填空。
-准确分层、原汇编及参考推导（未发送、非抓包）在`x9/out/call-md-voice-owner/usip-ad50-and-md-speech-on-contract.json`。
+准确分层、原汇编及参考推导（未发送、非抓包）在`plj110/out/call-md-voice-owner/usip-ad50-and-md-speech-on-contract.json`。
 
 #### 通话 AFE descriptor / DSP trigger owner：原 HAL 决定门与参考实现
 
 本轮只读原件及已有拨出日志。**固定输入首先缺同版 `audio_dsp` 固件**：已抓 properties 的
-OTA 分区列表含此名，但现有 `.local/x9` 分区备份、modem 原件与已抓 vendor 文件中没有该
+OTA 分区列表含此名，但现有 `.local/plj110` 分区备份、modem 原件与已抓 vendor 文件中没有该
 payload，也没有同版 audio DSP 模块。不能拿 `scp_b`、SmartPA A-core 固件或开源默认路由替代。
 真实 task-info[scene0] 的8B、独立 `ADSP_USIP_PHONECALL` owner 与 DSP consumer 仍缺。
 
@@ -1220,14 +1222,14 @@ APmap+4000 的2bfe0区间，保存/发布 `vendor.audiohal.speech.shm_usip` 与
 dump与严格64B的103 dump metadata，不是 AD50/MD3D00 或物理 PCM consumer。
 
 完整窄切片、原日志行号、静态复提脚本与分层 JSON 在 gitignored
-`x9/out/call-voice-dsp-owner/owned-call-descriptor-boundary.json` 及同目录；未改生产源码、
+`plj110/out/call-voice-dsp-owner/owned-call-descriptor-boundary.json` 及同目录；未改生产源码、
 未编译、未运行测试/人工向量、未操作手机。此证据补齐独立 buffer/trigger 决定门，
 **仍不证明同版 DSP receipt、USIP_PHONECALL 消费、iOS Baseband Voice I/O 或双向声音成功**。
 
 #### IMSA 注册分流窄修与短信初始化配置边界
 
 RIL `onHandleUrc290e18..290ecc`先按4a01/tag100/u8分流：type0 CIREGU/tag101、type1 WFC、
-type2 ImsRegInfo、type3 RegResp。生产`X9Messages.inc`现在必须**type0**才解析101为注册bool0/1，
+type2 ImsRegInfo、type3 RegResp。生产`PLJ110Messages.inc`现在必须**type0**才解析101为注册bool0/1，
 不混CIREG query的0..4枚举；此修复只隔离实际parser分流，不设置网络ready。
 两条真实4a01/type2（retained-radio line5157/5321）证明共用消息：104是account_id、
 8105是URI、106是expire_time；**255是expiry，不是service mask**。expiry非零→report_type1，
@@ -1235,21 +1237,21 @@ type2 ImsRegInfo、type3 RegResp。生产`X9Messages.inc`现在必须**type0**�
 type2实际没有101，旧parser已忽略；不声称日志证明曾污染注册state。
 不以account猜stackId/personality，不用脱敏URI、未知expiry单位/clock或缺失Apple service mask补ActiveInfo。
 原dispatcher、core owner、帧解码及真实Baseband recipe单对象exit0/34warnings在
-`x9/out/call-init-production/registration-contract.json`；固定完整kernel结果见NOTES。
+`plj110/out/call-init-production/registration-contract.json`；固定完整kernel结果见NOTES。
 
 短信原初始化emitter→callback准确对应：WMS3a DCDisconnectTimer、39 RetryInterval、38 RetryPeriod。
 这些配置回调成功/失败日志不产生ServiceReady，未证明unsupported配置终止初始化；
 不补无MD timer writer依据的fake success ACK。已有Android4601→601/602→SMSC形状与实现吻合，
 当前Messages同token commit/重开或MO对端收到无新增运行样本，不当作验收。
-精确原回调与边界在`x9/out/call-init-production/sms-followup-boundary.json`。
+精确原回调与边界在`plj110/out/call-init-production/sms-followup-boundary.json`。
 
 ### SMS集成：未发布MT的原子host queue准入
 
 短信仍用独立WMS/SMS注册，不能作为VOICE readiness。生产修复`f1aa29f`在原
 `message_event`已交state2后、重复changed CMD poison/control loss与host入队之间增加原子fence：
-`x9_md_mipc_message_publish(token,sim,callback,context)`在同一MD锁内检查真实state2 owner、
+`plj110_md_mipc_message_publish(token,sim,callback,context)`在同一MD锁内检查真实state2 owner、
 原mask低SIM位、online/SMS poison及既有CS envelope，持锁覆盖真正host队列入队。
-受信callback仅`bb_x9_sms_event`，frame锁外预分配，失败锁外擦除释放，原PDU/token保留。
+受信callback仅`bb_plj110_sms_event`，frame锁外预分配，失败锁外擦除释放，原PDU/token保留。
 锁序为MD mutex→bb_lock；callback无malloc或MD重入，两个mutex仍可能等待，不称完全nonblocking。
 原整CMD mask/txid、已delivered/replying/selected/partial和物理ACK drain、普通bb_push/CALL/data不改。
 新增13项人工源码向量、总33项**只编译未执行**；统一kernel-only结果见NOTES。
@@ -1303,7 +1305,7 @@ storeMessage之前的shouldStoreDecision，不是SQL commit result。post callba
 
 原件静态保存控制流/失败分支已闭合，**仍无当前短信token到成功record/SQL分支、
 数据库重开/最终Messages显示、或MO对端收到的运行证据**；WMS37 receipt不改变此边界。
-精确原asm、selector解码与字段/事务JSON在`x9/out/sms-ios-consumer/`，包括
+精确原asm、selector解码与字段/事务JSON在`plj110/out/sms-ios-consumer/`，包括
 `apple-storage-boundaries.json`、`apple-imdaemon-store-helper.annotated.asm`、
 `apple-add-message-record.asm`、`apple-coresdb-save-commit.asm`、
 `apple-coresdb-sqlite-commit.asm`、`apple-xpcserver-record-create-tail.asm`。
@@ -1345,7 +1347,7 @@ CTMessage.messageId到Messages GUID/成功record的强owner证明。Messages GUI
 SQL RowID与MD物理ACK token仍须分别关联；同步取件成功不能充当SaveStore/COMMIT、
 数据库重开显示或WMS37物理ACK收据，已有SQL成功分支亦不替代当前运行的同源关联。
 原件bytes、读范围/subcache/offset、selector与export资格及重放命令保存在
-`x9/out/sms-save-authority/`的`identity-boundary.txt`、`identity-boundary.json`与
+`plj110/out/sms-save-authority/`的`identity-boundary.txt`、`identity-boundary.json`与
 `incoming-*.{asm,reads.json,original.bin}`；不读短信数据库、不扩server daemon，
 未改生产行为、未运行测试/构建或操作设备。
 
@@ -1391,7 +1393,7 @@ details/同capture ACK callback → 同controller+20 dispatch**。
 Model/status到通知uint ID的同源关联**。该轮没有扩server或该实现；原件可达接线不等于
 当前设备已执行、Messages成功record/COMMIT/重开显示或WMS37物理ACK成功。
 新原code按每段≤1KiB只读，原件/解码/provenance/命令与exit记录在
-`x9/out/sms-notification-owner/owner-boundary.{txt,json}`及相邻`*.reads.json`；
+`plj110/out/sms-notification-owner/owner-boundary.{txt,json}`及相邻`*.reads.json`；
 未改生产、未读短信数据库、未运行测试/构建或操作设备。
 
 #### Concrete sms::Controller+68 → parser异步response owner（2026-11-16）
@@ -1437,7 +1439,7 @@ ptr/control到本地并清原pair，再lock同capture弱controller；原named
 
 新原text按每段≤1KiB读；七个完整函数合 **10388B**，另八个named stub共96B。
 所有r1采样/库存实际exit0，准确命令、stdout/stderr/数值exit、原bytes/offset、复用原
-function/fixup metadata与窄合同保存在`x9/out/sms-controller-dispatch/`。前置wildcard
+function/fixup metadata与窄合同保存在`plj110/out/sms-controller-dispatch/`。前置wildcard
 失败保留exit1，最终reader guards维护后未重采。尚缺`1007f622c`的response→Model/status
 producer及通知关联；GUID→成功record、当前Messages COMMIT/重开/物理ACK/MO验收仍另缺。
 未改生产SMS行为、未测试/编译、未操作设备/mount或读取数据库。
@@ -1464,7 +1466,7 @@ MessageIdManager+8/u32分配计数值，写 **Operation+0xc/u32**，同ID→同�
 sms::Model+34/u16、SIM/Model+8，也不是GUID/SQL RowID/MD transaction或nativeepoch。**
 
 原件最终18新函数11552B/9exact imports，合同
-`x9/out/sms-notification-consumer-20261116/notification-consumer-contract-r2.json`。
+`plj110/out/sms-notification-consumer-20261116/notification-consumer-contract-r2.json`。
 旧installer只复用已有LLVM原指令字，不冒充新采样/live运行；name库存r1的越界记录和
 cache命中guard exit1均保留纠偏，最终RTTI/keys独立资格。没有生产delta或测试/构建/设备
 动作。通知深层fanout/subscriber receipt、同ID retrieve server与map退休、Messages
@@ -1490,7 +1492,7 @@ MsgPduProcessStatus→sendAck callback均没有同token Messages持久化/重开
 
 ### modem 与 Android serializer
 
-输入 `.local/x9/modem/parts/modem_a.img` 的 md1rom 是 **nanoMIPS**，不是 ARM 或普通 MIPS。
+输入 `.local/plj110/modem/parts/modem_a.img` 的 md1rom 是 **nanoMIPS**，不是 ARM 或普通 MIPS。
 本版本 ROM VA `0x90000000` 对应文件偏移 `0x200`；md1_dbginfo 可恢复函数边界。
 OPPO `mipc_msg_tlv_const.h` 仅用于解释，以下字段已对照实际 MD producer/consumer：
 
@@ -1512,7 +1514,7 @@ MD CMD producer 使用高半字节 mask（例如 0x10/0x20）。Android `libmipc
 
 ### 2026-11-15 真实呼入：CMD 路由纠正
 
-只读采集已保存于 `x9/out/android-incoming-20261115-192820/`；`retained-all-logcat.txt`
+只读采集已保存于 `plj110/out/android-incoming-20261115-192820/`；`retained-all-logcat.txt`
 保留呼入开头，`retained-radio-logcat.txt` 开头已部分滚出，不能据后者否定前者。
 完整 `8901` 为 mask22/tx2a9a/72B，Android 实际 `8902` 为 mask02/同 tx/40B，
 approve100/u8=1、id102/u32=1、seq103/u32=100。
@@ -1581,7 +1583,7 @@ RIL `RmmCallControlCommonRequestHandler::requestDial` `0x381410..0x3817a0`：
 `getDomain` `0x387690` 的初值为 IMS-request bool ? 0 : 5；第二个 bool 为非紧急时直接返回该初值。
 `onHandleRequest` `0x380ebc..0x380ed8` 传入的第三个 `requestDial` bool/w4决定 IMS 请求分支；
 这不是“所有 domain0 都依赖网络状态”。`getEccPreferredDomain` `0x387a30` 仍查询运行状态；测得0
-**不代表所有卡/网络/拨号类型默认0，也不证明 iOS 已有 IMS 请求上下文**。本阶段 `x9cw_dial_profile` 由调用者显式提供，
+**不代表所有卡/网络/拨号类型默认0，也不证明 iOS 已有 IMS 请求上下文**。本阶段 `plj110cw_dial_profile` 由调用者显式提供，
 初始实现只接受 `{sim=1,address_type=2,call_type=1,domain=0,ecc_domain=0,clir=0}`；
 本文件末节记录后续已明确raw CLIR1/2的codec扩展，仍没有生产策略选择器。
 不把 QMI CallType 数值直接当 MIPC type，也不把 CNF result当通话状态或ID。
@@ -1652,12 +1654,12 @@ writer和RX均在现有MD worker，唯一物理writer不变、SMS ACK优先不�
 
 七字节CallList的其他字段、普通VOICE bootstrap/BindSubscription44/IND注册与运行profile/audio尚未完整核实。
 这是拨出state阶段的历史边界；当前明确VOICE03已触发注册/初始GET_STATUS（见上文），
-但仍不发CallList、不发布VOICE09，`x9c_dial_submit`仍没有生产admission调用者。
+但仍不发CallList、不发布VOICE09，`plj110c_dial_submit`仍没有生产admission调用者。
 原SMS/IMSA流不作本轮修改，也不把短信注册当语音可用。
 
 ### 2026-11-15 独立 MT state（编译完成，执行未验）
 
-新增 `x9cw_inbound_state`，不复用或推进 MO epoch：完整 `8901` 提供真实 native ID / sequence /
+新增 `plj110cw_inbound_state`，不复用或推进 MO epoch：完整 `8901` 提供真实 native ID / sequence /
 原 txid、已核实 SIM 路由，只记 pending，不把“收到 CMD”当作已许可或接听。
 同 native ID 的完整 `4901` / ECPI0、direction1、mode20 才进入 Apple INCOMING2；
 132/6 → CONVERSATION3；133 → END9，迟到0/132/6/133不复活。
@@ -1705,15 +1707,15 @@ MD新snapshot API和iOS observer接入，仅观察，不自动approve/answer/que
   同epoch/revision，且所有 CALL mutation slot 已消费，才退休 end/DIAL lease。END 单独、挂断CNF单独、
   超时、stale/error query 均不能退休。cleanup admission 暂无空slot时只等待，不重发 mutation；
   已发送 cleanup query 失效后 bounded hold，不做循环探针。
-- 这是已经接入 `x9c_request` 的具体挂断分发路径，不是新增 unused staging；但 **VOICE未发布、
+- 这是已经接入 `plj110c_request` 的具体挂断分发路径，不是新增 unused staging；但 **VOICE未发布、
   完整bootstrap/运行DIAL策略/CallList/语音音频仍缺，注册子集见上文，不能叫可用通话或最终镜像**。
-  新增人工回归源代码只编译，不执行。原件/派生asm只在 `x9/out/call-end-analysis/`。
+  新增人工回归源代码只编译，不执行。原件/派生asm只在 `plj110/out/call-end-analysis/`。
 
-- `x9/kernel/src/bsd/dev/x9_call_wire.h`：共用、freestanding C/C++ codec。
-- `x9/kernel/src/bsd/dev/x9_call_state.h`：完整progress/current parser、独立MO/MT reducer与dial join。
-- `x9/kernel/src/bsd/dev/x9_mipc_calls.inc`：独立 call inbox、CMD response owner。
-- `x9/kernel/src/bsd/dev/x9_mipc_bridge.inc`：严格动作白名单 / RX 分发 / 单 writer 接线。
-- `x9/kernel/src/iokit/Kernel/arm/X9Calls.inc`：独立MO/MT bounded observer + 未启用的异步staging；直接VOICE仍unsupported。
+- `plj110/kernel/src/bsd/dev/plj110_call_wire.h`：共用、freestanding C/C++ codec。
+- `plj110/kernel/src/bsd/dev/plj110_call_state.h`：完整progress/current parser、独立MO/MT reducer与dial join。
+- `plj110/kernel/src/bsd/dev/plj110_mipc_calls.inc`：独立 call inbox、CMD response owner。
+- `plj110/kernel/src/bsd/dev/plj110_mipc_bridge.inc`：严格动作白名单 / RX 分发 / 单 writer 接线。
+- `plj110/kernel/src/iokit/Kernel/arm/PLJ110Calls.inc`：独立MO/MT bounded observer + 未启用的异步staging；直接VOICE仍unsupported。
 
 CMD owner 状态：收到 → 已交付 → 显式许可排队 → 物理发送 → 结果可取 → 身份 tombstone。
 成功/失败都保留 tombstone 到 boot，不为同一个原始 txid 再发响应；payload 在物理 TX 完成后清零。
@@ -1735,19 +1737,19 @@ SMS ACK 优先、未决 mutation / late CNF、重复/变更 CMD、容量隔离�
 严格native白名单、原writer发送→fragmented/late CNF、不重发/不释放未确认mutation、
 物理失败及无ID确认。未发布VOICE守卫保持通过。
 
-测试输出：`x9/out/call-ios-bridge/host-tests/`；本轮原件反汇编、MD symbol JSON、编译日志也在该 `x9/out/call-ios-bridge/`。
+测试输出：`plj110/out/call-ios-bridge/host-tests/`；本轮原件反汇编、MD symbol JSON、编译日志也在该 `plj110/out/call-ios-bridge/`。
 没有将原件、调试数据或反汇编入 git。
 
-单对象验证使用 `Builder.compile_one()` 的真实 recipe，编 `X9Baseband.cpp.o` 和 `sweet_x9_gpu_dependencies.o`。
-第一次后者缺 gitignored `x9_mdota.inc`；从主 checkout 复制**现有**生成头后重编，两对象成功。
+单对象验证使用 `Builder.compile_one()` 的真实 recipe，编 `PLJ110Baseband.cpp.o` 和 `plj110_gpu_dependencies.o`。
+第一次后者缺 gitignored `plj110_mdota.inc`；从主 checkout 复制**现有**生成头后重编，两对象成功。
 没有运行 `Builder.compile()` / kernel link / boot pack / CI；没有修改 modem/NV/设备。
 
 本轮新增9项人工回归源码（合计33项含VOICE服务表守卫）及host QMI/client/clock stub；仅编译，没有执行。
 覆盖完整progress、ECPI序列、真实ID范围、数组/错误形状、查询revision fence、join、client删除/超时与pre-TX拒绝。
 `Builder.compile_one()` 第二次开始真正源码编译：C对象通过，C++对象因namespace类型不一致失败；
-将共享state header移到`X9Baseband.cpp`全局scope后两对象通过。最终收尾编译结果见NOTES。
+将共享state header移到`PLJ110Baseband.cpp`全局scope后两对象通过。最终收尾编译结果见NOTES。
 host `clang++ -c` 和header C11 `-fsyntax-only -Wall -Wextra -Werror`通过，不代表人工用例执行通过。
-日志/原始分析在gitignored `x9/out/call-outbound-compile/`、`x9/out/call-outbound-analysis/`，不入git。
+日志/原始分析在gitignored `plj110/out/call-outbound-compile/`、`plj110/out/call-outbound-analysis/`，不入git。
 
 ## 下一步的必要输入
 
@@ -1792,7 +1794,7 @@ Cryptex 中的 dyld cache 做了窄范围比较（12 个代码 slice + 7 个 own
   SipRegistrationConfig → `BambiClient::startRegistration1b7da884c` → AP
   `SipStack::startRegistration1b7d025e0`，不是 MD 代发或常量 Registered。
 
-可达生产修复仅限原 `x9q_send` NAS45 分支：旧代码先改 `c.sim_slot/next` 并清 registration
+可达生产修复仅限原 `plj110q_send` NAS45 分支：旧代码先改 `c.sim_slot/next` 并清 registration
 cache，再使用不能证明 host queue receipt 的普通 `p.send`。现在 NAS03/45 共用现有 bounded
 32-entry FIFO 和 per-client completed cache，45 保留原请求、txn、旧 SIM、目标 SIM、本地和真实
 QMUX generation；只有固定 Result45 **实际入 host queue** 后才换路由并重启后续 sample。
@@ -1809,12 +1811,12 @@ NAS03 未新增超时；DEL/真实 QMUX allocation 更换仍清理旧 owner，DM
 
 这是 **NAS bind 初始化前置的本地路由/回复修复**，不是 NAS 全部 bootstrap、MD IMS 注册、完整
 用户态 provider、Call admission 或 media-ready。普通 `Call::dial` 仍是前述 AP manager 的直接调用，
-`x9c_dial_submit` 仍无生产 caller，VOICE09 仍不公告；不能把这次45成功当成“最终修好通话”。
+`plj110c_dial_submit` 仍无生产 caller，VOICE09 仍不公告；不能把这次45成功当成“最终修好通话”。
 没有新增 SMS ready/ACK、设备操作、测试套件、人工向量或探针镜像。
 
-本轮实际生产 recipe `Builder.compile_one(X9Baseband.cpp.o)` exit0（34 条已有警告）；没有 link、
+本轮实际生产 recipe `Builder.compile_one(PLJ110Baseband.cpp.o)` exit0（34 条已有警告）；没有 link、
 boot pack 或上机验收。原件窄切片、cache 对比 JSON、`compile-bootstrap.py`、recipe result 和编译日志
-在 worktree 的 gitignored `x9/out/call-client-bootstrap/`，不提交 Apple/设备原件。
+在 worktree 的 gitignored `plj110/out/call-client-bootstrap/`，不提交 Apple/设备原件。
 
 ## 2026-11-16 通话 action 参数、深所有权与原 AP 漏路隔离
 
@@ -1952,7 +1954,7 @@ text/relay 要保留原字段 mutation，同时隔离其 MainQueue AP 发送；C
 
 ### 6. 本地取证与重放
 
-本轮 `x9/out/call-action-adapter/`（gitignored，原件 bytes 不入 git）：
+本轮 `plj110/out/call-action-adapter/`（gitignored，原件 bytes 不入 git）：
 
 - `typed-action-owned-contract.json`：全槽参数/owned/AP 隔离及缺边；
 - `callconfig-real-dtor.asm`、`config-copy-callers.asm`、`callconfig-dtor-xrefs.asm`；
@@ -1961,12 +1963,12 @@ text/relay 要保留原字段 mutation，同时隔离其 MainQueue AP 发送；C
   `options-local-symbols.txt`、`original-*.bin`：原 cache exports 与八处相符切片；
 - `write-owned-contract.py`、`root-query.py`、`macho-read.py`。
 
-原件仍存在时，在本功能树执行 `python3 x9/out/call-action-adapter/read-original-options.py`
-可重放限定 export/bytes 读取；`python3 x9/out/call-action-adapter/root-query.py
+原件仍存在时，在本功能树执行 `python3 plj110/out/call-action-adapter/read-original-options.py`
+可重放限定 export/bytes 读取；`python3 plj110/out/call-action-adapter/root-query.py
 f:0x1007cd508 f:0x100dcfbbc` 可重放 config 析构与同 destination cleanup。
 这都是离线文件读取，不触手机。
 
-复用既有 `x9/out/call-typed-actions/`、`call-typed-dial-context/` 与
+复用既有 `plj110/out/call-typed-actions/`、`call-typed-dial-context/` 与
 `call-provider-install/` 的已归档证据，不覆盖旧结论。本轮正式编译、CI、启动结果：
 均无；没有通话短信最终修复镜像。NOTES、合入和取证归档由 root 统一记录。
 
@@ -1976,7 +1978,7 @@ f:0x1007cd508 f:0x100dcfbbc` 可重放 config 析构与同 destination cleanup�
 完整初始化或通话修复。原件 SHA256 为
 `19fb2bc0c2b5532d8b4f8460779159277ebfe54930eff0be2198d9e871f5bdba`；
 34 组固定 ELF 切片、原始字节 hash、编号反汇编与 contract JSON 位于 gitignored
-`x9/out/call-profile-input/`。不拿其他 Android 版本的常量代替匹配设备 producer。
+`plj110/out/call-profile-input/`。不拿其他 Android 版本的常量代替匹配设备 producer。
 
 **MCL1 是卡类型，不是 NR capability。** 默认表 initializer `1b4384/1b4394/
 1b43cc..1b43e8` 确认 key1 名称 literal `0xf136c="RFX_STATUS_KEY_CARD_TYPE"`、
@@ -2036,7 +2038,7 @@ MCL Messenger `1e7a0c..58` 用同 slot manager，clone message+70，按 key+68 �
 `1dd5d4..dc` 赋原值，同值保留原 owner。只有真实 reset 生命周期最终得到 **MCL72=int0**
 后，才能应用上节已证的“104所有分支返回0”；不把 queue transfer 当网络/IMS/media-ready。
 
-当前 `X9Calls.inc` 的 VOICE03 注册后 baseline query 已有自己的 token/result/native-empty
+当前 `PLJ110Calls.inc` 的 VOICE03 注册后 baseline query 已有自己的 token/result/native-empty
 严格门，可提供桥自身的 owned successful-empty 事件，但不能声称现有 baseline_known
 本身已包含 Android AP72/MCL72 manager lifecycle。Android matching UI/framework 的
 **拨号意图→raw CLIR1/2 producer 仍缺**：retained AIDL Parcel 只证 int 字段，原 Rtm/Rmm
@@ -2044,7 +2046,7 @@ consumer 与 Apple 两套枚举已闭不代表该缺边已闭。本轮不开放�
 接口，不新增设备抓取、探针、测试或镜像，不将静态进度描述为生产修复。
 
 本机精确重读：仓库根执行
-`python3 x9/out/call-profile-input/read-original-profile-input.py`；该脚本先核对上述原件 SHA，
+`python3 plj110/out/call-profile-input/read-original-profile-input.py`；该脚本先核对上述原件 SHA，
 只读固定 VA，写同目录的 `profile-input-original-proof.json`、`*.original-code.bin` 与
 `*.numbered.asm`。结论/边界在 `call-profile-input-contract.json`；实际 source head 与
 branch 记录在 proof JSON 中。原始与衍生设备字节均不提交 git。
@@ -2076,8 +2078,8 @@ owner 已收束；不凭缺 start 日志断言未启动，也不把 open 当 DSP
 mutation，因此未改码、未编译/pack/上机，不把该静态收束称作最终音频修复。
 
 原件窄范围、relocations、原日志行号与边界保留在 gitignored
-`x9/out/voice-hostless-route/hostless-production-boundary.json`；只读复提命令
-`python3 x9/out/voice-hostless-route/read-hostless-owner.py`。下一仅从真实缺失输入
+`plj110/out/voice-hostless-route/hostless-production-boundary.json`；只读复提命令
+`python3 plj110/out/voice-hostless-route/read-hostless-owner.py`。下一仅从真实缺失输入
 或可达生产连接继续，不重复已闭范围、旧镜像、人工向量或未变更内核构建。
 
 ## 2026-11-16 生产装载入口收束：能复用的安装链与首缺 caller
@@ -2088,11 +2090,11 @@ typed/action/broker 原件切片。**缺的是连接代码和 owned 输入 produ
 
 可复用的具体 own-code 安装链已经在生产源码中：
 
-1. `x9/build/build.py:304..312` 调用 torch/camera builder；
-   `x9/torch/build.py` 用 Xcode iPhoneOS SDK 编译、ad-hoc 签名 arm64 iOS16 dylib，
-   生成 hash-addressed root 路径和 `generated/x9_torch_bridge.inc` 的 embed 数据。
+1. `plj110/build/build.py:304..312` 调用 torch/camera builder；
+   `plj110/torch/build.py` 用 Xcode iPhoneOS SDK 编译、ad-hoc 签名 arm64 iOS16 dylib，
+   生成 hash-addressed root 路径和 `generated/plj110_torch_bridge.inc` 的 embed 数据。
 2. `kern_exec.c:8817..8820` 在 PID1 启动 launchd 前调用 torch/camera install；
-   `x9_torch_install.inc` 经既有 `x9_bbfw_write/equal` 发布/核对自有库，
+   `plj110_torch_install.inc` 经既有 `plj110_bbfw_write/equal` 发布/核对自有库，
    拒绝未知现存文件或 symlink，要求明确 opt-in 和可写原生 UFS 根盘。
 3. `kern_exec.c:5838..5842` 的 exec 环境插入点调用现有 helpers；
    torch/camera **只匹配 `/usr/sbin/mediaserverd`**，AppSync 仅匹配其三个
@@ -2113,10 +2115,10 @@ MachServices，但没有 DYLD injection 环境。这是**持久配置观察**，
 加载证明。仓库没有 Call runtime builder/embed/env 集成或 typed factory/action
 替换实现；不能把 mediaserverd/AppSync 模式已存在写成“CommCenter adapter已加载”。
 
-**首缺可达 caller 已落到当前代码：** `X9Calls.inc:372` 的
-`static x9c_dial_submit(slot,req,len,profile)` 只有定义，没有生产调用。
-现有 `X9QMIAT.inc:780 → X9Calls.inc:451 x9c_request` 仍只接44/03/21，
-20落 `UNSUPPORTED`。`x9_call_wire.h` 的 measured SIM2 profile validator 不是
+**首缺可达 caller 已落到当前代码：** `PLJ110Calls.inc:372` 的
+`static plj110c_dial_submit(slot,req,len,profile)` 只有定义，没有生产调用。
+现有 `PLJ110QMIAT.inc:780 → PLJ110Calls.inc:451 plj110c_request` 仍只接44/03/21，
+20落 `UNSUPPORTED`。`plj110_call_wire.h` 的 measured SIM2 profile validator 不是
 真实用户意图/卡路由 producer；普通 QMI20 也不携带原 typed UUID/clientId 与
 per-subscription broker context/epoch 的绑定。因此只安装 dylib 并不能补出
 `typed action → owned user context → 现有 broker → admitted kernel dial`。
@@ -2128,7 +2130,7 @@ admission 和匹配 terminal event 返回路径；不能用默认 profile、派�
 故未改 loader/内核，也未编译、运行测试、操作设备或生成 boot.img。
 
 源码位置/引用及挂载 job 摘录保留在 gitignored
-`x9/out/call-production-connect/{production-connect-source.json,production-entry-refs.txt,commcenter-launch-entry.json}`；
+`plj110/out/call-production-connect/{production-connect-source.json,production-entry-refs.txt,commcenter-launch-entry.json}`；
 NOTES 与归档由 root 统一记录。
 
 ## Android 拨号意图 producer 的首个缺失原件（2026-11-16）
@@ -2155,9 +2157,9 @@ Telecom metadata 中虽有 `com.android.phone`/`com.android.contacts`，但没�
 通话要求、探针、测试、编译或生产代码改动；**matching intention→raw CLIR 缺边保持阻断**，
 不开放默认0或新增 unused profile 准入。父代理统一安排后续输入，不要求用户此刻操作。
 
-证据与 source SHA/head 在 gitignored `x9/out/dial-intent-input/dial-intent-input-proof.json`，
+证据与 source SHA/head 在 gitignored `plj110/out/dial-intent-input/dial-intent-input-proof.json`，
 文件名快照在 `bounded-artifact-inventory.json`；重读现存 metadata 使用
-`python3 x9/out/dial-intent-input/inspect-retained-intent-input.py`，不重新扫描或接触设备。
+`python3 plj110/out/dial-intent-input/inspect-retained-intent-input.py`，不重新扫描或接触设备。
 
 ## 2026-11-16 SMS 当前生产链复核：版本与最终验收边界
 
@@ -2167,14 +2169,14 @@ WMS 初始化→真实 per-SIM host-ready；WMS20→605 token→唯一 writer→
 这些路径已有生产调用者，不是 staging API；本轮未发现新的、有独立原件依据的 codec/dispatch
 矛盾，未重跑已修 queue/malformed/lifecycle 类，不为“补全”制造成功 ACK、ready 或重发行为。
 
-物理 writer 的精确定义仍须保留：`x9_modem_s3.inc:34..75` 的 result0 在 AP CCCI ring 完整
+物理 writer 的精确定义仍须保留：`plj110_modem_s3.inc:34..75` 的 result0 在 AP CCCI ring 完整
 写入、barriers 与 producer-index commit 之后返回，pending doorbell BUSY不再重复通知。
-它经 `x9_mipc_bridge.inc:531..534` 推进 ACK result；**不是新增的 modem 侧确认、数据库提交或
+它经 `plj110_mipc_bridge.inc:531..534` 推进 ACK result；**不是新增的 modem 侧确认、数据库提交或
 对端送达证明**，本轮也没有捕获新的物理 result0。
 
 旧319的 SIM2 token703/txn27→modem CNF是历史运行观察；其 boot.img/source 未对齐，
 不能套用当前 HEAD 或最新 NAS45 kernel。旧220的来信 token1、Android 的601/602/605/606/
-8601/8602形状也不能拼成当前 iOS 同一样本成功。主 `x9/out` 限定目录/文件名盘点仍未找到
+8601/8602形状也不能拼成当前 iOS 同一样本成功。主 `plj110/out` 限定目录/文件名盘点仍未找到
 可认定为当前同 token 的 Messages 成功 record/COMMIT→重开显示、相关物理 ACK与WMS37完成，
 或 MO 对端收到证据；空 grep/带 `stored` 的无关进程日志不证明短信成功或失败。
 
@@ -2182,14 +2184,14 @@ WMS 初始化→真实 per-SIM host-ready；WMS20→605 token→唯一 writer→
 保存成功、重开持久化和 ACK，以及 MO 对端确认；既有 Apple 静态 SQL success 分支不替代它。
 本轮不要求新抓手机，不读取个人短信数据库；无生产 delta便不重编旧产物，不出探针或最终镜像。
 当前源码精确行号、旧证据资格与限定盘点在 gitignored
-`x9/out/sms-production-audit/current-sms-final-evidence-boundary.json` 及同目录；仅新增此短小节，
+`plj110/out/sms-production-audit/current-sms-final-evidence-boundary.json` 及同目录；仅新增此短小节，
 无源码修改、编译、测试/人工向量或设备操作，完整短信验收仍未完成。
 
 ## 2026-11-16 matching Java 拨号 producer：显式 CLIR 与 per-sub 来源（仅静态）
 
 此前缺失的同版 Java 原件现已只读提取，build 为 Android17
 `CP2A.260605.016/B.46c413f-20895a6-20bdbdd`；raw/hash/ADB command 的权威记录在
-`x9/out/android-call-inputs-20261116-092442/files-manifest.json`，不重算原件 hash。
+`plj110/out/android-call-inputs-20261116-092442/files-manifest.json`，不重算原件 hash。
 本节只收束已有 ASC 反编译与 refs，**没有原 DEX code_item 偏移/opcode 复核或运行证明**；
 下列 `*.java:L..L` 都是保留反编译文件的行号，不冒充原字节地址。
 
@@ -2218,10 +2220,10 @@ WMS 初始化→真实 per-SIM host-ready；WMS20→605 token→唯一 writer→
   constructor phoneId 并据此选 HIDL/AIDL service（`1569..1572,1762..1772,1848..1858`）。
   这不是当前 subscription/SIM/native epoch 或 handover 后绑定已经闭合。
 
-证据在 `x9/out/dial-java-producer/matching-java-producer-final.json`；已有命令产物为
+证据在 `plj110/out/dial-java-producer/matching-java-producer-final.json`；已有命令产物为
 同目录 `get-*.stdout/stderr`、`tel-getclirmode-refs.txt`、`ims-dial-refs.txt` 等。
 `replay-commands.txt` 明标重建 recipe 而非历史 argv/exit；本轮未重跑 ASC、扩大扫描或触设备。
-fresh `x9/out/call-owned-runtime/` 的 CLIR/OIR 零命中亦不证明 raw0。仍缺实际 default 实现/值、
+fresh `plj110/out/call-owned-runtime/` 的 CLIR/OIR 零命中亦不证明 raw0。仍缺实际 default 实现/值、
 完整可达 iOS owned producer/backend 与最终事件/媒体验收；无生产源码、测试、编译、CI/镜像，
 VOICE09 保持关闭，不新增 unused API、默认 profile 或开放拨号准入。
 
@@ -2255,7 +2257,7 @@ matching `telephony-common.jar:classes.dex` 的四个原 `code_item` 已独立�
 `getFeature`选择分支及 tracker implementation，再核其 default 方法和运行分支。
 保留的 main/radio log没有本次 factory/default 搜索的决定性输出，不能推断成功或失败。
 
-原件解码、位置 JSON、ASC输出和实际命令在 `x9/out/call-clir-selected/`。
+原件解码、位置 JSON、ASC输出和实际命令在 `plj110/out/call-clir-selected/`。
 初次原 DEX parser 因 Android17 hidden-API metadata enum4 不受支持而 exit1；
 仅在 decoder 中保留未知注解的 numeric value 后 exit0，原 archive/DEX bytes未改变，
 每条输出指令均核对其原 offset/raw bytes。不将 metadata workaround 当 runtime 策略。
@@ -2295,7 +2297,7 @@ scene0的 `.rodata+3d38` 首byte **14(hex)** 使dispatch到 `.text+b758`：
 loader/core-total、scene0实跑task-info8B和可归属DSP receipt，之后仍需通话时
 DAPM/mixer选择、独立USIP_PHONECALL及iOS BasebandVoice双向I/O；不写猜测路由。
 精确原件资格、section/行号索引和缺口在gitignored
-`x9/out/voice-dsp-payload/{final-dsp-contract.json,final-evidence-index.md}`；
+`plj110/out/voice-dsp-payload/{final-dsp-contract.json,final-evidence-index.md}`；
 只重读已有证据即可复核，不接触设备或旧备份。本轮仅docs，无production delta、
 测试、编译、CI、boot pack或上机；VOICE09不因静态收束开放。
 
@@ -2331,13 +2333,13 @@ Gsm ACK `0x1f2ccc` → `resultToCause 0x1f2bb4`：`-1/1→0`、`3→0xd3`、其�
 
 selected 未保存完整 try/exception-handler 表，ASC Java 有类型/控制流失真；raw helper Java
 还漏掉 selected 中 URI-error 分支。因此不补猜完整异常条件、provider transaction COMMIT 或 IMS 契约。
-fresh 日志现位于主 `x9/out/call-owned-runtime/`；既有窄筛初始化/SMS ACK为0 hits，窗口09:15后，
+fresh 日志现位于主 `plj110/out/call-owned-runtime/`；既有窄筛初始化/SMS ACK为0 hits，窗口09:15后，
 不能据此判未初始化/失败；旧 Java/IMS owner 活动也不能拼成本次短信接收成功。
 既有 kernel memory-full D3 映射与此静态分支吻合，无新独立 codec/dispatch 矛盾，不造 ready/ACK。
 **Android raw 接收 ACK 不能替代 iOS 验收：** 仍需当前 image/source 对齐的同 token Messages
 COMMIT、重开持久化、相关物理 ACK/WMS完成，以及 MO 对端收到；本次没有 production delta 或镜像。
 原偏移、标签边界与逐条只读 `cat/sed` 入口在 gitignored
-`x9/out/init-sms-java/matching-sms-final-contract.json`；root 统一归档/交接，无编译、CI 或上机结果。
+`plj110/out/init-sms-java/matching-sms-final-contract.json`；root 统一归档/交接，无编译、CI 或上机结果。
 
 ## 2026-11-16 actual personality 更新、typed Client 输入与退休边界
 
@@ -2432,17 +2434,17 @@ controller removed `1f2e69980` 的+a0/+a8真实槽分别为
 不能仅按clientId或Call地址建立native epoch，不以强owner寿命代替当前record绑定有效性。
 这是一条条件化原件控制流证明，**不是实机已发生移除/re-add或late event误投的观察**。
 
-证据都在 `x9/out/call-context-producer/`。`qualified-client-targets/original-client-proof.json`
+证据都在 `plj110/out/call-context-producer/`。`qualified-client-targets/original-client-proof.json`
 含9个前次成功比较的保留raw范围、此次唯一新增的isPresent text、7个data范围及3个新ABI目标；
 第一次client pass因误给predicate猜名而exit1，未覆盖raw，resume只使用保留的9个text，
 读新predicate/目标并核对原vtable rebase后 **exit0**。两个空objdump输出和此前short-VA查询
-均保留为invalid，不用于结论。维护工具 **`x9/tools/call_context_evidence.py`** 消除scratch
-import依赖，支持独立producer/queue/client模式，只允许NEW `x9/out`输出；本轮只静态syntax
+均保留为invalid，不用于结论。维护工具 **`plj110/tools/call_context_evidence.py`** 消除scratch
+import依赖，支持独立producer/queue/client模式，只允许NEW `plj110/out`输出；本轮只静态syntax
 parse，未为了维护版本重跑已闭范围。需要重放时从主目录使用已有root mount，例如：
 
 ```sh
-python3 x9/tools/call_context_evidence.py --mode queue --out x9/out/<唯一名>
-python3 x9/tools/call_context_evidence.py --mode client --out x9/out/<另一个唯一名>
+python3 plj110/tools/call_context_evidence.py --mode queue --out plj110/out/<唯一名>
+python3 plj110/tools/call_context_evidence.py --mode client --out plj110/out/<另一个唯一名>
 ```
 
 本轮未修改生产call/SMS行为、运行测试/构建/CI或操作设备。下一真正接线仍是owned
@@ -2462,14 +2464,14 @@ record→logical binding/MD epoch→profile/admission→匹配typed终态；不�
 不经key124覆盖，Rmm `387fb0` 的`*82`与ECC分支也不适用，原值进入108/u8。
 selected vendor factory/default仍缺失，但不能把这个独立缺口扩大成“显式1/2也只能丢弃”。
 
-当前代码的陈旧限制是 `x9cw_dial_profile_valid` 要求clir==0，且encoder无条件写108=0。
+当前代码的陈旧限制是 `plj110cw_dial_profile_valid` 要求clir==0，且encoder无条件写108=0。
 现修复**既有函数**，没有新增unused profile API或生产caller：
 
 - profile validator接受已由调用者明确拥有的Android raw0/1/2；0仅保留已有capture子集，
   **不增加missing/vendor/network-default选择规则**。
-- `x9cw_dial` 在改写output前先copy scalar profile，验证同一个local snapshot后逐字段序列化，108取真实
+- `plj110cw_dial` 在改写output前先copy scalar profile，验证同一个local snapshot后逐字段序列化，108取真实
   `route.clir`，不硬编码0。原号码own-copy/同buffer规则、route/type/domain/ecc-domain约束保持。
-- 物理writer上游既有 `x9cw_native_dial` 同步接纳mandatory108/u8的0/1/2，仍要求
+- 物理writer上游既有 `plj110cw_native_dial` 同步接纳mandatory108/u8的0/1/2，仍要求
   相同tag/order/width/decimal/NUL/padding和其余四个measured字段；大于2失败，不截断成byte0。
 - QMI号码parser仍拒绝额外CLIR/未知字段；**并未从QMI的缺字段或者Call+08/+09猜raw值**。
   默认/Apple typed privacy转换、完整owned route与binding仍须真实producer。
@@ -2477,14 +2479,14 @@ selected vendor factory/default仍缺失，但不能把这个独立缺口扩大�
 这是现有encoder与native validator的功能扩展，**不是已接通iOS显式隐藏/显示号码**。
 其0分支保持原包；1/2分支在现有40byte scalar tail中只改变108的value，号码不插入prefix。
 无新通话类型、SIM0或domain选择，没有改registration、lease、token、epoch、terminal或SMS路径。
-`X9Calls.inc::x9c_dial_submit` 仍无生产caller，VOICE09未公告，不能由codec成功授予REGISTERED。
+`PLJ110Calls.inc::plj110c_dial_submit` 仍无生产caller，VOICE09未公告，不能由codec成功授予REGISTERED。
 
 测试源只补上显式1/2与无效3/0x100的期望，**本轮未执行任何测试脚本/套件或人工向量**。
 固定输入 `prepare-local.py --check` exit0；仅按正常recipe编译实际消费者
-`X9Baseband.cpp.o` 与 `sweet_x9_gpu_dependencies.o`。首次源码与review后先copy再验证的最终r2源码
+`PLJ110Baseband.cpp.o` 与 `plj110_gpu_dependencies.o`。首次源码与review后先copy再验证的最终r2源码
 分别编译，均为 **exit0，两项True，34/251 warnings**；第二次对应真实源码变化，不是产物复检。
 输入为 `aad2b3ab`＋各次codec diff，首次记录
-`x9/out/call-profile-producer/{source-head.txt,source-input.diff,compile-command.txt,
+`plj110/out/call-profile-producer/{source-head.txt,source-input.diff,compile-command.txt,
 compile-recipe.py,single-compile.log,compile-exit.txt,compile/recipe-results.json}`。
 最终r2记录为同目录 `source-input-r2.diff/compile-recipe-r2.py/single-compile-r2.log/
 compile-exit-r2.txt/compile-r2/recipe-results.json`，原session29457已实际取得exit0。
@@ -2498,7 +2500,7 @@ owned producer，而不是为此小修复开放默认profile或重复收集已�
 前节旧update切片只能证明model先写`+28/+30`强PersonalityInfo，再调用`+58`对象的
 virtual+10；它不能给该对象命名为observer。本次只新增ctor/config范围，复用旧update raw，
 不重采getter、tracker/queue或CallList。当前root/cache原件资格见
-`x9/out/call-owned-next/record-observer/qualified-r4/original-config-proof.json`，实际 **exit0**。
+`plj110/out/call-owned-next/record-observer/qualified-r4/original-config-proof.json`，实际 **exit0**。
 
 ### 输入与具体 addresspoint
 
@@ -2533,13 +2535,13 @@ ABSOLUTE kind**。失败目录和最初`--macho`忽略范围的巨大输出保�
 契约/命令/失败边界为同目录 `model-config-contract.json/commands.txt/
 reader-failure-and-resume.txt`；原source-head仍`aad2b3ab`，不以事后维护提交替换。
 
-维护 **`x9/tools/call_context_evidence.py --mode config`** 只读8个新text、1个data槽与system
+维护 **`plj110/tools/call_context_evidence.py --mode config`** 只读8个新text、1个data槽与system
 image/export，使用原slide chain及具体update/vtable真export检查，不执行旧producer/client/
 queue范围。维护版仅静态Python syntax和diff review，**本次实际原件资格来自scratch reader，
 未为维护版重新采样**。未来在主checkout已有root mount上，用NEW目录可独立重放：
 
 ```sh
-python3 x9/tools/call_context_evidence.py --mode config --out x9/out/<唯一新目录>
+python3 plj110/tools/call_context_evidence.py --mode config --out plj110/out/<唯一新目录>
 ```
 
 这不是production provider/hook。下一仍要真实typed action的同owned record/revision关联到
@@ -2548,16 +2550,16 @@ record变更通知。**VOICE09保持关闭，VOICE20无生产caller**，完整�
 及当前Messages持久化、物理ACK、MO对端验收仍未完成。
 
 同轮短信源码审查仅排除一条猜测缺口：`release_pending`槽不被分配，DEL_CLIENT先完成
-`x9m_del`清旧订阅/local generation更新，再清pending2；MT enqueue亦拒绝pending/unused。
+`plj110m_del`清旧订阅/local generation更新，再清pending2；MT enqueue亦拒绝pending/unused。
 所以没有显式generation形参本身不足以证明跨client发布，不补无据API/ACK/ready。
-精确链记录在 `x9/out/sms-owned-next/owner-boundary.txt`；没有短信production delta或新实机结果。
+精确链记录在 `plj110/out/sms-owned-next/owner-boundary.txt`；没有短信production delta或新实机结果。
 
 ## 2026-11-16 普通 factory 的 Client 基类与逐动作强 pair 关联
 
 本次只新增两个原件 RTTI，共 **40B**，以及 exact typeinfo name、必要 libc++abi
 export/slide 元数据；复用已有 ctor、factory、Client lookup 与 action caller raw，
 不重采 getter/queue/Config/CallList。实际原件资格 **exit0，0旧text/0新text**，见
-`x9/out/call-context-join/qualified-r1/original-client-adjustment-proof.json`。
+`plj110/out/call-context-join/qualified-r1/original-client-adjustment-proof.json`。
 
 ### 原 Client → ClientHandle 的实际 adjustment 为 0
 
@@ -2602,12 +2604,12 @@ strong Client 成功只证明本次对象寿命；相同 UUID/clientId 不证明
 所以真实同步接线输入是 **原 UUID/CallInfo + 本次 ClientHandle strong pair +
 本次返回 CallHandle strong pair**；仍不能从 strong Client 恢复另有 owner 的 PBI。
 controller/model 的独立 PBI 原件资格另见
-`x9/out/call-record-snapshot/qualified-instance-r1/original-instance-proof.json`，
+`plj110/out/call-record-snapshot/qualified-instance-r1/original-instance-proof.json`，
 不把两个强 pair 或 clientId 相等当作同动作 record 的原子快照/退休 fence。
 逐动作同 owned record 与真实状态更新/退休顺序仍须接实证 producer，
 不新增假 revision/native epoch、默认 profile 或 unused API。
 
-完整窄契约/执行命令在 `x9/out/call-context-join/typed-context-join-contract.{json,txt}`
+完整窄契约/执行命令在 `plj110/out/call-context-join/typed-context-join-contract.{json,txt}`
 与 `commands.txt`。本次没有生产行为改动、编译、测试/人工向量、CI、设备操作或 boot pack；
 **VOICE09仍关闭，完整通话短信目标未完成**。
 
@@ -2616,7 +2618,7 @@ controller/model 的独立 PBI 原件资格另见
 本轮只新增读取十个有具体符号边界的 nanoMIPS 函数（共2802B），以及 prefix24B、
 selected dispatch entry2B、format5B；复用旧 Apple privacy/CT、Android Java producer、
 Rtm/Rmm 与 `mipc_call_dial_req` 切片，**不重采旧范围，也不扩大到其它 CLIR 控制**。
-源为固定 `.local/x9/modem/parts/modem_a.img`，ROM VA90000000对应文件offset200。
+源为固定 `.local/plj110/modem/parts/modem_a.img`，ROM VA90000000对应文件offset200。
 原件切片与派生asm分开保存，十个函数的 decoder 均为 **exit0**；不是设备执行或通话成功。
 
 ### 从原108到真实 handler，而非凭函数名选消费者
@@ -2654,12 +2656,12 @@ prefix和原号码；正常长度门后`913a145c..60`将结果交给 `l5_strncpy
 special-case拦截、ECC支路、default getter的下游策略与当前网络效果不在本轮新增scope内；
 不把这条受门控prefix分支描述为所有拨号均无条件执行。
 
-现行 `x9_call_wire.h` 对明确raw1/2保值、非Apple枚举cast的注释没有可证错误，只补上
+现行 `plj110_call_wire.h` 对明确raw1/2保值、非Apple枚举cast的注释没有可证错误，只补上
 上述实际MD prefix与zero/default边界；**没有行为变更、映射API、生产provider或默认值**。
 Apple `Call+9/+8`的(1,1)/(1,0)/(0,0) SIP效果已由前节证明，但不能把它们按字节互抄成
 Android raw，也不能从prefix观测反推完整Apple策略/route准入或隐藏/显示的网络验收。
 
-原件及紧凑契约为主checkout `x9/out/call-profile-input-next/` 的
+原件及紧凑契约为主checkout `plj110/out/call-profile-input-next/` 的
 `privacy-input-contract.json`、`new-md-*-ranges.json`、`*.original.bin`、`*.numbered.asm`
 及四个 `read-md-*-ranges.py`。这些scratch reader按显式新范围读取；已有旧原件身份仅引用，
 本轮未重新hash全ROM。matching Java `ImsCallProfile` 的附带ASC结果仅作为未opcode-qualified
@@ -2672,7 +2674,7 @@ Android raw，也不能从prefix观测反推完整Apple策略/route准入或隐�
 不重采 model/config getter、manager queue 或旧 Call action。维护 reader 的
 `instance`、`factory` 两模式分别实际 **exit0**：前者2个新text/2个真export，
 后者1个新text/3个当前root原indirect-symbol import。原件证据与命令在
-`x9/out/call-record-snapshot/`；这不是已安装的provider或运行准入。
+`plj110/out/call-record-snapshot/`；这不是已安装的provider或运行准入。
 
 ### Controller 独立拥有 PBI 与 Model
 
@@ -2719,8 +2721,8 @@ loaded指针/安装选择，也没有把此创建动作与后续每个CallFactor
 维护重放需已有只读root/cache、capstone与NEW输出目录：
 
 ```sh
-python3 x9/tools/call_context_evidence.py --mode instance --out x9/out/<新目录一>
-python3 x9/tools/call_context_evidence.py --mode factory --out x9/out/<新目录二>
+python3 plj110/tools/call_context_evidence.py --mode instance --out plj110/out/<新目录一>
+python3 plj110/tools/call_context_evidence.py --mode factory --out plj110/out/<新目录二>
 ```
 
 本轮实际执行的是维护reader的新增模式，未为旧producer/queue/client/config模式重采；
@@ -2730,7 +2732,7 @@ own-copy当前record和Client，联结本次CallInfo/UUID并跨实际record更�
 
 ## 2026-11-16 合法 changed duplicate：03/21 保留首终态 owner
 
-现行生产 `X9Calls.inc` 修复两条确切同 transaction 分支，不改44或MD mutation：
+现行生产 `PLJ110Calls.inc` 修复两条确切同 transaction 分支，不改44或MD mutation：
 
 - **21**：已接受txn78/id7后，合法txn78/id8曾因旧ID比较失败得到BUSY；原query/905
   owner继续处理906，又可返回同txn成功。现在同slot/local generation/txn且原binding与
@@ -2739,7 +2741,7 @@ own-copy当前record和Client，联结本次CallInfo/UUID并跨实际record更�
   首terminal（已queue或本地保留）；pending changed决定首ARG的行为不变，fresh txn92
   仍能拥有独立disable。这不是永久txn缓存，也不扩展generic malformed repeat保护。
 
-实际`bb_x9_call_result`在`x9/baseband/qcom/baseband/coachz_baseband.cpp:1528..1560`，
+实际`bb_plj110_call_result`在`plj110/baseband/qcom/baseband/coachz_baseband.cpp:1528..1560`，
 仅success受原deadline约束，error仍可receipt；故本次没有根据fixture推测修改deadline。
 DEL仍只清host结果/route并保留selected/physical-uncertain MD token/epoch，真实END后新owned
 empty snapshot及无busy才退休；没有从906成功构造END、idle、REGISTERED或媒体能力。
@@ -2747,9 +2749,9 @@ empty snapshot及无busy才退休；没有从906成功构造END、idle、REGISTE
 新增两个宿主fixture源码断言（`ios_end_changed_duplicate`、`handover_completed_changed`）
 仅`clang++ -c` **exit0**，**未执行**。生产head`90079648`的实际Baseband对象 **exit0**；
 正常完整kernel **98/98对象、link/strip exit0**，产物
-`x9/out/x9-call-duplicate-owner-20261116/kernel.development.sweet`，未boot pack/上机。
-精确源审/fixture编译材料归档为`x9/out/call-terminal-audit/`，root对象命令/日志在
-`x9/out/call-context-capture/`。VOICE09仍关闭、VOICE20无生产caller，完整功能未完成。
+`plj110/out/plj110-call-duplicate-owner-20261116/kernel.development.plj110`，未boot pack/上机。
+精确源审/fixture编译材料归档为`plj110/out/call-terminal-audit/`，root对象命令/日志在
+`plj110/out/call-context-capture/`。VOICE09仍关闭、VOICE20无生产caller，完整功能未完成。
 
 ## 2026-11-16 同 CTMessage 的 GUID 选择与转换内 ACK：不等于保存成功
 
@@ -2779,7 +2781,7 @@ selected string x21传给真export **`CFDictionarySetValue186e80b34`**。
 返回当SQL COMMIT、数据库重开显示或WMS37的物理ACK收据，更不能说保存无条件成功。
 
 原bytes、pagechain、exact selector/export、五次命令/exit与窄合同保存在主
-`x9/out/sms-guid-owner/{identity-contract.json,executed-commands.txt,read-guid-owner.py}`
+`plj110/out/sms-guid-owner/{identity-contract.json,executed-commands.txt,read-guid-owner.py}`
 及`metadata-r1/convert-r1/keys-r1/targets-r1/exports-r1/`。`convert-r1`复用首metadata，
 未为已闭metadata/receive/SQL重采；独立review只读已有证据。没有生产SMS行为修改、测试、
 设备/数据库读取、镜像复检或ready/ACK伪造；强Model到通知ID和当前Messages最终验收仍另缺。
@@ -2828,10 +2830,10 @@ weak-lock后的manager delegate+38强pair及PersonalityID传入factory+30；原c
 及本次CallInfo/UUID关联，不新增无caller adapter、snapshot或installer API，也不把可变PBI、
 controller counter/clientId或44成功当record revision/native epoch。
 
-紧凑契约、retained原件及原命令归档为`x9/out/call-context-capture-review/`的
+紧凑契约、retained原件及原命令归档为`plj110/out/call-context-capture-review/`的
 `selection-owner-contract.{json,txt}`、`qualified-selection-r1/original-selection-proof.json`和
 `qualification-wrapper-result.txt`（保留原source-head/采集路径）。维护重放入口为
-`python3 x9/tools/call_context_evidence.py --mode selection --out x9/out/<新目录>`；
+`python3 plj110/tools/call_context_evidence.py --mode selection --out plj110/out/<新目录>`；
 r1之后exact ctor export、C1 operands、page-chain末节点及system load-command size/end
 guard仅静态AST parse/diff review，**没有重跑reader或旧模式、测试、编译、CI、boot/设备动作**。
 
@@ -2872,7 +2874,7 @@ callback、nested continuation和必要selector/class/helper资格。六次窄�
 **retain-copy ABI推断**，不是全部strong-owner copy均已证明。capture槽offset、真实
 selector/class、callback x1→已资格retain_x1→returned x19和typed class gate不依赖这些helper命名。
 
-主 **`x9/out/sms-dictionary-owner/`**保留raw/pagechains、`reads.json`、六次命令/log/exit、
+主 **`plj110/out/sms-dictionary-owner/`**保留raw/pagechains、`reads.json`、六次命令/log/exit、
 `dictionary-owner-contract.json`和`metadata-erratum.txt`。历史`continuation-r1/proof.json`
 的`callback.origin`误写外层method `3b50/3b5c`，**正确来源是外层callback的3d90..3da0**；
 原proof未覆盖。历史targets里未命名helpers以独立helper-export proof补证。
@@ -2934,10 +2936,10 @@ UUID的强身份关联**；旧Call只own UUID/clientId、不pin强Client/record�
 dispatchcaller、queue interleaving、native epoch/retirement及设备loaded backend仍未资格。
 本轮不新增无caller capture/provider/installer API，不宣称完整snapshot或通话功能完成。
 
-原件、每次实际command/exit和窄合同位于`x9/out/call-action-owner/`的
+原件、每次实际command/exit和窄合同位于`plj110/out/call-action-owner/`的
 `action-record-owner-contract.{json,txt}`与五个`qualified-*-r1/`（保留原source-head及
 采集路径，整合时只归档、不重采）。维护入口为
-`python3 x9/tools/call_context_evidence.py --mode <上述五模式> --out x9/out/<新目录>`，
+`python3 plj110/tools/call_context_evidence.py --mode <上述五模式> --out plj110/out/<新目录>`，
 依赖当前既有root mount及本仓库固定`.local`输入；每次必须用fresh out。
 收束仅做reader可读性清理、AST parse和diff检查，**没有重跑reader/旧模式、测试、编译、
 CI、设备、mount/数据库或构建后镜像二次检查**。
@@ -2954,7 +2956,7 @@ duplicate fixup和最小28B header的fail-closed guard；这些最终维护改�
 END路径的source interleaving，不是实机复现，也不靠clientId/PBI/record getter猜测。
 
 现在END job从现有bound context捕**actual `c.bridge_generation`**，与QMI-local
-`generation`分开。`x9_md_mipc_call_end_submit`必须带原local port/node/allocation与
+`generation`分开。`plj110_md_mipc_call_end_submit`必须带原local port/node/allocation与
 absolute64-bit deadline，并own-copy native target和host scalar。成功admission把它们
 保存在同一个native token槽；原native epoch/revision/ID/SIM检查仍在MD锁下。
 
@@ -2968,14 +2970,14 @@ absolute64-bit deadline，并own-copy native target和host scalar。成功admiss
   CNF、不TX、不重发。submit失败且host已失效/到期由原reply owner决定NOT_READY。
 - **state2已selected/partial**仍不可撤销，释放/超时后的原905继续排空real CNF；只有
   原native END＋owned empty＋drained slots可退休，不把success CNF强制改成END。
-  物理`x9md_tx`始终在双锁释放后，不在bb_lock内做CCCI或QMI调用。
+  物理`plj110md_tx`始终在双锁释放后，不在bb_lock内做CCCI或QMI调用。
 
 源码lock-order复核：`coachz_baseband_poll`在解bb_lock后才call bb_send/bb_del_client；
 commit callback不调用任何MD/bridge API或heap allocator。共享allocator/selection只提取
 原已有动作；generic staged mutation/DIAL/SMS的原validation与native lease合同保留。
 这不是给generic905加全部host guard，也不开放VOICE09或无productioncaller的VOICE20。
 
-原输入diff/窄contract及编译日志在`x9/out/call-end-native-owner-20261116/`。
+原输入diff/窄contract及编译日志在`plj110/out/call-end-native-owner-20261116/`。
 9个新增host源向量覆盖submit/BB admission等待、无QMI poll时writer拒绝、BB selection
 等待及已selected释放后的旧token排空；只编译，未执行。CALL和共享SMS fixture的最终
 `clang++ -std=c++17 -Wall -Wextra -Werror -c`均exit0；SMS fixture没有CALL allocation，
@@ -2989,7 +2991,7 @@ CallList/handover、双向DSP及Messages同token COMMIT/重开/物理ACK/MO验�
 
 新原FS19完整函数7848B、7exact undefined imports，所有新function readers实际exit0；
 详见[fanout/factory报告](sms-fanout-and-factory-reverse.md)，私有raw/合同在
-`x9/out/sms-retrieve-retirement-20261116/`。不重采上一轮Model/Operation ID或当前app取件/SQL。
+`plj110/out/sms-retrieve-retirement-20261116/`。不重采上一轮Model/Operation ID或当前app取件/SQL。
 
 - envelope100b73080的原keys为kEvent/kNotificationEvent/kNotificationDict/kNotificationAdditional。
   kEvent先true；真实innerinvoke100b742e8改同envelope的kEvent为signed事件code，再进broadcast。
@@ -3012,7 +3014,7 @@ CallList/handover、双向DSP及Messages同token COMMIT/重开/物理ACK/MO验�
 ### 2026-11-16：SMS acknowledge 的同 ID map 退休，不是物理 ACK
 
 详见[同 ID 退休报告](sms-id-retirement-reverse.md)，证据位于
-`x9/out/sms-ack-owner-20261116/`。原ACK第二key为kSmsMessageIsMobileOriginated、
+`plj110/out/sms-ack-owner-20261116/`。原ACK第二key为kSmsMessageIsMobileOriginated、
 reply为kSmsMessageWasAcknowledged；bool/queue imports复用旧精确proof。
 同Model AP101528d10+e0真slot101528df0→1000c05b0，capture原u32 ID与同owner。
 
@@ -3034,24 +3036,24 @@ chain页重采，无测试/人工向量/构建/CI/设备动作。server Registry
 
 ## 2026-11-20：MD 层来电接收启用（boot 注册 + 已测量子集 auto-approve）
 
-分支 `feat/call-md-approve`，自 main `3013a8be`。只改 `X9Calls.inc` 策略层；
+分支 `feat/call-md-approve`，自 main `3013a8be`。只改 `PLJ110Calls.inc` 策略层；
 codec/MD owner/物理 writer 白名单均未动。单对象 `Builder.compile_one()` 真实 recipe
-交叉编译 `X9Baseband.cpp.o` 通过（scratch `x9/out/call-md-approve-20261120/`），
+交叉编译 `PLJ110Baseband.cpp.o` 通过（scratch `plj110/out/call-md-approve-20261120/`），
 新增代码无新警告；未执行测试套件、未设备验收。
 
 **启用的两条生产路径（均有安卓证据，非猜测）：**
 
-1. boot 注册：`x9c_event_transport_ready()`（WDS control OPEN + MIPC online +
+1. boot 注册：`plj110c_event_transport_ready()`（WDS control OPEN + MIPC online +
    CALL inbox cursor 可用）首次为真即启动既有注册子集——全局 CMD8901(ff) →
    逐 SIM IND4901/4902 → owned GET_STATUS 基线。证据：RIL
    `RmmCallControlUrcHandler 37c42c..470` 注册 CMD8901，rodata `133a44` 前两项
    IND 为 4901/4902（静态，已在 codec 核实）；形状与 CNF 判定沿用
-   `x9_call_init.h`。不再等 VOICE03；VOICE03 仍复用同一 owner。超时/掉线本 boot
+   `plj110_call_init.h`。不再等 VOICE03；VOICE03 仍复用同一 owner。超时/掉线本 boot
    终态，不重试。
 2. 来电 auto-approve：drain 到完整 CMD8901 后，仅 SIM2/普通 IMS mode20/
    evoltesi_flow=0 子集进入 8 项 approve owner；门控为 CMD8901 注册已确认 +
    MD owned inbound 身份（id/seq/txid/mask/sim）仍 pending 或已 ECPI0-seen、
-   未 ended/blocked，然后 `x9_md_mipc_call_reply(token,1,0,0)` 构造 8902。
+   未 ended/blocked，然后 `plj110_md_mipc_call_reply(token,1,0,0)` 构造 8902。
    证据：`android-incoming-20261115-192820` 实测 Android 在 CMD 后 87ms、
    用户/IMS framework 动作之前发 RSP（mask22→RSP02、同 txid、approve100/u8=1、
    无 cause、id102/seq103 echo）；RIL `requestSetCallIndication 382458..382548`
@@ -3068,12 +3070,12 @@ codec/MD owner/物理 writer 白名单均未动。单对象 `Builder.compile_one
 - 8901 到达即把 MO outbound 置 blocked（既有策略）：本轮 MO dial 本就不准入，
   无功能损失；MT 之后 MO 基线需重启重建，记录为已知限制。
 - **当时状态（已被后续源码更新）**：VOICE09 尚未公告，CommCenter 不会发 VOICE 请求，
-  iOS 无来电显示/接听/拨号 UI；`x9c_dial_submit` 仍无生产 caller，VOICE22 未准入，
+  iOS 无来电显示/接听/拨号 UI；`plj110c_dial_submit` 仍无生产 caller，VOICE22 未准入，
   CallList/音频未闭合。当前发布与调用边界见本文开头的「当前源码边界」。
 - 来电被 approve 后网络侧继续振铃直至对端挂断/网络超时；MD 侧 ECPI0→132/6→133
   由既有 reducer 跟踪，状态变化有界日志（不含号码），供 boot 日志核对信令链。
 
-**验收方式（当前 X9 不适用临时 `fastboot boot`；仅另行授权写 `boot_b` 并重启后）：** 另一手机拨打本机 SIM2，
+**验收方式（当前 PLJ110 不适用临时 `fastboot boot`；仅另行授权写 `boot_b` 并重启后）：** 另一手机拨打本机 SIM2，
 串口应出现 boot registration → CMD8901 confirmed → incoming CMD owned →
 approve=1 queued → physical TX ok → MT INCOMING/CONVERSATION/END 序列；
 iOS 屏幕无来电 UI 是预期边界，不是失败。未接听的来电不应产生 0907。
@@ -3090,13 +3092,13 @@ iOS 屏幕无来电 UI 是预期边界，不是失败。未接听的来电不应
 
 固定 MD 的 `mm_cc_guard_timer_handler` 在 `0x91544a98` 传 `0x87c`（2172）给拒绝待处理 CC 服务的路径；`mm_dequeue_service_to_send_rej` 的 `0x9154227c` 也可按分支提供同值。`0x87e`（2174）是 `mm_map_emm_service_reject_cause_to_cm_cause` 的默认返回（`0x9153ba7c`），`mm_ratcm_conn_est_rej_handler` 也会直接使用它（`0x9153d5d4`、`0x9153d66c`）。这些是可复核的静态生产者。历史 `4901` 没有保留具体 MM 分支、网络拒绝输入或 timer 事件，不能定名为唯一的 guard 超时、CSFB 失败原因或运营商拒绝。
 
-Android `x9/out/android-calls-20261115-183941/radio-baseline.txt:55`、`:59` 和 `:1349`、`:1385` 有逐 SIM 的 `0a00 → 0a01 result=0` 真实往返。各发送行前的 RIL 记录指向 `RmmImsControlRequestHandler::requestSetImsCfg`（`0x28d6f0`）：先过 `isCurrentSlotSupportIms`，从请求对象读取各字段并经属性修正，然后在 `0x28d838..0x28d884` 用该 slot 构造 `100/u32=0`、`102/6`。固定 MD 的 `mipc_ims_set_config_req` 在 `0x91333704` 进入模式 0 的六字节分支；校验后用 SIM 索引乘 6 写入配置，再在 `0x913337b2` 选择 ILM `0xdd22`。
+Android `plj110/out/android-calls-20261115-183941/radio-baseline.txt:55`、`:59` 和 `:1349`、`:1385` 有逐 SIM 的 `0a00 → 0a01 result=0` 真实往返。各发送行前的 RIL 记录指向 `RmmImsControlRequestHandler::requestSetImsCfg`（`0x28d6f0`）：先过 `isCurrentSlotSupportIms`，从请求对象读取各字段并经属性修正，然后在 `0x28d838..0x28d884` 用该 slot 构造 `100/u32=0`、`102/6`。固定 MD 的 `mipc_ims_set_config_req` 在 `0x91333704` 进入模式 0 的六字节分支；校验后用 SIM 索引乘 6 写入配置，再在 `0x913337b2` 选择 ILM `0xdd22`。
 
-Android 同次拨出 `live-logcat.txt:80433`、`:80436` 在 `0901` 前 136 ms 有 `Phone-1` 的注册技术 3 与 `isImsRegistered=true`，`:81041` 在送出后仍为 true。相反，X9 样本 `435/441/444` 没有 `0a04` TX 或 X9 同卡 IMS 注册快照；当前只接 `0a04/0a05` 查询和 `4a01` 状态观察，无 `0a00` writer。`AT+EIMSCFG?` 仅回 `OK`，没有配置数据。数据注册、`0430` RAT 和配置 CNF 都不能替代 IMS 注册证据；Android 基线在 SIM2 配置确认前已报告 `isImsRegistered=true`（`radio-baseline.txt:1367`），亦不能把该确认写成注册的充分条件。
+Android 同次拨出 `live-logcat.txt:80433`、`:80436` 在 `0901` 前 136 ms 有 `Phone-1` 的注册技术 3 与 `isImsRegistered=true`，`:81041` 在送出后仍为 true。相反，PLJ110 样本 `435/441/444` 没有 `0a04` TX 或 PLJ110 同卡 IMS 注册快照；当前只接 `0a04/0a05` 查询和 `4a01` 状态观察，无 `0a00` writer。`AT+EIMSCFG?` 仅回 `OK`，没有配置数据。数据注册、`0430` RAT 和配置 CNF 都不能替代 IMS 注册证据；Android 基线在 SIM2 配置确认前已报告 `isImsRegistered=true`（`radio-baseline.txt:1367`），亦不能把该确认写成注册的充分条件。
 
 **下一证据**：对齐同 SIM 的拨号前真实 IMS 注册、`042f/0430` RAT，以及失败时完整的 CC/CSFB 事件。先确认是否真的有 `0a04` 请求与匹配的 `0a05`，不要从缺日志推出未注册。再追 Android `0a00` 六字段的策略 owner 与 iOS 对应输入；不把 Android 捕获值写成固定配置，不改变现有拨号域和 CallList 状态语义。
 
-**本地复核**：在主 checkout 用 `x9/out/call-ios-bridge/tools/md-dis .local/x9/modem/parts/modem_a.img START END` 离线解码：
+**本地复核**：在主 checkout 用 `plj110/out/call-ios-bridge/tools/md-dis .local/plj110/modem/parts/modem_a.img START END` 离线解码：
 
 | 路径 | START | END（不含） |
 | --- | ---: | ---: |
@@ -3110,15 +3112,15 @@ Android 同次拨出 `live-logcat.txt:80433`、`:80436` 在 `0901` 前 136 ms �
 
 ## 2026-11-27：原厂振铃与 448 拨号窗口对照
 
-原厂同机 SIM2 记录 `live-logcat.txt:80436` 的 IMS 已注册，`:80955` 发送 `0901`，`:80969` 受理，`:80976` 首报 ECPI130。`4904` 的 tag104 依次捕获 SIP 100、183、180（`:84066`、`:91207`、`:92980`）。ECPI2 在 SIP 183 与 180 之间到达（`:91941`，距 `0901` 约 3.584 s），之后 ECPI132/6（`:93305`、`:93319`）。SIP 180 距 `0901` 约 3.835 s。原厂和 X9 都有相同的起始 ECPI130/mode0。
+原厂同机 SIM2 记录 `live-logcat.txt:80436` 的 IMS 已注册，`:80955` 发送 `0901`，`:80969` 受理，`:80976` 首报 ECPI130。`4904` 的 tag104 依次捕获 SIP 100、183、180（`:84066`、`:91207`、`:92980`）。ECPI2 在 SIP 183 与 180 之间到达（`:91941`，距 `0901` 约 3.584 s），之后 ECPI132/6（`:93305`、`:93319`）。SIP 180 距 `0901` 约 3.835 s。原厂和 PLJ110 都有相同的起始 ECPI130/mode0。
 
 `448.txt` 两笔同 SIM 请求均经真正 `0902=0`。关联 `0a04` 分别在 `0901` 后约 3 ms、2 ms 发出，`0a05` 的原始注册状态均为 0（`:21405`–`:21412`、`:28646`–`:28675`）；开机同卡快照也为 0。两笔均无可见 ECPI2/132/6，虽确认订阅 `4904`，也无可见 SIP 诊断记录。首次约 25 s、第二次约 34.6 s 后各由主机 `0905` 挂断。此前 435/441 自然结束为 2172，可定位至 MD 待处理 CC 服务拒绝路径，具体 MM/RRC 分支尚缺证据。综合证据将振铃差异定位在基带上报 ALERTING 之前，优先调查同卡 IMS 配置、注册与承载。
 
-原厂 SIM2 provisioning 由 `MtkImsConfigImpl` 逐项提交网络 feature，随后 `RmmImsControlRequestHandler` 发送 `0a00`（`radio-baseline.txt:1161`–`:1349`）。同一窗口 `isImsRegistered` 在 `0a01` 前已为 true，MmTel Voice capability 在确认后才见 true（`:1367`、`:1385`、`:1393`–`:1394`）。两者是不同证据，单次 ACK 的必要性和充分性均无法由该时间线推出。`0a18` 同卡在原厂拨号前约 11.630 s 有确认样本，字段 `100=0`，实际语义及因果关系待验证。现有 X9 `0a04` 和 `4a01` 只读／订阅侧已能观测状态，仍缺绑定本机选卡与运营商策略的 IMS 初始化。当前固定 `0901` 的 tag103=0 对应原厂 RIL 的 IMS 请求分支，非紧急非 IMS 分支 tag103=5 的选用仍需要真实 CS 可用性和域选择输入。
+原厂 SIM2 provisioning 由 `MtkImsConfigImpl` 逐项提交网络 feature，随后 `RmmImsControlRequestHandler` 发送 `0a00`（`radio-baseline.txt:1161`–`:1349`）。同一窗口 `isImsRegistered` 在 `0a01` 前已为 true，MmTel Voice capability 在确认后才见 true（`:1367`、`:1385`、`:1393`–`:1394`）。两者是不同证据，单次 ACK 的必要性和充分性均无法由该时间线推出。`0a18` 同卡在原厂拨号前约 11.630 s 有确认样本，字段 `100=0`，实际语义及因果关系待验证。现有 PLJ110 `0a04` 和 `4a01` 只读／订阅侧已能观测状态，仍缺绑定本机选卡与运营商策略的 IMS 初始化。当前固定 `0901` 的 tag103=0 对应原厂 RIL 的 IMS 请求分支，非紧急非 IMS 分支 tag103=5 的选用仍需要真实 CS 可用性和域选择输入。
 
 同机 `ImsService.apk` 的 ASC 提取补齐了逐卡策略的两条入口。`ImsConfigUtils.getBooleanCarrierConfig` 从 phoneId 查 subId，读取对应 `CarrierConfigManager`；多 IMS 机型的属性按 `1 << phoneId` 取位。批量路径由 `MtkMmTelFeature` 交给 `MtkImsConfigImpl.setMultiFeatureValues`，后者按能力过滤值，再由 `ImsConfigController.setFeatureValue` 发 RIL 2136，带 feature、network、value、批次终止标记。另一条 `ImsConfigUtils.triggerSendCfg` 聚合同卡语音、视频、WFC、ViWiFi、IMS SMS 和 IMS 启用策略，经 `ImsRILAdapter.setImsCfg` 发 RIL 2077 六个布尔输入。原厂 RIL 下发的 6 字节模式与 Java 输入不是同一层，抓包显示前两个可为 3。Android 基础策略还区分用户开关、运营商能力、TTY 和 provisioning。见 [AOSP ImsManager](https://android.googlesource.com/platform/frameworks/opt/net/ims/+/master/src/java/com/android/ims/ImsManager.java)。
 
-新增 `x9_call_sip_diag=1` 下的逐卡配置基线。MD `mipc_ims_get_config_req` `0x91333bde..0x91333eee` 的 class 0 路径从 `0x2814ee04 + SIM*6` 读取缓存，将六字节写入 `0a03` tag100，另写 result tag0。X9 据此发 `0a02`，校验原 SIM、确认 ID、结果和长度，超时回收只读 token。另记录 iOS `NAS33` 的桥路由及 `BasebandIpState`，用以对照逐卡策略意图。缓存无法证明 NVRAM、网络配置或已注册状态。已知 iOS `WithVoLTE` 只包含语音启用意图，对 VoNR、视频、WFC、IMS SMS 的权威输入仍待接入；候选仅增加观测路径，未引入 `0a00` setter。
+新增 `plj110_call_sip_diag=1` 下的逐卡配置基线。MD `mipc_ims_get_config_req` `0x91333bde..0x91333eee` 的 class 0 路径从 `0x2814ee04 + SIM*6` 读取缓存，将六字节写入 `0a03` tag100，另写 result tag0。PLJ110 据此发 `0a02`，校验原 SIM、确认 ID、结果和长度，超时回收只读 token。另记录 iOS `NAS33` 的桥路由及 `BasebandIpState`，用以对照逐卡策略意图。缓存无法证明 NVRAM、网络配置或已注册状态。已知 iOS `WithVoLTE` 只包含语音启用意图，对 VoNR、视频、WFC、IMS SMS 的权威输入仍待接入；候选仅增加观测路径，未引入 `0a00` setter。
 
 ## 2026-11-27：RIL 2136 的六字节聚合与 2133 的传输汇合
 
@@ -3149,7 +3151,7 @@ MCL 侧 `RmmImsControlRequestHandler::onHandleRequest` 在 `0x28d480..0x28d4b0` 
 
 该 handler 在 `0x3305d8..0x330640` 构造 MIPC `0605`，写入 TLV100、`0x8101` PDU 和 TLV102 长度；TLV104=1 只出现在内部 `DEB9` 分支，`DEE2/DEDF` 不写。接收/状态报告侧 `4606`、`4607`、`4603`、`4609` 与 `8602/8604` 也是 GSM 共享回调。
 
-因此已证明的是 AP 侧 2133 与 GSM 在 MIPC `0605` 汇合；**没有**证明 MD 收到 `0605` 后选择 IMS 域、IMS 承载成功或对端投递。`0606`、TP-SRR、`8603` 和共享状态报告都不能单独改写为 IMS SMS 成功。现有 X9 GSM 路径不能因传输相同而重命名为 IMS SMS，也不重复新增双卡 GSM 重试。
+因此已证明的是 AP 侧 2133 与 GSM 在 MIPC `0605` 汇合；**没有**证明 MD 收到 `0605` 后选择 IMS 域、IMS 承载成功或对端投递。`0606`、TP-SRR、`8603` 和共享状态报告都不能单独改写为 IMS SMS 成功。现有 PLJ110 GSM 路径不能因传输相同而重命名为 IMS SMS，也不重复新增双卡 GSM 重试。
 
 ### Apple 逐 PersonalityID IMS 策略：静态输入链
 
@@ -3163,7 +3165,7 @@ Carrier bundle 键在 SD `__cstring` 中完整可见：`EnableVoLTEWithVoWiFi`�
 
 私有原厂日志给出两张卡的静态身份：SIM1（slot 0，`PHONE0`）为 `46015` CHINA BROADNET/中国广电，NR SA，`availableServices=[VOICE,SMS,VIDEO]`（`radio-baseline.txt:179`–`:208`）；SIM2（slot 1，`PHONE-1`）为 `46000` 中国移动，同次 Android 运行中 `isImsRegistered=true`、`getImsRegistrationTechnology=3`。这些静态输入支持优先核对 SIM2 的 VoLTE provisioning 和 SIM1 实际选中的 bundle。447/448 双卡的 `0a05` 原始状态 0 与未捕获 `010b` 仍缺运行时归因。还需要设备实际选中的 bundle 和对应订阅的 `volte_and_vowifi_prov_state`。
 
-桥侧边界不变：`x9q_supported`（`X9QMIAT.inc:742`）只准入 NAS `0x20/0x24/0x4d/0x4f/0x5556`，`0x10b` 与 `5562` 不在内，若 iOS 未来发出会被拒绝为 UNSUPPORTED；两者的 MD 映射都未证明，不能为“可能用到”而放行。诊断仍只有只读的逐卡 `0a02`（`X9Messages.inc:433`）、拨号时 `0a04`（`X9Calls.inc:1001`）和可选 `4904`（`X9Calls.inc:447`），并各自超时回收 token。`0a02` 是 MD RAM 缓存，不是 NVRAM、有效能力或注册；仍不引入 `0a00` writer，不硬编码样本六字节，不伪造 ACK。
+桥侧边界不变：`plj110q_supported`（`PLJ110QMIAT.inc:742`）只准入 NAS `0x20/0x24/0x4d/0x4f/0x5556`，`0x10b` 与 `5562` 不在内，若 iOS 未来发出会被拒绝为 UNSUPPORTED；两者的 MD 映射都未证明，不能为“可能用到”而放行。诊断仍只有只读的逐卡 `0a02`（`PLJ110Messages.inc:433`）、拨号时 `0a04`（`PLJ110Calls.inc:1001`）和可选 `4904`（`PLJ110Calls.inc:447`），并各自超时回收 token。`0a02` 是 MD RAM 缓存，不是 NVRAM、有效能力或注册；仍不引入 `0a00` writer，不硬编码样本六字节，不伪造 ACK。
 
 448 完整 WDS 事务显示 SIM1 默认数据 `0x20/0x2d` 成功，SIM2 IMS 无可关联的 WDS Start 或 runtime settings。`0x5566` 和 `0x5568` 已核实为蜂窝数据状态与动态数据换卡许可，Apple IMS settings 的代理字段另有独立合同。复核命令见 [WDS 与 IMS 承载](../network/ims-wds.md)。
 
@@ -3172,9 +3174,9 @@ Carrier bundle 键在 SD `__cstring` 中完整可见：`EnableVoLTEWithVoWiFi`�
 
 ### 2026-11-27 原厂初始化复现：0a00 写入与 SMS 0x108
 
-诊断会话 `~/radio-r287-20261127.txt`（PR #12 诊断内核）给出三项新证据：SIM2 发送的短信在 `x9_sms_srr=1` 下收到 `8603` 状态报告且解析有效，发送→回执链闭合；存储列表 `0608=0x210000` 的二义性消除——CPMS 有正常响应（tag 102=50、103=1），失败的是 CMGR 按索引读；双卡 IMS feature cache 在 iOS 启动下全零（`raw=000000000000`），与原厂基线同卡 `030300000101` 形成对照。
+诊断会话 `~/radio-r287-20261127.txt`（PR #12 诊断内核）给出三项新证据：SIM2 发送的短信在 `plj110_sms_srr=1` 下收到 `8603` 状态报告且解析有效，发送→回执链闭合；存储列表 `0608=0x210000` 的二义性消除——CPMS 有正常响应（tag 102=50、103=1），失败的是 CMGR 按索引读；双卡 IMS feature cache 在 iOS 启动下全零（`raw=000000000000`），与原厂基线同卡 `030300000101` 形成对照。
 
-据此实现 `x9_factory_init` 门控的原厂 init 复现（2026-11-27 业主决定默认开，显式 `x9_factory_init=0` 才退出），全部帧形与顺序取自本机原厂基线 `radio-baseline.txt`（2026-11-15）：SIM1 先发 `0a1c`（tag 0x100、64 字节全零），双卡随后各发 `0a18`（0x100=0）与 `0a00`（0x100=0、0x102 六字节），每步等对应 CNF（0a1d/0a19/0a01），拒绝或超时即停且不重试；写后以 `0a02` 回读缓存打印原始六字节。六字节由聚合函数按本机原厂策略输入生成，不写死捕获原值以外的任何号码类信息。短信 init 在同一门控下于配置包确认后、host-ready 声明前补发 `0601` tag 0x108=1（原厂第三笔 SMS_CFG），其余 init 步序不变；显式关闭门控时行为与此前完全一致。原厂 `060f`（CBM）捕获帧含 RIL 未初始化内存字节，不复现。
+据此实现 `plj110_factory_init` 门控的原厂 init 复现（2026-11-27 业主决定默认开，显式 `plj110_factory_init=0` 才退出），全部帧形与顺序取自本机原厂基线 `radio-baseline.txt`（2026-11-15）：SIM1 先发 `0a1c`（tag 0x100、64 字节全零），双卡随后各发 `0a18`（0x100=0）与 `0a00`（0x100=0、0x102 六字节），每步等对应 CNF（0a1d/0a19/0a01），拒绝或超时即停且不重试；写后以 `0a02` 回读缓存打印原始六字节。六字节由聚合函数按本机原厂策略输入生成，不写死捕获原值以外的任何号码类信息。短信 init 在同一门控下于配置包确认后、host-ready 声明前补发 `0601` tag 0x108=1（原厂第三笔 SMS_CFG），其余 init 步序不变；显式关闭门控时行为与此前完全一致。原厂 `060f`（CBM）捕获帧含 RIL 未初始化内存字节，不复现。
 
 承载已补：原厂基线 18:38:15.635 有一笔最小 `DATA_ACT_CALL`（仅 0x10f=0、0x102 APN_TYPE=2、0x10a=3、0x10d URSP 描述子 DNN="ims"，其余 TLV 皆无），4 ms 内得 `0202` 确认；同基线稍后（18:38:22）SIM2 的 IMS DataNetwork 呈 ConnectedState。故工厂序列在 0a00 确认后逐卡补发同一 ACT（stage 4），其 CNF 含重复 tag，只按 id/mask/result 校验，不走全帧 walker。
 
@@ -3185,41 +3187,41 @@ SIP UA 结论：本机原厂捕获的 init 窗口内不存在独立的 SIP UA MD
 
 ### 2026-11-27 短信存储可用上报的触发点与 CMGR 假设链
 
-`0601` tag 0x108 的语义不是 init 配置项，而是存储可用上报：原厂 RIL `RmmGsmSmsRequestHandler::handleReportSmsMemStatus`（`0x331378..0x33139c`）在主机侧消息存储可用时按 slot 发出，固定 MD 经 `0x91366e88`、`0x914082fa` 路由为 `AT+EMEMS=1`（见 `docs/telephony/sms-result-path.md`）。原厂基线里它与 host-ready 配置包（`:1055`）是不同事务（`:2341`），且其成功之后同卡才收到 `8601`（`:4119`）。此前实现把该报告塞进 init 序列的 X9M_FACTORY_CFG 步，时机只是近似。本轮新增事件点发送者 `x9m_mem_status_poll`：以 host-ready 声明本身（配置确认、modem 就绪、GSM handler 已装）为触发——这是桥内与"主机存储可用"语义对应的事件；modem 侧的 CFG IND（md_ready）方向相反且早于主机配置，不能作触发。两处以 `mem_sent` 状态位去重，同 boot 同卡只报一次；事件点发送失败不阻塞、不撤销 host-ready。
+`0601` tag 0x108 的语义不是 init 配置项，而是存储可用上报：原厂 RIL `RmmGsmSmsRequestHandler::handleReportSmsMemStatus`（`0x331378..0x33139c`）在主机侧消息存储可用时按 slot 发出，固定 MD 经 `0x91366e88`、`0x914082fa` 路由为 `AT+EMEMS=1`（见 `docs/telephony/sms-result-path.md`）。原厂基线里它与 host-ready 配置包（`:1055`）是不同事务（`:2341`），且其成功之后同卡才收到 `8601`（`:4119`）。此前实现把该报告塞进 init 序列的 PLJ110M_FACTORY_CFG 步，时机只是近似。本轮新增事件点发送者 `plj110m_mem_status_poll`：以 host-ready 声明本身（配置确认、modem 就绪、GSM handler 已装）为触发——这是桥内与"主机存储可用"语义对应的事件；modem 侧的 CFG IND（md_ready）方向相反且早于主机配置，不能作触发。两处以 `mem_sent` 状态位去重，同 boot 同卡只报一次；事件点发送失败不阻塞、不撤销 host-ready。
 
-CMGR 假设链（未证明，不改 CMGR 行为）：若 EMEMS 从未上报，MD 的 SMS 层可能视 ME 存储不可用——按索引读（CMGR）走 AT 确认链（`l5usms_at_cnf_fail_*`），可被拒并经失败转换产生 `0608=0x210000`；MT 短信也可能因此被扣留而不发 `8601`。旁证：实测 CPMS 查询本身有正常响应（查询不依赖 ME 存储可用性）、诊断会话全程未发过 0x108 而 CMGR 恒失败、原厂在 EMEMS 成功后收到 8601。反证保留：wire storage 0 映射到内部 SM 存储，CMGR 读的未必是 ME 存储，故因果未闭合。上机判别：(1) 报告发出后同卡诊断 CMGR index 1 是否由 0x210000 变为有效/空响应；(2) 对端短信后是否出现 8601；(3) 以 `x9_factory_init=0` 做同 boot 条件 A/B，三项差异即该报告的净效果。
-### 2026-11-27 4606 家族：无确认投递合同（x9_sms_ind，默认关）
+CMGR 假设链（未证明，不改 CMGR 行为）：若 EMEMS 从未上报，MD 的 SMS 层可能视 ME 存储不可用——按索引读（CMGR）走 AT 确认链（`l5usms_at_cnf_fail_*`），可被拒并经失败转换产生 `0608=0x210000`；MT 短信也可能因此被扣留而不发 `8601`。旁证：实测 CPMS 查询本身有正常响应（查询不依赖 ME 存储可用性）、诊断会话全程未发过 0x108 而 CMGR 恒失败、原厂在 EMEMS 成功后收到 8601。反证保留：wire storage 0 映射到内部 SM 存储，CMGR 读的未必是 ME 存储，故因果未闭合。上机判别：(1) 报告发出后同卡诊断 CMGR index 1 是否由 0x210000 变为有效/空响应；(2) 对端短信后是否出现 8601；(3) 以 `plj110_factory_init=0` 做同 boot 条件 A/B，三项差异即该报告的净效果。
+### 2026-11-27 4606 家族：无确认投递合同（plj110_sms_ind，默认关）
 
 先正名：`4606` 不是一条独立的 IMS 短信传输。按本机 vendor 头 `mipc_msg_tlv_const.h`，SMS 指示空间分两套——`0x46xx` 是 IND（无需确认，MD 在 prefer_no_ack 模式下发），`0x86xx` 是 CMD（需 AP 回 RSP，prefer_ack 模式）。逐条形状：`4601` CFG_IND、`4602` NEW_SMS_IND、`4603` STORE_STATUS_IND、`4606` NEW_STATUS_REPORT_IND、`4607` NEW_CBM_IND、`4609` EXT_INFO_IND；对偶面是 `8601` NEW_SMS_CMD→`8602` RSP、`8603` NEW_STATUS_REPORT_CMD→`8604` RSP。桥此前的状态：4602/4603/4606/4607/4609 全部无人认领（消息收件箱白名单只有 8601/8603/4601/4a01，事件分发对无 token 帧直接丢弃）。
 
 两侧合同闭合的部分：NEW_SMS_IND 与 NEW_SMS_CMD 的 TLV 布局逐字相同（0x100 FORMAT、0x103 PDU_COUNT、0x8104 PDU_LIST、0x8105 C2K），状态报告两侧同为 0x8100 PDU；原厂 Rmm 侧 4606/4607/4603/4609 与 8602/8604 本就是 GSM 共享回调。桥的 CFG 已固定 PREFER_ACK(0x105)=1、PREFER_STORAGE(0x106)=2(TE)，故正常模式应走 CMD 面；IND 面是 MD 模式回退时的暗道——它是否在本机触发无任何设备证据（既有日志的 RX 行不覆盖该层，不能据缺席断言不存在）。
 
-实现（`x9_sms_ind=1` 门控，默认关；IMS 注册未实测前不默认启用）：收件箱白名单在门控下放行 4602/4603/4606；逐卡以 REGISTER_IND(0x307) 订阅 4602/4606（镜像 4a01 的注册方式，CFG_IND 步通过后启动，拒绝/超时即停）；事件分发为 IND 合成 bit31 命名空间的主机侧 token（CMD 收件箱永不签发），与 CMD 共用 PDU 抽取、WMS 发布与主机 ACK 记账，但发布准入不查 CMD 槽位、DISCARD 路由与主机 ACK 完成都不向 MD 发 RSP（无命令可回）。4602 的 FORMAT 字节只记诊断（未观测，不照搬 CMD 的 type==3 门禁；结构校验仍由 PDU 解析把关，C2K 的 0x8105 编码仍不映射）。4603 只打印 flag/index 作证据：它出现即证明 MD 把 MT 短信存进了 DEVICE 存储而非投递主机，与 CMGR 断点互为印证。
+实现（`plj110_sms_ind=1` 门控，默认关；IMS 注册未实测前不默认启用）：收件箱白名单在门控下放行 4602/4603/4606；逐卡以 REGISTER_IND(0x307) 订阅 4602/4606（镜像 4a01 的注册方式，CFG_IND 步通过后启动，拒绝/超时即停）；事件分发为 IND 合成 bit31 命名空间的主机侧 token（CMD 收件箱永不签发），与 CMD 共用 PDU 抽取、WMS 发布与主机 ACK 记账，但发布准入不查 CMD 槽位、DISCARD 路由与主机 ACK 完成都不向 MD 发 RSP（无命令可回）。4602 的 FORMAT 字节只记诊断（未观测，不照搬 CMD 的 type==3 门禁；结构校验仍由 PDU 解析把关，C2K 的 0x8105 编码仍不映射）。4603 只打印 flag/index 作证据：它出现即证明 MD 把 MT 短信存进了 DEVICE 存储而非投递主机，与 CMGR 断点互为印证。
 
-只写文档不写代码的部分：4607 CBM（桥整体未接小区广播）、4609 EXT_INFO（载荷语义未定义）、4602 的 C2K 变体、以及 prefer_no_ack 的触发条件本身（CFG 组合与 MD 固件模式的对应关系未闭合）。主机新增 `test_sms_ind.py` 覆盖门控开关、4602/4606 投递形状、合成 token 命名空间、CMD 路径无回归、注册帧序与拒绝即停；全套基带测试仅余 2 项与未改 main 相同的 SDK 环境错误。候选 `sms-ind-r287-20261127` 已离线构建（纯内核、配对 287），未刷机；上机判读点：开 `x9_sms_ind=1` 后注册确认、入站时究竟走 8601 还是 4602、4603 是否出现。
+只写文档不写代码的部分：4607 CBM（桥整体未接小区广播）、4609 EXT_INFO（载荷语义未定义）、4602 的 C2K 变体、以及 prefer_no_ack 的触发条件本身（CFG 组合与 MD 固件模式的对应关系未闭合）。主机新增 `test_sms_ind.py` 覆盖门控开关、4602/4606 投递形状、合成 token 命名空间、CMD 路径无回归、注册帧序与拒绝即停；全套基带测试仅余 2 项与未改 main 相同的 SDK 环境错误。候选 `sms-ind-r287-20261127` 已离线构建（纯内核、配对 287），未刷机；上机判读点：开 `plj110_sms_ind=1` 后注册确认、入站时究竟走 8601 还是 4602、4603 是否出现。
 ### 2026-11-27 SIM1 拨号准入与 SIM2 对齐
 
-逐点盘点了 MO 链上的 SIM2-only 判断，并按性质分开处理。属于"先在一张卡上验证"的保守限制、且证据条件与槽位无关的，已推广到 SIM1：`x9cw_dial_profile_valid` 只认 sim==1、`x9cw_dial` 编码把帧 mask 写死 2、`x9cw_native_dial` 只认 mask 2、VOICE20 派发对 sim!=1 直接 UNSUPPORTED、`x9c_end_begin` 的同名门、CallList 发布选择对 sim!=1 返回 false、拨号窗 IMS 快照把 0a04 写死 mask 2。推广方式逐条保持原纪律：SIM1 用同一组实测标量（address_type 2、call_type 1、domain/ecc 0、CLIR 原始值），只换槽位；编码 mask 由已验证的 profile 决定；派发按客户端所属 SIM 选 profile，日志逐卡打印。
+逐点盘点了 MO 链上的 SIM2-only 判断，并按性质分开处理。属于"先在一张卡上验证"的保守限制、且证据条件与槽位无关的，已推广到 SIM1：`plj110cw_dial_profile_valid` 只认 sim==1、`plj110cw_dial` 编码把帧 mask 写死 2、`plj110cw_native_dial` 只认 mask 2、VOICE20 派发对 sim!=1 直接 UNSUPPORTED、`plj110c_end_begin` 的同名门、CallList 发布选择对 sim!=1 返回 false、拨号窗 IMS 快照把 0a04 写死 mask 2。推广方式逐条保持原纪律：SIM1 用同一组实测标量（address_type 2、call_type 1、domain/ecc 0、CLIR 原始值），只换槽位；编码 mask 由已验证的 profile 决定；派发按客户端所属 SIM 选 profile，日志逐卡打印。
 
-状态层补了一个此前不存在的约束：`x9cw_outbound_state` 现在记录当前 epoch 的所属 SIM（ECPI130 建 epoch 时绑定）。另一张卡的 progress 既不能 adopt、推进、结束，也不能 poison 本 epoch（返回 0 忽略，与此前 mask!=2 的处理一致）；epoch 结束后另一张卡的 130 可以正常绑定新 epoch。跨卡隔离由主机测试直接覆盖。
+状态层补了一个此前不存在的约束：`plj110cw_outbound_state` 现在记录当前 epoch 的所属 SIM（ECPI130 建 epoch 时绑定）。另一张卡的 progress 既不能 adopt、推进、结束，也不能 poison 本 epoch（返回 0 忽略，与此前 mask!=2 的处理一致）；epoch 结束后另一张卡的 130 可以正常绑定新 epoch。跨卡隔离由主机测试直接覆盖。
 
-未推广（SIM2 特有实测事实或独立的 MT 功能）：来电 CMD 批准（`x9c_incoming_deliver`）、接听（`x9c_answer_begin`）、`x9cw_inbound_begin/apply` 的 mask2 约束、4901 的 SIM2 CS 结束序列特例（日志 444）、4902 handover 的 low==2 失效化。这些属于 SIM1 来电（MT）功能，其 reducer 与批准形状尚无 SIM1 捕获，不与拨号一起放开；END 的推广只对 MO 方向有实际作用，MT 方向在 SIM1 上因入站状态从不建立而自然返回 NOT_READY。
+未推广（SIM2 特有实测事实或独立的 MT 功能）：来电 CMD 批准（`plj110c_incoming_deliver`）、接听（`plj110c_answer_begin`）、`plj110cw_inbound_begin/apply` 的 mask2 约束、4901 的 SIM2 CS 结束序列特例（日志 444）、4902 handover 的 low==2 失效化。这些属于 SIM1 来电（MT）功能，其 reducer 与批准形状尚无 SIM1 捕获，不与拨号一起放开；END 的推广只对 MO 方向有实际作用，MT 方向在 SIM1 上因入站状态从不建立而自然返回 NOT_READY。
 
 拨号路径本身没有独立的 RAT 新鲜度门：准入证据条件就是绑定/注册态、代际、传输就绪、无未决 dial owner 与 owned empty GET_STATUS 基线（join 的 epoch 关联），全部逐 SIM 通用。主机测试（test_call_owner_boundary）新增 SIM1 准入+生命周期、拒绝+跨卡隔离两组用例与派发层源代码围栏；候选 `sim1-dial-r287-20261127` 离线构建通过，未上机。SIM1 拨号的真实振铃/接通仍待实机验证，本节不声称已通。
 ### Apple IMS 能力接口清单与 NAS 0x0073 闭合边界（2026-11-27，静态+DSC，未上机）
 
 本节把 CommCenter 向 baseband 查询/宣告 IMS 能力与语音 options 的接口逐项落账。证据源：20H392 `.local/apple/dsc-20H392` 下 `libCommCenterMCommandDrivers.dylib`（llvm-nm/objdump 全文反汇编，`mov w1,#id`+消息工厂桩 `0x1f2f994a0` 归属到构造函数的映射表）、设备日志 `~/radio-r287-20261127.txt` 与 445–448 的 reject 统计。此前 L591 记的"Apple IMS provider 到 MTK modem IMS 的桥及语音能力 options 仍未实现"按本节细分：MIPC 侧的注册快照/feature cache/工厂配置已由 PR #12/#13 闭合（见前节）；QMI 侧 CommCenter 实际发出的 IMS 能力查询只有下列 NAS 0x0073 一项，其余皆为未观测或语义未闭合，不放行、不伪造。
 
-**NAS 0x0073 = GetImsPreferenceInfo（请求侧闭合、响应形状闭合、u64 语义未闭合）。** `QMINetworkRegistrationDriver::getImsPreferenceInfo_sync(SubscriptionType)`（`0x1f1afaf50`）以 `mov w1,#0x73` 经消息工厂构造请求，无请求 TLV；在 `bindNASSubscription_sync` 的完成块内、`sendIndRegisterReq_sync` 之后逐卡调用一次（返回值被丢弃，实义在异步完成里）。设备侧与之吻合：每卡每次开机约 22–28 s 各发一次 7 字节裸请求，现被 `x9q_reject` 以 UNSUPPORTED(94) 拒绝。其 SendProxy 完成块（`0x1f1b0cba4`）在成功路径上按类型 **0x10** 取 TLV 并调用 `tlv::parse<nas::tlv::IpPrefInfo>`（`0x1f194cb4c`）：先验 1 字节、再验 8 字节、游标共进 9——即 **IpPrefInfo 恰为 {u8 sys_mode, u64}、TLV 0x10 长 9**。byte0 以 `&0xff` 作 `nas::RadioInterface` 传入 `dataModesFromSysMode`；`nas::asString(nas::ImsSysMode)`（`0x1f1954e44`）的 csel 链给出 **0=kNoService、8=kLTE、12=kNR5g**，其余值显示 "???"。完成块另把一个钳制到 1..4（越界归 0）的标量与该 u64 一并交给驱动的 preference delegate（`NetworkRegistrationDriverEventHandlerInterface`，实现体在 CommCenter 主程序，不在 DSC 抽取内）；**u64 的语义因此无法由现有静态输入闭合**——它可能是 IP 偏好位图、能力掩码或其他编码，任一猜测都会污染 CommCenter 的 IMS data-mode 决策，比维持 UNSUPPORTED 更坏。同消息族还有基带→AP 的 `ImsPreferenceInfo::Indication`（bootstrap 以 `setIndHandler` 注册，驱动日志串 "#I Received IMS preference update from baseband"），其 IND 消息号与字段复用关系同样未闭合，不发送。
+**NAS 0x0073 = GetImsPreferenceInfo（请求侧闭合、响应形状闭合、u64 语义未闭合）。** `QMINetworkRegistrationDriver::getImsPreferenceInfo_sync(SubscriptionType)`（`0x1f1afaf50`）以 `mov w1,#0x73` 经消息工厂构造请求，无请求 TLV；在 `bindNASSubscription_sync` 的完成块内、`sendIndRegisterReq_sync` 之后逐卡调用一次（返回值被丢弃，实义在异步完成里）。设备侧与之吻合：每卡每次开机约 22–28 s 各发一次 7 字节裸请求，现被 `plj110q_reject` 以 UNSUPPORTED(94) 拒绝。其 SendProxy 完成块（`0x1f1b0cba4`）在成功路径上按类型 **0x10** 取 TLV 并调用 `tlv::parse<nas::tlv::IpPrefInfo>`（`0x1f194cb4c`）：先验 1 字节、再验 8 字节、游标共进 9——即 **IpPrefInfo 恰为 {u8 sys_mode, u64}、TLV 0x10 长 9**。byte0 以 `&0xff` 作 `nas::RadioInterface` 传入 `dataModesFromSysMode`；`nas::asString(nas::ImsSysMode)`（`0x1f1954e44`）的 csel 链给出 **0=kNoService、8=kLTE、12=kNR5g**，其余值显示 "???"。完成块另把一个钳制到 1..4（越界归 0）的标量与该 u64 一并交给驱动的 preference delegate（`NetworkRegistrationDriverEventHandlerInterface`，实现体在 CommCenter 主程序，不在 DSC 抽取内）；**u64 的语义因此无法由现有静态输入闭合**——它可能是 IP 偏好位图、能力掩码或其他编码，任一猜测都会污染 CommCenter 的 IMS data-mode 决策，比维持 UNSUPPORTED 更坏。同消息族还有基带→AP 的 `ImsPreferenceInfo::Indication`（bootstrap 以 `setIndHandler` 注册，驱动日志串 "#I Received IMS preference update from baseband"），其 IND 消息号与字段复用关系同样未闭合，不发送。
 
-实现（分支 radio/ims-provider，未上机）：默认行为不变——`x9q_supported` 不准入 0x73，仍回 UNSUPPORTED。仅在默认关的实验门 `x9_ims_pref_diag=1` 下，`x9q_send` 以已证形状应答：结果 TLV 成功 + TLV 0x10{sys_mode, u64=0}，其中 sys_mode 由 `x9q_ims_sys_mode()` 取本卡最新真实 serving 样本（`x9q_data_radios`，与 WDS 同一 30 s 新鲜度规则；NR 位→12、LTE 位→8、无新鲜样本→0=kNoService），不含任何"全部支持"式硬编码。该门是为下一轮上机实验预备的探针：开门后观察 CommCenter 是否据此推进 IMS 偏好状态、以及 u64=0 的可观测后果，再决定是否转正或撤除。主机测试 `test_ims_pref_info.py` 覆盖 sys_mode 映射/新鲜度边界/逐卡独立与门控-默认边界；全套基带测试 18/20 通过，2 项错误为既有 SDK 环境失败（test_call_owner_boundary、test_sms_pdu_class，与未改 main 相同）。
+实现（分支 radio/ims-provider，未上机）：默认行为不变——`plj110q_supported` 不准入 0x73，仍回 UNSUPPORTED。仅在默认关的实验门 `plj110_ims_pref_diag=1` 下，`plj110q_send` 以已证形状应答：结果 TLV 成功 + TLV 0x10{sys_mode, u64=0}，其中 sys_mode 由 `plj110q_ims_sys_mode()` 取本卡最新真实 serving 样本（`plj110q_data_radios`，与 WDS 同一 30 s 新鲜度规则；NR 位→12、LTE 位→8、无新鲜样本→0=kNoService），不含任何"全部支持"式硬编码。该门是为下一轮上机实验预备的探针：开门后观察 CommCenter 是否据此推进 IMS 偏好状态、以及 u64=0 的可观测后果，再决定是否转正或撤除。主机测试 `test_ims_pref_info.py` 覆盖 sys_mode 映射/新鲜度边界/逐卡独立与门控-默认边界；全套基带测试 18/20 通过，2 项错误为既有 SDK 环境失败（test_call_owner_boundary、test_sms_pdu_class，与未改 main 相同）。
 
 **其余 IMS 相邻接口（清单，均保持现状）：**
-- `QMINetworkRegistrationDriver::enableIms(SimSlot, ImsStateForBaseband)`（`0x1f1b0119c`）构造 NAS 0x33 系消息宣告 IMS 开关；设备上 NAS 0x33 的实发形状是带 TLV 0x18/4 或 0xa4–0xa6 的 set 类请求，与本文档既有结论一致（按 route/IP-state preference 处理，`x9_call_sip_diag` 下有只读 diag 钩子），不与 0x0073 混同。`updateVoNRState(SimSlot, VoNRStateForBaseband)` 构造 **NAS 0x10b**（VoNR 状态宣告）——设备日志从未出现，MTK 侧映射未证明，不放行（与 L3164 对 0x10b 的既有边界一致）。
+- `QMINetworkRegistrationDriver::enableIms(SimSlot, ImsStateForBaseband)`（`0x1f1b0119c`）构造 NAS 0x33 系消息宣告 IMS 开关；设备上 NAS 0x33 的实发形状是带 TLV 0x18/4 或 0xa4–0xa6 的 set 类请求，与本文档既有结论一致（按 route/IP-state preference 处理，`plj110_call_sip_diag` 下有只读 diag 钩子），不与 0x0073 混同。`updateVoNRState(SimSlot, VoNRStateForBaseband)` 构造 **NAS 0x10b**（VoNR 状态宣告）——设备日志从未出现，MTK 侧映射未证明，不放行（与 L3164 对 0x10b 的既有边界一致）。
 - `EurekaCallCommandDriver::updateVoLTECallStatus(nas::ImsCallStatus{Start,Stop}, …)` 是驱动内 API，其 QMI 线形（疑经 NAS ImsStateNotification）未闭合；`QMIDataCommandDriver::setVoLTEAudioCodec_sync(AudioCodecInfo)` 有 "#E Device does not support setVoLTEAudioCodec" 失败串，设备上无对应请求样本。两者均只登记、不实现。
 - `QMIDataCommandDriver::reportPhsClients_sync(int)` 构造 0x5567、TLV 0x10/u32，设备上以 NAS 客户端逐卡实发（约 59 s 起）并被拒；"PHS" 语义在抽取内无定义、无 IMS 关联证据，不冒充 IMS 能力接口处理。
 - 被拒清单里其余 NAS 项已各自归属、与 IMS 能力无关：0x3b=GetPlmnModeBit、0xeb=DisableIccidRequest、0x110=GetNRDisableStatus、0x5569=updateCurrentDataSIM（数据卡切换）；0x5566/0x5568 的 WDS 侧结论见 `docs/network/ims-wds.md`。
-- WMS 侧 `wms::tlv::IMSControl`、`wms::tlv::SmsOnIms` 仅出现在 QMISMSCommandDriver 的发送路径（SMS-over-IMS 标记），与 X9Messages.inc 文件头既有边界一致（SIP/非 CS type4/8105/VoLTE 发送未实现），不在本节重复展开。
+- WMS 侧 `wms::tlv::IMSControl`、`wms::tlv::SmsOnIms` 仅出现在 QMISMSCommandDriver 的发送路径（SMS-over-IMS 标记），与 PLJ110Messages.inc 文件头既有边界一致（SIP/非 CS type4/8105/VoLTE 发送未实现），不在本节重复展开。
 - WDS 0x2d IMS runtime settings 的 P-CSCF 列表（TLV 0x23/0x2e）与 S-NSSAI（TLV 0x32）仍缺：解析方 `QMIDataContextIPBase::parseImsSettingsFromResponse` 的期望已由前述报告闭合，但桥内没有真实 P-CSCF 来源（IMS 承载 ACT 的 PCO 未提取），无值可填，保持不提供。
 
 仍缺证据的字段汇总：IpPrefInfo 的 u64 语义与完成块钳制标量的来源字段；ImsPreferenceInfo::Indication 的消息号；updateVoLTECallStatus 的线形；IMS 承载 PCO 中的 P-CSCF 地址。四项任一闭合前，相关应答维持 UNSUPPORTED 或不提供，不以样本值/全集值填充。

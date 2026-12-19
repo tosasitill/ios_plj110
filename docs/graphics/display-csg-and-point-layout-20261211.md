@@ -1,5 +1,7 @@
 # D22 显示恢复、CSG 生命周期与点对点布局重新规划（2026-12-11）
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 550 已启动 D2 并验证居中输出和状态栏注入。第 7 节记录实机结果与后续修复，
 前六节保留从 549 到 D2 的设计与当时的验收计划。
 551 的 GPU 故障边界、全屏清晰度方案与最新上机顺序见
@@ -21,7 +23,7 @@ runtime sysctl 比较点对点与拉伸布局。
 - **DEVICE** 同一时刻日志记录
   `group_uncertain=1;retain session`，随后是
   `session not ready ... uncertain=1`、`IOSurface import refused`，以及持续的
-  `X9 METRICS join: shown_gpu_seq=33 gpu_enqueued=33 gpu_completed=33`。
+  `PLJ110 METRICS join: shown_gpu_seq=33 gpu_enqueued=33 gpu_completed=33`。
 - **DEVICE** 19.6 s 以后 CPU 呈现仍以约 60 fps 工作，`copy_avg_us` 约
   2.0–3.2 ms，`tagged` 基本为 0，`global_fallback` 等于层数。画面来源是
   `presentFill()`，所以“似乎不是 GPU 渲染”与日志一致。
@@ -35,7 +37,7 @@ runtime sysctl 比较点对点与拉伸布局。
 
 ## 2. 空 group 关闭修复
 
-`X9CSFRenderGroup` 新增 `started`。只有成功 START 或 RESUME 后的 group 才允许
+`PLJ110CSFRenderGroup` 新增 `started`。只有成功 START 或 RESUME 后的 group 才允许
 进入完整 STOP/TERMINATE 路径。group 配置后从未 START 时，关闭前先检查：
 
 - resident epoch 一致且 session healthy
@@ -47,7 +49,7 @@ runtime sysctl 比较点对点与拉伸布局。
 不满足就保留 group，并把 context 标成不可用，避免误释放可能仍有硬件状态的 slot。
 已经 START 的 group 继续使用原 STOP/TERMINATE 和 fail-closed 逻辑。
 
-主机回归编译同一份 `X9CSFRenderQueue.cpp`，覆盖从未 START 的安静 group、状态不安静
+主机回归编译同一份 `PLJ110CSFRenderQueue.cpp`，覆盖从未 START 的安静 group、状态不安静
 的 group，以及已 START group 的完整 teardown。
 
 ## 3. 原生尺寸与点对点布局
@@ -68,7 +70,7 @@ runtime sysctl 比较点对点与拉伸布局。
 
 新实现保留 1125×2436 UIKit 画布和 `MobilePhone` style 4，提供两种输出：
 
-| `debug.x9_fill_layout` | 行为 | 输出 |
+| `debug.plj110_fill_layout` | 行为 | 输出 |
 |---:|---|---|
 | 0 | 原像素中心拉伸 | 铺满 1256×2760 |
 | 1 | 点对点复制到中央 | 左 65、右 66、上 162、下 162 像素黑边，默认 |
@@ -120,15 +122,15 @@ HID 使用同一布局状态。黑边触控夹到最近逻辑边缘，内容区�
 下一次上机 D2 只刷一个新的 `boot_b` 候选，内核包含：
 
 - 空 group 静默关闭修复
-- `kern.x9_ui_note` 状态栏串口诊断
-- 默认 `center`、同 boot 可切 `stretch` 的 `debug.x9_fill_layout`
+- `kern.plj110_ui_note` 状态栏串口诊断
+- 默认 `center`、同 boot 可切 `stretch` 的 `debug.plj110_fill_layout`
 
 D2 在同一 boot 内完成以下顺序：
 
 1. 启动后等待 30 秒，确认 GPU sequence 已增长，保存
-   `X9 DISPLAY LAYOUT`、`X9 UI USER` 和 CSG close 结果。
+   `PLJ110 DISPLAY LAYOUT`、`PLJ110 UI USER` 和 CSG close 结果。
 2. 保持 `center`，检查桌面、状态栏、拨号、设置、键盘弹出和输入。
-3. 执行 `sysctl -w debug.x9_fill_layout=0`，检查清晰度、状态栏、触控和呈现计数。
+3. 执行 `sysctl -w debug.plj110_fill_layout=0`，检查清晰度、状态栏、触控和呈现计数。
 4. 切回 `center`，再做一次键盘与拨号检查，确认布局切换可逆。
 5. 只有整机仍可交互时才继续滚动和相册场景。若键盘再次冻结，保留日志并停止实验。
 
@@ -137,7 +139,7 @@ D2 的通过条件：
 - 空 group 关闭路径出现 `release without STOP/TERMINATE`，没有新的 ACK timeout。
 - `shown_gpu_seq` 明显超过 33，GPU 会话在 30 秒和键盘操作后仍可提交。
 - `AegirPoster` 不再形成每 5–10 秒的 crash/relaunch 循环。
-- `X9 UI USER` 同时出现 constructor、hook installed 和 shifted 结果。
+- `PLJ110 UI USER` 同时出现 constructor、hook installed 和 shifted 结果。
 - `center` 下存在严格单像素副本，黑边位置为 65/66/162/162，触控点与视觉一致。
 - `stretch` 可回退，切回 `center` 后不残留拉伸像素。
 
@@ -182,7 +184,7 @@ E2 是一次最终冷启动，只在上机证据选择出稳定路径后进行�
 
 - 点对点输出使用与控制台一致的 `0xff000000` 像素初始化边框。若淡出写回
   slot 0，下一次呈现重新初始化该 slot。少量边框采样记录
-  `X9 DISPLAY BORDER` 的 slot、像素不匹配数和控制台静音状态。采样访问 CPU
+  `PLJ110 DISPLAY BORDER` 的 slot、像素不匹配数和控制台静音状态。采样访问 CPU
   映射，屏上是否仍有文字需实机观察。
 - 可变工作组管线使用每次 dispatch 的工作组尺寸计算网格、填充 FAU 和
   Mali CSF `WG_SIZE`。固定尺寸继续校验。整组网格取整沿用现有语义。
@@ -221,7 +223,7 @@ Mesa 同一提交的 `panvk_image_use_yuv_tex()` 对 v14 及以上返回 false�
 只安排一次合并的 iOS 启动验收。先确认 r2057 已发布、边框两 slot 采样及屏上
 效果、Aegir 诊断和空组释放。随后依次检查拨号、键盘弹出与输入、桌面滚动和
 壁纸。若键盘冻结，保存串口并结束。系统可交互时，在同一 `center` 布局和相同
-滚动场景下对比 `debug.x9_display_mode=0` 与 `=1`，同时取 `gpu_defer`、
+滚动场景下对比 `debug.plj110_display_mode=0` 与 `=1`，同时取 `gpu_defer`、
 `tagged/global_fallback`、交换到输出的延迟、CPU 合成与复制耗时。只有布局
 仍需比较时才切 `stretch`。这轮样本用来决定先压缩 fence 范围还是做 GPU
 到 panel slot 的同尺寸合成。直出要等生产者完成、slot 复用以及 DSI 完成协议闭合。
@@ -234,7 +236,7 @@ Mesa 同一提交的 `panvk_image_use_yuv_tex()` 对 v14 及以上返回 false�
 只有部分区域更新，仍从完整的上一帧合成。缩放、多图层、色序转换、局部更新
 继续走通用路径。按完整画布计算，命中时省掉约 10.96 MB 的中间画布读取。
 
-`center_fused` 报告命中帧数。`debug.x9_fill_fused=0` 在相同居中布局下
-切回两遍复制，`=1` 开启合并复制。先固定 `debug.x9_display_mode` 比较 CPU
+`center_fused` 报告命中帧数。`debug.plj110_fill_fused=0` 在相同居中布局下
+切回两遍复制，`=1` 开启合并复制。先固定 `debug.plj110_display_mode` 比较 CPU
 路径，再固定获选的 CPU 路径比较两个 fence 模式。记录同样滚动操作的命中率、
 `copy_avg_us`、呈现帧数和延迟。两个对照都可在同一次 iOS 启动内完成。

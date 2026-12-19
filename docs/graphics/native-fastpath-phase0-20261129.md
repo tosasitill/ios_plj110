@@ -1,5 +1,7 @@
 # Native Metal fast path — Phase 0 measurement (2026-11-29)
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 Go/no-go gate for the native UIKit/CoreAnimation fast path. No driver code was
 written. Labels: **DEVICE** = boot 484 log (`~/484.txt`, `apfs-lockup-r1`,
 plugins r289, source `bd6e676c`), **CODE** = read from the tree,
@@ -8,7 +10,7 @@ plugins r289, source `bd6e676c`), **CODE** = read from the tree,
 ## Verdict
 
 **Final (486 control): no-go for now.** With scheduler policy v2 on
-(`x9sched=7`), translation falls to 41% (scroll) and 47% (app open) of the
+(`plj110sched=7`), translation falls to 41% (scroll) and 47% (app open) of the
 measured serial chain. That is no longer the majority. In scroll it is tied
 with GPU execution (40%).
 
@@ -22,7 +24,7 @@ and raised scroll fps more than a native path could be expected to:
 
 Cheaper levers come first, and the native path is re-measured after them:
 
-1. **CPU policy.** Make `x9sched=7` the default after a stability run.
+1. **CPU policy.** Make `plj110sched=7` the default after a stability run.
 2. **GPU clock.** During interaction the GPU stays at 858 MHz (ceiling
    1716 MHz): util ~55% is below the governor's 80% target, so it never
    ramps. GPU execution is 12.3 ms per job in scroll, on the frame's
@@ -56,14 +58,14 @@ encode exceeds about 10 ms per command buffer; see "Gaps".
 
 DEVICE, boot 484, 0–348 s, typical user operation, with no scene labels.
 Every 2-second window from 20 s on was split by touch input: windows with
-an `X9 TOUCH` report in the previous 2.1 s count as **interactive**, the rest
+an `PLJ110 TOUCH` report in the previous 2.1 s count as **interactive**, the rest
 as **non-interactive**. The non-interactive windows still contain animation.
 Three counter sets already exist on device, all default-on:
 
-- Frontend: `X9 FRONTEND commit->submit`, per command buffer, from commit to
+- Frontend: `PLJ110 FRONTEND commit->submit`, per command buffer, from commit to
   the return of `vkQueueSubmit` (metal2vulkan submit plus PanVK).
-- Kernel: `X9 RENDER timing`, 7 phase means per job.
-- Display: `X9 DISPLAY cadence` / `X9 METRICS`, the CPU copy per presented
+- Kernel: `PLJ110 RENDER timing`, 7 phase means per job.
+- Display: `PLJ110 DISPLAY cadence` / `PLJ110 METRICS`, the CPU copy per presented
   frame, fps and drops.
 
 Script: `python3 -I p0.py ~/484.txt`. It is a one-off and was not committed.
@@ -92,7 +94,7 @@ Shares of the measured serial chain (interactive, 2.0 + 8.5 + 3.6 = 14.1 ms):
 | Other kernel phases | 0.2 | 1% |
 
 The kernel worker is busy 32.8 × 8.5 ms ≈ 28% of the time, so it is not
-saturated. Pre-phase cleans average 41–58 MB per job (`X9 RENDER cache
+saturated. Pre-phase cleans average 41–58 MB per job (`PLJ110 RENDER cache
 pre_bytes_avg`).
 
 ## Larger problems found along the way (not in scope; recorded only)
@@ -117,20 +119,20 @@ pre_bytes_avg`).
    every window, against maxima of 2700/3500/4210 MHz.
 
    This slows the frontend, cache maintenance and the display copy alike.
-   Scheduler policy v2 (`x9sched`) exists but defaults to 0.
+   Scheduler policy v2 (`plj110sched`) exists but defaults to 0.
 3. **Upstream drift** (UPSTREAM). Our tree is steelbrain/metal2vulkan at
    `963f0e64` (2026-11-05). Upstream master `89fb4207` (2026-11-27) is 7,961
    commits ahead.
 
 ## metal2vulkan lineage (CODE, targeted reads)
 
-`.local/x9/work/x9-metal-render/metal2vulkan-963f-gpu-m3` has
+`.local/plj110/work/plj110-metal-render/metal2vulkan-963f-gpu-m3` has
 `origin = https://github.com/steelbrain/metal2vulkan.git`, HEAD `963f0e64`.
 It is the same project, not a fork with a separate history. On top, the
-stamp `.x9-patches-applied` records 35 patches, as defined by
-`x9/build/scripts/build-general-metal.py`:
+stamp `.plj110-patches-applied` records 35 patches, as defined by
+`plj110/build/scripts/build-general-metal.py`:
 
-- AdrenoMetal `ce63701`: 25 patches (`x9/build/third_party/metal2vulkan-963f/adrenometal-ce63701/SERIES`).
+- AdrenoMetal `ce63701`: 25 patches (`plj110/build/third_party/metal2vulkan-963f/adrenometal-ce63701/SERIES`).
 - AdrenoMetal `20be9f9`: 4 patches.
 - Ours, `0100`–`0105`: local changes, the UniXNU compute shadow fast path,
   shared zero buffers, the render heap cache, test fixtures and heap aging.
@@ -181,8 +183,8 @@ source in what was read.
    Measuring it needs a minimal frontend counter, default off, which means a
    plugin rebuild (r290) and a mailbox write.
 2. **wait = GPU execution vs completion poll.** The split needs the kernel
-   per-job GPU timestamps `x9gt=1`. Boot-arg only: 578 → 589/607 B with
-   `x9t x9gt=1`. `x9t` adds the frontend's pipeline/library/function/ctc/queue
+   per-job GPU timestamps `plj110gt=1`. Boot-arg only: 578 → 589/607 B with
+   `plj110t plj110gt=1`. `plj110t` adds the frontend's pipeline/library/function/ctc/queue
    histograms.
 3. **Scenes were not labelled.** The brief's three scenes (static desktop,
    desktop scroll, app-open animation) need a session where the user performs
@@ -191,11 +193,11 @@ source in what was read.
 ## Remeasurement, boot 485 (2026-11-29)
 
 **Setup.** DEVICE `~/485.txt`, candidate `apfs-phase0-r290-r1` (plugins r290,
-source `0e400275`). Boot-args were 484's plus `x9t x9gt=1`.
+source `0e400275`). Boot-args were 484's plus `plj110t plj110gt=1`.
 
-- New counter `X9 FRONTEND encode`: wall time inside the frontend's 42
+- New counter `PLJ110 FRONTEND encode`: wall time inside the frontend's 42
   runtime encode call sites, plus command buffer creation→commit.
-- `x9gt=1` splits kernel `wait` into GPU pickup / execution / notice.
+- `plj110gt=1` splits kernel `wait` into GPU pickup / execution / notice.
 
 **Scenes.** The user announced each scene in chat. Device time was read from
 the live log at each message:
@@ -253,18 +255,18 @@ they close.
 - The GPU execution share would also shrink with a higher GPU clock.
   The governor ran at idx 44 (858 MHz) in most windows.
 
-**Next.** Boot the same candidate with `x9sched=7` added, then repeat the
+**Next.** Boot the same candidate with `plj110sched=7` added, then repeat the
 three scenes. This is a boot-arg-only change: 599/607 B, same kernel source
 and plugins.
 
 - Encode per cb still above ~10 ms with real clocks: Phase 1 proceeds.
 - Encode well below that: re-rank before building anything.
 
-## Control, boot 486 (2026-11-29): `x9sched=7`
+## Control, boot 486 (2026-11-29): `plj110sched=7`
 
 **Setup.** DEVICE `~/486.txt`, candidate `apfs-phase0-r290-sched7`. It is
-485's image plus `x9sched=7`; kernel source and plugins are unchanged.
-The banner reads `X9 SCHED: x9sched=7 cpu_policy2=1 scene_steer=1 gpu_coord=1`.
+485's image plus `plj110sched=7`; kernel source and plugins are unchanged.
+The banner reads `PLJ110 SCHED: plj110sched=7 cpu_policy2=1 scene_steer=1 gpu_coord=1`.
 
 **Scenes** (announced in chat, as in 485):
 

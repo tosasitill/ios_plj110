@@ -1,13 +1,15 @@
 # 通话语音音频链路：现状闭合与第一片实现（2026-11-27）
 
-信令与音频是两条独立的链：`X9Calls.inc` 的 VOICE20/CallList46 只证明拨号状态机，
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
+信令与音频是两条独立的链：`PLJ110Calls.inc` 的 VOICE20/CallList46 只证明拨号状态机，
 不产生任何声音。本文件把仓库内全部语音音频证据按层闭合，标注每环节的状态与
 所有权，并记录本轮落地的第一片（SMEM USIP 描述子观察）。主要证据来源：
 `docs/telephony/call-ios-bridge.md`「通话专用 voice 音频契约」节及其归档
-（主 checkout `x9/out/call-voice-md-handshake/`、`x9/out/call-audio-analysis/`、
-`x9/out/call-voice-dsp-owner/`，均为 gitignored 原件静态材料）、
-`x9/out/android-calls-20261115-183941/` 原厂捕获、`x9/baseband/README.md`、
-`x9/audio/README-speaker.md`。
+（主 checkout `plj110/out/call-voice-md-handshake/`、`plj110/out/call-audio-analysis/`、
+`plj110/out/call-voice-dsp-owner/`，均为 gitignored 原件静态材料）、
+`plj110/out/android-calls-20261115-183941/` 原厂捕获、`plj110/baseband/README.md`、
+`plj110/audio/README-speaker.md`。
 
 ## 完整链路（自上而下）
 
@@ -32,7 +34,7 @@
 - 状态：**完全没有**（生产侧）。另外固定输入缺同版 `audio_dsp` 固件 payload
   （OTA 分区列表有此名，现有 .local 分区备份/modem 原件/vendor 文件中没有），
   DSP consumer 无从谈起。媒体侧 ADSP handoff 曾因启动回归被回退
-  （`x9/audio/README-speaker.md`：MIC DMA 与 ADSP 交接已从编译列表移除），
+  （`plj110/audio/README-speaker.md`：MIC DMA 与 ADSP 交接已从编译列表移除），
   与本链无关且不构成通话音频基础。
 
 ### L3 AP↔MD speech 控制：SpeechOn / sph_info（控制响应已闭合，通道与字段未闭合）
@@ -59,8 +61,8 @@
   DSP 回执）；`SpeechExtMemUSIP` 以 ioctl c00844f0 读 size 并映射 AP parameter
   region，参数写在 map+0x4000 的区间并发布 `vendor.audiohal.speech.shm_usip`。
 - LK 描述子 id 24 即该 EMI 区域：本机 Android LK 日志为 AP=f0d00000、
-  MD=42d00000（MD view）、size=0x60000、flags=2。本树 `x9_modem.inc` 的
-  `x9md_smem_init()` 已从 LK 表把 id 24 装配进 `x9md_regs[24]`，且两处清除
+  MD=42d00000（MD view）、size=0x60000、flags=2。本树 `plj110_modem.inc` 的
+  `plj110md_smem_init()` 已从 LK 表把 id 24 装配进 `plj110md_regs[24]`，且两处清除
   逻辑都明确跳过 id 24（SMF_NCLR_FIRST；cacheable 清除循环注释
   「CONSYS id22, USIP id24」）——数据与保护都在，缺的是 voice 侧的
   访问/lifetime owner 与任何消费者。
@@ -80,14 +82,14 @@
 选 L5 的装配出口做观察，理由：数据已在树内、纯读、零行为变化，是后续任何
 EMI 工作的前置核对（原交接要求「先按锁内 crs/regs 配对读真实 descriptor，
 再谈独立访问/lifetime 资格」）。
-- `x9/kernel/src/bsd/dev/x9_voice_smem.h`：纯函数 `x9_voice_smem_evaluate()`，
+- `plj110/kernel/src/bsd/dev/plj110_voice_smem.h`：纯函数 `plj110_voice_smem_evaluate()`，
   输入运行时描述子（md_view/size/flags/ap_off/in_lk/exists/nclr_first），
   输出 present 与 android_match。Android 值只是比对常量（来自上面那一行
   LK 日志），不是运行时默认；不一致是发现，不是错误。
-- `x9_modem.inc`：`x9md_smem_init()` 成功收尾处加门控日志
-  （`x9_voice_diag=1`，默认关）：打印 `X9 VOICE: smem id24 ...` 一行。
+- `plj110_modem.inc`：`plj110md_smem_init()` 成功收尾处加门控日志
+  （`plj110_voice_diag=1`，默认关）：打印 `PLJ110 VOICE: smem id24 ...` 一行。
   不映射、不清零、不授予，不改变任何现有行为；门控关时该代码不执行。
-- 主机测试 `x9/baseband/test_voice_smem.py`：覆盖 Android 描述子命中、
+- 主机测试 `plj110/baseband/test_voice_smem.py`：覆盖 Android 描述子命中、
   缺失、零尺寸、尺寸/flags 不符、无 LK 背书五种情形。
 
 ## 剩余环节与各自缺的证据
@@ -100,7 +102,7 @@ EMI 工作的前置核对（原交接要求「先按锁内 crs/regs 配对读真
 5. **UL/DL PCM 环布局、codec、节拍**：无任何已证布局；REG_DMA 64K region 与
    Hostless 参数都不能替代 MD voice 环证据。
 6. **iOS Baseband Voice 的 kernel 侧 provider 合同**：VirtualAudio factory 向
-   baseband 驱动索取输入 ID/stream/IOProc 的调用面，需对 X9Baseband 接口与
+   baseband 驱动索取输入 ID/stream/IOProc 的调用面，需对 PLJ110Baseband 接口与
    原件调用链做专项静态分析后才能设计。
 7. **runtime task-info[0] 的 8B 回读**：决定 scene0 实际 core；需 ADSP 在线实测，
    且以同版固件到位为前提（见 3）。
@@ -117,26 +119,26 @@ lifetime owner。Android 侧规格全部来自本机原厂模块源码
   memory_ready；`/dev/usip` 的 mmap 把整区以 noncached 重映射给
   audio HAL，HAL 的 SpeechExtMemUSIP 在 map+0x4000 写 speech 参数。
   本树的 owner 同构：描述子只从本 boot 的 LK 表配对读出
-  （`x9md_crs` 的 AP pa + `x9md_regs[24]` 的 MD view），不硬编码
+  （`plj110md_crs` 的 AP pa + `plj110md_regs[24]` 的 MD view），不硬编码
   f0d00000；绑定要求区域覆盖完整 EMI 表跨度（0x60000），不足直接拒绝。
 - **EMI 表**（mtk-usip.c `EMI_TABLE`）：AP_USIP_PARAMETER 0x0/0x30000、
   ADSP_USIP_PHONECALL 0x30000/0x8000、ADSP_USIP_SMARTPA 0x38000/0x28000，
   恰好平铺 0x60000。
-- **lifetime**：纯头文件 `x9/kernel/src/bsd/dev/x9_voice_usip.h` 跑
+- **lifetime**：纯头文件 `plj110/kernel/src/bsd/dev/plj110_voice_usip.h` 跑
   bind → acquire（首 pin 要求 glue 映射）→ map_done（失败回滚 pin）→
   release（末 pin 要求 unmap）→ unmap_done 的状态机；内核 glue
-  （`x9_modem.inc`）用 `ml_io_map_wcomb`/`ml_io_unmap` 兑现，与其它
+  （`plj110_modem.inc`）用 `ml_io_map_wcomb`/`ml_io_unmap` 兑现，与其它
   cacheable SMEM 区域同法。区域永不清零（SMF_NCLR_FIRST）、永不被
   本 owner 读写——pin 只确立"地址可发布"的资格。
-- **AD50**：`x9_voice_usip_ad50_build()` 按 `audio_messenger_ipi.h`
+- **AD50**：`plj110_voice_usip_ad50_build()` 按 `audio_messenger_ipi.h`
   的 ipi_msg_t 头 + mtk-usip 的 payload 规则构造整帧（scene 0 与
   scene 19 两份，字节与契约 JSON 的参考推导逐字一致，主机测试锁定）。
   只有 qualified（bound+mapped+pinned）时才允许构造。**构造不等于
-  发送**：本树没有 voice IPI transport owner（`x9_ipi_dma` 是
-  SmartPA 专用），帧只在 `x9_voice_usip=1` 门控下构造并打印
+  发送**：本树没有 voice IPI transport owner（`plj110_ipi_dma` 是
+  SmartPA 专用），帧只在 `plj110_voice_usip=1` 门控下构造并打印
   "constructed (not submitted)"，不投递 DSP。
-- **门控**：`x9_voice_usip=1` 默认关；关时 owner 连 bind 都不做，
-  行为与第一片之前完全一致。主机测试 `x9/baseband/test_voice_usip.py`
+- **门控**：`plj110_voice_usip=1` 默认关；关时 owner 连 bind 都不做，
+  行为与第一片之前完全一致。主机测试 `plj110/baseband/test_voice_usip.py`
   覆盖 EMI 平铺、bind 拒绝项、map 失败回滚、双 scene 帧字节、嵌套
   pin 与末 pin unmap 全流程。
 
@@ -146,7 +148,7 @@ AD50 的提交等 voice IPI transport 与 scene 路由资格（见 L2/L6）。
 ## 第二轮：L3 sph_info 动态字段闭合（2026-11-27 晚，已落地）
 
 `docs/telephony/call-ios-bridge.md` 与第一轮文档里悬着的 +3/+55 来源，本轮用
-原厂 HAL 反汇编（`x9/out/call-md-voice-owner/hal-config-speech-info.asm`）
+原厂 HAL 反汇编（`plj110/out/call-md-voice-owner/hal-config-speech-info.asm`）
 + mtk-usip.c 源码 + 本机 live.dts 三方对齐，已完全闭合：
 
 - **取值链**：`configSpeechInfo` 在 +0x03 存
@@ -167,10 +169,10 @@ AD50 的提交等 voice IPI transport 与 scene 路由资格（见 L2/L6）。
 - **MD 消费**（SPC handler 反汇编）：body+3 被保存；body+0x55 存入
   state+0x55 并分支——hwif≠0 时 state+0x54=2、+0x56=((body+3>>3)&3)+1；
   hwif=0 时 state+0x54=(body+3<<1)&2、+0x56=0。本机值（3,0）推出
-  state = {2,0,0}。头部 `x9_voice_sph.h` 内含该镜像函数，主机测试
+  state = {2,0,0}。头部 `plj110_voice_sph.h` 内含该镜像函数，主机测试
   双分支锁定。
-- **合成物**：`x9_voice_sph.h` 的 builder 按 HAL 原样合成 128B body
-  （先清零再存已钉字段），输入集 `X9_VOICE_SPH_PLJ110_MO` 逐值来自
+- **合成物**：`plj110_voice_sph.h` 的 builder 按 HAL 原样合成 128B body
+  （先清零再存已钉字段），输入集 `PLJ110_VOICE_SPH_PLJ110_MO` 逐值来自
   mo-call-audio.txt:790 的日志行，是观测输入而非默认常量；
   wrapper（sph_msg 32B）只填已钉字段（+0=1、+2 msgid、+0x0c type、
   +0x0e size、+0x10 body 指针）。
@@ -204,18 +206,18 @@ AD50 的提交等 voice IPI transport 与 scene 路由资格（见 L2/L6）。
   `ttye`（→CTSetTTYMode）与 `ctsr`（→CTAudioSampleRateSwitchDidComplete）。
   未闭合：谁把真实 object ID 交给 factory（ingress）、以及从
   Baseband Voice 入口到真实硬件 IOProc 的完整 caller 链。
-- **骨架**：`x9/kernel/src/bsd/dev/x9_voice_bbdev.h` 把合同变成可
+- **骨架**：`plj110/kernel/src/bsd/dev/plj110_voice_bbdev.h` 把合同变成可
   执行规则——资格函数要求：双向真实 stream、真实 IOProc、非媒体
   owner、格式恰为原厂 modem PCM 合同；单例 registry 只接受合格
   provider，ingress 决策在 registry 为空时恒关。本树目前**没有任何
   provider 能合格**（无 PCM supplier），所以骨架默认即 fail-closed；
   广告 UID 或复用媒体 Speaker 设备被资格规则构造性拒绝（主机测试
-  含 Speaker 形状被拒一项）。将来 PCM supplier 出现时在 x9/audio 的
+  含 Speaker 形状被拒一项）。将来 PCM supplier 出现时在 plj110/audio 的
   HAL 插件层注册，内核侧经此合同校验。
 
 ## 第二轮：L4 再取证——结案（2026-11-27 晚）
 
-本轮对固定 MD 固件（`.local/x9/modem/parts/modem_a.img`）做了比
+本轮对固定 MD 固件（`.local/plj110/modem/parts/modem_a.img`）做了比
 第一轮两个窄区间宽得多的取证，结论：**"3D00 帧协议"作为 AP 可
 实现的 producer/consumer 不存在，此路结案。**
 
@@ -226,7 +228,7 @@ AD50 的提交等 voice IPI transport 与 scene 路由资格（见 L2/L6）。
    定义 M2D 基址 0x3D00、D2M 基址 0xD300，而整个 M2D 空间**只有
    一条消息** `IPI_MSG_M2D_CALL_DATA_READY = 0x3D00`。3D00 不是
    帧族，是 MD↔DSP IPI 域内的一条握手消息号。
-2. **全量符号表**：用树内 dbginfo 恢复法（`x9/tools/md_call_evidence.py`
+2. **全量符号表**：用树内 dbginfo 恢复法（`plj110/tools/md_call_evidence.py`
    的解析）解出 md1_dbginfo 的全部 146,852 个符号。全固件与 AUIF
    相关的符号**只有一个**：`SAL_ExtAUIF_SetMemAddr` @9063b446；
    语音簇（9063xxxx–9080xxxx）内没有任何 M2D/IPI 发送符号，其发送
@@ -271,14 +273,14 @@ modem 原件与已捕获 vendor 文件里都没有这份 payload；树内现有�
 ## 第三轮：L2 材料到位——audio_dsp 固件已归档（2026-11-28，仅取证）
 
 L2 材料清单（见第二轮 L2 节）所缺的同版 `audio_dsp` payload 已从本机
-Android 侧只读提取并归档：`x9/out/retained-worktree-artifacts-20261128/main-call-integration/voice-audio-dsp-stage/audio_dsp_a.img`
+Android 侧只读提取并归档：`plj110/out/retained-worktree-artifacts-20261128/main-call-integration/voice-audio-dsp-stage/audio_dsp_a.img`
 （+ORIGIN.md，含完整证据链）。要点：
 
 - **同版判定**：设备 modem_a 分区与本桥固定输入 `modem_a.img` 全量
   sha256 逐字相同；audio_dsp_a 与之同属槽 A 固件集，故为所要求的
   同列车 payload。两槽 audio_dsp 首 1 MiB 哈希一致。
 - **形态**：MTK 镜像链（0x58881688 头 + 0x200 头块 + 数据 16B 对齐），
-  与 `x9_modem_s3.inc` 既有链约定同式；双核 adsp_0/adsp_1 的
+  与 `plj110_modem_s3.inc` 既有链约定同式；双核 adsp_0/adsp_1 的
   sram+dram 四段齐全、各随 cert1/cert2 签名段，全链 12 段止于
   0x15a4f00，其后全零；build 戳 `build#dad9c7+795d31`，路径串证实
   MT6993 RISC-V ADSP（非 HiFi——scene0 的 core 更须以 task-info
@@ -298,21 +300,21 @@ Android 侧只读提取并归档：`x9/out/retained-worktree-artifacts-20261128/
   禁止认作 PCM 环（第一轮结论不变）。
 - **本树接线顺序（依赖序）**：(1) L2 residency probe（固件已到位）
   证明 DSP 在线并读 task-info[0] 定 scene0 core；(2) voice IPI
-  transport owner 落地后才许 AD50 真提交（现 `x9_ipi_dma` 为
+  transport owner 落地后才许 AD50 真提交（现 `plj110_ipi_dma` 为
   SmartPA 专用，AD50 仍只构造不发送）；(3) SpeechOn 2f20 的
-  SPC/CCCI 承载 owner（sph 字节已闭合、未发送）；(4) x9/audio 侧
-  AFE modem-PCM owner 作为 PCM supplier，按 `x9_voice_bbdev.h`
+  SPC/CCCI 承载 owner（sph 字节已闭合、未发送）；(4) plj110/audio 侧
+  AFE modem-PCM owner 作为 PCM supplier，按 `plj110_voice_bbdev.h`
   资格合同注册（双向真实 stream + 真实 IOProc），合格后 iOS
   Baseband Voice 才有 ingress。四项缺一，bbdev registry 保持空、
   fail-closed。
 - **仍未知**：AFE<->MD voice 硬件通路在本树 XNU 音频栈上的可驱动性
-  （x9/audio 现有 AFE/ADSP core0 transport 属媒体面，未证可承载
+  （plj110/audio 现有 AFE/ADSP core0 transport 属媒体面，未证可承载
   modem PCM）；AD50 提交后的 DSP 侧回执形态（BYPASS_ACK 语义下
   send 成功不等于回执）。
 
 ## 下轮真机判别清单
 
-1. 带 `x9_voice_diag=1` 开机：核 SMEM id24 描述子行与 Android 值
+1. 带 `plj110_voice_diag=1` 开机：核 SMEM id24 描述子行与 Android 值
    （AP f0d00000 / MD 42d00000 / size 0x60000 / flags 2）一致。
 2. residency probe 构建上机：固件驻留确认行；task-info[0] 8B 回读
    值与 core 判定（以回读为准）；REG_DMA header 与 +128/+512 两条
@@ -324,21 +326,21 @@ Android 侧只读提取并归档：`x9/out/retained-worktree-artifacts-20261128/
 ## 通话音频探针（2026-11-28，已落地，未上机）
 
 目的：没有声音时先分清是哪一层，不合并归因（对应上面「下轮真机判别清单」第 3 条）。
-门控 `x9_call_probe=1`（默认关闭；`=2` 额外读 ADSP_PHONECALL/SMARTPA 两个子区）。只做观察：
+门控 `plj110_call_probe=1`（默认关闭；`=2` 额外读 ADSP_PHONECALL/SMARTPA 两个子区）。只做观察：
 不发任何 CCCI、不写 EMI、不碰 AFE/ADSP 寄存器。
 
-- **触发点**：每次 CallList46 发布成功（`X9Calls.inc`），按 iOS 状态 1/2/3/5/9 驱动；
+- **触发点**：每次 CallList46 发布成功（`PLJ110Calls.inc`），按 iOS 状态 1/2/3/5/9 驱动；
   同一通话、同一状态被多个 client 重复发布时去重；中途换成另一通话时，先结束旧的再开始新的
-  （`x9_call_probe.h`，主机测试 `x9/baseband/test_call_probe.py`）。
+  （`plj110_call_probe.h`，主机测试 `plj110/baseband/test_call_probe.py`）。
 - **L3**：CCCI 每通道 RX 计数（0..511），每次快照只打印非零增量；通话期间打印 ch4
   （CCCI_PCM_RX，即 Android `/dev/ccci_aud`，SpeechOn 2f20/af20 的承载）包头，每通最多 32 个。
   通话全程 ch4 都是 0，说明 MD 没有在 speech 通道上说话（与「AP 从未发 2f20」一致）；
   有包的话，包头直接给出消息号。
-- **L5**：通话开始时经 L5 owner 固定 USIP EMI（探针自己 bind，不需要 `x9_voice_usip`），
+- **L5**：通话开始时经 L5 owner 固定 USIP EMI（探针自己 bind，不需要 `plj110_voice_usip`），
   每次快照输出各子区的非零字数和签名，标注 baseline/same/CHANGED，结束时对比开始；
   通话结束后释放固定。level 1 只读 AP_USIP_PARAMETER（Android HAL 自己访问的部分）。
 - **L6**：同时记录媒体 AFE 的软件状态（prepared/running/memif），不读寄存器。
-- 日志前缀 `X9 CALLPROBE:`。boot-args 只剩 27 字节余量：`x9_apfs=1 x9_call_probe=1`
+- 日志前缀 `PLJ110 CALLPROBE:`。boot-args 只剩 27 字节余量：`plj110_apfs=1 plj110_call_probe=1`
   合起来正好 606/607 字节。
 
 
@@ -356,7 +358,7 @@ Android 侧只读提取并归档：`x9/out/retained-worktree-artifacts-20261128/
 唯一。缺字段或不匹配会撤回语音邮箱资格。既有媒体 AFE 和共享区域资格仍按
 原有条件判定。
 
-通过 `x9_voice_diag=1`，XNU 在 Audio 服务初始化后记录实际邮箱地址、
+通过 `plj110_voice_diag=1`，XNU 在 Audio 服务初始化后记录实际邮箱地址、
 IPI DMA carveout、所选核的缓存 transport 状态、generation 与 READY 计数。
 481/482 的历史 FDT 日志只证基础 ADSP 布局。此版本待实机确认两组邮箱链接，
 其 IPI 区块用于交换描述符，未取得通话 PCM 数据。
@@ -370,7 +372,7 @@ IPI DMA carveout、所选核的缓存 transport 状态、generation 与 READY �
 
 ## 2026-11-29 core B 管理员生命周期
 
-`x9_dsp_dual=1` 在 `x9_audio=2` 下根据本次 LK 的语音路由注册 core B
+`plj110_dsp_dual=1` 在 `plj110_audio=2` 下根据本次 LK 的语音路由注册 core B
 邮箱。必须通过两遍 FDT 邮箱资格检查，B 使用 mbox2 TX 和 mbox3 RX。每核
 transport 独立维护事件、代际和 READY 状态。只有发自本核邮箱、携带本核 ID
 的 IPI13 且落在启动等待期限内，才进入在线。注册本身只建立映射。

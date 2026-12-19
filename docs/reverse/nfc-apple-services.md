@@ -1,4 +1,6 @@
-# X9：NFC、iMessage 与 App Store 的接入和验证门槛
+# PLJ110：NFC、iMessage 与 App Store 的接入和验证门槛
+
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
 
 ## 结论先行
 
@@ -13,18 +15,18 @@
 
 | ID | 证据 | 观察与边界 |
 | --- | --- | --- |
-| E1 | `.local/x9/modem/live.dts:4611–4612,9851–9885,18148–18152` | 板级配置 `SN220T`；NFC 在 I²C14 `0x162c0000`、地址 `0x28`、400 kHz，`nxp,sn-nci`；IRQ/使能复位/CLKREQ/VBAT 为 GPIO 213/19/18/15。eSE 在 SPI5 `0x161b0000`，`nxp,sn-ese`，19.2 MHz 上限。是已捕获 DT，不是本轮控制器型号回读或实测 |
+| E1 | `.local/plj110/modem/live.dts:4611–4612,9851–9885,18148–18152` | 板级配置 `SN220T`；NFC 在 I²C14 `0x162c0000`、地址 `0x28`、400 kHz，`nxp,sn-nci`；IRQ/使能复位/CLKREQ/VBAT 为 GPIO 213/19/18/15。eSE 在 SPI5 `0x161b0000`，`nxp,sn-ese`，19.2 MHz 上限。是已捕获 DT，不是本轮控制器型号回读或实测 |
 | E2 | OPPO `mt6993_24087_sn220.dtsi`、`sn_nci/nfc/i2c_drv.c` | 板级配置与实机 DT 对应；file_operations → nfc_i2c_dev_read/write → i2c_read/write → i2c_master_recv/send。源码有 IRQ 等待、NCI/eSE 冷复位回复隔离，说明不只是裸 I²C 数据转发 |
 | E3 | 330 归档 nfcd，`06:06:12.859743232Z` | `-[_NFHardwareManager _loadHW]:799 Failed to open session; hwState=3`。证明本机硬件会话失败；尚未命名状态 3 的枚举含义，也未证明具体失败在匹配、用户客户端还是后续初始化 |
-| E4 | 根盘 nfcd launch plist | 发布 `com.apple.nfcd.service.corenfc` 和 `com.apple.nfcd.hwmanager`。本轮限定搜索未找到 tracked X9 NFC 后端，不能由此推断所有参考仓库均无实现 |
+| E4 | 根盘 nfcd launch plist | 发布 `com.apple.nfcd.service.corenfc` 和 `com.apple.nfcd.hwmanager`。本轮限定搜索未找到 tracked PLJ110 NFC 后端，不能由此推断所有参考仓库均无实现 |
 | E5 | 330 归档 apsd，`06:06:38.948–38.951Z` | `No identity found in keychain. Copying activation identity.` → `_APSCopyActivationIdentity() failed` → MobileActivation.ErrorDomain `-1`。这是取得身份失败，不是 APNs 服务器已拒绝某个合法身份的证据 |
 | E6 | 同归档 identityservicesd | 有 `Unable to load keychain data...`、`No protection identity provided...`；最新相关状态含 `com.apple.madrid` / `registrationError:-1`。内部注册状态不是一条已定位的远端拒绝响应 |
 | E7 | 同归档 itunesstored / amsaccountsd | `SSErrorDomain 110` 下层 `NSURLErrorDomain -1009`；amsaccountsd 同样 `-1009`。只能证明这些请求的网络不可用状态，不能据此断言所有端点均不可达 |
 | E8 | 同归档 akd，`06:06:56.600–56.614Z` | `End provisioning response code: 200` → `ADIProvisioningEnd failed. Error: -42410` → `AKAnisetteError -8004`；下一次开始 BAA 签名后报 `com.apple.devicecheck.error.baa -10001`，下层 MobileActivation.ErrorDomain `-1`。**HTTP 200 不等于客户端建立了可用 Anisette 状态**。未给 `-42410` 猜测一个未经确认的内部枚举名 |
-| E9 | `tools/mkadt.py:112–123`、`sweet-root-tweaks.py:93–108`（两者是 sweet 时代的文件，已在 2026-12-15 删除，见 git 历史；X9 的对应实现是 `x9/tools/mkadt.py` 的 `unique-chip-id` / `chip-id` 段） | 使用合成 ECID/A11 chip-id 和开发板式安全状态；root helper 种入 Activated data ark；源码说明选择 Hactivation。它们是本地 bring-up 配置，不能作为 Apple 签发有效 activation identity 的证据 |
-| E10 | `/Users/tosasitill/330.txt` + 当前 SweetKeyStore | 330 中 AKS selector 10 返回 `0xe00002c7`；当前源码已加入后来的软件 wrap/unwrap 修复，但仍是无密码/固定已解锁状态。**新源码不能倒推旧日志中的账户依赖已修好，也没有这些服务的新启动验证** |
-| E11 | `kern_exec.c:8335–8348` + 330 console | 当前默认禁用 `com.apple.fairplayd.H2`，`x9_fairplay=1` 才保留；330 显示两个 launchd disabled 数据库已处于 disable=1。禁用是避免等待/重启环，不是完成 FairPlay |
-| E12 | 根盘与捕获运行日志、`x9/appsync/vendor/Signing.m:40–54` | AppStore.app 及账户/商店/IDS/APNs/activation daemon 原件均在；appstored 有实际运行事件。AppSync 检查每个 Mach-O slice，非零 `cryptid` 会拒绝，不提供 App Store DRM 解密 |
+| E9 | `tools/mkadt.py:112–123`、`plj110-root-tweaks.py:93–108`（两者是 plj110 时代的文件，已在 2026-12-15 删除，见 git 历史；PLJ110 的对应实现是 `plj110/tools/mkadt.py` 的 `unique-chip-id` / `chip-id` 段） | 使用合成 ECID/A11 chip-id 和开发板式安全状态；root helper 种入 Activated data ark；源码说明选择 Hactivation。它们是本地 bring-up 配置，不能作为 Apple 签发有效 activation identity 的证据 |
+| E10 | `/Users/tosasitill/330.txt` + 当前 PLJ110KeyStore | 330 中 AKS selector 10 返回 `0xe00002c7`；当前源码已加入后来的软件 wrap/unwrap 修复，但仍是无密码/固定已解锁状态。**新源码不能倒推旧日志中的账户依赖已修好，也没有这些服务的新启动验证** |
+| E11 | `kern_exec.c:8335–8348` + 330 console | 当前默认禁用 `com.apple.fairplayd.H2`，`plj110_fairplay=1` 才保留；330 显示两个 launchd disabled 数据库已处于 disable=1。禁用是避免等待/重启环，不是完成 FairPlay |
+| E12 | 根盘与捕获运行日志、`plj110/appsync/vendor/Signing.m:40–54` | AppStore.app 及账户/商店/IDS/APNs/activation daemon 原件均在；appstored 有实际运行事件。AppSync 检查每个 Mach-O slice，非零 `cryptid` 会拒绝，不提供 App Store DRM 解密 |
 
 ### Evidence → Finding → Path
 
@@ -42,7 +44,7 @@
 ```text
 SN220T 配置对应的控制器
   → I²C14 + IRQ + 电源/时钟 + NCI
-  → X9 内核通路及会话管理
+  → PLJ110 内核通路及会话管理
   → NearField/nfcd 的后端契约
   → CoreNFC 应用会话与实际标签响应
 ```
@@ -93,7 +95,7 @@ AuthKit/ADI/Anisette 的失败也必须先闭合。捕获的 BAA 路径确实被
 - **邮箱/账户身份 iMessage**：通常不要求先闭合这台机器的手机号验证短信，适合作为最小服务验收目标；但仍需要账户、推送、IDS 与消息密钥。
 - **手机号身份 iMessage**：额外依赖 SIM/手机号状态及运营商验证流程，可能涉及特定验证短信。当前普通短信接入仍有调查交接，不能由普通 SMS 入口存在推导为 iMessage 手机号激活完成。
 
-最小验收：账户地址被 IDS 真正注册 → 第二台设备发送 → X9 收到、解密和显示 → X9 回复对端收到 → 重启仍恢复有效注册。消息变蓝、出现“已激活”标签不算完成。
+最小验收：账户地址被 IDS 真正注册 → 第二台设备发送 → PLJ110 收到、解密和显示 → PLJ110 回复对端收到 → 重启仍恢复有效注册。消息变蓝、出现“已激活”标签不算完成。
 
 判断：不是可预测的一两周 UI 修复。客户端依赖可逐步修；原生服务可用性要等身份/ADI/APNs 首个有效闭环后再排期。iMessage 的独立服务端验证门槛不等于 Apple Pay，但目前仍缺可保证成功的路线。
 
@@ -101,7 +103,7 @@ AuthKit/ADI/Anisette 的失败也必须先闭合。捕获的 BAA 路径确实被
 
 ### 已纠正的旧结论
 
-已删除的 `docs/sweet/README.md`（sweet 时代存档，见 git 历史）中早期的“没有 App Store/Apple ID”不能代表当前根盘库存。原 AppStore.app、appstored、itunesstored、amsaccountsd、akd、adid 原件均在，捕获日志也有商店 daemon 运行。
+已删除的 `docs/plj110/README.md`（plj110 时代存档，见 git 历史）中早期的“没有 App Store/Apple ID”不能代表当前根盘库存。原 AppStore.app、appstored、itunesstored、amsaccountsd、akd、adid 原件均在，捕获日志也有商店 daemon 运行。
 
 这只解决“程序是否存在/是否启动”的问题，不代表登录、下载或购买已经成功。
 
@@ -145,7 +147,7 @@ App Store 浏览/账户客户端的兼容修复值得做；完整“登录→下
 
 ## 6. 可复核产物与限制
 
-报告之外的私有产物归档在 `x9/out/apple-services-assessment-20261116/`：
+报告之外的私有产物归档在 `plj110/out/apple-services-assessment-20261116/`：
 
 - `scope.md`、`timeline.md`、`workitems.md`、脱敏 `field-journal.md`。
 - `input-hashes.json`：18 个限定源码/原件的路径、长度和 SHA-256；不提交 Apple 原件或设备转储。
@@ -158,12 +160,12 @@ App Store 浏览/账户客户端的兼容修复值得做；完整“登录→下
 只读复核：
 
 ```bash
-rg -n -B16 -A16 'nxp,sn-nci' .local/x9/modem/live.dts
-rg -n -A6 'nxp,sn-ese' .local/x9/modem/live.dts
-rg -n 'chipset-24087' .local/x9/modem/live.dts
-rg -n -C7 'x9_fairplay' x9/kernel/src/bsd/kern/kern_exec.c
-rg -n 'cryptid|encrypted' x9/appsync/vendor/Signing.m
-python3 x9/out/apple-services-assessment-20261116/scan-service-log.py
+rg -n -B16 -A16 'nxp,sn-nci' .local/plj110/modem/live.dts
+rg -n -A6 'nxp,sn-ese' .local/plj110/modem/live.dts
+rg -n 'chipset-24087' .local/plj110/modem/live.dts
+rg -n -C7 'plj110_fairplay' plj110/kernel/src/bsd/kern/kern_exec.c
+rg -n 'cryptid|encrypted' plj110/appsync/vendor/Signing.m
+python3 plj110/out/apple-services-assessment-20261116/scan-service-log.py
 ```
 
 最后一条只读取已有归档并输出脱敏摘要，不触发服务；须具备同一 `.local` 输入。重要结论尚无干净启动下的新登录、APNs/IDS、原版 App 下载/运行或 NFC 会话验证，因此仅评估完成，功能实现均未宣布完成。

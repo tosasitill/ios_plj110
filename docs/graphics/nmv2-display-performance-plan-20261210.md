@@ -1,16 +1,18 @@
 # NativeMetal 显示帧率瓶颈与修复计划（2026-12-10）
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 状态：离线实现、调研与 D1 候选准备（2026-12-10 更新）。已修改显示几何、状态栏
 注入链和 mode 0/1 控制面，主机测试、`display-d22-check2` 内核编译、
 `apfs-display-d22-d1` 设备候选打包和候选离线验证均通过。没有运行 CI、写 mailbox、
 刷机、重启或操作设备。
 
 2026-12-15 注：本文是 D22（iOS 16.7.16，20H392）时期的计划与构建记录，命令里的 `build.py` 与
-`x9/build/boot-device.json` 属于 iOS 16 流程；当前主线 iOS 27（D93，1254×2760 原生画布）
-用 `./plj` 构建，见 `x9/build/PLJ.md`。
+`plj110/build/boot-device.json` 属于 iOS 16 流程；当前主线 iOS 27（D93，1254×2760 原生画布）
+用 `./plj110` 构建，见 `plj110/build/PLJ110.md`。
 
 **本次新增的决定**：UIKit 画布从非原生的 `1242x2760`（414x920 pt）改为原生
-`1125x2436`（375x812 pt @3x），由 `x9_fill` 在最终输出同时做横向和纵向像素中心拉伸，
+`1125x2436`（375x812 pt @3x），由 `plj110_fill` 在最终输出同时做横向和纵向像素中心拉伸，
 因此没有上下黑边。548 的 `existing injection chain kept; statusbar bridge skipped`
 证明状态栏下移补丁当次根本没有加载；注入器已改为把自制 dylib 合并进已有
 `DYLD_INSERT_LIBRARIES` 链。GPU 等待改为按每个 IOSurface 在 `SwapEnd` 时采样的
@@ -30,8 +32,8 @@ producer sequence 等待。已标记的 surface 不再使用全局入队水位�
 - 证据源码为 `fix/mediaserverd-peripherals` 的 `cc5eca5d`。本报告在从
   `main` `ad5fb970` 创建的隔离工作树中完成。两基线的显示和 NativeMetal present
   文件一致。
-- 548 启动参数含 `x9g=61`，即 fence poll、GPU 完成呈现、touch、double buffer 和
-  UI boost 均开启；`x9gt` 关闭。548 的 `pairs=0`，所以现有 GPU job 日志也没有可用于
+- 548 启动参数含 `plj110g=61`，即 fence poll、GPU 完成呈现、touch、double buffer 和
+  UI boost 均开启；`plj110gt` 关闭。548 的 `pairs=0`，所以现有 GPU job 日志也没有可用于
   逐帧关联的键。
 
 ## 2. 结论
@@ -39,14 +41,14 @@ producer sequence 等待。已标记的 surface 不再使用全局入队水位�
 ### 2.1 当前呈现等待的是全局 FIFO，不是帧自己的 GPU 完成
 
 **CODE** `swap()` 在替换待显示记录时，把当时的全局异步队列入队水位写进
-`fPendSeq`。`x9TryPresentLocked()` 随后要求全局完成水位追上这个值，才允许复制和呈现。
+`fPendSeq`。`plj110TryPresentLocked()` 随后要求全局完成水位追上这个值，才允许复制和呈现。
 它甚至在注释中明确说明，该快照不能证明哪些 job 属于这一帧。
 
 相关代码：
 
-- [SweetFramebuffer.cpp swap()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetFramebuffer.cpp:1804)
-- [SweetFramebuffer.cpp x9TryPresentLocked()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetFramebuffer.cpp:1385)
-- [SweetX9RenderEngine.inc 异步完成水位](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc:1599)
+- [PLJ110Framebuffer.cpp swap()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110Framebuffer.cpp:1804)
+- [PLJ110Framebuffer.cpp plj110TryPresentLocked()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110Framebuffer.cpp:1385)
+- [PLJ110RenderEngine.inc 异步完成水位](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc:1599)
 
 这条依赖有两个问题。全局水位会等待在这个帧以后排入、但与屏幕内容无关的任务。
 它也不能在没有 producer token 的情况下证明该 IOSurface 的最后一次 GPU 写已经完成。
@@ -54,7 +56,7 @@ producer sequence 等待。已标记的 surface 不再使用全局入队水位�
 
 ### 2.2 GPU 等待和缓存维护都在关键路径上
 
-**DEVICE** 24.915–316.889 s 的 127 个 `X9 RENDER timing` 窗口共有 8,875 个
+**DEVICE** 24.915–316.889 s 的 127 个 `PLJ110 RENDER timing` 窗口共有 8,875 个
 job。按 job 数加权的均值为：
 
 | 阶段 | 全段 | 292.9–315.8 s 后段 |
@@ -70,7 +72,7 @@ job。按 job 数加权的均值为：
 
 这里 `wait_us` 包含 GPU pickup、执行和完成通知，`pre_cache_us` 是提交前的 CPU
 缓存维护。后段前者变小、后者明显变大，说明只盯 GPU 等待会漏掉同样位于关键路径的
-缓存工作。548 没有开 `x9gt`，所以不能拆分 `wait_us` 中的 pickup、exec 和 notice。
+缓存工作。548 没有开 `plj110gt`，所以不能拆分 `wait_us` 中的 pickup、exec 和 notice。
 
 **CODE** Rust 设备路径还有三个待测串行点：
 
@@ -80,9 +82,9 @@ job。按 job 数加权的均值为：
 
 相关代码：
 
-- [device.rs submit()](/Users/tosasitill/ios_plj110/x9/metal/NativeV2/rust/x9nm-ffi/src/device.rs:565)
-- [device.rs OP_CACHE](/Users/tosasitill/ios_plj110/x9/metal/NativeV2/rust/x9nm-ffi/src/device.rs:609)
-- [device.rs fence_wait()](/Users/tosasitill/ios_plj110/x9/metal/NativeV2/rust/x9nm-ffi/src/device.rs:1131)
+- [device.rs submit()](/Users/tosasitill/ios_plj110/plj110/metal/NativeV2/rust/plj110nm-ffi/src/device.rs:565)
+- [device.rs OP_CACHE](/Users/tosasitill/ios_plj110/plj110/metal/NativeV2/rust/plj110nm-ffi/src/device.rs:609)
+- [device.rs fence_wait()](/Users/tosasitill/ios_plj110/plj110/metal/NativeV2/rust/plj110nm-ffi/src/device.rs:1131)
 
 **INFERENCE** 如果多个线程在 `fence_wait()` 期间争用 `inner`，短 job 的提交也会被
 一个长等待挡住。是否实际发生只能由 P0 的锁等待时间和提交延迟证明，不能从源码直接
@@ -91,7 +93,7 @@ job。按 job 数加权的均值为：
 ### 2.3 548 的桌面仍在做 CPU 全屏绘制和双轴缩放
 
 **CODE（2026-12-10 前）** 548 的桌面逻辑画布是 1242×2760。`presentFill()` 在
-CPU 上绘制各层，随后 `x9_fill_expand()` 以像素中心规则扩展到 LK 的
+CPU 上绘制各层，随后 `plj110_fill_expand()` 以像素中心规则扩展到 LK 的
 1256×2760、5120 B stride slot。
 
 **CODE（本次修改）** 逻辑画布改为原生的 1125×2436（375×812 pt）。展开器现在用
@@ -101,9 +103,9 @@ CPU 上绘制各层，随后 `x9_fill_expand()` 以像素中心规则扩展到 L
 
 相关代码：
 
-- [SweetFramebuffer.cpp presentFill()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetFramebuffer.cpp:2693)
-- [X9DisplayGeometry.h x9_fill_expand()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9DisplayGeometry.h:71)
-- [X9DisplayGeometry.h x9_fill_rows()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9DisplayGeometry.h:30)
+- [PLJ110Framebuffer.cpp presentFill()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110Framebuffer.cpp:2693)
+- [PLJ110DisplayGeometry.h plj110_fill_expand()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110DisplayGeometry.h:71)
+- [PLJ110DisplayGeometry.h plj110_fill_rows()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110DisplayGeometry.h:30)
 
 **DEVICE** 24.915–316.889 s 内，133 个有呈现的 2 s 窗口共记录 7,097 次呈现。
 按次数加权的 `copy_avg_us` 为 3,035 µs。该计数覆盖进入 `present()` 到返回的显示
@@ -115,7 +117,7 @@ tick。它是 cadence tick 的延后计数，不是帧数，也不是等待时�
 还没算 cache 维护和合成。这个体量说明 P3 删除 CPU 全屏写是必要收益，不是只换一种
 写法。
 
-**DEVICE** 41 条抽样 `X9 FILL frame` 全部为 `drawn=1 refused=0`。548 的桌面样本
+**DEVICE** 41 条抽样 `PLJ110 FILL frame` 全部为 `drawn=1 refused=0`。548 的桌面样本
 以单全屏层为主，存在一条来源为 layer 1 且 Alpha 抽样不完整的记录。这个样本不足以
 把多层透明合成直接套进首版零拷贝。
 
@@ -128,8 +130,8 @@ tick。它是 cadence tick 的延后计数，不是帧数，也不是等待时�
 ### 2.4 现有 NativeMetal scan-out 没有在 548 接管桌面
 
 **DEVICE** 548 只有一条初始化记录
-`X9 SCANOUT: native scan-out ON slots=32 ...`。没有 `present queued`，没有
-`flip`。因此 `X9 SCANOUT ... ON` 不能当作硬件验收。
+`PLJ110 SCANOUT: native scan-out ON slots=32 ...`。没有 `present queued`，没有
+`flip`。因此 `PLJ110 SCANOUT ... ON` 不能当作硬件验收。
 
 **CODE** 修改后 drawable 为 1125×2436，scan-out 目标是 1256×2760。present 分类
 只接受尺寸完全相同的 `ZERO_COPY` 或同尺寸 `RESOLVE`，所以现有路径既不能直接处理
@@ -139,9 +141,9 @@ CoreAnimation 实际调用也没有在 548 留下证据。因此 mode 2/3/4 在�
 
 相关代码：
 
-- [present.rs classify_source()](/Users/tosasitill/ios_plj110/x9/metal/NativeV2/rust/x9nm-ffi/src/device/present.rs:369)
-- [X9NMV2Present.mm](/Users/tosasitill/ios_plj110/x9/metal/NativeV2/objc/X9NMV2Present.mm:94)
-- [X9DisplayBackend.inc pool_queue()](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9DisplayBackend.inc:512)
+- [present.rs classify_source()](/Users/tosasitill/ios_plj110/plj110/metal/NativeV2/rust/plj110nm-ffi/src/device/present.rs:369)
+- [PLJ110NMV2Present.mm](/Users/tosasitill/ios_plj110/plj110/metal/NativeV2/objc/PLJ110NMV2Present.mm:94)
+- [PLJ110DisplayBackend.inc pool_queue()](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110DisplayBackend.inc:512)
 
 ### 2.5 120 Hz 下每次呈现的显示预算很窄
 
@@ -155,7 +157,7 @@ CoreAnimation 实际调用也没有在 548 留下证据。因此 mode 2/3/4 在�
 ### 2.6 原生显示尺寸与状态栏
 
 **DEVICE** 548 的启动日志在 3.699 s 安装自制 dylib 成功，但在 8.205 s 打印
-`X9 UI: existing injection chain kept; statusbar bridge skipped`。同一现象出现在
+`PLJ110 UI: existing injection chain kept; statusbar bridge skipped`。同一现象出现在
 543、546、547。因此这些启动里状态栏下移补丁没有加载，用户看到的“状态栏靠上”
 首先是注入失败，而不是 UIKit 布局常量单独造成。
 
@@ -186,10 +188,10 @@ frame 是 414 pt 而 planes 是 418.67 pt，ABC/123 切换被 UIKit 误判为 re
 2436/2556 与 SystemAperture 选择关联，没有证明它决定 Safe Area；把 canvas 和
 artwork 同时改会混淆两个变量。
 
-**CODE** `x9_ui_install.inc` 已改为复用 HEVC 注入器的做法，把
-`:/private/var/x9/display/libx9-statusbar.dylib` 追加到已有
+**CODE** `plj110_ui_install.inc` 已改为复用 HEVC 注入器的做法，把
+`:/private/var/plj110/display/libplj110-statusbar.dylib` 追加到已有
 `DYLD_INSERT_LIBRARIES`，不再因为 AppSync 等已有链而跳过。纯函数
-`x9_ui_env_append_path()` 要求单键、链格式正确、空间足够，失败时不改任何字节或
+`plj110_ui_env_append_path()` 要求单键、链格式正确、空间足够，失败时不改任何字节或
 计数。状态栏常量仍是 50 物理像素（16.667 pt）；本次先恢复“用户上次要求的位移”，
 D1 日志新增 wrapper 高度/clips，供视觉验收判断 812 pt 下是否需要单独调整。
 
@@ -215,7 +217,7 @@ D1 日志新增 wrapper 高度/clips，供视觉验收判断 812 pt 下是否需
 | 4 | 未实现，sysctl 返回 `EOPNOTSUPP` | 以后做 MT6993 RSZ |
 
 mode 1 的 producer sequence 来自异步提交时分配的全局 FIFO 序号。加锁入口和
-`x9sl=1` 锁自由入口都会在提交入队时把该序号写到提交 context 的 imported
+`plj110sl=1` 锁自由入口都会在提交入队时把该序号写到提交 context 的 imported
 IOSurface 的 `gpuQueuedSeq`。完成回调只有在 surface 的最新 `gpuQueuedSeq` 仍等于
 该 job 序号时才推进 `gpuCompletedSeq`，因此 pipeline 的 job 1 不会提前放行已被
 job 2 重标记的 surface；失败时则使该序号及其后的 surface 保守失效。`SwapEnd`
@@ -232,7 +234,7 @@ ready/保守路径。若某一层有 IOSurface ID 但采到序号 0，mode 1 对
 commit/submit 时附带本批 IOSurface producer 表；这一步尚未实现，D1 不能把它写成
 已经完成。
 
-`debug.x9_display_mode` 的 sysctl handler 只写一个原子 mode 请求并唤醒显示
+`debug.plj110_display_mode` 的 sysctl handler 只写一个原子 mode 请求并唤醒显示
 workloop，真正的切换在现有显示 workloop 内完成，避免从 BSD sysctl 线程反向持锁。
 切换状态机按以下顺序执行：
 
@@ -256,7 +258,7 @@ slot 和缓存回落。两轮 A/B 可以减少暖机、热降频和后台任务�
 
 显示尺寸修复在同一 boot 内验收，不额外增加上机次数。状态栏、拨号、设置、键盘和
 Safe Area 必须在 mode 0 和 mode 1 下各看一次。若状态栏仍偏高，先用新的
-`X9 UI: ... shifted 50 native px ... wrapper clips=...` 日志确认 hook 已加载，再
+`PLJ110 UI: ... shifted 50 native px ... wrapper clips=...` 日志确认 hook 已加载，再
 决定是否只调 `statusbar_geometry.h` 的常量；这项调整不改变 mode 或 canvas。
 
 D1 的结论只来自同一条新日志。至少需要：
@@ -335,7 +337,7 @@ D1 前必须通过以下离线门槛，任何一项缺失都不消耗上机次�
 5. P0 同时记录 `Device::inner` 等待、跨流前序等待和 `OP_CACHE` 调用时间，先判断
    Rust 锁和缓存调用是否真的在争用。没有这些样本前不改锁粒度。
 
-D1 开启 `x9gt=1`，mode 0 保留现有 CPU presenter。混合场景和 E1 的三段场景都必须
+D1 开启 `plj110gt=1`，mode 0 保留现有 CPU presenter。混合场景和 E1 的三段场景都必须
 由人工标出开始和结束时间。D1 的配对门槛是每层 surface 的 queued/completed/failed
 序号自洽，且稳定场景可见层的 `tagged` 覆盖率完整、`global_fallback` 为 0。P1.5
 引入前端 producer 表后，E1 前的离线门槛才是至少 90% 的全屏 drawable 能精确关联到
@@ -349,11 +351,11 @@ producer 和显示事件。未达到时继续离线修复，不增加设备轮�
    维护。
 2. `swap()` 对 rec 中每一层 surface 采样当时的 `gpuQueuedSeq`，存入
    `fPendProducerSeq[4]`。之后同一 surface 被再次提交不会改变已捕获帧。
-3. `x9TryPresentLocked()` 在 mode 1 下逐层检查 `queued/completed/failed`。有标记的
+3. `plj110TryPresentLocked()` 在 mode 1 下逐层检查 `queued/completed/failed`。有标记的
    层必须满足 `completed >= queued` 且 `failed < queued`，无标记的层使用该帧的
    `fPendSeq` 全局快照。任一失败则丢弃该 pending 帧、保留上一张 ready/已显示帧，
    并累计 `fence_down`。
-4. `fX9WaitSeq` 使用 pending 帧的最大 producer 序号；GPU 完成钩子只负责在全局
+4. `fPLJ110WaitSeq` 使用 pending 帧的最大 producer 序号；GPU 完成钩子只负责在全局
    FIFO 达到该序号时唤醒显示 workloop。全局序号仍由单 worker FIFO 保证“到达该
    序号即此前 job 都已完成”。当前取消的是全局水位，不是同 context 的所有无关
    job；精确资源绑定见 P1.5。
@@ -363,12 +365,12 @@ producer 和显示事件。未达到时继续离线修复，不增加设备轮�
 
 **P1.5：前端 producer 表。** 在 commit/submit 时携带本批实际引用的 IOSurface ID
 （或 resource handle 集合），内核按该表打 fence。前端已经有两条可用信息：
-`X9nmRecorder.resources` 与命令流里的 `USE_RESOURCE`。`note_commit()` 已经遍历它们
+`PLJ110NmRecorder.resources` 与命令流里的 `USE_RESOURCE`。`note_commit()` 已经遍历它们
 检查生命周期和写标记，因此可以直接收集本批 resource id，再通过
-`X9nmResourceInfo.bo_handle` 转成 context handle。内核的 `X9RenderResource` 已经保存
-`handle` 和 x9lc 解析出的 `surface_id`，所以不需要扫描全部 context resource。
+`PLJ110NmResourceInfo.bo_handle` 转成 context handle。内核的 `PLJ110RenderResource` 已经保存
+`handle` 和 plj110lc 解析出的 `surface_id`，所以不需要扫描全部 context resource。
 
-建议的新 ABI 是一个版本化 v2 selector，输入由现有 `X9RenderSubmission` 和最多 8 项
+建议的新 ABI 是一个版本化 v2 selector，输入由现有 `PLJ110RenderSubmission` 和最多 8 项
 producer 表组成。每项至少包含 `handle`、`surface_id`、`access` 和保留字段。前端按
 `surface_id` 去重，root 与 shadow 都映射到同一个 root surface id。内核必须：
 
@@ -384,7 +386,7 @@ producer 表组成。每项至少包含 `handle`、`surface_id`、`access` 和�
 重写 backing，该帧必须丢弃。这样就补上“后一次提交不会改写前一次 fence”之外的
 backing generation 缺口。P1.5 未通过主机夹具前，不进入 E1 默认路径。
 
-P1.5 还需要实现：`X9RenderIOSurfaceRoot` 的 backing 代次/owner 复核、shadow
+P1.5 还需要实现：`PLJ110RenderIOSurfaceRoot` 的 backing 代次/owner 复核、shadow
 writeback 完成通知、以及“同一 IOSurface 在同一帧未显示前被重写”的 generation 绑定。
 现有实现以每层采样序号防止“后一次提交改写前一次帧的 fence”，但没有把 surface
 seed 纳入 ABI。因此 D1 只能证明“不再等待无关全局 job”，不能证明所有 stale-backing
@@ -408,7 +410,7 @@ P2 不改变画面来源。若逐帧 fence 已通过而提交仍被无关线程�
 ### P3：先消除 CPU 全屏复制
 
 这一步保留一次 GPU 写入，但删除 `presentFill()` 的 1125×2436 CPU 绘制和
-`x9_fill_expand()` 的双轴扩展：
+`plj110_fill_expand()` 的双轴扩展：
 
 1. 从 548 的全屏单层样本开始，GPU 把 1125×2436 源按现有像素中心规则缩放到
    1256×2760 slot。输出 BGRA8 linear，stride 保持 5120。
@@ -442,12 +444,12 @@ P3 通过后再让显示 DMA 直接读取生产者 backing。按风险从低到�
 2. **MT6993 OVL/RSZ 缩放。** 面板直接读取 1125×2436 源，由显示硬件缩放到 1256×2760
    输出。
    原厂 `mt6993-disp-rsz`、OVL 和 DSI 源码已经证明该 SoC 有独立 RSZ、TE 和 frame
-   done 路径，但当前 X9 寄存器配置还没有完成静态映射。此候选能保持现有全屏视觉，
+   done 路径，但当前 PLJ110 寄存器配置还没有完成静态映射。此候选能保持现有全屏视觉，
    但实现和取证成本更高。
 
-   仓库现有静态材料足以开始映射但不能直接上机：`x9/shim/display.c` 当前主动断开
-   `MDP_RSZ0` 输出，`x9/tools/ovl_signals_mt6993.json` 已记录 OVL→RSZ 的 crossbar
-   信号，`x9/tools/ddp_components.json` 有 RSZ 组件编号，`x9/re/notes-mutex.md`
+   仓库现有静态材料足以开始映射但不能直接上机：`plj110/shim/display.c` 当前主动断开
+   `MDP_RSZ0` 输出，`plj110/tools/ovl_signals_mt6993.json` 已记录 OVL→RSZ 的 crossbar
+   信号，`plj110/tools/ddp_components.json` 有 RSZ 组件编号，`plj110/re/notes-mutex.md`
    记录 `MDP_RSZ0` 的 mutex 位。还缺源/目标尺寸、系数、输入/输出格式和 relay
    shadow 的完整寄存器序列。没有这些映射和主机黄金向量，P4 不进入 E1。
 
@@ -490,7 +492,7 @@ D1 使用 30 s 混合场景逐 mode 比较。E1 在选中模式的冷启动上�
 | P1 | D1 显示帧与每层 surface 的 producer fence 一致 | 任一 stale、失败帧或跨帧错配 |
 | P1.5 | 前端 producer 表让至少 90% 全屏 drawable 精确配对 | 仍只能按 context 全体 surface 等待 |
 | P2 | 帧 fence 不变，锁等待或 full fallback 有明确下降 | 用降低安全顺序换吞吐 |
-| P3 | 全屏单层路径 CPU 呈现计数为 0，`X9 FILL frame` 只出现在 fallback | 显示目标 slot 先于 scale 完成 |
+| P3 | 全屏单层路径 CPU 呈现计数为 0，`PLJ110 FILL frame` 只出现在 fallback | 显示目标 slot 先于 scale 完成 |
 | P4 | `SCANOUT present queued`、`flip`、TE、DSI START 和传输完成同帧可查 | 只有 `SCANOUT ON`，或只有 BUSY 清零而无完成证据 |
 
 显示侧还要单独检查：
@@ -501,7 +503,7 @@ D1 使用 30 s 混合场景逐 mode 比较。E1 在选中模式的冷启动上�
 - 0、1、7、8、1124、1255 列和 0、1、2435、2759 行的图案一致，状态栏、键盘、
   Safe Area 没有横向或纵向错位。
 - 触控点与视觉位置一致，375×812 pt 逻辑尺寸和现有归一化坐标没有改变。
-- 拔掉 NativeMetal 或启用 `x9_present_cpu_copy=1` 后仍回到现有 CPU 路径。
+- 拔掉 NativeMetal 或启用 `plj110_present_cpu_copy=1` 后仍回到现有 CPU 路径。
 
 帧率比较使用加权而不是窗口算术平均。`presented_fps` 只是软件呈现计数，不能写成
 panel fps。GPU 优化也不能只报告平均值，必须同时给出 p95 和最大值。D1 的同一 boot
@@ -515,14 +517,14 @@ submission/present ABI 时才升级为“内核加插件”候选；届时插件
 allowlist 必须一起更新，mailbox 与 `boot.img` 必须来自同一 revision，不能用旧
 插件搭配新内核测 NativeMetal 模式。
 
-本轮纯内核产物是 `x9/out/display-d22-check2/kernel.development.sweet`，
+本轮纯内核产物是 `plj110/out/display-d22-check2/kernel.development.plj110`，
 32,548,232 B，SHA-256
 `721a837e177ad0998da38bed9b3d2876b4afea4c02f184ccd67c73f990cf0d0f`。
 该产物只证明编译成功，不能写成已启动或已验证布局。
 
-设备候选是 `x9/out/apfs-display-d22-d1/boot.img`，15,765,504 B，SHA-256
+设备候选是 `plj110/out/apfs-display-d22-d1/boot.img`，15,765,504 B，SHA-256
 `8ad15898b574f2f54b46cf38f71f935524addbcc5aefd02f414899f704f961de`。它使用
-上述内核、`x9/build/boot-device.json`、`x9gt=1` 和默认 `x9_ui=1`，没有改变
+上述内核、`plj110/build/boot-device.json`、`plj110gt=1` 和默认 `plj110_ui=1`，没有改变
 NativeMetal 插件 revision 或 allowlist。`verify_fill.py --fill 1 --island 1`
 已经验证 boot/Image/payload/ADT hash 链、`1125x2436` canvas、2556 artwork
 subtype 和 587 B boot args。它仍未写入设备，不能写成已启动、布局已正确或状态栏
@@ -533,35 +535,35 @@ subtype 和 587 B boot args。它仍未写入设备，不能写成已启动、�
 fixture 全部通过。脚本因本机没有 Mesa source/build 跳过了 `mali_v14.rs` 再生
 和 compiler 测试，这两项不能记为已运行。
 
-候选构建使用新的 `--name`，不覆盖 `x9/out/` 中既有镜像：
+候选构建使用新的 `--name`，不覆盖 `plj110/out/` 中既有镜像：
 
 ```sh
-python3 -I x9/build/prepare-local.py --check
-sh x9/metal/NativeV2/tools/run_host_checks.sh
+python3 -I plj110/build/prepare-local.py --check
+sh plj110/metal/NativeV2/tools/run_host_checks.sh
 export DEVELOPER_DIR=/Users/tosasitill/Downloads/Xcode.app/Contents/Developer
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 export CXX="$(xcrun -f clang++)"
 export CC="$(xcrun -f clang)"
-python3 -I x9/display/test_cadence.py
-python3 -I x9/display/test_display_mode.py
-python3 -I x9/display/test_fill.py
-python3 -I x9/display/test_display.py
-python3 -I x9/display/test_ui_env.py
-python3 -I x9/build/prepare-local.py --check
-python3 -I x9/display/verify_fill.py x9/out/apfs-display-d22-d1 \
-  --kernel x9/out/display-d22-check2/kernel.development.sweet --fill 1 --island 1
+python3 -I plj110/display/test_cadence.py
+python3 -I plj110/display/test_display_mode.py
+python3 -I plj110/display/test_fill.py
+python3 -I plj110/display/test_display.py
+python3 -I plj110/display/test_ui_env.py
+python3 -I plj110/build/prepare-local.py --check
+python3 -I plj110/display/verify_fill.py plj110/out/apfs-display-d22-d1 \
+  --kernel plj110/out/display-d22-check2/kernel.development.plj110 --fill 1 --island 1
 ```
 
-完整设备候选按 `x9/build/boot-device.json` 生成。若插件二进制有变化，先生成新的
-`x9/out/<name>`，再用同一 revision 的 mailbox 和完全 device 配置打包：
+完整设备候选按 `plj110/build/boot-device.json` 生成。若插件二进制有变化，先生成新的
+`plj110/out/<name>`，再用同一 revision 的 mailbox 和完全 device 配置打包：
 
 ```sh
-env X9_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
-  x9/build/scripts/build-usb-prelink.py <candidate> --apfs \
+env PLJ110_HOMEBREW=/opt/homebrew /opt/homebrew/bin/python3.15 -I \
+  plj110/build/scripts/build-usb-prelink.py <candidate> --apfs \
   --root-manifest <manifest> \
-  --boot-config x9/build/boot-device.json \
-  --boot-arg x9_apfs=1 --boot-arg x9_bt_root=1 --boot-arg x9_usb=3 \
-  --boot-arg x9_metal_native=1 --boot-arg x9gt=1
+  --boot-config plj110/build/boot-device.json \
+  --boot-arg plj110_apfs=1 --boot-arg plj110_bt_root=1 --boot-arg plj110_usb=3 \
+  --boot-arg plj110_metal_native=1 --boot-arg plj110gt=1
 ```
 
 以上只是构建模板。D1 和 E1 分别使用新的 `--name`，不得覆盖已有候选。真正刷写
@@ -591,9 +593,9 @@ with open(sys.argv[1], errors="replace") as capture:
             name: int(value)
             for name, value in re.findall(r"(\w+)=(\d+)", line)
         }
-        if "X9 DISPLAY cadence: target=" in line and "copies" in values:
+        if "PLJ110 DISPLAY cadence: target=" in line and "copies" in values:
             cadence.append((timestamp, values))
-        elif "X9 RENDER timing:" in line:
+        elif "PLJ110 RENDER timing:" in line:
             render.append((timestamp, values))
 
 start, end = 24.915, 316.889

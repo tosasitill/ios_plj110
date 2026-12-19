@@ -1,10 +1,12 @@
 # Native Bluetooth 定点根盘安装
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 > **iOS 16 旧线（2026-12-15 标注）：** 本页针对 iOS 16.7.16（20H392）的 HFSX 根盘；当前 iOS 27（24A446）
 > 的根盘是 pinned 的 32 GiB APFS 容器（System + Data 卷），不适用本页的 HFS 流程。页内「当前用户许可」
 > 指当时的许可，不是现行授权，现行授权范围见 [`../../AGENTS.md`](../../AGENTS.md) 第 5 节。
 >
-> 推荐改用内核首次启动安装（README「首次启动由内核安装」，`x9_bt_root=1`）。
+> 推荐改用内核首次启动安装（README「首次启动由内核安装」，`plj110_bt_root=1`）。
 > 下述 Android 侧 `stage_targeted.py` 流程保留为备用，尚未实际执行过。
 
 当前用户许可只覆盖四个自有 binary、两份 Program-only jobs、权威
@@ -20,14 +22,14 @@
   包含 base/extension、UUID、保护范围、pin/immutable、inode/FIEMAP。
 - `APPLE_ORIGINALS`：私有 20H392 `bluetoothd`、`BlueTool` 原件目录。
   实际根盘必须匹配两原件、两 stock jobs、原 cache；不修改 Apple binary。
-- `X9_SERIAL`：私有设备标识，不写入 git，不在终端输出。
-- `state-dir`：本功能 worktree 的全新、私有 `x9/out/` 子目录。
+- `PLJ110_SERIAL`：私有设备标识，不写入 git，不在终端输出。
+- `state-dir`：本功能 worktree 的全新、私有 `plj110/out/` 子目录。
 
 ```sh
-python3 -I x9/bluetooth/stage_targeted.py \
+python3 -I plj110/bluetooth/stage_targeted.py \
   --candidate "$CANDIDATE" --payload "$CANDIDATE/root-payload" \
   --root-manifest "$ROOT_MANIFEST" --apple-originals "$APPLE_ORIGINALS" \
-  --apply --serial "$X9_SERIAL" --state-dir x9/out/bt-root-targeted-UNIQUE \
+  --apply --serial "$PLJ110_SERIAL" --state-dir plj110/out/bt-root-targeted-UNIQUE \
   --confirm-root-modification install-native-bluetooth-root \
   --confirm-android-stays-running
 ```
@@ -78,10 +80,10 @@ attempted ranges 回滚；每4KiB当前内容必须是精确 OLD 或 NEW，未�
 
 ```sh
 # 保持所有输入和 state-dir 与原安装一致；不重试安装。
-python3 -I x9/bluetooth/stage_targeted.py \
+python3 -I plj110/bluetooth/stage_targeted.py \
   --candidate "$CANDIDATE" --payload "$CANDIDATE/root-payload" \
   --root-manifest "$ROOT_MANIFEST" --apple-originals "$APPLE_ORIGINALS" \
-  --rollback --serial "$X9_SERIAL" --state-dir x9/out/bt-root-targeted-UNIQUE \
+  --rollback --serial "$PLJ110_SERIAL" --state-dir plj110/out/bt-root-targeted-UNIQUE \
   --confirm-root-modification install-native-bluetooth-root \
   --confirm-android-stays-running
 ```

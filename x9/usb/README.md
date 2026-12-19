@@ -1,4 +1,6 @@
-# X9 USB2 device 开发
+# PLJ110 USB2 device 开发
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** Finder 配对未通（UDID 文件缺失、无 Trust），IPA 安装链未真机验收；USB 日志链路可用不等于配对/传输可用。
 
@@ -9,7 +11,7 @@
 - 已实现并编译的路径是 USB2 CDC-ECM `ue0` 与自有 private bulk；不是原生
   `IOUSBDeviceFamily → AppleUSBDeviceMux → lockdownd` 栈。
 - MTU3 native controller/ABI、NATIVE10/11/13 等代码存在，但没有 installer 或完整 binder，
-  `native_apple_stack=0`。当前没有 X9 的 Mac 枚举、Trust/Pair/TLS 或 Finder 配对证据。
+  `native_apple_stack=0`。当前没有 PLJ110 的 Mac 枚举、Trust/Pair/TLS 或 Finder 配对证据。
 - AppSync v6 的注入/storage repair 链有历史运行证据；从 Mac 经 AFC/installation_proxy
   安装 IPA、应用实际启动与跨重启持久性均未验收。
 - 当前设备不支持临时 `fastboot boot`。只有明确授权时才写 `boot_b`，由用户手动启动；
@@ -19,7 +21,7 @@
 
 `../appsync/` 提供 iOS16 arm64 安装/FrontBoard hooks、递归 ldid
 签名器及离线 v6 runtime；不改 Apple executables。构建成功不代表运行库已经
-staging，或 x9 原生 Apple USB backend 已经完成。
+staging，或 plj110 原生 Apple USB backend 已经完成。
 
 `install.py` 使用真正的系统 usbmuxd/lockdownd：现有 Pair record → verified
 session → StartService(AFC/installation_proxy) → 唯一新目录上传 → 单次 Install
@@ -39,35 +41,35 @@ lockdownd 声明了 IPv4/IPv6 62078 socket，所以网络 lockdown 既不需要 
 serial，改用设备身份摘要，状态止于 `device-accepted`。不自动配对，不重放
 Pair/Install，不打印设备标识或对端错误原文（映射为固定类别）。
 
-以下前提都还没有实机证据：`x9_usb=1/2` 的 ECM `ue0` 链路可达；设备端
+以下前提都还没有实机证据：`plj110_usb=1/2` 的 ECM `ue0` 链路可达；设备端
 `/Library/Lockdown/ServiceAgents` 服务表存在；installation_proxy 的 Install
 在 AppSync runtime 生效后真正可安装。任一步不满足都会停在 `--session` 或
 `--probe`，不得据此声称已安装。
 
 ```sh
 # 首次：生成主机 record 并发送原始 Pair；Trust 仍只由设备 UI 接受
-python3 -I x9/usb/netlockdown.py --pair --record .local/x9/net/pair.plist
+python3 -I plj110/usb/netlockdown.py --pair --record .local/plj110/net/pair.plist
 # 已配对后：验证会话；再探测两个安装服务能否 StartService（只连接后关闭）
-python3 -I x9/usb/netlockdown.py --session --record .local/x9/net/pair.plist
-python3 -I x9/usb/netlockdown.py --probe --record .local/x9/net/pair.plist
+python3 -I plj110/usb/netlockdown.py --session --record .local/plj110/net/pair.plist
+python3 -I plj110/usb/netlockdown.py --probe --record .local/plj110/net/pair.plist
 # 预检通过后才做唯一一次 Install；中断只能 --verify，不能重跑
-python3 -I x9/usb/netlockdown.py --install /path/to/Example.ipa \
-  --record .local/x9/net/pair.plist --receipt .local/x9/net/install-1.plist
-python3 -I x9/usb/netlockdown.py --verify --record .local/x9/net/pair.plist \
-  --receipt .local/x9/net/install-1.plist
+python3 -I plj110/usb/netlockdown.py --install /path/to/Example.ipa \
+  --record .local/plj110/net/pair.plist --receipt .local/plj110/net/install-1.plist
+python3 -I plj110/usb/netlockdown.py --verify --record .local/plj110/net/pair.plist \
+  --receipt .local/plj110/net/install-1.plist
 ```
 
 **以下是原生 backend/Trust/TLS 已验收后的操作者步骤，不要现在选别的设备
-代替 X9 测试，也不要重复启动旧失败的 USB 候选：**
+代替 PLJ110 测试，也不要重复启动旧失败的 USB 候选：**
 
 ```sh
-python3 -I x9/usb/pairing.py --list
-# 仅当列表中确有 X9，使用那次明确的 device-id；Trust 由用户在原 UI 接受
-python3 -I x9/usb/pairing.py --pair --device-id ID --record .local/x9/pair-NEW.plist
-python3 -I x9/usb/pairing.py --session --device-id ID
+python3 -I plj110/usb/pairing.py --list
+# 仅当列表中确有 PLJ110，使用那次明确的 device-id；Trust 由用户在原 UI 接受
+python3 -I plj110/usb/pairing.py --pair --device-id ID --record .local/plj110/pair-NEW.plist
+python3 -I plj110/usb/pairing.py --session --device-id ID
 # 必须先部署 AppSync runtime 并确认三个目标进程 hook 活跃
-python3 -I x9/usb/install.py --install /path/to/Example.ipa --device-id ID \
-  --receipt .local/x9/install-NEW.plist
+python3 -I plj110/usb/install.py --install /path/to/Example.ipa --device-id ID \
+  --receipt .local/plj110/install-NEW.plist
 ```
 
 IPA 输入不被消费；拒绝 ZIP path traversal/重复 entry、symlink、加密 archive、
@@ -78,7 +80,7 @@ IPA 输入不被消费；拒绝 ZIP path traversal/重复 entry、symlink、加�
 
 ```sh
 # 只核对之前的那一个 bundle/version，禁止把超时自动变成第二次 Install
-python3 -I x9/usb/install.py --verify --device-id ID --receipt .local/x9/install-NEW.plist
+python3 -I plj110/usb/install.py --verify --device-id ID --receipt .local/plj110/install-NEW.plist
 ```
 
 receipt绑定原生设备 identity 的SHA256。Lookup只证明该bundle/version当前
@@ -93,7 +95,7 @@ Lookup缺少LookupResult不当成“未安装”；receipt在首次上传前用O
 配对、照片同步及 USB 音频不能据此宣称可用。
 
 **USB-3 接口变化**：`--bus-cycle` 无参数，按原始20H392固定50ms；可变延时
-改为显式 X9-only 的 `--bus-cycle-delay <0..1000 ms>`。旧 `--bus-cycle 100`
+改为显式 PLJ110-only 的 `--bus-cycle-delay <0..1000 ms>`。旧 `--bus-cycle 100`
 语法不再接受。新的描述符 metadata 支持只影响当前 ECM/private bulk profile，
 不会使 Apple mux 自动绑定。
 
@@ -105,24 +107,24 @@ Lookup缺少LookupResult不当成“未安装”；receipt在首次上传前用O
 
 | Boot arg | 行为 |
 |---|---|
-| 未设置 `x9_usb` / `x9_usb=0` | 原有 EP0 日志模式，保持默认行为 |
-| `x9_usb=1` | USB2 CDC-ECM，原生 BSD `ue0`，保留设备级 EP0 日志 |
-| `x9_usb=2` | ECM + 自有 bulk interface 2，iOS 管理员独占访问 |
-| `x9_usb=3` | Apple usbmux 画像：`05AC:12A8` + FF/FE/02 单接口，标准 mux 协议桥接本机 lockdownd（见文末专节）；无 `ue0`，EP0 日志保留 |
-| `x9_usb_phy=1` | 在既有 LK 保留 PHY 序列之外补原厂 gadget 期两步（ACR0 RG_INTR_EN + FM slew 标定，带回读打印）；默认关，仅速率 A/B 用 |
-| `x9_usb_ip=0` | 不自动给 `ue0` 配 IPv4；默认是 `192.168.7.2/24` |
+| 未设置 `plj110_usb` / `plj110_usb=0` | 原有 EP0 日志模式，保持默认行为 |
+| `plj110_usb=1` | USB2 CDC-ECM，原生 BSD `ue0`，保留设备级 EP0 日志 |
+| `plj110_usb=2` | ECM + 自有 bulk interface 2，iOS 管理员独占访问 |
+| `plj110_usb=3` | Apple usbmux 画像：`05AC:12A8` + FF/FE/02 单接口，标准 mux 协议桥接本机 lockdownd（见文末专节）；无 `ue0`，EP0 日志保留 |
+| `plj110_usb_phy=1` | 在既有 LK 保留 PHY 序列之外补原厂 gadget 期两步（ACR0 RG_INTR_EN + FM slew 标定，带回读打印）；默认关，仅速率 A/B 用 |
+| `plj110_usb_ip=0` | 不自动给 `ue0` 配 IPv4；默认是 `192.168.7.2/24` |
 
 新 worker 与日志 worker **二选一**，不同时操作 MTU3。保留已验证的 LK
 USB2 PHY/时钟初始化，不猜测完整冷启动上电序列；不会切 host 角色或输出 VBUS。
 设备由用户手动启动明确授权的 `boot_b` 候选，不写 GPT/固件分区；本工具自身不刷机或重启。
 
 iOS 用户工具由常规 kernel 构建生成到输出目录的 `usb/usbctl` 与
-`usb/libx9usb.a`，**不自动安装**。首次往根盘 staging 必须另确认并按项目 extent
+`usb/libplj110usb.a`，**不自动安装**。首次往根盘 staging 必须另确认并按项目 extent
 流程执行，不应直接挂载/覆盖 pinned 根盘。
 
 ## 验证 USB 枚举和真实网络
 
-1. 启动含 `x9_usb=1` 或 `2` 的候选，接 Mac/Linux。
+1. 启动含 `plj110_usb=1` 或 `2` 的候选，接 Mac/Linux。
 2. Mac 查看枚举：
 
    ```sh
@@ -133,7 +135,7 @@ iOS 用户工具由常规 kernel 构建生成到输出目录的 `usb/usbctl` 与
    `host.py` 的 descriptor-only 操作不 reset、不 set configuration、不 detach ECM：
 
    ```sh
-   python3 x9/usb/host.py
+   python3 plj110/usb/host.py
    ```
 
    依赖 `pyusb` + `libusb`。ECM interface 0/1；mode2 另有 vendor interface 2，
@@ -153,13 +155,13 @@ iOS 用户工具由常规 kernel 构建生成到输出目录的 `usb/usbctl` 与
 4. 日志工具继续独立读 EP0，不 claim ECM 或 raw interface：
 
    ```sh
-   python3 x9/tools/usb-live/usb_log.py --output ~/usb-x9.txt
+   python3 plj110/tools/usb-live/usb_log.py --output ~/usb-plj110.txt
    ```
 
 ## 验证 iOS bulk 数据链
 
 先在 iOS 通过已确认的交付路径提供 `usbctl`。只读状态无需管理员；echo 需 root、
-`x9_usb=2`、独占 lease。两端操作如下：
+`plj110_usb=2`、独占 lease。两端操作如下：
 
 ```sh
 # iOS；60秒有界运行，Ctrl-C 关闭客户端
@@ -169,7 +171,7 @@ usbctl --echo 60
 
 ```sh
 # Mac/Linux；只写一次，不在 ambiguous timeout 后自动重放
-python3 x9/usb/host.py --echo 'X9 USB host to iOS to host'
+python3 plj110/usb/host.py --echo 'PLJ110 USB host to iOS to host'
 ```
 
 host 返回同样的完整字节才是端到端成功。iOS `send` 成功只表示入队，不能当作
@@ -184,22 +186,22 @@ STOP 确认 ACTIVE 清零和长度一致四个条件；**仍须 host 完整读�
 
 ## iOS API
 
-`x9usb.h` + `libx9usb.a` 链接 CoreFoundation/IOKit，无需修改系统 daemon。
+`plj110usb.h` + `libplj110usb.a` 链接 CoreFoundation/IOKit，无需修改系统 daemon。
 
 | 用户函数 | 语义 |
 |---|---|
-| `x9usb_open(false, &connection)` | type0，只读状态 |
-| `x9usb_open(true, &connection)` | type1，管理员独占 bulk lease |
-| `x9usb_status(connection, &status)` | ABI1、状态/errno、真实 speed、generation、计数 |
-| `x9usb_send(connection, generation, bytes, n)` | 非阻塞入队，1..4096字节 |
-| `x9usb_receive(connection, generation, bytes, &n)` | 非阻塞取块，不够容量不消费 |
-| `x9usb_send_tracked(connection, generation, bytes, n, &id)` | 单次入队并返回请求ID，不等于完成 |
-| `x9usb_tx_result(connection, original_generation, id, consume, &result)` | 只读轮询；consume只移除终态记录 |
-| `x9usb_get_description(connection, &snapshot)` | selector3，只读240B，旧内核返回Unsupported |
-| `x9usb_set_description(&description)` | 原始IOKit SetDescription，显式bus-off后受控更新224B metadata |
+| `plj110usb_open(false, &connection)` | type0，只读状态 |
+| `plj110usb_open(true, &connection)` | type1，管理员独占 bulk lease |
+| `plj110usb_status(connection, &status)` | ABI1、状态/errno、真实 speed、generation、计数 |
+| `plj110usb_send(connection, generation, bytes, n)` | 非阻塞入队，1..4096字节 |
+| `plj110usb_receive(connection, generation, bytes, &n)` | 非阻塞取块，不够容量不消费 |
+| `plj110usb_send_tracked(connection, generation, bytes, n, &id)` | 单次入队并返回请求ID，不等于完成 |
+| `plj110usb_tx_result(connection, original_generation, id, consume, &result)` | 只读轮询；consume只移除终态记录 |
+| `plj110usb_get_description(connection, &snapshot)` | selector3，只读240B，旧内核返回Unsupported |
+| `plj110usb_set_description(&description)` | 原始IOKit SetDescription，显式bus-off后受控更新224B metadata |
 | `IOServiceClose(connection)` | 撤销 lease；worker 停止/重置 raw DMA，防跨客户端 RX |
 
-selector0/1/2分别对应状态/发送/接收，结构为固定128字节 `x9_usb_status`。
+selector0/1/2分别对应状态/发送/接收，结构为固定128字节 `plj110_usb_status`。
 只接受同步 inband 数据，不支持 async port、用户 DMA 指针或 memory descriptor。
 `kIOReturnNotReady` 是队列空/满，可在**同一 generation**等待；
 `kIOReturnAborted` 是 reset/configuration 后旧 generation，不能重放旧写；
@@ -224,7 +226,7 @@ selector5 是结果查询（三个标量：original generation、ID、consume 0/
 reset后用**原generation**取取消结果，不用新generation冒认旧请求；结果读取不要求
 bus仍配置。lease关闭清理其结果，新客户端看不到旧记录；ID不回绕。
 `actual=0` 在非COMPLETE状态只表示没有确认字节计数，**不证明零字节上wire**。
-NotFound表示ID未知/已消费，不等于未传输。`X9_USB_RAW_DRAINING` 仅报告worker屏障，
+NotFound表示ID未知/已消费，不等于未传输。`PLJ110_USB_RAW_DRAINING` 仅报告worker屏障，
 不是host枚举状态。old chunk的owner/generation从入队固定，HWO与QSTART前再次在锁内
 验证；close之后可留下旧在飞TX，但不会给它重新标记成新lease。
 
@@ -232,11 +234,11 @@ NotFound表示ID未知/已消费，不等于未传输。`X9_USB_RAW_DRAINING` �
 
 `native_iokit.c` 使用 **20H392 原始 IOKit** 的
 `IOUSBDeviceControllerCreateWithService`、`ForceOffBus`、`GoOffAndOnBus`。
-显式选择自有 `X9USBDevice`，不伪造默认 `IOUSBDeviceController` 类：
+显式选择自有 `PLJ110USBDevice`，不伪造默认 `IOUSBDeviceController` 类：
 
 ```text
 original IOKit -> IORegistryEntrySetCFProperties
-               -> X9USBDevice::setProperties -> sole MTU3 worker
+               -> PLJ110USBDevice::setProperties -> sole MTU3 worker
 ```
 
 已实现的命令为 `ForceOffBusEnable`、`ForceOffBusDisable`、`GoOffAndOnBus`；
@@ -253,12 +255,12 @@ original IOKit -> IORegistryEntrySetCFProperties
 ```sh
 usbctl --native-status       # 只读：三个原生类的数量，不等待30秒/不打开接口
 usbctl --bus-cycle           # root；原始20H392语义：固定50ms，仅发一次
-usbctl --bus-cycle-delay 100 # root；X9-only延时命令，不冒充原生IOKit参数
+usbctl --bus-cycle-delay 100 # root；PLJ110-only延时命令，不冒充原生IOKit参数
 usbctl --bus-off             # root；保持断连
 usbctl --bus-on              # root；恢复软连接
 ```
 
-ABI1的 `reserved` 字现定义 `X9_USB_BUS_FORCED_OFF` / `X9_USB_BUS_CYCLING`。
+ABI1的 `reserved` 字现定义 `PLJ110_USB_BUS_FORCED_OFF` / `PLJ110_USB_BUS_CYCLING`。
 原生类出现不等于 mux 流量、Trust 或 lockdown session；`native_apple_stack` 仍为0。
 本轮只完成编译及静态调用链确认，尚未上机验证这些命令。
 
@@ -266,7 +268,7 @@ ABI1的 `reserved` 字现定义 `X9_USB_BUS_FORCED_OFF` / `X9_USB_BUS_CYCLING`�
 
 SDK 通过原始 `IOUSBDeviceDescriptionCreate`、导出的
 `_IOUSBDeviceDescriptionGetInfo` 和 `IOUSBDeviceControllerSetDescription`
-构造/发送真实原生对象，不手工制造 CFRuntime 布局。仍显式选择 `X9USBDevice`，
+构造/发送真实原生对象，不手工制造 CFRuntime 布局。仍显式选择 `PLJ110USBDevice`，
 没有注册假的原生 controller 或改 configd/lockdownd。
 
 `SetDeviceDescription` 的 `USBDeviceCommandParameter` 是20H392字典。支持的
@@ -274,8 +276,8 @@ metadata 为 `vendorID`、`productID`、`deviceID`（USB bcdDevice）、固定
 `deviceClass/deviceSubClass/deviceProtocol=ef/02/01`、`BcdUSBVersion=0200`，
 以及1..63字节可打印ASCII的 `manufacturerString/productString/serialNumber`。
 只接受一个默认配置，`Attributes=80`、`MaxPower=250`、
-`Description="X9 ECM transport"`、`AllowMultipleCreates=true`；其
-`Interfaces=["X9USBECM"]`（mode1）或再加`"X9USBBulk"`（mode2）是**自有函数
+`Description="PLJ110 ECM transport"`、`AllowMultipleCreates=true`；其
+`Interfaces=["PLJ110USBECM"]`（mode1）或再加`"PLJ110USBBulk"`（mode2）是**自有函数
 绑定名**，不冒充Apple接口类。ECM函数对应wire interface0/1，bulk对应interface2。
 端点、alt、ECM MAC与电源策略不变；其他配置/接口直接Unsupported，不能假存后返回成功。
 
@@ -294,14 +296,14 @@ controller权限门一致），工具仅带该entitlement，不改内核AMFI/dae
 # iOS；不要自动重试失败命令；任何失败先保存结果，不继续bus-on
 usbctl --description
 usbctl --bus-off
-usbctl --set-product 'X9 USB Metadata'
+usbctl --set-product 'PLJ110 USB Metadata'
 usbctl --description
 usbctl --bus-on
 # Mac/Linux；只读实际wire产品字符串，不读取serial、不reset/detach
-python3 x9/usb/host.py --product
+python3 plj110/usb/host.py --product
 ```
 
-最后一行应从EP0读到`X9 USB Metadata`，配置、端点与旧ECM/bulk仍保持。内核snapshot
+最后一行应从EP0读到`PLJ110 USB Metadata`，配置、端点与旧ECM/bulk仍保持。内核snapshot
 revision增加不是wire成功；只有host读回才验收此metadata路径，也不代表DMA/mux/配对。
 `--description`不输出serial、不MMIO；SDK完整snapshot含操作者设置的synthetic serial。
 本轮没有安装工具、更新描述符、上机或原生配对证据。
@@ -309,7 +311,7 @@ revision增加不是wire成功；只有host读回才验收此metadata路径，�
 独立交叉编译，不运行设备或测试套件：
 
 ```sh
-python3 -I x9/usb/build.py --out .local/x9/usb/client
+python3 -I plj110/usb/build.py --out .local/plj110/usb/client
 ```
 
 ## 参考和硬件差异
@@ -317,9 +319,9 @@ python3 -I x9/usb/build.py --out .local/x9/usb/client
 - 用户指定 [USB porting](https://unixnu.com/porting/usb) 与固定
   [QcomDwc3 e4efe95](https://github.com/UniXNU/QcomDwc3/tree/e4efe95c903a737e0f5955e5b50a8fb4d2a7d718)：
   其复用 AppleUSBXDCI 依赖 DWC3 寄存器和选定 kernelcache ABI，**不能套在 MTU3**。
-- 本地 UniXNU/hackios 无 MT6993 原生 Apple USB device 后端；旧 sweet USB ECM
+- 本地 UniXNU/hackios 无 MT6993 原生 Apple USB device 后端；旧 plj110 USB ECM
   网络模式提供 XNU ifnet 用法，不移植 SM7150 DWC3 TRB/IRQ/电源参数。
-- OPPO `oppo/mt6993_b_16.0.0_find_x9`，`kernel_device_modules-6.12`：
+- OPPO `oppo/mt6993_b_16.0.0_find_plj110`，`kernel_device_modules-6.12`：
   `mt6993.dts`、`drivers/usb/mtu3/{mtu3_core.c,mtu3_gadget.c,mtu3_gadget_ep0.c,mtu3_qmu.c,mtu3_hw_regs.h}`。
 - 板 DTS：MAC `0x16751000/0x2e00`，IPPC `0x16753e00/0x100`，
   device GIC SPI501 = INTID533，host SPI502 =534；本版 worker1ms poll，不注册IRQ。
@@ -340,7 +342,7 @@ ECM或自有 UserClient 当成 lockdownd 配对。完整目标还需：
 
 1. 先验收本板一次真实 QMU OUT/IN 和断连/重接，再接 IRQ、更多在飞 GPD及吞吐优化。
 2. 已恢复 **20H392** 原始 kernelcache 和三个 USB 依赖输入，但不能直接 prelink：
-   原始 `IOService` 为 **168 slots**，当前冻结的 SWEET `IOService.cpo` 为
+   原始 `IOService` 为 **168 slots**，当前冻结的 PLJ110 `IOService.cpo` 为
    **272 slots**。虽然405个内核导入地址均能找到冻结对象中的同址符号别名，
    **导入名字齐全并不能修复虚调用 ABI**。原始 `IOUSBDeviceController` 为
    **0x1f8 bytes / 232 slots**（含尚需恢复签名的 pure virtual 方法），不是24A446的
@@ -355,16 +357,16 @@ ECM或自有 UserClient 当成 lockdownd 配对。完整目标还需：
 
 `prepare_native.py` 只解析原始 Apple 输入和冻结 `MH_OBJECT`，不读取已成功的
 boot 候选做二次校验，也不装载或修补 kext。输出只能在新的 `.local/` 或
-`x9/out/` 子目录，拒绝覆盖旧证据。固定输入 SHA-256 为
+`plj110/out/` 子目录，拒绝覆盖旧证据。固定输入 SHA-256 为
 `2ec297bac95bcba01046fd0148e97e7e5885c05a6c18827f39f534ba375c1221`。
 
 ```sh
-python3 -I x9/usb/prepare_native.py \
-  --kernelcache .local/x9/usb/native-20H392/kernelcache.macho \
-  --build-manifest .local/x9/usb/native-20H392/BuildManifest.plist \
-  --io-service-object .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT/IOService.cpo \
-  --objects-file .local/x9/usb/native-20H392/frozen-object-list.txt \
-  --out .local/x9/usb/native-prepared-new --extract --require-compatible
+python3 -I plj110/usb/prepare_native.py \
+  --kernelcache .local/plj110/usb/native-20H392/kernelcache.macho \
+  --build-manifest .local/plj110/usb/native-20H392/BuildManifest.plist \
+  --io-service-object .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT/IOService.cpo \
+  --objects-file .local/plj110/usb/native-20H392/frozen-object-list.txt \
+  --out .local/plj110/usb/native-prepared-new --extract --require-compatible
 ```
 
 `--objects-file` 可省略；每行是一个冻结对象路径，不是构建后的镜像。
@@ -380,9 +382,9 @@ python3 -I x9/usb/prepare_native.py \
 这是静态分析命令，不是测试套件或原生驱动装载器：
 
 ```sh
-python3 -I x9/usb/recover_contract.py \
-  --kernelcache .local/x9/usb/native-20H392/kernelcache.macho \
-  --out .local/x9/usb/endpoint-contract-new
+python3 -I plj110/usb/recover_contract.py \
+  --kernelcache .local/plj110/usb/native-20H392/kernelcache.macho \
+  --out .local/plj110/usb/endpoint-contract-new
 ```
 
 需要 `capstone`。输入须是原始20H392 Mach-O，输出须是新私有目录，不分析已成功
@@ -431,10 +433,10 @@ D1/D2/D0的真实branch relocation确认其角色，映射到current slot0；仍
 **167个精确符号 + 1个析构角色**，不伪造原始D1符号或称字节等价。
 
 ```sh
-python3 -I x9/usb/native_abi.py \
-  --kernelcache .local/x9/usb/native-20H392/kernelcache.macho \
-  --io-service-object .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT/IOService.cpo \
-  --out .local/x9/usb/native-abi-new
+python3 -I plj110/usb/native_abi.py \
+  --kernelcache .local/plj110/usb/native-20H392/kernelcache.macho \
+  --io-service-object .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT/IOService.cpo \
+  --out .local/plj110/usb/native-abi-new
 ```
 
 `native_bridge.py`继续内核侧局部ABI施工，恢复19个原生类的metaclass initializer、
@@ -459,10 +461,10 @@ DMA的super `clear/prepare/complete`错移两槽。当前386个调用receiver已
 不把其数量当成全部未知虚调用数。
 
 ```sh
-python3 -I x9/usb/native_bridge.py \
-  --kernelcache .local/x9/usb/native-20H392/kernelcache.macho \
-  --object-root .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_SWEET \
-  --out .local/x9/usb/native-bridge-new --require-loadable
+python3 -I plj110/usb/native_bridge.py \
+  --kernelcache .local/plj110/usb/native-20H392/kernelcache.macho \
+  --object-root .local/dxb/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110 \
+  --out .local/plj110/usb/native-bridge-new --require-loadable
 ```
 
 输出private `bridge-plan.json`保存模板、before/after instruction word及固定输入。
@@ -490,9 +492,9 @@ x8间接结果仍单独拒绝。无导出符号的native tail slot记为
 
 ### USB-NATIVE8：设备端请求所有权组件（已编译，尚未接入原生后端）
 
-`X9USBRequestOwner.h/.inc`由`SweetX9USB.cpp`编译，是真正的kernel C++组件，
+`PLJ110USBRequestOwner.h/.inc`由`PLJ110USB.cpp`编译，是真正的kernel C++组件，
 不是新的ABI统计脚本；**目前没有实例或运行调用者**，不注册原生controller，
-`X9USBAppleNativeStack`仍为false。它只解决普通request的内存／完成所有权，
+`PLJ110USBAppleNativeStack`仍为false。它只解决普通request的内存／完成所有权，
 不等于MTU3原生端点后端、Apple模块装载或Finder配对已完成。
 
 后续**唯一USB worker**上的调用顺序：
@@ -529,13 +531,13 @@ ticket包含generation和不重用serial，chunk另有serial；重复或旧代�
 原生IOCommandGate到唯一worker的同步交接、逐endpoint队列、QMU publication绑定／
 abort partial计数、EP0 native data stage、Family completion双向ABI及模块bootstrap
 仍未接通；当前ECM/private transport路径没有调用此组件，行为不变。
-仅生产`SweetX9USB.o`本地arm64交叉编译通过，未运行测试套件、kernel链接、boot构建
+仅生产`PLJ110USB.o`本地arm64交叉编译通过，未运行测试套件、kernel链接、boot构建
 或实机DMA／Trust／Pair／TLS验收，不能据此启用原生栈或交付Finder boot。
 
 ### USB-NATIVE9：原生 gate／唯一 worker／完成事件源交接
 
-`X9USBRequestBridge.h/.inc`与生产`SweetX9USB.o`一起编译，C侧唯一worker已调用
-`x9_usb_native_worker_poll()`。**当前registry为空，没有install调用者、MTU3 native
+`PLJ110USBRequestBridge.h/.inc`与生产`PLJ110USB.o`一起编译，C侧唯一worker已调用
+`plj110_usb_native_worker_poll()`。**当前registry为空，没有install调用者、MTU3 native
 endpoint backend或Family completion adapter**；mode0仍是EP0日志worker，mode1/2
 仍走原ECM/private路径。`native_apple_stack=0`、原生service与USB identity未改变。
 后续NATIVE10补充了未安装的bulk backend；本节记录NATIVE9交接合同。
@@ -580,8 +582,8 @@ Family callback adapter和bootstrap。当前poll hook不能代替这些硬件／
 
 本节保留NATIVE10已提交合同；当前NATIVE11增加显式控制命令和IN ZLP，见下一节。
 
-`X9USBMTU3Backend.h/.inc`提供boot-static `operations()`，可交给未来资格化的
-controller installer。C侧`x9_usb_native_qmu.h/.inc`与现有私有传输共用
+`PLJ110USBMTU3Backend.h/.inc`提供boot-static `operations()`，可交给未来资格化的
+controller installer。C侧`plj110_usb_native_qmu.h/.inc`与现有私有传输共用
 `prepare_gpd/publish_gpd`，实际写MTU3 GPD/HWO/SAR/QCSR，不实现成功stub。
 **没有installer或native profile/state setter**；`native_apple_stack`仍0，原生
 enable/validate/stage均拒绝，不会接管现有mode0/1/2或冒充原生Apple类。
@@ -612,7 +614,7 @@ DeviceFamily；不能启用native flag、声称Finder/Trust/Pair/TLS/App安装�
 
 ### USB-NATIVE11：显式 rearm／定点 abort／普通 IN ZLP（未安装）
 
-`X9USBRequestBridge::rearm()`和`abort(ticket, &result)`只允许在同一current-layout
+`PLJ110USBRequestBridge::rearm()`和`abort(ticket, &result)`只允许在同一current-layout
 controller workloop gate内调用，没有新的用户态selector、自动执行入口或native flag。
 单个有界control槽复制参数；2秒deadline只可撤回尚未Claimed命令。Claimed后等待
 真实worker结果，不在STOP/complete期间返回模糊timeout。
@@ -646,8 +648,8 @@ flags／descriptor／Family双向dispatch与completion、模块relocation/bootst
 
 ### USB-NATIVE12：原始普通 request 提交／完成适配器（未绑定）
 
-`X9USBNativeRequestAdapter.h/.inc`作为生产kernel C++组件编入`SweetX9USB.cpp`。
-它沿原20H392 slot223→225请求到`X9USBRequestBridge`，不是Apple类声明或加载器。
+`PLJ110USBNativeRequestAdapter.h/.inc`作为生产kernel C++组件编入`PLJ110USB.cpp`。
+它沿原20H392 slot223→225请求到`PLJ110USBRequestBridge`，不是Apple类声明或加载器。
 0x68B请求字段宽度及offset均有编译断言，来源是原始wrapper、plain allocator和
 Family completion的读写；没有对request做OSObject cast或猜虚表。
 
@@ -681,12 +683,12 @@ slot213通知，再到原始controller setup dispatcher。原OTG先从其memory�
 SETUP输入；这不是0x68B普通bulk request，不复用普通request adapter或其callback。
 静态恢复现在包含35个窄region和两条原始import cell校验；仍非callable ABI。
 
-- `x9_usb_native_ep0.h/.inc`在**原有唯一USB worker**中处理native EP0（目前flag
+- `plj110_usb_native_ep0.h/.inc`在**原有唯一USB worker**中处理native EP0（目前flag
   仍0）。只读8B SETUP；按OPPO MTU3的W1C和DPHTX方向序列进入data stage。
   USB2 EP0固定64B packet，最多65535B复制式PIO，IN短响应的64B整数倍补真实ZLP。
   FIFO写入／TXPKTRDY置位不增加actual；实际TX ISR＋TX/FIFOFULL清零才推进。
   OUT逐包按剩余容量校验，最终RX保持到真正gate handler接受status。
-- `X9USBControlBridge`必须在已经安装request bridge的**同一workloop gate**一次安装。
+- `PLJ110USBControlBridge`必须在已经安装request bridge的**同一workloop gate**一次安装。
   SETUP／OUT_DATA／COMPLETE带boot-unique ticket和exact sequence；event source
   在原gate调用未来资格化handler，不在worker、usb_lock或registry锁内调Apple代码。
   数据在两份boot-static缓冲间复制，不让64KiB数组进入16KiB metaclass allocation
@@ -717,7 +719,7 @@ status 则是另一个 zero request，callback 为 `statusStageWriteCompletion`�
 原 control 的独立 descriptor retain/prepare(direction0)/complete/release 配对。
 这些仍是静态证据，`abi_compatible=false/runtime_loadable=false`。
 
-- `X9USBNativeControlAdapter` 独立持有两条 EP80 普通 request 记录，保留原始
+- `PLJ110USBNativeControlAdapter` 独立持有两条 EP80 普通 request 记录，保留原始
   callback record／Family cleanup。绑定必须与普通 adapter 的 controller、
   workloop、completion thunk **全部一致**，并另资格化 packet64／flags bit0=0；
   原 Family speed>2 用512，不能直接传 MTU3 raw speed3。
@@ -757,7 +759,7 @@ PIO RX。聚合 payload 不等价于 packet：64B 数据＋最后一个 zero 短
   offset/length/final及累计wire actual。每包RX保持到gate返回、exact ack与显式
   `CONTINUE_OUT`；final只能走原status request，不能continue或提前发送status。
   `RECEIVE_OUT`聚合模式仍留给原独立handler，不是原Family packet入口。
-- `X9USBNativeControlGlue::install` 将真正的handler接到同gate bridge及普通EP0
+- `PLJ110USBNativeControlGlue::install` 将真正的handler接到同gate bridge及普通EP0
   adapter。未来loader必须提供**已资格化**的inspect/inputSetup/processSetup/
   inputData/reset leaf thunks并boot-pin所有目标，不能把opaque control转成当前
   OSObject或硬编码原件地址。安装失败不让永久bridge成为半活的实现。
@@ -786,24 +788,24 @@ bus事件和模块relocation/bootstrap必须先资格化，`native_apple_stack`�
 
 新增`pairing.py`走**系统原生usbmuxd、真实lockdownd**，不使用旧自有mux草稿，
 不改守护进程或信任状态。它是主机端代码，不是缺失的DeviceFamily驱动。
-仅`--list`的原生daemon发现已实跑；其余操作当前没有X9原生USB入口，**未实跑**。
+仅`--list`的原生daemon发现已实跑；其余操作当前没有PLJ110原生USB入口，**未实跑**。
 
 ```sh
 # 当前可只读执行；设备不在原生列表就停止，不自动选择别的设备
-python3 -I x9/usb/pairing.py --list
+python3 -I plj110/usb/pairing.py --list
 # 原生栈接通后，显式选择上一步的USB设备ID
-python3 -I x9/usb/pairing.py --query-type --device-id <ID>
+python3 -I plj110/usb/pairing.py --query-type --device-id <ID>
 ```
 
 首次配对必须由操作者明确选择执行，依赖Python `cryptography`：
 
 ```sh
-python3 -I x9/usb/pairing.py --pair --device-id <ID> \
-  --record .local/x9/usb/pairing/private-record.plist
+python3 -I plj110/usb/pairing.py --pair --device-id <ID> \
+  --record .local/plj110/usb/pairing/private-record.plist
 # 仅收到真实PairingDialogResponsePending时，用户在设备解锁/接受原始Trust UI后，
 # 才可手动再次执行同一命令；不自动轮询/重发，不把pending或denied算成功。
 # Pair真实接受并保存主机record之后，独立验证会话：
-python3 -I x9/usb/pairing.py --session --device-id <ID>
+python3 -I plj110/usb/pairing.py --session --device-id <ID>
 ```
 
 `--pair`读取原生BUID/设备公钥，生成真实RSA证书，发送原始Pair请求；接受后才
@@ -821,7 +823,7 @@ python3 -I x9/usb/pairing.py --session --device-id <ID>
 
 逐项盘点（寄存器/描述符/原厂源码为准）：
 
-- **控制器**：`x9_mtu3_init` 的 POWER 末写含 `HS_ENABLE|BIT(0)`；DEV_SPEED
+- **控制器**：`plj110_mtu3_init` 的 POWER 末写含 `HS_ENABLE|BIT(0)`；DEV_SPEED
   （`0x800[2:0]`，1=FS、3=HS）是硬件协商回报值，驱动只读不写。IPPC
   U2_CTRL_0P 的 device 模式处理与原厂一致。**全树没有任何一处把设备限速到
   FS 的配置**；MT6993 的 ssusb 在原厂 DTS 里标 `maximum-speed =
@@ -829,15 +831,15 @@ python3 -I x9/usb/pairing.py --session --device-id <ID>
 - **描述符**：bulk `wMaxPacketSize` 按协商速度在 512（HS）/64（FS）间切换，
   other-speed 配置取反，EP0 64B、device qualifier 均在位——描述符层无 FS 残留。
 - **真机到底协商到哪一档此前从未被记录过。** 本轮加了可观测点：速度变化与
-  SET_CONFIGURATION 时打印 `X9 USB: negotiated HIGH-SPEED 480 Mbps` 或
+  SET_CONFIGURATION 时打印 `PLJ110 USB: negotiated HIGH-SPEED 480 Mbps` 或
   `FULL-SPEED 12 Mbps -- HS NOT negotiated`；`usbctl --status` 的 speed
   字段（1=FS、3=HS）同样可读。
 - 若真机落到 FS，嫌疑按证据排序：① LK 保留的 PHY 序列缺原厂 gadget 期做的
   两步——`phy-mtk-xsphy.c` 的 `u2_phy_instance_init` 置 ACR0 `RG_INTR_EN`、
   每次 power-on 跑 FM slew-rate 标定写 ACR5 `RG_HSTX_SRCTRL`（mt6993.dts 的
   u2port0 没有 `mediatek,eye-src`，原厂走 FM 路径，参数为驱动默认
-  26MHz/17）；X9 的序列从不写 ACR5，LK 若标定过则保留、否则缺失。本轮以
-  `x9_usb_phy=1`（默认关）补齐这两步并打印 `fm_out` 与 srctrl 前后值，供
+  26MHz/17）；PLJ110 的序列从不写 ACR5，LK 若标定过则保留、否则缺失。本轮以
+  `plj110_usb_phy=1`（默认关）补齐这两步并打印 `fm_out` 与 srctrl 前后值，供
   A/B。② SoC 与连接器之间的 MT6379 eUSB2 repeater 由 SPMI 控制，本内核无
   SPMI 消费路径，其寄存器由 LK/固件保留，本轮未动。③ 线缆/接口等物理因素，
   上机换线排除。
@@ -849,7 +851,7 @@ python3 -I x9/usb/pairing.py --session --device-id <ID>
   ECM 7–15MB/s（上机实测为准）。每端点多 GPD 环（当前 DMA 区有 2×4KiB
   空闲跨度）需要重审 submit/complete 的所有权模型，本轮**未做**，列为后续。
 
-### B. 识别：自研通道承载标准 mux 协议（`x9_usb=3`）
+### B. 识别：自研通道承载标准 mux 协议（`plj110_usb=3`）
 
 原生栈路线维持原判：NATIVE10–15 组件未安装/未绑定（IOService 槽位与
 `IOUSBDeviceController` 纯虚函数问题未解），本轮不碰。改走的路线是让自研
@@ -865,9 +867,9 @@ mini-TCP（主机 SYN seq=0、设备必须回 SYN|ACK 或 RST、数据包只带 
 
 | 环 | 状态 |
 |---|---|
-| USB 身份 `05AC:12A8` + 配置 1 单接口 FF/FE/02、双 bulk（OUT 在前） | 本轮新增（`x9_usb=3`）；正是 usbmuxd 的匹配形状 |
+| USB 身份 `05AC:12A8` + 配置 1 单接口 FF/FE/02、双 bulk（OUT 在前） | 本轮新增（`plj110_usb=3`）；正是 usbmuxd 的匹配形状 |
 | Mac usbmuxd 识别接管 → ListDevices | 主机侧现成；设备侧形状已闭合，上机验 |
-| mux 协议（握手/SETUP/mini-TCP） | 本轮实现：`x9_usb_mux.h` 纯引擎 + `x9_usb_mux.inc` 内核 glue，EP1 bulk 承载，一包一 USB 传输、上限 4096B |
+| mux 协议（握手/SETUP/mini-TCP） | 本轮实现：`plj110_usb_mux.h` 纯引擎 + `plj110_usb_mux.inc` 内核 glue，EP1 bulk 承载，一包一 USB 传输、上限 4096B |
 | 设备侧 lockdownd:62078 | 原厂 LaunchDaemon plist 声明 v4/v6 TCP 监听；本轮以回环 TCP socket 桥接（62078 与 StartService 端口同路）。lockdownd 本体是否在跑只能上机验（判据见下） |
 | Pair / Trust 对话框 | 由原厂 lockdownd + SpringBoard 负责，不在 USB 侧实现；对话框不可用时的预置 record 后备路径见下文（本轮只写清，未预置任何东西） |
 | StartSession + TLS（证书 pin） | 主机侧 `pairing.py` 已实现，本轮无改动 |
@@ -883,11 +885,11 @@ lockdownd `UniqueDeviceID` 是不同的 40 位十六进制串。Mac 报短标识
 路径错误，Finder 未出现 Trust。479 的硬件序列号仍用于平台身份。
 
 要构建 USB 配对候选，先从目标机的 `GetValue(UniqueDeviceID)` 读取实际值，
-把原样值保存为私有文件 `.local/x9/ios27/usb-mux-udid.txt`（权限 0600）。
+把原样值保存为私有文件 `.local/plj110/ios27/usb-mux-udid.txt`（权限 0600）。
 D93/24A446 使用 8 位十六进制、连字符、16 位十六进制，共 25 字符。旧目标可用 40 位十六进制。
 不可用平台序列号代替。核对 BuildVersion 和唯一 USB 设备，切换目标时重新核验。
-`./plj boot` 自动传递 `--usb-mux-udid-file`，单独改变该输入不需要改 mailbox。
-打包工具将其放在 `/chosen/x9-usb-lockdown-udid`，mode 3 用于 USB iSerial。
+`./plj110 boot` 自动传递 `--usb-mux-udid-file`，单独改变该输入不需要改 mailbox。
+打包工具将其放在 `/chosen/plj110-usb-lockdown-udid`，mode 3 用于 USB iSerial。
 启动日志只报告标识来源与长度。上机时通过同一 usbmuxd 连接再次读取
 `UniqueDeviceID`，比对二者相等后再测 Trust 和 TLS。未给该输入的 mode 3
 仍可验证枚举和 QueryType。镜像内含设备标识，使用私有输出目录。
@@ -906,9 +908,9 @@ code 18。保留证书核验和精确 pin，分别验收 Finder 与工具会话�
 
 
 **usb3 首轮实测（rev288）两处根因（2026-11-27 晚修复，未上机复验）**：
-① `bsd_init` 的 worker 分发只认 `x9_usb==1||==2`，mode 3 静默落进 EP0
+① `bsd_init` 的 worker 分发只认 `plj110_usb==1||==2`，mode 3 静默落进 EP0
 日志 worker（1209:0001）——device worker 根本没启动，故日志通道活、PHY
-校准行在，但无任何 mux 行、Mac 枚举不到苹果设备；分发与 `SweetX9USB`
+校准行在，但无任何 mux 行、Mac 枚举不到苹果设备；分发与 `PLJ110USB`
 probe 已同补 mode 3。② mux 接口的双 bulk 端点在 alt 0，而
 `set_configuration` 原先不武装 EP1（ECM 靠 SET_INTERFACE 切 alt 1 才武装，
 主机对 alt 0 从不补发 SET_INTERFACE）——枚举即便完成也永远无流量；现于
@@ -927,26 +929,26 @@ mode 3 保留 EP0 日志请求。启动该候选前，用同一个采集进程�
 VID/PID 的设备被选中。未指定 `--apple-mux` 时采集器只查 `1209:0001`。
 
 ```sh
-python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt
+python3 -u plj110/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt
 ```
 
 ### 上机验证清单（本轮未碰真机）
 
-候选 boot args：`x9_usb=3`（PHY A/B 时加 `x9_usb_phy=1`；与其他参数同挂时
+候选 boot args：`plj110_usb=3`（PHY A/B 时加 `plj110_usb_phy=1`；与其他参数同挂时
 先核算 boot-args 总长上限）。
 
-1. 内核日志依次出现 `X9 USB MUX: usbmux profile armed (x9_usb=3); ...
+1. 内核日志依次出现 `PLJ110 USB MUX: usbmux profile armed (plj110_usb=3); ...
    USB identity source=lockdownd length=40`、
-   `negotiated HIGH-SPEED 480 Mbps`、`X9 USB MUX: Apple usbmux profile
+   `negotiated HIGH-SPEED 480 Mbps`、`PLJ110 USB MUX: Apple usbmux profile
    configured`，接上 Mac 后应再出现 `first host mux traffic` 一行；若是
-   FULL-SPEED 行，先换线/换口，再比对 `x9_usb_phy=1` 前后（看 FM 标定
+   FULL-SPEED 行，先换线/换口，再比对 `plj110_usb_phy=1` 前后（看 FM 标定
    打印的 srctrl 变化）。armed 行缺失 = 分发没进 device worker；
    configured 缺失 = 主机没走到 SET_CONFIGURATION；traffic 缺失 =
    usbmuxd 没开口，先按这三行定位断点。
-2. Mac 上 `python3 -I x9/usb/pairing.py --list` 列出设备；「系统信息 → USB」
+2. Mac 上 `python3 -I plj110/usb/pairing.py --list` 列出设备；「系统信息 → USB」
    显示 `05AC:12A8`、速度 480Mb/s。
 3. `pairing.py --query-type --device-id <ID>` 返回 QueryType（证明 62078 桥
-   通）；失败时看内核 `X9 USB MUX: reset ...` 统计行（syn/refused/rst/
+   通）；失败时看内核 `PLJ110 USB MUX: reset ...` 统计行（syn/refused/rst/
    framing/bad_magic）定位断点。
 4. 核对 USB iSerial 与 lockdownd `UniqueDeviceID` 一致后 `pairing.py --pair`：
    设备应弹原生 Trust 对话框，接受后 `--session` 验证 TLS 会话与
@@ -954,4 +956,4 @@ python3 -u x9/tools/usb-live/usb_log.py --apple-mux --quiet --output ~/479.txt
 5. Finder 侧边栏出现设备；爱思助手识别并显示设备信息（同一条链）。
 6. 测速：mode 3 下经 Finder/AFC 拷贝大文件计时（预期 15–25MB/s 量级）；
    mode 1 ECM 与 mode 2 raw bulk 各回归一遍吞吐与日志抓取，确认命脉无回归。
-7. 回退：去掉 `x9_usb=3` 即恢复原画像；`x9_usb_phy` 默认关。
+7. 回退：去掉 `plj110_usb=3` 即恢复原画像；`plj110_usb_phy` 默认关。

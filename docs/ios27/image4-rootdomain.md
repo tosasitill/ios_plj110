@@ -1,9 +1,11 @@
 # iOS 27 候选 ramoops-map-r2：AppleImage4 与根电源域静态审计
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 只读审计，未做任何设备操作。对象是 `.local/apple/ios27-24A446/kernelcache.macho`（原厂 fileset）、
-`x9/out/ios27-24A446-fileset-sweet-ramoops-map-r2/`（r2 预链接产物）和
-`x9/out/ios27-xnu-ram-r1/sweet-ff89d10b3672/work`（12377 SWEET 源码树）。
-反汇编工具：`python3 -I x9/xnu/ios27/img4-audit.py <地址>`。
+`plj110/out/ios27-24A446-fileset-ramoops-map-r2/`（r2 预链接产物）和
+`plj110/out/ios27-xnu-ram-r1/plj110-ff89d10b3672/work`（12377 PLJ110 源码树）。
+反汇编工具：`python3 -I plj110/xnu/ios27/img4-audit.py <地址>`。
 
 ## 1. 实机观察（r2）
 
@@ -52,12 +54,12 @@ AppleImage4: root power domain not yet available: 19
 ## 4. 根 nub 的两个候选平台专家
 
 `IODTCompareNubName` 比较 nub 的 `name`/`compatible`/`device_type`/`model`。
-`x9/out/ios27-x9-fileset-sweet-ramoops-map-r2-boot-r1/x9.adt` 根 compatible 依次为
-`D22AP`、`iPhone10,3`、`mediatek,MT6993`、`oppo,x9`、`xiaomi,sweet`、`AppleARM`。
+`plj110/out/ios27-fileset-ramoops-map-r2-boot-r1/plj110.adt` 根 compatible 依次为
+`D22AP`、`iPhone10,3`、`mediatek,MT6993`、`oppo,plj110`、`xiaomi,plj110`、`AppleARM`。
 
 | 候选 | 来源 | IONameMatch | IOProbeScore |
 | --- | --- | --- | --- |
-| `SweetPlatformExpert` | 内核 `KernelConfigTables.cpp` | `xiaomi,sweet` | 10000 |
+| `PLJ110PlatformExpert` | 内核 `KernelConfigTables.cpp` | `xiaomi,plj110` | 10000 |
 | `AppleARMPE` | 原厂 `com.apple.driver.AppleARMPlatform`（r2 闭包保留） | `AppleARM` | 1000 |
 
 两者都没有 `IOMatchCategory`，同属默认类别；`IOService::doServiceMatch` 按
@@ -84,8 +86,8 @@ AppleImage4 的 personality 是 `IOProviderClass=IOPlatformDevice`、`IONameMatc
 
 ## 6. 对照与判别
 
-20H392 X9 实机日志（`.local/usb-log-451.out`、`-453.out`）中，
-`SWEET: starting device-tree platform expert` 与 `SWEET: platform expert registered`
+20H392 PLJ110 实机日志（`.local/usb-log-451.out`、`-453.out`）中，
+`PLJ110: starting device-tree platform expert` 与 `PLJ110: platform expert registered`
 都在 0.11–0.96 s 出现，随后用户态能解析 `IOPower:/IOPowerConnection/IOPMrootDomain`。
 说明同一套 vanilla 路径在 8796 上可用。
 
@@ -93,14 +95,14 @@ AppleImage4 的 personality 是 `IOProviderClass=IOPlatformDevice`、`IONameMatc
 
 | 屏幕 | 含义 |
 | --- | --- |
-| 有 `SWEET: starting device-tree platform expert` 且有 `SWEET: platform expert registered` | 我们的平台专家已启动，根电源域应已创建，需转向电源平面/PM 工作循环 |
-| 只有 `SWEET: starting …`，没有 `registered` | 我们的 `start` 失败，`AppleARMPE` 接管 |
+| 有 `PLJ110: starting device-tree platform expert` 且有 `PLJ110: platform expert registered` | 我们的平台专家已启动，根电源域应已创建，需转向电源平面/PM 工作循环 |
+| 只有 `PLJ110: starting …`，没有 `registered` | 我们的 `start` 失败，`AppleARMPE` 接管 |
 | 两行都没有 | 我们的 personality 未匹配，`AppleARMPE` 直接启动 |
 
 ## 7. 候选修复方向（未实现、未构建）
 
 1. ADT 根 `compatible` 去掉 `AppleARM`，使原厂 `AppleARMPE` 不再匹配，只剩
-   `SweetPlatformExpert` 与会显式 panic 的 `IOPanicPlatform`。
+   `PLJ110PlatformExpert` 与会显式 panic 的 `IOPanicPlatform`。
 2. 内核侧兜底：IOKit 匹配启动后若 `IOService::getPMRootDomain()` 为空，
    由内核按 vanilla 方式创建并启动根电源域。
 3. 若确认我们的平台专家已启动，则转向 `gPatriarch->addPowerChild()` 的
@@ -135,22 +137,22 @@ AppleImage4 的 personality 是 `IOProviderClass=IOPlatformDevice`、`IONameMatc
 
 **r2 的卡死点在 AppleImage4 之后，而 r2 对这一段没有任何日志。** 原计划的 r3
 （ADT 去掉 `AppleARM`、内核兜底创建根电源域）因此不再需要：AppleARMPE 本来就匹配不上，
-根电源域由 `SweetPlatformExpert` 正常创建。
+根电源域由 `PLJ110PlatformExpert` 正常创建。
 
 ## 9. r3：启动路径进度日志（已构建，未上机）
 
-`x9/xnu/ios27/0012-x9-boot-trace.patch` 只加 `IOLog`，不改行为：
+`plj110/xnu/ios27/0012-boot-trace.patch` 只加 `IOLog`，不改行为：
 
 | 位置 | 输出 |
 | --- | --- |
-| `KLDBootstrap::readStartupExtensions` | `X9 BOOT: readStartupExtensions begin`、各阶段完成行、`... done` |
-| `KLDBootstrap::loadSecurityExtensions` | `X9 BOOT: loadSecurityExtensions begin`、每个扩展 `X9 SECEXT: begin/end <id>`、`... done` |
-| `KLDBootstrap::loadKernelExternalComponents` | 每个 `com.apple.kec.*` 的 `X9 KEC: begin/end <id>`、`... done` |
-| `OSKext::start` | `X9 KEXT: begin <id>` / `X9 KEXT: end <id> rc=<n>` |
-| `StartIOKitMatching` | `X9 BOOT: StartIOKitMatching begin` / `... returned` |
-| `IOPlatformExpert::start` / `PMInstantiatePowerDomains` | `X9 PE: start <name>`、`X9 PE: super::start failed`、`X9 PE: PMInstantiatePowerDomains done` |
-| `IOService::doServiceMatch` | `X9 MATCH: <nub name>` |
+| `KLDBootstrap::readStartupExtensions` | `PLJ110 BOOT: readStartupExtensions begin`、各阶段完成行、`... done` |
+| `KLDBootstrap::loadSecurityExtensions` | `PLJ110 BOOT: loadSecurityExtensions begin`、每个扩展 `PLJ110 SECEXT: begin/end <id>`、`... done` |
+| `KLDBootstrap::loadKernelExternalComponents` | 每个 `com.apple.kec.*` 的 `PLJ110 KEC: begin/end <id>`、`... done` |
+| `OSKext::start` | `PLJ110 KEXT: begin <id>` / `PLJ110 KEXT: end <id> rc=<n>` |
+| `StartIOKitMatching` | `PLJ110 BOOT: StartIOKitMatching begin` / `... returned` |
+| `IOPlatformExpert::start` / `PMInstantiatePowerDomains` | `PLJ110 PE: start <name>`、`PLJ110 PE: super::start failed`、`PLJ110 PE: PMInstantiatePowerDomains done` |
+| `IOService::doServiceMatch` | `PLJ110 MATCH: <nub name>` |
 
-屏幕最后一行即可直接定位停点：停在 `X9 SECEXT: begin X` 之后说明该安全扩展的模块启动挂住，
-停在 `X9 KEXT: begin X` 之后同理，停在 `X9 BOOT: StartIOKitMatching begin` 说明 IOKit 匹配
-未返回，停在 `X9 MATCH: <nub>` 说明该 nub 的匹配循环未结束。
+屏幕最后一行即可直接定位停点：停在 `PLJ110 SECEXT: begin X` 之后说明该安全扩展的模块启动挂住，
+停在 `PLJ110 KEXT: begin X` 之后同理，停在 `PLJ110 BOOT: StartIOKitMatching begin` 说明 IOKit 匹配
+未返回，停在 `PLJ110 MATCH: <nub>` 说明该 nub 的匹配循环未结束。

@@ -1,7 +1,9 @@
 # NativeMetal V2 (Mali v14) shader binding model
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 Contract between the compiler (`cpp/`, AIR -> NIR -> Panfrost v14 binary) and the command emitter
-(`rust/x9nm-plan`, CSF + Mali descriptors). The compiler's reflection reports every location below;
+(`rust/plj110nm-plan`, CSF + Mali descriptors). The compiler's reflection reports every location below;
 the emitter never hardcodes them beyond this contract.
 
 GPU: MT6993 Mali, gpu_id 0xe8800010, Panfrost arch 14 (Valhall family, CSF).

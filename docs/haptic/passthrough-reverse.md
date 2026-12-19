@@ -1,4 +1,6 @@
-# iOS 波形透传与 X9 马达兼容性核对
+# iOS 波形透传与 PLJ110 马达兼容性核对
+
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
 
 ## 结论
 
@@ -49,7 +51,7 @@ haptic_common_driver.c IOCTL_STREAM_MODE
 
 ### E3：最新转换器保留载频，没有做本机响应适配
 
-按 `66dd5f8c` 提取真实 `x9_haptic_convert.h` / `x9_haptic.h`，编译小型 Mac C wrapper 后离线执行：
+按 `66dd5f8c` 提取真实 `plj110_haptic_convert.h` / `plj110_haptic.h`，编译小型 Mac C wrapper 后离线执行：
 
 | 输入正弦 | 数字输出测得频率 | 相对理想线性缩放的 RMS |
 | --- | --- | --- |
@@ -58,7 +60,7 @@ haptic_common_driver.c IOCTL_STREAM_MODE
 | 230 Hz | 229.97 Hz | 0.9942 |
 | 300 Hz | 300.00 Hz | 0.9886 |
 
-将 converter 初始化的 `f0` 从 173 改为 190 Hz，或 `sharpness` 改为 0，四组输出逐样本完全相同。HAL 使用 `X9_HAPTIC_RETUNE`，但该模式名已是历史名称：新实现只选择 ±127 上限，不再重调载频。原生 sharpness 信息须由 iOS 已渲染的波形携带。
+将 converter 初始化的 `f0` 从 173 改为 190 Hz，或 `sharpness` 改为 0，四组输出逐样本完全相同。HAL 使用 `PLJ110_HAPTIC_RETUNE`，但该模式名已是历史名称：新实现只选择 ±127 上限，不再重调载频。原生 sharpness 信息须由 iOS 已渲染的波形携带。
 
 实际转换含一阶低通、四样本平均、48→12 kHz 降采样和 S16→S8 量化，不是逐字节无损透传。没有带入本机机械响应模型。
 
@@ -90,18 +92,18 @@ haptic_common_driver.c IOCTL_STREAM_MODE
 静态复核（仓库根）：
 
 ```sh
-git show 66dd5f8c -- x9/kernel/src/bsd/dev/x9_haptic_convert.h x9/haptic/actuator_plugin.c
-git show 66dd5f8c:x9/kernel/src/bsd/dev/x9_haptic_aw8693xs.inc
-rg -n 'X9 HAPTIC' ~/330.txt
+git show 66dd5f8c -- plj110/kernel/src/bsd/dev/plj110_haptic_convert.h plj110/haptic/actuator_plugin.c
+git show 66dd5f8c:plj110/kernel/src/bsd/dev/plj110_haptic_aw8693xs.inc
+rg -n 'PLJ110 HAPTIC' ~/330.txt
 ```
 
-分析归档：`x9/out/haptic-pass-review-20261116/`，含 scope/timeline/workitems、脱敏 field-journal、真实转换器源、wrapper、`analyze.py`、`analysis.json`、数值退出码、原厂切片和 attach/detach 记录。Apple WAV/配置原件没有复制进 git。
+分析归档：`plj110/out/haptic-pass-review-20261116/`，含 scope/timeline/workitems、脱敏 field-journal、真实转换器源、wrapper、`analyze.py`、`analysis.json`、数值退出码、原厂切片和 attach/detach 记录。Apple WAV/配置原件没有复制进 git。
 
 重跑离线转换时，用固定 `.local/.../OS.dmg` 在**新的 scratch mountpoint** 只读挂载，将其 `Library/Audio/Tunings/D221/Haptics` 路径作为参数：
 
 ```sh
 /Library/Frameworks/Python.framework/Versions/3.13/bin/python3 \
-  x9/out/haptic-pass-review-20261116/analyze.py <本次只读挂载的Haptics目录>
+  plj110/out/haptic-pass-review-20261116/analyze.py <本次只读挂载的Haptics目录>
 ```
 
 脚本使用项目已有 Xcode 15/MacOSX14 路径。首轮 host link 因默认 CLT MacOSX27 `.tbd` 与旧 linker 不兼容而 exit1，原始失败保留；指定项目 Xcode/SDK 后 exit0、stderr 空。本轮没有 CI run、新 kernel/boot build、设备播放或分区操作。

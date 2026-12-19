@@ -1,5 +1,7 @@
 # SMS 存储失败至 MIPC：静态路径与实测边界（2026-11-26）
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 首轮基线 `12be8340`，本次补证基线 `ac6c45a4`。仅使用固定 modem 镜像、既有 nanoMIPS 解码器和保留的 Android/iOS 日志，未运行 modem 或访问设备。延续 [结果转换复核](sms-at-result.md)。
 
 ## 结果
@@ -16,14 +18,14 @@
 
 ## 双卡样本与下一步
 
-- `441.txt:18159`、`:18162` 两条 WMS List 经 X9 提交 `0607`，`storage=0 flag=1 103=1`；`:18178`、`:18180` 为同 SIM 的 `0608` 失败，均带 `103/u16=0`。MD 的 `0x913677a8` 把 wire storage 0 映射到内部 1，`0x9137d426` 的名字表首项为 `SM`，不是 `ME`。如果需要切换到该存储，固件先走 `CPMS`；不能因 count 0 更换存储或返回成功。
+- `441.txt:18159`、`:18162` 两条 WMS List 经 PLJ110 提交 `0607`，`storage=0 flag=1 103=1`；`:18178`、`:18180` 为同 SIM 的 `0608` 失败，均带 `103/u16=0`。MD 的 `0x913677a8` 把 wire storage 0 映射到内部 1，`0x9137d426` 的名字表首项为 `SM`，不是 `ME`。如果需要切换到该存储，固件先走 `CPMS`；不能因 count 0 更换存储或返回成功。
 - `443.txt:21411` 的 SIM1 `0x21014b` 和 `443.txt:21837` 的 SIM2 `0x210004` 是 `0606` 失败。`l5usms_at_cnf_fail_cmgs` 也有从 AT 确认 `+6` 走同一转换器的路径；仅凭低位 `0x14b`、`0x04` 无法确认历史 AT 错误域或原因。`443` 和 `444` 捕获的成功 `0606` 只证基带受理；发送没有置 `TP-SRR`，没有入站 `8601` 或状态报告 `8603` 的验收样本。
-- Android `x9/out/android-calls-20261115-183941/radio-baseline.txt:2341` 的 SIM2 存储可用通知发独立 `0601 {108/u8=1}`，相同事务的 `0602` 返回成功，之后同卡 `:4119` 收到 `8601`。RIL `RmmGsmSmsRequestHandler::handleReportSmsMemStatus` 在 `0x331378..0x33139c` 以请求所属 slot 构造这个字节，不是 `:1055` 的 host-ready `0601 {100=0, 105=1, 106=2}`。固定 MD 把前者经 `0x91366e88`、`0x914082fa` 路由至 `AT+EMEMS=1, %hhu`。X9 只实现 host-ready，不应把未测得的存储状态塞进去。当前差异不证明两者的入站因果关系，也未建立 iOS 的存储可用上报 owner。
-- 先采现有 `x9_sms_diag=1` 同卡只读 `060b/060c` CPMS 查询和 `0607/0608` CMGR 数据，保留读标志。CPMS 查询成功仅证明查询成功，不证明生产列表中的 `CPMS` 切换成功；CMGR 固定诊断 index 1，不凭单个索引宣布收件箱为空。将数据与同 SIM 的原始 List 及新 `8601` 对照，再定位具体失败阶段。
+- Android `plj110/out/android-calls-20261115-183941/radio-baseline.txt:2341` 的 SIM2 存储可用通知发独立 `0601 {108/u8=1}`，相同事务的 `0602` 返回成功，之后同卡 `:4119` 收到 `8601`。RIL `RmmGsmSmsRequestHandler::handleReportSmsMemStatus` 在 `0x331378..0x33139c` 以请求所属 slot 构造这个字节，不是 `:1055` 的 host-ready `0601 {100=0, 105=1, 106=2}`。固定 MD 把前者经 `0x91366e88`、`0x914082fa` 路由至 `AT+EMEMS=1, %hhu`。PLJ110 只实现 host-ready，不应把未测得的存储状态塞进去。当前差异不证明两者的入站因果关系，也未建立 iOS 的存储可用上报 owner。
+- 先采现有 `plj110_sms_diag=1` 同卡只读 `060b/060c` CPMS 查询和 `0607/0608` CMGR 数据，保留读标志。CPMS 查询成功仅证明查询成功，不证明生产列表中的 `CPMS` 切换成功；CMGR 固定诊断 index 1，不凭单个索引宣布收件箱为空。将数据与同 SIM 的原始 List 及新 `8601` 对照，再定位具体失败阶段。
 
 ## 重现与验证
 
-主 checkout 中，以 `x9/out/call-ios-bridge/tools/md-dis .local/x9/modem/parts/modem_a.img START END` 解码下列半开 VA 区间；符号来自既有 `x9/out/call-ios-bridge/md-symbols.json`：
+主 checkout 中，以 `plj110/out/call-ios-bridge/tools/md-dis .local/plj110/modem/parts/modem_a.img START END` 解码下列半开 VA 区间；符号来自既有 `plj110/out/call-ios-bridge/md-symbols.json`：
 
 | 符号 | START | END |
 |---|---:|---:|
@@ -41,4 +43,4 @@
 | get_mipc_sms_result_code | 0x913669a4 | 0x91366a58 |
 | mipc_sms_send_mipc_cnf | 0x91366ca2 | 0x91366ce6 |
 
-表项以 `od -An -t x1 -j "$((0x9298efc8-0x90000000+512))" -N 2 .local/x9/modem/parts/modem_a.img` 复核。首轮输出位于原工作树 gitignored `x9/out/x9-sms-storage-chain/`；本次只补文档，不改生产行为、不构建、不访问设备。
+表项以 `od -An -t x1 -j "$((0x9298efc8-0x90000000+512))" -N 2 .local/plj110/modem/parts/modem_a.img` 复核。首轮输出位于原工作树 gitignored `plj110/out/plj110-sms-storage-chain/`；本次只补文档，不改生产行为、不构建、不访问设备。

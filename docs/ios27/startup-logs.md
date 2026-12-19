@@ -1,6 +1,8 @@
 # 24A446 启动日志与服务依赖
 
-适用于 PLJ110 的 r31 及文中注明的历史样本。地址均为原进程 Mach-O 文件内偏移，缓存地址单独标注。原始日志、数据库、签名程序和配置仅存于本机忽略目录 `x9/out/ios27-r31-offline/`。
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
+适用于 PLJ110 的 r31 及文中注明的历史样本。地址均为原进程 Mach-O 文件内偏移，缓存地址单独标注。原始日志、数据库、签名程序和配置仅存于本机忽略目录 `plj110/out/ios27-r31-offline/`。
 
 ## 为什么没有常规统一日志
 
@@ -30,7 +32,7 @@ APFS 的 `/private/var/db/diagnostics` 只有 `logd.0.log` 和 `logd_helper.0.lo
 
 ## logd_helper 拒绝原因的离线排查（r31 之后，未上机）
 
-反汇编与脚本保存在 `x9/out/ios27-r31-offline/audit/`。
+反汇编与脚本保存在 `plj110/out/ios27-r31-offline/audit/`。
 
 | 项目 | 结论 |
 | --- | --- |
@@ -39,11 +41,11 @@ APFS 的 `/private/var/db/diagnostics` 只有 `logd.0.log` 和 `logd_helper.0.lo
 | 推断 | 中断由 helper 取消对端连接引起，最可能的原因是授权查询为空。尚无运行时返回值，不能定论。 |
 | libxpc 取授权 | 20H392 缓存中的 libxpc 和主机 macOS 27.2 的 libxpc 都只调用 `csops_audittoken(pid, 16, buf, 0x408, token)` 取 DER，ERANGE 时扩容重试，没有 XML 回退。24A446 iOS 版本未直接反汇编。 |
 | 签名 | logd、logd_helper、lsd、containermanagerd、runningboardd 都有 DER 槽（-7），哈希与数据一致。logd 的 DER 为 916 B，含 logging.helper。 |
-| 12377 csops | DER 分支与 8796 SWEET 相同。签名块保留 CS_VALID，DER 查询不限 root，SWEET MAC 策略不拦 get_cs_info。只有二进制缺少 DER 槽时才会走 transmuted 分支，内置 AMFI 返回 false，结果是返回 0 但内容为空。上述程序都不属于这种情况。 |
+| 12377 csops | DER 分支与 8796 PLJ110 相同。签名块保留 CS_VALID，DER 查询不限 root，PLJ110 MAC 策略不拦 get_cs_info。只有二进制缺少 DER 槽时才会走 transmuted 分支，内置 AMFI 返回 false，结果是返回 0 但内容为空。上述程序都不属于这种情况。 |
 | 进程 CS_VALID 静默丢失 | 已排除。`cs_invalid_page` 清 CS_VALID 时会强制打印 `CODE SIGNING: ... allowing (remove VALID)`，r30、r31 的 USB 日志和磁盘侧车都没有这一行。 |
-| 审计令牌 | csops 比对 `val[5]`、`val[7]` 与 pid、pidversion。12377 的 `proc_calc_audit_token`、`task_fill_audit_token` 为上游原样，SWEET 补丁未改动。 |
+| 审计令牌 | csops 比对 `val[5]`、`val[7]` 与 pid、pidversion。12377 的 `proc_calc_audit_token`、`task_fill_audit_token` 为上游原样，PLJ110 补丁未改动。 |
 | sandbox_check | logd_helper 只对 `getpid()` 自身调用，与对端判断无关。 |
-| hw.osenvironment 22 | x9.adt 的 `/chosen` 没有 osenvironment，sysctl 按源码返回 EINVAL。logd 只把该值与 `device-recovery` 比较，记录后继续执行。APFS 的 `boot_is_darwinos_ramdisk` 同样只记录。不是 trap 的原因。 |
+| hw.osenvironment 22 | plj110.adt 的 `/chosen` 没有 osenvironment，sysctl 按源码返回 EINVAL。logd 只把该值与 `device-recovery` 比较，记录后继续执行。APFS 的 `boot_is_darwinos_ramdisk` 同样只记录。不是 trap 的原因。 |
 | last-sync-pid | 0037 记录的是线程**最近一次**同步发送的接收进程，不是当前等待对象。各服务主线程为 1 多半来自启动时向 launchd 签到，不能据此判断 launchd 阻塞。pid 102 在日志中没有名字。 |
 
 尚缺能区分以下三种情况的运行时证据：csops 返回 ESRCH（令牌不符）、返回 EINVAL（进程 CS_VALID 在 exec 时就未置位），或返回空内容。磁盘和现有日志都没有记录这个返回值。

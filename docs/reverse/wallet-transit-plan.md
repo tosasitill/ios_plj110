@@ -1,8 +1,10 @@
-# X9 原生 Apple Wallet 交通卡：目标与分门槛修复计划
+# PLJ110 原生 Apple Wallet 交通卡：目标与分门槛修复计划
+
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
 
 ## 目标与当前结论
 
-**目标不是“读到交通卡”或“Wallet 显示卡面”，而是：在这台 X9 的 Apple Wallet 中完成真实交通卡开卡，卡片进入有效状态，余额可读，快捷交通设置有效，锁屏刷卡产生发行方认可的真实交易。**
+**目标不是“读到交通卡”或“Wallet 显示卡面”，而是：在这台 PLJ110 的 Apple Wallet 中完成真实交通卡开卡，卡片进入有效状态，余额可读，快捷交通设置有效，锁屏刷卡产生发行方认可的真实交易。**
 
 默认范围：中国大陆、Wallet 原生新开交通卡。具体城市/卡种、账户地区和资金渠道尚未选定；最低系统/设备要求和当前发行支持须按选定卡确认，不假定所有现售卡都支持 iOS 16.7.16/D22。
 
@@ -18,7 +20,7 @@
 | W2：passd 原件 launch plist | 发布 device-registration、payment、library、account、nf-events、APS 等服务，监听 keybag first_unlock | 账户、设备注册、安全元件、显示库是独立功能面；service 名字不是整条发卡调用图或强制策略证据 |
 | W3：既有 330 归档 passd | `06:06:37.337Z`：`No account, supportsDeviceToDeviceEncryption: NO`；随后 CloudStore 初始化报 `PKPassKitErrorDomain -4008`、`User has an invalid account state` | 已捕获账户组件失败，没有执行目标卡的 add-card 操作；不能把 CloudStore 错误断言为每种卡相同的首个 eligibility guard |
 | W4：原件/框架字符串库存 | 有 `NFSecureElementManagerSession`、secureElementIdentifier、`No secure element, cannot sign authToken`、supportedExpressModes、secureElementAttestation 等 lead | 需调查的 SE 会话/签名/快捷模式边界明确；尚未证明目标交通卡强制采用哪条路径，也未证明已有可被接受的证明材料 |
-| W5：既有 330 归档 passd 的 SE/注册状态 | `06:06:16.484Z`：`Secure element available: NO, is on supported device: YES, is broker registered: NO`；同秒 `Needs Registration: YES (Has Previously Registered: NO, Has Certificates: NO, User Owns Secure Element: YES)` | 这是客户端当时的状态，不是本轮向服务器注册或被拒绝的结果。`supported device: YES` 不证明平台接受 X9/eSE；peer-payment 相关字段也不作为交通卡资格判定 |
+| W5：既有 330 归档 passd 的 SE/注册状态 | `06:06:16.484Z`：`Secure element available: NO, is on supported device: YES, is broker registered: NO`；同秒 `Needs Registration: YES (Has Previously Registered: NO, Has Certificates: NO, User Owns Secure Element: YES)` | 这是客户端当时的状态，不是本轮向服务器注册或被拒绝的结果。`supported device: YES` 不证明平台接受 PLJ110/eSE；peer-payment 相关字段也不作为交通卡资格判定 |
 | R1：前一轮 NFC 证据 | 实机 DT 板级 SN220T；NFC I²C14/0x28、400 kHz；eSE SPI5、19.2 MHz 上限；厂商 NCI/eSE 仲裁源码在。nfcd 捕获会话打开失败 | 硬件有工程基础；未成功识别控制器、打开 SE 管理会话或发出 RF |
 | R2：前一轮账户/激活证据 | apsd 取得 activation identity 失败；akd provisioning HTTP200 后 ADIProvisioningEnd -42410 / AKAnisetteError -8004，BAA 下层 MobileActivation -1 | 当前账户/设备身份共享基础不完整；不能假设 Wallet 目标卡必需全部使用同一 Anisette/BAA 分支 |
 | R3：AKS/密码基线 | 330 wrap 失败；当前源码有后续软件 wrap 修复，但固定已解锁/无密码兼容状态仍在 | 需新启动证明修复；软件混淆不等于真正设备密码、keybag 保护、SE 签名或服务身份 |
@@ -156,7 +158,7 @@
 ## 4. 工作流、状态变更与回滚
 
 - 每个实验单独 feature/fix 分支；需要同时推进时使用项目 worktree + `.local` 链接；本计划未启动代理或并行实现。
-- scratch、反汇编、日志放相应 worktree 的 `x9/out/`。XNU delta 仍在 `x9/xnu/`，不新增 `.local` 实验目录或仓库外构建依赖。
+- scratch、反汇编、日志放相应 worktree 的 `plj110/out/`。XNU delta 仍在 `plj110/xnu/`，不新增 `.local` 实验目录或仓库外构建依赖。
 - 先单对象编译，再必要的完整镜像；使用唯一产物名。用户手动 temporary fastboot boot，默认不 flash、不改 GPT，不覆盖 Android/恢复/原件备份。
 - 账户/设备注册、eSE 写入、开卡/充值/迁移/删卡及资金消费，在每一步执行前单独确认。提出目标不等于已确认金额或允许安全域变更。
 - **分区备份不覆盖 eSE 内卡片、密钥和安全计数器**。不能宣称刷回 Android 或还原 userdata 就恢复开卡前状态；禁止盲目清 SE 或原厂 applet。
@@ -173,14 +175,14 @@
 
 限定资格调查可先按数个工作日至一两周安排；G4 未过前不排整条开卡工期。NCI、账户和 SE 兼容即使各有可行路线，也可能是数月级工程；当前无法保证原厂 eSE 可成为 Apple Wallet 接受的发卡目标。
 
-私有规划证据在 `x9/out/wallet-transit-plan-20261116/`：scope/timeline/workitems、Wallet/launch/string 库存、脱敏 passd 日志、复用前轮的已保留证据。主程序容器 UUID、Apple 二进制、账号/交通卡材料不进 Git。本轮仅完成计划，G0–G7 均未据此宣称实际通过。
+私有规划证据在 `plj110/out/wallet-transit-plan-20261116/`：scope/timeline/workitems、Wallet/launch/string 库存、脱敏 passd 日志、复用前轮的已保留证据。主程序容器 UUID、Apple 二进制、账号/交通卡材料不进 Git。本轮仅完成计划，G0–G7 均未据此宣称实际通过。
 
 ## 6. 离线复核与后续重放边界
 
-本轮原始日志来源是 `.local/x9/logs/330-disk/330-unified.jsonl`，Wallet/launch 库存来自既有根盘克隆和 `.local/apple/dsc-20H392/`。没有为本任务重新启动设备。先复用已经留存的限定证据，避免反复扫描整份跨启动日志：
+本轮原始日志来源是 `.local/plj110/logs/330-disk/330-unified.jsonl`，Wallet/launch 库存来自既有根盘克隆和 `.local/apple/dsc-20H392/`。没有为本任务重新启动设备。先复用已经留存的限定证据，避免反复扫描整份跨启动日志：
 
 ```bash
-python3 x9/out/wallet-transit-plan-20261116/verify-plan-evidence.py
+python3 plj110/out/wallet-transit-plan-20261116/verify-plan-evidence.py
 git show --stat --oneline aff607fe
 git show --stat --oneline 2998514a
 ```

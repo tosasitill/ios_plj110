@@ -1,5 +1,7 @@
 # 蜂窝数据上网：当前证据与逆向续接
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 > 更新：2026-11-11。目标设备 PLJ110 / MT6993，iOS 20H392（iOS 16.7.16 旧线；iOS 27 蜂窝见 [cellular-mav24-plan](../ios27/cellular-mav24-plan.md)）。
 > **尚未联网成功。ACT 成功、接口有流量统计、DRB 消费成功，都不等于空口交付或收到回包。**
 > 本文用于短上下文续接；历史细节按整理前 `NOTES.md` 中的交接名称检索（`git show 27ab81a0:NOTES.md` 或 `git log -S'<关键字>' -- NOTES.md`），不要整份输出。
@@ -22,8 +24,8 @@
 | 计数 | 增加位置 | 证明到哪一层 |
 |---|---|---|
 | `pdp_ip` 输出字节 | `coachz_bb_pdp.cpp`：`coachz_modem_data_send_epoch` 返回 0 后调用 `ifnet_stat_increment_out(ifp, 1, n, 0)` | AP 有效包被有界 TX mailbox 接受；不等完成、空口发送或对端 ACK |
-| WDS TX 字节 | `X9DPMAIF.inc::x9d_tx_poll`：PAYLOAD 描述符退休后 `r.stats.tx_bytes += c.size` | DPMAIF 硬件消费完成；仍不等 MD 无线提交 |
-| WDS TX/RX 字节输出 | `X9WDS.inc::x9w_statistics`：TLV `19/1a`，last-call `1b/1c` | 各自 ledger 的方向计数，不是连通性探测 |
+| WDS TX 字节 | `PLJ110DPMAIF.inc::plj110d_tx_poll`：PAYLOAD 描述符退休后 `r.stats.tx_bytes += c.size` | DPMAIF 硬件消费完成；仍不等 MD 无线提交 |
+| WDS TX/RX 字节输出 | `PLJ110WDS.inc::plj110w_statistics`：TLV `19/1a`，last-call `1b/1c` | 各自 ledger 的方向计数，不是连通性探测 |
 | `pdp_ip` 输入 / DPMAIF RX delivered | `bb_pdp_receive_counted → ifnet_input`，成功后 RX ledger 加包/字节 | 包进入 XNU 接口输入；依然不等 socket 收到或应用成功 |
 
 因此，**总量可能来自上行及重试，也可能是历史累计**。本轮没有追到 Settings 最终取数对象，不声称已证明 UI 的二百多 KB 就来自上述某一个计数。
@@ -51,13 +53,13 @@
 
 218 的两个 ACT0：30.035s / LF8693、59.947s / LF17960；后续 host-qualified 对应 ccmni1/2，families3。52.302s 转 LTE 空闲后，持续到约155s没有新的 SIM1 4409 连接通知。
 
-220 的两个 ACT0：31.427s / LF8884、59.360s / LF17079；插件身份为 LF1413 的 `active plugin=X9GeneralMetal277 from verified allowlist`。
+220 的两个 ACT0：31.427s / LF8884、59.360s / LF17079；插件身份为 LF1413 的 `active plugin=PLJ110GeneralMetal277 from verified allowlist`。
 
 **`cell219-md-ul` 和 `cell220-md-act-ul` 是离线分析目录，不是新增219/220上机。后者主要解释218，不可自动套到真实220的MD现场状态。**
 
 ## 4. 已完成的接线与已经排除的方向
 
-控制面主线：`CommCenter/QMI WDS → X9WDS → MIPC → 真实MD ACT/GET/EIF → DPMAIF bind → pdp_ip`。
+控制面主线：`CommCenter/QMI WDS → PLJ110WDS → MIPC → 真实MD ACT/GET/EIF → DPMAIF bind → pdp_ip`。
 
 - DPMAIF 已移到 `BOOT_WAITING_FOR_HS1` 启动，四 TXQ、同型号 BAT/PIT 配置与初始 sequence 已核对；早期首批 TX 停住的问题已越过。
 - Internet ACT 已按同机 RIL 构造808B/PDP3/APN-type1/URSP，含真实 MOBILE_DATA 配置确认；旧 IF_ID 猜测及 app3 packet-route 不是已证实普通 PDN 前置。
@@ -72,7 +74,7 @@
 
 ## 5. MD 静态逆向现在到哪儿了
 
-输入是 `.local/x9/modem/parts/modem_a.img`，md1rom 文件偏移512，VA `90000000..92e80000`，版本 `MOLY.NR17.R2.MP2.TC16.PR3.SP.V2.P77`。以下都是静态路径，不是218现场命中证明。
+输入是 `.local/plj110/modem/parts/modem_a.img`，md1rom 文件偏移512，VA `90000000..92e80000`，版本 `MOLY.NR17.R2.MP2.TC16.PR3.SP.V2.P77`。以下都是静态路径，不是218现场命中证明。
 
 ### ACT / 身份 / session
 
@@ -109,24 +111,24 @@ AP020d实际是 `DATA_SET_DATA_ALLOW_REQ`；内部7524更新ctx+9b0d并通知b75
 
 ## 7. 续接入口与最小重放
 
-主要源码：`x9/kernel/src/iokit/Kernel/arm/{X9WDS,X9WDSResult,X9DPMAIF,X9QMIAT,X9NetworkName}.inc`、`x9/kernel/src/bsd/dev/x9_mipc_bridge.inc`、`x9/baseband/qcom/baseband/coachz_bb_pdp.cpp`。
+主要源码：`plj110/kernel/src/iokit/Kernel/arm/{PLJ110WDS,PLJ110WDSResult,PLJ110DPMAIF,PLJ110QMIAT,PLJ110NetworkName}.inc`、`plj110/kernel/src/bsd/dev/plj110_mipc_bridge.inc`、`plj110/baseband/qcom/baseband/coachz_bb_pdp.cpp`。
 
 私有证据（不入git）：
 
-- `.local/x9/work/cellular-summary-20261111/`：本次 `verify.py/verification.json`、scope/timeline；核对既有日志和13个路径，不读设备。
-- `.local/x9/work/cell220-md-act-ul/{ap-act,ipc-bind,upcm,upcm-control}/`：最新ACT身份、绑定、TFT/EPSB及暂停证据。
-- `.local/x9/work/cell219-md-ul/`：48个定点asm、跳表、caller候选与 `decode-ul.py/trace-calls.py`。
-- `.local/x9/work/cell189-md-consumer-20261110/md-dis.py`：现成定点nanoMIPS反汇编入口。
-- `.local/x9/work/ims214-{audit,native-continue}/`：IMS启用、配置与持久副作用证据。
-- `.local/x9/android-dpmaif-20261111/`、`.local/x9/android-boot-20261111/`：健康Android驱动/DRB/RIL基准。
+- `.local/plj110/work/cellular-summary-20261111/`：本次 `verify.py/verification.json`、scope/timeline；核对既有日志和13个路径，不读设备。
+- `.local/plj110/work/cell220-md-act-ul/{ap-act,ipc-bind,upcm,upcm-control}/`：最新ACT身份、绑定、TFT/EPSB及暂停证据。
+- `.local/plj110/work/cell219-md-ul/`：48个定点asm、跳表、caller候选与 `decode-ul.py/trace-calls.py`。
+- `.local/plj110/work/cell189-md-consumer-20261110/md-dis.py`：现成定点nanoMIPS反汇编入口。
+- `.local/plj110/work/ims214-{audit,native-continue}/`：IMS启用、配置与持久副作用证据。
+- `.local/plj110/android-dpmaif-20261111/`、`.local/plj110/android-boot-20261111/`：健康Android驱动/DRB/RIL基准。
 
 仓库根离线复核（已执行第一条，exit0；其余是此前已验证的续接命令，本轮未重复执行）：
 
 ```sh
-python3 -I .local/x9/work/cellular-summary-20261111/verify.py
-python3 .local/x9/work/cell220-md-act-ul/ap-act/collect-act.py
-python3 .local/x9/work/cell220-md-act-ul/ipc-bind/export-evidence.py > .local/x9/work/cellular-summary-20261111/ipc-replay.json
-python3 .local/x9/work/cell220-md-act-ul/upcm/collect.py > .local/x9/work/cellular-summary-20261111/upcm-replay.json
+python3 -I .local/plj110/work/cellular-summary-20261111/verify.py
+python3 .local/plj110/work/cell220-md-act-ul/ap-act/collect-act.py
+python3 .local/plj110/work/cell220-md-act-ul/ipc-bind/export-evidence.py > .local/plj110/work/cellular-summary-20261111/ipc-replay.json
+python3 .local/plj110/work/cell220-md-act-ul/upcm/collect.py > .local/plj110/work/cellular-summary-20261111/upcm-replay.json
 ```
 
 解码注意：日志按 `split(b'\n')` 保留LF行号，忽略末尾空项；孤立CR会使 `splitlines()` 漂移。nanoMIPS ALUIPC要先取page；压缩两操作数算术/逻辑输出是source,destination；BALC索引不含全部MOVE.BALC/BC，literal命中不等caller。

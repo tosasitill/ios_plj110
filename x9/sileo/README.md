@@ -1,9 +1,11 @@
-# X9 Sileo / storm 包管理前缀
+# PLJ110 Sileo / storm 包管理前缀
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 内置 Sileo 本体未产出（构建工具链崩溃），iOS 27 无 Sileo 验收。下文为 iOS 16 旧线规格。
 
 > **iOS 16.7.16（20H392）旧线（2026-12-15 标注）：** 本页的约束、前缀布局与主机构建都针对 iOS 16
-> （`arm64-apple-ios16.0`、`/private/var/x9/jailbreak/20H392/`、HFSX 根）。当前目标 iOS 27（24A446）
+> （`arm64-apple-ios16.0`、`/private/var/plj110/jailbreak/20H392/`、HFSX 根）。当前目标 iOS 27（24A446）
 > 没有对应的 storm 包验收；下文「现行系统」「NOTES.md」引用均指当时的 iOS 16 状态与旧 NOTES（`git show 27ab81a0:NOTES.md`）。
 
 机主决策（2026-11-27）：包管理前缀不用 Procursus 的 `/var/jb`，用自有前缀
@@ -15,12 +17,12 @@
 | 事实 | 出处 | 对布局的影响 |
 | --- | --- | --- |
 | iOS 16 根盘是 `userdata` 内 pinned/immutable 的 32 GiB HFSX extents，由 `ufsroot0` 挂载（iOS 27 根为同样 pinned 的 32 GiB APFS 容器，见 [`AGENTS.md`](../../AGENTS.md) 第 5 节） | 当时的 NOTES（旧 `NOTES.md`） | 根盘新增文件只能走 mailbox pinned root-manifest 的专用 extent 流程（preflight + 回读校验）；落盘后不可变 |
-| 根盘文件 staging 是唯一已确立的新增系统文件通道（AppSync runtime、蓝牙诊断 dylib、Metal 插件都走它） | `x9/appsync/README.md`、`x9/mailbox/` | bootstrap 的只读部分必须做成可 stage 的 root payload |
+| 根盘文件 staging 是唯一已确立的新增系统文件通道（AppSync runtime、蓝牙诊断 dylib、Metal 插件都走它） | `plj110/appsync/README.md`、`plj110/mailbox/` | bootstrap 的只读部分必须做成可 stage 的 root payload |
 | dpkg/APT 运行时需要持续可写状态：`var/lib/dpkg/status`、lock、`var/cache/apt`、源列表 | dpkg/apt 通用语义 | 可变状态不能放进 immutable extents，必须落在可写卷 |
-| Data 卷在线：SpringBoard、应用容器、`/private/var/mobile/...` 读写均在当时的 iOS 16 系统上工作 | 旧 `NOTES.md` §1 会话记录、`x9/appsync/jbctl.m`（对 `/private/var/mobile/Containers/...` 的实际操作） | 可变状态的候选落点是 Data 卷 |
-| 本机启动链（LK → SWEET）与分区布局里没有 Procursus 式独立 preboot 卷的任何记录 | 全树检索无 preboot 挂载/卷证据 | Procursus 的 `/var/jb → /private/preboot/<hash>/procursus` 映射在本机无对应物，不采用 |
-| 内核 AMFI/Sandbox 为非强制；exec 时按构建 manifest 的 size/SHA256 核对运行库后才注入 DYLD 环境 | `x9/appsync/README.md`、`x9/kernel/src/bsd/kern/x9_appsync_env.inc` | 未签名/自签二进制「能执行」的门槛低于正规越狱；新工具沿用哈希核对思路做调用方校验 |
-| 现有 X9 越狱用户态前缀 `/private/var/x9/jailbreak/20H392/` 已被内核哈希合同（`x9_appsync_runtime.inc`）绑定 | `x9/appsync/manifest.py` | 不迁移、不改名；storm 与之并存（见 §4） |
+| Data 卷在线：SpringBoard、应用容器、`/private/var/mobile/...` 读写均在当时的 iOS 16 系统上工作 | 旧 `NOTES.md` §1 会话记录、`plj110/appsync/jbctl.m`（对 `/private/var/mobile/Containers/...` 的实际操作） | 可变状态的候选落点是 Data 卷 |
+| 本机启动链（LK → PLJ110）与分区布局里没有 Procursus 式独立 preboot 卷的任何记录 | 全树检索无 preboot 挂载/卷证据 | Procursus 的 `/var/jb → /private/preboot/<hash>/procursus` 映射在本机无对应物，不采用 |
+| 内核 AMFI/Sandbox 为非强制；exec 时按构建 manifest 的 size/SHA256 核对运行库后才注入 DYLD 环境 | `plj110/appsync/README.md`、`plj110/kernel/src/bsd/kern/plj110_appsync_env.inc` | 未签名/自签二进制「能执行」的门槛低于正规越狱；新工具沿用哈希核对思路做调用方校验 |
+| 现有 PLJ110 越狱用户态前缀 `/private/var/plj110/jailbreak/20H392/` 已被内核哈希合同（`plj110_appsync_runtime.inc`）绑定 | `plj110/appsync/manifest.py` | 不迁移、不改名；storm 与之并存（见 §4） |
 
 ## 2. 前缀布局
 
@@ -29,11 +31,11 @@
 
 ```
 /private/var/storm                        公开前缀（符号链接，随 root payload 一起 stage）
-  -> /private/var/mobile/Library/X9Storm/current
-/private/var/mobile/Library/X9Storm/      真实树（Data 卷，可写、持久）
+  -> /private/var/mobile/Library/PLJ110Storm/current
+/private/var/mobile/Library/PLJ110Storm/      真实树（Data 卷，可写、持久）
   <version>/                              版本化完整树：usr/ etc/ var/ Applications/ Library/
   current -> <version>                    prep/helper 原子切换
-/private/var/x9/storm/payload/<version>/  只读源（根盘 staged payload，prep 的同步来源）
+/private/var/plj110/storm/payload/<version>/  只读源（根盘 staged payload，prep 的同步来源）
 ```
 
 - **为什么是符号链接 + Data 真实树**：根盘 immutable 决定了 dpkg 状态必须外置；
@@ -46,8 +48,8 @@
 ### 2.1 待上机判别项（阻塞布局最终定版）
 
 1. **Data 卷路径能否执行二进制**：本项目尚无任何工具从 Data 路径 exec 的记录。
-   判别：已授权会话里把 `x9-jbctl` 复制到
-   `/private/var/mobile/Library/X9Storm/probe/` 后直接执行，看退出码与日志。
+   判别：已授权会话里把 `plj110-jbctl` 复制到
+   `/private/var/mobile/Library/PLJ110Storm/probe/` 后直接执行，看退出码与日志。
    - 成功 → 按 §2 布局定版。
    - 失败 → 转 Plan B：`/private/var/storm` 改指根盘 payload（只读执行），
      dpkg/apt 的可变状态经配置重定向到 Data：
@@ -68,21 +70,21 @@
 | --- | --- | --- |
 | 0 | 本规格：前缀、布局、包架构、判别项 | 本文件 |
 | 1 | 最小工具链子集（dpkg、apt、dash、核心文件工具、uicache）按 storm 前缀组装成 bootstrap 文件集 + manifest | `build.py`、`sources.json`、`bootstrap/` 输出 |
-| 2 | payload 化（可 stage 的 root 树）+ 开机/首次 prep 脚本 + `x9-jbctl --status` 探针更新到 storm 路径 | `prep/`、`x9/appsync/jbctl.m` 修改 |
+| 2 | payload 化（可 stage 的 root 树）+ 开机/首次 prep 脚本 + `plj110-jbctl --status` 探针更新到 storm 路径 | `prep/`、`plj110/appsync/jbctl.m` 修改 |
 | 3 | 受控 root 执行通道（窄接口 helper）+ SileoRootWrapper 对接形态 | `rootexec/` |
 | 4 | Sileo 本体构建/重打包（iphoneos-arm64、storm 前缀适配） | `sileo-pkg/` 或卡点记录 |
 
 uicache 的取舍：优先 Procursus uikittools 的 `uicache`（通用：任意 bundle id、
-前缀下 `Applications/` 注册）。`x9-jbctl --register` 只处理根目录
-`/Applications/<Name>.app` 且 bundle id 限定 `org.x9.*`，只能注册 X9 自有应用，
-不能替代通用 uicache；两者并存，jbctl 作为 X9 自有应用的既有通道不动。
+前缀下 `Applications/` 注册）。`plj110-jbctl --register` 只处理根目录
+`/Applications/<Name>.app` 且 bundle id 限定 `org.plj110.*`，只能注册 PLJ110 自有应用，
+不能替代通用 uicache；两者并存，jbctl 作为 PLJ110 自有应用的既有通道不动。
 
-## 4. 与现有 `/private/var/x9/jailbreak/20H392/` 的关系：并存
+## 4. 与现有 `/private/var/plj110/jailbreak/20H392/` 的关系：并存
 
-- AppSync runtime、内核哈希合同、X9Installer 都绑定旧前缀，迁移会同时动
+- AppSync runtime、内核哈希合同、PLJ110Installer 都绑定旧前缀，迁移会同时动
   内核合同与已构建 runtime，收益为零、风险实在——不收编。
-- storm 的 payload 放在同级新目录 `/private/var/x9/storm/`，状态放在 Data 的
-  `/private/var/mobile/Library/X9Storm/`；`x9-jbctl --status` 同时报告两套。
+- storm 的 payload 放在同级新目录 `/private/var/plj110/storm/`，状态放在 Data 的
+  `/private/var/mobile/Library/PLJ110Storm/`；`plj110-jbctl --status` 同时报告两套。
 - 长期若 storm 成为唯一包管理面，再单独决策 AppSync runtime 的去留。
 
 ## 5. 验收口径
@@ -96,9 +98,9 @@ uicache 的取舍：优先 Procursus uikittools 的 `uicache`（通用：任意 
 ## Build status (2026-11-27, host-verified)
 
 `build.py` (pinned sources in `sources.json`, SHA256-verified, cache under
-`.local/x9/sileo-cache`) cross-compiles for arm64-apple-ios16.0, prefix
+`.local/plj110/sileo-cache`) cross-compiles for arm64-apple-ios16.0, prefix
 `/var/storm`, and `verify.py` gates the result. Current output
-(`x9/out/storm-bootstrap-20261127`, one clean end-to-end `build.py` run):
+(`plj110/out/storm-bootstrap-20261127`, one clean end-to-end `build.py` run):
 **154 files, 15 Mach-O, verify 0 problems**. (An earlier incremental run
 reported 332 files; that tree had accumulated two dpkg prefix layouts in
 one sysroot and the count was wrong. The cleanroom and final runs agree
@@ -142,17 +144,17 @@ Build notes / deviations, all deliberate:
 ## Payload & prep (stage 2, host-verified)
 
 `payload.py` turns a bootstrap build into a stageable rootfs overlay
-(`x9/out/storm-payload-0.1.0`, 335 entries, `payload-manifest.json`):
-`private/var/x9/storm/payload/0.1.0/` (the immutable tree),
-`private/var/x9/storm/prep.sh`, and the `private/var/storm` symlink.
+(`plj110/out/storm-payload-0.1.0`, 335 entries, `payload-manifest.json`):
+`private/var/plj110/storm/payload/0.1.0/` (the immutable tree),
+`private/var/plj110/storm/prep.sh`, and the `private/var/storm` symlink.
 Baking the overlay into a root image / install list remains a separate
 owner-authorized step; nothing was staged.
 
 `prep.sh` (POSIX, `sh -n` clean) runs as root on device — normally via
-`x9-jbctl --storm-prep`, which spawns it with the payload's own shell —
-copies the payload to `X9Storm/<version>` on Data, initializes the dpkg
-admindir skeleton there, and atomically flips `X9Storm/current`.
-`x9-jbctl --status` now probes the storm paths and prints both symlink
+`plj110-jbctl --storm-prep`, which spawns it with the payload's own shell —
+copies the payload to `PLJ110Storm/<version>` on Data, initializes the dpkg
+admindir skeleton there, and atomically flips `PLJ110Storm/current`.
+`plj110-jbctl --status` now probes the storm paths and prints both symlink
 targets; jbctl compiles clean for arm64/iOS 16.
 
 
@@ -160,14 +162,14 @@ targets; jbctl compiles clean for arm64/iOS 16.
 
 `rootexec/` implements the controlled root channel:
 
-- `x9-rootexec` (the chain's only setuid binary, mode 4755) authorizes in
+- `plj110-rootexec` (the chain's only setuid binary, mode 4755) authorizes in
   order: effective uid 0; parent process is a pinned caller (path +
   SHA256, `caller_check.h` — the userland echo of the kernel's exec-time
   hash verification, with the same TOCTOU caveat class as AppSync's
   repair-style verifier); the request passes `rootexec_policy.h`. It
   then execve's a fixed absolute binary with a scrubbed environment. No
   shell anywhere. Audit lines go to stderr and
-  `/private/var/mobile/Library/X9Storm/rootexec.log`.
+  `/private/var/mobile/Library/PLJ110Storm/rootexec.log`.
 - Policy verbs: `dpkg`, `dpkg-deb`, `apt-get`, `uicache`. Deny lists
   block prefix escapes (`--root/--admindir/--instdir/-o/-c/--preinvoke/
   --postinvoke/--force-all`...); uicache paths are confined to
@@ -217,12 +219,12 @@ and the Sileo/Sileo 2.5.1 sources:
 ## Round 2 (2026-11-27, host-verified): apt tree, payload 0.2.0, Sileo trial
 
 The apt dependency tree and both remaining Sileo `Depends` are built.
-One clean end-to-end `build.py` run (`x9/out/storm-bootstrap-r2-20261127`)
+One clean end-to-end `build.py` run (`plj110/out/storm-bootstrap-r2-20261127`)
 plus `verify.py`: **411 files, 196 Mach-O, 0 problems** — including the
 load-closure check (every dylib a Mach-O loads is a system library or
 present under its `/var/storm` install name), the 00storm status pin,
 and the Sileo dependency set. Payload regenerated as **0.2.0**
-(`x9/out/storm-payload-0.2.0`, 414 entries); `prep.sh` now also creates
+(`plj110/out/storm-payload-0.2.0`, 414 entries); `prep.sh` now also creates
 the apt state/cache skeleton idempotently. Nothing staged to a device.
 
 Built this round (all arm64, prefix `/var/storm`, install names
@@ -264,8 +266,8 @@ Round-2 build fixes, all in `build.py` with the evidence in comments:
 ### Sileo trial build (2.5.1 sources + storm patch)
 
 `sileo-storm-prefix.patch` (this directory) is the reproducible
-prefix patch: a `/var/storm/.x9_storm_strapped` marker (shipped by
-`assemble()` at the tree root) flips `Bootstrap.x9_storm`, which
+prefix patch: a `/var/storm/.plj110_storm_strapped` marker (shipped by
+`assemble()` at the tree root) flips `Bootstrap.plj110_storm`, which
 makes `CommandPath.prefix` return `/var/storm`, points the six
 coreutils tool paths and `CommandPath.sh` (`usr/bin/sh`; storm has
 no `bin/sh`) at the prefix, and makes DpkgWrapper treat the prefix
@@ -295,29 +297,29 @@ APTWrapper and RootWrapper spawn tools **directly** with
 `posix_spawnattr_set_persona_np(99, POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE)`
 + persona uid/gid 0; `giveMeRoot` is only the pre-iOS-13 fallback
 (and RootWrapper's explicit spawnRoot helper). So a stock 2.5.1
-Sileo on iOS 16 never exercises giveMeRoot: if the X9 kernel does
+Sileo on iOS 16 never exercises giveMeRoot: if the PLJ110 kernel does
 not honor persona-99, the follow-up patch must force the
-giveMeRoot branch when `Bootstrap.x9_storm` is set, landing on
+giveMeRoot branch when `Bootstrap.plj110_storm` is set, landing on
 this round's rootexec chain. Deciding input = discriminator 5
 (on-device), unchanged.
 
 ## iOS 27 内置 (24A446, 2026-12-18)
 
 Built-in shape follows the proven AppSync iOS 27 overlay
-(`x9/out/appsync-ios27-24A446-arm64e/root/`: `private/var/x9/jailbreak/24A446/`
-+ `Applications/X9Installer.app`, all arm64e, minos 16.0, staged via the
+(`plj110/out/appsync-ios27-24A446-arm64e/root/`: `private/var/plj110/jailbreak/24A446/`
++ `Applications/PLJ110Installer.app`, all arm64e, minos 16.0, staged via the
 root-manifest flow). Storm rides the same overlay, no new channel:
 
 1. Bootstrap: `build.py --arch arm64e --build-id 24A446 --out
-   x9/out/storm-bootstrap-24A446-arm64e`, then `verify.py` (now also checks
+   plj110/out/storm-bootstrap-24A446-arm64e`, then `verify.py` (now also checks
    arm64e subtype when the manifest target says arm64e), then
    `payload.py --version 0.3.0-24A446` -> overlay
-   `private/var/x9/storm/payload/<ver>/` + `prep.sh` +
+   `private/var/plj110/storm/payload/<ver>/` + `prep.sh` +
    `private/var/storm` symlink, merged into the same root overlay as
    AppSync before root-manifest staging. Baking/staging/flashing remains
    owner-authorized; nothing here touches a device.
 2. Root channel: `rootexec/build.py --arch arm64e` (host policy tests
-   21/21, arm64e Mach-O verified 2026-12-18). `x9-rootexec` installs
+   21/21, arm64e Mach-O verified 2026-12-18). `plj110-rootexec` installs
    mode 4755; Sileo caller stays unpinned (fail-closed) until Sileo.app
    exists.
 3. Sileo.app itself is still NOT produced: Xcode is still 15.0.1
@@ -326,5 +328,5 @@ root-manifest flow). Storm rides the same overlay, no new channel:
    rootexec + payload; do not claim a Sileo icon.
 4. On-device discriminators unchanged and still open: Data-volume exec
    (2.1.1), setuid effectiveness (2.1.3), persona-99 override (stage 5).
-   First boot with the overlay: run prep, `x9-jbctl --status`, then
+   First boot with the overlay: run prep, `plj110-jbctl --status`, then
    `dpkg --version` / local `.deb` install before any remote source.

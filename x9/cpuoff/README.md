@@ -1,15 +1,17 @@
-# X9 CPU 下线 / 深度空闲（MT6993）
+# PLJ110 CPU 下线 / 深度空闲（MT6993）
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 把 MT6993 的 CPU 热下线链从固件接口到调度协同补齐：XNU 原生
 `processor_exit/processor_start` 语义 + PSCI CPU_OFF / CPU_SUSPEND 真断电，
-由场景策略（x9sched）驱动。结论标注：**实证** = 本机原厂源码 / 冻结 XNU
+由场景策略（plj110sched）驱动。结论标注：**实证** = 本机原厂源码 / 冻结 XNU
 源码 / 本树代码可直接核对；**待探测** = 无设备无法钉死，代码已留探测
 路径，上机第一步按清单执行。
 
-配套：`x9/sched/README.md`（调度诊断与 x9sched 策略 v2）。
+配套：`plj110/sched/README.md`（调度诊断与 plj110sched 策略 v2）。
 
 > **2026-12-15 标注：** 本文是 2026-11-27 的离线设计。§2 的 XNU 侧盘点基于 iOS 16 冻结源码
-> （xnu-8796.141.3，`.local/dxb/xnu`），§6 的候选 `x9/out/cpuoff-final-20261127` 与 §7 的上机清单
+> （xnu-8796.141.3，`.local/dxb/xnu`），§6 的候选 `plj110/out/cpuoff-final-20261127` 与 §7 的上机清单
 > 对应当时的 iOS 16 boot.json 配置，文中没有设备结果；本文没有针对 iOS 27（xnu-12377）重新核对。
 
 ## 1. 固件接口证据（PSCI）
@@ -24,10 +26,10 @@
   | PSCI_VERSION | 0x84000000 | 未用，本轮加只读探测 |
   | CPU_SUSPEND | 0xC4000001 | 未用，本轮加 |
   | CPU_OFF | 0x84000002 | 未用，本轮加 |
-  | CPU_ON | 0xC4000003 | `SweetCPU.cpp:sweet_psci_cpu_on`，开机拉核在用【实证】 |
+  | CPU_ON | 0xC4000003 | `PLJ110CPU.cpp:plj110_psci_cpu_on`，开机拉核在用【实证】 |
   | AFFINITY_INFO | 0xC4000004 | 未用，本轮加（确认下线/上线状态） |
   | PSCI_FEATURES | 0x8400000A | 未用，本轮加只读探测 |
-  | SYSTEM_RESET | 0x84000009 | shim / sweet_early 在用【实证】 |
+  | SYSTEM_RESET | 0x84000009 | shim / plj110_early 在用【实证】 |
 - 电源状态参数（`arm,psci-suspend-param`，同 DTS idle-states 节点，
   编码 = PSCI 原始格式：[15:0] StateID、bit16 = powerdown、[25:24] =
   最高受影响 affinity level）：
@@ -74,17 +76,17 @@
    `processor_offline_intstack()`（machine.c:575）→ `cpu_sleep()`
    （arm64/cpu.c:310）：置 SleepState、`mt_cpu_down`、`CleanPoC_Dcache`，
    非 AppleARMSMP 构建直接 `PE_cpu_machine_quiesce()` →
-   `IOCPU::quiesceCPU()` —— **`SweetCPU::quiesceCPU` 是 panic 桩，这是
+   `IOCPU::quiesceCPU()` —— **`PLJ110CPU::quiesceCPU` 是 panic 桩，这是
    下线链的末端断点**。cpu_sleep 返回即 "zombie processor" panic，
    所以 quiesceCPU 成功路径不得返回。
 
 上线链：`processor_start()` → `processor_startup()`（kern/processor.c）
-→ `cpu_start()` → `PE_cpu_start()` → `IOCPU::startCPU()`（SweetCPU 已
+→ `cpu_start()` → `PE_cpu_start()` → `IOCPU::startCPU()`（PLJ110CPU 已
 实现 PSCI CPU_ON，开机在用）→ reset vector（prebuilt start.o 的
-`sweet_x9_secondary_entry`，与开机同一入口）→ 冻结 `cpu_init()` →
+`plj110_secondary_entry`，与开机同一入口）→ 冻结 `cpu_init()` →
 `cpu_machine_init()`（arm/cpu_common.c:681，bootb = 该核 StartedState
 标志未置位）→ `PE_cpu_machine_init()` → `IOCPU::initCPU(bootb)`：
-开机为 true，**热上线为 false —— `SweetCPU::initCPU` 对 !boot 直接
+开机为 true，**热上线为 false —— `PLJ110CPU::initCPU` 对 !boot 直接
 panic，这是上线链的末端断点**；随后 load_context 恢复下线时保存的
 idle 线程上下文，核回到调度。
 
@@ -97,10 +99,10 @@ idle 线程上下文，核回到调度。
   KERN_NOT_SUPPORTED。修复方式：按 overlay 既有惯例（pmap.o、io_map.o
   等）以 overlay 对象替换 cpu_common.o，仅给该函数加门控放行
   （非 boot 核 + 本功能门控开），其余逐字不变。
-- **B2 `SweetCPU::quiesceCPU/haltCPU` panic 桩**：haltCPU 是系统睡眠
+- **B2 `PLJ110CPU::quiesceCPU/haltCPU` panic 桩**：haltCPU 是系统睡眠
   （IOCPUSleepKernel）路径，本轮不动、保留 panic；只实现 quiesceCPU
   （运行时下线路径）。
-- **B3 `SweetCPU::startCPU` 的重启守卫**：`initialized != 0` 即 panic。
+- **B3 `PLJ110CPU::startCPU` 的重启守卫**：`initialized != 0` 即 panic。
   quiesce 时先清 initialized，下线核的重启即合法；仍在线的核走
   startCPU 维持 panic 不变。
 
@@ -118,13 +120,13 @@ idle 线程上下文，核回到调度。
   排空集合相同），cpu0 与小核簇不动；SPI 亲和全量审计列入上机清单。
 - 中断/定时器：目标核的 rtclock 队列由 ml_cpu_down 迁走（上）；per-CPU
   架构定时器由上线路径的 cpu_init 重建（开机同路径）。SGI 发送目标
-  检查 `sweet_cpu_signal_is_enabled` 读 cpu_signal 的 SIGPdisabled，
+  检查 `plj110_cpu_signal_is_enabled` 读 cpu_signal 的 SIGPdisabled，
   下线流程经 cpu_signal_handler_internal 关信号，调度器不会向已摘除
   的 processor 派活。【实证：冻结源码】
 
 ## 3. 设计
 
-### 门控（boot arg `x9cpuoff`，默认 0 = 一切旧行为逐字不变）
+### 门控（boot arg `plj110cpuoff`，默认 0 = 一切旧行为逐字不变）
 
 | bit | 值 | 含义 |
 | --- | --- | --- |
@@ -137,7 +139,7 @@ idle 线程上下文，核回到调度。
 bit0 关时：quiesceCPU/haltCPU/initCPU(!boot) 的 panic 与 startCPU
 守卫与现版逐字一致；ml_cpu_can_exit 对本功能的放行也不生效。
 
-### per-CPU 状态机（SweetCPU.cpp 持有，管理器经导出函数读）
+### per-CPU 状态机（PLJ110CPU.cpp 持有，管理器经导出函数读）
 
 ONLINE → QUIESCING（quiesceCPU 进入时置位，清 initialized）→ OFF /
 SUSPENDED（SMC 成功不返回，由管理器 AFFINITY_INFO 确认）→ ONLINING
@@ -158,9 +160,9 @@ ALREADY_ON 且深度为 suspend 时，按 §5 的待探测路径发 SGI 唤醒�
   quiesce 失败 = PARKED（核已从调度摘除，硬件停在 WFI，系统以
   剩余核继续运行，日志明示本周期不可恢复）。
 
-### 策略（纯头 `x9_cpuoff_policy.h`，主机可测）
+### 策略（纯头 `plj110_cpuoff_policy.h`，主机可测）
 
-输入：x9sched 场景、大核域峰值衰减 util、当前时间、各核状态与驻留。
+输入：plj110sched 场景、大核域峰值衰减 util、当前时间、各核状态与驻留。
 规则（默认常量，单位 ms）：
 - 场景 IDLE（灭屏）持续 ≥ 10000：按序下线候选（cpu7 若 bit2 → cpu6 →
   cpu5 → cpu4，bit3 未开时 cpu4 保留），每次迁移间隔 ≥ 2000。
@@ -176,22 +178,22 @@ ALREADY_ON 且深度为 suspend 时，按 §5 的待探测路径发 SGI 唤醒�
 
 ### 可观测性
 
-- 开机（bit0 开）：`X9 CPUOFF: psci version=… features cpu_off=…
+- 开机（bit0 开）：`PLJ110 CPUOFF: psci version=… features cpu_off=…
   cpu_suspend=… aff0 cpuN=…`（AFFINITY_INFO 全核快照）。
-- 每次迁移：`X9 CPUOFF: cpuN online->quiescing depth=off` /
+- 每次迁移：`PLJ110 CPUOFF: cpuN online->quiescing depth=off` /
   `… quiesce psci rc=…`（失败时）/ `… off confirmed after Xms` /
   `… onlining cpu_on rc=…` / `… online after Xms` / 失败与拉黑行。
-- 周期统计并入 governor 既有日志节奏：`X9 CPUOFF STAT: off_mask=…
+- 周期统计并入 governor 既有日志节奏：`PLJ110 CPUOFF STAT: off_mask=…
   transitions=… failures=… off_ms{cpu4..7}=…`。
 
 ## 4. 上机清单（摘要，完整版见实现完成后的更新）
 
-1. 只读探测：`x9cpuoff=1` 开机，核对 PSCI_VERSION ≥ 1.0、
+1. 只读探测：`plj110cpuoff=1` 开机，核对 PSCI_VERSION ≥ 1.0、
    FEATURES(CPU_OFF/CPU_SUSPEND) 返回 0、AFFINITY_INFO 与 8 核在线
    一致；行为与旧版一致（策略未开）。
-2. `x9cpuoff=3`：灭屏 30 s 后大核应逐颗 off（日志 + AFFINITY_INFO
+2. `plj110cpuoff=3`：灭屏 30 s 后大核应逐颗 off（日志 + AFFINITY_INFO
    确认），亮屏后全量恢复；反复亮灭屏 20 次无丢失、无 panic。
-3. 待机功耗/温度：同候选 `x9cpuoff=0` vs `=3`（及 `=7/11` 放开
+3. 待机功耗/温度：同候选 `plj110cpuoff=0` vs `=3`（及 `=7/11` 放开
    cpu7/排空）灭屏 30 min 对比整机电流与 SoC 温度曲线。
 4. 唤醒可靠性：下线状态下闹钟、来电（基带中断）、USB 插拔、触摸
    唤醒各 ≥ 10 次；下线核上线延迟以下线日志时间戳计（预期量级：
@@ -216,22 +218,22 @@ ALREADY_ON 且深度为 suspend 时，按 §5 的待探测路径发 SGI 唤醒�
 
 Files:
 
-- `x9/kernel/src/iokit/Kernel/arm/SweetCPU.cpp` — PSCI facility:
+- `plj110/kernel/src/iokit/Kernel/arm/PLJ110CPU.cpp` — PSCI facility:
   probe (version/FEATURES/AFFINITY snapshot), quiesceCPU via CPU_OFF
   (or CPU_SUSPEND under bit 16), initCPU resume, startCPU hot restart,
   per-CPU state table and the exported C queries the manager uses.
-- `x9/kernel/src/osfmk/arm/cpu_common.c` — verbatim frozen overlay
+- `plj110/kernel/src/osfmk/arm/cpu_common.c` — verbatim frozen overlay
   (proven: unpatched build has identical defined/undefined symbol
   sets to the frozen object) with the single `ml_cpu_can_exit` gate.
-- `x9/kernel/src/bsd/dev/x9_cpuoff_policy.h` — pure policy (see §3).
-- `x9/kernel/src/bsd/dev/sweet_x9_gpu_dependencies.c` — manager glue:
+- `plj110/kernel/src/bsd/dev/plj110_cpuoff_policy.h` — pure policy (see §3).
+- `plj110/kernel/src/bsd/dev/plj110_gpu_dependencies.c` — manager glue:
   lazy setup in the governor thread, `cpuoff_tick` after each scene
-  classification, `X9 CPUOFF:` transition lines and a STAT line next
-  to the periodic `X9 SCHED:` line.
-- `x9/cpuoff/test_cpuoff_policy.py` + harness — 63 assertions.
+  classification, `PLJ110 CPUOFF:` transition lines and a STAT line next
+  to the periodic `PLJ110 SCHED:` line.
+- `plj110/cpuoff/test_cpuoff_policy.py` + harness — 63 assertions.
 
 Validation (offline): kernel link with all overlays passes; whole-tree
-candidate `x9/out/cpuoff-final-20261127/boot.img` (15,663,104 B) built;
+candidate `plj110/out/cpuoff-final-20261127/boot.img` (15,663,104 B) built;
 baseband suite 42/42, sched suite OK, cpuoff suite OK (system clang +
 MacOSX26.5 SDKROOT recipe). Nothing in this branch has run on
 hardware.
@@ -254,19 +256,19 @@ Manager mechanics worth knowing before the device round:
 ## 7. On-device checklist (detail)
 
 Boot-arg budget: the standard radio boot.json base leaves ~49 spare
-characters; `x9cpuoff=3` is 11.
+characters; `plj110cpuoff=3` is 11.
 
-1. **Probe boot** `x9cpuoff=1` (policy off): expect the probe lines —
+1. **Probe boot** `plj110cpuoff=1` (policy off): expect the probe lines —
    PSCI version, FEATURES(CPU_OFF/CPU_SUSPEND), per-CPU AFFINITY
    snapshot all ON. Any FEATURES denial here re-scopes §5 before any
    policy boot.
-2. **Policy boot** `x9cpuoff=3`: screen off 60 s → expect STAT off_mask
+2. **Policy boot** `plj110cpuoff=3`: screen off 60 s → expect STAT off_mask
    to gain cpu6 then cpu5 (deep rule), transitions counted, no
    failures; wake → both restored within ~2 s of the scene change.
    Repeat the cycle 20×; watch for panic, lost wake, or a core stuck
    (STAT lost_mask must stay 0).
 3. **Standby power/temperature A/B**: 30 min screen-off, radios in a
-   fixed state, `x9cpuoff=0` vs `=3` vs `=7` (prime allowed) vs `=11`
+   fixed state, `plj110cpuoff=0` vs `=3` vs `=7` (prime allowed) vs `=11`
    (big drain allowed): compare battery % drop and shell temperature;
    per-core off_ms from STAT attributes residency to each core.
 4. **Wake reliability**: with bigs drained — RTC alarm, incoming call,
@@ -274,7 +276,7 @@ characters; `x9cpuoff=3` is 11.
    must succeed; log timestamps give hot-online latency (expect
    10s–100s of ms; the DTS cpuidle exit latencies do NOT apply to
    hotplug re-entry).
-5. **Suspend depth** (only after 1–4 pass): `x9cpuoff=19` (bits 0+1+4)
+5. **Suspend depth** (only after 1–4 pass): `plj110cpuoff=19` (bits 0+1+4)
    with the policy draining one core first; record CPU_ON's return for
    the suspended core and AFFINITY_INFO's value for it (the two §5
    unknowns). If CPU_ON returns ALREADY_ON, the manager's SGI-wake

@@ -1,4 +1,6 @@
-# X9 基带桥：AT 控制面、MIPC IPv4 WDS、DPMAIF 与通话状态
+# PLJ110 基带桥：AT 控制面、MIPC IPv4 WDS、DPMAIF 与通话状态
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 短信（park WMS ready 查询）与 IMS（park NAS 0x0073 至 serving sample）修复已落码，但短信收发、IMS 注册（qualified=1）、通话语音数据面均未真机验收；语音音频数据面尚未构建。下文 12-15 记录为历史。
 
@@ -13,8 +15,8 @@
 ### 24A446：区分联网资格、数据控制通道与真实承载
 
 12-15 23:29 同一开机的 USB 和磁盘记录分别在
-`.local/x9/logs/plj-20261215-232904-d2b173ea-usb.txt` 与
-`.local/x9/logs/plj-20261215-232904-disk/la.logarchive`，均不入 Git。
+`.local/plj110/logs/plj110-20261215-232904-d2b173ea-usb.txt` 与
+`.local/plj110/logs/plj110-20261215-232904-disk/la.logarchive`，均不入 Git。
 
 - **观察**：CommCenter 的 `pp.mas` 报没有基带激活票据，`pp.mdl` 报没有缓存票据；
   23:29:51.209 的 Data Service 快照为 `fActivationEnabled=true`、
@@ -45,8 +47,8 @@
 示例为已解码的本地文件：
 
 ```sh
-python3 -IB x9/tools/ios27_cellular_report.py --usb "$USB_LOG" < "$CC_JSONL"
-python3 -IB -m unittest discover -s x9/tools -p 'test_ios27_cellular_report.py' -v
+python3 -IB plj110/tools/ios27_cellular_report.py --usb "$USB_LOG" < "$CC_JSONL"
+python3 -IB -m unittest discover -s plj110/tools -p 'test_ios27_cellular_report.py' -v
 ```
 
 工具拒绝混合开机或进程，按 UTC 排序；仅输出固定字段、相对首条 CommCenter 记录的毫秒
@@ -77,9 +79,9 @@ Sahara 兼容桥、PDP helper 与 VINYL Tape。Qualcomm IPA/GSI 不适用于 MT6
 
 ## 历史 hs 候选（不是当前测试要求）
 
-`x9-rev252hs-md` 是历史候选：当时使用 34 MiB external pinned/immutable 固件包与插件 275，
+`plj110-rev252hs-md` 是历史候选：当时使用 34 MiB external pinned/immutable 固件包与插件 275，
 boot.img 为 12,918,784 B；这些数字不描述当前主线。iOS 27 的插件 allowlist 在
-`x9/kernel/generated/x9_render_external_manifest.h`（当前为插件 r2103，与旧线的 275/280 无关）；
+`plj110/kernel/generated/plj110_render_external_manifest.h`（当前为插件 r2103，与旧线的 275/280 无关）；
 固件与 root manifest 必须来自实际私有输入。历史 hn/hr 未上机，hm 不作为候选；旧日志不得拼接成 hs 的运行证据。
 
 本设备不支持临时 `fastboot boot`。只有用户明确授权时才写 `boot_b`，由用户手动启动并提供
@@ -91,20 +93,20 @@ boot.img 为 12,918,784 B；这些数字不描述当前主线。iOS 27 的插件
 - **不用再放固件或挂载目录**：独立 34 MiB pinned+immutable 固件文件已 stage；不重新 create/resume。
 - 历史构建使用 external 固件与当时 allowlist；不得据此判断当前固件或插件已经 staging。
 - 不 flash、不改 GPT、不删除 Android，不解除 root/插件/日志/固件专用文件的保护。
-- 回退镜像：`x9/out/x9-rev252hl-md/boot.img`。hn/hr 为历史未上机候选；hm 不作为上机候选。
+- 回退镜像：`plj110/out/plj110-rev252hl-md/boot.img`。hn/hr 为历史未上机候选；hm 不作为上机候选。
 - 新日志另存为新的 `~/N.txt`；不要把 156/157 的缓存拼接成 hs 的运行证据。
 
 iOS 16 `build.py all` 流程下直接重编（本机私有配置、固件/根盘 manifest 已准备时）：
 
 ```sh
-python3 -I x9/build/build.py all --name x9-rev252hs-md \
-  --boot-config .local/x9/modem/boot-rev252hi-md.json \
-  --boot-arg x9_dpmaif=2 --boot-arg x9_mipc=1
+python3 -I plj110/build/build.py all --name plj110-rev252hs-md \
+  --boot-config .local/plj110/modem/boot-rev252hi-md.json \
+  --boot-arg plj110_dpmaif=2 --boot-arg plj110_mipc=1
 ```
 
 同名目录会覆盖：后续代码变更使用新的候选名。保留内置 20 MiB boot guard、原启动配置及 options。
 构建完成不额外解包/hash/反汇编镜像、不运行额外测试套件。hs 构建输出 boot.img **12918784 B**，
-日志 `x9/out/x9-rev252hs-md/build.log`；大小/编译成功不是设备启动结论。
+日志 `plj110/out/plj110-rev252hs-md/build.log`；大小/编译成功不是设备启动结论。
 
 ## 链路和所有权
 
@@ -115,24 +117,24 @@ Apple 原始用户态：ABM / CommCenter
 qcom/baseband/coachz_baseband.cpp（单 QMI owner）
        │ QRTR：node 1，port 0x2000 + service
        ▼
-X9Baseband.cpp → X9QMIAT.inc（32 个有界异步 job）
+PLJ110Baseband.cpp → PLJ110QMIAT.inc（32 个有界异步 job）
        │ submit / take / cancel，不直接写 CCIF
        ▼
-x9_modem_bridge.h → x9_at_bridge.inc（16 槽邮箱）
+plj110_modem_bridge.h → plj110_at_bridge.inc（16 槽邮箱）
        │ 唯一 MD owner；ttyC0 RX ch10 / TX ch12，queue5
        ▼
-x9_modem_s3.inc → CCCI/CCIF → 物理 MT6993 MD → SIM/网络
+plj110_modem_s3.inc → CCCI/CCIF → 物理 MT6993 MD → SIM/网络
 ```
 
-`x9_bb=1` 在 launchd 之前准备 PDP helper，物理 HS2 后才启动完整桥。
-桥启用时 `x9_qmi_at` 默认 1，并统一使用串行 level3 初始化；ATE0、CMEE1、
-SIM/注册 URC 设置、CFUN1 完成后才接 QMI job。设 `x9_qmi_at=0` 可回到诊断/未支持响应，
+`plj110_bb=1` 在 launchd 之前准备 PDP helper，物理 HS2 后才启动完整桥。
+桥启用时 `plj110_qmi_at` 默认 1，并统一使用串行 level3 初始化；ATE0、CMEE1、
+SIM/注册 URC 设置、CFUN1 完成后才接 QMI job。设 `plj110_qmi_at=0` 可回到诊断/未支持响应，
 不是另一条完整蜂窝实现。
 
 AT 没有事务 ID：完整终止行才完成，不用 `+CME ERROR` 子串提前判定。
 响应最多 2048 B；溢出后仍排空至 final，再返回 overflow；缺 final 或 TX 失败则隔离 ttyC0 到下一次 boot，
 不拿迟到 OK 匹配新请求。已发请求被取消也必须排空；exception/offline 清理 active。
-TX 可能等待 ring，必须在邮箱 mutex 外执行。物理监听在 `x9_bb=1` 时持续运行，不再四分钟后退出。
+TX 可能等待 ring，必须在邮箱 mutex 外执行。物理监听在 `plj110_bb=1` 时持续运行，不再四分钟后退出。
 
 QMI SDU 检查 flags、精确长度、TLV 边界及重复 tag，保存原 transaction/message ID。
 client allocation 有 64 位 generation；queued/held 请求保存 generation，过期请求丢弃。
@@ -154,7 +156,7 @@ AT 正文、SIM 标识、APN、APDU 和 ch10 包正文不写 USB/pstore；仅记
 | DMS `0x21/22/23/25/2d/3c/43` | CGMI/CGMM/CGMR/CGSN/CFUN/CRSM ICCID/CIMI | 无伪造 IMEI/IMSI；CFUN0/4 映射 LOW_POWER，不是 RESET |
 | WDS `0x27/c7/29/2b` | 每槽 RAM-only 非持久 profile 创建、替换、删除、读取 | 不等于 MTK CID/连接；卡 epoch 隔离，索引同 boot 不复用 |
 | WDS `0xa2/4d/20/21/22/2d` | mux/family 意图；MIPC OPEN/订阅 → CID 范围 → ACT → GET + EIF/IFUP → DPMAIF bind | 显式/非持久 profile/网络默认 APN、IPv4/no-auth；失败不生成 handle，不借用外部 context |
-| WDA/DPM | 明确 NOT_SUPPORTED；X9 native backend 不创建内部 IPA 配置 client | 不打开假 IPA endpoint，不套 Qualcomm QMAP 映射 |
+| WDA/DPM | 明确 NOT_SUPPORTED；PLJ110 native backend 不创建内部 IPA 配置 client | 不打开假 IPA endpoint，不套 Qualcomm QMAP 映射 |
 
 UIM 读请求仅接受 empty-AID primaryGW 的 current USIM（`3F007FFF`），或 card1 的 MF
 `3F00` 下 EF_ICCID/EF_DIR。QMI 路径里的 uint16-LE 文件 ID 转为大写 hex，不能把任意输入插进 AT 字符串。
@@ -192,10 +194,10 @@ CardStatus 中 unknown PIN state 为 `NOT_INITIALIZED=0`，其固定 retry 字�
 输入为原始 iPhone X / D22AP、iOS **16.7.16 / 20H392** 的 Mav17 bbfw，Apple 数据不入 git。
 `baseband_firmware.py --storage external` 生成独立压缩 pack/描述，不把 34 MiB pack 塞 boot。
 实际固件 extent、inode、pinned/immutable、payload 大小/hash 来自私有 manifest，不能编造 DMA/磁盘地址。
-首次 provisioning 的工具、失败恢复/旧 reservation 特例见 `x9/BUILD.md` 和旧 NOTES（`git show 27ab81a0:NOTES.md`）；
+首次 provisioning 的工具、失败恢复/旧 reservation 特例见 `plj110/BUILD.md` 和旧 NOTES（`git show 27ab81a0:NOTES.md`）；
 **已经 stage 的设备不执行首次创建步骤。**
 
-PID1、native writable X9 root、`x9_bb=1` 条件下：
+PID1、native writable PLJ110 root、`plj110_bb=1` 条件下：
 
 1. 从独立受保护 extent 只读取包，验证整包和全部解压成员摘要。
 2. 在两处真实固件路径优先保留现有匹配文件，缺失时只写一份。
@@ -210,7 +212,7 @@ PID1、native writable X9 root、`x9_bb=1` 条件下：
 当前包是 **11 文件**，不是旧 README 的 12 文件/空 Options.plist/eq bindfs 方案。
 157 已观察 `files 11 ... written 1 linked 1 same 20 external 1 complete 1 result errno=0`，qdsp stat/open 成功；
 Sahara `finished`、QMUX1/2 打开、reset=0。Sahara 是 Apple 用户态的兼容交换，**不把 Apple 固件下载进物理 MTK MD**。
-`x9_bb_firmware=0` 禁用安装；`x9_bb_logging=0` 禁用 create-if-missing 私有 logd options。
+`plj110_bb_firmware=0` 禁用安装；`plj110_bb_logging=0` 禁用 create-if-missing 私有 logd options。
 这两者不生成 Apple ticket，也不能证明真实蜂窝已激活。
 
 ## 后续完整流程与每一步的成功门
@@ -220,7 +222,7 @@ Sahara `finished`、QMUX1/2 打开、reset=0。Sahara 是 Apple 用户态的兼�
 ### 1. hn 的真实控制面闭环
 
 先看新日志中的 hn marker、完整 11 文件、qdsp、Sahara/QMUX；再确认一个 UIM 请求：
-同 txn/id 进入 X9 → MD 返回完整 final → `X9 QMI AT: response ... result 0 error 0 (real AT)` →
+同 txn/id 进入 PLJ110 → MD 返回完整 final → `PLJ110 QMI AT: response ... result 0 error 0 (real AT)` →
 CommCenter 接受 card/slot/file 数据。随后验证 NAS 注册/信号和 DMS 查询。
 只看到日志上的 CPIN READY，或只看到本地 activation 注册响应，都不算完成。
 
@@ -233,8 +235,8 @@ slot 映射、文件安全属性和 PIN 状态/重试预算。需要相应的真
 
 ### 3. MT6993 DPMAIF v3 原生 packet backend（已编码/编译，未硬件验证）
 
-`X9DPMAIF.inc` 使用实际 MT6993 DT/OPPO v3 契约，不使用 IPA/GSI/t7xx 的地址和端点。
-`x9_dpmaif=0` 默认关，`=1` 只读探针/私有 DMA 分配，hs 显式 `=2` 主动初始化。
+`PLJ110DPMAIF.inc` 使用实际 MT6993 DT/OPPO v3 契约，不使用 IPA/GSI/t7xx 的地址和端点。
+`plj110_dpmaif=0` 默认关，`=1` 只读探针/私有 DMA 分配，hs 显式 `=2` 主动初始化。
 等真实 MD/AT owner online 后使能时钟、执行 bounded SRAM init，配置 TX DRB/BAT/fragment/双 PIT，
 关闭 aggregation；每阶段读回通过才 ready。失败隔离并保留全部可能在飞 DMA，不 reset/assert/free。
 私有物理连续 DMA 实际分配并验证范围/对齐，不能拿 DT 的动态 reservation 编造地址。
@@ -264,7 +266,7 @@ MIPC 使用 16 B header、8 B padded TLV；实际库的部分 tag 已不同于�
 4. `ACT201/202` 明确 IPv4/no-auth、`8106/8107`各len1/value00、`NOT_REUSE=2`、fallback0；**这些不保证fresh CID**，MD usr/CID所有权仍待资格化；ID100 是 call ID，IF125 是独立 ccmni 索引，
    ACT12a 是 transIntfId，**不是 netmask，也不使用 CID-1 映射**。
 5. `GET_CALL205/206` 再核对同 CID/interface/IPv4/MTU；同时等待本次 ACT 后真实 `EIF4302/IFUP` 的
-   transIntfId/IPv4/MTU 一致。只有这些通过且 `x9d_bind` 成功才生成自有 handle/connected。
+   transIntfId/IPv4/MTU 一致。只有这些通过且 `plj110d_bind` 成功才生成自有 handle/connected。
 6. Settings 只返回实际 IPv4、DNS、MTU、family/APN；未知 gateway/netmask/IPv6prefix 不制造。
 7. Stop 只接受该 client/generation 的自有 handle，先关 route，再 `DEACT203/204` 等真实确认；
    后台 GET 在飞时先排空再 deact。MD DEACT IND 和接口变化关闭 route；每 10 s 后台 GET 回读。
@@ -277,9 +279,9 @@ partial-success/fallback cause 也清理，不冒充完整 IPv4；不明 framing
 本节 profile 路径内：IPv6/SLAAC、持久/原 modem profile、auth、默认 APN 发现、autoconnect、语音/IMS 未实现；
 非 Internet APN mask、未映射 profile/Start 扩展选项明确失败。此句只描述本节的原生 profile/Start20 路径
 （Start20 只校验 IPv4、ACT 明确 IPv4/no-auth、Settings 不返回 IPv6 前缀），不描述 CommCenter 实际使用的
-WDS 仿真路径：后者（`X9WDS.inc` 的 lease/bearer）ACT 用 PDP 3（v4v6），448 已实测同一 SIM1 PDP 上
-IPv4/IPv6 双 client lease 与 `0x2d` 的 IPv6 runtime settings（`x9wr_serialize_ipv6`），发布侧还有
-SLAAC 归一（`x9w_v6_slaac`：全球地址由 host 按 RA 自行组装，桥不把 prefix::IID 误判为地址变化）。
+WDS 仿真路径：后者（`PLJ110WDS.inc` 的 lease/bearer）ACT 用 PDP 3（v4v6），448 已实测同一 SIM1 PDP 上
+IPv4/IPv6 双 client lease 与 `0x2d` 的 IPv6 runtime settings（`plj110wr_serialize_ipv6`），发布侧还有
+SLAAC 归一（`plj110w_v6_slaac`：全球地址由 host 按 RA 自行组装，桥不把 prefix::IID 误判为地址变化）。
 profile 路径整体尚未硬件验证，不在此凭空补 v6；其 IPv6 化须等该路径先在实机走通 IPv4 闭环后再按
 真实 ACT/GET_CALL 形状扩展。RAM profile/Start20 新接线
 仅完成源码与编译，真实 profile→ACT→IP 收发和默认数据卡切换仍须实机日志确认。
@@ -310,14 +312,14 @@ MT6993 **已加载的** `libmtkmipc-ril.so` 中，`fillMipcApnItem@2c94c0` 填�
 `updateEpsQos@2ccea0` 是发送 **221/GetQoS**、读回网络已分配 QoS；不能把它当作设置请求 QoS。
 `onPcoInfoNotify@2a4910` 是读取 PCO count/内容的 indication 路径，也不证明 operator/container 请求已发出。
 
-`X9WDSOptions.inc` 提供值类型选项契约：29按packed offset逐字段读取，37/38各u16、
+`PLJ110WDSOptions.inc` 提供值类型选项契约：29按packed offset逐字段读取，37/38各u16、
 39为u16+u8、47为10个u16、4e为u8；保存presence，拒绝已知选项重复或长度错误。
 c7先解析再原子替换RAM；Start重新解析并生成具名计划，不在异步调用里持有profile指针。
 缺少这些选项时原普通Internet路径不变。present29全零也不是缺省不请求：
 P77 `tcm_l4ctcm_set_eqos_info_req_hdlr@912c0eca` 在requested模式设置is_cgqreq、
 清/填QoS并覆盖FIC+36c；不能以“值均零”为由静默略过setter。
 
-fresh限定的`x9o_encode_cgeqreq_candidate`只格式化候选SYS_AT3/TLV8100字符串，**不发送**：
+fresh限定的`plj110o_encode_cgeqreq_candidate`只格式化候选SYS_AT3/TLV8100字符串，**不发送**：
 Interactive3→AT2→MD encoded3、priority1，其他rate/SDU/delay数值零；所有参数显式，
 避免MD缓存的omitted-field继承。真实ROM的`+CGEQREQ`表项92987910选择
 `atp_d2at_cgeqreq_hdlr@9142ab7a`，发b116；D2表928b37e4再选
@@ -373,10 +375,10 @@ AT EGFB→ILM daa6→`l5updn_set_egfb_req`已证实可更新相同每SIM+12f9，
 最终现场值与family仍未知。CarrierSettings装载已追到`100535418`按domain/filename缓存，
 `1005388f0`→`100611f84`通过FileSystemInterface读取并转换字典；同文件名可跳过重载，
 读取失败仅在RadioPersonality为1时尝试MobileHelper。189有效配置仍未知。
-证据与只读重放入口：`.local/x9/work/cell189-md-consumer-20261110/{findings.json,md-dis.py,replay.sh}`；
+证据与只读重放入口：`.local/plj110/work/cell189-md-consumer-20261110/{findings.json,md-dis.py,replay.sh}`；
 该前次里程碑未改下发字段、未构建镜像或采集新runtime。
 并行新增证据及主agent独立审核在
-`.local/x9/work/cell189-parallel-{fallback,reuse,carrier,mapping,explicit-params,review}-20261110/`；
+`.local/plj110/work/cell189-parallel-{fallback,reuse,carrier,mapping,explicit-params,review}-20261110/`；
 三个worker已交回结果，主agent独立重读关键块；新增结论如下，均不据静态分支宣称189已执行。
 
 **显式no-auth修正（95249a1，仅源码/单对象编译）**：已加载普通RIL在`2b8740/8750`
@@ -386,7 +388,7 @@ AT EGFB→ILM daa6→`l5updn_set_egfb_req`已证实可更新相同每SIM+12f9，
 转fullparams是有意语义变化，不保证网络结果等价或network-default成功。fullparams还可能
 被profile/config精确匹配guard回raw result0x140004；同APN同creator usr、当前nonURSP回0x16d7，
 不增/清旧refs；不同creator usr且IPv4协议兼容仍可能reuse，creator检查不是当前usr引用检查。
-隔离deecd25+本文件修正仅编译X9Baseband.cpp.o，result True/exit0/32 warnings；无新boot。
+隔离deecd25+本文件修正仅编译PLJ110Baseband.cpp.o，result True/exit0/32 warnings；无新boot。
 
 **requested PCO/QoS设置面（不是已完成QMI映射）**：保存P77中SET_PCO23b→receiver→
 ILMda8f→setter913dd398真正改每SIM context+828的APN缓存，dadc/23c回result0；内部IMS
@@ -462,30 +464,30 @@ KPI接受不代表IP/应用成功。XNU input错误已消费mbuf，helper不再�
 注意实际main仍允许generic201/203且ACT0仍置owned；上段“仍封”只指冻结候选，
 MD usr-slot/secondary引用未资格化，不能说main已有正lease。新代码尚无整包/上机结果。
 
-当前证据/候选在 `.local/x9/work/cell-chain-review-20261111/`、
+当前证据/候选在 `.local/plj110/work/cell-chain-review-20261111/`、
 `cell-chain-protocol-20261110/`、`cell-chain-modem-options-20261110/`、
 `cell-chain-state-review-20261110/`；最终验收仍以下节真实联网/重连/双卡为准。
 
 **暗屏诊断负载（2026-11-26，源码/单对象编译）**：RRC CSCON 4409/physical-channel 4419
 注册及持有承载期间的 3 秒 `1151/04c7` 查询只用于诊断，不参与 WDS 准入；现默认关闭，
-仅 `x9_cell_diag=1` 启用。正常 ACT 后查询、EIF 与统计路径不变。尚无设备温度/功耗对比，
-不能据此声称降温幅度。WDS `site … why heartbeat` 是 `x9w_probe()` 的状态日志限频，
+仅 `plj110_cell_diag=1` 启用。正常 ACT 后查询、EIF 与统计路径不变。尚无设备温度/功耗对比，
+不能据此声称降温幅度。WDS `site … why heartbeat` 是 `plj110w_probe()` 的状态日志限频，
 不是 RRC 查询；历史 430 中未见 RRC 诊断命令/注册日志。
 
-X9 的 native DPMAIF PDP 对 `SIOCGIFMEDIA64`（`0xc02c6938`）仍返回
+PLJ110 的 native DPMAIF PDP 对 `SIOCGIFMEDIA64`（`0xc02c6938`）仍返回
 `EOPNOTSUPP`，不写输出、不宣称链路 ACTIVE。该查询的日志跨 PDP unit 聚合，
 只打印前四次和之后的 2 的幂次；其他 ioctl 处理不变。该修复减少诊断打印，
 不减少请求本身；未知请求进程，未做暗屏功耗 A/B。
 
 ### 4.1 24A446 蜂窝链路边界（r92 日志，离线回归）
 
-`X9WDS.inc` 的普通 ACT 不指定 host IF_ID。IFUP 可以先于 ACT 确认到达，但只按上报的
+`PLJ110WDS.inc` 的普通 ACT 不指定 host IF_ID。IFUP 可以先于 ACT 确认到达，但只按上报的
 SIM、卡代次、完整 trans_id 和接口原位保存，不能用 trans_id 的百位组改写其他接口的
 IFUP、IFDOWN 或 MTU。发布仍要求本次 ACT 之后的 IFUP 与对应 GET 一致。
-`python3 -IB x9/baseband/test_wds_interface_owner.py -v` 用合成输入执行实际事件处理、
+`python3 -IB plj110/baseband/test_wds_interface_owner.py -v` 用合成输入执行实际事件处理、
 GET 匹配和发布函数；外部路由、设备和时钟是替身，不代表真机连通。
 
-`python3 -IB x9/tools/ios27_boot_report.py <USB日志>` 的 `cellular` 字段把 PBL、数据端口、
+`python3 -IB plj110/tools/ios27_boot_report.py <USB日志>` 的 `cellular` 字段把 PBL、数据端口、
 收到的 WDS Start 日志行数和 RX 分开。计数快照不跨启动累加；缺失快照为 null。
 r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数据端口 step 0、
 端点与激活 0，未见 WDS Start。EIF 事件和默认卡确认均不等于已建会话。
@@ -509,7 +511,7 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
 - SIM2 拨出失败由完整、归属明确的 ECPI133 驱动 END。对于有非正常原因码的终态，
   桥可发空载 `090f` 并记录同 SIM 的 `0910` 数值。该响应没有通话 ID，仅用于同卡诊断。
   等待 10 秒超时后释放 token。
-- `x9_call_sip_diag=1` 在 CALL 基线完成后尝试逐 SIM 订阅 `4904`。固定 RIL 指示表
+- `plj110_call_sip_diag=1` 在 CALL 基线完成后尝试逐 SIM 订阅 `4904`。固定 RIL 指示表
   包含此 ID，Android 捕获中可见四个 u32 字段。日志仅记录字段 `101–104`，每次启动
   最多 64 条。订阅和解析不参与通话状态、注册判断或 SIP 字符串处理。
 - 缺独立于临时 `ims::Call` 对象的 typed provider `(clientId, UUID, native epoch/ID)` owner、
@@ -564,8 +566,8 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
    入队不等于 CommCenter 消费，也不等于有双向音频。
 6. VOICE03、21、22、31 已有事务在 QMI 通用格式检查失败时先核实原归属。
    坏 TLV 重试不会再额外发出 BAD 或改变通话目标。新事务、其他节点与已复用的端口
-   仍按通用规则拒绝。测试覆盖 `x9q_send` 的实际校验入口，而非只调 `x9c_request`。
-7. 可选 `x9_call_probe` 仅在已发布的通话上持有独立的 USIP 诊断引用。
+   仍按通用规则拒绝。测试覆盖 `plj110q_send` 的实际校验入口，而非只调 `plj110c_request`。
+7. 可选 `plj110_call_probe` 仅在已发布的通话上持有独立的 USIP 诊断引用。
    换代、最后一个有效客户端退出、传输失效、END 入队失败时释放该引用，不再读取
    失效映射，不代发 END；独立的开机引用不受影响。PCM 通道仅计数，不输出载荷。
 8. 显式 VOICE31 结束请求只接受同一绑定已发布的目标或其已确认拨号归属。
@@ -573,13 +575,13 @@ r90–r92 末次快照均为 PBL 打开 16 次、桥内复位请求 15 次、数
    两者映射后再核对 ID 与代次。未入队、反向或过期的清单不能作为依据。
    现有单通话、在途来电、状态回读及写入前检查不变。
 
-可验证的入口从 `X9Baseband.cpp:x9bb_modem_send` 到 `X9QMIAT.inc:x9q_send`，
-再分发给 `X9Calls.inc` 和 `X9Messages.inc`。这不是 Phone 或 Messages 已发出请求的证据。
-`x9_voice_bbdev.h` 的设备资格要求实际的上行、下行流和非媒体设备 IOProc；
-`x9_modem.inc` 的 AD50 探测只构帧，不能替代真实流或其建立、拆除回执。
+可验证的入口从 `PLJ110Baseband.cpp:plj110bb_modem_send` 到 `PLJ110QMIAT.inc:plj110q_send`，
+再分发给 `PLJ110Calls.inc` 和 `PLJ110Messages.inc`。这不是 Phone 或 Messages 已发出请求的证据。
+`plj110_voice_bbdev.h` 的设备资格要求实际的上行、下行流和非媒体设备 IOProc；
+`plj110_modem.inc` 的 AD50 探测只构帧，不能替代真实流或其建立、拆除回执。
 
-验证：`python3 -IB -m unittest discover -s x9/baseband -p 'test_*.py' -q`（146 项）及
-`python3 -IB x9/tools/test_x9_call_bridge.py -q`（136 项）。仅主机合成用例与
+验证：`python3 -IB -m unittest discover -s plj110/baseband -p 'test_*.py' -q`（146 项）及
+`python3 -IB plj110/tools/test_plj110_call_bridge.py -q`（136 项）。仅主机合成用例与
 r94 arm64e 编译参数下的语法检查；未操作设备、改运营商配置或发起真实呼叫、短信。
 
 ## 回读与维护
@@ -588,7 +590,7 @@ r94 arm64e 编译参数下的语法检查；未操作设备、改运营商配置
 最小日志检索（把 N 换成新运行）：
 
 ```sh
-rg -n 'X9 BBFW|qdsp6|sahara|X9 QMI AT:|X9 DPMAIF:|X9 MIPC:|X9 WDS:|COACHZ pdp:' ~/N.txt
+rg -n 'PLJ110 BBFW|qdsp6|sahara|PLJ110 QMI AT:|PLJ110 DPMAIF:|PLJ110 MIPC:|PLJ110 WDS:|COACHZ pdp:' ~/N.txt
 ```
 
 失败先回到最早不确定分支：AT offline/timeout、final、CRSM/FCP/session、QMI TLV、CommCenter 消费，

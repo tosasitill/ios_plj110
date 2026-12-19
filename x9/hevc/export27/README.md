@@ -1,5 +1,7 @@
 # Capture27 → HEIC / HEVC QuickTime → ordinary media consumers
 
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
 ## Mac 文件回读 · 2026-12-15
 
 [离线测试](run.sh) 以合成 RAW10 输入 [Capture27](../../camera/README.md)。
@@ -18,20 +20,20 @@ automatic PhotoKit save or global hook is installed by this library.
 
 * For photo mode only, include `photo_capture27.h` and link the standalone
   Capture27 and export libraries. Open the authorized session normally;
-  use `X9EnqueuePhotoPreview27` or `X9CopyPhotoPreview27` for its preview.
+  use `PLJ110EnqueuePhotoPreview27` or `PLJ110CopyPhotoPreview27` for its preview.
   After a successful preview, they asynchronously prepare one shared,
   evictable Core Image context. This does not capture a photo, retain frames,
   change the pool limit or delay Stop. For a shot, take a **fresh** sample.
   A shot without preview still works synchronously. A shot racing preparation
   waits for the same context. Leave preview-only or movie clients unchanged.
 * On a serial background queue, take a borrowed 420f sample returned by
-  `X9Capture27CopySample`. For a still, call `X9WriteHEIC27` with quality
+  `PLJ110Capture27CopySample`. For a still, call `PLJ110WriteHEIC27` with quality
   0…1 and a **new** local .heic file URL in the app's own private directory.
-* For video, create an `X9Movie27` with a fresh .mov URL and nominal FPS.
-  Pass `X9Movie27Receive` and `(__bridge void *)movie` to `X9HEVC27Create`.
+* For video, create an `PLJ110Movie27` with a fresh .mov URL and nominal FPS.
+  Pass `PLJ110Movie27Receive` and `(__bridge void *)movie` to `PLJ110HEVC27Create`.
   Retain the movie through drain and finish. Submit each capture sample to
-  `X9HEVC27Encode`, then release the caller's sample. Drain with
-  `X9HEVC27Finish` even on submission failure. Pass the first nonzero status
+  `PLJ110HEVC27Encode`, then release the caller's sample. Drain with
+  `PLJ110HEVC27Finish` even on submission failure. Pass the first nonzero status
   (or zero on success) to `finishWithStatus:completion:` exactly once.
   Only use the file on a successful completion. Do not race another writer.
   A rejected/dropped sample or writer backpressure fails the whole recording;
@@ -52,7 +54,7 @@ automatic PhotoKit save or global hook is installed by this library.
   lifecycle checks, see [the camera matrix](../../camera/README.md).
 * iOS only: after a successful export, **only on explicit Save to Photos**,
   an app with `NSPhotoLibraryAddUsageDescription` and existing authorized
-  `PHAccessLevelAddOnly` can call `X9AddExportToPhotos27` with that new file.
+  `PHAccessLevelAddOnly` can call `PLJ110AddExportToPhotos27` with that new file.
   Keep the file stable through completion. No read access or library search,
   authorization request, automatic retries, deletion or moving the original.
   The completion may run off main. An app must handle user authorization
@@ -65,12 +67,12 @@ automatic PhotoKit save or global hook is installed by this library.
 From the repository root:
 
 ```sh
-x9/hevc/export27/run.sh
-x9/hevc/export27/run.sh --timing
-x9/hevc/export27/run.sh --timing-uhd
-x9/hevc/export27/run.sh --work
-x9/hevc/export27/run.sh --first-photo
-DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer x9/hevc/export27/run.sh --ios
+plj110/hevc/export27/run.sh
+plj110/hevc/export27/run.sh --timing
+plj110/hevc/export27/run.sh --timing-uhd
+plj110/hevc/export27/run.sh --work
+plj110/hevc/export27/run.sh --first-photo
+DEVELOPER_DIR=/path/to/Xcode.app/Contents/Developer plj110/hevc/export27/run.sh --ios
 ```
 
 Host: macOS CLT with macOS 14.4+ SDK. The test reuses only the existing

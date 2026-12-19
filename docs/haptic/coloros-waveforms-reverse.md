@@ -1,5 +1,7 @@
 # 蓝牙合入与 ColorOS 原厂振动波形核对
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 结论
 
 - 蓝牙生产树已正常三方合入 `main`（`d0609eda`），辅助分支的等价原始历史另行保留（`790c3b78`、`792f2bf7`）。已 push 后删除本地六条蓝牙分支及远端 `feat/bluetooth-native`。
@@ -11,13 +13,13 @@
 
 输入 `main=3fad865c`、本地主蓝牙 `e3647484`；此前远端蓝牙是较旧的 `f3332b89`。
 
-正常生产 merge 无冲突。69 个蓝牙改动文件中，除合并交接的 `NOTES.md` 外，最终 blob 均与本地主蓝牙一致；main-only 文件全部保留。20 个 Python 文件 AST 解析通过。最终 staged diff-check 在 `0006-x9-bt-uart-irq.patch` 的序列化上下文行上有 6 个 space-before-tab 警告，未为消除警告而改变原 patch。
+正常生产 merge 无冲突。69 个蓝牙改动文件中，除合并交接的 `NOTES.md` 外，最终 blob 均与本地主蓝牙一致；main-only 文件全部保留。20 个 Python 文件 AST 解析通过。最终 staged diff-check 在 `0006-bt-uart-irq.patch` 的序列化上下文行上有 6 个 space-before-tab 警告，未为消除警告而改变原 patch。
 
 四条辅助分支 `feat/bluetooth-integration`、`feat/bluetooth-ios-power`、`feat/bluetooth-own`、`fix/bluetooth-launch-cache` 的非主蓝牙原始提交分别为 7/6/5/1 个，`git cherry e3647484 <branch>` 全为 `-`。它们不是新的生产 delta；在正常生产 merge 后，通过 history-only `-s ours` merge 保留原始 hash，前后 tree 相同。旧 `feat/bluetooth-status-20261115` 的 `c14d363b` 同样已证明 patch-equivalent，单独保留历史且 tree 不变。
 
 已 push `main` 至 `792f2bf7` 后，确认上述分支均为远端 main 祖先，再清理对应分支/worktree。本轮报告与最后交接随后正常提交、ff 合入并 push，不改变生产代码。
 
-原 ignored 产物共 117 项无覆盖保存：不冲突项迁至主 checkout 的同名 `x9/out/<name>`；冲突项及额外 ignored 输入保留在 `x9/out/bluetooth-branch-archive-20261116/`。候选仍在 `x9/out/bt-native-rootboot13-20261116/boot/boot.img`，**未上机验证**。没有改长期 `.local` 输入或备份，没有编译 kernel/boot、启动 CI 或操作设备。
+原 ignored 产物共 117 项无覆盖保存：不冲突项迁至主 checkout 的同名 `plj110/out/<name>`；冲突项及额外 ignored 输入保留在 `plj110/out/bluetooth-branch-archive-20261116/`。候选仍在 `plj110/out/bt-native-rootboot13-20261116/boot/boot.img`，**未上机验证**。没有改长期 `.local` 输入或备份，没有编译 kernel/boot、启动 CI 或操作设备。
 
 ## 2. 官方数据是否给这颗马达使用
 
@@ -29,7 +31,7 @@
 .local/references/oppo-modules-dt-mt6993/vendor/oplus/kernel/vibrator/oplus_haptic/
 ```
 
-已保存设备 DT `.local/x9/modem/live.dts:9272` 的 `aw_haptic@5A` 含 `qcom,device_id=<0x329>`，即 815，并有 AW8693XS 属性。官方路径为：
+已保存设备 DT `.local/plj110/modem/live.dts:9272` 的 `aw_haptic@5A` 含 `qcom,device_id=<0x329>`，即 815，并有 AW8693XS 属性。官方路径为：
 
 ```text
 haptic_common_driver.c:2537 get_rtp_key_data
@@ -79,7 +81,7 @@ haptic_common_driver.c:2537 get_rtp_key_data
 库存详单、45 个提交的 hash/subject、原始 FFT 数据、保存/删除清单及 merge tree 验证均归档到：
 
 ```text
-x9/out/bluetooth-merge-20261116/
+plj110/out/bluetooth-merge-20261116/
   inventory.json / unpublished-commits.txt
   coloros-analysis.json / analyze_coloros.py
   cleanup-bluetooth.json / bluetooth-preservation-inventory.json
@@ -89,10 +91,10 @@ x9/out/bluetooth-merge-20261116/
 重复 FFT 时使用新输出目录，不覆盖原始结果：
 
 ```sh
-mkdir -p x9/out/coloros-haptic-replay-<唯一名称>
-/opt/anaconda3/bin/python3 x9/out/bluetooth-merge-20261116/analyze_coloros.py \
+mkdir -p plj110/out/coloros-haptic-replay-<唯一名称>
+/opt/anaconda3/bin/python3 plj110/out/bluetooth-merge-20261116/analyze_coloros.py \
   .local/references/oppo-modules-dt-mt6993/vendor/oplus/kernel/vibrator/oplus_haptic \
-  x9/out/coloros-haptic-replay-<唯一名称>
+  plj110/out/coloros-haptic-replay-<唯一名称>
 git branch --list '*bluetooth*'
 git ls-remote --heads origin 'refs/heads/*bluetooth*'
 git merge-base --is-ancestor e3647484 origin/main

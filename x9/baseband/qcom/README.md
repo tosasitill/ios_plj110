@@ -1,8 +1,10 @@
 # QcomBaseband
 
-**X9 vendor-tree scope:** only `baseband/` and its license/provenance are copied here.
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
+**PLJ110 vendor-tree scope:** only `baseband/` and its license/provenance are copied here.
 The descriptions and build commands below describe the upstream Coachz project, not
-an X9 build or hardware result. X9 integration, original Mav17 firmware packaging,
+an PLJ110 build or hardware result. PLJ110 integration, original Mav17 firmware packaging,
 coverage and remaining MTK backend/DPMAIF work are documented in [../README.md](../README.md).
 `UPSTREAM.json` retains the upstream full manifest and separately records the actual vendored scope.
 
@@ -37,7 +39,7 @@ python3 drivers/QcomBaseband/scripts/build.py --tree .
 
 This builds `build/qcom-baseband/libQcomBaseband.a` with the baseband IOKit bridge. Add `--coachz` to include the SC7180 IPA configuration, GSI and board adapter. `coachz_modem.c` includes the command, RX and modem implementations in one translation unit. `coachz_baseband.cpp` includes `coachz_bb_pdp.cpp` in its C++ translation unit. The build uses the selected kernel's compile records.
 
-A board provides modem power/firmware startup, SMEM/SMP2P, GLINK/QRTR transport and rmtfs. It calls the bridge through [QcomBaseband.h](baseband/QcomBaseband.h) and supplies `coachz_modem_data_send` and `coachz_modem_data_receiver` on the QRTR/IPA owner thread. `--coachz` supplies these packet hooks through the SC7180 adapter. See the upstream `platform/coachz/README.md` (not included in this X9 vendor tree)
+A board provides modem power/firmware startup, SMEM/SMP2P, GLINK/QRTR transport and rmtfs. It calls the bridge through [QcomBaseband.h](baseband/QcomBaseband.h) and supplies `coachz_modem_data_send` and `coachz_modem_data_receiver` on the QRTR/IPA owner thread. `--coachz` supplies these packet hooks through the SC7180 adapter. See the upstream `platform/coachz/README.md` (not included in this PLJ110 vendor tree)
 and the [porting guide](https://unixnu.com/porting/baseband).
 
 Run the imported host models with `python3 scripts/check.py`. Test cellular traffic with a SIM that has an active data plan.

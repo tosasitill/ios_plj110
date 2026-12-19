@@ -1,16 +1,18 @@
 # PLJ110 iOS 27 PAC 离线审计
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 2026-12-11，基于 `fb2d26a5`。范围为 [iOS 27 移植计划](migration-plan.md)阶段 0。本轮证据来自项目源码、已有设备日志、原厂源码快照及主机编译实验。
 
 ## PLJ110 与 sheng 的差异
 
-| 项目 | X9 证据与迁移判断 |
+| 项目 | PLJ110 证据与迁移判断 |
 | --- | --- |
-| 引导核 | 既有 560 日志的 `boot EL=1` 表明该次 LK 已在 EL1 交接。[`shim/start.S`](../../x9/shim/start.S) 的 EL2 路径将 HCR_EL2 写成 RW 单位掩码，API/APK 为零。这个源码差异仅在实际经过 EL2 时适用。EL1 路径继承固件现状，优先测可访问性。 |
-| 次核与恢复 | [`SweetCPU.cpp`](../../x9/kernel/src/iokit/Kernel/arm/SweetCPU.cpp) 通过 PSCI SMC 的 CPU_ON 进入 `sweet_x9_secondary_entry`，powerdown CPU_SUSPEND 也使用该入口。其次核 EL2 分支同样以 RW 单位掩码写 HCR_EL2。560 记录 8 核通过 SGI1，缺逐核 PAC/入口 EL 证据。把冷启动次核与从 powerdown 重入分别验证。 |
-| 页表 | [shim](../../x9/shim/mmu.c) 用 4 KiB、39 位 VA 临时身份映射，`xnu_enter` 关闭 MMU 后进内核。8796 的内核页和 [payload](../../x9/tools/base/mkpayload.py) 用 16 KiB，并按 32 MiB L2 block 推导 `virt_base`。Sheng 的 4 KiB 补丁涉及 bootstrap、用户 ABI、代码签名缓存、shared region 与 block split。X9 保留 16 KiB 内核页，分别检查 12377 pmap、VA/PA、TCR、签名粒度及 shared cache 映射。 |
-| PAC 密钥与异常 | UniXNU `native-pac-keys.patch` 在早期启动装载五组架构密钥，初始值由计数器经 SplitMix64 派生，所有进程共用一套。 `native-pac-arm64-user-jop.patch` 调整异常入口和 EL0 返回的启用位。可参考初始化顺序和调用点。正式 X9 配置需另行落实密钥随机性、发布时序、跨进程隔离与恢复。 |
-| 整包兼容性 | [X9 packer](../../x9/tools/mkpayload.py) 只收 plain arm64 并要求 `LC_UNIXTHREAD`。[底层 packer](../../x9/tools/base/mkpayload.py) 把支持格式的链重定位展开成普通地址。arm64e 配置需有独立的接受条件，保持 authenticated fixup 元数据由 XNU 在设备上处理。先验证 standalone 12377 格式，fileset 及 24A446 kext 随后接入。 |
+| 引导核 | 既有 560 日志的 `boot EL=1` 表明该次 LK 已在 EL1 交接。[`shim/start.S`](../../plj110/shim/start.S) 的 EL2 路径将 HCR_EL2 写成 RW 单位掩码，API/APK 为零。这个源码差异仅在实际经过 EL2 时适用。EL1 路径继承固件现状，优先测可访问性。 |
+| 次核与恢复 | [`PLJ110CPU.cpp`](../../plj110/kernel/src/iokit/Kernel/arm/PLJ110CPU.cpp) 通过 PSCI SMC 的 CPU_ON 进入 `plj110_secondary_entry`，powerdown CPU_SUSPEND 也使用该入口。其次核 EL2 分支同样以 RW 单位掩码写 HCR_EL2。560 记录 8 核通过 SGI1，缺逐核 PAC/入口 EL 证据。把冷启动次核与从 powerdown 重入分别验证。 |
+| 页表 | [shim](../../plj110/shim/mmu.c) 用 4 KiB、39 位 VA 临时身份映射，`xnu_enter` 关闭 MMU 后进内核。8796 的内核页和 [payload](../../plj110/tools/base/mkpayload.py) 用 16 KiB，并按 32 MiB L2 block 推导 `virt_base`。Sheng 的 4 KiB 补丁涉及 bootstrap、用户 ABI、代码签名缓存、shared region 与 block split。PLJ110 保留 16 KiB 内核页，分别检查 12377 pmap、VA/PA、TCR、签名粒度及 shared cache 映射。 |
+| PAC 密钥与异常 | UniXNU `native-pac-keys.patch` 在早期启动装载五组架构密钥，初始值由计数器经 SplitMix64 派生，所有进程共用一套。 `native-pac-arm64-user-jop.patch` 调整异常入口和 EL0 返回的启用位。可参考初始化顺序和调用点。正式 PLJ110 配置需另行落实密钥随机性、发布时序、跨进程隔离与恢复。 |
+| 整包兼容性 | [PLJ110 packer](../../plj110/tools/mkpayload.py) 只收 plain arm64 并要求 `LC_UNIXTHREAD`。[底层 packer](../../plj110/tools/base/mkpayload.py) 把支持格式的链重定位展开成普通地址。arm64e 配置需有独立的接受条件，保持 authenticated fixup 元数据由 XNU 在设备上处理。先验证 standalone 12377 格式，fileset 及 24A446 kext 随后接入。 |
 
 对应上游源码为 UniXNU `7b1237932be1c66c85b39ddb702e1473deb1cc3b`。 [架构补丁顺序](https://github.com/UniXNU/UniXNU/blob/7b1237932be1c66c85b39ddb702e1473deb1cc3b/profiles/arch/arm64e/patches/xnu/series) · [PAC 实现说明](https://unixnu.com/porting/arm64e)
 
@@ -28,16 +30,16 @@
 3. **验证次核与 EL0。** 先在现有 XNU 次核完成基本初始化、SGI 可用后采样各核 EL1；再用受控 EL0 测试验证非特权指令。记录逐核实际结果，以及普通热上线和明确的 powerdown 路径。12377 端另外检查签名生成、上下文切换与恢复中的密钥连续性。
 4. **判定。** 固件或 EL2 拦截优先定位在实际交接路径。能力位、编译结果、EL1 运行、EL0 运行及多核恢复分别作为证据。阶段 1 首个实现只加引导核诊断，得到授权和实机结果后扩到次核。
 
-主机 `python3 -I x9/build/prepare-local.py --check` exit 0，验证现有固定输入布局。未执行 XNU 全量构建或 CI，未生成 boot.img，也未连接或操作设备。
+主机 `python3 -I plj110/build/prepare-local.py --check` exit 0，验证现有固定输入布局。未执行 XNU 全量构建或 CI，未生成 boot.img，也未连接或操作设备。
 
 ## PLJ110 首次 PAC 候选
 
-`ios27-pac-el1-r3` 使用已经适配 PLJ110 的 8796 / 20H392 启动链。启动参数 `x9pac=1` 在 SweetCPU 的正常初始化点逐核记录 EL1、MPIDR、MMFR0 和 PAC 能力位。能力满足时读写回相同的五组架构密钥，暂时开启 EnIA，验证两组 modifier 的 PACIA/AUTIA 往返，以及 PACGA 的同输入一致性和不同输入区分。结束时恢复 SCTLR 与 DAIF，日志只输出能力与结果。同步恢复限内核态、探针指令范围及相关异常类别。若更高异常级接管故障，最后一个 `X9 PAC: begin` 只标记执行进度。
+`ios27-pac-el1-r3` 使用已经适配 PLJ110 的 8796 / 20H392 启动链。启动参数 `plj110pac=1` 在 PLJ110CPU 的正常初始化点逐核记录 EL1、MPIDR、MMFR0 和 PAC 能力位。能力满足时读写回相同的五组架构密钥，暂时开启 EnIA，验证两组 modifier 的 PACIA/AUTIA 往返，以及 PACGA 的同输入一致性和不同输入区分。结束时恢复 SCTLR 与 DAIF，日志只输出能力与结果。同步恢复限内核态、探针指令范围及相关异常类别。若更高异常级接管故障，最后一个 `PLJ110 PAC: begin` 只标记执行进度。
 
-一次授权启动收集 `X9 PAC: begin/end` 的八核配对和既有 SGI1 检查。结果 `0` 为测试通过，`1` 为地址或通用能力字段缺失，`2` 为签名无变化，`3` 为地址认证往返失败，`4` 为 PACGA 一致性失败，`0x101` 至 `0x103` 分别为密钥寄存器、地址 PAC、通用 PAC 阶段的探针内异常。只有 `boot=0` 的记录可用于恢复后判断。EL0、实际 powerdown 以及 24A446 继续作为后续验收项，首轮按 CPU 初始化及日志可用性结束。
+一次授权启动收集 `PLJ110 PAC: begin/end` 的八核配对和既有 SGI1 检查。结果 `0` 为测试通过，`1` 为地址或通用能力字段缺失，`2` 为签名无变化，`3` 为地址认证往返失败，`4` 为 PACGA 一致性失败，`0x101` 至 `0x103` 分别为密钥寄存器、地址 PAC、通用 PAC 阶段的探针内异常。只有 `boot=0` 的记录可用于恢复后判断。EL0、实际 powerdown 以及 24A446 继续作为后续验收项，首轮按 CPU 初始化及日志可用性结束。
 
 ## r3 实机结果与 r4
 
 r3 刷写后启动一次，按用户要求复现时重启同一个镜像。用户从屏幕读到 `Console I/O from interrupt-disabled context`。第一次 USB 只收到 4,072 B 的 LK/shim 数据，第二次连接时收到 USB 请求错误，日志为 0 B。没有取得 panic 调用栈、PAC 结果或 SGI1 记录。用户手动进入 fastboot，主机确认唯一 bootloader、b 槽和 64 MiB `boot_b`。
 
-本地 XNU 的 `console_io_allowed()` 在早期启动阶段之后对关中断的控制台写入报相同 panic。r3 新增的 `IOLog` 位于以 splsched 调用的 `SweetCPU::initCPU()`，与用户看到的 panic 一致。r4 在该入口只采样，利用已有 `initialized` release/acquire 发布每核结果。启动器在每核 `processor_start` 前打印 begin，等待 SGI1 后打印含结果的 end。r4 只覆盖冷启动八核，恢复和 EL0 仍单独验收。
+本地 XNU 的 `console_io_allowed()` 在早期启动阶段之后对关中断的控制台写入报相同 panic。r3 新增的 `IOLog` 位于以 splsched 调用的 `PLJ110CPU::initCPU()`，与用户看到的 panic 一致。r4 在该入口只采样，利用已有 `initialized` release/acquire 发布每核结果。启动器在每核 `processor_start` 前打印 begin，等待 SGI1 后打印含结果的 end。r4 只覆盖冷启动八核，恢复和 EL0 仍单独验收。

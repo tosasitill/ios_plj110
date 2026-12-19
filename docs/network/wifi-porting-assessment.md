@@ -1,13 +1,15 @@
 # Wi-Fi bring-up assessment — MT6653 (CONNAC 3.0) on MT6993, XNU target
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Read-only assessment. **Nothing here is implemented and nothing here authorises a flash,
   a partition write or a power-on sequence run against the device.**
 - Assessment date: 2026-11-03. Branch `feat/G1Ultra` = `main` = `2c9b167`.
 - Inputs cited:
   - `oppo-source` = `/Users/tosasitill/HelioDarwin/oppo-source` (user-supplied: MediaTek
     vendor kernel modules + GKI `android_kernel_oppo_mt6993`),
-  - `x9` = this repository,
-  - reference snapshot `x9/.local/analysis-blur212/unixnu-current` (partial).
+  - `plj110` = this repository,
+  - reference snapshot `plj110/.local/analysis-blur212/unixnu-current` (partial).
 - External guide: `https://unixnu.com/zh/porting/network` (Wi-Fi 适配). It documents a
   **Qualcomm WCN7850 on SM8550** route whose central asset is a prebuilt, OS-neutral driver
   library reached through `nw_abi.h` callbacks (`lx_platform`, `nw_board`). Labels below:
@@ -27,7 +29,7 @@ which expects a Broadcom-shaped kernel interface.
 | Connectivity power (conninfra) | **Absent entirely.** PMIC/pinctrl/clock/co-clock state machine | L, highest risk |
 | BSD/socket/ifnet | MEASURED compiled in (`-DINET`, `-DNETWORKING`, `-DSOCKETS`, `-DNECP`, `-DPRIVATE_WIFI_ONLY=1`) | done |
 | ifnet producer | MEASURED none — naming stub only | L |
-| iOS Wi-Fi userspace (wifid/Apple80211) | MEASURED never exercised on X9; Apple80211Family is not open source | XL, research |
+| iOS Wi-Fi userspace (wifid/Apple80211) | MEASURED never exercised on PLJ110; Apple80211Family is not open source | XL, research |
 | Firmware/cal blobs | MEASURED absent from Apple rootfs; delivery pipeline exists (mailbox + allowlist) | S |
 
 ## What the guide's four steps map to here
@@ -116,23 +118,23 @@ which expects a Broadcom-shaped kernel interface.
 ### XNU side today (this repository)
 
 - Network stack is compiled in: `-DINET` (11 sites), `-DNETWORKING`, `-DSOCKETS`, `-DNECP`,
-  `-DCONTENT_FILTER`, `-DPRIVATE_WIFI_ONLY=1` in `x9/kernel/recipe.json` (:3137, :5060, …);
+  `-DCONTENT_FILTER`, `-DPRIVATE_WIFI_ONLY=1` in `plj110/kernel/recipe.json` (:3137, :5060, …);
   `if.o` :414, `dlil.o` :416, `ether_if_module.o` :417, `bpf.o` :411, `ndrv.o` :428,
-  `uipc_socket*.o` :723 in `x9/kernel/link-order.txt`. **No `-DINET6` anywhere** → INFERRED
+  `uipc_socket*.o` :723 in `plj110/kernel/link-order.txt`. **No `-DINET6` anywhere** → INFERRED
   IPv6 is compiled-out stubs.
-- `x9/kernel/src/iokit/Kernel/SweetX9NetworkStack.cpp:8-10` states the truth: "X9 has no
+- `plj110/kernel/src/iokit/Kernel/PLJ110NetworkStack.cpp:8-10` states the truth: "PLJ110 has no
   native IONetworkInterface producer yet… naming request unsupported". It exists only so
-  configd's InterfaceNamer completes (`x9_network_stack=1`, `x9/build/boot.json:24`).
-- `x9/tools/mkadt.py` publishes cpus/gic/arm-io nodes only (:79-143) — **no pcie, no wlan, no
+  configd's InterfaceNamer completes (`plj110_network_stack=1`, `plj110/build/boot.json:24`).
+- `plj110/tools/mkadt.py` publishes cpus/gic/arm-io nodes only (:79-143) — **no pcie, no wlan, no
   connectivity interrupt**. Any new driver must grow the ADT and the shim interrupt routing.
 - MEASURED absent: PCIe host, xhci/USB host, conninfra/wcn register code, and any MediaTek
   coprocessor mailbox (SCP/SSPM/mcupm). The nearest reusable precedent is the UFS PHY refclk
-  REQ/ACK handshake in `x9/shim/ufs/ufs_hs.c:64-90` (INFERRED as an MCU-side command channel).
+  REQ/ACK handshake in `plj110/shim/ufs/ufs_hs.c:64-90` (INFERRED as an MCU-side command channel).
 - Working and reusable: `IOMemoryDescriptor`/`IODMACommand` (UFS continuous DMA), GICv3 init,
   the mailbox + allowlist + `/System/Library/Extensions` bundle pipeline used by
-  `X9GeneralMetal<N>`/`X9PanVK<N>` (`x9/mailbox/README.md`, `x9/build/scripts/package-plugins.py`).
+  `PLJ110GeneralMetal<N>`/`PLJ110PanVK<N>` (`plj110/mailbox/README.md`, `plj110/build/scripts/package-plugins.py`).
 - Historical note: the USB-ECM `ue0` success in the old NOTES.md (~:3600 at the time, since rewritten; see `git log -S'ue0' -- NOTES.md`) is the **SM7150** device;
-  those objects are not in the X9 link order. There is no working network on X9 today.
+  those objects are not in the PLJ110 link order. There is no working network on PLJ110 today.
 
 ### Artifacts a driver needs from Android
 
@@ -155,14 +157,14 @@ Effort is expressed in build+flash cycles, and only the user flashes.
 |---|---|---|---|
 | P0 | Collect facts from stock Android (read-only; appendix) | S | Exact `.ko`, real MT6993 DT, firmware set, IRQ/SPI list, reserved-memory map |
 | P1 | Reproduce the MT6993 conninfra power-on in the pre-XNU shim, gated behind a boot arg | L | Connsys ID register readable, 32k + co-clock confirmed before any PCI access |
-| P2 | Minimal MediaTek gen3 RC in XNU: clocks/reset, PERST 100 ms, link poll, iATU trans-table, config reads, one MSI → GIC, ADT node, built-in class | **XL** | `X9 PCIE: link up 14c3:6653 bar0=<size>` in the persistent console |
+| P2 | Minimal MediaTek gen3 RC in XNU: clocks/reset, PERST 100 ms, link poll, iATU trans-table, config reads, one MSI → GIC, ADT node, built-in class | **XL** | `PLJ110 PCIE: link up 14c3:6653 bar0=<size>` in the persistent console |
 | P3 | `os/darwin/`: implement `gl_os.h`/KAL over IOKit + the PCIe HIF backend, then firmware download and MCU boot | L (large, mechanical; `uefi`/`windows` are the templates) | `fw_dl` EMI download ok, MCU running, host-command reply |
 | P4 | Own control ABI (scan/connect/TX) + an ifnet producer + WPA2 supplicant | M | Associate, DHCP, `ping` from the device |
 | P5 | iOS userspace contract: enough IO80211Family/Apple80211 ABI that wifid + Settings work | **XL (research)** | Wi-Fi toggle lists networks in Settings |
 
 **The decision fork is P4 vs P5.** P0–P4 yields real IP connectivity but no system UI, because
 the Apple 802.11 kext family is not open source and its ABI must be reverse-engineered, and
-because wifid/CoreWiFi/NECP have never been observed running on X9 (AMFI is still a stub and
+because wifid/CoreWiFi/NECP have never been observed running on PLJ110 (AMFI is still a stub and
 the keybag path runs in shared-Data mode). Recommendation: treat P5 as a separate later
 research item, never as a prerequisite for P4.
 
@@ -178,7 +180,7 @@ research item, never as a prerequisite for P4.
    7 MiB/1 MiB coredump EMI and a 128 KiB MCU EMI, normally supplied by DT reserved-memory
    (`hif_mem.c:220-245`, `gl_emi.c:26-58`), inside a 36-bit DMA window.
 4. **iOS userspace contract** (P5), possibly unfinishable at acceptable cost.
-5. Housekeeping: the boot-arg line is effectively full (607/608 bytes, current `x9lo` token),
+5. Housekeeping: the boot-arg line is effectively full (607/608 bytes, current `plj110lo` token),
    so P1/P2 gating needs a token merged into an existing umbrella, not a new one.
 
 ## Standing rules
@@ -190,7 +192,7 @@ firmware blobs stay out of git. Never describe a successful compile as observed 
 ## Appendix — P0 collection checklist (read-only)
 
 Run against stock Android while it still boots. Nothing below writes to the device. Stage
-everything under `x9/.local/x9-wifi-probe/` (gitignored) — never in the worktree.
+everything under `plj110/.local/plj110-wifi-probe/` (gitignored) — never in the worktree.
 
 1. Identity/variant: `ls /vendor/lib/modules /vendor_dlkm/lib/modules | grep -iE 'wlan|conn'`;
    `cat /proc/modules | grep -iE 'wlan|conninfra|connfem|wmt'`; `getprop | grep -iE

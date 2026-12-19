@@ -1,11 +1,13 @@
-# GPU Optimization Headroom — X9 (MT6993 / Arm Avalon) vs UniXNU Adreno740 playbook
+# GPU Optimization Headroom — PLJ110 (MT6993 / Arm Avalon) vs UniXNU Adreno740 playbook
+
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
 
 Read-only evaluation. No production code was changed by this report.
 
 Inputs:
 1. https://unixnu.com/zh/porting/gpu — "GPU 与 Metal 适配" (Adreno740 / SM8550 port). Its
    optimization rules are quoted below as (a)…(g).
-2. Our stack: `x9/kernel/src/iokit/Kernel/arm/` (abbrev **K**), `x9/metal/General/` (**M**).
+2. Our stack: `plj110/kernel/src/iokit/Kernel/arm/` (abbrev **K**), `plj110/metal/General/` (**M**).
 3. The vendor Android GPU driver for the *same silicon*:
    `/Users/tosasitill/HelioDarwin/oppo-source/modules/vendor/mediatek/kernel_modules/gpu/`
    (**V**). MT6993 builds `gpu_mali/mali_avalon/a16w` = Arm DDK **r54p1-11eac0**, CSF front-end
@@ -32,7 +34,7 @@ reasoning.
 | post_cache | 1,605 | 13.3% | cache maintenance after GPU |
 | **sum** | **12,011** | | |
 
-- **DEVICE** 9 frames/s at 23% GPU utilisation, ~10 ms/job ([K/sweet_x9_gpu_dependencies.c:220](/Users/tosasitill/ios_plj110/x9/kernel/src/bsd/dev/sweet_x9_gpu_dependencies.c#L220)).
+- **DEVICE** 9 frames/s at 23% GPU utilisation, ~10 ms/job ([K/plj110_gpu_dependencies.c:220](/Users/tosasitill/ios_plj110/plj110/kernel/src/bsd/dev/plj110_gpu_dependencies.c#L220)).
   INFER: we are overhead-bound, not shader-bound.
 - **DEVICE** 59.2 MB pre + 33.5 MB post cache-maintenance bytes per job; 74,496 cache-range calls,
   54,681 B average range vs 62,937 B average BO; WC skipping saves ~362 MB/job; rev246 measured
@@ -41,27 +43,27 @@ reasoning.
   max 47,101 µs; `T queue` p95 ≤32,767 µs, max 48 ms; in-flight `Q max=2`
   (`rev231-runtime-audit.md`, `rev231-metal-latency.md`, both removed 2026-12-15; see git history).
 - **DEVICE** table ceilings: 1,024-entry mapping table full at 65 s (~900 BOs)
-  ([K/X9RenderKernel.h:8-13](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderKernel.h#L8));
+  ([K/PLJ110RenderKernel.h:8-13](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderKernel.h#L8));
   512 MiB budget reached in <1 min with no recovery
-  ([K/SweetX9RenderService.cpp:126-128](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L126)).
+  ([K/PLJ110RenderService.cpp:126-128](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L126)).
 - **NOT MEASURED**: there is no FPS/stutter metric, no GPU-timestamp→stage join, no dropped-event
   count anywhere in `docs/graphics`. `first-frame-experiment-plan.md` (removed 2026-12-15; see git history) was design-only, every entry
   still `predicted`.
 
 ## 2. Rule-by-rule against the UniXNU playbook
 
-| # | UniXNU rule (Adreno740) | X9 today | Verdict |
+| # | UniXNU rule (Adreno740) | PLJ110 today | Verdict |
 |---|---|---|---|
-| a | BOs = pageable **write-combined** descriptors; page attributes set once per batch, restored on free | WC is the default (`kIOMapWriteCombineCache`, [K/SweetX9RenderService.cpp:139-143](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L139), `:226-230`) ✔. But every fresh WC BO is scrubbed with `dc civac` over its **whole** length at alloc ([K/SweetX9RenderService.cpp:28-42](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L28), call `:254`), attributes are never restored on free (`X9RenderRelease` `:302-312`), and a per-page re-assert walk exists off-by-default (`x9_wc_check`, [K/X9RenderMemory.cpp:14-37](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderMemory.cpp#L14)) | **partly met**; residual cost is alloc-time scrub + no reuse |
-| b | own memory mapped with a **batch exclusive** SMMU call (no alias check); imports batch-mapped per cache category | No SMMU at all — GPU MMU translates with SMMU in bypass ([K/SweetX9CSF.cpp:234-236](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9CSF.cpp#L234)). PanVK accepts **IMMEDIATE only**, one `X9RenderMap` IOKit round-trip per op, 4 KiB pages only ([M/panvk/X9PanVKMemory.c:206-207](/Users/tosasitill/ios_plj110/x9/metal/General/panvk/X9PanVKMemory.c#L206), `:274-286`) | **not applicable as written**; the equivalent need (batched, alias-check-free binding) is unmet |
-| c | unmap: 1 TLBI per page ≤512 pages, ASID-wide above | No per-page or per-ASID TLBI anywhere. The only invalidation is whole-AS `AS+0x18 UPDATE` bracketed by `idle_as()` polls ([K/SweetX9CSF.cpp:237-246](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9CSF.cpp#L237), `:350-377`) | **absent**, replaced by something far coarser |
-| d | **no TLBI on the submit path**; mapping fills invalid leaves only; unmap invalidates its own pages; upper levels untouched | Leaf-fill-is-invalid-only ✔ ([K/X9RenderPageTable.cpp:93-104](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderPageTable.cpp#L93)); but `prune()` rewrites upper-level entries (`:50-64`, `:113-114`), and submit does `flush_gpu()`+`install_as()` … `flush_gpu()`+`remove_as()` — 2 full L2+LSC flushes and 4 AS-idle waits **per job** ([K/SweetX9RenderEngine.inc:400](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L400), `:460`) | **violated**; this is the structural difference |
-| e | object lookup = handle-indexed, bounded by memory | Handles are monotonic but lookup is a linear scan; 5 unconditional `for(auto &r:c->resources)` O(4096) walks per submit ([K/SweetX9RenderService.cpp:167-183](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L167); [K/SweetX9RenderEngine.inc:339](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L339), `:465`; [K/X9RenderCachePlan.inc:63](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderCachePlan.inc#L63)), plus O(count≤1152) PA scan **per level per leaf** ([K/X9RenderPageTable.cpp:39](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderPageTable.cpp#L39)) | **absent** |
-| f | 2 rings by priority; FIFO across priority; preemption saves tile memory; **interactive QoS** on scheduler + completion threads | 1 immutable 16 KiB ring per stream, 3 streams/group, ≤8 groups; `priority` is validated 0..1 and only written into the CSG request word; no QoS/priority call exists in these files; submit is synchronous submit-**and**-wait under one global lock ([K/SweetX9RenderEngine.inc:25-29](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L25), `:425-451`; [M/panvk/X9PanVKMemory.c:165-184](/Users/tosasitill/ios_plj110/x9/metal/General/panvk/X9PanVKMemory.c#L165) `wait_bo` waits for the last submission of the whole connection) | **absent** |
-| g | idle own-image backing pooled as **spares**, aging at 10 s, reclaimed on failure/pressure; spare before new block | No client-BO pool anywhere. `X9RenderRelease` frees immediately ([K/SweetX9RenderService.cpp:302-312](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L302)); PanVK `bo_free` frees immediately ([M/panvk/X9PanVKMemory.c:80-89](/Users/tosasitill/ios_plj110/x9/metal/General/panvk/X9PanVKMemory.c#L80)); `X9BufferManager` is metadata-only by design ([M/X9BufferManager.h:2-5](/Users/tosasitill/ios_plj110/x9/metal/General/X9BufferManager.h#L2)); desktop pool is fixed 2 buffers, disabled after 3 presented / 8 attempts / one >100 ms ([K/SweetX9DesktopWorker.inc:26-31](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9DesktopWorker.inc#L26), `:122-128`) | **absent** |
-| 4 | pipeline cache **pre-warm**: `__DATA,__primelist` of every `.metallib`, background thread 90 s after device open, busy=8 CBufs/250 ms, resumable `prime-*` progress, build-id = runtime build + driver `LC_UUID`, optional pipeline pack | No priming of any kind. `MTLCompilerService`-side compile is **synchronous and joined by the caller** ([M/NativeMetalCompiler.inc:6-18](/Users/tosasitill/ios_plj110/x9/metal/General/NativeMetalCompiler.inc#L6)); persistent caches do exist (shader cache keyed on LC_UUID+request bytes, `:19-45`,`:130-137`; Vulkan cache at `/private/var/mobile/Library/Caches/X9GeneralMetal`, [M/X9GeneralMetalFactory.mm:38](/Users/tosasitill/ios_plj110/x9/metal/General/X9GeneralMetalFactory.mm#L38)) but only *after* first use; `VkPipeline` is created at draw time ([M/NativeBridgeMetalFrontend.mm:2225-2235](/Users/tosasitill/ios_plj110/x9/metal/General/NativeBridgeMetalFrontend.mm#L2225)) | **absent** — biggest qualitative gap for stutter/first frame |
-| e′ | 8-bit BGRA fb: sysmem+nocb default, **lazy transient attachments kept in tile memory**, memoryless stays in tile, MSAA forced to 1× | BGRA8 ✔, but tile shaders are refused outright (`supportsTileShaders`=no, `tileWidth/Height`=0, [M/NativeBridgeMetalFrontend.mm:942-949](/Users/tosasitill/ios_plj110/x9/metal/General/NativeBridgeMetalFrontend.mm#L942)) while `supportsMemorylessRenderTargets=1` is advertised ([M/bridge/NativeMetalObjects.rs:472-473](/Users/tosasitill/ios_plj110/x9/metal/General/bridge/NativeMetalObjects.rs#L472)); `VK_IMAGE_CREATE_TRANSIENT`/`MEMORY_LAZY` never appear in `M/panvk`; captured drawable-sized passes are `load1/store1` (43 in rev212) and `DontCare` still stores ([first-frame-rendering-audit.md](/Users/tosasitill/ios_plj110/docs/graphics/first-frame-rendering-audit.md) §2.1, [control-center-vs-folder-rendering.md](/Users/tosasitill/ios_plj110/docs/graphics/control-center-vs-folder-rendering.md) §2.1-2.2); MSAA not forced | **absent** |
-| f′ | frame diagnostics: 8 named stages, CPU uptime + calibrated GPU timestamps, per-interaction A/B, static-desktop and lockscreen rows separate | Stages exist as bucketed logs (age/queue/submit/ctc/inflight/cache/WSI, [M/NativeBridgeMetalFrontend.mm:143-163](/Users/tosasitill/ios_plj110/x9/metal/General/NativeBridgeMetalFrontend.mm#L143)) and 8 kernel phase means, but GPU counter sets are **not joined** to the stage chain ([M/NativeMetalCounters.inc:1-50](/Users/tosasitill/ios_plj110/x9/metal/General/NativeMetalCounters.inc#L1)) and no interaction-keyed comparison exists | **partial**; the missing half is what the other six rules would need as a gate |
+| a | BOs = pageable **write-combined** descriptors; page attributes set once per batch, restored on free | WC is the default (`kIOMapWriteCombineCache`, [K/PLJ110RenderService.cpp:139-143](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L139), `:226-230`) ✔. But every fresh WC BO is scrubbed with `dc civac` over its **whole** length at alloc ([K/PLJ110RenderService.cpp:28-42](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L28), call `:254`), attributes are never restored on free (`PLJ110RenderRelease` `:302-312`), and a per-page re-assert walk exists off-by-default (`plj110_wc_check`, [K/PLJ110RenderMemory.cpp:14-37](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderMemory.cpp#L14)) | **partly met**; residual cost is alloc-time scrub + no reuse |
+| b | own memory mapped with a **batch exclusive** SMMU call (no alias check); imports batch-mapped per cache category | No SMMU at all — GPU MMU translates with SMMU in bypass ([K/PLJ110CSF.cpp:234-236](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110CSF.cpp#L234)). PanVK accepts **IMMEDIATE only**, one `PLJ110RenderMap` IOKit round-trip per op, 4 KiB pages only ([M/panvk/PLJ110PanVKMemory.c:206-207](/Users/tosasitill/ios_plj110/plj110/metal/General/panvk/PLJ110PanVKMemory.c#L206), `:274-286`) | **not applicable as written**; the equivalent need (batched, alias-check-free binding) is unmet |
+| c | unmap: 1 TLBI per page ≤512 pages, ASID-wide above | No per-page or per-ASID TLBI anywhere. The only invalidation is whole-AS `AS+0x18 UPDATE` bracketed by `idle_as()` polls ([K/PLJ110CSF.cpp:237-246](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110CSF.cpp#L237), `:350-377`) | **absent**, replaced by something far coarser |
+| d | **no TLBI on the submit path**; mapping fills invalid leaves only; unmap invalidates its own pages; upper levels untouched | Leaf-fill-is-invalid-only ✔ ([K/PLJ110RenderPageTable.cpp:93-104](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderPageTable.cpp#L93)); but `prune()` rewrites upper-level entries (`:50-64`, `:113-114`), and submit does `flush_gpu()`+`install_as()` … `flush_gpu()`+`remove_as()` — 2 full L2+LSC flushes and 4 AS-idle waits **per job** ([K/PLJ110RenderEngine.inc:400](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L400), `:460`) | **violated**; this is the structural difference |
+| e | object lookup = handle-indexed, bounded by memory | Handles are monotonic but lookup is a linear scan; 5 unconditional `for(auto &r:c->resources)` O(4096) walks per submit ([K/PLJ110RenderService.cpp:167-183](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L167); [K/PLJ110RenderEngine.inc:339](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L339), `:465`; [K/PLJ110RenderCachePlan.inc:63](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderCachePlan.inc#L63)), plus O(count≤1152) PA scan **per level per leaf** ([K/PLJ110RenderPageTable.cpp:39](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderPageTable.cpp#L39)) | **absent** |
+| f | 2 rings by priority; FIFO across priority; preemption saves tile memory; **interactive QoS** on scheduler + completion threads | 1 immutable 16 KiB ring per stream, 3 streams/group, ≤8 groups; `priority` is validated 0..1 and only written into the CSG request word; no QoS/priority call exists in these files; submit is synchronous submit-**and**-wait under one global lock ([K/PLJ110RenderEngine.inc:25-29](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L25), `:425-451`; [M/panvk/PLJ110PanVKMemory.c:165-184](/Users/tosasitill/ios_plj110/plj110/metal/General/panvk/PLJ110PanVKMemory.c#L165) `wait_bo` waits for the last submission of the whole connection) | **absent** |
+| g | idle own-image backing pooled as **spares**, aging at 10 s, reclaimed on failure/pressure; spare before new block | No client-BO pool anywhere. `PLJ110RenderRelease` frees immediately ([K/PLJ110RenderService.cpp:302-312](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L302)); PanVK `bo_free` frees immediately ([M/panvk/PLJ110PanVKMemory.c:80-89](/Users/tosasitill/ios_plj110/plj110/metal/General/panvk/PLJ110PanVKMemory.c#L80)); `PLJ110BufferManager` is metadata-only by design ([M/PLJ110BufferManager.h:2-5](/Users/tosasitill/ios_plj110/plj110/metal/General/PLJ110BufferManager.h#L2)); desktop pool is fixed 2 buffers, disabled after 3 presented / 8 attempts / one >100 ms ([K/PLJ110DesktopWorker.inc:26-31](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110DesktopWorker.inc#L26), `:122-128`) | **absent** |
+| 4 | pipeline cache **pre-warm**: `__DATA,__primelist` of every `.metallib`, background thread 90 s after device open, busy=8 CBufs/250 ms, resumable `prime-*` progress, build-id = runtime build + driver `LC_UUID`, optional pipeline pack | No priming of any kind. `MTLCompilerService`-side compile is **synchronous and joined by the caller** ([M/NativeMetalCompiler.inc:6-18](/Users/tosasitill/ios_plj110/plj110/metal/General/NativeMetalCompiler.inc#L6)); persistent caches do exist (shader cache keyed on LC_UUID+request bytes, `:19-45`,`:130-137`; Vulkan cache at `/private/var/mobile/Library/Caches/PLJ110GeneralMetal`, [M/PLJ110GeneralMetalFactory.mm:38](/Users/tosasitill/ios_plj110/plj110/metal/General/PLJ110GeneralMetalFactory.mm#L38)) but only *after* first use; `VkPipeline` is created at draw time ([M/NativeBridgeMetalFrontend.mm:2225-2235](/Users/tosasitill/ios_plj110/plj110/metal/General/NativeBridgeMetalFrontend.mm#L2225)) | **absent** — biggest qualitative gap for stutter/first frame |
+| e′ | 8-bit BGRA fb: sysmem+nocb default, **lazy transient attachments kept in tile memory**, memoryless stays in tile, MSAA forced to 1× | BGRA8 ✔, but tile shaders are refused outright (`supportsTileShaders`=no, `tileWidth/Height`=0, [M/NativeBridgeMetalFrontend.mm:942-949](/Users/tosasitill/ios_plj110/plj110/metal/General/NativeBridgeMetalFrontend.mm#L942)) while `supportsMemorylessRenderTargets=1` is advertised ([M/bridge/NativeMetalObjects.rs:472-473](/Users/tosasitill/ios_plj110/plj110/metal/General/bridge/NativeMetalObjects.rs#L472)); `VK_IMAGE_CREATE_TRANSIENT`/`MEMORY_LAZY` never appear in `M/panvk`; captured drawable-sized passes are `load1/store1` (43 in rev212) and `DontCare` still stores ([first-frame-rendering-audit.md](/Users/tosasitill/ios_plj110/docs/graphics/first-frame-rendering-audit.md) §2.1, [control-center-vs-folder-rendering.md](/Users/tosasitill/ios_plj110/docs/graphics/control-center-vs-folder-rendering.md) §2.1-2.2); MSAA not forced | **absent** |
+| f′ | frame diagnostics: 8 named stages, CPU uptime + calibrated GPU timestamps, per-interaction A/B, static-desktop and lockscreen rows separate | Stages exist as bucketed logs (age/queue/submit/ctc/inflight/cache/WSI, [M/NativeBridgeMetalFrontend.mm:143-163](/Users/tosasitill/ios_plj110/plj110/metal/General/NativeBridgeMetalFrontend.mm#L143)) and 8 kernel phase means, but GPU counter sets are **not joined** to the stage chain ([M/NativeMetalCounters.inc:1-50](/Users/tosasitill/ios_plj110/plj110/metal/General/NativeMetalCounters.inc#L1)) and no interaction-keyed comparison exists | **partial**; the missing half is what the other six rules would need as a gate |
 
 ## 3. What the vendor driver for the same GPU does (copyable, cited)
 
@@ -118,12 +120,12 @@ Ranked by measured share of the 12 ms/job service time, then by risk.
 
 **P0-A — Decouple submission from completion (targets `wait` 51%).**
 Today: `externalMethod` holds the context lock for the whole call
-([K/SweetX9RenderService.cpp:463-472](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderService.cpp#L463)),
+([K/PLJ110RenderService.cpp:463-472](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderService.cpp#L463)),
 the engine re-takes the process-wide `metal_service_lock`, then polls fences in a `do{}while` for up
 to 10 s with `poll_pause()` and `sleep_ms()` granularity ≥1 ms
-([K/SweetX9CSF.cpp:201-224](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9CSF.cpp#L201)), and re-issues a
+([K/PLJ110CSF.cpp:201-224](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110CSF.cpp#L201)), and re-issues a
 32 KiB GPU cache acquisition **on every spinning poll**
-([K/SweetX9RenderEngine.inc:431-439](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L431)).
+([K/PLJ110RenderEngine.inc:431-439](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L431)).
 Playbook (f) uses two rings + interactive QoS; the vendor uses FIFO-2 kthreads and interrupts.
 For us the minimum viable change is: allow ≥2 jobs in flight per connection, event/IRQ-driven fence
 acquisition instead of polling, and a second priority class for display-critical work.
@@ -131,14 +133,14 @@ Expected: −3…5 ms/job. **Risk: high** (fence ordering, wedged-DMA quarantine
 unverified fence/queue changes → single-variable A/B, one boot-arg gate.
 
 *Update 2026-11-28: the in-flight half of this item is now a default --
-`x9if` (two jobs in flight on the publish/reap split) is default-on;
-`x9if=0` restores the depth-1 pipeline. Event/IRQ-driven fence
-acquisition remains open; A/B now runs as default vs `x9if=0`.*
+`plj110if` (two jobs in flight on the publish/reap split) is default-on;
+`plj110if=0` restores the depth-1 pipeline. Event/IRQ-driven fence
+acquisition remains open; A/B now runs as default vs `plj110if=0`.*
 
 **P0-B — Turn cache maintenance off *by proof*, not by assumption (targets 38%).**
-`pre_cache`+`post_cache` = 4,626 µs/job on 59.2+33.5 MB. `x9_gpu_coherent=1` already skips CIVAC for
+`pre_cache`+`post_cache` = 4,626 µs/job on 59.2+33.5 MB. `plj110_gpu_coherent=1` already skips CIVAC for
 exposed buffers but is documented as an unverified assumption
-([K/SweetX9RenderEngine.inc:335-342](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L335),
+([K/PLJ110RenderEngine.inc:335-342](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L335),
 `:466-468`, log `:522-523`; `V` shows the SoC is coherent: `of_dma_is_coherent` +
 `CONFIG_MALI_MTK_COHERENT_DMA_BUF=y` for mt6993 only). Action: run a real snoop/coherency probe
 (L2/SMMU config read-back + write-then-read race across CPU/GPU on WC, cached and imported IOSurface
@@ -147,28 +149,28 @@ memory), then either (i) widen the coherent path with evidence and delete the re
 the top correctness risk (`refactor-issues.md` CACHE-3, removed 2026-12-15; see git history). Expected: −2…4 ms/job.
 
 *Update 2026-11-28: by user directive the default was flipped before
-the proof completed -- `x9_gpu_acelite` is default-on, so the coherent
-CIVAC skip is active by default (`x9_gpu_acelite=0` opts out;
-`x9_gpu_coherent=0` keeps ACE-Lite but restores per-submit
+the proof completed -- `plj110_gpu_acelite` is default-on, so the coherent
+CIVAC skip is active by default (`plj110_gpu_acelite=0` opts out;
+`plj110_gpu_coherent=0` keeps ACE-Lite but restores per-submit
 maintenance). The snoop evidence is now collected in production via
-the `X9 RENDER SNOOP` fence line and, under `x9_coh_probe=1`, the
+the `PLJ110 RENDER SNOOP` fence line and, under `plj110_coh_probe=1`, the
 COH-PROBE per-class verdicts; stale>0 in either falsifies the claim
 for that direction/class.*
 
 *Update 2026-11-28 (later, same day): the default was reverted to
 opt-in after on-device A/B/C boots convicted acelite -- B (acelite
-only, `x9if=0`) died at 133 s and C (both on) at 36 s, both
+only, `plj110if=0`) died at 133 s and C (both on) at 36 s, both
 submission uncertain -> DeviceLost, while A (both off) survived.
-`x9if` stays default-on (it was not required for the failure). The
+`plj110if` stays default-on (it was not required for the failure). The
 coherent skip returns to default-on only once the completion-path
 root-cause fix is verified on device.*
 
 **P0-C — Stop tearing down the address space per job (targets `start`+`retire` 7.3% + unlocks everything else).**
 The constraint is structural: `map()`/`unmap()` refuse while `vm->attached`
-([K/X9RenderPageTable.cpp:96-97](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderPageTable.cpp#L96),
+([K/PLJ110RenderPageTable.cpp:96-97](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderPageTable.cpp#L96),
 `104-105`), and `attached` is only false because submit detaches the AS
-([K/SweetX9RenderEngine.inc:400](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9RenderEngine.inc#L400),
-`:460`; [K/SweetX9CSF.cpp:350-377](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/SweetX9CSF.cpp#L350)). So mapping
+([K/PLJ110RenderEngine.inc:400](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderEngine.inc#L400),
+`:460`; [K/PLJ110CSF.cpp:350-377](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110CSF.cpp#L350)). So mapping
 cannot overlap execution, and each job pays 2× `FLUSH_CACHES 0x23304` L2+LSC plus 4 `idle_as()`
 polls. The same hardware supports ranged, non-teardown invalidation (**V** item 1). Replace
 install/detach with: keep AS installed per connection; on PT change issue `AS UPDATE` with
@@ -182,14 +184,14 @@ Delete the per-alloc full-buffer `dc civac` scrub by keeping a pool of already-s
 reuse before allocating; age out (~10 s) and reclaim under pressure. Also relieves the two ceilings
 that currently break long runs (1,024 mappings at 65 s, 512 MiB budget in <1 min). Expected: −alloc
 path per frame, +stability over 60 s+. **Risk: medium** (lifetime/still-mapped BO poisons the device,
-[M/panvk/X9PanVKMemory.c:80-89](/Users/tosasitill/ios_plj110/x9/metal/General/panvk/X9PanVKMemory.c#L80)).
+[M/panvk/PLJ110PanVKMemory.c:80-89](/Users/tosasitill/ios_plj110/plj110/metal/General/panvk/PLJ110PanVKMemory.c#L80)).
 
 **P1-B — Mapping economics: batch bind, O(1) handles, 2 MiB pages.**
 One IOKit call per 4 KiB map op today; `bind_vm` already receives a batch from Mesa and loops it
-serially ([M/panvk/X9PanVKMemory.c:205-247](/Users/tosasitill/ios_plj110/x9/metal/General/panvk/X9PanVKMemory.c#L205)); leaf
+serially ([M/panvk/PLJ110PanVKMemory.c:205-247](/Users/tosasitill/ios_plj110/plj110/metal/General/panvk/PLJ110PanVKMemory.c#L205)); leaf
 lookup is O(3×1152) PA scans; five O(4096) resource walks per submit (row (e)); each PT table eats
 16 KiB but indexes/cleans only its first 4 KiB
-([K/X9RenderPageTable.cpp:17-27](/Users/tosasitill/ios_plj110/x9/kernel/src/iokit/Kernel/arm/X9RenderPageTable.cpp#L17),
+([K/PLJ110RenderPageTable.cpp:17-27](/Users/tosasitill/ios_plj110/plj110/kernel/src/iokit/Kernel/arm/PLJ110RenderPageTable.cpp#L17),
 `:125`), so the 1,152-table budget is 4× smaller than it looks. Vendor enables 2 MiB blocks for this
 GPU family (item 4). Expected: removes map/unmap round-trips and the linear scans from the frame
 path; raises VA capacity. **Risk: low-medium**, mostly ABI work.
@@ -225,7 +227,7 @@ Expected: removes one full-screen copy (1256×2760×4 ≈ 13.9 MB) per presented
 
 **P2-C — Priority/QoS + governor + suspend timeouts.**
 No thread-priority code exists in the render paths (row (f)); the governor samples busy-ns every
-50 ms with a 900 MHz floor ([K/sweet_x9_gpu_dependencies.c:165-235](/Users/tosasitill/ios_plj110/x9/kernel/src/bsd/dev/sweet_x9_gpu_dependencies.c#L165));
+50 ms with a 900 MHz floor ([K/plj110_gpu_dependencies.c:165-235](/Users/tosasitill/ios_plj110/plj110/kernel/src/bsd/dev/plj110_gpu_dependencies.c#L165));
 `group_halt` waits up to 1 s while the vendor cut the equivalent suspend timeout to 150M cycles.
 Adopt: raise the render/completion worker priority (playbook's interactive QoS), shorten our CSG
 suspend/halt waits with a measured timeout, and feed DVFS from real per-engine utilisation.
@@ -264,9 +266,9 @@ Nothing in this report was run on the device; every number above is either a rev
 device log row or a code reading, and the ordering assumes we first land the metrics in §4 P3.
 
 
-## 2026-11-28 acelite/x9if submission-fault fix (B/C deaths)
+## 2026-11-28 acelite/plj110if submission-fault fix (B/C deaths)
 
-C (both defaults on) died at kernel 35.759s and B (x9if=0, acelite on) at
+C (both defaults on) died at kernel 35.759s and B (plj110if=0, acelite on) at
 133.300s with the same chain: GPU submission uncertain -> session poisoned
 -> backboardd Metal DeviceLost, screen dead, system alive. Root cause is
 the pre-submit (CPU->GPU) coherent CIVAC skip: it skipped ~34 GB of cleans
@@ -284,7 +286,7 @@ because every completion read invalidates first.
 
 Fixes (this change): (1) publish pre phase always cleans CPU-exposed
 client bytes; the coherent skip now applies to the post phase only.
-x9_gpu_coherent=0 still restores both phases; x9_gpu_acelite=0 still
+plj110_gpu_coherent=0 still restores both phases; plj110_gpu_acelite=0 still
 disables ACE-Lite entirely. (2) The packet body's SYNC_SET64 fence target
 was hardcoded to slot 0 (+0x8000) since per-slot fences landed in
 rev252cn: a paired job 2 wrote its fence into slot 0 while its reap
@@ -297,8 +299,8 @@ immediately after job 1, shrinking the CPU-write->GPU-read latency that
 otherwise lets dirty lines drain (C died after ~521 jobs, B after ~2152,
 at similar job rates).
 
-Acceptance (device, logged boot, acelite + x9if explicitly on,
-x9_coh_probe=1): survive the cold-boot import churn plus >=10 min of
+Acceptance (device, logged boot, acelite + plj110if explicitly on,
+plj110_coh_probe=1): survive the cold-boot import churn plus >=10 min of
 app-switcher/scroll churn with zero "submission uncertain", zero CSF
 fault lines, COH-PROBE imported stale=0, pre_skip_bytes=0, post_skip_avg
 > 0, ASYNC failed=0 with pairs > 0, and GPUTS service/wait distributions
@@ -307,7 +309,7 @@ no worse than the acelite-on build beyond the restored pre_cache cost.
 
 ## 2026-11-28 round3: frontend-scope was a second pre-phase skip
 
-The round3 acceptance boot (acelite=1, x9_coh_probe=1, the coherent fix
+The round3 acceptance boot (acelite=1, plj110_coh_probe=1, the coherent fix
 and the heap-aging package in) died at kernel 32.824 s with the same
 signature (AS1 MMU fault at VA 0, insert/extract delta 16, id=303) -
 earlier than C (~521 jobs) and B (~2152). COH-PROBE reported
@@ -315,18 +317,18 @@ pre_skip_bytes=0, and that reading is exact but narrow: the probe's
 step-c accounting (render_coh_pre_skip) counts only the coherent class.
 The same windows showed cache-frontend-scope pre_skip_avg up to
 16,953,160 B/job (134-job window): a second, independent publish-phase
-skip, from the frontend cache scope (rev252bx, x9_cache_scope=1, part
+skip, from the frontend cache scope (rev252bx, plj110_cache_scope=1, part
 of the standard boot args). For every mapped imported CPU-exposed BO
 whose host range was fully covered by a frontend-registered range with
 no pending command buffer referencing it, publish skipped the fallback
-clean entirely (render_scope_skips) - before even the x9lc seed check.
+clean entirely (render_scope_skips) - before even the plj110lc seed check.
 Its safety rested on the frontend's per-command-buffer owner
 enumeration naming every import a job can touch; the fallback walk it
 bypassed exists precisely because indirect GPU references cannot be so
 enumerated. The fatal context (backboardd, group 1) held 21 imported
 BOs / 36 MB at death. The scope skip was large in every recorded boot
 (A ~48 MB/job, B ~40 MB/job, C ~27-33 MB/job); A survived it with full
-coherent maintenance and x9if off, so it is not claimed to be the sole
+coherent maintenance and plj110if off, so it is not claimed to be the sole
 cause in isolation - but it is the only remaining publish-phase skip
 whose premise the design itself disclaims, and the project's own
 acceptance bar ("no skipped pre stage clean bytes") already forbade
@@ -337,11 +339,11 @@ feeds only the covered/uncovered accounting (covered bytes now land in
 cache-scope-hold pre_avg) and the post phase, where the skip is
 retained and has never fired (a job's own acquires are still held at
 reap; post_skip_avg=0 in A/B/C/round3). Frontend protocol unchanged;
-x9_cache_scope=0 still disables the accounting. The remaining
+plj110_cache_scope=0 still disables the accounting. The remaining
 pre-phase skips are the audited ones: write-combined BOs (uncached
-mappings), x9dc recorded ranges (cleaned in publish by
+mappings), plj110dc recorded ranges (cleaned in publish by
 render_dirty_consume before the walk; the channel recorded zero
-entries in round3) and the x9lc seed (the IOSurface lock contract -
+entries in round3) and the plj110lc seed (the IOSurface lock contract -
 the platform's own CPU-write tracking, not an enumeration claim).
 
 Suspects cleared this round: the post/reap scope skip (inert, above);
@@ -350,27 +352,27 @@ invalidates first, and the CSF fault precedes the completion wait, so
 it cannot strand this reap); pairs=0 - pair formation needs a second
 same-context/group job already queued when job 1's publish returns,
 and the client's submit-then-wait pattern keeps the FIFO empty at
-that instant (inflight_max=0 in every window), so x9if's depth-2 is
+that instant (inflight_max=0 in every window), so plj110if's depth-2 is
 structurally inert today and the earlier "depth-2 compresses the
 latency ~4x" reading of C vs B is not supported; the per-slot fence
 fix stays dormant but correct. Uncontrolled difference vs A: the
 round3 plugin build also carried the heap-aging runtime (0105).
 
 Revised acceptance (device, logged boot, acelite explicitly on,
-x9_coh_probe=1): cache-frontend-scope pre_skip_avg=0 in every window
+plj110_coh_probe=1): cache-frontend-scope pre_skip_avg=0 in every window
 with cache-scope-hold pre_avg risen to roughly the old skip+hold sum;
 COH-PROBE pre_skip_bytes=0 and imported stale=0; zero "submission
 uncertain", zero CSF fault lines; survive > 4.5x B's 133 s AND > 2x
 B's 2152 group submissions under >=10 min of churn. pairs>0 is
 dropped as a criterion until the client pipelines submissions. If the
 signature still fires with both pre counters at 0, the next suspects
-in order are the x9lc seed coverage for writes that bypass IOSurface
+in order are the plj110lc seed coverage for writes that bypass IOSurface
 locking and the heap-aging runtime's memory lifetime.
 
 
 ## 2026-11-28 per-client budget death (A image) and soft backpressure
 
-A (both acelite and x9if off, production shape) lost its screen at
+A (both acelite and plj110if off, production shape) lost its screen at
 168.372s by a third mechanism: backboardd hit the 1024 MiB per-client
 budget (used=limit=1073741824). LIVE at the refusal: resources=2420,
 wc=2246/919MiB, old30s=2233/649MiB. The growth pattern from the LIVE
@@ -391,8 +393,8 @@ Implemented here (kernel): staged soft backpressure. At 7/8 of the
 client budget, native allocations >=4 MiB (the heap-block class) are
 refused with the same recoverable NoMemory; smaller allocations keep
 the final 1/8 as runway; imports are exempt; the hard cap is unchanged.
-x9_gpu_soft_budget=0 disables. LIVE lines gain a cumulative soft=
-counter and soft refusals log as "X9 RENDER MEM: soft-budget". This
+plj110_gpu_soft_budget=0 disables. LIVE lines gain a cumulative soft=
+counter and soft refusals log as "PLJ110 RENDER MEM: soft-budget". This
 moves the survivable OOM signal ~128 MiB earlier and keeps the UI's
 small-allocation lifeline open, but by itself it does not shrink the
 retained set - it buys runway and an engagement point, not a cure.
@@ -408,7 +410,7 @@ Kernel-side complement if aging proves insufficient: an ABI pressure
 query so the heap can poll used/budget and age proactively at the soft
 line instead of waiting for a refusal.
 
-Acceptance (device, A shape - acelite and x9if off - logged boot):
+Acceptance (device, A shape - acelite and plj110if off - logged boot):
 >=10 min of the churn profile that killed A at 168s (boot animation
 burst, app switching, camera, scrolling), then continued mixed use.
 Pass: zero DeviceLost/permanent presentation stop; LIVE for the
@@ -420,9 +422,9 @@ landed, additionally: a purge burst (window release bytes >> alloc
 bytes in LIVE) follows the first soft refusal, and the same boot
 survives >=3x A's 320s with used never reaching the hard cap.
 
-### 2026-11-28 frontend heap aging landed (0105-x9-heap-aging.patch)
+### 2026-11-28 frontend heap aging landed (0105-heap-aging.patch)
 
-Implemented in the metal2vulkan series as `0105-x9-heap-aging.patch`
+Implemented in the metal2vulkan series as `0105-heap-aging.patch`
 (memory.rs/work_counts.rs of the runtime crate), against the structure
 actually there rather than the sketch above — three of the sketch's
 mechanisms already existed and are unchanged: kept empty pooled blocks

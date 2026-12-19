@@ -1,9 +1,11 @@
 # HEVC/HEIF 硬解 iOS 兼容层设计（基于 Android MT6993 源码）
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 2026-11-20，`feat/hevc-hw`（基线 `368cfff8`）。本文是设计文档，不是实现收据：
 本轮无生产源码 delta、无编译、无 CI、无设备操作。所有 Android 结论给出
 `文件:行号`（相对 `.local/references/oppo-modules-dt-mt6993/kernel/kernel_device_modules-6.12/drivers/`，
-下称 `D/`）；X9 结论给出仓库内路径。区分**观察**（源码/已保存原件）与**推断/待证**。
+下称 `D/`）；PLJ110 结论给出仓库内路径。区分**观察**（源码/已保存原件）与**推断/待证**。
 
 2026-12-15 注：文中的 `NOTES §x` / `NOTES 日期` 指整理前的 NOTES.md（已改写为短交接，旧内容用
 `git log -S'<关键字>' -- NOTES.md` 追溯）；本文面向 iOS 16.7.16（20H392）用户态，是 2026-11-20 的设计。
@@ -12,7 +14,7 @@
 
 让未修改 iOS 16.7.16（20H392）用户态的 HEVC 视频与 HEIF 静态图走 MT6993 硬件解码：
 
-- 视频：VideoToolbox `VTDecompressionSession` → 自有注册解码器 → `/dev/x9-vdec` 会话。
+- 视频：VideoToolbox `VTDecompressionSession` → 自有注册解码器 → `/dev/plj110-vdec` 会话。
 - 静态图：ImageIO/CMPhoto HEIF → 两条路线（§8）：自有解析+单帧硬解（先行）与
   CMPhoto native Tile v3（自动入口，沿用已有 A–H 生产计划）。
 - 不含：编码、AV1/VP9（硬件支持但不在本期）、SVP 安全路径、Apple VXD 协议仿真。
@@ -31,9 +33,9 @@
   CORE/LAT 反向 IPI 在此模式只做 DVFS 记账（`vdec_vcp_if.c:892-929`）。
 - LAT 核做 VLD/熵解析、CORE 核做重建，ipm v2 racing（`mtk_vcodec_dec_pm.c:192-196`）。
 
-**对 XNU 的意义**：X9 不需要移植 AP 侧 codec 时钟/复位/IRQ 驱动；需要的是
-VCP tinysys 启动 + mailbox IPI + 固件请求的内存供给。这与 X9 现有
-`x9_vcp_bus`（mailbox 传输）+ `x9_vcp_wire`（IPI ABI）+ control（INIT/START/输出）
+**对 XNU 的意义**：PLJ110 不需要移植 AP 侧 codec 时钟/复位/IRQ 驱动；需要的是
+VCP tinysys 启动 + mailbox IPI + 固件请求的内存供给。这与 PLJ110 现有
+`plj110_vcp_bus`（mailbox 传输）+ `plj110_vcp_wire`（IPI ABI）+ control（INIT/START/输出）
 的分层完全一致。
 
 ### 2.2 VCP 冷启动：内核不加载固件，只做 SMC 复位释放
@@ -60,10 +62,10 @@ VCP tinysys 启动 + mailbox IPI + 固件请求的内存供给。这与 X9 现�
   固件由 bootloader/安全侧预装：TCM（sram 0x80000 @ vcp@31800000，dts:13279）+
   DRAM reserved payload。内核只告诉固件 reserved 区基址/大小/logger 边界（MPU 用）。
 
-**与 X9 已捕获证据吻合**：`x9_vcp_bus.h` 合同「MMUP1 cmd6/READY 然后 VCP0
+**与 PLJ110 已捕获证据吻合**：`plj110_vcp_bus.h` 合同「MMUP1 cmd6/READY 然后 VCP0
 cmd3/READY，一次每核」「MMUP GPR 收 logger 起点、VCP 收终点」「cfg+44/48/4c」
-正是 GENERAL_REG1/2/3 与 op6/op3。`x9_vcp_reset_reply.inc` 已存捕获回包。
-X9 shim handoff（`x9_vcp_handoff.h`）的 mbox 0x31b80000+0x10000*i、IRQ 593+i、
+正是 GENERAL_REG1/2/3 与 op6/op3。`plj110_vcp_reset_reply.inc` 已存捕获回包。
+PLJ110 shim handoff（`plj110_vcp_handoff.h`）的 mbox 0x31b80000+0x10000*i、IRQ 593+i、
 双 hart、sram 0x80000 与 DT 一致。
 
 **待证（推断不作为设计前提）**：当前 LK→shim→XNU 链是否已预装 VCP 固件。
@@ -74,12 +76,12 @@ ADSP 的先例（NOTES §5.7：LK 只开电源域、无固件在跑）说明**�
 
 - 五段消息基址（`vcodec_ipi_msg.h:24-28`）：AP 发 0xA000 / 固件 ACK 0xB000 /
   固件发 0xC000 / AP ACK 0xD000 / 异步 0xE000；无实例消息 +0x100。
-  枚举 `vdec_ipi_msg.h:58-111` 与 X9 `x9_vcp_wire.h` 常量一一对应
+  枚举 `vdec_ipi_msg.h:58-111` 与 PLJ110 `plj110_vcp_wire.h` 常量一一对应
   （a000 INIT、a001 START、a002 DEINIT、a003 RESET、a004 SET_PARAM、
   a005 FRAME_BUFFER、a100 QUERY_CAP、a101 BACKUP、c001–c009 反向、e000 异步）。
 - 物理层：tinysys mailbox `mtk_ipi_send(IPI_OUT_VDEC_1)`（`vdec_vcp_if.c:276`）；
   ISR 只入队（:1013-1056），SCHED_FIFO kthread 处理（:677,704,1313）。
-  X9 对应：bus 物理 poll + control thread-call worker（已实现）。
+  PLJ110 对应：bus 物理 poll + control thread-call worker（已实现）。
 - INIT：发 `ap_inst_addr`（AP 指针 cookie），ACK 回 `vcu_inst_addr`（VCP 保留内存
   物理地址），`handle_init_ack_msg`（:373-389）按 `VDEC_MEM_ID` reserved 区偏移
   换算 vsi。**vsi 不是 AP 分配，是固件保留区内的固定布局**。
@@ -105,20 +107,20 @@ ADSP 的先例（NOTES §5.7：LK 只开电源域、无固件在跑）说明**�
 - 分配记录挂 `vcu->bufs` 白名单，C006 free 必须命中同记录（:518-558）。
 - **对齐硬约束**：BS DMA 64B、FB 每 plane 512B（`vdec_drv_if.c:142,151`）。
 - FB cookie：`vsi->dec.vdec_fb_va` 传 **AP 指针**（`vdec_vcp_if.c:1542`），
-  KE 用 fb_list/bs_list 白名单反查（:1959-1968）。X9 wire 已按「AP 地址是不透明
+  KE 用 fb_list/bs_list 白名单反查（:1959-1968）。PLJ110 wire 已按「AP 地址是不透明
   往返 token、不解引用 Linux 指针」设计，一致。
 
-**对 XNU 的意义**：X9 不需要主动给固件「喂」IOVA；要 implementing 的是 C005
-反向分配 handler（AP 侧物理页 + 对应域 IOVA）与 C006 退休。X9 现有
-`x9_vdec_dma.inc`/`x9_vdec_memory.inc` arena 与 wire 的 c005/c006 dispatcher 是
+**对 XNU 的意义**：PLJ110 不需要主动给固件「喂」IOVA；要 implementing 的是 C005
+反向分配 handler（AP 侧物理页 + 对应域 IOVA）与 C006 退休。PLJ110 现有
+`plj110_vdec_dma.inc`/`plj110_vdec_memory.inc` arena 与 wire 的 c005/c006 dispatcher 是
 正确骨架；c006 目前 ENOTSUP，是必做缺口（§7）。
 
 ### 2.5 完成语义与 buffer 生命周期
 
-- **DEC_START ACK ≠ 帧完成**（X9 前端已按此拒绝 START-only）。帧输出靠：
+- **DEC_START ACK ≠ 帧完成**（PLJ110 前端已按此拒绝 START-only）。帧输出靠：
   - `VCU_IPIMSG_DEC_DONE`（resource 通道，:821-824）；
   - `PUT_FRAME_BUFFER` 同步（:853-861）/异步 e000（:862-874，先拷 vsi 环到本地
-    再加锁消费）；a005/b005 是输出资源注册，不是像素（X9 wire 注释一致）。
+    再加锁消费）；a005/b005 是输出资源注册，不是像素（PLJ110 wire 注释一致）。
 - 三个环（`vdec_ipi_msg.h:455-549`）：`list_free_bs`（BS 回收）、`list_free`
   （**DPB 引用已释放的 FB，才可复用**）、`list_disp`（显示序输出）。
   固件管理 DPB：FB 两环都不出现 = 仍被参考。
@@ -127,7 +129,7 @@ ADSP 的先例（NOTES §5.7：LK 只开电源域、无固件在跑）说明**�
   或重新入队（:1199-1330）。`buf_finish` 做 `dma_sync_sg_for_cpu`（:4070）。
 - BS 环消费协议：count==0 为空、read++/count--（`vdec_get_bs`）；FB 环
   count==64 为满（固件 publisher 证据，NOTES 2026-11-15 已纠正）。两端协议不同，
-  X9 已分别建模。
+  PLJ110 已分别建模。
 - **VCP 路径无 VCU 的 slice dma-fence**（`VCU_IPIMSG_DEC_SLICE_DONE_ISR` 仅
   vcu_if.c:412-427）；VCP 用 general buffer 回传 fence fd（`mtk_vcodec_dec.c:2646-2672`）
   + 异步 put_fb。HEIF 单帧无需 fence（§8）。
@@ -140,7 +142,7 @@ ADSP 的先例（NOTES §5.7：LK 只开电源域、无固件在跑）说明**�
 - 格式能力运行时 QUERY_CAP 向固件取（`vdec_vcp_if.c:1891-1957`），初始表为空。
 - fourcc 表含 HEVC/**HEIF**/VP9/AV1 等（`vdec_drv_if.c:97-114`）；
   HEIF 是一等 fourcc（`mtk-v4l2-controls.h:22`），codec_id 区分 HEVC/HEIF
-  （X9 wire：HEVC=2、HEIF=3，不可互换）。
+  （PLJ110 wire：HEVC=2、HEIF=3，不可互换）。
 - 首个 OUTPUT buffer 触发 NULL-FB header 解析（`mtk_vcodec_dec.c:3875`
   `vdec_if_decode(bs,NULL)`）→ res change → GET_PARAM → INIT/HEADER 顺序；
   NOTES 2026-11-16 已按源码核实（a000 INIT 在 header parse 之后、first-a005
@@ -164,19 +166,19 @@ ADSP 的先例（NOTES §5.7：LK 只开电源域、无固件在跑）说明**�
   fb->status==0→DRAIN(1)、否则 DRAIN_EOS(2)（`vdec_vcp_if.c:1517-1524`，
   `vdec_ipi_msg.h:124-128`）。tile/grid 语义在固件内，KE 无 single-frame 专用模式。
 
-## 3. X9 现状对照（观察）
+## 3. PLJ110 现状对照（观察）
 
 | 层 | 已有（可编译，在 recipe） | 缺口 |
 | --- | --- | --- |
-| 前端 ABI | `sweet_x9_vdec.c`：/dev/x9-vdec clone、GET_STATUS/CAPS、DECODE_IDR、会话 CREATE/SUBMIT/RECEIVE/PEEK/ACK/DRAIN/DESTROY；严格校验、copyin/out、无用户 DMA | 无真实 provider 注册 caller |
-| IPI wire | `x9_vcp_wire.c/.h`：全消息 ABI、ring、输出 record/extent、capture1 门 | c006 free ENOTSUP；BS/FB 排他消费未闭 |
-| 传输 | `x9_vcp_bus.c`：rv_v2 mailbox、8 阶段、epoch、service pump、实例路由（32） | **owner 回调未绑定**（guard/halt_and_drain/resources_retired） |
-| 控制 | `x9_vdec_control.inc`：INIT/QUERY/START/输出资源、thread-call worker、hardware 回调合同 | clock/wait/qualify_start 回调无真实实现者 |
-| DMA/内存 | `x9_vdec_dma.inc`/`x9_vdec_memory.inc` arena、NC slot | C005 真实分配后端、逐 buffer 退休 |
-| SMMU | `x9_mm_smmu.c`+`x9_mm_smmu_owner.c`：SMMUv3、installed-storage adopt、STE BBM | **cold NS 授权未闭环**（pKVM EL2 问题，§6） |
-| MM 电源 | `x9_mm_power.c`：secure GET/PUT + HWV 校验 + pin | 无自动 GET；VCP 域实际投票者待证 |
+| 前端 ABI | `plj110_vdec.c`：/dev/plj110-vdec clone、GET_STATUS/CAPS、DECODE_IDR、会话 CREATE/SUBMIT/RECEIVE/PEEK/ACK/DRAIN/DESTROY；严格校验、copyin/out、无用户 DMA | 无真实 provider 注册 caller |
+| IPI wire | `plj110_vcp_wire.c/.h`：全消息 ABI、ring、输出 record/extent、capture1 门 | c006 free ENOTSUP；BS/FB 排他消费未闭 |
+| 传输 | `plj110_vcp_bus.c`：rv_v2 mailbox、8 阶段、epoch、service pump、实例路由（32） | **owner 回调未绑定**（guard/halt_and_drain/resources_retired） |
+| 控制 | `plj110_vdec_control.inc`：INIT/QUERY/START/输出资源、thread-call worker、hardware 回调合同 | clock/wait/qualify_start 回调无真实实现者 |
+| DMA/内存 | `plj110_vdec_dma.inc`/`plj110_vdec_memory.inc` arena、NC slot | C005 真实分配后端、逐 buffer 退休 |
+| SMMU | `plj110_mm_smmu.c`+`plj110_mm_smmu_owner.c`：SMMUv3、installed-storage adopt、STE BBM | **cold NS 授权未闭环**（pKVM EL2 问题，§6） |
+| MM 电源 | `plj110_mm_power.c`：secure GET/PUT + HWV 校验 + pin | 无自动 GET；VCP 域实际投票者待证 |
 | shim | `vcp_handoff.c`：LK FDT 拓扑 128B 传递 | 固件 residency 未探测 |
-| 用户态 | `libx9-hevc.dylib`：VT 解码器注册（硬件门控）、HEIF 解析/合成/色彩、vdecctl；内核 opt-in 安装（`x9_hevc_install.inc`，x9_hevc=1 + PID1 + autoload） | Tile v3 未实现；CCV 输出序消费者 ENOTSUP；ImageIO 自动入口未接 |
+| 用户态 | `libplj110-hevc.dylib`：VT 解码器注册（硬件门控）、HEIF 解析/合成/色彩、vdecctl；内核 opt-in 安装（`plj110_hevc_install.inc`，plj110_hevc=1 + PID1 + autoload） | Tile v3 未实现；CCV 输出序消费者 ENOTSUP；ImageIO 自动入口未接 |
 | 固件原件 | `vcp_b.img` → TCM 184320B + DRAM 2057906B（base 0x200000），`vcp_artifacts.py` 提取/SHA 门 | 未证明当前 boot 已 residency |
 
 ## 4. 总体架构
@@ -186,17 +188,17 @@ iOS 框架（未修改）
   VideoToolbox / ImageIO / CMPhoto
         │  VTRegisterVideoDecoderWithInfo（视频，已实现）
         │  Tile v3 / 自有 HEIF 入口（静态图，§8）
-  libx9-hevc.dylib（自有，签名，内核嵌入安装）
-        │  ioctl /dev/x9-vdec（独立 ABI，非 AppleVXD）
+  libplj110-hevc.dylib（自有，签名，内核嵌入安装）
+        │  ioctl /dev/plj110-vdec（独立 ABI，非 AppleVXD）
   ─────────────────────────────────────────────
   XNU 内核
-  sweet_x9_vdec 前端（校验/会话/copyout）
-        │  x9_vdec_platform + session_ops（§7 绑定）
-  x9_vdec_control（INIT/START/输出 journal）
+  plj110_vdec 前端（校验/会话/copyout）
+        │  plj110_vdec_platform + session_ops（§7 绑定）
+  plj110_vdec_control（INIT/START/输出 journal）
         │
-  x9_vcp_bus（mailbox 传输/epoch/phase）←── bootstrap owner（§5 新）
+  plj110_vcp_bus（mailbox 传输/epoch/phase）←── bootstrap owner（§5 新）
         │                                  │
-  x9_vcp_wire（IPI ABI）                   ├─ SMC 0xC200052C op6/op3（ATF）
+  plj110_vcp_wire（IPI ABI）                   ├─ SMC 0xC200052C op6/op3（ATF）
         │                                  ├─ DRAM_RESV GPR1/2/3
   mailbox 0x31b80000 + IRQ 593+i           ├─ 固件 residency probe/load
         │                                  └─ MM power / SMMU authority（§6）
@@ -216,8 +218,8 @@ iOS 框架（未修改）
 
 ## 5. 层 A：VCP 冷启动 owner（新代码，最高优先）
 
-绑定 `x9_vcp_bus_owner` 三个回调所需的全部物理前提。序列按 Android §2.2，
-参数按 X9 已捕获 handoff/capture1：
+绑定 `plj110_vcp_bus_owner` 三个回调所需的全部物理前提。序列按 Android §2.2，
+参数按 PLJ110 已捕获 handoff/capture1：
 
 1. **Probe-first（只读，独立 boot 候选）**：
    - 读 VCP cfg 存活指标（参照 ADSP dspprobe 模式）：两核 reset/ready 状态、
@@ -229,14 +231,14 @@ iOS 框架（未修改）
 2. **固件装载（仅状态 c）**：
    - DRAM payload：从内核嵌入的 `vcp_b` 提取件（SHA 门 `200294bc…`，
      `vcp_artifacts.py` 既有）复制到 handoff 指定的 reserved DRAM 区
-     （普通 WB 内存，AP 可写；边界由 `x9_vcp_global_layout.h` capture1 门）。
+     （普通 WB 内存，AP 可写；边界由 `plj110_vcp_global_layout.h` capture1 门）。
    - TCM：优先验证「核在 reset 时 AP 直写 TCM sram」可行性（只读探测 TCM
      可访问性后再定）；若 AP 不可写，走 ATF（tinysys SMC 是否有 load op 需 ATF
      原件取证，rv_v2 内核侧无此 op——**不得猜 op 号**）。
    - logger/shared 全局区按 capture1 布局一次性分配并保留（bus 合同：一个完整
      logger extent，MMUP 收起点、VCP 收终点，不得 alias 第二个 logger）。
 3. **复位释放（每核一次）**：
-   - MM power：`x9_mm_power_acquire(VCP)` + HWV validate（已有）；
+   - MM power：`plj110_mm_power_acquire(VCP)` + HWV validate（已有）；
      VCP 域投票者身份需 probe 证实（LK 遗留 vs 内核自投）。
    - 写 MMUP GPR1/2/3（packed IOVA 格式按 `VCP_PACK_IOVA` 源码核实位布局后实现）
      → SMC 0xC200052C op6 arg2=1 → 等 IPI_IN_VCP_READY_1（有界，参照 Android
@@ -267,7 +269,7 @@ protected handler 是否存在于本 boot **未证**（NOTES 2026-11-16 EL2 shad
 
 设计选项（按证据择一，不预设）：
 
-- **B1 adopt-installed（现有 x9_mm_smmu_owner 路线）**：若 probe 证明本 boot 无
+- **B1 adopt-installed（现有 plj110_mm_smmu_owner 路线）**：若 probe 证明本 boot 无
   EL2 protected owner（LK 未加载 pKVM/hyp），shim 在 EL2 阶段或 XNU 直接 adopt
   真实已装 strtab/cmdq/evtq，逐 16K 页 pmap 核对，只对 target SID（codec a0/b0）
   做 BBM + CFGI/CD/TLBI/SYNC，不写全局 CR0。这是现有代码的设计目标，缺的是
@@ -288,8 +290,8 @@ IOVA 全部 <36bit（wire 合同）；AP 指针 cookie 可逆查白名单（不�
 
 ## 7. 层 C：provider 绑定（session_ops → wire）
 
-在 control/bus 之上实现 `x9_vdec_platform` + `x9_vdec_session_ops` 并注册
-（首个真实 `x9_vdec_register_platform` caller）。映射：
+在 control/bus 之上实现 `plj110_vdec_platform` + `plj110_vdec_session_ops` 并注册
+（首个真实 `plj110_vdec_register_platform` caller）。映射：
 
 | ops | wire 序列 | 关键约束 |
 | --- | --- | --- |
@@ -300,7 +302,7 @@ IOVA 全部 <36bit（wire 合同）；AP 指针 cookie 可逆查白名单（不�
 | destroy | DEINIT(a002)/RESET(a003) + quarantine | 先 drain/隔离再 free DMA；fault 也不泄漏 in-flight |
 | release | 仅 CPU-owned 完成帧；逐 buffer 退休另走 list_free + C006 | ACK≠退休；cache sync 后才 CPU 可读 |
 
-超时/恢复：首帧 START 60s、其余 5s（Android 先例；X9 前端 DECODE_IDR 当前
+超时/恢复：首帧 START 60s、其余 5s（Android 先例；PLJ110 前端 DECODE_IDR 当前
 5000ms 上限需按首帧放宽或分会话阶段）；超时 → halt vdec_srv 等价路径（§5.4
 取证后实现）→ provider 锁存不可用 → generation++，前端已有 ESTALE/quarantine
 语义承接。
@@ -335,7 +337,7 @@ SET_PARAM 枚举取证，不猜）；协商不成则 provider 不注册，不做
 - 此路线不接 ImageIO 自动入口，先由 vdecctl/显式 API 验证硬件全链。
 
 **路线 2（自动入口）：CMPhoto native Tile v3**
-- 沿用 `x9/out/hevc-native-tile-plan-20261116-185351/final-full-native-tile-v3-production-plan-v2.json`
+- 沿用 `plj110/out/hevc-native-tile-plan-20261116-185351/final-full-native-tile-v3-production-plan-v2.json`
   的 A–H 阶段与 5 个生产入口门，不重复设计：v3 class ≥80B（+40 start_tile/
   +48 decode_tile）、双 token ledger、preSUBMIT typed P1 解析、同 native DPB、
   immutable PEEK→caller target 填充、nativeTileEmit、FinishDelayedTiles/
@@ -349,8 +351,8 @@ SET_PARAM 枚举取证，不猜）；协商不成则 provider 不注册，不做
 
 ### 8.3 安装与门控（不变）
 
-- 内核嵌入签名 dylib（2MiB 预算）→ PID1 + x9_hevc=1 + ufs root 可写 +
-  trusted directory → `/private/var/x9/hevc/libx9-hevc-<sha16>.dylib`；
+- 内核嵌入签名 dylib（2MiB 预算）→ PID1 + plj110_hevc=1 + ufs root 可写 +
+  trusted directory → `/private/var/plj110/hevc/libplj110-hevc-<sha16>.dylib`；
   exec autoload 仍需独立 GET_STATUS/CAPS 复核。不写 Apple 原件。
 
 ## 9. 分阶段计划与验收
@@ -387,14 +389,14 @@ boot（沿用 goal 约定）。P0 之前不交付任何「部分初始化」镜�
   mtk_vcodec_dec_pm.c、mtk_vcodec_intr.c）；`D/misc/mediatek/vcp/rv_v2/`
   （vcp_helper.c/.h、vcp_reg.h、vcp_status.c、mmup.c）；
   `include/linux/soc/mediatek/mtk_sip_svc.h`；mt6993.dts。
-- X9 内核：`x9/kernel/src/bsd/dev/{sweet_x9_vdec.c,x9_vdec.h,x9_vdec_control.*,
-  x9_vcp_bus.*,x9_vcp_wire.*,x9_vcp_handoff.h,x9_vcp_reset_reply.inc,
-  x9_mm_power.*,x9_mm_smmu*.*}`；shim `vcp_handoff.c`。
-- X9 用户态：`x9/hevc/`（vt_decoder.c、heif_native.c、heif_items.c、
-  heif_compositor.c、vdec_sessions.inc、build.py）；`x9/kernel/src/bsd/kern/x9_hevc_install.inc`。
-- 固件原件（gitignored）：`.local/x9/backups/partitions/firmware-originals/vcp-real-android-active-b/`；
-  提取工具 `x9/tools/vcp_artifacts.py`（TCM/DRAM SHA 门）。
-- 已保存合同：`x9/out/hevc-native-tile-plan-20261116-185351/`（Tile v3 plan v2）、
-  `x9/out/heif-business-callback-20261116-191331/`（Canvas v3）、
-  `x9/out/hevc-tile-retain-20261116-191331/`（retain/release R1–R6）等，
+- PLJ110 内核：`plj110/kernel/src/bsd/dev/{plj110_vdec.c,plj110_vdec.h,plj110_vdec_control.*,
+  plj110_vcp_bus.*,plj110_vcp_wire.*,plj110_vcp_handoff.h,plj110_vcp_reset_reply.inc,
+  plj110_mm_power.*,plj110_mm_smmu*.*}`；shim `vcp_handoff.c`。
+- PLJ110 用户态：`plj110/hevc/`（vt_decoder.c、heif_native.c、heif_items.c、
+  heif_compositor.c、vdec_sessions.inc、build.py）；`plj110/kernel/src/bsd/kern/plj110_hevc_install.inc`。
+- 固件原件（gitignored）：`.local/plj110/backups/partitions/firmware-originals/vcp-real-android-active-b/`；
+  提取工具 `plj110/tools/vcp_artifacts.py`（TCM/DRAM SHA 门）。
+- 已保存合同：`plj110/out/hevc-native-tile-plan-20261116-185351/`（Tile v3 plan v2）、
+  `plj110/out/heif-business-callback-20261116-191331/`（Canvas v3）、
+  `plj110/out/hevc-tile-retain-20261116-191331/`（retain/release R1–R6）等，
   按各 final-*.json 原样消费，不重采。

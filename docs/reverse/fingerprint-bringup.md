@@ -1,4 +1,6 @@
-# X9 屏下超声波指纹：bring-up 与 iOS 生物认证接入评估
+# PLJ110 屏下超声波指纹：bring-up 与 iOS 生物认证接入评估
+
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
 
 ## 结论
 
@@ -6,19 +8,19 @@
 
 本报告写作时（2026-11）本项目为 MT6993 上的 XNU + iOS 16.7.16 / D22 用户态；当前目标已是 iOS 27（24A446，D93），本文证据均取自 20H392。指纹的主要未知不在 GPIO，而在传感器的闭源识别后端、原厂 TEE 可用性，以及 iOS 生物认证和 keybag 的完整契约。普通应用的本地认证兼容可以研究；Apple Pay 原生支付不能按普通驱动适配排期。
 
-本报告是**只读证据与架构评估**，不是 bring-up 成功记录。不执行 ADB/fastboot，不录指纹、不读模板，不修改根盘、固件或分区，不构建、不上机。详细私有证据放在 gitignored 的 `x9/out/fingerprint-assessment-20261116/`。
+本报告是**只读证据与架构评估**，不是 bring-up 成功记录。不执行 ADB/fastboot，不录指纹、不读模板，不修改根盘、固件或分区，不构建、不上机。详细私有证据放在 gitignored 的 `plj110/out/fingerprint-assessment-20261116/`。
 
 ## 1. 已确认什么
 
 | 证据 | 观察 | 能推出的结论 / 不能推出的结论 |
 | --- | --- | --- |
-| E1：已有实机 `.local/x9/modem/live.dts:18348–18400` | `/soc/spi7@161f0000/fingerprint@0` 为 `oplus,fp_spi`，mode 0，最大频率 35 MHz；GPIO IRQ=5、reset=7、CS=85，`dvdd-config` 为 3.2 V | 有具体的 AP 侧总线/供电线索；35 MHz 是上限，不是实测工作频率。不能由此证明芯片型号、采图命令或匹配位置 |
+| E1：已有实机 `.local/plj110/modem/live.dts:18348–18400` | `/soc/spi7@161f0000/fingerprint@0` 为 `oplus,fp_spi`，mode 0，最大频率 35 MHz；GPIO IRQ=5、reset=7、CS=85，`dvdd-config` 为 3.2 V | 有具体的 AP 侧总线/供电线索；35 MHz 是上限，不是实测工作频率。不能由此证明芯片型号、采图命令或匹配位置 |
 | E2：同一 DT `:15941` + OPPO `oplus_display_onscreenfingerprint.c:38,50` | 面板 `oplus,ofp-fp-type=0x1c0`，源码 bit6 定义为 ultrasonic；`0x1c0 & 0x40 != 0` | 支持“原厂配置走超声波指纹”的判断；不是一次实际采图/识别验证 |
 | E3：原厂 `oplus_uff_24087_24203_24204.dtsi` | 与实机 SPI7/管脚/供电一致；注释写 vendor goodix；实机另有通用 `mediatek,goodix-fp` 节点 | Goodix 是合理的供应商线索；通用节点和注释都不足以确认具体型号。供应商模块源树未在本轮找到独立指纹协议/算法实现 |
 | E4：已抓取 `330-unified.jsonl` | 最新命中的 `2026-11-16T06:06:12.740247552Z`：backboardd 匹配 `ApplePearlSEPDriver`，结果 `none` | 捕获的运行时正在寻找 Pearl 后端而没有找到。归档含多个启动，不能把每条都归为单次 330 启动，也不能当作本轮新上机结果 |
 | E5：已挂载根盘 `com.apple.biometrickitd.pearl.plist` | `_LimitLoadToDeviceTree=pearl-sep`，匹配 `ApplePearlSEPDriver`，Mach service=`com.apple.pearld` | D22 原件的启动/发现入口不是任意指纹 HID 设备；原件服务接入有明确契约 |
 | E6：原件 `biometrickitd` 与已提取 20H392 BiometricKit | daemon 有 `ApplePearlUserClient`；框架有 `com.apple.pearld`、`BKDevicePearl`、auth-token 相关名字，也有 Touch ID/Mesa 配置名字 | 证明应该调查的边界；**字符串不是已执行路径证据**。不能断言该构建完全不含 Mesa，也不能反向声称它已有可用 Touch ID 后端 |
-| E7：`x9/kernel/src/iokit/Kernel/arm/SweetKeyStore.cpp` | get-lock-state 固定 `0x4`；lock/unlock/assert-consume 等分支直接成功且没有对应锁定状态变更；wrap/unwrap 为固定可逆混淆 | 目前 AKS 是启动兼容层，不是密码或生物认证保护实现。钥匙串可保存项目，不等于访问控制和认证密钥已安全实现 |
+| E7：`plj110/kernel/src/iokit/Kernel/arm/PLJ110KeyStore.cpp` | get-lock-state 固定 `0x4`；lock/unlock/assert-consume 等分支直接成功且没有对应锁定状态变更；wrap/unwrap 为固定可逆混淆 | 目前 AKS 是启动兼容层，不是密码或生物认证保护实现。钥匙串可保存项目，不等于访问控制和认证密钥已安全实现 |
 
 ### Evidence → Finding → Path
 
@@ -63,7 +65,7 @@ Android 既有模板是否可复用、是否绑定 Android 用户/认证器 ID/�
 ```text
 原厂传感器 / 匹配后端
         ↓ 真采集、真录入、真匹配
-X9 硬件驱动 + 受控的后端桥
+PLJ110 硬件驱动 + 受控的后端桥
         ↓ 类型、能力、会话、进度、错误、模板标识
 iOS 生物认证设备后端 / BiometricKit daemon
         ↓ 生物认证状态 + 会话绑定的授权结果
@@ -88,13 +90,13 @@ LocalAuthentication / SpringBoard / securityd / keybagd
 - 失败次数、软硬锁定、重启后的首次密码要求和其它密码回退条件。
 - 普通 App 不得通过设备接口自行伪造“已认证”；不能让任意客户端直接宣布成功。
 
-给 MobileGestalt 回 true、发布假 IOService、发一个 HID “biometric”事件，最多解除发现门槛，不会自动补齐这些契约。iPhone 原生 Home 按钮式录入/提示也不是 X9 屏下指纹的位置提示，需要 UI 适配。
+给 MobileGestalt 回 true、发布假 IOService、发一个 HID “biometric”事件，最多解除发现门槛，不会自动补齐这些契约。iPhone 原生 Home 按钮式录入/提示也不是 PLJ110 屏下指纹的位置提示，需要 UI 适配。
 
 ## 5. 第三道大门：认证成功不是“返回一个布尔值”
 
 ### 本机可替代的功能，与原生安全等价是两回事
 
-目前 `SweetKeyStore` 把设备保持为无密码、已解锁状态。可以在这种基线上做“真指纹驱动锁屏”的原型，但必须称为**UI/本机功能原型**，不能称为密码保护、数据保护或支付安全已完成。
+目前 `PLJ110KeyStore` 把设备保持为无密码、已解锁状态。可以在这种基线上做“真指纹驱动锁屏”的原型，但必须称为**UI/本机功能原型**，不能称为密码保护、数据保护或支付安全已完成。
 
 更完整的功能兼容需要补齐可持久化的密码/keybag 状态、锁定后的访问策略、生物认证授权消费、模板集合变化失效和密钥操作。仅给 `LAContext.evaluatePolicy` 回调成功，会在需要 securityd/AKS 的应用路径上暴露不一致。
 
@@ -136,12 +138,12 @@ MediaTek TEE 可以成为自行设计的可信后端，但它不是 Apple SEP。
 在仓库根运行；需要 `.local/` 下的已有输入（固定布局见 [NOTES.md](../../NOTES.md) 第 2 节）与已挂载的只读 iOS 根盘。不要为了本报告重新采集设备：
 
 ```bash
-rg -n -A38 'fingerprint@0' .local/x9/modem/live.dts
-rg -n 'ofp-fp-type' .local/x9/modem/live.dts
+rg -n -A38 'fingerprint@0' .local/plj110/modem/live.dts
+rg -n 'ofp-fp-type' .local/plj110/modem/live.dts
 rg -n 'TYPE_ULTRASONIC|GET_ULTRASONIC' \
   .local/references/oppo-modules-dt-mt6993/vendor/oplus/kernel/display_driver/oplus_drm/oplus_display_onscreenfingerprint.c
-rg -n 'SWEET_AKS_LOCK_STATE|kAKSLockBag|kAKSAssertConsume|sweet_aks_wrap_mix' \
-  x9/kernel/src/iokit/Kernel/arm/SweetKeyStore.cpp
+rg -n 'PLJ110_AKS_LOCK_STATE|kAKSLockBag|kAKSAssertConsume|plj110_aks_wrap_mix' \
+  plj110/kernel/src/iokit/Kernel/arm/PLJ110KeyStore.cpp
 ```
 
 读取现有 launch plist 的关键契约：
@@ -150,7 +152,7 @@ rg -n 'SWEET_AKS_LOCK_STATE|kAKSLockBag|kAKSAssertConsume|sweet_aks_wrap_mix' \
 python3 - <<'PY'
 from pathlib import Path
 import plistlib
-p = Path('/private/tmp/x9root/System/Library/LaunchDaemons/com.apple.biometrickitd.pearl.plist')
+p = Path('/private/tmp/plj110root/System/Library/LaunchDaemons/com.apple.biometrickitd.pearl.plist')
 d = plistlib.loads(p.read_bytes())
 for k in ('Label', '_LimitLoadToDeviceTree', 'MachServices', 'LaunchEvents'):
     print(k, d[k])
@@ -160,8 +162,8 @@ PY
 限定读取已有磁盘日志匹配结果，不输出其它项目/用户数据：
 
 ```bash
-rg -m 10 'ApplePearlSEPDriver' .local/x9/logs/330-disk/330-unified.jsonl |
+rg -m 10 'ApplePearlSEPDriver' .local/plj110/logs/330-disk/330-unified.jsonl |
 python3 -c 'import sys,json; [(print(d["timestamp"], d["message"].strip())) for s in sys.stdin if (d:=json.loads(s))]'
 ```
 
-本轮复核结果：4 条匹配 `none`，跨多次启动；指纹 SPI 配置和超声波位如 E1/E2；没有真实匹配、录入、解锁、支付的成功证据。输入 SHA-256、范围、时间线和采样结果在上述 `x9/out/` 目录；不将设备转储、Apple 二进制或生物认证数据提交到 git。
+本轮复核结果：4 条匹配 `none`，跨多次启动；指纹 SPI 配置和超声波位如 E1/E2；没有真实匹配、录入、解锁、支付的成功证据。输入 SHA-256、范围、时间线和采样结果在上述 `plj110/out/` 目录；不将设备转储、Apple 二进制或生物认证数据提交到 git。

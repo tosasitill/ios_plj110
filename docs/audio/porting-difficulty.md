@@ -1,14 +1,16 @@
 # MT6993 DSP / 音频驱动移植难度评估
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 > **2026-11-10 更新**：本文是旧的通用源码评估，不是本板已验证的播放路线。
 > 本机捕获的 DT 同时启用了 I2C6 `RT5512@5c/5d` 和 `TFA98xx@34/35`，
 > 实际绑定的 PA 仍待确认；不能直接把下文 MT6681→Ext_Speaker_Amp 当作真实扬声器链路。
 > 实际 ADSP shared memory 为 `0x160000000/0xda0000`、audio reserve 为 `0x852000`，
 > 与下文通用 DTS 数值不同。输出专用内核接口、MTK IPI codec 和 iOS HAL 已新增，
-> 用法及未实现边界见 [`x9/audio/README-speaker.md`](../../x9/audio/README-speaker.md)。
+> 用法及未实现边界见 [`plj110/audio/README-speaker.md`](../../plj110/audio/README-speaker.md)。
 > 物理 DSP/AFE/PA backend 尚未实现，不能出声；编译通过不等于本评估路线已验收。
 
-- 设备：OPPO Find X9（`PLJ110` / `OP5E17L1`，MediaTek MT6993），X9 分支
+- 设备：PLJ110（`OP5E17L1`，MediaTek MT6993），PLJ110 分支
 - 目标 OS：未经修改的 iOS 16.7.16（`20H392`，iPhone X 身份）用户land + 本仓库 XNU `8796.141.3`
 - 源码基线：`/Users/tosasitill/HelioDarwin/oppo-source`（`android_kernel_oppo_mt6993` + `modules/kernel/kernel_device_modules-6.12`）
 - 参考方法论：<https://unixnu.com/zh/porting/power>（《DSP、音频与电源驱动》），正文快照存于 `/tmp/unixnu_power.txt`
@@ -37,7 +39,7 @@
 ## 2. 范围与非范围
 
 **在范围内**：阶段 A/B/C 涉及的硬件层、传输层、协议层与 iOS 侧接入形状。
-**不在范围内**：同一参考页里的电池上报（`IOPMPowerSource`）与 CPU/GPU 调频。两者各自是独立工作量，且我们已有部分对应物（sweet 分支的静态电池服务、X9 的 `gpufreq_ipi` 观测）。混进本评估会让难度数字失真。
+**不在范围内**：同一参考页里的电池上报（`IOPMPowerSource`）与 CPU/GPU 调频。两者各自是独立工作量，且我们已有部分对应物（plj110 分支的静态电池服务、PLJ110 的 `gpufreq_ipi` 观测）。混进本评估会让难度数字失真。
 
 ---
 
@@ -149,9 +151,9 @@
 
 **SOURCE CONFIRMED（negative）**：这四个目录里没有任何 `dma_sync_*` / cache flush —— 一致性是靠一条消息 `AUDIO_DSP_TASK_EINGBUFASHAREMEM` 让 DSP 侧把该物理区间声明为 write-through，以及通过 `mtk_emimpu_*` 设置该区间的 EMI/MPU 权限实现的。
 
-**移植含义（INFERENCE，风险偏高）**：XNU 侧不能照抄"对方负责关缓存"这个隐含约定。我们必须显式决定这块 carve-out 的映射缓存模式，并保证与 DSP 的假设一致 —— 这正是 X9 GPU 线上已经踩过的那类一致性问题（`capable=0`、有界 cache acquire）。**建议在阶段 B 之前先用一次纯 DMA 写 + AP 读回做定向实验。**
+**移植含义（INFERENCE，风险偏高）**：XNU 侧不能照抄"对方负责关缓存"这个隐含约定。我们必须显式决定这块 carve-out 的映射缓存模式，并保证与 DSP 的假设一致 —— 这正是 PLJ110 GPU 线上已经踩过的那类一致性问题（`capable=0`、有界 cache acquire）。**建议在阶段 B 之前先用一次纯 DMA 写 + AP 读回做定向实验。**
 
-**无 IOMMU（SOURCE CONFIRMED）**：这四目录里 `iova|iommu|dma_map_` 命中 0，音频 DMA 用物理地址直达。对我们有利（不必建 SMMU 页表），但要求 XNU 的 `IOMemoryDescriptor` 能给出一个 DSP 可读的物理地址，且注意 X9 的 DRAM 高位 bank（sweet 分支曾把内核放到 4 GiB 以上，MT6993 的 AFE 有 MSB 寄存器可用，ADSP 侧则**未验证**）。
+**无 IOMMU（SOURCE CONFIRMED）**：这四目录里 `iova|iommu|dma_map_` 命中 0，音频 DMA 用物理地址直达。对我们有利（不必建 SMMU 页表），但要求 XNU 的 `IOMemoryDescriptor` 能给出一个 DSP 可读的物理地址，且注意 PLJ110 的 DRAM 高位 bank（plj110 分支曾把内核放到 4 GiB 以上，MT6993 的 AFE 有 MSB 寄存器可用，ADSP 侧则**未验证**）。
 
 ---
 
@@ -166,7 +168,7 @@
 
 阶段 A 最贵的两点（**SOURCE CONFIRMED**）：
 1. **MTKAIF v4 lane 相位校准**：[mt6993-mt6681.c#L355](file:///Users/tosasitill/HelioDarwin/oppo-source/modules/kernel/kernel_device_modules-6.12/sound/soc/mediatek/mt6993/mt6993-mt6681.c#L355) 逐相位试 42 次（`mtkaif_calibration_num_phase = 42`）。不做或做错 = 有时钟但全静音/爆音，且很难从日志区分。
-2. **音频时钟树**：`afe_clk`（与 AFE 同区）+ `cksys`/`vlpcksys`/`apll1|2` syscon。这类工作在 GPU 线上已经做过一次（MFGPLL/bg3d CG），方法可复用，但**MT6993 的序列不能套用 MT6789**（`x9/README.md` 已明令禁止）。
+2. **音频时钟树**：`afe_clk`（与 AFE 同区）+ `cksys`/`vlpcksys`/`apll1|2` syscon。这类工作在 GPU 线上已经做过一次（MFGPLL/bg3d CG），方法可复用，但**MT6993 的序列不能套用 MT6789**（`plj110/README.md` 已明令禁止）。
 
 ---
 
@@ -180,9 +182,9 @@
 4. 沙箱需要 `NativeSandboxGrantProcess` 点名 `audiomxd,mediaserverd`；
 5. host clock 修正（见 §4）。
 
-**与本项目现状的衔接（SOURCE CONFIRMED，来自当时的 `NOTES.md` 与 `x9/README.md`，两者已于 2026-12-15 改写）**：sweet 分支上 `mediaserverd` 之所以崩溃，正是因为没有真实音频硬件、默认虚拟设备 `VirtualAudioDevice_Default` 不存在 —— 当时把 `VirtualAudio.plugin` 移到 `HAL.disabled/` 只是**屏蔽症状**，不是解决方案。也就是说 iOS 侧"要什么"我们其实已经见过一次，缺的是硬件那一半。当时 X9 分支的 `x9/README.md` 把 audio 列在"未实现/未验证"里。现状见 `NOTES.md` 第 4 节与 `x9/audio/README-speaker.md`。
+**与本项目现状的衔接（SOURCE CONFIRMED，来自当时的 `NOTES.md` 与 `plj110/README.md`，两者已于 2026-12-15 改写）**：plj110 分支上 `mediaserverd` 之所以崩溃，正是因为没有真实音频硬件、默认虚拟设备 `VirtualAudioDevice_Default` 不存在 —— 当时把 `VirtualAudio.plugin` 移到 `HAL.disabled/` 只是**屏蔽症状**，不是解决方案。也就是说 iOS 侧"要什么"我们其实已经见过一次，缺的是硬件那一半。当时 PLJ110 分支的 `plj110/README.md` 把 audio 列在"未实现/未验证"里。现状见 `NOTES.md` 第 4 节与 `plj110/audio/README-speaker.md`。
 
-**NOT TESTED**：`AudioServerPlugIn` bundle 在 X9 的插件白名单/mailbox 安装机制之外能否被 `coreaudited` 加载。X9 的 allowlist 只针对 `X9GeneralMetal*` / `X9PanVK*`；HAL bundle 走的是普通文件系统路径，理论上一视同仁，但要在设备上确认（并且注意任何 `--revision` 变更仍需要 mailbox re-staging，这与音频无关但容易误判为音频回归）。
+**NOT TESTED**：`AudioServerPlugIn` bundle 在 PLJ110 的插件白名单/mailbox 安装机制之外能否被 `coreaudited` 加载。PLJ110 的 allowlist 只针对 `PLJ110GeneralMetal*` / `PLJ110PanVK*`；HAL bundle 走的是普通文件系统路径，理论上一视同仁，但要在设备上确认（并且注意任何 `--revision` 变更仍需要 mailbox re-staging，这与音频无关但容易误判为音频回归）。
 
 ---
 
@@ -210,10 +212,10 @@
 | R1 | **AFE 中断状态是走 SMC 代读的**：`mt6993_afe_irq_handler` 用 `arm_smccc_smc(SMC_SC_NBL_VHM_REQ, 0x90000000, hwirq, …)` 取 `AFE_IRQ_MCU_STATUS`（[#L7049](file:///Users/tosasitill/HelioDarwin/oppo-source/modules/kernel/kernel_device_modules-6.12/sound/soc/mediatek/mt6993/mt6993-afe-pcm.c#L7049)），`hwirq` 取自 Linux 的 irq desc（[#L12904](file:///Users/tosasitill/HelioDarwin/oppo-source/modules/kernel/kernel_device_modules-6.12/sound/soc/mediatek/mt6993/mt6993-afe-pcm.c#L12904)）。这个构建根本没有直接读寄存器 | SOURCE CONFIRMED | 从 XNU 直接 `readl(AFE_IRQ_MCU_STATUS)` 看是否返回合理值、是否触发 secure abort；同时试 `SMC_SC_NBL_VHM_REQ` 在 stock ATF 下是否应答 |
 | R2 | **ADSP 固件由谁放进预留内存未知**：四个目录里 0 处固件加载，注释写"Reserved memory allocated from lk" | SOURCE CONFIRMED（代码）+ INFERENCE（归属） | 起 Android、`fastboot boot` 我们的 shim 之后，检查 `mediatek,reserve-memory-adsp_share` 区间是否仍带镜像内容；发 `SYS_CLEAR` 看是否有 READY |
 | R3 | **缓存一致性约定**（DSP 侧 write-through + EMI/MPU 权限，AP 侧不 flush） | SOURCE CONFIRMED（negative） | 定向写/读回实验；必要时把 carve-out 映射为非缓存 |
-| R4 | host clock ≠ 24 MHz 导致的 IO 周期偏差 | SOURCE CONFIRMED（参考实现）+ NOT TESTED（我们芯片实测时基） | 第一次出声后测周期抖动；X9 抓到的 DT 里 timer 数值需实测复核 |
+| R4 | host clock ≠ 24 MHz 导致的 IO 周期偏差 | SOURCE CONFIRMED（参考实现）+ NOT TESTED（我们芯片实测时基） | 第一次出声后测周期抖动；PLJ110 抓到的 DT 里 timer 数值需实测复核 |
 | R5 | MT6681 是 I2C PMIC，移植会连带稳压器/`mt6681-regulator.c` | SOURCE CONFIRMED | 只读器件 ID 与一路 LDO，不做充电相关部分 |
 | R6 | MTKAIF v4 lane 校准失败表现为"有时钟无声" | SOURCE CONFIRMED | 严格按 `#L355` 的 42 相位循环复刻，并把每次 phase 结果打进日志 |
-| R7 | 不能套用 MT6789 的 PMIC/时钟序列 | SOURCE CONFIRMED（`x9/README.md` 明令） | 每个 MT6993 寄存器值都从本 dts/驱动取证 |
+| R7 | 不能套用 MT6789 的 PMIC/时钟序列 | SOURCE CONFIRMED（`plj110/README.md` 明令） | 每个 MT6993 寄存器值都从本 dts/驱动取证 |
 | R8 | `coreaudited` 侧沙箱/签名是否放行我们的 HAL 与 UserClient | NOT TESTED | 先只注册 `IOService` 并用测试进程 `IOServiceOpen` 打通，再谈 bundle |
 
 ---
@@ -221,7 +223,7 @@
 ## 13. 未决问题、下一步与文件索引
 
 **未决（需要用户或设备输入）**：
-1. 音频里程碑在 X9 路线里排在什么位置（当前 `x9/README.md` 把它与 storage/scanout/GPU/input/wireless 并列在未实现）；
+1. 音频里程碑在 PLJ110 路线里排在什么位置（当前 `plj110/README.md` 把它与 storage/scanout/GPU/input/wireless 并列在未实现）；
 2. 是否接受"先做 A 阶段（无 DSP）、把 B 阶段当作后续优化"的取舍 —— 我的建议是接受；
 3. R1/R2 两个实验是否允许在设备上做一次只读探测（不写分区、不改引导）。
 

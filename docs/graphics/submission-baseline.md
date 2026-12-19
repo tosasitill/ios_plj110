@@ -1,5 +1,7 @@
 # Submission Baseline and Optimization Boundary (Task 6)
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 Status date: 2026-11-02. Revision under construction: 230 (`feat/G1Ultra`, HEAD
 `5b3caad`). No device run, no kernel, PanVK, ABI, cache-plan or fence change.
 
@@ -10,10 +12,10 @@ set → cache precision → fence wait → before/after comparison, with one mai
 variable changed at a time. Two facts constrain this increment:
 
 1. The submission is synchronous by contract. `render_submit()`
-   (`SweetX9RenderEngine.inc:269`) performs cache maintenance, address-space
+   (`PLJ110RenderEngine.inc:269`) performs cache maintenance, address-space
    install, doorbell, fence polling and suspend/detach inside one call, and the
    PanVK backend requires `completed_id == submission_id`
-   (`X9PanVKMemory.c:318`). There is no completion object to queue behind until
+   (`PLJ110PanVKMemory.c:318`). There is no completion object to queue behind until
    the ABI v2 design from Task 2 is implemented.
 2. Every remaining step changes kernel synchronization. Without a device
    baseline, a "faster" claim would violate the spec's prohibition on
@@ -63,7 +65,7 @@ Missing relative to §6.7:
 
 ## 3. What was added (`BUILD VERIFIED`)
 
-`x9/metal/General/NativeBridgeMetalFrontend.mm`:
+`plj110/metal/General/NativeBridgeMetalFrontend.mm`:
 
 | Location | Change |
 |---|---|
@@ -72,7 +74,7 @@ Missing relative to §6.7:
 | `:1162` | `didSchedule` records commit → scheduled latency in `gTimeQueue`. |
 | `:1238-1250` | `commit` records in-flight depth after insertion and times `nmb_command_buffer_commit` in `gTimeSubmit` (failed commits included). |
 | `:2045-2053` | Telemetry rows: `G ctc … p50/p95/p99`, `T submit`, `T queue`, `Q inflight`. |
-| `:106-138` | Rev 231 opt-in reader: exact boot token `x9_telemetry=1` or its 3-byte alias `x9t`; every 120 completions logs the table on a utility queue as `X9 METAL <row>`. Off by default. |
+| `:106-138` | Rev 231 opt-in reader: exact boot token `plj110_telemetry=1` or its 3-byte alias `plj110t`; every 120 completions logs the table on a utility queue as `PLJ110 METAL <row>`. Off by default. |
 | `:1290-1293` | `completed()` triggers the reader after its own bookkeeping, outside the scoped commit lock. |
 
 Percentiles are deliberately reported as `<=`: the value is the upper edge of
@@ -89,40 +91,40 @@ Correction after the first rev 230 boot log (2026-11-02): the table was not
 streamed anywhere. `native_bridge_metal_telemetry` and
 `native_bridge_metal_status` are exported by the bundle, but neither the kernel
 overlay nor any userspace tool in this repository called them, and the frozen
-XNU tree contains no reference either. `X9 RENDER timing` is a different,
+XNU tree contains no reference either. `PLJ110 RENDER timing` is a different,
 kernel-side series emitted by `render_submit`; it is real and was captured, but
 it does not contain the `G`/`T`/`Q` rows.
 
-Rev 231 adds the reader in the plugin: exact boot token `x9_telemetry=1` (short
-alias `x9t`, because the payload has only ~5 spare boot-arg bytes), one table
+Rev 231 adds the reader in the plugin: exact boot token `plj110_telemetry=1` (short
+alias `plj110t`, because the payload has only ~5 spare boot-arg bytes), one table
 every 120 completed command buffers, logged on a utility queue. With the token
 absent the reader never runs. Userspace baseline state remains `NOT COLLECTED`
 until a rev 231 boot with the token is captured.
 
-1. Boot the candidate with `x9t`, leave the desktop idle for 60 s.
+1. Boot the candidate with `plj110t`, leave the desktop idle for 60 s.
 2. Open/close Control Center and one app.
-3. Capture the `X9 RENDER timing`, `X9 RENDER cache`, and `Q timing` rows.
+3. Capture the `PLJ110 RENDER timing`, `PLJ110 RENDER cache`, and `Q timing` rows.
 4. Use at least one continuous 5-minute session; compare P95/P99, not means.
 
 The expected rows are:
 
 ```text
-X9 SUBMIT  G ctc n=… p50<=…us p95<=…us p99<=…us max=…ms
-X9 SUBMIT  T submit n=… p95<=…us max=…ms
-X9 SUBMIT  T queue n=… p95<=…us max=…ms
-X9 GPU     Q inflight max=… now=…
-X9 CACHE   X9 RENDER cache: … pre_bytes_avg=… post_bytes_avg=…
+PLJ110 SUBMIT  G ctc n=… p50<=…us p95<=…us p99<=…us max=…ms
+PLJ110 SUBMIT  T submit n=… p95<=…us max=…ms
+PLJ110 SUBMIT  T queue n=… p95<=…us max=…ms
+PLJ110 GPU     Q inflight max=… now=…
+PLJ110 CACHE   PLJ110 RENDER cache: … pre_bytes_avg=… post_bytes_avg=…
 ```
 
 ## 5. Ordered plan for steps 2–6 (`NOT IMPLEMENTED`)
 
 | Step | Current blocker | Entry criterion | Change site |
 |---|---|---|---|
-| 2 Lock split | one `metal_service_lock` covers owner, cache, submit and wait; display only TryLocks it | baseline P95 + lock-hold accounting | `SweetX9CSF.cpp:657`, `SweetX9RenderEngine.inc` |
-| 3 Submission queue | submit is synchronous; PanVK rejects a job unless it already completed | ABI v2 `SubmitAsync/FenceWait/Query` (Task 2 design, not implemented) | `SweetX9RenderEngine.inc:269`, `X9PanVKMemory.c:318` |
-| 4 Resource set | kernel maintains all mapped resources, not the current stream's set | per-submission read/write set from PanVK | `SweetX9RenderEngine.inc:344-480`, `X9PanVKSubmitPlan.c` |
-| 5 Cache precision | current plan is the exact union of all GPU mappings; correct but broad | resource-set tracking plus device validation of every transition | `X9RenderCachePlan.inc`, `X9RenderMemory.cpp` |
-| 6 Fence wait | kernel polls a private fence page with bounded deadlines; no completion interrupt path | confirm CSF interrupt availability for this hardware | `SweetX9RenderEngine.inc:447-467` |
+| 2 Lock split | one `metal_service_lock` covers owner, cache, submit and wait; display only TryLocks it | baseline P95 + lock-hold accounting | `PLJ110CSF.cpp:657`, `PLJ110RenderEngine.inc` |
+| 3 Submission queue | submit is synchronous; PanVK rejects a job unless it already completed | ABI v2 `SubmitAsync/FenceWait/Query` (Task 2 design, not implemented) | `PLJ110RenderEngine.inc:269`, `PLJ110PanVKMemory.c:318` |
+| 4 Resource set | kernel maintains all mapped resources, not the current stream's set | per-submission read/write set from PanVK | `PLJ110RenderEngine.inc:344-480`, `PLJ110PanVKSubmitPlan.c` |
+| 5 Cache precision | current plan is the exact union of all GPU mappings; correct but broad | resource-set tracking plus device validation of every transition | `PLJ110RenderCachePlan.inc`, `PLJ110RenderMemory.cpp` |
+| 6 Fence wait | kernel polls a private fence page with bounded deadlines; no completion interrupt path | confirm CSF interrupt availability for this hardware | `PLJ110RenderEngine.inc:447-467` |
 
 Each row is a separate change with its own revert. None may be combined with
 another until the previous one has device data.

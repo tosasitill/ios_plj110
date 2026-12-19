@@ -1,6 +1,8 @@
-# ios_plj110 · 在 OPPO Find X9 上运行 iOS 27
+# ios_plj110 · 在 PLJ110 上运行 iOS 27
 
-面向 **OPPO Find X9（PLJ110，天玑 MT6993）** 的系统移植实验。当前方向（2026-12-07 拍板）：
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
+
+面向 **PLJ110（天玑 MT6993）** 的系统移植实验。当前方向（2026-12-07 拍板）：
 **iOS 27（24A446）+ NativeMetal V2 直达架构**——着色器经 AIR → NIR → IR3 → PM4 直达 Mali，
 零 metal2vulkan / Vulkan。设备身份 D93（iPhone17,1），画布 1254×2760 原生像素 1:1 整数放大，
 不等比拉伸。旧 iOS 16 / metal2vulkan 线仅作历史参考保留，不再是主线。
@@ -54,33 +56,34 @@ Action Button（左侧 Snap Key 映射，GPIO14）、UFS bounce 扩 2 MiB、DDR 
 - **在主树直接改，不新建 worktree、不新建分支**（2026-12-17 约定），只有明确要求并行隔离时才建。
 - **只刷 `boot_b`**。不改 slot A、bootloader、GPT、modem、persist，不 set_active。
   刷机/重启前核对镜像身份与当前槽位，不盲刷。
-- **patch 镜像教训**：被 patch 携带的文件（如 `sweet_amfi.c` 经 `0004-x9-sweet.patch`）
+- **patch 镜像教训**：被 patch 携带的文件（如 `plj110_amfi.c` 经 `0004-plj110.patch`）
   改源码必须同步改 patch，否则修复不进镜像、prepare 还会失败。构建前在 prepared tree /
   候选清单里查修复标记，不只看工作区 diff。
-- **蓝牙候选污染**：`x9/kernel/generated/x9_bt_root.inc` 若存在会污染普通内核构建，
+- **蓝牙候选污染**：`plj110/kernel/generated/plj110_bt_root.inc` 若存在会污染普通内核构建，
   普通构建前检查并移走。
-- **boot 配置**：内核变体构建必须用 radio boot-device 配置；默认 `x9/build/boot.json`
+- **boot 配置**：内核变体构建必须用 radio boot-device 配置；默认 `plj110/build/boot.json`
   会静默丢掉 radio 配置（modem、双卡、相机、Wi-Fi）。
 - **Mac 环境**：构建在 Mac 上做。非登录 shell 的裸 `python3` 是系统 3.9 且缺 lz4，
   用 `/opt/homebrew/opt/python@3.15/bin/python3.15`（或框架版 python3.13）；
   PATH 需含 LLVM；主机单测需 SDK shim（`c++` 指向 MacOSX26.5.sdk），
   否则默认 CLT SDK 链接报错是环境问题、不是回归。
 - **日志提取**：手机切 Android + adb 授权后，Mac 上跑
-  `.local/x9/tools/extract_unified_logs.py --list` 列时间戳、`--since <UTC>` 只读拉取并解码。
+  `.local/plj110/tools/extract_unified_logs.py --list` 列时间戳、`--since <UTC>` 只读拉取并解码。
 - **密钥红线**：APNs p12 及任何含私钥的生成文件/镜像绝不提交、绝不外传；
   含私钥的生成头必须保持 gitignored。
-- **命名**：仓库存在 sweet / x9 等命名混层问题，命名规范化审计进行中；
-  在规范定稿前不要擅自批量改名（boot 参数、日志前缀、patch 文件名改名会断兼容）。
+- **命名**：全面 PLJ110 命名重写进行中，规范见 [NAMING.md](NAMING.md)；B1 文档已先行，
+  代码/目录按 B2–B13 分批迁移。不要在批次外擅自批量改名（boot 参数、日志前缀、
+  patch 文件名改名会断兼容，须生产者/消费者同批）。
 
-构建入口与命令见 [x9/build/PLJ.md](x9/build/PLJ.md)；长期规则见 [AGENTS.md](AGENTS.md)；
+构建入口与命令见 [plj110/build/PLJ110.md](plj110/build/PLJ110.md)；长期规则见 [AGENTS.md](AGENTS.md)；
 当前状态与下一步见 [NOTES.md](NOTES.md)（与本页冲突时以更新日期更近者为准，并回头修正旧页）。
 
 ## 源码与来源
 
 | 路径 | 内容 |
 | --- | --- |
-| [plj](plj) | iOS 27 构建与真机测试入口，见 [x9/build/PLJ.md](x9/build/PLJ.md) |
-| [x9/](x9/README.md) | 全部移植代码：[内核 overlay](x9/kernel/README.md)、[XNU 补丁](x9/xnu/README.md)、[图形](x9/metal/NativeV2/README.md)、[基带](x9/baseband/README.md)、[相机](x9/camera/README.md)、[媒体](x9/hevc/)、[工具](x9/tools/) |
+| [plj110](plj110) | iOS 27 构建与真机测试入口，见 [plj110/build/PLJ110.md](plj110/build/PLJ110.md) |
+| [plj110/](plj110/README.md) | 全部移植代码：[内核 overlay](plj110/kernel/README.md)、[XNU 补丁](plj110/xnu/README.md)、[图形](plj110/metal/NativeV2/README.md)、[基带](plj110/baseband/README.md)、[相机](plj110/camera/README.md)、[媒体](plj110/hevc/)、[工具](plj110/tools/) |
 | [docs/](docs/README.md) | 按主题归档的研究与设计（多为带日期的历史记录，不是当前状态） |
 | [NOTES.md](NOTES.md) | 当前交接：状态、固定输入、下一步 |
 | [AGENTS.md](AGENTS.md) | 工作约定与设备安全规则 |

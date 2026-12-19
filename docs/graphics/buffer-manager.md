@@ -1,5 +1,7 @@
 # Buffer Manager — Task 5
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 - Date: 2026-11-02
 - Branch / HEAD: `feat/G1Ultra` / `5b3caad` (working tree carries Task 3–5)
 - Task: Task 5 (P3). Establish one metadata/lifecycle description for IOSurface,
@@ -23,7 +25,7 @@ imported, wrapped and referenced by command buffers:
 IOSurface / host pointer / Metal allocation
                   │
                   ▼
-        X9BufferManager (metadata + lifecycle)
+        PLJ110BufferManager (metadata + lifecycle)
           │         │          │
       CPU view   GPU view   Display view (API only)
           │         │          │
@@ -42,7 +44,7 @@ calls the same `nmb_*` bridge and native ABI functions as before.
 
 ## 2. Data model
 
-`x9/metal/General/X9BufferManager.h`:
+`plj110/metal/General/PLJ110BufferManager.h`:
 
 | Field | Meaning | Source in this implementation |
 |---|---|---|
@@ -58,7 +60,7 @@ calls the same `nmb_*` bridge and native ABI functions as before.
 This is the spec §5.2 model mapped onto facts this layer actually has; unknown
 fields stay zero rather than guessed.
 
-Lifecycle (`X9BufferLifecycle`) keeps GPU and display use separate, as §5.4
+Lifecycle (`PLJ110BufferLifecycle`) keeps GPU and display use separate, as §5.4
 requires:
 
 | Field | Meaning |
@@ -81,14 +83,14 @@ so handle reuse after release cannot silently inherit stale metadata.
 
 | Function | Contract |
 |---|---|
-| `x9_buffer_register` | Add a root or view; refuses key 0, unknown kind, >3 planes, duplicate, OOM |
-| `x9_buffer_unregister` | Remove now, or mark retired if refs are held |
-| `x9_buffer_gpu_acquire` / `_release` | Track a GPU-use interval; release marks `complete` at zero |
-| `x9_buffer_display_acquire` / `_release` | Track a scanout interval; release marks `released` at zero |
-| `x9_buffer_describe` | Copy descriptor + lifecycle to the caller |
-| `x9_buffer_live_count` | Number of non-retired entries |
+| `plj110_buffer_register` | Add a root or view; refuses key 0, unknown kind, >3 planes, duplicate, OOM |
+| `plj110_buffer_unregister` | Remove now, or mark retired if refs are held |
+| `plj110_buffer_gpu_acquire` / `_release` | Track a GPU-use interval; release marks `complete` at zero |
+| `plj110_buffer_display_acquire` / `_release` | Track a scanout interval; release marks `released` at zero |
+| `plj110_buffer_describe` | Copy descriptor + lifecycle to the caller |
+| `plj110_buffer_live_count` | Number of non-retired entries |
 
-All calls are advisory. The implementation (`X9BufferManager.c:42-142`) returns
+All calls are advisory. The implementation (`PLJ110BufferManager.c:42-142`) returns
 `false` on a miss and never asserts, blocks on rendering, or touches resource
 lifetime. A metadata failure cannot refuse a Metal resource.
 
@@ -98,7 +100,7 @@ small and freed at unregister; there is no per-frame allocation.
 
 ## 4. Integration points
 
-`x9/metal/General/NativeBridgeMetalFrontend.mm`:
+`plj110/metal/General/NativeBridgeMetalFrontend.mm`:
 
 | Point | Line | Action |
 |---|---|---|
@@ -152,7 +154,7 @@ These are explicit gaps, not silent assumptions.
   are the same as Task 4.
 - **Fences/submission**: untouched; the GPU-ref interval is bookkeeping only and
   does not signal, wait or order anything.
-- **Native ABI**: no `X9RenderABI.h` change, no new selector, no manifest change.
+- **Native ABI**: no `PLJ110RenderABI.h` change, no new selector, no manifest change.
 - **Display**: untouched; no scanout path is claimed.
 
 ## 7. Verification
@@ -160,18 +162,18 @@ These are explicit gaps, not silent assumptions.
 `BUILD VERIFIED` for the userspace bundle only:
 
 ```
-python3 x9/build/scripts/build-general-metal.py --revision 230
+python3 plj110/build/scripts/build-general-metal.py --revision 230
   native boundary clean (metal): 27 sources
   Generic Metal runtime and iOS16 bundle compiled/linked/signed; ...
 ```
 
-- `X9BufferManager.c` compiles with `-std=c11 -Wall -Wextra -Werror`.
-- `nm` on `X9GeneralMetal230.bundle/X9GeneralMetal` shows the eight
-  `_x9_buffer_*` functions defined; the frontend object's only new undefined
+- `PLJ110BufferManager.c` compiles with `-std=c11 -Wall -Wextra -Werror`.
+- `nm` on `PLJ110GeneralMetal230.bundle/PLJ110GeneralMetal` shows the eight
+  `_plj110_buffer_*` functions defined; the frontend object's only new undefined
   symbols are those five used functions.
 - No new IOKit, display or XNU-VM reference; the boundary check passes with the
   two new sources included.
-- The two `X9FrameCapture.inc:147,148` warnings are pre-existing.
+- The two `PLJ110FrameCapture.inc:147,148` warnings are pre-existing.
 
 `NOT TESTED`: no install, boot or device run. The lifecycle has not been observed
 against real GPU completion or display scanout.
@@ -179,7 +181,7 @@ against real GPU completion or display scanout.
 ## 8. Limits and next steps
 
 1. The shadow and display kinds are defined but unused (§5.1, §5.3).
-2. `x9_buffer_live_count`/`describe` have no consumer yet; they exist so a later
+2. `plj110_buffer_live_count`/`describe` have no consumer yet; they exist so a later
    instrumentation or display-task caller can query without new plumbing.
 3. The registry does not participate in memory reclamation; the rule "only
    recycle after every consumer releases" is still enforced by the existing

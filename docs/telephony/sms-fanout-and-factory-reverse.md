@@ -1,5 +1,7 @@
 # SMS 通知 fanout 与同 Model factory 分流
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 结论与范围
 
 本轮是静态取证进展，**不是完整通话短信验收**，没有生产代码改动。
@@ -11,7 +13,7 @@
 
 基线 main/origin：`9e25175ba3fa1407d6ea520e3a59d35ff5cc0efd`；功能分支：`feat/sms-retrieve-retirement`。原件为既有 20H392 CommCenter，UUID `20b0ce28-18a1-3eea-aa2d-ef53e33c039a`。它证明原件静态路径，**不证明当前设备加载或执行该路径**。
 
-私有原字节、采样记录、命令和派生产物全部留在 gitignored `x9/out/sms-retrieve-retirement-20261116/`，下文路径以此目录为基准。未新采设备、挂载、读数据库或改共享输入。
+私有原字节、采样记录、命令和派生产物全部留在 gitignored `plj110/out/sms-retrieve-retirement-20261116/`，下文路径以此目录为基准。未新采设备、挂载、读数据库或改共享输入。
 
 ## Evidence → Finding → Path
 
@@ -92,7 +94,7 @@ getter 返回对象 `+174/u8==0` 时返回 empty pair；非零才构造新 objec
 
 复核同 input→effect：先看 envelope 的 key/data proof，再看 inner invoke 的字段覆盖，最后看 predicate slot/body、subscription 分支和 exact send import。factory 分流则从旧 constructor 的 supplied pair、原 slot→新 wrapper→ctor own-copy→RTTI 顺序核查。`recover-terminal-subset.py` 展示仅用保存 raw 恢复的具体过程。
 
-上述 reader 拒绝覆盖现有输出和已缓存函数。需要独立新采时应另建 `x9/out/` case、调整 reader/runner 的固定输出路径并保存新 argv/exit；**本轮没有重放已闭采样或执行测试向量**。
+上述 reader 拒绝覆盖现有输出和已缓存函数。需要独立新采时应另建 `plj110/out/` case、调整 reader/runner 的固定输出路径并保存新 argv/exit；**本轮没有重放已闭采样或执行测试向量**。
 
 ## 下一步与未完成项
 
@@ -100,4 +102,4 @@ getter 返回对象 `+174/u8==0` 时返回 empty pair；非零才构造新 objec
 2. handler 的同 notification Operation ID→同 MessageCenterModel `+60` 内存 map 的取件、reply 与退休；保持 SIM slot、PDU u16 ID、Operation u32 ID、GUID/RowID/native epoch 分离。
 3. 真实 app 收件及 GUID→成功 record/COMMIT/重开、MT 物理 ACK/MO 对端；CALL 逐动作 record/Client/UUID/epoch 与独立双向媒体仍需完成。
 
-本轮无 kernel/host 编译、测试/人工向量、CI run、boot pack、设备/ADB/mailbox/mount/数据库/分区操作，亦无构建后二次产物检查。2026-11-16 时点的最新有效 kernel 是完整输入 `41deaefb` 的 `x9/out/x9-call-end-native-owner-20261116/kernel.development.sweet`（该产物大多已在 2026-12-15 清理 `x9/out` 时删除）；本轮不重编、不改名，也不把它称为完整验收镜像。
+本轮无 kernel/host 编译、测试/人工向量、CI run、boot pack、设备/ADB/mailbox/mount/数据库/分区操作，亦无构建后二次产物检查。2026-11-16 时点的最新有效 kernel 是完整输入 `41deaefb` 的 `plj110/out/plj110-call-end-native-owner-20261116/kernel.development.plj110`（该产物大多已在 2026-12-15 清理 `plj110/out` 时删除）；本轮不重编、不改名，也不把它称为完整验收镜像。

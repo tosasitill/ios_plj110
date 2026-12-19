@@ -1,8 +1,10 @@
 # iPhone X / 20H392 的控制中心与 5G SA 逻辑
 
+> 命名横幅（2026-12-19，B1）：本文为历史记录，结论与时点不变；命名 token 已按 [NAMING.md](../../NAMING.md) 机械更新为 PLJ110（引用的日志/符号/路径名同步改名），原文见 git 历史，旧名反查见 NAMING.md §2。功能状态口径以根 README 的 2026-12-18 r2156 三级分级为准，不因改名升级。
+
 ## 结论与范围
 
-**不能由“根盘来自 iPhone X IPSW”推出“X9 永远不能用 5G SA”。**
+**不能由“根盘来自 iPhone X IPSW”推出“PLJ110 永远不能用 5G SA”。**
 本地 iOS 16.7.16 / 20H392 的 **arm64** 用户态保留了 5G/SA 的 API、
 QMI 注册解析和 SA 设置命令。之前 NOTES 中“CommCenter 没有 5G 概念”的判断撤回。
 
@@ -13,12 +15,12 @@ MT6993 基带 + 自编译兼容层 + iPhone X 用户态，不是原装 iPhone X�
 
 范围：只读本地已提取 Mach-O、根盘快照 dyld cache、现有 USB 日志和桥接源码。
 初次分析没有接触设备、改 Apple 二进制、编译、CI、上机或修改蜂窝策略。
-后续获用户同意,在独立 `x9-nrsa` 分支准备了桥接/用户态实验副本并本地构建,见文末;仍未操作设备。
+后续获用户同意,在独立 `plj110-nrsa` 分支准备了桥接/用户态实验副本并本地构建,见文末;仍未操作设备。
 源码观察基线为 `137ba97`；该提交在本轮分析期间由其他工作更新，不属于本轮修改。
 
 ## Evidence → Finding → Path
 
-证据目录：`.local/x9/work/cc-5gsa-20H392/`，不入 git。
+证据目录：`.local/plj110/work/cc-5gsa-20H392/`，不入 git。
 以下地址均为 **20H392 未 slide 的 VM address**，不是文件偏移。
 源文件哈希未新计算（content_hash=n/a）；使用 LC_UUID、根盘 SystemVersion
 以及四处目标代码与快照原 cache 的逐字节一致性确认来源，详见 `provenance.txt`。
@@ -30,7 +32,7 @@ MT6993 基带 + 自编译兼容层 + iPhone X 用户态，不是原装 iPhone X�
 | E2 | `CoreTelephony.symbols`、`ct-get-supports-sa.asm` | F2：SA API 有实际 XPC 调用路径，不是只有常量。 |
 | E3 | `nr-sysinfo-response.asm`、`nr-indication.asm`、`qmi-enable-sa.asm` | F3：QMI 驱动有 NR System Info 解析与 SA 命令构造代码。 |
 | E4 | `nr-registration-gates.asm`、`radio-personality-ctor.asm` | F4：NR 分支受 personality 和输入有效性门控。 |
-| E5 | `~/167.txt:6301,12713–12714`、`~/168.txt:4050,9056–9057`；`X9QMIAT.inc` 的 `x9q_nas` | F5：MTK 曾注册 SA；桥 NR 信息不完整；当前镜像主动限定 LTE。 |
+| E5 | `~/167.txt:6301,12713–12714`、`~/168.txt:4050,9056–9057`；`PLJ110QMIAT.inc` 的 `plj110q_nas` | F5：MTK 曾注册 SA；桥 NR 信息不完整；当前镜像主动限定 LTE。 |
 
 F1–F4 为高置信度静态发现，severity=n/a_re，status=confirmed-static。
 F5 的注册与 LTE-only 为日志确认，NR 信息缺失为源码/既有消息形状确认；
@@ -79,7 +81,7 @@ F5 的注册与 LTE-only 为日志确认，NR 信息缺失为源码/既有消息
 - `GsmRadioPersonality` 构造器会按硬件配置在部分分支设置 +0x121；例如
   `0x1f036d6c4` 写 1。因此“二进制含 NR 代码”与“D22 当前能进 NR 分支”是两回事。
   **没有读取设备上该对象。后续已离线求值D22构造分支,返回时该位为0;仍不能把它当作设备实测。**
-- 初次分析时的 `x9q_nas` 对 NR 只给 **0x4A 的三字节 Service Status**；只在 LTE 注册时
+- 初次分析时的 `plj110q_nas` 对 NR 只给 **0x4A 的三字节 Service Status**；只在 LTE 注册时
   生成 **0x19 LTE System Info**，没有生成 **0x4B NR System Info**。
   所以 167 中“SA 时不推进、LTE 后推进”的差异不能用于证明 NR 解析代码不存在。
 - ic/id 沿用 `AT+ERAT=3`，主动 LTE-only；这个限制是实验策略，不是 IPSW 能力结论。
@@ -93,7 +95,7 @@ F5 的注册与 LTE-only 为日志确认，NR 信息缺失为源码/既有消息
 
 建议保留 LTE 基线，另做最小 SA 分支，而不是先换整套 iPhone 14 Pro IPSW：
 
-1. 定位/观察 +0x121 的 D22 初始化及消费者，确认能否只向兼容层暴露真实 X9 NR 能力；
+1. 定位/观察 +0x121 的 D22 初始化及消费者，确认能否只向兼容层暴露真实 PLJ110 NR 能力；
    不改整机身份来顺带开启一堆未实现功能。
 2. 从真实 MTK 状态补 NR System Info、信号、RAT/SA 策略的双向映射；
    对未获取的 TAC/cell 等标 invalid，不把 NR 伪报成 LTE。
@@ -103,11 +105,11 @@ F5 的注册与 LTE-only 为日志确认，NR 信息缺失为源码/既有消息
 
 ## 离线复核
 
-在仓库根运行；Python 需 capstone；原始提取目录和 `/tmp/x9root` 快照需仍存在。
+在仓库根运行；Python 需 capstone；原始提取目录和 `/tmp/plj110root` 快照需仍存在。
 私有脚本仅用于本地解码，没有包含 Apple 二进制或设备身份。
 
 ```bash
-E=.local/x9/work/cc-5gsa-20H392
+E=.local/plj110/work/cc-5gsa-20H392
 python3 -I "$E/macho_evidence.py" dis 0x209d599e0 0x140
 python3 -I "$E/macho_evidence.py" dis 0x1881b8170 0x19c
 python3 -I "$E/macho_evidence.py" dis 0x1f1b0890c 0x78
@@ -115,10 +117,10 @@ python3 -I "$E/macho_evidence.py" dis 0x1f1afc288 0x280
 python3 -I "$E/macho_evidence.py" dis 0x1f191cdf8 0x178
 rg -n 'NAS registration|NAS SysInfo|LTE-only' ~/167.txt ~/168.txt
 rg -n 'p.tlv\(0x19|p.tlv\(0x4a|p.tlv\(0x4b' \
-  x9/kernel/src/iokit/Kernel/arm/X9QMIAT.inc
+  plj110/kernel/src/iokit/Kernel/arm/PLJ110QMIAT.inc
 ```
 
-## 获准实施后的离线候选（`x9-nrsa` / `dde26eb`）
+## 获准实施后的离线候选（`plj110-nrsa` / `dde26eb`）
 
 完整构建/安装边界以整理前 `NOTES.md` 的 **HANDOFF 105-SA** 为准（现已不在 NOTES.md，`git log -S'HANDOFF 105-SA' -- NOTES.md` 可追溯）。
 
@@ -126,7 +128,7 @@ rg -n 'p.tlv\(0x19|p.tlv\(0x4a|p.tlv\(0x4b' \
   `d22-evaluation.txt` 对原始20H392指令做局部执行,得出
   `D22 → Telephony product 0x40 → hardware config 7 → ctor +0x121=0`。
   输入模型和少量外部调用有明确建模;这不是整台iOS仿真或设备内存测量。
-- **E7 → F7 → P5**:`X9QMIAT.inc` 已修正 NR 查询/通知标签,并从
+- **E7 → F7 → P5**:`PLJ110QMIAT.inc` 已修正 NR 查询/通知标签,并从
   `C5GREG + COPS(AcT=11) + CGATT` 生成29字节NR信息;保持未知位置字段invalid。
   Apple解析器 `0x1f194bd78–0x1f194bfdc` 最终消费0x1d字节,与libqmi一致。
 - **E8 → F8 → P6**:新增 `prepare_nr_registration_cache.py` 只产生离线cache副本,
@@ -138,19 +140,19 @@ rg -n 'p.tlv\(0x19|p.tlv\(0x4a|p.tlv\(0x4b' \
 本地准备命令（必须在独立worktree运行;输出文件必须不存在）:
 
 ```bash
-cd .local/x9/work/ios_plj110-nrsa
-python3 -I x9/tools/prepare_nr_registration_cache.py \
-  --source /tmp/x9root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.31 \
-  --output .local/x9/work/nrsa-20261110/patched-cache/dyld_shared_cache_arm64.31 \
-  > .local/x9/work/nrsa-20261110/cache-patch.json
+cd .local/plj110/work/ios_plj110-nrsa
+python3 -I plj110/tools/prepare_nr_registration_cache.py \
+  --source /tmp/plj110root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.31 \
+  --output .local/plj110/work/nrsa-20261110/patched-cache/dyld_shared_cache_arm64.31 \
+  > .local/plj110/work/nrsa-20261110/cache-patch.json
 ```
 
 已有副本不要覆盖;再次准备需选择新的输出名。精确改动为cache组件偏移
 `0x36ed1b0`: `2900805269820439` → `2920805269420279`。
 此处不是根盘/UFS偏移;部署前还须确认原始字节、实际文件映射和可回退安装方式。
 
-`x9-rev252nr1-md/boot.img` 本地构建成功,插件275不变。
-实验参数 `x9_md_lte=0` 仅取消主动LTE-only,不强制SA;
+`plj110-rev252nr1-md/boot.img` 本地构建成功,插件275不变。
+实验参数 `plj110_md_lte=0` 仅取消主动LTE-only,不强制SA;
 **boot.img不包含上述cache补丁,尚未具备已验证的SA启动/联网链**。
 原LTE镜像和设备根盘均保留。未上机、未执行额外测试套件、无CI run。
 

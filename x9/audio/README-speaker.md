@@ -1,11 +1,13 @@
-# X9 扬声器 / ADSP 音频接口
+# PLJ110 扬声器 / ADSP 音频接口
+
+> 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 扬声器/振动/麦克风均未真机验收（本轮窗口未覆盖实际出声与触感）。下文的准入与主机测试不等于系统路由已选中或已出声。
 
 ## iOS 27 · 24A446：系统播放准入
 
-DSP 后端仍须满足 X9_AUDIO_REQUIRED。PLJ110 的 AP 直驱 DL24 使用独立的 X9AudioGuardedAP，
-仅接受固定后端和双路 TFA 配置。此状态允许尝试 StartIO，不置 X9AudioReady。注册时不启动硬件，
+DSP 后端仍须满足 PLJ110_AUDIO_REQUIRED。PLJ110 的 AP 直驱 DL24 使用独立的 PLJ110AudioGuardedAP，
+仅接受固定后端和双路 TFA 配置。此状态允许尝试 StartIO，不置 PLJ110AudioReady。注册时不启动硬件，
 已有麦克风共享基座时检查租约和故障状态。Start 要求 AP 持有资源、静音预填和双路保护检查。
 开功放前再次核对时钟、过流和欠压保护旁路位及告警，播放时轮询，异常走 stop 静音。
 提交 PCM 统一去直流、衰减和双声道联动限峰，提交失败不推进滤波器状态。
@@ -23,7 +25,7 @@ HAL 只对可用的 GuardedAP 输出报告 spac，表示该路径强制执行上
 ## 历史记录 · 早期音频交接与回退
 
 **2026-11-10 启动回归回退：MIC DMA 与 ADSP（含 AUDIO IRQ）的 FDT/DRAM
-交接已从 shim 的调用链及编译列表移除，不再使用 `X9_ADSP_LOADER` 开关。**
+交接已从 shim 的调用链及编译列表移除，不再使用 `PLJ110_ADSP_LOADER` 开关。**
 保留实现源码供后续分析，但不会链接或执行；三个 ADT ABI placeholder 保持生成时
 的全零值，内核拒绝授予 microphone DMA / DSP shared memory / IRQ topology。
 XNU 入口计算、内核复制、RAM map、GPU/SCP/GPS/Wi-Fi 交接不变；内核及 HAL 音频
@@ -86,8 +88,8 @@ MMU／D-cache 来掩盖问题。目标是减少整棵树的重复工作，不预
 没有新的上机证据前，不标记 loader 回归已修或音频可用。
 
 完整证据和编译边界见 Git 历史中的 BOOT-AUDIO-AUDIT（旧版 NOTES 全文：`git show 27ab81a0:NOTES.md`）。
-原始日志仍在私有 `.local/x9/work/dual-sim-187/boot130-disk-20261110-164549/`；
-只读统计／冻结源码单位对象分析在 `.local/x9/work/audio-loader-audit-20261111/`，不入 git。
+原始日志仍在私有 `.local/plj110/work/dual-sim-187/boot130-disk-20261110-164549/`；
+只读统计／冻结源码单位对象分析在 `.local/plj110/work/audio-loader-audit-20261111/`，不入 git。
 本次仅补文档，无代码修改、构建、CI、测试套件或设备操作。
 
 ## 早期输出链路状态（后端注册前）
@@ -113,29 +115,29 @@ AFE/stream/resource 状态 selector 只返回缓存，不申请硬件资源。
 
 ## 构建
 
-以下为 iOS 16（20H392，`x9/build/build.py` + `boot-device.json`）旧构建流程，不是当前 iOS 27 的构建入口；
-iOS 27 一轮使用 `./plj`，见 [x9/build/PLJ.md](../build/PLJ.md)。
+以下为 iOS 16（20H392，`plj110/build/build.py` + `boot-device.json`）旧构建流程，不是当前 iOS 27 的构建入口；
+iOS 27 一轮使用 `./plj110`，见 [plj110/build/PLJ110.md](../build/PLJ110.md)。
 
 仓库根目录，输出目录必须是新的。当前完整物理接线尚未齐，按单镜像目标
 **暂不执行以下 bundle 构建／签名或完整 kernel 构建命令**；开发阶段只直接 `-c` 编译。
 以下保留为接线齐后最终构建的入口：
 
 ```sh
-python3 -I x9/audio/build.py --out x9/out/speaker-hal-<unique-name>/audio
+python3 -I plj110/audio/build.py --out plj110/out/speaker-hal-<unique-name>/audio
 
 # 完整 kernel 构建会自行构建、签名并嵌入 speaker HAL，无需先执行上一条。
 PATH=/opt/homebrew/opt/llvm@22/bin:$PATH \
-python3 -I x9/build/build.py kernel \
-  --boot-config x9/build/boot-device.json --name speaker-<unique-name>
+python3 -I plj110/build/build.py kernel \
+  --boot-config plj110/build/boot-device.json --name speaker-<unique-name>
 ```
 
-输出 `audio/X9Audio.driver`、`audio/audioctl`（iOS 16 arm64、adhoc 签名）
-和 `kernel.development.sweet`。独立 HAL 构建只有显式 `--embed` 才生成资源；
+输出 `audio/PLJ110Audio.driver`、`audio/audioctl`（iOS 16 arm64、adhoc 签名）
+和 `kernel.development.plj110`。独立 HAL 构建只有显式 `--embed` 才生成资源；
 完整 kernel 入口自动传入该参数，嵌入的是当次构建签名后的完整四文件 bundle，
 不是旧缓存中的单个 Mach-O。`audioctl` 不嵌入镜像；
 `audio/speaker-build.json` 记录内容身份和文件摘要，不推断 runtime backend 已注册。
 这不会重建 Metal 插件或修改设备。
-启动参数 `x9_audio=1` 仅发布音频服务；`=2` 还注册板级 ADSP core0 transport，
+启动参数 `plj110_audio=1` 仅发布音频服务；`=2` 还注册板级 ADSP core0 transport，
 但不在开机时上电／SMC。默认关闭。
 打包 boot 时必须沿用最新完整参数，不能拿缺 Wi-Fi／蜂窝校准的默认配置替换。
 
@@ -157,7 +159,7 @@ audioctl play /var/tmp/stereo-48000-s16le.pcm
 不会等 DMA 队列耗尽才停。最后不足一个 period 的内容按 stereo frame 计数，
 残缺 stereo frame 拒绝。5 秒无进度会停流；内核独立的 10 ms 游标／低水位
 保护可能更早停流。未实现的物理后端会立即拒绝播放。
-HAL 原生发现位置是 **`/System/Library/Audio/Plug-Ins/HAL/X9Audio.driver`**，
+HAL 原生发现位置是 **`/System/Library/Audio/Plug-Ins/HAL/PLJ110Audio.driver`**，
 不是 `/Library/Audio/Plug-Ins/HAL`。首次根盘写入及启用发布必须单独确认；
 本构建器只构建／签名／嵌入，不安装、不写 root、不覆盖 Apple `VirtualAudio.plugin`。
 尚未验证 20H392 原生路由层是否选中本 HAL，
@@ -165,25 +167,25 @@ HAL 原生发现位置是 **`/System/Library/Audio/Plug-Ins/HAL/X9Audio.driver`*
 
 ### 最终镜像的完整 HAL 资源与受控发布（阶段40）
 
-完整 kernel 构建先生成 `kernel/generated/x9_speaker_hal.inc`（不入 git），
-再编译独立 `x9_speaker_hal.o` 资源对象。资源声明和 PID1 installer 分离；
+完整 kernel 构建先生成 `kernel/generated/plj110_speaker_hal.inc`（不入 git），
+再编译独立 `plj110_speaker_hal.o` 资源对象。资源声明和 PID1 installer 分离；
 没有当次完整 signed manifest 时不能链接完整 kernel，不使用空资源或成功 stub。
-四个文件严格为 `Info.plist`、`LICENSE.UniXNU`、`X9Audio`、
+四个文件严格为 `Info.plist`、`LICENSE.UniXNU`、`PLJ110Audio`、
 `_CodeSignature/CodeResources`，拒绝 symlink／额外 entry／空文件，总量上限512KiB。
 内容身份为按上述顺序拼接每项 `name ASCII + NUL + size LE64 + SHA256(file)`
 后的SHA256；完整资源以原子替换方式生成。
 
-**额外开关 `x9_speaker_hal` 默认1（内核默认开启，`x9_speaker_hal=0` 关闭），且要求 `x9_audio=1` 或 `2`；iOS 27 启动配置已默认 `x9_audio=1 x9_speaker_hal=1`。**
-现有 `x9_audio` 参数不会自动安装 speaker HAL；没有修改默认 boot-config。
+**额外开关 `plj110_speaker_hal` 默认1（内核默认开启，`plj110_speaker_hal=0` 关闭），且要求 `plj110_audio=1` 或 `2`；iOS 27 启动配置已默认 `plj110_audio=1 plj110_speaker_hal=1`。**
+现有 `plj110_audio` 参数不会自动安装 speaker HAL；没有修改默认 boot-config。
 获确认后，PID1才在可写原生UFS根盘上，将当次四文件写入
-`/private/var/x9/speaker/<identity>/hal/X9Audio.driver` 并只读 union 到原生发现目录。
+`/private/var/plj110/speaker/<identity>/hal/PLJ110Audio.driver` 并只读 union 到原生发现目录。
 一 boot 仅一次发布尝试；同内容文件校验复用，不截断已有不同文件。
 首次写入前检查完整manifest／逐文件摘要／source身份及零尾；逐层目录资格检查
 拒绝非root所有权／可被其他用户写入的祖先，不在不合格目录下创建后续内容，
 也不修改共享目录权限。完整private bundle目录必须root:wheel／0755且无额外entry。
 
 发布前捕获实际可见原生 HAL（含既有MIC／haptic union），拒绝已有
-`X9Audio.driver`；发布后逐文件校验完整bundle和所有原native vnode，失败尝试
+`PLJ110Audio.driver`；发布后逐文件校验完整bundle和所有原native vnode，失败尝试
 unmount并再次检查原native view，分别记录首错和rollback结果，不自动重试。
 bindfs例外仅用于实际PID1当前线程、精确source及上述opt-in／UFS条件，不扩大
 普通进程的entitlement。发布不boot DSP、不解静音、不注册backend或设置Ready。
@@ -195,11 +197,11 @@ Python builder只做语法解析。**未执行HAL bundle build／codesign／资�
 
 ## 内核／HAL 契约
 
-`kernel/src/bsd/dev/x9_audio.h` 是双方唯一 ABI 定义：
+`kernel/src/bsd/dev/plj110_audio.h` 是双方唯一 ABI 定义：
 
 | 项目 | 行为 |
 |---|---|
-| 服务 | `X9Audio`，IOResources 上注册 |
+| 服务 | `PLJ110Audio`，IOResources 上注册 |
 | open type 0 | 只读 status；不能 start、stop 或映射 PCM |
 | open type 1 | root／指定音频 daemon 的独占 writer |
 | open type 2 | mode2 的 root 控制会话；不能映射 PCM 或 start 播放，可完成失败后保留的 stop |
@@ -258,7 +260,7 @@ firmware／双PA／AFE combined backend仍无生产注册者，Ready门没有放
 OPPO `mt6993-afe-clk.c` 的 AFE clock 路径依赖 ADSP INFRA／AUDIO，当前板级
 麦克风会借用已开启的 AO／INFRA AP vote，而 ADSP stop 会撤自己的 INFRA vote。
 以前两者只有独立的 `afe_mic_lock`／`board_lock`，无法互相串行化这个借票→撤票窗口。
-`x9_audio_resources.{c,h}` 现在提供同一把**短叶锁＋跨回调 ticket lease**，接在
+`plj110_audio_resources.{c,h}` 现在提供同一把**短叶锁＋跨回调 ticket lease**，接在
 ADSP power_on、麦克风 cold probe／VUL1 start 和 speaker AFE acquire 之前。
 
 | 结果 | 行为 |
@@ -297,8 +299,8 @@ foreign XPU、HWV/PMACK、APLL2、pad、PA、EMI/cache 和 DMA quiesce 检查没
 
 ### 显式接通寄存器电源／时钟与禁用的 OUT4 配置
 
-`x9_speaker_mt6993.c` 现在提供独立的板级窄事务，不注册 speaker AFE 或 playback
-backend。用户完成配套 kernel/tool 部署并以 `x9_audio=2` 启动后，在 **iOS root shell**
+`plj110_speaker_mt6993.c` 现在提供独立的板级窄事务，不注册 speaker AFE 或 playback
+backend。用户完成配套 kernel/tool 部署并以 `plj110_audio=2` 启动后，在 **iOS root shell**
 可显式执行一次：
 
 ```sh
@@ -321,7 +323,7 @@ audioctl resource-status
 | configure | 仅开 HOPPING/F26M 的 bank1 bits0/1 → SMC SIDEBANDS7 → 四个禁用 OUT4 字段；EN 始终0，不写 pads、routes、DL24 地址、DMA、PA 或 APLL |
 | restore | OUT4→base gate 逐字段 masked restore/readback → audio_h／intbus PDN与原 parent → AUDIO AP unvote；确认 PMACK/global/STA/busy off 后才撤自己的 INFRA票 |
 
-OUT4 复用 `x9_speaker_out4.h` 中与实际 engine 相同的 S16／32-bit slot、FS5／relatch10
+OUT4 复用 `plj110_speaker_out4.h` 中与实际 engine 相同的 S16／32-bit slot、FS5／relatch10
 profile，避免诊断配置和播放配置漂移。**只是禁用状态下的寄存器格式验证，不是 48 kHz
 时钟或 I²S 波形证明。**这里只接通 26 MHz 寄存器时钟，没有开启 AUDIO engine／SRAM，
 不做 SRAM request，也不建立 safe PA mute。将来 full provider 仍须补足这些条件。
@@ -345,7 +347,7 @@ APLL2 CON0/CON1/CON3/FENC/TUNER/PCW0/PCW1 仅在 cold admission 后读取 AO 快
 
 `pll-probe` 不是状态查询，不自动运行，不是播放 backend。它替代该 boot 的
 `clock-probe`（或选择下节 `path-probe`），共用同一 AP ticket、cold AUDIO／26M／SMC INIT0＋SIDEBANDS7、
-禁用 OUT4 与恢复流程。必须由用户在配套 kernel／工具已部署且 `x9_audio=2` 的
+禁用 OUT4 与恢复流程。必须由用户在配套 kernel／工具已部署且 `plj110_audio=2` 的
 **iOS root shell** 中显式选择；本轮只有编译结果，以下硬件流程尚未上机执行：
 
 ```sh
@@ -404,7 +406,7 @@ APLL2仍on且OUT4 EN0时接入四字段配置，随后先恢复路由，再恢�
 没有物理AFE/platform/backend注册，不启动播放。**以下设备步骤尚未执行**：
 
 ```sh
-# 配套kernel/tool部署及x9_audio=2启动后，在iOS shell读取软件缓存：
+# 配套kernel/tool部署及plj110_audio=2启动后，在iOS shell读取软件缓存：
 audioctl path-status
 audioctl pll-status
 audioctl clock-status
@@ -421,7 +423,7 @@ audioctl resource-status
 | 字段／阶段 | 行为与边界 |
 |---|---|
 | board admission | 基础clock／PLL准入保持；AFE engine、32 memif、7IN＋7OUT EN全部off；DL24 ON/one-heart/domain与两个SW_CLEAR位必须0；CONN116/117各7个合法route词全0 |
-| shared descriptors | `x9_speaker_dl24.h`同时供板级事务与AFE引擎使用：inactive cowork、DL24 S16 stereo／FS10、PBUF/MIN/MAX编码0、CONN116_2 bit16与117_2 bit17；不是Android当前mixer的运行证明 |
+| shared descriptors | `plj110_speaker_dl24.h`同时供板级事务与AFE引擎使用：inactive cowork、DL24 S16 stereo／FS10、PBUF/MIN/MAX编码0、CONN116_2 bit16与117_2 bit17；不是Android当前mixer的运行证明 |
 | configure | 只修改0x1690 cowork bits8..11、0x46d0普通disabled格式、0x2f08／0x2f28；OUT4／DL24 EN始终0，不写保留route word3 |
 | inherited fields | DL24 BASE_MSB/BASE/END_MSB/END、MEM_UP_MSB/MEM_UP与PAD_TOP只读快照，每次字段变更和恢复前核对未变；其它route词始终空，不清foreign source |
 | restore | 两route→DL24格式→cowork逆序masked恢复；核对四字段（包括不需要写的字段）与全部非自有route/address/control baseline，再恢复PLL、OUT4与基础票；失败保留同一AP ticket |
@@ -490,13 +492,13 @@ fsiz / fsz# 仅在 global/main 暴露。Speaker、Hawking、麦克风各自初�
 
 ```sh
 export SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk
-d=x9/out/r78-audiofix; mkdir -p "$d"
+d=plj110/out/r78-audiofix; mkdir -p "$d"
 cc=/Library/Developer/CommandLineTools/usr/bin/clang
 "$cc" -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined \
-    x9/audio/test_speaker_timeline.c -o "$d/timeline-asan" && "$d/timeline-asan"
+    plj110/audio/test_speaker_timeline.c -o "$d/timeline-asan" && "$d/timeline-asan"
 "$cc" -std=c11 -Wall -Wextra -Werror -fblocks -fsanitize=address,undefined \
-    x9/audio/test_hal_frames.c x9/audio/X9AudioPlugIn.c x9/audio/microphone_plugin.c \
-    x9/haptic/actuator_plugin.c -framework CoreFoundation -framework CoreAudio \
+    plj110/audio/test_hal_frames.c plj110/audio/PLJ110AudioPlugIn.c plj110/audio/microphone_plugin.c \
+    plj110/haptic/actuator_plugin.c -framework CoreFoundation -framework CoreAudio \
     -framework IOKit -o "$d/hal" && "$d/hal"
 ```
 
@@ -510,18 +512,18 @@ cc=/Library/Developer/CommandLineTools/usr/bin/clang
 dflt、sflt 只在输出方向且后端可用时返回 1。不选择系统默认设备，不修改 UID。
 
 构建所用 Xcode 15 MacOSX.sdk 的 AudioServerPlugIn.h:432–437 规定
-kAudioDevicePropertyZeroTimeStampPeriod 至少 10923 帧。X9 的共享 PCM 环为
-65536 帧（SweetX9Audio.cpp:338、353、445），满足下限的最小整除周期是 16384。
+kAudioDevicePropertyZeroTimeStampPeriod 至少 10923 帧。PLJ110 的共享 PCM 环为
+65536 帧（PLJ110Audio.cpp:338、353、445），满足下限的最小整除周期是 16384。
 这只改变已播放帧时间戳的取整周期；PCM 环仍为 256 KiB，DMA 周期 480 帧，
 预填 960–3840 帧，latency、safety offset 与写入边界不变。没有实测声学延迟。
 
 沿用上段 SDKROOT、cc 设置，另建独立测试目录：
 
 ```sh
-d=x9/out/r93-audiohost; mkdir -p "$d"
+d=plj110/out/r93-audiohost; mkdir -p "$d"
 for t in ready timestamp; do
     "$cc" -std=c11 -Wall -Wextra -Werror -fblocks -fsanitize=address,undefined \
-        -fno-sanitize-recover=all "x9/audio/test_speaker_$t.c" -framework CoreFoundation \
+        -fno-sanitize-recover=all "plj110/audio/test_speaker_$t.c" -framework CoreFoundation \
         -framework CoreAudio -framework IOKit -o "$d/$t" && "$d/$t"
 done
 ```
@@ -534,31 +536,31 @@ audiomxd.log 第 380–385 行仅见六个端口，未见 Speaker；第 389、77
 
 ## MTK DSP ABI 与物理后端
 
-`x9_audio_dsp.{c,h}` 已提供独立的 MTK `audio_ipi` 字节编码、解码和 ACK
+`plj110_audio_dsp.{c,h}` 已提供独立的 MTK `audio_ipi` 字节编码、解码和 ACK
 匹配：magic `0x8888`、16 B header、最多 96 B payload、明确 source/target
 4-bit 布局，支持 MSG_ONLY/PAYLOAD以及56B region-index DMA描述符的字节codec，
-不接受用户物理地址。普通`x9_adsp_request`仍拒绝DMA；只有native IPI DMA所有者的
+不接受用户物理地址。普通`plj110_adsp_request`仍拒绝DMA；只有native IPI DMA所有者的
 generation-bound physical guard可以发送。HAL/writeback DMA地址形式仍不支持。
 OPEN/CLOSE/PREPARE/HWPARAM/START/STOP 等 ID 来自 OPPO 协议定义。
-PCM的 OPEN→HWPARAM→PREPARE→START 状态机已在`x9_dsp_pcm`／`x9_dsp_playback`，
+PCM的 OPEN→HWPARAM→PREPARE→START 状态机已在`plj110_dsp_pcm`／`plj110_dsp_playback`，
 但完整AFE、双PA与firmware output authority仍未接齐。外层 mailbox 传输由
-`x9_adsp_transport.{c,h}` 实现，**mode2 已有 ADSP 板级注册者，但默认不执行 MMIO**。
+`plj110_adsp_transport.{c,h}` 实现，**mode2 已有 ADSP 板级注册者，但默认不执行 MMIO**。
 
 ### 接入有界 ADSP mailbox
 
 板级驱动确认固件、时钟／睡眠保护／信号量和独占 mailbox 所有权之后，调用
-`x9_adsp_register_transport()` 提供真实 power/reset/start/wake 回调及 Device-memory
+`plj110_adsp_register_transport()` 提供真实 power/reset/start/wake 回调及 Device-memory
 映射。不能把普通 cacheable 指针或另一消费者仍使用的 pin 交给 transport。
 板级回调必须有界；失败的 `power_on`／`wake_lock` 须完整回滚。
 
 | 内核调用 | 行为与失败边界 |
 |---|---|
-| `x9_adsp_boot(core)` | 真实 halt/reset→清旧 RX→检查 TX 已空→start→等待新 READY，最多 2 秒 |
-| `x9_adsp_request(core, request, reply, timeout_ms)` | 单请求，先排除旧 ACK；TX 消费最多 1 ms，NEED_ACK 最多 250 ms |
-| `x9_adsp_request_guarded(..., guard)` | native IPI DMA专用；相同generation、完整字节descriptor及fresh physical guard，发送／消费与ACK等待／回复发布均重新资格化；不授Ready |
-| `x9_adsp_poll(core)` | 单包接收；无消息返回 EAGAIN，不更新播放 cursor |
-| `x9_adsp_next_event(core, event)` | 取 logger/timesync/audio 异步包；最多 16 包，溢出 fail-closed |
-| `x9_adsp_shutdown(core)` | 先 halt/reset 再撤 power；reset 失败不释放仍可能使用的资源 |
+| `plj110_adsp_boot(core)` | 真实 halt/reset→清旧 RX→检查 TX 已空→start→等待新 READY，最多 2 秒 |
+| `plj110_adsp_request(core, request, reply, timeout_ms)` | 单请求，先排除旧 ACK；TX 消费最多 1 ms，NEED_ACK 最多 250 ms |
+| `plj110_adsp_request_guarded(..., guard)` | native IPI DMA专用；相同generation、完整字节descriptor及fresh physical guard，发送／消费与ACK等待／回复发布均重新资格化；不授Ready |
+| `plj110_adsp_poll(core)` | 单包接收；无消息返回 EAGAIN，不更新播放 cursor |
+| `plj110_adsp_next_event(core, event)` | 取 logger/timesync/audio 异步包；最多 16 包，溢出 fail-closed |
+| `plj110_adsp_shutdown(core)` | 先 halt/reset 再撤 power；reset 失败不释放仍可能使用的资源 |
 | `audioctl dsp-status` | iOS 只读查看两个 core 的状态、generation、TX/RX/ACK、超时和错误计数 |
 
 外层头是四个 LE u32（16 B），发送 IPI ID=9、options=`0xffff0000`、
@@ -579,9 +581,9 @@ WDT、错配／迟到 ACK、畸形包或事件队列溢出均隔离会话；**�
 
 DSP `online` 与扬声器 `Ready` 完全分离。隔离只阻止后续 mailbox send，不代替
 PA mute／AFE DMA stop；最终 backend 必须在任何 transport 错误后执行物理停流。
-现有板级提供者 `x9_adsp_mt6993.c` 接通以下显式启动入口；没有 host firmware uploader。
+现有板级提供者 `plj110_adsp_mt6993.c` 接通以下显式启动入口；没有 host firmware uploader。
 
-物理驱动通过 `x9_audio_register_backend()` 注册 boot-lifetime callbacks：
+物理驱动通过 `plj110_audio_register_backend()` 注册 boot-lifetime callbacks：
 start v2（完整私有预填、物理预填 sample-0 host anchor）、stop（必须 mute/quiesce）、submit（完整
 period 已复制才返回成功）、position（包含预填的真实 DMA/DSP played cursor）。回调串行执行；
 submit EAGAIN 不消费 PCM；position EAGAIN 有独立期限。只有八项 physical prerequisites 全部确认才能注册，
@@ -597,7 +599,7 @@ submit EAGAIN 不消费 PCM；position EAGAIN 有独立期限。只有八项 phy
 
 ## 显式 ADSP 板级操作（不等于播放）
 
-仅当候选以 `x9_audio=2` 启动、工具已经按 extent 流程部署后，才可在 **iOS root shell** 使用：
+仅当候选以 `plj110_audio=2` 启动、工具已经按 extent 流程部署后，才可在 **iOS root shell** 使用：
 
 ```sh
 audioctl board-status
@@ -635,7 +637,7 @@ wake lease 验证全电源链稳定且 DPSW req/ack bit0 均为0，不把 WFI �
 
 ### AUDIO-13：真实 ADSP power／Secure RELOAD／mailbox 访问资格
 
-内置 `x9_adsp_mt6993.c` 的真实validate不是空回调：先核对AP arbiter owner/ticket、
+内置 `plj110_adsp_mt6993.c` 的真实validate不是空回调：先核对AP arbiter owner/ticket、
 exclusive和owned TOP/INFRA，再读AO HWV AP EN／DONE／global EN／BUSY的CHAIN mask14；
 全链稳定且本AP仍持有之后才读CFG pending／DPSW。DPSW req/ack bit0非零拒绝访问；
 WFI、firmware RSV、VLOGIC/SRAM ack仅诊断，不推导Linux state或新wake流程。
@@ -692,19 +694,19 @@ lease空间不是CSR，ticket细节另读resource-status；lease-error0时guard�
 
 | 文件／入口 | 已实现 | 仍需实际板级提供者 |
 |---|---|---|
-| `x9_dsp_pcm.{c,h}` | 96B PCM descriptor与32B shared-DRAM record字节codec；真实transport上的INIT／share／OPEN／HWPARAM／AFE PCM配置／PREPARE／DLCOPY／START／STOP／HWFREE／CLOSE；generation-bound消费消息、双快照DTOA与输入环容量检查 | unified AP lease下实际共享DRAM/MPU/cache、task/core绑定与生产调用者；DSP消费不能代替AFE物理played |
-| `x9_dsp_playback.{c,h}` | singleton生产PCM生命周期：shared子租约、真实绑定／prepare／预填／IRQ bind／START、同session锁、定向IRQ quiesce及真实producer halt、IRQ引用退休后才drop shared子租约 | 仍需combined backend调用；不注册Ready、不配置双PA供电／profile、不提供output committed或AFE enable |
-| `x9_ipi_dma.{c,h}` | 从当前handoff独立IPI_A carveout取得native board child；Normal-WB table/TX及独立GET写回页，动态TASK_SCENE_SIZE／384B region、128B读写索引、DMA_INIT→UPDATE ACK、可信参数→PoC→写索引→guarded SET ACK→实际DSP read_idx；GET payload16／exact地址与容量核对→真实完成supplier→IVAC→私有复制；物理halt后才unmap/drop | 当前firmware/controller/runtime scene／EMI与pool长期排他、可信参数／读命令、reply完成语义supplier无默认实现；没有执行参数加载／GET或校准，不注册Ready |
-| `x9_speaker_afe.{c,h}` | explicit DL24=10或DL_24CH=14→OUT4逐字段journal；32-bit I2S slots/S16、48k；AP transition ticket、platform v6真实lease/config guard、combined producer halt；AP copy与DSP外部生产者start分离，DSP模式不碰输出DMA内存，watcher更新独立output committed边界／真实CUR；完全退休后新generation可rebind不同VA | AUDIO/VLP APLL2、pad/物理共享资源lease、DMA bus/EMI/cache、双PA mute、权威selected memif DMA quiesce，以及当前firmware实际output publication supplier |
-| `x9_tfa_plj110.{c,h}` | root 显式只读 reg03；PMIF-P SID3 reset/SID5 左供电快照，已开启 I²C6/共享 DMA clock 与 pads 校验、2 CSR bank/1 DMA idle、FIFO WRRD 1+2 BE、逐字段总线恢复 | 不具备双侧供电/reset/write lease；右 rail、真实 binding/profile/校准仍待确认 |
-| `x9_i2c6.h/x9_i2c6_native.inc` | 与只读probe共用controller mutex；真实PA epoch下游child、reg8/value16 BE FIFO read/write、双CSR bank/DMA资格、last-prior journal、terminal-only no-replay清理与halt/drain前后屏障；iOS缓存状态 | 必须实际pin住I2C6/APDMA clocks、mux/PLL、GPIO114/115与所有master互斥，现无真实supplier或combined调用者；不授profile/校准/unmute |
-| `x9_pa_reset.{c,h}` | 本次FDT SID3双active-low reset拓扑、生产clock PA子租约、低1ms→高1ms/物理DI读回与fresh epoch、PMIF pending no-replay、halt/drain后重新assert low；I2C6下游子租约屏障 | 实际双侧rail/reset物理独占supplier仍无注册者，不提供PA寄存器写／profile／校准／unmute |
-| `x9_tfa98xx.{c,h}` | PM container total-size/CRC、双 I2C 类型（container bus=0）的地址、明确名字的两侧 profile、descriptor 边界；共享完整 OPPO stepping 准入＋真实 reg03 revision 比对、AMPE=0 且读回；双侧预检白名单 register/bitfield prefix | 实际完整 revision、immutable container、per-revision 白名单、I2C6/reset/rails 互斥；Probus DSP file/patch/校准/boost 未执行 |
-| `x9_tfa_multimsg.{c,h}` | 内核／iOS共用有界 `0x008015` 批消息解析、零起始消息offset view、完整24BE↔signed24-in-32LE转换；全包验证后才输出，无allocation或in-place写 | 只是实际参数材料的framing／word codec；command不获白名单，未证明当前firmware路由／Probus协议／可信profile／校准，未传总线／DSP |
-| `x9_pa_native.{h,inc}` | 直接调用真实native I2C6 transport，在同一controller mutex内双侧完整reg03→SYSCTRL→AMPE-off→完整读回；singleton reset-epoch/first fault/unknown write保留，不构造verified=7 | 实际已pin的双侧power/controller supplier及combined调用者；仅安全静音，不授profile/校准/unmute |
+| `plj110_dsp_pcm.{c,h}` | 96B PCM descriptor与32B shared-DRAM record字节codec；真实transport上的INIT／share／OPEN／HWPARAM／AFE PCM配置／PREPARE／DLCOPY／START／STOP／HWFREE／CLOSE；generation-bound消费消息、双快照DTOA与输入环容量检查 | unified AP lease下实际共享DRAM/MPU/cache、task/core绑定与生产调用者；DSP消费不能代替AFE物理played |
+| `plj110_dsp_playback.{c,h}` | singleton生产PCM生命周期：shared子租约、真实绑定／prepare／预填／IRQ bind／START、同session锁、定向IRQ quiesce及真实producer halt、IRQ引用退休后才drop shared子租约 | 仍需combined backend调用；不注册Ready、不配置双PA供电／profile、不提供output committed或AFE enable |
+| `plj110_ipi_dma.{c,h}` | 从当前handoff独立IPI_A carveout取得native board child；Normal-WB table/TX及独立GET写回页，动态TASK_SCENE_SIZE／384B region、128B读写索引、DMA_INIT→UPDATE ACK、可信参数→PoC→写索引→guarded SET ACK→实际DSP read_idx；GET payload16／exact地址与容量核对→真实完成supplier→IVAC→私有复制；物理halt后才unmap/drop | 当前firmware/controller/runtime scene／EMI与pool长期排他、可信参数／读命令、reply完成语义supplier无默认实现；没有执行参数加载／GET或校准，不注册Ready |
+| `plj110_speaker_afe.{c,h}` | explicit DL24=10或DL_24CH=14→OUT4逐字段journal；32-bit I2S slots/S16、48k；AP transition ticket、platform v6真实lease/config guard、combined producer halt；AP copy与DSP外部生产者start分离，DSP模式不碰输出DMA内存，watcher更新独立output committed边界／真实CUR；完全退休后新generation可rebind不同VA | AUDIO/VLP APLL2、pad/物理共享资源lease、DMA bus/EMI/cache、双PA mute、权威selected memif DMA quiesce，以及当前firmware实际output publication supplier |
+| `plj110_tfa.{c,h}` | root 显式只读 reg03；PMIF-P SID3 reset/SID5 左供电快照，已开启 I²C6/共享 DMA clock 与 pads 校验、2 CSR bank/1 DMA idle、FIFO WRRD 1+2 BE、逐字段总线恢复 | 不具备双侧供电/reset/write lease；右 rail、真实 binding/profile/校准仍待确认 |
+| `plj110_i2c6.h/plj110_i2c6_native.inc` | 与只读probe共用controller mutex；真实PA epoch下游child、reg8/value16 BE FIFO read/write、双CSR bank/DMA资格、last-prior journal、terminal-only no-replay清理与halt/drain前后屏障；iOS缓存状态 | 必须实际pin住I2C6/APDMA clocks、mux/PLL、GPIO114/115与所有master互斥，现无真实supplier或combined调用者；不授profile/校准/unmute |
+| `plj110_pa_reset.{c,h}` | 本次FDT SID3双active-low reset拓扑、生产clock PA子租约、低1ms→高1ms/物理DI读回与fresh epoch、PMIF pending no-replay、halt/drain后重新assert low；I2C6下游子租约屏障 | 实际双侧rail/reset物理独占supplier仍无注册者，不提供PA寄存器写／profile／校准／unmute |
+| `plj110_tfa98xx.{c,h}` | PM container total-size/CRC、双 I2C 类型（container bus=0）的地址、明确名字的两侧 profile、descriptor 边界；共享完整 OPPO stepping 准入＋真实 reg03 revision 比对、AMPE=0 且读回；双侧预检白名单 register/bitfield prefix | 实际完整 revision、immutable container、per-revision 白名单、I2C6/reset/rails 互斥；Probus DSP file/patch/校准/boost 未执行 |
+| `plj110_tfa_multimsg.{c,h}` | 内核／iOS共用有界 `0x008015` 批消息解析、零起始消息offset view、完整24BE↔signed24-in-32LE转换；全包验证后才输出，无allocation或in-place写 | 只是实际参数材料的framing／word codec；command不获白名单，未证明当前firmware路由／Probus协议／可信profile／校准，未传总线／DSP |
+| `plj110_pa_native.{h,inc}` | 直接调用真实native I2C6 transport，在同一controller mutex内双侧完整reg03→SYSCTRL→AMPE-off→完整读回；singleton reset-epoch/first fault/unknown write保留，不构造verified=7 | 实际已pin的双侧power/controller supplier及combined调用者；仅安全静音，不授profile/校准/unmute |
 
 AFE start 必须预填至少960帧后才使能 DMA；PA 始终由外部 board 维持 muted。
-组件**没有调用 `x9_audio_register_backend`**：service/HAL 已接私有预填／逻辑与物理 timeline
+组件**没有调用 `plj110_audio_register_backend`**：service/HAL 已接私有预填／逻辑与物理 timeline
 边界，但仍缺真正的 board adapter，将 prepare/start/submit/position/stop 连接至
 已确认的资源／PA；underflow 前物理静音和 host anchor 精度仍须验收，
 不可把启动前空环的 cursor 冒充已排队播放。
@@ -718,8 +720,8 @@ ON 清零不是全部 outstanding AXI DMA 已结束的证据，必须有真实 `
 当前按“完成完整扬声器代码，最终只交付一个测试镜像”推进。此阶段不生成新的
 boot候选，也不把组件编译当作完整驱动完成；板级provider与最终backend接线仍在继续。
 
-`x9_dsp_pcm` 根据OPPO `audio_buf.h/mtk-dsp-platform-driver.c/mtk-dsp-mem-control.c`
-实现独立PCM task session，所有发送实际进入已有 `x9_adsp_request`，没有成功stub：
+`plj110_dsp_pcm` 根据OPPO `audio_buf.h/mtk-dsp-platform-driver.c/mtk-dsp-mem-control.c`
+实现独立PCM task session，所有发送实际进入已有 `plj110_adsp_request`，没有成功stub：
 INIT25→登记ATOD5/DTOA6→OPEN1→HWPARAM4→AFE PCM HWPARAM0x201／PREPARE0x203→
 PREPARE3→预填DLCOPY10→START15→STOP16→AFE HWFREE0x202→HWFREE9→CLOSE2。
 部分配置失败不继续后续步骤；失败保留session首错与pending frames，不重发不确定写入。
@@ -750,7 +752,7 @@ core通知、AFE／功放与iOS播放backend仍需完成集成。
 
 ### 生产 PCM／IRQ 生命周期（阶段29）
 
-`x9_dsp_playback` 已直接调用现有shared／PCM／IRQ／board入口，不接收任意
+`plj110_dsp_playback` 已直接调用现有shared／PCM／IRQ／board入口，不接收任意
 caller提供的validator，也不注册播放后端。它持有boot-lifetime session，两把锁分工：
 生命周期锁串行公开prepare／submit／start／halt／release；session锁覆盖所有PCM
 读写，并实际传给SPI570 worker。IRQ bind／quiesce／release不持session锁，避免等待
@@ -789,11 +791,11 @@ PCM ABI1和iOS selectors不变，AFE cached status现在v6/192B。没有修改HA
 
 | 入口 | 语义 |
 |---|---|
-| `x9_adsp_mt6993_speaker_control(op,ticket)` | 校验真实AP Speaker ticket，op0首次boot、op1停核并保留父资源、op2在AFE恢复后撤销DSP父资源；不递归claim、不释放caller的ticket |
-| `x9_speaker_afe_prepare_on_ticket(ticket)` | 使用同一张票据；没有`halt_producer`的CPU-only platform不能走此入口；fault/watchdog cleanup也不会提前释放borrowed ticket |
-| `x9_speaker_afe_quiesce()` | 双PA mute→selected memif/OUT4 disable→权威selected memif drain→独立资格化的真实producer halt；暂不恢复journal/mapping或释放资源 |
-| `x9_adsp_halt/release` | 停核与掉电分开；release不接受未成功halt的core。已成功halt的重复请求仅fresh validate，不重放reset；失败后需新的显式halt恢复 |
-| `x9_adsp_mt6993_copy_handoff()` | 返回boot-lifetime、两端校验的256B布局；缺失/改变返回ENXIO，输出不变。不映射DRAM、不证明EMI访问权限 |
+| `plj110_adsp_mt6993_speaker_control(op,ticket)` | 校验真实AP Speaker ticket，op0首次boot、op1停核并保留父资源、op2在AFE恢复后撤销DSP父资源；不递归claim、不释放caller的ticket |
+| `plj110_speaker_afe_prepare_on_ticket(ticket)` | 使用同一张票据；没有`halt_producer`的CPU-only platform不能走此入口；fault/watchdog cleanup也不会提前释放borrowed ticket |
+| `plj110_speaker_afe_quiesce()` | 双PA mute→selected memif/OUT4 disable→权威selected memif drain→独立资格化的真实producer halt；暂不恢复journal/mapping或释放资源 |
+| `plj110_adsp_halt/release` | 停核与掉电分开；release不接受未成功halt的core。已成功halt的重复请求仅fresh validate，不重放reset；失败后需新的显式halt恢复 |
+| `plj110_adsp_mt6993_copy_handoff()` | 返回boot-lifetime、两端校验的256B布局；缺失/改变返回ENXIO，输出不变。不映射DRAM、不证明EMI访问权限 |
 
 完整teardown顺序是mute/disable/drain/producer halt→恢复AFE journal→恢复AFE/pads/clocks→
 共享RAM unmap／child drop→DSP release→最后释放一张AP Speaker ticket。`halt_producer`也在引擎watchdog和prepare
@@ -817,7 +819,7 @@ valid END和尾部padding核对后才发布；超容量或超过127字节的key�
 失败不发布partial records。ADSP容量96条，已有旧DT五node共66条；**不是当前LK grant**。
 没有全局cache，不跨DT修改/boot保留指针；可选I2S4/PA的strict schema/phandle资格仍走
 原完整树路径，不能称所有ADSP查询已single-pass。增加入口/捕获/布局三阶段日志供最终
-镜像定位。当前 `X9_ADSP_LOADER=0` 不变：130停止在pre-XNU FDT阶段，重复遍历是
+镜像定位。当前 `PLJ110_ADSP_LOADER=0` 不变：130停止在pre-XNU FDT阶段，重复遍历是
 已确认源码工作量，**不是已证明的watchdog/启动失败根因**，本轮无重新启动证据。
 
 共享区还必须与本次有效live RAM allocator map完全不相交；小RAM/default boot模式
@@ -844,10 +846,10 @@ combined acquire；生产入口独立按真实DSP父owner的顺序申请。固�
   INTID570、level-high。shim一次基础capture新增GIC node，核对当前root／soc parent、
   唯一phandle、完整`sysirq/wdt/audioirq`列表、四cell格式与GICD/GICR区域；
   `interrupts-extended`／不同parent／map拒绝。单独32B chosen
-  `x9-adsp-audio-irq`与原256B pool ABI分开，默认全零。**loader仍默认0**，
+  `plj110-adsp-audio-irq`与原256B pool ABI分开，默认全零。**loader仍默认0**，
   旧Android capture不授予本次IRQ绑定。
 - `sleh_irq`从真实`ICC_IAR1_EL1`获得INTID，先调用
-  `x9_adsp_audio_irq_filter`。只接管已owned的570，其他IRQ继续原external
+  `plj110_adsp_audio_irq_filter`。只接管已owned的570，其他IRQ继续原external
   handler，timer／IPI和EOIR处理不变。`sleh.o`从prebuilt改为实际源码编译；
   只改源文件而继续链接冻结对象不会使这条链生效。
 - native provider使用与实际`pe_init_fiq`相同Device GICD区域和逐页pmap；
@@ -859,18 +861,18 @@ combined acquire；生产入口独立按真实DSP父owner的顺序申请。固�
   worker使用backend同一PCM mutex，fresh ticket／READY generation／shared与实际AFE
   route后，调用板级ACK：CFG+0x5c只清SPM bit0并整字readback，CFG+0x38只写
   AUDIO bit2；**不读CLR当pending，不把ACK当DSP输出完成**。然后实际调用
-  `x9_dsp_shared_dtoa()`，在SEMA_AUDIO下处理同session的input consumed。
+  `plj110_dsp_shared_dtoa()`，在SEMA_AUDIO下处理同session的input consumed。
   任一失败禁止重新unmask并保留首错，不冒充mute、output或Ready。
 
 backend调用顺序（kernel-only API，无新用户selector）：
 
 | 阶段 | 必需调用／条件 |
 |---|---|
-| 首次绑定 | 真实shared／PCM和AFE route已建立；`x9_adsp_audio_irq_bind(ticket,generation,session,session_lock)`；每generation一次 |
+| 首次绑定 | 真实shared／PCM和AFE route已建立；`plj110_adsp_audio_irq_bind(ticket,generation,session,session_lock)`；每generation一次 |
 | 所有PCM操作 | 与IRQ worker共用同一`session_lock`；public IRQ lifecycle调用时不能持该锁 |
-| 故障／stop | PA mute＋AFE disable／独立drain后`x9_adsp_audio_irq_quiesce(ticket,generation,session)`；禁止新callback，等待worker pin退休（500ms限额）和GIC active清除 |
+| 故障／stop | PA mute＋AFE disable／独立drain后`plj110_adsp_audio_irq_quiesce(ticket,generation,session)`；禁止新callback，等待worker pin退休（500ms限额）和GIC active清除 |
 | 停核 | IRQ child已quiesced才允许真正board halt；child仍pin parents，不允许restart／power-off |
-| 最终退休 | real halted后`x9_adsp_audio_irq_release(ticket,generation,session)`清本SPI pending、恢复仅saved priority/route并读回，最后drop IRQ child；然后PCM child退休及原shared/pads/clocks/board清理 |
+| 最终退休 | real halted后`plj110_adsp_audio_irq_release(ticket,generation,session)`清本SPI pending、恢复仅saved priority/route并读回，最后drop IRQ child；然后PCM child退休及原shared/pads/clocks/board清理 |
 
 关闭先阻断新delivery再等待worker **pin**，不只等当前callback；避免已排队线程在
 release后访问旧session／mutex。超时／配置第三值／uncertain保留child与journal。
@@ -884,7 +886,7 @@ supplier和最终iOS backend。
 **private shared policy v3（64B）要求immutable `afe_memif=10/14`及reserved=0；
 PCM binding仍v2（136B）。旧policy或缺`validate_afe_route`／`validate_afe`直接拒绝。
 iOS selector、96B/32B wire与256B handoff不变。**
-`x9_dsp_shared` 的 `validate_memory` 必须逐次证明物理子区独占、当前AP/DSP/AFE
+`plj110_dsp_shared` 的 `validate_memory` 必须逐次证明物理子区独占、当前AP/DSP/AFE
 EMI/SMPU权限、实际固件build的daemon scene及core-A task routing；不能从FDT布局、
 SMC返回0、cached ticket或用户输入的verified位推断。缺任一必要callback即拒绝
 acquire，未映射/清零pool。memory和drain callback逐次收到同一selected memif；
@@ -909,7 +911,7 @@ DSP专用无写环入口已实现（见下节），但其实际firmware output�
 ### 选择实际 DL24 或 DL_24CH 生产 layout
 
 **只能显式选择经当前firmware／DMA／IRQ supplier证明的memif；无default、名称fallback或
-自动从旧DT授权。`x9_speaker_memif.h`是生产descriptor，旧`x9_speaker_dl24.h`的
+自动从旧DT授权。`plj110_speaker_memif.h`是生产descriptor，旧`plj110_speaker_dl24.h`的
 PBUF/MIN/MAX=0仍只供cold diagnostic，不能冒充生产trigger profile。**
 
 | 字段 | DL24（C memif10） | DL_24CH（C memif14） |
@@ -979,19 +981,19 @@ uncertain、写后重新资格化/readback；最多5000次明确未获取的尝�
 时退休LOST记录，bit1可能是外来持有者，不toggle，也不清shared/PCM历史fault。独立单调lease token防止旧release
 释放新持有者。活动／不确定sem阻止reset/start/power-off，未知继承AP bit同样阻止
 reset/撤父资源。资格失败后不继续读域内CSR；显式halt可以重新资格化但会EBUSY，先
-`x9_dsp_shared_resolve_semaphore()`处理保留的sem，再重新halt，不用软件清状态假恢复。
+`plj110_dsp_shared_resolve_semaphore()`处理保留的sem，再重新halt，不用软件清状态假恢复。
 
 映射前的board shared child lease阻止父电源撤销/重启，halt仍允许；失败mapping／
 sync／send保留mapping、child、AP ticket和首错。只在fresh Offline generation、
 board真实reset_done/无pending/无sem及真实AFE drain同检后unmap，再drop child；
 drop失败可以只重试drop，不能二次unmap。每代际只允许一次shared初始化尝试。
 
-登记实际走`x9_adsp_request`：daemon `EINGBUFASHAREMEM8`发送16B whole-pool
+登记实际走`plj110_adsp_request`：daemon `EINGBUFASHAREMEM8`发送16B whole-pool
 bus/bytes；`COREMEM_SET7`发送32B dram record，size16B。二者保持原BYPASS语义，
 **TX-consume不是DSP处理成功或扬声器Ready**。daemon enum受AUTO build条件影响，
 不能硬编码44；task仅接受固定core-A PRIMARY7或AUDPLAYBACK32，实际route仍要authority。
 
-`x9_dsp_shared_dtoa()`只供生产core-A AUDIO IRQ线程调用；调用者必须先证明/ack真实
+`plj110_dsp_shared_dtoa()`只供生产core-A AUDIO IRQ线程调用；调用者必须先证明/ack真实
 IRQ源，不将mailbox IPI9当core IRQ，也不轮询任意RAM。它在真实sem下invalidate并读
 已登记core flags，持sem调用同一PCM session的DTOA双快照，成功才清本task bit并clean；
 未知scene bit保留并隔离。native IRQ注册／DTOA线程caller现已编写，但未实际绑定／
@@ -1007,8 +1009,8 @@ cold probe、不借probe成功flag，也不授予Ready或使能DMA。首次申�
 
 | 入口／资源 | 实际含义 |
 |---|---|
-| `x9_adsp_mt6993_clock_hold/drop` | 独立于shared-RAM的单调子租约；pin DSP父电源，阻止重启／父资源释放，允许真实halt；完成clock restore后才drop |
-| `x9_speaker_mt6993_clock_acquire(policy)` | 只投票AUDIO bit0，不接管DSP已有TOP/INFRA/AO；AUDIO全球off和全部foreign HWV仍严格验证；失败保留child／journal，不自动撤销父资源 |
+| `plj110_adsp_mt6993_clock_hold/drop` | 独立于shared-RAM的单调子租约；pin DSP父电源，阻止重启／父资源释放，允许真实halt；完成clock restore后才drop |
+| `plj110_speaker_mt6993_clock_acquire(policy)` | 只投票AUDIO bit0，不接管DSP已有TOP/INFRA/AO；AUDIO全球off和全部foreign HWV仍严格验证；失败保留child／journal，不自动撤销父资源 |
 | AFE bank1 common CG | `0x10` mask **0x101b**：HOPPING0、F26M1、APLL2 3、H208M4、TUNER2 **12**；先只开HOPPING/F26M，真PLL／测频资格后才开APLL2 leaves |
 | tuner／ENGEN／OUT4 CG | AFE `0x38` mask0xfff7写0x375；`AUDIO_ENGEN_CON0=0x14` bit3；bank3 **0x08** bit17只ungate OUT4 leaf，不是engine enable。三字段独立journal，不接管AFE的OUT4格式／DL24 route |
 | `clock_validate/clock_afe` | fresh board/HWV/mux/APLL immutable PCW及consumer、逐页AFE CPU→PA与owned clock image；**不是Online/Ready/start准入**，允许同代际transport quarantine／保留历史stream fault时执行安全AFE disable/drain |
@@ -1035,7 +1037,7 @@ callback必须独立资格化、不能反向重入clock或AFE；caller串行化�
 `clock_held`仅用于ownership，不替代fresh validate。iOS clock216B／PLL264B／board160B／
 DSP128B等既有诊断ABI保持；AFE现在v6/192B，未增加Ready或用户可控的生产验证位。
 
-本阶段只直接编译board／clock／AFE／shared／SweetX9Audio及iOS header ABI对象；
+本阶段只直接编译board／clock／AFE／shared／PLJ110Audio及iOS header ABI对象；
 没有重编HAL bundle、联合kernel/boot、运行测试套件或操作设备。生产clock目前
 **无combined调用者**；SMPU／实际firmware scene、core-A IRQ、pad／PA／drain与最终
 iOS backend仍需实接，不能将这组API当成完成出声或最终镜像。
@@ -1043,7 +1045,7 @@ iOS backend仍需实接，不能将这组API当成完成出声或最终镜像。
 ### 在生产时钟下申请、恢复 I2SIN4/OUT4 pads
 
 **只有元数据和子租约代码已接入；真实双PA mute、DL24 drain及combined caller仍未接入。
-`X9_ADSP_LOADER=0`保持，不会因此自动申请pad、执行MMIO或得到扬声器Ready。**
+`PLJ110_ADSP_LOADER=0`保持，不会因此自动申请pad、执行MMIO或得到扬声器Ready。**
 
 本次LK FDT须同时绑定AFE的`pinctrl-15/17`至I2SIN4/OUT4两组，GPIO108/109/110/111
 都为mode5。shim资格化`/soc/pinctrl`的GPIO/IOC_LB2基址、AFE与sound的phandle绑定、
@@ -1053,14 +1055,14 @@ leaf只允许pinmux、Schmitt、bias-disable和可选phandle，拒绝额外/重�
 `fdt_node_schema`和`fdt_phandle_unique`复用完整树parser，后者保守拒绝重复phandle别名；
 没有跳过完整END/reserve验证，旧lookup/checked的absent契约不变。
 
-`x9_adsp_handoff`仍为256B，尾部原8B保留区用于pins/modes向量，
-`X9_ADSP_I2S4_VERIFIED`仅表示本次拓扑；另有下面的PA reset拓扑可选mask0x4。
+`plj110_adsp_handoff`仍为256B，尾部原8B保留区用于pins/modes向量，
+`PLJ110_ADSP_I2S4_VERIFIED`仅表示本次拓扑；另有下面的PA reset拓扑可选mask0x4。
 flags严格只接受layout-only 1或带可选拓扑的3/5/7，不接受unknown bits，
 无I2S4 flag时尾部必须仍为零；复制端重新完整校验，不把旧capture当本次grant。
 
 | 入口／字段 | 行为与边界 |
 |---|---|
-| `x9_speaker_pads_acquire(policy)` | 同Speaker ticket、真实Online无error/同generation、validated I2S4 handoff、native clock子租约；mandatory双PA mute成功后再读/改pads，mux mode5最后写 |
+| `plj110_speaker_pads_acquire(policy)` | 同Speaker ticket、真实Online无error/同generation、validated I2S4 handoff、native clock子租约；mandatory双PA mute成功后再读/改pads，mux mode5最后写 |
 | GPIO MODE0x4b0／DIR0x30 | 冷态拒绝任何alternate mode或DIR output；MODE用+12 MWR，低4位为mode，bit4只作modify-enable，不作为saved重放；DIR仅owned bits12..15 |
 | IOC_LB2 SMT0xe0／PU0xb0／PD0xa0 | GPIO108..111 bits4/6/5/8（mask0x170），Schmitt是DIR0/SMT1，不改IES；bias-disable仅清PU/PD。非MODE用+4 SET/+8 CLR，不覆盖邻pin |
 | DO0x130／IES0x70／drive0x00/0x10 | 保存并fresh验证，完全不写；DT无drive-strength不猜数值。GPIO基址非16K对齐，mapping验证包含VA页内偏移及完整4K bank两端 |
@@ -1087,11 +1089,11 @@ bundle重编、测试套件/模拟provider、CI联合kernel/boot、设备操作�
 
 shim `adsp_pa_reset.inc`本次验证PMIF-P/`spmi-dev-mask`、SID3 PMIC/controller phandle、
 GPIO10/11、两侧TFA0x34/35与default pinctrl/active-low配置。group/leaf schema严格拒绝
-额外/重复输出pinconf及children，不硬编码捕获phandle。`X9_ADSP_PA_RESET_VERIFIED`是
+额外/重复输出pinconf及children，不硬编码捕获phandle。`PLJ110_ADSP_PA_RESET_VERIFIED`是
 handoff可选 **mask0x4（bit2）** 的拓扑bit，256B布局不变；它不授予供电、reset epoch或I2C写资格。
-`X9_ADSP_LOADER=0`仍关闭，当前没有该live grant或combined caller。
+`PLJ110_ADSP_LOADER=0`仍关闭，当前没有该live grant或combined caller。
 
-`x9_pa_reset_acquire(policy,&epoch)`必须同真实Online/no-error generation、native clock PA
+`plj110_pa_reset_acquire(policy,&epoch)`必须同真实Online/no-error generation、native clock PA
 子租约及本次拓扑，另需**实际已pin的双侧rail/reset独占物理supplier**，覆盖整个reset/I2C
 生命周期，不能仅提供一瞬电压/DO快照。右侧没有DT supply，不能把左供电、dummy regulator、
 I2C ACK或可控boolean替代它；当前该mandatory supplier没有实现/注册者，故不会开始reset。
@@ -1115,12 +1117,12 @@ assert PA reset/drop child→clock restore→物理rail父资源退休，AP tick
 ### Native I2C6：连接PA子租约与真实FIFO事务
 
 **物理supplier与combined调用者仍未完成，不会自动注册backend、执行事务或发布Ready。**
-实现包含在`x9_tfa_plj110.c`的生产include中，因此和诊断用同一个controller mutex，
+实现包含在`plj110_tfa.c`的生产include中，因此和诊断用同一个controller mutex，
 但映射、clock image、journal及故障状态完全独立；不把诊断成功当write grant。
 native child存续（包括失败）时`amp-probe`返回Busy且不消耗其一次性尝试；
 诊断留有poison／未恢复journal时native acquire同样拒绝。
 
-`x9_i2c6_policy.validate_controller`必须提供已pin且覆盖**整个生命周期**的实际
+`plj110_i2c6_policy.validate_controller`必须提供已pin且覆盖**整个生命周期**的实际
 I2C6/APDMA clock、stable mux/PLL、当前GPIO114/115 mode1电气与两CSR bank/DMA所有权，
 排除本地及远端master；一次gate/idle快照不是该supplier。PA rail/reset另由真实parent
 独立证明，controller supplier还须实际证明APDMA无outstanding，不仅EN0。
@@ -1130,7 +1132,7 @@ I2C6/APDMA clock、stable mux/PLL、当前GPIO114/115 mode1电气与两CSR bank/
 
 | 入口／动作 | 实际契约 |
 |---|---|
-| `x9_i2c6_acquire(policy,&lease)` | 同真实Online generation与fresh PA epoch，先hold PA bus child再map；输出token非零后即使失败也必须显式release，token本身不是成功配置资格 |
+| `plj110_i2c6_acquire(policy,&lease)` | 同真实Online generation与fresh PA epoch，先hold PA bus child再map；输出token非零后即使失败也必须显式release，token本身不是成功配置资格 |
 | `read16(ticket,lease,slave,reg,out)` | 只许34/35；FIFO reg1字节、LEN1/AUX2/TRANS2、RS+DIR_CHANGE，START bit14+bit0；仅完成ACK、START退出且FIFO精确2→1→0后返回BE16，失败不改out |
 | `write16(ticket,lease,slave,reg,value)` | FIFO reg/high/low三字节、LEN3/AUX0/TRANS1，清RS/DIR_CHANGE/DMA/DMAACK/ASYNC/IRQ/LEN_CHANGE；完成ACK且FIFO0才成功，不验证PA寄存器最终值，上层仍须读回与可信白名单 |
 | timing／clock | 不接管gate、PLL、pads或APDMA；用已pin真实parent名义PCW生成保守≤100kHz timing，非400kHz证书；fresh检查CKSTA/FENC与I2C_WEST UPDATE2 bit5、PERI_AXI UPDATE bit1 |
@@ -1149,15 +1151,15 @@ RW journal会阻止**所有**后续事务；release一旦开始，只允许clean
 held/configured/teardown、首错、dirty/uncertain/pending、名义时钟与最后CSR观察、
 请求/完成/写尝试计数。仅复制内存，不validate、MMIO、清错或提供用户write/recovery入口。
 旧PCM/status/amp ABI不变，HAL Ready门不变；可信full revision/container/profile、
-probus保护校准和真实unmute仍须后续生产接线，不能设`x9_tfa_bus.verified=7`。
+probus保护校准和真实unmute仍须后续生产接线，不能设`plj110_tfa_bus.verified=7`。
 
 ### 通过原生 I2C6 完成双侧安全静音
 
 **安全静音代码已实现，但没有实际controller/双侧rail supplier或combined注册者，
-因此本轮没有执行I2C/PA操作。** `x9_pa_native.inc`实际include进入
-`x9_tfa_plj110.o`，与native I2C6共用**整个双侧事务**的controller mutex，不是
+因此本轮没有执行I2C/PA操作。** `plj110_pa_native.inc`实际include进入
+`plj110_tfa.o`，与native I2C6共用**整个双侧事务**的controller mutex，不是
 每次read/write之间放锁；诊断probe、其他FIFO事务或release不能夹入ID→RMW→读回。
-未建第二controller实例、未把cached诊断flags装成`x9_tfa_bus.verified=7`。
+未建第二controller实例、未把cached诊断flags装成`plj110_tfa_bus.verified=7`。
 
 | 入口／步骤 | 约束与结果 |
 |---|---|
@@ -1178,7 +1180,7 @@ init中的unlock、OVP bypass、boost、MTP/OTP及probus DSP保护路径均未�
 
 **本阶段只有生产源码和直接单元编译，没有实际电源操作或新的镜像。RIGHT 电源、
 长期排他 supplier 与完整播放 backend 仍未接齐，不能宣布双 PA 供电或 Ready。**
-`x9_pa_vdd_left.{c,h}` 已加入 recipe／link-order，使用独立 rail mutex；既有
+`plj110_pa_vdd_left.{c,h}` 已加入 recipe／link-order，使用独立 rail mutex；既有
 PA `validate_power` 可以调用 LEFT validate，但必须另行 pin／证明 RIGHT 和所需
 模拟供电／boost，不能直接把该函数当双侧 supplier。
 
@@ -1304,7 +1306,7 @@ OPPO 72/73/74 字段表确认 `reg00 bit1 I2CR` 和 `reg50 bit13 rst_min_vbat`
 
 ### 读取已供电功放的身份
 
-**仅在配套内核和工具已部署、`x9_audio=2` 时使用**；本轮未安装／上机，
+**仅在配套内核和工具已部署、`plj110_audio=2` 时使用**；本轮未安装／上机，
 没有自动开机探测。`amp-status` 是缓存读取，未探测时 flags=0，raw 字段0不代表实际硬件值。
 
 ```sh
@@ -1338,14 +1340,14 @@ I²C6 的 gate 必须已开、GPIO114/115 已为function1且物理高；不改 g
 
 I²C6还承载display/charger节点；当前XNU无其他I²C6访问路径，root入口由audio mutex串行。
 以后增加同总线consumer必须先引入共享controller arbiter，不能靠“刚好idle”并发接管。
-本探测**没有注册 `x9_tfa_bus`、AFE provider 或speaker backend**，不授予verified=7、
+本探测**没有注册 `plj110_tfa_bus`、AFE provider 或speaker backend**，不授予verified=7、
 fresh-reset或trusted prefix能力，不读取／执行container，也不做AMPE mute/unmute。
 board type2不会替换PCM页；无backend lease时关闭诊断会话不改PCM fault/timeline。
 
 ### 生产 I2C6 的完整时序配置
 
 生产 FIFO 与上述只读 probe 使用同一 controller mutex、不同 journal；没有实际
-controller／双侧 power supplier 时仍不访问硬件。`x9_i2c6_timing.h` 是 kernel 与
+controller／双侧 power supplier 时仍不访问硬件。`plj110_i2c6_timing.h` 是 kernel 与
 own-code iOS 共用的纯配置算术，不是 controller lease，也不授权更改共享时钟或引脚。
 
 - OPPO `mt6991_compat` 为 `speed_ver=1`，高／低相独立 sample1..8 × step1..64，
@@ -1367,7 +1369,7 @@ own-code iOS 共用的纯配置算术，不是 controller lease，也不授权�
 SID5 LNC0_8 VDD及SID3 vs-voter；RIGHT没有独立supply/voter property。该source观察
 没有解决实际RIGHT电源网或长期互斥，也不能把两份相似DTS当当前运行绑定或共网证明。
 
-`audioctl` 还可仅离线检查本地 container（不需要 X9Audio 服务、不加载到功放）：
+`audioctl` 还可仅离线检查本地 container（不需要 PLJ110Audio 服务、不加载到功放）：
 
 ```sh
 audioctl amp-inspect /var/tmp/tfa98xx.cnt '<exact-profile-name>'
@@ -1387,7 +1389,7 @@ CRC通过和 prefix写完均不表示
 `tfa_dev_mtp_get` 对应 f0 的 OTC/EX 两个位、f5 的独立16-bit R25C；不是
 family1 的0x83或TFA9888的左右双字段。
 
-`x9_pa_native_re25_read(ticket, i2c6_lease, &snapshot)` 为 kernel-only 接点，
+`plj110_pa_native_re25_read(ticket, i2c6_lease, &snapshot)` 为 kernel-only 接点，
 使用真实 native I2C6 mutex／transfer／parent，不创建第二条总线或新的用户 selector：
 
 - 已有同ticket、实际reset epoch／READY generation、双侧full revision和AMPE-off
@@ -1400,7 +1402,7 @@ family1 的0x83或TFA9888的左右双字段。
   稳定shadow**不是MTP engine无在途操作、真实板级范围、DSP通道、calibration-done
   或完整保护profile证明**；这些仍须真实supplier独立证明后才能执行参数。
 
-kernel 与 own-code iOS 共用 `x9_tfa_re25.{c,h}`。encode接受两个独立mOhm值和
+kernel 与 own-code iOS 共用 `plj110_tfa_re25.{c,h}`。encode接受两个独立mOhm值和
 明确范围，使用64-bit `mOhm*65536/1000`，生成family2 selector/81/05加两个Q16；
 显式command为BE24 9B／LE32 12B，canonical batch为18B／24B。不猜cold/warm、
 instance或LEFT/RIGHT→word顺序，encoder本身不发送。decode只接受两个raw reply
@@ -1422,15 +1424,15 @@ alias／长度／capacity失败均不改output/size。
 **生产事务代码已接真实 IPI 入口及原生 AP program 排他租约，但 mandatory
 factory/profile/MTP 和其他控制路径／DSP／firmware writer supplier 尚未实现／注册，
 未执行参数发送，不能授予扬声器 Ready。**
-`x9_pa_native_re25_program(policy, &result)` 不是用户 selector，也不把离线数值
+`plj110_pa_native_re25_program(policy, &result)` 不是用户 selector，也不把离线数值
 或 codec 成功当作校准授权。
 
 | 顺序 | 实际调用与约束 |
 |---|---|
-| 准入 | private policy88B：同ticket／I2C6 lease／实际READY generation/reset epoch，明确wire packing、Set/Get selector、read command/batch形态及互异的side→word排列；独立board/profile bounds，无默认值。mandatory validate证明MTP engine／完整PA保护与foreign writer lifetime；真实`x9_ipi_dma_program_hold`在registered／Online／table／read_idx==write_idx后mint单调非零AP租约，之后再次fresh准入，再读factory |
+| 准入 | private policy88B：同ticket／I2C6 lease／实际READY generation/reset epoch，明确wire packing、Set/Get selector、read command/batch形态及互异的side→word排列；独立board/profile bounds，无默认值。mandatory validate证明MTP engine／完整PA保护与foreign writer lifetime；真实`plj110_ipi_dma_program_hold`在registered／Online／table／read_idx==write_idx后mint单调非零AP租约，之后再次fresh准入，再读factory |
 | factory | 同I2C6 mutex内调用原生双shadow读取；每实际epoch只允许一次program attempt，standalone读取后不能再program。fresh双revision／SYSCTRL与controller/reset/power资格贯穿后续阶段 |
-| SET | 按明确side→word排列生成canonical SetRe25C batch，进入真实`x9_ipi_dma_set_on_program`，要求matching实际AP租约并保留原trusted parameters／ACK及actual read_idx消费校验；host SetConsumed阶段不代替DSP实际接受或校准完成 |
-| command→GET | 共享GetRe25C codec只生成selector/81/85：显式single-word 3/4B或canonical batch12/16B，不猜cold/warm／selector4或改instance。真实`x9_ipi_dma_exchange_on_program`验证同租约，串行read-command SET→actual consume→GET→真实完成supplier；只接exact两个raw reply word |
+| SET | 按明确side→word排列生成canonical SetRe25C batch，进入真实`plj110_ipi_dma_set_on_program`，要求matching实际AP租约并保留原trusted parameters／ACK及actual read_idx消费校验；host SetConsumed阶段不代替DSP实际接受或校准完成 |
+| command→GET | 共享GetRe25C codec只生成selector/81/85：显式single-word 3/4B或canonical batch12/16B，不猜cold/warm／selector4或改instance。真实`plj110_ipi_dma_exchange_on_program`验证同租约，串行read-command SET→actual consume→GET→真实完成supplier；只接exact两个raw reply word |
 | 比较与发布 | 独立bounds／canonical positive signed24 decode后逐word比较requested/observed **Q16**，不是floor-mOhm或容忍范围。mandatory Complete callback仍独立证明回复身份和实际所需校准／保护状态；最终fresh parent/output资格后才发布96B观察result |
 | 错误 | factory/SET/GET之后任何失败保留native首错／attempt及parents；不自动重试参数、撤回索引、释放、reset或unmute。按既有mute→AFE disable/drain→真实halt→IPI/I2C/PA等显式release退休 |
 
@@ -1445,7 +1447,7 @@ memory authority、unmap和board child drop成功才清。serial不重置／不w
 不能用旧epoch token或不同context绕过。scalar token输出也禁止kernel singleton
 和全部IPI_A物理别名，失败不改它；无新用户selector或Ready ABI。
 
-中央 `x9_adsp_request`/`request_guarded` 在wake/MMIO前接namespace gate：region
+中央 `plj110_adsp_request`/`request_guarded` 在wake/MMIO前接namespace gate：region
 INIT `0xadd0`／UPDATE `0xadd1`、AURISYS/SmartPA SET `0x204`／GET `0x205`
 仅接受native core-A的精确私有guard function/context。此前plain API虽拒绝DMA，
 却不排除PAYLOAD GET；现在plain或另一个caller的guard不能绕过原生IPI owner。
@@ -1474,7 +1476,7 @@ music、ringtone、voice各1512B／5条；只确认各自framing，未据相同�
 audioctl amp-msg-inspect /var/tmp/tfa98xx_device.bin be24
 ```
 
-此入口在连接IOKit前返回，只读文件与内存，不需要X9Audio服务，不写功放／mailbox。
+此入口在连接IOKit前返回，只读文件与内存，不需要PLJ110Audio服务，不写功放／mailbox。
 packing必须明确为 `be24` 或 `le32`；输出byte offset和opaque command，不推断用途。
 不能把本地文件名或多芯片SmartPa XML中的库表当作当前HAL选库证明。
 
@@ -1496,21 +1498,21 @@ generic register-prefix bus准入现在与native PA共用完整stepping表；低
 
 ### 将参数发布到真实 IPI DMA region
 
-`x9_ipi_dma` 已接实际native board／transport调用，不是模拟队列。**当前没有安装
+`plj110_ipi_dma` 已接实际native board／transport调用，不是模拟队列。**当前没有安装
 memory／parameter／reply／readback／exchange supplier，所以没有执行map、注册、SET或GET，
 更没有校准／解静音。**
 它仅处理core-A的IPI_A carveout；AUDIO_COMMON PCM、IPI_B和AFE输出均不是此region。
 
 | 顺序／入口 | 实现与边界 |
 |---|---|
-| `x9_ipi_dma_acquire(policy)` | kernel-only policy **v3／80B**，五个真实supplier都mandatory，旧policy拒绝；同Speaker ticket／fresh READY generation，验证当前firmware task count、controller／CALL_FINAL14或AUDPLAYBACK32、EMI／pool排他，再pin独立board IPI child。只map16K-aligned table/TX＋独立16KiB GET页为Normal-WB（prefix最多0x18000B），拒绝WC/Device alias，不清整个1.5MiB pool |
+| `plj110_ipi_dma_acquire(policy)` | kernel-only policy **v3／80B**，五个真实supplier都mandatory，旧policy拒绝；同Speaker ticket／fresh READY generation，验证当前firmware task count、controller／CALL_FINAL14或AUDPLAYBACK32、EMI／pool排他，再pin独立board IPI child。只map16K-aligned table/TX＋独立16KiB GET页为Normal-WB（prefix最多0x18000B），拒绝WC/Device alias，不清整个1.5MiB pool |
 | Table | header128B；每task有AP→DSP和DSP→AP两个384B region，read_idx在+128、write_idx在+256。`checksum=128+task_count*2*384`只是字段offset，不是CRC／校准证明；pool_offset按其字段地址向上128B对齐，不能按sizeof误算 |
-| `x9_ipi_dma_register(ticket,generation)` | 一次DIRECT DMA_INIT `0xadd0` 携带LE64 bus/bytes，再NEED_ACK UPDATE `0xadd1` 携带task_scene。DIRECT消费不等于初始化被接受；UPDATE回复必须由实际firmware语义supplier验证 |
-| `x9_ipi_dma_set(...)` | 整包解析／转换为私有wire副本，再由真实参数supplier确认对应profile／silicon／保护状态；只写AP TX ring并补齐128B padding，不把多个消息拆成普通payload |
+| `plj110_ipi_dma_register(ticket,generation)` | 一次DIRECT DMA_INIT `0xadd0` 携带LE64 bus/bytes，再NEED_ACK UPDATE `0xadd1` 携带task_scene。DIRECT消费不等于初始化被接受；UPDATE回复必须由实际firmware语义supplier验证 |
+| `plj110_ipi_dma_set(...)` | 整包解析／转换为私有wire副本，再由真实参数supplier确认对应profile／silicon／保护状态；只写AP TX ring并补齐128B padding，不把多个消息拆成普通payload |
 | 发布与消费 | 数据先CVAC到PoC，再发布AP write_idx；发送72B inner DMA SET `0x204`（rw_idx是发布前index，data_size是真实字节数，type3），guard贯穿TX／ACK。ACK语义检查后还须IVAC独立read_idx cache line、等实际DSP消费到expected end；不清DSP拥有的index |
-| `x9_ipi_dma_get(..., output, capacity, &data_size)` | 只接受已pin的kernel可写目的页、1..16384B capacity，拒绝输出／长度／singleton别名及任何IPI_A物理别名。真实readback supplier先证明前序read-command／PA保护状态／排他路由，且transport guard每次重新验证；GET自身不携带selector |
+| `plj110_ipi_dma_get(..., output, capacity, &data_size)` | 只接受已pin的kernel可写目的页、1..16384B capacity，拒绝输出／长度／singleton别名及任何IPI_A物理别名。真实readback supplier先证明前序read-command／PA保护状态／排他路由，且transport guard每次重新验证；GET自身不携带selector |
 | GET写回与交付 | 专用WB页位于TX ring之后，整页先zero＋CVAC，然后NEED_ACK **PAYLOAD16** GET `0x205`、param2=type3：LE32 memory_size／LE32 data_size=0／LE64 WB bus。不是DMA union、不动TX索引。reply必须是16B payload、echo原memory_size／bus且data_size<=capacity；真实reply supplier还须证明写入已完成／PoC可见／无保留writer，匹配ACK或回显本身不够。IVAC整独立页→私有复制→fresh authority／目的页重新核对，最后才发布output/size；失败二者不变 |
-| `x9_ipi_dma_exchange(...)` | 同一mutex内完成可信读命令SET→实际read_idx消费→GET→实际写完→exact长度／canonical signed24检查→最终output/size发布；请求已是session wire packing，仅显式WarmWord一个命令word（BE24 3B／LE32 4B）或ColdBatch一条one-word命令（12B／16B）。响应必须正数、whole wire words、<=对应4000B／5336B codec上限；不会把raw reply交给batch parser |
+| `plj110_ipi_dma_exchange(...)` | 同一mutex内完成可信读命令SET→实际read_idx消费→GET→实际写完→exact长度／canonical signed24检查→最终output/size发布；请求已是session wire packing，仅显式WarmWord一个命令word（BE24 3B／LE32 4B）或ColdBatch一条one-word命令（12B／16B）。响应必须正数、whole wire words、<=对应4000B／5336B codec上限；不会把raw reply交给batch parser |
 | 失败与release | 单请求、不pipelining。非法index不modulo修复；任何已发布后的EAGAIN／timeout／未知ACK保留首错、映射和parent pin，不能撤回write_idx／重新发送／free。外层先mute、AFE disable/drain并实际halt，release重新验证同generation Offline＋物理halt＋独立memory authority后才unmap/drop |
 
 Plain mailbox API仍不能发DMA；byte codec成功、DIRECT消费、UPDATE／SET ACK和read_idx
@@ -1532,7 +1534,7 @@ GetPending／Complete只是host journal，不替代firmware完成证据。即使
 绕开；只有真实halt＋unmap/drop才清理。安全cleanup不调用online-only exchange准入。
 独立SET有pending时同样不再清零legacy staging token。
 
-`x9_tfa_words_scan/convert`提供kernel与own-code iOS共享的独立BE24／LE32 word codec，
+`plj110_tfa_words_scan/convert`提供kernel与own-code iOS共享的独立BE24／LE32 word codec，
 完整扫描、canonical sign extension和alias检查后才写输出；不是PCM或multimessage。
 本接口不自动包装、不改instance／`spkr_select`、不猜cold/warm、不注册新的raw IOKit
 selector或Ready。OPPO的私有copy后`buffer[0] |= spkr_select`可能发生在packing转换后；
@@ -1569,8 +1571,8 @@ FDT／合法长期EMI来源，不恢复旧walker、不盲扫RAM或把captured地
 Android 连接后执行一次只读采集（目录必须新建且在 `.local` 内）：
 
 ```sh
-python3 -I x9/audio/collect-speaker.py \
-  --out .local/x9/audio-capture/android-speaker-01 --card 0
+python3 -I plj110/audio/collect-speaker.py \
+  --out .local/plj110/audio-capture/android-speaker-01 --card 0
 ```
 
 脚本先检查设备和 root 读取权限，失败不重试。只读 ALSA/cards/PCM、四个候选 PA
