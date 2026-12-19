@@ -1,4 +1,18 @@
-/* Opt-in 20H392 BTAudio XPC read-only recorder; native calls, values and flow stay unchanged.
+/* Opt-in BTAudio XPC read-only recorder (20H392 + 24A446 images);
+ * native calls, values and flow stay unchanged.
+ *
+ * 24A446 (2026-12-20): the HAL plugin runs in audiomxd, not
+ * coreaudiod -- unified log 2026-12-17 shows audiomxd
+ * BTAudioHALPlugin "Register audio plugin connection with
+ * bluetoothd", so the stock publish path is alive and the open
+ * question is whether Publish/StartAudio envelopes ever arrive.
+ * Pinned 24A446 UUIDs: BTAudioHALPlugin
+ * 20BFCF48-2B06-35D2-9730-807713E60C0E, bluetoothd
+ * 8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01 (README.md). Injection into
+ * audiomxd is not wired yet: the kernel exec-env recorder targets
+ * the 20H392 coreaudiod root payload only, so on 24A446 this source
+ * is ready but dormant until an embedded-bytes install + audiomxd
+ * exec hook (vendor27 pattern) lands.
  *
  * Injection point (offline evidence, 2026-11-28): BTAudioHALPlugin.driver's
  * Info.plist lists com.apple.BTAudioHALPlugin.xpc under
@@ -71,6 +85,12 @@ static const uint8_t driver_uuid[16] = {0x98,0x99,0xd1,0xc1,0x2f,0x49,0x3a,0xab,
                                         0x92,0x23,0xdf,0xad,0x56,0x4c,0xfe,0x2e};
 static const uint8_t daemon_uuid[16] = {0xaa,0x94,0x24,0xe8,0x06,0x48,0x34,0xe2,
                                         0xb3,0xcf,0xe6,0xc7,0x93,0xb9,0xd4,0x71};
+/* 24A446: BTAudioHALPlugin 20BFCF48-2B06-35D2-9730-807713E60C0E,
+ * bluetoothd 8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01. */
+static const uint8_t driver27_uuid[16] = {0x20,0xbf,0xcf,0x48,0x2b,0x06,0x35,0xd2,
+                                          0x97,0x30,0x80,0x77,0x13,0xe6,0x0c,0x0e};
+static const uint8_t daemon27_uuid[16] = {0x8e,0x49,0x19,0x7b,0xe6,0xbc,0x3f,0x3b,
+                                          0xa8,0xd3,0xdf,0x4b,0xed,0xd3,0x7f,0x01};
 
 #define MAX_DUMPS 16
 #define DUMP_LINE_CAP 220
@@ -467,8 +487,10 @@ static int rebind_image(const struct mach_header_64 *header, intptr_t slide)
 static void on_image(const struct mach_header *header, intptr_t slide)
 {
     const char *which = NULL;
-    if (image_uuid_is(header, driver_uuid)) which = "BTAudioHALPlugin";
-    else if (image_uuid_is(header, daemon_uuid)) which = "bluetoothd";
+    if (image_uuid_is(header, driver_uuid) ||
+        image_uuid_is(header, driver27_uuid)) which = "BTAudioHALPlugin";
+    else if (image_uuid_is(header, daemon_uuid) ||
+             image_uuid_is(header, daemon27_uuid)) which = "bluetoothd";
     else return;
     int rebound = rebind_image((const struct mach_header_64 *)header, slide);
     note("hooked %s image=%p rebound=%d of %zu; values and flow unchanged",
@@ -478,7 +500,8 @@ static void on_image(const struct mach_header *header, intptr_t slide)
 __attribute__((constructor)) static void bt_audio_diagnostic(void)
 {
     const char *prog = getprogname();
-    if (strcmp(prog, "coreaudiod") && strcmp(prog, "bluetoothd")) return;
+    if (strcmp(prog, "coreaudiod") && strcmp(prog, "audiomxd") &&
+        strcmp(prog, "bluetoothd")) return;
     const char *enabled = getenv("PLJ110_BT_AUDIO_DIAG");
     if (!enabled || strcmp(enabled, "1")) return;
     probe_types();

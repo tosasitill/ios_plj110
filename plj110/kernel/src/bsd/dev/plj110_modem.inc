@@ -47,6 +47,8 @@
 #include "plj110_voice_smem.h"
 #include "plj110_modem_bridge.h"
 #include "plj110_voice_usip.h"
+#include "plj110_voice_sph.h"
+#include "plj110_voice_bbdev.h"
 
 #define PLJ110MD_CCIF_CLK_REQUEST 14
 #define PLJ110MD_CCIF_CLK_RELEASE 15
@@ -704,12 +706,44 @@ static int plj110md_smem_init(void){
     printf("PLJ110 VOICE: usip AD50 scene19 constructed (not submitted; Android DT config=3 sets CORE_SEPARATE)\n");
   }
  }
- else if(plj110_arg("plj110_call_probe",0)>=1){
-  /* Probe only: bind the descriptor now; the call probe takes and drops
-   * its own pin around each call. No boot pin, no AD50 construction. */
+ else{
+  /* Default: record the LK descriptor only (no map, no pin, no AD50
+   * construction) so the per-call voice report can state the owner
+   * state truthfully. Mapping/pinning stays behind the gates above. */
   (void)plj110md_voice_usip_bind();
  }
  return 0;
+}
+
+/* Voice data-plane owner state at each published call transition.
+ * SpeechOn (MD 0x2f20/type25) has a host-tested sph_info builder but its
+ * SPC/CCCI transport is not in this bridge's ownership and the wrapper
+ * layout is not fully closed, so nothing is transmitted. AD50 frames are
+ * constructed only while the USIP owner is qualified (bound+mapped+
+ * pinned, e.g. under plj110_call_probe) and are never submitted: there
+ * is no voice IPI transport owner. Hostless_Speech has no AFE owner and
+ * the Baseband Voice registry has no qualified PCM provider, so the
+ * HAL device cannot be presented. The report makes each layer's state
+ * visible in one PLJ110 CALL line per transition instead of merging
+ * them into a single no-sound attribution. */
+static struct plj110_voice_bbdev_registry plj110md_bbdev;
+void plj110_md_call_voice_report(unsigned sim,unsigned id,unsigned ios_state,unsigned direction){
+ static struct {bool valid;unsigned sim,id,state,direction;} last;
+ if(last.valid&&last.sim==sim&&last.id==id&&last.state==ios_state&&last.direction==direction)return;
+ last.valid=true;last.sim=sim;last.id=id;last.state=ios_state;last.direction=direction;
+ uint8_t body[PLJ110_VOICE_SPH_SIZE];
+ plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,body);
+ uint32_t sum=0;for(unsigned i=0;i<sizeof(body);i++)sum=sum*33u+body[i];
+ const char *ad50="owner-unbound";
+ if(plj110md_vusip.bound){
+  uint8_t frame[PLJ110_VOICE_USIP_AD50_FRAME];
+  ad50=plj110_voice_usip_ad50_build(&plj110md_vusip,PLJ110_VOICE_USIP_SCENE_MAIN,frame)==0?
+   "constructed-not-submitted(no voice IPI transport)":
+   "bound-not-qualified(no pin; plj110_call_probe=1 pins per call)";
+ }
+ printf("PLJ110 CALL: voice data-plane sim%u id%u state%u dir%u | speech_on=not-sent(no SPC/CCCI transport) sph_sum=%08x | ad50=%s | hostless=no-owner | bbdev=%s\n",
+  sim+1,id,ios_state,direction,sum,ad50,
+  plj110_voice_bbdev_ingress_open(&plj110md_bbdev)?"provider-registered":"no-provider(no PCM supplier)");
 }
 
 /* ---- ringbufs ---- */

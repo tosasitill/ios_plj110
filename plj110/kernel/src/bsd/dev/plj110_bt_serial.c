@@ -400,23 +400,58 @@ int plj110_bt_serial_init(void)
 #include "plj110_bt_hci_meta.h"
 #include <pexpert/pexpert.h>
 
-/* Sole board worker emits these. Only an explicit diagnostic boot enables
- * up to 512 records. Mark when the configured record budget is exhausted. */
+/* Sole board worker emits these, so the statics need no lock.
+ * Default-on, bounded: classic/sync link milestones (connection,
+ * pairing security, SCO setup issue+completion) up to 512 per boot,
+ * plus ACL/SCO/ISO data counters -- first frame per direction/type
+ * per generation, then one summary per 1000 frames. That separates
+ * "stack never issued Create Connection" from "ACL up but no A2DP
+ * media" from "SCO one-way" without a diagnostic boot-arg or a log
+ * flood. The explicit plj110_bt_evidence=N boot-arg additionally
+ * records every other allowlisted kind, up to N (max 512). */
 static void observe_hci(const uint8_t *p,uint32_t n,uint32_t generation,bool tx)
 {
     static int left=-1;
+    static int milestones=512;
+    static uint32_t data_generation;
+    static uint64_t data_frames[2][3],data_bytes[2][3];
     if(left<0) {
         int count=0;
         (void)PE_parse_boot_argn("plj110_bt_evidence",&count,sizeof(count));
         left=count<0?0:MIN(count,512);
     }
-    if(!left) return;
     lck_mtx_lock(&serial_lock);
     bool current=sk.ready && !sk.closing && !io_status() && serial.generation==generation;
     lck_mtx_unlock(&serial_lock);
     if(!current) return;
     struct plj110_bt_hci_meta meta=plj110_bt_hci_meta(p,n,tx);
     if(!meta.kind) return;
+    if(!strcmp(meta.kind,"tx-data") || !strcmp(meta.kind,"rx-data")) {
+        unsigned slot=meta.code==2?0:meta.code==3?1:2; /* ACL/SCO/ISO */
+        if(data_generation!=generation) {
+            data_generation=generation;
+            memset(data_frames,0,sizeof(data_frames));
+            memset(data_bytes,0,sizeof(data_bytes));
+        }
+        uint64_t frames=++data_frames[tx][slot];
+        data_bytes[tx][slot]+=n;
+        if(frames==1 || !(frames%1000))
+            printf("PLJ110 BT DATA g=%u dir=%s type=%u frames=%llu bytes=%llu\n",
+                   generation,tx?"tx":"rx",meta.code,
+                   (unsigned long long)frames,
+                   (unsigned long long)data_bytes[tx][slot]);
+        return;
+    }
+    if(plj110_bt_hci_milestone(meta)) {
+        if(milestones>0) {
+            printf("PLJ110 BT LINK g=%u kind=%s code=%04x status=%02x\n",
+                   generation,meta.kind,meta.code,meta.status);
+            if(!--milestones)
+                printf("PLJ110 BT LINK limit reached\n");
+        }
+        return;
+    }
+    if(!left) return;
     printf("PLJ110 BT EVIDENCE g=%u kind=%s code=%04x status=%02x\n",
            generation,meta.kind,meta.code,meta.status);
     if(!--left) printf("PLJ110 BT EVIDENCE limit reached\n");

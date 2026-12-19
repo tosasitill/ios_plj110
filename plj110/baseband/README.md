@@ -3,6 +3,8 @@
 > 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
 > **状态更新 · 2026-12-18 r2156：** 短信（park WMS ready 查询）与 IMS（park NAS 0x0073 至 serving sample）修复已落码，但短信收发、IMS 注册（qualified=1）、通话语音数据面均未真机验收；语音音频数据面尚未构建。下文 12-15 记录为历史。
+>
+> **状态更新 · 2026-12-20 夜班（落码未验）：** NAS 0x0073 park 改为 sysmode 与 services 双条件才答（此前 serving 样本一到就答，factory IMS config 未接受时 services=0 会把 bb_mask=[None]/qualified=0 锁死整机；指示消息号未闭合、无后续更新可修），deadline 只答已证状态；DSD 加 5G-A 输入探针（modem 无 NR-Advanced 上报，不伪造制式）。通话发布时默认打印 `PLJ110 CALL: voice data-plane` 分层状态（SpeechOn 未发：无 SPC/CCCI transport；AD50 仅 qualified pin 下构造不提交：无 voice IPI transport；Hostless 无 owner；Baseband Voice 无 PCM provider），USIP 描述子默认 bind（不映射）。qualified=1 与双向音频仍未真机验收。
 
 ## iOS 27 · 24A446（2026-12-15）
 

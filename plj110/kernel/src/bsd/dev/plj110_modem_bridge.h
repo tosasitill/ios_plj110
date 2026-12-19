@@ -85,6 +85,12 @@ void plj110_md_call_probe(unsigned sim, unsigned id, unsigned ios_state);
 /* Lost observation ownership, not an inferred call END or a modem command.
  * Drop only the per-call probe pin, with no final stale EMI read. */
 void plj110_md_call_probe_cancel(void);
+/* Default-on voice data-plane report, fed with every successful
+ * CallList46 publication (deduped inside): builds the SpeechOn sph_info
+ * body from the recorded factory MO inputs and reports AD50 / Hostless /
+ * Baseband Voice owner state. Observation only: no SPC/CCCI transmit,
+ * no IPI submission, no AFE access (docs/telephony/call-voice-audio-chain.md). */
+void plj110_md_call_voice_report(unsigned sim, unsigned id, unsigned ios_state, unsigned direction);
 /* Trusted synchronous CALL publication only: the callback must not allocate
  * or reenter MD. 1=actual queue admission, 0=queue reject, -1=dead/future fence. */
 typedef int (*plj110_md_mipc_call_publish_cb)(void *context);

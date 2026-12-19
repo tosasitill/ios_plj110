@@ -64,15 +64,18 @@ int main(){
  plj110q_data_radios[1]={clock_ms,1u<<5};
  assert(plj110q_ims_sys_mode(0)==12);
  assert(plj110q_ims_sys_mode(1)==8);
- // Parked NAS73 decision: a sampled mode answers at once, no sample waits
- // until the deadline, then kNoService is reported honestly.
+ // Parked NAS73 decision: mode AND services must both be proven before
+ // the one-shot answer is spent (no indication update can repair a
+ // latched services=0); at the deadline the proven state is answered.
  assert(!plj110q_ims_parks[0].used&&!plj110q_ims_parks[1].used);
- assert(plj110q_ims_park_decide(1000,61000,12)==1);
- assert(plj110q_ims_park_decide(61000,61000,8)==1);
- assert(plj110q_ims_park_decide(1000,61000,0)==0);
- assert(plj110q_ims_park_decide(60999,61000,0)==0);
- assert(plj110q_ims_park_decide(61000,61000,0)==2);
- assert(plj110q_ims_park_decide(99999,61000,0)==2);
+ assert(plj110q_ims_park_decide(1000,61000,12,3)==1);
+ assert(plj110q_ims_park_decide(61000,61000,8,3)==1);
+ assert(plj110q_ims_park_decide(1000,61000,12,0)==0);
+ assert(plj110q_ims_park_decide(1000,61000,0,3)==0);
+ assert(plj110q_ims_park_decide(60999,61000,0,0)==0);
+ assert(plj110q_ims_park_decide(61000,61000,12,0)==2);
+ assert(plj110q_ims_park_decide(61000,61000,0,0)==2);
+ assert(plj110q_ims_park_decide(99999,61000,0,0)==2);
  return 0;
 }
 '''
@@ -92,6 +95,12 @@ int main(){
         self.assertNotIn('plj110_ims_pref_diag', block)
         self.assertIn('len==7', block)
         self.assertIn('plj110q_ims_answer(local,port,req,c.sim_slot,mode', block)
+        # Immediate answer also requires proven services; mode alone parks.
+        self.assertIn('if(mode&&services){', block)
+        self.assertIn('c.ims_delivered=true;', block)
+        # Flush holds while services are pending and logs the race once.
+        self.assertIn('plj110q_ims_park_decide(plj110q_ms(),k.deadline,mode,services)', source)
+        self.assertIn('services still 0 (factory IMS config not accepted yet)', source)
         self.assertIn('plj110q_ims_park &k=plj110q_ims_parks[c.sim_slot];', block)
         self.assertIn('k.deadline=plj110q_ms()+60000;', block)
         # The IpPrefInfo shape lives in the shared answer helper.

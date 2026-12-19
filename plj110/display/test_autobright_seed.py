@@ -124,7 +124,7 @@ class TestCoreBrightnessSeed(unittest.TestCase):
 
     def test_gate_and_call_site(self):
         fn = seed_function()
-        self.assertIn('plj110_arg("plj110_cb_seed",1)', fn)
+        self.assertIn('plj110_arg("plj110_cb_seed",2)', fn)  # default force-on
         self.assertIn("plj110_seed_corebrightness(p,scratch_addr", KERN)
 
     def test_whole_file_probe_and_untouched_when_key_present(self):
@@ -285,6 +285,26 @@ int force_xml(char *buffer, size_t length)
         buffer = ctypes.create_string_buffer(original)
         self.assertEqual(self.force.force_xml(buffer, len(original)), errno.ENOENT)
         self.assertEqual(buffer.raw[:-1], original)
+
+
+class TestAmbientLightBroadcastProbe(unittest.TestCase):
+    """ALS HID: late subscriber replay + iOS27 setProperties key probe."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.als = (ROOT / "plj110/kernel/src/iokit/Kernel/arm/hid/"
+                   "PLJ110AmbientLight.inc").read_text()
+
+    def test_open_replays_current_lux(self):
+        self.assertIn("PLJ110AmbientLight::open", self.als)
+        self.assertIn("fReplay = true", self.als)
+        self.assertIn("sample.sequence != self->fSequence || self->fReplay", self.als)
+        self.assertIn("PLJ110ALSOpenCount", self.als)
+
+    def test_setproperties_keys_logged(self):
+        self.assertIn("PLJ110 ALS: setProperties %s", self.als)
+        self.assertIn("PLJ110ALSSetPropCount", self.als)
+        self.assertIn("OSCollectionIterator::withCollection(properties)", self.als)
 
 
 if __name__ == "__main__":

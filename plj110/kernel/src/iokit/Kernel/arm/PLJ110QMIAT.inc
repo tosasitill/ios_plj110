@@ -346,11 +346,20 @@ static uint8_t plj110q_ims_sys_mode(unsigned sim){
  uint32_t rat=r.sampled&&plj110q_ms()-r.sampled<=30000?r.rat:0;
  return rat&(1u<<10)?12:rat&(1u<<5)?8:0;
 }
-struct plj110q_ims_park {bool used;uint32_t local,port;uint64_t generation,deadline,next_probe;uint8_t req[7];};
+struct plj110q_ims_park {bool used,mode_noted;uint32_t local,port;uint64_t generation,deadline,next_probe;uint8_t req[7];};
 static plj110q_ims_park plj110q_ims_parks[2];
-/* 0 keep waiting, 1 answer with the sampled mode, 2 answer kNoService. */
-static int plj110q_ims_park_decide(uint64_t now,uint64_t deadline,uint8_t mode){
- return mode?1:now>=deadline?2:0;
+/* 0 keep waiting, 1 answer with the sampled mode, 2 answer at deadline.
+ * Both halves must be proven before the one-shot answer is spent:
+ * CommCenter asks NAS73 exactly once per SIM and the ImsPreferenceInfo
+ * indication message id is not closed (docs/telephony/call-ios-bridge.md),
+ * so there is no later update to repair a latched services=0. The serving
+ * sample and the factory IMS config (fx_stage>=4, which gates
+ * plj110i_services) land on independent paths; flushing on the sample
+ * alone could still answer sysmode=12/8 with bb_mask=[None] and latch
+ * qualifiedToBringupPDN/Register=0 for the boot. At the deadline the
+ * answer carries whatever is actually proven, never a guessed mask. */
+static int plj110q_ims_park_decide(uint64_t now,uint64_t deadline,uint8_t mode,unsigned services){
+ return mode&&services?1:now>=deadline?2:0;
 }
 static unsigned plj110m_ims_service_mask(void);
 static unsigned plj110i_services(unsigned sim);
@@ -376,11 +385,18 @@ static void plj110q_ims_park_flush(unsigned sim){
  unsigned slot=k.local-CBQ_PORT_BASE;
  if(k.local<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||plj110q_clients[slot].generation!=k.generation||plj110q_clients[slot].sim_slot!=sim){k.used=false;return;}
  uint8_t mode=plj110q_ims_sys_mode(sim);
- int decide=plj110q_ims_park_decide(plj110q_ms(),k.deadline,mode);
- if(!decide)return;
+ unsigned services=mode?plj110i_services(sim):0;
+ int decide=plj110q_ims_park_decide(plj110q_ms(),k.deadline,mode,services);
+ if(!decide){
+  if(mode&&!k.mode_noted){k.mode_noted=true;
+   printf("PLJ110 IMS: NAS73 SIM%u sysmode %u landed, services still 0 (factory IMS config not accepted yet); holding parked reply\n",sim+1,mode);}
+  return;
+ }
  uint32_t local=k.local,port=k.port;uint8_t req[7];memcpy(req,k.req,7);k.used=false;
- plj110q_ims_answer(local,port,req,sim,decide==1?mode:0,
-  decide==1?"deferred until serving sample":"deferred deadline, still no serving sample");
+ plj110q_client &c=plj110q_clients[slot];
+ c.ims_mode=mode;c.ims_services=(uint8_t)services;c.ims_delivered=true;
+ plj110q_ims_answer(local,port,req,sim,mode,
+  decide==1?"deferred until serving sample + services":"deferred deadline, answering with proven state only");
 }
 static void plj110c_voice_rat_refresh(unsigned sim);
 static void plj110q_nas(plj110q_job &j){
@@ -425,6 +441,16 @@ static void plj110q_nas(plj110q_job &j){
     rat=3;if(j.act==13)so=1ull<<43; // real E-UTRA-NR dual connectivity, not SA
    }
   }
+  /* 5G-A probe: the modem inputs available here (C5GREG/CEREG/COPS-AcT)
+   * carry no NR-Advanced / RedCap / CA-bandwidth report, so nothing
+   * beyond the proven NR SA (so bit44) / EN-DC (bit43) mapping is
+   * claimed. Log the raw inputs on change so a future modem report
+   * that does distinguish 5G-A is visible in the boot log. */
+  {static int last5g[2][4]={{-9,-9,-9,-9},{-9,-9,-9,-9}};
+   int now5g[4]={j.reg[1],j.reg[2],j.attached,j.act};
+   if(memcmp(last5g[j.sim_slot],now5g,sizeof(now5g))){memcpy(last5g[j.sim_slot],now5g,sizeof(now5g));
+    printf("PLJ110 NAS: SIM%u DSD inputs CEREG %d C5GREG %d CGATT %d AcT %d -> rat %u so 0x%llx (no modem 5G-A report; NR-Advanced not claimed)\n",
+     j.sim_slot+1,now5g[0],now5g[1],now5g[2],now5g[3],rat,(unsigned long long)so);}}
   uint8_t systems[17]={};systems[0]=(uint8_t)(rat!=0);systems[5]=(uint8_t)rat;
   for(unsigned k=0;k<8;k++)systems[9+k]=(uint8_t)(so>>(8*k));
   p.tlv(0x10,systems,rat?17:1);plj110q_finish(j,p,0x26);return;
@@ -1043,12 +1069,14 @@ static void plj110q_send(uint32_t local,uint32_t node,uint32_t port,const uint8_
   * the normal reject. */
  if(service==3&&id==0x73&&len==7){
   uint8_t mode=plj110q_ims_sys_mode(c.sim_slot);
-  if(mode){plj110q_ims_answer(local,port,req,c.sim_slot,mode,"fresh serving sample");return;}
+  unsigned services=mode?plj110i_services(c.sim_slot):0;
+  if(mode&&services){c.ims_mode=mode;c.ims_services=(uint8_t)services;c.ims_delivered=true;
+   plj110q_ims_answer(local,port,req,c.sim_slot,mode,"fresh serving sample + services");return;}
   plj110q_ims_park &k=plj110q_ims_parks[c.sim_slot];
-  k.used=true;k.local=local;k.port=port;k.generation=c.generation;
+  k.used=true;k.mode_noted=false;k.local=local;k.port=port;k.generation=c.generation;
   k.deadline=plj110q_ms()+60000;k.next_probe=0;memcpy(k.req,req,7);
   static unsigned parked;
-  if(parked<16){parked++;printf("PLJ110 IMS: NAS73 SIM%u no serving sample yet, response parked up to 60 s\n",c.sim_slot+1);}
+  if(parked<16){parked++;printf("PLJ110 IMS: NAS73 SIM%u serving/services not both proven yet (sysmode %u services 0x%x), response parked up to 60 s\n",c.sim_slot+1,mode,services);}
   return;
  }
  /* WDA/DPM must not open a fabricated IPA endpoint. Unsupported WDS operations

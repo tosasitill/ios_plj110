@@ -5,6 +5,7 @@
 #define PLJ110_BT_HCI_META_H
 #include <stdint.h>
 #include <stdbool.h>
+#include <string.h>
 
 struct plj110_bt_hci_meta {
     const char *kind;
@@ -42,9 +43,12 @@ static inline struct plj110_bt_hci_meta plj110_bt_hci_meta(const uint8_t *p,uint
     if(tx || p[0]!=4 || n<3 || n!=3u+p[2]) return m;
 
     switch(p[1]) {
-    case 0x0e: /* command complete: status is first return byte for Reset. */
+    case 0x0e: /* command complete: first return byte is status. */
         if(n==7 && p[4]==3 && p[5]==12)
             return (struct plj110_bt_hci_meta){"reset-complete",0x0c03,p[6]};
+        if(n>=7)
+            return (struct plj110_bt_hci_meta){"command-complete",
+                p[4]|((uint32_t)p[5]<<8),p[6]};
         break;
     case 0x0f:
         if(n==7) return (struct plj110_bt_hci_meta){"command-status",p[5]|((uint32_t)p[6]<<8),p[3]};
@@ -90,5 +94,64 @@ static inline struct plj110_bt_hci_meta plj110_bt_hci_meta(const uint8_t *p,uint
         break;
     }
     return m;
+}
+
+/* Classic-link / synchronous-link opcodes whose issue and completion
+ * decide whether ACL connection, pairing security and HFP SCO setup
+ * ever reach the controller (Bluetooth Core Vol 4 Part E 7.1/7.2).
+ * A2DP media itself is ACL data; its presence is counted, not parsed. */
+static inline bool plj110_bt_link_opcode(uint32_t opcode)
+{
+    switch(opcode) {
+    case 0x0405: /* Create Connection */
+    case 0x0406: /* Disconnect */
+    case 0x0409: /* Accept Connection Request */
+    case 0x040a: /* Reject Connection Request */
+    case 0x0411: /* Authentication Requested */
+    case 0x0413: /* Set Connection Encryption */
+    case 0x0419: /* Remote Name Request */
+    case 0x041b: /* Read Remote Supported Features */
+    case 0x041c: /* Read Remote Extended Features */
+    case 0x041d: /* Read Remote Version Information */
+    case 0x0428: /* Setup Synchronous Connection */
+    case 0x0429: /* Accept Synchronous Connection Request */
+    case 0x042a: /* Reject Synchronous Connection Request */
+    case 0x043d: /* Enhanced Setup Synchronous Connection */
+    case 0x043e: /* Enhanced Accept Synchronous Connection Request */
+    case 0x040b: /* Link Key Request Reply */
+    case 0x040c: /* Link Key Request Negative Reply */
+    case 0x042b: /* IO Capability Request Reply */
+    case 0x042c: /* User Confirmation Request Reply */
+    case 0x042d: /* User Confirmation Request Negative Reply */
+    case 0x042e: /* User Passkey Request Reply */
+    case 0x042f: /* User Passkey Request Negative Reply */
+    case 0x0430: /* Remote OOB Data Request Reply */
+    case 0x0433: /* Remote OOB Data Request Negative Reply */
+    case 0x0434: /* IO Capability Request Negative Reply */
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Milestones are logged by default (bounded in the caller); everything
+ * else stays behind the explicit plj110_bt_evidence boot-arg. Data
+ * frames are not milestones: the caller counts them so sustained ACL
+ * (A2DP) and bidirectional SCO (HFP) are visible without log floods.
+ * No handles, addresses, keys or media are ever emitted. */
+static inline bool plj110_bt_hci_milestone(struct plj110_bt_hci_meta m)
+{
+    if(!m.kind) return false;
+    if(!strcmp(m.kind,"classic-link") || !strcmp(m.kind,"sync-link") ||
+       !strcmp(m.kind,"disconnect") || !strcmp(m.kind,"authentication") ||
+       !strcmp(m.kind,"encrypted") || !strcmp(m.kind,"encryption-off") ||
+       !strcmp(m.kind,"simple-pairing") ||
+       !strcmp(m.kind,"classic-key-event") ||
+       !strcmp(m.kind,"le-link") || !strcmp(m.kind,"reset-complete"))
+        return true;
+    if(!strcmp(m.kind,"tx-command") || !strcmp(m.kind,"command-status") ||
+       !strcmp(m.kind,"command-complete"))
+        return plj110_bt_link_opcode(m.code);
+    return false;
 }
 #endif

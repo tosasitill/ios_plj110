@@ -34,7 +34,12 @@ class BTAudioDiagChecks(unittest.TestCase):
             self.assertIsNotNone(body)
             self.assertEqual([int(x, 16) for x in body.group(1).split(',')],
                              uuid_bytes(text))
-        self.assertIn('strcmp(prog, "coreaudiod") && strcmp(prog, "bluetoothd")',
+        self.assertIn('strcmp(prog, "audiomxd")', self.source)
+        self.assertIn('20BFCF48-2B06-35D2-9730-807713E60C0E', self.source)
+        self.assertIn('8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01', self.source)
+        self.assertIn('image_uuid_is(header, driver27_uuid)', self.source)
+        self.assertIn('image_uuid_is(header, daemon27_uuid)', self.source)
+        self.assertIn('strcmp(prog, "coreaudiod")',
                       self.source)
         self.assertIn('getenv("PLJ110_BT_AUDIO_DIAG")', self.source)
         self.assertIn('!enabled || strcmp(enabled, "1")', self.source)

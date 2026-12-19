@@ -302,5 +302,24 @@ class ProximityBridgeTests(unittest.TestCase):
         self.run_case('legacy_polarity_ab')
 
 
+class TestProximityHidProbe(unittest.TestCase):
+    """PROX HID: near/far edge probe + iOS27 setProperties key probe."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.hid = (ROOT / 'plj110/kernel/src/iokit/Kernel/arm/hid/'
+                   'PLJ110Proximity.inc').read_text()
+
+    def test_edge_probe(self):
+        self.assertIn('PLJ110 PROX: edge %s -> %s', self.hid)
+        self.assertIn('PLJ110ProxEdgeCount', self.hid)
+        self.assertIn('fLastNear', self.hid)
+
+    def test_open_and_setproperties_probe(self):
+        self.assertIn('PLJ110ProxOpenCount', self.hid)
+        self.assertIn('PLJ110 PROX: setProperties %s', self.hid)
+        self.assertIn('PLJ110ProxSetPropCount', self.hid)
+
+
 if __name__ == '__main__':
     unittest.main(verbosity=2)

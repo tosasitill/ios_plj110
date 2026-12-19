@@ -7,6 +7,7 @@
 #include "../PLJ110ALS.h"
 #include <sys/errno.h>
 #include "IOHIDEventServiceKeys_Private.h"
+#include <libkern/c++/OSCollectionIterator.h>
 
 class PLJ110AmbientLight : public IOHIDEventService {
 	OSDeclareDefaultStructors(PLJ110AmbientLight);
@@ -22,9 +23,11 @@ public:
 	    IOOptionBits options) APPLE_KEXT_OVERRIDE;
 	IOHIDEvent *copyMatchingEvent(OSDictionary *matching) APPLE_KEXT_OVERRIDE;
 	IOReturn setProperties(OSObject *properties) APPLE_KEXT_OVERRIDE;
+	bool open(IOService *client, IOOptionBits options, void *context, Action action) APPLE_KEXT_OVERRIDE;
 private:
 	static void poll(OSObject *owner, IOTimerEventSource *sender);
 	static IOReturn configure(OSObject *owner, void *arg0, void *, void *, void *);
+	static IOReturn rearmOpen(OSObject *owner, void *, void *, void *, void *);
 	void removeTimer();
 	IOTimerEventSource *fTimer;
 	UInt32 fIntervalUs;
@@ -32,6 +35,9 @@ private:
 	uint32_t fLastLoggedLux;
 	bool fIngressActive;
 	bool fDataValid;
+	bool fReplay;
+	uint32_t fOpenCount;
+	uint32_t fSetPropCount;
 	struct plj110_als_status fStatus;
 };
 OSDefineMetaClassAndStructors(PLJ110AmbientLight, IOHIDEventService);
@@ -42,6 +48,9 @@ PLJ110AmbientLight::start(IOService *provider)
 	fTimer = NULL;
 	fIngressActive = false;
 	fLastLoggedLux = 0;
+	fReplay = false;
+	fOpenCount = 0;
+	fSetPropCount = 0;
 	/* Compact sensor mask: bit0 ALS, bit1 pressure, bit2 GPS. Explicit
 	 * per-device arguments override it (including diagnostic mode). */
 	int sensors = 0; int has_sensors;
@@ -74,6 +83,8 @@ PLJ110AmbientLight::start(IOService *provider)
 	setProperty("PLJ110ALSDataValid", kOSBooleanFalse);
 	setProperty("PLJ110ALSDiagnostic", diagnostic == 1 ? kOSBooleanTrue : kOSBooleanFalse);
 	setProperty("PLJ110ALSPhysicalTransportReady", kOSBooleanFalse);
+	setProperty("PLJ110ALSOpenCount", (UInt32)0, 32);
+	setProperty("PLJ110ALSSetPropCount", (UInt32)0, 32);
 	if (enabled == 3 && plj110_als_start_transport()) {
 		removeTimer();
 		return false;
@@ -170,10 +181,17 @@ PLJ110AmbientLight::poll(OSObject *owner, IOTimerEventSource *sender)
 		if (!fresh) self->removeProperty("PLJ110ALSLastLux");
 		IOLog("PLJ110 ALS: sample %s\n", fresh ? "valid" : "invalid/stale");
 	}
-	if (fresh && sample.sequence != self->fSequence) {
+	if (!fresh) self->fReplay = false;
+	/* Late subscriber (iOS 27 CB broadcaster / SpringBoard opens after
+	 * the last SCP sample, steady light = no new sequence) must still
+	 * see the current lux once; otherwise ambient stays 0 forever.
+	 * Replay reuses the real snapshot/timestamp, like proximity. */
+	if (fresh && (sample.sequence != self->fSequence || self->fReplay)) {
 		IOHIDEvent *event = IOHIDEvent::ambientLightSensorEvent(sample.host_time,
 		    sample.lux, (UInt32)0, (UInt32)0, (UInt32)0, (UInt32)0, 0);
 		if (event) {
+			bool replay = self->fReplay && sample.sequence == self->fSequence;
+			self->fReplay = false;
 			self->fSequence = sample.sequence;
 			self->setProperty("PLJ110ALSLastLux", sample.lux, 32);
 			self->setProperty("PLJ110ALSSequence", sample.sequence, 64);
@@ -184,13 +202,13 @@ PLJ110AmbientLight::poll(OSObject *owner, IOTimerEventSource *sender)
 			 * transitions (>=2x either way) so a USB log alone can prove
 			 * the stream tracks real light changes; steady-state samples
 			 * stay silent and remain visible via PLJ110ALSLastLux. */
-			if (sample.sequence <= 3 || sample.diagnostic ||
+			if (replay || sample.sequence <= 3 || sample.diagnostic ||
 			    (self->fLastLoggedLux &&
 			     (sample.lux >= self->fLastLoggedLux * 2 ||
 			      sample.lux * 2 <= self->fLastLoggedLux))) {
 				self->fLastLoggedLux = sample.lux;
-				IOLog("PLJ110 ALS: dispatch seq=%llu lux=%u source=%s\n",
-				    sample.sequence, sample.lux, sample.diagnostic ? "DIAGNOSTIC" : "MTK");
+				IOLog("PLJ110 ALS: dispatch seq=%llu lux=%u source=%s replay=%d\n",
+				    sample.sequence, sample.lux, sample.diagnostic ? "DIAGNOSTIC" : "MTK", replay);
 			}
 		}
 	}
@@ -202,6 +220,23 @@ PLJ110AmbientLight::configure(OSObject *owner, void *arg0, void *, void *, void 
 {
 	PLJ110AmbientLight *self = (PLJ110AmbientLight *)owner;
 	OSDictionary *properties = (OSDictionary *)arg0;
+	/* Probe: iOS 27 CB may write keys beyond ReportInterval (calibration/
+	 * enable). Log every key name+type (capped) instead of silently
+	 * succeeding, so the next boot names the broadcaster contract. */
+	self->fSetPropCount++;
+	self->setProperty("PLJ110ALSSetPropCount", self->fSetPropCount, 32);
+	if (self->fSetPropCount <= 24) {
+		OSCollectionIterator *it = OSCollectionIterator::withCollection(properties);
+		OSSymbol *k;
+		while (it && (k = OSDynamicCast(OSSymbol, it->getNextObject())) != NULL) {
+			OSObject *v = properties->getObject(k);
+			OSNumber *num = OSDynamicCast(OSNumber, v);
+			IOLog("PLJ110 ALS: setProperties %s = %s %llu\n", k->getCStringNoCopy(),
+			    v ? v->getMetaClass()->getClassName() : "null",
+			    num ? num->unsigned64BitValue() : 0);
+		}
+		OSSafeReleaseNULL(it);
+	}
 	OSObject *interval = properties->getObject(kIOHIDReportIntervalKey);
 	if (interval) {
 		OSNumber *number = OSDynamicCast(OSNumber, interval);
@@ -228,4 +263,26 @@ PLJ110AmbientLight::setProperties(OSObject *properties)
 	if (!dict) return kIOReturnBadArgument;
 	if (!_hidGate) return kIOReturnNotReady;
 	return _hidGate->runAction(&PLJ110AmbientLight::configure, dict);
+}
+
+IOReturn
+PLJ110AmbientLight::rearmOpen(OSObject *owner, void *, void *, void *, void *)
+{
+	PLJ110AmbientLight *self = (PLJ110AmbientLight *)owner;
+	self->fReplay = true;
+	self->fOpenCount++;
+	self->setProperty("PLJ110ALSOpenCount", self->fOpenCount, 32);
+	return kIOReturnSuccess;
+}
+
+bool
+PLJ110AmbientLight::open(IOService *client, IOOptionBits options, void *context, Action action)
+{
+	bool opened = IOHIDEventService::open(client, options, context, action);
+	/* Same latch discipline as proximity: base open released arbitration;
+	 * next gated poll replays the still-valid snapshot to the new client
+	 * (userclient state becomes Open only after this returns). */
+	if (opened && _hidGate) (void)_hidGate->runAction(&PLJ110AmbientLight::rearmOpen);
+	IOLog("PLJ110 ALS: open -> %d (replay armed)\n", opened);
+	return opened;
 }

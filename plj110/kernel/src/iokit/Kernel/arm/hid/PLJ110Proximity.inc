@@ -8,6 +8,7 @@
 #include "../PLJ110ALS.h"
 #include <sys/errno.h>
 #include "IOHIDEventServiceKeys_Private.h"
+#include <libkern/c++/OSCollectionIterator.h>
 class PLJ110Proximity : public IOHIDEventService {
  OSDeclareDefaultStructors(PLJ110Proximity);
 public:
@@ -33,6 +34,8 @@ private:
  UInt32 fIntervalUs,fDetectionMode;
  bool fIngressActive,fValid,fReplay;
  int fError;
+ uint32_t fOpenCount,fSetPropCount,fEdgeCount;
+ int fLastNear; /* -1 unknown, else last dispatched near/far */
 };
 OSDefineMetaClassAndStructors(PLJ110Proximity,IOHIDEventService);
 bool PLJ110Proximity::start(IOService *provider)
@@ -44,6 +47,7 @@ bool PLJ110Proximity::start(IOService *provider)
  if (!plj110_early_is() || mode<1 || mode>3) return false;
  fTimer=NULL; fSequence=0; fIntervalUs=200000; fDetectionMode=0;
  fIngressActive=fValid=fReplay=false; fError=0;
+ fOpenCount=fSetPropCount=fEdgeCount=0; fLastNear=-1;
  if (!IOHIDEventService::start(provider)) return false;
  if (plj110_prox_init(mode)) return false;
  fIngressActive=true;
@@ -58,6 +62,9 @@ bool PLJ110Proximity::start(IOService *provider)
  setProperty("PLJ110ProxDataValid",kOSBooleanFalse);
  setProperty("PLJ110ProxPhysicalTransportReady",kOSBooleanFalse);
  setProperty("PLJ110ProxDiagnostic",mode==2?kOSBooleanTrue:kOSBooleanFalse);
+ setProperty("PLJ110ProxOpenCount",(UInt32)0,32);
+ setProperty("PLJ110ProxSetPropCount",(UInt32)0,32);
+ setProperty("PLJ110ProxEdgeCount",(UInt32)0,32);
  /* Publish identity so iOS can request DetectionMode. This is NOT a claim
   * of available samples: copyEvent remains NULL until real DATA arrives. */
  if (mode==3) {
@@ -128,6 +135,17 @@ void PLJ110Proximity::poll(OSObject *owner,IOTimerEventSource *sender)
    self->setProperty("PLJ110ProxOneshot",(UInt32)sample.oneshot,32);
    self->setProperty("PLJ110ProxSteps",(UInt32)sample.steps,32);
    self->setProperty("PLJ110ProxSequence",sample.sequence,64);
+   /* near/far edge probe: acceptance needs an edge, not just samples.
+    * Count/log transitions of the dispatched level (replay of the same
+    * level is not an edge). */
+   if (self->fLastNear != (int)sample.near) {
+    self->fEdgeCount++;
+    self->setProperty("PLJ110ProxEdgeCount",self->fEdgeCount,32);
+    IOLog("PLJ110 PROX: edge %s -> %s seq=%llu count=%u\n",
+        self->fLastNear<0?"unknown":self->fLastNear?"near":"far",
+        sample.near?"near":"far",sample.sequence,self->fEdgeCount);
+    self->fLastNear=(int)sample.near;
+   }
    self->dispatchEvent(event); event->release();
    IOLog("PLJ110 PROX: dispatch seq=%llu near=%u mask=%x oneshot=%d steps=%d source=%s\n",
        sample.sequence,sample.near,sample.near?0x40:0,sample.oneshot,sample.steps,
@@ -139,6 +157,23 @@ void PLJ110Proximity::poll(OSObject *owner,IOTimerEventSource *sender)
 IOReturn PLJ110Proximity::configure(OSObject *owner,void *arg0,void *,void *,void *)
 {
  PLJ110Proximity *self=(PLJ110Proximity *)owner; OSDictionary *p=(OSDictionary *)arg0;
+ /* Probe: iOS 27 backboardd may write keys beyond DetectionMode/
+  * ReportInterval; unknown keys used to succeed silently, hiding a
+  * renamed enable contract. Log every key name+type (capped). */
+ self->fSetPropCount++;
+ self->setProperty("PLJ110ProxSetPropCount",self->fSetPropCount,32);
+ if (self->fSetPropCount<=24) {
+  OSCollectionIterator *it=OSCollectionIterator::withCollection(p);
+  OSSymbol *k;
+  while (it && (k=OSDynamicCast(OSSymbol,it->getNextObject()))!=NULL) {
+   OSObject *v=p->getObject(k);
+   OSNumber *num=OSDynamicCast(OSNumber,v);
+   IOLog("PLJ110 PROX: setProperties %s = %s %llu\n",k->getCStringNoCopy(),
+       v?v->getMetaClass()->getClassName():"null",
+       num?num->unsigned64BitValue():0);
+  }
+  OSSafeReleaseNULL(it);
+ }
  OSObject *d=p->getObject("DetectionMode"),*i=p->getObject(kIOHIDReportIntervalKey);
  UInt32 mode=self->fDetectionMode,us=self->fIntervalUs;
  if (d) {
@@ -187,6 +222,8 @@ IOReturn PLJ110Proximity::setProperties(OSObject *properties)
 IOReturn PLJ110Proximity::rearmOpen(OSObject *owner,void *,void *,void *,void *)
 {
  PLJ110Proximity *self=(PLJ110Proximity *)owner;
+ self->fOpenCount++;
+ self->setProperty("PLJ110ProxOpenCount",self->fOpenCount,32);
  if (self->fDetectionMode) self->fReplay=true;
  return kIOReturnSuccess;
 }

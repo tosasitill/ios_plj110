@@ -55,6 +55,11 @@ def main():
     assert 'MH_EXECUTE' in source and '_dyld_get_image_vmaddr_slide(exe_index)' in source
     assert '_dyld_get_image_header(0)' not in source
     assert '_dyld_get_image_name(0)' not in source
+    # file_errno=13 fix (2026-12-20): no marker-file open in the
+    # root-owned install dir; stage receipt is note/os_log only.
+    assert 'file_errno=%d' not in source
+    assert '/vendor27.log' not in source
+    assert 'kern.plj110_ui_note' in source
     for va, before, after in EDITS:
         for word in (before, after):
             assert f'0x{word:08x}' in source, f'edit word {word:#x} not in source'

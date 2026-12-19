@@ -53,8 +53,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
-#include <errno.h>
-#include <fcntl.h>
 #include <unistd.h>
 #include <stdio.h>
 #include <libkern/OSCacheControl.h>
@@ -97,28 +95,21 @@ static const struct edit kGuards[] = {
 };
 
 /* Observable even if os_log format strings are not extracted by the
- * offline decoder. The sysctl note is authoritative: the marker file
- * lives in a root-owned 0755 directory and bluetoothd does not run as
- * root, so its open fails (2026-12-17: no vendor27.log despite the
- * constructor running); report that errno in the note instead of
- * silently dropping it. */
+ * offline decoder: the sysctl note is authoritative. The earlier
+ * marker file under /private/var/plj110/bluetooth/24A446/ was removed
+ * 2026-12-20: that directory is root-owned 0755 and bluetoothd runs
+ * as mobile (501) inside its sandbox, so every stage open failed
+ * EACCES and the resulting file_errno=13 read as a bluetoothd fault
+ * in restart triage. It never gated the bridge; widening the
+ * directory mode to let a sandboxed daemon write there would be the
+ * wrong fix. Stage + pid via note/os_log is the whole receipt. */
 static void plj110_mark(const char *stage)
 {
-    int fd = open("/private/var/plj110/bluetooth/24A446/vendor27.log",
-                  O_WRONLY | O_CREAT | O_APPEND, 0644);
-    int file_errno = fd >= 0 ? 0 : errno;
-    if (fd >= 0) {
-        char buf[160];
-        int n = snprintf(buf, sizeof(buf), "pid=%d stage=%s\n",
-                         (int)getpid(), stage);
-        if (n > 0) (void)write(fd, buf, (size_t)n);
-        close(fd);
-    }
     os_log(OS_LOG_DEFAULT, "PLJ110 vendor27: stage %{public}s", stage);
     char note[192];
     int nn = snprintf(note, sizeof(note),
-                      "vendor27 pid=%d stage=%s file_errno=%d",
-                      (int)getpid(), stage, file_errno);
+                      "vendor27 pid=%d stage=%s",
+                      (int)getpid(), stage);
     if (nn > 0) sysctlbyname("kern.plj110_ui_note", NULL, NULL, note, (size_t)nn);
 }
 

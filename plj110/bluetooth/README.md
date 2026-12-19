@@ -2,6 +2,8 @@
 
 > 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
+> **状态更新 · 2026-12-20 夜班落码（未刷机、未真机验）：** file_errno=13 已定性为 vendor27 标记文件写 root-owned 目录的 EACCES 噪声（bluetoothd 为 mobile+沙盒），非重启根因，标记文件已删、stage 只走 sysctl note/os_log，生成 inc 已重建。ACL/A2DP/HFP 数据面内核为干净直通（scan shim 只改 LE、continuity 只观测、SCO MTK 头转换已在 worker），断点在 stock 侧无证据：新增默认开有界探针（PLJ110 BT LINK 里程碑 512/开机 + PLJ110 BT DATA ACL/SCO/ISO 计数首帧/每1000帧），下轮配对耳机即可分清未发 Create Connection / ACL 通无媒体 / SCO 单向。BTAudioDiag 已补 24A446 UUID 与 audiomxd 进程门（统一日志证 HAL 在 audiomxd 且已向 bluetoothd 注册），但 audiomxd 注入接线未做、暂休眠。
+>
 > **状态更新 · 2026-12-18 r2156：** 下文「厂商初始化阻塞」已被 vendor27 桥的 type0 路径绕过——`type0-installed` 在 r2136/r2156 真机成立、STATUS 701 不再出现。但 bluetoothd 多次重启、file_errno=13，扫描/配对/A2DP/HFP 仍未验收。下文为历史根因记录。
 
 ## iOS 27（24A446）：MT6653 启动适配与原生 H4 通道

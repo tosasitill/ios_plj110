@@ -9231,9 +9231,10 @@ plj110_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  * normalized levels. Our HID lux is the TCS3720 driver lux; Android's
  * fusion lux read ~1.1x higher on the one captured sample pair, inside
  * this fit's error. Debounce/hysteresis have no CB preference
- * counterpart (AAB-internal constants), so none is seeded. Opt out with
- * plj110_cb_seed=0. Mode 2 forces the root preference to true before launchd,
- * preserving unrelated settings. The caller treats failures as non-fatal.
+ * counterpart (AAB-internal constants), so none is seeded. Default mode 2
+ * forces DisplayBrightnessAuto=true before launchd (a persisted false from
+ * pre-ALS boots otherwise disables CB/broadcaster forever; mode 1 merge-only
+ * never corrected it). plj110_cb_seed=1 restores merge-only, =0 opts out.
  */
 #define PLJ110_CB_PREFS_MAX 8192
 #include "plj110_cb_force_auto.inc"
@@ -9253,7 +9254,7 @@ plj110_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
  bool forced=false, added=false;
  const char *frag=NULL; size_t fraglen=0;
  extern boolean_t plj110_ufs_root_writable(void);
- enabled=plj110_arg("plj110_cb_seed",1);
+ enabled=plj110_arg("plj110_cb_seed",2);
  if(enabled!=1&&enabled!=2)return 0;
  if(plj110_apfs_root()&&!plj110_apfs_data_mounted)return ENXIO;
  if(!plj110_ufs_root_writable())return EROFS;

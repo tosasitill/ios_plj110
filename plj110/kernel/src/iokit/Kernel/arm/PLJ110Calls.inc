@@ -1042,7 +1042,8 @@ static void plj110c_calllist_flush(unsigned slot){
   printf("PLJ110 CALL: CallList46 sim=%u id=%u state=%u dir=%u ct=%u ep=%llu rev=%llu\n",
          c.sim+1,id,ios_state,direction,technology,(unsigned long long)epoch,
          (unsigned long long)revision);
-  plj110c_probe_published(c.sim,id,ios_state,direction,epoch);}
+  plj110c_probe_published(c.sim,id,ios_state,direction,epoch);
+  plj110_md_call_voice_report(c.sim,id,ios_state,direction);}
  bzero(sdu,sizeof(sdu));
 }
 static void plj110c_error(struct plj110c_dial_job &j,uint16_t err){
