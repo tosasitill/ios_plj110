@@ -112,9 +112,30 @@ static int registerApp(NSString *path) {
     }
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
     NSString *bundleID = info[@"CFBundleIdentifier"];
-    if (![bundleID isKindOfClass:NSString.class] || ![bundleID hasPrefix:@"org.plj110."]) {
-        fprintf(stderr, "plj110-jbctl: %s has no org.plj110.* CFBundleIdentifier\n", path.UTF8String);
+    if (![bundleID isKindOfClass:NSString.class] ||
+        (![bundleID hasPrefix:@"org.plj110."] && ![bundleID isEqual:@"org.coolstar.SileoStore"])) {
+        fprintf(stderr, "plj110-jbctl: %s bundle id %s not registrable\n",
+                path.UTF8String, bundleID.UTF8String ?: "(none)");
         return 2;
+    }
+    // Fast path: already registered with the right bundle URL. A stale
+    // record (installed=YES but bundleURL missing/other) is exactly the
+    // no-icon state, so it must not short-circuit registration.
+    {
+        id ws0 = workspace();
+        Class proxyClass = objc_getClass("LSApplicationProxy");
+        id proxy = [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]
+            ? [proxyClass applicationProxyForIdentifier:bundleID] : nil;
+        NSURL *bundle = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
+        BOOL installed0 = [ws0 respondsToSelector:@selector(applicationIsInstalled:)] &&
+                          [ws0 applicationIsInstalled:bundleID];
+        if (installed0 && [bundle.path.stringByStandardizingPath isEqual:path]) {
+            printf("plj110-jbctl: register %s (%s) -> already registered, bundle=%s\n",
+                   path.UTF8String, bundleID.UTF8String, bundle.path.UTF8String);
+            return 0;
+        }
+        NSLog(@"[PLJ110 JBCTL] register %@ stale/missing record installed=%d bundle=%@",
+              bundleID, installed0, bundle.path);
     }
     NSString *name = path.lastPathComponent.stringByDeletingPathExtension;
     NSString *entPath = [NSString stringWithFormat:@"%s/share/%@.entitlements", kPrefix, name];
@@ -169,11 +190,29 @@ static int registerApp(NSString *path) {
             NSLog(@"[PLJ110 JBCTL] no rebuild-databases selector on workspace %@", ws);
         }
     }
-    BOOL installed = [ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:bundleID];
-    if (installed) ok = YES;
-    printf("plj110-jbctl: register %s (%s) -> %s, installed=%d\n", path.UTF8String, bundleID.UTF8String,
-           ok ? "ok" : "failed", installed);
-    NSLog(@"[PLJ110 JBCTL] register %@ (%@) -> %d installed=%d", path, bundleID, ok, installed);
+    // LaunchServices applies registration/rebuild asynchronously; poll
+    // for the record to point at this bundle instead of trusting the
+    // immediate return value (the old code reported ok on installed=YES
+    // alone, which is also true for a stale no-icon record).
+    BOOL installed = NO;
+    NSString *bundlePath = nil;
+    for (int attempt = 0; attempt < 20; attempt++) {
+        installed = [ws respondsToSelector:@selector(applicationIsInstalled:)] &&
+                    [ws applicationIsInstalled:bundleID];
+        Class proxyClass = objc_getClass("LSApplicationProxy");
+        id proxy = [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]
+            ? [proxyClass applicationProxyForIdentifier:bundleID] : nil;
+        NSURL *bundle = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
+        bundlePath = bundle.path.stringByStandardizingPath;
+        if (installed && [bundlePath isEqual:path]) break;
+        [NSThread sleepForTimeInterval:0.5];
+    }
+    ok = installed && [bundlePath isEqual:path];
+    printf("plj110-jbctl: register %s (%s) -> %s, installed=%d bundle=%s\n",
+           path.UTF8String, bundleID.UTF8String, ok ? "ok" : "failed", installed,
+           bundlePath.UTF8String ?: "(none)");
+    NSLog(@"[PLJ110 JBCTL] register %@ (%@) -> %d installed=%d bundle=%@",
+          path, bundleID, ok, installed, bundlePath);
     return ok ? 0 : 1;
 }
 

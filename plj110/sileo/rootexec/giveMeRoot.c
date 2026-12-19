@@ -27,6 +27,16 @@ static const char *verb_for_path(const char *path) {
         { "/var/storm/usr/bin/dpkg-deb", "dpkg-deb" },
         { "/var/storm/usr/bin/apt-get", "apt-get" },
         { "/var/storm/usr/bin/uicache", "uicache" },
+        { "/var/storm/usr/bin/apt-mark", "apt-mark" },
+        { "/var/storm/usr/bin/rm", "rm" },
+        { "/var/storm/usr/bin/mv", "mv" },
+        { "/var/storm/usr/bin/cp", "cp" },
+        { "/var/storm/usr/bin/ln", "ln" },
+        { "/var/storm/usr/bin/mkdir", "mkdir" },
+        { "/var/storm/usr/bin/chmod", "chmod" },
+        { "/var/storm/usr/bin/chown", "chown" },
+        { "/var/storm/usr/bin/whoami", "whoami" },
+        { "/var/storm/usr/bin/sync", "sync" },
     };
     for (unsigned i = 0; i < sizeof(map) / sizeof(map[0]); i++)
         if (!strcmp(path, map[i].full)) return map[i].verb;

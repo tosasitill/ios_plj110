@@ -101,19 +101,24 @@ static void registerPLJ110Apps(void) {
         runJbctl("--repair-container", "com.apple.mobilesafari");
         // Files "On My iPhone" root (Safari downloads go there); see plj110-jbctl.
         runJbctl("--ensure-local-storage", NULL);
-        static const char *app = "/Applications/PLJ110Installer.app";
-        char info[256];
-        snprintf(info, sizeof(info), "%s/Info.plist", app);
-        if (access(info, R_OK)) return;
-        dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
-        Class cls = objc_getClass("LSApplicationWorkspace");
-        id ws = [cls respondsToSelector:@selector(defaultWorkspace)] ? [cls defaultWorkspace] : nil;
-        if ([ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:@"org.plj110.installer"]) {
-            NSLog(@"[UniXNU AppSync] PLJ110Installer already registered");
-            return;
+        // Register PLJ110 system apps. Do not skip on
+        // applicationIsInstalled: a stale LS record answers YES while
+        // SpringBoard shows no icon; jbctl fast-paths only when the
+        // record bundleURL actually points at the app. Retry because
+        // LaunchServices may not be ready 8s after SpringBoard start.
+        static const char *apps[] = {"/Applications/PLJ110Installer.app",
+                                     "/Applications/Sileo.app"};
+        for (unsigned i = 0; i < sizeof(apps) / sizeof(apps[0]); i++) {
+            char info[256];
+            snprintf(info, sizeof(info), "%s/Info.plist", apps[i]);
+            if (access(info, R_OK)) continue;
+            int r = -1;
+            for (int attempt = 0; attempt < 6 && r != 0; attempt++) {
+                if (attempt) [NSThread sleepForTimeInterval:15];
+                r = runJbctl("--register", apps[i]);
+            }
+            NSLog(@"[UniXNU AppSync] %s registration exit=%d", apps[i], r);
         }
-        int r = runJbctl("--register", app);
-        NSLog(@"[UniXNU AppSync] PLJ110Installer registration exit=%d", r);
     });
 }
 #endif

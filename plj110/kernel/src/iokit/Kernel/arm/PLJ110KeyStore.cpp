@@ -474,6 +474,18 @@ plj110_aks_ref_random(uint8_t *dst, size_t len)
 	return true;
 }
 
+/* Pin the exact ref-key op/kt ctkd sends (EC sepkey generation): log the
+ * first 64 selector-43 outcomes with op spelling and key type. */
+static void
+plj110_aks_ref_diag(const char *op, int64_t keyType, int32_t rc)
+{
+	static SInt32 diag_logs;
+	if (OSIncrementAtomic(&diag_logs) < 64) {
+		IOLog("PLJ110 AKS: refkey op=%s kt=%lld -> 0x%x\n", op,
+		    (long long)keyType, rc);
+	}
+}
+
 static bool
 plj110_aks_ref_key_enabled(void)
 {
@@ -483,7 +495,7 @@ plj110_aks_ref_key_enabled(void)
 }
 
 #define PLJ110_AKS_REF_IN_CAP  8192
-#define PLJ110_AKS_REF_OUT_CAP 3584
+#define PLJ110_AKS_REF_OUT_CAP 6144
 
 static IOReturn
 plj110_aks_ref_key(IOExternalMethodArguments *args)
@@ -497,9 +509,12 @@ plj110_aks_ref_key(IOExternalMethodArguments *args)
 	args->scalarOutputCount = 0;
 	uint8_t *inRaw = (uint8_t *)IOMallocData(PLJ110_AKS_REF_IN_CAP);
 	uint8_t *outRaw = (uint8_t *)IOMallocData(PLJ110_AKS_REF_OUT_CAP);
-	if (inRaw == NULL || outRaw == NULL) {
+	/* EC sepkey blob construction work area (off the IOKit stack). */
+	uint8_t *scratch = (uint8_t *)IOMallocData(16384);
+	if (inRaw == NULL || outRaw == NULL || scratch == NULL) {
 		if (inRaw) IOFreeData(inRaw, PLJ110_AKS_REF_IN_CAP);
 		if (outRaw) IOFreeData(outRaw, PLJ110_AKS_REF_OUT_CAP);
+		if (scratch) IOFreeData(scratch, 16384);
 		return kIOReturnNoMemory;
 	}
 	uint32_t inLen = 0;
@@ -511,6 +526,9 @@ plj110_aks_ref_key(IOExternalMethodArguments *args)
 			plj110_aks_ref_wrap_tag,
 			plj110_aks_ref_wrap_stream,
 			plj110_aks_ref_random,
+			plj110_aks_ref_diag,
+			scratch,
+			16384,
 		};
 		unixnu::aks_refkey::DerBuf outBuf{outRaw, PLJ110_AKS_REF_OUT_CAP};
 		int32_t bag = (int32_t)(uint32_t)args->scalarInput[0];
@@ -528,8 +546,10 @@ plj110_aks_ref_key(IOExternalMethodArguments *args)
 	}
 	unixnu::aks_refkey::wipeBytes(inRaw, PLJ110_AKS_REF_IN_CAP);
 	unixnu::aks_refkey::wipeBytes(outRaw, PLJ110_AKS_REF_OUT_CAP);
+	unixnu::aks_refkey::wipeBytes(scratch, 16384);
 	IOFreeData(inRaw, PLJ110_AKS_REF_IN_CAP);
 	IOFreeData(outRaw, PLJ110_AKS_REF_OUT_CAP);
+	IOFreeData(scratch, 16384);
 	return ret;
 }
 

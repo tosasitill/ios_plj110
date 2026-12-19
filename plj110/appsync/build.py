@@ -145,7 +145,10 @@ def build_installer(root, install, flags, run):
         'UILaunchScreen': {}, 'UISupportedInterfaceOrientations': ['UIInterfaceOrientationPortrait'],
         'NSAppTransportSecurity': {'NSAllowsArbitraryLoads': True},  # IPA links are often plain http
         'UIFileSharingEnabled': True, 'LSSupportsOpeningDocumentsInPlace': False,
-        'CFBundleIcons': {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60'], 'CFBundleIconName': 'AppIcon'}},
+        # No CFBundleIconName: there is no Assets.car in this bundle, and
+        # naming one makes SpringBoard look the icon up in a missing asset
+        # catalog (blank/no icon). Loose PNGs via CFBundleIconFiles only.
+        'CFBundleIcons': {'CFBundlePrimaryIcon': {'CFBundleIconFiles': ['AppIcon60x60']}},
         'CFBundleDocumentTypes': [{'CFBundleTypeName': 'iOS App', 'CFBundleTypeRole': 'Viewer',
                                    'LSHandlerRank': 'Owner', 'LSItemContentTypes': ['com.apple.itunes.ipa']}],
         'UTImportedTypeDeclarations': [{'UTTypeIdentifier': 'com.apple.itunes.ipa', 'UTTypeDescription': 'iOS App',

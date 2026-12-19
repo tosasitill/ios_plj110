@@ -1,6 +1,6 @@
-# Sileo 2.5.1 storm-prefix patch (X9 ios_plj110)
+# Sileo 2.5.1 storm-prefix patch (PLJ110)
 #
-# Teaches Sileo the X9 "storm" bootstrap: detection keys on the
+# Teaches Sileo the PLJ110 "storm" bootstrap: detection keys on the
 # marker file /var/storm/.plj110_storm_strapped, which the storm
 # payload ships at the prefix root (build.py assemble() writes
 # it into the bootstrap tree). With the marker present,
@@ -9,20 +9,55 @@
 # storm layout has no bin/sh), and DpkgWrapper treats /var/storm
 # as a rootless (iphoneos-arm64) prefix.
 #
+# Root spawn: when storm is detected, APTWrapper/RootWrapper always
+# take the giveMeRoot branch instead of the iOS 13+ persona-99
+# posix_spawn override, landing on plj110-rootexec (rootexec/).
+# Persona-99 is not assumed on this kernel; giveMeRoot is
+# deterministic and policy-checked.
+#
 # Apply from the Sileo 2.5.1 source root:  patch -p1 < this file
 # (Source: Sileo/Sileo tag 2.5.1; files: Bootstrap.swift,
-# CommandPaths.swift, DpkgWrapper.swift.)
+# CommandPaths.swift, DpkgWrapper.swift, APTWrapper.swift,
+# RootWrapper.swift.)
 #
-# NOT covered here, deliberately: the root spawn path. On
-# iOS 13+ APTWrapper/RootWrapper spawn tools directly with a
-# persona-99 posix_spawn override and never call giveMeRoot;
-# whether the X9 kernel honors persona-99 is an on-device
-# discriminator. If it does not, the follow-up patch forces
-# the giveMeRoot branch when Bootstrap.plj110_storm is set, which
-# lands on the x9 rootexec chain (see rootexec/).
-
+diff --git a/Sileo/Backend/APT Wrapper/APTWrapper.swift b/Sileo/Backend/APT Wrapper/APTWrapper.swift
+index e3b993a..d44c589 100644
+--- a/Sileo/Backend/APT Wrapper/APTWrapper.swift	
++++ b/Sileo/Backend/APT Wrapper/APTWrapper.swift	
+@@ -261,7 +261,9 @@ class APTWrapper {
+             posix_spawn_file_actions_addclose(&fileActions, pipesileo[1])
+         
+             let command = arguments.first!
+-            if #available(iOS 13, *) {
++            // PLJ110 storm: always go through giveMeRoot -> plj110-rootexec;
++            // persona-99 override is not assumed on this kernel.
++            if #available(iOS 13, *), !Bootstrap.plj110_storm {
+                 arguments[0] = String(command.split(separator: "/").last!)
+             } else {
+                 arguments.insert("giveMeRoot", at: 0)
+@@ -285,7 +287,7 @@ class APTWrapper {
+             var pid: pid_t = 0
+             
+             let spawnStatus: Int32 
+-            if #available(iOS 13, *) {
++            if #available(iOS 13, *), !Bootstrap.plj110_storm {
+                 var attr: posix_spawnattr_t?
+                 posix_spawnattr_init(&attr)
+                 posix_spawnattr_set_persona_np(&attr, 99, UInt32(POSIX_SPAWN_PERSONA_FLAGS_OVERRIDE));
+diff --git a/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift b/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift
+index 0ea74d1..83b0bf2 100644
+--- a/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift	
++++ b/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift	
+@@ -70,6 +70,7 @@ class DpkgWrapper {
+         let prefix = CommandPath.prefix
+         switch prefix {
+         case "/var/jb": defaultArchitectures = DPKGArchitecture(primary: .rootless, foreign: [])
++        case "/var/storm": defaultArchitectures = DPKGArchitecture(primary: .rootless, foreign: [])
+         default: defaultArchitectures = DPKGArchitecture(primary: .rootful, foreign: [])
+         }
+         #endif
 diff --git a/Sileo/Backend/Root Wrapper/Bootstrap.swift b/Sileo/Backend/Root Wrapper/Bootstrap.swift
-index 5fe54e4..f92b654 100644
+index 5fe54e4..938a78c 100644
 --- a/Sileo/Backend/Root Wrapper/Bootstrap.swift	
 +++ b/Sileo/Backend/Root Wrapper/Bootstrap.swift	
 @@ -12,6 +12,9 @@ enum Bootstrap: String, Codable {
@@ -36,7 +71,7 @@ index 5fe54e4..f92b654 100644
      case procursus = "Procursus"
      case elucubratus = "Bingner/Elucubratus"
 diff --git a/Sileo/Backend/Root Wrapper/CommandPaths.swift b/Sileo/Backend/Root Wrapper/CommandPaths.swift
-index 2fb6af6..1cca757 100644
+index 2fb6af6..73d7546 100644
 --- a/Sileo/Backend/Root Wrapper/CommandPaths.swift	
 +++ b/Sileo/Backend/Root Wrapper/CommandPaths.swift	
 @@ -14,7 +14,9 @@ public class CommandPath {
@@ -116,15 +151,17 @@ index 2fb6af6..1cca757 100644
      }()
  
      static var sileolists: String = {
-diff --git a/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift b/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift
-index 0ea74d1..83b0bf2 100644
---- a/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift	
-+++ b/Sileo/Backend/DPKG Wrapper/DpkgWrapper.swift	
-@@ -70,6 +70,7 @@ class DpkgWrapper {
-         let prefix = CommandPath.prefix
-         switch prefix {
-         case "/var/jb": defaultArchitectures = DPKGArchitecture(primary: .rootless, foreign: [])
-+        case "/var/storm": defaultArchitectures = DPKGArchitecture(primary: .rootless, foreign: [])
-         default: defaultArchitectures = DPKGArchitecture(primary: .rootful, foreign: [])
-         }
-         #endif
+diff --git a/Sileo/Backend/Root Wrapper/RootWrapper.swift b/Sileo/Backend/Root Wrapper/RootWrapper.swift
+index bbbce1f..f73f3fe 100644
+--- a/Sileo/Backend/Root Wrapper/RootWrapper.swift	
++++ b/Sileo/Backend/Root Wrapper/RootWrapper.swift	
+@@ -261,7 +261,8 @@ final public class MacRootWrapper {
+     #elseif targetEnvironment(macCatalyst)
+     MacRootWrapper.shared.spawn(args: args, outputCallback: outputCallback)
+     #else
+-    if #available(iOS 13, *) {
++    // PLJ110 storm: giveMeRoot -> plj110-rootexec (see APTWrapper).
++    if #available(iOS 13, *), !Bootstrap.plj110_storm {
+         var args = args
+         let command = args.first!
+         args[0] = String(command.split(separator: "/").last!)
