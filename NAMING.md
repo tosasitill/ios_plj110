@@ -35,8 +35,8 @@ PLJ110，`plj110` / `plj110` / `PLJ110` 清零，编译产物除变量名外功�
 
 | 旧形 | 新形 | 例 |
 |---|---|---|
-| `plj110/`（顶层目录及一切路径引用） | `plj110/` | `x9/kernel/` → `x9/kernel/` |
-| `.local/x9/` | `.local/x9/` | 日志/私有输入路径同步 |
+| `plj110/`（顶层目录及一切路径引用） | `plj110/` | `plj110/kernel/` → `plj110/kernel/` |
+| `.local/plj110/` | `.local/plj110/` | 日志/私有输入路径同步 |
 | `plj110_<name>`（符号、boot arg、文件名） | `plj110_<name>` | `plj110_modem` → `plj110_modem` |
 | `PLJ110<Name>`（类名、插件名、生成头） | `PLJ110<Name>`（PLJ110Camel） | `PLJ110GeneralMetal` → `PLJ110GeneralMetal`、`PLJ110IMS.inc` → `PLJ110IMS.inc` |
 | `PLJ110_<NAME>`（env、宏、常量） | `PLJ110_<NAME>` | — |

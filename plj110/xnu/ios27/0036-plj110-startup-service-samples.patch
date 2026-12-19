@@ -1,0 +1,26 @@
+--- a/bsd/dev/plj110_sample.c
++++ b/bsd/dev/plj110_sample.c
+@@ -5,3 +5,3 @@
+  * interval a kernel thread prints, for each process named in boot-arg
+- * plj110sample (comma separated, default "SpringBoard,backboardd"; "-" = off)
++ * plj110sample (comma separated, default list below; "-" = off)
+  * and for each of its threads, the user pc/lr/sp and a frame-pointer
+@@ -12,3 +12,3 @@
+  *
+- * First sample 90 s after start, then every 120 s, 40 samples at most.
++ * Sample startup dependencies early, then every three seconds.
+  */
+@@ -68,4 +68,4 @@
+ 	if (!PE_parse_boot_argn("plj110sample", plj110_sample_names, sizeof(plj110_sample_names))) {
+-		/* 2026-11-28 (470): no audio/haptics (mediaserverd) + MT SMS ACK (CommCenter). */
+-		strlcpy(plj110_sample_names, "mediaserverd,CommCenter,SpringBoard", sizeof(plj110_sample_names));
++		/* Capture both sides of the SpringBoard service waits. */
++		strlcpy(plj110_sample_names, "runningboardd,SpringBoard,backboardd,containermanager,containermanagerd,containermanagerd_system,lsd", sizeof(plj110_sample_names));
+ 	}
+@@ -74,4 +74,4 @@
+ 	}
+-	uint32_t delay_s = 60;
+-	uint32_t count = 120;
++	uint32_t delay_s = 5;
++	uint32_t count = 6;
+ 	(void)PE_parse_boot_argn("plj110sample_delay", &delay_s, sizeof(delay_s));

@@ -1,6 +1,6 @@
 # Blank context lines in imported unified diffs contain the mandatory diff marker.
-x9/appsync/vendor/*.patch whitespace=-blank-at-eol
+plj110/appsync/vendor/*.patch whitespace=-blank-at-eol
 # Context lines of tab-indented XNU sources start with the diff space marker.
-x9/xnu/ios27/*.patch whitespace=-space-before-tab,-blank-at-eol
+plj110/xnu/ios27/*.patch whitespace=-space-before-tab,-blank-at-eol
 # The PLJ110 port carries imported sources (corecrypto, HFS, BearSSL) verbatim.
-x9/xnu/ios27/0004-plj110.patch -whitespace
+plj110/xnu/ios27/0004-plj110.patch -whitespace

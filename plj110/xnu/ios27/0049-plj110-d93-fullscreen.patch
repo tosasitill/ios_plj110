@@ -1,0 +1,31 @@
+diff --git a/iokit/Kernel/arm/PLJ110Framebuffer.cpp b/iokit/Kernel/arm/PLJ110Framebuffer.cpp
+index 6092855..791aab4 100644
+--- a/iokit/Kernel/arm/PLJ110Framebuffer.cpp
++++ b/iokit/Kernel/arm/PLJ110Framebuffer.cpp
+@@ -649,9 +649,12 @@ plj110_fill_layout_get(void)
+ {
+ 	uint32_t layout = __atomic_load_n(&sPLJ110FillLayoutActive, __ATOMIC_ACQUIRE);
+ 	if (layout == UINT32_MAX)
+-		layout = plj110_arg("plj110_fill_layout", PLJ110_FILL_LAYOUT_CENTER) ==
+-		    PLJ110_FILL_LAYOUT_STRETCH ? PLJ110_FILL_LAYOUT_STRETCH :
+-		    PLJ110_FILL_LAYOUT_CENTER;
++		/* iOS 27 D93: fill the whole panel by default (1206x2622 ->
++		 * 1256x2760, x 1.041 / y 1.053). plj110_fill_layout=1 or
++		 * debug.plj110_fill_layout=1 restores the bordered centre copy. */
++		layout = plj110_arg("plj110_fill_layout", PLJ110_FILL_LAYOUT_STRETCH) ==
++		    PLJ110_FILL_LAYOUT_CENTER ? PLJ110_FILL_LAYOUT_CENTER :
++		    PLJ110_FILL_LAYOUT_STRETCH;
+ 	return layout;
+ }
+ 
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -823,7 +823,7 @@
+ 	/* User-selected defaults (2026-11-16), not yet hardware-qualified.
+ 	 * Keep ADT artwork, framebuffer and HID on the same selector path. */
+ 	{ "plj110_fill", 1 },
+-	{ "plj110_fill_layout", 1 },   /* point-for-point D22 canvas in panel centre */
++	{ "plj110_fill_layout", 0 },   /* iOS 27 D93: stretch the canvas over the whole panel */
+ 	{ "plj110_ui", 1 },
+ 	/* User request (2026-11-25): ambient light and proximity start their
+ 	 * native secure SCP transport by default. plj110_als=0 / plj110_prox=0 and an

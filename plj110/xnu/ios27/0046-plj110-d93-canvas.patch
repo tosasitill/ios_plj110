@@ -1,0 +1,48 @@
+diff --git a/iokit/Kernel/arm/PLJ110Framebuffer.cpp b/iokit/Kernel/arm/PLJ110Framebuffer.cpp
+index 6bdebe1..6092855 100644
+--- a/iokit/Kernel/arm/PLJ110Framebuffer.cpp
++++ b/iokit/Kernel/arm/PLJ110Framebuffer.cpp
+@@ -676,7 +676,7 @@ sysctl_plj110_fill_layout SYSCTL_HANDLER_ARGS
+ SYSCTL_PROC(_debug, OID_AUTO, plj110_fill_layout,
+     CTLTYPE_INT | CTLFLAG_RW | CTLFLAG_LOCKED, 0, 0,
+     sysctl_plj110_fill_layout, "I",
+-    "PLJ110 display: 0 stretch 1254x2760, 1 native edge-clamped 1254x2760");
++    "PLJ110 display: 0 stretch D93 1206x2622 to 1256x2760, 1 centre with black border");
+ 
+ static int sPLJ110FillFused = 1;
+ 
+@@ -1380,7 +1380,7 @@ AppleCLCD::start(IOService *provider)
+ 	registerService();
+ 	IOLog("PLJ110 FB: AppleCLCD %ux%u stride %u at 0x%llx, default surface %u, presented as %ux%u\n",
+ 	    fWidth, fHeight, fRowBytes, fPhys, fSurface->id, fLogicalW, fLogicalH);
+-	if (fPLJ110Fill) IOLog("PLJ110 DISPLAY FILL: logical %ux%u -> physical %ux%u;native 1:1 canvas with edge clamp, separate retained canvas;direct/staged bypass disabled\n",
++	if (fPLJ110Fill) IOLog("PLJ110 DISPLAY FILL: D93 1206x2622 logical %ux%u -> physical %ux%u, separate retained canvas\n",
+ 	    PLJ110_CANVAS_W, PLJ110_CANVAS_H, PLJ110_PANEL_W, PLJ110_PANEL_H);
+ 	if (fPLJ110Fill) IOLog("PLJ110 DISPLAY LAYOUT: active=%u (%s) debug.plj110_fill_layout root-only; centre=%u,%u borders=%u/%u/%u/%u\n",
+ 	    plj110_fill_layout_get(), plj110_fill_layout_get() == PLJ110_FILL_LAYOUT_CENTER ? "point-for-point" : "stretch",
+diff --git a/iokit/Kernel/arm/PLJ110DisplayGeometry.h b/iokit/Kernel/arm/PLJ110DisplayGeometry.h
+index 5534f57..01af1bc 100644
+--- a/iokit/Kernel/arm/PLJ110DisplayGeometry.h
++++ b/iokit/Kernel/arm/PLJ110DisplayGeometry.h
+@@ -2,16 +2,13 @@
+ #ifndef PLJ110_DISPLAY_GEOMETRY_H
+ #define PLJ110_DISPLAY_GEOMETRY_H
+ 
+-/* Keep these equal to mkadt.py. The panel is 1256x2760. 1254x2760 is exactly
+- * 418x920 pt @3x, so CoreAnimation rasterises glyphs on the panel's native
+- * grid instead of scaling a 1125x2436 image. The remaining two columns are
+- * edge-clamped copies of the first/last canvas column; every interior pixel
+- * and every row stays 1:1. MobilePhone's 2760 style has no switch arm, so the
+- * UI bridge forces its D22 style 4 separately. */
++/* iOS 27: D93 at 402x874 points @3x. mkadt.py supplies matching disp0
++ * geometry (D93_CANVAS). Layout 1 centres it in the 1256x2760 panel with a
++ * black border; layout 0 stretches it over the whole panel. */
+ #define PLJ110_PANEL_W 1256u
+ #define PLJ110_PANEL_H 2760u
+-#define PLJ110_CANVAS_W 1254u
+-#define PLJ110_CANVAS_H 2760u
++#define PLJ110_CANVAS_W 1206u
++#define PLJ110_CANVAS_H 2622u
+ #define PLJ110_D22_CANVAS_W 1125u
+ #define PLJ110_D22_CANVAS_H 2436u
+ 

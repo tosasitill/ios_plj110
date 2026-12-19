@@ -1,0 +1,33 @@
+{
+ "_comment": "Packaging options passed to plj110/tools/boot-xnu.py, taken from pan220 build.sh. root_manifest comes from local.json (device data, never committed).",
+ "options": [
+  "--ram-window",
+  "segmented8g",
+  "--max-image-size",
+  "0x7b80000",
+  "--console-base",
+  "0xaec0f000",
+  "--console-size",
+  "0x200000",
+  "--pstore-mirror"
+ ],
+ "boot_args": [
+  "plj110_metal_render=1",
+  "launchd_unsecure_cache=1",
+  "-apfs_shared_datavolume",
+  "ignition_level=1",
+  "debug=0xc",
+  "serial=3",
+  "cpus=8",
+  "keepsyms=1",
+  "-v",
+  "unentitled_ios_sim_launch=1",
+  "rd=ufsroot0",
+  "rootrw=1",
+  "ufsrw=1",
+  "launchdsuffix=release",
+  "-nobsdmgroot"
+ ],
+ "_comment_defaults": "PLJ110 kernel feature switches proven on the device are default-on in the kernel (plj110_arg in pe_serial.c); pass name=0 to turn one off. UFS defaults to the device-qualified G5 ceiling (ug=5), with DVFSRC INIT-only by default while ug=4/5 is enabled; ug=0 disables late scaling, and explicit plj110_dvfsrc/dv settings override the dependency default. No ug/dv tokens are needed here. plj110_metal_render=1 stays because the PLJ110GeneralMetal plugin reads it from kern.bootargs.",
+ "_comment_display": "User-selected PLJ110 defaults (2026-11-16): plj110_fill=1 and plj110_ui=1 without tokens; not yet hardware-qualified. Explicit plj110_fill=0/plj110_ui=0 disable. UI first boot installs own dylib and rebuilds MG cache once; rollback uses plj110_ui=0 plj110_mgwipe=1."
+}

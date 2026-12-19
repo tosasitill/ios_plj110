@@ -1,0 +1,836 @@
+--- a/iokit/conf/files.arm64
++++ b/iokit/conf/files.arm64
+@@ -41,3 +41,4 @@
+ iokit/Kernel/arm/PLJ110NativeUsbProbe.cpp		optional iokitcpp
+ iokit/Kernel/arm/MinimalAppleACM.cpp		optional iokitcpp
+ iokit/Kernel/arm/PLJ110AMFIService.cpp		optional iokitcpp
++iokit/Kernel/arm/PLJ110AppleCameraService.cpp		optional iokitcpp
+--- /dev/null
++++ b/iokit/Kernel/arm/PLJ110AppleCameraService.cpp
+@@ -0,0 +1,127 @@
++#include <pexpert/arm64/board_config.h>
++
++#if defined(PLJ110)
++
++#include <IOKit/IOLib.h>
++#include <IOKit/IOPlatformExpert.h>
++#include <IOKit/IOService.h>
++
++extern "C" int plj110_early_is(void);
++extern "C" int plj110_arg(const char *name, int fallback);
++
++class AppleCamera : public IOService {
++	OSDeclareDefaultStructors(AppleCamera)
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AppleCamera, IOService)
++
++static AppleCamera *gPLJ110AppleCameraService;
++
++bool
++AppleCamera::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setName("AppleCamera");
++	registerService();
++	return true;
++}
++
++extern "C" void
++plj110_apple_camera_service_probe(void)
++{
++	if (!plj110_early_is() || gPLJ110AppleCameraService) {
++		return;
++	}
++	if (plj110_arg("plj110_apple_camera_svc", 1) == 0) {
++		return;
++	}
++	if (plj110_arg("plj110_camera", 0) != 2 && plj110_arg("plj110_torch", 3) != 3) {
++		return;
++	}
++	AppleCamera *service = OSTypeAlloc(AppleCamera);
++	IOService *root = IOService::getPlatform();
++	if (!service || !service->init() || !root || !service->attach(root)) {
++		OSSafeReleaseNULL(service);
++		printf("PLJ110 CAMERA SVC: AppleCamera attach failed\n");
++		return;
++	}
++	if (!service->start(root)) {
++		service->detach(root);
++		OSSafeReleaseNULL(service);
++		printf("PLJ110 CAMERA SVC: AppleCamera start failed\n");
++		return;
++	}
++	gPLJ110AppleCameraService = service;
++	printf("PLJ110 CAMERA SVC: AppleCamera service registered\n");
++}
++
++class AHSFirmwareReadyNotifier : public IOService {
++	OSDeclareDefaultStructors(AHSFirmwareReadyNotifier)
++public:
++	bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++};
++
++OSDefineMetaClassAndStructors(AHSFirmwareReadyNotifier, IOService)
++
++static AHSFirmwareReadyNotifier *gPLJ110AhsFirmwareReady;
++static bool gPLJ110AhsReadyRequested;
++static uint32_t gPLJ110AhsPublishing;
++
++bool
++AHSFirmwareReadyNotifier::start(IOService *provider)
++{
++	if (!IOService::start(provider)) {
++		return false;
++	}
++	setName("AHSFirmwareReadyNotifier");
++	registerService();
++	return true;
++}
++
++static void
++plj110_ahs_firmware_ready_try_publish(void)
++{
++	if (!plj110_early_is() || !__atomic_load_n(&gPLJ110AhsReadyRequested, __ATOMIC_ACQUIRE)) {
++		return;
++	}
++	if (__atomic_exchange_n(&gPLJ110AhsPublishing, 1u, __ATOMIC_ACQ_REL)) {
++		return;
++	}
++	if (!gPLJ110AhsFirmwareReady) {
++		IOService *root = IOService::getPlatform();
++		if (root) {
++			AHSFirmwareReadyNotifier *service = OSTypeAlloc(AHSFirmwareReadyNotifier);
++			if (!service || !service->init() || !service->attach(root)) {
++				OSSafeReleaseNULL(service);
++				printf("PLJ110 HAPTIC SVC: AHSFirmwareReadyNotifier attach failed\n");
++			} else if (!service->start(root)) {
++				service->detach(root);
++				OSSafeReleaseNULL(service);
++				printf("PLJ110 HAPTIC SVC: AHSFirmwareReadyNotifier start failed\n");
++			} else {
++				gPLJ110AhsFirmwareReady = service;
++				printf("PLJ110 HAPTIC SVC: AHSFirmwareReadyNotifier registered\n");
++			}
++		}
++	}
++	__atomic_store_n(&gPLJ110AhsPublishing, 0u, __ATOMIC_RELEASE);
++}
++
++extern "C" void
++plj110_ahs_firmware_ready_publish(void)
++{
++	__atomic_store_n(&gPLJ110AhsReadyRequested, true, __ATOMIC_RELEASE);
++	plj110_ahs_firmware_ready_try_publish();
++}
++
++extern "C" void
++plj110_ahs_firmware_ready_platform_ready(void)
++{
++	plj110_ahs_firmware_ready_try_publish();
++}
++
++#endif
+--- a/iokit/Kernel/arm/PLJ110PlatformExpert.cpp
++++ b/iokit/Kernel/arm/PLJ110PlatformExpert.cpp
+@@ -17,6 +145,8 @@
+ extern "C" void plj110_native_usb_probe_schedule(void);
+ extern "C" void minimal_appleacm_probe(void);
+ extern "C" void plj110_amfi_service_probe(void);
++extern "C" void plj110_apple_camera_service_probe(void);
++extern "C" void plj110_ahs_firmware_ready_platform_ready(void);
+ #include <arm64/plj110_early.h>
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ 
+@@ -61,6 +191,8 @@
+ 	plj110_native_usb_probe_schedule();
+ 	minimal_appleacm_probe();
+ 	plj110_amfi_service_probe();
++	plj110_apple_camera_service_probe();
++	plj110_ahs_firmware_ready_platform_ready();
+ 	IOLog("PLJ110: platform expert registered\n");
+ 	return true;
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -1971,6 +2103,8 @@
+ 	}
+ 	return false;
+ }
++static bool plj110_apfs_root(void);
++static bool plj110_bluetool27_ready;
+ #include "plj110_execswap.h"
+ static LCK_MTX_DECLARE(plj110_execswap_lock, &proc_lck_grp);
+ static const char *
+@@ -3089,6 +3223,11 @@
+ 
+ #if defined(ARM64_BOARD_CONFIG_PLJ110)
+  const char *replacement=plj110_exec_swap(excpath,proc_getpid(p));
++ if (!replacement && plj110_apfs_root() && plj110_arg("plj110_bt_sk", 0) == 1 &&
++     __atomic_load_n(&plj110_bluetool27_ready, __ATOMIC_ACQUIRE) &&
++     !strcmp(excpath, "/usr/sbin/BlueTool")) {
++  replacement = "/usr/libexec/plj110/BlueTool";
++ }
+  if(replacement) {
+   imgp->ip_flags |= IMGPF_PLJ110_EXECSWAP;
+   exec_reset_save_path(imgp);
+@@ -8782,28 +8921,615 @@
+ 	return e;
+ }
+ 
++#if __has_include("../../../generated/plj110_isp_mediacapture.inc")
++#pragma clang section rodata="__DATA,__plj110fw"
++#include "../../../generated/plj110_isp_mediacapture.inc"
++#pragma clang section rodata=""
++#endif
++#ifndef PLJ110_ISP_MEDIACAPTURE_PRESENT
++#define PLJ110_ISP_MEDIACAPTURE_PRESENT 0
++#endif
++
++#if __has_include("../../../generated/plj110_bluetool27.inc")
++#pragma clang section rodata="__DATA,__plj110fw"
++#include "../../../generated/plj110_bluetool27.inc"
++#pragma clang section rodata=""
++#endif
++#ifndef PLJ110_BLUETOOL27_PRESENT
++#define PLJ110_BLUETOOL27_PRESENT 0
++#endif
++
++static int
++plj110_file_equal_owned(const char *path, const uint8_t digest[32], uint32_t size,
++    mode_t mode, uid_t uid, gid_t gid)
++{
++	vnode_t vp = NULLVP;
++	vfs_context_t ctx = vfs_context_kernel();
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	if (!vnode_isreg(vp)) {
++		vnode_put(vp);
++		return EEXIST;
++	}
++	struct vnode_attr attributes;
++	VATTR_INIT(&attributes);
++	VATTR_WANTED(&attributes, va_data_size);
++	VATTR_WANTED(&attributes, va_mode);
++	VATTR_WANTED(&attributes, va_uid);
++	VATTR_WANTED(&attributes, va_gid);
++	error = vnode_getattr(vp, &attributes, ctx);
++	if (!error && (attributes.va_data_size != size ||
++	    (attributes.va_mode & 07777) != mode ||
++	    attributes.va_uid != uid || attributes.va_gid != gid)) {
++		error = EEXIST;
++	}
++	SHA256_CTX hash;
++	uint8_t sum[32];
++	const size_t chunk = 4096;
++	uint8_t *buffer = error ? NULL : kalloc_data(chunk, Z_WAITOK);
++	if (!error && !buffer) {
++		error = ENOMEM;
++	}
++	SHA256_Init(&hash);
++	for (uint32_t off = 0; !error && off < size;) {
++		int to_read = (int)((size - off) < chunk ? size - off : chunk);
++		int resid = 0;
++		error = vn_rdwr(UIO_READ, vp, (caddr_t)buffer, to_read, off,
++		    UIO_SYSSPACE, 0, vfs_context_ucred(ctx), &resid, current_proc());
++		if (!error && resid) {
++			error = EIO;
++		}
++		if (!error) {
++			SHA256_Update(&hash, buffer, to_read);
++		}
++		off += (uint32_t)to_read;
++	}
++	SHA256_Final(sum, &hash);
++	if (buffer) {
++		kfree_data(buffer, chunk);
++	}
++	if (!error && memcmp(sum, digest, 32) != 0) {
++		error = EEXIST;
++	}
++	vnode_put(vp);
++	return error;
++}
++
++static int
++plj110_ensure_dir_owned(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *path, uid_t uid, gid_t gid, mode_t mode, int *created)
++{
++	*created = 0;
++	if (!path || path[0] != '/') {
++		return EINVAL;
++	}
++	size_t path_len = strlen(path);
++	if (path_len >= 288) {
++		return E2BIG;
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	if (error == ENOENT) {
++		char parent[288];
++		memcpy(parent, path, path_len + 1);
++		char *slash = strrchr(parent, '/');
++		if (slash && slash != parent) {
++			*slash = '\0';
++			vnode_t parent_vp = NULLVP;
++			int parent_err = vnode_lookup(parent, 0, &parent_vp, ctx);
++			if (parent_err == 0) {
++				vnode_put(parent_vp);
++			} else if (parent_err == ENOENT) {
++				error = plj110_bbfw_directory(process, scratch, end, parent);
++				if (error) {
++					return error;
++				}
++			} else {
++				return parent_err;
++			}
++		}
++		if (scratch > end || path_len + 1 > end - scratch) {
++			return E2BIG;
++		}
++		error = copyout(path, scratch, path_len + 1);
++		if (error) {
++			return error;
++		}
++		int32_t retval = 0;
++		struct mkdir_args mkdir_req = { .path = scratch, .mode = mode };
++		error = mkdir(process, &mkdir_req, &retval);
++		if (error == 0) {
++			*created = 1;
++		} else if (error != EEXIST) {
++			return error;
++		}
++		error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
++	}
++	if (error) {
++		return error;
++	}
++	if (!vnode_isdir(vp)) {
++		vnode_put(vp);
++		return ENOTDIR;
++	}
++	struct vnode_attr attr;
++	VATTR_INIT(&attr);
++	VATTR_WANTED(&attr, va_uid);
++	VATTR_WANTED(&attr, va_gid);
++	error = vnode_getattr(vp, &attr, ctx);
++	vnode_put(vp);
++	if (error) {
++		return error;
++	}
++	if (*created || attr.va_uid != uid || attr.va_gid != gid) {
++		if (scratch > end || path_len + 1 > end - scratch) {
++			return E2BIG;
++		}
++		error = copyout(path, scratch, path_len + 1);
++		if (error) {
++			return error;
++		}
++		int32_t retval = 0;
++		struct open_args open_req = {
++			.path = scratch,
++			.flags = O_RDONLY | O_NOFOLLOW,
++			.mode = 0
++		};
++		error = open(process, &open_req, &retval);
++		if (error) {
++			return error;
++		}
++		int dir_fd = retval;
++		struct fchown_args chown_req = { .fd = dir_fd, .uid = uid, .gid = gid };
++		error = fchown(process, &chown_req, &retval);
++		if (!error && *created) {
++			struct fchmod_args chmod_req = { .fd = dir_fd, .mode = mode };
++			error = fchmod(process, &chmod_req, &retval);
++		}
++		struct close_args close_req = { .fd = dir_fd };
++		int close_err = sys_close(process, &close_req, &retval);
++		if (!error) {
++			error = close_err;
++		}
++	}
++	return error;
++}
++
++static int
++plj110_atomic_file_install_owned(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *path, const uint8_t *data, uint32_t bytes,
++    const uint8_t sha[32], mode_t mode, uid_t uid, gid_t gid, int *updated)
++{
++	*updated = 0;
++	if (!path || !data || !bytes) {
++		return EINVAL;
++	}
++	SHA256_CTX hash;
++	uint8_t digest[32];
++	SHA256_Init(&hash);
++	SHA256_Update(&hash, data, bytes);
++	SHA256_Final(digest, &hash);
++	if (memcmp(digest, sha, sizeof(digest)) != 0) {
++		return EIO;
++	}
++	int error = plj110_file_equal_owned(path, sha, bytes, mode, uid, gid);
++	if (error == 0) {
++		return 0;
++	}
++	if (error != ENOENT && error != EEXIST) {
++		return error;
++	}
++	if (error == EEXIST) {
++		vnode_t existing = NULLVP;
++		int lookup = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &existing, vfs_context_kernel());
++		if (lookup == 0) {
++			bool regular = vnode_isreg(existing);
++			vnode_put(existing);
++			if (!regular) {
++				return EEXIST;
++			}
++		} else if (lookup != ENOENT) {
++			return lookup;
++		}
++	}
++	char parent[288];
++	size_t path_len = strlen(path);
++	if (path_len >= sizeof(parent)) {
++		return E2BIG;
++	}
++	memcpy(parent, path, path_len + 1);
++	char *slash = strrchr(parent, '/');
++	if (!slash || slash == parent) {
++		return EINVAL;
++	}
++	*slash = '\0';
++	if (uid || gid) {
++		int parent_made = 0;
++		error = plj110_ensure_dir_owned(process, scratch, end, parent, uid, gid, 0755, &parent_made);
++	} else {
++		error = plj110_bbfw_directory(process, scratch, end, parent);
++	}
++	if (error) {
++		return error;
++	}
++	char temp_path[320];
++	int temp_len = snprintf(temp_path, sizeof(temp_path), "%s.plj110-new", path);
++	if (temp_len < 0 || (size_t)temp_len >= sizeof(temp_path)) {
++		return E2BIG;
++	}
++	size_t temp_size = (size_t)temp_len + 1;
++	size_t path_size = path_len + 1;
++	if (scratch > end || temp_size + path_size + 4096 > end - scratch) {
++		return E2BIG;
++	}
++	user_addr_t target_addr = scratch + temp_size;
++	user_addr_t buffer_addr = target_addr + path_size;
++	if ((error = copyout(temp_path, scratch, temp_size)) ||
++	    (error = copyout(path, target_addr, path_size))) {
++		return error;
++	}
++	int32_t retval = 0;
++	struct unlink_args stale = { .path = scratch };
++	(void)unlink(process, &stale, &retval);
++	struct open_args open_req = {
++		.path = scratch,
++		.flags = O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW,
++		.mode = mode
++	};
++	error = open(process, &open_req, &retval);
++	if (error) {
++		return error;
++	}
++	int file_fd = retval;
++	struct fchmod_args chmod_req = { .fd = file_fd, .mode = mode };
++	error = fchmod(process, &chmod_req, &retval);
++	if (!error) {
++		struct fchown_args chown_req = { .fd = file_fd, .uid = uid, .gid = gid };
++		error = fchown(process, &chown_req, &retval);
++	}
++	for (uint32_t offset = 0; !error && offset < bytes;) {
++		uint32_t chunk = bytes - offset < 4096 ? bytes - offset : 4096;
++		error = copyout(data + offset, buffer_addr, chunk);
++		user_ssize_t written = 0;
++		if (!error) {
++			struct write_args write_req = {
++				.fd = file_fd, .cbuf = buffer_addr, .nbyte = chunk
++			};
++			error = write(process, &write_req, &written);
++		}
++		if (!error && written != (user_ssize_t)chunk) {
++			error = EIO;
++		}
++		offset += chunk;
++	}
++	if (!error) {
++		struct fsync_args sync_req = { .fd = file_fd };
++		error = fsync(process, &sync_req, &retval);
++	}
++	struct close_args close_req = { .fd = file_fd };
++	int close_err = sys_close(process, &close_req, &retval);
++	if (!error) {
++		error = close_err;
++	}
++	if (!error) {
++		error = plj110_file_equal_owned(temp_path, sha, bytes, mode, uid, gid);
++	}
++	if (!error) {
++		struct renameatx_np_args rename_req = {
++			.fromfd = AT_FDCWD, .from = scratch,
++			.tofd = AT_FDCWD, .to = target_addr,
++			.flags = 0
++		};
++		error = renameatx_np(process, &rename_req, &retval);
++	}
++	if (error) {
++		struct unlink_args cleanup = { .path = scratch };
++		(void)unlink(process, &cleanup, &retval);
++		return error;
++	}
++	error = plj110_file_equal_owned(path, sha, bytes, mode, uid, gid);
++	if (!error) {
++		*updated = 1;
++	}
++	return error;
++}
++
++static int
++plj110_atomic_file_install(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *path, const uint8_t *data, uint32_t bytes,
++    const uint8_t sha[32], mode_t mode, int *updated)
++{
++	return plj110_atomic_file_install_owned(process, scratch, end, path, data, bytes,
++	    sha, mode, 0, 0, updated);
++}
++
++static int
++plj110_hal_refresh_files(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *driver, const void *table, unsigned count, unsigned *updated)
++{
++	const struct plj110_hal_file_view *files = (const struct plj110_hal_file_view *)table;
++	*updated = 0;
++	for (unsigned idx = 0; idx < count; idx++) {
++		char path[320];
++		int len = snprintf(path, sizeof(path), "%s/HAL/%s/%s",
++		    PLJ110_HAL_ASIDE_DIR, driver, files[idx].name);
++		if (len < 0 || (size_t)len >= sizeof(path)) {
++			return E2BIG;
++		}
++		int check = plj110_bbfw_equal(path, files[idx].sha, files[idx].bytes);
++		if (check == 0 || check == ENOENT) {
++			continue;
++		}
++		if (check != EEXIST) {
++			return check;
++		}
++		int file_updated = 0;
++		int error = plj110_atomic_file_install(process, scratch, end, path,
++		    files[idx].data, files[idx].bytes, files[idx].sha, 0644, &file_updated);
++		if (error) {
++			return error;
++		}
++		*updated += (unsigned)file_updated;
++	}
++	return 0;
++}
++
++static int
++plj110_ensure_symlink_if_absent(proc_t process, user_addr_t scratch, user_addr_t end,
++    const char *link_path, const char *target_rel, const char *target_abs, int *created)
++{
++	*created = 0;
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t entry = NULLVP;
++	int error = vnode_lookup(link_path, VNODE_LOOKUP_NOFOLLOW, &entry, ctx);
++	if (error == 0) {
++		vnode_put(entry);
++		return 0;
++	}
++	if (error != ENOENT) {
++		return error;
++	}
++	vnode_t target = NULLVP;
++	error = vnode_lookup(target_abs, 0, &target, ctx);
++	if (error) {
++		return error;
++	}
++	vnode_put(target);
++	char parent[288];
++	size_t link_len = strlen(link_path);
++	if (link_len >= sizeof(parent)) {
++		return E2BIG;
++	}
++	memcpy(parent, link_path, link_len + 1);
++	char *slash = strrchr(parent, '/');
++	if (!slash || slash == parent) {
++		return EINVAL;
++	}
++	*slash = '\0';
++	error = plj110_bbfw_directory(process, scratch, end, parent);
++	if (error) {
++		return error;
++	}
++	size_t target_size = strlen(target_rel) + 1;
++	size_t link_size = link_len + 1;
++	if (scratch > end || target_size + link_size > end - scratch) {
++		return E2BIG;
++	}
++	if ((error = copyout(target_rel, scratch, target_size)) ||
++	    (error = copyout(link_path, scratch + target_size, link_size))) {
++		return error;
++	}
++	int32_t retval = 0;
++	struct symlink_args request = {
++		.path = scratch,
++		.link = scratch + target_size
++	};
++	error = symlink(process, &request, &retval);
++	if (error == EEXIST) {
++		error = 0;
++	} else if (!error) {
++		*created = 1;
++	}
++	if (!error) {
++		vnode_t resolved = NULLVP;
++		error = vnode_lookup(link_path, 0, &resolved, ctx);
++		if (!error) {
++			vnode_put(resolved);
++		}
++	}
++	return error;
++}
++
++
++/* AID8016 -> D93 -> D421 may name the same directory. Never unlink
++ * a file through an alias: that removed the donor before symlink creation.
++ * Restore only missing plists from the matching System image. Leave
++ * existing regular files and links alone, and verify the resolved path. */
++#pragma clang section rodata="__DATA,__plj110fw"
++#include "../../../generated/plj110_tunings27.inc"
++#pragma clang section rodata=""
++static int
++plj110_tuning_restore(proc_t p, user_addr_t scratch, user_addr_t end, const char *path,
++    const uint8_t *data, uint32_t bytes, const uint8_t sha[32])
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, 0, &vp, vfs_context_kernel());
++	if (!error) {
++		bool regular = vnode_isreg(vp);
++		vnode_put(vp);
++		return regular ? 0 : EINVAL;
++	}
++	if (error != ENOENT) return error;
++	int made = 0;
++	error = plj110_atomic_file_install(p, scratch, end, path, data, bytes, sha, 0644, &made);
++	printf("PLJ110 AUDIO TUNING: %s restored=%d errno=%d\n", path, made, error);
++	return error;
++}
++static void
++plj110_d93_peripherals_setup(proc_t process, user_addr_t scratch, user_addr_t end)
++{
++	if (proc_getpid(process) != 1 || !plj110_apfs_root()) {
++		return;
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t native_vp = NULLVP;
++	bool native_d93 = vnode_lookup("/Library/Audio/Tunings/D93", VNODE_LOOKUP_NOFOLLOW,
++	    &native_vp, ctx) == 0;
++	if (native_d93) {
++		vnode_put(native_vp);
++	}
++	int made = 0;
++	int d93_err = 0;
++	if (!native_d93) {
++		d93_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++		    "/Library/Audio/Tunings/D93", "D421", "/Library/Audio/Tunings/D421", &made);
++	}
++	int aid_made = 0;
++	int aid_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/AID8016",
++	    native_d93 ? "D93" : "D421",
++	    native_d93 ? "/Library/Audio/Tunings/D93" : "/Library/Audio/Tunings/D421",
++	    &aid_made);
++	int preset_made = 0;
++	int preset_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/System/Library/Audio/Tunings/D93/AU/d93-aumx-3dem-appl.aupreset",
++	    "../../D421/AU/d42-aumx-3dem-appl.aupreset",
++	    "/System/Library/Audio/Tunings/D421/AU/d42-aumx-3dem-appl.aupreset",
++	    &preset_made);
++	int aid_preset_made = 0;
++	int aid_preset_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/System/Library/Audio/Tunings/AID8016/AU/aumx-3dem-appl.aupreset",
++	    "../../D421/AU/d42-aumx-3dem-appl.aupreset",
++	    "/System/Library/Audio/Tunings/D421/AU/d42-aumx-3dem-appl.aupreset",
++	    &aid_preset_made);
++	int cam_made = 0;
++	int cam_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/System/Library/PrivateFrameworks/CMCapture.framework/D93",
++	    "D421", "/System/Library/PrivateFrameworks/CMCapture.framework/D421", &cam_made);
++	printf("PLJ110 D93 TUNINGS: d93=%d(%d) aid8016=%d(%d) preset=%d(%d) aid_preset=%d(%d) cmcapture=%d(%d)\n",
++	    d93_err, made, aid_err, aid_made, preset_err, preset_made, aid_preset_err, aid_preset_made, cam_err, cam_made);
++	int cx_syslib_made = 0, cx_usr_made = 0, cx_lib_made = 0;
++	int cx_syslib_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/System/Library", "/System/Library", "/System/Library", &cx_syslib_made);
++	int cx_usr_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/usr", "/usr", "/usr", &cx_usr_made);
++	int cx_lib_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/private/preboot/Cryptexes/OS/Library", "/Library", "/Library", &cx_lib_made);
++	printf("PLJ110 CRYPTEX ALIAS: System/Library=%d(%d) usr=%d(%d) Library=%d(%d)\n",
++	    cx_syslib_err, cx_syslib_made, cx_usr_err, cx_usr_made, cx_lib_err, cx_lib_made);
++	int mobile_tmp_made = 0;
++	int mobile_tmp_err = plj110_ensure_dir_owned(process, scratch, end,
++	    "/private/var/mobile/tmp", 501, 501, 0755, &mobile_tmp_made);
++	printf("PLJ110 D93 MOBILE TMP: /private/var/mobile/tmp created=%d errno=%d\n",
++	    mobile_tmp_made, mobile_tmp_err);
++	/* 24A446 logs ProductID 42 even after ProductIDOverride=195.
++	 * Use its real D421 collection and the stock generic ADM directory.
++	 * Never substitute a microphone graph for output or actuator DSP. */
++	int adm_made = 0;
++	int adm_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/ADM", "../Generic/ADM",
++	    "/Library/Audio/Tunings/Generic/ADM", &adm_made);
++	/* Walk real D421 parents because plj110_bbfw_directory rejects symlinks. */
++	int adm_config = 0;
++	int config_err = plj110_ensure_symlink_if_absent(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/ADM/config.plist",
++	    "/Library/Audio/Tunings/Generic/ADM/config.plist",
++	    "/Library/Audio/Tunings/Generic/ADM/config.plist", &adm_config);
++	int graph_upd = 0, act_upd = 0, spk_upd = 0;
++	int bm_upd = 0, bkm_upd = 0, fm_upd = 0, bm2_upd = 0;
++	int graph_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/graph_configurations.plist",
++	    plj110_tuning_graph, (uint32_t)sizeof(plj110_tuning_graph), plj110_tuning_graph_sha, 0644, &graph_upd);
++	int act_dspg_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_actuator_general.dspg",
++	    plj110_tuning_actuator_dspg, (uint32_t)sizeof(plj110_tuning_actuator_dspg),
++	    plj110_tuning_actuator_dspg_sha, 0644, &act_upd);
++	int spk_dspg_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_speaker_general.dspg",
++	    plj110_tuning_speaker_dspg, (uint32_t)sizeof(plj110_tuning_speaker_dspg),
++	    plj110_tuning_speaker_dspg_sha, 0644, &spk_upd);
++	int bm_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_bottom_mic_general.dspg",
++	    plj110_tuning_bottom_mic_dspg, (uint32_t)sizeof(plj110_tuning_bottom_mic_dspg),
++	    plj110_tuning_bottom_mic_dspg_sha, 0644, &bm_upd);
++	int bkm_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_back_mic_general.dspg",
++	    plj110_tuning_back_mic_dspg, (uint32_t)sizeof(plj110_tuning_back_mic_dspg),
++	    plj110_tuning_back_mic_dspg_sha, 0644, &bkm_upd);
++	int fm_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_front_mic_general.dspg",
++	    plj110_tuning_front_mic_dspg, (uint32_t)sizeof(plj110_tuning_front_mic_dspg),
++	    plj110_tuning_front_mic_dspg_sha, 0644, &fm_upd);
++	int bm2_err = plj110_atomic_file_install(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/VAD/d42_bottom_mic2_general.dspg",
++	    plj110_tuning_bottom_mic2_dspg, (uint32_t)sizeof(plj110_tuning_bottom_mic2_dspg),
++	    plj110_tuning_bottom_mic2_dspg_sha, 0644, &bm2_upd);
++	int haptic_err = plj110_tuning_restore(process, scratch, end,
++	    "/Library/Audio/Tunings/D421/Haptics/hapticengineconfig.plist",
++	    plj110_tuning_haptic, sizeof(plj110_tuning_haptic), plj110_tuning_haptic_sha);
++	printf("PLJ110 D93 GRAPH SUPPLY: graph=%d(%d) act_dspg=%d(%d) spk_dspg=%d(%d) mic_dspg=%d/%d/%d/%d haptic=%d adm=%d config=%d\n",
++	    graph_err, graph_upd, act_dspg_err, act_upd, spk_dspg_err, spk_upd,
++	    bm_err, bkm_err, fm_err, bm2_err, haptic_err, adm_err, config_err);
++
++#if PLJ110_ISP_MEDIACAPTURE_PRESENT
++	if (plj110_arg("plj110_camera", 0) == 2 || plj110_arg("plj110_torch", 3) == 3) {
++		int isp_updated = 0;
++		int isp_err = plj110_atomic_file_install(process, scratch, end,
++		    "/System/Library/MediaCapture/ISP.mediacapture",
++		    plj110_isp_mediacapture_data, (uint32_t)sizeof(plj110_isp_mediacapture_data),
++		    plj110_isp_mediacapture_sha, 0755, &isp_updated);
++		printf("PLJ110 D93 MEDIACAPTURE: ISP.mediacapture updated=%d errno=%d\n",
++		    isp_updated, isp_err);
++	}
++#endif
++#if PLJ110_BLUETOOL27_PRESENT
++	if (plj110_arg("plj110_bt_sk", 0) == 1) {
++		int bt_updated = 0;
++		int bt_err = plj110_atomic_file_install(process, scratch, end,
++		    "/usr/libexec/plj110/BlueTool",
++		    plj110_bluetool27_data, (uint32_t)sizeof(plj110_bluetool27_data),
++		    plj110_bluetool27_sha, 0755, &bt_updated);
++		if (bt_err == 0) {
++			__atomic_store_n(&plj110_bluetool27_ready, true, __ATOMIC_RELEASE);
++		}
++		printf("PLJ110 D93 BLUETOOL: /usr/libexec/plj110/BlueTool updated=%d errno=%d\n",
++		    bt_updated, bt_err);
++	}
++#endif
++}
++
+ static void
+ plj110_hal_refresh_d93(proc_t p, user_addr_t scratch, user_addr_t end)
+ {
+ 	if (proc_getpid(p) != 1 || !plj110_apfs_root() || !plj110_arg("plj110_hal_arm64e", 1)) return;
+-	int moved = 0, e;
++	int moved = 0, e;
++	unsigned refreshed = 0;
+ 	if (plj110_microphone_mode() == 2) {
+ 		e = plj110_hal_set_aside_arm64(p, scratch, end, "MIC", "PLJ110Microphone.driver", "PLJ110Microphone",
+ 		    plj110_mic_hal_files, sizeof(plj110_mic_hal_files) / sizeof(plj110_mic_hal_files[0]), &moved);
++		if (!e) e = plj110_hal_refresh_files(p, scratch, end, "PLJ110Microphone.driver",
++		    plj110_mic_hal_files, sizeof(plj110_mic_hal_files) / sizeof(plj110_mic_hal_files[0]), &refreshed);
+ 		if (!e) e = plj110_microphone_install(p, scratch, end);
+-		printf("PLJ110 MIC HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++		printf("PLJ110 MIC HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
+ 	}
+ 	if (plj110_haptic_mode() >= 2) {
+ 		e = plj110_hal_set_aside_arm64(p, scratch, end, "HAPTIC", "PLJ110Haptic.driver", "PLJ110Haptic",
+ 		    plj110_haptic_hal_files, sizeof(plj110_haptic_hal_files) / sizeof(plj110_haptic_hal_files[0]), &moved);
++		if (!e) e = plj110_hal_refresh_files(p, scratch, end, "PLJ110Haptic.driver",
++		    plj110_haptic_hal_files, sizeof(plj110_haptic_hal_files) / sizeof(plj110_haptic_hal_files[0]), &refreshed);
+ 		if (!e) e = plj110_haptic_install(p, scratch, end);
+-		printf("PLJ110 HAPTIC HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++		printf("PLJ110 HAPTIC HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
+ 	}
+ 	if (plj110_speaker_hal_mode()) {
+ 		e = plj110_hal_set_aside_arm64(p, scratch, end, "SPEAKER", "PLJ110Audio.driver", "PLJ110Audio",
+ 		    plj110_speaker_hal_files, PLJ110_SPEAKER_HAL_FILES, &moved);
++		if (!e) e = plj110_hal_refresh_files(p, scratch, end, "PLJ110Audio.driver",
++		    plj110_speaker_hal_files, PLJ110_SPEAKER_HAL_FILES, &refreshed);
+ 		if (!e) e = plj110_speaker_install(p, scratch, end);
+-		printf("PLJ110 SPEAKER HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
++		printf("PLJ110 SPEAKER HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
+ 	}
+ }
+ #include "plj110_bluetooth_root.inc"
+@@ -10552,7 +11275,7 @@
+ 		SHA256_CTX epoch_hash;
+ 		epoch_bytes = snprintf(epoch_data, sizeof(epoch_data),
+ 		    "mode=%d ui=%d bt=%d als=%d camera=%d id=%s", mode, island, bluetooth, als, camera,
+-		    plj110_apfs_root() ? "D93AP" : "D22AP");
++		    plj110_apfs_root() ? "D93AP2" : "D22AP");
+ 		if (epoch_bytes < 0 || (size_t)epoch_bytes >= sizeof(epoch_data)) {
+ 			return E2BIG;
+ 		}
+@@ -11148,6 +11871,8 @@
+ 		}
+ 		printf("PLJ110 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
+ 		plj110_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		plj110_d93_peripherals_setup(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		plj110_installer_app(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end); /* before SystemOS union, same writable-root window as HAL */
+ #if defined(PLJ110_BBFW24_PRESENT)
+ 		if (proc_getpid(p) == 1) {
+ 			int bbfw24 = plj110_bbfw24_install(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+--- a/bsd/kern/plj110_update_install.inc
++++ b/bsd/kern/plj110_update_install.inc
+@@ -12,10 +780,13 @@
+  SHA256_Final(sum,&h);return memcmp(sum,file->sha256,32)?EINVAL:0;
+ }
+ static int plj110_update_directory(proc_t p,user_addr_t scratch,user_addr_t end,const char *path) {
++ vnode_t vp=NULLVP;int e=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
++ if(!e){bool valid=vnode_isdir(vp);vnode_put(vp);return valid?0:ENOTDIR;}
++ if(e!=ENOENT)return e;
+  size_t n=strlen(path)+1;if(scratch>end||n>end-scratch)return E2BIG;
+- int e=copyout(path,scratch,n);if(e)return e;int32_t rv=0;
++ e=copyout(path,scratch,n);if(e)return e;int32_t rv=0;
+  struct mkdir_args m={.path=scratch,.mode=0755};e=mkdir(p,&m,&rv);if(e&&e!=EEXIST)return e;
+- vnode_t vp=NULLVP;e=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
++ e=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
+  if(e)return e;bool valid=vnode_isdir(vp);vnode_put(vp);return valid?0:ENOTDIR;
+ }
+ /* Hash an already-published file and compare it with the manifest entry:

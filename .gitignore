@@ -9,45 +9,45 @@ xnu/out/
 xnu/out-*/
 __pycache__/
 # PLJ110 artifacts: build outputs, logs, device dumps
-x9/out/
+plj110/out/
 work/**/build-*/
 work/**/*.log
 *.o
-# objects whose compile command is not reconstructed yet (see x9/kernel/README.md)
-!x9/kernel/prebuilt/*.o
+# objects whose compile command is not reconstructed yet (see plj110/kernel/README.md)
+!plj110/kernel/prebuilt/*.o
 # machine-local build paths
-x9/build/local.json
-# vendor Wi-Fi firmware embedded at build time (x9/tools/wifi_firmware.py)
-x9/kernel/generated/plj110_wifi_firmware.inc
-x9/kernel/generated/plj110_bt_firmware.inc
-x9/kernel/generated/plj110_bt_payload.inc
-x9/kernel/generated/plj110_bt_board.inc
-x9/kernel/generated/plj110_bt_vendor.inc
-x9/kernel/generated/plj110_bt_root.inc
-x9/kernel/generated/plj110_bluetool27.inc
-x9/kernel/generated/plj110_gps_firmware.inc
-# device Wi-Fi NVRAM (MAC + calibration) embedded at build time (x9/tools/wifi_nvram.py)
-x9/kernel/generated/plj110_wifi_nvram.inc
+plj110/build/local.json
+# vendor Wi-Fi firmware embedded at build time (plj110/tools/wifi_firmware.py)
+plj110/kernel/generated/plj110_wifi_firmware.inc
+plj110/kernel/generated/plj110_bt_firmware.inc
+plj110/kernel/generated/plj110_bt_payload.inc
+plj110/kernel/generated/plj110_bt_board.inc
+plj110/kernel/generated/plj110_bt_vendor.inc
+plj110/kernel/generated/plj110_bt_root.inc
+plj110/kernel/generated/plj110_bluetool27.inc
+plj110/kernel/generated/plj110_gps_firmware.inc
+# device Wi-Fi NVRAM (MAC + calibration) embedded at build time (plj110/tools/wifi_nvram.py)
+plj110/kernel/generated/plj110_wifi_nvram.inc
 # Vendor modem OTA configs embedded at build time; never commit firmware.
-x9/kernel/generated/plj110_mdota.inc
-x9/kernel/generated/plj110_baseband_firmware.inc
-x9/kernel/generated/plj110_baseband_mav24.inc
-x9/kernel/generated/plj110_carrier_cbn.inc
-x9/kernel/generated/plj110_mic_android_ref.inc
-x9/kernel/generated/plj110_torch_bridge.inc
-x9/kernel/generated/plj110_motion_bridge.inc
-x9/kernel/generated/plj110_ui_bridge.inc
-x9/kernel/generated/plj110_apple_auth.inc
-x9/kernel/generated/plj110_tunings27.inc
-x9/kernel/generated/plj110_camera_bridge.inc
-x9/kernel/generated/plj110_isp_mediacapture.inc
-x9/kernel/generated/plj110_hevc_bridge.inc
-x9/kernel/generated/plj110_microphone_hal.inc
-x9/kernel/generated/plj110_haptic_hal.inc
-x9/kernel/generated/plj110_speaker_hal.inc
-x9/kernel/generated/plj110_tfa_container.inc
-x9/kernel/generated/plj110_camera_sensor_tables.inc
-x9/kernel/generated/plj110_appsync_runtime.inc
+plj110/kernel/generated/plj110_mdota.inc
+plj110/kernel/generated/plj110_baseband_firmware.inc
+plj110/kernel/generated/plj110_baseband_mav24.inc
+plj110/kernel/generated/plj110_carrier_cbn.inc
+plj110/kernel/generated/plj110_mic_android_ref.inc
+plj110/kernel/generated/plj110_torch_bridge.inc
+plj110/kernel/generated/plj110_motion_bridge.inc
+plj110/kernel/generated/plj110_ui_bridge.inc
+plj110/kernel/generated/plj110_apple_auth.inc
+plj110/kernel/generated/plj110_tunings27.inc
+plj110/kernel/generated/plj110_camera_bridge.inc
+plj110/kernel/generated/plj110_isp_mediacapture.inc
+plj110/kernel/generated/plj110_hevc_bridge.inc
+plj110/kernel/generated/plj110_microphone_hal.inc
+plj110/kernel/generated/plj110_haptic_hal.inc
+plj110/kernel/generated/plj110_speaker_hal.inc
+plj110/kernel/generated/plj110_tfa_container.inc
+plj110/kernel/generated/plj110_camera_sensor_tables.inc
+plj110/kernel/generated/plj110_appsync_runtime.inc
 
 # Local dependency snapshots, Apple inputs and private device state
 .local/
@@ -75,7 +75,7 @@ acp-*.jsonl
 
 # feature worktrees (git worktree add .worktrees/<topic>)
 .worktrees/
-x9/kernel/generated/plj110_installer_app.inc
+plj110/kernel/generated/plj110_installer_app.inc
 
 # plj110-rename baseline exclusions (2026-12-19): build cache, log dump, identity bundles
 .cache/
