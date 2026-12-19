@@ -1,18 +1,21 @@
 #pragma once
 /* SN220T transport state machine: VEN(GPIO19) power sequence, IRQ(GPIO213)
  * poll, NCI CORE_RESET/CORE_INIT over abstract I2C14 callbacks.
- * Kernel glue supplies: gpio base 0x1002d000 pin set/get (cam_pin_bit
- * pattern: bank+(pin/32)*16, set +4 / clr +8), MT6991 FIFO transfer
- * (cam_bus_transfer_n pattern, 16B FIFO, slave 0x28).
- * I2C14 base/gate/clock captured from live DT (sn220.h: base 0x162c0000,
- * gate 0x16300e00 bit3, SCL/SDA GPIO182/183). Glue still FAIL-CLOSED
- * until clock-enable + GPIO182/183 pinmux mode are proven (no pinctrl
- * node in DT); do not enable clocks/pads by guessing.
- * NCI packets >16B need APDMA or multi-leg; CORE_RESET/INIT fit FIFO. */
+ * Kernel glue: plj110/kernel/src/bsd/dev/plj110_nfc.c (IMPC parent +
+ * gate + vendor init_hw timing + FIFO). This header is the host-tested
+ * sequencing contract the glue mirrors.
+ * Sequencing per OPPO sn_nci common.c: VEN 1->0->1 with 20ms per edge
+ * (spec 15ms; NFC_GPIO_SET_WAIT_TIME_US=20000), CORE_RESET, 10ms flush
+ * delay, read RSP (40 00) and NTF (60 02), rsp timeout 2000ms.
+ * r2175 failure: kernel delay() is microseconds, old glue waited 10us
+ * and I2C14 timing was 0 (never initialized) -> CORE_RESET ENXIO. */
 #include <stdint.h>
 #include <stddef.h>
 #include "sn220.h"
 #include "nci.h"
+#define SN220_VEN_WAIT_MS 20u
+#define SN220_RESET_RSP_DELAY_MS 10u
+#define SN220_IRQ_TIMEOUT_MS 2000u
 struct sn220_io {
     void *ctx;
     int (*ven_set)(void *, int level);      /* GPIO19 output */
@@ -41,7 +44,7 @@ static inline int sn220_read_packet(const struct sn220_io *io,
                                     uint8_t *buf, unsigned cap, unsigned *out_len)
 {
     if (!io || !io->i2c_read || !buf || cap < 3 || !out_len) return SN220_EINVAL;
-    int e = sn220_wait_irq(io, 1000);
+    int e = sn220_wait_irq(io, SN220_IRQ_TIMEOUT_MS);
     if (e) return e;
     if (io->i2c_read(io->ctx, buf, 3)) return SN220_EIO;
     unsigned payload = buf[2];
@@ -50,26 +53,36 @@ static inline int sn220_read_packet(const struct sn220_io *io,
     *out_len = 3 + payload;
     return SN220_OK;
 }
-/* Power on + CORE_RESET + CORE_INIT. Logs via caller on each stage. */
+/* Power on + CORE_RESET (RSP+NTF) + CORE_INIT. Stage via caller. */
 static inline int sn220_bringup(const struct sn220_io *io, unsigned *stage)
 {
     uint8_t pkt[64]; unsigned len = 0;
-    if (!io || !io->ven_set || !io->i2c_write || !stage) return SN220_EINVAL;
-    *stage = 1; /* VEN low -> high, SN220 reset timing >=10ms each */
-    if (io->ven_set(io->ctx, 0)) return SN220_EIO;
-    io->delay_ms(io->ctx, 10);
+    if (!io || !io->ven_set || !io->i2c_write || !io->delay_ms || !stage)
+        return SN220_EINVAL;
+    *stage = 1; /* VEN 1->0->1, 20ms per edge (Android nfcc_hw_check) */
     if (io->ven_set(io->ctx, 1)) return SN220_EIO;
-    io->delay_ms(io->ctx, 10);
-    *stage = 2; /* CORE_RESET, expect RSP gid0 oid0, then CORE_RESET_NTF oid2 may follow */
+    io->delay_ms(io->ctx, SN220_VEN_WAIT_MS);
+    if (io->ven_set(io->ctx, 0)) return SN220_EIO;
+    io->delay_ms(io->ctx, SN220_VEN_WAIT_MS);
+    if (io->ven_set(io->ctx, 1)) return SN220_EIO;
+    io->delay_ms(io->ctx, SN220_VEN_WAIT_MS);
+    *stage = 2; /* CORE_RESET: RSP gid0 oid0 + NTF gid0 oid2, any order */
     len = (unsigned)nci_core_reset(pkt);
     if (io->i2c_write(io->ctx, pkt, len)) return SN220_EIO;
-    int e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
-    if (e) return e;
-    if (!nci_is_rsp(pkt, len, 0, 0)) return SN220_EPROTO;
+    io->delay_ms(io->ctx, SN220_RESET_RSP_DELAY_MS);
+    int rsp = 0, ntf = 0;
+    for (int i = 0; i < 2 && !(rsp && ntf); i++) {
+        int e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
+        if (e) return e;
+        if (nci_is_rsp(pkt, len, 0, 0)) rsp = 1;
+        else if (nci_is_ntf(pkt, len, 0, 2)) ntf = 1;
+        else return SN220_EPROTO;
+    }
+    if (!rsp) return SN220_EPROTO;
     *stage = 3; /* CORE_INIT */
     len = (unsigned)nci_core_init(pkt);
     if (io->i2c_write(io->ctx, pkt, len)) return SN220_EIO;
-    e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
+    int e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
     if (e) return e;
     if (!nci_is_rsp(pkt, len, 0, 1)) return SN220_EPROTO;
     *stage = 4;

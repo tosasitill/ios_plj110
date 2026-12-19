@@ -804,8 +804,20 @@ int apple80211(bool set, apple80211req &rq, bool isAwdl = false) {
         const uint32_t n = rq.req_len < sizeof cfg.data ? rq.req_len : static_cast<uint32_t>(sizeof cfg.data);
         cfg.type = type; cfg.val = rq.req_val; cfg.len = n;
         if (n && rq.req_data && copyin(rq.req_data, cfg.data, n)) return EFAULT;
-        static unsigned said;
-        if (said++ < 40) log("awdl set type %d len %u val %d stored (backend pending)", type, rq.req_len, rq.req_val);
+        /* Probe (rapport/wifip2pd boundary): dump the first payload
+         * per type once, so the setter semantics (sync/chanseq/
+         * service/peer-manager) can be mapped from evidence before
+         * any of it is acted on. Stored payloads are read back by
+         * the getter below; radio effect comes from peer learning. */
+        static uint64_t dumped;
+        if (!(dumped & (1ull << (type - 108)))) {
+            dumped |= 1ull << (type - 108);
+            char hex[97]; unsigned hn = n < 32 ? n : 32;
+            for (unsigned i = 0; i < hn; i++)
+                snprintf(hex + 3 * i, 4, "%02x ", cfg.data[i]);
+            hex[hn ? 3 * hn - 1 : 0] = 0;
+            log("awdl set type %d len %u val %d first-payload: %s", type, rq.req_len, rq.req_val, hex);
+        }
         return 0;
       }
       return EOPNOTSUPP;
@@ -885,6 +897,11 @@ int apple80211(bool set, apple80211req &rq, bool isAwdl = false) {
     if (type >= 108 && type <= 171) {
       const awdl_cfg &cfg = gAwdlCfg[type - 108];
       if (cfg.type == type && cfg.len) return copy_out(rq, cfg.data, cfg.len);
+      /* Unset: answer a zeroed buffer of the requested length, not a
+       * 4-byte value -- wifid/CoreWiFi length-check these structs and
+       * a short answer reads as "AWDL not supported". */
+      if (rq.req_len && rq.req_len <= sizeof out.raw)
+        return copy_out(rq, out.raw, rq.req_len);
       return answer_value(rq, 0);
     }
     return EOPNOTSUPP;
@@ -998,9 +1015,11 @@ void publish_awdl_registry() {
   if (!publish(wlan, platform, "PLJ110AWDL")) log("the awdl interface service did not start"); else wlan->release();
 }
 void awdl_set_up(bool up) {
+  const bool changed = gAwdlUp != up;
   gAwdlUp = up;
   if (gAwdlIf) ifnet_set_flags(gAwdlIf, up ? (IFF_UP | IFF_RUNNING) : 0, IFF_UP | IFF_RUNNING);
   log("awdl0 %s", up ? "up" : "down");
+  if (changed) post_event_if("awdl0", kEvLinkChanged, nullptr, 0);
 }
 int awdl_create_if(const uint8_t mac[6]) {
   if (gAwdlIf) { awdl_set_up(true); return 0; }
@@ -1947,6 +1966,29 @@ static bool plj110_rx_awdl_data(const uint8_t *p, unsigned n);
 #include "plj110_awdl_tx.h"
 static struct plj110_awdl_rx_counters plj110_awdl_rx_c;
 static unsigned plj110_awdl_rx_logs;
+/* Learned AWDL peer (first/strongest sync source): the RX probe used
+ * to only count PSF/MIF, so nothing ever armed ROC with real
+ * sequences, adopted a master, or filled election/service TLVs.
+ * plj110_awdl_learn() (defined after the ROC/TX glue) consumes the
+ * parsed hit; scan_take calls it for every AWDL action frame. */
+struct plj110_awdl_peer {
+    bool     valid;
+    uint8_t  mac[6];
+    uint8_t  master[6];
+    uint8_t  master_channel;
+    uint8_t  seq[16];            /* peer EAW chanseq */
+    uint8_t  local_seq[16];      /* our advertised seq, masked to peer */
+    uint8_t  distance;
+    uint32_t master_metric;
+    uint32_t self_metric;        /* peer's own metric */
+    uint16_t sui;
+    uint32_t bitmask;
+    uint64_t anchor_us;          /* peer AW-seq-0 phase estimate */
+    uint64_t last_seen_us;
+    uint32_t frames;
+};
+static struct plj110_awdl_peer plj110_awdl_peer;
+static void plj110_awdl_learn(const struct plj110_awdl_rx_hit *hit);
 /* AWDL RX probe: open the firmware action-frame RX filter (gen4m
  * PARAM_PACKET_FILTER_ACTION_FRAME via BAND_CONFIG tag 2, band ALL).
  * Without this bit MT6653 may never deliver broadcast action frames
@@ -1979,12 +2021,17 @@ plj110_scan_take(const uint8_t *p, unsigned n)
         struct plj110_awdl_rx_hit hit;
         bool found = plj110_awdl_rx_probe(p, n, nullptr, &hit);
         plj110_awdl_rx_count(&plj110_awdl_rx_c, found ? &hit : nullptr);
+        if (found && hit.awdl) plj110_awdl_learn(&hit);
         if (found && hit.awdl && plj110_awdl_rx_logs < 16) {
             plj110_awdl_rx_logs++;
             IOLog("PLJ110 AWDL RX: PSF/MIF subtype %u ver %u from %02x:%02x:%02x:%02x:%02x:%02x "
-                  "sync=%u svc=%u tlvs=%u (awdl %u, action %u, pkts %u)\n",
+                  "sync=%u svc=%u elect=%u tlvs=%u master_ch=%u dist=%u sui=%u bitmask=0x%x "
+                  "seq0=%u,%u,%u,%u (awdl %u, action %u, pkts %u)\n",
                   hit.subtype, hit.version, hit.sa[0], hit.sa[1], hit.sa[2], hit.sa[3],
-                  hit.sa[4], hit.sa[5], hit.has_sync_tlv, hit.has_service_tlv, hit.tlv_count,
+                  hit.sa[4], hit.sa[5], hit.has_sync_tlv, hit.has_service_tlv,
+                  hit.has_election_tlv, hit.tlv_count, hit.sync_master_channel,
+                  hit.elect_distance, hit.service_sui, hit.service_bitmask,
+                  hit.sync_seq[0], hit.sync_seq[1], hit.sync_seq[2], hit.sync_seq[3],
                   plj110_awdl_rx_c.awdl, plj110_awdl_rx_c.action_any, plj110_awdl_rx_c.packets);
         }
     }
@@ -2231,6 +2278,16 @@ static bool plj110_roc_armed;         /* real sequences from the sync line */
 static bool plj110_roc_probe;         /* default ch149 probe while awdl0 up */
 static bool plj110_roc_in_window;     /* ROC grant held; abort owed */
 static bool plj110_roc_on_chan;       /* STA already on channel; no ROC held */
+/* Data-plane gate (defined with the data plane below): the ROC glue
+ * is the only writer. It was previously never set anywhere, so the
+ * awdl0 TX queue always expired unsent despite granted windows. */
+extern volatile bool plj110_awdl_window_open;
+static uint8_t plj110_awdl_tgid;
+static void plj110_awdl_gate(bool open, uint8_t channel, uint8_t dbdc)
+{
+    plj110_awdl_tgid = dbdc <= 1 ? dbdc : (channel > 14 ? 1 : 0);
+    plj110_awdl_window_open = open;
+}
 static uint8_t plj110_roc_dbdc = 0xff;
 static unsigned plj110_roc_logs;
 static uint32_t plj110_roc_aborts, plj110_roc_late_aborts, plj110_roc_no_grant;
@@ -2251,6 +2308,7 @@ plj110_roc_send_abort(plj110_wdma *d, const char *why)
     int n = plj110_wd_unicmd(d, PLJ110_AWDL_CNM_CMD, 0x06, pl, sizeof pl, 0, nullptr, 0, 0);
     plj110_roc_aborts++;
     plj110_roc_in_window = false;
+    plj110_awdl_gate(false, plj110_roc_plan.channel, 0xff);
     if (plj110_roc_logs < 16) {
         plj110_roc_logs++;
         IOLog("PLJ110 AWDL ROC: abort ch%u (%s) %s; planned=%u granted=%u missed=%u denied=%u aborts=%u\n",
@@ -2271,6 +2329,7 @@ plj110_awdl_roc_arm(const uint8_t local_seq[PLJ110_AWDL_SEQ_LEN],
     plj110_roc_cfg.anchor_us = anchor_us;
     plj110_roc_cfg.slot_us = slot_us;
     plj110_roc_cfg.guard_us = 1000;
+    plj110_roc_cfg.max_roc_us = slot_us ? slot_us : 65536;  /* one EAW max */
     plj110_roc_armed = true;
     plj110_roc_probe = false;
     IOLog("PLJ110 AWDL ROC: armed with learned sequences slot_us=%u\n",
@@ -2282,6 +2341,7 @@ plj110_awdl_roc_disarm(plj110_wdma *d)
 {
     if (plj110_roc_in_window) plj110_roc_send_abort(d, "disarm");
     plj110_roc_armed = plj110_roc_probe = plj110_roc_on_chan = false;
+    plj110_awdl_gate(false, 0, 0xff);
 }
 
 /* Action-TX line entry: true only inside a granted/on-channel window. */
@@ -2311,6 +2371,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     if (plj110_arg("plj110_awdl", 1) != 1) {
         if (plj110_roc_in_window) plj110_roc_send_abort(d, "plj110_awdl=0");
         plj110_roc_on_chan = false;
+        plj110_awdl_gate(false, 0, 0xff);
         return;
     }
     if (!plj110_awdl_bss_active) {
@@ -2321,16 +2382,26 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     uint64_t now = plj110_roc_now_us();
     if (!plj110_roc_armed && !plj110_roc_probe) {
         if (!plj110wifi::gAwdlUp) return;
+        /* Probe with the same sparse social EAW sequence we advertise
+         * in PSF/MIF (slot = one EAW, 64 TU), so the chanseq we claim
+         * is the airtime we actually take. The old probe claimed a
+         * single EAW while ROC ran a 16 TU slot cycle, so claimed and
+         * actual phases never matched. Peer learn re-arms with the
+         * peer's sequence/phase. */
         memset(&plj110_roc_cfg, 0, sizeof plj110_roc_cfg);
-        plj110_roc_cfg.local_seq[0] = plj110_roc_cfg.peer_seq[0] = 149;
+        plj110_awdl_default_seq(plj110_roc_cfg.local_seq);
+        memcpy(plj110_roc_cfg.peer_seq, plj110_roc_cfg.local_seq, 16);
         plj110_roc_cfg.anchor_us = now;
+        plj110_roc_cfg.slot_us = 65536;   /* one EAW = 64 TU */
+        plj110_roc_cfg.max_roc_us = 65536;
         plj110_roc_cfg.guard_us = 1000;
         plj110_roc_probe = true;
-        IOLog("PLJ110 AWDL ROC: probe armed (slot0 ch149) while awdl0 up; no peer sync yet\n");
+        IOLog("PLJ110 AWDL ROC: probe armed (social EAW seq 149/44) while awdl0 up; no peer sync yet\n");
     }
     if (plj110_roc_probe && !plj110wifi::gAwdlUp) {
         if (plj110_roc_in_window) plj110_roc_send_abort(d, "awdl0 down");
         plj110_roc_probe = plj110_roc_on_chan = false;
+        plj110_awdl_gate(false, 0, 0xff);
         return;
     }
     plj110_roc_cfg.bss_index = plj110_awdl_bss_idx;
@@ -2340,6 +2411,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     if (radio_busy) {                     /* scan/join owns the radio next */
         if (plj110_roc_in_window) plj110_roc_send_abort(d, "scan/join preempt");
         plj110_roc_on_chan = false;
+        plj110_awdl_gate(false, 0, 0xff);
         return;
     }
     if (plj110_roc_in_window || plj110_roc_on_chan) {
@@ -2350,6 +2422,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
             plj110_roc_send_abort(d, "window end");
         }
         plj110_roc_on_chan = false;
+        plj110_awdl_gate(false, plj110_roc_plan.channel, 0xff);
         now = plj110_roc_now_us();
     }
     if (!plj110_awdl_roc_plan_next(&plj110_roc_cfg, now, &plj110_roc_plan)) return;
@@ -2358,6 +2431,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     if (plj110_roc_plan.action == PLJ110_AWDL_ROC_ON_CHANNEL) {
         plj110_roc_on_chan = true;
         plj110_roc_dbdc = 0xff;
+        plj110_awdl_gate(true, plj110_roc_plan.channel, 0xff);
         if (plj110_roc_logs < 16) {
             plj110_roc_logs++;
             IOLog("PLJ110 AWDL ROC: STA already on ch%u; window without ROC\n", plj110_roc_plan.channel);
@@ -2410,6 +2484,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     }
     plj110_roc_in_window = true;
     plj110_roc_dbdc = dbdc;
+    plj110_awdl_gate(true, plj110_roc_plan.channel, dbdc);
     if (plj110_roc_logs < 16 || plj110_roc_stats.windows_planned % 64 == 0) {
         if (plj110_roc_logs < 16) plj110_roc_logs++;
         IOLog("PLJ110 AWDL ROC: grant ch%u dbdc=%u interval=%u ms latency=%llu us "
@@ -2551,9 +2626,13 @@ plj110_tx_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned f
  * because the sync TLV channel must match the actual TX channel and
  * broadcast action frames must not pollute the STA channel. Broadcast
  * mgmt gets one TX try and no RTS/CTS (no ACK exists to wait for).
- * Election TLV payload is not supplied yet (election line owns it), so
- * MIF currently carries sync+service+chanseq only. Default on with
- * AWDL; plj110_awdl=0 disables. Runs on the radio loop thread. */
+ * MIF carries sync+service+election+chanseq; PSF sync+service+chanseq.
+ * With a learned peer we follow its master (distance+1, its metric);
+ * alone we claim mastership of our own sparse social sequence.
+ * Service sui is MAC-derived non-zero; bitmask bit0 is a probe value
+ * (bit semantics undocumented in public research -- the RX log prints
+ * real peers' sui/bitmask so this can be corrected from evidence).
+ * Default on with AWDL; plj110_awdl=0 disables. Radio loop thread. */
 // PLJ110_AWDL_TX_GLUE_BEGIN
 static struct plj110_awdl_tx_state plj110_awdl_tx_st;
 static unsigned plj110_awdl_tx_logs;
@@ -2571,8 +2650,26 @@ plj110_awdl_tx_tick(plj110_wdma *d, const uint8_t mac[6])
         memcpy(cfg.own_mac, mac, 6); cfg.own_mac[0] |= 0x02; cfg.own_mac[5] ^= 0x01;
     }
     cfg.current_channel = channel;
+    const bool peer_fresh = plj110_awdl_peer.valid &&
+        now - plj110_awdl_peer.last_seen_us < 5000000;
     if (plj110_roc_armed) memcpy(cfg.seq, plj110_roc_cfg.local_seq, PLJ110_AWDL_SEQ_ENTRIES);
-    else cfg.seq[0] = channel;   /* probe window only; claim no other EAWs */
+    else plj110_awdl_default_seq(cfg.seq);
+    cfg.service_sui = plj110_awdl_service_sui(cfg.own_mac);
+    cfg.service_bitmask = 1u;   /* probe bit; see header comment */
+    static uint8_t elect[PLJ110_AWDL_ELECTION_PAYLOAD];
+    if (peer_fresh) {
+        memcpy(cfg.master_mac, plj110_awdl_peer.master, 6);
+        cfg.master_channel = plj110_awdl_peer.master_channel;
+        uint8_t dist = plj110_awdl_peer.distance < 250
+            ? (uint8_t)(plj110_awdl_peer.distance + 1) : 250;
+        plj110_awdl_build_election(elect, 0, cfg.service_sui, dist,
+            plj110_awdl_peer.master, plj110_awdl_peer.master_metric, 60);
+    } else {
+        plj110_awdl_build_election(elect, 0, cfg.service_sui, 0,
+            cfg.own_mac, 60, 60);
+    }
+    cfg.election_payload = elect;
+    cfg.election_len = sizeof elect;
     int subtype = plj110_awdl_tx_due(&plj110_awdl_tx_st, &cfg, now);
     if (subtype < 0) return;
     struct plj110_awdl_tx_timing tm;
@@ -2593,6 +2690,74 @@ plj110_awdl_tx_tick(plj110_wdma *d, const uint8_t mac[6])
     }
 }
 // PLJ110_AWDL_TX_GLUE_END
+
+/* Consume one parsed peer PSF/MIF: adopt its phase/master, mask our
+ * advertised sequence onto its social EAWs (guaranteed overlap, at
+ * most 4 windows per cycle), and arm ROC with EAW slots. Re-arms on
+ * peer/sequence/master change or every 2 s of continued contact;
+ * identical repeats only refresh last_seen. Own frames are ignored
+ * (firmware may loop our broadcast back). */
+static void
+plj110_awdl_learn(const struct plj110_awdl_rx_hit *hit)
+{
+    if (!hit->has_sync_tlv) return;
+    if (!memcmp(hit->sa, plj110wifi::gAwdlMac, 6)) return;
+    uint64_t now = plj110_roc_now_us();
+    const uint8_t *seq = hit->has_chanseq_tlv ? hit->chanseq : hit->sync_seq;
+    bool any = false;
+    for (unsigned i = 0; i < 16; i++) if (seq[i]) any = true;
+    if (!any) return;
+    struct plj110_awdl_peer *pr = &plj110_awdl_peer;
+    bool changed = !pr->valid || memcmp(pr->mac, hit->sa, 6) ||
+        memcmp(pr->seq, seq, 16) ||
+        (hit->has_election_tlv && memcmp(pr->master, hit->elect_master_addr, 6));
+    bool stale = now - pr->last_seen_us > 2000000;
+    memcpy(pr->mac, hit->sa, 6);
+    memcpy(pr->seq, seq, 16);
+    pr->master_channel = hit->sync_master_channel;
+    if (hit->has_election_tlv) {
+        memcpy(pr->master, hit->elect_master_addr, 6);
+        pr->distance = hit->elect_distance;
+        pr->master_metric = hit->elect_master_metric;
+        pr->self_metric = hit->elect_self_metric;
+    } else {
+        memcpy(pr->master, hit->sync_master_addr, 6);
+    }
+    pr->sui = hit->service_sui;
+    pr->bitmask = hit->service_bitmask;
+    pr->last_seen_us = now;
+    pr->frames++;
+    pr->valid = true;
+    if (!changed && !stale) return;
+    /* Phase: current AW index is next_aw_seq-1, tx_down TU remain in
+     * it. Anchor = start of AW seq 0 (modulo the u16 seq wrap, which
+     * the ROC phase maths tolerates). */
+    uint32_t aw_tu = hit->sync_aw_period_tu ? hit->sync_aw_period_tu : 16;
+    uint32_t into_tu = aw_tu > hit->sync_tx_down_counter
+        ? aw_tu - hit->sync_tx_down_counter : 0;
+    uint64_t rel_us = ((uint64_t)(uint16_t)(hit->sync_next_aw_seq - 1) * aw_tu
+        + into_tu) * 1024;
+    pr->anchor_us = now > rel_us ? now - rel_us : now;
+    /* Local sequence: peer's social EAWs, first four only. */
+    memset(pr->local_seq, 0, 16);
+    unsigned kept = 0;
+    for (unsigned i = 0; i < 16 && kept < 4; i++) {
+        if (plj110_awdl_is_social(seq[i])) { pr->local_seq[i] = seq[i]; kept++; }
+    }
+    if (!kept) {   /* no social EAW: mirror first non-empty slots */
+        for (unsigned i = 0; i < 16 && kept < 4; i++)
+            if (seq[i]) { pr->local_seq[i] = seq[i]; kept++; }
+    }
+    plj110_awdl_tx_st.anchor_us = pr->anchor_us;
+    plj110_awdl_tx_st.next_psf_us = plj110_awdl_tx_st.next_mif_us = now;
+    plj110_awdl_roc_arm(pr->local_seq, pr->seq, pr->anchor_us, 65536);
+    IOLog("PLJ110 AWDL LEARN: peer %02x:%02x:%02x:%02x:%02x:%02x master %02x:%02x:%02x:%02x:%02x:%02x "
+          "ch%u dist=%u master_metric=%u peer_metric=%u sui=%u bitmask=0x%x windows=%u frames=%u\n",
+          pr->mac[0], pr->mac[1], pr->mac[2], pr->mac[3], pr->mac[4], pr->mac[5],
+          pr->master[0], pr->master[1], pr->master[2], pr->master[3], pr->master[4], pr->master[5],
+          pr->master_channel, pr->distance, pr->master_metric, pr->self_metric,
+          pr->sui, pr->bitmask, kept, pr->frames);
+}
 
 /* Locate an 802.11 mgmt frame of a given subtype addressed to us inside an RX7/RX4 packet. Returns body offset or 0. */
 static unsigned
@@ -3158,8 +3323,9 @@ plj110_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], con
 
 /* ======================= AWDL data plane (IPv6) =======================
  * TX: drain the awdl0 queue as QoS-data MPDUs (A3 = AWDL BSSID) on the
- * second BSS, but only while an ROC window is open -- the ROC line sets
- * plj110_awdl_window_open/plj110_awdl_tgid from its grant; plj110_awdl_tx_now=1 is
+ * second BSS, but only while an ROC window is open -- the ROC glue
+ * sets plj110_awdl_window_open/plj110_awdl_tgid on grant/on-channel
+ * and clears it on abort/window end; plj110_awdl_tx_now=1 is
  * the single-channel probe override. RX: decapsulate peer MPDUs found
  * in any RX packet (plj110_scan_take paths + connected RX7) and inject the
  * Ethernet/IPv6 frame into awdl0; learn peer MAC<->IPv6 bindings.
@@ -3167,8 +3333,7 @@ plj110_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], con
  * per-peer STAREC line lands -- logged, not hidden. */
 static struct plj110_awdld_counters plj110_awdld_c;
 static struct plj110_awdld_peers plj110_awdld_peer_tab;
-volatile bool plj110_awdl_window_open;
-static uint8_t plj110_awdl_tgid;
+volatile bool plj110_awdl_window_open;   /* written by ROC glue gate */
 static unsigned plj110_awdld_tx_logs, plj110_awdld_rx_logs, plj110_awdld_gate_logs;
 
 static bool

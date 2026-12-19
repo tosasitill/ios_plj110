@@ -27,6 +27,8 @@ static int plj110_arg(const char *, int dflt) { return dflt; }
 namespace plj110wifi { static bool gAwdlUp = false; }
 static uint8_t plj110_awdl_bss_idx = 6;
 static bool plj110_awdl_bss_active = true;
+volatile bool plj110_awdl_window_open;   /* data-plane gate, ROC glue writes */
+#include "plj110_awdl_tx.h"             /* default advertised seq */
 // scripted unicmd: mode 0 grant ok, 1 denied, 2 late grant, 3 no event
 static int uni_mode = 0;
 static unsigned uni_reqs = 0, uni_aborts = 0;
@@ -43,7 +45,7 @@ static int plj110_wd_unicmd(plj110_wdma *, uint16_t cid, uint8_t, const void *pa
     assert(pl[4 + 4] == 6);                        // AWDL BSS index
     assert(pl[4 + 5] == 0xa1);                     // ROC token
     if (uni_mode == 3) return -1;
-    if (uni_mode == 2) fake_now_us += 20000;        // grant after window end
+    if (uni_mode == 2) fake_now_us += 70000;        // grant after EAW window end
     else fake_now_us += 1000;                      // 1 ms grant latency
     memset(out, 0, 68);
     uint8_t *g = out + 48;
@@ -71,6 +73,7 @@ int main() {
     plj110_awdl_roc_tick(&d, 36, false);
     assert(uni_reqs == 1 && last_req[4 + 6] == 149);
     assert(plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 149 && dbdc == 1);
+    assert(plj110_awdl_window_open && plj110_awdl_tgid == 1);  // data gate follows grant
     uint64_t dl = plj110_awdl_roc_next_deadline_us();
     assert(dl > fake_now_us);                      // abort deadline armed
     // tick inside window: nothing; tick at abort: abort sent once
@@ -79,36 +82,38 @@ int main() {
     fake_now_us = dl;
     plj110_awdl_roc_tick(&d, 36, false);
     assert(uni_aborts == 1 && !plj110_awdl_roc_airtime(&ch, &dbdc));
-    // next period window (anchor 1000000 + 262144, inside slot 0):
-    // denied grant -> no window, no abort owed
+    assert(!plj110_awdl_window_open);              // gate closes at window end
+    // next probe window is EAW4 ch44 (anchor + 4*65536): denied grant
+    // -> no window, no abort owed, gate stays closed
     fake_now_us = 1260000;
     uni_mode = 1;
     unsigned ab = uni_aborts;
     plj110_awdl_roc_tick(&d, 36, false);
     assert(!plj110_awdl_roc_airtime(&ch, &dbdc) && uni_aborts == ab);
+    assert(!plj110_awdl_window_open);
     assert(plj110_roc_stats.windows_denied == 1);
-    // late grant -> missed + immediate abort
-    fake_now_us += 262144;
+    // late grant at EAW8 ch149 -> missed + immediate abort
+    fake_now_us = 1000000 + 8 * 65536 + 2000;
     uni_mode = 2;
     plj110_awdl_roc_tick(&d, 36, false);
     assert(plj110_roc_stats.windows_missed_late == 1 && uni_aborts == ab + 1);
-    // no grant event -> abort to release any late privilege
-    // (absolute: late-grant scenario advanced the fake clock)
-    fake_now_us = 1000000 + 3 * 262144 + 2000;
+    // no grant event at EAW12 ch44 -> abort to release late privilege
+    fake_now_us = 1000000 + 12 * 65536 + 2000;
     uni_mode = 3;
     plj110_awdl_roc_tick(&d, 36, false);
     assert(plj110_roc_no_grant == 1 && uni_aborts == ab + 2);
-    // STA already on 149: window without unicmd
-    fake_now_us += 262144;
+    // STA already on 149 at next cycle EAW0: window without unicmd
+    fake_now_us = 1000000 + 16 * 65536 + 2000;
     uni_mode = 0;
     unsigned rq = uni_reqs;
     plj110_awdl_roc_tick(&d, 149, false);
     assert(uni_reqs == rq && plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 149);
+    assert(plj110_awdl_window_open);
     // scan/join preempt ends on-channel window
     plj110_awdl_roc_tick(&d, 149, true);
-    assert(!plj110_awdl_roc_airtime(&ch, &dbdc));
-    // granted window + preempt -> abort; then disarm clears deadline
-    fake_now_us += 262144;
+    assert(!plj110_awdl_roc_airtime(&ch, &dbdc) && !plj110_awdl_window_open);
+    // granted window (EAW4 ch44) + preempt -> abort; disarm clears
+    fake_now_us = 1000000 + 20 * 65536 + 2000;
     plj110_awdl_roc_tick(&d, 36, false);
     assert(plj110_awdl_roc_airtime(&ch, &dbdc));
     ab = uni_aborts;
@@ -116,11 +121,11 @@ int main() {
     assert(uni_aborts == ab + 1 && !plj110_awdl_roc_airtime(&ch, &dbdc));
     plj110_awdl_roc_disarm(&d);
     assert(plj110_awdl_roc_next_deadline_us() == 0);
-    // learned-sequence arm: common slot ch44 only
+    // learned-sequence arm: common EAW ch44 only, EAW slots
     uint8_t local[16] = {}, peer[16] = {};
     local[2] = peer[2] = 44;
-    plj110_awdl_roc_arm(local, peer, fake_now_us, 0);
-    fake_now_us += 2 * 16384 - 3000;               // request lead point
+    plj110_awdl_roc_arm(local, peer, fake_now_us, 65536);
+    fake_now_us += 2 * 65536 - 3000;               // request lead point
     plj110_awdl_roc_tick(&d, 36, false);
     assert(last_req[4 + 6] == 44 && plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 44);
     plj110_awdl_roc_disarm(&d);

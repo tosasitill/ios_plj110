@@ -42,3 +42,19 @@ sequence for imp_iic_wrap id5, GPIO182/183 pinmux mode (no pinctrl
 node in DT), APDMA path for NCI packets >16B FIFO, nfcd DSC check.
 
 Update 2026-12-18d: kernel glue plj110_nfc.c wired (overlay+ufs init, plj110_nfc=0 off): I2C14 gate bit3 CLR at wrap+0xe04 (camera-proven), pinmux snapshot 182/183 fail-closed if mode>1 else mode1, VEN19/IRQ213, FIFO CORE_RESET/INIT probe logging. APDMA plan plj110_nfc_i2c14.h (regs/con/slave, >16B) host-tested, NOT enabled until FIFO rsp device-proven (needs DMA buffer+cache). nfcd DSC: com.apple.nfcd + hwmanager + tagreading assertion present; bridge = next layer after CORE_INIT rsp, CoreNFC only.
+
+Update 2026-12-20 (night, not device-verified): r2175 log root-caused
+CORE_RESET errno=6 (ENXIO = STAT ACKERR/HS_NACK): pinmux was already
+scl182=1 sda183=1 ven19=0 irq213=0 and gate bit3 cleared, but
+timing=0/multi=0 (LK never initializes I2C14) and the probe used XNU
+delay() as milliseconds (VEN edges 10us vs 15ms spec / 20ms Android
+sn_nci, STAT poll 100us vs vendor 50ms); IMPC parent clock was also
+never checked. Fix landed in plj110_nfc.c/plj110_nfc_i2c14.h: parent
+FENC/PDN check+enable-if-siblings-gated, vendor init_hw soft reset +
+checked <=98kHz standard-mode timing (DT 400kHz retime after proof),
+VEN 1->0->1 20ms edges (retry 50ms), CORE_RESET RSP+NTF read, 10ms
+rsp flush, 2s IRQ timeout, terminal STAT preserved in logs, CLKREQ/
+VBAT logged not driven (Android driver does not drive VBAT). Host
+tests: test_nci.c, test_sn220.c, test_i2c14.c. Next: integrator
+build, flash, check PLJ110 NFC log lines; nfcd/CoreNFC bridge only
+after CORE_INIT rsp on device. No Apple Pay/eSE.

@@ -32,9 +32,11 @@
  *   the low byte). One AW = aw_period TU (default 16), one extended AW
  *   (EAW, one chanseq entry) = 4 AWs = 64 TU; 16 EAWs = 1024 TU cycle.
  *
- * Election parameters (TLV 5, MIF) are appended as an opaque payload
- * supplied by the election layer: its exact field layout is that
- * layer's contract, not guessed here. Same for any extra TLVs.
+ * Election parameters (TLV 5, MIF, 18 B: flags u8, id u16,
+ * distance_to_master u8, master_addr[6], master_metric u32,
+ * self_metric u32; public AWDL reverse engineering,
+ * awdl_frame_parser/OWL) are built by plj110_awdl_build_election()
+ * and appended as the opaque payload below. Extra TLVs likewise.
  */
 #ifndef PLJ110_AWDL_TX_H
 #define PLJ110_AWDL_TX_H
@@ -121,6 +123,47 @@ static inline void plj110_awdl_put32(uint8_t *p, uint32_t v)
 static inline bool plj110_awdl_is_social(uint8_t ch)
 {
     return ch == 6 || ch == 44 || ch == 149;
+}
+
+/* Default advertised channel sequence (EAW entries): sparse social
+ * presence (149/44) so ROC airtime stays a minority of the cycle and
+ * the STA keeps its channel. Once a peer is learned the glue masks
+ * this onto the peer's own social EAWs instead. */
+static inline void
+plj110_awdl_default_seq(uint8_t seq[PLJ110_AWDL_SEQ_ENTRIES])
+{
+    memset(seq, 0, PLJ110_AWDL_SEQ_ENTRIES);
+    seq[0] = 149; seq[4] = 44; seq[8] = 149; seq[12] = 44;
+}
+
+/* Stable non-zero service user identifier from our MAC: peers key
+ * service state on sui, and 0 reads as "no service" (the old glue
+ * sent sui/bitmask both zero). */
+static inline uint16_t
+plj110_awdl_service_sui(const uint8_t mac[6])
+{
+    uint16_t s = (uint16_t)(mac[3] << 8 | mac[4]) ^ (uint16_t)(mac[5] * 0x9e37u);
+    return s ? s : 1;
+}
+
+#define PLJ110_AWDL_ELECTION_PAYLOAD 18u
+/* Build an election-parameters payload. distance 0 + master == own
+ * MAC claims mastership; a follower passes distance = peer+1 and the
+ * peer's master/metric so the cluster keeps one master. */
+static inline unsigned
+plj110_awdl_build_election(uint8_t out[PLJ110_AWDL_ELECTION_PAYLOAD],
+                       uint8_t flags, uint16_t id, uint8_t distance,
+                       const uint8_t master_addr[6],
+                       uint32_t master_metric, uint32_t self_metric)
+{
+    memset(out, 0, PLJ110_AWDL_ELECTION_PAYLOAD);
+    out[0] = flags;
+    plj110_awdl_put16(out + 1, id);
+    out[3] = distance;
+    memcpy(out + 4, master_addr, 6);
+    plj110_awdl_put32(out + 10, master_metric);
+    plj110_awdl_put32(out + 14, self_metric);
+    return PLJ110_AWDL_ELECTION_PAYLOAD;
 }
 
 /* Timing derived from the anchor: which AW/EAW we are in, TU left in the

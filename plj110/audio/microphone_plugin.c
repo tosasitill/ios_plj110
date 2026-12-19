@@ -53,6 +53,7 @@ static dispatch_source_t control_timer;
 static void refresh_control_state(void *);
 static UInt64 capture_generation,start_host;
 static UInt64 anchor,seed=1,received,underrun;
+static unsigned peak;
 static bool clock_valid;
 static int16_t cycle_pcm[MAX_IO_FRAMES];
 static Float64 cycle_sample;
@@ -218,7 +219,7 @@ static OSStatus stop_client(struct client *c)
         if(--running==0) {
             memset(cycle_pcm,0,sizeof(cycle_pcm));cycle_valid=clock_valid=false;
             ++seed;
-            fprintf(stderr,"PLJ110 MIC HAL: stopped dequeued_frames=%llu underrun_frames=%llu\n",received,underrun);
+            fprintf(stderr,"PLJ110 MIC: peak=%u frames=%llu underrun=%llu (Codec stop)\n",peak,received,underrun);
         }
     }
     /* A prior failed StopIO must not become success just because this
@@ -549,7 +550,7 @@ static OSStatus start_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,U
                        s.read_frames || s.dropped_frames || s.last_errno) {
                         io_fault=true;ready=false;(void)stop_device();e=unavailable;
                     } else {capture_generation=s.generation;start_host=mach_absolute_time();anchor=0;
-                        ++seed;received=underrun=0;cycle_valid=clock_valid=false;}
+                        ++seed;received=underrun=0;peak=0;cycle_valid=clock_valid=false;}
                 }
             }
         }
@@ -653,7 +654,8 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(n<0 && (errno==EAGAIN || errno==EWOULDBLOCK)) {
         underrun+=frames;pthread_mutex_unlock(&lock);return unavailable;
     }
-    if(n==(ssize_t)frames*2)received+=frames;
+    if(n==(ssize_t)frames*2){received+=frames;
+        for(UInt32 i=0;i<frames;i++){int v=mono[i];unsigned a=(unsigned)(v<0?-v:v);if(a>peak)peak=a;}}
     else e=stream_fault();
     /* A dequeue of stale backlog is not producer progress. Recheck actual
      * kernel generation/drops/producer host time after all nonblocking reads

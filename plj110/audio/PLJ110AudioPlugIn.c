@@ -21,6 +21,11 @@
 #include <stdio.h>
 #include <dispatch/dispatch.h>
 #include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+#include "../kernel/src/bsd/dev/plj110_microphone.h"
 #include "speaker_timeline.h"
 #include "speaker_notices.h"
 _Static_assert(sizeof(PLJ110AudioControl) == 112, "PCM ABI v1 size");
@@ -65,6 +70,42 @@ static dispatch_source_t gControlTimer;
 static UInt32 gHawkUsers;
 static uint64_t gHawkAnchor;
 static double gHostTicksPerFrame;
+/* Hawking is the port iOS routes as Built-In Microphone, so its input must
+ * carry real kernel PCM (MT6681/AFE/VUL1 via /dev/plj110-mic), not silence.
+ * Exclusive with the Codec HAL: whichever StartIO wins owns the capture;
+ * the loser logs EBUSY and degrades to silence so the mandatory Hawking
+ * companion never breaks the Speaker route. */
+static void halLog(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static pthread_mutex_t gHawkMicLock = PTHREAD_MUTEX_INITIALIZER;
+static int gHawkMicFd = -1;
+static uint64_t gHawkMicFrames, gHawkMicUnderrun, gHawkMicLoggedAt;
+static unsigned gHawkMicPeak;
+static void hawkMicStart(void) {
+    pthread_mutex_lock(&gHawkMicLock);
+    if (gHawkMicFd >= 0) { pthread_mutex_unlock(&gHawkMicLock); return; }
+    int fd = open(PLJ110_MIC_DEVICE, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct plj110_mic_config cfg = {.version=1,.rate=PLJ110_MIC_RATE,.channels=1,
+        .sample_bits=16,.source=PLJ110_MIC_SOURCE_INTERNAL};
+    int e = fd < 0 ? errno : (ioctl(fd, PLJ110_MIC_START, &cfg) < 0 ? errno : 0);
+    if (e) {
+        halLog("PLJ110 MIC: Hawking START -> %d (silence until next StartIO)", e);
+        if (fd >= 0) close(fd);
+    } else {
+        gHawkMicFd = fd; gHawkMicFrames = gHawkMicUnderrun = gHawkMicLoggedAt = 0; gHawkMicPeak = 0;
+        halLog("PLJ110 MIC: Hawking capture started (kernel PCM)");
+    }
+    pthread_mutex_unlock(&gHawkMicLock);
+}
+static void hawkMicStop(void) {
+    pthread_mutex_lock(&gHawkMicLock);
+    if (gHawkMicFd >= 0) {
+        (void)ioctl(gHawkMicFd, PLJ110_MIC_STOP); close(gHawkMicFd); gHawkMicFd = -1;
+        halLog("PLJ110 MIC: peak=%u frames=%llu underrun=%llu (stop)",
+               gHawkMicPeak, (unsigned long long)gHawkMicFrames,
+               (unsigned long long)gHawkMicUnderrun);
+    }
+    pthread_mutex_unlock(&gHawkMicLock);
+}
 static void refreshControlState(void *);
 static OSStatus stopClient(unsigned);
 static io_connect_t gConnect;
@@ -809,7 +850,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cl
     (void)d;
     if (o == kHawking) {
         pthread_mutex_lock(&gLock);
-        if (!gHawkUsers) gHawkAnchor = mach_absolute_time();
+        if (!gHawkUsers) { gHawkAnchor = mach_absolute_time(); hawkMicStart(); }
         __atomic_store_n(&gHawkUsers, gHawkUsers + 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&gLock);
         halLog("StartIO Hawking client %u", (unsigned)client);
@@ -857,7 +898,9 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     if (o == kHawking) {
         pthread_mutex_lock(&gLock);
         if (gHawkUsers) __atomic_store_n(&gHawkUsers, gHawkUsers - 1, __ATOMIC_RELEASE);
+        bool last = !gHawkUsers;
         pthread_mutex_unlock(&gLock);
+        if (last) hawkMicStop();
         return 0;
     }
     if (o != kDevice) return kAudioHardwareBadObjectError;
@@ -912,11 +955,42 @@ static int16_t quantize(float v) {
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, AudioObjectID stream, UInt32 c, UInt32 op,
     UInt32 frames, const AudioServerPlugInIOCycleInfo *info, void *main, void *secondary) {
     (void)d; (void)secondary;
-    /* Speaker's feedback input and Hawking's input: silence. */
+    /* Speaker feedback input: silence (amplifier sense, no source).
+     * Hawking input: real mono kernel PCM converted S16 -> Float32. */
     if ((o == kDevice && stream == kInStream) || (o == kHawking && stream == kHawkingIn)) {
         if (op != kAudioServerPlugInIOOperationReadInput) return kAudioHardwareUnsupportedOperationError;
         if (frames > PLJ110_AUDIO_RING || (!main && frames)) return kAudioHardwareIllegalOperationError;
-        if (frames) memset(main, 0, (size_t)frames * (stream == kHawkingIn ? 1 : PLJ110_AUDIO_CHANNELS) * sizeof(Float32));
+        if (stream == kInStream) {
+            if (frames) memset(main, 0, (size_t)frames * PLJ110_AUDIO_CHANNELS * sizeof(Float32));
+            return 0;
+        }
+        Float32 *dst = main;
+        if (frames) memset(dst, 0, (size_t)frames * sizeof(Float32));
+        if (!frames || pthread_mutex_trylock(&gHawkMicLock)) return 0;
+        if (gHawkMicFd >= 0) {
+            UInt32 done = 0;
+            while (done < frames) {
+                UInt32 want = frames - done;
+                if (want > PLJ110_MIC_MAX_READ_FRAMES) want = PLJ110_MIC_MAX_READ_FRAMES;
+                int16_t pcm[PLJ110_MIC_MAX_READ_FRAMES];
+                ssize_t n = read(gHawkMicFd, pcm, (size_t)want * 2);
+                if (n != (ssize_t)want * 2) { gHawkMicUnderrun += frames - done; break; }
+                for (UInt32 i = 0; i < want; i++) {
+                    int v = pcm[i]; unsigned a = (unsigned)(v < 0 ? -v : v);
+                    if (a > gHawkMicPeak) gHawkMicPeak = a;
+                    dst[done + i] = (Float32)v / 32768.0f;
+                }
+                done += want;
+            }
+            gHawkMicFrames += done;
+            if (gHawkMicFrames - gHawkMicLoggedAt >= PLJ110_MIC_RATE) {
+                gHawkMicLoggedAt = gHawkMicFrames;
+                halLog("PLJ110 MIC: peak=%u frames=%llu underrun=%llu", gHawkMicPeak,
+                       (unsigned long long)gHawkMicFrames,
+                       (unsigned long long)gHawkMicUnderrun);
+            }
+        }
+        pthread_mutex_unlock(&gHawkMicLock);
         return 0;
     }
     if (o != kDevice || stream != kOutStream) return kAudioHardwareBadObjectError;

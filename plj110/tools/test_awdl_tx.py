@@ -121,6 +121,36 @@ int main() {
     assert(plj110_awdl_tx_due(&st, &cfg, psf_at + 5000000) == PLJ110_AWDL_SUBTYPE_MIF);
     assert(st.psf_sent == 1 && st.mif_sent == 1 && st.seq_ctrl == 2);
 
+    /* Election builder + default seq + sui; MIF round-trips through
+     * the RX parser with sync/election/service fields intact. */
+    uint8_t seq[16]; plj110_awdl_default_seq(seq);
+    assert(seq[0] == 149 && seq[4] == 44 && seq[8] == 149 && seq[12] == 44);
+    assert(!seq[1] && !seq[15]);
+    uint16_t sui = plj110_awdl_service_sui(mac);
+    assert(sui && sui == plj110_awdl_service_sui(mac));
+    uint8_t elect2[PLJ110_AWDL_ELECTION_PAYLOAD];
+    assert(plj110_awdl_build_election(elect2, 0, sui, 1, mac, 12345, 60)
+           == PLJ110_AWDL_ELECTION_PAYLOAD);
+    plj110_awdl_tx_cfg c2 = {};
+    memcpy(c2.own_mac, mac, 6);
+    memcpy(c2.master_mac, mac, 6);
+    c2.current_channel = 149; c2.master_channel = 149;
+    memcpy(c2.seq, seq, 16);
+    c2.service_sui = sui; c2.service_bitmask = 1;
+    c2.election_payload = elect2; c2.election_len = sizeof elect2;
+    n = plj110_awdl_build_action(fr, sizeof fr, &c2, PLJ110_AWDL_SUBTYPE_MIF,
+                             &tm, 7, 7, 9);
+    assert(n == 24 + 16 + 74 + 12 + 21 + 41);
+    memset(pkt, 0, sizeof pkt); memcpy(pkt + 48, fr, n);
+    assert(plj110_awdl_rx_probe(pkt, 48 + n, nullptr, &hit));
+    assert(hit.has_election_tlv && hit.elect_distance == 1);
+    assert(hit.elect_id == sui && hit.elect_master_metric == 12345);
+    assert(hit.elect_self_metric == 60 && !memcmp(hit.elect_master_addr, mac, 6));
+    assert(hit.service_sui == sui && hit.service_bitmask == 1);
+    assert(hit.sync_master_channel == 149 && hit.sync_seq[0] == 149);
+    assert(hit.sync_seq[4] == 44 && hit.has_chanseq_tlv && hit.chanseq[8] == 149);
+    assert(hit.sync_next_aw_seq == tm.next_aw_seq);
+
     printf("awdl tx ok\n");
     return 0;
 }

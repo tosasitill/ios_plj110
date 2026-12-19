@@ -31,6 +31,7 @@ static struct plj110_mic_backend hw;
 static int16_t ring[PLJ110_MIC_RING_FRAMES];
 static uint32_t head, count;
 static bool opened, hardware_active;
+static unsigned deliver_peak; static uint64_t deliver_logged_at;
 /* Memory-only boot mode. PID1 uses the same ADT/explicit-arg decision as
  * devfs; it must not independently default plj110_mic or infer DMA readiness. */
 int plj110_microphone_mode(void)
@@ -94,6 +95,12 @@ int plj110_mic_deliver(uint64_t generation,const int16_t *pcm,uint32_t frames,ui
         uint32_t n=MIN(frames,PLJ110_MIC_RING_FRAMES-tail);
         memcpy(ring+tail,pcm,n*2);memcpy(ring,pcm+n,(frames-n)*2);
         count+=frames;st.captured_frames+=frames;st.last_host_time=time;
+        for(uint32_t i=0;i<frames;i++){int v=pcm[i];unsigned a=(unsigned)(v<0?-v:v);
+            if(a>deliver_peak)deliver_peak=a;}
+        if(st.captured_frames-deliver_logged_at>=PLJ110_MIC_RATE){
+            deliver_logged_at=st.captured_frames;
+            printf("PLJ110 MIC: peak=%u frames=%llu dropped=%llu\n",deliver_peak,
+                   st.captured_frames,st.dropped_frames);}
         wakeup(&count);
     }
     lck_mtx_unlock(&mic_lock);return e;

@@ -98,6 +98,35 @@ struct plj110_awdl_rx_hit {
     bool     has_sync_tlv;    /* TLV type 4 present */
     bool     has_service_tlv; /* TLV type 6 present */
     unsigned tlv_count;
+    /* Parsed sync parameters (TLV 4, 71 B payload; layout mirrors
+     * plj110_awdl_tx.h). Zeroed when absent/short. */
+    uint8_t  sync_next_aw_channel;
+    uint16_t sync_tx_down_counter; /* TU left in current AW */
+    uint8_t  sync_master_channel;
+    uint16_t sync_aw_period_tu;
+    uint16_t sync_af_period_tu;
+    uint8_t  sync_master_addr[6];
+    uint8_t  sync_presence_mode;
+    uint16_t sync_next_aw_seq;
+    uint8_t  sync_seq[16];         /* embedded chanseq EAW channels */
+    /* Parsed election parameters (TLV 5, 18 B: flags, id u16,
+     * distance, master[6], master_metric u32, self_metric u32 --
+     * public AWDL reverse engineering, awdl_frame_parser/OWL). */
+    bool     has_election_tlv;
+    uint8_t  elect_flags;
+    uint16_t elect_id;
+    uint8_t  elect_distance;
+    uint8_t  elect_master_addr[6];
+    uint32_t elect_master_metric;
+    uint32_t elect_self_metric;
+    /* Parsed service parameters (TLV 6, 9 B: unk[3], sui u16,
+     * bitmask u32). */
+    uint8_t  service_unk[3];
+    uint16_t service_sui;
+    uint32_t service_bitmask;
+    /* Standalone chanseq TLV (0x12) channels, when present. */
+    bool     has_chanseq_tlv;
+    uint8_t  chanseq[16];
 };
 
 struct plj110_awdl_rx_counters {
@@ -157,8 +186,41 @@ plj110_awdl_rx_probe(const uint8_t *p, unsigned n, const uint8_t our_mac[6],
         while (q + 3 <= blen) {
             unsigned tl = body[q + 1] | ((unsigned)body[q + 2] << 8);
             if (q + 3 + tl > blen) break;
-            if (body[q] == 4) hit->has_sync_tlv = true;
-            if (body[q] == 6) hit->has_service_tlv = true;
+            const uint8_t *v = body + q + 3;
+            if (body[q] == 4) {
+                hit->has_sync_tlv = true;
+                if (tl >= 71) {
+                    hit->sync_next_aw_channel = v[0];
+                    hit->sync_tx_down_counter = v[1] | (v[2] << 8);
+                    hit->sync_master_channel = v[3];
+                    hit->sync_aw_period_tu = v[5] | (v[6] << 8);
+                    hit->sync_af_period_tu = v[7] | (v[8] << 8);
+                    memcpy(hit->sync_master_addr, v + 21, 6);
+                    hit->sync_presence_mode = v[27];
+                    hit->sync_next_aw_seq = v[29] | (v[30] << 8);
+                    for (unsigned i = 0; i < 16; i++)
+                        hit->sync_seq[i] = v[33 + 6 + 2 * i];
+                }
+            } else if (body[q] == 5 && tl >= 18) {
+                hit->has_election_tlv = true;
+                hit->elect_flags = v[0];
+                hit->elect_id = v[1] | (v[2] << 8);
+                hit->elect_distance = v[3];
+                memcpy(hit->elect_master_addr, v + 4, 6);
+                memcpy(&hit->elect_master_metric, v + 10, 4);
+                memcpy(&hit->elect_self_metric, v + 14, 4);
+            } else if (body[q] == 6) {
+                hit->has_service_tlv = true;
+                if (tl >= 9) {
+                    memcpy(hit->service_unk, v, 3);
+                    hit->service_sui = v[3] | (v[4] << 8);
+                    memcpy(&hit->service_bitmask, v + 5, 4);
+                }
+            } else if (body[q] == 0x12 && tl >= 38) {
+                hit->has_chanseq_tlv = true;
+                for (unsigned i = 0; i < 16; i++)
+                    hit->chanseq[i] = v[6 + 2 * i];
+            }
             hit->tlv_count++;
             q += 3 + tl;
         }
