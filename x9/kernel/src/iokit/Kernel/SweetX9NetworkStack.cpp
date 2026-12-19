@@ -8,7 +8,7 @@
  * completion. SCNetworkInterfaceCopyAll waits for that publication.
  * Without x9_wifi_fake=1 this service creates no interface and naming
  * requests stay unsupported. With it, configd's first open starts the Wi-Fi
- * iOS side (X9WifiNet.inc: en0 + IO80211Interface over a fake radio) and
+ * iOS side (PLJ110WifiNet.inc: en0 + IO80211Interface over a fake radio) and
  * naming requests are accepted, en0 being named when it is made.
  */
 #include <IOKit/IOLib.h>
@@ -22,7 +22,7 @@
 extern "C" int sweet_early_is_x9(void);
 extern "C" int sweet_x9_arg(const char *name, int def);
 
-#include "X9WifiNet.inc"
+#include "PLJ110WifiNet.inc"
 
 class IONetworkStack : public IOService
 {
@@ -110,7 +110,7 @@ IOReturn
 IONetworkStackUserClient::setProperties(OSObject *properties)
 {
     static unsigned logged;
-    if (x9wifi::gIf != NULL) {
+    if (plj110wifi::gIf != NULL) {
         if (logged++ < 16) {
             char text[200] = "?";
             OSSerialize *s = OSSerialize::withCapacity(512);

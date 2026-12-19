@@ -16,15 +16,15 @@ int main(int argc, char **argv)
     if (argc > 2 || (strcmp(op, "--status") && strcmp(op, "--sections"))) {
         fprintf(stderr, "usage: btctl [--status|--sections]\n"); return 2;
     }
-    io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("X9BluetoothTransport"));
-    if (!service) { fprintf(stderr, "X9BluetoothTransport absent (requires x9_bt=1)\n"); return 1; }
+    io_service_t service = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching("PLJ110BluetoothTransport"));
+    if (!service) { fprintf(stderr, "PLJ110BluetoothTransport absent (requires plj110_bt=1)\n"); return 1; }
     io_connect_t connection = IO_OBJECT_NULL;
     kern_return_t ret = IOServiceOpen(service, mach_task_self(), 0, &connection);
     IOObjectRelease(service);
     if (ret) { fprintf(stderr, "open: 0x%x\n", ret); return 1; }
-    struct x9_bt_status s = {0}; size_t size = sizeof(s);
-    ret = IOConnectCallStructMethod(connection, X9_BT_GET_STATUS, NULL, 0, &s, &size);
-    if (ret || size != sizeof(s) || s.version != X9_BT_ABI_VERSION) {
+    struct plj110_bt_status s = {0}; size_t size = sizeof(s);
+    ret = IOConnectCallStructMethod(connection, PLJ110_BT_GET_STATUS, NULL, 0, &s, &size);
+    if (ret || size != sizeof(s) || s.version != PLJ110_BT_ABI_VERSION) {
         fprintf(stderr, "status/ABI mismatch: 0x%x size=%zu version=%u\n", ret, size, s.version);
         IOServiceClose(connection); return 1;
     }
@@ -37,8 +37,8 @@ int main(int argc, char **argv)
     int result = 0;
     if (!strcmp(op, "--sections")) {
         for (uint64_t i = 0; i < s.firmware_sections; i++) {
-            struct x9_bt_section section; size = sizeof(section);
-            ret = IOConnectCallMethod(connection, X9_BT_GET_SECTION, &i, 1, NULL, 0, NULL, NULL, &section, &size);
+            struct plj110_bt_section section; size = sizeof(section);
+            ret = IOConnectCallMethod(connection, PLJ110_BT_GET_SECTION, &i, 1, NULL, 0, NULL, NULL, &section, &size);
             if (ret || size != sizeof(section)) { fprintf(stderr, "section %llu: 0x%x\n", (unsigned long long)i, ret); result = 1; break; }
             printf("section=%llu type=%08x offset=%08x bytes=%u address=%08x download=%u bin-type=%08x mode=%08x\n",
                 (unsigned long long)i, section.type, section.offset, section.bytes, section.address,

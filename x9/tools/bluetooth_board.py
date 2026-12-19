@@ -104,7 +104,7 @@ def connfem_command(text, hw=0):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--connfem', type=Path, default=ROOT / '.local/x9/wifi-nvram/connfem.dts')
-    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/x9_bt_board.inc')
+    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/plj110_bt_board.inc')
     ap.add_argument('--hw', type=int, default=0)
     ap.add_argument('--required', action='store_true')
     a = ap.parse_args()
@@ -115,8 +115,8 @@ def main():
     else:
         command = b''
     text = ['/* Private captured board data. Generated; never commit. */',
-            f'#define X9_BT_CONNFEM_BYTES {len(command)}u',
-            'static const uint8_t x9_bt_connfem_command[] = {']
+            f'#define PLJ110_BT_CONNFEM_BYTES {len(command)}u',
+            'static const uint8_t plj110_bt_connfem_command[] = {']
     for at in range(0, len(command), 16):
         text.append('    ' + ','.join(f'0x{x:02x}' for x in command[at:at+16]) + ',')
     text += ['};' if command else '    0,\n};']

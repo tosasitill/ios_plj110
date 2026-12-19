@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host-only 24A446 Bluetooth contract check and X9 bootstrap cross-build.
+"""Host-only 24A446 Bluetooth contract check and PLJ110 bootstrap cross-build.
 
 Local original component copies are inputs, never copied to the output or run.
 This does not edit a service, sign or install a payload, or contact a device.
@@ -76,11 +76,11 @@ def host_test():
 
 # A review bundle intentionally has no launchd job, installer, executable,
 # entitlements, trust materials, stock binaries, device IDs or firmware.
-ARTIFACTS = ('X9BlueTool27.o', 'X9Bootstrap16.o', 'X9BTAppEvidence.o')
+ARTIFACTS = ('PLJ110BlueTool27.o', 'PLJ110Bootstrap16.o', 'PLJ110BTAppEvidence.o')
 BLOCKERS = [
     'No authorized platform BlueTool board-provider or supported MT6653 script contract supplied.',
     'Stock service ownership, platform identity, signing policy and sandbox are unchanged.',
-    'Matching SWEET kernel requires opt-in UART.SK; target link and device verification are separate.',
+    'Matching PLJ110 kernel requires opt-in UART.SK; target link and device verification are separate.',
 ]
 
 
@@ -129,7 +129,7 @@ def build():
     OUT.mkdir(exist_ok=True)
     output = Path(tempfile.mkdtemp(prefix='bt27-review-', dir=OUT))
     for name in ARTIFACTS:
-        source = HERE / (Path(name).stem + ('.m' if name == 'X9BTAppEvidence.o' else '.c'))
+        source = HERE / (Path(name).stem + ('.m' if name == 'PLJ110BTAppEvidence.o' else '.c'))
         subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64e-apple-ios17.0',
                         '-isysroot', sdk, '-Os', '-Wall', '-Wextra', '-Werror', '-fblocks',
                         '-fstack-protector-strong', '-c', source, '-o', output / name], check=True)

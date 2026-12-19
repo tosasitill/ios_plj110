@@ -1,4 +1,4 @@
-"""Host regression for the AWDL action-frame RX probe (x9_awdl_rx.h).
+"""Host regression for the AWDL action-frame RX probe (plj110_awdl_rx.h).
 
 No radio required: builds synthetic RX packets (RXD padding + 802.11
 action frame) and checks the RX-filter payload layout, broadcast AWDL
@@ -13,13 +13,13 @@ import unittest
 from pathlib import Path
 
 HEADER = (Path(__file__).resolve().parents[1]
-          / 'kernel/src/iokit/Kernel/x9_awdl_rx.h')
+          / 'kernel/src/iokit/Kernel/plj110_awdl_rx.h')
 
 SRC = r'''
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-#include "x9_awdl_rx.h"
+#include "plj110_awdl_rx.h"
 
 static const uint8_t OUR[6] = {0x02,0x58,0x39,0x57,0x46,0x01};
 
@@ -40,12 +40,12 @@ static unsigned build(uint8_t *pkt, const uint8_t da[6], const uint8_t a3[6],
 int main() {
     /* RX filter payload: BAND_CONFIG tag 2, band ALL, action bit set. */
     uint8_t pl[16];
-    assert(x9_awdl_rx_filter_payload(pl, sizeof pl, X9_RXF_AWDL_PROBE) == 12);
+    assert(plj110_awdl_rx_filter_payload(pl, sizeof pl, PLJ110_RXF_AWDL_PROBE) == 12);
     assert(pl[0] == 0xfe && pl[4] == 2 && pl[6] == 8);
     uint32_t f; memcpy(&f, pl + 8, 4);
-    assert(f & X9_RXF_ACTION_FRAME);
+    assert(f & PLJ110_RXF_ACTION_FRAME);
     assert((f & 0x0f) == 0x0f);            /* directed/mcast/all-mcast/bcast kept */
-    assert(x9_awdl_rx_filter_payload(pl, 8, f) == 0);
+    assert(plj110_awdl_rx_filter_payload(pl, 8, f) == 0);
 
     /* AWDL PSF: broadcast DA, AWDL BSSID, vendor action, sync+service TLV. */
     uint8_t body[64] = {};
@@ -56,16 +56,16 @@ int main() {
     body[q] = 6; body[q+1] = 2; body[q+2] = 0; q += 3 + 2;   /* service TLV */
     const uint8_t bcast[6] = {0xff,0xff,0xff,0xff,0xff,0xff};
     uint8_t pkt[512];
-    unsigned n = build(pkt, bcast, x9_awdl_bssid, body, q);
-    x9_awdl_rx_hit hit;
-    assert(x9_awdl_rx_probe(pkt, n, OUR, &hit));
+    unsigned n = build(pkt, bcast, plj110_awdl_bssid, body, q);
+    plj110_awdl_rx_hit hit;
+    assert(plj110_awdl_rx_probe(pkt, n, OUR, &hit));
     assert(hit.action && hit.awdl && hit.offset == 48);
-    assert(hit.da_kind == X9_AWDL_DA_BROADCAST);
+    assert(hit.da_kind == PLJ110_AWDL_DA_BROADCAST);
     assert(hit.has_sync_tlv && hit.has_service_tlv && hit.tlv_count == 2);
     assert(hit.sa[0] == 0xaa && hit.subtype == 0);
 
-    x9_awdl_rx_counters c{};
-    x9_awdl_rx_count(&c, &hit);
+    plj110_awdl_rx_counters c{};
+    plj110_awdl_rx_count(&c, &hit);
     assert(c.packets == 1 && c.action_any == 1 && c.action_broadcast == 1);
     assert(c.awdl == 1 && c.awdl_sync == 1 && c.last_sa[0] == 0xaa);
 
@@ -73,21 +73,21 @@ int main() {
     uint8_t p2p[16] = {0x04, 0x09};        /* category public, dialog token */
     const uint8_t other_bssid[6] = {0x02,1,2,3,4,5};
     n = build(pkt, bcast, other_bssid, p2p, sizeof p2p);
-    assert(x9_awdl_rx_probe(pkt, n, OUR, &hit));
+    assert(plj110_awdl_rx_probe(pkt, n, OUR, &hit));
     assert(hit.action && !hit.awdl && hit.category == 0x04);
 
     /* Unicast to someone else and ToDS frames are rejected. */
     const uint8_t stranger[6] = {0x02,9,9,9,9,9};
-    n = build(pkt, stranger, x9_awdl_bssid, body, q);
-    assert(!x9_awdl_rx_probe(pkt, n, OUR, &hit));
-    n = build(pkt, bcast, x9_awdl_bssid, body, q, 0x01);
-    assert(!x9_awdl_rx_probe(pkt, n, OUR, &hit));
+    n = build(pkt, stranger, plj110_awdl_bssid, body, q);
+    assert(!plj110_awdl_rx_probe(pkt, n, OUR, &hit));
+    n = build(pkt, bcast, plj110_awdl_bssid, body, q, 0x01);
+    assert(!plj110_awdl_rx_probe(pkt, n, OUR, &hit));
 
     /* Beacon-only packet: nothing. Truncated AWDL body: action+awdl, no TLV. */
     memset(pkt, 0, sizeof pkt); pkt[48] = 0x80;
-    assert(!x9_awdl_rx_probe(pkt, 128, OUR, &hit));
-    n = build(pkt, bcast, x9_awdl_bssid, body, 4);
-    assert(x9_awdl_rx_probe(pkt, n, OUR, &hit));
+    assert(!plj110_awdl_rx_probe(pkt, 128, OUR, &hit));
+    n = build(pkt, bcast, plj110_awdl_bssid, body, 4);
+    assert(plj110_awdl_rx_probe(pkt, n, OUR, &hit));
     assert(hit.action && hit.awdl && hit.tlv_count == 0);
 
     printf("awdl rx probe ok\n");

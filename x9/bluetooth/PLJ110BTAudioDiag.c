@@ -30,7 +30,7 @@
 #include <time.h>
 #include <unistd.h>
 
-/* Minimal C libxpc ABI declarations, same precedent as X9XPC16.h: Xcode's
+/* Minimal C libxpc ABI declarations, same precedent as PLJ110XPC16.h: Xcode's
  * iPhoneOS app SDK omits xpc.h. Signatures follow the MacOSX SDK xpc/xpc.h.
  * This file defines no libxpc structure layout. Type identity is probed at
  * runtime from created objects, so no _xpc_type_* symbol is referenced. */
@@ -92,8 +92,8 @@ static void note(const char *format, ...)
     vsnprintf(text, sizeof(text), format, args); va_end(args);
     size_t length = strlen(text);
     while (length && text[length-1] == '\n') text[--length] = 0;
-    (void)sysctlbyname("kern.x9_bt_note", NULL, NULL, text, length + 1);
-    os_log_error(OS_LOG_DEFAULT, "X9 BTAUDIO: %{public}s", text);
+    (void)sysctlbyname("kern.plj110_bt_note", NULL, NULL, text, length + 1);
+    os_log_error(OS_LOG_DEFAULT, "PLJ110 BTAUDIO: %{public}s", text);
     errno = saved_errno;
 }
 
@@ -479,7 +479,7 @@ __attribute__((constructor)) static void bt_audio_diagnostic(void)
 {
     const char *prog = getprogname();
     if (strcmp(prog, "coreaudiod") && strcmp(prog, "bluetoothd")) return;
-    const char *enabled = getenv("X9_BT_AUDIO_DIAG");
+    const char *enabled = getenv("PLJ110_BT_AUDIO_DIAG");
     if (!enabled || strcmp(enabled, "1")) return;
     probe_types();
     _dyld_register_func_for_add_image(on_image);

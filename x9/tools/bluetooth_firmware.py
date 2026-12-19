@@ -51,11 +51,11 @@ def render(src, blob=None):
         blob = path.read_bytes() if path.is_file() else b''
     rows = index(blob) if blob else []
     out = ['/* Generated BT metadata only; no firmware or device identities. */',
-           f'#define X9_BT_FW_PRESENT {int(bool(blob))}',
-           f'#define X9_BT_FW_BYTES {len(blob)}u',
-           f'#define X9_BT_FW_SECTIONS {len(rows)}u',
-           f'static const char x9_bt_fw_sha256[] = "{hashlib.sha256(blob).hexdigest() if blob else ""}";',
-           'static const struct x9_bt_section x9_bt_fw_sections[] = {']
+           f'#define PLJ110_BT_FW_PRESENT {int(bool(blob))}',
+           f'#define PLJ110_BT_FW_BYTES {len(blob)}u',
+           f'#define PLJ110_BT_FW_SECTIONS {len(rows)}u',
+           f'static const char plj110_bt_fw_sha256[] = "{hashlib.sha256(blob).hexdigest() if blob else ""}";',
+           'static const struct plj110_bt_section plj110_bt_fw_sections[] = {']
     for row in rows:
         out.append('    {' + ', '.join(f'0x{x:08x}u' for x in row) + '},')
     if not rows:
@@ -67,8 +67,8 @@ def render(src, blob=None):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--src', type=Path, default=ROOT / '.local/x9/wifi-fw')
-    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/x9_bt_firmware.inc')
-    ap.add_argument('--payload-out', type=Path, default=ROOT / 'x9/kernel/generated/x9_bt_payload.inc')
+    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/plj110_bt_firmware.inc')
+    ap.add_argument('--payload-out', type=Path, default=ROOT / 'x9/kernel/generated/plj110_bt_payload.inc')
     ap.add_argument('--required', action='store_true',
                     help='reject missing/empty real firmware instead of generating a passive stub')
     a = ap.parse_args()
@@ -83,8 +83,8 @@ def main():
         if old != text:
             a.out.write_text(text)
         payload = ['/* Private firmware bytes. Generated; never commit. */',
-                   f'#define X9_BT_PAYLOAD_BYTES {len(blob)}u',
-                   'static const uint8_t x9_bt_payload[] = {']
+                   f'#define PLJ110_BT_PAYLOAD_BYTES {len(blob)}u',
+                   'static const uint8_t plj110_bt_payload[] = {']
         for at in range(0, len(blob), 16):
             payload.append('    ' + ','.join(f'0x{b:02x}' for b in blob[at:at + 16]) + ',')
         if not blob:

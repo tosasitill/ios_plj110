@@ -152,13 +152,13 @@ def inputs(a):
     metadata = bounded(package / 'root-payload.json', 65536)
     payload = json.loads(metadata)
     if (payload.get('schema') != 1 or
-            payload.get('kind') != 'x9-bluetooth-native-root-payload' or
+            payload.get('kind') != 'plj110-bluetooth-native-root-payload' or
             payload.get('ios_build') != '20H392' or
             payload.get('bluetoothd_uuid') != UUID or
             payload.get('bluetoothd_sha256') != STOCK_SHA or
             payload.get('candidate_ready') is not True or
             payload.get('installed') is not False or
-            payload.get('power_interface') != 'kern.x9_bt_power' or
+            payload.get('power_interface') != 'kern.plj110_bt_power' or
             payload.get('power_lifecycle') != 'closed-transport-only'):
         raise ValueError('requires the complete version-locked offline root payload')
     job_paths = ['/System/Library/LaunchDaemons/' + job[0] + '.plist' for job in JOBS]
@@ -220,7 +220,7 @@ def inputs(a):
     candidate_bytes = bounded(candidate_path / 'manifest.json', 65536)
     candidate = json.loads(candidate_bytes)
     if (candidate.get('schema') != 1 or
-            candidate.get('kind') != 'x9-bluetooth-native-complete-candidate' or
+            candidate.get('kind') != 'plj110-bluetooth-native-complete-candidate' or
             candidate.get('ios_build') != '20H392' or
             candidate.get('candidate_ready') is not True or
             candidate.get('built_complete') is not True or
@@ -230,7 +230,7 @@ def inputs(a):
     paths = candidate.get('paths', {})
     if (not isinstance(paths, dict) or paths.get('root_payload') != 'root-payload/root-payload.json' or
             (candidate_path / paths['root_payload']).resolve() != package / 'root-payload.json' or
-            candidate.get('power_interface') != 'kern.x9_bt_power' or
+            candidate.get('power_interface') != 'kern.plj110_bt_power' or
             candidate.get('power_lifecycle') != 'closed-transport-only' or
             candidate.get('launchd_cache') != cache_contract or
             candidate.get('component_exit_status') != {'full_overlay_kernel': 0, 'native_userland_jobs': 0,
@@ -463,7 +463,7 @@ root, dest, source, mode = sys.argv[1:]
 root = os.path.realpath(root)
 if not os.path.realpath(os.path.dirname(dest)).startswith(root + '/'):
     raise ValueError('offline image destination escaped mount')
-temp = dest + '.x9-bluetooth-stage'
+temp = dest + '.plj110-bluetooth-stage'
 if os.path.lexists(temp):
     raise ValueError('temporary target already exists')
 try:
@@ -702,7 +702,7 @@ def main():
     os.umask(0o077)
     root_path, manifest, payload, files, jobs, apple, binding = inputs(a)
     if not (a.apply or a.rollback):
-        print(json.dumps({'kind': 'x9-bluetooth-root-install-plan', 'device_contacted': False,
+        print(json.dumps({'kind': 'plj110-bluetooth-root-install-plan', 'device_contacted': False,
                           'writes_performed': False, 'root_bytes': root_device(manifest)[0],
                           'install_order': payload['install_order'], 'binding': binding,
                           'method': 'private live snapshot / native HFS / pinfile compare-write',
@@ -739,7 +739,7 @@ def main():
             sync_directory(directory.parent)
             if shutil.disk_usage(directory).free < root_device(manifest)[0] + 3 * MAX_DIFF + SPACE_MARGIN:
                 raise ValueError('insufficient local space for root backup, APFS delta, both block copies and margin')
-            state = {'schema': 1, 'kind': 'x9-bluetooth-root-install-state', 'binding': binding,
+            state = {'schema': 1, 'kind': 'plj110-bluetooth-root-install-state', 'binding': binding,
                      'adb_serial': a.serial, 'started': now(), 'phase': 'preflight',
                      'attempted': [], 'root_installed': False, 'runtime_verified': False, 'audio_verified': False}
             save(directory / 'state.json', state)
@@ -753,7 +753,7 @@ def main():
             state = json.loads(bounded(directory / 'state.json', 16 * 1024 * 1024))
             if (state.get('binding') != binding or state.get('adb_serial') != a.serial or
                     state.get('schema') != 1 or
-                    state.get('kind') != 'x9-bluetooth-root-install-state' or
+                    state.get('kind') != 'plj110-bluetooth-root-install-state' or
                     not state.get('changes') or not state.get('attempted')):
                 raise ValueError('rollback requires this exact payload/root/device and durable write ledger')
         session = Session(a.serial, manifest, directory / 'root-manifest.json', directory,

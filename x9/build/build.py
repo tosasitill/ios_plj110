@@ -101,7 +101,7 @@ def bluetooth_init_enabled(args):
     selectors = {}
     for arg in args:
         key, sep, value = arg.partition('=')
-        if key not in ('x9_bt', 'x9_bt_init', 'x9_bt_fc'):
+        if key not in ('plj110_bt', 'plj110_bt_init', 'plj110_bt_fc'):
             continue
         if key in selectors:
             sys.exit(f'duplicate Bluetooth boot selector: {key}')
@@ -111,14 +111,14 @@ def bluetooth_init_enabled(args):
             number = int(value, 0)
         except ValueError:
             sys.exit(f'invalid Bluetooth boot arg: {arg!r}')
-        if number not in (0, 1) and key != 'x9_bt_fc':
+        if number not in (0, 1) and key != 'plj110_bt_fc':
             sys.exit(f'{key} requires 0 or 1')
-        if key == 'x9_bt_fc' and number not in range(4):
-            sys.exit('x9_bt_fc requires the explicit Android UART_FC enum 0..3')
+        if key == 'plj110_bt_fc' and number not in range(4):
+            sys.exit('plj110_bt_fc requires the explicit Android UART_FC enum 0..3')
         selectors[key] = number
-    active = selectors.get('x9_bt_init', 0) == 1
-    if active and (selectors.get('x9_bt') != 1 or selectors.get('x9_bt_fc') != 1):
-        sys.exit('x9_bt_init=1 requires x9_bt=1 and captured Android x9_bt_fc=1; no default/NONE/Linux/HW candidate')
+    active = selectors.get('plj110_bt_init', 0) == 1
+    if active and (selectors.get('plj110_bt') != 1 or selectors.get('plj110_bt_fc') != 1):
+        sys.exit('plj110_bt_init=1 requires plj110_bt=1 and captured Android plj110_bt_fc=1; no default/NONE/Linux/HW candidate')
     return active
 
 

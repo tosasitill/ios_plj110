@@ -6,7 +6,7 @@
  * connv3/UARTHUB, reset the chip, or expose HCI until those stages are done. */
 #include "x9_bt_download.h"
 #include <sys/errno.h>
-#include "../../../generated/x9_bt_payload.inc"
+#include "../../../generated/plj110_bt_payload.inc"
 
 #define FW_MAP 96u
 #define MAP_BYTES 64u
@@ -145,26 +145,26 @@ int x9_bt_download_dynamic(const struct x9_bt_download_ops *o,unsigned bin,
     if(!o || !r || !o->exchange || !o->raw_write || !o->drain ||
        !o->sleep_ms || !o->now_ms) return EINVAL;
     *r=(struct x9_bt_download_result){0};
-    uint32_t count; int error=validate(x9_bt_payload,X9_BT_PAYLOAD_BYTES,&count);
+    uint32_t count; int error=validate(plj110_bt_payload,PLJ110_BT_PAYLOAD_BYTES,&count);
     if(error) return error;
     /* Android's DOWNLOAD_BY_INDEX path matches the first section by bin index
      * and forces PATCH_DOWNLOAD_USING_WMT while the chip is WORKING. The FE01
      * event carries that index; ignore the section's DMA bit here. */
     for(uint32_t n=0;n<count;n++) {
-        const uint8_t *m=x9_bt_payload+FW_MAP+MAP_BYTES*n;
+        const uint8_t *m=plj110_bt_payload+FW_MAP+MAP_BYTES*n;
         if(((le32(m+32)>>16)&255)!=(bin&255)) continue;
-        return download_one(o,x9_bt_payload,m,r,1);
+        return download_one(o,plj110_bt_payload,m,r,1);
     }
     return ENOENT;
 }
 int x9_bt_download_builtin(const struct x9_bt_download_ops *ops,struct x9_bt_download_result *result)
 {
-    if(!X9_BT_PAYLOAD_BYTES) return ENOENT;
-    return x9_bt_download_mt6653(ops,x9_bt_payload,X9_BT_PAYLOAD_BYTES,result);
+    if(!PLJ110_BT_PAYLOAD_BYTES) return ENOENT;
+    return x9_bt_download_mt6653(ops,plj110_bt_payload,PLJ110_BT_PAYLOAD_BYTES,result);
 }
 int x9_bt_download_preflight_builtin(void)
 {
     uint32_t count;
-    if(!X9_BT_PAYLOAD_BYTES) return ENOENT;
-    return validate(x9_bt_payload,X9_BT_PAYLOAD_BYTES,&count);
+    if(!PLJ110_BT_PAYLOAD_BYTES) return ENOENT;
+    return validate(plj110_bt_payload,PLJ110_BT_PAYLOAD_BYTES,&count);
 }

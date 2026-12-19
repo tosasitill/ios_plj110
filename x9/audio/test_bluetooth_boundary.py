@@ -98,7 +98,7 @@ class BluetoothPCMPublicationBoundaryTests(unittest.TestCase):
             subprocess.run([str(binary)], check=True)
 
     def test_transport_and_build_metadata_remain_hci_only(self):
-        transport = (BLUETOOTH / "X9H4Transport.c").read_text()
+        transport = (BLUETOOTH / "PLJ110H4Transport.c").read_text()
         self.assertIn("*uptr(0x100844180)!=address(NATIVE_WRITE)", transport)
         self.assertNotIn("DoIOOperation", transport)
         self.assertNotIn("AudioServerPlugIn", transport)

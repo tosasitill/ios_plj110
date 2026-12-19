@@ -8,7 +8,7 @@
 static int registered = 1, absent, truncated;
 static int fixture_sysctl(const char *name, void *value, size_t *n, const void *input, size_t bytes)
 {
-    assert(!strcmp(name, "kern.x9_bt_uart_sk") && !input && !bytes);
+    assert(!strcmp(name, "kern.plj110_bt_uart_sk") && !input && !bytes);
     if (absent) { errno = ENOENT; return -1; }
     assert(*n == sizeof(registered));
     memcpy(value, &registered, *n);
@@ -16,37 +16,37 @@ static int fixture_sysctl(const char *name, void *value, size_t *n, const void *
     return 0;
 }
 #define sysctlbyname fixture_sysctl
-#include "X9BlueTool27.c"
+#include "PLJ110BlueTool27.c"
 
 static int status, resume_error, sleep_error;
 static unsigned waits, resumes, sleeps, cases;
-int x9_bootstrap16_wait(uint32_t seconds)
+int plj110_bootstrap16_wait(uint32_t seconds)
 {
     assert(seconds == 5);
     ++waits;
     return status;
 }
-int x9_bootstrap16_resume(void)
+int plj110_bootstrap16_resume(void)
 {
     ++resumes;
     return resume_error;
 }
-int x9_bootstrap16_sleep(void)
+int plj110_bootstrap16_sleep(void)
 {
     ++sleeps;
     return sleep_error;
 }
-void x9_bt_note(const char *format, ...) { (void)format; }
+void plj110_bt_note(const char *format, ...) { (void)format; }
 
 static void check(xpc_object_t message, int expected, int script)
 {
     xpc_object_t reply = xpc_dictionary_create(NULL, NULL, 0);
     assert(reply);
-    assert(!x9_bt27_script_reply(message, reply));
+    assert(!plj110_bt27_script_reply(message, reply));
     assert(xpc_dictionary_get_value(reply, "result"));
-    assert(xpc_dictionary_get_value(reply, "x9_errno"));
+    assert(xpc_dictionary_get_value(reply, "plj110_errno"));
     assert(xpc_dictionary_get_int64(reply, "result") == !!expected);
-    assert(xpc_dictionary_get_int64(reply, "x9_errno") == expected);
+    assert(xpc_dictionary_get_int64(reply, "plj110_errno") == expected);
     if (script) {
         assert(xpc_dictionary_get_int64(reply, "manufacturer") == (expected ? -1 : 0x0046));
         assert(!strcmp(xpc_dictionary_get_string(reply, "firmware"), ""));
@@ -62,10 +62,10 @@ int main(void)
     xpc_object_t args = xpc_dictionary_create(NULL, NULL, 0);
     assert(message && args);
     xpc_object_t text=xpc_string_create("boot");
-    assert(x9_bt27_script_reply(NULL,args)==EINVAL);
-    assert(x9_bt27_script_reply(message,message)==EINVAL);
-    assert(x9_bt27_script_reply(text,args)==EINVAL);
-    assert(x9_bt27_script_reply(message,text)==EINVAL);
+    assert(plj110_bt27_script_reply(NULL,args)==EINVAL);
+    assert(plj110_bt27_script_reply(message,message)==EINVAL);
+    assert(plj110_bt27_script_reply(text,args)==EINVAL);
+    assert(plj110_bt27_script_reply(message,text)==EINVAL);
     assert(!waits && !resumes && !sleeps);
     xpc_release(text);
     check(message, EINVAL, 0);

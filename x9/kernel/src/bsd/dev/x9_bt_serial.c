@@ -21,7 +21,7 @@
 #include <miscfs/devfs/devfs.h>
 
 extern kern_return_t thread_terminate(thread_t);
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
 static void x9_sk_notify(bool tx);
 static void x9_bt_rx_evidence(const uint8_t *,uint32_t,uint32_t);
 #endif
@@ -106,11 +106,11 @@ uint32_t x9_bt_serial_rx(const uint8_t *p,uint32_t n,uint64_t first_byte)
      * loses the tail and desynchronizes the daemon's native RxLoop. */
     if(n>BT_SERIAL_FIFO-serial.rlen) n=0;
     if(n) { put(serial.rx,serial.rhead,&serial.rlen,p,n); wake_io(); }
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
     uint32_t generation=serial.generation;
 #endif
     lck_mtx_unlock(&serial_lock);
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
     if(n) {
         x9_bt_rx_evidence(p,n,generation);
         x9_sk_notify(false);
@@ -134,7 +134,7 @@ int x9_bt_serial_tx_claim(uint8_t *p,uint32_t capacity,uint32_t *length,uint32_t
         case 2: if(n>=5) size=5u+header[3]+((uint32_t)header[4]<<8); break;
         case 3:
             if(n>=4) {
-                if(header[3]>X9_BT_SCO_PAYLOAD_MAX) error=EMSGSIZE;
+                if(header[3]>PLJ110_BT_SCO_PAYLOAD_MAX) error=EMSGSIZE;
                 else size=4u+header[3];
             }
             break;
@@ -167,7 +167,7 @@ void x9_bt_serial_tx_finish(uint32_t sent,uint32_t generation,int error)
         wake_io();
     }
     lck_mtx_unlock(&serial_lock);
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
     if(sent || error) x9_sk_notify(true);
 #endif
     if(first) printf("X9 BT: native tty first TX drained generation=%u bytes=%u\n",generation,sent);
@@ -180,7 +180,7 @@ void x9_bt_serial_result(int error,uint32_t baud)
     if(!serial.boot) serial.baud=baud;
     else { serial.generation++; serial.rhead=serial.rlen=serial.thead=serial.tlen=0; }
     wake_io(); lck_mtx_unlock(&serial_lock);
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
     if(error) { x9_sk_notify(false); x9_sk_notify(true); }
 #endif
 }
@@ -237,7 +237,7 @@ static int serial_transfer(struct uio *uio,int flags,bool reading)
         if((!owner && *busy) || !room) {
             if(owner && reading) break; /* Return available bytes, not a full buffer. */
             if(flags&IO_NDELAY) { if(!owner) error=EAGAIN; break; }
-            error=msleep(wait,&serial_lock,PZERO|PCATCH,reading?"x9btread":"x9btwrite",NULL);
+            error=msleep(wait,&serial_lock,PZERO|PCATCH,reading?"plj110btread":"plj110btwrite",NULL);
             if(error) break;
             continue;
         }
@@ -310,7 +310,7 @@ static int drain_locked(void)
     do {
         uint64_t now; clock_get_uptime(&now);
         if(now>=deadline) return EWOULDBLOCK;
-        int waited=msleep1(&serial.tlen,&serial_lock,PZERO|PCATCH,"x9btdrain",deadline);
+        int waited=msleep1(&serial.tlen,&serial_lock,PZERO|PCATCH,"plj110btdrain",deadline);
         /* A worker fault also empties the queue. Preserve its errno, and
          * never let a replacement session satisfy the original drain. */
         error=io_status();
@@ -395,9 +395,9 @@ int x9_bt_serial_init(void)
     }
     return error;
 }
-#ifdef X9_BT_UART_SK
-#include "x9_bt_uart_sk.inc"
-#include "x9_bt_hci_meta.h"
+#ifdef PLJ110_BT_UART_SK
+#include "plj110_bt_uart_sk.inc"
+#include "plj110_bt_hci_meta.h"
 #include <pexpert/pexpert.h>
 
 /* Sole board worker emits these. Only an explicit diagnostic boot enables
@@ -415,7 +415,7 @@ static void observe_hci(const uint8_t *p,uint32_t n,uint32_t generation,bool tx)
     bool current=sk.ready && !sk.closing && !io_status() && serial.generation==generation;
     lck_mtx_unlock(&serial_lock);
     if(!current) return;
-    struct x9_bt_hci_meta meta=x9_bt_hci_meta(p,n,tx);
+    struct plj110_bt_hci_meta meta=plj110_bt_hci_meta(p,n,tx);
     if(!meta.kind) return;
     printf("X9 BT EVIDENCE g=%u kind=%s code=%04x status=%02x\n",
            generation,meta.kind,meta.code,meta.status);
@@ -433,5 +433,5 @@ static int boot_sysctl SYSCTL_HANDLER_ARGS
     lck_mtx_lock(&serial_lock); int result=serial.boot; lck_mtx_unlock(&serial_lock);
     return SYSCTL_OUT(req,&result,sizeof(result));
 }
-SYSCTL_PROC(_kern,OID_AUTO,x9_bt_boot,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,boot_sysctl,"I","MT6653 complete initialization errno, not ROM status");
+SYSCTL_PROC(_kern,OID_AUTO,plj110_bt_boot,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,boot_sysctl,"I","MT6653 complete initialization errno, not ROM status");
 #endif

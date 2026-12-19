@@ -44,8 +44,8 @@ static void note(const char *format, ...)
     vsnprintf(text, sizeof(text), format, args); va_end(args);
     size_t length = strlen(text);
     while (length && text[length-1] == '\n') text[--length] = 0;
-    (void)sysctlbyname("kern.x9_bt_note", NULL, NULL, text, length + 1);
-    os_log_error(OS_LOG_DEFAULT, "X9 BT SETTINGS: %{public}s", text);
+    (void)sysctlbyname("kern.plj110_bt_note", NULL, NULL, text, length + 1);
+    os_log_error(OS_LOG_DEFAULT, "PLJ110 BT SETTINGS: %{public}s", text);
     errno = saved_errno;
 }
 
@@ -411,7 +411,7 @@ static void *trampoline(uintptr_t at, const struct hook *hook, uintptr_t native)
     return (void *)at;
 }
 
-__attribute__((used, aligned(16384), section("__TEXT,__x9tramp")))
+__attribute__((used, aligned(16384), section("__TEXT,__plj110tramp")))
 static const uint32_t tramp_area[4096] = {0};
 
 static int install(void)
@@ -513,7 +513,7 @@ static int install(void)
 __attribute__((constructor)) static void settings_bt_diagnostic(void)
 {
     if (strcmp(getprogname(), "Preferences")) return;
-    const char *enabled = getenv("X9_BT_SETTINGS_DIAG");
+    const char *enabled = getenv("PLJ110_BT_SETTINGS_DIAG");
     if (!enabled || strcmp(enabled, "1")) return;
     (void)install();
     _dyld_register_func_for_add_image(settings_image_added);

@@ -8,16 +8,20 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'x9/tools'))
 from shared import payload
-from x9_boot_defaults import board_defaults
+from x9_boot_defaults import board_defaults  # PLJ110-RENAME: module rename is B10 (boot defaults)
 
-BT_STOCK = {'x9_bt': '1', 'x9_bt_init': '1', 'x9_bt_fc': '1'}
-SCOPED_KEYS = {'x9_bt_root', 'x9_bt_settings_diag', 'x9_bt_audio_diag'}
+BT_STOCK = {'plj110_bt': '1', 'plj110_bt_init': '1', 'plj110_bt_fc': '1'}
+SCOPED_KEYS = {'plj110_bt_root', 'plj110_bt_settings_diag', 'plj110_bt_audio_diag'}
 # Each key below is consumed solely through sweet_x9_arg() and the token's
 # explicit value equals its pe_serial.c board default, so dropping the token
 # changes nothing: x9pl/x9sl by the render engine, x9_wifi_power by the Wi-Fi
-# bring-up stage reader (X9WifiNet.inc). Do not drop other defaults: some are
+# bring-up stage reader (PLJ110WifiNet.inc). Do not drop other defaults: some are
 # read directly from the raw boot command line.
-COMPACT = ('x9pl', 'x9sl', 'x9_wifi_power')
+# plj110_bt* names are 4 bytes longer than x9_bt* each; the derived line
+# needs the extra default-equal drops below (all sweet_x9_arg-only readers,
+# verified 2026-12-19) to stay under BOOT_LINE_LENGTH.
+COMPACT = ('x9pl', 'x9sl', 'x9_wifi_power', 'x9_wifi_real', 'x9_dual_sim',
+           'x9_modem', 'x9_torch', 'x9_als', 'x9_prox', 'x9_bb')
 
 
 def derive(base):
@@ -34,7 +38,7 @@ def derive(base):
             raise ValueError(f'duplicate or preconfigured selector: {key}')
         keyed[key] = val if sep else None
     if any(keyed.get(key) != value for key, value in BT_STOCK.items()):
-        raise ValueError('use the full X9 boot-device config with explicit board BT selectors')
+        raise ValueError('use the full PLJ110 boot-device config with explicit board BT selectors')
 
     def fit(args):
         return len(' '.join(args).encode('utf-8')) < payload.BOOT_LINE_LENGTH
@@ -46,10 +50,10 @@ def derive(base):
                                         ('rollback', '2', '0', '0')):
         args = list(tokens)
         if mode == 'rollback':
-            args = [{'x9_bt_init=1': 'x9_bt_init=0', 'x9_bt_fc=1': 'x9_bt_fc=0'}.get(t, t)
+            args = [{'plj110_bt_init=1': 'plj110_bt_init=0', 'plj110_bt_fc=1': 'plj110_bt_fc=0'}.get(t, t)
                     for t in args]
-        tail = [f'x9_bt_root={selector}', f'x9_bt_settings_diag={diag}',
-                f'x9_bt_audio_diag={audio}']
+        tail = [f'plj110_bt_root={selector}', f'plj110_bt_settings_diag={diag}',
+                f'plj110_bt_audio_diag={audio}']
         for key in COMPACT:
             if fit(args + tail):
                 break

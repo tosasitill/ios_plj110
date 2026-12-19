@@ -100,9 +100,9 @@
 +		printf("X9 SPEAKER HAL: D93 arm64e before SystemOS moved=%d errno=%d\n", moved, e);
 +	}
 +}
- #include "x9_bluetooth_root.inc"
- #include "x9_bt_settings_exec_env.inc"
- #include "x9_bt_audio_exec_env.inc"
+ #include "plj110_bluetooth_root.inc"
+ #include "plj110_bt_settings_exec_env.inc"
+ #include "plj110_bt_audio_exec_env.inc"
 @@ -10894,7 +10990,8 @@
  			int tz = x9_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
  			printf("X9 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);

@@ -2,7 +2,7 @@
 """Host contract test for the 24A446 type-zero vendor bridge.
 
 Verifies, against the pinned stock bluetoothd copy, every instruction
-word X9Vendor27.c checks or edits, plus the chip-0 fallthrough of the
+word PLJ110Vendor27.c checks or edits, plus the chip-0 fallthrough of the
 VSC support computation. The stock binary is a local input only; it is
 never copied, modified or run.
 
@@ -19,7 +19,7 @@ PIN = 'cfd94854d0a2efd3ca4a2de6e55349f43fd0d274a4b8bfa9937f29d9f7208cb1'
 UUID = bytes.fromhex('8e49197be6bc3f3ba8d3df4bedd37f01')
 BASE = 0x100000000
 
-# (va, before, after) -- must match kEdits in X9Vendor27.c.
+# (va, before, after) -- must match kEdits in PLJ110Vendor27.c.
 EDITS = [
     # Derived ctor x20 is intentionally not edited: capability defaults
     # keyed on it carry extended advertising / advertising sets /
@@ -49,7 +49,7 @@ def main():
                         default=HERE.parent / 'out/bt-24A446/bluetoothd')
     args = parser.parse_args()
 
-    source = (HERE / 'X9Vendor27.c').read_text()
+    source = (HERE / 'PLJ110Vendor27.c').read_text()
     # Image 0 is the inserted bridge, not bluetoothd: the constructor
     # must locate the MH_EXECUTE image and use its slide.
     assert 'MH_EXECUTE' in source and '_dyld_get_image_vmaddr_slide(exe_index)' in source

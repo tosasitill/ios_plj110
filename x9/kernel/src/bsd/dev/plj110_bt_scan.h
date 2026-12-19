@@ -1,16 +1,16 @@
 /* MT6653: use the controller's standard extended scanner for legacy 1M
  * requests when both extended commands were advertised in this reset
  * epoch. Preserve the host transaction, including its actual HCI status. */
-#ifndef X9_BT_SCAN_H
-#define X9_BT_SCAN_H
+#ifndef PLJ110_BT_SCAN_H
+#define PLJ110_BT_SCAN_H
 #include <stdint.h>
-struct x9_bt_scan {
+struct plj110_bt_scan {
     uint32_t generation;
     uint8_t supported, pending, extended, have_random_addr;
     uint8_t last_type, last_own, last_policy, last_enable, last_dup;
 };
 static inline void
-x9_scan_rx(struct x9_bt_scan *s,uint8_t *p,uint32_t n)
+plj110_scan_rx(struct plj110_bt_scan *s,uint8_t *p,uint32_t n)
 {
     if(n<7 || p[0]!=4 || n!=3u+p[2])return;
     if(p[1]==0x0e && p[4]==2 && p[5]==0x10) {
@@ -27,11 +27,11 @@ x9_scan_rx(struct x9_bt_scan *s,uint8_t *p,uint32_t n)
     s->pending=0;
 }
 static inline uint32_t
-x9_scan_tx(struct x9_bt_scan *s,uint8_t *p,uint32_t n,uint32_t capacity,uint32_t generation)
+plj110_scan_tx(struct plj110_bt_scan *s,uint8_t *p,uint32_t n,uint32_t capacity,uint32_t generation)
 {
     if(n<4 || p[0]!=1 || n!=4u+p[3])return n;
     if(generation!=s->generation || (p[1]==3 && p[2]==0x0c))
-        *s=(struct x9_bt_scan){.generation=generation};
+        *s=(struct plj110_bt_scan){.generation=generation};
     if(p[2]==0x20 && p[1]==0x05 && n==10) {
         s->have_random_addr=1;
         return n;

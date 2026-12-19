@@ -12,7 +12,7 @@ import settings_header as s
 class HeaderTest(unittest.TestCase):
     def test_single_file_and_reject_existing_output(self):
         good = (s.PATH, b'diag', 0o755, bytes(32), None)
-        other = ('/usr/lib/X9H4Transport.dylib', b'bridge', 0o755, bytes(32), None)
+        other = ('/usr/lib/PLJ110H4Transport.dylib', b'bridge', 0o755, bytes(32), None)
         with tempfile.TemporaryDirectory() as d, patch.object(s.root_header, 'load', return_value=([other, good], [])):
             out = Path(d) / 'header'
             s.generate(Path(d), Path(d), out)
@@ -31,7 +31,7 @@ class HeaderTest(unittest.TestCase):
         previous = b'old diagnostic'
         digest = hashlib.sha256(previous).digest()
         good = (s.PATH, previous, 0o755, digest, None)
-        other = ('/usr/lib/X9H4Transport.dylib', b'bridge', 0o755, bytes(32), None)
+        other = ('/usr/lib/PLJ110H4Transport.dylib', b'bridge', 0o755, bytes(32), None)
         with tempfile.TemporaryDirectory() as d, patch.object(s.root_header, 'load', return_value=([other, good], [])):
             directory = Path(d)
             replacement = directory / 'new.dylib'
@@ -40,7 +40,7 @@ class HeaderTest(unittest.TestCase):
             s.generate(directory, directory, out, replacement)
             result = out.read_text()
             self.assertIn(f'{{{len(previous)}u,{s.root_header.c_bytes(digest)}}}', result)
-            self.assertIn('x9_btr_p0,1u', result)
+            self.assertIn('plj110_btr_p0,1u', result)
             self.assertNotIn(other[0], result)
             replacement.write_bytes(previous)
             with self.assertRaises(ValueError):

@@ -112,7 +112,7 @@
  	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
  	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
- 	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 int bt_root_error=plj110_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 -	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 -	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);

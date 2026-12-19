@@ -1,8 +1,8 @@
-/* 20H392 arm64 native H4 -> X9 BSD serial adapter.
+/* 20H392 arm64 native H4 -> PLJ110 BSD serial adapter.
  * Keep Apple H4 parser, RX loop, stack locking, TX and close. Replace
  * POSIX.open (otherwise UART.SK/Skywalk) and prepend character-vnode read
  * cancellation to POSIX.close before calling the unchanged native close.
- * Optional X9Vendor16 routing is a separately gated, version-locked adapter.
+ * Optional PLJ110Vendor16 routing is a separately gated, version-locked adapter.
  * No firmware, vendor capability constants, BlueTool success fabrication,
  * or device writes occur in the constructor. */
 #include <errno.h>
@@ -19,7 +19,7 @@
 #include <sys/sysctl.h>
 #include <termios.h>
 #include <unistd.h>
-#include "X9Bootstrap16.h"
+#include "PLJ110Bootstrap16.h"
 
 #define BASE UINT64_C(0x100000000)
 #define OPEN_SLOT UINT64_C(0x100844168)
@@ -28,7 +28,7 @@
 #define NATIVE_CLOSE UINT64_C(0x1000674d0)
 #define NATIVE_WRITE UINT64_C(0x100067610)
 static intptr_t slide;
-extern int x9_vendor16_install(intptr_t);
+extern int plj110_vendor16_install(intptr_t);
 static uintptr_t address(uint64_t va) { return (uintptr_t)(va+slide); }
 static uint32_t *u32(uint64_t va) { return (uint32_t *)address(va); }
 static uintptr_t *uptr(uint64_t va) { return (uintptr_t *)address(va); }
@@ -39,8 +39,8 @@ static const uint8_t original_uuid[16]={
  * stock POSIX transport is a socket, whose drain wakes the RX thread;
  * cu.bluetooth is a character vnode with fo_no_drain. Cancel only its read
  * admission before entering native close; never discard queued/on-wire TX. */
-#define X9_SERIAL_CANCEL_READ _IO('X', 1)
-_Static_assert((uint32_t)X9_SERIAL_CANCEL_READ == 0x20005801u,
+#define PLJ110_SERIAL_CANCEL_READ _IO('X', 1)
+_Static_assert((uint32_t)PLJ110_SERIAL_CANCEL_READ == 0x20005801u,
                "native cancel-read ioctl ABI");
 static uint32_t serial_close(void)
 {
@@ -53,10 +53,10 @@ static uint32_t serial_close(void)
          * Preserve that ordering when the cancel ioctl wakes a vnode read. */
         uint32_t stopped=*u32(0x1008494e8);
         *u32(0x1008494e8)=1;
-        if(ioctl(fd,X9_SERIAL_CANCEL_READ)<0) {
+        if(ioctl(fd,PLJ110_SERIAL_CANCEL_READ)<0) {
             int error=errno;
             *u32(0x1008494e8)=stopped;
-            x9_bt_note("X9 H4: native RX cancellation failed errno=%d; close not entered\n",error);
+            plj110_bt_note("PLJ110 H4: native RX cancellation failed errno=%d; close not entered\n",error);
             return 0x4b5;
         }
     }
@@ -65,7 +65,7 @@ static uint32_t serial_close(void)
 static int serial_open(uint32_t mode,const char *configuration)
 {
     (void)configuration;
-    x9_bt_note("X9 H4: POSIX.open mode=%u\n",mode);
+    plj110_bt_note("PLJ110 H4: POSIX.open mode=%u\n",mode);
     /* The native H4 driver calls POSIX.open with mode0; do not silently
      * accept H4DS/H4BC callers with different flow-control semantics. */
     if(mode) return 0x65;
@@ -73,9 +73,9 @@ static int serial_open(uint32_t mode,const char *configuration)
     /* An explicit transport reopen resumes the worker before any UART byte
      * is accepted. It does not fabricate ready status or start a second
      * initializer, and ownership errors remain native-open failures. */
-    int result=x9_bootstrap16_resume();
+    int result=plj110_bootstrap16_resume();
     if(result) {
-        x9_bt_note("X9 H4: complete MT6653 initializer not ready (errno=%d)\n",result);
+        plj110_bt_note("PLJ110 H4: complete MT6653 initializer not ready (errno=%d)\n",result);
         return 0x4b1;
     }
     int fd=open("/dev/cu.bluetooth",O_RDWR|O_NOCTTY);
@@ -109,7 +109,7 @@ static int serial_open(uint32_t mode,const char *configuration)
         ((cond_fn)address(0x10009bc40))((void *)address(0x1008494f0));
         return 0x4b1;
     }
-    x9_bt_note("X9 H4: native RxLoop/TX on cu.bluetooth; board owns baud and initialization\n");
+    plj110_bt_note("PLJ110 H4: native RxLoop/TX on cu.bluetooth; board owns baud and initialization\n");
     return 0;
 }
 /* Log 433 teardown crash: the function at 0x1000f3b44 calls the transport
@@ -134,8 +134,8 @@ __attribute__((naked)) static void teardown_guard(void)
         "cbz  x8, 1f\n\t"
         "ldr  w9, [x8]\n\t"
         "cbz  w9, 1f\n\t"
-        "ldr  x9, [x8, #0x60]\n\t"
-        "cbz  x9, 1f\n\t"
+        "ldr  plj110, [x8, #0x60]\n\t"
+        "cbz  plj110, 1f\n\t"
         "adrp x8, _td_thunk@PAGE\n\t"
         "ldr  x8, [x8, _td_thunk@PAGEOFF]\n\t"
         "br   x8\n\t"
@@ -153,7 +153,7 @@ static int install_teardown_guard(void)
     for(size_t k=0;k<sizeof(contract)/sizeof(contract[0]);k++) {
         if(memcmp((void *)address(contract[k].va),contract[k].words,
                   contract[k].count*sizeof(uint32_t))) {
-            x9_bt_note("X9 H4: unexpected teardown/thunk instructions; no table changed\n");
+            plj110_bt_note("PLJ110 H4: unexpected teardown/thunk instructions; no table changed\n");
             return -1;
         }
     }
@@ -162,7 +162,7 @@ static int install_teardown_guard(void)
     uintptr_t call=address(0x1000f3b4c);
     int64_t offset=(int64_t)((uintptr_t)teardown_guard-call);
     if(offset%4 || offset<-(INT64_C(1)<<27) || offset>=(INT64_C(1)<<27)) {
-        x9_bt_note("X9 H4: teardown guard out of BL range (%lld); no table changed\n",
+        plj110_bt_note("PLJ110 H4: teardown guard out of BL range (%lld); no table changed\n",
                    (long long)offset);
         return -1;
     }
@@ -172,7 +172,7 @@ static int install_teardown_guard(void)
     kern_return_t kr=vm_protect(mach_task_self(),target,page,FALSE,
                                 VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY);
     if(kr) {
-        x9_bt_note("X9 H4: teardown guard COW failed kr=%d; no table changed\n",kr);
+        plj110_bt_note("PLJ110 H4: teardown guard COW failed kr=%d; no table changed\n",kr);
         return -1;
     }
     *(uint32_t *)call=word;
@@ -180,10 +180,10 @@ static int install_teardown_guard(void)
     kr=vm_protect(mach_task_self(),target,page,FALSE,
                   VM_PROT_READ|VM_PROT_EXECUTE);
     if(kr) {
-        x9_bt_note("X9 H4: teardown guard R|X failed kr=%d\n",kr);
+        plj110_bt_note("PLJ110 H4: teardown guard R|X failed kr=%d\n",kr);
         return -1;
     }
-    x9_bt_note("X9 H4: teardown +0x60 null-slot guard installed at 0x1000f3b4c\n");
+    plj110_bt_note("PLJ110 H4: teardown +0x60 null-slot guard installed at 0x1000f3b4c\n");
     return 0;
 }
 __attribute__((constructor)) static void install(void)
@@ -196,10 +196,10 @@ __attribute__((constructor)) static void install(void)
         const struct mach_header_64 *m=(const struct mach_header_64 *)_dyld_get_image_header(i);
         if(m && m->magic==MH_MAGIC_64 && m->filetype==MH_EXECUTE) { h=m; index=i; break; }
     }
-    x9_bt_note("X9 H4: constructor entered (%s) exe=%u/%u\n",getprogname(),index,count);
-    if(!h) { x9_bt_note("X9 H4: no MH_EXECUTE image; no table changed\n"); return; }
+    plj110_bt_note("PLJ110 H4: constructor entered (%s) exe=%u/%u\n",getprogname(),index,count);
+    if(!h) { plj110_bt_note("PLJ110 H4: no MH_EXECUTE image; no table changed\n"); return; }
     if(h->cputype!=CPU_TYPE_ARM64 || (h->cpusubtype&~CPU_SUBTYPE_MASK)!=0 || h->sizeofcmds>65536) {
-        x9_bt_note("X9 H4: unexpected header cpu=%#x sub=%#x cmds=%u; no table changed\n",
+        plj110_bt_note("PLJ110 H4: unexpected header cpu=%#x sub=%#x cmds=%u; no table changed\n",
                    (unsigned)h->cputype,(unsigned)h->cpusubtype,(unsigned)h->sizeofcmds);
         return;
     }
@@ -209,18 +209,18 @@ __attribute__((constructor)) static void install(void)
         const struct load_command *c=(const struct load_command *)at;
         if((size_t)(end-at)<sizeof(struct load_command) ||
            c->cmdsize<sizeof(*c) || c->cmdsize>(size_t)(end-at)) {
-            x9_bt_note("X9 H4: malformed load command %u; no table changed\n",k); return;
+            plj110_bt_note("PLJ110 H4: malformed load command %u; no table changed\n",k); return;
         }
         if(c->cmd==LC_UUID && c->cmdsize==sizeof(struct uuid_command))
             locked=!memcmp(((const struct uuid_command *)c)->uuid,original_uuid,sizeof(original_uuid));
         at+=c->cmdsize;
     }
-    if(!locked) { x9_bt_note("X9 H4: unsupported bluetoothd UUID; no table changed\n"); return; }
+    if(!locked) { plj110_bt_note("PLJ110 H4: unsupported bluetoothd UUID; no table changed\n"); return; }
     slide=_dyld_get_image_vmaddr_slide(index);
     if(*uptr(OPEN_SLOT)!=address(NATIVE_OPEN) ||
        *uptr(CLOSE_SLOT)!=address(NATIVE_CLOSE) ||
        *uptr(0x100844180)!=address(NATIVE_WRITE)) {
-        x9_bt_note("X9 H4: unexpected resolved transport slots; no table changed\n"); return;
+        plj110_bt_note("PLJ110 H4: unexpected resolved transport slots; no table changed\n"); return;
     }
     /* Close cancellation depends on the original stop/exit handshake, not
      * merely the symbol name. Check every instruction used by that contract
@@ -236,7 +236,7 @@ __attribute__((constructor)) static void install(void)
     for(size_t k=0;k<sizeof(close_contract)/sizeof(close_contract[0]);k++) {
         if(memcmp((void *)address(close_contract[k].va),close_contract[k].words,
                   close_contract[k].count*sizeof(uint32_t))) {
-            x9_bt_note("X9 H4: unexpected native close/RX handshake; no table changed\n");
+            plj110_bt_note("PLJ110 H4: unexpected native close/RX handshake; no table changed\n");
             return;
         }
     }
@@ -244,8 +244,8 @@ __attribute__((constructor)) static void install(void)
     /* __DATA is writable in this version. Apart from the single verified
      * teardown BL above, neither text nor chained fixups are edited; the
      * unchanged original image remains the replay input. */
-    if(x9_vendor16_install(slide)<0) return;
+    if(plj110_vendor16_install(slide)<0) return;
     *uptr(OPEN_SLOT)=(uintptr_t)serial_open;
     *uptr(CLOSE_SLOT)=(uintptr_t)serial_close;
-    x9_bt_note("X9 H4: POSIX open/close routed to cu.bluetooth\n");
+    plj110_bt_note("PLJ110 H4: POSIX open/close routed to cu.bluetooth\n");
 }

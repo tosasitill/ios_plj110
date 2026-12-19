@@ -49,7 +49,7 @@ def _dir():
 
 class TestPreflightSettingsDiag(unittest.TestCase):
     def setUp(self):
-        self.diag_bytes = b'X9SettingsBTDiag-fixture'
+        self.diag_bytes = b'PLJ110SettingsBTDiag-fixture'
         self.btd_bytes = b'bluetoothd-fixture'
         self.bt_bytes = b'BlueTool-fixture'
         self.spec = {

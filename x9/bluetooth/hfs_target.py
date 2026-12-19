@@ -17,9 +17,9 @@ import struct
 
 
 BINARIES = frozenset((
-    '/usr/bin/x9-btctl', '/usr/lib/X9H4Transport.dylib',
-    '/usr/libexec/X9BluetoothLaunch', '/usr/libexec/X9BlueTool',
-    '/usr/lib/X9SettingsBTDiag.dylib', '/usr/lib/X9BTAudioDiag.dylib',
+    '/usr/bin/plj110-btctl', '/usr/lib/PLJ110H4Transport.dylib',
+    '/usr/libexec/PLJ110BluetoothLaunch', '/usr/libexec/PLJ110BlueTool',
+    '/usr/lib/PLJ110SettingsBTDiag.dylib', '/usr/lib/PLJ110BTAudioDiag.dylib',
 ))
 TARGETS = BINARIES | frozenset((
     '/System/Library/LaunchDaemons/com.apple.bluetoothd.plist',

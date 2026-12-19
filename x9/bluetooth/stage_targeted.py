@@ -317,7 +317,7 @@ class RPCServer:
 LOCAL_COPY = r'''
 import os, sys
 dest, source, mode = sys.argv[1:]
-temp = dest + '.x9-bt-targeted'
+temp = dest + '.plj110-bt-targeted'
 if os.path.lexists(temp): raise ValueError('temporary path already exists')
 try:
     import stat, subprocess
@@ -461,7 +461,7 @@ def cleanup_native(image, mount, fuse_mount, process, server, log, private, dire
 
 def native_install(session, store, directory, files, jobs, apple):
     helper = build_helper(directory)
-    private = Path(tempfile.mkdtemp(prefix='x9bt-', dir='/private/tmp')).resolve()
+    private = Path(tempfile.mkdtemp(prefix='plj110bt-', dir='/private/tmp')).resolve()
     os.chmod(private, 0o700)
     fuse_mount = private / 'image'
     fuse_mount.mkdir(mode=0o700)
@@ -549,7 +549,7 @@ def native_install(session, store, directory, files, jobs, apple):
 
 def validate_target_ledger(session, state):
     changes, attempted = state.get('changes'), state.get('attempted')
-    if (state.get('schema') != 2 or state.get('kind') != 'x9-bluetooth-targeted-root-install' or
+    if (state.get('schema') != 2 or state.get('kind') != 'plj110-bluetooth-targeted-root-install' or
             not isinstance(changes, list) or not 1 <= len(changes) <= MAX_DIFF // BLOCK or
             not isinstance(attempted, list) or any(type(i) is not int for i in attempted) or
             attempted != list(range(len(attempted))) or len(attempted) > len(changes)):
@@ -727,7 +727,7 @@ def main():
             directory.mkdir(mode=0o700, parents=True, exist_ok=False)
             if shutil.disk_usage(directory).free < MAX_READSET + MAX_COW_LOG + 3 * MAX_DIFF + 32 * 1024 * 1024:
                 raise ValueError('insufficient space for necessary-block cache, COW and touched-block recovery')
-            state = {'schema': 2, 'kind': 'x9-bluetooth-targeted-root-install', 'binding': binding,
+            state = {'schema': 2, 'kind': 'plj110-bluetooth-targeted-root-install', 'binding': binding,
                      'adb_serial': a.serial, 'started': now(), 'phase': 'preflight', 'attempted': [],
                      'whole_root_read': False, 'whole_root_backup': False, 'root_installed': False,
                      'runtime_verified': False, 'audio_verified': False}

@@ -14,7 +14,7 @@ def run():
     # Keep the FIFO, wire claim/finish and cdev callbacks; mock only XNU
     # primitives. No device registration, interrupts, MMIO or system services.
     callbacks = source[source.index("#define BT_SERIAL_FIFO"):source.index("static const struct cdevsw serial_cdev")]
-    board = (DEV / "x9_bluetooth.c").read_text()
+    board = (DEV / "plj110_bluetooth.c").read_text()
 
     def section(start, end):
         pos = board.index(start)
@@ -44,10 +44,10 @@ def run():
     )
     # Compile the production UART.SK control, queue, notification, and teardown
     # logic. Substitute only the kernel object API and allocation/registration.
-    sk = (DEV / "x9_bt_uart_sk.inc").read_text()
+    sk = (DEV / "plj110_bt_uart_sk.inc").read_text()
     sk_callbacks = (sk[sk.index("static struct {"):sk.index("static void bt_sk_destroy")] +
                     sk[sk.index("static errno_t sk_connect("):sk.index("static errno_t sk_send(")] +
-                    sk[sk.index("static int sk_owner_locked("):sk.index("int x9_bt_uart_sk_register(")])
+                    sk[sk.index("static int sk_owner_locked("):sk.index("int plj110_bt_uart_sk_register(")])
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
         (out / "serial.inc").write_text("static void x9_sk_notify(bool tx);\n"
@@ -63,7 +63,7 @@ def run():
             env.setdefault("DEVELOPER_DIR", str(clt))
         env.pop("SDKROOT", None)
         subprocess.run(["xcrun", "--sdk", "macosx", "clang", "-O1", "-Wall", "-Wextra", "-Werror",
-                        "-fsanitize=address,undefined", "-DX9_BT_UART_SK=1", "-I", str(DEV), "-I", str(out),
+                        "-fsanitize=address,undefined", "-DPLJ110_BT_UART_SK=1", "-I", str(DEV), "-I", str(out),
                         str(HERE / "test_native_serial.c"), "-o", str(exe)], env=env, check=True)
         subprocess.run([str(exe)], check=True)
 

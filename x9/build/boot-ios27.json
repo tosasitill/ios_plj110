@@ -41,7 +41,7 @@
   "dv=1",
   "x9_dpmaif=2",
   "x9_md_lte=0",
-  "x9_bt_sk=1",
+  "plj110_bt_sk=1",
   "x9_camera=2",
   "x9_dsp_boot=0",
   "x9_mic_boot=0",
@@ -52,6 +52,6 @@
   "x9sd=60",
   "x9_prefcheck=0"
  ],
- "_comment_defaults": "Proven kernel feature switches are default-on (sweet_x9_arg); pass name=0 to disable. Bluetooth defaults to x9_bt=1 x9_bt_init=1 x9_bt_fc=1 (HW flow control); explicit x9_bt_init=0 keeps it passive. x9_submit_async/x9_gpu_park became default-on 2026-11-13 (freed 32 B for per-image tokens). x9_metal_render=1 stays because X9GeneralMetal reads kern.bootargs. dv=1 is the x9_dvfsrc=1 alias; ug=5 negotiates UFS max<=G5.",
+ "_comment_defaults": "Proven kernel feature switches are default-on (sweet_x9_arg); pass name=0 to disable. Bluetooth defaults to plj110_bt=1 plj110_bt_init=1 plj110_bt_fc=1 (HW flow control); explicit plj110_bt_init=0 keeps it passive. x9_submit_async/x9_gpu_park became default-on 2026-11-13 (freed 32 B for per-image tokens). x9_metal_render=1 stays because X9GeneralMetal reads kern.bootargs. dv=1 is the x9_dvfsrc=1 alias; ug=5 negotiates UFS max<=G5.",
  "_comment_display": "iOS 27 D93 defaults to 0070 native 1254x2760 (418x920pt@3x) exact 1:1, edge columns clamped; X9_D93_DISPLAY=legacy selects 0049 stretch (1206x2622) for A/B only. UIKit apps use the _UI split preference. SpringBoard uses the STUI phone factory. Native D93 uses display bounds for 402x874 compatibility scenes. Wi-Fi, modem mode, dual SIM and torch use the matching X9 board defaults in pe_serial.c."
 }

@@ -5,8 +5,8 @@ Validates offline inputs (payload, Apple originals, optional root-manifest) and
 optionally performs a bounded read-only HFSX catalog check for:
   - clean HFSX journal
   - /usr and /usr/lib non-symlink directories
-  - absence of /usr/lib/X9SettingsBTDiag.dylib.x9-bt-temp
-  - /usr/lib/X9SettingsBTDiag.dylib precondition for verify/install/rollback
+  - absence of /usr/lib/PLJ110SettingsBTDiag.dylib.plj110-bt-temp
+  - /usr/lib/PLJ110SettingsBTDiag.dylib precondition for verify/install/rollback
   - /usr/sbin/bluetoothd and /usr/sbin/BlueTool identity match
 
 This tool NEVER writes to the device, HFSX image, or host root.
@@ -28,7 +28,7 @@ import root_header
 import settings_header
 
 DIAG_PATH = settings_header.PATH
-TEMP_PATH = DIAG_PATH + '.x9-bt-temp'
+TEMP_PATH = DIAG_PATH + '.plj110-bt-temp'
 DEFAULT_READ_BUDGET = 32 * 1024 * 1024  # 32 MiB bounded read-only probe
 
 

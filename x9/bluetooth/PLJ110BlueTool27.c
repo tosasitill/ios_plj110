@@ -1,11 +1,11 @@
-/* 24A446 X9 board bootstrap provider, NOT a bluetoothd or firmware shim.
+/* 24A446 PLJ110 board bootstrap provider, NOT a bluetoothd or firmware shim.
  * See README for original jobs, wire types, ownership and verification limits.
  * The kernel owns the complete vendor session including FC1A. HCI, keys,
  * discovery, connection and audio remain with the system stack.
  * This object provides no listener, Mach service or executable entry point.
  * Any official integration must authenticate and authorize the caller first. */
-#include "X9Bootstrap16.h"
-#include "X9BlueTool27.h"
+#include "PLJ110Bootstrap16.h"
+#include "PLJ110BlueTool27.h"
 #include <dispatch/dispatch.h>
 #include <errno.h>
 #include <string.h>
@@ -29,7 +29,7 @@ static int require_uart_sk(void)
 {
     int registered=0;
     size_t n=sizeof(registered);
-    if (sysctlbyname("kern.x9_bt_uart_sk", &registered, &n, NULL, 0)) return errno;
+    if (sysctlbyname("kern.plj110_bt_uart_sk", &registered, &n, NULL, 0)) return errno;
     if (n != sizeof(registered)) return EPROTO;
     return registered == 1 ? 0 : ENXIO;
 }
@@ -48,20 +48,20 @@ static int run_script(xpc_object_t args, const char **operation)
         *operation = "deepsleep";
         /* Even an idempotent sleep must read back ASLEEP and EHOSTDOWN. */
         int error = require_uart_sk();
-        return error ? error : x9_bootstrap16_sleep();
+        return error ? error : plj110_bootstrap16_sleep();
     }
     if (strcmp(script, "boot") && strcmp(script, "init")) return ENOTSUP;
     *operation = script;
     /* First wait for the existing worker. Cold boot never races a redundant
      * power write. Only a sleeping board needs an explicit, verified wake. */
-    int error = x9_bootstrap16_wait(5);
+    int error = plj110_bootstrap16_wait(5);
     if (error && error != EHOSTDOWN) return error;
     int sk_error = require_uart_sk();
     if (sk_error) return sk_error;
-    return error == EHOSTDOWN ? x9_bootstrap16_resume() : 0;
+    return error == EHOSTDOWN ? plj110_bootstrap16_resume() : 0;
 }
 
-int x9_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
+int plj110_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
 {
     if(!message || !reply || xpc_get_type(message)!=XPC_TYPE_DICTIONARY ||
        xpc_get_type(reply)!=XPC_TYPE_DICTIONARY || message==reply) return EINVAL;
@@ -74,7 +74,7 @@ int x9_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
          * has no value. On success report the real MT6653 Bluetooth SIG
          * company code (0x0046, MediaTek; see check_ios27_vendor_path.py) so
          * Stack.VSC does not truncate -1 to 65535 ("Invalid chipset 65535");
-         * X9Vendor27 keeps object+0x350=0 (THIRD_PARTY_DONGLE) so no Broadcom
+         * PLJ110Vendor27 keeps object+0x350=0 (THIRD_PARTY_DONGLE) so no Broadcom
          * VSCs are issued. Keep -1 on error. */
         xpc_dictionary_set_string(reply, "firmware", "");
         xpc_dictionary_set_int64(reply, "manufacturer", error ? -1 : 0x0046);
@@ -84,7 +84,7 @@ int x9_bt27_script_reply(xpc_object_t message, xpc_object_t reply)
     /* 10 and 13 are special script outcomes in 24A446. Never pass errno
      * through that namespace, and never turn a denied request into success. */
     xpc_dictionary_set_int64(reply, "result", error ? 1 : 0);
-    xpc_dictionary_set_int64(reply, "x9_errno", error);
-    x9_bt_note("X9 BlueTool27: script=%s errno=%d\n", operation, error);
+    xpc_dictionary_set_int64(reply, "plj110_errno", error);
+    plj110_bt_note("PLJ110 BlueTool27: script=%s errno=%d\n", operation, error);
     return 0;
 }

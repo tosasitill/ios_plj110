@@ -1,5 +1,5 @@
-#include "X9BlueTool27.h"
-#include "X9Bootstrap16.h"
+#include "PLJ110BlueTool27.h"
+#include "PLJ110Bootstrap16.h"
 #include <TargetConditionals.h>
 #include <dispatch/dispatch.h>
 #include <string.h>
@@ -20,9 +20,9 @@ static void handle_message(xpc_connection_t peer, xpc_object_t event)
     if (!reply) {
         return;
     }
-    if (x9_bt27_script_reply(event, reply) == 0) {
+    if (plj110_bt27_script_reply(event, reply) == 0) {
         static unsigned int fail_streak = 0;
-        if (xpc_dictionary_get_int64(reply, "x9_errno") != 0) {
+        if (xpc_dictionary_get_int64(reply, "plj110_errno") != 0) {
             if (++fail_streak >= 3) {
                 /* Avoid turning a latched kernel UART error (e.g. EOVERFLOW=84)
                  * into a ~90 Hz bluetoothd/BlueTool retry & unified-log storm. */
@@ -41,7 +41,7 @@ int main(int argc, char **argv)
     if (argc != 2 || strcmp(argv[1], "-R") != 0 || geteuid() != 501) {
         return 2;
     }
-    dispatch_queue_t queue = dispatch_queue_create("org.x9.bluetooth.bootstrap27",
+    dispatch_queue_t queue = dispatch_queue_create("org.plj110.bluetooth.bootstrap27",
         DISPATCH_QUEUE_SERIAL);
     if (!queue) {
         return 1;

@@ -24,7 +24,7 @@ def uuid_bytes(text):
 
 class BTAudioDiagChecks(unittest.TestCase):
     def setUp(self):
-        self.source = (HERE / 'X9BTAudioDiag.c').read_text()
+        self.source = (HERE / 'PLJ110BTAudioDiag.c').read_text()
 
     def test_pinned_images_and_process_gate(self):
         self.assertIn(f'#define DRIVER_UUID "{DRIVER_UUID}"', self.source)
@@ -36,7 +36,7 @@ class BTAudioDiagChecks(unittest.TestCase):
                              uuid_bytes(text))
         self.assertIn('strcmp(prog, "coreaudiod") && strcmp(prog, "bluetoothd")',
                       self.source)
-        self.assertIn('getenv("X9_BT_AUDIO_DIAG")', self.source)
+        self.assertIn('getenv("PLJ110_BT_AUDIO_DIAG")', self.source)
         self.assertIn('!enabled || strcmp(enabled, "1")', self.source)
         self.assertIn('_dyld_register_func_for_add_image(on_image);', self.source)
         self.assertIn('image_uuid_is(header, driver_uuid)', self.source)
@@ -101,8 +101,8 @@ class BTAudioDiagChecks(unittest.TestCase):
                       self.source)
 
     def test_log_channels_and_prefix(self):
-        self.assertIn('sysctlbyname("kern.x9_bt_note"', self.source)
-        self.assertIn('os_log_error(OS_LOG_DEFAULT, "X9 BTAUDIO: %{public}s", text);',
+        self.assertIn('sysctlbyname("kern.plj110_bt_note"', self.source)
+        self.assertIn('os_log_error(OS_LOG_DEFAULT, "PLJ110 BTAUDIO: %{public}s", text);',
                       self.source)
         self.assertIn('recorder armed process=%s; values and flow unchanged', self.source)
         self.assertIn('hooked %s image=%p rebound=%d of %zu; values and flow unchanged',
@@ -110,16 +110,16 @@ class BTAudioDiagChecks(unittest.TestCase):
 
     def test_build_wiring_and_contract(self):
         build = (HERE / 'build.py').read_text()
-        self.assertIn("audio_diagnostic = a.out / 'X9BTAudioDiag.dylib'", build)
-        self.assertIn("'-install_name', '/usr/lib/X9BTAudioDiag.dylib',", build)
-        self.assertIn("str(HERE / 'X9BTAudioDiag.c'), '-o', str(audio_diagnostic)", build)
+        self.assertIn("audio_diagnostic = a.out / 'PLJ110BTAudioDiag.dylib'", build)
+        self.assertIn("'-install_name', '/usr/lib/PLJ110BTAudioDiag.dylib',", build)
+        self.assertIn("str(HERE / 'PLJ110BTAudioDiag.c'), '-o', str(audio_diagnostic)", build)
         self.assertIn("'-fblocks', '-dynamiclib',", build)
-        self.assertIn("'audio_diagnostic': 'X9BTAudioDiag.dylib', "
+        self.assertIn("'audio_diagnostic': 'PLJ110BTAudioDiag.dylib', "
                       "'audio_diagnostic_default': False,", build)
         self.assertIn("'driver_uuid': '9899D1C1-2F49-3AAB-9223-DFAD564CFE2E',", build)
         self.assertIn("'bluetoothd_uuid': 'AA9424E8-0648-34E2-B3CF-E6C793B9D471',", build)
-        self.assertIn("'hook_count': 4, 'boot_arg': 'x9_bt_audio_diag=1',", build)
-        self.assertIn("'log_interface': 'kern.x9_bt_note', 'values_modified': False,",
+        self.assertIn("'hook_count': 4, 'boot_arg': 'plj110_bt_audio_diag=1',", build)
+        self.assertIn("'log_interface': 'kern.plj110_bt_note', 'values_modified': False,",
                       build)
 
 

@@ -3,15 +3,15 @@
  * vendor scan extensions, invented advertising count or synthetic HCI reply.
  * Every address/descriptor/prologue below is read independently from iOS16.
  */
-#include "X9Capabilities16.h"
+#include "PLJ110Capabilities16.h"
 #include <stdbool.h>
 #include <stdatomic.h>
 #include <stdio.h>
-#include "X9Bootstrap16.h"
+#include "PLJ110Bootstrap16.h"
 #include <string.h>
 
 static intptr_t image_slide;
-static x9_cap16_features_fn original_le, original_local;
+static plj110_cap16_features_fn original_le, original_local;
 static void *at(uint64_t va) { return (void *)(uintptr_t)(va + image_slide); }
 typedef void (*advance_fn)(uint32_t, const char *);
 typedef void (*set_fn)(uint32_t);
@@ -62,7 +62,7 @@ static bool all(const uint16_t *opcodes, unsigned count)
 }
 /* Read-only native command discovery; false before/after a failed read or
  * reset. Do not let a transport policy substitute an Android bitmap. */
-int x9_cap16_supports(uint16_t opcode) { return supports(opcode); }
+int plj110_cap16_supports(uint16_t opcode) { return supports(opcode); }
 static void advance(uint32_t status)
 {
     ((advance_fn)at(0x1001094ac))(status, at(0x1006edbc0));
@@ -119,7 +119,7 @@ static void publish_flags(void)
         ((uint64_t)caps.coded_phy<<8) | ((uint64_t)caps.phy_2m<<9) |
         ((uint64_t)caps.adv_sets<<16);
     atomic_store_explicit(&published, snapshot, memory_order_release);
-    x9_bt_note("X9 capabilities: HCI ext scan=%u adv=%u controller sets=%u native slots=%u periodic=%u/%u PAST=%u/%u coded=%u 2M=%u\n",
+    plj110_bt_note("PLJ110 capabilities: HCI ext scan=%u adv=%u controller sets=%u native slots=%u periodic=%u/%u PAST=%u/%u coded=%u 2M=%u\n",
             caps.ext_scan, caps.ext_adv, caps.controller_adv_sets, caps.adv_sets, caps.periodic_adv,
             caps.periodic_sync, caps.past_sender, caps.past_recipient, caps.coded_phy, caps.phy_2m);
 }
@@ -127,7 +127,7 @@ static void clear_flags(void)
 {
     memset(&caps.ext_adv, 0, sizeof(caps) - offsetof(__typeof__(caps), ext_adv));
 }
-void x9_cap16_reset(void)
+void plj110_cap16_reset(void)
 {
     atomic_store_explicit(&published, 0, memory_order_release);
     generation++;
@@ -137,20 +137,20 @@ void x9_cap16_reset(void)
      * function: it runs before text hooks/model construction are installed. */
     publish_flags();
 }
-void x9_cap16_configure(intptr_t slide, x9_cap16_features_fn le, x9_cap16_features_fn local)
+void plj110_cap16_configure(intptr_t slide, plj110_cap16_features_fn le, plj110_cap16_features_fn local)
 {
     image_slide = slide; original_le = le; original_local = local;
     generation = 1; query_generation = 0; query_pending = false;
     memset(&caps, 0, sizeof(caps));
     atomic_store_explicit(&published, 0, memory_order_release);
 }
-void x9_cap16_supported(uint32_t status)
+void plj110_cap16_supported(uint32_t status)
 {
     caps.commands_valid = !status;
     if (status) { generation++; clear_flags(); publish_flags(); }
     ((advance_fn)at(0x1001094ac))(status, at(0x1006ed9c7));
 }
-void x9_cap16_local_entry(uint32_t status, const void *features)
+void plj110_cap16_local_entry(uint32_t status, const void *features)
 {
     if (!status && !features) status = 0x67; /* native invalid parameters */
     caps.local_valid = !status;
@@ -159,7 +159,7 @@ void x9_cap16_local_entry(uint32_t status, const void *features)
     else { generation++; clear_flags(); publish_flags(); }
     original_local(status, features);
 }
-void x9_cap16_le_entry(uint32_t status, const void *features)
+void plj110_cap16_le_entry(uint32_t status, const void *features)
 {
     if (!status && !features) status = 0x67;
     caps.le_valid = !status;
@@ -187,7 +187,7 @@ static void advertising_complete(uint32_t status, uint32_t sets)
     if (!caps.adv_sets) caps.ext_adv = caps.spec_adv = caps.periodic_adv = 0;
     publish_flags(); advance(0);
 }
-void x9_cap16_publish(uint32_t status)
+void plj110_cap16_publish(uint32_t status)
 {
     /* A real failure invalidates an earlier publication/pending query too. */
     if (status) {
@@ -248,7 +248,7 @@ GETTER(enhanced_connection, 6) GETTER(spec_adv, 7) GETTER(coded_phy, 8)
 GETTER(phy_2m, 9)
 static uint32_t get_adv_sets(void *model)
 { (void)model; return (uint32_t)(atomic_load_explicit(&published, memory_order_acquire)>>16)&255; }
-void x9_cap16_prepare_advertising(void *broadcaster)
+void plj110_cap16_prepare_advertising(void *broadcaster)
 {
     /* 20H392 constructor 100509670..6c4 caches legacy mode1 at +0x88
      * before discovery. 10050a230..254 reads it for native GAP init. */
@@ -257,7 +257,7 @@ void x9_cap16_prepare_advertising(void *broadcaster)
 }
 #define BOOL_HOOK(va, name, subtract, comparison) \
     {va, {0xb9426008,subtract,comparison,0x1a9f27e0}, (uintptr_t)get_##name}
-const struct x9_cap16_hook x9_cap16_hooks[] = {
+const struct plj110_cap16_hook plj110_cap16_hooks[] = {
     BOOL_HOOK(0x10025a114, ext_adv, 0x51004d08, 0x7100151f),
     BOOL_HOOK(0x10025a128, periodic_adv, 0x51005908, 0x711ee91f),
     BOOL_HOOK(0x10025a13c, periodic_sync, 0x51005908, 0x711ee91f),
@@ -273,4 +273,4 @@ const struct x9_cap16_hook x9_cap16_hooks[] = {
     {0x1000f9d38, {0xd0003b48,0x39639508,0x12000100,0xd65f03c0}, (uintptr_t)get_phy_2m},
     {0x10026ec24, {0xa9be4ff4,0xa9017bfd,0x910043fd,0xb9426014}, (uintptr_t)get_adv_sets},
 };
-const size_t x9_cap16_hook_count = sizeof(x9_cap16_hooks)/sizeof(x9_cap16_hooks[0]);
+const size_t plj110_cap16_hook_count = sizeof(plj110_cap16_hooks)/sizeof(plj110_cap16_hooks[0]);

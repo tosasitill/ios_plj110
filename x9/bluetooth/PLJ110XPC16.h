@@ -2,8 +2,8 @@
  * Types/signatures come from the Xcode MacOSX14 SDK's xpc/{xpc,connection}.h;
  * every used function/type symbol is imported by the original 20H392
  * /usr/sbin/BlueTool. This header does not define any libxpc structure layout. */
-#ifndef X9_XPC16_H
-#define X9_XPC16_H
+#ifndef PLJ110_XPC16_H
+#define PLJ110_XPC16_H
 #include <dispatch/dispatch.h>
 #include <stdint.h>
 typedef void *xpc_object_t;

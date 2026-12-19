@@ -17,37 +17,37 @@
 extern "C" int sweet_early_is_x9(void);
 extern "C" int sweet_x9_arg(const char *, int);
 
-class X9BluetoothTransport : public IOService {
-    OSDeclareDefaultStructors(X9BluetoothTransport);
+class PLJ110BluetoothTransport : public IOService {
+    OSDeclareDefaultStructors(PLJ110BluetoothTransport);
 public:
     IOService *probe(IOService *, SInt32 *) APPLE_KEXT_OVERRIDE;
     bool start(IOService *) APPLE_KEXT_OVERRIDE;
 };
-OSDefineMetaClassAndStructors(X9BluetoothTransport, IOService);
-static X9BluetoothTransport *gX9BluetoothTransport;
+OSDefineMetaClassAndStructors(PLJ110BluetoothTransport, IOService);
+static PLJ110BluetoothTransport *gPLJ110BluetoothTransport;
 /* The BSD worker owns the real session result; it publishes through
- * here so X9BluetoothFirmwareReady tracks bs.firmware_ready instead
+ * here so PLJ110BluetoothFirmwareReady tracks bs.firmware_ready instead
  * of staying at the false value set in start() (2026-12-17: complete
  * session at 2.234s, IOKit property still firmware-ready=0). */
 extern "C" void x9_bluetooth_firmware_ready_publish(int ready)
 {
-    if (gX9BluetoothTransport)
-        gX9BluetoothTransport->setProperty("X9BluetoothFirmwareReady",
+    if (gPLJ110BluetoothTransport)
+        gPLJ110BluetoothTransport->setProperty("PLJ110BluetoothFirmwareReady",
             ready ? kOSBooleanTrue : kOSBooleanFalse);
 }
-IOService *X9BluetoothTransport::probe(IOService *p, SInt32 *score)
+IOService *PLJ110BluetoothTransport::probe(IOService *p, SInt32 *score)
 {
-    if (!sweet_early_is_x9() || sweet_x9_arg("x9_bt", 0) != 1) return nullptr;
+    if (!sweet_early_is_x9() || sweet_x9_arg("plj110_bt", 0) != 1) return nullptr;
     return IOService::probe(p, score);
 }
-bool X9BluetoothTransport::start(IOService *p)
+bool PLJ110BluetoothTransport::start(IOService *p)
 {
     if (!IOService::start(p)) return false;
-    if (!setProperty(kIOUserClientClassKey, "X9BluetoothUserClient") ||
-        !setProperty("X9BluetoothABIVersion", X9_BT_ABI_VERSION, 32) ||
+    if (!setProperty(kIOUserClientClassKey, "PLJ110BluetoothUserClient") ||
+        !setProperty("X9BluetoothABIVersion", PLJ110_BT_ABI_VERSION, 32) ||
         !setProperty("X9BluetoothStage", "bootstrap-only") ||
         !setProperty("X9BluetoothPhysicalTransport", "MT6653-UART3-UARTHUB") ||
-        !setProperty("X9BluetoothFirmwareReady", kOSBooleanFalse)) return false;
+        !setProperty("PLJ110BluetoothFirmwareReady", kOSBooleanFalse)) return false;
     /* Native clients match IONameMatch=bluetooth (172.txt SpringBoard);
      * marconi-bt likewise looks up the bluetooth service. Default to the
      * native name so discovery reaches this real MT6653 transport;
@@ -84,15 +84,15 @@ bool X9BluetoothTransport::start(IOService *p)
             IOLog("X9 BT: ADT local-mac-address unavailable; not published\n");
         }
     }
-    gX9BluetoothTransport = this;
+    gPLJ110BluetoothTransport = this;
     x9_bluetooth_start();
     registerService();
-    IOLog("X9 BT: %s registered; bootstrap ABI v%u, not AppleBT, not radio-ready\n", getName(), X9_BT_ABI_VERSION);
+    IOLog("X9 BT: %s registered; bootstrap ABI v%u, not AppleBT, not radio-ready\n", getName(), PLJ110_BT_ABI_VERSION);
     return true;
 }
 
-class X9BluetoothUserClient : public IOUserClient {
-    OSDeclareDefaultStructors(X9BluetoothUserClient);
+class PLJ110BluetoothUserClient : public IOUserClient {
+    OSDeclareDefaultStructors(PLJ110BluetoothUserClient);
     bool administrator = false;
     bool exclusive = false;
 public:
@@ -103,8 +103,8 @@ public:
     IOReturn externalMethod(uint32_t, IOExternalMethodArguments *, IOExternalMethodDispatch *,
                            OSObject *, void *) APPLE_KEXT_OVERRIDE;
 };
-OSDefineMetaClassAndStructors(X9BluetoothUserClient, IOUserClient);
-bool X9BluetoothUserClient::initWithTask(task_t t, void *id, UInt32 type, OSDictionary *props)
+OSDefineMetaClassAndStructors(PLJ110BluetoothUserClient, IOUserClient);
+bool PLJ110BluetoothUserClient::initWithTask(task_t t, void *id, UInt32 type, OSDictionary *props)
 {
     /* Unknown AppleBT open types are rejected; type zero is our documented ABI. */
     if (type != 0 || !IOUserClient::initWithTask(t, id, type, props)) return false;
@@ -113,9 +113,9 @@ bool X9BluetoothUserClient::initWithTask(task_t t, void *id, UInt32 type, OSDict
     IOLog("X9 BT: bootstrap client opened by %s admin=%u\n", who, administrator);
     return true;
 }
-IOReturn X9BluetoothUserClient::clientClose(void)
+IOReturn PLJ110BluetoothUserClient::clientClose(void)
 { terminate(); return kIOReturnSuccess; }
-bool X9BluetoothUserClient::start(IOService *p)
+bool PLJ110BluetoothUserClient::start(IOService *p)
 {
     if (!IOUserClient::start(p)) return false;
     if (administrator) {
@@ -124,7 +124,7 @@ bool X9BluetoothUserClient::start(IOService *p)
     }
     return true;
 }
-void X9BluetoothUserClient::stop(IOService *p)
+void PLJ110BluetoothUserClient::stop(IOService *p)
 {
     if (exclusive) { p->close(this); exclusive = false; }
     IOUserClient::stop(p);
@@ -143,7 +143,7 @@ static IOReturn bt_return(int error)
     default: return kIOReturnIOError;
     }
 }
-IOReturn X9BluetoothUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments *a,
+IOReturn PLJ110BluetoothUserClient::externalMethod(uint32_t sel, IOExternalMethodArguments *a,
     IOExternalMethodDispatch *dispatch, OSObject *target, void *reference)
 {
     (void)dispatch; (void)target; (void)reference;
@@ -153,32 +153,32 @@ IOReturn X9BluetoothUserClient::externalMethod(uint32_t sel, IOExternalMethodArg
     if (a->structureInputDescriptor || a->structureOutputDescriptor || a->asyncWakePort ||
         a->scalarOutputCount) return kIOReturnBadArgument;
     switch (sel) {
-    case X9_BT_GET_STATUS: {
+    case PLJ110_BT_GET_STATUS: {
         if (a->scalarInputCount || a->structureInputSize || !a->structureOutput ||
-            a->structureOutputSize < sizeof(x9_bt_status)) return kIOReturnBadArgument;
-        x9_bt_status s; x9_bluetooth_status(&s);
+            a->structureOutputSize < sizeof(plj110_bt_status)) return kIOReturnBadArgument;
+        plj110_bt_status s; plj110_bluetooth_status(&s);
         memcpy(a->structureOutput, &s, sizeof(s)); a->structureOutputSize = sizeof(s);
         return kIOReturnSuccess;
     }
-    case X9_BT_GET_SECTION: {
-        if (a->scalarInputCount != 1 || a->scalarInput[0] >= X9_BT_SECTION_MAX ||
+    case PLJ110_BT_GET_SECTION: {
+        if (a->scalarInputCount != 1 || a->scalarInput[0] >= PLJ110_BT_SECTION_MAX ||
             a->structureInputSize || !a->structureOutput ||
-            a->structureOutputSize < sizeof(x9_bt_section)) return kIOReturnBadArgument;
-        x9_bt_section section;
+            a->structureOutputSize < sizeof(plj110_bt_section)) return kIOReturnBadArgument;
+        plj110_bt_section section;
         int error = x9_bluetooth_section((uint32_t)a->scalarInput[0], &section);
         if (error) return bt_return(error);
         memcpy(a->structureOutput, &section, sizeof(section)); a->structureOutputSize = sizeof(section);
         return kIOReturnSuccess;
     }
-    case X9_BT_SEND_H4:
+    case PLJ110_BT_SEND_H4:
         if (!administrator) return kIOReturnNotPrivileged;
         if (a->scalarInputCount || !a->structureInput || !a->structureInputSize ||
-            a->structureInputSize > X9_BT_FRAME_MAX || a->structureOutputSize) return kIOReturnBadArgument;
+            a->structureInputSize > PLJ110_BT_FRAME_MAX || a->structureOutputSize) return kIOReturnBadArgument;
         return bt_return(x9_bluetooth_send(a->structureInput, (uint32_t)a->structureInputSize));
-    case X9_BT_RECV_H4: {
+    case PLJ110_BT_RECV_H4: {
         if (!administrator) return kIOReturnNotPrivileged;
         if (a->scalarInputCount || a->structureInputSize || !a->structureOutput ||
-            !a->structureOutputSize || a->structureOutputSize > X9_BT_FRAME_MAX) return kIOReturnBadArgument;
+            !a->structureOutputSize || a->structureOutputSize > PLJ110_BT_FRAME_MAX) return kIOReturnBadArgument;
         uint32_t n = (uint32_t)a->structureOutputSize;
         int error = x9_bluetooth_receive(a->structureOutput, &n);
         a->structureOutputSize = n; return bt_return(error);

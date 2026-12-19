@@ -21,30 +21,30 @@
  * derived from the signed-in Apple ID by nearbyd/sharingd and must not be
  * forged here.
  */
-#ifndef X9_BT_CONTINUITY_H
-#define X9_BT_CONTINUITY_H
+#ifndef PLJ110_BT_CONTINUITY_H
+#define PLJ110_BT_CONTINUITY_H
 #include <stdint.h>
 
-enum x9_bt_cont_kind {
-    X9_CONT_NONE = 0,
-    X9_CONT_RANDOM_ADDR,   /* a: 0 NRPA, 1 RPA, 2 reserved, 3 static */
-    X9_CONT_ADV_PARAMS,    /* a: adv type, b: own address type */
-    X9_CONT_ADV_DATA,      /* a: 0 data / 1 scan response, types: TLV mask */
-    X9_CONT_ADV_ENABLE,    /* a: enable */
-    X9_CONT_EXT_ADV,       /* a: opcode low byte, b: handle/own type */
-    X9_CONT_RESOLVING,     /* a: opcode low byte, b: value */
-    X9_CONT_CMD_COMPLETE,  /* opcode, status */
-    X9_CONT_RX_REPORT,     /* a: Apple reports in frame, types: TLV mask */
+enum plj110_bt_cont_kind {
+    PLJ110_CONT_NONE = 0,
+    PLJ110_CONT_RANDOM_ADDR,   /* a: 0 NRPA, 1 RPA, 2 reserved, 3 static */
+    PLJ110_CONT_ADV_PARAMS,    /* a: adv type, b: own address type */
+    PLJ110_CONT_ADV_DATA,      /* a: 0 data / 1 scan response, types: TLV mask */
+    PLJ110_CONT_ADV_ENABLE,    /* a: enable */
+    PLJ110_CONT_EXT_ADV,       /* a: opcode low byte, b: handle/own type */
+    PLJ110_CONT_RESOLVING,     /* a: opcode low byte, b: value */
+    PLJ110_CONT_CMD_COMPLETE,  /* opcode, status */
+    PLJ110_CONT_RX_REPORT,     /* a: Apple reports in frame, types: TLV mask */
 };
 
-struct x9_bt_cont_event {
+struct plj110_bt_cont_event {
     uint8_t kind, a, b;
     uint16_t opcode;
     uint32_t types;
     int16_t status;
 };
 
-struct x9_bt_continuity {
+struct plj110_bt_continuity {
     uint32_t generation;
     uint32_t random_addr_sets, rpa_sets;
     uint32_t adv_params, adv_data, apple_data, adv_on, adv_off;
@@ -54,13 +54,13 @@ struct x9_bt_continuity {
 };
 
 /* Apple Continuity TLV types worth naming in logs (mask bit = type). */
-#define X9_CONT_TLV_AIRDROP     0x05
-#define X9_CONT_TLV_HANDOFF     0x0c
-#define X9_CONT_TLV_NEARBY_ACT  0x0f
-#define X9_CONT_TLV_NEARBY_INFO 0x10
+#define PLJ110_CONT_TLV_AIRDROP     0x05
+#define PLJ110_CONT_TLV_HANDOFF     0x0c
+#define PLJ110_CONT_TLV_NEARBY_ACT  0x0f
+#define PLJ110_CONT_TLV_NEARBY_INFO 0x10
 
 static inline uint32_t
-x9_cont_apple_tlv_mask(const uint8_t *data, uint32_t len)
+plj110_cont_apple_tlv_mask(const uint8_t *data, uint32_t len)
 {
     uint32_t mask = 0, i = 0;
     while (i < len) {
@@ -83,14 +83,14 @@ x9_cont_apple_tlv_mask(const uint8_t *data, uint32_t len)
     return mask;
 }
 
-static inline struct x9_bt_cont_event
-x9_cont_tx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n,
+static inline struct plj110_bt_cont_event
+plj110_cont_tx(struct plj110_bt_continuity *s, const uint8_t *p, uint32_t n,
            uint32_t generation)
 {
-    struct x9_bt_cont_event e = {0, 0, 0, 0, 0, 0};
+    struct plj110_bt_cont_event e = {0, 0, 0, 0, 0, 0};
     if (n < 4 || p[0] != 1 || n != 4u + p[3]) return e;
     if (generation != s->generation) {
-        *s = (struct x9_bt_continuity){.generation = generation};
+        *s = (struct plj110_bt_continuity){.generation = generation};
     }
     e.opcode = (uint16_t)(p[1] | ((uint16_t)p[2] << 8));
     switch (e.opcode) {
@@ -100,7 +100,7 @@ x9_cont_tx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n,
         break;
     case 0x2005: /* LE Set Random Address: class is top two bits of MSB. */
         if (n != 10) break;
-        e.kind = X9_CONT_RANDOM_ADDR;
+        e.kind = PLJ110_CONT_RANDOM_ADDR;
         e.a = (uint8_t)(p[9] >> 6);
         s->random_addr_sets++;
         if (e.a == 1) s->rpa_sets++;
@@ -108,7 +108,7 @@ x9_cont_tx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n,
         break;
     case 0x2006: /* LE Set Advertising Parameters (15 params). */
         if (n != 19) break;
-        e.kind = X9_CONT_ADV_PARAMS;
+        e.kind = PLJ110_CONT_ADV_PARAMS;
         e.a = p[8];  /* advertising type */
         e.b = p[9];  /* own address type: 0 public, 1 random, 2/3 RPA */
         s->adv_params++;
@@ -116,31 +116,31 @@ x9_cont_tx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n,
         break;
     case 0x2008: case 0x2009: /* adv data / scan response: len + 31 max */
         if (n < 5 || p[4] > 31 || n < 5u + p[4]) break;
-        e.kind = X9_CONT_ADV_DATA;
+        e.kind = PLJ110_CONT_ADV_DATA;
         e.a = e.opcode == 0x2009;
-        e.types = x9_cont_apple_tlv_mask(p + 5, p[4]);
+        e.types = plj110_cont_apple_tlv_mask(p + 5, p[4]);
         s->adv_data++;
         if (e.types) s->apple_data++;
         break;
     case 0x200a:
         if (n != 5) break;
-        e.kind = X9_CONT_ADV_ENABLE;
+        e.kind = PLJ110_CONT_ADV_ENABLE;
         e.a = p[4] ? 1 : 0;
         s->adv_enabled = e.a;
         if (e.a) s->adv_on++; else s->adv_off++;
         break;
     case 0x2035: case 0x2036: case 0x2037: case 0x2038: case 0x2039:
-        e.kind = X9_CONT_EXT_ADV;
+        e.kind = PLJ110_CONT_EXT_ADV;
         e.a = p[1];
         if (e.opcode == 0x2036 && n >= 15) e.b = p[14]; /* own addr type */
         else if (n >= 5) e.b = p[4];                    /* handle/enable */
         s->ext_adv_cmds++;
         if (e.opcode == 0x2037 && n >= 8 && n >= 8u + p[7])
-            e.types = x9_cont_apple_tlv_mask(p + 8, p[7]);
+            e.types = plj110_cont_apple_tlv_mask(p + 8, p[7]);
         break;
     case 0x2027: case 0x2028: case 0x2029: case 0x202d:
     case 0x202e: case 0x204e:
-        e.kind = X9_CONT_RESOLVING;
+        e.kind = PLJ110_CONT_RESOLVING;
         e.a = p[1];
         e.b = n >= 5 ? p[4] : 0;
         if (e.opcode == 0x2027) s->resolving_adds++;
@@ -155,7 +155,7 @@ x9_cont_tx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n,
 }
 
 static inline int
-x9_cont_relevant(uint16_t op)
+plj110_cont_relevant(uint16_t op)
 {
     switch (op) {
     case 0x2005: case 0x2006: case 0x2008: case 0x2009: case 0x200a:
@@ -168,15 +168,15 @@ x9_cont_relevant(uint16_t op)
     }
 }
 
-static inline struct x9_bt_cont_event
-x9_cont_rx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n)
+static inline struct plj110_bt_cont_event
+plj110_cont_rx(struct plj110_bt_continuity *s, const uint8_t *p, uint32_t n)
 {
-    struct x9_bt_cont_event e = {0, 0, 0, 0, 0, 0};
+    struct plj110_bt_cont_event e = {0, 0, 0, 0, 0, 0};
     if (n < 3 || p[0] != 4 || n != 3u + p[2]) return e;
     if (p[1] == 0x0e && n >= 7) { /* Command Complete */
         uint16_t op = (uint16_t)(p[4] | ((uint16_t)p[5] << 8));
-        if (!x9_cont_relevant(op)) return e;
-        e.kind = X9_CONT_CMD_COMPLETE;
+        if (!plj110_cont_relevant(op)) return e;
+        e.kind = PLJ110_CONT_CMD_COMPLETE;
         e.opcode = op;
         e.status = p[6];
         return e;
@@ -188,7 +188,7 @@ x9_cont_rx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n)
             if (off + 9 > n) break;
             uint32_t dlen = p[off + 8];
             if (off + 9 + dlen + 1 > n) break;
-            uint32_t mask = x9_cont_apple_tlv_mask(p + off + 9, dlen);
+            uint32_t mask = plj110_cont_apple_tlv_mask(p + off + 9, dlen);
             if (mask) { e.a++; e.types |= mask; s->rx_apple_reports++; }
             off += 9 + dlen + 1;
         }
@@ -198,12 +198,12 @@ x9_cont_rx(struct x9_bt_continuity *s, const uint8_t *p, uint32_t n)
             if (off + 25 > n) break;
             uint32_t dlen = p[off + 24];
             if (off + 25 + dlen > n) break;
-            uint32_t mask = x9_cont_apple_tlv_mask(p + off + 25, dlen);
+            uint32_t mask = plj110_cont_apple_tlv_mask(p + off + 25, dlen);
             if (mask) { e.a++; e.types |= mask; s->rx_apple_reports++; }
             off += 25 + dlen;
         }
     }
-    if (e.a) e.kind = X9_CONT_RX_REPORT;
+    if (e.a) e.kind = PLJ110_CONT_RX_REPORT;
     return e;
 }
 #endif

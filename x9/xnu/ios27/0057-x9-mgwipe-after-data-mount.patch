@@ -8,8 +8,8 @@
 +static void sweet_x9_mg_wipe_late(void);
 +#endif
  static int x9_ui_exec_env(struct image_params *, int);
- static int x9_bt_settings_exec_env(struct image_params *, int);
- static int x9_bt_audio_exec_env(struct image_params *, int);
+ static int plj110_bt_settings_exec_env(struct image_params *, int);
+ static int plj110_bt_audio_exec_env(struct image_params *, int);
 @@ -2837,6 +2840,9 @@
  		static uint32_t sweet_exec_reports;
  		if (os_atomic_inc(&sweet_exec_reports, relaxed) <= 512) {

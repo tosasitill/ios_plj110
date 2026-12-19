@@ -212,8 +212,8 @@ static void plan(enum action test) { waits=0; mock_time=1; action=test; }
 static int wait_io(void *chan,bool *m,const char *why)
 {
     assert(m==&serial_lock && *m && ++waits==1);
-    assert((chan==&serial.rlen && !strcmp(why,"x9btread")) ||
-           (chan==&serial.tlen && !strcmp(why,"x9btwrite")));
+    assert((chan==&serial.rlen && !strcmp(why,"plj110btread")) ||
+           (chan==&serial.tlen && !strcmp(why,"plj110btwrite")));
     lck_mtx_unlock(m);
     switch(action) {
     case RX_TRAFFIC: deliver_event(); break;
@@ -226,7 +226,7 @@ static int wait_io(void *chan,bool *m,const char *why)
 }
 static int wait_on(void *chan,bool *m,const char *why,uint64_t deadline)
 {
-    assert(chan==&serial.tlen && m==&serial_lock && *m && !strcmp(why,"x9btdrain"));
+    assert(chan==&serial.tlen && m==&serial_lock && *m && !strcmp(why,"plj110btdrain"));
     if(++waits>8) return EINTR;
     if(mock_time+NSEC_PER_SEC/2>=deadline) { mock_time=deadline; return EWOULDBLOCK; }
     mock_time+=NSEC_PER_SEC/2;
@@ -470,11 +470,11 @@ static void check_diagnostics(void)
     // Diagnostics must not print any parameter or media bytes.
     uint8_t sample[]={1,1,12,3,0xa7,0x58,0xfa};
     hci_trace("TX",sample,sizeof(sample));
-    assert(!strcmp(last_log,"X9 HCI TX len=7 command=0c01\n"));
+    assert(!strcmp(last_log,"PLJ110 HCI TX len=7 command=0c01\n"));
     hci_trace("RX",evt,sizeof(evt));
-    assert(!strcmp(last_log,"X9 HCI RX len=7 event=0e\n"));
+    assert(!strcmp(last_log,"PLJ110 HCI RX len=7 event=0e\n"));
     sample[0]=2; hci_trace("RX",sample,sizeof(sample));
-    assert(!strcmp(last_log,"X9 HCI RX len=7 type=02\n"));
+    assert(!strcmp(last_log,"PLJ110 HCI RX len=7 type=02\n"));
 }
 
 #include "test_uart_sk.h"

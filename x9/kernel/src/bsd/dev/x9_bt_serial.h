@@ -7,14 +7,14 @@
  * declares maxlen=255. Keep payload within that declared receive budget;
  * this is NOT a measured firmware limit (the real controller reports244).
  * Also excludes the Android uint8_t length+1/+2 wrap at254/255. */
-#define X9_BT_SCO_PAYLOAD_MAX 251u
+#define PLJ110_BT_SCO_PAYLOAD_MAX 251u
 #ifdef __cplusplus
 extern "C" {
 #endif
 int x9_bt_serial_init(void);
 #if defined(XNU_TARGET_OS_IOS) && defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__) && __ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__ >= 270000
-#define X9_BT_UART_SK 1
-int x9_bt_uart_sk_register(void);
+#define PLJ110_BT_UART_SK 1
+int plj110_bt_uart_sk_register(void);
 void x9_bt_tx_evidence(const uint8_t *, uint32_t, uint32_t generation);
 #endif
 /* Only the complete board initializer may report error=0. ROM_READY is NOT

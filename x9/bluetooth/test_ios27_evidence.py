@@ -23,11 +23,11 @@ def case(usb, unified=()):
         return report(u, d)
 
 
-FW = 'X9 BT: complete firmware session chip=6653 baud=24000000 driver-own verified'
-CH = 'X9 BT: UART.SK channel ready=1'
-RX = 'X9 BT: UART.SK first RX published generation=1 bytes=7'
-TX = 'X9 BT EVIDENCE g=1 kind=tx-command code=0c03 status=00'
-CC = 'X9 BT EVIDENCE g=1 kind=reset-complete code=0c03 status=00'
+FW = 'PLJ110 BT: complete firmware session chip=6653 baud=24000000 driver-own verified'
+CH = 'PLJ110 BT: UART.SK channel ready=1'
+RX = 'PLJ110 BT: UART.SK first RX published generation=1 bytes=7'
+TX = 'PLJ110 BT EVIDENCE g=1 kind=tx-command code=0c03 status=00'
+CC = 'PLJ110 BT EVIDENCE g=1 kind=reset-complete code=0c03 status=00'
 
 
 class Evidence(unittest.TestCase):
@@ -71,7 +71,7 @@ class Evidence(unittest.TestCase):
                      f'context="{command}" }}')
         timeout = record(command + ' timedout waiting for controller')
         bcm = record('BCM_4399 supports the following VSCs')
-        records = [FW, CH, TX, CC, RX, 'X9 HCI RX len=7 event=0f']
+        records = [FW, CH, TX, CC, RX, 'PLJ110 HCI RX len=7 event=0f']
         for wrong in (dict(why, process_uuid='wrong'),
                       record(why['message'].replace(command, 'UNRELATED'))):
             r = case(records, (bcm, wrong))
@@ -88,15 +88,15 @@ class Evidence(unittest.TestCase):
 
     def test_dynamic_reload_failure_overrides_successful_reset(self):
         r = case([FW, CH, TX, CC, RX,
-                  'X9 BT: dynamic FW section 2 failed errno=60 bytes=1978 ready=0'])
+                  'PLJ110 BT: dynamic FW section 2 failed errno=60 bytes=1978 ready=0'])
         self.assertEqual(r['first_unverified'], 'dynamic_firmware_reload')
 
     def test_never_claims_bond_or_audio(self):
         records = [FW, CH, TX, CC, RX,
-                   'X9 BT EVIDENCE g=1 kind=tx-command code=200c status=00',
-                   'X9 BT EVIDENCE g=1 kind=classic-key-event code=0018 status=00',
-                   'X9 BT EVIDENCE g=1 kind=rx-data code=0003 status=00',
-                   'X9 BT EVIDENCE limit reached']
+                   'PLJ110 BT EVIDENCE g=1 kind=tx-command code=200c status=00',
+                   'PLJ110 BT EVIDENCE g=1 kind=classic-key-event code=0018 status=00',
+                   'PLJ110 BT EVIDENCE g=1 kind=rx-data code=0003 status=00',
+                   'PLJ110 BT EVIDENCE limit reached']
         r = case(records)
         self.assertEqual(r['channel_evidence'], [
             {'tx_reset': 1, 'reset_round_trip': 1, 'classic-key-event': 1, 'rx-data-sco': 1}
@@ -120,7 +120,7 @@ class Evidence(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'unexpected'):
                     packaging.verify_bundle(output)
                 (output / 'launchd.plist').unlink()
-                path = output / 'X9BTAppEvidence.o'
+                path = output / 'PLJ110BTAppEvidence.o'
                 path.write_bytes(path.read_bytes() + b'test')
                 with self.assertRaisesRegex(ValueError, 'mismatch'):
                     packaging.verify_bundle(output)
@@ -128,15 +128,15 @@ class Evidence(unittest.TestCase):
     def test_route_masks_and_cross_compile(self):
         src = r'''
 #include <assert.h>
-#include "X9BTAppEvidence.h"
+#include "PLJ110BTAppEvidence.h"
 int main(void) {
-    assert(x9_bt_classify_route(0)==X9_BT_APP_ROUTE_EMPTY);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_OTHER_OUT)==X9_BT_APP_ROUTE_OTHER);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_A2DP_OUT|X9_BT_ROUTE_OTHER_IN)==X9_BT_APP_ROUTE_A2DP);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_A2DP_OUT|X9_BT_ROUTE_OTHER_OUT)==X9_BT_APP_ROUTE_LE_OR_MIXED);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_HFP_IN)==X9_BT_APP_ROUTE_LE_OR_MIXED);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_HFP_IN|X9_BT_ROUTE_HFP_OUT)==X9_BT_APP_ROUTE_HFP);
-    assert(x9_bt_classify_route(X9_BT_ROUTE_LE_OUT)==X9_BT_APP_ROUTE_LE_OR_MIXED);
+    assert(plj110_bt_classify_route(0)==PLJ110_BT_APP_ROUTE_EMPTY);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_OTHER_OUT)==PLJ110_BT_APP_ROUTE_OTHER);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_A2DP_OUT|PLJ110_BT_ROUTE_OTHER_IN)==PLJ110_BT_APP_ROUTE_A2DP);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_A2DP_OUT|PLJ110_BT_ROUTE_OTHER_OUT)==PLJ110_BT_APP_ROUTE_LE_OR_MIXED);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_HFP_IN)==PLJ110_BT_APP_ROUTE_LE_OR_MIXED);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_HFP_IN|PLJ110_BT_ROUTE_HFP_OUT)==PLJ110_BT_APP_ROUTE_HFP);
+    assert(plj110_bt_classify_route(PLJ110_BT_ROUTE_LE_OUT)==PLJ110_BT_APP_ROUTE_LE_OR_MIXED);
 }
 '''
         with tempfile.TemporaryDirectory() as tmp:
@@ -152,7 +152,7 @@ int main(void) {
                                           text=True, env=env).strip()
             subprocess.run(['xcrun', '--sdk', 'iphoneos', 'clang', '-target', 'arm64-apple-ios17.0',
                             '-isysroot', sdk, '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-c',
-                            HERE / 'X9BTAppEvidence.m', '-o', t / 'app-evidence.o'], check=True, env=env)
+                            HERE / 'PLJ110BTAppEvidence.m', '-o', t / 'app-evidence.o'], check=True, env=env)
 
 
 if __name__ == '__main__':

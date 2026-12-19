@@ -162,7 +162,7 @@
  	return false;
  }
 +static bool sweet_x9_apfs_root(void);
-+static bool x9_bluetool27_ready;
++static bool plj110_bluetool27_ready;
  #include "sweet_execswap.h"
  static LCK_MTX_DECLARE(sweet_execswap_lock, &proc_lck_grp);
  static const char *
@@ -171,9 +171,9 @@
  #if defined(ARM64_BOARD_CONFIG_SWEET)
   const char *replacement=sweet_exec_swap(excpath,proc_getpid(p));
 + if (!replacement && sweet_x9_apfs_root() && sweet_x9_arg("x9_bt_sk", 0) == 1 &&
-+     __atomic_load_n(&x9_bluetool27_ready, __ATOMIC_ACQUIRE) &&
++     __atomic_load_n(&plj110_bluetool27_ready, __ATOMIC_ACQUIRE) &&
 +     !strcmp(excpath, "/usr/sbin/BlueTool")) {
-+  replacement = "/usr/libexec/x9/BlueTool";
++  replacement = "/usr/libexec/plj110/BlueTool";
 + }
   if(replacement) {
    imgp->ip_flags |= IMGPF_SWEET_EXECSWAP;
@@ -191,13 +191,13 @@
 +#define X9_ISP_MEDIACAPTURE_PRESENT 0
 +#endif
 +
-+#if __has_include("../../../generated/x9_bluetool27.inc")
++#if __has_include("../../../generated/plj110_bluetool27.inc")
 +#pragma clang section rodata="__DATA,__x9fw"
-+#include "../../../generated/x9_bluetool27.inc"
++#include "../../../generated/plj110_bluetool27.inc"
 +#pragma clang section rodata=""
 +#endif
-+#ifndef X9_BLUETOOL27_PRESENT
-+#define X9_BLUETOOL27_PRESENT 0
++#ifndef PLJ110_BLUETOOL27_PRESENT
++#define PLJ110_BLUETOOL27_PRESENT 0
 +#endif
 +
 +static int
@@ -746,17 +746,17 @@
 +		    isp_updated, isp_err);
 +	}
 +#endif
-+#if X9_BLUETOOL27_PRESENT
++#if PLJ110_BLUETOOL27_PRESENT
 +	if (sweet_x9_arg("x9_bt_sk", 0) == 1) {
 +		int bt_updated = 0;
 +		int bt_err = x9_atomic_file_install(process, scratch, end,
-+		    "/usr/libexec/x9/BlueTool",
-+		    x9_bluetool27_data, (uint32_t)sizeof(x9_bluetool27_data),
-+		    x9_bluetool27_sha, 0755, &bt_updated);
++		    "/usr/libexec/plj110/BlueTool",
++		    plj110_bluetool27_data, (uint32_t)sizeof(plj110_bluetool27_data),
++		    plj110_bluetool27_sha, 0755, &bt_updated);
 +		if (bt_err == 0) {
-+			__atomic_store_n(&x9_bluetool27_ready, true, __ATOMIC_RELEASE);
++			__atomic_store_n(&plj110_bluetool27_ready, true, __ATOMIC_RELEASE);
 +		}
-+		printf("X9 D93 BLUETOOL: /usr/libexec/x9/BlueTool updated=%d errno=%d\n",
++		printf("PLJ110 D93 BLUETOOL: /usr/libexec/plj110/BlueTool updated=%d errno=%d\n",
 +		    bt_updated, bt_err);
 +	}
 +#endif
@@ -797,7 +797,7 @@
 +		printf("X9 SPEAKER HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
  	}
  }
- #include "x9_bluetooth_root.inc"
+ #include "plj110_bluetooth_root.inc"
 @@ -10552,7 +11275,7 @@
  		SHA256_CTX epoch_hash;
  		epoch_bytes = snprintf(epoch_data, sizeof(epoch_data),

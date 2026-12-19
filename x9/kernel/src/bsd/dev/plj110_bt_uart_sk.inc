@@ -406,7 +406,7 @@ static errno_t sk_getopt(kern_ctl_ref ref __unused,u_int32_t unit,void *info,int
     return error;
 }
 
-int x9_bt_uart_sk_register(void)
+int plj110_bt_uart_sk_register(void)
 {
     struct kern_ctl_reg reg={
         .ctl_flags=CTL_FLAG_REG_SOCK_STREAM,
@@ -432,5 +432,5 @@ static int sk_registered_sysctl SYSCTL_HANDLER_ARGS
     lck_mtx_unlock(&serial_lock);
     return SYSCTL_OUT(req,&value,sizeof(value));
 }
-SYSCTL_PROC(_kern,OID_AUTO,x9_bt_uart_sk,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,
+SYSCTL_PROC(_kern,OID_AUTO,plj110_bt_uart_sk,CTLTYPE_INT|CTLFLAG_RD|CTLFLAG_LOCKED,NULL,0,
     sk_registered_sysctl,"I","MT6653 UART.SK kernel control registered");

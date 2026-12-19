@@ -3,9 +3,9 @@
 
 Native userland/jobs -> offline root payload -> (optional) kernel-embedded
 root payload -> full overlay kernel -> ONE boot.img. With boot-arg
-x9_bt_root=1 the kernel's PID1 installs the root payload files itself before
-launchd starts (x9_bluetooth_root.inc); a second boot-rollback/boot.img with
-x9_bt_root=2 restores the Apple originals. Completion is published only after every normal build command exits
+plj110_bt_root=1 the kernel's PID1 installs the root payload files itself before
+launchd starts (plj110_bluetooth_root.inc); a second boot-rollback/boot.img with
+plj110_bt_root=2 restores the Apple originals. Completion is published only after every normal build command exits
 zero. There is no new-artifact hash, unpack, disassembly or test-suite pass.
 """
 import argparse
@@ -21,7 +21,7 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-X9 = ROOT / 'x9'
+PLJ110 = ROOT / 'x9'
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from launch_cache import CACHE_NAME, CACHE_LIMIT, derive, validate_pair
 from package import JOBS
@@ -35,8 +35,8 @@ LIMITATIONS = [
     'sleep/resume is closed-transport-only; no active-link idle sleep, wake-enhance or system-suspend claim',
     'SSPM/profile/ownership, UART PIO/escape throughput and Android vendor completions remain hardware-unverified on XNU',
     '20H392 native injection, initialization, scan, pairing, BLE, A2DP, HFP and SCO require actual iOS validation',
-    'x9_bt_settings_diag defaults off; =1 injects only Preferences after exact root-payload hash verification; rollback disables it',
-    'x9_bt_audio_diag defaults off; =1 injects only coreaudiod after exact root-payload hash verification; the recorder is read-only; rollback disables it',
+    'plj110_bt_settings_diag defaults off; =1 injects only Preferences after exact root-payload hash verification; rollback disables it',
+    'plj110_bt_audio_diag defaults off; =1 injects only coreaudiod after exact root-payload hash verification; the recorder is read-only; rollback disables it',
     'MTK SCO framing is implemented; native voice-route/WBS vendor equivalence still requires real MT6653 evidence',
     'boot image alone does not install the H4 bridge or independent/cached Program-only launch job overrides',
     'keep bootloaders/recovery/modem/persist/partition backups intact; device boot is performed by the user',
@@ -77,11 +77,11 @@ def readiness(path, ready):
 def rollback_boot_options(opts):
     """Disable BT init even when omitted selectors default on in the kernel."""
     replacements = {
-        'x9_bt_root': 'x9_bt_root=2',
-        'x9_bt_init': 'x9_bt_init=0',
-        'x9_bt_fc': 'x9_bt_fc=0',
-        'x9_bt_settings_diag': 'x9_bt_settings_diag=0',
-        'x9_bt_audio_diag': 'x9_bt_audio_diag=0',
+        'plj110_bt_root': 'plj110_bt_root=2',
+        'plj110_bt_init': 'plj110_bt_init=0',
+        'plj110_bt_fc': 'plj110_bt_fc=0',
+        'plj110_bt_settings_diag': 'plj110_bt_settings_diag=0',
+        'plj110_bt_audio_diag': 'plj110_bt_audio_diag=0',
     }
     # The install candidate preflight requires explicit root/init/fc.
     # Leave an absent diagnostic selector absent (kernel default is off);
@@ -130,12 +130,12 @@ def verify_isolated_source(dxb, abi, out, log):
                                      text=True).strip()
     if actual != XNU_COMMIT:
         raise ValueError('isolated XNU does not contain the pinned original source commit')
-    patches = [X9 / 'xnu/ios16/0001-x9-sweet-xnu-8796.141.3.patch']
+    patches = [PLJ110 / 'xnu/ios16/0001-x9-sweet-xnu-8796.141.3.patch']
     if abi == 'ios':
-        patches += [X9 / 'xnu' / name for name in (
-            '0002-x9-ios-kext-cxx-abi.patch', '0003-x9-sparse-prelink-kext-memory.patch',
-            '0004-x9-diag-unaligned-static-mfree.patch', '0005-x9-diag-prelinked-kext-load.patch')]
-    patches.append(X9 / 'xnu/ios16/0006-x9-bt-uart-irq.patch')
+        patches += [PLJ110 / 'xnu' / name for name in (
+            '0002-plj110-ios-kext-cxx-abi.patch', '0003-plj110-sparse-prelink-kext-memory.patch',
+            '0004-plj110-diag-unaligned-static-mfree.patch', '0005-plj110-diag-prelinked-kext-load.patch')]
+    patches.append(PLJ110 / 'xnu/ios16/0006-plj110-bt-uart-irq.patch')
     with tempfile.TemporaryDirectory(prefix='source-preflight-', dir=out) as name:
         directory = Path(name)
         archive = directory / 'original.tar'
@@ -153,14 +153,14 @@ def verify_isolated_source(dxb, abi, out, log):
 def build(a):
     if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,95}', a.name) or a.jobs < 1:
         raise ValueError('--name needs a simple unique output name, and --jobs must be positive')
-    out = X9 / 'out' / a.name
+    out = PLJ110 / 'out' / a.name
     if out.exists() or out.is_symlink():
         raise ValueError('candidate output already exists; choose a NEW name')
     config = repository_path(a.config)
     boot_config = repository_path(a.boot_config)
     launchd = repository_path(a.launchd_source)
     launchd_cache = repository_path(a.launchd_cache_source)
-    spec = importlib.util.spec_from_file_location('x9_candidate_builder', X9 / 'build/build.py')
+    spec = importlib.util.spec_from_file_location('plj110_candidate_builder', PLJ110 / 'build/build.py')
     builder = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(builder)
     config_bytes = original_bytes(config)
@@ -174,45 +174,45 @@ def build(a):
                        for token in opts['boot_args'])
             or not all(isinstance(token, str) and '\0' not in token for token in opts['options'])):
         raise ValueError('invalid complete boot configuration')
-    root_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'x9_bt_root']
-    if root_args not in ([], ['x9_bt_root=1']):
-        raise ValueError('only x9_bt_root=1 selects the kernel root installer (=2 is the generated rollback image)')
-    diagnostic_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'x9_bt_settings_diag']
-    if diagnostic_args not in ([], ['x9_bt_settings_diag=0'], ['x9_bt_settings_diag=1']):
-        raise ValueError('x9_bt_settings_diag accepts only one explicit 0 or 1')
-    audio_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'x9_bt_audio_diag']
-    if audio_args not in ([], ['x9_bt_audio_diag=0'], ['x9_bt_audio_diag=1']):
-        raise ValueError('x9_bt_audio_diag accepts only one explicit 0 or 1')
+    root_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'plj110_bt_root']
+    if root_args not in ([], ['plj110_bt_root=1']):
+        raise ValueError('only plj110_bt_root=1 selects the kernel root installer (=2 is the generated rollback image)')
+    diagnostic_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'plj110_bt_settings_diag']
+    if diagnostic_args not in ([], ['plj110_bt_settings_diag=0'], ['plj110_bt_settings_diag=1']):
+        raise ValueError('plj110_bt_settings_diag accepts only one explicit 0 or 1')
+    audio_args = [t for t in opts['boot_args'] if t.partition('=')[0] == 'plj110_bt_audio_diag']
+    if audio_args not in ([], ['plj110_bt_audio_diag=0'], ['plj110_bt_audio_diag=1']):
+        raise ValueError('plj110_bt_audio_diag accepts only one explicit 0 or 1')
     embed_root = bool(root_args)
     if embed_root != bool(a.apple_originals):
-        raise ValueError('x9_bt_root=1 and --apple-originals must be given together')
+        raise ValueError('plj110_bt_root=1 and --apple-originals must be given together')
     if embed_root != bool(a.settings_original):
-        raise ValueError('x9_bt_root=1 and --settings-original must be given together')
+        raise ValueError('plj110_bt_root=1 and --settings-original must be given together')
     apple = repository_path(a.apple_originals) if embed_root else None
     settings = repository_path(a.settings_original) if embed_root else None
     if a.previous_payload and not embed_root:
-        raise ValueError('--previous-payload only applies with x9_bt_root=1')
+        raise ValueError('--previous-payload only applies with plj110_bt_root=1')
     previous = [repository_path(path) for path in a.previous_payload]
     if not builder.bluetooth_init_enabled(opts['boot_args']):
-        raise ValueError('complete candidate requires explicit x9_bt=1 x9_bt_init=1 x9_bt_fc=1')
+        raise ValueError('complete candidate requires explicit plj110_bt=1 plj110_bt_init=1 plj110_bt_fc=1')
     builder.require_bluetooth_inputs(cfg, opts['boot_args'])
     selectors = {}
     for token in opts['boot_args']:
         key, sep, value = token.partition('=')
-        if key in ('x9_bt_probe', 'x9_bt_raw', 'x9_bt_discovery'):
+        if key in ('plj110_bt_probe', 'plj110_bt_raw', 'plj110_bt_discovery'):
             raise ValueError('retired probe/raw/discovery arguments are not complete native candidates')
-        if key.startswith('x9_wifi_xo'):
+        if key.startswith('plj110_wifi_xo'):
             if key in selectors or not sep:
                 raise ValueError('missing/duplicate captured XO word')
             number = int(value, 0)
             if not 0 <= number <= 0xffffffff:
                 raise ValueError('captured XO word outside uint32')
             selectors[key] = number
-    record = b''.join(selectors[f'x9_wifi_xo{i}'].to_bytes(4, 'little') for i in range(7))
+    record = b''.join(selectors[f'plj110_wifi_xo{i}'].to_bytes(4, 'little') for i in range(7))
     if record[:2] != b'\x19\0':
         raise ValueError('complete captured CONNXO record is required, without guessed defaults')
     dxb = Path(cfg['dxb']).resolve()
-    if not dxb.is_relative_to((X9 / 'out').resolve()):
+    if not dxb.is_relative_to((PLJ110 / 'out').resolve()):
         raise ValueError('candidate config.dxb must select a verified isolated tree inside this worktree x9/out/')
     for name in ('xnu', 'xnu/.git', 'build', 'build/xnu.obj', 'fakeroot'):
         child = dxb / name
@@ -224,7 +224,7 @@ def build(a):
     cache_contract = validate_pair(cache_bytes, cache_candidate, JOBS)
     commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
     if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'x9']).returncode:
-        raise ValueError('commit completed x9 source changes before building the final candidate')
+        raise ValueError('commit completed plj110 source changes before building the final candidate')
     out.mkdir(parents=True, exist_ok=False)
     complete = False
     stage = 'input-preflight'
@@ -244,59 +244,59 @@ def build(a):
             (job_snapshot / name).write_bytes(data)
         (job_snapshot / CACHE_NAME).write_bytes(cache_bytes)
         with (out / 'candidate-build.log').open('w') as log:
-            run([sys.executable, '-I', X9 / 'build/prepare-local.py', '--check'], log)
+            run([sys.executable, '-I', PLJ110 / 'build/prepare-local.py', '--check'], log)
             patches = verify_isolated_source(dxb, a.abi, out, log)
             common = ['--config', config_snapshot, '--boot-config', boot_snapshot]
             stage = 'native-userland-and-launch-jobs'
-            run([sys.executable, '-I', X9 / 'bluetooth/build.py', '--developer-dir', cfg['developer_dir'],
+            run([sys.executable, '-I', PLJ110 / 'bluetooth/build.py', '--developer-dir', cfg['developer_dir'],
                  '--launchd-source', job_snapshot, '--launchd-cache-source', job_snapshot / CACHE_NAME,
                  '--out', runtime], log)
             stage = 'offline-root-payload'
-            package_command = [sys.executable, '-I', X9 / 'bluetooth/package.py', '--runtime', runtime]
+            package_command = [sys.executable, '-I', PLJ110 / 'bluetooth/package.py', '--runtime', runtime]
             if settings is not None:
                 package_command += ['--settings-original', settings]
             run(package_command + ['--out', payload], log)
             stage = 'kernel-root-payload'
             if embed_root:
-                run([sys.executable, '-I', X9 / 'bluetooth/root_header.py', '--payload', payload,
+                run([sys.executable, '-I', PLJ110 / 'bluetooth/root_header.py', '--payload', payload,
                      '--apple-originals', apple,
                      *[arg for path in previous for arg in ('--previous-payload', path)]], log)
             else:
-                run([sys.executable, '-I', X9 / 'bluetooth/root_header.py', '--stub'], log)
+                run([sys.executable, '-I', PLJ110 / 'bluetooth/root_header.py', '--stub'], log)
             stage = 'full-overlay-kernel'
-            run([sys.executable, '-I', X9 / 'build/build.py', 'kernel', *common,
+            run([sys.executable, '-I', PLJ110 / 'build/build.py', 'kernel', *common,
                  '--name', a.name + '/kernel', '--jobs', str(a.jobs)], log)
             stage = 'single-boot-image'
-            run([sys.executable, '-I', X9 / 'build/build.py', 'boot', *common,
+            run([sys.executable, '-I', PLJ110 / 'build/build.py', 'boot', *common,
                  '--kernel', out / 'kernel/kernel.development.sweet', '--name', a.name + '/boot'], log)
             if embed_root:
                 stage = 'rollback-boot-image'
                 rollback = rollback_boot_options(opts)
                 rollback_snapshot = inputs / 'boot-rollback.json'
                 write_json(rollback_snapshot, rollback)
-                run([sys.executable, '-I', X9 / 'build/build.py', 'boot', '--config', config_snapshot,
+                run([sys.executable, '-I', PLJ110 / 'build/build.py', 'boot', '--config', config_snapshot,
                      '--boot-config', rollback_snapshot, '--kernel', out / 'kernel/kernel.development.sweet',
                      '--name', a.name + '/boot-rollback'], log)
             if subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() != commit:
                 raise ValueError('source commit changed during the build; candidate is not published')
             if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'x9']).returncode:
-                raise ValueError('tracked x9 source changed during the build; candidate is not published')
+                raise ValueError('tracked plj110 source changed during the build; candidate is not published')
             stage = 'completion-publication'
             # Delay ALL ready markers until boot exits zero. Even termination
             # during an earlier component build cannot leave a misleading true.
             readiness(runtime / 'build.json', True)
             readiness(payload / 'root-payload.json', True)
             write_json(out / 'manifest.json', {
-                'schema': 1, 'kind': 'x9-bluetooth-native-complete-candidate',
+                'schema': 1, 'kind': 'plj110-bluetooth-native-complete-candidate',
                 'ios_build': '20H392',
                 'commit': commit, 'xnu_commit': XNU_COMMIT, 'xnu_abi': a.abi, 'xnu_patches': patches,
                 'built_complete': True, 'candidate_ready': True,
                 'runtime_verified': False, 'audio_verified': False,
                 'stageable': False, 'root_installed': False,
                 'root_install': 'kernel-pid1' if embed_root else 'none',
-                'root_install_boot_arg': 'x9_bt_root=1' if embed_root else None,
+                'root_install_boot_arg': 'plj110_bt_root=1' if embed_root else None,
                 'root_requires_user_confirmation': True, 'device_operation_performed': False,
-                'power_interface': 'kern.x9_bt_power', 'power_lifecycle': 'closed-transport-only',
+                'power_interface': 'kern.plj110_bt_power', 'power_lifecycle': 'closed-transport-only',
                 'launchd_cache': cache_contract,
                 'paths': {'kernel': 'kernel/kernel.development.sweet', 'runtime': 'runtime',
                           'root_payload': 'root-payload/root-payload.json', 'boot_image': 'boot/boot.img',
@@ -307,8 +307,8 @@ def build(a):
                 'component_exit_status': {'full_overlay_kernel': 0, 'native_userland_jobs': 0,
                                           'root_payload': 0, 'boot_image': 0},
                 'limitations': LIMITATIONS + ([
-                    'x9_bt_root=1: PID1 installs the root files on first boot; the log line X9 BT ROOT is the only receipt',
-                    'boot-rollback/boot.img (x9_bt_root=2) restores the .x9-orig Apple files and removes the embedded own files',
+                    'plj110_bt_root=1: PID1 installs the root files on first boot; the log line PLJ110 BT ROOT is the only receipt',
+                    'boot-rollback/boot.img (plj110_bt_root=2) restores the .plj110-orig Apple files and removes the embedded own files',
                 ] if embed_root else []),
             })
             complete = True
@@ -335,7 +335,7 @@ def build(a):
                        'candidate_ready': False, 'runtime_verified': False, 'stageable': False,
                        'failed_stage': stage, 'commit': commit, 'log': 'candidate-build.log'})
     print(f'Complete Bluetooth candidate built: {out / "boot/boot.img"}; '
-          + ('root installs on first boot via x9_bt_root=1; rollback image boot-rollback/boot.img'
+          + ('root installs on first boot via plj110_bt_root=1; rollback image boot-rollback/boot.img'
              if embed_root else 'root NOT installed') + '; iOS NOT validated', flush=True)
 
 
@@ -354,9 +354,9 @@ if __name__ == '__main__':
     ap.add_argument('--launchd-cache-source', type=Path, required=True,
                     help='explicit repo-local original 20H392 version-7 launchd service cache')
     ap.add_argument('--apple-originals', type=Path,
-                    help='private 20H392 bluetoothd/BlueTool originals; required with --boot-arg x9_bt_root=1')
+                    help='private 20H392 bluetoothd/BlueTool originals; required with --boot-arg plj110_bt_root=1')
     ap.add_argument('--settings-original', type=Path,
-                    help='private 20H392 PreferencesUI Settings.plist original; required with --boot-arg x9_bt_root=1')
+                    help='private 20H392 PreferencesUI Settings.plist original; required with --boot-arg plj110_bt_root=1')
     ap.add_argument('--previous-payload', type=Path, action='append', default=[],
                     help='earlier candidate root-payload already installed on the device; repeatable')
     ap.add_argument('--abi', choices=('macos', 'ios'), default='macos')

@@ -13,19 +13,19 @@ from pathlib import Path
 import re
 
 RADIO = re.compile(
-    rb'X9 BT EVIDENCE g=(\d{1,10}) kind=(tx-command|tx-data|rx-data|reset-complete|command-status|'
+    rb'PLJ110 BT EVIDENCE g=(\d{1,10}) kind=(tx-command|tx-data|rx-data|reset-complete|command-status|'
     rb'classic-report|le-report|classic-link|le-link|disconnect|authentication|encrypted|'
     rb'encryption-off|classic-key-event|simple-pairing|sync-link) code=([0-9a-f]{4}) status=([0-9a-f]{2})\s*$')
-CHANNEL = b'X9 BT: UART.SK channel ready=1'
+CHANNEL = b'PLJ110 BT: UART.SK channel ready=1'
 PUBLISHED = re.compile(
-    rb'X9 BT: UART.SK first RX published generation=(\d{1,10}) bytes=[1-9]\d{0,9}\s*$')
-RELOAD_FAILED = re.compile(rb'X9 BT: dynamic FW section \d+ failed errno=[1-9]\d*\b')
+    rb'PLJ110 BT: UART.SK first RX published generation=(\d{1,10}) bytes=[1-9]\d{0,9}\s*$')
+RELOAD_FAILED = re.compile(rb'PLJ110 BT: dynamic FW section \d+ failed errno=[1-9]\d*\b')
 DIAG_VSC = 'BD_VSC_OLYMPIC_SET_DIAG_DEBUG_EVENT_BEHAVIOR'
 STOCK_UUID = {
     '/usr/sbin/BlueTool': '4D871095178B3F28BF3804DE8CA22BE6',
     '/usr/sbin/bluetoothd': '8E49197BE6BC3F3BA8D3DF4BEDD37F01',
 }
-FIRMWARE = b'X9 BT: complete firmware session chip=6653 baud=24000000 driver-own verified'
+FIRMWARE = b'PLJ110 BT: complete firmware session chip=6653 baud=24000000 driver-own verified'
 BLUE = {
     '/usr/sbin/BlueTool': {
         'entered fwPos == NO_FW_FOUND': 'stock_no_fw_found',
@@ -64,12 +64,12 @@ def usb(path, counters):
     for line in rows(path, counters):
         if FIRMWARE in line:
             counters['board_firmware_ready'] += 1
-        if b'X9 BT: UART.SK control register errno=' in line:
+        if b'PLJ110 BT: UART.SK control register errno=' in line:
             counters['uartsk_registered' if b'control register errno=0' in line
                      else 'uartsk_register_failed'] += 1
         if RELOAD_FAILED.search(line):
             counters['dynamic_reload_failed'] += 1
-        if b'X9 BT: UART.SK channel ready=' in line:
+        if b'PLJ110 BT: UART.SK channel ready=' in line:
             # Even the same generation number cannot bridge two channels.
             channel = line.rstrip().endswith(CHANNEL)
             if channel:
@@ -80,10 +80,10 @@ def usb(path, counters):
         if channel and publication:
             counters['uartsk_rx_published'] += 1
             published = publication[1]
-        if b'X9 BT USER:' in line and b'X9 BlueTool27: script=boot errno=' in line:
+        if b'PLJ110 BT USER:' in line and b'PLJ110 BlueTool27: script=boot errno=' in line:
             counters['adapter_boot_ok' if b'script=boot errno=0' in line
                      else 'adapter_boot_failed'] += 1
-        if b'X9 BT EVIDENCE limit reached' in line:
+        if b'PLJ110 BT EVIDENCE limit reached' in line:
             counters['trace_limit'] += 1
         match = RADIO.search(line)
         if not match or not channel:

@@ -22,16 +22,18 @@ class BootSettings(unittest.TestCase):
             opts = configs[mode]
             self.assertEqual(opts['options'], self.base['options'])
             args = opts['boot_args']
-            self.assertEqual(args[-3:], [f'x9_bt_root={root}', f'x9_bt_settings_diag={diag}',
-                                         f'x9_bt_audio_diag={audio}'])
+            self.assertEqual(args[-3:], [f'plj110_bt_root={root}', f'plj110_bt_settings_diag={diag}',
+                                         f'plj110_bt_audio_diag={audio}'])
             self.assertLess(len(' '.join(args).encode()), settings.payload.BOOT_LINE_LENGTH)
             if mode == 'rollback':
-                self.assertIn('x9_bt_init=0', args)
-                self.assertIn('x9_bt_fc=0', args)
+                self.assertIn('plj110_bt_init=0', args)
+                self.assertIn('plj110_bt_fc=0', args)
             else:
-                self.assertIn('x9_bt_init=1', args)
-                self.assertIn('x9_bt_fc=1', args)
-            changed = {'x9pl', 'x9sl', 'x9_wifi_power', 'x9_bt_init', 'x9_bt_fc'}
+                self.assertIn('plj110_bt_init=1', args)
+                self.assertIn('plj110_bt_fc=1', args)
+            changed = {'x9pl', 'x9sl', 'x9_wifi_power', 'x9_wifi_real', 'x9_dual_sim',
+                       'x9_modem', 'x9_torch', 'x9_als', 'x9_prox', 'x9_bb',
+                       'plj110_bt_init', 'plj110_bt_fc'}
             self.assertEqual([t for t in args[:-3] if t.partition('=')[0] not in changed],
                              [t for t in self.base['boot_args'] if t.partition('=')[0] not in changed])
         self.assertIn('x9pl=1', self.base['boot_args'])
@@ -40,7 +42,7 @@ class BootSettings(unittest.TestCase):
         with patch.object(settings, 'board_defaults', return_value={'x9pl': 0, 'x9sl': 0}):
             with self.assertRaisesRegex(ValueError, 'exceeds'):
                 settings.derive(self.base)
-        for value in ('x9_bt_root=1', 'x9_bt_settings_diag=0', 'x9_bt_audio_diag=1', 'x9_bt_init=0'):
+        for value in ('plj110_bt_root=1', 'plj110_bt_settings_diag=0', 'plj110_bt_audio_diag=1', 'plj110_bt_init=0'):
             with self.assertRaisesRegex(ValueError, 'preconfigured selector'):
                 settings.derive(dict(self.base, boot_args=[*self.base['boot_args'], value]))
 

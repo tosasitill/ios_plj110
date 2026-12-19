@@ -397,8 +397,8 @@ static int x9_camera_exec_env(struct image_params *, int);
 #include "x9_appsync_exec.inc"
 static int x9_appsync_exec_env(struct image_params *, int);
 static int x9_ui_exec_env(struct image_params *, int);
-static int x9_bt_settings_exec_env(struct image_params *, int);
-static int x9_bt_audio_exec_env(struct image_params *, int);
+static int plj110_bt_settings_exec_env(struct image_params *, int);
+static int plj110_bt_audio_exec_env(struct image_params *, int);
 static int x9_bt_vendor27_exec_env(struct image_params *, int);
 static int x9_safari_asset_exec_env(struct image_params *, int);
 static void x9_hevc_exec_env(struct image_params *);
@@ -5857,9 +5857,9 @@ exec_extract_strings(struct image_params *imgp)
 	if (error) goto bad;
 	error = x9_ui_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_bt_settings_exec_env(imgp, new_ptr_size);
+	error = plj110_bt_settings_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_bt_audio_exec_env(imgp, new_ptr_size);
+	error = plj110_bt_audio_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
 	error = x9_bt_vendor27_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
@@ -7428,10 +7428,10 @@ static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end)
 #include "x9_microphone_install.inc"
 #include "x9_haptic_install.inc"
 #include "x9_speaker_install.inc"
-#include "x9_bluetooth_root.inc"
-#include "x9_bt_settings_exec_env.inc"
-#include "x9_bt_audio_exec_env.inc"
-#include "x9_bt_vendor27_exec_env.inc"
+#include "plj110_bluetooth_root.inc"
+#include "plj110_bt_settings_exec_env.inc"
+#include "plj110_bt_audio_exec_env.inc"
+#include "plj110_bt_vendor27_exec_env.inc"
 #include "x9_safari_asset_exec_env.inc"
 #include "x9_apple_auth_install.inc"
 /* Explicit opt-in: seed migration preferences before original launchd starts.
@@ -9078,7 +9078,7 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
 	static const char epoch_temp[] = "/private/var/x9/mg/refresh-capabilities-20261127.x9-bbfw-temp";
 	static const char ui_epoch_path[] = "/private/var/x9/mg/refresh-ui2556-20261116";
 	const bool island = sweet_x9_arg("x9_ui", 0) == 1;
-	const bool bluetooth = sweet_x9_arg("x9_bt_init", 0) == 1;
+	const bool bluetooth = sweet_x9_arg("plj110_bt_init", 0) == 1;
 	const bool als = sweet_x9_arg("x9_als", 0) == 3;
 	const bool camera = sweet_x9_arg("x9_camera", 0) == 2;
 	const int mode = sweet_x9_arg("x9_mgwipe", 2);
@@ -9574,7 +9574,7 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
 	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
-	 int bt_root_error=x9_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 int bt_root_error=plj110_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
 	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);

@@ -1,5 +1,5 @@
 /* Native 20H392 arm64 type-zero routing. Called only after UUID/transport
- * validation by X9H4Transport's constructor. No Apple file is rewritten.
+ * validation by PLJ110H4Transport's constructor. No Apple file is rewritten.
  *
  * Reference: UniXNU/QcaBluetooth native_ios27.py vendor_routing (method only).
  * Offsets/prologues/table sizes below are independently read from 20H392.
@@ -9,7 +9,7 @@
  * A chipset enum is not HCI manufacturer ID or a controller capability.
  */
 #include <errno.h>
-#include "X9Bootstrap16.h"
+#include "PLJ110Bootstrap16.h"
 #include <mach/mach.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -18,7 +18,7 @@
 #include <sys/mman.h>
 #include <sys/sysctl.h>
 #include <libkern/OSCacheControl.h>
-#include "X9Capabilities16.h"
+#include "PLJ110Capabilities16.h"
 
 _Static_assert(sizeof(vm_address_t) == 8, "20H392 arm64 VM addresses must be 64-bit");
 static intptr_t image_slide;
@@ -31,7 +31,7 @@ static callback_fn original_callbacks;
 static reset_fn original_reset;
 static callback_fn original_advertising;
 typedef void (*read_size_fn)(uint32_t, uint32_t);
-static x9_cap16_features_fn original_states;
+static plj110_cap16_features_fn original_states;
 static read_size_fn original_filter, original_pa_list;
 typedef uint32_t (*hci_init_fn)(const void *);
 typedef void (*acl_rx_fn)(uint32_t, uint32_t, const void *, uint32_t, const void *);
@@ -56,7 +56,7 @@ static void credit_fatal(uint32_t status)
      * _abort_with_payload (NOT _os_fault_with_payload). Unlike the dedicated
      * timeout callback, it does not relabel enqueue/transport errors 0x26d.
      * Never resend a credit whose UART delivery might already have begun. */
-    x9_bt_note("X9 H4: host ACL credit failed status=0x%x; native fatal\n", status);
+    plj110_bt_note("PLJ110 H4: host ACL credit failed status=0x%x; native fatal\n", status);
     ((reset_fn)addr(0x1000902c0))(status);
 }
 
@@ -83,8 +83,8 @@ static void host_buffer(void *context)
     /* Every native Reset chain reads SupportedCommands again before 0c33.
      * 0c31/33/35 are bitmap byte10 masks20/40/80, independently checked via
      * native descriptors. Unsupported means a REAL native init failure. */
-    if (!x9_cap16_supports(0x0c31) || !x9_cap16_supports(0x0c33) ||
-        !x9_cap16_supports(0x0c35)) {
+    if (!plj110_cap16_supports(0x0c31) || !plj110_cap16_supports(0x0c33) ||
+        !plj110_cap16_supports(0x0c35)) {
         failed_read(0x274, 0x1006edfed);
         return;
     }
@@ -180,7 +180,7 @@ static void failed_read(uint32_t status, uint64_t label)
     /* These native callbacks otherwise skip their real cache setter on an
      * error, then force success at the init sequencer. Do not call the setter
      * with a failed/null payload, or discard the controller's error. */
-    x9_cap16_reset();
+    plj110_cap16_reset();
     ((void (*)(uint32_t, const char *))addr(0x1001094ac))(status, (const char *)addr(label));
 }
 static void states_complete(uint32_t status, const void *states)
@@ -249,12 +249,12 @@ static void reset_complete(uint32_t status)
      * its log/special-0x26d handling and propagate status through the patched
      * native tail. Never retain a previous controller's cached capabilities. */
     host_flow_active = 0;
-    x9_cap16_reset();
+    plj110_cap16_reset();
     original_reset(status);
 }
 static void start_advertising(void *broadcaster)
 {
-    x9_cap16_prepare_advertising(broadcaster);
+    plj110_cap16_prepare_advertising(broadcaster);
     original_advertising(broadcaster);
 }
 
@@ -268,7 +268,7 @@ static void vendor_init(uint32_t chip, void *context)
     *(uintptr_t *)addr(0x10084f930) = 0; /* vendor init parser */
     *(uintptr_t *)addr(0x10084f950) = 0; /* vendor sleep parser */
     host_flow_active = 0;
-    x9_cap16_reset();
+    plj110_cap16_reset();
     /* Keep registered context 0x100850788 and generic callback 0x1008507b8.
      * Do not install no-op vendor functions returning false success. */
 }
@@ -302,8 +302,8 @@ static void jump_words(uint32_t *out, uintptr_t target)
  * this kernel's W^X rules. Trampolines now live in this signed dylib's own
  * __TEXT page, and every page (ours and bluetoothd's) is changed the way a
  * debugger plants a breakpoint: R|W|COPY, write, then back to R|X. */
-__attribute__((used, aligned(16384), section("__TEXT,__x9tramp")))
-static const uint32_t x9_tramp_area[4096] = {0};
+__attribute__((used, aligned(16384), section("__TEXT,__plj110tramp")))
+static const uint32_t plj110_tramp_area[4096] = {0};
 static uintptr_t trampoline(vm_address_t base, const struct edit *e)
 {
     uint32_t words[8];
@@ -380,34 +380,34 @@ static int host_flow_contract(void)
     };
     for (size_t k = 0; k < sizeof(guards)/sizeof(guards[0]); k++) {
         if (memcmp((void *)addr(guards[k].va), guards[k].words, guards[k].count*4)) {
-            x9_bt_note("X9 vendor: unexpected host-flow contract at %llx; no text changed\n",
+            plj110_bt_note("PLJ110 vendor: unexpected host-flow contract at %llx; no text changed\n",
                     (unsigned long long)guards[k].va);
             return -1;
         }
     }
     if (*(uint32_t *)addr(0x100863b20) ||
         memcmp((void *)addr(0x10067684e), default_config, sizeof(default_config))) {
-        x9_bt_note("X9 vendor: unexpected host-flow config/lifetime; no text changed\n");
+        plj110_bt_note("PLJ110 vendor: unexpected host-flow config/lifetime; no text changed\n");
         return -1;
     }
     for (size_t k = 0; k < 3; k++) {
         if (memcmp((void *)addr(0x100845198 + k*24), descriptors[k], 8)) {
-            x9_bt_note("X9 vendor: unexpected host-flow descriptor; no text changed\n");
+            plj110_bt_note("PLJ110 vendor: unexpected host-flow descriptor; no text changed\n");
             return -1;
         }
     }
     return 0;
 }
 
-int x9_vendor16_install(intptr_t slide)
+int plj110_vendor16_install(intptr_t slide)
 {
     /* Opt-in only; build manifest remains non-stageable until board handoff,
      * complete boot/BlueTool orchestration and device validation are done. */
-    const char *selection = getenv("X9_BT_VENDOR");
+    const char *selection = getenv("PLJ110_BT_VENDOR");
     if (!selection || strcmp(selection, "MT6653")) return 0;
     int boot = ENXIO; size_t n = sizeof(boot);
-    if (sysctlbyname("kern.x9_bt_boot", &boot, &n, NULL, 0) || n != sizeof(boot) || boot) {
-        x9_bt_note("X9 vendor: complete board initialization required; no text changed\n");
+    if (sysctlbyname("kern.plj110_bt_boot", &boot, &n, NULL, 0) || n != sizeof(boot) || boot) {
+        plj110_bt_note("PLJ110 vendor: complete board initialization required; no text changed\n");
         return -1;
     }
     image_slide = slide;
@@ -482,13 +482,13 @@ int x9_vendor16_install(intptr_t slide)
         {0x10011857c, {0xd10343ff,0xa9095ff8,0xa90a57f6,0xa90b4ff4}, {0}, 4},
     };
     unsigned count = 31;
-    if (x9_cap16_hook_count > sizeof(edits)/sizeof(edits[0]) - count) {
-        x9_bt_note("X9 vendor: %zu capability hooks exceed edit table; no text changed\n",
-                   x9_cap16_hook_count);
+    if (plj110_cap16_hook_count > sizeof(edits)/sizeof(edits[0]) - count) {
+        plj110_bt_note("PLJ110 vendor: %zu capability hooks exceed edit table; no text changed\n",
+                   plj110_cap16_hook_count);
         return -1;
     }
-    for (size_t k = 0; k < x9_cap16_hook_count; k++) {
-        const struct x9_cap16_hook *h = &x9_cap16_hooks[k];
+    for (size_t k = 0; k < plj110_cap16_hook_count; k++) {
+        const struct plj110_cap16_hook *h = &plj110_cap16_hooks[k];
         edits[count].va = h->va; edits[count].words = 4;
         memcpy(edits[count].before, h->before, 16);
         jump_words(edits[count].after, h->replacement);
@@ -496,32 +496,32 @@ int x9_vendor16_install(intptr_t slide)
     }
     for (unsigned k = 0; k < count; k++) {
         if (memcmp((void *)addr(edits[k].va), edits[k].before, edits[k].words*4)) {
-            x9_bt_note("X9 vendor: unexpected 20H392 instruction at %llx; no text changed\n",
+            plj110_bt_note("PLJ110 vendor: unexpected 20H392 instruction at %llx; no text changed\n",
                     (unsigned long long)edits[k].va);
             return -1;
         }
     }
     vm_size_t page = (vm_size_t)vm_page_size;
-    vm_address_t tramp = (vm_address_t)(uintptr_t)x9_tramp_area;
-    if (page > sizeof(x9_tramp_area) || (tramp & (page-1))) {
-        x9_bt_note("X9 vendor: trampoline area %#lx not page-aligned for page %#lx\n",
+    vm_address_t tramp = (vm_address_t)(uintptr_t)plj110_tramp_area;
+    if (page > sizeof(plj110_tramp_area) || (tramp & (page-1))) {
+        plj110_bt_note("PLJ110 vendor: trampoline area %#lx not page-aligned for page %#lx\n",
                    (unsigned long)tramp, (unsigned long)page);
         return -1;
     }
     kern_return_t kr = vm_protect(mach_task_self(), tramp, page, FALSE,
                                   VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY);
     if (kr) {
-        x9_bt_note("X9 vendor: trampoline page COW failed (%d); no text changed\n", kr);
+        plj110_bt_note("PLJ110 vendor: trampoline page COW failed (%d); no text changed\n", kr);
         return -1;
     }
     original_init = (init_fn)trampoline(tramp, &edits[3]);
     original_callbacks = (callback_fn)trampoline(tramp+32, &edits[4]);
-    x9_cap16_configure(slide,
-        (x9_cap16_features_fn)trampoline(tramp+64, &edits[9]),
-        (x9_cap16_features_fn)trampoline(tramp+96, &edits[10]));
+    plj110_cap16_configure(slide,
+        (plj110_cap16_features_fn)trampoline(tramp+64, &edits[9]),
+        (plj110_cap16_features_fn)trampoline(tramp+96, &edits[10]));
     original_reset = (reset_fn)trampoline(tramp+128, &edits[11]);
     original_advertising = (callback_fn)trampoline(tramp+160, &edits[14]);
-    original_states = (x9_cap16_features_fn)success_trampoline(tramp+256, &edits[17]);
+    original_states = (plj110_cap16_features_fn)success_trampoline(tramp+256, &edits[17]);
     original_filter = (read_size_fn)success_trampoline(tramp+288, &edits[18]);
     original_pa_list = (read_size_fn)success_trampoline(tramp+320, &edits[19]);
     original_hci_init = (hci_init_fn)trampoline(tramp+352, &edits[25]);
@@ -537,21 +537,21 @@ int x9_vendor16_install(intptr_t slide)
         0xd61f0200, /* BR x16: native stack check/epilogue restores saved LR */
         0xd503201f, 0, 0, 0, 0
     };
-    uintptr_t publish = (uintptr_t)x9_cap16_publish, epilogue = addr(0x10010c124);
+    uintptr_t publish = (uintptr_t)plj110_cap16_publish, epilogue = addr(0x10010c124);
     memcpy(bridge+6, &publish, 8); memcpy(bridge+8, &epilogue, 8);
     memcpy((void *)(uintptr_t)(tramp+192), bridge, sizeof(bridge));
     sys_icache_invalidate((void *)(uintptr_t)tramp, 512);
     kr = vm_protect(mach_task_self(), tramp, page, FALSE, VM_PROT_READ|VM_PROT_EXECUTE);
     if (kr) {
-        x9_bt_note("X9 vendor: trampoline page R|X failed (%d); no bluetoothd text changed\n", kr);
+        plj110_bt_note("PLJ110 vendor: trampoline page R|X failed (%d); no bluetoothd text changed\n", kr);
         return -1;
     }
     jump_words(edits[3].after, (uintptr_t)vendor_init);
     jump_words(edits[4].after, (uintptr_t)register_callbacks);
-    jump_words(edits[5].after, (uintptr_t)x9_cap16_supported);
+    jump_words(edits[5].after, (uintptr_t)plj110_cap16_supported);
     jump_words(edits[8].after, (uintptr_t)(tramp+192));
-    jump_words(edits[9].after, (uintptr_t)x9_cap16_le_entry);
-    jump_words(edits[10].after, (uintptr_t)x9_cap16_local_entry);
+    jump_words(edits[9].after, (uintptr_t)plj110_cap16_le_entry);
+    jump_words(edits[10].after, (uintptr_t)plj110_cap16_local_entry);
     jump_words(edits[11].after, (uintptr_t)reset_complete);
     jump_words(edits[14].after, (uintptr_t)start_advertising);
     jump_words(edits[17].after, (uintptr_t)states_complete);
@@ -583,7 +583,7 @@ int x9_vendor16_install(intptr_t slide)
             for (j = 0; j < page_count; j++)
                 if (vm_protect(mach_task_self(), pages[j], page, FALSE,
                                     VM_PROT_READ|VM_PROT_EXECUTE)) abort();
-            x9_bt_note("X9 vendor: COW text protection failed (%d); no text changed\n", kr);
+            plj110_bt_note("PLJ110 vendor: COW text protection failed (%d); no text changed\n", kr);
             return -1;
         }
         pages[page_count++] = p;
@@ -595,11 +595,11 @@ int x9_vendor16_install(intptr_t slide)
     for (unsigned j = 0; j < page_count; j++) {
         kr = vm_protect(mach_task_self(), pages[j], page, FALSE, VM_PROT_READ|VM_PROT_EXECUTE);
         if (kr) {
-            x9_bt_note("X9 vendor: patched text page %#lx R|X failed (%d)\n",
+            plj110_bt_note("PLJ110 vendor: patched text page %#lx R|X failed (%d)\n",
                        (unsigned long)pages[j], kr);
             abort();
         }
     }
-    x9_bt_note("X9 vendor: native type0 routing and HCI capability publisher; unsupported vendor ops stay null\n");
+    plj110_bt_note("PLJ110 vendor: native type0 routing and HCI capability publisher; unsupported vendor ops stay null\n");
     return 1;
 }

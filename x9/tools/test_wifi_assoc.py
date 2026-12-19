@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-DRIVER = Path(__file__).resolve().parents[1] / 'kernel/src/iokit/Kernel/X9WifiNet.inc'
+DRIVER = Path(__file__).resolve().parents[1] / 'kernel/src/iokit/Kernel/PLJ110WifiNet.inc'
 
 
 def host_source():

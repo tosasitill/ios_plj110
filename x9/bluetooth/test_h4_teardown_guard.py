@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host checks for the 433 teardown null-slot guard in X9H4Transport.c.
+"""Host checks for the 433 teardown null-slot guard in PLJ110H4Transport.c.
 
 The audited 20H392 constants below come from read-only disassembly of the
 stock bluetoothd (UUID AA9424E8-0648-34E2-B3CF-E6C793B9D471): the teardown
@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SOURCE = (HERE / 'X9H4Transport.c').read_text()
+SOURCE = (HERE / 'PLJ110H4Transport.c').read_text()
 
 TEARDOWN_WORDS = [0xa9bf7bfd, 0x910003fd, 0x97ffcbd8, 0x94027bea]
 THUNK_WORDS = [0xd0003ae8, 0xf9442908, 0xb9400109, 0x34000069,
@@ -74,8 +74,8 @@ class TeardownGuard(unittest.TestCase):
         body = re.search(r'teardown_guard\(void\)\s*\{(.*?)\n\}', SOURCE, re.S)
         self.assertIsNotNone(body)
         asm = body.group(1)
-        for needle in ('ldr  w9, [x8]', 'cbz  w9, 1f', 'ldr  x9, [x8, #0x60]',
-                       'cbz  x9, 1f', 'br   x8', '1: ret'):
+        for needle in ('ldr  w9, [x8]', 'cbz  w9, 1f', 'ldr  plj110, [x8, #0x60]',
+                       'cbz  plj110, 1f', 'br   x8', '1: ret'):
             self.assertIn(needle, asm)
         self.assertNotIn('x30', asm)
         self.assertNotIn(' bl ', asm)

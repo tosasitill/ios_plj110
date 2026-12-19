@@ -6,8 +6,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-X9 = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(X9 / 'tools'))
+PLJ110 = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PLJ110 / 'tools'))
 import bluetooth_vendor as vendor
 import mkadt
 from shared import adt
@@ -26,7 +26,7 @@ class TestAddress(unittest.TestCase):
     def fixture(self, packets, stale=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            header = root / 'x9/kernel/generated/x9_bt_vendor.inc'
+            header = root / 'x9/kernel/generated/plj110_bt_vendor.inc'
             header.parent.mkdir(parents=True)
             header.write_text(vendor.emit([] if stale else packets))
             for name in vendor.INPUT_NAMES:
@@ -56,7 +56,7 @@ class TestAddress(unittest.TestCase):
             mkadt.build(seed=bytes(256), d93=True)
             mkadt.build(seed=bytes(256), bluetooth=True)
 
-    @unittest.skipUnless((X9 / 'kernel/generated/x9_bt_vendor.inc').is_file()
+    @unittest.skipUnless((PLJ110 / 'kernel/generated/plj110_bt_vendor.inc').is_file()
                          and all((vendor.SOURCE / i).is_file() for i in vendor.INPUT_NAMES),
                          'no private MT6653 board inputs')
     def test_current_board(self):

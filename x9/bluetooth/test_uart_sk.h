@@ -1,7 +1,7 @@
 /* Host-only Skywalk doubles. A one-slot channel is enough to check admission,
- * lossless retry, release, and ownership across the real X9 worker queues. */
+ * lossless retry, release, and ownership across the real PLJ110 worker queues. */
 #include <uuid/uuid.h>
-#include "x9_bt_hci_meta.h"
+#include "plj110_bt_hci_meta.h"
 typedef int errno_t;
 typedef void *kern_nexus_t, *kern_nexus_provider_t, *kern_channel_t, *nexus_controller_t;
 typedef void *kern_pbufpool_t, *kern_ctl_ref;
@@ -181,7 +181,7 @@ static void check_uart_sk(void)
 static void x9_bt_rx_evidence(const uint8_t *p,uint32_t n,uint32_t generation)
 {
     assert(!serial_lock && generation==serial.generation);
-    (void)x9_bt_hci_meta(p,n,false);
+    (void)plj110_bt_hci_meta(p,n,false);
 }
 
 static void check_evidence(void)
@@ -195,24 +195,24 @@ static void check_evidence(void)
     const uint8_t pairing[] = {4,0x36,7,5,1,2,3,4,5,6};
     const uint8_t open_encryption[] = {4,8,4,0,1,0,0};
     const uint8_t audio[] = {3,1,0x20,3,0xff,1,2};
-    struct x9_bt_hci_meta m=x9_bt_hci_meta(reset,sizeof(reset),false);
+    struct plj110_bt_hci_meta m=plj110_bt_hci_meta(reset,sizeof(reset),false);
     assert(!strcmp(m.kind,"reset-complete") && m.code==0x0c03 && !m.status);
-    m=x9_bt_hci_meta(scan,sizeof(scan),true);
+    m=plj110_bt_hci_meta(scan,sizeof(scan),true);
     assert(!strcmp(m.kind,"tx-command") && m.code==0x200c);
-    assert(!x9_bt_hci_meta(scan,sizeof(scan),false).kind);
-    m=x9_bt_hci_meta(report,sizeof(report),false);
+    assert(!plj110_bt_hci_meta(scan,sizeof(scan),false).kind);
+    m=plj110_bt_hci_meta(report,sizeof(report),false);
     assert(!strcmp(m.kind,"le-report") && m.code==2);
-    assert(!x9_bt_hci_meta(bad,sizeof(bad),false).kind);
-    m=x9_bt_hci_meta(link,sizeof(link),false);
+    assert(!plj110_bt_hci_meta(bad,sizeof(bad),false).kind);
+    m=plj110_bt_hci_meta(link,sizeof(link),false);
     assert(!strcmp(m.kind,"classic-link") && !m.status);
-    m=x9_bt_hci_meta(key,sizeof(key),false);
+    m=plj110_bt_hci_meta(key,sizeof(key),false);
     assert(!strcmp(m.kind,"classic-key-event") && !m.status && m.code==0x18);
-    m=x9_bt_hci_meta(pairing,sizeof(pairing),false);
+    m=plj110_bt_hci_meta(pairing,sizeof(pairing),false);
     assert(!strcmp(m.kind,"simple-pairing") && m.status==5);
-    m=x9_bt_hci_meta(open_encryption,sizeof(open_encryption),false);
+    m=plj110_bt_hci_meta(open_encryption,sizeof(open_encryption),false);
     assert(!strcmp(m.kind,"encryption-off") && !m.status);
-    m=x9_bt_hci_meta(audio,sizeof(audio),false);
+    m=plj110_bt_hci_meta(audio,sizeof(audio),false);
     assert(!strcmp(m.kind,"rx-data") && m.code==3 && !m.status);
-    for(unsigned i=0;i<sizeof(key);++i) assert(!x9_bt_hci_meta(key,i,false).kind);
+    for(unsigned i=0;i<sizeof(key);++i) assert(!plj110_bt_hci_meta(key,i,false).kind);
     puts("HCI evidence: length validation, status, redaction and no scan/audio overclaim passed");
 }

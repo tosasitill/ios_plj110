@@ -48,28 +48,28 @@ class DiagnosticChecks(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('bt_candidate', HERE / 'candidate.py')
         candidate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(candidate)
-        for diag in ([], ['x9_bt_settings_diag=0'], ['x9_bt_settings_diag=1']):
-            tokens = ['-v', 'x9_bt=1', 'x9_bt_init=1', 'x9_bt_fc=1', 'x9_bt_root=1', *diag]
+        for diag in ([], ['plj110_bt_settings_diag=0'], ['plj110_bt_settings_diag=1']):
+            tokens = ['-v', 'plj110_bt=1', 'plj110_bt_init=1', 'plj110_bt_fc=1', 'plj110_bt_root=1', *diag]
             opts = {'boot_args': tokens, 'options': ['--pstore-mirror']}
             rollback = candidate.rollback_boot_options(opts)
             self.assertEqual(rollback['boot_args'],
-                             ['-v', 'x9_bt=1', 'x9_bt_init=0', 'x9_bt_fc=0', 'x9_bt_root=2',
-                              *(['x9_bt_settings_diag=0'] if diag else [])])
+                             ['-v', 'plj110_bt=1', 'plj110_bt_init=0', 'plj110_bt_fc=0', 'plj110_bt_root=2',
+                              *(['plj110_bt_settings_diag=0'] if diag else [])])
             self.assertEqual(rollback['options'], opts['options'])
-            self.assertIn('x9_bt_root=1', opts['boot_args'])
+            self.assertIn('plj110_bt_root=1', opts['boot_args'])
             self.assertEqual(len(' '.join(rollback['boot_args'])), len(' '.join(tokens)))
-        for audio in (['x9_bt_audio_diag=0'], ['x9_bt_audio_diag=1']):
-            tokens = ['-v', 'x9_bt=1', 'x9_bt_init=1', 'x9_bt_fc=1', 'x9_bt_root=1', *audio]
+        for audio in (['plj110_bt_audio_diag=0'], ['plj110_bt_audio_diag=1']):
+            tokens = ['-v', 'plj110_bt=1', 'plj110_bt_init=1', 'plj110_bt_fc=1', 'plj110_bt_root=1', *audio]
             opts = {'boot_args': tokens, 'options': ['--pstore-mirror']}
             rollback = candidate.rollback_boot_options(opts)
             self.assertEqual(rollback['boot_args'],
-                             ['-v', 'x9_bt=1', 'x9_bt_init=0', 'x9_bt_fc=0', 'x9_bt_root=2',
-                              'x9_bt_audio_diag=0'])
+                             ['-v', 'plj110_bt=1', 'plj110_bt_init=0', 'plj110_bt_fc=0', 'plj110_bt_root=2',
+                              'plj110_bt_audio_diag=0'])
             self.assertEqual(rollback['options'], opts['options'])
             self.assertEqual(len(' '.join(rollback['boot_args'])), len(' '.join(tokens)))
 
     def test_pinned_abi_and_forwarding(self):
-        source = (HERE / 'X9SettingsBTDiag.c').read_text()
+        source = (HERE / 'PLJ110SettingsBTDiag.c').read_text()
         found = re.findall(r'\{"([A-Za-z_]+)", (?:UINT64_C\((0x[0-9a-f]+)\)|(CALLBACK_VA)),\s*'
                            r'\{([^}]+)\}, ([A-Za-z_]+)\}', source)
         self.assertEqual(len(found), 8)
@@ -92,7 +92,7 @@ class DiagnosticChecks(unittest.TestCase):
         self.assertNotIn('VM_PROT_ALL', source)
 
     def test_shared_cache_slide_and_exact_symbol_provenance(self):
-        source = (HERE / 'X9SettingsBTDiag.c').read_text()
+        source = (HERE / 'PLJ110SettingsBTDiag.c').read_text()
         self.assertNotIn('OBJC_CLASS_$_BluetoothManager', source)
         self.assertIn('if (!name || strcmp(name, path)) continue;', source)
         self.assertIn('if (!image_uuid(header, expected))', source)
@@ -124,31 +124,31 @@ class DiagnosticChecks(unittest.TestCase):
                     self.assertNotEqual(actual_base + va, slide + va)
 
     def test_preferences_only_default_off_hash_gate(self):
-        injector = (ROOT / 'x9/kernel/src/bsd/kern/x9_bt_settings_exec_env.inc').read_text()
-        self.assertIn('sweet_x9_arg("x9_bt_settings_diag",0)!=1', injector)
+        injector = (ROOT / 'x9/kernel/src/bsd/kern/plj110_bt_settings_exec_env.inc').read_text()
+        self.assertIn('sweet_x9_arg("plj110_bt_settings_diag",0)!=1', injector)
         self.assertIn('"/Applications/Preferences.app/Preferences"', injector)
-        self.assertIn('x9_btr_check(X9_BT_SETTINGS_DIAG_PATH,x9_btr_files[i].bytes,', injector)
+        self.assertIn('plj110_btr_check(PLJ110_BT_SETTINGS_DIAG_PATH,plj110_btr_files[i].bytes,', injector)
         self.assertIn('2*(size_t)ptr_size', injector)
-        self.assertIn('x9_btr_files[i].sha,x9_btr_files[i].mode', injector)
+        self.assertIn('plj110_btr_files[i].sha,plj110_btr_files[i].mode', injector)
         self.assertIn('"DYLD_INSERT_LIBRARIES=",22', injector)
-        self.assertIn('"X9_BT_SETTINGS_DIAG=",20', injector)
+        self.assertIn('"PLJ110_BT_SETTINGS_DIAG=",23', injector)
         self.assertIn('existing environment kept; diagnostic skipped', injector)
-        source = (HERE / 'X9SettingsBTDiag.c').read_text()
+        source = (HERE / 'PLJ110SettingsBTDiag.c').read_text()
         self.assertIn('strcmp(getprogname(), "Preferences")', source)
         self.assertIn('!enabled || strcmp(enabled, "1")', source)
-        self.assertIn('sysctlbyname("kern.x9_bt_note"', source)
+        self.assertIn('sysctlbyname("kern.plj110_bt_note"', source)
         self.assertIn('int saved_errno = errno;', source)
         self.assertIn('errno = saved_errno;', source)
         kernel = (ROOT / 'x9/kernel/src/bsd/kern/kern_exec.c').read_text()
-        self.assertLess(kernel.index('#include "x9_bluetooth_root.inc"'),
-                        kernel.index('#include "x9_bt_settings_exec_env.inc"'))
-        self.assertIn('error = x9_bt_settings_exec_env(imgp, new_ptr_size);', kernel)
+        self.assertLess(kernel.index('#include "plj110_bluetooth_root.inc"'),
+                        kernel.index('#include "plj110_bt_settings_exec_env.inc"'))
+        self.assertIn('error = plj110_bt_settings_exec_env(imgp, new_ptr_size);', kernel)
         candidate = (HERE / 'candidate.py').read_text()
-        self.assertIn("'x9_bt_settings_diag=1'", candidate)
-        self.assertIn("'x9_bt_settings_diag defaults off", candidate)
+        self.assertIn("'plj110_bt_settings_diag=1'", candidate)
+        self.assertIn("'plj110_bt_settings_diag defaults off", candidate)
 
     def test_synchronous_install_and_extended_forensics(self):
-        source = (HERE / 'X9SettingsBTDiag.c').read_text()
+        source = (HERE / 'PLJ110SettingsBTDiag.c').read_text()
         # Log 444's miss was a main-queue deferral; installs must be synchronous.
         self.assertNotIn('dispatch_async_f', source)
         self.assertNotIn('dispatch_get_main_queue', source)
@@ -207,23 +207,23 @@ class DiagnosticChecks(unittest.TestCase):
             (runtime / 'launchd-candidates' / cache.CACHE_NAME).write_bytes(candidate_cache)
             build = {'schema': 1, 'ios_build': '20H392', 'bluetoothd_uuid': package.UUID,
                      'bluetoothd_sha256': package.STOCK_SHA, 'client': 'btctl',
-                     'bridge': 'X9H4Transport.dylib', 'launch_gate': 'X9BluetoothLaunch',
-                     'bluetool_adapter': 'X9BlueTool', 'settings_diagnostic': 'X9SettingsBTDiag.dylib',
+                     'bridge': 'PLJ110H4Transport.dylib', 'launch_gate': 'PLJ110BluetoothLaunch',
+                     'bluetool_adapter': 'PLJ110BlueTool', 'settings_diagnostic': 'PLJ110SettingsBTDiag.dylib',
                      'settings_diagnostic_default': False,
                      'settings_diagnostic_contract': {
                          'preferences_uuid': 'B2ED1830-FB2B-3702-B254-17872B2E0A97',
                          'manager_uuid': '54FB08F7-FE66-344D-B7CE-31838CDEE572',
                          'mobile_bluetooth_uuid': 'FDE5B98E-2257-35C8-B323-92B824492207',
-                         'hook_count': 8, 'boot_arg': 'x9_bt_settings_diag=1',
-                         'log_interface': 'kern.x9_bt_note', 'manager_state_modified': False},
-                     'audio_diagnostic': 'X9BTAudioDiag.dylib',
+                         'hook_count': 8, 'boot_arg': 'plj110_bt_settings_diag=1',
+                         'log_interface': 'kern.plj110_bt_note', 'manager_state_modified': False},
+                     'audio_diagnostic': 'PLJ110BTAudioDiag.dylib',
                      'audio_diagnostic_default': False,
                      'audio_diagnostic_contract': {
                          'driver_uuid': '9899D1C1-2F49-3AAB-9223-DFAD564CFE2E',
                          'bluetoothd_uuid': 'AA9424E8-0648-34E2-B3CF-E6C793B9D471',
-                         'hook_count': 4, 'boot_arg': 'x9_bt_audio_diag=1',
-                         'log_interface': 'kern.x9_bt_note', 'values_modified': False},
-                     'power_interface': 'kern.x9_bt_power',
+                         'hook_count': 4, 'boot_arg': 'plj110_bt_audio_diag=1',
+                         'log_interface': 'kern.plj110_bt_note', 'values_modified': False},
+                     'power_interface': 'kern.plj110_bt_power',
                      'power_lifecycle': 'closed-transport-only',
                      'launchd': {'installed': False, 'originals': 'launchd-originals',
                                  'candidates': 'launchd-candidates',

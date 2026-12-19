@@ -183,6 +183,8 @@ def compile_boot(ident):
     # Private generated inputs (firmware, bridges) are gitignored; a fresh
     # worktree takes them from the shared .local snapshot. Never overwrite.
     for src in sorted((ROOT / '.local/x9/ios27/generated').glob('*.inc')):
+        if src.name == 'plj110_bt_root.inc':
+            continue  # BT root payload: candidate-only, never embed in ordinary boot
         if not (HEADER.parent / src.name).exists():
             (HEADER.parent / src.name).write_bytes(src.read_bytes())
     ensure_appsync()

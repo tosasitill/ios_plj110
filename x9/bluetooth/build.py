@@ -29,9 +29,9 @@ def launch_jobs(source, cache_source, out):
             not 0 < cache_source.stat().st_size <= CACHE_LIMIT):
         raise ValueError('expected bounded regular original launchd cache')
     jobs = (('com.apple.bluetoothd', '/usr/sbin/bluetoothd', [],
-             'com.apple.server.bluetooth', '/usr/libexec/X9BluetoothLaunch'),
+             'com.apple.server.bluetooth', '/usr/libexec/PLJ110BluetoothLaunch'),
             ('com.apple.BlueTool', '/usr/sbin/BlueTool', ['-R'],
-             'com.apple.BlueTool', '/usr/libexec/X9BlueTool'))
+             'com.apple.BlueTool', '/usr/libexec/PLJ110BlueTool'))
     originals = out / 'launchd-originals'
     candidates = out / 'launchd-candidates'
     validated = []
@@ -92,56 +92,56 @@ def main():
                     '-Os', '-Wall', '-Wextra', '-Werror', '-framework', 'CoreFoundation',
                     '-framework', 'IOKit', str(HERE / 'btctl.c'), '-o', str(binary)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(binary)], check=True)
-    bridge = a.out / 'X9H4Transport.dylib'
+    bridge = a.out / 'PLJ110H4Transport.dylib'
     subprocess.run([str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                     '-Os', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
-                    '-install_name', '/usr/lib/X9H4Transport.dylib',
-                    str(HERE / 'X9H4Transport.c'), str(HERE / 'X9Vendor16.c'),
-                    str(HERE / 'X9Capabilities16.c'),
-                    str(HERE / 'X9Bootstrap16.c'),
+                    '-install_name', '/usr/lib/PLJ110H4Transport.dylib',
+                    str(HERE / 'PLJ110H4Transport.c'), str(HERE / 'PLJ110Vendor16.c'),
+                    str(HERE / 'PLJ110Capabilities16.c'),
+                    str(HERE / 'PLJ110Bootstrap16.c'),
                     '-framework', 'CoreFoundation', '-framework', 'IOKit',
                     '-o', str(bridge)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(bridge)], check=True)
-    diagnostic = a.out / 'X9SettingsBTDiag.dylib'
+    diagnostic = a.out / 'PLJ110SettingsBTDiag.dylib'
     subprocess.run([str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                     '-Os', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
-                    '-install_name', '/usr/lib/X9SettingsBTDiag.dylib',
-                    str(HERE / 'X9SettingsBTDiag.c'), '-lobjc', '-o', str(diagnostic)], check=True)
+                    '-install_name', '/usr/lib/PLJ110SettingsBTDiag.dylib',
+                    str(HERE / 'PLJ110SettingsBTDiag.c'), '-lobjc', '-o', str(diagnostic)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(diagnostic)], check=True)
-    audio_diagnostic = a.out / 'X9BTAudioDiag.dylib'
+    audio_diagnostic = a.out / 'PLJ110BTAudioDiag.dylib'
     subprocess.run([str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                     '-Os', '-Wall', '-Wextra', '-Werror', '-fblocks', '-dynamiclib',
-                    '-install_name', '/usr/lib/X9BTAudioDiag.dylib',
-                    str(HERE / 'X9BTAudioDiag.c'), '-o', str(audio_diagnostic)], check=True)
+                    '-install_name', '/usr/lib/PLJ110BTAudioDiag.dylib',
+                    str(HERE / 'PLJ110BTAudioDiag.c'), '-o', str(audio_diagnostic)], check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(audio_diagnostic)], check=True)
-    for name in ('X9BluetoothLaunch', 'X9BlueTool'):
+    for name in ('PLJ110BluetoothLaunch', 'PLJ110BlueTool'):
         target = a.out / name
         subprocess.run([str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk),
                         '-Os', '-Wall', '-Wextra', '-Werror', '-fblocks',
                         '-fstack-protector-strong', '-framework', 'CoreFoundation', '-framework', 'IOKit',
-                        str(HERE / (name + '.c')), str(HERE / 'X9Bootstrap16.c'),
+                        str(HERE / (name + '.c')), str(HERE / 'PLJ110Bootstrap16.c'),
                         '-o', str(target)], check=True)
         subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(target)], check=True)
     launchd = launch_jobs(a.launchd_source, a.launchd_cache_source, a.out) if a.launchd_source else None
     # Deliberately not a stageable runtime: vendor routing and complete board
     # initialization are separate required gates. No installed plist changes.
     (a.out / 'build.json').write_text(json.dumps({
-        'schema': 1, 'client': 'btctl', 'bridge': 'X9H4Transport.dylib',
-        'launch_gate': 'X9BluetoothLaunch', 'bluetool_adapter': 'X9BlueTool',
-        'settings_diagnostic': 'X9SettingsBTDiag.dylib', 'settings_diagnostic_default': False,
+        'schema': 1, 'client': 'btctl', 'bridge': 'PLJ110H4Transport.dylib',
+        'launch_gate': 'PLJ110BluetoothLaunch', 'bluetool_adapter': 'PLJ110BlueTool',
+        'settings_diagnostic': 'PLJ110SettingsBTDiag.dylib', 'settings_diagnostic_default': False,
         'settings_diagnostic_contract': {
             'preferences_uuid': 'B2ED1830-FB2B-3702-B254-17872B2E0A97',
             'manager_uuid': '54FB08F7-FE66-344D-B7CE-31838CDEE572',
             'mobile_bluetooth_uuid': 'FDE5B98E-2257-35C8-B323-92B824492207',
-            'hook_count': 8, 'boot_arg': 'x9_bt_settings_diag=1',
-            'log_interface': 'kern.x9_bt_note', 'manager_state_modified': False,
+            'hook_count': 8, 'boot_arg': 'plj110_bt_settings_diag=1',
+            'log_interface': 'kern.plj110_bt_note', 'manager_state_modified': False,
         },
-        'audio_diagnostic': 'X9BTAudioDiag.dylib', 'audio_diagnostic_default': False,
+        'audio_diagnostic': 'PLJ110BTAudioDiag.dylib', 'audio_diagnostic_default': False,
         'audio_diagnostic_contract': {
             'driver_uuid': '9899D1C1-2F49-3AAB-9223-DFAD564CFE2E',
             'bluetoothd_uuid': 'AA9424E8-0648-34E2-B3CF-E6C793B9D471',
-            'hook_count': 4, 'boot_arg': 'x9_bt_audio_diag=1',
-            'log_interface': 'kern.x9_bt_note', 'values_modified': False,
+            'hook_count': 4, 'boot_arg': 'plj110_bt_audio_diag=1',
+            'log_interface': 'kern.plj110_bt_note', 'values_modified': False,
         },
         'launchd': launchd,
         'ios_build': '20H392',
@@ -151,19 +151,19 @@ def main():
         'candidate_ready': False,
         'runtime_verified': False,
         'audio_verified': False,
-        'power_interface': 'kern.x9_bt_power',
+        'power_interface': 'kern.plj110_bt_power',
         'power_lifecycle': 'closed-transport-only',
         'requires': ['current SSPM request/resources and observed 208MHz dev0/CMM profile readback; XNU handoff hardware-unverified',
                      'on-device completion of the embedded Android HAL constructors and preferred FC37 A2DP append; real function power-on',
-                     'explicit effective Android UART_FC selection (x9_bt_fc); MTK SW PIO/escape implemented, hardware-unverified; Linux/HW unsupported',
+                     'explicit effective Android UART_FC selection (plj110_bt_fc); MTK SW PIO/escape implemented, hardware-unverified; Linux/HW unsupported',
                      'on-device validation of 20H392 capability publication and native cache routing',
                      'on-device deepsleep/firmware-own/resume validation; worker lifecycle and explicit script/reopen bridge implemented',
                      'launchd/BlueTool integration and on-device injection validation',
                      'on-device scan/pair/BLE/audio validation'],
-        'transport_environment': {'BT_HCI_TRANSPORT': 'H4:POSIX', 'X9_BT_VENDOR': 'MT6653'},
+        'transport_environment': {'BT_HCI_TRANSPORT': 'H4:POSIX', 'PLJ110_BT_VENDOR': 'MT6653'},
     }, indent=2) + '\n')
     if a.kernel_objects:
-        spec = importlib.util.spec_from_file_location('x9_builder', HERE.parent / 'build/build.py')
+        spec = importlib.util.spec_from_file_location('plj110_builder', HERE.parent / 'build/build.py')
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         cfg = module.load_config(HERE.parent / 'build/local.json')
@@ -187,8 +187,8 @@ def main():
         builder = module.Builder(cfg, directory, False, 1)
         builder.objdir.mkdir(parents=True, exist_ok=True)
         try:
-            for name in ('x9_conn_power.o', 'x9_bt_hardware.o', 'x9_bt_download.o',
-                         'x9_bt_session.o', 'x9_bt_serial.o', 'x9_bluetooth.o',
+            for name in ('plj110_conn_power.o', 'x9_bt_hardware.o', 'x9_bt_download.o',
+                         'plj110_bt_session.o', 'x9_bt_serial.o', 'plj110_bluetooth.o',
                          'sleh.o', 'SweetX9NetworkStack.cpo', 'SweetX9Bluetooth.o'):
                 entry = next(e for e in builder.recipe['objects'] if e['name'] == name)
                 result = builder.compile_one(entry)

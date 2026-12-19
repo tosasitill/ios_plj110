@@ -1,4 +1,4 @@
-/* x9_awdl_roc.h -- host-software AWDL remain-on-channel (ROC) sync scheduler.
+/* plj110_awdl_roc.h -- host-software AWDL remain-on-channel (ROC) sync scheduler.
  *
  * Root cause this exists: MT6653 firmware has no native AWDL (gen4m has no
  * awdl path), so the AWDL availability-window / channel-sequence timing must
@@ -7,12 +7,12 @@
  * gen4m include/nic/wlan_def.h ENUM_CH_REQ_TYPE: JOIN=0 ROC=1 OFFCHNL_TX=2).
  *
  * This header is the pure timing/policy layer: no IOKit, no DMA, no globals.
- * The driver glue (X9WifiNet.inc) owns unicmd TX/RX and a timer; it feeds
+ * The driver glue (PLJ110WifiNet.inc) owns unicmd TX/RX and a timer; it feeds
  * this layer a monotonic microsecond clock plus the local/peer channel
  * sequences learned from AWDL sync TLVs, and executes the returned plan:
- *   at request_at_us  send the CNM ROC payload (x9_awdl_roc_build_req)
- *   on grant event    x9_awdl_roc_on_grant() -> stay, or abort if too late
- *   at abort_at_us    send the CNM abort payload (x9_awdl_roc_build_abort)
+ *   at request_at_us  send the CNM ROC payload (plj110_awdl_roc_build_req)
+ *   on grant event    plj110_awdl_roc_on_grant() -> stay, or abort if too late
+ *   at abort_at_us    send the CNM abort payload (plj110_awdl_roc_build_abort)
  * Keeping it header-only/pure makes the sync maths host-testable
  * (x9/tools/test_awdl_roc.py) before any radio time is spent on it.
  *
@@ -28,8 +28,8 @@
  *   - request lead time adapts to measured CNM grant latency (EMA), because
  *     a fixed lead either wastes STA airtime or misses the window head.
  */
-#ifndef X9_AWDL_ROC_H
-#define X9_AWDL_ROC_H
+#ifndef PLJ110_AWDL_ROC_H
+#define PLJ110_AWDL_ROC_H
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -40,36 +40,36 @@
 extern "C" {
 #endif
 
-#define X9_AWDL_SEQ_LEN        16u
-#define X9_AWDL_SLOT_US        16384u   /* 16 TU */
-#define X9_AWDL_REQ_JOIN       0u       /* ENUM_CH_REQ_TYPE, gen4m wlan_def.h */
-#define X9_AWDL_REQ_ROC        1u
-#define X9_AWDL_REQ_OFFCHNL_TX 2u
-#define X9_AWDL_CNM_CMD        0x27u    /* UNI_CMD_ID_CNM */
-#define X9_AWDL_DBDC_AUTO      0xffu
+#define PLJ110_AWDL_SEQ_LEN        16u
+#define PLJ110_AWDL_SLOT_US        16384u   /* 16 TU */
+#define PLJ110_AWDL_REQ_JOIN       0u       /* ENUM_CH_REQ_TYPE, gen4m wlan_def.h */
+#define PLJ110_AWDL_REQ_ROC        1u
+#define PLJ110_AWDL_REQ_OFFCHNL_TX 2u
+#define PLJ110_AWDL_CNM_CMD        0x27u    /* UNI_CMD_ID_CNM */
+#define PLJ110_AWDL_DBDC_AUTO      0xffu
 
-enum x9_awdl_roc_action {
-    X9_AWDL_ROC_NONE = 0,        /* no common slot in the search horizon */
-    X9_AWDL_ROC_REQUEST,         /* issue CNM ROC at request_at_us */
-    X9_AWDL_ROC_ON_CHANNEL,      /* STA already on that channel: no ROC needed */
+enum plj110_awdl_roc_action {
+    PLJ110_AWDL_ROC_NONE = 0,        /* no common slot in the search horizon */
+    PLJ110_AWDL_ROC_REQUEST,         /* issue CNM ROC at request_at_us */
+    PLJ110_AWDL_ROC_ON_CHANNEL,      /* STA already on that channel: no ROC needed */
 };
 
-struct x9_awdl_roc_cfg {
+struct plj110_awdl_roc_cfg {
     uint64_t anchor_us;                    /* start of slot 0 (monotonic) */
-    uint32_t slot_us;                      /* 0 -> X9_AWDL_SLOT_US */
+    uint32_t slot_us;                      /* 0 -> PLJ110_AWDL_SLOT_US */
     uint32_t lead_us;                      /* CNM grant lead; 0 -> adaptive/default */
     uint32_t guard_us;                     /* stop TX this long before window end */
     uint32_t min_window_us;                /* shortest usable remainder; 0 -> 2000 */
     uint32_t max_roc_us;                   /* cap one ROC (STA starvation); 0 -> 4 slots */
-    uint8_t  local_seq[X9_AWDL_SEQ_LEN];   /* 0 = empty slot */
-    uint8_t  peer_seq[X9_AWDL_SEQ_LEN];    /* 0 = empty slot */
+    uint8_t  local_seq[PLJ110_AWDL_SEQ_LEN];   /* 0 = empty slot */
+    uint8_t  peer_seq[PLJ110_AWDL_SEQ_LEN];    /* 0 = empty slot */
     uint8_t  sta_channel;                  /* 0 = STA not associated */
     uint8_t  bss_index;                    /* CNM ucBssIndex (AWDL BSS, not AIS 0) */
     uint8_t  token;                        /* CNM privilege token, caller-owned */
 };
 
-struct x9_awdl_roc_plan {
-    enum x9_awdl_roc_action action;
+struct plj110_awdl_roc_plan {
+    enum plj110_awdl_roc_action action;
     uint8_t  channel;
     uint8_t  rf_band;            /* gen4m eRfBand: 1 = 2.4 GHz, 2 = 5 GHz */
     uint16_t freq_mhz;
@@ -83,19 +83,19 @@ struct x9_awdl_roc_plan {
     bool     late;               /* request_at already passed; window in progress */
 };
 
-static inline uint32_t x9_awdl_slot_us(const struct x9_awdl_roc_cfg *c)
+static inline uint32_t plj110_awdl_slot_us(const struct plj110_awdl_roc_cfg *c)
 {
-    return c->slot_us ? c->slot_us : X9_AWDL_SLOT_US;
+    return c->slot_us ? c->slot_us : PLJ110_AWDL_SLOT_US;
 }
 
-static inline uint16_t x9_awdl_freq_mhz(uint8_t ch)
+static inline uint16_t plj110_awdl_freq_mhz(uint8_t ch)
 {
     if (ch == 0) return 0;
     if (ch <= 14) return (uint16_t)(2407u + 5u * ch);   /* ch6 -> 2437 */
     return (uint16_t)(5000u + 5u * ch);                 /* ch44 -> 5220, ch149 -> 5745 */
 }
 
-static inline uint8_t x9_awdl_rf_band(uint8_t ch)
+static inline uint8_t plj110_awdl_rf_band(uint8_t ch)
 {
     return ch <= 14 ? 1u : 2u;
 }
@@ -103,58 +103,58 @@ static inline uint8_t x9_awdl_rf_band(uint8_t ch)
 /* Slot index / period offset for an absolute time. Times before the anchor
  * wrap into earlier periods via signed division, so a stale anchor (peer
  * sync learned seconds ago) still yields the correct phase. */
-static inline void x9_awdl_phase(const struct x9_awdl_roc_cfg *c, uint64_t now_us,
+static inline void plj110_awdl_phase(const struct plj110_awdl_roc_cfg *c, uint64_t now_us,
                                  int64_t *period_out, uint32_t *slot_out,
                                  uint64_t *slot_start_out)
 {
-    int64_t slot = (int64_t)x9_awdl_slot_us(c);
+    int64_t slot = (int64_t)plj110_awdl_slot_us(c);
     int64_t rel = (int64_t)now_us - (int64_t)c->anchor_us;
     int64_t idx = rel >= 0 ? rel / slot : -((-rel + slot - 1) / slot);
-    int64_t period = idx >= 0 ? idx / (int64_t)X9_AWDL_SEQ_LEN
-                              : -((-idx + (int64_t)X9_AWDL_SEQ_LEN - 1) / (int64_t)X9_AWDL_SEQ_LEN);
-    uint32_t s = (uint32_t)(idx - period * (int64_t)X9_AWDL_SEQ_LEN);
+    int64_t period = idx >= 0 ? idx / (int64_t)PLJ110_AWDL_SEQ_LEN
+                              : -((-idx + (int64_t)PLJ110_AWDL_SEQ_LEN - 1) / (int64_t)PLJ110_AWDL_SEQ_LEN);
+    uint32_t s = (uint32_t)(idx - period * (int64_t)PLJ110_AWDL_SEQ_LEN);
     if (period_out) *period_out = period;
     if (slot_out) *slot_out = s;
     if (slot_start_out)
         *slot_start_out = (uint64_t)((int64_t)c->anchor_us +
-            (period * (int64_t)X9_AWDL_SEQ_LEN + (int64_t)s) * slot);
+            (period * (int64_t)PLJ110_AWDL_SEQ_LEN + (int64_t)s) * slot);
 }
 
 /* Find the next usable common-channel window at or after now_us.
  * Searches two full periods so a window that started just before now (still
  * usable remainder) and the next period's first window are both considered. */
-static inline bool x9_awdl_roc_plan_next(const struct x9_awdl_roc_cfg *c,
+static inline bool plj110_awdl_roc_plan_next(const struct plj110_awdl_roc_cfg *c,
                                          uint64_t now_us,
-                                         struct x9_awdl_roc_plan *out)
+                                         struct plj110_awdl_roc_plan *out)
 {
     if (!c || !out) return false;
     memset(out, 0, sizeof *out);
-    out->action = X9_AWDL_ROC_NONE;
+    out->action = PLJ110_AWDL_ROC_NONE;
 
-    uint32_t slot_us = x9_awdl_slot_us(c);
+    uint32_t slot_us = plj110_awdl_slot_us(c);
     uint32_t min_window = c->min_window_us ? c->min_window_us : 2000u;
     uint32_t max_roc = c->max_roc_us ? c->max_roc_us : 4u * slot_us;
     uint32_t lead = c->lead_us ? c->lead_us : 3000u;
 
     int64_t period; uint32_t cur_slot; uint64_t cur_start;
-    x9_awdl_phase(c, now_us, &period, &cur_slot, &cur_start);
+    plj110_awdl_phase(c, now_us, &period, &cur_slot, &cur_start);
 
     /* Walk slots from the current one; coalesce a same-channel run. */
-    for (uint32_t step = 0; step < 2u * X9_AWDL_SEQ_LEN; step++) {
+    for (uint32_t step = 0; step < 2u * PLJ110_AWDL_SEQ_LEN; step++) {
         uint32_t idx = cur_slot + step;
-        uint32_t s = idx % X9_AWDL_SEQ_LEN;
+        uint32_t s = idx % PLJ110_AWDL_SEQ_LEN;
         uint8_t ch = c->local_seq[s];
         if (ch == 0 || ch != c->peer_seq[s]) continue;
 
         uint64_t start = cur_start + (uint64_t)step * slot_us;
         /* Extend over consecutive same-channel common slots, capped. */
         uint32_t count = 1;
-        while (count < X9_AWDL_SEQ_LEN &&
+        while (count < PLJ110_AWDL_SEQ_LEN &&
                (uint64_t)(count + 1u) * slot_us <= max_roc) {
-            uint32_t ns = (s + count) % X9_AWDL_SEQ_LEN;
+            uint32_t ns = (s + count) % PLJ110_AWDL_SEQ_LEN;
             /* Do not coalesce across a period boundary: the peer sequence
              * may be re-learned there and the anchor re-based. */
-            if (s + count >= X9_AWDL_SEQ_LEN) break;
+            if (s + count >= PLJ110_AWDL_SEQ_LEN) break;
             if (c->local_seq[ns] != ch || c->peer_seq[ns] != ch) break;
             count++;
         }
@@ -166,8 +166,8 @@ static inline bool x9_awdl_roc_plan_next(const struct x9_awdl_roc_cfg *c,
         }
 
         out->channel = ch;
-        out->rf_band = x9_awdl_rf_band(ch);
-        out->freq_mhz = x9_awdl_freq_mhz(ch);
+        out->rf_band = plj110_awdl_rf_band(ch);
+        out->freq_mhz = plj110_awdl_freq_mhz(ch);
         out->slot_index = (uint8_t)s;
         out->slot_count = (uint8_t)count;
         out->window_start_us = start;
@@ -178,24 +178,24 @@ static inline bool x9_awdl_roc_plan_next(const struct x9_awdl_roc_cfg *c,
         out->abort_at_us = end > c->guard_us ? end - c->guard_us : end;
         uint64_t dur_ms = (end - (start > now_us ? start : now_us) + 999u) / 1000u;
         out->roc_interval_ms = (uint32_t)(dur_ms ? dur_ms : 1u);
-        out->action = (c->sta_channel == ch) ? X9_AWDL_ROC_ON_CHANNEL
-                                             : X9_AWDL_ROC_REQUEST;
+        out->action = (c->sta_channel == ch) ? PLJ110_AWDL_ROC_ON_CHANNEL
+                                             : PLJ110_AWDL_ROC_REQUEST;
         return true;
     }
     return false;
 }
 
 /* --- CNM payloads: byte layout identical to x9_radio_ch_privilege() in
- * X9WifiNet.inc (join path, device-proven), with reqType=ROC and the ROC
+ * PLJ110WifiNet.inc (join path, device-proven), with reqType=ROC and the ROC
  * interval. 4-byte unicmd pad, then tag/len TLV. --- */
-#define X9_AWDL_ROC_REQ_LEN   28u   /* 4 pad + 24 tag */
-#define X9_AWDL_ROC_ABORT_LEN 16u   /* 4 pad + 12 tag */
+#define PLJ110_AWDL_ROC_REQ_LEN   28u   /* 4 pad + 24 tag */
+#define PLJ110_AWDL_ROC_ABORT_LEN 16u   /* 4 pad + 12 tag */
 
-static inline unsigned x9_awdl_roc_build_req(const struct x9_awdl_roc_cfg *c,
-                                             const struct x9_awdl_roc_plan *p,
-                                             uint8_t out[X9_AWDL_ROC_REQ_LEN])
+static inline unsigned plj110_awdl_roc_build_req(const struct plj110_awdl_roc_cfg *c,
+                                             const struct plj110_awdl_roc_plan *p,
+                                             uint8_t out[PLJ110_AWDL_ROC_REQ_LEN])
 {
-    memset(out, 0, X9_AWDL_ROC_REQ_LEN);
+    memset(out, 0, PLJ110_AWDL_ROC_REQ_LEN);
     uint8_t *t = out + 4;
     t[0] = 0; t[2] = 24;                 /* tag CH_PRIVILEGE_REQ, len 24 */
     t[4] = c->bss_index;
@@ -207,31 +207,31 @@ static inline unsigned x9_awdl_roc_build_req(const struct x9_awdl_roc_cfg *c,
     t[10] = p->channel;                  /* seg1 */
     t[11] = 0;                           /* seg2 */
     t[12] = 0; t[13] = p->channel; t[14] = 0;  /* fromAP width/seg1/seg2 */
-    t[15] = X9_AWDL_REQ_ROC;             /* ucReqType */
+    t[15] = PLJ110_AWDL_REQ_ROC;             /* ucReqType */
     uint32_t iv = p->roc_interval_ms;
     memcpy(t + 16, &iv, 4);              /* u4MaxInterval (ms) */
-    t[20] = X9_AWDL_DBDC_AUTO;           /* ucDBDCBand: grant names the band */
-    return X9_AWDL_ROC_REQ_LEN;
+    t[20] = PLJ110_AWDL_DBDC_AUTO;           /* ucDBDCBand: grant names the band */
+    return PLJ110_AWDL_ROC_REQ_LEN;
 }
 
-static inline unsigned x9_awdl_roc_build_abort(const struct x9_awdl_roc_cfg *c,
-                                               uint8_t out[X9_AWDL_ROC_ABORT_LEN])
+static inline unsigned plj110_awdl_roc_build_abort(const struct plj110_awdl_roc_cfg *c,
+                                               uint8_t out[PLJ110_AWDL_ROC_ABORT_LEN])
 {
-    memset(out, 0, X9_AWDL_ROC_ABORT_LEN);
+    memset(out, 0, PLJ110_AWDL_ROC_ABORT_LEN);
     uint8_t *t = out + 4;
     t[0] = 1; t[2] = 12;                 /* tag CH_PRIVILEGE_ABORT, len 12 */
     t[4] = c->bss_index;
     t[5] = c->token;
-    t[6] = X9_AWDL_DBDC_AUTO;
-    return X9_AWDL_ROC_ABORT_LEN;
+    t[6] = PLJ110_AWDL_DBDC_AUTO;
+    return PLJ110_AWDL_ROC_ABORT_LEN;
 }
 
 /* Parse a UNI_EVENT_CNM_CH_PRIVILEGE_GRANT tag body (the bytes after the
- * event pad; in X9WifiNet.inc this is ev+48). Returns false on a grant that
+ * event pad; in PLJ110WifiNet.inc this is ev+48). Returns false on a grant that
  * is not ours / not ROC / not the requested channel, so glue never treats a
  * stray join grant as AWDL airtime. dbdc_band_out is the HW band the grant
  * names (TXD TGID source, as on the join path). */
-static inline bool x9_awdl_roc_parse_grant(const uint8_t *g, unsigned len,
+static inline bool plj110_awdl_roc_parse_grant(const uint8_t *g, unsigned len,
                                            uint8_t want_token, uint8_t want_channel,
                                            uint8_t *status_out, uint8_t *dbdc_band_out,
                                            uint32_t *interval_ms_out)
@@ -243,7 +243,7 @@ static inline bool x9_awdl_roc_parse_grant(const uint8_t *g, unsigned len,
     if (tag != 0 || glen < 20u) return false;
     /* g[4]=bss g[5]=token g[6]=status g[7]=primary ch g[8]=sco g[9]=band
      * g[10]=width g[11]=seg1 g[12]=seg2 g[13]=req type g[14]=dbdc band */
-    if (g[5] != want_token || g[7] != want_channel || g[13] != X9_AWDL_REQ_ROC)
+    if (g[5] != want_token || g[7] != want_channel || g[13] != PLJ110_AWDL_REQ_ROC)
         return false;
     if (status_out) *status_out = g[6];
     if (dbdc_band_out) *dbdc_band_out = g[14];
@@ -252,7 +252,7 @@ static inline bool x9_awdl_roc_parse_grant(const uint8_t *g, unsigned len,
 }
 
 /* --- Adaptive lead + grant accounting --- */
-struct x9_awdl_roc_stats {
+struct plj110_awdl_roc_stats {
     uint32_t grant_latency_ema_us;   /* 0 = no sample yet */
     uint32_t windows_planned;
     uint32_t windows_granted;
@@ -260,7 +260,7 @@ struct x9_awdl_roc_stats {
     uint32_t windows_denied;         /* grant status != 0 */
 };
 
-static inline uint32_t x9_awdl_roc_adaptive_lead_us(const struct x9_awdl_roc_stats *s)
+static inline uint32_t plj110_awdl_roc_adaptive_lead_us(const struct plj110_awdl_roc_stats *s)
 {
     if (!s || s->grant_latency_ema_us == 0) return 3000u;
     uint32_t lead = s->grant_latency_ema_us * 2u + 500u;
@@ -272,9 +272,9 @@ static inline uint32_t x9_awdl_roc_adaptive_lead_us(const struct x9_awdl_roc_sta
 /* Record a grant for plan p requested at request_sent_us, granted now.
  * Returns true if the remainder is still usable; false means abort at once
  * and count the window missed (do not TX into the next slot's channel). */
-static inline bool x9_awdl_roc_on_grant(struct x9_awdl_roc_stats *s,
-                                        const struct x9_awdl_roc_cfg *c,
-                                        const struct x9_awdl_roc_plan *p,
+static inline bool plj110_awdl_roc_on_grant(struct plj110_awdl_roc_stats *s,
+                                        const struct plj110_awdl_roc_cfg *c,
+                                        const struct plj110_awdl_roc_plan *p,
                                         uint64_t request_sent_us, uint64_t now_us,
                                         uint8_t grant_status)
 {
@@ -298,11 +298,11 @@ static inline bool x9_awdl_roc_on_grant(struct x9_awdl_roc_stats *s,
  * the PSF/MSF timestamp + AW offset). Snapping the anchor wholesale on every
  * PSF would jitter ROC requests; instead move at most max_step_us per sync
  * toward the observation (phase-locked loop), returning the applied shift. */
-static inline int64_t x9_awdl_roc_reanchor(struct x9_awdl_roc_cfg *c,
+static inline int64_t plj110_awdl_roc_reanchor(struct plj110_awdl_roc_cfg *c,
                                            uint64_t observed_anchor_us,
                                            uint32_t max_step_us)
 {
-    uint32_t period = x9_awdl_slot_us(c) * X9_AWDL_SEQ_LEN;
+    uint32_t period = plj110_awdl_slot_us(c) * PLJ110_AWDL_SEQ_LEN;
     int64_t diff = (int64_t)observed_anchor_us - (int64_t)c->anchor_us;
     /* Reduce to the nearest equivalent anchor (phase only matters). */
     diff %= (int64_t)period;
@@ -320,4 +320,4 @@ static inline int64_t x9_awdl_roc_reanchor(struct x9_awdl_roc_cfg *c,
 #ifdef __cplusplus
 }
 #endif
-#endif /* X9_AWDL_ROC_H */
+#endif /* PLJ110_AWDL_ROC_H */

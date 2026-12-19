@@ -6,8 +6,8 @@
 #include <sys/systm.h>
 #include <sys/errno.h>
 #include "x9_bt_session.h"
-#include "../../../generated/x9_bt_board.inc"
-#include "../../../generated/x9_bt_vendor.inc"
+#include "../../../generated/plj110_bt_board.inc"
+#include "../../../generated/plj110_bt_vendor.inc"
 
 static uint32_t le32(const uint8_t *p)
 { return p[0] | ((uint32_t)p[1]<<8) | ((uint32_t)p[2]<<16) | ((uint32_t)p[3]<<24); }
@@ -17,11 +17,11 @@ static uint32_t le32(const uint8_t *p)
  * No partial prefix is applied if any later packet is malformed. */
 static int controller_preflight(void)
 {
-    if (!X9_BT_VENDOR_COMMANDS) return ENOENT;
-    if (X9_BT_VENDOR_COMMANDS > 64 || X9_BT_VENDOR_COMMANDS !=
-        sizeof(x9_bt_vendor_packets)/sizeof(x9_bt_vendor_packets[0])) return EINVAL;
-    for (unsigned i=0;i<X9_BT_VENDOR_COMMANDS;i++) {
-        const struct x9_bt_vendor_packet *p=&x9_bt_vendor_packets[i];
+    if (!PLJ110_BT_VENDOR_COMMANDS) return ENOENT;
+    if (PLJ110_BT_VENDOR_COMMANDS > 64 || PLJ110_BT_VENDOR_COMMANDS !=
+        sizeof(plj110_bt_vendor_packets)/sizeof(plj110_bt_vendor_packets[0])) return EINVAL;
+    for (unsigned i=0;i<PLJ110_BT_VENDOR_COMMANDS;i++) {
+        const struct plj110_bt_vendor_packet *p=&plj110_bt_vendor_packets[i];
         if (p->length<4 || p->length>sizeof(p->bytes) || p->bytes[0]!=1 ||
             p->length!=(unsigned)p->bytes[3]+4) return EPROTO;
         uint16_t opcode=p->bytes[1]|((uint16_t)p->bytes[2]<<8);
@@ -29,8 +29,8 @@ static int controller_preflight(void)
     }
     /* Exact selected generator path must retain preferred A2DP append. */
     static const uint8_t append[]={1,0x37,0xfc,3,0x0d,0,1};
-    const struct x9_bt_vendor_packet *last=&x9_bt_vendor_packets[
-        sizeof(x9_bt_vendor_packets)/sizeof(x9_bt_vendor_packets[0])-1];
+    const struct plj110_bt_vendor_packet *last=&plj110_bt_vendor_packets[
+        sizeof(plj110_bt_vendor_packets)/sizeof(plj110_bt_vendor_packets[0])-1];
     if (last->constructor || last->length!=sizeof(append) ||
         memcmp(last->bytes,append,sizeof(append))) return EPROTO;
     return 0;
@@ -39,8 +39,8 @@ static int controller_preflight(void)
 static int controller_config(const struct x9_bt_session_ops *o,
                              struct x9_bt_session_result *r)
 {
-    for (unsigned i=0;i<X9_BT_VENDOR_COMMANDS;i++) {
-        const struct x9_bt_vendor_packet *p=&x9_bt_vendor_packets[i];
+    for (unsigned i=0;i<PLJ110_BT_VENDOR_COMMANDS;i++) {
+        const struct plj110_bt_vendor_packet *p=&plj110_bt_vendor_packets[i];
         r->vendor_constructor=p->constructor;
         r->vendor_opcode=p->bytes[1]|((uint16_t)p->bytes[2]<<8);
         r->vendor_status=0xff;
@@ -82,8 +82,8 @@ int x9_bt_session_connfem(const struct x9_bt_download_ops *o)
 {
     static const uint8_t ack[] = {4,0xe4,6,2,0x55,2,0,0,1};
     if (!o || !o->exchange) return EINVAL;
-    if (!X9_BT_CONNFEM_BYTES) return ENOENT;
-    return exact(o, x9_bt_connfem_command, X9_BT_CONNFEM_BYTES, ack, sizeof(ack));
+    if (!PLJ110_BT_CONNFEM_BYTES) return ENOENT;
+    return exact(o, plj110_bt_connfem_command, PLJ110_BT_CONNFEM_BYTES, ack, sizeof(ack));
 }
 
 int x9_bt_session_vendor_command(const struct x9_bt_session_ops *o,
@@ -148,7 +148,7 @@ int x9_bt_session_fw_own(const struct x9_bt_session_ops *o,
                          struct x9_bt_session_result *r)
 {
     if (!o || !o->io.exchange || !r) return EINVAL;
-    if (r->stage!=X9_BT_SESSION_DONE || !r->function_powered || !r->driver_owned)
+    if (r->stage!=PLJ110_BT_SESSION_DONE || !r->function_powered || !r->driver_owned)
         return ENXIO;
     if (!r->hardware_sleep) return ENOTSUP;
     /* Hardware-mechanism path keeps byte9=1. The other-host wake bitmap is
@@ -173,7 +173,7 @@ int x9_bt_session_driver_own(const struct x9_bt_session_ops *o,
                              struct x9_bt_session_result *r)
 {
     if (!o || !o->io.exchange || !r) return EINVAL;
-    if (r->stage!=X9_BT_SESSION_DONE || !r->function_powered) return ENXIO;
+    if (r->stage!=PLJ110_BT_SESSION_DONE || !r->function_powered) return ENXIO;
     if (!r->hardware_sleep) return ENOTSUP;
     if (r->driver_owned) return EALREADY;
     static const uint8_t tx[]={1,0x6f,0xfc,6,1,3,2,0,3,1};
@@ -221,7 +221,7 @@ int x9_bt_session_run(const struct x9_bt_session_ops *o,
         !o->hub_features || !o->post_download || !o->verify_ownership ||
         !o->hci_exchange) return EINVAL;
     if (!b->calibration_present) return ENOENT;
-    if (!X9_BT_CONNFEM_BYTES) return ENOENT;
+    if (!PLJ110_BT_CONNFEM_BYTES) return ENOENT;
     if (b->flow_control != 0 && b->flow_control != 0x40 && b->flow_control != 0x80) return EINVAL;
     int error = x9_bt_download_preflight_builtin();
     if (error) return error;
@@ -232,45 +232,45 @@ int x9_bt_session_run(const struct x9_bt_session_ops *o,
     uint8_t rx[260]; size_t n;
 #define STEP(stage_value, operation) do { r->stage = (stage_value); \
     error = (operation); if (error) return error; } while (0)
-    STEP(X9_BT_SESSION_PRE_ON, o->pre_on(ctx));
-    STEP(X9_BT_SESSION_POWER, o->power_on(ctx));
+    STEP(PLJ110_BT_SESSION_PRE_ON, o->pre_on(ctx));
+    STEP(PLJ110_BT_SESSION_POWER, o->power_on(ctx));
     /* Android waits 10 x 10ms for reset to settle before RX aux / 32K. */
     o->io.sleep_ms(ctx, 100);
-    STEP(X9_BT_SESSION_32K, o->rx_and_32k(ctx));
-    STEP(X9_BT_SESSION_ROM, o->host_uart(ctx, 115200, 0));
+    STEP(PLJ110_BT_SESSION_32K, o->rx_and_32k(ctx));
+    STEP(PLJ110_BT_SESSION_ROM, o->host_uart(ctx, 115200, 0));
     r->baud = 115200;
-    STEP(X9_BT_SESSION_ROM, o->hub_features(ctx, &hw_sleep, &inband));
+    STEP(PLJ110_BT_SESSION_ROM, o->hub_features(ctx, &hw_sleep, &inband));
     r->hardware_sleep=hw_sleep;
     n = sizeof(rx);
-    STEP(X9_BT_SESSION_ROM, query(&o->io, 2, rx, &n));
+    STEP(PLJ110_BT_SESSION_ROM, query(&o->io, 2, rx, &n));
     if (b->flow_control == 0x40) {
         static const uint8_t tx[] = {
             1,0x6f,0xfc,0x2c,1,8,0x28,0,1,1,0,3,0x10,0,9,0x80,
             2,0,0,0,0xff,0xff,0xff,0xff,0x34,0x53,0,0x70,0,0,2,0,
             0xff,0xff,0xff,0xff,0x44,0x53,0,0x70,0,0,4,0,0xff,0xff,0xff,0xff};
         static const uint8_t ack[] = {4,0xe4,8,2,8,4,0,0,0,0,3};
-        STEP(X9_BT_SESSION_ROM, exact(&o->io, tx, sizeof(tx), ack, sizeof(ack)));
+        STEP(PLJ110_BT_SESSION_ROM, exact(&o->io, tx, sizeof(tx), ack, sizeof(ack)));
     }
     n = sizeof(rx);
-    STEP(X9_BT_SESSION_ROM, query(&o->io, 9, rx, &n));
+    STEP(PLJ110_BT_SESSION_ROM, query(&o->io, 9, rx, &n));
     r->chip_id = le32(rx+9);
     if (r->chip_id != 0x6653) return ENODEV;
     r->ap_flags = 3 | (hw_sleep ? 0 : 0x20);
-    STEP(X9_BT_SESSION_BAUD, set_uart(&o->io, b->flow_control, r->ap_flags));
-    STEP(X9_BT_SESSION_BAUD, o->io.drain(ctx, 1000));
-    STEP(X9_BT_SESSION_BAUD, o->host_uart(ctx, 24000000, b->flow_control));
+    STEP(PLJ110_BT_SESSION_BAUD, set_uart(&o->io, b->flow_control, r->ap_flags));
+    STEP(PLJ110_BT_SESSION_BAUD, o->io.drain(ctx, 1000));
+    STEP(PLJ110_BT_SESSION_BAUD, o->host_uart(ctx, 24000000, b->flow_control));
     r->baud = 24000000;
-    STEP(X9_BT_SESSION_BAUD, wake(&o->io));
+    STEP(PLJ110_BT_SESSION_BAUD, wake(&o->io));
     /* All 64 data bytes initialized. Vendor code only initialized 29;
      * bytes25..59 are reserved, not a source of calibration data. */
     uint8_t xo[75] = {1,0x6f,0xfc,0x47,1,0x19,0x43,0,1,0,0};
     memcpy(xo+11, b->xo, sizeof(b->xo));
     for (unsigned k = 0; k < 4; k++) xo[71+k] = (uint8_t)(b->platform_config >> (8*k));
     n = sizeof(rx);
-    STEP(X9_BT_SESSION_XO, command(&o->io, xo, sizeof(xo), 0x19, rx, &n));
-    STEP(X9_BT_SESSION_DOWNLOAD, x9_bt_download_builtin(&o->io, &r->download));
+    STEP(PLJ110_BT_SESSION_XO, command(&o->io, xo, sizeof(xo), 0x19, rx, &n));
+    STEP(PLJ110_BT_SESSION_DOWNLOAD, x9_bt_download_builtin(&o->io, &r->download));
     n = sizeof(rx);
-    STEP(X9_BT_SESSION_FEATURES, query(&o->io, 0x22, rx, &n));
+    STEP(PLJ110_BT_SESSION_FEATURES, query(&o->io, 0x22, rx, &n));
     r->max_baud = le32(rx+9); r->firmware_flags = rx[13];
     if (r->max_baud < r->baud || !(r->firmware_flags & 0x10)) return ENOTSUP;
     /* No wakeup-enhance without an actual registered board wake callback. */
@@ -278,9 +278,9 @@ int x9_bt_session_run(const struct x9_bt_session_ops *o,
     inband = inband && (r->firmware_flags & 4);
     if (inband) r->ap_flags |= 4 | (r->firmware_flags & 0x80);
     if (b->wakeup_callback) r->ap_flags |= r->firmware_flags & 8;
-    STEP(X9_BT_SESSION_ROUTING, set_uart(&o->io, b->flow_control, r->ap_flags));
-    STEP(X9_BT_SESSION_ROUTING, o->io.drain(ctx, 1000));
-    STEP(X9_BT_SESSION_ROUTING, o->post_download(ctx, inband));
+    STEP(PLJ110_BT_SESSION_ROUTING, set_uart(&o->io, b->flow_control, r->ap_flags));
+    STEP(PLJ110_BT_SESSION_ROUTING, o->io.drain(ctx, 1000));
+    STEP(PLJ110_BT_SESSION_ROUTING, o->post_download(ctx, inband));
     /* btmtk_uart_load_rom_patch after bypass(0): wakeup 0xFF; on failure
      * ("fw get dirty data trigger EINT") btmtk_uart_driver_own_cmd. */
     error = wake(&o->io);
@@ -288,14 +288,14 @@ int x9_bt_session_run(const struct x9_bt_session_ops *o,
         static const uint8_t own[] = {1,0x6f,0xfc,6,1,3,2,0,3,1};
         static const uint8_t own_ack[] = {4,0xe4,7,2,3,3,0,0,3,1};
         int first = error;
-        r->stage = X9_BT_SESSION_OWN;
+        r->stage = PLJ110_BT_SESSION_OWN;
         error = exact(&o->io, own, sizeof(own), own_ack, sizeof(own_ack));
         printf("X9 BT: post-download wake errno=%d; driver-own fallback errno=%d (as Android)\n",
                first, error);
         if (error) return error;
     }
     bool bt_awake = false;
-    STEP(X9_BT_SESSION_OWN, o->verify_ownership(ctx, &bt_awake));
+    STEP(PLJ110_BT_SESSION_OWN, o->verify_ownership(ctx, &bt_awake));
     if (!bt_awake) {
         /* open_done step 28: 0xFF with no expected event, one 500 ms try.
          * Consume a late wake event so it cannot reach the next command. */
@@ -310,10 +310,10 @@ int x9_bt_session_run(const struct x9_bt_session_ops *o,
      * XO/connfem have already been sent. Ownership is NOT function power-on.
      * Normal btmtk_fops_open calls btmtk_send_init_cmds before OPENED, except
      * DVT builds. Never apply that DVT skip to this production session. */
-    STEP(X9_BT_SESSION_FUNCTION, function_on(&o->io));
+    STEP(PLJ110_BT_SESSION_FUNCTION, function_on(&o->io));
     r->function_powered = true;
-    STEP(X9_BT_SESSION_CONTROLLER_CONFIG, controller_config(o,r));
-    r->stage = X9_BT_SESSION_DONE;
+    STEP(PLJ110_BT_SESSION_CONTROLLER_CONFIG, controller_config(o,r));
+    r->stage = PLJ110_BT_SESSION_DONE;
 #undef STEP
     return 0;
 }

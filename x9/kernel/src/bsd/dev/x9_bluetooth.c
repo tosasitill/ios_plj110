@@ -20,17 +20,17 @@
 #include "x9_bluetooth.h"
 #include "x9_bt_serial.h"
 #include "x9_bt_hardware.h"
-#include "../../../generated/x9_bt_firmware.inc"
+#include "../../../generated/plj110_bt_firmware.inc"
 extern int sweet_x9_arg(const char *, int);
 extern void x9_bluetooth_firmware_ready_publish(int) __attribute__((weak));
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 static LCK_GRP_DECLARE(bt_group,"x9_bluetooth");
 static LCK_MTX_DECLARE(bt_lock,&bt_group);
 static LCK_SPIN_DECLARE(bt_rx_lock,&bt_group);
-static struct x9_bt_status bs={.version=X9_BT_ABI_VERSION};
+static struct plj110_bt_status bs={.version=PLJ110_BT_ABI_VERSION};
 static struct x9_bt_session_ops ops;
 static struct x9_bt_session_result session;
-static int started, session_stage=X9_BT_SESSION_INPUT;
+static int started, session_stage=PLJ110_BT_SESSION_INPUT;
 /* One synchronous control request; only the UART worker ever executes it.
  * 0 awake, 1 asleep, 2 initializing/transition/unavailable. Not system suspend:
  * there is no FW wake callback, so only a CLOSED native transport may sleep. */
@@ -38,7 +38,7 @@ static struct {
     bool live,busy,pending,done;
     int state,target,error;
 } power={.state=2,.error=ENXIO};
-SYSCTL_INT(_kern, OID_AUTO, x9_bt_stage, CTLFLAG_RD|CTLFLAG_LOCKED,
+SYSCTL_INT(_kern, OID_AUTO, plj110_bt_stage, CTLFLAG_RD|CTLFLAG_LOCKED,
            &session_stage, 0, "Last MT6653 initialization stage (not ready status)");
 static volatile uint32_t *uart, *gic;
 #define RX_RING 32768u
@@ -72,12 +72,12 @@ static struct bt_frame assembling, pending[BT_PENDING_MAX];
 /* Sole worker owns these; no 8KiB packet is allocated on the kernel stack. */
 static struct bt_frame incoming;
 /* Bounded native HCI trace (log bt4: 203b Command Complete never seen by
- * bluetoothd). x9_bt_hci_trace=N packets, default 400, 0 disables. */
+ * bluetoothd). plj110_bt_hci_trace=N packets, default 400, 0 disables. */
 static int hci_trace_left=-1;
 static void hci_trace(const char *dir,const uint8_t *p,uint32_t n)
 {
     if(hci_trace_left<0) {
-        int v=400; if(!PE_parse_boot_argn("x9_bt_hci_trace",&v,sizeof(v))) v=400;
+        int v=400; if(!PE_parse_boot_argn("plj110_bt_hci_trace",&v,sizeof(v))) v=400;
         hci_trace_left=v<0?0:v;
     }
     if(!hci_trace_left) return;
@@ -89,18 +89,18 @@ static void hci_trace(const char *dir,const uint8_t *p,uint32_t n)
         printf("X9 HCI %s len=%u event=%02x\n",dir,n,p[1]);
     else printf("X9 HCI %s len=%u type=%02x\n",dir,n,n?p[0]:0);
 }
-#include "x9_bt_scan.h"
-#include "x9_bt_continuity.h"
+#include "plj110_bt_scan.h"
+#include "plj110_bt_continuity.h"
 
 /* Bounded, sanitized Continuity/RPA evidence: address class, own-address
  * type, Apple TLV type mask and HCI status only -- never addresses, IRKs
- * or identity hashes. Default on; x9_bt_cont=0 silences it. */
-static void cont_log(const char *dir, struct x9_bt_cont_event e,
-                     const struct x9_bt_continuity *s)
+ * or identity hashes. Default on; plj110_bt_cont=0 silences it. */
+static void cont_log(const char *dir, struct plj110_bt_cont_event e,
+                     const struct plj110_bt_continuity *s)
 {
     static unsigned logs;
-    if (!e.kind || sweet_x9_arg("x9_bt_cont", 1) != 1) return;
-    if (e.kind == X9_CONT_RX_REPORT && logs >= 64) return;
+    if (!e.kind || sweet_x9_arg("plj110_bt_cont", 1) != 1) return;
+    if (e.kind == PLJ110_CONT_RX_REPORT && logs >= 64) return;
     if (logs++ >= 128) return;
     printf("X9 BT CONT %s kind=%u op=%04x a=%u b=%u types=%08x status=%d "
            "rpa=%u/%u adv=%u/%u/%u ext=%u resolv=%u/%u rxapple=%u\n",
@@ -360,7 +360,7 @@ static int frame_length(const uint8_t *p,uint32_t n)
     case 3:
         if(n<4) return 0;
         if(p[2]<2 || p[3]<1 || (unsigned)p[2]!=(unsigned)p[3]+1) return -EPROTO;
-        if((unsigned)p[2]-2>X9_BT_SCO_PAYLOAD_MAX) return -EMSGSIZE;
+        if((unsigned)p[2]-2>PLJ110_BT_SCO_PAYLOAD_MAX) return -EMSGSIZE;
         return n<5?0:5+(unsigned)p[2]-2;
     case 4: return n<3?0:3+p[2];
     case 5: return n<5?0:5+p[3]+((unsigned)(p[4]&0x3f)<<8);
@@ -382,7 +382,7 @@ static int native_to_wire(uint32_t n,uint32_t *wire_length)
     *wire_length=n;
     if(native_tx[0]!=3) return 0;
     if(n<4 || n!=4u+native_tx[3]) return EPROTO;
-    if(native_tx[3]>X9_BT_SCO_PAYLOAD_MAX || n==sizeof(native_tx)) return EMSGSIZE;
+    if(native_tx[3]>PLJ110_BT_SCO_PAYLOAD_MAX || n==sizeof(native_tx)) return EMSGSIZE;
     uint8_t high=native_tx[2],length=native_tx[3];
     memmove(native_tx+5,native_tx+4,length);
     native_tx[2]=length+2; native_tx[3]=length+1; native_tx[4]=high;
@@ -465,13 +465,13 @@ static int hci_exchange(void *context,const uint8_t *tx,size_t txlen,
                         uint8_t *reply,size_t *replylen,uint32_t timeout)
 { return exchange_frame(context,tx,txlen,reply,replylen,timeout,true); }
 static int connfem(void *context) { (void)context; return x9_bt_session_connfem(&ops.io); }
-void x9_bluetooth_status(struct x9_bt_status *out)
+void plj110_bluetooth_status(struct plj110_bt_status *out)
 {
     lck_mtx_lock(&bt_lock); *out=bs; lck_mtx_unlock(&bt_lock);
     boolean_t old=rx_lock(); out->rx_bytes=rx.received; out->uart_errors=rx.errors; rx_unlock(old);
 }
-int x9_bluetooth_section(uint32_t n,struct x9_bt_section *out)
-{ if(!out || n>=X9_BT_FW_SECTIONS) return ENOENT; *out=x9_bt_fw_sections[n]; return 0; }
+int x9_bluetooth_section(uint32_t n,struct plj110_bt_section *out)
+{ if(!out || n>=PLJ110_BT_FW_SECTIONS) return ENOENT; *out=plj110_bt_fw_sections[n]; return 0; }
 /* Bootstrap IOUserClient remains a metadata interface only. The serial path
  * is exclusive and is the one transport the native daemon may own. */
 int x9_bluetooth_send(const void *p,uint32_t n) { (void)p; (void)n; return ENOTSUP; }
@@ -480,7 +480,7 @@ static int calibration(struct x9_bt_session_board *board)
 {
     static const char *const names[]={"x9_wifi_xo0","x9_wifi_xo1","x9_wifi_xo2",
         "x9_wifi_xo3","x9_wifi_xo4","x9_wifi_xo5","x9_wifi_xo6"};
-    uint32_t flow = sweet_x9_arg("x9_bt_fc", 0);
+    uint32_t flow = sweet_x9_arg("plj110_bt_fc", 0);
     /* uart_launcher -f and HCIUARTSETBAUD supply the production selection;
      * its CLI default is not proof of this device's effective config. This
      * value is the Android UART_FC enum, not the WMT flow-control byte.
@@ -504,7 +504,7 @@ static void power_publish(bool asleep)
 {
     x9_bt_serial_result(asleep?EHOSTDOWN:0,session.baud);
     lck_mtx_lock(&bt_lock);
-    bs.state=asleep?X9_BT_ASLEEP:X9_BT_READY;
+    bs.state=asleep?PLJ110_BT_ASLEEP:PLJ110_BT_READY;
     bs.error=asleep?EHOSTDOWN:0; bs.firmware_ready=1;
     lck_mtx_unlock(&bt_lock);
     if(x9_bluetooth_firmware_ready_publish)
@@ -544,7 +544,7 @@ static int power_execute(int target,bool have_rx,bool *fatal)
     if(target==1 && (have_rx || assembling.length || pending_count)) return EBUSY;
     int error=x9_bt_serial_power_begin(target==1);
     if(error) { *fatal=error!=EBUSY; return error; }
-    lck_mtx_lock(&bt_lock); bs.state=X9_BT_TRANSITION; bs.error=EBUSY; lck_mtx_unlock(&bt_lock);
+    lck_mtx_lock(&bt_lock); bs.state=PLJ110_BT_TRANSITION; bs.error=EBUSY; lck_mtx_unlock(&bt_lock);
     if(target==1) {
         error=x9_bt_session_fw_own(&ops,&session);
         if(error==EBUSY && session.driver_owned) {
@@ -638,9 +638,9 @@ static int note_sysctl SYSCTL_HANDLER_ARGS
     printf("X9 BT USER: %s[%d] %s\n",name,proc_selfpid(),text);
     return 0;
 }
-SYSCTL_PROC(_kern,OID_AUTO,x9_bt_note,CTLTYPE_STRING|CTLFLAG_WR|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern,OID_AUTO,plj110_bt_note,CTLTYPE_STRING|CTLFLAG_WR|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
     NULL,0,note_sysctl,"A","X9 Bluetooth userland bridge messages (stderr is /dev/null)");
-SYSCTL_PROC(_kern,OID_AUTO,x9_bt_power,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
+SYSCTL_PROC(_kern,OID_AUTO,plj110_bt_power,CTLTYPE_INT|CTLFLAG_RW|CTLFLAG_ANYBODY|CTLFLAG_LOCKED,
     NULL,0,power_sysctl,"I","Explicit closed-transport ownership: 0 awake, 1 asleep, 2 unavailable/transition");
 /* Android btmtk_uart_driver_own, run once per stalled command: snapshot,
  * DEV0_HOST_AWAKE, 0xFF when DEV0_BT_AWAKE=0, own-clear WMT 6f/03 and its
@@ -888,20 +888,20 @@ static void worker(void *unused,wait_result_t result)
     ops.host_uart=host_uart;
     ops.hci_exchange=hci_exchange;
     x9_bt_hardware_ops(&ops);
-    state(X9_BT_INITIALIZING,0);
+    state(PLJ110_BT_INITIALIZING,0);
     if(!error) error=x9_bt_session_run(&ops,&board,&session);
     session_stage=(int)session.stage;
     lck_mtx_lock(&bt_lock); bs.chip_id=session.chip_id; bs.baud=session.baud; lck_mtx_unlock(&bt_lock);
     if(!error && (!session.driver_owned || !session.function_powered ||
-                  session.stage!=X9_BT_SESSION_DONE)) error=ENXIO;
-#ifdef X9_BT_UART_SK
+                  session.stage!=PLJ110_BT_SESSION_DONE)) error=ENXIO;
+#ifdef PLJ110_BT_UART_SK
     /* Register only after the verified controller session, before publishing
      * serial/IOKit readiness. Do not wake or power a second controller. */
-    if(!error && sweet_x9_arg("x9_bt_sk",0)==1) error=x9_bt_uart_sk_register();
+    if(!error && sweet_x9_arg("plj110_bt_sk",0)==1) error=plj110_bt_uart_sk_register();
 #endif
     if(error) {
         irq_stop(); int stop_error=x9_bt_hardware_stop();
-        state(X9_BT_FAILED,error); x9_bt_serial_result(error,session.baud);
+        state(PLJ110_BT_FAILED,error); x9_bt_serial_result(error,session.baud);
         printf("X9 BT: initializer failed stage=%d errno=%d cleanup=%d; native remains unavailable\n",
             session_stage,error,stop_error);
         lck_mtx_lock(&bt_lock); power.error=error; lck_mtx_unlock(&bt_lock); return;
@@ -912,14 +912,14 @@ static void worker(void *unused,wait_result_t result)
     /* Publish READY last. The launch/BlueTool gate also reads serial.boot;
      * exposing READY before clearing its initial ENXIO would reject a real
      * completed session during this otherwise harmless publication window. */
-    lck_mtx_lock(&bt_lock); bs.firmware_ready=1; bs.state=X9_BT_READY;
+    lck_mtx_lock(&bt_lock); bs.firmware_ready=1; bs.state=PLJ110_BT_READY;
     power.live=true; power.state=0; power.error=0; lck_mtx_unlock(&bt_lock);
     if(x9_bluetooth_firmware_ready_publish)
         x9_bluetooth_firmware_ready_publish(1);
     printf("X9 BT: complete firmware session chip=%04x baud=%u driver-own verified\n",session.chip_id,session.baud);
-    struct x9_bt_scan scan={0};
+    struct plj110_bt_scan scan={0};
     unsigned scan_logs=0;
-    struct x9_bt_continuity cont={0};
+    struct plj110_bt_continuity cont={0};
     bool have_rx=false,need_le_prelude=true;
     for(;;) {
         lck_mtx_lock(&bt_lock);
@@ -968,8 +968,8 @@ static void worker(void *unused,wait_result_t result)
                            p[4],p[6],scan.supported,scan.have_random_addr,
                            scan.last_type,scan.last_own,scan.last_policy,
                            scan.last_enable,scan.last_dup,scan.generation);
-                x9_scan_rx(&scan,p,incoming.length);
-                cont_log("RX",x9_cont_rx(&cont,p,incoming.length),&cont);
+                plj110_scan_rx(&scan,p,incoming.length);
+                cont_log("RX",plj110_cont_rx(&cont,p,incoming.length),&cont);
             }
         }
         /* connac3 FE01: Android drops this command complete in btmtk_rx_work
@@ -1044,7 +1044,7 @@ static void worker(void *unused,wait_result_t result)
         }
         if(n) {
             hci_trace("TX",native_tx,n);
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
             /* Preserve the native SCO header: native_to_wire rewrites it.
              * The metadata reader only needs the first five bytes. */
             uint8_t hci_header[5]={0};
@@ -1053,9 +1053,9 @@ static void worker(void *unused,wait_result_t result)
             uint32_t wire_length=0;
             size_t sent=0; error=native_to_wire(n,&wire_length);
             if(!error && native_tx[0]==1)
-                cont_log("TX",x9_cont_tx(&cont,native_tx,n,generation),&cont);
+                cont_log("TX",plj110_cont_tx(&cont,native_tx,n,generation),&cont);
             if(!error && native_tx[0]==1)
-                wire_length=x9_scan_tx(&scan,native_tx,n,sizeof(native_tx),generation);
+                wire_length=plj110_scan_tx(&scan,native_tx,n,sizeof(native_tx),generation);
             if(!error) error=raw_write(NULL,native_tx,wire_length,&sent);
             if(!error && sent!=wire_length) error=EIO;
             if(!error) error=drain(NULL,1000);
@@ -1064,7 +1064,7 @@ static void worker(void *unused,wait_result_t result)
              * or acknowledge a partial write / incomplete UART drain. */
             x9_bt_serial_tx_finish(error?0:n,generation,error);
             if(error) break;
-#ifdef X9_BT_UART_SK
+#ifdef PLJ110_BT_UART_SK
             x9_bt_tx_evidence(hci_header,n,generation);
 #endif
             if(native_tx[0]==1 && n>=4) {
@@ -1083,24 +1083,24 @@ static void worker(void *unused,wait_result_t result)
     if(power.busy && !power.done) { power.done=true; wakeup(&power.done); }
     lck_mtx_unlock(&bt_lock);
     x9_bt_serial_result(error,session.baud); irq_stop();
-    int stop_error=x9_bt_hardware_stop(); state(X9_BT_FAILED,error);
+    int stop_error=x9_bt_hardware_stop(); state(PLJ110_BT_FAILED,error);
     printf("X9 BT: worker failed errno=%d cleanup=%d; no clean hardware baseline claimed\n",
         error,stop_error);
 }
 void x9_bluetooth_start(void)
 {
-    if(!sweet_early_is_x9() || sweet_x9_arg("x9_bt",0)!=1 || started) return;
+    if(!sweet_early_is_x9() || sweet_x9_arg("plj110_bt",0)!=1 || started) return;
     started=1;
     int error=x9_bt_serial_init();
-    if(error) { state(X9_BT_FAILED,error); return; }
-    lck_mtx_lock(&bt_lock); bs.state=X9_BT_PASSIVE; bs.firmware_bytes=X9_BT_FW_BYTES;
-    bs.firmware_sections=X9_BT_FW_SECTIONS; lck_mtx_unlock(&bt_lock);
+    if(error) { state(PLJ110_BT_FAILED,error); return; }
+    lck_mtx_lock(&bt_lock); bs.state=PLJ110_BT_PASSIVE; bs.firmware_bytes=PLJ110_BT_FW_BYTES;
+    bs.firmware_sections=PLJ110_BT_FW_SECTIONS; lck_mtx_unlock(&bt_lock);
     printf("X9 BT: complete-session backend; old x9_bt_probe/raw paths removed, firmware session pending\n");
-    /* X9 defaults enable initialization; x9_bt_init=0 keeps the radio passive.
+    /* X9 defaults enable initialization; plj110_bt_init=0 keeps the radio passive.
      * Runtime ACK/profile gates remain mandatory. */
-    if(sweet_x9_arg("x9_bt_init",0)!=1) return;
+    if(sweet_x9_arg("plj110_bt_init",0)!=1) return;
     thread_t thread;
     if(kernel_thread_start(worker,NULL,&thread)==KERN_SUCCESS) thread_deallocate(thread);
-    else { state(X9_BT_FAILED,ENOMEM); x9_bt_serial_result(ENOMEM,0); }
+    else { state(PLJ110_BT_FAILED,ENOMEM); x9_bt_serial_result(ENOMEM,0); }
 }
 #endif

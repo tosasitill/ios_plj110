@@ -35,16 +35,16 @@ def main():
         str(clang), '-target', 'arm64e-apple-ios17.0', '-isysroot', str(sdk),
         '-Os', '-Wall', '-Wextra', '-Werror', '-fblocks', '-fstack-protector-strong',
         '-framework', 'CoreFoundation', '-framework', 'IOKit',
-        str(HERE / 'X9BlueTool27Daemon.c'),
-        str(HERE / 'X9BlueTool27.c'),
-        str(HERE / 'X9Bootstrap16.c'),
+        str(HERE / 'PLJ110BlueTool27Daemon.c'),
+        str(HERE / 'PLJ110BlueTool27.c'),
+        str(HERE / 'PLJ110Bootstrap16.c'),
         '-o', str(binary),
     ], check=True)
 
     entitlements.write_bytes(plistlib.dumps({
         'com.apple.private.security.no-sandbox': True,
         'com.apple.bluetooth.control': True,
-        'com.apple.security.exception.iokit-user-client-class': ['X9BluetoothUserClient'],
+        'com.apple.security.exception.iokit-user-client-class': ['PLJ110BluetoothUserClient'],
     }, fmt=plistlib.FMT_XML))
 
     subprocess.run([
@@ -63,14 +63,14 @@ def main():
 
     digest = hashlib.sha256(data).digest()
     lines = [
-        '#define X9_BLUETOOL27_PRESENT 1',
-        'static const uint8_t x9_bluetool27_sha[32] = {' + ','.join(str(byte) for byte in digest) + '};',
-        'static const uint8_t x9_bluetool27_data[] = {',
+        '#define PLJ110_BLUETOOL27_PRESENT 1',
+        'static const uint8_t plj110_bluetool27_sha[32] = {' + ','.join(str(byte) for byte in digest) + '};',
+        'static const uint8_t plj110_bluetool27_data[] = {',
     ]
     lines += [','.join(str(byte) for byte in data[offset:offset + 24]) + ','
               for offset in range(0, len(data), 24)]
     lines.append('};')
-    write_changed(GENERATED / 'x9_bluetool27.inc', '\n'.join(lines) + '\n')
+    write_changed(GENERATED / 'plj110_bluetool27.inc', '\n'.join(lines) + '\n')
 
     (args.out / 'bluetool27.json').write_text(json.dumps({
         'bytes': len(data),
@@ -78,7 +78,7 @@ def main():
         'identifier': 'com.apple.BlueTool',
         'arch': 'arm64e',
     }, indent=2) + '\n')
-    print(f'X9 bluetool27: {len(data)} bytes sha256={digest.hex()[:16]}', flush=True)
+    print(f'PLJ110 bluetool27: {len(data)} bytes sha256={digest.hex()[:16]}', flush=True)
 
 
 if __name__ == '__main__':

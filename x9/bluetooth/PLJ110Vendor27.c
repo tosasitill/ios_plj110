@@ -1,5 +1,5 @@
 /* 24A446 type-zero vendor routing for stock bluetoothd, mirroring the
- * 20H392 X9Vendor16 approach: in-process COW text edits only, no Apple
+ * 20H392 PLJ110Vendor16 approach: in-process COW text edits only, no Apple
  * file rewritten, no vendor success faked.
  *
  * Binary evidence (bluetoothd UUID 8E49197B-E6BC-3F3B-A8D3-DF4BEDD37F01,
@@ -9,7 +9,7 @@
  *    3000 Apple N1, 4000 APPLE_VIRTUAL, 5000/5001 MTK/SRS.
  *  - Derived ctor 0x1004a4560 and base ctor 0x1004a5190 both take the
  *    enum in w1 and save it with `mov x20, x1` (0xaa0103f4) at
- *    0x1004a4580 / 0x1004a51a4 -- the same shape X9Vendor16 patched.
+ *    0x1004a4580 / 0x1004a51a4 -- the same shape PLJ110Vendor16 patched.
  *  - Vtable slot 503 (derived) / 499 (base) is the chip setter
  *    `str w1, [x0, #0x350]; mov w0, #0; ret` at 0x1004a7654 /
  *    0x1004ed784.
@@ -40,9 +40,9 @@
  * into MTK commands: inapplicable vendor steps are skipped by the
  * stock stack's own type-0 path.
  *
- * Injected by the kernel exec-env hook (x9_bt_vendor_exec_env.inc),
- * default on, opt out with boot-arg x9_bt_vendor=0 or env
- * X9_BT_VENDOR=0. Any contract mismatch leaves bluetoothd unmodified.
+ * Injected by the kernel exec-env hook (plj110_bt_vendor_exec_env.inc),
+ * default on, opt out with boot-arg plj110_bt_vendor=0 or env
+ * PLJ110_BT_VENDOR=0. Any contract mismatch leaves bluetoothd unmodified.
  */
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
@@ -102,9 +102,9 @@ static const struct edit kGuards[] = {
  * root, so its open fails (2026-12-17: no vendor27.log despite the
  * constructor running); report that errno in the note instead of
  * silently dropping it. */
-static void x9_mark(const char *stage)
+static void plj110_mark(const char *stage)
 {
-    int fd = open("/private/var/x9/bluetooth/24A446/vendor27.log",
+    int fd = open("/private/var/plj110/bluetooth/24A446/vendor27.log",
                   O_WRONLY | O_CREAT | O_APPEND, 0644);
     int file_errno = fd >= 0 ? 0 : errno;
     if (fd >= 0) {
@@ -114,33 +114,33 @@ static void x9_mark(const char *stage)
         if (n > 0) (void)write(fd, buf, (size_t)n);
         close(fd);
     }
-    os_log(OS_LOG_DEFAULT, "X9 vendor27: stage %{public}s", stage);
+    os_log(OS_LOG_DEFAULT, "PLJ110 vendor27: stage %{public}s", stage);
     char note[192];
     int nn = snprintf(note, sizeof(note),
                       "vendor27 pid=%d stage=%s file_errno=%d",
                       (int)getpid(), stage, file_errno);
-    if (nn > 0) sysctlbyname("kern.x9_ui_note", NULL, NULL, note, (size_t)nn);
+    if (nn > 0) sysctlbyname("kern.plj110_ui_note", NULL, NULL, note, (size_t)nn);
 }
 
-static os_log_t x9_log(void)
+static os_log_t plj110_log(void)
 {
     static os_log_t log;
-    if (!log) log = os_log_create("com.x9.bluetooth", "vendor27");
+    if (!log) log = os_log_create("com.plj110.bluetooth", "vendor27");
     return log;
 }
 
 __attribute__((constructor))
-static void x9_vendor27_install(void)
+static void plj110_vendor27_install(void)
 {
-    x9_mark("constructor-enter");
-    const char *selection = getenv("X9_BT_VENDOR");
-    if (selection && !strcmp(selection, "0")) { x9_mark("disabled-env"); return; }
+    plj110_mark("constructor-enter");
+    const char *selection = getenv("PLJ110_BT_VENDOR");
+    if (selection && !strcmp(selection, "0")) { plj110_mark("disabled-env"); return; }
 
     /* Image 0 is not the main executable once DYLD_INSERT_LIBRARIES is
      * set -- it is this bridge. Assuming image 0 made every bluetoothd
      * restart exit at path-mismatch before the UUID/guard checks, so
-     * the chip stayed BCM_4399 (plj-20261217-224639). Pick the one
-     * MH_EXECUTE image, as X9H4Transport does, and take its slide. */
+     * the chip stayed BCM_4399 (plj110-20261217-224639). Pick the one
+     * MH_EXECUTE image, as PLJ110H4Transport does, and take its slide. */
     const struct mach_header_64 *header = NULL;
     const char *path = NULL;
     uint32_t exe_index = UINT32_MAX;
@@ -154,10 +154,10 @@ static void x9_vendor27_install(void)
     const char *base = path ? strrchr(path, '/') : NULL;
     base = base ? base + 1 : path;
     if (!header || !base || strcmp(base, "bluetoothd")) {
-        x9_mark("path-mismatch"); return;
+        plj110_mark("path-mismatch"); return;
     }
     if (header->magic != MH_MAGIC_64 || header->cputype != CPU_TYPE_ARM64) {
-        x9_mark("header-mismatch"); return;
+        plj110_mark("header-mismatch"); return;
     }
 
     const uint8_t *cursor = (const uint8_t *)(header + 1);
@@ -169,8 +169,8 @@ static void x9_vendor27_install(void)
         cursor += lc->cmdsize;
     }
     if (!uuid || memcmp(uuid, kBluetoothdUUID, sizeof(kBluetoothdUUID))) {
-        x9_mark("uuid-mismatch");
-        os_log_error(x9_log(), "X9 vendor27: unexpected bluetoothd UUID; no text changed");
+        plj110_mark("uuid-mismatch");
+        os_log_error(plj110_log(), "PLJ110 vendor27: unexpected bluetoothd UUID; no text changed");
         return;
     }
     intptr_t slide = _dyld_get_image_vmaddr_slide(exe_index);
@@ -178,9 +178,9 @@ static void x9_vendor27_install(void)
     for (size_t i = 0; i < sizeof(kGuards) / sizeof(kGuards[0]); i++) {
         uint32_t word = *(const uint32_t *)(uintptr_t)(kGuards[i].va + slide);
         if (word != kGuards[i].before) {
-            x9_mark("guard-mismatch");
-            os_log_error(x9_log(),
-                         "X9 vendor27: unexpected guard at %{public}llx; no text changed",
+            plj110_mark("guard-mismatch");
+            os_log_error(plj110_log(),
+                         "PLJ110 vendor27: unexpected guard at %{public}llx; no text changed",
                          (unsigned long long)kGuards[i].va);
             return;
         }
@@ -188,9 +188,9 @@ static void x9_vendor27_install(void)
     for (size_t i = 0; i < sizeof(kEdits) / sizeof(kEdits[0]); i++) {
         uint32_t word = *(const uint32_t *)(uintptr_t)(kEdits[i].va + slide);
         if (word != kEdits[i].before) {
-            x9_mark("instruction-mismatch");
-            os_log_error(x9_log(),
-                         "X9 vendor27: unexpected instruction at %{public}llx; no text changed",
+            plj110_mark("instruction-mismatch");
+            os_log_error(plj110_log(),
+                         "PLJ110 vendor27: unexpected instruction at %{public}llx; no text changed",
                          (unsigned long long)kEdits[i].va);
             return;
         }
@@ -213,8 +213,8 @@ static void x9_vendor27_install(void)
             for (j = 0; j < page_count; j++)
                 vm_protect(mach_task_self(), pages[j], page, FALSE,
                            VM_PROT_READ | VM_PROT_EXECUTE);
-            x9_mark("cow-protect-failed");
-            os_log_error(x9_log(), "X9 vendor27: COW text protection failed (%d); no text changed", kr);
+            plj110_mark("cow-protect-failed");
+            os_log_error(plj110_log(), "PLJ110 vendor27: COW text protection failed (%d); no text changed", kr);
             return;
         }
         pages[page_count++] = p;
@@ -228,11 +228,11 @@ static void x9_vendor27_install(void)
         kern_return_t kr = vm_protect(mach_task_self(), pages[j], page, FALSE,
                                       VM_PROT_READ | VM_PROT_EXECUTE);
         if (kr) {
-            os_log_fault(x9_log(), "X9 vendor27: patched text page R|X failed (%d)", kr);
+            os_log_fault(plj110_log(), "PLJ110 vendor27: patched text page R|X failed (%d)", kr);
             abort();
         }
     }
-    x9_mark("type0-installed");
-    os_log(x9_log(),
-           "X9 vendor27: native type0 routing installed; unsupported vendor ops stay NOT_IMPLEMENTED");
+    plj110_mark("type0-installed");
+    os_log(plj110_log(),
+           "PLJ110 vendor27: native type0 routing installed; unsupported vendor ops stay NOT_IMPLEMENTED");
 }

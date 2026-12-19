@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import root_header
 
-PATH = '/usr/lib/X9SettingsBTDiag.dylib'
+PATH = '/usr/lib/PLJ110SettingsBTDiag.dylib'
 
 
 def generate(payload, apple, out, replacement=None):
@@ -32,7 +32,7 @@ def generate(payload, apple, out, replacement=None):
             raise ValueError('replacement equals the existing diagnostic')
         predecessor.append((len(previous), previous_digest))
         selected = [(PATH, data, mode, digest, None)]
-    root_header.write(out, "#define X9_BT_ROOT_SETTINGS_ONLY 1\n" +
+    root_header.write(out, "#define PLJ110_BT_ROOT_SETTINGS_ONLY 1\n" +
                       root_header.render(selected, requires, {PATH: predecessor}))
     print(f'embedded one diagnostic file ({len(selected[0][1])} bytes); no device operation: {out}')
 

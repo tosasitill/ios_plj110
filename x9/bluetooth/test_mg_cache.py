@@ -37,7 +37,7 @@ static uint8_t epoch_digest[32];
 
 static int sweet_x9_arg(const char *name, int fallback) {
     if (!strcmp(name, "x9_ui")) return island;
-    if (!strcmp(name, "x9_bt_init")) return bluetooth;
+    if (!strcmp(name, "plj110_bt_init")) return bluetooth;
     if (!strcmp(name, "x9_als")) return als ? 3 : 0;
     if (!strcmp(name, "x9_camera")) return camera ? 2 : 1;
     assert(!strcmp(name, "x9_mgwipe"));

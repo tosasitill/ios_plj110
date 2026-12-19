@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Host test for the AWDL ROC timer glue in X9WifiNet.inc.
+"""Host test for the AWDL ROC timer glue in PLJ110WifiNet.inc.
 
-Extracts the glue between X9_AWDL_ROC_GLUE_BEGIN/END, stubs the kernel
+Extracts the glue between PLJ110_AWDL_ROC_GLUE_BEGIN/END, stubs the kernel
 surface it uses (unicmd, clock, IOLog, boot arg, awdl0-up flag), and
 drives the state machine: probe grant -> abort at window end, denied,
 late grant, no grant, STA-on-channel, scan/join preempt, disarm.
@@ -9,7 +9,7 @@ late grant, no grant, STA-on-channel, scan/join preempt, disarm.
 import os, pathlib, subprocess, sys, tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-INC = ROOT / "x9/kernel/src/iokit/Kernel/X9WifiNet.inc"
+INC = ROOT / "x9/kernel/src/iokit/Kernel/PLJ110WifiNet.inc"
 HDR_DIR = ROOT / "x9/kernel/src/iokit/Kernel"
 
 HARNESS = r"""
@@ -18,20 +18,20 @@ HARNESS = r"""
 #include <cstdio>
 #include <cassert>
 // --- kernel stubs ---
-struct x9_wdma { int dummy; };
+struct plj110_wdma { int dummy; };
 static uint64_t fake_now_us = 1000000;
 static uint64_t mach_absolute_time() { return fake_now_us * 1000; }
 static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 #define IOLog(...) do { printf(__VA_ARGS__); } while (0)
 static int sweet_x9_arg(const char *, int dflt) { return dflt; }
-namespace x9wifi { static bool gAwdlUp = false; }
-static uint8_t x9_awdl_bss_idx = 6;
-static bool x9_awdl_bss_active = true;
+namespace plj110wifi { static bool gAwdlUp = false; }
+static uint8_t plj110_awdl_bss_idx = 6;
+static bool plj110_awdl_bss_active = true;
 // scripted unicmd: mode 0 grant ok, 1 denied, 2 late grant, 3 no event
 static int uni_mode = 0;
 static unsigned uni_reqs = 0, uni_aborts = 0;
 static uint8_t last_req[64]; static unsigned last_req_len = 0;
-static int x9_wd_unicmd(x9_wdma *, uint16_t cid, uint8_t, const void *payload,
+static int plj110_wd_unicmd(plj110_wdma *, uint16_t cid, uint8_t, const void *payload,
                         unsigned plen, uint8_t want, uint8_t *out, unsigned, unsigned)
 {
     assert(cid == 0x27);
@@ -60,81 +60,81 @@ static int x9_wd_unicmd(x9_wdma *, uint16_t cid, uint8_t, const void *payload,
 
 MAIN = r"""
 int main() {
-    x9_wdma d{};
+    plj110_wdma d{};
     uint8_t ch = 0, dbdc = 0;
     // awdl0 down: no probe, no deadline
-    x9_awdl_roc_tick(&d, 0, false);
-    assert(uni_reqs == 0 && x9_awdl_roc_next_deadline_us() == 0);
+    plj110_awdl_roc_tick(&d, 0, false);
+    assert(uni_reqs == 0 && plj110_awdl_roc_next_deadline_us() == 0);
     // awdl0 up: probe arms and requests ch149 at once (anchor = now)
-    x9wifi::gAwdlUp = true;
+    plj110wifi::gAwdlUp = true;
     uni_mode = 0;
-    x9_awdl_roc_tick(&d, 36, false);
+    plj110_awdl_roc_tick(&d, 36, false);
     assert(uni_reqs == 1 && last_req[4 + 6] == 149);
-    assert(x9_awdl_roc_airtime(&ch, &dbdc) && ch == 149 && dbdc == 1);
-    uint64_t dl = x9_awdl_roc_next_deadline_us();
+    assert(plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 149 && dbdc == 1);
+    uint64_t dl = plj110_awdl_roc_next_deadline_us();
     assert(dl > fake_now_us);                      // abort deadline armed
     // tick inside window: nothing; tick at abort: abort sent once
-    x9_awdl_roc_tick(&d, 36, false);
+    plj110_awdl_roc_tick(&d, 36, false);
     assert(uni_aborts == 0);
     fake_now_us = dl;
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(uni_aborts == 1 && !x9_awdl_roc_airtime(&ch, &dbdc));
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(uni_aborts == 1 && !plj110_awdl_roc_airtime(&ch, &dbdc));
     // next period window (anchor 1000000 + 262144, inside slot 0):
     // denied grant -> no window, no abort owed
     fake_now_us = 1260000;
     uni_mode = 1;
     unsigned ab = uni_aborts;
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(!x9_awdl_roc_airtime(&ch, &dbdc) && uni_aborts == ab);
-    assert(x9_roc_stats.windows_denied == 1);
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(!plj110_awdl_roc_airtime(&ch, &dbdc) && uni_aborts == ab);
+    assert(plj110_roc_stats.windows_denied == 1);
     // late grant -> missed + immediate abort
     fake_now_us += 262144;
     uni_mode = 2;
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(x9_roc_stats.windows_missed_late == 1 && uni_aborts == ab + 1);
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(plj110_roc_stats.windows_missed_late == 1 && uni_aborts == ab + 1);
     // no grant event -> abort to release any late privilege
     // (absolute: late-grant scenario advanced the fake clock)
     fake_now_us = 1000000 + 3 * 262144 + 2000;
     uni_mode = 3;
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(x9_roc_no_grant == 1 && uni_aborts == ab + 2);
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(plj110_roc_no_grant == 1 && uni_aborts == ab + 2);
     // STA already on 149: window without unicmd
     fake_now_us += 262144;
     uni_mode = 0;
     unsigned rq = uni_reqs;
-    x9_awdl_roc_tick(&d, 149, false);
-    assert(uni_reqs == rq && x9_awdl_roc_airtime(&ch, &dbdc) && ch == 149);
+    plj110_awdl_roc_tick(&d, 149, false);
+    assert(uni_reqs == rq && plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 149);
     // scan/join preempt ends on-channel window
-    x9_awdl_roc_tick(&d, 149, true);
-    assert(!x9_awdl_roc_airtime(&ch, &dbdc));
+    plj110_awdl_roc_tick(&d, 149, true);
+    assert(!plj110_awdl_roc_airtime(&ch, &dbdc));
     // granted window + preempt -> abort; then disarm clears deadline
     fake_now_us += 262144;
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(x9_awdl_roc_airtime(&ch, &dbdc));
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(plj110_awdl_roc_airtime(&ch, &dbdc));
     ab = uni_aborts;
-    x9_awdl_roc_tick(&d, 36, true);
-    assert(uni_aborts == ab + 1 && !x9_awdl_roc_airtime(&ch, &dbdc));
-    x9_awdl_roc_disarm(&d);
-    assert(x9_awdl_roc_next_deadline_us() == 0);
+    plj110_awdl_roc_tick(&d, 36, true);
+    assert(uni_aborts == ab + 1 && !plj110_awdl_roc_airtime(&ch, &dbdc));
+    plj110_awdl_roc_disarm(&d);
+    assert(plj110_awdl_roc_next_deadline_us() == 0);
     // learned-sequence arm: common slot ch44 only
     uint8_t local[16] = {}, peer[16] = {};
     local[2] = peer[2] = 44;
-    x9_awdl_roc_arm(local, peer, fake_now_us, 0);
+    plj110_awdl_roc_arm(local, peer, fake_now_us, 0);
     fake_now_us += 2 * 16384 - 3000;               // request lead point
-    x9_awdl_roc_tick(&d, 36, false);
-    assert(last_req[4 + 6] == 44 && x9_awdl_roc_airtime(&ch, &dbdc) && ch == 44);
-    x9_awdl_roc_disarm(&d);
+    plj110_awdl_roc_tick(&d, 36, false);
+    assert(last_req[4 + 6] == 44 && plj110_awdl_roc_airtime(&ch, &dbdc) && ch == 44);
+    plj110_awdl_roc_disarm(&d);
     printf("awdl roc glue ok: planned=%u granted=%u denied=%u missed=%u aborts=%u\n",
-           x9_roc_stats.windows_planned, x9_roc_stats.windows_granted,
-           x9_roc_stats.windows_denied, x9_roc_stats.windows_missed_late, uni_aborts);
+           plj110_roc_stats.windows_planned, plj110_roc_stats.windows_granted,
+           plj110_roc_stats.windows_denied, plj110_roc_stats.windows_missed_late, uni_aborts);
     return 0;
 }
 """
 
 def main():
     src = INC.read_text()
-    begin = src.index("// X9_AWDL_ROC_GLUE_BEGIN")
-    end = src.index("// X9_AWDL_ROC_GLUE_END")
+    begin = src.index("// PLJ110_AWDL_ROC_GLUE_BEGIN")
+    end = src.index("// PLJ110_AWDL_ROC_GLUE_END")
     glue = src[begin:end]
     with tempfile.TemporaryDirectory() as td:
         cpp = pathlib.Path(td) / "glue_test.cpp"

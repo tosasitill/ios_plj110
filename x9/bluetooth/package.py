@@ -19,22 +19,22 @@ ROOT = Path(__file__).resolve().parents[2]
 UUID = 'AA9424E8-0648-34E2-B3CF-E6C793B9D471'
 STOCK_SHA = '8b7c0a0bea51544db82269d7f2775ab7996b8740927283428c4753e032df3a8f'
 SETTINGS_PATH = '/System/Library/PrivateFrameworks/PreferencesUI.framework/Settings.plist'
-SETTINGS_DIAG_PATH = '/usr/lib/X9SettingsBTDiag.dylib'
-AUDIO_DIAG_PATH = '/usr/lib/X9BTAudioDiag.dylib'
+SETTINGS_DIAG_PATH = '/usr/lib/PLJ110SettingsBTDiag.dylib'
+AUDIO_DIAG_PATH = '/usr/lib/PLJ110BTAudioDiag.dylib'
 SETTINGS_SHA = 'eaa1d66b12febdb8f03aec21ae0724916830e499c14657d3da712039280d0957'
 BINARIES = {
-    'btctl': '/usr/bin/x9-btctl',
-    'X9H4Transport.dylib': '/usr/lib/X9H4Transport.dylib',
-    'X9BluetoothLaunch': '/usr/libexec/X9BluetoothLaunch',
-    'X9BlueTool': '/usr/libexec/X9BlueTool',
-    'X9SettingsBTDiag.dylib': '/usr/lib/X9SettingsBTDiag.dylib',
-    'X9BTAudioDiag.dylib': '/usr/lib/X9BTAudioDiag.dylib',
+    'btctl': '/usr/bin/plj110-btctl',
+    'PLJ110H4Transport.dylib': '/usr/lib/PLJ110H4Transport.dylib',
+    'PLJ110BluetoothLaunch': '/usr/libexec/PLJ110BluetoothLaunch',
+    'PLJ110BlueTool': '/usr/libexec/PLJ110BlueTool',
+    'PLJ110SettingsBTDiag.dylib': '/usr/lib/PLJ110SettingsBTDiag.dylib',
+    'PLJ110BTAudioDiag.dylib': '/usr/lib/PLJ110BTAudioDiag.dylib',
 }
 JOBS = (
     ('com.apple.bluetoothd', '/usr/sbin/bluetoothd', [],
-     'com.apple.server.bluetooth', '/usr/libexec/X9BluetoothLaunch'),
+     'com.apple.server.bluetooth', '/usr/libexec/PLJ110BluetoothLaunch'),
     ('com.apple.BlueTool', '/usr/sbin/BlueTool', ['-R'],
-     'com.apple.BlueTool', '/usr/libexec/X9BlueTool'),
+     'com.apple.BlueTool', '/usr/libexec/PLJ110BlueTool'),
 )
 
 
@@ -86,27 +86,27 @@ def package(runtime, out, settings_original=None):
             or value.get('bluetoothd_uuid') != UUID
             or value.get('bluetoothd_sha256') != STOCK_SHA
             or value.get('client') != 'btctl'
-            or value.get('bridge') != 'X9H4Transport.dylib'
-            or value.get('launch_gate') != 'X9BluetoothLaunch'
-            or value.get('bluetool_adapter') != 'X9BlueTool'
-            or value.get('settings_diagnostic') != 'X9SettingsBTDiag.dylib'
+            or value.get('bridge') != 'PLJ110H4Transport.dylib'
+            or value.get('launch_gate') != 'PLJ110BluetoothLaunch'
+            or value.get('bluetool_adapter') != 'PLJ110BlueTool'
+            or value.get('settings_diagnostic') != 'PLJ110SettingsBTDiag.dylib'
             or value.get('settings_diagnostic_default') is not False
             or value.get('settings_diagnostic_contract') != {
                 'preferences_uuid': 'B2ED1830-FB2B-3702-B254-17872B2E0A97',
                 'manager_uuid': '54FB08F7-FE66-344D-B7CE-31838CDEE572',
                 'mobile_bluetooth_uuid': 'FDE5B98E-2257-35C8-B323-92B824492207',
-                'hook_count': 8, 'boot_arg': 'x9_bt_settings_diag=1',
-                'log_interface': 'kern.x9_bt_note', 'manager_state_modified': False,
+                'hook_count': 8, 'boot_arg': 'plj110_bt_settings_diag=1',
+                'log_interface': 'kern.plj110_bt_note', 'manager_state_modified': False,
             }
-            or value.get('audio_diagnostic') != 'X9BTAudioDiag.dylib'
+            or value.get('audio_diagnostic') != 'PLJ110BTAudioDiag.dylib'
             or value.get('audio_diagnostic_default') is not False
             or value.get('audio_diagnostic_contract') != {
                 'driver_uuid': '9899D1C1-2F49-3AAB-9223-DFAD564CFE2E',
                 'bluetoothd_uuid': 'AA9424E8-0648-34E2-B3CF-E6C793B9D471',
-                'hook_count': 4, 'boot_arg': 'x9_bt_audio_diag=1',
-                'log_interface': 'kern.x9_bt_note', 'values_modified': False,
+                'hook_count': 4, 'boot_arg': 'plj110_bt_audio_diag=1',
+                'log_interface': 'kern.plj110_bt_note', 'values_modified': False,
             }
-            or value.get('power_interface') != 'kern.x9_bt_power'
+            or value.get('power_interface') != 'kern.plj110_bt_power'
             or value.get('power_lifecycle') != 'closed-transport-only'):
         raise ValueError('requires the complete version-locked native/power bridge build')
     launchd = value.get('launchd')
@@ -182,13 +182,13 @@ def package(runtime, out, settings_original=None):
         backups.append({'path': destination, 'source': path.relative_to(out).as_posix(),
                         'size': len(data), 'sha256': digest})
     manifest = {
-        'schema': 1, 'kind': 'x9-bluetooth-native-root-payload',
+        'schema': 1, 'kind': 'plj110-bluetooth-native-root-payload',
         'ios_build': '20H392', 'bluetoothd_uuid': UUID, 'bluetoothd_sha256': STOCK_SHA,
         'runtime_build': runtime.relative_to(ROOT).as_posix(),
         'candidate_ready': value.get('candidate_ready') is True,
         'runtime_verified': False, 'audio_verified': False,
         'installed': False, 'stageable': False,
-        'power_interface': 'kern.x9_bt_power', 'power_lifecycle': 'closed-transport-only',
+        'power_interface': 'kern.plj110_bt_power', 'power_lifecycle': 'closed-transport-only',
         'settings_diagnostic': SETTINGS_DIAG_PATH, 'settings_diagnostic_default': False,
         'settings_diagnostic_contract': value['settings_diagnostic_contract'],
         'audio_diagnostic': AUDIO_DIAG_PATH, 'audio_diagnostic_default': False,
@@ -201,7 +201,7 @@ def package(runtime, out, settings_original=None):
         'requirements': [
             'explicit user approval before any device root modification',
             'live check_plaintext_root.py preflight against the active private root manifest',
-            'matching full native kernel candidate with x9_bt=1 x9_bt_init=1 and observed x9_bt_fc=1',
+            'matching full native kernel candidate with plj110_bt=1 plj110_bt_init=1 and observed plj110_bt_fc=1',
             'compare current Apple bluetoothd identity, BOTH jobs and exact original cache byte hashes before any mutation',
             'the PreferencesUI Settings.plist must match its recorded 20H392 original before the capability gate is removed',
             'new binary targets must be absent; never overwrite an unknown earlier runtime',
