@@ -2,7 +2,8 @@
  * installs embedded bytes, exec hook injects into stock MobileSafari only
  * after size+SHA256 verification (AppSync pattern). Default on;
  * plj110_safari_asset=0 or env PLJ110_SAFARI_ASSET=0 disables. No Apple file rewritten,
- * no vendor success faked: ASAssetQuery startQuery moved off main thread. */
+ * no vendor success faked: bridge hooks retry on dyld image-add
+ * until SafariCore/MobileSafari are mapped (lazy framework load). */
 #if __has_include("../../../generated/plj110_safari_asset.inc")
 #pragma clang section rodata="__DATA,__plj110fw"
 #include "../../../generated/plj110_safari_asset.inc"
@@ -45,7 +46,7 @@ static int plj110_safari_asset_exec_env(struct image_params *imgp, int ptr_size)
         return 0;
     const char *s = imgp->ip_endargv;
     for (int i = 0; i < imgp->ip_envc; i++, s += strlen(s) + 1)
-        if (!strncmp(s, "PLJ110_SAFARI_ASSET=", 13)) {
+        if (!strncmp(s, "PLJ110_SAFARI_ASSET=", 20)) {
             printf("PLJ110 SAFARI ASSET: existing environment kept; bridge skipped\n");
             return 0;
         }

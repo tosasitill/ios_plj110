@@ -115,11 +115,27 @@ static NSString *localized(NSBundle *bundle, SEL sel, NSString *key,
     return value.length ? value : key;
 }
 
-__attribute__((constructor))
-static void plj110_safari_asset_init(void)
+static bool infoInstalled, searchInstalled, waitingMarked;
+static volatile int installLock;
+
+static bool imagePresent(const char *suffix)
 {
-    const char *prog=getprogname(), *opt=getenv("PLJ110_SAFARI_ASSET");
-    if(!prog || strcmp(prog,"MobileSafari") || (opt && !strcmp(opt,"0"))) return;
+    for (uint32_t i = 0; i < _dyld_image_count(); ++i) {
+        const char *path = _dyld_get_image_name(i);
+        if (path && strstr(path, suffix)) return true;
+    }
+    return false;
+}
+
+/* SafariCore/MobileSafari may not be mapped yet when the inserted
+ * dylib constructor runs (lazy framework load). The old code gave up
+ * permanently in that case, so the hook silently never installed and
+ * _populateSearchEngines kept enumerating bundle resources on the
+ * main thread. Retry on every dyld image-add until both hooks land;
+ * each hook installs at most once. */
+static void tryInstall(void)
+{
+    if (__sync_lock_test_and_set(&installLock, 1)) return;
     static const unsigned char expected[16] = {
         0x80,0x63,0x86,0x9f,0x89,0x26,0x38,0xb3,
         0x92,0x44,0x4e,0x13,0x3c,0x32,0x46,0x6d
@@ -128,18 +144,61 @@ static void plj110_safari_asset_init(void)
         0xed,0x64,0x6e,0xdf,0x2c,0x28,0x3d,0x57,
         0xba,0x00,0x65,0xcf,0x97,0x51,0x14,0xcd
     };
-    stringCaller=lookupCaller("/SafariCore.framework/SafariCore",expected,0x59dc);
-    infoCaller=lookupCaller("/MobileSafari.framework/MobileSafari",mobile,0x13c884);
-    Method info=class_getInstanceMethod(NSBundle.class,@selector(objectForInfoDictionaryKey:));
-    if (infoCaller && info && method_getNumberOfArguments(info)==3) {
-        originalInfo=method_getImplementation(info);
-        method_setImplementation(info,(IMP)infoValue);
-    } else plj110_mark("extension-contract-mismatch");
-    Method m=class_getInstanceMethod(NSBundle.class,@selector(localizedStringForKey:value:table:));
-    if(!stringCaller || !m || method_getNumberOfArguments(m)!=5) {
-        plj110_mark("search-contract-mismatch"); return;
+    if (!infoInstalled) {
+        if (!infoCaller)
+            infoCaller = lookupCaller("/MobileSafari.framework/MobileSafari", mobile, 0x13c884);
+        Method info = class_getInstanceMethod(NSBundle.class, @selector(objectForInfoDictionaryKey:));
+        if (infoCaller && info && method_getNumberOfArguments(info) == 3) {
+            originalInfo = method_getImplementation(info);
+            method_setImplementation(info, (IMP)infoValue);
+            infoInstalled = true;
+            plj110_mark("extension-installed");
+        } else if (imagePresent("/MobileSafari.framework/MobileSafari")) {
+            plj110_mark("extension-contract-mismatch");
+            infoInstalled = true; /* present but wrong build: stop retrying */
+        }
     }
-    originalLocalized=method_getImplementation(m);
-    method_setImplementation(m,(IMP)localized);
-    plj110_mark("search-installed");
+    if (!searchInstalled) {
+        if (!stringCaller)
+            stringCaller = lookupCaller("/SafariCore.framework/SafariCore", expected, 0x59dc);
+        Method m = class_getInstanceMethod(NSBundle.class, @selector(localizedStringForKey:value:table:));
+        if (stringCaller && m && method_getNumberOfArguments(m) == 5) {
+            originalLocalized = method_getImplementation(m);
+            method_setImplementation(m, (IMP)localized);
+            searchInstalled = true;
+            plj110_mark("search-installed");
+        } else if (imagePresent("/SafariCore.framework/SafariCore")) {
+            plj110_mark("search-contract-mismatch");
+            searchInstalled = true; /* present but wrong build: stop retrying */
+        }
+    }
+    if ((!infoInstalled || !searchInstalled) && !waitingMarked) {
+        waitingMarked = true;
+        plj110_mark("waiting-images");
+    }
+    __sync_lock_release(&installLock);
+}
+
+static void imageAdded(const struct mach_header *mh, intptr_t slide)
+{
+    (void)mh; (void)slide;
+    if (!infoInstalled || !searchInstalled) tryInstall();
+}
+
+__attribute__((constructor))
+static void plj110_safari_asset_init(void)
+{
+    const char *prog = getprogname(), *opt = getenv("PLJ110_SAFARI_ASSET");
+    plj110_mark("ctor");
+    if (!prog || strcmp(prog, "MobileSafari")) {
+        plj110_mark("ctor-prog-mismatch");
+        return;
+    }
+    if (opt && !strcmp(opt, "0")) {
+        plj110_mark("ctor-disabled");
+        return;
+    }
+    tryInstall();
+    if (!infoInstalled || !searchInstalled)
+        _dyld_register_func_for_add_image(imageAdded);
 }

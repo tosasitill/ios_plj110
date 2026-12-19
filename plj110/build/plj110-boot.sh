@@ -87,7 +87,8 @@ $W/0081-plj110-union-root-fsid-attrlist.patch:\
 $W/0082-plj110-rt-min-quantum-clamp.patch:\
 $W/0083-plj110-storm-daemons-off.patch:\
 $W/0084-plj110-sample-sched.patch:\
-$W/0085-plj110-corefp-jit-rwx.patch"
+$W/0085-plj110-corefp-jit-rwx.patch:\
+$W/0086-plj110-bg-app-inactive-floor.patch"
 if command -v ccache >/dev/null && [[ ${PLJ110_CCACHE:-1} == 1 ]]; then
     export PLJ110_PLJ110_EXTRA_PATCH="$PLJ110_PLJ110_EXTRA_PATCH:$W/plj110-ccache.patch"
     export CCACHE="$(command -v ccache)"

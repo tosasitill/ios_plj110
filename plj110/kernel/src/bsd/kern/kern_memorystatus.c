@@ -227,6 +227,21 @@ plj110_inactive_memory_limit(proc_t p, int limit)
 {
  limit = plj110_render_memory_limit(p, limit, "inactive");
 #if defined(ARM64_BOARD_CONFIG_PLJ110)
+ /* Background retention floor; see 0086-plj110-bg-app-inactive-floor.patch
+  * for the rationale. Finite inactive floor for apps only; system-pressure
+  * jetsam unchanged. plj110_bg_app_mb=0 restores stock limits. */
+ if (limit > 0 && isApp(p) && plj110_early_is()) {
+  int mb = 384;
+  PE_parse_boot_argn("plj110_bg_app_mb", &mb, sizeof(mb));
+  if (mb != 0) {
+   if (mb < 128 || mb > 1024) mb = 384;
+   if (limit < mb) {
+    printf("PLJ110 JETSAM: app %s pid=%d inactive %d -> %d MiB;finite task limit,pressure policy unchanged\n",
+        p->p_name, proc_getpid(p), limit, mb);
+    return mb;
+   }
+  }
+ }
  if (plj110_early_is() && !strcmp(p->p_name, "mediaserverd") && limit > 0 && limit < 512) {
   printf("PLJ110 JETSAM: mediaserverd inactive %d -> 512 MiB\n", limit);
   return 512;

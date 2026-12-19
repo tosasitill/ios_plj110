@@ -345,6 +345,7 @@ public:
 	uint64_t fPendProducerSeq[4];
 	uint64_t fReadyProducerSeq[4];
 	uint64_t      fCadenceGpuDone, fCadenceGpuDoneLate, fCadenceDouble, fCadenceDoubleRefresh;
+	uint64_t      fCadenceSwapArm; /* swaps that armed gpu-wait at swap time */
 	/* Read-only black-band diagnostics (558): DSI start observed >480 us after
 	 * the previous TE poll; GPU work in flight when a frame is copied; a layer
 	 * surface that received new GPU work after its SwapEnd sample. */
@@ -1671,6 +1672,7 @@ AppleCLCD::start(IOService *provider)
 		fCadenceGpuBusy=fCadenceDisplayBusy=fCadenceCopyNs=fCadenceMaxCopyNs=fCadenceMaxLateNs=0;
 		fCadenceDroppedFence=fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
 		fCadenceCenterFused=0;
+		fCadenceSwapArm=0;
 		fCadenceTEFrames=fCadenceTETimeouts=fCadenceTEWaitNs=fCadenceTEGapNs=0;
 		fPendT = fReadyT = fReadySeq = 0;
 		fMetSwaps = fMetDropped = fMetPresents = fMetLatSum = fMetLatMax = fMetLastShownSeq = 0;
@@ -1800,9 +1802,9 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 		 fDiagTELate,fDiagCopyInflight,fDiagSurfAfterSwap,fDiagSurfAfterSwapBusy);
 		fDiagTELate=fDiagCopyInflight=fDiagSurfAfterSwap=fDiagSurfAfterSwapBusy=0;
 		if (fPLJ110GpuTimer != NULL || fPLJ110Double || fCadenceDouble)
-			IOLog("PLJ110 DISPLAY gpu-wait: gpu_done_presents=%llu gpu_done_stale=%llu double_frames=%llu canonical_refresh=%llu double=%u shown_slot=%u;plj110g\n",
-			 fCadenceGpuDone,fCadenceGpuDoneLate,fCadenceDouble,fCadenceDoubleRefresh,fPLJ110Double?1:0,plj110_lk_gui_shown());
-		fCadenceGpuDone=fCadenceGpuDoneLate=fCadenceDouble=fCadenceDoubleRefresh=0;
+			IOLog("PLJ110 DISPLAY gpu-wait: gpu_done_presents=%llu gpu_done_stale=%llu swap_armed=%llu double_frames=%llu canonical_refresh=%llu double=%u shown_slot=%u;plj110g\n",
+			 fCadenceGpuDone,fCadenceGpuDoneLate,fCadenceSwapArm,fCadenceDouble,fCadenceDoubleRefresh,fPLJ110Double?1:0,plj110_lk_gui_shown());
+		fCadenceGpuDone=fCadenceGpuDoneLate=fCadenceSwapArm=fCadenceDouble=fCadenceDoubleRefresh=0;
 		fCadenceStart=now; fCadenceTicks=fCadenceCopies=fCadenceSubmits=fCadenceMissed=0;
 		fCadenceGpuBusy=fCadenceDisplayBusy=fCadenceCopyNs=fCadenceMaxCopyNs=fCadenceMaxLateNs=0;
 	}
@@ -2686,7 +2688,41 @@ AppleCLCD::swap(const uint8_t *rec)
 		else fCadenceFenceGlobal++;
 	}
 	memcpy(fPendHold, held, sizeof(held));
+	/* Arm gpu-wait now, not at the next tick: the completion hook presents
+	 * as soon as this frame's producer fence (or a newer writer into its
+	 * surfaces) completes; if it already has, the timer presents at once.
+	 * plj110GpuDoneFired re-checks power/console/fence on the workloop, and
+	 * TryPresentLocked still defers on DSI busy, so this only removes the
+	 * tick-quantized discovery delay. Mode 0 keeps its global watermark. */
+	bool swapArm = false;
+	uint64_t swapWait = 0;
+	if (plj110_board() && fPLJ110GpuTimer != NULL && !fPowerOff && !fConsShown &&
+	    plj110_render_async_on()) {
+		if (fPLJ110Mode.active == PLJ110_DISPLAY_MODE_PRODUCER_CPU) {
+			uint64_t wait = 0;
+			int state = plj110_frame_fence_state(fPending, fPendProducerSeq,
+			    fPendSeq, &wait);
+			uint64_t busyWait = 0;
+			bool busy = state == PLJ110_DISPLAY_FENCE_DONE &&
+			    plj110_frame_surface_busy(fPending, fPendProducerSeq, &busyWait);
+			swapWait = busy ? busyWait : wait;
+			swapArm = state != PLJ110_DISPLAY_FENCE_FAILED;
+		} else {
+			swapWait = fPendSeq;
+			swapArm = true;
+		}
+		if (swapArm) {
+			/* 0 = producer already complete: present at once, do not wait
+			 * for the global watermark (unrelated jobs queued later). */
+			fPLJ110WaitSeq = swapWait;
+			__atomic_store_n(&fPLJ110GpuWait, true, __ATOMIC_RELEASE);
+			fCadenceSwapArm++;
+		}
+	}
 	IOLockUnlock(fLock);
+	if (swapArm && fPLJ110WaitSeq <= plj110_render_async_completed() &&
+	    __atomic_exchange_n(&fPLJ110GpuWait, false, __ATOMIC_ACQ_REL))
+		plj110GpuTimerArm();
 	plj110_hold_set(dropped, false);
 	if ((++plj110_fb_swap_count % 1000) == 0) {
 		IOLog("PLJ110 FB: %llu swaps\n", plj110_fb_swap_count);

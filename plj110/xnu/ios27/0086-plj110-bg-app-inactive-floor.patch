@@ -1,0 +1,32 @@
+--- a/bsd/kern/kern_memorystatus.c
++++ b/bsd/kern/kern_memorystatus.c
+@@ -3276,7 +3276,29 @@
+ 		printf("PLJ110 JETSAM: iconservicesagent pid=%d inactive %d -> 32 MiB\n",
+ 		    proc_getpid(p), limit);
+ 		return 32;
+ 	}
++	/* Background retention: the inactive limit is fatal on footprint
++	 * exceed, so a backgrounded app is killed and reloads on return even
++	 * with gigabytes free. Those limits are sized for the D93 identity;
++	 * this board exposes a segmented8g RAM window (~10 GiB), so give apps
++	 * a finite inactive floor. System-pressure jetsam (bands, critical
++	 * threshold, victim selection) is unchanged: under real pressure the
++	 * same processes are still reclaimed first. plj110_bg_app_mb=0
++	 * restores the stock limits for an A/B. */
++	if (limit > 0 && isApp(p) && plj110_early_is()) {
++		int mb = 384;
++		PE_parse_boot_argn("plj110_bg_app_mb", &mb, sizeof(mb));
++		if (mb != 0) {
++			if (mb < 128 || mb > 1024) {
++				mb = 384;
++			}
++			if (limit < mb) {
++				printf("PLJ110 JETSAM: app %s pid=%d inactive %d -> %d MiB;finite task limit,pressure policy unchanged\n",
++				    p->p_name, proc_getpid(p), limit, mb);
++				return mb;
++			}
++		}
++	}
+ 	if (plj110_early_is() && !strcmp(p->p_name, "mediaserverd") && limit > 0 && limit < 512) {
+ 		printf("PLJ110 JETSAM: mediaserverd inactive %d -> 512 MiB\n", limit);
+ 		return 512;

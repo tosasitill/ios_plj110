@@ -71,6 +71,7 @@
 #include "camera_status.h"
 #include "camera_first.h"
 #include "camera_profile.h"
+#include "switch27.h"
 #ifdef PLJ110_D93_GRAPH
 #include "../torch/driver_io.h"
 #endif
@@ -2437,7 +2438,9 @@ worker(void *context)
 	struct isp isp;
 	struct isp_stats st;
 	uint8_t *buffer = NULL;
-	size_t bytes = 0;
+	size_t bytes = 0, buffer_capacity = 0;
+	bool need_header = true; /* re-read the frame header after a lens switch,
+	                            keeping the RAW allocation for reuse */
 	unsigned delivery_faults[OUTPUTS] = { 0 };
 	bool said_rate_wait = false;
 	unsigned graph_admission_reported = 0;
@@ -2451,6 +2454,12 @@ worker(void *context)
 #endif
     uint32_t candidate_sensor = 0;
     uint64_t candidate_since = 0, switched_at = 0, old_done = 0;
+    int last_switch_direction = 0;
+    /* Switch timeline probe: decision/close/open-select/seed phases, so the
+     * preview freeze can be attributed instead of guessed. */
+    uint64_t switch_candidate_at = 0, switch_close_began = 0;
+    double switch_close_ms = 0, switch_open_ms = 0;
+    unsigned seed_frames = 0;
     uint64_t last_delivered_sof = 0, old_delivered_sof = 0;
     double previous_exposure_ns = 0, previous_gain = 1, previous_green = 0;
     double transition_green = 0;
@@ -2515,10 +2524,17 @@ worker(void *context)
             if (candidate_sensor != choice.sensor) {
                 candidate_sensor = choice.sensor; candidate_since = now;
             }
-            /* Stable target + minimum dwell prevent repeated cold retirements
-             * around a pinch/ramp anchor. Never claim the new lens is already applied. */
-            bool stable = elapsed_ms(now, candidate_since) >= 120 &&
-                (!switched_at || elapsed_ms(now, switched_at) >= 450);
+            /* Decisive crossings and same-direction sweeps switch at once;
+             * anchor jitter keeps the stability/dwell guard (switch27.h).
+             * Never claim the new lens is already applied. */
+            struct plj110_switch27 policy = {
+                .from_base = s->base_zoom, .to_base = choice.base_zoom,
+                .zoom = choice.requested_zoom,
+                .candidate_ms = elapsed_ms(now, candidate_since),
+                .since_switch_ms = switched_at ? elapsed_ms(now, switched_at) : 1e9,
+                .last_direction = last_switch_direction,
+            };
+            bool stable = plj110_switch27_ready(&policy);
             /* This boundary is outside RAW rendering/handlers. Never switch
              * a queued shutter to another lens or join a callback thread. */
             pthread_mutex_lock(&s->lock);
@@ -2544,21 +2560,31 @@ worker(void *context)
             }
             if(switch_now) {
                 uint32_t old_sensor=s->physical_sensor;
+                switch_candidate_at=candidate_since;
+                switch_close_began=mach_absolute_time();
                 error=close_camera_once(s,device);device=-1;
+                switch_close_ms=elapsed_ms(mach_absolute_time(),switch_close_began);
                 if(error || !s->running)break;
                 /* The receipt plus descriptor close must succeed BEFORE
                  * opening the next cold sensor. No retry/rollback after fault. */
+                uint64_t open_began=mach_absolute_time();
                 device=open(HAKIOS_CAMERA_DEVICE,O_RDWR|O_CLOEXEC);
                 if(device<0) {error=errno;break;}
                 s->camera_fd=device;
                 struct hakios_camera_command select={.command=HAKIOS_CAMERA_SENSOR,.a=choice.sensor,.b=~0u};
                 ssize_t sent=write(device,&select,sizeof(select));
                 if(sent!=sizeof(select)) {error=sent<0?errno:EMSGSIZE;break;}
+                switch_open_ms=elapsed_ms(mach_absolute_time(),open_began);
                 pthread_mutex_lock(&s->lock);
                 s->physical_sensor=choice.sensor;s->base_zoom=choice.base_zoom;
                 s->applied_zoom=choice.requested_zoom;s->run_epoch++;
                 pthread_mutex_unlock(&s->lock);
-                free(buffer);buffer=NULL;bytes=0;last_sequence=0;tuned_for=~0u;
+                /* Keep the RAW allocation: reallocating ~15 MiB per switch
+                 * only adds malloc/page-fault latency to the freeze. The
+                 * header branch grows it if the new sensor is larger. */
+                need_header=true;bytes=0;last_sequence=0;tuned_for=~0u;
+                seed_frames=0;
+                last_switch_direction=plj110_switch27_direction(policy.from_base,policy.to_base);
                 memset(delivery_faults, 0, sizeof(delivery_faults));
                 said_rate_wait=false; graph_admission_reported=0;
                 /* Keep graph/pools/host timestamps. Reset sensor-specific
@@ -2578,7 +2604,7 @@ worker(void *context)
             }
         } else candidate_sensor=0;
 
-		if (buffer == NULL) {
+		if (need_header) {
 			wd_mark("read-header");
 #ifdef PLJ110_D93_GRAPH
 			error = plj110_camera_first_header_generation(device, s->physical_sensor, &head, &raw_generation);
@@ -2608,8 +2634,13 @@ worker(void *context)
             }
 #endif
             bytes = sizeof(head) + (size_t)head.stride * head.height;
-			buffer = malloc(bytes);
+            if (bytes > buffer_capacity) {
+                free(buffer);
+                buffer = malloc(bytes);
+                buffer_capacity = buffer ? bytes : 0;
+            }
             if (!buffer) { error=ENOMEM; break; }
+            need_header = false;
 			say("frames of %ux%u from the kernel (the %s)", head.width, head.height, s->camera->name);
 			continue;
 		}
@@ -2698,19 +2729,23 @@ worker(void *context)
 			isp.asked_lines=seed_lines;isp.asked_gain=seed_gain;isp.asked_frame_lines=seed_frame_lines;isp.asked=true;
 			seed_issued_at=mach_absolute_time();
 			seed_pending=false;
-			continue; /* This RAW predates the seed. Do not claim the new lens is settled. */
+			/* Fall through and deliver this real new-lens frame (metadata
+			 * carries its true exposure; luminance easing covers the
+			 * transition). Discarding it only lengthened the freeze.
+			 * The lens is not claimed settled until the seed is observed. */
 		}
 		if (!seed_observed) {
+			seed_frames++;
 			seed_observed=f->exposure_lines==seed_lines && f->frame_lines==seed_frame_lines &&
 			    abs((int)f->gain-(int)seed_gain) <= (int)(seed_gain/32+2);
-			if (!seed_observed) {
-				if (elapsed_ms(mach_absolute_time(), seed_issued_at) > 2000) {
-					error=ETIMEDOUT; say("rear seed controls not observed; no retry/replay"); break;
-				}
-				continue; /* keep the real native counter/controls guard */
+			if (!seed_observed &&
+			    elapsed_ms(mach_absolute_time(), seed_issued_at) > 2000) {
+				error=ETIMEDOUT; say("rear seed controls not observed; no retry/replay"); break;
 			}
+			/* Deliver while waiting for the seed to land; AE stays off
+			 * below so it cannot fight the seed write. */
 		}
-		if (isp_ae(&isp, f, &st, &c)) {
+		if (seed_observed && isp_ae(&isp, f, &st, &c)) {
 			wd_mark("ae-write");
 			ssize_t sent = write(device, &c, sizeof(c));
 			wd_mark("after-ae");
@@ -2821,6 +2856,14 @@ worker(void *context)
 				    "done_gap=%.1f ms start_to_RAW=%.1f ms (DONE observations); same graph/host clock",
 				    f->sensor, old_delivered_sof ? elapsed_ms(last_delivered_sof, old_delivered_sof) : 0,
 				    old_done ? elapsed_ms(f->time, old_done) : 0, elapsed_ms(f->time, switched_at));
+				/* Freeze attribution: decision wait + serial close + open/select
+				 * + seed frames, candidate request to first delivered handler. */
+				say("rear switch timeline: sensor=%u decision_ms=%.1f close_ms=%.1f open_select_ms=%.1f "
+				    "seed_frames=%u candidate_to_handler_ms=%.1f",
+				    f->sensor,
+				    switch_candidate_at ? elapsed_ms(switch_close_began, switch_candidate_at) : 0,
+				    switch_close_ms, switch_open_ms, seed_frames,
+				    switch_candidate_at ? elapsed_ms(mach_absolute_time(), switch_candidate_at) : 0);
 				switch_gap_pending=false;
 			}
 		}
