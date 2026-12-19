@@ -1,0 +1,45 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -1924,4 +1924,18 @@
+ #endif /* XNU_MONITOR */
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++/*
++ * PLJ110 segmented8g advertises only the high RAM window in /chosen.
++ * The reserved ramoops DRAM below it (plj110/shim/config.h) still needs
++ * Normal-NC for WCOMB aliases. Never extend managed RAM or change MMIO.
++ */
++static inline bool
++plj110_ramoops_wcomb_range(pmap_paddr_t start, pmap_paddr_t end)
++{
++	return gPhysBase == 0x100000000ULL && start >= 0xaec00000ULL &&
++	       end > start && end <= 0xaef10000ULL;
++}
++#endif
++
+ vm_map_address_t
+ pmap_map_bd_with_options(
+@@ -1956,4 +1970,11 @@
+ 	switch (options & PMAP_MAP_BD_MASK) {
+ 	case PMAP_MAP_BD_WCOMB:
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++		if (plj110_ramoops_wcomb_range(start, end)) {
++			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) |
++			    ARM_PTE_SH(SH_OUTER_MEMORY);
++			break;
++		}
++#endif
+ 		if (is_dram_addr(start)) {
+ 			mem_attr = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);
+@@ -6144,4 +6165,11 @@
+ 		break;
+ 	case VM_WIMG_WCOMB:
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++		if (plj110_ramoops_wcomb_range(pa, pa + PAGE_SIZE)) {
++			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB) |
++			    ARM_PTE_SH(SH_OUTER_MEMORY) | ARM_PTE_NX | ARM_PTE_PNX;
++			break;
++		}
++#endif
+ 		if (is_dram_addr(pa)) {
+ 			pte = ARM_PTE_ATTRINDX(CACHE_ATTRINDX_WRITECOMB);

@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>com.x9.microphone</string>
-<key>CFBundleName</key><string>X9Microphone</string>
-<key>CFBundleExecutable</key><string>X9Microphone</string>
+<key>CFBundleIdentifier</key><string>com.plj110.microphone</string>
+<key>CFBundleName</key><string>PLJ110Microphone</string>
+<key>CFBundleExecutable</key><string>PLJ110Microphone</string>
 <key>CFBundlePackageType</key><string>BNDL</string>
 <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
 <key>CFBundleVersion</key><string>1</string>
@@ -13,6 +13,6 @@
 <array><string>0A73C059-1D1F-4E57-B197-BBF8A2C84873</string></array>
 </dict>
 <key>CFPlugInFactories</key><dict>
-<key>0A73C059-1D1F-4E57-B197-BBF8A2C84873</key><string>X9Microphone_Create</string>
+<key>0A73C059-1D1F-4E57-B197-BBF8A2C84873</key><string>PLJ110Microphone_Create</string>
 </dict>
 </dict></plist>

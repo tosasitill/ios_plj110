@@ -1,15 +1,15 @@
-#ifndef X9_HEIF_NATIVE_H
-#define X9_HEIF_NATIVE_H
+#ifndef PLJ110_HEIF_NATIVE_H
+#define PLJ110_HEIF_NATIVE_H
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
 #include "heif_compositor.h"
-enum x9_heif_source_color_policy {
-    X9_HEIF_USE_ICC_IF_PRESENT = 1,
-    X9_HEIF_USE_NCLX = 2
+enum plj110_heif_source_color_policy {
+    PLJ110_HEIF_USE_ICC_IF_PRESENT = 1,
+    PLJ110_HEIF_USE_NCLX = 2
 };
-enum x9_heif_graph_color_policy {
-    X9_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL = 1,
-    X9_HEIF_GRAPH_COLOR_PER_ITEM = 2
+enum plj110_heif_graph_color_policy {
+    PLJ110_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL = 1,
+    PLJ110_HEIF_GRAPH_COLOR_PER_ITEM = 2
 };
 /* Native coded-item decode -> explicit native pixel-transfer working RGB ->
  * derived packed composition. No default working color space: working_rgb_icc
@@ -69,9 +69,9 @@ enum x9_heif_graph_color_policy {
  * real UsingHardware checks remain mandatory. file/working ICC must not mutate
  * during the call. Returned metadata/profile/pixels have owned bytes, not
  * borrowed NoCopy CFData storage. Outputs are NULL on failure. */
-__attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImage(
+__attribute__((visibility("default"))) OSStatus PLJ110HEIFCopyHardwareImage(
     CFDataRef file, uint32_t item_id, CFDataRef working_rgb_icc,
-    enum x9_heif_source_color_policy source_policy,
+    enum plj110_heif_source_color_policy source_policy,
     CVPixelBufferRef *image, CFDictionaryRef *info);
 /* Explicit fractional-clap rasterization, with the same mandatory hardware
  * source checks and output ABI as above. EXACT_SAMPLES preserves the original
@@ -92,9 +92,9 @@ __attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImage(
  * this limit. VT/decoder/driver storage is separate, and allocation can fail
  * below the budget. Applies to exact-copy plans too; the original entrypoint
  * explicitly passes its unchanged256MiB budget. */
-__attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImageWithOptions(
+__attribute__((visibility("default"))) OSStatus PLJ110HEIFCopyHardwareImageWithOptions(
     CFDataRef file, uint32_t item_id, CFDataRef working_rgb_icc,
-    enum x9_heif_source_color_policy, enum x9_heif_clap_policy, uint64_t raster_budget,
+    enum plj110_heif_source_color_policy, enum plj110_heif_clap_policy, uint64_t raster_budget,
     CVPixelBufferRef *image, CFDictionaryRef *info);
 /* Explicit resampling intermediate, WITHOUT changing the final working ICC.
  * NULL intermediate_rgb_icc is exactly the WithOptions behavior. A non-NULL
@@ -115,9 +115,9 @@ __attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImageWithOptio
  * unsupported cases/hardware gates and heap-budget semantics are unchanged.
  * This does not certify arbitrary LUT support, gamut/HDR effects or hardware
  * completion without runtime evidence. Existing entrypoints retain their ABI. */
-__attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImageWithIntermediateICC(
+__attribute__((visibility("default"))) OSStatus PLJ110HEIFCopyHardwareImageWithIntermediateICC(
     CFDataRef file, uint32_t item_id, CFDataRef working_rgb_icc, CFDataRef intermediate_rgb_icc,
-    enum x9_heif_source_color_policy, enum x9_heif_clap_policy, uint64_t raster_budget,
+    enum plj110_heif_source_color_policy, enum plj110_heif_clap_policy, uint64_t raster_budget,
     CVPixelBufferRef *image, CFDictionaryRef *info);
 /* Explicit graph color interpretation. INHERIT_IDENTICAL is EXACTLY the
  * existing entrypoints' behavior: missing child colr inherits its ancestor,
@@ -139,9 +139,9 @@ __attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImageWithInter
  * gates of WithIntermediateICC remain. Runtime color/HDR support and full
  * mixed-derived HEIF semantics are not certified by this explicit renderer.
  * Existing exports retain their ABI and always select INHERIT_IDENTICAL. */
-__attribute__((visibility("default"))) OSStatus X9HEIFCopyHardwareImageWithColorOptions(
+__attribute__((visibility("default"))) OSStatus PLJ110HEIFCopyHardwareImageWithColorOptions(
     CFDataRef file, uint32_t item_id, CFDataRef working_rgb_icc, CFDataRef intermediate_rgb_icc,
-    enum x9_heif_source_color_policy, enum x9_heif_graph_color_policy,
-    enum x9_heif_clap_policy, uint64_t raster_budget,
+    enum plj110_heif_source_color_policy, enum plj110_heif_graph_color_policy,
+    enum plj110_heif_clap_policy, uint64_t raster_budget,
     CVPixelBufferRef *image, CFDictionaryRef *info);
 #endif

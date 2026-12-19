@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 #import "pool27.h"
 
-@implementation X9InputPool27 {
+@implementation PLJ110InputPool27 {
     CVPixelBufferPoolRef _pool;
     NSDictionary *_limits;
     id _observation;

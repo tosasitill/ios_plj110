@@ -6,10 +6,10 @@
 static void check(const struct mode *m)
 {
     struct hakios_camera_frame peek = test_frame_header(m);
-    assert(x9_camera_valid_frame(&peek, m->sensor));
+    assert(plj110_camera_valid_frame(&peek, m->sensor));
     size_t bytes = sizeof(peek) + (size_t)peek.stride * peek.height;
     struct hakios_camera_frame f = peek;
-#define ACCEPT(seq, sof, done) x9_camera_valid_packet(&f, &peek, m->sensor, bytes, seq, sof, done)
+#define ACCEPT(seq, sof, done) plj110_camera_valid_packet(&f, &peek, m->sensor, bytes, seq, sof, done)
     /* A non-consuming peek may be read back exactly. After a lens change,
      * sequence numbering restarts but the last output clocks still apply. */
     assert(ACCEPT(0, 0, 0));
@@ -17,7 +17,7 @@ static void check(const struct mode *m)
     assert(!ACCEPT(0, 100, 109));
     assert(!ACCEPT(0, 99, 110));
     assert(!ACCEPT(7, 0, 0));
-    assert(!x9_camera_valid_packet(&f, &peek, m->sensor, bytes - 1, 0, 0, 0));
+    assert(!plj110_camera_valid_packet(&f, &peek, m->sensor, bytes - 1, 0, 0, 0));
     f.sequence = 6;
     assert(!ACCEPT(0, 0, 0));
     f = peek; f.time++;

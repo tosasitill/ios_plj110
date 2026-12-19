@@ -1,6 +1,6 @@
 /* Check the exact HAL selector and callback against a synthetic cursor on
  * the real 65,536-frame shared ring. No Initialize, StartIO or physical IO. */
-#include "X9AudioPlugIn.c"
+#include "PLJ110AudioPlugIn.c"
 #include <assert.h>
 
 static UInt32 word(AudioServerPlugInDriverRef d, AudioObjectPropertySelector key,
@@ -15,22 +15,22 @@ static UInt32 word(AudioServerPlugInDriverRef d, AudioObjectPropertySelector key
 
 int main(void)
 {
-    AudioServerPlugInDriverRef d=X9Audio_Create(NULL,kAudioServerPlugInTypeUUID);
+    AudioServerPlugInDriverRef d=PLJ110Audio_Create(NULL,kAudioServerPlugInTypeUUID);
     assert(d && *d);
     const UInt32 period=word(d,kAudioDevicePropertyZeroTimeStampPeriod,kAudioObjectPropertyScopeGlobal);
-    assert(period>=10923 && period==16384 && X9_AUDIO_RING==65536);
-    assert(X9_AUDIO_RING_BYTES==262144 && X9_AUDIO_PERIOD==480 && X9_AUDIO_RATE==48000);
+    assert(period>=10923 && period==16384 && PLJ110_AUDIO_RING==65536);
+    assert(PLJ110_AUDIO_RING_BYTES==262144 && PLJ110_AUDIO_PERIOD==480 && PLJ110_AUDIO_RATE==48000);
     const uint64_t origin=UINT64_C(9000000000);
-    X9AudioControl page={
-        .magic=X9_AUDIO_MAGIC, .version=X9_AUDIO_VERSION, .rate=X9_AUDIO_RATE,
-        .channels=X9_AUDIO_CHANNELS, .period_frames=X9_AUDIO_PERIOD, .ring_frames=X9_AUDIO_RING,
-        .ticks_per_frame_q32=(1000000000ULL<<32)/X9_AUDIO_RATE,
-        .state=X9AudioReady|X9AudioRunning, .generation=11,
+    PLJ110AudioControl page={
+        .magic=PLJ110_AUDIO_MAGIC, .version=PLJ110_AUDIO_VERSION, .rate=PLJ110_AUDIO_RATE,
+        .channels=PLJ110_AUDIO_CHANNELS, .period_frames=PLJ110_AUDIO_PERIOD, .ring_frames=PLJ110_AUDIO_RING,
+        .ticks_per_frame_q32=(1000000000ULL<<32)/PLJ110_AUDIO_RATE,
+        .state=PLJ110AudioReady|PLJ110AudioRunning, .generation=11,
     };
     gControl=&page; gIoUsers=1; gGeneration=page.generation;
     gClients[0].id=5; gClients[0].used=gClients[0].running=true;
     gActiveTicks=page.ticks_per_frame_q32;
-    for(UInt32 lead=X9_AUDIO_PREFILL_MIN;lead<=X9_AUDIO_PREFILL_MAX;lead+=X9_AUDIO_PERIOD){
+    for(UInt32 lead=PLJ110_AUDIO_PREFILL_MIN;lead<=PLJ110_AUDIO_PREFILL_MAX;lead+=PLJ110_AUDIO_PERIOD){
         page.lead_frames=lead;
         page.out_anchor_host=gActiveAnchor=origin+(uint64_t)(((__uint128_t)lead*gActiveTicks)>>32);
         assert(word(d,kAudioDevicePropertyLatency,kAudioObjectPropertyScopeOutput)==lead);
@@ -38,7 +38,7 @@ int main(void)
         Float64 sample=0;
         UInt64 host=0,seed=0;
         unsigned changes=0;
-        for(uint64_t f=0;f<=2*X9_AUDIO_RING;f++){
+        for(uint64_t f=0;f<=2*PLJ110_AUDIO_RING;f++){
             page.out_frames=page.out_queued=f;
             assert((*d)->GetZeroTimeStamp(d,kDevice,5,&sample,&host,&seed)==0);
             if(sample!=changes*period)++changes;

@@ -21,7 +21,7 @@
 #include "hevc_bitstream.h"
 #include "vt_decoder.h"
 #include "vt_image_metadata.h"
-#include "../kernel/src/bsd/dev/x9_vdec.h"
+#include "../kernel/src/bsd/dev/plj110_vdec.h"
 
 typedef struct OpaqueCMBaseObject *Base;
 typedef const void *ClassID;
@@ -82,11 +82,11 @@ struct state {
     void *session;
     uint64_t generation, native_session, next_token;
     uint32_t max_pending, pending_count;
-    struct pending_frame pending[X9_VDEC_MAX_PENDING];
+    struct pending_frame pending[PLJ110_VDEC_MAX_PENDING];
     CFDataRef hvcc;
-    struct x9_hevc_config config;
-    struct x9_hevc_hdr_sequence hdr_sequence;
-    struct x9_hevc_poc_sequence poc_sequence;
+    struct plj110_hevc_config config;
+    struct plj110_hevc_hdr_sequence hdr_sequence;
+    struct plj110_hevc_poc_sequence poc_sequence;
     uint64_t last_output_clvs;
     int32_t last_output_poc;
     struct hdr_source_history hdr_sources;
@@ -96,25 +96,25 @@ static CFStringRef symbol_key(const char *name)
     CFStringRef *key = dlsym(RTLD_DEFAULT, name);
     return key ? *key : NULL;
 }
-static int hardware_status(int fd, struct x9_vdec_status *s)
+static int hardware_status(int fd, struct plj110_vdec_status *s)
 {
     memset(s, 0, sizeof(*s));
-    return ioctl(fd, X9_VDEC_GET_STATUS, s) == 0 && s->version == X9_VDEC_VERSION &&
-        s->mode == 2 && s->ready == 1 && s->prerequisites == X9_VDEC_REQUIRED &&
-        s->generation && (s->profiles & X9_VDEC_MAIN) &&
-        !(s->profiles & ~(X9_VDEC_MAIN | X9_VDEC_MAIN10)) && s->max_width && s->max_height &&
-        s->max_width <= X9_HEVC_MAX_DIM && s->max_height <= X9_HEVC_MAX_DIM;
+    return ioctl(fd, PLJ110_VDEC_GET_STATUS, s) == 0 && s->version == PLJ110_VDEC_VERSION &&
+        s->mode == 2 && s->ready == 1 && s->prerequisites == PLJ110_VDEC_REQUIRED &&
+        s->generation && (s->profiles & PLJ110_VDEC_MAIN) &&
+        !(s->profiles & ~(PLJ110_VDEC_MAIN | PLJ110_VDEC_MAIN10)) && s->max_width && s->max_height &&
+        s->max_width <= PLJ110_HEVC_MAX_DIM && s->max_height <= PLJ110_HEVC_MAX_DIM;
 }
-static int hardware_sessions(int fd, const struct x9_vdec_status *s,
-                             struct x9_vdec_capabilities *c)
+static int hardware_sessions(int fd, const struct plj110_vdec_status *s,
+                             struct plj110_vdec_capabilities *c)
 {
     memset(c, 0, sizeof(*c));
-    return ioctl(fd, X9_VDEC_GET_CAPABILITIES, c) == 0 &&
-        c->version == X9_VDEC_VERSION && !c->reserved && c->generation == s->generation &&
-        c->capabilities == X9_VDEC_SESSION_DELIVERY_REQUIRED &&
-        c->max_pending && c->max_pending <= X9_VDEC_MAX_PENDING;
+    return ioctl(fd, PLJ110_VDEC_GET_CAPABILITIES, c) == 0 &&
+        c->version == PLJ110_VDEC_VERSION && !c->reserved && c->generation == s->generation &&
+        c->capabilities == PLJ110_VDEC_SESSION_DELIVERY_REQUIRED &&
+        c->max_pending && c->max_pending <= PLJ110_VDEC_MAX_PENDING;
 }
-static CFDataRef configuration(CMVideoFormatDescriptionRef format, struct x9_hevc_config *c)
+static CFDataRef configuration(CMVideoFormatDescriptionRef format, struct plj110_hevc_config *c)
 {
     if (!format || CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video ||
         CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_HEVC) return NULL;
@@ -123,7 +123,7 @@ static CFDataRef configuration(CMVideoFormatDescriptionRef format, struct x9_hev
     if (!atoms || CFGetTypeID(atoms) != CFDictionaryGetTypeID()) return NULL;
     CFTypeRef data = CFDictionaryGetValue(atoms, CFSTR("hvcC"));
     if (!data || CFGetTypeID(data) != CFDataGetTypeID() ||
-        x9_hevc_config_parse(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data), c)) return NULL;
+        plj110_hevc_config_parse(CFDataGetBytePtr(data), (size_t)CFDataGetLength(data), c)) return NULL;
     CMVideoDimensions d = CMVideoFormatDescriptionGetDimensions(format);
     if (d.width != (int32_t)c->width || d.height != (int32_t)c->height) return NULL;
     return data;
@@ -159,7 +159,7 @@ static void finalize(Base object)
 static CFStringRef debug_description(Base object)
 {
     (void)object;
-    return CFRetain(CFSTR("X9 VCP HEVC native-session decoder (hardware gated)"));
+    return CFRetain(CFSTR("PLJ110 VCP HEVC native-session decoder (hardware gated)"));
 }
 static OSStatus copy_property(Base object, CFStringRef key, CFAllocatorRef allocator, void *out)
 {
@@ -169,15 +169,15 @@ static OSStatus copy_property(Base object, CFStringRef key, CFAllocatorRef alloc
     if (!CFEqual(key, using_hardware_key))
         return kVTPropertyNotSupportedErr;
     struct state *s = storage(object);
-    struct x9_vdec_status status;
-    struct x9_vdec_capabilities caps;
+    struct plj110_vdec_status status;
+    struct plj110_vdec_capabilities caps;
     pthread_mutex_lock(&s->lock);
     Boolean ready = !s->invalid && s->fd >= 0 && hardware_status(s->fd, &status) &&
                     status.generation == s->generation && hardware_sessions(s->fd, &status, &caps);
     *(CFTypeRef *)out = CFRetain(ready ? kCFBooleanTrue : kCFBooleanFalse);
     if (ready) { static int logged;
         if (!__atomic_exchange_n(&logged, 1, __ATOMIC_RELAXED))
-            fprintf(stderr, "X9 HEVC: UsingHardware=true profiles=0x%x generation=%llu\n",
+            fprintf(stderr, "PLJ110 HEVC: UsingHardware=true profiles=0x%x generation=%llu\n",
                     status.profiles, status.generation); }
     pthread_mutex_unlock(&s->lock);
     return noErr;
@@ -203,16 +203,16 @@ static OSStatus supported(Base object, CFDictionaryRef *out)
 static OSStatus start(Base object, void *session, CMVideoFormatDescriptionRef format)
 {
     struct state *s = storage(object);
-    struct x9_hevc_config c;
+    struct plj110_hevc_config c;
     CFDataRef data = configuration(format, &c);
     if (!session || !data) return kVTVideoDecoderUnsupportedDataFormatErr;
     pthread_mutex_lock(&s->lock);
     OSStatus e = kVTVideoDecoderNotAvailableNowErr;
-    struct x9_vdec_status status;
-    struct x9_vdec_capabilities caps;
+    struct plj110_vdec_status status;
+    struct plj110_vdec_capabilities caps;
     int fd = -1;
     if (s->invalid || s->session) { e = kVTInvalidSessionErr; goto done; }
-    fd = open(X9_VDEC_DEVICE, O_RDWR | O_CLOEXEC);
+    fd = open(PLJ110_VDEC_DEVICE, O_RDWR | O_CLOEXEC);
     if (fd < 0 || !hardware_status(fd, &status) || !hardware_sessions(fd, &status, &caps)) goto done;
     if (!(status.profiles & (1u << c.decoder_profile)) || c.coded_width > status.max_width ||
         c.coded_height > status.max_height || c.max_dpb > caps.max_pending) {
@@ -243,10 +243,10 @@ static OSStatus start(Base object, void *session, CMVideoFormatDescriptionRef fo
     if (!e) {
         s->hvcc = CFDataCreateCopy(NULL, data);
         if (!s->hvcc) { e = kVTAllocationFailedErr; goto done; }
-        struct x9_vdec_session native = { .version = X9_VDEC_VERSION,
+        struct plj110_vdec_session native = { .version = PLJ110_VDEC_VERSION,
             .generation = status.generation, .config_bytes = (uint32_t)CFDataGetLength(s->hvcc),
             .config_address = (uint64_t)(uintptr_t)CFDataGetBytePtr(s->hvcc) };
-        if (ioctl(fd, X9_VDEC_SESSION_CREATE, &native) || !native.session) {
+        if (ioctl(fd, PLJ110_VDEC_SESSION_CREATE, &native) || !native.session) {
             CFRelease(s->hvcc); s->hvcc = NULL;
             e = kVTVideoDecoderNotAvailableNowErr; goto done;
         }
@@ -266,7 +266,7 @@ done:
 static Boolean accept(Base object, CMVideoFormatDescriptionRef format)
 {
     struct state *s = storage(object);
-    struct x9_hevc_config c;
+    struct plj110_hevc_config c;
     CFDataRef data = configuration(format, &c);
     pthread_mutex_lock(&s->lock);
     Boolean yes = !s->invalid && s->fd >= 0 && s->native_session &&
@@ -275,13 +275,13 @@ static Boolean accept(Base object, CMVideoFormatDescriptionRef format)
     return yes; /* changed sets require a new native codec/DPB, not a host reset */
 }
 static OSStatus finish(Base object);
-static OSStatus pixel_buffer(const struct x9_vdec_picture *r, const uint8_t *raw,
+static OSStatus pixel_buffer(const struct plj110_vdec_picture *r, const uint8_t *raw,
                             CMVideoFormatDescriptionRef description, CVPixelBufferRef *out)
 {
-    OSType format = r->format == X9_VDEC_P010 ?
-        (r->flags & X9_VDEC_FULL_RANGE ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange :
+    OSType format = r->format == PLJ110_VDEC_P010 ?
+        (r->flags & PLJ110_VDEC_FULL_RANGE ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange :
                                        kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange) :
-        (r->flags & X9_VDEC_FULL_RANGE ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange :
+        (r->flags & PLJ110_VDEC_FULL_RANGE ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange :
                                        kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
     CFDictionaryRef empty = CFDictionaryCreate(NULL, NULL, NULL, 0,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
@@ -296,7 +296,7 @@ static OSStatus pixel_buffer(const struct x9_vdec_picture *r, const uint8_t *raw
     if (e) return e;
     e = CVPixelBufferLockBaseAddress(*out, 0);
     if (e) { CVPixelBufferRelease(*out); *out = NULL; return e; }
-    size_t row = r->width * (r->format == X9_VDEC_P010 ? 2 : 1), offset = 0;
+    size_t row = r->width * (r->format == PLJ110_VDEC_P010 ? 2 : 1), offset = 0;
     if (CVPixelBufferGetPlaneCount(*out) != 2 || !CVPixelBufferGetIOSurface(*out)) e = kVTVideoDecoderBadDataErr;
     for (unsigned plane = 0; plane < 2 && !e; plane++) {
         uint8_t *dst = CVPixelBufferGetBaseAddressOfPlane(*out, plane);
@@ -311,7 +311,7 @@ static OSStatus pixel_buffer(const struct x9_vdec_picture *r, const uint8_t *raw
     }
     OSStatus unlock = CVPixelBufferUnlockBaseAddress(*out, 0);
     if (!e) e = unlock;
-    if (!e) e = x9_hevc_attach_image_metadata(description, *out);
+    if (!e) e = plj110_hevc_attach_image_metadata(description, *out);
     if (e) { CVPixelBufferRelease(*out); *out = NULL; }
     return e;
 }
@@ -355,13 +355,13 @@ static OSStatus factory(void *identifier, CFAllocatorRef allocator, Base *out)
 /* Registration affects only this process. Ordinary VT selection is permitted
  * only after the actual native status and PEEK/ACK session capability checks.
  * An absent/transient provider is not cached as a permanent registration. */
-__attribute__((visibility("default"))) OSStatus X9HEVCRegisterDecoder(void)
+__attribute__((visibility("default"))) OSStatus PLJ110HEVCRegisterDecoder(void)
 {
     pthread_mutex_lock(&registration_lock);
     OSStatus e = kVTVideoDecoderNotAvailableNowErr;
-    int fd = open(X9_VDEC_DEVICE, O_RDONLY | O_CLOEXEC);
-    struct x9_vdec_status status;
-    struct x9_vdec_capabilities caps;
+    int fd = open(PLJ110_VDEC_DEVICE, O_RDONLY | O_CLOEXEC);
+    struct plj110_vdec_status status;
+    struct plj110_vdec_capabilities caps;
     if (fd < 0 || !hardware_status(fd, &status) || !hardware_sessions(fd, &status, &caps)) goto done;
     if (registered) { e = noErr; goto done; }
     create_object = dlsym(RTLD_DEFAULT, "CMDerivedObjectCreate");
@@ -379,14 +379,14 @@ __attribute__((visibility("default"))) OSStatus X9HEVCRegisterDecoder(void)
         e = kVTVideoDecoderUnsupportedDataFormatErr; goto done;
     }
     const void *keys[] = { hardware_key, CFSTR("CMClassImplementationID") };
-    const void *values[] = { kCFBooleanTrue, CFSTR(X9_HEVC_IMPLEMENTATION) };
+    const void *values[] = { kCFBooleanTrue, CFSTR(PLJ110_HEVC_IMPLEMENTATION) };
     CFDictionaryRef info = CFDictionaryCreate(NULL, keys, values, 2,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (!info) { e = kVTAllocationFailedErr; goto done; }
     e = register_decoder(kCMVideoCodecType_HEVC, info, (void *)factory);
     CFRelease(info);
     if (!e) { registered = true;
-        fprintf(stderr, "X9 HEVC: VT decoder registered profiles=0x%x max=%ux%u generation=%llu UsingHardware=pending-session\n",
+        fprintf(stderr, "PLJ110 HEVC: VT decoder registered profiles=0x%x max=%ux%u generation=%llu UsingHardware=pending-session\n",
                 status.profiles, status.max_width, status.max_height, status.generation); }
 done:
     if (fd >= 0) close(fd);
@@ -396,9 +396,9 @@ done:
 /* Framework dependencies have been loaded before this initializer. Avoid an
  * asynchronous worker racing the first VT session; registration failure leaves
  * the stock route unchanged. This does not replace CMPhoto/ImageIO parsers. */
-__attribute__((constructor)) static void x9_hevc_load(void)
+__attribute__((constructor)) static void plj110_hevc_load(void)
 {
-    OSStatus e = X9HEVCRegisterDecoder();
-    fprintf(stderr, "X9 HEVC: local VT registration status=%d (native capabilities required)\n",
+    OSStatus e = PLJ110HEVCRegisterDecoder();
+    fprintf(stderr, "PLJ110 HEVC: local VT registration status=%d (native capabilities required)\n",
             (int)e);
 }

@@ -1,0 +1,108 @@
+--- a/bsd/kern/plj110_amfi.c
++++ b/bsd/kern/plj110_amfi.c
+@@ -413,7 +413,7 @@
+ extern int plj110_arg(const char *name, int def);
+ 
+ static int
+-plj110_sandbox_container_path(struct proc *caller, user_addr_t arg)
++plj110_sandbox_container_query(user_addr_t arg, proc_t caller, uint64_t *expected)
+ {
+ 	struct {
+ 		int64_t     pid;
+@@ -432,11 +432,17 @@
+ 	user_addr_t user_stack;
+ 	size_t argslen, len;
+ 	const char *s, *end;
+-	int error;
+-
+-	error = copyin(arg, &args, sizeof(args));
+-	if (error) {
+-		return error;
++	int error = 0;
++
++	if (expected) {
++		*expected = 0;
++		args.pid = proc_pid(caller);
++		args.check_pidversion = 0;
++	} else {
++		error = copyin(arg, &args, sizeof(args));
++		if (error) {
++			return error;
++		}
+ 	}
+ 	p = proc_find((int)args.pid);
+ 	if (p == PROC_NULL || (args.check_pidversion &&
+@@ -508,6 +514,10 @@
+ 		    strncmp(s, PLJ110_SANDBOX_CONTAINER_VAR, prefix_len) == 0) {
+ 			s += prefix_len;
+ 			len -= prefix_len;
++			if (expected) {
++				*expected = 1;
++				break;
++			}
+ 			plj110_sandbox_container_len = len;
+ 			error = len < args.size ?
+ 			    copyout(s, args.buffer, len + 1) : ENAMETOOLONG;
+@@ -522,7 +532,7 @@
+ 	 * aborted on initFileURLWithPath:nil and downloads said "storage not
+ 	 * available"; on error it asks LaunchServices instead. plj110_sbcont=0 keeps
+ 	 * the old answer. */
+-	if (error == 0 && plj110_sandbox_container_len == 0 &&
++	if (!expected && error == 0 && plj110_sandbox_container_len == 0 &&
+ 	    plj110_arg("plj110_sbcont", 1) == 1) {
+ 		error = ENOENT;
+ 	}
+@@ -630,22 +640,28 @@
+ extern int plj110_root_rw_state[3];
+ 
+ static int
+-plj110_init_container_expected(proc_t process, user_addr_t arg)
++plj110_sandbox_container_expected(proc_t process, user_addr_t arg)
+ {
+ 	user_addr_t outputs[2];
+-	const uint64_t no_container = 0;
+-
+-	if (proc_pid(process) != 1 || plj110_root_rw_state[2] != 0) {
++	uint64_t values[2] = { 0, 0 };
++
++	if (plj110_root_rw_state[2] != 0) {
+ 		return ENOENT;
+ 	}
+ 	int error = copyin(arg, outputs, sizeof(outputs));
+ 	if (!error && (!outputs[0] || !outputs[1])) {
+ 		error = EFAULT;
+ 	}
++	if (!error && proc_pid(process) != 1) {
++		error = plj110_sandbox_container_query(USER_ADDR_NULL, process, &values[0]);
++	}
+ 	for (unsigned int index = 0; !error && index < 2; index++) {
+-		error = copyout(&no_container, outputs[index], sizeof(no_container));
+-	}
+-	printf("PLJ110 init: container expected query errno=%d\n", error);
++		error = copyout(&values[index], outputs[index], sizeof(values[index]));
++	}
++	if (proc_pid(process) <= 8) {
++		printf("PLJ110 container query: pid=%d expected=%llu errno=%d\n",
++		    proc_pid(process), values[0], error);
++	}
+ 	return error;
+ }
+ 
+@@ -666,7 +682,7 @@
+ 	}
+ 	plj110_sandbox_container_len = 0;
+ 	if (call == PLJ110_SANDBOX_CONTAINER_PATH) {
+-		ret = plj110_sandbox_container_path(p, arg);
++		ret = plj110_sandbox_container_query(arg, p, NULL);
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		return ret;
+ 	}
+@@ -697,7 +713,7 @@
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		break;
+ 	case 0x43:
+-		ret = plj110_init_container_expected(p, arg);
++		ret = plj110_sandbox_container_expected(p, arg);
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		break;
+ 	case 2:         /* sandbox_check */

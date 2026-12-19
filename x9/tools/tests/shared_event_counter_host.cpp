@@ -80,14 +80,14 @@ struct IOBufferMemoryDescriptor : OSObject {
 	}
 };
 
-#include "../../kernel/src/iokit/Kernel/arm/SweetSharedEventCounter.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SharedEventCounter.inc"
 
 int main()
 {
 	failPage = true;
-	assert(!SweetSharedEventCounter::make() && sweet_event_counter_objects == 0);
+	assert(!PLJ110SharedEventCounter::make() && plj110_event_counter_objects == 0);
 	failPage = false;
-	auto event = SweetSharedEventCounter::make();
+	auto event = PLJ110SharedEventCounter::make();
 	assert(event && event->value() == 0);
 	assert(!event->mapReadOnly(nullptr) && !event->mapReadOnly(kernel_task));
 	int client;
@@ -108,10 +108,10 @@ int main()
 	map->release();
 	event->release();
 
-	SweetSharedEventCounter *held[kSweetEventCounterLimit];
-	for (auto &e : held) { e = SweetSharedEventCounter::make(); assert(e); }
-	assert(!SweetSharedEventCounter::make());
+	PLJ110SharedEventCounter *held[kSweetEventCounterLimit];
+	for (auto &e : held) { e = PLJ110SharedEventCounter::make(); assert(e); }
+	assert(!PLJ110SharedEventCounter::make());
 	for (auto e : held) e->release();
-	assert(sweet_event_counter_objects == 0);
+	assert(plj110_event_counter_objects == 0);
 	return 0;
 }

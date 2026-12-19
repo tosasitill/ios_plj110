@@ -5,7 +5,7 @@ The A image died at 168 s with backboardd's per-client budget full of
 blocks nothing had placed in for minutes (kernel LIVE old30s 649 MiB):
 the sub-allocator's leave-one rule kept each pool's last empty block
 for the process's life. The cure lives in the metal2vulkan patch
-series (0105-x9-heap-aging.patch): kept empty blocks idle for
+series (0105-plj110-heap-aging.patch): kept empty blocks idle for
 AGED_EMPTY_FOR (30 s, the kernel old30s age) are returned even the
 last one — swept bounded as a block is made in place(), drained
 unbounded from the room keeper, and counted as FreeCause::KeptAged in
@@ -22,7 +22,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-PATCH = ROOT / 'x9/build/third_party/metal2vulkan-963f/0105-x9-heap-aging.patch'
+PATCH = ROOT / 'x9/build/third_party/metal2vulkan-963f/0105-plj110-heap-aging.patch'
 BUILD = ROOT / 'x9/build/scripts/build-general-metal.py'
 
 
@@ -40,9 +40,9 @@ class HeapAgingPatchTests(unittest.TestCase):
         """build-general-metal.py applies 0105 after 0104, so the stamp
         covers it and a stale runtime source is refused."""
         build = BUILD.read_text()
-        self.assertIn("'0105-x9-heap-aging.patch'", build)
+        self.assertIn("'0105-plj110-heap-aging.patch'", build)
         self.assertLess(build.index("'0104-refresh-host-test-fixtures.patch'"),
-                        build.index("'0105-x9-heap-aging.patch'"))
+                        build.index("'0105-plj110-heap-aging.patch'"))
 
     def test_aged_horizon_is_the_kernel_old_age(self):
         """30 s, aligned with the kernel LIVE old30s age so both layers

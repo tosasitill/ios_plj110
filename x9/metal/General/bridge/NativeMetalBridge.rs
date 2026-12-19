@@ -11,12 +11,12 @@
 #[path = "NativeMetalObjects.rs"]
 pub mod objects;
 
-// NativeMetal V2 (x9/metal/NativeV2/rust/x9nm-ffi): linked through this staticlib so the bundle
-// carries one Rust runtime; its x9nm_* exports are selected at run time by x9_metal_native=1.
-// The archive build of the legacy line (build-general-metal.py --archive, cfg x9_legacy_archive)
+// NativeMetal V2 (x9/metal/NativeV2/rust/plj110nm-ffi): linked through this staticlib so the bundle
+// carries one Rust runtime; its plj110nm_* exports are selected at run time by plj110_metal_native=1.
+// The archive build of the legacy line (build-general-metal.py --archive, cfg plj110_legacy_archive)
 // carries no NativeMetal V2 at all.
-#[cfg(not(x9_legacy_archive))]
-extern crate x9nm_ffi;
+#[cfg(not(plj110_legacy_archive))]
+extern crate plj110nm_ffi;
 
 use metal2vulkan::metal::{PixelFormat, PrimitiveType, TextureUsage};
 use metal2vulkan::pipeline::{ColorAttachmentDescriptor, RenderPipelineDescriptor, StageSource};
@@ -24,7 +24,7 @@ use metal2vulkan_runtime::{
     BlitOption, ClearColor, CommandBuffer, CommandBufferStatus, Device, DeviceOptions, HostMemory, LoadAction,
     Origin, PipelineOptions, RenderPassDescriptor, ResourceOptions, Size, StoreAction, TextureDescriptor,
 };
-#[cfg(not(x9_runtime_latest))]
+#[cfg(not(plj110_runtime_latest))]
 use metal2vulkan_runtime::MetalLevel;
 use std::ffi::{c_char, c_void, CStr};
 use std::path::PathBuf;
@@ -91,21 +91,21 @@ fn finish(command_buffer: &CommandBuffer) -> Result<(), String> {
     }
 }
 
-unsafe extern "C" { fn x9_render_submission_cache_atom() -> u64; }
+unsafe extern "C" { fn plj110_render_submission_cache_atom() -> u64; }
 fn open(loader: &CStr, cache: &CStr) -> Result<Device, String> {
     let mut options = DeviceOptions::default();
     // The native service advertises this only with the synchronous execution
     // engine and explicit pre/post cache ownership. Never infer snooping from
     // a GPU model, a loader filename or a Vulkan memory property's absence.
-    let atom = unsafe { x9_render_submission_cache_atom() };
+    let atom = unsafe { plj110_render_submission_cache_atom() };
     let atom = std::num::NonZeroU64::new(atom)
         .ok_or_else(|| "native submission cache-ownership contract unavailable".to_string())?;
     if atom.get() != 256 { return Err("unexpected native cache atom".into()); }
-    // SAFETY: negotiated from the same X9 service used by the only native ICD.
+    // SAFETY: negotiated from the same PLJ110 service used by the only native ICD.
     options = unsafe { options.with_submission_cache_ownership(atom) };
     options.loader = Some(PathBuf::from(loader.to_string_lossy().into_owned()));
     // No macOS release names this host; answer as the newest measured Metal.
-    #[cfg(not(x9_runtime_latest))]
+    #[cfg(not(plj110_runtime_latest))]
     { options.metal_level = Some(MetalLevel::NEWEST); }
     options.shader_cache = metal2vulkan_runtime::ShaderCacheOptions::in_directory(cache.to_string_lossy().into_owned());
     Device::system_default_with(&options).map_err(|e| format!("device: {e:?}"))

@@ -3,7 +3,7 @@
 
 #include "air_to_nir/air_module.hpp"
 #include "air_to_nir/air_to_nir_cabi.h"
-#include "x9nm_compiler.h"
+#include "plj110nm_compiler.h"
 
 #include <memory>
 #include <string>
@@ -143,12 +143,12 @@ struct LoweringResult {
     std::string final_nir_text;  // NIR handed to the Panfrost backend
     std::string disasm_text;     // Panfrost (Valhall) disassembly
     std::vector<uint8_t> binary; // Mali v14 shader binary
-    X9nmReflection reflection{}; // scalar fields; table pointers stay null (see vectors below)
-    std::vector<X9nmBinding> bindings;
-    std::vector<X9nmSysval> sysvals;
-    std::vector<X9nmVarying> varyings;
-    std::vector<X9nmInlineSampler> inline_samplers;
-    std::vector<X9nmFuncConstInfo> func_constants;
+    PLJ110NmReflection reflection{}; // scalar fields; table pointers stay null (see vectors below)
+    std::vector<PLJ110NmBinding> bindings;
+    std::vector<PLJ110NmSysval> sysvals;
+    std::vector<PLJ110NmVarying> varyings;
+    std::vector<PLJ110NmInlineSampler> inline_samplers;
+    std::vector<PLJ110NmFuncConstInfo> func_constants;
     std::vector<uint32_t> fau_consts;
     std::vector<uint8_t> varying_layout; // VS: serialized pan_varying_layout
     LoweredReflectionMeta meta;          // frontend metadata (slot-level bindings, io names)
@@ -157,15 +157,15 @@ struct LoweringResult {
 // Mali-specific compile parameters (render state / vertex descriptor) carried with a request.
 struct MaliCompileParams {
     bool has_vertex_descriptor = false;
-    X9nmVertexDescriptor vertex_descriptor{};
-    uint32_t color_formats[X9NMC_MAX_COLOR_TARGETS] = {};
+    PLJ110NmVertexDescriptor vertex_descriptor{};
+    uint32_t color_formats[PLJ110NMC_MAX_COLOR_TARGETS] = {};
     uint32_t depth_format = 0;
     uint32_t stencil_format = 0;
     uint32_t sample_count = 0; // 0: take the raster sample count from the request flags
     bool no_idvs = false;
     std::vector<uint8_t> vs_varying_layout;
     bool is_blend = false; // blend shader: Panfrost is_blend (PanVK pan_compile_inputs.is_blend)
-    bool blend_descriptors = false; // fragment: outputs through blend_pan, descriptors from FAU (X9NMC_FLAG_BLEND_DESCRIPTORS)
+    bool blend_descriptors = false; // fragment: outputs through blend_pan, descriptors from FAU (PLJ110NMC_FLAG_BLEND_DESCRIPTORS)
 };
 
 // Encodes Apple AIR !air.function_constants type strings (e.g. "bool", "uchar4", "uint4",

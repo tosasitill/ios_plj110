@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: APSL-2.0
  * Portions Copyright (c) 1999-2003 Apple Computer, Inc. All Rights Reserved.
  * Copyright (c) 2026 daimile2 and contributors.
- * X9 changes 2026-12-15: adapted QcaBluetooth 986d631 src/qbt_transport.c
+ * PLJ110 changes 2026-12-15: adapted QcaBluetooth 986d631 src/qbt_transport.c
  * provider allocation, control ABI and slot I/O for the MT6653 serial FIFO.
  * No Qualcomm hardware or userland code. See x9/bluetooth/APSL-2.0.txt.
  * Upstream notice:
@@ -40,8 +40,8 @@
 /* One control owner, one kernel pipe, one serial session. All fields except
  * the registration handle are protected by serial_lock. No second byte queue:
  * only the existing worker can claim, translate, drain and finish frames. */
-static kern_ctl_ref x9_sk_ctl;
-static int x9_sk_registered;
+static kern_ctl_ref plj110_sk_ctl;
+static int plj110_sk_registered;
 static struct {
     bool connected, creating, closing, ready;
     uint32_t unit, spec[3], busy;
@@ -60,7 +60,7 @@ static bool sk_peer(proc_t p)
     return id && !strcmp(id,"com.apple.bluetoothd");
 }
 
-static void x9_sk_notify(bool tx)
+static void plj110_sk_notify(bool tx)
 {
     lck_mtx_lock(&serial_lock);
     kern_channel_ring_t ring=tx?sk.txring:sk.rxring;
@@ -76,7 +76,7 @@ static void x9_sk_notify(bool tx)
 
 static void sk_drain_locked(void)
 {
-    while(sk.busy) (void)msleep(&sk.busy,&serial_lock,PZERO,"x9skdrain",NULL);
+    while(sk.busy) (void)msleep(&sk.busy,&serial_lock,PZERO,"plj110skdrain",NULL);
 }
 
 static errno_t bt_sk_pre_connect(kern_nexus_provider_t prov __unused,proc_t p,kern_nexus_t nx,
@@ -99,7 +99,7 @@ static errno_t bt_sk_connected(kern_nexus_provider_t prov __unused,kern_nexus_t 
     bool valid=sk.nexus==nx && !sk.closing && sk.txring && sk.rxring && !io_status();
     if(valid) sk.ready=true;
     lck_mtx_unlock(&serial_lock);
-    printf("X9 BT: UART.SK channel ready=%d\n",valid);
+    printf("PLJ110 BT: UART.SK channel ready=%d\n",valid);
     return valid?0:ENXIO;
 }
 
@@ -221,7 +221,7 @@ static errno_t bt_sk_sync_rx(kern_nexus_provider_t prov __unused,kern_nexus_t nx
         kern_channel_advance_slot(ring,prev);
         if(!serial.logged_rx) {
             serial.logged_rx=true;
-            printf("X9 BT: UART.SK first RX published generation=%u bytes=%u\n",serial.generation,start-serial.rlen);
+            printf("PLJ110 BT: UART.SK first RX published generation=%u bytes=%u\n",serial.generation,start-serial.rlen);
         }
         wake_io();
     }
@@ -290,7 +290,7 @@ static errno_t sk_connect(kern_ctl_ref ref __unused,struct sockaddr_ctl *sac,voi
     sk.unit=sac->sc_unit;
     *info=&sk;
     lck_mtx_unlock(&serial_lock);
-    printf("X9 BT: UART.SK control connected unit=%u pid=%d\n",sac->sc_unit,proc_pid(p));
+    printf("PLJ110 BT: UART.SK control connected unit=%u pid=%d\n",sac->sc_unit,proc_pid(p));
     return 0;
 }
 
@@ -303,7 +303,7 @@ static errno_t sk_disconnect(kern_ctl_ref ref __unused,u_int32_t unit,void *info
     }
     sk.connected=false;
     sk_quiesce_locked();
-    while(sk.creating) (void)msleep(&sk.creating,&serial_lock,PZERO,"x9skclose",NULL);
+    while(sk.creating) (void)msleep(&sk.creating,&serial_lock,PZERO,"plj110skclose",NULL);
     sk_drain_locked();
     /* A late channel callback must not claim a new session's rings. */
     nexus_controller_t ncd=sk.ncd;
@@ -374,7 +374,7 @@ static errno_t sk_setopt(kern_ctl_ref ref __unused,u_int32_t unit,void *info,int
         }
         sk.creating=false;
         wakeup(&sk.creating);
-        printf("X9 BT: UART.SK spec bytes=%u slots=%u/%u errno=%d\n",spec[0],spec[1],spec[2],error);
+        printf("PLJ110 BT: UART.SK spec bytes=%u slots=%u/%u errno=%d\n",spec[0],spec[1],spec[2],error);
     } else error=ENOPROTOOPT;
 out:
     lck_mtx_unlock(&serial_lock);
@@ -414,12 +414,12 @@ int plj110_bt_uart_sk_register(void)
         .ctl_setopt=sk_setopt,.ctl_getopt=sk_getopt,
     };
     strlcpy(reg.ctl_name,"com.apple.uart.sk.bluetooth",sizeof(reg.ctl_name));
-    int error=ctl_register(&reg,&x9_sk_ctl);
+    int error=ctl_register(&reg,&plj110_sk_ctl);
     lck_mtx_lock(&serial_lock);
-    if(!error && !x9_sk_ctl) error=ENXIO;
-    x9_sk_registered=!error;
+    if(!error && !plj110_sk_ctl) error=ENXIO;
+    plj110_sk_registered=!error;
     lck_mtx_unlock(&serial_lock);
-    printf("X9 BT: UART.SK control register errno=%d\n",error);
+    printf("PLJ110 BT: UART.SK control register errno=%d\n",error);
     return error;
 }
 
@@ -428,7 +428,7 @@ static int sk_registered_sysctl SYSCTL_HANDLER_ARGS
 {
 #pragma unused(oidp,arg1,arg2)
     lck_mtx_lock(&serial_lock);
-    int value=x9_sk_registered;
+    int value=plj110_sk_registered;
     lck_mtx_unlock(&serial_lock);
     return SYSCTL_OUT(req,&value,sizeof(value));
 }

@@ -9,8 +9,8 @@ import unittest
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc'
-HEADER = ROOT / 'x9/kernel/src/bsd/dev/x9_sms_storage.h'
+SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc'
+HEADER = ROOT / 'x9/kernel/src/bsd/dev/plj110_sms_storage.h'
 
 
 class SmsPduClassTests(unittest.TestCase):
@@ -23,25 +23,25 @@ class SmsPduClassTests(unittest.TestCase):
             source.write_text(r'''
 #include <assert.h>
 #include <stddef.h>
-#include "x9_sms_storage.h"
+#include "plj110_sms_storage.h"
 
 int main(void) {
     uint8_t submit[] = {2, 0x91, 0x21, 0x41, 0x5a};
-    assert(!x9ms_submit_report(submit, sizeof(submit), 0) && submit[3] == 0x41);
-    assert(x9ms_submit_report(submit, sizeof(submit), 1) && submit[3] == 0x61);
-    assert(x9ms_submit_report(submit, sizeof(submit), 0) && submit[4] == 0x5a);
+    assert(!plj110ms_submit_report(submit, sizeof(submit), 0) && submit[3] == 0x41);
+    assert(plj110ms_submit_report(submit, sizeof(submit), 1) && submit[3] == 0x61);
+    assert(plj110ms_submit_report(submit, sizeof(submit), 0) && submit[4] == 0x5a);
     assert(submit[0] == 2 && submit[1] == 0x91 && submit[2] == 0x21);
-    assert(!x9ms_submit_report(submit, sizeof(submit) - 1, 1));
+    assert(!plj110ms_submit_report(submit, sizeof(submit) - 1, 1));
     uint8_t empty_smsc[] = {0, 1, 0x33};
-    assert(x9ms_submit_report(empty_smsc, sizeof(empty_smsc), 1) && empty_smsc[1] == 0x21);
+    assert(plj110ms_submit_report(empty_smsc, sizeof(empty_smsc), 1) && empty_smsc[1] == 0x21);
     empty_smsc[1] = 2;
-    assert(!x9ms_submit_report(empty_smsc, sizeof(empty_smsc), 1) && empty_smsc[1] == 2);
-    assert(!x9ms_submit_report(NULL, 0, 1));
-    assert(x9ms_submit_retry(submit, sizeof(submit), 0xff));
+    assert(!plj110ms_submit_report(empty_smsc, sizeof(empty_smsc), 1) && empty_smsc[1] == 2);
+    assert(!plj110ms_submit_report(NULL, 0, 1));
+    assert(plj110ms_submit_retry(submit, sizeof(submit), 0xff));
     assert(submit[3] == 0x65 && submit[4] == 0xff);
-    assert(!x9ms_submit_retry(submit, sizeof(submit), 0x100));
-    assert(!x9ms_submit_retry(submit, sizeof(submit) - 1, 0));
-    assert(!x9ms_submit_retry(empty_smsc, sizeof(empty_smsc), 0));
+    assert(!plj110ms_submit_retry(submit, sizeof(submit), 0x100));
+    assert(!plj110ms_submit_retry(submit, sizeof(submit) - 1, 0));
+    assert(!plj110ms_submit_retry(empty_smsc, sizeof(empty_smsc), 0));
     assert(submit[0] == 2 && submit[1] == 0x91 && submit[2] == 0x21);
     assert(submit[3] == 0x65 && submit[4] == 0xff);
 
@@ -53,39 +53,39 @@ int main(void) {
     for (unsigned cls = 0; cls <= 3; cls++) {
         pdu[5] = 0x7f;
         pdu[6] = 0x10 | cls;
-        assert(x9ms_pdu_class(pdu, 7) == cls);
+        assert(plj110ms_pdu_class(pdu, 7) == cls);
     }
     pdu[5] = 0x10;
     pdu[6] = 0x00;
-    assert(x9ms_pdu_class(pdu, 7) == 4);
-    assert(x9ms_pdu_class(pdu, 6) == 6);
+    assert(plj110ms_pdu_class(pdu, 7) == 4);
+    assert(plj110ms_pdu_class(pdu, 6) == 6);
     pdu[6] = 0xc8;
-    assert(x9ms_pdu_class(pdu, 7) == 4);
+    assert(plj110ms_pdu_class(pdu, 7) == 4);
 
     pdu[2] = 3;
     pdu[4] = 0x21;
     pdu[5] = 0xf3;
     pdu[6] = 0x00;
     pdu[7] = 0xf2;
-    assert(x9ms_pdu_class(pdu, 8) == 2);
+    assert(plj110ms_pdu_class(pdu, 8) == 2);
 
     pdu[2] = 10;
     pdu[3] = 0xd0; /* alphanumeric */
     pdu[8] = 0x00;
     pdu[9] = 0x00;
     pdu[10] = 0x11;
-    assert(x9ms_pdu_class(pdu, 11) == 1);
+    assert(plj110ms_pdu_class(pdu, 11) == 1);
 
-    assert(x9ms_pdu_class(NULL, 6) == 6);
-    assert(x9ms_pdu_class(pdu, 2) == 6);
+    assert(plj110ms_pdu_class(NULL, 6) == 6);
+    assert(plj110ms_pdu_class(pdu, 2) == 6);
     pdu[0] = 12;
-    assert(x9ms_pdu_class(pdu, 3) == 6);
+    assert(plj110ms_pdu_class(pdu, 3) == 6);
     pdu[0] = 13;
-    assert(x9ms_pdu_class(pdu, 24) == 6);
+    assert(plj110ms_pdu_class(pdu, 24) == 6);
     pdu[0] = 0;
     pdu[2] = 21;
-    assert(x9ms_pdu_class(pdu, 24) == 6);
-    assert(x9ms_pdu_class(pdu, 5) == 6);
+    assert(plj110ms_pdu_class(pdu, 24) == 6);
+    assert(plj110ms_pdu_class(pdu, 5) == 6);
     return 0;
 }
 ''')
@@ -97,8 +97,8 @@ int main(void) {
 
     def test_delivery_uses_shared_decoder(self):
         source = SOURCE.read_text()
-        self.assertIn('unsigned cls=mti==2?4:x9ms_pdu_class(in.pdu,in.len);', source)
-        self.assertNotIn('x9m_class(', source)
+        self.assertIn('unsigned cls=mti==2?4:plj110ms_pdu_class(in.pdu,in.len);', source)
+        self.assertNotIn('plj110m_class(', source)
 
 
 if __name__ == '__main__':

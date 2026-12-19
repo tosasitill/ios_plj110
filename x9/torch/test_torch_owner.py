@@ -12,7 +12,7 @@ def run(driver):
     src = driver.read_text()
     # Exclude the MMIO, worker and boot code. Retain actual registration,
     # policy, writes, shutdown, ownership and devfs clone callbacks.
-    parts = (src[src.index("static struct x9_torch_status st"):src.index("static uint64_t now_ns")],
+    parts = (src[src.index("static struct plj110_torch_status st"):src.index("static uint64_t now_ns")],
              src[src.index("static bool faulted("):src.index("static int torch_read(")],
              "static void register_node(int mode) {\n" + src[src.index("    int major = cdevsw_add("):])
     with tempfile.TemporaryDirectory() as tmp:
@@ -26,4 +26,4 @@ def run(driver):
 
 
 if __name__ == "__main__":
-    run(DEV / "sweet_x9_torch.c")
+    run(DEV / "plj110_torch.c")

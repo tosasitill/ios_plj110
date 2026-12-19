@@ -13,7 +13,7 @@ def load(name, relative):
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     # Legacy scripts prepend their own directory for sibling imports. Do not
-    # let that redirect later X9 imports (notably mkadt) into the X676C tools.
+    # let that redirect later PLJ110 imports (notably mkadt) into the X676C tools.
     search_path = sys.path[:]
     try:
         spec.loader.exec_module(module)
@@ -23,4 +23,4 @@ def load(name, relative):
 
 
 adt = load('adt', 'x9/tools/base/adt.py')
-payload = load('x9_shared_payload', 'x9/tools/base/mkpayload.py')
+payload = load('plj110_shared_payload', 'x9/tools/base/mkpayload.py')

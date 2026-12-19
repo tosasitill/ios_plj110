@@ -1,15 +1,15 @@
-/* ARM SMMUv3 existing-state inspection for captured X9 SOC-SMMU SID0x63.
+/* ARM SMMUv3 existing-state inspection for captured PLJ110 SOC-SMMU SID0x63.
  * A DMA address equal to PA is usable only with observed bypass. Translation,
  * invalid stream entries, global abort or changing control state fail closed.
  */
 #include "ufs_smmu.h"
 
-int x9u_smmu_identity(void *ctx,unsigned sid,struct x9u_smmu_state *s,
+int plj110u_smmu_identity(void *ctx,unsigned sid,struct plj110u_smmu_state *s,
                        uint32_t (*read)(void *,unsigned),
                        int (*table64)(void *,uint64_t,uint64_t *))
 {
  if(!s||!read||!table64||sid>65535)return -1;
- *s=(struct x9u_smmu_state){0};s->sid=sid;
+ *s=(struct plj110u_smmu_state){0};s->sid=sid;
  s->idr0=read(ctx,0);s->cr0=read(ctx,0x20);s->cr0ack=read(ctx,0x24);s->gbpa=read(ctx,0x44);
  if(!s->idr0||s->idr0==0xffffffffU||s->cr0!=s->cr0ack||(s->gbpa&(1U<<31)))return -2;
  if(!(s->cr0&1)) {

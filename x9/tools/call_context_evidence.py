@@ -22,7 +22,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--mode', required=True, choices=(
     'producer', 'queue', 'client', 'config', 'instance', 'factory', 'selection',
     'action', 'action-owner', 'action-update', 'action-assignment', 'action-driver', 'manager-queue'))
-parser.add_argument('--root-mount', type=Path, default=Path('/private/tmp/x9root'),
+parser.add_argument('--root-mount', type=Path, default=Path('/private/tmp/plj110root'),
                     help='existing current root mount; this tool never attaches or changes it')
 parser.add_argument('--out', required=True, type=Path, help='NEW directory under repository x9/out')
 args = parser.parse_args()

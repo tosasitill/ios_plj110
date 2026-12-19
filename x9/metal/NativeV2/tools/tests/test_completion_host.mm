@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // ARC host test: real recorder, handler dispatch and wait path, no device or GPU.
-#import "X9NMV2Completion.h"
+#import "PLJ110NMV2Completion.h"
 #include <cassert>
 #include <cstdio>
 
 // Keep the command object alive independently of the texture and its root.
 @interface HostCommand : NSObject {
 @public
-    X9NMV2Recording recording;
+    PLJ110NMV2Recording recording;
     NSMutableArray<MTLCommandBufferHandler> *scheduled;
     NSMutableArray<MTLCommandBufferHandler> *completed;
     dispatch_semaphore_t done;
@@ -22,10 +22,10 @@
 }
 - (MTLCommandBufferStatus)status { return MTLCommandBufferStatusCompleted; }
 - (void)finish:(BOOL)terminal {
-    x9nmv2_finish_handlers((id<MTLCommandBuffer>)self, &recording, scheduled, completed, done, terminal);
+    plj110nmv2_finish_handlers((id<MTLCommandBuffer>)self, &recording, scheduled, completed, done, terminal);
 }
 - (void)waitUntilCompleted {
-    x9nmv2_wait_for_handlers((id<MTLCommandBuffer>)self, done);
+    plj110nmv2_wait_for_handlers((id<MTLCommandBuffer>)self, done);
 }
 @end
 
@@ -41,13 +41,13 @@ static void check_lifetime() {
         [cb->recording.keep addObject:t];
         [cb->recording.roots addObject:s];
         [cb->recording.writtenRoots addObject:s];
-        x9nmv2_add_handler(cb->scheduled, ^(id<MTLCommandBuffer> b) {
+        plj110nmv2_add_handler(cb->scheduled, ^(id<MTLCommandBuffer> b) {
             assert(b && texture && surface && ++sequence == 1);
         });
-        x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
+        plj110nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
             assert(b && texture && surface && ++sequence == 3);
         });
-        x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
+        plj110nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
             assert(texture && surface && ++sequence == 2); // IOSurface writeback first
             [b waitUntilCompleted]; // existing reentrant check must not deadlock
         }, true);
@@ -70,7 +70,7 @@ static void check_lazy_callbacks() {
     assert(!empty->scheduled && !empty->completed);
     HostCommand *onlyWriteback = [HostCommand new];
     __block unsigned calls = 0;
-    x9nmv2_add_handler(onlyWriteback->completed, ^(id<MTLCommandBuffer> b) {
+    plj110nmv2_add_handler(onlyWriteback->completed, ^(id<MTLCommandBuffer> b) {
         assert(b.status == MTLCommandBufferStatusCompleted);
         ++calls;
     }, true);
@@ -104,12 +104,12 @@ static void check_owners() {
 }
 
 static void check_faults() {
-    assert(x9nmv2_terminal_wait(X9NM_OK, X9NM_FENCE_STATUS_PENDING));
-    assert(x9nmv2_terminal_wait(X9NM_ERR_FAULT, X9NM_FENCE_STATUS_ERROR));
-    assert(!x9nmv2_terminal_wait(X9NM_ERR_FAULT, X9NM_FENCE_STATUS_PENDING));
-    assert(!x9nmv2_terminal_wait(X9NM_ERR_TIMEOUT, X9NM_FENCE_STATUS_ERROR));
-    assert(!x9nmv2_terminal_wait(X9NM_ERR_LOST, X9NM_FENCE_STATUS_LOST));
-    assert(!x9nmv2_terminal_wait(X9NM_ERR_BACKEND, X9NM_FENCE_STATUS_ERROR));
+    assert(plj110nmv2_terminal_wait(PLJ110NM_OK, PLJ110NM_FENCE_STATUS_PENDING));
+    assert(plj110nmv2_terminal_wait(PLJ110NM_ERR_FAULT, PLJ110NM_FENCE_STATUS_ERROR));
+    assert(!plj110nmv2_terminal_wait(PLJ110NM_ERR_FAULT, PLJ110NM_FENCE_STATUS_PENDING));
+    assert(!plj110nmv2_terminal_wait(PLJ110NM_ERR_TIMEOUT, PLJ110NM_FENCE_STATUS_ERROR));
+    assert(!plj110nmv2_terminal_wait(PLJ110NM_ERR_LOST, PLJ110NM_FENCE_STATUS_LOST));
+    assert(!plj110nmv2_terminal_wait(PLJ110NM_ERR_BACKEND, PLJ110NM_FENCE_STATUS_ERROR));
     for (int fault = 0; fault < 2; ++fault) {
         HostCommand *cb = [HostCommand new];
         __weak NSObject *resource;
@@ -119,8 +119,8 @@ static void check_faults() {
             [cb->recording.keep addObject:t];
         }
         @autoreleasepool {
-            x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) { assert(b && resource); });
-            [cb finish:x9nmv2_terminal_wait(fault ? X9NM_ERR_FAULT : X9NM_ERR_TIMEOUT, X9NM_FENCE_STATUS_ERROR)];
+            plj110nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) { assert(b && resource); });
+            [cb finish:plj110nmv2_terminal_wait(fault ? PLJ110NM_ERR_FAULT : PLJ110NM_ERR_TIMEOUT, PLJ110NM_FENCE_STATUS_ERROR)];
             [cb waitUntilCompleted];
         }
         assert((resource == nil) == (fault != 0));
@@ -162,7 +162,7 @@ static void check_waiters() {
     [cb->recording.keep addObject:[NSObject new]];
     dispatch_group_t readers = dispatch_group_create();
     dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
-    x9nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
+    plj110nmv2_add_handler(cb->completed, ^(id<MTLCommandBuffer> b) {
         assert(b);
         dispatch_semaphore_signal(entered);
         dispatch_semaphore_wait(resume, DISPATCH_TIME_FOREVER);

@@ -25,7 +25,7 @@ static int (*original_hevc_create)(void *, void *, void **);
 static int create_hevc(void *a, void *b, void **out)
 {
     int result = original_hevc_create(a, b, out);
-    x9_dprintf2( "X9 CAMERA VIDEO: real HEVC factory result=%d object=%u; not a recording receipt\n",
+    plj110_dprintf2( "PLJ110 CAMERA VIDEO: real HEVC factory result=%d object=%u; not a recording receipt\n",
             result, out && *out != NULL);
     return result;
 }
@@ -75,11 +75,11 @@ static void register_hevc(void)
         }
     }
     if (!valid) {
-        x9_dprintf2( "X9 CAMERA VIDEO: unsupported 20H392 HEVC/VT UUID or symbols; Photo only\n");
+        plj110_dprintf2( "PLJ110 CAMERA VIDEO: unsupported 20H392 HEVC/VT UUID or symbols; Photo only\n");
         return;
     }
-    const void *value[] = {CFSTR("com.x9.videotoolbox.videoencoder.hevc.software"),
-                           CFSTR("Apple VCPHEVC (software, X9)"), kCFBooleanFalse};
+    const void *value[] = {CFSTR("com.plj110.videotoolbox.videoencoder.hevc.software"),
+                           CFSTR("Apple VCPHEVC (software, PLJ110)"), kCFBooleanFalse};
     CFDictionaryRef info = CFDictionaryCreate(NULL, (const void **)key, value, 3,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (!info) return;
@@ -87,23 +87,23 @@ static void register_hevc(void)
     int result = reg(0x68766331u /* hvc1, never avc1 */, info, (void *)create_hevc);
     CFRelease(info);
     hevc_registered = result == 0;
-    x9_dprintf2( "X9 CAMERA VIDEO: software HEVC registration=%d; no hardware/encode/save claim\n", result);
+    plj110_dprintf2( "PLJ110 CAMERA VIDEO: software HEVC registration=%d; no hardware/encode/save claim\n", result);
 }
 
-bool x9_camera_software_hevc_ready(void)
+bool plj110_camera_software_hevc_ready(void)
 {
     if (strcmp(getprogname(), "mediaserverd")) return false;
     pthread_once(&codec_once, register_hevc);
     return hevc_registered;
 }
 
-bool x9_camera_video_profile_ready(void)
+bool plj110_camera_video_profile_ready(void)
 {
-    return original_plist && x9_camera_software_hevc_ready();
+    return original_plist && plj110_camera_software_hevc_ready();
 }
 
 /* Original D22 devices remain the identity/position authority. Replace only
- * their capability dictionaries with the actual single-source X9 formats.
+ * their capability dictionaries with the actual single-source PLJ110 formats.
  * Native preview is 4:3; the renderer crops to each requested video aspect.
  * Nothing advertises 4K/60, HDR, stabilization, depth or a virtual dual group.
  */
@@ -120,7 +120,7 @@ static NSDictionary *device_profile(NSDictionary *original, bool front, bool vid
     NSMutableDictionary *presets = [@{@"AVCaptureSessionPresetPhoto":
                                       @{@"DeviceFormat": photo, @"MinFrameRate": @15, @"MaxFrameRate": @30}} mutableCopy];
     if (video) {
-        streams[@"X9-Video-30"] = @{@"SensorWidth": @(vw), @"SensorHeight": @(vh), @"MaxFrameRate": @30};
+        streams[@"PLJ110-Video-30"] = @{@"SensorWidth": @(vw), @"SensorHeight": @(vh), @"MaxFrameRate": @30};
         /* The smaller sizes mirror preset names the stock D22/D221 plist
          * declares (Medium, Low, 352x288, iFrame960x540): the previous
          * replacement dropped them, so an app requesting e.g.
@@ -140,9 +140,9 @@ static NSDictionary *device_profile(NSDictionary *original, bool front, bool vid
                            @[@"352x288", @352, @288, @"AVCaptureSessionPreset352x288"],
                            @[@"192x144", @192, @144, @"AVCaptureSessionPresetLow"]];
         for (NSArray *size in sizes) {
-            formats[size[0]] = @{@"CaptureStreamFormat": @"X9-Video-30", @"Width": size[1],
+            formats[size[0]] = @{@"CaptureStreamFormat": @"PLJ110-Video-30", @"Width": size[1],
                                 @"Height": size[2], @"MaxFrameRateOverride": @30,
-                                @"MinFrameRateOverride": @(X9_CAMERA_MIN_FRAME_RATE)};
+                                @"MinFrameRateOverride": @(PLJ110_CAMERA_MIN_FRAME_RATE)};
             presets[size[3]] = @{@"DeviceFormat": size[0], @"MinFrameRate": @30, @"MaxFrameRate": @30,
                                  @"VideoCodec": @"hvc1"};
         }
@@ -178,7 +178,7 @@ static NSDictionary *device_profile(NSDictionary *original, bool front, bool vid
 
 /* Every rejection below used to be silent. Across all 120 hook installs in
  * the saved device logs the replacement success line never appeared once,
- * so on device the stock H10ISP formats stayed in force and no X9 video
+ * so on device the stock H10ISP formats stayed in force and no PLJ110 video
  * format ever matched -- with no log evidence of which gate refused. Log
  * the first requested plist path and each distinct rejection reason once. */
 static void profile_reject(unsigned bit, const char *why, uint32_t mask)
@@ -186,7 +186,7 @@ static void profile_reject(unsigned bit, const char *why, uint32_t mask)
     static unsigned seen;
     if (seen & bit) return;
     seen |= bit;
-    x9_dprintf2( "X9 CAMERA PROFILE: keeping original plist (%s, backend mask=%x)\n", why, mask);
+    plj110_dprintf2( "PLJ110 CAMERA PROFILE: keeping original plist (%s, backend mask=%x)\n", why, mask);
 }
 
 static id capture_plist(id self, SEL selector, NSURL *url)
@@ -196,7 +196,7 @@ static id capture_plist(id self, SEL selector, NSURL *url)
     if (!path_logged && [url isKindOfClass:[NSURL class]] &&
         [url.path hasSuffix:@"AVCaptureSession.plist"]) {
         path_logged = true;
-        x9_dprintf2( "X9 CAMERA PROFILE: capture plist requested: %s\n",
+        plj110_dprintf2( "PLJ110 CAMERA PROFILE: capture plist requested: %s\n",
                 url.path.UTF8String ?: "(null)");
     }
     /* Read the original first. Do not supply a profile if its real asset or
@@ -216,14 +216,14 @@ static id capture_plist(id self, SEL selector, NSURL *url)
             profile_reject(1, "capture plist is not the D22/D221 asset or not a dictionary", 0);
         return original;
     }
-    uint32_t mask = x9_camera_backend_mask();
+    uint32_t mask = plj110_camera_backend_mask();
     if (!mask) { profile_reject(2, "physical backend not ready", mask); return original; }
     NSArray *devices = original[@"AVCaptureDevices"];
     if (![devices isKindOfClass:[NSArray class]] || devices.count > 16) {
         profile_reject(4, "unexpected AVCaptureDevices shape", mask);
         return original;
     }
-    bool video = x9_camera_software_hevc_ready();
+    bool video = plj110_camera_software_hevc_ready();
     NSMutableArray *selected = [NSMutableArray array];
     bool wide = false, front = false, tele = false;
     for (id item in devices) {
@@ -241,13 +241,13 @@ static id capture_plist(id self, SEL selector, NSURL *url)
         } else if ([uid isEqual:@"com.apple.avfoundation.avcapturedevice.built-in_video:2"]) {
             if (tele) return original;
             tele = true;
-            if (mask & (1u << X9_CAMERA_TELEPHOTO)) [selected addObject:device_profile(item, false, video)];
+            if (mask & (1u << PLJ110_CAMERA_TELEPHOTO)) [selected addObject:device_profile(item, false, video)];
         } else if ([item[@"mediaType"] isEqual:@"soun"]) {
             [selected addObject:item]; /* original microphone identity/configuration stays intact */
         }
         /* Do not leave fake dual/depth/Pearl devices referring to absent streams. */
     }
-    if (!wide || !front || ((mask & (1u << X9_CAMERA_TELEPHOTO)) && !tele)) {
+    if (!wide || !front || ((mask & (1u << PLJ110_CAMERA_TELEPHOTO)) && !tele)) {
         profile_reject(16, "required physical device missing from stock plist", mask);
         return original;
     }
@@ -263,21 +263,21 @@ static id capture_plist(id self, SEL selector, NSURL *url)
     }
     id result = [[copy copy] autorelease];
     [copy release];
-    x9_dprintf2( "X9 CAMERA PROFILE: D22 physical-only mask=%x Photo%s; original audio retained\n",
+    plj110_dprintf2( "PLJ110 CAMERA PROFILE: D22 physical-only mask=%x Photo%s; original audio retained\n",
             mask, video ? "+1080p30 HEVC (software)" : " only");
     return result;
 }
 
-void x9_camera_install_profile(uintptr_t slide)
+void plj110_camera_install_profile(uintptr_t slide)
 {
     Method method = class_getClassMethod(objc_getClass("FigCaptureFlatPlist"),
                                           sel_registerName("flatPlistWithContentsOfURL:"));
     if (!method || method_getNumberOfArguments(method) != 3 ||
         (uintptr_t)method_getImplementation(method) != 0x1a208b90cull + slide) {
-        x9_dprintf2( "X9 CAMERA PROFILE: unsupported 20H392 plist loader; unchanged\n");
+        plj110_dprintf2( "PLJ110 CAMERA PROFILE: unsupported 20H392 plist loader; unchanged\n");
         return;
     }
     /* Caller has already qualified the CMCapture image UUID. */
     original_plist = method_setImplementation(method, (IMP)capture_plist);
-    x9_dprintf2( "X9 CAMERA PROFILE: exact D22/D221 URL-loader hook; requires physical backend\n");
+    plj110_dprintf2( "PLJ110 CAMERA PROFILE: exact D22/D221 URL-loader hook; requires physical backend\n");
 }

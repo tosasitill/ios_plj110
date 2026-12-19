@@ -1,0 +1,52 @@
+--- a/bsd/kern/plj110_amfi.c
++++ b/bsd/kern/plj110_amfi.c
+@@ -332,9 +332,6 @@
+  * consume a non-zero handle: without a sandbox an extension grants nothing,
+  * and no consumer validates the format (libsystem_sandbox's consume only
+  * rejects a leading "invalid"; nothing in tccd/libTCC parses it).
+- * 0x43 container expected keeps ENOENT: iOS 16.7's caller tolerates the
+- * error (asteroids 0136 returns 0 with zeroed outputs for the iOS 18
+- * libSystem initializer, which aborts on the error).
+  */
+ static uint64_t plj110_sandbox_seen;
+ 
+@@ -607,6 +604,28 @@
+ 		    name, (int)a.pid, e);
+ 	}
+ 	return 0;
++}
++
++extern int plj110_root_rw_state[3];
++
++static int
++plj110_init_container_expected(proc_t process, user_addr_t arg)
++{
++	user_addr_t outputs[2];
++	const uint64_t no_container = 0;
++
++	if (proc_pid(process) != 1 || plj110_root_rw_state[2] != 0) {
++		return ENOENT;
++	}
++	int error = copyin(arg, outputs, sizeof(outputs));
++	if (!error && (!outputs[0] || !outputs[1])) {
++		error = EFAULT;
++	}
++	for (unsigned int index = 0; !error && index < 2; index++) {
++		error = copyout(&no_container, outputs[index], sizeof(no_container));
++	}
++	printf("PLJ110 init: container expected query errno=%d\n", error);
++	return error;
+ }
+ 
+ static int
+@@ -656,8 +675,8 @@
+ 		ret = plj110_sandbox_extension_consume(arg);
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		break;
+-	case 0x43:      /* container expected: iOS 16.7 tolerates the error */
+-		ret = ENOENT;
++	case 0x43:
++		ret = plj110_init_container_expected(p, arg);
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		break;
+ 	case 2:         /* sandbox_check */

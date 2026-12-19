@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-compile the direct X9 shim and build LK boot.img v0 (legacy LZ4).
+"""Cross-compile the direct PLJ110 shim and build LK boot.img v0 (legacy LZ4).
 
 build.py [PAYLOAD] [--out DIR] [--console-base PA --console-size SIZE]
 PAYLOAD is SWEETXNU v1, embedded in Image so no vendor initrd scan is needed.
@@ -53,21 +53,21 @@ def build(payload_path=None, out=None, console_base=0, console_size=0, diag_only
     if ufs_root_manifest and (usb_receiver or diag_only):
         raise ValueError('UFS plaintext root cannot combine with USB or diagnostic-only mode')
     ufs_probe=ufs_probe or bool(ufs_root_manifest)
-    definitions = [f'-DX9_CONSOLE_BASE={console_base}UL', f'-DX9_CONSOLE_SIZE={console_size}UL',
-                   '-DX9_DIAG_ONLY=' + ('1' if diag_only else '0'),
-                   '-DX9_PSTORE_MIRROR=' + ('1' if pstore_mirror else '0'),
-                   '-DX9_USB_RECEIVER=' + ('1' if usb_receiver else '0'),
-                   '-DX9_UFS_PROBE=' + ('1' if ufs_probe else '0')]
+    definitions = [f'-DPLJ110_CONSOLE_BASE={console_base}UL', f'-DPLJ110_CONSOLE_SIZE={console_size}UL',
+                   '-DPLJ110_DIAG_ONLY=' + ('1' if diag_only else '0'),
+                   '-DPLJ110_PSTORE_MIRROR=' + ('1' if pstore_mirror else '0'),
+                   '-DPLJ110_USB_RECEIVER=' + ('1' if usb_receiver else '0'),
+                   '-DPLJ110_UFS_PROBE=' + ('1' if ufs_probe else '0')]
     if ufs_root_manifest:
         from ufs_root_manifest import load, header
         manifest=load(ufs_root_manifest,native=ufs_native)
         (out/'ufs_root_config.h').write_text(header(manifest,native=ufs_native))
         (out/'ufs-root-manifest.json').write_text(json.dumps(manifest,indent=2)+'\n')
-        definitions += ['-DX9_UFS_ROOT=1','-I'+str(out),'-I'+str(HERE/'ufs')]
+        definitions += ['-DPLJ110_UFS_ROOT=1','-I'+str(out),'-I'+str(HERE/'ufs')]
         ufs_probe=True
     else:
-        definitions += ['-DX9_UFS_ROOT=0']
-    definitions += ['-DX9_UFS_NATIVE='+('1' if ufs_native else '0')]
+        definitions += ['-DPLJ110_UFS_ROOT=0']
+    definitions += ['-DPLJ110_UFS_NATIVE='+('1' if ufs_native else '0')]
     objects = []
     sources = SOURCES + ["usb_log_shim.c", "usb_phy_lk.c"] + (["ramrx.c", "resident.c", "usb_mtu3.c", "fdt_ram.c", "usb_phy_lk.c", "usb_repeater_probe.c"] if usb_receiver else [])
     if ufs_probe:
@@ -112,7 +112,7 @@ def build(payload_path=None, out=None, console_base=0, console_size=0, diag_only
         raise ValueError('LZ4/boot image round-trip failed')
     report.update(info)
     report.update({
-        'boot_flow': 'LK -> x9 shim -> SWEETXNU -> XNU', 'uefi': False,
+        'boot_flow': 'LK -> plj110 shim -> SWEETXNU -> XNU', 'uefi': False,
         'payload_offset': hex(sym['_payload_start']),
         'payload_bytes': sym['_payload_end'] - sym['_payload_start'],
         'console_base': hex(console_base), 'console_size': hex(console_size),

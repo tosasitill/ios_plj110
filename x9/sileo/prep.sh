@@ -1,10 +1,10 @@
 #!/bin/sh
-# x9 storm prep: materialize the staged storm payload onto the Data volume
+# plj110 storm prep: materialize the staged storm payload onto the Data volume
 # and flip the public prefix symlink target. Idempotent. Must run as root.
 # Usage: prep.sh [version]   (default: the single staged payload version)
 set -eu
-PAYLOAD_ROOT=/private/var/x9/storm/payload
-DATA_ROOT=/private/var/mobile/Library/X9Storm
+PAYLOAD_ROOT=/private/var/plj110/storm/payload
+DATA_ROOT=/private/var/mobile/Library/PLJ110Storm
 
 if [ "$(id -u)" != "0" ]; then
     echo "storm-prep: must run as root" >&2

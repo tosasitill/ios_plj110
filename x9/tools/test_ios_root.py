@@ -27,7 +27,7 @@ class IOSRootTests(unittest.TestCase):
             with self.assertRaises(ValueError): safe_path(path)
 
     def test_closure_copies_original_system_binaries_and_required_restore_libraries(self):
-        with tempfile.TemporaryDirectory(prefix='x9-ios-root-') as d:
+        with tempfile.TemporaryDirectory(prefix='plj110-ios-root-') as d:
             d=Path(d);system=d/'system';restore=d/'restore';target=d/'root'
             for rel in ['sbin/launchd','usr/lib/dyld','usr/libexec/xpcproxy']:
                 p=system/rel;p.parent.mkdir(parents=True,exist_ok=True)
@@ -44,11 +44,11 @@ class IOSRootTests(unittest.TestCase):
             self.assertFalse((target/'usr/lib/optional.dylib').exists())
             self.assertIn('/usr/lib/optional.dylib',result['optional_weak_dependencies_not_included'])
             self.assertEqual((target/'etc').readlink().as_posix(),'private/etc')
-            self.assertFalse((target/'usr/appleinternal/sbin/launchd.x9probe').exists())
+            self.assertFalse((target/'usr/appleinternal/sbin/launchd.plj110probe').exists())
             self.assertTrue((target/'dev').is_dir())
 
     def test_selected_official_job_cache_only_references_supplied_services(self):
-        with tempfile.TemporaryDirectory(prefix='x9-ios-jobs-') as d:
+        with tempfile.TemporaryDirectory(prefix='plj110-ios-jobs-') as d:
             d=Path(d);system=d/'system';restore=d/'restore'
             for rel in ['sbin/launchd','usr/lib/dyld','usr/libexec/xpcproxy','usr/sbin/notifyd']:
                 p=system/rel;p.parent.mkdir(parents=True,exist_ok=True);p.write_bytes(macho())
@@ -71,7 +71,7 @@ class IOSRootTests(unittest.TestCase):
             self.assertFalse((target/'usr/sbin/restore').exists())
 
     def test_required_library_absence_is_fatal(self):
-        with tempfile.TemporaryDirectory(prefix='x9-ios-missing-') as d:
+        with tempfile.TemporaryDirectory(prefix='plj110-ios-missing-') as d:
             d=Path(d);p=d/'system/sbin/launchd';p.parent.mkdir(parents=True);p.write_bytes(macho([('/usr/lib/missing',False)]))
             # Initial dyld is mandatory too: either missing input must fail before image build.
             with self.assertRaises(FileNotFoundError): stage_root(d/'system',d/'restore',d/'root')

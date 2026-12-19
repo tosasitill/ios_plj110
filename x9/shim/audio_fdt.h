@@ -26,7 +26,7 @@ static inline int audio_fdt_need(struct audio_fdt *a,uint32_t handle,unsigned ow
 }
 /* adsp_handoff.c: fills h/q; *features = AF_* bits that passed pass-1 checks
  * (final grant after pass 2). Returns 1 when the shared layout qualified. */
-struct x9_adsp_handoff;struct x9_adsp_audio_irq_layout;
-int adsp_qualify(struct audio_fdt *,struct x9_adsp_handoff *,struct x9_adsp_audio_irq_layout *,unsigned *);
+struct plj110_adsp_handoff;struct plj110_adsp_audio_irq_layout;
+int adsp_qualify(struct audio_fdt *,struct plj110_adsp_handoff *,struct plj110_adsp_audio_irq_layout *,unsigned *);
 /* mic_dma_handoff.c: 1 and slot filled when this boot's DMA topology qualified. */
 int mic_dma_qualify(const struct audio_fdt *,uint8_t *slot);

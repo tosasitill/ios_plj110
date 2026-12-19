@@ -71,13 +71,13 @@ def main():
         if not data or len(data) > 2 * 1024 * 1024:
             raise ValueError('HEVC bridge outside the 2 MiB embedding budget')
         digest = hashlib.sha256(data).digest()
-        installed_path = f'/private/var/x9/hevc/libx9-hevc-{digest.hex()[:16]}.dylib'
-        header = HERE.parent / 'kernel/generated/x9_hevc_bridge.inc'
+        installed_path = f'/private/var/plj110/hevc/libx9-hevc-{digest.hex()[:16]}.dylib'
+        header = HERE.parent / 'kernel/generated/plj110_hevc_bridge.inc'
         lines = ['/* Generated signed own-code bridge. Do not commit. */',
-                 f'#define X9_HEVC_BRIDGE_PATH "{installed_path}"',
-                 'static const uint8_t x9_hevc_bridge_sha[32] = {' +
+                 f'#define PLJ110_HEVC_BRIDGE_PATH "{installed_path}"',
+                 'static const uint8_t plj110_hevc_bridge_sha[32] = {' +
                  ','.join(f'0x{b:02x}' for b in digest) + '};',
-                 'static const uint8_t x9_hevc_bridge_data[] = {']
+                 'static const uint8_t plj110_hevc_bridge_data[] = {']
         lines += [','.join(f'0x{b:02x}' for b in data[i:i+16]) + ','
                   for i in range(0, len(data), 16)]
         text = '\n'.join(lines) + '\n};\n'
@@ -95,7 +95,7 @@ def main():
         'automatic_injection_runtime_verified': False,
         'embedded': a.embed, 'ios_path': installed_path,
         'required_specification': None,
-        'decoder_id': 'org.ios-sweet.x9.vcp.hvc1',
+        'decoder_id': 'org.ios-plj110.plj110.vcp.hvc1',
         'heif_coded_item_input': True, 'heif_complete_image_compositor': False,
         'heif_standalone_picture_gate': 'Main/Main10 base-layer BLA/IDR/CRA; Main-compatible Main Still Picture IDR-only',
         'heif_standalone_picture_dispatch': 'fresh native SESSION_CREATE; SUBMIT once; DRAIN/PEEK/ACK through ENODATA',
@@ -179,7 +179,7 @@ def main():
         'heif_explicit_raster_heap_budget': True,
         'library': str(library), 'client': str(ctl),
     }, indent=2) + '\n')
-    print('X9 HEVC: iOS bridge compiled; native capabilities required, no device installation performed', flush=True)
+    print('PLJ110 HEVC: iOS bridge compiled; native capabilities required, no device installation performed', flush=True)
 
 if __name__ == '__main__':
     main()

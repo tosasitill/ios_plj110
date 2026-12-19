@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only, targeted file copy out of the X9 APFS container (rd=x9apfs).
+"""Read-only, targeted file copy out of the PLJ110 APFS container (rd=plj110apfs).
 
 The container is a pinned+immutable f2fs file whose blocks iOS writes raw, so
 reads go through `pinfile rawreadat` exactly like pull_ios_logs.py does for the

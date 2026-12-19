@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the X9 kernel and boot.img from this repository.
+"""Build the PLJ110 kernel and boot.img from this repository.
 
     python3 -I x9/build/build.py                 # kernel + boot.img
     python3 -I x9/build/build.py kernel          # compile + link + strip only
@@ -11,7 +11,7 @@
 Inputs:
   x9/kernel/recipe.json      compile templates, per-object sources, link/strip
   x9/kernel/link-order.txt   exact link order: xnu:<object in the frozen XNU
-                             tree> or x9:<overlay object>
+                             tree> or plj110:<overlay object>
   x9/kernel/src, generated   overlay sources (XNU-relative paths)
   x9/kernel/prebuilt         objects whose compile command is not known yet
   x9/build/boot.json         packaging options and boot-args
@@ -26,7 +26,7 @@ Inputs:
   .local/x9/baseband/Mav17-9.00.02.Release.bbfw  original Apple ABM assets, not physical MTK firmware
                              ("baseband_firmware" in local.json overrides; absent = explicit stub)
 
-Outputs go to x9/out/<name>/ (default name: x9-<git short hash>[-dirty]),
+Outputs go to x9/out/<name>/ (default name: plj110-<git short hash>[-dirty]),
 with everything printed also written to x9/out/<name>/build.log.
 Compiles are incremental through compiler depfiles; with "compiler_launcher"
 (e.g. "ccache") in local.json, a fresh output directory reuses earlier
@@ -44,11 +44,11 @@ import threading
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
-ROOT = X9.parent
-KERNEL = X9 / 'kernel'
-sys.path.insert(0, str(X9 / 'tools'))
-import x9_boot_defaults  # noqa: E402
+PLJ110 = HERE.parent
+ROOT = PLJ110.parent
+KERNEL = PLJ110 / 'kernel'
+sys.path.insert(0, str(PLJ110 / 'tools'))
+import plj110_boot_defaults  # noqa: E402
 REQUIRED = ['developer_dir', 'dxb']
 
 
@@ -70,11 +70,11 @@ def load_config(path):
 def default_name():
     try:
         rev = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', '--short', 'HEAD'], text=True).strip()
-        dirty = subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'x9'],
+        dirty = subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'plj110'],
                                check=False).returncode != 0
-        return f'x9-{rev}' + ('-dirty' if dirty else '')
+        return f'plj110-{rev}' + ('-dirty' if dirty else '')
     except (OSError, subprocess.CalledProcessError):
-        return 'x9-local'
+        return 'plj110-local'
 
 
 def boot_options(path, extra_args=()):
@@ -89,9 +89,9 @@ def boot_options(path, extra_args=()):
 
 
 def radio_arg(args, name):
-    # Explicit token, else the kernel board default (sweet_x9_arg table in
+    # Explicit token, else the kernel board default (plj110_arg table in
     # pe_serial.c), so firmware embedding matches what the kernel enables.
-    return x9_boot_defaults.value(args, name)
+    return plj110_boot_defaults.value(args, name)
 
 
 def bluetooth_init_enabled(args):
@@ -141,7 +141,7 @@ def require_bluetooth_inputs(cfg, args):
 def gps_enabled(args):
     # PE_parse_boot_argn_internal's non-boolean loop writes EVERY exact
     # match: last value wins, and bare numeric flags mean 1. Explicit
-    # x9_gps still overrides x9s bit2. Reject ambiguous string/overflow
+    # plj110_gps still overrides plj110s bit2. Reject ambiguous string/overflow
     # selectors instead of compiling an apparently successful stub.
     def value(name, default):
         result = default
@@ -169,7 +169,7 @@ def gps_enabled(args):
                 except ValueError:
                     sys.exit(f'invalid GPS boot arg: {arg!r}')
         return result
-    return value('x9_gps', 1 if value('x9s', 0) & 4 else 0) == 1
+    return value('plj110_gps', 1 if value('plj110s', 0) & 4 else 0) == 1
 
 
 class Builder:
@@ -275,62 +275,62 @@ class Builder:
         runtime = self.cfg.get('appsync_runtime')
         if appsync and not runtime:
             sys.exit('appsync=1 needs appsync_runtime (offline runtime.json); staging still requires consent')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'appsync/manifest.py'),
-                          '--out', str(KERNEL / 'generated/x9_appsync_runtime.inc')] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'appsync/manifest.py'),
+                          '--out', str(KERNEL / 'generated/plj110_appsync_runtime.inc')] +
                          (['--runtime', runtime] if runtime else []), ROOT,
                          label='appsync/manifest.py')
         if not self.dry_run:
             self.objdir.mkdir(parents=True, exist_ok=True)
-        real_wifi = radio_arg(boot_args, 'x9_wifi_real') == 1
-        real_modem = radio_arg(boot_args, 'x9_bb') != 0 and radio_arg(boot_args, 'x9_modem') >= 3
-        # MT6653 firmware -> generated/x9_wifi_firmware.inc (gitignored; stub when absent)
+        real_wifi = radio_arg(boot_args, 'plj110_wifi_real') == 1
+        real_modem = radio_arg(boot_args, 'plj110_bb') != 0 and radio_arg(boot_args, 'plj110_modem') >= 3
+        # MT6653 firmware -> generated/plj110_wifi_firmware.inc (gitignored; stub when absent)
         fw = Path(self.cfg.get('wifi_firmware') or ROOT / '.local/x9/wifi-fw').expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/wifi_firmware.py'), '--src', str(fw)] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/wifi_firmware.py'), '--src', str(fw)] +
                          (['--required'] if real_wifi or self.cfg.get('wifi_firmware') else []), ROOT,
                          label='wifi_firmware.py')
         # MT6653 BT has its own LE firmware container and WMT connfem format;
         # never reuse the Wi-Fi patch parser or swapped/padded PHY tag.
         bt = Path(self.cfg.get('bluetooth_firmware') or fw).expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/bluetooth_firmware.py'), '--src', str(bt)] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/bluetooth_firmware.py'), '--src', str(bt)] +
                          (['--required'] if real_bt else []), ROOT,
                          label='bluetooth_firmware.py')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/bluetooth_board.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/bluetooth_board.py'),
                           '--connfem', str(ROOT / '.local/x9/wifi-nvram/connfem.dts')] +
                          (['--required'] if real_bt else []), ROOT,
                          label='bluetooth_board.py')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/bluetooth_vendor.py')] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/bluetooth_vendor.py')] +
                          (['--required'] if real_bt else []), ROOT,
                          label='bluetooth_vendor.py')
-        # Match sweet_x9_gps.c: explicit x9_gps overrides compact x9s bit4.
+        # Match plj110_gps.c: explicit plj110_gps overrides compact plj110s bit4.
         # This is a firmware identity, not an automatic download/boot lease.
         real_gps = gps_enabled(boot_args)
         gps_fw = Path(self.cfg.get('gps_firmware') or ROOT / '.local/x9/gps-fw/connsys_gnss.bin').expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/gps_firmware.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/gps_firmware.py'),
                          '--src', str(gps_fw), '--metadata', str(self.out / 'gps-firmware.json')] +
                         (['--required'] if real_gps or self.cfg.get('gps_firmware') else []),
                         ROOT, label='gps_firmware.py')
-        # Device Wi-Fi NVRAM -> generated/x9_wifi_nvram.inc (gitignored; stub when absent)
+        # Device Wi-Fi NVRAM -> generated/plj110_wifi_nvram.inc (gitignored; stub when absent)
         nv = Path(self.cfg.get('wifi_nvram') or ROOT / '.local/x9/wifi-nvram/WIFI').expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/wifi_nvram.py'), '--src', str(nv)] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/wifi_nvram.py'), '--src', str(nv)] +
                          (['--required'] if real_wifi or self.cfg.get('wifi_nvram') else []), ROOT,
                          label='wifi_nvram.py')
-        # Vendor MD OTA tree (T: drive of the modem FSD) -> generated/x9_mdota.inc (gitignored; stub when absent)
+        # Vendor MD OTA tree (T: drive of the modem FSD) -> generated/plj110_mdota.inc (gitignored; stub when absent)
         mdota = Path(self.cfg.get('mdota_source') or ROOT / '.local/x9/modem/mdota').expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/md_ota_pack.py'), '--src', str(mdota)] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/md_ota_pack.py'), '--src', str(mdota)] +
                          (['--required'] if real_modem or self.cfg.get('mdota_source') else []), ROOT,
                          label='md_ota_pack.py')
-        # Board TFA98xx container -> generated/x9_tfa_container.inc (gitignored; stub when absent)
+        # Board TFA98xx container -> generated/plj110_tfa_container.inc (gitignored; stub when absent)
         tfa = Path(self.cfg.get('tfa_container') or
                    ROOT / '.local/x9/work/speaker-20261113/odm-tfa98xx.cnt').expanduser()
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'tools/tfa_container.py'), '--src', str(tfa)] +
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'tools/tfa_container.py'), '--src', str(tfa)] +
                          (['--required'] if self.cfg.get('tfa_container') else []), ROOT,
                          label='tfa_container.py')
-        cbn = [sys.executable, '-I', str(X9 / 'tools/carrier_cbn_pack.py'), '--metadata', str(self.out / 'carrier-cbn.json')]
+        cbn = [sys.executable, '-I', str(PLJ110 / 'tools/carrier_cbn_pack.py'), '--metadata', str(self.out / 'carrier-cbn.json')]
         if self.cfg.get('carrier_cbn_ipcc'):
             cbn += ['--src', self.cfg['carrier_cbn_ipcc'], '--expected-sha1', self.cfg.get('carrier_cbn_sha1', '')]
         self.run_or_exit(cbn, ROOT, label='carrier_cbn_pack.py')
         # Original Apple Mav17 files are for ABM/BBUpdater only, never MTK MD firmware.
-        bb = [sys.executable, '-I', str(X9 / 'tools/baseband_firmware.py'),
+        bb = [sys.executable, '-I', str(PLJ110 / 'tools/baseband_firmware.py'),
               '--metadata', str(self.out / 'baseband-firmware.json')]
         # Opt-in only: rev252eq's 47 MB boot persistently black-screened the device.
         # Full firmware belongs in its own reserved file, not the boot payload.
@@ -348,13 +348,13 @@ class Builder:
             bb += ['--none']
         self.run_or_exit(bb, ROOT, label='baseband_firmware.py')
         # Own-code iOS flashlight bridge, embedded independently of Metal plugins.
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'torch/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'torch/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'torch')], ROOT, label='torch/build.py')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'motion/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'motion/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'motion')], ROOT, label='motion/build.py')
-        camera = [sys.executable, '-I', str(X9 / 'camera/build.py'),
+        camera = [sys.executable, '-I', str(PLJ110 / 'camera/build.py'),
                   '--developer-dir', self.cfg['developer_dir'],
                   '--out', str(self.out / 'camera')]
         if self.cfg.get('camera_vendor_root'):
@@ -362,27 +362,27 @@ class Builder:
         self.run_or_exit(camera, ROOT, label='camera/build.py')
         # Signed own-code bridge. Embedding is not installation/readiness:
         # PID1 installation is opt-in and exec routing requires real native caps.
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'hevc/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'hevc/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'hevc'), '--embed'], ROOT, label='hevc/build.py')
         # Complete signed input HAL is embedded for a PID1 native HAL union view.
         # Not a DYLD_INSERT_LIBRARIES bridge (no conflict with torch/camera).
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'audio/build-microphone.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'audio/build-microphone.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'audio')], ROOT, label='audio/build-microphone.py')
         # Complete own-code output HAL, independent of Metal/mailbox. Embedding
         # is not installation: PID1 publication requires a separate opt-in.
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'audio/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'audio/build.py'),
                           '--developer-dir', self.cfg['developer_dir'], '--embed',
                           '--out', str(self.out / 'audio')], ROOT, label='audio/build.py')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'haptic/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'haptic/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'haptic')], ROOT, label='haptic/build.py')
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'display/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'display/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'display')], ROOT, label='display/build.py')
         # MTU3 USB iOS SDK/diagnostic client; standalone artifact, no root edits.
-        self.run_or_exit([sys.executable, '-I', str(X9 / 'usb/build.py'),
+        self.run_or_exit([sys.executable, '-I', str(PLJ110 / 'usb/build.py'),
                           '--developer-dir', self.cfg['developer_dir'],
                           '--out', str(self.out / 'usb')], ROOT, label='usb/build.py')
         todo = [e for e in self.recipe['objects'] if 'prebuilt' not in e]
@@ -414,8 +414,8 @@ class Builder:
             self.log(f'build stopped: {len(missing)} frozen XNU objects missing, e.g. {missing[0]}')
             sys.exit(1)
         filelist = self.out / 'kernel-link.filelist'
-        unstripped = self.out / 'kernel.development.sweet.unstripped'
-        kernel = self.out / 'kernel.development.sweet'
+        unstripped = self.out / 'kernel.development.plj110.unstripped'
+        kernel = self.out / 'kernel.development.plj110'
         if not self.dry_run:
             filelist.write_text('\n'.join(paths) + '\n')
         link = self.recipe['link']
@@ -429,17 +429,17 @@ class Builder:
 
     # ---- Metal/PanVK plugins ---------------------------------------------------
     def plugins(self, revision, panvk, runtime_source=None, arch='arm64'):
-        """Build X9PanVK<N> and X9GeneralMetal<N> from x9/metal/General and the
+        """Build PLJ110PanVK<N> and PLJ110GeneralMetal<N> from x9/metal/General and the
         .local third-party trees, package them for the mailbox into the output
         directory and rewrite the kernel allowlist, so a following kernel build
         accepts exactly these files (mailbox/update.py stages the package)."""
-        scripts, work = HERE / 'scripts', ROOT / '.local/x9/work/x9-metal-render'
-        env = dict(self.env, X9_HOMEBREW=self.cfg.get('homebrew') or '/opt/homebrew')
+        scripts, work = HERE / 'scripts', ROOT / '.local/x9/work/plj110-metal-render'
+        env = dict(self.env, PLJ110_HOMEBREW=self.cfg.get('homebrew') or '/opt/homebrew')
         py = [sys.executable, '-I']
         rev = ['--revision', str(revision)]
         if revision >= 2001:
             # NativeMetal V2 line: no metal2vulkan / PanVK inputs, one bundle (x9/metal/README.md).
-            self.run_or_exit(py + [str(scripts / 'build-native-metal.py')] + rev + ['--arch', arch], ROOT, env, 'build NativeMetal V2 X9GeneralMetal', True)
+            self.run_or_exit(py + [str(scripts / 'build-native-metal.py')] + rev + ['--arch', arch], ROOT, env, 'build NativeMetal V2 PLJ110GeneralMetal', True)
             self.run_or_exit(py + [str(scripts / 'package-plugins.py')] + rev + ['--out', str(self.out)], ROOT, env,
                              'package plugin + kernel allowlist', True)
             return
@@ -454,9 +454,9 @@ class Builder:
         elif panvk != 'skip':
             self.run_or_exit(py + [str(scripts / 'build-panvk-incremental.py')], ROOT, env, 'PanVK incremental build', True)
         rev = ['--revision', str(revision)]
-        self.run_or_exit(py + [str(scripts / 'package-panvk-native.py')] + rev, ROOT, env, 'package X9PanVK', True)
+        self.run_or_exit(py + [str(scripts / 'package-panvk-native.py')] + rev, ROOT, env, 'package PLJ110PanVK', True)
         metal_args = rev + (['--runtime-source', str(runtime_source.resolve())] if runtime_source else [])
-        self.run_or_exit(py + [str(scripts / 'build-general-metal.py')] + metal_args, ROOT, env, 'build X9GeneralMetal', True)
+        self.run_or_exit(py + [str(scripts / 'build-general-metal.py')] + metal_args, ROOT, env, 'build PLJ110GeneralMetal', True)
         self.run_or_exit(py + [str(scripts / 'package-plugins.py')] + rev + ['--out', str(self.out)], ROOT, env,
                          'package plugins + kernel allowlist', True)
 
@@ -489,7 +489,7 @@ class Builder:
                 sys.exit('external BBFW boot packaging requires baseband-firmware.json beside the compiled kernel')
         dev = self.vars['{DEVELOPER_DIR}']
         tools = self.out / 'build-tools'
-        wrapper = tools / 'x9-clang'
+        wrapper = tools / 'plj110-clang'
         # Bare-metal shim objects use LLVM (matches lld); host-side helpers use Xcode clang.
         script = ('#!/bin/sh\nfor arg in "$@"; do\n case "$arg" in\n'
                   f'  --target=aarch64-none-elf) exec {shlex.quote(self.cfg["llvm_clang"])} "$@" ;;\n'
@@ -500,9 +500,9 @@ class Builder:
             tools.mkdir(parents=True, exist_ok=True)
             wrapper.write_text(script)
             wrapper.chmod(0o755)
-        env = dict(self.env, X9_CC=str(wrapper), X9_LD=self.cfg['lld'],
+        env = dict(self.env, PLJ110_CC=str(wrapper), PLJ110_LD=self.cfg['lld'],
                    SDKROOT=dev + '/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk')
-        cmd = [sys.executable, '-I', str(X9 / 'tools/boot-xnu.py'), '--kernel', str(kernel), '--out', str(self.out),
+        cmd = [sys.executable, '-I', str(PLJ110 / 'tools/boot-xnu.py'), '--kernel', str(kernel), '--out', str(self.out),
                '--ufs-native-manifest', manifest, '--boot-args', ' '.join(opts['boot_args'])] + opts['options']
         if usb_mux_udid_file:
             cmd += ['--usb-mux-udid-file', str(usb_mux_udid_file)]
@@ -518,7 +518,7 @@ def main():
     ap.add_argument('step', nargs='?', choices=['all', 'kernel', 'boot', 'plugins'], default='all')
     ap.add_argument('--plugin-arch', choices=('arm64', 'arm64e'), default='arm64',
                     help='NativeMetal V2 plugin architecture: arm64 (iOS 16) or arm64e (iOS 27)')
-    ap.add_argument('--revision', type=int, help='plugin revision (X9GeneralMetal<N>/X9PanVK<N>); with "all", build plugins first')
+    ap.add_argument('--revision', type=int, help='plugin revision (PLJ110GeneralMetal<N>/PLJ110PanVK<N>); with "all", build plugins first')
     ap.add_argument('--runtime-source', type=Path, help='Metal2Vulkan source directory for the plugin build')
     ap.add_argument('--panvk', choices=['auto', 'incremental', 'full', 'skip'], default='auto',
                     help='PanVK rebuild: auto = incremental if already configured, else full')
@@ -528,14 +528,14 @@ def main():
     ap.add_argument('--boot-config', type=Path, default=HERE / 'boot.json',
                     help='packaging/boot-args JSON; default unchanged, diagnostic overrides stay separate')
     ap.add_argument('--boot-arg', action='append', default=[], metavar='TOKEN',
-                    help='append one boot-arg token to the boot config (repeatable), e.g. x9h0')
+                    help='append one boot-arg token to the boot config (repeatable), e.g. plj110h0')
     ap.add_argument('--usb-mux-udid-file', type=Path,
-                    help='private file with observed lockdownd UniqueDeviceID (x9_usb=3)')
+                    help='private file with observed lockdownd UniqueDeviceID (plj110_usb=3)')
     ap.add_argument('--dry-run', action='store_true', help='print commands, run nothing')
     ap.add_argument('-j', '--jobs', type=int, default=os.cpu_count() or 4)
     a = ap.parse_args()
     cfg = load_config(a.config)
-    out = X9 / 'out' / (a.name or default_name())
+    out = PLJ110 / 'out' / (a.name or default_name())
     if not a.dry_run:
         out.mkdir(parents=True, exist_ok=True)
     b = Builder(cfg, out, a.dry_run, a.jobs)

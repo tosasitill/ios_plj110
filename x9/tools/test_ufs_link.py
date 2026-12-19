@@ -8,12 +8,12 @@ ROOT=Path(__file__).resolve().parents[2]
 class LinkTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp=tempfile.TemporaryDirectory(prefix='x9-ufs-wake-');p=Path(cls.tmp.name)/'link.dylib'
+        cls.tmp=tempfile.TemporaryDirectory(prefix='plj110-ufs-wake-');p=Path(cls.tmp.name)/'link.dylib'
         subprocess.run(['clang','-O2','-shared','-fPIC','-Wall','-Wextra','-Werror','-I',str(ROOT/'x9/shim/ufs'),str(ROOT/'x9/shim/ufs/ufs_link.c'),str(ROOT/'x9/shim/ufs/ufs_platform.c'),str(ROOT/'x9/shim/fdt_property.c'),str(ROOT/'x9/tools/ufs_link_harness.c'),'-o',str(p)],check=True)
         cls.lib=C.CDLL(str(p));cls.lib.link_time.restype=C.c_uint64
         cls.lib.link_event.restype=C.c_uint32
         cls.lib.link_get.restype=C.c_uint32
-        cls.lib.x9u_x9_reset_route.argtypes=[C.c_void_p]
+        cls.lib.plj110u_plj110_reset_route.argtypes=[C.c_void_p]
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
     def setUp(self):self.lib.link_reset(0)
@@ -70,7 +70,7 @@ class LinkTests(unittest.TestCase):
     def test_mtk_prelink_is_not_attempted_without_authoritative_dma_gate(self):
         self.assertEqual(self.lib.link_start_mtk(0),-4);self.assertEqual(self.events(),[])
 
-    def test_full_x9_init_resets_device_configures_host_and_postlink(self):
+    def test_full_plj110_init_resets_device_configures_host_and_postlink(self):
         self.lib.link_reset(13);self.assertEqual(self.lib.link_start_full(1),0)
         self.assertEqual(self.lib.link_stage(),5);self.assertEqual(self.lib.link_resets(),2)
         self.assertEqual(self.lib.link_get(0x140),0x80)
@@ -81,7 +81,7 @@ class LinkTests(unittest.TestCase):
         resets=[v for r,v in self.events() if r==0xffff0000]
         self.assertEqual(resets,[0,1]);self.assertEqual(self.lib.link_stop(),0)
         for reg in [0x140,0x160,0x2308]:self.assertEqual(self.lib.link_get(reg),0)
-    def test_full_x9_reset_config_failure_and_coherence_ack_stop_before_media(self):
+    def test_full_plj110_reset_config_failure_and_coherence_ack_stop_before_media(self):
         for mode,stage in [(11,11),(12,12),(14,13),(16,15)]:
             self.lib.link_reset(mode);self.assertNotEqual(self.lib.link_start_full(1),0)
             self.assertEqual(self.lib.link_stage(),stage)
@@ -96,18 +96,18 @@ class LinkTests(unittest.TestCase):
         self.assertEqual([v for r,v in self.events() if r==0x90].count(0x16),2)
         self.assertEqual(self.lib.link_stop(),0)
         for reg in [0x140,0x160,0x2308,0x18]:self.assertEqual(self.lib.link_get(reg),0)
-    def test_full_x9_wrong_ip_cannot_reset_or_program_vendor_registers(self):
+    def test_full_plj110_wrong_ip_cannot_reset_or_program_vendor_registers(self):
         self.lib.link_set(0x2240,0x01450000)
         self.assertEqual(self.lib.link_start_full(1),-5)
         self.assertEqual(self.lib.link_resets(),0);self.assertEqual(self.events(),[])
 
-    def test_current_x9_fdt_reset_bank_validates_and_modified_flag_is_rejected(self):
-        path=Path('/Users/tosasitill/Downloads/01-Android/内测/x9内测/final/x9/logs/fdt.dtb')
-        if not path.exists():self.skipTest('requires captured X9 FDT')
-        data=path.read_bytes();self.assertEqual(self.lib.x9u_x9_reset_route(C.create_string_buffer(data)),1)
+    def test_current_plj110_fdt_reset_bank_validates_and_modified_flag_is_rejected(self):
+        path=Path('/Users/tosasitill/Downloads/01-Android/内测/plj110内测/final/plj110/logs/fdt.dtb')
+        if not path.exists():self.skipTest('requires captured PLJ110 FDT')
+        data=path.read_bytes();self.assertEqual(self.lib.plj110u_plj110_reset_route(C.create_string_buffer(data)),1)
         needle=bytes.fromhex('00000148000000000000014c0000000000000000000000000000001c')
         at=data.index(needle);bad=bytearray(data);bad[at+27]^=8
-        self.assertEqual(self.lib.x9u_x9_reset_route(C.create_string_buffer(bytes(bad))),0)
+        self.assertEqual(self.lib.plj110u_plj110_reset_route(C.create_string_buffer(bytes(bad))),0)
 
     def test_pan76_active_device_rejects_second_startup_so_only_one_is_sent(self):
         self.lib.link_reset(18)

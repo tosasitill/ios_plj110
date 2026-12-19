@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read-only PLJ110 sensors/GNSS/SCP baseline; private output in x9/out.
 
-Usage: X9_SERIAL=<serial> python3 x9/tools/capture_android_sensors.py
+Usage: PLJ110_SERIAL=<serial> python3 x9/tools/capture_android_sensors.py
 Does not enable GPS/sensors, change properties, use /dev/mem, reboot, write a
 device file, or pull unrelated data. A missing PRESSURE entry is conclusive
 only when the full Android sensorservice list was actually captured.
@@ -16,7 +16,7 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE = ROOT / "x9" / "out"
+PRIVATE = ROOT / "plj110" / "out"
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -31,7 +31,7 @@ def main():
     adb = shutil.which("adb")
     if not adb:
         parser.error("adb not found")
-    device = ["-s", os.environ["X9_SERIAL"]] if os.environ.get("X9_SERIAL") else []
+    device = ["-s", os.environ["PLJ110_SERIAL"]] if os.environ.get("PLJ110_SERIAL") else []
     # Stop before creating an apparent baseline when there is no selected,
     # authorized Android device. Never pick an arbitrary attached device.
     try:
@@ -40,7 +40,7 @@ def main():
         parser.error("adb get-state timed out")
     if state.returncode or state.stdout.strip() != b"device":
         print("No selected authorized Android device; no capture created. "
-              "Connect Android with ADB, and set X9_SERIAL if multiple devices are attached.", file=sys.stderr)
+              "Connect Android with ADB, and set PLJ110_SERIAL if multiple devices are attached.", file=sys.stderr)
         return 2
     out.mkdir(parents=True)
     os.chmod(out, 0o700)

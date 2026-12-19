@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""iOS-ABI X9 kernel + XnuPrelink of selected original 20H392 kexts + boot.img.
+"""iOS-ABI PLJ110 kernel + XnuPrelink of selected original 20H392 kexts + boot.img.
 
     python3 -I x9/build/scripts/build-usb-prelink.py <name> [--boot-arg TOKEN ...]
 
@@ -100,7 +100,7 @@ APFS_ROOTRW_MSG = b'%s:%d: %s Updating mount to read/write mode is not allowed\n
 
 
 def patch_apfs_root_rw_update(path):
-    """rd=x9apfs PID1 install window (468): stock 20H392 APFS apfs_vfsop_mount
+    """rd=plj110apfs PID1 install window (468): stock 20H392 APFS apfs_vfsop_mount
     refuses MNT_UPDATE to read-write when the mount has MNT_ROOTFS (vfs_flags
     bit 14) with EPERM. NOP exactly that one tbnz: the unique tbnz #14 whose
     target is the error block (5 instructions before the message adrp). Refuses
@@ -188,7 +188,7 @@ def main():
         cfg['root_manifest'] = str(a.root_manifest.resolve())
     cfg_path = out / 'local-iosabi.json'
     cfg_path.write_text(json.dumps(cfg, indent=1) + '\n')
-    env = dict(os.environ, DEVELOPER_DIR=cfg['developer_dir'], X9_HOMEBREW=cfg.get('homebrew', '/opt/homebrew'))
+    env = dict(os.environ, DEVELOPER_DIR=cfg['developer_dir'], PLJ110_HOMEBREW=cfg.get('homebrew', '/opt/homebrew'))
     py = sys.executable
 
     def run(label, cmd):
@@ -201,7 +201,7 @@ def main():
 
     kname = name + '-kernel'
     run('kernel', [py, '-I', 'x9/build/build.py', 'kernel', '--name', kname, '--config', str(cfg_path), '-j', '8'] + extra)
-    kernel = ROOT / 'x9/out' / kname / 'kernel.development.sweet'
+    kernel = ROOT / 'x9/out' / kname / 'kernel.development.plj110'
     end = max(va + vs for _, _, va, vs in segments(kernel.read_bytes()) if vs)
     # 16K-align so every rebased coalesced segment stays 16K-aligned (the
     # kernelcache segment VAs are 16K-aligned and the shim validator

@@ -5,7 +5,7 @@ User approval 2026-11-10: "再扩 16g". Requires --create --yes. Allocates the
 file with the device's pinfile (F2FS pin + preallocation), sets immutable, and
 records its live extents as the manifest's extension_policy. NO raw writes:
 the new blocks keep their old contents (HFS marks them free when the kernel
-grows the volume with x9_rootgrow=1). Existing root/plugin/log/firmware files
+grows the volume with plj110_rootgrow=1). Existing root/plugin/log/firmware files
 are only read. Before anything, the first and last 64 KiB of the root image
 (HFS volume header and alternate header) are saved privately.
 No flash, reboot, mount, unpin, immutable removal or partition writes.

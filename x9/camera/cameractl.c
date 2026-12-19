@@ -8,15 +8,15 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 #include "hakios.camera.h"
-#include "../kernel/src/bsd/dev/x9_camera.h"
+#include "../kernel/src/bsd/dev/plj110_camera.h"
 #include "camera_stop.h"
 #include "camera_first.h"
 #include "camera_isp.h"
-_Static_assert(sizeof(struct x9_camera_mm_status)==576,"camera MM ABI");
-_Static_assert(sizeof(struct x9_camera_receiver)==1192,"camera receiver ABI");
-_Static_assert(sizeof(struct x9_camera_config)==720,"camera config ABI");
-_Static_assert(sizeof(struct x9_camera_status)==88,"camera status ABI");
-static void print_stop(const struct x9_camera_stop *r, const char *kind)
+_Static_assert(sizeof(struct plj110_camera_mm_status)==576,"camera MM ABI");
+_Static_assert(sizeof(struct plj110_camera_receiver)==1192,"camera receiver ABI");
+_Static_assert(sizeof(struct plj110_camera_config)==720,"camera config ABI");
+_Static_assert(sizeof(struct plj110_camera_status)==88,"camera status ABI");
+static void print_stop(const struct plj110_camera_stop *r, const char *kind)
 {
     printf("%s stop-receipt version=%u sensor=%u flags=%x errno=%u generation=%llu/%llu attempted=%x/%x readers=%u/%u state=%x/%x (IDLE is NOT DMA evidence)\n",
         kind,r->version,r->sensor,r->flags,r->last_errno,
@@ -26,58 +26,58 @@ static void print_stop(const struct x9_camera_stop *r, const char *kind)
 static int finish(int fd, int result, bool physical)
 {
     if(physical) {
-        struct x9_camera_stop receipt;
-        int e=x9_camera_stop_once(fd,&receipt);
+        struct plj110_camera_stop receipt;
+        int e=plj110_camera_stop_once(fd,&receipt);
         print_stop(&receipt,"explicit");
         if(e){fprintf(stderr,"capture retirement: %s (%d)\n",strerror(e),e);result=1;}
     }
     if(close(fd)!=0){perror("camera close (not retried)");result=1;}
     return result;
 }
-static void print_config(const struct x9_camera_config *r)
+static void print_config(const struct plj110_camera_config *r)
 {
     printf("sensor-standby sensor=%u flags=%x stage=%u errno=%u restore=%u blockers=%x pairs=%u/%u writes=%u/%u index=%u reg=%04x expected=%02x observed=%08x read=%u (temporary, uncalibrated, NOT capture ready)\n",
         r->sensor,r->flags,r->stage,r->last_errno,r->restore_errno,r->blockers,
         r->init_pairs,r->preview_pairs,r->written,r->attempted,r->table_index,
         r->reg,r->expected,r->observed,r->read_count);
-    if(!(r->flags&X9_CAM_CFG_ATTEMPTED))return;
-    if(r->sensor==X9_CAMERA_FRONT)
-        printf("front fab-read/exit-ACK=%u B4-variant=%u (raw bytes/port-exit error in kernel X9 CAMERA FAB log; NOT QSC/LRC)\n",
-            !!(r->flags&X9_CAM_CFG_FAB_READ),!!(r->flags&X9_CAM_CFG_FAB_B4));
-    printf("standby cold stage=%u chip=%04x flags=%x blockers=%x errno=%u restore=%u AP timing CSR/clock evidence: use kernel X9 CAMERA COLD/CLOCK log\n",
+    if(!(r->flags&PLJ110_CAM_CFG_ATTEMPTED))return;
+    if(r->sensor==PLJ110_CAMERA_FRONT)
+        printf("front fab-read/exit-ACK=%u B4-variant=%u (raw bytes/port-exit error in kernel PLJ110 CAMERA FAB log; NOT QSC/LRC)\n",
+            !!(r->flags&PLJ110_CAM_CFG_FAB_READ),!!(r->flags&PLJ110_CAM_CFG_FAB_B4));
+    printf("standby cold stage=%u chip=%04x flags=%x blockers=%x errno=%u restore=%u AP timing CSR/clock evidence: use kernel PLJ110 CAMERA COLD/CLOCK log\n",
         r->probe.stage,r->probe.chip_id,r->probe.flags,r->probe.blockers,
         r->probe.last_errno,r->probe.restore_errno);
-    for(unsigned i=0;i<X9_CAM_CFG_SAMPLES && r->sample[i].reg;i++) {
-        const struct x9_camera_config_sample *s=&r->sample[i];
+    for(unsigned i=0;i<PLJ110_CAM_CFG_SAMPLES && r->sample[i].reg;i++) {
+        const struct plj110_camera_config_sample *s=&r->sample[i];
         if(i<r->read_count)printf("standby reg=%04x expected=%02x observed=%02x %s\n",
             s->reg,s->expected,s->observed,s->observed==s->expected?"match":"MISMATCH");
         else printf("standby reg=%04x expected=%02x unread\n",s->reg,s->expected);
     }
 }
-static void print_mm(const struct x9_camera_mm_status *r)
+static void print_mm(const struct plj110_camera_mm_status *r)
 {
-    static const char *const names[X9_CAM_MM_SLOTS]={"AO","infra0","VMM","CAM_VCORE",
+    static const char *const names[PLJ110_CAM_MM_SLOTS]={"AO","infra0","VMM","CAM_VCORE",
         "CAM_MAIN","CAM_MRAW","CAM-AL","CAMTM","SENINF","CAM-CG","CAMSV-CG"};
     printf("MM register-clocks sensor=%u flags=%x stage/slot=%u/%u errno=%u restore=%u blockers=%x retained=%x cfg=%x/%x/%x (NOT capture ready)\n",
         r->sensor,r->flags,r->stage,r->slot,r->last_errno,r->restore_errno,r->blockers,r->retained,
         r->cfg[0],r->cfg[1],r->cfg[2]);
-    for(unsigned i=0;i<X9_CAM_MM_SLOTS;i++)if(r->sample[i].flags) {
-        const struct x9_camera_mm_sample *s=&r->sample[i];
+    for(unsigned i=0;i<PLJ110_CAM_MM_SLOTS;i++)if(r->sample[i].flags) {
+        const struct plj110_camera_mm_sample *s=&r->sample[i];
         printf("MM %u/%s mask=%08x flags=%x AP=%08x/%08x/%08x global=%08x/%08x/%08x effect=%08x/%08x/%08x STA=%08x\n",
             i,names[i],s->mask,s->flags,s->before[0],s->active[0],s->after[0],
             s->before[1],s->active[1],s->after[1],s->before[2],s->active[2],s->after[2],s->sta);
     }
 }
-static void print_receiver(const struct x9_camera_receiver *r)
+static void print_receiver(const struct plj110_camera_receiver *r)
 {
-    static const unsigned out_off[X9_CAM_RX_OUT_WORDS]={0,4,8,0xc,0x10,0x14,0x18,
+    static const unsigned out_off[PLJ110_CAM_RX_OUT_WORDS]={0,4,8,0xc,0x10,0x14,0x18,
         0x20,0x2c,0x34,0x38,0x100,0x104,0x108};
-    static const unsigned sv_off[X9_CAM_RX_SV_WORDS]={0x40,0x44,0x140,0x148,
+    static const unsigned sv_off[PLJ110_CAM_RX_SV_WORDS]={0x40,0x44,0x140,0x148,
         0x540,0x580,0x5c0,0x600,0x640,0x680,0x6c0,0x700,0x1200,0x1204,0x1210,0x2100,0x2140};
     printf("receiver sensor=%u flags=%x stage=%u errno=%u restore=%u retained=%x busy=%x changed=%x blockers=%x (read-only, NOT ownership/drain)\n",
         r->sensor,r->flags,r->stage,r->last_errno,r->mm.restore_errno,r->mm.retained,
         r->busy,r->changed,r->blockers);
-    if(!(r->flags&X9_CAM_RX_ATTEMPTED))return;
+    if(!(r->flags&PLJ110_CAM_RX_ATTEMPTED))return;
     print_mm(&r->mm);
     printf("MAC=%llx out=%llx/%llx CAMSV=%llx MAC ctrl/version/phy/prbs=%08x/%08x/%08x/%08x -> %08x/%08x/%08x/%08x\n",
         (unsigned long long)r->mac_base,(unsigned long long)r->out_base,
@@ -89,9 +89,9 @@ static void print_receiver(const struct x9_camera_receiver *r)
         r->after.async_cfg,r->after.async_split,r->after.afifo);
     for(unsigned bank=0;bank<2;bank++) {
         const char *name=bank?"inner":"outer";
-        for(unsigned i=0;i<X9_CAM_RX_OUT_WORDS;i++)
+        for(unsigned i=0;i<PLJ110_CAM_RX_OUT_WORDS;i++)
             printf("outmux0 %s +%04x=%08x -> %08x\n",name,out_off[i],r->before.out[bank][i],r->after.out[bank][i]);
-        for(unsigned i=0;i<X9_CAM_RX_SV_WORDS;i++)
+        for(unsigned i=0;i<PLJ110_CAM_RX_SV_WORDS;i++)
             printf("CAMSV0 %s +%04x=%08x -> %08x\n",name,sv_off[i],r->before.sv[bank][i],r->after.sv[bank][i]);
     }
 }
@@ -100,7 +100,7 @@ static void print_receiver(const struct x9_camera_receiver *r)
 static int read_frames(int fd, uint32_t sensor, bool preview)
 {
     struct hakios_camera_frame peek;
-    int error = x9_camera_first_header(fd, sensor, &peek);
+    int error = plj110_camera_first_header(fd, sensor, &peek);
     if (error) return error;
 
     enum { W = 1280, H = 720 };
@@ -130,7 +130,7 @@ static int read_frames(int fd, uint32_t sensor, bool preview)
         if (got < 0) { error = errno; break; }
         if ((size_t)got != size) { error = EMSGSIZE; break; }
         const struct hakios_camera_frame *f = (const void *)input;
-        if (!x9_camera_valid_packet(f, &peek, sensor, size, sequence, sof, done)) {
+        if (!plj110_camera_valid_packet(f, &peek, sensor, size, sequence, sof, done)) {
             error = EPROTO;
             break;
         }
@@ -184,7 +184,7 @@ int main(int argc,char **argv)
     bool receiver=argc==3 && !strcmp(argv[1],"receiver");
     bool standby=argc==3 && !strcmp(argv[1],"standby");
     const char *which=(preview||probe||pipeline||clocks||receiver||standby)?argv[2]:argc==2?argv[1]:"status";
-    unsigned sensor=!strcmp(which,"back")?1:!strcmp(which,"front")?2:!strcmp(which,"tele")?X9_CAMERA_TELEPHOTO:!strcmp(which,"ultrawide")?X9_CAMERA_ULTRAWIDE:0;
+    unsigned sensor=!strcmp(which,"back")?1:!strcmp(which,"front")?2:!strcmp(which,"tele")?PLJ110_CAMERA_TELEPHOTO:!strcmp(which,"ultrawide")?PLJ110_CAMERA_ULTRAWIDE:0;
     if(argc>3 || (argc==3 && !preview && !probe && !pipeline && !clocks && !receiver && !standby) || ((preview||probe||pipeline||clocks||receiver||standby) && !sensor) ||
        (!status && !sensor && !resources && !history)) {
         fprintf(stderr,"usage: cameractl status|history|resources|{back,front,tele,ultrawide}|{preview,probe,standby,pipeline,clocks,receiver} {back,front,tele,ultrawide}\n");return 2;
@@ -192,37 +192,37 @@ int main(int argc,char **argv)
     // The RAW minor is exclusive even for O_RDONLY; its close can retire
     // a generation. Never fall back to it for an observer. Cached diagnostics
     // outside the status minor's allowlist require explicit "history".
-    const char *path=status?X9_CAMERA_STATUS_DEVICE:X9_CAMERA_DEVICE;
+    const char *path=status?PLJ110_CAMERA_STATUS_DEVICE:PLJ110_CAMERA_DEVICE;
     int fd=open(path,((sensor && !pipeline)||resources?O_RDWR:O_RDONLY)|O_CLOEXEC);
     if(fd<0){perror(path);return 1;}
     bool physical=sensor && !probe && !pipeline && !clocks && !receiver && !standby;
-    struct x9_camera_status s={0};
-    if(ioctl(fd,X9_CAMERA_GET_STATUS,&s)){perror("status");return finish(fd,1,physical);}
+    struct plj110_camera_status s={0};
+    if(ioctl(fd,PLJ110_CAMERA_GET_STATUS,&s)){perror("status");return finish(fd,1,physical);}
     printf("version=%u mode=%u flags=%x supported=%x sensor=%u errno=%u frames=%llu rejected=%llu chips=%x/%x probe_mask=%x probe_flags=%x cold_journal=%x restore_step=%u\n",
            s.version,s.mode,s.flags,s.supported_mask,s.sensor,s.last_errno,
            (unsigned long long)s.frames,(unsigned long long)s.rejected,s.chip_id[0],s.chip_id[1],s.probe_mask,s.probe_flags,
            s.cold_retained,s.cold_restore_step);
     if(status)printf("generation=%llu streaming=%u (frames cumulative; not preview evidence)\n",
-        (unsigned long long)s.generation,!!(s.flags&X9_CAMERA_STREAMING));
+        (unsigned long long)s.generation,!!(s.flags&PLJ110_CAMERA_STREAMING));
     if(!sensor) {
-        struct x9_camera_lenses lenses={0};
-        if(ioctl(fd,X9_CAMERA_GET_LENSES,&lenses)) {
+        struct plj110_camera_lenses lenses={0};
+        if(ioctl(fd,PLJ110_CAMERA_GET_LENSES,&lenses)) {
             if(errno!=ENOTTY){perror("lens inventory");return finish(fd,1,false);}
-        } else for(unsigned i=0;i<X9_CAMERA_SENSOR_COUNT;i++)
+        } else for(unsigned i=0;i<PLJ110_CAMERA_SENSOR_COUNT;i++)
             printf("lens sensor=%u observed-ID=%04x flags=%x (unprobed ID=0, not catalog ID)\n",
                 lenses.lens[i].sensor,lenses.lens[i].chip_id,lenses.lens[i].flags);
     }
     if(!sensor) {
-        struct x9_camera_stop receipt={0};
-        if(ioctl(fd,X9_CAMERA_GET_STOP,&receipt)!=0) {
+        struct plj110_camera_stop receipt={0};
+        if(ioctl(fd,PLJ110_CAMERA_GET_STOP,&receipt)!=0) {
             if(errno!=ENOTTY){perror("historical stop receipt");return finish(fd,1,false);}
             printf("historical stop receipt unavailable (not retirement proof)\n");
         } else print_stop(&receipt,"historical-only, no MMIO/no reissue");
     }
     if(status)return finish(fd,0,false);
     if(standby || !sensor) {
-        struct x9_camera_config r={.version=1,.sensor=standby?sensor:0};
-        if(ioctl(fd,standby?X9_CAMERA_CONFIG_STANDBY:X9_CAMERA_GET_CONFIG,&r)) {
+        struct plj110_camera_config r={.version=1,.sensor=standby?sensor:0};
+        if(ioctl(fd,standby?PLJ110_CAMERA_CONFIG_STANDBY:PLJ110_CAMERA_GET_CONFIG,&r)) {
             if(standby || errno!=ENOTTY){perror("standby ioctl");return finish(fd,1,physical);}
         } else {
             print_config(&r);
@@ -230,8 +230,8 @@ int main(int argc,char **argv)
         }
     }
     if(receiver || !sensor) {
-        struct x9_camera_receiver r={.version=1,.sensor=receiver?sensor:0};
-        if(ioctl(fd,receiver?X9_CAMERA_PROBE_RECEIVER:X9_CAMERA_GET_RECEIVER,&r)) {
+        struct plj110_camera_receiver r={.version=1,.sensor=receiver?sensor:0};
+        if(ioctl(fd,receiver?PLJ110_CAMERA_PROBE_RECEIVER:PLJ110_CAMERA_GET_RECEIVER,&r)) {
             if(receiver || errno!=ENOTTY){perror("receiver ioctl");return finish(fd,1,physical);}
         } else {
             print_receiver(&r);
@@ -239,8 +239,8 @@ int main(int argc,char **argv)
         }
     }
     if(clocks || !sensor) {
-        struct x9_camera_mm_status r={.version=1,.sensor=clocks?sensor:0};
-        if(ioctl(fd,clocks?X9_CAMERA_PROBE_MM_CLOCKS:X9_CAMERA_GET_MM_CLOCKS,&r)) {
+        struct plj110_camera_mm_status r={.version=1,.sensor=clocks?sensor:0};
+        if(ioctl(fd,clocks?PLJ110_CAMERA_PROBE_MM_CLOCKS:PLJ110_CAMERA_GET_MM_CLOCKS,&r)) {
             if(clocks || errno!=ENOTTY){perror("MM clocks ioctl");return finish(fd,1,physical);}
         } else {
             print_mm(&r);
@@ -248,8 +248,8 @@ int main(int argc,char **argv)
         }
     }
     if(resources || !sensor) {
-        struct x9_camera_resources r={.version=1};
-        if(ioctl(fd,resources?X9_CAMERA_PROBE_RESOURCES:X9_CAMERA_GET_RESOURCES,&r)) {
+        struct plj110_camera_resources r={.version=1};
+        if(ioctl(fd,resources?PLJ110_CAMERA_PROBE_RESOURCES:PLJ110_CAMERA_GET_RESOURCES,&r)) {
             if(resources || errno!=ENOTTY){perror("resources ioctl");return finish(fd,1,physical);}
         } else {
             printf("shared receive-power flags=%x stage=%u errno=%u restore=%u blockers=%x smc_get/put=%08x/%08x (NOT capture ready)\n",
@@ -270,8 +270,8 @@ int main(int argc,char **argv)
         }
     }
     if(pipeline) {
-        struct x9_camera_pipeline r={.version=1,.sensor=sensor};
-        if(ioctl(fd,X9_CAMERA_GET_PIPELINE,&r)){perror("pipeline ioctl");return finish(fd,1,physical);}
+        struct plj110_camera_pipeline r={.version=1,.sensor=sensor};
+        if(ioctl(fd,PLJ110_CAMERA_GET_PIPELINE,&r)){perror("pipeline ioctl");return finish(fd,1,physical);}
         printf("source-only pipeline sensor=%u flags=%x blockers=%x CSI%u %s/%u async=%u vc=%u dt=%02x %ux%u stride=%u bytes=%u\n",
             r.sensor,r.flags,r.blockers,r.csi_port,r.cphy?"C-PHY":"D-PHY",r.lanes,r.async,
             r.vc,r.dt,r.width,r.height,r.stride,r.bytes);
@@ -284,8 +284,8 @@ int main(int argc,char **argv)
         return finish(fd,0,physical);
     }
     if(probe || !sensor) {
-        struct x9_camera_probe r={.version=1,.sensor=probe?sensor:0};
-        if(ioctl(fd,probe?X9_CAMERA_PROBE_SENSOR:X9_CAMERA_GET_PROBE,&r)) {
+        struct plj110_camera_probe r={.version=1,.sensor=probe?sensor:0};
+        if(ioctl(fd,probe?PLJ110_CAMERA_PROBE_SENSOR:PLJ110_CAMERA_GET_PROBE,&r)) {
             /* Older phase1 kernels have no probe ABI; status remains useful. */
             if(probe || errno!=ENOTTY){perror("probe ioctl");return finish(fd,1,physical);}
         } else {

@@ -1,7 +1,7 @@
-// Host-only substitutions. The real gaugePoll, X9BatteryReport, temperature
-// guard and SweetX9Battery run in one translation unit; no hardware I/O.
-#include "X9BatterySample.h"
-#include "X9ChargePortLease.h"
+// Host-only substitutions. The real gaugePoll, PLJ110BatteryReport, temperature
+// guard and PLJ110Battery run in one translation unit; no hardware I/O.
+#include "PLJ110BatterySample.h"
+#include "PLJ110ChargePortLease.h"
 #include <cassert>
 #include <cstdarg>
 #include <cstdio>
@@ -19,8 +19,8 @@ static void IOLog(const char *format, ...) {
     logLine = line;
 }
 static bool x9Board = true;
-static bool sweet_board_x9() { return x9Board; }
-static int x9_battery_guard_lock;
+static bool plj110_board() { return x9Board; }
+static int plj110_battery_guard_lock;
 static void lck_mtx_lock(int *) {}
 static void lck_mtx_unlock(int *) {}
 static uint64_t uptimeNS = 1;
@@ -56,13 +56,13 @@ struct IOPMPowerSource : IOService {
     uint64_t inputPower{}, inputMode{};
     int32_t netPower{};
     void setPSProperty(const OSSymbol *key, OSNumber *v) {
-        if (!strcmp(key->key, "X9InputSampleMicrowatts")) inputPower = v->value;
-        if (!strcmp(key->key, "X9InputSampleProtocol")) inputMode = v->value;
-        if (!strcmp(key->key, "X9BatteryNetMicrowatts")) netPower = int32_t(v->value);
+        if (!strcmp(key->key, "PLJ110InputSampleMicrowatts")) inputPower = v->value;
+        if (!strcmp(key->key, "PLJ110InputSampleProtocol")) inputMode = v->value;
+        if (!strcmp(key->key, "PLJ110BatteryNetMicrowatts")) netPower = int32_t(v->value);
     }
     void setPSProperty(const OSSymbol *key, bool b) {
-        if (!strcmp(key->key, "X9BatterySampleValid")) valid = b;
-        if (!strcmp(key->key, "X9InputSampleValid")) inputValid = b;
+        if (!strcmp(key->key, "PLJ110BatterySampleValid")) valid = b;
+        if (!strcmp(key->key, "PLJ110InputSampleValid")) inputValid = b;
         if (!strcmp(key->key, "AppleRawExternalConnected")) raw = b;
         if (!strcmp(key->key, "FullyCharged")) full = b;
     }
@@ -99,13 +99,13 @@ static bool gaugeWord(uint8_t reg, uint16_t *v) {
     return true;
 }
 static bool failSecondLock;
-static int X9PMIFAcquire() {
+static int PLJ110PMIFAcquire() {
     assert(!locked);
     if (failLock || (failSecondLock && reads == 4)) return -1;
     locked = true;
     return 0;
 }
-static void X9PMIFRelease() { assert(locked); locked = false; }
+static void PLJ110PMIFRelease() { assert(locked); locked = false; }
 static bool mockChargerByte(unsigned reg, uint8_t *v) {
     const unsigned regs[] = {0x78, 0x114, 0x121, 0x78};
     assert(locked && reads < 4 && reg == regs[reads]);
@@ -122,8 +122,8 @@ static int optIn, tcReads, failTc = -1, tornTc = -1;
 static unsigned gaugePMIF = 1, swinf, data;
 static bool pmifEnabled = true, timeout;
 static uint8_t mt[0x500];
-extern "C" int sweet_x9_arg(const char *key, int fallback) {
-    assert(!strcmp(key, "x9_tcpc_ro") && fallback == 0);
+extern "C" int plj110_arg(const char *key, int fallback) {
+    assert(!strcmp(key, "plj110_tcpc_ro") && fallback == 0);
     return optIn;
 }
 static void IODelay(int) {}
@@ -176,7 +176,7 @@ static void poll(bool valid, bool input, bool capable, bool charging, bool full 
     assert(source->raw == input && source->connected == input);
     assert(source->capable == capable && source->charging == charging && source->full == full);
     int temp;
-    assert((X9BatteryTorchTemperature(&temp) == 0) == valid);
+    assert((PLJ110BatteryTorchTemperature(&temp) == 0) == valid);
     if (valid) assert(source->current == ma && temp == 3685);
 }
 static void charging() { poll(true, true, true, true); }
@@ -189,17 +189,17 @@ int main(int argc, char **argv) {
     assert(!source->inputValid && !source->inputPower && !source->inputMode);
     if (!strcmp(argv[1], "read")) {
         uptimeNS = 10000000;
-        guardInput = {X9ChargePortMode::PPS, 9, 11, 4980, 355};
+        guardInput = {PLJ110ChargePortMode::PPS, 9, 11, 4980, 355};
         ma = -120; charging();
         assert(source->inputValid && source->inputPower == 1767900 && source->inputMode == 2);
         assert(source->netPower == -488160 && logged("contract=PPS"));
         uptimeNS = 11000000; charging();
         assert(!source->inputValid && !source->inputPower && logged("contract=unobserved"));
-        guardInput = {X9ChargePortMode::UFCS, 10, 14, 4980, 355};
+        guardInput = {PLJ110ChargePortMode::UFCS, 10, 14, 4980, 355};
         external = false; poll(true, false, false, false);
         assert(!source->inputValid && !source->inputPower);
         external = true; ma = 484; charging(); assert(!source->inputMode);
-        guardInput = {X9ChargePortMode::SuperVOOC, 11, 14, 4980, 355};
+        guardInput = {PLJ110ChargePortMode::SuperVOOC, 11, 14, 4980, 355};
         failGauge = true; invalid();
         assert(!source->inputValid && !source->inputPower);
         failGauge = false;
@@ -263,8 +263,8 @@ int main(int argc, char **argv) {
             mt[0x402] = 0x20; charging(); assert(tcReads == 5 && logged("id-mismatch"));
         } else if (!strcmp(argv[1], "disabled")) {
             optIn = 2; charging(); assert(tcReads == 0);
-            optIn = 1; x9Board = false; assert(x9TcpcObserve(true, false) == X9PortOff);
-            x9Board = true; gaugeType = 0x0421; assert(x9TcpcObserve(true, false) == X9PortOff);
+            optIn = 1; x9Board = false; assert(x9TcpcObserve(true, false) == PLJ110PortOff);
+            x9Board = true; gaugeType = 0x0421; assert(x9TcpcObserve(true, false) == PLJ110PortOff);
             assert(tcReads == 0);
         } else if (!strcmp(argv[1], "bus")) {
             pmifEnabled = false; charging(); assert(!tcReads && logged("unavailable"));

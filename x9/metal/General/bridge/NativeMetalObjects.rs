@@ -145,7 +145,7 @@ pub unsafe extern "C" fn nmb_function_constant_air(length: *mut usize) -> *const
 
 // ---- device ----
 
-#[cfg(not(x9_runtime_latest))]
+#[cfg(not(plj110_runtime_latest))]
 use metal2vulkan_runtime::MetalLevel;
 
 /// The device, its private properties, the no-copy import gate, and what discards its Volatile resources (NativeMetalPurge.rs).
@@ -171,29 +171,29 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
         let mut options = DeviceOptions::default();
         // Same native contract as the standalone bridge: do not infer hardware
         // coherence from Vulkan flags or the selected GPU model.
-        let atom = unsafe { super::x9_render_submission_cache_atom() };
+        let atom = unsafe { super::plj110_render_submission_cache_atom() };
         let atom = std::num::NonZeroU64::new(atom).ok_or("native cache ownership unavailable")?;
         if atom.get() != 256 { return Err("unexpected native cache atom".into()); }
-        // SAFETY: the factory negotiated the actual X9 native service, whose
+        // SAFETY: the factory negotiated the actual PLJ110 native service, whose
         // synchronous submission owns every mapped CPU/GPU cache handoff.
         options = unsafe { options.with_submission_cache_ownership(atom) };
         // Native host-pointer images support explicit linear row pitches and
         // render directly into the imported surface when its layout is valid.
         // Default: the runtime's InPlace policy (render targets/shader writes go
-        // through a shadow). X9_HOST_TEXTURE_INPLACE_WRITES (frontend, boot token
-        // x9h1) renders directly into imported pages; that caused the swipe mosaic.
-        #[cfg(x9_runtime_latest)]
-        if std::env::var_os("X9_HOST_TEXTURE_INPLACE_WRITES").is_some() {
+        // through a shadow). PLJ110_HOST_TEXTURE_INPLACE_WRITES (frontend, boot token
+        // plj110h1) renders directly into imported pages; that caused the swipe mosaic.
+        #[cfg(plj110_runtime_latest)]
+        if std::env::var_os("PLJ110_HOST_TEXTURE_INPLACE_WRITES").is_some() {
             options.policy.host_page_textures = metal2vulkan::device::HostPageTexturePolicy::InPlaceWrites;
         }
         options.loader = Some(PathBuf::from(loader.to_string_lossy().into_owned()));
-        #[cfg(not(x9_runtime_latest))]
+        #[cfg(not(plj110_runtime_latest))]
         { options.metal_level = Some(MetalLevel::NEWEST); }
         options.shader_cache = metal2vulkan_runtime::ShaderCacheOptions::in_directory(cache.to_string_lossy().into_owned());
         options.messages = Some(MessageSink::new(observe_message));
         // metal2vulkan 963f0e64 (as AdrenoMetal ce63701 enables it): render encoder calls are checked at the call and lowered on the
         // device's lowering thread, and pipelines made in earlier processes of this program are made again in the background (warm pass).
-        #[cfg(x9_runtime_latest)]
+        #[cfg(plj110_runtime_latest)]
         let records = {
             options.policy.render_lowering = metal2vulkan::device::RenderLoweringPolicy::Worker;
             let records = PipelineRecords::open(cache.to_string_lossy().as_ref());
@@ -203,7 +203,7 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
             records
         };
         let device = Device::system_default_with(&options).map_err(e("device"))?;
-        #[cfg(x9_runtime_latest)]
+        #[cfg(plj110_runtime_latest)]
         if let Some(records) = records {
             device.warm(records.take_earlier(), u64::MAX);
         }
@@ -215,18 +215,18 @@ pub unsafe extern "C" fn nmb_device_open(loader: *const c_char, cache: *const c_
 // From UniXNU/AdrenoMetal ce63701 (metal2vulkan 963f0e64): the warm pass's record file.
 /// One program's pipeline records in the shader cache directory: each a 32-bit little-endian length and the record's bytes, appended in
 /// the order they came, each distinct record once. Deleting the file only costs the next process its warm pass.
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[derive(Clone)]
 struct PipelineRecords(std::sync::Arc<PipelineRecordsFile>);
 
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 struct PipelineRecordsFile {
     file: std::sync::Mutex<std::fs::File>,
     seen: std::sync::Mutex<std::collections::HashSet<u64>>,
     earlier: std::sync::Mutex<Vec<metal2vulkan_runtime::PipelineRecord>>,
 }
 
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 fn record_hash(bytes: &[u8]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -234,7 +234,7 @@ fn record_hash(bytes: &[u8]) -> u64 {
     hasher.finish()
 }
 
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 impl PipelineRecords {
     /// `None` where the directory takes no file (a sandbox's read-only cache) or the program has no name.
     fn open(cache: &str) -> Option<PipelineRecords> {
@@ -584,7 +584,7 @@ fn answer_selectors() -> &'static [(std::ffi::CString, u32)] {
 fn frontend_family_rows(d:&Device,family:GpuFamily)->Vec<metal2vulkan_runtime::RowAudit> {
     #[allow(unused_mut)]
     let mut rows=d.family_rows(family);
-    #[cfg(x9_runtime_latest)]
+    #[cfg(plj110_runtime_latest)]
     for row in &mut rows {
         if matches!(row.row,FamilyRow::Feature(FeatureRow::FastResourceLoading)|FamilyRow::Limit(metal2vulkan_runtime::LimitRow::IoCommandsPerBuffer)) {
             row.state=RowState::Exact;
@@ -870,8 +870,8 @@ pub extern "C" fn nmb_buffer_contents(buffer: *const NmbBuffer) -> *mut c_void {
 pub extern "C" fn nmb_buffer_allocated_size(buffer:*const NmbBuffer)->u64 {
     guard(0,|| {
         let buffer = &get(buffer)?.0;
-        #[cfg(x9_runtime_latest)] {Ok(buffer.peek().map_or(buffer.bytes(), |b| b.allocated_size()))}
-        #[cfg(not(x9_runtime_latest))] {Ok(buffer.bytes())}
+        #[cfg(plj110_runtime_latest)] {Ok(buffer.peek().map_or(buffer.bytes(), |b| b.allocated_size()))}
+        #[cfg(not(plj110_runtime_latest))] {Ok(buffer.bytes())}
     })
 }
 
@@ -1587,9 +1587,9 @@ pub extern "C" fn nmb_render_pipeline_release(pipeline: *mut NmbRenderPipeline) 
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_render_pipeline_vertex_readonly(pipeline: *const NmbRenderPipeline) -> bool {
     guard(false, || {
-        #[cfg(x9_runtime_latest)]
+        #[cfg(plj110_runtime_latest)]
         { Ok(!get(pipeline)?.0.vertex_writes_memory()) }
-        #[cfg(not(x9_runtime_latest))]
+        #[cfg(not(plj110_runtime_latest))]
         { let _ = get(pipeline)?; Ok(false) }
     })
 }
@@ -2016,9 +2016,9 @@ pub extern "C" fn nmb_command_buffer_commit(command_buffer: *mut NmbCommandBuffe
     guard(false, || {
         // metal2vulkan 963f0e64: the committing thread submits where no other pass is under way, with no wake of the scheduler thread
         // between commit and GPU (84.txt: commit->submit averaged 1.6-6 ms under load).
-        #[cfg(x9_runtime_latest)]
+        #[cfg(plj110_runtime_latest)]
         get(command_buffer)?.0.commit_and_submit().map_err(e("commit"))?;
-        #[cfg(not(x9_runtime_latest))]
+        #[cfg(not(plj110_runtime_latest))]
         get(command_buffer)?.0.commit().map_err(e("commit"))?;
         Ok(true)
     })
@@ -2061,9 +2061,9 @@ pub extern "C" fn nmb_command_buffer_error_code(command_buffer: *const NmbComman
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_command_buffer_unsubmitted_oom(command_buffer: *const NmbCommandBuffer) -> bool {
     guard(false, || {
-        #[cfg(x9_runtime_latest)]
+        #[cfg(plj110_runtime_latest)]
         { Ok(get(command_buffer)?.0.failed_before_submission_with_oom()) }
-        #[cfg(not(x9_runtime_latest))]
+        #[cfg(not(plj110_runtime_latest))]
         { let _ = command_buffer; Ok(false) }
     })
 }
@@ -2105,9 +2105,9 @@ fn shared<'a>(event: *const NmbEvent) -> Result<&'a SharedEvent, String> {
 /// forwards to it).
 fn listener() -> Result<&'static SharedEventListener, String> {
     static LISTENER: std::sync::OnceLock<Result<SharedEventListener, String>> = std::sync::OnceLock::new();
-    #[cfg(x9_runtime_latest)]
+    #[cfg(plj110_runtime_latest)]
     { LISTENER.get_or_init(|| Ok(SharedEventListener::new())).as_ref().map_err(|why| why.clone()) }
-    #[cfg(not(x9_runtime_latest))]
+    #[cfg(not(plj110_runtime_latest))]
     { LISTENER.get_or_init(|| SharedEventListener::new().map_err(e("listener"))).as_ref().map_err(|why| why.clone()) }
 }
 
@@ -2690,13 +2690,13 @@ pub extern "C" fn nmb_blit_generate_mipmaps(encoder: *mut NmbEncoder, texture: *
     })
 }
 
-/// X9 metrics (rev252bp): snapshot and reset of commit -> vkQueueSubmit timing (logging only).
+/// PLJ110 metrics (rev252bp): snapshot and reset of commit -> vkQueueSubmit timing (logging only).
 #[unsafe(no_mangle)]
-pub extern "C" fn nmb_x9_submit_timing(command_buffers: *mut u64, sum_ns: *mut u64, max_ns: *mut u64) -> bool {
+pub extern "C" fn nmb_plj110_submit_timing(command_buffers: *mut u64, sum_ns: *mut u64, max_ns: *mut u64) -> bool {
     if command_buffers.is_null() || sum_ns.is_null() || max_ns.is_null() {
         return false;
     }
-    let (count, sum, max) = metal2vulkan_runtime::x9_timing::take();
+    let (count, sum, max) = metal2vulkan_runtime::plj110_timing::take();
     // SAFETY: the caller passes three valid, writable u64 pointers (checked above).
     unsafe {
         *command_buffers = count;

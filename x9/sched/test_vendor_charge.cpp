@@ -3,7 +3,7 @@
 #include <initializer_list>
 
 static void arbitration() {
-    X9ChargePortLease port;
+    PLJ110ChargePortLease port;
     S unbound(port);
     assert(!unbound.begin(M::UFCS, 1, 1, 2, 1) && unbound.reason() == R::Unbound);
     assert(!port.acquire(M::PD, 2)); // unknown USB state

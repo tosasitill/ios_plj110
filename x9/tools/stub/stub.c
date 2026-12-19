@@ -8,7 +8,7 @@ void stub_main(uint64_t args)
 	const volatile struct boot_args *ba = (const volatile struct boot_args *)args;
 	/* Second stage of the same boot: keep the shim's lines, append ours. */
 	plog_resume();
-	plog_str("X9 STUB: direct kernel entry\n");
+	plog_str("PLJ110 STUB: direct kernel entry\n");
 	plog_hex("boot_args", args);
 	plog_hex("Revision", ba->Revision);
 	plog_hex("Version", ba->Version);
@@ -18,7 +18,7 @@ void stub_main(uint64_t args)
 	plog_hex("framebuffer", ba->Video.v_baseAddr);
 	plog_hex("stride", ba->Video.v_rowBytes);
 	plog_hex("deviceTreeP", ba->deviceTreeP);
-	plog_str("X9 STUB: reset\n");
+	plog_str("PLJ110 STUB: reset\n");
 	plog_flush();
 	/* The warm reset is what exposes the ramoops record to the next Android
 	 * boot; give the mirror time to settle first. */

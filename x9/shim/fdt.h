@@ -98,7 +98,7 @@ int fdt_vcp_patch_adt(uintptr_t,void *,size_t);
  * All are nonfatal to boot. No hardware access or readiness implied. */
 int fdt_scp_patch_adt(uintptr_t,void *,size_t);
 
-/* Read-only Wi-Fi DT facts into /chosen/x9-lk-wifi-dt: 0 written, 1 no placeholder, -1 FDT unusable. */
+/* Read-only Wi-Fi DT facts into /chosen/plj110-lk-wifi-dt: 0 written, 1 no placeholder, -1 FDT unusable. */
 int fdt_wifi_dump_adt(uintptr_t,void *,size_t);
 
 /* Current MT6379 topology only. Never grants controller ownership. */

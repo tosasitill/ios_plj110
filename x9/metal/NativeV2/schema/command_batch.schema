@@ -1,28 +1,28 @@
 {
-  "schema": "x9nm-contract/v1",
+  "schema": "plj110nm-contract/v1",
   "endianness": "little",
   "name": "command_batch",
   "abi_major": 0,
   "abi_minor": 2,
   "contract_ref": "Zero-raw-pointer CommandPlan batch: what the ObjC++ encoders record, what the Rust planner consumes, what the CSF emitter reads.",
   "constants": {
-    "X9NM_BATCH_MAGIC": "0x58394342",
-    "X9NM_BATCH_MAX_BYTES": 67108864,
-    "X9NM_BATCH_MAX_COMMANDS": 65536,
-    "X9NM_BATCH_MAX_RESOURCES": 16384,
-    "X9NM_BATCH_MAX_RANGES": 65536,
-    "X9NM_BATCH_MAX_DEPENDENCIES": 4096
+    "PLJ110NM_BATCH_MAGIC": "0x58394342",
+    "PLJ110NM_BATCH_MAX_BYTES": 67108864,
+    "PLJ110NM_BATCH_MAX_COMMANDS": 65536,
+    "PLJ110NM_BATCH_MAX_RESOURCES": 16384,
+    "PLJ110NM_BATCH_MAX_RANGES": 65536,
+    "PLJ110NM_BATCH_MAX_DEPENDENCIES": 4096
   },
   "invariants": [
     "Every table (commands, resources, ranges, dependencies, payload) is addressed by u32 byte offsets from byte 0 of the batch; no raw pointer is stored.",
     "Offsets, lengths and count*elem_size are validated with overflow-checked arithmetic against total_bytes before any read.",
     "All resource descriptors carry address_space_generation == header.address_space_generation.",
     "checksum is IEEE CRC32 over [0, total_bytes) with the checksum field zeroed.",
-    "An opcode the emitter cannot lower is refused with X9NM_ERR_UNSUPPORTED for the whole batch; nothing is silently dropped.",
+    "An opcode the emitter cannot lower is refused with PLJ110NM_ERR_UNSUPPORTED for the whole batch; nothing is silently dropped.",
     "Commands recorded after a SIGNAL_FENCE, internal dependencies, and binary event wait/re-signal are legal and keep Metal ordering (no SubmitPlan refusal list)."
   ],
   "enums": {
-    "X9nmOpcode": {
+    "PLJ110NmOpcode": {
       "repr": "u16",
       "values": {
         "NOP": 0,
@@ -65,7 +65,7 @@
         "PRESENT_DRAWABLE": 60
       }
     },
-    "X9nmBatchFlags": {
+    "PLJ110NmBatchFlags": {
       "repr": "u32",
       "bitflags": {
         "HAS_PRESENT": 1,
@@ -74,7 +74,7 @@
         "NEEDS_COMPUTE": 8
       }
     },
-    "X9nmBindKind": {
+    "PLJ110NmBindKind": {
       "repr": "u32",
       "values": {
         "BUFFER": 1,
@@ -84,20 +84,20 @@
         "BUFFER_OFFSET": 5
       }
     },
-    "X9nmViewportScissorFlags": {
+    "PLJ110NmViewportScissorFlags": {
       "repr": "u32",
       "bitflags": {
         "VIEWPORT_VALID": 1,
         "SCISSOR_VALID": 2
       }
     },
-    "X9nmRenderPassFlags": {
+    "PLJ110NmRenderPassFlags": {
       "repr": "u32",
       "bitflags": {
         "DEFAULT_RASTER_SIZE": 1
       }
     },
-    "X9nmBindStage": {
+    "PLJ110NmBindStage": {
       "repr": "u32",
       "bitflags": {
         "VERTEX": 1,
@@ -107,7 +107,7 @@
     }
   },
   "structs": {
-    "X9nmBatchHeader": {
+    "PLJ110NmBatchHeader": {
       "size": 80,
       "align": 8,
       "fields": [
@@ -208,7 +208,7 @@
         }
       ]
     },
-    "X9nmCommand": {
+    "PLJ110NmCommand": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -239,7 +239,7 @@
         }
       ]
     },
-    "X9nmBarrierPayload": {
+    "PLJ110NmBarrierPayload": {
       "size": 8,
       "align": 4,
       "fields": [
@@ -255,24 +255,24 @@
         }
       ]
     },
-    "X9nmFencePayload": {
+    "PLJ110NmFencePayload": {
       "size": 32,
       "align": 8,
       "fields": [
         {
           "name": "dependency",
-          "type": "X9nmFenceDependency",
+          "type": "PLJ110NmFenceDependency",
           "offset": 0
         }
       ]
     },
-    "X9nmUseResourcePayload": {
+    "PLJ110NmUseResourcePayload": {
       "size": 24,
       "align": 8,
       "fields": [
         {
           "name": "resource",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
@@ -287,13 +287,13 @@
         }
       ]
     },
-    "X9nmFillBufferPayload": {
+    "PLJ110NmFillBufferPayload": {
       "size": 40,
       "align": 8,
       "fields": [
         {
           "name": "dst",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
@@ -318,18 +318,18 @@
         }
       ]
     },
-    "X9nmCopyBufferPayload": {
+    "PLJ110NmCopyBufferPayload": {
       "size": 56,
       "align": 8,
       "fields": [
         {
           "name": "src",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
           "name": "dst",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 16
         },
         {
@@ -349,13 +349,13 @@
         }
       ]
     },
-    "X9nmTimestampPayload": {
+    "PLJ110NmTimestampPayload": {
       "size": 24,
       "align": 8,
       "fields": [
         {
           "name": "dst",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
@@ -365,7 +365,7 @@
         }
       ]
     },
-    "X9nmBindPipelinePayload": {
+    "PLJ110NmBindPipelinePayload": {
       "size": 8,
       "align": 8,
       "fields": [
@@ -376,7 +376,7 @@
         }
       ]
     },
-    "X9nmDispatchPayload": {
+    "PLJ110NmDispatchPayload": {
       "size": 40,
       "align": 4,
       "fields": [
@@ -402,13 +402,13 @@
         }
       ]
     },
-    "X9nmDispatchIndirectPayload": {
+    "PLJ110NmDispatchIndirectPayload": {
       "size": 40,
       "align": 8,
       "fields": [
         {
           "name": "buffer",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
@@ -428,13 +428,13 @@
         }
       ]
     },
-    "X9nmCopyBufferTexturePayload": {
+    "PLJ110NmCopyBufferTexturePayload": {
       "size": 88,
       "align": 8,
       "fields": [
         {
           "name": "buffer",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
@@ -489,7 +489,7 @@
         }
       ]
     },
-    "X9nmCopyTexturePayload": {
+    "PLJ110NmCopyTexturePayload": {
       "size": 80,
       "align": 8,
       "fields": [
@@ -555,7 +555,7 @@
         }
       ]
     },
-    "X9nmMipmapPayload": {
+    "PLJ110NmMipmapPayload": {
       "size": 8,
       "align": 8,
       "fields": [
@@ -566,7 +566,7 @@
         }
       ]
     },
-    "X9nmDrawPayload": {
+    "PLJ110NmDrawPayload": {
       "size": 24,
       "align": 4,
       "fields": [
@@ -602,7 +602,7 @@
         }
       ]
     },
-    "X9nmDrawIndexedPayload": {
+    "PLJ110NmDrawIndexedPayload": {
       "size": 48,
       "align": 8,
       "fields": [
@@ -618,7 +618,7 @@
         },
         {
           "name": "index_buffer",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 8
         },
         {
@@ -648,7 +648,7 @@
         }
       ]
     },
-    "X9nmDrawIndirectPayload": {
+    "PLJ110NmDrawIndirectPayload": {
       "size": 32,
       "align": 8,
       "fields": [
@@ -664,7 +664,7 @@
         },
         {
           "name": "indirect",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 8
         },
         {
@@ -674,7 +674,7 @@
         }
       ]
     },
-    "X9nmDrawIndexedIndirectPayload": {
+    "PLJ110NmDrawIndexedIndirectPayload": {
       "size": 56,
       "align": 8,
       "fields": [
@@ -690,7 +690,7 @@
         },
         {
           "name": "index_buffer",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 8
         },
         {
@@ -700,7 +700,7 @@
         },
         {
           "name": "indirect",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 32
         },
         {
@@ -710,7 +710,7 @@
         }
       ]
     },
-    "X9nmViewportScissorPayload": {
+    "PLJ110NmViewportScissorPayload": {
       "size": 48,
       "align": 4,
       "fields": [
@@ -736,7 +736,7 @@
         }
       ]
     },
-    "X9nmDepthStencilPayload": {
+    "PLJ110NmDepthStencilPayload": {
       "size": 16,
       "align": 8,
       "fields": [
@@ -757,7 +757,7 @@
         }
       ]
     },
-    "X9nmBlendColorPayload": {
+    "PLJ110NmBlendColorPayload": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -768,7 +768,7 @@
         }
       ]
     },
-    "X9nmSampleMaskPayload": {
+    "PLJ110NmSampleMaskPayload": {
       "size": 4,
       "align": 4,
       "fields": [
@@ -779,7 +779,7 @@
         }
       ]
     },
-    "X9nmBindPayload": {
+    "PLJ110NmBindPayload": {
       "size": 64,
       "align": 8,
       "fields": [
@@ -805,7 +805,7 @@
         },
         {
           "name": "resource",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 16
         },
         {
@@ -835,7 +835,7 @@
         }
       ]
     },
-    "X9nmRasterPayload": {
+    "PLJ110NmRasterPayload": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -861,7 +861,7 @@
         }
       ]
     },
-    "X9nmDepthBiasPayload": {
+    "PLJ110NmDepthBiasPayload": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -887,7 +887,7 @@
         }
       ]
     },
-    "X9nmVisibilityPayload": {
+    "PLJ110NmVisibilityPayload": {
       "size": 16,
       "align": 8,
       "fields": [
@@ -908,7 +908,7 @@
         }
       ]
     },
-    "X9nmThreadgroupMemoryPayload": {
+    "PLJ110NmThreadgroupMemoryPayload": {
       "size": 8,
       "align": 4,
       "fields": [
@@ -924,7 +924,7 @@
         }
       ]
     },
-    "X9nmAttachment": {
+    "PLJ110NmAttachment": {
       "size": 80,
       "align": 8,
       "fields": [
@@ -985,7 +985,7 @@
         }
       ]
     },
-    "X9nmRenderPassPayload": {
+    "PLJ110NmRenderPassPayload": {
       "size": 856,
       "align": 8,
       "fields": [
@@ -1011,22 +1011,22 @@
         },
         {
           "name": "color",
-          "type": "X9nmAttachment[8]",
+          "type": "PLJ110NmAttachment[8]",
           "offset": 16
         },
         {
           "name": "depth",
-          "type": "X9nmAttachment",
+          "type": "PLJ110NmAttachment",
           "offset": 656
         },
         {
           "name": "stencil",
-          "type": "X9nmAttachment",
+          "type": "PLJ110NmAttachment",
           "offset": 736
         },
         {
           "name": "visibility_buffer",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 816
         },
         {
@@ -1056,7 +1056,7 @@
         }
       ]
     },
-    "X9nmPresentPayload": {
+    "PLJ110NmPresentPayload": {
       "size": 64,
       "align": 8,
       "fields": [
@@ -1067,7 +1067,7 @@
         },
         {
           "name": "source",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 8
         },
         {

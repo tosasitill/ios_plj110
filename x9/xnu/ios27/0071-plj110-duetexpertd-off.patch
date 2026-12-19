@@ -1,0 +1,41 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10036,12 +10036,21 @@
+ 	static const char fairplay[] = "com.apple.fairplayd.H2";
++	/* duetexpertd face-gallery generation takes ~27 s on this board
++	 * (2026-12-17 log: 10.5 s scanning the Biome App.InFocus segment in
++	 * shouldUseDayZeroCuration, then ~16 s of layout/descriptor queries),
++	 * while PosterBoard gives up after 10.6 s waiting for proactive and
++	 * the wallpaper gallery load/new flow stalls then fails. Disabled by
++	 * default so the Mach lookup fails at once and PosterBoard falls back
++	 * to its local gallery; plj110_duet=1 keeps proactive suggestions. */
++	static const char duet[] = "com.apple.duetexpertd";
+ 	static char base[4096], body[10240], list[512], jobs[512];
+ 	char label[128], tag[160];
+ 	extern boolean_t plj110_ufs_root_writable(void);
+-	int lite_flag, fp_flag, error = 0, added = 0, kept = 0, have_target = 0;
++	int lite_flag, fp_flag, duet_flag, error = 0, added = 0, kept = 0, have_target = 0;
+ 	size_t base_len = 0, bn, kn = 0, keyoff;
+ 	int32_t rv = 0;
+ 	user_addr_t t, b, tp, mk, d, data;
+ 
+ 	lite_flag = plj110_arg("plj110_lite", 0) == 1;
+ 	fp_flag = plj110_arg("plj110_fairplay", 0) != 1;
++	duet_flag = plj110_arg("plj110_duet", 0) != 1;
+ 	jobs[0] = '\0';
+@@ -10057,4 +10067,4 @@
+ 	jobs[sizeof(jobs) - 1] = '\0';
+-	if (jobs[0] == 0 && !lite_flag && !fp_flag) {
++	if (jobs[0] == 0 && !lite_flag && !fp_flag && !duet_flag) {
+ 		return 0;
+ 	}
+@@ -10080,6 +10090,7 @@
+ 	list[0] = '\0';
+-	for (int s = 0; s < 3; s++) {
++	for (int s = 0; s < 4; s++) {
+ 		const char *c = s == 0 ? (lite_flag ? lite : NULL) :
+-		    s == 1 ? (fp_flag ? fairplay : NULL) : jobs;
++		    s == 1 ? (fp_flag ? fairplay : NULL) :
++		    s == 2 ? (duet_flag ? duet : NULL) : jobs;
+ 
+ 		if (c == NULL) {

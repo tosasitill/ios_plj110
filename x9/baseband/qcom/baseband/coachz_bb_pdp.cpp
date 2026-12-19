@@ -76,7 +76,7 @@ static errno_t bb_pdp_input(ifnet_t ifp, protocol_family_t f, mbuf_t m, char *)
   static uint64_t counts[2];
   const uint64_t seen = __atomic_add_fetch(&counts[error != 0], uint64_t(1), __ATOMIC_RELAXED);
   if (seen <= 4 || !(seen & (seen - 1)))
-    printf("X9 CELL PROTO: unit %u family %u bytes %u seen %llu error %d accepted %u; not-socket-delivery\n",
+    printf("PLJ110 CELL PROTO: unit %u family %u bytes %u seen %llu error %d accepted %u; not-socket-delivery\n",
       ifnet_unit(ifp), f, n, seen, error, error == 0);
   return 0;
 }
@@ -160,7 +160,7 @@ static void bb_pdp_rx_probe(bb_pdp_if *p,uint32_t mux,uint32_t n,uint32_t versio
     IOLockUnlock(bb_pdp_lock);present=ifp!=nullptr;
     if(ifp){flags=ifnet_flags(ifp);mtu=ifnet_mtu(ifp);}
   }
-  printf("X9 CELL INPUT: reason %u seen %llu mux %u version %u bytes %u epoch %llu/%llu ifp %u flags 0x%x families %u blocked %u MTU %u error %d accepted %u\n",
+  printf("PLJ110 CELL INPUT: reason %u seen %llu mux %u version %u bytes %u epoch %llu/%llu ifp %u flags 0x%x families %u blocked %u MTU %u error %d accepted %u\n",
     reason,seen,mux,version,n,epoch,current_epoch,present,flags,families,blocked,mtu,error,reason==0);
 }
 static int bb_pdp_receive_error(bb_pdp_if *p, int error)

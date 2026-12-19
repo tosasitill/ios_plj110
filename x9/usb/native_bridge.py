@@ -881,7 +881,7 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--kernelcache', type=Path, required=True)
     ap.add_argument('--object-root', type=Path, required=True,
-                    help='frozen DEVELOPMENT_ARM64_SWEET object tree')
+                    help='frozen DEVELOPMENT_ARM64_PLJ110 object tree')
     ap.add_argument('--out', type=Path, required=True)
     ap.add_argument('--require-loadable', action='store_true')
     a = ap.parse_args()

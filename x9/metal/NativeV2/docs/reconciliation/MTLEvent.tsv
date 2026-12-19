@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 init	nativemetal	real	P1	no	unverified	
 device	nativemetal	real	P1	yes	unverified	
 enableBarrier	nativemetal	real	P1	no	unverified	
@@ -8,8 +8,8 @@ supportsRollback	nativemetal	real	P1	no	unverified
 _waitForValue:timeoutSeconds:	nativemetal	real	P1	no	unverified	
 _signalFromGpuOrCpu:	nativemetal	real	P1	no	unverified	
 dealloc	nativemetal	real	P1	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
-forwardInvocation:	x9-only	real	P1	yes	unverified	
-label	x9-only	real	P1	yes	unverified	
-setLabel:	x9-only	real	P1	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P1	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P1	yes	unverified	
+forwardInvocation:	plj110-only	real	P1	yes	unverified	
+label	plj110-only	real	P1	yes	unverified	
+setLabel:	plj110-only	real	P1	yes	unverified	

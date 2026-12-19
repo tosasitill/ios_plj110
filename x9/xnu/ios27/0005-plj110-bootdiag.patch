@@ -1,0 +1,494 @@
+diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
+index 5c58532..f1eca05 100644
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -357,11 +357,18 @@ arm_init(
+ 	DTEntry chosen = NULL;
+ 	unsigned int dt_entry_size = 0;
+ 
++#if PLJ110_BOOTDIAG && defined(PLJ110)
++	plj110_dbg_mutex = args->Video.v_display >> 32;
++	plj110_dbg_fb_ok = 1;
++#endif
++	plj110_dbg_band(2);
+ 	plj110_diag_checkpoint(1, "arm_init entered (MMU on)");
+ 
+ 	arm_slide_rebase_and_sign_image();
++	plj110_dbg_band(3);
+ 
+ 	arm_static_if_init(args);
++	plj110_dbg_band(4);
+ 
+ 	/* If kernel integrity is supported, use a constant copy of the boot args. */
+ 	const_boot_args = *args;
+@@ -378,8 +385,11 @@ arm_init(
+ 	BootCpuData.jop_key = ml_default_jop_pid();
+ #endif /* defined(HAS_APPLE_PAC) */
+ 
++	plj110_dbg_band(5);
+ 	PE_init_platform(FALSE, args); /* Get platform expert set up */
++	plj110_dbg_band(6);
+ 	plj110_early_init(args);
++	plj110_dbg_band(7);
+ 	plj110_diag_checkpoint(2, "PE_init_platform done");
+ 
+ #if __arm64__
+@@ -579,7 +589,9 @@ arm_init(
+ 	pmap_first_pnum = (ppnum_t)atop(gDramBase);
+ 
+ 	plj110_diag_checkpoint(7, "entering arm_vm_init");
++	plj110_dbg_band(8);
+ 	arm_vm_init(xmaxmem, args);
++	plj110_dbg_band(9);
+ 	plj110_diag_checkpoint(15, "arm_vm_init returned");
+ 	plj110_early_late_init();
+ 	plj110_diag_checkpoint(21, "pstore mapped; early log flushed");
+diff --git a/osfmk/arm64/arm_vm_init.c b/osfmk/arm64/arm_vm_init.c
+index c324d2a..7dfcc19 100644
+--- a/osfmk/arm64/arm_vm_init.c
++++ b/osfmk/arm64/arm_vm_init.c
+@@ -1851,6 +1851,11 @@ sweet_early_map_final(void)
+ 	pmap_paddr_t pa = plj110_early_fb_block();
+ 	if (pa != 0) {
+ 		plj110_early_map_block(PLJ110_EARLY_FB_VA, pa);
++#if PLJ110_BOOTDIAG
++		/* 0005: display mutex/DSI MMIO for boot-diagnostic frame publishing. */
++		plj110_early_map_block(PLJ110_EARLY_FB_VA + ARM_TT_L2_SIZE, 0x32000000ULL);
++		plj110_early_map_block(PLJ110_EARLY_FB_VA + 2 * ARM_TT_L2_SIZE, 0x3e000000ULL);
++#endif
+ 		__asm__ volatile("dsb ishst" ::: "memory");
+ 	}
+ }
+@@ -2223,6 +2228,12 @@ arm_vm_init(uint64_t memory_size, boot_args * args)
+ 
+ #if defined(PLJ110)
+ 	/* The final TTBR1 is live; leave the outgoing VA=PA framebuffer alias. */
++#if PLJ110_BOOTDIAG
++	if (plj110_early_fb_block() != 0) {
++		plj110_dbg_relocate(PLJ110_EARLY_FB_VA + (0xfc910000ULL - plj110_early_fb_block()),
++		    PLJ110_EARLY_FB_VA + ARM_TT_L2_SIZE);
++	}
++#endif
+ 	plj110_early_relocate(PLJ110_EARLY_FB_VA);
+ #endif
+ 	set_mmu_ttb(invalid_ttep & TTBR_BADDR_MASK);
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+index eeb9bb3..af22c79 100644
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -769,6 +769,7 @@ sleh_synchronous_sp1(arm_context_t *context, uint64_t esr, vm_offset_t far __unu
+ {
+ 	esr_exception_class_t  class = ESR_EC(esr);
+ 	arm_saved_state_t    * state = &context->ss;
++	plj110_dbg_fault(get_saved_state_pc(state), esr, far);
+ 
+ 	switch (class) {
+ 	case ESR_EC_UNCATEGORIZED:
+@@ -871,6 +872,7 @@ sleh_synchronous(arm_context_t *context, uint64_t esr, vm_offset_t far, __unused
+ 	esr_exception_class_t  class   = ESR_EC(esr);
+ 	arm_saved_state_t    * state   = &context->ss;
+ 	thread_t               thread  = current_thread();
++	plj110_dbg_fault(get_saved_state_pc(state), esr, far);
+ #if defined(PLJ110)
+ 	extern const char plj110_pac_probe_begin[], plj110_pac_probe_end[], plj110_pac_probe_fault[];
+ 	uintptr_t pc = get_saved_state_pc(state);
+diff --git a/osfmk/arm64/start.s b/osfmk/arm64/start.s
+index 8a3a054..b89390a 100644
+--- a/osfmk/arm64/start.s
++++ b/osfmk/arm64/start.s
+@@ -228,6 +228,70 @@ LEXT(ResetHandlerData)
+  * so that iBoot can compute the reset vector position to set IORVBAR using
+  * only the kernel entry point.  Reset vector = (__start & ~0xfff)
+  */
++
++#if defined(PLJ110)
++/*
++ * PLJ110 boot diagnostic (0005): paint a white band on the LK scanout at
++ * y = 300 + 60 * stage, 30 rows. MMU off: physical store; MMU on: the V=P
++ * device block start.s maps for boot video. Clobbers x16-x18 only.
++ */
++.macro PLJ110_DBG_BAND_ASM stage, color
++	MOV64	x16, (0xfc910000 + (300 + 60 * \stage) * 5120)
++	MOV64	x17, (0xfc910000 + (330 + 60 * \stage) * 5120)
++	MOV64	x18, \color
++9:
++	str		x18, [x16], #8
++	cmp		x16, x17
++	b.lo	9b
++	dsb		sy
++.endmacro
++
++/*
++ * Publish one command-mode frame: the shim leaves the LK mutex in
++ * boot_args.Video.v_display[63:32] (bit0 valid, id 15:8, bank mask 23:16).
++ * ba holds the boot_args address valid in the current translation regime.
++ * Waits (bounded) for DSI idle, arms the mutex in each bank, then DSI start.
++ * Clobbers plj110-x15.
++ */
++.macro PLJ110_DBG_PRESENT_ASM ba
++	ldr		plj110, [\ba, #48]
++	tbz		plj110, #32, 8f
++	ubfx	x10, x9, #40, #8			// mutex id
++	ubfx	x11, x9, #48, #8			// bank mask
++	MOV64	x12, 0x3e730000				// DSI0
++	mov		x13, #0x400000
++7:
++	ldr		w14, [x12, #0x0c]
++	tbz		w14, #31, 6f
++	subs	x13, x13, #1
++	b.ne	7b
++	b		8f
++6:
++	lsl		x10, x10, #5				// id * 0x20
++	add		x10, x10, #0x20
++	mov		w15, #1
++	tbz		x11, #0, 5f
++	MOV64	x14, 0x3e320000
++	str		w15, [x14, x10]
++5:
++	tbz		x11, #1, 4f
++	MOV64	x14, 0x3e720000
++	str		w15, [x14, x10]
++4:
++	tbz		x11, #2, 3f
++	MOV64	x14, 0x32920000
++	str		w15, [x14, x10]
++3:
++	tbz		x11, #3, 2f
++	MOV64	x14, 0x32c20000
++	str		w15, [x14, x10]
++2:
++	str		wzr, [x12]
++	str		w15, [x12]
++	dsb		sy
++8:
++.endmacro
++#endif
+ 	.align	3
+ 	.globl EXT(_start)
+ LEXT(_start)
+@@ -245,40 +309,110 @@ LEXT(_start)
+ 	.global	EXT(LowExceptionVectorBase)
+ LEXT(LowExceptionVectorBase)
+ 	/* EL1 SP 0 */
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL1 SP1 */
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL0 64 */
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	/* EL0 32 */
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
++	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
++	b		.
++#endif
+ 	.align	7
++#if defined(PLJ110)
++	b		Lx9_low_exc
++#else
+ 	b		.
++#endif
++	#if defined(PLJ110)
+ 	.align	7
++Lx9_low_exc:
++	PLJ110_DBG_BAND_ASM 15, 0xff0000ffff0000ff
+ 	b		.
++#endif
+ 	.align 12, 0
+ 
+ #if defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) || defined(KERNEL_INTEGRITY_PV_CTRR)
+@@ -587,6 +721,9 @@ LEXT(start_first_cpu)
+ 	// Unlock the core for debugging
+ 	msr		OSLAR_EL1, xzr
+ 	msr		DAIFSet, #(DAIFSC_ALL)				// Disable all interrupts
++#if defined(PLJ110)
++	PLJ110_DBG_BAND_ASM 0, 0xffffffffffffffff
++#endif
+ 
+ 	mov		x20, x0
+ 	mov		x21, #0
+@@ -765,6 +902,29 @@ Lkernelcache_base_found:
+ 	orr		x11, x11, x10
+ 	str		x11, [x13, x12, lsl #TTE_SHIFT]
+ Lsweet_fb_mapping_done:
++#if defined(PLJ110)
++	/* 0005 boot diagnostic: V=P device blocks for the display mutex/DSI MMIO
++	 * (0x32000000 and 0x3e000000, 32 MB each) so arm_init can publish frames. */
++	add		x13, x25, #(2 * PGBYTES)
++	MOV64	x10, 0x32000000
++	and		x12, x10, #(ARM_TT_L2_INDEX_MASK)
++	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
++	ldr		x11, [x13, x12, lsl #TTE_SHIFT]
++	cbnz	x11, 1f
++	MOV64	x11, PLJ110_EARLY_BLOCK_TTE
++	orr		x11, x11, x10
++	str		x11, [x13, x12, lsl #TTE_SHIFT]
++1:
++	MOV64	x10, 0x3e000000
++	and		x12, x10, #(ARM_TT_L2_INDEX_MASK)
++	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
++	ldr		x11, [x13, x12, lsl #TTE_SHIFT]
++	cbnz	x11, 1f
++	MOV64	x11, PLJ110_EARLY_BLOCK_TTE
++	orr		x11, x11, x10
++	str		x11, [x13, x12, lsl #TTE_SHIFT]
++1:
++#endif
+ #endif
+ 
+ 	/* Ensure TTEs are visible */
+@@ -900,6 +1060,10 @@ common_start:
+ 	PAC_INIT_KEY_STATE tmp=x0, tmp2=x1
+ #endif /* HAS_APPLE_PAC */
+ 
++#if defined(PLJ110)
++	PLJ110_DBG_BAND_ASM 1, 0xffffffffffffffff
++	PLJ110_DBG_PRESENT_ASM x20
++#endif
+ 	// Enable caches, MMU, ROP and JOP
+ 	MOV64   x0, SCTLR_EL1_DEFAULT
+ 	MSR_SCTLR_EL1_X0
+diff --git a/osfmk/arm64/plj110_early.c b/osfmk/arm64/plj110_early.c
+index d998a92..5f8f9b8 100644
+--- a/osfmk/arm64/plj110_early.c
++++ b/osfmk/arm64/plj110_early.c
+@@ -709,6 +709,13 @@ sweet_early_string(const char *s)
+ 	}
+ }
+ 
++#if PLJ110_BOOTDIAG && defined(PLJ110)
++static void plj110_dbg_present(void);
++void plj110_dbg_relocate(uint64_t fb_va, uint64_t disp_va);
++#else
++#define plj110_dbg_present() do { } while (0)
++#endif
++
+ void
+ plj110_early_mark(unsigned int stage, const char *label)
+ {
+@@ -733,6 +740,7 @@ sweet_early_mark(unsigned int stage, const char *label)
+ 	plj110_early_string(": ");
+ 	plj110_early_string(label);
+ 	plj110_early_putc('\n');
++	plj110_dbg_present();
+ }
+ 
+ void
+@@ -749,6 +757,7 @@ sweet_early_panic(const char *fmt, va_list *args)
+ 	va_end(copy);
+ 	plj110_early_putc('\n');
+ 	__asm__ volatile("dsb sy" ::: "memory");
++	plj110_dbg_present();
+ }
+ 
+ void
+@@ -770,3 +779,103 @@ sweet_early_disable(void)
+ 	__asm__ volatile("dsb sy" ::: "memory");
+ }
+ #endif /* PLJ110 */
++
++#if PLJ110_BOOTDIAG && defined(PLJ110)
++/*
++ * Boot diagnostic: paint the LK scanout directly through the V=P device block
++ * that start.s installs. Valid only while TTBR0 still holds the bootstrap V=P
++ * table, so arm_init clears plj110_dbg_fb_ok before arm_vm_init.
++ * Bands: y = 300 + 60 * stage, 30 rows, white. Fault: red bar at y 1300, then
++ * ELR / ESR / FAR as 64 boxes each (MSB left, white = 1, grey = 0, a wider gap
++ * every 4 bits) at y 1400 / 1500 / 1600.
++ */
++#define PLJ110DBG_FB        0xfc910000UL
++#define PLJ110DBG_STRIDE    5120
++#define PLJ110DBG_W         1256
++volatile int plj110_dbg_fb_ok;
++uint64_t plj110_dbg_mutex;  /* boot_args.Video.v_display >> 32 */
++/* V=P until arm_vm_init relocates both to the final kernel aliases. */
++static uint64_t plj110_dbg_fb = PLJ110DBG_FB;
++static uint64_t plj110_dbg_disp32 = 0x32000000UL, plj110_dbg_disp3e = 0x3e000000UL;
++
++static inline volatile uint32_t *
++plj110_dbg_reg(uint64_t pa)
++{
++	return (volatile uint32_t *)(pa >= 0x3e000000UL ?
++	       plj110_dbg_disp3e + (pa - 0x3e000000UL) : plj110_dbg_disp32 + (pa - 0x32000000UL));
++}
++
++void
++plj110_dbg_relocate(uint64_t fb_va, uint64_t disp_va)
++{
++	plj110_dbg_fb = fb_va;
++	plj110_dbg_disp32 = disp_va;
++	plj110_dbg_disp3e = disp_va + 0x2000000UL;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static void
++plj110_dbg_present(void)
++{
++	static const uint64_t banks[4] = { 0x3e320000, 0x3e720000, 0x32920000, 0x32c20000 };
++	volatile uint32_t *dsi = plj110_dbg_reg(0x3e730000UL);
++	uint64_t m = plj110_dbg_mutex;
++	if (!(m & 1) || !plj110_dbg_fb_ok) {
++		return;
++	}
++	for (unsigned t = 0; t < 0x400000 && (dsi[0x0c / 4] & 0x80000000u); t++) {
++	}
++	unsigned id = (unsigned)(m >> 8) & 0xff, mask = (unsigned)(m >> 16) & 0xff;
++	for (unsigned i = 0; i < 4; i++) {
++		if (mask & (1u << i)) {
++			*plj110_dbg_reg(banks[i] + 0x20 + id * 0x20) = 1;
++		}
++	}
++	dsi[0] = 0;
++	dsi[0] = 1;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++static void
++plj110_dbg_rect(int x, int y, int w, int h, uint32_t c)
++{
++	for (int r = 0; r < h; r++) {
++		volatile uint32_t *row = (volatile uint32_t *)(plj110_dbg_fb + (uint64_t)(y + r) * PLJ110DBG_STRIDE) + x;
++		for (int i = 0; i < w; i++) {
++			row[i] = c;
++		}
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++void
++plj110_dbg_band(unsigned int stage)
++{
++	if (plj110_dbg_fb_ok) {
++		plj110_dbg_rect(0, 300 + 60 * (int)stage, PLJ110DBG_W, 30, 0xffffffffu);
++		plj110_dbg_present();
++	}
++}
++
++static void
++plj110_dbg_bits(int y, uint64_t v)
++{
++	for (int i = 0; i < 64; i++) {
++		int x = 8 + i * 17 + (i / 4) * 6;
++		plj110_dbg_rect(x, y, 13, 60, ((v >> (63 - i)) & 1) ? 0xffffffffu : 0xff505050u);
++	}
++}
++
++void
++plj110_dbg_fault(uint64_t elr, uint64_t esr, uint64_t far)
++{
++	if (!plj110_dbg_fb_ok) {
++		return;
++	}
++	plj110_dbg_rect(0, 1300, PLJ110DBG_W, 40, 0xffff0000u);
++	plj110_dbg_bits(1400, elr);
++	plj110_dbg_bits(1500, esr);
++	plj110_dbg_bits(1600, far);
++	plj110_dbg_present();
++}
++#endif /* PLJ110_BOOTDIAG && PLJ110 */
+diff --git a/osfmk/arm64/plj110_early.h b/osfmk/arm64/plj110_early.h
+index f306ea9..a626939 100644
+--- a/osfmk/arm64/plj110_early.h
++++ b/osfmk/arm64/plj110_early.h
+@@ -40,6 +40,20 @@ void sweet_early_mark(unsigned int stage, const char *label);
+ /* Milestone that reset-on-stage stops at. Lives here so every translation unit
+  * that includes this header agrees on the value; a define visible only to
+  * plj110_early.c would silently turn every checkpoint in arm_init.c off. */
++#ifndef PLJ110_BOOTDIAG
++#define PLJ110_BOOTDIAG 1
++#endif
++#if PLJ110_BOOTDIAG && defined(PLJ110)
++extern volatile int plj110_dbg_fb_ok;
++extern uint64_t plj110_dbg_mutex;
++void plj110_dbg_band(unsigned int stage);
++void plj110_dbg_fault(uint64_t elr, uint64_t esr, uint64_t far);
++void plj110_dbg_relocate(uint64_t fb_va, uint64_t disp_va);
++#else
++#define plj110_dbg_band(s) do { } while (0)
++#define plj110_dbg_fault(a, b, c) do { } while (0)
++#define plj110_dbg_relocate(a, b) do { } while (0)
++#endif
+ #ifndef PLJ110_CHECKPOINT_STAGE
+ #define PLJ110_CHECKPOINT_STAGE 80
+ #endif

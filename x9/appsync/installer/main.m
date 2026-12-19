@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Keep the original IPA. Only the system installer decides whether to accept it.
 // Sources of .ipa files: "Open in" / share from Safari or Files (they arrive in
-// Documents/Inbox), the Files app's "On My iPhone > X9 Installer" folder,
+// Documents/Inbox), the Files app's "On My iPhone > PLJ110 Installer" folder,
 // the + button (document picker, imported as a copy), and a pasted http(s)
 // link downloaded here, so Safari's download storage is not involved.
 #import <UIKit/UIKit.h>
@@ -10,7 +10,7 @@
 #import <dlfcn.h>
 #import "IPAInfo.h"
 
-@interface NSObject (X9Install)
+@interface NSObject (PLJ110Install)
 + (id)defaultWorkspace;
 - (BOOL)installApplication:(NSURL *)url withOptions:(NSDictionary *)options error:(NSError **)error;
 @end
@@ -23,7 +23,7 @@ static NSString *documents(void) {
 // MIInstallerClient replies asynchronously; its callback owns the staging copy.
 #import "SystemInstall.h"
 
-static void installIPA(NSString *ipa, X9InstallProgress progress, X9InstallReply reply) {
+static void installIPA(NSString *ipa, PLJ110InstallProgress progress, PLJ110InstallReply reply) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *dir = [NSTemporaryDirectory() stringByAppendingPathComponent:NSUUID.UUID.UUIDString];
     NSError *error = nil;
@@ -35,17 +35,17 @@ static void installIPA(NSString *ipa, X9InstallProgress progress, X9InstallReply
     @try {
         if (progress) progress(@"正在准备安装包…");
         if ([fm copyItemAtPath:ipa toPath:copy error:&error]) {
-            NSString *bundleID = X9IPABundleIdentifier(copy, &error);
+            NSString *bundleID = PLJ110IPABundleIdentifier(copy, &error);
             if (bundleID) {
                 NSURL *url = [NSURL fileURLWithPath:copy];
-                X9InstallReply finish = ^(BOOL ok, NSError *failure) {
+                PLJ110InstallReply finish = ^(BOOL ok, NSError *failure) {
                     [fm removeItemAtPath:dir error:NULL];
                     reply(ok, failure);
                 };
                 if (@available(iOS 27.0, *)) {
                     dlopen("/System/Library/PrivateFrameworks/MobileInstallation.framework/MobileInstallation",
                            RTLD_NOW);
-                    X9SystemInstallWithProgress(url, bundleID, progress, finish,
+                    PLJ110SystemInstallWithProgress(url, bundleID, progress, finish,
                                                 NSClassFromString(@"MIAppIdentity"),
                                                 NSClassFromString(@"MIInstallOptions"),
                                                 NSClassFromString(@"MIInstallerClient"));
@@ -60,7 +60,7 @@ static void installIPA(NSString *ipa, X9InstallProgress progress, X9InstallReply
             }
         }
     } @catch (NSException *e) {
-        error = [NSError errorWithDomain:@"X9Installer" code:1 userInfo:@{NSLocalizedDescriptionKey: e.reason ?: e.name}];
+        error = [NSError errorWithDomain:@"PLJ110Installer" code:1 userInfo:@{NSLocalizedDescriptionKey: e.reason ?: e.name}];
     }
     [fm removeItemAtPath:dir error:NULL];
     reply(NO, error);
@@ -77,17 +77,17 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
     return name;
 }
 
-@interface X9ListController : UITableViewController <UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
+@interface PLJ110ListController : UITableViewController <UIDocumentPickerDelegate, NSURLSessionDownloadDelegate>
 @property (nonatomic, strong) NSArray<NSString *> *files;
 @property (nonatomic, strong) NSURLSession *session;
 @property (nonatomic, strong) UIAlertController *progressAlert;
 @end
 
-@implementation X9ListController
+@implementation PLJ110ListController
 
 - (void)viewDidLoad {
     [super viewDidLoad];
-    self.title = @"X9 安装器";
+    self.title = @"PLJ110 安装器";
     self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
         initWithBarButtonSystemItem:UIBarButtonSystemItemAdd target:self action:@selector(pick)];
     self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc]
@@ -121,8 +121,8 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)section {
     return self.files.count ? @"点按安装，左滑删除文件。" :
-        @"还没有 IPA。\n在 Safari 或「文件」里打开 .ipa，选择「共享 → X9 安装器」；"
-        @"或放进「文件 → 我的 iPhone → X9 安装器」；或点右上角 + 选择文件；"
+        @"还没有 IPA。\n在 Safari 或「文件」里打开 .ipa，选择「共享 → PLJ110 安装器」；"
+        @"或放进「文件 → 我的 iPhone → PLJ110 安装器」；或点右上角 + 选择文件；"
         @"或点左上角「网址下载」粘贴 .ipa 链接。";
 }
 
@@ -159,16 +159,16 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
     UIAlertController *busy = [UIAlertController alertControllerWithTitle:@"正在安装…"
         message:path.lastPathComponent preferredStyle:UIAlertControllerStyleAlert];
     [self presentViewController:busy animated:YES completion:^{
-        X9InstallProgress progress = ^(NSString *status) {
-            NSLog(@"[X9 Installer] progress: %@", status);
+        PLJ110InstallProgress progress = ^(NSString *status) {
+            NSLog(@"[PLJ110 Installer] progress: %@", status);
             dispatch_async(dispatch_get_main_queue(), ^{
                 busy.message = [NSString stringWithFormat:@"%@\n%@", path.lastPathComponent, status];
             });
         };
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             installIPA(path, progress, ^(BOOL ok, NSError *error) {
-                NSLog(@"[X9 Installer] install result=%d domain=%@ code=%ld", ok, error.domain, (long)error.code);
-                NSString *message = X9InstallMessage(ok, error);
+                NSLog(@"[PLJ110 Installer] install result=%d domain=%@ code=%ld", ok, error.domain, (long)error.code);
+                NSString *message = PLJ110InstallMessage(ok, error);
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [busy dismissViewControllerAnimated:YES completion:^{
                         UIAlertController *done = [UIAlertController alertControllerWithTitle:ok ? @"成功" : @"失败"
@@ -227,7 +227,7 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
     [self.progressAlert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel
                                                          handler:^(__unused UIAlertAction *a) { [task cancel]; }]];
     [self presentViewController:self.progressAlert animated:YES completion:nil];
-    NSLog(@"[X9 Installer] download %@", url);
+    NSLog(@"[PLJ110 Installer] download %@", url);
     [task resume];
 }
 
@@ -245,22 +245,22 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
     didFinishDownloadingToURL:(NSURL *)location {
     NSInteger status = [task.response isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)task.response).statusCode : 200;
     if (status < 200 || status >= 300) {
-        objc_setAssociatedObject(task, "x9err", [NSString stringWithFormat:@"服务器返回 HTTP %ld", (long)status], OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(task, "plj110err", [NSString stringWithFormat:@"服务器返回 HTTP %ld", (long)status], OBJC_ASSOCIATION_RETAIN);
         return;
     }
     NSString *dest = [documents() stringByAppendingPathComponent:downloadName(task.response, task.originalRequest.URL)];
     NSError *error = nil;
     [NSFileManager.defaultManager removeItemAtPath:dest error:NULL];
     if (![NSFileManager.defaultManager moveItemAtURL:location toURL:[NSURL fileURLWithPath:dest] error:&error])
-        objc_setAssociatedObject(task, "x9err", error.localizedDescription ?: @"保存失败", OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(task, "plj110err", error.localizedDescription ?: @"保存失败", OBJC_ASSOCIATION_RETAIN);
     else
-        objc_setAssociatedObject(task, "x9dest", dest, OBJC_ASSOCIATION_RETAIN);
+        objc_setAssociatedObject(task, "plj110dest", dest, OBJC_ASSOCIATION_RETAIN);
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error {
-    NSString *dest = objc_getAssociatedObject(task, "x9dest");
-    NSString *message = objc_getAssociatedObject(task, "x9err") ?: error.localizedDescription;
-    NSLog(@"[X9 Installer] download done %@ error=%@", dest, message);
+    NSString *dest = objc_getAssociatedObject(task, "plj110dest");
+    NSString *message = objc_getAssociatedObject(task, "plj110err") ?: error.localizedDescription;
+    NSLog(@"[PLJ110 Installer] download done %@ error=%@", dest, message);
     UIAlertController *progress = self.progressAlert;
     self.progressAlert = nil;
     [self reload];
@@ -300,17 +300,17 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
 
 @end
 
-@interface X9AppDelegate : UIResponder <UIApplicationDelegate>
+@interface PLJ110AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
-@property (nonatomic, strong) X9ListController *list;
+@property (nonatomic, strong) PLJ110ListController *list;
 @end
 
-@implementation X9AppDelegate
+@implementation PLJ110AppDelegate
 
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)options {
     [NSFileManager.defaultManager createDirectoryAtPath:documents() withIntermediateDirectories:YES attributes:nil error:NULL];
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.list = [[X9ListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    self.list = [[PLJ110ListController alloc] initWithStyle:UITableViewStyleInsetGrouped];
     self.window.rootViewController = [[UINavigationController alloc] initWithRootViewController:self.list];
     [self.window makeKeyAndVisible];
     return YES;
@@ -333,6 +333,6 @@ static NSString *downloadName(NSURLResponse *response, NSURL *url) {
 
 int main(int argc, char *argv[]) {
     @autoreleasepool {
-        return UIApplicationMain(argc, argv, nil, NSStringFromClass(X9AppDelegate.class));
+        return UIApplicationMain(argc, argv, nil, NSStringFromClass(PLJ110AppDelegate.class));
     }
 }

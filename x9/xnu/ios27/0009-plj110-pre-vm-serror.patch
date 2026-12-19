@@ -1,0 +1,91 @@
+--- a/osfmk/arm64/plj110_early.h
++++ b/osfmk/arm64/plj110_early.h
+@@ -7,2 +7,4 @@
+ #include <stdint.h>
++
++void plj110_boot_sample(unsigned int point, uintptr_t arg);
+ 
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -230,6 +230,8 @@
+ 
+-static void
++static bool plj110_samples_closed;
++
++__attribute__((noinline)) void
+ plj110_boot_sample(unsigned int point, uintptr_t arg)
+ {
+-	if (plj110_boot_pending) {
++	if (plj110_samples_closed || plj110_boot_pending) {
+ 		return;
+@@ -883,2 +885,5 @@
+ 	plj110_boot_sample(6, 0);
++#if defined(PLJ110) && defined(__arm64__)
++	plj110_samples_closed = true;
++#endif
+ 	(void) spllo();         /* Allow interruptions */
+--- a/osfmk/arm64/plj110_early.c
++++ b/osfmk/arm64/plj110_early.c
+@@ -323,2 +323,3 @@
+ {
++	plj110_boot_sample(100 + stage, 0);
+ 	plj110_diag_journal(stage);
+@@ -522,2 +523,3 @@
+ 		wdt[0x08 / 4] = 0x1971;
++		plj110_boot_sample(301, 0x1c010008);
+ 		__asm__ volatile("dsb sy" ::: "memory");
+@@ -574,2 +576,3 @@
+ 	volatile uint32_t *hdr = (volatile uint32_t *)(mapping + offset);
++	plj110_boot_sample(302, pa);
+ 	pstore_cap = size - PSTORE_HDR;
+@@ -714,2 +717,3 @@
+ {
++	plj110_boot_sample(200 + stage, 0);
+ 	if (early_disabled || stage > PLJ110_MAX_STAGE) {
+--- a/osfmk/arm/arm_init.c
++++ b/osfmk/arm/arm_init.c
+@@ -362,4 +362,6 @@
+ 	arm_slide_rebase_and_sign_image();
++	plj110_boot_sample(310, 0);
+ 
+ 	arm_static_if_init(args);
++	plj110_boot_sample(311, 0);
+ 
+@@ -374,2 +376,3 @@
+ 	cpu_data_init(&BootCpuData);
++	plj110_boot_sample(312, 0);
+ #if defined(HAS_APPLE_PAC)
+@@ -676,2 +679,3 @@
+ 	pe_arm_debug_init_early(&BootCpuData);
++	plj110_boot_sample(313, 0);
+ 
+@@ -703,2 +707,3 @@
+ 	PE_init_cpu();
++	plj110_boot_sample(314, 0);
+ #if __arm64__
+@@ -706,2 +711,3 @@
+ 	apt_msg_init_cpu();
++	plj110_boot_sample(315, 0);
+ #endif
+--- a/pexpert/arm/pe_fiq.c
++++ b/pexpert/arm/pe_fiq.c
+@@ -5,2 +5,3 @@
+ #include <stdint.h>
++#include <arm64/plj110_early.h>
+ #include <libkern/section_keywords.h>
+@@ -45,2 +46,7 @@
+ 	*((volatile uint32_t *) addr) = value;
++	if (addr >= gicr_base && addr - gicr_base < gicr_size) {
++		plj110_boot_sample(320, addr - gicr_base);
++	} else {
++		plj110_boot_sample(321, addr - gicd_base);
++	}
+ }
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -1242,3 +1242,5 @@
+ 		if (plj110_early_is()) {
++			plj110_boot_sample(330, 0);
+ 			if (plj110_lk_prepare(fbcon_base)) {
++				plj110_boot_sample(331, 0);
+ 				plj110_pstore_append("plj110 native LK console enabled\n",

@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/param.h>
-#include "x9_torch.h"
+#include "plj110_torch.h"
 #ifdef NDEBUG
 #error Assertions required
 #endif
@@ -26,7 +26,7 @@ static bool off_failed, stale, chip_fault;
 static int perms;
 static int (*clone_fn)(dev_t, int);
 
-#define x9_torch_lock locked
+#define plj110_torch_lock locked
 #define lck_mtx_lock(p) do { assert(!*(p)); *(p) = true; } while (0)
 #define lck_mtx_unlock(p) do { assert(*(p)); *(p) = false; } while (0)
 #define kauth_cred_getuid(cred) (caller.uid)
@@ -43,13 +43,13 @@ static int (*clone_fn)(dev_t, int);
 static void *fixture_node(dev_t d, int kind, int uid, int gid, int mode,
                   int (*fn)(dev_t,int), const char *name)
 {
-    assert(d == makedev(7,0) && !kind && !uid && !gid && !strcmp(name,"x9-torch"));
+    assert(d == makedev(7,0) && !kind && !uid && !gid && !strcmp(name,"plj110-torch"));
     clone_fn = fn; perms = mode; return &perms;
 }
 static uint64_t now_ns(void) { return now; }
-static int X9PMIFAcquire(void) { assert(locked); return 0; }
-static void X9PMIFRelease(void) { assert(locked); }
-static int X9BatteryTorchTemperature(int *t) { *t = temp; return stale; }
+static int PLJ110PMIFAcquire(void) { assert(locked); return 0; }
+static void PLJ110PMIFRelease(void) { assert(locked); }
+static int PLJ110BatteryTorchTemperature(int *t) { *t = temp; return stale; }
 static int snapshot(void);
 static int get_byte(unsigned r, uint8_t *x) { assert(r == 0x20e); *x = en; return 0; }
 static int put_byte(unsigned r, uint8_t x)
@@ -67,7 +67,7 @@ static int put_byte(unsigned r, uint8_t x)
 static int snapshot(void) { st.enable = en; st.fault = chip_fault ? 0xe8 : 0; return 0; }
 static void init(unsigned mode)
 {
-    st = (struct x9_torch_status){.version=1, .mode=mode, .max_seconds=15, .max_current_ua=100000};
+    st = (struct plj110_torch_status){.version=1, .mode=mode, .max_seconds=15, .max_current_ua=100000};
     enable_mask = 0x14;
     en = 0x20;
     register_node(mode);
@@ -139,11 +139,11 @@ int main(void)
     assert(send_level(third,250) == EIO && !send_level(third,0));
     assert(!send_level(third,250));
     off_failed = true;
-    assert(release(third,FWRITE) == EIO && owned && (st.flags & X9_TORCH_OFF_FAILED));
-    assert(st.flags & X9_TORCH_LATCHED);
+    assert(release(third,FWRITE) == EIO && owned && (st.flags & PLJ110_TORCH_OFF_FAILED));
+    assert(st.flags & PLJ110_TORCH_LATCHED);
     off_failed = false;
     lck_mtx_lock(&locked); assert(!dark()); lck_mtx_unlock(&locked);
-    assert(!owned && en == 0x20 && (st.flags & X9_TORCH_LATCHED));
+    assert(!owned && en == 0x20 && (st.flags & PLJ110_TORCH_LATCHED));
     dev_t fourth = lookup(); assert(!acquire(fourth,FWRITE));
     assert(send_level(fourth,250) == EIO && !release(fourth,FWRITE));
     caller = (struct proc){501, 104, "cameracaptured"};

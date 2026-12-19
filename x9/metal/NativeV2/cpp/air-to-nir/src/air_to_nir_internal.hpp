@@ -39,15 +39,15 @@ static_assert(sizeof(nir_instr_type) == 1, "ENUM_PACKED mismatch with Mesa libni
 #endif
 
 // Compiler revision: part of every cache key.  Bump on any change that alters emitted code.
-#define X9NMC_COMPILER_REVISION "x9nm-air-to-nir-2+mali-v14+nativemetal-f884d7ea+mesa-300b5fd7b441+va-fau-page-p1+blend-nopromote+ptrtoint-va+ptrtoint-sel+up-e6fc480+blend-fmts+early-fragment-tests+vertex-pad"
+#define PLJ110NMC_COMPILER_REVISION "plj110nm-air-to-nir-2+mali-v14+nativemetal-f884d7ea+mesa-300b5fd7b441+va-fau-page-p1+blend-nopromote+ptrtoint-va+ptrtoint-sel+up-e6fc480+blend-fmts+early-fragment-tests+vertex-pad"
 
 namespace nm::air {
 
 NmAirStatus compile_request(NmAirCompiler *compiler, const NmAirCompileRequest *req,
-                            const MaliCompileParams &params, X9nmCompileResult *out);
+                            const MaliCompileParams &params, PLJ110NmCompileResult *out);
 NmAirStatus compile_request_impl(NmAirCompiler *compiler, const NmAirCompileRequest *req,
-                                 const MaliCompileParams &params, X9nmCompileResult *out);
-bool export_result(const LoweringResult &res, X9nmCompileResult *out);
+                                 const MaliCompileParams &params, PLJ110NmCompileResult *out);
+bool export_result(const LoweringResult &res, PLJ110NmCompileResult *out);
 
 #ifdef NM_AIR_HAS_MESA
 struct NirBuildOutput {
@@ -64,7 +64,7 @@ NirBuildOutput lower_air_to_nir(const BackendTarget &target,
 
 // Backend half of the pipeline (generic canonicalization, Mali early lowering, Panfrost
 // pre/postprocess, sysvals, pan_shader_compile, reflection).  Takes ownership of nir.  Used by
-// compile_air_entry_mali and by the NIR-built meta shaders (x9nm_meta.cpp).
+// compile_air_entry_mali and by the NIR-built meta shaders (plj110nm_meta.cpp).
 LoweringResult compile_nir_mali(nir_shader *nir, AirStage stage, LoweredReflectionMeta &&meta,
                                 const LoweringOptions &opts, const MaliCompileParams &params);
 #endif

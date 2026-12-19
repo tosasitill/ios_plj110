@@ -295,11 +295,11 @@ static int plj110_btr_restore(proc_t p,struct plj110_btr_user u)
 
 static int plj110_bluetooth_root(proc_t p,user_addr_t scratch,user_addr_t end)
 {
- int mode=sweet_x9_arg("plj110_bt_root",0);
- if(!sweet_early_is_x9()||!mode||proc_getpid(p)!=1)return 0;
+ int mode=plj110_arg("plj110_bt_root",0);
+ if(!plj110_early_is()||!mode||proc_getpid(p)!=1)return 0;
 #if PLJ110_BT_ROOT_PRESENT
  if(mode!=1&&mode!=2)return EINVAL;
- if(!sweet_x9_ufs_root_active()||!sweet_x9_ufs_root_writable()||!proc_is64bit(p))return EROFS;
+ if(!plj110_ufs_root_active()||!plj110_ufs_root_writable()||!proc_is64bit(p))return EROFS;
  struct plj110_btr_user u={.at=scratch,.end=end};
  return mode==1?plj110_btr_install(p,u):plj110_btr_restore(p,u);
 #else

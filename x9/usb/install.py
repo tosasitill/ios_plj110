@@ -279,7 +279,7 @@ def main():
                     return
                 if before is not None and not a.replace_existing:
                     raise ProtocolError('this app is already installed; explicit --replace-existing required')
-                remote = 'PublicStaging/x9-' + secrets.token_hex(16) + '/install.ipa'
+                remote = 'PublicStaging/plj110-' + secrets.token_hex(16) + '/install.ipa'
                 state = dict(IPA=expected, DeviceIdentitySHA256=identity,
                              RemotePath=remote, State='upload-in-flight')
                 # Atomically claim the new receipt before the first file write.

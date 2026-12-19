@@ -44,7 +44,7 @@
 //! that needed the resource fails with the allocation's error, `setPurgeableState:` still answers Empty, and the next use tries
 //! again.
 //!
-//! X9 port (plugin 280): from UniXNU/AdrenoMetal 86fd95c without the light YCbCr forms (their bridge patch 0035, not in this
+//! PLJ110 port (plugin 280): from UniXNU/AdrenoMetal 86fd95c without the light YCbCr forms (their bridge patch 0035, not in this
 //! runtime). Argument-encoder bindings and a texture's `gpuResourceID` pin as the CPU pointer and GPU address do.
 //!
 //! `NATIVE_METAL_PURGE=0` (the boot argument `gpu-purge=0`) makes every resource `Fixed`: the state is kept by the runtime alone

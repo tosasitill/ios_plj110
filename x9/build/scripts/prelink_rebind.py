@@ -5,12 +5,12 @@
 
 The 20H392 APFS closure (com.apple.filesystems.apfs) starts kec.corecrypto,
 AppleImage4 and CoreTrust.  Their start routines install kernel-global
-interfaces this kernel owns (SWEET PRNG) or deliberately leaves empty
+interfaces this kernel owns (PLJ110 PRNG) or deliberately leaves empty
 (img4if, coretrust, no late MAC policy).  Every kext->kernel call in a
 prelinked component goes through a pointer binding (emit_prelink rejects
 external PC-relative encodings), so rebinding exactly those imports at the
 pointer level is complete.  The shims live in
-x9/kernel/src/bsd/kern/sweet_prelink_kpi.c.
+x9/kernel/src/bsd/kern/plj110_prelink_kpi.c.
 
 Rebinding is by original export name, with the native target required to be
 unique.  The importers were enumerated from the plan's binding table
@@ -26,10 +26,10 @@ XNUPRELINK = ROOT / '.local/references/XnuPrelink'
 
 # original kernel export -> native shim (importer, for the record)
 REBIND = {
-    '_register_and_init_prng': '_sweet_prelink_decline_prng',           # kec.corecrypto
-    '_img4_interface_register': '_sweet_prelink_decline_img4',          # AppleImage4
-    '_mac_policy_register': '_sweet_prelink_decline_mac_policy',        # AppleImage4
-    '_coretrust_interface_register': '_sweet_prelink_decline_coretrust',  # CoreTrust
+    '_register_and_init_prng': '_plj110_prelink_decline_prng',           # kec.corecrypto
+    '_img4_interface_register': '_plj110_prelink_decline_img4',          # AppleImage4
+    '_mac_policy_register': '_plj110_prelink_decline_mac_policy',        # AppleImage4
+    '_coretrust_interface_register': '_plj110_prelink_decline_coretrust',  # CoreTrust
 }
 
 

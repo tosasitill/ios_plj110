@@ -405,22 +405,22 @@ mount(proc_t p, struct mount_args *uap, __unused int32_t *retval)
 	muap.flags = uap->flags;
 	muap.data = uap->data;
 	muap.mac_p = USER_ADDR_NULL;
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	extern boolean_t sweet_x9_ufs_root_active(void);
-	extern void sweet_x9_ufs_log_flush(void);
-	boolean_t x9=sweet_x9_ufs_root_active();
-	if(x9) {
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	extern boolean_t plj110_ufs_root_active(void);
+	extern void plj110_ufs_log_flush(void);
+	boolean_t plj110=plj110_ufs_root_active();
+	if(plj110) {
 		char type[32]={0},point[128]={0};size_t copied=0;
 		(void)copyinstr(uap->type,type,sizeof(type),&copied);
 		(void)copyinstr(uap->path,point,sizeof(point),&copied);
 		type[sizeof(type)-1]=0;point[sizeof(point)-1]=0;
-		printf("X9 mount enter: pid=%d type=%s path=%s flags=0x%x\n",proc_getpid(p),type,point,uap->flags);
-		sweet_x9_ufs_log_flush();
+		printf("PLJ110 mount enter: pid=%d type=%s path=%s flags=0x%x\n",proc_getpid(p),type,point,uap->flags);
+		plj110_ufs_log_flush();
 	}
 #endif
 	int error=__mac_mount(p, &muap, retval);
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if(x9){printf("X9 mount return: pid=%d errno=%d\n",proc_getpid(p),error);sweet_x9_ufs_log_flush();}
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if(plj110){printf("PLJ110 mount return: pid=%d errno=%d\n",proc_getpid(p),error);plj110_ufs_log_flush();}
 #endif
 	return error;
 }
@@ -4540,7 +4540,7 @@ fg_vn_data_free(void *fgvndata)
  * XXX Need to implement uid, gid
  */
 static int
-sweet_open1_impl(vfs_context_t ctx, struct nameidata *ndp, int uflags,
+plj110_open1_impl(vfs_context_t ctx, struct nameidata *ndp, int uflags,
     struct vnode_attr *vap, fp_initfn_t fp_init, void *initarg, int32_t *retval, int authfd)
 {
 	proc_t p = vfs_context_proc(ctx);
@@ -4841,7 +4841,7 @@ bad:
 }
 
 static int
-sweet_text_contains(const char *text, const char *needle)
+plj110_text_contains(const char *text, const char *needle)
 {
  size_t n = strlen(needle);
  for (; *text; text++) if (!strncmp(text, needle, n)) return 1;
@@ -4850,10 +4850,10 @@ sweet_text_contains(const char *text, const char *needle)
 
 /* Observe the actual WallpaperKit path and open result, before namei frees
  * its pathname. No path rewriting, file writes, or permission overrides. */
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 /* rev252hh: CommCenter file access trace (ABM/BBUpdater): every failure, plus any path that looks baseband related. */
 static int
-x9_cc_path_interesting(const char *p)
+plj110_cc_path_interesting(const char *p)
 {
 	static const char *const keys[] = { "baseband", "wireless", "ticket", "firmware", "standalone", "preboot", "bbfw", ".mbn", ".der" };
 	for (unsigned k = 0; k < sizeof(keys) / sizeof(keys[0]); k++) {
@@ -4870,84 +4870,84 @@ x9_cc_path_interesting(const char *p)
 	}
 	return 0;
 }
-static unsigned x9_cc_fail_lines;
+static unsigned plj110_cc_fail_lines;
 /* Matching evidence only: 182's bulk Default.bundle plist enumeration
  * exhausted the independent budget before real IMSI/EF_AD arrived. Exclude
  * unrelated dictionaries and Info.plist; keep signed policy and overlays.
  * Fixed bundle paths only, no SIM identifiers or plist contents. */
-static unsigned x9_carrier_file_lines;
-static unsigned x9_cbn_file_lines;
+static unsigned plj110_carrier_file_lines;
+static unsigned plj110_cbn_file_lines;
 static int
-x9_cbn_path(const char *p)
+plj110_cbn_path(const char *p)
 {
-	return sweet_text_contains(p, "/Carrier Bundles/") &&
-	    (sweet_text_contains(p, "/CBN_cn.bundle/") || sweet_text_contains(p, "/46015"));
+	return plj110_text_contains(p, "/Carrier Bundles/") &&
+	    (plj110_text_contains(p, "/CBN_cn.bundle/") || plj110_text_contains(p, "/46015"));
 }
 static int
-x9_carrier_path_interesting(const char *p)
+plj110_carrier_path_interesting(const char *p)
 {
-	if (x9_cbn_path(p)) return 1;
-	return sweet_text_contains(p, "/Carrier Bundles/") && !sweet_text_contains(p, ".lproj") &&
-	    (sweet_text_contains(p, "/carrier.plist") || sweet_text_contains(p, ".der") ||
-	    sweet_text_contains(p, "/overrides_D22.plist") || sweet_text_contains(p, "/device+carrier+") ||
-	    sweet_text_contains(p, "/46015"));
+	if (plj110_cbn_path(p)) return 1;
+	return plj110_text_contains(p, "/Carrier Bundles/") && !plj110_text_contains(p, ".lproj") &&
+	    (plj110_text_contains(p, "/carrier.plist") || plj110_text_contains(p, ".der") ||
+	    plj110_text_contains(p, "/overrides_D22.plist") || plj110_text_contains(p, "/device+carrier+") ||
+	    plj110_text_contains(p, "/46015"));
 }
 /* A live re-enumeration visits all stock carriers. Preserve a separate bounded
  * budget for the newly installed CBN bundle; never log its file contents. */
 static int
-x9_carrier_log_allowed(const char *p)
+plj110_carrier_log_allowed(const char *p)
 {
-	if (!x9_carrier_path_interesting(p)) return 0;
-	if (x9_cbn_path(p)) return __sync_fetch_and_add(&x9_cbn_file_lines, 1) < 48;
-	return __sync_fetch_and_add(&x9_carrier_file_lines, 1) < 96;
+	if (!plj110_carrier_path_interesting(p)) return 0;
+	if (plj110_cbn_path(p)) return __sync_fetch_and_add(&plj110_cbn_file_lines, 1) < 48;
+	return __sync_fetch_and_add(&plj110_carrier_file_lines, 1) < 96;
 }
 #endif
 int
 open1(vfs_context_t ctx, struct nameidata *ndp, int uflags,
     struct vnode_attr *vap, fp_initfn_t fp_init, void *initarg, int32_t *retval, int authfd)
 {
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	static unsigned observations, cc_observations;
 	char path[256] = "";
 	int cc_observe = 0;
 	int carrier_observe = 0;
 	proc_t p = vfs_context_proc(ctx);
 	int observe = 0;
-	extern int sweet_early_is_x9(void);
-	if (sweet_early_is_x9() && observations < 48 &&
+	extern int plj110_early_is(void);
+	if (plj110_early_is() && observations < 48 &&
 	    (!strcmp(p->p_comm, "PosterBoard") || !strcmp(p->p_comm, "CollectionsPoste")) &&
 	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg)) {
 		size_t copied = 0;
 		if (!copyinstr(ndp->ni_dirp, path, sizeof(path), &copied) &&
-		    sweet_text_contains(path, "Wallpaper") && sweet_text_contains(path, ".plist")) {
+		    plj110_text_contains(path, "Wallpaper") && plj110_text_contains(path, ".plist")) {
 			observe = __sync_fetch_and_add(&observations, 1) < 48;
 		}
 	}
 #endif
 	/* rev252gg: which firmware/baseband files does CommCenter (ABM, BBUpdater) try to open? */
-	if (!observe && sweet_early_is_x9() && cc_observations < 200 && !strcmp(p->p_comm, "CommCenter") &&
+	if (!observe && plj110_early_is() && cc_observations < 200 && !strcmp(p->p_comm, "CommCenter") &&
 	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg)) {
 		size_t copied = 0;
 		if (!copyinstr(ndp->ni_dirp, path, sizeof(path), &copied)) {
 			cc_observe = 2;   /* decide after the call: failures and baseband-looking paths */
 		}
 	}
-	if (sweet_early_is_x9() && !strcmp(p->p_comm, "CommCenter") &&
-	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && (x9_carrier_file_lines < 96 || x9_cbn_file_lines < 48)) {
+	if (plj110_early_is() && !strcmp(p->p_comm, "CommCenter") &&
+	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) && (plj110_carrier_file_lines < 96 || plj110_cbn_file_lines < 48)) {
 		size_t copied = 0;
 		carrier_observe = !copyinstr(ndp->ni_dirp, path, sizeof(path), &copied) &&
-		    x9_carrier_path_interesting(path);
+		    plj110_carrier_path_interesting(path);
 	}
-	int error = sweet_open1_impl(ctx, ndp, uflags, vap, fp_init, initarg, retval, authfd);
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if (carrier_observe && x9_carrier_log_allowed(path)) {
-		printf("X9 CARRIER OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
+	int error = plj110_open1_impl(ctx, ndp, uflags, vap, fp_init, initarg, retval, authfd);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if (carrier_observe && plj110_carrier_log_allowed(path)) {
+		printf("PLJ110 CARRIER OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
 	}
-	if (cc_observe && ((error && __sync_fetch_and_add(&x9_cc_fail_lines, 1) < 150) ||
-	    (x9_cc_path_interesting(path) && __sync_fetch_and_add(&cc_observations, 1) < 200))) {
-		printf("X9 CC OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
+	if (cc_observe && ((error && __sync_fetch_and_add(&plj110_cc_fail_lines, 1) < 150) ||
+	    (plj110_cc_path_interesting(path) && __sync_fetch_and_add(&cc_observations, 1) < 200))) {
+		printf("PLJ110 CC OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
 	}
-	if (observe) printf("X9 WALLPAPER OPEN: caller=%s path=%s flags=%x errno=%d fd=%d\n",
+	if (observe) printf("PLJ110 WALLPAPER OPEN: caller=%s path=%s flags=%x errno=%d fd=%d\n",
 	    p->p_comm, path, uflags, error, error ? -1 : *retval);
 #endif
 	return error;
@@ -5186,14 +5186,14 @@ openat_internal(vfs_context_t ctx, user_addr_t path, int flags, int mode,
 	NDINIT(ndp, LOOKUP, OP_OPEN, FOLLOW | AUDITVNPATH1,
 	    segflg, path, ctx);
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	static int sweet_launchd_open_debug = -1;
-	if (sweet_launchd_open_debug == -1) {
-		sweet_launchd_open_debug = 0;
-		PE_parse_boot_argn("sweet_launchd_open_debug", &sweet_launchd_open_debug, sizeof(sweet_launchd_open_debug));
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	static int plj110_launchd_open_debug = -1;
+	if (plj110_launchd_open_debug == -1) {
+		plj110_launchd_open_debug = 0;
+		PE_parse_boot_argn("plj110_launchd_open_debug", &plj110_launchd_open_debug, sizeof(plj110_launchd_open_debug));
 	}
 	char pbuf[160] = {0};
-	if (sweet_launchd_open_debug) {
+	if (plj110_launchd_open_debug) {
 		proc_t p = vfs_context_proc(ctx);
 		if (p != NULL && proc_getpid(p) == 1 && segflg == UIO_USERSPACE) {
 			(void)copyinstr(path, pbuf, sizeof(pbuf), NULL);
@@ -5203,8 +5203,8 @@ openat_internal(vfs_context_t ctx, user_addr_t path, int flags, int mode,
 
 	error = open1at(ctx, ndp, flags, vap, NULL, NULL, retval, fd, AUTH_OPEN_NOAUTHFD);
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if (sweet_launchd_open_debug && pbuf[0]) {
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if (plj110_launchd_open_debug && pbuf[0]) {
 		printf("open [1(launchd)] \"%s\" flags 0x%x error %d fd %d\n", pbuf, flags, error, error ? -1 : *retval);
 	}
 #endif
@@ -7039,23 +7039,23 @@ fstatat_internal(vfs_context_t ctx, user_addr_t path, user_addr_t ub,
     user_addr_t xsecurity, user_addr_t xsecurity_size, int isstat64,
     enum uio_seg segflg, int fd, int flag)
 {
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	extern int sweet_early_is_x9(void);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	extern int plj110_early_is(void);
 	static unsigned cc_stat_lines;
 	proc_t cp = vfs_context_proc(ctx);
 	char spath[256] = "";
 	int sobserve = 0;
-	if (sweet_early_is_x9() && cp && !strcmp(cp->p_comm, "CommCenter") && UIO_SEG_IS_USER_SPACE(segflg)) {
+	if (plj110_early_is() && cp && !strcmp(cp->p_comm, "CommCenter") && UIO_SEG_IS_USER_SPACE(segflg)) {
 		size_t copied = 0;
 		sobserve = !copyinstr(path, spath, sizeof(spath), &copied);
 	}
 	int serror = fstatat_internal_impl(ctx, path, ub, xsecurity, xsecurity_size, isstat64, segflg, fd, flag);
-	if (sobserve && x9_carrier_log_allowed(spath)) {
-		printf("X9 CARRIER STAT: path=%s errno=%d\n", spath, serror);
+	if (sobserve && plj110_carrier_log_allowed(spath)) {
+		printf("PLJ110 CARRIER STAT: path=%s errno=%d\n", spath, serror);
 	}
-	if (sobserve && ((serror && __sync_fetch_and_add(&x9_cc_fail_lines, 1) < 150) ||
-	    (x9_cc_path_interesting(spath) && __sync_fetch_and_add(&cc_stat_lines, 1) < 200))) {
-		printf("X9 CC STAT: path=%s errno=%d\n", spath, serror);
+	if (sobserve && ((serror && __sync_fetch_and_add(&plj110_cc_fail_lines, 1) < 150) ||
+	    (plj110_cc_path_interesting(spath) && __sync_fetch_and_add(&cc_stat_lines, 1) < 200))) {
+		printf("PLJ110 CC STAT: path=%s errno=%d\n", spath, serror);
 	}
 	return serror;
 #else

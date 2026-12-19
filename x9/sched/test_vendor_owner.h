@@ -1,10 +1,10 @@
 #ifndef TEST_VENDOR_OWNER_H
 #define TEST_VENDOR_OWNER_H
 // Host-only tests. No target backend is linked or enabled.
-#include "X9VendorChargeSession.h"
+#include "PLJ110VendorChargeSession.h"
 #include <cassert>
 
-using S = X9VendorChargeSession;
+using S = PLJ110VendorChargeSession;
 using M = S::Mode;
 using P = S::Path;
 using D = S::Dispatch;
@@ -17,7 +17,7 @@ static bool same(const S::Key &a, const S::Key &b) {
 }
 
 struct Board {
-    X9ChargePortLease port;
+    PLJ110ChargePortLease port;
     S session;
     S::Sample s = {};
     S::Key submitted = {};

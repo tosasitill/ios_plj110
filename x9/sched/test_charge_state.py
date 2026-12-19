@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run X9's production gauge poll and IOPM publication with memory-only I/O."""
+"""Run PLJ110's production gauge poll and IOPM publication with memory-only I/O."""
 from pathlib import Path
 import subprocess
 import tempfile
@@ -21,16 +21,16 @@ class TestChargeState(unittest.TestCase):
             subprocess.run([str(exe)], check=True)
 
     def test_poll_and_publish(self):
-        bridge = (ARM / "SweetX9Battery.cpp").read_text()
-        gauge = (ARM / "X9Gauge.inc").read_text()
+        bridge = (ARM / "PLJ110Battery.cpp").read_text()
+        gauge = (ARM / "PLJ110Gauge.inc").read_text()
         # Keep the real IOPM setters, guard, validation and poll. Do not even link
         # the kernel timer, physical bus mappings, or real MMIO primitives.
         code = bridge[bridge.index("static uint64_t guardSampleNS;"):
-                      bridge.index('#include "X9Gauge.inc"')]
+                      bridge.index('#include "PLJ110Gauge.inc"')]
         # Real byte-read commands run against a fake PMIF register file.
         code += gauge[gauge.index("static bool pwait("):gauge.index("static bool gaugePrepare")]
-        code += gauge[gauge.index('#include "X9MT6379TCPC.inc"'):
-                      gauge.index("class X9GaugeWorker")]
+        code += gauge[gauge.index('#include "PLJ110MT6379TCPC.inc"'):
+                      gauge.index("class PLJ110GaugeWorker")]
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "production.inc").write_text(code)
             exe = Path(tmp) / "charge"

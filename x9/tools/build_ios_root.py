@@ -2,7 +2,7 @@
 """Build a minimal genuine iOS launchd root from one IPSW's mounted images.
 Copy original executable bytes unchanged; no probe, signing or binary patches.
 System launchd/dyld/xpcproxy plus standalone RestoreRamDisk dependency closure
-fit the captured 512MiB X9 kernel RAM, unlike the multi-GiB full shared cache.
+fit the captured 512MiB PLJ110 kernel RAM, unlike the multi-GiB full shared cache.
 """
 import argparse
 import hashlib

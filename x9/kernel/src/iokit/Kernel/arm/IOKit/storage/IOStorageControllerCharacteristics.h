@@ -1,5 +1,5 @@
 /*
- * X9 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
+ * PLJ110 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
  * Kernel.framework (IOKit/storage/IOStorageControllerCharacteristics.h) for APFS P0: this tree's XNU
  * source/export headers carry no kernel storage headers, while the
  * prelinked IOStorageFamily 2.1 (20H392 kernelcache) implements these
@@ -33,7 +33,7 @@
 #ifndef _IOKIT_IO_STORAGE_CONTROLLER_CHARACTERISTICS_H_
 #define _IOKIT_IO_STORAGE_CONTROLLER_CHARACTERISTICS_H_
 
-/* X9: the SDK original includes <TargetConditionals.h> here; a kernel
+/* PLJ110: the SDK original includes <TargetConditionals.h> here; a kernel
  * build has no such header and nothing in this file depends on it
  * (property-key strings only).  Removed. */
 

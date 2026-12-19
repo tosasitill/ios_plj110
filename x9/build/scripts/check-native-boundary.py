@@ -3,9 +3,9 @@
 
 Task 4 makes the PanVK <-> XNU boundary explicit:
 
-  * PanVK (Mesa) submits only through the X9 backend (`x9_pan_kmod_*`); it does
+  * PanVK (Mesa) submits only through the PLJ110 backend (`plj110_pan_kmod_*`); it does
     not include IOKit, IOSurface, display services, XNU VM or libkern headers.
-  * The X9 integration sources under x9/metal/General/panvk are the only ones
+  * The PLJ110 integration sources under x9/metal/General/panvk are the only ones
     that may name the native transport.
   * The Metal API layer (factory, frontend, .inc) names neither IOKit nor the
     transport; bridge/NativeBackendProbe.mm is the single discovery seam.
@@ -20,10 +20,10 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-PANVK_MESA = ROOT / '.local/x9/work/x9-metal-render/mesa-render-source/src/panfrost/vulkan'
-PANVK_X9 = ROOT / 'x9/metal/General/panvk'
+PANVK_MESA = ROOT / '.local/x9/work/plj110-metal-render/mesa-render-source/src/panfrost/vulkan'
+PANVK_PLJ110 = ROOT / 'x9/metal/General/panvk'
 METAL = ROOT / 'x9/metal/General'
-TRANSPORT = METAL / 'X9RenderTransport.c'
+TRANSPORT = METAL / 'PLJ110RenderTransport.c'
 PROBE = METAL / 'bridge/NativeBackendProbe.mm'
 
 INCLUDE = re.compile(r'^\s*#\s*(?:include|import)\s*[<"]([^>"]+)[>"]', re.M)
@@ -33,30 +33,30 @@ CLASSES = {
     'iosurface': re.compile(r'(^|/)IOSurface/'),
     'display': re.compile(r'(^|/)(IOMobileFramebuffer|IOGPU|IOGraphics)/'),
     'xnu_vm': re.compile(r'(^|/)mach/(mach_vm|vm_map)\.h$|(^|/)libkern/'),
-    'native_transport': re.compile(r'(^|/)X9RenderTransport\.h$'),
+    'native_transport': re.compile(r'(^|/)PLJ110RenderTransport\.h$'),
 }
 SOURCES = ('.c', '.h', '.inc', '.m', '.mm', '.cpp', '.rs')
 
 # None means "anywhere in this mode"; a tuple lists the files that may use it.
 POLICY = {
     'panvk': {
-        'roots': (PANVK_MESA, PANVK_X9),
+        'roots': (PANVK_MESA, PANVK_PLJ110),
         'exclude': (),
         'include_allow': {
             'iokit': (),
             'iosurface': (),
             'display': (),
             'xnu_vm': (),
-            'native_transport': (PANVK_X9,),
+            'native_transport': (PANVK_PLJ110,),
         },
-        'symbol_allow': (PANVK_X9,),
+        'symbol_allow': (PANVK_PLJ110,),
     },
     'metal': {
         'roots': (METAL,),
         # probed tool and the uncompiled legacy resource helper are not part of
-        # X9GeneralMetal<N>.bundle and may keep using the transport directly.
-        'exclude': (PANVK_X9, METAL / 'probe',
-                    METAL / 'X9RenderResources.c', METAL / 'X9RenderResources.h'),
+        # PLJ110GeneralMetal<N>.bundle and may keep using the transport directly.
+        'exclude': (PANVK_PLJ110, METAL / 'probe',
+                    METAL / 'PLJ110RenderResources.c', METAL / 'PLJ110RenderResources.h'),
         'include_allow': {
             'iokit': (TRANSPORT, PROBE),
             'iosurface': None,
@@ -64,7 +64,7 @@ POLICY = {
             'xnu_vm': (),
             'native_transport': (TRANSPORT, PROBE),
         },
-        'symbol_allow': (TRANSPORT, PROBE, METAL / 'X9RenderTransport.h',
+        'symbol_allow': (TRANSPORT, PROBE, METAL / 'PLJ110RenderTransport.h',
                          METAL / 'bridge/NativeMetalBridge.rs',
                          METAL / 'bridge/NativeMetalObjects.rs'),
     },
@@ -123,7 +123,7 @@ def scan(mode):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     group = ap.add_mutually_exclusive_group(required=True)
-    group.add_argument('--panvk', action='store_true', help='PanVK core + X9 integration')
+    group.add_argument('--panvk', action='store_true', help='PanVK core + PLJ110 integration')
     group.add_argument('--metal', action='store_true', help='Metal API layer + bridge')
     mode = 'panvk' if ap.parse_args().panvk else 'metal'
     problems = scan(mode)

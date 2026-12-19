@@ -14,7 +14,7 @@ struct plj110_bt_hci_meta {
 /* Validate packed LE report lengths before claiming a report was observed.
  * Each legacy entry has 10 fixed bytes; extended entries have 24.
  * Scan-enable completion alone never becomes an observation. */
-static inline bool x9_bt_reports(const uint8_t *p,uint32_t n,uint32_t fixed)
+static inline bool plj110_bt_reports(const uint8_t *p,uint32_t n,uint32_t fixed)
 {
     if(!n || !p[0]) return false;
     uint32_t reports=p[0];
@@ -84,8 +84,8 @@ static inline struct plj110_bt_hci_meta plj110_bt_hci_meta(const uint8_t *p,uint
         if((p[3]==1 && n==22) || (p[3]==0x0a && n==34) ||
            (p[3]==0x29 && n==37))
             return (struct plj110_bt_hci_meta){"le-link",p[3],p[4]};
-        if((p[3]==0x02 && x9_bt_reports(p+4,n-4,10)) ||
-           (p[3]==0x0d && x9_bt_reports(p+4,n-4,24)))
+        if((p[3]==0x02 && plj110_bt_reports(p+4,n-4,10)) ||
+           (p[3]==0x0d && plj110_bt_reports(p+4,n-4,24)))
             return (struct plj110_bt_hci_meta){"le-report",p[3],0};
         break;
     }

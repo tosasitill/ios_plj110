@@ -1,18 +1,18 @@
 {
  "schema": 1,
  "imported_from": "pan220-batched-cache-ranges (x9/build/scripts/collect-build-inputs.py, 2026-11-01)",
- "xnu_object_tree": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET",
+ "xnu_object_tree": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110",
  "templates": {
   "osfmk-asm": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/osfmk/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/osfmk/DEVELOPMENT",
    "args": ["-arch", "arm64", "-mmacosx-version-min=14.0"]
   },
   "bsd-c-1": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
-    "-DX9U_EXTENT_WRITES=1",
+    "-DPLJ110U_EXTENT_WRITES=1",
     "-g",
     "-nostdinc",
     "-ferror-limit=10000",
@@ -22,7 +22,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -49,7 +49,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -62,7 +62,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -223,12 +223,12 @@
     "-I{DXB}/fakeroot/usr/local/include/kernel",
     "-I{DEVELOPER_DIR}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk//System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
     "-I{SRC}/bsd/dev",
-    "-I{SRC}/bsd/dev/x9_ufs"
+    "-I{SRC}/bsd/dev/plj110_ufs_dir"
    ]
   },
   "bsd-c-2": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-g",
     "-nostdinc",
@@ -239,7 +239,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -266,7 +266,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -279,7 +279,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -482,7 +482,7 @@
   },
   "bsd-c-3": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{DXB}/xnu/bsd/dev",
     "-g",
@@ -494,7 +494,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -521,7 +521,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -534,7 +534,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -737,7 +737,7 @@
   },
   "bsd-c-4": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{DXB}/xnu/bsd/dev",
     "-g",
@@ -749,7 +749,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -776,7 +776,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -789,7 +789,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -993,9 +993,9 @@
   },
   "bsd-c-5": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
-    "-DX9U_EXTENT_WRITES=1",
+    "-DPLJ110U_EXTENT_WRITES=1",
     "-g",
     "-nostdinc",
     "-ferror-limit=10000",
@@ -1005,7 +1005,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -1032,7 +1032,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -1045,7 +1045,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -1206,16 +1206,16 @@
     "-I{DXB}/fakeroot/usr/local/include/kernel",
     "-I{DEVELOPER_DIR}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk//System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
     "-I{SRC}/bsd/dev",
-    "-I{SRC}/bsd/dev/x9_ufs",
+    "-I{SRC}/bsd/dev/plj110_ufs_dir",
     "-I{SRC}/bsd/dev",
     "-I{DXB}/xnu/bsd/kern"
    ]
   },
   "bsd-c-6": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
-    "-DX9U_EXTENT_WRITES=1",
+    "-DPLJ110U_EXTENT_WRITES=1",
     "-g",
     "-nostdinc",
     "-ferror-limit=10000",
@@ -1225,7 +1225,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -1252,7 +1252,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -1265,7 +1265,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -1426,13 +1426,13 @@
     "-I{DXB}/fakeroot/usr/local/include/kernel",
     "-I{DEVELOPER_DIR}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk//System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
     "-I{SRC}/bsd/dev",
-    "-I{SRC}/bsd/dev/x9_ufs",
+    "-I{SRC}/bsd/dev/plj110_ufs_dir",
     "-I{SRC}/bsd/dev"
    ]
   },
   "bsd-c-7": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-g",
     "-nostdinc",
@@ -1443,7 +1443,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -1470,7 +1470,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -1483,7 +1483,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -1687,9 +1687,9 @@
   },
   "bsd-c-8": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
-    "-DX9U_EXTENT_WRITES=1",
+    "-DPLJ110U_EXTENT_WRITES=1",
     "-g",
     "-nostdinc",
     "-ferror-limit=10000",
@@ -1699,7 +1699,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -1726,7 +1726,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -1739,7 +1739,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -1900,18 +1900,18 @@
     "-I{DXB}/fakeroot/usr/local/include/kernel",
     "-I{DEVELOPER_DIR}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk//System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
     "-I{SRC}/bsd/dev",
-    "-I{SRC}/bsd/dev/x9_ufs",
+    "-I{SRC}/bsd/dev/plj110_ufs_dir",
     "-I{SRC}/bsd/dev",
     "-I{DXB}/xnu/bsd/kern",
     "-include",
-    "{DXB}/xnu/bsd/sweet_hfs/sweet_hfs_compat.h",
-    "-I{DXB}/xnu/bsd/sweet_hfs",
-    "-I{DXB}/xnu/bsd/sweet_hfs/core"
+    "{DXB}/xnu/bsd/plj110_hfs/plj110_hfs_compat.h",
+    "-I{DXB}/xnu/bsd/plj110_hfs",
+    "-I{DXB}/xnu/bsd/plj110_hfs/core"
    ]
   },
   "bsd-c-9": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{GEN}",
     "-I{SRC}/iokit/Kernel/arm",
@@ -1928,7 +1928,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -1955,7 +1955,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -1968,7 +1968,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -2171,11 +2171,11 @@
   },
   "bsd-c-10": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{SRC}/bsd/dev",
     "-I{SRC}/bsd/dev",
-    "-DX9U_EXTENT_WRITES=1",
+    "-DPLJ110U_EXTENT_WRITES=1",
     "-g",
     "-nostdinc",
     "-ferror-limit=10000",
@@ -2185,7 +2185,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -2212,7 +2212,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -2225,7 +2225,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -2386,12 +2386,12 @@
     "-I{DXB}/fakeroot/usr/local/include/kernel",
     "-I{DEVELOPER_DIR}/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk//System/Library/Frameworks/Kernel.framework/Versions/A/PrivateHeaders/platform",
     "-I{SRC}/bsd/dev",
-    "-I{SRC}/bsd/dev/x9_ufs"
+    "-I{SRC}/bsd/dev/plj110_ufs_dir"
    ]
   },
   "bsd-c-11": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{SRC}/bsd/dev",
     "-I{DXB}/xnu/bsd/dev",
@@ -2404,7 +2404,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -2431,7 +2431,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -2444,7 +2444,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -2647,7 +2647,7 @@
   },
   "bsd-c-12": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/bsd/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/bsd/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{SRC}/bsd/dev",
@@ -2661,7 +2661,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -2688,7 +2688,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DMACH",
     "-DAH_ALL_CRYPTO",
     "-DTRAFFIC_MGT",
@@ -2701,7 +2701,7 @@
     "-DPACKET_MANGLER",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DNULLFS",
     "-DBINDFS",
     "-DNAMEDSTREAMS",
@@ -2904,7 +2904,7 @@
   },
   "iokit-cxx-1": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{DXB}/xnu/iokit/Kernel/arm/hid",
     "-std=gnu++1z",
@@ -2919,7 +2919,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -2947,7 +2947,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -2984,7 +2984,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -3205,7 +3205,7 @@
   },
   "iokit-cxx-2": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{DXB}/xnu/iokit/Kernel/arm/hid",
@@ -3221,7 +3221,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -3249,7 +3249,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -3286,7 +3286,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -3507,7 +3507,7 @@
   },
   "iokit-cxx-3": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{SRC}/iokit/Kernel/arm",
@@ -3526,7 +3526,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -3554,7 +3554,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -3591,7 +3591,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -3814,7 +3814,7 @@
   },
   "iokit-cxx-4": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-g",
     "-nostdinc",
@@ -3825,7 +3825,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -3853,7 +3853,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -3890,7 +3890,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -4080,7 +4080,7 @@
   },
   "iokit-cxx-5": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{SRC}/iokit/Kernel/arm",
@@ -4097,7 +4097,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -4125,7 +4125,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -4162,7 +4162,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -4383,7 +4383,7 @@
   },
   "iokit-cxx-6": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{SRC}/iokit/Kernel/arm",
@@ -4400,7 +4400,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -4428,7 +4428,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -4465,7 +4465,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -4686,7 +4686,7 @@
   },
   "iokit-cxx-7": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/iokit/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/iokit/DEVELOPMENT",
    "args": [
     "-I{SRC}/iokit/Kernel/arm",
     "-I{SRC}/iokit/Kernel/arm",
@@ -4705,7 +4705,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -4733,7 +4733,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -4770,7 +4770,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -4991,7 +4991,7 @@
   },
   "osfmk-c-1": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/osfmk/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/osfmk/DEVELOPMENT",
    "args": [
     "-g",
     "-nostdinc",
@@ -5002,7 +5002,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -5029,7 +5029,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -5067,7 +5067,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -5274,7 +5274,7 @@
   },
   "osfmk-c-2": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/osfmk/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/osfmk/DEVELOPMENT",
    "args": [
     "-I{DXB}/xnu/osfmk/vm",
     "-g",
@@ -5286,7 +5286,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -5313,7 +5313,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -5351,7 +5351,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -5558,7 +5558,7 @@
   },
   "osfmk-c-3": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/osfmk/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/osfmk/DEVELOPMENT",
    "args": [
     "-I{DXB}/xnu/osfmk/arm/pmap",
     "-g",
@@ -5570,7 +5570,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -5597,7 +5597,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -5635,7 +5635,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -5843,7 +5843,7 @@
   },
   "pexpert-c-1": {
    "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang",
-   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/pexpert/DEVELOPMENT",
+   "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/pexpert/DEVELOPMENT",
    "args": [
     "-I{SRC}/pexpert/arm",
     "-I{DXB}/xnu/pexpert/arm",
@@ -5856,7 +5856,7 @@
     "-fsigned-bitfields",
     "-fmerge-all-constants",
     "-fno-c++-static-destructors",
-    "-DARM64_BOARD_CONFIG_SWEET",
+    "-DARM64_BOARD_CONFIG_PLJ110",
     "-mcpu=cortex-a53",
     "-arch",
     "arm64",
@@ -5883,7 +5883,7 @@
     "-D__MACHO__=1",
     "-Dvolatile=__volatile",
     "-DXNU_KERN_EVENT_DATA_IS_VLA",
-    "-DCURRENT_MACHINE_CONFIG_LC=sweet",
+    "-DCURRENT_MACHINE_CONFIG_LC=plj110",
     "-DINET",
     "-DMACH",
     "-DVLAN",
@@ -5921,7 +5921,7 @@
     "-DCONFIG_IMAGEBOOT",
     "-DCONFIG_MBUF_JUMBO",
     "-DMOCKFS",
-    "-DSWEET_HFS",
+    "-DPLJ110_HFS",
     "-DFIFO",
     "-DFDESC",
     "-DDEVFS",
@@ -6164,9 +6164,9 @@
    "template": "osfmk-c-3"
   },
   {
-   "name": "sweet_early.o",
-   "source": "osfmk/arm64/sweet_early.c",
-   "prebuilt": "prebuilt/sweet_early.o",
+   "name": "plj110_early.o",
+   "source": "osfmk/arm64/plj110_early.c",
+   "prebuilt": "prebuilt/plj110_early.o",
    "prebuilt_sha256": "33e83e2f7a11f39973e7800bdc2d3acd9dd7f517c947e39aa403ccc21b17a075"
   },
   {
@@ -6175,8 +6175,8 @@
    "template": "osfmk-c-3"
   },
   {
-   "name": "x9_pac_probe.o",
-   "source": "osfmk/arm64/x9_pac_probe.S",
+   "name": "plj110_pac_probe.o",
+   "source": "osfmk/arm64/plj110_pac_probe.S",
    "template": "osfmk-asm"
   },
   {
@@ -6186,123 +6186,123 @@
    "prebuilt_sha256": "55e6b2507bbeb0add98a511a1c13ccf09df5cc4f10bda8443ebcefe78c338894"
   },
   {
-   "name": "sweet_ufs.o",
-   "source": "bsd/dev/sweet_ufs.c",
+   "name": "plj110_ufs.o",
+   "source": "bsd/dev/plj110_ufs.c",
    "template": "bsd-c-1"
   },
   {
-   "name": "sweet_sample.o",
-   "source": "bsd/dev/sweet_sample.c",
+   "name": "plj110_sample.o",
+   "source": "bsd/dev/plj110_sample.c",
    "template": "bsd-c-2"
   },
   {
-   "name": "sweet_touch.o",
-   "source": "bsd/dev/sweet_touch.c",
+   "name": "plj110_touch.o",
+   "source": "bsd/dev/plj110_touch.c",
    "template": "bsd-c-3"
   },
   {
-   "name": "sweet_x9_touch.o",
-   "source": "bsd/dev/sweet_x9_touch.c",
+   "name": "plj110_touch.o",
+   "source": "bsd/dev/plj110_touch_ext.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_microphone.o",
-   "source": "bsd/dev/sweet_x9_microphone.c",
+   "name": "plj110_microphone.o",
+   "source": "bsd/dev/plj110_microphone.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mic_mt6993.o",
-   "source": "bsd/dev/x9_mic_mt6993.c",
+   "name": "plj110_mic_mt6993.o",
+   "source": "bsd/dev/plj110_mic_mt6993.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mic_mt6681.o",
-   "source": "bsd/dev/x9_mic_mt6681.c",
+   "name": "plj110_mic_mt6681.o",
+   "source": "bsd/dev/plj110_mic_mt6681.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mic_plj110.o",
-   "source": "bsd/dev/x9_mic_plj110.c",
+   "name": "plj110_mic.o",
+   "source": "bsd/dev/plj110_mic.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mm_power.o",
-   "source": "bsd/dev/x9_mm_power.c",
+   "name": "plj110_mm_power.o",
+   "source": "bsd/dev/plj110_mm_power.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_vcp_probe.o",
-   "source": "bsd/dev/x9_vcp_probe.c",
+   "name": "plj110_vcp_probe.o",
+   "source": "bsd/dev/plj110_vcp_probe.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_vdec.o",
-   "source": "bsd/dev/sweet_x9_vdec.c",
+   "name": "plj110_vdec.o",
+   "source": "bsd/dev/plj110_vdec.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_vcp_cold_owner.o",
-   "source": "bsd/dev/x9_vcp_cold_owner.c",
+   "name": "plj110_vcp_cold_owner.o",
+   "source": "bsd/dev/plj110_vcp_cold_owner.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_vcp_bus.o",
-   "source": "bsd/dev/x9_vcp_bus.c",
+   "name": "plj110_vcp_bus.o",
+   "source": "bsd/dev/plj110_vcp_bus.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_vcp_wire.o",
-   "source": "bsd/dev/x9_vcp_wire.c",
+   "name": "plj110_vcp_wire.o",
+   "source": "bsd/dev/plj110_vcp_wire.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mm_smmu.o",
-   "source": "bsd/dev/x9_mm_smmu.c",
+   "name": "plj110_mm_smmu.o",
+   "source": "bsd/dev/plj110_mm_smmu.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "x9_mm_smmu_owner.o",
-   "source": "bsd/dev/x9_mm_smmu_owner.c",
+   "name": "plj110_mm_smmu_owner.o",
+   "source": "bsd/dev/plj110_mm_smmu_owner.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_camera.o",
-   "source": "bsd/dev/sweet_x9_camera.c",
+   "name": "plj110_camera.o",
+   "source": "bsd/dev/plj110_camera.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_torch.o",
-   "source": "bsd/dev/sweet_x9_torch.c",
+   "name": "plj110_torch.o",
+   "source": "bsd/dev/plj110_torch.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_haptic.o",
-   "source": "bsd/dev/sweet_x9_haptic.c",
+   "name": "plj110_haptic.o",
+   "source": "bsd/dev/plj110_haptic.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_gps.o",
-   "source": "bsd/dev/sweet_x9_gps.c",
+   "name": "plj110_gps.o",
+   "source": "bsd/dev/plj110_gps.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_barometer.o",
-   "source": "bsd/dev/sweet_x9_barometer.c",
+   "name": "plj110_barometer.o",
+   "source": "bsd/dev/plj110_barometer.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_proximity.o",
-   "source": "bsd/dev/sweet_x9_proximity.c",
+   "name": "plj110_proximity.o",
+   "source": "bsd/dev/plj110_proximity.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_motion.o",
-   "source": "bsd/dev/sweet_x9_motion.c",
+   "name": "plj110_motion.o",
+   "source": "bsd/dev/plj110_motion.c",
    "template": "bsd-c-4"
   },
   {
-   "name": "sweet_x9_als.o",
-   "source": "bsd/dev/sweet_x9_als.c",
+   "name": "plj110_als.o",
+   "source": "bsd/dev/plj110_als.c",
    "template": "bsd-c-4"
   },
   {
@@ -6336,18 +6336,18 @@
    "template": "bsd-c-7"
   },
   {
-   "name": "sweet_amfi.o",
-   "source": "bsd/kern/sweet_amfi.c",
+   "name": "plj110_amfi.o",
+   "source": "bsd/kern/plj110_amfi.c",
    "template": "bsd-c-5"
   },
   {
-   "name": "sweet_prelink_kpi.o",
-   "source": "bsd/kern/sweet_prelink_kpi.c",
+   "name": "plj110_prelink_kpi.o",
+   "source": "bsd/kern/plj110_prelink_kpi.c",
    "template": "bsd-c-5"
   },
   {
    "name": "hfs_readwrite.o",
-   "source": "bsd/sweet_hfs/core/hfs_readwrite.c",
+   "source": "bsd/plj110_hfs/core/hfs_readwrite.c",
    "template": "bsd-c-8"
   },
   {
@@ -6376,43 +6376,43 @@
    "template": "iokit-cxx-2"
   },
   {
-   "name": "SweetPlatformExpert.cpo",
-   "source": "iokit/Kernel/arm/SweetPlatformExpert.cpp",
+   "name": "PLJ110PlatformExpert.cpo",
+   "source": "iokit/Kernel/arm/PLJ110PlatformExpert.cpp",
    "template": "iokit-cxx-2"
   },
   {
-   "name": "SweetCPU.cpo",
-   "source": "iokit/Kernel/arm/SweetCPU.cpp",
+   "name": "PLJ110CPU.cpo",
+   "source": "iokit/Kernel/arm/PLJ110CPU.cpp",
    "template": "iokit-cxx-2"
   },
   {
-   "name": "SweetKeyStore.o",
-   "source": "iokit/Kernel/arm/SweetKeyStore.cpp",
+   "name": "PLJ110KeyStore.o",
+   "source": "iokit/Kernel/arm/PLJ110KeyStore.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "SweetWatchdog.cpo",
-   "source": "iokit/Kernel/arm/SweetWatchdog.cpp",
+   "name": "PLJ110Watchdog.cpo",
+   "source": "iokit/Kernel/arm/PLJ110Watchdog.cpp",
    "template": "iokit-cxx-4"
   },
   {
-   "name": "SweetSurface.o",
-   "source": "iokit/Kernel/arm/SweetSurface.cpp",
+   "name": "PLJ110Surface.o",
+   "source": "iokit/Kernel/arm/PLJ110Surface.cpp",
    "template": "iokit-cxx-5"
   },
   {
-   "name": "SweetFramebuffer.o",
-   "source": "iokit/Kernel/arm/SweetFramebuffer.cpp",
+   "name": "PLJ110Framebuffer.o",
+   "source": "iokit/Kernel/arm/PLJ110Framebuffer.cpp",
    "template": "iokit-cxx-6"
   },
   {
-   "name": "SweetBattery.cpp.o",
-   "source": "iokit/Kernel/arm/SweetBattery.cpp",
+   "name": "PLJ110Battery.cpp.o",
+   "source": "iokit/Kernel/arm/PLJ110Battery.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "SweetHID.cpo",
-   "source": "iokit/Kernel/arm/hid/SweetHID.cpp",
+   "name": "PLJ110HID.cpo",
+   "source": "iokit/Kernel/arm/hid/PLJ110HID.cpp",
    "template": "iokit-cxx-1"
   },
   {
@@ -6421,148 +6421,148 @@
    "template": "pexpert-c-1"
   },
   {
-   "name": "sweet_x9_ufs.o",
-   "source": "bsd/dev/sweet_x9_ufs.c",
+   "name": "plj110_ufs.o",
+   "source": "bsd/dev/plj110_ufs_ext.c",
    "template": "bsd-c-10"
   },
   {
    "name": "ufs_ro.o",
-   "source": "bsd/dev/x9_ufs/ufs_ro.c",
+   "source": "bsd/dev/plj110_ufs_dir/ufs_ro.c",
    "template": "bsd-c-1"
   },
   {
    "name": "ufs_volume.o",
-   "source": "bsd/dev/x9_ufs/ufs_volume.c",
+   "source": "bsd/dev/plj110_ufs_dir/ufs_volume.c",
    "template": "bsd-c-1"
   },
   {
    "name": "sha256.o",
-   "source": "bsd/dev/x9_ufs/sha256.c",
+   "source": "bsd/dev/plj110_ufs_dir/sha256.c",
    "template": "bsd-c-1"
   },
   {
-   "name": "sweet_x9_decmpfs.o",
-   "source": "bsd/dev/sweet_x9_decmpfs.c",
+   "name": "plj110_decmpfs.o",
+   "source": "bsd/dev/plj110_decmpfs.c",
    "template": "bsd-c-6"
   },
   {
    "name": "zlib_resource.o",
-   "source": "bsd/dev/x9_decmpfs/zlib_resource.c",
+   "source": "bsd/dev/plj110_decmpfs/zlib_resource.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_all_resource.o",
-   "source": "bsd/dev/x9_decmpfs/all_resource.c",
+   "source": "bsd/dev/plj110_decmpfs/all_resource.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_codec_decode.o",
-   "source": "bsd/dev/x9_decmpfs/codec_decode.c",
+   "source": "bsd/dev/plj110_decmpfs/codec_decode.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_lzbitmap.o",
-   "source": "bsd/dev/x9_decmpfs/lzbitmap.c",
+   "source": "bsd/dev/plj110_decmpfs/lzbitmap.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_lzfse_decode_base.o",
-   "source": "bsd/dev/x9_decmpfs/vendor/lzfse_decode_base.c",
+   "source": "bsd/dev/plj110_decmpfs/vendor/lzfse_decode_base.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_lzfse_fse.o",
-   "source": "bsd/dev/x9_decmpfs/vendor/lzfse_fse.c",
+   "source": "bsd/dev/plj110_decmpfs/vendor/lzfse_fse.c",
    "template": "bsd-c-6"
   },
   {
    "name": "decmpfs_lzvn_decode_base.o",
-   "source": "bsd/dev/x9_decmpfs/vendor/lzvn_decode_base.c",
+   "source": "bsd/dev/plj110_decmpfs/vendor/lzvn_decode_base.c",
    "template": "bsd-c-6"
   },
   {
    "name": "ufs_hs.o",
-   "source": "bsd/dev/x9_ufs/ufs_hs.c",
+   "source": "bsd/dev/plj110_ufs_dir/ufs_hs.c",
    "template": "bsd-c-1"
   },
   {
-   "name": "x9_usb_device.o",
-   "source": "bsd/dev/x9_usb_device.c",
+   "name": "plj110_usb_device.o",
+   "source": "bsd/dev/plj110_usb_device.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "SweetX9USB.o",
-   "source": "iokit/Kernel/arm/SweetX9USB.cpp",
+   "name": "PLJ110USB.o",
+   "source": "iokit/Kernel/arm/PLJ110USB.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "SweetX9Storage.o",
-   "source": "iokit/Kernel/arm/SweetX9Storage.cpp",
+   "name": "PLJ110Storage.o",
+   "source": "iokit/Kernel/arm/PLJ110Storage.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "x9_usb_log.o",
-   "source": "bsd/dev/x9_usb_log.c",
+   "name": "plj110_usb_log.o",
+   "source": "bsd/dev/plj110_usb_log.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "SweetX9NetworkStack.cpo",
-   "source": "iokit/Kernel/SweetX9NetworkStack.cpp",
+   "name": "PLJ110NetworkStack.cpo",
+   "source": "iokit/Kernel/PLJ110NetworkStack.cpp",
    "template": "iokit-cxx-1"
   },
   {
-   "name": "sweet_x9_keys.o",
-   "source": "bsd/dev/sweet_x9_keys.c",
+   "name": "plj110_keys.o",
+   "source": "bsd/dev/plj110_keys.c",
    "template": "bsd-c-3"
   },
   {
-   "name": "sweet_x9_gpu_dependencies.o",
-   "source": "bsd/dev/sweet_x9_gpu_dependencies.c",
+   "name": "plj110_gpu_dependencies.o",
+   "source": "bsd/dev/plj110_gpu_dependencies.c",
    "template": "bsd-c-12"
   },
   {
-   "name": "SweetX9CSF.o",
-   "source": "iokit/Kernel/arm/SweetX9CSF.cpp",
+   "name": "PLJ110CSF.o",
+   "source": "iokit/Kernel/arm/PLJ110CSF.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "SweetX9RenderService.o",
-   "source": "iokit/Kernel/arm/SweetX9RenderService.cpp",
+   "name": "PLJ110RenderService.o",
+   "source": "iokit/Kernel/arm/PLJ110RenderService.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "X9RenderPageTable.o",
-   "source": "iokit/Kernel/arm/X9RenderPageTable.cpp",
+   "name": "PLJ110RenderPageTable.o",
+   "source": "iokit/Kernel/arm/PLJ110RenderPageTable.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "X9RenderMemory.o",
-   "source": "iokit/Kernel/arm/X9RenderMemory.cpp",
+   "name": "PLJ110RenderMemory.o",
+   "source": "iokit/Kernel/arm/PLJ110RenderMemory.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "X9CSFInterfaces.o",
-   "source": "iokit/Kernel/arm/X9CSFInterfaces.cpp",
+   "name": "PLJ110CSFInterfaces.o",
+   "source": "iokit/Kernel/arm/PLJ110CSFInterfaces.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "X9CSFRenderQueue.o",
-   "source": "iokit/Kernel/arm/X9CSFRenderQueue.cpp",
+   "name": "PLJ110CSFRenderQueue.o",
+   "source": "iokit/Kernel/arm/PLJ110CSFRenderQueue.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "X9CSFQueueAccess.o",
-   "source": "iokit/Kernel/arm/X9CSFQueueAccess.cpp",
+   "name": "PLJ110CSFQueueAccess.o",
+   "source": "iokit/Kernel/arm/PLJ110CSFQueueAccess.cpp",
    "template": "iokit-cxx-7"
   },
   {
-   "name": "SweetX9Battery.cpp.o",
-   "source": "iokit/Kernel/arm/SweetX9Battery.cpp",
+   "name": "PLJ110Battery.cpp.o",
+   "source": "iokit/Kernel/arm/PLJ110BatteryExt.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "X9Baseband.cpp.o",
-   "source": "iokit/Kernel/arm/X9Baseband.cpp",
+   "name": "PLJ110Baseband.cpp.o",
+   "source": "iokit/Kernel/arm/PLJ110Baseband.cpp",
    "template": "iokit-cxx-3"
   },
   {
@@ -6571,148 +6571,148 @@
    "template": "bsd-c-9"
   },
   {
-   "name": "x9_conn_power.o",
-   "source": "bsd/dev/x9_conn_power.c",
+   "name": "plj110_conn_power.o",
+   "source": "bsd/dev/plj110_conn_power.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_bt_hardware.o",
-   "source": "bsd/dev/x9_bt_hardware.c",
+   "name": "plj110_bt_hardware.o",
+   "source": "bsd/dev/plj110_bt_hardware.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_bluetooth.o",
-   "source": "bsd/dev/x9_bluetooth.c",
+   "name": "plj110_bluetooth.o",
+   "source": "bsd/dev/plj110_bluetooth.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_bt_download.o",
-   "source": "bsd/dev/x9_bt_download.c",
+   "name": "plj110_bt_download.o",
+   "source": "bsd/dev/plj110_bt_download.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_bt_session.o",
-   "source": "bsd/dev/x9_bt_session.c",
+   "name": "plj110_bt_session.o",
+   "source": "bsd/dev/plj110_bt_session.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_bt_serial.o",
-   "source": "bsd/dev/x9_bt_serial.c",
+   "name": "plj110_bt_serial.o",
+   "source": "bsd/dev/plj110_bt_serial.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "SweetX9Bluetooth.o",
-   "source": "iokit/Kernel/arm/SweetX9Bluetooth.cpp",
+   "name": "PLJ110Bluetooth.o",
+   "source": "iokit/Kernel/arm/PLJ110Bluetooth.cpp",
    "template": "iokit-cxx-3"
   },
   {
-   "name": "x9_audio_dsp.o",
-   "source": "bsd/dev/x9_audio_dsp.c",
+   "name": "plj110_audio_dsp.o",
+   "source": "bsd/dev/plj110_audio_dsp.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_dsp_pcm.o",
-   "source": "bsd/dev/x9_dsp_pcm.c",
+   "name": "plj110_dsp_pcm.o",
+   "source": "bsd/dev/plj110_dsp_pcm.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_dsp_shared.o",
-   "source": "bsd/dev/x9_dsp_shared.c",
+   "name": "plj110_dsp_shared.o",
+   "source": "bsd/dev/plj110_dsp_shared.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_dsp_playback.o",
-   "source": "bsd/dev/x9_dsp_playback.c",
+   "name": "plj110_dsp_playback.o",
+   "source": "bsd/dev/plj110_dsp_playback.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_audio_resources.o",
-   "source": "bsd/dev/x9_audio_resources.c",
+   "name": "plj110_audio_resources.o",
+   "source": "bsd/dev/plj110_audio_resources.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_adsp_mt6993.o",
-   "source": "bsd/dev/x9_adsp_mt6993.c",
+   "name": "plj110_adsp_mt6993.o",
+   "source": "bsd/dev/plj110_adsp_mt6993.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_adsp_audio_irq.o",
-   "source": "bsd/dev/x9_adsp_audio_irq.c",
+   "name": "plj110_adsp_audio_irq.o",
+   "source": "bsd/dev/plj110_adsp_audio_irq.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_speaker_mt6993.o",
-   "source": "bsd/dev/x9_speaker_mt6993.c",
+   "name": "plj110_speaker_mt6993.o",
+   "source": "bsd/dev/plj110_speaker_mt6993.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_speaker_pads.o",
-   "source": "bsd/dev/x9_speaker_pads.c",
+   "name": "plj110_speaker_pads.o",
+   "source": "bsd/dev/plj110_speaker_pads.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_speaker_afe.o",
-   "source": "bsd/dev/x9_speaker_afe.c",
+   "name": "plj110_speaker_afe.o",
+   "source": "bsd/dev/plj110_speaker_afe.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_tfa_plj110.o",
-   "source": "bsd/dev/x9_tfa_plj110.c",
+   "name": "plj110_tfa.o",
+   "source": "bsd/dev/plj110_tfa.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_speaker_bringup.o",
-   "source": "bsd/dev/x9_speaker_bringup.c",
+   "name": "plj110_speaker_bringup.o",
+   "source": "bsd/dev/plj110_speaker_bringup.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_mic_bringup.o",
-   "source": "bsd/dev/x9_mic_bringup.c",
+   "name": "plj110_mic_bringup.o",
+   "source": "bsd/dev/plj110_mic_bringup.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_pa_reset.o",
-   "source": "bsd/dev/x9_pa_reset.c",
+   "name": "plj110_pa_reset.o",
+   "source": "bsd/dev/plj110_pa_reset.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_pa_vdd_left.o",
-   "source": "bsd/dev/x9_pa_vdd_left.c",
+   "name": "plj110_pa_vdd_left.o",
+   "source": "bsd/dev/plj110_pa_vdd_left.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_tfa98xx.o",
-   "source": "bsd/dev/x9_tfa98xx.c",
+   "name": "plj110_tfa98xx.o",
+   "source": "bsd/dev/plj110_tfa98xx.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_tfa_multimsg.o",
-   "source": "bsd/dev/x9_tfa_multimsg.c",
+   "name": "plj110_tfa_multimsg.o",
+   "source": "bsd/dev/plj110_tfa_multimsg.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_tfa_re25.o",
-   "source": "bsd/dev/x9_tfa_re25.c",
+   "name": "plj110_tfa_re25.o",
+   "source": "bsd/dev/plj110_tfa_re25.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_speaker_hal.o",
-   "source": "bsd/dev/x9_speaker_hal.c",
+   "name": "plj110_speaker_hal.o",
+   "source": "bsd/dev/plj110_speaker_hal.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_ipi_dma.o",
-   "source": "bsd/dev/x9_ipi_dma.c",
+   "name": "plj110_ipi_dma.o",
+   "source": "bsd/dev/plj110_ipi_dma.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "x9_adsp_transport.o",
-   "source": "bsd/dev/x9_adsp_transport.c",
+   "name": "plj110_adsp_transport.o",
+   "source": "bsd/dev/plj110_adsp_transport.c",
    "template": "bsd-c-11"
   },
   {
-   "name": "SweetX9Audio.o",
-   "source": "iokit/Kernel/arm/SweetX9Audio.cpp",
+   "name": "PLJ110Audio.o",
+   "source": "iokit/Kernel/arm/PLJ110Audio.cpp",
    "template": "iokit-cxx-3"
   },
   {
@@ -6721,8 +6721,8 @@
    "template": "osfmk-c-1"
   },
   {
-   "name": "X9NativeUsbProbe.cpo",
-   "source": "iokit/Kernel/arm/X9NativeUsbProbe.cpp",
+   "name": "PLJ110NativeUsbProbe.cpo",
+   "source": "iokit/Kernel/arm/PLJ110NativeUsbProbe.cpp",
    "template": "iokit-cxx-2"
   },
   {
@@ -6748,7 +6748,7 @@
  ],
  "link": {
   "compiler": "{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang++",
-  "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET",
+  "cwd": "{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110",
   "args": [
    "-nostdlib",
    "-nostdlib",
@@ -6811,8 +6811,8 @@
    "-Wl,-segprot,__LAST,r-x,r-x",
    "-mmacosx-version-min=14.0",
    "-DXNU_TARGET_OS_OSX",
-   "-Wl,-alias_list,{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET//all-alias.exp",
-   "-Wl,-sectcreate,__LINKINFO,__symbolsets,{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET//symbolsets.plist",
+   "-Wl,-alias_list,{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110//all-alias.exp",
+   "-Wl,-sectcreate,__LINKINFO,__symbolsets,{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110//symbolsets.plist",
    "-Wl,-segprot,__LINKINFO,r--,r--",
    "-filelist",
    "{FILELIST}",

@@ -4,22 +4,22 @@ import pathlib, subprocess, tempfile, unittest
 ROOT=pathlib.Path(__file__).resolve().parents[2]
 class PollHold(unittest.TestCase):
  def test_real_taken_branch(self):
-  s=(ROOT/'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc').read_text()
-  a=s.index('   if(taken==1){',s.index('static void x9m_poll()'))
-  b=s.index('\n  }\n }\n x9m_ims_poll(',a)
+  s=(ROOT/'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc').read_text()
+  a=s.index('   if(taken==1){',s.index('static void plj110m_poll()'))
+  b=s.index('\n  }\n }\n plj110m_ims_poll(',a)
   code=r'''
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #define bzero(p,n) std::memset(p,0,n)
-#define X9M_SEND 1
-#define X9Q_NOT_READY 16
+#define PLJ110M_SEND 1
+#define PLJ110Q_NOT_READY 16
 struct Job {unsigned op=7,sim=0,step=1;uint64_t token=1,deadline=100;bool answered=false,receipt_pending=false,hold=false,follow=false;uint8_t req[16]={},stored_pdu[16]={};};
 static uint64_t now;static int outcome,errors;
-static bool x9m_storage(unsigned n){return n==7;}
-static uint64_t x9q_ms(){return now;}
-static void x9m_error(Job &j,int){errors++;j.answered=true;j.receipt_pending=true;}
-static void x9m_job_done(Job &j,const uint8_t *,unsigned){
+static bool plj110m_storage(unsigned n){return n==7;}
+static uint64_t plj110q_ms(){return now;}
+static void plj110m_error(Job &j,int){errors++;j.answered=true;j.receipt_pending=true;}
+static void plj110m_job_done(Job &j,const uint8_t *,unsigned){
  if(outcome==1){j.hold=true;} else if(outcome==2){j.step=2;j.token=0;j.follow=true;}
  else {j.answered=true;j.receipt_pending=true;}
 }

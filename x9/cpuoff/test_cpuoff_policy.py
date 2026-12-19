@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the CPU offline policy header (x9_cpuoff_policy.h).
+"""Host tests for the CPU offline policy header (plj110_cpuoff_policy.h).
 
 Compiles the production header into a small harness and asserts the
 policy decisions (drain order, cluster floors, hysteresis, backoff,

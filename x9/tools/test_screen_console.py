@@ -16,7 +16,7 @@ def source(name):
 
 
 def run(text):
-    with tempfile.TemporaryDirectory(prefix='x9-screen-test-') as d:
+    with tempfile.TemporaryDirectory(prefix='plj110-screen-test-') as d:
         p, exe = Path(d) / 'fixture.c', Path(d) / 'fixture'
         p.write_text(text)
         subprocess.run([shutil.which('clang'), '-std=c11', '-D_DARWIN_C_SOURCE',
@@ -33,8 +33,8 @@ class ScreenConsoleTests(unittest.TestCase):
 #include <assert.h>
 #include <stdint.h>
 #include <string.h>
-#define X9_PSTORE_MIRROR 0
-#define X9_CONSOLE_BASE 0
+#define PLJ110_PSTORE_MIRROR 0
+#define PLJ110_CONSOLE_BASE 0
 ''' + source('plog.c') + r'''
 static char screen[50000];
 static unsigned screen_len, flushes;

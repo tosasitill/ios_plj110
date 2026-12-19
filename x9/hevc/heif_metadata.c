@@ -14,20 +14,20 @@ static int put_number(CFMutableDictionaryRef d, CFStringRef key, uint32_t n)
 static uint32_t code16(const uint8_t *p) { return (uint32_t)p[0] << 8 | p[1]; }
 static uint32_t code32(const uint8_t *p)
 { return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
-static int aspect_extension(const struct x9_heif_document *document,
-    const struct x9_heif_property *p, CFMutableDictionaryRef info,
+static int aspect_extension(const struct plj110_heif_document *document,
+    const struct plj110_heif_property *p, CFMutableDictionaryRef info,
     CFMutableDictionaryRef extensions, uint32_t *seen)
 {
-    if (p->type != X9_HEIF_TYPE('p','a','s','p')) return 0;
+    if (p->type != PLJ110_HEIF_TYPE('p','a','s','p')) return 0;
     if (*seen) return EEXIST;
     if (p->payload.bytes != 8) return EBADMSG;
     const uint8_t *raw = NULL;
-    int e = x9_heif_span_data(document,p->payload,&raw);
+    int e = plj110_heif_span_data(document,p->payload,&raw);
     if (e) return e;
     uint32_t h = code32(raw), v = code32(raw+4);
     if (!h || !v) return EBADMSG;
     CFDictionaryRef aspect = NULL;
-    e = x9_hevc_copy_pixel_aspect(h,v,&aspect);
+    e = plj110_hevc_copy_pixel_aspect(h,v,&aspect);
     if (!e) {
         CFDictionarySetValue(info,kCMFormatDescriptionExtension_PixelAspectRatio,aspect);
         if (extensions) CFDictionarySetValue(extensions,kCMFormatDescriptionExtension_PixelAspectRatio,aspect);
@@ -38,7 +38,7 @@ static int aspect_extension(const struct x9_heif_document *document,
 }
 static int put_cicp(CFMutableDictionaryRef d, const uint32_t codes[3])
 {
-    CFStringRef raw_keys[] = { CFSTR("X9ColorPrimariesCodePoint"),CFSTR("X9TransferCodePoint"),CFSTR("X9MatrixCodePoint") };
+    CFStringRef raw_keys[] = { CFSTR("PLJ110ColorPrimariesCodePoint"),CFSTR("PLJ110TransferCodePoint"),CFSTR("PLJ110MatrixCodePoint") };
     CFStringRef keys[] = { kCMFormatDescriptionExtension_ColorPrimaries,
         kCMFormatDescriptionExtension_TransferFunction,kCMFormatDescriptionExtension_YCbCrMatrix };
     CFStringRef values[] = { codes[0] == 2 ? NULL : CVColorPrimariesGetStringForIntegerCodePoint((int)codes[0]),
@@ -66,24 +66,24 @@ static int put_cicp(CFMutableDictionaryRef d, const uint32_t codes[3])
  * use the SDK's exact code-point mapping, not a guessed BT.709 default. ICC
  * and nclx can coexist; this bridge does not choose their ColorSync precedence.
  * Unknown CICP values remain in raw metadata and are not invented strings. */
-static int color_extension(const struct x9_heif_document *document, const struct x9_heif_property *p,
+static int color_extension(const struct plj110_heif_document *document, const struct plj110_heif_property *p,
     CFMutableDictionaryRef extensions, uint32_t *seen)
 {
-    if (p->type != X9_HEIF_TYPE('c','o','l','r')) return 0;
+    if (p->type != PLJ110_HEIF_TYPE('c','o','l','r')) return 0;
     const uint8_t *raw = NULL;
-    int e = x9_heif_span_data(document,p->payload,&raw);
+    int e = plj110_heif_span_data(document,p->payload,&raw);
     if (e) return e;
     if (p->payload.bytes < 4) return EBADMSG;
     uint32_t type = (uint32_t)raw[0] << 24 | (uint32_t)raw[1] << 16 |
                     (uint32_t)raw[2] << 8 | raw[3];
-    if (type == X9_HEIF_TYPE('r','I','C','C') || type == X9_HEIF_TYPE('p','r','o','f')) {
+    if (type == PLJ110_HEIF_TYPE('r','I','C','C') || type == PLJ110_HEIF_TYPE('p','r','o','f')) {
         if (p->payload.bytes == 4) return EBADMSG;
         if (*seen & 1u) return EEXIST;
         CFDataRef icc = CFDataCreate(NULL,raw+4,(CFIndex)p->payload.bytes-4);
         if (!icc) return ENOMEM;
         CFDictionarySetValue(extensions,kCMFormatDescriptionExtension_ICCProfile,icc);
         CFRelease(icc); *seen |= 1u;
-    } else if (type == X9_HEIF_TYPE('n','c','l','x')) {
+    } else if (type == PLJ110_HEIF_TYPE('n','c','l','x')) {
         if (p->payload.bytes != 11 || (raw[10] & 0x7fu)) return EBADMSG;
         if (*seen & 2u) return EEXIST;
         const uint32_t codes[] = { code16(raw+4),code16(raw+6),code16(raw+8) };
@@ -99,29 +99,29 @@ static int color_extension(const struct x9_heif_document *document, const struct
  * 24/4/8-byte big-endian payloads use the same layout as CM/CV's HEVC SEI data.
  * Keep these item-local: they are not colr, an inherited graph color policy,
  * a claim about output mastering, or a request for a guessed tone mapper. */
-static int hdr_extension(const struct x9_heif_document *document, const struct x9_heif_property *p,
+static int hdr_extension(const struct plj110_heif_document *document, const struct plj110_heif_property *p,
     CFMutableDictionaryRef info, CFMutableDictionaryRef extensions, uint32_t *seen)
 {
     CFStringRef key;
     uint32_t flag, length;
-    if (p->type == X9_HEIF_TYPE('m','d','c','v')) {
+    if (p->type == PLJ110_HEIF_TYPE('m','d','c','v')) {
         key = kCMFormatDescriptionExtension_MasteringDisplayColorVolume; flag = 1; length = 24;
-    } else if (p->type == X9_HEIF_TYPE('c','l','l','i')) {
+    } else if (p->type == PLJ110_HEIF_TYPE('c','l','l','i')) {
         key = kCMFormatDescriptionExtension_ContentLightLevelInfo; flag = 2; length = 4;
-    } else if (p->type == X9_HEIF_TYPE('a','m','v','e')) {
+    } else if (p->type == PLJ110_HEIF_TYPE('a','m','v','e')) {
         key = kCMFormatDescriptionExtension_AmbientViewingEnvironment; flag = 4; length = 8;
     } else return 0;
     if (*seen & flag) return EEXIST;
     if (p->payload.bytes != length) return EBADMSG;
     const uint8_t *raw = NULL;
-    int e = x9_heif_span_data(document,p->payload,&raw);
+    int e = plj110_heif_span_data(document,p->payload,&raw);
     if (e) return e;
     if (flag == 4) {
         /* Also qualify direct metadata callers before creating any CFData;
          * a selected item from get_image has already checked these values. */
-        struct x9_hevc_hdr check = { .ambient_present = 1 };
+        struct plj110_hevc_hdr check = { .ambient_present = 1 };
         memcpy(check.ambient,raw,8);
-        if (x9_hevc_hdr_validate(&check)) return EBADMSG;
+        if (plj110_hevc_hdr_validate(&check)) return EBADMSG;
     }
     CFDataRef value = CFDataCreate(NULL,raw,length);
     if (!value) return ENOMEM;
@@ -129,13 +129,13 @@ static int hdr_extension(const struct x9_heif_document *document, const struct x
     if (extensions) CFDictionarySetValue(extensions,key,value);
     CFRelease(value); *seen |= flag; return 0;
 }
-static int auxiliary_info(const struct x9_heif_document *document,
-    const struct x9_heif_auxiliary_info *aux, CFMutableDictionaryRef info)
+static int auxiliary_info(const struct plj110_heif_document *document,
+    const struct plj110_heif_auxiliary_info *aux, CFMutableDictionaryRef info)
 {
     if (!aux->present) return 0;
     const uint8_t *urn = NULL, *subtype = NULL;
-    int e = x9_heif_span_data(document,aux->urn,&urn);
-    if (!e && aux->subtype.bytes) e = x9_heif_span_data(document,aux->subtype,&subtype);
+    int e = plj110_heif_span_data(document,aux->urn,&urn);
+    if (!e && aux->subtype.bytes) e = plj110_heif_span_data(document,aux->subtype,&subtype);
     if (e) return e;
     /* Raw bytes are intentional: an unknown URN is not assumed UTF-8 and
      * this metadata key does not grant CoreMedia AuxiliaryTypeInfo semantics.
@@ -153,9 +153,9 @@ static int auxiliary_info(const struct x9_heif_document *document,
         /* This is a raw byte-shape observation only. In particular no
          * normative SEI165/alpha validity, scalar interpretation, CoreMedia
          * AuxiliaryTypeInfo, or hardware/associated-layer grant is emitted. */
-        const struct x9_heif_auxiliary_envelope *envelope = &aux->envelope;
+        const struct plj110_heif_auxiliary_envelope *envelope = &aux->envelope;
         const uint8_t *nal = NULL, *payload = NULL;
-        if (aux->type != X9_HEIF_AUXILIARY_HEVC_ALPHA ||
+        if (aux->type != PLJ110_HEIF_AUXILIARY_HEVC_ALPHA ||
             aux->subtype.bytes < 13 || envelope->nal.offset != aux->subtype.offset+8 ||
             envelope->nal.bytes != aux->subtype.bytes-8 ||
             envelope->outer_bytes != aux->subtype.bytes-4 ||
@@ -163,8 +163,8 @@ static int auxiliary_info(const struct x9_heif_document *document,
             envelope->payload.offset > aux->subtype.offset+aux->subtype.bytes ||
             envelope->payload.bytes != aux->subtype.offset+aux->subtype.bytes-envelope->payload.offset)
             e = EBADMSG;
-        if (!e) e = x9_heif_span_data(document,envelope->nal,&nal);
-        if (!e) e = x9_heif_span_data(document,envelope->payload,&payload);
+        if (!e) e = plj110_heif_span_data(document,envelope->nal,&nal);
+        if (!e) e = plj110_heif_span_data(document,envelope->payload,&payload);
         CFDataRef nal_data = NULL, payload_data = NULL;
         if (!e) {
             nal_data = CFDataCreate(NULL,nal,(CFIndex)envelope->nal.bytes);
@@ -185,8 +185,8 @@ static int auxiliary_info(const struct x9_heif_document *document,
     if (data) CFRelease(data);
     return e;
 }
-int x9_heif_copy_item_info(const struct x9_heif_document *document,
-    const struct x9_heif_image *image, CFDictionaryRef *out, CFMutableDictionaryRef extensions)
+int plj110_heif_copy_item_info(const struct plj110_heif_document *document,
+    const struct plj110_heif_image *image, CFDictionaryRef *out, CFMutableDictionaryRef extensions)
 {
     if (!document || !image || !out) return EINVAL;
     *out = NULL;
@@ -206,7 +206,7 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
     if (!e) e = put_number(info,CFSTR("ConstructionMethod"),image->construction_method);
     if (!e) e = put_number(info,CFSTR("PremultipliedReferenceCount"),image->premultiplied_reference_count);
     if (!e) e = auxiliary_info(document,&image->auxiliary,info);
-    if (!e && image->type == X9_HEIF_IOVL) {
+    if (!e && image->type == PLJ110_HEIF_IOVL) {
         CFMutableArrayRef fill = CFArrayCreateMutable(NULL,0,&kCFTypeArrayCallBacks);
         CFMutableArrayRef offsets = CFArrayCreateMutable(NULL,0,&kCFTypeArrayCallBacks);
         if (!fill || !offsets) e = ENOMEM;
@@ -232,10 +232,10 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
     }
     if (!e) CFDictionarySetValue(info,CFSTR("LocationPresent"),image->location_present ? kCFBooleanTrue : kCFBooleanFalse);
     for (unsigned n = 0; n < image->property_count && !e; n++) {
-        const struct x9_heif_property *p = &image->properties[n];
+        const struct plj110_heif_property *p = &image->properties[n];
         CFNumberRef type = number(p->type);
         const uint8_t *bytes = NULL;
-        e = x9_heif_span_data(document,p->payload,&bytes);
+        e = plj110_heif_span_data(document,p->payload,&bytes);
         if (e) { if (type) CFRelease(type); break; }
         CFDataRef raw = CFDataCreate(NULL,bytes,(CFIndex)p->payload.bytes);
         CFDictionaryRef record = NULL;
@@ -254,9 +254,9 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
         if (type) CFRelease(type);
         if (raw) CFRelease(raw);
     }
-    for (unsigned n = 0; n < X9_HEIF_MAX_ITEMS && !e; n++) {
+    for (unsigned n = 0; n < PLJ110_HEIF_MAX_ITEMS && !e; n++) {
         uint32_t id = 0;
-        e = x9_heif_auxiliary(document,image->id,n,&id);
+        e = plj110_heif_auxiliary(document,image->id,n,&id);
         if (e == ENOENT) { e = 0; break; }
         if (!e) {
             CFNumberRef v = number(id);
@@ -269,9 +269,9 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
         if (!id) e = ENOMEM;
         else { CFArrayAppendValue(derived,id); CFRelease(id); }
     }
-    for (unsigned n = 0; n < X9_HEIF_MAX_REFERENCES && !e; n++) {
+    for (unsigned n = 0; n < PLJ110_HEIF_MAX_REFERENCES && !e; n++) {
         uint32_t id = 0;
-        e = x9_heif_item_offset_reference(document,image->id,n,&id);
+        e = plj110_heif_item_offset_reference(document,image->id,n,&id);
         if (e == ENOENT) { e = 0; break; }
         if (!e) {
             CFNumberRef value = number(id);
@@ -281,15 +281,15 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
     }
     for (unsigned n = 0; n < image->premultiplied_reference_count && !e; n++) {
         uint32_t id = 0;
-        e = x9_heif_premultiplied_reference(document,image->id,n,&id);
+        e = plj110_heif_premultiplied_reference(document,image->id,n,&id);
         if (!e) {
             CFNumberRef value = number(id);
             if (!value) e = ENOMEM; else { CFArrayAppendValue(prem,value); CFRelease(value); }
         }
     }
-    for (unsigned n = 0; n < X9_HEIF_MAX_REFERENCES && !e; n++) {
+    for (unsigned n = 0; n < PLJ110_HEIF_MAX_REFERENCES && !e; n++) {
         uint32_t id = 0;
-        e = x9_heif_auxiliary_reference(document,image->id,n,&id);
+        e = plj110_heif_auxiliary_reference(document,image->id,n,&id);
         if (e == ENOENT) { e = 0; break; }
         if (!e) {
             CFNumberRef value = number(id);
@@ -315,11 +315,11 @@ int x9_heif_copy_item_info(const struct x9_heif_document *document,
     if (masters) CFRelease(masters);
     return e;
 }
-int x9_heif_resolve_hdr_extensions(CFMutableDictionaryRef extensions,
-    const struct x9_hevc_hdr *hdr)
+int plj110_heif_resolve_hdr_extensions(CFMutableDictionaryRef extensions,
+    const struct plj110_hevc_hdr *hdr)
 {
     if (!extensions || CFGetTypeID(extensions) != CFDictionaryGetTypeID() || !hdr ||
-        x9_hevc_hdr_validate(hdr)) return EINVAL;
+        plj110_hevc_hdr_validate(hdr)) return EINVAL;
     CFStringRef keys[] = { kCMFormatDescriptionExtension_MasteringDisplayColorVolume,
         kCMFormatDescriptionExtension_ContentLightLevelInfo,
         kCMFormatDescriptionExtension_AmbientViewingEnvironment };
@@ -336,22 +336,22 @@ int x9_heif_resolve_hdr_extensions(CFMutableDictionaryRef extensions,
         if (value && (CFGetTypeID(value) != CFDataGetTypeID() ||
             CFDataGetLength(value) != lengths[n])) e = EBADMSG;
         if (!e && value && n == 2) {
-            struct x9_hevc_hdr check = { .ambient_present = 1 };
+            struct plj110_hevc_hdr check = { .ambient_present = 1 };
             memcpy(check.ambient,CFDataGetBytePtr(value),8);
-            if (x9_hevc_hdr_validate(&check)) e = EBADMSG;
+            if (plj110_hevc_hdr_validate(&check)) e = EBADMSG;
         }
         if (!e && present[n]) {
             if (value && memcmp(CFDataGetBytePtr(value),bytes[n],(size_t)lengths[n])) e = EBADMSG;
             else if (!value) { add[n] = CFDataCreate(NULL,bytes[n],lengths[n]); if (!add[n]) e = ENOMEM; }
         }
     }
-    if (!e) e = x9_hevc_merge_preferred_transfer(extensions,hdr);
+    if (!e) e = plj110_hevc_merge_preferred_transfer(extensions,hdr);
     if (!e) for (unsigned n = 0; n < 3; n++) if (add[n]) CFDictionarySetValue(extensions,keys[n],add[n]);
     for (unsigned n = 0; n < 3; n++) if (add[n]) CFRelease(add[n]);
     return e;
 }
-int x9_heif_copy_color_extensions(const struct x9_heif_document *document,
-    const struct x9_heif_image *image, CFDictionaryRef *out)
+int plj110_heif_copy_color_extensions(const struct plj110_heif_document *document,
+    const struct plj110_heif_image *image, CFDictionaryRef *out)
 {
     if (!document || !image || !out) return EINVAL;
     *out = NULL;
@@ -365,21 +365,21 @@ int x9_heif_copy_color_extensions(const struct x9_heif_document *document,
     if (e) CFRelease(d); else *out = d;
     return e;
 }
-int x9_heif_resolve_color_extensions(CFDictionaryRef container,
-    const struct x9_hevc_vui *v, const struct x9_hevc_hdr *hdr, CFDictionaryRef *out)
+int plj110_heif_resolve_color_extensions(CFDictionaryRef container,
+    const struct plj110_hevc_vui *v, const struct plj110_hevc_hdr *hdr, CFDictionaryRef *out)
 {
     if (!out) return EINVAL;
     *out = NULL;
     if (!container || CFGetTypeID(container) != CFDictionaryGetTypeID() || !v ||
         v->full_range > 1 || v->chroma_top > 5 || v->chroma_bottom > 5 ||
-        (hdr && x9_hevc_hdr_validate(hdr))) return EINVAL;
+        (hdr && plj110_hevc_hdr_validate(hdr))) return EINVAL;
     CFMutableDictionaryRef d = CFDictionaryCreateMutableCopy(NULL,0,container);
     if (!d) return ENOMEM;
     /* D.3.38 replaces the SPS fallback, not this API's explicit container
      * non-2 policy. Keep the caller's original VUI unchanged for provenance. */
     uint32_t codes[] = { v->colour_primaries,
         hdr && hdr->preferred_present ? hdr->preferred_transfer : v->transfer,v->matrix };
-    CFStringRef raw_keys[] = { CFSTR("X9ColorPrimariesCodePoint"),CFSTR("X9TransferCodePoint"),CFSTR("X9MatrixCodePoint") };
+    CFStringRef raw_keys[] = { CFSTR("PLJ110ColorPrimariesCodePoint"),CFSTR("PLJ110TransferCodePoint"),CFSTR("PLJ110MatrixCodePoint") };
     int e = 0;
     for (unsigned n = 0; n < 3 && !e; n++) {
         CFTypeRef value = CFDictionaryGetValue(container,raw_keys[n]);
@@ -390,7 +390,7 @@ int x9_heif_resolve_color_extensions(CFDictionaryRef container,
         else if (code != 2) codes[n] = (uint32_t)code;
     }
     if (!e) e = put_cicp(d,codes);
-    if (!e && hdr) e = x9_hevc_merge_preferred_transfer(d,hdr);
+    if (!e && hdr) e = plj110_hevc_merge_preferred_transfer(d,hdr);
     CFTypeRef full = CFDictionaryGetValue(container,kCMFormatDescriptionExtension_FullRangeVideo);
     if (!e && full && CFGetTypeID(full) != CFBooleanGetTypeID()) e = EBADMSG;
     if (!e) {
@@ -405,7 +405,7 @@ int x9_heif_resolve_color_extensions(CFDictionaryRef container,
     if (e) CFRelease(d); else *out = d;
     return e;
 }
-int x9_heif_copy_vui_info(const struct x9_hevc_vui *v, CFDictionaryRef *out)
+int plj110_heif_copy_vui_info(const struct plj110_hevc_vui *v, CFDictionaryRef *out)
 {
     if (!v || !out) return EINVAL;
     *out = NULL;

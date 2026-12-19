@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT */
 /* Internal frontend C ABI of the AIR -> NIR compiler (vendored from NativeMetal f884d7ea,
  * retargeted from Adreno IR3 to Mali v14 / Panfrost).  The public, stable API of this line is
- * include/x9nm_compiler.h; this header keeps NativeMetal's metallib inspection helpers and the
+ * include/plj110nm_compiler.h; this header keeps NativeMetal's metallib inspection helpers and the
  * frontend request struct used by the unit tests.  Zero libLLVM, zero Vulkan runtime linkage. */
 #ifndef NATIVE_METAL_AIR_TO_NIR_CABI_H
 #define NATIVE_METAL_AIR_TO_NIR_CABI_H
@@ -9,14 +9,14 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "x9nm_compiler.h"
+#include "plj110nm_compiler.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define NM_AIR_GPU_MALI_MT6993      UINT64_C(0xe8800010)
-#define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: Mali v14 retarget (X9nmCompileResult output) */
+#define NM_AIR_CABI_VERSION         UINT32_C(6) /* v6: Mali v14 retarget (PLJ110NmCompileResult output) */
 
 typedef struct NmAirCompiler NmAirCompiler;
 
@@ -183,7 +183,7 @@ typedef struct NmAirCompileRequest {
 } NmAirCompileRequest;
 
 /* Frontend descriptor slot map (internal; mapped to Mali locations by pan_pipeline, see
- * X9nmBinding for the emitter-facing location):
+ * PLJ110NmBinding for the emitter-facing location):
  *   0..30         : direct [[buffer(0..30)]]          -> FAU 64-bit address at 8*b
  *   32..159       : direct [[texture(0..127)]]        -> TEXTURE table entry t
  *   160..175      : direct [[sampler(0..15)]]         -> SAMPLER table entry s
@@ -396,10 +396,10 @@ NmAirStatus nm_air_metallib_inspect_argument_buffer(const uint8_t *metallib_byte
 void        nm_air_free_inspected_argument_buffer(NmAirInspectedArgBuf *argbuf);
 
 /* Compile with default Mali render state (no vertex descriptor, no attachments).  The output is
- * the public X9nmCompileResult; free with x9nm_result_free(). */
+ * the public PLJ110NmCompileResult; free with plj110nm_result_free(). */
 NmAirStatus nm_air_compile(NmAirCompiler *compiler,
                            const NmAirCompileRequest *req,
-                           X9nmCompileResult *out_shader);
+                           PLJ110NmCompileResult *out_shader);
 
 #ifdef __cplusplus
 }

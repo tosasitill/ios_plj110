@@ -1,8 +1,8 @@
 /* Original iOS16 controller property-command API. The signatures are traced
  * from 20H392 IOKit; no private kernel C++ layout or Apple bytes are linked.
- * Discovery is nonblocking. Bus commands target X9USBDevice explicitly,
+ * Discovery is nonblocking. Bus commands target PLJ110USBDevice explicitly,
  * require root, and are issued once, including after an ambiguous timeout. */
-#include "x9usb.h"
+#include "plj110usb.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <string.h>
@@ -18,10 +18,10 @@ typedef kern_return_t (*set_properties_fn)(io_registry_entry_t, CFTypeRef);
 
 static io_service_t own_service(const char *key)
 {
-    io_service_t s = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(X9_USB_SERVICE));
+    io_service_t s = IOServiceGetMatchingService(MACH_PORT_NULL, IOServiceMatching(PLJ110_USB_SERVICE));
     if (!s) return IO_OBJECT_NULL;
     CFTypeRef p = IORegistryEntryCreateCFProperty(s,
-        !strcmp(key, "description") ? CFSTR("X9USBDescriptionMetadata") : CFSTR("X9USBControllerBusCommands"),
+        !strcmp(key, "description") ? CFSTR("PLJ110USBDescriptionMetadata") : CFSTR("PLJ110USBControllerBusCommands"),
         kCFAllocatorDefault, 0);
     bool allowed = p && CFGetTypeID(p) == CFBooleanGetTypeID() && CFBooleanGetValue((CFBooleanRef)p);
     if (p) CFRelease(p);
@@ -40,7 +40,7 @@ static uint32_t service_count(const char *name, kern_return_t *error)
     IOObjectRelease(it);
     return count;
 }
-kern_return_t x9usb_native_status(struct x9usb_native_status *out)
+kern_return_t plj110usb_native_status(struct plj110usb_native_status *out)
 {
     if (!out) return kIOReturnBadArgument;
     memset(out, 0, sizeof(*out));
@@ -55,10 +55,10 @@ kern_return_t x9usb_native_status(struct x9usb_native_status *out)
     out->multiplexors = service_count("AppleUSBDeviceMux", &e);
     return e;
 }
-kern_return_t x9usb_controller_command(unsigned operation, uint32_t delay_ms)
+kern_return_t plj110usb_controller_command(unsigned operation, uint32_t delay_ms)
 {
-    if (operation > X9_USB_BUS_CYCLE ||
-        delay_ms != (operation == X9_USB_BUS_CYCLE ? X9_USB_NATIVE_CYCLE_MS : 0u)) return kIOReturnBadArgument;
+    if (operation > PLJ110_USB_BUS_CYCLE ||
+        delay_ms != (operation == PLJ110_USB_BUS_CYCLE ? PLJ110_USB_NATIVE_CYCLE_MS : 0u)) return kIOReturnBadArgument;
     if (geteuid()) return kIOReturnNotPrivileged;
     create_with_service_fn create = (create_with_service_fn)dlsym(RTLD_DEFAULT, "IOUSBDeviceControllerCreateWithService");
     force_off_fn force = (force_off_fn)dlsym(RTLD_DEFAULT, "IOUSBDeviceControllerForceOffBus");
@@ -72,13 +72,13 @@ kern_return_t x9usb_controller_command(unsigned operation, uint32_t delay_ms)
     if (e) { if (controller) CFRelease(controller); return e; }
     if (!controller) return kIOReturnInternalError;
     /* This is the real IOKit entrypoint -> IORegistryEntrySetCFProperties ->
-     * X9USBDevice::setProperties -> the sole MTU3 worker, not a new selector. */
-    e = operation == X9_USB_BUS_CYCLE ? cycle(controller, (int)delay_ms) :
-        force(controller, operation == X9_USB_BUS_OFF);
+     * PLJ110USBDevice::setProperties -> the sole MTU3 worker, not a new selector. */
+    e = operation == PLJ110_USB_BUS_CYCLE ? cycle(controller, (int)delay_ms) :
+        force(controller, operation == PLJ110_USB_BUS_OFF);
     CFRelease(controller);
     return e;
 }
-kern_return_t x9usb_cycle_delayed(uint32_t delay_ms)
+kern_return_t plj110usb_cycle_delayed(uint32_t delay_ms)
 {
     if (delay_ms > 1000) return kIOReturnBadArgument;
     if (geteuid()) return kIOReturnNotPrivileged;
@@ -92,7 +92,7 @@ kern_return_t x9usb_cycle_delayed(uint32_t delay_ms)
     CFNumberRef n = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &delay);
     if (!n) { IOObjectRelease(s); return kIOReturnNoMemory; }
     const void *keys[] = { CFSTR("USBDeviceCommand"), CFSTR("USBDeviceCommandParameter") };
-    const void *values[] = { CFSTR("X9GoOffAndOnBus"), n };
+    const void *values[] = { CFSTR("PLJ110GoOffAndOnBus"), n };
     CFDictionaryRef d = CFDictionaryCreate(kCFAllocatorDefault, keys, values, 2,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     kern_return_t e = d ? set_properties(s, d) : kIOReturnNoMemory;
@@ -110,7 +110,7 @@ static bool put_number(CFMutableDictionaryRef d, CFStringRef key, uint32_t value
 static bool ascii_string(const char *p)
 {
     if (!p[0]) return false;
-    for (unsigned i = 0; i < X9_USB_STRING_CAPACITY; i++) {
+    for (unsigned i = 0; i < PLJ110_USB_STRING_CAPACITY; i++) {
         if (!p[i]) return true;
         if ((uint8_t)p[i] < 0x20 || (uint8_t)p[i] > 0x7e) return false;
     }
@@ -122,9 +122,9 @@ static bool put_string(CFMutableDictionaryRef d, CFStringRef key, const char *va
     if (!s) return false;
     CFDictionarySetValue(d, key, s); CFRelease(s); return true;
 }
-kern_return_t x9usb_set_description(const struct x9_usb_description *v)
+kern_return_t plj110usb_set_description(const struct plj110_usb_description *v)
 {
-    if (!v || v->version != X9_USB_DESCRIPTION_ABI || !v->vendor_id || v->vendor_id > 0xffff ||
+    if (!v || v->version != PLJ110_USB_DESCRIPTION_ABI || !v->vendor_id || v->vendor_id > 0xffff ||
         !v->product_id || v->product_id > 0xffff || v->device_id > 0xffff || v->bcd_usb != 0x200 ||
         v->device_class != 0xef || v->device_subclass != 2 || v->device_protocol != 1 ||
         !ascii_string(v->manufacturer) || !ascii_string(v->product) || !ascii_string(v->serial)) return kIOReturnBadArgument;
@@ -140,8 +140,8 @@ kern_return_t x9usb_set_description(const struct x9_usb_description *v)
     if (!s) return kIOReturnNotFound;
     io_connect_t c = IO_OBJECT_NULL;
     kern_return_t e = IOServiceOpen(s, mach_task_self(), 0, &c);
-    struct x9_usb_description_status status;
-    if (!e) { e = x9usb_get_description(c, &status); IOServiceClose(c); }
+    struct plj110_usb_description_status status;
+    if (!e) { e = plj110usb_get_description(c, &status); IOServiceClose(c); }
     if (e) { IOObjectRelease(s); return e; }
     if (!status.forced_off || (status.mode != 1 && status.mode != 2)) {
         IOObjectRelease(s); return kIOReturnNotReady;
@@ -160,12 +160,12 @@ kern_return_t x9usb_set_description(const struct x9_usb_description *v)
     cfg = CFDictionaryCreateMutable(kCFAllocatorDefault, 0,
         &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     if (!cfg) goto out;
-    const void *names[] = { CFSTR("X9USBECM"), CFSTR("X9USBBulk") };
+    const void *names[] = { CFSTR("PLJ110USBECM"), CFSTR("PLJ110USBBulk") };
     interfaces = CFArrayCreate(kCFAllocatorDefault, names, status.mode == 2 ? 2 : 1, &kCFTypeArrayCallBacks);
     if (!interfaces) goto out;
     CFDictionarySetValue(cfg, CFSTR("Interfaces"), interfaces);
     CFDictionarySetValue(cfg, CFSTR("DefaultConfiguration"), kCFBooleanTrue);
-    CFDictionarySetValue(cfg, CFSTR("Description"), CFSTR("X9 ECM transport"));
+    CFDictionarySetValue(cfg, CFSTR("Description"), CFSTR("PLJ110 ECM transport"));
     if (!put_number(cfg, CFSTR("Attributes"), 0x80) || !put_number(cfg, CFSTR("MaxPower"), 250)) goto out;
     const void *one[] = { cfg };
     configs = CFArrayCreate(kCFAllocatorDefault, one, 1, &kCFTypeArrayCallBacks);

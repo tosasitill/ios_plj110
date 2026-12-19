@@ -5,8 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
-#include "X9MT6379MFD.h"
-#include "X9MT6379ADC.h"
+#include "PLJ110MT6379MFD.h"
+#include "PLJ110MT6379ADC.h"
 
 static unsigned gaugePMIF = 1, gaugeType = 0x4231;
 struct SWINF {
@@ -32,18 +32,18 @@ struct SWINF {
     }
 };
 static SWINF bus;
-static bool sweet_board_x9() { return bus.board; }
-static int sweet_x9_arg(const char *k, int fallback) {
-    assert(!strcmp(k, "x9_tcpc_ro") && !fallback); return bus.diagnostic;
+static bool plj110_board() { return bus.board; }
+static int plj110_arg(const char *k, int fallback) {
+    assert(!strcmp(k, "plj110_tcpc_ro") && !fallback); return bus.diagnostic;
 }
-static int X9PMIFAcquire() {
+static int PLJ110PMIFAcquire() {
     assert(!bus.lock);
     if (bus.lockFail) return -1;
     bus.lock = true; ++bus.locks;
     if (bus.lockOverrun) bus.now += 20;
     return 0;
 }
-static void X9PMIFRelease() {
+static void PLJ110PMIFRelease() {
     assert(bus.lock && !bus.staged && !bus.writeNeedsDelay);
     bus.lock = false; ++bus.unlocks;
 }
@@ -57,7 +57,7 @@ static void IODelay(unsigned us) {
 static void IOSleep(unsigned ms) {
     assert(!bus.lock && bus.adcHeld);
     bus.now += ms + (bus.adcSlow ? 50 : 0);
-    if (!bus.adcStuck && ms == 5) bus.pmic[X9MT6379ADC::Control] = 0;
+    if (!bus.adcStuck && ms == 5) bus.pmic[PLJ110MT6379ADC::Control] = 0;
 }
 static uint32_t gr(unsigned base, unsigned off) {
     assert(base == gaugePMIF && base && bus.lock);
@@ -92,14 +92,14 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
             assert(n == 2 && bus.payload && !(bus.payload & ~0x74u));
             bus.clearMask = bus.payload;
             bus.pmic[reg] &= (uint8_t)~bus.payload;
-        } else if (reg == X9MT6379ADC::Control || reg == X9MT6379ADC::Select) {
+        } else if (reg == PLJ110MT6379ADC::Control || reg == PLJ110MT6379ADC::Select) {
             assert(n == 1 && bus.adcHeld);
-            if (reg == X9MT6379ADC::Control) {
+            if (reg == PLJ110MT6379ADC::Control) {
                 assert(bus.payload == 5 || bus.payload == 11);
                 ++bus.adcStarts;
             }
-            if (reg != X9MT6379ADC::Control || !bus.adcNotStarted) bus.pmic[reg] = bus.payload;
-        } else if (X9MT6379MFD::eventRegister(reg)) {
+            if (reg != PLJ110MT6379ADC::Control || !bus.adcNotStarted) bus.pmic[reg] = bus.payload;
+        } else if (PLJ110MT6379MFD::eventRegister(reg)) {
             assert(n == 1 && bus.payload && (bus.pmic[reg] & bus.payload) == bus.payload);
             bus.pmic[reg] &= (uint8_t)~bus.payload;
             ++bus.eventAcks;
@@ -113,10 +113,10 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
         }
         bus.status = 0;
     } else {
-        assert((bus.adcHeld && ((n == 1 && (reg == X9MT6379ADC::Control ||
-                                            reg == X9MT6379ADC::Select)) ||
-                                 (n == 2 && reg == X9MT6379ADC::Report))) ||
-               (n == 1 && (reg == 0 || X9MT6379MFD::readable(reg) || reg == 0xdf || reg == 0x78 || reg == 0x121 ||
+        assert((bus.adcHeld && ((n == 1 && (reg == PLJ110MT6379ADC::Control ||
+                                            reg == PLJ110MT6379ADC::Select)) ||
+                                 (n == 2 && reg == PLJ110MT6379ADC::Report))) ||
+               (n == 1 && (reg == 0 || PLJ110MT6379MFD::readable(reg) || reg == 0xdf || reg == 0x78 || reg == 0x121 ||
                reg == 0x41d || reg == 0x41f || reg == 0x49f ||
                reg == 0x491 || reg == 0x492 || (reg >= 0x498 && reg <= 0x49b) ||
                (reg >= 0x4a0 && reg <= 0x4a2))) ||
@@ -129,27 +129,27 @@ static void gw(unsigned base, unsigned off, uint32_t value) {
     if (reg == bus.timeout) bus.status = 2;
 }
 
-#include "X9MT6379Route.h"
-#include "X9MT6993EINTLayout.h"
+#include "PLJ110MT6379Route.h"
+#include "PLJ110MT6993EINTLayout.h"
 #include <utility>
 static constexpr int kSuccess = 0;
 using DTEntry = const void *;
-static X9MT6379Topology topology;
-static X9EINTLayout matrix;
+static PLJ110MT6379Topology topology;
+static PLJ110EINTLayout matrix;
 static unsigned routeSize;
 static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
     assert(!bus.lock && !strcmp(name, "/chosen")); *out = &topology; return 0;
 }
 static int SecureDTGetProperty(DTEntry chosen, const char *key, const void **v, unsigned *n) {
     assert(!bus.lock && chosen == &topology);
-    if (!strcmp(key, X9_EINT_KEY)) {
+    if (!strcmp(key, PLJ110_EINT_KEY)) {
         *v = &matrix; *n = sizeof(matrix); return 0;
     }
-    assert(!strcmp(key, "x9-mt6379-route"));
+    assert(!strcmp(key, "plj110-mt6379-route"));
     *v = &topology; *n = routeSize; return 0;
 }
-#include "X9MT6379PMIF.inc"
-#include "X9MT6993EINTParent.h"
+#include "PLJ110MT6379PMIF.inc"
+#include "PLJ110MT6993EINTParent.h"
 
 struct NativeIRQRegisters {
     static unsigned writes;
@@ -171,26 +171,26 @@ struct NativeIRQRegisters {
     }
 };
 unsigned NativeIRQRegisters::writes;
-using NativeEINT = X9MT6993EINTParent<NativeIRQRegisters>;
+using NativeEINT = PLJ110MT6993EINTParent<NativeIRQRegisters>;
 #include "test_charge_feedback.h"
-static X9ChargeFeedback::Reading published;
+static PLJ110ChargeFeedback::Reading published;
 static bool slowReport;
-static void report(const X9ChargeFeedback::Reading &r) {
+static void report(const PLJ110ChargeFeedback::Reading &r) {
     published = r;
-    if (slowReport && r.mode != X9ChargePortMode::None) bus.now += 12;
+    if (slowReport && r.mode != PLJ110ChargePortMode::None) bus.now += 12;
 }
 
-using PM = X9MT6379PMIF;
+using PM = PLJ110MT6379PMIF;
 using Key = PM::Key;
 using P = PM::Policy;
 using R = PM::Sink::Result;
 using Access = PM::Access;
 struct Fixture {
-    X9ChargePortLease port{report};
+    PLJ110ChargePortLease port{report};
     uint64_t sequence = 0;
     unsigned damage = badPaths, admissionFault = badPaths;
-    X9ChargeFeedback::Frame path(Key k, unsigned transaction = 0) {
-        auto f = testPath(k.epoch, k.ticket, ++sequence, bus.now, X9ChargePortMode::PPS, transaction);
+    PLJ110ChargeFeedback::Frame path(Key k, unsigned transaction = 0) {
+        auto f = testPath(k.epoch, k.ticket, ++sequence, bus.now, PLJ110ChargePortMode::PPS, transaction);
         if (targetMA > 3000) f.adapterMA = f.cableMA = f.maxInputMA = targetMA;
         damagePath(f, transaction ? damage : admissionFault);
         return f;
@@ -200,17 +200,17 @@ struct Fixture {
     unsigned targetMA = 500, receiptMA = 500, receiptTX = 1, cableCase = 0;
     bool replay = false, finish = true, fenced = true, reserve = true, delivery = true;
     bool maskChange = false, failedDelivery = false;
-    unsigned injectTrip = X9MT6379PowerGuard::Trips;
+    unsigned injectTrip = PLJ110MT6379PowerGuard::Trips;
     bool ccTrip = false;
     unsigned reserved = 0, delivered = 0;
-    X9MT6379MFD::Batch batch = {};
+    PLJ110MT6379MFD::Batch batch = {};
     PM::Route route = {414, 4, 2, 0x13080000, 28, 61, 8, 120};
     bool allow = true, preempt = false, clockOverrun = false, fault = false;
     Access deny = Access::Trigger;
-    using E = X9MT6993EINT;
+    using E = PLJ110MT6993EINT;
     E softDomain;
     bool nativePath;
-    X9MT6993GICLease gicHook;
+    PLJ110MT6993GICLease gicHook;
     NativeEINT nativeBoard;
     alignas(8) uint32_t gic[(0x6000+8*446+8)/4] = {};
     const E &domain;
@@ -221,7 +221,7 @@ struct Fixture {
         NativeIRQRegisters::writes = 0;
         NativeEINT::Resources res = {0x6800000,0x40000,gic,0,{}};
         gic[0] = 0x12; gic[1] = 14;
-        for (unsigned i = 0; i < X9_EINT_BANKS; ++i) {
+        for (unsigned i = 0; i < PLJ110_EINT_BANKS; ++i) {
             res.banks[i] = banks[i];
             for (unsigned j = 0; j < 3; ++j) regs[i][0x80/4+j] = ~0u;
         }
@@ -320,20 +320,20 @@ struct Fixture {
                 link = {14, 2, 0, 0, true, true, true, true, false, false, false, 7, 10, 20, 500};
                 return true;
             },
-            [](void *p, Key k, const X9MT6379MFD::Batch &b) {
+            [](void *p, Key k, const PLJ110MT6379MFD::Batch &b) {
                 auto &f = get(p); assert(!bus.lock && k.ticket == f.session.ticket);
                 assert(f.liveDomain().lineMatches(17,61,b.shot) && bus.now < b.deadline);
                 ++f.reserved; f.batch = b;
                 if (f.maskChange) bus.pmic[0x90] ^= 1;
                 return f.reserve;
             },
-            [](void *p, Key k, const X9MT6379MFD::Batch &b, bool allRetired) {
+            [](void *p, Key k, const PLJ110MT6379MFD::Batch &b, bool allRetired) {
                 auto &f = get(p); assert(!bus.lock && k.ticket == f.session.ticket);
                 assert(f.liveDomain().lineMatches(17,61,b.shot) && f.batch.shot == b.shot);
                 f.failedDelivery = !allRetired;
                 f.batch = b;
-                for (unsigned i = 0; i < X9MT6379MFD::Groups; ++i) {
-                    const auto g = X9MT6379MFD::group(i);
+                for (unsigned i = 0; i < PLJ110MT6379MFD::Groups; ++i) {
+                    const auto g = PLJ110MT6379MFD::group(i);
                     for (unsigned j = 0; j < g.count; ++j)
                         assert(!(bus.pmic[g.events+j] & b.retired[g.first+j]));
                 }
@@ -348,9 +348,9 @@ struct Fixture {
             [](void *p, Key k) {
                 auto &f = get(p);
                 return f.externalDomain ? f.session.epoch == k.epoch && f.session.ticket == k.ticket :
-                    f.port.owns(X9ChargePortMode::PD, k.epoch, k.ticket);
+                    f.port.owns(PLJ110ChargePortMode::PD, k.epoch, k.ticket);
             },
-            [](void *p, Key k, P::Grant &g, X9ChargeFeedback::Frame &path) {
+            [](void *p, Key k, P::Grant &g, PLJ110ChargeFeedback::Frame &path) {
                 path = get(p).path(k);
                 assert(!bus.lock);
                 g = {k.epoch, bus.now, 1000, 5000, get(p).targetMA > 500 ? get(p).targetMA : 500u, 5000, get(p).targetMA,
@@ -365,8 +365,8 @@ struct Fixture {
                 } else assert(!r);
                 if (!f.allow && a == f.deny) return false;
                 if (a == Access::Stage && f.ccTrip) bus.pmic[0x4a1] |= 0x40;
-                if (a == Access::Stage && f.injectTrip < X9MT6379PowerGuard::Trips) {
-                    const auto t = X9MT6379PowerGuard::trip(f.injectTrip);
+                if (a == Access::Stage && f.injectTrip < PLJ110MT6379PowerGuard::Trips) {
+                    const auto t = PLJ110MT6379PowerGuard::trip(f.injectTrip);
                     bus.pmic[t.reg] |= t.mask;
                 }
                 if (a == Access::Trigger) {
@@ -377,7 +377,7 @@ struct Fixture {
                 }
                 return true;
             },
-            [](void *p, Key k, P::PD::Readback &rb, X9ChargeFeedback::Frame &path) {
+            [](void *p, Key k, P::PD::Readback &rb, PLJ110ChargeFeedback::Frame &path) {
                 path = get(p).path(k, get(p).receiptTX);
                 assert(!bus.lock);
                 rb = {k.epoch, bus.now, 800, get(p).receiptTX, 2, 5000,
@@ -389,7 +389,7 @@ struct Fixture {
                 fence = {k.epoch, k.ticket, bus.now, bus.now + 20, true};
                 return get(p).fenced;
             }, &domain, 17,
-            [](void *p, Key k, X9MT6379ADC::Channel, uint64_t until) {
+            [](void *p, Key k, PLJ110MT6379ADC::Channel, uint64_t until) {
                 assert(!bus.lock && !bus.adcHeld && get(p).session.ticket == k.ticket && bus.now < until);
                 ++bus.adcPins;
                 bus.adcHeld = true;
@@ -402,7 +402,7 @@ struct Fixture {
                 bus.adcQuiet = clean;
                 return true;
             },
-            [](void *p, Key key, X9PDCableProof &c) {
+            [](void *p, Key key, PLJ110PDCableProof &c) {
                 auto &f = get(p);
                 assert(bus.lock && key.ticket == f.session.ticket);
                 c = {key.epoch,key.ticket,3,bus.now,bus.now+1,
@@ -461,7 +461,7 @@ static void handshake() {
     uint8_t ready[] = {3, 0, 0xa6, 5};
     assert(f.inject(accept, sizeof(accept), true) == R::Pending && bus.clearMask == 0x44);
     assert(f.inject(ready, sizeof(ready)) == R::PPS && bus.clearMask == 4);
-    assert(published.mode == X9ChargePortMode::PPS && published.valid(bus.now));
+    assert(published.mode == PLJ110ChargePortMode::PPS && published.valid(bus.now));
     assert(published.microwatts() == 1767900 && published.microwatts() != 5000 * 500);
     assert(f.finishes == 3 && !f.replay && bus.retired == bus.commands - bus.writes);
     assert(bus.writes == 8 && !f.parent.quarantined());
@@ -511,8 +511,8 @@ static void newAMS() {
 static void protection() {
     // A currently safe rail does not imply that the *next* RDO fits it.
     for (unsigned i = 0; i < 4; ++i) {
-        X9ChargeFeedback guard;
-        auto f = testPath(1, 2, 1, 5, X9ChargePortMode::PPS);
+        PLJ110ChargeFeedback guard;
+        auto f = testPath(1, 2, 1, 5, PLJ110ChargePortMode::PPS);
         if (i == 0) f.minInputMV = 4980;
         if (i == 1) f.maxInputMV = 4990;
         if (i == 2) f.adapterMA = 450;
@@ -703,7 +703,7 @@ static void interrupts() {
     }
 }
 static void adc() {
-    using ADC = X9MT6379ADC;
+    using ADC = PLJ110MT6379ADC;
     for (unsigned fault = 0; fault <= 7; ++fault) {
         Fixture f;
         ADC::Sample sample;
@@ -772,11 +772,11 @@ static void interlocks() {
         bus.pmic[p.first] = p.second;
         assert(f.start() == R::Off && !bus.writes && !bus.triggers);
     }
-    for (unsigned i = 0; i < X9MT6379PowerGuard::Trips; ++i) {
+    for (unsigned i = 0; i < PLJ110MT6379PowerGuard::Trips; ++i) {
         // Masked/pre-existing at attach or arriving late after TX staging.
         for (unsigned phase = 0; phase < 3; ++phase) {
             Fixture f;
-            const auto trip = X9MT6379PowerGuard::trip(i);
+            const auto trip = PLJ110MT6379PowerGuard::trip(i);
             if (phase == 0) {
                 bus.pmic[trip.reg] = trip.mask;
                 assert(f.start() == R::Off);
@@ -786,8 +786,8 @@ static void interlocks() {
                     // Deliver a genuine MFD safety event before TX. The
                     // sibling consumes it; that cannot undo the trip.
                     bus.pmic[trip.reg] = trip.mask;
-                    for (unsigned g = 0; g < X9MT6379MFD::Groups; ++g) {
-                        auto x = X9MT6379MFD::group(g);
+                    for (unsigned g = 0; g < PLJ110MT6379MFD::Groups; ++g) {
+                        auto x = PLJ110MT6379MFD::group(g);
                         if (trip.reg >= x.events && trip.reg < unsigned(x.events)+x.count)
                             bus.pmic[0x0b] |= x.indicator;
                     }
@@ -815,12 +815,12 @@ static void mfd() {
         assert(f.start() == R::Pending);
         bus.pmic[0x0b] = 0xff; // every group plus dummy UFCS
         uint8_t left[16] = {};
-        for (unsigned i = 0; i < X9MT6379MFD::Groups; ++i) {
-            const auto g = X9MT6379MFD::group(i);
+        for (unsigned i = 0; i < PLJ110MT6379MFD::Groups; ++i) {
+            const auto g = PLJ110MT6379MFD::group(i);
             for (unsigned j = 0; j < g.count; ++j) {
                 unsigned safe = 255;
-                for (unsigned k = 0; k < X9MT6379PowerGuard::Trips; ++k) {
-                    const auto t = X9MT6379PowerGuard::trip(k);
+                for (unsigned k = 0; k < PLJ110MT6379PowerGuard::Trips; ++k) {
+                    const auto t = PLJ110MT6379PowerGuard::trip(k);
                     if (t.reg == g.events+j) safe &= ~t.mask;
                 }
                 const unsigned first = safe & -safe, rest = safe & ~first;
@@ -861,8 +861,8 @@ static void mfd() {
             assert(f.batch.hardChild(120) && f.batch.hardChild(127) &&
                    f.batch.hardChild(104) && !f.batch.hardChild(126));
             assert(f.reserved == 1 && f.delivered == 1);
-            for (unsigned i = 0; i < X9MT6379MFD::Groups; ++i) {
-                const auto g = X9MT6379MFD::group(i);
+            for (unsigned i = 0; i < PLJ110MT6379MFD::Groups; ++i) {
+                const auto g = PLJ110MT6379MFD::group(i);
                 for (unsigned j = 0; j < g.count; ++j) assert(bus.pmic[g.events+j] == left[g.first+j]);
             }
         }

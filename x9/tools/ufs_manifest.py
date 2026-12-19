@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate the captured X9 GPT and optionally a pinned-file extent manifest.
+"""Validate the captured PLJ110 GPT and optionally a pinned-file extent manifest.
 Offline only: no adb, block-device open, file allocation, flashing or writes.
 Output is an assessment input, never authorization to use a stale extent map.
 """

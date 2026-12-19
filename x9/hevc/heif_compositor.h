@@ -1,27 +1,27 @@
 /* HEIF derived-image geometry and packed-raster composition. No entropy
  * decoder, hardware registration or implicit color conversion lives here. */
-#ifndef X9_HEIF_COMPOSITOR_H
-#define X9_HEIF_COMPOSITOR_H
+#ifndef PLJ110_HEIF_COMPOSITOR_H
+#define PLJ110_HEIF_COMPOSITOR_H
 #include "heif_items.h"
-#define X9_HEIF_MAX_DEPTH 32u
-#define X9_HEIF_MAX_DIMENSION 16384u
-#define X9_HEIF_MAX_RASTER_BYTES (256u * 1024u * 1024u)
-struct x9_heif_plan;
-enum x9_heif_clap_policy {
-    X9_HEIF_CLAP_EXACT_SAMPLES = 0,
+#define PLJ110_HEIF_MAX_DEPTH 32u
+#define PLJ110_HEIF_MAX_DIMENSION 16384u
+#define PLJ110_HEIF_MAX_RASTER_BYTES (256u * 1024u * 1024u)
+struct plj110_heif_plan;
+enum plj110_heif_clap_policy {
+    PLJ110_HEIF_CLAP_EXACT_SAMPLES = 0,
     /* Explicit rasterization policy, NOT a claim that HEIF mandates ceil.
      * Each rational aperture becomes ceil(width) x ceil(height) samples;
      * pixel centers span the EXACT aperture. Interpolation is linear-light,
      * premultiplied RGBA float; all later ordered transforms use that raster. */
-    X9_HEIF_CLAP_LINEAR_CEIL = 1
+    PLJ110_HEIF_CLAP_LINEAR_CEIL = 1
 };
-struct x9_heif_geometry {
+struct plj110_heif_geometry {
     uint32_t id, width, height; /* after this item's ordered transforms */
     uint32_t coded_width, coded_height; /* ispe, before item transforms */
     uint32_t derived_count, auxiliary_count;
-    struct x9_heif_alpha_association alpha; /* container edge plus optional raw
+    struct plj110_heif_alpha_association alpha; /* container edge plus optional raw
         * producer-shaped subtype spans, NOT HEVC PRIMARY/layer or valid alpha */
-    struct x9_heif_sample_aspect source_aspect; /* pre-item-transform, separate provenance;
+    struct plj110_heif_sample_aspect source_aspect; /* pre-item-transform, separate provenance;
         * explicit canvas pasp, or absent-pasp identity's unique child OUTPUT */
     uint32_t source_aspect_item_id; /* immediate dimg child for absent-pasp identity,
         * including an absent child metric; 0 for own/coded source provenance */
@@ -61,10 +61,10 @@ struct x9_heif_geometry {
  * full normative derived metric/inheritance are not implemented. These
  * container-only entrypoints resolve no coded metric beyond pasp; the native preflight
  * variant below resolves actual coded-source SPS/CM sample aspect. */
-int x9_heif_plan_create(
-    const struct x9_heif_document *, uint32_t item_id, struct x9_heif_plan **);
-int x9_heif_plan_create_with_policy(const struct x9_heif_document *, uint32_t item_id,
-    enum x9_heif_clap_policy, struct x9_heif_plan **);
+int plj110_heif_plan_create(
+    const struct plj110_heif_document *, uint32_t item_id, struct plj110_heif_plan **);
+int plj110_heif_plan_create_with_policy(const struct plj110_heif_document *, uint32_t item_id,
+    enum plj110_heif_clap_policy, struct plj110_heif_plan **);
 /* Native metadata preflight variant, used by the real CM/VT raster adapter.
  * Query runs ONCE per reachable coded item during immutable plan creation,
  * before any raster callback. It must not decode, access hardware, retain the
@@ -75,24 +75,24 @@ int x9_heif_plan_create_with_policy(const struct x9_heif_document *, uint32_t it
  * output gates apply equally to resolved SPS/CM ratios, not just pasp.
  * The original entrypoints above remain container-only geometry planning,
  * not selected-SPS/CM resolution or proof of a callback's physical metric. */
-typedef int (*x9_heif_aspect_source)(void *context, const struct x9_heif_image *,
-    struct x9_heif_sample_aspect *);
-int x9_heif_plan_create_with_source_aspects(const struct x9_heif_document *, uint32_t item_id,
-    enum x9_heif_clap_policy, x9_heif_aspect_source, void *context, struct x9_heif_plan **);
+typedef int (*plj110_heif_aspect_source)(void *context, const struct plj110_heif_image *,
+    struct plj110_heif_sample_aspect *);
+int plj110_heif_plan_create_with_source_aspects(const struct plj110_heif_document *, uint32_t item_id,
+    enum plj110_heif_clap_policy, plj110_heif_aspect_source, void *context, struct plj110_heif_plan **);
 /* Includes ALL reachable nodes, not just root transforms. Negative errno on
  * invalid plan; 0 means exact copies suffice, 1 means linear resampling. */
-int x9_heif_plan_requires_resampling(const struct x9_heif_plan *);
+int plj110_heif_plan_requires_resampling(const struct plj110_heif_plan *);
 /* iovl source-over always needs premultiplied linear-light RGB, even if all
  * geometry is integral. Composition and resampling are separate requirements. */
-int x9_heif_plan_requires_linear_composition(const struct x9_heif_plan *);
-void x9_heif_plan_close(struct x9_heif_plan **);
-int x9_heif_plan_geometry(
-    const struct x9_heif_plan *, uint32_t item_id, struct x9_heif_geometry *);
-enum x9_heif_raster_format {
-    X9_HEIF_RGBA8 = 1, X9_HEIF_RGBA16LE, X9_HEIF_RGBA_HALF, X9_HEIF_RGBA_FLOAT,
-    X9_HEIF_GRAY8, X9_HEIF_GRAY16LE
+int plj110_heif_plan_requires_linear_composition(const struct plj110_heif_plan *);
+void plj110_heif_plan_close(struct plj110_heif_plan **);
+int plj110_heif_plan_geometry(
+    const struct plj110_heif_plan *, uint32_t item_id, struct plj110_heif_geometry *);
+enum plj110_heif_raster_format {
+    PLJ110_HEIF_RGBA8 = 1, PLJ110_HEIF_RGBA16LE, PLJ110_HEIF_RGBA_HALF, PLJ110_HEIF_RGBA_FLOAT,
+    PLJ110_HEIF_GRAY8, PLJ110_HEIF_GRAY16LE
 };
-struct x9_heif_raster {
+struct plj110_heif_raster {
     uint32_t width, height, format;
     size_t stride, bytes;
     uint8_t *data; /* compositor-owned malloc; release with raster_close */
@@ -110,8 +110,8 @@ struct x9_heif_raster {
  * whole composition; callback must not recursively use/close this plan.
  * Destination is tightly packed, with format's canonical component encoding.
  */
-typedef int (*x9_heif_raster_source)(void *context, uint32_t coded_item_id,
-    enum x9_heif_raster_format format, uint32_t width, uint32_t height,
+typedef int (*plj110_heif_raster_source)(void *context, uint32_t coded_item_id,
+    enum plj110_heif_raster_format format, uint32_t width, uint32_t height,
     uint8_t *destination, size_t stride);
 /* Actual row-major grid/identity/crop/mirror/rotation execution; reusable
  * dimg nodes are decoded once per call, never confused with placement order.
@@ -122,12 +122,12 @@ typedef int (*x9_heif_raster_source)(void *context, uint32_t coded_item_id,
  * passing an already-owned raster returns EINVAL without discarding it.
  * No working-space defaults. This is an internal backend core, not an
  * ImageIO/CMPhoto entrypoint or an automatic native raster adapter. */
-int x9_heif_compose_packed(
-    const struct x9_heif_plan *, enum x9_heif_raster_format,
-    x9_heif_raster_source, void *context, struct x9_heif_raster *out);
+int plj110_heif_compose_packed(
+    const struct plj110_heif_plan *, enum plj110_heif_raster_format,
+    plj110_heif_raster_source, void *context, struct plj110_heif_raster *out);
 /* Same exact-copy contract with an explicit nonzero <=SIZE_MAX heap budget. */
-int x9_heif_compose_packed_with_budget(const struct x9_heif_plan *, enum x9_heif_raster_format,
-    x9_heif_raster_source, void *context, uint64_t raster_budget, struct x9_heif_raster *out);
+int plj110_heif_compose_packed_with_budget(const struct plj110_heif_plan *, enum plj110_heif_raster_format,
+    plj110_heif_raster_source, void *context, uint64_t raster_budget, struct plj110_heif_raster *out);
 /* Same graph/cache/aux/memory gates as packed, but the caller explicitly
  * supplies a single LINEAR-LIGHT RGB space with premultiplied alpha. RGBA is
  * IEEE binary32 little-endian, finite RGB (negative/extended values allowed),
@@ -141,7 +141,7 @@ int x9_heif_compose_packed_with_budget(const struct x9_heif_plan *, enum x9_heif
  * intermediate rasters, <=SIZE_MAX. It is not a device/decoder capacity or a
  * memory reservation; real allocation failure still propagates. The legacy
  * packed entrypoint retains its original 256MiB implementation budget. */
-int x9_heif_compose_linear_float(const struct x9_heif_plan *,
-    x9_heif_raster_source, void *context, uint64_t raster_budget, struct x9_heif_raster *out);
-void x9_heif_raster_close(struct x9_heif_raster *);
+int plj110_heif_compose_linear_float(const struct plj110_heif_plan *,
+    plj110_heif_raster_source, void *context, uint64_t raster_budget, struct plj110_heif_raster *out);
+void plj110_heif_raster_close(struct plj110_heif_raster *);
 #endif

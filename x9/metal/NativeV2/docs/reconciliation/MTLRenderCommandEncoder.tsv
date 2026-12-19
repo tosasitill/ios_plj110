@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P4	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 device	nativemetal	real	P4	yes	unverified	
 tileWidth	nativemetal	real	P4	yes	unverified	
 tileHeight	nativemetal	real	P4	yes	unverified	
@@ -137,68 +137,68 @@ setSampleCoverage:invert:	nativemetal	real	P4	no	unverified
 setSampleMask:	nativemetal	real	P4	yes	unverified	
 setSamplePositions:count:	nativemetal	real	P4	no	unverified	
 setDepthStencilWriteDisabled:	nativemetal	real	P4	no	unverified	
-endPass	x9-only	real	P4	yes	unverified	
-recordDraw:count:	x9-only	real	P4	yes	unverified	
-pass	x9-only	real	P4	yes	unverified	
-pushRaster	x9-only	real	P4	yes	unverified	
-pushDepthStencil	x9-only	real	P4	yes	unverified	
-ready	x9-only	real	P4	yes	unverified	
-setVertexTexture:atTextureIndex:samplerState:atSamplerIndex:	x9-only	real	P4	yes	unverified	
-setTileVisibleFunctionTable:atBufferIndex:	x9-only	real	P4	yes	unverified	
-setTileIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setTileAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setObjectBytes:length:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectBuffer:offset:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectBufferOffset:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectBuffers:offsets:withRange:	x9-only	real	P4	yes	unverified	
-setObjectTexture:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectTextures:withRange:	x9-only	real	P4	yes	unverified	
-setObjectSamplerState:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectSamplerState:lodMinClamp:lodMaxClamp:atIndex:	x9-only	real	P4	yes	unverified	
-setObjectSamplerStates:withRange:	x9-only	real	P4	yes	unverified	
-setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:	x9-only	real	P4	yes	unverified	
-setObjectThreadgroupMemoryLength:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshBytes:length:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshBuffer:offset:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshBufferOffset:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshBuffers:offsets:withRange:	x9-only	real	P4	yes	unverified	
-setMeshTexture:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshTextures:withRange:	x9-only	real	P4	yes	unverified	
-setMeshSamplerState:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshSamplerState:lodMinClamp:lodMaxClamp:atIndex:	x9-only	real	P4	yes	unverified	
-setMeshSamplerStates:withRange:	x9-only	real	P4	yes	unverified	
-setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:	x9-only	real	P4	yes	unverified	
-drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	x9-only	real	P4	yes	unverified	
-drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	x9-only	real	P4	yes	unverified	
-drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	x9-only	real	P4	yes	unverified	
-setVertexIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setVertexIntersectionFunctionTables:withBufferRange:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setFragmentIntersectionFunctionTable:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setFragmentIntersectionFunctionTables:withBufferRange:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setVertexAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-setFragmentAccelerationStructure:atBufferIndex:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-executeCommandsInBuffer:withRange:	x9-only	real	P4	yes	unverified	
-executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:	x9-only	real	P4	yes	unverified	
-initWithCommandBuffer:	x9-only	real	P4	yes	unverified	
-refuse:	x9-only	real	P4	yes	unverified	
-push:payload:bytes:	x9-only	real	P4	yes	unverified	
-keep:	x9-only	real	P4	yes	unverified	
-use:access:	x9-only	real	P4	yes	unverified	
-view:access:	x9-only	real	P4	yes	unverified	
-slot:	x9-only	real	P4	yes	unverified	
-bindBuffer:offset:index:stage:	x9-only	real	P4	yes	unverified	
-bindBufferOffset:index:stage:	x9-only	real	P4	yes	unverified	
-bindBytes:length:index:stage:	x9-only	real	P4	yes	unverified	
-bindTexture:index:stage:access:	x9-only	real	P4	yes	unverified	
-bindSampler:index:stage:lodMin:lodMax:	x9-only	real	P4	yes	unverified	
-barrierBefore:after:	x9-only	real	P4	yes	unverified	
-useResourceObject:usage:stages:	x9-only	real	P4	yes	unverified	
-fence:update:stages:	x9-only	real	P4	yes	unverified	
-updateFence:	x9-only	real	P4	yes	unverified	
-waitForFence:	x9-only	real	P4	yes	unverified	
-sampleCountersInBuffer:atSampleIndex:withBarrier:	x9-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-resolveInstanceMethod:	x9-only	real	P4	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P4	yes	unverified	
-forwardInvocation:	x9-only	real	P4	yes	unverified	
-label	x9-only	real	P4	yes	unverified	
-setLabel:	x9-only	real	P4	yes	unverified	
+endPass	plj110-only	real	P4	yes	unverified	
+recordDraw:count:	plj110-only	real	P4	yes	unverified	
+pass	plj110-only	real	P4	yes	unverified	
+pushRaster	plj110-only	real	P4	yes	unverified	
+pushDepthStencil	plj110-only	real	P4	yes	unverified	
+ready	plj110-only	real	P4	yes	unverified	
+setVertexTexture:atTextureIndex:samplerState:atSamplerIndex:	plj110-only	real	P4	yes	unverified	
+setTileVisibleFunctionTable:atBufferIndex:	plj110-only	real	P4	yes	unverified	
+setTileIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setTileAccelerationStructure:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setObjectBytes:length:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectBuffer:offset:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectBufferOffset:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectBuffers:offsets:withRange:	plj110-only	real	P4	yes	unverified	
+setObjectTexture:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectTextures:withRange:	plj110-only	real	P4	yes	unverified	
+setObjectSamplerState:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectSamplerState:lodMinClamp:lodMaxClamp:atIndex:	plj110-only	real	P4	yes	unverified	
+setObjectSamplerStates:withRange:	plj110-only	real	P4	yes	unverified	
+setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:	plj110-only	real	P4	yes	unverified	
+setObjectThreadgroupMemoryLength:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshBytes:length:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshBuffer:offset:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshBufferOffset:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshBuffers:offsets:withRange:	plj110-only	real	P4	yes	unverified	
+setMeshTexture:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshTextures:withRange:	plj110-only	real	P4	yes	unverified	
+setMeshSamplerState:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshSamplerState:lodMinClamp:lodMaxClamp:atIndex:	plj110-only	real	P4	yes	unverified	
+setMeshSamplerStates:withRange:	plj110-only	real	P4	yes	unverified	
+setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:	plj110-only	real	P4	yes	unverified	
+drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
+drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
+drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
+setVertexIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setVertexIntersectionFunctionTables:withBufferRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setFragmentIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setFragmentIntersectionFunctionTables:withBufferRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setVertexAccelerationStructure:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setFragmentAccelerationStructure:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+executeCommandsInBuffer:withRange:	plj110-only	real	P4	yes	unverified	
+executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:	plj110-only	real	P4	yes	unverified	
+initWithCommandBuffer:	plj110-only	real	P4	yes	unverified	
+refuse:	plj110-only	real	P4	yes	unverified	
+push:payload:bytes:	plj110-only	real	P4	yes	unverified	
+keep:	plj110-only	real	P4	yes	unverified	
+use:access:	plj110-only	real	P4	yes	unverified	
+view:access:	plj110-only	real	P4	yes	unverified	
+slot:	plj110-only	real	P4	yes	unverified	
+bindBuffer:offset:index:stage:	plj110-only	real	P4	yes	unverified	
+bindBufferOffset:index:stage:	plj110-only	real	P4	yes	unverified	
+bindBytes:length:index:stage:	plj110-only	real	P4	yes	unverified	
+bindTexture:index:stage:access:	plj110-only	real	P4	yes	unverified	
+bindSampler:index:stage:lodMin:lodMax:	plj110-only	real	P4	yes	unverified	
+barrierBefore:after:	plj110-only	real	P4	yes	unverified	
+useResourceObject:usage:stages:	plj110-only	real	P4	yes	unverified	
+fence:update:stages:	plj110-only	real	P4	yes	unverified	
+updateFence:	plj110-only	real	P4	yes	unverified	
+waitForFence:	plj110-only	real	P4	yes	unverified	
+sampleCountersInBuffer:atSampleIndex:withBarrier:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+resolveInstanceMethod:	plj110-only	real	P4	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P4	yes	unverified	
+forwardInvocation:	plj110-only	real	P4	yes	unverified	
+label	plj110-only	real	P4	yes	unverified	
+setLabel:	plj110-only	real	P4	yes	unverified	

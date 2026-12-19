@@ -164,7 +164,7 @@ def inspect(path, data_role):
             return f.read(BLOCK)
         volumes = scan_volumes(read_block, limit)
     check_compat(nx, volumes, data_role)
-    return {'schema': 'x9-apfs-container-image-v1', 'bytes': size, 'sha256': sha,
+    return {'schema': 'plj110-apfs-container-image-v1', 'bytes': size, 'sha256': sha,
             'data_role': data_role, 'container': nx, 'volumes': volumes,
             'write_chunks': chunks, 'write_bytes': len(chunks) * CHUNK}
 
@@ -208,7 +208,7 @@ def build_image(out, size_mib, data_role):
 VAR_PREFIX = '/private/var/'
 APPSYNC_PREFIX = VAR_PREFIX + 'x9/jailbreak/20H392'
 APPSYNC_REQUIRED = ('lib/UniXNUAppSync.dylib', 'lib/libunixnu-ldid.dylib',
-                    'bin/x9-appinst', 'bin/x9-jbctl')
+                    'bin/plj110-appinst', 'bin/plj110-jbctl')
 
 
 def seed_runtime_files(appsync, display):
@@ -431,14 +431,14 @@ def d93_audio_board_evidence(adt_path):
     """Report metadata presence only; no calibration bytes or authenticity claims."""
     from base.adt import parse
     if not adt_path.is_file() or not 8 <= adt_path.stat().st_size <= 4 * 1024 * 1024:
-        raise ValueError('Expected a bounded raw X9 ADT')
+        raise ValueError('Expected a bounded raw PLJ110 ADT')
     data = adt_path.read_bytes()
     try:
         tree, end = parse(data)
     except (IndexError, RecursionError, struct.error, UnicodeError) as err:
-        raise ValueError('Malformed raw X9 ADT') from err
+        raise ValueError('Malformed raw PLJ110 ADT') from err
     if end != len(data):
-        raise ValueError('Expected one complete raw X9 ADT')
+        raise ValueError('Expected one complete raw PLJ110 ADT')
 
     def single_child(parent, name):
         children = [node for node in parent.children if node.name == name]
@@ -495,7 +495,7 @@ def seed_system(image, source, bootstrap_var=None, *, d93_audio_input=None):
             raise ValueError('expected exactly one System-role volume in the image')
         device = volumes[0]['DeviceIdentifier']
         volume_uuid = volumes[0]['APFSVolumeUUID']
-        with tempfile.TemporaryDirectory(prefix='x9system-') as directory:
+        with tempfile.TemporaryDirectory(prefix='plj110system-') as directory:
             target = Path(directory)
             mount = ['diskutil', 'mount', '-mountOptions', 'nobrowse',
                      '-mountPoint', directory, device]
@@ -616,7 +616,7 @@ def seed_data(image, source, appsync=None, display=None, *, skip_migration=False
         if os.stat(source / 'mobile').st_uid != 501:
             raise ValueError('source ownership not visible (mobile is not uid 501)')
     whole, attached_volumes = attach_apfs(image)
-    target = Path(run(['mktemp', '-d', '/tmp/x9data.XXXX']).strip())
+    target = Path(run(['mktemp', '-d', '/tmp/plj110data.XXXX']).strip())
     data_dev = None
     try:
         vols = [volume for volume in attached_volumes if 'Data' in volume['Roles']]
@@ -627,7 +627,7 @@ def seed_data(image, source, appsync=None, display=None, *, skip_migration=False
         run(mount)
         # enableOwnership needs a mounted volume and only takes effect on remount
         run(['diskutil', 'enableOwnership', data_dev])
-        probe = target / '.x9-owner-probe'
+        probe = target / '.plj110-owner-probe'
 
         def owners_ok():
             probe.touch()
@@ -973,7 +973,7 @@ def main():
     p = sub.add_parser('check-d93-audio', help='offline check of local D93 Apple inputs and mounted audio resources')
     p.add_argument('--apple-input', type=Path, required=True, help='local D93 BuildManifest and Apple image members')
     p.add_argument('--source', type=Path, help='read-only mount of the matched System root')
-    p.add_argument('--x9-adt', type=Path, help='report AID8016 calibration metadata presence only')
+    p.add_argument('--plj110-adt', type=Path, help='report AID8016 calibration metadata presence only')
     for name in ('provision', 'rewrite', 'adopt'):
         p = sub.add_parser(name, help='adopt: verify + publish a container written on-device by '
                            'apfs_device_install.sh' if name == 'adopt' else None)
@@ -993,8 +993,8 @@ def main():
                       skip_migration=a.skip_migration, skip_setup=a.skip_setup)
     elif a.cmd == 'check-d93-audio':
         try:
-            if a.x9_adt is not None:
-                print('X9 speaker Thiele-Small metadata: ' + d93_audio_board_evidence(a.x9_adt) +
+            if a.plj110_adt is not None:
+                print('PLJ110 speaker Thiele-Small metadata: ' + d93_audio_board_evidence(a.plj110_adt) +
                       '; this does not authorize playback or verify protection.', flush=True)
             check_d93_source_inputs(a.apple_input)
             if a.source is not None:

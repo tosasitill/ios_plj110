@@ -11,8 +11,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 class MobileGestaltCache(unittest.TestCase):
     def test_epoch_transitions_and_failures(self):
         source = (ROOT / 'x9/kernel/src/bsd/kern/kern_exec.c').read_text()
-        start = source.index('static int\nsweet_x9_mg_unlink(')
-        end = source.index('\n}', source.index('sweet_x9_wipe_gestalt_cache(', start)) + 2
+        start = source.index('static int\nplj110_mg_unlink(')
+        end = source.index('\n}', source.index('plj110_wipe_gestalt_cache(', start)) + 2
         harness = r'''
 #include <assert.h>
 #include <errno.h>
@@ -35,16 +35,16 @@ static bool writable = true, epoch_exists, fail_legacy;
 static int mode = -1, refreshes, publications, rollbacks;
 static uint8_t epoch_digest[32];
 
-static int sweet_x9_arg(const char *name, int fallback) {
-    if (!strcmp(name, "x9_ui")) return island;
+static int plj110_arg(const char *name, int fallback) {
+    if (!strcmp(name, "plj110_ui")) return island;
     if (!strcmp(name, "plj110_bt_init")) return bluetooth;
-    if (!strcmp(name, "x9_als")) return als ? 3 : 0;
-    if (!strcmp(name, "x9_camera")) return camera ? 2 : 1;
-    assert(!strcmp(name, "x9_mgwipe"));
+    if (!strcmp(name, "plj110_als")) return als ? 3 : 0;
+    if (!strcmp(name, "plj110_camera")) return camera ? 2 : 1;
+    assert(!strcmp(name, "plj110_mgwipe"));
     return mode < 0 ? fallback : mode;
 }
 
-static boolean_t sweet_x9_ufs_root_writable(void) { return writable; }
+static boolean_t plj110_ufs_root_writable(void) { return writable; }
 static bool proc_is64bit(proc_t proc) { return proc == 1; }
 static int copyout(const void *data, user_addr_t addr, size_t size) {
     memcpy((void *)addr, data, size);
@@ -56,7 +56,7 @@ static int unlink(proc_t proc, struct unlink_args *args, int32_t *result) {
     assert(proc == 1 && result != NULL);
     if (strstr(path, "refresh-ui2556-")) {
         rollbacks++;
-    } else if (strstr(path, ".x9-bbfw-temp")) {
+    } else if (strstr(path, ".plj110-bbfw-temp")) {
         return ENOENT;
     } else if (strstr(path, "refresh-capabilities-")) {
         epoch_exists = false;
@@ -76,21 +76,21 @@ static void SHA256_Update(SHA256_CTX *hash, const char *data, size_t size) {
 }
 static void SHA256_Final(uint8_t digest[32], SHA256_CTX *hash) { memcpy(digest, *hash, 32); }
 
-static int x9_bbfw_equal(const char *path, const uint8_t digest[32], uint32_t size) {
-    assert(strstr(path, "/private/var/x9/mg/refresh-capabilities-") == path && size);
+static int plj110_bbfw_equal(const char *path, const uint8_t digest[32], uint32_t size) {
+    assert(strstr(path, "/private/var/plj110/mg/refresh-capabilities-") == path && size);
     if (!epoch_exists) return ENOENT;
     return memcmp(epoch_digest, digest, 32) ? EEXIST : 0;
 }
 
-static int x9_bbfw_directory(proc_t proc, user_addr_t scratch, user_addr_t end, const char *path) {
-    assert(proc == 1 && scratch < end && !strcmp(path, "/private/var/x9/mg"));
+static int plj110_bbfw_directory(proc_t proc, user_addr_t scratch, user_addr_t end, const char *path) {
+    assert(proc == 1 && scratch < end && !strcmp(path, "/private/var/plj110/mg"));
     return 0;
 }
 
-static int x9_bbfw_write(proc_t proc, user_addr_t scratch, user_addr_t end, const char *path,
+static int plj110_bbfw_write(proc_t proc, user_addr_t scratch, user_addr_t end, const char *path,
     const uint8_t *data, uint32_t size, const uint8_t digest[32], int *created) {
     assert(proc == 1 && scratch < end && data && refreshes > publications);
-    assert(x9_bbfw_equal(path, digest, size) == ENOENT);
+    assert(plj110_bbfw_equal(path, digest, size) == ENOENT);
     memcpy(epoch_digest, digest, 32);
     epoch_exists = true;
     publications++;
@@ -101,7 +101,7 @@ static int x9_bbfw_write(proc_t proc, user_addr_t scratch, user_addr_t end, cons
 
 static void boot(int result, int expected_refreshes, bool expected_epoch) {
     char scratch[256];
-    assert(sweet_x9_wipe_gestalt_cache(1, (user_addr_t)scratch,
+    assert(plj110_wipe_gestalt_cache(1, (user_addr_t)scratch,
         (user_addr_t)(scratch + sizeof(scratch))) == result);
     assert(refreshes == expected_refreshes && epoch_exists == expected_epoch);
 }

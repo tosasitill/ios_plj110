@@ -31,15 +31,15 @@ class BootSettings(unittest.TestCase):
             else:
                 self.assertIn('plj110_bt_init=1', args)
                 self.assertIn('plj110_bt_fc=1', args)
-            changed = {'x9pl', 'x9sl', 'x9_wifi_power', 'x9_wifi_real', 'x9_dual_sim',
-                       'x9_modem', 'x9_torch', 'x9_als', 'x9_prox', 'x9_bb',
+            changed = {'plj110pl', 'plj110sl', 'plj110_wifi_power', 'plj110_wifi_real', 'plj110_dual_sim',
+                       'plj110_modem', 'plj110_torch', 'plj110_als', 'plj110_prox', 'plj110_bb',
                        'plj110_bt_init', 'plj110_bt_fc'}
             self.assertEqual([t for t in args[:-3] if t.partition('=')[0] not in changed],
                              [t for t in self.base['boot_args'] if t.partition('=')[0] not in changed])
-        self.assertIn('x9pl=1', self.base['boot_args'])
+        self.assertIn('plj110pl=1', self.base['boot_args'])
 
     def test_fails_closed_if_cannot_fit_or_mode_is_preconfigured(self):
-        with patch.object(settings, 'board_defaults', return_value={'x9pl': 0, 'x9sl': 0}):
+        with patch.object(settings, 'board_defaults', return_value={'plj110pl': 0, 'plj110sl': 0}):
             with self.assertRaisesRegex(ValueError, 'exceeds'):
                 settings.derive(self.base)
         for value in ('plj110_bt_root=1', 'plj110_bt_settings_diag=0', 'plj110_bt_audio_diag=1', 'plj110_bt_init=0'):

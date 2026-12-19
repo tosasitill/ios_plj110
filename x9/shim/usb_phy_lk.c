@@ -7,7 +7,7 @@
  */
 #include "usb_phy_lk.h"
 
-void x9_usb_phy_recover(void *context,
+void plj110_usb_phy_recover(void *context,
                         uint32_t (*read)(void *, uintptr_t),
                         void (*write)(void *, uintptr_t, uint32_t),
                         void (*delay_us)(void *, unsigned))
@@ -33,10 +33,10 @@ void x9_usb_phy_recover(void *context,
 #undef UPDATE
 }
 
-/* X9 phy-mtk-xsphy.ko .text 0x53a8..0x5554, cross-checked against
+/* PLJ110 phy-mtk-xsphy.ko .text 0x53a8..0x5554, cross-checked against
  * OPPO MT6993 u2_phy_instance_power_on(). This is the core MMIO sequence;
  * repeater power, efuse/calibration and device tuning are not fabricated. */
-void x9_usb_phy_power_on(void *context,
+void plj110_usb_phy_power_on(void *context,
                          uint32_t (*read)(void *, uintptr_t),
                          void (*write)(void *, uintptr_t, uint32_t),
                          void (*delay_us)(void *, unsigned))
@@ -69,7 +69,7 @@ void x9_usb_phy_power_on(void *context,
 /* Stock LK RVA 0xbfb14..0xbfb38 after PHY recovery at 0xbfb10;
  * Linux mtu3_core.c:mtu3_device_reset() uses the identical 1us pulse.
  * This is IPPC DEV_RST_CTRL, not global IP reset or a PHY/power reset. */
-void x9_usb_device_reset(void *context,
+void plj110_usb_device_reset(void *context,
                           uint32_t (*read)(void *, uintptr_t),
                           void (*write)(void *, uintptr_t, uint32_t),
                           void (*delay_us)(void *, unsigned))

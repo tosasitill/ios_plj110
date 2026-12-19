@@ -8,8 +8,8 @@ from pathlib import Path as _Path
 _local = _Path(__file__).resolve().parents[1] / 'local.json'
 _cfg = _json.loads(_local.read_text()) if _local.is_file() else {}
 DEV = _os.environ.get('DEVELOPER_DIR') or _cfg.get('developer_dir') or '/Applications/Xcode.app/Contents/Developer'
-BREW = _os.environ.get('X9_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
-w=Path(__file__).resolve().parents[3] / '.local/x9/work/x9-metal-render'
+BREW = _os.environ.get('PLJ110_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
+w=Path(__file__).resolve().parents[3] / '.local/x9/work/plj110-metal-render'
 root=w.parents[1]
 src=w/'mesa-source'
 air=src/'src/compiler/air'
@@ -24,7 +24,7 @@ for f in air.glob('*.[ch]'):
  f.write_text(text)
 p=src/'meson.build'
 s=p.read_text()
-if '# X9 standalone shader compiler' not in s:s=s.replace('if with_gfx_compute\n','with_gfx_compute = true # X9 standalone shader compiler\nif with_gfx_compute\n',1);p.write_text(s)
+if '# PLJ110 standalone shader compiler' not in s:s=s.replace('if with_gfx_compute\n','with_gfx_compute = true # PLJ110 standalone shader compiler\nif with_gfx_compute\n',1);p.write_text(s)
 p=src/'src/compiler/meson.build'
 s=p.read_text()
 if "subdir('air')" not in s:p.write_text(s.replace("subdir('nir')","subdir('nir')\nsubdir('air')"))

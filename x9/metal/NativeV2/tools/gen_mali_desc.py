@@ -6,7 +6,7 @@ Semantics follow Mesa gen_pack.py (field start "W:B" or flat bit, modifiers minu
 ulod/slod 8-bit fixed point, nested struct fields), but packing is checked: a value that does not
 fit its field returns Err instead of being truncated.
 
-  gen_mali_desc.py --xml <mesa>/src/panfrost/genxml/v14.xml --out rust/x9nm-plan/src/mali_v14.rs
+  gen_mali_desc.py --xml <mesa>/src/panfrost/genxml/v14.xml --out rust/plj110nm-plan/src/mali_v14.rs
   gen_mali_desc.py ... --crosscheck-c <dir>   # also write a C program + vectors to compare with pan_pack
 """
 import argparse, random, re, xml.etree.ElementTree as ET

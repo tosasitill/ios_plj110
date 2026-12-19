@@ -390,18 +390,18 @@ static errno_t exec_handle_port_actions(struct image_params *imgp,
 static errno_t exec_handle_spawnattr_policy(proc_t p, thread_t thread, int psa_apptype, uint64_t psa_qos_clamp,
     task_role_t psa_darwin_role, struct exec_port_actions *port_actions);
 static void exec_port_actions_destroy(struct exec_port_actions *port_actions);
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-static int x9_torch_exec_env(struct image_params *, int);
-static int x9_motion_exec_env(struct image_params *, int);
-static int x9_camera_exec_env(struct image_params *, int);
-#include "x9_appsync_exec.inc"
-static int x9_appsync_exec_env(struct image_params *, int);
-static int x9_ui_exec_env(struct image_params *, int);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+static int plj110_torch_exec_env(struct image_params *, int);
+static int plj110_motion_exec_env(struct image_params *, int);
+static int plj110_camera_exec_env(struct image_params *, int);
+#include "plj110_appsync_exec.inc"
+static int plj110_appsync_exec_env(struct image_params *, int);
+static int plj110_ui_exec_env(struct image_params *, int);
 static int plj110_bt_settings_exec_env(struct image_params *, int);
 static int plj110_bt_audio_exec_env(struct image_params *, int);
-static int x9_bt_vendor27_exec_env(struct image_params *, int);
-static int x9_safari_asset_exec_env(struct image_params *, int);
-static void x9_hevc_exec_env(struct image_params *);
+static int plj110_bt_vendor27_exec_env(struct image_params *, int);
+static int plj110_safari_asset_exec_env(struct image_params *, int);
+static void plj110_hevc_exec_env(struct image_params *);
 #endif
 
 /*
@@ -1172,14 +1172,14 @@ SYSCTL_PROC(_vm, OID_AUTO, shared_region_control,
  *		activators should not be given the opportunity to attempt
  *		to activate the image.
  */
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 /*
  * sweetnoexec=a,b,...: daemons that only respawn-loop on this hardware
  * (no Bluetooth, no FairPlay). Failing their exec here, before dyld, keeps
  * the launchd retries cheap. Each name is logged on its first refusal.
  */
 static bool
-sweet_exec_blocked(const char *name, bool log)
+plj110_exec_blocked(const char *name, bool log)
 {
 	static char list[256];
 	static int state;       /* 0 unread, 1 none, 2 list */
@@ -1208,30 +1208,30 @@ sweet_exec_blocked(const char *name, bool log)
 	}
 	return false;
 }
-#include "sweet_execswap.h"
-static LCK_MTX_DECLARE(sweet_execswap_lock, &proc_lck_grp);
+#include "plj110_execswap.h"
+static LCK_MTX_DECLARE(plj110_execswap_lock, &proc_lck_grp);
 static const char *
-sweet_exec_swap(const char *path, int pid)
+plj110_exec_swap(const char *path, int pid)
 {
- static struct sweet_execswap swap;
+ static struct plj110_execswap swap;
  static bool parsed;
  static unsigned logged;
- lck_mtx_lock(&sweet_execswap_lock);
+ lck_mtx_lock(&plj110_execswap_lock);
  if (!parsed) {
   if (PE_parse_boot_argn("sweetexecswap", swap.arg, sizeof(swap.arg)))
-   (void)sweet_execswap_parse(&swap);
+   (void)plj110_execswap_parse(&swap);
   parsed = true;
  }
- const char *replacement = sweet_execswap_match(&swap, path);
+ const char *replacement = plj110_execswap_match(&swap, path);
  if (replacement && logged < 8) {
   ++logged;
-  printf("SWEET EXECSWAP: %s -> %s pid %d%s\n", swap.name, replacement, pid,
-      sweet_exec_blocked(swap.name, false) ? " (wins over sweetnoexec)" : "");
+  printf("PLJ110 EXECSWAP: %s -> %s pid %d%s\n", swap.name, replacement, pid,
+      plj110_exec_blocked(swap.name, false) ? " (wins over sweetnoexec)" : "");
  }
- lck_mtx_unlock(&sweet_execswap_lock);
+ lck_mtx_unlock(&plj110_execswap_lock);
  return replacement;
 }
-#endif /* ARM64_BOARD_CONFIG_SWEET */
+#endif /* ARM64_BOARD_CONFIG_PLJ110 */
 
 
 static int
@@ -1756,11 +1756,11 @@ grade:
 	 * execs platform -- both the task flag and the proc cs_flags that
 	 * csops reports -- regardless of load_result.platform_binary.
 	 */
-	bool x9_appsync_user = false;
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	x9_appsync_user = x9_appsync_user_exec(imgp);
+	bool plj110_appsync_user = false;
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	plj110_appsync_user = plj110_appsync_user_exec(imgp);
 #endif
-	if (x9_appsync_user) {
+	if (plj110_appsync_user) {
 		load_result.platform_binary = FALSE;
 		imgp->ip_csflags &= ~(CS_PLATFORM_BINARY | CS_PLATFORM_PATH);
 	}
@@ -1771,12 +1771,12 @@ grade:
 	 * We must use 'task' here because the proc's task has not yet been
 	 * switched to the new one.
 	 */
-	task_set_platform_binary(task, !x9_appsync_user);
-	if (!x9_appsync_user) {
+	task_set_platform_binary(task, !plj110_appsync_user);
+	if (!plj110_appsync_user) {
 		proc_csflags_set(p, CS_PLATFORM_BINARY);
 	} else {
 		proc_csflags_clear(p, CS_PLATFORM_BINARY | CS_PLATFORM_PATH);
-		printf("X9 APPSYNC: pid %d user bundle exec; no platform promotion\n", proc_getpid(p));
+		printf("PLJ110 APPSYNC: pid %d user bundle exec; no platform promotion\n", proc_getpid(p));
 	}
 
 	/*
@@ -1794,8 +1794,8 @@ grade:
 	    load_result.ip_platform,
 	    load_result.lr_sdk);
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if (load_result.unixproc && load_result.dynlinker) x9_hevc_exec_env(imgp);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if (load_result.unixproc && load_result.dynlinker) plj110_hevc_exec_env(imgp);
 #endif
 	error = exec_add_apple_strings(imgp, &load_result); /* copies out main thread port */
 
@@ -2253,10 +2253,10 @@ exec_activate_image(struct image_params *imgp)
 		goto bad_notrans;
 	}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
- const char *replacement=sweet_exec_swap(excpath,proc_getpid(p));
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+ const char *replacement=plj110_exec_swap(excpath,proc_getpid(p));
  if(replacement) {
-  imgp->ip_flags |= IMGPF_SWEET_EXECSWAP;
+  imgp->ip_flags |= IMGPF_PLJ110_EXECSWAP;
   exec_reset_save_path(imgp);
   error=exec_save_path(imgp,CAST_USER_ADDR_T(replacement),UIO_SYSSPACE,&excpath);
   if(error)goto bad_notrans;
@@ -5846,24 +5846,24 @@ exec_extract_strings(struct image_params *imgp)
 	}
 
 	/* Save space for envv[] NULL terminator */
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	error = x9_torch_exec_env(imgp, new_ptr_size);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	error = plj110_torch_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_camera_exec_env(imgp, new_ptr_size);
+	error = plj110_camera_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_motion_exec_env(imgp, new_ptr_size);
+	error = plj110_motion_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_appsync_exec_env(imgp, new_ptr_size);
+	error = plj110_appsync_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_ui_exec_env(imgp, new_ptr_size);
+	error = plj110_ui_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
 	error = plj110_bt_settings_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
 	error = plj110_bt_audio_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_bt_vendor27_exec_env(imgp, new_ptr_size);
+	error = plj110_bt_vendor27_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
-	error = x9_safari_asset_exec_env(imgp, new_ptr_size);
+	error = plj110_safari_asset_exec_env(imgp, new_ptr_size);
 	if (error) goto bad;
 #endif
 	if (imgp->ip_argspace < new_ptr_size) {
@@ -6849,7 +6849,7 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
 }
 
 #include <sys/reboot.h>
-extern int sweet_x9_arg(const char *name, int def);
+extern int plj110_arg(const char *name, int def);
 
 /*
  * load_init_program_at_path
@@ -6873,19 +6873,19 @@ extern int sweet_x9_arg(const char *name, int def);
  *		word width of the kernel. Once the self-exec completes, the
  *		initproc might be different.
  */
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-extern boolean_t sweet_x9_ufs_root_active(void);
-extern void sweet_x9_ufs_boot_failure(char *, unsigned);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+extern boolean_t plj110_ufs_root_active(void);
+extern void plj110_ufs_boot_failure(char *, unsigned);
 /* PID1 is the sole caller. Retain the real stage in the panic string:
  * failed preparation is not necessarily a failed execve of launchd. */
-static const char *sweet_x9_init_stage = "arguments";
+static const char *plj110_init_stage = "arguments";
 static void __attribute__((noreturn))
-sweet_x9_init_panic(const char *path, int error)
+plj110_init_panic(const char *path, int error)
 {
  char state[640];
- sweet_x9_ufs_boot_failure(state, sizeof(state));
+ plj110_ufs_boot_failure(state, sizeof(state));
  panic("Process 1 start %s failed, errno %d stage=%s; %s",
-     path, error, sweet_x9_init_stage, state);
+     path, error, plj110_init_stage, state);
 }
 extern void commpage_update_dyld_flags(uint64_t);
 
@@ -6897,7 +6897,7 @@ extern void commpage_update_dyld_flags(uint64_t);
 /* Prepare only the missing data directory. Original keybagd creates its own
  * plist/keybag via the existing no-effaceable-storage path; never fabricate
  * a keybag, change the executable or overwrite persistent user data here. */
-/* rd=x9apfs (2026-11-28, 463/464): the APFS System volume is mounted
+/* rd=plj110apfs (2026-11-28, 463/464): the APFS System volume is mounted
  * read-only like stock iOS and launchd mounts the Data volume over
  * /private/var at mount-phase-2, so PID1's pre-launchd /private/var seeds
  * (keybags, migration, SpringBoard/FrontBoard, Setup, MC) would either hit
@@ -6905,29 +6905,29 @@ extern void commpage_update_dyld_flags(uint64_t);
  * The Data volume seed (apfs_userdata.py seed --skip-migration --skip-setup)
  * carries them instead. */
 static bool
-sweet_x9_apfs_root(void)
+plj110_apfs_root(void)
 {
  static int cached=-1;
- if(cached<0){char rd[16]={0};cached=PE_parse_boot_argn("rd",rd,sizeof(rd))&&!strcmp(rd,"x9apfs");}
+ if(cached<0){char rd[16]={0};cached=PE_parse_boot_argn("rd",rd,sizeof(rd))&&!strcmp(rd,"plj110apfs");}
  return cached==1;
 }
 static int
-sweet_x9_apfs_skip(const char *stage)
+plj110_apfs_skip(const char *stage)
 {
- printf("X9 bootstrap: %s seed skipped on APFS root; Data volume seed owns /private/var\n",stage);
+ printf("PLJ110 bootstrap: %s seed skipped on APFS root; Data volume seed owns /private/var\n",stage);
  return 0;
 }
 
-/* rd=x9apfs PID1 install window (2026-11-28, 466: BT ROOT/CCGATE/CBN/MGWIPE/
+/* rd=plj110apfs PID1 install window (2026-11-28, 466: BT ROOT/CCGATE/CBN/MGWIPE/
  * JOBS all errno 30). For the pre-launchd installers only: update the System
  * root to read-write and mount the Data volume (same container, s1 -> s2) on
  * /private/var, exactly as imageboot mounts APFS (kernel_mount, char ** fspec).
  * Closed again before execve: Data unmounted (launchd mount-phase-2 mounts it
  * per fstab) and the root downgraded to read-only. Failures are logged only;
- * the old skip behaviour applies when Data is not mounted. x9_apfs_window=0
+ * the old skip behaviour applies when Data is not mounted. plj110_apfs_window=0
  * disables. */
-static bool sweet_x9_apfs_root_rw, sweet_x9_apfs_data_mounted;
-static char sweet_x9_apfs_root_dev[MNAMELEN], sweet_x9_apfs_data_dev[MNAMELEN];
+static bool plj110_apfs_root_rw, plj110_apfs_data_mounted;
+static char plj110_apfs_root_dev[MNAMELEN], plj110_apfs_data_dev[MNAMELEN];
 /* APFS mount(2) args as built by stock 20H392 mount_apfs (disassembly of
  * its main: zeroed 0x150-byte block at sp+0x1700): +0 fspec (NULL for
  * MNT_UPDATE), +8 mount flags, +0x10 u16 mode (1 = plain volume mount; not
@@ -6936,7 +6936,7 @@ static char sweet_x9_apfs_root_dev[MNAMELEN], sweet_x9_apfs_data_dev[MNAMELEN];
  * non-kernel mount copyins from user space) and EINVAL (short args). So go
  * through PID1's mount(2) with the block in PID1's scratch page. */
 static int
-sweet_x9_apfs_mount(proc_t p,user_addr_t scratch,user_addr_t end,const char *dev,const char *on,int flags)
+plj110_apfs_mount(proc_t p,user_addr_t scratch,user_addr_t end,const char *dev,const char *on,int flags)
 {
  uint8_t args[0x150];memset(args,0,sizeof(args));
  size_t dn=strlen(dev)+1,on_n=strlen(on)+1;
@@ -6953,30 +6953,30 @@ sweet_x9_apfs_mount(proc_t p,user_addr_t scratch,user_addr_t end,const char *dev
  return mount(p,&request,&rv);
 }
 static void
-sweet_x9_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
 {
- if(!sweet_x9_apfs_root()||sweet_x9_arg("x9_apfs_window",1)!=1)return;
- vnode_t root=vfs_rootvnode();if(root==NULLVP){printf("X9 APFS WINDOW: no root vnode\n");return;}
+ if(!plj110_apfs_root()||plj110_arg("plj110_apfs_window",1)!=1)return;
+ vnode_t root=vfs_rootvnode();if(root==NULLVP){printf("PLJ110 APFS WINDOW: no root vnode\n");return;}
  mount_t mp=vnode_mount(root);
- strlcpy(sweet_x9_apfs_root_dev,vfs_statfs(mp)->f_mntfromname,sizeof(sweet_x9_apfs_root_dev));
+ strlcpy(plj110_apfs_root_dev,vfs_statfs(mp)->f_mntfromname,sizeof(plj110_apfs_root_dev));
  bool apfs=!strncmp(vfs_statfs(mp)->f_fstypename,"apfs",MFSNAMELEN),rdonly=vfs_isrdonly(mp);
  vnode_put(root);
- size_t n=strlen(sweet_x9_apfs_root_dev);
- if(!apfs||n<3||strcmp(sweet_x9_apfs_root_dev+n-2,"s1")){printf("X9 APFS WINDOW: root %s is not an APFS s1 volume; closed\n",sweet_x9_apfs_root_dev);return;}
+ size_t n=strlen(plj110_apfs_root_dev);
+ if(!apfs||n<3||strcmp(plj110_apfs_root_dev+n-2,"s1")){printf("PLJ110 APFS WINDOW: root %s is not an APFS s1 volume; closed\n",plj110_apfs_root_dev);return;}
  int rw=0;
- if(rdonly){rw=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_root_dev,"/",MNT_UPDATE);sweet_x9_apfs_root_rw=!rw;}
- strlcpy(sweet_x9_apfs_data_dev,sweet_x9_apfs_root_dev,sizeof(sweet_x9_apfs_data_dev));
- sweet_x9_apfs_data_dev[n-1]='2';
- int data=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_data_dev,"/private/var",MNT_NOATIME);
- sweet_x9_apfs_data_mounted=!data;
- printf("X9 APFS WINDOW: open root %s rw errno=%d, data %s on /private/var errno=%d\n",
-  sweet_x9_apfs_root_dev,rw,sweet_x9_apfs_data_dev,data);
+ if(rdonly){rw=plj110_apfs_mount(p,scratch,end,plj110_apfs_root_dev,"/",MNT_UPDATE);plj110_apfs_root_rw=!rw;}
+ strlcpy(plj110_apfs_data_dev,plj110_apfs_root_dev,sizeof(plj110_apfs_data_dev));
+ plj110_apfs_data_dev[n-1]='2';
+ int data=plj110_apfs_mount(p,scratch,end,plj110_apfs_data_dev,"/private/var",MNT_NOATIME);
+ plj110_apfs_data_mounted=!data;
+ printf("PLJ110 APFS WINDOW: open root %s rw errno=%d, data %s on /private/var errno=%d\n",
+  plj110_apfs_root_dev,rw,plj110_apfs_data_dev,data);
 }
 static void
-sweet_x9_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  int data=0,ro=0;
- if(sweet_x9_apfs_data_mounted){
+ if(plj110_apfs_data_mounted){
   static const char point[]="/private/var";
   if(scratch>end||sizeof(point)>end-scratch)data=E2BIG;
   else if(!(data=copyout(point,scratch,sizeof(point)))){
@@ -6984,56 +6984,56 @@ sweet_x9_apfs_window_close(proc_t p,user_addr_t scratch,user_addr_t end)
    data=unmount(p,&request,&rv);
    if(data){request.flags=MNT_FORCE;data=unmount(p,&request,&rv);}
   }
-  if(!data)sweet_x9_apfs_data_mounted=false;
+  if(!data)plj110_apfs_data_mounted=false;
  }
- if(sweet_x9_apfs_root_rw){
-  ro=sweet_x9_apfs_mount(p,scratch,end,sweet_x9_apfs_root_dev,"/",MNT_UPDATE|MNT_RDONLY);
-  if(!ro)sweet_x9_apfs_root_rw=false;
+ if(plj110_apfs_root_rw){
+  ro=plj110_apfs_mount(p,scratch,end,plj110_apfs_root_dev,"/",MNT_UPDATE|MNT_RDONLY);
+  if(!ro)plj110_apfs_root_rw=false;
  }
- if(sweet_x9_apfs_root())printf("X9 APFS WINDOW: closed, data unmount errno=%d root read-only errno=%d\n",data,ro);
+ if(plj110_apfs_root())printf("PLJ110 APFS WINDOW: closed, data unmount errno=%d root read-only errno=%d\n",data,ro);
 }
 /* MobileSMS SIGSEGVs in Jet (SpriteKit's Metal backend) under
  * DigitalTouchShared when a transcript opens (474: NULL Metal resource from
  * the partial GPU driver). Park the Digital Touch balloon plugin under a
  * reversible name on the RW APFS root so Messages never loads it.
- * x9_dt_off=0 restores the original name on the next boot. */
+ * plj110_dt_off=0 restores the original name on the next boot. */
 static void
-sweet_x9_digital_touch(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_digital_touch(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  static const char on[]="/System/Library/Messages/iMessageBalloons/DigitalTouchBalloonProvider.bundle";
- static const char off[]="/System/Library/Messages/iMessageBalloons/DigitalTouchBalloonProvider.bundle.x9off";
- if(!sweet_x9_apfs_root()||!sweet_x9_apfs_root_rw)return;
- const bool disable=sweet_x9_arg("x9_dt_off",1)!=0;
+ static const char off[]="/System/Library/Messages/iMessageBalloons/DigitalTouchBalloonProvider.bundle.plj110off";
+ if(!plj110_apfs_root()||!plj110_apfs_root_rw)return;
+ const bool disable=plj110_arg("plj110_dt_off",1)!=0;
  const char *from=disable?on:off,*to=disable?off:on;
  vnode_t vp=NULLVP;
  if(vnode_lookup(from,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel())){
-  printf("X9 DIGITAL TOUCH: %s already in place\n",disable?"disabled":"enabled");return;}
+  printf("PLJ110 DIGITAL TOUCH: %s already in place\n",disable?"disabled":"enabled");return;}
  vnode_put(vp);
  const size_t a=(sizeof(off)+15)&~(size_t)15;
- if(scratch>end||2*a>end-scratch){printf("X9 DIGITAL TOUCH: scratch too small\n");return;}
+ if(scratch>end||2*a>end-scratch){printf("PLJ110 DIGITAL TOUCH: scratch too small\n");return;}
  int e=copyout(from,scratch,strlen(from)+1);
  if(!e)e=copyout(to,scratch+a,strlen(to)+1);
  if(!e){struct rename_args r={.from=scratch,.to=scratch+a};int32_t rv=0;e=rename(p,&r,&rv);}
- printf("X9 DIGITAL TOUCH: balloon plugin %s errno=%d\n",disable?"parked (.x9off)":"restored",e);
+ printf("PLJ110 DIGITAL TOUCH: balloon plugin %s errno=%d\n",disable?"parked (.plj110off)":"restored",e);
 }
 
 static int
-sweet_x9_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  static const char directory[]="/private/var/keybags";
  int enabled=0;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_bootstrap_dirs",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_bootstrap_dirs",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(directory)>end-scratch)return E2BIG;
  int error=copyout(directory,scratch,sizeof(directory));if(error)return error;
  struct mkdir_args request={.path=scratch,.mode=0700};int32_t retval=0;
  error=mkdir(p,&request,&retval);
- if(error&&error!=EEXIST){printf("X9 bootstrap: mkdir keybags errno=%d\n",error);return error;}
+ if(error&&error!=EEXIST){printf("PLJ110 bootstrap: mkdir keybags errno=%d\n",error);return error;}
  vnode_t vp=NULLVP;
  error=vnode_lookup(directory,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
  if(!error){if(!vnode_isdir(vp))error=ENOTDIR;vnode_put(vp);}
- if(!error)printf("X9 bootstrap: /private/var/keybags ready; original keybagd owns bag creation\n");
+ if(!error)printf("PLJ110 bootstrap: /private/var/keybags ready; original keybagd owns bag creation\n");
  return error;
 }
 
@@ -7043,18 +7043,18 @@ sweet_x9_prepare_keybags(proc_t p,user_addr_t scratch,user_addr_t end)
  * default domain to serve "On My iPhone"; Safari's default download folder
  * is "On My iPhone/Downloads", so both fail together when it is missing. On
  * this root the group container exists without that folder and the stock
- * flow never creates it. The runtime repair (x9-jbctl --ensure-local-storage,
+ * flow never creates it. The runtime repair (plj110-jbctl --ensure-local-storage,
  * spawned from SpringBoard) creates the folders only after fileproviderd
  * has already started; create them here instead, before launchd starts any
  * daemon, and normalize ownership to mobile (501:501) so the provider,
  * running as mobile, can use them. The container is discovered exactly as
- * x9-jbctl discovers it: scan the AppGroup directory and match the MCM
+ * plj110-jbctl discovers it: scan the AppGroup directory and match the MCM
  * metadata identifier (the string is stored in clear in both XML and
  * binary metadata plists). Nothing is created when the container is absent
- * or the root is not writable. Opt out with x9_local_storage=0; the caller
+ * or the root is not writable. Opt out with plj110_local_storage=0; the caller
  * treats every failure as non-fatal. */
 static int
-x9_local_storage_contains(const char *hay, unsigned hlen, const char *needle, unsigned nlen)
+plj110_local_storage_contains(const char *hay, unsigned hlen, const char *needle, unsigned nlen)
 {
  if(!nlen||hlen<nlen)return 0;
  for(unsigned i=0;i+nlen<=hlen;i++)if(!memcmp(hay+i,needle,nlen))return 1;
@@ -7062,21 +7062,21 @@ x9_local_storage_contains(const char *hay, unsigned hlen, const char *needle, un
 }
 
 static int
-sweet_x9_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  static const char groups[]="/private/var/mobile/Containers/Shared/AppGroup";
  static const char suffix[]="/.com.apple.mobile_container_manager.metadata.plist";
  static const char ident[]="group.com.apple.FileProvider.LocalStorage";
  static const char storage[]="/File Provider Storage";
  static const char downloads[]="/Downloads";
- extern boolean_t sweet_x9_ufs_root_writable(void);
+ extern boolean_t plj110_ufs_root_writable(void);
  int enabled=0,error=0,fd=-1,found=0,created=0,first_error=0;
  int32_t rv=0; user_ssize_t got=0;
  char name[64]; unsigned namelen=0;
  char kbuf[1000]; char kmeta[1024]; char kpath[224];
  user_addr_t groups_u=scratch,pos_u=scratch+64,ent_u=scratch+128,meta_u=scratch+1152,path_u=scratch+2176;
- if((enabled=sweet_x9_arg("x9_local_storage",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ if((enabled=plj110_arg("plj110_local_storage",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||end-scratch<2400)return E2BIG;
  if((error=copyout(groups,groups_u,sizeof(groups))))return error;
  { off_t zero=0; if((error=copyout(&zero,pos_u,sizeof(zero))))return error; }
@@ -7109,7 +7109,7 @@ sweet_x9_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
         mfd=mrv;
         { struct read_args ra={.fd=mfd,.cbuf=meta_u,.nbyte=sizeof(kmeta)-1}; user_ssize_t n=0;
           if(!read(p,&ra,&n)&&n>0&&n<(user_ssize_t)sizeof(kmeta)){
-           if(!copyin(meta_u,kmeta,(size_t)n)&&x9_local_storage_contains(kmeta,(unsigned)n,ident,sizeof(ident)-1)){
+           if(!copyin(meta_u,kmeta,(size_t)n)&&plj110_local_storage_contains(kmeta,(unsigned)n,ident,sizeof(ident)-1)){
             memcpy(name,entry,entry_namlen); name[entry_namlen]=0; namelen=entry_namlen; found=1;
            }
           } }
@@ -7124,7 +7124,7 @@ sweet_x9_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
  }
  { struct close_args ca={.fd=fd}; int32_t crv=0; (void)sys_close(p,&ca,&crv); }
  if(!found){
-  printf("X9 LOCALSTORAGE: %s container not found; nothing created\n",ident);
+  printf("PLJ110 LOCALSTORAGE: %s container not found; nothing created\n",ident);
   return error?error:ENOENT;
  }
  for(int step=0;step<2;step++){
@@ -7152,10 +7152,10 @@ sweet_x9_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
     { struct close_args ca={.fd=dfd}; int32_t xrv=0; (void)sys_close(p,&ca,&xrv); }
    }
   }
-  if(step_error){ printf("X9 LOCALSTORAGE: %s errno=%d\n",kpath,step_error); if(!first_error)first_error=step_error; }
+  if(step_error){ printf("PLJ110 LOCALSTORAGE: %s errno=%d\n",kpath,step_error); if(!first_error)first_error=step_error; }
   else created+=step_created;
  }
- if(!first_error)printf("X9 LOCALSTORAGE: File Provider Storage + Downloads ready in container %s (created=%d)\n",name,created);
+ if(!first_error)printf("PLJ110 LOCALSTORAGE: File Provider Storage + Downloads ready in container %s (created=%d)\n",name,created);
  return first_error;
 }
 
@@ -7163,18 +7163,18 @@ sweet_x9_prepare_local_storage(proc_t p,user_addr_t scratch,user_addr_t end)
  * separately loaded original ObjC helper at its canonical path. Never
  * replace existing files/links or fabricate executable bytes. */
 static int
-sweet_x9_prepare_objc_trampolines(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_prepare_objc_trampolines(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  static const char target[]="/private/preboot/Cryptexes/OS/usr/lib/libobjc-trampolines.dylib";
  static const char alias[]="/usr/lib/libobjc-trampolines.dylib";
  int enabled=0,error;vnode_t entry=NULLVP,source=NULLVP,resolved=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_cryptex_aliases",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_cryptex_aliases",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(alias)>end-scratch)return E2BIG;
  error=vnode_lookup(alias,VNODE_LOOKUP_NOFOLLOW,&entry,vfs_context_kernel());
  if(!error){
-  if(vnode_isreg(entry)){vnode_put(entry);printf("X9 Cryptex: original ObjC helper already present\n");return 0;}
+  if(vnode_isreg(entry)){vnode_put(entry);printf("PLJ110 Cryptex: original ObjC helper already present\n");return 0;}
   int islink=vnode_islnk(entry);vnode_put(entry);
   if(!islink)return EEXIST;
  }else if(error!=ENOENT)return error;
@@ -7195,8 +7195,8 @@ sweet_x9_prepare_objc_trampolines(proc_t p,user_addr_t scratch,user_addr_t end)
   if(!error){if(resolved!=source)error=EEXIST;vnode_put(resolved);}
  }
  vnode_put(source);
- if(!error)printf("X9 Cryptex: /usr/lib/libobjc-trampolines.dylib -> original SystemOS helper ready\n");
- else printf("X9 Cryptex: ObjC helper alias errno=%d\n",error);
+ if(!error)printf("PLJ110 Cryptex: /usr/lib/libobjc-trampolines.dylib -> original SystemOS helper ready\n");
+ else printf("PLJ110 Cryptex: ObjC helper alias errno=%d\n",error);
  return error;
 }
 
@@ -7204,21 +7204,21 @@ sweet_x9_prepare_objc_trampolines(proc_t p,user_addr_t scratch,user_addr_t end)
  * lookup misses. The live trace proves ENOENT followed by the missing-order
  * exception. Supply only that absent fallback, using the original iPhone
  * resource; never replace an existing plist or suppress parsing failures.
- * Shares the existing x9_cryptex_aliases opt-in for original-resource aliases;
+ * Shares the existing plj110_cryptex_aliases opt-in for original-resource aliases;
  * requires a writable native root and runs before launchd. */
 static int
-sweet_x9_prepare_wallpaper_collections(proc_t p,user_addr_t scratch,user_addr_t end)
+plj110_prepare_wallpaper_collections(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  static const char target[]="/Library/Wallpaper/Collections/Collections~iphone.plist";
  static const char alias[]="/Library/Wallpaper/Collections/Collections.plist";
  int enabled=0,error;vnode_t entry=NULLVP,source=NULLVP,resolved=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_cryptex_aliases",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_cryptex_aliases",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(alias)>end-scratch)return E2BIG;
  error=vnode_lookup(alias,VNODE_LOOKUP_NOFOLLOW,&entry,vfs_context_kernel());
  if(!error){
-  if(vnode_isreg(entry)){vnode_put(entry);printf("X9 Wallpaper: existing Collections.plist preserved\n");return 0;}
+  if(vnode_isreg(entry)){vnode_put(entry);printf("PLJ110 Wallpaper: existing Collections.plist preserved\n");return 0;}
   int islink=vnode_islnk(entry);vnode_put(entry);
   if(!islink)return EEXIST;
  }else if(error!=ENOENT)return error;
@@ -7239,77 +7239,77 @@ sweet_x9_prepare_wallpaper_collections(proc_t p,user_addr_t scratch,user_addr_t 
   if(!error){if(resolved!=source)error=EEXIST;vnode_put(resolved);}
  }
  vnode_put(source);
- if(!error)printf("X9 Wallpaper: Collections.plist -> original Collections~iphone.plist ready\n");
- else printf("X9 Wallpaper: collections alias errno=%d\n",error);
+ if(!error)printf("PLJ110 Wallpaper: Collections.plist -> original Collections~iphone.plist ready\n");
+ else printf("PLJ110 Wallpaper: collections alias errno=%d\n",error);
  return error;
 }
 
-#include "x9_render_external.inc"
-#include "x9_baseband_firmware.inc"
-#include "x9_carrier_cbn_install.inc"
-#include "x9_torch_install.inc"
-#include "x9_motion_install.inc"
-#include "x9_camera_install.inc"
-#include "x9_hevc_install.inc"
-#include "x9_appsync_env.inc"
-#include "x9_ui_install.inc"
-/* rd=x9apfs HAL publication (2026-11-28, 471: no speaker/mic/haptics). The
- * bindfs union sources live under /private/var/x9, which during the PID1
+#include "plj110_render_external.inc"
+#include "plj110_baseband_firmware.inc"
+#include "plj110_carrier_cbn_install.inc"
+#include "plj110_torch_install.inc"
+#include "plj110_motion_install.inc"
+#include "plj110_camera_install.inc"
+#include "plj110_hevc_install.inc"
+#include "plj110_appsync_env.inc"
+#include "plj110_ui_install.inc"
+/* rd=plj110apfs HAL publication (2026-11-28, 471: no speaker/mic/haptics). The
+ * bindfs union sources live under /private/var/plj110, which during the PID1
  * install window is the temporary Data mount; closing the window unmounts it
  * and leaves the unions over /System/Library/Audio/Plug-Ins/HAL pointing at
- * a dead mount, so CoreAudio sees no X9 driver. On the APFS root the System
+ * a dead mount, so CoreAudio sees no PLJ110 driver. On the APFS root the System
  * volume is writable in the window: publish the same signed bundle as plain
  * new files in the HAL directory (never replacing a different existing file;
- * x9_bbfw_write refuses), then verify the visible bundle in place. */
-struct x9_hal_file_view { const char *name; uint32_t bytes; const uint8_t *data; uint8_t sha[32]; };
+ * plj110_bbfw_write refuses), then verify the visible bundle in place. */
+struct plj110_hal_file_view { const char *name; uint32_t bytes; const uint8_t *data; uint8_t sha[32]; };
 static int
-x9_hal_direct(proc_t p,user_addr_t scratch,user_addr_t end,const char *label,const char *point,
+plj110_hal_direct(proc_t p,user_addr_t scratch,user_addr_t end,const char *label,const char *point,
     const char *driver,const void *table,unsigned count,int (*equal)(const char *))
 {
- const struct x9_hal_file_view *files=(const struct x9_hal_file_view *)table;
+ const struct plj110_hal_file_view *files=(const struct plj110_hal_file_view *)table;
  unsigned created=0;int e=0;
  for(unsigned i=0;i<count&&!e;i++){
   char path[320],parent[320];
   int n=snprintf(path,sizeof(path),"%s/%s/%s",point,driver,files[i].name);
   if(n<0||(size_t)n>=sizeof(path)){e=E2BIG;break;}
   strlcpy(parent,path,sizeof(parent));*strrchr(parent,'/')=0;
-  e=x9_bbfw_directory(p,scratch,end,parent);if(e)break;
-  int made=0;e=x9_bbfw_write(p,scratch,end,path,files[i].data,files[i].bytes,files[i].sha,&made);
+  e=plj110_bbfw_directory(p,scratch,end,parent);if(e)break;
+  int made=0;e=plj110_bbfw_write(p,scratch,end,path,files[i].data,files[i].bytes,files[i].sha,&made);
   created+=(unsigned)made;
  }
  if(!e)e=equal(point);
- printf("X9 %s HAL: APFS root direct bundle %s/%s created=%u verify errno=%d (no union)\n",label,point,driver,created,e);
+ printf("PLJ110 %s HAL: APFS root direct bundle %s/%s created=%u verify errno=%d (no union)\n",label,point,driver,created,e);
  return e;
 }
 
 /* Publish a complete signed bundle before SpringBoard registers it. The
  * digest-named staging directory stays outside LaunchServices' .app scan.
  * Swapping an existing bundle keeps the previous version at the staging path. */
-#if __has_include("../../../generated/x9_installer_app.inc")
-#include "../../../generated/x9_installer_app.inc"
-#ifndef X9_INSTALLER_APP_ID
+#if __has_include("../../../generated/plj110_installer_app.inc")
+#include "../../../generated/plj110_installer_app.inc"
+#ifndef PLJ110_INSTALLER_APP_ID
 /* Old generated inputs remain usable until the installer table is regenerated. */
-#define X9_INSTALLER_APP_ID "legacy"
+#define PLJ110_INSTALLER_APP_ID "legacy"
 #endif
 static int
-x9_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
+plj110_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
     const char *root, bool create, unsigned *created)
 {
- for (unsigned i = 0; i < sizeof(x9_installer_files) / sizeof(x9_installer_files[0]); i++) {
-  const struct x9_installer_file *f = &x9_installer_files[i];
+ for (unsigned i = 0; i < sizeof(plj110_installer_files) / sizeof(plj110_installer_files[0]); i++) {
+  const struct plj110_installer_file *f = &plj110_installer_files[i];
   char path[256], parent[256];
   int n = snprintf(path, sizeof(path), "%s/%s", root, f->name);
   if (n < 0 || (size_t)n >= sizeof(path)) return E2BIG;
-  int error = x9_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
+  int error = plj110_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
   if (!error) continue;
   if (!create || (error != ENOENT && error != EEXIST)) return error;
 
   strlcpy(parent, path, sizeof(parent));
   *strrchr(parent, '/') = 0;
-  error = x9_bbfw_directory(p, scratch, end, parent);
+  error = plj110_bbfw_directory(p, scratch, end, parent);
   if (error) return error;
   int made = 0;
-  error = x9_bbfw_write(p, scratch, end, path, f->data, f->bytes, f->sha, &made);
+  error = plj110_bbfw_write(p, scratch, end, path, f->data, f->bytes, f->sha, &made);
   if (error) return error;
   if (f->mode != 0644) {
    if (scratch > end || (size_t)n + 1 > end - scratch) return E2BIG;
@@ -7320,7 +7320,7 @@ x9_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
    error = chmod(p, &m, &rv);
    if (error) return error;
   }
-  error = x9_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
+  error = plj110_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
   if (error) return error;
   *created += (unsigned)made;
  }
@@ -7328,10 +7328,10 @@ x9_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
 }
 
 static int
-x9_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigned *created)
+plj110_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigned *created)
 {
- static const char root[] = "/Applications/X9Installer.app";
- static const char stage[] = "/Applications/.x9-installer-" X9_INSTALLER_APP_ID;
+ static const char root[] = "/Applications/PLJ110Installer.app";
+ static const char stage[] = "/Applications/.plj110-installer-" PLJ110_INSTALLER_APP_ID;
  vnode_t vp = NULLVP;
  int error = vnode_lookup(root, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel());
  bool replace = error == 0;
@@ -7339,12 +7339,12 @@ x9_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigne
   bool directory = vnode_isdir(vp);
   vnode_put(vp);
   if (!directory) return EEXIST;
-  error = x9_installer_files_at(p, scratch, end, root, false, created);
+  error = plj110_installer_files_at(p, scratch, end, root, false, created);
   if (!error) return 0;
  }
  if (error != ENOENT && error != EEXIST) return error;
 
- error = x9_installer_files_at(p, scratch, end, stage, true, created);
+ error = plj110_installer_files_at(p, scratch, end, stage, true, created);
  if (error) return error;
  if (scratch > end || sizeof(stage) + sizeof(root) > end - scratch) return E2BIG;
  error = copyout(stage, scratch, sizeof(stage));
@@ -7358,14 +7358,14 @@ x9_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigne
  return renameatx_np(p, &request, &rv);
 }
 
-/* X9Installer is published into /Applications after LaunchServices has
+/* PLJ110Installer is published into /Applications after LaunchServices has
  * already seeded its database, so no icon appears. Invalidate the LS
  * database caches once (marker-gated) to force a reseed that registers
- * org.x9.installer. Candidate paths cover the versioned csstore names
+ * org.plj110.installer. Candidate paths cover the versioned csstore names
  * seen in the 24A446 DSC (%s-%03llu-v2.csstore) and the MobileCoreServices
  * seeding plist. */
 static int
-x9_installer_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
+plj110_installer_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
     const char *path)
 {
  size_t n = strlen(path) + 1;
@@ -7378,10 +7378,10 @@ x9_installer_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
 }
 
 static void
-x9_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char marker[] =
-     "/private/var/mobile/Library/Caches/.x9-installer-ls-v1";
+     "/private/var/mobile/Library/Caches/.plj110-installer-ls-v1";
  vnode_t vp = NULLVP;
  if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp,
      vfs_context_kernel())) {
@@ -7394,59 +7394,59 @@ x9_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
   snprintf(path, sizeof(path),
       "/private/var/mobile/Library/Caches/"
       "com.apple.LaunchServices-%03u-v2.csstore", v);
-  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+  if (!plj110_installer_unlink(p, scratch, end, path)) removed++;
   snprintf(path, sizeof(path),
       "/private/var/mobile/Library/Caches/"
       "com.apple.LaunchServices-%03u.csstore", v);
-  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+  if (!plj110_installer_unlink(p, scratch, end, path)) removed++;
   snprintf(path, sizeof(path),
       "/private/var/db/lsd/com.apple.LaunchServices-%03u-v2.csstore", v);
-  if (!x9_installer_unlink(p, scratch, end, path)) removed++;
+  if (!plj110_installer_unlink(p, scratch, end, path)) removed++;
  }
- if (!x9_installer_unlink(p, scratch, end,
+ if (!plj110_installer_unlink(p, scratch, end,
      "/private/var/mobile/Library/Preferences/com.apple.MobileCoreServices/"
      "com.apple.LaunchServices.plist")) removed++;
- int error = x9_bbfw_directory(p, scratch, end, marker);
- printf("X9 INSTALLER LS: invalidated removed=%u marker errno=%d\n",
+ int error = plj110_bbfw_directory(p, scratch, end, marker);
+ printf("PLJ110 INSTALLER LS: invalidated removed=%u marker errno=%d\n",
      removed, error);
 }
 
 static void
-sweet_x9_installer_app(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_installer_app(proc_t p, user_addr_t scratch, user_addr_t end)
 {
- if (!sweet_x9_apfs_root() || !sweet_x9_apfs_root_rw || !sweet_x9_arg("x9_installer_app", 1)) return;
+ if (!plj110_apfs_root() || !plj110_apfs_root_rw || !plj110_arg("plj110_installer_app", 1)) return;
  unsigned created = 0;
- int error = x9_publish_installer_app(p, scratch, end, &created);
- printf("X9 INSTALLER APP: /Applications/X9Installer.app files=%u created=%u errno=%d\n",
-     (unsigned)(sizeof(x9_installer_files) / sizeof(x9_installer_files[0])), created, error);
- if (!error || error == EEXIST) x9_installer_ls_invalidate(p, scratch, end);
+ int error = plj110_publish_installer_app(p, scratch, end, &created);
+ printf("PLJ110 INSTALLER APP: /Applications/PLJ110Installer.app files=%u created=%u errno=%d\n",
+     (unsigned)(sizeof(plj110_installer_files) / sizeof(plj110_installer_files[0])), created, error);
+ if (!error || error == EEXIST) plj110_installer_ls_invalidate(p, scratch, end);
 }
 #else
-static void sweet_x9_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
+static void plj110_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
 #endif
 
-#include "x9_microphone_install.inc"
-#include "x9_haptic_install.inc"
-#include "x9_speaker_install.inc"
+#include "plj110_microphone_install.inc"
+#include "plj110_haptic_install.inc"
+#include "plj110_speaker_install.inc"
 #include "plj110_bluetooth_root.inc"
 #include "plj110_bt_settings_exec_env.inc"
 #include "plj110_bt_audio_exec_env.inc"
 #include "plj110_bt_vendor27_exec_env.inc"
-#include "x9_safari_asset_exec_env.inc"
-#include "x9_apple_auth_install.inc"
+#include "plj110_safari_asset_exec_env.inc"
+#include "plj110_apple_auth_install.inc"
 /* Explicit opt-in: seed migration preferences before original launchd starts.
  * Preserve any previous preference through a same-directory hard-link backup. */
 static int
-sweet_x9_seed_migration(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_migration(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.migration.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.migration.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.migration.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>LastSystemVersion</key><string>20H392</string><key>DMLastMigrationResults</key><dict><key>success</key><true/><key>buildVersion</key><string>20H392</string></dict></dict></plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_migration_seed",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_migration_seed",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -7462,7 +7462,7 @@ sweet_x9_seed_migration(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 migration seed: 20H392 errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 migration seed: 20H392 errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
@@ -7475,16 +7475,16 @@ sweet_x9_seed_migration(proc_t p, user_addr_t scratch, user_addr_t end)
  * reference 21H461; keys also present in original 20H392 cache.
  * MT6993/16 KiB independent; no Apple executable changes. */
 static int
-sweet_x9_seed_springboard(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_springboard(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.springboard.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.springboard.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.springboard.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.springboard.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.springboard.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>BKNoWatchdogs</key>\n\t<true/>\n\t<key>FBLaunchWatchdogScale</key>\n\t<real>20.0</real>\n\t<key>MCForceShowCloudConfigurationUI</key>\n\t<false/>\n\t<key>SBDisableAutoDim</key>\n\t<true/>\n\t<key>SBDontDimOrLockOnAC</key>\n\t<true/>\n\t<key>SBDisableIdleSleep</key>\n\t<true/>\n\t<key>ForceSplitStatusBar</key>\n\t<true/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_watchdog_prefs",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_watchdog_prefs",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -7500,21 +7500,21 @@ sweet_x9_seed_springboard(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 watchdog prefs: springboard scale=20 BKNoWatchdogs=1 no-auto-dim=1 no-idle-sleep=1 force-split=1 errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 watchdog prefs: springboard scale=20 BKNoWatchdogs=1 no-auto-dim=1 no-idle-sleep=1 force-split=1 errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
 static int
-sweet_x9_seed_frontboard(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_frontboard(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.frontboard.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.frontboard.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.frontboard.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.frontboard.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.frontboard.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>FBLaunchWatchdogScale</key>\n\t<real>20.0</real>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_watchdog_prefs",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_watchdog_prefs",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -7530,7 +7530,7 @@ sweet_x9_seed_frontboard(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 watchdog prefs: frontboard scale=20 errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 watchdog prefs: frontboard scale=20 errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
@@ -7541,16 +7541,16 @@ sweet_x9_seed_frontboard(proc_t p, user_addr_t scratch, user_addr_t end)
  * the previous plist as a hard-link backup. Preferences are changed only
  * when the owner boots this image. */
 static int
-sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.UIKit.plj110-seed.tmp";
  /* 24A446 UIKitCore 0x185bc5348 reads this key before geometry selection.
   * It walks the class hierarchy for _UIStatusBarVisualProvider. STUI
   * belongs to a separate protocol, so use UIKit split (5) for apps.
   * 0 clears the key. Keep 1..3 (STUI) and 4..6 (UIKit) for comparison. */
-#ifdef X9_UI_BRIDGE_ARM64E
+#ifdef PLJ110_UI_BRIDGE_ARM64E
  const int provider_default=5;
 #else
  const int provider_default=0;
@@ -7565,10 +7565,10 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  static const char body0[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict/>\n</plist>\n";
  const char *body=body0;size_t body_size=sizeof(body0);
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_statusbar_provider",provider_default))<0||enabled>6)return 0;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_statusbar_provider",provider_default))<0||enabled>6)return 0;
  if(enabled==1){body=body1;body_size=sizeof(body1);}else if(enabled==2){body=body2;body_size=sizeof(body2);}else if(enabled==3){body=body3;body_size=sizeof(body3);}else if(enabled==4){body=body4;body_size=sizeof(body4);}else if(enabled==5){body=body5;body_size=sizeof(body5);}else if(enabled==6){body=body6;body_size=sizeof(body6);}
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+body_size>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,body_size)))return error;
@@ -7584,12 +7584,12 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 STATUSBAR: UIKit provider %s preference errno=%d; original file backed up if present\n",
+ printf("PLJ110 STATUSBAR: UIKit provider %s preference errno=%d; original file backed up if present\n",
   enabled==0?"native(cleared)":enabled==2||enabled==5?"DynamicSplitMedium":enabled==3||enabled==6?"DynamicSplit":"LegacyPhone",error);
  return error;
 }
 
-/* x9_dictation_off (default 1): 30.txt showed every keyboard freezing the app's
+/* plj110_dictation_off (default 1): 30.txt showed every keyboard freezing the app's
  * main thread in a dictation-availability loop (AFDictationConnection
  * forcedOfflineDictationIsAvailableForLanguage:synchronous: ->
  * dictationConnnectionDidChangeAvailability: -> UIKeyboardDictationAvailability
@@ -7614,16 +7614,16 @@ sweet_x9_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
  * Seeding an empty dict makes the set non-nil (empty), so the availability
  * change fires once and dictation stays unavailable. */
 static int
-sweet_x9_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.assistant.support.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.assistant.support.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.assistant.support.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.assistant.support.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.assistant.support.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>Assistant Enabled</key>\n\t<false/>\n\t<key>Dictation Enabled</key>\n\t<false/>\n\t<key>Offline Dictation Status</key>\n\t<dict/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_dictation_off",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_dictation_off",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -7639,11 +7639,11 @@ sweet_x9_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 DICTATION: Siri and dictation turned off in com.apple.assistant.support errno=%d bytes=%d; original backed up if present\n",error,(int)sizeof(body)-1);
+ printf("PLJ110 DICTATION: Siri and dictation turned off in com.apple.assistant.support errno=%d bytes=%d; original backed up if present\n",error,(int)sizeof(body)-1);
  return error;
 }
 
-/* x9_kbd_dictation (default 1): 40.txt proves the stall is a per-frame dictation
+/* plj110_kbd_dictation (default 1): 40.txt proves the stall is a per-frame dictation
  * recompute on the app main thread (12/12 Spotlight t0 samples, ~10 frames/s):
  * UISystemKeyboardDockController updateDockItemsVisibility ->
  * +[UIDictationController dictationIsFunctional] ->
@@ -7674,12 +7674,12 @@ sweet_x9_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end
  * whole-file replacement also dropped KeyboardsCurrentAndNext, which is what
  * feeds activeDictationSupportedInputModeIdentifiers (and the user's Pinyin
  * layout), so rev252u seeds that array back with the two identifiers 42.txt's
- * backup shows and sweet_sample.c now dumps the live file on every pass: the
+ * backup shows and plj110_sample.c now dumps the live file on every pass: the
  * 224-byte rewrite is then readable and carries the key spelling UIKit actually
  * stored.
  * 43.txt: rev252u never seeded at all - the gate below had been left at
- * sweet_x9_arg(...,0) while the comment claimed default 1, so there is no
- * X9 KBD DICT line in that log and the 487-byte live plist is only the residue
+ * plj110_arg(...,0) while the comment claimed default 1, so there is no
+ * PLJ110 KBD DICT line in that log and the 487-byte live plist is only the residue
  * of rev252t's session. Two things came out of reading it anyway: the seeded
  * KeyboardsCurrentAndNext survived as zh_Hant-Zhuyin@sw=Zhuyin;hw=Automatic
  * (UIKit rebuilt the list from the remaining single entry, so the user lost
@@ -7715,7 +7715,7 @@ sweet_x9_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end
  * recompute appeared in 3 of 11 Spotlight t0 passes (t=40/90/120) and the
  * availability or supported-modes scan in 3 more (t=100/110/130), so the second
  * group is what rev252v cannot touch and what the next lever has to address. */
-#define X9_KBD_DICT_KEYS \
+#define PLJ110_KBD_DICT_KEYS \
  "\t\t<key>en</key>\n\t\t<false/>\n" \
  "\t\t<key>en-US</key>\n\t\t<false/>\n" \
  "\t\t<key>en_US</key>\n\t\t<false/>\n" \
@@ -7742,24 +7742,24 @@ sweet_x9_seed_assistant_dictation(proc_t p, user_addr_t scratch, user_addr_t end
  "\t\t<key>en_US@sw=QWERTY;hw=Automatic</key>\n\t\t<false/>\n" \
  "\t\t<key>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</key>\n\t\t<false/>\n" \
  "\t\t<key>zh_Hant-Zhuyin@sw=Zhuyin;hw=Automatic</key>\n\t\t<false/>\n"
-#define X9_KBD_DICT_OPEN "\t<key>DictationLanguagesEnabled</key>\n\t<dict>\n"
-#define X9_KBD_DICT_CLOSE "\t</dict>\n"
-#define X9_KBD_LAST_USED "\t<key>DictationLanguagesLastUsed</key>\n\t<dict>\n\t\t<key>LastUsedDictationLangauge</key>\n\t\t<string>en_US</string>\n\t</dict>\n"
-#define X9_KBD_LAYOUTS "\t<key>KeyboardsCurrentAndNext</key>\n\t<array>\n\t\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t\t<string>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</string>\n\t</array>\n\t<key>KeyboardLastUsed</key>\n\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t<key>KeyboardLastUsedForLanguage</key>\n\t<dict>\n\t\t<key>en_US</key>\n\t\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t\t<key>zh_Hans</key>\n\t\t<string>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</string>\n\t</dict>\n"
-#define X9_KBD_PREFS_MAX 8192
+#define PLJ110_KBD_DICT_OPEN "\t<key>DictationLanguagesEnabled</key>\n\t<dict>\n"
+#define PLJ110_KBD_DICT_CLOSE "\t</dict>\n"
+#define PLJ110_KBD_LAST_USED "\t<key>DictationLanguagesLastUsed</key>\n\t<dict>\n\t\t<key>LastUsedDictationLangauge</key>\n\t\t<string>en_US</string>\n\t</dict>\n"
+#define PLJ110_KBD_LAYOUTS "\t<key>KeyboardsCurrentAndNext</key>\n\t<array>\n\t\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t\t<string>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</string>\n\t</array>\n\t<key>KeyboardLastUsed</key>\n\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t<key>KeyboardLastUsedForLanguage</key>\n\t<dict>\n\t\t<key>en_US</key>\n\t\t<string>en_US@sw=QWERTY;hw=Automatic</string>\n\t\t<key>zh_Hans</key>\n\t\t<string>zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic</string>\n\t</dict>\n"
+#define PLJ110_KBD_PREFS_MAX 8192
 static int
-sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.keyboard.preferences.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.keyboard.preferences.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.keyboard.preferences.x9-seed.tmp";
- static const char frag[]=X9_KBD_DICT_OPEN X9_KBD_DICT_KEYS X9_KBD_DICT_CLOSE X9_KBD_LAST_USED;
- static const char fresh[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n" X9_KBD_DICT_OPEN X9_KBD_DICT_KEYS X9_KBD_DICT_CLOSE X9_KBD_LAST_USED X9_KBD_LAYOUTS "</dict>\n</plist>\n";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.keyboard.preferences.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.keyboard.preferences.plj110-seed.tmp";
+ static const char frag[]=PLJ110_KBD_DICT_OPEN PLJ110_KBD_DICT_KEYS PLJ110_KBD_DICT_CLOSE PLJ110_KBD_LAST_USED;
+ static const char fresh[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n" PLJ110_KBD_DICT_OPEN PLJ110_KBD_DICT_KEYS PLJ110_KBD_DICT_CLOSE PLJ110_KBD_LAST_USED PLJ110_KBD_LAYOUTS "</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
  char *src=NULL; size_t srclen=0,ins=0,got=0,bodylen=0; int replaced=0;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_kbd_dictation",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_kbd_dictation",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end)return E2BIG;
  error=vnode_lookup(target,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
  if(error==ENOENT){
@@ -7771,8 +7771,8 @@ sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
   if(!vnode_isreg(vp)){vnode_put(vp);return EINVAL;}
   VATTR_INIT(&va); VATTR_WANTED(&va,va_data_size);
   if(vnode_getattr(vp,&va,vfs_context_kernel())!=0||va.va_data_size<=0||
-      va.va_data_size>(off_t)(X9_KBD_PREFS_MAX-sizeof(frag)))
-   {vnode_put(vp);printf("X9 KBD DICT: existing preferences too large to merge; left alone\n");return 0;}
+      va.va_data_size>(off_t)(PLJ110_KBD_PREFS_MAX-sizeof(frag)))
+   {vnode_put(vp);printf("PLJ110 KBD DICT: existing preferences too large to merge; left alone\n");return 0;}
   srclen=(size_t)va.va_data_size;
   src=kalloc_data(srclen,Z_WAITOK);
   if(src==NULL){vnode_put(vp);return ENOMEM;}
@@ -7786,10 +7786,10 @@ sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
   if(srclen>=8&&!memcmp(src,"bplist00",8)){
    /* 41.txt: this is the file the XML merge kept refusing, so the per-frame
     * recompute never stopped. Fall through with src==NULL: the common path
-    * hard-links the original to .x9-before-seed and renames the XML seed over
+    * hard-links the original to .plj110-before-seed and renames the XML seed over
     * it. The other keyboard keys are dropped from the live copy but stay in
     * the backup; UIKit regenerates them from defaults. */
-   printf("X9 KBD DICT: com.apple.keyboard.preferences is a binary plist (%zu bytes); replaced with XML seed\n",srclen);
+   printf("PLJ110 KBD DICT: com.apple.keyboard.preferences is a binary plist (%zu bytes); replaced with XML seed\n",srclen);
    kfree_data(src,srclen);src=NULL;srclen=0;got=0;replaced=1;
   }
   else{
@@ -7811,11 +7811,11 @@ sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
   for(size_t i=0;!found&&i+sizeof(oldseed)-1<=srclen;i++)
    if(!memcmp(src+i,oldseed,sizeof(oldseed)-1)){old=1;break;}
   if(found){
-   printf("X9 KBD DICT: XML seed already present; left alone\n");
+   printf("PLJ110 KBD DICT: XML seed already present; left alone\n");
    kfree_data(src,srclen);return 0;
   }
   if(old){
-   printf("X9 KBD DICT: older XML seed (string KeyboardLastUsedForLanguage); replaced\n");
+   printf("PLJ110 KBD DICT: older XML seed (string KeyboardLastUsedForLanguage); replaced\n");
    kfree_data(src,srclen);src=NULL;srclen=0;got=0;replaced=1;
   }
   }
@@ -7826,7 +7826,7 @@ sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
    if(i==0){ins=(size_t)-1;break;}
   }
   if(ins==(size_t)-1){
-   printf("X9 KBD DICT: no </dict> in the existing plist; left alone\n");
+   printf("PLJ110 KBD DICT: no </dict> in the existing plist; left alone\n");
    kfree_data(src,srclen);return 0;
   }
   bodylen=ins+sizeof(frag)-1+(srclen-ins);
@@ -7860,7 +7860,7 @@ sweet_x9_seed_kbd_dictation(proc_t p, user_addr_t scratch, user_addr_t end)
   {struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;}
   if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
   if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
-  printf("X9 KBD DICT: com.apple.keyboard.preferences %s (%s) errno=%d bytes=%d; original backed up if present\n",
+  printf("PLJ110 KBD DICT: com.apple.keyboard.preferences %s (%s) errno=%d bytes=%d; original backed up if present\n",
       replaced?"replaced binary plist with XML seed":"merged",
       src==NULL?"new file":"existing plist",error,(int)bodylen);
  }
@@ -7869,7 +7869,7 @@ out:
  return error;
 }
 
-/* x9_siri_off (default 1): route B for the keyboard stall. 33.txt: the app's
+/* plj110_siri_off (default 1): route B for the keyboard stall. 33.txt: the app's
  * main thread recomputes dictation availability whenever a Siri voice plugin
  * aborts (SiriTTSSynthesizer/MacinTalkAUSP/KonaSynthesizer sig 6, ~10 s) and
  * that recompute ends in -[AFDictationConnection
@@ -7882,18 +7882,18 @@ out:
  * of every MachServices key so clients get bootstrap unknown-service at once
  * instead of queueing a message for a job that cannot spawn. Offsets were
  * taken from the file the phone reads (796447 bytes, bplist00, numObjects
- * 22269; 33.txt X9 XPC needle offsets match). Every edit is guarded by the
+ * 22269; 33.txt PLJ110 XPC needle offsets match). Every edit is guarded by the
  * exact bplist string object, so a different image is left alone. The
  * detached .sig is already bypassed on this port (launchd_unsecure_cache=1).
- * x9_siri_off=0 writes the original bytes back; no other state is needed.
+ * plj110_siri_off=0 writes the original bytes back; no other state is needed.
  * The Bluetooth cache adapter appends six objects without moving ANY original
  * object or offset: two Program strings, two job dictionaries, LaunchDaemons
  * and the new root. Accept only its independently derived exact size/trailer
  * as a second layout, still classifying ALL original string guards before
  * any write. Do not accept arbitrary resized/re-serialized caches. */
-#define X9_SIRI_PLIST_SIZE 796447
-#define X9_SIRI_BT_PLIST_SIZE 798777
-struct x9_siri_edit {
+#define PLJ110_SIRI_PLIST_SIZE 796447
+#define PLJ110_SIRI_BT_PLIST_SIZE 798777
+struct plj110_siri_edit {
 	uint32_t stroff;   /* bplist string object used as the guard */
 	uint32_t edito;    /* byte inside that string to rewrite */
 	uint8_t orig;
@@ -7901,7 +7901,7 @@ struct x9_siri_edit {
 	uint8_t len;
 	const char *str;
 };
-static const struct x9_siri_edit x9_siri_edits[] = {
+static const struct plj110_siri_edit plj110_siri_edits[] = {
 	{ 304527, 304527, 0x63, 0x7a, 29, "com.apple.aps.assistantd.fmip" },
 	{ 304814, 304814, 0x63, 0x7a, 29, "com.apple.assistant.analytics" },
 	{ 304676, 304676, 0x63, 0x7a, 41, "com.apple.assistant.analytics-observation" },
@@ -7937,7 +7937,7 @@ static const struct x9_siri_edit x9_siri_edits[] = {
 };
 
 static int
-x9_siri_read(vnode_t vp, off_t off, void *buf, size_t len, vfs_context_t ctx)
+plj110_siri_read(vnode_t vp, off_t off, void *buf, size_t len, vfs_context_t ctx)
 {
 	uio_t auio = uio_create(1, off, UIO_SYSSPACE, UIO_READ);
 	int error;
@@ -7956,7 +7956,7 @@ x9_siri_read(vnode_t vp, off_t off, void *buf, size_t len, vfs_context_t ctx)
 }
 
 static uint64_t
-x9_siri_bplist_u64(const uint8_t *p)
+plj110_siri_bplist_u64(const uint8_t *p)
 {
 	uint64_t value = 0;
 	for (unsigned i = 0; i < 8; i++) {
@@ -7966,18 +7966,18 @@ x9_siri_bplist_u64(const uint8_t *p)
 }
 
 static int
-x9_siri_cache_layout(vnode_t vp, off_t size, vfs_context_t ctx)
+plj110_siri_cache_layout(vnode_t vp, off_t size, vfs_context_t ctx)
 {
 	uint8_t trailer[32];
 	uint64_t objects, top, table;
-	if (size == (off_t)X9_SIRI_PLIST_SIZE) {
+	if (size == (off_t)PLJ110_SIRI_PLIST_SIZE) {
 		objects = 22269; top = 0; table = 707339;
-	} else if (size == (off_t)X9_SIRI_BT_PLIST_SIZE) {
+	} else if (size == (off_t)PLJ110_SIRI_BT_PLIST_SIZE) {
 		objects = 22275; top = 22269; table = 709645;
 	} else {
 		return EINVAL;
 	}
-	int error = x9_siri_read(vp, size - (off_t)sizeof(trailer),
+	int error = plj110_siri_read(vp, size - (off_t)sizeof(trailer),
 	    trailer, sizeof(trailer), ctx);
 	if (error) return error;
 	for (unsigned i = 0; i < 6; i++) {
@@ -7988,9 +7988,9 @@ x9_siri_cache_layout(vnode_t vp, off_t size, vfs_context_t ctx)
 	 * region and every original offset; the string guards below additionally
 	 * establish that each byte this kernel may change is still that object. */
 	if (trailer[6] != 4 || trailer[7] != 2 ||
-	    x9_siri_bplist_u64(trailer + 8) != objects ||
-	    x9_siri_bplist_u64(trailer + 16) != top ||
-	    x9_siri_bplist_u64(trailer + 24) != table ||
+	    plj110_siri_bplist_u64(trailer + 8) != objects ||
+	    plj110_siri_bplist_u64(trailer + 16) != top ||
+	    plj110_siri_bplist_u64(trailer + 24) != table ||
 	    table + objects * 4 + sizeof(trailer) != (uint64_t)size) {
 		return EINVAL;
 	}
@@ -7998,7 +7998,7 @@ x9_siri_cache_layout(vnode_t vp, off_t size, vfs_context_t ctx)
 }
 
 static int
-x9_siri_write(vnode_t vp, off_t off, uint8_t value, vfs_context_t ctx)
+plj110_siri_write(vnode_t vp, off_t off, uint8_t value, vfs_context_t ctx)
 {
 	uio_t auio = uio_create(1, off, UIO_SYSSPACE, UIO_WRITE);
 	int error;
@@ -8014,7 +8014,7 @@ x9_siri_write(vnode_t vp, off_t off, uint8_t value, vfs_context_t ctx)
 }
 
 /*
- * X9 2026-11-10 (user: "放内核里第一次启动就修复"): CommCenter capability gates in
+ * PLJ110 2026-11-10 (user: "放内核里第一次启动就修复"): CommCenter capability gates in
  * libCommCenterBase (20H392 arm64, UUID 64cd5d55-eec1-3ee0-a697-cc0ecd0ee021),
  * from the dual-SIM (prepare_dual_sim_cache.py, VM 0x1F036CF98, 28 B: D22 enum 7
  * added to the dual-slot personality predicate, GsmRadioPersonality+0x241) and
@@ -8026,7 +8026,7 @@ x9_siri_write(vnode_t vp, off_t off, uint8_t value, vfs_context_t ctx)
  * equal the original page's hash), so the kernel needs no hashing and pages
  * never validate as tainted. The old hash covers the whole page: matching it
  * proves the entire page is original. All-or-nothing; already patched = no-op.
- * x9_ccgate=0 off, 1 (default) NR plus a dual-SIM gate matching x9_dual_sim,
+ * plj110_ccgate=0 off, 1 (default) NR plus a dual-SIM gate matching plj110_dual_sim,
  * 2 restore the original bytes and hash. 174.txt proved that disabling the
  * bridge alone left the previously installed dual-SIM personality enabled.
  * Accept six complete page states, never an arbitrary mixture of edits.
@@ -8037,14 +8037,14 @@ x9_siri_write(vnode_t vp, off_t off, uint8_t value, vfs_context_t ctx)
  * straight-mapped physical instances instead of assigning just one to SIM1.
  * DDS controller +171 remains true; this is not a DDS or dual-plan disable.
  */
-#define X9_CCGATE_FILE "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.31"
-#define X9_CCGATE_SIZE 103677952LL
-static const struct x9_ccgate_edit {
+#define PLJ110_CCGATE_FILE "/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld/dyld_shared_cache_arm64.31"
+#define PLJ110_CCGATE_SIZE 103677952LL
+static const struct plj110_ccgate_edit {
 	const char *what;
 	off_t off;
 	uint8_t len;
 	uint8_t orig[32], patched[32];
-} x9_ccgate_edits[] = {
+} plj110_ccgate_edits[] = {
 	{"dual-sim gate", 57593752, 28,
 	 {0x09,0x33,0x00,0x51,0x2a,0x1d,0x00,0x12,0x5f,0xb5,0x00,0x71,0xea,0x27,0x9f,0x1a,
 	  0xeb,0xc0,0x91,0xd2,0xeb,0xc0,0xa3,0xf2,0x4b,0xe0,0xc3,0xf2},
@@ -8072,32 +8072,32 @@ static const struct x9_ccgate_edit {
 /* Same original page as above, with only the eight-byte NR edit applied.
  * Keep this distinct from the dual-SIM+NR hash: restoring just the dual-SIM
  * instructions without updating the hash would invalidate this code page. */
-static const uint8_t x9_ccgate_nr_hash[32] = {
+static const uint8_t plj110_ccgate_nr_hash[32] = {
 	0x78,0x1e,0x43,0xdd,0x2d,0x2a,0x05,0x7b,0x3d,0x85,0x2f,0x26,0xfb,0x56,0x20,0x71,
 	0xd2,0xda,0x33,0x93,0xd1,0xe5,0xda,0x0c,0x00,0xc9,0xb9,0x69,0x31,0x9d,0x73,0x47
 };
 
-static const uint8_t x9_ccgate_dds_hash[32] = {
+static const uint8_t plj110_ccgate_dds_hash[32] = {
 	0x98,0xa5,0xb3,0x35,0x97,0xb9,0xc1,0xcf,0xb9,0x02,0x07,0xe0,0x7d,0x80,0xe7,0x6c,
 	0x40,0x75,0x30,0x86,0x4a,0x49,0xc9,0x39,0x77,0xa3,0x96,0x05,0x78,0xf5,0x84,0x6a
 };
 
-static const uint8_t x9_ccgate_slotsignal_hash[32] = {
+static const uint8_t plj110_ccgate_slotsignal_hash[32] = {
 	0x25,0x7f,0xc8,0xcb,0xe1,0x7f,0xb7,0x03,0x4b,0x32,0xc9,0x35,0xb8,0x59,0x8e,0x05,0x79,0x47,0x90,0xb4,0xcb,0x20,0x98,0x50,0xc7,0xd3,0xd3,0x51,0x50,0xa8,0x82,0xcf
 };
 
 /* State4 with only the +1f8 store changed; the following +171 store still
  * consumes w0=1. Derived from the verified original 20H392 code page. */
-static const uint8_t x9_ccgate_fixedslots[8] = {
+static const uint8_t plj110_ccgate_fixedslots[8] = {
 	0x20,0x00,0x80,0x52,0x7f,0xe2,0x07,0x39
 };
-static const uint8_t x9_ccgate_fixedslots_hash[32] = {
+static const uint8_t plj110_ccgate_fixedslots_hash[32] = {
 	0x87,0x6d,0x57,0x46,0x44,0xe7,0xc8,0x48,0x35,0x96,0x8d,0x05,0xcb,0x3d,0x94,0x7e,
 	0xcd,0x55,0x8f,0xeb,0x44,0x86,0x06,0x35,0x2d,0xbe,0x7c,0xa5,0x9f,0xe1,0x36,0xe6
 };
 
 static const uint8_t *
-x9_ccgate_value(int i, int state)
+plj110_ccgate_value(int i, int state)
 {
 	/* 0 original; 1 single+NR; 2 old dual+NR; 3 dual+NR+DDS; 4 plus slot-aware signal.
 	 * 5 keeps DDS/signal but uses the evaluator's fixed physical-slot mapping.
@@ -8106,30 +8106,30 @@ x9_ccgate_value(int i, int state)
 	 * +1f8 selects dynamic single-primary mapping, not the dual-plan menu;
 	 * +124 selects the standard QMI DDS driver; +171 supports the controller.
 	 * Preserve all old installed states, including 183's state4. */
-	const struct x9_ccgate_edit *e = &x9_ccgate_edits[i];
+	const struct plj110_ccgate_edit *e = &plj110_ccgate_edits[i];
 	if (state == 0 || (state == 1 && i == 0) || (state < 3 && (i == 2 || i == 3)) || (state < 4 && i == 4)) {
 		return e->orig;
 	}
 	if (state == 1 && i == 5) {
-		return x9_ccgate_nr_hash;
+		return plj110_ccgate_nr_hash;
 	}
 	if (state == 3 && i == 5) {
-		return x9_ccgate_dds_hash;
+		return plj110_ccgate_dds_hash;
 	}
 	if (state == 4 && i == 5) {
-		return x9_ccgate_slotsignal_hash;
+		return plj110_ccgate_slotsignal_hash;
 	}
 	if (state == 5 && i == 3) {
-		return x9_ccgate_fixedslots;
+		return plj110_ccgate_fixedslots;
 	}
 	if (state == 5 && i == 5) {
-		return x9_ccgate_fixedslots_hash;
+		return plj110_ccgate_fixedslots_hash;
 	}
 	return e->patched;
 }
 
 static int
-x9_ccgate_io(vnode_t vp, off_t off, void *buf, size_t len, int rw, vfs_context_t ctx)
+plj110_ccgate_io(vnode_t vp, off_t off, void *buf, size_t len, int rw, vfs_context_t ctx)
 {
 	uio_t auio = uio_create(1, off, UIO_SYSSPACE, rw);
 	int error;
@@ -8148,12 +8148,12 @@ x9_ccgate_io(vnode_t vp, off_t off, void *buf, size_t len, int rw, vfs_context_t
 }
 
 static int
-sweet_x9_ccgate(void)
+plj110_ccgate(void)
 {
-	extern boolean_t sweet_x9_ufs_root_writable(void);
-	const int count = (int)(sizeof(x9_ccgate_edits) / sizeof(x9_ccgate_edits[0]));
-	const int mode = sweet_x9_arg("x9_ccgate", 1);
-	const int target = mode == 2 ? 0 : sweet_x9_arg("x9_dual_sim", 0) == 1 ? 5 : 1;
+	extern boolean_t plj110_ufs_root_writable(void);
+	const int count = (int)(sizeof(plj110_ccgate_edits) / sizeof(plj110_ccgate_edits[0]));
+	const int mode = plj110_arg("plj110_ccgate", 1);
+	const int target = mode == 2 ? 0 : plj110_arg("plj110_dual_sim", 0) == 1 ? 5 : 1;
 	static const char *const states[] = {"original", "single-sim + nr", "dual-sim + nr", "dual-sim + nr + dds", "dual-sim + nr + dds + slot-signal", "dual-sim + nr + dds + slot-signal + fixed-slots"};
 	vfs_context_t ctx = vfs_context_kernel();
 	struct vnode_attr va;
@@ -8165,47 +8165,47 @@ sweet_x9_ccgate(void)
 	if (mode != 1 && mode != 2) {
 		return 0;
 	}
-	if (!sweet_x9_ufs_root_writable()) {
+	if (!plj110_ufs_root_writable()) {
 		return 0;
 	}
-	error = vnode_lookup(X9_CCGATE_FILE, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
+	error = vnode_lookup(PLJ110_CCGATE_FILE, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (error) {
-		printf("X9 CCGATE: cache lookup errno=%d; not touched\n", error);
+		printf("PLJ110 CCGATE: cache lookup errno=%d; not touched\n", error);
 		return error;
 	}
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	VATTR_WANTED(&va, va_flags);
 	error = vnode_getattr(vp, &va, ctx);
-	if (error || !vnode_isreg(vp) || va.va_data_size != X9_CCGATE_SIZE || (va.va_flags & UF_COMPRESSED)) {
-		printf("X9 CCGATE: cache errno=%d reg=%d size=%lld flags=0x%x; not touched\n", error, vnode_isreg(vp),
+	if (error || !vnode_isreg(vp) || va.va_data_size != PLJ110_CCGATE_SIZE || (va.va_flags & UF_COMPRESSED)) {
+		printf("PLJ110 CCGATE: cache errno=%d reg=%d size=%lld flags=0x%x; not touched\n", error, vnode_isreg(vp),
 		    (long long)va.va_data_size, va.va_flags);
 		vnode_put(vp);
 		return error ? error : EINVAL;
 	}
-	error = x9_ccgate_io(vp, 0, hdr, sizeof(hdr), UIO_READ, ctx);
+	error = plj110_ccgate_io(vp, 0, hdr, sizeof(hdr), UIO_READ, ctx);
 	if (error || memcmp(hdr, "dyld_v1   arm64", 15) != 0) {
-		printf("X9 CCGATE: cache magic mismatch errno=%d; not touched\n", error);
+		printf("PLJ110 CCGATE: cache magic mismatch errno=%d; not touched\n", error);
 		vnode_put(vp);
 		return EINVAL;
 	}
 	/* Classify every edit before any write: never half-patch the page. */
 	for (i = 0; i < count; i++) {
-		const struct x9_ccgate_edit *e = &x9_ccgate_edits[i];
-		error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
+		const struct plj110_ccgate_edit *e = &plj110_ccgate_edits[i];
+		error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
 		if (error) {
-			printf("X9 CCGATE: read %s errno=%d; not touched\n", e->what, error);
+			printf("PLJ110 CCGATE: read %s errno=%d; not touched\n", e->what, error);
 			vnode_put(vp);
 			return error;
 		}
 		for (state = 0; state < 6; state++) {
-			if (memcmp(buf, x9_ccgate_value(i, state), e->len) != 0) {
+			if (memcmp(buf, plj110_ccgate_value(i, state), e->len) != 0) {
 				matches &= ~(1u << state);
 			}
 		}
 	}
 	if (matches == 0 || (matches & (matches - 1)) != 0) {
-		printf("X9 CCGATE: mixed/unknown page state mask=0x%x; not touched\n", matches);
+		printf("PLJ110 CCGATE: mixed/unknown page state mask=0x%x; not touched\n", matches);
 		vnode_put(vp);
 		return EINVAL;
 	}
@@ -8215,39 +8215,39 @@ sweet_x9_ccgate(void)
 		}
 	}
 	if (source == target) {
-		printf("X9 CCGATE: already %s (gates and page hash)\n", states[target]);
+		printf("PLJ110 CCGATE: already %s (gates and page hash)\n", states[target]);
 		vnode_put(vp);
 		return 0;
 	}
 	/* Code bytes first, page hash last; then flush. */
 	for (i = 0; i < count; i++) {
-		const struct x9_ccgate_edit *e = &x9_ccgate_edits[i];
-		if (memcmp(x9_ccgate_value(i, source), x9_ccgate_value(i, target), e->len) == 0) {
+		const struct plj110_ccgate_edit *e = &plj110_ccgate_edits[i];
+		if (memcmp(plj110_ccgate_value(i, source), plj110_ccgate_value(i, target), e->len) == 0) {
 			continue;
 		}
-		memcpy(buf, x9_ccgate_value(i, target), e->len);
-		error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_WRITE, ctx);
+		memcpy(buf, plj110_ccgate_value(i, target), e->len);
+		error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_WRITE, ctx);
 		if (error) {
-			printf("X9 CCGATE: write %s errno=%d after %d of %d edits\n", e->what, error, i, count);
+			printf("PLJ110 CCGATE: write %s errno=%d after %d of %d edits\n", e->what, error, i, count);
 			vnode_put(vp);
 			return error;
 		}
 	}
 	error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
 	for (i = 0; i < count && !error; i++) {
-		const struct x9_ccgate_edit *e = &x9_ccgate_edits[i];
-		error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
-		if (!error && memcmp(buf, x9_ccgate_value(i, target), e->len) != 0) {
+		const struct plj110_ccgate_edit *e = &plj110_ccgate_edits[i];
+		error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
+		if (!error && memcmp(buf, plj110_ccgate_value(i, target), e->len) != 0) {
 			error = EIO;
 		}
 	}
-	printf("X9 CCGATE: %s -> %s, gates and page 3515 hash in dyld_shared_cache_arm64.31, readback errno=%d\n",
+	printf("PLJ110 CCGATE: %s -> %s, gates and page 3515 hash in dyld_shared_cache_arm64.31, readback errno=%d\n",
 	    states[source], states[target], error);
 	vnode_put(vp);
 	return error;
 }
 
-#include "x9_carrier_activation_alert.inc"
+#include "plj110_carrier_activation_alert.inc"
 
 /* 20H392 CommCenter, native 4 KiB CodeDirectory page 529. The plan controller
  * factory accepts SettingsDevice#40 (eSIM) OR #28 (AppleSIM) on stock D22.
@@ -8264,13 +8264,13 @@ sweet_x9_ccgate(void)
  * source on failure. Never clear UF_COMPRESSED or write the raw data fork.
  * Runtime bounds/shape/readback mirror the existing cache gate. */
 static int
-x9_ccnative_page(vnode_t vp, unsigned page, const uint8_t *expected, vfs_context_t ctx)
+plj110_ccnative_page(vnode_t vp, unsigned page, const uint8_t *expected, vfs_context_t ctx)
 {
  uint8_t buf[256], digest[32];
  SHA256_CTX hash;
  SHA256_Init(&hash);
  for (unsigned i = 0; i < 4096; i += sizeof(buf)) {
-  int error = x9_ccgate_io(vp, (off_t)page * 4096 + i, buf, sizeof(buf), UIO_READ, ctx);
+  int error = plj110_ccgate_io(vp, (off_t)page * 4096 + i, buf, sizeof(buf), UIO_READ, ctx);
   if (error) return error;
   SHA256_Update(&hash, buf, sizeof(buf));
  }
@@ -8279,84 +8279,84 @@ x9_ccnative_page(vnode_t vp, unsigned page, const uint8_t *expected, vfs_context
 }
 
 static int
-x9_ccnative_gate(const char *label, unsigned page, const struct x9_ccgate_edit edits[2],
+plj110_ccnative_gate(const char *label, unsigned page, const struct plj110_ccgate_edit edits[2],
     int target, const char *patched_name)
 {
- extern boolean_t sweet_x9_ufs_root_writable(void);
+ extern boolean_t plj110_ufs_root_writable(void);
  static const char path[] = "/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter";
- const int mode = sweet_x9_arg("x9_ccgate", 1);
+ const int mode = plj110_arg("plj110_ccgate", 1);
  vfs_context_t ctx = vfs_context_kernel();
  struct vnode_attr va;
  vnode_t vp = NULLVP;
  uint8_t buf[32], hdr[16];
  unsigned matches = 3;
  int error, i, state, source = -1;
- if ((mode != 1 && mode != 2) || !sweet_x9_ufs_root_writable()) return 0;
+ if ((mode != 1 && mode != 2) || !plj110_ufs_root_writable()) return 0;
  error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
- if (error) { printf("X9 %s: lookup errno=%d; not touched\n", label, error); return error; }
+ if (error) { printf("PLJ110 %s: lookup errno=%d; not touched\n", label, error); return error; }
  VATTR_INIT(&va); VATTR_WANTED(&va, va_data_size); VATTR_WANTED(&va, va_flags);
  error = vnode_getattr(vp, &va, ctx);
  if (error || !vnode_isreg(vp) || va.va_data_size != 24740528) {
-  printf("X9 %s: file errno=%d reg=%d size=%lld flags=0x%x; not touched\n", label,
+  printf("PLJ110 %s: file errno=%d reg=%d size=%lld flags=0x%x; not touched\n", label,
       error, vnode_isreg(vp), (long long)va.va_data_size, va.va_flags);
   error = error ? error : EINVAL; goto out;
  }
- error = x9_ccgate_io(vp, 0, hdr, sizeof(hdr), UIO_READ, ctx);
+ error = plj110_ccgate_io(vp, 0, hdr, sizeof(hdr), UIO_READ, ctx);
  if (error) goto out;
  /* MH_MAGIC_64, CPU_TYPE_ARM64, CPU_SUBTYPE_ARM64_ALL, MH_EXECUTE. */
  if (memcmp(hdr, "\xcf\xfa\xed\xfe\x0c\x00\x00\x01\x00\x00\x00\x00\x02\x00\x00\x00", 16)) {
-  error = EINVAL; printf("X9 %s: Mach-O header mismatch; not touched\n", label); goto out;
+  error = EINVAL; printf("PLJ110 %s: Mach-O header mismatch; not touched\n", label); goto out;
  }
  for (i = 0; i < 2; i++) {
-  const struct x9_ccgate_edit *e = &edits[i];
-  error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
+  const struct plj110_ccgate_edit *e = &edits[i];
+  error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
   if (error) goto out;
   for (state = 0; state < 2; state++)
    if (memcmp(buf, state ? e->patched : e->orig, e->len)) matches &= ~(1u << state);
  }
  if (matches != 1 && matches != 2) {
-  printf("X9 %s: mixed/unknown page state mask=0x%x; not touched\n", label, matches);
+  printf("PLJ110 %s: mixed/unknown page state mask=0x%x; not touched\n", label, matches);
   error = EINVAL; goto out;
  }
  source = matches == 2;
- error = x9_ccnative_page(vp, page, source ? edits[1].patched : edits[1].orig, ctx);
- if (error) { printf("X9 %s: logical page %u mismatch/read errno=%d; not touched\n", label, page, error); goto out; }
- if (source == target) { printf("X9 %s: already %s (code and page hash)\n", label, target ? patched_name : "original"); goto out; }
+ error = plj110_ccnative_page(vp, page, source ? edits[1].patched : edits[1].orig, ctx);
+ if (error) { printf("PLJ110 %s: logical page %u mismatch/read errno=%d; not touched\n", label, page, error); goto out; }
+ if (source == target) { printf("PLJ110 %s: already %s (code and page hash)\n", label, target ? patched_name : "original"); goto out; }
  if (va.va_flags & UF_COMPRESSED) {
   /* Native HFS setattr with unchanged length converts without truncation.
    * No FWRITE open: HFS's open path uses truncate_okay=1 on failure. */
   VATTR_INIT(&va); VATTR_SET(&va, va_data_size, 24740528);
   error = vnode_setattr(vp, &va, ctx);
-  if (error) { printf("X9 %s: lossless HFS decompression errno=%d; code not written\n", label, error); goto out; }
+  if (error) { printf("PLJ110 %s: lossless HFS decompression errno=%d; code not written\n", label, error); goto out; }
   VATTR_INIT(&va); VATTR_WANTED(&va, va_data_size); VATTR_WANTED(&va, va_flags);
   error = vnode_getattr(vp, &va, ctx);
   if (!error && (va.va_data_size != 24740528 || (va.va_flags & UF_COMPRESSED))) error = EINVAL;
-  if (!error) error = x9_ccgate_io(vp, 0, buf, sizeof(hdr), UIO_READ, ctx);
+  if (!error) error = plj110_ccgate_io(vp, 0, buf, sizeof(hdr), UIO_READ, ctx);
   if (!error && memcmp(buf, hdr, sizeof(hdr))) error = EINVAL;
   for (i = 0; i < 2 && !error; i++) {
-   const struct x9_ccgate_edit *e = &edits[i];
-   error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
+   const struct plj110_ccgate_edit *e = &edits[i];
+   error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
    if (!error && memcmp(buf, source ? e->patched : e->orig, e->len)) error = EINVAL;
   }
-  if (!error) error = x9_ccnative_page(vp, page, source ? edits[1].patched : edits[1].orig, ctx);
-  printf("X9 %s: compressed source converted at unchanged size, logical page/header/hash errno=%d\n", label, error);
+  if (!error) error = plj110_ccnative_page(vp, page, source ? edits[1].patched : edits[1].orig, ctx);
+  printf("PLJ110 %s: compressed source converted at unchanged size, logical page/header/hash errno=%d\n", label, error);
   if (error) goto out;
  }
  /* Code first, CodeDirectory hash last. Any failed write keeps its error;
   * no retry, unknown mixture repair, or fabricated success. */
  for (i = 0; i < 2; i++) {
-  const struct x9_ccgate_edit *e = &edits[i];
+  const struct plj110_ccgate_edit *e = &edits[i];
   memcpy(buf, target ? e->patched : e->orig, e->len);
-  error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_WRITE, ctx);
-  if (error) { printf("X9 %s: write %s errno=%d after %d edits\n", label, e->what, error, i); goto out; }
+  error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_WRITE, ctx);
+  if (error) { printf("PLJ110 %s: write %s errno=%d after %d edits\n", label, e->what, error, i); goto out; }
  }
  error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
  for (i = 0; i < 2 && !error; i++) {
-  const struct x9_ccgate_edit *e = &edits[i];
-  error = x9_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
+  const struct plj110_ccgate_edit *e = &edits[i];
+  error = plj110_ccgate_io(vp, e->off, buf, e->len, UIO_READ, ctx);
   if (!error && memcmp(buf, target ? e->patched : e->orig, e->len)) error = EIO;
  }
- printf("X9 %s: %s -> %s, native page %u hash, readback errno=%d\n", label,
+ printf("PLJ110 %s: %s -> %s, native page %u hash, readback errno=%d\n", label,
      source ? patched_name : "original", target ? patched_name : "original", page, error);
 out:
  vnode_put(vp);
@@ -8364,17 +8364,17 @@ out:
 }
 
 static int
-sweet_x9_ccplan_gate(void)
+plj110_ccplan_gate(void)
 {
- static const struct x9_ccgate_edit edits[] = {
+ static const struct plj110_ccgate_edit edits[] = {
   {"plan factory dual-capability lookup", 2170072, 4,
    {0x08,0x15,0x40,0xf9}, {0x08,0x39,0x40,0xf9}},
   {"native page 529 hash", 24525396, 32,
    {0xfa,0xef,0x77,0x52,0x63,0xc4,0xa2,0xc3,0x02,0x1c,0x4d,0x98,0xe9,0x29,0x83,0xf9,0xc1,0x93,0x8f,0x3c,0x8d,0x0d,0x7c,0xd4,0x10,0xe9,0x11,0x6b,0xed,0x6b,0x4d,0xa5},
    {0xcc,0x41,0x56,0x0b,0x05,0x60,0xe5,0x00,0xe4,0xc9,0xc8,0x1b,0xa2,0x1a,0x29,0x8e,0xbe,0x5a,0x96,0x7a,0x4c,0xfd,0x2e,0xb8,0xf6,0x2f,0x1e,0xe6,0xa7,0x91,0x4a,0x4b}},
  };
- const int target = sweet_x9_arg("x9_ccgate", 1) == 1 && sweet_x9_arg("x9_dual_sim", 0) == 1;
- return x9_ccnative_gate("CCPLAN", 529, edits, target, "real dual-plan capable");
+ const int target = plj110_arg("plj110_ccgate", 1) == 1 && plj110_arg("plj110_dual_sim", 0) == 1;
+ return plj110_ccnative_gate("CCPLAN", 529, edits, target, "real dual-plan capable");
 }
 
 /* Raw installation adds signed CBN files, but the stock root already carries
@@ -8386,17 +8386,17 @@ sweet_x9_ccplan_gate(void)
  * Arm only after this boot's complete original CBN install/hash/alias checks;
  * ccgate=2 or no qualified CBN restores the original instruction/page hash. */
 static int
-sweet_x9_ccbundle_scan(void)
+plj110_ccbundle_scan(void)
 {
- static const struct x9_ccgate_edit edits[] = {
+ static const struct plj110_ccgate_edit edits[] = {
   {"carrier-directory scan decision", 5341328, 4,
    {0xe8,0x23,0x40,0xf9}, {0x08,0x00,0x80,0xd2}},
   {"native page 1304 hash", 24550196, 32,
    {0x6d,0x71,0xd9,0xff,0x41,0xab,0x73,0x3b,0x03,0x14,0xee,0x5e,0x04,0xc4,0xe1,0x76,0xcf,0x69,0x2c,0x73,0x02,0x9f,0x3a,0xc0,0xcc,0x03,0x18,0x5e,0x94,0x71,0x0a,0xd5},
    {0x36,0xa2,0x42,0xef,0x18,0x8b,0xde,0xfa,0x7d,0x0e,0xa7,0x0c,0xd5,0x5b,0x9b,0x34,0x12,0x16,0xfe,0x95,0x22,0x1b,0x80,0x92,0xab,0xd0,0xdf,0x58,0x84,0x62,0x66,0x29}},
  };
- const int target = sweet_x9_arg("x9_ccgate", 1) == 1 && x9_cbn_install_verified;
- return x9_ccnative_gate("CCBUNDLE", 1304, edits, target, "live carrier-directory scan");
+ const int target = plj110_arg("plj110_ccgate", 1) == 1 && plj110_cbn_install_verified;
+ return plj110_ccnative_gate("CCBUNDLE", 1304, edits, target, "live carrier-directory scan");
 }
 
 /* UniXNU/QcomBaseband dd0199c coachz CellularCompat's Internet ticket gate,
@@ -8411,13 +8411,13 @@ sweet_x9_ccbundle_scan(void)
  * The complete 4KiB page hash covers the original 48B guard at 100e9b388;
  * qualify both code and CodeDirectory slot before any lossless HFS conversion
  * or edit. Unknown/mixed versions are not patched or repaired. Independent
- * x9_internet_ticket=1 (default) applies; =0/2 restores with ccgate enabled;
+ * plj110_internet_ticket=1 (default) applies; =0/2 restores with ccgate enabled;
  * global ccgate=2 also restores. No ticket/provisioning property is forged.
  */
 static int
-sweet_x9_ccinternet_gate(void)
+plj110_ccinternet_gate(void)
 {
- static const struct x9_ccgate_edit edits[] = {
+ static const struct plj110_ccgate_edit edits[] = {
   {"Internet ticket eligibility branch", 15315872, 4,
    {0xc0,0x00,0x00,0x37}, {0x06,0x00,0x00,0x14}},
   {"native page 3739 hash", 24628116, 32,
@@ -8426,10 +8426,10 @@ sweet_x9_ccinternet_gate(void)
    {0x46,0xbc,0x01,0x67,0x37,0xe9,0xd9,0x69,0x38,0xc4,0x07,0x2d,0x76,0x2c,0x90,0x2b,
     0x20,0xd5,0x1e,0xb8,0x9e,0xf7,0xd4,0x76,0x0b,0xc3,0x6c,0x1a,0x4a,0x07,0x9c,0x72}},
  };
- const int mode = sweet_x9_arg("x9_internet_ticket", 1);
+ const int mode = plj110_arg("plj110_internet_ticket", 1);
  if (mode != 0 && mode != 1 && mode != 2) return 0;
- const int target = mode == 1 && sweet_x9_arg("x9_ccgate", 1) == 1;
- return x9_ccnative_gate("CCINTERNET", 3739, edits, target, "ticket-only compatibility; native data checks retained");
+ const int target = mode == 1 && plj110_arg("plj110_ccgate", 1) == 1;
+ return plj110_ccnative_gate("CCINTERNET", 3739, edits, target, "ticket-only compatibility; native data checks retained");
 }
 
 /* 20H392 compute-bars completion 1008ed1f4: after computing actual model
@@ -8444,9 +8444,9 @@ sweet_x9_ccinternet_gate(void)
  * ccgate=2 restores too. Older kernels alone cannot undo a persisted edit.
  */
 static int
-sweet_x9_ccpsbars_gate(void)
+plj110_ccpsbars_gate(void)
 {
- static const struct x9_ccgate_edit edits[] = {
+ static const struct plj110_ccgate_edit edits[] = {
   {"PS-only attached measured-bars branch", 9360064, 4,
    {0xd5,0x02,0x40,0xf9}, {0x3e,0x00,0x00,0x14}},
   {"native page 2285 hash", 24581588, 32,
@@ -8455,71 +8455,71 @@ sweet_x9_ccpsbars_gate(void)
    {0x6b,0x34,0xc4,0xe8,0xd4,0x42,0x4f,0xbe,0xc4,0x3a,0x7b,0xdf,0x3b,0xd3,0xfe,0x8b,
     0x8e,0x8a,0xba,0x9f,0x06,0x28,0x36,0x27,0xe5,0x7b,0x44,0xa2,0x9e,0x1a,0x07,0x5a}},
  };
- const int mode = sweet_x9_arg("x9_ps_signal_bars", 1);
+ const int mode = plj110_arg("plj110_ps_signal_bars", 1);
  if (mode != 0 && mode != 1 && mode != 2) return 0;
- const int target = mode == 1 && sweet_x9_arg("x9_ccgate", 1) == 1;
- return x9_ccnative_gate("CCPSBARS", 2285, edits, target, "PS-only attached native measured bars");
+ const int target = mode == 1 && plj110_arg("plj110_ccgate", 1) == 1;
+ return plj110_ccnative_gate("CCPSBARS", 2285, edits, target, "PS-only attached native measured bars");
 }
 
 static int
-sweet_x9_siri_off(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_siri_off(proc_t p, user_addr_t scratch, user_addr_t end)
 {
 	static const char target[] = "/System/Library/xpc/launchd.plist";
-	static const char record[] = "/System/Library/xpc/launchd.x9-siri-orig.txt";
-	const int count = (int)(sizeof(x9_siri_edits) / sizeof(x9_siri_edits[0]));
-	extern boolean_t sweet_x9_ufs_root_writable(void);
+	static const char record[] = "/System/Library/xpc/launchd.plj110-siri-orig.txt";
+	const int count = (int)(sizeof(plj110_siri_edits) / sizeof(plj110_siri_edits[0]));
+	extern boolean_t plj110_ufs_root_writable(void);
 	vfs_context_t ctx = vfs_context_kernel();
 	struct vnode_attr va;
 	vnode_t vp = NULLVP;
 	char buf[128];
 	int enabled, error, i, done = 0, total = 0;
 
-	enabled = sweet_x9_arg("x9_siri_off", 1);
-	if (!sweet_x9_ufs_root_writable()) {
+	enabled = plj110_arg("plj110_siri_off", 1);
+	if (!plj110_ufs_root_writable()) {
 		return 0;
 	}
 	error = vnode_lookup(target, VNODE_LOOKUP_NOFOLLOW, &vp, ctx);
 	if (error) {
-		printf("X9 SIRI: %s lookup errno=%d\n", target, error);
+		printf("PLJ110 SIRI: %s lookup errno=%d\n", target, error);
 		return error;
 	}
 	if (!vnode_isreg(vp)) {
 		vnode_put(vp);
-		printf("X9 SIRI: %s is not a regular file\n", target);
+		printf("PLJ110 SIRI: %s is not a regular file\n", target);
 		return EINVAL;
 	}
 	VATTR_INIT(&va);
 	VATTR_WANTED(&va, va_data_size);
 	error = vnode_getattr(vp, &va, ctx);
 	if (error) {
-		printf("X9 SIRI: %s getattr errno=%d; not touched\n", target, error);
+		printf("PLJ110 SIRI: %s getattr errno=%d; not touched\n", target, error);
 		vnode_put(vp);
 		return error;
 	}
-	error = x9_siri_cache_layout(vp, va.va_data_size, ctx);
+	error = plj110_siri_cache_layout(vp, va.va_data_size, ctx);
 	if (error) {
-		printf("X9 SIRI: %s size=%lld cache layout errno=%d; not touched\n",
+		printf("PLJ110 SIRI: %s size=%lld cache layout errno=%d; not touched\n",
 		    target, (long long)va.va_data_size, error);
 		vnode_put(vp);
 		return error;
 	}
-	error = x9_siri_read(vp, 0, buf, 8, ctx);
+	error = plj110_siri_read(vp, 0, buf, 8, ctx);
 	if (error || memcmp(buf, "bplist00", 8) != 0) {
-		printf("X9 SIRI: %s magic mismatch errno=%d; not touched\n", target, error);
+		printf("PLJ110 SIRI: %s magic mismatch errno=%d; not touched\n", target, error);
 		vnode_put(vp);
 		return EINVAL;
 	}
 	/* Classify every target first so a mismatch never half-patches the file. */
 	for (i = 0; i < count; i++) {
-		const struct x9_siri_edit *e = &x9_siri_edits[i];
+		const struct plj110_siri_edit *e = &plj110_siri_edits[i];
 		uint32_t pos = e->edito - e->stroff;
 		uint8_t byte;
 
-		error = x9_siri_read(vp, (off_t)e->stroff - 3, buf, (size_t)e->len + 4, ctx);
+		error = plj110_siri_read(vp, (off_t)e->stroff - 3, buf, (size_t)e->len + 4, ctx);
 		if (error || (uint8_t)buf[0] != 0x5f || (uint8_t)buf[1] != 0x10 ||
 		    (uint8_t)buf[2] != e->len || memcmp(buf + 3, e->str, pos) ||
 		    memcmp(buf + 4 + pos, e->str + pos + 1, (size_t)e->len - pos - 1)) {
-			printf("X9 SIRI: guard failed at %u errno=%d; not touched\n",
+			printf("PLJ110 SIRI: guard failed at %u errno=%d; not touched\n",
 			    e->stroff, error);
 			vnode_put(vp);
 			return EINVAL;
@@ -8528,7 +8528,7 @@ sweet_x9_siri_off(proc_t p, user_addr_t scratch, user_addr_t end)
 		if (byte == e->patched) {
 			total++;
 		} else if (byte != e->orig) {
-			printf("X9 SIRI: unexpected 0x%02x at %u; not touched\n", byte, e->edito);
+			printf("PLJ110 SIRI: unexpected 0x%02x at %u; not touched\n", byte, e->edito);
 			vnode_put(vp);
 			return EINVAL;
 		}
@@ -8541,7 +8541,7 @@ sweet_x9_siri_off(proc_t p, user_addr_t scratch, user_addr_t end)
 		if (n > 0 && n < (int)sizeof(rec)) {
 			for (i = 0; i < count && n < (int)sizeof(rec); i++) {
 				n += snprintf(rec + n, sizeof(rec) - (size_t)n, "%u %02x\n",
-				    x9_siri_edits[i].edito, x9_siri_edits[i].orig);
+				    plj110_siri_edits[i].edito, plj110_siri_edits[i].orig);
 			}
 		}
 		if (n > 0 && n < (int)sizeof(rec) &&
@@ -8563,53 +8563,53 @@ sweet_x9_siri_off(proc_t p, user_addr_t scratch, user_addr_t end)
 					berr = write(p, &w, &written);
 					(void)sys_close(p, &c, &rv);
 				}
-				printf("X9 SIRI: original bytes in %s errno=%d\n", record, berr);
+				printf("PLJ110 SIRI: original bytes in %s errno=%d\n", record, berr);
 			}
 		}
 	}
 	for (i = 0; i < count; i++) {
-		const struct x9_siri_edit *e = &x9_siri_edits[i];
+		const struct plj110_siri_edit *e = &plj110_siri_edits[i];
 		uint8_t want = enabled ? e->patched : e->orig;
 
-		error = x9_siri_read(vp, (off_t)e->edito, buf, 1, ctx);
+		error = plj110_siri_read(vp, (off_t)e->edito, buf, 1, ctx);
 		if (error) {
 			break;
 		}
 		if ((uint8_t)buf[0] == want) {
 			continue;
 		}
-		error = x9_siri_write(vp, (off_t)e->edito, want, ctx);
+		error = plj110_siri_write(vp, (off_t)e->edito, want, ctx);
 		if (error) {
 			break;
 		}
 		done++;
 		if (enabled) {
-			printf("X9 SIRI: off=%u 0x%02x->0x%02x %s\n",
+			printf("PLJ110 SIRI: off=%u 0x%02x->0x%02x %s\n",
 			    e->edito, e->orig, e->patched, e->str);
 		}
 	}
 	if (!error) {
 		error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
 	}
-	printf("X9 SIRI: %s size=%lld magic=bplist00 entries=%d already=%d changed=%d errno=%d\n",
+	printf("PLJ110 SIRI: %s size=%lld magic=bplist00 entries=%d already=%d changed=%d errno=%d\n",
 	    enabled ? "disable" : "restore", (long long)va.va_data_size, count, total, done, error);
 	if (!error) {
 		int bad = 0;
 		for (i = 0; i < count; i++) {
-			uint8_t want = enabled ? x9_siri_edits[i].patched : x9_siri_edits[i].orig;
-			if (x9_siri_read(vp, (off_t)x9_siri_edits[i].edito, buf, 1, ctx) ||
+			uint8_t want = enabled ? plj110_siri_edits[i].patched : plj110_siri_edits[i].orig;
+			if (plj110_siri_read(vp, (off_t)plj110_siri_edits[i].edito, buf, 1, ctx) ||
 			    (uint8_t)buf[0] != want) {
 				bad++;
 			}
 		}
-		printf("X9 SIRI: readback mismatches=%d\n", bad);
+		printf("PLJ110 SIRI: readback mismatches=%d\n", bad);
 	}
 	vnode_put(vp);
 	return error;
 }
 
 static char *
-x9_jobs_last(char *hay, size_t hl, const char *needle, size_t nl)
+plj110_jobs_last(char *hay, size_t hl, const char *needle, size_t nl)
 {
 	char *found = NULL;
 
@@ -8626,7 +8626,7 @@ x9_jobs_last(char *hay, size_t hl, const char *needle, size_t nl)
 
 /* Append one comma-separated label to list if it is valid and not there yet. */
 static int
-x9_jobs_add(char *list, size_t cap, const char *s, size_t len)
+plj110_jobs_add(char *list, size_t cap, const char *s, size_t len)
 {
 	char *t = list;
 	size_t used;
@@ -8667,7 +8667,7 @@ x9_jobs_add(char *list, size_t cap, const char *s, size_t len)
 }
 
 static int
-x9_jobs_read(const char *path, char *buf, size_t cap, size_t *len)
+plj110_jobs_read(const char *path, char *buf, size_t cap, size_t *len)
 {
 	vfs_context_t ctx = vfs_context_kernel();
 	struct vnode_attr va;
@@ -8690,7 +8690,7 @@ x9_jobs_read(const char *path, char *buf, size_t cap, size_t *len)
 		error = E2BIG;
 	}
 	if (error == 0 && va.va_data_size > 0) {
-		error = x9_siri_read(vp, 0, buf, (size_t)va.va_data_size, ctx);
+		error = plj110_siri_read(vp, 0, buf, (size_t)va.va_data_size, ctx);
 		if (error == 0) {
 			*len = (size_t)va.va_data_size;
 		}
@@ -8703,7 +8703,7 @@ x9_jobs_read(const char *path, char *buf, size_t cap, size_t *len)
  * payload goes out in 1 KiB pieces through the scratch window so the seed fits
  * whatever page size this port runs. */
 static int
-x9_jobs_write(proc_t p, user_addr_t path, user_addr_t data, const char *src,
+plj110_jobs_write(proc_t p, user_addr_t path, user_addr_t data, const char *src,
     size_t len, mode_t mode)
 {
 	struct open_args o = { .path = path,
@@ -8756,7 +8756,7 @@ x9_jobs_write(proc_t p, user_addr_t path, user_addr_t data, const char *src,
 	return error;
 }
 
-/* x9_disable_jobs=<label>,... and x9_lite=1: the UniXNU-sheng bring-up launch
+/* plj110_disable_jobs=<label>,... and plj110_lite=1: the UniXNU-sheng bring-up launch
  * policy, ported here. sheng's hardware stacks show identityservicesd,
  * contextstored and locationd in a cycle of synchronous XPC waits, and the
  * same shape appears on this board (33.txt: the app main thread and assistantd
@@ -8766,16 +8766,16 @@ x9_jobs_write(proc_t p, user_addr_t path, user_addr_t data, const char *src,
  * <key>label</key><true/> into
  * /private/var/db/com.apple.xpc.launchd/disabled.plist, spliced in front of
  * the closing </dict> so the entries launchd already keeps there survive. The
- * pristine file is copied once to disabled.x9-orig.plist and every rewrite
+ * pristine file is copied once to disabled.plj110-orig.plist and every rewrite
  * starts from it, so a changed label list never accumulates keys. The empty
  * disabled.migrated marker says the database needs no migration. The lite
  * list keeps only on-device jobs: sheng's radio/network members of the cycle
  * (identityservicesd, CommCenter, bluetoothd) are left alone because Wi-Fi is
  * under bring-up here, and so are the other jobs that reach for the network;
  * a test that wants the full sheng cycle passes them through
- * x9_disable_jobs= explicitly. Boot-arg gated, non-fatal. */
+ * plj110_disable_jobs= explicitly. Boot-arg gated, non-fatal. */
 static int
-sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
+plj110_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
     const char *target, const char *backup, const char *temp)
 {
 	static const char directory[] = "/private/var/db/com.apple.xpc.launchd";
@@ -8790,27 +8790,27 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 	    "com.apple.mobile.obliteration,com.apple.assistantd,com.apple.sirittsd";
 	/* fairplayd.H2 exits at once without FairPlayIOKit while its Mach services
 	 * stay registered, so AirFair/lockdownd callers wait forever (Settings >
-	 * Storage watchdog). Disabled by default; x9_fairplay=1 keeps it. */
+	 * Storage watchdog). Disabled by default; plj110_fairplay=1 keeps it. */
 	static const char fairplay[] = "com.apple.fairplayd.H2";
 	static char base[4096], body[10240], list[512], jobs[512];
 	char label[128], tag[160];
-	extern boolean_t sweet_x9_ufs_root_writable(void);
+	extern boolean_t plj110_ufs_root_writable(void);
 	int lite_flag, fp_flag, error = 0, added = 0, kept = 0, have_target = 0;
 	size_t base_len = 0, bn, kn = 0, keyoff;
 	int32_t rv = 0;
 	user_addr_t t, b, tp, mk, d, data;
 
-	lite_flag = sweet_x9_arg("x9_lite", 0) == 1;
-	fp_flag = sweet_x9_arg("x9_fairplay", 0) != 1;
+	lite_flag = plj110_arg("plj110_lite", 0) == 1;
+	fp_flag = plj110_arg("plj110_fairplay", 0) != 1;
 	jobs[0] = '\0';
-	if (PE_parse_boot_argn("x9_disable_jobs", jobs, sizeof(jobs)) == FALSE) {
+	if (PE_parse_boot_argn("plj110_disable_jobs", jobs, sizeof(jobs)) == FALSE) {
 		jobs[0] = '\0';
 	}
 	jobs[sizeof(jobs) - 1] = '\0';
 	if (jobs[0] == 0 && !lite_flag && !fp_flag) {
 		return 0;
 	}
-	if (!sweet_x9_ufs_root_writable()) {
+	if (!plj110_ufs_root_writable()) {
 		return EROFS;
 	}
 	if (!proc_is64bit(p) || scratch > end ||
@@ -8844,9 +8844,9 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 			const char *e = strchr(c, ',');
 			size_t len = e ? (size_t)(e - c) : strlen(c);
 
-			error = x9_jobs_add(list, sizeof(list), c, len);
+			error = plj110_jobs_add(list, sizeof(list), c, len);
 			if (error) {
-				printf("X9 JOBS: bad label near '%s' errno=%d; not written\n", c, error);
+				printf("PLJ110 JOBS: bad label near '%s' errno=%d; not written\n", c, error);
 				return error;
 			}
 			if (e == NULL) {
@@ -8858,14 +8858,14 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 	if (list[0] == '\0') {
 		return 0;
 	}
-	error = x9_jobs_read(target, base, sizeof(base), &base_len);
+	error = plj110_jobs_read(target, base, sizeof(base), &base_len);
 	if (error == 0) {
 		have_target = 1;
 	} else if (error == ENOENT) {
 		error = 0;
 		base_len = 0;
 	} else {
-		printf("X9 JOBS: %s read errno=%d; not written\n", target, error);
+		printf("PLJ110 JOBS: %s read errno=%d; not written\n", target, error);
 		return error;
 	}
 	{
@@ -8879,7 +8879,7 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 			label[len] = '\0';
 			(void)snprintf(tag, sizeof(tag), "<key>%s</key>", label);
 			total++;
-			if (x9_jobs_last(base, base_len, tag, strlen(tag))) {
+			if (plj110_jobs_last(base, base_len, tag, strlen(tag))) {
 				present++;
 			}
 			if (e == NULL) {
@@ -8888,36 +8888,36 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 			c = e + 1;
 		}
 		if (have_target && present == total) {
-			printf("X9 JOBS: %s already disable=%d lite=%d size=%d\n",
+			printf("PLJ110 JOBS: %s already disable=%d lite=%d size=%d\n",
 			    target, total, lite_flag, (int)base_len);
 			return 0;
 		}
 	}
 	{
 		size_t blen = 0;
-		int berr = x9_jobs_read(backup, base, sizeof(base), &blen);
+		int berr = plj110_jobs_read(backup, base, sizeof(base), &blen);
 
 		if (berr == 0) {
 			base_len = blen;
 		} else if (berr != ENOENT) {
-			printf("X9 JOBS: backup read errno=%d; not written\n", berr);
+			printf("PLJ110 JOBS: backup read errno=%d; not written\n", berr);
 			return berr;
 		} else if (have_target) {
-			error = x9_jobs_write(p, b, data, base, base_len, 0644);
-			printf("X9 JOBS: original kept as %s errno=%d\n", backup, error);
+			error = plj110_jobs_write(p, b, data, base, base_len, 0644);
+			printf("PLJ110 JOBS: original kept as %s errno=%d\n", backup, error);
 			if (error) {
 				return error;
 			}
 		}
 	}
 	if (base_len) {
-		char *cut = x9_jobs_last(base, base_len, "</dict>", strlen("</dict>"));
+		char *cut = plj110_jobs_last(base, base_len, "</dict>", strlen("</dict>"));
 
 		if (cut) {
 			bn = (size_t)(cut - base);
 			memcpy(body, base, bn);
 		} else {
-			printf("X9 JOBS: %s has no closing dict; rewritten from scratch\n", target);
+			printf("PLJ110 JOBS: %s has no closing dict; rewritten from scratch\n", target);
 			memcpy(body, header, sizeof(header) - 1);
 			bn = sizeof(header) - 1;
 		}
@@ -8938,11 +8938,11 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 		memcpy(label, c, len);
 		label[len] = '\0';
 		tl = (size_t)snprintf(tag, sizeof(tag), "<key>%s</key>", label);
-		if (base_len && x9_jobs_last(base, base_len, tag, tl)) {
+		if (base_len && plj110_jobs_last(base, base_len, tag, tl)) {
 			kept++;
 		} else {
 			if (bn + tl + strlen("<true/>\n") >= sizeof(body)) {
-				printf("X9 JOBS: label list too long; not written\n");
+				printf("PLJ110 JOBS: label list too long; not written\n");
 				return E2BIG;
 			}
 			memcpy(body + bn, tag, tl);
@@ -8971,7 +8971,7 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 		}
 	}
 	if (error == 0) {
-		error = x9_jobs_write(p, tp, data, body, bn, 0644);
+		error = plj110_jobs_write(p, tp, data, body, bn, 0644);
 	}
 	if (error == 0) {
 		struct rename_args r = { .from = tp, .to = t };
@@ -8982,7 +8982,7 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 		struct unlink_args u = { .path = tp };
 
 		(void)unlink(p, &u, &rv);
-		printf("X9 JOBS: %s not replaced errno=%d\n", target, error);
+		printf("PLJ110 JOBS: %s not replaced errno=%d\n", target, error);
 		return error;
 	}
 	{
@@ -8995,13 +8995,13 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 
 			(void)sys_close(p, &c, &rv);
 		} else if (merr != EEXIST) {
-			printf("X9 JOBS: disabled.migrated errno=%d\n", merr);
+			printf("PLJ110 JOBS: disabled.migrated errno=%d\n", merr);
 		}
 	}
 	{
 		size_t rlen = 0;
 		int bad = 0;
-		int rerr = x9_jobs_read(target, base, sizeof(base), &rlen);
+		int rerr = plj110_jobs_read(target, base, sizeof(base), &rlen);
 
 		if (rerr == 0) {
 			if (rlen != bn) {
@@ -9014,9 +9014,9 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 		} else {
 			bad++;
 		}
-		printf("X9 JOBS: %s disable=%d lite=%d added=%d kept=%d size=%d errno=%d\n",
+		printf("PLJ110 JOBS: %s disable=%d lite=%d added=%d kept=%d size=%d errno=%d\n",
 		    target, added + kept, lite_flag, added, kept, (int)bn, rerr);
-		printf("X9 JOBS: readback mismatches=%d\n", bad);
+		printf("PLJ110 JOBS: readback mismatches=%d\n", bad);
 	}
 	return 0;
 }
@@ -9024,21 +9024,21 @@ sweet_x9_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 /* Mobile-user daemons such as fairplayd.H2 run in launchd's user/501 domain,
  * whose overrides live in disabled.501.plist; write the same labels to both. */
 static int
-sweet_x9_seed_disabled_jobs(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_disabled_jobs(proc_t p, user_addr_t scratch, user_addr_t end)
 {
-	int e1 = sweet_x9_seed_disabled_domain(p, scratch, end,
+	int e1 = plj110_seed_disabled_domain(p, scratch, end,
 	    "/private/var/db/com.apple.xpc.launchd/disabled.plist",
-	    "/private/var/db/com.apple.xpc.launchd/disabled.x9-orig.plist",
-	    "/private/var/db/com.apple.xpc.launchd/disabled.x9-temp.plist");
-	int e2 = sweet_x9_seed_disabled_domain(p, scratch, end,
+	    "/private/var/db/com.apple.xpc.launchd/disabled.plj110-orig.plist",
+	    "/private/var/db/com.apple.xpc.launchd/disabled.plj110-temp.plist");
+	int e2 = plj110_seed_disabled_domain(p, scratch, end,
 	    "/private/var/db/com.apple.xpc.launchd/disabled.501.plist",
-	    "/private/var/db/com.apple.xpc.launchd/disabled.501.x9-orig.plist",
-	    "/private/var/db/com.apple.xpc.launchd/disabled.501.x9-temp.plist");
+	    "/private/var/db/com.apple.xpc.launchd/disabled.501.plj110-orig.plist",
+	    "/private/var/db/com.apple.xpc.launchd/disabled.501.plj110-temp.plist");
 	return e1 ? e1 : e2;
 }
 
 static int
-sweet_x9_mg_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
+plj110_mg_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
     const char *path, size_t path_size, const char *label)
 {
 	struct unlink_args u = { .path = scratch };
@@ -9053,12 +9053,12 @@ sweet_x9_mg_unlink(proc_t p, user_addr_t scratch, user_addr_t end,
 		return error;
 	}
 	error = unlink(p, &u, &rv);
-	printf("X9 MGWIPE: %s errno=%d\n", label, error);
+	printf("PLJ110 MGWIPE: %s errno=%d\n", label, error);
 	return (error == 0 || error == ENOENT) ? 0 : error;
 }
 
 static int
-sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
 {
 	static const char target[] =
 	    "/private/var/containers/Shared/SystemGroup/"
@@ -9066,22 +9066,22 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
 	    "com.apple.MobileGestalt.plist";
 	static const char legacy[] =
 	    "/var/mobile/Library/Caches/com.apple.MobileGestalt.plist";
-	static const char epoch_dir[] = "/private/var/x9/mg";
+	static const char epoch_dir[] = "/private/var/plj110/mg";
 	/* Marker renamed 20261126 -> 20261127 to force one cache rebuild: the
 	 * hashed tuple covers boot-arg capability flags only, not the ADT
-	 * content those flags select (the AOP ALS node behind x9_als=3) nor
+	 * content those flags select (the AOP ALS node behind plj110_als=3) nor
 	 * the display identity CoreBrightness keys its per-display state on.
 	 * The ambient-light-sensor answer rebuilt under the current ADT is
 	 * what both the Settings auto-brightness switch (PSCapabilityManager
 	 * capabilityBoolAnswer) and CoreBrightness itself check. */
-	static const char epoch_path[] = "/private/var/x9/mg/refresh-capabilities-20261127";
-	static const char epoch_temp[] = "/private/var/x9/mg/refresh-capabilities-20261127.x9-bbfw-temp";
-	static const char ui_epoch_path[] = "/private/var/x9/mg/refresh-ui2556-20261116";
-	const bool island = sweet_x9_arg("x9_ui", 0) == 1;
-	const bool bluetooth = sweet_x9_arg("plj110_bt_init", 0) == 1;
-	const bool als = sweet_x9_arg("x9_als", 0) == 3;
-	const bool camera = sweet_x9_arg("x9_camera", 0) == 2;
-	const int mode = sweet_x9_arg("x9_mgwipe", 2);
+	static const char epoch_path[] = "/private/var/plj110/mg/refresh-capabilities-20261127";
+	static const char epoch_temp[] = "/private/var/plj110/mg/refresh-capabilities-20261127.plj110-bbfw-temp";
+	static const char ui_epoch_path[] = "/private/var/plj110/mg/refresh-ui2556-20261116";
+	const bool island = plj110_arg("plj110_ui", 0) == 1;
+	const bool bluetooth = plj110_arg("plj110_bt_init", 0) == 1;
+	const bool als = plj110_arg("plj110_als", 0) == 3;
+	const bool camera = plj110_arg("plj110_camera", 0) == 2;
+	const int mode = plj110_arg("plj110_mgwipe", 2);
 	char epoch_data[56];
 	int epoch_bytes = 0;
 	uint8_t epoch_sha[32];
@@ -9093,7 +9093,7 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
 	if (mode == 3 && !camera) {
 		return EINVAL;
 	}
-	if (!sweet_x9_ufs_root_writable()) {
+	if (!plj110_ufs_root_writable()) {
 		return EROFS;
 	}
 	if (mode != 1) {
@@ -9106,47 +9106,47 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
 		SHA256_Init(&epoch_hash);
 		SHA256_Update(&epoch_hash, epoch_data, (size_t)epoch_bytes);
 		SHA256_Final(epoch_sha, &epoch_hash);
-		error = x9_bbfw_equal(epoch_path, epoch_sha, (uint32_t)epoch_bytes);
+		error = plj110_bbfw_equal(epoch_path, epoch_sha, (uint32_t)epoch_bytes);
 		if (!error) {
-			printf("X9 MGWIPE: %s epoch matched; cache kept\n", epoch_data);
+			printf("PLJ110 MGWIPE: %s epoch matched; cache kept\n", epoch_data);
 			return 0;
 		}
 		if (error != ENOENT && error != EEXIST) {
-			printf("X9 MGWIPE: epoch marker unusable errno=%d; cache kept\n", error);
+			printf("PLJ110 MGWIPE: epoch marker unusable errno=%d; cache kept\n", error);
 			return error;
 		}
 	}
-	error = x9_bbfw_directory(p, scratch, end, epoch_dir);
+	error = plj110_bbfw_directory(p, scratch, end, epoch_dir);
 	if (error) {
 		return error;
 	}
-	error = sweet_x9_mg_unlink(p, scratch, end, epoch_path, sizeof(epoch_path), "epoch marker");
+	error = plj110_mg_unlink(p, scratch, end, epoch_path, sizeof(epoch_path), "epoch marker");
 	if (error) {
 		return error;
 	}
-	error = sweet_x9_mg_unlink(p, scratch, end, epoch_temp, sizeof(epoch_temp), "epoch temp");
+	error = plj110_mg_unlink(p, scratch, end, epoch_temp, sizeof(epoch_temp), "epoch temp");
 	if (error) {
 		return error;
 	}
 	if (mode == 1 && !island) {
-		error = sweet_x9_mg_unlink(p, scratch, end, ui_epoch_path, sizeof(ui_epoch_path), "rollback UI epoch");
+		error = plj110_mg_unlink(p, scratch, end, ui_epoch_path, sizeof(ui_epoch_path), "rollback UI epoch");
 		if (error) {
 			return error;
 		}
 	}
-	error = sweet_x9_mg_unlink(p, scratch, end, target, sizeof(target), "cache");
+	error = plj110_mg_unlink(p, scratch, end, target, sizeof(target), "cache");
 	if (error) {
 		return error;
 	}
-	error = sweet_x9_mg_unlink(p, scratch, end, legacy, sizeof(legacy), "legacy");
+	error = plj110_mg_unlink(p, scratch, end, legacy, sizeof(legacy), "legacy");
 	if (error) {
 		return error;
 	}
 	if (mode != 1) {
 		int created = 0;
-		error = x9_bbfw_write(p, scratch, end, epoch_path, (const uint8_t *)epoch_data,
+		error = plj110_bbfw_write(p, scratch, end, epoch_path, (const uint8_t *)epoch_data,
 		    (uint32_t)epoch_bytes, epoch_sha, &created);
-		printf("X9 MGWIPE: %s epoch marker created=%d errno=%d\n", epoch_data, created, error);
+		printf("PLJ110 MGWIPE: %s epoch marker created=%d errno=%d\n", epoch_data, created, error);
 	}
 	return 0;
 }
@@ -9156,16 +9156,16 @@ sweet_x9_wipe_gestalt_cache(proc_t p, user_addr_t scratch, user_addr_t end)
  * 20H392 / MT6993 / 16 KiB; actual Setup decision remains original userland.
  * No SpringBoard hook and no activation or keybag fabrication. */
 static int
-sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>SetupDone</key>\n\t<true/>\n\t<key>SetupFinishedAllSteps</key>\n\t<true/>\n\t<key>SetupVersion</key>\n\t<integer>11</integer>\n\t<key>daemonizeNeedsToRun</key>\n\t<false/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_skip_setup",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_skip_setup",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -9181,7 +9181,7 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 Setup seed: purplebuddy errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 Setup seed: purplebuddy errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
@@ -9205,14 +9205,14 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  *    (CBABCurve initWithConfiguration:, keys verified in the 20H392
  *    binary). The display UUID is the container ID CBDisplayModuleHIDiOS
  *    reads from the display service ("kUSBContainerID", with "VendorID"
- *    and "ProductID"), which SweetFramebuffer now publishes; without it
+ *    and "ProductID"), which PLJ110Framebuffer now publishes; without it
  *    CB creates an ad-hoc UUID per boot and no stored curve state can
  *    ever be found again.
  * Merge behaviour (2026-11-28): the file CB wrote itself during pre-seed
  * boots is the steady state on this device, and a create-only seed left
  * it without the state key forever, so an existing file is now merged,
  * following the keyboard-dictation seed's read-modify-write pattern in
- * this file. The whole file is read (X9_CB_PREFS_MAX cap; a larger file
+ * this file. The whole file is read (PLJ110_CB_PREFS_MAX cap; a larger file
  * is left alone) and searched for the state key -- the old probe only
  * covered the first 2048 bytes. In the default seed mode, a file that
  * already carries DisplayBrightnessAuto is left byte-identical. An XML file missing the
@@ -9221,7 +9221,7 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  * exists), so every other key survives. A binary plist cannot be
  * key-merged from PID1 (there is no bplist writer in the kernel), so --
  * exactly like the keyboard seed's bplist case -- the original is
- * hard-linked to .x9-before-seed and replaced with the XML seed; CB
+ * hard-linked to .plj110-before-seed and replaced with the XML seed; CB
  * regenerates its runtime state and the backup keeps the original
  * recoverable. Every write goes through a temp file renamed over the
  * target. Curve anchors are the OPPO factory lux -> normalized-level
@@ -9232,17 +9232,17 @@ sweet_x9_seed_purplebuddy(proc_t p, user_addr_t scratch, user_addr_t end)
  * fusion lux read ~1.1x higher on the one captured sample pair, inside
  * this fit's error. Debounce/hysteresis have no CB preference
  * counterpart (AAB-internal constants), so none is seeded. Opt out with
- * x9_cb_seed=0. Mode 2 forces the root preference to true before launchd,
+ * plj110_cb_seed=0. Mode 2 forces the root preference to true before launchd,
  * preserving unrelated settings. The caller treats failures as non-fatal.
  */
-#define X9_CB_PREFS_MAX 8192
-#include "x9_cb_force_auto.inc"
+#define PLJ110_CB_PREFS_MAX 8192
+#include "plj110_cb_force_auto.inc"
 static int
-sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.CoreBrightness.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.CoreBrightness.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.CoreBrightness.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.CoreBrightness.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.CoreBrightness.plj110-seed.tmp";
  static const char probe[]="DisplayBrightnessAuto";
  static const char dp_probe[]="DisplayPreferences";
  static const char frag_auto[]="\t<key>DisplayBrightnessAuto</key>\n\t<true/>\n";
@@ -9252,11 +9252,11 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
  char *src=NULL; size_t srclen=0,capacity=0,ins=0,bodylen=0; int replaced=0,curve_skipped=0;
  bool forced=false, added=false;
  const char *frag=NULL; size_t fraglen=0;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- enabled=sweet_x9_arg("x9_cb_seed",1);
+ extern boolean_t plj110_ufs_root_writable(void);
+ enabled=plj110_arg("plj110_cb_seed",1);
  if(enabled!=1&&enabled!=2)return 0;
- if(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)return ENXIO;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ if(plj110_apfs_root()&&!plj110_apfs_data_mounted)return ENXIO;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end)return E2BIG;
  error=vnode_lookup(target,VNODE_LOOKUP_NOFOLLOW,&vp,vfs_context_kernel());
  if(error==ENOENT){
@@ -9268,10 +9268,10 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   if(!vnode_isreg(vp)){vnode_put(vp);return EINVAL;}
   VATTR_INIT(&va); VATTR_WANTED(&va,va_data_size);
   if(vnode_getattr(vp,&va,vfs_context_kernel())!=0||va.va_data_size<=0||
-      va.va_data_size>(off_t)(X9_CB_PREFS_MAX-sizeof(frag_full)))
-   {vnode_put(vp);printf("X9 CB SEED: existing com.apple.CoreBrightness.plist too large to merge; left alone\n");return 0;}
+      va.va_data_size>(off_t)(PLJ110_CB_PREFS_MAX-sizeof(frag_full)))
+   {vnode_put(vp);printf("PLJ110 CB SEED: existing com.apple.CoreBrightness.plist too large to merge; left alone\n");return 0;}
   srclen=(size_t)va.va_data_size;
-  capacity=enabled==2?X9_CB_PREFS_MAX:srclen;
+  capacity=enabled==2?PLJ110_CB_PREFS_MAX:srclen;
   src=kalloc_data(capacity,Z_WAITOK);
   if(src==NULL){vnode_put(vp);return ENOMEM;}
   auio=uio_create(1,0,UIO_SYSSPACE,UIO_READ);
@@ -9283,17 +9283,17 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   if(error)goto out;
   bool binary=srclen>=8&&!memcmp(src,"bplist00",8);
   if(enabled==2){
-   error=binary?x9_cb_force_binary((uint8_t *)src,&srclen,capacity,probe,sizeof(probe)-1,&added):
-       x9_cb_force_xml(src,srclen);
+   error=binary?plj110_cb_force_binary((uint8_t *)src,&srclen,capacity,probe,sizeof(probe)-1,&added):
+       plj110_cb_force_xml(src,srclen);
    if(error==EALREADY){
-    printf("X9 CB SEED: DisplayBrightnessAuto already true\n");
+    printf("PLJ110 CB SEED: DisplayBrightnessAuto already true\n");
     error=0;
     goto out;
    }
    if(error!=0&&error!=ENOENT)goto out;
    forced=error==0;
-  }else if(x9_local_storage_contains(src,(unsigned)srclen,probe,sizeof(probe)-1)){
-   printf("X9 CB SEED: existing com.apple.CoreBrightness.plist already has DisplayBrightnessAuto; not modified\n");
+  }else if(plj110_local_storage_contains(src,(unsigned)srclen,probe,sizeof(probe)-1)){
+   printf("PLJ110 CB SEED: existing com.apple.CoreBrightness.plist already has DisplayBrightnessAuto; not modified\n");
    goto out;
   }
   if(forced){
@@ -9301,7 +9301,7 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   }else if(binary){
    /* A binary plist cannot be key-merged from PID1; like the keyboard
     * seed's bplist case, fall through with replaced=1: the common path
-    * hard-links the original to .x9-before-seed and renames the XML
+    * hard-links the original to .plj110-before-seed and renames the XML
     * seed over it. */
    replaced=1;
   }else{
@@ -9311,11 +9311,11 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
     if(i==0){ins=(size_t)-1;break;}
    }
    if(ins==(size_t)-1){
-    printf("X9 CB SEED: no </dict> in the existing com.apple.CoreBrightness.plist; left alone\n");
+    printf("PLJ110 CB SEED: no </dict> in the existing com.apple.CoreBrightness.plist; left alone\n");
     error=0;
     goto out;
    }
-   if(x9_local_storage_contains(src,(unsigned)srclen,dp_probe,sizeof(dp_probe)-1)){
+   if(plj110_local_storage_contains(src,(unsigned)srclen,dp_probe,sizeof(dp_probe)-1)){
     frag=frag_auto;fraglen=sizeof(frag_auto)-1;curve_skipped=1;
    }else{
     frag=frag_full;fraglen=sizeof(frag_full)-1;
@@ -9356,13 +9356,13 @@ sweet_x9_seed_corebrightness(proc_t p, user_addr_t scratch, user_addr_t end)
   if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
   if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
   if(src==NULL)
-   printf("X9 CB SEED: com.apple.CoreBrightness seed written errno=%d (DisplayBrightnessAuto=1, factory curve for display 7C9E6993-1102-4A5B-8C7D-202611270001)\n",error);
+   printf("PLJ110 CB SEED: com.apple.CoreBrightness seed written errno=%d (DisplayBrightnessAuto=1, factory curve for display 7C9E6993-1102-4A5B-8C7D-202611270001)\n",error);
   else if(forced)
-   printf("X9 CB SEED: DisplayBrightnessAuto previous=%s target=true errno=%d\n",added?"missing":"false",error);
+   printf("PLJ110 CB SEED: DisplayBrightnessAuto previous=%s target=true errno=%d\n",added?"missing":"false",error);
   else if(replaced)
-   printf("X9 CB SEED: existing com.apple.CoreBrightness.plist is a binary plist (%zu bytes) without DisplayBrightnessAuto; replaced with XML seed errno=%d; original backed up\n",srclen,error);
+   printf("PLJ110 CB SEED: existing com.apple.CoreBrightness.plist is a binary plist (%zu bytes) without DisplayBrightnessAuto; replaced with XML seed errno=%d; original backed up\n",srclen,error);
   else
-   printf("X9 CB SEED: existing com.apple.CoreBrightness.plist merged (DisplayBrightnessAuto added%s; %zu existing bytes preserved) errno=%d; original backed up\n",curve_skipped?"":" + factory curve",srclen,error);
+   printf("PLJ110 CB SEED: existing com.apple.CoreBrightness.plist merged (DisplayBrightnessAuto added%s; %zu existing bytes preserved) errno=%d; original backed up\n",curve_skipped?"":" + factory curve",srclen,error);
  }
 out:
  if(src!=NULL)kfree_data(src,capacity);
@@ -9370,16 +9370,16 @@ out:
 }
 
 static int
-sweet_x9_seed_purplebuddy_notbackedup(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_purplebuddy_notbackedup(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>ShouldRunDiagnosticsMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunHSA2MiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunKeychainSyncMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunMesaMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunPaymentMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunStandardMiniBuddy</key>\n\t<false/>\n\t<key>SilentICDPUpgrade</key>\n\t<false/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_skip_setup",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_skip_setup",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -9395,21 +9395,21 @@ sweet_x9_seed_purplebuddy_notbackedup(proc_t p, user_addr_t scratch, user_addr_t
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 Setup seed: purplebuddy.notbackedup errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 Setup seed: purplebuddy.notbackedup errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
 static int
-sweet_x9_seed_managedconfiguration_notbackedup(proc_t p, user_addr_t scratch, user_addr_t end)
+plj110_seed_managedconfiguration_notbackedup(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist";
- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.x9-before-seed.plist";
- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.x9-seed.tmp";
+ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-before-seed.plist";
+ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-seed.tmp";
  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>LockdownActivationIndicatesCloudConfigurationAvailable</key>\n\t<false/>\n</dict>\n</plist>\n";
  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
- extern boolean_t sweet_x9_ufs_root_writable(void);
- if((enabled=sweet_x9_arg("x9_skip_setup",1))!=1)return 0;
- if(!sweet_x9_ufs_root_writable())return EROFS;
+ extern boolean_t plj110_ufs_root_writable(void);
+ if((enabled=plj110_arg("plj110_skip_setup",1))!=1)return 0;
+ if(!plj110_ufs_root_writable())return EROFS;
  if(!proc_is64bit(p)||scratch>end||sizeof(target)+sizeof(backup)+sizeof(temp)+sizeof(body)>end-scratch)return E2BIG;
  user_addr_t t=scratch,b=t+sizeof(target),tmp=b+sizeof(backup),data=tmp+sizeof(temp);
  if((error=copyout(target,t,sizeof(target)))||(error=copyout(backup,b,sizeof(backup)))||(error=copyout(temp,tmp,sizeof(temp)))||(error=copyout(body,data,sizeof(body))))return error;
@@ -9425,12 +9425,12 @@ sweet_x9_seed_managedconfiguration_notbackedup(proc_t p, user_addr_t scratch, us
  struct close_args c={.fd=fd};int ce=sys_close(p,&c,&rv);if(!error)error=ce;
  if(!error){struct rename_args r={.from=tmp,.to=t};error=rename(p,&r,&rv);}
  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
- printf("X9 Setup seed: managedconfiguration.notbackedup errno=%d; existing preference backed up if present\n",error);
+ printf("PLJ110 Setup seed: managedconfiguration.notbackedup errno=%d; existing preference backed up if present\n",error);
  return error;
 }
 
 static int
-sweet_x9_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
+plj110_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
     user_addr_t *envp)
 {
 	static const char cache_env[] =
@@ -9441,8 +9441,8 @@ sweet_x9_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
 	user64_addr_t entries[2] = { cursor, USER_ADDR_NULL };
 
 	*envp = USER_ADDR_NULL;
-	if (!proc_is64bit(p) || !sweet_x9_ufs_root_active() ||
-	    (enabled = sweet_x9_arg("x9_init_cache", 1)) != 1) {
+	if (!proc_is64bit(p) || !plj110_ufs_root_active() ||
+	    (enabled = plj110_arg("plj110_init_cache", 1)) != 1) {
 		return 0;
 	}
 	if (cursor > end || sizeof(cache_env) > end - cursor) {
@@ -9465,8 +9465,8 @@ sweet_x9_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
 	 * cache: avoid APFS discovery and ignition's descriptor cleanup entirely. */
 	dyld_flags |= UINT64_C(8);
 	commpage_update_dyld_flags(dyld_flags);
-	printf("X9 init: skipIgnition=1, dyld_flags=0x%llx\n", dyld_flags);
-	printf("X9 init: PID1 DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld\n");
+	printf("PLJ110 init: skipIgnition=1, dyld_flags=0x%llx\n", dyld_flags);
+	printf("PLJ110 init: PID1 DYLD_SHARED_CACHE_DIR=/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld\n");
 	return 0;
 }
 #endif
@@ -9478,9 +9478,9 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	int error;
 	struct execve_args init_exec_args;
 	user_addr_t argv0 = USER_ADDR_NULL, argv1 = USER_ADDR_NULL;
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	user_addr_t scratch_end = scratch_addr + vm_map_page_size(current_map());
-	sweet_x9_init_stage = "arguments";
+	plj110_init_stage = "arguments";
 #endif
 
 	/*
@@ -9549,139 +9549,139 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	init_exec_args.fname = argv0;
 	init_exec_args.argp = scratch_addr;
 	init_exec_args.envp = USER_ADDR_NULL;
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	{
-	 sweet_x9_apfs_window_open(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 extern void x9_audio_handoff_report(void);
-	 x9_audio_handoff_report();
-	 int cbn_error=x9_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(cbn_error)printf("X9 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
-	 int torch_error=x9_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(torch_error)printf("X9 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
-	 int motion_error=x9_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(motion_error)printf("X9 MOTION: bridge unavailable errno=%d; continuing boot\n",motion_error);
-	 int camera_error=x9_camera_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(camera_error)printf("X9 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
-	 int hevc_error=x9_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(hevc_error)printf("X9 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
-	 int mic_error=x9_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(mic_error)printf("X9 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
-	 int haptic_error=x9_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(haptic_error)printf("X9 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
-	 int speaker_error=x9_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(speaker_error)printf("X9 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
-	 int bt_vendor27_error=x9_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 int safari_asset_error=x9_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(safari_asset_error)printf("X9 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
-	 if(bt_vendor27_error)printf("X9 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
+	 plj110_apfs_window_open(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 extern void plj110_audio_handoff_report(void);
+	 plj110_audio_handoff_report();
+	 int cbn_error=plj110_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(cbn_error)printf("PLJ110 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
+	 int torch_error=plj110_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(torch_error)printf("PLJ110 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
+	 int motion_error=plj110_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(motion_error)printf("PLJ110 MOTION: bridge unavailable errno=%d; continuing boot\n",motion_error);
+	 int camera_error=plj110_camera_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(camera_error)printf("PLJ110 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
+	 int hevc_error=plj110_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(hevc_error)printf("PLJ110 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
+	 int mic_error=plj110_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(mic_error)printf("PLJ110 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
+	 int haptic_error=plj110_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(haptic_error)printf("PLJ110 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
+	 int speaker_error=plj110_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(speaker_error)printf("PLJ110 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
+	 int bt_vendor27_error=plj110_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 int safari_asset_error=plj110_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(safari_asset_error)printf("PLJ110 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
+	 if(bt_vendor27_error)printf("PLJ110 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
 	 int bt_root_error=plj110_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(bt_root_error)printf("X9 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
-	 int ui_error=x9_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(ui_error)printf("X9 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
-	 int apple_auth_error=x9_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(apple_auth_error)printf("X9 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);
+	 if(bt_root_error)printf("PLJ110 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
+	 int ui_error=plj110_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(ui_error)printf("PLJ110 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
+	 int apple_auth_error=plj110_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(apple_auth_error)printf("PLJ110 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);
 	}
-	sweet_x9_init_stage="objc-trampolines";
-	error=sweet_x9_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="objc-trampolines";
+	error=plj110_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	{
-	 int wallpaper_error=sweet_x9_prepare_wallpaper_collections(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(wallpaper_error)printf("X9 Wallpaper: fallback unavailable errno=%d; continuing boot\n",wallpaper_error);
+	 int wallpaper_error=plj110_prepare_wallpaper_collections(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(wallpaper_error)printf("PLJ110 Wallpaper: fallback unavailable errno=%d; continuing boot\n",wallpaper_error);
 	}
-	sweet_x9_init_stage="keybags";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_prepare_keybags(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="keybags";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_prepare_keybags(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_init_stage="migration";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="migration";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_init_stage="springboard";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_springboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="springboard";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_springboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
 	{
-	 int external_error=sweet_x9_render_external_ready();
-	 if(external_error) { int update_error=x9_update_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	  printf("X9 UPDATE: install result errno=%d\n",update_error);
-	  if(!update_error)external_error=sweet_x9_render_external_ready(); }
-	 if(external_error)printf("X9 RENDER EXTERNAL: not armed errno=%d\n",external_error);
+	 int external_error=plj110_render_external_ready();
+	 if(external_error) { int update_error=plj110_update_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	  printf("PLJ110 UPDATE: install result errno=%d\n",update_error);
+	  if(!update_error)external_error=plj110_render_external_ready(); }
+	 if(external_error)printf("PLJ110 RENDER EXTERNAL: not armed errno=%d\n",external_error);
 	}
-	if(sweet_x9_arg("x9_rootgrow",1)==1){
+	if(plj110_arg("plj110_rootgrow",1)==1){
 	 /* 2026-11-10: grow the root HFS into the manifest's extension file. Default
 	  * on (boot-args are capped at 607 B): no-op unless the device is larger than
-	  * the HFS; x9_rootgrow=0 disables. hfs_extendfs = HFSIOC_RESIZE_VOLUME path. */
-	 extern int x9_hfs_grow_root(mount_t,uint64_t *,uint64_t *);
+	  * the HFS; plj110_rootgrow=0 disables. hfs_extendfs = HFSIOC_RESIZE_VOLUME path. */
+	 extern int plj110_hfs_grow_root(mount_t,uint64_t *,uint64_t *);
 	 uint64_t before=0,after=0;int grow_error=EINVAL;vnode_t root=vfs_rootvnode();
-	 if(root!=NULLVP){grow_error=x9_hfs_grow_root(vnode_mount(root),&before,&after);vnode_put(root);}
-	 printf("X9 ROOTGROW: HFS %llu MiB -> %llu MiB errno=%d\n",before>>20,after>>20,grow_error);
+	 if(root!=NULLVP){grow_error=plj110_hfs_grow_root(vnode_mount(root),&before,&after);vnode_put(root);}
+	 printf("PLJ110 ROOTGROW: HFS %llu MiB -> %llu MiB errno=%d\n",before>>20,after>>20,grow_error);
 	}
 	{
-	 int mgwipe_error=sweet_x9_wipe_gestalt_cache(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(mgwipe_error)printf("X9 MGWIPE: cache not removed errno=%d; continuing boot\n",mgwipe_error);
+	 int mgwipe_error=plj110_wipe_gestalt_cache(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(mgwipe_error)printf("PLJ110 MGWIPE: cache not removed errno=%d; continuing boot\n",mgwipe_error);
 	}
 	{
-	 int localstorage_error=sweet_x9_prepare_local_storage(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(localstorage_error)printf("X9 LOCALSTORAGE: repair unavailable errno=%d; continuing boot\n",localstorage_error);
+	 int localstorage_error=plj110_prepare_local_storage(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(localstorage_error)printf("PLJ110 LOCALSTORAGE: repair unavailable errno=%d; continuing boot\n",localstorage_error);
 	}
 	{
-	 int cbseed_error=sweet_x9_seed_corebrightness(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(cbseed_error)printf("X9 CB SEED: seed unavailable errno=%d; continuing boot\n",cbseed_error);
+	 int cbseed_error=plj110_seed_corebrightness(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(cbseed_error)printf("PLJ110 CB SEED: seed unavailable errno=%d; continuing boot\n",cbseed_error);
 	}
 	{
-	 int statusbar_error=sweet_x9_seed_uikit_statusbar(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(statusbar_error)printf("X9 STATUSBAR: preference not installed errno=%d; continuing boot\n",statusbar_error);
-	 int dictation_error=sweet_x9_seed_assistant_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(dictation_error)printf("X9 DICTATION: preference not installed errno=%d; continuing boot\n",dictation_error);
-	 int kbd_dictation_error=sweet_x9_seed_kbd_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(kbd_dictation_error)printf("X9 KBD DICT: preference not installed errno=%d; continuing boot\n",kbd_dictation_error);
-	 int activation_ui_error=sweet_x9_carrier_activation_alert();
-	 if(activation_ui_error)printf("X9 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
-	 int ccgate_error=sweet_x9_ccgate();
-	 if(ccgate_error)printf("X9 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
+	 int statusbar_error=plj110_seed_uikit_statusbar(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(statusbar_error)printf("PLJ110 STATUSBAR: preference not installed errno=%d; continuing boot\n",statusbar_error);
+	 int dictation_error=plj110_seed_assistant_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(dictation_error)printf("PLJ110 DICTATION: preference not installed errno=%d; continuing boot\n",dictation_error);
+	 int kbd_dictation_error=plj110_seed_kbd_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(kbd_dictation_error)printf("PLJ110 KBD DICT: preference not installed errno=%d; continuing boot\n",kbd_dictation_error);
+	 int activation_ui_error=plj110_carrier_activation_alert();
+	 if(activation_ui_error)printf("PLJ110 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
+	 int ccgate_error=plj110_ccgate();
+	 if(ccgate_error)printf("PLJ110 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
 	 if(!ccgate_error){
-	  int ccplan_error=sweet_x9_ccplan_gate();
-	  if(ccplan_error)printf("X9 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
-	  int ccbundle_error=sweet_x9_ccbundle_scan();
-	  if(ccbundle_error)printf("X9 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
-	  int ccinternet_error=sweet_x9_ccinternet_gate();
-	  if(ccinternet_error)printf("X9 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
-	  int ccpsbars_error=sweet_x9_ccpsbars_gate();
-	  if(ccpsbars_error)printf("X9 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
+	  int ccplan_error=plj110_ccplan_gate();
+	  if(ccplan_error)printf("PLJ110 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
+	  int ccbundle_error=plj110_ccbundle_scan();
+	  if(ccbundle_error)printf("PLJ110 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
+	  int ccinternet_error=plj110_ccinternet_gate();
+	  if(ccinternet_error)printf("PLJ110 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
+	  int ccpsbars_error=plj110_ccpsbars_gate();
+	  if(ccpsbars_error)printf("PLJ110 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
 	 }
-	 int siri_error=sweet_x9_siri_off(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(siri_error)printf("X9 SIRI: launchd.plist not changed errno=%d; continuing boot\n",siri_error);
-	 int jobs_error=sweet_x9_seed_disabled_jobs(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(jobs_error)printf("X9 JOBS: disabled.plist not written errno=%d; continuing boot\n",jobs_error);
+	 int siri_error=plj110_siri_off(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(siri_error)printf("PLJ110 SIRI: launchd.plist not changed errno=%d; continuing boot\n",siri_error);
+	 int jobs_error=plj110_seed_disabled_jobs(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(jobs_error)printf("PLJ110 JOBS: disabled.plist not written errno=%d; continuing boot\n",jobs_error);
 	}
 	{
-	 int baseband_error=sweet_x9_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	 if(baseband_error)printf("X9 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
+	 int baseband_error=plj110_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	 if(baseband_error)printf("PLJ110 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
 	}
-	sweet_x9_init_stage="frontboard";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_frontboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="frontboard";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_frontboard(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_init_stage="purplebuddy";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="purplebuddy";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_init_stage="purplebuddy-notbackedup";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="purplebuddy-notbackedup";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_init_stage="managedconfiguration";
-	error=(sweet_x9_apfs_root()&&!sweet_x9_apfs_data_mounted)?sweet_x9_apfs_skip(sweet_x9_init_stage):
-	    sweet_x9_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_init_stage="managedconfiguration";
+	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
+	    plj110_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 	if(error)return error;
-	sweet_x9_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	sweet_x9_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	sweet_x9_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-	{ /* The X9 UFS paths never reach sweet_ufs.c's sampler start; start it here (idempotent). */
-	 extern void sweet_sample_start(void); sweet_sample_start(); }
+	plj110_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	plj110_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+	{ /* The PLJ110 UFS paths never reach plj110_ufs.c's sampler start; start it here (idempotent). */
+	 extern void plj110_sample_start_legacy(void); plj110_sample_start_legacy(); }
 	/* argv occupies three words; place env strings and its vector after it. */
-	sweet_x9_init_stage="cache-env";
-	error = sweet_x9_init_cache_env(p, scratch_addr + 3 * sizeof(user64_addr_t),
+	plj110_init_stage="cache-env";
+	error = plj110_init_cache_env(p, scratch_addr + 3 * sizeof(user64_addr_t),
 	    scratch_end, &init_exec_args.envp);
 	if (error) {
 		return error;
@@ -9693,8 +9693,8 @@ load_init_program_at_path(proc_t p, user_addr_t scratch_addr, const char* path)
 	 */
 	set_security_token(p);
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	sweet_x9_init_stage="execve";
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	plj110_init_stage="execve";
 #endif
 	return execve(p, &init_exec_args, retval);
 }
@@ -9767,8 +9767,8 @@ load_init_program(proc_t p)
 				return;
 			}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-			sweet_x9_init_panic("launchd.release", error);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+			plj110_init_panic("launchd.release", error);
 #else
 			panic("Process 1 exec of launchd.release failed, errno %d", error);
 #endif
@@ -9798,8 +9798,8 @@ load_init_program(proc_t p)
 		}
 	}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	sweet_x9_init_panic(((i == 0) ? "<null>" : init_programs[i - 1]), error);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	plj110_init_panic(((i == 0) ? "<null>" : init_programs[i - 1]), error);
 #else
 	panic("Process 1 exec of %s failed, errno %d", ((i == 0) ? "<null>" : init_programs[i - 1]), error);
 #endif
@@ -10219,8 +10219,8 @@ process_signature(proc_t p, struct image_params *imgp)
 	 * ones for the process that is being successfully
 	 * loaded
 	 */
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	x9_bridge_relax_csflags(imgp);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	plj110_bridge_relax_csflags(imgp);
 #endif
 	proc_lock(p);
 	proc_csflags_update(p, imgp->ip_csflags);
@@ -10290,8 +10290,8 @@ process_signature(proc_t p, struct image_params *imgp)
 				error = EACCES;
 				goto done;
 			}
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-			if (!(imgp->ip_flags & IMGPF_SWEET_EXECSWAP) && sweet_exec_blocked(p->p_name,true)) {
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+			if (!(imgp->ip_flags & IMGPF_PLJ110_EXECSWAP) && plj110_exec_blocked(p->p_name,true)) {
 				signature_failure_reason=os_reason_create(OS_REASON_EXEC,EXEC_EXIT_REASON_WRONG_PLATFORM);
 				error=EACCES;goto done;
 			}

@@ -23,7 +23,7 @@ class Probe(unittest.TestCase):
         cls.bin = cls.parent / "safari-path"
         subprocess.run(
             ["/usr/bin/cc", "-std=c11", "-O2", "-Wall", "-Wextra", "-Werror",
-             f'-DX9_FIXTURE_ROOT="{cls.fixture}"', str(HERE / "webkit_path_check.c"),
+             f'-DPLJ110_FIXTURE_ROOT="{cls.fixture}"', str(HERE / "webkit_path_check.c"),
              "-o", str(cls.bin)], check=True)
 
     def setUp(self):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Summarize each X9 boot interval in USB logs, including truncated captures.
+"""Summarize each PLJ110 boot interval in USB logs, including truncated captures.
 
 USB events report transport only, never Trust, pairing or TLS.
 Cellular counters are snapshots; WDS Start lines are not active calls.
@@ -21,35 +21,35 @@ import json
 from pathlib import Path
 import re
 
-IDENTITY = re.compile(r'X9 IDENTITY: product=(\S+) board=(\S+)')
+IDENTITY = re.compile(r'PLJ110 IDENTITY: product=(\S+) board=(\S+)')
 TIME = re.compile(r'^\[\s*([0-9]+\.[0-9]+)\]')
 # The shim can leave its final lk50 timestamp glued to the kernel banner.
 SHIM_PREFIX = re.compile(r'^lk50:\d+:[0-9a-fA-F]{1,16}:?(?=\[)')
-LOCKDOWN_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ lockdownd$')
-UI_EXEC = re.compile(r'X9 exec: pid=\d+ ppid=\d+ (PosterBoard|fontservicesd)$')
+LOCKDOWN_EXEC = re.compile(r'PLJ110 exec: pid=\d+ ppid=\d+ lockdownd$')
+UI_EXEC = re.compile(r'PLJ110 exec: pid=\d+ ppid=\d+ (PosterBoard|fontservicesd)$')
 VAR_NO_DP = 'mount point (/private/var) does not support Data Protection'
 # The worker prints "MTU3 USB2 ECM ready" in mux mode as well. Only
 # ue0-specific lines attest to ECM. Even err=0 may mean static IP was disabled.
-ECM_ATTACH = re.compile(r'X9 USB: native BSD ue0 attached, static IPv4 err=(-?\d{1,10});')
+ECM_ATTACH = re.compile(r'PLJ110 USB: native BSD ue0 attached, static IPv4 err=(-?\d{1,10});')
 USB_EVENTS = {
-    'X9 USB: ue0 link up (': 'usb_ecm_link_up',
-    'X9 USB: ue0 link down (': 'usb_ecm_link_down',
-    'X9 USB LOG polling active;': 'usb_ep0_log_worker',
-    'X9 USB MUX: lockdownd listener reached before USB attach (': 'usb_local_listener_ready',
-    'X9 USB MUX: lockdownd listener wait expired;': 'usb_local_listener_timeout',
-    'X9 USB MUX: usbmux profile armed (': 'usb_mux_armed',
-    'X9 USB MUX: Apple usbmux profile configured (': 'usb_mux_configured',
-    'X9 USB MUX: first host mux traffic (': 'usb_mux_host_traffic',
-    'X9 USB MUX: first loopback service connection (port 62078)': 'usb_mux_lockdown_socket',
+    'PLJ110 USB: ue0 link up (': 'usb_ecm_link_up',
+    'PLJ110 USB: ue0 link down (': 'usb_ecm_link_down',
+    'PLJ110 USB LOG polling active;': 'usb_ep0_log_worker',
+    'PLJ110 USB MUX: lockdownd listener reached before USB attach (': 'usb_local_listener_ready',
+    'PLJ110 USB MUX: lockdownd listener wait expired;': 'usb_local_listener_timeout',
+    'PLJ110 USB MUX: usbmux profile armed (': 'usb_mux_armed',
+    'PLJ110 USB MUX: Apple usbmux profile configured (': 'usb_mux_configured',
+    'PLJ110 USB MUX: first host mux traffic (': 'usb_mux_host_traffic',
+    'PLJ110 USB MUX: first loopback service connection (port 62078)': 'usb_mux_lockdown_socket',
 }
 CRASH = re.compile(r'CRASH ([\w.-]+)\[\d+\] sig (\d+)')
-METAL = re.compile(r'X9 RENDER EXTERNAL: active plugin=X9GeneralMetal(\d+)')
+METAL = re.compile(r'PLJ110 RENDER EXTERNAL: active plugin=PLJ110GeneralMetal(\d+)')
 ICON = re.compile(r'DBG pass#(\d+) readback status=4 err=- via=iosurface-rgba16f ok=1 .*?nonzero=(\d+)/(\d+) opaque=(\d+)')
-AKS = re.compile(r'SWEET AKS: .*? sel (\d+) .*? -> (0x[0-9a-fA-F]+)')
-CAMERA = re.compile(r'X9 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
-SHADER = re.compile(r'X9 NMV2: shader FAILED name=([\w.]+)')
+AKS = re.compile(r'PLJ110 AKS: .*? sel (\d+) .*? -> (0x[0-9a-fA-F]+)')
+CAMERA = re.compile(r'PLJ110 (CAMERA|TORCH): bridge unavailable errno=(\d+)')
+SHADER = re.compile(r'PLJ110 NMV2: shader FAILED name=([\w.]+)')
 REBOOT = re.compile(r'rebooting due to critical process crashes: ([\w.-]+)')
-FIRMWARE_OPEN = re.compile(r'X9 CC OPEN: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24/[^ ]+ flags=\w+ errno=(\d+)')
+FIRMWARE_OPEN = re.compile(r'PLJ110 CC OPEN: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24/[^ ]+ flags=\w+ errno=(\d+)')
 HANDSHAKE = re.compile(r'COACHZ baseband: handshake \d+ s: protocol queries (\d{1,20}) accepted (\d{1,20});'
                        r'[^;\r\n]{0,100}(?:;[^;\r\n]{0,100})? resets (\d{1,20})(?=;|$)')
 CELL_PORT = re.compile(r'COACHZ baseband: \d+ s: \d+ QMI services, .*?; data port step (\d{1,10}), '
@@ -58,20 +58,20 @@ CELL_DISCOVERY = re.compile(r'COACHZ baseband: \d+ s: \d+ QMI services, (\d{1,10
                             r'sahara state (\d{1,10}), \d+ executes, (\d{1,10}) requests;')
 CELL_CHANNEL = re.compile(r'COACHZ baseband: (pbl|sahara|qmux[12]): user clients \d+ methods 0x[0-9a-fA-F]+ '
                           r'opens (\d{1,10}), in (\d{1,10}) frames \d+ bytes, out (\d{1,10}) frames\b')
-CELL_CONTROL = re.compile(r'X9 CELL CONTROL: online ([01]) stage (\d{1,10}) token \d+ hold [01] '
+CELL_CONTROL = re.compile(r'PLJ110 CELL CONTROL: online ([01]) stage (\d{1,10}) token \d+ hold [01] '
                           r'control-ready ([01]) session-ready ([01]) dpmaif-ready ([01])\b')
-CELL_DDS = re.compile(r'X9 DDS: 020e result (-?\d{1,10}) target SIM[12] same-card-epoch ([01]) '
+CELL_DDS = re.compile(r'PLJ110 DDS: 020e result (-?\d{1,10}) target SIM[12] same-card-epoch ([01]) '
                       r'current-known ([01]) late ([01])$')
-CELL_RX = re.compile(r'X9 CELL RX: totals accepted (\d{1,20}) descriptor-drop \d+ route (\d{1,20}) no-receiver\b')
-WDS_START = re.compile(r'X9 WDS: Start msg 0x0020 SIM[12] mux \d+ family \d+ APN length \d+ '
+CELL_RX = re.compile(r'PLJ110 CELL RX: totals accepted (\d{1,20}) descriptor-drop \d+ route (\d{1,20}) no-receiver\b')
+WDS_START = re.compile(r'PLJ110 WDS: Start msg 0x0020 SIM[12] mux \d+ family \d+ APN length \d+ '
                        r'native-ready [01] session-ready [01]\b')
 CELL_SAHARA = re.compile(r'COACHZ baseband: sahara (finished|failed), image [0-9]{1,10} of [0-9]{1,10} ')
 CELL_BOARD = re.compile(r'COACHZ baseband: board #[0-9]{1,10} selector (0|6|27) scalar-in [01] '
                         r'scalar-out 0/0 struct-in 0 struct-out 0 -> 0x0 state-input [01] value ([0-9]{1,10}) '
                         r'manager [0-9]{1,10} baseband [0-9]{1,10} power [01] resets ([0-9]{1,10})$')
-CELL_RELEASE = re.compile(r'X9 BB: DEL_CLIENT port 0x[0-9a-fA-F]{1,8}(?: total ([0-9]{1,20}))?$')
-CELL_TOTAL = re.compile(r'X9 BB: [0-9]{1,10} s: client releases ([0-9]{1,20})$')
-MEDIA_PREFIX = 'X9 CAMERA BRIDGE: X9 CAMERA MEDIA: '
+CELL_RELEASE = re.compile(r'PLJ110 BB: DEL_CLIENT port 0x[0-9a-fA-F]{1,8}(?: total ([0-9]{1,20}))?$')
+CELL_TOTAL = re.compile(r'PLJ110 BB: [0-9]{1,10} s: client releases ([0-9]{1,20})$')
+MEDIA_PREFIX = 'PLJ110 CAMERA BRIDGE: PLJ110 CAMERA MEDIA: '
 MEDIA_STAGE = {
     'create_ok': re.compile(r'entry27: ISPCaptureDeviceCreate status=0\b'),
     'reserved': re.compile(r'stream reserved: camera=([1-3]) \(no hardware until graph Start\)'),
@@ -80,11 +80,11 @@ MEDIA_STAGE = {
     'worker_began': re.compile(r'stream: physical frames begin \(format -?[0-9]{1,10}, graph=[01]\)'),
     'kernel_header': re.compile(r'frames of [0-9]{1,10}x[0-9]{1,10} from the kernel '),
 }
-FAULT = re.compile(r'X9 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
-PREBOOT = re.compile(r'X9 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
-ROUTE = re.compile(r'X9 CELL ROUTE: mux ([1-4]) bound ([01]) [^\r\n]{0,200}? TX \d+/(\d{1,20})B RX \d+/(\d{1,20})B\b')
-HEAP = re.compile(r'X9 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
-CADENCE = re.compile(r'X9 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
+FAULT = re.compile(r'PLJ110 RENDER FAULT: group=(\d+) slot=(\d+) id=(\d+) phase=([\w-]+) addr=[0-9a-fA-F]+ status=([0-9a-fA-F]+)')
+PREBOOT = re.compile(r'PLJ110 CC STAT: path=/private/preboot/[0-9A-Fa-f]+/usr/local/standalone/firmware/Baseband/Mav24 errno=(\d+)')
+ROUTE = re.compile(r'PLJ110 CELL ROUTE: mux ([1-4]) bound ([01]) [^\r\n]{0,200}? TX \d+/(\d{1,20})B RX \d+/(\d{1,20})B\b')
+HEAP = re.compile(r'PLJ110 NMV2: newTexture allocation failed .*?caller=([\w.-]+)')
+CADENCE = re.compile(r'PLJ110 DISPLAY cadence: target=\d+ elapsed_ms=(\d+) ticks=\d+ copies=(\d+) submits=(\d+) missed=(\d+) .*?copy_avg_us=(\d+) copy_max_us=(\d+)')
 
 
 def record_recovery(cell, message, point):
@@ -96,7 +96,7 @@ def record_recovery(cell, message, point):
         if match[1] == '27' and match[2] != '5':
             return
         key = 'state_5' if match[1] == '27' else 'board_reset'
-    elif message == 'X9 QMI AT: DMS 0x002e set operating mode 4':
+    elif message == 'PLJ110 QMI AT: DMS 0x002e set operating mode 4':
         key = 'dms_mode_4'
     elif match := CELL_RELEASE.fullmatch(message):
         key = 'del_client'
@@ -200,8 +200,8 @@ def read_log(lines):
         def event(kind, **fields):
             current['events'].append(dict(line=number, time_s=current['last_time_s'], kind=kind, **fields))
 
-        if stamp and ('COACHZ baseband:' in line or 'X9 QMI AT:' in line or 'X9 BB:' in line
-                      or 'X9 CELL ' in line or 'X9 DDS:' in line or 'X9 WDS: Start' in line
+        if stamp and ('COACHZ baseband:' in line or 'PLJ110 QMI AT:' in line or 'PLJ110 BB:' in line
+                      or 'PLJ110 CELL ' in line or 'PLJ110 DDS:' in line or 'PLJ110 WDS: Start' in line
                       or MEDIA_PREFIX in line):
             message = line[stamp.end():].strip()
             point = dict(line=number, time_s=current['last_time_s'])
@@ -212,7 +212,7 @@ def read_log(lines):
 
         # A local listener probe is not a connection from the Mac. Neither
         # observation attests to an authenticated session. Keep only event tags.
-        if stamp and ('X9 USB' in line or 'X9 exec: ' in line or VAR_NO_DP in line):
+        if stamp and ('PLJ110 USB' in line or 'PLJ110 exec: ' in line or VAR_NO_DP in line):
             message = line[stamp.end():].strip()
             if LOCKDOWN_EXEC.fullmatch(message):
                 event('lockdownd_exec')
@@ -239,19 +239,19 @@ def read_log(lines):
             event('invalid_indicator', name='Camera' if 'name Camera' in line else 'unknown')
         elif 'panic(cpu' in line:
             event('panic')
-        elif 'X9 SIL: camera and microphone manifest verified' in line:
+        elif 'PLJ110 SIL: camera and microphone manifest verified' in line:
             event('indicator_manifest_verified')
         elif 'init_data_protection: No SEP present' in line:
             event('sep_absent')
-        elif 'SWEET AKS: AppleKeyStore registered (no passcode, unlocked)' in line:
+        elif 'PLJ110 AKS: AppleKeyStore registered (no passcode, unlocked)' in line:
             event('software_keystore')
-        elif 'X9 CAMERA NATIVE REGISTER: errno=0' in line:
+        elif 'PLJ110 CAMERA NATIVE REGISTER: errno=0' in line:
             event('camera_sensor_registration')
         elif match := AKS.search(line):
             current['aks_results'][f'sel {match[1]} {match[2]}'] += 1
         elif match := CAMERA.search(line):
             current['bridge_errno'][match[1]] = int(match[2])
-        elif 'X9 NMV2: pipeline refused:' in line:
+        elif 'PLJ110 NMV2: pipeline refused:' in line:
             event('render_pipeline_refused')
         elif match := SHADER.search(line):
             current['shader_failures'][match[1]] += 1
@@ -269,7 +269,7 @@ def read_log(lines):
             current['texture_failures'][match[1]] += 1
         elif 'caller=iconservicesagent' in line and 'library refused: stitched libraries' in line:
             current['stitched_refusals'] += 1
-        elif 'X9 JETSAM: iconservicesagent' in line:
+        elif 'PLJ110 JETSAM: iconservicesagent' in line:
             event('icon_budget_applied')
         elif 'process iconservicesagen' in line and 'crossed memory high watermark' in line:
             event('icon_high_watermark')

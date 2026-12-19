@@ -14,19 +14,19 @@
 #define GRAPH_METADATA_LIMIT (16u * 1024u * 1024u)
 struct native_item { uint32_t id, type; uint16_t canvas[4]; CFDictionaryRef color, declared, source; };
 struct native_context {
-    struct x9_heif_document *document;
-    struct x9_heif_plan *plan;
+    struct plj110_heif_document *document;
+    struct plj110_heif_plan *plan;
     CFDataRef file, working, intermediate, transfer_profile;
     CGColorSpaceRef working_space, intermediate_space, transfer_space;
     int resampling, linear;
     size_t raster_budget;
-    enum x9_heif_source_color_policy policy;
-    enum x9_heif_graph_color_policy graph_color;
+    enum plj110_heif_source_color_policy policy;
+    enum plj110_heif_graph_color_policy graph_color;
     CFMutableArrayRef items;
     unsigned count, frames;
     uint64_t metadata_bytes;
     OSStatus failure;
-    struct native_item nodes[X9_HEIF_MAX_ITEMS];
+    struct native_item nodes[PLJ110_HEIF_MAX_ITEMS];
 };
 static OSStatus parser_error(int e)
 {
@@ -46,22 +46,22 @@ static OSStatus check_aspect(CVPixelBufferRef pixel, CFDictionaryRef expected)
     if (!expected) return noErr;
     uint64_t eh, ev, ah, av;
     CFTypeRef actual = CVBufferCopyAttachment(pixel,kCVImageBufferPixelAspectRatioKey,NULL);
-    int e = x9_hevc_read_pixel_aspect(expected,&eh,&ev);
-    if (!e) e = x9_hevc_read_pixel_aspect(actual,&ah,&av);
+    int e = plj110_hevc_read_pixel_aspect(expected,&eh,&ev);
+    if (!e) e = plj110_hevc_read_pixel_aspect(actual,&ah,&av);
     if (!e && (!ah || (__uint128_t)eh*av != (__uint128_t)ah*ev)) e = EBADMSG;
     if (actual) CFRelease(actual);
     return parser_error(e); /* read-only; never repair a lost transfer attachment */
 }
-static OSStatus source_aspect_matches(CFDictionaryRef actual, const struct x9_heif_sample_aspect *expected)
+static OSStatus source_aspect_matches(CFDictionaryRef actual, const struct plj110_heif_sample_aspect *expected)
 {
     uint64_t h, v;
-    int e = x9_hevc_read_pixel_aspect(actual,&h,&v);
+    int e = plj110_hevc_read_pixel_aspect(actual,&h,&v);
     if (!e && (!!h != !!expected->horizontal || (h &&
         (__uint128_t)h*expected->vertical != (__uint128_t)v*expected->horizontal))) e = EBADMSG;
     return parser_error(e); /* Includes absent -> unexpected-present mismatch. */
 }
-static int native_source_aspect(void *context, const struct x9_heif_image *image,
-    struct x9_heif_sample_aspect *aspect)
+static int native_source_aspect(void *context, const struct plj110_heif_image *image,
+    struct plj110_heif_sample_aspect *aspect)
 {
     struct native_context *c = context;
     CMSampleBufferRef sample = NULL;
@@ -70,7 +70,7 @@ static int native_source_aspect(void *context, const struct x9_heif_image *image
      * callback. Do not retain AU storage for every item in a large graph. The
      * ordinary color preflight and eventual hardware call independently
      * recheck this source against the immutable completed plan. */
-    OSStatus e = x9_heif_copy_item_sample(c->file,image->id,&sample,&info,NULL,NULL,aspect);
+    OSStatus e = plj110_heif_copy_item_sample(c->file,image->id,&sample,&info,NULL,NULL,aspect);
     if (!e && (!sample || !info)) e = kVTVideoDecoderBadDataErr;
     if (sample) CFRelease(sample);
     if (info) CFRelease(info);
@@ -80,7 +80,7 @@ static int native_source_aspect(void *context, const struct x9_heif_image *image
 static int rgb_profile(CFDataRef data)
 {
     if (!data || CFGetTypeID(data) != CFDataGetTypeID() || CFDataGetLength(data) <= 0 ||
-        CFDataGetLength(data) > X9_HEIF_MAX_ITEM_METADATA) return 0;
+        CFDataGetLength(data) > PLJ110_HEIF_MAX_ITEM_METADATA) return 0;
     CGColorSpaceRef space = CGColorSpaceCreateWithICCData(data);
     int valid = space && CGColorSpaceGetModel(space) == kCGColorSpaceModelRGB &&
         CGColorSpaceGetNumberOfComponents(space) == 3;
@@ -105,15 +105,15 @@ static int linearize_rgb(CGColorSpaceRef base, CGColorSpaceRef *space, CFDataRef
     } else { *space = linear; *profile = icc; }
     return e;
 }
-static int source_color(CFDictionaryRef container, const struct x9_hevc_vui *vui,
-    const struct x9_hevc_hdr *hdr, enum x9_heif_source_color_policy policy, CFDictionaryRef *out)
+static int source_color(CFDictionaryRef container, const struct plj110_hevc_vui *vui,
+    const struct plj110_hevc_hdr *hdr, enum plj110_heif_source_color_policy policy, CFDictionaryRef *out)
 {
     *out = NULL;
     /* Progressive raster transfer only; never treat two fields as one
      * progressive image, or synthesize a field reconstruction. */
     if (vui->field_seq || vui->chroma_top != vui->chroma_bottom) return ENOTSUP;
     CFDictionaryRef colr = NULL;
-    int e = x9_heif_resolve_color_extensions(container,vui,hdr,&colr);
+    int e = plj110_heif_resolve_color_extensions(container,vui,hdr,&colr);
     if (e) return e;
     CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL,0,
         &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
@@ -133,7 +133,7 @@ static int source_color(CFDictionaryRef container, const struct x9_hevc_vui *vui
         else CFDictionarySetValue(d,keys[n],value);
     }
     CFTypeRef icc = CFDictionaryGetValue(d,keys[0]);
-    if (!e && policy == X9_HEIF_USE_ICC_IF_PRESENT && icc) {
+    if (!e && policy == PLJ110_HEIF_USE_ICC_IF_PRESENT && icc) {
         if (!rgb_profile(icc)) e = ENOTSUP;
         /* Explicit ICC RGB interpretation; retain YUV matrix/range, but do
          * not ask the converter to choose between competing RGB profiles. */
@@ -152,7 +152,7 @@ static int source_color(CFDictionaryRef container, const struct x9_hevc_vui *vui
     if (e) CFRelease(d); else *out = d;
     return e;
 }
-static int canvas_color(CFDictionaryRef color, enum x9_heif_source_color_policy policy,
+static int canvas_color(CFDictionaryRef color, enum plj110_heif_source_color_policy policy,
     CFDictionaryRef *out)
 {
     *out = NULL;
@@ -160,7 +160,7 @@ static int canvas_color(CFDictionaryRef color, enum x9_heif_source_color_policy 
     if (!d) return ENOMEM;
     CFTypeRef icc = CFDictionaryGetValue(d,kCMFormatDescriptionExtension_ICCProfile);
     int e = 0;
-    if (policy == X9_HEIF_USE_ICC_IF_PRESENT && icc) {
+    if (policy == PLJ110_HEIF_USE_ICC_IF_PRESENT && icc) {
         if (!rgb_profile(icc)) e = ENOTSUP;
         CFDictionaryRemoveValue(d,kCMFormatDescriptionExtension_ColorPrimaries);
         CFDictionaryRemoveValue(d,kCMFormatDescriptionExtension_TransferFunction);
@@ -195,7 +195,7 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
      * PER_ITEM always uses its immutable own colr + selected SPS, so ancestry
      * never changes its source interpretation or the cached target ICC. */
     for (unsigned n = 0; n < c->count; n++) if (c->nodes[n].id == id) {
-        if (c->graph_color == X9_HEIF_GRAPH_COLOR_PER_ITEM) return 0;
+        if (c->graph_color == PLJ110_HEIF_GRAPH_COLOR_PER_ITEM) return 0;
         CFDictionaryRef effective = c->nodes[n].declared;
         if (inherited && CFDictionaryGetCount(inherited)) {
             if (CFDictionaryGetCount(effective) && !CFEqual(effective,inherited)) return ENOTSUP;
@@ -204,13 +204,13 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
         if (!CFEqual(c->nodes[n].color,effective)) return ENOTSUP;
         return 0;
     }
-    if (c->count == X9_HEIF_MAX_ITEMS) return ENOSPC;
-    struct x9_heif_image *image = calloc(1,sizeof(*image));
+    if (c->count == PLJ110_HEIF_MAX_ITEMS) return ENOSPC;
+    struct plj110_heif_image *image = calloc(1,sizeof(*image));
     if (!image) return ENOMEM;
     CFDictionaryRef explicit_color = NULL, info = NULL;
-    struct x9_heif_geometry geometry;
-    int e = x9_heif_get_image(c->document,id,image);
-    if (!e) e = x9_heif_plan_geometry(c->plan,id,&geometry);
+    struct plj110_heif_geometry geometry;
+    int e = plj110_heif_get_image(c->document,id,image);
+    if (!e) e = plj110_heif_plan_geometry(c->plan,id,&geometry);
     /* The plan already bound prem to its exact auxl alpha source. Neither a
      * valid container association nor selecting that source by ID grants a
      * hardware grayscale carrier or a color-domain unassociation contract. */
@@ -221,9 +221,9 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
         if (bytes > GRAPH_METADATA_LIMIT-c->metadata_bytes) e = EMSGSIZE;
         else c->metadata_bytes += bytes;
     }
-    if (!e) e = x9_heif_copy_color_extensions(c->document,image,&explicit_color);
+    if (!e) e = plj110_heif_copy_color_extensions(c->document,image,&explicit_color);
     CFDictionaryRef color = explicit_color;
-    if (!e && c->graph_color == X9_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL &&
+    if (!e && c->graph_color == PLJ110_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL &&
         inherited && CFDictionaryGetCount(inherited)) {
         if (CFDictionaryGetCount(explicit_color) && !CFEqual(explicit_color,inherited)) e = ENOTSUP;
         else color = inherited;
@@ -234,15 +234,15 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
         node->id = id; node->type = image->type; node->color = CFRetain(color);
         memcpy(node->canvas,image->canvas_fill_rgba,sizeof(node->canvas));
         node->declared = CFRetain(explicit_color);
-        e = x9_heif_copy_item_info(c->document,image,&info,NULL);
+        e = plj110_heif_copy_item_info(c->document,image,&info,NULL);
     }
     CFDictionaryRef bitstream_info = NULL;
-    if (!e && image->type == X9_HEIF_HVC1) {
+    if (!e && image->type == PLJ110_HEIF_HVC1) {
         CMSampleBufferRef sample = NULL; CFDictionaryRef temporary_info = NULL;
-        struct x9_hevc_vui vui;
-        struct x9_hevc_hdr hdr;
-        struct x9_heif_sample_aspect aspect;
-        c->failure = x9_heif_copy_item_sample(c->file,id,&sample,&temporary_info,&vui,&hdr,&aspect);
+        struct plj110_hevc_vui vui;
+        struct plj110_hevc_hdr hdr;
+        struct plj110_heif_sample_aspect aspect;
+        c->failure = plj110_heif_copy_item_sample(c->file,id,&sample,&temporary_info,&vui,&hdr,&aspect);
         if (!c->failure && (!sample || !temporary_info)) c->failure = kVTVideoDecoderBadDataErr;
         if (!c->failure && aspect.origin != geometry.source_aspect.origin)
             c->failure = kVTVideoDecoderBadDataErr;
@@ -252,7 +252,7 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
         if (c->failure) e = EIO;
         else {
             e = source_color(color,&vui,&hdr,c->policy,&node->source);
-            if (!e) e = x9_heif_copy_vui_info(&vui,&bitstream_info);
+            if (!e) e = plj110_heif_copy_vui_info(&vui,&bitstream_info);
             /* Preserve coded-picture syntax facts from the same immutable
              * sample. Effective inherited color is still resolved below. */
             CFRelease(info); info = temporary_info; temporary_info = NULL;
@@ -260,7 +260,7 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
         if (sample) CFRelease(sample);
         if (temporary_info) CFRelease(temporary_info);
     }
-    if (!e && image->type == X9_HEIF_IOVL) {
+    if (!e && image->type == PLJ110_HEIF_IOVL) {
         if (node->canvas[3]) e = canvas_color(color,c->policy,&node->source);
         else {
             /* Transparent fill has no observable RGB interpretation. Keep
@@ -277,37 +277,37 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
             e = put_number(record,CFSTR("TransformedWidth"),geometry.width);
             if (!e) e = put_number(record,CFSTR("TransformedHeight"),geometry.height);
             CFDictionaryRef transformed_aspect = NULL, input_aspect = NULL;
-            if (!e) e = x9_hevc_copy_pixel_aspect(geometry.source_aspect.horizontal,
+            if (!e) e = plj110_hevc_copy_pixel_aspect(geometry.source_aspect.horizontal,
                 geometry.source_aspect.vertical,&input_aspect);
             if (!e) e = put_number(record,CFSTR("SourcePixelAspectOrigin"),geometry.source_aspect.origin);
             if (!e && geometry.source_aspect_item_id)
                 e = put_number(record,CFSTR("SourcePixelAspectItemID"),geometry.source_aspect_item_id);
             if (!e && input_aspect) CFDictionarySetValue(record,CFSTR("SourcePixelAspectRatio"),input_aspect);
             if (input_aspect) CFRelease(input_aspect);
-            if (!e) e = x9_hevc_copy_pixel_aspect(geometry.pixel_aspect_h,geometry.pixel_aspect_v,&transformed_aspect);
+            if (!e) e = plj110_hevc_copy_pixel_aspect(geometry.pixel_aspect_h,geometry.pixel_aspect_v,&transformed_aspect);
             if (!e && transformed_aspect)
                 CFDictionarySetValue(record,CFSTR("TransformedPixelAspectRatio"),transformed_aspect);
             if (transformed_aspect) CFRelease(transformed_aspect);
             if (!e) {
                 CFDictionarySetValue(record,CFSTR("RasterPlacementPolicy"),
-                    image->type == X9_HEIF_HVC1 ? CFSTR("resolved-coded-source-to-ordered-output") :
+                    image->type == PLJ110_HEIF_HVC1 ? CFSTR("resolved-coded-source-to-ordered-output") :
                     geometry.source_aspect_item_id ? CFSTR("identity-unique-child-ordered-output-to-input-then-own-transforms") :
-                    image->type == X9_HEIF_GRID || image->type == X9_HEIF_IDEN || image->type == X9_HEIF_IOVL ?
+                    image->type == PLJ110_HEIF_GRID || image->type == PLJ110_HEIF_IDEN || image->type == PLJ110_HEIF_IOVL ?
                         (geometry.source_aspect.horizontal ?
                             CFSTR("declared-canvas-check-every-child-output-absent-only-square-no-inheritance") :
                             CFSTR("absent-canvas-no-non-square-placement-no-inheritance")) :
                         CFSTR("unsupported-derived-placement"));
                 CFDictionarySetValue(record,CFSTR("EffectiveColr"),color);
                 CFDictionarySetValue(record,CFSTR("ColorInterpretation"),
-                    image->type == X9_HEIF_IOVL ? (node->canvas[3] ?
+                    image->type == PLJ110_HEIF_IOVL ? (node->canvas[3] ?
                         CFSTR("declared-or-explicitly-inherited-rgb-fill-to-linear-icc") :
                         CFSTR("transparent-fill-no-rgb-interpretation-required")) :
-                    c->graph_color == X9_HEIF_GRAPH_COLOR_PER_ITEM ?
+                    c->graph_color == PLJ110_HEIF_GRAPH_COLOR_PER_ITEM ?
                         (node->source ? CFSTR("own-colr-and-selected-sps-to-common-icc") :
                             CFSTR("declared-derived-colr-retained-not-applied")) :
                         CFSTR("identical-colr-inheritance-and-selected-sps"));
                 if (node->source) CFDictionarySetValue(record,CFSTR("ResolvedSourceColor"),node->source);
-                if (image->type == X9_HEIF_HVC1) CFDictionarySetValue(record,CFSTR("PreferredTransferDisposition"),
+                if (image->type == PLJ110_HEIF_HVC1) CFDictionarySetValue(record,CFSTR("PreferredTransferDisposition"),
                     CFSTR("actual AU147 supersedes SPS fallback; explicit non-2 container and caller ICC policy retained; source view uses selected transfer/gamma"));
                 if (bitstream_info) CFDictionarySetValue(record,CFSTR("BitstreamVUI"),bitstream_info);
                 CFArrayAppendValue(c->items,record);
@@ -317,7 +317,7 @@ static int prepare(struct native_context *c, uint32_t id, CFDictionaryRef inheri
     }
     if (bitstream_info) CFRelease(bitstream_info);
     for (unsigned n = 0; n < image->derived_count && !e; n++)
-        e = prepare(c,image->derived[n],c->graph_color == X9_HEIF_GRAPH_COLOR_PER_ITEM ? NULL : color);
+        e = prepare(c,image->derived[n],c->graph_color == PLJ110_HEIF_GRAPH_COLOR_PER_ITEM ? NULL : color);
     if (explicit_color) CFRelease(explicit_color);
     if (info) CFRelease(info);
     free(image); return e;
@@ -383,7 +383,7 @@ static OSStatus check_pixels(CVPixelBufferRef pixel, size_t budget)
     size_t component_bytes = format == kCVPixelFormatType_128RGBAFloat ? 4 : 2;
     size_t w = CVPixelBufferGetWidth(pixel), h = CVPixelBufferGetHeight(pixel);
     if ((format != kCVPixelFormatType_128RGBAFloat && format != kCVPixelFormatType_64RGBAHalf) ||
-        CVPixelBufferIsPlanar(pixel) || !w || !h || w > X9_HEIF_MAX_DIMENSION || h > X9_HEIF_MAX_DIMENSION)
+        CVPixelBufferIsPlanar(pixel) || !w || !h || w > PLJ110_HEIF_MAX_DIMENSION || h > PLJ110_HEIF_MAX_DIMENSION)
         return kVTVideoDecoderBadDataErr;
     OSStatus e = CVPixelBufferLockBaseAddress(pixel,kCVPixelBufferLock_ReadOnly);
     if (e) return e;
@@ -451,14 +451,14 @@ static OSStatus native_canvas(struct native_context *c, const struct native_item
     if (source) CVPixelBufferRelease(source); if (target) CVPixelBufferRelease(target);
     return e;
 }
-static int native_raster(void *context, uint32_t id, enum x9_heif_raster_format format,
+static int native_raster(void *context, uint32_t id, enum plj110_heif_raster_format format,
     uint32_t width, uint32_t height, uint8_t *destination, size_t stride)
 {
     struct native_context *c = context;
     struct native_item *node = NULL;
     for (unsigned n = 0; n < c->count; n++) if (c->nodes[n].id == id) node = &c->nodes[n];
-    if (!node || !node->source || format != (c->linear ? X9_HEIF_RGBA_FLOAT : X9_HEIF_RGBA_HALF)) return EINVAL;
-    if (node->type == X9_HEIF_IOVL) {
+    if (!node || !node->source || format != (c->linear ? PLJ110_HEIF_RGBA_FLOAT : PLJ110_HEIF_RGBA_HALF)) return EINVAL;
+    if (node->type == PLJ110_HEIF_IOVL) {
         if (!c->linear) return ENOTSUP;
         OSStatus error = native_canvas(c,node,width,height,destination,stride);
         if (error) { if (!c->failure) c->failure = error; return EIO; }
@@ -468,15 +468,15 @@ static int native_raster(void *context, uint32_t id, enum x9_heif_raster_format 
     CFDictionaryRef info = NULL;
     CVPixelBufferRef decoded = NULL, view = NULL, target = NULL;
     int locked = 0;
-    struct x9_heif_geometry geometry;
-    int planned = x9_heif_plan_geometry(c->plan,id,&geometry);
+    struct plj110_heif_geometry geometry;
+    int planned = plj110_heif_plan_geometry(c->plan,id,&geometry);
     if (planned) return planned;
-    OSStatus e = X9HEIFCopyItemSample(c->file,id,&sample,&info);
+    OSStatus e = PLJ110HEIFCopyItemSample(c->file,id,&sample,&info);
     if (!e && (!sample || !info)) e = kVTVideoDecoderBadDataErr;
     if (!e) e = source_aspect_matches(CMFormatDescriptionGetExtension(
         CMSampleBufferGetFormatDescription(sample),kCMFormatDescriptionExtension_PixelAspectRatio),
         &geometry.source_aspect);
-    if (!e) e = X9HEVCCopyHardwarePicture(sample,&decoded);
+    if (!e) e = PLJ110HEVCCopyHardwarePicture(sample,&decoded);
     if (!e && !decoded) e = kVTVideoDecoderBadDataErr;
     if (!e && (CVPixelBufferGetWidth(decoded) != width || CVPixelBufferGetHeight(decoded) != height))
         e = kVTVideoDecoderBadDataErr;
@@ -499,7 +499,7 @@ static int native_raster(void *context, uint32_t id, enum x9_heif_raster_format 
             strides[n] = CVPixelBufferGetBytesPerRowOfPlane(decoded,n);
             size_t row = (size_t)width*(f == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange ||
                 f == kCVPixelFormatType_420YpCbCr10BiPlanarFullRange ? 2u : 1u);
-            if (!heights[n] || strides[n] > X9_HEIF_MAX_RASTER_BYTES/heights[n]) {
+            if (!heights[n] || strides[n] > PLJ110_HEIF_MAX_RASTER_BYTES/heights[n]) {
                 e = kVTVideoDecoderBadDataErr; continue;
             }
             uint64_t span = (uint64_t)strides[n]*(heights[n]-1)+row;
@@ -542,7 +542,7 @@ static uint16_t alpha_half(float alpha)
     if (remainder > halfway || (remainder == halfway && (value & 1))) value++;
     return (uint16_t)value;
 }
-static OSStatus export_raster(struct native_context *c, struct x9_heif_raster *r,
+static OSStatus export_raster(struct native_context *c, struct plj110_heif_raster *r,
     CFDictionaryRef aspect, CVPixelBufferRef *out)
 {
     CVPixelBufferRef source = NULL, target = NULL;
@@ -622,20 +622,20 @@ static OSStatus export_raster(struct native_context *c, struct x9_heif_raster *r
     if (target) CVPixelBufferRelease(target);
     return e;
 }
-OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
+OSStatus PLJ110HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
     CFDataRef working, CFDataRef intermediate,
-    enum x9_heif_source_color_policy policy, enum x9_heif_graph_color_policy graph_color,
-    enum x9_heif_clap_policy clap_policy,
+    enum plj110_heif_source_color_policy policy, enum plj110_heif_graph_color_policy graph_color,
+    enum plj110_heif_clap_policy clap_policy,
     uint64_t raster_budget, CVPixelBufferRef *out, CFDictionaryRef *info_out)
 {
     if (!out || !info_out || (void *)out == (void *)info_out) return kVTParameterErr;
     *out = NULL; *info_out = NULL;
     if (!file || CFGetTypeID(file) != CFDataGetTypeID() || CFDataGetLength(file) <= 0 ||
-        CFDataGetLength(file) > X9_HEIF_MAX_FILE || !rgb_profile(working) ||
-        (intermediate && (!rgb_profile(intermediate) || clap_policy != X9_HEIF_CLAP_LINEAR_CEIL)) ||
-        (policy != X9_HEIF_USE_ICC_IF_PRESENT && policy != X9_HEIF_USE_NCLX) ||
-        (graph_color != X9_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL && graph_color != X9_HEIF_GRAPH_COLOR_PER_ITEM) ||
-        (clap_policy != X9_HEIF_CLAP_EXACT_SAMPLES && clap_policy != X9_HEIF_CLAP_LINEAR_CEIL) ||
+        CFDataGetLength(file) > PLJ110_HEIF_MAX_FILE || !rgb_profile(working) ||
+        (intermediate && (!rgb_profile(intermediate) || clap_policy != PLJ110_HEIF_CLAP_LINEAR_CEIL)) ||
+        (policy != PLJ110_HEIF_USE_ICC_IF_PRESENT && policy != PLJ110_HEIF_USE_NCLX) ||
+        (graph_color != PLJ110_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL && graph_color != PLJ110_HEIF_GRAPH_COLOR_PER_ITEM) ||
+        (clap_policy != PLJ110_HEIF_CLAP_EXACT_SAMPLES && clap_policy != PLJ110_HEIF_CLAP_LINEAR_CEIL) ||
         !raster_budget || raster_budget > SIZE_MAX || raster_budget > INT64_MAX) return kVTParameterErr;
     struct native_context *c = calloc(1,sizeof(*c));
     if (!c) return kVTAllocationFailedErr;
@@ -655,24 +655,24 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
     CVPixelBufferRef pixel = NULL;
     CFDictionaryRef aspect = NULL;
     CFDictionaryRef source_aspect = NULL;
-    struct x9_heif_raster raster = {0};
-    struct x9_heif_geometry geometry;
+    struct plj110_heif_raster raster = {0};
+    struct plj110_heif_geometry geometry;
     int e = !c->file || !c->working || !c->items || !info || !c->working_space ||
         (intermediate && (!c->intermediate || !c->intermediate_space)) ? ENOMEM : 0;
     if (!e && !CGColorSpaceSupportsOutput(c->working_space)) e = ENOTSUP;
-    if (!e) e = x9_heif_open(CFDataGetBytePtr(c->file),(size_t)CFDataGetLength(c->file),&c->document);
-    if (!e) e = x9_heif_plan_create_with_source_aspects(c->document,id,clap_policy,
+    if (!e) e = plj110_heif_open(CFDataGetBytePtr(c->file),(size_t)CFDataGetLength(c->file),&c->document);
+    if (!e) e = plj110_heif_plan_create_with_source_aspects(c->document,id,clap_policy,
         native_source_aspect,c,&c->plan);
-    if (!e) e = x9_heif_plan_geometry(c->plan,id,&geometry);
+    if (!e) e = plj110_heif_plan_geometry(c->plan,id,&geometry);
     /* The immutable plan now includes actual preflight CM source spacings,
      * including selected-SPS or observed-CM-only provenance when pasp is
      * absent. Allocate the ordered output metric before any hardware frame. */
-    if (!e) e = x9_hevc_copy_pixel_aspect(geometry.pixel_aspect_h,geometry.pixel_aspect_v,&aspect);
-    if (!e) e = x9_hevc_copy_pixel_aspect(geometry.source_aspect.horizontal,
+    if (!e) e = plj110_hevc_copy_pixel_aspect(geometry.pixel_aspect_h,geometry.pixel_aspect_v,&aspect);
+    if (!e) e = plj110_hevc_copy_pixel_aspect(geometry.source_aspect.horizontal,
         geometry.source_aspect.vertical,&source_aspect);
     if (!e) {
-        c->resampling = x9_heif_plan_requires_resampling(c->plan);
-        c->linear = x9_heif_plan_requires_linear_composition(c->plan);
+        c->resampling = plj110_heif_plan_requires_resampling(c->plan);
+        c->linear = plj110_heif_plan_requires_linear_composition(c->plan);
         if (c->resampling < 0 || c->linear < 0) e = EINVAL;
         else if (c->linear) {
             /* Root float storage + final half + alpha plane coexist. Reject this
@@ -693,8 +693,8 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
         }
     }
     if (!e) e = prepare(c,geometry.id,NULL); /* every source checked before hardware */
-    if (!e) e = c->linear ? x9_heif_compose_linear_float(c->plan,native_raster,c,c->raster_budget,&raster) :
-        x9_heif_compose_packed_with_budget(c->plan,X9_HEIF_RGBA_HALF,native_raster,c,c->raster_budget,&raster);
+    if (!e) e = c->linear ? plj110_heif_compose_linear_float(c->plan,native_raster,c,c->raster_budget,&raster) :
+        plj110_heif_compose_packed_with_budget(c->plan,PLJ110_HEIF_RGBA_HALF,native_raster,c,c->raster_budget,&raster);
     OSStatus result = c->failure ? c->failure : parser_error(e);
     if (!result && (raster.pixel_aspect_h != geometry.pixel_aspect_h ||
         raster.pixel_aspect_v != geometry.pixel_aspect_v)) result = kVTVideoDecoderBadDataErr;
@@ -727,7 +727,7 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
             CFDictionarySetValue(info,CFSTR("PixelAspectInterpretation"),
                 CFSTR("separate pasp/selected-SPS/observed-CM/identity-output source provenance; absent-pasp iden preserves unique exact-size child ordered output before own transforms; explicit canvas and every grid/overlay edge still agree; signed overlay offsets stay sample coordinates; no grid/overlay inheritance or square default; linear-ceil exact aperture/sample counts"));
             CFDictionarySetValue(info,CFSTR("GraphColorInterpretation"),
-                graph_color == X9_HEIF_GRAPH_COLOR_PER_ITEM ?
+                graph_color == PLJ110_HEIF_GRAPH_COLOR_PER_ITEM ?
                     CFSTR("explicit per-item sources; common ICC composition; iovl colr interprets fill only") :
                     CFSTR("identical inherited colr; conflicting contexts reject"));
             CFDictionarySetValue(info,CFSTR("LinearLightResampling"),c->resampling ? kCFBooleanTrue : kCFBooleanFalse);
@@ -750,7 +750,7 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
             /* An iovl canvas may have no visible coded placement. Its real
              * fill pixels do not prove any decoder was selected or ran. */
             CFDictionarySetValue(info,c->frames ? CFSTR("DecoderID") : CFSTR("AllowedDecoderID"),
-                CFSTR(X9_HEVC_DECODER_ID));
+                CFSTR(PLJ110_HEVC_DECODER_ID));
             CVBufferSetAttachment(pixel,kCVImageBufferICCProfileKey,c->working,kCVAttachmentMode_ShouldPropagate);
             CVBufferSetAttachment(pixel,kCVImageBufferCGColorSpaceKey,c->working_space,kCVAttachmentMode_ShouldPropagate);
             *out = pixel; pixel = NULL; *info_out = info; info = NULL;
@@ -759,7 +759,7 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
     if (pixel) CVPixelBufferRelease(pixel);
     if (aspect) CFRelease(aspect);
     if (source_aspect) CFRelease(source_aspect);
-    x9_heif_raster_close(&raster);
+    plj110_heif_raster_close(&raster);
     if (info) CFRelease(info);
     for (unsigned n = 0; n < c->count; n++) {
         if (c->nodes[n].color) CFRelease(c->nodes[n].color);
@@ -771,22 +771,22 @@ OSStatus X9HEIFCopyHardwareImageWithColorOptions(CFDataRef file, uint32_t id,
     if (c->intermediate_space) CGColorSpaceRelease(c->intermediate_space);
     if (c->transfer_space) CGColorSpaceRelease(c->transfer_space);
     if (c->transfer_profile) CFRelease(c->transfer_profile);
-    x9_heif_plan_close(&c->plan); x9_heif_close(&c->document);
+    plj110_heif_plan_close(&c->plan); plj110_heif_close(&c->document);
     if (c->file) CFRelease(c->file);
     if (c->working) CFRelease(c->working);
     if (c->intermediate) CFRelease(c->intermediate);
     free(c); return result;
 }
-OSStatus X9HEIFCopyHardwareImageWithIntermediateICC(CFDataRef file, uint32_t id,
+OSStatus PLJ110HEIFCopyHardwareImageWithIntermediateICC(CFDataRef file, uint32_t id,
     CFDataRef working, CFDataRef intermediate,
-    enum x9_heif_source_color_policy policy, enum x9_heif_clap_policy clap_policy,
+    enum plj110_heif_source_color_policy policy, enum plj110_heif_clap_policy clap_policy,
     uint64_t raster_budget, CVPixelBufferRef *out, CFDictionaryRef *info_out)
-{ return X9HEIFCopyHardwareImageWithColorOptions(file,id,working,intermediate,policy,
-    X9_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL,clap_policy,raster_budget,out,info_out); }
-OSStatus X9HEIFCopyHardwareImageWithOptions(CFDataRef file, uint32_t id, CFDataRef working,
-    enum x9_heif_source_color_policy policy, enum x9_heif_clap_policy clap_policy,
+{ return PLJ110HEIFCopyHardwareImageWithColorOptions(file,id,working,intermediate,policy,
+    PLJ110_HEIF_GRAPH_COLOR_INHERIT_IDENTICAL,clap_policy,raster_budget,out,info_out); }
+OSStatus PLJ110HEIFCopyHardwareImageWithOptions(CFDataRef file, uint32_t id, CFDataRef working,
+    enum plj110_heif_source_color_policy policy, enum plj110_heif_clap_policy clap_policy,
     uint64_t raster_budget, CVPixelBufferRef *out, CFDictionaryRef *info_out)
-{ return X9HEIFCopyHardwareImageWithIntermediateICC(file,id,working,NULL,policy,clap_policy,raster_budget,out,info_out); }
-OSStatus X9HEIFCopyHardwareImage(CFDataRef file, uint32_t id, CFDataRef working,
-    enum x9_heif_source_color_policy policy, CVPixelBufferRef *out, CFDictionaryRef *info_out)
-{ return X9HEIFCopyHardwareImageWithOptions(file,id,working,policy,X9_HEIF_CLAP_EXACT_SAMPLES,X9_HEIF_MAX_RASTER_BYTES,out,info_out); }
+{ return PLJ110HEIFCopyHardwareImageWithIntermediateICC(file,id,working,NULL,policy,clap_policy,raster_budget,out,info_out); }
+OSStatus PLJ110HEIFCopyHardwareImage(CFDataRef file, uint32_t id, CFDataRef working,
+    enum plj110_heif_source_color_policy policy, CVPixelBufferRef *out, CFDictionaryRef *info_out)
+{ return PLJ110HEIFCopyHardwareImageWithOptions(file,id,working,policy,PLJ110_HEIF_CLAP_EXACT_SAMPLES,PLJ110_HEIF_MAX_RASTER_BYTES,out,info_out); }

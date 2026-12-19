@@ -1,0 +1,27 @@
+--- a/bsd/kern/kern_trustcache.c
++++ b/bsd/kern/kern_trustcache.c
+@@ -589,15 +589,18 @@
+ 
+ #if defined(PLJ110)
+ 	/*
+-	 * Standalone PLJ110 bring-up has no AppleImage4/AMFI kexts. Represent
+-	 * the missing service explicitly: no caches can be loaded or matched.
+-	 * Keep a NULL runtime through lockdown rather than a partially
+-	 * initialized runtime that would later dereference absent callbacks.
++	 * PLJ110's built-in AMFI may coexist with a loaded AppleImage4 while its
++	 * TrustCache interface remains version 0. Represent that service as
++	 * unavailable explicitly: no caches can be loaded or matched. Keep a
++	 * NULL runtime through lockdown rather than a partially initialized
++	 * runtime that would later dereference absent callbacks.
+ 	 */
+-	if (img4if == NULL || amfi == NULL) {
++	if (img4if == NULL || amfi == NULL || amfi->TrustCache.version < 2) {
+ 		trust_cache_rt = NULL;
+ 		trust_cache_mut_rt = NULL;
+-		printf("PLJ110: trust caches unavailable (Image4/AMFI not installed)\n");
++		printf("PLJ110: trust caches unavailable (image4=%d amfi=%d version=%u)\n",
++		    img4if != NULL, amfi != NULL,
++		    amfi != NULL ? amfi->TrustCache.version : 0);
+ 		return;
+ 	}
+ #endif

@@ -1,0 +1,45 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8234,6 +8234,30 @@
+ 	return true;
+ }
+ 
++static char plj110_stock_root[48];
++static void
++plj110_capture_stock_root(void)
++{
++ vnode_t root=vfs_rootvnode();
++ if(root==NULLVP)return;
++ strlcpy(plj110_stock_root,vfs_statfs(vnode_mount(root))->f_mntfromname,sizeof(plj110_stock_root));
++ vnode_put(root);
++}
++/* SystemOS took window 1, so plj110_apfs_window_open never ran and Data was never mounted
++ * on /private/var: keybagd, the migration seed and every Data stage were skipped. Mount the
++ * stock root container's s2 here instead. */
++static void
++plj110_data_after_systemos(proc_t p,user_addr_t scratch,user_addr_t end)
++{
++ char data_dev[48]={0};
++ size_t n=strlen(plj110_stock_root);
++ if(n<3||strcmp(plj110_stock_root+n-2,"s1")){printf("PLJ110 APFS DATA: stock root %s is not s1; Data not mounted\n",plj110_stock_root);return;}
++ strlcpy(data_dev,plj110_stock_root,sizeof(data_dev));
++ data_dev[n-1]='2';
++ int data=plj110_apfs_mount(p,scratch,end,data_dev,"/private/var",MNT_NOATIME);
++ plj110_apfs_data_mounted=!data;
++ printf("PLJ110 APFS DATA: data %s on /private/var after SystemOS errno=%d\n",data_dev,data);
++}
+ static void
+ plj110_apfs_window_open(proc_t p,user_addr_t scratch,user_addr_t end)
+ {
+@@ -11102,8 +11126,11 @@
+ 		}
+ #endif
+ 	 }
++	 plj110_capture_stock_root();
+ 	 if (!plj110_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		plj110_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++	 } else {
++		plj110_data_after_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
+ 	 extern void plj110_audio_handoff_report(void);
+ 	 plj110_audio_handoff_report();

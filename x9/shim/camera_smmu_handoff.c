@@ -1,10 +1,10 @@
 /* MTK parse_driver_properties + setup_features, qualified from this boot's
  * FDT. No SMMU/controller access, table walk, SMC or IRQ operation. */
 #include "camera_fdt.h"
-#include "../kernel/src/bsd/dev/x9_camera_smmu_policy.h"
-#include "../kernel/src/bsd/dev/x9_camera_smmu_irq_layout.h"
-_Static_assert(sizeof(struct x9_camera_smmu_policy)==X9_CAM_SMMU_POLICY_BYTES,"camera SMMU policy");
-_Static_assert(sizeof(struct x9_camera_smmu_irq_layout)==X9_CAM_SMMU_IRQ_LAYOUT_BYTES,"camera SMMU IRQ layout");
+#include "../kernel/src/bsd/dev/plj110_camera_smmu_policy.h"
+#include "../kernel/src/bsd/dev/plj110_camera_smmu_irq_layout.h"
+_Static_assert(sizeof(struct plj110_camera_smmu_policy)==PLJ110_CAM_SMMU_POLICY_BYTES,"camera SMMU policy");
+_Static_assert(sizeof(struct plj110_camera_smmu_irq_layout)==PLJ110_CAM_SMMU_IRQ_LAYOUT_BYTES,"camera SMMU IRQ layout");
 static uint32_t be(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static int eq(const uint8_t *p,size_t n,const char *s)
@@ -20,7 +20,7 @@ static int enabled(const struct camera_fdt *a,unsigned node)
     return r==FDT_PROPERTY_ABSENT ||
         (r==FDT_PROPERTY_PRESENT&&(eq(p,n,"ok")||eq(p,n,"okay")));
 }
-int camera_smmu_qualify(struct camera_fdt *a,struct x9_camera_smmu_policy *q)
+int camera_smmu_qualify(struct camera_fdt *a,struct plj110_camera_smmu_policy *q)
 {
     const uint8_t *p;size_t n;uint32_t ph,prefetch;
     const unsigned nodes[]={CN_ROOT,CN_SOC,CN_SMMU,CN_SMMU_CAM};
@@ -35,7 +35,7 @@ int camera_smmu_qualify(struct camera_fdt *a,struct x9_camera_smmu_policy *q)
     if(!word(a,CN_SMMU,"#iommu-cells",1)||
        !get(a,CN_SMMU,"phandle",&p,&n)||n!=4||!(ph=be(p)))return 0;
     if(!get(a,CN_SMMU,"reg",&p,&n)||n!=32||be(p)||be(p+8)||be(p+16)||be(p+24))return 0;
-    *q=(struct x9_camera_smmu_policy){.version=1,.flags=X9_CAM_SMMU_POLICY_LK_FDT,
+    *q=(struct plj110_camera_smmu_policy){.version=1,.flags=PLJ110_CAM_SMMU_POLICY_LK_FDT,
         .normal_base=be(p+4),.normal_bytes=be(p+12),
         .wrapper_base=be(p+20),.wrapper_bytes=be(p+28)};
     if(!get(a,CN_SMMU,"tcu-prefetch",&p,&n)||n!=4)return 0;
@@ -51,12 +51,12 @@ int camera_smmu_qualify(struct camera_fdt *a,struct x9_camera_smmu_policy *q)
         "ats-supported","iommu-map","iommu-map-mask"};
     for(unsigned i=0;i<sizeof(absent)/sizeof(absent[0]);i++)
         if(fdt_collect_get(&a->c,CN_SMMU_CAM,absent[i],&p,&n)!=FDT_PROPERTY_ABSENT)return 0;
-    return x9_camera_smmu_policy_valid(q) && camera_fdt_need(a,ph,CN_SMMU,CF_SMMU);
+    return plj110_camera_smmu_policy_valid(q) && camera_fdt_need(a,ph,CN_SMMU,CF_SMMU);
 }
 
 /* Match the actual combined interrupt and inherited GIC parent. In particular,
  * the live MM SMMU is edge rising, unlike the CAMSV level interrupts. */
-int camera_smmu_irq_qualify(struct camera_fdt *a,struct x9_camera_smmu_irq_layout *q)
+int camera_smmu_irq_qualify(struct camera_fdt *a,struct plj110_camera_smmu_irq_layout *q)
 {
     const uint8_t *p;size_t n;uint32_t ph;
     const unsigned nodes[]={CN_ROOT,CN_SOC,CN_SMMU};
@@ -79,8 +79,8 @@ int camera_smmu_irq_qualify(struct camera_fdt *a,struct x9_camera_smmu_irq_layou
     if(!get(a,CN_SMMU,"interrupt-names",&p,&n)||!eq(p,n,"combined") ||
        !get(a,CN_SMMU,"interrupts",&p,&n)||n!=16 || be(p) ||
        be(p+4)!=0x1df || be(p+8)!=1 || be(p+12))return 0;
-    *q=(struct x9_camera_smmu_irq_layout){.version=1,.flags=X9_CAM_SMMU_IRQ_LK_TOPOLOGY,
+    *q=(struct plj110_camera_smmu_irq_layout){.version=1,.flags=PLJ110_CAM_SMMU_IRQ_LK_TOPOLOGY,
         .gicd_base=0x06800000,.gicd_bytes=0x40000,.intid=0x1df+32,
         .trigger=1,.irq_cells=4};
-    return x9_camera_smmu_irq_layout_valid(q) && camera_fdt_need(a,ph,CN_GIC,CF_SMMU_IRQ);
+    return plj110_camera_smmu_irq_layout_valid(q) && camera_fdt_need(a,ph,CN_GIC,CF_SMMU_IRQ);
 }

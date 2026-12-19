@@ -30,7 +30,7 @@ static void compare(unsigned w, unsigned h, unsigned bayer, unsigned width, unsi
         for (unsigned j=0; j<2; j++) {
             bool split = (i+j)&1;
             double t = now();
-            bool ok = split ? x9_render27_size(&isp,&f,raw,b,ys,b+offset,uvs,width,height) :
+            bool ok = split ? plj110_render27_size(&isp,&f,raw,b,ys,b+offset,uvs,width,height) :
                 (width == 3840 ? isp_render_still_nv12 : isp_render_nv12)(&isp,&f,raw,a,ys,a+offset,uvs,width,height,0,height,false);
             double ms = now()-t;
             assert(ok);
@@ -52,21 +52,21 @@ static void compare(unsigned w, unsigned h, unsigned bayer, unsigned width, unsi
 }
 int main(void)
 {
-    struct x9_zoom27 z;
-    unsigned all = X9_CAMERA_ALL_MASK;
-    assert(!x9_zoom27_session(all,1,7,0.6f,&z) && z.sensor==3 && z.crop==1);
-    assert(!x9_zoom27_session(all,3,6,1,&z) && z.sensor==1 && z.crop==1);
-    assert(!x9_zoom27_session(all,1,5,3,&z) && z.sensor==4 && z.crop==1);
-    assert(!x9_zoom27_session(all,4,4,2.99f,&z) && z.sensor==1);
-    assert(!x9_zoom27_session(X9_CAMERA_DUAL_MASK,1,4,3,&z) && z.sensor==1 && z.crop==3);
-    assert(x9_zoom27_session(X9_CAMERA_DUAL_MASK,1,4,0.9f,&z)==ENOTSUP);
-    assert(!x9_zoom27_session(all,2,3,4,&z) && z.sensor==2);
-    assert(!x9_zoom27_session(all,3,0,9.6f,&z) && z.sensor==3 && z.crop==16);
-    assert(x9_zoom27_session(all,3,0,10,&z)==ENOTSUP);
-    assert(x9_zoom27_session(all,4,0,2,&z)==ENOTSUP);
-    assert(!x9_zoom27_session(all,1,0,16,&z) && z.sensor==1);
-    assert(x9_zoom27_session(all,1,7,NAN,&z)==EINVAL);
-    assert(x9_zoom27_session(all,1,7,INFINITY,&z)==EINVAL);
+    struct plj110_zoom27 z;
+    unsigned all = PLJ110_CAMERA_ALL_MASK;
+    assert(!plj110_zoom27_session(all,1,7,0.6f,&z) && z.sensor==3 && z.crop==1);
+    assert(!plj110_zoom27_session(all,3,6,1,&z) && z.sensor==1 && z.crop==1);
+    assert(!plj110_zoom27_session(all,1,5,3,&z) && z.sensor==4 && z.crop==1);
+    assert(!plj110_zoom27_session(all,4,4,2.99f,&z) && z.sensor==1);
+    assert(!plj110_zoom27_session(PLJ110_CAMERA_DUAL_MASK,1,4,3,&z) && z.sensor==1 && z.crop==3);
+    assert(plj110_zoom27_session(PLJ110_CAMERA_DUAL_MASK,1,4,0.9f,&z)==ENOTSUP);
+    assert(!plj110_zoom27_session(all,2,3,4,&z) && z.sensor==2);
+    assert(!plj110_zoom27_session(all,3,0,9.6f,&z) && z.sensor==3 && z.crop==16);
+    assert(plj110_zoom27_session(all,3,0,10,&z)==ENOTSUP);
+    assert(plj110_zoom27_session(all,4,0,2,&z)==ENOTSUP);
+    assert(!plj110_zoom27_session(all,1,0,16,&z) && z.sensor==1);
+    assert(plj110_zoom27_session(all,1,7,NAN,&z)==EINVAL);
+    assert(plj110_zoom27_session(all,1,7,INFINITY,&z)==EINVAL);
     compare(4096,3072,3,1280,720);
     compare(3264,2448,0,1280,720);
     compare(4096,3072,0,1920,1080);

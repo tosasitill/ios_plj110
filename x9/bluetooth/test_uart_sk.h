@@ -77,7 +77,7 @@ static void check_h4_slots(kern_channel_ring_t tx,kern_channel_ring_t rxring)
         tx->packet.length=n;
         memcpy(tx->packet.bytes,bytes,n);
         assert(!bt_sk_sync_tx(NULL,&client,tx,0));
-        assert(!x9_bt_serial_tx_claim(native_tx,sizeof(native_tx),&count,&gen));
+        assert(!plj110_bt_serial_tx_claim(native_tx,sizeof(native_tx),&count,&gen));
         assert(count==n && !memcmp(native_tx,bytes,n));
         assert(!native_to_wire(n,&wire));
         assert(wire==n+(bytes[0]==3) && frame_length(native_tx,wire)==(int)wire);
@@ -88,10 +88,10 @@ static void check_h4_slots(kern_channel_ring_t tx,kern_channel_ring_t rxring)
             sco_to_native(&incoming_sco);
             assert(incoming_sco.length==n && !memcmp(incoming_sco.data,bytes,n));
         } else assert(!memcmp(native_tx,bytes,n));
-        x9_bt_serial_tx_finish(n,gen,0);
+        plj110_bt_serial_tx_finish(n,gen,0);
         assert(!serial.tlen);
         if(bytes[0]!=1) {
-            assert(x9_bt_serial_rx(bytes,n,serial.rx_floor)==n);
+            assert(plj110_bt_serial_rx(bytes,n,serial.rx_floor)==n);
             assert(!bt_sk_sync_rx(NULL,&client,rxring,0));
             assert(rxring->packet.length==n && !memcmp(rxring->packet.bytes,bytes,n));
         }
@@ -107,14 +107,14 @@ static void check_uart_sk(void)
     struct bt_termios64 line;
     size_t length=sizeof(line);
     uint32_t spec[]={1024,63,63};
-    x9_bt_serial_result(0,24000000);
+    plj110_bt_serial_result(0,24000000);
     platform=false; assert(sk_connect(NULL,&address,&info)==EPERM);
     platform=true; mock_uid=0; assert(sk_connect(NULL,&address,&info)==EPERM);
     mock_uid=501; signer="other"; assert(sk_connect(NULL,&address,&info)==EPERM);
     signer="com.apple.bluetoothd";
     assert(!sk_connect(NULL,&address,&info));
     assert(serial_open(0,0,0,&client)==EBUSY);
-    assert(x9_bt_serial_power_begin(true)==EBUSY);
+    assert(plj110_bt_serial_power_begin(true)==EBUSY);
     assert(sk_getopt(NULL,1,info,0x40487413,&line,&length)==ENOTCONN);
     assert(!sk_getopt(NULL,2,info,0x40487413,&line,&length));
     assert(line.ispeed==24000000 && line.ospeed==24000000);
@@ -142,14 +142,14 @@ static void check_uart_sk(void)
     serial.tlen=0;
     memcpy(tx.packet.bytes,cmd,2);
     assert(!bt_sk_sync_tx(NULL,&client,&tx,0) && tx.advances==1);
-    assert(!x9_bt_serial_tx_claim(frame,sizeof(frame),&count,&generation) && !count);
+    assert(!plj110_bt_serial_tx_claim(frame,sizeof(frame),&count,&generation) && !count);
     memcpy(tx.packet.bytes,cmd+2,2);
     assert(!bt_sk_sync_tx(NULL,&client,&tx,0) && tx.advances==2);
-    assert(!x9_bt_serial_tx_claim(frame,sizeof(frame),&count,&generation));
+    assert(!plj110_bt_serial_tx_claim(frame,sizeof(frame),&count,&generation));
     assert(count==sizeof(cmd) && !memcmp(frame,cmd,count) && serial.tlen==count);
-    x9_bt_serial_tx_finish(count,generation,0);
+    plj110_bt_serial_tx_finish(count,generation,0);
     assert(!serial.tlen && tx.notifies==1);
-    assert(x9_bt_serial_rx(evt,sizeof(evt),serial.rx_floor)==sizeof(evt));
+    assert(plj110_bt_serial_rx(evt,sizeof(evt),serial.rx_floor)==sizeof(evt));
     assert(rxring.notifies==1);
     allocation_error=1;
     assert(!bt_sk_sync_rx(NULL,&client,&rxring,0) && serial.rlen==sizeof(evt));
@@ -178,7 +178,7 @@ static void check_uart_sk(void)
     puts("UART.SK: peer, exclusive ownership, channel, split H4, retry and stale ring checks passed");
 }
 
-static void x9_bt_rx_evidence(const uint8_t *p,uint32_t n,uint32_t generation)
+static void plj110_bt_rx_evidence(const uint8_t *p,uint32_t n,uint32_t generation)
 {
     assert(!serial_lock && generation==serial.generation);
     (void)plj110_bt_hci_meta(p,n,false);

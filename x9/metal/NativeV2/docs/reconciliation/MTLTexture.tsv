@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P2	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P2	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 init	nativemetal	real	P2	no	unverified	
 device	nativemetal	real	P2	yes	unverified	
 buffer	nativemetal	real	P2	yes	unverified	
@@ -90,17 +90,17 @@ _packA740Descriptor:	nativemetal	real	P2	no	unverified
 dealloc	nativemetal	real	P2	yes	unverified	
 newRemoteTextureViewForDevice:	nativemetal	real	P2	yes	unverified	
 newSharedTextureHandle	nativemetal	real	P2	yes	unverified	
-beginContentAccess	x9-only	real	P2	yes	unverified	
-x9nmv2_refreshYcbcr	x9-only	real	P2	yes	unverified	
-endContentAccess	x9-only	real	P2	yes	unverified	
-discardContentIfPossible	x9-only	real	P2	yes	unverified	
-isContentDiscarded	x9-only	real	P2	yes	unverified	
-remoteStorageTexture	x9-only	real	P2	yes	unverified	
-x9nmv2_cpuSlice:level:region:rowBytes:base:	x9-only	real	P2	yes	unverified	
-setProtectionOptions:	x9-only	real	P2	yes	unverified	
-x9nmv2_resourceID	x9-only	real	P2	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P2	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P2	yes	unverified	
-forwardInvocation:	x9-only	real	P2	yes	unverified	
-label	x9-only	real	P2	yes	unverified	
-setLabel:	x9-only	real	P2	yes	unverified	
+beginContentAccess	plj110-only	real	P2	yes	unverified	
+plj110nmv2_refreshYcbcr	plj110-only	real	P2	yes	unverified	
+endContentAccess	plj110-only	real	P2	yes	unverified	
+discardContentIfPossible	plj110-only	real	P2	yes	unverified	
+isContentDiscarded	plj110-only	real	P2	yes	unverified	
+remoteStorageTexture	plj110-only	real	P2	yes	unverified	
+plj110nmv2_cpuSlice:level:region:rowBytes:base:	plj110-only	real	P2	yes	unverified	
+setProtectionOptions:	plj110-only	real	P2	yes	unverified	
+plj110nmv2_resourceID	plj110-only	real	P2	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P2	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P2	yes	unverified	
+forwardInvocation:	plj110-only	real	P2	yes	unverified	
+label	plj110-only	real	P2	yes	unverified	
+setLabel:	plj110-only	real	P2	yes	unverified	

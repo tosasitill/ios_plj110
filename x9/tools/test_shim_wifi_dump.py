@@ -46,7 +46,7 @@ def adt(placeholder=16384):
         return k.encode().ljust(32, b'\0') + struct.pack('<I', len(v)) + v + b'\0' * (-len(v) % 4)
     chosen = struct.pack('<II', 2 if placeholder else 1, 0) + prop('name', b'chosen\0')
     if placeholder:
-        chosen += prop('x9-lk-wifi-dt', bytes(placeholder))
+        chosen += prop('plj110-lk-wifi-dt', bytes(placeholder))
     root = struct.pack('<II', 1, 1) + prop('name', b'device-tree\0')
     return root + chosen
 
@@ -80,9 +80,9 @@ static unsigned char *rd(const char *p,size_t *n){FILE *f=fopen(p,"rb");fseek(f,
  unsigned char *b=aligned_alloc(16,(*n+15)&~15ul);if(fread(b,1,*n,f)!=*n)exit(2);fclose(f);return b;}
 int main(int c,char **v){(void)c;size_t fn,an;unsigned char *f=rd(v[1],&fn),*a=rd(v[2],&an);
  int r=fdt_wifi_dump_adt((uintptr_t)f,a,an);printf("%d\n",r);
- unsigned char *p=memmem(a,an,"X9DT",4);if(p)fputs((char *)p+8,stdout);return 0;}
+ unsigned char *p=memmem(a,an,"PLJ1",4);if(p)fputs((char *)p+8,stdout);return 0;}
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-wifi-dump-') as d:
+        with tempfile.TemporaryDirectory(prefix='plj110-wifi-dump-') as d:
             d = Path(d)
             (d / 'fdt.bin').write_bytes(fdt(tree))
             (d / 'adt.bin').write_bytes(adt())

@@ -65,9 +65,9 @@
 extern vm_offset_t virtual_space_start;     /* Next available kernel VA */
 
 /*
- * X9: upstream reserves 8 MiB. Every post-KMEM ml_io_map() is a permanent
+ * PLJ110: upstream reserves 8 MiB. Every post-KMEM ml_io_map() is a permanent
  * KMA_NOFAIL allocation from this submap, so running out is a panic, and on
- * X9 that panic is silent (USB/UFS consoles are threads). By 21.8 s the X9
+ * PLJ110 that panic is silent (USB/UFS consoles are threads). By 21.8 s the PLJ110
  * drivers had already used 6.6 MiB; the second audio subsystem (mic,
  * speaker or haptic, whichever came second) then exhausted it (logs
  * 282-297). Reserve 64 MiB and share identical permanent mappings below.
@@ -185,7 +185,7 @@ io_map(
 		}
 		/* Report each further MiB so headroom is visible in boot logs. */
 		if ((io_map_used >> 20) != ((io_map_used - alloc_size) >> 20)) {
-			printf("X9 IOMAP: io_submap used %lu KiB of %lu KiB (%u shared ranges)\n",
+			printf("PLJ110 IOMAP: io_submap used %lu KiB of %lu KiB (%u shared ranges)\n",
 			    (unsigned long)(io_map_used >> 10),
 			    (unsigned long)(IO_MAP_SIZE >> 10), io_map_shared_count);
 		}

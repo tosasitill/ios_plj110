@@ -1,0 +1,17 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -42,4 +42,5 @@
+ extern bool plj110_camera_irq_filter(uint32_t);
+ extern bool plj110_bluetooth_irq_filter(uint32_t);
++extern bool plj110_eint_irq_filter(uint32_t);
+ #endif
+ #include <arm64/machine_machdep.h>
+@@ -2093,5 +2094,6 @@
+ 		if (!plj110_bluetooth_irq_filter(intid) &&
+ 		    !plj110_adsp_audio_irq_filter(intid) &&
+-		    !plj110_camera_irq_filter(intid) && cdp->interrupt_handler) {
++		    !plj110_camera_irq_filter(intid) &&
++		    !plj110_eint_irq_filter(intid) && cdp->interrupt_handler) {
+ 			cdp->interrupt_handler(cdp->interrupt_target,
+ 			    cdp->interrupt_refCon,

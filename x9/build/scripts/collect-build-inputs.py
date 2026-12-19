@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Collect everything needed to reproduce one X9 candidate kernel link.
+"""Collect everything needed to reproduce one PLJ110 candidate kernel link.
 
 Run on the build Mac (stdlib only, read-only on the workspace):
 
     python3 -I collect-build-inputs.py
-    python3 -I collect-build-inputs.py /path/to/x9/out/pan220-batched-cache-ranges
+    python3 -I collect-build-inputs.py /path/to/plj110/out/pan220-batched-cache-ranges
 
 Starting from the candidate's kernel-link.filelist and commands.json it finds,
 for every linked object that is not part of the frozen XNU object tree, the
@@ -30,7 +30,7 @@ import sys
 import tarfile
 from pathlib import Path
 
-DEFAULT_CANDIDATE = str(Path(__file__).resolve().parents[3] / '.local/x9/x9/out/pan220-batched-cache-ranges')
+DEFAULT_CANDIDATE = str(Path(__file__).resolve().parents[3] / '.local/x9/plj110/out/pan220-batched-cache-ranges')
 RECIPE_FILES = ["commands.json", "kernel-compile-commands.json", "kernel-link.filelist", "build.sh", "build-kernel.py",
                 "boot-args.txt", "boot.json", "cache-batch-inputs.json",
                 "external-metal-verification.patch"]
@@ -93,7 +93,7 @@ def read_depfile(path):
 def dwarf_paths(path, workspace):
     """Workspace source paths named in an object's debug info (compiled -g).
     Line tables often name headers relative to the compile directory (the
-    home directory here), e.g. "HelioDarwin-x9-lk-preserve/x9/...h"."""
+    home directory here), e.g. "HelioDarwin-plj110-lk-preserve/plj110/...h"."""
     data = Path(path).read_bytes()
     parent, base = workspace.rsplit("/", 1)
     pat = rb"(?:" + re.escape(parent.encode()) + rb"/)?" + re.escape(base.encode()) + \
@@ -129,7 +129,7 @@ def run(cmd):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("candidate", nargs="?", default=DEFAULT_CANDIDATE)
-    ap.add_argument("--out", help="output .tar.gz (default: ./x9-build-inputs-<candidate>-<date>.tar.gz)")
+    ap.add_argument("--out", help="output .tar.gz (default: ./plj110-build-inputs-<candidate>-<date>.tar.gz)")
     ap.add_argument("--with-xnu-objects", action="store_true",
                     help="also archive the frozen XNU objects named by the link filelist")
     ap.add_argument("--path-map", action="append", default=[], metavar="MAC=LOCAL",
@@ -141,11 +141,11 @@ def main():
     lcand = Path(c.local(cand))
     if not (lcand / "kernel-link.filelist").is_file():
         sys.exit(f"not a candidate directory (no kernel-link.filelist): {lcand}")
-    m = re.match(r"(.*)/x9/out/([^/]+)$", cand)
+    m = re.match(r"(.*)/plj110/out/([^/]+)$", cand)
     if not m:
-        sys.exit("candidate must be <workspace>/x9/out/<name>")
+        sys.exit("candidate must be <workspace>/plj110/out/<name>")
     workspace, name = m.group(1), m.group(2)
-    outdir = workspace + "/x9/out"
+    outdir = workspace + "/plj110/out"
 
     # Every candidate's compile records, indexed by output object.
     # Objects are often copied forward (cp -cR kernel-objects) from the
@@ -282,7 +282,7 @@ def main():
             diff = run(g + ["diff", "HEAD", "--", "."])
             if diff and not diff.startswith("<unavailable"):
                 c.add_bytes(f"xnu/tree{i}-working-tree.diff", diff)
-            # Untracked kernel sources (e.g. added sweet_* files), text only.
+            # Untracked kernel sources (e.g. added plj110_* files), text only.
             for line in info["status"].splitlines():
                 if line.startswith("?? "):
                     rel = line[3:].strip('"')
@@ -330,7 +330,7 @@ def main():
                "missing_files": sorted(set(c.missing)), "notes": c.notes, "objects": objects}
     c.add_bytes("manifest.json", json.dumps(summary, indent=1))
 
-    out = args.out or f"x9-build-inputs-{name}-{datetime.date.today():%Y%m%d}.tar.gz"
+    out = args.out or f"plj110-build-inputs-{name}-{datetime.date.today():%Y%m%d}.tar.gz"
     with tarfile.open(out, "w:gz") as tar:
         for arc, src in sorted(c.files.items()):
             if isinstance(src, bytes):

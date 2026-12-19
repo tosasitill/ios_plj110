@@ -2,5 +2,5 @@
 x9/appsync/vendor/*.patch whitespace=-blank-at-eol
 # Context lines of tab-indented XNU sources start with the diff space marker.
 x9/xnu/ios27/*.patch whitespace=-space-before-tab,-blank-at-eol
-# The SWEET port carries imported sources (corecrypto, HFS, BearSSL) verbatim.
-x9/xnu/ios27/0004-x9-sweet.patch -whitespace
+# The PLJ110 port carries imported sources (corecrypto, HFS, BearSSL) verbatim.
+x9/xnu/ios27/0004-plj110.patch -whitespace

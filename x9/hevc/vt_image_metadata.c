@@ -10,9 +10,9 @@ static CFStringRef preferred_string(unsigned code)
     if (code == 4 || code == 5) return kCVImageBufferTransferFunction_UseGamma;
     return CVTransferFunctionGetStringForIntegerCodePoint((int)code);
 }
-static int preferred_read(CFDictionaryRef d, struct x9_hevc_hdr *hdr)
+static int preferred_read(CFDictionaryRef d, struct plj110_hevc_hdr *hdr)
 {
-    CFTypeRef raw = d ? CFDictionaryGetValue(d,CFSTR("X9PreferredTransferCodePoint")) : NULL;
+    CFTypeRef raw = d ? CFDictionaryGetValue(d,CFSTR("PLJ110PreferredTransferCodePoint")) : NULL;
     CFTypeRef label = d ? CFDictionaryGetValue(d,kCMFormatDescriptionExtension_AlternativeTransferCharacteristics) : NULL;
     if (label && CFGetTypeID(label) != CFStringGetTypeID()) return EBADMSG;
     if (!raw) return 0; /* Never invert an alias string into bitstream provenance. */
@@ -24,10 +24,10 @@ static int preferred_read(CFDictionaryRef d, struct x9_hevc_hdr *hdr)
     hdr->preferred_transfer = (uint32_t)code; hdr->preferred_present = 1;
     return 0;
 }
-int x9_hevc_merge_preferred_transfer(CFMutableDictionaryRef d, const struct x9_hevc_hdr *hdr)
+int plj110_hevc_merge_preferred_transfer(CFMutableDictionaryRef d, const struct plj110_hevc_hdr *hdr)
 {
-    if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID() || x9_hevc_hdr_validate(hdr)) return EINVAL;
-    struct x9_hevc_hdr original = {0};
+    if (!d || CFGetTypeID(d) != CFDictionaryGetTypeID() || plj110_hevc_hdr_validate(hdr)) return EINVAL;
+    struct plj110_hevc_hdr original = {0};
     int e = preferred_read(d,&original);
     if (e) return e;
     if (hdr->preferred_present && original.preferred_present &&
@@ -41,16 +41,16 @@ int x9_hevc_merge_preferred_transfer(CFMutableDictionaryRef d, const struct x9_h
     CFNumberRef number = CFNumberCreate(NULL,kCFNumberSInt32Type,&value);
     if (!number) return ENOMEM;
     /* No mutation until conflicts and the one required allocation succeed. */
-    CFDictionarySetValue(d,CFSTR("X9PreferredTransferCodePoint"),number);
+    CFDictionarySetValue(d,CFSTR("PLJ110PreferredTransferCodePoint"),number);
     if (mapped) CFDictionarySetValue(d,kCMFormatDescriptionExtension_AlternativeTransferCharacteristics,mapped);
     CFRelease(number); return 0;
 }
-int x9_hevc_copy_transfer_extensions(CFDictionaryRef source, CFDictionaryRef *out)
+int plj110_hevc_copy_transfer_extensions(CFDictionaryRef source, CFDictionaryRef *out)
 {
     if (!out) return EINVAL;
     *out = NULL;
     if (source && CFGetTypeID(source) != CFDictionaryGetTypeID()) return EINVAL;
-    struct x9_hevc_hdr hdr = {0};
+    struct plj110_hevc_hdr hdr = {0};
     int e = preferred_read(source,&hdr);
     if (e) return e;
     CFTypeRef alternative = source ? CFDictionaryGetValue(source,kCMFormatDescriptionExtension_AlternativeTransferCharacteristics) : NULL;
@@ -86,13 +86,13 @@ int x9_hevc_copy_transfer_extensions(CFDictionaryRef source, CFDictionaryRef *ou
     return e;
 }
 
-OSStatus x9_hevc_read_hdr_description(CMVideoFormatDescriptionRef source, struct x9_hevc_hdr *out)
+OSStatus plj110_hevc_read_hdr_description(CMVideoFormatDescriptionRef source, struct plj110_hevc_hdr *out)
 {
     if (!out) return kVTParameterErr;
     memset(out,0,sizeof(*out));
     if (!source || CMFormatDescriptionGetMediaType(source) != kCMMediaType_Video)
         return kVTParameterErr;
-    struct x9_hevc_hdr parsed = {0};
+    struct plj110_hevc_hdr parsed = {0};
     CFStringRef keys[] = { kCMFormatDescriptionExtension_MasteringDisplayColorVolume,
         kCMFormatDescriptionExtension_ContentLightLevelInfo,
         kCMFormatDescriptionExtension_AmbientViewingEnvironment };
@@ -107,19 +107,19 @@ OSStatus x9_hevc_read_hdr_description(CMVideoFormatDescriptionRef source, struct
         memcpy(bytes[i],CFDataGetBytePtr(value),(size_t)lengths[i]); *present[i] = 1;
     }
     if (preferred_read(CMFormatDescriptionGetExtensions(source),&parsed)) return kVTVideoDecoderBadDataErr;
-    if (x9_hevc_hdr_validate(&parsed)) return kVTVideoDecoderBadDataErr;
+    if (plj110_hevc_hdr_validate(&parsed)) return kVTVideoDecoderBadDataErr;
     *out = parsed; return noErr;
 }
 
-OSStatus x9_hevc_copy_hdr_description(CMVideoFormatDescriptionRef source,
-    const struct x9_hevc_hdr *hdr, CMVideoFormatDescriptionRef *out)
+OSStatus plj110_hevc_copy_hdr_description(CMVideoFormatDescriptionRef source,
+    const struct plj110_hevc_hdr *hdr, CMVideoFormatDescriptionRef *out)
 {
     if (!out) return kVTParameterErr;
     *out = NULL;
     if (!source || !hdr || CMFormatDescriptionGetMediaType(source) != kCMMediaType_Video ||
-        x9_hevc_hdr_validate(hdr)) return kVTParameterErr;
-    struct x9_hevc_hdr original_hdr;
-    OSStatus e = x9_hevc_read_hdr_description(source,&original_hdr);
+        plj110_hevc_hdr_validate(hdr)) return kVTParameterErr;
+    struct plj110_hevc_hdr original_hdr;
+    OSStatus e = plj110_hevc_read_hdr_description(source,&original_hdr);
     if (e) return e;
     CFStringRef keys[] = { kCMFormatDescriptionExtension_MasteringDisplayColorVolume,
         kCMFormatDescriptionExtension_ContentLightLevelInfo,
@@ -147,7 +147,7 @@ OSStatus x9_hevc_copy_hdr_description(CMVideoFormatDescriptionRef source,
         CFDictionarySetValue(extensions,keys[i],value); CFRelease(value);
     }
     if (!e) {
-        int result = x9_hevc_merge_preferred_transfer(extensions,hdr);
+        int result = plj110_hevc_merge_preferred_transfer(extensions,hdr);
         if (result) e = result == ENOMEM ? kVTAllocationFailedErr : kVTVideoDecoderBadDataErr;
     }
     if (!e) {
@@ -165,7 +165,7 @@ struct image_attachment {
     CFStringRef source, destination;
     CFTypeID type;
 };
-int x9_hevc_read_pixel_aspect(CFDictionaryRef aspect, uint64_t *horizontal, uint64_t *vertical)
+int plj110_hevc_read_pixel_aspect(CFDictionaryRef aspect, uint64_t *horizontal, uint64_t *vertical)
 {
     if (!horizontal || !vertical || horizontal == vertical) return EINVAL;
     *horizontal = *vertical = 0;
@@ -180,7 +180,7 @@ int x9_hevc_read_pixel_aspect(CFDictionaryRef aspect, uint64_t *horizontal, uint
     *horizontal = (uint64_t)x; *vertical = (uint64_t)y;
     return 0;
 }
-int x9_hevc_copy_pixel_aspect(uint64_t h, uint64_t v, CFDictionaryRef *out)
+int plj110_hevc_copy_pixel_aspect(uint64_t h, uint64_t v, CFDictionaryRef *out)
 {
     if (!out) return EINVAL;
     *out = NULL;
@@ -208,14 +208,14 @@ int x9_hevc_copy_pixel_aspect(uint64_t h, uint64_t v, CFDictionaryRef *out)
  * to the consumer's ColorSync path, not this decoder. Format-description keys
  * are mapped explicitly, including those that are not SDK aliases of CV keys.
  * Validate all present values before changing any attachment on the buffer. */
-OSStatus x9_hevc_attach_image_metadata(CMVideoFormatDescriptionRef format,
+OSStatus plj110_hevc_attach_image_metadata(CMVideoFormatDescriptionRef format,
                                      CVPixelBufferRef pixel)
 {
     if (!format || !pixel ||
         CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video)
         return kVTParameterErr;
-    struct x9_hevc_hdr hdr;
-    OSStatus hdr_error = x9_hevc_read_hdr_description(format,&hdr);
+    struct plj110_hevc_hdr hdr;
+    OSStatus hdr_error = plj110_hevc_read_hdr_description(format,&hdr);
     if (hdr_error) return hdr_error;
     const struct image_attachment entries[] = {
         { kCMFormatDescriptionExtension_ICCProfile,
@@ -261,7 +261,7 @@ OSStatus x9_hevc_attach_image_metadata(CMVideoFormatDescriptionRef format,
         if (CFEqual(entries[i].source,
                     kCMFormatDescriptionExtension_PixelAspectRatio)) {
             uint64_t h, v;
-            if (x9_hevc_read_pixel_aspect(values[i],&h,&v))
+            if (plj110_hevc_read_pixel_aspect(values[i],&h,&v))
                 return kVTVideoDecoderBadDataErr;
         }
         if (entries[i].type == CFNumberGetTypeID()) {
@@ -272,7 +272,7 @@ OSStatus x9_hevc_attach_image_metadata(CMVideoFormatDescriptionRef format,
         }
     }
     CFDictionaryRef transfer = NULL;
-    int result = x9_hevc_copy_transfer_extensions(CMFormatDescriptionGetExtensions(format),&transfer);
+    int result = plj110_hevc_copy_transfer_extensions(CMFormatDescriptionGetExtensions(format),&transfer);
     if (result) return result == ENOMEM ? kVTAllocationFailedErr : kVTVideoDecoderBadDataErr;
     unsigned preferred = hdr.preferred_present ||
         CMFormatDescriptionGetExtension(format,kCMFormatDescriptionExtension_AlternativeTransferCharacteristics) != NULL;
@@ -291,19 +291,19 @@ OSStatus x9_hevc_attach_image_metadata(CMVideoFormatDescriptionRef format,
     CFRelease(transfer);
     return noErr;
 }
-OSStatus x9_hevc_validate_hdr_metadata(CMVideoFormatDescriptionRef format, CVPixelBufferRef pixel)
+OSStatus plj110_hevc_validate_hdr_metadata(CMVideoFormatDescriptionRef format, CVPixelBufferRef pixel)
 {
     if (!format || !pixel || CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video)
         return kVTParameterErr;
-    struct x9_hevc_hdr hdr;
-    OSStatus hdr_error = x9_hevc_read_hdr_description(format,&hdr);
+    struct plj110_hevc_hdr hdr;
+    OSStatus hdr_error = plj110_hevc_read_hdr_description(format,&hdr);
     if (hdr_error) return hdr_error;
     CFTypeRef aspect = CMFormatDescriptionGetExtension(format,kCMFormatDescriptionExtension_PixelAspectRatio);
     if (aspect) {
         uint64_t eh, ev, ah, av;
         CFTypeRef actual = CVBufferCopyAttachment(pixel,kCVImageBufferPixelAspectRatioKey,NULL);
-        int e = x9_hevc_read_pixel_aspect(aspect,&eh,&ev);
-        if (!e) e = x9_hevc_read_pixel_aspect(actual,&ah,&av);
+        int e = plj110_hevc_read_pixel_aspect(aspect,&eh,&ev);
+        if (!e) e = plj110_hevc_read_pixel_aspect(actual,&ah,&av);
         /* Positive signed64 cross products fit unsigned128. Equivalent reduced
          * spacing pairs are legal; a missing CV ratio cannot match. */
         if (!e && (!ah || (__uint128_t)eh*av != (__uint128_t)ah*ev)) e = EBADMSG;
@@ -333,7 +333,7 @@ OSStatus x9_hevc_validate_hdr_metadata(CMVideoFormatDescriptionRef format, CVPix
     if (hdr.preferred_present ||
         CMFormatDescriptionGetExtension(format,kCMFormatDescriptionExtension_AlternativeTransferCharacteristics)) {
         CFDictionaryRef transfer = NULL;
-        int result = x9_hevc_copy_transfer_extensions(CMFormatDescriptionGetExtensions(format),&transfer);
+        int result = plj110_hevc_copy_transfer_extensions(CMFormatDescriptionGetExtensions(format),&transfer);
         if (result) return result == ENOMEM ? kVTAllocationFailedErr : kVTVideoDecoderBadDataErr;
         CFStringRef keys[] = { kCMFormatDescriptionExtension_TransferFunction,kCMFormatDescriptionExtension_GammaLevel };
         CFStringRef destinations[] = { kCVImageBufferTransferFunctionKey,kCVImageBufferGammaLevelKey };

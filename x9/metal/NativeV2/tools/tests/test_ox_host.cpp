@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
-// Host test of the OX plain-C++ cores (objc/X9NMV2OXCore.h): argument buffer layout and
+// Host test of the OX plain-C++ cores (objc/PLJ110NMV2OXCore.h): argument buffer layout and
 // parallel render pass splicing. Run by tools/run_host_checks.sh.
-#include "../../objc/X9NMV2OXCore.h"
+#include "../../objc/PLJ110NMV2OXCore.h"
 #include <stdio.h>
 #include <stdlib.h>
 
-using namespace x9nmv2;
+using namespace plj110nmv2;
 static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #c); ++failures; } } while (0)
 
-// Test double with the contract's X9nmRecorder fields (objc/x9nm_record.h).
+// Test double with the contract's PLJ110NmRecorder fields (objc/plj110nm_record.h).
 struct Cmd { uint16_t opcode, flags; uint32_t payload_offset, payload_bytes, pass_id; };
 struct Tok { uint64_t id; uint32_t generation; uint16_t kind, flags; };
 struct Rng { uint32_t bo_handle, op; uint64_t offset, bytes; };

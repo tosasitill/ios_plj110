@@ -156,7 +156,7 @@ static void hrd_parameters(struct bits *b, unsigned sub)
         }
     }
 }
-static void vui_defaults(struct x9_hevc_vui *v)
+static void vui_defaults(struct plj110_hevc_vui *v)
 {
     memset(v,0,sizeof(*v));
     v->video_format = 5;
@@ -165,7 +165,7 @@ static void vui_defaults(struct x9_hevc_vui *v)
     v->max_bytes_per_pic_denom = 2; v->max_bits_per_min_cu_denom = 1;
     v->log2_max_mv_horizontal = v->log2_max_mv_vertical = 15;
 }
-static void vui_parameters(struct bits *b, unsigned sub, struct x9_hevc_vui *v)
+static void vui_parameters(struct bits *b, unsigned sub, struct plj110_hevc_vui *v)
 {
     static const uint16_t sar[][2] = { {0,0},{1,1},{12,11},{10,11},{16,11},
         {40,33},{24,11},{20,11},{32,11},{80,33},{18,11},{15,11},{64,33},
@@ -236,8 +236,8 @@ static int extension_tail(struct bits *b)
 static unsigned be16(const uint8_t *p) { return ((unsigned)p[0] << 8) | p[1]; }
 static uint32_t be32(const uint8_t *p)
 { return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3]; }
-#define MAIN_COMPATIBILITY (UINT32_C(1) << (31 - X9_HEVC_PROFILE_MAIN))
-#define REXT_COMPATIBILITY (UINT32_C(1) << (31 - X9_HEVC_PROFILE_REXT))
+#define MAIN_COMPATIBILITY (UINT32_C(1) << (31 - PLJ110_HEVC_PROFILE_MAIN))
+#define REXT_COMPATIBILITY (UINT32_C(1) << (31 - PLJ110_HEVC_PROFILE_REXT))
 static int nal(const uint8_t *p, size_t n, unsigned type)
 {
     if (n < 2 || (n < 3 && type != 36 && type != 37) ||
@@ -246,7 +246,7 @@ static int nal(const uint8_t *p, size_t n, unsigned type)
     return 0;
 }
 /* Keep temporary SPS syntax separate from the full catalog. A per-SPS
- * x9_hevc_config would needlessly grow the shared parser's kernel stack. */
+ * plj110_hevc_config would needlessly grow the shared parser's kernel stack. */
 struct sps_info {
     uint32_t coded_width, coded_height, width, height, crop_x, crop_y;
     uint32_t profile, bit_depth, level, vps_id, sps_id;
@@ -286,7 +286,7 @@ static int ptl_depth_limits(const struct sps_info *s)
     return 0;
 }
 static int sps_read(const uint8_t *p, size_t n, struct sps_info *c,
-    struct x9_hevc_vui *out, int inspect)
+    struct plj110_hevc_vui *out, int inspect)
 {
     if (nal(p,n,33) || (p[1] & 7) != 1) return EINVAL;
     struct bits b = { .p = p + 2, .n = n - 2 };
@@ -313,18 +313,18 @@ static int sps_read(const uint8_t *p, size_t n, struct sps_info *c,
     c->chroma_format_idc = chroma;
     c->separate_colour_plane_flag = chroma == 3 ? bit(&b) : 0;
     unsigned monochrome_rext = inspect && !chroma && c->profile >= 1 &&
-        c->profile <= 11 && (c->profile == X9_HEVC_PROFILE_REXT ||
+        c->profile <= 11 && (c->profile == PLJ110_HEVC_PROFILE_REXT ||
         (c->profile_compatibility & REXT_COMPATIBILITY));
     if (space || (!monochrome_rext && (chroma != 1 ||
-        (c->profile != X9_HEVC_PROFILE_MAIN && c->profile != X9_HEVC_PROFILE_MAIN10 &&
-         c->profile != X9_HEVC_PROFILE_MAIN_STILL)))) return ENOTSUP;
+        (c->profile != PLJ110_HEVC_PROFILE_MAIN && c->profile != PLJ110_HEVC_PROFILE_MAIN10 &&
+         c->profile != PLJ110_HEVC_PROFILE_MAIN_STILL)))) return ENOTSUP;
     /* Main Still Picture is an independent-picture subset, not Main10 or
      * Rext. Keep its original profile/NALs; require explicit Main compatibility
      * before selecting the provider's existing Main capability. */
     c->decoder_profile = monochrome_rext ? 0 : c->profile;
-    if (!monochrome_rext && c->profile == X9_HEVC_PROFILE_MAIN_STILL) {
+    if (!monochrome_rext && c->profile == PLJ110_HEVC_PROFILE_MAIN_STILL) {
         if (!(c->profile_compatibility & MAIN_COMPATIBILITY)) return ENOTSUP;
-        c->decoder_profile = X9_HEVC_PROFILE_MAIN;
+        c->decoder_profile = PLJ110_HEVC_PROFILE_MAIN;
     }
     c->coded_width = ue(&b); c->coded_height = ue(&b);
     uint32_t l = 0, r = 0, t = 0, bot = 0;
@@ -332,12 +332,12 @@ static int sps_read(const uint8_t *p, size_t n, struct sps_info *c,
     unsigned yd = ue(&b), cd = ue(&b);
     unsigned unit = chroma ? 2 : 1;
     if (b.error || c->sps_id > 15 || !c->coded_width || !c->coded_height || yd > 8 || cd > 8 ||
-        c->coded_width > X9_HEVC_MAX_DIM || c->coded_height > X9_HEVC_MAX_DIM ||
+        c->coded_width > PLJ110_HEVC_MAX_DIM || c->coded_height > PLJ110_HEVC_MAX_DIM ||
         c->coded_width % unit || c->coded_height % unit ||
         ((uint64_t)l + r) * unit >= c->coded_width ||
         ((uint64_t)t + bot) * unit >= c->coded_height) return EINVAL;
     if (!monochrome_rext && (yd != cd || (yd != 0 && yd != 2) ||
-        (c->decoder_profile == X9_HEVC_PROFILE_MAIN && yd))) return ENOTSUP;
+        (c->decoder_profile == PLJ110_HEVC_PROFILE_MAIN && yd))) return ENOTSUP;
     /* hvcC's retained depth fields are three bits. Depth16 needs a real
      * configuration-record representation, not truncation to depth8. */
     if (monochrome_rext && (yd > 7 || cd > 7)) return ENOTSUP;
@@ -391,7 +391,7 @@ static int sps_read(const uint8_t *p, size_t n, struct sps_info *c,
         for (unsigned i = 0; i < count && !b.error; i++) skip(&b,poc+4+1);
     }
     (void)bit(&b); (void)bit(&b); /* temporal MVP, strong intra smoothing */
-    struct x9_hevc_vui v;
+    struct plj110_hevc_vui v;
     vui_defaults(&v); v.present = (uint8_t)bit(&b);
     if (v.present) vui_parameters(&b,sub,&v);
     if (b.error) return EINVAL;
@@ -410,9 +410,9 @@ static int sps_read(const uint8_t *p, size_t n, struct sps_info *c,
     if (!e && out) { v.sps_id = c->sps_id; v.vps_id = c->vps_id; *out = v; }
     return e;
 }
-static int sps(const uint8_t *p, size_t n, struct sps_info *c, struct x9_hevc_vui *out)
+static int sps(const uint8_t *p, size_t n, struct sps_info *c, struct plj110_hevc_vui *out)
 { return sps_read(p,n,c,out,0); }
-static void apply_sps(struct x9_hevc_config *c, const struct sps_info *s)
+static void apply_sps(struct plj110_hevc_config *c, const struct sps_info *s)
 {
     c->coded_width = s->coded_width; c->coded_height = s->coded_height;
     c->width = s->width; c->height = s->height;
@@ -432,7 +432,7 @@ static void apply_sps(struct x9_hevc_config *c, const struct sps_info *s)
     c->sps_extension_flags = s->extension_flags;
     c->sps_range_extension_flags = s->range_extension_flags;
 }
-static const struct x9_hevc_parameter_set *find_set(const struct x9_hevc_config *c,
+static const struct plj110_hevc_parameter_set *find_set(const struct plj110_hevc_config *c,
                                                    unsigned type, unsigned id)
 {
     for (unsigned i = 0; i < c->parameter_set_count; i++)
@@ -518,9 +518,9 @@ static int pps_inspect(const uint8_t *p, size_t n, unsigned pid,
     if (!e) *out = info;
     return e;
 }
-static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int inspect)
+static int config_read(const uint8_t *p, size_t n, struct plj110_hevc_config *c, int inspect)
 {
-    if (!p || !c || n < 23 || n > X9_HEVC_MAX_CONFIG || p[0] != 1) return EINVAL;
+    if (!p || !c || n < 23 || n > PLJ110_HEVC_MAX_CONFIG || p[0] != 1) return EINVAL;
     memset(c, 0, sizeof(*c));
     if ((p[13] & 0xf0) != 0xf0 || (p[15] & 0xfc) != 0xfc ||
         (p[16] & 0xfc) != 0xfc || (p[17] & 0xf8) != 0xf8 ||
@@ -558,11 +558,11 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
                 /* Exact repeats are harmless. Conflicting definitions of one
                  * ID in the same immutable description are NOT silently
                  * selected by an arbitrary array/last-seen ordering. */
-                const struct x9_hevc_parameter_set *old = &c->parameter_sets[k];
+                const struct plj110_hevc_parameter_set *old = &c->parameter_sets[k];
                 if (old->bytes != bytes || memcmp(p + old->offset, p + at, bytes)) return EINVAL;
             } else {
-                if (c->parameter_set_count == X9_HEVC_MAX_PARAMETER_SETS) return E2BIG;
-                c->parameter_sets[c->parameter_set_count++] = (struct x9_hevc_parameter_set){
+                if (c->parameter_set_count == PLJ110_HEVC_MAX_PARAMETER_SETS) return E2BIG;
+                c->parameter_sets[c->parameter_set_count++] = (struct plj110_hevc_parameter_set){
                     .offset = (uint32_t)at, .bytes = bytes, .type = (uint8_t)type,
                     .id = (uint8_t)id, .reference_id = (uint8_t)reference };
                 c->annexb_bytes += bytes + 4;
@@ -574,25 +574,25 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
     /* Stable dependency-order catalog; preserve bytes and order within each
      * NAL type, even if the source hvcC arrays put PPS before SPS/VPS. */
     for (unsigned i = 1; i < c->parameter_set_count; i++) {
-        struct x9_hevc_parameter_set set = c->parameter_sets[i];
+        struct plj110_hevc_parameter_set set = c->parameter_sets[i];
         unsigned j = i;
         while (j && c->parameter_sets[j - 1].type > set.type) {
             c->parameter_sets[j] = c->parameter_sets[j - 1]; j--;
         }
         c->parameter_sets[j] = set;
     }
-    const struct x9_hevc_parameter_set *selected_pps = NULL;
+    const struct plj110_hevc_parameter_set *selected_pps = NULL;
     for (unsigned i = 0; i < c->parameter_set_count; i++) {
-        const struct x9_hevc_parameter_set *set = &c->parameter_sets[i];
+        const struct plj110_hevc_parameter_set *set = &c->parameter_sets[i];
         if (set->type != 32 && !find_set(c, set->type - 1, set->reference_id)) return EINVAL;
         if (set->type == 34 && !selected_pps) selected_pps = set;
     }
     /* Select the representative SPS from the representative PPS's actual
      * reference, never from which array happens to be first in the hvcC. */
     if (!selected_pps) return EINVAL;
-    const struct x9_hevc_parameter_set *selected_sps = find_set(c, 33, selected_pps->reference_id);
+    const struct plj110_hevc_parameter_set *selected_sps = find_set(c, 33, selected_pps->reference_id);
     if (!selected_sps) return EINVAL;
-    const struct x9_hevc_parameter_set *selected_vps = find_set(c, 32, selected_sps->reference_id);
+    const struct plj110_hevc_parameter_set *selected_vps = find_set(c, 32, selected_sps->reference_id);
     if (!selected_vps) return EINVAL;
     struct sps_info representative = {0};
     int e = sps_read(p + selected_sps->offset, selected_sps->bytes, &representative,NULL,inspect);
@@ -605,7 +605,7 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
         be32(p+2) != c->profile_compatibility ||
         (((uint64_t)be16(p+6) << 32) | be32(p+8)) != c->profile_constraints)) return EINVAL;
     for (unsigned i = 0; i < c->parameter_set_count; i++) {
-        const struct x9_hevc_parameter_set *set = &c->parameter_sets[i];
+        const struct plj110_hevc_parameter_set *set = &c->parameter_sets[i];
         if (set->type == 33) {
             struct sps_info one = {0};
             e = sps_read(p + set->offset, set->bytes, &one,NULL,inspect);
@@ -627,7 +627,7 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
             if (one.max_reorder > c->max_reorder) c->max_reorder = one.max_reorder;
         }
         if (inspect && set->type == 34) {
-            const struct x9_hevc_parameter_set *linked = find_set(c,33,set->reference_id);
+            const struct plj110_hevc_parameter_set *linked = find_set(c,33,set->reference_id);
             if (!linked) return EINVAL;
             struct sps_info one = {0};
             e = sps_read(p+linked->offset,linked->bytes,&one,NULL,1);
@@ -645,7 +645,7 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
             }
         }
         if (set->type != 32) continue;
-        if (!inspect && c->profile != X9_HEVC_PROFILE_MAIN_STILL) continue;
+        if (!inspect && c->profile != PLJ110_HEVC_PROFILE_MAIN_STILL) continue;
         /* Do not infer Main support from profile_idc alone, or from an hvcC
          * label that disagrees with the actual parameter sets. VPS PTL starts
          * after its 32-bit RBSP prefix; read through the emulation-prevention
@@ -669,21 +669,21 @@ static int config_read(const uint8_t *p, size_t n, struct x9_hevc_config *c, int
         if (v.error || space || profile != c->profile || level != c->level) return EINVAL;
         if (inspect && (tier != c->tier_flag || compatibility != c->profile_compatibility ||
             constraints != c->profile_constraints)) return ENOTSUP;
-        if (c->profile == X9_HEVC_PROFILE_MAIN_STILL && c->chroma_format_idc == 1 &&
+        if (c->profile == PLJ110_HEVC_PROFILE_MAIN_STILL && c->chroma_format_idc == 1 &&
             (!(compatibility & MAIN_COMPATIBILITY) ||
             !(be32(p + 2) & MAIN_COMPATIBILITY))) return ENOTSUP;
     }
     c->pps_id = selected_pps->id;
-    const struct x9_hevc_parameter_set *selected[3] = {selected_vps, selected_sps, selected_pps};
+    const struct plj110_hevc_parameter_set *selected[3] = {selected_vps, selected_sps, selected_pps};
     for (unsigned i = 0; i < 3; i++) {
         c->ps_offset[i] = selected[i]->offset;
         c->ps_bytes[i] = selected[i]->bytes;
     }
     return 0;
 }
-int x9_hevc_config_parse(const uint8_t *p, size_t n, struct x9_hevc_config *c)
+int plj110_hevc_config_parse(const uint8_t *p, size_t n, struct plj110_hevc_config *c)
 { return config_read(p,n,c,0); }
-int x9_hevc_config_inspect(const uint8_t *p, size_t n, struct x9_hevc_config *c)
+int plj110_hevc_config_inspect(const uint8_t *p, size_t n, struct plj110_hevc_config *c)
 {
     if (!c) return EINVAL;
     memset(c,0,sizeof(*c));
@@ -691,14 +691,14 @@ int x9_hevc_config_inspect(const uint8_t *p, size_t n, struct x9_hevc_config *c)
     if (e) memset(c,0,sizeof(*c));
     return e;
 }
-static int catalog_valid(const struct x9_hevc_config *c)
+static int catalog_valid(const struct plj110_hevc_config *c)
 {
-    if (!c || c->config_bytes < 23 || c->config_bytes > X9_HEVC_MAX_CONFIG ||
-        !c->parameter_set_count || c->parameter_set_count > X9_HEVC_MAX_PARAMETER_SETS) return EINVAL;
+    if (!c || c->config_bytes < 23 || c->config_bytes > PLJ110_HEVC_MAX_CONFIG ||
+        !c->parameter_set_count || c->parameter_set_count > PLJ110_HEVC_MAX_PARAMETER_SETS) return EINVAL;
     uint32_t bytes = 0;
     unsigned seen = 0;
     for (unsigned i = 0; i < c->parameter_set_count; i++) {
-        const struct x9_hevc_parameter_set *set = &c->parameter_sets[i];
+        const struct plj110_hevc_parameter_set *set = &c->parameter_sets[i];
         if (set->type < 32 || set->type > 34 || set->id > (set->type == 34 ? 63u : 15u) ||
             set->reserved || set->reference_id > 15 || (set->type == 32 && set->reference_id) ||
             set->offset < 23 || set->bytes < 3 || set->bytes > UINT16_MAX ||
@@ -714,25 +714,25 @@ static int catalog_valid(const struct x9_hevc_config *c)
 /* An inspected catalog is not a decode token. In particular legacy IDR and
  * parameter-set serialization do not re-read SPS syntax, so enforce the same
  * existing Main/Main10 gate here rather than admitting monochrome by layout. */
-static int decode_config(const struct x9_hevc_config *c)
+static int decode_config(const struct plj110_hevc_config *c)
 {
     if (c->chroma_format_idc != 1 || c->separate_colour_plane_flag ||
         c->sps_extension_flags || c->pps_extension_flags ||
         c->bit_depth_luma_minus8 != c->bit_depth_chroma_minus8 ||
         c->bit_depth != c->bit_depth_luma_minus8+8) return ENOTSUP;
-    if (c->profile == X9_HEVC_PROFILE_MAIN10 &&
-        c->decoder_profile == X9_HEVC_PROFILE_MAIN10 &&
+    if (c->profile == PLJ110_HEVC_PROFILE_MAIN10 &&
+        c->decoder_profile == PLJ110_HEVC_PROFILE_MAIN10 &&
         (c->bit_depth == 8 || c->bit_depth == 10)) return 0;
-    if ((c->profile == X9_HEVC_PROFILE_MAIN ||
-        (c->profile == X9_HEVC_PROFILE_MAIN_STILL &&
+    if ((c->profile == PLJ110_HEVC_PROFILE_MAIN ||
+        (c->profile == PLJ110_HEVC_PROFILE_MAIN_STILL &&
         (c->profile_compatibility & MAIN_COMPATIBILITY))) &&
-        c->decoder_profile == X9_HEVC_PROFILE_MAIN && c->bit_depth == 8) return 0;
+        c->decoder_profile == PLJ110_HEVC_PROFILE_MAIN && c->bit_depth == 8) return 0;
     return ENOTSUP;
 }
-int x9_hevc_idr_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
+int plj110_hevc_idr_annexb(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     const uint8_t *p, size_t n, uint8_t *dst, size_t cap, size_t *written)
 {
-    if (!c || !hvcc || !p || !written || !n || n > X9_HEVC_MAX_INPUT || catalog_valid(c) ||
+    if (!c || !hvcc || !p || !written || !n || n > PLJ110_HEVC_MAX_INPUT || catalog_valid(c) ||
         (c->length_size != 1 && c->length_size != 2 && c->length_size != 4)) return EINVAL;
     *written = 0;
     int admission = decode_config(c);
@@ -760,7 +760,7 @@ int x9_hevc_idr_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
             picture_pps = pid;
             pictures += first; slices++; vcl = type;
         } else if (type != 35 && type != 39 && type != 40) return ENOTSUP;
-        if (size > X9_HEVC_MAX_INPUT - 4 || bytes > X9_HEVC_MAX_INPUT - size - 4) return E2BIG;
+        if (size > PLJ110_HEVC_MAX_INPUT - 4 || bytes > PLJ110_HEVC_MAX_INPUT - size - 4) return E2BIG;
         size += bytes + 4; at += bytes;
     }
     if (pictures != 1) return ENOTSUP;
@@ -769,7 +769,7 @@ int x9_hevc_idr_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
     if (cap < size) return EMSGSIZE;
     size = 0;
     for (unsigned i = 0; i < c->parameter_set_count; i++) {
-        const struct x9_hevc_parameter_set *set = &c->parameter_sets[i];
+        const struct plj110_hevc_parameter_set *set = &c->parameter_sets[i];
         memcpy(dst + size, "\0\0\0\1", 4); size += 4;
         memcpy(dst + size, hvcc + set->offset, set->bytes); size += set->bytes;
     }
@@ -782,7 +782,7 @@ int x9_hevc_idr_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
     }
     return 0;
 }
-int x9_hevc_parameter_sets_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
+int plj110_hevc_parameter_sets_annexb(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     uint8_t *dst, size_t cap, size_t *written)
 {
     if (!c || !hvcc || !written || catalog_valid(c)) return EINVAL;
@@ -794,7 +794,7 @@ int x9_hevc_parameter_sets_annexb(const struct x9_hevc_config *c, const uint8_t 
     if (cap < c->annexb_bytes) return EMSGSIZE;
     size_t at = 0;
     for (unsigned i = 0; i < c->parameter_set_count; i++) {
-        const struct x9_hevc_parameter_set *set = &c->parameter_sets[i];
+        const struct plj110_hevc_parameter_set *set = &c->parameter_sets[i];
         memcpy(dst + at, "\0\0\0\1", 4); at += 4;
         memcpy(dst + at, hvcc + set->offset, set->bytes); at += set->bytes;
     }
@@ -805,11 +805,11 @@ struct slice_prefix {
     unsigned dependent_enabled, output_present, extra_bits, address_bits, ctbs;
 };
 struct slice_facts { unsigned dependent, type, output, poc_lsb; };
-static int slice_prefix(const struct x9_hevc_config *c, const uint8_t *hvcc,
+static int slice_prefix(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     unsigned pid, struct slice_prefix *out)
 {
-    const struct x9_hevc_parameter_set *pps = find_set(c,34,pid);
-    const struct x9_hevc_parameter_set *selected = pps ? find_set(c,33,pps->reference_id) : NULL;
+    const struct plj110_hevc_parameter_set *pps = find_set(c,34,pid);
+    const struct plj110_hevc_parameter_set *selected = pps ? find_set(c,33,pps->reference_id) : NULL;
     if (!selected) return EINVAL;
     struct slice_prefix prefix = {0};
     int e = sps(hvcc+selected->offset,selected->bytes,&prefix.sps,NULL);
@@ -851,12 +851,12 @@ static int slice_facts(struct bits *b, unsigned nal_type, unsigned first,
     if (b->error) return EINVAL;
     *out = facts; return 0;
 }
-static int au_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
+static int au_annexb(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     const uint8_t *p, size_t n, uint8_t *dst, size_t cap, size_t *written,
-    int independent, struct x9_hevc_irap_picture *picture,
-    struct x9_hevc_au_metadata *metadata)
+    int independent, struct plj110_hevc_irap_picture *picture,
+    struct plj110_hevc_au_metadata *metadata)
 {
-    if (!c || !hvcc || !p || !written || !n || n > X9_HEVC_MAX_INPUT || catalog_valid(c) ||
+    if (!c || !hvcc || !p || !written || !n || n > PLJ110_HEVC_MAX_INPUT || catalog_valid(c) ||
         (c->length_size != 1 && c->length_size != 2 && c->length_size != 4)) return EINVAL;
     *written = 0;
     int admission = decode_config(c);
@@ -883,7 +883,7 @@ static int au_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
             if (independent && type < 16) return ENOTSUP;
             if (independent && phase > 1) return EINVAL;
             if (tid >= c->max_sub_layers || (type >= 16 && tid)) return EINVAL;
-            if (c->profile == X9_HEVC_PROFILE_MAIN_STILL && type != 19 && type != 20) return ENOTSUP;
+            if (c->profile == PLJ110_HEVC_PROFILE_MAIN_STILL && type != 19 && type != 20) return ENOTSUP;
             struct bits b = { .p = p + at + 2, .n = bytes - 2 };
             unsigned first = bit(&b);
             unsigned prior = type >= 16 ? bit(&b) : 0;
@@ -926,15 +926,15 @@ static int au_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
             phase = next;
             if (type == 36) eos = 1; else eob = 1;
         } else return ENOTSUP;
-        if (size > X9_HEVC_MAX_INPUT - 4 || bytes > X9_HEVC_MAX_INPUT - size - 4) return E2BIG;
+        if (size > PLJ110_HEVC_MAX_INPUT - 4 || bytes > PLJ110_HEVC_MAX_INPUT - size - 4) return E2BIG;
         size += bytes + 4; at += bytes;
     }
     if (pictures != 1) return ENOTSUP;
     if (prefix_pending) return EINVAL;
     *written = size;
-    if (picture) *picture = (struct x9_hevc_irap_picture){ .nal_type = vcl,
+    if (picture) *picture = (struct plj110_hevc_irap_picture){ .nal_type = vcl,
         .pps_id = picture_pps, .no_output_of_prior_pics_flag = no_output };
-    if (metadata) *metadata = (struct x9_hevc_au_metadata){ .nal_type = vcl,
+    if (metadata) *metadata = (struct plj110_hevc_au_metadata){ .nal_type = vcl,
         .temporal_id = temporal, .pps_id = picture_pps,
         .no_output_of_prior_pics_flag = no_output, .eos_present = eos, .eob_present = eob,
         .log2_max_poc_lsb = selected.sps.log2_max_poc_lsb, .poc_lsb = first_facts.poc_lsb,
@@ -950,18 +950,18 @@ static int au_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
     }
     return 0;
 }
-int x9_hevc_au_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
+int plj110_hevc_au_annexb(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     const uint8_t *p, size_t n, uint8_t *dst, size_t cap, size_t *written)
 { return au_annexb(c,hvcc,p,n,dst,cap,written,0,NULL,NULL); }
-int x9_hevc_irap_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
+int plj110_hevc_irap_annexb(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     const uint8_t *p, size_t n, uint8_t *dst, size_t cap, size_t *written,
-    struct x9_hevc_irap_picture *picture)
+    struct plj110_hevc_irap_picture *picture)
 {
     if (picture) memset(picture,0,sizeof(*picture));
     if (!written) return EINVAL;
     *written = 0;
     size_t bytes = 0;
-    struct x9_hevc_irap_picture parsed = {0};
+    struct plj110_hevc_irap_picture parsed = {0};
     int e = au_annexb(c,hvcc,p,n,dst,cap,&bytes,1,&parsed,NULL);
     if (!e) {
         *written = bytes;
@@ -969,14 +969,14 @@ int x9_hevc_irap_annexb(const struct x9_hevc_config *c, const uint8_t *hvcc,
     }
     return e;
 }
-int x9_hevc_sample_vui(const struct x9_hevc_config *c, const uint8_t *hvcc,
-    size_t hvcc_bytes, const uint8_t *sample, size_t sample_bytes, struct x9_hevc_vui *out)
+int plj110_hevc_sample_vui(const struct plj110_hevc_config *c, const uint8_t *hvcc,
+    size_t hvcc_bytes, const uint8_t *sample, size_t sample_bytes, struct plj110_hevc_vui *out)
 {
     if (!out) return EINVAL;
     memset(out,0,sizeof(*out));
     if (!c || hvcc_bytes != c->config_bytes) return EINVAL;
     size_t needed = 0;
-    int e = x9_hevc_au_annexb(c,hvcc,sample,sample_bytes,NULL,0,&needed);
+    int e = plj110_hevc_au_annexb(c,hvcc,sample,sample_bytes,NULL,0,&needed);
     if (e) return e;
     /* The full AU gate above already proved lengths, one picture and a
      * single retained PPS for every slice. No partial header-only success. */
@@ -990,11 +990,11 @@ int x9_hevc_sample_vui(const struct x9_hevc_config *c, const uint8_t *hvcc,
             (void)bit(&b);
             if (type >= 16) (void)bit(&b);
             unsigned id = ue(&b);
-            const struct x9_hevc_parameter_set *pps = find_set(c,34,id);
-            const struct x9_hevc_parameter_set *selected = pps ? find_set(c,33,pps->reference_id) : NULL;
+            const struct plj110_hevc_parameter_set *pps = find_set(c,34,id);
+            const struct plj110_hevc_parameter_set *selected = pps ? find_set(c,33,pps->reference_id) : NULL;
             if (b.error || !selected) return EINVAL;
             struct sps_info info = {0};
-            struct x9_hevc_vui v;
+            struct plj110_hevc_vui v;
             e = sps(hvcc+selected->offset,selected->bytes,&info,&v);
             if (e) return e;
             if (info.sps_id != selected->id || info.vps_id != selected->reference_id) return EINVAL;
@@ -1010,14 +1010,14 @@ int x9_hevc_sample_vui(const struct x9_hevc_config *c, const uint8_t *hvcc,
  * No RBSP heap, recursive nesting, or changes to the SPS bit reader. */
 struct sei_reader { struct bits b; uint64_t used; unsigned messages; };
 struct sei_context {
-    const struct x9_hevc_config *config;
+    const struct plj110_hevc_config *config;
     const uint8_t *hvcc;
-    const struct x9_hevc_hdr *before;
-    struct x9_hevc_hdr *hdr;
-    const struct x9_hevc_alpha *alpha_before;
-    struct x9_hevc_alpha *alpha;
-    const struct x9_hevc_ccv *ccv_before;
-    struct x9_hevc_ccv *ccv;
+    const struct plj110_hevc_hdr *before;
+    struct plj110_hevc_hdr *hdr;
+    const struct plj110_hevc_alpha *alpha_before;
+    struct plj110_hevc_alpha *alpha;
+    const struct plj110_hevc_ccv *ccv_before;
+    struct plj110_hevc_ccv *ccv;
     unsigned *counts;
     unsigned pps_id, temporal, nal_temporal, prefix, after_vcl;
 };
@@ -1067,9 +1067,9 @@ static unsigned sei_vcl_associated(uint32_t type)
 static int sei_vps_base_scope(const struct sei_context *s, const uint32_t selected[32],
     unsigned largest, unsigned *base)
 {
-    const struct x9_hevc_parameter_set *pps = find_set(s->config,34,s->pps_id);
-    const struct x9_hevc_parameter_set *sp = pps ? find_set(s->config,33,pps->reference_id) : NULL;
-    const struct x9_hevc_parameter_set *vp = sp ? find_set(s->config,32,sp->reference_id) : NULL;
+    const struct plj110_hevc_parameter_set *pps = find_set(s->config,34,s->pps_id);
+    const struct plj110_hevc_parameter_set *sp = pps ? find_set(s->config,33,pps->reference_id) : NULL;
+    const struct plj110_hevc_parameter_set *vp = sp ? find_set(s->config,32,sp->reference_id) : NULL;
     if (!vp) return EINVAL;
     struct bits b = { .p = s->hvcc+vp->offset+2, .n = vp->bytes-2 };
     if (get(&b,4) != vp->id) return EINVAL;
@@ -1099,7 +1099,7 @@ static int sei_vps_base_scope(const struct sei_context *s, const uint32_t select
         }
     return b.error ? EINVAL : 0;
 }
-static int alpha_equal(const struct x9_hevc_alpha *a, const struct x9_hevc_alpha *b)
+static int alpha_equal(const struct plj110_hevc_alpha *a, const struct plj110_hevc_alpha *b)
 {
     /* Scope provenance may differ for agreeing direct/nested repetitions. */
     return a->present == b->present && a->cancel == b->cancel && a->use_idc == b->use_idc &&
@@ -1109,7 +1109,7 @@ static int alpha_equal(const struct x9_hevc_alpha *a, const struct x9_hevc_alpha
 static int sei_alpha(struct sei_reader *r, uint64_t end, const struct sei_context *s,
     unsigned nested, unsigned apply, unsigned source)
 {
-    struct x9_hevc_alpha alpha = { .present = 1, .sources = source };
+    struct plj110_hevc_alpha alpha = { .present = 1, .sources = source };
     alpha.cancel = sei_get(r,1,end);
     if (!alpha.cancel) {
         alpha.use_idc = sei_get(r,3,end); /* 3..7 reserved; do not invent a convention */
@@ -1150,7 +1150,7 @@ static int sei_alpha(struct sei_reader *r, uint64_t end, const struct sei_contex
     *s->alpha = alpha; s->alpha->sources = sources;
     return 0;
 }
-static int ccv_equal(const struct x9_hevc_ccv *a, const struct x9_hevc_ccv *b)
+static int ccv_equal(const struct plj110_hevc_ccv *a, const struct plj110_hevc_ccv *b)
 {
     /* Ignore scope provenance and the reserved bits, as D.3.40 requires. */
     return a->cancel == b->cancel && a->persistence == b->persistence &&
@@ -1163,7 +1163,7 @@ static int ccv_equal(const struct x9_hevc_ccv *a, const struct x9_hevc_ccv *b)
 static int sei_ccv(struct sei_reader *r, uint64_t end, const struct sei_context *s,
     unsigned nested, unsigned apply, unsigned source)
 {
-    struct x9_hevc_ccv ccv = { .present = 1, .sources = source };
+    struct plj110_hevc_ccv ccv = { .present = 1, .sources = source };
     ccv.cancel = sei_get(r,1,end);
     if (!ccv.cancel) {
         ccv.persistence = sei_get(r,1,end);
@@ -1242,9 +1242,9 @@ static int sei_payload(struct sei_reader *r, uint32_t type, uint32_t bytes, uint
     /* D.3.39: original big-endian units stay unchanged. Even a non-base
      * scoped payload must have conforming values, not only a valid length. */
     if (ambient) {
-        struct x9_hevc_hdr check = { .ambient_present = 1 };
+        struct plj110_hevc_hdr check = { .ambient_present = 1 };
         memcpy(check.ambient,raw,8);
-        if (x9_hevc_hdr_validate(&check)) return EINVAL;
+        if (plj110_hevc_hdr_validate(&check)) return EINVAL;
     }
     if (!apply) return 0;
     if (mastering) {
@@ -1317,16 +1317,16 @@ static int sei_scalable(struct sei_reader *r, uint64_t end, const struct sei_con
             (sei_vcl_associated(type) && (s->nal_temporal || !full_temporal))) return EINVAL;
         uint64_t payload_end = r->used+(uint64_t)bytes*8;
         e = sei_payload(r,type,bytes,payload_end,s,1,base,
-            ops ? X9_HEVC_HDR_SCALABLE_OPERATIONS : X9_HEVC_HDR_SCALABLE_LAYERS);
+            ops ? PLJ110_HEVC_HDR_SCALABLE_OPERATIONS : PLJ110_HEVC_HDR_SCALABLE_LAYERS);
         if (e) return e;
     }
     return r->b.error || r->used != end ? EINVAL : 0;
 }
-static int sei_hdr(const uint8_t *p, size_t n, const struct x9_hevc_config *config,
+static int sei_hdr(const uint8_t *p, size_t n, const struct plj110_hevc_config *config,
     const uint8_t *hvcc, unsigned pps_id, unsigned temporal, unsigned after_vcl,
-    const struct x9_hevc_hdr *before, struct x9_hevc_hdr *hdr,
-    const struct x9_hevc_alpha *alpha_before, struct x9_hevc_alpha *alpha,
-    const struct x9_hevc_ccv *ccv_before, struct x9_hevc_ccv *ccv, unsigned counts[6])
+    const struct plj110_hevc_hdr *before, struct plj110_hevc_hdr *hdr,
+    const struct plj110_hevc_alpha *alpha_before, struct plj110_hevc_alpha *alpha,
+    const struct plj110_hevc_ccv *ccv_before, struct plj110_hevc_ccv *ccv, unsigned counts[6])
 {
     struct sei_reader r = { .b = { .p = p+2, .n = n-2 } };
     const struct sei_context s = { .config = config, .hvcc = hvcc, .pps_id = pps_id,
@@ -1354,7 +1354,7 @@ static int sei_hdr(const uint8_t *p, size_t n, const struct x9_hevc_config *conf
             if (s.prefix && (type == 0 || type == 1 || type == 130)) direct_timing = 1;
             else other = 1;
             if (s.prefix && type == 129) active = 1;
-            e = sei_payload(&r,type,bytes,end,&s,0,1,X9_HEVC_HDR_DIRECT);
+            e = sei_payload(&r,type,bytes,end,&s,0,1,PLJ110_HEVC_HDR_DIRECT);
         }
         if (e) return e;
         if (s.prefix && ((active && r.messages != 1) ||
@@ -1362,21 +1362,21 @@ static int sei_hdr(const uint8_t *p, size_t n, const struct x9_hevc_config *conf
     }
     return EINVAL;
 }
-int x9_hevc_sample_metadata(const struct x9_hevc_config *c, const uint8_t *hvcc,
+int plj110_hevc_sample_metadata(const struct plj110_hevc_config *c, const uint8_t *hvcc,
     size_t hvcc_bytes, const uint8_t *sample, size_t sample_bytes,
-    struct x9_hevc_au_metadata *out)
+    struct plj110_hevc_au_metadata *out)
 {
     if (!out) return EINVAL;
     memset(out,0,sizeof(*out));
     if (!c || hvcc_bytes != c->config_bytes) return EINVAL;
     size_t needed = 0;
-    struct x9_hevc_au_metadata metadata = {0};
+    struct plj110_hevc_au_metadata metadata = {0};
     int e = au_annexb(c,hvcc,sample,sample_bytes,NULL,0,&needed,0,NULL,&metadata);
     if (e) return e;
-    struct x9_hevc_hdr hdr = {0};
-    struct x9_hevc_hdr before = {0};
-    struct x9_hevc_alpha alpha = {0}, alpha_before = {0};
-    struct x9_hevc_ccv ccv = {0}, ccv_before = {0};
+    struct plj110_hevc_hdr hdr = {0};
+    struct plj110_hevc_hdr before = {0};
+    struct plj110_hevc_alpha alpha = {0}, alpha_before = {0};
+    struct plj110_hevc_ccv ccv = {0}, ccv_before = {0};
     unsigned vcl_seen = 0;
     unsigned counts[6] = {0};
     size_t at = 0;
@@ -1398,33 +1398,33 @@ int x9_hevc_sample_metadata(const struct x9_hevc_config *c, const uint8_t *hvcc,
     metadata.ccv = ccv;
     *out = metadata; return 0;
 }
-int x9_hevc_sample_hdr(const struct x9_hevc_config *c, const uint8_t *hvcc,
-    size_t hvcc_bytes, const uint8_t *sample, size_t sample_bytes, struct x9_hevc_hdr *out)
+int plj110_hevc_sample_hdr(const struct plj110_hevc_config *c, const uint8_t *hvcc,
+    size_t hvcc_bytes, const uint8_t *sample, size_t sample_bytes, struct plj110_hevc_hdr *out)
 {
     if (!out) return EINVAL;
     memset(out,0,sizeof(*out));
-    struct x9_hevc_au_metadata metadata;
-    int e = x9_hevc_sample_metadata(c,hvcc,hvcc_bytes,sample,sample_bytes,&metadata);
+    struct plj110_hevc_au_metadata metadata;
+    int e = plj110_hevc_sample_metadata(c,hvcc,hvcc_bytes,sample,sample_bytes,&metadata);
     /* Still-picture/HEIF callers consume only HDR and have no associated
      * alpha carrier or CCV output-order consumer. Do not silently drop these
      * messages or infer alpha/cancel/output state from ordinary HDR success. */
     if (!e && metadata.alpha.present) e = ENOTSUP;
     if (!e && metadata.ccv.present) {
-        struct x9_hevc_vui vui;
+        struct plj110_hevc_vui vui;
         uint32_t applicable = 0;
-        e = x9_hevc_sample_vui(c,hvcc,hvcc_bytes,sample,sample_bytes,&vui);
-        if (!e) e = x9_hevc_ccv_applicability(&vui,&metadata.hdr,&applicable);
+        e = plj110_hevc_sample_vui(c,hvcc,hvcc_bytes,sample,sample_bytes,&vui);
+        if (!e) e = plj110_hevc_ccv_applicability(&vui,&metadata.hdr,&applicable);
         if (!e && applicable) e = ENOTSUP;
     }
     if (!e) *out = metadata.hdr;
     return e;
 }
-int x9_hevc_ccv_applicability(const struct x9_hevc_vui *vui,
-    const struct x9_hevc_hdr *hdr, uint32_t *applicable)
+int plj110_hevc_ccv_applicability(const struct plj110_hevc_vui *vui,
+    const struct plj110_hevc_hdr *hdr, uint32_t *applicable)
 {
     if (!applicable) return EINVAL;
     *applicable = 0;
-    if (!vui || x9_hevc_hdr_validate(hdr)) return EINVAL;
+    if (!vui || plj110_hevc_hdr_validate(hdr)) return EINVAL;
     uint32_t transfer = hdr->preferred_present ? hdr->preferred_transfer : vui->transfer;
     /* Raw SPS transfer4/5 is an ignore condition even when SEI147 overrides
      * it. Do not substitute CM/container colour labels for these wire facts. */
@@ -1432,11 +1432,11 @@ int x9_hevc_ccv_applicability(const struct x9_hevc_vui *vui,
         vui->transfer != 2 && vui->transfer != 4 && vui->transfer != 5;
     return 0;
 }
-int x9_hevc_hdr_validate(const struct x9_hevc_hdr *hdr)
+int plj110_hevc_hdr_validate(const struct plj110_hevc_hdr *hdr)
 {
     if (!hdr || hdr->mastering_present > 1 || hdr->light_present > 1 || hdr->ambient_present > 1 ||
         hdr->preferred_present > 1 || hdr->preferred_transfer > 255 ||
-        ((hdr->mastering_sources | hdr->light_sources | hdr->ambient_sources | hdr->preferred_sources) & ~X9_HEVC_HDR_SOURCES) ||
+        ((hdr->mastering_sources | hdr->light_sources | hdr->ambient_sources | hdr->preferred_sources) & ~PLJ110_HEVC_HDR_SOURCES) ||
         (!hdr->mastering_present && hdr->mastering_sources) ||
         (!hdr->light_present && hdr->light_sources) || (!hdr->ambient_present && hdr->ambient_sources) ||
         (!hdr->preferred_present && (hdr->preferred_sources || hdr->preferred_transfer)))
@@ -1446,13 +1446,13 @@ int x9_hevc_hdr_validate(const struct x9_hevc_hdr *hdr)
         (((unsigned)hdr->ambient[6] << 8) | hdr->ambient[7]) > 50000)) return EINVAL;
     return 0;
 }
-int x9_hevc_poc_sequence_next(const struct x9_hevc_poc_sequence *current,
-    const struct x9_hevc_au_metadata *picture, struct x9_hevc_poc_sequence *out,
-    struct x9_hevc_poc_picture *result)
+int plj110_hevc_poc_sequence_next(const struct plj110_hevc_poc_sequence *current,
+    const struct plj110_hevc_au_metadata *picture, struct plj110_hevc_poc_sequence *out,
+    struct plj110_hevc_poc_picture *result)
 {
     if (!out || !result || (void *)out == (void *)result) return EINVAL;
-    struct x9_hevc_poc_sequence previous = {0};
-    struct x9_hevc_au_metadata facts = {0};
+    struct plj110_hevc_poc_sequence previous = {0};
+    struct plj110_hevc_au_metadata facts = {0};
     if (current) previous = *current;
     if (picture) facts = *picture;
     memset(out,0,sizeof(*out)); memset(result,0,sizeof(*result));
@@ -1491,7 +1491,7 @@ int x9_hevc_poc_sequence_next(const struct x9_hevc_poc_sequence *current,
     }
     int64_t poc = msb + facts.poc_lsb;
     if (poc < INT32_MIN || poc > INT32_MAX) return EINVAL;
-    struct x9_hevc_poc_sequence next = boundary ? (struct x9_hevc_poc_sequence){0} : previous;
+    struct plj110_hevc_poc_sequence next = boundary ? (struct plj110_hevc_poc_sequence){0} : previous;
     /* 8.3.1: exclude RADL6/7, RASL8/9 and the *_N types0/2/4/6/8. */
     if (!facts.temporal_id && !(facts.nal_type >= 6 && facts.nal_type <= 9) &&
         !(facts.nal_type < 16 && !(facts.nal_type & 1))) {
@@ -1508,22 +1508,22 @@ int x9_hevc_poc_sequence_next(const struct x9_hevc_poc_sequence *current,
     unsigned output = facts.pic_output_flag &&
         !(rasl && next.associated_irap_no_rasl_output);
     *out = next;
-    *result = (struct x9_hevc_poc_picture){ .value = (int32_t)poc,
+    *result = (struct plj110_hevc_poc_picture){ .value = (int32_t)poc,
         .no_rasl_output_flag = irap && boundary, .pic_output_flag = output,
         .clvs = next.clvs };
     return 0;
 }
-int x9_hevc_hdr_sequence_next(const struct x9_hevc_hdr_sequence *current,
-    const struct x9_hevc_au_metadata *picture, struct x9_hevc_hdr_sequence *out)
+int plj110_hevc_hdr_sequence_next(const struct plj110_hevc_hdr_sequence *current,
+    const struct plj110_hevc_au_metadata *picture, struct plj110_hevc_hdr_sequence *out)
 {
     if (!out) return EINVAL;
     /* Permit current == out, but still clear output on every failure. */
-    struct x9_hevc_hdr_sequence previous = {0};
+    struct plj110_hevc_hdr_sequence previous = {0};
     if (current) previous = *current;
     memset(out,0,sizeof(*out));
     if (!current || !picture || previous.started > 1 || previous.eos_present > 1 ||
         previous.eob_present > 1 || previous.started != !!previous.clvs ||
-        x9_hevc_hdr_validate(&previous.hdr) || x9_hevc_hdr_validate(&picture->hdr) ||
+        plj110_hevc_hdr_validate(&previous.hdr) || plj110_hevc_hdr_validate(&picture->hdr) ||
         picture->eos_present > 1 || picture->eob_present > 1 ||
         picture->nal_type > 21 || (picture->nal_type > 9 && picture->nal_type < 16) ||
         picture->temporal_id > 6 || (picture->nal_type >= 16 && picture->temporal_id) ||
@@ -1536,8 +1536,8 @@ int x9_hevc_hdr_sequence_next(const struct x9_hevc_hdr_sequence *current,
     unsigned new_clvs = !previous.started || previous.eos_present ||
         (picture->nal_type >= 16 && picture->nal_type <= 20);
     if (new_clvs && previous.clvs == UINT64_MAX) return E2BIG;
-    struct x9_hevc_hdr_sequence next = new_clvs ?
-        (struct x9_hevc_hdr_sequence){0} : previous;
+    struct plj110_hevc_hdr_sequence next = new_clvs ?
+        (struct plj110_hevc_hdr_sequence){0} : previous;
     if (picture->hdr.mastering_present) {
         if ((!new_clvs && !next.hdr.mastering_present) || (next.hdr.mastering_present &&
             memcmp(next.hdr.mastering,picture->hdr.mastering,24))) return EINVAL;

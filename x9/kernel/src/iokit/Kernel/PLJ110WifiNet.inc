@@ -1,6 +1,6 @@
 /*
- * X9 Wi-Fi, iOS side (track A of docs/network/wifi-plan.md), included by
- * SweetX9NetworkStack.cpp.
+ * PLJ110 Wi-Fi, iOS side (track A of docs/network/wifi-plan.md), included by
+ * PLJ110NetworkStack.cpp.
  *
  * The network half is ported from UniXNU-sheng package/WifiNet.cpp
  * (https://github.com/UniXNU/UniXNU-sheng, 516a780473a2ac59c8b438e132bb60204dda9e22,
@@ -8,13 +8,13 @@
  * system routes through, the registry entries by which wifid and configd find a
  * wireless interface, and the Apple80211 requests (SIOCGA80211/SIOCSA80211 on
  * en0) wifid uses to scan, join and read state. Request numbers and layouts are
- * theirs; on iOS 16.7.16 every request is logged ("X9 WIFI REQ") so differences
+ * theirs; on iOS 16.7.16 every request is logged ("PLJ110 WIFI REQ") so differences
  * show in the first run.
  *
  * Below it sits a station interface shaped like Ath12kWifi include/nw_abi.h
  * (same repository family, same licence). Until the MT6653 radio exists
  * (track B) the only backend is a FAKE radio: two synthetic networks, a join
- * that succeeds without moving a frame. It is off unless x9_wifi_fake=1.
+ * that succeeds without moving a frame. It is off unless plj110_wifi_fake=1.
  *
  * Nothing here touches a device register.
  */
@@ -45,33 +45,33 @@ extern "C" {
 #include <kern/clock.h>
 #include <mach/mach_time.h>
 #include <stdarg.h>
-#include "../../bsd/dev/x9_conn_power.h"
+#include "../../bsd/dev/plj110_conn_power.h"
 #include "plj110_awdl_data.h"
 
 /* the header declares it without C linkage; the symbol is the C one */
-extern "C" int x9_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
+extern "C" int plj110_kev_post(struct kev_msg *) __asm__("_kev_post_msg");
 extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 
-#define X9_SIOCSA80211 0x802869c8UL   /* _IOW('i', 200, struct apple80211req) */
-#define X9_SIOCGA80211 0xc02869c9UL   /* _IOWR('i', 201, struct apple80211req) */
+#define PLJ110_SIOCSA80211 0x802869c8UL   /* _IOW('i', 200, struct apple80211req) */
+#define PLJ110_SIOCGA80211 0xc02869c9UL   /* _IOWR('i', 201, struct apple80211req) */
 
 /* rev252cm6 WPA2 stage 2 state (file scope: written by the join + kCipherKey, used by the radio thread's 4-way
- * handshake and the TXD builder). Armed by x9_join_rsn (AKM suite) and kCipherKey (PSK PMK / the 1X PMK after
- * EAP success); x9_radio_leave/x9_radio_join clear it. */
-static bool x9_ptk_ready, x9_gtk_ready, x9_kck_ok, x9_ext_ptk;
-static uint8_t x9_kck[16], x9_kek[16], x9_tk[16], x9_gtk[32];
-static unsigned x9_gtk_len;
-static uint8_t x9_gtk_keyid, x9_akm_suite;
-static uint8_t x9_anonce[32], x9_snonce[32];
-static uint8_t x9_m1[1600];
-static unsigned x9_m1_len;
+ * handshake and the TXD builder). Armed by plj110_join_rsn (AKM suite) and kCipherKey (PSK PMK / the 1X PMK after
+ * EAP success); plj110_radio_leave/plj110_radio_join clear it. */
+static bool plj110_ptk_ready, plj110_gtk_ready, plj110_kck_ok, plj110_ext_ptk;
+static uint8_t plj110_kck[16], plj110_kek[16], plj110_tk[16], plj110_gtk[32];
+static unsigned plj110_gtk_len;
+static uint8_t plj110_gtk_keyid, plj110_akm_suite;
+static uint8_t plj110_anonce[32], plj110_snonce[32];
+static uint8_t plj110_m1[1600];
+static unsigned plj110_m1_len;
 
 namespace plj110wifi { namespace {
 
 void log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void log(const char *fmt, ...) {
   char line[200]; va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof line, fmt, ap); va_end(ap);
-  IOLog("X9 WIFI: %s\n", line);
+  IOLog("PLJ110 WIFI: %s\n", line);
 }
 
 /* ======================= station interface (nw_abi.h shape) ======================= */
@@ -101,7 +101,7 @@ bss_info bss[2];
 unsigned bss_count;
 thread_call_t scanCall, joinCall;
 int joinResult;
-/* real MT6653 backend (x9_wifi_real=1): the radio thread in stage 6 fills rbss and calls scan_done */
+/* real MT6653 backend (plj110_wifi_real=1): the radio thread in stage 6 fills rbss and calls scan_done */
 bool realWanted, realUp;
 volatile bool scanReq;
 volatile bool joinReq;
@@ -197,9 +197,9 @@ int sta_start(const uint8_t mac[6]) {
   joinCall = thread_call_allocate(join_fired, nullptr);
   if (!lock || !scanCall || !joinCall) return -1;
   memset(&status, 0, sizeof status); memcpy(status.mac, mac, 6); status.state = STA_IDLE;
-  realWanted = sweet_x9_arg("x9_wifi_real", 0) == 1;
-  make(bss[0], "X9-FAKE-OPEN", 1, 2437, -48, false);
-  make(bss[1], "X9-FAKE-WPA2", 2, 5180, -61, true);
+  realWanted = plj110_arg("plj110_wifi_real", 0) == 1;
+  make(bss[0], "PLJ110-FAKE-OPEN", 1, 2437, -48, false);
+  make(bss[1], "PLJ110-FAKE-WPA2", 2, 5180, -61, true);
   bss_count = 0; stats.stage = 1;
   return 0;
 }
@@ -439,7 +439,7 @@ uint32_t gAwdlTxDrop, gAwdlTxFrames, gAwdlRxFrames;
 struct awdl_cfg { int32_t type; int32_t val; uint32_t len; uint8_t data[512]; };
 awdl_cfg gAwdlCfg[64];   /* apple80211 types 108..171, last payload per type */
 static const uint8_t kAwdlBssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73 };
-bool awdl_enabled() { return sweet_x9_arg("plj110_awdl", 1) == 1; }
+bool awdl_enabled() { return plj110_arg("plj110_awdl", 1) == 1; }
 int awdl_create_if(const uint8_t mac[6]);
 void awdl_set_up(bool up);
 bool gPower = true;
@@ -473,7 +473,7 @@ void post_event_if(const char *ifname, uint32_t code, const void *payload, size_
   struct kev_msg msg; memset(&msg, 0, sizeof msg);
   msg.vendor_code = KEV_VENDOR_APPLE; msg.kev_class = 6; msg.kev_subclass = 1; msg.event_code = code;
   msg.dv[0].data_length = static_cast<uint32_t>(16 + length); msg.dv[0].data_ptr = data;
-  x9_kev_post(&msg);
+  plj110_kev_post(&msg);
 }
 void post_event(uint32_t code, const void *payload, size_t length) { post_event_if("en0", code, payload, length); }
 void post_link(bool up) {
@@ -484,7 +484,7 @@ void post_link(bool up) {
   struct kev_msg msg; memset(&msg, 0, sizeof msg);
   msg.vendor_code = KEV_VENDOR_APPLE; msg.kev_class = KEV_NETWORK_CLASS; msg.kev_subclass = KEV_DL_SUBCLASS; msg.event_code = up ? KEV_DL_LINK_ON : KEV_DL_LINK_OFF;
   msg.dv[0].data_length = sizeof payload; msg.dv[0].data_ptr = &payload;
-  x9_kev_post(&msg);
+  plj110_kev_post(&msg);
 }
 
 void on_scan_done() { __atomic_store_n(&gScanning, 0u, __ATOMIC_RELEASE); reset_scan_cursors(); post_event(kEvScanDone, nullptr, 0); }
@@ -755,8 +755,8 @@ int apple80211(bool set, apple80211req &rq, bool isAwdl = false) {
         log("cipher key set: PMK received (32 B); 4-way handshake armed");
       } else if (kc == 6 && kl == 64) {   /* a full PTK from userspace: it runs the handshake, we only install */
         IOLockLock(fake::lock);
-        memcpy(x9_kck, kb + 16, 16); memcpy(x9_kek, kb + 32, 16); memcpy(x9_tk, kb + 48, 16);
-        x9_ext_ptk = true; x9_kck_ok = true;
+        memcpy(plj110_kck, kb + 16, 16); memcpy(plj110_kek, kb + 32, 16); memcpy(plj110_tk, kb + 48, 16);
+        plj110_ext_ptk = true; plj110_kck_ok = true;
         IOLockUnlock(fake::lock);
         log("cipher key set: full PTK received (64 B); userspace drives the handshake");
       }
@@ -894,17 +894,17 @@ int apple80211(bool set, apple80211req &rq, bool isAwdl = false) {
 errno_t if_ioctl(ifnet_t ifp, unsigned long cmd, void *data) {
   const bool isAwdl = ifp != nullptr && ifp == gAwdlIf;
   switch (cmd) {
-  case X9_SIOCGA80211: case X9_SIOCSA80211: {
+  case PLJ110_SIOCGA80211: case PLJ110_SIOCSA80211: {
     apple80211req *rq = static_cast<apple80211req *>(data);
     const uint32_t len = rq->req_len; const int32_t val = rq->req_val;
-    int e = apple80211(cmd == X9_SIOCSA80211, *rq, isAwdl);
+    int e = apple80211(cmd == PLJ110_SIOCSA80211, *rq, isAwdl);
     gRequests++; if (e == EOPNOTSUPP) gRefused++;
     static unsigned shown; const int type = rq->req_type; const bool first = type >= 0 && type < 640 && !(gLogged[type / 32] & (1u << (type % 32)));
     if (type >= 0 && type < 640) gLogged[type / 32] |= 1u << (type % 32);
     if (shown < 300 || first) {
       ++shown; char who[24] = "?"; proc_selfname(who, sizeof who);
-      IOLog("X9 WIFI REQ: %u %s[%d] type %d %s len %u val %d -> %d (len %u val %d)\n", shown, who, proc_selfpid(), type,
-            cmd == X9_SIOCSA80211 ? "set" : "get", len, val, e, rq->req_len, rq->req_val);
+      IOLog("PLJ110 WIFI REQ: %u %s[%d] type %d %s len %u val %d -> %d (len %u val %d)\n", shown, who, proc_selfpid(), type,
+            cmd == PLJ110_SIOCSA80211 ? "set" : "get", len, val, e, rq->req_len, rq->req_val);
     }
     return e;
   }
@@ -972,13 +972,13 @@ void publish_registry(const char *ifname) {
   if (!platform || !controller || !wlan || !controller->init() || !wlan->init()) { OSSafeReleaseNULL(controller); OSSafeReleaseNULL(wlan); log("registry objects not made"); return; }
   if (OSData *mac = OSData::withBytes(gMac, 6)) { controller->setProperty("IOMACAddress", mac); mac->release(); }
   controller->setProperty("IOBuiltin", true);
-  controller = static_cast<IO80211Controller *>(publish(controller, platform, "X9WLANController"));
+  controller = static_cast<IO80211Controller *>(publish(controller, platform, "PLJ110WLANController"));
   if (!controller) { wlan->release(); log("the controller did not start"); return; }
   wlan->setProperty("IOInterfaceName", ifname); wlan->setProperty("BSD Name", ifname); wlan->setProperty("IOInterfaceNamePrefix", "en");
   if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wlan->setProperty("IOInterfaceType", n); n->release(); }
   if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { wlan->setProperty("IOInterfaceUnit", n); n->release(); }
   wlan->setProperty("IOBuiltin", true); wlan->setProperty("IOPrimaryInterface", true); wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
-  if (!publish(wlan, controller, "X9WLAN")) log("the interface service did not start"); else wlan->release();
+  if (!publish(wlan, controller, "PLJ110WLAN")) log("the interface service did not start"); else wlan->release();
   controller->release();
 }
 
@@ -995,7 +995,7 @@ void publish_awdl_registry() {
   wlan->setProperty("IO80211InterfaceRole", "AirLink");
   wlan->setProperty("IO80211VirtualInterfaceParent", "en0");
   if (OSData *mac = OSData::withBytes(gAwdlMac, 6)) { wlan->setProperty("IOMACAddress", mac); mac->release(); }
-  if (!publish(wlan, platform, "X9AWDL")) log("the awdl interface service did not start"); else wlan->release();
+  if (!publish(wlan, platform, "PLJ110AWDL")) log("the awdl interface service did not start"); else wlan->release();
 }
 void awdl_set_up(bool up) {
   gAwdlUp = up;
@@ -1043,7 +1043,7 @@ void stats_thread(void *, wait_result_t) {
         if (!ifaddr_address(list[0], reinterpret_cast<struct sockaddr *>(&a), sizeof a)) { const uint8_t *b = reinterpret_cast<const uint8_t *>(&a.sin_addr); snprintf(text, sizeof text, "%u.%u.%u.%u", b[0], b[1], b[2], b[3]); } }
       ifnet_free_address_list(list); }
     sta_status st; sta_status_get(&st);
-    IOLog("X9 WIFI STATS: requests=%u refused=%u state=%u scans=%u joins=%u tx=%u/%u rx=%u rx_err=%u en0=%s awdl_up=%d awdl_tx=%u awdl_txdrop=%u awdl_rx=%u\n",
+    IOLog("PLJ110 WIFI STATS: requests=%u refused=%u state=%u scans=%u joins=%u tx=%u/%u rx=%u rx_err=%u en0=%s awdl_up=%d awdl_tx=%u awdl_txdrop=%u awdl_rx=%u\n",
           gRequests, gRefused, st.state, fake::stats.scans, fake::stats.joins, fake::stats.tx_frames, fake::stats.tx_bytes, gRxFrames, gRxErrors, text,
           gAwdlUp ? 1 : 0, gAwdlTxFrames, gAwdlTxDrop, gAwdlRxFrames);
   }
@@ -1086,9 +1086,9 @@ void start_fired(thread_call_param_t, thread_call_param_t) { start(); }
 
 /* Called when configd first opens IONetworkStack: BSD networking is up by then. */
 static void
-x9_wifi_maybe_start(void)
+plj110_wifi_maybe_start(void)
 {
-    if (sweet_x9_arg("x9_wifi_fake", 0) != 1 && sweet_x9_arg("x9_wifi_real", 0) != 1) {
+    if (plj110_arg("plj110_wifi_fake", 0) != 1 && plj110_arg("plj110_wifi_real", 0) != 1) {
         return;
     }
     if (!plj110wifi::gStartCall) {
@@ -1100,7 +1100,7 @@ x9_wifi_maybe_start(void)
 }
 
 /*
- * B1/B2 round 1 (x9_wifi_probe=1): READ-ONLY state of the MT6653 power pins and
+ * B1/B2 round 1 (plj110_wifi_probe=1): READ-ONLY state of the MT6653 power pins and
  * of PCIe0, from MT6993 sources (mt6993.dts, pinctrl-mt6993.c, clk-mt6993-peri.c,
  * clk-mt6993-pd.c, conninfra connv3/platform/mt6993):
  *   GPIO block 0x1002d000: DIR 0x0/0x10..., DO 0x100+, DI 0x200+ (1 bit/pin,
@@ -1115,16 +1115,16 @@ x9_wifi_maybe_start(void)
  * clocks are on: an unclocked MediaTek block can hang the bus. Nothing written.
  */
 static void
-x9_wifi_probe_hw(void)
+plj110_wifi_probe_hw(void)
 {
-    if (sweet_x9_arg("x9_wifi_probe", 0) != 1) {
+    if (plj110_arg("plj110_wifi_probe", 0) != 1) {
         return;
     }
     volatile uint32_t *gpio = (volatile uint32_t *)ml_io_map(0x1002d000, 0x1000);
     volatile uint32_t *cg = (volatile uint32_t *)ml_io_map(0x169b0000, 0x1000);
     volatile uint32_t *pd = (volatile uint32_t *)ml_io_map(0x1c052000, 0x1000);   /* 0x1c040000 + 0x12900 page */
     if (!gpio || !cg || !pd) {
-        IOLog("X9 WIFI PROBE: map failed gpio=%p cg=%p pd=%p\n", gpio, cg, pd);
+        IOLog("PLJ110 WIFI PROBE: map failed gpio=%p cg=%p pd=%p\n", gpio, cg, pd);
         return;
     }
     static const struct { unsigned pin; const char *what; } pins[] = {
@@ -1135,28 +1135,28 @@ x9_wifi_probe_hw(void)
         unsigned pin = pins[i].pin, word = (pin / 32) * 0x10, bit = pin % 32;
         uint32_t dir = gpio[word / 4], dout = gpio[(0x100 + word) / 4], din = gpio[(0x200 + word) / 4];
         uint32_t mode = (gpio[(0x300 + (pin / 4) * 0x10) / 4] >> ((pin % 4) * 8)) & 0x1f;
-        IOLog("X9 WIFI PROBE: GPIO%u %-12s mode=%u dir=%s out=%u in=%u\n", pin, pins[i].what, mode,
+        IOLog("PLJ110 WIFI PROBE: GPIO%u %-12s mode=%u dir=%s out=%u in=%u\n", pin, pins[i].what, mode,
             (dir >> bit) & 1 ? "out" : "in", (dout >> bit) & 1, (din >> bit) & 1);
     }
     uint32_t cgsta = cg[0x14 / 4], rst = cg[0x8 / 4], pdsta = pd[0x900 / 4];
     bool macPower = (pdsta >> 16) & 1, phyPower = (pdsta >> 17) & 1;
     const uint32_t macClocks = (1u << 0) | (1u << 1) | (1u << 12) | (1u << 13);
-    IOLog("X9 WIFI PROBE: pextp0 cg_sta=%08x (gated: tl=%u ref=%u phy_bus=%u phy_ref=%u axi=%u ahb=%u) rst=%08x pd=%08x mac_power=%d phy_power=%d\n",
+    IOLog("PLJ110 WIFI PROBE: pextp0 cg_sta=%08x (gated: tl=%u ref=%u phy_bus=%u phy_ref=%u axi=%u ahb=%u) rst=%08x pd=%08x mac_power=%d phy_power=%d\n",
         cgsta, cgsta & 1, (cgsta >> 1) & 1, (cgsta >> 6) & 1, (cgsta >> 7) & 1, (cgsta >> 12) & 1, (cgsta >> 13) & 1,
         rst, pdsta, macPower, phyPower);
     if (macPower && !(cgsta & macClocks)) {
         volatile uint32_t *mac = (volatile uint32_t *)ml_io_map(0x16910000, 0x1000);
         if (mac) {
-            IOLog("X9 WIFI PROBE: pcie0 MAC rst_ctrl=%08x ltssm=%08x link=%08x (link up = bit 8)\n",
+            IOLog("PLJ110 WIFI PROBE: pcie0 MAC rst_ctrl=%08x ltssm=%08x link=%08x (link up = bit 8)\n",
                 mac[0x148 / 4], mac[0x150 / 4], mac[0x154 / 4]);
         }
     } else {
-        IOLog("X9 WIFI PROBE: pcie0 MAC not read (power domain or clocks off)\n");
+        IOLog("PLJ110 WIFI PROBE: pcie0 MAC not read (power domain or clocks off)\n");
     }
 }
 
 /*
- * B1 round 1 (x9_wifi_power=1): the FIRST hardware write of the Wi-Fi bring-up,
+ * B1 round 1 (plj110_wifi_power=1): the FIRST hardware write of the Wi-Fi bring-up,
  * user-approved 2026-11-04. Only GPIO250 (WF_RST) and GPIO251 (PMIC_EN) are
  * changed, by read-modify-write of their own mode/dir/out bits, in the
  * connv3/gen4m order (connv3_core.c opfunc_power_on_internal):
@@ -1169,31 +1169,31 @@ x9_wifi_probe_hw(void)
  * (connv3: mdelay(20) before pmic_en low; wf_rst_off), back to LK's state.
  * Runs once from a thread 20 s after IONetworkStack starts.
  */
-static volatile uint32_t *x9_gpio;
+static volatile uint32_t *plj110_gpio;
 static void
-x9_gpio_rmw(unsigned off, uint32_t mask, uint32_t value)
+plj110_gpio_rmw(unsigned off, uint32_t mask, uint32_t value)
 {
     /* GPIO SET/CLR, not a whole-word RMW racing BT_RST/PMIC_EN. */
-    x9_gpio[(off + 8) / 4] = mask;
-    x9_gpio[(off + 4) / 4] = value & mask;
+    plj110_gpio[(off + 8) / 4] = mask;
+    plj110_gpio[(off + 4) / 4] = value & mask;
     __asm__ volatile ("dsb sy" ::: "memory");
 }
 static void
-x9_gpio_out(unsigned pin, unsigned level)
+plj110_gpio_out(unsigned pin, unsigned level)
 {
     unsigned word = (pin / 32) * 0x10, bit = 1u << (pin % 32);
     unsigned mode = 0x300 + (pin / 4) * 0x10, shift = (pin % 4) * 8;
-    x9_gpio_rmw(mode, 0x1fu << shift, 0);              /* function 0 = GPIO */
-    x9_gpio_rmw(0x100 + word, bit, level ? bit : 0);   /* DO first, then DIR: no glitch */
-    x9_gpio_rmw(word, bit, bit);                       /* DIR = out */
+    plj110_gpio_rmw(mode, 0x1fu << shift, 0);              /* function 0 = GPIO */
+    plj110_gpio_rmw(0x100 + word, bit, level ? bit : 0);   /* DO first, then DIR: no glitch */
+    plj110_gpio_rmw(word, bit, bit);                       /* DIR = out */
 }
 static unsigned
-x9_gpio_in(unsigned pin)
+plj110_gpio_in(unsigned pin)
 {
-    return (x9_gpio[(0x200 + (pin / 32) * 0x10) / 4] >> (pin % 32)) & 1;
+    return (plj110_gpio[(0x200 + (pin / 32) * 0x10) / 4] >> (pin % 32)) & 1;
 }
 /*
- * B1/B2 round 2 (x9_wifi_power=2), 45.txt follow-up. Round 1 proved the two
+ * B1/B2 round 2 (plj110_wifi_power=2), 45.txt follow-up. Round 1 proved the two
  * GPIO writes land (GPIO250/251 read back 1) but faultb stayed 0 for 3 s and
  * LTSSM/link stayed 0. faultb was never pulled up, and connv3 does that itself
  * right after pmic-en-set (mt6993_pmic.c connv3_plt_pmic_common_power_ctrl_mt6993
@@ -1220,9 +1220,9 @@ x9_gpio_in(unsigned pin)
  * registers post_init_6993 touches (0x16900000 +0x3064/+0x5030/+0x4c) are only
  * read and logged.
  */
-#define X9_IOCFG_LM0 0x13020000u
+#define PLJ110_IOCFG_LM0 0x13020000u
 static uint64_t
-x9_ms_since(uint64_t t0)
+plj110_ms_since(uint64_t t0)
 {
     uint64_t ns;
     absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
@@ -1231,14 +1231,14 @@ x9_ms_since(uint64_t t0)
 /* Config access through the gen3 window (pcie-mediatek-gen3.c mtk_pcie_config_tlp_header
  * + mtk_pcie_map_bus): CFGNUM 0x140 = force-BE | BE | bus<<8 | devfn, data at 0x1000+where. */
 static uint32_t
-x9_pcie_cfg_rd(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned where)
+plj110_pcie_cfg_rd(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned where)
 {
     mac[0x140 / 4] = (1u << 20) | (0xfu << 16) | (bus << 8) | devfn;
     __asm__ volatile ("dsb sy" ::: "memory");
     return mac[(0x1000 + (where & ~3u)) / 4];
 }
 static void
-x9_pcie_cfg_wr(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned where, uint32_t v)
+plj110_pcie_cfg_wr(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned where, uint32_t v)
 {
     mac[0x140 / 4] = (1u << 20) | (0xfu << 16) | (bus << 8) | devfn;
     __asm__ volatile ("dsb sy" ::: "memory");
@@ -1249,7 +1249,7 @@ x9_pcie_cfg_wr(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned wh
  * Stage 6 (49.txt follow-up: ROM idle 0x1D1E, driver own taken in 5 ms): the
  * first DMA. Downloads the ROM patch through WFDMA host DMA0, polled, no MSI.
  * Firmware: x9/tools/wifi_firmware.py embeds the vendor files from
- * .local/x9/wifi-fw at build time (generated/x9_wifi_firmware.inc, not in git).
+ * .local/plj110/wifi-fw at build time (generated/plj110_wifi_firmware.inc, not in git).
  * Sources (gen4m): chips/mt6653/mt6653.c (rings, mt6653WfdmaManualPrefetch,
  * mt6653WfdmaControl, ...ConfigExt1/2), chips/common/cmm_asic_connac3x.c
  * (asicConnac3xFillInitCmdTxdInfo, u2TxInitCmdPort = TX_RING_CMD = HW ring 15,
@@ -1274,9 +1274,9 @@ x9_pcie_cfg_wr(volatile uint32_t *mac, unsigned bus, unsigned devfn, unsigned wh
  *    MCU back and powers the chip off as before. The buffer is never freed.
  */
 #include <IOKit/IOBufferMemoryDescriptor.h>
-#include "../../../generated/x9_wifi_firmware.inc"
-/* Device NVRAM (rev252bz): generated/x9_wifi_nvram.inc from .local/x9/wifi-nvram/WIFI, stub when absent. */
-#include "../../../generated/x9_wifi_nvram.inc"
+#include "../../../generated/plj110_wifi_firmware.inc"
+/* Device NVRAM (rev252bz): generated/plj110_wifi_nvram.inc from .local/plj110/wifi-nvram/WIFI, stub when absent. */
+#include "../../../generated/plj110_wifi_nvram.inc"
 extern "C" void flush_dcache64(addr64_t addr, unsigned count, int phys);
 extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
 /*
@@ -1290,129 +1290,129 @@ extern "C" vm_offset_t ml_io_map_wcomb(vm_offset_t phys_addr, vm_size_t size);
  * patchew 20260508063633.3894348-1-wenst@chromium.org. XNU RAM starts at 0x140000000, so this pool is not
  * XNU memory; it is mapped write-combine (Normal NC) and needs no cache maintenance.
  */
-#define X9_WIFI_RSV_PA 0xe2700000ULL
-#define X9_WIFI_RSV_SIZE 0x1900000ULL
+#define PLJ110_WIFI_RSV_PA 0xe2700000ULL
+#define PLJ110_WIFI_RSV_SIZE 0x1900000ULL
 /* LK mblock-52 consys_wifi_emi = the wifi node's conninfra-emi-addr/size (mt6993.dts size 0xc00000, LK fills the
  * address) = gen4m mt6653 rEmiInfo (EMI_ALLOC_TYPE_LK); mblock-54 wifi-misc-reserve-memory = EMI2. */
-#define X9_WIFI_EMI_PA 0xe1000000ULL
-#define X9_WIFI_EMI_SIZE 0xc00000ULL
-#define X9_WIFI_MISC_PA 0xe2600000ULL
-#define X9_WIFI_MISC_EMI2_SIZE 0x9a100u          /* sum of mt6653_wifi_misc_rsv_mem_info sizes */
-#define X9_EMI_BLK 0x10000u
-#define X9_EMI_NBLK ((unsigned)(X9_WIFI_EMI_SIZE / X9_EMI_BLK))
+#define PLJ110_WIFI_EMI_PA 0xe1000000ULL
+#define PLJ110_WIFI_EMI_SIZE 0xc00000ULL
+#define PLJ110_WIFI_MISC_PA 0xe2600000ULL
+#define PLJ110_WIFI_MISC_EMI2_SIZE 0x9a100u          /* sum of mt6653_wifi_misc_rsv_mem_info sizes */
+#define PLJ110_EMI_BLK 0x10000u
+#define PLJ110_EMI_NBLK ((unsigned)(PLJ110_WIFI_EMI_SIZE / PLJ110_EMI_BLK))
 /* rev252bc panicked: one 12 MiB ml_io_map_wcomb does not fit io_map's 8 MiB permanent submap (kmem_alloc failed 3,
  * same as rev247-lo), and io_submap mappings are KMA_PERMANENT (cannot be unmapped). ml_io_map_unmappable maps in
  * kernel_map (KMA_DATA) and ml_io_unmap frees it there. Walk the EMI through 1 MiB windows, unmapped after use. */
-#define X9_EMI_WIN 0x100000u
+#define PLJ110_EMI_WIN 0x100000u
 extern "C" vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
 extern "C" void ml_io_unmap(vm_offset_t addr, vm_size_t sz);
-static bool x9_emi_have_before;
-static uint32_t x9_emi_sum_before[X9_EMI_NBLK];
-/* report=false: fill out[]; report=true: compare with x9_emi_sum_before and log changed blocks. */
+static bool plj110_emi_have_before;
+static uint32_t plj110_emi_sum_before[PLJ110_EMI_NBLK];
+/* report=false: fill out[]; report=true: compare with plj110_emi_sum_before and log changed blocks. */
 static void
-x9_emi_walk(const char *when, bool report)
+plj110_emi_walk(const char *when, bool report)
 {
-    static uint32_t now[X9_EMI_NBLK];
-    uint32_t *out = report ? now : x9_emi_sum_before;
+    static uint32_t now[PLJ110_EMI_NBLK];
+    uint32_t *out = report ? now : plj110_emi_sum_before;
     unsigned nz = 0, changed = 0, mapped = 0;
-    for (unsigned c = 0; c < (unsigned)(X9_WIFI_EMI_SIZE / X9_EMI_WIN); c++) {
+    for (unsigned c = 0; c < (unsigned)(PLJ110_WIFI_EMI_SIZE / PLJ110_EMI_WIN); c++) {
         volatile uint32_t *va = (volatile uint32_t *)ml_io_map_unmappable(
-            (vm_offset_t)(X9_WIFI_EMI_PA + (uint64_t)c * X9_EMI_WIN), X9_EMI_WIN, 0x6u /* VM_WIMG_WCOMB, arm memory_types.h */);
+            (vm_offset_t)(PLJ110_WIFI_EMI_PA + (uint64_t)c * PLJ110_EMI_WIN), PLJ110_EMI_WIN, 0x6u /* VM_WIMG_WCOMB, arm memory_types.h */);
         if (!va) continue;
         mapped++;
-        for (unsigned j = 0; j < X9_EMI_WIN / X9_EMI_BLK; j++) {
-            unsigned b = c * (X9_EMI_WIN / X9_EMI_BLK) + j;
-            const volatile uint32_t *w = va + (size_t)j * (X9_EMI_BLK / 4);
+        for (unsigned j = 0; j < PLJ110_EMI_WIN / PLJ110_EMI_BLK; j++) {
+            unsigned b = c * (PLJ110_EMI_WIN / PLJ110_EMI_BLK) + j;
+            const volatile uint32_t *w = va + (size_t)j * (PLJ110_EMI_BLK / 4);
             uint32_t h = 0x811c9dc5u, any = 0;
-            for (unsigned k = 0; k < X9_EMI_BLK / 4; k++) {
+            for (unsigned k = 0; k < PLJ110_EMI_BLK / 4; k++) {
                 uint32_t v = w[k];
                 any |= v;
                 h = (h ^ v) * 0x01000193u;
             }
             out[b] = h;
             nz += any != 0;
-            if (report && x9_emi_have_before && h != x9_emi_sum_before[b] && ++changed <= 12) {
+            if (report && plj110_emi_have_before && h != plj110_emi_sum_before[b] && ++changed <= 12) {
                 unsigned first = 0;
-                while (first < X9_EMI_BLK / 4 && w[first] == 0) first++;
-                if (first > X9_EMI_BLK / 4 - 8) first = X9_EMI_BLK / 4 - 8;
-                IOLog("X9 WIFI EMI %s: block +%06x changed; first nonzero +%06x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
-                    when, b * X9_EMI_BLK, b * X9_EMI_BLK + first * 4, w[first], w[first + 1], w[first + 2], w[first + 3],
+                while (first < PLJ110_EMI_BLK / 4 && w[first] == 0) first++;
+                if (first > PLJ110_EMI_BLK / 4 - 8) first = PLJ110_EMI_BLK / 4 - 8;
+                IOLog("PLJ110 WIFI EMI %s: block +%06x changed; first nonzero +%06x: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    when, b * PLJ110_EMI_BLK, b * PLJ110_EMI_BLK + first * 4, w[first], w[first + 1], w[first + 2], w[first + 3],
                     w[first + 4], w[first + 5], w[first + 6], w[first + 7]);
             }
             if (!report && b == 0) {
-                IOLog("X9 WIFI EMI: first words %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3]);
+                IOLog("PLJ110 WIFI EMI: first words %08x %08x %08x %08x\n", w[0], w[1], w[2], w[3]);
             }
         }
-        ml_io_unmap((vm_offset_t)va, X9_EMI_WIN);
+        ml_io_unmap((vm_offset_t)va, PLJ110_EMI_WIN);
     }
     if (report) {
-        IOLog("X9 WIFI EMI %s: %u of %u 64K blocks changed since setup, %u nonzero, %u/12 windows mapped\n", when,
-            changed, X9_EMI_NBLK, nz, mapped);
+        IOLog("PLJ110 WIFI EMI %s: %u of %u 64K blocks changed since setup, %u nonzero, %u/12 windows mapped\n", when,
+            changed, PLJ110_EMI_NBLK, nz, mapped);
     } else {
-        x9_emi_have_before = mapped == X9_WIFI_EMI_SIZE / X9_EMI_WIN;
-        IOLog("X9 WIFI EMI: %u of %u 64K blocks nonzero as LK left it, %u/12 windows mapped\n", nz, X9_EMI_NBLK, mapped);
+        plj110_emi_have_before = mapped == PLJ110_WIFI_EMI_SIZE / PLJ110_EMI_WIN;
+        IOLog("PLJ110 WIFI EMI: %u of %u 64K blocks nonzero as LK left it, %u/12 windows mapped\n", nz, PLJ110_EMI_NBLK, mapped);
     }
 }
 
 /* 76.txt: after WIFI_START the RAM code sets N9_DONE (conn_on_misc 2, ep cfg 0x48c b29:28 = 2) but never INIT_DONE
  * and never answers. Look for firmware assert/exception text in the EMI (coredump/log areas). */
 static void
-x9_emi_find_text(const char *when)
+plj110_emi_find_text(const char *when)
 {
     static const char *const pat[] = { "ASSERT", "assert", "xception", "Exception", "panic", "FATAL", "fail" };
     unsigned hits = 0;
-    for (unsigned c = 0; c < (unsigned)(X9_WIFI_EMI_SIZE / X9_EMI_WIN) && hits < 16; c++) {
+    for (unsigned c = 0; c < (unsigned)(PLJ110_WIFI_EMI_SIZE / PLJ110_EMI_WIN) && hits < 16; c++) {
         const volatile uint8_t *va = (const volatile uint8_t *)ml_io_map_unmappable(
-            (vm_offset_t)(X9_WIFI_EMI_PA + (uint64_t)c * X9_EMI_WIN), X9_EMI_WIN, 0x6u);
+            (vm_offset_t)(PLJ110_WIFI_EMI_PA + (uint64_t)c * PLJ110_EMI_WIN), PLJ110_EMI_WIN, 0x6u);
         if (!va) continue;
-        for (uint32_t o = 0; o + 8 < X9_EMI_WIN && hits < 16; o++) {
+        for (uint32_t o = 0; o + 8 < PLJ110_EMI_WIN && hits < 16; o++) {
             uint8_t b0 = va[o];
             for (unsigned k = 0; k < sizeof pat / sizeof pat[0]; k++) {
                 const char *q = pat[k];
                 if (b0 != (uint8_t)q[0]) continue;
                 unsigned j = 1;
-                while (q[j] && o + j < X9_EMI_WIN && va[o + j] == (uint8_t)q[j]) j++;
+                while (q[j] && o + j < PLJ110_EMI_WIN && va[o + j] == (uint8_t)q[j]) j++;
                 if (q[j]) continue;
                 char line[121];
                 uint32_t st = o >= 40 ? o - 40 : 0;
                 unsigned n = 0;
-                for (uint32_t z = st; z < X9_EMI_WIN && n < 120; z++, n++) {
+                for (uint32_t z = st; z < PLJ110_EMI_WIN && n < 120; z++, n++) {
                     uint8_t ch = va[z];
                     line[n] = (ch >= 0x20 && ch < 0x7f) ? (char)ch : '.';
                 }
                 line[n] = 0;
-                IOLog("X9 WIFI EMI %s: text '%s' at +%06x: %s\n", when, q, c * X9_EMI_WIN + o, line);
+                IOLog("PLJ110 WIFI EMI %s: text '%s' at +%06x: %s\n", when, q, c * PLJ110_EMI_WIN + o, line);
                 hits++;
                 o += 80;
                 break;
             }
         }
-        ml_io_unmap((vm_offset_t)va, X9_EMI_WIN);
+        ml_io_unmap((vm_offset_t)va, PLJ110_EMI_WIN);
     }
-    IOLog("X9 WIFI EMI %s: %u text hits\n", when, hits);
+    IOLog("PLJ110 WIFI EMI %s: %u text hits\n", when, hits);
 }
 
-#define X9_WFDMA 0xd4000u                    /* WFDMA host DMA0 (chip 0x20024000) in BAR0 */
-#define X9_DMA_SIZE 0x10000u
-#define X9_RING_N 16u
-#define X9_D_TX15 0x0000u                    /* descriptor rings, 16 x 16 B */
-#define X9_D_TX16 0x0100u
-#define X9_D_RX7 0x0200u
-#define X9_B_CMD 0x1000u                     /* command buffer */
-#define X9_B_FW 0x2000u                      /* firmware data buffer */
-#define X9_B_RX 0x8000u                      /* RX buffers, 16 x 2 KiB */
-#define X9_BUF 0x800u
-/* RC (pcie0 MAC) and pextp0cfg_ao maps, set by x9_wifi_pcie_try for the DMA diagnostics */
-static volatile uint32_t *x9_rc_mac, *x9_rc_pextp, *x9_ep_bar;
+#define PLJ110_WFDMA 0xd4000u                    /* WFDMA host DMA0 (chip 0x20024000) in BAR0 */
+#define PLJ110_DMA_SIZE 0x10000u
+#define PLJ110_RING_N 16u
+#define PLJ110_D_TX15 0x0000u                    /* descriptor rings, 16 x 16 B */
+#define PLJ110_D_TX16 0x0100u
+#define PLJ110_D_RX7 0x0200u
+#define PLJ110_B_CMD 0x1000u                     /* command buffer */
+#define PLJ110_B_FW 0x2000u                      /* firmware data buffer */
+#define PLJ110_B_RX 0x8000u                      /* RX buffers, 16 x 2 KiB */
+#define PLJ110_BUF 0x800u
+/* RC (pcie0 MAC) and pextp0cfg_ao maps, set by plj110_wifi_pcie_try for the DMA diagnostics */
+static volatile uint32_t *plj110_rc_mac, *plj110_rc_pextp, *plj110_ep_bar;
 static void
-x9_wifi_rc_diag(const char *when)
+plj110_wifi_rc_diag(const char *when)
 {
-    volatile uint32_t *m = x9_rc_mac, *p = x9_rc_pextp, *b = x9_ep_bar;
+    volatile uint32_t *m = plj110_rc_mac, *p = plj110_rc_pextp, *b = plj110_ep_bar;
     if (!m || !p) {
         return;
     }
     if (b) {
-        IOLog("X9 WIFI CHIP %s: cb slp_prot hw=%08x sw=%08x slp_status=%08x pcie_slp_cfg0=%08x cfg1=%08x access_detect=%08x ep_axi_if=%08x lpctl=%08x conn_on_misc=%08x\n",
+        IOLog("PLJ110 WIFI CHIP %s: cb slp_prot hw=%08x sw=%08x slp_status=%08x pcie_slp_cfg0=%08x cfg1=%08x access_detect=%08x ep_axi_if=%08x lpctl=%08x conn_on_misc=%08x\n",
             when, b[0x1f5210 / 4], b[0x1f5214 / 4], b[0x1f500c / 4], b[0x1f5014 / 4], b[0x1f5018 / 4],
             b[0xe0128 / 4], b[0x1d01a8 / 4], b[0xe0010 / 4], b[0xe00f0 / 4]);
         /* WFDMA wrapper (0x20027000 -> bar 0xd7000) and host DMA0 debug probe, as
@@ -1425,7 +1425,7 @@ x9_wifi_rc_diag(const char *when)
          */
         {
             volatile uint32_t *pm = b + 0x1d0000 / 4;
-            IOLog("X9 WIFI EPMAC %s: slv_conf=%08x/%08x/%08x/%08x mst_conf=%08x/%08x pend_adt=%08x p_adt_win=%08x/%08x a_adt_slv=%08x/%08x/%08x/%08x istat_dma_pend=%08x if_ctrl=%08x basic_sta=%08x\n",
+            IOLog("PLJ110 WIFI EPMAC %s: slv_conf=%08x/%08x/%08x/%08x mst_conf=%08x/%08x pend_adt=%08x p_adt_win=%08x/%08x a_adt_slv=%08x/%08x/%08x/%08x istat_dma_pend=%08x if_ctrl=%08x basic_sta=%08x\n",
                 when, pm[0x34 / 4], pm[0x3c / 4], pm[0x44 / 4], pm[0x4c / 4], pm[0x30 / 4], pm[0x38 / 4], pm[0x1d4 / 4],
                 pm[0x1d8 / 4], pm[0x1dc / 4], pm[0x1e0 / 4], pm[0x1e4 / 4], pm[0x1e8 / 4], pm[0x1ec / 4], pm[0x1d0 / 4],
                 pm[0x1a8 / 4], pm[0x18 / 4]);
@@ -1439,19 +1439,19 @@ x9_wifi_rc_diag(const char *when)
                     }
                     shown++;
                     uint64_t src = ((uint64_t)w1 << 32) | (w0 & 0xfffff000u), trsl = ((uint64_t)w3 << 32) | (w2 & 0xfffff000u);
-                    IOLog("X9 WIFI ATR %s: slv%u t%u src=%llx size=2^%u impl=%u trsl=%llx param=%08x (trsf=%03x id=%u) mask=%08x/%08x\n",
+                    IOLog("PLJ110 WIFI ATR %s: slv%u t%u src=%llx size=2^%u impl=%u trsl=%llx param=%08x (trsf=%03x id=%u) mask=%08x/%08x\n",
                         when, sl, t, src, ((w0 >> 1) & 0x3f) + 1, w0 & 1, trsl, w4, (w4 >> 16) & 0xfff, w4 & 0xf, w7, w6);
                 }
             }
             if (!shown) {
-                IOLog("X9 WIFI ATR %s: all ATR_AXI_SLV0-3 entries are zero\n", when);
+                IOLog("PLJ110 WIFI ATR %s: all ATR_AXI_SLV0-3 entries are zero\n", when);
             }
         }
         /* AXI0 R2A bridge (wrapper 0x500-0x51c): STS b11 RRESP_ERR, b10:3 RRESP_ERR_STS, b0 RD_AXI_ERR_DET_INT */
-        IOLog("X9 WIFI R2A %s: ctrl0=%08x ctrl1=%08x ctrl2=%08x sts=%08x dmawr_probe=%08x dmard_probe=%08x wr_dbg0=%08x wr_dbg1=%08x txfifo_dbg0=%08x txfifo_dbg1=%08x\n",
+        IOLog("PLJ110 WIFI R2A %s: ctrl0=%08x ctrl1=%08x ctrl2=%08x sts=%08x dmawr_probe=%08x dmard_probe=%08x wr_dbg0=%08x wr_dbg1=%08x txfifo_dbg0=%08x txfifo_dbg1=%08x\n",
             when, b[0xd7500 / 4], b[0xd7504 / 4], b[0xd7508 / 4], b[0xd750c / 4], b[0xd7510 / 4], b[0xd7514 / 4],
             b[0xd7518 / 4], b[0xd751c / 4], b[0xd706c / 4], b[0xd7070 / 4]);
-        IOLog("X9 WIFI WFDMA %s: hif_misc=%08x axi_slpprot=%08x slpprot0=%08x slpprot1=%08x msi_cfg=%08x\n",
+        IOLog("PLJ110 WIFI WFDMA %s: hif_misc=%08x axi_slpprot=%08x slpprot0=%08x slpprot1=%08x msi_cfg=%08x\n",
             when, b[0xd7044 / 4], b[0xd7050 / 4], b[0xd7078 / 4], b[0xd707c / 4], b[0xd702c / 4]);
         static const uint8_t dbg[] = { 0x0, 0x1, 0x2, 0x3, 0x30, 0x5, 0x7, 0xa, 0xb, 0xc, 0x62 };
         uint32_t pr[sizeof dbg];
@@ -1462,28 +1462,28 @@ x9_wifi_rc_diag(const char *when)
             pr[k] = b[0xd4128 / 4];
         }
         b[0xd4124 / 4] = idx0;
-        IOLog("X9 WIFI WFDMA %s: probe 00=%08x 01=%08x 02=%08x 03=%08x 30=%08x 05=%08x 07=%08x 0a=%08x 0b=%08x 0c=%08x 62=%08x\n",
+        IOLog("PLJ110 WIFI WFDMA %s: probe 00=%08x 01=%08x 02=%08x 03=%08x 30=%08x 05=%08x 07=%08x 0a=%08x 0b=%08x 0c=%08x 62=%08x\n",
             when, pr[0], pr[1], pr[2], pr[3], pr[4], pr[5], pr[6], pr[7], pr[8], pr[9], pr[10]);
     }
-    IOLog("X9 WIFI RC %s: pextp clk_con=%08x res_req=%08x pwrctl0=%08x pwrctl6=%08x pwrctl8=%08x req_ctrl=%08x slpprot_rdy=%08x\n",
+    IOLog("PLJ110 WIFI RC %s: pextp clk_con=%08x res_req=%08x pwrctl0=%08x pwrctl6=%08x pwrctl8=%08x req_ctrl=%08x slpprot_rdy=%08x\n",
         when, p[0x20 / 4], p[0x34 / 4], p[0x40 / 4], p[0x58 / 4], p[0x74 / 4], p[0x7c / 4], p[0x264 / 4]);
-    IOLog("X9 WIFI RC %s: int_sta=%08x axi_if=%08x misc=%08x res_sta=%08x res_ctrl=%08x axi0_err_addr=%08x axi0_err_info=%08x wcpl=%08x spc2=%08x ltssm=%08x link=%08x\n",
+    IOLog("PLJ110 WIFI RC %s: int_sta=%08x axi_if=%08x misc=%08x res_sta=%08x res_ctrl=%08x axi0_err_addr=%08x axi0_err_info=%08x wcpl=%08x spc2=%08x ltssm=%08x link=%08x\n",
         when, m[0x184 / 4], m[0x1a8 / 4], m[0x348 / 4], m[0xd28 / 4], m[0xd2c / 4], m[0xe00 / 4], m[0xe08 / 4],
         m[0x340 / 4], m[0xd8 / 4], m[0x150 / 4], m[0x154 / 4]);
     {
         unsigned ec = 0x100, aer = 0;
         for (unsigned n = 0; ec >= 0x100 && ec < 0x1000 && n < 32; n++) {
-            uint32_t h = x9_pcie_cfg_rd(m, 1, 0, ec);
+            uint32_t h = plj110_pcie_cfg_rd(m, 1, 0, ec);
             if (h == 0 || h == 0xffffffffu) break;
             if ((h & 0xffff) == 0x0001) { aer = ec; break; }
             ec = (h >> 20) & 0xffc;
         }
-        IOLog("X9 WIFI AER %s: rc unc_sta=%08x cor_sta=%08x rp_sts=%08x pref=%08x/%08x/%08x | ep aer@%03x unc_sta=%08x unc_mask=%08x cor_sta=%08x hdr=%08x %08x %08x %08x\n",
-            when, m[0x204 / 4], m[0x210 / 4], m[0x230 / 4], x9_pcie_cfg_rd(m, 0, 0, 0x24), x9_pcie_cfg_rd(m, 0, 0, 0x28),
-            x9_pcie_cfg_rd(m, 0, 0, 0x2c), aer, aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x04) : 0,
-            aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x08) : 0, aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x10) : 0,
-            aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x1c) : 0, aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x20) : 0,
-            aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x24) : 0, aer ? x9_pcie_cfg_rd(m, 1, 0, aer + 0x28) : 0);
+        IOLog("PLJ110 WIFI AER %s: rc unc_sta=%08x cor_sta=%08x rp_sts=%08x pref=%08x/%08x/%08x | ep aer@%03x unc_sta=%08x unc_mask=%08x cor_sta=%08x hdr=%08x %08x %08x %08x\n",
+            when, m[0x204 / 4], m[0x210 / 4], m[0x230 / 4], plj110_pcie_cfg_rd(m, 0, 0, 0x24), plj110_pcie_cfg_rd(m, 0, 0, 0x28),
+            plj110_pcie_cfg_rd(m, 0, 0, 0x2c), aer, aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x04) : 0,
+            aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x08) : 0, aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x10) : 0,
+            aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x1c) : 0, aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x20) : 0,
+            aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x24) : 0, aer ? plj110_pcie_cfg_rd(m, 1, 0, aer + 0x28) : 0);
     }
     /*
      * 59.txt follow-up (read-only): both bridges are PLDA. Did the EP's read reach the RC? RC inbound ATR
@@ -1493,10 +1493,10 @@ x9_wifi_rc_diag(const char *when)
      * (chip MAC 0x184), DEVCAP2/DEVCTL2 (PCIe cap 0x80 + 0x24/0x28: completion timeout ranges / disable b4).
      */
     {
-        IOLog("X9 WIFI RCIN %s: istat_local=%08x pend_adt=%08x p_adt_win=%08x/%08x a_adt_slv0=%08x err_addr=%08x%08x err_info=%08x tx_credit=%08x/%08x ep istat_local=%08x devcap2=%08x devctl2/sta2=%08x\n",
+        IOLog("PLJ110 WIFI RCIN %s: istat_local=%08x pend_adt=%08x p_adt_win=%08x/%08x a_adt_slv0=%08x err_addr=%08x%08x err_info=%08x tx_credit=%08x/%08x ep istat_local=%08x devcap2=%08x devctl2/sta2=%08x\n",
             when, m[0x184 / 4], m[0x1d4 / 4], m[0x1d8 / 4], m[0x1dc / 4], m[0x1e0 / 4], m[0xe44 / 4], m[0xe40 / 4],
-            m[0xe48 / 4], m[0xd30 / 4], m[0xd34 / 4], x9_ep_bar ? x9_ep_bar[0x1d0184 / 4] : 0,
-            x9_pcie_cfg_rd(m, 1, 0, 0x80 + 0x24), x9_pcie_cfg_rd(m, 1, 0, 0x80 + 0x28));
+            m[0xe48 / 4], m[0xd30 / 4], m[0xd34 / 4], plj110_ep_bar ? plj110_ep_bar[0x1d0184 / 4] : 0,
+            plj110_pcie_cfg_rd(m, 1, 0, 0x80 + 0x24), plj110_pcie_cfg_rd(m, 1, 0, 0x80 + 0x28));
         unsigned shown = 0;
         for (unsigned w = 0; w < 2; w++) {
             for (unsigned t = 0; t < 8; t++) {
@@ -1506,28 +1506,28 @@ x9_wifi_rc_diag(const char *when)
                     continue;
                 }
                 shown++;
-                IOLog("X9 WIFI RCIN %s: win%u t%u src=%llx size=2^%u impl=%u trsl=%llx param=%08x (id=%u)\n", when, w, t,
+                IOLog("PLJ110 WIFI RCIN %s: win%u t%u src=%llx size=2^%u impl=%u trsl=%llx param=%08x (id=%u)\n", when, w, t,
                     ((uint64_t)w1 << 32) | (w0 & 0xfffff000u), ((w0 >> 1) & 0x3f) + 1, w0 & 1,
                     ((uint64_t)w3 << 32) | (w2 & 0xfffff000u), w4, w4 & 0xf);
             }
         }
         if (!shown) {
-            IOLog("X9 WIFI RCIN %s: no enabled RC inbound ATR entry (win0/1 t0-t7 all IMPL=0)\n", when);
+            IOLog("PLJ110 WIFI RCIN %s: no enabled RC inbound ATR entry (win0/1 t0-t7 all IMPL=0)\n", when);
         }
     }
-    IOLog("X9 WIFI RC %s: rc cmd/sta=%08x sec_sta=%08x ep cmd/sta=%08x ep devctl/sta=%08x\n", when,
-        x9_pcie_cfg_rd(m, 0, 0, 0x04), x9_pcie_cfg_rd(m, 0, 0, 0x1c), x9_pcie_cfg_rd(m, 1, 0, 0x04),
-        x9_pcie_cfg_rd(m, 1, 0, 0x80 + 0x08));
+    IOLog("PLJ110 WIFI RC %s: rc cmd/sta=%08x sec_sta=%08x ep cmd/sta=%08x ep devctl/sta=%08x\n", when,
+        plj110_pcie_cfg_rd(m, 0, 0, 0x04), plj110_pcie_cfg_rd(m, 0, 0, 0x1c), plj110_pcie_cfg_rd(m, 1, 0, 0x04),
+        plj110_pcie_cfg_rd(m, 1, 0, 0x80 + 0x08));
 }
 /* 58.txt follow-up (read-only): when does the chip PCIe MAC's pending outbound read (PENDING_ADT R b27:16) appear? */
 static void
-x9_wifi_pend(volatile uint32_t *b, volatile uint32_t *mac, const char *when)
+plj110_wifi_pend(volatile uint32_t *b, volatile uint32_t *mac, const char *when)
 {
     volatile uint32_t *pm = b + 0x1d0000 / 4;
     uint32_t pend = pm[0x1d4 / 4];
-    IOLog("X9 WIFI PEND %s: pend_adt=%08x (R=%u W=%u) a_adt_slv0=%08x p_adt_win0=%08x dma_pend=%08x r2a_rd_probe=%08x r2a_sts=%08x ep cmd/sta=%08x devsta=%04x rc int_sta=%08x\n",
+    IOLog("PLJ110 WIFI PEND %s: pend_adt=%08x (R=%u W=%u) a_adt_slv0=%08x p_adt_win0=%08x dma_pend=%08x r2a_rd_probe=%08x r2a_sts=%08x ep cmd/sta=%08x devsta=%04x rc int_sta=%08x\n",
         when, pend, (pend >> 16) & 0xfff, pend & 0xfff, pm[0x1e0 / 4], pm[0x1d8 / 4], pm[0x1d0 / 4], b[0xd7514 / 4],
-        b[0xd750c / 4], x9_pcie_cfg_rd(mac, 1, 0, 0x04), x9_pcie_cfg_rd(mac, 1, 0, 0x80 + 0x08) >> 16, mac[0x184 / 4]);
+        b[0xd750c / 4], plj110_pcie_cfg_rd(mac, 1, 0, 0x04), plj110_pcie_cfg_rd(mac, 1, 0, 0x80 + 0x08) >> 16, mac[0x184 / 4]);
 }
 struct plj110_wdma {
     volatile uint32_t *bar;
@@ -1541,13 +1541,13 @@ struct plj110_wdma {
 static void
 plj110_wd_wr(plj110_wdma *d, unsigned off, uint32_t v)
 {
-    d->bar[(X9_WFDMA + off) / 4] = v;
+    d->bar[(PLJ110_WFDMA + off) / 4] = v;
     __asm__ volatile ("dsb sy" ::: "memory");
 }
 static uint32_t
 plj110_wd_rd(plj110_wdma *d, unsigned off)
 {
-    return d->bar[(X9_WFDMA + off) / 4];
+    return d->bar[(PLJ110_WFDMA + off) / 4];
 }
 static void
 plj110_wd_sync(plj110_wdma *d, unsigned off, unsigned len)
@@ -1563,17 +1563,17 @@ static void
 plj110_wd_state(plj110_wdma *d, const char *when)
 {
     volatile uint32_t *s = d->bar + 0xd6000 / 4;
-    IOLog("X9 WIFI DMASHDL %s: hif_rst=%08x sw_ctrl=%08x opt=%08x page=%08x refill=%08x ctrl_sig=%08x pkt_max=%08x grp0=%08x grp1=%08x qmap0=%08x qmap1=%08x qmap2=%08x qmap3=%08x dbg0=%08x dbg1=%08x rd02=%08x\n",
+    IOLog("PLJ110 WIFI DMASHDL %s: hif_rst=%08x sw_ctrl=%08x opt=%08x page=%08x refill=%08x ctrl_sig=%08x pkt_max=%08x grp0=%08x grp1=%08x qmap0=%08x qmap1=%08x qmap2=%08x qmap3=%08x dbg0=%08x dbg1=%08x rd02=%08x\n",
         when, plj110_wd_rd(d, 0x100), s[0x04 / 4], s[0x08 / 4], s[0x0c / 4], s[0x10 / 4], s[0x18 / 4], s[0x1c / 4],
         s[0x20 / 4], s[0x24 / 4], s[0x60 / 4], s[0x64 / 4], s[0x68 / 4], s[0x6c / 4], s[0xc0 / 4], s[0xc4 / 4], s[0xc8 / 4]);
 }
 static void
 plj110_wd_rx_desc(plj110_wdma *d, unsigned i)
 {
-    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + X9_D_RX7 + i * 16);
-    uint64_t b = d->pa + X9_B_RX + i * X9_BUF;
+    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + PLJ110_D_RX7 + i * 16);
+    uint64_t b = d->pa + PLJ110_B_RX + i * PLJ110_BUF;
     r[0] = (uint32_t)b;
-    r[1] = X9_BUF << 16;                     /* SDLen0 = buffer, DMADONE = 0 */
+    r[1] = PLJ110_BUF << 16;                     /* SDLen0 = buffer, DMADONE = 0 */
     r[2] = (uint32_t)(b >> 32) & 0xf;        /* RX: SDPtr1 carries address bits 32..35 */
     r[3] = 0;
 }
@@ -1582,7 +1582,7 @@ static bool
 plj110_wd_tx(plj110_wdma *d, unsigned ring, unsigned boff, unsigned len)
 {
     unsigned *cidx = ring == 15 ? &d->c15 : &d->c16;
-    unsigned doff = (ring == 15 ? X9_D_TX15 : X9_D_TX16) + *cidx * 16;
+    unsigned doff = (ring == 15 ? PLJ110_D_TX15 : PLJ110_D_TX16) + *cidx * 16;
     volatile uint32_t *t = (volatile uint32_t *)(void *)(d->va + doff);
     uint64_t b = d->pa + boff;
     t[0] = (uint32_t)b;
@@ -1591,24 +1591,24 @@ plj110_wd_tx(plj110_wdma *d, unsigned ring, unsigned boff, unsigned len)
     t[3] = (uint32_t)(b >> 32) & 0xf;             /* SDPtr0Ext */
     plj110_wd_sync(d, boff, len);
     plj110_wd_sync(d, doff, 16);
-    *cidx = (*cidx + 1) % X9_RING_N;
+    *cidx = (*cidx + 1) % PLJ110_RING_N;
     plj110_wd_wr(d, 0x308 + ring * 0x10, *cidx);
     uint64_t t0 = mach_absolute_time();
     uint32_t didx;
     while ((didx = plj110_wd_rd(d, 0x30c + ring * 0x10)) != *cidx) {
-        if (x9_ms_since(t0) > 200) {
-            IOLog("X9 WIFI DMA: TX%u stuck cidx=%u didx=%u ctrl0=%08x ctrl1=%08x glo=%08x int_sta=%08x\n",
+        if (plj110_ms_since(t0) > 200) {
+            IOLog("PLJ110 WIFI DMA: TX%u stuck cidx=%u didx=%u ctrl0=%08x ctrl1=%08x glo=%08x int_sta=%08x\n",
                 ring, *cidx, didx, plj110_wd_rd(d, 0x300 + ring * 0x10), plj110_wd_rd(d, 0x304 + ring * 0x10),
                 plj110_wd_rd(d, 0x208), plj110_wd_rd(d, 0x200));
-            x9_wifi_rc_diag("stuck");
+            plj110_wifi_rc_diag("stuck");
             plj110_wd_state(d, "stuck");
-            unsigned prev = (*cidx + X9_RING_N - 1) % X9_RING_N;
-            unsigned poff = (ring == 15 ? X9_D_TX15 : X9_D_TX16) + prev * 16;
+            unsigned prev = (*cidx + PLJ110_RING_N - 1) % PLJ110_RING_N;
+            unsigned poff = (ring == 15 ? PLJ110_D_TX15 : PLJ110_D_TX16) + prev * 16;
             plj110_wd_sync(d, poff & ~63u, 64);
             volatile uint32_t *pd = (volatile uint32_t *)(void *)(d->va + poff);
             plj110_wd_sync(d, boff, 64);
             const uint32_t *pb = (const uint32_t *)(const void *)(d->va + boff);
-            IOLog("X9 WIFI DMA: TX%u desc[%u] after stall = %08x %08x %08x %08x (DMADONE=%u len=%u last=%u) buf %08x %08x %08x %08x | %08x %08x %08x %08x %08x\n",
+            IOLog("PLJ110 WIFI DMA: TX%u desc[%u] after stall = %08x %08x %08x %08x (DMADONE=%u len=%u last=%u) buf %08x %08x %08x %08x | %08x %08x %08x %08x %08x\n",
                 ring, prev, pd[0], pd[1], pd[2], pd[3], pd[1] >> 31, (pd[1] >> 16) & 0x3fff, (pd[1] >> 30) & 1,
                 pb[0], pb[1], pb[2], pb[3], pb[8], pb[9], pb[10], pb[11], pb[17]);
             return false;
@@ -1622,39 +1622,39 @@ static int
 plj110_wd_rx(plj110_wdma *d, unsigned ms, uint8_t *out, unsigned cap)
 {
     unsigned i = d->r7;
-    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + X9_D_RX7 + i * 16);
+    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + PLJ110_D_RX7 + i * 16);
     uint64_t t0 = mach_absolute_time();
     for (;;) {
-        plj110_wd_sync(d, X9_D_RX7 + (i & ~3u) * 16, 64);
+        plj110_wd_sync(d, PLJ110_D_RX7 + (i & ~3u) * 16, 64);
         if (r[1] & (1u << 31)) {
             break;
         }
-        if (x9_ms_since(t0) > ms) {
+        if (plj110_ms_since(t0) > ms) {
             static uint64_t no_evt_logs = 0;
             static uint64_t no_evt_diag = 0;
             if (++no_evt_logs <= 4 || !(no_evt_logs & 255)) {
-                IOLog("X9 WIFI DMA: no event on RX7[%u] after %u ms (count=%llu): cidx=%u didx=%u glo=%08x int_sta=%08x\n",
+                IOLog("PLJ110 WIFI DMA: no event on RX7[%u] after %u ms (count=%llu): cidx=%u didx=%u glo=%08x int_sta=%08x\n",
                     i, ms, (unsigned long long)no_evt_logs, plj110_wd_rd(d, 0x578), plj110_wd_rd(d, 0x57c),
                     plj110_wd_rd(d, 0x208), plj110_wd_rd(d, 0x200));
             }
             if (ms > 50 && (++no_evt_diag <= 4 || !(no_evt_diag & 31))) {
-                x9_wifi_rc_diag("no event");
+                plj110_wifi_rc_diag("no event");
             }
             return -1;
         }
         IODelay(20);
     }
     unsigned len = (r[1] >> 16) & 0x3fff;
-    plj110_wd_sync(d, X9_B_RX + i * X9_BUF, X9_BUF);
-    const uint8_t *p = d->va + X9_B_RX + i * X9_BUF;
+    plj110_wd_sync(d, PLJ110_B_RX + i * PLJ110_BUF, PLJ110_BUF);
+    const uint8_t *p = d->va + PLJ110_B_RX + i * PLJ110_BUF;
     memcpy(out, p, len < cap ? len : cap);
     d->events++;
-    d->r7 = (i + 1) % X9_RING_N;
+    d->r7 = (i + 1) % PLJ110_RING_N;
     if ((i & 3) == 3) {                      /* hand back a whole cache line of descriptors */
         for (unsigned k = i - 3; k <= i; k++) {
             plj110_wd_rx_desc(d, k);
         }
-        plj110_wd_sync(d, X9_D_RX7 + (i - 3) * 16, 64);
+        plj110_wd_sync(d, PLJ110_D_RX7 + (i - 3) * 16, 64);
         plj110_wd_wr(d, 0x578, i);
     }
     return (int)len;
@@ -1672,7 +1672,7 @@ plj110_wd_cmd(plj110_wdma *d, uint8_t cid, const void *payload, unsigned plen, u
      * cmd + sizeof(INIT_HIF_TX_HEADER) + sizeof(..._PENDING_FOR_HW_32BYTES);
      * mt76 mt76_connac2_mcu_txd is 64 bytes too). 63.txt: with 68 the ROM read
      * PATCH_START {addr,len,mode} 4 bytes late and answered status 14, CID 0. */
-    uint8_t *c = d->va + X9_B_CMD;
+    uint8_t *c = d->va + PLJ110_B_CMD;
     unsigned len = 64 + plen;
     memset(c, 0, 64);
     uint32_t dw0 = (len & 0xffffu) | (2u << 23), dw1 = 1u << 14;
@@ -1685,8 +1685,8 @@ plj110_wd_cmd(plj110_wdma *d, uint8_t cid, const void *payload, unsigned plen, u
     c[37] = 0xa0;
     c[39] = seq;
     memcpy(c + 64, payload, plen);
-    if (!plj110_wd_tx(d, 15, X9_B_CMD, len)) {
-        IOLog("X9 WIFI CMD: cid 0x%02x seq %u not consumed\n", cid, seq);
+    if (!plj110_wd_tx(d, 15, PLJ110_B_CMD, len)) {
+        IOLog("PLJ110 WIFI CMD: cid 0x%02x seq %u not consumed\n", cid, seq);
         return false;
     }
     if (!evt) {
@@ -1700,11 +1700,11 @@ plj110_wd_cmd(plj110_wdma *d, uint8_t cid, const void *payload, unsigned plen, u
     uint64_t tw = mach_absolute_time();
     int n = plj110_wd_rx(d, wait_ms, ev, sizeof ev);
     if (n < 0) {
-        IOLog("X9 WIFI CMD: cid 0x%02x seq %u: no event in %u ms (rom_sram=%08x romcode_index=%08x)\n", cid, seq, wait_ms,
+        IOLog("PLJ110 WIFI CMD: cid 0x%02x seq %u: no event in %u ms (rom_sram=%08x romcode_index=%08x)\n", cid, seq, wait_ms,
             d->bar[0x1ab160 / 4], d->bar[0xc1604 / 4]);
         return false;
     }
-    IOLog("X9 WIFI CMD: cid 0x%02x seq %u event after %llu ms\n", cid, seq, x9_ms_since(tw));
+    IOLog("PLJ110 WIFI CMD: cid 0x%02x seq %u event after %llu ms\n", cid, seq, plj110_ms_since(tw));
     uint16_t rbc, ptype;
     memcpy(&rbc, ev + 32, 2);
     memcpy(&ptype, ev + 34, 2);
@@ -1712,11 +1712,11 @@ plj110_wd_cmd(plj110_wdma *d, uint8_t cid, const void *payload, unsigned plen, u
     uint32_t rxd0, rxd1;
     memcpy(&rxd0, ev, 4);
     memcpy(&rxd1, ev + 4, 4);
-    IOLog("X9 WIFI CMD: cid 0x%02x seq %u -> event len=%d rxd0=%08x rxd1=%08x bytes=%u type=%04x eid=%u seq=%u data=%02x %02x %02x %02x\n",
+    IOLog("PLJ110 WIFI CMD: cid 0x%02x seq %u -> event len=%d rxd0=%08x rxd1=%08x bytes=%u type=%04x eid=%u seq=%u data=%02x %02x %02x %02x\n",
         cid, seq, n, rxd0, rxd1, rbc, ptype, eid, eseq,
         ev[40], ev[41], ev[42], ev[43]);
     if (eid != evt || eseq != seq) {
-        IOLog("X9 WIFI CMD: expected eid %u seq %u\n", evt, seq);
+        IOLog("PLJ110 WIFI CMD: expected eid %u seq %u\n", evt, seq);
         return false;
     }
     if (res && rcap) {
@@ -1725,7 +1725,7 @@ plj110_wd_cmd(plj110_wdma *d, uint8_t cid, const void *payload, unsigned plen, u
     return true;
 }
 static uint32_t
-x9_be32(const uint8_t *p)
+plj110_be32(const uint8_t *p)
 {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
@@ -1740,7 +1740,7 @@ static int
 plj110_wd_unicmd(plj110_wdma *d, uint16_t cid, uint8_t opt, const void *payload, unsigned plen, uint8_t want, uint8_t *out,
     unsigned cap, unsigned wait_ms)
 {
-    uint8_t *c = d->va + X9_B_CMD;
+    uint8_t *c = d->va + PLJ110_B_CMD;
     unsigned len = 48 + plen;
     if (len > 0x1000) return -1;
     memset(c, 0, 48);
@@ -1755,8 +1755,8 @@ plj110_wd_unicmd(plj110_wdma *d, uint16_t cid, uint8_t opt, const void *payload,
     c[39] = seq;
     c[43] = opt;
     memcpy(c + 48, payload, plen);
-    if (!plj110_wd_tx(d, 15, X9_B_CMD, len)) {
-        IOLog("X9 WIFI UNI: cid 0x%04x seq %u not consumed\n", cid, seq);
+    if (!plj110_wd_tx(d, 15, PLJ110_B_CMD, len)) {
+        IOLog("PLJ110 WIFI UNI: cid 0x%04x seq %u not consumed\n", cid, seq);
         return -1;
     }
     if (!want) {
@@ -1764,12 +1764,12 @@ plj110_wd_unicmd(plj110_wdma *d, uint16_t cid, uint8_t opt, const void *payload,
     }
     uint64_t tw = mach_absolute_time();
     for (unsigned k = 0; k < 32; k++) {
-        unsigned left = x9_ms_since(tw) >= wait_ms ? 0 : wait_ms - (unsigned)x9_ms_since(tw);
+        unsigned left = plj110_ms_since(tw) >= wait_ms ? 0 : wait_ms - (unsigned)plj110_ms_since(tw);
         int n = plj110_wd_rx(d, left ? left : 1, out, cap);
         if (n < 0) {
             static uint64_t uni_miss_logs = 0;
             if (++uni_miss_logs <= 8 || !(uni_miss_logs & 255)) {
-                IOLog("X9 WIFI UNI: cid 0x%04x seq %u: no eid 0x%02x in %u ms (count=%llu)\n",
+                IOLog("PLJ110 WIFI UNI: cid 0x%04x seq %u: no eid 0x%02x in %u ms (count=%llu)\n",
                     cid, seq, want, wait_ms, (unsigned long long)uni_miss_logs);
             }
             return -1;
@@ -1780,8 +1780,8 @@ plj110_wd_unicmd(plj110_wdma *d, uint16_t cid, uint8_t opt, const void *payload,
         uint8_t eid = out[36], eseq = out[37], eopt = out[38];
         static uint64_t uni_rx_logs = 0;
         if (++uni_rx_logs <= 8 || !(uni_rx_logs & 255)) {
-            IOLog("X9 WIFI UNI: cid 0x%04x seq %u -> rx len=%d evt len=%u type=%04x eid=0x%02x seq=%u opt=%02x ext=%02x after %llu ms data=%02x %02x %02x %02x %02x %02x %02x %02x\n",
-                cid, seq, n, elen, etype, eid, eseq, eopt, out[40], x9_ms_since(tw), out[44], out[45], out[46], out[47],
+            IOLog("PLJ110 WIFI UNI: cid 0x%04x seq %u -> rx len=%d evt len=%u type=%04x eid=0x%02x seq=%u opt=%02x ext=%02x after %llu ms data=%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                cid, seq, n, elen, etype, eid, eseq, eopt, out[40], plj110_ms_since(tw), out[44], out[45], out[46], out[47],
                 out[48], out[49], out[50], out[51]);
         }
         if (eid == want && (eseq == seq || (eopt & 4))) {
@@ -1795,19 +1795,19 @@ plj110_wd_unicmd(plj110_wdma *d, uint16_t cid, uint8_t opt, const void *payload,
  * (hwBss=4 wmmSet=4 wtbl=32 swBss=6) until the cap query overwrites them.
  * gen4m: P2P-device BSS index = ucSwBssIdNum, its own-mac index =
  * ucHwBssIdNum (nicCfgChipCapMacCap / cnmGetBssInfoAndInit). */
-static uint8_t x9_cap_hw_bss = 4, x9_cap_sw_bss = 6, x9_cap_wtbl = 32, x9_cap_wmm_set = 4;
+static uint8_t plj110_cap_hw_bss = 4, plj110_cap_sw_bss = 6, plj110_cap_wtbl = 32, plj110_cap_wmm_set = 4;
 /* gen4m nicUniCmdNicCapability / wlanQueryNicCapabilityV2: UNI_CMD_ID_CHIP_CONFIG 0x0E, query (opt UNI_CMD b1),
  * payload {4 rsv, TLV tag UNI_CMD_CHIP_CONFIG_TAG_NIC_CAPABILITY 3, len 4}; answer UNI_EVENT_ID_CHIP_CAPABILITY 0x43:
  * {u16 u2TotalElementNum, 2 pad} + TLVs {u16 tag, u16 len incl. 4-byte header} (TAG_CAP_*: 0 TX_RESOURCE,
  * 1 EFUSE ADDR, 5 HW_VERSION, 6 SW_VERSION, 7 MAC_ADDR, 8 PHY_CAP, 9 MAC_CAP, 0x14 ADIE_VERSION, ...). */
 static bool
-x9_wifi_nic_cap(plj110_wdma *d)
+plj110_wifi_nic_cap(plj110_wdma *d)
 {
     static uint8_t ev[2048];
     uint8_t pl[8] = { 0, 0, 0, 0, 3, 0, 4, 0 };
     int n = plj110_wd_unicmd(d, 0x0e, 0x02, pl, sizeof pl, 0x43, ev, sizeof ev, 3000);
     if (n < 48) {
-        IOLog("X9 WIFI CAP: NIC capability query FAILED\n");
+        IOLog("PLJ110 WIFI CAP: NIC capability query FAILED\n");
         return false;
     }
     uint16_t elen, num;
@@ -1815,27 +1815,27 @@ x9_wifi_nic_cap(plj110_wdma *d)
     memcpy(&num, ev + 44, 2);
     unsigned end = 32 + (unsigned)elen;
     if (end > (unsigned)n) end = (unsigned)n;
-    IOLog("X9 WIFI CAP: NIC capability event %u B, %u elements\n", elen, num);
+    IOLog("PLJ110 WIFI CAP: NIC capability event %u B, %u elements\n", elen, num);
     unsigned off = 48, shown = 0;
     while (off + 4 <= end && shown < 48) {
         uint16_t tag, tl;
         memcpy(&tag, ev + off, 2);
         memcpy(&tl, ev + off + 2, 2);
         if (tl < 4 || off + tl > end) {
-            IOLog("X9 WIFI CAP: bad TLV tag %u len %u at %u\n", tag, tl, off);
+            IOLog("PLJ110 WIFI CAP: bad TLV tag %u len %u at %u\n", tag, tl, off);
             break;
         }
         const uint8_t *v = ev + off + 4;
         unsigned vl = tl - 4u;
         if (tag == 9 && vl >= 4) {
-            x9_cap_hw_bss = v[0]; x9_cap_wmm_set = v[1]; x9_cap_wtbl = v[2]; x9_cap_sw_bss = v[3];
-            IOLog("X9 WIFI CAP: MAC_CAP hwBss=%u wmmSet=%u wtbl=%u swBss=%u\n", v[0], v[1], v[2], v[3]);
+            plj110_cap_hw_bss = v[0]; plj110_cap_wmm_set = v[1]; plj110_cap_wtbl = v[2]; plj110_cap_sw_bss = v[3];
+            IOLog("PLJ110 WIFI CAP: MAC_CAP hwBss=%u wmmSet=%u wtbl=%u swBss=%u\n", v[0], v[1], v[2], v[3]);
         } else if (tag == 7 && vl >= 6) {
-            IOLog("X9 WIFI CAP: tag 7 MAC_ADDR %02x:%02x:%02x:%02x:%02x:%02x\n", v[0], v[1], v[2], v[3], v[4], v[5]);
+            IOLog("PLJ110 WIFI CAP: tag 7 MAC_ADDR %02x:%02x:%02x:%02x:%02x:%02x\n", v[0], v[1], v[2], v[3], v[4], v[5]);
         } else {
             uint32_t w[6] = {};
             memcpy(w, v, vl < sizeof w ? vl : sizeof w);
-            IOLog("X9 WIFI CAP: tag 0x%02x len %u: %08x %08x %08x %08x %08x %08x\n", tag, vl, w[0], w[1], w[2], w[3],
+            IOLog("PLJ110 WIFI CAP: tag 0x%02x len %u: %08x %08x %08x %08x %08x %08x\n", tag, vl, w[0], w[1], w[2], w[3],
                 w[4], w[5]);
         }
         off += tl;
@@ -1844,14 +1844,14 @@ x9_wifi_nic_cap(plj110_wdma *d)
     return true;
 }
 
-/* ---------------- real radio (x9_wifi_real=1): keeps the MT6653 up and serves scans ----------------
+/* ---------------- real radio (plj110_wifi_real=1): keeps the MT6653 up and serves scans ----------------
  * RX7 without waiting (no "no event" diagnostics). */
 static int
 plj110_wd_rx7_try(plj110_wdma *d, uint8_t *out, unsigned cap)
 {
     unsigned i = d->r7;
-    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + X9_D_RX7 + i * 16);
-    plj110_wd_sync(d, X9_D_RX7 + (i & ~3u) * 16, 64);
+    volatile uint32_t *r = (volatile uint32_t *)(void *)(d->va + PLJ110_D_RX7 + i * 16);
+    plj110_wd_sync(d, PLJ110_D_RX7 + (i & ~3u) * 16, 64);
     if (!(r[1] & (1u << 31))) {
         return -1;
     }
@@ -1862,88 +1862,88 @@ plj110_wd_rx7_try(plj110_wdma *d, uint8_t *out, unsigned cap)
  * 32 x 2 KiB in the LK wifi pool after the first 64 KiB (0x11000 per ring). Ring regs WFDMA 0x500 + n*0x10: base,
  * cnt | addr[35:32] << 16, cidx, didx. rev252cm2: rings 5 and 6 too (96.txt: associated on 5 GHz with DBDC on =
  * band 1, every TX ok, rx 0: band-1 data goes to ring 5, which had no descriptors; after leave/rejoin RX7 stalled).
- * x9_r4_try/x9_r4_done serve the three rings round robin; done() completes the ring try() returned from. */
-#define X9_R4_N 32u
-#define X9_RXD_RINGS 3u
-#define X9_R4_PA (X9_WIFI_RSV_PA + 0x10000ULL)
-#define X9_R4_SIZE 0x11000u
-static uint8_t *x9_rxr_va[X9_RXD_RINGS];
-static unsigned x9_rxr_i[X9_RXD_RINGS];
-static unsigned x9_rxr_cur, x9_rxr_next;
-static unsigned x9_rxr_count[X9_RXD_RINGS];
-static inline uint64_t x9_rxr_pa(unsigned k) { return X9_R4_PA + (uint64_t)k * X9_R4_SIZE; }
+ * plj110_r4_try/plj110_r4_done serve the three rings round robin; done() completes the ring try() returned from. */
+#define PLJ110_R4_N 32u
+#define PLJ110_RXD_RINGS 3u
+#define PLJ110_R4_PA (PLJ110_WIFI_RSV_PA + 0x10000ULL)
+#define PLJ110_R4_SIZE 0x11000u
+static uint8_t *plj110_rxr_va[PLJ110_RXD_RINGS];
+static unsigned plj110_rxr_i[PLJ110_RXD_RINGS];
+static unsigned plj110_rxr_cur, plj110_rxr_next;
+static unsigned plj110_rxr_count[PLJ110_RXD_RINGS];
+static inline uint64_t plj110_rxr_pa(unsigned k) { return PLJ110_R4_PA + (uint64_t)k * PLJ110_R4_SIZE; }
 static void
-x9_rxr_desc(unsigned k, unsigned i)
+plj110_rxr_desc(unsigned k, unsigned i)
 {
-    volatile uint32_t *r = (volatile uint32_t *)(void *)(x9_rxr_va[k] + i * 16);
-    uint64_t b = x9_rxr_pa(k) + 0x1000 + i * X9_BUF;
+    volatile uint32_t *r = (volatile uint32_t *)(void *)(plj110_rxr_va[k] + i * 16);
+    uint64_t b = plj110_rxr_pa(k) + 0x1000 + i * PLJ110_BUF;
     r[0] = (uint32_t)b;
-    r[1] = X9_BUF << 16;
+    r[1] = PLJ110_BUF << 16;
     r[2] = (uint32_t)(b >> 32) & 0xf;
     r[3] = 0;
 }
 static bool
-x9_r4_setup(plj110_wdma *d)
+plj110_r4_setup(plj110_wdma *d)
 {
-    for (unsigned k = 0; k < X9_RXD_RINGS; k++) {
-        if (!x9_rxr_va[k]) x9_rxr_va[k] = (uint8_t *)ml_io_map_wcomb((vm_offset_t)x9_rxr_pa(k), X9_R4_SIZE);
-        if (!x9_rxr_va[k]) {
-            IOLog("X9 WIFI RADIO: RX%u map failed\n", 4 + k);
+    for (unsigned k = 0; k < PLJ110_RXD_RINGS; k++) {
+        if (!plj110_rxr_va[k]) plj110_rxr_va[k] = (uint8_t *)ml_io_map_wcomb((vm_offset_t)plj110_rxr_pa(k), PLJ110_R4_SIZE);
+        if (!plj110_rxr_va[k]) {
+            IOLog("PLJ110 WIFI RADIO: RX%u map failed\n", 4 + k);
             return false;
         }
-        memset(x9_rxr_va[k], 0, 0x1000);
-        for (unsigned i = 0; i < X9_R4_N; i++) x9_rxr_desc(k, i);
+        memset(plj110_rxr_va[k], 0, 0x1000);
+        for (unsigned i = 0; i < PLJ110_R4_N; i++) plj110_rxr_desc(k, i);
     }
     __asm__ volatile ("dsb sy" ::: "memory");
-    for (unsigned k = 0; k < X9_RXD_RINGS; k++) {
+    for (unsigned k = 0; k < PLJ110_RXD_RINGS; k++) {
         unsigned ring = 4 + k, rb = 0x500 + ring * 0x10;
-        uint64_t pa = x9_rxr_pa(k);
+        uint64_t pa = plj110_rxr_pa(k);
         plj110_wd_wr(d, 0x280, 1u << ring);                           /* RST_DRX_PTR */
         plj110_wd_wr(d, rb, (uint32_t)pa);
-        plj110_wd_wr(d, rb + 4, X9_R4_N | (uint32_t)((pa >> 32) & 0xf) << 16);
-        plj110_wd_wr(d, rb + 8, X9_R4_N - 1);
-        x9_rxr_i[k] = 0;
-        IOLog("X9 WIFI RADIO: RX%u ring %08x/%08x cidx=%u didx=%u\n", ring, plj110_wd_rd(d, rb), plj110_wd_rd(d, rb + 4),
+        plj110_wd_wr(d, rb + 4, PLJ110_R4_N | (uint32_t)((pa >> 32) & 0xf) << 16);
+        plj110_wd_wr(d, rb + 8, PLJ110_R4_N - 1);
+        plj110_rxr_i[k] = 0;
+        IOLog("PLJ110 WIFI RADIO: RX%u ring %08x/%08x cidx=%u didx=%u\n", ring, plj110_wd_rd(d, rb), plj110_wd_rd(d, rb + 4),
             plj110_wd_rd(d, rb + 8), plj110_wd_rd(d, rb + 12));
     }
-    x9_rxr_cur = x9_rxr_next = 0;
+    plj110_rxr_cur = plj110_rxr_next = 0;
     return true;
 }
 /* Next packet from RX4..6 (round robin) or -1. */
 static int
-x9_r4_try(plj110_wdma *d, const uint8_t **pkt)
+plj110_r4_try(plj110_wdma *d, const uint8_t **pkt)
 {
     (void)d;
     __asm__ volatile ("dsb sy" ::: "memory");
-    for (unsigned j = 0; j < X9_RXD_RINGS; j++) {
-        unsigned k = (x9_rxr_next + j) % X9_RXD_RINGS;
-        unsigned i = x9_rxr_i[k];
-        volatile uint32_t *r = (volatile uint32_t *)(void *)(x9_rxr_va[k] + i * 16);
+    for (unsigned j = 0; j < PLJ110_RXD_RINGS; j++) {
+        unsigned k = (plj110_rxr_next + j) % PLJ110_RXD_RINGS;
+        unsigned i = plj110_rxr_i[k];
+        volatile uint32_t *r = (volatile uint32_t *)(void *)(plj110_rxr_va[k] + i * 16);
         if (!(r[1] & (1u << 31))) continue;
         unsigned len = (r[1] >> 16) & 0x3fff;
-        *pkt = x9_rxr_va[k] + 0x1000 + i * X9_BUF;
-        x9_rxr_cur = k;
-        if (x9_rxr_count[k]++ == 0) IOLog("X9 WIFI RADIO: first packet on RX%u (len %u)\n", 4 + k, len);
-        return (int)(len > X9_BUF ? X9_BUF : len);
+        *pkt = plj110_rxr_va[k] + 0x1000 + i * PLJ110_BUF;
+        plj110_rxr_cur = k;
+        if (plj110_rxr_count[k]++ == 0) IOLog("PLJ110 WIFI RADIO: first packet on RX%u (len %u)\n", 4 + k, len);
+        return (int)(len > PLJ110_BUF ? PLJ110_BUF : len);
     }
     return -1;
 }
 static void
-x9_r4_done(plj110_wdma *d)
+plj110_r4_done(plj110_wdma *d)
 {
-    unsigned k = x9_rxr_cur;
-    unsigned i = x9_rxr_i[k];
-    x9_rxr_desc(k, i);
+    unsigned k = plj110_rxr_cur;
+    unsigned i = plj110_rxr_i[k];
+    plj110_rxr_desc(k, i);
     __asm__ volatile ("dsb sy" ::: "memory");
     plj110_wd_wr(d, 0x500 + (4 + k) * 0x10 + 8, i);
-    x9_rxr_i[k] = (i + 1) % X9_R4_N;
-    x9_rxr_next = (k + 1) % X9_RXD_RINGS;
+    plj110_rxr_i[k] = (i + 1) % PLJ110_R4_N;
+    plj110_rxr_next = (k + 1) % PLJ110_RXD_RINGS;
 }
 
 /* Find an 802.11 beacon / probe response inside an RX packet (RXD length varies with the RXD groups, so search
  * the first 160 bytes for a mgmt header whose fixed fields and SSID element are consistent) and add it. */
 #include "plj110_awdl_rx.h"
-static bool x9_rx_awdl_data(const uint8_t *p, unsigned n);
+static bool plj110_rx_awdl_data(const uint8_t *p, unsigned n);
 #include "plj110_awdl_tx.h"
 static struct plj110_awdl_rx_counters plj110_awdl_rx_c;
 static unsigned plj110_awdl_rx_logs;
@@ -1955,24 +1955,24 @@ static unsigned plj110_awdl_rx_logs;
 static void
 plj110_awdl_rx_filter_on(plj110_wdma *d)
 {
-    if (sweet_x9_arg("plj110_awdl", 1) != 1) return;
+    if (plj110_arg("plj110_awdl", 1) != 1) return;
     uint8_t pl[12];
     unsigned n = plj110_awdl_rx_filter_payload(pl, sizeof pl, PLJ110_RXF_AWDL_PROBE);
     static uint8_t ev[256];
     int r = plj110_wd_unicmd(d, PLJ110_AWDL_BAND_CONFIG_CMD, 0x07, pl, n, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 AWDL RX: action-frame RX filter %08x -> %s\n", PLJ110_RXF_AWDL_PROBE,
+    IOLog("PLJ110 AWDL RX: action-frame RX filter %08x -> %s\n", PLJ110_RXF_AWDL_PROBE,
           r > 0 ? "answered" : "NO CMD_RESULT");
 }
-static unsigned x9_scan_frames, x9_scan_bcn;
+static unsigned plj110_scan_frames, plj110_scan_bcn;
 /* rev252bw: probe responses (fc 0x50) apart from beacons. A probe response answers the firmware's probe request, so
  * any at all proves our radio transmits on air (86.txt: Auth got MPDU_ERROR, no ACK, 15 tries). */
-static unsigned x9_scan_presp;
-static uint8_t x9_scan_presp_da[6];
-static unsigned x9_scan_dumps;
+static unsigned plj110_scan_presp;
+static uint8_t plj110_scan_presp_da[6];
+static unsigned plj110_scan_dumps;
 static void
-x9_scan_take(const uint8_t *p, unsigned n)
+plj110_scan_take(const uint8_t *p, unsigned n)
 {
-    if (x9_rx_awdl_data(p, n)) return;   /* AWDL peer data -> awdl0, not a beacon */
+    if (plj110_rx_awdl_data(p, n)) return;   /* AWDL peer data -> awdl0, not a beacon */
     {   /* AWDL action-frame probe: counts every packet scan_take sees
          * (scan RX4/RX7 + connected RX4-other). PSF/MIF are broadcast
          * DA + AWDL BSSID; see plj110_awdl_rx.h for outcome reading. */
@@ -1981,20 +1981,20 @@ x9_scan_take(const uint8_t *p, unsigned n)
         plj110_awdl_rx_count(&plj110_awdl_rx_c, found ? &hit : nullptr);
         if (found && hit.awdl && plj110_awdl_rx_logs < 16) {
             plj110_awdl_rx_logs++;
-            IOLog("X9 AWDL RX: PSF/MIF subtype %u ver %u from %02x:%02x:%02x:%02x:%02x:%02x "
+            IOLog("PLJ110 AWDL RX: PSF/MIF subtype %u ver %u from %02x:%02x:%02x:%02x:%02x:%02x "
                   "sync=%u svc=%u tlvs=%u (awdl %u, action %u, pkts %u)\n",
                   hit.subtype, hit.version, hit.sa[0], hit.sa[1], hit.sa[2], hit.sa[3],
                   hit.sa[4], hit.sa[5], hit.has_sync_tlv, hit.has_service_tlv, hit.tlv_count,
                   plj110_awdl_rx_c.awdl, plj110_awdl_rx_c.action_any, plj110_awdl_rx_c.packets);
         }
     }
-    x9_scan_frames++;
-    if (x9_scan_frames <= 2 && x9_scan_dumps < 6) {         /* rev252ca: what rx4 carries (89: 40 frames, 0 beacons) */
-        x9_scan_dumps++;
+    plj110_scan_frames++;
+    if (plj110_scan_frames <= 2 && plj110_scan_dumps < 6) {         /* rev252ca: what rx4 carries (89: 40 frames, 0 beacons) */
+        plj110_scan_dumps++;
         uint32_t w[24] = {};
         memcpy(w, p, n < sizeof w ? n : sizeof w);
-        IOLog("X9 WIFI RX4: len %u: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x\n"
-              "X9 WIFI RX4:   +64 %08x %08x %08x %08x %08x %08x %08x %08x\n", n, w[0], w[1], w[2], w[3], w[4], w[5],
+        IOLog("PLJ110 WIFI RX4: len %u: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x %08x %08x %08x %08x\n"
+              "PLJ110 WIFI RX4:   +64 %08x %08x %08x %08x %08x %08x %08x %08x\n", n, w[0], w[1], w[2], w[3], w[4], w[5],
               w[6], w[7], w[8], w[9], w[10], w[11], w[12], w[13], w[14], w[15], w[16], w[17], w[18], w[19], w[20],
               w[21], w[22], w[23]);
     }
@@ -2008,8 +2008,8 @@ x9_scan_take(const uint8_t *p, unsigned n)
         memcpy(&bint, body + 8, 2);
         memcpy(&caps, body + 10, 2);
         if (bint == 0 || bint > 10000) continue;
-        x9_scan_bcn++;
-        if (fc == 0x50) { if (!x9_scan_presp) memcpy(x9_scan_presp_da, p + o + 4, 6); x9_scan_presp++; }
+        plj110_scan_bcn++;
+        if (fc == 0x50) { if (!plj110_scan_presp) memcpy(plj110_scan_presp_da, p + o + 4, 6); plj110_scan_presp++; }
         const uint8_t *bssid = p + o + 16;
         unsigned ielen = blen - 12;
         uint8_t ch = 0;
@@ -2050,7 +2050,7 @@ x9_scan_take(const uint8_t *p, unsigned n)
  * + tag SUBBAND 1 {u2Length 72, u2IsSetPassiveScan, rsv, num 8} + 8 x {class, band, span, first, num, dfs, rsv2}.
  * Spans: CHNL_SPAN_5 1, CHNL_SPAN_20 4; bands 1 = 2.4, 2 = 5 GHz. ACK requested to see the CMD_RESULT. */
 static void
-x9_radio_domain(plj110_wdma *d)
+plj110_radio_domain(plj110_wdma *d)
 {
     static const uint8_t passive[8][6] = {
         { 81, 1, 1, 1, 0, 0 }, { 82, 1, 1, 14, 0, 0 }, { 115, 2, 4, 36, 0, 0 }, { 118, 2, 4, 52, 4, 1 },
@@ -2068,7 +2068,7 @@ x9_radio_domain(plj110_wdma *d)
         const uint8_t (*tab)[6] = pass ? passive : domain;
         for (int i = 0; i < 8; i++) memcpy(t + 8 + i * 8, tab[i], 6);
         int n = plj110_wd_unicmd(d, 0x15, 0x07, pl, sizeof pl, 0x01, ev, sizeof ev, 1000);
-        IOLog("X9 WIFI DOMAIN: %s table -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n",
+        IOLog("PLJ110 WIFI DOMAIN: %s table -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n",
               pass ? "passive-scan" : "domain", n > 0 ? "answered" : "NO CMD_RESULT", n > 0 ? ev[44] : 0,
               n > 0 ? ev[45] : 0, n > 0 ? ev[46] : 0, n > 0 ? ev[47] : 0, n > 0 ? ev[48] : 0, n > 0 ? ev[49] : 0,
               n > 0 ? ev[50] : 0, n > 0 ? ev[51] : 0);
@@ -2079,50 +2079,50 @@ x9_radio_domain(plj110_wdma *d)
  * it on MT6653 (is_support_nvram_fragment): 37 fragments (generated table), each UNI_CMD_ID_NVRAM_SETTINGS 0x2E
  * {4 pad, tag FRAGMENT 0 len 1504, CMD_NVRAM_FRAGMENT 1500 B = fragment bytes then zeros}. We never sent it before:
  * 86/87 showed TX attempted (TX_DONE MPDU_ERROR x15) but never heard (no ACK, no probe responses). ACK requested
- * so each fragment's CMD_RESULT is visible. Boot-arg x9_wifi_nvram=0 skips it. */
+ * so each fragment's CMD_RESULT is visible. Boot-arg plj110_wifi_nvram=0 skips it. */
 static void
-x9_radio_nvram(plj110_wdma *d)
+plj110_radio_nvram(plj110_wdma *d)
 {
-#if X9_WIFI_NVRAM_PRESENT
+#if PLJ110_WIFI_NVRAM_PRESENT
     int on = 1;
-    PE_parse_boot_argn("x9_wifi_nvram", &on, sizeof(on));
-    if (!on) { IOLog("X9 WIFI NVRAM: skipped (x9_wifi_nvram=0)\n"); return; }
+    PE_parse_boot_argn("plj110_wifi_nvram", &on, sizeof(on));
+    if (!on) { IOLog("PLJ110 WIFI NVRAM: skipped (plj110_wifi_nvram=0)\n"); return; }
     static uint8_t pl[4 + 4 + 1500];
     static uint8_t ev[512];
-    const unsigned count = sizeof x9_wifi_nvram_frag / sizeof x9_wifi_nvram_frag[0];
+    const unsigned count = sizeof plj110_wifi_nvram_frag / sizeof plj110_wifi_nvram_frag[0];
     unsigned answered = 0, bad = 0;
     for (unsigned i = 0; i < count; i++) {
-        const unsigned off = x9_wifi_nvram_frag[i][0], len = x9_wifi_nvram_frag[i][1];
-        if (off + len > sizeof x9_wifi_nvram || len > 1500) { bad++; continue; }
+        const unsigned off = plj110_wifi_nvram_frag[i][0], len = plj110_wifi_nvram_frag[i][1];
+        if (off + len > sizeof plj110_wifi_nvram || len > 1500) { bad++; continue; }
         memset(pl, 0, sizeof pl);
         pl[4] = 0; pl[6] = (uint8_t)((4 + 1500) & 0xff); pl[7] = (uint8_t)((4 + 1500) >> 8);   /* tag 0, len 1504 */
-        memcpy(pl + 8, x9_wifi_nvram + off, len);
+        memcpy(pl + 8, plj110_wifi_nvram + off, len);
         int n = plj110_wd_unicmd(d, 0x2e, 0x07, pl, sizeof pl, 0x01, ev, sizeof ev, 1000);
         if (n > 0) answered++;
         if (n <= 0 || i < 2 || i + 1 == count)
-            IOLog("X9 WIFI NVRAM: fragment %u/%u off %u len %u id %u -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n",
-                  i + 1, count, off, len, x9_wifi_nvram_frag[i][2], n > 0 ? "answered" : "NO CMD_RESULT",
+            IOLog("PLJ110 WIFI NVRAM: fragment %u/%u off %u len %u id %u -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n",
+                  i + 1, count, off, len, plj110_wifi_nvram_frag[i][2], n > 0 ? "answered" : "NO CMD_RESULT",
                   n > 0 ? ev[44] : 0, n > 0 ? ev[45] : 0, n > 0 ? ev[46] : 0, n > 0 ? ev[47] : 0,
                   n > 0 ? ev[48] : 0, n > 0 ? ev[49] : 0, n > 0 ? ev[50] : 0, n > 0 ? ev[51] : 0);
     }
-    IOLog("X9 WIFI NVRAM: %u/%u fragments answered, %u bad, %u B, sha256 %.16s\n", answered, count, bad,
-          (unsigned)sizeof x9_wifi_nvram, X9_WIFI_NVRAM_SHA256);
+    IOLog("PLJ110 WIFI NVRAM: %u/%u fragments answered, %u bad, %u B, sha256 %.16s\n", answered, count, bad,
+          (unsigned)sizeof plj110_wifi_nvram, PLJ110_WIFI_NVRAM_SHA256);
 #else
     (void)d;
-    IOLog("X9 WIFI NVRAM: not embedded (no .local/x9/wifi-nvram/WIFI at build time)\n");
+    IOLog("PLJ110 WIFI NVRAM: not embedded (no .local/plj110/wifi-nvram/WIFI at build time)\n");
 #endif
 }
 
 /* gen4m nicUniCmdBssActivateCtrl for wlan0 as Android logs it: DevInfo[OMAC=0, DBDC=255], BssInfo0[DBDC=255,
  * OMAC=0, WMM=3, ConnType=65537, ConnState=1, BcIdx=0, PhyMode=0, DTIM=0] + MLD tag (OwnMldId 32, link 0). */
 static void
-x9_radio_activate(plj110_wdma *d, const uint8_t mac[6])
+plj110_radio_activate(plj110_wdma *d, const uint8_t mac[6])
 {
     static uint8_t ev[2048];
     uint8_t dev[16] = { 0, 0xff, 0, 0,  0, 0, 12, 0,  1, 0 };
     memcpy(dev + 10, mac, 6);
     int n = plj110_wd_unicmd(d, 0x01, 0x07, dev, sizeof dev, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI RADIO: DEVINFO active -> %s\n", n > 0 ? "answered" : "no CMD_RESULT");
+    IOLog("PLJ110 WIFI RADIO: DEVINFO active -> %s\n", n > 0 ? "answered" : "no CMD_RESULT");
     uint8_t bss[4 + 32 + 20] = {};
     uint8_t *b = bss + 4;                                          /* BASIC tag */
     b[0] = 0; b[2] = 32;
@@ -2138,7 +2138,7 @@ x9_radio_activate(plj110_wdma *d, const uint8_t mac[6])
     memcpy(m + 6, mac, 6);
     m[12] = 0xff; m[13] = 0xff;
     n = plj110_wd_unicmd(d, 0x02, 0x07, bss, sizeof bss, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI RADIO: BSSINFO basic+mld -> %s\n", n > 0 ? "answered" : "no CMD_RESULT");
+    IOLog("PLJ110 WIFI RADIO: BSSINFO basic+mld -> %s\n", n > 0 ? "answered" : "no CMD_RESULT");
 }
 
 /* AWDL second BSS: a P2P-device BSS exactly as gen4m brings one up
@@ -2161,21 +2161,21 @@ x9_radio_activate(plj110_wdma *d, const uint8_t mac[6])
 static uint8_t plj110_awdl_bss_idx, plj110_awdl_omac, plj110_awdl_bc_widx = 2;
 static bool plj110_awdl_bss_active;
 static void
-x9_radio_activate_awdl(plj110_wdma *d, const uint8_t mac[6])
+plj110_radio_activate_awdl(plj110_wdma *d, const uint8_t mac[6])
 {
-    if (sweet_x9_arg("plj110_awdl", 1) != 1) return;
+    if (plj110_arg("plj110_awdl", 1) != 1) return;
     uint8_t awdl_mac[6];
     memcpy(awdl_mac, plj110wifi::gAwdlMac, 6);
     if (!(awdl_mac[0] | awdl_mac[1] | awdl_mac[2] | awdl_mac[3] | awdl_mac[4] | awdl_mac[5])) {
         memcpy(awdl_mac, mac, 6); awdl_mac[0] |= 0x02; awdl_mac[5] ^= 0x01;   /* same derivation as awdl_create_if */
     }
-    plj110_awdl_bss_idx = x9_cap_sw_bss;
-    plj110_awdl_omac = x9_cap_hw_bss;
+    plj110_awdl_bss_idx = plj110_cap_sw_bss;
+    plj110_awdl_omac = plj110_cap_hw_bss;
     static uint8_t ev[2048];
     uint8_t dev[16] = { plj110_awdl_omac, 0xfe, 0, 0,  0, 0, 12, 0,  1, 0 };
     memcpy(dev + 10, awdl_mac, 6);
     int n = plj110_wd_unicmd(d, 0x01, 0x07, dev, sizeof dev, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 AWDL BSS: DEVINFO omac=%u dbdc=all mac=%02x:%02x:%02x:%02x:%02x:%02x -> %s\n",
+    IOLog("PLJ110 AWDL BSS: DEVINFO omac=%u dbdc=all mac=%02x:%02x:%02x:%02x:%02x:%02x -> %s\n",
         plj110_awdl_omac, awdl_mac[0], awdl_mac[1], awdl_mac[2], awdl_mac[3], awdl_mac[4], awdl_mac[5],
         n > 0 ? "answered" : "no CMD_RESULT");
     uint8_t bss[4 + 32 + 20] = {};
@@ -2186,7 +2186,7 @@ x9_radio_activate_awdl(plj110_wdma *d, const uint8_t mac[6])
     uint32_t ct = 1u << 17;                                        /* CONNECTION_P2P_DEVICE */
     memcpy(b + 8, &ct, 4);
     b[12] = 0;                                                     /* ConnState disconnected (device BSS) */
-    b[13] = x9_cap_wmm_set ? (uint8_t)(x9_cap_wmm_set - 1) : 0;   /* MAX_HW_WMM_INDEX */
+    b[13] = plj110_cap_wmm_set ? (uint8_t)(plj110_cap_wmm_set - 1) : 0;   /* MAX_HW_WMM_INDEX */
     memcpy(b + 14, awdl_mac, 6);                                   /* BSSID = own MAC */
     uint16_t bc = plj110_awdl_bc_widx;
     memcpy(b + 20, &bc, 2);
@@ -2199,7 +2199,7 @@ x9_radio_activate_awdl(plj110_wdma *d, const uint8_t mac[6])
     m[12] = 0xff; m[13] = 0xff;
     n = plj110_wd_unicmd(d, 0x02, 0x07, bss, sizeof bss, 0x01, ev, sizeof ev, 1000);
     plj110_awdl_bss_active = n > 0;
-    IOLog("X9 AWDL BSS: BSSINFO idx=%u omac=%u connType=P2P_DEVICE bcWidx=%u ownMldId=%u -> %s\n",
+    IOLog("PLJ110 AWDL BSS: BSSINFO idx=%u omac=%u connType=P2P_DEVICE bcWidx=%u ownMldId=%u -> %s\n",
         plj110_awdl_bss_idx, plj110_awdl_omac, plj110_awdl_bc_widx, 32 + plj110_awdl_bss_idx,
         n > 0 ? "answered" : "no CMD_RESULT");
 }
@@ -2253,7 +2253,7 @@ plj110_roc_send_abort(plj110_wdma *d, const char *why)
     plj110_roc_in_window = false;
     if (plj110_roc_logs < 16) {
         plj110_roc_logs++;
-        IOLog("X9 AWDL ROC: abort ch%u (%s) %s; planned=%u granted=%u missed=%u denied=%u aborts=%u\n",
+        IOLog("PLJ110 AWDL ROC: abort ch%u (%s) %s; planned=%u granted=%u missed=%u denied=%u aborts=%u\n",
             plj110_roc_plan.channel, why, n == 0 ? "sent" : "not consumed",
             plj110_roc_stats.windows_planned, plj110_roc_stats.windows_granted,
             plj110_roc_stats.windows_missed_late, plj110_roc_stats.windows_denied, plj110_roc_aborts);
@@ -2273,7 +2273,7 @@ plj110_awdl_roc_arm(const uint8_t local_seq[PLJ110_AWDL_SEQ_LEN],
     plj110_roc_cfg.guard_us = 1000;
     plj110_roc_armed = true;
     plj110_roc_probe = false;
-    IOLog("X9 AWDL ROC: armed with learned sequences slot_us=%u\n",
+    IOLog("PLJ110 AWDL ROC: armed with learned sequences slot_us=%u\n",
         slot_us ? slot_us : PLJ110_AWDL_SLOT_US);
 }
 
@@ -2308,14 +2308,14 @@ plj110_awdl_roc_next_deadline_us(void)
 static void
 plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
 {
-    if (sweet_x9_arg("plj110_awdl", 1) != 1) {
+    if (plj110_arg("plj110_awdl", 1) != 1) {
         if (plj110_roc_in_window) plj110_roc_send_abort(d, "plj110_awdl=0");
         plj110_roc_on_chan = false;
         return;
     }
     if (!plj110_awdl_bss_active) {
         static bool said;
-        if (!said) { said = true; IOLog("X9 AWDL ROC: AWDL BSS not active; ROC not started\n"); }
+        if (!said) { said = true; IOLog("PLJ110 AWDL ROC: AWDL BSS not active; ROC not started\n"); }
         return;
     }
     uint64_t now = plj110_roc_now_us();
@@ -2326,7 +2326,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
         plj110_roc_cfg.anchor_us = now;
         plj110_roc_cfg.guard_us = 1000;
         plj110_roc_probe = true;
-        IOLog("X9 AWDL ROC: probe armed (slot0 ch149) while awdl0 up; no peer sync yet\n");
+        IOLog("PLJ110 AWDL ROC: probe armed (slot0 ch149) while awdl0 up; no peer sync yet\n");
     }
     if (plj110_roc_probe && !plj110wifi::gAwdlUp) {
         if (plj110_roc_in_window) plj110_roc_send_abort(d, "awdl0 down");
@@ -2360,7 +2360,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
         plj110_roc_dbdc = 0xff;
         if (plj110_roc_logs < 16) {
             plj110_roc_logs++;
-            IOLog("X9 AWDL ROC: STA already on ch%u; window without ROC\n", plj110_roc_plan.channel);
+            IOLog("PLJ110 AWDL ROC: STA already on ch%u; window without ROC\n", plj110_roc_plan.channel);
         }
         return;
     }
@@ -2377,7 +2377,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
         plj110_roc_no_grant++;
         if (plj110_roc_logs < 16) {
             plj110_roc_logs++;
-            IOLog("X9 AWDL ROC: no grant event for ch%u in %u ms (len %d)\n",
+            IOLog("PLJ110 AWDL ROC: no grant event for ch%u in %u ms (len %d)\n",
                 plj110_roc_plan.channel, wait_ms, n);
         }
         plj110_roc_in_window = true;          /* privilege may land late: release it */
@@ -2389,7 +2389,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     bool ok = plj110_awdl_roc_parse_grant(ev + 48, (unsigned)n - 48,
         PLJ110_AWDL_ROC_TOKEN, plj110_roc_plan.channel, &status, &dbdc, &interval);
     if (status == 0xff) {                 /* stray grant, not ours */
-        IOLog("X9 AWDL ROC: stray grant ignored (not token/channel match)\n");
+        IOLog("PLJ110 AWDL ROC: stray grant ignored (not token/channel match)\n");
         plj110_roc_in_window = true;
         plj110_roc_send_abort(d, "stray grant");
         return;
@@ -2399,7 +2399,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     if (!ok || status != 0) {
         if (plj110_roc_logs < 16) {
             plj110_roc_logs++;
-            IOLog("X9 AWDL ROC: grant denied ch%u status=%u\n", plj110_roc_plan.channel, status);
+            IOLog("PLJ110 AWDL ROC: grant denied ch%u status=%u\n", plj110_roc_plan.channel, status);
         }
         return;
     }
@@ -2412,7 +2412,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
     plj110_roc_dbdc = dbdc;
     if (plj110_roc_logs < 16 || plj110_roc_stats.windows_planned % 64 == 0) {
         if (plj110_roc_logs < 16) plj110_roc_logs++;
-        IOLog("X9 AWDL ROC: grant ch%u dbdc=%u interval=%u ms latency=%llu us "
+        IOLog("PLJ110 AWDL ROC: grant ch%u dbdc=%u interval=%u ms latency=%llu us "
               "planned=%u granted=%u missed=%u denied=%u no_grant=%u late_aborts=%u\n",
             plj110_roc_plan.channel, dbdc, interval, got - sent,
             plj110_roc_stats.windows_planned, plj110_roc_stats.windows_granted,
@@ -2425,7 +2425,7 @@ plj110_awdl_roc_tick(plj110_wdma *d, uint8_t sta_channel, bool radio_busy)
 /* gen4m nicUniCmdScanReqV2 with Android's values: active, SSID type 1 (wildcard, no list), channel type 4 with
  * 1-13, 36-64, 149-165, func mask 0x11, source 1, zero BSSID, random MAC in MISC. */
 static void
-x9_radio_scan_req(plj110_wdma *d, uint8_t seq, const uint8_t mac[6])
+plj110_radio_scan_req(plj110_wdma *d, uint8_t seq, const uint8_t mac[6])
 {
     static const uint8_t chs[] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 36, 40, 44, 48, 52, 56, 60, 64, 149, 153,
         157, 161, 165 };
@@ -2462,16 +2462,16 @@ x9_radio_scan_req(plj110_wdma *d, uint8_t seq, const uint8_t mac[6])
 /* ---------------- open-network join (RUC-Web): CH privilege -> STAREC -> Auth -> Assoc -> connected ----------------
  * All mgmt frames go on the command ring (TX15) as a 32-byte connac3 TXD + the 802.11 frame, packet format COMMAND,
  * header format 802.11 normal. Bit layout from include/nic/nic_connac3x_tx.h (DS_VER 3600). widx/own-mac from BSS0. */
-#define X9_JOIN_WIDX 1u
-#define X9_JOIN_OMAC 0u
-#define X9_JOIN_PID 0x20u
+#define PLJ110_JOIN_WIDX 1u
+#define PLJ110_JOIN_OMAC 0u
+#define PLJ110_JOIN_PID 0x20u
 /* rev252ci: TXD TGID = the HW band the channel grant names (UNI_EVENT_CNM_CH_PRIVILEGE_GRANT ucDBDCBand 0/1). */
-static uint8_t x9_join_tgid;                                       /* mgmt PID as Android's first one (PID[32]) */
+static uint8_t plj110_join_tgid;                                       /* mgmt PID as Android's first one (PID[32]) */
 
 /* rev252cm2: our RSN element: iOS's if it gave one, else version 1, the AP's group cipher, pairwise CCMP, the AP's
  * first AKM (00-0F-AC:1 802.1X for RUC-Mobile, :2 PSK), capabilities 0. */
 static unsigned
-x9_join_rsn(const plj110wifi::bss_info *b, uint8_t *out)
+plj110_join_rsn(const plj110wifi::bss_info *b, uint8_t *out)
 {
     using namespace plj110wifi::fake;
     if (joinRsnLen) { memcpy(out, joinRsn, joinRsnLen); return joinRsnLen; }
@@ -2483,7 +2483,7 @@ x9_join_rsn(const plj110wifi::bss_info *b, uint8_t *out)
         memcpy(group, e + 4, 4);
         unsigned pc = e[8] | e[9] << 8, ao = 10 + 4 * pc;
         if (l >= ao + 4 - 2 + 2 && (e[ao] | e[ao + 1] << 8) >= 1) memcpy(akm, e + ao + 2, 4);
-        x9_akm_suite = akm[3];                                 /* 1 = 802.1X, 2 = PSK (BSSINFO SEC auth mode) */
+        plj110_akm_suite = akm[3];                                 /* 1 = 802.1X, 2 = PSK (BSSINFO SEC auth mode) */
         break;
     }
     static const uint8_t ccmp[4] = { 0x00, 0x0f, 0xac, 0x04 };
@@ -2498,7 +2498,7 @@ x9_join_rsn(const plj110wifi::bss_info *b, uint8_t *out)
 }
 
 static unsigned
-x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype,
+plj110_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype,
             uint16_t widx, uint8_t omac, uint8_t tgid, uint8_t tx_count, bool force_rts)
 {
     uint32_t dw[8] = {};
@@ -2513,7 +2513,7 @@ x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype,
         | (1u << 31);                                          /* FIXED_RATE (Android: Rate mode 1 = MANUAL_DESC) */
     dw[2] = (subtype & 0xf) | (0u << 4) | (0x7fu << 16);       /* subtype, type MGMT 0, life-time max */
     dw[3] = ((uint32_t)tx_count << 11);                                       /* remaining tx count 30 (Android's Auth TXD), HW SN */
-    dw[5] = X9_JOIN_PID | (1u << 9);                           /* u2DW5_0: PID, TX_STATUS_TO_MCU (-> EVENT_TX_DONE) */
+    dw[5] = PLJ110_JOIN_PID | (1u << 9);                           /* u2DW5_0: PID, TX_STATUS_TO_MCU (-> EVENT_TX_DONE) */
     /* DW6: msdu_count 1, DA_SRC_SEL, fixed-rate index 1 = FIXED_RATE_INDEX_OFDM_6M (Android RateIdx=1), FR_BW 8.
      * VALID_TXD_ARRIVAL_TIME (b28) left clear: MT6653 builds CFG_WIFI_TX_FIXED_RATE_NO_VTA=1. */
     /* rev252ci: + DIS_MAT b3. Android's real Auth TXD (android-join-2 kmsg, connac3x_dump_tmac_info) has DIS_MAT=1:
@@ -2527,26 +2527,26 @@ x9_txd_mgmt(uint8_t *buf, unsigned framelen, unsigned machdr, uint8_t subtype,
     return total;
 }
 
-/* Send a prebuilt 802.11 mgmt frame (at X9_B_FW+32 already, with TXD space at X9_B_FW) on TX15. */
+/* Send a prebuilt 802.11 mgmt frame (at PLJ110_B_FW+32 already, with TXD space at PLJ110_B_FW) on TX15. */
 static bool
-x9_tx_mgmt_bss(plj110_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen,
+plj110_tx_mgmt_bss(plj110_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen,
                uint16_t widx, uint8_t omac, uint8_t tgid, uint8_t tx_count, bool force_rts)
 {
-    uint8_t *b = d->va + X9_B_FW;
-    unsigned total = x9_txd_mgmt(b, framelen, 24, subtype, widx, omac, tgid, tx_count, force_rts);
+    uint8_t *b = d->va + PLJ110_B_FW;
+    unsigned total = plj110_txd_mgmt(b, framelen, 24, subtype, widx, omac, tgid, tx_count, force_rts);
     memcpy(b + 32, frame, framelen);
-    return plj110_wd_tx(d, 15, X9_B_FW, total);
+    return plj110_wd_tx(d, 15, PLJ110_B_FW, total);
 }
 static bool
-x9_tx_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen)
+plj110_tx_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t *frame, unsigned framelen)
 {
     /* Station join path unchanged: BSS0 widx/omac, grant TGID, 30 tries, RTS. */
-    return x9_tx_mgmt_bss(d, subtype, frame, framelen, X9_JOIN_WIDX, X9_JOIN_OMAC,
-                          x9_join_tgid, 30, true);
+    return plj110_tx_mgmt_bss(d, subtype, frame, framelen, PLJ110_JOIN_WIDX, PLJ110_JOIN_OMAC,
+                          plj110_join_tgid, 30, true);
 }
 
 /* AWDL PSF/MIF TX glue: builds action frames (plj110_awdl_tx.h) and queues
- * them on the AWDL BSS (bc widx / omac from x9_radio_activate_awdl),
+ * them on the AWDL BSS (bc widx / omac from plj110_radio_activate_awdl),
  * only inside a granted ROC / on-channel window (plj110_awdl_roc_airtime),
  * because the sync TLV channel must match the actual TX channel and
  * broadcast action frames must not pollute the STA channel. Broadcast
@@ -2560,7 +2560,7 @@ static unsigned plj110_awdl_tx_logs;
 static void
 plj110_awdl_tx_tick(plj110_wdma *d, const uint8_t mac[6])
 {
-    if (sweet_x9_arg("plj110_awdl", 1) != 1 || !plj110wifi::gAwdlUp || !plj110_awdl_bss_active) return;
+    if (plj110_arg("plj110_awdl", 1) != 1 || !plj110wifi::gAwdlUp || !plj110_awdl_bss_active) return;
     uint8_t channel = 0, dbdc = 0xff;
     if (!plj110_awdl_roc_airtime(&channel, &dbdc) || !channel) return;
     uint64_t now = plj110_roc_now_us();
@@ -2582,11 +2582,11 @@ plj110_awdl_tx_tick(plj110_wdma *d, const uint8_t mac[6])
                                       (uint32_t)now, (uint32_t)now, plj110_awdl_tx_st.seq_ctrl);
     if (!n) { plj110_awdl_tx_st.build_fail++; return; }
     uint8_t tgid = dbdc <= 1 ? dbdc : (channel > 14 ? 1 : 0);
-    bool ok = x9_tx_mgmt_bss(d, 0xd, fr, n, plj110_awdl_bc_widx, plj110_awdl_omac, tgid, 1, false);
+    bool ok = plj110_tx_mgmt_bss(d, 0xd, fr, n, plj110_awdl_bc_widx, plj110_awdl_omac, tgid, 1, false);
     if (ok) plj110_awdl_tx_mark_sent(&plj110_awdl_tx_st, &cfg, (uint8_t)subtype, now);
     if (plj110_awdl_tx_logs < 16 || (plj110_awdl_tx_st.psf_sent + plj110_awdl_tx_st.mif_sent) % 256 == 0) {
         if (plj110_awdl_tx_logs < 16) plj110_awdl_tx_logs++;
-        IOLog("X9 AWDL TX: %s ch%u len %u %s (psf=%u mif=%u build_fail=%u widx=%u omac=%u tgid=%u)\n",
+        IOLog("PLJ110 AWDL TX: %s ch%u len %u %s (psf=%u mif=%u build_fail=%u widx=%u omac=%u tgid=%u)\n",
               subtype == PLJ110_AWDL_SUBTYPE_MIF ? "MIF" : "PSF", channel, n,
               ok ? "queued" : "TX FAILED", plj110_awdl_tx_st.psf_sent, plj110_awdl_tx_st.mif_sent,
               plj110_awdl_tx_st.build_fail, plj110_awdl_bc_widx, plj110_awdl_omac, tgid);
@@ -2596,7 +2596,7 @@ plj110_awdl_tx_tick(plj110_wdma *d, const uint8_t mac[6])
 
 /* Locate an 802.11 mgmt frame of a given subtype addressed to us inside an RX7/RX4 packet. Returns body offset or 0. */
 static unsigned
-x9_find_mgmt(const uint8_t *p, unsigned n, uint8_t subtype, const uint8_t mac[6])
+plj110_find_mgmt(const uint8_t *p, unsigned n, uint8_t subtype, const uint8_t mac[6])
 {
     uint8_t fc0 = (uint8_t)(subtype << 4);                     /* type mgmt (00), subtype in high nibble */
     for (unsigned o = 16; o + 24 <= n && o <= 196; o += 2) {
@@ -2609,30 +2609,30 @@ x9_find_mgmt(const uint8_t *p, unsigned n, uint8_t subtype, const uint8_t mac[6]
 
 /* Wait up to ms for a mgmt frame of subtype from the AP on RX7 (events ignored) or RX4; copies body to out. */
 static int
-x9_wait_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t mac[6], uint8_t *out, unsigned cap, unsigned ms)
+plj110_wait_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t mac[6], uint8_t *out, unsigned cap, unsigned ms)
 {
     static uint8_t ev[2048];
     uint64_t t0 = mach_absolute_time();
     /* rev252br: what arrived while waiting, logged on timeout (diagnostic only) */
     unsigned n4 = 0, n7 = 0, ne = 0;
     uint8_t lastEid = 0;
-    while (x9_ms_since(t0) < ms) {
+    while (plj110_ms_since(t0) < ms) {
         const uint8_t *pk;
         int pn;
         bool any = false;
-        while ((pn = x9_r4_try(d, &pk)) >= 0) {
+        while ((pn = plj110_r4_try(d, &pk)) >= 0) {
             any = true;
             n4++;
-            unsigned o = x9_find_mgmt(pk, (unsigned)pn, subtype, mac);
-            if (o) { unsigned l = (unsigned)pn - o; if (l > cap) l = cap; memcpy(out, pk + o, l); x9_r4_done(d); return (int)l; }
-            x9_r4_done(d);
+            unsigned o = plj110_find_mgmt(pk, (unsigned)pn, subtype, mac);
+            if (o) { unsigned l = (unsigned)pn - o; if (l > cap) l = cap; memcpy(out, pk + o, l); plj110_r4_done(d); return (int)l; }
+            plj110_r4_done(d);
         }
         while ((pn = plj110_wd_rx7_try(d, ev, sizeof ev)) >= 0) {
             any = true;
             uint32_t rxd0;
             memcpy(&rxd0, ev, 4);
             if (n7 + ne < 6)                                   /* rev252bt: what each rx7 packet is (TX_DONE eid 0x0f?) */
-                IOLog("X9 WIFI WAIT: rx7 len=%d pkt_type=%u eid=0x%02x opt=%02x bytes36=%02x %02x %02x %02x %02x %02x %02x %02x\n",
+                IOLog("PLJ110 WIFI WAIT: rx7 len=%d pkt_type=%u eid=0x%02x opt=%02x bytes36=%02x %02x %02x %02x %02x %02x %02x %02x\n",
                       pn, rxd0 >> 27, ev[36], ev[38], ev[36], ev[37], ev[38], ev[39], ev[40], ev[41], ev[42], ev[43]);
             if ((rxd0 >> 27) == 7 && ev[36] == 0x2d && pn >= 80) {
                 /* rev252bu: UNI_EVENT_ID_STATUS_TO_HOST {4 pad} + UNI_EVENT_TX_DONE tag at 48 (gen4m nic_uni_cmd_event.h).
@@ -2648,7 +2648,7 @@ x9_wait_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t mac[6], uint8_t *out
                 memcpy(&rate, g + 10, 2);
                 memcpy(&delay, g + 20, 4);
                 memcpy(&ts, g + 24, 4);
-                IOLog("X9 WIFI TXDONE: tag=%u pid=0x%02x status=%u (%s) sn=%u widx=%u tx_count=%u rate=0x%04x flag=%02x "
+                IOLog("PLJ110 WIFI TXDONE: tag=%u pid=0x%02x status=%u (%s) sn=%u widx=%u tx_count=%u rate=0x%04x flag=%02x "
                       "rsp_rate=%u rate_idx=%u bw=%u txpwr=%u flush=%u delay_us=%u tsf=%u\n", gtag, g[4], g[5],
                       g[5] < 8 ? res[g[5]] : (g[5] == 33 ? "DROPPED_IN_FW" : (g[5] == 35 ? "INACTIVE_BSS" : "other")),
                       sn, g[8], g[9], rate, g[12], g[14], g[15], g[16], g[17], g[18], delay * 32, ts);
@@ -2657,18 +2657,18 @@ x9_wait_mgmt(plj110_wdma *d, uint8_t subtype, const uint8_t mac[6], uint8_t *out
             }
             if ((rxd0 >> 27) == 7 && (ev[36] == 0x01 || ev[36] == 0x0e || ev[36] == 0x0f)) { ne++; lastEid = ev[36]; continue; }  /* event, not a frame */
             n7++;
-            unsigned o = x9_find_mgmt(ev, (unsigned)pn, subtype, mac);
+            unsigned o = plj110_find_mgmt(ev, (unsigned)pn, subtype, mac);
             if (o) { unsigned l = (unsigned)pn - o; if (l > cap) l = cap; memcpy(out, ev + o, l); return (int)l; }
         }
         if (!any) IOSleep(5);
     }
-    IOLog("X9 WIFI WAIT: subtype %u timed out after %u ms: rx4 packets %u, rx7 frames %u, rx7 events %u (last eid 0x%02x)\n",
+    IOLog("PLJ110 WIFI WAIT: subtype %u timed out after %u ms: rx4 packets %u, rx7 frames %u, rx7 events %u (last eid 0x%02x)\n",
           subtype, ms, n4, n7, ne, lastEid);
     return -1;
 }
 
 static bool
-x9_radio_ch_privilege(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t token)
+plj110_radio_ch_privilege(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t token)
 {
     static uint8_t ev[512];
     uint8_t ch = b->freq_mhz >= 4900 ? (uint8_t)((b->freq_mhz - 5000) / 5) : (uint8_t)((b->freq_mhz - 2407) / 5);
@@ -2690,7 +2690,7 @@ x9_radio_ch_privilege(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t tok
     memcpy(t + 16, &iv, 4);                                   /* u4MaxInterval */
     t[20] = 0xff;                                             /* ucDBDCBand = AUTO */
     int n = plj110_wd_unicmd(d, 0x27, 0x06, pl, sizeof pl, 0x27, ev, sizeof ev, 2000);
-    if (n < 68) { IOLog("X9 WIFI JOIN: no CH grant (event len %d)\n", n); return false; }
+    if (n < 68) { IOLog("PLJ110 WIFI JOIN: no CH grant (event len %d)\n", n); return false; }
     /* Event data at 44 = UNI_EVENT_CNM {4 pad}; tag at 48 = UNI_EVENT_CNM_CH_PRIVILEGE_GRANT {u16 tag, u16 len, bss,
      * token, status, primary ch, sco, band, width, seg1, seg2, req type, dbdc, rsv, u32 interval}. rev252bs and
      * earlier read the padding (ev[46]/ev[47]), so their "status=0 ch=0" said nothing about the grant. */
@@ -2700,19 +2700,19 @@ x9_radio_ch_privilege(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t tok
     memcpy(&glen, g + 2, 2);
     uint32_t giv;
     memcpy(&giv, g + 16, 4);
-    IOLog("X9 WIFI JOIN: CH grant tag=%u len=%u bss=%u token=%u status=%u ch=%u sco=%u band=%u width=%u s1=%u s2=%u "
+    IOLog("PLJ110 WIFI JOIN: CH grant tag=%u len=%u bss=%u token=%u status=%u ch=%u sco=%u band=%u width=%u s1=%u s2=%u "
           "req=%u dbdc=%u interval=%u ms (asked ch=%u band=%u)\n", gtag, glen, g[4], g[5], g[6], g[7], g[8], g[9], g[10],
           g[11], g[12], g[13], g[14], giv, ch, band);
-    x9_join_tgid = g[14] <= 1 ? g[14] : 0;                  /* Android 5 GHz grant: band 1, TXD TGID 1 */
+    plj110_join_tgid = g[14] <= 1 ? g[14] : 0;                  /* Android 5 GHz grant: band 1, TXD TGID 1 */
     if (gtag != 0 || g[6] != 0 || g[7] != ch)                 /* warn only for now: keep the Auth attempt for data */
-        IOLog("X9 WIFI JOIN: CH grant NOT as asked (status/channel/tag); continuing anyway\n");
+        IOLog("PLJ110 WIFI JOIN: CH grant NOT as asked (status/channel/tag); continuing anyway\n");
     return true;
 }
 
 /* Release the channel privilege, as Android after every join attempt (aisFsmReleaseCh -> nicUniCmdChAbortPrivilege:
  * "bss=2,token=3,dbdc=255"). No event is expected. */
 static void
-x9_radio_ch_abort(plj110_wdma *d, uint8_t token)
+plj110_radio_ch_abort(plj110_wdma *d, uint8_t token)
 {
     uint8_t pl[4 + 12] = {};
     uint8_t *t = pl + 4;
@@ -2721,14 +2721,14 @@ x9_radio_ch_abort(plj110_wdma *d, uint8_t token)
     t[5] = token;
     t[6] = 0xff;                                              /* ucDBDCBand AUTO */
     int n = plj110_wd_unicmd(d, 0x27, 0x06, pl, sizeof pl, 0, nullptr, 0, 0);
-    IOLog("X9 WIFI JOIN: CH privilege token %u abort %s\n", token, n == 0 ? "sent" : "not consumed");
+    IOLog("PLJ110 WIFI JOIN: CH privilege token %u abort %s\n", token, n == 0 ? "sent" : "not consumed");
 }
 
 /* AP rate sets from its beacon IEs (Supported Rates 1, Extended 50) as gen4m RATE_SET bits: 1M b0, 2M b1, 5.5M b2,
  * 11M b3, (22M b4, 33M b5 unused), 6M b6 .. 54M b13; basic = rates with the high bit. rev252bs sent basic 0x00ff and
  * desired 0x0fff, which set the PBCC 22M/33M bits and claimed 9M as basic. */
 static void
-x9_ap_rates(const plj110wifi::bss_info *b, uint16_t *op, uint16_t *basic, uint8_t *dtim)
+plj110_ap_rates(const plj110wifi::bss_info *b, uint16_t *op, uint16_t *basic, uint8_t *dtim)
 {
     static const uint8_t unit[14] = { 2, 4, 11, 22, 44, 66, 12, 18, 24, 36, 48, 72, 96, 108 };
     *op = 0; *basic = 0; *dtim = 1;
@@ -2757,7 +2757,7 @@ x9_ap_rates(const plj110wifi::bss_info *b, uint16_t *op, uint16_t *basic, uint8_
  * BSS: BASIC, RLM + PROTECT + IFS_TIME, RATE, SEC, QBSS, MLD. Android sends it before the channel request
  * (ConnState 1, BSSID 0, eBand 1) and after the association (ConnState 0, BSSID = AP, StaRecIdxOfAP = AP widx). */
 static void
-x9_radio_bssinfo(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b, int mode)
+plj110_radio_bssinfo(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b, int mode)
 {
     /* mode 0 pre-join, 1 connected, 2 disconnecting. rev252cm3: Android's disconnect BSSINFO (android-join-2 kmsg
      * 54.2949 nicUpdateBssEx ConnState[1] BSSID[AP], u2StaRecIdxOfAP = the AP's widx) keeps BSSID and StaRecIdxOfAP;
@@ -2769,18 +2769,18 @@ x9_radio_bssinfo(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_inf
     bool g24 = b->freq_mhz < 4900;
     uint16_t op, basic;
     uint8_t dtim;
-    x9_ap_rates(b, &op, &basic, &dtim);
+    plj110_ap_rates(b, &op, &basic, &dtim);
     uint8_t pl[4 + 32 + 16 + 8 + 20 + 16 + 8 + 8 + 20] = {};
     unsigned at = 4;                                           /* ucBssInfoIdx 0 + 3 pad */
     uint8_t *t = pl + at;                                      /* BASIC tag 0, len 32 */
     t[0] = 0; t[2] = 32;
-    t[4] = 1; t[5] = X9_JOIN_OMAC; t[6] = X9_JOIN_OMAC; t[7] = 0xff;   /* active, omac, hw bss, dbdc auto */
+    t[4] = 1; t[5] = PLJ110_JOIN_OMAC; t[6] = PLJ110_JOIN_OMAC; t[7] = 0xff;   /* active, omac, hw bss, dbdc auto */
     uint32_t ct = 65537;                                       /* CONNECTION_INFRA_STA */
     memcpy(t + 8, &ct, 4);
     t[12] = mode == 1 ? 0 : 1;                                 /* MEDIA_STATE_CONNECTED 0 / DISCONNECTED 1 */
     t[13] = 3;                                                 /* WMM set as at activation */
     if (connected) memcpy(t + 14, b->bssid, 6);
-    uint16_t bcmc = 0, bint = b->beacon_int ? b->beacon_int : 100, sta = connected ? X9_JOIN_WIDX : 0xfe;
+    uint16_t bcmc = 0, bint = b->beacon_int ? b->beacon_int : 100, sta = connected ? PLJ110_JOIN_WIDX : 0xfe;
     memcpy(t + 20, &bcmc, 2);
     memcpy(t + 22, &bint, 2);
     t[24] = dtim;
@@ -2814,7 +2814,7 @@ x9_radio_bssinfo(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_inf
     t[0] = 0x10; t[2] = 8;
     /* rev252cm6: Android's RUC-Mobile 802.1X BSSINFO (android-join-2 55.25 pre-join, 55.31 connected) carries
      * AuthMode 6 = WPA2 (7 = WPA2-PSK), EncStatus 6 = ENUM_ENCRYPTION3_ENABLED (CCMP); disconnecting -> 0/1. */
-    if (mode != 2 && plj110wifi::fake::joinSecure) { t[4] = x9_akm_suite == 2 ? 7 : 6; t[5] = 6; }
+    if (mode != 2 && plj110wifi::fake::joinSecure) { t[4] = plj110_akm_suite == 2 ? 7 : 6; t[5] = 6; }
     else { t[4] = 0; t[5] = 1; }
     at += 8;
     t = pl + at;                                               /* QBSS tag 0x0f, len 8: no WMM (assoc has no WMM IE) */
@@ -2827,27 +2827,27 @@ x9_radio_bssinfo(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_inf
     t[12] = 0xff; t[13] = 0xff;
     at += 20;
     int n = plj110_wd_unicmd(d, 0x02, 0x07, pl, at, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI JOIN: BSSINFO %s ch=%u op_rates=%04x basic=%04x dtim=%u bcn=%u slot=%u -> %s\n",
+    IOLog("PLJ110 WIFI JOIN: BSSINFO %s ch=%u op_rates=%04x basic=%04x dtim=%u bcn=%u slot=%u -> %s\n",
           mode == 1 ? "connected" : mode == 2 ? "disconnecting" : "pre-join", ch, op, basic, dtim, bint, slot, n > 0 ? "answered" : "no CMD_RESULT");
 }
 
 /* gen4m nicUniCmdUpdateStaRec (UNI_CMD_ID_STAREC_INFO 0x03) tags for a legacy AP: BASIC, STATE, PHY_INFO, RA,
  * BA_OFFLOAD, UAPSD (HT/VHT/HE skipped: no HT tags sent, the peer is used as 11b/g). */
-static bool x9_starec_live;                                    /* rev252cm3: a STAREC for widx 1 exists in FW */
-static void x9_radio_starec_remove(plj110_wdma *d);
+static bool plj110_starec_live;                                    /* rev252cm3: a STAREC for widx 1 exists in FW */
+static void plj110_radio_starec_remove(plj110_wdma *d);
 static bool
-x9_radio_starec(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t staState, uint16_t aid)
+plj110_radio_starec(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t staState, uint16_t aid)
 {
-    x9_starec_live = true;
+    plj110_starec_live = true;
     static uint8_t ev[512];
     uint8_t rcpi = (uint8_t)((b->signal_dbm + 110) * 2);
     uint16_t op, basic;
     uint8_t dtim;
-    x9_ap_rates(b, &op, &basic, &dtim);
+    plj110_ap_rates(b, &op, &basic, &dtim);
     bool g24 = b->freq_mhz < 4900;
     uint8_t pl[8 + 20 + 16 + 12 + 16 + 16 + 8] = {};
     pl[0] = 0;                                                /* ucBssInfoIdx 0 */
-    pl[1] = X9_JOIN_WIDX;                                     /* ucWlanIdxL (HnVer at 6 = 0) */
+    pl[1] = PLJ110_JOIN_WIDX;                                     /* ucWlanIdxL (HnVer at 6 = 0) */
     unsigned at = 8;
     uint8_t *t = pl + at;                                     /* STAREC_BASIC tag 0 */
     t[0] = 0; t[2] = 20;
@@ -2882,68 +2882,68 @@ x9_radio_starec(plj110_wdma *d, const plj110wifi::bss_info *b, uint8_t staState,
     t[0] = 0x24; t[2] = 8;
     at += 8;
     int n = plj110_wd_unicmd(d, 0x03, 0x07, pl, at, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI JOIN: STAREC state %u aid %u rates %04x basic %04x rcpi %u -> %s\n", staState, aid, op, basic, rcpi,
+    IOLog("PLJ110 WIFI JOIN: STAREC state %u aid %u rates %04x basic %04x rcpi %u -> %s\n", staState, aid, op, basic, rcpi,
           n > 0 ? "answered" : "no CMD_RESULT");
     return true;
 }
 
-static bool x9_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b);
+static bool plj110_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b);
 
 /* rev252ck: DBDC on before a join, as Android is when it joins (android-join-2: cnmUpdateDbdcSetting Enable, 5 GHz
  * grants then name band 1 and the Auth TXD carries TGID 1). gen4m nicUniCmdSetMbmc: UNI_CMD_ID_MBMC 0x28 {4 pad,
  * tag SETTING 0 len 8, ucMbmcEn 1, ucAAModeEn 0, ucRfBand 0 (unused), ucReason 0}. Ours granted 5 GHz on band 0
- * (91-94.txt) with every Auth unACKed. Once per radio bring-up. Boot-arg x9_wifi_dbdc=0 skips. */
+ * (91-94.txt) with every Auth unACKed. Once per radio bring-up. Boot-arg plj110_wifi_dbdc=0 skips. */
 static void
-x9_radio_dbdc(plj110_wdma *d)
+plj110_radio_dbdc(plj110_wdma *d)
 {
     static bool done;
-    if (done || sweet_x9_arg("x9_wifi_dbdc", 1) != 1) return;
+    if (done || plj110_arg("plj110_wifi_dbdc", 1) != 1) return;
     done = true;
     static uint8_t ev[256];
     uint8_t pl[4 + 8] = {};
     pl[4] = 0; pl[6] = 8;                                     /* tag 0, len 8 */
     pl[8] = 1;                                                /* ucMbmcEn */
     int n = plj110_wd_unicmd(d, 0x28, 0x07, pl, sizeof pl, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI DBDC: enable -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n", n > 0 ? "answered" : "NO CMD_RESULT",
+    IOLog("PLJ110 WIFI DBDC: enable -> %s (result %02x %02x %02x %02x %02x %02x %02x %02x)\n", n > 0 ? "answered" : "NO CMD_RESULT",
           n > 0 ? ev[44] : 0, n > 0 ? ev[45] : 0, n > 0 ? ev[46] : 0, n > 0 ? ev[47] : 0, n > 0 ? ev[48] : 0,
           n > 0 ? ev[49] : 0, n > 0 ? ev[50] : 0, n > 0 ? ev[51] : 0);
     IOSleep(20);                                              /* Android waits for the HW switch-done event */
 }
 
 static bool
-x9_radio_join(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b)
+plj110_radio_join(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b)
 {
     const uint8_t *ap = b->bssid;
-    IOLog("X9 WIFI JOIN: '%.*s' %02x:%02x:%02x:%02x:%02x:%02x %u MHz, own (SA/TA, DEVINFO) %02x:%02x:%02x:%02x:%02x:%02x\n",
+    IOLog("PLJ110 WIFI JOIN: '%.*s' %02x:%02x:%02x:%02x:%02x:%02x %u MHz, own (SA/TA, DEVINFO) %02x:%02x:%02x:%02x:%02x:%02x\n",
         b->ssid_len, (const char *)b->ssid, ap[0], ap[1], ap[2], ap[3], ap[4], ap[5], b->freq_mhz,
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     /* rev252cm6: a fresh join starts without stage 2 keys (PSK PMK or the 1X PMK re-arms them). */
-    x9_ptk_ready = x9_gtk_ready = x9_kck_ok = x9_ext_ptk = false;
-    x9_m1_len = 0; x9_gtk_len = 0; x9_gtk_keyid = 0;
-    x9_akm_suite = 0;
+    plj110_ptk_ready = plj110_gtk_ready = plj110_kck_ok = plj110_ext_ptk = false;
+    plj110_m1_len = 0; plj110_gtk_len = 0; plj110_gtk_keyid = 0;
+    plj110_akm_suite = 0;
     /* The pre-join BSSINFO carries the security mode (Android sends AuthMode 6/7 + EncStatus 6 there), so pick the
-     * AKM suite from the AP's RSN IE before it. x9_join_rsn does the same later for the assoc request. */
+     * AKM suite from the AP's RSN IE before it. plj110_join_rsn does the same later for the assoc request. */
     for (unsigned q = 0; q + 2 <= b->ie_len; q += 2u + b->ie[q + 1])
         if (b->ie[q] == 48 && b->ie[q + 1] >= 14 && q + 2u + b->ie[q + 1] <= b->ie_len) {
             unsigned pc = b->ie[q + 8] | b->ie[q + 9] << 8, ao = q + 10 + 4 * pc;
-            if (ao + 6 <= q + 2u + b->ie[q + 1] && (b->ie[ao] | b->ie[ao + 1] << 8) >= 1) x9_akm_suite = b->ie[ao + 5];
+            if (ao + 6 <= q + 2u + b->ie[q + 1] && (b->ie[ao] | b->ie[ao + 1] << 8) >= 1) plj110_akm_suite = b->ie[ao + 5];
             break;
         }
-    x9_radio_dbdc(d);
-    if (x9_starec_live) x9_radio_starec_remove(d);            /* Android pre-join STAREC len 16 (free old) */
-    x9_radio_bssinfo(d, mac, b, 0);                           /* Android: nicUpdateBssEx before the CH request */
-    if (!x9_radio_ch_privilege(d, b, 3)) { x9_radio_ch_abort(d, 3); return false; }
-    bool ok = x9_radio_join_granted(d, mac, b);
-    x9_radio_ch_abort(d, 3);                                  /* Android releases it after success too */
+    plj110_radio_dbdc(d);
+    if (plj110_starec_live) plj110_radio_starec_remove(d);            /* Android pre-join STAREC len 16 (free old) */
+    plj110_radio_bssinfo(d, mac, b, 0);                           /* Android: nicUpdateBssEx before the CH request */
+    if (!plj110_radio_ch_privilege(d, b, 3)) { plj110_radio_ch_abort(d, 3); return false; }
+    bool ok = plj110_radio_join_granted(d, mac, b);
+    plj110_radio_ch_abort(d, 3);                                  /* Android releases it after success too */
     return ok;
 }
 
 static bool
-x9_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b)
+plj110_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bss_info *b)
 {
     static uint8_t rx[512];
     const uint8_t *ap = b->bssid;
-    x9_radio_starec(d, b, 0, 0);                              /* STA_STATE_1 */
+    plj110_radio_starec(d, b, 0, 0);                              /* STA_STATE_1 */
 
     /* Auth frame, open system, transaction 1 */
     uint8_t fr[128];
@@ -2958,14 +2958,14 @@ x9_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bs
     unsigned fl = 24 + 6;
     int n = -1;
     for (unsigned attempt = 1; attempt <= 3 && n < 30; attempt++) {   /* rev252bu: 3 tries -> 3 TX_DONE results */
-        if (!x9_tx_mgmt(d, 0xb, fr, fl)) { IOLog("X9 WIFI JOIN: auth TX stuck\n"); return false; }
-        IOLog("X9 WIFI JOIN: auth attempt %u queued on TX15 (see X9 WIFI TXDONE for the air result)\n", attempt);
-        n = x9_wait_mgmt(d, 0xb, mac, rx, sizeof rx, 600);
+        if (!plj110_tx_mgmt(d, 0xb, fr, fl)) { IOLog("PLJ110 WIFI JOIN: auth TX stuck\n"); return false; }
+        IOLog("PLJ110 WIFI JOIN: auth attempt %u queued on TX15 (see PLJ110 WIFI TXDONE for the air result)\n", attempt);
+        n = plj110_wait_mgmt(d, 0xb, mac, rx, sizeof rx, 600);
     }
-    if (n < 30) { IOLog("X9 WIFI JOIN: no auth response\n"); return false; }
+    if (n < 30) { IOLog("PLJ110 WIFI JOIN: no auth response\n"); return false; }
     uint16_t astatus;
     memcpy(&astatus, rx + 24 + 4, 2);
-    IOLog("X9 WIFI JOIN: auth resp seq=%u status=%u\n", rx[24 + 2], astatus);
+    IOLog("PLJ110 WIFI JOIN: auth resp seq=%u status=%u\n", rx[24 + 2], astatus);
     if (astatus != 0) return false;
 
     /* Assoc request: cap, listen interval, SSID, rates */
@@ -3001,26 +3001,26 @@ x9_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bs
     }
     if (sec) {                                                  /* rev252cm2: RSN element */
         uint8_t rsn[64];
-        unsigned rl = x9_join_rsn(b, rsn);
+        unsigned rl = plj110_join_rsn(b, rsn);
         if (rl && o + rl <= sizeof fr) { memcpy(fr + o, rsn, rl); o += rl; }
-        IOLog("X9 WIFI JOIN: RSN element %u B (%s): AKM %02x-%02x-%02x:%u\n", rl,
+        IOLog("PLJ110 WIFI JOIN: RSN element %u B (%s): AKM %02x-%02x-%02x:%u\n", rl,
             plj110wifi::fake::joinRsnLen ? "from iOS" : "built", rl >= 22 ? rsn[rl - 6] : 0, rl >= 22 ? rsn[rl - 5] : 0,
             rl >= 22 ? rsn[rl - 4] : 0, rl >= 22 ? rsn[rl - 3] : 0);
     }
-    IOLog("X9 WIFI JOIN: assoc request cap %04x listen %u rates from %s, %u B\n", cap, li,
+    IOLog("PLJ110 WIFI JOIN: assoc request cap %04x listen %u rates from %s, %u B\n", cap, li,
           have_rates ? "beacon" : "default", o);
-    if (!x9_tx_mgmt(d, 0x0, fr, o)) { IOLog("X9 WIFI JOIN: assoc TX stuck\n"); return false; }
-    n = x9_wait_mgmt(d, 0x1, mac, rx, sizeof rx, 1500);       /* assoc response subtype 1 */
-    if (n < 6) { IOLog("X9 WIFI JOIN: no assoc response\n"); return false; }
+    if (!plj110_tx_mgmt(d, 0x0, fr, o)) { IOLog("PLJ110 WIFI JOIN: assoc TX stuck\n"); return false; }
+    n = plj110_wait_mgmt(d, 0x1, mac, rx, sizeof rx, 1500);       /* assoc response subtype 1 */
+    if (n < 6) { IOLog("PLJ110 WIFI JOIN: no assoc response\n"); return false; }
     uint16_t sstatus, aid;
     memcpy(&sstatus, rx + 24 + 2, 2);
     memcpy(&aid, rx + 24 + 4, 2);
-    IOLog("X9 WIFI JOIN: assoc resp status=%u aid=%u\n", sstatus, aid & 0x3fff);
+    IOLog("PLJ110 WIFI JOIN: assoc resp status=%u aid=%u\n", sstatus, aid & 0x3fff);
     if (sstatus != 0) return false;
 
-    x9_radio_bssinfo(d, mac, b, 1);                           /* Android aisUpdateBssInfoForJOIN -> nicUpdateBssEx */
-    x9_radio_starec(d, b, 2, (uint16_t)(aid & 0x3fff));       /* STA_STATE_3 = connected */
-    IOLog("X9 WIFI JOIN: '%.*s' CONNECTED\n", b->ssid_len, (const char *)b->ssid);
+    plj110_radio_bssinfo(d, mac, b, 1);                           /* Android aisUpdateBssInfoForJOIN -> nicUpdateBssEx */
+    plj110_radio_starec(d, b, 2, (uint16_t)(aid & 0x3fff));       /* STA_STATE_3 = connected */
+    IOLog("PLJ110 WIFI JOIN: '%.*s' CONNECTED\n", b->ssid_len, (const char *)b->ssid);
     return true;
 }
 
@@ -3031,9 +3031,9 @@ x9_radio_join_granted(plj110_wdma *d, const uint8_t mac[6], const plj110wifi::bs
  * (DW1 b16-20), + HEADER_OFFSET (DW2 b13-15, x2). DW2 b7 HEADER_TRAN: payload already Ethernet II. Otherwise an
  * 802.11 data frame (FromDS) whose LLC/SNAP is stripped here. Packets of another RXD type are searched for a
  * FromDS data header from our BSSID (as the scan path searches for beacons). */
-static unsigned x9_dtx_unkeyed;
-static unsigned x9_dtx, x9_dtx_fail, x9_drx, x9_drx_bad, x9_drx_prot, x9_drx_other, x9_drx_dumps, x9_drx_odumps;
-static uint8_t x9_drx_eth[2048];
+static unsigned plj110_dtx_unkeyed;
+static unsigned plj110_dtx, plj110_dtx_fail, plj110_drx, plj110_drx_bad, plj110_drx_prot, plj110_drx_other, plj110_drx_dumps, plj110_drx_odumps;
+static uint8_t plj110_drx_eth[2048];
 
 /* rev252cm4: one line per IPv4/ARP packet (first 160 each way): DNS, DHCP, TCP flags, ICMP. Diagnoses where the
  * captive-portal probe stops (98.txt: IP fine, no sheet).
@@ -3041,30 +3041,30 @@ static uint8_t x9_drx_eth[2048];
  * never appeared (last TX line 224 s, probe traffic 232 s). ARP now has its own 40-line budget per direction and the
  * IPv4 budget is 400. DNS questions get their QNAME decoded and TCP:80 payloads that start like HTTP get their first
  * bytes printed, so the next run shows whether captive.apple.com is ever asked for and what the hijacked 302 says. */
-static unsigned x9_plog[2], x9_plog_arp[2];
-#define X9_PLOG_IP_MAX   400
-#define X9_PLOG_ARP_MAX  40
+static unsigned plj110_plog[2], plj110_plog_arp[2];
+#define PLJ110_PLOG_IP_MAX   400
+#define PLJ110_PLOG_ARP_MAX  40
 static void
-x9_pkt_log(int rx, const uint8_t *e, unsigned len)
+plj110_pkt_log(int rx, const uint8_t *e, unsigned len)
 {
     if (len < 14) return;
     unsigned et = e[12] << 8 | e[13];
     const uint8_t *ip = e + 14;
     if (et == 0x0806 && len >= 42) {
-        if (x9_plog_arp[rx] >= X9_PLOG_ARP_MAX) return;
-        x9_plog_arp[rx]++;
-        IOLog("X9 WIFI PKT %s: ARP op %u %u.%u.%u.%u -> %u.%u.%u.%u\n", rx ? "RX" : "TX", ip[7], ip[14], ip[15], ip[16],
+        if (plj110_plog_arp[rx] >= PLJ110_PLOG_ARP_MAX) return;
+        plj110_plog_arp[rx]++;
+        IOLog("PLJ110 WIFI PKT %s: ARP op %u %u.%u.%u.%u -> %u.%u.%u.%u\n", rx ? "RX" : "TX", ip[7], ip[14], ip[15], ip[16],
             ip[17], ip[24], ip[25], ip[26], ip[27]);
         return;
     }
     if (et != 0x0800 || len < 34) return;
-    if (x9_plog[rx] >= X9_PLOG_IP_MAX) return;
-    x9_plog[rx]++;
+    if (plj110_plog[rx] >= PLJ110_PLOG_IP_MAX) return;
+    plj110_plog[rx]++;
     unsigned ihl = (ip[0] & 15) * 4, pr = ip[9];
     const uint8_t *l4 = ip + ihl;
     unsigned sp = 0, dp = 0;
     if ((pr == 6 || pr == 17) && 14 + ihl + 4 <= len) { sp = l4[0] << 8 | l4[1]; dp = l4[2] << 8 | l4[3]; }
-    IOLog("X9 WIFI PKT %s: %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u len %u%s%s%s%s\n", rx ? "RX" : "TX",
+    IOLog("PLJ110 WIFI PKT %s: %s %u.%u.%u.%u:%u -> %u.%u.%u.%u:%u len %u%s%s%s%s\n", rx ? "RX" : "TX",
         pr == 6 ? "TCP" : pr == 17 ? "UDP" : pr == 1 ? "ICMP" : "IP", ip[12], ip[13], ip[14], ip[15], sp, ip[16], ip[17],
         ip[18], ip[19], dp, len,
         pr == 6 && 14 + ihl + 14 <= len && (l4[13] & 2) ? " SYN" : "", pr == 6 && 14 + ihl + 14 <= len && (l4[13] & 16) ? " ACK" : "",
@@ -3084,7 +3084,7 @@ x9_pkt_log(int rx, const uint8_t *e, unsigned len)
                 p += lbl;
             }
             name[o] = 0;
-            if (o) IOLog("X9 WIFI DNS %s: %s (%u.%u.%u.%u:%u -> %u.%u.%u.%u:%u)\n", rx ? "RX" : "TX", name, ip[12], ip[13],
+            if (o) IOLog("PLJ110 WIFI DNS %s: %s (%u.%u.%u.%u:%u -> %u.%u.%u.%u:%u)\n", rx ? "RX" : "TX", name, ip[12], ip[13],
                 ip[14], ip[15], sp, ip[16], ip[17], ip[18], ip[19], dp);
         }
     }
@@ -3104,24 +3104,24 @@ x9_pkt_log(int rx, const uint8_t *e, unsigned len)
                     text[o++] = (c == '\n') ? '|' : (c >= 0x20 && c < 0x7f) ? (char)c : '.';
                 }
                 text[o] = 0;
-                IOLog("X9 WIFI HTTP %s: %s\n", rx ? "RX" : "TX", text);
+                IOLog("PLJ110 WIFI HTTP %s: %s\n", rx ? "RX" : "TX", text);
             }
         }
     }
 }
 
 static bool
-x9_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
+plj110_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
 {
-    x9_pkt_log(0, eth, len);
+    plj110_pkt_log(0, eth, len);
     if (len < 14) return false;
     bool eapol = eth[12] == 0x88 && eth[13] == 0x8e;
     bool mc = (eth[0] & 1) != 0;                               /* multicast/broadcast: GTK, BC WTBL entry */
     /* rev252cm6: before the keys only EAPOL leaves; after PTK/GTK everything does (gen4m fgTransmitKeyExist). */
-    if (plj110wifi::fake::joinSecure && !eapol && !(mc ? x9_gtk_ready : x9_ptk_ready)) { x9_dtx_unkeyed++; return false; }
-    bool prot = !eapol && (mc ? x9_gtk_ready : x9_ptk_ready);  /* PF bit; EAPOL never encrypted */
-    if (eapol && len >= 19) IOLog("X9 WIFI EAPOL: TX type %u len %u%s\n", eth[15], len, eth[15] == 3 ? " (key)" : "");
-    uint8_t *b = d->va + X9_B_FW;
+    if (plj110wifi::fake::joinSecure && !eapol && !(mc ? plj110_gtk_ready : plj110_ptk_ready)) { plj110_dtx_unkeyed++; return false; }
+    bool prot = !eapol && (mc ? plj110_gtk_ready : plj110_ptk_ready);  /* PF bit; EAPOL never encrypted */
+    if (eapol && len >= 19) IOLog("PLJ110 WIFI EAPOL: TX type %u len %u%s\n", eth[15], len, eth[15] == 3 ? " (key)" : "");
+    uint8_t *b = d->va + PLJ110_B_FW;
     uint8_t *f = b + 32;
     unsigned pl = len - 14;
     static const uint8_t snap[6] = { 0xaa, 0xaa, 0x03, 0x00, 0x00, 0x00 };
@@ -3137,8 +3137,8 @@ x9_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const u
     unsigned total = 32 + flen;
     uint32_t dw[8] = {};
     dw[0] = (total & 0xffff) | ((((16u + 24u + 6u) >> 1) & 0x7f) << 16) | (2u << 23) | (16u << 25);
-    dw[1] = ((mc ? 0u : X9_JOIN_WIDX) & 0xfff) | ((uint32_t)(x9_join_tgid & 3) << 12) | (2u << 14) | ((24u >> 1) << 16)
-        | (0u << 21) | (X9_JOIN_OMAC << 25) | (1u << 31);      /* TID 0, fixed rate; BC widx for multicast */
+    dw[1] = ((mc ? 0u : PLJ110_JOIN_WIDX) & 0xfff) | ((uint32_t)(plj110_join_tgid & 3) << 12) | (2u << 14) | ((24u >> 1) << 16)
+        | (0u << 21) | (PLJ110_JOIN_OMAC << 25) | (1u << 31);      /* TID 0, fixed rate; BC widx for multicast */
     dw[2] = 0u | (2u << 4) | (0x7fu << 16);                    /* subtype 0, type DATA, life-time max */
     /* DW3: rev252cm6 PROTECTED_FRAME b1 (nic_connac3x_tx.h CONNAC3X_TX_DESC_PROTECTED_FRAME, gen4m sets it from
      * MSDU_OPT_PROTECTED_FRAME when the peer key exists), BMC b4 + NO_ACK b0 for multicast
@@ -3147,10 +3147,10 @@ x9_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const u
     dw[5] = 0;                                                 /* no TX status for data */
     dw[6] = (1u << 10) | (1u << 2) | (1u << 3) | (1u << 16) | (8u << 22);
     memcpy(b, dw, 32);
-    bool ok = plj110_wd_tx(d, 15, X9_B_FW, total);
-    if (ok) x9_dtx++; else x9_dtx_fail++;
-    if (x9_dtx + x9_dtx_fail <= 6) {
-        IOLog("X9 WIFI DATA: TX %s len %u to %02x:%02x:%02x:%02x:%02x:%02x type %02x%02x\n", ok ? "ok" : "FAILED", len,
+    bool ok = plj110_wd_tx(d, 15, PLJ110_B_FW, total);
+    if (ok) plj110_dtx++; else plj110_dtx_fail++;
+    if (plj110_dtx + plj110_dtx_fail <= 6) {
+        IOLog("PLJ110 WIFI DATA: TX %s len %u to %02x:%02x:%02x:%02x:%02x:%02x type %02x%02x\n", ok ? "ok" : "FAILED", len,
             eth[0], eth[1], eth[2], eth[3], eth[4], eth[5], eth[12], eth[13]);
     }
     return ok;
@@ -3161,7 +3161,7 @@ x9_tx_data(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const u
  * second BSS, but only while an ROC window is open -- the ROC line sets
  * plj110_awdl_window_open/plj110_awdl_tgid from its grant; plj110_awdl_tx_now=1 is
  * the single-channel probe override. RX: decapsulate peer MPDUs found
- * in any RX packet (x9_scan_take paths + connected RX7) and inject the
+ * in any RX packet (plj110_scan_take paths + connected RX7) and inject the
  * Ethernet/IPv6 frame into awdl0; learn peer MAC<->IPv6 bindings.
  * Unicast TX still uses the BSS broadcast WTBL entry (bcWidx) until a
  * per-peer STAREC line lands -- logged, not hidden. */
@@ -3172,18 +3172,18 @@ static uint8_t plj110_awdl_tgid;
 static unsigned plj110_awdld_tx_logs, plj110_awdld_rx_logs, plj110_awdld_gate_logs;
 
 static bool
-x9_tx_awdl_data(plj110_wdma *d, const uint8_t *eth, unsigned len)
+plj110_tx_awdl_data(plj110_wdma *d, const uint8_t *eth, unsigned len)
 {
     static uint8_t mpdu[PLJ110_AWDLD_HDR_LEN + 8 + PLJ110_AWDLD_MTU];
     unsigned ml = plj110_awdld_encap(eth, len, plj110wifi::gAwdlMac, mpdu, sizeof mpdu);
     if (!ml) { plj110_awdld_c.tx_drop_bad++; return false; }
-    uint8_t *b = d->va + X9_B_FW;
+    uint8_t *b = d->va + PLJ110_B_FW;
     memcpy(b + 32, mpdu, ml);
     uint32_t dw[8];
     plj110_awdld_txd(dw, ml, plj110_awdld_tid(eth, len), (eth[0] & 1) != 0,
                  plj110_awdl_bc_widx, plj110_awdl_tgid, plj110_awdl_omac);
     memcpy(b, dw, 32);
-    bool ok = plj110_wd_tx(d, 15, X9_B_FW, 32 + ml);
+    bool ok = plj110_wd_tx(d, 15, PLJ110_B_FW, 32 + ml);
     if (ok) {
         plj110_awdld_c.tx_sent++;
         plj110wifi::gAwdlTxFrames++;
@@ -3191,7 +3191,7 @@ x9_tx_awdl_data(plj110_wdma *d, const uint8_t *eth, unsigned len)
         if (p) p->tx++;
     }
     if (plj110_awdld_tx_logs++ < 8)
-        IOLog("X9 AWDL DATA: TX %s len %u to %02x:%02x:%02x:%02x:%02x:%02x nh %u tid %u widx %u tgid %u\n",
+        IOLog("PLJ110 AWDL DATA: TX %s len %u to %02x:%02x:%02x:%02x:%02x:%02x nh %u tid %u widx %u tgid %u\n",
               ok ? "queued-to-fw" : "FAILED", len, eth[0], eth[1], eth[2], eth[3], eth[4], eth[5],
               len >= 14 + 7 ? eth[14 + 6] : 0, plj110_awdld_tid(eth, len), plj110_awdl_bc_widx, plj110_awdl_tgid);
     return ok;
@@ -3203,7 +3203,7 @@ plj110_awdl_data_drain(plj110_wdma *d)
     using namespace plj110wifi::fake;
     if (!plj110wifi::awdl_enabled() || !lock) return;
     bool gate = plj110_awdl_bss_active &&
-                (plj110_awdl_window_open || sweet_x9_arg("plj110_awdl_tx_now", 0) == 1);
+                (plj110_awdl_window_open || plj110_arg("plj110_awdl_tx_now", 0) == 1);
     static uint8_t frame[AWDL_TXQ_MAX];
     for (unsigned k = 0; k < 16; k++) {
         unsigned fl = 0;
@@ -3211,7 +3211,7 @@ plj110_awdl_data_drain(plj110_wdma *d)
         IOLockLock(lock);
         if (awdl_txq_head != awdl_txq_tail) {
             queued = true;
-            if (x9_ms_since(awdl_txq_at[awdl_txq_tail]) > 2000) {
+            if (plj110_ms_since(awdl_txq_at[awdl_txq_tail]) > 2000) {
                 expired = true;
                 awdl_txq_tail = (awdl_txq_tail + 1) % AWDL_TXQ_N;
             } else if (gate) {
@@ -3225,37 +3225,37 @@ plj110_awdl_data_drain(plj110_wdma *d)
         if (!queued) break;
         if (!fl) {   /* head frame is fresh but the window is closed */
             if (plj110_awdld_gate_logs++ < 4)
-                IOLog("X9 AWDL DATA: tx queued, ROC window closed (bss_active=%d); holding, expires in 2 s\n",
+                IOLog("PLJ110 AWDL DATA: tx queued, ROC window closed (bss_active=%d); holding, expires in 2 s\n",
                       plj110_awdl_bss_active ? 1 : 0);
             break;
         }
-        x9_tx_awdl_data(d, frame, fl);
+        plj110_tx_awdl_data(d, frame, fl);
     }
 }
 
 /* Deliver one validated Ethernet/IPv6 peer frame into awdl0. */
 static void
-x9_rx_awdl_eth(const uint8_t *eth, unsigned len)
+plj110_rx_awdl_eth(const uint8_t *eth, unsigned len)
 {
     plj110_awdld_c.rx_frames++;
     if (eth[0] & 1) plj110_awdld_c.rx_mcast++;
-    plj110_awdld_peer_learn(&plj110_awdld_peer_tab, eth, len, x9_ms_since(0));
+    plj110_awdld_peer_learn(&plj110_awdld_peer_tab, eth, len, plj110_ms_since(0));
     if (plj110_awdld_rx_logs++ < 8)
-        IOLog("X9 AWDL DATA: RX len %u from %02x:%02x:%02x:%02x:%02x:%02x nh %u peers %u -> awdl0\n",
+        IOLog("PLJ110 AWDL DATA: RX len %u from %02x:%02x:%02x:%02x:%02x:%02x nh %u peers %u -> awdl0\n",
               len, eth[6], eth[7], eth[8], eth[9], eth[10], eth[11],
               len >= 14 + 7 ? eth[14 + 6] : 0,
-              plj110_awdld_peer_count(&plj110_awdld_peer_tab, x9_ms_since(0), 60000));
+              plj110_awdld_peer_count(&plj110_awdld_peer_tab, plj110_ms_since(0), 60000));
     plj110wifi::awdl_rx_inject(eth, len);
 }
 
 static bool
-x9_rx_awdl_data(const uint8_t *p, unsigned n)
+plj110_rx_awdl_data(const uint8_t *p, unsigned n)
 {
     if (!plj110wifi::awdl_enabled()) return false;
     static uint8_t eth[PLJ110_AWDLD_ETH_MAX];
     unsigned el = plj110_awdld_find_rx(p, n, plj110wifi::gAwdlMac, eth, sizeof eth);
     if (!el) return false;
-    x9_rx_awdl_eth(eth, el);
+    plj110_rx_awdl_eth(eth, el);
     return true;
 }
 
@@ -3269,7 +3269,7 @@ x9_rx_awdl_data(const uint8_t *p, unsigned n)
  * (wpa_supplicant wpa_eapol_key_mic). GTK KDE 00-0F-AC-01: info byte bits0-1 KeyID, bit2 Tx (wpa.c gd.keyidx/gd.tx);
  * AES Key Wrap (RFC 3394) unwrapped with the KEK when the Secure bit is set. Key install mirrors gen4m
  * wlanSetAddKeyImpl -> nicUniCmdInstallKey (UNI_CMD_STAREC_INSTALL_KEY3 tag 0x27, 68 B): pairwise widx = the AP
- * STAREC (X9_JOIN_WIDX), group widx = 0 = the BSSINFO u2BcMcWlanidx BC entry. */
+ * STAREC (PLJ110_JOIN_WIDX), group widx = 0 = the BSSINFO u2BcMcWlanidx BC entry. */
 /* These headers have no __cplusplus guards: without extern "C" the C++ TU
  * mangles the references and the link fails against the C-built corecrypto
  * objects (ccrypto.o / cchmac.o). */
@@ -3283,7 +3283,7 @@ extern "C" {
 
 /* PRF with HMAC-SHA1 (802.11i H.4): R_i = HMAC(key, label || 0 || data || i), concatenated then truncated. */
 static void
-x9_prf512(const uint8_t key[32], const char *label, const uint8_t *data, unsigned dlen, uint8_t out[64])
+plj110_prf512(const uint8_t key[32], const char *label, const uint8_t *data, unsigned dlen, uint8_t out[64])
 {
     unsigned ll = strlen(label);
     uint8_t buf[64 + 128];
@@ -3301,7 +3301,7 @@ x9_prf512(const uint8_t key[32], const char *label, const uint8_t *data, unsigne
 /* EAPOL-Key MIC: version 1 = HMAC-MD5-128 (corecrypto here has no MD5: logged unsupported), version 2+ =
  * HMAC-SHA1-128 (first 16 bytes). RUC-Mobile uses version 2 (android-join-2 KeyInfo 0x...8a/0x...0a/0x...ca). */
 static void
-x9_eapol_mic(const uint8_t *kck, unsigned klen, unsigned ver, const uint8_t *body, unsigned blen, uint8_t mic[16])
+plj110_eapol_mic(const uint8_t *kck, unsigned klen, unsigned ver, const uint8_t *body, unsigned blen, uint8_t mic[16])
 {
     uint8_t hash[64];
     const struct ccdigest_info *di = ccsha1_di();
@@ -3313,7 +3313,7 @@ x9_eapol_mic(const uint8_t *kck, unsigned klen, unsigned ver, const uint8_t *bod
  * The kernel's corecrypto links CBC only (ccrypto.o: ccaes_cbc_*), no ECB: one ECB block = one CBC block with a
  * zero IV (P = D(C) xor IV). */
 static bool
-x9_aes_dec_block(const uint8_t kek[16], const uint8_t in[16], uint8_t out[16])
+plj110_aes_dec_block(const uint8_t kek[16], const uint8_t in[16], uint8_t out[16])
 {
     const ccmode_cbc *dec = ccaes_cbc_decrypt_mode();
     cccbc_ctx_decl(dec->size, ctx);
@@ -3325,7 +3325,7 @@ x9_aes_dec_block(const uint8_t kek[16], const uint8_t in[16], uint8_t out[16])
     return ok;
 }
 static unsigned
-x9_key_unwrap(const uint8_t kek[16], const uint8_t *in, unsigned inlen, uint8_t *out)
+plj110_key_unwrap(const uint8_t kek[16], const uint8_t *in, unsigned inlen, uint8_t *out)
 {
     if (inlen < 24 || inlen % 8 || inlen > 40) return 0;       /* 16, 24 or 32 B key */
     unsigned n = inlen / 8 - 1;
@@ -3338,7 +3338,7 @@ x9_key_unwrap(const uint8_t kek[16], const uint8_t *in, unsigned inlen, uint8_t 
             uint8_t b[16];
             for (unsigned k = 0; k < 8; k++) b[k] = a[k] ^ (uint8_t)(t >> (56 - 8 * k));
             memcpy(b + 8, r[i - 1], 8);
-            if (!x9_aes_dec_block(kek, b, b)) return 0;
+            if (!plj110_aes_dec_block(kek, b, b)) return 0;
             memcpy(a, b, 8);
             memcpy(r[i - 1], b + 8, 8);
         }
@@ -3351,7 +3351,7 @@ x9_key_unwrap(const uint8_t kek[16], const uint8_t *in, unsigned inlen, uint8_t 
 
 /* gen4m nicUniCmdInstallKey: UNI_CMD_STAREC {bss 0, widxL} + tag 0x27 (68 B). */
 static bool
-x9_radio_install_key(plj110_wdma *d, bool pairwise, const uint8_t *peer, uint8_t widx, uint8_t keyid, const uint8_t *key,
+plj110_radio_install_key(plj110_wdma *d, bool pairwise, const uint8_t *peer, uint8_t widx, uint8_t keyid, const uint8_t *key,
     unsigned keylen, const uint8_t *rsc)
 {
     static uint8_t ev[256];
@@ -3376,14 +3376,14 @@ x9_radio_install_key(plj110_wdma *d, bool pairwise, const uint8_t *peer, uint8_t
     memcpy(t + 20, key, keylen > 32 ? 32 : keylen);
     if (rsc) memcpy(t + 52, rsc, 8);
     int n = plj110_wd_unicmd(d, 0x03, 0x07, pl, sizeof pl, 0x01, ev, sizeof ev, 1000);
-    IOLog("X9 WIFI KEY: install %s widx %u keyid %u len %u -> %s\n", pairwise ? "PTK" : "GTK", widx, keyid, keylen,
+    IOLog("PLJ110 WIFI KEY: install %s widx %u keyid %u len %u -> %s\n", pairwise ? "PTK" : "GTK", widx, keyid, keylen,
         n > 0 ? "answered" : "NO CMD_RESULT");
     return n > 0;
 }
 
 /* Build an EAPOL-Key body: descriptor 2, KeyInfo, lengths, replay, nonce, RSC, zero MIC, key data. */
 static unsigned
-x9_eapol_key_body(uint8_t *body, uint16_t keyinfo, uint16_t keylen16, const uint8_t *replay, const uint8_t *nonce,
+plj110_eapol_key_body(uint8_t *body, uint16_t keyinfo, uint16_t keylen16, const uint8_t *replay, const uint8_t *nonce,
     const uint8_t *rsc, const uint8_t *keydata, unsigned kdlen)
 {
     memset(body, 0, 95 + kdlen);
@@ -3399,7 +3399,7 @@ x9_eapol_key_body(uint8_t *body, uint16_t keyinfo, uint16_t keylen16, const uint
 }
 
 static bool
-x9_tx_eapol(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], uint8_t eapover, const uint8_t *body, unsigned blen)
+plj110_tx_eapol(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], uint8_t eapover, const uint8_t *body, unsigned blen)
 {
     uint8_t eth[128];
     if (blen > sizeof eth - 18) return false;
@@ -3409,30 +3409,30 @@ x9_tx_eapol(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], uint8_
     eth[14] = eapover; eth[15] = 3;                            /* EAPOL-Key */
     memcpy(eth + 16, &blen, 2);
     memcpy(eth + 18, body, blen);
-    return x9_tx_data(d, mac, bssid, eth, 18u + blen);
+    return plj110_tx_data(d, mac, bssid, eth, 18u + blen);
 }
 
 /* PTK from the PMK; KCK/KEK/TK split (CCMP-128). */
 static void
-x9_derive_ptk(const uint8_t mac[6], const uint8_t bssid[6])
+plj110_derive_ptk(const uint8_t mac[6], const uint8_t bssid[6])
 {
     using namespace plj110wifi::fake;
     uint8_t data[6 + 6 + 32 + 32], *o = data;
     if (memcmp(bssid, mac, 6) < 0) { memcpy(o, bssid, 6); memcpy(o + 6, mac, 6); }
     else { memcpy(o, mac, 6); memcpy(o + 6, bssid, 6); }
     o += 12;
-    if (memcmp(x9_anonce, x9_snonce, 32) < 0) { memcpy(o, x9_anonce, 32); memcpy(o + 32, x9_snonce, 32); }
-    else { memcpy(o, x9_snonce, 32); memcpy(o + 32, x9_anonce, 32); }
+    if (memcmp(plj110_anonce, plj110_snonce, 32) < 0) { memcpy(o, plj110_anonce, 32); memcpy(o + 32, plj110_snonce, 32); }
+    else { memcpy(o, plj110_snonce, 32); memcpy(o + 32, plj110_anonce, 32); }
     uint8_t ptk[64];
-    x9_prf512(pmk, "Pairwise key expansion", data, sizeof data, ptk);
-    memcpy(x9_kck, ptk, 16);
-    memcpy(x9_kek, ptk + 16, 16);
-    memcpy(x9_tk, ptk + 32, 16);
-    x9_kck_ok = true;
+    plj110_prf512(pmk, "Pairwise key expansion", data, sizeof data, ptk);
+    memcpy(plj110_kck, ptk, 16);
+    memcpy(plj110_kek, ptk + 16, 16);
+    memcpy(plj110_tk, ptk + 32, 16);
+    plj110_kck_ok = true;
 }
 
 /* EAPOL-Key frame fields inside an Ethernet frame. */
-struct x9_keyframe {
+struct plj110_keyframe {
     uint16_t keyinfo, keylen16, kdlen;
     const uint8_t *replay, *nonce, *rsc, *mic, *keydata;
     uint8_t *body;                                             /* points into the Ethernet frame */
@@ -3441,7 +3441,7 @@ struct x9_keyframe {
 };
 
 static bool
-x9_key_parse(const uint8_t *eth, unsigned len, x9_keyframe *kf)
+plj110_key_parse(const uint8_t *eth, unsigned len, plj110_keyframe *kf)
 {
     memset(kf, 0, sizeof *kf);
     if (len < 18 + 95) return false;
@@ -3466,19 +3466,19 @@ x9_key_parse(const uint8_t *eth, unsigned len, x9_keyframe *kf)
 
 /* Verify the MIC of a received key frame (kck required). */
 static bool
-x9_key_mic_ok(x9_keyframe *kf, const uint8_t *kck)
+plj110_key_mic_ok(plj110_keyframe *kf, const uint8_t *kck)
 {
     uint8_t zero[16], mic[16];
     memcpy(zero, kf->mic, 16);
     memset(kf->body + 77, 0, 16);
-    x9_eapol_mic(kck, 16, kf->keyinfo & 3, kf->body, kf->blen, mic);
+    plj110_eapol_mic(kck, 16, kf->keyinfo & 3, kf->body, kf->blen, mic);
     memcpy(kf->body + 77, zero, 16);
     return !memcmp(mic, kf->mic, 16);
 }
 
 /* Parse the GTK KDE (00-0F-AC-01) out of the key data; unwraps when secure. Returns the GTK length or 0. */
 static unsigned
-x9_parse_gtk(const x9_keyframe *kf, bool secure, uint8_t *gtk, unsigned cap, uint8_t *keyid)
+plj110_parse_gtk(const plj110_keyframe *kf, bool secure, uint8_t *gtk, unsigned cap, uint8_t *keyid)
 {
     if (!kf->kdlen) return 0;
     const uint8_t *kd = kf->keydata;
@@ -3491,8 +3491,8 @@ x9_parse_gtk(const x9_keyframe *kf, bool secure, uint8_t *gtk, unsigned cap, uin
             unsigned gl = l - 5;
             *keyid = g[0] & 0x3;
             if (secure && gl >= 24 && gl <= 40) {
-                unsigned n = x9_key_unwrap(x9_kek, g + 1, gl, gtk);
-                if (!n || n > cap) { IOLog("X9 WIFI KEY: GTK unwrap FAILED (wrapped %u)\n", gl); return 0; }
+                unsigned n = plj110_key_unwrap(plj110_kek, g + 1, gl, gtk);
+                if (!n || n > cap) { IOLog("PLJ110 WIFI KEY: GTK unwrap FAILED (wrapped %u)\n", gl); return 0; }
                 return n;
             }
             if (gl <= cap) { memcpy(gtk, g + 1, gl); return gl; }
@@ -3505,51 +3505,51 @@ x9_parse_gtk(const x9_keyframe *kf, bool secure, uint8_t *gtk, unsigned cap, uin
 
 /* M1 -> SNonce + PTK + M2. */
 static void
-x9_4wh_m2(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6])
+plj110_4wh_m2(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6])
 {
     using namespace plj110wifi::fake;
-    x9_keyframe kf;
-    if (!x9_key_parse(x9_m1, x9_m1_len, &kf)) { x9_m1_len = 0; return; }
-    if (!pmkSet) { IOLog("X9 WIFI KEY: M1 held, PMK not set yet (1X EAP pending)\n"); return; }
-    memcpy(x9_anonce, kf.nonce, 32);
-    read_random(x9_snonce, sizeof x9_snonce);
-    x9_derive_ptk(mac, bssid);
+    plj110_keyframe kf;
+    if (!plj110_key_parse(plj110_m1, plj110_m1_len, &kf)) { plj110_m1_len = 0; return; }
+    if (!pmkSet) { IOLog("PLJ110 WIFI KEY: M1 held, PMK not set yet (1X EAP pending)\n"); return; }
+    memcpy(plj110_anonce, kf.nonce, 32);
+    read_random(plj110_snonce, sizeof plj110_snonce);
+    plj110_derive_ptk(mac, bssid);
     uint16_t ki = (uint16_t)((kf.keyinfo & 3) | 0x100 | 0x08); /* version | MIC | pairwise */
     uint8_t body[96];
-    unsigned bl = x9_eapol_key_body(body, ki, 0, kf.replay, x9_snonce, NULL, NULL, 0);
-    x9_eapol_mic(x9_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
-    bool ok = x9_tx_eapol(d, mac, bssid, kf.ver, body, bl);
-    IOLog("X9 WIFI KEY: M1 -> PTK (KCK/KEK/TK 16/16/16), M2 keyinfo %04x -> %s\n", ki, ok ? "sent" : "SEND FAILED");
+    unsigned bl = plj110_eapol_key_body(body, ki, 0, kf.replay, plj110_snonce, NULL, NULL, 0);
+    plj110_eapol_mic(plj110_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
+    bool ok = plj110_tx_eapol(d, mac, bssid, kf.ver, body, bl);
+    IOLog("PLJ110 WIFI KEY: M1 -> PTK (KCK/KEK/TK 16/16/16), M2 keyinfo %04x -> %s\n", ki, ok ? "sent" : "SEND FAILED");
 }
 
 /* M3 -> verify, install PTK + GTK, M4. */
 static void
-x9_4wh_m3(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
+plj110_4wh_m3(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
 {
     using namespace plj110wifi::fake;
-    x9_keyframe kf;
-    if (!x9_key_parse(eth, len, &kf)) return;
-    if (!x9_key_mic_ok(&kf, x9_kck)) { IOLog("X9 WIFI KEY: M3 MIC BAD\n"); return; }
-    IOLog("X9 WIFI KEY: M3 ok (keyinfo %04x, %u B key data)\n", kf.keyinfo, kf.kdlen);
-    if (!x9_radio_install_key(d, true, bssid, X9_JOIN_WIDX, 0, x9_tk, 16, NULL)) return;
-    x9_ptk_ready = true;
-    if (!x9_ext_ptk) {                                         /* ext PTK: userspace sends its own M4 */
+    plj110_keyframe kf;
+    if (!plj110_key_parse(eth, len, &kf)) return;
+    if (!plj110_key_mic_ok(&kf, plj110_kck)) { IOLog("PLJ110 WIFI KEY: M3 MIC BAD\n"); return; }
+    IOLog("PLJ110 WIFI KEY: M3 ok (keyinfo %04x, %u B key data)\n", kf.keyinfo, kf.kdlen);
+    if (!plj110_radio_install_key(d, true, bssid, PLJ110_JOIN_WIDX, 0, plj110_tk, 16, NULL)) return;
+    plj110_ptk_ready = true;
+    if (!plj110_ext_ptk) {                                         /* ext PTK: userspace sends its own M4 */
         uint16_t ki = (uint16_t)((kf.keyinfo & 3) | 0x100 | 0x08 | 0x200);   /* + Secure, like Android M4 0x030a */
         uint8_t body[96];
-        unsigned bl = x9_eapol_key_body(body, ki, 0, kf.replay, NULL, NULL, NULL, 0);
-        x9_eapol_mic(x9_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
-        bool ok = x9_tx_eapol(d, mac, bssid, kf.ver, body, bl);
-        IOLog("X9 WIFI KEY: M4 keyinfo %04x -> %s; unicast data %s\n", ki, ok ? "sent" : "SEND FAILED",
-            x9_ptk_ready ? "PROTECTED" : "open");
-    } else IOLog("X9 WIFI KEY: PTK installed (userspace PTK); unicast data PROTECTED\n");
+        unsigned bl = plj110_eapol_key_body(body, ki, 0, kf.replay, NULL, NULL, NULL, 0);
+        plj110_eapol_mic(plj110_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
+        bool ok = plj110_tx_eapol(d, mac, bssid, kf.ver, body, bl);
+        IOLog("PLJ110 WIFI KEY: M4 keyinfo %04x -> %s; unicast data %s\n", ki, ok ? "sent" : "SEND FAILED",
+            plj110_ptk_ready ? "PROTECTED" : "open");
+    } else IOLog("PLJ110 WIFI KEY: PTK installed (userspace PTK); unicast data PROTECTED\n");
     if (kf.kdlen) {                                            /* GTK from M3 (Secure set) */
         uint8_t kid = 0;
-        unsigned gl = x9_parse_gtk(&kf, (kf.keyinfo & 0x200) != 0, x9_gtk, sizeof x9_gtk, &kid);
+        unsigned gl = plj110_parse_gtk(&kf, (kf.keyinfo & 0x200) != 0, plj110_gtk, sizeof plj110_gtk, &kid);
         if (gl) {
-            x9_gtk_len = gl; x9_gtk_keyid = kid;
-            if (x9_radio_install_key(d, false, bssid, 0, kid, x9_gtk, gl, kf.rsc)) {
-                x9_gtk_ready = true;
-                IOLog("X9 WIFI KEY: GTK %u B keyid %u installed (BC entry), broadcasts protected\n", gl, kid);
+            plj110_gtk_len = gl; plj110_gtk_keyid = kid;
+            if (plj110_radio_install_key(d, false, bssid, 0, kid, plj110_gtk, gl, kf.rsc)) {
+                plj110_gtk_ready = true;
+                IOLog("PLJ110 WIFI KEY: GTK %u B keyid %u installed (BC entry), broadcasts protected\n", gl, kid);
             }
         }
     }
@@ -3557,95 +3557,95 @@ x9_4wh_m3(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const ui
 
 /* GTK rekey M1 -> install + GTK M2. */
 static void
-x9_gtk_m1(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
+plj110_gtk_m1(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
 {
-    x9_keyframe kf;
-    if (!x9_key_parse(eth, len, &kf)) return;
-    if (!x9_key_mic_ok(&kf, x9_kck)) { IOLog("X9 WIFI KEY: GTK M1 MIC BAD\n"); return; }
+    plj110_keyframe kf;
+    if (!plj110_key_parse(eth, len, &kf)) return;
+    if (!plj110_key_mic_ok(&kf, plj110_kck)) { IOLog("PLJ110 WIFI KEY: GTK M1 MIC BAD\n"); return; }
     uint8_t kid = 0;
-    unsigned gl = x9_parse_gtk(&kf, (kf.keyinfo & 0x200) != 0, x9_gtk, sizeof x9_gtk, &kid);
-    if (!gl) { IOLog("X9 WIFI KEY: GTK M1 without a usable GTK KDE\n"); return; }
-    x9_gtk_len = gl; x9_gtk_keyid = kid;
-    if (!x9_radio_install_key(d, false, bssid, 0, kid, x9_gtk, gl, kf.rsc)) return;
-    x9_gtk_ready = true;
-    if (x9_ext_ptk) { IOLog("X9 WIFI KEY: rekey GTK installed (userspace PTK)\n"); return; }
+    unsigned gl = plj110_parse_gtk(&kf, (kf.keyinfo & 0x200) != 0, plj110_gtk, sizeof plj110_gtk, &kid);
+    if (!gl) { IOLog("PLJ110 WIFI KEY: GTK M1 without a usable GTK KDE\n"); return; }
+    plj110_gtk_len = gl; plj110_gtk_keyid = kid;
+    if (!plj110_radio_install_key(d, false, bssid, 0, kid, plj110_gtk, gl, kf.rsc)) return;
+    plj110_gtk_ready = true;
+    if (plj110_ext_ptk) { IOLog("PLJ110 WIFI KEY: rekey GTK installed (userspace PTK)\n"); return; }
     uint16_t ki = (uint16_t)((kf.keyinfo & 3) | 0x100 | 0x200);          /* Android GTK M2 0x0302 */
     uint8_t body[96];
-    unsigned bl = x9_eapol_key_body(body, ki, 0, kf.replay, NULL, NULL, NULL, 0);
-    x9_eapol_mic(x9_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
-    bool ok = x9_tx_eapol(d, mac, bssid, kf.ver, body, bl);
-    IOLog("X9 WIFI KEY: rekey GTK %u B keyid %u, GTK M2 keyinfo %04x -> %s\n", gl, kid, ki, ok ? "sent" : "SEND FAILED");
+    unsigned bl = plj110_eapol_key_body(body, ki, 0, kf.replay, NULL, NULL, NULL, 0);
+    plj110_eapol_mic(plj110_kck, 16, kf.keyinfo & 3, body, bl, body + 77);
+    bool ok = plj110_tx_eapol(d, mac, bssid, kf.ver, body, bl);
+    IOLog("PLJ110 WIFI KEY: rekey GTK %u B keyid %u, GTK M2 keyinfo %04x -> %s\n", gl, kid, ki, ok ? "sent" : "SEND FAILED");
 }
 
 /* EAPOL-Key frames from the AP, intercepted in the radio thread (RX4/RX7). Returns true when consumed here;
  * false = hand the frame to the network stack (ext-PTK mode: userspace runs the handshake). */
 static bool
-x9_rx_eapol_key(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
+plj110_rx_eapol_key(plj110_wdma *d, const uint8_t mac[6], const uint8_t bssid[6], const uint8_t *eth, unsigned len)
 {
     using namespace plj110wifi::fake;
     if (len < 20) return true;
     uint16_t keyinfo;
     memcpy(&keyinfo, eth + 18 + 1, 2);
-    if ((keyinfo & 3) == 1) IOLog("X9 WIFI KEY: AP uses MIC version 1 (HMAC-MD5); this build only does SHA1\n");
+    if ((keyinfo & 3) == 1) IOLog("PLJ110 WIFI KEY: AP uses MIC version 1 (HMAC-MD5); this build only does SHA1\n");
     bool ack = keyinfo & 0x80, pair = keyinfo & 0x08, mic = keyinfo & 0x100, secure = keyinfo & 0x200;
     if (ack && pair && !mic && !secure) {                      /* M1 */
-        if (len > sizeof x9_m1) return true;
-        memcpy(x9_m1, eth, len); x9_m1_len = len;
-        if (x9_ext_ptk) return false;                          /* userspace drives the handshake: forward M1 */
-        if (status.state == plj110wifi::STA_UP) x9_4wh_m2(d, mac, bssid);
-        else IOLog("X9 WIFI KEY: M1 stored (%u B), not associated yet\n", len);
+        if (len > sizeof plj110_m1) return true;
+        memcpy(plj110_m1, eth, len); plj110_m1_len = len;
+        if (plj110_ext_ptk) return false;                          /* userspace drives the handshake: forward M1 */
+        if (status.state == plj110wifi::STA_UP) plj110_4wh_m2(d, mac, bssid);
+        else IOLog("PLJ110 WIFI KEY: M1 stored (%u B), not associated yet\n", len);
         return true;
     }
     if (ack && !pair && mic) {                                 /* GTK M1 */
-        if (x9_ptk_ready || x9_ext_ptk) x9_gtk_m1(d, mac, bssid, eth, len);
+        if (plj110_ptk_ready || plj110_ext_ptk) plj110_gtk_m1(d, mac, bssid, eth, len);
         return true;
     }
     if (!ack && pair && mic) {                                 /* M3 (Install bit varies) */
-        if (x9_kck_ok) x9_4wh_m3(d, mac, bssid, eth, len);
-        else IOLog("X9 WIFI KEY: M3 without a derived KCK (PMK missing at M1?)\n");
+        if (plj110_kck_ok) plj110_4wh_m3(d, mac, bssid, eth, len);
+        else IOLog("PLJ110 WIFI KEY: M3 without a derived KCK (PMK missing at M1?)\n");
         return true;
     }
-    IOLog("X9 WIFI KEY: RX keyinfo %04x ignored\n", keyinfo);
+    IOLog("PLJ110 WIFI KEY: RX keyinfo %04x ignored\n", keyinfo);
     return true;
 }
 
-/* 802.11 data frame at h (len bytes) -> Ethernet in x9_drx_eth; returns its length, 0 if nothing to deliver. */
+/* 802.11 data frame at h (len bytes) -> Ethernet in plj110_drx_eth; returns its length, 0 if nothing to deliver. */
 static unsigned
-x9_rx_80211(const uint8_t *h, unsigned len, const uint8_t mac[6])
+plj110_rx_80211(const uint8_t *h, unsigned len, const uint8_t mac[6])
 {
-    if (len < 24) { x9_drx_bad++; return 0; }
+    if (len < 24) { plj110_drx_bad++; return 0; }
     uint8_t fc0 = h[0], fc1 = h[1];
-    if ((fc0 & 0x0c) != 0x08) { x9_drx_other++; return 0; }
+    if ((fc0 & 0x0c) != 0x08) { plj110_drx_other++; return 0; }
     if (fc0 & 0x40) return 0;                                  /* null / QoS null */
-    if ((fc1 & 3) != 2) { x9_drx_other++; return 0; }          /* not FromDS */
+    if ((fc1 & 3) != 2) { plj110_drx_other++; return 0; }          /* not FromDS */
     bool prot = (fc1 & 0x40) != 0;                             /* rev252cm6: keys may exist now */
-    if (prot && !x9_ptk_ready && !x9_gtk_ready) { x9_drx_prot++; return 0; }
+    if (prot && !plj110_ptk_ready && !plj110_gtk_ready) { plj110_drx_prot++; return 0; }
     const uint8_t *da = h + 4, *sa = h + 16;
-    if (memcmp(da, mac, 6) && !(da[0] & 1)) { x9_drx_other++; return 0; }
+    if (memcmp(da, mac, 6) && !(da[0] & 1)) { plj110_drx_other++; return 0; }
     if (!memcmp(sa, mac, 6)) return 0;                         /* our own broadcast echoed by the AP */
     unsigned hl = 24;
     if (fc0 & 0x80) {
-        if (len >= 26 && (h[24] & 0x80)) { x9_drx_bad++; return 0; }   /* A-MSDU: not negotiated */
+        if (len >= 26 && (h[24] & 0x80)) { plj110_drx_bad++; return 0; }   /* A-MSDU: not negotiated */
         hl += 2;
         if (fc1 & 0x80) hl += 4;                               /* +HTC */
     }
     if (prot) hl += 8;                                         /* CCMP header (PN + KeyID), FW decrypted */
     unsigned ccmp_tail = prot ? 8 : 0;                         /* CCMP MIC after the payload */
-    if (len < hl + 8 + ccmp_tail) { x9_drx_bad++; return 0; }
+    if (len < hl + 8 + ccmp_tail) { plj110_drx_bad++; return 0; }
     const uint8_t *l = h + hl;
-    if (l[0] != 0xaa || l[1] != 0xaa || l[2] != 0x03 || l[3] || l[4] || (l[5] && l[5] != 0xf8)) { x9_drx_bad++; return 0; }
+    if (l[0] != 0xaa || l[1] != 0xaa || l[2] != 0x03 || l[3] || l[4] || (l[5] && l[5] != 0xf8)) { plj110_drx_bad++; return 0; }
     unsigned pl = len - hl - 8 - ccmp_tail;
-    if (14 + pl > sizeof x9_drx_eth) { x9_drx_bad++; return 0; }
-    memcpy(x9_drx_eth, da, 6);
-    memcpy(x9_drx_eth + 6, sa, 6);
-    memcpy(x9_drx_eth + 12, l + 6, 2);
-    memcpy(x9_drx_eth + 14, l + 8, pl);
+    if (14 + pl > sizeof plj110_drx_eth) { plj110_drx_bad++; return 0; }
+    memcpy(plj110_drx_eth, da, 6);
+    memcpy(plj110_drx_eth + 6, sa, 6);
+    memcpy(plj110_drx_eth + 12, l + 6, 2);
+    memcpy(plj110_drx_eth + 14, l + 8, pl);
     return 14 + pl;
 }
 
-/* One RX packet (any ring) while associated. Returns Ethernet length in x9_drx_eth, 0 if none. */
+/* One RX packet (any ring) while associated. Returns Ethernet length in plj110_drx_eth, 0 if none. */
 static unsigned
-x9_rx_data(plj110_wdma *d, const uint8_t *p, unsigned n, const uint8_t mac[6], const uint8_t bssid[6])
+plj110_rx_data(plj110_wdma *d, const uint8_t *p, unsigned n, const uint8_t mac[6], const uint8_t bssid[6])
 {
     if (n < 32) return 0;
     uint32_t dw0, dw1, dw2;
@@ -3658,49 +3658,49 @@ x9_rx_data(plj110_wdma *d, const uint8_t *p, unsigned n, const uint8_t mac[6], c
         unsigned g = (dw1 >> 16) & 0x1f, off = 32;
         off += (g & 8 ? 16 : 0) + (g & 1 ? 16 : 0) + (g & 2 ? 16 : 0) + (g & 4 ? 16 : 0) + (g & 16 ? 96 : 0);
         off += ((dw2 >> 13) & 7) << 1;
-        if (off + 14 > cnt) x9_drx_bad++;
+        if (off + 14 > cnt) plj110_drx_bad++;
         else if (dw2 & (1u << 7)) {                            /* HEADER_TRAN: Ethernet II already (FW decrypted) */
             unsigned el = cnt - off;
-            if (el > sizeof x9_drx_eth) x9_drx_bad++;
+            if (el > sizeof plj110_drx_eth) plj110_drx_bad++;
             else if (!memcmp(p + off, plj110wifi::gAwdlMac, 6)) {
                 /* FW translated an AWDL-BSS frame to Ethernet: dst is the
                  * AWDL MAC, so this is awdl0 traffic, never en0's. */
-                memcpy(x9_drx_eth, p + off, el);
-                if (plj110_awdld_check_eth(x9_drx_eth, el) == PLJ110_AWDLD_OK)
-                    x9_rx_awdl_eth(x9_drx_eth, el);
+                memcpy(plj110_drx_eth, p + off, el);
+                if (plj110_awdld_check_eth(plj110_drx_eth, el) == PLJ110_AWDLD_OK)
+                    plj110_rx_awdl_eth(plj110_drx_eth, el);
                 else plj110_awdld_c.rx_bad++;
             }
-            else if (memcmp(p + off, mac, 6) && !(p[off] & 1)) x9_drx_other++;
-            else { memcpy(x9_drx_eth, p + off, el); r = el; }
-        } else r = x9_rx_80211(p + off, cnt - off, mac);
+            else if (memcmp(p + off, mac, 6) && !(p[off] & 1)) plj110_drx_other++;
+            else { memcpy(plj110_drx_eth, p + off, el); r = el; }
+        } else r = plj110_rx_80211(p + off, cnt - off, mac);
     } else {
         for (unsigned o = 16; o + 32 <= n && o <= 196; o += 2) {
             if ((p[o] & 0x0c) != 0x08 || (p[o + 1] & 3) != 2) continue;
             if (memcmp(p + o + 10, bssid, 6)) continue;        /* A2 = BSSID */
             if (memcmp(p + o + 4, mac, 6) && !(p[o + 4] & 1)) continue;
-            r = x9_rx_80211(p + o, n - o, mac);
+            r = plj110_rx_80211(p + o, n - o, mac);
             structured = true;
             break;
         }
     }
-    if (structured && x9_drx_dumps < 6) {
-        x9_drx_dumps++;
+    if (structured && plj110_drx_dumps < 6) {
+        plj110_drx_dumps++;
         uint32_t w[16] = {};
         memcpy(w, p, n < sizeof w ? n : sizeof w);
-        IOLog("X9 WIFI DATA: RX len %u -> eth %u: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x "
+        IOLog("PLJ110 WIFI DATA: RX len %u -> eth %u: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x %08x %08x "
               "%08x %08x %08x %08x\n", n, r, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11],
               w[12], w[13], w[14], w[15]);
     }
     if (r) {
-        x9_drx++;
-        x9_pkt_log(1, x9_drx_eth, r);
-        if (r >= 20 && x9_drx_eth[12] == 0x88 && x9_drx_eth[13] == 0x8e) {
-            if (x9_drx_eth[15] == 3) {                         /* rev252cm6: key frames run the 4WH in here */
-                if (x9_rx_eapol_key(d, mac, bssid, x9_drx_eth, r)) return 0;   /* consumed, not for the stack */
+        plj110_drx++;
+        plj110_pkt_log(1, plj110_drx_eth, r);
+        if (r >= 20 && plj110_drx_eth[12] == 0x88 && plj110_drx_eth[13] == 0x8e) {
+            if (plj110_drx_eth[15] == 3) {                         /* rev252cm6: key frames run the 4WH in here */
+                if (plj110_rx_eapol_key(d, mac, bssid, plj110_drx_eth, r)) return 0;   /* consumed, not for the stack */
                 return r;                                      /* ext-PTK mode: userspace answers M1/M3 */
             }
-            IOLog("X9 WIFI EAPOL: RX type %u len %u (EAP code %u) -> userspace\n", x9_drx_eth[15], r,
-                r > 18 ? x9_drx_eth[18] : 0);
+            IOLog("PLJ110 WIFI EAPOL: RX type %u len %u (EAP code %u) -> userspace\n", plj110_drx_eth[15], r,
+                r > 18 ? plj110_drx_eth[18] : 0);
         }
     }
     return r;
@@ -3708,14 +3708,14 @@ x9_rx_data(plj110_wdma *d, const uint8_t *p, unsigned n, const uint8_t mac[6], c
 
 /* Deauthentication (12) / disassociation (10) from our AP: reason code, or -1. */
 static int
-x9_rx_kick(const uint8_t *p, unsigned n, const uint8_t mac[6], const uint8_t bssid[6])
+plj110_rx_kick(const uint8_t *p, unsigned n, const uint8_t mac[6], const uint8_t bssid[6])
 {
     static const uint8_t st[2] = { 0x0c, 0x0a };
     for (unsigned k = 0; k < 2; k++) {
-        unsigned o = x9_find_mgmt(p, n, st[k], mac);
+        unsigned o = plj110_find_mgmt(p, n, st[k], mac);
         if (o && o + 26 <= n && !memcmp(p + o + 10, bssid, 6)) {
             uint32_t rd0; memcpy(&rd0, p, 4);
-            IOLog("X9 WIFI DATA: %s at +%u (rxd0 %08x len %u): fc %02x%02x A1 %02x:%02x:%02x:%02x:%02x:%02x A2 "
+            IOLog("PLJ110 WIFI DATA: %s at +%u (rxd0 %08x len %u): fc %02x%02x A1 %02x:%02x:%02x:%02x:%02x:%02x A2 "
                 "%02x:%02x:%02x:%02x:%02x:%02x seq %02x%02x reason %u\n", k ? "disassoc" : "deauth", o, rd0, n, p[o],
                 p[o + 1], p[o + 4], p[o + 5], p[o + 6], p[o + 7], p[o + 8], p[o + 9], p[o + 10], p[o + 11], p[o + 12],
                 p[o + 13], p[o + 14], p[o + 15], p[o + 23], p[o + 22], p[o + 24] | p[o + 25] << 8);
@@ -3727,35 +3727,35 @@ x9_rx_kick(const uint8_t *p, unsigned n, const uint8_t mac[6], const uint8_t bss
 
 /* rev252cm3: gen4m nicUniCmdRemoveStaRec: STAREC {bss 0, widx} + tag REMOVE 0x25 {len 8, ucActionType 0 = STA}. */
 static void
-x9_radio_starec_remove(plj110_wdma *d)
+plj110_radio_starec_remove(plj110_wdma *d)
 {
     static uint8_t ev[256];
     uint8_t pl[8 + 8] = {};
     pl[0] = 0;
-    pl[1] = X9_JOIN_WIDX;
+    pl[1] = PLJ110_JOIN_WIDX;
     pl[8] = 0x25; pl[10] = 8;
     pl[12] = 0;
     int n = plj110_wd_unicmd(d, 0x03, 0x07, pl, sizeof pl, 0x01, ev, sizeof ev, 1000);
-    x9_starec_live = false;
-    IOLog("X9 WIFI LEAVE: STAREC remove widx %u -> %s\n", X9_JOIN_WIDX, n > 0 ? "answered" : "NO CMD_RESULT");
+    plj110_starec_live = false;
+    IOLog("PLJ110 WIFI LEAVE: STAREC remove widx %u -> %s\n", PLJ110_JOIN_WIDX, n > 0 ? "answered" : "NO CMD_RESULT");
 }
 
 /* rev252cm2: tear down an association (Android aisFsmDisconnect: deauth to the AP, STAREC back to state 1, BSSINFO
  * not connected). 96.txt: iOS left and rejoined RUC-Web with none of this; the rejoin's first BSSINFO got no
  * CMD_RESULT and RX7 never delivered again. */
-static plj110wifi::bss_info x9_cur_bss;
-static bool x9_assoc;
+static plj110wifi::bss_info plj110_cur_bss;
+static bool plj110_assoc;
 static void
-x9_radio_leave(plj110_wdma *d, const uint8_t mac[6], bool send_deauth, const char *why)
+plj110_radio_leave(plj110_wdma *d, const uint8_t mac[6], bool send_deauth, const char *why)
 {
-    if (!x9_assoc) return;
-    x9_assoc = false;
+    if (!plj110_assoc) return;
+    plj110_assoc = false;
     /* rev252cm6: drop the stage 2 key state; the firmware STAREC remove invalidates its WTBL keys. */
-    x9_ptk_ready = x9_gtk_ready = x9_kck_ok = x9_ext_ptk = false;
-    x9_m1_len = 0; x9_gtk_len = 0; x9_gtk_keyid = 0;
-    memset(x9_kck, 0, sizeof x9_kck); memset(x9_kek, 0, sizeof x9_kek);
-    memset(x9_tk, 0, sizeof x9_tk); memset(x9_gtk, 0, sizeof x9_gtk);
-    const plj110wifi::bss_info *b = &x9_cur_bss;
+    plj110_ptk_ready = plj110_gtk_ready = plj110_kck_ok = plj110_ext_ptk = false;
+    plj110_m1_len = 0; plj110_gtk_len = 0; plj110_gtk_keyid = 0;
+    memset(plj110_kck, 0, sizeof plj110_kck); memset(plj110_kek, 0, sizeof plj110_kek);
+    memset(plj110_tk, 0, sizeof plj110_tk); memset(plj110_gtk, 0, sizeof plj110_gtk);
+    const plj110wifi::bss_info *b = &plj110_cur_bss;
     if (send_deauth) {
         uint8_t fr[26] = {};
         fr[0] = 0xc0;                                          /* deauthentication */
@@ -3763,40 +3763,40 @@ x9_radio_leave(plj110_wdma *d, const uint8_t mac[6], bool send_deauth, const cha
         memcpy(fr + 10, mac, 6);
         memcpy(fr + 16, b->bssid, 6);
         fr[24] = 3;                                            /* reason 3: STA leaving */
-        bool ok = x9_tx_mgmt(d, 0x0c, fr, sizeof fr);
-        IOLog("X9 WIFI LEAVE: deauth to %02x:%02x:%02x:%02x:%02x:%02x %s\n", b->bssid[0], b->bssid[1], b->bssid[2],
+        bool ok = plj110_tx_mgmt(d, 0x0c, fr, sizeof fr);
+        IOLog("PLJ110 WIFI LEAVE: deauth to %02x:%02x:%02x:%02x:%02x:%02x %s\n", b->bssid[0], b->bssid[1], b->bssid[2],
             b->bssid[3], b->bssid[4], b->bssid[5], ok ? "queued" : "FAILED");
         IOSleep(20);
     }
-    x9_radio_bssinfo(d, mac, b, 2);                            /* ConnState 1, BSSID + AP widx kept */
-    x9_radio_starec_remove(d);                                 /* Android cnmStaFreeAllStaByNetwork */
-    IOLog("X9 WIFI LEAVE: '%.*s' torn down (%s)\n", b->ssid_len, (const char *)b->ssid, why);
+    plj110_radio_bssinfo(d, mac, b, 2);                            /* ConnState 1, BSSID + AP widx kept */
+    plj110_radio_starec_remove(d);                                 /* Android cnmStaFreeAllStaByNetwork */
+    IOLog("PLJ110 WIFI LEAVE: '%.*s' torn down (%s)\n", b->ssid_len, (const char *)b->ssid, why);
 }
 
 static void
-x9_wifi_radio_loop(plj110_wdma *d)
+plj110_wifi_radio_loop(plj110_wdma *d)
 {
     using namespace plj110wifi::fake;
     static uint8_t ev[2048];
     uint8_t mac[6] = { 0x02, 0x58, 0x39, 0x57, 0x46, 0x01 };
     if (lock) memcpy(mac, status.mac, 6);
     if (!lock) {
-        IOLog("X9 WIFI RADIO: en0/station not started (configd not up yet?); waiting\n");
+        IOLog("PLJ110 WIFI RADIO: en0/station not started (configd not up yet?); waiting\n");
         for (unsigned k = 0; k < 600 && !lock; k++) IOSleep(100);
-        if (!lock) { IOLog("X9 WIFI RADIO: no station; giving up\n"); return; }
+        if (!lock) { IOLog("PLJ110 WIFI RADIO: no station; giving up\n"); return; }
         memcpy(mac, status.mac, 6);
     }
-    if (!x9_r4_setup(d)) return;
-    if (sweet_x9_arg("x9_wifi_domain", 1) == 1) x9_radio_domain(d);   /* Android: rlmDomainSendCmd, then NVRAM */
-    x9_radio_nvram(d);                                   /* Android: wlanLoadManufactureData before networks */
-    x9_radio_activate(d, mac);
-    x9_radio_activate_awdl(d, mac);   /* second BSS for software AWDL; failure non-fatal */
+    if (!plj110_r4_setup(d)) return;
+    if (plj110_arg("plj110_wifi_domain", 1) == 1) plj110_radio_domain(d);   /* Android: rlmDomainSendCmd, then NVRAM */
+    plj110_radio_nvram(d);                                   /* Android: wlanLoadManufactureData before networks */
+    plj110_radio_activate(d, mac);
+    plj110_radio_activate_awdl(d, mac);   /* second BSS for software AWDL; failure non-fatal */
     plj110_awdl_rx_filter_on(d);           /* action-frame RX filter for AWDL probe */
     IOLockLock(lock);
     rcount = 0;
     realUp = true;
     IOLockUnlock(lock);
-    IOLog("X9 WIFI RADIO: up; MAC %02x:%02x:%02x:%02x:%02x:%02x, serving scans\n", mac[0], mac[1], mac[2], mac[3],
+    IOLog("PLJ110 WIFI RADIO: up; MAC %02x:%02x:%02x:%02x:%02x:%02x, serving scans\n", mac[0], mac[1], mac[2], mac[3],
         mac[4], mac[5]);
     plj110wifi::post_event(plj110wifi::kEvPowerChanged, nullptr, 0);   /* wifid bound long before the radio: tell it to look again */
     uint8_t seq = 0;
@@ -3846,78 +3846,78 @@ x9_wifi_radio_loop(plj110_wdma *d)
                 }
                 IOLockUnlock(lock);
                 if (!fl) break;
-                x9_tx_data(d, mac, cbssid, txf, fl);
+                plj110_tx_data(d, mac, cbssid, txf, fl);
             }
             plj110_awdl_data_drain(d);   /* no-op unless an ROC window is open */
             if (whKick) {          /* rev252cm6: the 1X PMK arrived while an M1 was stored: start the handshake */
                 IOLockLock(lock);
                 whKick = false;
                 IOLockUnlock(lock);
-                if (x9_m1_len && !x9_ptk_ready) {
-                    IOLog("X9 WIFI KEY: PMK arrived after M1, starting the 4-way handshake\n");
-                    x9_4wh_m2(d, mac, cbssid);
+                if (plj110_m1_len && !plj110_ptk_ready) {
+                    IOLog("PLJ110 WIFI KEY: PMK arrived after M1, starting the 4-way handshake\n");
+                    plj110_4wh_m2(d, mac, cbssid);
                 }
             }
             int kick = -1;
             const uint8_t *dp;
             int dn;
-            for (unsigned k = 0; k < 64 && (dn = x9_r4_try(d, &dp)) >= 0; k++) {
-                unsigned el = x9_rx_data(d, dp, (unsigned)dn, mac, cbssid);
-                if (el) { if (dev && dev->rx) dev->rx(x9_drx_eth, el); }
+            for (unsigned k = 0; k < 64 && (dn = plj110_r4_try(d, &dp)) >= 0; k++) {
+                unsigned el = plj110_rx_data(d, dp, (unsigned)dn, mac, cbssid);
+                if (el) { if (dev && dev->rx) dev->rx(plj110_drx_eth, el); }
                 else {
-                    int kr = x9_rx_kick(dp, (unsigned)dn, mac, cbssid);
+                    int kr = plj110_rx_kick(dp, (unsigned)dn, mac, cbssid);
                     if (kr >= 0) kick = kr;
-                    else if (x9_drx_odumps < 8) {
+                    else if (plj110_drx_odumps < 8) {
                         uint32_t rd0;
                         memcpy(&rd0, dp, 4);
                         bool bcn = false;
                         for (unsigned o = 16; o <= 160 && o + 2 <= (unsigned)dn; o += 2)
                             if ((dp[o] == 0x80 || dp[o] == 0x50) && !dp[o + 1]) { bcn = true; break; }
                         if (!bcn) {
-                            x9_drx_odumps++;
+                            plj110_drx_odumps++;
                             uint32_t w[12] = {};
                             memcpy(w, dp, (unsigned)dn < sizeof w ? (unsigned)dn : sizeof w);
-                            IOLog("X9 WIFI DATA: rx4 other len %d: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x "
+                            IOLog("PLJ110 WIFI DATA: rx4 other len %d: %08x %08x %08x %08x %08x %08x %08x %08x | %08x %08x "
                                 "%08x %08x\n", dn, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11]);
                         }
                     }
-                    x9_scan_take(dp, (unsigned)dn);                /* beacons keep the scan list fresh */
+                    plj110_scan_take(dp, (unsigned)dn);                /* beacons keep the scan list fresh */
                 }
-                x9_r4_done(d);
+                plj110_r4_done(d);
             }
             while ((dn = plj110_wd_rx7_try(d, ev, sizeof ev)) >= 0) {
                 uint32_t rxd0;
                 memcpy(&rxd0, ev, 4);
                 unsigned cap = (unsigned)(dn < (int)sizeof ev ? dn : (int)sizeof ev);
                 if ((rxd0 >> 27) != 7 || (ev[36] != 0x2d && ev[36] != 0x01)) {
-                    unsigned el = x9_rx_data(d, ev, cap, mac, cbssid);   /* data on RX7 too (M1 can arrive here) */
-                    if (el) { if (dev && dev->rx) dev->rx(x9_drx_eth, el); continue; }
-                    if (x9_rx_awdl_data(ev, cap)) continue;   /* AWDL peer data on RX7 */
-                    int kr = x9_rx_kick(ev, cap, mac, cbssid);
+                    unsigned el = plj110_rx_data(d, ev, cap, mac, cbssid);   /* data on RX7 too (M1 can arrive here) */
+                    if (el) { if (dev && dev->rx) dev->rx(plj110_drx_eth, el); continue; }
+                    if (plj110_rx_awdl_data(ev, cap)) continue;   /* AWDL peer data on RX7 */
+                    int kr = plj110_rx_kick(ev, cap, mac, cbssid);
                     if (kr >= 0) { kick = kr; continue; }
                 }
                 if (idle_logs < 40) {
                     idle_logs++;
-                    IOLog("X9 WIFI RADIO: connected event eid=0x%02x opt=%02x len=%d\n", ev[36], ev[38], dn);
+                    IOLog("PLJ110 WIFI RADIO: connected event eid=0x%02x opt=%02x len=%d\n", ev[36], ev[38], dn);
                 }
             }
-            if (x9_ms_since(dstat_t) >= 5000) {
-                unsigned tot = x9_dtx + x9_dtx_fail + x9_drx + x9_drx_bad + x9_drx_prot + x9_drx_other;
+            if (plj110_ms_since(dstat_t) >= 5000) {
+                unsigned tot = plj110_dtx + plj110_dtx_fail + plj110_drx + plj110_drx_bad + plj110_drx_prot + plj110_drx_other;
                 if (tot != dstat_last) {
-                    IOLog("X9 WIFI DATA: tx %u (fail %u, queue drops %u, unkeyed drops %u) rx %u (bad %u, protected %u, "
-                        "other %u) rx rings %u/%u/%u\n", x9_dtx, x9_dtx_fail, txq_drop, x9_dtx_unkeyed, x9_drx, x9_drx_bad,
-                        x9_drx_prot, x9_drx_other, x9_rxr_count[0], x9_rxr_count[1], x9_rxr_count[2]);
+                    IOLog("PLJ110 WIFI DATA: tx %u (fail %u, queue drops %u, unkeyed drops %u) rx %u (bad %u, protected %u, "
+                        "other %u) rx rings %u/%u/%u\n", plj110_dtx, plj110_dtx_fail, txq_drop, plj110_dtx_unkeyed, plj110_drx, plj110_drx_bad,
+                        plj110_drx_prot, plj110_drx_other, plj110_rxr_count[0], plj110_rxr_count[1], plj110_rxr_count[2]);
                     dstat_last = tot;
                 }
                 dstat_t = mach_absolute_time();
             }
             if (kick >= 0) {
-                IOLog("X9 WIFI DATA: AP sent deauth/disassoc, reason %d; link down\n", kick);
+                IOLog("PLJ110 WIFI DATA: AP sent deauth/disassoc, reason %d; link down\n", kick);
                 IOLockLock(lock);
                 status.state = plj110wifi::STA_IDLE;
                 txq_head = txq_tail = 0;
                 IOLockUnlock(lock);
-                x9_radio_leave(d, mac, false, "AP deauth");
+                plj110_radio_leave(d, mac, false, "AP deauth");
                 if (dev && dev->link_lost) dev->link_lost(kick);
             }
         }
@@ -3940,21 +3940,21 @@ x9_wifi_radio_loop(plj110_wdma *d)
             }
         }
         IOLockUnlock(lock);
-        if (doleave || dojoin) x9_radio_leave(d, mac, true, dojoin ? "rejoin" : "iOS disconnect");
+        if (doleave || dojoin) plj110_radio_leave(d, mac, true, dojoin ? "rejoin" : "iOS disconnect");
         if (dojoin) {
-            bool ok = x9_radio_join(d, mac, &jt);
-            if (!ok) IOLog("X9 WIFI JOIN: failed\n");
+            bool ok = plj110_radio_join(d, mac, &jt);
+            if (!ok) IOLog("PLJ110 WIFI JOIN: failed\n");
             if (!ok && have_alt) {                            /* one try on the other band: splits band vs frame */
-                IOLog("X9 WIFI JOIN: retry on the other band %u MHz\n", alt.freq_mhz);
-                ok = x9_radio_join(d, mac, &alt);
-                if (ok) memcpy(&jt, &alt, sizeof jt); else IOLog("X9 WIFI JOIN: other band failed too\n");
+                IOLog("PLJ110 WIFI JOIN: retry on the other band %u MHz\n", alt.freq_mhz);
+                ok = plj110_radio_join(d, mac, &alt);
+                if (ok) memcpy(&jt, &alt, sizeof jt); else IOLog("PLJ110 WIFI JOIN: other band failed too\n");
             }
             IOLockLock(lock);
             joinResult = ok ? plj110wifi::RES_OK : plj110wifi::RES_FAILED;
             status.state = ok ? plj110wifi::STA_UP : plj110wifi::STA_IDLE;
             if (ok) {
-                memcpy(&x9_cur_bss, &jt, sizeof jt);
-                x9_assoc = true;
+                memcpy(&plj110_cur_bss, &jt, sizeof jt);
+                plj110_assoc = true;
                 memcpy(status.bssid, jt.bssid, 6); status.ssid_len = jt.ssid_len;
                 memcpy(status.ssid, jt.ssid, 32); status.freq_mhz = jt.freq_mhz;
             }
@@ -3967,14 +3967,14 @@ x9_wifi_radio_loop(plj110_wdma *d)
         const uint8_t *pk;
         int pn;
         if (!conn) plj110_awdl_data_drain(d);
-        while (!conn && (pn = x9_r4_try(d, &pk)) >= 0) { x9_scan_take(pk, (unsigned)pn); x9_r4_done(d); }
+        while (!conn && (pn = plj110_r4_try(d, &pk)) >= 0) { plj110_scan_take(pk, (unsigned)pn); plj110_r4_done(d); }
         while (!conn && (pn = plj110_wd_rx7_try(d, ev, sizeof ev)) >= 0) {
             uint32_t rxd0;
             memcpy(&rxd0, ev, 4);
             if ((rxd0 >> 27) != 7) continue;         /* stray frame between scans */
             if (idle_logs < 40) {
                 idle_logs++;
-                IOLog("X9 WIFI RADIO: idle event eid=0x%02x opt=%02x len=%d\n", ev[36], ev[38], pn);
+                IOLog("PLJ110 WIFI RADIO: idle event eid=0x%02x opt=%02x len=%d\n", ev[36], ev[38], pn);
             }
         }
         if (!go) continue;
@@ -3982,31 +3982,31 @@ x9_wifi_radio_loop(plj110_wdma *d)
         IOLockLock(lock);
         rcount = 0;
         IOLockUnlock(lock);
-        x9_scan_frames = x9_scan_bcn = x9_scan_presp = 0;
+        plj110_scan_frames = plj110_scan_bcn = plj110_scan_presp = 0;
         uint64_t ts = mach_absolute_time();
-        x9_radio_scan_req(d, seq, mac);
+        plj110_radio_scan_req(d, seq, mac);
         bool done = false;
-        while (!done && x9_ms_since(ts) < 8000) {
+        while (!done && plj110_ms_since(ts) < 8000) {
             bool any = false;
-            while ((pn = x9_r4_try(d, &pk)) >= 0) { any = true; x9_scan_take(pk, (unsigned)pn); x9_r4_done(d); }
+            while ((pn = plj110_r4_try(d, &pk)) >= 0) { any = true; plj110_scan_take(pk, (unsigned)pn); plj110_r4_done(d); }
             while ((pn = plj110_wd_rx7_try(d, ev, sizeof ev)) >= 0) {
                 any = true;
                 uint32_t rxd0;
                 memcpy(&rxd0, ev, 4);
                 /* 79/80.txt: the scan frames come on RX7 with RXD type 7 too and "eid" 0; let the parser decide */
                 if ((rxd0 >> 27) != 7 || (ev[36] != 0x0e && ev[36] != 0x01)) {
-                    if (x9_scan_frames < 3) {
-                        IOLog("X9 WIFI RADIO: rx7 frame type %u len %d: %08x %08x %08x %08x %08x %08x %08x %08x\n",
+                    if (plj110_scan_frames < 3) {
+                        IOLog("PLJ110 WIFI RADIO: rx7 frame type %u len %d: %08x %08x %08x %08x %08x %08x %08x %08x\n",
                             rxd0 >> 27, pn, ((uint32_t *)ev)[0], ((uint32_t *)ev)[1], ((uint32_t *)ev)[2],
                             ((uint32_t *)ev)[3], ((uint32_t *)ev)[4], ((uint32_t *)ev)[5], ((uint32_t *)ev)[6],
                             ((uint32_t *)ev)[7]);
                         for (unsigned o = 32; o < 128 && o + 16 <= (unsigned)pn; o += 16) {
-                            IOLog("X9 WIFI RADIO:   +%02x: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
+                            IOLog("PLJ110 WIFI RADIO:   +%02x: %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x %02x\n",
                                 o, ev[o], ev[o + 1], ev[o + 2], ev[o + 3], ev[o + 4], ev[o + 5], ev[o + 6], ev[o + 7],
                                 ev[o + 8], ev[o + 9], ev[o + 10], ev[o + 11], ev[o + 12], ev[o + 13], ev[o + 14], ev[o + 15]);
                         }
                     }
-                    x9_scan_take(ev, (unsigned)(pn < (int)sizeof ev ? pn : (int)sizeof ev));
+                    plj110_scan_take(ev, (unsigned)(pn < (int)sizeof ev ? pn : (int)sizeof ev));
                     continue;
                 }
                 uint8_t eid = ev[36];
@@ -4014,11 +4014,11 @@ x9_wifi_radio_loop(plj110_wdma *d)
                     uint8_t cc = pn >= 52 ? ev[52] : 0;
                     uint32_t bc = 0;
                     if (pn >= 60) memcpy(&bc, ev + 56, 4);
-                    IOLog("X9 WIFI RADIO: SCAN_DONE seq %u after %llu ms: channels %u, fw beacons %u\n", ev[44],
-                        x9_ms_since(ts), cc, bc);
+                    IOLog("PLJ110 WIFI RADIO: SCAN_DONE seq %u after %llu ms: channels %u, fw beacons %u\n", ev[44],
+                        plj110_ms_since(ts), cc, bc);
                     done = true;
                 } else {
-                    IOLog("X9 WIFI RADIO: scan event eid=0x%02x opt=%02x len=%d %02x %02x %02x %02x\n", eid, ev[38], pn,
+                    IOLog("PLJ110 WIFI RADIO: scan event eid=0x%02x opt=%02x len=%d %02x %02x %02x %02x\n", eid, ev[38], pn,
                         ev[44], ev[45], ev[46], ev[47]);
                 }
             }
@@ -4030,12 +4030,12 @@ x9_wifi_radio_loop(plj110_wdma *d)
         stats.scans++;
         const plj110wifi::sta_events *e = events;
         IOLockUnlock(lock);
-        IOLog("X9 WIFI RADIO: scan %u %s in %llu ms: rx4 frames %u, beacons %u (probe responses %u, first DA "
-            "%02x:%02x:%02x:%02x:%02x:%02x), networks %u\n", seq, done ? "done" : "TIMED OUT", x9_ms_since(ts),
-            x9_scan_frames, x9_scan_bcn, x9_scan_presp, x9_scan_presp_da[0], x9_scan_presp_da[1], x9_scan_presp_da[2],
-            x9_scan_presp_da[3], x9_scan_presp_da[4], x9_scan_presp_da[5], nfound);
+        IOLog("PLJ110 WIFI RADIO: scan %u %s in %llu ms: rx4 frames %u, beacons %u (probe responses %u, first DA "
+            "%02x:%02x:%02x:%02x:%02x:%02x), networks %u\n", seq, done ? "done" : "TIMED OUT", plj110_ms_since(ts),
+            plj110_scan_frames, plj110_scan_bcn, plj110_scan_presp, plj110_scan_presp_da[0], plj110_scan_presp_da[1], plj110_scan_presp_da[2],
+            plj110_scan_presp_da[3], plj110_scan_presp_da[4], plj110_scan_presp_da[5], nfound);
         for (unsigned k = 0; k < nfound && k < 32; k++) {
-            IOLog("X9 WIFI RADIO:   %02x:%02x:%02x:%02x:%02x:%02x %4u MHz caps %04x '%.*s'\n", rbss[k].bssid[0],
+            IOLog("PLJ110 WIFI RADIO:   %02x:%02x:%02x:%02x:%02x:%02x %4u MHz caps %04x '%.*s'\n", rbss[k].bssid[0],
                 rbss[k].bssid[1], rbss[k].bssid[2], rbss[k].bssid[3], rbss[k].bssid[4], rbss[k].bssid[5],
                 rbss[k].freq_mhz, rbss[k].caps, rbss[k].ssid_len, (const char *)rbss[k].ssid);
         }
@@ -4057,28 +4057,28 @@ x9_wifi_radio_loop(plj110_wdma *d)
  * {HAL_PHY_ACTION_TLV_HEADER magic 0x556789AA, tags, version 1, len}{TLV tag, len}{ucEvent, ucStatus, ...}.
  * The device has external FEMs (QM42655 2.4 GHz, QM45655 5 GHz, live DT connfem `sku`), which the firmware
  * only drives after COM_FEM: 86-89 had TX never heard (no ACK, no probe responses). CAL uses
- * FORCE_CAL_REQ 0x01 (no EMI backup here; Android may have used its backup). Boot-arg x9_wifi_phyact=0 skips. */
+ * FORCE_CAL_REQ 0x01 (no EMI backup here; Android may have used its backup). Boot-arg plj110_wifi_phyact=0 skips. */
 static void
-x9_wifi_pre_phy(plj110_wdma *d)
+plj110_wifi_pre_phy(plj110_wdma *d)
 {
-    if (sweet_x9_arg("x9_wifi_phyact", 1) != 1) { IOLog("X9 WIFI PHYACT: skipped (x9_wifi_phyact=0)\n"); return; }
+    if (plj110_arg("plj110_wifi_phyact", 1) != 1) { IOLog("PLJ110 WIFI PHYACT: skipped (plj110_wifi_phyact=0)\n"); return; }
     uint8_t res[32];
     {
         uint8_t q[8] = { 1, 0, 0, 0, 0, 0, 0, 0 };              /* u4QueryBitmap = BIT(PMIC_INFO) */
         memset(res, 0, sizeof res);
         bool c = plj110_wd_cmd(d, 0x22, q, sizeof q, 9, res, sizeof res);
-        IOLog("X9 WIFI PHYACT: QUERY_INFO PMIC %s: elements %u len %u tag %u pmic_id %02x%02x%02x%02x len %u\n",
+        IOLog("PLJ110 WIFI PHYACT: QUERY_INFO PMIC %s: elements %u len %u tag %u pmic_id %02x%02x%02x%02x len %u\n",
               c ? "answered" : "FAILED", res[0] | res[1] << 8, res[2] | res[3] << 8, res[4] | res[5] << 8,
               res[11], res[10], res[9], res[8], res[12] | res[13] << 8);
     }
-#if X9_WIFI_NVRAM_PRESENT && X9_WIFI_CONNFEM_PRESENT
-    static uint8_t b[8 + 4 + 4 + 4 + X9_WIFI_EPAELNA_LEN + 4 + 116 + 4 + 40 + X9_WIFI_CONNFEM_LEN];
+#if PLJ110_WIFI_NVRAM_PRESENT && PLJ110_WIFI_CONNFEM_PRESENT
+    static uint8_t b[8 + 4 + 4 + 4 + PLJ110_WIFI_EPAELNA_LEN + 4 + 116 + 4 + 40 + PLJ110_WIFI_CONNFEM_LEN];
     const uint32_t magic = 0x556789AAu;
     auto rsp = [&](const char *what, bool c) {
         /* res: TLV header (8) + TLV (4) + INIT_EVENT_PHY_ACTION_RSP {ucEvent, ucStatus, rsv2, emi addr, len, temp} */
         uint32_t m, ea, el, tp;
         memcpy(&m, res, 4); memcpy(&ea, res + 16, 4); memcpy(&el, res + 20, 4); memcpy(&tp, res + 24, 4);
-        IOLog("X9 WIFI PHYACT: %s %s: magic %08x tags %u ver %u tlv tag %u len %u event %02x status %u emi %08x/%u temp %u\n",
+        IOLog("PLJ110 WIFI PHYACT: %s %s: magic %08x tags %u ver %u tlv tag %u len %u event %02x status %u emi %08x/%u temp %u\n",
               what, c ? "answered" : "FAILED", m, res[4], res[5], res[8] | res[9] << 8, res[10] | res[11] << 8,
               res[12], res[13], ea, el, tp);
     };
@@ -4086,15 +4086,15 @@ x9_wifi_pre_phy(plj110_wdma *d)
         unsigned n = 0;
         memset(b, 0, sizeof b);
         memcpy(b, &magic, 4); b[4] = 1; b[5] = 1;
-        uint16_t bl = 4 + X9_WIFI_CONNFEM_LEN; memcpy(b + 6, &bl, 2);
+        uint16_t bl = 4 + PLJ110_WIFI_CONNFEM_LEN; memcpy(b + 6, &bl, 2);
         n = 8;
-        uint16_t tg = 2, tl = (X9_WIFI_CONNFEM_LEN + 3) & ~3u;
+        uint16_t tg = 2, tl = (PLJ110_WIFI_CONNFEM_LEN + 3) & ~3u;
         memcpy(b + n, &tg, 2); memcpy(b + n + 2, &tl, 2); n += 4;
-        memcpy(b + n, x9_wifi_connfem_sku, X9_WIFI_CONNFEM_LEN); n += X9_WIFI_CONNFEM_LEN;
+        memcpy(b + n, plj110_wifi_connfem_sku, PLJ110_WIFI_CONNFEM_LEN); n += PLJ110_WIFI_CONNFEM_LEN;
         memset(res, 0, sizeof res);
         uint64_t t0 = mach_absolute_time();
         bool c = plj110_wd_cmd(d, 0x08, b, n, 5, res, sizeof res);
-        IOLog("X9 WIFI PHYACT: COM_FEM payload %u B (Android 618) in %llu ms\n", n, x9_ms_since(t0));
+        IOLog("PLJ110 WIFI PHYACT: COM_FEM payload %u B (Android 618) in %llu ms\n", n, plj110_ms_since(t0));
         rsp("COM_FEM", c);
     }
     {   /* CAL, V1 with CONNFEM: TLVs CAL{cmd FORCE_CAL 1, save 1, skip 0}, NVRAM{ePA/eLNA}, COM_FEM{116 B zero:
@@ -4102,26 +4102,26 @@ x9_wifi_pre_phy(plj110_wdma *d)
         unsigned n = 0;
         memset(b, 0, sizeof b);
         memcpy(b, &magic, 4); b[4] = 4; b[5] = 1;
-        uint16_t bl = 4 + 4 + 4 + X9_WIFI_EPAELNA_LEN + 4 + 116 + 4 + 40; memcpy(b + 6, &bl, 2);
+        uint16_t bl = 4 + 4 + 4 + PLJ110_WIFI_EPAELNA_LEN + 4 + 116 + 4 + 40; memcpy(b + 6, &bl, 2);
         n = 8;
         auto tlv = [&](uint16_t tag, uint16_t len) { memcpy(b + n, &tag, 2); memcpy(b + n + 2, &len, 2); n += 4; };
         tlv(1, 4); b[n] = 0x01; b[n + 1] = 1; b[n + 2] = 0; n += 4;
-        tlv(0, X9_WIFI_EPAELNA_LEN); memcpy(b + n, x9_wifi_epaelna, X9_WIFI_EPAELNA_LEN); n += X9_WIFI_EPAELNA_LEN;
+        tlv(0, PLJ110_WIFI_EPAELNA_LEN); memcpy(b + n, plj110_wifi_epaelna, PLJ110_WIFI_EPAELNA_LEN); n += PLJ110_WIFI_EPAELNA_LEN;
         tlv(2, 116); n += 116;
         tlv(3, 40); n += 40;
         memset(res, 0, sizeof res);
         uint64_t t0 = mach_absolute_time();
         bool c = plj110_wd_cmd(d, 0x08, b, n, 5, res, sizeof res);
-        IOLog("X9 WIFI PHYACT: CAL payload %u B (Android 816) in %llu ms\n", n, x9_ms_since(t0));
+        IOLog("PLJ110 WIFI PHYACT: CAL payload %u B (Android 816) in %llu ms\n", n, plj110_ms_since(t0));
         rsp("CAL FORCE", c);
     }
 #else
-    IOLog("X9 WIFI PHYACT: no NVRAM/connfem embedded; COM_FEM/CAL not sent\n");
+    IOLog("PLJ110 WIFI PHYACT: no NVRAM/connfem embedded; COM_FEM/CAL not sent\n");
 #endif
 }
 
 static bool
-x9_wifi_dl_image(plj110_wdma *d, const char *tag, const uint8_t *rf, uint32_t rlen, bool phy, uint32_t *entry)
+plj110_wifi_dl_image(plj110_wdma *d, const char *tag, const uint8_t *rf, uint32_t rlen, bool phy, uint32_t *entry)
 {
     unsigned nreg = rlen >= 36 ? rf[rlen - 36 + 2] : 0;
     bool rok = nreg >= 1 && nreg <= 16 && rlen >= 36 + 40 * nreg;
@@ -4129,10 +4129,10 @@ x9_wifi_dl_image(plj110_wdma *d, const char *tag, const uint8_t *rf, uint32_t rl
     uint64_t tr = mach_absolute_time();
     *entry = 0;
     if (!rok) {
-        IOLog("X9 WIFI %s: bad tailer (regions %u)\n", tag, nreg);
+        IOLog("PLJ110 WIFI %s: bad tailer (regions %u)\n", tag, nreg);
         return false;
     }
-    IOLog("X9 WIFI %s: %u B, %u regions, version %.10s date %.15s\n", tag, rlen, nreg,
+    IOLog("PLJ110 WIFI %s: %u B, %u regions, version %.10s date %.15s\n", tag, rlen, nreg,
         (const char *)(rf + rlen - 36 + 7), (const char *)(rf + rlen - 36 + 17));
     for (unsigned r = 0; rok && r < nreg; r++) {
         const uint8_t *t = rf + rlen - 36 - 40 * (nreg - r);
@@ -4142,16 +4142,16 @@ x9_wifi_dl_image(plj110_wdma *d, const char *tag, const uint8_t *rf, uint32_t rl
         uint8_t feat = t[24];
         if (feat & 0x20) *entry = addr;
         if ((feat & 0x40) || len == 0) {
-            IOLog("X9 WIFI %s: region %u addr=%08x len=%u feat=%02x not downloaded\n", tag, r, addr, len, feat);
+            IOLog("PLJ110 WIFI %s: region %u addr=%08x len=%u feat=%02x not downloaded\n", tag, r, addr, len, feat);
             at += len;
             continue;
         }
         if (at > rlen - 36 - 40 * nreg || len > rlen - 36 - 40 * nreg - at) {
-            IOLog("X9 WIFI %s: region %u runs past the data\n", tag, r);
+            IOLog("PLJ110 WIFI %s: region %u runs past the data\n", tag, r);
             return false;
         }
         if (feat & 0x80) {
-            IOLog("X9 WIFI %s: region %u addr=%08x feat=%02x is DL_TO_EMI (not implemented)\n", tag, r, addr, feat);
+            IOLog("PLJ110 WIFI %s: region %u addr=%08x feat=%02x is DL_TO_EMI (not implemented)\n", tag, r, addr, feat);
             return false;
         }
         uint32_t mode = 1u << 31;
@@ -4163,70 +4163,70 @@ x9_wifi_dl_image(plj110_wdma *d, const char *tag, const uint8_t *rf, uint32_t rl
         uint32_t cfg[3] = { addr, len, mode };
         uint8_t res[4] = {};
         bool c = plj110_wd_cmd(d, 0x01, cfg, sizeof cfg, 1, res, sizeof res);
-        IOLog("X9 WIFI %s: region %u addr=%08x len=%u feat=%02x mode=%08x DOWNLOAD_CONFIG %s status=%u\n",
+        IOLog("PLJ110 WIFI %s: region %u addr=%08x len=%u feat=%02x mode=%08x DOWNLOAD_CONFIG %s status=%u\n",
             tag, r, addr, len, feat, mode, c ? "answered" : "FAILED", res[0]);
         if (!c || res[0] != 0) return false;
         for (uint32_t o = 0; o < len; o += 2048) {
             unsigned chunk = len - o < 2048 ? len - o : 2048;
-            memcpy(d->va + X9_B_FW, rf + at + o, chunk);
-            if (!plj110_wd_tx(d, 16, X9_B_FW, chunk)) {
-                IOLog("X9 WIFI %s: region %u data stuck at %u/%u\n", tag, r, o, len);
+            memcpy(d->va + PLJ110_B_FW, rf + at + o, chunk);
+            if (!plj110_wd_tx(d, 16, PLJ110_B_FW, chunk)) {
+                IOLog("PLJ110 WIFI %s: region %u data stuck at %u/%u\n", tag, r, o, len);
                 return false;
             }
             rsent += chunk;
         }
         at += len;
     }
-    IOLog("X9 WIFI %s: %u B in %llu ms, entry %08x\n", tag, rsent, x9_ms_since(tr), *entry);
+    IOLog("PLJ110 WIFI %s: %u B in %llu ms, entry %08x\n", tag, rsent, plj110_ms_since(tr), *entry);
     return true;
 }
 
 static void
-x9_wifi_stage6(volatile uint32_t *bar)
+plj110_wifi_stage6(volatile uint32_t *bar)
 {
-    if (!X9_WIFI_FW_PRESENT || x9_wifi_patch_len < 96) {
-        IOLog("X9 WIFI FW: no firmware embedded (build without .local/x9/wifi-fw); skipping DMA\n");
+    if (!PLJ110_WIFI_FW_PRESENT || plj110_wifi_patch_len < 96) {
+        IOLog("PLJ110 WIFI FW: no firmware embedded (build without .local/plj110/wifi-fw); skipping DMA\n");
         return;
     }
-    IOLog("X9 WIFI FW: patch %s %u B sha256 %.16s..., ram %u B %.16s..., phy %u B %.16s...\n",
-        x9_wifi_patch_name, x9_wifi_patch_len, x9_wifi_patch_sha256, x9_wifi_ram_len, x9_wifi_ram_sha256,
-        x9_wifi_phy_len, x9_wifi_phy_sha256);
+    IOLog("PLJ110 WIFI FW: patch %s %u B sha256 %.16s..., ram %u B %.16s..., phy %u B %.16s...\n",
+        plj110_wifi_patch_name, plj110_wifi_patch_len, plj110_wifi_patch_sha256, plj110_wifi_ram_len, plj110_wifi_ram_sha256,
+        plj110_wifi_phy_len, plj110_wifi_phy_sha256);
     IOByteCount seglen = 0;
     plj110_wdma d = {};
     d.bar = bar;
-    if (sweet_x9_arg("x9_wifi_rsvmem", 1) == 1) {
-        static_assert(X9_DMA_SIZE <= X9_WIFI_RSV_SIZE, "DMA area must fit the LK Wi-Fi pool");
-        d.va = (uint8_t *)ml_io_map_wcomb((vm_offset_t)X9_WIFI_RSV_PA, X9_DMA_SIZE);
-        d.pa = X9_WIFI_RSV_PA;
+    if (plj110_arg("plj110_wifi_rsvmem", 1) == 1) {
+        static_assert(PLJ110_DMA_SIZE <= PLJ110_WIFI_RSV_SIZE, "DMA area must fit the LK Wi-Fi pool");
+        d.va = (uint8_t *)ml_io_map_wcomb((vm_offset_t)PLJ110_WIFI_RSV_PA, PLJ110_DMA_SIZE);
+        d.pa = PLJ110_WIFI_RSV_PA;
         d.nc = true;
-        seglen = X9_DMA_SIZE;
-        IOLog("X9 WIFI DMA: using LK wifi-reserve-memory pool pa=%llx size=%llx (x9_wifi_rsvmem=1, Normal NC map va=%p)\n",
-            X9_WIFI_RSV_PA, X9_WIFI_RSV_SIZE, d.va);
+        seglen = PLJ110_DMA_SIZE;
+        IOLog("PLJ110 WIFI DMA: using LK wifi-reserve-memory pool pa=%llx size=%llx (plj110_wifi_rsvmem=1, Normal NC map va=%p)\n",
+            PLJ110_WIFI_RSV_PA, PLJ110_WIFI_RSV_SIZE, d.va);
     } else {
         IOBufferMemoryDescriptor *md = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-            kIODirectionInOut | kIOMemoryPhysicallyContiguous, X9_DMA_SIZE, 0xfffffffffULL & ~0xfffULL);
+            kIODirectionInOut | kIOMemoryPhysicallyContiguous, PLJ110_DMA_SIZE, 0xfffffffffULL & ~0xfffULL);
         if (!md) {
-            IOLog("X9 WIFI DMA: buffer allocation failed\n");
+            IOLog("PLJ110 WIFI DMA: buffer allocation failed\n");
             return;
         }
         d.va = (uint8_t *)md->getBytesNoCopy();
         d.pa = md->getPhysicalSegment(0, &seglen, kIOMemoryMapperNone);
     }
-    if (!d.va || !d.pa || seglen < X9_DMA_SIZE) {
-        IOLog("X9 WIFI DMA: buffer va=%p pa=%llx seg=%llx unusable\n", d.va, d.pa, (uint64_t)seglen);
+    if (!d.va || !d.pa || seglen < PLJ110_DMA_SIZE) {
+        IOLog("PLJ110 WIFI DMA: buffer va=%p pa=%llx seg=%llx unusable\n", d.va, d.pa, (uint64_t)seglen);
         return;                              /* leaked on purpose */
     }
-    memset(d.va, 0, X9_DMA_SIZE);
-    for (unsigned i = 0; i < X9_RING_N; i++) {
+    memset(d.va, 0, PLJ110_DMA_SIZE);
+    for (unsigned i = 0; i < PLJ110_RING_N; i++) {
         plj110_wd_rx_desc(&d, i);
     }
-    plj110_wd_sync(&d, 0, X9_DMA_SIZE);
+    plj110_wd_sync(&d, 0, PLJ110_DMA_SIZE);
     uint32_t glo0 = plj110_wd_rd(&d, 0x208);
     uint32_t hi = (uint32_t)(d.pa >> 32) & 0xf;
-    IOLog("X9 WIFI DMA: buffer pa=%llx va=%p glo_cfg=%08x int_sta=%08x tx15 ctrl=%08x/%08x/%08x/%08x rx7 ctrl=%08x/%08x/%08x/%08x\n",
+    IOLog("PLJ110 WIFI DMA: buffer pa=%llx va=%p glo_cfg=%08x int_sta=%08x tx15 ctrl=%08x/%08x/%08x/%08x rx7 ctrl=%08x/%08x/%08x/%08x\n",
         d.pa, d.va, glo0, plj110_wd_rd(&d, 0x200), plj110_wd_rd(&d, 0x3f0), plj110_wd_rd(&d, 0x3f4), plj110_wd_rd(&d, 0x3f8),
         plj110_wd_rd(&d, 0x3fc), plj110_wd_rd(&d, 0x570), plj110_wd_rd(&d, 0x574), plj110_wd_rd(&d, 0x578), plj110_wd_rd(&d, 0x57c));
-    x9_wifi_rc_diag("before DMA");
+    plj110_wifi_rc_diag("before DMA");
     plj110_wd_state(&d, "before DMA");
     /*
      * 54.txt follow-up: DMADONE stayed 0 with no PCIe error, consistent with WFDMA reading the TXD and
@@ -4238,7 +4238,7 @@ x9_wifi_stage6(volatile uint32_t *bar)
     plj110_wd_wr(&d, 0x2b0, ext0Orig & ~(1u << 6));
     bar[0xd6004 / 4] = shdlOrig | (1u << 28);
     __asm__ volatile ("dsb sy" ::: "memory");
-    IOLog("X9 WIFI DMASHDL: bypass test: ext0 %08x -> %08x, sw_ctrl %08x -> %08x\n",
+    IOLog("PLJ110 WIFI DMASHDL: bypass test: ext0 %08x -> %08x, sw_ctrl %08x -> %08x\n",
         ext0Orig, plj110_wd_rd(&d, 0x2b0), shdlOrig, bar[0xd6004 / 4]);
     /* 52.txt follow-up: if the WFDMA wrapper's AXI sleep protection is enabled, release it */
     uint32_t axislp0 = bar[0xd7050 / 4];
@@ -4246,9 +4246,9 @@ x9_wifi_stage6(volatile uint32_t *bar)
         bar[0xd7050 / 4] = axislp0 & ~0x00010001u;
         __asm__ volatile ("dsb sy" ::: "memory");
         IODelay(10);
-        IOLog("X9 WIFI WFDMA: AXI sleep protection was ENABLED (%08x); cleared -> %08x\n", axislp0, bar[0xd7050 / 4]);
+        IOLog("PLJ110 WIFI WFDMA: AXI sleep protection was ENABLED (%08x); cleared -> %08x\n", axislp0, bar[0xd7050 / 4]);
     } else {
-        IOLog("X9 WIFI WFDMA: AXI sleep protection off (%08x)\n", axislp0);
+        IOLog("PLJ110 WIFI WFDMA: AXI sleep protection off (%08x)\n", axislp0);
     }
     /* halWpdmaInitRing order: DMA off, rings, prefetch + index reset, DMA on */
     const uint32_t gloOff = 0x5030b850u | (1u << 26);
@@ -4256,14 +4256,14 @@ x9_wifi_stage6(volatile uint32_t *bar)
     static const unsigned txr[2] = { 15, 16 };
     for (unsigned k = 0; k < 2; k++) {
         unsigned n = txr[k];
-        uint64_t base = d.pa + (n == 15 ? X9_D_TX15 : X9_D_TX16);
+        uint64_t base = d.pa + (n == 15 ? PLJ110_D_TX15 : PLJ110_D_TX16);
         plj110_wd_wr(&d, 0x300 + n * 0x10, (uint32_t)base);
         plj110_wd_wr(&d, 0x308 + n * 0x10, 0);
-        plj110_wd_wr(&d, 0x304 + n * 0x10, X9_RING_N | hi << 16);
+        plj110_wd_wr(&d, 0x304 + n * 0x10, PLJ110_RING_N | hi << 16);
     }
-    plj110_wd_wr(&d, 0x570, (uint32_t)(d.pa + X9_D_RX7));
-    plj110_wd_wr(&d, 0x574, X9_RING_N | hi << 16);
-    plj110_wd_wr(&d, 0x578, X9_RING_N - 1);
+    plj110_wd_wr(&d, 0x570, (uint32_t)(d.pa + PLJ110_D_RX7));
+    plj110_wd_wr(&d, 0x574, PLJ110_RING_N | hi << 16);
+    plj110_wd_wr(&d, 0x578, PLJ110_RING_N - 1);
     static const struct { uint16_t off; uint32_t v; } pf[] = {      /* mt6653WfdmaManualPrefetch, no MDDP */
         { 0x690, 0x00000008 }, { 0x694, 0x00800008 }, { 0x698, 0x01000008 },     /* RX4..6 */
         { 0x69c, 0x01800004 }, { 0x6a0, 0x01c00004 },                            /* RX7, RX8 */
@@ -4279,11 +4279,11 @@ x9_wifi_stage6(volatile uint32_t *bar)
     plj110_wd_wr(&d, 0x280, 0xffffffffu);        /* RST_DRX_PTR */
     plj110_wd_wr(&d, 0x3f8, 0);
     plj110_wd_wr(&d, 0x408, 0);
-    plj110_wd_wr(&d, 0x578, X9_RING_N - 1);
+    plj110_wd_wr(&d, 0x578, PLJ110_RING_N - 1);
     plj110_wd_wr(&d, 0x208, gloOff | (1u << 0) | (1u << 2));          /* TX_DMA_EN | RX_DMA_EN */
     plj110_wd_wr(&d, 0x2b4, 0x8c800404u | 0x10000000u);               /* EXT1 + TX_FCTRL_MODE */
     plj110_wd_wr(&d, 0x2b8, 0x00001404u);                             /* EXT2 */
-    IOLog("X9 WIFI DMA: rings up glo=%08x ext1=%08x ext2=%08x tx15=%08x/%08x/%u/%u tx16=%08x/%08x/%u/%u rx7=%08x/%08x/%u/%u int_sta=%08x\n",
+    IOLog("PLJ110 WIFI DMA: rings up glo=%08x ext1=%08x ext2=%08x tx15=%08x/%08x/%u/%u tx16=%08x/%08x/%u/%u rx7=%08x/%08x/%u/%u int_sta=%08x\n",
         plj110_wd_rd(&d, 0x208), plj110_wd_rd(&d, 0x2b4), plj110_wd_rd(&d, 0x2b8),
         plj110_wd_rd(&d, 0x3f0), plj110_wd_rd(&d, 0x3f4), plj110_wd_rd(&d, 0x3f8), plj110_wd_rd(&d, 0x3fc),
         plj110_wd_rd(&d, 0x400), plj110_wd_rd(&d, 0x404), plj110_wd_rd(&d, 0x408), plj110_wd_rd(&d, 0x40c),
@@ -4292,19 +4292,19 @@ x9_wifi_stage6(volatile uint32_t *bar)
     /* gen4m halHifSwInfoInit -> mt6653SetupMcuEmiAddr runs before any firmware download: CONN_ON_EMI_ADDR
      * 0x20060d1c = EMI base >> 16, MCU_SW_CR 0x7c05b2e0 = EMI size, 0x7c05b2ec/0x7c05b2e4 = EMI2 (misc pool)
      * base >> 16 / size. 71/72.txt: FINISH answers 0x11 at once with section 0 only but hangs once section 1 is
-     * in -> guess: the patch starts and uses the EMI we never told it about. Boot-arg x9_wifi_emi=1 (default). */
-    if (sweet_x9_arg("x9_wifi_emi", 1) == 1) {
-        IOLog("X9 WIFI EMI: before emi_addr=%08x emi_size=%08x emi2_addr=%08x emi2_size=%08x\n",
+     * in -> guess: the patch starts and uses the EMI we never told it about. Boot-arg plj110_wifi_emi=1 (default). */
+    if (plj110_arg("plj110_wifi_emi", 1) == 1) {
+        IOLog("PLJ110 WIFI EMI: before emi_addr=%08x emi_size=%08x emi2_addr=%08x emi2_size=%08x\n",
             bar[0xe0d1c / 4], bar[0x1ab2e0 / 4], bar[0x1ab2ec / 4], bar[0x1ab2e4 / 4]);
-        bar[0xe0d1c / 4] = (uint32_t)(X9_WIFI_EMI_PA >> 16);
-        bar[0x1ab2e0 / 4] = (uint32_t)X9_WIFI_EMI_SIZE;
-        bar[0x1ab2ec / 4] = (uint32_t)(X9_WIFI_MISC_PA >> 16);
-        bar[0x1ab2e4 / 4] = X9_WIFI_MISC_EMI2_SIZE;
+        bar[0xe0d1c / 4] = (uint32_t)(PLJ110_WIFI_EMI_PA >> 16);
+        bar[0x1ab2e0 / 4] = (uint32_t)PLJ110_WIFI_EMI_SIZE;
+        bar[0x1ab2ec / 4] = (uint32_t)(PLJ110_WIFI_MISC_PA >> 16);
+        bar[0x1ab2e4 / 4] = PLJ110_WIFI_MISC_EMI2_SIZE;
         __asm__ volatile ("dsb sy" ::: "memory");
-        IOLog("X9 WIFI EMI: set emi_addr=%08x emi_size=%08x emi2_addr=%08x emi2_size=%08x (pa %llx size %llx, emi2 %llx)\n",
-            bar[0xe0d1c / 4], bar[0x1ab2e0 / 4], bar[0x1ab2ec / 4], bar[0x1ab2e4 / 4], X9_WIFI_EMI_PA,
-            X9_WIFI_EMI_SIZE, X9_WIFI_MISC_PA);
-        x9_emi_walk("setup", false);
+        IOLog("PLJ110 WIFI EMI: set emi_addr=%08x emi_size=%08x emi2_addr=%08x emi2_size=%08x (pa %llx size %llx, emi2 %llx)\n",
+            bar[0xe0d1c / 4], bar[0x1ab2e0 / 4], bar[0x1ab2ec / 4], bar[0x1ab2e4 / 4], PLJ110_WIFI_EMI_PA,
+            PLJ110_WIFI_EMI_SIZE, PLJ110_WIFI_MISC_PA);
+        plj110_emi_walk("setup", false);
     }
     /* 74.txt: with the EMI set, the chip writes host EMI after PATCH_FINISH (7 blocks changed, +1c8000 = 10ff8a55
      * MT6653_WIFI_OFF_MAGIC_NUM) but still never answers. gen4m wlanCopyPlatCfgToSysram ("should be called before
@@ -4312,10 +4312,10 @@ x9_wifi_stage6(volatile uint32_t *bar)
      * CONNAC3X_PLAT_CFG_ADDR 0x7c05b28c (64 B, bar 0x1ab28c): XO NVRAM from offset 0 (Android userspace blob, length
      * unknown here -> not written), connv3_get_plat_config() in the LAST 4 bytes (0x7c05b2c8): u16 ext_32K_ticks
      * (connv3 DT ext-32k-ticks 0x8000), byte2 = 1 (1.2 V 32K) | co_clock<<1 (DT co-clock 0) | uvlo(1)<<2 |
-     * rising_uvlo(1)<<4 = 0x15, byte3 0 -> LE word 0x00158000. Boot-args x9_wifi_platcfg=1 (default),
-     * x9_wifi_platcfg_val=<word>. */
+     * rising_uvlo(1)<<4 = 0x15, byte3 0 -> LE word 0x00158000. Boot-args plj110_wifi_platcfg=1 (default),
+     * plj110_wifi_platcfg_val=<word>. */
     {
-        IOLog("X9 WIFI PLATCFG before: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
+        IOLog("PLJ110 WIFI PLATCFG before: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
             bar[0x1ab28c / 4], bar[0x1ab290 / 4], bar[0x1ab294 / 4], bar[0x1ab298 / 4], bar[0x1ab29c / 4],
             bar[0x1ab2a0 / 4], bar[0x1ab2a4 / 4], bar[0x1ab2a8 / 4], bar[0x1ab2ac / 4], bar[0x1ab2b0 / 4],
             bar[0x1ab2b4 / 4], bar[0x1ab2b8 / 4], bar[0x1ab2bc / 4], bar[0x1ab2c0 / 4], bar[0x1ab2c4 / 4],
@@ -4323,32 +4323,32 @@ x9_wifi_stage6(volatile uint32_t *bar)
         /* XO NVRAM = the CONNXO NVRAM record (vendor libwifinvram "WR-BUF:XONV" via /dev/wmtWifi -> gen4m
          * wlanXonvBufHandler -> sysram 0x7c05b28c). The phone's calibrated /mnt/vendor/nvdata/APCFG/APRDEB/CONNXO is
          * not in hand; libcustom_nvram.so stConnxoCfgDefault (27 B) = 19 00 98 f8 c1 a8 + 21 zero bytes.
-         * Boot-arg x9_wifi_xonv=1 (default) writes that default (padded to 28 B). */
-        if (sweet_x9_arg("x9_wifi_xonv", 1) == 1) {
+         * Boot-arg plj110_wifi_xonv=1 (default) writes that default (padded to 28 B). */
+        if (plj110_arg("plj110_wifi_xonv", 1) == 1) {
             /* The phone's calibrated CONNXO (Android pull, kept in .local, not in git) is passed as boot-args
-             * x9_wifi_xo0..x9_wifi_xo6 (LE words of the 27-byte record padded to 28); defaults = vendor default. */
-            static const uint32_t xonv[7] = { 0xf8980019u, 0x0000a8c1u, 0, 0, 0, 0, 0 };
-            static const char *const xoname[7] = { "x9_wifi_xo0", "x9_wifi_xo1", "x9_wifi_xo2", "x9_wifi_xo3",
-                "x9_wifi_xo4", "x9_wifi_xo5", "x9_wifi_xo6" };
+             * plj110_wifi_xo0..plj110_wifi_xo6 (LE words of the 27-byte record padded to 28); defaults = vendor default. */
+            static const uint32_t xonv[7] = { 0xca9f0019u, 0x000095bfu, 0, 0x80800000u, 0x00008080u, 0, 0 }; /* this device calibrated CONNXO, was boot-args */
+            static const char *const xoname[7] = { "plj110_wifi_xo0", "plj110_wifi_xo1", "plj110_wifi_xo2", "plj110_wifi_xo3",
+                "plj110_wifi_xo4", "plj110_wifi_xo5", "plj110_wifi_xo6" };
             for (unsigned k = 0; k < 7; k++) {
                 int v = 0;
                 bar[0x1ab28c / 4 + k] = PE_parse_boot_argn(xoname[k], &v, sizeof v) ? (uint32_t)v : xonv[k];
             }
             __asm__ volatile ("dsb sy" ::: "memory");
-            IOLog("X9 WIFI PLATCFG: XO NVRAM (CONNXO 27 B) written, reads %08x %08x %08x %08x %08x\n",
+            IOLog("PLJ110 WIFI PLATCFG: XO NVRAM (CONNXO 27 B) written, reads %08x %08x %08x %08x %08x\n",
                 bar[0x1ab28c / 4], bar[0x1ab290 / 4], bar[0x1ab294 / 4], bar[0x1ab298 / 4], bar[0x1ab29c / 4]);
         }
-        if (sweet_x9_arg("x9_wifi_platcfg", 1) == 1) {
-            uint32_t pv = (uint32_t)sweet_x9_arg("x9_wifi_platcfg_val", 0x00158000);
+        if (plj110_arg("plj110_wifi_platcfg", 1) == 1) {
+            uint32_t pv = (uint32_t)plj110_arg("plj110_wifi_platcfg_val", 0x00158000);
             bar[0x1ab2c8 / 4] = pv;
             __asm__ volatile ("dsb sy" ::: "memory");
-            IOLog("X9 WIFI PLATCFG: custom option word 0x7c05b2c8 <- %08x, reads %08x\n", pv, bar[0x1ab2c8 / 4]);
+            IOLog("PLJ110 WIFI PLATCFG: custom option word 0x7c05b2c8 <- %08x, reads %08x\n", pv, bar[0x1ab2c8 / 4]);
         }
     }
 
     /* ROM patch, PATCH_FORMAT_V2 */
-    const uint8_t *fw = x9_wifi_patch;
-    unsigned nsec = x9_be32(fw + 32 + 12);
+    const uint8_t *fw = plj110_wifi_patch;
+    unsigned nsec = plj110_be32(fw + 32 + 12);
     char date[17];
     memcpy(date, fw, 16);
     date[16] = 0;
@@ -4357,32 +4357,32 @@ x9_wifi_stage6(volatile uint32_t *bar)
     }
     uint32_t swhw;
     memcpy(&swhw, fw + 20, 4);
-    IOLog("X9 WIFI PATCH: date %s platform %.4s swhw %08x sections %u\n", date, (const char *)(fw + 16), swhw, nsec);
-    bool ok = nsec >= 1 && nsec <= 8 && 96 + 64 * nsec <= x9_wifi_patch_len;
+    IOLog("PLJ110 WIFI PATCH: date %s platform %.4s swhw %08x sections %u\n", date, (const char *)(fw + 16), swhw, nsec);
+    bool ok = nsec >= 1 && nsec <= 8 && 96 + 64 * nsec <= plj110_wifi_patch_len;
     unsigned sent = 0;
     /* 69.txt: ROM answers PATCH_START but never PATCH_FINISH. mt76 (connac2/3 load_patch) takes the patch
      * semaphore first (cid 0x10, payload {1,0,0,0}; event status 0 none, 1 already patched, 2 got it, 3 released)
-     * and releases it at the end; gen4m's CFG_ROM_PATCH_NO_SEM_CTRL skips it. Boot-arg x9_wifi_sem=1 (default). */
+     * and releases it at the end; gen4m's CFG_ROM_PATCH_NO_SEM_CTRL skips it. Boot-arg plj110_wifi_sem=1 (default). */
     bool semheld = false, patched = false;
-    if (ok && sweet_x9_arg("x9_wifi_sem", 1) == 1) {
+    if (ok && plj110_arg("plj110_wifi_sem", 1) == 1) {
         uint8_t sg[4] = { 1, 0, 0, 0 }, sres[4] = {};
         bool sc = plj110_wd_cmd(&d, 0x10, sg, sizeof sg, 4, sres, sizeof sres);
-        IOLog("X9 WIFI PATCH: PATCH_SEM_CONTROL get %s status=%u (0 none,1 already patched,2 got sem,3 released)\n",
+        IOLog("PLJ110 WIFI PATCH: PATCH_SEM_CONTROL get %s status=%u (0 none,1 already patched,2 got sem,3 released)\n",
             sc ? "answered" : "no event", sres[0]);
         semheld = sc && sres[0] == 2;
     }
     uint64_t tp = mach_absolute_time();
-    unsigned maxsec = (unsigned)sweet_x9_arg("x9_wifi_nsec", 8);   /* experiment: send only the first N sections */
+    unsigned maxsec = (unsigned)plj110_arg("plj110_wifi_nsec", 8);   /* experiment: send only the first N sections */
     for (unsigned s = 0; ok && s < nsec && s < maxsec; s++) {
         const uint8_t *m = fw + 96 + 64 * s;
-        uint32_t type = x9_be32(m), off = x9_be32(m + 4), addr = x9_be32(m + 12), len = x9_be32(m + 16);
-        uint32_t info = x9_be32(m + 20);
+        uint32_t type = plj110_be32(m), off = plj110_be32(m + 4), addr = plj110_be32(m + 12), len = plj110_be32(m + 16);
+        uint32_t info = plj110_be32(m + 20);
         if ((type & 0xffff) != 2) {
-            IOLog("X9 WIFI PATCH: section %u type %08x not binary, skipped\n", s, type);
+            IOLog("PLJ110 WIFI PATCH: section %u type %08x not binary, skipped\n", s, type);
             continue;
         }
-        if (off > x9_wifi_patch_len || len > x9_wifi_patch_len - off) {
-            IOLog("X9 WIFI PATCH: section %u outside the file\n", s);
+        if (off > plj110_wifi_patch_len || len > plj110_wifi_patch_len - off) {
+            IOLog("PLJ110 WIFI PATCH: section %u outside the file\n", s);
             ok = false;
             break;
         }
@@ -4395,7 +4395,7 @@ x9_wifi_stage6(volatile uint32_t *bar)
         uint32_t cfg[3] = { addr, len, mode };
         uint8_t res[4] = {};
         bool c = plj110_wd_cmd(&d, 0x05, cfg, sizeof cfg, 1, res, sizeof res);
-        IOLog("X9 WIFI PATCH: section %u addr=%08x len=%u info=%08x mode=%08x PATCH_START %s status=%u cid=%02x\n",
+        IOLog("PLJ110 WIFI PATCH: section %u addr=%08x len=%u info=%08x mode=%08x PATCH_START %s status=%u cid=%02x\n",
             s, addr, len, info, mode, c ? "answered" : "FAILED", res[0], res[1]);
         if (!c || res[0] != 0) {
             ok = false;
@@ -4403,44 +4403,44 @@ x9_wifi_stage6(volatile uint32_t *bar)
         }
         for (uint32_t at = 0; at < len; at += 2048) {
             unsigned chunk = len - at < 2048 ? len - at : 2048;
-            memcpy(d.va + X9_B_FW, fw + off + at, chunk);
-            if (!plj110_wd_tx(&d, 16, X9_B_FW, chunk)) {
-                IOLog("X9 WIFI PATCH: section %u data stuck at %u/%u\n", s, at, len);
+            memcpy(d.va + PLJ110_B_FW, fw + off + at, chunk);
+            if (!plj110_wd_tx(&d, 16, PLJ110_B_FW, chunk)) {
+                IOLog("PLJ110 WIFI PATCH: section %u data stuck at %u/%u\n", s, at, len);
                 ok = false;
                 break;
             }
             sent += chunk;
         }
         if (ok) {
-            IOLog("X9 WIFI PATCH: section %u data sent (%u B) t=%llu ms int_sta=%08x\n", s, len, x9_ms_since(tp),
+            IOLog("PLJ110 WIFI PATCH: section %u data sent (%u B) t=%llu ms int_sta=%08x\n", s, len, plj110_ms_since(tp),
                 plj110_wd_rd(&d, 0x200));
             /* 68.txt: slpprot0 b28 / CB slp_status b5 / R2A dmawr_probe were only seen after the PATCH_FINISH
              * timeout; dump right after the data to see whether they already flip during the data phase. */
-            x9_wifi_rc_diag(s == 0 ? "after data s0" : "after data s1");
+            plj110_wifi_rc_diag(s == 0 ? "after data s0" : "after data s1");
         }
     }
-    if (ok && sweet_x9_arg("x9_wifi_aliveprobe", 0) == 1) {
+    if (ok && plj110_arg("plj110_wifi_aliveprobe", 0) == 1) {
         /* 70.txt: the semaphore get is answered (status 2) but PATCH_FINISH and the later release get nothing, so the
          * ROM stops answering after the data. Probe: is it still alive right after the last data chunk? */
         uint8_t pq[4] = { 1, 0, 0, 0 }, pres[4] = {};
         bool pc = plj110_wd_cmd(&d, 0x10, pq, sizeof pq, 4, pres, sizeof pres);
-        IOLog("X9 WIFI PATCH: probe after data (sem get) %s status=%u\n", pc ? "ANSWERED = ROM alive" : "NO EVENT = ROM silent", pres[0]);
+        IOLog("PLJ110 WIFI PATCH: probe after data (sem get) %s status=%u\n", pc ? "ANSWERED = ROM alive" : "NO EVENT = ROM silent", pres[0]);
     }
     if (ok) {
         uint8_t fin[4] = { 0, 0, 0, 0 }, res[4] = {};
         bool c = plj110_wd_cmd(&d, 0x07, fin, sizeof fin, 1, res, sizeof res);
-        IOLog("X9 WIFI PATCH: PATCH_FINISH %s status=%u cid=%02x; %u B in %llu ms -> %s\n",
-            c ? "answered" : "FAILED", res[0], res[1], sent, x9_ms_since(tp),
+        IOLog("PLJ110 WIFI PATCH: PATCH_FINISH %s status=%u cid=%02x; %u B in %llu ms -> %s\n",
+            c ? "answered" : "FAILED", res[0], res[1], sent, plj110_ms_since(tp),
             (c && res[0] == 0) ? "ROM PATCH DOWNLOADED" : "patch download failed");
-        if (sweet_x9_arg("x9_wifi_emi", 1) == 1) x9_emi_walk("after PATCH_FINISH", true);
+        if (plj110_arg("plj110_wifi_emi", 1) == 1) plj110_emi_walk("after PATCH_FINISH", true);
         patched = c && res[0] == 0;
     }
     if (semheld) {
         uint8_t sr[4] = { 0, 0, 0, 0 }, sres[4] = {};
         bool sc = plj110_wd_cmd(&d, 0x10, sr, sizeof sr, 4, sres, sizeof sres);
-        IOLog("X9 WIFI PATCH: PATCH_SEM_CONTROL release %s status=%u\n", sc ? "answered" : "no event", sres[0]);
+        IOLog("PLJ110 WIFI PATCH: PATCH_SEM_CONTROL release %s status=%u\n", sc ? "answered" : "no event", sres[0]);
     }
-    IOLog("X9 WIFI MCU: after patch rom_sram=%08x romcode_index=%08x conn_on_misc=%08x events=%u\n",
+    IOLog("PLJ110 WIFI MCU: after patch rom_sram=%08x romcode_index=%08x conn_on_misc=%08x events=%u\n",
         bar[0x1ab160 / 4], bar[0xc1604 / 4], bar[0xe00f0 / 4], d.events);
     /* RAM code (75.txt: ROM patch downloaded). gen4m wlanConnacFormatDownload(N9): tailer = 36 B common
      * (ucRegionNum at [2]) + 40 B per region before it {crc, realsize, blocksize, rsv, addr, len, feature, type};
@@ -4449,45 +4449,45 @@ x9_wifi_stage6(volatile uint32_t *bar)
      * wlanConfigWifiFunc: INIT_CMD_ID_WIFI_START 0x02 {override = START_OVERRIDE_START_ADDRESS if a region has
      * DOWNLOAD_CONFIG_VALID_RAM_ENTRY b5, addr = that region's addr}. Ready (CFG_MTK_WIFI_ON_READ_BY_CFG_SPACE):
      * EP cfg 0x48c bits 29:28 == 3. Skipped vs gen4m: kalSyncTimeToFW, queryPmicInfo, phyAction (cal), XO/connfem.
-     * Boot-arg x9_wifi_ram=1 (default). */
-    if (patched && sweet_x9_arg("x9_wifi_ram", 1) == 1) {
+     * Boot-arg plj110_wifi_ram=1 (default). */
+    if (patched && plj110_arg("plj110_wifi_ram", 1) == 1) {
         /* 2026-11-06 Android dmesg (gen4m DEBUG): after the patch it downloads WIFI_MT6653_PHY_RAM_CODE (4 regions,
          * cid 0x01 x4) + WIFI_START ("FW_START EVT success" in 8 ms), THEN the N9 RAM code (6 regions) + WIFI_START
          * (success after 154 ms), then "Ready bit asserted". wlanDownloadPhyFw: WIFI_START override =
-         * START_CRC_CHECK b3 (| START_OVERRIDE b0 if an entry region exists), address 0. Boot-arg x9_wifi_phyfw=1. */
+         * START_CRC_CHECK b3 (| START_OVERRIDE b0 if an entry region exists), address 0. Boot-arg plj110_wifi_phyfw=1. */
         bool rok = true;
         uint32_t entry = 0;
-        x9_wifi_pre_phy(&d);                             /* rev252ca: PMIC query + PHY_ACTION COM_FEM/CAL */
-        if (sweet_x9_arg("x9_wifi_phyfw", 1) == 1) {
+        plj110_wifi_pre_phy(&d);                             /* rev252ca: PMIC query + PHY_ACTION COM_FEM/CAL */
+        if (plj110_arg("plj110_wifi_phyfw", 1) == 1) {
             uint32_t pentry = 0;
-            rok = x9_wifi_dl_image(&d, "PHY", x9_wifi_phy, x9_wifi_phy_len, true, &pentry);
+            rok = plj110_wifi_dl_image(&d, "PHY", plj110_wifi_phy, plj110_wifi_phy_len, true, &pentry);
             if (rok) {
                 uint32_t st[2] = { (pentry ? 1u : 0u) | (1u << 3), 0 };
                 uint8_t res[4] = {};
                 bool c = plj110_wd_cmd(&d, 0x02, st, sizeof st, 1, res, sizeof res);
-                IOLog("X9 WIFI PHY: WIFI_START override=%08x %s status=%u -> %s\n", st[0], c ? "answered" : "FAILED",
+                IOLog("PLJ110 WIFI PHY: WIFI_START override=%08x %s status=%u -> %s\n", st[0], c ? "answered" : "FAILED",
                     res[0], (c && res[0] == 0) ? "PHY STARTED" : "PHY start failed");
                 rok = c && res[0] == 0;
             }
         }
         if (rok) {
-            rok = x9_wifi_dl_image(&d, "RAM", x9_wifi_ram, x9_wifi_ram_len, false, &entry);
+            rok = plj110_wifi_dl_image(&d, "RAM", plj110_wifi_ram, plj110_wifi_ram_len, false, &entry);
         }
         if (rok) {
             uint32_t st[2] = { entry ? 1u : 0u, entry };
             uint8_t res[4] = {};
-            IOLog("X9 WIFI RAM: WIFI_START override=%u addr=%08x\n", st[0], entry);
+            IOLog("PLJ110 WIFI RAM: WIFI_START override=%u addr=%08x\n", st[0], entry);
             bool c = plj110_wd_cmd(&d, 0x02, st, sizeof st, 1, res, sizeof res);
-            IOLog("X9 WIFI RAM: WIFI_START %s status=%u -> %s\n", c ? "answered" : "FAILED", res[0],
+            IOLog("PLJ110 WIFI RAM: WIFI_START %s status=%u -> %s\n", c ? "answered" : "FAILED", res[0],
                 (c && res[0] == 0) ? "RAM CODE STARTED" : "start failed");
-            volatile uint32_t *m = x9_rc_mac;
-            volatile uint32_t *e0 = (volatile uint32_t *)ml_io_map_unmappable((vm_offset_t)X9_WIFI_EMI_PA, 0x4000, 0x6u);
+            volatile uint32_t *m = plj110_rc_mac;
+            volatile uint32_t *e0 = (volatile uint32_t *)ml_io_map_unmappable((vm_offset_t)PLJ110_WIFI_EMI_PA, 0x4000, 0x6u);
             uint64_t tw = mach_absolute_time();
             uint32_t last = 0xffffffffu, lastmisc = 0xffffffffu, laste[8] = {}, lastrx[14] = {};
             bool first = true, fwready = false;
-            unsigned wait = (unsigned)sweet_x9_arg("x9_wifi_ready_ms", 20000);
-            while (m && x9_ms_since(tw) < wait) {
-                uint32_t v = x9_pcie_cfg_rd(m, 1, 0, 0x48c), misc = bar[0xe00f0 / 4];
+            unsigned wait = (unsigned)plj110_arg("plj110_wifi_ready_ms", 20000);
+            while (m && plj110_ms_since(tw) < wait) {
+                uint32_t v = plj110_pcie_cfg_rd(m, 1, 0, 0x48c), misc = bar[0xe00f0 / 4];
                 bool ch = first || v != last || misc != lastmisc;
                 uint32_t ew[8] = {}, rx[14];
                 for (unsigned k = 0; e0 && k < 8; k++) {
@@ -4499,11 +4499,11 @@ x9_wifi_stage6(volatile uint32_t *bar)
                     ch |= rx[k] != lastrx[k];
                 }
                 if (ch) {
-                    IOLog("X9 WIFI RAM: +%llu ms ep cfg 0x48c=%08x (sync=%u own=%u) conn_on_misc=%08x rom_sram=%08x emi0=%08x %08x %08x %08x %08x %08x %08x %08x\n",
-                        x9_ms_since(tw), v, (v >> 28) & 7, (v >> 14) & 1, misc, bar[0x1ab160 / 4], ew[0], ew[1], ew[2],
+                    IOLog("PLJ110 WIFI RAM: +%llu ms ep cfg 0x48c=%08x (sync=%u own=%u) conn_on_misc=%08x rom_sram=%08x emi0=%08x %08x %08x %08x %08x %08x %08x %08x\n",
+                        plj110_ms_since(tw), v, (v >> 28) & 7, (v >> 14) & 1, misc, bar[0x1ab160 / 4], ew[0], ew[1], ew[2],
                         ew[3], ew[4], ew[5], ew[6], ew[7]);
-                    IOLog("X9 WIFI RAM: +%llu ms rx didx 0-13: %u %u %u %u %u %u %u %u %u %u %u %u %u %u int_sta=%08x\n",
-                        x9_ms_since(tw), rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9], rx[10],
+                    IOLog("PLJ110 WIFI RAM: +%llu ms rx didx 0-13: %u %u %u %u %u %u %u %u %u %u %u %u %u %u int_sta=%08x\n",
+                        plj110_ms_since(tw), rx[0], rx[1], rx[2], rx[3], rx[4], rx[5], rx[6], rx[7], rx[8], rx[9], rx[10],
                         rx[11], rx[12], rx[13], plj110_wd_rd(&d, 0x200));
                     last = v;
                     lastmisc = misc;
@@ -4512,7 +4512,7 @@ x9_wifi_stage6(volatile uint32_t *bar)
                     first = false;
                 }
                 if (((v >> 28) & 3) == 3) {
-                    IOLog("X9 WIFI RAM: FW READY after %llu ms\n", x9_ms_since(tw));
+                    IOLog("PLJ110 WIFI RAM: FW READY after %llu ms\n", plj110_ms_since(tw));
                     fwready = true;
                     break;
                 }
@@ -4520,28 +4520,28 @@ x9_wifi_stage6(volatile uint32_t *bar)
             }
             if (e0) ml_io_unmap((vm_offset_t)e0, 0x4000);
             if (fwready) {
-                int power_error = x9_conn_power_done(X9_CONN_WIFI);
+                int power_error = plj110_conn_power_done(PLJ110_CONN_WIFI);
                 if (power_error) {
-                    IOLog("X9 WIFI RAM: connv3 power-done errno=%d; not publishing ready\n", power_error);
+                    IOLog("PLJ110 WIFI RAM: connv3 power-done errno=%d; not publishing ready\n", power_error);
                     fwready = false;
                 }
             }
-            if (fwready && sweet_x9_arg("x9_wifi_cap", 1) == 1) {
-                x9_wifi_nic_cap(&d);
+            if (fwready && plj110_arg("plj110_wifi_cap", 1) == 1) {
+                plj110_wifi_nic_cap(&d);
             }
-            if (fwready && sweet_x9_arg("x9_wifi_real", 0) == 1) {
-                x9_wifi_radio_loop(&d);              /* does not return while the radio is up */
+            if (fwready && plj110_arg("plj110_wifi_real", 0) == 1) {
+                plj110_wifi_radio_loop(&d);              /* does not return while the radio is up */
             }
-            if (sweet_x9_arg("x9_wifi_emitext", 0) == 1) x9_emi_find_text("after WIFI_START");
-            if (sweet_x9_arg("x9_wifi_emi", 1) == 1) x9_emi_walk("after WIFI_START", true);
+            if (plj110_arg("plj110_wifi_emitext", 0) == 1) plj110_emi_find_text("after WIFI_START");
+            if (plj110_arg("plj110_wifi_emi", 1) == 1) plj110_emi_walk("after WIFI_START", true);
         }
-        IOLog("X9 WIFI MCU: after RAM rom_sram=%08x romcode_index=%08x conn_on_misc=%08x events=%u\n",
+        IOLog("PLJ110 WIFI MCU: after RAM rom_sram=%08x romcode_index=%08x conn_on_misc=%08x events=%u\n",
             bar[0x1ab160 / 4], bar[0xc1604 / 4], bar[0xe00f0 / 4], d.events);
     }
     /* teardown: DMA off, wait idle, indexes reset, ring registers cleared */
     plj110_wd_wr(&d, 0x208, gloOff);
     uint64_t ti = mach_absolute_time();
-    while ((plj110_wd_rd(&d, 0x208) & 0xau) && x9_ms_since(ti) < 100) {
+    while ((plj110_wd_rd(&d, 0x208) & 0xau) && plj110_ms_since(ti) < 100) {
         IODelay(50);
     }
     plj110_wd_wr(&d, 0x20c, 0xffffffffu);
@@ -4560,7 +4560,7 @@ x9_wifi_stage6(volatile uint32_t *bar)
         bar[0xd7050 / 4] = axislp0;
         __asm__ volatile ("dsb sy" ::: "memory");
     }
-    IOLog("X9 WIFI DMA: stopped glo=%08x int_sta=%08x (buffer kept)\n", plj110_wd_rd(&d, 0x208), plj110_wd_rd(&d, 0x200));
+    IOLog("PLJ110 WIFI DMA: stopped glo=%08x int_sta=%08x (buffer kept)\n", plj110_wd_rd(&d, 0x208), plj110_wd_rd(&d, 0x200));
 }
 
 /*
@@ -4587,73 +4587,73 @@ x9_wifi_stage6(volatile uint32_t *bar)
  *    restored, AXI_IF_CTRL restored.
  */
 static void
-x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
+plj110_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
 {
     uint32_t axi0 = mac[0x1a8 / 4];
     mac[0x1a8 / 4] = axi0 | (1u << 12) | (1u << 28);
     __asm__ volatile ("dsb sy" ::: "memory");
-    uint32_t rcid = x9_pcie_cfg_rd(mac, 0, 0, 0x00), rccls = x9_pcie_cfg_rd(mac, 0, 0, 0x08);
-    uint32_t rccmd = x9_pcie_cfg_rd(mac, 0, 0, 0x04), rcbus = x9_pcie_cfg_rd(mac, 0, 0, 0x18);
-    uint32_t rcmem = x9_pcie_cfg_rd(mac, 0, 0, 0x20);
+    uint32_t rcid = plj110_pcie_cfg_rd(mac, 0, 0, 0x00), rccls = plj110_pcie_cfg_rd(mac, 0, 0, 0x08);
+    uint32_t rccmd = plj110_pcie_cfg_rd(mac, 0, 0, 0x04), rcbus = plj110_pcie_cfg_rd(mac, 0, 0, 0x18);
+    uint32_t rcmem = plj110_pcie_cfg_rd(mac, 0, 0, 0x20);
     /* 55.txt follow-up: prefetchable window (never programmed by us). Linux pci_setup_bridge disables it
      * when nothing behind the bridge is prefetchable: base 0xfff0 / limit 0 in 0x24, upper 32 bits 0. */
-    uint32_t rcio = x9_pcie_cfg_rd(mac, 0, 0, 0x1c), rcpf = x9_pcie_cfg_rd(mac, 0, 0, 0x24);
-    uint32_t rcpfbu = x9_pcie_cfg_rd(mac, 0, 0, 0x28), rcpflu = x9_pcie_cfg_rd(mac, 0, 0, 0x2c);
-    IOLog("X9 WIFI EP: RC id=%08x class=%08x cmd=%08x bus=%08x mem=%08x axi_if=%08x->%08x\n",
+    uint32_t rcio = plj110_pcie_cfg_rd(mac, 0, 0, 0x1c), rcpf = plj110_pcie_cfg_rd(mac, 0, 0, 0x24);
+    uint32_t rcpfbu = plj110_pcie_cfg_rd(mac, 0, 0, 0x28), rcpflu = plj110_pcie_cfg_rd(mac, 0, 0, 0x2c);
+    IOLog("PLJ110 WIFI EP: RC id=%08x class=%08x cmd=%08x bus=%08x mem=%08x axi_if=%08x->%08x\n",
         rcid, rccls, rccmd, rcbus, rcmem, axi0, mac[0x1a8 / 4]);
-    x9_pcie_cfg_wr(mac, 0, 0, 0x18, (rcbus & 0xff000000u) | 0x00010100u);
-    x9_pcie_cfg_wr(mac, 0, 0, 0x20, 0x57f05000u);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x18, (rcbus & 0xff000000u) | 0x00010100u);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x20, 0x57f05000u);
     if (stage >= 6) {
-        x9_pcie_cfg_wr(mac, 0, 0, 0x24, 0x0000fff0u);
-        x9_pcie_cfg_wr(mac, 0, 0, 0x28, 0);
-        x9_pcie_cfg_wr(mac, 0, 0, 0x2c, 0);
-        IOLog("X9 WIFI EP: RC windows: io/sec %08x, pref %08x/%08x/%08x -> %08x/%08x/%08x (disabled as Linux)\n",
-            rcio, rcpf, rcpfbu, rcpflu, x9_pcie_cfg_rd(mac, 0, 0, 0x24), x9_pcie_cfg_rd(mac, 0, 0, 0x28),
-            x9_pcie_cfg_rd(mac, 0, 0, 0x2c));
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x24, 0x0000fff0u);
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x28, 0);
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x2c, 0);
+        IOLog("PLJ110 WIFI EP: RC windows: io/sec %08x, pref %08x/%08x/%08x -> %08x/%08x/%08x (disabled as Linux)\n",
+            rcio, rcpf, rcpfbu, rcpflu, plj110_pcie_cfg_rd(mac, 0, 0, 0x24), plj110_pcie_cfg_rd(mac, 0, 0, 0x28),
+            plj110_pcie_cfg_rd(mac, 0, 0, 0x2c));
     }
-    x9_pcie_cfg_wr(mac, 0, 0, 0x04, (rccmd & 0xffffu) | 0x6u);
-    IOLog("X9 WIFI EP: RC bus=%08x mem=%08x cmd=%08x int_sta=%08x\n",
-        x9_pcie_cfg_rd(mac, 0, 0, 0x18), x9_pcie_cfg_rd(mac, 0, 0, 0x20), x9_pcie_cfg_rd(mac, 0, 0, 0x04), mac[0x184 / 4]);
-    uint32_t id = x9_pcie_cfg_rd(mac, 1, 0, 0x00);
-    IOLog("X9 WIFI EP: id=%08x cmd/sta=%08x class/rev=%08x hdr=%08x subsys=%08x cap=%02x int=%08x int_sta=%08x\n",
-        id, x9_pcie_cfg_rd(mac, 1, 0, 0x04), x9_pcie_cfg_rd(mac, 1, 0, 0x08), x9_pcie_cfg_rd(mac, 1, 0, 0x0c),
-        x9_pcie_cfg_rd(mac, 1, 0, 0x2c), x9_pcie_cfg_rd(mac, 1, 0, 0x34) & 0xff, x9_pcie_cfg_rd(mac, 1, 0, 0x3c), mac[0x184 / 4]);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x04, (rccmd & 0xffffu) | 0x6u);
+    IOLog("PLJ110 WIFI EP: RC bus=%08x mem=%08x cmd=%08x int_sta=%08x\n",
+        plj110_pcie_cfg_rd(mac, 0, 0, 0x18), plj110_pcie_cfg_rd(mac, 0, 0, 0x20), plj110_pcie_cfg_rd(mac, 0, 0, 0x04), mac[0x184 / 4]);
+    uint32_t id = plj110_pcie_cfg_rd(mac, 1, 0, 0x00);
+    IOLog("PLJ110 WIFI EP: id=%08x cmd/sta=%08x class/rev=%08x hdr=%08x subsys=%08x cap=%02x int=%08x int_sta=%08x\n",
+        id, plj110_pcie_cfg_rd(mac, 1, 0, 0x04), plj110_pcie_cfg_rd(mac, 1, 0, 0x08), plj110_pcie_cfg_rd(mac, 1, 0, 0x0c),
+        plj110_pcie_cfg_rd(mac, 1, 0, 0x2c), plj110_pcie_cfg_rd(mac, 1, 0, 0x34) & 0xff, plj110_pcie_cfg_rd(mac, 1, 0, 0x3c), mac[0x184 / 4]);
     if (id == 0xffffffffu || id == 0) {
-        IOLog("X9 WIFI EP: no endpoint answer; stopping before BAR/MMIO\n");
+        IOLog("PLJ110 WIFI EP: no endpoint answer; stopping before BAR/MMIO\n");
         goto undo_rc;
     }
     {
-        unsigned capp = x9_pcie_cfg_rd(mac, 1, 0, 0x34) & 0xfc;
+        unsigned capp = plj110_pcie_cfg_rd(mac, 1, 0, 0x34) & 0xfc;
         for (unsigned n = 0; capp >= 0x40 && n < 16; n++) {
-            uint32_t h = x9_pcie_cfg_rd(mac, 1, 0, capp);
+            uint32_t h = plj110_pcie_cfg_rd(mac, 1, 0, capp);
             if ((h & 0xff) == 0x10) {
-                uint32_t lcap = x9_pcie_cfg_rd(mac, 1, 0, capp + 0x0c), lsta = x9_pcie_cfg_rd(mac, 1, 0, capp + 0x10) >> 16;
-                IOLog("X9 WIFI EP: cap 0x%02x PCIe ver=%u type=%u linkcap=%08x link speed=Gen%u width=x%u devcap=%08x\n",
-                    capp, (h >> 16) & 0xf, (h >> 20) & 0xf, lcap, lsta & 0xf, (lsta >> 4) & 0x3f, x9_pcie_cfg_rd(mac, 1, 0, capp + 4));
+                uint32_t lcap = plj110_pcie_cfg_rd(mac, 1, 0, capp + 0x0c), lsta = plj110_pcie_cfg_rd(mac, 1, 0, capp + 0x10) >> 16;
+                IOLog("PLJ110 WIFI EP: cap 0x%02x PCIe ver=%u type=%u linkcap=%08x link speed=Gen%u width=x%u devcap=%08x\n",
+                    capp, (h >> 16) & 0xf, (h >> 20) & 0xf, lcap, lsta & 0xf, (lsta >> 4) & 0x3f, plj110_pcie_cfg_rd(mac, 1, 0, capp + 4));
             } else {
-                IOLog("X9 WIFI EP: cap 0x%02x id=0x%02x hdr=%08x\n", capp, h & 0xff, h);
+                IOLog("PLJ110 WIFI EP: cap 0x%02x id=0x%02x hdr=%08x\n", capp, h & 0xff, h);
             }
             capp = (h >> 8) & 0xfc;
         }
     }
     {
-        uint32_t bar0 = x9_pcie_cfg_rd(mac, 1, 0, 0x10), bar1 = x9_pcie_cfg_rd(mac, 1, 0, 0x14);
+        uint32_t bar0 = plj110_pcie_cfg_rd(mac, 1, 0, 0x10), bar1 = plj110_pcie_cfg_rd(mac, 1, 0, 0x14);
         bool is64 = ((bar0 >> 1) & 3) == 2;
-        x9_pcie_cfg_wr(mac, 1, 0, 0x10, 0xffffffffu);
-        uint32_t sz0 = x9_pcie_cfg_rd(mac, 1, 0, 0x10);
+        plj110_pcie_cfg_wr(mac, 1, 0, 0x10, 0xffffffffu);
+        uint32_t sz0 = plj110_pcie_cfg_rd(mac, 1, 0, 0x10);
         uint32_t sz1 = 0xffffffffu;
         if (is64) {
-            x9_pcie_cfg_wr(mac, 1, 0, 0x14, 0xffffffffu);
-            sz1 = x9_pcie_cfg_rd(mac, 1, 0, 0x14);
+            plj110_pcie_cfg_wr(mac, 1, 0, 0x14, 0xffffffffu);
+            sz1 = plj110_pcie_cfg_rd(mac, 1, 0, 0x14);
         }
         uint64_t mask = ((uint64_t)(is64 ? sz1 : 0xffffffffu) << 32) | (sz0 & ~0xfu);
         uint64_t size = mask ? (~mask + 1) : 0;
-        IOLog("X9 WIFI EP: BAR0 orig=%08x/%08x sizing=%08x/%08x %s size=0x%llx\n",
+        IOLog("PLJ110 WIFI EP: BAR0 orig=%08x/%08x sizing=%08x/%08x %s size=0x%llx\n",
             bar0, bar1, sz0, sz1, is64 ? "64-bit" : "32-bit", size);
         if (size < 0x200000 || size > 0x8000000) {
-            IOLog("X9 WIFI EP: BAR0 size outside 2..128 MiB; not mapping\n");
-            x9_pcie_cfg_wr(mac, 1, 0, 0x10, bar0);
-            if (is64) x9_pcie_cfg_wr(mac, 1, 0, 0x14, bar1);
+            IOLog("PLJ110 WIFI EP: BAR0 size outside 2..128 MiB; not mapping\n");
+            plj110_pcie_cfg_wr(mac, 1, 0, 0x10, bar0);
+            if (is64) plj110_pcie_cfg_wr(mac, 1, 0, 0x14, bar1);
             goto undo_rc;
         }
         /* translation table 0: cpu 0x50000000 -> pci 0x50000000, 128 MiB, MEM */
@@ -4662,16 +4662,16 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
         tt[0] = 0x50000000u | ((((27u - 1u) << 1) & 0x7eu) | 1u);
         tt[1] = 0; tt[2] = 0x50000000u; tt[3] = 0; tt[4] = 0;
         __asm__ volatile ("dsb sy" ::: "memory");
-        x9_pcie_cfg_wr(mac, 1, 0, 0x10, 0x50000000u | (bar0 & 0xfu));
-        if (is64) x9_pcie_cfg_wr(mac, 1, 0, 0x14, 0);
-        uint32_t epcmd = x9_pcie_cfg_rd(mac, 1, 0, 0x04);
-        x9_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x2u);       /* MEM only */
-        IOLog("X9 WIFI EP: tt0=%08x/%08x/%08x/%08x/%08x (was %08x) BAR0=%08x cmd=%08x\n",
-            tt[0], tt[1], tt[2], tt[3], tt[4], tt0[0], x9_pcie_cfg_rd(mac, 1, 0, 0x10), x9_pcie_cfg_rd(mac, 1, 0, 0x04));
+        plj110_pcie_cfg_wr(mac, 1, 0, 0x10, 0x50000000u | (bar0 & 0xfu));
+        if (is64) plj110_pcie_cfg_wr(mac, 1, 0, 0x14, 0);
+        uint32_t epcmd = plj110_pcie_cfg_rd(mac, 1, 0, 0x04);
+        plj110_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x2u);       /* MEM only */
+        IOLog("PLJ110 WIFI EP: tt0=%08x/%08x/%08x/%08x/%08x (was %08x) BAR0=%08x cmd=%08x\n",
+            tt[0], tt[1], tt[2], tt[3], tt[4], tt0[0], plj110_pcie_cfg_rd(mac, 1, 0, 0x10), plj110_pcie_cfg_rd(mac, 1, 0, 0x04));
         volatile uint32_t *bar = (volatile uint32_t *)ml_io_map(0x50000000, 0x200000);
         if (bar) {
             if (stage >= 6) {
-                x9_wifi_pend(bar, mac, "first BAR access (EP cmd MEM only)");
+                plj110_wifi_pend(bar, mac, "first BAR access (EP cmd MEM only)");
             }
             static const struct { uint32_t off; const char *what; } r[] = {
                 { 0x1e0000, "CB_TOP 0x70000000" }, { 0x1e0004, "CB_TOP 0x70000004" },
@@ -4682,7 +4682,7 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
             };
             for (unsigned i = 0; i < sizeof(r) / sizeof(r[0]); i++) {
                 uint32_t v = bar[r[i].off / 4];
-                IOLog("X9 WIFI MMIO: %-26s bar+0x%06x = %08x int_sta=%08x\n", r[i].what, r[i].off, v, mac[0x184 / 4]);
+                IOLog("PLJ110 WIFI MMIO: %-26s bar+0x%06x = %08x int_sta=%08x\n", r[i].what, r[i].off, v, mac[0x184 / 4]);
             }
             if (stage >= 5) {
                 /*
@@ -4697,22 +4697,22 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
                  * Also read WFDMA host DMA0 GLO_CFG 0x20024208 (bar 0xd4208).
                  */
                 uint32_t rom = bar[0x1ab160 / 4], romidx = bar[0xc1604 / 4], lp0 = bar[0xe0010 / 4];
-                IOLog("X9 WIFI MCU: rom_sram=%08x romcode_index=%08x (idle=00001d1e) lpctl=%08x irq_stat=%08x wakeup_top=%08x\n",
+                IOLog("PLJ110 WIFI MCU: rom_sram=%08x romcode_index=%08x (idle=00001d1e) lpctl=%08x irq_stat=%08x wakeup_top=%08x\n",
                     rom, romidx, lp0, bar[0xe0014 / 4], bar[0xe01a0 / 4]);
                 bar[0xe0010 / 4] = 1u << 1;                         /* HOST_CLR_OWN: driver own */
                 __asm__ volatile ("dsb sy" ::: "memory");
                 uint64_t td = mach_absolute_time();
                 uint32_t lp = bar[0xe0010 / 4];
-                while ((lp & (1u << 2)) && x9_ms_since(td) < 200) {
+                while ((lp & (1u << 2)) && plj110_ms_since(td) < 200) {
                     IODelay(100);
                     lp = bar[0xe0010 / 4];
                 }
-                IOLog("X9 WIFI MCU: driver own %s after %llu ms lpctl=%08x irq_stat=%08x\n",
-                    (lp & (1u << 2)) ? "NOT taken" : "TAKEN", x9_ms_since(td), lp, bar[0xe0014 / 4]);
-                IOLog("X9 WIFI MCU: owned: rom_sram=%08x romcode_index=%08x wfdma0 glo_cfg=%08x conn_on_misc=%08x hcr=%08x\n",
+                IOLog("PLJ110 WIFI MCU: driver own %s after %llu ms lpctl=%08x irq_stat=%08x\n",
+                    (lp & (1u << 2)) ? "NOT taken" : "TAKEN", plj110_ms_since(td), lp, bar[0xe0014 / 4]);
+                IOLog("PLJ110 WIFI MCU: owned: rom_sram=%08x romcode_index=%08x wfdma0 glo_cfg=%08x conn_on_misc=%08x hcr=%08x\n",
                     bar[0x1ab160 / 4], bar[0xc1604 / 4], bar[0xd4208 / 4], bar[0xe00f0 / 4], bar[0x140000 / 4]);
                 if (stage >= 6) {
-                    x9_wifi_pend(bar, mac, "after driver own");
+                    plj110_wifi_pend(bar, mac, "after driver own");
                 }
                 if (stage >= 6 && !(lp & (1u << 2))) {
                     /*
@@ -4723,16 +4723,16 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
                      * path gen4m's HAL_MCR_WR takes) and CONN_HOST_CSR_TOP AP2CONN_ACCESS_DETECT_EN
                      * 0x20060128 (bar 0xe0128) = 0. Both restored afterwards.
                      */
-                    x9_ep_bar = bar;
+                    plj110_ep_bar = bar;
                     uint32_t slp0 = bar[0x1f5214 / 4], det0 = bar[0xe0128 / 4];
-                    x9_wifi_rc_diag("as ROM left it");
-                    IOLog("X9 WIFI CHIP: cb remap_wf=%08x (def 74037001)\n", bar[0x1f6554 / 4]);
+                    plj110_wifi_rc_diag("as ROM left it");
+                    IOLog("PLJ110 WIFI CHIP: cb remap_wf=%08x (def 74037001)\n", bar[0x1f6554 / 4]);
                     bar[0x1f5214 / 4] = 0;
                     __asm__ volatile ("dsb sy" ::: "memory");
                     bar[0xe0128 / 4] = 0;
                     __asm__ volatile ("dsb sy" ::: "memory");
                     IODelay(100);
-                    IOLog("X9 WIFI CHIP: slp_prot_sw %08x -> %08x, access_detect %08x -> %08x\n",
+                    IOLog("PLJ110 WIFI CHIP: slp_prot_sw %08x -> %08x, access_detect %08x -> %08x\n",
                         slp0, bar[0x1f5214 / 4], det0, bar[0xe0128 / 4]);
                     /*
                      * 56.txt + mt76 comparison: mt76 cold-starts MT7927 (same BAR layout as MT6653) with
@@ -4743,7 +4743,7 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
                      * mt6653_mcu_reset is compiled out of WMT builds.
                      */
                     uint32_t emi0 = bar[0x101100 / 4], rgu0 = bar[0x1f8600 / 4];
-                    IOLog("X9 WIFI WFSYS: before reset emi_ctl0=%08x rgu_wf_rst=%08x mcu_own=%08x romcode=%08x lpctl=%08x\n",
+                    IOLog("PLJ110 WIFI WFSYS: before reset emi_ctl0=%08x rgu_wf_rst=%08x mcu_own=%08x romcode=%08x lpctl=%08x\n",
                         emi0, rgu0, bar[0x1f5030 / 4], bar[0xc1604 / 4], bar[0xe0010 / 4]);
                     bar[0x101100 / 4] = emi0 | (1u << 1);
                     __asm__ volatile ("dsb sy" ::: "memory");
@@ -4757,74 +4757,74 @@ x9_wifi_pcie_stage4(volatile uint32_t *mac, unsigned stage)
                     __asm__ volatile ("dsb sy" ::: "memory");
                     uint64_t tw = mach_absolute_time();
                     uint32_t rc = bar[0xc1604 / 4];
-                    while ((rc & 0xffffu) != 0x1d1eu && x9_ms_since(tw) < 200) {
+                    while ((rc & 0xffffu) != 0x1d1eu && plj110_ms_since(tw) < 200) {
                         IODelay(500);
                         rc = bar[0xc1604 / 4];
                     }
                     bool wfOk = (rc & 0xffffu) == 0x1d1eu;
-                    IOLog("X9 WIFI WFSYS: reset %s after %llu ms romcode=%08x rgu_wf_rst=%08x emi_ctl0=%08x mcu_own=%08x lpctl=%08x\n",
-                        wfOk ? "DONE, ROM idle" : "TIMEOUT", x9_ms_since(tw), rc, bar[0x1f8600 / 4], bar[0x101100 / 4],
+                    IOLog("PLJ110 WIFI WFSYS: reset %s after %llu ms romcode=%08x rgu_wf_rst=%08x emi_ctl0=%08x mcu_own=%08x lpctl=%08x\n",
+                        wfOk ? "DONE, ROM idle" : "TIMEOUT", plj110_ms_since(tw), rc, bar[0x1f8600 / 4], bar[0x101100 / 4],
                         bar[0x1f5030 / 4], bar[0xe0010 / 4]);
-                    x9_wifi_pend(bar, mac, "after WFSYS reset");
+                    plj110_wifi_pend(bar, mac, "after WFSYS reset");
                     if (wfOk && (bar[0xe0010 / 4] & (1u << 2))) {   /* lost driver own in the reset: take it again */
                         bar[0xe0010 / 4] = 1u << 1;
                         __asm__ volatile ("dsb sy" ::: "memory");
                         uint64_t to = mach_absolute_time();
-                        while ((bar[0xe0010 / 4] & (1u << 2)) && x9_ms_since(to) < 200) {
+                        while ((bar[0xe0010 / 4] & (1u << 2)) && plj110_ms_since(to) < 200) {
                             IODelay(100);
                         }
-                        IOLog("X9 WIFI WFSYS: driver own again %s lpctl=%08x\n",
+                        IOLog("PLJ110 WIFI WFSYS: driver own again %s lpctl=%08x\n",
                             (bar[0xe0010 / 4] & (1u << 2)) ? "NOT taken" : "taken", bar[0xe0010 / 4]);
                     }
-                    x9_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x6u);   /* MEM | BUS MASTER */
-                    IOLog("X9 WIFI EP: bus master on cmd/sta=%08x\n", x9_pcie_cfg_rd(mac, 1, 0, 0x04));
-                    x9_wifi_pend(bar, mac, "right after bus master on");
+                    plj110_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x6u);   /* MEM | BUS MASTER */
+                    IOLog("PLJ110 WIFI EP: bus master on cmd/sta=%08x\n", plj110_pcie_cfg_rd(mac, 1, 0, 0x04));
+                    plj110_wifi_pend(bar, mac, "right after bus master on");
                     IODelay(1000);
-                    x9_wifi_pend(bar, mac, "1 ms after bus master on");
+                    plj110_wifi_pend(bar, mac, "1 ms after bus master on");
                     if (wfOk && !(bar[0xe0010 / 4] & (1u << 2))) {
-                        x9_wifi_stage6(bar);
+                        plj110_wifi_stage6(bar);
                     } else {
-                        x9_wifi_rc_diag("after failed WFSYS reset");
-                        IOLog("X9 WIFI WFSYS: DMA skipped (ROM not idle or no driver own)\n");
+                        plj110_wifi_rc_diag("after failed WFSYS reset");
+                        IOLog("PLJ110 WIFI WFSYS: DMA skipped (ROM not idle or no driver own)\n");
                     }
                     bar[0x101100 / 4] = emi0;
                     __asm__ volatile ("dsb sy" ::: "memory");
-                    x9_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x2u);   /* MEM only again */
+                    plj110_pcie_cfg_wr(mac, 1, 0, 0x04, (epcmd & 0xfff8u) | 0x2u);   /* MEM only again */
                     bar[0xe0128 / 4] = det0;
                     bar[0x1f5214 / 4] = slp0;
                     __asm__ volatile ("dsb sy" ::: "memory");
-                    x9_ep_bar = NULL;
-                    IOLog("X9 WIFI EP: bus master off cmd/sta=%08x ltssm=%08x link=%08x\n",
-                        x9_pcie_cfg_rd(mac, 1, 0, 0x04), mac[0x150 / 4], mac[0x154 / 4]);
+                    plj110_ep_bar = NULL;
+                    IOLog("PLJ110 WIFI EP: bus master off cmd/sta=%08x ltssm=%08x link=%08x\n",
+                        plj110_pcie_cfg_rd(mac, 1, 0, 0x04), mac[0x150 / 4], mac[0x154 / 4]);
                 }
                 bar[0xe0010 / 4] = 1u << 0;                         /* HOST_SET_OWN: back to FW */
                 __asm__ volatile ("dsb sy" ::: "memory");
                 IODelay(1000);
-                IOLog("X9 WIFI MCU: fw own requested lpctl=%08x\n", bar[0xe0010 / 4]);
+                IOLog("PLJ110 WIFI MCU: fw own requested lpctl=%08x\n", bar[0xe0010 / 4]);
             }
         } else {
-            IOLog("X9 WIFI MMIO: ml_io_map(0x50000000) failed\n");
+            IOLog("PLJ110 WIFI MMIO: ml_io_map(0x50000000) failed\n");
         }
-        IOLog("X9 WIFI EP: after MMIO ltssm=%08x link=%08x cmd/sta=%08x\n", mac[0x150 / 4], mac[0x154 / 4], x9_pcie_cfg_rd(mac, 1, 0, 0x04));
-        x9_pcie_cfg_wr(mac, 1, 0, 0x04, epcmd & 0xfff8u);
-        x9_pcie_cfg_wr(mac, 1, 0, 0x10, bar0);
-        if (is64) x9_pcie_cfg_wr(mac, 1, 0, 0x14, bar1);
+        IOLog("PLJ110 WIFI EP: after MMIO ltssm=%08x link=%08x cmd/sta=%08x\n", mac[0x150 / 4], mac[0x154 / 4], plj110_pcie_cfg_rd(mac, 1, 0, 0x04));
+        plj110_pcie_cfg_wr(mac, 1, 0, 0x04, epcmd & 0xfff8u);
+        plj110_pcie_cfg_wr(mac, 1, 0, 0x10, bar0);
+        if (is64) plj110_pcie_cfg_wr(mac, 1, 0, 0x14, bar1);
         tt[0] = tt0[0]; tt[1] = tt0[1]; tt[2] = tt0[2]; tt[3] = tt0[3]; tt[4] = tt0[4];
         __asm__ volatile ("dsb sy" ::: "memory");
     }
 undo_rc:
-    x9_pcie_cfg_wr(mac, 0, 0, 0x04, rccmd & 0xffffu);
-    x9_pcie_cfg_wr(mac, 0, 0, 0x20, rcmem);
-    x9_pcie_cfg_wr(mac, 0, 0, 0x18, rcbus);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x04, rccmd & 0xffffu);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x20, rcmem);
+    plj110_pcie_cfg_wr(mac, 0, 0, 0x18, rcbus);
     if (stage >= 6) {
-        x9_pcie_cfg_wr(mac, 0, 0, 0x2c, rcpflu);
-        x9_pcie_cfg_wr(mac, 0, 0, 0x28, rcpfbu);
-        x9_pcie_cfg_wr(mac, 0, 0, 0x24, rcpf);
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x2c, rcpflu);
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x28, rcpfbu);
+        plj110_pcie_cfg_wr(mac, 0, 0, 0x24, rcpf);
     }
     mac[0x140 / 4] = (1u << 20) | (0xfu << 16);
     mac[0x1a8 / 4] = axi0;
     __asm__ volatile ("dsb sy" ::: "memory");
-    IOLog("X9 WIFI EP: undone (RC cmd/bus/mem, EP cmd/BAR, tt0, axi_if)\n");
+    IOLog("PLJ110 WIFI EP: undone (RC cmd/bus/mem, EP cmd/BAR, tt0, axi_if)\n");
 }
 
 /*
@@ -4840,29 +4840,29 @@ undo_rc:
  * calibration yet (nvmem pcie0_calibration), so a link, if any, is uncalibrated.
  */
 static void
-x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, unsigned stage)
+plj110_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, unsigned stage)
 {
     volatile uint32_t *phy = (volatile uint32_t *)ml_io_map(0x16900000, 0x10000);
     if (stage >= 3) {
-        IOLog("X9 WIFI PCIE: stage 3 before reset release: base_conf=%08x setting=%08x phy glb_4c=%08x\n",
+        IOLog("PLJ110 WIFI PCIE: stage 3 before reset release: base_conf=%08x setting=%08x phy glb_4c=%08x\n",
             mac[0x14 / 4], mac[0x80 / 4], phy ? phy[0x4c / 4] : 0);
         cg[0xc / 4] = 1u << 0;                             /* deassert PCIe0 MAC reset */
         __asm__ volatile ("dsb sy" ::: "memory");
         IODelay(100);
-        IOLog("X9 WIFI PCIE: MAC reset released: base_conf=%08x setting=%08x rst=%08x ltssm=%08x\n",
+        IOLog("PLJ110 WIFI PCIE: MAC reset released: base_conf=%08x setting=%08x rst=%08x ltssm=%08x\n",
             mac[0x14 / 4], mac[0x80 / 4], mac[0x148 / 4], mac[0x150 / 4]);
         cg[0xc / 4] = 1u << 1;                             /* deassert PCIe0 PHY reset */
         __asm__ volatile ("dsb sy" ::: "memory");
         IODelay(100);
     }
     if (phy) {
-        IOLog("X9 WIFI PCIE: phy trx_64=%08x rx_30=%08x glb_4c=%08x misc=%08x\n",
+        IOLog("PLJ110 WIFI PCIE: phy trx_64=%08x rx_30=%08x glb_4c=%08x misc=%08x\n",
             phy[0x3064 / 4], phy[0x5030 / 4], phy[0x4c / 4], mac[0x348 / 4]);
     }
     uint32_t req0 = cg[0x7c / 4];
     const uint32_t req_orig = req0;
-    x9_rc_mac = mac;
-    x9_rc_pextp = cg;
+    plj110_rc_mac = mac;
+    plj110_rc_pextp = cg;
     /*
      * Stage 6b (50.txt: TX15 stuck with TX_DMA_BUSY, i.e. the EP's first read of host
      * memory never completed): do what Linux does before link start on mt6993
@@ -4874,7 +4874,7 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
     uint32_t sv_res = mac[0xd2c / 4], sv_wcpl = mac[0x340 / 4], sv_spc2 = mac[0xd8 / 4];
     uint32_t sv_pw0 = cg[0x40 / 4], sv_pw6 = cg[0x58 / 4], sv_pw8 = cg[0x74 / 4];
     if (stage >= 6) {
-        x9_wifi_rc_diag("as LK left it");
+        plj110_wifi_rc_diag("as LK left it");
         mac[0xd2c / 4] = (sv_res & ~0xffu) | (1u << 10) | 0xau;   /* APSRC_ACK, SYS_CLK_RDY 10 us */
         mac[0x340 / 4] = 0x4u;                                    /* write completion timeout 4 ms */
         mac[0xd8 / 4] = sv_spc2 | 1u;                             /* record cplto cfg address */
@@ -4885,14 +4885,14 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
         __asm__ volatile ("dsb sy" ::: "memory");
         IODelay(500);
         uint64_t tv = mach_absolute_time();
-        while ((cg[0x264 / 4] & 0xcu) && x9_ms_since(tv) < 10) {
+        while ((cg[0x264 / 4] & 0xcu) && plj110_ms_since(tv) < 10) {
             IODelay(10);
         }
-        IOLog("X9 WIFI RC: votes held: pwrctl6=%08x pwrctl8=%08x slpprot_rdy=%08x (%s after %llu ms)\n",
+        IOLog("PLJ110 WIFI RC: votes held: pwrctl6=%08x pwrctl8=%08x slpprot_rdy=%08x (%s after %llu ms)\n",
             cg[0x58 / 4], cg[0x74 / 4], cg[0x264 / 4], (cg[0x264 / 4] & 0xcu) ? "STILL PROTECTED" : "released",
-            x9_ms_since(tv));
+            plj110_ms_since(tv));
     }
-    IOLog("X9 WIFI PCIE: before setting=%08x cfgctrl=%08x rst=%08x ltssm=%08x link=%08x req_ctrl=%08x base_conf=%08x\n",
+    IOLog("PLJ110 WIFI PCIE: before setting=%08x cfgctrl=%08x rst=%08x ltssm=%08x link=%08x req_ctrl=%08x base_conf=%08x\n",
         mac[0x80 / 4], mac[0x84 / 4], mac[0x148 / 4], mac[0x150 / 4], mac[0x154 / 4], req0, mac[0x14 / 4]);
     mac[0x80 / 4] = mac[0x80 / 4] | 1u;                    /* RC mode */
     cg[0x7c / 4] = req0 | (1u << 0) | (1u << 4);           /* 26M force on, BBCK1 bypass */
@@ -4912,14 +4912,14 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
     mac[0x148 / 4] = rst;                                  /* release PERST# */
     __asm__ volatile ("dsb sy" ::: "memory");
     uint64_t tp = mach_absolute_time();
-    IOLog("X9 WIFI PCIE: t=%llu ms PERST released rst=%08x\n", x9_ms_since(t0), mac[0x148 / 4]);
+    IOLog("PLJ110 WIFI PCIE: t=%llu ms PERST released rst=%08x\n", plj110_ms_since(t0), mac[0x148 / 4]);
     uint32_t lastS = ~0u, link = 0, polls = 0;
-    while (x9_ms_since(tp) < 500) {
+    while (plj110_ms_since(tp) < 500) {
         uint32_t l = mac[0x150 / 4];
         uint32_t st = (l >> 24) & 0x1f;
         link = mac[0x154 / 4];
         if (st != lastS) {
-            IOLog("X9 WIFI PCIE: +%llu ms ltssm_state=0x%02x reg=%08x link=%08x\n", x9_ms_since(tp), st, l, link);
+            IOLog("PLJ110 WIFI PCIE: +%llu ms ltssm_state=0x%02x reg=%08x link=%08x\n", plj110_ms_since(tp), st, l, link);
             lastS = st;
         }
         if (link & (1u << 8)) {
@@ -4928,12 +4928,12 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
         polls++;
         IODelay(20);
     }
-    IOLog("X9 WIFI PCIE: %s after %llu ms polls=%u ltssm=%08x link=%08x\n",
-        (link & (1u << 8)) ? "LINK UP" : "link down", x9_ms_since(tp), polls, mac[0x150 / 4], link);
+    IOLog("PLJ110 WIFI PCIE: %s after %llu ms polls=%u ltssm=%08x link=%08x\n",
+        (link & (1u << 8)) ? "LINK UP" : "link down", plj110_ms_since(tp), polls, mac[0x150 / 4], link);
     if ((link & (1u << 8)) && stage >= 4) {
-        x9_wifi_pcie_stage4(mac, stage);
+        plj110_wifi_pcie_stage4(mac, stage);
         IOSleep(200);
-        IOLog("X9 WIFI PCIE: after stage 4 ltssm=%08x link=%08x\n", mac[0x150 / 4], mac[0x154 / 4]);
+        IOLog("PLJ110 WIFI PCIE: after stage 4 ltssm=%08x link=%08x\n", mac[0x150 / 4], mac[0x154 / 4]);
     } else if (link & (1u << 8)) {
         uint32_t id[5];
         static const unsigned where[5] = { 0x00, 0x08, 0x10, 0x14, 0x2c };
@@ -4943,10 +4943,10 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
             id[i] = mac[(0x1000 + where[i]) / 4];
         }
         mac[0x140 / 4] = (1u << 20) | (0xfu << 16);           /* back to RC config */
-        IOLog("X9 WIFI PCIE: EP id=%08x class/rev=%08x bar0=%08x bar1=%08x subsys=%08x (want 665314c3)\n",
+        IOLog("PLJ110 WIFI PCIE: EP id=%08x class/rev=%08x bar0=%08x bar1=%08x subsys=%08x (want 665314c3)\n",
             id[0], id[1], id[2], id[3], id[4]);
         IOSleep(1000);
-        IOLog("X9 WIFI PCIE: after 1 s ltssm=%08x link=%08x\n", mac[0x150 / 4], mac[0x154 / 4]);
+        IOLog("PLJ110 WIFI PCIE: after 1 s ltssm=%08x link=%08x\n", mac[0x150 / 4], mac[0x154 / 4]);
     }
     mac[0x148 / 4] = mac[0x148 / 4] | 0x8u;                /* PERST# asserted again */
     if (stage >= 6) {
@@ -4960,92 +4960,92 @@ x9_wifi_pcie_try(volatile uint32_t *mac, volatile uint32_t *cg, uint64_t t0, uns
     }
     cg[0x7c / 4] = req0;
     __asm__ volatile ("dsb sy" ::: "memory");
-    IOLog("X9 WIFI PCIE: PERST asserted, req_ctrl restored=%08x rst=%08x\n", cg[0x7c / 4], mac[0x148 / 4]);
+    IOLog("PLJ110 WIFI PCIE: PERST asserted, req_ctrl restored=%08x rst=%08x\n", cg[0x7c / 4], mac[0x148 / 4]);
     if (stage >= 3) {
         cg[0x8 / 4] = (1u << 0) | (1u << 1);               /* MAC + PHY reset asserted again (LK state) */
         __asm__ volatile ("dsb sy" ::: "memory");
-        IOLog("X9 WIFI PCIE: MAC/PHY reset asserted again: base_conf=%08x\n", mac[0x14 / 4]);
+        IOLog("PLJ110 WIFI PCIE: MAC/PHY reset asserted again: base_conf=%08x\n", mac[0x14 / 4]);
     }
 }
 static void
-x9_wifi_power_thread(void *arg, wait_result_t)
+plj110_wifi_power_thread(void *arg, wait_result_t)
 {
     unsigned stage = (unsigned)(uintptr_t)arg;
     IOSleep(20000);
-    x9_gpio = (volatile uint32_t *)ml_io_map(0x1002d000, 0x1000);
+    plj110_gpio = (volatile uint32_t *)ml_io_map(0x1002d000, 0x1000);
     volatile uint32_t *mac = (volatile uint32_t *)ml_io_map(0x16910000, 0x2000);
     volatile uint32_t *cg = (volatile uint32_t *)ml_io_map(0x169b0000, 0x1000);
     volatile uint32_t *pd = (volatile uint32_t *)ml_io_map(0x1c052000, 0x1000);
-    volatile uint32_t *io = (volatile uint32_t *)ml_io_map(X9_IOCFG_LM0, 0x1000);
-    if (!x9_gpio || !mac || !cg || !pd || !io) {
-        IOLog("X9 WIFI POWER: map failed; nothing written\n");
+    volatile uint32_t *io = (volatile uint32_t *)ml_io_map(PLJ110_IOCFG_LM0, 0x1000);
+    if (!plj110_gpio || !mac || !cg || !pd || !io) {
+        IOLog("PLJ110 WIFI POWER: map failed; nothing written\n");
         thread_terminate(current_thread());
         return;
     }
     uint32_t pdsta = pd[0x900 / 4], cgsta = cg[0x14 / 4];
     bool pcieReadable = ((pdsta >> 16) & 1) && !(cgsta & 0x3003u);
-    IOLog("X9 WIFI POWER: stage %u before: PMIC_EN in=%u WF_RST in=%u faultb in=%u pcie0 readable=%d iocfg ies=%08x pupd=%08x r0=%08x r1=%08x\n",
-        stage, x9_gpio_in(251), x9_gpio_in(250), x9_gpio_in(65), pcieReadable,
+    IOLog("PLJ110 WIFI POWER: stage %u before: PMIC_EN in=%u WF_RST in=%u faultb in=%u pcie0 readable=%d iocfg ies=%08x pupd=%08x r0=%08x r1=%08x\n",
+        stage, plj110_gpio_in(251), plj110_gpio_in(250), plj110_gpio_in(65), pcieReadable,
         io[0x50 / 4], io[0x90 / 4], io[0xb0 / 4], io[0xc0 / 4]);
     uint64_t t0 = mach_absolute_time();
-    x9_gpio_out(250, 1);                               /* wf_rst_on */
-    IOLog("X9 WIFI POWER: WF_RST high (GPIO250 in=%u)\n", x9_gpio_in(250));
-    int power_error = x9_conn_power_acquire(X9_CONN_WIFI);
+    plj110_gpio_out(250, 1);                               /* wf_rst_on */
+    IOLog("PLJ110 WIFI POWER: WF_RST high (GPIO250 in=%u)\n", plj110_gpio_in(250));
+    int power_error = plj110_conn_power_acquire(PLJ110_CONN_WIFI);
     if (power_error) {
-        IOLog("X9 WIFI POWER: connv3 acquire errno=%d; no PCIe bring-up\n", power_error);
-        IOSleep(200); x9_gpio_out(250, 0);
+        IOLog("PLJ110 WIFI POWER: connv3 acquire errno=%d; no PCIe bring-up\n", power_error);
+        IOSleep(200); plj110_gpio_out(250, 0);
         thread_terminate(current_thread()); return;
     }
     IOSleep(10);
     if (stage >= 2 && pcieReadable) {
-        x9_wifi_pcie_try(mac, cg, t0, stage);
+        plj110_wifi_pcie_try(mac, cg, t0, stage);
     } else if (stage >= 2) {
-        IOLog("X9 WIFI PCIE: skipped, PCIe0 MAC not powered/clocked (pd=%08x cg=%08x)\n", pdsta, cgsta);
+        IOLog("PLJ110 WIFI PCIE: skipped, PCIe0 MAC not powered/clocked (pd=%08x cg=%08x)\n", pdsta, cgsta);
     }
     uint32_t lastL = ~0u, lastK = ~0u, lastF = ~0u;
     for (unsigned i = 0; i < 60; i++) {                /* 3 s, every 50 ms; log changes only */
-        uint32_t f = x9_gpio_in(65), l = pcieReadable ? mac[0x150 / 4] : 0, k = pcieReadable ? mac[0x154 / 4] : 0;
+        uint32_t f = plj110_gpio_in(65), l = pcieReadable ? mac[0x150 / 4] : 0, k = pcieReadable ? mac[0x154 / 4] : 0;
         if (f != lastF || l != lastL || k != lastK || i == 59) {
-            IOLog("X9 WIFI POWER: t=%llu ms faultb=%u ltssm=%08x link=%08x rst_ctrl=%08x\n",
-                x9_ms_since(t0), f, l, k, pcieReadable ? mac[0x148 / 4] : 0);
+            IOLog("PLJ110 WIFI POWER: t=%llu ms faultb=%u ltssm=%08x link=%08x rst_ctrl=%08x\n",
+                plj110_ms_since(t0), f, l, k, pcieReadable ? mac[0x148 / 4] : 0);
             lastF = f; lastL = l; lastK = k;
         }
         IOSleep(50);
     }
     /* Native radio_loop never returns while up, so its lease stays held.
      * A returning diagnostic/failed path releases ONLY Wi-Fi, never BT. */
-    power_error = x9_conn_power_release(X9_CONN_WIFI);
-    IOLog("X9 WIFI POWER: connv3 release errno=%d remaining=%u\n", power_error, x9_conn_power_radios());
+    power_error = plj110_conn_power_release(PLJ110_CONN_WIFI);
+    IOLog("PLJ110 WIFI POWER: connv3 release errno=%d remaining=%u\n", power_error, plj110_conn_power_radios());
     IOSleep(200);                                      /* gen4m RST_PIN_MIN_WAIT_TIME */
-    x9_gpio_out(250, 0);                               /* wf_rst_off */
-    IOLog("X9 WIFI POWER: off again: PMIC_EN in=%u WF_RST in=%u faultb in=%u\n",
-        x9_gpio_in(251), x9_gpio_in(250), x9_gpio_in(65));
+    plj110_gpio_out(250, 0);                               /* wf_rst_off */
+    IOLog("PLJ110 WIFI POWER: off again: PMIC_EN in=%u WF_RST in=%u faultb in=%u\n",
+        plj110_gpio_in(251), plj110_gpio_in(250), plj110_gpio_in(65));
     thread_terminate(current_thread());
 }
 static void
-x9_wifi_power_test(void)
+plj110_wifi_power_test(void)
 {
-    int stage = sweet_x9_arg("x9_wifi_power", 0);
+    int stage = plj110_arg("plj110_wifi_power", 0);
     if (stage < 1 || stage > 6) {
         return;
     }
     thread_t t = NULL;
-    if (kernel_thread_start(x9_wifi_power_thread, (void *)(uintptr_t)stage, &t) == KERN_SUCCESS) {
+    if (kernel_thread_start(plj110_wifi_power_thread, (void *)(uintptr_t)stage, &t) == KERN_SUCCESS) {
         thread_deallocate(t);
-        IOLog("X9 WIFI POWER: armed: stage %d power-on test in 20 s\n", stage);
+        IOLog("PLJ110 WIFI POWER: armed: stage %d power-on test in 20 s\n", stage);
     }
 }
 
-/* B0: print the shim's read-only copy of LK's Wi-Fi DT facts (/chosen/x9-lk-wifi-dt). */
+/* B0: print the shim's read-only copy of LK's Wi-Fi DT facts (/chosen/plj110-lk-wifi-dt). */
 static void
-x9_wifi_print_lk_dt(void)
+plj110_wifi_print_lk_dt(void)
 {
     IORegistryEntry *chosen = IORegistryEntry::fromPath("/chosen", gIODTPlane);
-    OSData *d = chosen ? OSDynamicCast(OSData, chosen->getProperty("x9-lk-wifi-dt")) : NULL;
+    OSData *d = chosen ? OSDynamicCast(OSData, chosen->getProperty("plj110-lk-wifi-dt")) : NULL;
     const uint8_t *p = d ? static_cast<const uint8_t *>(d->getBytesNoCopy()) : NULL;
     unsigned len = d ? d->getLength() : 0;
-    if (!p || len < 9 || memcmp(p, "X9DT", 4)) {
-        IOLog("X9 LK DT: no Wi-Fi DT copy (placeholder %s)\n", d ? "empty" : "absent");
+    if (!p || len < 9 || memcmp(p, "PLJ1", 4)) {
+        IOLog("PLJ110 LK DT: no Wi-Fi DT copy (placeholder %s)\n", d ? "empty" : "absent");
         OSSafeReleaseNULL(chosen);
         return;
     }
@@ -5059,10 +5059,10 @@ x9_wifi_print_lk_dt(void)
         while (end < used && text[end] != '\n') {
             end++;
         }
-        IOLog("X9 LK DT: %.*s\n", (int)(end - at), text + at);
+        IOLog("PLJ110 LK DT: %.*s\n", (int)(end - at), text + at);
         lines++;
         at = end + 1;
     }
-    IOLog("X9 LK DT: %u lines, %u bytes\n", lines, used);
+    IOLog("PLJ110 LK DT: %u lines, %u bytes\n", lines, used);
     OSSafeReleaseNULL(chosen);
 }

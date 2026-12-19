@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
-// Native Metal API frontend over the bridge (bridge/NativeMetalObjects.h): the pinned metal2vulkan runtime over the native X9 PanVK loader.
-// MT6993 hardware access belongs to the X9 KMD, not this API layer. Same shape as the offline frontend: the device is a dynamically allocated subclass of the target's own _MTLDevice that
+// Native Metal API frontend over the bridge (bridge/NativeMetalObjects.h): the pinned metal2vulkan runtime over the native PLJ110 PanVK loader.
+// MT6993 hardware access belongs to the PLJ110 KMD, not this API layer. Same shape as the offline frontend: the device is a dynamically allocated subclass of the target's own _MTLDevice that
 // only adds this file's implementations; every other object is an own class answering the Metal protocol methods it implements.
 // Every result comes from the runtime and the GPU: a refused call returns nil/NO with the runtime's reason, an encoder call the runtime
 // refuses fails its command buffer (status Error, handlers run) instead of being dropped. A selector this frontend does not implement is
@@ -30,7 +30,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <cstring>
 #include <cstdlib>
-#include "X9BufferManager.h"
+#include "PLJ110BufferManager.h"
 #include "bridge/NativeMetalObjects.h"
 #include "NativeBridgeMetalFrontend.h"
 
@@ -54,28 +54,28 @@ static std::atomic<uint64_t> gPasses,gDraws,gPassPixels,gDispatches,gBlits,gBigg
 // Where the time goes on the CPU side of the bridge: pipeline, library and function creation (count, total and slowest, in microseconds), and the
 // last commits with what each held and how long the GPU took (commit to completion).
 static uint64_t nowUs() {return clock_gettime_nsec_np(CLOCK_UPTIME_RAW)/1000;}
-// Phase 0 encode timing (x9t only; docs/graphics/native-fastpath-phase0-20261129.md).
+// Phase 0 encode timing (plj110t only; docs/graphics/native-fastpath-phase0-20261129.md).
 // metal2vulkan records Vulkan commands inside each encode call on the caller's thread, so
-// commit->submit misses most translation CPU. X9ENC() sums wall time spent inside the
+// commit->submit misses most translation CPU. PLJ110ENC() sums wall time spent inside the
 // runtime's encode/draw/set/blit/end calls per process; off it is one static bool test.
 static bool x9TelemetryEnabled();
 static std::atomic<uint64_t> gEncNs{0},gEncCalls{0},gEncMaxNs{0},gOpenUs{0},gOpenCbs{0},gOpenMaxUs{0};
 static void x9EncMax(std::atomic<uint64_t> &m,uint64_t v){uint64_t c=m.load(std::memory_order_relaxed);while(v>c&&!m.compare_exchange_weak(c,v,std::memory_order_relaxed)){}}
-struct X9EncScope {
+struct PLJ110EncScope {
  uint64_t t=0;bool on;
- X9EncScope():on(x9TelemetryEnabled()){if(on)t=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
- ~X9EncScope(){if(!on)return;const uint64_t d=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-t;
+ PLJ110EncScope():on(x9TelemetryEnabled()){if(on)t=clock_gettime_nsec_np(CLOCK_UPTIME_RAW);}
+ ~PLJ110EncScope(){if(!on)return;const uint64_t d=clock_gettime_nsec_np(CLOCK_UPTIME_RAW)-t;
   gEncNs.fetch_add(d,std::memory_order_relaxed);gEncCalls.fetch_add(1,std::memory_order_relaxed);x9EncMax(gEncMaxNs,d);}
 };
-#define X9ENC(e) ([&]{X9EncScope x9enc_scope_;return (e);}())
+#define PLJ110ENC(e) ([&]{PLJ110EncScope plj110enc_scope_;return (e);}())
 // Diagnostic state must not retain resources, copy setBytes, format render
 // graphs or add GPU readbacks on the normal path. Opt in at boot, once per
 // process; pixel readback is a separate, explicitly intrusive option.
-struct X9CaptureOptions {bool inputs=false,pixels=false,geometry=false,frame=false,startGiven=false;uint64_t geometryStartUs=45000000;
+struct PLJ110CaptureOptions {bool inputs=false,pixels=false,geometry=false,frame=false,startGiven=false;uint64_t geometryStartUs=45000000;
  bool tracksGeometry() const {return geometry||frame;}};
-static const X9CaptureOptions &captureOptions() {
- static const X9CaptureOptions options=[] {
-  X9CaptureOptions out;
+static const PLJ110CaptureOptions &captureOptions() {
+ static const PLJ110CaptureOptions options=[] {
+  PLJ110CaptureOptions out;
   char args[4096]={};size_t bytes=sizeof(args)-1;
   if(sysctlbyname("kern.bootargs",args,&bytes,nullptr,0))return out;
   args[sizeof(args)-1]=0;
@@ -89,13 +89,13 @@ static const X9CaptureOptions &captureOptions() {
    }
    return false;
   };
-  out.pixels=enabled("x9_metal_pixels=1");
-  out.inputs=out.pixels||enabled("x9_metal_capture=1");
-  // The current payload has only five boot-arg bytes spare; x9vg is the
+  out.pixels=enabled("plj110_metal_pixels=1");
+  out.inputs=out.pixels||enabled("plj110_metal_capture=1");
+  // The current payload has only five boot-arg bytes spare; plj110vg is the
   // exact short alias, not a substring match or a change to the payload ABI.
-  out.geometry=enabled("x9_metal_geometry=1")||enabled("x9vg");
+  out.geometry=enabled("plj110_metal_geometry=1")||enabled("plj110vg");
   // Exact token, bounded decimal seconds; never enable other diagnostics.
-  const char *key="x9_metal_geometry_start=";const size_t n=strlen(key);
+  const char *key="plj110_metal_geometry_start=";const size_t n=strlen(key);
   for(const char *p=args;*p;) {
    while(*p && (unsigned char)*p<=32)++p;
    const char *end=p;while(*end && (unsigned char)*end>32)++end;
@@ -106,13 +106,13 @@ static const X9CaptureOptions &captureOptions() {
    }
    p=end;
   }
-  NSLog(@"X9 METAL capture: inputs=%u pixels=%u;opt-in diagnostics",out.inputs,out.pixels);
-  if(out.geometry)NSLog(@"X9 GEOM capture: start_us=%llu windows=3x30s max_draws=18 indices=96;CPU-only",(unsigned long long)out.geometryStartUs);
-  // x9vf: whole backboardd command buffers (every draw) at fixed uptimes,
+  NSLog(@"PLJ110 METAL capture: inputs=%u pixels=%u;opt-in diagnostics",out.inputs,out.pixels);
+  if(out.geometry)NSLog(@"PLJ110 GEOM capture: start_us=%llu windows=3x30s max_draws=18 indices=96;CPU-only",(unsigned long long)out.geometryStartUs);
+  // plj110vf: whole backboardd command buffers (every draw) at fixed uptimes,
   // plus a GPU copy of each draw's vertex/index bytes compared after completion.
-  // x9vt = x9vf plus the 32 MiB tiler heap (x9tb); both do not fit the boot-arg bound.
-  out.frame=enabled("x9vf")||enabled("x9vt");
-  if(out.frame)NSLog(@"X9 FRAME capture: start_us=%llu triggers=3x20s cbs_per_trigger=3 max_draws=400;CPU snapshot+coverage+texture/surface+FBF",
+  // plj110vt = plj110vf plus the 32 MiB tiler heap (plj110tb); both do not fit the boot-arg bound.
+  out.frame=enabled("plj110vf")||enabled("plj110vt");
+  if(out.frame)NSLog(@"PLJ110 FRAME capture: start_us=%llu triggers=3x20s cbs_per_trigger=3 max_draws=400;CPU snapshot+coverage+texture/surface+FBF",
    (unsigned long long)(out.startGiven?out.geometryStartUs:60000000ull));
   return out;
  }();
@@ -120,8 +120,8 @@ static const X9CaptureOptions &captureOptions() {
 }
 // Opt-in reader for the telemetry table. The bundle exports the table but the
 // kernel never pulls it, so the rows reach the log only when the boot args
-// contain the exact token x9_telemetry=1. The payload has ~5 bytes spare, so
-// x9t is the exact short alias (like x9vg), not a substring match. Logging
+// contain the exact token plj110_telemetry=1. The payload has ~5 bytes spare, so
+// plj110t is the exact short alias (like plj110vg), not a substring match. Logging
 // happens on a utility queue so the completion callback and the
 // commit-to-completion samples it reports are not distorted by NSLog.
 static bool x9TelemetryEnabled() {
@@ -133,7 +133,7 @@ static bool x9TelemetryEnabled() {
    while(*p && (unsigned char)*p<=32)++p;
    const char *end=p;while(*end && (unsigned char)*end>32)++end;
    const size_t n=(size_t)(end-p);
-   if((n==14 && !memcmp(p,"x9_telemetry=1",14)) || (n==3 && !memcmp(p,"x9t",3)))return true;
+   if((n==14 && !memcmp(p,"plj110_telemetry=1",14)) || (n==3 && !memcmp(p,"plj110t",3)))return true;
    p=end;
   }
   return false;
@@ -149,7 +149,7 @@ static void emitTelemetry() {
   char *line=table+at;
   char *nl=(char *)memchr(line,'\n',n-at);
   if(nl)*nl='\0';
-  NSLog(@"X9 METAL %s",line);
+  NSLog(@"PLJ110 METAL %s",line);
   if(!nl)break;
   at=(size_t)(nl-table)+1;
  }
@@ -256,62 +256,62 @@ static void waitForResource(id resource);
 @property(nonatomic,strong) id<MTLHeap> parentHeap;
 @property(nonatomic) NSUInteger heapOffset;
 @end
-#include "X9TileProbe.inc"
+#include "PLJ110TileProbe.inc"
 // Pipeline priming (M3): background, resumable warm-up of the system
-// metallib inventory once the desktop is quiet. See X9MetalPriming.inc.
-#include "X9MetalPriming.inc"
+// metallib inventory once the desktop is quiet. See PLJ110MetalPriming.inc.
+#include "PLJ110MetalPriming.inc"
 // Frame metrics (M4 step a): windowed completion rate, stutter gaps and
-// commit-ring retention for the telemetry table. See X9MetalFrameMetrics.inc.
-#include "X9MetalFrameMetrics.inc"
+// commit-ring retention for the telemetry table. See PLJ110MetalFrameMetrics.inc.
+#include "PLJ110MetalFrameMetrics.inc"
 // Buffer Manager metadata. Registration and reference calls are advisory: a
 // metadata miss never refuses a Metal resource, and the kernel backend still
 // owns allocation, mapping and cache maintenance.
 static uint64_t bufferKey(const void *handle) {return (uint64_t)(uintptr_t)handle;}
 static uint32_t bufferUsageFromMetal(MTLTextureUsage usage) {
  uint32_t out=0;
- if(usage&MTLTextureUsageShaderRead)out|=X9BufferUsageSampled;
- if(usage&MTLTextureUsageShaderWrite)out|=X9BufferUsageStorage;
- if(usage&MTLTextureUsageRenderTarget)out|=X9BufferUsageRenderTarget;
+ if(usage&MTLTextureUsageShaderRead)out|=PLJ110BufferUsageSampled;
+ if(usage&MTLTextureUsageShaderWrite)out|=PLJ110BufferUsageStorage;
+ if(usage&MTLTextureUsageRenderTarget)out|=PLJ110BufferUsageRenderTarget;
  return out;
 }
 static void registerRootBuffer(NmbBuffer *handle,uint32_t kind,uint32_t ownership,uint64_t bytes,uint64_t surface_id) {
  if(!handle)return;
- struct X9BufferDesc desc;memset(&desc,0,sizeof(desc));
- desc.abi=X9_BUFFER_ABI;desc.kind=kind;desc.ownership=ownership;
+ struct PLJ110BufferDesc desc;memset(&desc,0,sizeof(desc));
+ desc.abi=PLJ110_BUFFER_ABI;desc.kind=kind;desc.ownership=ownership;
  desc.bytes=bytes;desc.surface_id=surface_id;
  desc.plane_count=1;desc.planes[0].size=bytes;
- x9_buffer_register(bufferKey(handle),&desc);
+ plj110_buffer_register(bufferKey(handle),&desc);
 }
 static void registerBufferView(NmbTexture *handle,uint64_t parent,uint32_t kind,uint32_t ownership,
                                uint32_t usage,uint32_t format_domain,uint32_t format,
                                uint64_t width,uint64_t height,uint64_t offset,uint64_t stride,uint64_t bytes,
                                uint64_t surface_id) {
  if(!handle)return;
- struct X9BufferDesc desc;memset(&desc,0,sizeof(desc));
- desc.abi=X9_BUFFER_ABI;desc.kind=kind?kind:X9BufferKindGPUOwned;desc.ownership=ownership;
+ struct PLJ110BufferDesc desc;memset(&desc,0,sizeof(desc));
+ desc.abi=PLJ110_BUFFER_ABI;desc.kind=kind?kind:PLJ110BufferKindGPUOwned;desc.ownership=ownership;
  desc.usage=usage;desc.format_domain=format_domain;desc.format=format;
  desc.width=width;desc.height=height;desc.bytes=bytes;desc.parent=parent;desc.surface_id=surface_id;
  desc.plane_count=1;desc.planes[0].offset=offset;desc.planes[0].stride=stride;desc.planes[0].size=bytes;
- x9_buffer_register(bufferKey(handle),&desc);
+ plj110_buffer_register(bufferKey(handle),&desc);
 }
 static uint32_t bufferKind(NmbBuffer *handle) {
- struct X9BufferDesc desc;struct X9BufferLifecycle life;
- return handle&&x9_buffer_describe(bufferKey(handle),&desc,&life)?desc.kind:X9BufferKindUnknown;
+ struct PLJ110BufferDesc desc;struct PLJ110BufferLifecycle life;
+ return handle&&plj110_buffer_describe(bufferKey(handle),&desc,&life)?desc.kind:PLJ110BufferKindUnknown;
 }
 static uint64_t bufferSurfaceID(NmbBuffer *handle) {
- struct X9BufferDesc desc;struct X9BufferLifecycle life;
- return handle&&x9_buffer_describe(bufferKey(handle),&desc,&life)?desc.surface_id:0;
+ struct PLJ110BufferDesc desc;struct PLJ110BufferLifecycle life;
+ return handle&&plj110_buffer_describe(bufferKey(handle),&desc,&life)?desc.surface_id:0;
 }
-static void x9_release_no_copy_block(void *context,void *pointer,uint64_t length) {
+static void plj110_release_no_copy_block(void *context,void *pointer,uint64_t length) {
  void (^block)(void *,NSUInteger)=(__bridge_transfer void (^)(void *,NSUInteger))context;
  if(block)block(pointer,(NSUInteger)length);
 }
 /* Frontend cache scope (rev252bx). The kernel's post phase may skip per-job CPU
    maintenance of a registered IOSurface import only while no pending command
-   buffer acquired it (and only with boot-arg x9_cache_scope=1). The publish
+   buffer acquired it (and only with boot-arg plj110_cache_scope=1). The publish
    phase never skips on scope since the 2026-11-28 round3 kernel fix, so
    acquiring is a post-phase/telemetry signal, not a correctness prerequisite
-   for CPU->GPU visibility. Values match X9RenderScopeOperation. */
+   for CPU->GPU visibility. Values match PLJ110RenderScopeOperation. */
 extern "C" bool nmb_cache_scope(uint32_t operation,uint64_t address,uint64_t bytes);
 enum {NBScopeRegister=1,NBScopeUnregister=2,NBScopeAcquire=3,NBScopeRelease=4,NBScopeHoldAll=5,NBScopeReleaseAll=6};
 static std::atomic<bool> gScopeOff{false};
@@ -324,7 +324,7 @@ static bool scopeCall(uint32_t op,uint64_t address,uint64_t bytes) {
  if(!ok&&op==NBScopeRegister&&!nmb_cache_scope(NBScopeUnregister,1,1))gScopeOff.store(true);
  return ok;
 }
-static void x9_release_import_surface(void *context,void *pointer,uint64_t length) {
+static void plj110_release_import_surface(void *context,void *pointer,uint64_t length) {
  scopeCall(NBScopeUnregister,(uint64_t)(uintptr_t)pointer,length);   // before the range can be reused
  CFRelease((IOSurfaceRef)context);
 }
@@ -333,7 +333,7 @@ static void x9_release_import_surface(void *context,void *pointer,uint64_t lengt
  // rev252cb: a no-copy import leaves the cache scope when its Metal object goes (a command buffer that used it held it
  // until completion). Unregistered imports are never skipped, so an import that outlives this keeps full maintenance.
  if(_scopeNoCopy&&_scopeBytes)nmb_cache_scope(NBScopeUnregister,_scopeBase,_scopeBytes);
- if(_handle)x9_buffer_unregister(bufferKey(_handle));nmb_buffer_release(_handle);
+ if(_handle)plj110_buffer_unregister(bufferKey(_handle));nmb_buffer_release(_handle);
  // A heap whose last resource went may be discarded now.
  if(_parentHeap)x9ArmPurgeAge();
 }
@@ -371,12 +371,12 @@ static NBBuffer *surfaceBuffer(IOSurfaceRef surface,void *base,size_t bytes) {
  if(!gSurfaceImports)gSurfaceImports=[NSMapTable strongToWeakObjectsMapTable];
  NBBuffer *buffer=key?[gSurfaceImports objectForKey:key]:nil;
  if(buffer)return buffer;
- NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,x9_release_import_surface,(void *)CFRetain(surface));
+ NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,base,bytes,MTLResourceStorageModeShared,plj110_release_import_surface,(void *)CFRetain(surface));
  if(!handle){CFRelease(surface);NBLOG(@"native-metal: surface import refused: %@",lastError());return nil;}
  buffer=[NBBuffer new];buffer.handle=handle;buffer.options=MTLResourceStorageModeShared;
  // The surface stays owned by its creator; the import (and this metadata) is
  // the runtime's reference. Size is the pinned page-rounded allocation.
- registerRootBuffer(handle,X9BufferKindIOSurface,X9BufferOwnershipImported,bytes,IOSurfaceGetID(surface));
+ registerRootBuffer(handle,PLJ110BufferKindIOSurface,PLJ110BufferOwnershipImported,bytes,IOSurfaceGetID(surface));
  if(scopeCall(NBScopeRegister,(uint64_t)(uintptr_t)base,bytes)){buffer.scopeBase=(uint64_t)(uintptr_t)base;buffer.scopeBytes=bytes;}
  if(key) {
   // Bound metadata without retaining old frames. Evicting an association is
@@ -399,7 +399,7 @@ static bool textureDescriptor(MTLTextureDescriptor *d,NmbTextureDescriptor *out)
 @implementation NBTexture
 - (instancetype)init {if((self=[super init])){static std::atomic<uint64_t> next{0};_traceID=++next;}return self;}
 - (void)dealloc {
- if(_handle)x9_buffer_unregister(bufferKey(_handle));nmb_texture_release(_handle);if(_surface)CFRelease(_surface);
+ if(_handle)plj110_buffer_unregister(bufferKey(_handle));nmb_texture_release(_handle);if(_surface)CFRelease(_surface);
  // What it was made of (a viewed texture, a buffer, a heap) may be discarded now.
  if(_parent||_parentHeap||_buffer)x9ArmPurgeAge();
 }
@@ -433,10 +433,10 @@ NB_RESOURCE_SPI
  NBTexture *view=[NBTexture new];view.handle=handle;NmbTextureDescriptor descriptor;nmb_texture_describe(handle,&descriptor);view.descriptor=descriptor;
  view.parent=(id<MTLTexture>)self;view.buffer=_buffer;view.offset=_offset;view.rowBytes=_rowBytes;view.surfacePlane=_surfacePlane;
  if(_surface)view.surface=(IOSurfaceRef)CFRetain(_surface);
- struct X9BufferDesc inherited;struct X9BufferLifecycle life;
- if(x9_buffer_describe(bufferKey(_handle),&inherited,&life)) {
-  inherited.abi=X9_BUFFER_ABI;inherited.parent=bufferKey(handle);
-  x9_buffer_register(bufferKey(handle),&inherited);
+ struct PLJ110BufferDesc inherited;struct PLJ110BufferLifecycle life;
+ if(plj110_buffer_describe(bufferKey(_handle),&inherited,&life)) {
+  inherited.abi=PLJ110_BUFFER_ABI;inherited.parent=bufferKey(handle);
+  plj110_buffer_register(bufferKey(handle),&inherited);
  }
  return (id<MTLTexture>)view;
 }
@@ -452,7 +452,7 @@ NB_RESOURCE_SPI
  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;
  const bool replaced=nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length);
  if(!replaced)NBLOG(@"native-metal: replaceRegion refused: %@",lastError());
- {NmbTextureDescriptor td=_descriptor;x9tp_upload("replaceRegion",&td,_handle,r.origin.x,r.origin.y,r.size.width,r.size.height,row,0,replaced);}
+ {NmbTextureDescriptor td=_descriptor;plj110tp_upload("replaceRegion",&td,_handle,r.origin.x,r.origin.y,r.size.width,r.size.height,row,0,replaced);}
 }
 - (void)replaceRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level withBytes:(const void *)bytes bytesPerRow:(NSUInteger)row {
  [self replaceRegion:r mipmapLevel:level slice:0 withBytes:bytes bytesPerRow:row bytesPerImage:row*r.size.height];
@@ -470,15 +470,15 @@ NB_RESOURCE_SPI
 static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUInteger offset,NSUInteger row,bool surface) {
  NmbTextureDescriptor descriptor;if(!buffer || !textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_on_buffer(buffer.handle,&descriptor,offset,row,surface);
- x9tp_texture(surface?"on-iosurface":"on-buffer",&descriptor,handle,offset,row);
+ plj110tp_texture(surface?"on-iosurface":"on-buffer",&descriptor,handle,offset,row);
  if(!handle){NBLOG(@"native-metal: texture over buffer refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.buffer=buffer;texture.offset=offset;texture.rowBytes=row;
  const uint64_t bytes=descriptor.height&&row<=UINT64_MAX/descriptor.height?row*(uint64_t)descriptor.height:0;
  registerBufferView(handle,bufferKey(buffer.handle),
-  surface?X9BufferKindIOSurface:bufferKind(buffer.handle),
-  surface?X9BufferOwnershipImported:X9BufferOwnershipDriver,
-  bufferUsageFromMetal(d.usage),X9BufferFormatMetal,(uint32_t)descriptor.format,
+  surface?PLJ110BufferKindIOSurface:bufferKind(buffer.handle),
+  surface?PLJ110BufferOwnershipImported:PLJ110BufferOwnershipDriver,
+  bufferUsageFromMetal(d.usage),PLJ110BufferFormatMetal,(uint32_t)descriptor.format,
   descriptor.width,descriptor.height,offset,row,bytes,bufferSurfaceID(buffer.handle));
  return texture;
 }
@@ -489,7 +489,7 @@ static NBTexture *textureOnBuffer(NBBuffer *buffer,MTLTextureDescriptor *d,NSUIn
 - (id<MTLTexture>)newLinearTextureWithDescriptor:(MTLTextureDescriptor *)d offset:(NSUInteger)offset bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new_linear(self.handle,&descriptor,offset,row,image);
- x9tp_texture("linear",&descriptor,handle,offset,row);
+ plj110tp_texture("linear",&descriptor,handle,offset,row);
  if(!handle){NBLOG(@"native-metal: linear texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.buffer=self;texture.offset=offset;texture.rowBytes=row;return (id<MTLTexture>)texture;
@@ -813,7 +813,7 @@ static void notified(void *context,uint64_t value) {
 @property(nonatomic) NmbEncoder *handle;
 @property(nonatomic,strong) NBCommandBuffer *commandBuffer;
 @end
-@interface NBEncoder (X9ResidencyAPI)
+@interface NBEncoder (PLJ110ResidencyAPI)
 - (void)residentResource:(id)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages;
 - (void)residentHeap:(id)heap stages:(MTLRenderStages)stages;
 @end
@@ -848,7 +848,7 @@ static void waitForResource(id resource) {
  }
  return self;
 }
-- (void)dealloc {if(_handle)X9ENC(nmb_encoder_discard(_handle));}
+- (void)dealloc {if(_handle)PLJ110ENC(nmb_encoder_discard(_handle));}
 - (bool)check:(bool)ok what:(const char *)what {
  if(!ok)[_commandBuffer refuse:[NSString stringWithFormat:@"%s: %@",what,lastError()]];
  return ok;
@@ -856,7 +856,7 @@ static void waitForResource(id resource) {
 - (void)endEncoding {
  NmbEncoder *handle=_handle;_handle=nullptr;
  if(!handle){[_commandBuffer refuse:@"endEncoding twice"];return;}
- [self check:X9ENC(nmb_encoder_end(handle)) what:"endEncoding"];
+ [self check:PLJ110ENC(nmb_encoder_end(handle)) what:"endEncoding"];
 }
 - (void)insertDebugSignpost:(NSString *)s {(void)s;}
 - (void)pushDebugGroup:(NSString *)s {(void)s;}
@@ -866,27 +866,27 @@ static void waitForResource(id resource) {
  if(buffer && ![(id)buffer isKindOfClass:[NBBuffer class]]){[_commandBuffer refuse:@"foreign buffer"];return;}
  if(buffer)[_commandBuffer own:buffer];
  if(stage==1&&index<31){_padBuf[index]=(NBBuffer *)buffer;_padOff[index]=offset;_padBytes[index]=nil;}
- [self check:X9ENC(nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index)) what:"setBuffer"];
+ [self check:PLJ110ENC(nmb_encoder_set_buffer(_handle,stage,buffer?[(NBBuffer *)buffer handle]:nullptr,offset,(uint32_t)index)) what:"setBuffer"];
 }
 - (void)texture:(id<MTLTexture>)texture index:(NSUInteger)index stage:(uint32_t)stage {
  if(texture && ![(id)texture isKindOfClass:[NBTexture class]]){[_commandBuffer refuse:@"foreign texture"];return;}
  if(texture)[_commandBuffer own:texture];
  if(texture && [(NBTexture *)texture surface])[_commandBuffer.surfaces addObject:texture];
- [self check:X9ENC(nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index)) what:"setTexture"];
+ [self check:PLJ110ENC(nmb_encoder_set_texture(_handle,stage,texture?[(NBTexture *)texture handle]:nullptr,(uint32_t)index)) what:"setTexture"];
 }
 - (void)sampler:(id<MTLSamplerState>)sampler index:(NSUInteger)index stage:(uint32_t)stage {
  graphSampler(self,sampler,index,stage,@"lod=descriptor");
  if(sampler && ![(id)sampler isKindOfClass:[NBSampler class]]){[_commandBuffer refuse:@"foreign sampler"];return;}
- [self check:X9ENC(nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index)) what:"setSamplerState"];
+ [self check:PLJ110ENC(nmb_encoder_set_sampler(_handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,(uint32_t)index)) what:"setSamplerState"];
 }
 - (void)bytes:(const void *)bytes length:(NSUInteger)length index:(NSUInteger)index stage:(uint32_t)stage {
  if(stage==1&&index<31){_padBuf[index]=nil;_padOff[index]=0;_padBytes[index]=bytes&&length<=4096?[NSData dataWithBytes:bytes length:length]:nil;}
- [self check:X9ENC(nmb_encoder_set_bytes(_handle,stage,bytes,length,(uint32_t)index)) what:"setBytes"];
+ [self check:PLJ110ENC(nmb_encoder_set_bytes(_handle,stage,bytes,length,(uint32_t)index)) what:"setBytes"];
 }
 - (void)fence:(id<MTLFence>)fence stages:(uint64_t)stages update:(bool)update {
  if(![(id)fence isKindOfClass:[NBFence class]]){[_commandBuffer refuse:@"foreign fence"];return;}
  NmbFence *handle=[(NBFence *)fence handle];
- [self check:update?X9ENC(nmb_encoder_update_fence(_handle,handle,stages)):X9ENC(nmb_encoder_wait_fence(_handle,handle,stages)) what:update?"updateFence":"waitForFence"];
+ [self check:update?PLJ110ENC(nmb_encoder_update_fence(_handle,handle,stages)):PLJ110ENC(nmb_encoder_wait_fence(_handle,handle,stages)) what:update?"updateFence":"waitForFence"];
 }
 - (void)updateFence:(id<MTLFence>)fence {[self fence:fence stages:0 update:true];}
 - (void)waitForFence:(id<MTLFence>)fence {[self fence:fence stages:0 update:false];}
@@ -894,7 +894,7 @@ static void waitForResource(id resource) {
  // ArgumentTable::set_buffer_offset invalidates inline bytes even at offset
  // zero. Do not resurrect the old setVertexBytes data during padding/restore.
  if(stage==1&&index<31){_padOff[index]=offset;_padBytes[index]=nil;}
- [self check:X9ENC(nmb_encoder_set_buffer_offset(_handle,stage,offset,(uint32_t)index)) what:"setBufferOffset"];
+ [self check:PLJ110ENC(nmb_encoder_set_buffer_offset(_handle,stage,offset,(uint32_t)index)) what:"setBufferOffset"];
 }
 @end
 
@@ -904,7 +904,7 @@ static void waitForResource(id resource) {
 - (MTLDispatchType)dispatchType {return MTLDispatchTypeSerial;}
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
  if(![(id)state isKindOfClass:[NBComputePipeline class]]){[self.commandBuffer refuse:@"foreign compute pipeline"];return;}
- [self check:X9ENC(nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle])) what:"setComputePipelineState"];
+ [self check:PLJ110ENC(nmb_compute_set_pipeline(self.handle,[(NBComputePipeline *)state handle])) what:"setComputePipelineState"];
 }
 - (void)setBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:0];}
 - (void)setBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i {[self offset:o index:i stage:0];}
@@ -918,17 +918,17 @@ static void waitForResource(id resource) {
 }
 - (void)setSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self sampler:s index:i stage:0];}
 - (void)setThreadgroupMemoryLength:(NSUInteger)n atIndex:(NSUInteger)i {
- [self check:X9ENC(nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i)) what:"setThreadgroupMemoryLength"];
+ [self check:PLJ110ENC(nmb_compute_set_threadgroup_memory(self.handle,(uint32_t)n,(uint32_t)i)) what:"setThreadgroupMemoryLength"];
 }
 - (void)dispatch:(MTLSize)size group:(MTLSize)group threads:(bool)threads {
  gDispatches++;self.commandBuffer->encodedWork.dispatches++;
  const uint64_t s[3]={size.width,size.height,size.depth},g[3]={group.width,group.height,group.depth};
- [self check:X9ENC(nmb_compute_dispatch(self.handle,s,g,threads)) what:"dispatch"];
+ [self check:PLJ110ENC(nmb_compute_dispatch(self.handle,s,g,threads)) what:"dispatch"];
 }
 - (void)dispatchThreads:(MTLSize)t threadsPerThreadgroup:(MTLSize)g {[self dispatch:t group:g threads:true];}
 - (void)dispatchThreadgroups:(MTLSize)t threadsPerThreadgroup:(MTLSize)g {[self dispatch:t group:g threads:false];}
 - (void)useResource:(id<MTLResource>)r usage:(MTLResourceUsage)u {[self residentResource:r usage:u stages:0];}
-- (void)memoryBarrierWithScope:(MTLBarrierScope)s {[self check:X9ENC(nmb_compute_barrier(self.handle,s)) what:"memoryBarrierWithScope"];}
+- (void)memoryBarrierWithScope:(MTLBarrierScope)s {[self check:PLJ110ENC(nmb_compute_barrier(self.handle,s)) what:"memoryBarrierWithScope"];}
 @end
 
 @interface NBRenderEncoder : NBEncoder
@@ -953,15 +953,15 @@ static void waitForResource(id resource) {
 - (void)traceFrameDraw:(MTLPrimitiveType)type start:(NSUInteger)start count:(NSUInteger)count indices:(NBBuffer *)indices offset:(NSUInteger)offset indexType:(MTLIndexType)indexType baseVertex:(NSInteger)baseVertex instances:(NSUInteger)instances;
 @end
 @implementation NBRenderEncoder
-#include "X9BlurCapture.inc"
-#include "X9RenderGraphCapture.inc"
-#include "X9RenderPixelCapture.inc"
-#include "X9FrameCapture.inc"
+#include "PLJ110BlurCapture.inc"
+#include "PLJ110RenderGraphCapture.inc"
+#include "PLJ110RenderPixelCapture.inc"
+#include "PLJ110FrameCapture.inc"
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
  if(![(id)state isKindOfClass:[NBRenderPipeline class]]){[self.commandBuffer refuse:@"foreign render pipeline"];return;}
  if(captureOptions().inputs||captureOptions().tracksGeometry())self.tracePipeline=(NBRenderPipeline *)state;
  self.padPipeline=(NBRenderPipeline *)state;
- [self check:X9ENC(nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle])) what:"setRenderPipelineState"];
+ [self check:PLJ110ENC(nmb_render_set_pipeline(self.handle,[(NBRenderPipeline *)state handle])) what:"setRenderPipelineState"];
 }
 - (void)setVertexBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:1];}
 - (void)setFragmentBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i {[self buffer:b offset:o index:i stage:2];}
@@ -984,32 +984,32 @@ static void waitForResource(id resource) {
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i {[self sampler:s index:i stage:2];}
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state {
  if(state && ![(id)state isKindOfClass:[NBDepthStencil class]]){[self.commandBuffer refuse:@"foreign depth/stencil state"];return;}
- [self check:X9ENC(nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr)) what:"setDepthStencilState"];
+ [self check:PLJ110ENC(nmb_render_set_depth_stencil(self.handle,state?[(NBDepthStencil *)state handle]:nullptr)) what:"setDepthStencilState"];
 }
 - (void)setViewport:(MTLViewport)v {
  if(captureOptions().tracksGeometry()){self.traceViewport=v;self.traceViewportSet=YES;}
  const double values[6]={v.originX,v.originY,v.width,v.height,v.znear,v.zfar};
- [self check:X9ENC(nmb_render_set_viewport(self.handle,values)) what:"setViewport"];
+ [self check:PLJ110ENC(nmb_render_set_viewport(self.handle,values)) what:"setViewport"];
 }
 - (void)setScissorRect:(MTLScissorRect)r {
  if(captureOptions().tracksGeometry()){self.traceScissor=r;self.traceScissorSet=YES;}
  const uint64_t values[4]={r.x,r.y,r.width,r.height};
- [self check:X9ENC(nmb_render_set_scissor(self.handle,values)) what:"setScissorRect"];
+ [self check:PLJ110ENC(nmb_render_set_scissor(self.handle,values)) what:"setScissorRect"];
 }
 // The runtime takes cull mode, winding and fill mode together; this encoder keeps Metal's defaults until each is set.
 - (void)raster {
  NSNumber *cull=objc_getAssociatedObject(self,"cull"),*winding=objc_getAssociatedObject(self,"winding"),*fill=objc_getAssociatedObject(self,"fill");
- [self check:X9ENC(nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue)) what:"raster state"];
+ [self check:PLJ110ENC(nmb_render_set_raster(self.handle,cull.unsignedLongLongValue,winding.unsignedLongLongValue,fill.unsignedLongLongValue)) what:"raster state"];
 }
 - (void)setCullMode:(MTLCullMode)m {objc_setAssociatedObject(self,"cull",@(m),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setFrontFacingWinding:(MTLWinding)w {objc_setAssociatedObject(self,"winding",@(w),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setTriangleFillMode:(MTLTriangleFillMode)f {objc_setAssociatedObject(self,"fill",@(f),OBJC_ASSOCIATION_RETAIN);[self raster];}
 - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
- [self check:X9ENC(nmb_render_set_depth_bias(self.handle,bias,slope,clamp)) what:"setDepthBias"];
+ [self check:PLJ110ENC(nmb_render_set_depth_bias(self.handle,bias,slope,clamp)) what:"setDepthBias"];
 }
-- (void)setLineWidth:(float)width {[self check:X9ENC(nmb_render_set_line_width(self.handle,width)) what:"setLineWidth"];}
+- (void)setLineWidth:(float)width {[self check:PLJ110ENC(nmb_render_set_line_width(self.handle,width)) what:"setLineWidth"];}
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
- [self check:X9ENC(nmb_render_set_visibility_mode(self.handle,mode,offset)) what:"setVisibilityResultMode"];
+ [self check:PLJ110ENC(nmb_render_set_visibility_mode(self.handle,mode,offset)) what:"setVisibilityResultMode"];
 }
 - (void)setFragmentTexture:(id<MTLTexture>)t atTextureIndex:(NSUInteger)ti samplerState:(id<MTLSamplerState>)s atSamplerIndex:(NSUInteger)si {
  [self texture:t index:ti stage:2];[self sampler:s index:si stage:2];
@@ -1022,15 +1022,15 @@ static void waitForResource(id resource) {
 - (void)setTileBytes:(const void *)p length:(NSUInteger)n atIndex:(NSUInteger)i {(void)p;(void)n;(void)i;[self.commandBuffer refuse:@"tile shaders are not supported"];}
 - (void)dispatchThreadsPerTile:(MTLSize)size {(void)size;[self.commandBuffer refuse:@"tile shaders are not supported"];}
 - (void)dispatchThreadsPerTile:(MTLSize)size inRegion:(MTLRegion)region {(void)size;(void)region;[self.commandBuffer refuse:@"tile shaders are not supported"];}
-- (void)setStencilReferenceValue:(uint32_t)v {[self check:X9ENC(nmb_render_set_stencil_reference(self.handle,v,v)) what:"setStencilReferenceValue"];}
+- (void)setStencilReferenceValue:(uint32_t)v {[self check:PLJ110ENC(nmb_render_set_stencil_reference(self.handle,v,v)) what:"setStencilReferenceValue"];}
 - (void)setStencilFrontReferenceValue:(uint32_t)f backReferenceValue:(uint32_t)b {
- [self check:X9ENC(nmb_render_set_stencil_reference(self.handle,f,b)) what:"setStencilReferenceValues"];
+ [self check:PLJ110ENC(nmb_render_set_stencil_reference(self.handle,f,b)) what:"setStencilReferenceValues"];
 }
 - (void)setBlendColorRed:(float)r green:(float)g blue:(float)b alpha:(float)a {
- const float c[4]={r,g,b,a};[self check:X9ENC(nmb_render_set_blend_color(self.handle,c)) what:"setBlendColor"];
+ const float c[4]={r,g,b,a};[self check:PLJ110ENC(nmb_render_set_blend_color(self.handle,c)) what:"setBlendColor"];
 }
 // Partial final IDVS vertex group workaround (CPU snapshot by default,
-// x9p0 disables, x9p2 explicitly opts into experimental indices).
+// plj110p0 disables, plj110p2 explicitly opts into experimental indices).
 // rev240/241 replays: in non-indexed triangle lists whose vertex
 // count is not a multiple of 4, the LAST vertex is intermittently placed wrong
 // (Control Center card diagonal split); the same draw padded with copies of its
@@ -1052,20 +1052,20 @@ static void waitForResource(id resource) {
 // vertex-ID limit), which also covers vertex_id-derived positions and
 // buffers written after encoding. The frontend therefore defaults to off;
 // it falls back to the CPU snapshot only when the PanVK guard is disabled
-// with x9g0. x9p1/x9p2 still force snapshot/indices for comparison.
+// with plj110g0. plj110p1/plj110p2 still force snapshot/indices for comparison.
 static unsigned x9PadMode() {
  static const unsigned mode=[] {
   bool off=false,legacy=false,indices=false,guard_off=false;char args[4096]={};size_t bytes=sizeof(args)-1;
   if(!sysctlbyname("kern.bootargs",args,&bytes,nullptr,0)) {
    args[sizeof(args)-1]=0;
    for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;
-    if(e-p==4&&!memcmp(p,"x9p0",4))off=true;
-    if(e-p==4&&!memcmp(p,"x9p1",4))legacy=true;
-    if(e-p==4&&!memcmp(p,"x9p2",4))indices=true;
-    if(e-p==4&&!memcmp(p,"x9g0",4))guard_off=true;p=e;}
+    if(e-p==4&&!memcmp(p,"plj110p0",4))off=true;
+    if(e-p==4&&!memcmp(p,"plj110p1",4))legacy=true;
+    if(e-p==4&&!memcmp(p,"plj110p2",4))indices=true;
+    if(e-p==4&&!memcmp(p,"plj110g0",4))guard_off=true;p=e;}
   }
   const unsigned out=off?0:legacy?1:indices?2:guard_off?1:0;
-  NSLog(@"X9 PAD: mode=%u (%s);default=off (PanVK pad guard; x9g0 -> CPU snapshot) x9p0=off x9p1=snapshot x9p2=experimental indices",out,out==2?"experimental indices":out==1?"CPU snapshot":"off");
+  NSLog(@"PLJ110 PAD: mode=%u (%s);default=off (PanVK pad guard; plj110g0 -> CPU snapshot) plj110p0=off plj110p1=snapshot plj110p2=experimental indices",out,out==2?"experimental indices":out==1?"CPU snapshot":"off");
   return out;
  }();
  return mode;
@@ -1112,7 +1112,7 @@ static uint64_t x9Purge(uint32_t cause,uint64_t idleMs) {
  if(discarded&&(cause==0||now-last>10000000)) {
   gPurgeLogUs.store(now,std::memory_order_relaxed);
   uint64_t pg[16]={};(void)nmb_device_purge_counts(gDevice,pg);
-  NSLog(@"X9 PURGE: %lluK by %s | out=%lluM pressure=%llu/%lluM age=%llu/%lluM | again req=%llu/%lluM use=%llu/%lluM empty=%llu | "
+  NSLog(@"PLJ110 PURGE: %lluK by %s | out=%lluM pressure=%llu/%lluM age=%llu/%lluM | again req=%llu/%lluM use=%llu/%lluM empty=%llu | "
         "declared=%lluM pinned=%lluM | left used=%lluM tied=%lluM young=%lluM | fail=%llu pending=%llu",
    (unsigned long long)(discarded>>10),cause?"age":"pressure",(unsigned long long)(pg[9]>>20),
    (unsigned long long)pg[0],(unsigned long long)(pg[1]>>20),(unsigned long long)pg[2],(unsigned long long)(pg[3]>>20),
@@ -1151,7 +1151,7 @@ static void x9WatchMemoryPressure() {
    // What callers declared Volatile goes first, so the blocks it empties go with the runtime's kept memory.
    const uint64_t purged=x9Purge(0,0);
    const uint64_t freed=nmb_device_release_kept_memory(gDevice);
-   NSLog(@"X9 METAL pressure: events=%lu purged=%lluK released_blocks=%llu",dispatch_source_get_data(source),(unsigned long long)(purged>>10),(unsigned long long)freed);
+   NSLog(@"PLJ110 METAL pressure: events=%lu purged=%lluK released_blocks=%llu",dispatch_source_get_data(source),(unsigned long long)(purged>>10),(unsigned long long)freed);
   });
   dispatch_activate(source);
  });
@@ -1182,12 +1182,12 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
   NBBuffer *indices=x9PadIndices(n,padded);
   if(!indices){gPadSkipped++;return false;}
   [self.commandBuffer own:indices];
-  if(![self check:X9ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)padded,MTLIndexTypeUInt32,indices.handle,0,
+  if(![self check:PLJ110ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)padded,MTLIndexTypeUInt32,indices.handle,0,
      (uint32_t)i,(int32_t)s,(uint32_t)b)) what:"drawPrimitives (index padded)"])return true;
   const uint64_t done=++gPadDone;
   const bool large=n>96&&++gPadLarge==1,started=s&&++gPadStarted==1,instanced=i>1&&++gPadInstanced==1;
   if(done==1||!(done&16383)||large||started||instanced)
-   NSLog(@"X9 PAD: indexed=%llu skipped=%llu large=%llu started=%llu instanced=%llu hits=%llu misses=%llu last=%llu->%llu start=%llu instances=%llu",
+   NSLog(@"PLJ110 PAD: indexed=%llu skipped=%llu large=%llu started=%llu instanced=%llu hits=%llu misses=%llu last=%llu->%llu start=%llu instances=%llu",
     (unsigned long long)done,(unsigned long long)gPadSkipped.load(),(unsigned long long)gPadLarge.load(),
     (unsigned long long)gPadStarted.load(),(unsigned long long)gPadInstanced.load(),(unsigned long long)gPadIndexHits.load(),
     (unsigned long long)gPadIndexMisses.load(),(unsigned long long)n,(unsigned long long)padded,(unsigned long long)s,(unsigned long long)i);
@@ -1254,13 +1254,13 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  for(unsigned k=0;k<31;k++)if(data[k]&&ok) {
   if(scratch[k]) {
    [self.commandBuffer own:scratch[k]];
-   ok=[self check:X9ENC(nmb_encoder_set_buffer(self.handle,1,scratch[k].handle,0,k)) what:"pad vertex scratch binding"];
-  } else ok=[self check:X9ENC(nmb_encoder_set_bytes(self.handle,1,data[k].bytes,data[k].length,k)) what:"pad vertex binding"];
+   ok=[self check:PLJ110ENC(nmb_encoder_set_buffer(self.handle,1,scratch[k].handle,0,k)) what:"pad vertex scratch binding"];
+  } else ok=[self check:PLJ110ENC(nmb_encoder_set_bytes(self.handle,1,data[k].bytes,data[k].length,k)) what:"pad vertex binding"];
  }
- if(ok)ok=[self check:X9ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)padN,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives (padded)"];
+ if(ok)ok=[self check:PLJ110ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)padN,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives (padded)"];
  for(unsigned k=0;k<31;k++)if(data[k]) {
-  const bool restored=_padBuf[k]?X9ENC(nmb_encoder_set_buffer(self.handle,1,[_padBuf[k] handle],_padOff[k],k)):
-   X9ENC(nmb_encoder_set_bytes(self.handle,1,_padBytes[k].bytes,_padBytes[k].length,k));
+  const bool restored=_padBuf[k]?PLJ110ENC(nmb_encoder_set_buffer(self.handle,1,[_padBuf[k] handle],_padOff[k],k)):
+   PLJ110ENC(nmb_encoder_set_bytes(self.handle,1,_padBytes[k].bytes,_padBytes[k].length,k));
   // Restore every binding even after a failure; never submit a later draw
   // with stale padded data just because the restore error was ignored.
   if(![self check:restored what:"restore padded vertex binding"])ok=false;
@@ -1271,7 +1271,7 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  const bool firstStarted=s&&++gPadStarted==1;
  const bool firstInstanced=i>1&&++gPadInstanced==1;
  if(done==1||!(done&16383)||firstLarge||firstStarted||firstInstanced)
-  NSLog(@"X9 PAD: padded=%llu skipped=%llu large=%llu started=%llu instanced=%llu last=%llu->%llu start=%llu instances=%llu",
+  NSLog(@"PLJ110 PAD: padded=%llu skipped=%llu large=%llu started=%llu instanced=%llu last=%llu->%llu start=%llu instances=%llu",
    (unsigned long long)done,(unsigned long long)gPadSkipped.load(),(unsigned long long)gPadLarge.load(),
    (unsigned long long)gPadStarted.load(),(unsigned long long)gPadInstanced.load(),
    (unsigned long long)n,(unsigned long long)padN,(unsigned long long)s,(unsigned long long)i);
@@ -1281,7 +1281,7 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  [self traceDraw:t start:s count:n indices:nil offset:0 indexType:MTLIndexTypeUInt16 baseVertex:0 instances:i baseInstance:b];
  gDraws++;self.commandBuffer->encodedWork.draws++;
  if(!self.commandBuffer.traceFrameReplaying&&[self x9PadDraw:t start:s count:n instances:i baseInstance:b])return;
- [self check:X9ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)n,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives"];
+ [self check:PLJ110ENC(nmb_render_draw(self.handle,t,(uint32_t)s,(uint32_t)n,(uint32_t)i,(uint32_t)b)) what:"drawPrimitives"];
 }
 - (void)drawPrimitives:(MTLPrimitiveType)t vertexStart:(NSUInteger)s vertexCount:(NSUInteger)n instanceCount:(NSUInteger)i {
  [self drawPrimitives:t vertexStart:s vertexCount:n instanceCount:i baseInstance:0];
@@ -1295,7 +1295,7 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
  [self.commandBuffer own:b];
  [self traceDraw:t start:0 count:n indices:(NBBuffer *)b offset:o indexType:k baseVertex:v instances:i baseInstance:bi];
  gDraws++;self.commandBuffer->encodedWork.draws++;
- [self check:X9ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)n,k,[(NBBuffer *)b handle],o,(uint32_t)i,(int32_t)v,(uint32_t)bi)) what:"drawIndexedPrimitives"];
+ [self check:PLJ110ENC(nmb_render_draw_indexed(self.handle,t,(uint32_t)n,k,[(NBBuffer *)b handle],o,(uint32_t)i,(int32_t)v,(uint32_t)bi)) what:"drawIndexedPrimitives"];
 }
 - (void)drawIndexedPrimitives:(MTLPrimitiveType)t indexCount:(NSUInteger)n indexType:(MTLIndexType)k indexBuffer:(id<MTLBuffer>)b indexBufferOffset:(NSUInteger)o
                 instanceCount:(NSUInteger)i {
@@ -1331,19 +1331,19 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
 }
 - (void)copyFromBuffer:(id<MTLBuffer>)s sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)dO size:(NSUInteger)n {
  if(![self buffers:NB_OBJECTS(s,d) count:2])return;
- [self check:X9ENC(nmb_blit_copy_buffer(self.handle,[(NBBuffer *)s handle],so,[(NBBuffer *)d handle],dO,n)) what:"copyFromBuffer:toBuffer:"];
+ [self check:PLJ110ENC(nmb_blit_copy_buffer(self.handle,[(NBBuffer *)s handle],so,[(NBBuffer *)d handle],dO,n)) what:"copyFromBuffer:toBuffer:"];
 }
 - (void)fillBuffer:(id<MTLBuffer>)b range:(NSRange)r value:(uint8_t)v {
  if(![self buffers:NB_OBJECTS(b) count:1])return;
- [self check:X9ENC(nmb_blit_fill_buffer(self.handle,[(NBBuffer *)b handle],r.location,r.location+r.length,v)) what:"fillBuffer"];
+ [self check:PLJ110ENC(nmb_blit_fill_buffer(self.handle,[(NBBuffer *)b handle],r.location,r.location+r.length,v)) what:"fillBuffer"];
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)ss sourceLevel:(NSUInteger)sl sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
               toTexture:(id<MTLTexture>)d destinationSlice:(NSUInteger)ds destinationLevel:(NSUInteger)dl destinationOrigin:(MTLOrigin)dO {
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
- const bool copied=[self check:X9ENC(nmb_blit_copy_texture(self.handle,[(NBTexture *)s handle],ss,sl,a,size,[(NBTexture *)d handle],ds,dl,b)) what:"copyFromTexture:toTexture:"];
- {NmbTextureDescriptor td=[(NBTexture *)d descriptor];x9tp_upload("blit-texture-to-texture(dst)",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,0,0,copied);
-  NmbTextureDescriptor ts=[(NBTexture *)s descriptor];x9tp_upload("blit-texture-to-texture(src)",&ts,[(NBTexture *)s handle],so.x,so.y,z.width,z.height,0,0,copied);}
+ const bool copied=[self check:PLJ110ENC(nmb_blit_copy_texture(self.handle,[(NBTexture *)s handle],ss,sl,a,size,[(NBTexture *)d handle],ds,dl,b)) what:"copyFromTexture:toTexture:"];
+ {NmbTextureDescriptor td=[(NBTexture *)d descriptor];plj110tp_upload("blit-texture-to-texture(dst)",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,0,0,copied);
+  NmbTextureDescriptor ts=[(NBTexture *)s descriptor];plj110tp_upload("blit-texture-to-texture(src)",&ts,[(NBTexture *)s handle],so.x,so.y,z.width,z.height,0,0,copied);}
 }
 - (void)copyFromTexture:(id<MTLTexture>)s toTexture:(id<MTLTexture>)d {
  if(![self textures:NB_OBJECTS(s,d) count:2])return;
@@ -1359,25 +1359,25 @@ static NSUInteger x9PadAttributeBytes(MTLVertexFormat format) {
      destinationOrigin:(MTLOrigin)dO {
  if(![self buffers:NB_OBJECTS(s) count:1] || ![self textures:NB_OBJECTS(d) count:1])return;
  const uint64_t size[3]={z.width,z.height,z.depth},b[3]={dO.x,dO.y,dO.z};
- const bool copied=[self check:X9ENC(nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size,[(NBTexture *)d handle],slice,level,b)) what:"copyFromBuffer:toTexture:"];
- {NmbTextureDescriptor td=[(NBTexture *)d descriptor];x9tp_upload("blit-buffer-to-texture",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,row,o,copied);}
+ const bool copied=[self check:PLJ110ENC(nmb_blit_buffer_to_texture(self.handle,[(NBBuffer *)s handle],o,row,image,size,[(NBTexture *)d handle],slice,level,b)) what:"copyFromBuffer:toTexture:"];
+ {NmbTextureDescriptor td=[(NBTexture *)d descriptor];plj110tp_upload("blit-buffer-to-texture",&td,[(NBTexture *)d handle],dO.x,dO.y,z.width,z.height,row,o,copied);}
 }
 - (void)copyFromTexture:(id<MTLTexture>)s sourceSlice:(NSUInteger)slice sourceLevel:(NSUInteger)level sourceOrigin:(MTLOrigin)so sourceSize:(MTLSize)z
                toBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o destinationBytesPerRow:(NSUInteger)row destinationBytesPerImage:(NSUInteger)image {
  if(![self textures:NB_OBJECTS(s) count:1] || ![self buffers:NB_OBJECTS(d) count:1])return;
  const uint64_t a[3]={so.x,so.y,so.z},size[3]={z.width,z.height,z.depth};
- [self check:X9ENC(nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a,size,[(NBBuffer *)d handle],o,row,image)) what:"copyFromTexture:toBuffer:"];
+ [self check:PLJ110ENC(nmb_blit_texture_to_buffer(self.handle,[(NBTexture *)s handle],slice,level,a,size,[(NBBuffer *)d handle],o,row,image)) what:"copyFromTexture:toBuffer:"];
 }
 - (void)generateMipmapsForTexture:(id<MTLTexture>)t {
  if(![self textures:NB_OBJECTS(t) count:1])return;
- [self check:X9ENC(nmb_blit_generate_mipmaps(self.handle,[(NBTexture *)t handle])) what:"generateMipmapsForTexture"];
+ [self check:PLJ110ENC(nmb_blit_generate_mipmaps(self.handle,[(NBTexture *)t handle])) what:"generateMipmapsForTexture"];
 }
 - (void)synchronizeResource:(id<MTLResource>)r {
  NmbBuffer *b=nullptr;NmbTexture *t=nullptr;
  if([(id)r isKindOfClass:[NBBuffer class]])b=[(NBBuffer *)r handle];
  else if([(id)r isKindOfClass:[NBTexture class]])t=[(NBTexture *)r handle];
  else{[self.commandBuffer refuse:@"foreign synchronization resource"];return;}
- [self.commandBuffer own:r];[self check:X9ENC(nmb_blit_synchronize_resource(self.handle,b,t)) what:"synchronizeResource"];
+ [self.commandBuffer own:r];[self check:PLJ110ENC(nmb_blit_synchronize_resource(self.handle,b,t)) what:"synchronizeResource"];
 }
 @end
 
@@ -1465,7 +1465,7 @@ static char kUserDictionaryKey;
  encoder.handle=handle;encoder.commandBuffer=self;return encoder;
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder {
- return [self encoder:[NBComputeEncoder new] handle:self.committed?nullptr:X9ENC(nmb_compute_encoder_new(_handle)) what:@"computeCommandEncoder"];
+ return [self encoder:[NBComputeEncoder new] handle:self.committed?nullptr:PLJ110ENC(nmb_compute_encoder_new(_handle)) what:@"computeCommandEncoder"];
 }
 - (id<MTLComputeCommandEncoder>)computeCommandEncoderWithDispatchType:(MTLDispatchType)type {
  if(type!=MTLDispatchTypeSerial){[self refuse:@"concurrent compute dispatch"];return nil;}
@@ -1473,7 +1473,7 @@ static char kUserDictionaryKey;
 }
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder {
  gBlits++;encodedWork.blits++;
- return [self encoder:[NBBlitEncoder new] handle:self.committed?nullptr:X9ENC(nmb_blit_encoder_new(_handle)) what:@"blitCommandEncoder"];
+ return [self encoder:[NBBlitEncoder new] handle:self.committed?nullptr:PLJ110ENC(nmb_blit_encoder_new(_handle)) what:@"blitCommandEncoder"];
 }
 - (id<MTLRenderCommandEncoder>)renderCommandEncoderWithDescriptor:(MTLRenderPassDescriptor *)d {
  if(!d){[self refuse:@"nil render pass descriptor"];return nil;}
@@ -1522,7 +1522,7 @@ static char kUserDictionaryKey;
   [self own:d.visibilityResultBuffer];
   pass.visibility=[(NBBuffer *)d.visibilityResultBuffer handle];
  }
- NBRenderEncoder *encoder=[self encoder:[NBRenderEncoder new] handle:self.committed?nullptr:X9ENC(nmb_render_encoder_new(_handle,&pass)) what:@"renderCommandEncoder"];
+ NBRenderEncoder *encoder=[self encoder:[NBRenderEncoder new] handle:self.committed?nullptr:PLJ110ENC(nmb_render_encoder_new(_handle,&pass)) what:@"renderCommandEncoder"];
  if(captureOptions().inputs||captureOptions().tracksGeometry()) {
  NSMutableString *trace=[NSMutableString stringWithFormat:@"requested=%llux%llu",(unsigned long long)pass.width,(unsigned long long)pass.height];
  for(unsigned i=0;i<8;i++)if(d.colorAttachments[i].texture) {
@@ -1595,8 +1595,8 @@ static char kUserDictionaryKey;
  if(self.bufferRefsHeld) {
   self.bufferRefsHeld=NO;
   for(id r in _resourceOwners) {
-   if([r isKindOfClass:[NBBuffer class]])x9_buffer_gpu_release(bufferKey([(NBBuffer *)r handle]));
-   else if([r isKindOfClass:[NBTexture class]])x9_buffer_gpu_release(bufferKey([(NBTexture *)r handle]));
+   if([r isKindOfClass:[NBBuffer class]])plj110_buffer_gpu_release(bufferKey([(NBBuffer *)r handle]));
+   else if([r isKindOfClass:[NBTexture class]])plj110_buffer_gpu_release(bufferKey([(NBTexture *)r handle]));
   }
  }
  // Cache ownership transfers in the native kernel after confirmed group suspension
@@ -1622,8 +1622,8 @@ static char kUserDictionaryKey;
  dispatch_queue_t queue=_queue.completionQueue;
  if(queue)dispatch_async(queue,run);else run();
 }
-/* X9 metrics (rev252bv, logging only): which IOSurfaces each committed command buffer references, to size a
-   per-job cache-maintenance scope against the kernel's full fallback (X9 RENDER cache-reach import_pre_avg, which
+/* PLJ110 metrics (rev252bv, logging only): which IOSurfaces each committed command buffer references, to size a
+   per-job cache-maintenance scope against the kernel's full fallback (PLJ110 RENDER cache-reach import_pre_avg, which
    cleans every imported BO mapped in the process on every job). Surfaces come from _resourceOwners: textures on an
    IOSurface and buffers whose Buffer Manager record names a surface. heap_cbs counts command buffers with useHeap
    (their heap members are not enumerated here, so for those the list may be incomplete). */
@@ -1707,7 +1707,7 @@ static void x9SurfaceUseLog(uint64_t windowMs) {
  std::lock_guard<std::mutex> lock(gSurfaceUseLock);
  auto &u=gSurfaceUse;
  uint64_t unionAll=0;for(auto &kv:u.unionBytes)unionAll+=kv.second;
- NBLOG(@"X9 FRONTEND surfaces: window_ms=%llu command_buffers=%llu with_surfaces=%llu per_cb_avg=%llu per_cb_max=%llu per_cb_kib_avg=%llu per_cb_kib_max=%llu window_union=%zu window_union_kib=%llu tex_refs=%llu buf_refs=%llu heap_cbs=%llu live_imports=%llu live_import_kib=%llu;referenced IOSurfaces per command buffer vs process imports (cache view)",
+ NBLOG(@"PLJ110 FRONTEND surfaces: window_ms=%llu command_buffers=%llu with_surfaces=%llu per_cb_avg=%llu per_cb_max=%llu per_cb_kib_avg=%llu per_cb_kib_max=%llu window_union=%zu window_union_kib=%llu tex_refs=%llu buf_refs=%llu heap_cbs=%llu live_imports=%llu live_import_kib=%llu;referenced IOSurfaces per command buffer vs process imports (cache view)",
   (unsigned long long)windowMs,(unsigned long long)u.cbs,(unsigned long long)u.cbsWithSurfaces,
   (unsigned long long)(u.cbs?u.surfaces/u.cbs:0),(unsigned long long)u.surfacesMax,
   (unsigned long long)(u.cbs?u.bytes/u.cbs/1024:0),(unsigned long long)(u.bytesMax/1024),
@@ -1716,7 +1716,7 @@ static void x9SurfaceUseLog(uint64_t windowMs) {
  u.cbs=u.cbsWithSurfaces=u.surfaces=u.surfacesMax=u.bytes=u.bytesMax=u.textureRefs=u.bufferRefs=u.heapCbs=0;
  u.unionBytes.clear();
 }
-/* X9 metrics: about every 2 s (checked at a successful commit), log how long command buffers took
+/* PLJ110 metrics: about every 2 s (checked at a successful commit), log how long command buffers took
    from commit to the runtime's vkQueueSubmit return (the kernel enqueue point) for the batch that
    ends each one, group or alone, once per command buffer (runtime patch 0026). The window is the
    real time since the last line; commits run on several threads, so one thread claims it. */
@@ -1728,14 +1728,14 @@ static void x9SubmitTimingLog(void) {
  if(now-prev<2000000)return;
  if(!last.compare_exchange_strong(prev,now))return;
  uint64_t cbs=0,sum=0,max=0;
- if(!nmb_x9_submit_timing(&cbs,&sum,&max))return;
+ if(!nmb_plj110_submit_timing(&cbs,&sum,&max))return;
  x9SurfaceUseLog((now-prev)/1000);
- NBLOG(@"X9 FRONTEND commit->submit: window_ms=%llu command_buffers=%llu avg_us=%llu max_us=%llu;commit to vkQueueSubmit return of the batch ending each command buffer, per process",
+ NBLOG(@"PLJ110 FRONTEND commit->submit: window_ms=%llu command_buffers=%llu avg_us=%llu max_us=%llu;commit to vkQueueSubmit return of the batch ending each command buffer, per process",
   (unsigned long long)((now-prev)/1000),(unsigned long long)cbs,(unsigned long long)(cbs?sum/cbs/1000:0),(unsigned long long)(max/1000));
  if(x9TelemetryEnabled()) {
   const uint64_t ns=gEncNs.exchange(0),calls=gEncCalls.exchange(0),mx=gEncMaxNs.exchange(0);
   const uint64_t ou=gOpenUs.exchange(0),oc=gOpenCbs.exchange(0),om=gOpenMaxUs.exchange(0);
-  NBLOG(@"X9 FRONTEND encode: window_ms=%llu cbs=%llu calls=%llu encode_us=%llu per_cb_us=%llu max_call_us=%llu open_avg_us=%llu open_max_us=%llu;CPU inside runtime encode calls, and command buffer creation->commit wall time (x9t)",
+  NBLOG(@"PLJ110 FRONTEND encode: window_ms=%llu cbs=%llu calls=%llu encode_us=%llu per_cb_us=%llu max_call_us=%llu open_avg_us=%llu open_max_us=%llu;CPU inside runtime encode calls, and command buffer creation->commit wall time (plj110t)",
    (unsigned long long)((now-prev)/1000),(unsigned long long)oc,(unsigned long long)calls,(unsigned long long)(ns/1000),
    (unsigned long long)(oc?ns/oc/1000:0),(unsigned long long)(mx/1000),(unsigned long long)(oc?ou/oc:0),(unsigned long long)om);
  }
@@ -1751,8 +1751,8 @@ static void x9SubmitTimingLog(void) {
  // or refusal path releases it; the Buffer Manager only records the interval.
  if(!self.encodeFailure) {
   for(id r in _resourceOwners) {
-   if([r isKindOfClass:[NBBuffer class]])self.bufferRefsHeld|=x9_buffer_gpu_acquire(bufferKey([(NBBuffer *)r handle]));
-   else if([r isKindOfClass:[NBTexture class]])self.bufferRefsHeld|=x9_buffer_gpu_acquire(bufferKey([(NBTexture *)r handle]));
+   if([r isKindOfClass:[NBBuffer class]])self.bufferRefsHeld|=plj110_buffer_gpu_acquire(bufferKey([(NBBuffer *)r handle]));
+   else if([r isKindOfClass:[NBTexture class]])self.bufferRefsHeld|=plj110_buffer_gpu_acquire(bufferKey([(NBTexture *)r handle]));
   }
   // Before submission: after it, completion may clear _resourceOwners on another thread.
   x9SurfaceUseNote(_resourceOwners);
@@ -1762,17 +1762,17 @@ static void x9SubmitTimingLog(void) {
   std::lock_guard<std::mutex> lock(gCommitLock);
   // Assign once under the same lock as publication. A concurrent commit cannot reuse this index.
   const uint32_t index=(uint32_t)(gCommits.fetch_add(1)+1);self.commitIndex=index;
-  if(self.traceGraphUsed)NBLOG(@"X9 GRAPH COMMIT: cb=%llu commit=%u",(unsigned long long)self.traceID,index);
-  if(self.traceGeometryUsed)NSLog(@"X9 GEOM COMMIT: cb=%llu commit=%u uptime_us=%llu",(unsigned long long)self.traceID,index,(unsigned long long)self.committedUs);
+  if(self.traceGraphUsed)NBLOG(@"PLJ110 GRAPH COMMIT: cb=%llu commit=%u",(unsigned long long)self.traceID,index);
+  if(self.traceGeometryUsed)NSLog(@"PLJ110 GEOM COMMIT: cb=%llu commit=%u uptime_us=%llu",(unsigned long long)self.traceID,index,(unsigned long long)self.committedUs);
  CommitRecord &r=gCommitRing[index%32];
  r={};r.index=index;r.committedUs=self.committedUs;r.ageUs=self.committedUs-createdUs;r.work=encodedWork;
  /* rev252cn diagnostics: per-commit draw/pass counts, correlated offline with
-  * the kernel's X9 RENDER timing wait_us to size the per-draw GPU cost. */
+  * the kernel's PLJ110 RENDER timing wait_us to size the per-draw GPU cost. */
  {
   static std::atomic<uint64_t> gCommitWorkLogged;
   const uint64_t logged=gCommitWorkLogged.fetch_add(1)+1;
   if(logged<=24||!(logged&511))
-   NSLog(@"X9 COMMIT WORK: commit=%u draws=%u passes=%u pixels=%llu dispatches=%u blits=%u",
+   NSLog(@"PLJ110 COMMIT WORK: commit=%u draws=%u passes=%u pixels=%llu dispatches=%u blits=%u",
     index,encodedWork.draws,encodedWork.passes,(unsigned long long)encodedWork.pixels,
     encodedWork.dispatches,encodedWork.blits);
  }
@@ -1822,7 +1822,7 @@ static void scheduled(void *context) {[(__bridge NBCommandBuffer *)context didSc
 // The runtime's completion: the command buffer's own reference, taken at commit, is given back here.
 static void completed(void *context) {
  gCompleted++;
- x9frame::noteCompletion(nowUs());
+ plj110frame::noteCompletion(nowUs());
  if(x9TelemetryEnabled() && gCompleted.load()%kTelemetryCommits==0)
   dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0),^{emitTelemetry();});
  NBCommandBuffer *commandBuffer=(__bridge_transfer NBCommandBuffer *)context;
@@ -1833,8 +1833,8 @@ static void completed(void *context) {
   CommitRecord &r=gCommitRing[commandBuffer.commitIndex%32];
   if(r.index==commandBuffer.commitIndex)r.callbackUs=took;
  }
- if(commandBuffer.traceGraphUsed)NBLOG(@"X9 GRAPH COMPLETE: cb=%llu commit=%u status=%llu",(unsigned long long)commandBuffer.traceID,commandBuffer.commitIndex,(unsigned long long)nmb_command_buffer_status(commandBuffer.handle));
- if(commandBuffer.traceGeometryUsed)NSLog(@"X9 GEOM COMPLETE: cb=%llu commit=%u status=%llu",(unsigned long long)commandBuffer.traceID,commandBuffer.commitIndex,(unsigned long long)nmb_command_buffer_status(commandBuffer.handle));
+ if(commandBuffer.traceGraphUsed)NBLOG(@"PLJ110 GRAPH COMPLETE: cb=%llu commit=%u status=%llu",(unsigned long long)commandBuffer.traceID,commandBuffer.commitIndex,(unsigned long long)nmb_command_buffer_status(commandBuffer.handle));
+ if(commandBuffer.traceGeometryUsed)NSLog(@"PLJ110 GEOM COMPLETE: cb=%llu commit=%u status=%llu",(unsigned long long)commandBuffer.traceID,commandBuffer.commitIndex,(unsigned long long)nmb_command_buffer_status(commandBuffer.handle));
  [commandBuffer finish];
 }
 
@@ -1949,7 +1949,7 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NBRenderDescriptor *
  if(!handle){NBLOG(@"native-metal: heap buffer refused: %@",lastError());return nil;}
  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;buffer.parentHeap=(id<MTLHeap>)self;
  buffer.heapOffset=offset==UINT64_MAX?0:offset;
- registerRootBuffer(handle,X9BufferKindGPUOwned,X9BufferOwnershipDriver,length,0);
+ registerRootBuffer(handle,PLJ110BufferKindGPUOwned,PLJ110BufferOwnershipDriver,length,0);
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options {return [self bufferWithLength:length options:options offset:UINT64_MAX];}
@@ -1959,12 +1959,12 @@ static bool renderDescriptor(MTLRenderPipelineDescriptor *d,NBRenderDescriptor *
 - (id<MTLTexture>)textureWithDescriptor:(MTLTextureDescriptor *)d offset:(uint64_t)offset {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_heap_new_texture(_handle,&descriptor,offset);
- x9tp_texture("heap",&descriptor,handle,offset==UINT64_MAX?0:offset,0);
+ plj110tp_texture("heap",&descriptor,handle,offset==UINT64_MAX?0:offset,0);
  if(!handle){NBLOG(@"native-metal: heap texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
  texture.parentHeap=(id<MTLHeap>)self;texture.heapOffset=offset==UINT64_MAX?0:offset;
- registerBufferView(handle,0,X9BufferKindGPUOwned,X9BufferOwnershipDriver,bufferUsageFromMetal(d.usage),
-  X9BufferFormatMetal,(uint32_t)descriptor.format,descriptor.width,descriptor.height,0,0,0,0);
+ registerBufferView(handle,0,PLJ110BufferKindGPUOwned,PLJ110BufferOwnershipDriver,bufferUsageFromMetal(d.usage),
+  PLJ110BufferFormatMetal,(uint32_t)descriptor.format,descriptor.width,descriptor.height,0,0,0,0);
  return (id<MTLTexture>)texture;
 }
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {return [self textureWithDescriptor:d offset:UINT64_MAX];}
@@ -2101,7 +2101,7 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  return MTLSizeMake(s[0],s[1],s[2]);
 }
 - (void)doesNotRecognizeSelector:(SEL)selector {
- if(gMissing)gMissing("X9GeneralMetalDevice",sel_getName(selector));
+ if(gMissing)gMissing("PLJ110GeneralMetalDevice",sel_getName(selector));
  noteProblem([NSString stringWithFormat:@"missing device %s",sel_getName(selector)]);
  [super doesNotRecognizeSelector:selector];
 }
@@ -2150,7 +2150,7 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,nullptr);
  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;
- registerRootBuffer(handle,X9BufferKindGPUOwned,X9BufferOwnershipDriver,length,0);
+ registerRootBuffer(handle,PLJ110BufferKindGPUOwned,PLJ110BufferOwnershipDriver,length,0);
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLBuffer>)newBufferWithBytes:(const void *)bytes length:(NSUInteger)length options:(MTLResourceOptions)options {
@@ -2158,16 +2158,16 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  NmbBuffer *handle=nmb_buffer_new(gDevice,length,options,bytes);
  if(!handle){NBLOG(@"native-metal: buffer refused: %@",lastError());return nil;}
  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;
- registerRootBuffer(handle,X9BufferKindGPUOwned,X9BufferOwnershipDriver,length,0);
+ registerRootBuffer(handle,PLJ110BufferKindGPUOwned,PLJ110BufferOwnershipDriver,length,0);
  return (id<MTLBuffer>)buffer;
 }
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void *)pointer length:(NSUInteger)length options:(MTLResourceOptions)options deallocator:(void (^)(void *,NSUInteger))deallocator {
  void *context=deallocator?(__bridge_retained void *)[deallocator copy]:nullptr;
- NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,pointer,length,options,context?x9_release_no_copy_block:nullptr,context);
+ NmbBuffer *handle=nmb_buffer_new_no_copy_releasing(gDevice,pointer,length,options,context?plj110_release_no_copy_block:nullptr,context);
  if(!handle){if(context)(void)(__bridge_transfer id)context;NBLOG(@"native-metal: no-copy buffer refused: %@",lastError());return nil;}
  NBBuffer *buffer=[NBBuffer new];buffer.handle=handle;buffer.options=options;
  buffer.wrapped=pointer;
- registerRootBuffer(handle,X9BufferKindHostLinear,X9BufferOwnershipImported,length,0);
+ registerRootBuffer(handle,PLJ110BufferKindHostLinear,PLJ110BufferOwnershipImported,length,0);
  {  // rev252cb: no-copy host memory joins the cache scope like IOSurfaces (page-rounded, as the kernel imports it)
   const uint64_t page=(uint64_t)getpagesize(),p0=(uint64_t)(uintptr_t)pointer;
   const uint64_t base=p0&~(page-1),bytes=((p0+length+page-1)&~(page-1))-base;
@@ -2178,15 +2178,15 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d {
  NmbTextureDescriptor descriptor;if(!textureDescriptor(d,&descriptor))return nil;
  NmbTexture *handle=nmb_texture_new(gDevice,&descriptor);noteFormat((uint32_t)descriptor.format,handle!=nullptr);
- x9tp_texture("device",&descriptor,handle,0,0);
+ plj110tp_texture("device",&descriptor,handle,0,0);
  if(!handle){NBLOG(@"native-metal: texture refused: %@",lastError());return nil;}
  NBTexture *texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&descriptor);texture.descriptor=descriptor;
- registerBufferView(handle,0,X9BufferKindGPUOwned,X9BufferOwnershipDriver,bufferUsageFromMetal(d.usage),
-  X9BufferFormatMetal,(uint32_t)descriptor.format,descriptor.width,descriptor.height,0,0,0,0);
+ registerBufferView(handle,0,PLJ110BufferKindGPUOwned,PLJ110BufferOwnershipDriver,bufferUsageFromMetal(d.usage),
+  PLJ110BufferFormatMetal,(uint32_t)descriptor.format,descriptor.width,descriptor.height,0,0,0,0);
  return (id<MTLTexture>)texture;
 }
 // The native host-import path pins this process's surface mapping and maps its
-// pages into the X9 GPU context. Runtime memory/coherency requirements must be
+// pages into the PLJ110 GPU context. Runtime memory/coherency requirements must be
 // satisfied before this call can create a usable texture.
 - (id<MTLTexture>)newTextureWithDescriptor:(MTLTextureDescriptor *)d iosurface:(IOSurfaceRef)surface plane:(NSUInteger)plane {
  const size_t planes=surface?IOSurfaceGetPlaneCount(surface):0;
@@ -2210,16 +2210,16 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
    IOSurfaceGetWidth(surface),IOSurfaceGetHeight(surface),chroma-(uintptr_t)base,chromaRow);
   if(!handle){NBLOG(@"native-metal: planar surface texture refused: %@",lastError());return nil;}
   texture=[NBTexture new];texture.handle=handle;nmb_texture_describe(handle,&desc);texture.descriptor=desc;texture.buffer=buffer;texture.offset=start-(uintptr_t)base;texture.rowBytes=row;
-  struct X9BufferDesc planar;memset(&planar,0,sizeof(planar));
-  planar.abi=X9_BUFFER_ABI;planar.kind=X9BufferKindIOSurface;planar.ownership=X9BufferOwnershipImported;
-  planar.usage=bufferUsageFromMetal(d.usage);planar.format_domain=X9BufferFormatIOSurface;
+  struct PLJ110BufferDesc planar;memset(&planar,0,sizeof(planar));
+  planar.abi=PLJ110_BUFFER_ABI;planar.kind=PLJ110BufferKindIOSurface;planar.ownership=PLJ110BufferOwnershipImported;
+  planar.usage=bufferUsageFromMetal(d.usage);planar.format_domain=PLJ110BufferFormatIOSurface;
   planar.format=(uint32_t)IOSurfaceGetPixelFormat(surface);
   planar.width=IOSurfaceGetWidth(surface);planar.height=IOSurfaceGetHeight(surface);
   planar.surface_id=IOSurfaceGetID(surface);planar.parent=bufferKey(buffer.handle);
   planar.plane_count=2;
   planar.planes[0].offset=start-(uintptr_t)base;planar.planes[0].stride=row;
   planar.planes[1].offset=chroma-(uintptr_t)base;planar.planes[1].stride=chromaRow;
-  x9_buffer_register(bufferKey(handle),&planar);
+  plj110_buffer_register(bufferKey(handle),&planar);
  }
  if(!texture)return nil;texture.surface=(IOSurfaceRef)CFRetain(surface);texture.surfacePlane=plane;
  // Observe the actual surface-to-runtime layout, not width*4 guesses. This
@@ -2227,14 +2227,14 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  // a clear or a failed render. No pixel data is copied for diagnostics.
  static std::atomic<uint64_t> imports{0};const uint64_t count=++imports;
  if(count<=8||count%128==0) {
-  NBLOG(@"X9 SURFACE layout: imports=%llu id=%u plane=%llu/%llu surface=%llux%llu texture=%llux%llu format=%llu fourcc=%08x row=%llu offset=%llu allocation=%llu import=%llu",
+  NBLOG(@"PLJ110 SURFACE layout: imports=%llu id=%u plane=%llu/%llu surface=%llux%llu texture=%llux%llu format=%llu fourcc=%08x row=%llu offset=%llu allocation=%llu import=%llu",
    (unsigned long long)count,IOSurfaceGetID(surface),(unsigned long long)plane,(unsigned long long)planes,
    (unsigned long long)IOSurfaceGetWidth(surface),(unsigned long long)IOSurfaceGetHeight(surface),
    (unsigned long long)d.width,(unsigned long long)d.height,(unsigned long long)d.pixelFormat,IOSurfaceGetPixelFormat(surface),
    (unsigned long long)row,(unsigned long long)(start-(uintptr_t)base),(unsigned long long)allocation,(unsigned long long)bytes);
   uint64_t routes[6]={};
   if(nmb_device_texture_import_stats(gDevice,routes))
-   NBLOG(@"X9 TEXTURE routes: direct=%llu pitched=%llu shadow=%llu reject_pitch=%llu reject_image=%llu reject_memory=%llu",
+   NBLOG(@"PLJ110 TEXTURE routes: direct=%llu pitched=%llu shadow=%llu reject_pitch=%llu reject_image=%llu reject_memory=%llu",
     (unsigned long long)routes[0],(unsigned long long)routes[1],(unsigned long long)routes[2],
     (unsigned long long)routes[3],(unsigned long long)routes[4],(unsigned long long)routes[5]);
  }
@@ -2367,7 +2367,7 @@ static bool pipelineArchives(NSArray *list,std::vector<NmbBinaryArchive *> &arch
  NmbSamplerDescriptor s={(uint64_t)d.minFilter,(uint64_t)d.magFilter,(uint64_t)d.mipFilter,(uint64_t)d.sAddressMode,(uint64_t)d.tAddressMode,(uint64_t)d.rAddressMode,
      (uint64_t)d.borderColor,(uint64_t)d.normalizedCoordinates,d.maxAnisotropy,(uint64_t)d.compareFunction,(uint64_t)d.lodAverage,d.lodMinClamp,d.lodMaxClamp,(uint64_t)d.supportArgumentBuffers};
  NmbSampler *handle=nmb_sampler_new(gDevice,&s);
- x9tp_sampler(s.min_filter,s.mag_filter,s.mip_filter,s.s_address,s.t_address,s.normalized,handle!=nullptr);
+ plj110tp_sampler(s.min_filter,s.mag_filter,s.mip_filter,s.s_address,s.t_address,s.normalized,handle!=nullptr);
  if(!handle){NBLOG(@"native-metal: sampler refused: %@",lastError());return nil;}
  NBSampler *sampler=[NBSampler new];sampler.handle=handle;
  if(captureOptions().inputs)sampler.traceState=[NSString stringWithFormat:@"min%llu/mag%llu/mip%llu/address%llu,%llu,%llu/norm%llu/lod%g,%g",s.min_filter,s.mag_filter,s.mip_filter,s.s_address,s.t_address,s.r_address,s.normalized,s.lod_min,s.lod_max];
@@ -2431,7 +2431,7 @@ static void installAnswers(Class cls) {
 }
 
 #include "NativeMetalAPISupplement.inc"
-#if X9_RUNTIME_LATEST
+#if PLJ110_RUNTIME_LATEST
 #include "NativeMetalIO.inc"
 #include "NativeMetalCounters.inc"
 #endif
@@ -2439,7 +2439,7 @@ static void installAnswers(Class cls) {
 extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint64_t registryID,void (*missing)(const char *,const char *)) {
  if(gDeviceObject)return gDeviceObject;
  gMissing=missing;gInFlight=[NSMutableSet set];
- // Host-page textures (boot-arg token x9h1 opts back in to InPlaceWrites):
+ // Host-page textures (boot-arg token plj110h1 opts back in to InPlaceWrites):
  // rendering directly into imported IOSurface pages (353ae1c) caused the swipe
  // mosaic (rev244: gone with metal2vulkan's default InPlace policy, where
  // render targets and shader writes use a shadow). Default is that safe policy
@@ -2448,12 +2448,12 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   char args[4096]={};size_t bytes=sizeof(args)-1;bool writes=false;
   if(!sysctlbyname("kern.bootargs",args,&bytes,nullptr,0)) {
    args[sizeof(args)-1]=0;
-   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&!memcmp(p,"x9h1",4))writes=true;p=e;}
+   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&!memcmp(p,"plj110h1",4))writes=true;p=e;}
   }
-  if(writes)setenv("X9_HOST_TEXTURE_INPLACE_WRITES","1",1);
-  NBLOG(@"X9 HOST TEXTURES: policy=%s (x9h1 = InPlaceWrites, mosaic risk)",writes?"InPlaceWrites":"InPlace");
+  if(writes)setenv("PLJ110_HOST_TEXTURE_INPLACE_WRITES","1",1);
+  NBLOG(@"PLJ110 HOST TEXTURES: policy=%s (plj110h1 = InPlaceWrites, mosaic risk)",writes?"InPlaceWrites":"InPlace");
  }
- // Asynchronous submission, step 1 (boot-arg token x9q1): Mesa's threaded
+ // Asynchronous submission, step 1 (boot-arg token plj110q1): Mesa's threaded
  // vk_queue submit mode. vkQueueSubmit enqueues and returns; the synchronous
  // native submit and the fence signal run on Mesa's submit thread, so Metal
  // encoding overlaps GPU execution (rev244: ~2.3 synchronous 14-17 ms jobs per
@@ -2462,21 +2462,21 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
   char args[4096]={};size_t bytes=sizeof(args)-1;bool threaded=false;
   if(!sysctlbyname("kern.bootargs",args,&bytes,nullptr,0)) {
    args[sizeof(args)-1]=0;
-   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&(!memcmp(p,"x9q1",4)||!memcmp(p,"x9qd",4)))threaded=true;p=e;}
+   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&(!memcmp(p,"plj110q1",4)||!memcmp(p,"plj110qd",4)))threaded=true;p=e;}
   }
   if(threaded)setenv("MESA_VK_ENABLE_SUBMIT_THREAD","1",1);
-  NBLOG(@"X9 SUBMIT: vk_queue mode=%s (x9q1/x9qd = Mesa submit thread; x9qd also lock-free display)",threaded?"threaded":"immediate");
+  NBLOG(@"PLJ110 SUBMIT: vk_queue mode=%s (plj110q1/plj110qd = Mesa submit thread; plj110qd also lock-free display)",threaded?"threaded":"immediate");
  }
- // Purgeable discard (plugin 280, NativeMetalPurge.rs): boot-arg token x9v0 keeps every resource fixed (state kept, nothing
+ // Purgeable discard (plugin 280, NativeMetalPurge.rs): boot-arg token plj110v0 keeps every resource fixed (state kept, nothing
  // discarded), for an A/B on the same image. Read by the bridge as the device opens.
  {
   char args[4096]={};size_t bytes=sizeof(args)-1;bool off=false;
   if(!sysctlbyname("kern.bootargs",args,&bytes,nullptr,0)) {
    args[sizeof(args)-1]=0;
-   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&!memcmp(p,"x9v0",4))off=true;p=e;}
+   for(const char *p=args;*p;){while(*p&&(unsigned char)*p<=32)++p;const char *e=p;while(*e&&(unsigned char)*e>32)++e;if(e-p==4&&!memcmp(p,"plj110v0",4))off=true;p=e;}
   }
   if(off)setenv("NATIVE_METAL_PURGE","0",1);else unsetenv("NATIVE_METAL_PURGE");
-  NBLOG(@"X9 PURGE: %s (x9v0 = off) age=%llums",off?"off":"on",(unsigned long long)nmb_purge_age_ms());
+  NBLOG(@"PLJ110 PURGE: %s (plj110v0 = off) age=%llums",off?"off":"on",(unsigned long long)nmb_purge_age_ms());
  }
  gDevice=nmb_device_open(loader,cache);
  if(!gDevice){NBLOG(@"native-metal: device refused: %s",nmb_last_error());return nil;}
@@ -2498,12 +2498,12 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  if(getenv("NMB_DEVICE_BASE_NSOBJECT"))base=[NSObject class];
 #endif
 #if TARGET_OS_IPHONE
- // X9 runs original20H392/iOS16. The subclass adds no ivars and makes no
+ // PLJ110 runs original20H392/iOS16. The subclass adds no ivars and makes no
  // byte-offset accesses into Apple's base. Use its actual runtime layout.
  if(!base){NBLOG(@"native-metal: original _MTLDevice class unavailable");return nil;}
 #endif
  if(!base)base=[NSObject class];
- Class cls=objc_allocateClassPair(base,"X9GeneralMetalDevice",0);if(!cls)return nil;
+ Class cls=objc_allocateClassPair(base,"PLJ110GeneralMetalDevice",0);if(!cls)return nil;
  unsigned count=0;Method *methods=class_copyMethodList([NBDeviceMethods class],&count);
  for(unsigned i=0;i<count;i++)class_addMethod(cls,method_getName(methods[i]),method_getImplementation(methods[i]),method_getTypeEncoding(methods[i]));
  free(methods);
@@ -2531,9 +2531,9 @@ extern "C" id native_bridge_metal_open(const char *loader,const char *cache,uint
  gDeviceObject=[cls new];
  x9WatchMemoryPressure();
  // Priming starts only here: the factory offers this device solely when
- // x9_metal_render=1 and the render backend probed ready, so no other
+ // plj110_metal_render=1 and the render backend probed ready, so no other
  // process pays for the thread. NATIVE_METAL_NO_PRIME=1 opts out.
- x9_prime_start((id<MTLDevice>)gDeviceObject,loader);
+ plj110_prime_start((id<MTLDevice>)gDeviceObject,loader);
  return gDeviceObject;
 }
 
@@ -2670,7 +2670,7 @@ extern "C" size_t native_bridge_metal_telemetry(char *out,size_t size) {
   (unsigned long long)timedPercentile(gTimeQueue,95),ms(gTimeQueue.slowest.load()));
  uint64_t inflight=0;@synchronized(gInFlight){inflight=gInFlight.count;}
  row("Q inflight max=%llu now=%llu",(unsigned long long)gInFlightMax.load(),(unsigned long long)inflight);
- {char fr[128];if(x9_frame_metrics_snapshot(fr,sizeof fr,nowUs(),(uint64_t)gCommits.load()))row("%s",fr);}
+ {char fr[128];if(plj110_frame_metrics_snapshot(fr,sizeof fr,nowUs(),(uint64_t)gCommits.load()))row("%s",fr);}
  row("J scheduled wait n=%llu total=%llums max=%llums",(unsigned long long)gTimeWaitScheduled.count.load(),ms(gTimeWaitScheduled.total.load()),ms(gTimeWaitScheduled.slowest.load()));
  row("J completed wait n=%llu total=%llums max=%llums",(unsigned long long)gTimeWaitCompleted.count.load(),ms(gTimeWaitCompleted.total.load()),ms(gTimeWaitCompleted.slowest.load()));
  row("J resource wait n=%llu total=%llums max=%llums",(unsigned long long)gTimeResourceWait.count.load(),ms(gTimeResourceWait.total.load()),ms(gTimeResourceWait.slowest.load()));

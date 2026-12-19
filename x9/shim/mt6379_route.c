@@ -3,12 +3,12 @@
  * No per-property walks or pointer tables in the relocated shim. */
 #include "fdt.h"
 #include "hw.h"
-#include "../kernel/src/iokit/Kernel/arm/X9MT6379Route.h"
-#include "../kernel/src/iokit/Kernel/arm/X9MT6993EINTLayout.h"
-_Static_assert(sizeof(struct X9EINTLayout)==X9_EINT_BYTES,"EINT ABI");
-_Static_assert(sizeof(struct X9MT6379Topology)==X9_MT6379_ROUTE_BYTES,"route ABI");
+#include "../kernel/src/iokit/Kernel/arm/PLJ110MT6379Route.h"
+#include "../kernel/src/iokit/Kernel/arm/PLJ110MT6993EINTLayout.h"
+_Static_assert(sizeof(struct PLJ110EINTLayout)==PLJ110_EINT_BYTES,"EINT ABI");
+_Static_assert(sizeof(struct PLJ110MT6379Topology)==PLJ110_MT6379_ROUTE_BYTES,"route ABI");
 
-_Static_assert(sizeof(struct X9SC8547DTopology)==X9_SC8547D_ROUTE_BYTES,"SC8547D ABI");
+_Static_assert(sizeof(struct PLJ110SC8547DTopology)==PLJ110_SC8547D_ROUTE_BYTES,"SC8547D ABI");
 enum { Root,Soc,Gic,Pin,Eint,Spmi,Pmic,Chg,Tcpc,I2c1,Main,I2c3,Slave,Count };
 static const char paths[Count][FDT_CAPTURE_PATH_BYTES]={
     "", "/soc", "/interrupt-controller@6800000", "/soc/pinctrl", "/soc/apirq@12080000",
@@ -47,24 +47,24 @@ static int cells(unsigned node,const char *key,const uint32_t *v,size_t count)
 #define STR(node,key,s) bytes(node,key,s,sizeof(s))
 #define PROP(node,key) bytes(node,key,"",0)
 #define WORDS(node,key,...) cells(node,key,(const uint32_t[]){__VA_ARGS__},sizeof((const uint32_t[]){__VA_ARGS__})/4)
-static int matrix(struct X9EINTLayout *d)
+static int matrix(struct PLJ110EINTLayout *d)
 {
     // mtk-eint.c: (global GPIO, instance, local index, debounce).
     uint32_t ids[9]={0}, seen[5][3]={{0}};
     const uint8_t *p;size_t n;unsigned found=0;
-    if(get(Eint,"mediatek,pins",&p,&n)!=1 || n!=X9_EINT_LINES*16)return 0;
+    if(get(Eint,"mediatek,pins",&p,&n)!=1 || n!=PLJ110_EINT_LINES*16)return 0;
     for(size_t i=0;i<n;i+=16) {
         uint32_t id=be(p+i), bank=be(p+i+4), index=be(p+i+8), debounce=be(p+i+12);
-        if(id>=276 || bank>=X9_EINT_BANKS || index>=x9_eint_count(bank) || debounce>1)return 0;
+        if(id>=276 || bank>=PLJ110_EINT_BANKS || index>=plj110_eint_count(bank) || debounce>1)return 0;
         uint32_t a=1u<<(id%32), b=1u<<(index%32);
         if((ids[id/32]&a)||(seen[bank][index/32]&b))return 0;
         ids[id/32]|=a;seen[bank][index/32]|=b;
-        d->pin[x9_eint_first(bank)+index]=(uint16_t)(id|(debounce?X9_EINT_DEBOUNCE:0));
+        d->pin[plj110_eint_first(bank)+index]=(uint16_t)(id|(debounce?PLJ110_EINT_DEBOUNCE:0));
         if(id==61)found=bank==2 && index==28 && !debounce;
     }
     return found;
 }
-static int qualify(uintptr_t dt,struct X9EINTLayout *d)
+static int qualify(uintptr_t dt,struct PLJ110EINTLayout *d)
 {
     uint64_t budget=counter_frequency()/1000*2000;
     if(!budget || fdt_collect(&tree,dt,paths,Count,(1u<<I2c1)-1)!=1 || tree.ticks>budget)return 0;
@@ -165,16 +165,16 @@ static int node(struct walk *w,unsigned depth)
             if(named++ || n!=raw)return 0;
             chosen=depth==1 && n==7 && eq(w->p+w->at,n,"chosen");
         }
-        if(eq(key,32,X9_MT6379_ROUTE_KEY)) {
-            if(slot || raw!=X9_MT6379_ROUTE_BYTES)return 0;
+        if(eq(key,32,PLJ110_MT6379_ROUTE_KEY)) {
+            if(slot || raw!=PLJ110_MT6379_ROUTE_BYTES)return 0;
             slot=w->at;
         }
-        if(eq(key,32,X9_EINT_KEY)) {
-            if(eint || raw!=X9_EINT_BYTES)return 0;
+        if(eq(key,32,PLJ110_EINT_KEY)) {
+            if(eint || raw!=PLJ110_EINT_BYTES)return 0;
             eint=w->at;
         }
-        if(eq(key,32,X9_SC8547D_ROUTE_KEY)) {
-            if(vendor || raw!=X9_SC8547D_ROUTE_BYTES)return 0;
+        if(eq(key,32,PLJ110_SC8547D_ROUTE_KEY)) {
+            if(vendor || raw!=PLJ110_SC8547D_ROUTE_BYTES)return 0;
             vendor=w->at;
         }
         w->at+=pad;
@@ -200,19 +200,19 @@ int fdt_mt6379_patch_adt(uintptr_t dt,void *adt,size_t size)
     struct walk w={.p=adt,.size=size};
     if(!adt || size>0x100000 || !node(&w,0) || w.at!=size || !w.slot)return -1;
     uint8_t *p=w.p+w.slot;
-    for(unsigned i=0;i<X9_MT6379_ROUTE_BYTES;i++)p[i]=0;
-    if(w.eint)for(unsigned i=0;i<X9_EINT_BYTES;i++)w.p[w.eint+i]=0;
-    if(w.vendor)for(unsigned i=0;i<X9_SC8547D_ROUTE_BYTES;i++)w.p[w.vendor+i]=0;
-    struct X9EINTLayout d={.version=1,.gicd=0x6800000,.spi=414,.spiType=4,
+    for(unsigned i=0;i<PLJ110_MT6379_ROUTE_BYTES;i++)p[i]=0;
+    if(w.eint)for(unsigned i=0;i<PLJ110_EINT_BYTES;i++)w.p[w.eint+i]=0;
+    if(w.vendor)for(unsigned i=0;i<PLJ110_SC8547D_ROUTE_BYTES;i++)w.p[w.vendor+i]=0;
+    struct PLJ110EINTLayout d={.version=1,.gicd=0x6800000,.spi=414,.spiType=4,
         .base={0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000}};
     if(!qualify(dt,&d))return 0;
-    const struct X9MT6379Topology t={1,0x6800000,0x1c018000,14,{414,4,2,0x13080000,28,61,8,120}};
-    if(!x9_mt6379_topology_valid(&t))return 0;
+    const struct PLJ110MT6379Topology t={1,0x6800000,0x1c018000,14,{414,4,2,0x13080000,28,61,8,120}};
+    if(!plj110_mt6379_topology_valid(&t))return 0;
     for(unsigned i=0;i<sizeof(t);i++)p[i]=((const uint8_t *)&t)[i];
-    if(w.eint && x9_eint_layout_valid(&d)) {
+    if(w.eint && plj110_eint_layout_valid(&d)) {
         for(unsigned i=0;i<sizeof(d);i++)w.p[w.eint+i]=((const uint8_t *)&d)[i];
-        const struct X9SC8547DTopology v={1,0x13950000,0x12970000,400000,0x6a,38,37,7};
-        if(w.vendor && vendor_route() && x9_sc8547d_topology_valid(&v))
+        const struct PLJ110SC8547DTopology v={1,0x13950000,0x12970000,400000,0x6a,38,37,7};
+        if(w.vendor && vendor_route() && plj110_sc8547d_topology_valid(&v))
             for(unsigned i=0;i<sizeof(v);i++)w.p[w.vendor+i]=((const uint8_t *)&v)[i];
     }
     return 1;

@@ -77,9 +77,9 @@ static NSUInteger trustState(id self, SEL command, id application) {
 }
 
 #ifndef AS_HOST_TEST
-// X9: SpringBoard registers X9's own system apps with LaunchServices once
-// (uicache through x9-jbctl, which carries the registration entitlements).
-@interface NSObject (X9Workspace)
+// PLJ110: SpringBoard registers PLJ110's own system apps with LaunchServices once
+// (uicache through plj110-jbctl, which carries the registration entitlements).
+@interface NSObject (PLJ110Workspace)
 + (id)defaultWorkspace;
 - (BOOL)applicationIsInstalled:(NSString *)bundleID;
 @end
@@ -90,7 +90,7 @@ static int runJbctl(const char *verb, const char *arg) {
     int e = posix_spawn(&pid, AS_JBCTL_PATH, NULL, NULL, (char *const *)argv, environ);
     int st = 0;
     if (!e) waitpid(pid, &st, 0);
-    NSLog(@"[UniXNU AppSync] x9-jbctl %s %s spawn=%d exit=%d", verb, arg ?: "", e, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+    NSLog(@"[UniXNU AppSync] plj110-jbctl %s %s spawn=%d exit=%d", verb, arg ?: "", e, WIFEXITED(st) ? WEXITSTATUS(st) : -1);
     return e ? -1 : (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
 }
 
@@ -99,21 +99,21 @@ static void registerX9Apps(void) {
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         // MobileSafari's record lacks its data container on this root; jbctl re-registers it only then.
         runJbctl("--repair-container", "com.apple.mobilesafari");
-        // Files "On My iPhone" root (Safari downloads go there); see x9-jbctl.
+        // Files "On My iPhone" root (Safari downloads go there); see plj110-jbctl.
         runJbctl("--ensure-local-storage", NULL);
-        static const char *app = "/Applications/X9Installer.app";
+        static const char *app = "/Applications/PLJ110Installer.app";
         char info[256];
         snprintf(info, sizeof(info), "%s/Info.plist", app);
         if (access(info, R_OK)) return;
         dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_NOW);
         Class cls = objc_getClass("LSApplicationWorkspace");
         id ws = [cls respondsToSelector:@selector(defaultWorkspace)] ? [cls defaultWorkspace] : nil;
-        if ([ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:@"org.x9.installer"]) {
-            NSLog(@"[UniXNU AppSync] X9Installer already registered");
+        if ([ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:@"org.plj110.installer"]) {
+            NSLog(@"[UniXNU AppSync] PLJ110Installer already registered");
             return;
         }
         int r = runJbctl("--register", app);
-        NSLog(@"[UniXNU AppSync] X9Installer registration exit=%d", r);
+        NSLog(@"[UniXNU AppSync] PLJ110Installer registration exit=%d", r);
     });
 }
 #endif

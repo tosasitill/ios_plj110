@@ -3,7 +3,7 @@
 #if TARGET_OS_IOS
 #import <Photos/Photos.h>
 
-void X9AddExportToPhotos27(NSURL *url, void (^done)(BOOL, NSError *))
+void PLJ110AddExportToPhotos27(NSURL *url, void (^done)(BOOL, NSError *))
 {
     NSString *ext = url.pathExtension.lowercaseString;
     BOOL video = [ext isEqualToString:@"mov"];

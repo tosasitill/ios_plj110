@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 _encoderWithDevice:table:layoutIndex:	nativemetal	real	P6	no	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 _encoderWithDevice:descriptors:	nativemetal	real	P6	no	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
 device	nativemetal	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
@@ -31,10 +31,10 @@ setIntersectionFunctionTable:atIndex:	nativemetal	honest-no	P6	yes	unverified	un
 setIntersectionFunctionTables:withRange:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setIntersectionFunctionTable:atBufferIndex:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setIntersectionFunctionTables:withBufferRange:	nativemetal	honest-no	P6	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-x9nmv2_layout	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-x9nmv2_write:kind:index:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-resolveInstanceMethod:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-methodSignatureForSelector:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-forwardInvocation:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-label	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
-setLabel:	x9-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+plj110nmv2_layout	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+plj110nmv2_write:kind:index:	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+resolveInstanceMethod:	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+methodSignatureForSelector:	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+forwardInvocation:	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+label	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs
+setLabel:	plj110-only	real	P6	yes	unverified	Tier-2 layout: GPU VAs and descriptor-heap resource IDs

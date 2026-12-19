@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the scheduler policy v2 header (x9_sched_policy.h).
+"""Host tests for the scheduler policy v2 header (plj110_sched_policy.h).
 
 Compiles the production header into a small harness and asserts the
 policy decisions (OPP selection, thermal cap, scene classification,

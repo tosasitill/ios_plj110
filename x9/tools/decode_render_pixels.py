@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decode X9 PIXEL serial records without filling in missing or damaged rows.
+"""Decode PLJ110 PIXEL serial records without filling in missing or damaged rows.
 
 Usage: python3 -I x9/tools/decode_render_pixels.py USB.log --output DIRECTORY
 RGB PNGs show the captured color bytes; separate alpha PNGs and packed BGRA
@@ -39,7 +39,7 @@ def main():
                                  {'rows': {}, 'errors': [], 'ended': False})
 
     for line in args.log.read_text(errors='replace').splitlines():
-        m = re.search(r'X9 GRAPH DRAW: id=(\d+) cb=(\d+) encoder=(\d+) '
+        m = re.search(r'PLJ110 GRAPH DRAW: id=(\d+) cb=(\d+) encoder=(\d+) '
                       r'vs=(\S+) fs=(\S+) type=(\d+) count=(\d+)', line)
         if m:
             ident, cb, encoder = map(int, m.group(1, 2, 3))
@@ -47,7 +47,7 @@ def main():
                 'id': ident, 'encoder': encoder, 'vs': m[4], 'fs': m[5],
                 'type': int(m[6]), 'count': int(m[7]),
             }
-        m = re.search(r'X9 PIXEL COPY: window=(\d+) cb=(\d+) image=(\d+) '
+        m = re.search(r'PLJ110 PIXEL COPY: window=(\d+) cb=(\d+) image=(\d+) '
                       r'encoder=(\d+) draws=(\d+),(\d+) tex=(\d+) role=(\S+) '
                       r'size=(\d+)x(\d+) row=(\d+)', line)
         if m:
@@ -57,7 +57,7 @@ def main():
                 'last_draw': last, 'texture': tex, 'role': m[8],
                 'width': int(m[9]), 'height': int(m[10]), 'buffer_row_bytes': int(m[11]),
             }
-        m = re.search(r'X9 PIXEL DATA: pid=(\d+) window=(\d+) cb=(\d+) image=(\d+) '
+        m = re.search(r'PLJ110 PIXEL DATA: pid=(\d+) window=(\d+) cb=(\d+) image=(\d+) '
                       r'tex=(\d+) role=(\S+) size=(\d+)x(\d+) grid=(\d+)x(\d+) '
                       r'fnv=([0-9a-fA-F]{8}) order=BGRA8', line)
         if m:
@@ -67,7 +67,7 @@ def main():
             item.update(window=int(m[2]), texture=int(m[5]), role=m[6],
                         width=int(m[7]), height=int(m[8]), grid_width=int(m[9]),
                         grid_height=int(m[10]), full_image_fnv=m[11])
-        m = re.search(r'X9 PIXEL ROW: pid=(\d+) cb=(\d+) image=(\d+) '
+        m = re.search(r'PLJ110 PIXEL ROW: pid=(\d+) cb=(\d+) image=(\d+) '
                       r'y=(\d+) x=(\d+) hex=([0-9a-fA-F]+)', line)
         if m:
             item = entry(m[1], m[2], m[3])
@@ -80,7 +80,7 @@ def main():
             if key in item['rows'] and item['rows'][key] != data:
                 item['errors'].append(f'conflicting chunk at {key}')
             item['rows'][key] = data
-        m = re.search(r'X9 PIXEL END: pid=(\d+) cb=(\d+) image=(\d+)', line)
+        m = re.search(r'PLJ110 PIXEL END: pid=(\d+) cb=(\d+) image=(\d+)', line)
         if m:
             entry(*m.group(1, 2, 3))['ended'] = True
 

@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
+PLJ110 = HERE.parent
 
 
 def embed_bundle(bundle):
@@ -26,7 +26,7 @@ def embed_bundle(bundle):
         if not path.is_file():
             continue
         name = path.relative_to(bundle).as_posix()
-        if name not in ('Info.plist', 'LICENSE.hakios', 'X9Microphone',
+        if name not in ('Info.plist', 'LICENSE.hakios', 'PLJ110Microphone',
                         '_CodeSignature/CodeResources'):
             raise ValueError(f'unexpected signed HAL entry: {name}')
         data = path.read_bytes()
@@ -37,24 +37,24 @@ def embed_bundle(bundle):
         files.append((name, data, digest))
     if len(files) != 4 or sum(len(data) for _, data, _ in files) > 512 * 1024:
         raise ValueError('incomplete signed HAL or 512 KiB embedding budget exceeded')
-    root = '/private/var/x9/microphone/' + identity.hexdigest()
+    root = '/private/var/plj110/microphone/' + identity.hexdigest()
     source = root + '/hal'
     text = ['/* Generated signed own-code HAL bundle. Do not commit. */',
-            f'#define X9_MIC_HAL_SOURCE "{source}"',
-            '#define X9_MIC_HAL_POINT "/System/Library/Audio/Plug-Ins/HAL"',
-            'struct x9_mic_hal_file { const char *name; uint32_t bytes; '
+            f'#define PLJ110_MIC_HAL_SOURCE "{source}"',
+            '#define PLJ110_MIC_HAL_POINT "/System/Library/Audio/Plug-Ins/HAL"',
+            'struct plj110_mic_hal_file { const char *name; uint32_t bytes; '
             'const uint8_t *data; uint8_t sha[32]; };']
     for i, (_, data, _) in enumerate(files):
-        text.append(f'static const uint8_t x9_mic_hal_data_{i}[] = {{')
+        text.append(f'static const uint8_t plj110_mic_hal_data_{i}[] = {{')
         text.extend(','.join(f'0x{b:02x}' for b in data[off:off+16]) + ','
                     for off in range(0, len(data), 16))
         text.append('};')
-    text.append('static const struct x9_mic_hal_file x9_mic_hal_files[] = {')
+    text.append('static const struct plj110_mic_hal_file plj110_mic_hal_files[] = {')
     for i, (name, data, digest) in enumerate(files):
         sha = ','.join(f'0x{b:02x}' for b in digest)
-        text.append(f'{{"{name}", {len(data)}, x9_mic_hal_data_{i}, {{{sha}}}}},')
+        text.append(f'{{"{name}", {len(data)}, plj110_mic_hal_data_{i}, {{{sha}}}}},')
     text.append('};\n')
-    header = X9 / 'kernel/generated/x9_microphone_hal.inc'
+    header = PLJ110 / 'kernel/generated/plj110_microphone_hal.inc'
     header.parent.mkdir(parents=True, exist_ok=True)
     content = '\n'.join(text)
     if not header.exists() or header.read_text() != content:
@@ -75,7 +75,7 @@ def main():
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     macsdk = dev / 'Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk'
     clang = dev / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
-    bundle = a.out / 'X9Microphone.driver'
+    bundle = a.out / 'PLJ110Microphone.driver'
     if bundle.exists():
         ap.error('output bundle already exists; use a new output directory')
     bundle.mkdir(parents=True)
@@ -84,7 +84,7 @@ def main():
     shutil.copyfile(HERE / 'LICENSE.hakios', bundle / 'LICENSE.hakios')
     flags = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(sdk),
              '-Os', '-Wall', '-Wextra', '-Werror']
-    binary = bundle / 'X9Microphone'
+    binary = bundle / 'PLJ110Microphone'
     # Like UniXNU-sheng's HAL builder: use Apple SDK declarations rather than
     # guessing the undocumented-in-iOS vtable. Headers remain local, not in git.
     with tempfile.TemporaryDirectory() as tmp:
@@ -126,7 +126,7 @@ def main():
         'route_tested': False, 'autoload': 'PID1 read-only union mount in microphone mode2',
         'embedded_hal': embedded, 'micctl_embedded': False,
         'installation_executed': False}, indent=2) + '\n')
-    print(f'X9 microphone HAL embedded + micctl built: {a.out}; no device IO/hardware test', flush=True)
+    print(f'PLJ110 microphone HAL embedded + micctl built: {a.out}; no device IO/hardware test', flush=True)
 
 
 if __name__ == '__main__':

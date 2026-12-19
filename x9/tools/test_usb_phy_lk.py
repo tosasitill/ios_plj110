@@ -9,7 +9,7 @@ import unittest
 import capstone
 from capstone.arm64 import ARM64_OP_IMM, ARM64_OP_REG
 
-STOCK=Path('/Users/tosasitill/Downloads/01-Android/内测/x9内测/final/x9/partitions/lk_a.img')
+STOCK=Path('/Users/tosasitill/Downloads/01-Android/内测/plj110内测/final/plj110/partitions/lk_a.img')
 SHIM=Path(__file__).resolve().parents[1]/'shim'
 
 
@@ -93,10 +93,10 @@ def vendor_power_trace(memory):
     return events
 
 
-@unittest.skipUnless(STOCK.exists(),'requires captured X9 LK input')
+@unittest.skipUnless(STOCK.exists(),'requires captured PLJ110 LK input')
 class StockPHYTests(unittest.TestCase):
     def test_compiled_recovery_matches_stock_lk_writes_and_delays(self):
-        with tempfile.TemporaryDirectory(prefix='x9-usb-phy-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='plj110-usb-phy-') as tmp:
             lib=Path(tmp)/'phy.dylib'
             subprocess.run([shutil.which('clang'),'-O2','-shared','-fPIC','-Wall','-Wextra','-Werror',
                             str(SHIM/'usb_phy_lk.c'),'-o',str(lib)],check=True)
@@ -104,7 +104,7 @@ class StockPHYTests(unittest.TestCase):
             read_type=ctypes.CFUNCTYPE(ctypes.c_uint32,ctypes.c_void_p,ctypes.c_size_t)
             write_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32)
             delay_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_uint)
-            module.x9_usb_phy_recover.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
+            module.plj110_usb_phy_recover.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
             addresses=[0x16760300,0x16760314,0x16760318,0x16760320,0x16760368,0x1676036c]
             for seed in range(8):
                 rng=random.Random(seed);initial={a:rng.getrandbits(32) for a in addresses}
@@ -114,21 +114,21 @@ class StockPHYTests(unittest.TestCase):
                 def write(_,address,value):
                     actual_memory[address]=value;actual.append(('write',address,value))
                 def delay(_,us):actual.append(('delay',us))
-                module.x9_usb_phy_recover(None,read_type(read),write_type(write),delay_type(delay))
+                module.plj110_usb_phy_recover(None,read_type(read),write_type(write),delay_type(delay))
                 self.assertEqual(actual,expected)
                 self.assertEqual(actual_memory,expected_memory)
                 self.assertEqual([e for e in actual if e[0]=='delay'],[('delay',2000),('delay',2000)])
 
 
     def test_compiled_core_power_on_matches_captured_vendor_module(self):
-        with tempfile.TemporaryDirectory(prefix='x9-xsphy-on-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='plj110-xsphy-on-') as tmp:
             lib=Path(tmp)/'phy.dylib'
             subprocess.run([shutil.which('clang'),'-O2','-shared','-fPIC','-Wall','-Wextra','-Werror',str(SHIM/'usb_phy_lk.c'),'-o',str(lib)],check=True)
             module=ctypes.CDLL(str(lib))
             read_type=ctypes.CFUNCTYPE(ctypes.c_uint32,ctypes.c_void_p,ctypes.c_size_t)
             write_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32)
             delay_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_uint)
-            module.x9_usb_phy_power_on.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
+            module.plj110_usb_phy_power_on.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
             addresses=[0x16760300,0x16760318,0x16760320,0x16760344,0x16760368,0x1676036c]
             for seed in range(8):
                 rng=random.Random(seed);initial={a:rng.getrandbits(32) for a in addresses}
@@ -137,7 +137,7 @@ class StockPHYTests(unittest.TestCase):
                 def read(_,address):return actual_memory[address]
                 def write(_,address,v):actual_memory[address]=v;actual.append(('write',address,v))
                 def delay(_,us):actual.append(('delay',us))
-                module.x9_usb_phy_power_on(None,read_type(read),write_type(write),delay_type(delay))
+                module.plj110_usb_phy_power_on(None,read_type(read),write_type(write),delay_type(delay))
                 self.assertEqual(actual,expected)
                 self.assertEqual(actual_memory,expected_memory)
                 self.assertEqual([e for e in actual if e[0]=='delay'],[('delay',250),('delay',30),('delay',800)])
@@ -153,14 +153,14 @@ class StockPHYTests(unittest.TestCase):
         self.assertEqual(decoded[0].operands[1].mem.disp,0x68)
         self.assertEqual(decoded[1].operands[1].imm,1)
         self.assertEqual(decoded[4].operands[0].imm,0x970d8)
-        with tempfile.TemporaryDirectory(prefix='x9-udc-reset-') as tmp:
+        with tempfile.TemporaryDirectory(prefix='plj110-udc-reset-') as tmp:
             output=Path(tmp)/'reset.dylib'
             subprocess.run([shutil.which('clang'),'-O2','-shared','-fPIC',str(SHIM/'usb_phy_lk.c'),'-o',str(output)],check=True)
             module=ctypes.CDLL(str(output))
             read_type=ctypes.CFUNCTYPE(ctypes.c_uint32,ctypes.c_void_p,ctypes.c_size_t)
             write_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32)
             delay_type=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_uint)
-            module.x9_usb_device_reset.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
+            module.plj110_usb_device_reset.argtypes=[ctypes.c_void_p,read_type,write_type,delay_type]
             for initial in [0,0x48,0xa5a50000,0xffffffff]:
                 value=initial;events=[]
                 def read(_,address):
@@ -169,7 +169,7 @@ class StockPHYTests(unittest.TestCase):
                     nonlocal value
                     self.assertEqual(address,0x16753e98);value=new;events.append(('write',address,new))
                 def delay(_,us):events.append(('delay',us))
-                module.x9_usb_device_reset(None,read_type(read),write_type(write),delay_type(delay))
+                module.plj110_usb_device_reset(None,read_type(read),write_type(write),delay_type(delay))
                 self.assertEqual(events,[('write',0x16753e98,initial|1),('delay',1),('write',0x16753e98,initial&~1)])
 
 

@@ -1,0 +1,19 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8262,6 +8262,16 @@
+    int ne=vnode_lookup(nm,0,&nv,vfs_context_kernel());
+    if(!ne)vnode_put(nv);
+    printf("PLJ110 APFS DATA: probe %s errno=%d\n",nm,ne);
++  }
++ }
++ {
++  char nm[40];
++  for(int s=1;s<=4;s++){
++   vnode_t nv=NULLVP;
++   snprintf(nm,sizeof(nm),"%ss%d",plj110_stock_root,s);
++   int ne=vnode_lookup(nm,0,&nv,vfs_context_kernel());
++   if(!ne)vnode_put(nv);
++   printf("PLJ110 APFS DATA: probe volume %s errno=%d\n",nm,ne);
+   }
+  }
+  {

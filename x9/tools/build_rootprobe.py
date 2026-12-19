@@ -58,7 +58,7 @@ def main():
     if image.exists():
         raise ValueError('refusing to overwrite existing RAM root')
     root = out / 'root-tree'
-    executable = root / 'usr/appleinternal/sbin/launchd.x9probe'
+    executable = root / 'usr/appleinternal/sbin/launchd.plj110probe'
     executable.parent.mkdir(parents=True, exist_ok=True)
     (root / 'dev').mkdir(exist_ok=True)
     (root / 'private/tmp').mkdir(parents=True, exist_ok=True)
@@ -73,7 +73,7 @@ def main():
     dmg = out / 'root-container.dmg'
     subprocess.run(['/usr/bin/hdiutil', 'create', '-size', '64m', '-srcfolder', str(root),
                     '-fs', 'Case-sensitive HFS+', '-layout', 'NONE', '-format', 'UDRW',
-                    '-volname', 'X9RAMProbe', '-nospotlight', str(dmg)], check=True)
+                    '-volname', 'PLJ110RAMProbe', '-nospotlight', str(dmg)], check=True)
     image.write_bytes(raw_hfs_volume(dmg.read_bytes()))
     print(f'RAM root built: {image}; {image.stat().st_size} bytes; owned PID1 only', flush=True)
 

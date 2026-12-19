@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-HEADER = ROOT / 'x9/kernel/src/bsd/dev/x9_voice_smem.h'
+HEADER = ROOT / 'x9/kernel/src/bsd/dev/plj110_voice_smem.h'
 
 
 class VoiceSmem(unittest.TestCase):
@@ -15,11 +15,11 @@ class VoiceSmem(unittest.TestCase):
 #include <cassert>
 #include <cstdio>
 #include "@HEADER@"
-static struct x9_voice_smem_report run(struct x9_voice_smem_desc d){
- struct x9_voice_smem_report r; x9_voice_smem_evaluate(&d,&r); return r; }
+static struct plj110_voice_smem_report run(struct plj110_voice_smem_desc d){
+ struct plj110_voice_smem_report r; plj110_voice_smem_evaluate(&d,&r); return r; }
 int main(){
  /* This device's Android LK log: AP=f0d00000 MD=42d00000 size 60000 flags 2. */
- struct x9_voice_smem_report r=run({0x42d00000,0x60000,2,0xffffffff,1,1,1});
+ struct plj110_voice_smem_report r=run({0x42d00000,0x60000,2,0xffffffff,1,1,1});
  assert(r.present&&r.android_match&&r.md_view==0x42d00000&&r.size==0x60000&&r.flags==2);
  /* Absent from the emulated table: not present, never a match. */
  r=run({0,0,0,0,0,0,0}); assert(!r.present&&!r.android_match);

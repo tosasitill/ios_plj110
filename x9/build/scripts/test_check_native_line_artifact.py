@@ -25,17 +25,17 @@ def check(*args):
 def main():
     with tempfile.TemporaryDirectory() as t:
         d = Path(t)
-        clean = build(d, 'clean', 'int x9nm_device_open(void){return 0;}\nconst char *p="Mali";\n')
+        clean = build(d, 'clean', 'int plj110nm_device_open(void){return 0;}\nconst char *p="Mali";\n')
         vkapi = build(d, 'vkapi', 'extern int vkCreateInstance(void);int f(void){return vkCreateInstance();}\n')
         vkrt = build(d, 'vkrt', 'int vk_device_init(void){return 0;}\n')
         m2v = build(d, 'm2v', 'int _ZN12metal2vulkan3foo17h0E(void){return 0;}\n')
-        path = build(d, 'path', 'const char *b="/System/Library/Extensions/X9PanVK293.bundle/X9PanVK";\n')
+        path = build(d, 'path', 'const char *b="/System/Library/Extensions/PLJ110PanVK293.bundle/PLJ110PanVK";\n')
         assert check('--binary', clean).returncode == 0, check('--binary', clean).stdout
         for o in (vkapi, vkrt, m2v):
             r = check('--binary', o)
             assert r.returncode == 1 and 'symbol' in r.stdout, (o, r.stdout)
         r = check('--binary', path)
-        assert r.returncode == 1 and 'X9PanVK' in r.stdout, r.stdout
+        assert r.returncode == 1 and 'PLJ110PanVK' in r.stdout, r.stdout
         lib = d / 'libmix.a'
         member = d / 'panvk_device.o'
         member.write_bytes(clean.read_bytes())

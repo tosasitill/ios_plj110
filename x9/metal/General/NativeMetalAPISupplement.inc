@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Common Metal APIs routed to the same runtime objects as the original adapter.
-@implementation NBBuffer (X9ResourceAPI)
+@implementation NBBuffer (PLJ110ResourceAPI)
 - (void)makeAliasable {if(!nmb_buffer_make_aliasable(self.handle))NBLOG(@"native-metal: buffer makeAliasable: %@",lastError());}
 - (BOOL)isAliasable {return nmb_buffer_is_aliasable(self.handle);}
 - (NSUInteger)heapOffset {return nmb_buffer_heap_offset(self.handle);}
@@ -10,7 +10,7 @@
 }
 - (void)removeAllDebugMarkers {@synchronized(self){objc_setAssociatedObject(self,@selector(addDebugMarker:range:),nil,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}}
 @end
-@implementation NBTexture (X9ResourceAPI)
+@implementation NBTexture (PLJ110ResourceAPI)
 - (void)makeAliasable {if(!nmb_texture_make_aliasable(self.handle))NBLOG(@"native-metal: texture makeAliasable: %@",lastError());}
 - (BOOL)isAliasable {return nmb_texture_is_aliasable(self.handle);}
 - (NSUInteger)heapOffset {return nmb_texture_query(self.handle,0);}
@@ -27,7 +27,7 @@
  return (id<MTLTexture>)[self view:nmb_texture_new_view_swizzle(self.handle,format,kind,l,s,w)];
 }
 @end
-@implementation NBLibrary (X9AsyncAPI)
+@implementation NBLibrary (PLJ110AsyncAPI)
 - (void)newFunctionWithDescriptor:(MTLFunctionDescriptor *)descriptor completionHandler:(void (^)(id<MTLFunction>,NSError *))handler {
  if(!handler)return;NSError *error=nil;id<MTLFunction> f=[self newFunctionWithDescriptor:descriptor error:&error];handler(f,error);
 }
@@ -36,7 +36,7 @@
  if(!handler)return;NSError *error=nil;id<MTLFunction> f=[self newIntersectionFunctionWithDescriptor:descriptor error:&error];handler(f,error);
 }
 @end
-@implementation NBCommandBuffer (X9SubmissionAPI)
+@implementation NBCommandBuffer (PLJ110SubmissionAPI)
 - (void)presentDrawable:(id<MTLDrawable>)drawable {
  if(!drawable){[self refuse:@"nil drawable"];return;}
  [self addCompletedHandler:^(id<MTLCommandBuffer> b){if(b.status==MTLCommandBufferStatusCompleted)[drawable present];}];
@@ -58,12 +58,12 @@
  return [self blitCommandEncoder];
 }
 @end
-@implementation NBQueue (X9QueueAPI)
+@implementation NBQueue (PLJ110QueueAPI)
 - (NSUInteger)getGPUPriority {return 1;}
 - (NSUInteger)getBackgroundGPUPriority {return 3;}
 - (void)insertDebugCaptureBoundary {objc_setAssociatedObject(self,@selector(insertDebugCaptureBoundary),@YES,OBJC_ASSOCIATION_RETAIN_NONATOMIC);}
 @end
-@implementation NBDeviceMethods (X9AsyncPipelineAPI)
+@implementation NBDeviceMethods (PLJ110AsyncPipelineAPI)
 - (uint64_t)dedicatedMemorySize {return 0;}
 - (uint64_t)sharedMemorySize {return [NSProcessInfo processInfo].physicalMemory;}
 - (void)newRenderPipelineStateWithDescriptor:(MTLRenderPipelineDescriptor *)descriptor completionHandler:(MTLNewRenderPipelineStateCompletionHandler)handler {
@@ -90,7 +90,7 @@
  if(error)*error=nbError([NSString stringWithFormat:@"native GPU pipeline library unavailable: %@",path.lastPathComponent]);return nil;
 }
 @end
-@implementation NBEncoder (X9ResidencyAPI)
+@implementation NBEncoder (PLJ110ResidencyAPI)
 - (void)residentResource:(id)resource usage:(MTLResourceUsage)usage stages:(MTLRenderStages)stages {
  NmbBuffer *b=nullptr;NmbTexture *t=nullptr;
  if([resource isKindOfClass:[NBBuffer class]])b=[(NBBuffer *)resource handle];
@@ -105,7 +105,7 @@
  [self.commandBuffer own:heap];[self check:nmb_encoder_use_heap(self.handle,[(NBHeap *)heap handle],stages) what:"useHeap"];
 }
 @end
-@implementation NBComputeEncoder (X9BindingAPI)
+@implementation NBComputeEncoder (PLJ110BindingAPI)
 - (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)r {
  if(r.length&&!samplers){[self.commandBuffer refuse:@"null sampler array"];return;}for(NSUInteger k=0;k<r.length;k++)[self sampler:samplers[k] index:r.location+k stage:0];
 }
@@ -131,7 +131,7 @@
  [self useResources:resources count:count usage:MTLResourceUsageRead|MTLResourceUsageWrite];[self check:nmb_compute_barrier(self.handle,MTLBarrierScopeBuffers|MTLBarrierScopeTextures) what:"memoryBarrierWithResources"];
 }
 @end
-@implementation NBRenderEncoder (X9BindingAPI)
+@implementation NBRenderEncoder (PLJ110BindingAPI)
 - (void)setVertexTextures:(const id<MTLTexture> __unsafe_unretained [])textures withRange:(NSRange)r {if(r.length&&!textures){[self.commandBuffer refuse:@"null texture array"];return;}for(NSUInteger k=0;k<r.length;k++)[self texture:textures[k] index:r.location+k stage:1];}
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)r {if(r.length&&!samplers){[self.commandBuffer refuse:@"null sampler array"];return;}for(NSUInteger k=0;k<r.length;k++)[self sampler:samplers[k] index:r.location+k stage:1];}
 - (void)setFragmentSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])samplers withRange:(NSRange)r {if(r.length&&!samplers){[self.commandBuffer refuse:@"null sampler array"];return;}for(NSUInteger k=0;k<r.length;k++)[self sampler:samplers[k] index:r.location+k stage:2];}
@@ -160,7 +160,7 @@
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])heaps count:(NSUInteger)count {[self useHeaps:heaps count:count stages:MTLRenderStageVertex|MTLRenderStageFragment];}
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained [])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages {if(count&&!heaps){[self.commandBuffer refuse:@"null heap array"];return;}for(NSUInteger k=0;k<count;k++)[self residentHeap:heaps[k] stages:stages];}
 @end
-@implementation NBBlitEncoder (X9TextureHints)
+@implementation NBBlitEncoder (PLJ110TextureHints)
 - (void)synchronizeTexture:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {[self textureHint:texture operation:0 slice:slice level:level];}
 - (void)textureHint:(id<MTLTexture>)texture operation:(uint32_t)operation slice:(NSUInteger)slice level:(NSUInteger)level {
  if(![(id)texture isKindOfClass:[NBTexture class]]){[self.commandBuffer refuse:@"foreign texture hint"];return;}
@@ -172,20 +172,20 @@
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {[self textureHint:texture operation:4 slice:slice level:level];}
 @end
 
-@implementation NBComputePipeline (X9PipelineAPI)
+@implementation NBComputePipeline (PLJ110PipelineAPI)
 - (NSUInteger)staticThreadgroupMemoryLength {return nmb_pipeline_query(self.handle,nullptr,0,0,0,0);}
 - (BOOL)supportIndirectCommandBuffers {return nmb_pipeline_query(self.handle,nullptr,1,0,0,0)!=0;}
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)s {return nmb_pipeline_query(self.handle,nullptr,2,s.width,s.height,s.depth);}
 - (MTLResourceID)gpuResourceID {MTLResourceID value={nmb_pipeline_query(self.handle,nullptr,3,0,0,0)};return value;}
 @end
-@implementation NBRenderPipeline (X9PipelineAPI)
+@implementation NBRenderPipeline (PLJ110PipelineAPI)
 - (BOOL)supportIndirectCommandBuffers {return nmb_pipeline_query(nullptr,self.handle,1,0,0,0)!=0;}
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)s {return nmb_pipeline_query(nullptr,self.handle,2,s.width,s.height,s.depth);}
 - (MTLResourceID)gpuResourceID {MTLResourceID value={nmb_pipeline_query(nullptr,self.handle,3,0,0,0)};return value;}
 - (BOOL)threadgroupSizeMatchesTileSize {return nmb_pipeline_query(nullptr,self.handle,4,0,0,0)!=0;}
 - (NSUInteger)imageblockSampleLength {return nmb_pipeline_query(nullptr,self.handle,5,0,0,0);}
 @end
-@implementation NBEncoder (X9SamplerLOD)
+@implementation NBEncoder (PLJ110SamplerLOD)
 - (void)sampler:(id<MTLSamplerState>)sampler min:(float)min max:(float)max index:(NSUInteger)index stage:(uint32_t)stage {
  if(captureOptions().inputs)graphSampler(self,sampler,index,stage,[NSString stringWithFormat:@"override=%g,%g",min,max]);
  if(sampler&&![(id)sampler isKindOfClass:[NBSampler class]]){[self.commandBuffer refuse:@"foreign sampler"];return;}
@@ -193,13 +193,13 @@
  [self check:nmb_encoder_sampler_lod(self.handle,stage,sampler?[(NBSampler *)sampler handle]:nullptr,min,max,(uint32_t)index) what:"sampler LOD clamps"];
 }
 @end
-@implementation NBComputeEncoder (X9SamplerLOD)
+@implementation NBComputeEncoder (PLJ110SamplerLOD)
 - (void)setSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)min lodMaxClamp:(float)max atIndex:(NSUInteger)i {[self sampler:s min:min max:max index:i stage:0];}
 - (void)setSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s lodMinClamps:(const float *)min lodMaxClamps:(const float *)max withRange:(NSRange)r {
  if(r.length&&(!s||!min||!max)){[self.commandBuffer refuse:@"null sampler clamps"];return;}for(NSUInteger k=0;k<r.length;k++)[self sampler:s[k] min:min[k] max:max[k] index:r.location+k stage:0];
 }
 @end
-@implementation NBRenderEncoder (X9SamplerLOD)
+@implementation NBRenderEncoder (PLJ110SamplerLOD)
 - (void)setVertexSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)min lodMaxClamp:(float)max atIndex:(NSUInteger)i {[self sampler:s min:min max:max index:i stage:1];}
 - (void)setFragmentSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)min lodMaxClamp:(float)max atIndex:(NSUInteger)i {[self sampler:s min:min max:max index:i stage:2];}
 - (void)setVertexSamplerStates:(const id<MTLSamplerState> __unsafe_unretained [])s lodMinClamps:(const float *)min lodMaxClamps:(const float *)max withRange:(NSRange)r {
@@ -281,7 +281,7 @@
  NBArgumentEncoder *encoder=[NBArgumentEncoder new];encoder.handle=handle;return (id<MTLArgumentEncoder>)encoder;
 }
 @end
-@implementation NBFunction (X9ArgumentAPI)
+@implementation NBFunction (PLJ110ArgumentAPI)
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithBufferIndex:(NSUInteger)index {
  NmbArgumentEncoder *handle=nmb_argument_encoder_new(self.handle,(uint32_t)index);if(!handle){NBLOG(@"native-metal: function argument encoder: %@",lastError());return nil;}
  NBArgumentEncoder *encoder=[NBArgumentEncoder new];encoder.handle=handle;return (id<MTLArgumentEncoder>)encoder;
@@ -328,32 +328,32 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
  if(!handle){NBLOG(@"native-metal: visible table refused: %@",lastError());return nil;}
  NBVisibleFunctionTable *result=[NBVisibleFunctionTable new];result.handle=handle;return (id<MTLVisibleFunctionTable>)result;
 }
-@implementation NBComputePipeline (X9FunctionTables)
+@implementation NBComputePipeline (PLJ110FunctionTables)
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function {return x9FunctionHandle(self.handle,nullptr,function,0);}
 - (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor {return x9VisibleTable(self.handle,nullptr,descriptor,0);}
 @end
-@implementation NBRenderPipeline (X9FunctionTables)
+@implementation NBRenderPipeline (PLJ110FunctionTables)
 - (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)function stage:(MTLRenderStages)stage {return x9FunctionHandle(nullptr,self.handle,function,stage);}
 - (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)descriptor stage:(MTLRenderStages)stage {return x9VisibleTable(nullptr,self.handle,descriptor,stage);}
 @end
-@implementation NBEncoder (X9FunctionTables)
+@implementation NBEncoder (PLJ110FunctionTables)
 - (void)visibleTable:(id<MTLVisibleFunctionTable>)table index:(NSUInteger)index stage:(uint32_t)stage {
  if(table&&![(id)table isKindOfClass:[NBVisibleFunctionTable class]]){[self.commandBuffer refuse:@"foreign visible function table"];return;}
  if(table)[self.commandBuffer own:table];
  [self check:nmb_encoder_visible_table(self.handle,stage,table?[(NBVisibleFunctionTable *)table handle]:nullptr,(uint32_t)index) what:"setVisibleFunctionTable"];
 }
 @end
-@implementation NBComputeEncoder (X9FunctionTables)
+@implementation NBComputeEncoder (PLJ110FunctionTables)
 - (void)setVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index {[self visibleTable:table index:index stage:0];}
 - (void)setVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)r {if(r.length&&!tables)return;for(NSUInteger k=0;k<r.length;k++)[self visibleTable:tables[k] index:r.location+k stage:0];}
 @end
-@implementation NBRenderEncoder (X9FunctionTables)
+@implementation NBRenderEncoder (PLJ110FunctionTables)
 - (void)setVertexVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index {[self visibleTable:table index:index stage:1];}
 - (void)setFragmentVisibleFunctionTable:(id<MTLVisibleFunctionTable>)table atBufferIndex:(NSUInteger)index {[self visibleTable:table index:index stage:2];}
 - (void)setVertexVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)r {if(r.length&&!tables)return;for(NSUInteger k=0;k<r.length;k++)[self visibleTable:tables[k] index:r.location+k stage:1];}
 - (void)setFragmentVisibleFunctionTables:(const id<MTLVisibleFunctionTable> __unsafe_unretained [])tables withBufferRange:(NSRange)r {if(r.length&&!tables)return;for(NSUInteger k=0;k<r.length;k++)[self visibleTable:tables[k] index:r.location+k stage:2];}
 @end
-@implementation NBArgumentEncoder (X9PipelineArguments)
+@implementation NBArgumentEncoder (PLJ110PipelineArguments)
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state atIndex:(NSUInteger)index {
  if(state&&![(id)state isKindOfClass:[NBComputePipeline class]])return;
  if(!nmb_argument_encoder_pipeline(self.handle,state?[(NBComputePipeline *)state handle]:nullptr,nullptr,(uint32_t)index))NBLOG(@"native-metal: argument pipeline: %@",lastError());
@@ -376,7 +376,7 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
 @end
 @implementation NBFunctionConstant
 @end
-@implementation NBFunction (X9MetadataAPI)
+@implementation NBFunction (PLJ110MetadataAPI)
 - (MTLPatchType)patchType {return (MTLPatchType)nmb_function_query(self.handle,0);}
 - (NSInteger)patchControlPointCount {return (NSInteger)nmb_function_query(self.handle,1);}
 - (NSDictionary<NSString *,MTLFunctionConstant *> *)functionConstantsDictionary {
@@ -388,14 +388,14 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
  return (NSDictionary *)result;
 }
 @end
-@implementation NBComputePipeline (X9BinaryFunctions)
+@implementation NBComputePipeline (PLJ110BinaryFunctions)
 - (id<MTLComputePipelineState>)newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)functions error:(NSError **)error {
  std::vector<const NmbFunction *> input;for(id f in functions){if(![f isKindOfClass:[NBFunction class]]){if(error)*error=nbError(@"foreign binary function");return nil;}input.push_back([(NBFunction *)f handle]);}
  NmbComputePipeline *handle=(NmbComputePipeline *)nmb_pipeline_adding(self.handle,nullptr,input.data(),input.size(),nullptr);
  if(!handle){if(error)*error=nbError(lastError());return nil;}NBComputePipeline *state=[NBComputePipeline new];state.handle=handle;if(error)*error=nil;return (id<MTLComputePipelineState>)state;
 }
 @end
-@implementation NBRenderPipeline (X9BinaryFunctions)
+@implementation NBRenderPipeline (PLJ110BinaryFunctions)
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)descriptor error:(NSError **)error {
  if(!descriptor){if(error)*error=nbError(@"nil binary functions descriptor");return nil;}
  std::vector<const NmbFunction *> input;std::vector<uint32_t> stages;
@@ -406,7 +406,7 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
 }
 @end
 
-@implementation NBBlitEncoder (X9CopyOptions)
+@implementation NBBlitEncoder (PLJ110CopyOptions)
 - (void)copyFromBuffer:(id<MTLBuffer>)source sourceOffset:(NSUInteger)offset sourceBytesPerRow:(NSUInteger)row sourceBytesPerImage:(NSUInteger)image sourceSize:(MTLSize)size toTexture:(id<MTLTexture>)destination destinationSlice:(NSUInteger)slice destinationLevel:(NSUInteger)level destinationOrigin:(MTLOrigin)origin options:(MTLBlitOption)options {
  if(![self buffers:NB_OBJECTS(source) count:1]||![self textures:NB_OBJECTS(destination) count:1])return;
  const uint64_t s[3]={size.width,size.height,size.depth},o[3]={origin.x,origin.y,origin.z};
@@ -429,7 +429,7 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
 }
 @end
 
-@implementation NBDeviceMethods (X9ArgumentDescriptors)
+@implementation NBDeviceMethods (PLJ110ArgumentDescriptors)
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments {
  if(arguments.count>4096)return nil;std::vector<uint64_t> words;words.reserve(arguments.count*6);
  for(MTLArgumentDescriptor *d in arguments){for(uint64_t v:{(uint64_t)d.dataType,(uint64_t)d.index,(uint64_t)d.arrayLength,(uint64_t)d.access,(uint64_t)d.textureType,(uint64_t)d.constantBlockAlignment})words.push_back(v);}
@@ -439,7 +439,7 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
 }
 @end
 
-@implementation NBDeviceMethods (X9HeapQueries)
+@implementation NBDeviceMethods (PLJ110HeapQueries)
 - (MTLSizeAndAlign)heapBufferSizeAndAlignWithLength:(NSUInteger)length options:(MTLResourceOptions)options {
  uint64_t v[2]={};if(!nmb_device_heap_size(gDevice,nullptr,length,options,v))NBLOG(@"native-metal: heap buffer size: %@",lastError());return (MTLSizeAndAlign){v[0],v[1]};
 }
@@ -447,7 +447,7 @@ static id<MTLVisibleFunctionTable> x9VisibleTable(NmbComputePipeline *compute,Nm
  uint64_t v[2]={};NmbTextureDescriptor d={};if(textureDescriptor(descriptor,&d)&&!nmb_device_heap_size(gDevice,&d,0,0,v))NBLOG(@"native-metal: heap texture size: %@",lastError());return (MTLSizeAndAlign){v[0],v[1]};
 }
 @end
-@implementation NBRenderEncoder (X9AmplificationAPI)
+@implementation NBRenderEncoder (PLJ110AmplificationAPI)
 - (void)setVertexAmplificationCount:(NSUInteger)count viewMappings:(const MTLVertexAmplificationViewMapping *)mappings {
  if(count>8){[self.commandBuffer refuse:@"amplification count past 8"];return;}
  uint32_t v[16]={};if(mappings)for(NSUInteger i=0;i<count;i++){v[i*2]=mappings[i].viewportArrayIndexOffset;v[i*2+1]=mappings[i].renderTargetArrayIndexOffset;}

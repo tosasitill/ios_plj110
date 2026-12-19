@@ -6,7 +6,7 @@ import os
 import plistlib
 
 HERE = Path(__file__).resolve().parent
-HEADER = HERE.parent / 'kernel/generated/x9_tunings27.inc'
+HEADER = HERE.parent / 'kernel/generated/plj110_tunings27.inc'
 FILES = {
     'graph': ('VAD/graph_configurations.plist', '9b3f78432d9bdd06f582fd1ee6c4241ede08e3af23d3afa13043427434af0003'),
     'haptic': ('Haptics/hapticengineconfig.plist', '9b76089dd93224e87f76b2b3ff5fb362780e1392b8847e621f2298a75521d311'),
@@ -154,13 +154,13 @@ def augment_graph_plist(data):
 
 
 def main():
-    root = Path(os.environ.get('X9_SYSTEM27', '/tmp/x9sysos')) / 'Library/Audio/Tunings/D421'
+    root = Path(os.environ.get('PLJ110_SYSTEM27', '/tmp/x9sysos')) / 'Library/Audio/Tunings/D421'
     parts = []
     for key, (name, expected) in FILES.items():
         path = root / name
         if not path.exists() and HEADER.is_file():
             import re
-            section = HEADER.read_text().split(f'x9_tuning_{key}[] = {{', 1)[1].split('};', 1)[0]
+            section = HEADER.read_text().split(f'plj110_tuning_{key}[] = {{', 1)[1].split('};', 1)[0]
             data = bytes(int(x, 16) for x in re.findall(r'0x([a-f0-9]{2}),', section))
             if not isinstance(plistlib.loads(data), dict):
                 raise ValueError(f'24A446 cached tuning invalid: {name}')
@@ -172,14 +172,14 @@ def main():
         if key == 'graph':
             data = augment_graph_plist(data)
         digest = hashlib.sha256(data).digest()
-        parts.extend([array('x9_tuning_'+key, data), array('x9_tuning_'+key+'_sha', digest)])
+        parts.extend([array('plj110_tuning_'+key, data), array('plj110_tuning_'+key+'_sha', digest)])
     for key, data in (('actuator_dspg', ACTUATOR_DSPG), ('speaker_dspg', SPEAKER_DSPG)):
         digest = hashlib.sha256(data).digest()
-        parts.extend([array('x9_tuning_'+key, data), array('x9_tuning_'+key+'_sha', digest)])
+        parts.extend([array('plj110_tuning_'+key, data), array('plj110_tuning_'+key+'_sha', digest)])
     for key, name in MIC_DSPG_GRAPHS:
         data = _mic_passthrough_dspg(name)
         digest = hashlib.sha256(data).digest()
-        parts.extend([array('x9_tuning_'+key, data), array('x9_tuning_'+key+'_sha', digest)])
+        parts.extend([array('plj110_tuning_'+key, data), array('plj110_tuning_'+key+'_sha', digest)])
     content = ''.join(parts)
     if not HEADER.exists() or HEADER.read_text() != content:
         HEADER.write_text(content)

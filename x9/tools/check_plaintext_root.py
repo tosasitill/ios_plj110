@@ -116,7 +116,7 @@ def main():
         if len(header)!=65536 or header[1024:1026] not in (b'H+',b'HX'):
             raise ValueError('invalid current mutable HFS header')
         fs=struct.unpack_from('>I',header,1064)[0]*struct.unpack_from('>I',header,1068)[0]
-        # With an extension the HFS is the original size until x9_rootgrow=1
+        # With an extension the HFS is the original size until plj110_rootgrow=1
         # runs hfs_extendfs, then the whole root+extension device.
         sizes={m['bytes']}|({m['bytes']+m['extension_policy']['bytes']} if m.get('extension_policy') else set())
         if header[1128:1136].hex()!=m['volume_uuid_hex'] or fs not in sizes:

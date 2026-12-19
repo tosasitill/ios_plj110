@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
+PLJ110 = HERE.parent
 
 
 def main():
@@ -23,9 +23,9 @@ def main():
     clang = dev / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     sdk = dev / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     library = a.out / 'libx9-ui-bridge.dylib'
-    native = a.arch == 'arm64e' and (os.environ.get('X9_D93_DISPLAY') or 'native') == 'native'
+    native = a.arch == 'arm64e' and (os.environ.get('PLJ110_D93_DISPLAY') or 'native') == 'native'
     command = [str(clang), '-target', f'{a.arch}-apple-ios16.0', '-isysroot', str(sdk),
-               f'-DX9_NATIVE_D93={int(native)}',
+               f'-DPLJ110_NATIVE_D93={int(native)}',
                '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-dynamiclib',
                '-framework', 'UIKit', '-framework', 'Foundation', '-framework', 'CoreGraphics',
                '-framework', 'QuartzCore',
@@ -38,24 +38,24 @@ def main():
     if not data or len(data) > 128 * 1024:
         raise ValueError('UI bridge exceeds 128 KiB budget')
     digest = hashlib.sha256(data).digest()
-    path = f'/private/var/x9/display/libx9-ui-bridge-{digest.hex()[:16]}.dylib'
+    path = f'/private/var/plj110/display/libx9-ui-bridge-{digest.hex()[:16]}.dylib'
     lines = ['/* Generated own code. Do not commit. */',
-             f'#define X9_UI_BRIDGE_PATH "{path}"',
-             *(['#define X9_UI_BRIDGE_ARM64E 1'] if a.arch == 'arm64e' else []),
-             'static const uint8_t x9_ui_bridge_sha[32] = {' +
+             f'#define PLJ110_UI_BRIDGE_PATH "{path}"',
+             *(['#define PLJ110_UI_BRIDGE_ARM64E 1'] if a.arch == 'arm64e' else []),
+             'static const uint8_t plj110_ui_bridge_sha[32] = {' +
              ','.join(f'0x{b:02x}' for b in digest) + '};',
-             'static const uint8_t x9_ui_bridge_data[] = {']
+             'static const uint8_t plj110_ui_bridge_data[] = {']
     lines += [','.join(f'0x{b:02x}' for b in data[i:i+16]) + ','
               for i in range(0, len(data), 16)]
     text = '\n'.join(lines) + '\n};\n'
-    header = X9 / 'kernel/generated/x9_ui_bridge.inc'
+    header = PLJ110 / 'kernel/generated/plj110_ui_bridge.inc'
     header.parent.mkdir(parents=True, exist_ok=True)
     if not header.exists() or header.read_text() != text:
         header.write_text(text)
     (a.out / 'display-build.json').write_text(json.dumps({
         'schema': 1, 'ios_build': '24A446' if a.arch == 'arm64e' else '20H392', 'arch': a.arch, 'bytes': len(data),
-        'sha256': digest.hex(), 'ios_path': path, 'boot_arg': 'x9_ui=1',
-        'disable_boot_arg': 'x9_ui=0',
+        'sha256': digest.hex(), 'ios_path': path, 'boot_arg': 'plj110_ui=1',
+        'disable_boot_arg': 'plj110_ui=0',
         'artwork_subtype': 2622 if a.arch == 'arm64e' else 2556, 'offset_native_pixels': 20,
         'native_d93_scenes': native,
         'uikit_statusbar_provider': '_UIStatusBarVisualProvider_DynamicSplitMedium' if a.arch == 'arm64e' else None,
@@ -67,7 +67,7 @@ def main():
         'runtime_verified': False,
         'device_installation_executed': False, 'argv': command,
     }, indent=2) + '\n')
-    print(f'X9 UI: signed {len(data)} bytes; x9_ui=0 disables injection; no device IO')
+    print(f'PLJ110 UI: signed {len(data)} bytes; plj110_ui=0 disables injection; no device IO')
 
 
 if __name__ == '__main__':

@@ -17,14 +17,14 @@ _corefp_x18_read_current:
 .globl _corefp_x18_call8
 .p2align 2
 _corefp_x18_call8:
-    ldr     x9, [sp, #0]
+    ldr     plj110, [sp, #0]
     sub     sp, sp, #112
     stp     x29, x30, [sp, #0]
     stp     x19, x20, [sp, #16]
     stp     x1, x2, [sp, #32]
     stp     x3, x4, [sp, #48]
     stp     x5, x6, [sp, #64]
-    stp     x7, x9, [sp, #80]
+    stp     x7, plj110, [sp, #80]
     mov     x29, sp
 
     mov     x19, x0
@@ -93,17 +93,17 @@ _corefp_x18_call_with_sentinel:
     ret
 
 // Shared lock-free x18 restoration macro used by both standard and variadic
-// callback trampolines. Clobbers ONLY x9, x10, x11, x12, x13, x14.
+// callback trampolines. Clobbers ONLY plj110, x10, x11, x12, x13, x14.
 // Preserves x0..x8, x16, x17, q0..q7.
 .macro RESTORE_DARWIN_X18_FROM_SLOTS
-    mrs     x9, tpidrro_el0
-    and     x9, x9, #~7
+    mrs     plj110, tpidrro_el0
+    and     plj110, plj110, #~7
     adrp    x10, _g_corefp_x18_slots@PAGE
     add     x10, x10, _g_corefp_x18_slots@PAGEOFF
     mov     w11, #64
 90:
     ldar    x12, [x10]
-    cmp     x12, x9
+    cmp     x12, plj110
     b.ne    91f
     add     x13, x10, #16
     ldar    x14, [x13]

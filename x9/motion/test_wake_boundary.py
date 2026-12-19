@@ -8,13 +8,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BACKEND = ROOT / 'x9/kernel/src/bsd/dev/sweet_x9_motion.c'
+BACKEND = ROOT / 'x9/kernel/src/bsd/dev/plj110_motion.c'
 
 STUBS = {
     'sys/systm.h': '#include <stdio.h>\n#include <string.h>\n#include <stdint.h>\n',
     'sys/errno.h': r'''
-#ifndef X9_HOST_ERRNO_STUB
-#define X9_HOST_ERRNO_STUB
+#ifndef PLJ110_HOST_ERRNO_STUB
+#define PLJ110_HOST_ERRNO_STUB
 enum { EPERM = 1, ENOENT = 2, ENXIO = 6, EPIPE = 32, EBUSY = 16, EINVAL = 22,
        ERANGE = 34, EAGAIN = 35, EALREADY = 37, ENOTSUP = 45, ETIMEDOUT = 60,
        EBADMSG = 94 };
@@ -83,78 +83,78 @@ HARNESS = r'''
 #include <string.h>
 #include <stdint.h>
 uint64_t test_host_time = 1000;
-#include "sweet_x9_motion.c"
+#include "plj110_motion.c"
 
 #define CHECK(cond) do { if (!(cond)) { \
     fprintf(stderr, "FAIL %s:%d %s\n", __func__, __LINE__, #cond); return 1; } } while (0)
 
-static void info(uint8_t out[X9_MOTION_INFO_BYTES]) {
-    memset(out, 0, X9_MOTION_INFO_BYTES);
-    out[0] = X9_MOTION_MTK_TYPE; out[4] = 0x40; out[5] = 0x01; /* gain 65856 */
+static void info(uint8_t out[PLJ110_MOTION_INFO_BYTES]) {
+    memset(out, 0, PLJ110_MOTION_INFO_BYTES);
+    out[0] = PLJ110_MOTION_MTK_TYPE; out[4] = 0x40; out[5] = 0x01; /* gain 65856 */
 }
-static void data(uint8_t out[X9_MOTION_DATA_BYTES], uint64_t t, int32_t x) {
-    memset(out, 0, X9_MOTION_DATA_BYTES);
-    out[0] = X9_MOTION_MTK_TYPE; out[2] = 3;
+static void data(uint8_t out[PLJ110_MOTION_DATA_BYTES], uint64_t t, int32_t x) {
+    memset(out, 0, PLJ110_MOTION_DATA_BYTES);
+    out[0] = PLJ110_MOTION_MTK_TYPE; out[2] = 3;
     for (unsigned i = 0; i < 8; i++) out[4+i] = (uint8_t)(t >> (8*i));
     for (unsigned i = 0; i < 4; i++) out[12+i] = (uint8_t)((uint32_t)x >> (8*i));
 }
 static int ready(void) {
-    uint8_t i[X9_MOTION_INFO_BYTES]; info(i);
-    CHECK(x9_motion_init() == 0);
-    CHECK(x9_motion_native_configure(i, sizeof(i)) == 0);
+    uint8_t i[PLJ110_MOTION_INFO_BYTES]; info(i);
+    CHECK(plj110_motion_init() == 0);
+    CHECK(plj110_motion_native_configure(i, sizeof(i)) == 0);
     return 0;
 }
 static int enable_ack(void) {
-    x9_motion_native_control(1, 20000, 0);
-    struct x9_motion_status st; x9_motion_copy_status(&st);
+    plj110_motion_native_control(1, 20000, 0);
+    struct plj110_motion_status st; plj110_motion_copy_status(&st);
     CHECK(st.enabled == 1 && st.error == 0);
     return 0;
 }
 
 static int enable_ack_data(void) {
     CHECK(ready() == 0);
-    uint8_t r[X9_MOTION_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == EAGAIN);
+    uint8_t r[PLJ110_MOTION_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == EAGAIN);
     CHECK(enable_ack() == 0);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == 0);
-    struct x9_motion_sample s; CHECK(x9_motion_copy_sample(&s) == 0);
-    CHECK(s.version == X9_MOTION_ABI && s.sequence == 1 && s.fixed_g[0] == 0);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == 0);
+    struct plj110_motion_sample s; CHECK(plj110_motion_copy_sample(&s) == 0);
+    CHECK(s.version == PLJ110_MOTION_ABI && s.sequence == 1 && s.fixed_g[0] == 0);
     puts("PASS enable_ack_data"); return 0;
 }
 static int stale_data_expires(void) {
     CHECK(ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_MOTION_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == 0);
+    uint8_t r[PLJ110_MOTION_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == 0);
     test_host_time += 600ULL * 1000000ULL;
-    struct x9_motion_sample s; CHECK(x9_motion_copy_sample(&s) == ETIMEDOUT);
+    struct plj110_motion_sample s; CHECK(plj110_motion_copy_sample(&s) == ETIMEDOUT);
     puts("PASS stale_data_expires"); return 0;
 }
 static int disconnect_invalidates(void) {
     CHECK(ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_MOTION_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == 0);
-    x9_motion_native_disconnect(EPIPE);
-    struct x9_motion_sample s; CHECK(x9_motion_copy_sample(&s) == EPIPE);
-    struct x9_motion_status st; x9_motion_copy_status(&st);
+    uint8_t r[PLJ110_MOTION_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == 0);
+    plj110_motion_native_disconnect(EPIPE);
+    struct plj110_motion_sample s; CHECK(plj110_motion_copy_sample(&s) == EPIPE);
+    struct plj110_motion_status st; plj110_motion_copy_status(&st);
     CHECK(st.configured == 0 && st.enabled == 0 && st.error == EPIPE);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == EPIPE);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == EPIPE);
     puts("PASS disconnect_invalidates"); return 0;
 }
 static int malformed_records_rejected(void) {
     CHECK(ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_MOTION_DATA_BYTES]; data(r, 100, 0);
-    r[0] = 2; CHECK(x9_motion_native_data(r, sizeof(r)) == ENOTSUP);
-    data(r, 100, 0); r[2] = 4; CHECK(x9_motion_native_data(r, sizeof(r)) == ERANGE);
-    data(r, 0, 0); CHECK(x9_motion_native_data(r, sizeof(r)) == ERANGE);
-    data(r, 100, 0); CHECK(x9_motion_native_data(r, sizeof(r)) == 0);
-    CHECK(x9_motion_native_data(r, sizeof(r)) == EALREADY);
+    uint8_t r[PLJ110_MOTION_DATA_BYTES]; data(r, 100, 0);
+    r[0] = 2; CHECK(plj110_motion_native_data(r, sizeof(r)) == ENOTSUP);
+    data(r, 100, 0); r[2] = 4; CHECK(plj110_motion_native_data(r, sizeof(r)) == ERANGE);
+    data(r, 0, 0); CHECK(plj110_motion_native_data(r, sizeof(r)) == ERANGE);
+    data(r, 100, 0); CHECK(plj110_motion_native_data(r, sizeof(r)) == 0);
+    CHECK(plj110_motion_native_data(r, sizeof(r)) == EALREADY);
     puts("PASS malformed_records_rejected"); return 0;
 }
 static int late_ack_cannot_clear_fault(void) {
     CHECK(ready() == 0);
-    x9_motion_native_disconnect(EPIPE);
-    x9_motion_native_control(1, 20000, 0);
-    struct x9_motion_status st; x9_motion_copy_status(&st);
+    plj110_motion_native_disconnect(EPIPE);
+    plj110_motion_native_control(1, 20000, 0);
+    struct plj110_motion_status st; plj110_motion_copy_status(&st);
     CHECK(st.error == EPIPE && st.enabled == 0);
     puts("PASS late_ack_cannot_clear_fault"); return 0;
 }
@@ -178,7 +178,7 @@ int main(int argc, char **argv) {
 class WakeGestureBoundaryTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='x9-motion-host-')
+        cls.tmp = tempfile.TemporaryDirectory(prefix='plj110-motion-host-')
         cls.dir = Path(cls.tmp.name)
         for rel, text in STUBS.items():
             path = cls.dir / rel
@@ -220,7 +220,7 @@ class WakeGestureBoundaryTests(unittest.TestCase):
         self.run_case('malformed_records_rejected')
 
     def test_no_synthetic_wake_shake_touch_or_gesture_contract(self):
-        motion = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Motion.h').read_text()
+        motion = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Motion.h').read_text()
         self.assertNotIn('receive_mtk', motion)
         self.assertNotIn('configure_mtk', motion)
         bridge = (HERE / 'orientation_bridge.m').read_text()
@@ -229,7 +229,7 @@ class WakeGestureBoundaryTests(unittest.TestCase):
             self.assertNotIn(forbidden, bridge)
         self.assertIn('gravity orientation estimator', bridge)
         self.assertIn('no synthetic orientation callback', bridge)
-        accel = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/hid/X9Accelerometer.inc').read_text()
+        accel = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/hid/PLJ110Accelerometer.inc').read_text()
         self.assertNotIn('kIOHIDEventTypeKeyboard', accel)
         self.assertNotIn('kIOHIDEventTypePower', accel)
         self.assertNotIn('wake', accel.lower())

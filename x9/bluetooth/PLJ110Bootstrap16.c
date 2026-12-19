@@ -1,6 +1,6 @@
 #include "PLJ110Bootstrap16.h"
 #include <os/log.h>
-#include "../kernel/src/bsd/dev/x9_bluetooth.h"
+#include "../kernel/src/bsd/dev/plj110_bluetooth.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
 #include <errno.h>

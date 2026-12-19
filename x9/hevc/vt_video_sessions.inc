@@ -27,7 +27,7 @@ static unsigned pending_index(struct state *s, uint64_t token)
     return i;
 }
 static OSStatus video_hdr_sources_next(struct state *s,
-    const struct x9_hevc_hdr_sequence *prospective, const struct x9_hevc_hdr *original,
+    const struct plj110_hevc_hdr_sequence *prospective, const struct plj110_hevc_hdr *original,
     struct hdr_source_history *out)
 {
     struct hdr_source_history next = prospective->clvs == s->hdr_sequence.clvs ?
@@ -46,7 +46,7 @@ static OSStatus video_hdr_sources_next(struct state *s,
     *out = next; return noErr;
 }
 static OSStatus video_hdr_prepare_pending(struct state *s,
-    const struct x9_hevc_hdr_sequence *prospective, CMVideoFormatDescriptionRef *replacements)
+    const struct plj110_hevc_hdr_sequence *prospective, CMVideoFormatDescriptionRef *replacements)
 {
     /* Late CLLI is CLVS-wide (D.3.35), unlike arbitrary later picture metadata.
      * Allocate immutable replacements for ORIGINAL tokens in the same CLVS.
@@ -57,7 +57,7 @@ static OSStatus video_hdr_prepare_pending(struct state *s,
         !prospective->hdr.light_present) return noErr;
     for (unsigned i = 0; i < s->pending_count; i++) {
         if (s->pending[i].hdr_clvs != prospective->clvs) continue;
-        OSStatus e = x9_hevc_copy_hdr_description(s->pending[i].description,
+        OSStatus e = plj110_hevc_copy_hdr_description(s->pending[i].description,
             &prospective->hdr,&replacements[i]);
         if (e) return e; /* caller frees the whole unpublished plan */
     }
@@ -107,18 +107,18 @@ static int video_receive(struct state *s, uint32_t wait_ms, OSStatus *error)
                    (s->config.bit_depth == 10 ? 1u : 2u);
     uint8_t *raw = malloc(bytes);
     if (!raw) { *error = kVTAllocationFailedErr; return ENOMEM; }
-    struct x9_vdec_output r = { .version = X9_VDEC_VERSION, .deadline_ms = wait_ms,
+    struct plj110_vdec_output r = { .version = PLJ110_VDEC_VERSION, .deadline_ms = wait_ms,
         .generation = s->generation, .session = s->native_session,
         .output_address = (uint64_t)(uintptr_t)raw, .output_capacity = (uint32_t)bytes };
-    if (ioctl(s->fd, X9_VDEC_SESSION_PEEK, &r)) {
+    if (ioctl(s->fd, PLJ110_VDEC_SESSION_PEEK, &r)) {
         int e = errno; free(raw); *error = codec_error(e); return e;
     }
     unsigned i = pending_index(s, r.token);
     if (!r.token || !r.completion || r.reserved || i == s->pending_count ||
-        (r.result_flags & ~X9_VDEC_OUTPUT_DROPPED) || (r.flags & ~X9_VDEC_FULL_RANGE) ||
-        (!(r.result_flags & X9_VDEC_OUTPUT_DROPPED) && (r.output_bytes != bytes ||
+        (r.result_flags & ~PLJ110_VDEC_OUTPUT_DROPPED) || (r.flags & ~PLJ110_VDEC_FULL_RANGE) ||
+        (!(r.result_flags & PLJ110_VDEC_OUTPUT_DROPPED) && (r.output_bytes != bytes ||
          r.width != s->config.width || r.height != s->config.height ||
-         r.format != (s->config.bit_depth == 10 ? X9_VDEC_P010 : X9_VDEC_NV12)))) {
+         r.format != (s->config.bit_depth == 10 ? PLJ110_VDEC_P010 : PLJ110_VDEC_NV12)))) {
         free(raw); *error = kVTVideoDecoderBadDataErr; return EIO;
     }
     /* Correlated pixels, not accepted input, offered FB or DROPPED retirement,
@@ -130,17 +130,17 @@ static int video_receive(struct state *s, uint32_t wait_ms, OSStatus *error)
      * Within one CLVS, 8.3.1/C.5.2 require strictly increasing output POC;
      * old-CLVS pixels cannot follow a newer CLVS. No timestamp/PTS guessing. */
     const struct pending_frame *observed = &s->pending[i];
-    Boolean ordered = !(r.result_flags & X9_VDEC_OUTPUT_DROPPED) && observed->pic_output_flag;
+    Boolean ordered = !(r.result_flags & PLJ110_VDEC_OUTPUT_DROPPED) && observed->pic_output_flag;
     if (ordered) {
         if (observed->hdr_clvs < s->last_output_clvs ||
             (observed->hdr_clvs == s->last_output_clvs && observed->poc <= s->last_output_poc)) {
             free(raw); *error = kVTVideoDecoderBadDataErr; return EIO;
         }
     }
-    struct x9_vdec_output_ack ack = { .version = X9_VDEC_VERSION,
+    struct plj110_vdec_output_ack ack = { .version = PLJ110_VDEC_VERSION,
         .generation = s->generation, .session = s->native_session,
         .token = r.token, .completion = r.completion };
-    if (ioctl(s->fd, X9_VDEC_SESSION_ACK, &ack)) {
+    if (ioctl(s->fd, PLJ110_VDEC_SESSION_ACK, &ack)) {
         int e = errno; free(raw); *error = codec_error(e); return e;
     }
     /* ACK has no generic output copyout. A failed validation/ACK leaves VT
@@ -153,10 +153,10 @@ static int video_receive(struct state *s, uint32_t wait_ms, OSStatus *error)
     CVPixelBufferRef pixel = NULL;
     OSStatus result = noErr;
     VTDecodeInfoFlags flags = 0;
-    if ((r.result_flags & X9_VDEC_OUTPUT_DROPPED) || f.suppress || !f.pic_output_flag)
+    if ((r.result_flags & PLJ110_VDEC_OUTPUT_DROPPED) || f.suppress || !f.pic_output_flag)
         flags = kVTDecodeInfo_FrameDropped;
     else {
-        struct x9_vdec_picture picture = { .width = r.width, .height = r.height,
+        struct plj110_vdec_picture picture = { .width = r.width, .height = r.height,
             .format = r.format, .flags = r.flags, .output_bytes = r.output_bytes };
         result = pixel_buffer(&picture, raw, f.description, &pixel);
     }
@@ -171,9 +171,9 @@ static OSStatus video_collect(struct state *s, Boolean drain)
 {
     if (s->invalid || s->fd < 0) return kVTInvalidSessionErr;
     if (drain) {
-        struct x9_vdec_session r = { .version = X9_VDEC_VERSION,
+        struct plj110_vdec_session r = { .version = PLJ110_VDEC_VERSION,
             .generation = s->generation, .session = s->native_session };
-        if (ioctl(s->fd, X9_VDEC_SESSION_DRAIN, &r)) return codec_error(errno);
+        if (ioctl(s->fd, PLJ110_VDEC_SESSION_DRAIN, &r)) return codec_error(errno);
     }
     uint64_t now = video_clock_ms(), deadline = now + 5000;
     if (!now) return kVTVideoDecoderNotAvailableNowErr;
@@ -206,7 +206,7 @@ static OSStatus decode_frame(Base object, void *frame, CMSampleBufferRef sample,
     pthread_mutex_lock(&s->lock);
     uint8_t *input = NULL;
     CMVideoFormatDescriptionRef snapshot = NULL;
-    CMVideoFormatDescriptionRef replacements[X9_VDEC_MAX_PENDING] = {0};
+    CMVideoFormatDescriptionRef replacements[PLJ110_VDEC_MAX_PENDING] = {0};
     uint64_t token = 0;
     Boolean accepted = false;
     OSStatus e = kVTVideoDecoderBadDataErr;
@@ -222,59 +222,59 @@ static OSStatus decode_frame(Base object, void *frame, CMSampleBufferRef sample,
             e = kVTVideoDecoderNotAvailableNowErr; goto done;
         }
     }
-    struct x9_hevc_config c;
+    struct plj110_hevc_config c;
     CMVideoFormatDescriptionRef description = CMSampleBufferGetFormatDescription(sample);
     CFDataRef data = configuration(description, &c);
     if (!data || !CFEqual(data, s->hvcc)) { e = kVTVideoDecoderUnsupportedDataFormatErr; goto done; }
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
     size_t bytes = block ? CMBlockBufferGetDataLength(block) : 0;
-    if (!bytes || bytes > X9_HEVC_MAX_INPUT) goto done;
+    if (!bytes || bytes > PLJ110_HEVC_MAX_INPUT) goto done;
     input = malloc(bytes);
     if (!input) { e = kVTAllocationFailedErr; goto done; }
     e = CMBlockBufferCopyDataBytes(block, 0, bytes, input);
     if (e) goto done;
-    struct x9_hevc_au_metadata metadata;
-    struct x9_hevc_hdr_sequence prospective;
-    struct x9_hevc_poc_sequence prospective_poc;
-    struct x9_hevc_poc_picture picture_poc;
-    int gate = x9_hevc_sample_metadata(&s->config,CFDataGetBytePtr(s->hvcc),
+    struct plj110_hevc_au_metadata metadata;
+    struct plj110_hevc_hdr_sequence prospective;
+    struct plj110_hevc_poc_sequence prospective_poc;
+    struct plj110_hevc_poc_picture picture_poc;
+    int gate = plj110_hevc_sample_metadata(&s->config,CFDataGetBytePtr(s->hvcc),
         (size_t)CFDataGetLength(s->hvcc),input,bytes,&metadata);
     /* F.14.3.8 alpha persistence/cancel is in OUTPUT order, not this SUBMIT
      * sequence. Until real AUX_ALPHA/primary association and its output
      * consumer exist, refuse resolved alpha before token/native mutation. */
     if (!gate && metadata.alpha.present) gate = ENOTSUP;
-    if (!gate) gate = x9_hevc_hdr_sequence_next(&s->hdr_sequence,&metadata,&prospective);
+    if (!gate) gate = plj110_hevc_hdr_sequence_next(&s->hdr_sequence,&metadata,&prospective);
     /* D.3.40 persistence/cancel follows ORIGINAL picture output order. Consult
      * the actual selected SPS and prospective CLVS SEI147 for mandatory ignore
      * cases; otherwise do not silently drop CCV or commit it as SUBMIT state. */
     if (!gate && metadata.ccv.present) {
-        struct x9_hevc_vui vui;
+        struct plj110_hevc_vui vui;
         uint32_t applicable = 0;
-        gate = x9_hevc_sample_vui(&s->config,CFDataGetBytePtr(s->hvcc),
+        gate = plj110_hevc_sample_vui(&s->config,CFDataGetBytePtr(s->hvcc),
             (size_t)CFDataGetLength(s->hvcc),input,bytes,&vui);
-        if (!gate) gate = x9_hevc_ccv_applicability(&vui,&prospective.hdr,&applicable);
+        if (!gate) gate = plj110_hevc_ccv_applicability(&vui,&prospective.hdr,&applicable);
         if (!gate && applicable) gate = ENOTSUP;
     }
-    if (!gate) gate = x9_hevc_poc_sequence_next(&s->poc_sequence,&metadata,&prospective_poc,&picture_poc);
+    if (!gate) gate = plj110_hevc_poc_sequence_next(&s->poc_sequence,&metadata,&prospective_poc,&picture_poc);
     if (!gate && picture_poc.clvs != prospective.clvs) gate = EINVAL;
     if (gate) { e = codec_error(gate); goto done; }
-    struct x9_hevc_hdr original_hdr;
+    struct plj110_hevc_hdr original_hdr;
     struct hdr_source_history prospective_sources;
-    e = x9_hevc_read_hdr_description(description,&original_hdr);
+    e = plj110_hevc_read_hdr_description(description,&original_hdr);
     if (!e) e = video_hdr_sources_next(s,&prospective,&original_hdr,&prospective_sources);
     if (e) goto done;
     /* Allocation and cross-source conflicts are resolved BEFORE SUBMIT. No
      * accepted token can be lost due to a later metadata allocation failure.
      * Container values stay picture-local; they never become SEI state. */
-    e = x9_hevc_copy_hdr_description(description,&prospective.hdr,&snapshot);
+    e = plj110_hevc_copy_hdr_description(description,&prospective.hdr,&snapshot);
     if (!e) e = video_hdr_prepare_pending(s,&prospective,replacements);
     if (e) goto done;
     if (s->next_token == UINT64_MAX) { e = kVTVideoDecoderNotAvailableNowErr; goto done; }
     token = ++s->next_token;
-    struct x9_vdec_submit r = { .version = X9_VDEC_VERSION, .generation = s->generation,
+    struct plj110_vdec_submit r = { .version = PLJ110_VDEC_VERSION, .generation = s->generation,
         .session = s->native_session, .input_address = (uint64_t)(uintptr_t)input,
         .input_bytes = (uint32_t)bytes, .token = token };
-    if (ioctl(s->fd, X9_VDEC_SESSION_SUBMIT, &r)) {
+    if (ioctl(s->fd, PLJ110_VDEC_SESSION_SUBMIT, &r)) {
         int error = errno;
         e = codec_error(error);
         if (error == EIO || error == ETIMEDOUT || error == ENXIO || error == ESTALE)
@@ -307,7 +307,7 @@ static OSStatus decode_frame(Base object, void *frame, CMSampleBufferRef sample,
     }
 done:
     if (snapshot) CFRelease(snapshot);
-    for (unsigned i = 0; i < X9_VDEC_MAX_PENDING; i++)
+    for (unsigned i = 0; i < PLJ110_VDEC_MAX_PENDING; i++)
         if (replacements[i]) CFRelease(replacements[i]);
     free(input);
     pthread_mutex_unlock(&s->lock);

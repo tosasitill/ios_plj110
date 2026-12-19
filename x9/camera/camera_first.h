@@ -9,43 +9,43 @@
 #include <unistd.h>
 #include "camera_frame.h"
 
-static inline int x9_camera_live_generation(int fd, uint32_t sensor, uint64_t *generation)
+static inline int plj110_camera_live_generation(int fd, uint32_t sensor, uint64_t *generation)
 {
-    struct x9_camera_status st = {0};
-    if (ioctl(fd, X9_CAMERA_GET_STATUS, &st)) return errno;
+    struct plj110_camera_status st = {0};
+    if (ioctl(fd, PLJ110_CAMERA_GET_STATUS, &st)) return errno;
     if (st.version != 1 || st.mode != 2 || st.reserved[0] || st.reserved[1] ||
-        !st.generation || !x9_camera_sensor_valid(sensor)) return EPROTO;
+        !st.generation || !plj110_camera_sensor_valid(sensor)) return EPROTO;
     if (st.sensor != sensor || (*generation && st.generation != *generation)) return ESTALE;
-    if (st.cold_retained || (st.flags & (X9_CAMERA_FAULT|X9_CAMERA_RETAINED))) return EIO;
-    const uint32_t required = X9_CAMERA_READY|X9_CAMERA_STREAMING;
+    if (st.cold_retained || (st.flags & (PLJ110_CAMERA_FAULT|PLJ110_CAMERA_RETAINED))) return EIO;
+    const uint32_t required = PLJ110_CAMERA_READY|PLJ110_CAMERA_STREAMING;
     if ((st.flags & required) != required || !(st.supported_mask & (1u << sensor))) return ENXIO;
     *generation = st.generation;
     return 0;
 }
 
-static inline int x9_camera_first_header_generation(int fd, uint32_t sensor,
+static inline int plj110_camera_first_header_generation(int fd, uint32_t sensor,
     struct hakios_camera_frame *first, uint64_t *verified_generation)
 {
     uint64_t generation = 0;
-    int e = x9_camera_live_generation(fd, sensor, &generation);
+    int e = plj110_camera_live_generation(fd, sensor, &generation);
     if (e) return e;
     ssize_t n = read(fd, first, sizeof(*first));
     // A signal can interrupt the non-consuming peek before any bytes arrive.
     // Interruption and timeout share a single extra wait, never a new SENSOR
     // command. Verify that the same stream is still live before that wait.
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) {
-        e = x9_camera_live_generation(fd, sensor, &generation);
+        e = plj110_camera_live_generation(fd, sensor, &generation);
         if (e) return e;
         n = read(fd, first, sizeof(*first));
     }
     if (n < 0) return errno;
-    if (n != sizeof(*first) || !x9_camera_valid_frame(first, sensor)) return EPROTO;
-    e = x9_camera_live_generation(fd, sensor, &generation);
+    if (n != sizeof(*first) || !plj110_camera_valid_frame(first, sensor)) return EPROTO;
+    e = plj110_camera_live_generation(fd, sensor, &generation);
     if (!e && verified_generation) *verified_generation = generation;
     return e;
 }
 
-static inline int x9_camera_first_header(int fd, uint32_t sensor, struct hakios_camera_frame *first)
+static inline int plj110_camera_first_header(int fd, uint32_t sensor, struct hakios_camera_frame *first)
 {
-    return x9_camera_first_header_generation(fd, sensor, first, NULL);
+    return plj110_camera_first_header_generation(fd, sensor, first, NULL);
 }

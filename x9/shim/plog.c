@@ -20,30 +20,30 @@ static int diagnostic_line(const char *s)
 }
 
 
-#if X9_PSTORE_MIRROR
+#if PLJ110_PSTORE_MIRROR
 /* Triple-redundant record: the console record's head is overwritten by
  * Android-side writers on some boots and one bad header byte drops the whole
  * file, so every character also lands in the pmsg zone (appended through the
  * pstore layer by Android, never observed losing its header) and in the first
  * dmesg dump record (a different zone the TEE does not touch). */
-static volatile uint32_t *const prz = (volatile uint32_t *)X9_PSTORE_BASE;
-#define PRZ_CAP (X9_PSTORE_SIZE - PRZ_HDR)
+static volatile uint32_t *const prz = (volatile uint32_t *)PLJ110_PSTORE_BASE;
+#define PRZ_CAP (PLJ110_PSTORE_SIZE - PRZ_HDR)
 static uint32_t prz_pos;
 /* pmsg sits right after the console zone: ramoops allocates dump, console,
  * pmsg, then ftrace last. */
 static volatile uint32_t *const pmsg =
-    (volatile uint32_t *)(X9_CONSOLE_BASE + X9_CONSOLE_SIZE);
+    (volatile uint32_t *)(PLJ110_CONSOLE_BASE + PLJ110_CONSOLE_SIZE);
 #define PMSG_CAP (0x100000UL - PRZ_HDR)
 static uint32_t pmsg_pos;
 /* First dmesg dump record: the carveout starts 0xf000 before the console. */
 static volatile uint32_t *const drec =
-    (volatile uint32_t *)(X9_CONSOLE_BASE - 0xf000UL);
+    (volatile uint32_t *)(PLJ110_CONSOLE_BASE - 0xf000UL);
 #define DREC_CAP (0x1000UL - PRZ_HDR)
 static uint32_t drec_pos;
 #endif
-#if X9_CONSOLE_BASE
-static volatile uint32_t *const con = (volatile uint32_t *)X9_CONSOLE_BASE;
-#define CON_CAP (X9_CONSOLE_SIZE - PRZ_HDR)
+#if PLJ110_CONSOLE_BASE
+static volatile uint32_t *const con = (volatile uint32_t *)PLJ110_CONSOLE_BASE;
+#define CON_CAP (PLJ110_CONSOLE_SIZE - PRZ_HDR)
 static uint32_t con_pos;
 #endif
 
@@ -56,9 +56,9 @@ static void put(char c)
 		logbuf[pos++] = c;
 		logbuf[pos] = 0;
 	}
-#if X9_PSTORE_MIRROR
+#if PLJ110_PSTORE_MIRROR
 	if (prz_pos < PRZ_CAP) {
-		*(volatile char *)(X9_PSTORE_BASE + PRZ_HDR + prz_pos) = c;
+		*(volatile char *)(PLJ110_PSTORE_BASE + PRZ_HDR + prz_pos) = c;
 		prz_pos++;
 		prz[1] = prz_pos;
 		prz[2] = prz_pos;
@@ -76,9 +76,9 @@ static void put(char c)
 		drec[2] = drec_pos;
 	}
 #endif
-#if X9_CONSOLE_BASE
+#if PLJ110_CONSOLE_BASE
 	if (con_pos < CON_CAP) {
-		*(volatile char *)(X9_CONSOLE_BASE + PRZ_HDR + con_pos) = c;
+		*(volatile char *)(PLJ110_CONSOLE_BASE + PRZ_HDR + con_pos) = c;
 		con_pos++;
 		con[1] = con_pos;
 		con[2] = con_pos;
@@ -86,8 +86,8 @@ static void put(char c)
 #endif
 }
 
-#if X9_CONSOLE_BASE
-/* The kernel continues this zone as a wrapping ramoops ring (sweet_early.c:
+#if PLJ110_CONSOLE_BASE
+/* The kernel continues this zone as a wrapping ramoops ring (plj110_early.c:
  * hdr[1]=start/next write, hdr[2]=valid size). A warm reset (TOPRGU timeout,
  * PSCI) keeps DRAM, so before this boot discards it, keep the newest bytes:
  * the USB console loses roughly the last KiB of a boot that hangs. */
@@ -103,7 +103,7 @@ static void keep_previous_tail(void)
 	uint32_t n = prev_size < PREV_TAIL ? prev_size : PREV_TAIL;
 	uint32_t at = (end + CON_CAP - n) % CON_CAP;
 	for (uint32_t i = 0; i < n; i++) {
-		char c = *(volatile char *)(X9_CONSOLE_BASE + PRZ_HDR + at);
+		char c = *(volatile char *)(PLJ110_CONSOLE_BASE + PRZ_HDR + at);
 		prev_tail[i] = (c == '\n' || c == '\t' || (c >= 0x20 && c < 0x7f)) ? c : '.';
 		if (++at == CON_CAP) at = 0;
 	}
@@ -115,21 +115,21 @@ void plog_previous_boot(void)
 	/* MT6993 TOPRGU (mt6993.dts watchdog@1c010000; hangdet.c NONRST_REG2
 	 * 0x24 = boot mode[3:0], reboot flag[11], stage[31:29]). */
 	volatile uint32_t *rgu = (volatile uint32_t *)0x1c010000UL;
-	plog_hex("x9 prior reset TOPRGU MODE", rgu[0x00 / 4]);
-	plog_hex("x9 prior reset TOPRGU LENGTH", rgu[0x04 / 4]);
-	plog_hex("x9 prior reset TOPRGU STA", rgu[0x0c / 4]);
-	plog_hex("x9 prior reset TOPRGU NONRST", rgu[0x20 / 4]);
-	plog_hex("x9 prior reset TOPRGU NONRST2", rgu[0x24 / 4]);
+	plog_hex("plj110 prior reset TOPRGU MODE", rgu[0x00 / 4]);
+	plog_hex("plj110 prior reset TOPRGU LENGTH", rgu[0x04 / 4]);
+	plog_hex("plj110 prior reset TOPRGU STA", rgu[0x0c / 4]);
+	plog_hex("plj110 prior reset TOPRGU NONRST", rgu[0x20 / 4]);
+	plog_hex("plj110 prior reset TOPRGU NONRST2", rgu[0x24 / 4]);
 #if 0 /* log diag8: the zone header did not change across two boots (shim and
        kernel writes not observed), so its tail is stale data, not the prior boot */
-	plog_hex("x9 previous boot ring sig", prev_sig);
-	plog_hex("x9 previous boot ring start", prev_start);
-	plog_hex("x9 previous boot ring size", prev_size);
+	plog_hex("plj110 previous boot ring sig", prev_sig);
+	plog_hex("plj110 previous boot ring start", prev_start);
+	plog_hex("plj110 previous boot ring size", prev_size);
 	if (!prev_len) {
-		plog_str("x9 previous boot tail: none (cold reset or no record)\n");
+		plog_str("plj110 previous boot tail: none (cold reset or no record)\n");
 		return;
 	}
-	plog_str("x9 previous boot tail BEGIN (DRAM kept across warm reset; lines are from the PREVIOUS boot)\n");
+	plog_str("plj110 previous boot tail BEGIN (DRAM kept across warm reset; lines are from the PREVIOUS boot)\n");
 	for (uint32_t i = 0; i < prev_len; i++) put(prev_tail[i]);
 	plog_str("\nx9 previous boot tail END\n");
 #endif
@@ -137,13 +137,13 @@ void plog_previous_boot(void)
 
 void plog_init(void)
 {
-#if X9_CONSOLE_BASE
+#if PLJ110_CONSOLE_BASE
 	keep_previous_tail();
 #endif
 	screen_put = 0; screen_flush = 0; screen_hidden = 0;
 	pos = 0; usb_total = 0;
 	logbuf[0] = 0;
-#if X9_PSTORE_MIRROR
+#if PLJ110_PSTORE_MIRROR
 	/* Discards whatever Android left in the console zone. That record is the
 	 * previous boot's log, so only enable this for a deliberate attempt. */
 	prz_pos = 0;
@@ -160,14 +160,14 @@ void plog_init(void)
 	drec[2] = 0;
 	__asm__ volatile("dsb sy" ::: "memory");
 #endif
-#if X9_CONSOLE_BASE
+#if PLJ110_CONSOLE_BASE
 	con_pos = 0;
 	con[0] = PRZ_SIG;
 	con[1] = con[2] = 0;
 #endif
 }
 
-#if X9_PSTORE_MIRROR || X9_CONSOLE_BASE
+#if PLJ110_PSTORE_MIRROR || PLJ110_CONSOLE_BASE
 /* Adopt the record the previous stage left in the zone. Both stages write the
  * same header, so appending keeps one boot in one record; a stale or implausible
  * header resets instead of appending onto someone else's bytes. */
@@ -184,7 +184,7 @@ void plog_resume(void)
 	screen_put = 0; screen_flush = 0; screen_hidden = 0;
 	pos = 0; usb_total = 0;
 	logbuf[0] = 0;
-#if X9_PSTORE_MIRROR
+#if PLJ110_PSTORE_MIRROR
 	prz_pos = resume_zone(prz, PRZ_CAP);
 	prz[0] = PRZ_SIG;
 	prz[1] = prz[2] = prz_pos;
@@ -196,7 +196,7 @@ void plog_resume(void)
 	drec[1] = drec[2] = drec_pos;
 	__asm__ volatile("dsb sy" ::: "memory");
 #endif
-#if X9_CONSOLE_BASE
+#if PLJ110_CONSOLE_BASE
 	con_pos = resume_zone(con, CON_CAP);
 	con[0] = PRZ_SIG;
 	con[1] = con[2] = con_pos;

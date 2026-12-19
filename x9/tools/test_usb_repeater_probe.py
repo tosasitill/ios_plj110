@@ -10,7 +10,7 @@ import unittest
 class RepeaterReadTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp=tempfile.TemporaryDirectory(prefix='x9-pmif-test-')
+        cls.tmp=tempfile.TemporaryDirectory(prefix='plj110-pmif-test-')
         output=Path(cls.tmp.name)/'probe.dylib'
         source=Path(__file__).resolve().parents[1]/'shim/usb_repeater_probe.c'
         subprocess.run([shutil.which('clang'),'-O2','-shared','-fPIC','-Wall','-Wextra','-Werror',str(source),'-o',str(output)],check=True)
@@ -18,7 +18,7 @@ class RepeaterReadTests(unittest.TestCase):
         cls.READ=ctypes.CFUNCTYPE(ctypes.c_uint32,ctypes.c_void_p,ctypes.c_size_t)
         cls.WRITE=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_size_t,ctypes.c_uint32)
         cls.DELAY=ctypes.CFUNCTYPE(None,ctypes.c_void_p,ctypes.c_uint)
-        cls.module.x9_usb_repeater_read.argtypes=[ctypes.c_void_p,ctypes.c_uint16,ctypes.POINTER(ctypes.c_uint8),ctypes.POINTER(ctypes.c_uint32),cls.READ,cls.WRITE,cls.DELAY]
+        cls.module.plj110_usb_repeater_read.argtypes=[ctypes.c_void_p,ctypes.c_uint16,ctypes.POINTER(ctypes.c_uint8),ctypes.POINTER(ctypes.c_uint32),cls.READ,cls.WRITE,cls.DELAY]
 
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
@@ -36,7 +36,7 @@ class RepeaterReadTests(unittest.TestCase):
             if a==0x1c018880:requested=True
         def delay(_,us):delays.append(us)
         value=ctypes.c_uint8(0xa5);status=ctypes.c_uint32()
-        result=self.module.x9_usb_repeater_read(None,address,ctypes.byref(value),ctypes.byref(status),self.READ(read),self.WRITE(write),self.DELAY(delay))
+        result=self.module.plj110_usb_repeater_read(None,address,ctypes.byref(value),ctypes.byref(status),self.READ(read),self.WRITE(write),self.DELAY(delay))
         return result,value.value,status.value,writes,delays
 
     def test_read_command_and_valid_ack_without_pmic_write(self):

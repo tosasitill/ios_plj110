@@ -5,7 +5,7 @@ Never installs anything or edits the source. Output must be a new regular file.
 This changes only hardware enum 7 (D22) in the dual-slot capability predicate.
 It does NOT return a fabricated CT capability: ActivationModel still requires
 BSP DsdsAllowed, and SIM identity, registration, DDS and data remain separate.
-Use only after validating the opt-in X9 dual-slot UIM/MIPC candidate on-device.
+Use only after validating the opt-in PLJ110 dual-slot UIM/MIPC candidate on-device.
 No NR gate changes are included; do not mix this with the separate NR candidate.
 Code signatures are not regenerated; loading on the target is unverified.
 """

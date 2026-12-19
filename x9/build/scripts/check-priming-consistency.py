@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Fail when Metal pipeline priming (M3) is packaged inconsistently.
 
-The rev287 incident: the plugin bundle shipped X9GeneralMetal.primelist
-but the X9GeneralMetal binary contained no priming code at all. The plugin
-build compiles the frontend from .local/x9/MaliMetal/X9/General -- a
+The rev287 incident: the plugin bundle shipped PLJ110GeneralMetal.primelist
+but the PLJ110GeneralMetal binary contained no priming code at all. The plugin
+build compiles the frontend from .local/x9/MaliMetal/PLJ110/General -- a
 symlink into the main checkout's x9/metal/General -- while the primelist
 had been applied to that directory on its own, after the priming sources
 were reverted there. The build succeeded, the package staged, the device
-booted, and priming silently did not exist: not one x9-prime line in the
+booted, and priming silently did not exist: not one plj110-prime line in the
 whole session log, because there was no code to emit one.
 
 The dangerous direction is inventory-without-code: a dead feature that
@@ -15,7 +15,7 @@ looks shipped. That is a hard failure here, for both the frontend source
 directory (checked before compiling) and the built bundle (checked after
 linking). The reverse -- code compiled in, no inventory packaged -- was
 the deliberate rev286 stepping stone and stays legal, but the bundle
-check reports it loudly; on device it logs "x9-prime: no inventory".
+check reports it loudly; on device it logs "plj110-prime: no inventory".
 
 Usage:
   check-priming-consistency.py --source DIR   # frontend source dir
@@ -26,14 +26,14 @@ import argparse
 import sys
 from pathlib import Path
 
-PRIMELIST = 'X9GeneralMetal.primelist'
-PRIMING_INC = 'X9MetalPriming.inc'
+PRIMELIST = 'PLJ110GeneralMetal.primelist'
+PRIMING_INC = 'PLJ110MetalPriming.inc'
 FRONTEND_MM = 'NativeBridgeMetalFrontend.mm'
-BINARY = 'X9GeneralMetal'
-# Present in the linked (and -S stripped) binary only when X9MetalPriming.inc
+BINARY = 'PLJ110GeneralMetal'
+# Present in the linked (and -S stripped) binary only when PLJ110MetalPriming.inc
 # was compiled in; verified against the shipped rev286 (present) and rev287
 # (absent) frontend binaries.
-MARKER = b'x9-prime: pass'
+MARKER = b'plj110-prime: pass'
 
 
 def source_has_code(source: Path) -> bool:
@@ -69,11 +69,11 @@ def check_bundle(bundle: Path) -> int:
         print(f'priming consistency: {bundle} ships {PRIMELIST} but the '
               f'{BINARY} binary contains no priming code (marker '
               f'{MARKER!r} absent). Refusing a silently dead feature; see '
-              f'the rev287 note in X9MetalPriming.inc.', file=sys.stderr)
+              f'the rev287 note in PLJ110MetalPriming.inc.', file=sys.stderr)
         return 1
     if has_code and not has_list:
         print('priming consistency: WARNING priming is compiled in but no '
-              'primelist is packaged; on device this logs "x9-prime: no '
+              'primelist is packaged; on device this logs "plj110-prime: no '
               'inventory" and primes nothing (the rev286 state).',
               file=sys.stderr)
     return 0

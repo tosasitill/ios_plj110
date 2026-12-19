@@ -2,7 +2,7 @@
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
-#define T(a,b,c,d) X9_HEIF_TYPE(a,b,c,d)
+#define T(a,b,c,d) PLJ110_HEIF_TYPE(a,b,c,d)
 struct box { uint32_t type; uint64_t payload, end; };
 struct cursor { const uint8_t *data; uint64_t at, end; };
 struct extent { uint64_t offset, bytes, index; };
@@ -11,19 +11,19 @@ struct item {
     uint32_t info_seen, location_seen, extent_count, association_count;
     uint32_t index_size, iloc_groups, iloc_first, iloc_count;
     uint64_t base;
-    struct extent extents[X9_HEIF_MAX_EXTENTS];
-    uint16_t associations[X9_HEIF_MAX_ASSOCIATIONS]; /* bit15 essential */
+    struct extent extents[PLJ110_HEIF_MAX_EXTENTS];
+    uint16_t associations[PLJ110_HEIF_MAX_ASSOCIATIONS]; /* bit15 essential */
 };
 struct reference { uint32_t type, from, to; };
-struct x9_heif_document {
+struct plj110_heif_document {
     const uint8_t *data;
     uint64_t bytes;
     uint32_t primary, item_count, property_count, reference_count;
-    struct x9_heif_span idat;
+    struct plj110_heif_span idat;
     uint32_t idat_seen;
-    struct item items[X9_HEIF_MAX_ITEMS];
-    struct x9_heif_property properties[X9_HEIF_MAX_PROPERTIES];
-    struct reference references[X9_HEIF_MAX_REFERENCES];
+    struct item items[PLJ110_HEIF_MAX_ITEMS];
+    struct plj110_heif_property properties[PLJ110_HEIF_MAX_PROPERTIES];
+    struct reference references[PLJ110_HEIF_MAX_REFERENCES];
 };
 static int integer(struct cursor *c, unsigned bytes, uint64_t *out)
 {
@@ -57,22 +57,22 @@ static int next_box(struct cursor *c, struct box *b)
     b->payload = c->at; b->end = start+size; c->at = b->end;
     return 0;
 }
-static struct cursor payload(const struct x9_heif_document *d, const struct box *b)
+static struct cursor payload(const struct plj110_heif_document *d, const struct box *b)
 { return (struct cursor){d->data,b->payload,b->end}; }
 static int finish(const struct cursor *c) { return c->at == c->end ? 0 : EBADMSG; }
-static struct item *item_add(struct x9_heif_document *d, uint32_t id)
+static struct item *item_add(struct plj110_heif_document *d, uint32_t id)
 {
     if (!id) return NULL;
     for (unsigned i = 0; i < d->item_count; i++) if (d->items[i].id == id) return &d->items[i];
-    if (d->item_count == X9_HEIF_MAX_ITEMS) return NULL;
+    if (d->item_count == PLJ110_HEIF_MAX_ITEMS) return NULL;
     struct item *i = &d->items[d->item_count++]; i->id = id; return i;
 }
-static const struct item *item_find(const struct x9_heif_document *d, uint32_t id)
+static const struct item *item_find(const struct plj110_heif_document *d, uint32_t id)
 {
     for (unsigned i = 0; i < d->item_count; i++) if (d->items[i].id == id) return &d->items[i];
     return NULL;
 }
-static int parse_infe(struct x9_heif_document *d, const struct box *b)
+static int parse_infe(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, id = 0, protection = 0, type = 0;
@@ -89,8 +89,8 @@ static int parse_infe(struct x9_heif_document *d, const struct box *b)
     const uint8_t *zero = memchr(d->data+c.at,0,(size_t)(c.end-c.at));
     if (!zero) return EBADMSG;
     c.at = (uint64_t)(zero-d->data)+1;
-    if ((type == X9_HEIF_HVC1 || type == X9_HEIF_GRID || type == X9_HEIF_IDEN ||
-        type == X9_HEIF_IOVL) && finish(&c))
+    if ((type == PLJ110_HEIF_HVC1 || type == PLJ110_HEIF_GRID || type == PLJ110_HEIF_IDEN ||
+        type == PLJ110_HEIF_IOVL) && finish(&c))
         return EBADMSG;
     struct item *i = item_add(d,id);
     if (!i) return ENOSPC;
@@ -98,14 +98,14 @@ static int parse_infe(struct x9_heif_document *d, const struct box *b)
     i->info_seen = 1; i->type = type; i->protection = protection; i->hidden = flags & 1;
     return 0;
 }
-static int parse_iinf(struct x9_heif_document *d, const struct box *b)
+static int parse_iinf(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, count = 0;
     int e = full(&c,&version,&flags);
     if (!e && (version > 1 || flags)) e = ENOTSUP;
     if (!e) e = u32(&c,version ? 4u : 2u,&count);
-    if (!e && count > X9_HEIF_MAX_ITEMS) e = ENOSPC;
+    if (!e && count > PLJ110_HEIF_MAX_ITEMS) e = ENOSPC;
     for (unsigned n = 0; n < count && !e; n++) {
         struct box child;
         e = next_box(&c,&child);
@@ -114,7 +114,7 @@ static int parse_iinf(struct x9_heif_document *d, const struct box *b)
     }
     return e ? e : finish(&c);
 }
-static int parse_iloc(struct x9_heif_document *d, const struct box *b)
+static int parse_iloc(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, a = 0, z = 0, count = 0;
@@ -127,7 +127,7 @@ static int parse_iloc(struct x9_heif_document *d, const struct box *b)
     if (!e && (offset_size > 8 || length_size > 8 || base_size > 8 || index_size > 8 ||
         (!version && (z & 15u)))) e = ENOTSUP;
     if (!e) e = u32(&c,version == 2 ? 4u : 2u,&count);
-    if (!e && count > X9_HEIF_MAX_ITEMS) e = ENOSPC;
+    if (!e && count > PLJ110_HEIF_MAX_ITEMS) e = ENOSPC;
     for (unsigned n = 0; n < count && !e; n++) {
         uint32_t id = 0, method = 0, ref = 0, extents = 0;
         uint64_t base = 0;
@@ -137,7 +137,7 @@ static int parse_iloc(struct x9_heif_document *d, const struct box *b)
         if (!e) e = u32(&c,2,&ref);
         if (!e) e = integer(&c,base_size,&base);
         if (!e) e = u32(&c,2,&extents);
-        if (!e && extents > X9_HEIF_MAX_EXTENTS) e = ENOSPC;
+        if (!e && extents > PLJ110_HEIF_MAX_EXTENTS) e = ENOSPC;
         if (e) break;
         struct item *i = item_add(d,id);
         if (!i) { e = ENOSPC; break; }
@@ -154,7 +154,7 @@ static int parse_iloc(struct x9_heif_document *d, const struct box *b)
     }
     return e ? e : finish(&c);
 }
-static int parse_iref(struct x9_heif_document *d, const struct box *b)
+static int parse_iref(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, groups = 0;
@@ -163,7 +163,7 @@ static int parse_iref(struct x9_heif_document *d, const struct box *b)
     while (c.at < c.end && !e) {
         /* Empty reference groups still consume parser work and can make an
          * iloc ordinal ambiguous. Bound groups as well as stored edges. */
-        if (++groups > X9_HEIF_MAX_REFERENCES) return ENOSPC;
+        if (++groups > PLJ110_HEIF_MAX_REFERENCES) return ENOSPC;
         struct box child;
         uint32_t from = 0, count = 0;
         e = next_box(&c,&child);
@@ -171,7 +171,7 @@ static int parse_iref(struct x9_heif_document *d, const struct box *b)
         struct cursor r = payload(d,&child);
         e = u32(&r,version ? 4u : 2u,&from);
         if (!e) e = u32(&r,2,&count);
-        if (!e && (!from || count > X9_HEIF_MAX_REFERENCES-d->reference_count)) e = EBADMSG;
+        if (!e && (!from || count > PLJ110_HEIF_MAX_REFERENCES-d->reference_count)) e = EBADMSG;
         if (!e && child.type == T('i','l','o','c')) {
             struct item *source = item_add(d,from);
             if (!source) e = ENOSPC;
@@ -194,27 +194,27 @@ static int parse_iref(struct x9_heif_document *d, const struct box *b)
     }
     return e ? e : finish(&c);
 }
-static int parse_ipco(struct x9_heif_document *d, const struct box *b)
+static int parse_ipco(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     int e = 0;
     while (c.at < c.end && !e) {
         struct box child;
         e = next_box(&c,&child);
-        if (!e && d->property_count == X9_HEIF_MAX_PROPERTIES) e = ENOSPC;
-        if (!e) d->properties[d->property_count++] = (struct x9_heif_property){
+        if (!e && d->property_count == PLJ110_HEIF_MAX_PROPERTIES) e = ENOSPC;
+        if (!e) d->properties[d->property_count++] = (struct plj110_heif_property){
             child.type,0,{child.payload,child.end-child.payload}};
     }
     return e ? e : finish(&c);
 }
-static int parse_ipma(struct x9_heif_document *d, const struct box *b)
+static int parse_ipma(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, count = 0;
     int e = full(&c,&version,&flags);
     if (!e && (version > 1 || (flags & ~1u))) e = ENOTSUP;
     if (!e) e = u32(&c,4,&count);
-    if (!e && count > X9_HEIF_MAX_ITEMS) e = ENOSPC;
+    if (!e && count > PLJ110_HEIF_MAX_ITEMS) e = ENOSPC;
     for (unsigned n = 0; n < count && !e; n++) {
         uint32_t id = 0, associations = 0;
         e = u32(&c,version ? 4u : 2u,&id);
@@ -222,7 +222,7 @@ static int parse_ipma(struct x9_heif_document *d, const struct box *b)
         if (e) break;
         struct item *i = item_add(d,id);
         if (!i) { e = id ? ENOSPC : EBADMSG; break; }
-        if (associations > X9_HEIF_MAX_ASSOCIATIONS-i->association_count) { e = ENOSPC; break; }
+        if (associations > PLJ110_HEIF_MAX_ASSOCIATIONS-i->association_count) { e = ENOSPC; break; }
         for (unsigned k = 0; k < associations && !e; k++) {
             uint32_t a = 0;
             e = u32(&c,flags & 1u ? 2u : 1u,&a);
@@ -236,7 +236,7 @@ static int parse_ipma(struct x9_heif_document *d, const struct box *b)
     }
     return e ? e : finish(&c);
 }
-static int parse_iprp(struct x9_heif_document *d, const struct box *b)
+static int parse_iprp(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t ipco = 0, ipma = 0;
@@ -251,7 +251,7 @@ static int parse_iprp(struct x9_heif_document *d, const struct box *b)
     if (!e && (!ipco || !ipma)) e = EBADMSG;
     return e ? e : finish(&c);
 }
-static int parse_meta(struct x9_heif_document *d, const struct box *b)
+static int parse_meta(struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t version = 0, flags = 0, seen = 0;
@@ -285,14 +285,14 @@ static int parse_meta(struct x9_heif_document *d, const struct box *b)
         else if (bit == 8) e = parse_iprp(d,&child);
         else if (bit == 16) e = parse_iref(d,&child);
         else if (bit == 32) {
-            d->idat = (struct x9_heif_span){child.payload,child.end-child.payload};
+            d->idat = (struct plj110_heif_span){child.payload,child.end-child.payload};
             d->idat_seen = 1;
         }
     }
     if (!e && (seen & 15u) != 15u) e = EBADMSG;
     return e ? e : finish(&c);
 }
-static int parse_ftyp(const struct x9_heif_document *d, const struct box *b)
+static int parse_ftyp(const struct plj110_heif_document *d, const struct box *b)
 {
     struct cursor c = payload(d,b);
     uint32_t brand = 0, minor = 0;
@@ -306,12 +306,12 @@ static int parse_ftyp(const struct x9_heif_document *d, const struct box *b)
     }
     return e ? e : matched ? 0 : ENOTSUP;
 }
-int x9_heif_open(const uint8_t *data, size_t bytes, struct x9_heif_document **out)
+int plj110_heif_open(const uint8_t *data, size_t bytes, struct plj110_heif_document **out)
 {
     if (!data || !out || *out || !bytes) return EINVAL;
-    if (bytes > X9_HEIF_MAX_FILE) return EMSGSIZE;
+    if (bytes > PLJ110_HEIF_MAX_FILE) return EMSGSIZE;
     if (bytes > UINTPTR_MAX-(uintptr_t)data) return EINVAL;
-    struct x9_heif_document *d = calloc(1,sizeof(*d));
+    struct plj110_heif_document *d = calloc(1,sizeof(*d));
     if (!d) return ENOMEM;
     d->data = data; d->bytes = bytes;
     struct cursor c = {data,0,bytes};
@@ -337,14 +337,14 @@ int x9_heif_open(const uint8_t *data, size_t bytes, struct x9_heif_document **ou
     if (e) free(d); else *out = d;
     return e;
 }
-void x9_heif_close(struct x9_heif_document **slot)
+void plj110_heif_close(struct plj110_heif_document **slot)
 { if (slot && *slot) { free(*slot); *slot = NULL; } }
-int x9_heif_primary(const struct x9_heif_document *d, uint32_t *id)
+int plj110_heif_primary(const struct plj110_heif_document *d, uint32_t *id)
 {
     if (!d || !id) return EINVAL;
     *id = d->primary; return 0;
 }
-int x9_heif_span_data(const struct x9_heif_document *d, struct x9_heif_span span,
+int plj110_heif_span_data(const struct plj110_heif_document *d, struct plj110_heif_span span,
     const uint8_t **data)
 {
     if (!data) return EINVAL;
@@ -361,16 +361,16 @@ struct read_extent { uint64_t offset, bytes; uint32_t source; };
 struct read_node {
     uint32_t state, height, extent_count;
     uint64_t bytes;
-    struct read_extent extents[X9_HEIF_MAX_EXTENTS];
+    struct read_extent extents[PLJ110_HEIF_MAX_EXTENTS];
 };
 struct item_read {
-    const struct x9_heif_document *document;
-    struct read_node nodes[X9_HEIF_MAX_ITEMS];
-    struct x9_heif_span *spans;
+    const struct plj110_heif_document *document;
+    struct read_node nodes[PLJ110_HEIF_MAX_ITEMS];
+    struct plj110_heif_span *spans;
     uint32_t count, capacity, visits;
     uint64_t bytes;
 };
-static int item_index(const struct x9_heif_document *d, uint32_t id, uint32_t *out)
+static int item_index(const struct plj110_heif_document *d, uint32_t id, uint32_t *out)
 {
     for (uint32_t n = 0; n < d->item_count; n++) if (d->items[n].id == id) {
         *out = n; return 0;
@@ -379,13 +379,13 @@ static int item_index(const struct x9_heif_document *d, uint32_t id, uint32_t *o
 }
 static int resolve_data(struct item_read *r, uint32_t index, uint32_t depth)
 {
-    const struct x9_heif_document *d = r->document;
+    const struct plj110_heif_document *d = r->document;
     const struct item *i = &d->items[index];
     struct read_node *node = &r->nodes[index];
     if (node->state == 1) return ELOOP;
-    if (depth >= X9_HEIF_MAX_ITEM_DATA_DEPTH) return E2BIG;
+    if (depth >= PLJ110_HEIF_MAX_ITEM_DATA_DEPTH) return E2BIG;
     if (node->state == 2)
-        return node->height > X9_HEIF_MAX_ITEM_DATA_DEPTH-depth ? E2BIG : 0;
+        return node->height > PLJ110_HEIF_MAX_ITEM_DATA_DEPTH-depth ? E2BIG : 0;
     if (i->method > 2 || i->data_reference || i->protection ||
         (i->method == 1 && !d->idat_seen)) return ENOTSUP;
     if (!i->location_seen || !i->extent_count) return ENODATA;
@@ -412,7 +412,7 @@ static int resolve_data(struct item_read *r, uint32_t index, uint32_t depth)
             if (source->height+1 > node->height) node->height = source->height+1;
         } else {
             if (x->index || !x->bytes) return ENOTSUP;
-            struct x9_heif_span source = i->method == 1 ? d->idat : (struct x9_heif_span){0,d->bytes};
+            struct plj110_heif_span source = i->method == 1 ? d->idat : (struct plj110_heif_span){0,d->bytes};
             source_bytes = source.bytes; source_offset = source.offset;
         }
         /* Method2's length0 denotes the entire source item. Do not silently
@@ -432,19 +432,19 @@ static int append_span(struct item_read *r, uint64_t offset, uint64_t bytes)
 {
     if (!bytes) return 0;
     if (offset > r->document->bytes || bytes > r->document->bytes-offset) return EBADMSG;
-    if (bytes > X9_HEIF_MAX_ITEM_DATA-r->bytes) return EMSGSIZE;
+    if (bytes > PLJ110_HEIF_MAX_ITEM_DATA-r->bytes) return EMSGSIZE;
     if (r->count && r->spans[r->count-1].offset+r->spans[r->count-1].bytes == offset) {
         r->spans[r->count-1].bytes += bytes;
     } else {
-        if (r->count == X9_HEIF_MAX_READ_SPANS) return E2BIG;
+        if (r->count == PLJ110_HEIF_MAX_READ_SPANS) return E2BIG;
         if (r->count == r->capacity) {
-            uint32_t capacity = r->capacity ? r->capacity*2 : X9_HEIF_MAX_EXTENTS;
-            if (capacity > X9_HEIF_MAX_READ_SPANS) capacity = X9_HEIF_MAX_READ_SPANS;
-            struct x9_heif_span *spans = realloc(r->spans,(size_t)capacity*sizeof(*spans));
+            uint32_t capacity = r->capacity ? r->capacity*2 : PLJ110_HEIF_MAX_EXTENTS;
+            if (capacity > PLJ110_HEIF_MAX_READ_SPANS) capacity = PLJ110_HEIF_MAX_READ_SPANS;
+            struct plj110_heif_span *spans = realloc(r->spans,(size_t)capacity*sizeof(*spans));
             if (!spans) return ENOMEM;
             r->spans = spans; r->capacity = capacity;
         }
-        r->spans[r->count++] = (struct x9_heif_span){offset,bytes};
+        r->spans[r->count++] = (struct plj110_heif_span){offset,bytes};
     }
     r->bytes += bytes;
     return 0;
@@ -453,7 +453,7 @@ static int intersect_data(struct item_read *r, uint32_t index, uint64_t offset,
     uint64_t bytes, uint32_t depth)
 {
     const struct read_node *node = &r->nodes[index];
-    if (depth >= X9_HEIF_MAX_ITEM_DATA_DEPTH || ++r->visits > X9_HEIF_MAX_READ_VISITS) return E2BIG;
+    if (depth >= PLJ110_HEIF_MAX_ITEM_DATA_DEPTH || ++r->visits > PLJ110_HEIF_MAX_READ_VISITS) return E2BIG;
     if (node->state != 2 || offset > node->bytes || bytes > node->bytes-offset) return EBADMSG;
     if (!bytes) return 0;
     for (unsigned n = 0; n < node->extent_count && bytes; n++) {
@@ -468,7 +468,7 @@ static int intersect_data(struct item_read *r, uint32_t index, uint64_t offset,
     }
     return bytes ? EBADMSG : 0;
 }
-int x9_heif_read_item(const struct x9_heif_document *d, uint32_t id,
+int plj110_heif_read_item(const struct plj110_heif_document *d, uint32_t id,
     uint8_t *destination, size_t capacity, size_t *written)
 {
     if (!written) return EINVAL;
@@ -482,7 +482,7 @@ int x9_heif_read_item(const struct x9_heif_document *d, uint32_t id,
     r->document = d;
     e = resolve_data(r,index,0);
     uint64_t total = r->nodes[index].bytes;
-    if (!e && total > X9_HEIF_MAX_ITEM_DATA) e = EMSGSIZE;
+    if (!e && total > PLJ110_HEIF_MAX_ITEM_DATA) e = EMSGSIZE;
     if (!e) e = intersect_data(r,index,0,total,0);
     if (!e && r->bytes != total) e = EBADMSG;
     if (e) goto done;
@@ -504,7 +504,7 @@ int x9_heif_read_item(const struct x9_heif_document *d, uint32_t id,
 done:
     free(r->spans); free(r); return e;
 }
-int x9_heif_item_offset_reference(const struct x9_heif_document *d, uint32_t item,
+int plj110_heif_item_offset_reference(const struct plj110_heif_document *d, uint32_t item,
     uint32_t index, uint32_t *id)
 {
     if (!id) return EINVAL;
@@ -519,13 +519,13 @@ int x9_heif_item_offset_reference(const struct x9_heif_document *d, uint32_t ite
     }
     return ENOENT;
 }
-static void auxiliary_envelope_observe(const struct x9_heif_document *d,
-    struct x9_heif_auxiliary_info *aux)
+static void auxiliary_envelope_observe(const struct plj110_heif_document *d,
+    struct plj110_heif_auxiliary_info *aux)
 {
     /* No framing discriminator is defined for arbitrary opaque auxC tails.
      * Recognize ONLY the complete observed HEVC-alpha producer byte shape;
      * nonmatches are not errors and are never passed to the AU165 parser. */
-    if (aux->type != X9_HEIF_AUXILIARY_HEVC_ALPHA || aux->subtype.bytes < 13 ||
+    if (aux->type != PLJ110_HEIF_AUXILIARY_HEVC_ALPHA || aux->subtype.bytes < 13 ||
         aux->subtype.bytes-4 > UINT32_MAX) return;
     struct cursor c = { d->data, aux->subtype.offset,
         aux->subtype.offset+aux->subtype.bytes };
@@ -545,14 +545,14 @@ static void auxiliary_envelope_observe(const struct x9_heif_document *d,
         if (value != 255) { terminated = 1; break; }
     }
     if (!terminated || !payload_bytes || payload_bytes != c.end-c.at) return;
-    aux->envelope = (struct x9_heif_auxiliary_envelope) {
+    aux->envelope = (struct plj110_heif_auxiliary_envelope) {
         .recognized = 1, .outer_bytes = outer,
         .nal = { aux->subtype.offset+8, inner },
         .payload = { c.at, payload_bytes }
     };
 }
-static int property_parse(const struct x9_heif_document *d,
-    const struct x9_heif_property *p, struct x9_heif_image *out, uint32_t *seen)
+static int property_parse(const struct plj110_heif_document *d,
+    const struct plj110_heif_property *p, struct plj110_heif_image *out, uint32_t *seen)
 {
     struct cursor c = {d->data,p->payload.offset,p->payload.offset+p->payload.bytes};
     uint32_t version = 0, flags = 0, bit = 0;
@@ -611,7 +611,7 @@ static int property_parse(const struct x9_heif_document *d,
                 memchr(d->data+c.at,0,(size_t)(c.end-c.at));
             if (!zero || zero == d->data+c.at) e = EBADMSG;
             else {
-                struct x9_heif_auxiliary_info *aux = &out->auxiliary;
+                struct plj110_heif_auxiliary_info *aux = &out->auxiliary;
                 aux->present = 1;
                 aux->urn.offset = c.at; aux->urn.bytes = (uint64_t)(zero-(d->data+c.at));
                 aux->subtype.offset = (uint64_t)(zero-d->data)+1;
@@ -622,9 +622,9 @@ static int property_parse(const struct x9_heif_document *d,
                 static const char hevc[] = "urn:mpeg:hevc:2015:auxid:1";
                 static const char miaf[] = "urn:mpeg:mpegB:cicp:systems:auxiliary:alpha";
                 if (aux->urn.bytes == sizeof(hevc)-1 && !memcmp(d->data+c.at,hevc,sizeof(hevc)-1))
-                    aux->type = X9_HEIF_AUXILIARY_HEVC_ALPHA;
+                    aux->type = PLJ110_HEIF_AUXILIARY_HEVC_ALPHA;
                 else if (aux->urn.bytes == sizeof(miaf)-1 && !memcmp(d->data+c.at,miaf,sizeof(miaf)-1))
-                    aux->type = X9_HEIF_AUXILIARY_MIAF_ALPHA;
+                    aux->type = PLJ110_HEIF_AUXILIARY_MIAF_ALPHA;
                 auxiliary_envelope_observe(d,aux);
             }
         }
@@ -664,7 +664,7 @@ static int property_parse(const struct x9_heif_document *d,
     if (!e) *seen |= bit;
     return e;
 }
-int x9_heif_premultiplied_reference(const struct x9_heif_document *d, uint32_t item,
+int plj110_heif_premultiplied_reference(const struct plj110_heif_document *d, uint32_t item,
     uint32_t index, uint32_t *id)
 {
     if (!id) return EINVAL;
@@ -679,7 +679,7 @@ int x9_heif_premultiplied_reference(const struct x9_heif_document *d, uint32_t i
     }
     return ENOENT;
 }
-int x9_heif_get_image(const struct x9_heif_document *d, uint32_t id, struct x9_heif_image *out)
+int plj110_heif_get_image(const struct plj110_heif_document *d, uint32_t id, struct plj110_heif_image *out)
 {
     if (!out) return EINVAL;
     memset(out,0,sizeof(*out));
@@ -687,8 +687,8 @@ int x9_heif_get_image(const struct x9_heif_document *d, uint32_t id, struct x9_h
     const struct item *i = item_find(d,id);
     if (!i) return ENOENT;
     if (i->protection || i->data_reference ||
-        (i->type != X9_HEIF_HVC1 && i->type != X9_HEIF_GRID &&
-         i->type != X9_HEIF_IDEN && i->type != X9_HEIF_IOVL)) return ENOTSUP;
+        (i->type != PLJ110_HEIF_HVC1 && i->type != PLJ110_HEIF_GRID &&
+         i->type != PLJ110_HEIF_IDEN && i->type != PLJ110_HEIF_IOVL)) return ENOTSUP;
     out->id = id; out->type = i->type; out->hidden = i->hidden;
     out->location_present = i->location_seen; out->construction_method = i->method;
     uint32_t seen = 0;
@@ -696,35 +696,35 @@ int x9_heif_get_image(const struct x9_heif_document *d, uint32_t id, struct x9_h
     int e = 0;
     for (unsigned n = 0; n < i->association_count && !e; n++) {
         uint32_t association = i->associations[n], index = association & 0x7fffu;
-        struct x9_heif_property p = d->properties[index-1];
+        struct plj110_heif_property p = d->properties[index-1];
         p.essential = !!(association & 0x8000u);
-        if (p.payload.bytes > X9_HEIF_MAX_ITEM_METADATA-metadata_bytes) { e = EMSGSIZE; break; }
+        if (p.payload.bytes > PLJ110_HEIF_MAX_ITEM_METADATA-metadata_bytes) { e = EMSGSIZE; break; }
         metadata_bytes += p.payload.bytes;
         out->properties[out->property_count++] = p;
         e = property_parse(d,&p,out,&seen);
     }
     if (!e && !(seen & 1u)) e = EBADMSG;
-    if (!e && i->type == X9_HEIF_HVC1 && !(seen & 2u)) e = EBADMSG;
-    if (!e && i->type != X9_HEIF_HVC1 && (seen & 2u)) e = EBADMSG;
+    if (!e && i->type == PLJ110_HEIF_HVC1 && !(seen & 2u)) e = EBADMSG;
+    if (!e && i->type != PLJ110_HEIF_HVC1 && (seen & 2u)) e = EBADMSG;
     for (unsigned n = 0; n < d->reference_count && !e; n++) {
         const struct reference *r = &d->references[n];
         if (r->from != id) continue;
         if (r->type == T('a','u','x','l') && !out->auxiliary.present) { e = EBADMSG; break; }
         if (r->type == T('p','r','e','m')) out->premultiplied_reference_count++;
         if (r->type != T('d','i','m','g')) continue;
-        if (out->derived_count == X9_HEIF_MAX_ITEMS) e = ENOSPC;
+        if (out->derived_count == PLJ110_HEIF_MAX_ITEMS) e = ENOSPC;
         else out->derived[out->derived_count++] = r->to;
     }
-    if (!e && i->type == X9_HEIF_HVC1 && out->derived_count) e = EBADMSG;
-    if (!e && i->type == X9_HEIF_IDEN && out->derived_count != 1) e = EBADMSG;
-    if (!e && i->type != X9_HEIF_IDEN) {
+    if (!e && i->type == PLJ110_HEIF_HVC1 && out->derived_count) e = EBADMSG;
+    if (!e && i->type == PLJ110_HEIF_IDEN && out->derived_count != 1) e = EBADMSG;
+    if (!e && i->type != PLJ110_HEIF_IDEN) {
         size_t bytes = 0;
-        e = x9_heif_read_item(d,id,NULL,0,&bytes);
+        e = plj110_heif_read_item(d,id,NULL,0,&bytes);
         out->item_bytes = bytes;
     }
-    if (!e && i->type == X9_HEIF_GRID) {
+    if (!e && i->type == PLJ110_HEIF_GRID) {
         uint8_t raw[12]; size_t bytes = 0;
-        e = x9_heif_read_item(d,id,raw,sizeof(raw),&bytes);
+        e = plj110_heif_read_item(d,id,raw,sizeof(raw),&bytes);
         if (!e && (bytes < 4 || raw[0] || (raw[1] & ~1u))) e = EBADMSG;
         if (!e) {
             struct cursor c = {raw,4,bytes}; uint32_t width = 0, height = 0;
@@ -736,9 +736,9 @@ int x9_heif_get_image(const struct x9_heif_document *d, uint32_t id, struct x9_h
                 out->rows*out->columns != out->derived_count)) e = EBADMSG;
         }
     }
-    if (!e && i->type == X9_HEIF_IOVL) {
-        uint8_t raw[18 + 8*X9_HEIF_MAX_ITEMS]; size_t bytes = 0;
-        e = x9_heif_read_item(d,id,raw,sizeof(raw),&bytes);
+    if (!e && i->type == PLJ110_HEIF_IOVL) {
+        uint8_t raw[18 + 8*PLJ110_HEIF_MAX_ITEMS]; size_t bytes = 0;
+        e = plj110_heif_read_item(d,id,raw,sizeof(raw),&bytes);
         if (!e && (bytes < 14 || raw[0] || (raw[1] & ~1u) || !out->derived_count)) e = EBADMSG;
         if (!e) {
             unsigned size = raw[1] & 1u ? 4u : 2u;
@@ -763,7 +763,7 @@ int x9_heif_get_image(const struct x9_heif_document *d, uint32_t id, struct x9_h
     if (e) memset(out,0,sizeof(*out));
     return e;
 }
-int x9_heif_auxiliary(const struct x9_heif_document *d, uint32_t master,
+int plj110_heif_auxiliary(const struct plj110_heif_document *d, uint32_t master,
     uint32_t index, uint32_t *id)
 {
     if (!id) return EINVAL;
@@ -781,7 +781,7 @@ int x9_heif_auxiliary(const struct x9_heif_document *d, uint32_t master,
     }
     return ENOENT;
 }
-int x9_heif_auxiliary_reference(const struct x9_heif_document *d, uint32_t source,
+int plj110_heif_auxiliary_reference(const struct plj110_heif_document *d, uint32_t source,
     uint32_t index, uint32_t *id)
 {
     if (!id) return EINVAL;
@@ -796,22 +796,22 @@ int x9_heif_auxiliary_reference(const struct x9_heif_document *d, uint32_t sourc
     }
     return ENOENT;
 }
-int x9_heif_resolve_alpha_association(const struct x9_heif_document *d, uint32_t master,
-    struct x9_heif_alpha_association *out)
+int plj110_heif_resolve_alpha_association(const struct plj110_heif_document *d, uint32_t master,
+    struct plj110_heif_alpha_association *out)
 {
     if (!out) return EINVAL;
     memset(out,0,sizeof(*out));
     if (!d || !item_find(d,master)) return EINVAL;
-    struct x9_heif_alpha_association result = { .master_id = master };
-    struct x9_heif_image *image = calloc(1,sizeof(*image));
+    struct plj110_heif_alpha_association result = { .master_id = master };
+    struct plj110_heif_image *image = calloc(1,sizeof(*image));
     if (!image) return ENOMEM;
     int e = 0;
-    for (unsigned n = 0; n < X9_HEIF_MAX_ITEMS && !e; n++) {
+    for (unsigned n = 0; n < PLJ110_HEIF_MAX_ITEMS && !e; n++) {
         uint32_t source = 0;
-        e = x9_heif_auxiliary(d,master,n,&source);
+        e = plj110_heif_auxiliary(d,master,n,&source);
         if (e == ENOENT) { e = 0; break; }
         if (!e && source == master) e = ELOOP;
-        if (!e) e = x9_heif_get_image(d,source,image);
+        if (!e) e = plj110_heif_get_image(d,source,image);
         if (!e && !image->auxiliary.present) e = EBADMSG;
         unsigned matches = 0;
         for (unsigned k = 0; k < d->reference_count && !e; k++) {
@@ -819,7 +819,7 @@ int x9_heif_resolve_alpha_association(const struct x9_heif_document *d, uint32_t
             if (r->type == T('a','u','x','l') && r->from == source && r->to == master) matches++;
         }
         if (!e && matches != 1) e = ENOTSUP; /* inverse enumeration does fold duplicates */
-        if (!e && image->auxiliary.type != X9_HEIF_AUXILIARY_UNKNOWN) {
+        if (!e && image->auxiliary.type != PLJ110_HEIF_AUXILIARY_UNKNOWN) {
             if (result.alpha_id) e = ENOTSUP;
             else { result.alpha_id = source; result.auxiliary = image->auxiliary; }
         }

@@ -355,17 +355,17 @@ newMTL4CommandQueue	nativemetal	honest-no	P1	no	unverified	unsupported list: rep
 newCommandAllocator	nativemetal	honest-no	P1	no	unverified	unsupported list: reports NO / nil + NSError
 newDynamicLibrary:error:	nativemetal	holder	P6	yes	unverified	library object holder; supportsDynamicLibraries=NO
 newDynamicLibraryWithURL:error:	nativemetal	holder	P6	yes	unverified	library object holder; supportsDynamicLibraries=NO
-newArgumentEncoderWithBufferBinding:	x9-only	real	P6	yes	unverified	
-newRenderPipelineStateWithTileDescriptor:options:reflection:error:	x9-only	real	P4	yes	unverified	
-newRenderPipelineStateWithTileDescriptor:options:completionHandler:	x9-only	real	P4	yes	unverified	
-newRenderPipelineStateWithMeshDescriptor:options:reflection:error:	x9-only	real	P4	yes	unverified	
-newRenderPipelineStateWithMeshDescriptor:options:completionHandler:	x9-only	real	P4	yes	unverified	
-newSharedTextureWithDescriptor:	x9-only	real	P2	yes	unverified	
-newSharedTextureWithHandle:	x9-only	real	P2	yes	unverified	
-newTextureLayoutWithDescriptor:isHeapOrBufferBacked:	x9-only	real	P2	yes	unverified	
-sparseTileSizeInBytes	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
-counterSets	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
-newCounterSampleBufferWithDescriptor:error:	x9-only	honest-no	P1	yes	unverified	implemented: reports NO
-supportsYCBCRFormats12	x9-only	real	P1	yes	unverified	capability answer
-supportsYCBCRPackedFormats12	x9-only	real	P1	yes	unverified	capability answer
-targetDeviceArchitecture	x9-only	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value
+newArgumentEncoderWithBufferBinding:	plj110-only	real	P6	yes	unverified	
+newRenderPipelineStateWithTileDescriptor:options:reflection:error:	plj110-only	real	P4	yes	unverified	
+newRenderPipelineStateWithTileDescriptor:options:completionHandler:	plj110-only	real	P4	yes	unverified	
+newRenderPipelineStateWithMeshDescriptor:options:reflection:error:	plj110-only	real	P4	yes	unverified	
+newRenderPipelineStateWithMeshDescriptor:options:completionHandler:	plj110-only	real	P4	yes	unverified	
+newSharedTextureWithDescriptor:	plj110-only	real	P2	yes	unverified	
+newSharedTextureWithHandle:	plj110-only	real	P2	yes	unverified	
+newTextureLayoutWithDescriptor:isHeapOrBufferBacked:	plj110-only	real	P2	yes	unverified	
+sparseTileSizeInBytes	plj110-only	honest-no	P1	yes	unverified	implemented: reports NO
+counterSets	plj110-only	honest-no	P1	yes	unverified	implemented: reports NO
+newCounterSampleBufferWithDescriptor:error:	plj110-only	honest-no	P1	yes	unverified	implemented: reports NO
+supportsYCBCRFormats12	plj110-only	real	P1	yes	unverified	capability answer
+supportsYCBCRPackedFormats12	plj110-only	real	P1	yes	unverified	capability answer
+targetDeviceArchitecture	plj110-only	holder	P1	yes	unverified	device SPI: inherited _MTLDevice answer or recorded value

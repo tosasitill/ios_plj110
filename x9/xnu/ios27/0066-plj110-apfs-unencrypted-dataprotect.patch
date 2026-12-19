@@ -1,0 +1,240 @@
+--- a/bsd/vfs/kpi_vfs.c
++++ b/bsd/vfs/kpi_vfs.c
+@@ -122,6 +122,25 @@
+ #include <mach/task.h>
+ 
+ #include <vm/vm_memory_entry_xnu.h>
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++#include <sys/content_protection.h>
++#include <sys/cprotect.h>
++extern int plj110_early_is(void);
++
++static bool
++plj110_apfs_unencrypted_vnode(vnode_t vp)
++{
++	if (!plj110_early_is() || vp == NULLVP) {
++		return false;
++	}
++	mount_t mp = vnode_mount(vp);
++	if (mp == NULL) {
++		return false;
++	}
++	return (vfs_flags(mp) & MNT_CPROTECT) == 0 &&
++	       strcmp(vfs_statfs(mp)->f_fstypename, "apfs") == 0;
++}
++#endif
+ 
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+@@ -3655,6 +3674,28 @@ VNOP_COMPOUND_OPEN(vnode_t dvp, vnode_t *vpp, struct nameidata *ndp, int32_t fla
+ 		panic("Don't want create, but have a vap?");
+ 	}
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	bool plj110_dp_strip = false;
++	if (want_create && vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(dvp)) {
++		uint32_t dp_class = vap->va_dataprotect_class;
++		if (dp_class != (uint32_t)PROTECTION_CLASS_DEFAULT &&
++		    dp_class != PROTECTION_CLASS_DIR_NONE &&
++		    cp_is_valid_class(0, (int32_t)dp_class) == 0) {
++			return EINVAL;
++		}
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		plj110_dp_strip = true;
++	}
++#endif
+ 	_err = (*dvp->v_op[vnop_compound_open_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	if (plj110_dp_strip) {
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		if (_err == 0) {
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
++	}
++#endif
+ 	if (want_create) {
+ 		if (_err == 0 && *vpp) {
+@@ -3719,6 +3760,28 @@ VNOP_CREATE(vnode_t dvp, vnode_t * vpp, struct componentname * cnp, struct vnode
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	bool plj110_dp_strip = false;
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(dvp)) {
++		uint32_t dp_class = vap->va_dataprotect_class;
++		if (dp_class != (uint32_t)PROTECTION_CLASS_DEFAULT &&
++		    dp_class != PROTECTION_CLASS_DIR_NONE &&
++		    cp_is_valid_class(0, (int32_t)dp_class) == 0) {
++			return EINVAL;
++		}
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		plj110_dp_strip = true;
++	}
++#endif
+ 	_err = (*dvp->v_op[vnop_create_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	if (plj110_dp_strip) {
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		if (_err == 0) {
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
++	}
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(create, vnode_t, *vpp);
+@@ -3924,6 +3987,14 @@ VNOP_GETATTR(vnode_t vp, struct vnode_attr * vap, vfs_context_t ctx)
+ 	a.a_context = ctx;
+ 
+ 	_err = (*vp->v_op[vnop_getattr_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	if (_err == 0 && vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(vp) &&
++	    (!VATTR_IS_SUPPORTED(vap, va_dataprotect_class) ||
++	     vap->va_dataprotect_class == PROTECTION_CLASS_DIR_NONE)) {
++		VATTR_RETURN(vap, va_dataprotect_class, PROTECTION_CLASS_D);
++	}
++#endif
+ 	DTRACE_FSINFO(getattr, vnode_t, vp);
+ 
+ 	return _err;
+@@ -3953,7 +4024,33 @@ VNOP_SETATTR(vnode_t vp, struct vnode_attr * vap, vfs_context_t ctx)
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
+-	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	bool plj110_dp_strip = false;
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(vp)) {
++		if (vfs_isrdonly(vnode_mount(vp))) {
++			return EROFS;
++		}
++		if (cp_is_valid_class(vnode_isdir(vp), (int32_t)vap->va_dataprotect_class) == 0) {
++			return EINVAL;
++		}
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		plj110_dp_strip = true;
++	}
++	if (plj110_dp_strip && vap->va_active == 0) {
++		_err = 0;
++	} else {
++		_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
++	}
++	if (plj110_dp_strip) {
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		if (_err == 0) {
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
++	}
++#else
++	_err = (*vp->v_op[vnop_setattr_desc.vdesc_offset])(&a);
++#endif
+ 	DTRACE_FSINFO(setattr, vnode_t, vp);
+ 
+ #if CONFIG_APPLEDOUBLE
+@@ -5134,6 +5231,28 @@ VNOP_MKDIR(struct vnode *dvp, struct vnode **vpp, struct componentname *cnp,
+ 	a.a_vap = vap;
+ 	a.a_context = ctx;
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	bool plj110_dp_strip = false;
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(dvp)) {
++		uint32_t dp_class = vap->va_dataprotect_class;
++		if (dp_class != (uint32_t)PROTECTION_CLASS_DEFAULT &&
++		    dp_class != PROTECTION_CLASS_DIR_NONE &&
++		    cp_is_valid_class(1, (int32_t)dp_class) == 0) {
++			return EINVAL;
++		}
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		plj110_dp_strip = true;
++	}
++#endif
+ 	_err = (*dvp->v_op[vnop_mkdir_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	if (plj110_dp_strip) {
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		if (_err == 0) {
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
++	}
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(mkdir, vnode_t, *vpp);
+@@ -5171,6 +5290,28 @@ VNOP_COMPOUND_MKDIR(struct vnode *dvp, struct vnode **vpp, struct nameidata *ndp
+ #endif /* 0 */
+ 	a.a_reserved = NULL;
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	bool plj110_dp_strip = false;
++	if (vap != NULL && VATTR_IS_ACTIVE(vap, va_dataprotect_class) &&
++	    plj110_apfs_unencrypted_vnode(dvp)) {
++		uint32_t dp_class = vap->va_dataprotect_class;
++		if (dp_class != (uint32_t)PROTECTION_CLASS_DEFAULT &&
++		    dp_class != PROTECTION_CLASS_DIR_NONE &&
++		    cp_is_valid_class(1, (int32_t)dp_class) == 0) {
++			return EINVAL;
++		}
++		VATTR_CLEAR_ACTIVE(vap, va_dataprotect_class);
++		plj110_dp_strip = true;
++	}
++#endif
+ 	_err = (*dvp->v_op[vnop_compound_mkdir_desc.vdesc_offset])(&a);
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++	if (plj110_dp_strip) {
++		VATTR_SET_ACTIVE(vap, va_dataprotect_class);
++		if (_err == 0) {
++			VATTR_SET_SUPPORTED(vap, va_dataprotect_class);
++		}
++	}
++#endif
+ 	if (_err == 0 && *vpp) {
+ 		DTRACE_FSINFO(compound_mkdir, vnode_t, *vpp);
+--- a/bsd/vfs/vfs_attrlist.c
++++ b/bsd/vfs/vfs_attrlist.c
+@@ -57,6 +57,24 @@
+ #if CONFIG_MACF
+ #include <security/mac_framework.h>
+ #endif
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++#include <sys/content_protection.h>
++extern int plj110_early_is(void);
++
++static bool
++plj110_attrlist_apfs_unencrypted(vnode_t vp)
++{
++	if (!plj110_early_is() || vp == NULLVP) {
++		return false;
++	}
++	mount_t mp = vnode_mount(vp);
++	if (mp == NULL) {
++		return false;
++	}
++	return (vfs_flags(mp) & MNT_CPROTECT) == 0 &&
++	       strcmp(vfs_statfs(mp)->f_fstypename, "apfs") == 0;
++}
++#endif
+ 
+ #define ATTR_TIME_SIZE  -1
+ 
+@@ -2142,6 +2160,17 @@ attr_pack_common(struct vnode *vp, struct attrlist *alp, struct _attrlist_buf *a
+ 		if (VATTR_IS_SUPPORTED(vap, va_dataprotect_class)) {
+-			ATTR_PACK4((*abp), vap->va_dataprotect_class);
++			uint32_t dp_class = vap->va_dataprotect_class;
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++			if (dp_class == PROTECTION_CLASS_DIR_NONE && plj110_attrlist_apfs_unencrypted(vp)) {
++				dp_class = PROTECTION_CLASS_D;
++			}
++#endif
++			ATTR_PACK4((*abp), dp_class);
+ 			abp->actual.commonattr |= ATTR_CMN_DATA_PROTECT_FLAGS;
++#if defined(ARM64_BOARD_CONFIG_PLJ110) && CONFIG_PROTECT
++		} else if (plj110_attrlist_apfs_unencrypted(vp)) {
++			ATTR_PACK4((*abp), PROTECTION_CLASS_D);
++			abp->actual.commonattr |= ATTR_CMN_DATA_PROTECT_FLAGS;
++#endif
+ 		} else if (!return_valid || pack_invalid) {
+ 			ATTR_PACK4((*abp), 0);
+ 		}

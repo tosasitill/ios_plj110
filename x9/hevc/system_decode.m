@@ -26,17 +26,17 @@ static CGImageRef copy_primary_and_release(CGImageSourceRef src, size_t maxEdge)
     return image;
 }
 
-CGImageRef X9SystemCopyHEIFPreview(CFURLRef file, size_t maxEdge)
+CGImageRef PLJ110SystemCopyHEIFPreview(CFURLRef file, size_t maxEdge)
 {
     if (!file || ![(__bridge NSURL *)file isFileURL] ||
-        !maxEdge || maxEdge > X9_HEVC_MAX_DIM) return NULL;
+        !maxEdge || maxEdge > PLJ110_HEVC_MAX_DIM) return NULL;
     return copy_primary_and_release(CGImageSourceCreateWithURL(file,NULL),maxEdge);
 }
 
-CGImageRef X9SystemCopyHEIFDataPreview(CFDataRef data, size_t maxEdge)
+CGImageRef PLJ110SystemCopyHEIFDataPreview(CFDataRef data, size_t maxEdge)
 {
-    if (!data || !CFDataGetLength(data) || CFDataGetLength(data) > X9_HEIF_MAX_FILE ||
-        !maxEdge || maxEdge > X9_HEVC_MAX_DIM) return NULL;
+    if (!data || !CFDataGetLength(data) || CFDataGetLength(data) > PLJ110_HEIF_MAX_FILE ||
+        !maxEdge || maxEdge > PLJ110_HEVC_MAX_DIM) return NULL;
     return copy_primary_and_release(CGImageSourceCreateWithData(data,NULL),maxEdge);
 }
 
@@ -45,11 +45,11 @@ static bool supported(CMVideoFormatDescriptionRef format)
     if (!format || CMFormatDescriptionGetMediaType(format) != kCMMediaType_Video ||
         CMFormatDescriptionGetMediaSubType(format) != kCMVideoCodecType_HEVC) return false;
     CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(format);
-    return size.width > 0 && size.height > 0 && (uint32_t)size.width <= X9_HEVC_MAX_DIM &&
-           (uint32_t)size.height <= X9_HEVC_MAX_DIM;
+    return size.width > 0 && size.height > 0 && (uint32_t)size.width <= PLJ110_HEVC_MAX_DIM &&
+           (uint32_t)size.height <= PLJ110_HEVC_MAX_DIM;
 }
 
-OSStatus X9SystemCreateHEVC(CMVideoFormatDescriptionRef format, bool softwareOnly,
+OSStatus PLJ110SystemCreateHEVC(CMVideoFormatDescriptionRef format, bool softwareOnly,
     VTDecompressionSessionRef *out)
 {
     if (!out) return kVTParameterErr;
@@ -67,7 +67,7 @@ OSStatus X9SystemCreateHEVC(CMVideoFormatDescriptionRef format, bool softwareOnl
         (__bridge CFDictionaryRef)attributes,NULL,out);
 }
 
-OSStatus X9SystemCopyHEVCFrame(VTDecompressionSessionRef decoder,
+OSStatus PLJ110SystemCopyHEVCFrame(VTDecompressionSessionRef decoder,
     CMSampleBufferRef sample, CVPixelBufferRef *out)
 {
     if (!out) return kVTParameterErr;

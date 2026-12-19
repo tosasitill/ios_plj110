@@ -78,14 +78,14 @@
 
 #include <miscfs/bindfs/bindfs.h>
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-/* UniXNU ae687009 boot overlay exception, narrowed for X9: only the actual
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+/* UniXNU ae687009 boot overlay exception, narrowed for PLJ110: only the actual
  * pre-exec PID1 mount caller and its fixed verified Mav17/microphone source are accepted.
  * No global entitlement bypass or ownership/ABI changes to other bind mounts. */
-extern int sweet_x9_baseband_boot_mount_allowed(const char *source);
-extern int sweet_x9_microphone_boot_mount_allowed(const char *source);
-extern int sweet_x9_haptic_boot_mount_allowed(const char *source);
-extern int sweet_x9_speaker_boot_mount_allowed(const char *source);
+extern int plj110_baseband_boot_mount_allowed(const char *source);
+extern int plj110_microphone_boot_mount_allowed(const char *source);
+extern int plj110_haptic_boot_mount_allowed(const char *source);
+extern int plj110_speaker_boot_mount_allowed(const char *source);
 #endif
 
 #define BINDFS_ENTITLEMENT "com.apple.private.bindfs-allow"
@@ -168,11 +168,11 @@ bindfs_mount(struct mount * mp, __unused vnode_t devvp, user_addr_t user_data, v
 
 	/* Check the source after copyinstr, before acquiring or mutating vnodes. */
 	if (!IOCurrentTaskHasEntitlement(BINDFS_ENTITLEMENT)
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	    && !sweet_x9_baseband_boot_mount_allowed(data)
-	    && !sweet_x9_microphone_boot_mount_allowed(data)
-	    && !sweet_x9_haptic_boot_mount_allowed(data)
-	    && !sweet_x9_speaker_boot_mount_allowed(data)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	    && !plj110_baseband_boot_mount_allowed(data)
+	    && !plj110_microphone_boot_mount_allowed(data)
+	    && !plj110_haptic_boot_mount_allowed(data)
+	    && !plj110_speaker_boot_mount_allowed(data)
 #endif
 	    ) {
 		error = EPERM;

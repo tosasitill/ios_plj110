@@ -3,8 +3,8 @@
  * No hardware access, allocation, memif enable or drain declaration.
  * Fields come from the shared audio fdt_collect table (audio_fdt.h). */
 #include "audio_fdt.h"
-#include "../kernel/src/bsd/dev/x9_mic_dma_handoff.h"
-_Static_assert(sizeof(struct x9_mic_dma_handoff)==X9_MIC_DMA_HANDOFF_BYTES,"microphone DMA handoff ABI");
+#include "../kernel/src/bsd/dev/plj110_mic_dma_handoff.h"
+_Static_assert(sizeof(struct plj110_mic_dma_handoff)==PLJ110_MIC_DMA_HANDOFF_BYTES,"microphone DMA handoff ABI");
 
 static uint32_t be32(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
@@ -58,7 +58,7 @@ static int qualify(const struct audio_fdt *a)
 int mic_dma_qualify(const struct audio_fdt *a,uint8_t *p)
 {
  if(!qualify(a))return 0;
- put32(p,1);put32(p+4,X9_MIC_DMA_HANDOFF_FLAGS);
+ put32(p,1);put32(p+4,PLJ110_MIC_DMA_HANDOFF_FLAGS);
  put64(p+8,0);put64(p+16,0);put64(p+24,0x1000000000ULL);
  put64(p+32,0x1a110000);put64(p+40,0x10000);
  return 1;

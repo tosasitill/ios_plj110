@@ -12,7 +12,7 @@
 # seed / seed-system); only ONE bulk transfer crosses USB:
 #
 #   img=x9/out/apfs-full-system-r1/container.img
-#   dir=/data/local/tmp/x9-ios-pan92-20261027-1215     # parent of the root image
+#   dir=/data/local/tmp/plj110-ios-pan92-20261027-1215     # parent of the root image
 #   gzip -1 -c "$img" > "$img.gz"                      # zeros/free space compress away
 #   adb push "$img.gz" "$dir/apfs-incoming.img.gz"
 #   adb push x9/tools/apfs_device_install.sh "$dir/"

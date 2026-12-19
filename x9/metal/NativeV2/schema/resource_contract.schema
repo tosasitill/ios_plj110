@@ -1,14 +1,14 @@
 {
-  "schema": "x9nm-contract/v1",
+  "schema": "plj110nm-contract/v1",
   "endianness": "little",
   "name": "resource_contract",
   "abi_major": 0,
   "abi_minor": 1,
   "contract_ref": "Resource identity, GPU address generation and CPU/GPU visibility on the non-coherent MT6993 Mali (CSF).",
   "invariants": [
-    "Resources cross the ObjC++/Rust/kernel boundaries only as non-zero X9nmResourceToken(id, generation); raw CPU pointers stay inside the owning layer.",
+    "Resources cross the ObjC++/Rust/kernel boundaries only as non-zero PLJ110NmResourceToken(id, generation); raw CPU pointers stay inside the owning layer.",
     "Every GPU VA is paired with address_space_generation; a stale generation is refused after any AS teardown or remap.",
-    "MT6993 GPU access is not IO-coherent (hardware fact). Visibility is explicit: the planner records X9nmPhysRange entries per batch and only those ranges are cleaned/invalidated.",
+    "MT6993 GPU access is not IO-coherent (hardware fact). Visibility is explicit: the planner records PLJ110NmPhysRange entries per batch and only those ranges are cleaned/invalidated.",
     "pixel_format carries the raw MTLPixelFormat value; no private remapping table exists.",
     "Only LINEAR BGRA8 or an AFBC layout that QueryCaps2 reports as scan-out capable may carry SCANOUT_COMPATIBLE.",
     "Zero implicit padding across C11/C++ and Rust #[repr(C)] bindings."
@@ -26,7 +26,7 @@
     "LK_FB_STRIDE_BYTES": 5120
   },
   "enums": {
-    "X9nmBackendKind": {
+    "PLJ110NmBackendKind": {
       "repr": "u32",
       "values": {
         "INVALID": 0,
@@ -35,7 +35,7 @@
         "HOST_MOCK": 255
       }
     },
-    "X9nmResourceKind": {
+    "PLJ110NmResourceKind": {
       "repr": "u16",
       "values": {
         "INVALID": 0,
@@ -53,7 +53,7 @@
         "TRANSIENT_SLAB": 12
       }
     },
-    "X9nmImageLayout": {
+    "PLJ110NmImageLayout": {
       "repr": "u16",
       "values": {
         "LINEAR": 0,
@@ -62,7 +62,7 @@
         "AFBC_SCANOUT": 3
       }
     },
-    "X9nmCoherencyMode": {
+    "PLJ110NmCoherencyMode": {
       "repr": "u32",
       "values": {
         "INVALID": 0,
@@ -71,7 +71,7 @@
         "WRITE_COMBINED": 3
       }
     },
-    "X9nmAccess": {
+    "PLJ110NmAccess": {
       "repr": "u32",
       "bitflags": {
         "READ": 1,
@@ -79,7 +79,7 @@
         "EXECUTE": 4
       }
     },
-    "X9nmVisibilityFlags": {
+    "PLJ110NmVisibilityFlags": {
       "repr": "u32",
       "bitflags": {
         "CLEAN_BEFORE_GPU": 1,
@@ -91,7 +91,7 @@
         "SEED_TRACKED": 64
       }
     },
-    "X9nmRangeOp": {
+    "PLJ110NmRangeOp": {
       "repr": "u32",
       "values": {
         "NONE": 0,
@@ -102,7 +102,7 @@
     }
   },
   "structs": {
-    "X9nmResourceToken": {
+    "PLJ110NmResourceToken": {
       "size": 16,
       "align": 8,
       "fields": [
@@ -128,7 +128,7 @@
         }
       ]
     },
-    "X9nmGpuAddress": {
+    "PLJ110NmGpuAddress": {
       "size": 32,
       "align": 8,
       "fields": [
@@ -159,7 +159,7 @@
         }
       ]
     },
-    "X9nmVisibility": {
+    "PLJ110NmVisibility": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -185,23 +185,23 @@
         }
       ]
     },
-    "X9nmResourceDescriptor": {
+    "PLJ110NmResourceDescriptor": {
       "size": 88,
       "align": 8,
       "fields": [
         {
           "name": "token",
-          "type": "X9nmResourceToken",
+          "type": "PLJ110NmResourceToken",
           "offset": 0
         },
         {
           "name": "gpu_addr",
-          "type": "X9nmGpuAddress",
+          "type": "PLJ110NmGpuAddress",
           "offset": 16
         },
         {
           "name": "visibility",
-          "type": "X9nmVisibility",
+          "type": "PLJ110NmVisibility",
           "offset": 48
         },
         {
@@ -241,7 +241,7 @@
         }
       ]
     },
-    "X9nmPhysRange": {
+    "PLJ110NmPhysRange": {
       "size": 24,
       "align": 8,
       "fields": [

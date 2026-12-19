@@ -1,15 +1,15 @@
-/* Included by sweet_x9_vdec.c: clone-fd ownership and native codec session
+/* Included by plj110_vdec.c: clone-fd ownership and native codec session
  * orchestration. No MMIO, firmware boot, reference decoding or software DPB. */
 #define VDEC_OPEN_FILES 64u
 struct host_session {
     dev_t dev;
     int opened, draining, held, peek_ready;
-    uint64_t id, generation, tokens[X9_VDEC_MAX_PENDING], held_token;
+    uint64_t id, generation, tokens[PLJ110_VDEC_MAX_PENDING], held_token;
     uint32_t pending, config_bytes, held_flags;
     uint8_t *config_data;
-    struct x9_hevc_config config;
+    struct plj110_hevc_config config;
     void *native;
-    struct x9_vdec_frame frame;
+    struct plj110_vdec_frame frame;
 };
 static struct host_session host_sessions[VDEC_OPEN_FILES];
 static uint32_t next_minor;
@@ -54,16 +54,16 @@ static void session_fault(int e)
         /* destroy owns cancellation/quarantine. No physical reset here. */
     }
 }
-static int session_create(struct host_session *s, struct x9_vdec_session *r)
+static int session_create(struct host_session *s, struct plj110_vdec_session *r)
 {
-    if (r->version != X9_VDEC_VERSION || r->session ||
-        !span(r->config_address, r->config_bytes) || r->config_bytes > X9_HEVC_MAX_CONFIG) return EINVAL;
+    if (r->version != PLJ110_VDEC_VERSION || r->session ||
+        !span(r->config_address, r->config_bytes) || r->config_bytes > PLJ110_HEVC_MAX_CONFIG) return EINVAL;
     if (s->native) return EBUSY;
     if (!status.ready || !platform.sessions) return ENXIO;
     if (r->generation != status.generation) return ESTALE;
     unsigned active = 0;
     for (unsigned i = 0; i < VDEC_OPEN_FILES; i++) active += host_sessions[i].native != NULL;
-    if (active >= X9_VDEC_MAX_SESSIONS) return EBUSY;
+    if (active >= PLJ110_VDEC_MAX_SESSIONS) return EBUSY;
     int e = 0;
     uint8_t *bs = NULL;
     size_t bs_bytes = 0;
@@ -71,16 +71,16 @@ static int session_create(struct host_session *s, struct x9_vdec_session *r)
     s->config_data = kalloc_data(s->config_bytes, Z_WAITOK);
     if (!s->config_data) { e = ENOMEM; goto done; }
     e = copyin((user_addr_t)r->config_address, s->config_data, s->config_bytes);
-    if (!e) e = x9_hevc_config_parse(s->config_data, s->config_bytes, &s->config);
+    if (!e) e = plj110_hevc_config_parse(s->config_data, s->config_bytes, &s->config);
     if (e) goto done;
     if (!(status.profiles & (1u << s->config.decoder_profile)) ||
         s->config.coded_width > status.max_width || s->config.coded_height > status.max_height ||
         s->config.max_dpb > session_ops.max_pending) { e = ENOTSUP; goto done; }
-    e = x9_hevc_parameter_sets_annexb(&s->config, s->config_data, NULL, 0, &bs_bytes);
+    e = plj110_hevc_parameter_sets_annexb(&s->config, s->config_data, NULL, 0, &bs_bytes);
     if (e) goto done;
     bs = kalloc_data(bs_bytes, Z_WAITOK);
     if (!bs) { e = ENOMEM; goto done; }
-    e = x9_hevc_parameter_sets_annexb(&s->config, s->config_data, bs, bs_bytes, &bs_bytes);
+    e = plj110_hevc_parameter_sets_annexb(&s->config, s->config_data, bs, bs_bytes, &bs_bytes);
     if (!e) e = session_ops.create(&s->config, bs, (uint32_t)bs_bytes, 5000, &s->native);
     if (!e && !s->native) e = EIO;
     if (!e) {
@@ -92,10 +92,10 @@ done:
     if (e) { session_fault(e); session_clear(s); }
     return e;
 }
-static int session_submit(struct host_session *s, const struct x9_vdec_submit *r)
+static int session_submit(struct host_session *s, const struct plj110_vdec_submit *r)
 {
-    if (r->version != X9_VDEC_VERSION || !r->token ||
-        !span(r->input_address, r->input_bytes) || r->input_bytes > X9_HEVC_MAX_INPUT) return EINVAL;
+    if (r->version != PLJ110_VDEC_VERSION || !r->token ||
+        !span(r->input_address, r->input_bytes) || r->input_bytes > PLJ110_HEVC_MAX_INPUT) return EINVAL;
     if (s->draining) return EBUSY;
     if (s->pending == session_ops.max_pending) return EAGAIN;
     for (unsigned i = 0; i < s->pending; i++) if (s->tokens[i] == r->token) return EEXIST;
@@ -103,11 +103,11 @@ static int session_submit(struct host_session *s, const struct x9_vdec_submit *r
     size_t bs_bytes = 0;
     int e = input ? 0 : ENOMEM;
     if (!e) e = copyin((user_addr_t)r->input_address, input, r->input_bytes);
-    if (!e) e = x9_hevc_au_annexb(&s->config, s->config_data, input, r->input_bytes, NULL, 0, &bs_bytes);
+    if (!e) e = plj110_hevc_au_annexb(&s->config, s->config_data, input, r->input_bytes, NULL, 0, &bs_bytes);
     if (e) goto done;
     bs = kalloc_data(bs_bytes, Z_WAITOK);
     if (!bs) { e = ENOMEM; goto done; }
-    e = x9_hevc_au_annexb(&s->config, s->config_data, input, r->input_bytes, bs, bs_bytes, &bs_bytes);
+    e = plj110_hevc_au_annexb(&s->config, s->config_data, input, r->input_bytes, bs, bs_bytes, &bs_bytes);
     if (!e) e = session_ops.submit(s->native, &s->config, bs, (uint32_t)bs_bytes, r->token, 5000);
     if (!e) s->tokens[s->pending++] = r->token;
 done:
@@ -123,10 +123,10 @@ static void session_release_output(struct host_session *s, unsigned index)
     s->tokens[index] = s->tokens[--s->pending];
     s->tokens[s->pending] = 0; status.completed++;
 }
-static int session_ack(struct host_session *s, const struct x9_vdec_output_ack *r)
+static int session_ack(struct host_session *s, const struct plj110_vdec_output_ack *r)
 {
     unsigned index = 0;
-    if (r->version != X9_VDEC_VERSION || r->reserved || !r->token || !r->completion)
+    if (r->version != PLJ110_VDEC_VERSION || r->reserved || !r->token || !r->completion)
         return EINVAL;
     /* An ACK cannot release an unobserved/failed payload, a different held
      * output or a token from another session/generation. The common ioctl
@@ -138,13 +138,13 @@ static int session_ack(struct host_session *s, const struct x9_vdec_output_ack *
     session_release_output(s, index);
     return 0;
 }
-static int session_receive(struct host_session *s, struct x9_vdec_output *r, bool peek)
+static int session_receive(struct host_session *s, struct plj110_vdec_output *r, bool peek)
 {
-    struct x9_vdec_output in = { .version = X9_VDEC_VERSION, .deadline_ms = r->deadline_ms,
+    struct plj110_vdec_output in = { .version = PLJ110_VDEC_VERSION, .deadline_ms = r->deadline_ms,
         .generation = r->generation, .session = r->session, .output_address = r->output_address,
         .output_capacity = r->output_capacity };
     if (memcmp(r, &in, sizeof(in)) || r->deadline_ms > 5000 ||
-        !span(r->output_address, r->output_capacity) || r->output_capacity > X9_VDEC_MAX_OUTPUT) return EINVAL;
+        !span(r->output_address, r->output_capacity) || r->output_capacity > PLJ110_VDEC_MAX_OUTPUT) return EINVAL;
     if (!peek && s->peek_ready) return EBUSY;
     uint32_t row = s->config.width * (s->config.bit_depth == 10 ? 2 : 1);
     uint32_t bytes = row * s->config.height * 3 / 2;
@@ -166,8 +166,8 @@ static int session_receive(struct host_session *s, struct x9_vdec_output *r, boo
     unsigned index = 0;
     while (index < s->pending && s->tokens[index] != s->held_token) index++;
     if (index == s->pending || !s->held_token ||
-        (s->held_flags & ~X9_VDEC_OUTPUT_DROPPED) || !s->frame.cookie || !s->frame.completion) return EIO;
-    if (!(s->held_flags & X9_VDEC_OUTPUT_DROPPED)) {
+        (s->held_flags & ~PLJ110_VDEC_OUTPUT_DROPPED) || !s->frame.cookie || !s->frame.completion) return EIO;
+    if (!(s->held_flags & PLJ110_VDEC_OUTPUT_DROPPED)) {
         e = frame_valid(&s->config, &s->frame);
         if (e) return e;
         uint64_t offset = 0;
@@ -196,28 +196,28 @@ static int session_ioctl(dev_t d, u_long cmd, caddr_t data)
     struct host_session *s = session_find(d);
     if (!s) return EBADF;
     int e = 0;
-    if (cmd == X9_VDEC_SESSION_CREATE) e = session_create(s, (struct x9_vdec_session *)data);
+    if (cmd == PLJ110_VDEC_SESSION_CREATE) e = session_create(s, (struct plj110_vdec_session *)data);
     else {
         /* All extension request structures deliberately share this prefix. */
-        struct x9_vdec_session *r = (struct x9_vdec_session *)data;
-        if (r->version != X9_VDEC_VERSION || !s->native || r->session != s->id) return EINVAL;
-        if (cmd == X9_VDEC_SESSION_DESTROY) {
+        struct plj110_vdec_session *r = (struct plj110_vdec_session *)data;
+        if (r->version != PLJ110_VDEC_VERSION || !s->native || r->session != s->id) return EINVAL;
+        if (cmd == PLJ110_VDEC_SESSION_DESTROY) {
             if (r->config_bytes || r->config_address) return EINVAL;
             /* Destroy is valid after generation loss: close must still retire. */
             session_clear(s); return 0;
         }
         if (!status.ready) return ENXIO;
         if (r->generation != status.generation || r->generation != s->generation) return ESTALE;
-        if (cmd == X9_VDEC_SESSION_SUBMIT) {
-            status.requests++; e = session_submit(s, (const struct x9_vdec_submit *)data);
-        } else if (cmd == X9_VDEC_SESSION_RECEIVE || cmd == X9_VDEC_SESSION_PEEK)
-            e = session_receive(s, (struct x9_vdec_output *)data, cmd == X9_VDEC_SESSION_PEEK);
-        else if (cmd == X9_VDEC_SESSION_ACK) {
-            struct x9_vdec_output_ack ack;
+        if (cmd == PLJ110_VDEC_SESSION_SUBMIT) {
+            status.requests++; e = session_submit(s, (const struct plj110_vdec_submit *)data);
+        } else if (cmd == PLJ110_VDEC_SESSION_RECEIVE || cmd == PLJ110_VDEC_SESSION_PEEK)
+            e = session_receive(s, (struct plj110_vdec_output *)data, cmd == PLJ110_VDEC_SESSION_PEEK);
+        else if (cmd == PLJ110_VDEC_SESSION_ACK) {
+            struct plj110_vdec_output_ack ack;
             memcpy(&ack, data, sizeof(ack));
             e = session_ack(s, &ack);
         }
-        else if (cmd == X9_VDEC_SESSION_DRAIN) {
+        else if (cmd == PLJ110_VDEC_SESSION_DRAIN) {
             if (r->config_bytes || r->config_address) return EINVAL;
             if (!s->draining) {
                 e = session_ops.drain(s->native, 5000);

@@ -1393,17 +1393,17 @@ extern void patch_low_glo_vm_page_info(void *, void *, uint32_t);
 unsigned int vm_first_phys_ppnum = 0;
 /* ARM64 encodes PPN as vm_pages[] index + vm_first_phys_ppnum.
  * Keep inert descriptors for holes even though pmap never allocates them. */
-static bool x9_segmented_ram_vm;
-static unsigned x9_unmanaged_pages;
-static void x9_vm_fill_holes(ppnum_t pnum, uint_t *index, uint_t limit) {
+static bool plj110_segmented_ram_vm;
+static unsigned plj110_unmanaged_pages;
+static void plj110_vm_fill_holes(ppnum_t pnum, uint_t *index, uint_t limit) {
  uint64_t target=(uint64_t)pnum-vm_first_phys_ppnum;
- if(target>=limit || target<*index)panic("X9 RAM: vm_pages index outside span");
+ if(target>=limit || target<*index)panic("PLJ110 RAM: vm_pages index outside span");
  while(*index<target) {
   vm_page_t m=&vm_pages[*index];
   bzero(m,sizeof(*m));
   m->vmp_offset=(vm_object_offset_t)-1;
   m->vmp_busy=TRUE; m->vmp_error=TRUE; m->vmp_wire_count=1;
-  ++*index; ++vm_pages_count; ++x9_unmanaged_pages;
+  ++*index; ++vm_pages_count; ++plj110_unmanaged_pages;
  }
 }
 
@@ -1548,12 +1548,12 @@ pmap_startup(
 #endif
 
 #if defined(__arm64__)
-	extern bool x9_ram_is_segmented(void);
-	int x9_ram_mode=x9_ram_is_segmented();   /* pmap's decision, same default */
-	PE_parse_boot_argn("x9_ram_8g",&x9_ram_mode,sizeof(x9_ram_mode));
-	x9_segmented_ram_vm=x9_ram_mode!=0;
+	extern bool plj110_ram_is_segmented(void);
+	int plj110_ram_mode=plj110_ram_is_segmented();   /* pmap's decision, same default */
+	PE_parse_boot_argn("plj110_ram_8g",&plj110_ram_mode,sizeof(plj110_ram_mode));
+	plj110_segmented_ram_vm=plj110_ram_mode!=0;
 	/* All descriptors, including hole placeholders, are initialized now. */
-	if(x9_segmented_ram_vm)delay_above_pnum=PPNUM_MAX;
+	if(plj110_segmented_ram_vm)delay_above_pnum=PPNUM_MAX;
 #endif
 	vm_delayed_count = 0;
 
@@ -1590,7 +1590,7 @@ pmap_startup(
 		}
 #endif
 #if defined(__arm64__)
-		if(x9_segmented_ram_vm)x9_vm_fill_holes(phys_page,&i,npages);
+		if(plj110_segmented_ram_vm)plj110_vm_fill_holes(phys_page,&i,npages);
 #endif
 		++vm_pages_count;
 		vm_page_init(&vm_pages[i], phys_page, FALSE);
@@ -1603,7 +1603,7 @@ pmap_startup(
 	}
 	vm_page_pages = vm_pages_count; /* used to report to user space */
 #if defined(__arm64__)
-	vm_page_pages -= x9_unmanaged_pages;
+	vm_page_pages -= plj110_unmanaged_pages;
 #endif
 
 	if (!vm_himemory_mode) {

@@ -6,8 +6,8 @@
  * A missing/changed contract leaves sensors unavailable, not boot fatal. */
 #include "fdt.h"
 #include "plog.h"
-#include "../kernel/src/bsd/dev/x9_scp_handoff.h"
-_Static_assert(sizeof(struct x9_scp_handoff)==X9_SCP_HANDOFF_BYTES,"SCP handoff ABI");
+#include "../kernel/src/bsd/dev/plj110_scp_handoff.h"
+_Static_assert(sizeof(struct plj110_scp_handoff)==PLJ110_SCP_HANDOFF_BYTES,"SCP handoff ABI");
 static uint32_t be(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint32_t le(const uint8_t *p)
@@ -39,7 +39,7 @@ static int reg(uintptr_t dt,const char *path,const char *name,uint32_t *base,uin
  }
  return (size_t)idx*16==rb && matches==1;
 }
-static int memory(uintptr_t dt,struct x9_scp_handoff *h)
+static int memory(uintptr_t dt,struct plj110_scp_handoff *h)
 {
  const char *scp="/soc/scp@1d000000";
  const char *rmem="/reserved-memory/mblock-45-reserve-memory-scp_share";
@@ -64,15 +64,15 @@ static int memory(uintptr_t dt,struct x9_scp_handoff *h)
     !word(dt,sap,"secure-dump-size",&sap_size)||!sap_size||sap_size>h->reserve_size-h->dump_size)return 0;
  h->dump_size+=sap_size;
  if(!cells(dt,scp,"scp-mem-tbl",&p,&n,3)||be(p)!=0)return 0;
- uint32_t align[X9_SCP_MEM_COUNT]={0},seen=0;
+ uint32_t align[PLJ110_SCP_MEM_COUNT]={0},seen=0;
  for(size_t i=0;i<n;i+=12) {
   uint32_t id=be(p+i),size=be(p+i+4),a=be(p+i+8);
   /* This OPPO source enum has 30 entries; unexpected DT id30 is skipped. */
-  if(id>=X9_SCP_MEM_COUNT) {if(id!=30)return 0;continue;}
+  if(id>=PLJ110_SCP_MEM_COUNT) {if(id!=30)return 0;continue;}
   if((seen&(1u<<id)) || (a && ((a&(a-1))||a>h->reserve_size)))return 0;
   seen|=1u<<id;align[id]=a;h->memory[id].size=i==0?h->dump_size:size;
  }
- for(unsigned id=0;id<X9_SCP_MEM_COUNT;id++) {
+ for(unsigned id=0;id<PLJ110_SCP_MEM_COUNT;id++) {
   uint32_t at=h->allocated_size,a=align[id];
   if(a) {if(a-1>h->reserve_size-at)return 0;at=(at+a-1)&~(a-1);}
   if(at>h->reserve_size || h->memory[id].size>h->reserve_size-at)return 0;
@@ -81,7 +81,7 @@ static int memory(uintptr_t dt,struct x9_scp_handoff *h)
  return h->memory[2].size==0x100000 && h->memory[8].size==0x10000 &&
      h->memory[9].size==0x2000 && h->memory[10].size==0x2000;
 }
-static int pins(uintptr_t dt,struct x9_scp_handoff *h)
+static int pins(uintptr_t dt,struct plj110_scp_handoff *h)
 {
  const char *scp="/soc/scp@1d000000";
  const char keys[][16]={"send-table","recv-table"};
@@ -100,20 +100,20 @@ static int pins(uintptr_t dt,struct x9_scp_handoff *h)
    if(slots>32-idx)return 0;
    if(direction && channel==22) {
     if(mbox!=0||count!=1||be(p+i+12)||be(p+i+16)||be(p+i+20)||be(p+i+24))return 0;
-    h->ready_pin=(struct x9_scp_pin){channel,idx*8,count*4,idx};
+    h->ready_pin=(struct plj110_scp_pin){channel,idx*8,count*4,idx};
    }
    for(unsigned j=0;j<4;j++)if(channel==wanted[j] && direction==(j&1)) {
     if(mbox!=1||count!=words[j])return 0;
     /* Sensor pins use callback, no recv_opt/lock/buffer-full/cb context. */
     if(direction && (be(p+i+12)||be(p+i+16)||be(p+i+20)||be(p+i+24)))return 0;
-    h->sensor_pin[j]=(struct x9_scp_pin){channel,idx*8,count*4,idx};matched|=1u<<j;
+    h->sensor_pin[j]=(struct plj110_scp_pin){channel,idx*8,count*4,idx};matched|=1u<<j;
    }
    used[mbox]+=slots;
   }
  }
  return matched==15 && h->ready_pin.channel==22;
 }
-static int qualify(uintptr_t dt,struct x9_scp_handoff *h)
+static int qualify(uintptr_t dt,struct plj110_scp_handoff *h)
 {
  const char *scp="/soc/scp@1d000000";
  const char paths[][32]={"","/soc","/reserved-memory"};
@@ -149,7 +149,7 @@ static int qualify(uintptr_t dt,struct x9_scp_handoff *h)
  if(!cells(dt,"/reserved-memory/mblock-44-SCP-reserved","reg",&p,&n,4)||n!=16||
     be(p)||be(p+8)||be(p+4)!=0xea000000||(be(p+12)!=0x15a0000&&be(p+12)!=0x15c0000))return 0;
  h->firmware_base=be(p+4);h->firmware_size=be(p+12);
- h->version=2;h->flags=X9_SCP_LAYOUT_VERIFIED|X9_SCP_BOOT_VERIFIED;return 1;
+ h->version=2;h->flags=PLJ110_SCP_LAYOUT_VERIFIED|PLJ110_SCP_BOOT_VERIFIED;return 1;
 }
 struct walk {uint8_t *p;size_t size,at,found;unsigned nodes,matches;};
 static int node(struct walk *w,unsigned depth)
@@ -164,7 +164,7 @@ static int node(struct walk *w,unsigned depth)
   size_t padded=((size_t)n+3)&~(size_t)3;
   if(padded>w->size-w->at)return 0;
   if(eq(key,32,"name"))chosen=depth==1&&eq(w->p+w->at,n,"chosen");
-  if(eq(key,32,"x9-scp-handoff")) {if(n!=X9_SCP_HANDOFF_BYTES)return 0;candidate=w->at;found++;}
+  if(eq(key,32,"plj110-scp-handoff")) {if(n!=PLJ110_SCP_HANDOFF_BYTES)return 0;candidate=w->at;found++;}
   w->at+=padded;
  }
  if(chosen&&found) {w->found=candidate;w->matches+=found;}
@@ -176,11 +176,11 @@ int fdt_scp_patch_adt(uintptr_t dt,void *adt,size_t size)
  struct walk w={(uint8_t *)adt,size,0,0,0,0};
  if(!node(&w,0)||w.at!=size||w.matches!=1)return -1;
  uint8_t *dst=w.p+w.found;
- for(unsigned i=0;i<X9_SCP_HANDOFF_BYTES;i++)dst[i]=0;
- struct x9_scp_handoff h={0};
- if(!qualify(dt,&h)) {plog_str("X9 SCP FDT: layout contract refused; no sensor hardware access\n");return 0;}
+ for(unsigned i=0;i<PLJ110_SCP_HANDOFF_BYTES;i++)dst[i]=0;
+ struct plj110_scp_handoff h={0};
+ if(!qualify(dt,&h)) {plog_str("PLJ110 SCP FDT: layout contract refused; no sensor hardware access\n");return 0;}
  const uint8_t *src=(const uint8_t *)&h;
- for(unsigned i=0;i<X9_SCP_HANDOFF_BYTES;i++)dst[i]=src[i];
- plog_str("X9 SCP FDT: secure dump, sensor memory and 64-bit pins qualified; firmware not yet ready\n");
+ for(unsigned i=0;i<PLJ110_SCP_HANDOFF_BYTES;i++)dst[i]=src[i];
+ plog_str("PLJ110 SCP FDT: secure dump, sensor memory and 64-bit pins qualified; firmware not yet ready\n");
  return 1;
 }

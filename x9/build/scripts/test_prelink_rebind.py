@@ -20,7 +20,7 @@ class RebindTests(unittest.TestCase):
 
     def test_listed_import_goes_to_shim(self):
         orig = {0x10: ['_register_and_init_prng'], 0x20: ['_mac_policy_register']}
-        native = {'_sweet_prelink_decline_prng': {0xAAA}, '_sweet_prelink_decline_mac_policy': {0xBBB}}
+        native = {'_plj110_prelink_decline_prng': {0xAAA}, '_plj110_prelink_decline_mac_policy': {0xBBB}}
         self.assertEqual(self.bind(0x10, orig, native), 0xAAA)
         self.assertEqual(self.bind(0x20, orig, native), 0xBBB)
         self.assertEqual(self.used, {'_register_and_init_prng': 1, '_mac_policy_register': 1})
@@ -32,7 +32,7 @@ class RebindTests(unittest.TestCase):
 
     def test_missing_or_duplicate_shim_fails(self):
         orig = {0x10: ['_img4_interface_register']}
-        for native in [{}, {'_sweet_prelink_decline_img4': {1, 2}}]:
+        for native in [{}, {'_plj110_prelink_decline_img4': {1, 2}}]:
             with self.assertRaises(ValueError):
                 self.bind(0x10, orig, native)
 

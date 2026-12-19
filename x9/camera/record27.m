@@ -25,7 +25,7 @@ static BOOL authorized(BOOL audio)
     return YES;
 }
 
-BOOL X9CameraModeEligible27(AVCaptureDevicePosition position, CMVideoDimensions size, int fps)
+BOOL PLJ110CameraModeEligible27(AVCaptureDevicePosition position, CMVideoDimensions size, int fps)
 {
     if (position != AVCaptureDevicePositionBack && position != AVCaptureDevicePositionFront) return NO;
     if (size.width == 1920 && size.height == 1080) return fps == 30 || fps == 60;
@@ -35,14 +35,14 @@ BOOL X9CameraModeEligible27(AVCaptureDevicePosition position, CMVideoDimensions 
 }
 
 #if TARGET_OS_IOS
-AVCaptureDeviceInput *X9CameraInput27(AVCaptureDevicePosition position, CMVideoDimensions wanted, int fps,
+AVCaptureDeviceInput *PLJ110CameraInput27(AVCaptureDevicePosition position, CMVideoDimensions wanted, int fps,
                                       AVCaptureDeviceFormat **selectedFormat, NSError **error)
 {
     if (selectedFormat) *selectedFormat = nil;
     if (error) *error = nil;
     int code = EINVAL;
     if (selectedFormat) {
-        if (!X9CameraModeEligible27(position,wanted,fps)) code = ENOTSUP;
+        if (!PLJ110CameraModeEligible27(position,wanted,fps)) code = ENOTSUP;
         else if (!authorized(NO)) code = EACCES;
         else if ((wanted.width == 3840 || fps == 60) &&
                  NSProcessInfo.processInfo.thermalState >= NSProcessInfoThermalStateSerious) code = EAGAIN;
@@ -80,7 +80,7 @@ static NSURL *output(NSURL *directory, NSString *ext)
     return [[directory URLByAppendingPathComponent:NSUUID.UUID.UUIDString] URLByAppendingPathExtension:ext];
 }
 
-@implementation X9CameraAsset27
+@implementation PLJ110CameraAsset27
 - (instancetype)initWithURL:(NSURL *)url
 {
     if ((self = [super init])) _url = url;
@@ -90,7 +90,7 @@ static NSURL *output(NSURL *directory, NSString *ext)
 {
     if (!authorized(NO)) return nil;
     NSURL *url = output(directory,@"heic");
-    if (!url || !X9WriteHEIC27(sample,quality,url)) return nil;
+    if (!url || !PLJ110WriteHEIC27(sample,quality,url)) return nil;
     return [[self alloc] initWithURL:url];
 }
 - (AVPlayerItem *)playbackItem
@@ -104,19 +104,19 @@ static NSURL *output(NSURL *directory, NSString *ext)
         done(NO,[NSError errorWithDomain:NSPOSIXErrorDomain code:EACCES userInfo:nil]);
         return;
     }
-    X9AddExportToPhotos27(_url,done);
+    PLJ110AddExportToPhotos27(_url,done);
 }
 #endif
 @end
 
-@interface X9Recording27 ()
+@interface PLJ110Recording27 ()
 - (BOOL)hasAudioForStop;
 - (BOOL)setPresentationRotation:(int)degrees;
 @end
 
-@implementation X9Recording27 {
-    X9Movie27 *_writer;
-    X9Encoder27 *_encoder;
+@implementation PLJ110Recording27 {
+    PLJ110Movie27 *_writer;
+    PLJ110Encoder27 *_encoder;
     NSURL *_url;
     int _fps;
     BOOL _withAudio, _failed, _finished, _strictCadence;
@@ -133,8 +133,8 @@ static NSURL *output(NSURL *directory, NSString *ext)
     _strictCadence = fps == 60 || width == 3840;
     _url = output(directory,@"mov");
     if (!_url) return nil;
-    _writer = [[X9Movie27 alloc] initWithURL:_url nominalFPS:fps withAudio:audio];
-    if (!_writer || X9HEVC27Create(width,height,fps,bps,X9Movie27Receive,(__bridge void *)_writer,&_encoder))
+    _writer = [[PLJ110Movie27 alloc] initWithURL:_url nominalFPS:fps withAudio:audio];
+    if (!_writer || PLJ110HEVC27Create(width,height,fps,bps,PLJ110Movie27Receive,(__bridge void *)_writer,&_encoder))
         return nil;
     _fps = fps;
     _withAudio = audio;
@@ -165,7 +165,7 @@ static NSURL *output(NSURL *directory, NSString *ext)
         if (sequence != _sequence + 1 || !isfinite(delta) || !isfinite(span) ||
             delta < 0.5 || delta > 1.5 || fabs(span - _count) > 0.5 + 0.01 * _count) return NO;
     }
-    if (X9HEVC27Encode(_encoder,sample,NULL)) return NO;
+    if (PLJ110HEVC27Encode(_encoder,sample,NULL)) return NO;
     _last = pts;
     _sequence = sequence;
     _count++;
@@ -187,17 +187,17 @@ static NSURL *output(NSURL *directory, NSString *ext)
     return CMTIME_IS_NUMERIC(end) && CMTIME_IS_NUMERIC(_last) && CMTimeCompare(end,_last)>=0;
 }
 
-- (void)finishCancelled:(BOOL)cancel completion:(void (^)(X9CameraAsset27 *))done
+- (void)finishCancelled:(BOOL)cancel completion:(void (^)(PLJ110CameraAsset27 *))done
 {
     if (_finished) { done(nil); return; }
     _finished = YES;
-    OSStatus status = X9HEVC27Finish(&_encoder);
+    OSStatus status = PLJ110HEVC27Finish(&_encoder);
     if (cancel || _failed || !_count || (_strictCadence && _count < 2) || !authorized(_withAudio) || _writer.videoCount != _count)
         status = kVTParameterErr;
     NSURL *url = _url;
     [_writer finishWithStatus:status completion:^(BOOL ok) {
         if (!ok) [NSFileManager.defaultManager removeItemAtURL:url error:NULL];
-        done(ok ? [[X9CameraAsset27 alloc] initWithURL:url] : nil);
+        done(ok ? [[PLJ110CameraAsset27 alloc] initWithURL:url] : nil);
     }];
     _writer = nil;
 }
@@ -207,7 +207,7 @@ static NSURL *output(NSURL *directory, NSString *ext)
     // An interrupted host may release without explicit completion. VT must
     // drain while its non-owning callback target is still alive.
     if (!_finished && _encoder) {
-        (void)X9HEVC27Finish(&_encoder);
+        (void)PLJ110HEVC27Finish(&_encoder);
         [_writer finishWithStatus:kVTParameterErr completion:^(BOOL ok) { (void)ok; }];
         [NSFileManager.defaultManager removeItemAtURL:_url error:NULL];
     }
@@ -220,20 +220,20 @@ static NSError *cameraError(int code)
     return [NSError errorWithDomain:NSPOSIXErrorDomain code:code userInfo:nil];
 }
 
-static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error)
+static void mediaResult(PLJ110MediaResult27 reply, PLJ110CameraAsset27 *asset, int error)
 {
     if (reply) dispatch_async(dispatch_get_main_queue(), ^{
         reply(asset, error ? cameraError(error) : nil);
     });
 }
 
-@interface X9ForegroundCamera27 () <AVCaptureVideoDataOutputSampleBufferDelegate,
+@interface PLJ110ForegroundCamera27 () <AVCaptureVideoDataOutputSampleBufferDelegate,
                                    AVCaptureAudioDataOutputSampleBufferDelegate,
                                    AVCapturePhotoCaptureDelegate>
 @property(atomic) BOOL closing;
 @end
 
-@implementation X9ForegroundCamera27 {
+@implementation PLJ110ForegroundCamera27 {
     dispatch_queue_t _queue;
     NSURL *_directory;
     AVCaptureSession *_session;
@@ -241,8 +241,8 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
     AVCapturePhotoOutput *_photo;
     AVCaptureAudioDataOutput *_audio;
     AVCaptureDeviceInput *_camera, *_mic;
-    X9Recording27 *_clip;
-    X9MediaResult27 _photoReply, _movieReply;
+    PLJ110Recording27 *_clip;
+    PLJ110MediaResult27 _photoReply, _movieReply;
     void (^_opening)(AVCaptureSession *, NSError *);
     CMTime _recordFrom;
     int64_t _photoID;
@@ -257,7 +257,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
 {
     if (!(self = [super init]) || !directory.isFileURL) return nil;
     _directory = directory;
-    _queue = dispatch_queue_create("x9.camera.foreground", DISPATCH_QUEUE_SERIAL);
+    _queue = dispatch_queue_create("plj110.camera.foreground", DISPATCH_QUEUE_SERIAL);
     NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
     [center addObserver:self selector:@selector(thermalChanged:)
                    name:NSProcessInfoThermalStateDidChangeNotification object:nil];
@@ -296,7 +296,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
 - (void)finishMovie:(int)error
 {
     if (!_movieReply) return;
-    X9MediaResult27 reply = _movieReply;
+    PLJ110MediaResult27 reply = _movieReply;
     _movieReply = nil;
     if (_audio) {
         [_audio setSampleBufferDelegate:nil queue:NULL];
@@ -307,7 +307,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         _audio = nil;
         _mic = nil;
     }
-    [_clip finishCancelled:error != 0 completion:^(X9CameraAsset27 *asset) {
+    [_clip finishCancelled:error != 0 completion:^(PLJ110CameraAsset27 *asset) {
         mediaResult(reply,asset,asset ? 0 : (error ?: EIO));
     }];
     _clip = nil;
@@ -384,7 +384,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         }
         NSError *error = nil;
         AVCaptureDeviceFormat *format = nil;
-        AVCaptureDeviceInput *input = X9CameraInput27(position,size,fps,&format,&error);
+        AVCaptureDeviceInput *input = PLJ110CameraInput27(position,size,fps,&format,&error);
         if (!input) {
             dispatch_async(dispatch_get_main_queue(), ^{ ready(nil,error ?: cameraError(ENODEV)); });
             return; // unsupported requests do not tear down the working lens
@@ -435,10 +435,10 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         if (self.closing || !authorized(NO)) { [self reset:cameraError(ECANCELED)]; return; }
         [session startRunning];
         if (!session.isRunning || ![self rateIsActive]) { [self reset:cameraError(EIO)]; return; }
-        __weak X9ForegroundCamera27 *weakSelf = self;
+        __weak PLJ110ForegroundCamera27 *weakSelf = self;
         __weak AVCaptureSession *weakSession = session;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,5*NSEC_PER_SEC),self->_queue,^{
-            X9ForegroundCamera27 *owner = weakSelf;
+            PLJ110ForegroundCamera27 *owner = weakSelf;
             if (owner && owner->_opening && owner->_session == weakSession)
                 [owner reset:cameraError(ETIMEDOUT)];
         });
@@ -447,7 +447,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
 
 // The native still output owns the shutter and HEIF/JPEG metadata.
 // Save only the final original bytes belonging to this exact request.
-- (void)takePhoto:(X9MediaResult27)reply
+- (void)takePhoto:(PLJ110MediaResult27)reply
 {
     dispatch_async(_queue, ^{
         if (self.closing || self->_opening || !self->_session.isRunning) {
@@ -470,9 +470,9 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         self->_photoID = settings.uniqueID;
         int64_t photoID = self->_photoID;
         [self->_photo capturePhotoWithSettings:settings delegate:self];
-        __weak X9ForegroundCamera27 *weakSelf = self;
+        __weak PLJ110ForegroundCamera27 *weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,8*NSEC_PER_SEC),self->_queue,^{
-            X9ForegroundCamera27 *owner = weakSelf;
+            PLJ110ForegroundCamera27 *owner = weakSelf;
             if (owner && owner->_photoReply && owner->_photoID == photoID) {
                 // No second shutter on a graph whose first request never retired.
                 [owner reset:cameraError(ETIMEDOUT)];
@@ -497,7 +497,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
     int64_t request = settings.uniqueID;
     dispatch_async(_queue, ^{
         if (out != self->_photo || self->_photoID != request) return;
-        X9MediaResult27 reply = self->_photoReply;
+        PLJ110MediaResult27 reply = self->_photoReply;
         NSData *bytes = self->_photoBytes;
         self->_photoBytes = nil;
         self->_photoReply = nil;
@@ -512,7 +512,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         if (source) CFRelease(source);
         NSURL *url = ext && valid ? output(self->_directory,ext) : nil;
         BOOL written = url && [bytes writeToURL:url options:NSDataWritingWithoutOverwriting error:NULL];
-        mediaResult(reply,written ? [[X9CameraAsset27 alloc] initWithURL:url] : nil,written ? 0 : EIO);
+        mediaResult(reply,written ? [[PLJ110CameraAsset27 alloc] initWithURL:url] : nil,written ? 0 : EIO);
     });
 }
 
@@ -535,7 +535,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
     return [self rateIsActive];
 }
 
-- (void)beginRecordingWithAudio:(BOOL)audio completion:(X9MediaResult27)reply
+- (void)beginRecordingWithAudio:(BOOL)audio completion:(PLJ110MediaResult27)reply
 {
     dispatch_async(_queue, ^{
         if (self.closing || !self->_session.isRunning || self->_opening) { mediaResult(reply,nil,ENODEV); return; }
@@ -543,7 +543,7 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         if (!authorized(audio)) { mediaResult(reply,nil,EACCES); return; }
         if (![self rateIsActive]) { mediaResult(reply,nil,ENOTSUP); return; }
         int bps = self->_size.width == 3840 ? 32000000 : (self->_fps == 60 ? 16000000 : 8000000);
-        self->_clip = [[X9Recording27 alloc] initInDirectory:self->_directory
+        self->_clip = [[PLJ110Recording27 alloc] initInDirectory:self->_directory
             width:self->_size.width height:self->_size.height nominalFPS:self->_fps bitRate:bps withAudio:audio];
         self->_movieReply = [reply copy];
         if (!self->_clip) {
@@ -560,10 +560,10 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         self->_recordFrom = clock ? CMClockGetTime(clock) : kCMTimeInvalid;
         if (!CMTIME_IS_NUMERIC(self->_recordFrom)) { [self finishMovie:EIO]; return; }
         [self updateVideoDemand];
-        __weak X9ForegroundCamera27 *weakSelf = self;
-        __weak X9Recording27 *pending = self->_clip;
+        __weak PLJ110ForegroundCamera27 *weakSelf = self;
+        __weak PLJ110Recording27 *pending = self->_clip;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,3*NSEC_PER_SEC),self->_queue,^{
-            X9ForegroundCamera27 *owner = weakSelf;
+            PLJ110ForegroundCamera27 *owner = weakSelf;
             if (owner && owner->_clip && owner->_clip == pending && !owner->_hasVideo)
                 [owner finishMovie:ETIMEDOUT];
         });
@@ -582,10 +582,10 @@ static void mediaResult(X9MediaResult27 reply, X9CameraAsset27 *asset, int error
         // packet, without recording any additional video or spinning.
         self->_audioClosing = YES;
         [self updateVideoDemand];
-        __weak X9ForegroundCamera27 *weakSelf = self;
-        __weak X9Recording27 *pending = self->_clip;
+        __weak PLJ110ForegroundCamera27 *weakSelf = self;
+        __weak PLJ110Recording27 *pending = self->_clip;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC/4),self->_queue,^{
-            X9ForegroundCamera27 *owner = weakSelf;
+            PLJ110ForegroundCamera27 *owner = weakSelf;
             if (owner && owner->_audioClosing && owner->_clip && owner->_clip == pending)
                 [owner finishMovie:ETIMEDOUT];
         });

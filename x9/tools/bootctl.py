@@ -13,7 +13,7 @@ import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared import load
-control = load('x9_shared_bootctl', 'x9/tools/base/bootctl_block.py')
+control = load('plj110_shared_bootctl', 'x9/tools/base/bootctl_block.py')
 
 
 def prepare(blob, slot):

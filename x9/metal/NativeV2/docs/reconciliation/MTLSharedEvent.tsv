@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 initWithIOSurfaceSharedEvent:	nativemetal	real	P1	no	unverified	
 init	nativemetal	real	P1	no	unverified	
 eventPort	nativemetal	real	P1	yes	unverified	
@@ -13,14 +13,14 @@ _signalFromGpuOrCpu:	nativemetal	real	P1	no	unverified
 _waitForValue:timeoutSeconds:	nativemetal	real	P1	no	unverified	
 notifyListener:atValue:block:	nativemetal	real	P1	yes	unverified	
 waitUntilSignaledValue:timeoutMS:	nativemetal	real	P1	no	unverified	
-x9nmv2_mirror:	x9-only	real	P1	yes	unverified	
-x9nmv2_track	x9-only	real	P1	yes	unverified	
-fire	x9-only	real	P1	yes	unverified	
-x9nmv2_startForwarding	x9-only	real	P1	yes	unverified	
-dealloc	x9-only	real	P1	yes	unverified	
-device	x9-only	real	P1	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
-forwardInvocation:	x9-only	real	P1	yes	unverified	
-label	x9-only	real	P1	yes	unverified	
-setLabel:	x9-only	real	P1	yes	unverified	
+plj110nmv2_mirror:	plj110-only	real	P1	yes	unverified	
+plj110nmv2_track	plj110-only	real	P1	yes	unverified	
+fire	plj110-only	real	P1	yes	unverified	
+plj110nmv2_startForwarding	plj110-only	real	P1	yes	unverified	
+dealloc	plj110-only	real	P1	yes	unverified	
+device	plj110-only	real	P1	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P1	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P1	yes	unverified	
+forwardInvocation:	plj110-only	real	P1	yes	unverified	
+label	plj110-only	real	P1	yes	unverified	
+setLabel:	plj110-only	real	P1	yes	unverified	

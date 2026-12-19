@@ -4,7 +4,7 @@
 #include "ufs_hs.h"
 static struct {
  uint32_t regs[0x2400/4],local[0x10000],peer[0x10000],event[512][3];
- unsigned n,mode,notifies,sets;uint64_t clock,upms_at,uccs_at;struct x9u_hs_state hs;
+ unsigned n,mode,notifies,sets;uint64_t clock,upms_at,uccs_at;struct plj110u_hs_state hs;
 } m;
 static uint32_t rd(void *ctx,unsigned off){(void)ctx;return m.regs[off/4];}
 static void wr(void *ctx,unsigned off,uint32_t value)
@@ -41,10 +41,10 @@ static void delay(void *ctx,unsigned us)
 static int notify(void *ctx,unsigned on,unsigned stage)
 {
  (void)ctx;m.notifies++;
- if((m.mode==11&&on&&stage==0)||(m.mode==12&&on&&stage==1))return X9U_RESPONSE;
+ if((m.mode==11&&on&&stage==0)||(m.mode==12&&on&&stage==1))return PLJ110U_RESPONSE;
  return 0;
 }
-static const struct x9u_io io={0,rd,wr,0,now,delay};
+static const struct plj110u_io io={0,rd,wr,0,now,delay};
 int hs_run(unsigned mode)
 {
  memset(&m,0,sizeof(m));m.mode=mode;m.regs[8/4]=0x410;m.regs[0x34/4]=1;m.regs[0x30/4]=0xf;m.regs[0x2240/4]=0x10480000;m.regs[0x20/4]=1U<<16;
@@ -56,7 +56,7 @@ int hs_run(unsigned mode)
  if(mode==8)m.peer[0x1581]=1;
  if(mode==9){m.local[0x1571]=0x11;m.local[0x1568]=m.local[0x1583]=4;m.local[0x1560]=m.local[0x1580]=2;m.local[0x156a]=2;}
  if(mode==15)m.regs[0x2240/4]=0;
- return x9u_hs_enable(&io,&m.hs,notify);
+ return plj110u_hs_enable(&io,&m.hs,notify);
 }
 unsigned hs_stage(void){return m.hs.stage;}
 unsigned hs_changed(void){return m.hs.changed;}

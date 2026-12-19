@@ -41,11 +41,11 @@ static int smc(uint32_t op, uint32_t core)
     remember(op);
     return op == SMC_START ? start_error : stop_error;
 }
-static int x9_adsp_boot(uint32_t core);
-static int x9_adsp_shutdown(uint32_t core);
-#include "x9_adsp_core_b.inc"
+static int plj110_adsp_boot(uint32_t core);
+static int plj110_adsp_shutdown(uint32_t core);
+#include "plj110_adsp_core_b.inc"
 
-static int x9_adsp_boot(uint32_t core)
+static int plj110_adsp_boot(uint32_t core)
 {
     assert(!board_lock && core < 2);
     remember(core ? B_BOOT : A_BOOT);
@@ -63,7 +63,7 @@ static int x9_adsp_boot(uint32_t core)
     return error;
 }
 
-static int x9_adsp_shutdown(uint32_t core)
+static int plj110_adsp_shutdown(uint32_t core)
 {
     assert(!board_lock && core < 2);
     remember(core ? B_STOP : A_STOP);

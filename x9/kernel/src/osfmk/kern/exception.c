@@ -821,23 +821,23 @@ exception_triage(
 	return exception_triage_thread(exception, code, codeCnt, thread);
 }
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 #include <vm/vm_shared_region.h>
 #include <arm/thread.h>
 
 /*
- * SWEET crash report on the console. The phone has no way to get crash
+ * PLJ110 crash report on the console. The phone has no way to get crash
  * logs off the device, and corpses stop after a few crashes, so print what
  * symbolication needs: user registers, a frame-pointer backtrace, the
  * shared cache slide (unslid = pc - slide) and the main binary's Mach-O
  * header (offset = pc - mh). Called from proc_prepareexit on the exiting
  * (crashing) thread.
  */
-void sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode);
-static void sweet_crash_strings(const char *name);
+void plj110_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode);
+static void plj110_crash_strings(const char *name);
 
 void
-sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode)
+plj110_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subcode)
 {
 	thread_t thread = current_thread();
 	task_t task = current_task();
@@ -894,12 +894,12 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
 		vm_map_unlock_read(map);
 	}
 	if (sig == 6 || sig == 5) {
-		sweet_crash_strings(name);
+		plj110_crash_strings(name);
 	}
 }
 
 /*
- * SWEET: for a process named in boot-arg sweetscan (comma separated,
+ * PLJ110: for a process named in boot-arg sweetscan (comma separated,
  * default "backboardd,SpringBoard,assetsd,syncdefaultsd,com.apple.Safari";
  * "-" = off) that dies with SIGABRT or SIGTRAP (BSAssert / NSAssert style
  * failures) print the printable text runs (>= 24 characters, at least 2
@@ -913,7 +913,7 @@ sweet_crash_log(const char *name, int pid, int sig, uint64_t code, uint64_t subc
  * only, so a crash loop cannot flood USB with repeated heap dumps.
  */
 static int
-sweet_text_contains(const char *text, const char *needle)
+plj110_text_contains(const char *text, const char *needle)
 {
  size_t n = strlen(needle);
  for (; *text; text++) if (!strncmp(text, needle, n)) return 1;
@@ -921,7 +921,7 @@ sweet_text_contains(const char *text, const char *needle)
 }
 
 static void
-sweet_crash_strings(const char *name)
+plj110_crash_strings(const char *name)
 {
 	static char names[128];
 	char *buf;
@@ -960,16 +960,16 @@ sweet_crash_strings(const char *name)
 	/* rev252cm5: first crash per scanned name only (assetsd/syncdefaultsd loop). */
 	static struct {
 		char name[20];
-	} sweet_scanned[8];
-	static int sweet_scanned_count;
-	for (int i = 0; i < sweet_scanned_count; i++) {
-		if (!strncmp(sweet_scanned[i].name, name, sizeof sweet_scanned[i].name)) {
+	} plj110_scanned[8];
+	static int plj110_scanned_count;
+	for (int i = 0; i < plj110_scanned_count; i++) {
+		if (!strncmp(plj110_scanned[i].name, name, sizeof plj110_scanned[i].name)) {
 			return;
 		}
 	}
-	if (sweet_scanned_count < 8) {
-		strlcpy(sweet_scanned[sweet_scanned_count].name, name, sizeof sweet_scanned[0].name);
-		sweet_scanned_count++;
+	if (plj110_scanned_count < 8) {
+		strlcpy(plj110_scanned[plj110_scanned_count].name, name, sizeof plj110_scanned[0].name);
+		plj110_scanned_count++;
 	}
 	buf = kalloc_data(65536, Z_WAITOK);
 	if (buf == NULL) {
@@ -1012,8 +1012,8 @@ sweet_crash_strings(const char *name)
 					size_t m = run < sizeof(text) - 1 ? run : sizeof(text) - 1;
 					memcpy(text, buf + start, m);
 					text[m] = 0;
-					if ((!wallpaper_bit || sweet_text_contains(text, "Wallpaper") || sweet_text_contains(text, "wallpaper") ||
-					    sweet_text_contains(text, "Collections") || sweet_text_contains(text, "Exception") || sweet_text_contains(text, "keypath")) &&
+					if ((!wallpaper_bit || plj110_text_contains(text, "Wallpaper") || plj110_text_contains(text, "wallpaper") ||
+					    plj110_text_contains(text, "Collections") || plj110_text_contains(text, "Exception") || plj110_text_contains(text, "keypath")) &&
 					    strncmp(text, last, sizeof(last) - 1) != 0) {
 						printf("STR %s\n", text);
 						lines++;
@@ -1029,13 +1029,13 @@ sweet_crash_strings(const char *name)
 	kfree_data(buf, 65536);
 }
 /*
- * SWEET process sampler (bsd/dev/sweet_sample.c): user pc/lr/sp and a frame
+ * PLJ110 process sampler (bsd/dev/plj110_sample.c): user pc/lr/sp and a frame
  * pointer backtrace of every thread of a task, from the saved user state.
  */
-void sweet_sample_task(const char *name, int pid, task_t task);
+void plj110_sample_task_legacy(const char *name, int pid, task_t task);
 
 void
-sweet_sample_task(const char *name, int pid, task_t task)
+plj110_sample_task_legacy(const char *name, int pid, task_t task)
 {
 	vm_map_t map = get_task_map(task);
 	uint64_t slide = 0;
@@ -1053,43 +1053,43 @@ sweet_sample_task(const char *name, int pid, task_t task)
 
 	task_lock(task);
 	{
-		extern volatile uint64_t sweet_irq_total, sweet_irq_timer, sweet_irq_ipi, sweet_irq_other;
+		extern volatile uint64_t plj110_irq_total, plj110_irq_timer, plj110_irq_ipi, plj110_irq_other;
 		printf("SMP irq total=%llu timer=%llu ipi=%llu other=%llu abstime=%llu\n",
-		    sweet_irq_total, sweet_irq_timer, sweet_irq_ipi, sweet_irq_other,
+		    plj110_irq_total, plj110_irq_timer, plj110_irq_ipi, plj110_irq_other,
 		    mach_absolute_time());
 
-		extern volatile uint64_t sweet_last_esr, sweet_last_far, sweet_fault_count, sweet_last_spsr;
+		extern volatile uint64_t plj110_last_esr, plj110_last_far, plj110_fault_count, plj110_last_spsr;
 		uint64_t sctlr = __builtin_arm_rsr64("SCTLR_EL1");
 		/* SCTLR_EL1.SPAN = bit 23; faulting SPSR.PAN = bit 22 */
 		printf("SMP fault esr=0x%llx far=0x%llx cnt=%llu SCTLR.SPAN=%llu fault_spsr=0x%llx fault.PAN=%llu\n",
-		    sweet_last_esr, sweet_last_far, sweet_fault_count,
-		    (sctlr >> 23) & 1, sweet_last_spsr, (sweet_last_spsr >> 22) & 1);
+		    plj110_last_esr, plj110_last_far, plj110_fault_count,
+		    (sctlr >> 23) & 1, plj110_last_spsr, (plj110_last_spsr >> 22) & 1);
 
-		extern uint64_t sweet_kprof_pc[], sweet_kprof_cnt[];
-		extern uint64_t sweet_kprof_stack[];
-		extern uint32_t sweet_kprof_sp_depth;
+		extern uint64_t plj110_kprof_pc[], plj110_kprof_cnt[];
+		extern uint64_t plj110_kprof_stack[];
+		extern uint32_t plj110_kprof_sp_depth;
 		char kp[400];
 		int kpn = snprintf(kp, sizeof(kp), "SMP kprof hot");
 		for (int i = 0; i < 8 && kpn < (int)sizeof(kp) - 40; i++) {
-			if (sweet_kprof_cnt[i]) {
+			if (plj110_kprof_cnt[i]) {
 				kpn += snprintf(kp + kpn, sizeof(kp) - kpn, " 0x%llx:%llu",
-				    sweet_kprof_pc[i] - (uint64_t)vm_kernel_slide, sweet_kprof_cnt[i]);
+				    plj110_kprof_pc[i] - (uint64_t)vm_kernel_slide, plj110_kprof_cnt[i]);
 			}
 		}
 		printf("%s\n", kp);
 		kpn = snprintf(kp, sizeof(kp), "SMP kprof live");
-		for (uint32_t i = 0; i < sweet_kprof_sp_depth && kpn < (int)sizeof(kp) - 24; i++) {
+		for (uint32_t i = 0; i < plj110_kprof_sp_depth && kpn < (int)sizeof(kp) - 24; i++) {
 			kpn += snprintf(kp + kpn, sizeof(kp) - kpn, " 0x%llx",
-			    sweet_kprof_stack[i] - (uint64_t)vm_kernel_slide);
+			    plj110_kprof_stack[i] - (uint64_t)vm_kernel_slide);
 		}
 		printf("%s\n", kp);
 
-		extern uint64_t sweet_kprof_work[];
-		extern uint32_t sweet_kprof_work_depth;
+		extern uint64_t plj110_kprof_work[];
+		extern uint32_t plj110_kprof_work_depth;
 		kpn = snprintf(kp, sizeof(kp), "SMP kprof work");
-		for (uint32_t i = 0; i < sweet_kprof_work_depth && kpn < (int)sizeof(kp) - 24; i++) {
+		for (uint32_t i = 0; i < plj110_kprof_work_depth && kpn < (int)sizeof(kp) - 24; i++) {
 			kpn += snprintf(kp + kpn, sizeof(kp) - kpn, " 0x%llx",
-			    sweet_kprof_work[i] - (uint64_t)vm_kernel_slide);
+			    plj110_kprof_work[i] - (uint64_t)vm_kernel_slide);
 		}
 		printf("%s\n", kp);
 	}
@@ -1208,7 +1208,7 @@ sweet_sample_task(const char *name, int pid, task_t task)
 	task_unlock(task);
 }
 
-#endif /* ARM64_BOARD_CONFIG_SWEET */
+#endif /* ARM64_BOARD_CONFIG_PLJ110 */
 
 kern_return_t
 bsd_exception(
@@ -1304,7 +1304,7 @@ sys_perf_notify(thread_t thread, int pid)
 #include <mach/thread_info.h>
 #include <mach/arm/thread_status.h>
 extern kern_return_t thread_info(thread_t, thread_flavor_t, thread_info_t, mach_msg_type_number_t *);
-void x9_sample_task(const char *name, int pid, task_t task)
+void plj110_sample_task_ext(const char *name, int pid, task_t task)
 {
  thread_t refs[32], th; unsigned n=0, total=0;
  vm_map_t map=get_task_map(task); uint64_t slide=0;
@@ -1316,7 +1316,7 @@ void x9_sample_task(const char *name, int pid, task_t task)
   if(n<32){thread_reference(th);refs[n++]=th;}
  }
  task_unlock(task);
- printf("X9 SAMPLE: %s[%d] slide=0x%llx mh=0x%llx threads=%u captured=%u\n",name,pid,slide,task->mach_header_vm_address,total,n);
+ printf("PLJ110 SAMPLE: %s[%d] slide=0x%llx mh=0x%llx threads=%u captured=%u\n",name,pid,slide,task->mach_header_vm_address,total,n);
  for(unsigned i=0;i<n;i++) {
   arm_thread_state64_t state={0}; mach_msg_type_number_t count=ARM_THREAD_STATE64_COUNT;
   struct thread_basic_info info={0}; mach_msg_type_number_t ic=THREAD_BASIC_INFO_COUNT;
@@ -1329,18 +1329,18 @@ void x9_sample_task(const char *name, int pid, task_t task)
    uint32_t hint=(uint32_t)refs[i]->block_hint;
    thread_unlock(refs[i]);
    splx(s);
-   printf("X9 SAMPLE: %s[%d] t%u tid=%llu hint=%u owner=unavailable\n",name,pid,i,tid,hint);
+   printf("PLJ110 SAMPLE: %s[%d] t%u tid=%llu hint=%u owner=unavailable\n",name,pid,i,tid,hint);
   }
   if(k==KERN_SUCCESS) {
    uint64_t fp=state.fp;
-   printf("X9 SAMPLE: %s[%d] t%u info=%d run=%d flags=0x%x sleep=%d pc=0x%llx lr=0x%llx\n",name,pid,i,ik,info.run_state,info.flags,info.sleep_time,(uint64_t)state.pc,(uint64_t)state.lr);
-   printf("X9 SAMPLE: %s[%d] t%u regs sp=0x%llx fp=0x%llx\n",name,pid,i,(uint64_t)state.sp,fp);
+   printf("PLJ110 SAMPLE: %s[%d] t%u info=%d run=%d flags=0x%x sleep=%d pc=0x%llx lr=0x%llx\n",name,pid,i,ik,info.run_state,info.flags,info.sleep_time,(uint64_t)state.pc,(uint64_t)state.lr);
+   printf("PLJ110 SAMPLE: %s[%d] t%u regs sp=0x%llx fp=0x%llx\n",name,pid,i,(uint64_t)state.sp,fp);
    for(unsigned j=0;j<28&&fp&&(fp&7)==0;j++) {
     uint64_t frame[2]; if(vm_map_read_user(map,fp,frame,sizeof(frame))!=KERN_SUCCESS)break;
-    printf("X9 SAMPLE: %s[%d] t%u bt %u 0x%llx\n",name,pid,i,j,frame[1]);
+    printf("PLJ110 SAMPLE: %s[%d] t%u bt %u 0x%llx\n",name,pid,i,j,frame[1]);
     if(frame[0]<=fp || frame[0]-fp>0x100000)break;fp=frame[0];
    }
-  } else printf("X9 SAMPLE: %s[%d] t%u info=%d run=%d getstate=%d\n",name,pid,i,ik,info.run_state,k);
+  } else printf("PLJ110 SAMPLE: %s[%d] t%u info=%d run=%d getstate=%d\n",name,pid,i,ik,info.run_state,k);
   thread_deallocate(refs[i]);
  }
 }

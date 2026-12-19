@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
-"""Read one local X9 boot capture; summarize only bounded SharedEvent diagnostics."""
+"""Read one local PLJ110 boot capture; summarize only bounded SharedEvent diagnostics."""
 import argparse
 import json
 import re
 
 STAMP = r'^\[\s*(\d+(?:\.\d+)?)\]\s+'
-EVENT = re.compile(STAMP + r'SWEET SURF EVENT( RESULT)?: (\S+) pid=(\d+) seq=(\d+) sel=(\d+) (.*)$')
+EVENT = re.compile(STAMP + r'PLJ110 SURF EVENT( RESULT)?: (\S+) pid=(\d+) seq=(\d+) sel=(\d+) (.*)$')
 ABORT = re.compile(STAMP + r'CRASH AegirPoster\[(\d+)\] sig 6(?:\s|$)')
-DARK = re.compile(STAMP + r'SWEET FB: display off(?:\s|$)')
+DARK = re.compile(STAMP + r'PLJ110 FB: display off(?:\s|$)')
 BOOT = re.compile(STAMP + r'.*\bboot-args = (.*)$')
 STATUS = re.compile(r'kr=(0x[0-9a-fA-F]+)\s*$')
 
@@ -21,8 +21,8 @@ def review(lines):
         if match:
             args = match[2].split()
             boot_flags.append({
-                'experimental': [t for t in args if t.startswith('x9_surf_events=')],
-                'diagnostic': [t for t in args if t.startswith(('x9ed=', 'x9_surf_event_diag='))],
+                'experimental': [t for t in args if t.startswith('plj110_surf_events=')],
+                'diagnostic': [t for t in args if t.startswith(('plj110ed=', 'plj110_surf_event_diag='))],
             })
         match = DARK.match(line)
         if match and first_dark is None:

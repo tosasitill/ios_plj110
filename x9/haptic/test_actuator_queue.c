@@ -11,11 +11,11 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include "../kernel/src/bsd/dev/x9_haptic.h"
+#include "../kernel/src/bsd/dev/plj110_haptic.h"
 
 enum { STATUS_FD=901, PCM_FD=902, CLIENT_ID=123, FRAMES=256 };
-static struct x9_haptic_status device = {
-    .version=1, .flags=X9_HAPTIC_READY, .chip_id=0x9381, .mode=3,
+static struct plj110_haptic_status device = {
+    .version=1, .flags=PLJ110_HAPTIC_READY, .chip_id=0x9381, .mode=3,
     .input_rate=48000, .rtp_rate=12000
 };
 static uint64_t expected;
@@ -26,11 +26,11 @@ static ssize_t accepted= -1;
 static bool deny_writer, fail_stop;
 static int mock_open(const char *path,int flags,...)
 {
-    if(!strcmp(path,"/dev/x9-haptic-status")) {
+    if(!strcmp(path,"/dev/plj110-haptic-status")) {
         assert((flags&O_ACCMODE)==O_RDONLY);
         return STATUS_FD;
     }
-    assert(!strcmp(path,"/dev/x9-haptic") && (flags&O_ACCMODE)==O_WRONLY);
+    assert(!strcmp(path,"/dev/plj110-haptic") && (flags&O_ACCMODE)==O_WRONLY);
     if(deny_writer){errno=EPERM;return -1;}
     return PCM_FD;
 }
@@ -43,33 +43,33 @@ static int mock_ioctl(int f,unsigned long cmd,...)
 {
     va_list ap;
     va_start(ap,cmd);
-    if(cmd==X9_HAPTIC_GET_STATUS || cmd==X9_HAPTIC_GET_STATUS_NOWAIT) {
+    if(cmd==PLJ110_HAPTIC_GET_STATUS || cmd==PLJ110_HAPTIC_GET_STATUS_NOWAIT) {
         assert(f==STATUS_FD || f==PCM_FD);
         if(f==STATUS_FD) {
-            if(cmd==X9_HAPTIC_GET_STATUS)++blocking_probes;
+            if(cmd==PLJ110_HAPTIC_GET_STATUS)++blocking_probes;
             else ++passive_probes;
             if(probe_error){va_end(ap);errno=probe_error;return -1;}
         }
-        *va_arg(ap,struct x9_haptic_status *)=device;
-    } else if(cmd==X9_HAPTIC_START) {
-        assert(f==PCM_FD && device.flags==X9_HAPTIC_READY);
-        va_arg(ap,struct x9_haptic_start *)->generation=++device.generation;
-        device.flags|=X9_HAPTIC_RUNNING;
+        *va_arg(ap,struct plj110_haptic_status *)=device;
+    } else if(cmd==PLJ110_HAPTIC_START) {
+        assert(f==PCM_FD && device.flags==PLJ110_HAPTIC_READY);
+        va_arg(ap,struct plj110_haptic_start *)->generation=++device.generation;
+        device.flags|=PLJ110_HAPTIC_RUNNING;
         expected=0;
     } else {
-        assert(f==PCM_FD && cmd==X9_HAPTIC_STOP);
+        assert(f==PCM_FD && cmd==PLJ110_HAPTIC_STOP);
         ++stops;
         if(fail_stop){va_end(ap);errno=EIO;return -1;}
         ++device.generation;
-        device.flags=X9_HAPTIC_READY;
+        device.flags=PLJ110_HAPTIC_READY;
     }
     va_end(ap);
     return 0;
 }
 static ssize_t mock_write(int f,const void *buffer,size_t bytes)
 {
-    const struct x9_haptic_packet *p=buffer;
-    assert(f==PCM_FD && (device.flags&X9_HAPTIC_RUNNING));
+    const struct plj110_haptic_packet *p=buffer;
+    assert(f==PCM_FD && (device.flags&PLJ110_HAPTIC_RUNNING));
     assert(p->version==1 && p->generation==device.generation && p->frames==FRAMES);
     assert(bytes==24+FRAMES*2);
     ++attempts;
@@ -102,7 +102,7 @@ static uint64_t mock_absolute_time(void){return mock_ticks;}
 static void enqueue(AudioServerPlugInDriverRef d,unsigned cycle_index)
 {
     AudioServerPlugInIOCycleInfo cycle={0};
-    Float32 pcm[FRAMES*X9ActuatorChannels]={0.5f,0.0f,-0.5f,0.0f};
+    Float32 pcm[FRAMES*PLJ110ActuatorChannels]={0.5f,0.0f,-0.5f,0.0f};
     cycle.mOutputTime.mFlags=kAudioTimeStampSampleTimeValid;
     cycle.mOutputTime.mSampleTime=(double)cycle_index*FRAMES;
     assert((*d)->DoIOOperation(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,
@@ -242,13 +242,13 @@ static void check_discovery(AudioServerPlugInDriverRef d)
         exit(1);
     }
     assert(route_notices==0);
-    device.flags=X9_HAPTIC_FAULT;
+    device.flags=PLJ110_HAPTIC_FAULT;
     reject_list_notices=99;
     for(int i=0;i<2500;i++)service(NULL);
     assert(route_notices==7 && reject_list_notices==95 && accepted_list_notices==1);
     route_notices=0;
     check_availability(d,false);check_owned(d,PLUGIN,NULL,0,0);
-    device.flags=X9_HAPTIC_READY;
+    device.flags=PLJ110_HAPTIC_READY;
     reject_list_notices=0;
     for(int i=0;i<500;i++)service(NULL);
     assert(route_notices==7 && accepted_list_notices==2);route_notices=0;
@@ -260,7 +260,7 @@ static void check_discovery(AudioServerPlugInDriverRef d)
 static void check_clock(AudioServerPlugInDriverRef d)
 {
     assert(read_word(d,kAudioDevicePropertyZeroTimeStampPeriod)==12288);
-    assert(read_word(d,X9FrameSize)==192); /* unrelated client mix buffer */
+    assert(read_word(d,PLJ110FrameSize)==192); /* unrelated client mix buffer */
     const mach_timebase_info_data_t rates[]={{1,1},{125,3},{7,3}};
     for(unsigned i=0;i<sizeof(rates)/sizeof(rates[0]);++i){
         clock_base=rates[i];
@@ -333,8 +333,8 @@ static void check_reopen(AudioServerPlugInDriverRef d)
 
 static void check_lifetime(void)
 {
-    assert(!X9Haptic_Create(NULL,NULL));
-    AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
+    assert(!PLJ110Haptic_Create(NULL,NULL));
+    AudioServerPlugInDriverRef d=PLJ110Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
     assert(d && *d);
     void *other=NULL;
     assert(!(*d)->QueryInterface(d,CFUUIDGetUUIDBytes(kAudioServerPlugInDriverInterfaceUUID),&other));
@@ -349,13 +349,13 @@ static void check_lifetime(void)
 int main(void)
 {
     AudioStreamBasicDescription fmt=format();
-    assert(fmt.mChannelsPerFrame==X9ActuatorChannels && fmt.mBitsPerChannel==32 && fmt.mBytesPerFrame==4*X9ActuatorChannels);
+    assert(fmt.mChannelsPerFrame==PLJ110ActuatorChannels && fmt.mBitsPerChannel==32 && fmt.mBytesPerFrame==4*PLJ110ActuatorChannels);
     assert(fmt.mFormatFlags==(kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked));
     assert(actuator_sample(NAN)==0 && actuator_sample(INFINITY)==0);
     assert(actuator_sample(-1.5f)==INT16_MIN && actuator_sample(1.5f)==INT16_MAX);
     assert(actuator_sample(0.5f)==16384 && actuator_sample(-0.5f)==-16384);
     check_lifetime();
-    AudioServerPlugInDriverRef d=X9Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
+    AudioServerPlugInDriverRef d=PLJ110Haptic_Create(NULL,kAudioServerPlugInTypeUUID);
     AudioServerPlugInClientInfo c={.mClientID=CLIENT_ID};
     assert(d && *d && (*d)->AddDeviceClient(d,ACTUATOR,&c)==0);
     check_discovery(d);
@@ -396,7 +396,7 @@ int main(void)
     AudioServerPlugInIOCycleInfo next={0};
     next.mOutputTime.mFlags=kAudioTimeStampSampleTimeValid;
     next.mOutputTime.mSampleTime=QUEUE*FRAMES;
-    Float32 samples[FRAMES*X9ActuatorChannels]={0};
+    Float32 samples[FRAMES*PLJ110ActuatorChannels]={0};
     assert(do_io(d,ACTUATOR,OUTPUT,CLIENT_ID,kAudioServerPlugInIOOperationWriteMix,
                  FRAMES,&next,samples,NULL)=='nope');
     assert(full_rejects==1 && count==QUEUE && !sequence);

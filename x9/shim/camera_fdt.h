@@ -19,12 +19,12 @@ static inline int camera_fdt_need(struct camera_fdt *a,uint32_t handle,unsigned 
     a->handle[a->handles]=handle;a->owner[a->handles]=(uint8_t)owner;
     a->feature[a->handles++]=(uint8_t)feature;return 1;
 }
-struct x9_camera_irq_layout;
+struct plj110_camera_irq_layout;
 /* Candidates only; the single second pass must still prove every handle. */
-int camera_irq_qualify(struct camera_fdt *,struct x9_camera_irq_layout *);
+int camera_irq_qualify(struct camera_fdt *,struct plj110_camera_irq_layout *);
 int camera_calibration_qualify(struct camera_fdt *,uint32_t [5]);
-struct x9_camera_smmu_policy;
-int camera_smmu_qualify(struct camera_fdt *,struct x9_camera_smmu_policy *);
+struct plj110_camera_smmu_policy;
+int camera_smmu_qualify(struct camera_fdt *,struct plj110_camera_smmu_policy *);
 
-struct x9_camera_smmu_irq_layout;
-int camera_smmu_irq_qualify(struct camera_fdt *,struct x9_camera_smmu_irq_layout *);
+struct plj110_camera_smmu_irq_layout;
+int camera_smmu_irq_qualify(struct camera_fdt *,struct plj110_camera_smmu_irq_layout *);

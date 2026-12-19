@@ -6,4 +6,4 @@ if [ "$#" -ne 1 ]; then
     exit 64
 fi
 
-exec ssh "$1" 'sysctl -w debug.x9_reboot_bootloader=1'
+exec ssh "$1" 'sysctl -w debug.plj110_reboot_bootloader=1'

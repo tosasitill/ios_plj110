@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build the pinned ldid signer library for X9 iOS 16 (arm64, no PAC ABI)."""
+"""Build the pinned ldid signer library for PLJ110 iOS 16 (arm64, no PAC ABI)."""
 import argparse
 import concurrent.futures
 import hashlib
@@ -16,9 +16,9 @@ import urllib.request
 ROOT = Path(__file__).resolve().parent
 SOURCES = json.loads((ROOT / 'signer-sources.json').read_text())
 LIBRARY = 'libunixnu-ldid.dylib'
-INSTALL_NAME = '/private/var/x9/jailbreak/20H392/lib/' + LIBRARY
+INSTALL_NAME = '/private/var/plj110/jailbreak/20H392/lib/' + LIBRARY
 EXPORT = '_unixnu_ldid_sign_bundle'
-# X9 uses the D22/A11 arm64 userspace, not sheng's arm64e iOS27 userspace.
+# PLJ110 uses the D22/A11 arm64 userspace, not sheng's arm64e iOS27 userspace.
 # OpenSSL's darwin64-arm64 and ios64 targets add -arch arm64; this target adds
 # no -arch, and the architecture comes from -target in CFLAGS.
 OPENSSL_CONFIG = '''my %targets = (
@@ -48,7 +48,7 @@ def install(library, output):
 
 def build(output, host=False, target=None, install_name=None):
     # Resolve through scripts/appsync to share the cache with the assembled tree.
-    cache = Path(os.environ.get('X9_APPSYNC_CACHE',
+    cache = Path(os.environ.get('PLJ110_APPSYNC_CACHE',
                  str(ROOT.parents[2] / '.local/x9/appsync-signer'))).resolve()
     cache.mkdir(parents=True, exist_ok=True)
     sdk_name = 'macosx' if host else 'iphoneos'

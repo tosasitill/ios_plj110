@@ -6,14 +6,14 @@
 #include "plog.h"
 #include "display_lk.h"
 #include "fbconsole.h"
-#include "x9_ram_ranges.h"
-#if X9_USB_RECEIVER || X9_UFS_ROOT
+#include "plj110_ram_ranges.h"
+#if PLJ110_USB_RECEIVER || PLJ110_UFS_ROOT
 #include "resident.h"
 #endif
 
 extern char _head[], _image_end[];
 
-#if !X9_DIAG_ONLY
+#if !PLJ110_DIAG_ONLY
 static void copy(uintptr_t dst, uintptr_t src, uint64_t n)
 {
 	volatile uint8_t *d = (volatile uint8_t *)dst;
@@ -54,7 +54,7 @@ static void zero(uintptr_t dst, uint64_t n)
 	while (n--)
 		*d++ = 0;
 }
-#endif /* !X9_DIAG_ONLY */
+#endif /* !PLJ110_DIAG_ONLY */
 
 static int overlap(uint64_t a, uint64_t n, uint64_t b, uint64_t m)
 {
@@ -82,10 +82,10 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	if (why)
 		return why;
 	const struct payload *p = data;
- if(p->phys_base==X9_RAM_LO && p->mem_size==X9_RAM_SPAN) {
+ if(p->phys_base==PLJ110_RAM_LO && p->mem_size==PLJ110_RAM_SPAN) {
   if(!fdt_ram_build_live(dtb)) {
    uint64_t lo,n,a,z;
-   plog_str("X9 RAM rejected: ");plog_str(fdt_ram_failure(&lo,&n,&a,&z));plog_str("\n");
+   plog_str("PLJ110 RAM rejected: ");plog_str(fdt_ram_failure(&lo,&n,&a,&z));plog_str("\n");
    plog_hex("RAM query base",lo);plog_hex("RAM query size",n);
    plog_hex("RAM conflict or gap base",a);plog_hex("RAM conflict or gap size",z);
    for(unsigned i=0;fdt_ram_memory_tuple(i,&a,&z);i++) {
@@ -97,17 +97,17 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
   uint64_t first_lo,first_end;
   if(!fdt_ram_live_tuple(0,&first_lo,&first_end) || ba_pa+PAGE_16K>first_end)
    return "bootstrap crosses first RAM extent";
-  plog_str("X9 RAM: live reservations subtracted; map verified\n");
-  plog_hex("X9 RAM usable bytes",fdt_ram_live_bytes());
+  plog_str("PLJ110 RAM: live reservations subtracted; map verified\n");
+  plog_hex("PLJ110 RAM usable bytes",fdt_ram_live_bytes());
   for(unsigned i=0;;i++) {
    uint64_t a,z;if(!fdt_ram_live_tuple(i,&a,&z))break;
-   plog_hex("X9 RAM extent base",a);plog_hex("X9 RAM extent end",z);
+   plog_hex("PLJ110 RAM extent base",a);plog_hex("PLJ110 RAM extent end",z);
   }
  }
-#if X9_USB_RECEIVER || X9_UFS_ROOT
+#if PLJ110_USB_RECEIVER || PLJ110_UFS_ROOT
     if (root_size) {
         uint64_t expected,capacity;
-#if X9_UFS_ROOT
+#if PLJ110_UFS_ROOT
         why=resident_layout_ufs(data,size,&expected,&capacity);
 #else
         why=resident_layout(data,size,&expected,&capacity);
@@ -135,7 +135,7 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	plog_hex("phys base", p->phys_base);
 	plog_hex("mem size", p->mem_size);
 	plog_hex("entry va", p->entry_va);
-#if X9_DIAG_ONLY
+#if PLJ110_DIAG_ONLY
 	/* Stop before the first store. A hang here proves the shim ran and the
 	 * payload validated; a screen change would then not be ours. */
 	plog_str("diag: validated, no copy, no jump\n");
@@ -155,29 +155,29 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
   return "GPU ADT handoff placeholder invalid";
  /* Nonfatal feature qualification; never enables a controller or resets VCP. */
  if(fdt_vcp_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
-  plog_str("X9 VCP FDT: invalid/missing ADT placeholder, transport unavailable\n");
+  plog_str("PLJ110 VCP FDT: invalid/missing ADT placeholder, transport unavailable\n");
  if(fdt_scp_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
-  plog_str("X9 SCP FDT: missing/invalid ADT placeholder; sensors remain pending\n");
+  plog_str("PLJ110 SCP FDT: missing/invalid ADT placeholder; sensors remain pending\n");
  /* Audio topology: ONE bounded collection (two FDT passes, watchdog
   * serviced, time budget) instead of the per-field full-tree walks that
   * stalled BOOT130. Never fatal; refusals leave the placeholders zero. */
  if(fdt_audio_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
-  plog_str("X9 AUDIO FDT: missing/invalid ADT placeholders; no DMA/shared DRAM grant\n");
+  plog_str("PLJ110 AUDIO FDT: missing/invalid ADT placeholders; no DMA/shared DRAM grant\n");
  /* One bounded camera collection fills only the two existing metadata
   * slots. No per-field walkers and no IRQ/PHY/DMA grant. */
  if(fdt_camera_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
-  plog_str("X9 CAMERA FDT: missing/invalid ADT placeholders; metadata absent\n");
+  plog_str("PLJ110 CAMERA FDT: missing/invalid ADT placeholders; metadata absent\n");
  /* Nonfatal, read-only evidence. No EINT/TCPC registration or enable. */
  if(fdt_mt6379_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)!=1)
-  plog_str("X9 MT6379 FDT: route unavailable; PD remains unbound\n");
+  plog_str("PLJ110 MT6379 FDT: route unavailable; PD remains unbound\n");
  if(fdt_gps_patch_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size)<0)
-  plog_str("X9 GPS FDT: invalid ADT placeholder; no hardware grant\n");
+  plog_str("PLJ110 GPS FDT: invalid ADT placeholder; no hardware grant\n");
  { int wd=fdt_wifi_dump_adt(dtb,(void *)(uintptr_t)adt_pa,p->adt_size);   /* never fatal */
-   plog_str(wd==0?"X9 LK DT: Wi-Fi facts copied to ADT\n":wd>0?"X9 LK DT: no ADT placeholder\n":"X9 LK DT: FDT walk refused\n"); }
- if(p->phys_base==X9_RAM_LO && p->mem_size==X9_RAM_SPAN &&
+   plog_str(wd==0?"PLJ110 LK DT: Wi-Fi facts copied to ADT\n":wd>0?"PLJ110 LK DT: no ADT placeholder\n":"PLJ110 LK DT: FDT walk refused\n"); }
+ if(p->phys_base==PLJ110_RAM_LO && p->mem_size==PLJ110_RAM_SPAN &&
     fdt_ram_patch_adt((void *)(uintptr_t)adt_pa,p->adt_size))
   return "live RAM map ADT handoff invalid";
-#if X9_USB_RECEIVER || X9_UFS_ROOT
+#if PLJ110_USB_RECEIVER || PLJ110_UFS_ROOT
     if (root_size) {
         uint64_t rounded=(root_size+PAGE_16K-1)&~(PAGE_16K-1);
         zero(root_base+root_size,rounded-root_size);
@@ -191,7 +191,7 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	ba->virtBase = p->virt_base;
 	ba->physBase = p->phys_base;
 	ba->memSize = p->mem_size;
- ba->memSizeActual = p->mem_size==X9_RAM_SPAN ? fdt_ram_live_bytes() : p->mem_size;
+ ba->memSizeActual = p->mem_size==PLJ110_RAM_SPAN ? fdt_ram_live_bytes() : p->mem_size;
 	ba->topOfKernelData = top;
 	ba->Video.v_baseAddr = FB_BASE;
 	/* Low bit is the display flag; bits 63:32 carry the LK command-mode
@@ -210,15 +210,15 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	plog_hex("boot_args", ba_pa);
 	plog_hex("jump", entry);
 	plog_str("XNU handoff: shim console stops here\n");
-	plog_stage("X9: entering XNU\n");
+	plog_stage("PLJ110: entering XNU\n");
 	plog_flush();
 	fbconsole_drain();
 	display_lk_stop();
 	plog_detach_console();
 	plog_hex("shim USB detach ticks", rsr("cntpct_el0"));
 	wdt_kick();
-	extern void x9_shim_usb_stop(void);
-	x9_shim_usb_stop();
+	extern void plj110_shim_usb_stop(void);
+	plj110_shim_usb_stop();
 	xnu_enter(entry, ba_pa);
 #endif
 }
@@ -227,7 +227,7 @@ const char *loader_boot(uintptr_t dtb, const void *embedded, size_t size)
 {
     return boot_impl(dtb,embedded,size,0,0);
 }
-#if X9_USB_RECEIVER || X9_UFS_ROOT
+#if PLJ110_USB_RECEIVER || PLJ110_UFS_ROOT
 const char *loader_boot_resident(uintptr_t dtb, const void *embedded, size_t size,
                                  uint64_t base, uint64_t length)
 {

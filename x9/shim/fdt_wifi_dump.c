@@ -1,5 +1,5 @@
 /* Read-only copy of the live LK FDT facts the Wi-Fi bring-up needs, handed to
- * XNU as text in the ADT placeholder /chosen/x9-lk-wifi-dt (mkadt.py). Shim
+ * XNU as text in the ADT placeholder /chosen/plj110-lk-wifi-dt (mkadt.py). Shim
  * output past the first lines does not reach the device logs, and LK's FDT is
  * not protected once XNU runs, so the kernel prints this copy instead.
  *
@@ -101,7 +101,7 @@ static int walk(uintptr_t address, struct out *o) {
  return 0;
 }
 
-/* Find /chosen/x9-lk-wifi-dt in the copied Apple DT (little endian). */
+/* Find /chosen/plj110-lk-wifi-dt in the copied Apple DT (little endian). */
 struct adt_walk { uint8_t *p; size_t size, at, found; unsigned nodes, matches; uint32_t len; };
 static int eqk(const uint8_t *k, const char *s) { for (unsigned i=0;i<32;i++){ if(k[i]!=(uint8_t)s[i])return 0; if(!s[i])return 1;} return 0; }
 static int adt_node(struct adt_walk *w, unsigned depth) {
@@ -115,7 +115,7 @@ static int adt_node(struct adt_walk *w, unsigned depth) {
   size_t padded=((size_t)n+3)&~(size_t)3;
   if (padded>w->size-w->at) return -1;
   if (eqk(key,"name")) chosen = depth==1 && n>=7 && eqk(w->p+w->at,"chosen");
-  if (chosen && eqk(key,"x9-lk-wifi-dt")) { w->found=w->at; w->len=n; w->matches++; }
+  if (chosen && eqk(key,"plj110-lk-wifi-dt")) { w->found=w->at; w->len=n; w->matches++; }
   w->at+=padded;
  }
  for (unsigned i=0;i<children;i++) if (adt_node(w,depth+1)) return -1;
@@ -127,12 +127,12 @@ int fdt_wifi_dump_adt(uintptr_t dtb, void *adt, size_t size) {
  struct adt_walk w = {(uint8_t *)adt, size, 0, 0, 0, 0, 0};
  if (adt_node(&w,0) || w.at!=size || w.matches!=1 || w.len!=DUMP_SIZE) return 1;
  uint8_t *p = w.p + w.found;
- /* header: "X9DT", u32 used; text follows at +8 */
+ /* header: "PLJ1", u32 used; text follows at +8 */
  struct out o = { p + 8, 0, DUMP_SIZE - 8, 0 };
  if (!walk(dtb, &o)) return -1;
  if (o.full) { o.used = o.used > 2 ? o.used - 2 : 0; p[8 + o.used++] = '+'; p[8 + o.used++] = '\n'; }
  p[8 + o.used] = 0;
- p[0]='X';p[1]='9';p[2]='D';p[3]='T';
+ p[0]='P';p[1]='L';p[2]='J';p[3]='1';
  p[4]=(uint8_t)o.used;p[5]=(uint8_t)(o.used>>8);p[6]=(uint8_t)(o.used>>16);p[7]=0;
  return 0;
 }

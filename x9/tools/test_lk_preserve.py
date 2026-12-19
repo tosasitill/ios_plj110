@@ -18,7 +18,7 @@ SHIM = Path(__file__).resolve().parents[1] / 'shim'
 class LKPreserveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.work = tempfile.TemporaryDirectory(prefix='x9-lk-preserve-')
+        cls.work = tempfile.TemporaryDirectory(prefix='plj110-lk-preserve-')
         cls.exe = Path(cls.work.name) / 'fixture'
         source = (SHIM / 'display_lk.c').read_text()
         source = re.sub(r'^#include "[^\n]+"\n', '', source, flags=re.M)

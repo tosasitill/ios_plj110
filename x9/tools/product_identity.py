@@ -1,7 +1,7 @@
-"""User-visible X9 identity with an iOS 16-compatible product/artwork profile.
+"""User-visible PLJ110 identity with an iOS 16-compatible product/artwork profile.
 
 The compatibility product ID is from the locally captured D22AP identity
-(work/legacy-import/hackios-x9/xnuloader/identity.h). It selects an existing
+(work/legacy-import/hackios-plj110/xnuloader/identity.h). It selects an existing
 MobileGestalt product table entry; DISPLAY_NAME is an independent custom label.
 The compatible list also retains MT6993 for hardware isolation. Display labels
 are separate from the internal iPhone10,3 identity used for DeviceClass.

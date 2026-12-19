@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build this repo's direct X9 LK/shim/XNU candidate, without accessing a device.
+"""Build this repo's direct PLJ110 LK/shim/XNU candidate, without accessing a device.
 
 Examples:
   python3 -I x9/tools/boot-xnu.py --stub
-  python3 -I x9/tools/boot-xnu.py --kernel xnu/out/kernel.development.sweet
+  python3 -I x9/tools/boot-xnu.py --kernel xnu/out/kernel.development.plj110
 
-A real kernel must include the appended X9 board-isolation patch. A stub only
+A real kernel must include the appended PLJ110 board-isolation patch. A stub only
 exercises the loader ABI. UEFI, UniXNU and the reference workspaces are unused.
 """
 import argparse
@@ -24,14 +24,14 @@ import mkadt
 from product_identity import COMPATIBILITY_BOARD_ID, D93_BOARD_ID
 import mkpayload
 import bootctl
-import x9_boot_defaults
-shim = load('x9_shim_build', 'x9/shim/build.py')
+import plj110_boot_defaults
+shim = load('plj110_shim_build', 'x9/shim/build.py')
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     source = ap.add_mutually_exclusive_group(required=True)
-    source.add_argument('--kernel', type=Path, help='this repo\'s plain arm64 SWEET XNU kernel')
+    source.add_argument('--kernel', type=Path, help='this repo\'s plain arm64 PLJ110 XNU kernel')
     source.add_argument('--stub', action='store_true', help='build the no-XNU loader test image')
     ap.add_argument('--out', type=Path, default=ROOT / 'x9/out')
     ap.add_argument('--ufs-native-manifest',type=Path,help='native XNU ufsroot0: no whole-image RAM copy')
@@ -46,9 +46,9 @@ def main():
     ap.add_argument('--ramdisk', type=Path, help='optional md0 root image embedded in SWEETXNU')
     ap.add_argument('--boot-args', default='debug=0xc serial=3 cpus=1 keepsyms=1 -v')
     ap.add_argument('--microphone-mode', type=int, choices=(0, 1, 2), default=None,
-                    help='ADT diagnostic mode fallback; x9_mic boot arg overrides, no automatic hardware access')
+                    help='ADT diagnostic mode fallback; plj110_mic boot arg overrides, no automatic hardware access')
     ap.add_argument('--ram-window', choices=mkadt.RAM_WINDOWS, default='legacy512',
-                    help='captured X9 RAM range; large4g is experimental, not hardware-verified')
+                    help='captured PLJ110 RAM range; large4g is experimental, not hardware-verified')
     ap.add_argument('--boot-partition-size', type=lambda s: int(s,0), default=0x4000000)
     ap.add_argument('--max-image-size', type=lambda s: int(s,0), default=0,
                     help='optional decompressed Image limit, in bytes, before LK FDT/reserved RAM')
@@ -57,19 +57,19 @@ def main():
     ap.add_argument('--console-size', type=lambda s: int(s, 0), default=0)
     ap.add_argument('--boot-control', type=Path, help='optional existing 32-byte A/B snapshot; no device IO')
     ap.add_argument('--usb-mux-udid-file', type=Path,
-                    help='private file containing the device’s observed lockdownd UniqueDeviceID (x9_usb=3)')
+                    help='private file containing the device’s observed lockdownd UniqueDeviceID (plj110_usb=3)')
     ap.add_argument('--slot', choices=['a', 'b'], default='a')
     ap.add_argument('--diag-only', action='store_true',
                     help='shim validates and logs, then halts without copying or jumping')
     ap.add_argument('--pstore-mirror', action='store_true',
-                    help='also mirror the shim log into the X9 ramoops console zone')
+                    help='also mirror the shim log into the PLJ110 ramoops console zone')
     a = ap.parse_args()
     if a.ram_window == 'segmented8g':
         if a.stub or a.ufs_root_manifest or a.ramdisk or a.sparse_ramdisk:
             ap.error('segmented8g requires a real kernel and no RAM root')
-        if 'x9_ram_8g=0' in a.boot_args.split():
-            ap.error('segmented8g conflicts with x9_ram_8g=0 (the kernel defaults it on for this span)')
-        if b'X9 RAM: missing live map' not in a.kernel.read_bytes():
+        if 'plj110_ram_8g=0' in a.boot_args.split():
+            ap.error('segmented8g conflicts with plj110_ram_8g=0 (the kernel defaults it on for this span)')
+        if b'PLJ110 RAM: missing live map' not in a.kernel.read_bytes():
             ap.error('segmented8g requires the kernel RAM allocator patch')
     if a.ufs_native_manifest and a.ufs_root_manifest:
         ap.error('select either native UFS or RAM md0 handoff')
@@ -95,30 +95,30 @@ def main():
     bctl = bootctl.prepare(a.boot_control.read_bytes(), a.slot) if a.boot_control else None
     bargs = a.boot_args.split()  # absent tokens take the kernel board defaults
     # The compiled profile controls the canvas; layout changes presentation only.
-    fill = x9_boot_defaults.value(bargs, 'x9_fill') == 1
+    fill = plj110_boot_defaults.value(bargs, 'plj110_fill') == 1
     d93 = d93_native = False
-    if 'rd=x9apfs' in bargs and a.kernel:
+    if 'rd=plj110apfs' in bargs and a.kernel:
         try:
             d93, d93_native = mkadt.d93_display(a.kernel.read_bytes())
         except ValueError as exc:
             ap.error(str(exc))
         if d93_native and not fill:
-            ap.error('D93 native display requires x9_fill=1')
+            ap.error('D93 native display requires plj110_fill=1')
     tree = mkadt.build(timebase=a.timebase, console_base=a.console_base, console_size=a.console_size, ram_window=a.ram_window,
                        d93=d93, d93_native=d93_native,
-                       wlan=x9_boot_defaults.value(bargs, 'x9_wifi_fake') == 1 or x9_boot_defaults.value(bargs, 'x9_wifi_real') == 1,
-                       baseband=x9_boot_defaults.value(bargs, 'x9_bb') == 1,
-                       torch=x9_boot_defaults.value(bargs, 'x9_torch') == 3,
-                       camera=x9_boot_defaults.value(bargs, 'x9_camera') == 2,
-                       bluetooth=x9_boot_defaults.value(bargs, 'x9_bt_init') == 1,
-                       als=x9_boot_defaults.value(bargs, 'x9_als') == 3,
-                       island=x9_boot_defaults.value(bargs, 'x9_ui') == 1,
+                       wlan=plj110_boot_defaults.value(bargs, 'plj110_wifi_fake') == 1 or plj110_boot_defaults.value(bargs, 'plj110_wifi_real') == 1,
+                       baseband=plj110_boot_defaults.value(bargs, 'plj110_bb') == 1,
+                       torch=plj110_boot_defaults.value(bargs, 'plj110_torch') == 3,
+                       camera=plj110_boot_defaults.value(bargs, 'plj110_camera') == 2,
+                       bluetooth=plj110_boot_defaults.value(bargs, 'plj110_bt_init') == 1,
+                       als=plj110_boot_defaults.value(bargs, 'plj110_als') == 3,
+                       island=plj110_boot_defaults.value(bargs, 'plj110_ui') == 1,
                        fill=fill,
-                       haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('x9_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
+                       haptic=([t.split('=', 1)[1] for t in a.boot_args.split() if t.startswith('plj110_haptic=')] or ['3'])[-1] in ('2', '3'))  # kernel default 3 (stock waves); 2 = converter
     board_id_added = False
     if a.usb_mux_udid_file:
-        if 'x9_usb=3' not in bargs:
-            ap.error('--usb-mux-udid-file requires x9_usb=3')
+        if 'plj110_usb=3' not in bargs:
+            ap.error('--usb-mux-udid-file requires plj110_usb=3')
         try:
             udid = a.usb_mux_udid_file.read_bytes().strip()
         except OSError:
@@ -126,15 +126,15 @@ def main():
         if not re.fullmatch(rb'([0-9a-fA-F]{40}|[0-9a-fA-F]{8}-[0-9a-fA-F]{16})', udid):
             ap.error('expected the device’s 40-char or 8-16 lockdownd UniqueDeviceID')
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
-        chosen.props.append(('x9-usb-lockdown-udid', 0, udid + b'\0'))
+        chosen.props.append(('plj110-usb-lockdown-udid', 0, udid + b'\0'))
         chosen.props.append(('board-id', 0, mkadt.u32(D93_BOARD_ID if d93 else COMPATIBILITY_BOARD_ID)))
         board_id_added = True
-    if d93 and 'x9_usb=3' in bargs and not board_id_added:
+    if d93 and 'plj110_usb=3' in bargs and not board_id_added:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         chosen.props.append(('board-id', 0, mkadt.u32(D93_BOARD_ID)))
     if a.microphone_mode is not None:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
-        chosen.props.append(('x9-microphone-mode', 0, a.microphone_mode.to_bytes(4, 'little')))
+        chosen.props.append(('plj110-microphone-mode', 0, a.microphone_mode.to_bytes(4, 'little')))
     if a.usb_receiver or a.ufs_root_manifest:
         chosen = next(n for n in tree.children if n.prop('name') == b'chosen\0')
         mmap = next(n for n in chosen.children if n.prop('name') == b'memory-map\0')
@@ -142,12 +142,12 @@ def main():
     if a.ufs_native_manifest:
         from ufs_root_manifest import add_native_adt
         add_native_adt(tree,root_info)
-        if b'X9 UFS NATIVE ROOT:' not in a.kernel.read_bytes():
+        if b'PLJ110 UFS NATIVE ROOT:' not in a.kernel.read_bytes():
             ap.error('native root requires kernel patch0196')
-    if 'rd=x9apfs' in bargs:
-        if (not a.ufs_native_manifest or 'x9_apfs=1' not in bargs
-                or b'X9 APFS backing UFS unavailable' not in a.kernel.read_bytes()):
-            ap.error('APFS root needs a native manifest, x9_apfs=1, and an APFS-root kernel')
+    if 'rd=plj110apfs' in bargs:
+        if (not a.ufs_native_manifest or 'plj110_apfs=1' not in bargs
+                or b'PLJ110 APFS backing UFS unavailable' not in a.kernel.read_bytes()):
+            ap.error('APFS root needs a native manifest, plj110_apfs=1, and an APFS-root kernel')
         try:
             # iOS 27: System volume lives in the root window (root_apfs).
             system_uuid = UUID((root_info.get('root_apfs') or root_info['apfs_policy'])['system_volume_uuid'])
@@ -159,7 +159,7 @@ def main():
         # synchronously requests the IMEI during CommCenter and IconServices startup.
         product = next(node for node in tree.children if node.prop('name') == b'product\0')
         product.props.append(('udid-version', 0, mkadt.u32(2)))
-    tree_path = out / 'x9.adt' 
+    tree_path = out / 'plj110.adt' 
     tree_path.write_bytes(adt.serialize(tree))
     if a.stub:
         kernel = out / 'stub.macho'
@@ -185,12 +185,12 @@ def main():
     image.write_bytes(boot_bytes)
     report.update({'kernel_kind': info['kernel_kind'],
                    'kernel_sha256': info['kernel_sha256'], 'slot': a.slot,
-                   'x9_board_isolation_tag': info['x9_board_isolation_tag'],
+                   'plj110_board_isolation_tag': info['plj110_board_isolation_tag'],
                    'device_written': False, 'boot_control_prepared': bctl is not None,
                    'microphone_mode_adt': a.microphone_mode,
                    'ram_window': a.ram_window, 'dram_base': hex(mkadt.RAM_WINDOWS[a.ram_window][0]),
                    'dram_size': hex(mkadt.RAM_WINDOWS[a.ram_window][1]),
-                   'dram_usable_source': 'live LK FDT -> chosen/x9-ram-map' if a.ram_window=='segmented8g' else 'fixed window',
+                   'dram_usable_source': 'live LK FDT -> chosen/plj110-ram-map' if a.ram_window=='segmented8g' else 'fixed window',
                    'dram_usable_upper_bound_bytes': 10459807744 if a.ram_window=='segmented8g' else mkadt.RAM_WINDOWS[a.ram_window][1],
                    'boot_partition_size': a.boot_partition_size,
                    'max_image_size': a.max_image_size,

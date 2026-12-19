@@ -1,0 +1,160 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8123,51 +8123,42 @@
+ }
+ extern int plj110_systemos_device(char *dev, size_t capacity);
+ 
++extern int plj110_create_container_dir(const char *path, uid_t owner);
++
+ static void
+-plj110_prepare_session_dirs(proc_t process, user_addr_t scratch, user_addr_t end)
++plj110_prepare_session_dirs(void)
+ {
+ 	static const struct {
+ 		const char *path;
+-		mode_t mode;
++		int owner;
+ 	} dirs[] = {
+-		{ "/private/var", 0 },
+-		{ "/private/var/keybags", 0700 },
+-		{ "/private/var/PersonaVolumes", 0755 },
+-		{ "/private/var/db", 0 },
+-		{ "/private/var/db/dslocal", 0755 },
+-		{ "/private/var/db/dslocal/nodes", 0755 },
+-		{ "/private/var/db/dslocal/nodes/Default", 0755 },
+-		{ "/private/var/db/dslocal/nodes/Default/config", 0755 },
+-		{ "/private/var/db/dslocal/nodes/Default/users", 0755 },
+-		{ "/private/var/db/dslocal/nodes/Default/groups", 0755 },
+-		{ "/private/var/containers", 0 },
+-		{ "/private/var/containers/Data", 0755 },
+-		{ "/private/var/containers/Data/System", 0755 },
+-		{ "/private/var/containers/Data/Application", 0755 },
+-		{ "/private/var/containers/Shared", 0755 },
+-		{ "/private/var/containers/Shared/SystemGroup", 0755 },
++		{ "/private/var", -1 },
++		{ "/private/var/containers", -1 },
++		{ "/private/var/containers/Temp", 0 },
++		{ "/private/var/containers/Bundle", 0 },
++		{ "/private/var/containers/Data", -1 },
++		{ "/private/var/containers/Data/InternalDaemon", 0 },
++		{ "/private/var/mobile", -1 },
++		{ "/private/var/mobile/Containers", -1 },
++		{ "/private/var/mobile/Containers/Data", 501 },
++		{ "/private/var/mobile/Containers/Data/InternalDaemon", 501 },
++		{ "/private/var/mobile/Containers/Shared", 501 },
++		{ "/private/var/mobile/Containers/Temp", 501 },
+ 	};
+ 	const int flags = VNODE_LOOKUP_NOFOLLOW_ANY | VNODE_LOOKUP_NOCROSSMOUNT;
+ 	unsigned int created = 0;
+ 
+-	if (plj110_arg("plj110_dirs", 0) != 1 || plj110_root_rw_state[1] != 0) {
++	if (plj110_arg("plj110_dirs", 0) != 2 || plj110_root_rw_state[1] != 0) {
+ 		return;
+ 	}
+ 	for (size_t index = 0; index < sizeof(dirs) / sizeof(dirs[0]); index++) {
+ 		const char *path = dirs[index].path;
+ 		vnode_t vp = NULLVP;
+ 		int error = vnode_lookup(path, flags, &vp, vfs_context_current());
+-		if (error == ENOENT && dirs[index].mode != 0) {
+-			size_t length = strlen(path) + 1;
+-			struct mkdir_args request = { .path = scratch, .mode = dirs[index].mode };
+-			int32_t retval = 0;
+-			error = scratch > end || length > end - scratch ? E2BIG :
+-			    copyout(path, scratch, length);
++		if (error == ENOENT && dirs[index].owner >= 0) {
++			error = plj110_create_container_dir(path, (uid_t)dirs[index].owner);
+ 			if (!error) {
+-				error = mkdir(process, &request, &retval);
+-				if (!error) {
+-					created++;
+-				}
++				created++;
+ 			}
+ 			if (!error || error == EEXIST) {
+ 				error = vnode_lookup(path, flags, &vp, vfs_context_current());
+@@ -8201,7 +8192,7 @@
+ 		return false;
+ 	}
+ 	if (!error) {
+-		plj110_prepare_session_dirs(process, scratch, end);
++		plj110_prepare_session_dirs();
+ 		error = plj110_apfs_mount(process, scratch, end, dev, "/", MNT_RDONLY | MNT_UNION);
+ 	}
+ 	plj110_root_rw_state[2] = error;
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -15949,6 +15949,20 @@
+ 	    mp->mnt_vfsstat.f_mntfromname, plj110_root_rw_state[0], error,
+ 	    mp->mnt_flag);
+ }
++int plj110_create_container_dir(const char *path, uid_t owner);
++
++int
++plj110_create_container_dir(const char *path, uid_t owner)
++{
++	struct vnode_attr attrs;
++	VATTR_INIT(&attrs);
++	VATTR_SET(&attrs, va_mode, 0755);
++	VATTR_SET(&attrs, va_uid, owner);
++	VATTR_SET(&attrs, va_gid, owner);
++	return mkdir1at(vfs_context_current(), CAST_USER_ADDR_T(path), &attrs,
++	           AT_FDCWD, UIO_SYSSPACE);
++}
++
+ int
+ plj110_systemos_device(char *dev, size_t capacity)
+ {
+--- a/bsd/vfs/vfs_lookup.c
++++ b/bsd/vfs/vfs_lookup.c
+@@ -100,6 +100,42 @@
+ #if NAMEDRSRCFORK
+ #include <sys/xattr.h>
+ #endif
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++static void
++plj110_container_lookup(const char *path, int error)
++{
++	static unsigned count;
++	static uint32_t seen[96];
++	char name[MAXCOMLEN + 1];
++	if (path == NULL || os_atomic_load(&count, relaxed) >= 96) {
++		return;
++	}
++	if (strncmp(path, "/private/", 9) == 0) {
++		path += 8;
++	}
++	if (strncmp(path, "/var/mobile/Containers/", 23) &&
++	    strncmp(path, "/var/containers/", 16) && strncmp(path, "/var/db/", 8)) {
++		return;
++	}
++	proc_selfname(name, sizeof(name));
++	if (strcmp(name, "lsd") && strcmp(name, "runningboardd") &&
++	    strncmp(name, "containermanager", 16) && strcmp(name, "SpringBoard")) {
++		return;
++	}
++	char entry[144];
++	snprintf(entry, sizeof(entry), "%s errno=%d %.96s", name, error, path);
++	uint32_t hash = 5381;
++	for (const char *cursor = entry; *cursor; cursor++) {
++		hash = hash * 33 + (uint8_t)*cursor;
++	}
++	uint32_t empty = 0;
++	if (os_atomic_cmpxchg(&seen[hash % 96], empty, hash | 1u, relaxed)) {
++		os_atomic_inc(&count, relaxed);
++		printf("PLJ110 lookup: %s\n", entry);
++	}
++}
++#endif
++
+ /*
+  * The minimum volfs-style pathname is 9.
+  * Example:  "/.vol/1/2"
+@@ -692,5 +728,8 @@
+ 		dp = NULLVP;
+ 
+ 		if ((error = lookup(ndp))) {
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++			plj110_container_lookup(cnp->cn_pnbuf, error);
++#endif
+ 			goto error_out;
+ 		}

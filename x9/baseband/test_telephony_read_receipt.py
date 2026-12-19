@@ -11,13 +11,13 @@ QCOM = ROOT / "x9/baseband/qcom/baseband"
 class ReadReceipt(unittest.TestCase):
     def test_transfer(self):
         source = (QCOM / "coachz_baseband.cpp").read_text()
-        start = source.index("static uint64_t bb_x9_read_identity(")
+        start = source.index("static uint64_t bb_plj110_read_identity(")
         end = source.index("// Capture the actual QMUX allocation separately", start)
         code = r"""
 #include <cassert>
 #include <cstring>
 #include "coachz_bb_qmux.h"
-#include "x9_sms_receipt.h"
+#include "plj110_sms_receipt.h"
 #define BB_FRAME_MAX 65536
 #define BB_QUEUE 2
 #define CBH_QMUX1 0
@@ -41,11 +41,11 @@ int main(){
   uint8_t ims[21]={2,7,0,0x20,0,14,0,2,4,0,0,0,0,0,0x12,4,0,2,0,0,0};
   uint8_t error[14]={2,8,0,0x20,0,7,0,2,4,0,1,0,16,0},buffers[3][64]={};
   auto send=[&](unsigned slot,unsigned service,const uint8_t *p,unsigned n,unsigned index=0){
-    return bb_x9_read_result(CBQ_PORT_BASE+slot,300,service,1,p,n,buffers[index],CBQ_HDR+n,10);
+    return bb_plj110_read_result(CBQ_PORT_BASE+slot,300,service,1,p,n,buffers[index],CBQ_HDR+n,10);
   };
-  assert(!bb_x9_read_identity(CBQ_PORT_BASE,301,5));
-  assert(!bb_x9_read_identity(CBQ_PORT_BASE,300,0x21));
-  assert(bb_x9_read_identity(CBQ_PORT_BASE+1,300,0x21)==1);
+  assert(!bb_plj110_read_identity(CBQ_PORT_BASE,301,5));
+  assert(!bb_plj110_read_identity(CBQ_PORT_BASE,300,0x21));
+  assert(bb_plj110_read_identity(CBQ_PORT_BASE+1,300,0x21)==1);
   assert(!send(0,0x21,ims,21)&&!send(0,5,ims,21)&&!send(1,0x21,smsc,23));
   smsc[20]=3;assert(!send(0,5,smsc,23));smsc[20]=2;
   smsc[22]='x';assert(!send(0,5,smsc,23));smsc[22]='1';

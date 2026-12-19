@@ -3,7 +3,7 @@
 #include <IOKit/IOKitLib.h>
 #include <stdio.h>
 #include <string.h>
-#include "../kernel/src/bsd/dev/x9_bluetooth.h"
+#include "../kernel/src/bsd/dev/plj110_bluetooth.h"
 
 static const char *state_name(uint32_t state)
 {

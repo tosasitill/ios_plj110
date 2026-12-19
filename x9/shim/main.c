@@ -5,28 +5,28 @@
 #include "hw.h"
 #include "loader.h"
 #include "plog.h"
-#if X9_USB_RECEIVER
+#if PLJ110_USB_RECEIVER
 #include "resident.h"
 #endif
 
 extern char _head[], _payload_start[], _payload_end[];
-#if X9_UFS_ROOT
-const char *x9_ufs_root_boot(uintptr_t,const void *,size_t);
-const char *x9_ufs_native_boot(uintptr_t,const void *,size_t);
+#if PLJ110_UFS_ROOT
+const char *plj110_ufs_root_boot(uintptr_t,const void *,size_t);
+const char *plj110_ufs_native_boot(uintptr_t,const void *,size_t);
 #endif
-#if X9_UFS_PROBE
-int x9_ufs_probe(uintptr_t);
-int x9_ufs_dma_pending(void);
+#if PLJ110_UFS_PROBE
+int plj110_ufs_probe(uintptr_t);
+int plj110_ufs_dma_pending(void);
 #endif
 
-extern void x9_shim_usb_start(void);
+extern void plj110_shim_usb_start(void);
 extern void shim_mmu_init(void);
 void shim_main(uint64_t dtb, uint64_t boot_el)
 {
 	uint64_t start = rsr("cntpct_el0");
 	plog_init();
-	x9_shim_usb_start();
-	plog_str("x9 shim: direct XNU loader\n");
+	plj110_shim_usb_start();
+	plog_str("plj110 shim: direct XNU loader\n");
 	plog_previous_boot();
 	plog_hex("boot EL", boot_el);
 	plog_hex("load", (uintptr_t)_head);
@@ -46,14 +46,14 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 		fbconsole_init();
 		plog_attach_console(fbconsole_putc, fbconsole_flush);
 		plog_str("pan131: S3910 LBP bringup; no-auto-dim; live RAM; reset OFF\n");
-		plog_stage("X9: starting loader\n");
+		plog_stage("PLJ110: starting loader\n");
 	}
 	plog_hex("shim display ready ticks", rsr("cntpct_el0"));
 
-#if X9_UFS_PROBE && !X9_UFS_ROOT
-    int storage_result=x9_ufs_probe((uintptr_t)dtb);
+#if PLJ110_UFS_PROBE && !PLJ110_UFS_ROOT
+    int storage_result=plj110_ufs_probe((uintptr_t)dtb);
     plog_hex("UFS qualification result",(uint64_t)(int64_t)storage_result);
-    if(x9_ufs_dma_pending()) {
+    if(plj110_ufs_dma_pending()) {
         plog_str("UFS: DMA still pending; retaining buffer, XNU handoff blocked\n");
         plog_flush();
         for(;;) {wdt_kick();__asm__ volatile("yield");}
@@ -64,11 +64,11 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 	if (granule != 1 && granule != 2)
 		why = "CPU does not support the kernel's 16K granule";
 	else
-#if X9_UFS_NATIVE
-        why = x9_ufs_native_boot((uintptr_t)dtb,_payload_start,(size_t)(_payload_end-_payload_start));
-#elif X9_UFS_ROOT
-        why = x9_ufs_root_boot((uintptr_t)dtb,_payload_start,(size_t)(_payload_end-_payload_start));
-#elif X9_USB_RECEIVER
+#if PLJ110_UFS_NATIVE
+        why = plj110_ufs_native_boot((uintptr_t)dtb,_payload_start,(size_t)(_payload_end-_payload_start));
+#elif PLJ110_UFS_ROOT
+        why = plj110_ufs_root_boot((uintptr_t)dtb,_payload_start,(size_t)(_payload_end-_payload_start));
+#elif PLJ110_USB_RECEIVER
 		why = usb_receiver_boot((uintptr_t)dtb, _payload_start,
 				 (size_t)(_payload_end - _payload_start));
 #else
@@ -76,10 +76,10 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 				 (size_t)(_payload_end - _payload_start));
 
 #endif
-	plog_stage("X9: loader stopped; details in USB log\n");
+	plog_stage("PLJ110: loader stopped; details in USB log\n");
 	plog_str("loader: ");
 	plog_str(why);
-#if X9_USB_RECEIVER || X9_UFS_ROOT
+#if PLJ110_USB_RECEIVER || PLJ110_UFS_ROOT
     plog_str("\nresident root stopped; keeping screen/log visible\n");
     plog_flush();
     for (;;) { wdt_kick(); __asm__ volatile("yield"); }
@@ -95,7 +95,7 @@ void shim_main(uint64_t dtb, uint64_t boot_el)
 
 void shim_exception(uint64_t esr, uint64_t elr, uint64_t far)
 {
-	plog_stage("x9 shim EXCEPTION\n");
+	plog_stage("plj110 shim EXCEPTION\n");
 	plog_hex("esr", esr);
 	plog_hex("elr", elr);
 	plog_hex("far", far);
@@ -107,7 +107,7 @@ void shim_exception(uint64_t esr, uint64_t elr, uint64_t far)
 /* Reached only if the EL2 setup in start.S traps before the ERET to EL1. */
 void shim_el2_exception(uint64_t esr, uint64_t elr, uint64_t far)
 {
-	plog_stage("x9 shim EL2 EXCEPTION\n");
+	plog_stage("plj110 shim EL2 EXCEPTION\n");
 	plog_hex("esr", esr);
 	plog_hex("elr", elr);
 	plog_hex("far", far);

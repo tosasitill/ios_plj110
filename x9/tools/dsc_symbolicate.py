@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Symbolicate iOS userspace addresses from X9 "CRASH <proc> bt ..." log lines.
+"""Symbolicate iOS userspace addresses from PLJ110 "CRASH <proc> bt ..." log lines.
 
     python3 -I x9/tools/dsc_symbolicate.py .local/apple/dsc-20H392 <slide> <addr> [<addr> ...]
 

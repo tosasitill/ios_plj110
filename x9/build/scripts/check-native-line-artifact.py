@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove that a NativeMetal V2 (new-line) artifact carries no metal2vulkan / PanVK / Vulkan.
 
-    python3 -I x9/build/scripts/check-native-line-artifact.py --binary X9GeneralMetal<N>.bundle/X9GeneralMetal \
+    python3 -I x9/build/scripts/check-native-line-artifact.py --binary PLJ110GeneralMetal<N>.bundle/PLJ110GeneralMetal \
         [--archive lib.a ...] [--nm TOOL]
 
 Checks, each must find nothing:
@@ -10,7 +10,7 @@ Checks, each must find nothing:
      (vk_*), MoltenVK;
   2. archive members (ar t) named after metal2vulkan / PanVK / Vulkan;
   3. byte strings of the binary naming a Vulkan loader, a PanVK bundle or metal2vulkan (load
-     commands, dlopen paths, X9_PANVK_BUNDLE_PATH).
+     commands, dlopen paths, PLJ110_PANVK_BUNDLE_PATH).
 nm: xcrun nm on the Mac, else llvm-nm, else nm (Mach-O needs llvm-nm or xcrun off the Mac).
 Exit 0 with a one-line summary when clean, 1 with the offending names otherwise.
 """
@@ -23,7 +23,7 @@ from pathlib import Path
 
 SYMBOL = re.compile(r'(?i:metal2vulkan|panvk|moltenvk)|_ZN3ash|3ash\d|\b_?vk[A-Z][A-Za-z0-9]{2,}\b|\b_?vk_[a-z][a-z0-9_]*\b')
 MEMBER = re.compile(r'(?i)metal2vulkan|panvk|vulkan|moltenvk|^ash-|^vk_')
-STRINGS = [b'metal2vulkan', b'X9PanVK', b'libvulkan', b'vulkan.framework', b'MoltenVK', b'libMoltenVK', b'panvk']
+STRINGS = [b'metal2vulkan', b'PLJ110PanVK', b'libvulkan', b'vulkan.framework', b'MoltenVK', b'libMoltenVK', b'panvk']
 
 
 def nm_tool(explicit):

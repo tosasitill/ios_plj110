@@ -12,7 +12,7 @@ import unittest
 from pathlib import Path
 
 CHECKER = Path(__file__).with_name('check-priming-consistency.py')
-MARKER = b'x9-prime: pass'
+MARKER = b'plj110-prime: pass'
 
 
 def run(*args):
@@ -22,21 +22,21 @@ def run(*args):
 
 def source_dir(root: Path, *, code: bool, inventory: bool) -> Path:
     if code:
-        (root / 'X9MetalPriming.inc').write_text('// priming\n')
+        (root / 'PLJ110MetalPriming.inc').write_text('// priming\n')
         (root / 'NativeBridgeMetalFrontend.mm').write_text(
-            '#include "X9MetalPriming.inc"\n')
+            '#include "PLJ110MetalPriming.inc"\n')
     else:
         (root / 'NativeBridgeMetalFrontend.mm').write_text('// frontend\n')
     if inventory:
-        (root / 'X9GeneralMetal.primelist').write_text('/x/default.metallib\n')
+        (root / 'PLJ110GeneralMetal.primelist').write_text('/x/default.metallib\n')
     return root
 
 
 def bundle_dir(root: Path, *, code: bool, inventory: bool) -> Path:
-    (root / 'X9GeneralMetal').write_bytes(
+    (root / 'PLJ110GeneralMetal').write_bytes(
         b'\xcf\xfa\xed\xfe' + (MARKER if code else b'no priming here'))
     if inventory:
-        (root / 'X9GeneralMetal.primelist').write_text('/x/default.metallib\n')
+        (root / 'PLJ110GeneralMetal.primelist').write_text('/x/default.metallib\n')
     return root
 
 
@@ -64,9 +64,9 @@ class PrimingConsistencyTest(unittest.TestCase):
     def test_source_inc_present_but_not_included_fails(self):
         with tempfile.TemporaryDirectory() as td:
             d = Path(td)
-            (d / 'X9MetalPriming.inc').write_text('// priming\n')
+            (d / 'PLJ110MetalPriming.inc').write_text('// priming\n')
             (d / 'NativeBridgeMetalFrontend.mm').write_text('// frontend\n')
-            (d / 'X9GeneralMetal.primelist').write_text('/x/default.metallib\n')
+            (d / 'PLJ110GeneralMetal.primelist').write_text('/x/default.metallib\n')
             self.assertEqual(run('--source', str(d)).returncode, 1)
 
     def test_bundle_inventory_without_code_fails(self):

@@ -1,7 +1,7 @@
 // Drive the actual MT6993 chained dispatcher and one-shot life cycle. Only
 // the SecureDT data, provider operations and register pages are in memory.
 struct IRQDomain {
-    using E = X9MT6993EINT;
+    using E = PLJ110MT6993EINT;
     E domain;
     E::Shot shot;
     uint32_t regs[5][1024] = {};
@@ -13,7 +13,7 @@ struct IRQDomain {
     unsigned writes = 0;
     explicit IRQDomain(bool readOnly = false) {
         matrix = {1,0x6800000,414,4,{0x12080000,0x12880000,0x13080000,0x13850000,0x1c54a000},{},0};
-        for (unsigned i = 0; i < X9_EINT_LINES; ++i) matrix.pin[i] = i;
+        for (unsigned i = 0; i < PLJ110_EINT_LINES; ++i) matrix.pin[i] = i;
         std::swap(matrix.pin[28],matrix.pin[37]); std::swap(matrix.pin[29],matrix.pin[38]);
         std::swap(matrix.pin[146],matrix.pin[61]);
         E::Bank banks[5];

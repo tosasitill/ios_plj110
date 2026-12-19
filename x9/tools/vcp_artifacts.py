@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect explicit local X9 LK/VCP firmware, ELF modules and captured FDT offline.
+"""Inspect explicit local PLJ110 LK/VCP firmware, ELF modules and captured FDT offline.
 
 Writes a NEW private output directory; never loads modules, executes firmware,
 opens a device, generates a boot image or claims runtime readiness. Certificates
@@ -4260,7 +4260,7 @@ def vcp_bootstrap_evidence(elf, build_id):
         for offset, kind, addend in ((0x6cf4, 275, 0x4c0), (0x6cf8, 277, 0x4c0),
                                     (0x6f50, 275, 0x508), (0x6f54, 277, 0x508))]
     logger_dma = table_refs[-1]['symbol_value'] + table_refs[-1]['addend']
-    logger_bytes = logger_dma + 0x10  # ldr w9,[x9,#0x10] at 0x6f6c
+    logger_bytes = logger_dma + 0x10  # ldr w9,[plj110,#0x10] at 0x6f6c
     logger_index, member = divmod(logger_dma - mblocks['offset'], 32)
     if member != 8 or not 0 <= logger_index < len(raw_mblocks) // 32:
         raise ValueError('captured logger reference is not an mblock DMA field')

@@ -1,4 +1,4 @@
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 #include <pexpert/pexpert.h>
 #endif
 /*
@@ -1213,17 +1213,17 @@ in_control(struct socket *so, u_long cmd, caddr_t data, struct ifnet *ifp,
 	/* In case it's NULL, make sure it came from the kernel */
 	VERIFY(so != NULL || p == kernproc);
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	/* SWEET: which process sets IPv4 addresses on which interface. */
-	uint32_t x9_net_trace=0;
-	PE_parse_boot_argn("x9_net_trace",&x9_net_trace,sizeof(x9_net_trace));
-	if (x9_net_trace && (cmd == SIOCAIFADDR || cmd == SIOCDIFADDR) && ifp != NULL) {
-		static int sweet_in_logged;
-		if (sweet_in_logged++ < 100) {
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	/* PLJ110: which process sets IPv4 addresses on which interface. */
+	uint32_t plj110_net_trace=0;
+	PE_parse_boot_argn("plj110_net_trace",&plj110_net_trace,sizeof(plj110_net_trace));
+	if (plj110_net_trace && (cmd == SIOCAIFADDR || cmd == SIOCDIFADDR) && ifp != NULL) {
+		static int plj110_in_logged;
+		if (plj110_in_logged++ < 100) {
 			const uint8_t *a = (const uint8_t *)&((struct in_aliasreq *)(void *)data)->ifra_addr.sin_addr;
 			char pname[20];
 			proc_name(proc_pid(p), pname, sizeof(pname));
-			printf("SWEET NET: %s %s %s %u.%u.%u.%u\n", pname, if_name(ifp),
+			printf("PLJ110 NET: %s %s %s %u.%u.%u.%u\n", pname, if_name(ifp),
 			    cmd == SIOCAIFADDR ? "add address" : "delete address", a[0], a[1], a[2], a[3]);
 		}
 	}

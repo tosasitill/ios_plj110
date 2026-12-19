@@ -10,16 +10,16 @@ typedef struct {
     OSType sourceFormat; // Observed CV FourCC; zero for an input CGImage.
     MTLPixelFormat targetFormat;
     NSTimeInterval kernelSeconds;
-} X9RenderedTexture;
+} PLJ110RenderedTexture;
 
 // A borrowed observation of this completed texture only, not evidence of codec
 // hardware, display scanout, sustained performance or support on another host.
 // Callback runs on the caller's serial worker; do not reenter. NULL withdraws.
-typedef void (^X9RenderPublisher)(const X9RenderedTexture *observation);
+typedef void (^PLJ110RenderPublisher)(const PLJ110RenderedTexture *observation);
 
-@interface X9SystemRenderer : NSObject
+@interface PLJ110SystemRenderer : NSObject
 - (instancetype)init NS_UNAVAILABLE;
-- (instancetype)initWithDevice:(id<MTLDevice>)device publisher:(X9RenderPublisher)publisher;
+- (instancetype)initWithDevice:(id<MTLDevice>)device publisher:(PLJ110RenderPublisher)publisher;
 // Caller provides a same-size, shader-readable/writable BGRA8Unorm texture.
 // Synchronous. Do not call on the UI thread. Reuse renderer across the stream.
 // For video, caller owns PTS reordering and downstream texture lifetime.

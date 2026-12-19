@@ -69,7 +69,7 @@ def _identifier(key, flags, payload):
     return None
 
 
-EXEC = re.compile(r'^\[\s*[0-9]+\.[0-9]+\] X9 exec: pid=[0-9]+ ppid=1 '
+EXEC = re.compile(r'^\[\s*[0-9]+\.[0-9]+\] PLJ110 exec: pid=[0-9]+ ppid=1 '
                   r'(com\.apple\.datamigrator|migrationpluginwrapper|installcoordinationd|installd)$')
 
 
@@ -79,7 +79,7 @@ def usb_evidence(lines):
     for line in lines:
         if match := EXEC.fullmatch(line.rstrip()):
             result[match[1].removeprefix('com.apple.') + '_exec'] += 1
-        if line.rstrip().endswith('] X9 Setup: 24A446 preferences before SystemOS errno=0'):
+        if line.rstrip().endswith('] PLJ110 Setup: 24A446 preferences before SystemOS errno=0'):
             # The setup helper can return zero solely from a prior marker.
             # Never interpret this as app migration having been performed.
             result['setup_preferences_returned_zero'] += 1

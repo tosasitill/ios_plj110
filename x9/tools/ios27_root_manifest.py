@@ -36,8 +36,8 @@ from apfs_userdata import reclassify  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 DEVICE = '/dev/block/sdc100'
-PINFILE = '/data/local/tmp/x9-ios-pan92-20261027-1215/pinfile'
-DIR = '/data/local/tmp/x9-ios27-24a446/pinned'
+PINFILE = '/data/local/tmp/plj110-ios-pan92-20261027-1215/pinfile'
+DIR = '/data/local/tmp/plj110-ios27-24a446/pinned'
 OS_FILE = DIR + '/ios27-24a446-os.img'
 CRYPTEX_FILE = DIR + '/ios27-24a446-cryptex-os.img'
 

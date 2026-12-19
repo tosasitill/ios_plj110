@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-PREFIX = '/private/var/x9/jailbreak/20H392'
+PREFIX = '/private/var/plj110/jailbreak/20H392'
 LIBRARIES = ('UniXNUAppSync.dylib', 'libunixnu-ldid.dylib')
 ALLOWED = {
     '20H392': 'arm64-apple-ios16.0',
@@ -18,7 +18,7 @@ def generate(source, output):
     if source:
         value = json.loads(source.read_text())
         build_id = value.get('build')
-        expected_prefix = f'/private/var/x9/jailbreak/{build_id}' if build_id else None
+        expected_prefix = f'/private/var/plj110/jailbreak/{build_id}' if build_id else None
         if (value.get('abi') != 1 or build_id not in ALLOWED
                 or value.get('target') != ALLOWED[build_id]
                 or value.get('prefix') != expected_prefix):
@@ -34,10 +34,10 @@ def generate(source, output):
                 raise ValueError('invalid runtime digest')
             items.append((path, size, bytes.fromhex(digest)))
     text = '/* Generated hash metadata only; no Apple/runtime executable bytes. */\n'
-    text += '#define X9_APPSYNC_RUNTIME_READY ' + str(int(bool(items))) + '\n'
-    text += '#define X9_APPSYNC_LIBRARY "' + prefix + '/lib/UniXNUAppSync.dylib"\n'
+    text += '#define PLJ110_APPSYNC_RUNTIME_READY ' + str(int(bool(items))) + '\n'
+    text += '#define PLJ110_APPSYNC_LIBRARY "' + prefix + '/lib/UniXNUAppSync.dylib"\n'
     if items:
-        text += 'static const struct x9_appsync_file x9_appsync_files[] = {\n'
+        text += 'static const struct plj110_appsync_file plj110_appsync_files[] = {\n'
         for path, size, digest in items:
             text += '{"' + path + '", ' + str(size) + ', {' + ','.join(f'0x{b:02x}' for b in digest) + '}},\n'
         text += '};\n'

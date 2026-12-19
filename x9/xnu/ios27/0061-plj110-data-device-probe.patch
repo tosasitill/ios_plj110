@@ -1,0 +1,19 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8254,6 +8254,16 @@
+  if(n<3||strcmp(plj110_stock_root+n-2,"s1")){printf("PLJ110 APFS DATA: stock root %s is not s1; Data not mounted\n",plj110_stock_root);return;}
+  strlcpy(data_dev,plj110_stock_root,sizeof(data_dev));
+  data_dev[n-1]='2';
++ {
++  char nm[24];
++  for(int d=0;d<4;d++)for(int s=1;s<=4;s++){
++   vnode_t nv=NULLVP;
++   snprintf(nm,sizeof(nm),"/dev/disk%ds%d",d,s);
++   int ne=vnode_lookup(nm,0,&nv,vfs_context_kernel());
++   if(!ne)vnode_put(nv);
++   printf("PLJ110 APFS DATA: probe %s errno=%d\n",nm,ne);
++  }
++ }
+  {
+   vnode_t dv=NULLVP,mv=NULLVP;
+   int de=vnode_lookup(data_dev,0,&dv,vfs_context_kernel());

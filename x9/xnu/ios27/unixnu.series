@@ -1,4 +1,4 @@
-# UniXNU 7b123793, in upstream order. X9 retains the 16 KiB kernel granule.
+# UniXNU 7b123793, in upstream order. PLJ110 retains the 16 KiB kernel granule.
 bcm2837-machine-config.patch
 local-availability.patch
 cxx-flag-dependencies.patch

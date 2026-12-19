@@ -438,20 +438,20 @@ set_rootvnode(vnode_t new_rootvnode)
 	}
 }
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-#include <arm64/sweet_early.h>
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+#include <arm64/plj110_early.h>
 /* Read-only startup diagnostics. Other boards do not print, journal or reset. */
-#define sweet_bsd_is_x9() sweet_early_is_x9()
+#define plj110_bsd_is() plj110_early_is()
 static inline void
-sweet_bsd_mark(unsigned stage, const char *label)
+plj110_bsd_mark(unsigned stage, const char *label)
 {
- if (!sweet_early_is_x9()) return;
- printf("X9 BSD %u: %s\n", stage, label);
- sweet_bootstrap_mark(label);
+ if (!plj110_early_is()) return;
+ printf("PLJ110 BSD %u: %s\n", stage, label);
+ plj110_bootstrap_mark(label);
 }
 #else
-#define sweet_bsd_mark(stage, label) ((void)0)
-#define sweet_bsd_is_x9() 0
+#define plj110_bsd_mark(stage, label) ((void)0)
+#define plj110_bsd_is() 0
 #endif
 
 #define RAMDEV "md0"
@@ -514,7 +514,7 @@ bsd_init(void)
 #define bsd_init_kprintf(x, ...)
 #endif
 
-	sweet_bsd_mark(81, "bsd_entered");
+	plj110_bsd_mark(81, "bsd_entered");
 	throttle_init();
 
 	printf(copyright);
@@ -647,20 +647,20 @@ bsd_init(void)
 	mac_cred_label_associate_kernel(vfs_context0.vc_ucred);
 #endif
 	proc_update_creds_onproc(kernproc);
-	sweet_bsd_mark(82, "bsd_proc0_ready");
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if (sweet_early_is_x9()) {
-		extern void x9_sample_start(void);
-		extern int sweet_x9_arg(const char *name, int def);
-		x9_sample_start();
+	plj110_bsd_mark(82, "bsd_proc0_ready");
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if (plj110_early_is()) {
+		extern void plj110_sample_start_ext(void);
+		extern int plj110_arg(const char *name, int def);
+		plj110_sample_start_ext();
 		int usb_log = 0;
-		int usb_device = sweet_x9_arg("x9_usb", 0);
+		int usb_device = plj110_arg("plj110_usb", 0);
 		if (usb_device == 1 || usb_device == 2 || usb_device == 3) {
-			extern void x9_usb_start(void);
-			x9_usb_start(); /* replaces, never races, the EP0 log worker */
-		} else if ((usb_log = sweet_x9_arg("x9_usb_log", 1)) == 1) {
-			extern void x9_usb_log_start(void);
-			x9_usb_log_start();
+			extern void plj110_usb_start(void);
+			plj110_usb_start(); /* replaces, never races, the EP0 log worker */
+		} else if ((usb_log = plj110_arg("plj110_usb_log", 1)) == 1) {
+			extern void plj110_usb_log_start(void);
+			plj110_usb_log_start();
 		}
 	}
 #endif
@@ -714,7 +714,7 @@ bsd_init(void)
 	 */
 	bsd_init_kprintf("calling bsd_bufferinit\n");
 	bsd_bufferinit();
-	sweet_bsd_mark(83, "bsd_buffers_ready");
+	plj110_bsd_mark(83, "bsd_buffers_ready");
 
 	/*
 	 * Initialize the calendar.
@@ -725,20 +725,20 @@ bsd_init(void)
 	/* Initialize the file systems. */
 	bsd_init_kprintf("calling vfsinit\n");
 	vfsinit();
-	sweet_bsd_mark(84, "bsd_vfs_ready");
+	plj110_bsd_mark(84, "bsd_vfs_ready");
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	/* AMFI's MAC policy is built in on SWEET (bsd/kern/sweet_amfi.c). */
-	extern void sweet_amfi_policy_register(void);
-	sweet_amfi_policy_register();
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	/* AMFI's MAC policy is built in on PLJ110 (bsd/kern/plj110_amfi.c). */
+	extern void plj110_amfi_policy_register(void);
+	plj110_amfi_policy_register();
 #endif
 
-#if SWEET_HFS
-	/* HFS is built in on SWEET: register it like its kext would, before mounting root. */
-	extern void sweet_hfs_register(void);
-	sweet_hfs_register();
+#if PLJ110_HFS
+	/* HFS is built in on PLJ110: register it like its kext would, before mounting root. */
+	extern void plj110_hfs_register(void);
+	plj110_hfs_register();
 #endif
-	sweet_bsd_mark(85, "bsd_filesystems_registered");
+	plj110_bsd_mark(85, "bsd_filesystems_registered");
 
 #if CONFIG_PROC_UUID_POLICY
 	/* Initial proc_uuid_policy subsystem */
@@ -755,7 +755,7 @@ bsd_init(void)
 	mbinit();
 	restricted_in_port_init();
 #endif /* SOCKETS */
-	sweet_bsd_mark(86, "bsd_mbuf_ready");
+	plj110_bsd_mark(86, "bsd_mbuf_ready");
 
 	/*
 	 * Initializes security event auditing.
@@ -784,7 +784,7 @@ bsd_init(void)
 	pshm_cache_init();
 	bsd_init_kprintf("calling psem_cache_init\n");
 	psem_cache_init();
-	sweet_bsd_mark(87, "bsd_posix_ready");
+	plj110_bsd_mark(87, "bsd_posix_ready");
 
 	/*
 	 * Initialize protocols.  Block reception of incoming packets
@@ -817,7 +817,7 @@ bsd_init(void)
 #endif
 	netagent_init();
 #endif /* NETWORKING */
-	sweet_bsd_mark(88, "bsd_network_ready");
+	plj110_bsd_mark(88, "bsd_network_ready");
 
 #if CONFIG_FREEZE
 #ifndef CONFIG_MEMORYSTATUS
@@ -836,12 +836,12 @@ bsd_init(void)
 
 	bsd_init_kprintf("calling sysctl_mib_init\n");
 	sysctl_mib_init();
-	sweet_bsd_mark(89, "bsd_sysctl_ready");
+	plj110_bsd_mark(89, "bsd_sysctl_ready");
 
 	bsd_init_kprintf("calling bsd_autoconf\n");
-	sweet_bsd_mark(90, "bsd_autoconf_enter");
+	plj110_bsd_mark(90, "bsd_autoconf_enter");
 	bsd_autoconf();
-	sweet_bsd_mark(91, "bsd_autoconf_ready");
+	plj110_bsd_mark(91, "bsd_autoconf_ready");
 
 #if CONFIG_DTRACE
 	dtrace_postinit();
@@ -907,27 +907,27 @@ bsd_init(void)
 	bsd_init_kprintf("calling net_init_run\n");
 	net_init_run();
 #endif /* NETWORKING */
-	sweet_bsd_mark(92, "bsd_net_clients_ready");
+	plj110_bsd_mark(92, "bsd_net_clients_ready");
 
 	bsd_init_kprintf("calling inittodr\n");
 	inittodr(0);
-	sweet_bsd_mark(93, "bsd_calendar_ready");
+	plj110_bsd_mark(93, "bsd_calendar_ready");
 
 	/* Mount the root file system. */
 	while (TRUE) {
 		int err;
 
 		bsd_init_kprintf("calling setconf\n");
-		sweet_bsd_mark(99, "bsd_root_select_enter");
+		plj110_bsd_mark(99, "bsd_root_select_enter");
 		setconf();
-		if (sweet_bsd_is_x9()) printf("X9 root: selected %s; calling vfs_mountroot\n", rootdevice);
+		if (plj110_bsd_is()) printf("PLJ110 root: selected %s; calling vfs_mountroot\n", rootdevice);
 #if CONFIG_NETBOOT
 		netboot = (mountroot == netboot_mountroot);
 #endif
 
 		bsd_init_kprintf("vfs_mountroot\n");
 		err = vfs_mountroot();
-		if (sweet_bsd_is_x9()) printf("X9 root: vfs_mountroot returned %d\n", err);
+		if (plj110_bsd_is()) printf("PLJ110 root: vfs_mountroot returned %d\n", err);
 		if (err == 0) {
 			break;
 		}
@@ -948,7 +948,7 @@ bsd_init(void)
 		printf("cannot mount root, errno = %d\n", err);
 	}
 
-	if (sweet_bsd_is_x9()) printf("X9 root: filesystem mounted; securing BSD root\n");
+	if (plj110_bsd_is()) printf("PLJ110 root: filesystem mounted; securing BSD root\n");
 	IOSecureBSDRoot(rootdevice);
 
 	mountlist.tqh_first->mnt_flag |= MNT_ROOTFS;
@@ -983,14 +983,14 @@ bsd_init(void)
 		if (require_rootauth) {
 			/* enforce sealedness */
 			int autherr = VNOP_IOCTL(rootvnode, FSIOC_KERNEL_ROOTAUTH, NULL, 0, vfs_context_kernel());
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 			/*
-			 * SWEET has no chain of trust to extend: the kernel itself is
+			 * PLJ110 has no chain of trust to extend: the kernel itself is
 			 * booted unsigned and there is no Image4/AMFI, and its HFS root
 			 * cannot be a sealed volume. Report it instead of panicking.
 			 */
 			if (autherr) {
-				printf("SWEET: root volume is not authenticated (error %d); continuing unsealed\n", autherr);
+				printf("PLJ110: root volume is not authenticated (error %d); continuing unsealed\n", autherr);
 			}
 #else
 			if (autherr) {
@@ -1094,9 +1094,9 @@ bsd_init(void)
 	siginit(kernproc);
 
 	bsd_init_kprintf("calling bsd_utaskbootstrap\n");
-	if (sweet_bsd_is_x9()) printf("X9 BSD: starting user-task bootstrap\n");
+	if (plj110_bsd_is()) printf("PLJ110 BSD: starting user-task bootstrap\n");
 	bsd_utaskbootstrap();
-	if (sweet_bsd_is_x9()) printf("X9 BSD: user-task bootstrap returned\n");
+	if (plj110_bsd_is()) printf("PLJ110 BSD: user-task bootstrap returned\n");
 
 	pal_kernel_announce();
 

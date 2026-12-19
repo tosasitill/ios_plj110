@@ -1,0 +1,49 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10992,6 +10992,12 @@
+ 		}
+ 		printf("PLJ110 D93: preserve native carrier files; skip D22 installers and carrier cache edits\n");
+ 		plj110_hal_refresh_d93(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++#if defined(PLJ110_BBFW24_PRESENT)
++		if (proc_getpid(p) == 1) {
++			int bbfw24 = plj110_bbfw24_install(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++			printf("PLJ110 BB D93: Mav24 firmware view before SystemOS errno=%d\n", bbfw24);
++		}
++#endif
+ 	 }
+ 	 if (!plj110_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		plj110_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+--- a/bsd/kern/kern_mib.c
++++ b/bsd/kern/kern_mib.c
+@@ -571,6 +571,15 @@
+ 		return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
+ 	case HW_MODEL:
+ 		bzero(dummy, sizeof(dummy));
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++		{
++			/* PLJ110 24A446: BBUpdater picks the radio vendor from hw.model (D22AP has none in iOS 27). */
++			extern int plj110_telephony_model(char *, size_t);
++			if (plj110_telephony_model(dummy, sizeof(dummy))) {
++				return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
++			}
++		}
++#endif
+ 		if (!PEGetProductName(dummy, 64)) {
+ 			return EINVAL;
+ 		}
+@@ -586,6 +595,15 @@
+ 		return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
+ 	case HW_MODEL:
+ 		bzero(dummy, sizeof(dummy));
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++		{
++			/* PLJ110 24A446: BBUpdater picks the radio vendor from hw.model (D22AP has none in iOS 27). */
++			extern int plj110_telephony_model(char *, size_t);
++			if (plj110_telephony_model(dummy, sizeof(dummy))) {
++				return SYSCTL_OUT(req, dummy, strlen(dummy) + 1);
++			}
++		}
++#endif
+ 		if (!PEGetModelName(dummy, 64)) {
+ 			return EINVAL;
+ 		}

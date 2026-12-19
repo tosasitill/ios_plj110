@@ -125,7 +125,7 @@ class DiagnosticChecks(unittest.TestCase):
 
     def test_preferences_only_default_off_hash_gate(self):
         injector = (ROOT / 'x9/kernel/src/bsd/kern/plj110_bt_settings_exec_env.inc').read_text()
-        self.assertIn('sweet_x9_arg("plj110_bt_settings_diag",0)!=1', injector)
+        self.assertIn('plj110_arg("plj110_bt_settings_diag",0)!=1', injector)
         self.assertIn('"/Applications/Preferences.app/Preferences"', injector)
         self.assertIn('plj110_btr_check(PLJ110_BT_SETTINGS_DIAG_PATH,plj110_btr_files[i].bytes,', injector)
         self.assertIn('2*(size_t)ptr_size', injector)

@@ -6,7 +6,7 @@ import subprocess
 import tempfile
 import unittest
 
-DRIVER = Path(__file__).resolve().parents[1] / 'kernel/src/bsd/dev/x9_haptic_aw8693xs.inc'
+DRIVER = Path(__file__).resolve().parents[1] / 'kernel/src/bsd/dev/plj110_haptic_aw8693xs.inc'
 
 STUBS = r"""
 #include <stdbool.h>

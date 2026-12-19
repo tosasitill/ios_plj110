@@ -59,7 +59,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-display-tests-') as work:
+        with tempfile.TemporaryDirectory(prefix='plj110-display-tests-') as work:
             c = Path(work) / 'ulps.c'
             exe = Path(work) / 'ulps'
             c.write_text(fixture)
@@ -121,7 +121,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-pan47-cascade-') as work:
+        with tempfile.TemporaryDirectory(prefix='plj110-pan47-cascade-') as work:
             c = Path(work) / 'cascade.c'
             exe = Path(work) / 'cascade'
             c.write_text(fixture)
@@ -201,7 +201,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-pq-tests-') as work:
+        with tempfile.TemporaryDirectory(prefix='plj110-pq-tests-') as work:
             c = Path(work) / 'pq.c'
             exe = Path(work) / 'pq'
             c.write_text(fixture)
@@ -274,7 +274,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-pq-output-tests-') as work:
+        with tempfile.TemporaryDirectory(prefix='plj110-pq-output-tests-') as work:
             c = Path(work) / 'output.c'
             exe = Path(work) / 'output'
             c.write_text(fixture)
@@ -333,7 +333,7 @@ int main(void) {
     return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-checked-snapshot-tests-') as work:
+        with tempfile.TemporaryDirectory(prefix='plj110-checked-snapshot-tests-') as work:
             c = Path(work) / 'checked.c'
             exe = Path(work) / 'checked'
             c.write_text(fixture)

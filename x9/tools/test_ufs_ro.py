@@ -14,7 +14,7 @@ import time
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-CAPTURE=Path('/Users/tosasitill/Downloads/01-Android/内测/x9内测/final/x9/gpt/sdc-head.img')
+CAPTURE=Path('/Users/tosasitill/Downloads/01-Android/内测/plj110内测/final/plj110/gpt/sdc-head.img')
 
 class Partition(C.Structure):
     _fields_=[('first',C.c_uint64),('count',C.c_uint64),('guid',C.c_uint8*16)]
@@ -31,7 +31,7 @@ class SMMU(C.Structure):
 class UFSTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp=tempfile.TemporaryDirectory(prefix='x9-ufs-tests-');cls.work=Path(cls.tmp.name)
+        cls.tmp=tempfile.TemporaryDirectory(prefix='plj110-ufs-tests-');cls.work=Path(cls.tmp.name)
         lib=cls.work/'ufs.dylib';src=ROOT/'x9/shim/ufs'
         subprocess.run([shutil.which('clang'),'-O2','-shared','-fPIC','-Wall','-Wextra','-Werror',
                         *getattr(cls,'extra_cflags',[]),'-I',str(src),str(HERE/'ufs_harness.c'),
@@ -44,12 +44,12 @@ class UFSTests(unittest.TestCase):
         cls.lib.test_image.argtypes=[C.c_uint,C.POINTER(Partition),C.POINTER(Extent),C.c_size_t,C.c_uint64,C.c_uint64,C.c_void_p,C.c_size_t]
         cls.lib.test_image_mapped.argtypes=cls.lib.test_image.argtypes
         cls.lib.test_sync_bytes.restype=C.c_uint64
-        cls.lib.x9u_extent_validate.argtypes=[C.POINTER(Extent),C.c_size_t,C.c_uint64,C.c_uint64]
+        cls.lib.plj110u_extent_validate.argtypes=[C.POINTER(Extent),C.c_size_t,C.c_uint64,C.c_uint64]
         cls.lib.test_root.argtypes=[C.c_uint,C.POINTER(Partition),C.POINTER(RootManifest),C.c_void_p,C.c_size_t]
         cls.lib.test_sha256.argtypes=[C.c_void_p,C.c_size_t,C.c_void_p]
         cls.R=C.CFUNCTYPE(C.c_uint32,C.c_void_p,C.c_uint)
         cls.T=C.CFUNCTYPE(C.c_int,C.c_void_p,C.c_uint64,C.POINTER(C.c_uint64))
-        cls.lib.x9u_smmu_identity.argtypes=[C.c_void_p,C.c_uint,C.POINTER(SMMU),cls.R,cls.T]
+        cls.lib.plj110u_smmu_identity.argtypes=[C.c_void_p,C.c_uint,C.POINTER(SMMU),cls.R,cls.T]
 
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
@@ -93,7 +93,7 @@ class UFSTests(unittest.TestCase):
         self.lib.test_reg(0x58,0);self.assertEqual(self.lib.test_close(),0)
 
     @unittest.skipUnless(CAPTURE.exists(),'requires user-captured GPT')
-    def test_real_x9_gpt_is_read_through_actual_ufs_descriptors(self):
+    def test_real_plj110_gpt_is_read_through_actual_ufs_descriptors(self):
         data=CAPTURE.read_bytes();last=struct.unpack_from('<Q',data,4096+32)[0]
         self.put_disk(data,last+1);self.opened();self.assertEqual(self.lib.test_capacity(0),0)
         result=Partition();self.assertEqual(self.lib.test_gpt(0,b'userdata',C.byref(result)),0)
@@ -124,9 +124,9 @@ class UFSTests(unittest.TestCase):
         commands=self.lib.test_commands();self.assertEqual(self.lib.test_image(0,C.byref(p),m,2,5,20480,out,1),-12)
         self.assertEqual(self.lib.test_commands(),commands)
         overlap=(Extent*2)(Extent(0,30,2),Extent(2,31,3))
-        self.assertEqual(self.lib.x9u_extent_validate(overlap,2,5,200),-12)
+        self.assertEqual(self.lib.plj110u_extent_validate(overlap,2,5,200),-12)
         hole=(Extent*2)(Extent(0,30,2),Extent(3,80,3))
-        self.assertEqual(self.lib.x9u_extent_validate(hole,2,6,200),-12)
+        self.assertEqual(self.lib.plj110u_extent_validate(hole,2,6,200),-12)
 
     def test_partial_dma_sync_delivers_controller_output_without_syncing_unused_tail(self):
         disk=bytes(range(256))*8192;self.put_disk(disk);self.opened()
@@ -141,7 +141,7 @@ class UFSTests(unittest.TestCase):
         disk=bytes(range(251))*8355;self.put_disk(disk[:0x200000]);self.opened()
         self.assertEqual(self.lib.test_capacity(0),0)
         p=Partition(10,200);m=(Extent*2)(Extent(0,30,2),Extent(2,80,3))
-        self.assertEqual(self.lib.x9u_extent_validate(m,2,5,200),0)
+        self.assertEqual(self.lib.plj110u_extent_validate(m,2,5,200),0)
         for offset,size in [(0,1),(4095,17),(7500,9000),(18000,2480)]:
             reference=C.create_string_buffer(size);fast=C.create_string_buffer(size)
             self.assertEqual(self.lib.test_image(0,C.byref(p),m,2,5,offset,reference,size),0)
@@ -248,7 +248,7 @@ class UFSTests(unittest.TestCase):
             accesses.append(address)
             if address not in tables:return -1
             out[0]=tables[address];return 0
-        result=SMMU();error=self.lib.x9u_smmu_identity(None,0x63,C.byref(result),self.R(read),self.T(table))
+        result=SMMU();error=self.lib.plj110u_smmu_identity(None,0x63,C.byref(result),self.R(read),self.T(table))
         return error,result,accesses
 
     def test_smmu_translation_abort_or_inaccessible_tables_never_allow_identity_dma(self):

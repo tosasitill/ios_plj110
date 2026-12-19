@@ -1,0 +1,188 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -2718,6 +2718,79 @@
+  * with no gaps.
+  */
+
++#include "plj110_ram_ranges.h"
++
++static uint64_t plj110_ram_live[128][2], plj110_ram_live_bytes;
++static unsigned plj110_ram_live_count;
++static void plj110_ram_import(void)
++{
++	DTEntry chosen;
++	void const *property;
++	unsigned size;
++	if (SecureDTLookupEntry(NULL, "/chosen", &chosen) != kSuccess ||
++	    SecureDTGetProperty(chosen, "plj110-ram-map", &property, &size) != kSuccess ||
++	    size != 2064) {
++		panic("PLJ110 RAM: missing live map");
++	}
++	const unsigned char *p = property;
++	uint32_t version, count;
++	memcpy(&version, p, 4);
++	memcpy(&count, p + 4, 4);
++	memcpy(&plj110_ram_live_bytes, p + 8, 8);
++	if (version != 1 || !count || count > 128) {
++		panic("PLJ110 RAM: invalid live map header");
++	}
++	uint64_t total = 0, last = PLJ110_RAM_LO;
++	for (unsigned i = 0; i < count; i++) {
++		uint64_t a, z;
++		memcpy(&a, p + 16 + i * 16, 8);
++		memcpy(&z, p + 24 + i * 16, 8);
++		if (a >= z || a < last || ((a | z) & PAGE_MASK)) {
++			panic("PLJ110 RAM: invalid live extent");
++		}
++		bool allowed = false;
++		for (unsigned j = 0; j < PLJ110_RAM_NR; j++) {
++			if (a >= plj110_ram_ranges[j][0] && z <= plj110_ram_ranges[j][1]) {
++				allowed = true;
++			}
++		}
++		if (!allowed) {
++			panic("PLJ110 RAM: extent outside captured allowlist");
++		}
++		plj110_ram_live[i][0] = a;
++		plj110_ram_live[i][1] = z;
++		total += z - a;
++		last = z;
++	}
++	if (plj110_ram_live[0][0] != PLJ110_RAM_LO || plj110_ram_live[0][1] != plj110_ram_ranges[0][1] ||
++	    total != plj110_ram_live_bytes || total < (8ULL << 30)) {
++		panic("PLJ110 RAM: live map capacity invalid");
++	}
++	plj110_ram_live_count = count;
++}
++
++static bool plj110_ram_contains(pmap_paddr_t pa)
++{
++	for (unsigned i = 0; i < plj110_ram_live_count; i++) {
++		if (pa >= plj110_ram_live[i][0] && pa < plj110_ram_live[i][1]) {
++			return true;
++		}
++	}
++	return false;
++}
++static void plj110_ram_skip_holes(void)
++{
++	for (unsigned i = 0; i < plj110_ram_live_count; i++) {
++		if (first_avail < plj110_ram_live[i][0]) {
++			first_avail = plj110_ram_live[i][0];
++		}
++		if (first_avail < plj110_ram_live[i][1]) {
++			return;
++		}
++	}
++	first_avail = avail_end;
++}
++
+ static unsigned int avail_page_count = 0;
+ static bool need_ram_ranges_init = true;
+
+@@ -2735,6 +2808,23 @@
+ 	assert(first == (first & ~PAGE_MASK));
+ 	assert(end == (end & ~PAGE_MASK));
+ 	avail_page_count = atop(end - first);
++	if (gPhysBase == PLJ110_RAM_LO && end == PLJ110_RAM_HI) {
++		int requested = 1;
++		PE_parse_boot_argn("plj110_ram_8g", &requested, sizeof(requested));
++		if (!requested || first < PLJ110_RAM_LO || first >= plj110_ram_ranges[0][1]) {
++			panic("PLJ110 RAM: invalid segmented bootstrap");
++		}
++		plj110_ram_import();
++		avail_page_count = 0;
++		for (unsigned i = 0; i < plj110_ram_live_count; i++) {
++			pmap_paddr_t start = MAX(first, plj110_ram_live[i][0]);
++			if (start < plj110_ram_live[i][1]) {
++				avail_page_count += atop(plj110_ram_live[i][1] - start);
++			}
++		}
++	} else if (gPhysBase == PLJ110_RAM_LO && end > plj110_ram_ranges[0][1]) {
++		panic("PLJ110 RAM: unexpected segmented span");
++	}
+
+ 	need_ram_ranges_init = false;
+ }
+@@ -2777,6 +2867,9 @@
+ 		initialize_ram_ranges();
+ 	}
+
++	if (plj110_ram_live_count) {
++		plj110_ram_skip_holes();
++	}
+ 	if (first_avail != avail_end) {
+ 		*pnum = (ppnum_t)atop(first_avail);
+ 		first_avail += PAGE_SIZE;
+@@ -2795,9 +2888,9 @@
+  * @param pn the physical page number to query.
+  */
+ bool
+-pmap_is_page_restricted(__unused ppnum_t pn)
+-{
+-	return false;
++pmap_is_page_restricted(ppnum_t pn)
++{
++	return plj110_ram_live_count && !plj110_ram_contains(ptoa(pn));
+ }
+
+ /*
+@@ -11822,7 +11915,7 @@
+ pmap_valid_page(
+ 	ppnum_t pn)
+ {
+-	return pa_valid(ptoa(pn));
++	return pa_valid(ptoa(pn)) && (!plj110_ram_live_count || plj110_ram_contains(ptoa(pn)));
+ }
+
+ boolean_t
+--- a/osfmk/vm/vm_resident.c
++++ b/osfmk/vm/vm_resident.c
+@@ -2731,6 +2731,7 @@
+
+ 	vm_free_page_lock();
+
++	uint32_t plj110_hole_pages = 0;
+ 	for (uint32_t i = 0; i < npages && pmap_next_page(&phys_page); i++) {
+ #if XNU_VM_HAS_DELAYED_PAGES
+ 		if (phys_page < max_valid_low_ppnum) {
+@@ -2767,6 +2768,26 @@
+ 		}
+ #endif /* !XNU_VM_HAS_LINEAR_PAGES_ARRAY */
+
++#if XNU_VM_HAS_LINEAR_PAGES_ARRAY
++		/* Keep descriptor index == physical page - first page. The
++		 * placeholders must never touch the reserved backing memory. */
++		uint32_t index = phys_page - vm_pages_first_pnum;
++		if (index < i || index >= npages) {
++			panic("PLJ110 RAM: invalid descriptor index");
++		}
++		while (i < index) {
++			*vm_page_get(i) = (struct vm_page) {
++				.vmp_offset = (vm_object_offset_t)-1,
++				.vmp_canonical = true,
++				.vmp_busy = true,
++				.vmp_error = true,
++				.vmp_wire_count = 1,
++			};
++			++vm_pages_count;
++			++plj110_hole_pages;
++			++i;
++		}
++#endif
+ 		++vm_pages_count;
+ 		vm_page_init(vm_page_get(i), phys_page);
+ 		if (fillval) {
+@@ -2777,10 +2798,10 @@
+ 		}
+ 	}
+
+-	vm_page_pages = vm_pages_count; /* used to report to user space */
++	vm_page_pages = vm_pages_count - plj110_hole_pages; /* exclude reserved holes */
+
+ 	if (!vm_himemory_mode) {
+-		for (uint32_t i = npages; i-- > 0;) {
++		for (uint32_t i = vm_pages_count; i-- > 0;) {
+ 			/* skip retired pages */
+ 			if (!VMP_ERROR_GET(vm_page_get(i))) {
+ 				vm_page_release_startup(vm_page_get(i));

@@ -20,7 +20,7 @@
 
 namespace {
 
-constexpr const char *kRevision = X9NMC_COMPILER_REVISION;
+constexpr const char *kRevision = PLJ110NMC_COMPILER_REVISION;
 
 char *dup_string(const std::string &s, size_t *out_len = nullptr) {
     if (s.empty()) {
@@ -1472,7 +1472,7 @@ void nm_air_free_inspected_argument_buffer(NmAirInspectedArgBuf *argbuf) {
 
 NmAirStatus nm_air_compile(NmAirCompiler *compiler,
                            const NmAirCompileRequest *req,
-                           X9nmCompileResult *out_shader) {
+                           PLJ110NmCompileResult *out_shader) {
     nm::air::MaliCompileParams params;
     return nm::air::compile_request(compiler, req, params, out_shader);
 }
@@ -1484,18 +1484,18 @@ namespace nm::air {
 NmAirStatus compile_request(NmAirCompiler *compiler,
                             const NmAirCompileRequest *req,
                             const MaliCompileParams &params,
-                            X9nmCompileResult *out_shader) {
+                            PLJ110NmCompileResult *out_shader) {
     if (!out_shader) return NM_AIR_ERR_INVALID_ARGUMENT;
     std::memset(out_shader, 0, sizeof(*out_shader));
     const NmAirStatus st = compile_request_impl(compiler, req, params, out_shader);
-    out_shader->status = static_cast<X9nmcStatus>(st);
+    out_shader->status = static_cast<PLJ110NmcStatus>(st);
     return st;
 }
 
 NmAirStatus compile_request_impl(NmAirCompiler *compiler,
                                  const NmAirCompileRequest *req,
                                  const MaliCompileParams &params,
-                                 X9nmCompileResult *out_shader) {
+                                 PLJ110NmCompileResult *out_shader) {
     if (!compiler || !req || !out_shader) return NM_AIR_ERR_INVALID_ARGUMENT;
 
     if ((req->func_constant_count > 0 && !req->func_constants) ||
@@ -2081,7 +2081,7 @@ NmAirStatus compile_request_impl(NmAirCompiler *compiler,
         return res.status;
     }
     if (!export_result(res, out_shader)) {
-        x9nm_result_free(out_shader);
+        plj110nm_result_free(out_shader);
         out_shader->error_detail = dup_string("out of memory exporting shader binary / reflection");
         return NM_AIR_ERR_OUT_OF_MEMORY;
     }
@@ -2091,7 +2091,7 @@ NmAirStatus compile_request_impl(NmAirCompiler *compiler,
     return NM_AIR_OK;
 }
 
-bool export_result(const LoweringResult &res, X9nmCompileResult *out) {
+bool export_result(const LoweringResult &res, PLJ110NmCompileResult *out) {
     bool oom = false;
     out->binary = static_cast<uint8_t *>(std::malloc(res.binary.size() ? res.binary.size() : 1));
     if (!out->binary) return false;
@@ -2116,14 +2116,14 @@ bool export_result(const LoweringResult &res, X9nmCompileResult *out) {
         }
     }
     out->reflection = res.reflection;
-    X9nmReflection &r = out->reflection;
+    PLJ110NmReflection &r = out->reflection;
     r.bindings = dup_vec(res.bindings, &r.binding_count, oom);
     r.sysvals = dup_vec(res.sysvals, &r.sysval_count, oom);
     r.varyings = dup_vec(res.varyings, &r.varying_count, oom);
     r.inline_samplers = dup_vec(res.inline_samplers, &r.inline_sampler_count, oom);
     r.func_constants = dup_vec(res.func_constants, &r.func_constant_count, oom);
     r.fau_consts = dup_vec(res.fau_consts, &r.fau_const_count, oom);
-    out->status = X9NMC_OK;
+    out->status = PLJ110NMC_OK;
     return !oom;
 }
 

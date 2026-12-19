@@ -2,7 +2,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "ufs_link.h"
-static struct {uint32_t r[0x2400/4],events[256][2];unsigned n;uint64_t clock;unsigned mode;uint32_t powerdown,lcc,savepower,debugclock,debugomc;unsigned reset_calls,link_startups;struct x9u_link link;} model;
+static struct {uint32_t r[0x2400/4],events[256][2];unsigned n;uint64_t clock;unsigned mode;uint32_t powerdown,lcc,savepower,debugclock,debugomc;unsigned reset_calls,link_startups;struct plj110u_link link;} model;
 static uint32_t read32(void *ctx,unsigned off){(void)ctx;return model.r[off/4];}
 static void write32(void *ctx,unsigned off,uint32_t value)
 {
@@ -44,19 +44,19 @@ static void write32(void *ctx,unsigned off,uint32_t value)
 }
 static uint64_t now(void *ctx){(void)ctx;return model.clock;}
 static void delay(void *ctx,unsigned us){(void)ctx;model.clock+=us;}
-static const struct x9u_io io={0,read32,write32,0,now,delay};
+static const struct plj110u_io io={0,read32,write32,0,now,delay};
 void link_reset(unsigned mode)
 {memset(&model,0,sizeof(model));model.mode=mode;model.r[0]=0x55c7051f;model.r[8/4]=0x410;model.r[0x24/4]=0x1234;model.r[0x2240/4]=0x10480000;model.powerdown=1;model.lcc=1;model.savepower=0xabcdefef;}
 void link_set(unsigned off,uint32_t value){model.r[off/4]=value;}
 uint32_t link_get(unsigned off){return model.r[off/4];}
-int link_start(int verified){return x9u_link_start(&io,&model.link,verified);}
-int link_stop(void){return x9u_link_stop(&io,&model.link);}
+int link_start(int verified){return plj110u_link_start(&io,&model.link,verified);}
+int link_stop(void){return plj110u_link_stop(&io,&model.link);}
 unsigned link_stage(void){return model.link.stage;}
 unsigned link_events(void){return model.n;}
 unsigned link_event(unsigned i,unsigned field){return i<model.n&&field<2?model.events[i][field]:0xffffffff;}
 uint64_t link_time(void){return model.clock;}
 
-int link_start_mtk(int verified){return x9u_link_start_mtk(&io,&model.link,verified);}
+int link_start_mtk(int verified){return plj110u_link_start_mtk(&io,&model.link,verified);}
 unsigned link_attribute(void){return model.link.last_uic_attribute;}
 unsigned link_completed(void){return model.link.prelink_completed;}
 uint32_t link_savepower(void){return model.savepower;}
@@ -67,8 +67,8 @@ static int reset_device(void *ctx,unsigned high)
  if(model.n<256){model.events[model.n][0]=0xffff0000U;model.events[model.n][1]=high;model.n++;}
  return (model.mode==11&&!high)||(model.mode==12&&high)?-7:0;
 }
-int link_start_full(int verified){return x9u_link_start_full(&io,&model.link,verified,reset_device);}
+int link_start_full(int verified){return plj110u_link_start_full(&io,&model.link,verified,reset_device);}
 unsigned link_attempts(void){return model.link.attempts;}
 unsigned link_resets(void){return model.reset_calls;}
 
-int link_handoff(void){return x9u_link_handoff(&io,&model.link);}
+int link_handoff(void){return plj110u_link_handoff(&io,&model.link);}

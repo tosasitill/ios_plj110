@@ -1,18 +1,18 @@
 // Memory-only MT6379 parent regmap. No device, PMIF or boot code.
-#include "X9MT6379PDSink.h"
+#include "PLJ110MT6379PDSink.h"
 #include <cassert>
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
 
-using Sink = X9MT6379PDSink;
+using Sink = PLJ110MT6379PDSink;
 using P = Sink::Policy;
 using PD = Sink::PD;
 using R = Sink::Result;
 using E = Sink::Error;
 
 struct Device {
-    X9ChargePortLease port;
+    PLJ110ChargePortLease port;
     Sink::Key key = {};
     Sink::Link link = {14, 2, 0, 0, true, true, true, true, false, false, false, 7, 10, 20, 500};
     P::Grant grant = {1, 1, 1000, 5000, 500, 5000, 500, 500, 40, 60, true, true, true};
@@ -34,7 +34,7 @@ struct Device {
     }
     bool owns(Sink::Key k) const {
         return live && k.epoch == key.epoch && k.ticket == key.ticket &&
-            port.owns(X9ChargePortMode::PD, k.epoch, k.ticket);
+            port.owns(PLJ110ChargePortMode::PD, k.epoch, k.ticket);
     }
     Sink::Parent callbacks() {
         return {this, [](void *p) { return d(p).now; },
@@ -229,7 +229,7 @@ static void errors() {
     }
 }
 static void boundaries() {
-    X9ChargePortLease p; Sink none(p, {});
+    PLJ110ChargePortLease p; Sink none(p, {});
     assert(none.attach(1, 1, 20) == R::Off);
     for (int i = 0; i < 7; ++i) {
         Device x; assert(x.attach() == R::Pending); x.source();

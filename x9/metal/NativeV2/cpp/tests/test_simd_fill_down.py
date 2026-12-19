@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Host: python3 tests/test_simd_fill_down.py path/to/x9nm_compile (requires Xcode Metal).
+"""Host: python3 tests/test_simd_fill_down.py path/to/plj110nm_compile (requires Xcode Metal).
 
 Build our own MSL, not a system metallib. Interpret the relevant SSA slice of the
 actual frontend dump and compare lane-wise with MSL §6.10.2.1 (2026-06-04).

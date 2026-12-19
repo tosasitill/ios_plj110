@@ -4,7 +4,7 @@
 #import "record27.h"
 #import <ImageIO/ImageIO.h>
 #import "render27.h"
-#import "x9_camera_hs_profiles.h"
+#import "plj110_camera_hs_profiles.h"
 #include <assert.h>
 #include <unistd.h>
 #if !TARGET_OS_OSX || defined(NDEBUG)
@@ -61,7 +61,7 @@ static AVAssetTrack *track(AVAsset *asset,AVMediaType type)
     return found;
 }
 
-static void decode(X9CameraAsset27 *item, BOOL front, BOOL audio, CMVideoDimensions size, int fps)
+static void decode(PLJ110CameraAsset27 *item, BOOL front, BOOL audio, CMVideoDimensions size, int fps)
 {
     AVAsset *asset = item.playbackItem.asset;
     assert(asset);
@@ -118,20 +118,20 @@ static void decode(X9CameraAsset27 *item, BOOL front, BOOL audio, CMVideoDimensi
     }
 }
 
-static X9Recording27 *start(NSURL *dir,BOOL audio,CMVideoDimensions size,int fps)
+static PLJ110Recording27 *start(NSURL *dir,BOOL audio,CMVideoDimensions size,int fps)
 {
     int bps = size.width == 3840 ? 32000000 : (fps == 60 ? 16000000 : 8000000);
-    X9Recording27 *clip = [[X9Recording27 alloc] initInDirectory:dir width:size.width height:size.height
+    PLJ110Recording27 *clip = [[PLJ110Recording27 alloc] initInDirectory:dir width:size.width height:size.height
         nominalFPS:fps bitRate:bps withAudio:audio];
     assert(clip);
     return clip;
 }
 
-static X9CameraAsset27 *finish(X9Recording27 *movie,BOOL cancel)
+static PLJ110CameraAsset27 *finish(PLJ110Recording27 *movie,BOOL cancel)
 {
     dispatch_semaphore_t done = dispatch_semaphore_create(0);
-    __block X9CameraAsset27 *asset;
-    [movie finishCancelled:cancel completion:^(X9CameraAsset27 *item) {
+    __block PLJ110CameraAsset27 *asset;
+    [movie finishCancelled:cancel completion:^(PLJ110CameraAsset27 *item) {
         asset = item;
         dispatch_semaphore_signal(done);
     }];
@@ -141,15 +141,15 @@ static X9CameraAsset27 *finish(X9Recording27 *movie,BOOL cancel)
 
 static void testMovie(NSURL *dir,BOOL front,CMVideoDimensions size,int fps)
 {
-    assert(X9CameraModeEligible27(front?AVCaptureDevicePositionFront:AVCaptureDevicePositionBack,size,fps));
+    assert(PLJ110CameraModeEligible27(front?AVCaptureDevicePositionFront:AVCaptureDevicePositionBack,size,fps));
     struct isp isp;
     isp_init(&isp);
     isp.turned = front;
     struct hakios_camera_frame frame = {.black=64,.bayer=front ? 0u : 3u,
-        .width=fps == 60 ? (front ? X9_HHFRONT_HS_WIDTH : X9_HHMAIN_HS_WIDTH)
-                         : (front ? X9_HHFRONT_VIDEO_WIDTH : X9_HHMAIN_VIDEO_WIDTH),
-        .height=fps == 60 ? (front ? X9_HHFRONT_HS_HEIGHT : X9_HHMAIN_HS_HEIGHT)
-                          : (front ? X9_HHFRONT_VIDEO_HEIGHT : X9_HHMAIN_VIDEO_HEIGHT)};
+        .width=fps == 60 ? (front ? PLJ110_HHFRONT_HS_WIDTH : PLJ110_HHMAIN_HS_WIDTH)
+                         : (front ? PLJ110_HHFRONT_VIDEO_WIDTH : PLJ110_HHMAIN_VIDEO_WIDTH),
+        .height=fps == 60 ? (front ? PLJ110_HHFRONT_HS_HEIGHT : PLJ110_HHMAIN_HS_HEIGHT)
+                          : (front ? PLJ110_HHFRONT_VIDEO_HEIGHT : PLJ110_HHMAIN_VIDEO_HEIGHT)};
     assert(frame.width >= (uint32_t)size.width && frame.height >= (uint32_t)size.height);
     frame.stride = (frame.width*5/4 + 63u)&~63u;
     uint8_t *raw = malloc(frame.stride*frame.height);
@@ -160,7 +160,7 @@ static void testMovie(NSURL *dir,BOOL front,CMVideoDimensions size,int fps)
     CVPixelBufferPoolRef pool = NULL;
     assert(!CVPixelBufferPoolCreate(NULL,NULL,(__bridge CFDictionaryRef)attrs,&pool));
     NSDictionary *limit = @{(id)kCVPixelBufferPoolAllocationThresholdKey:@3};
-    X9Recording27 *movie = start(dir,YES,size,fps);
+    PLJ110Recording27 *movie = start(dir,YES,size,fps);
     CMSampleBufferRef first = NULL, second = NULL;
     for (int i=0;i<fps;i++) @autoreleasepool {
         // Unique binary luma stripes before the ISP, never stamped on output.
@@ -169,7 +169,7 @@ static void testMovie(NSURL *dir,BOOL front,CMVideoDimensions size,int fps)
         CVPixelBufferRef pb = NULL;
         assert(!CVPixelBufferPoolCreatePixelBufferWithAuxAttributes(NULL,pool,(__bridge CFDictionaryRef)limit,&pb));
         assert(!CVPixelBufferLockBaseAddress(pb,0));
-        assert(x9_render27_size(&isp,&frame,raw,CVPixelBufferGetBaseAddressOfPlane(pb,0),
+        assert(plj110_render27_size(&isp,&frame,raw,CVPixelBufferGetBaseAddressOfPlane(pb,0),
             CVPixelBufferGetBytesPerRowOfPlane(pb,0),CVPixelBufferGetBaseAddressOfPlane(pb,1),
             CVPixelBufferGetBytesPerRowOfPlane(pb,1),size.width,size.height));
         assert(!CVPixelBufferUnlockBaseAddress(pb,0));
@@ -200,13 +200,13 @@ static void testMovie(NSURL *dir,BOOL front,CMVideoDimensions size,int fps)
     CMSampleBufferRef tail = pcm(fps,fps,front);
     assert([movie appendAudio:tail]);
     CFRelease(tail);
-    X9CameraAsset27 *asset = finish(movie,NO);
+    PLJ110CameraAsset27 *asset = finish(movie,NO);
     assert(asset && !finish(movie,NO));
     decode(asset,front,NO,size,fps);
     decode(asset,front,YES,size,fps);
     if (!front && fps == 60) {
         for (unsigned bad=0;bad<7;bad++) {
-            X9Recording27 *m = start(dir,bad==2 || bad==3 || bad>=5,size,fps);
+            PLJ110Recording27 *m = start(dir,bad==2 || bad==3 || bad>=5,size,fps);
             assert([m appendVideo:first sequence:1]);
             if (bad<2) {
                 CMSampleBufferRef next = NULL;
@@ -228,7 +228,7 @@ static void testMovie(NSURL *dir,BOOL front,CMVideoDimensions size,int fps)
             }
             assert(!finish(m,bad==4));
         }
-        X9Recording27 *uhd = start(dir,NO,(CMVideoDimensions){3840,2160},30);
+        PLJ110Recording27 *uhd = start(dir,NO,(CMVideoDimensions){3840,2160},30);
         assert(![uhd appendVideo:first sequence:1] && !finish(uhd,NO));
         puts("30-as-60 / HD-as-UHD / skipped sequence / missing, invalid or changed mic / audio gap / interruption: no published asset");
     }
@@ -244,7 +244,7 @@ int main(int argc,char **argv)
         assert(argc==2);
         NSURL *dir = [NSURL fileURLWithPath:@(argv[1]) isDirectory:YES];
         CMSampleBufferRef still = test_graph27();
-        X9CameraAsset27 *asset = [X9CameraAsset27 photo:still inDirectory:dir quality:0.9f];
+        PLJ110CameraAsset27 *asset = [PLJ110CameraAsset27 photo:still inDirectory:dir quality:0.9f];
         CFRelease(still);
         assert(asset && !asset.playbackItem);
         CGImageSourceRef src = CGImageSourceCreateWithURL((__bridge CFURLRef)asset.url,NULL);
@@ -255,10 +255,10 @@ int main(int argc,char **argv)
         CFRelease(src);
         puts("mock graph StillImage -> HEIC -> ImageIO readback OK");
         CMVideoDimensions fullHD = {1920,1080}, uhd = {3840,2160};
-        assert(!X9CameraModeEligible27(AVCaptureDevicePositionFront,uhd,30));
-        assert(!X9CameraModeEligible27(AVCaptureDevicePositionFront,uhd,60));
-        assert(!X9CameraModeEligible27(AVCaptureDevicePositionBack,uhd,60));
-        assert(![[X9Recording27 alloc] initInDirectory:dir width:3840 height:2160 nominalFPS:60
+        assert(!PLJ110CameraModeEligible27(AVCaptureDevicePositionFront,uhd,30));
+        assert(!PLJ110CameraModeEligible27(AVCaptureDevicePositionFront,uhd,60));
+        assert(!PLJ110CameraModeEligible27(AVCaptureDevicePositionBack,uhd,60));
+        assert(![[PLJ110Recording27 alloc] initInDirectory:dir width:3840 height:2160 nominalFPS:60
             bitRate:32000000 withAudio:NO]);
         for (int fps=30;fps<=60;fps+=30) {
             testMovie(dir,NO,fullHD,fps);

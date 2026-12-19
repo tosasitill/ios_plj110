@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent
  * LK scanout preservation, adapted from UEFI-Dali DisplayDxe.c at
  * 58729eb922b608b3691fbc59c04b2f35e0de75d2 (localhosts-A/UEFI-Dali).
- * MT6993 addresses/fields are from the captured X9 DT and vendor driver.
+ * MT6993 addresses/fields are from the captured PLJ110 DT and vendor driver.
  * No panel, PHY, DSC, clock, route, EXDMA or mutex configuration writes.
  */
 #include <stdint.h>
@@ -227,7 +227,7 @@ static int refresh(struct inherited *state, unsigned frame)
 static int initialize(struct inherited *state, uintptr_t dtb)
 {
 	state->count = state->mutex_id = state->mutex_mask = state->swap = 0;
-	plog_str("x9 LK display: preserve initialized scanout; no reinitialization\n");
+	plog_str("plj110 LK display: preserve initialized scanout; no reinitialization\n");
 	if (!framebuffer_contract(dtb)) {
 		plog_str("lk preserve: FDT framebuffer mismatch; disabled\n");
 		return 0;

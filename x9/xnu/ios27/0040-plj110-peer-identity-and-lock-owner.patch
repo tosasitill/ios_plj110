@@ -1,0 +1,155 @@
+diff --git a/bsd/kern/kern_proc.c b/bsd/kern/kern_proc.c
+index 3075c8e..ab77e17 100644
+--- a/bsd/kern/kern_proc.c
++++ b/bsd/kern/kern_proc.c
+@@ -3768,6 +3768,42 @@ sweet_csops_ent_report(int ops, pid_t pid, proc_t pt, int error, size_t copied,
+ }
+ #endif /* ARM64_BOARD_CONFIG_PLJ110 */
+ 
++/* PLJ110: every entitlement query (including self, success and ERANGE) made by
++ * or on the startup services under investigation. No entitlement contents. */
++static bool
++plj110_csops_watched(proc_t p)
++{
++	if (p == PROC_NULL) {
++		return false;
++	}
++	const char *n = proc_best_name(p);
++	return !strcmp(n, "logd") || !strcmp(n, "logd_helper") || !strcmp(n, "lsd") ||
++	       !strncmp(n, "containermanager", 16) || !strcmp(n, "runningboardd");
++}
++
++static void
++plj110_csops_trace(int ops, pid_t pid_arg, pid_t pid, int forself, proc_t pt, int error,
++    size_t copied, bool have_token, const audit_token_t *token, unsigned int upid,
++    unsigned int uidversion, user_size_t usize)
++{
++	static uint32_t reports;
++	proc_t cur = current_proc();
++	if (!plj110_csops_watched(cur) && !plj110_csops_watched(pt)) {
++		return;
++	}
++	if (os_atomic_inc(&reports, relaxed) > 160) {
++		return;
++	}
++	printf("PLJ110 CSOPS TRACE: %s[%d] ops=%d arg=%d pid=%d self=%d -> %s err=%d bytes=%lu usize=%lu "
++	    "csflags=0x%llx tok=%s%d/%d proc=%u/%u\n",
++	    proc_best_name(cur), proc_getpid(cur), ops, pid_arg, pid, forself,
++	    pt != PROC_NULL ? proc_best_name(pt) : "?", error, (unsigned long)copied,
++	    (unsigned long)usize,
++	    pt != PROC_NULL ? (unsigned long long)proc_getcsflags(pt) : 0ULL,
++	    have_token ? "" : "none:", have_token ? (int)token->val[5] : -1,
++	    have_token ? (int)token->val[7] : -1, upid, uidversion);
++}
++
+ static int
+ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user_addr_t uaudittoken)
+ {
+@@ -3784,6 +3820,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ #if defined(ARM64_BOARD_CONFIG_PLJ110)
+ 	size_t plj110_ent_copied = 0;
+ 	bool plj110_have_token = false;
++	pid_t plj110_pid_arg = pid;
+ #endif
+ 
+ 	forself = error = 0;
+@@ -3822,6 +3859,9 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 		if (!forself && (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB)) {
+ 			plj110_csops_ent_report(ops, pid, PROC_NULL, ESRCH, 0, NULL, 0, 0);
+ 		}
++		if (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB) {
++			plj110_csops_trace(ops, plj110_pid_arg, pid, forself, PROC_NULL, ESRCH, 0, false, NULL, 0, 0, usersize);
++		}
+ #endif
+ 		return ESRCH;
+ 	}
+@@ -4071,7 +4111,7 @@ csops_internal(pid_t pid, int ops, user_addr_t uaddr, user_size_t usersize, user
+ 
+ 		error = csops_copy_token(start, length, usize, uaddr);
+ #if defined(ARM64_BOARD_CONFIG_PLJ110)
+-		plj110_ent_copied = start != NULL ? length : 0;
++		plj110_ent_copied = start != NULL ? length : 0;	/* also set on ERANGE: required length */
+ #endif
+ 		goto out;
+ 	}
+@@ -4299,6 +4339,10 @@ out:
+ 		plj110_csops_ent_report(ops, pid, pt, error, plj110_ent_copied,
+ 		    plj110_have_token ? &token : NULL, upid, uidversion);
+ 	}
++	if (ops == CS_OPS_ENTITLEMENTS_BLOB || ops == CS_OPS_DER_ENTITLEMENTS_BLOB) {
++		plj110_csops_trace(ops, plj110_pid_arg, pid, forself, pt, error, plj110_ent_copied,
++		    plj110_have_token, &token, upid, uidversion, usersize);
++	}
+ #endif
+ 	proc_rele(pt);
+ 	return error;
+diff --git a/osfmk/ipc/ipc_kmsg.c b/osfmk/ipc/ipc_kmsg.c
+index 453206b..a544073 100644
+--- a/osfmk/ipc/ipc_kmsg.c
++++ b/osfmk/ipc/ipc_kmsg.c
+@@ -4666,6 +4666,24 @@ ipc_kmsg_deflate(
+ 		dctx.dctx_trailer      = ipc_kmsg_get_trailer(kmsg);
+ 		dctx.dctx_trailer_size = ipc_kmsg_trailer_size(options, map);
+ 	}
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++	{
++		/* PLJ110: audit identity delivered to the two services that check peer
++		 * entitlements. Absence of lines means nothing was received. */
++		static uint32_t rcv_reports;
++		extern const char *proc_best_name(struct proc *);
++		void *bsd = get_bsdtask_info(current_task());
++		const char *rn = bsd ? proc_best_name((struct proc *)bsd) : "";
++		if ((!strcmp(rn, "logd_helper") || !strncmp(rn, "containermanager", 16)) &&
++		    os_atomic_inc(&rcv_reports, relaxed) <= 64) {
++			mach_msg_max_trailer_t *tr = ipc_kmsg_get_trailer(kmsg);
++			printf("PLJ110 RCV %s: id=%d bits=0x%x size=%u trailer=%u pseudo=%d audit=%d/%d uid=%u\n",
++			    rn, hdr->msgh_id, hdr->msgh_bits, hdr->msgh_size, dctx.dctx_trailer_size,
++			    msgr->msgr_recv_name == MSGR_PSEUDO_RECEIVE,
++			    (int)tr->msgh_audit.val[5], (int)tr->msgh_audit.val[7], tr->msgh_audit.val[1]);
++		}
++	}
++#endif
+ 
+ 	/*
+ 	 * If the message isn't linear,
+diff --git a/osfmk/kern/lock_ticket.c b/osfmk/kern/lock_ticket.c
+index 067f5e3..a500831 100644
+--- a/osfmk/kern/lock_ticket.c
++++ b/osfmk/kern/lock_ticket.c
+@@ -32,6 +32,11 @@
+ #include <kern/locks_internal.h>
+ #include <kern/locks.h>
+ #include <kern/lock_stat.h>
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++#include <kern/backtrace.h>
++#include <kern/task.h>
++extern const char *proc_best_name(struct proc *);
++#endif
+ #include <machine/machine_cpu.h>
+ #include <vm/pmap.h>
+ #include <san/kasan.h>
+@@ -381,6 +386,24 @@ lck_ticket_timeout_panic(void *_lock, hw_spin_timeout_t to, hw_spin_state_t st)
+ 
+ 	lsti = lck_spinlock_timeout_hit(&lck->tu, lck->lck_ticket_owner);
+ 	tmp.tcurnext = os_atomic_load(&lck->tu.tcurnext, relaxed);
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++	{
++		/* PLJ110: waiter callers identify the lock; owner task names the holder. */
++		uintptr_t bt[8] = {0};
++		(void)backtrace(bt, 8, NULL, NULL);
++		thread_t owner = (thread_t)lsti->owner_thread_cur;
++		const char *oname = "?";
++		uint64_t otid = 0;
++		if (owner != THREAD_NULL) {
++			otid = thread_tid(owner);
++			task_t ot = get_threadtask(owner);
++			void *ob = ot ? get_bsdtask_info(ot) : NULL;
++			oname = ob ? proc_best_name((struct proc *)ob) : (ot == kernel_task ? "kernel_task" : "?");
++		}
++		printf("PLJ110 TICKET TIMEOUT lock=%p owner=%s tid=%llu waiter bt=%lx %lx %lx %lx %lx %lx %lx\n",
++		    lck, oname, otid, bt[1], bt[2], bt[3], bt[4], bt[5], bt[6], bt[7]);
++	}
++#endif
+ 
+ 	panic("Ticket spinlock[%p] " HW_SPIN_TIMEOUT_FMT "; "
+ 	    "cticket: 0x%x, nticket: 0x%x, waiting for 0x%x, "

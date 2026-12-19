@@ -11,11 +11,11 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'x9/kernel/src/bsd/dev/sweet_x9_touch.c'
+SOURCE = ROOT / 'x9/kernel/src/bsd/dev/plj110_touch_ext.c'
 
 
 def loop_body(text):
-    start = text.index('printf("X9 TOUCH: LBP reporting enabled;')
+    start = text.index('printf("PLJ110 TOUCH: LBP reporting enabled;')
     return text[start:]
 
 
@@ -26,11 +26,11 @@ class TouchProbeTests(unittest.TestCase):
         cls.loop = loop_body(cls.text)
 
     def test_gate_defaults_on(self):
-        self.assertIn('sweet_x9_arg("x9_touch_probe",1)==1', self.text)
+        self.assertIn('plj110_arg("plj110_touch_probe",1)==1', self.text)
 
     def test_probe_line_fields(self):
         self.assertIn(
-            'X9 TOUCH: probe=1 polls=%u idle=%u report=%u other=%u err=%u '
+            'PLJ110 TOUCH: probe=1 polls=%u idle=%u report=%u other=%u err=%u '
             'irq_assert=%u a_rep=%u a_idle=%u a_err=%u d_rep=%u hid=%u '
             'din=%08x ies=%08x', self.text)
 
@@ -42,11 +42,11 @@ class TouchProbeTests(unittest.TestCase):
         self.assertLess(read, classify)
 
     def test_display_on_wakes_only_extended_wait(self):
-        governor = (SOURCE.parent / 'sweet_x9_gpu_dependencies.c').read_text()
-        self.assertIn('if(!dark)thread_wakeup(&sweet_x9_touch_idle_event);', governor)
+        governor = (SOURCE.parent / 'plj110_gpu_dependencies.c').read_text()
+        self.assertIn('if(!dark)thread_wakeup(&plj110_touch_idle_event);', governor)
         extended = self.loop.index('if(period_ms>8)')
-        arm = self.loop.index('assert_wait_deadline(&sweet_x9_touch_idle_event', extended)
-        recheck = self.loop.index('__atomic_load_n(&sweet_x9_display_dark', arm)
+        arm = self.loop.index('assert_wait_deadline(&plj110_touch_idle_event', extended)
+        recheck = self.loop.index('__atomic_load_n(&plj110_display_dark', arm)
         clear = self.loop.index('clear_wait(current_thread(),THREAD_AWAKENED)', recheck)
         self.assertLess(clear, self.loop.index('thread_block(', arm))
         self.assertIn('assert_wait_deadline(&downmask,THREAD_UNINT,retry_deadline)',
@@ -58,7 +58,7 @@ class TouchProbeTests(unittest.TestCase):
             '{return (mmrd(touch_gpio,0x200)>>4)&1;}', self.text)
 
     def test_probe_block_is_read_only(self):
-        start = self.loop.index('printf("X9 TOUCH: probe=1')
+        start = self.loop.index('printf("PLJ110 TOUCH: probe=1')
         block = self.loop[start:self.loop.index(
             'clock_interval_to_deadline(10,NSEC_PER_SEC,&heartbeat);', start)]
         for forbidden in ('transfer(', 'request(', 'mmwr(', 'wr(0x'):
@@ -77,7 +77,7 @@ class TouchProbeTests(unittest.TestCase):
 
     def test_alive_line_unchanged(self):
         self.assertIn(
-            'printf("X9 TOUCH: alive reports=%u contacts=%03x irq=%u\\n",'
+            'printf("PLJ110 TOUCH: alive reports=%u contacts=%03x irq=%u\\n",'
             'reports,downmask,(mmrd(touch_gpio,0x200)>>4)&1);', self.text)
 
     def test_no_recovery_action_introduced(self):

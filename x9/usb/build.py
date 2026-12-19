@@ -19,7 +19,7 @@ def main():
     common = [str(clang), '-target', 'arm64-apple-ios16.0', '-isysroot', str(sdk), '-Os', '-Wall', '-Wextra', '-Werror']
     lib, ctl = a.out / 'libx9usb.a', a.out / 'usbctl'
     objects = []
-    for source in ('x9usb.c', 'native_iokit.c'):
+    for source in ('plj110usb.c', 'native_iokit.c'):
         obj = a.out / (Path(source).stem + '.o')
         subprocess.run(common + ['-c', str(HERE / source), '-o', str(obj)], check=True)
         objects.append(str(obj))

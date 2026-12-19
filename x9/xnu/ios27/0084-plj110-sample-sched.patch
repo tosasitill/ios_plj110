@@ -1,0 +1,12 @@
+--- a/osfmk/kern/exception.c
++++ b/osfmk/kern/exception.c
+@@ -1334,4 +1334,9 @@
+   if(k==KERN_SUCCESS) {
+    uint64_t fp=state.fp;
++   int spri=refs[i]->sched_pri, bpri=refs[i]->base_pri;
++   int lcpu=(refs[i]->last_processor!=PROCESSOR_NULL)?refs[i]->last_processor->cpu_id:-1;
++   unsigned bg=refs[i]->effective_policy.thep_darwinbg;
++   unsigned qos=refs[i]->effective_policy.thep_qos;
++   printf("PLJ110 SAMPLE: %s[%d] t%u sched pri=%d base=%d cpu=%d bg=%u qos=%u usr=%u.%06u sys=%u.%06u\n",name,pid,i,spri,bpri,lcpu,bg,qos,info.user_time.seconds,info.user_time.microseconds,info.system_time.seconds,info.system_time.microseconds);
+    printf("PLJ110 SAMPLE: %s[%d] t%u info=%d run=%d flags=0x%x sleep=%d pc=0x%llx lr=0x%llx\n",name,pid,i,ik,info.run_state,info.flags,info.sleep_time,(uint64_t)state.pc,(uint64_t)state.lr);
+    printf("PLJ110 SAMPLE: %s[%d] t%u regs sp=0x%llx fp=0x%llx\n",name,pid,i,(uint64_t)state.sp,fp);

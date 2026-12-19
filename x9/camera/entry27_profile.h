@@ -9,7 +9,7 @@
  * an authority check. The platform must authenticate and load the package
  * before this code is reached. Never read an image path from disk here.
  */
-static inline bool x9_camera27_layout_matches(const struct mach_header_64 *header,
+static inline bool plj110_camera27_layout_matches(const struct mach_header_64 *header,
                                                const void *load_commands, size_t bytes)
 {
     static const unsigned char expected_uuid[16] = {

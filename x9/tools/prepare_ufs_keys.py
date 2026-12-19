@@ -23,7 +23,7 @@ def main():
     p.add_argument('--file-effective-key',required=True,type=Path)
     p.add_argument('--out',type=Path,default=Path(__file__).resolve().parents[1]/'shim/ufs/ufs_keys_private.h')
     a=p.parse_args()
-    keys=[('x9_private_metadata_xts_key',read_key(a.metadata_key)),('x9_private_file_xts_key',read_key(a.file_effective_key))]
+    keys=[('plj110_private_metadata_xts_key',read_key(a.metadata_key)),('plj110_private_file_xts_key',read_key(a.file_effective_key))]
     lines=['/* PRIVATE device keys. Contains secrets; keep header and built image private. */','#pragma once','#include <stdint.h>']
     for name,key in keys:
         lines.append('static const uint8_t '+name+'[64]={'+','.join('0x%02x'%b for b in key)+'};')

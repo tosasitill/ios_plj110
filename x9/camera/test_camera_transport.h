@@ -27,7 +27,7 @@ static struct {
 
 static int test_open(const char *path, int flags)
 {
-    if (!strcmp(path, X9_TORCH_DEVICE)) {
+    if (!strcmp(path, PLJ110_TORCH_DEVICE)) {
         if (flags == (O_RDONLY | O_CLOEXEC)) {
             assert(!lamp.observing && !lamp.open);
             lamp.observing = true;
@@ -37,14 +37,14 @@ static int test_open(const char *path, int flags)
         lamp.open = true;
         return Torch;
     }
-    if (!strcmp(path, X9_CAMERA_STATUS_DEVICE)) {
+    if (!strcmp(path, PLJ110_CAMERA_STATUS_DEVICE)) {
         assert(!source.statusOpen && flags == (O_RDONLY | O_CLOEXEC));
         if (source.statusError) { errno = source.statusError; return -1; }
         ++source.statusOpens;
         source.statusOpen = true;
         return Status;
     }
-    assert(!strcmp(path, X9_CAMERA_DEVICE) && !source.streamOpen && flags == (O_RDWR | O_CLOEXEC));
+    assert(!strcmp(path, PLJ110_CAMERA_DEVICE) && !source.streamOpen && flags == (O_RDWR | O_CLOEXEC));
     source.streamOpen = true;
     return Stream;
 }
@@ -74,58 +74,58 @@ static int test_close(int fd)
 static int test_ioctl(int fd, unsigned long request, void *data)
 {
     if (fd == Torch || fd == Observer) {
-        assert((fd == Torch ? lamp.open : lamp.observing) && request == X9_TORCH_GET_STATUS);
+        assert((fd == Torch ? lamp.open : lamp.observing) && request == PLJ110_TORCH_GET_STATUS);
         if (lamp.statusError) { errno = lamp.statusError; return -1; }
-        struct x9_torch_status st = {.version=1,.mode=3,.channel=1,.flags=X9_TORCH_READY,
+        struct plj110_torch_status st = {.version=1,.mode=3,.channel=1,.flags=PLJ110_TORCH_READY,
                                      .max_current_ua=100000,.max_seconds=15,.device_info=0x75};
         if (lamp.request) {
             assert(lamp.request == 537 || lamp.request == 1);
             st.enable = lamp.badOn ? 0x14 : 0x12;
             st.current_ua = lamp.request == 537 ? 50000 : 25000;
             st.level = st.current_ua / 100;
-        } else if (lamp.badOff) st.flags |= X9_TORCH_OFF_FAILED;
+        } else if (lamp.badOff) st.flags |= PLJ110_TORCH_OFF_FAILED;
         if (lamp.changedChannel) st.channel = 2;
         if (lamp.changedLimit) st.max_seconds = 10;
-        *(struct x9_torch_status *)data = st;
+        *(struct plj110_torch_status *)data = st;
         return 0;
     }
     assert(fd == Status ? source.statusOpen : fd == Stream && source.streamOpen);
-    uint32_t mask = source.dualOnly ? X9_CAMERA_DUAL_MASK : X9_CAMERA_ALL_MASK;
-    uint32_t live = X9_CAMERA_READY | X9_CAMERA_PROBED;
-    uint32_t state = live | (source.sensor ? X9_CAMERA_STREAMING : 0);
-    if (source.faultOnTimeout && source.peeks) state |= X9_CAMERA_FAULT;
+    uint32_t mask = source.dualOnly ? PLJ110_CAMERA_DUAL_MASK : PLJ110_CAMERA_ALL_MASK;
+    uint32_t live = PLJ110_CAMERA_READY | PLJ110_CAMERA_PROBED;
+    uint32_t state = live | (source.sensor ? PLJ110_CAMERA_STREAMING : 0);
+    if (source.faultOnTimeout && source.peeks) state |= PLJ110_CAMERA_FAULT;
     switch (request) {
-    case X9_CAMERA_GET_STATUS:
+    case PLJ110_CAMERA_GET_STATUS:
         if (fd == Stream) {
             ++source.streamChecks;
             if (source.streamCheckError) { errno = source.streamCheckError; return -1; }
         }
-        *(struct x9_camera_status *)data = (struct x9_camera_status){
+        *(struct plj110_camera_status *)data = (struct plj110_camera_status){
             .version=1, .mode=2, .flags=state, .sensor=source.sensor,
             .supported_mask=mask, .generation=source.generation, .chip_id={0x9186,0x0615}};
         break;
-    case X9_CAMERA_GET_LENSES:
+    case PLJ110_CAMERA_GET_LENSES:
         assert(fd == Status);
-        *(struct x9_camera_lenses *)data = (struct x9_camera_lenses){
+        *(struct plj110_camera_lenses *)data = (struct plj110_camera_lenses){
             1,4,mask,0,{{1,0x9186,live,0},{2,0x0615,live,0},
                         {3,source.dualOnly?0:0x38e5,source.dualOnly?0:live,0},
                         {4,source.dualOnly?0:0x8202,source.dualOnly?0:live,0}}};
         break;
-    case X9_CAMERA_GET_SWITCH_CAPACITY:
+    case PLJ110_CAMERA_GET_SWITCH_CAPACITY:
         assert(fd == Status && source.retired <= 7);
         if (++source.capacityChecks == source.failCapacity) { errno = EIO; return -1; }
-        *(struct x9_camera_switch_capacity *)data = (struct x9_camera_switch_capacity){
-            1,X9_CAMERA_SWITCH_SERIAL,8,source.retired,7-source.retired,{0}};
+        *(struct plj110_camera_switch_capacity *)data = (struct plj110_camera_switch_capacity){
+            1,PLJ110_CAMERA_SWITCH_SERIAL,8,source.retired,7-source.retired,{0}};
         break;
-    case X9_CAMERA_STOP: {
-        struct x9_camera_stop *r = data;
+    case PLJ110_CAMERA_STOP: {
+        struct plj110_camera_stop *r = data;
         assert(fd == Stream && source.sensor && r->sensor == source.sensor);
         assert(r->version == 1 && r->generation_before == source.generation);
         r->generation_after = ++source.generation;
         r->state_before = state;
-        r->state_after = state & ~X9_CAMERA_STREAMING;
-        r->owned_before = X9_CAM_STOP_POWER | X9_CAM_STOP_CAPTURE | X9_CAM_STOP_STREAM;
-        r->flags = X9_CAM_STOP_RETIRED;
+        r->state_after = state & ~PLJ110_CAMERA_STREAMING;
+        r->owned_before = PLJ110_CAM_STOP_POWER | PLJ110_CAM_STOP_CAPTURE | PLJ110_CAM_STOP_STREAM;
+        r->flags = PLJ110_CAM_STOP_RETIRED;
         source.stops++;
         source.sensor = 0;
         break;
@@ -145,7 +145,7 @@ static ssize_t test_write(int fd, const void *bytes, size_t n)
     }
     const struct hakios_camera_command *cmd = bytes;
     assert(fd == Stream && source.streamOpen && n == sizeof(*cmd));
-    assert(cmd->command == HAKIOS_CAMERA_SENSOR && cmd->b == ~0u && x9_camera_sensor_valid(cmd->a));
+    assert(cmd->command == HAKIOS_CAMERA_SENSOR && cmd->b == ~0u && plj110_camera_sensor_valid(cmd->a));
     if (source.sensor) source.retired++;
     source.starts++;
     source.generation++;

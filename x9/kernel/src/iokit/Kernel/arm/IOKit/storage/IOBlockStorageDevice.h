@@ -1,5 +1,5 @@
 /*
- * X9 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
+ * PLJ110 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
  * Kernel.framework (IOKit/storage/IOBlockStorageDevice.h) for APFS P0: this tree's XNU
  * source/export headers carry no kernel storage headers, while the
  * prelinked IOStorageFamily 2.1 (20H392 kernelcache) implements these
@@ -236,7 +236,7 @@ public:
     virtual UInt32	doGetFormatCapacities(UInt64 * capacities,
                                             UInt32   capacitiesMaxCount) const	= 0;
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn	doLockUnlockMedia(bool doLock) __attribute__ ((deprecated));
 #endif /* TARGET_OS_OSX */
 
@@ -299,7 +299,7 @@ public:
      */
     virtual IOReturn	reportEjectability(bool *isEjectable)	= 0;
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn	reportLockability(bool *isLockable) __attribute__ ((deprecated));
 #endif /* TARGET_OS_OSX */
 
@@ -330,7 +330,7 @@ public:
      */
     virtual IOReturn	reportMediaState(bool *mediaPresent,bool *changedState = 0)	= 0;
     
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn	reportPollRequirements(bool *pollRequired,
                                             bool *pollIsExpensive) __attribute__ ((deprecated));
 #endif /* TARGET_OS_OSX */
@@ -418,7 +418,7 @@ public:
      */
     virtual IOReturn	requestIdle(void);
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn doDiscard(UInt64 block, UInt64 nblks) __attribute__ ((deprecated));
 #endif /* TARGET_OS_OSX */
 

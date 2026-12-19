@@ -1,0 +1,61 @@
+--- a/IOKitBSDInit.cpp
++++ b/IOKitBSDInit.cpp
+@@ -675,6 +675,11 @@
+ 	return true;
+ }
+
++int plj110_early_is(void);
++int plj110_ufs_rootdev(dev_t *);
++void plj110_storage_late_init(void);
++void plj110_storage_log_init(void);
++
+ kern_return_t
+ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
+     dev_t * root, u_int32_t * oflags )
+@@ -799,6 +804,35 @@
+ //	Now check if we are trying to root on a memory device
+ //
+
++	/* Only a validated PLJ110 ADT may select the PLJ110 extent driver. */
++	if (!strcmp(rdBootVar, "ufsroot0") || !strcmp(rdBootVar, "plj110apfs")) {
++		const bool apfs = !strcmp(rdBootVar, "plj110apfs");
++		int publish = 0;
++		if (!plj110_early_is()) {
++			panic("IOFindBSDRoot: invalid PLJ110 board");
++		}
++		if (apfs && (!uuidStr || !mediaProperty || strcmp(mediaProperty, "boot-uuid-media") ||
++		    !PE_parse_boot_argn("plj110_apfs", &publish, sizeof(publish)) || publish != 1)) {
++			panic("IOFindBSDRoot: PLJ110 APFS requires boot-uuid and plj110_apfs=1");
++		}
++		plj110_storage_log_init();
++		dev_t device;
++		int error = plj110_ufs_rootdev(&device);
++		if (error) {
++			panic("IOFindBSDRoot: PLJ110 APFS backing UFS unavailable: %d", error);
++		}
++		plj110_storage_late_init();
++		if (!apfs) {
++			OSSafeReleaseNULL(matching);
++			service = NULL;
++			*root = device;
++			*oflags = 0;
++			strlcpy(rootName, rdBootVar, rootNameSize);
++			goto iofrootx;
++		}
++		/* Continue via XNU's boot-uuid-media match for the selected volume. */
++	}
++
+ 	if ((rdBootVar[0] == 'm') && (rdBootVar[1] == 'd') && (rdBootVar[3] == 0)) {
+ 		dchar = xchar = rdBootVar[2];                                                   /* Get the actual device */
+ 		if ((xchar >= '0') && (xchar <= '9')) {
+--- a/serial_console.c
++++ b/serial_console.c
+@@ -278,6 +278,8 @@
+ static inline void
+ _cnputs(char *c, int size, bool poll)
+ {
++	extern void plj110_log_append(const char *, int);
++	plj110_log_append(c, size);
+ 	if (disableConsoleOutput) {
+ 		return;
+ 	}

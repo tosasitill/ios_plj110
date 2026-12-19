@@ -7,10 +7,10 @@
 #include "ufs_smmu.h"
 static struct {
  uint32_t regs[256];uint64_t clock;int mode;unsigned writes,commands,forbidden;
- uint8_t dma[X9U_DMA_SIZE] __attribute__((aligned(16384)));
- uint8_t device_dma[X9U_DMA_SIZE];uint64_t sync_bytes;
+ uint8_t dma[PLJ110U_DMA_SIZE] __attribute__((aligned(16384)));
+ uint8_t device_dma[PLJ110U_DMA_SIZE];uint64_t sync_bytes;
  uint8_t disk[3][0x200000];size_t disk_size[3];uint64_t blocks[3];
- struct x9u_host host;unsigned init_flag,init_reads,init_stage,ready_calls,sense_calls;
+ struct plj110u_host host;unsigned init_flag,init_reads,init_stage,ready_calls,sense_calls;
 } fake;
 static uint32_t little(const uint8_t *p){return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24;}
 static uint32_t big(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
@@ -25,7 +25,7 @@ static void write32(void *c,unsigned o,uint32_t v)
  if(o!=0x24&&o!=0x50&&o!=0x54&&o!=0x58&&o!=0x60){fake.forbidden++;return;}
  fake.regs[o/4]=v;if(o!=0x58||!v)return;
  fake.commands++;if(fake.mode==5||fake.mode==6)return;
- uint8_t *tr=fake.device_dma,*cmd=tr+0x1000,*response=tr+0x1200,*prdt=tr+0x1400,*data=tr+X9U_DATA_OFFSET;
+ uint8_t *tr=fake.device_dma,*cmd=tr+0x1000,*response=tr+0x1200,*prdt=tr+0x1400,*data=tr+PLJ110U_DATA_OFFSET;
  if(cmd[0]==0||cmd[0]==0x16) {
   if(little(tr)!=0x11000000||little(tr+24)!=0x00800080||little(tr+28)!=0x01000000||cmd[1]||cmd[2]){fake.forbidden++;return;}
   memset(response,0,512);response[0]=cmd[0]==0?0x20:0x36;response[3]=cmd[3];put(tr+8,0);
@@ -96,7 +96,7 @@ static void write32(void *c,unsigned o,uint32_t v)
 }
 static void syncbuf(void *c,unsigned o,size_t n,int to_cpu)
 {
- (void)c;assert(o<=X9U_DMA_SIZE && n<=X9U_DMA_SIZE-o);fake.sync_bytes+=n;
+ (void)c;assert(o<=PLJ110U_DMA_SIZE && n<=PLJ110U_DMA_SIZE-o);fake.sync_bytes+=n;
  if(to_cpu)memcpy(fake.dma+o,fake.device_dma+o,n);
  else memcpy(fake.device_dma+o,fake.dma+o,n);
 }
@@ -117,29 +117,29 @@ unsigned test_writes(void){return fake.writes;}
 unsigned test_commands(void){return fake.commands;}
 unsigned test_forbidden(void){return fake.forbidden;}
 int test_open(int verified)
-{struct x9u_io io={0,read32,write32,syncbuf,now,delay};return x9u_open(&fake.host,&io,fake.dma,0x140100000ULL,verified);}
-int test_close(void){return x9u_close(&fake.host);}
-int test_capacity(unsigned lun){return x9u_capacity(&fake.host,lun);}
-int test_read(unsigned lun,uint64_t lba,uint32_t count,void *out){return x9u_read(&fake.host,lun,lba,count,out);}
-int test_gpt(unsigned lun,const char *name,struct x9u_partition *out){return x9u_gpt_find(&fake.host,lun,name,out);}
+{struct plj110u_io io={0,read32,write32,syncbuf,now,delay};return plj110u_open(&fake.host,&io,fake.dma,0x140100000ULL,verified);}
+int test_close(void){return plj110u_close(&fake.host);}
+int test_capacity(unsigned lun){return plj110u_capacity(&fake.host,lun);}
+int test_read(unsigned lun,uint64_t lba,uint32_t count,void *out){return plj110u_read(&fake.host,lun,lba,count,out);}
+int test_gpt(unsigned lun,const char *name,struct plj110u_partition *out){return plj110u_gpt_find(&fake.host,lun,name,out);}
 void test_disk(unsigned lun,const void *data,size_t n,uint64_t blocks)
 {if(lun<3&&n<=sizeof(fake.disk[0])){memcpy(fake.disk[lun],data,n);fake.disk_size[lun]=n;fake.blocks[lun]=blocks;}}
-int test_image(unsigned lun,const struct x9u_partition *p,const struct x9u_extent *map,size_t n,uint64_t blocks,uint64_t offset,void *out,size_t length)
-{return x9u_image_read(&fake.host,lun,p,map,n,blocks,offset,out,length);}
+int test_image(unsigned lun,const struct plj110u_partition *p,const struct plj110u_extent *map,size_t n,uint64_t blocks,uint64_t offset,void *out,size_t length)
+{return plj110u_image_read(&fake.host,lun,p,map,n,blocks,offset,out,length);}
 int test_cdb(void){return fake.dma[0x1010];}
 
 #include "ufs_root.h"
 #include "sha256.h"
-int test_root(unsigned lun,const struct x9u_partition *p,const struct x9u_root_manifest *m,void *out,size_t capacity)
-{return x9u_root_read(&fake.host,lun,p,m,out,capacity,0);}
+int test_root(unsigned lun,const struct plj110u_partition *p,const struct plj110u_root_manifest *m,void *out,size_t capacity)
+{return plj110u_root_read(&fake.host,lun,p,m,out,capacity,0);}
 void test_sha256(const void *data,size_t size,uint8_t out[32])
 {struct sha256 hash;sha256_init(&hash);sha256_update(&hash,data,size);sha256_final(&hash,out);}
 
-int test_device_init(void){return x9u_device_init(&fake.host,&fake.init_stage);}
+int test_device_init(void){return plj110u_device_init(&fake.host,&fake.init_stage);}
 unsigned test_init_stage(void){return fake.init_stage;}
 unsigned test_init_reads(void){return fake.init_reads;}
 
-int test_ready(unsigned lun){return x9u_lun_ready(&fake.host,lun);}
+int test_ready(unsigned lun){return plj110u_lun_ready(&fake.host,lun);}
 
 unsigned test_sense_calls(void){return fake.sense_calls;}
 unsigned test_sense_valid(void){return fake.host.sense_valid;}
@@ -148,14 +148,14 @@ unsigned test_failure_phase(void){return fake.host.tur_failure_phase;}
 
 unsigned test_unit_attentions(void){return fake.host.ready_unit_attentions;}
 
-int test_image_mapped(unsigned lun,const struct x9u_partition *p,const struct x9u_extent *map,size_t n,uint64_t blocks,uint64_t offset,void *out,size_t length)
-{return x9u_image_read_mapped(&fake.host,lun,p,map,n,blocks,offset,out,length);}
+int test_image_mapped(unsigned lun,const struct plj110u_partition *p,const struct plj110u_extent *map,size_t n,uint64_t blocks,uint64_t offset,void *out,size_t length)
+{return plj110u_image_read_mapped(&fake.host,lun,p,map,n,blocks,offset,out,length);}
 
-#if defined(X9U_EXTENT_WRITES)
-int test_bind_write(unsigned lun,const struct x9u_partition *p,const struct x9u_extent *m,size_t n,uint64_t blocks)
-{return x9u_bind_extent_writes(&fake.host,lun,p,m,n,blocks);}
-int test_write_image(uint64_t offset,const void *src,size_t n){return x9u_image_write(&fake.host,offset,src,n);}
-int test_sync_image(void){return x9u_sync_image(&fake.host);}
+#if defined(PLJ110U_EXTENT_WRITES)
+int test_bind_write(unsigned lun,const struct plj110u_partition *p,const struct plj110u_extent *m,size_t n,uint64_t blocks)
+{return plj110u_bind_extent_writes(&fake.host,lun,p,m,n,blocks);}
+int test_write_image(uint64_t offset,const void *src,size_t n){return plj110u_image_write(&fake.host,offset,src,n);}
+int test_sync_image(void){return plj110u_sync_image(&fake.host);}
 #endif
 void test_disk_copy(unsigned lun,void *out,size_t size)
 {assert(lun<3&&size<=sizeof(fake.disk[lun]));memcpy(out,fake.disk[lun],size);}

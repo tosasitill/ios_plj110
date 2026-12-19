@@ -1,0 +1,15 @@
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -2016,6 +2016,12 @@
+ 	/* dali0123: optional pause, disabled unless explicitly requested. */
+ 	uint32_t plj110_initwait=0;
+ 	if(p==initproc && PE_parse_boot_argn("plj110_initwait",&plj110_initwait,sizeof(plj110_initwait)) && plj110_initwait) {
++		if (p == current_proc() && WTERMSIG(rv) == SIGABRT) {
++			extern void plj110_crash_log(const char *, int, int, uint64_t, uint64_t);
++			struct uthread *ut = get_bsdthread_info(current_thread());
++			plj110_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv),
++			    ((uint64_t)ut->uu_exception << 32) | (uint32_t)ut->uu_code, ut->uu_subcode);
++		}
+ 		if(plj110_initwait>600)plj110_initwait=600;
+ 		printf("PLJ110: %s; waiting %u s before panic\n",prefix_str,plj110_initwait);
+ 		plj110_ufs_log_flush();

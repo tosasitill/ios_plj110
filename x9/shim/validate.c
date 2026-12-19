@@ -1,6 +1,6 @@
 #include "loader.h"
 #include "hw.h"
-#include "x9_ram_ranges.h"
+#include "plj110_ram_ranges.h"
 
 _Static_assert(offsetof(struct payload, segs) == 0x2a8, "payload layout");
 _Static_assert(offsetof(struct boot_args, Video) == 40, "boot_args layout");
@@ -28,7 +28,7 @@ const char *payload_validate(const void *data, size_t size, uint64_t *adt_pa,
 	uint64_t table_end = sizeof(*p) + p->nsegs * sizeof(struct payload_seg);
 	if (table_end > size)
 		return "truncated segment table";
-	if (!((p->phys_base == X9_RAM_LO && p->mem_size == X9_RAM_SPAN) ||
+	if (!((p->phys_base == PLJ110_RAM_LO && p->mem_size == PLJ110_RAM_SPAN) ||
               (p->phys_base == KERNEL_RAM_LO &&
 	       p->mem_size <= KERNEL_RAM_HI - KERNEL_RAM_LO) ||
 	      (p->phys_base == KERNEL_LARGE_RAM_LO &&
@@ -36,7 +36,7 @@ const char *payload_validate(const void *data, size_t size, uint64_t *adt_pa,
 	    !p->mem_size ||
 	    ((p->phys_base | p->mem_size) & (PAGE_16K - 1)) ||
 	    (p->virt_base & (0x2000000UL - 1)))
-		return "kernel RAM outside X9's contiguous range";
+		return "kernel RAM outside PLJ110's contiguous range";
 	if (p->adt_off < table_end || (p->adt_off & 7) || !p->adt_size ||
 	    p->adt_size > UINT32_MAX || !within(p->adt_off, p->adt_size, size))
 		return "ADT outside payload";

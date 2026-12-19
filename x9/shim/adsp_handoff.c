@@ -4,9 +4,9 @@
  * phandle uniqueness is registered here and checked in one later pass. */
 #include "audio_fdt.h"
 #include "plog.h"
-#include "../kernel/src/bsd/dev/x9_adsp_handoff.h"
-#include "../kernel/src/bsd/dev/x9_adsp_audio_irq.h"
-_Static_assert(sizeof(struct x9_adsp_handoff)==X9_ADSP_HANDOFF_BYTES,"ADSP handoff ABI");
+#include "../kernel/src/bsd/dev/plj110_adsp_handoff.h"
+#include "../kernel/src/bsd/dev/plj110_adsp_audio_irq.h"
+_Static_assert(sizeof(struct plj110_adsp_handoff)==PLJ110_ADSP_HANDOFF_BYTES,"ADSP handoff ABI");
 static uint32_t be(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static int eq(const uint8_t *p,size_t n,const char *s)
@@ -58,7 +58,7 @@ static int named_reg(const struct audio_fdt *a,unsigned node,const char *name,ui
 #include "adsp_pa_vdd.inc"
 /* Four cells per interrupt are required by THIS GIC binding. Reject an
  * alternate parent/extended/map instead of silently decoding as 3 cells. */
-static int qualify_audio_irq(struct audio_fdt *a,struct x9_adsp_audio_irq_layout *q)
+static int qualify_audio_irq(struct audio_fdt *a,struct plj110_adsp_audio_irq_layout *q)
 {
     const uint8_t *p;size_t n;uint32_t ph;
     if(!str(a,AN_GIC,"compatible","arm,gic-v3") ||
@@ -84,9 +84,9 @@ static int qualify_audio_irq(struct audio_fdt *a,struct x9_adsp_audio_irq_layout
     if(!get(a,AN_CORE0,"interrupts",&p,&n) || n!=48)return 0;
     for(unsigned i=0;i<3;i++)if(be(p+i*16) || be(p+i*16+4)!=0x216+i*2 ||
         be(p+i*16+8)!=4 || be(p+i*16+12))return 0;
-    *q=(struct x9_adsp_audio_irq_layout){1,0,X9_ADSP_AUDIO_INTID,4,
+    *q=(struct plj110_adsp_audio_irq_layout){1,0,PLJ110_ADSP_AUDIO_INTID,4,
         0x1a000000,0x06800000,0x40000,0};
-    if(!x9_adsp_audio_irq_layout_valid(q))return 0;
+    if(!plj110_adsp_audio_irq_layout_valid(q))return 0;
     return audio_fdt_need(a,ph,AN_GIC,AF_IRQ);
 }
 /* The reference driver parses these as TX and RX channel indexes. The
@@ -108,7 +108,7 @@ static int qualify_core_mailboxes(struct audio_fdt *a)
     return audio_fdt_need(a, provider, AN_ADSPSYS, AF_CORE_MBOX);
 }
 
-static int qualify_layout(const struct audio_fdt *a,struct x9_adsp_handoff *h)
+static int qualify_layout(const struct audio_fdt *a,struct plj110_adsp_handoff *h)
 {
     static const char mem[][24]={"adsp-rsv-logger-a","adsp-rsv-dbg-dump-a","adsp-rsv-ipidma-a",
         "adsp-rsv-core-dump-a","adsp-rsv-mbrain-a","adsp-rsv-logger-b",
@@ -142,9 +142,9 @@ static int qualify_layout(const struct audio_fdt *a,struct x9_adsp_handoff *h)
         if(h->reserve_base<hi && lo<h->reserve_base+h->reserve_bytes)return 0;
     }
     uint32_t at=0;
-    for(unsigned i=0;i<X9_ADSP_MEM_COUNT;i++) {
+    for(unsigned i=0;i<PLJ110_ADSP_MEM_COUNT;i++) {
         uint32_t bytes;
-        if(!word(a,AN_ADSPSYS,mem[i],&bytes,i==X9ADSPMemL2)||bytes>0x4000000)return 0;
+        if(!word(a,AN_ADSPSYS,mem[i],&bytes,i==PLJ110ADSPMemL2)||bytes>0x4000000)return 0;
         h->block[i].bytes=bytes;
         if(!bytes)continue;
         uint32_t padded=(bytes+0xfff)&~0xfffu;
@@ -169,14 +169,14 @@ static int qualify_layout(const struct audio_fdt *a,struct x9_adsp_handoff *h)
     for(unsigned i=0;i<4;i++)if(be(p+i*4))return 0;
     return 1;
 }
-int adsp_qualify(struct audio_fdt *a,struct x9_adsp_handoff *h,struct x9_adsp_audio_irq_layout *q,unsigned *features)
+int adsp_qualify(struct audio_fdt *a,struct plj110_adsp_handoff *h,struct plj110_adsp_audio_irq_layout *q,unsigned *features)
 {
     *features=0;
     if(!qualify_layout(a,h))return 0;
-    h->version=1;h->flags=X9_ADSP_LAYOUT_VERIFIED;h->cores=2;
+    h->version=1;h->flags=PLJ110_ADSP_LAYOUT_VERIFIED;h->cores=2;
     if(qualify_core_mailboxes(a))*features|=AF_CORE_MBOX;
     if(qualify_audio_irq(a,q))*features|=AF_IRQ;
-    else *q=(struct x9_adsp_audio_irq_layout){0};
+    else *q=(struct plj110_adsp_audio_irq_layout){0};
     if(qualify_i2s4(a))*features|=AF_I2S4;
     if(qualify_pa_reset(a)) {
         *features|=AF_PA_RESET;

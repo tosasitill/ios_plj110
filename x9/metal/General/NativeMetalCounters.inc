@@ -24,7 +24,7 @@
  if(!nmb_counter_resolve(_handle,range.location,range.length,(uint64_t *)data.mutableBytes)){NBLOG(@"native-metal: resolve counters: %@",lastError());return nil;}return data;
 }
 @end
-@implementation NBDeviceMethods (X9CounterAPI)
+@implementation NBDeviceMethods (PLJ110CounterAPI)
 - (NSArray<id<MTLCounterSet>> *)counterSets {return nmb_counter_supported(gDevice)?@[[NBCounterSet new]]:@[];}
 - (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)descriptor error:(NSError **)error {
  if(!descriptor||![(id)descriptor.counterSet isKindOfClass:[NBCounterSet class]]||(descriptor.storageMode!=MTLStorageModeShared&&descriptor.storageMode!=MTLStorageModePrivate)||!descriptor.sampleCount||descriptor.sampleCount>4096){if(error)*error=nbError(@"invalid timestamp sample buffer descriptor");return nil;}
@@ -35,13 +35,13 @@
  return nmb_counter_supported(gDevice)&&(point==MTLCounterSamplingPointAtBlitBoundary||point==MTLCounterSamplingPointAtDispatchBoundary||point==MTLCounterSamplingPointAtDrawBoundary);
 }
 @end
-@implementation NBEncoder (X9CounterSampling)
+@implementation NBEncoder (PLJ110CounterSampling)
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)buffer atSampleIndex:(NSUInteger)index withBarrier:(BOOL)barrier {
  if(![(id)buffer isKindOfClass:[NBCounterSampleBuffer class]]||index>=buffer.sampleCount){[self.commandBuffer refuse:@"invalid counter sample target"];return;}
  [self.commandBuffer own:buffer];[self check:nmb_counter_sample(self.handle,[(NBCounterSampleBuffer *)buffer handle],index,barrier) what:"sample GPU timestamp"];
 }
 @end
-@implementation NBBlitEncoder (X9CounterResolve)
+@implementation NBBlitEncoder (PLJ110CounterResolve)
 - (void)resolveCounters:(id<MTLCounterSampleBuffer>)counters inRange:(NSRange)range destinationBuffer:(id<MTLBuffer>)destination destinationOffset:(NSUInteger)offset {
  if(![(id)counters isKindOfClass:[NBCounterSampleBuffer class]]||![(id)destination isKindOfClass:[NBBuffer class]]){[self.commandBuffer refuse:@"foreign counter resolve resource"];return;}
  [self.commandBuffer own:counters];[self.commandBuffer own:destination];

@@ -1,4 +1,4 @@
-"""Deterministic X9 LK boot.img v4 + legacy LZ4 Image packing and verification."""
+"""Deterministic PLJ110 LK boot.img v4 + legacy LZ4 Image packing and verification."""
 import hashlib
 import struct
 
@@ -91,7 +91,7 @@ def pack(image, ramdisk=None, cmdline='console=null'):
     kernel = lz4_legacy(image)
     ramdisk = empty_cpio() if ramdisk is None else ramdisk
     if not ramdisk:
-        raise ValueError('X9 LK requires a nonempty ramdisk')
+        raise ValueError('PLJ110 LK requires a nonempty ramdisk')
     command = cmdline.encode()
     if len(command) >= HEADER_V4_CMDLINE or b'\0' in command:
         raise ValueError('invalid Android boot command line')
@@ -117,10 +117,10 @@ def unpack(boot):
     if magic != b'ANDROID!':
         raise ValueError('not an Android boot image')
     if hs != HEADER_V4_SIZE or boot[24:40] != bytes(16):
-        raise ValueError('X9 requires the stock v4 header size and zero reserved fields')
+        raise ValueError('PLJ110 requires the stock v4 header size and zero reserved fields')
     hv, = struct.unpack_from('<I', boot, 40)
     if hv != HEADER_V4_VERSION:
-        raise ValueError(f'X9 requires boot header v{HEADER_V4_VERSION}, got v{hv}')
+        raise ValueError(f'PLJ110 requires boot header v{HEADER_V4_VERSION}, got v{hv}')
     if not ks or not rs:
         raise ValueError('zero-size kernel or ramdisk')
     command = boot[44:44 + HEADER_V4_CMDLINE]

@@ -1,33 +1,33 @@
 {
-  "schema": "x9nm-contract/v1",
+  "schema": "plj110nm-contract/v1",
   "endianness": "little",
   "name": "rpc_protocol",
   "abi_major": 2,
   "abi_minor": 0,
-  "contract_ref": "SweetX9Render IOKit user-client protocol. ABI v1 operations 0-14 keep their exact semantics; v2 appends 15-22. Pointer fields refer to the caller task, as in v1.",
+  "contract_ref": "PLJ110Render IOKit user-client protocol. ABI v1 operations 0-14 keep their exact semantics; v2 appends 15-22. Pointer fields refer to the caller task, as in v1.",
   "constants": {
-    "X9_RENDER_ABI_V1": 1,
-    "X9_RENDER_ABI_V2": 2,
-    "X9_RENDER_V2_MAX_STREAMS": 3,
-    "X9_RENDER_V2_MAX_RANGES": 65536,
-    "X9_RENDER_V2_MAX_DEPENDENCIES": 4096,
-    "X9_RENDER_DISPLAY_TIMELINE": 1,
-    "X9_RENDER_SCANOUT_FORMAT_BGRA8": 80,
-    "X9_RENDER_SCANOUT_MAX": 4,
-    "X9_RENDER_PRESENT_QUEUE": 8
+    "PLJ110_RENDER_ABI_V1": 1,
+    "PLJ110_RENDER_ABI_V2": 2,
+    "PLJ110_RENDER_V2_MAX_STREAMS": 3,
+    "PLJ110_RENDER_V2_MAX_RANGES": 65536,
+    "PLJ110_RENDER_V2_MAX_DEPENDENCIES": 4096,
+    "PLJ110_RENDER_DISPLAY_TIMELINE": 1,
+    "PLJ110_RENDER_SCANOUT_FORMAT_BGRA8": 80,
+    "PLJ110_RENDER_SCANOUT_MAX": 4,
+    "PLJ110_RENDER_PRESENT_QUEUE": 8
   },
   "invariants": [
     "Operations 0..14 are unchanged and keep abi=1 in their records; a v2 kernel still accepts every v1 client byte-for-byte.",
     "v2 records carry abi=2; a v1 kernel answers kIOReturnUnsupported (unknown selector) and the frontend stays on the v1 path.",
-    "SubmitPlan cleans every listed X9nmPhysRange CLEAN range precisely (x9dc deferred records); until the kernel's per-job cache walk is retired the walk still runs as well, so a plan gets at least the listed maintenance, never less. SubmitPlan replies with the v1 X9RenderCompletion of its inner submission.",
+    "SubmitPlan cleans every listed PLJ110NmPhysRange CLEAN range precisely (plj110dc deferred records); until the kernel's per-job cache walk is retired the walk still runs as well, so a plan gets at least the listed maintenance, never less. SubmitPlan replies with the v1 PLJ110RenderCompletion of its inner submission.",
     "Uncertain hardware failures keep MCU/AS/DMA/power references exactly as v1 does (unchanged iron rule).",
     "QueryCaps2 reports measured capabilities only; afbc_scanout stays 0 until hardware tests prove it.",
-    "AllocScanout hands out linear BGRA8 panel-sized buffers the display backend can fetch (X9: LK reservation slots); one display lease (one client) at a time; the buffers are ordinary render resources for MAP/UNMAP and are released with ReleaseScanout (Release refuses them).",
+    "AllocScanout hands out linear BGRA8 panel-sized buffers the display backend can fetch (PLJ110: LK reservation slots); one display lease (one client) at a time; the buffers are ordinary render resources for MAP/UNMAP and are released with ReleaseScanout (Release refuses them).",
     "PresentScanout publishes its display fence when the request is queued; the flip happens only after the bound submission of the same context completed. A submission that failed or became uncertain, or a context that closed, never flips: the frame is dropped and counted.",
     "FenceTimeline timeline_id 1 is the display timeline: completed_value = display fence of the last flipped frame, gpu_timestamp = GPU timestamp sampled when that frame's final submission was seen complete."
   ],
   "enums": {
-    "X9RenderOperationV2": {
+    "PLJ110RenderOperationV2": {
       "repr": "u32",
       "values": {
         "GET_CAPS": 0,
@@ -55,7 +55,7 @@
         "RELEASE_SCANOUT": 22
       }
     },
-    "X9RenderTimelineOp": {
+    "PLJ110RenderTimelineOp": {
       "repr": "u32",
       "values": {
         "CREATE": 1,
@@ -64,7 +64,7 @@
         "DESTROY": 4
       }
     },
-    "X9RenderGroupMode": {
+    "PLJ110RenderGroupMode": {
       "repr": "u32",
       "values": {
         "HELD": 0,
@@ -73,7 +73,7 @@
     }
   },
   "structs": {
-    "X9RenderStreamV2": {
+    "PLJ110RenderStreamV2": {
       "size": 24,
       "align": 8,
       "fields": [
@@ -99,7 +99,7 @@
         }
       ]
     },
-    "X9RenderSubmitPlan": {
+    "PLJ110RenderSubmitPlan": {
       "size": 136,
       "align": 8,
       "fields": [
@@ -130,7 +130,7 @@
         },
         {
           "name": "streams",
-          "type": "X9RenderStreamV2[3]",
+          "type": "PLJ110RenderStreamV2[3]",
           "offset": 24
         },
         {
@@ -165,7 +165,7 @@
         }
       ]
     },
-    "X9RenderScanoutRequest": {
+    "PLJ110RenderScanoutRequest": {
       "size": 24,
       "align": 4,
       "fields": [
@@ -201,7 +201,7 @@
         }
       ]
     },
-    "X9RenderScanout": {
+    "PLJ110RenderScanout": {
       "size": 32,
       "align": 8,
       "fields": [
@@ -242,7 +242,7 @@
         }
       ]
     },
-    "X9RenderIOSurfaceRootRequest": {
+    "PLJ110RenderIOSurfaceRootRequest": {
       "size": 16,
       "align": 4,
       "fields": [
@@ -268,7 +268,7 @@
         }
       ]
     },
-    "X9RenderIOSurfaceRoot": {
+    "PLJ110RenderIOSurfaceRoot": {
       "size": 40,
       "align": 8,
       "fields": [
@@ -314,7 +314,7 @@
         }
       ]
     },
-    "X9RenderTimelineRequest": {
+    "PLJ110RenderTimelineRequest": {
       "size": 32,
       "align": 8,
       "fields": [
@@ -345,7 +345,7 @@
         }
       ]
     },
-    "X9RenderTimelineReply": {
+    "PLJ110RenderTimelineReply": {
       "size": 32,
       "align": 8,
       "fields": [
@@ -376,7 +376,7 @@
         }
       ]
     },
-    "X9RenderResidencyCommit": {
+    "PLJ110RenderResidencyCommit": {
       "size": 40,
       "align": 8,
       "fields": [
@@ -417,7 +417,7 @@
         }
       ]
     },
-    "X9RenderCaps2": {
+    "PLJ110RenderCaps2": {
       "size": 64,
       "align": 8,
       "fields": [
@@ -493,7 +493,7 @@
         }
       ]
     },
-    "X9RenderPresentRequest": {
+    "PLJ110RenderPresentRequest": {
       "size": 48,
       "align": 8,
       "fields": [
@@ -539,7 +539,7 @@
         }
       ]
     },
-    "X9RenderPresentReply": {
+    "PLJ110RenderPresentReply": {
       "size": 56,
       "align": 8,
       "fields": [
@@ -585,7 +585,7 @@
         }
       ]
     },
-    "X9RenderScanoutRelease": {
+    "PLJ110RenderScanoutRelease": {
       "size": 8,
       "align": 4,
       "fields": [
@@ -601,13 +601,13 @@
         }
       ]
     },
-    "X9RenderCaps2Ext": {
+    "PLJ110RenderCaps2Ext": {
       "size": 96,
       "align": 8,
       "fields": [
         {
           "name": "base",
-          "type": "X9RenderCaps2",
+          "type": "PLJ110RenderCaps2",
           "offset": 0
         },
         {

@@ -141,7 +141,7 @@ plj110_awdld_encap(const uint8_t *eth, unsigned len, const uint8_t our_mac[6],
  * link-layer keys; a Protected bit means this is not AWDL peer traffic
  * or the firmware already decrypted and re-marked it -- either way do
  * not guess). A-MSDU is refused (never negotiated). FCS is assumed
- * stripped by the firmware, matching x9_rx_80211's station assumption.
+ * stripped by the firmware, matching plj110_rx_80211's station assumption.
  * Returns Ethernet length, 0 if not deliverable AWDL IPv6. */
 static inline unsigned
 plj110_awdld_decap(const uint8_t *h, unsigned len, const uint8_t our_mac[6],
@@ -261,7 +261,7 @@ plj110_awdld_peer_count(const struct plj110_awdld_peers *t, uint64_t now_ms,
 }
 
 /* CONNAC3X TX descriptor (32 B) for an AWDL data MPDU, mirroring the
- * station x9_tx_data layout field for field (gen4m nic_connac3x_tx.h):
+ * station plj110_tx_data layout field for field (gen4m nic_connac3x_tx.h):
  * DW0 total length + header-info length, DW1 widx/TGID/header-format/
  * 802.11 header length/TID (bits 21..24)/own-MAC index, DW2 DATA type,
  * DW3 BMC + NO_ACK for multicast (never Protected: AWDL is open at

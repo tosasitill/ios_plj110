@@ -4,7 +4,7 @@
  * privilege changes, process interposition, filesystem/LS writes or private
  * APIs. Results describe this observer only (not another process's access).
  *
- * Compile-time X9_FIXTURE_ROOT is for synthetic host fixtures; default "".
+ * Compile-time PLJ110_FIXTURE_ROOT is for synthetic host fixtures; default "".
  * Run in the same authorized boot/capture as the BrowserEngineKit query.
  */
 #define _POSIX_C_SOURCE 200809L
@@ -17,8 +17,8 @@
 #include <sys/types.h>
 #include <unistd.h>
 
-#ifndef X9_FIXTURE_ROOT
-#define X9_FIXTURE_ROOT ""
+#ifndef PLJ110_FIXTURE_ROOT
+#define PLJ110_FIXTURE_ROOT ""
 #endif
 #define EXT "/System/Library/ExtensionKit/Extensions"
 #define WEB EXT "/WebContentExtension.appex/Info.plist"
@@ -96,10 +96,10 @@ int main(int argc, char **argv)
         return 2;
     }
     struct probe probes[] = {
-        { "control", X9_FIXTURE_ROOT EXT "/SiriAUSP.appex/Info.plist", false, 0, 0 },
-        { "extension", X9_FIXTURE_ROOT WEB, false, 0, 0 },
-        { "canonical", X9_FIXTURE_ROOT "/System/Cryptexes/OS" WEB, false, 0, 0 },
-        { "preboot", X9_FIXTURE_ROOT "/private/preboot/Cryptexes/OS" WEB, false, 0, 0 },
+        { "control", PLJ110_FIXTURE_ROOT EXT "/SiriAUSP.appex/Info.plist", false, 0, 0 },
+        { "extension", PLJ110_FIXTURE_ROOT WEB, false, 0, 0 },
+        { "canonical", PLJ110_FIXTURE_ROOT "/System/Cryptexes/OS" WEB, false, 0, 0 },
+        { "preboot", PLJ110_FIXTURE_ROOT "/private/preboot/Cryptexes/OS" WEB, false, 0, 0 },
     };
     int failures = 0;
     for (size_t i = 0; i < sizeof(probes) / sizeof(probes[0]); ++i) {

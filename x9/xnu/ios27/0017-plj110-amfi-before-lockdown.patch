@@ -1,0 +1,45 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -908,6 +908,16 @@
+ #if CONFIG_VNGUARD
+ 	kernel_bootstrap_log("vnguard_policy_init");
+ 	vnguard_policy_init();
++#endif
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++	/*
++	 * Built-in AMFI/Sandbox policies stand in for the security kexts that
++	 * PE_init_iokit() would have registered. mac_policy_list is
++	 * SECURITY_READ_ONLY_LATE in 12377, so register before machine_lockdown().
++	 */
++	kernel_bootstrap_log("plj110_amfi_policy_register");
++	extern void plj110_amfi_policy_register(void);
++	plj110_amfi_policy_register();
+ #endif
+ #endif
+ 
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -737,11 +737,7 @@
+ 	vfsinit();
+ 	plj110_bsd_mark(84, "bsd_vfs_ready");
+ 
+-#if defined(ARM64_BOARD_CONFIG_PLJ110)
+-	/* AMFI's MAC policy is built in on PLJ110 (bsd/kern/plj110_amfi.c). */
+-	extern void plj110_amfi_policy_register(void);
+-	plj110_amfi_policy_register();
+-#endif
++	/* PLJ110 AMFI/Sandbox MAC policies register in kernel_bootstrap_thread before lockdown. */
+ 
+ #if PLJ110_HFS
+ 	/* HFS is built in on PLJ110: register it like its kext would, before mounting root. */
+--- a/bsd/kern/plj110_amfi.c
++++ b/bsd/kern/plj110_amfi.c
+@@ -795,7 +795,7 @@
+ 
+ static mac_policy_handle_t plj110_amfi_mac_handle;
+ 
+-/* Called from bsd_init once MAC policies can register, before any exec. */
++/* Called after mac_policy_initmach() and before machine_lockdown(). */
+ void plj110_amfi_policy_register(void);
+ 
+ void

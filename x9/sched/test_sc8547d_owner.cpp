@@ -1,14 +1,14 @@
 #include <cstdint>
 #include <cstring>
 #include <utility>
-#include "X9MT6993EINTLayout.h"
-#include "X9MT6379Route.h"
-static X9SC8547DTopology topology = {1,0x13950000,0x12970000,400000,0x6a,38,37,7};
+#include "PLJ110MT6993EINTLayout.h"
+#include "PLJ110MT6379Route.h"
+static PLJ110SC8547DTopology topology = {1,0x13950000,0x12970000,400000,0x6a,38,37,7};
 static unsigned topologySize = sizeof(topology);
-static X9EINTLayout matrix;
+static PLJ110EINTLayout matrix;
 using DTEntry = const void *;
 static constexpr int kSuccess = 0;
-static bool sweet_board_x9() { return true; }
+static bool plj110_board() { return true; }
 static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
     if (strcmp(name, "/chosen")) return -1;
     *out = &matrix;
@@ -16,29 +16,29 @@ static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
 }
 static int SecureDTGetProperty(DTEntry e, const char *key, const void **bytes, unsigned *size) {
     if (e != &matrix) return -1;
-    if (!strcmp(key, X9_SC8547D_ROUTE_KEY)) {
+    if (!strcmp(key, PLJ110_SC8547D_ROUTE_KEY)) {
         *bytes = &topology;
         *size = topologySize;
         return 0;
     }
-    if (strcmp(key, X9_EINT_KEY)) return -1;
+    if (strcmp(key, PLJ110_EINT_KEY)) return -1;
     *bytes = e;
     *size = sizeof(matrix);
     return 0;
 }
-#include "X9SC8547DOwner.h"
+#include "PLJ110SC8547DOwner.h"
 #include "test_charge_feedback.h"
 #include <cassert>
 #include <cstdio>
 #include <initializer_list>
 
-using A = X9SC8547DOwner;
+using A = PLJ110SC8547DOwner;
 using M = A::Mode;
 using F = A::Phase;
 using R = A::Reason;
 
 struct Fixture {
-    X9ChargePortLease port;
+    PLJ110ChargePortLease port;
     A::Snapshot frame = {};
     uint8_t id = 0x49, ctrl = 0, pump = 0;
     bool locked = false, torn = false, wrongKey = false, stopOK = true, irqOK = true;

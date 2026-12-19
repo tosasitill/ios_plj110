@@ -20,7 +20,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 IMAGE = '.local/apple/dsc-20H392/System/Library/PrivateFrameworks/CMPhoto.framework/CMPhoto'
 UUID = '8c636e49-40af-38ac-87e6-4943a376eed2'
-CACHE = Path('/private/tmp/x9root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld')
+CACHE = Path('/private/tmp/plj110root/private/preboot/Cryptexes/OS/System/Library/Caches/com.apple.dyld')
 GROUPS = {
     'helper': ('qualified-alpha-original.json', 'selected-alpha.asm', (
         (0x1A5DA787C, 968, '_CMPhotoCreateImageFromAlphaAndMainBuffer'),

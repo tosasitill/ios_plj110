@@ -13,27 +13,27 @@
 #include <mach/mach_time.h>
 #include <math.h>
 #include <os/log.h>
-#include "../kernel/src/iokit/Kernel/arm/X9Motion.h"
+#include "../kernel/src/iokit/Kernel/arm/PLJ110Motion.h"
 
-typedef void (^X9OrientationHandler)(id, NSError *);
+typedef void (^PLJ110OrientationHandler)(id, NSError *);
 /* Dynamic class lookup avoids adding a link-time dependency on private
  * CoreMotion classes. Declaring the initializer gives ARC its init-family
  * ownership contract instead of an untyped objc_msgSend call. */
-@protocol X9OrientationObject
+@protocol PLJ110OrientationObject
 - (instancetype)initWithOrientation:(int)value andTimestamp:(double)seconds;
 @end
-@interface X9OrientationState : NSObject
+@interface PLJ110OrientationState : NSObject
 @property(nonatomic,strong) NSOperationQueue *queue;
-@property(nonatomic,copy) X9OrientationHandler handler;
+@property(nonatomic,copy) PLJ110OrientationHandler handler;
 @property(nonatomic,strong) id orientation;
 @property(nonatomic) BOOL running;
 @property(nonatomic) uint64_t generation;
 @end
-@implementation X9OrientationState
+@implementation PLJ110OrientationState
 @end
 static char stateKey,queueKey;
 static dispatch_queue_t motionQueue;
-static NSHashTable<X9OrientationState *> *states;
+static NSHashTable<PLJ110OrientationState *> *states;
 static dispatch_source_t timer;
 static Class orientationClass;
 static uint64_t lastSequence,lastTicks,candidateTicks,orientationTicks;
@@ -46,8 +46,8 @@ static void note(NSString *text)
 {
  const char *s=text.UTF8String;
  if (!s) return;
- os_log(OS_LOG_DEFAULT,"X9 MOTION: %{public}s",s);
- (void)sysctlbyname("kern.x9_motion_note",NULL,NULL,(void *)s,strlen(s)+1);
+ os_log(OS_LOG_DEFAULT,"PLJ110 MOTION: %{public}s",s);
+ (void)sysctlbyname("kern.plj110_motion_note",NULL,NULL,(void *)s,strlen(s)+1);
 }
 static void onQueue(dispatch_block_t block)
 {
@@ -56,37 +56,37 @@ static void onQueue(dispatch_block_t block)
 }
 static BOOL physicalAvailable(void)
 {
- struct x9_motion_status s;size_t n=sizeof(s);
- return sysctlbyname("kern.x9_motion_status",&s,&n,NULL,0)==0 &&
-     n==sizeof(s) && s.version==X9_MOTION_ABI && s.bytes==sizeof(s) &&
+ struct plj110_motion_status s;size_t n=sizeof(s);
+ return sysctlbyname("kern.plj110_motion_status",&s,&n,NULL,0)==0 &&
+     n==sizeof(s) && s.version==PLJ110_MOTION_ABI && s.bytes==sizeof(s) &&
      s.active && s.configured && !s.error;
 }
 static id makeOrientation(int value,uint64_t ticks)
 {
  double seconds=(double)ticks*timebase.numer/timebase.denom/1e9;
- return [(id<X9OrientationObject>)[orientationClass alloc]
+ return [(id<PLJ110OrientationObject>)[orientationClass alloc]
      initWithOrientation:value andTimestamp:seconds];
 }
-static X9OrientationState *stateFor(id owner)
+static PLJ110OrientationState *stateFor(id owner)
 {
- X9OrientationState *s=objc_getAssociatedObject(owner,&stateKey);
+ PLJ110OrientationState *s=objc_getAssociatedObject(owner,&stateKey);
  if (!s) {
-  s=[X9OrientationState new];
+  s=[PLJ110OrientationState new];
   objc_setAssociatedObject(owner,&stateKey,s,OBJC_ASSOCIATION_RETAIN_NONATOMIC);
   [states addObject:s];
  }
  return s;
 }
-static void deliver(X9OrientationState *state,id value)
+static void deliver(PLJ110OrientationState *state,id value)
 {
  if (!state.running || !state.queue || !state.handler || !value) return;
  state.orientation=value;
  uint64_t generation=state.generation;
- __weak X9OrientationState *weak=state;
+ __weak PLJ110OrientationState *weak=state;
  [state.queue addOperationWithBlock:^{
-  __block X9OrientationHandler handler=nil;
+  __block PLJ110OrientationHandler handler=nil;
   onQueue(^{
-   X9OrientationState *s=weak;
+   PLJ110OrientationState *s=weak;
    if (dataValid && s.running && s.generation==generation && s.orientation==value)
     handler=s.handler;
   });
@@ -110,13 +110,13 @@ static int classify(const double g[3])
 }
 static void poll(void)
 {
- struct x9_motion_sample s;size_t n=sizeof(s);
- BOOL fresh=sysctlbyname("kern.x9_motion_sample",&s,&n,NULL,0)==0 &&
-     n==sizeof(s) && s.version==X9_MOTION_ABI && s.bytes==sizeof(s);
+ struct plj110_motion_sample s;size_t n=sizeof(s);
+ BOOL fresh=sysctlbyname("kern.plj110_motion_sample",&s,&n,NULL,0)==0 &&
+     n==sizeof(s) && s.version==PLJ110_MOTION_ABI && s.bytes==sizeof(s);
  if (!fresh) {
   if (dataValid) note(@"DATA unavailable/stale; no synthetic orientation callback");
   dataValid=filterValid=NO;currentOrientation=candidateOrientation=0;
-  for (X9OrientationState *state in states) state.orientation=nil;
+  for (PLJ110OrientationState *state in states) state.orientation=nil;
   return;
  }
  if (s.sequence==lastSequence) return; /* never retimestamp a repeated sample */
@@ -144,7 +144,7 @@ static void poll(void)
  orientationTicks=s.host_time;
  id value=makeOrientation(candidate,s.host_time);
  if (!value) { currentOrientation=0;note(@"CMDeviceOrientation allocation failed");return; }
- for (X9OrientationState *state in states) {
+ for (PLJ110OrientationState *state in states) {
   state.orientation=value;
   deliver(state,value);
  }
@@ -157,12 +157,12 @@ static BOOL active(id self,SEL cmd)
  (void)cmd;__block BOOL result=NO;
  onQueue(^{ result=stateFor(self).running; });return result;
 }
-static void start(id self,SEL cmd,NSOperationQueue *queue,X9OrientationHandler handler)
+static void start(id self,SEL cmd,NSOperationQueue *queue,PLJ110OrientationHandler handler)
 {
  (void)cmd;
  if (!queue || !handler) return;
  onQueue(^{
-  X9OrientationState *s=stateFor(self);
+  PLJ110OrientationState *s=stateFor(self);
   s.generation++;s.running=NO;
   poll(); /* copy-only startup: do not wait for a proprietary Apple port */
   s.queue=queue;s.handler=handler;s.running=YES;
@@ -177,7 +177,7 @@ static void stop(id self,SEL cmd)
 {
  (void)cmd;
  onQueue(^{
-  X9OrientationState *s=stateFor(self);s.generation++;s.running=NO;
+  PLJ110OrientationState *s=stateFor(self);s.generation++;s.running=NO;
   s.handler=nil;s.queue=nil;s.orientation=nil;
  });
  note(@"CMDeviceOrientationManager subscriber stopped");
@@ -186,7 +186,7 @@ static id blocking(id self,SEL cmd)
 {
  (void)cmd;__block id value=nil;
  onQueue(^{
-  poll();X9OrientationState *s=stateFor(self);
+  poll();PLJ110OrientationState *s=stateFor(self);
   if (dataValid && currentOrientation) {
    if (!s.orientation) s.orientation=makeOrientation(currentOrientation,orientationTicks);
    value=s.orientation;
@@ -226,7 +226,7 @@ __attribute__((constructor)) static void install(void)
    }
   }
   mach_timebase_info(&timebase);
-  motionQueue=dispatch_queue_create("x9.orientation",DISPATCH_QUEUE_SERIAL);
+  motionQueue=dispatch_queue_create("plj110.orientation",DISPATCH_QUEUE_SERIAL);
   dispatch_queue_set_specific(motionQueue,&queueKey,&queueKey,NULL);
   states=[NSHashTable weakObjectsHashTable];
   timer=dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,motionQueue);

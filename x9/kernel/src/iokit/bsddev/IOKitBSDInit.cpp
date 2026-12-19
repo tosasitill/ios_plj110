@@ -44,11 +44,11 @@ extern "C" {
 #include <vm/vm_map.h>
 #include <pexpert/pexpert.h>
 #include <kern/clock.h>
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-#include <arm64/sweet_early.h>
-#define X9_ROOT_LOG(...) do { if (sweet_early_is_x9()) IOLog(__VA_ARGS__); } while (0)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+#include <arm64/plj110_early.h>
+#define PLJ110_ROOT_LOG(...) do { if (plj110_early_is()) IOLog(__VA_ARGS__); } while (0)
 #else
-#define X9_ROOT_LOG(...) do { } while (0)
+#define PLJ110_ROOT_LOG(...) do { } while (0)
 #endif
 #if CONFIG_KDP_INTERACTIVE_DEBUGGING
 #include <kern/debug.h>
@@ -684,7 +684,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 
 	int xchar, dchar;
 
-	X9_ROOT_LOG("X9 root: IOFindBSDRoot entered; waiting for IOBSD resource\n");
+	PLJ110_ROOT_LOG("PLJ110 root: IOFindBSDRoot entered; waiting for IOBSD resource\n");
 	// stall here for anyone matching on the IOBSD resource to finish (filesystems)
 	matching = IOService::serviceMatching(gIOResourcesKey);
 	assert(matching);
@@ -697,7 +697,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	}
 	matching->release();
 	matching = NULL;
-	X9_ROOT_LOG("X9 root: IOBSD resource wait returned\n");
+	PLJ110_ROOT_LOG("PLJ110 root: IOBSD resource wait returned\n");
 
 	if (mountAttempts++) {
 		IOLog("mount(%d) failed\n", mountAttempts);
@@ -714,9 +714,9 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	    && !PE_parse_boot_argn("rootdev", rdBootVar, kMaxBootVar )) {
 		rdBootVar[0] = 0;
 	}
-	X9_ROOT_LOG("X9 root: rd=%s root-selection attempt=%d\n", rdBootVar[0] ? rdBootVar : "<automatic>", mountAttempts);
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	const bool apfsRoot = sweet_early_is_x9() && strcmp(rdBootVar, "x9apfs") == 0;
+	PLJ110_ROOT_LOG("PLJ110 root: rd=%s root-selection attempt=%d\n", rdBootVar[0] ? rdBootVar : "<automatic>", mountAttempts);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	const bool apfsRoot = plj110_early_is() && strcmp(rdBootVar, "plj110apfs") == 0;
 #endif
 
 	if ((regEntry = IORegistryEntry::fromPath( "/chosen", gIODTPlane ))) {
@@ -778,7 +778,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		}
 	}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 //
 //	x676c: root on the GPT partition named by ufsroot= (bsd/dev/ufs/ufs_disk.c)
 //
@@ -795,14 +795,14 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		goto iofrootx;
 	}
 //
-//	SWEET: root on a GPT partition of the internal UFS (bsd/dev/sweet_ufs.c)
+//	PLJ110: root on a GPT partition of the internal UFS (bsd/dev/plj110_ufs.c)
 //
 	if (strcmp(rdBootVar, "ufsroot0") == 0) {
-		extern int sweet_ufs_rootdev(dev_t *dev);
+		extern int plj110_ufs_rootdev(dev_t *dev);
 		OSSafeReleaseNULL(matching);
-		int ufs_error = sweet_ufs_rootdev(root);
+		int ufs_error = plj110_ufs_rootdev(root);
 		if (ufs_error) {
-			panic("IOFindBSDRoot: SWEET UFS root %s unavailable: %d", rdBootVar, ufs_error);
+			panic("IOFindBSDRoot: PLJ110 UFS root %s unavailable: %d", rdBootVar, ufs_error);
 		}
 		strlcpy(rootName, rdBootVar, rootNameSize);
 		IOLog("BSD root: %s, major %d, minor %d\n", rootName, major(*root), minor(*root));
@@ -812,14 +812,14 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	if (apfsRoot) {
 		int publishAPFS = 0;
 		if (!matching || !mediaProperty || strcmp(mediaProperty, "boot-uuid-media") ||
-		    !PE_parse_boot_argn("x9_apfs", &publishAPFS, sizeof(publishAPFS)) || publishAPFS != 1) {
-			panic("IOFindBSDRoot: X9 APFS root requires boot-uuid and x9_apfs=1");
+		    !PE_parse_boot_argn("plj110_apfs", &publishAPFS, sizeof(publishAPFS)) || publishAPFS != 1) {
+			panic("IOFindBSDRoot: PLJ110 APFS root requires boot-uuid and plj110_apfs=1");
 		}
-		extern int sweet_ufs_rootdev(dev_t *dev);
+		extern int plj110_ufs_rootdev(dev_t *dev);
 		dev_t backingDevice;
-		const int error = sweet_ufs_rootdev(&backingDevice);
+		const int error = plj110_ufs_rootdev(&backingDevice);
 		if (error) {
-			panic("IOFindBSDRoot: X9 APFS backing UFS unavailable: %d", error);
+			panic("IOFindBSDRoot: PLJ110 APFS backing UFS unavailable: %d", error);
 		}
 		IOService::startDeferredMatches();
 		/* 461: nothing in the 20H392 kernelcache publishes the
@@ -830,7 +830,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 		OSSafeReleaseNULL(matching);
 		mediaProperty = NULL;
 		service = NULL;
-		X9_ROOT_LOG("X9 root: APFS root waits for AppleAPFSVolume UUID %s with a BSD name\n", uuidStr);
+		PLJ110_ROOT_LOG("PLJ110 root: APFS root waits for AppleAPFSVolume UUID %s with a BSD name\n", uuidStr);
 		for (int tick = 0; tick < 600 && !service; tick++) {
 			OSDictionary *volumes = IOService::serviceMatching("AppleAPFSVolume");
 			OSIterator *it = volumes ? IOService::getMatchingServices(volumes) : NULL;
@@ -845,7 +845,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 						    volume->getProperty(kIOBSDMinorKey)) {
 							service = volume;
 						} else if (tick % 50 == 0) {
-							X9_ROOT_LOG("X9 root: APFS volume %s present, BSD name pending\n", uuidStr);
+							PLJ110_ROOT_LOG("PLJ110 root: APFS volume %s present, BSD name pending\n", uuidStr);
 						}
 					}
 				}
@@ -853,16 +853,16 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 			}
 			if (!service) {
 				if (tick % 50 == 49) {
-					X9_ROOT_LOG("X9 root: APFS volume %s not found yet (%d s)\n", uuidStr, (tick + 1) / 10);
+					PLJ110_ROOT_LOG("PLJ110 root: APFS volume %s not found yet (%d s)\n", uuidStr, (tick + 1) / 10);
 				}
 				IOSleep(100);
 			}
 		}
 		if (!service) {
-			panic("IOFindBSDRoot: X9 APFS volume %s not published within 60 s", uuidStr);
+			panic("IOFindBSDRoot: PLJ110 APFS volume %s not published within 60 s", uuidStr);
 		}
-		X9_ROOT_LOG("X9 root: APFS root volume matched\n");
-		goto x9_apfs_root_matched;
+		PLJ110_ROOT_LOG("PLJ110 root: APFS root volume matched\n");
+		goto plj110_apfs_root_matched;
 	}
 #endif
 
@@ -976,12 +976,12 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	}
 
 	do {
-		X9_ROOT_LOG("X9 root: waiting for matching device (timeout=%u seconds)\n", (unsigned)ROOTDEVICETIMEOUT);
+		PLJ110_ROOT_LOG("PLJ110 root: waiting for matching device (timeout=%u seconds)\n", (unsigned)ROOTDEVICETIMEOUT);
 		t.tv_sec = ROOTDEVICETIMEOUT;
 		t.tv_nsec = 0;
 		matching->retain();
 		service = IOService::waitForService( matching, &t );
-		X9_ROOT_LOG("X9 root: device wait returned %s\n", service ? "matched" : "no match");
+		PLJ110_ROOT_LOG("PLJ110 root: device wait returned %s\n", service ? "matched" : "no match");
 		if ((!service) || (mountAttempts == 10)) {
 #if !XNU_TARGET_OS_OSX || !defined(__arm64__)
 			PE_display_icon( 0, "noroot");
@@ -1005,7 +1005,7 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 
 #if XNU_TARGET_OS_OSX && defined(__arm64__)
 			// The disk isn't found - have the user pick from System Recovery.
-			X9_ROOT_LOG("X9 root: no matching boot media; calling existing recovery handler\n");
+			PLJ110_ROOT_LOG("PLJ110 root: no matching boot media; calling existing recovery handler\n");
 			(void)IOSetRecoveryBoot(BSD_BOOTFAIL_MEDIA_MISSING, NULL, true);
 #elif XNU_TARGET_OS_IOS
 			panic("Failed to mount root device");
@@ -1018,12 +1018,12 @@ IOFindBSDRoot( char * rootName, unsigned int rootNameSize,
 	if (service && mediaProperty) {
 		service = (IOService *)service->getProperty(mediaProperty);
 	}
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-x9_apfs_root_matched:
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+plj110_apfs_root_matched:
 	if (apfsRoot && (!service || !service->metaCast("AppleAPFSVolume") ||
 	    !service->getProperty(kIOBSDNameKey) || !service->getProperty(kIOBSDMajorKey) ||
 	    !service->getProperty(kIOBSDMinorKey))) {
-		panic("IOFindBSDRoot: X9 APFS UUID did not resolve to a BSD APFS volume");
+		panic("IOFindBSDRoot: PLJ110 APFS UUID did not resolve to a BSD APFS volume");
 	}
 #endif
 

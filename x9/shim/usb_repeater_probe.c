@@ -1,11 +1,11 @@
-/* X9 capture: spmi@1c01a000, pmif-p=0x1c018000, spmi-dev-mask=0x55a8
+/* PLJ110 capture: spmi@1c01a000, pmif-p=0x1c018000, spmi-dev-mask=0x55a8
  * selects path P for mt6379@e. MT6993 PMIF uses mt6xxx_regs and soc_chan=2.
  * Verified against captured spmi-mtk-pmif.ko and OPPO spmi-mtk-pmif-core.c.
  * Only issue EXT_READ_LONG and acknowledge its own completed transaction.
  */
 #include "usb_repeater_probe.h"
 
-int x9_usb_repeater_read(void *context, uint16_t address, uint8_t *value,
+int plj110_usb_repeater_read(void *context, uint16_t address, uint8_t *value,
                          uint32_t *last_status,
                          uint32_t (*read)(void *, uintptr_t),
                          void (*write)(void *, uintptr_t, uint32_t),

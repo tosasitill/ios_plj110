@@ -1,34 +1,34 @@
 #pragma once
 #include <CoreMedia/CoreMedia.h>
 #include <stdint.h>
-#include "../kernel/src/bsd/dev/x9_torch.h"
+#include "../kernel/src/bsd/dev/plj110_torch.h"
 
 // Called serially by the camera service on its capture queue, never on the UI
 // thread. Caller owns the consent/session lifetime and releases each sample.
-typedef struct X9Capture27 X9Capture27;
-typedef struct X9Torch27 X9Torch27;
-int X9Capture27Start(uint32_t sensor, X9Capture27 **session);
+typedef struct PLJ110Capture27 PLJ110Capture27;
+typedef struct PLJ110Torch27 PLJ110Torch27;
+int PLJ110Capture27Start(uint32_t sensor, PLJ110Capture27 **session);
 // Output dimensions, not a guarantee of capture cadence. The current
 // preview driver has no high-speed mode. fps=0 selects native timing.
-int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
-                           uint32_t fps, X9Capture27 **session);
+int PLJ110Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
+                           uint32_t fps, PLJ110Capture27 **session);
 // Per session, opt into CPU-readable ISP output without requiring IOSurface
 // or Metal compatibility. Both pools use the same CPU Bayer conversion.
 // Start / StartFormat pass zero. Unknown bits are rejected, not ignored.
-enum { X9Capture27CPUISPOutput = 1u << 0 };
-int X9Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
-                                      uint32_t fps, uint32_t options, X9Capture27 **session);
-int X9Capture27SetZoom(X9Capture27 *session, float factor);
+enum { PLJ110Capture27CPUISPOutput = 1u << 0 };
+int PLJ110Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
+                                      uint32_t fps, uint32_t options, PLJ110Capture27 **session);
+int PLJ110Capture27SetZoom(PLJ110Capture27 *session, float factor);
 typedef struct {
     uint32_t version, sensorMask, currentSensor, width, height, switchesLeft;
     float minimumZoom, maximumZoom, zoom;
     uint32_t nominalSensorFps;
-} X9Capture27Capabilities;
+} PLJ110Capture27Capabilities;
 // Output-only parameters are cleared on failure, including a NULL session
 // after Stop. Release each successful CopySample independently of Stop.
-int X9Capture27CapabilitiesForSession(X9Capture27 *session, X9Capture27Capabilities *out);
-int X9Capture27CopySample(X9Capture27 *session, CMSampleBufferRef *sample);
-int X9Capture27Stop(X9Capture27 **session);
+int PLJ110Capture27CapabilitiesForSession(PLJ110Capture27 *session, PLJ110Capture27Capabilities *out);
+int PLJ110Capture27CopySample(PLJ110Capture27 *session, CMSampleBufferRef *sample);
+int PLJ110Capture27Stop(PLJ110Capture27 **session);
 // Separate, explicit torch session. No default activation or permission changes.
 // Query on the same serialized queue. NULL session uses only O_RDONLY.
 // Snapshot flags describe the driver, not permission or system availability.
@@ -36,9 +36,9 @@ int X9Capture27Stop(X9Capture27 **session);
 // A changed device ID, channel or safety limit within a writer's lifetime
 // returns ESTALE. Stop still uses the original fd once and consumes the
 // session on error; an error is NOT confirmation that the lamp is off.
-int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out);
-int X9Torch27Set(X9Torch27 **session, float level);
-int X9Torch27Stop(X9Torch27 **session);
+int PLJ110Torch27GetStatus(PLJ110Torch27 *session, struct plj110_torch_status *out);
+int PLJ110Torch27Set(PLJ110Torch27 **session, float level);
+int PLJ110Torch27Stop(PLJ110Torch27 **session);
 
 #ifdef __OBJC__
 @class AVCaptureDevice, AVSampleBufferVideoRenderer;
@@ -47,17 +47,17 @@ int X9Torch27Stop(X9Torch27 **session);
 typedef struct {
     uint32_t hasTorch, available, active;
     float level;
-} X9Torch27DeviceState;
-int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out);
+} PLJ110Torch27DeviceState;
+int PLJ110Torch27GetDeviceStatus(AVCaptureDevice *device, PLJ110Torch27DeviceState *out);
 
 // One call per downstream demand, e.g. from the video renderer's serial
 // requestMediaDataWhenReadyOnQueue block. Do not spin on EAGAIN.
-int X9Capture27Enqueue(X9Capture27 *session, AVSampleBufferVideoRenderer *renderer);
+int PLJ110Capture27Enqueue(PLJ110Capture27 *session, AVSampleBufferVideoRenderer *renderer);
 #endif
 
 // Serialized, non-reentrant host callback. A NULL snapshot withdraws the
 // stream. Snapshot and context are borrowed. Keep context alive until Stop.
 // After an error withdrawal, frame storage is released but the host must
 // still call Stop to retire and close the control fd.
-typedef void (*X9Capture27Publisher)(void *context, const X9Capture27Capabilities *snapshot);
-int X9Capture27Publish(X9Capture27 *session, X9Capture27Publisher publish, void *context);
+typedef void (*PLJ110Capture27Publisher)(void *context, const PLJ110Capture27Capabilities *snapshot);
+int PLJ110Capture27Publish(PLJ110Capture27 *session, PLJ110Capture27Publisher publish, void *context);

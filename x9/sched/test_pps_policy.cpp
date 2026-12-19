@@ -6,8 +6,8 @@ using A = FakePD::A;
 using S = FakePD::S;
 using PD = FakePD::PD;
 using End = FakePD::End;
-using Mode = X9ChargePortMode;
-struct Fixture : X9ChargePortLease {
+using Mode = PLJ110ChargePortMode;
+struct Fixture : PLJ110ChargePortLease {
     FakePD f;
     Fixture() : f(*this) { setUsbPriority(false); }
 };
@@ -201,13 +201,13 @@ static void lease() {
         assert(f.tick(10) == R::Off && !p.busy());
         assert(p.acquire(mode, f.epoch));
     }
-    X9ChargePortLease usb;
+    PLJ110ChargePortLease usb;
     FakePD blocked(usb);
     assert(blocked.attach() == R::Off && !blocked.claims);
     Fixture denied; denied.f.acceptClaim = false;
     assert(denied.f.attach() == R::Off && !denied.busy() && !denied.f.quiesces);
     Fixture empty;
-    X9PPSPolicy unbound(empty, {});
+    PLJ110PPSPolicy unbound(empty, {});
     auto attach = empty.f.message(PD::AttachSink);
     assert(unbound.receive(nullptr, 2, attach) == R::Off && !empty.busy());
 }

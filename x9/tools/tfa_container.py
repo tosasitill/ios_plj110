@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Board TFA98xx container -> x9/kernel/generated/x9_tfa_container.inc.
+"""Board TFA98xx container -> x9/kernel/generated/plj110_tfa_container.inc.
 
 The container is vendor data captured from the device (.local, never git).
 Absent source -> empty stub (the kernel bring-up then refuses before any
@@ -11,7 +11,7 @@ import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OUT = ROOT / 'x9/kernel/generated/x9_tfa_container.inc'
+OUT = ROOT / 'x9/kernel/generated/plj110_tfa_container.inc'
 
 
 def main():
@@ -25,8 +25,8 @@ def main():
         if a.required:
             sys.exit(f'tfa_container: missing {src}')
         OUT.write_text('/* generated: no TFA container (stub) */\n'
-                       'static const unsigned char x9_tfa_container[1] = {0};\n'
-                       'static const unsigned int x9_tfa_container_bytes = 0;\n')
+                       'static const unsigned char plj110_tfa_container[1] = {0};\n'
+                       'static const unsigned int plj110_tfa_container_bytes = 0;\n')
         print('tfa_container: stub (no source)')
         return
     data = src.read_bytes()
@@ -40,8 +40,8 @@ def main():
                       for i in range(0, len(data), 16))
     tmp = OUT.with_suffix('.tmp')
     tmp.write_text('/* generated from the board container; do not commit */\n'
-                   f'static const unsigned char x9_tfa_container[{len(data)}] = {{\n{rows}\n}};\n'
-                   f'static const unsigned int x9_tfa_container_bytes = {len(data)};\n')
+                   f'static const unsigned char plj110_tfa_container[{len(data)}] = {{\n{rows}\n}};\n'
+                   f'static const unsigned int plj110_tfa_container_bytes = {len(data)};\n')
     tmp.replace(OUT)
     print(f'tfa_container: {len(data)} bytes from {src}')
 

@@ -6,27 +6,27 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc'
+SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc'
 
 class StorageDeadline(unittest.TestCase):
     def test_completion_guard(self):
         source = SOURCE.read_text()
-        start = source.index('   if(taken==1){', source.index('static void x9m_poll()'))
-        end = source.index('\n  }\n }\n x9m_ims_poll(', start)
+        start = source.index('   if(taken==1){', source.index('static void plj110m_poll()'))
+        end = source.index('\n  }\n }\n plj110m_ims_poll(', start)
         block = source[start:end]
         harness = r'''
 #include <cstring>
 #include <cstdio>
 #include <cstdint>
 #define bzero(p,n) std::memset(p,0,n)
-#define X9Q_NOT_READY 7
-#define X9M_SEND 3
+#define PLJ110Q_NOT_READY 7
+#define PLJ110M_SEND 3
 struct Job { unsigned op, sim; bool answered, hold, follow; uint64_t deadline; unsigned char req[16], stored_pdu[16]; uint64_t token=0; bool receipt_pending=false; };
 static uint64_t clock_ms; static int error_count, done_count; static bool answered_at_done;
-static bool x9m_storage(unsigned op) { return op==1; }
-static uint64_t x9q_ms() { return clock_ms; }
-static void x9m_error(Job &j, int) { error_count++; j.answered=true; }
-static void x9m_job_done(Job &j, const uint8_t *, unsigned) { done_count++; answered_at_done=j.answered; }
+static bool plj110m_storage(unsigned op) { return op==1; }
+static uint64_t plj110q_ms() { return clock_ms; }
+static void plj110m_error(Job &j, int) { error_count++; j.answered=true; }
+static void plj110m_job_done(Job &j, const uint8_t *, unsigned) { done_count++; answered_at_done=j.answered; }
 static void run(Job &j, uint64_t now) {
  clock_ms=now; error_count=done_count=0; answered_at_done=false;
  int taken=1; uint8_t p[16]={}; unsigned n=0;

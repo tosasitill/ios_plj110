@@ -1,4 +1,4 @@
-"""Exercise the X9 IRQ admission rule with actual XNU filter/health tests."""
+"""Exercise the PLJ110 IRQ admission rule with actual XNU filter/health tests."""
 from pathlib import Path
 import re
 import shutil
@@ -40,7 +40,7 @@ typedef struct {entropy_sample_t init_observation;uint64_t observation_count;ent
 typedef enum {health_test_failure,health_test_success} health_test_result_t;
 static entropy_health_stats_t rct,apt;
 static struct {uint64_t total_sample_count;entropy_health_test_t repetition_count_test,adaptive_proportion_test;} entropy_data;
-''' + constants + '\n' + (SOURCE / 'osfmk/arm64/sweet_irq_entropy.h').read_text() + '\n'
+''' + constants + '\n' + (SOURCE / 'osfmk/arm64/plj110_irq_entropy.h').read_text() + '\n'
         for signature, result in [
             ('entropy_filter(uint32_t sample_count', 'uint32_t'),
             ('add_observation(entropy_health_test_t *t', 'static health_test_result_t'),
@@ -56,10 +56,10 @@ static void reset_health(void) {
  entropy_data.adaptive_proportion_test.stats=&apt;entropy_data.adaptive_proportion_test.init_observation=UINT32_MAX;
 }
 int main(void) {
- for(unsigned i=0;i<16;i++)assert(!sweet_irq_entropy_allowed(1,i,27));
- assert(!sweet_irq_entropy_allowed(1,27,27));
- assert(sweet_irq_entropy_allowed(1,40,27));
- for(unsigned i=0;i<1020;i++)assert(sweet_irq_entropy_allowed(0,i,27));
+ for(unsigned i=0;i<16;i++)assert(!plj110_irq_entropy_allowed(1,i,27));
+ assert(!plj110_irq_entropy_allowed(1,27,27));
+ assert(plj110_irq_entropy_allowed(1,40,27));
+ for(unsigned i=0;i<1020;i++)assert(plj110_irq_entropy_allowed(0,i,27));
  entropy_sample_t samples[64];bitmap_t filter[1];uint32_t time=0;
  /* Synthetic scheduled timestamps with variable intervals but a constant
   * low byte: the second-difference filter alone cannot certify entropy. */
@@ -68,11 +68,11 @@ int main(void) {
  reset_health();assert(entropy_health_test(64,samples,1,filter)==health_test_failure);
  assert(rct.failure_count>0);
  /* The same bad external-device samples must still fail health tests. */
- assert(sweet_irq_entropy_allowed(1,40,27));reset_health();
+ assert(plj110_irq_entropy_allowed(1,40,27));reset_health();
  assert(entropy_health_test(64,samples,1,filter)==health_test_failure);
  /* Timer/IPI exclusion does not fake passing data or alter thresholds. */
  unsigned admitted=0;
- for(unsigned i=0;i<64;i++)if(sweet_irq_entropy_allowed(1,i&1?27:1,27))admitted++;
+ for(unsigned i=0;i<64;i++)if(plj110_irq_entropy_allowed(1,i&1?27:1,27))admitted++;
  assert(admitted==0);
  reset_health();bitmap_t varied_filter[1];
  for(unsigned i=0;i<64;i++)samples[i]=i;
@@ -81,7 +81,7 @@ int main(void) {
  return 0;
 }
 '''
-        with tempfile.TemporaryDirectory(prefix='x9-entropy-test-') as d:
+        with tempfile.TemporaryDirectory(prefix='plj110-entropy-test-') as d:
             p, exe = Path(d) / 'fixture.c', Path(d) / 'fixture'
             p.write_text(fixture)
             subprocess.run([shutil.which('clang'), '-std=c11', '-Wall', '-Wextra', '-Werror', str(p), '-o', str(exe)], check=True)
@@ -90,14 +90,14 @@ int main(void) {
 
     def test_prng_still_panics_on_failed_entropy_and_uses_real_boot_seed(self):
         prng = (SOURCE / 'osfmk/prng/prng_random.c').read_text()
-        refresh = function(prng, 'sweet_prng_refresh(struct cckprng_ctx *ctx)')
+        refresh = function(prng, 'plj110_prng_refresh(struct cckprng_ctx *ctx)')
         self.assertIn('if (nsamples < 0)', refresh)
-        self.assertIn('panic("SWEET PRNG entropy health test failed:', refresh)
+        self.assertIn('panic("PLJ110 PRNG entropy health test failed:', refresh)
         self.assertIn('entropy_health_rct_stats.failure_count', refresh)
         self.assertIn('entropy_health_apt_stats.failure_count', refresh)
         self.assertIn('PE_get_random_seed(seed, sizeof(seed))', prng)
         sleh = (SOURCE / 'osfmk/arm64/sleh.c').read_text()
-        self.assertIn('sweet_irq_entropy_allowed(sweet_early_is_x9(), intid, sweet_vtimer_intid)', sleh)
+        self.assertIn('plj110_irq_entropy_allowed(plj110_early_is(), intid, plj110_vtimer_intid)', sleh)
 
 
 if __name__ == '__main__': unittest.main()

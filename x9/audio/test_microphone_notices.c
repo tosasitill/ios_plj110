@@ -9,42 +9,42 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include "../kernel/src/bsd/dev/x9_microphone.h"
+#include "../kernel/src/bsd/dev/plj110_microphone.h"
 
-static struct x9_mic_status page;
+static struct plj110_mic_status page;
 static int probe_error, open_error;
 static unsigned attempts, starts, stops;
 static int status_open(const char *path, int flags, ...)
 {
-    if (!strcmp(path, X9_MIC_DEVICE)) {
+    if (!strcmp(path, PLJ110_MIC_DEVICE)) {
         assert(flags == (O_RDONLY | O_NONBLOCK | O_CLOEXEC));
         ++attempts;
         if (open_error) { errno=open_error; return -1; }
         return 46;
     }
-    assert(!strcmp(path, X9_MIC_STATUS_DEVICE) && flags == (O_RDONLY | O_CLOEXEC));
+    assert(!strcmp(path, PLJ110_MIC_STATUS_DEVICE) && flags == (O_RDONLY | O_CLOEXEC));
     return 45;
 }
 static int fake_close(int fd) { assert(fd == 45 || fd == 46); return 0; }
 static int fake_status(int fd, unsigned long request, ...)
 {
-    if (fd == 46 && request == X9_MIC_START) {
+    if (fd == 46 && request == PLJ110_MIC_START) {
         ++starts;
-        page.flags = X9_MIC_READY | X9_MIC_RUNNING;
+        page.flags = PLJ110_MIC_READY | PLJ110_MIC_RUNNING;
         ++page.generation;
         return 0;
     }
-    if (fd == 46 && request == X9_MIC_STOP) {
+    if (fd == 46 && request == PLJ110_MIC_STOP) {
         ++stops;
-        page.flags = X9_MIC_READY;
+        page.flags = PLJ110_MIC_READY;
         ++page.generation;
         return 0;
     }
-    assert((fd == 45 && request == X9_MIC_GET_STATUS_NOWAIT) ||
-           (fd == 46 && request == X9_MIC_GET_STATUS));
+    assert((fd == 45 && request == PLJ110_MIC_GET_STATUS_NOWAIT) ||
+           (fd == 46 && request == PLJ110_MIC_GET_STATUS));
     if (probe_error) { errno=probe_error; return -1; }
     va_list args; va_start(args, request);
-    struct x9_mic_status *out=va_arg(args, struct x9_mic_status *);
+    struct plj110_mic_status *out=va_arg(args, struct plj110_mic_status *);
     va_end(args);
     *out=page;
     return 0;
@@ -100,23 +100,23 @@ int main(void)
 {
     const AudioServerPlugInHostInterface callbacks = {.PropertiesChanged=changed};
     host=&callbacks;
-    page=(struct x9_mic_status){
-        .version=1, .mode=2, .generation=7, .flags=X9_MIC_READY,
-        .supported_sources=X9_MIC_SOURCE_INTERNAL, .source=X9_MIC_SOURCE_INTERNAL,
-        .rate=X9_MIC_RATE, .channels=1, .sample_bits=16,
-        .read_contract=X9_MIC_READ_EXACT_NONBLOCK, .max_read_frames=MAX_IO_FRAMES
+    page=(struct plj110_mic_status){
+        .version=1, .mode=2, .generation=7, .flags=PLJ110_MIC_READY,
+        .supported_sources=PLJ110_MIC_SOURCE_INTERNAL, .source=PLJ110_MIC_SOURCE_INTERNAL,
+        .rate=PLJ110_MIC_RATE, .channels=1, .sample_bits=16,
+        .read_contract=PLJ110_MIC_READ_EXACT_NONBLOCK, .max_read_frames=MAX_IO_FRAMES
     };
     /* Codec appears, is withdrawn while another owner is active, reappears. */
     refresh_control_state(NULL);
     assert(listed && has_codec());
-    page.flags |= X9_MIC_RUNNING;
+    page.flags |= PLJ110_MIC_RUNNING;
     refresh_control_state(NULL);
     assert(!listed && !has_codec());
     if (stale) {
         fprintf(stderr,"FAIL: %u callbacks targeted removed microphone objects\n",stale);
         return 1;
     }
-    reenter=true; page.flags=X9_MIC_READY;
+    reenter=true; page.flags=PLJ110_MIC_READY;
     refresh_control_state(NULL);
     assert(listed && !reenter && !children && lists==3);
     probe_error=EAGAIN;
@@ -131,18 +131,18 @@ int main(void)
     assert(lists==4 && listed && !has_codec());
     refresh_control_state(NULL);
     assert(lists==5 && !listed && !children);
-    refuse=10; page.flags=X9_MIC_READY;
+    refuse=10; page.flags=PLJ110_MIC_READY;
     for (unsigned i=0; i<12; ++i) refresh_control_state(NULL);
     assert(lists==9 && !listed && !children);
     refuse=0; page.flags=0;
     refresh_control_state(NULL);
-    page.flags=X9_MIC_READY;
+    page.flags=PLJ110_MIC_READY;
     refresh_control_state(NULL);
     assert(listed && lists==11 && !children);
     /* Only start/stop on an existing device changes its running property.
      * Drive the same control callbacks with synthetic healthy status. */
     mic=46; running=1; clients[0]=(struct client){.id=7,.used=true,.running=true};
-    page.flags|=X9_MIC_RUNNING; capture_generation=page.generation;
+    page.flags|=PLJ110_MIC_RUNNING; capture_generation=page.generation;
     assert(!interface.StartIO(&driver,CODEC,7));
     assert(!interface.StartIO(&driver,CODEC,7));
     assert(children==1 && lists==11 && listed);
@@ -170,7 +170,7 @@ int main(void)
     /* A real-time fault stays latched even after a successful STOP and
      * a healthy backend snapshot. The driver cannot start in that state. */
     mic=46; running=1; clients[0]=(struct client){.id=7,.used=true,.running=true};
-    page.flags|=X9_MIC_RUNNING;
+    page.flags|=PLJ110_MIC_RUNNING;
     assert(stream_fault()==unavailable);
     refresh_control_state(NULL);
     assert(!listed && !has_codec());

@@ -3,7 +3,7 @@
 static uint32_t be32(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint64_t be64(const uint8_t *p){return (uint64_t)be32(p)<<32|be32(p+4);}
-int x9u_x9_reset_route(uintptr_t fdt)
+int plj110u_plj110_reset_route(uintptr_t fdt)
 {
  const uint8_t *p;size_t n;
  if(!fdt_property(fdt,"/clock-controller@16840000","reg",&p,&n)||n!=16||be64(p)!=0x16840000UL||be64(p+8)<0x150)return 0;

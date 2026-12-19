@@ -492,7 +492,7 @@ static void derive_device_identity(corefp_ipc_server_t *srv) {
             srv->device_id_source = "fallback";
         }
 #else
-        static const char kFallback[] = "unixnu-x9-corefp-default";
+        static const char kFallback[] = "unixnu-plj110-corefp-default";
         CC_SHA256(kFallback, (CC_LONG)(sizeof(kFallback) - 1u), seed);
         srv->device_id_source = "fallback";
 #endif

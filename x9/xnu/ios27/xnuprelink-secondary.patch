@@ -9,7 +9,7 @@
 +    # Only the two independent reference matches overlap.
 +    args = (raw, native_data, entry_name, max_rounds, reference_data, pure_leaves, secondary_data)
 +    import os
-+    if secondary_data is None or os.environ.get('PLJ_PARALLEL_MATCH') != '1':
++    if secondary_data is None or os.environ.get('PLJ110_PARALLEL_MATCH') != '1':
 +        return _match_images(*args)
 +    from concurrent.futures import ProcessPoolExecutor
 +    with ProcessPoolExecutor(max_workers=1) as pool:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only copy of iOS unified-log stores out of the X9 HFSX root image.
+"""Read-only copy of iOS unified-log stores out of the PLJ110 HFSX root image.
 
 The root is a pinned+immutable file in Android userdata whose blocks iOS
 writes raw, so every read goes through the file's own `pinfile rawreadat`

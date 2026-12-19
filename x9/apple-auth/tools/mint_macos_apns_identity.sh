@@ -137,7 +137,7 @@ compile_mint() {
 COMPILED=0
 for SDK in \
   /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk \
-  "$HOME/Library/Developer/X9-Xcode-15.0.1.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk" \
+  "$HOME/Library/Developer/PLJ110-Xcode-15.0.1.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX14.0.sdk" \
   "$(xcode-select -p 2>/dev/null)/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"; do
   if [ -d "$SDK" ] && compile_mint -fno-objc-msgsend-selector-stubs -isysroot "$SDK" 2>/dev/null; then
     echo "[apns-mint] Compiled with $CLANG, SDK: $SDK"

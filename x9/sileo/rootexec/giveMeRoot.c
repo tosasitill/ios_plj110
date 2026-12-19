@@ -8,12 +8,12 @@
  * source-patched Sileo would call.)
  *
  * Behavior: translate the tool path to a rootexec verb and exec
- * x9-rootexec. This binary carries no privilege and does no caller
- * check on purpose: after execve, the parent of the x9-rootexec process
- * is still the Sileo process, so x9-rootexec pins the Sileo app binary
+ * plj110-rootexec. This binary carries no privilege and does no caller
+ * check on purpose: after execve, the parent of the plj110-rootexec process
+ * is still the Sileo process, so plj110-rootexec pins the Sileo app binary
  * (path + SHA256) as its caller and re-validates the full request
  * policy. A tampered giveMeRoot therefore cannot exceed the policy --
- * the only setuid binary in the chain is x9-rootexec.
+ * the only setuid binary in the chain is plj110-rootexec.
  */
 #include <stdio.h>
 #include <string.h>
@@ -44,14 +44,14 @@ int main(int argc, char **argv) {
         return 5;
     }
     char *args[24];
-    args[0] = "x9-rootexec";
+    args[0] = "plj110-rootexec";
     args[1] = (char *)verb;
     int n = argc - 2;
     if (n > 20) return 5;
     for (int i = 0; i < n; i++) args[i + 2] = argv[i + 2];
     args[n + 2] = NULL;
     extern char **environ;
-    execve("/var/storm/usr/bin/x9-rootexec", args, environ);
-    fprintf(stderr, "giveMeRoot: exec x9-rootexec: %s\n", strerror(errno));
+    execve("/var/storm/usr/bin/plj110-rootexec", args, environ);
+    fprintf(stderr, "giveMeRoot: exec plj110-rootexec: %s\n", strerror(errno));
     return 6;
 }

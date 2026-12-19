@@ -2,7 +2,7 @@
 // macOS host only. Synthetic BGGR RAW10 -> real Capture27 -> HEIC -> ImageIO sRGB.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wreturn-type"
-#define main X9UnusedPreviewMain
+#define main PLJ110UnusedPreviewMain
 #include "../../camera/test_capture27_preview.m"
 #undef main
 #pragma clang diagnostic pop
@@ -25,7 +25,7 @@ static const uint8_t srgb[Bars][3] = {
 
 static uint8_t *chart(void)
 {
-    struct hakios_camera_frame f = test_frame_header(&modes[X9_CAMERA_BACK-1]);
+    struct hakios_camera_frame f = test_frame_header(&modes[PLJ110_CAMERA_BACK-1]);
     assert(f.bayer == 3 && f.black == 64 && !(f.width % (4*Bars)));
     source.fixtureBytes = (size_t)f.stride * f.height;
     uint8_t *raw = calloc(1, source.fixtureBytes);
@@ -100,20 +100,20 @@ static void timing(void)
 {
     uint64_t start[Runs], first[Runs], capture[Runs], heic[Runs];
     for (int i=-Warmup; i<Runs; ++i) @autoreleasepool {
-        X9Capture27 *s = NULL;
+        PLJ110Capture27 *s = NULL;
         CMSampleBufferRef preview = NULL, photo = NULL;
         uint64_t a = now();
-        assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+        assert(!PLJ110Capture27StartFormat(PLJ110_CAMERA_BACK,W,H,30,&s));
         uint64_t b = now();
-        assert(!X9Capture27CopySample(s,&preview) && preview);
+        assert(!PLJ110Capture27CopySample(s,&preview) && preview);
         uint64_t c = now();
         check_color(preview);
         CMTime pts = CMSampleBufferGetPresentationTimeStamp(preview);
         CFRelease(preview);
         uint64_t d = now();
-        assert(!X9Capture27CopySample(s,&photo) && photo);
+        assert(!PLJ110Capture27CopySample(s,&photo) && photo);
         uint64_t e = now();
-        CFDataRef data = X9HEIC27CopyData(photo,0.9f);
+        CFDataRef data = PLJ110HEIC27CopyData(photo,0.9f);
         assert(data && CFDataGetLength(data) > 0);
         uint64_t f = now();
         if (i >= 0) {
@@ -124,7 +124,7 @@ static void timing(void)
         if (i == Runs-1) assert(check_chart(data) <= 5);
         CFRelease(data);
         CFRelease(photo);
-        assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+        assert(!PLJ110Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
     }
     printf("Mac memory chart %up n=%d p50/p95",H,Runs);
     report("start",start); report("start_to_sample",first);
@@ -135,8 +135,8 @@ static void timing(void)
 static void work(void)
 {
     enum { Count=30 };
-    X9Capture27 *s = NULL;
-    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+    PLJ110Capture27 *s = NULL;
+    assert(!PLJ110Capture27StartFormat(PLJ110_CAMERA_BACK,W,H,30,&s));
     DemandProbe *sink = [DemandProbe new];
     sink.loseAt = UINT32_MAX;
     AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
@@ -151,7 +151,7 @@ static void work(void)
             source.head.sof_time_lo = (uint32_t)sof;
             source.head.time = sof + 10;
             sink.untilRead = phase == 1 ? 0 : phase == 2 ? source.reads + 1 : UINT32_MAX;
-            assert(X9Capture27Enqueue(s,renderer) == (phase > 0 ? EAGAIN : 0));
+            assert(PLJ110Capture27Enqueue(s,renderer) == (phase > 0 ? EAGAIN : 0));
         }
         uint64_t b = now();
         cpu = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) - cpu;
@@ -162,7 +162,7 @@ static void work(void)
             phase == 0 ? "active" : phase == 1 ? "idle" : "withdrawn",Count,
             source.reads-reads,renderCount-renders,sink.queued-emitted,(b-a)/1e6/Count,cpu/1e6/Count);
     }
-    assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+    assert(!PLJ110Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
 }
 
 // Fresh process per case. No trial photos to prime the encoder. With three
@@ -170,9 +170,9 @@ static void work(void)
 // the same nominal 30 Hz SOFs and release each preview before the next one.
 static void first_photo(bool prepare, unsigned previews)
 {
-    X9Capture27 *s = NULL;
+    PLJ110Capture27 *s = NULL;
     uint64_t start = now();
-    assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+    assert(!PLJ110Capture27StartFormat(PLJ110_CAMERA_BACK,W,H,30,&s));
     uint64_t opened = now(), first = 0, firstWait = 0, firstDone = 0, hot[5];
     for (unsigned i=0; i<previews+6; ++i) @autoreleasepool {
         if (previews == 3 && i <= previews) {
@@ -186,12 +186,12 @@ static void first_photo(bool prepare, unsigned previews)
         source.head.time = sof + 10;
         CMSampleBufferRef sample = NULL;
         uint64_t requested = now();
-        int rc = i < previews && prepare ? X9CopyPhotoPreview27(s,&sample)
-                                         : X9Capture27CopySample(s,&sample);
+        int rc = i < previews && prepare ? PLJ110CopyPhotoPreview27(s,&sample)
+                                         : PLJ110Capture27CopySample(s,&sample);
         assert(!rc && sample);
         if (!i) first = now();
         if (i >= previews) {
-            CFDataRef data = X9HEIC27CopyData(sample,0.9f);
+            CFDataRef data = PLJ110HEIC27CopyData(sample,0.9f);
             assert(data && CFDataGetLength(data) > 0);
             uint64_t ready = now();
             if (i == previews) {
@@ -207,7 +207,7 @@ static void first_photo(bool prepare, unsigned previews)
         CFRelease(sample);
     }
     assert(source.reads == previews+6 && renderCount == source.reads);
-    assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+    assert(!PLJ110Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
     qsort(hot,5,sizeof(*hot),compare);
     printf("Mac cold prepare=%u preview=%u open=%.3f first_sample=%.3f request_to_HEIC=%.3f start_to_HEIC=%.3f warm5_p50=%.3f ms\n",
            prepare,previews,(opened-start)/1e6,(first-start)/1e6,firstWait/1e6,(firstDone-start)/1e6,hot[2]/1e6);
@@ -231,7 +231,7 @@ int main(int argc, const char **argv)
         bool uhd = argc == 2 && !strcmp(argv[1],"--timing-uhd");
         bool profile = argc == 2 && !strcmp(argv[1],"--work");
         assert(argc == 1 || profile || uhd || (argc == 2 && !strcmp(argv[1],"--timing")));
-        if (uhd) { W = X9UHDWidth; H = X9UHDHeight; }
+        if (uhd) { W = PLJ110UHDWidth; H = PLJ110UHDHeight; }
         uint8_t *raw = chart();
         if (argc == 2) {
             if (profile) work(); else timing();
@@ -239,27 +239,27 @@ int main(int argc, const char **argv)
             free(raw);
             return 0;
         }
-        X9Capture27 *s = NULL;
-        assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+        PLJ110Capture27 *s = NULL;
+        assert(!PLJ110Capture27StartFormat(PLJ110_CAMERA_BACK,W,H,30,&s));
         DemandProbe *sink = [DemandProbe new];
         sink.loseAt = UINT32_MAX;
         AVSampleBufferVideoRenderer *renderer = (AVSampleBufferVideoRenderer *)(id)sink;
-        assert(X9EnqueuePhotoPreview27(s,renderer) == EAGAIN && !source.reads);
+        assert(PLJ110EnqueuePhotoPreview27(s,renderer) == EAGAIN && !source.reads);
         sink.untilRead = UINT32_MAX;
-        assert(!X9EnqueuePhotoPreview27(s,renderer) && sink.queued == 1);
+        assert(!PLJ110EnqueuePhotoPreview27(s,renderer) && sink.queued == 1);
         // Stopping during prepare must not extend camera ownership. Immediately
         // reopen and take a real test shot using the same evictable context.
-        assert(!X9Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
-        assert(!X9Capture27StartFormat(X9_CAMERA_BACK,W,H,30,&s));
+        assert(!PLJ110Capture27Stop(&s) && !source.streamOpen && !source.statusOpen);
+        assert(!PLJ110Capture27StartFormat(PLJ110_CAMERA_BACK,W,H,30,&s));
         CMSampleBufferRef sample = NULL;
-        assert(!X9Capture27CopySample(s,&sample) && sample);
+        assert(!PLJ110Capture27CopySample(s,&sample) && sample);
         check_color(sample);
-        CFDataRef data = X9HEIC27CopyData(sample,0.9f);
+        CFDataRef data = PLJ110HEIC27CopyData(sample,0.9f);
         assert(data);
         int worst = check_chart(data);
         CFRelease(data);
         CFRelease(sample);
-        assert(!X9Capture27Stop(&s));
+        assert(!PLJ110Capture27Stop(&s));
         source.fixture = NULL;
         free(raw);
         return worst > 5;

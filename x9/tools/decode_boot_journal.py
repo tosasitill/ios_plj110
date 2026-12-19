@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Strict CRC decoding for X9 kernel milestones and pan48 cascade selectors."""
+"""Strict CRC decoding for PLJ110 kernel milestones and pan48 cascade selectors."""
 import argparse
 import binascii
 import json
 from pathlib import Path
 import re
 
-JOURNAL = re.compile(rb'(?<![A-Za-z0-9])(x9m:([0-9]{2}):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
+JOURNAL = re.compile(rb'(?<![A-Za-z0-9])(plj110m:([0-9]{2}):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
 CASCADE = re.compile(rb'(?<![A-Za-z0-9])(q480([01])(0[0-5]):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
 
 
@@ -27,7 +27,7 @@ def analyze(files):
                         flags = int(flags, 16)
                         item.update(stage=int(stage), flags=f'0x{flags:08x}',
                                     console_mapped=bool(flags & 1),
-                                    early_disabled=bool(flags & 2), board_x9=bool(flags & 4))
+                                    early_disabled=bool(flags & 2), board_plj110=bool(flags & 4))
                     else:
                         phase, index, value = fields
                         i = int(index, 16)

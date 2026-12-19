@@ -51,7 +51,7 @@ def main() -> None:
     if out.exists():
         shutil.rmtree(out)
 
-    bin_dest = out / 'private/var/x9/corefp/bin/unixnu-corefp-helper'
+    bin_dest = out / 'private/var/plj110/corefp/bin/unixnu-corefp-helper'
     bin_dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copy2(HELPER_BIN, bin_dest)
     bin_dest.chmod(0o755)
@@ -72,7 +72,7 @@ def main() -> None:
     plist_data = {
         'Label': 'org.unixnu.corefp-helper',
         'ProgramArguments': [
-            '/private/var/x9/corefp/bin/unixnu-corefp-helper',
+            '/private/var/plj110/corefp/bin/unixnu-corefp-helper',
             '--socket',
             '/private/var/run/unixnu-corefp-helper.sock',
             '--adi-root',

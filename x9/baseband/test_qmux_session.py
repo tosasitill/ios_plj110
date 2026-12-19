@@ -4,9 +4,9 @@ import subprocess
 import tempfile
 import unittest
 
-X9 = Path(__file__).resolve().parents[1]
-BRIDGE = X9 / 'baseband/qcom/baseband'
-BOARD = X9 / 'kernel/src/iokit/Kernel/arm/X9Baseband.cpp'
+PLJ110 = Path(__file__).resolve().parents[1]
+BRIDGE = PLJ110 / 'baseband/qcom/baseband'
+BOARD = PLJ110 / 'kernel/src/iokit/Kernel/arm/PLJ110Baseband.cpp'
 
 
 def part(text, a, b):
@@ -59,7 +59,7 @@ static uint8_t bb_act_channel;
 static void bb_finish_read(bb_read *r, int status, const uint8_t *data, uint32_t n) {
   assert(!locked && r->owner && status == kIOReturnAborted && !data && !n); ++aborted;
 }
-static void x9q_del(uint32_t port) {
+static void plj110q_del(uint32_t port) {
   auto &c = bb_qmux.client[port - CBQ_PORT_BASE];
   assert(!locked && !c.used && c.release_pending == 2 && !c.private_service);
   ++deleted;
@@ -68,8 +68,8 @@ static void bb_esim_step() { assert(locked); }
 static void bb_pdp_poll() { assert(!locked); }
 static void stub_send(uint32_t, uint32_t, uint32_t, const void *, uint32_t) { ++sent; }
 static auto *bb_send = stub_send;
-""" + part(board, 'static uint64_t x9bb_release_count;', 'void x9bb_thread(') + r"""
-static auto *bb_del_client = x9bb_del_client;
+""" + part(board, 'static uint64_t plj110bb_release_count;', 'void plj110bb_thread(') + r"""
+static auto *bb_del_client = plj110bb_del_client;
 """ + part(src, 'static bb_frame bb_pop(', '// A QMI message for the modem') + part(
             src, 'static bool bb_is_qmux(', '// ----------------------------------') + part(
             src, 'extern "C" void coachz_baseband_poll(void)\n{',
@@ -135,7 +135,7 @@ int main() {
     for (unsigned i = 0; i < 3; ++i) coachz_baseband_poll();
     assert(deleted == 4 + (cycle + 1) * 44 && bb_qmux.client[internal].used);
   }
-  assert(!locked && x9bb_release_count == 8276);
+  assert(!locked && plj110bb_release_count == 8276);
 }
 """
         with tempfile.TemporaryDirectory() as tmp:
@@ -144,7 +144,7 @@ int main() {
                             '-x', 'c++', '-', '-o', str(output)], input=code, text=True, check=True)
             result = subprocess.run([str(output)], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(result.stdout.count('X9 BB: DEL_CLIENT port '), 18)
+            self.assertEqual(result.stdout.count('PLJ110 BB: DEL_CLIENT port '), 18)
             self.assertIn('total 8192\n', result.stdout)
 
 

@@ -2,10 +2,10 @@
 """Host-side validation for the CoreBrightness auto-brightness seed.
 
 Checks, without a device:
-  * the XML plist body embedded in sweet_x9_seed_corebrightness
+  * the XML plist body embedded in plj110_seed_corebrightness
     (kern_exec.c) parses and carries the expected state + curve;
   * the display container UUID is byte-identical in kern_exec.c and in
-    SweetFramebuffer.cpp (X9_DISPLAY_CONTAINER_ID), in canonical form;
+    PLJ110Framebuffer.cpp (PLJ110_DISPLAY_CONTAINER_ID), in canonical form;
   * the framebuffer publishes VendorID/ProductID/kUSBContainerID;
   * the MG capabilities epoch marker is the 20261127 one;
   * the seeded two-segment curve approximates the OPPO factory
@@ -18,7 +18,7 @@ Checks, without a device:
     before the root </dict> (simulated here in Python: unrelated keys
     survive, the curve lands complete, and a pre-existing
     DisplayPreferences dict is not duplicated); a binary plist falls
-    back to backup (.x9-before-seed) + replace, per the keyboard
+    back to backup (.plj110-before-seed) + replace, per the keyboard
     dictation seed's in-tree pattern;
   * force mode updates real XML and binary plist buffers using the
     kernel helpers, including shared binary boolean objects.
@@ -34,7 +34,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 KERN = (ROOT / "x9/kernel/src/bsd/kern/kern_exec.c").read_text()
-FB = (ROOT / "x9/kernel/src/iokit/Kernel/arm/SweetFramebuffer.cpp").read_text()
+FB = (ROOT / "x9/kernel/src/iokit/Kernel/arm/PLJ110Framebuffer.cpp").read_text()
 
 UUID = "7C9E6993-1102-4A5B-8C7D-202611270001"
 
@@ -48,7 +48,7 @@ FACTORY = {
 
 
 def seed_function():
-    start = KERN.index("sweet_x9_seed_corebrightness(proc_t p")
+    start = KERN.index("plj110_seed_corebrightness(proc_t p")
     end = KERN.index("\n}\n", start)
     return KERN[start:end]
 
@@ -103,18 +103,18 @@ class TestCoreBrightnessSeed(unittest.TestCase):
 
     def test_uuid_canonical_and_shared(self):
         self.assertRegex(UUID, r"^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$")
-        m = re.search(r'#define X9_DISPLAY_CONTAINER_ID\s+"([^"]+)"', FB)
+        m = re.search(r'#define PLJ110_DISPLAY_CONTAINER_ID\s+"([^"]+)"', FB)
         self.assertIsNotNone(m)
         self.assertEqual(m.group(1), UUID)
         self.assertIn(UUID, seed_function())
 
     def test_framebuffer_identity(self):
-        self.assertIn("#define X9_DISPLAY_VENDOR_ID", FB)
-        self.assertIn("#define X9_DISPLAY_PRODUCT_ID", FB)
+        self.assertIn("#define PLJ110_DISPLAY_VENDOR_ID", FB)
+        self.assertIn("#define PLJ110_DISPLAY_PRODUCT_ID", FB)
         for key in ("VendorID", "ProductID", "kUSBContainerID"):
             self.assertIn(f'setProperty("{key}"', FB)
-        # backlight-child identity rides the X9 publishLevel branch
-        i = FB.index("publishLevel(fBlLevel, 0, X9_BL_DBV_MAX)")
+        # backlight-child identity rides the PLJ110 publishLevel branch
+        i = FB.index("publishLevel(fBlLevel, 0, PLJ110_BL_DBV_MAX)")
         j = FB.index('bl->setProperty("kUSBContainerID"')
         self.assertLess(i, j)
 
@@ -124,14 +124,14 @@ class TestCoreBrightnessSeed(unittest.TestCase):
 
     def test_gate_and_call_site(self):
         fn = seed_function()
-        self.assertIn('sweet_x9_arg("x9_cb_seed",1)', fn)
-        self.assertIn("sweet_x9_seed_corebrightness(p,scratch_addr", KERN)
+        self.assertIn('plj110_arg("plj110_cb_seed",1)', fn)
+        self.assertIn("plj110_seed_corebrightness(p,scratch_addr", KERN)
 
     def test_whole_file_probe_and_untouched_when_key_present(self):
         fn = seed_function()
         # the state-key search runs over the whole read (srclen), not a
         # fixed 2048-byte prefix probe
-        self.assertIn("x9_local_storage_contains(src,(unsigned)srclen,probe", fn)
+        self.assertIn("plj110_local_storage_contains(src,(unsigned)srclen,probe", fn)
         self.assertNotIn("first 2048 bytes", fn)
         # a file already carrying the key returns before any rename
         has = fn.index("already has DisplayBrightnessAuto; not modified")
@@ -140,7 +140,7 @@ class TestCoreBrightnessSeed(unittest.TestCase):
 
     def test_merge_paths_present(self):
         fn = seed_function()
-        self.assertIn("com.apple.CoreBrightness.x9-before-seed.plist", fn)
+        self.assertIn("com.apple.CoreBrightness.plj110-before-seed.plist", fn)
         self.assertIn("merged (DisplayBrightnessAuto added", fn)
         self.assertIn("too large to merge; left alone", fn)
         self.assertIn("no </dict> in the existing", fn)
@@ -214,17 +214,17 @@ class TestCoreBrightnessForce(unittest.TestCase):
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
-#include "x9_cb_force_auto.inc"
+#include "plj110_cb_force_auto.inc"
 
 int force_binary(uint8_t *buffer, size_t *length, size_t capacity, bool *added)
 {
     static const char key[] = "DisplayBrightnessAuto";
-    return x9_cb_force_binary(buffer, length, capacity, key, sizeof(key) - 1, added);
+    return plj110_cb_force_binary(buffer, length, capacity, key, sizeof(key) - 1, added);
 }
 
 int force_xml(char *buffer, size_t length)
 {
-    return x9_cb_force_xml(buffer, length);
+    return plj110_cb_force_xml(buffer, length);
 }
 """
         subprocess.run(

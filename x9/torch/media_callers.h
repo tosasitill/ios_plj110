@@ -2,11 +2,11 @@
  * Exact return addresses in the UUID-gated 20H392 CMCapture image. Both own
  * media bridges use one list so chaining cannot widen/lose flashlight scope.
  */
-#ifndef X9_MEDIA_CALLERS_H
-#define X9_MEDIA_CALLERS_H
+#ifndef PLJ110_MEDIA_CALLERS_H
+#define PLJ110_MEDIA_CALLERS_H
 #include <stdbool.h>
 #include <stdint.h>
-static bool x9_media_flashlight_caller(uintptr_t return_address, uintptr_t slide)
+static bool plj110_media_flashlight_caller(uintptr_t return_address, uintptr_t slide)
 {
     static const uintptr_t callers[] = {
         0x1a20007d0, /* IsAvailable */

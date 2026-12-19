@@ -2,13 +2,13 @@
 #include <dispatch/dispatch.h>
 #include "camera_isp.h"
 
-enum { Width = 1280, Height = 720, X9UHDWidth = 3840, X9UHDHeight = 2160 };
+enum { Width = 1280, Height = 720, PLJ110UHDWidth = 3840, PLJ110UHDHeight = 2160 };
 
-static inline bool x9_render27_size(const struct isp *isp, const struct hakios_camera_frame *f,
+static inline bool plj110_render27_size(const struct isp *isp, const struct hakios_camera_frame *f,
                                    const uint8_t *raw, uint8_t *y, size_t ys, uint8_t *uv, size_t uvs,
                                    uint32_t width, uint32_t height)
 {
-    bool uhd = width == X9UHDWidth && height == X9UHDHeight;
+    bool uhd = width == PLJ110UHDWidth && height == PLJ110UHDHeight;
     if (!uhd && !(width == Width && height == Height) && !(width == 1920 && height == 1080))
         return false;
     if (!f || width > f->width || height > f->height) return false;
@@ -26,8 +26,8 @@ static inline bool x9_render27_size(const struct isp *isp, const struct hakios_c
     for (size_t i = 0; i < strips; ++i) if (!results[i]) return false;
     return true;
 }
-static inline bool x9_render27(const struct isp *isp, const struct hakios_camera_frame *f,
+static inline bool plj110_render27(const struct isp *isp, const struct hakios_camera_frame *f,
                                const uint8_t *raw, uint8_t *y, size_t ys, uint8_t *uv, size_t uvs)
 {
-    return x9_render27_size(isp,f,raw,y,ys,uv,uvs,Width,Height);
+    return plj110_render27_size(isp,f,raw,y,ys,uv,uvs,Width,Height);
 }

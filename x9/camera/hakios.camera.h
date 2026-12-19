@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * HakiOS 63fc2b4 userland import, X9 adaptation 2026. See LICENSE.hakios.
+ * HakiOS 63fc2b4 userland import, PLJ110 adaptation 2026. See LICENSE.hakios.
  */
-/* HakiOS MIT RAW10/command layout, X9 semantics:
+/* HakiOS MIT RAW10/command layout, PLJ110 semantics:
  * open: exclusive owner, no automatic power-up. ioctl GET_STATUS works when
  *       platform is absent. write SENSOR selects/starts the physical sensor;
  *       read: header-only peek or exact header+stride*height, bounded 1s wait.
@@ -14,7 +14,7 @@
 
 #include <stdint.h>
 
-#define HAKIOS_CAMERA_DEVICE           "/dev/x9-camera"
+#define HAKIOS_CAMERA_DEVICE           "/dev/plj110-camera"
 #define HAKIOS_CAMERA_MAGIC            "RWFRAME2"
 
 struct hakios_camera_frame {
@@ -39,7 +39,7 @@ struct hakios_camera_frame {
 	uint32_t        sensor;         /* which: 0 the macro, 1 the wide, 2 the front, 3 the ultra-wide camera */
 	uint32_t        focus;          /* the lens's position as last set, 0 (the furthest) to 1023: HAKIOS_CAMERA_NO_FOCUS where it
 	                                 * has no motor (or it does not answer) */
-	/* X9 v2 uses three former reserved words, keeping the 120B wire layout.
+	/* PLJ110 v2 uses three former reserved words, keeping the 120B wire layout.
 	 * The explicit magic rejects DONE-only v1; no stale-header fallback.
 	 * Split words avoid an unaligned uint64_t at offset100. SOF is observed
 	 * by the sole IRQ owner for this frame, NOT the physical exposure start.

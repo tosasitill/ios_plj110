@@ -18,8 +18,8 @@
 #include <kern/thread_call.h>
 #include <kern/clock.h>
 #ifdef COACHZ_NATIVE_DPMAIF
-#include "../../../kernel/src/bsd/dev/x9_modem_bridge.h"
-#include "../../../kernel/src/bsd/dev/x9_sms_receipt.h"
+#include "../../../kernel/src/bsd/dev/plj110_modem_bridge.h"
+#include "../../../kernel/src/bsd/dev/plj110_sms_receipt.h"
 #endif
 
 #include "coachz_bb_qmux.h"
@@ -120,17 +120,17 @@ static OSData *bb_chosen(const char *path, const char *key)
   return value;
 }
 
-extern "C" int sweet_x9_arg(const char *name, int def);
+extern "C" int plj110_arg(const char *name, int def);
 extern "C" int coachz_baseband_enabled(void)
 {
-  // X9 local change (see x9/baseband/README.md): enabled by boot-arg x9_bb=1 instead of the ADT property /chosen/coachz-baseband.
+  // PLJ110 local change (see x9/baseband/README.md): enabled by boot-arg plj110_bb=1 instead of the ADT property /chosen/coachz-baseband.
   static int cached = -1;
   if (cached < 0) {
     OSData *value = bb_chosen("/chosen", "coachz-baseband");
     uint32_t on = 0;
     if (value && value->getLength() == 4) memcpy(&on, value->getBytesNoCopy(), 4);
     OSSafeReleaseNULL(value);
-    cached = on != 0 || sweet_x9_arg("x9_bb", 0) != 0;
+    cached = on != 0 || plj110_arg("plj110_bb", 0) != 0;
   }
   return cached;
 }
@@ -296,7 +296,7 @@ static void bb_data_step(void)
 static void bb_data_start(void)
 {
 #if defined(COACHZ_NATIVE_DPMAIF)
-  // X9 has no IPA endpoints or QMAP aggregation hardware. Do not manufacture
+  // PLJ110 has no IPA endpoints or QMAP aggregation hardware. Do not manufacture
   // internal DPM/WDA IPA clients; keep host requests intact for the board's
   // native control adapter. CBD_IDLE is NOT successful data-port setup.
   static bool native_noted;
@@ -459,13 +459,13 @@ static void bb_home_plmn_observe(unsigned sim)
     if (d > 9) return;
     plmn[i] = (char)('0' + d);
   }
-  printf("X9 CARRIER SIM%u: home PLMN %s from real EF_IMSI + EF_AD MNC width %u (subscriber digits omitted)\n", sim + 1, plmn, width);
+  printf("PLJ110 CARRIER SIM%u: home PLMN %s from real EF_IMSI + EF_AD MNC width %u (subscriber digits omitted)\n", sim + 1, plmn, width);
 }
 static bool bb_dsds_read_ready;
 static unsigned bb_sim_count(void)
 {
 #if COACHZ_NATIVE_DPMAIF
-  return x9_md_sim_count();
+  return plj110_md_sim_count();
 #else
   return 1;
 #endif
@@ -486,7 +486,7 @@ static void bb_activation_indicate(void)
   if (n) bb_push(bb_act_channel, bb_out, n);
 }
 #if COACHZ_NATIVE_DPMAIF
-// Called by X9's QMI owner without bb_lock, only after the complete paired
+// Called by PLJ110's QMI owner without bb_lock, only after the complete paired
 // CPIN/ICCID snapshot. Raw EF order in; BSP uses reading-order BCD. NULL clears
 // a card. Publish atomically so no intermediate reply can duplicate SIM1.
 static void bb_dual_card_status(const uint8_t *first, const uint8_t *second)
@@ -508,7 +508,7 @@ static void bb_dual_card_status(const uint8_t *first, const uint8_t *second)
   }
   bb_dsds_read_ready = ready;
   if (changed) {
-    printf("X9 DUALSIM: BSP DsdsAllowed %u; paired ICCID ready %u/%u (not DDS or network success)\n", ready, have[0], have[1]);
+    printf("PLJ110 DUALSIM: BSP DsdsAllowed %u; paired ICCID ready %u/%u (not DDS or network success)\n", ready, have[0], have[1]);
     bb_activation_indicate();
   }
   IOLockUnlock(bb_lock);
@@ -558,7 +558,7 @@ static void bb_sim_answer(const struct cbq_result &r, const uint8_t *sdu, uint32
       const unsigned width = len >= 4 ? ef[3] & 15 : 0;
       bzero(ef, sizeof ef);
       bb_home_mnc_digits[q.sim] = width == 2 || width == 3 ? (uint8_t)width : 0;
-      printf("X9 CARRIER SIM%u: EF_AD result %u bytes %u MNC width %u (0 unknown)\n", q.sim + 1, cbd_error(sdu, n), len, bb_home_mnc_digits[q.sim]);
+      printf("PLJ110 CARRIER SIM%u: EF_AD result %u bytes %u MNC width %u (0 unknown)\n", q.sim + 1, cbd_error(sdu, n), len, bb_home_mnc_digits[q.sim]);
       bb_home_plmn_observe(q.sim);
       return;
     }
@@ -744,7 +744,7 @@ static void bb_complete(thread_call_param_t, thread_call_param_t)
     IOLockUnlock(bb_lock);
     if (!found) return;
     // ACK-trace (bounded): prove a queued WMS EventReport indication was
-    // actually drained by a host read (see bb_x9_sms_event). Matches the
+    // actually drained by a host read (see bb_plj110_sms_event). Matches the
     // QMUX header (IF type 1, service 5) and an indication SDU for
     // message 1; header fields only, never payload.
     if (frame.data && frame.len >= CBQ_HDR + 7 && frame.data[0] == 1 && frame.data[4] == 5 &&
@@ -752,7 +752,7 @@ static void bb_complete(thread_call_param_t, thread_call_param_t)
       static unsigned sms_read_traced;
       if (sms_read_traced < 4) {
         sms_read_traced++;
-        printf("X9 SMS: host read MT indication cid %u len %u; CommCenter consumption starts here\n",
+        printf("PLJ110 SMS: host read MT indication cid %u len %u; CommCenter consumption starts here\n",
                frame.data[5], frame.len);
       }
     }
@@ -1307,7 +1307,7 @@ public:
     // kIOGeneralInterest messages on AppleBaseband (TelephonyBasebandRegisterForReset forwards them unchanged):
     // 0xe3ff8000 = reset asserted, 0xe3ff8001 = released. Without them the detection ABM arms after each bootup never
     // completes; the next bootup re-arms the same key, cancels the old one (0xe020e003) and ABM reports
-    // "** baseband crash detected" and hard-resets, forever (plj-20261215-225140 / -231034).
+    // "** baseband crash detected" and hard-resets, forever (plj110-20261215-225140 / -231034).
     const bool reset_pulse = !result && (selector == CBC_RESET_MODEM || selector == CBC_POWERCYCLE);
     const bool power_off = !result && selector == CBC_POWER && was_powered && !powered;
     const bool power_on = !result && selector == CBC_POWER && !was_powered && powered;
@@ -1442,7 +1442,7 @@ static Service *bb_publish(IOService *provider, uint32_t channel = ~0u, IOOption
   return service;
 }
 
-// X9 local extension: ApplePDPHelper caches a failed first lookup as nullptr
+// PLJ110 local extension: ApplePDPHelper caches a failed first lookup as nullptr
 // (20H392 getInstance/init), and its callers then lock a null this pointer.
 // Publish the two helper services synchronously before launchd, independently
 // of slow physical MD boot. This is not modem READY and announces no QMI server.
@@ -1592,8 +1592,8 @@ static bb_dds_receipt bb_dds_enqueue(unsigned slot,uint32_t node,uint32_t port,c
   if (owned && status!=BB_DDS_QUEUED) IOFreeData(owned,room);
   return status;
 }
-// NAS03/45's original actual QMUX allocation, not x9q's differently based epoch.
-static uint64_t bb_x9_nas_registration_identity(uint32_t dst_port,uint32_t src_node)
+// NAS03/45's original actual QMUX allocation, not plj110q's differently based epoch.
+static uint64_t bb_plj110_nas_registration_identity(uint32_t dst_port,uint32_t src_node)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return 0;
@@ -1605,7 +1605,7 @@ static uint64_t bb_x9_nas_registration_identity(uint32_t dst_port,uint32_t src_n
 }
 // Only retained terminal NAS03/45 replies. Allocate outside this mutex;
 // success transfers owned and is a queue receipt, NOT network registration.
-static bool bb_x9_nas_registration_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+static bool bb_plj110_nas_registration_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
                                          const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room,
                                          uint64_t deadline_ms=0)
 {
@@ -1640,7 +1640,7 @@ static bool bb_x9_nas_registration_result(uint32_t dst_port,uint32_t src_node,ui
 }
 // WMS34 / IMSA20 are snapshot queries. Bind their terminal response to
 // the original public QMUX allocation, not just a reusable QRTR port.
-static uint64_t bb_x9_read_identity(uint32_t dst_port,uint32_t src_node,unsigned service)
+static uint64_t bb_plj110_read_identity(uint32_t dst_port,uint32_t src_node,unsigned service)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||(service!=5&&service!=0x21)||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return 0;
@@ -1652,12 +1652,12 @@ static uint64_t bb_x9_read_identity(uint32_t dst_port,uint32_t src_node,unsigned
 }
 // Only a successful queue transfer consumes owned. Reject a success that
 // expired while allocating or waiting for bb_lock; errors can drain later.
-static bool bb_x9_read_result(uint32_t dst_port,uint32_t src_node,unsigned service,uint64_t generation,
+static bool bb_plj110_read_result(uint32_t dst_port,uint32_t src_node,unsigned service,uint64_t generation,
                               const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room,uint64_t deadline_ms)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||!generation||!owned||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||
-     room!=CBQ_HDR+size||room>BB_FRAME_MAX||!x9sr_read_response(service,sdu,size))return false;
+     room!=CBQ_HDR+size||room>BB_FRAME_MAX||!plj110sr_read_response(service,sdu,size))return false;
   bool admitted=false;IOLockLock(bb_lock);
   const cbq_client &c=bb_qmux.client[slot];const cbq_server *srv=cbq_server_find(&bb_qmux,service);
   if(c.used&&!c.release_pending&&!c.private_service&&c.service==service&&c.channel<2&&
@@ -1666,7 +1666,7 @@ static bool bb_x9_read_result(uint32_t dst_port,uint32_t src_node,unsigned servi
     if(r.kind==CBQ_TO_HOST&&r.service==service&&r.channel==c.channel&&r.len==room){
       bb_channel *ch=&bb_ch[r.channel==0?CBH_QMUX1:CBH_QMUX2];
       if(ch->count<BB_QUEUE){
-        if(!x9sr_u16(sdu+10)){
+        if(!plj110sr_u16(sdu+10)){
           uint64_t ticks,ns;clock_get_uptime(&ticks);absolutetime_to_nanoseconds(ticks,&ns);
           if(!deadline_ms||ns/1000000>=deadline_ms){IOLockUnlock(bb_lock);return false;}
         }
@@ -1682,7 +1682,7 @@ static bool bb_x9_read_result(uint32_t dst_port,uint32_t src_node,unsigned servi
 // Capture the actual QMUX allocation separately from the QMI owner's local
 // generation (the two counters do not have the same origin). A WMS37 result
 // may outlive its physical ACK token, but never its original client.
-static uint64_t bb_x9_sms_ack_identity(uint32_t dst_port,uint32_t src_node)
+static uint64_t bb_plj110_sms_ack_identity(uint32_t dst_port,uint32_t src_node)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return 0;
@@ -1696,7 +1696,7 @@ static uint64_t bb_x9_sms_ack_identity(uint32_t dst_port,uint32_t src_node)
 // Only the terminal WMS37 response: caller preallocates outside the bridge
 // lock; successful admission transfers owned. Queue/OOM loss must retain the
 // original transaction/result, not resend the already committed MD ACK.
-static bool bb_x9_sms_ack_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+static bool bb_plj110_sms_ack_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
                                 const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
@@ -1722,13 +1722,13 @@ static bool bb_x9_sms_ack_result(uint32_t dst_port,uint32_t src_node,uint64_t ge
 }
 // For RawSend20 and WMS storage, retain the terminal response and identity
 // until queue admission. No MD replay, delivery, or persistence implication.
-static __attribute__((unused)) bool bb_x9_sms_terminal_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+static __attribute__((unused)) bool bb_plj110_sms_terminal_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
                                 const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||!generation||!owned||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS||
      room!=CBQ_HDR+size||room>BB_FRAME_MAX||
-     !(x9sr_storage_response(sdu,size)||x9sr_send_response(sdu,size)))return false;
+     !(plj110sr_storage_response(sdu,size)||plj110sr_send_response(sdu,size)))return false;
   bool admitted=false;IOLockLock(bb_lock);
   const cbq_client &c=bb_qmux.client[slot];
   const cbq_server *srv=cbq_server_find(&bb_qmux,5);
@@ -1749,7 +1749,7 @@ static __attribute__((unused)) bool bb_x9_sms_terminal_result(uint32_t dst_port,
 }
 // CALL replies/events use the actual QMUX allocation, not the separately
 // based QMI-owner generation. Check it again under bb_lock at transfer.
-static uint64_t bb_x9_call_identity(uint32_t dst_port,uint32_t src_node)
+static uint64_t bb_plj110_call_identity(uint32_t dst_port,uint32_t src_node)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   if(!bb_lock||dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return 0;
@@ -1760,11 +1760,11 @@ static uint64_t bb_x9_call_identity(uint32_t dst_port,uint32_t src_node)
   IOLockUnlock(bb_lock);return generation;
 }
 #ifdef COACHZ_NATIVE_DPMAIF
-// Called only by the MD allocator/writer with x9_mi_lock already held.
+// Called only by the MD allocator/writer with plj110_mi_lock already held.
 // Keep the actual allocation check AND commit under this lock so a user
 // QMUX release cannot slip between a getter and local END selection.
-extern "C" int coachz_baseband_call_guard(const struct x9_mipc_call_owner *owner,
-                                         x9_mipc_call_owner_cb callback,void *context)
+extern "C" int coachz_baseband_call_guard(const struct plj110_mipc_call_owner *owner,
+                                         plj110_mipc_call_owner_cb callback,void *context)
 {
   if(!owner||!callback||!bb_lock||!owner->generation||!owner->deadline_ms||
      owner->local_port<CBQ_PORT_BASE||owner->local_port-CBQ_PORT_BASE>=CBQ_MAX_CLIENTS)return 0;
@@ -1781,7 +1781,7 @@ extern "C" int coachz_baseband_call_guard(const struct x9_mipc_call_owner *owner
 #endif
 // Only retained terminal03/20/21/22 and exact14B Bind44 replies. No MD callback or allocation
 // under this mutex; admission transfers owned, failure transfers nothing.
-static bool bb_x9_call_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+static bool bb_plj110_call_result(uint32_t dst_port,uint32_t src_node,uint64_t generation,
                              const uint8_t *sdu,uint32_t size,uint8_t *owned,uint32_t room,
                              uint64_t deadline_ms)
 {
@@ -1820,21 +1820,21 @@ static bool bb_x9_call_result(uint32_t dst_port,uint32_t src_node,uint64_t gener
 // Port recognition is NOT a queue receipt. Buffers are
 // allocated by the single QMI owner before acquiring MD->bb mutexes; failure
 // transfers none of them and cannot grant a subscription or emit half a batch.
-struct bb_x9_call_frame { const uint8_t *sdu; uint32_t size; uint8_t *owned; };
+struct bb_plj110_call_frame { const uint8_t *sdu; uint32_t size; uint8_t *owned; };
 // kind: 0 handover54 batch, 1 registration Result03+54 batch, 2 CallList46.
-static bool bb_x9_call_publication(uint32_t dst_port,uint32_t src_node,uint64_t generation,
-                                   bb_x9_call_frame *frames,uint32_t count,unsigned kind,uint64_t deadline_ms)
+static bool bb_plj110_call_publication(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+                                   bb_plj110_call_frame *frames,uint32_t count,unsigned kind,uint64_t deadline_ms)
 {
   const uint32_t slot=dst_port-CBQ_PORT_BASE;
   const uint32_t limit=kind==1?9u:kind==2?1u:8u;
   if(!bb_lock||!generation||!frames||!count||count>limit||(kind==1&&!deadline_ms)||
      dst_port<CBQ_PORT_BASE||slot>=CBQ_MAX_CLIENTS)return false;
   for(uint32_t i=0;i<count;i++){
-    const bb_x9_call_frame &f=frames[i];
+    const bb_plj110_call_frame &f=frames[i];
     if(!f.sdu||!f.owned||cbq_rd16(f.sdu+5)!=f.size-7)return false;
     if(kind==2){
       // CallList46 indication: one 7-byte ordinary-voice item, optional END
-      // reason tag14. Shape mirrors x9cw_calllist; the host owner supplies a
+      // reason tag14. Shape mirrors plj110cw_calllist; the host owner supplies a
       // proven technology and fences subscription/readiness before this batch.
       if(f.size!=18&&f.size!=25)return false;
       if(f.sdu[0]!=CBQ_QMI_INDICATION||cbq_rd16(f.sdu+1)||cbq_rd16(f.sdu+3)!=0x2e||
@@ -1870,7 +1870,7 @@ static bool bb_x9_call_publication(uint32_t dst_port,uint32_t src_node,uint64_t 
       if(srv&&srv->node==src_node){
         // Header/copy only, no allocator or MD call inside this callback.
         for(uint32_t i=0;i<count;i++){
-          bb_x9_call_frame &f=frames[i];const uint32_t len=CBQ_HDR+f.size;
+          bb_plj110_call_frame &f=frames[i];const uint32_t len=CBQ_HDR+f.size;
           cbq_frame_header(f.owned,f.size,c.service,c.cid);
           memcpy(f.owned+CBQ_HDR,f.sdu,f.size);
           ch->frames[(ch->head+ch->count++)%BB_QUEUE]={len,f.owned};
@@ -1884,28 +1884,28 @@ static bool bb_x9_call_publication(uint32_t dst_port,uint32_t src_node,uint64_t 
   }
   IOLockUnlock(bb_lock);return admitted;
 }
-static bool bb_x9_call_registration(uint32_t dst_port,uint32_t src_node,uint64_t generation,
-                                    bb_x9_call_frame *frames,uint32_t count,uint64_t deadline_ms){
-  return bb_x9_call_publication(dst_port,src_node,generation,frames,count,1,deadline_ms);
+static bool bb_plj110_call_registration(uint32_t dst_port,uint32_t src_node,uint64_t generation,
+                                    bb_plj110_call_frame *frames,uint32_t count,uint64_t deadline_ms){
+  return bb_plj110_call_publication(dst_port,src_node,generation,frames,count,1,deadline_ms);
 }
-static bool bb_x9_call_handover(uint32_t dst_port,uint32_t src_node,uint64_t generation,bb_x9_call_frame *frames,uint32_t count){
+static bool bb_plj110_call_handover(uint32_t dst_port,uint32_t src_node,uint64_t generation,bb_plj110_call_frame *frames,uint32_t count){
   // An event has no invented host request timeout. Readiness, generation,
   // subscription and native poison are fenced by the trusted MD callback.
-  return bb_x9_call_publication(dst_port,src_node,generation,frames,count,0,0);
+  return bb_plj110_call_publication(dst_port,src_node,generation,frames,count,0,0);
 }
-static bool bb_x9_call_calllist(uint32_t dst_port,uint32_t src_node,uint64_t generation,bb_x9_call_frame *frames,uint32_t count){
+static bool bb_plj110_call_calllist(uint32_t dst_port,uint32_t src_node,uint64_t generation,bb_plj110_call_frame *frames,uint32_t count){
   // CallList46 is an unsolicited indication with no host request timeout.
   // The trusted MD callback fences subscription, technology provenance and
   // the announcement boundary before this batch; this is queue admission only.
-  return bb_x9_call_publication(dst_port,src_node,generation,frames,count,2,0);
+  return bb_plj110_call_publication(dst_port,src_node,generation,frames,count,2,0);
 }
 // Unlike coachz_baseband_qrtr's "port recognized" result, this is an actual
-// host-queue admission receipt. An X9 SMS must keep its PDU on queue/OOM loss;
+// host-queue admission receipt. An PLJ110 SMS must keep its PDU on queue/OOM loss;
 // admission is still NOT the host's WMS ACK or durable Messages storage.
 // The trusted SMS callback holds the MD mutex before this bridge mutex.
 // Allocate owned outside both; success transfers it, failure keeps it with
 // the caller. Unlike ordinary bb_push this path never allocates under MD.
-static bool bb_x9_sms_event(uint32_t dst_port, uint32_t src_node, const uint8_t *sdu, uint32_t size,
+static bool bb_plj110_sms_event(uint32_t dst_port, uint32_t src_node, const uint8_t *sdu, uint32_t size,
                            uint8_t *owned, uint32_t room)
 {
   const uint32_t slot = dst_port - CBQ_PORT_BASE;
@@ -1931,12 +1931,12 @@ static bool bb_x9_sms_event(uint32_t dst_port, uint32_t src_node, const uint8_t 
         // host reaction. Record the exact queue coordinates so the next
         // round can split "never read" from "read and dropped inside
         // CommCenter" (pairs with the bb_complete read trace and the 30 s
-        // queue depth on the X9Messages ACK-wait line). Header fields only;
+        // queue depth on the PLJ110Messages ACK-wait line). Header fields only;
         // the PDU is never logged.
         static unsigned sms_event_traced;
         if (sms_event_traced < 4) {
           sms_event_traced++;
-          printf("X9 SMS: MT indication queued slot %u cid %u channel %u depth %u reads-waiting %u len %u; admission only, not host consumption\n",
+          printf("PLJ110 SMS: MT indication queued slot %u cid %u channel %u depth %u reads-waiting %u len %u; admission only, not host consumption\n",
                  slot, r.cid, r.channel + 1, ch->count, ch->reads_waiting, size);
         }
       } else ch->frames_dropped++;
@@ -1949,7 +1949,7 @@ static bool bb_x9_sms_event(uint32_t dst_port, uint32_t src_node, const uint8_t 
 // ACK-wait timeout line: depth > 0 long after admission means the host
 // never drained the frame; 0 means it was read and the loss is inside
 // CommCenter. -1 when the port has no live WMS client.
-static int bb_x9_sms_event_depth(uint32_t dst_port)
+static int bb_plj110_sms_event_depth(uint32_t dst_port)
 {
   const uint32_t slot = dst_port - CBQ_PORT_BASE;
   if (!bb_lock || dst_port < CBQ_PORT_BASE || slot >= CBQ_MAX_CLIENTS) return -1;

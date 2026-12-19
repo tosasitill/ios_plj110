@@ -2,7 +2,7 @@
  * Accept adjacent/overlapping memory tuples, reject every reservation overlap. */
 #include "fdt.h"
 #include <stddef.h>
-#include "x9_ram_ranges.h"
+#include "plj110_ram_ranges.h"
 #define MAX_RAM_TUPLES 128
 static struct { const char *reason;uint64_t lo,size,conflict,conflict_size;
                 uint64_t memory[MAX_RAM_TUPLES][2];unsigned count; } audit;
@@ -99,9 +99,9 @@ static int range_available(uintptr_t address,uint64_t lo,uint64_t size)
 }
 int fdt_ram_available(uintptr_t address,uint64_t lo,uint64_t size)
 {
- if(lo==X9_RAM_LO && size==X9_RAM_SPAN){
-  for(unsigned i=0;i<X9_RAM_NR;i++)
-   if(!range_available(address,x9_ram_ranges[i][0],x9_ram_ranges[i][1]-x9_ram_ranges[i][0]))return 0;
+ if(lo==PLJ110_RAM_LO && size==PLJ110_RAM_SPAN){
+  for(unsigned i=0;i<PLJ110_RAM_NR;i++)
+   if(!range_available(address,plj110_ram_ranges[i][0],plj110_ram_ranges[i][1]-plj110_ram_ranges[i][0]))return 0;
   return 1;
  }
  return range_available(address,lo,size);
@@ -116,8 +116,8 @@ int fdt_ram_live_tuple(unsigned i,uint64_t *a,uint64_t *z)
 {if(i>=live_count)return 0;*a=live[i][0];*z=live[i][1];return 1;}
 int fdt_ram_build_live(uintptr_t fdt)
 {
- live_count=X9_RAM_NR;live_bytes=0;
- for(unsigned i=0;i<live_count;i++){live[i][0]=x9_ram_ranges[i][0];live[i][1]=x9_ram_ranges[i][1];}
+ live_count=PLJ110_RAM_NR;live_bytes=0;
+ for(unsigned i=0;i<live_count;i++){live[i][0]=plj110_ram_ranges[i][0];live[i][1]=plj110_ram_ranges[i][1];}
  unsigned i=0,attempts=0;
  while(i<live_count){
   if(++attempts>512)return fail("live map iteration limit",0,0);
@@ -139,9 +139,9 @@ int fdt_ram_build_live(uintptr_t fdt)
    live[i][1]=a;live[i+1][0]=end;live[i+1][1]=hi;live_count++;
   }
  }
- /* Reserve the MMUP/VCP DRAM block outside the XNU map (see x9_ram_ranges.h). */
+ /* Reserve the MMUP/VCP DRAM block outside the XNU map (see plj110_ram_ranges.h). */
  {
-  const uint64_t vlo=X9_VCP_DRAM_LO,vhi=X9_VCP_DRAM_HI;
+  const uint64_t vlo=PLJ110_VCP_DRAM_LO,vhi=PLJ110_VCP_DRAM_HI;
   for(i=0;i<live_count;){
    uint64_t lo=live[i][0],hi=live[i][1];
    if(hi<=vlo||lo>=vhi){i++;continue;}
@@ -159,8 +159,8 @@ int fdt_ram_build_live(uintptr_t fdt)
  }
  live_bytes=0;
  for(i=0;i<live_count;i++)live_bytes+=live[i][1]-live[i][0];
- if(!live_count || live[0][0]!=X9_RAM_LO ||
-    live[0][1]!=x9_ram_ranges[0][1])
+ if(!live_count || live[0][0]!=PLJ110_RAM_LO ||
+    live[0][1]!=plj110_ram_ranges[0][1])
   return fail("live map changed bootstrap extent",0,0);
  if(live_bytes<(8ULL<<30))return fail("live map below 8 GiB",live_bytes,8ULL<<30);
  return 1;
@@ -181,7 +181,7 @@ static int map_node(struct map_walk *w,unsigned depth)
   size_t padded=((size_t)n+3)&~(size_t)3;
   if(padded>w->size-w->at)return -1;
   if(equal(key,32,"name"))chosen=depth==1&&equal(w->p+w->at,n,"chosen");
-  if(equal(key,32,"x9-ram-map")&&chosen){if(n!=2064)return -1;w->found=w->at;w->matches++;}
+  if(equal(key,32,"plj110-ram-map")&&chosen){if(n!=2064)return -1;w->found=w->at;w->matches++;}
   w->at+=padded;
  }
  for(unsigned i=0;i<children;i++)if(map_node(w,depth+1))return -1;

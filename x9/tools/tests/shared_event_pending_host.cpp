@@ -56,41 +56,41 @@ void thread_call_enter_delayed(thread_call_t c,uint64_t) { c->pending=true; ++c-
 void thread_call_cancel_wait(thread_call_t c) { c->pending=false; }
 constexpr unsigned NSEC_PER_MSEC=1000000; void clock_interval_to_deadline(unsigned t,unsigned n,uint64_t *v) { *v=(uint64_t)t*n; }
 struct IOExternalMethodArguments { uint64_t asyncWakePort; io_user_reference_t *asyncReference; uint32_t asyncReferenceCount; };
-class SweetEventListener : public OSObject {
+class PLJ110EventListener : public OSObject {
 public:
  OSAsyncReference64 ref{}; IOLock *sendLock=nullptr; bool ownsRight=false, canceled=false; io_user_reference_t key=0;
  bool initReference(IOExternalMethodArguments *args); void free() override;
 };
 class IOSurfaceRootUserClient : public IOUserClient {
- IOLock *fLock=IOLockAlloc(); SweetEventListener *fEventListeners[64]{}; bool fEventListenersClosed=false;
+ IOLock *fLock=IOLockAlloc(); PLJ110EventListener *fEventListeners[64]{}; bool fEventListenersClosed=false;
 public:
  ~IOSurfaceRootUserClient() { eventListenersClose(); IOLockFree(fLock); }
  IOReturn eventListenerAdd(IOExternalMethodArguments *args);
  IOReturn eventListenerRemove(io_user_reference_t key);
- SweetEventListener *eventListenerCopy(io_user_reference_t key);
- static IOReturn eventListenerDeliver(SweetEventListener *, io_user_reference_t, io_user_reference_t, uint64_t);
+ PLJ110EventListener *eventListenerCopy(io_user_reference_t key);
+ static IOReturn eventListenerDeliver(PLJ110EventListener *, io_user_reference_t, io_user_reference_t, uint64_t);
  void eventListenersClose();
 };
-static void sweet_event_cancel_listener(SweetEventListener *listener) {
+static void plj110_event_cancel_listener(PLJ110EventListener *listener) {
  IOLockLock(listener->sendLock);
  listener->canceled=true;
  IOLockUnlock(listener->sendLock);
 }
-#include "../../kernel/src/iokit/Kernel/arm/SweetSurfaceEventListeners.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SurfaceEventListeners.inc"
 
-class SweetSharedEventCounter : public OSObject {
+class PLJ110SharedEventCounter : public OSObject {
  std::atomic<uint64_t> current{0};
 public:
  uint64_t value() const { return current.load(); }
  bool advance(uint64_t n) { auto x=current.load(); if (n<=x) return false; current.store(n); return true; }
 };
-#include "../../kernel/src/iokit/Kernel/arm/SweetSharedEventPending.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SharedEventPending.inc"
 int main() {
  IOSurfaceRootUserClient client;
  uint64_t ref[8]={0x1234,0x89,0x456}; IOExternalMethodArguments a{0x1234,ref,3};
  assert(client.eventListenerAdd(&a)==0);
  auto *l=client.eventListenerCopy(0x456); assert(l);
- auto *c=new SweetSharedEventCounter; auto *q=SweetSharedEventPending::make(c); assert(q); c->release();
+ auto *c=new PLJ110SharedEventCounter; auto *q=PLJ110SharedEventPending::make(c); assert(q); c->release();
  assert(q->advance(1) && !lastCall->pending); // No listeners to wake.
  assert(q->subscribe(l,1,2,10)==0); assert(!q->drainOne(nullptr));
  assert(q->advance(9) && !lastCall->pending); // Threshold still not reached.

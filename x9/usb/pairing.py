@@ -25,7 +25,7 @@ import uuid
 
 ROOT = Path(__file__).resolve().parents[2]
 LIMIT = 1024 * 1024
-LABEL = 'X9NativeUSB'
+LABEL = 'PLJ110NativeUSB'
 
 
 class ProtocolError(Exception):
@@ -168,7 +168,7 @@ def new_pair_record(device_public_key, buid):
     root_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     host_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     now = datetime.datetime.now(datetime.timezone.utc)
-    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'X9 Pairing Root')])
+    root_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'PLJ110 Pairing Root')])
 
     def cert(public, common_name, ca):
         subject = root_name if ca else x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, common_name)])
@@ -187,8 +187,8 @@ def new_pair_record(device_public_key, buid):
                                  serialization.NoEncryption())
     return dict(HostID=str(uuid.uuid4()).upper(), SystemBUID=buid,
         RootCertificate=cert(root_key.public_key(), '', True),
-        HostCertificate=cert(host_key.public_key(), 'X9 USB Host', False),
-        DeviceCertificate=cert(device_key, 'X9 USB Device', False),
+        HostCertificate=cert(host_key.public_key(), 'PLJ110 USB Host', False),
+        DeviceCertificate=cert(device_key, 'PLJ110 USB Device', False),
         HostPrivateKey=private(host_key), RootPrivateKey=private(root_key))
 
 
@@ -228,7 +228,7 @@ def verified_session(lockdown, pair, operation=None):
     ctx.minimum_version = ssl.TLSVersion.TLSv1_2
     ctx.load_verify_locations(cadata=certificate_bytes(pair, 'RootCertificate').decode('ascii'))
     expected = ssl.PEM_cert_to_DER_cert(certificate_bytes(pair, 'DeviceCertificate').decode('ascii'))
-    with tempfile.TemporaryDirectory(prefix='x9-pair-tls-') as directory:
+    with tempfile.TemporaryDirectory(prefix='plj110-pair-tls-') as directory:
         cert, key = Path(directory)/'host.pem', Path(directory)/'host-key.pem'
         for p, data in [(cert, certificate_bytes(pair, 'HostCertificate')),
                         (key, certificate_bytes(pair, 'HostPrivateKey'))]:

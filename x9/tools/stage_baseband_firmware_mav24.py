@@ -2,8 +2,8 @@
 """Provision one separate, 96 MiB, pinned+immutable baseband file for iOS 27 (24A446).
 
 Layout: bytes [0, 34 MiB) hold the existing Mav17 20H392 pack unchanged (the D22 path reads it
-from offset 0), then at 34 MiB an "X9BBF024" part with the original Mav24-3.02.02 bbcfg.mbn
-(u64 size, sha256, data 4096 bytes later). The kernel (x9_baseband_firmware.inc) installs that
+from offset 0), then at 34 MiB an "PLJ110BBF024" part with the original Mav24-3.02.02 bbcfg.mbn
+(u64 size, sha256, data 4096 bytes later). The kernel (plj110_baseband_firmware.inc) installs that
 original bbcfg instead of its sparse copy. Starts from the current native iOS 27 root manifest,
 whose firmware_policy (the 34 MiB Mav17 file) is left in place as a protected extent.
 
@@ -73,7 +73,7 @@ def uncovered(start, count, covers):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--root-manifest', type=Path, required=True)
-    ap.add_argument('--mav17-pack', type=Path, required=True, help='the X9BBF001 pack in the current firmware file')
+    ap.add_argument('--mav17-pack', type=Path, required=True, help='the PLJ110BBF001 pack in the current firmware file')
     ap.add_argument('--mav24-bbfw', type=Path, required=True)
     ap.add_argument('--state-dir', type=Path, required=True)
     ap.add_argument('--serial', required=True)
@@ -93,14 +93,14 @@ def main():
     if m.get('root_kind') != 'apfs-container-24A446' or not m.get('write_policy') or not old_fw:
         raise ValueError('requires the native 24A446 root manifest with the Mav17 firmware_policy')
     mav17 = a.mav17_pack.read_bytes()
-    if mav17[:8] != b'X9BBF001' or len(mav17) != old_fw['payload_bytes'] or digest(mav17) != old_fw['sha256'] or len(mav17) > BASE24:
+    if mav17[:8] != b'PLJ110BBF001' or len(mav17) != old_fw['payload_bytes'] or digest(mav17) != old_fw['sha256'] or len(mav17) > BASE24:
         raise ValueError('Mav17 pack does not match the provisioned firmware_policy')
     raw24 = a.mav24_bbfw.read_bytes()
     if digest(raw24) != BBFW24_SHA:
         raise ValueError('unexpected Mav24 bbfw')
     bbcfg = zipfile.ZipFile(a.mav24_bbfw).read('bbcfg.mbn')
     head = bytearray(BLOCK)
-    head[:8] = b'X9BBF024'
+    head[:8] = b'PLJ110BBF024'
     head[8:16] = struct.pack('<Q', len(bbcfg))
     head[16:48] = hashlib.sha256(bbcfg).digest()
     pack = mav17 + bytes(BASE24 - len(mav17)) + bytes(head) + bbcfg

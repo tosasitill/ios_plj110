@@ -23,7 +23,7 @@ static uint64_t fake_now_us = 1000000;
 static uint64_t mach_absolute_time() { return fake_now_us * 1000; }
 static void absolutetime_to_nanoseconds(uint64_t t, uint64_t *ns) { *ns = t; }
 #define IOLog(...) do { printf(__VA_ARGS__); } while (0)
-static int sweet_x9_arg(const char *, int dflt) { return dflt; }
+static int plj110_arg(const char *, int dflt) { return dflt; }
 namespace plj110wifi { static bool gAwdlUp = false; }
 static uint8_t plj110_awdl_bss_idx = 6;
 static bool plj110_awdl_bss_active = true;

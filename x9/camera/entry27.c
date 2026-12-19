@@ -8,7 +8,7 @@
 #include <stdlib.h>
 
 typedef struct OpaqueCMBaseObject *CMBaseObjectRef;
-extern OSStatus x9_camera_device_create(CFAllocatorRef, CFDictionaryRef, CMBaseObjectRef *);
+extern OSStatus plj110_camera_device_create(CFAllocatorRef, CFDictionaryRef, CMBaseObjectRef *);
 extern void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
 static bool supported_host(void)
@@ -27,7 +27,7 @@ static bool supported_host(void)
             continue;
         const struct mach_header_64 *h = (const void *)_dyld_get_image_header(i);
         bool matches = h && h->magic == MH_MAGIC_64 &&
-            x9_camera27_layout_matches(h,h+1,h->sizeofcmds);
+            plj110_camera27_layout_matches(h,h+1,h->sizeofcmds);
         if (!matches) hakios_camera_say("entry27: CMCapture layout mismatch");
         return matches;
     }
@@ -53,7 +53,7 @@ OSStatus ISPCaptureDeviceCreate(CFAllocatorRef allocator, CFTypeRef options,
             return -12780;
         }
     }
-    OSStatus status = x9_camera_device_create(allocator, options_dict, out);
+    OSStatus status = plj110_camera_device_create(allocator, options_dict, out);
     if (!status && !*out) status = -12783;
     hakios_camera_say("entry27: ISPCaptureDeviceCreate status=%d created=%d", (int)status, *out != NULL);
     return status;

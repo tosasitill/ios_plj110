@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * HakiOS 63fc2b4 userland import, X9 adaptation 2026. See LICENSE.hakios.
+ * HakiOS 63fc2b4 userland import, PLJ110 adaptation 2026. See LICENSE.hakios.
  */
 /*
  * The cameras' frames made into pictures by the processor (see camera_isp.h): one pixel per 2x2
@@ -273,8 +273,8 @@ uint32_t isp_exposure_minimum(uint32_t sensor)
 bool
 isp_frame_rate(struct isp *isp, const struct hakios_camera_frame *f, double minimum, double maximum)
 {
-	if (!isfinite(minimum) || !isfinite(maximum) || minimum < X9_CAMERA_MIN_FRAME_RATE ||
-	    maximum > X9_CAMERA_MAX_FRAME_RATE || minimum > maximum ||
+	if (!isfinite(minimum) || !isfinite(maximum) || minimum < PLJ110_CAMERA_MIN_FRAME_RATE ||
+	    maximum > PLJ110_CAMERA_MAX_FRAME_RATE || minimum > maximum ||
 	    !f->line_ns || f->frame_lines_min <= f->margin || f->frame_lines_max < f->frame_lines_min) return false;
 	uint32_t step = isp_exposure_step(f->sensor);
 	uint32_t fastest = (uint32_t)ceil(1e9 / maximum / f->line_ns);
@@ -706,7 +706,7 @@ render_line(const struct isp *isp, const struct hakios_camera_frame *f, const ui
 	}
 }
 
-#if defined(__ARM_NEON) && !defined(X9_ISP_SCALAR)
+#if defined(__ARM_NEON) && !defined(PLJ110_ISP_SCALAR)
 #include <arm_neon.h>
 
 /* Unsigned coefficients: green can exceed INT16_MAX in either range. */
@@ -754,7 +754,7 @@ nv12_pair(const uint8_t *rgb0, const uint8_t *rgb1, uint32_t width, uint8_t *y0,
 	const int32_t *k = video_range ? video : full;
 	int32_t oy = (video_range ? 16 << 16 : 0) + (1 << 15);
 
-#if defined(__ARM_NEON) && !defined(X9_ISP_SCALAR)
+#if defined(__ARM_NEON) && !defined(PLJ110_ISP_SCALAR)
 	/* Read each RGB row once for both Y and UV. The tail stays scalar. */
 	while (width >= 8 && y1) {
 		uint8x8x3_t a = vld3_u8(rgb0), b = vld3_u8(rgb1);

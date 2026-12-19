@@ -1,4 +1,4 @@
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 #include <pexpert/pexpert.h>
 #endif
 /*
@@ -303,17 +303,17 @@ static struct pr_usrreqs route_usrreqs = {
 	.pru_soreceive =        soreceive,
 };
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 /* 238: Safari/Weather reported "not connected" (path: No network route)
  * while system flows bound to pdp_ip0 worked. Log default-route
  * add/delete/change (v4 0.0.0.0, v6 ::) with the caller and ifscope,
  * bounded. noinline: route_output must not grow its frame for logging. */
 __attribute__((noinline)) static int
-x9_rt_trace_default(const struct rt_msghdr *rtm, const struct sockaddr *dsa,
+plj110_rt_trace_default(const struct rt_msghdr *rtm, const struct sockaddr *dsa,
     const struct sockaddr *gsa, unsigned int ifscope)
 {
-	static int x9_def_logged;
-	if (dsa == NULL || x9_def_logged >= 64 ||
+	static int plj110_def_logged;
+	if (dsa == NULL || plj110_def_logged >= 64 ||
 	    !(rtm->rtm_type == RTM_ADD || rtm->rtm_type == RTM_DELETE || rtm->rtm_type == RTM_CHANGE)) {
 		return 0;
 	}
@@ -321,9 +321,9 @@ x9_rt_trace_default(const struct rt_msghdr *rtm, const struct sockaddr *dsa,
 	    (dsa->sa_family == AF_INET6 && IN6_IS_ADDR_UNSPECIFIED(&SIN6(dsa)->sin6_addr)))) {
 		return 0;
 	}
-	x9_def_logged++;
+	plj110_def_logged++;
 	const uint8_t *g = (gsa != NULL && gsa->sa_family == AF_INET) ? (const uint8_t *)&SIN(gsa)->sin_addr : NULL;
-	printf("X9 ROUTE: pid %d default v%u %s gw-family %u gw %u.%u.%u.%u ifindex %u ifscope %u flags 0x%x\n",
+	printf("PLJ110 ROUTE: pid %d default v%u %s gw-family %u gw %u.%u.%u.%u ifindex %u ifscope %u flags 0x%x\n",
 	    proc_selfpid(), dsa->sa_family == AF_INET ? 4 : 6,
 	    rtm->rtm_type == RTM_ADD ? "add" : rtm->rtm_type == RTM_DELETE ? "delete" : "change",
 	    gsa != NULL ? gsa->sa_family : 0, g ? g[0] : 0, g ? g[1] : 0, g ? g[2] : 0, g ? g[3] : 0,
@@ -350,8 +350,8 @@ route_output(struct mbuf *m, struct socket *so)
 	unsigned int ifscope = IFSCOPE_NONE;
 	struct rawcb *rp = NULL;
 	boolean_t is_router = FALSE;
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	int x9_default_rt = 0; /* 238: default-route request seen; log its result */
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	int plj110_default_rt = 0; /* 238: default-route request seen; log its result */
 #endif
 #define senderr(e) { error = (e); goto flush; }
 	if (m == NULL || ((m->m_len < sizeof(intptr_t)) &&
@@ -546,25 +546,25 @@ route_output(struct mbuf *m, struct socket *so)
 		SIN6(info.rti_info[RTAX_DST])->sin6_addr.s6_addr16[1] = 0;
 	}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	/* 238: default-route trace, out of line (no locals in route_output). */
-	if (x9_rt_trace_default(rtm, info.rti_info[RTAX_DST], info.rti_info[RTAX_GATEWAY], ifscope)) {
-		x9_default_rt = 1;
+	if (plj110_rt_trace_default(rtm, info.rti_info[RTAX_DST], info.rti_info[RTAX_GATEWAY], ifscope)) {
+		plj110_default_rt = 1;
 	}
-	/* SWEET: which process changes IPv4 routes (network bring-up). */
-	uint32_t x9_net_trace=0;
-	PE_parse_boot_argn("x9_net_trace",&x9_net_trace,sizeof(x9_net_trace));
-	if (x9_net_trace && (rtm->rtm_type == RTM_ADD || rtm->rtm_type == RTM_DELETE || rtm->rtm_type == RTM_CHANGE) &&
+	/* PLJ110: which process changes IPv4 routes (network bring-up). */
+	uint32_t plj110_net_trace=0;
+	PE_parse_boot_argn("plj110_net_trace",&plj110_net_trace,sizeof(plj110_net_trace));
+	if (plj110_net_trace && (rtm->rtm_type == RTM_ADD || rtm->rtm_type == RTM_DELETE || rtm->rtm_type == RTM_CHANGE) &&
 	    info.rti_info[RTAX_DST] != NULL && info.rti_info[RTAX_DST]->sa_family == AF_INET) {
-		static int sweet_rt_logged;
-		if (sweet_rt_logged++ < 200) {
+		static int plj110_rt_logged;
+		if (plj110_rt_logged++ < 200) {
 			const uint8_t *d = (const uint8_t *)&SIN(info.rti_info[RTAX_DST])->sin_addr;
 			const uint8_t *g = (info.rti_info[RTAX_GATEWAY] != NULL &&
 			    info.rti_info[RTAX_GATEWAY]->sa_family == AF_INET) ?
 			    (const uint8_t *)&SIN(info.rti_info[RTAX_GATEWAY])->sin_addr : NULL;
 			char pname[20];
 			proc_selfname(pname, sizeof(pname));
-			printf("SWEET NET: %s route %s %u.%u.%u.%u gw %u.%u.%u.%u ifindex %u flags 0x%x\n", pname,
+			printf("PLJ110 NET: %s route %s %u.%u.%u.%u gw %u.%u.%u.%u ifindex %u flags 0x%x\n", pname,
 			    rtm->rtm_type == RTM_ADD ? "add" : rtm->rtm_type == RTM_DELETE ? "delete" : "change",
 			    d[0], d[1], d[2], d[3], g ? g[0] : 0, g ? g[1] : 0, g ? g[2] : 0, g ? g[3] : 0,
 			    rtm->rtm_index, rtm->rtm_flags);
@@ -803,9 +803,9 @@ report:
 		senderr(EOPNOTSUPP);
 	}
 flush:
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	if (x9_default_rt) {
-		printf("X9 ROUTE: default request result %d\n", error);
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	if (plj110_default_rt) {
+		printf("PLJ110 ROUTE: default request result %d\n", error);
 	}
 #endif
 	if (rtm != NULL) {
@@ -2361,16 +2361,16 @@ route_dinit(struct domain *dp)
 	route_init();
 }
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 /* 238: unscoped (IFSCOPE_NONE) route lookups, the same kind of lookup an
  * unbound app socket gets. Called from the DPMAIF 10 s stats; read-only. */
-void x9_route_probe(void);
+void plj110_route_probe(void);
 __attribute__((noinline)) static void
-x9_route_probe_one(struct sockaddr *dst, unsigned v)
+plj110_route_probe_one(struct sockaddr *dst, unsigned v)
 {
 	struct rtentry *rt = rtalloc1(dst, 0, 0);
 	if (rt == NULL) {
-		printf("X9 ROUTE: unscoped lookup v%u -> none\n", v);
+		printf("PLJ110 ROUTE: unscoped lookup v%u -> none\n", v);
 		return;
 	}
 	RT_LOCK(rt);
@@ -2378,7 +2378,7 @@ x9_route_probe_one(struct sockaddr *dst, unsigned v)
 	unsigned index = ifp ? ifp->if_index : 0, unit = ifp ? ifp->if_unit : 0, flags = (unsigned)rt->rt_flags;
 	const char *name = ifp ? ifp->if_name : "?";
 	RT_UNLOCK(rt);
-	printf("X9 ROUTE: unscoped lookup v%u -> %s%u ifindex %u flags 0x%x\n", v, name, unit, index, flags);
+	printf("PLJ110 ROUTE: unscoped lookup v%u -> %s%u ifindex %u flags 0x%x\n", v, name, unit, index, flags);
 	rtfree(rt);
 }
 /* 238 panicked with a kernel stack overflow: rtalloc1 (which may clone a
@@ -2386,25 +2386,25 @@ x9_route_probe_one(struct sockaddr *dst, unsigned v)
  * bridge thread. Run the lookup on its own thread_call stack instead; the
  * bridge only enqueues it. */
 static void
-x9_route_probe_tc(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
+plj110_route_probe_tc(thread_call_param_t p0 __unused, thread_call_param_t p1 __unused)
 {
 	struct sockaddr_in sin;
 	bzero(&sin, sizeof(sin));
 	sin.sin_len = sizeof(sin); sin.sin_family = AF_INET;
 	sin.sin_addr.s_addr = htonl(0x72727272); /* 114.114.114.114 */
-	x9_route_probe_one((struct sockaddr *)&sin, 4);
+	plj110_route_probe_one((struct sockaddr *)&sin, 4);
 	struct sockaddr_in6 sin6;
 	bzero(&sin6, sizeof(sin6));
 	sin6.sin6_len = sizeof(sin6); sin6.sin6_family = AF_INET6;
 	sin6.sin6_addr.s6_addr[0] = 0x24; sin6.sin6_addr.s6_addr[2] = 0x32; sin6.sin6_addr.s6_addr[15] = 1; /* 2400:3200::1 */
-	x9_route_probe_one((struct sockaddr *)&sin6, 6);
+	plj110_route_probe_one((struct sockaddr *)&sin6, 6);
 }
 void
-x9_route_probe(void)
+plj110_route_probe(void)
 {
 	static thread_call_t call;
 	if (call == NULL) {
-		call = thread_call_allocate_with_options(x9_route_probe_tc, NULL, THREAD_CALL_PRIORITY_LOW, 0);
+		call = thread_call_allocate_with_options(plj110_route_probe_tc, NULL, THREAD_CALL_PRIORITY_LOW, 0);
 		if (call == NULL) {
 			return;
 		}

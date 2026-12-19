@@ -1,0 +1,64 @@
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9797,4 +9797,36 @@
+  */
+ /* ARGSUSED */
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++/* Sample user paths after completion, outside vnode locks. Diagnostic only. */
++static void
++plj110_dir_result(const char *op, int seg, user_addr_t addr, int error)
++{
++	static unsigned reports;
++	char name[MAXCOMLEN + 1], path[192];
++	size_t length;
++
++	if (seg != UIO_USERSPACE || os_atomic_load(&reports, relaxed) >= 96) {
++		return;
++	}
++	proc_selfname(name, sizeof(name));
++	if (strncmp(name, "containermanager", 16) && strcmp(name, "lsd")) {
++		return;
++	}
++	if (copyinstr(addr, path, sizeof(path), &length)) {
++		return;
++	}
++	const char *s = strncmp(path, "/private/", 9) ? path : path + 8;
++	if (strncmp(s, "/var/mobile/Containers/", 23) &&
++	    strncmp(s, "/var/containers/", 16) && s[0] == '/') {
++		return;
++	}
++	if (os_atomic_inc_orig(&reports, relaxed) < 96) {
++		printf("PLJ110 dir: %s[%d] %s errno=%d %.96s\n", name, proc_selfpid(), op, error, s);
++	}
++}
++#else
++#define plj110_dir_result(op, seg, addr, error) ((void)0)
++#endif
++
+ static int
+ renameat_internal(vfs_context_t ctx, int fromfd, user_addr_t from,
+@@ -10619,4 +10651,6 @@
+ 
+ 	kfree_type(typeof(*__rename_data), __rename_data);
++	plj110_dir_result("rename-from", segflg, from, error);
++	plj110_dir_result("rename-to", segflg, to, error);
+ 	return error;
+ }
+@@ -10680,4 +10714,5 @@
+ 	error = nameiat(&nd, fd);
+ 	if (error) {
++		plj110_dir_result("mkdir", segflg, path, error);
+ 		return error;
+ 	}
+@@ -10774,4 +10809,5 @@
+ 	}
+ 
++	plj110_dir_result("mkdir", segflg, path, error);
+ 	return error;
+ }
+@@ -11163,4 +11199,5 @@
+ 	kfree_type(typeof(*__rmdir_data), __rmdir_data);
+ 
++	plj110_dir_result("rmdir", segflg, dirpath, error);
+ 	return error;
+ }

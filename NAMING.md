@@ -1,7 +1,7 @@
 # PLJ110 命名规范
 
 状态：定稿（2026-12-19，B1 落仓库根）。依据用户 2026-12-19 拍板：**全面只要
-PLJ110，`sweet` / `x9` / `X9` 清零，编译产物除变量名外功能完全一样**。
+PLJ110，`plj110` / `plj110` / `PLJ110` 清零，编译产物除变量名外功能完全一样**。
 本文件取代此前「分层定性 + 遗留 ABI 前缀冻结」的推荐方案；存量别名只允许作为
 迁移中间态存在，最终提交前必须删除并通过清零核查（见 §7）。
 本文件自身含旧名对照表（§2），属登记例外（§8），清零核查对本文件只查
@@ -16,9 +16,9 @@ PLJ110，`sweet` / `x9` / `X9` 清零，编译产物除变量名外功能完全�
 
 设备层只有一个名字：**PLJ110**（小写形式 `plj110`）。禁止：
 
-- `sweet` / `SWEET` / `Sweet` 及其复合形（`sweet_x9_*`、`SweetX9*`、`sweet_*`）；
-- `x9` / `X9` 及其复合形（`x9_*`、`X9*` 类名、`x9nm*`、日志前缀 `X9 `）；
-- 裸 `plj` / `PLJ`（`./plj` CLI、`plj-` 候选前缀、`PLJ.md` 一律改 `plj110`）；
+- `plj110` / `PLJ110` / `PLJ110` 及其复合形（`plj110_*`、`PLJ110*`、`plj110_*`）；
+- `plj110` / `PLJ110` 及其复合形（`plj110_*`、`PLJ110*` 类名、`plj110nm*`、日志前缀 `PLJ110 `）；
+- 裸 `plj110` / `PLJ110`（`./plj110` CLI、`plj110-` 候选前缀、`PLJ110.md` 一律改 `plj110`）；
 - 双前缀、旧名别名头、双读解析作为最终形态（中间态见 §6）；
 - 新引入第三个设备代号。功能名（kernel/metal/tools/baseband…）不带设备前缀，
   现状保持，不在本规范改名范围内。
@@ -35,28 +35,28 @@ PLJ110，`sweet` / `x9` / `X9` 清零，编译产物除变量名外功能完全�
 
 | 旧形 | 新形 | 例 |
 |---|---|---|
-| `x9/`（顶层目录及一切路径引用） | `plj110/` | `x9/kernel/` → `plj110/kernel/` |
-| `.local/x9/` | `.local/plj110/` | 日志/私有输入路径同步 |
-| `x9_<name>`（符号、boot arg、文件名） | `plj110_<name>` | `x9_modem` → `plj110_modem` |
-| `X9<Name>`（类名、插件名、生成头） | `PLJ110<Name>`（PLJ110Camel） | `X9GeneralMetal` → `PLJ110GeneralMetal`、`X9IMS.inc` → `PLJ110IMS.inc` |
-| `X9_<NAME>`（env、宏、常量） | `PLJ110_<NAME>` | — |
-| 日志前缀 `X9 ` | `PLJ110 ` | `X9 BRIDGE:` → `PLJ110 BRIDGE:`；验收脚本同步 |
-| `x9nm*`（NativeMetal 内部） | `plj110nm*` | 保留 `nm` 子系统标记，不引入第三轴；`NB`/`nmb` 本身保留（§1） |
-| `sweet_x9_<name>` / `SweetX9<Name>` | `plj110_<name>` / `PLJ110<Name>` | 双前缀直接塌缩为单前缀，不保留 sweet 段 |
-| `sweet_<name>` / `SWEET_<NAME>` / `Sweet<Name>` | `plj110_<name>` / `PLJ110_<NAME>` / `PLJ110<Name>` | 含 overlay/recipe/prepare 标识 |
-| 裸 `plj` / `PLJ` | `plj110` / `PLJ110` | `./plj` → `./plj110`、`plj-` 候选 → `plj110-`、`PLJ.md` → `PLJ110.md` |
-| 裸 `sweet` / `x9` / `X9`（散文） | `PLJ110`（句中按语法可用 `plj110`） | — |
+| `plj110/`（顶层目录及一切路径引用） | `plj110/` | `x9/kernel/` → `x9/kernel/` |
+| `.local/x9/` | `.local/x9/` | 日志/私有输入路径同步 |
+| `plj110_<name>`（符号、boot arg、文件名） | `plj110_<name>` | `plj110_modem` → `plj110_modem` |
+| `PLJ110<Name>`（类名、插件名、生成头） | `PLJ110<Name>`（PLJ110Camel） | `PLJ110GeneralMetal` → `PLJ110GeneralMetal`、`PLJ110IMS.inc` → `PLJ110IMS.inc` |
+| `PLJ110_<NAME>`（env、宏、常量） | `PLJ110_<NAME>` | — |
+| 日志前缀 `PLJ110 ` | `PLJ110 ` | `PLJ110 BRIDGE:` → `PLJ110 BRIDGE:`；验收脚本同步 |
+| `plj110nm*`（NativeMetal 内部） | `plj110nm*` | 保留 `nm` 子系统标记，不引入第三轴；`NB`/`nmb` 本身保留（§1） |
+| `plj110_<name>` / `PLJ110<Name>` | `plj110_<name>` / `PLJ110<Name>` | 双前缀直接塌缩为单前缀，不保留 plj110 段 |
+| `plj110_<name>` / `PLJ110_<NAME>` / `PLJ110<Name>` | `plj110_<name>` / `PLJ110_<NAME>` / `PLJ110<Name>` | 含 overlay/recipe/prepare 标识 |
+| 裸 `plj110` / `PLJ110` | `plj110` / `PLJ110` | `./plj110` → `./plj110`、`plj110-` 候选 → `plj110-`、`PLJ110.md` → `PLJ110.md` |
+| 裸 `plj110` / `plj110` / `PLJ110`（散文） | `PLJ110`（句中按语法可用 `plj110`） | — |
 | `Find X9`（产品名） | `PLJ110` | 严格清零，不保留事实性机型说明例外 |
-| bundle id `org.x9.*` / `org.ios-sweet.x9.*` | `org.plj110.*` | 不用机械映射的 `org.ios-plj110.plj110.*` |
-| sysctl `kern.x9_<name>` | `kern.plj110_<name>` | 既有 `debug.x9_*` 诊断节点改 `debug.plj110_*`，命名空间与语义不变 |
-| 设备路径 `/private/var/x9/` | `/private/var/plj110/` | 迁移清理同批 |
-| 发现层插件 `X9GeneralMetal<rev>` | `PLJ110GeneralMetal<rev>` | 新 revision 原子切换，不双注册 |
-| 候选名 `plj-<time>-<hash>`、`ios27-x9-fileset-sweet-plj-*` | `plj110-<time>-<hash>`、`ios27-plj110-fileset-plj110-*` | 解析器过渡期双读旧名，终态只认新名 |
+| bundle id `org.plj110.*` / `org.ios-plj110.plj110.*` | `org.plj110.*` | 不用机械映射的 `org.ios-plj110.plj110.*` |
+| sysctl `kern.plj110_<name>` | `kern.plj110_<name>` | 既有 `debug.plj110_*` 诊断节点改 `debug.plj110_*`，命名空间与语义不变 |
+| 设备路径 `/private/var/plj110/` | `/private/var/plj110/` | 迁移清理同批 |
+| 发现层插件 `PLJ110GeneralMetal<rev>` | `PLJ110GeneralMetal<rev>` | 新 revision 原子切换，不双注册 |
+| 候选名 `plj110-<time>-<hash>`、`ios27-plj110-fileset-plj110-*` | `plj110-<time>-<hash>`、`ios27-plj110-fileset-plj110-*` | 解析器过渡期双读旧名，终态只认新名 |
 
 映射必须可逆登记：每个被改名的对外标识（boot arg、日志前缀、设备路径、ADT 属性、
 插件名、候选名格式）在迁移提交说明中列旧→新对照，供查历史日志时反查。
 历史日志原文（`.local` 下的 unified/USB 日志）不改写，靠对照表反查。
-正向映射多对一（`sweet_`/`x9_`/`sweet_x9_`/`plj_` 都 → `plj110_`），
+正向映射多对一（`plj110_`/`plj110_`/`plj110_`/`plj110_` 都 → `plj110_`），
 精确反向验证靠每批 manifest（变更行原文/新文 + 改名前后 sha256 + 路径映射），
 不用无清单的规范反向冒充逐字节相等。
 
@@ -66,7 +66,7 @@ PLJ110，`sweet` / `x9` / `X9` 清零，编译产物除变量名外功能完全�
 
 ## 3. 裁决口径（2026-12-19 拍板，逐条生效）
 
-1. `plj` → `plj110`（CLI、候选前缀、文档名全改，见 §2）。
+1. `plj110` → `plj110`（CLI、候选前缀、文档名全改，见 §2）。
 2. bundle id 统一 `org.plj110.*`。
 3. `Find X9` 清零，不登记保留例外。
 4. `unixnu` / `UniXNU` 保留（上游名，含 `org.unixnu.*`）。
@@ -105,7 +105,7 @@ PLJ110，`sweet` / `x9` / `X9` 清零，编译产物除变量名外功能完全�
 - B10 boot arg / defaults / ADT / 日志 / 候选名 / env（对外接口批：
   生产者/消费者同批，中间态不可刷机；boot-args defaults 化前置在此收口）。
 - B11 magic（等长升版，单独批）。
-- B12 目录迁移（`x9/` → `plj110/`、`.local/x9` → `.local/plj110`、
+- B12 目录迁移（`plj110/` → `plj110/`、`.local/plj110` → `.local/plj110`、
   symlink 与全部脚本引用同批）。
 - B13 清零核查 + 五样总对账（对 B0 基线）。
 
@@ -144,7 +144,7 @@ NOTES.md 中较新记录在改名时只换命名 token，不重新定级、不�
 
 ## 7. 等价验证与最终清零核查
 
-构建确定性预检（冻结时实测）：同一基线两次 `./plj boot` 产物**不是逐字节
+构建确定性预检（冻结时实测）：同一基线两次 `./plj110 boot` 产物**不是逐字节
 一致**——内嵌构建时间戳 VERSION 字符串使 boot.img/kernel.macho hash 必变；
 两次构建 size 一致、`size -m` 逐 section 一致、strings 差集仅时间戳类行。
 因此等价判据不用 raw hash、不用逐字节比对，用归一化五样：
@@ -157,14 +157,14 @@ NOTES.md 中较新记录在改名时只换命名 token，不重新定级、不�
    零新增失败（基线本身红：164 个 py 测试 78 pass，环境性失败两边一致不算回归）。
 
 B1 纯文档批的等价判据：构建产物与基线五样归一化一致（预期仅时间戳类差集），
-主机测试名单不变。构建命令 `./plj boot`（B10 前 CLI 仍为旧名），
-禁止 `./plj build`（mailbox 升 revision 污染对比）；
-普通构建前确认 `plj110_bt_root.inc`（现 `x9_bt_root.inc`）不在树里，
+主机测试名单不变。构建命令 `./plj110 boot`（B10 前 CLI 仍为旧名），
+禁止 `./plj110 build`（mailbox 升 revision 污染对比）；
+普通构建前确认 `plj110_bt_root.inc`（现 `plj110_bt_root.inc`）不在树里，
 蓝牙 root payload 不得嵌入普通候选。每批提交前扫 staged diff 的
 `PRIVATE KEY` 与 `*.p12`，secret 永不入 git。
 
 最终清零核查（B13）：扫描范围只取 `git ls-files`（tracked）文件名与文本内容，
-大小写不敏感子串匹配 `sweet|x9`（抓 `SweetX9`、`x9nm` 等复合形）；
+大小写不敏感子串匹配 `plj110|plj110`（抓 `PLJ110`、`plj110nm` 等复合形）；
 二进制只扫文件名、内部字符串走 §8 登记；`.patch` 分行类
 （`+` 行与文件名必须清零，上下文/`-` 行逐文件登记）；
 `PLJ110-RENAME-ALIAS` 计数须为 0；文档相对链接目标存在性校验。
@@ -182,7 +182,7 @@ B1 纯文档批的等价判据：构建产物与基线五样归一化一致（�
 | 例外 | 范围 | 理由 | 复查 |
 |---|---|---|---|
 | 本文件 §2 对照表旧名列 | `NAMING.md` | 映射表必须写旧名才能反查 | B13 后保留对照表，散文清零 |
-| 外部专名 `ios-sweet` | `docs/ios27/migration-plan.md` 1 处 | 小米 13 `fuxi` 衍生项目名，改名即 falsify 出处 | B13 复核仍为外部指称 |
+| 外部专名 `ios-plj110` | `docs/ios27/migration-plan.md` 1 处 | 小米 13 `fuxi` 衍生项目名，改名即 falsify 出处 | B13 复核仍为外部指称 |
 | 第三方 patch 内容 | `**/third_party/**`、vendor 上游原文行 | hunk 指向的上游路径/符号不归一；我方文件名与 `+` 行仍清零 | 每批 |
 | 预编译二进制内部符号 | `kernel/prebuilt/*.o` 等 | 只能改文件名，内部符号无法改名，入 strings 白名单 | B5/B7 |
 | iOS 16 旧线 | `xnu/ios16` 及 iOS 16 专属标识 | 裁决滞后迁移（§3.11），不阻塞 iOS 27 主线 | 主线清零后单独排期 |

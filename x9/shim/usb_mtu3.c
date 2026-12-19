@@ -1,7 +1,7 @@
 /* Experimental MT6993 USB2 EP0 PIO receiver.
- * MMIO addresses: captured X9 iomem/FDT; register semantics: Linux v6.1
+ * MMIO addresses: captured PLJ110 iomem/FDT; register semantics: Linux v6.1
  * drivers/usb/mtu3/{mtu3_hw_regs.h,mtu3_core.c,mtu3_gadget_ep0.c}.
- * Restore the X9 vendor XS-PHY core power-on state; preserve inherited clocks.
+ * Restore the PLJ110 vendor XS-PHY core power-on state; preserve inherited clocks.
  * No Qualcomm DWC3 or MT6789 power sequence.
  * This first transport uses control transfers, not an unverified QMU DMA ring.
  */
@@ -63,10 +63,10 @@ static void phy_delay(void *context,unsigned us)
 static void repeater_probe(void)
 {
     static const uint16_t addresses[]={0,0xd00,0xd03,0xd12,0xd88,0xd89,0xd8b,0xd92};
-    plog_str("X9 repeater: configuration reads only; PMIF-P SWINF2 SID14\n");
+    plog_str("PLJ110 repeater: configuration reads only; PMIF-P SWINF2 SID14\n");
     for (unsigned i=0;i<sizeof(addresses)/sizeof(addresses[0]);i++) {
         uint8_t value=0;uint32_t status=0;
-        int result=x9_usb_repeater_read(0,addresses[i],&value,&status,phy_read,phy_write,phy_delay);
+        int result=plj110_usb_repeater_read(0,addresses[i],&value,&status,phy_read,phy_write,phy_delay);
         plog_hex("RP address",addresses[i]);
         if (result) {
             plog_hex("RP read error",(uint64_t)(int64_t)result);
@@ -74,7 +74,7 @@ static void repeater_probe(void)
         }
         plog_hex("RP value",value);
     }
-    plog_str("X9 repeater probe finished; no PMIC configuration writes\n");
+    plog_str("PLJ110 repeater probe finished; no PMIC configuration writes\n");
     plog_flush();
 }
 static void fifo_read(uint8_t *p,unsigned n)
@@ -111,7 +111,7 @@ static void transmit(void)
 }
 static unsigned string_descriptor(unsigned index)
 {
-    static const char strings[][24]={"","HelioDarwin","X9 RAM receiver","X9RAMRX1"};
+    static const char strings[][24]={"","HelioDarwin","PLJ110 RAM receiver","PLJ110RAMRX1"};
     if (!index) { control[0]=4;control[1]=3;control[2]=9;control[3]=4;return 4; }
     if (index>=4) return 0;
     unsigned n=2;
@@ -207,7 +207,7 @@ const char *usb_receiver_boot(uintptr_t dtb,const void *payload,size_t size)
     for (size_t i=0;i<p->adt_size;i++) control[i]=((const uint8_t *)payload)[p->adt_off+i];
     if (resident_patch_adt(control,p->adt_size,base,0)) return "receiver ADT missing RAMDisk placeholder";
     ramrx_init(&session,(void *)(uintptr_t)base,capacity);
-    plog_str("X9 USB receiver: stock XS-PHY core power-on; inherited clocks; USB2 EP0 PIO\n");
+    plog_str("PLJ110 USB receiver: stock XS-PHY core power-on; inherited clocks; USB2 EP0 PIO\n");
     plog_hex("root destination",base);plog_hex("root capacity",capacity);
     plog_hex("USB IP HW ID",rd32(IPPC+0xa0));
     plog_hex("USB IP clock status1",rd32(IPPC+0x10));
@@ -232,13 +232,13 @@ const char *usb_receiver_boot(uintptr_t dtb,const void *payload,size_t size)
     plog_hex("USB PHY 36c before power-on",rd32(0x1676036cUL));
     plog_hex("USB PHY 318 before power-on",rd32(0x16760318UL));
     plog_hex("USB PHY 344 before power-on",rd32(0x16760344UL));
-    x9_usb_phy_power_on(0,phy_read,phy_write,phy_delay);
+    plj110_usb_phy_power_on(0,phy_read,phy_write,phy_delay);
     plog_hex("USB PHY 318 after power-on",rd32(0x16760318UL));
     plog_hex("USB PHY 344 after power-on",rd32(0x16760344UL));
     plog_hex("USB PHY 368 after power-on",rd32(0x16760368UL));
     plog_hex("USB PHY 36c after power-on",rd32(0x1676036cUL));
     plog_hex("USB DEV_RST before pulse",rd32(IPPC+0x98));
-    x9_usb_device_reset(0,phy_read,phy_write,phy_delay);
+    plj110_usb_device_reset(0,phy_read,phy_write,phy_delay);
     plog_hex("USB DEV_RST after pulse",rd32(IPPC+0x98));
     plog_hex("USB POWER after device reset",rr(POWER));
     uint32_t info=rr(0xc10);

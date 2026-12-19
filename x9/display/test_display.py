@@ -12,7 +12,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'tools'))
 import mkadt
-import x9_boot_defaults
+import plj110_boot_defaults
 from shared import adt
 
 
@@ -31,11 +31,11 @@ class DisplayTests(unittest.TestCase):
         self.assertEqual(adt.serialize(base), adt.serialize(island))
 
     def test_opt_in_projection(self):
-        self.assertEqual(x9_boot_defaults.value([], 'x9_ui'), 1)
-        self.assertEqual(x9_boot_defaults.value(['x9_ui=1'], 'x9_ui'), 1)
-        self.assertEqual(x9_boot_defaults.value(['x9_ui=0'], 'x9_ui'), 0)
+        self.assertEqual(plj110_boot_defaults.value([], 'plj110_ui'), 1)
+        self.assertEqual(plj110_boot_defaults.value(['plj110_ui=1'], 'plj110_ui'), 1)
+        self.assertEqual(plj110_boot_defaults.value(['plj110_ui=0'], 'plj110_ui'), 0)
         # Packaging and kernel both select the FIRST duplicate, not the last.
-        self.assertEqual(x9_boot_defaults.value(['x9_ui=0', 'x9_ui=1'], 'x9_ui'), 0)
+        self.assertEqual(plj110_boot_defaults.value(['plj110_ui=0', 'plj110_ui=1'], 'plj110_ui'), 0)
 
     @unittest.skipUnless(shutil.which('cc'), 'host C compiler required')
     def test_shared_c_geometry(self):
@@ -45,15 +45,15 @@ class DisplayTests(unittest.TestCase):
             source.write_text('''#include <assert.h>
 #include "statusbar_geometry.h"
 int main(void) {
-    assert(fabs(x9_statusbar_offset(3, 1) * 3 - 20) < 1e-12);
-    assert(x9_statusbar_offset(2, 1) == 10);
-    assert(x9_statusbar_offset(3, 0) == 0);
-    assert(x9_statusbar_offset(0, 1) == 0);
-    assert(x9_statusbar_offset(NAN, 1) == 0);
-    assert(x9_statusbar_offset(INFINITY, 1) == 0);
+    assert(fabs(plj110_statusbar_offset(3, 1) * 3 - 20) < 1e-12);
+    assert(plj110_statusbar_offset(2, 1) == 10);
+    assert(plj110_statusbar_offset(3, 0) == 0);
+    assert(plj110_statusbar_offset(0, 1) == 0);
+    assert(plj110_statusbar_offset(NAN, 1) == 0);
+    assert(plj110_statusbar_offset(INFINITY, 1) == 0);
     for (int i=0; i<10000; i++) {
         double original_y = 0; /* Apple's reset EACH layout */
-        double final_y = original_y + x9_statusbar_offset(3, 1);
+        double final_y = original_y + plj110_statusbar_offset(3, 1);
         assert(fabs(final_y - 20.0/3.0) < 1e-12);
     }
     return 0;

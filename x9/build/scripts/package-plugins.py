@@ -4,11 +4,11 @@
     python3 -I x9/build/scripts/package-plugins.py --revision N --out x9/out/<name>
     python3 -I x9/build/scripts/package-plugins.py --from-mailbox <plugin-package>/mailbox.json
 
-Reads X9GeneralMetal<N>.bundle and (legacy line, N <= 1999) X9PanVK<N>.bundle from the user-space work
+Reads PLJ110GeneralMetal<N>.bundle and (legacy line, N <= 1999) PLJ110PanVK<N>.bundle from the user-space work
 directory, copies them into <out>/plugin-package/ and writes there:
 manifest.json, mailbox.json (identity, per-file offsets, payload_end),
 SHA256SUMS and install-on-ios.sh. It also rewrites the kernel allowlist
-x9/kernel/generated/x9_render_external_manifest.h, so the next kernel build
+x9/kernel/generated/plj110_render_external_manifest.h, so the next kernel build
 accepts exactly these files. Layout and identity are those of the pan171-174
 packager (recovered from git history): files 4 KiB aligned from offset 4096,
 mode 0755 for the two executables, identity = SHA-256 of the sorted-key
@@ -22,7 +22,7 @@ compact JSON file list. No device access; mailbox/update.py stages it.
 reuses an existing package byte for byte (plugin rebuilds are not reproducible,
 and the installed revision must keep matching) and appends every file under
 --extra-root at its absolute path (e.g. the AppSync runtime and
-/Applications/X9Installer.app). Mode 0755 for Mach-O files, 0644 otherwise.
+/Applications/PLJ110Installer.app). Mode 0755 for Mach-O files, 0644 otherwise.
 The kernel creates every listed ancestor directory (mkdir is one level) and
 preserves conflicting ExclaveOS assets. Versioned plugins can be updated.
 """
@@ -34,15 +34,15 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
-WORK = ROOT / '.local/x9/work/x9-metal-render'
+WORK = ROOT / '.local/x9/work/plj110-metal-render'
 MAILBOX = ROOT / 'x9/mailbox/mailbox-manifest.json'
-HEADER = ROOT / 'x9/kernel/generated/x9_render_external_manifest.h'
+HEADER = ROOT / 'x9/kernel/generated/plj110_render_external_manifest.h'
 EXTENSIONS = '/System/Library/Extensions/'
 
 
 def package(revision, out, work=WORK):
-    # NativeMetal V2 (new line, revisions 2001+) has no PanVK bundle: X9GeneralMetal<N> only.
-    bundles = [f'X9GeneralMetal{revision}.bundle'] + ([] if revision >= 2001 else [f'X9PanVK{revision}.bundle'])
+    # NativeMetal V2 (new line, revisions 2001+) has no PanVK bundle: PLJ110GeneralMetal<N> only.
+    bundles = [f'PLJ110GeneralMetal{revision}.bundle'] + ([] if revision >= 2001 else [f'PLJ110PanVK{revision}.bundle'])
     for name in bundles:
         if not (work / name).is_dir():
             sys.exit(f'missing {work / name}: build the plugins first')
@@ -61,7 +61,7 @@ def package(revision, out, work=WORK):
     offset = 4096
     for f in files:
         f['offset'] = offset
-        f['mode'] = 0o755 if f['source'].endswith(('/X9GeneralMetal', '/X9PanVK')) else 0o644
+        f['mode'] = 0o755 if f['source'].endswith(('/PLJ110GeneralMetal', '/PLJ110PanVK')) else 0o644
         offset = (offset + f['bytes'] + 4095) & ~4095
     capacity = json.loads(MAILBOX.read_text())['logical_blocks'] * 4096
     if offset > capacity:
@@ -165,13 +165,13 @@ def write_header(files, identity):
     def digest(hexstr):
         return ','.join('0x' + hexstr[i:i + 2] for i in range(0, 64, 2))
     lines = ['/* Exact independent plugin package; no executable bytes in kernel. */', '#pragma once',
-             'struct X9ExternalFile {const char *path;uint64_t bytes;unsigned char sha256[32];uint64_t offset;int mode;};',
-             'static const struct X9ExternalFile x9_external_files[]={']
+             'struct PLJ110ExternalFile {const char *path;uint64_t bytes;unsigned char sha256[32];uint64_t offset;int mode;};',
+             'static const struct PLJ110ExternalFile plj110_external_files[]={']
     lines += [f'{{{json.dumps(f["path"])},{f["bytes"]},{{{digest(f["sha256"])}}},{f["offset"]},{f["mode"]}}},' for f in files]
     dirs = sorted({str(a) for f in files for a in Path(f['path']).parents if str(a) != '/'},
                   key=lambda d: (d.count('/'), d))
-    lines += ['};', f'static const unsigned char x9_update_identity[32]={{{digest(identity)}}};',
-              'static const char *const x9_update_dirs[]={'] + [json.dumps(d) + ',' for d in dirs] + ['};']
+    lines += ['};', f'static const unsigned char plj110_update_identity[32]={{{digest(identity)}}};',
+              'static const char *const plj110_update_dirs[]={'] + [json.dumps(d) + ',' for d in dirs] + ['};']
     HEADER.write_text('\n'.join(lines) + '\n')
 
 

@@ -12,14 +12,14 @@ import tempfile
 import unittest
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
-PATCHES = X9 / 'xnu/ios27'
+PLJ110 = HERE.parent
+PATCHES = PLJ110 / 'xnu/ios27'
 ARM = Path('iokit/Kernel/arm')
 PE = Path('pexpert/arm/pe_serial.c')
-sys.path.insert(0, str(X9 / 'tools'))
+sys.path.insert(0, str(PLJ110 / 'tools'))
 import mkadt
 from shared import adt
-from x9_boot_defaults import board_defaults
+from plj110_boot_defaults import board_defaults
 
 
 def child(tree, name):
@@ -33,11 +33,11 @@ def patch_path(number):
 
 def resolve(numbers, mode=None):
     env = os.environ.copy()
-    env.pop('X9_D93_DISPLAY', None)
+    env.pop('PLJ110_D93_DISPLAY', None)
     if mode is not None:
-        env['X9_D93_DISPLAY'] = mode
-    env['X9_SWEET_EXTRA_PATCH'] = ':'.join(str(patch_path(n)) for n in numbers)
-    out = subprocess.run(['bash', X9 / 'xnu/build-xnu.sh', 'ios27', 'check', 'sweet-patches'],
+        env['PLJ110_D93_DISPLAY'] = mode
+    env['PLJ110_PLJ110_EXTRA_PATCH'] = ':'.join(str(patch_path(n)) for n in numbers)
+    out = subprocess.run(['bash', PLJ110 / 'xnu/build-xnu.sh', 'ios27', 'check', 'plj110-patches'],
                          env=env, capture_output=True, text=True, check=True)
     return [Path(line) for line in out.stdout.splitlines()]
 
@@ -60,28 +60,28 @@ class D93Tests(unittest.TestCase):
         for numbers, mode in [(steps, 'legacy'), (steps[:2], 'typo'), (['0070'], None)]:
             with self.assertRaises(subprocess.CalledProcessError):
                 resolve(numbers, mode)
-        config = json.loads((X9 / 'build/boot-ios27.json').read_text())
-        self.assertFalse(any(str(token).startswith(('x9_fill=', 'x9_fill_layout='))
+        config = json.loads((PLJ110 / 'build/boot-ios27.json').read_text())
+        self.assertFalse(any(str(token).startswith(('plj110_fill=', 'plj110_fill_layout='))
                              for token in config['boot_args']))
 
     def test_reject_mismatch(self):
         self.assertEqual(mkadt.d93_display(b''), (False, False))
         with self.assertRaises(ValueError):
-            mkadt.d93_display(b'X9 DISPLAY FILL: D93 1206x2622\0X9 DISPLAY FILL: D93 1254x2760')
+            mkadt.d93_display(b'PLJ110 DISPLAY FILL: D93 1206x2622\0X9 DISPLAY FILL: D93 1254x2760')
         with self.assertRaises(ValueError):
-            mkadt.d93_display(b'X9 DISPLAY FILL: D93 1256x2760')
+            mkadt.d93_display(b'PLJ110 DISPLAY FILL: D93 1256x2760')
         with self.assertRaises(ValueError):
             mkadt.build(d93_native=True)
         with self.assertRaises(ValueError):
             mkadt.build(d93=True, d93_native=True, fill=False)
 
     def profile(self, root, native, size):
-        fb = (root / ARM / 'SweetFramebuffer.cpp').read_bytes()
+        fb = (root / ARM / 'PLJ110Framebuffer.cpp').read_bytes()
         d93, point = mkadt.d93_display(fb)
         self.assertEqual((d93, point), (True, native))
-        self.assertEqual(board_defaults(root / PE)['x9_fill_layout'], int(native))
-        geometry = (root / ARM / 'X9DisplayGeometry.h').read_text()
-        dims = re.findall(r'#define X9_CANVAS_[WH] (\d+)u', geometry)
+        self.assertEqual(board_defaults(root / PE)['plj110_fill_layout'], int(native))
+        geometry = (root / ARM / 'PLJ110DisplayGeometry.h').read_text()
+        dims = re.findall(r'#define PLJ110_CANVAS_[WH] (\d+)u', geometry)
         self.assertEqual(tuple(map(int, dims)), size)
         blob = adt.serialize(mkadt.build(seed=bytes(256), d93=d93, d93_native=point))
         tree, end = adt.parse(blob)
@@ -100,10 +100,10 @@ class D93Tests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'kernel/src'
             # 0004 supplies the same board display defaults as the checked-in PE.
-            for rel in (PE, ARM / 'SweetFramebuffer.cpp', ARM / 'X9DisplayGeometry.h',
-                        ARM / 'X9DisplayBackend.inc'):
+            for rel in (PE, ARM / 'PLJ110Framebuffer.cpp', ARM / 'PLJ110DisplayGeometry.h',
+                        ARM / 'PLJ110DisplayBackend.inc'):
                 (src / rel).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(X9 / 'kernel/src' / rel, src / rel)
+                shutil.copyfile(PLJ110 / 'kernel/src' / rel, src / rel)
             subprocess.run(['git', '-C', src, 'init', '-q'], check=True)
             steps = ['0046', '0049', '0052']
             legacy = resolve(steps, 'legacy')

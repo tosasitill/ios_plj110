@@ -9,10 +9,10 @@
 #include <unistd.h>
 static void show(io_service_t service)
 {
- const char *names[]={"X9ProxBackend","DetectionMode","X9ProxSCPReady",
-     "X9ProxSCPEnabled","X9ProxControlPending","X9ProxErrno",
-     "X9ProxDataValid","X9ProxPhysicalTransportReady","X9ProxDiagnostic",
-     "X9ProxSequence","X9ProxNear","X9ProxOneshot","X9ProxSteps"};
+ const char *names[]={"PLJ110ProxBackend","DetectionMode","PLJ110ProxSCPReady",
+     "PLJ110ProxSCPEnabled","PLJ110ProxControlPending","PLJ110ProxErrno",
+     "PLJ110ProxDataValid","PLJ110ProxPhysicalTransportReady","PLJ110ProxDiagnostic",
+     "PLJ110ProxSequence","PLJ110ProxNear","PLJ110ProxOneshot","PLJ110ProxSteps"};
  for (unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
   CFStringRef key=CFStringCreateWithCString(NULL,names[i],kCFStringEncodingUTF8);
   CFTypeRef value=IORegistryEntryCreateCFProperty(service,key,NULL,0);
@@ -44,8 +44,8 @@ int main(int argc,char **argv)
  else if (argc==3 && !strcmp(argv[1],"--mode") && number(argv[2],5,&mode)) { }
  else if (argc==3 && !strcmp(argv[1],"--watch") && number(argv[2],60,&watch) && watch>0) { }
  else { fprintf(stderr,"usage: proxctl [--status | --mode 0..5 | --watch 1..60(seconds)]\n"); return 2; }
- io_service_t service=IOServiceGetMatchingService(MACH_PORT_NULL,IOServiceMatching("X9Proximity"));
- if (!service) { fprintf(stderr,"X9Proximity absent (native is board-default; x9_prox=0 disables, 2 selects diagnostic, transport fault also unpublishes)\n"); return 1; }
+ io_service_t service=IOServiceGetMatchingService(MACH_PORT_NULL,IOServiceMatching("PLJ110Proximity"));
+ if (!service) { fprintf(stderr,"PLJ110Proximity absent (native is board-default; plj110_prox=0 disables, 2 selects diagnostic, transport fault also unpublishes)\n"); return 1; }
  int result=0;
  if (mode>=0) {
   if (geteuid()) {

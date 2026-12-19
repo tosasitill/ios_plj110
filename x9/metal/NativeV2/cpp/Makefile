@@ -3,7 +3,7 @@
 # Links against the static archives of a Mesa meson build dir (see README.md).
 
 MESA_SRC   ?= /root/ref/mesa
-MESA_BUILD ?= $(MESA_SRC)/build-x9
+MESA_BUILD ?= $(MESA_SRC)/build-plj110
 BUILD      ?= build
 
 CXX      ?= g++
@@ -55,17 +55,17 @@ LIB_SRCS := \
   air-to-nir/src/mali_target.cpp \
   air-to-nir/src/pan_pipeline.cpp \
   air-to-nir/src/air_to_nir_cabi.cpp \
-  air-to-nir/src/x9nm_cache.cpp \
-  air-to-nir/src/x9nm_meta.cpp \
-  air-to-nir/src/x9nm_compiler.cpp
+  air-to-nir/src/plj110nm_cache.cpp \
+  air-to-nir/src/plj110nm_meta.cpp \
+  air-to-nir/src/plj110nm_compiler.cpp
 
 LIB_C_SRCS := air-to-nir/src/mali_nir_passes.c air-to-nir/src/mali_meta.c
 
 LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS)) $(patsubst %.c,$(BUILD)/%.o,$(LIB_C_SRCS))
-LIB      := $(BUILD)/libx9nm_compiler.a
+LIB      := $(BUILD)/libplj110nm_compiler.a
 
-TESTS := $(BUILD)/test_x9nm_unit $(BUILD)/test_x9nm_cache $(BUILD)/test_x9nm_capi $(BUILD)/test_imageblock_scratch
-TOOLS := $(BUILD)/x9nm_compile $(BUILD)/x9nm_seedpack
+TESTS := $(BUILD)/test_plj110nm_unit $(BUILD)/test_plj110nm_cache $(BUILD)/test_plj110nm_capi $(BUILD)/test_imageblock_scratch
+TOOLS := $(BUILD)/plj110nm_compile $(BUILD)/plj110nm_seedpack
 
 all: $(LIB) $(TESTS) $(TOOLS)
 
@@ -83,17 +83,17 @@ $(LIB): $(LIB_OBJS)
 
 LINK = $(CXX) $(CXXSTD) $(OPT) -o $@ $^ -Wl,--start-group $(MESA_LIBS) -Wl,--end-group $(SYS_LIBS)
 
-$(BUILD)/test_x9nm_unit: $(BUILD)/tests/test_x9nm_unit.o $(LIB)
+$(BUILD)/test_plj110nm_unit: $(BUILD)/tests/test_plj110nm_unit.o $(LIB)
 	$(LINK)
-$(BUILD)/test_x9nm_cache: $(BUILD)/tests/test_x9nm_cache.o $(LIB)
+$(BUILD)/test_plj110nm_cache: $(BUILD)/tests/test_plj110nm_cache.o $(LIB)
 	$(LINK)
-$(BUILD)/test_x9nm_capi: $(BUILD)/tests/test_x9nm_capi.o $(LIB)
+$(BUILD)/test_plj110nm_capi: $(BUILD)/tests/test_plj110nm_capi.o $(LIB)
 	$(LINK)
 $(BUILD)/test_imageblock_scratch: $(BUILD)/tests/test_imageblock_scratch.o $(LIB)
 	$(LINK)
-$(BUILD)/x9nm_seedpack: $(BUILD)/tools/x9nm_seedpack.o $(LIB)
+$(BUILD)/plj110nm_seedpack: $(BUILD)/tools/plj110nm_seedpack.o $(LIB)
 	$(LINK)
-$(BUILD)/x9nm_compile: $(BUILD)/tools/x9nm_compile.o $(LIB)
+$(BUILD)/plj110nm_compile: $(BUILD)/tools/plj110nm_compile.o $(LIB)
 	$(LINK)
 
 $(BUILD)/smoke: $(BUILD)/tests/smoke.o $(LIB)

@@ -5,8 +5,8 @@
  * union inf has two arrays of three 16-byte descriptors and occupies 112B. */
 #include "fdt.h"
 #include "plog.h"
-#include "../kernel/src/bsd/dev/x9_gps_handoff.h"
-_Static_assert(sizeof(struct x9_gps_handoff)==X9_GPS_HANDOFF_BYTES,"GPS handoff ABI");
+#include "../kernel/src/bsd/dev/plj110_gps_handoff.h"
+_Static_assert(sizeof(struct plj110_gps_handoff)==PLJ110_GPS_HANDOFF_BYTES,"GPS handoff ABI");
 static uint32_t be(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint32_t le(const uint8_t *p)
@@ -165,10 +165,10 @@ static int smpu_topology(uintptr_t dt)
 }
 static int gps_refuse(const char *reason)
 {
- plog_str("X9 GPS FDT: mismatch: ");plog_str(reason);plog_str("\n");
+ plog_str("PLJ110 GPS FDT: mismatch: ");plog_str(reason);plog_str("\n");
  return 0;
 }
-static int qualify(uintptr_t dt,struct x9_gps_handoff *h)
+static int qualify(uintptr_t dt,struct plj110_gps_handoff *h)
 {
  const char *cfg="/connsys-emi-config",*consys="/soc/consys@40000000";
  const char paths[][32]={"","/soc","/reserved-memory"};
@@ -216,13 +216,13 @@ static int qualify(uintptr_t dt,struct x9_gps_handoff *h)
  /* v062 gps_dl_bus_read resolves the CCIF bus address within conn_gps_base. */
  if(!named_reg(dt,"/soc/gps@40c00000","conn_gps_base",0x40000000,0x100000))return gps_refuse("CCIF register");
  h->mcu_bus_base=0x70000000;h->ccif_base=0x4003d000;h->ccif_size=0x100;
- h->version=1;h->flags=X9_GPS_LAYOUT_VERIFIED;
- if(power_topology(dt))h->flags|=X9_GPS_POWER_LAYOUT_VERIFIED;
- if(pos_topology(dt,0))h->flags|=X9_GPS_POS_LAYOUT_VERIFIED;
- if(pos_topology(dt,1))h->flags|=X9_GPS_RF_LAYOUT_VERIFIED;
- if(pos_topology(dt,2))h->flags|=X9_GPS_LP_LAYOUT_VERIFIED;
- if(clock_topology(dt))h->flags|=X9_GPS_CLOCK_LAYOUT_VERIFIED;
- if(smpu_topology(dt))h->flags|=X9_GPS_SMPU_LAYOUT_VERIFIED;
+ h->version=1;h->flags=PLJ110_GPS_LAYOUT_VERIFIED;
+ if(power_topology(dt))h->flags|=PLJ110_GPS_POWER_LAYOUT_VERIFIED;
+ if(pos_topology(dt,0))h->flags|=PLJ110_GPS_POS_LAYOUT_VERIFIED;
+ if(pos_topology(dt,1))h->flags|=PLJ110_GPS_RF_LAYOUT_VERIFIED;
+ if(pos_topology(dt,2))h->flags|=PLJ110_GPS_LP_LAYOUT_VERIFIED;
+ if(clock_topology(dt))h->flags|=PLJ110_GPS_CLOCK_LAYOUT_VERIFIED;
+ if(smpu_topology(dt))h->flags|=PLJ110_GPS_SMPU_LAYOUT_VERIFIED;
  return 1;
 }
 struct walk {uint8_t *p;size_t size,at,found;unsigned nodes,matches;};
@@ -238,7 +238,7 @@ static int node(struct walk *w,unsigned depth)
   size_t padded=((size_t)n+3)&~(size_t)3;
   if(padded>w->size-w->at)return 0;
   if(eq(key,32,"name"))chosen=depth==1&&eq(w->p+w->at,n,"chosen");
-  if(eq(key,32,"x9-gps-handoff")){if(n!=X9_GPS_HANDOFF_BYTES)return 0;candidate=w->at;found++;}
+  if(eq(key,32,"plj110-gps-handoff")){if(n!=PLJ110_GPS_HANDOFF_BYTES)return 0;candidate=w->at;found++;}
   w->at+=padded;
  }
  if(chosen&&found){w->found=candidate;w->matches+=found;}
@@ -249,25 +249,25 @@ int fdt_gps_patch_adt(uintptr_t dt,void *adt,size_t size)
 {
  struct walk w={(uint8_t *)adt,size,0,0,0,0};
  if(!node(&w,0)||w.at!=size||w.matches!=1)return -1;
- uint8_t *dst=w.p+w.found;for(unsigned i=0;i<X9_GPS_HANDOFF_BYTES;i++)dst[i]=0;
- struct x9_gps_handoff h={0};
+ uint8_t *dst=w.p+w.found;for(unsigned i=0;i<PLJ110_GPS_HANDOFF_BYTES;i++)dst[i]=0;
+ struct plj110_gps_handoff h={0};
  if(fdt_collect(&gps_tree,dt,gps_paths,GPS_PATH_COUNT,0)!=FDT_PROPERTY_PRESENT){
-  plog_str("X9 GPS FDT: collection failed; no hardware grant\n");return 0;
+  plog_str("PLJ110 GPS FDT: collection failed; no hardware grant\n");return 0;
  }
- if(!qualify(dt,&h)){plog_str("X9 GPS FDT: consys/HIF contract refused; no GNSS hardware access\n");return 0;}
- const uint8_t *src=(const uint8_t *)&h;for(unsigned i=0;i<X9_GPS_HANDOFF_BYTES;i++)dst[i]=src[i];
- plog_str("X9 GPS FDT: soc721a consys EMI / HIF +0x70 qualified; MCU not yet owned/ready\n");
- if(h.flags&X9_GPS_POWER_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: SID3 LNC0_8 / PMIF-P / CONN clock topology qualified; not a power lease\n");
- if(h.flags&X9_GPS_POS_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: D-die CFG/bus/SYSRAM tuples qualified; not SRAM/DMA ownership\n");
- if(h.flags&X9_GPS_RF_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: WT_SLP/AFE tuples qualified; not RF/clock ownership\n");
- if(h.flags&X9_GPS_LP_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: low-power/RC tuples qualified; not a TOP wake or exclusive lease\n");
- if(h.flags&X9_GPS_CLOCK_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: CKSYS_TOP/HWV clock topology qualified; not a PLL or clock lease\n");
- if(h.flags&X9_GPS_SMPU_LAYOUT_VERIFIED)
-  plog_str("X9 GPS FDT: NSMPU SR63/AID256 geometry and LK region assignments qualified; not live permissions\n");
+ if(!qualify(dt,&h)){plog_str("PLJ110 GPS FDT: consys/HIF contract refused; no GNSS hardware access\n");return 0;}
+ const uint8_t *src=(const uint8_t *)&h;for(unsigned i=0;i<PLJ110_GPS_HANDOFF_BYTES;i++)dst[i]=src[i];
+ plog_str("PLJ110 GPS FDT: soc721a consys EMI / HIF +0x70 qualified; MCU not yet owned/ready\n");
+ if(h.flags&PLJ110_GPS_POWER_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: SID3 LNC0_8 / PMIF-P / CONN clock topology qualified; not a power lease\n");
+ if(h.flags&PLJ110_GPS_POS_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: D-die CFG/bus/SYSRAM tuples qualified; not SRAM/DMA ownership\n");
+ if(h.flags&PLJ110_GPS_RF_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: WT_SLP/AFE tuples qualified; not RF/clock ownership\n");
+ if(h.flags&PLJ110_GPS_LP_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: low-power/RC tuples qualified; not a TOP wake or exclusive lease\n");
+ if(h.flags&PLJ110_GPS_CLOCK_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: CKSYS_TOP/HWV clock topology qualified; not a PLL or clock lease\n");
+ if(h.flags&PLJ110_GPS_SMPU_LAYOUT_VERIFIED)
+  plog_str("PLJ110 GPS FDT: NSMPU SR63/AID256 geometry and LK region assignments qualified; not live permissions\n");
  return 1;
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Ask X9 iOS to reboot into MT6993 fastboot over the local USB log device."""
+"""Ask PLJ110 iOS to reboot into MT6993 fastboot over the local USB log device."""
 import argparse
 import ctypes as C
 import subprocess
@@ -15,8 +15,8 @@ LIB = "/opt/homebrew/lib/libusb-1.0.dylib"
 
 def open_configured_device(identities):
     """Open the first configured identity. Like usb_log.py --apple-mux, accept
-    the Apple usbmux profile (x9_usb=3) and the default X9 log profile; current
-    build.py candidates do not pass x9_usb=3 and enumerate as 1209:0001."""
+    the Apple usbmux profile (plj110_usb=3) and the default PLJ110 log profile; current
+    build.py candidates do not pass plj110_usb=3 and enumerate as 1209:0001."""
     u = C.CDLL(LIB)
     ctx = C.c_void_p()
     u.libusb_init.argtypes = [C.POINTER(C.c_void_p)]
@@ -39,14 +39,14 @@ def open_configured_device(identities):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         for identity in identities:
-            verify_x9 = identity == APPLE_MUX_USB
+            verify_plj110 = identity == APPLE_MUX_USB
             handle = u.libusb_open_device_with_vid_pid(ctx, *identity)
             if not handle:
                 continue
             config = C.c_int()
             if u.libusb_get_configuration(handle, C.byref(config)) == 0 and config.value:
-                if not verify_x9:
-                    print(f"USB: X9 log profile {identity[0]:04x}:{identity[1]:04x}")
+                if not verify_plj110:
+                    print(f"USB: PLJ110 log profile {identity[0]:04x}:{identity[1]:04x}")
                     return u, ctx, handle
                 frame = (C.c_ubyte * SIZE)()
                 size = u.libusb_control_transfer(handle, 0xc0, REQ, 0xffff,
@@ -57,13 +57,13 @@ def open_configured_device(identities):
                     except ValueError:
                         pass
                     else:
-                        print("USB: X9 log protocol verified on Apple mux profile")
+                        print("USB: PLJ110 log protocol verified on Apple mux profile")
                         return u, ctx, handle
             u.libusb_close(handle)
         time.sleep(0.25)
     u.libusb_exit(ctx)
     names = " or ".join(f"{vid:04x}:{pid:04x}" for vid, pid in identities)
-    raise RuntimeError(f"configured X9 {names} absent for 60s")
+    raise RuntimeError(f"configured PLJ110 {names} absent for 60s")
 
 
 def fastboot_ready():
@@ -76,7 +76,7 @@ def fastboot_ready():
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--apple-mux", action="store_true",
-                        help="also accept 05ac:12a8 (x9_usb=3) after verifying its X9 log endpoint")
+                        help="also accept 05ac:12a8 (plj110_usb=3) after verifying its PLJ110 log endpoint")
     args = parser.parse_args()
     identities = (APPLE_MUX_USB, SHIM_USB) if args.apple_mux else (SHIM_USB,)
     u, ctx, handle = open_configured_device(identities)

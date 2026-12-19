@@ -1,6 +1,6 @@
 /* Synthetic control page and a re-entering HAL host. No Initialize, StartIO,
  * matching service, physical clock, default-route selection or audio IO. */
-#include "X9AudioPlugIn.c"
+#include "PLJ110AudioPlugIn.c"
 #include <assert.h>
 
 static unsigned notices, expected;
@@ -115,20 +115,20 @@ static void tick(unsigned ready, unsigned count)
     expected = ready;
     refreshControlState(NULL);
     assert(notices == count); check();
-    if (ready && gControl->state == X9AudioGuardedAP) return;
+    if (ready && gControl->state == PLJ110AudioGuardedAP) return;
     check_no_unverified_protection();
 }
 
-static void check_speaker_mix(X9AudioControl *page)
+static void check_speaker_mix(PLJ110AudioControl *page)
 {
-    static int16_t output[X9_AUDIO_RING * X9_AUDIO_CHANNELS];
-    X9AudioProducer producer = {0};
+    static int16_t output[PLJ110_AUDIO_RING * PLJ110_AUDIO_CHANNELS];
+    PLJ110AudioProducer producer = {0};
     const AudioObjectPropertyAddress db = {kAudioLevelControlPropertyDecibelValue,
         kAudioObjectPropertyScopeGlobal, 0};
     Float32 unity = 0;
     assert(!setProperty(kVolume, &db, sizeof(unity), &unity));
     assert(gain() == 1.0f);
-    page->state = X9AudioGuardedAP | X9AudioRunning;
+    page->state = PLJ110AudioGuardedAP | PLJ110AudioRunning;
     page->lead_frames = 3840;
     gActiveTicks = page->ticks_per_frame_q32;
     gActiveAnchor = page->out_anchor_host = 15000000000ULL;
@@ -138,7 +138,7 @@ static void check_speaker_mix(X9AudioControl *page)
     gIoUsers = 1; gControl = page; gProducer = &producer; gOut = output;
     AudioServerPlugInIOCycleInfo cycle = {0};
     cycle.mOutputTime.mFlags = kAudioTimeStampSampleTimeValid;
-    cycle.mOutputTime.mSampleTime = page->lead_frames + 2 * X9_AUDIO_PERIOD;
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 2 * PLJ110_AUDIO_PERIOD;
     Float32 stereo[512] = {0.5f, -0.5f};
     assert(!DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
                           256,&cycle,stereo,NULL));
@@ -150,31 +150,31 @@ static void check_speaker_mix(X9AudioControl *page)
 
 int main(void)
 {
-    X9AudioControl page = {
-        .magic=X9_AUDIO_MAGIC, .version=X9_AUDIO_VERSION,
-        .rate=X9_AUDIO_RATE, .channels=X9_AUDIO_CHANNELS,
-        .period_frames=X9_AUDIO_PERIOD, .ring_frames=X9_AUDIO_RING,
-        .ticks_per_frame_q32=(1000000000ULL<<32)/X9_AUDIO_RATE,
-        .lead_frames=X9_AUDIO_PREFILL_MIN,
+    PLJ110AudioControl page = {
+        .magic=PLJ110_AUDIO_MAGIC, .version=PLJ110_AUDIO_VERSION,
+        .rate=PLJ110_AUDIO_RATE, .channels=PLJ110_AUDIO_CHANNELS,
+        .period_frames=PLJ110_AUDIO_PERIOD, .ring_frames=PLJ110_AUDIO_RING,
+        .ticks_per_frame_q32=(1000000000ULL<<32)/PLJ110_AUDIO_RATE,
+        .lead_frames=PLJ110_AUDIO_PREFILL_MIN,
     };
     const AudioServerPlugInHostInterface host = {.PropertiesChanged=changed};
-    driver = X9Audio_Create(NULL,kAudioServerPlugInTypeUUID);
+    driver = PLJ110Audio_Create(NULL,kAudioServerPlugInTypeUUID);
     assert(driver && *driver);
     check_hawking_input();
     check_no_unverified_protection();
     gHost = &host; gControl = &page;
     tick(0,0); /* r93 initial ready=0, lead=960 */
-    page.state=X9AudioReady; tick(1,1); /* r93 ready=1, io=0 */
+    page.state=PLJ110AudioReady; tick(1,1); /* r93 ready=1, io=0 */
     tick(1,1);
-    page.seq=1; page.state=X9AudioFault; tick(1,1); /* busy writer */
+    page.seq=1; page.state=PLJ110AudioFault; tick(1,1); /* busy writer */
     page.seq=2; tick(0,2);
-    page.state=X9AudioReady; page.blockers=X9AudioNeedRoute; tick(0,2);
+    page.state=PLJ110AudioReady; page.blockers=PLJ110AudioNeedRoute; tick(0,2);
     page.blockers=0; tick(1,3);
     page.error=1; tick(0,4);
     page.error=0; gStopFailed=1; tick(0,4);
-    gStopFailed=0; page.state=X9AudioGuardedAP; tick(1,5);
+    gStopFailed=0; page.state=PLJ110AudioGuardedAP; tick(1,5);
     assert(get(kDevice,'spac',2)==1);
-    page.state|=X9AudioReady; tick(0,6);
+    page.state|=PLJ110AudioReady; tick(0,6);
     check_no_unverified_protection();
     gControl=NULL; gHost=NULL;
     check_speaker_mix(&page);

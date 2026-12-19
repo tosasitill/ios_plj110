@@ -11,7 +11,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 LOCAL = ROOT / '.local'
-WORK = LOCAL / 'x9/work/x9-metal-render'
+WORK = LOCAL / 'x9/work/plj110-metal-render'
 
 
 def connect(link, target):
@@ -54,12 +54,12 @@ def main():
     if not a.ios27:
         required.append(LOCAL / 'apple/ios16-20H392')
     else:
-        # Pinned iOS 27 inputs used by x9/build/plj-boot.sh. The two x9/out trees
+        # Pinned iOS 27 inputs used by x9/build/plj110-boot.sh. The two x9/out trees
         # are prepared once; never delete them in an x9/out cleanup.
-        required += [ROOT / 'x9/out/ios27-xnu-ram-r1/UniXNU', ROOT / 'x9/out/ios27-xnu-kext-r1/XnuPrelink']
+        required += [ROOT / 'x9/out/ios27-xnu-ram-r2/UniXNU', ROOT / 'x9/out/ios27-xnu-kext-r1/XnuPrelink']
         required += [LOCAL / 'x9/ios27/baseband' / name for name in
                      ('Mav17-external.pack', 'baseband-firmware.json', 'baseband_firmware.h')]
-        required.append(LOCAL / 'x9/ios27/generated/x9_baseband_mav24.inc')
+        required.append(LOCAL / 'x9/ios27/generated/plj110_baseband_mav24.inc')
     required += [LOCAL / 'x9/bluetooth/android-mt6653' / name for name in
                  ('libbluetooth_mtk.so', 'btinit.bin', 'properties.txt', 'BT_FW.cfg')]
     missing = [str(p.relative_to(ROOT)) for p in required if not p.exists()]
@@ -68,9 +68,9 @@ def main():
     # A feature worktree shares main's fixed .local; do not retarget shared
     # plugin links to a temporary worktree, or report main's links as stale.
     maintained = LOCAL.resolve().parent if LOCAL.is_symlink() else ROOT
-    links = [(LOCAL / 'x9/MaliMetal/X9/General', maintained / 'x9/metal/General')]
+    links = [(LOCAL / 'x9/MaliMetal/PLJ110/General', maintained / 'x9/metal/General')]
     links += [(WORK / p.name, p) for p in (maintained / 'x9/build/scripts').glob('*.py')
-              if "'.local/x9/work/x9-metal-render'" in p.read_text()]
+              if "'.local/x9/work/plj110-metal-render'" in p.read_text()]
     # Scripts moved out of build/scripts (or deleted) leave dangling links.
     stale = [p for p in WORK.glob('*.py') if p.is_symlink() and not p.exists()
              and (maintained / 'x9/build/scripts') in (p.parent / os.readlink(p)).resolve().parents]

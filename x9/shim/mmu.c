@@ -1,4 +1,4 @@
-/* Identity-mapped 1:1 MMU + D-cache for the X9 shim (4 KiB granule, 39-bit VA).
+/* Identity-mapped 1:1 MMU + D-cache for the PLJ110 shim (4 KiB granule, 39-bit VA).
  * Device-nGnRnE for 0..2 GiB MMIO, Normal Write-Back for DRAM, and Normal
  * Non-Cacheable (Write-Combining) for the LK framebuffer window. */
 #include <stdint.h>

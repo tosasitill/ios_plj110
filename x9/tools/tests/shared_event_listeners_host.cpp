@@ -42,34 +42,34 @@ struct IOUserClient : OSObject {
 };
 constexpr unsigned kIOUserNotifyOptionCanDrop=1;
 struct IOExternalMethodArguments { uint64_t asyncWakePort; io_user_reference_t *asyncReference; uint32_t asyncReferenceCount; };
-class SweetEventListener : public OSObject {
+class PLJ110EventListener : public OSObject {
 public:
  OSAsyncReference64 ref{}; IOLock *sendLock=nullptr; bool ownsRight=false, canceled=false; io_user_reference_t key=0;
  bool initReference(IOExternalMethodArguments *args); void free() override;
 };
 class IOSurfaceRootUserClient : public IOUserClient {
- IOLock *fLock=IOLockAlloc(); SweetEventListener *fEventListeners[64]{}; bool fEventListenersClosed=false;
+ IOLock *fLock=IOLockAlloc(); PLJ110EventListener *fEventListeners[64]{}; bool fEventListenersClosed=false;
 public:
  ~IOSurfaceRootUserClient() { eventListenersClose(); IOLockFree(fLock); }
  IOReturn eventListenerAdd(IOExternalMethodArguments *args);
  IOReturn eventListenerRemove(io_user_reference_t key);
- SweetEventListener *eventListenerCopy(io_user_reference_t key);
- static IOReturn eventListenerDeliver(SweetEventListener *, io_user_reference_t, io_user_reference_t, uint64_t);
+ PLJ110EventListener *eventListenerCopy(io_user_reference_t key);
+ static IOReturn eventListenerDeliver(PLJ110EventListener *, io_user_reference_t, io_user_reference_t, uint64_t);
  void eventListenersClose();
 };
-static void sweet_event_cancel_listener(SweetEventListener *listener) {
+static void plj110_event_cancel_listener(PLJ110EventListener *listener) {
  IOLockLock(listener->sendLock);
  listener->canceled=true;
  IOLockUnlock(listener->sendLock);
 }
-#include "../../kernel/src/iokit/Kernel/arm/SweetSurfaceEventListeners.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SurfaceEventListeners.inc"
 int main() {
  IOSurfaceRootUserClient client;
  uint64_t ref[8]={0x1234,0x89,0x456}; IOExternalMethodArguments a{0x1234,ref,3};
  assert(client.eventListenerAdd(nullptr)==kIOReturnBadArgument && releases==0);
  assert(client.eventListenerAdd(&a)==0);
  assert(client.eventListenerAdd(&a)==kIOReturnBadArgument && releases==0);
- SweetEventListener *hold=client.eventListenerCopy(0x456); assert(hold);
+ PLJ110EventListener *hold=client.eventListenerCopy(0x456); assert(hold);
  assert(client.eventListenerDeliver(hold,0x100,0x200,0x123456789abcdef0ULL)==0);
  assert(sends==1 && sentport==0x1234 && sent[0]==0x100 && sent[1]==0x200 && sent[2]==0x123456789abcdef0ULL && sent[3]==0x12345678);
  assert(client.eventListenerDeliver(hold,0,0,0)==kIOReturnBadArgument && sends==1);

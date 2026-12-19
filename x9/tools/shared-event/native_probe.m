@@ -49,7 +49,7 @@ static int probe(void)
 	REQUIRE([event signaledValue] == 0 && [imported signaledValue] == 0, "initial-counter");
 	REQUIRE(![imported waitUntilSignaledValue:1 timeoutMS:0], "unreached-zero-timeout");
 
-	dispatch_queue_t callbacks = dispatch_queue_create("x9.shared-event.probe", DISPATCH_QUEUE_SERIAL);
+	dispatch_queue_t callbacks = dispatch_queue_create("plj110.shared-event.probe", DISPATCH_QUEUE_SERIAL);
 	dispatch_queue_set_specific(callbacks, &queueKey, &queueKey, NULL);
 	id listener = [(id<ProbeListener>)[listenerClass alloc] initWithDispatchQueue:callbacks];
 	REQUIRE(listener, "listener-init");
@@ -84,7 +84,7 @@ static int probe(void)
 	REQUIRE([event signaledValue] == target && [imported signaledValue] == target, "monotonic-counter");
 	REQUIRE(dispatch_semaphore_wait(notified, deadline(50)) != 0, "no-duplicate-callback");
 
-	// Make and drop more than the X9 simultaneous live-object cap in one
+	// Make and drop more than the PLJ110 simultaneous live-object cap in one
 	// connection. Allow Mach no-senders to run; do not conflate reuse with peak.
 	for (unsigned i = 0; i < 160; ++i) {
 		bool issued = false;

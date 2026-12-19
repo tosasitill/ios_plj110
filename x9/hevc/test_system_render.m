@@ -25,8 +25,8 @@ int main(void)
         id<MTLTexture> texture = target(device,64), wrong = target(device,32);
         assert(texture && wrong);
         __block unsigned observed=0, withdrawn=0;
-        X9SystemRenderer *renderer = [[X9SystemRenderer alloc] initWithDevice:device
-            publisher:^(const X9RenderedTexture *r) {
+        PLJ110SystemRenderer *renderer = [[PLJ110SystemRenderer alloc] initWithDevice:device
+            publisher:^(const PLJ110RenderedTexture *r) {
                 if (!r) { ++withdrawn; return; }
                 assert(r->sourceFormat == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange);
                 assert(r->targetFormat == MTLPixelFormatBGRA8Unorm && r->width == 64 && r->height == 32);

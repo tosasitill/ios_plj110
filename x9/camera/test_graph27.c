@@ -9,7 +9,7 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include "test_frame_header.h"
-#include "../kernel/src/bsd/dev/x9_torch.h"
+#include "../kernel/src/bsd/dev/plj110_torch.h"
 #include "test_camera_transport.h"
 
 static ssize_t graph_write(int fd, const void *buf, size_t n)
@@ -42,16 +42,16 @@ static ssize_t graph_read(int fd, void *buf, size_t n)
     return test_read(fd,buf,n);
 }
 
-#define X9_D93_GRAPH 1
+#define PLJ110_D93_GRAPH 1
 #define open test_open
 #define close test_close
 #define ioctl test_ioctl
 #define read graph_read
 #define write graph_write
 #include "camera_status.h"
-#define x9_camera_kernel_say(text) ((void)(text)) // no kernel logging in the fixture
+#define plj110_camera_kernel_say(text) ((void)(text)) // no kernel logging in the fixture
 #include "camera_device.c"
-#undef x9_camera_kernel_say
+#undef plj110_camera_kernel_say
 #undef open
 #undef close
 #undef ioctl
@@ -340,16 +340,16 @@ CMSampleBufferRef test_graph27(void)
     cmcapture_profile_d421 = false;
     CMBaseObjectRef dev = NULL;
     source.statusError = EACCES;
-    assert(x9_camera_device_create(NULL,NULL,&dev) == ERR_NOT_AVAILABLE && !dev);
+    assert(plj110_camera_device_create(NULL,NULL,&dev) == ERR_NOT_AVAILABLE && !dev);
     source.statusError = 0;
-    assert(!x9_camera_device_create(NULL,NULL,&dev) && dev);
+    assert(!plj110_camera_device_create(NULL,NULL,&dev) && dev);
     CFArrayRef streams = NULL;
     assert(!device_copy_property(dev,CFSTR("StreamArray"),NULL,&streams));
     assert(CFArrayGetCount(streams)==2);
     CMBaseObjectRef back = (CMBaseObjectRef)CFArrayGetValueAtIndex(streams,0);
     CMBaseObjectRef front = (CMBaseObjectRef)CFArrayGetValueAtIndex(streams,1);
-    assert(stream_of(back)->camera->sensor == X9_CAMERA_BACK);
-    assert(stream_of(front)->camera->sensor == X9_CAMERA_FRONT);
+    assert(stream_of(back)->camera->sensor == PLJ110_CAMERA_BACK);
+    assert(stream_of(front)->camera->sensor == PLJ110_CAMERA_FRONT);
     assert(check_formats(front) == 3264 && check_formats(back) == 4096);
     assert(device_request_streams(dev,streams,NULL) == ERR_UNSUPPORTED);
     for (int i=0;i<2;i++) {

@@ -143,8 +143,8 @@ LEXT(reset_vector)
 	adrp	x19, EXT(ResetHandlerData)@page			// Get address of the reset handler data
 	add		x19, x19, EXT(ResetHandlerData)@pageoff
 	mrs		x15, MPIDR_EL1						// Load MPIDR to get CPU number
-#if HAS_CLUSTER || defined(SWEET)
-	and		x0, x15, #0xFFFF					// Full Aff1:Aff0 (SWEET: core in Aff1)
+#if HAS_CLUSTER || defined(PLJ110)
+	and		x0, x15, #0xFFFF					// Full Aff1:Aff0 (PLJ110: core in Aff1)
 #else
 	and		x0, x15, #0xFF						// CPU number is in MPIDR Affinity Level 0
 #endif
@@ -279,15 +279,15 @@ LEXT(LowExceptionVectorBase)
 LEXT(bootstrap_instructions)
 
 #endif /* defined(KERNEL_INTEGRITY_KTRR) || defined(KERNEL_INTEGRITY_CTRR) */
-#if defined(SWEET)
+#if defined(PLJ110)
 /* PSCI CPU_ON entry (physical): x0=context_id, no stack, MMU/caches off.
  * Keep this separate from __start (which requires x0=boot_args PA).
  * Firmware may return at EL1 or EL2; check before accessing EL1 state.
  * The EL2 path assumes no resident hypervisor and CNTVOFF_EL2=0 on boot.
  */
 	.align 2
-	.globl EXT(sweet_secondary_entry)
-LEXT(sweet_secondary_entry)
+	.globl EXT(plj110_legacy_secondary_entry)
+LEXT(plj110_legacy_secondary_entry)
 	msr		DAIFSet, #0xf
 	mrs		x1, CurrentEL
 	cmp		x1, #0x4
@@ -328,17 +328,17 @@ Lsweet_secondary_el1:
 	msr		SPSel, #1
 	b		EXT(LowResetVectorBase)
 
-/* X9 secondary entry. Preserve the proven EL2 -> EL1 order from x9/shim/start.S.
+/* PLJ110 secondary entry. Preserve the proven EL2 -> EL1 order from x9/shim/start.S.
  * x0 is PSCI context, deliberately unused; the MPIDR selects cpu_data. */
 	.align 2
-	.globl EXT(sweet_x9_secondary_entry)
-LEXT(sweet_x9_secondary_entry)
+	.globl EXT(plj110_secondary_entry)
+LEXT(plj110_secondary_entry)
 	msr		DAIFSet, #0xf
 	mrs		x1, CurrentEL
 	cmp		x1, #0x4
-	b.eq	Lsweet_x9_secondary_el1
+	b.eq	Lsweet_plj110_secondary_el1
 	cmp		x1, #0x8
-	b.ne	Lsweet_x9_secondary_bad_el
+	b.ne	Lsweet_plj110_secondary_bad_el
 	/* Under VHE, VBAR_EL2 aliases the EL1&0 vector base until E2H is clear. */
 	mov		x1, #(1 << 31)
 	msr		HCR_EL2, x1
@@ -350,14 +350,14 @@ LEXT(sweet_x9_secondary_entry)
 	/* Clear FEAT_FGT traps only if the feature is implemented. */
 	mrs		x1, ID_AA64MMFR0_EL1
 	ubfx	x2, x1, #56, #4
-	cbz		x2, Lsweet_x9_secondary_no_fgt
+	cbz		x2, Lsweet_plj110_secondary_no_fgt
 	.arch armv8.6-a
 	msr		HFGITR_EL2, xzr
 	msr		HFGRTR_EL2, xzr
 	msr		HFGWTR_EL2, xzr
 	.arch armv8-a
 	isb
-Lsweet_x9_secondary_no_fgt:
+Lsweet_plj110_secondary_no_fgt:
 	msr		VTTBR_EL2, xzr
 	msr		CPTR_EL2, xzr
 	msr		MDCR_EL2, xzr
@@ -372,27 +372,27 @@ Lsweet_x9_secondary_no_fgt:
 	msr		VMPIDR_EL2, x1
 	mrs		x1, ID_AA64PFR0_EL1
 	ubfx	x2, x1, #24, #4
-	cbz		x2, Lsweet_x9_secondary_no_gic
+	cbz		x2, Lsweet_plj110_secondary_no_gic
 	mrs		x1, ICC_SRE_EL2
 	orr		x1, x1, #1
 	orr		x1, x1, #8
 	msr		ICC_SRE_EL2, x1
 	isb
 	msr		ICH_HCR_EL2, xzr
-Lsweet_x9_secondary_no_gic:
-	adrp	x1, Lsweet_x9_secondary_el1@page
-	add		x1, x1, Lsweet_x9_secondary_el1@pageoff
+Lsweet_plj110_secondary_no_gic:
+	adrp	x1, Lsweet_plj110_secondary_el1@page
+	add		x1, x1, Lsweet_plj110_secondary_el1@pageoff
 	msr		ELR_EL2, x1
 	mov		x1, #0x3c5
 	msr		SPSR_EL2, x1
 	isb
 	eret
-Lsweet_x9_secondary_bad_el:
+Lsweet_plj110_secondary_bad_el:
 	b		.
-Lsweet_x9_secondary_el1:
+Lsweet_plj110_secondary_el1:
 	msr		SPSel, #1
 	b		EXT(LowResetVectorBase)
-#endif /* SWEET */
+#endif /* PLJ110 */
 
 	.align 2
 	.globl EXT(resume_idle_cpu)
@@ -724,15 +724,15 @@ Lkernelcache_base_found:
 	lsr		x5,  x24, #(ARM_TT_L2_SHIFT)
 	create_bootstrap_mapping x14, x15, x5, x3, x2, x9, x10, x11, x12, x13
 
-#if defined(SWEET)
+#if defined(PLJ110)
 	/*
 	 * Boot video only: patch an empty slot in the existing first V=P L2
 	 * table. Both supported boards use L1 index 0 (16K pages: 64GB).
 	 * Never write physical pixels or map a guessed pstore block here.
 	 * Device attributes prevent speculation into adjacent carve-outs;
-	 * sweet_early_init validates that the first frame fits this block.
+	 * plj110_early_init validates that the first frame fits this block.
 	 */
-#define SWEET_EARLY_BLOCK_TTE (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
+#define PLJ110_EARLY_BLOCK_TTE (ARM_TTE_TYPE_BLOCK | ARM_TTE_VALID | ARM_TTE_BLOCK_SH(SH_OUTER_MEMORY) | ARM_TTE_BLOCK_ATTRINDX(CACHE_ATTRINDX_DISABLE) | ARM_TTE_BLOCK_AF | ARM_TTE_BLOCK_PNX | ARM_TTE_BLOCK_NX)
 	ldr		x10, [x20, #40]				// boot_args.Video.v_baseAddr
 	cbz		x10, Lsweet_fb_mapping_done
 	lsr		x11, x10, #36
@@ -748,7 +748,7 @@ Lkernelcache_base_found:
 	lsr		x12, x12, #(ARM_TT_L2_SHIFT)
 	ldr		x11, [x13, x12, lsl #TTE_SHIFT]
 	cbnz	x11, Lsweet_fb_mapping_done		// do not replace a RAM mapping
-	MOV64	x11, SWEET_EARLY_BLOCK_TTE
+	MOV64	x11, PLJ110_EARLY_BLOCK_TTE
 	orr		x11, x11, x10
 	str		x11, [x13, x12, lsl #TTE_SHIFT]
 Lsweet_fb_mapping_done:
@@ -852,7 +852,7 @@ common_start:
 	ic		iallu
 #endif
 
-#if defined(SWEET)
+#if defined(PLJ110)
 	/* Complete local TLB/I-cache invalidation before enabling the MMU. */
 	dsb		sy
 	isb
@@ -896,11 +896,11 @@ common_start:
 	MSR_SCTLR_EL1_X0
 	isb		sy
 
-#if !VMAPPLE && !defined(SWEET)
+#if !VMAPPLE && !defined(PLJ110)
 	MOV64   x1, SCTLR_EL1_DEFAULT
 	cmp		x0, x1
 	bne		.
-#endif /* !VMAPPLE && !SWEET */
+#endif /* !VMAPPLE && !PLJ110 */
 
 #if (!CONFIG_KERNEL_INTEGRITY || (CONFIG_KERNEL_INTEGRITY && !defined(KERNEL_INTEGRITY_WT)))
 	/* Watchtower

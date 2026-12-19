@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild frozen X9 native UFS objects and kernel; no post-build checks."""
+"""Rebuild frozen PLJ110 native UFS objects and kernel; no post-build checks."""
 from pathlib import Path
 import json,os,subprocess
 out=Path(__file__).resolve().parent

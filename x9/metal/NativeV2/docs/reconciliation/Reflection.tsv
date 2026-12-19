@@ -29,7 +29,7 @@ MTLStructMember.structType	nativemetal	real	P3	yes	unverified	reflection object 
 MTLStructMember.arrayType	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructMember.pointerType	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructMember.textureReferenceType	nativemetal	real	P3	yes	unverified	reflection object graph
-MTLStructMember.sub	x9-only	real	P3	yes	unverified	reflection object graph
+MTLStructMember.sub	plj110-only	real	P3	yes	unverified	reflection object graph
 MTLStructType.dataType	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructType.members	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructType.memberByName:	nativemetal	real	P3	yes	unverified	reflection object graph

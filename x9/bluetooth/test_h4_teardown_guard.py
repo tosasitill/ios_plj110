@@ -69,13 +69,13 @@ class TeardownGuard(unittest.TestCase):
         self.assertIn('offset<-(INT64_C(1)<<27)', SOURCE)
         self.assertIn('VM_PROT_READ|VM_PROT_WRITE|VM_PROT_COPY', SOURCE)
         # The naked wrapper checks table, type word and the +0x60 slot,
-        # clobbering only the thunk's own registers (x8/x9) before the
+        # clobbering only the thunk's own registers (x8/plj110) before the
         # tail jump, and returns with x30 untouched otherwise.
         body = re.search(r'teardown_guard\(void\)\s*\{(.*?)\n\}', SOURCE, re.S)
         self.assertIsNotNone(body)
         asm = body.group(1)
-        for needle in ('ldr  w9, [x8]', 'cbz  w9, 1f', 'ldr  plj110, [x8, #0x60]',
-                       'cbz  plj110, 1f', 'br   x8', '1: ret'):
+        for needle in ('ldr  w9, [x8]', 'cbz  w9, 1f', 'ldr  x9, [x8, #0x60]',
+                       'cbz  x9, 1f', 'br   x8', '1: ret'):
             self.assertIn(needle, asm)
         self.assertNotIn('x30', asm)
         self.assertNotIn(' bl ', asm)

@@ -1,5 +1,5 @@
 /*
- * X9 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
+ * PLJ110 VENDORED HEADER -- copied 2026-11-28 from the MacOSX14.0 SDK
  * Kernel.framework (IOKit/storage/IOStorage.h) for APFS P0: this tree's XNU
  * source/export headers carry no kernel storage headers, while the
  * prelinked IOStorageFamily 2.1 (20H392 kernelcache) implements these
@@ -455,7 +455,7 @@ protected:
 
 public:
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual bool attach(IOService * provider) APPLE_KEXT_OVERRIDE;
 #endif /* TARGET_OS_OSX */
 
@@ -554,7 +554,7 @@ public:
                            IOStorageAttributes * attributes      = 0,
                            UInt64 *              actualByteCount = 0);
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn synchronizeCache(IOService * client) __attribute__ ((deprecated));
 #endif /* TARGET_OS_OSX */
 
@@ -620,7 +620,7 @@ public:
                        IOStorageAttributes * attributes,
                        IOStorageCompletion * completion) = 0;
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn discard(IOService * client,
                              UInt64      byteStart,
                              UInt64      byteCount) __attribute__ ((deprecated));
@@ -643,7 +643,7 @@ public:
      * Returns the status of the operation.
      */
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn unmap(IOService *           client,
                            IOStorageExtent *     extents,
                            UInt32                extentsCount,
@@ -740,7 +740,7 @@ public:
      * Returns the status of the synchronization.
      */
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
     virtual IOReturn synchronize(IOService *                 client,
                                  UInt64                      byteStart,
                                  UInt64                      byteCount,
@@ -799,7 +799,7 @@ public:
 };
 
 
-#if 0 /* X9: TARGET_OS_OSX forced off -- iOS layout */
+#if 0 /* PLJ110: TARGET_OS_OSX forced off -- iOS layout */
 #ifdef KERNEL_PRIVATE
 #define _kIOStorageSynchronizeOption_super__synchronizeCache 0xFFFFFFFF
 #define _respondsTo_synchronizeCache ( IOStorage::_expansionData )

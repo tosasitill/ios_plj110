@@ -8,8 +8,8 @@ from pathlib import Path as _Path
 _local = _Path(__file__).resolve().parents[1] / 'local.json'
 _cfg = _json.loads(_local.read_text()) if _local.is_file() else {}
 DEV = _os.environ.get('DEVELOPER_DIR') or _cfg.get('developer_dir') or '/Applications/Xcode.app/Contents/Developer'
-BREW = _os.environ.get('X9_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
-w=Path(__file__).resolve().parents[3] / '.local/x9/work/x9-metal-render'
+BREW = _os.environ.get('PLJ110_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
+w=Path(__file__).resolve().parents[3] / '.local/x9/work/plj110-metal-render'
 pin='720ef1ce9ae2a2068999a8675717418b9416283e'
 source=w/'metal2vulkan-source'
 archive=w/f'metal2vulkan-{pin}.tar.gz'

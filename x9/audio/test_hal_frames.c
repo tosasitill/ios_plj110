@@ -4,11 +4,11 @@
 #include <CoreAudio/AudioHardware.h>
 #include <assert.h>
 #include "hal_frames.h"
-#include "../kernel/src/bsd/dev/x9_haptic.h"
+#include "../kernel/src/bsd/dev/plj110_haptic.h"
 
-extern void *X9Audio_Create(CFAllocatorRef, CFUUIDRef);
-extern void *X9Microphone_Create(CFAllocatorRef, CFUUIDRef);
-extern void *X9Haptic_Create(CFAllocatorRef, CFUUIDRef);
+extern void *PLJ110Audio_Create(CFAllocatorRef, CFUUIDRef);
+extern void *PLJ110Microphone_Create(CFAllocatorRef, CFUUIDRef);
+extern void *PLJ110Haptic_Create(CFAllocatorRef, CFUUIDRef);
 
 static UInt32 read_word(AudioServerPlugInDriverRef d, AudioObjectID o,
                         AudioObjectPropertySelector key)
@@ -72,7 +72,7 @@ static void check_stream_config(AudioServerPlugInDriverRef d, AudioObjectID o,
 
 int main(void)
 {
-    AudioServerPlugInDriverRef audio = X9Audio_Create(NULL, kAudioServerPlugInTypeUUID);
+    AudioServerPlugInDriverRef audio = PLJ110Audio_Create(NULL, kAudioServerPlugInTypeUUID);
     check(audio, 2, 512, 4096);
     check(audio, 6, 512, 4096); /* Hawking must not inherit Speaker's new size. */
     assert(read_word(audio, 2, kAudioDevicePropertyZeroTimeStampPeriod) == 16384);
@@ -84,10 +84,10 @@ int main(void)
     check_stream_config(audio, 2, kAudioObjectPropertyScopeOutput, 1, 2);
     check_stream_config(audio, 6, kAudioObjectPropertyScopeInput, 1, 1);
     check_stream_config(audio, 6, kAudioObjectPropertyScopeOutput, 0, 0);
-    AudioServerPlugInDriverRef mic = X9Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
+    AudioServerPlugInDriverRef mic = PLJ110Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
     check(mic, 2, 512, 4096);
     check_stream_config(mic, 2, kAudioObjectPropertyScopeInput, 1, 1);
     check_stream_config(mic, 2, kAudioObjectPropertyScopeOutput, 0, 0);
-    check(X9Haptic_Create(NULL, kAudioServerPlugInTypeUUID), 2, 192, X9_HAPTIC_MAX_FRAMES);
+    check(PLJ110Haptic_Create(NULL, kAudioServerPlugInTypeUUID), 2, 192, PLJ110_HAPTIC_MAX_FRAMES);
     return 0;
 }

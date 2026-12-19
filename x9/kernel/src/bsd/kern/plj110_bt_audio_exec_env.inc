@@ -16,7 +16,7 @@ static int plj110_bt_audio_diag_installed(void)
 
 static int plj110_bt_audio_exec_env(struct image_params *imgp,int ptr_size)
 {
-    if(!sweet_early_is_x9() || sweet_x9_arg("plj110_bt_audio_diag",0)!=1)return 0;
+    if(!plj110_early_is() || plj110_arg("plj110_bt_audio_diag",0)!=1)return 0;
     if(strcmp(imgp->ip_strings+strlen(EXECUTABLE_KEY),
               "/usr/sbin/coreaudiod"))return 0;
     const char *s=imgp->ip_endargv;

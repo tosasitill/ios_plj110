@@ -35,13 +35,13 @@
 #include <arm/machine_cpu.h>
 #include <arm/trap.h> /* for IS_ARM_GDB_TRAP() et al */
 #include <arm64/proc_reg.h>
-#include <arm64/sweet_early.h>
-#include "sweet_irq_entropy.h"
-#if defined(SWEET)
-extern bool x9_adsp_audio_irq_filter(uint32_t);
-extern bool x9_camera_irq_filter(uint32_t);
-extern bool x9_bluetooth_irq_filter(uint32_t);
-extern bool x9_eint_irq_filter(uint32_t);
+#include <arm64/plj110_early.h>
+#include "plj110_irq_entropy.h"
+#if defined(PLJ110)
+extern bool plj110_adsp_audio_irq_filter(uint32_t);
+extern bool plj110_camera_irq_filter(uint32_t);
+extern bool plj110_bluetooth_irq_filter(uint32_t);
+extern bool plj110_eint_irq_filter(uint32_t);
 #endif
 #include <arm64/machine_machdep.h>
 #include <arm64/monotonic.h>
@@ -266,11 +266,11 @@ void cpu_signal_handler(void);
 extern unsigned int gFastIPI;
 #endif /* defined(HAS_IPI) */
 
-#if defined(SWEET)
+#if defined(PLJ110)
 /* Bring-up: count IRQs taken so the sampler can tell whether the vtimer
  * (and thus scheduler wakeups) is actually firing. */
-volatile uint64_t sweet_irq_total, sweet_irq_timer, sweet_irq_ipi, sweet_irq_other;
-volatile uint64_t sweet_last_esr, sweet_last_far, sweet_fault_count, sweet_last_spsr;
+volatile uint64_t plj110_irq_total, plj110_irq_timer, plj110_irq_ipi, plj110_irq_other;
+volatile uint64_t plj110_last_esr, plj110_last_far, plj110_fault_count, plj110_last_spsr;
 
 /*
  * Bring-up profiler: the stuck thread is TH_RUN (spinning in the kernel),
@@ -278,21 +278,21 @@ volatile uint64_t sweet_last_esr, sweet_last_far, sweet_fault_count, sweet_last_
  * kernel PC on every timer tick instead -- the hot address is where the
  * busy-loop actually is. Keep a tiny top-N histogram.
  */
-#define SWEET_KPROF_N 8
-uint64_t sweet_kprof_pc[SWEET_KPROF_N];
-uint64_t sweet_kprof_cnt[SWEET_KPROF_N];
+#define PLJ110_KPROF_N 8
+uint64_t plj110_kprof_pc[PLJ110_KPROF_N];
+uint64_t plj110_kprof_cnt[PLJ110_KPROF_N];
 /* Live stack of the interrupted kernel thread (valid: it is running). */
-#define SWEET_KPROF_DEPTH 16
-uint64_t sweet_kprof_stack[SWEET_KPROF_DEPTH];
-uint32_t sweet_kprof_sp_depth;
+#define PLJ110_KPROF_DEPTH 16
+uint64_t plj110_kprof_stack[PLJ110_KPROF_DEPTH];
+uint32_t plj110_kprof_sp_depth;
 /* Deepest non-idle stack seen: the idle loop is only ~4 frames, so a
  * deeper capture is the actual worker (launchd in copyin/fault). */
-uint64_t sweet_kprof_work[SWEET_KPROF_DEPTH];
-uint32_t sweet_kprof_work_depth;
+uint64_t plj110_kprof_work[PLJ110_KPROF_DEPTH];
+uint32_t plj110_kprof_work_depth;
 extern vm_offset_t vm_kernel_stext, vm_kernel_etext;
 
 static void
-sweet_kprof_sample(arm_saved_state_t *state)
+plj110_kprof_sample(arm_saved_state_t *state)
 {
 	if (!PSR64_IS_KERNEL(get_saved_state_cpsr(state))) {
 		return; /* interrupted userland, not our spin */
@@ -301,33 +301,33 @@ sweet_kprof_sample(arm_saved_state_t *state)
 
 	/* top-N histogram of the hot PC */
 	int placed = 0;
-	for (int i = 0; i < SWEET_KPROF_N; i++) {
-		if (sweet_kprof_cnt[i] && sweet_kprof_pc[i] == pc) {
-			sweet_kprof_cnt[i]++;
+	for (int i = 0; i < PLJ110_KPROF_N; i++) {
+		if (plj110_kprof_cnt[i] && plj110_kprof_pc[i] == pc) {
+			plj110_kprof_cnt[i]++;
 			placed = 1;
 			break;
 		}
 	}
 	if (!placed) {
 		int m = 0;
-		for (int i = 0; i < SWEET_KPROF_N; i++) {
-			if (sweet_kprof_cnt[i] == 0) {
+		for (int i = 0; i < PLJ110_KPROF_N; i++) {
+			if (plj110_kprof_cnt[i] == 0) {
 				m = i;
 				break;
 			}
-			if (sweet_kprof_cnt[i] < sweet_kprof_cnt[m]) {
+			if (plj110_kprof_cnt[i] < plj110_kprof_cnt[m]) {
 				m = i;
 			}
 		}
-		sweet_kprof_pc[m] = pc;
-		sweet_kprof_cnt[m] = 1;
+		plj110_kprof_pc[m] = pc;
+		plj110_kprof_cnt[m] = 1;
 	}
 
 	/* live FP unwind of the interrupted kernel context */
 	uint32_t d = 0;
-	sweet_kprof_stack[d++] = pc;
+	plj110_kprof_stack[d++] = pc;
 	uint64_t fp = get_saved_state_fp(state);
-	for (int i = 0; i < SWEET_KPROF_DEPTH - 1 && fp && (fp & 7) == 0; i++) {
+	for (int i = 0; i < PLJ110_KPROF_DEPTH - 1 && fp && (fp & 7) == 0; i++) {
 		if (fp < VM_MIN_KERNEL_ADDRESS || fp >= VM_MAX_KERNEL_ADDRESS) {
 			break;
 		}
@@ -335,26 +335,26 @@ sweet_kprof_sample(arm_saved_state_t *state)
 		uint64_t next_fp = frame[0];
 		uint64_t lr = frame[1];
 		if (lr >= vm_kernel_stext && lr < vm_kernel_etext) {
-			sweet_kprof_stack[d++] = lr;
+			plj110_kprof_stack[d++] = lr;
 		}
 		if (next_fp <= fp || next_fp >= VM_MAX_KERNEL_ADDRESS) {
 			break;
 		}
 		fp = next_fp;
 	}
-	sweet_kprof_sp_depth = d;
+	plj110_kprof_sp_depth = d;
 
 	/* Keep the latest deep (non-idle) capture as the worker stack. */
 	if (d > 5) {
 		for (uint32_t i = 0; i < d; i++) {
-			sweet_kprof_work[i] = sweet_kprof_stack[i];
+			plj110_kprof_work[i] = plj110_kprof_stack[i];
 		}
-		sweet_kprof_work_depth = d;
+		plj110_kprof_work_depth = d;
 	}
 }
 #endif
-#if defined(SWEET)
-#include "x9_lockup.inc"
+#if defined(PLJ110)
+#include "plj110_lockup.inc"
 #endif
 
 static arm_saved_state64_t *original_faulting_state = NULL;
@@ -584,7 +584,7 @@ panic_with_thread_kernel_state(const char *msg, arm_saved_state_t *ss)
 	panic_plain("%s at pc 0x%016llx, lr 0x%016llx (saved state: %p%s)\n"
 	    "\t  x0:  0x%016llx x1:  0x%016llx  x2:  0x%016llx  x3:  0x%016llx\n"
 	    "\t  x4:  0x%016llx x5:  0x%016llx  x6:  0x%016llx  x7:  0x%016llx\n"
-	    "\t  x8:  0x%016llx x9:  0x%016llx  x10: 0x%016llx  x11: 0x%016llx\n"
+	    "\t  x8:  0x%016llx plj110:  0x%016llx  x10: 0x%016llx  x11: 0x%016llx\n"
 	    "\t  x12: 0x%016llx x13: 0x%016llx  x14: 0x%016llx  x15: 0x%016llx\n"
 	    "\t  x16: 0x%016llx x17: 0x%016llx  x18: 0x%016llx  x19: 0x%016llx\n"
 	    "\t  x20: 0x%016llx x21: 0x%016llx  x22: 0x%016llx  x23: 0x%016llx\n"
@@ -703,28 +703,28 @@ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
 	esr_exception_class_t  class   = ESR_EC(esr);
 	arm_saved_state_t    * state   = &context->ss;
 	thread_t               thread  = current_thread();
-#if defined(SWEET)
-	extern const char x9_pac_probe_begin[], x9_pac_probe_end[], x9_pac_probe_fault[];
+#if defined(PLJ110)
+	extern const char plj110_pac_probe_begin[], plj110_pac_probe_end[], plj110_pac_probe_fault[];
 	uintptr_t pc = get_saved_state_pc(state);
 	/* The plain-arm64 headers omit the architected FPAC class. */
-	const esr_exception_class_t x9_fpac_class = 0x1c;
+	const esr_exception_class_t plj110_fpac_class = 0x1c;
 	if ((class == ESR_EC_UNCATEGORIZED || class == ESR_EC_MSR_TRAP ||
-	    class == x9_fpac_class) &&
+	    class == plj110_fpac_class) &&
 	    !PSR64_IS_USER(get_saved_state_cpsr(state)) &&
-	    pc >= (uintptr_t)x9_pac_probe_begin && pc < (uintptr_t)x9_pac_probe_end) {
-		set_saved_state_pc(state, (uintptr_t)x9_pac_probe_fault);
+	    pc >= (uintptr_t)plj110_pac_probe_begin && pc < (uintptr_t)plj110_pac_probe_end) {
+		set_saved_state_pc(state, (uintptr_t)plj110_pac_probe_fault);
 		return;
 	}
 	/* Bring-up: remember the last data/instruction abort so the sampler can
 	 * report its ESR (fault status code: access flag vs translation vs
 	 * permission) and FAR without printing on every fault. */
-	extern volatile uint64_t sweet_last_esr, sweet_last_far, sweet_fault_count, sweet_last_spsr;
+	extern volatile uint64_t plj110_last_esr, plj110_last_far, plj110_fault_count, plj110_last_spsr;
 	if (class == ESR_EC_DABORT_EL0 || class == ESR_EC_DABORT_EL1 ||
 	    class == ESR_EC_IABORT_EL0 || class == ESR_EC_IABORT_EL1) {
-		sweet_last_esr = esr;
-		sweet_last_far = far;
-		sweet_last_spsr = get_saved_state_cpsr(state); /* bit 22 = PAN */
-		sweet_fault_count++;
+		plj110_last_esr = esr;
+		plj110_last_far = far;
+		plj110_last_spsr = get_saved_state_cpsr(state); /* bit 22 = PAN */
+		plj110_fault_count++;
 	}
 #endif
 #if MACH_ASSERT
@@ -998,11 +998,11 @@ sleh_synchronous(arm_context_t *context, uint32_t esr, vm_offset_t far)
 #endif
 }
 
-#if defined(SWEET)
-extern int _sweet_lse_b(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
-extern int _sweet_lse_h(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
-extern int _sweet_lse_w(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
-extern int _sweet_lse_x(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
+#if defined(PLJ110)
+extern int _plj110_lse_b(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
+extern int _plj110_lse_h(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
+extern int _plj110_lse_w(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
+extern int _plj110_lse_x(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
 
 /*
  * topaz (Cortex-A53/A73, ARMv8.0): the iPhone X userland still has LSE
@@ -1012,7 +1012,7 @@ extern int _sweet_lse_x(user_addr_t, uint32_t, uint64_t, uint64_t, uint64_t *);
  * EXC_BAD_INSTRUCTION).
  */
 static bool
-sweet_emulate_lse(arm_saved_state_t *state, uint32_t instr)
+plj110_emulate_lse(arm_saved_state_t *state, uint32_t instr)
 {
 	uint32_t size = instr >> 30;
 	uint32_t rs = (instr >> 16) & 31, rn = (instr >> 5) & 31, rt = instr & 31;
@@ -1054,10 +1054,10 @@ sweet_emulate_lse(arm_saved_state_t *state, uint32_t instr)
 		return false;
 	}
 	switch (size) {
-	case 0: err = _sweet_lse_b(addr, op, operand, compare, &old); break;
-	case 1: err = _sweet_lse_h(addr, op, operand, compare, &old); break;
-	case 2: err = _sweet_lse_w(addr, op, operand, compare, &old); break;
-	default: err = _sweet_lse_x(addr, op, operand, compare, &old); break;
+	case 0: err = _plj110_lse_b(addr, op, operand, compare, &old); break;
+	case 1: err = _plj110_lse_h(addr, op, operand, compare, &old); break;
+	case 2: err = _plj110_lse_w(addr, op, operand, compare, &old); break;
+	default: err = _plj110_lse_x(addr, op, operand, compare, &old); break;
 	}
 	if (err != 0) {
 		return false;
@@ -1068,7 +1068,7 @@ sweet_emulate_lse(arm_saved_state_t *state, uint32_t instr)
 	add_saved_state_pc(state, 4);
 	return true;
 }
-#endif /* SWEET */
+#endif /* PLJ110 */
 
 /*
  * Uncategorized exceptions are a catch-all for general execution errors.
@@ -1084,8 +1084,8 @@ handle_uncategorized(arm_saved_state_t *state)
 
 	COPYIN(get_saved_state_pc(state), (char *)&instr, sizeof(instr));
 
-#if defined(SWEET)
-	if (PSR64_IS_USER64(get_saved_state_cpsr(state)) && sweet_emulate_lse(state, instr)) {
+#if defined(PLJ110)
+	if (PSR64_IS_USER64(get_saved_state_cpsr(state)) && plj110_emulate_lse(state, instr)) {
 		return;
 	}
 #endif
@@ -2057,9 +2057,9 @@ sleh_irq(arm_saved_state_t *state)
 #endif
 
 
-#if defined(SWEET)
+#if defined(PLJ110)
 	/*
-	 * sweet: TrustZone owns GIC Group 0, so the timer and IPIs that other
+	 * plj110: TrustZone owns GIC Group 0, so the timer and IPIs that other
 	 * ARM64 targets take as FIQs arrive here as Group 1 IRQs.
 	 */
 	uint64_t iar = __builtin_arm_rsr64("ICC_IAR1_EL1");
@@ -2068,33 +2068,33 @@ sleh_irq(arm_saved_state_t *state)
 	if (intid >= 1020 && intid <= 1023) {
 		return; /* spurious */
 	}
-	sweet_irq_total++;
-	x9_lockup_irq(state, intid == sweet_vtimer_intid ? 1 : intid < 16 ? 2 : 0);
-	if (intid == sweet_vtimer_intid) {
-		sweet_watchdog_pet();
-		sweet_irq_timer++;
-		sweet_kprof_sample(state);
+	plj110_irq_total++;
+	plj110_lockup_irq(state, intid == plj110_vtimer_intid ? 1 : intid < 16 ? 2 : 0);
+	if (intid == plj110_vtimer_intid) {
+		plj110_watchdog_pet();
+		plj110_irq_timer++;
+		plj110_kprof_sample(state);
 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_TIMER);
 		cdp->cpu_decrementer = -1; /* Large */
 		INTERRUPT_MASKED_DEBUG_START(rtclock_intr, DBG_INTR_TYPE_TIMER);
 		rtclock_intr(TRUE);
 		INTERRUPT_MASKED_DEBUG_END();
-		x9_lockup_timer_tail();
+		plj110_lockup_timer_tail();
 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
 	} else if (intid < 16) {
-		sweet_irq_ipi++;
+		plj110_irq_ipi++;
 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_IPI);
 		/* Ack before handling so an IPI raised meanwhile is not lost */
 		__builtin_arm_wsr64("ICC_EOIR1_EL1", iar);
 		__builtin_arm_isb(ISB_SY);
 		cpu_signal_handler();
 	} else {
-		sweet_irq_other++;
+		plj110_irq_other++;
 		sleh_interrupt_handler_prologue(state, DBG_INTR_TYPE_OTHER);
-		if (!x9_bluetooth_irq_filter(intid) &&
-		    !x9_adsp_audio_irq_filter(intid) &&
-		    !x9_camera_irq_filter(intid) &&
-		    !x9_eint_irq_filter(intid) && cdp->interrupt_handler) {
+		if (!plj110_bluetooth_irq_filter(intid) &&
+		    !plj110_adsp_audio_irq_filter(intid) &&
+		    !plj110_camera_irq_filter(intid) &&
+		    !plj110_eint_irq_filter(intid) && cdp->interrupt_handler) {
 			cdp->interrupt_handler(cdp->interrupt_target,
 			    cdp->interrupt_refCon,
 			    cdp->interrupt_nub,
@@ -2115,10 +2115,10 @@ sleh_irq(arm_saved_state_t *state)
 	    cdp->interrupt_nub,
 	    cdp->interrupt_source);
 #endif
-#endif /* SWEET */
+#endif /* PLJ110 */
 
-#if defined(SWEET)
-	if (sweet_irq_entropy_allowed(sweet_early_is_x9(), intid, sweet_vtimer_intid)) {
+#if defined(PLJ110)
+	if (plj110_irq_entropy_allowed(plj110_early_is(), intid, plj110_vtimer_intid)) {
 		entropy_collect();
 	}
 #else

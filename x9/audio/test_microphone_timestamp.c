@@ -6,16 +6,16 @@
 #include <sys/ioctl.h>
 #include <stdint.h>
 #include <stdio.h>
-#include "../kernel/src/bsd/dev/x9_microphone.h"
+#include "../kernel/src/bsd/dev/plj110_microphone.h"
 
-static struct x9_mic_status page;
+static struct plj110_mic_status page;
 static uint64_t now_ticks;
 static uint64_t fake_time(void) { return now_ticks; }
 static int fake_status(int fd, unsigned long request, ...)
 {
-    assert(fd == 47 && request == X9_MIC_GET_STATUS_NOWAIT);
+    assert(fd == 47 && request == PLJ110_MIC_GET_STATUS_NOWAIT);
     va_list args; va_start(args, request);
-    struct x9_mic_status *out=va_arg(args, struct x9_mic_status *);
+    struct plj110_mic_status *out=va_arg(args, struct plj110_mic_status *);
     va_end(args);
     assert(out);
     *out = page;
@@ -39,20 +39,20 @@ static UInt32 word(AudioServerPlugInDriverRef d, AudioObjectPropertySelector sel
 
 int main(void)
 {
-    AudioServerPlugInDriverRef d = X9Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
+    AudioServerPlugInDriverRef d = PLJ110Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
     assert(d && *d);
     const UInt32 period = word(d, kAudioDevicePropertyZeroTimeStampPeriod);
-    if (period < 10923 || period != 16384 || X9_MIC_RING_FRAMES % period) {
+    if (period < 10923 || period != 16384 || PLJ110_MIC_RING_FRAMES % period) {
         fprintf(stderr, "invalid HAL microphone zero timestamp period: %u\n", period);
         return 1;
     }
-    assert(word(d, X9FrameSize) == 512 && MAX_IO_FRAMES == 4096);
+    assert(word(d, PLJ110FrameSize) == 512 && MAX_IO_FRAMES == 4096);
     const UInt64 origin = 9000000000ULL;
-    page = (struct x9_mic_status){
-        .version=1, .mode=2, .generation=19, .flags=X9_MIC_READY | X9_MIC_RUNNING,
-        .supported_sources=X9_MIC_SOURCE_INTERNAL, .source=X9_MIC_SOURCE_INTERNAL,
-        .rate=X9_MIC_RATE, .channels=1, .sample_bits=16,
-        .read_contract=X9_MIC_READ_EXACT_NONBLOCK, .max_read_frames=MAX_IO_FRAMES
+    page = (struct plj110_mic_status){
+        .version=1, .mode=2, .generation=19, .flags=PLJ110_MIC_READY | PLJ110_MIC_RUNNING,
+        .supported_sources=PLJ110_MIC_SOURCE_INTERNAL, .source=PLJ110_MIC_SOURCE_INTERNAL,
+        .rate=PLJ110_MIC_RATE, .channels=1, .sample_bits=16,
+        .read_contract=PLJ110_MIC_READ_EXACT_NONBLOCK, .max_read_frames=MAX_IO_FRAMES
     };
     mic=47; clients[0]=(struct client){.id=7,.used=true,.running=true};
     ticks_per_frame=500; start_host=now_ticks=origin; capture_generation=19;
@@ -60,7 +60,7 @@ int main(void)
     Float64 sample=0; UInt64 time=0, tag=0;
     assert((*d)->GetZeroTimeStamp(d,CODEC,7,&sample,&time,&tag)!=0 && !io_fault && !clock_valid);
     unsigned changes=0;
-    for (uint64_t f=0; f<=2*X9_MIC_RING_FRAMES; ++f) {
+    for (uint64_t f=0; f<=2*PLJ110_MIC_RING_FRAMES; ++f) {
         page.captured_frames=f+1;
         page.queued_frames=1;
         page.read_frames=received=f;
@@ -71,7 +71,7 @@ int main(void)
         assert(time==origin+(UInt64)sample*500 && time<=now_ticks && tag==1 && !io_fault);
     }
     assert(changes==4 && (*d)->GetZeroTimeStamp(d,CODEC,8,&sample,&time,&tag)!=0);
-    now_ticks+=500*(X9_MIC_RATE/4);
+    now_ticks+=500*(PLJ110_MIC_RATE/4);
     assert((*d)->GetZeroTimeStamp(d,CODEC,7,&sample,&time,&tag)!=0 && io_fault && !clock_valid);
     mic=-1;
     puts("PASS: microphone zero period 16384, 65537 cursor positions, no stale/empty timeline");

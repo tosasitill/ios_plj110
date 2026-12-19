@@ -58,7 +58,7 @@ nm_mali_load_fau(nir_builder *b, unsigned num_components, unsigned bit_size, uin
                                  .base = 0, .range = 0, .align_mul = 4, .align_offset = 0);
 }
 
-/* Match the X9 PanVK pad guard. Guard the whole entry point so synthetic
+/* Match the PLJ110 PanVK pad guard. Guard the whole entry point so synthetic
  * lanes cannot read missing attributes or perform shader side effects. */
 bool
 nm_mali_guard_padded_vertices(nir_shader *nir)

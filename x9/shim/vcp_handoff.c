@@ -14,8 +14,8 @@
 #include "fdt.h"
 #include "plog.h"
 #include "vcp_fdt_expected.h"
-#include "../kernel/src/bsd/dev/x9_vcp_handoff.h"
-_Static_assert(sizeof(struct x9_vcp_handoff) == X9_VCP_HANDOFF_BYTES, "VCP handoff ABI");
+#include "../kernel/src/bsd/dev/plj110_vcp_handoff.h"
+_Static_assert(sizeof(struct plj110_vcp_handoff) == PLJ110_VCP_HANDOFF_BYTES, "VCP handoff ABI");
 static uint32_t be32(const uint8_t *p)
 { return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
 static uint32_t le32(const uint8_t *p)
@@ -69,11 +69,11 @@ static int layout(uintptr_t dt)
      * fail closed, print, and let the boot continue without VCP. */
     if (fdt_collect(&vcp_collect, dt, vcp_paths, N_NODES,
                     (1u << N_NODES) - 1) != FDT_PROPERTY_PRESENT) {
-        plog_str("X9 VCP FDT: collection refused or over budget, transport unavailable\n");
+        plog_str("PLJ110 VCP FDT: collection refused or over budget, transport unavailable\n");
         return 0;
     }
-    plog_hex("X9 VCP FDT watchdog kicks", vcp_collect.kicks);
-    plog_hex("X9 VCP FDT properties", vcp_collect.count);
+    plog_hex("PLJ110 VCP FDT watchdog kicks", vcp_collect.kicks);
+    plog_hex("PLJ110 VCP FDT properties", vcp_collect.count);
     if (!CELLS(N_ROOT,"#address-cells",two) || !CELLS(N_ROOT,"#size-cells",two) ||
         !CELLS(N_SOC,"#address-cells",two) || !CELLS(N_SOC,"#size-cells",two) ||
         fdt_collect_get(&vcp_collect,N_SOC,"ranges",&p,&n) != 1 || n) return 0;
@@ -84,7 +84,7 @@ static int layout(uintptr_t dt)
         !CELLS(N_VCP,"interrupts",vcp_interrupts) || !CELLS(N_MMUP,"interrupts",mmup_interrupts) ||
         !NAMES(N_VCP,"interrupt-names",vi) || !NAMES(N_MMUP,"interrupt-names",mi) ||
         !CELLS(N_VCP,"core-nums",two) || !CELLS(N_VCP,"vcp-sram-size",sram) ||
-        !CELLS(N_VCP,"vcp-mem-tbl",x9_vcp_global_mem_table) ||
+        !CELLS(N_VCP,"vcp-mem-tbl",plj110_vcp_global_mem_table) ||
         !CELLS(N_VCP,"vcp-secure-dump",zero) ||
         !CELLS(N_VCP,"twohart",one) || !CELLS(N_MMUP,"twohart",zero) ||
         !CELLS(N_VCP,"mbox-count",three) || !CELLS(N_MMUP,"mbox-count",two)) return 0;
@@ -118,8 +118,8 @@ static int node(struct walk *w, unsigned depth)
             if (named++) return -1;
             chosen = depth == 1 && same(w->p + w->at,bytes,"chosen");
         }
-        if (same(key,32,"x9-vcp-handoff")) {
-            if (holders++ || bytes != X9_VCP_HANDOFF_BYTES) return -1;
+        if (same(key,32,"plj110-vcp-handoff")) {
+            if (holders++ || bytes != PLJ110_VCP_HANDOFF_BYTES) return -1;
             found = w->at;
         }
         w->at += padded;
@@ -135,7 +135,7 @@ static int node(struct walk *w, unsigned depth)
 int fdt_vcp_patch_adt(uintptr_t dt, void *adt, size_t size)
 {
     struct walk w = {.p=(uint8_t *)adt,.size=size};
-    struct x9_vcp_handoff h = {0};
+    struct plj110_vcp_handoff h = {0};
     uint8_t *p;
     if (!adt || size > 1024 * 1024 || node(&w,0) || w.at != size ||
         w.matches != 1 || w.chosens != 1)
@@ -143,11 +143,11 @@ int fdt_vcp_patch_adt(uintptr_t dt, void *adt, size_t size)
     p = w.p + w.found;
     for (unsigned i = 0; i < sizeof(h); i++) p[i] = 0;
     if (!layout(dt)) {
-        plog_str("X9 VCP FDT: topology/global layout mismatch, mailbox transport unavailable\n");
+        plog_str("PLJ110 VCP FDT: topology/global layout mismatch, mailbox transport unavailable\n");
         return 0;
     }
-    h.version = X9_VCP_HANDOFF_VERSION; h.topology = 1; h.cores = 2; h.sram_bytes = 0x80000;
-    for (unsigned i = 0; i < X9_VCP_MBOX_COUNT; i++) {
+    h.version = PLJ110_VCP_HANDOFF_VERSION; h.topology = 1; h.cores = 2; h.sram_bytes = 0x80000;
+    for (unsigned i = 0; i < PLJ110_VCP_MBOX_COUNT; i++) {
         h.mbox[i].base = 0x31b80000 + i * 0x10000;
         h.mbox[i].set = h.mbox[i].base + 0x100;
         h.mbox[i].clear = h.mbox[i].base + 0x10c;
@@ -155,11 +155,11 @@ int fdt_vcp_patch_adt(uintptr_t dt, void *adt, size_t size)
     }
     h.cfg_base[0] = 0x31a0a000; h.cfg_base[1] = 0x31a0d000;
     h.twohart[0] = 1; h.twohart[1] = 0;
-    h.global_layout = X9_VCP_GLOBAL_LAYOUT_CAPTURE1;
+    h.global_layout = PLJ110_VCP_GLOBAL_LAYOUT_CAPTURE1;
     h.vp_multiplier = 1;
-    if (!x9_vcp_handoff_valid(&h)) return -1;
+    if (!plj110_vcp_handoff_valid(&h)) return -1;
     /* arm64 is little-endian; copy bytes without requiring aligned ADT. */
     for (unsigned i = 0; i < sizeof(h); i++) p[i] = ((const uint8_t *)&h)[i];
-    plog_str("X9 VCP FDT: current mailbox/global memory layout qualified (not READY)\n");
+    plog_str("PLJ110 VCP FDT: current mailbox/global memory layout qualified (not READY)\n");
     return 1;
 }

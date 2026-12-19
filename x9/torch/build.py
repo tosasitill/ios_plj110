@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
+PLJ110 = HERE.parent
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
     if a.standalone:
         utility = a.out / 'torchctl27'
         subprocess.run([str(clang), '-target', 'arm64e-apple-ios17.0', '-isysroot', str(sdk),
-                        '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-DX9_TORCH_STANDALONE',
+                        '-Os', '-fobjc-arc', '-Wall', '-Wextra', '-Werror', '-DPLJ110_TORCH_STANDALONE',
                         '-framework', 'Foundation', str(HERE / 'torchctl.m'), '-o', str(utility)], check=True)
         subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
                         str(utility)], check=True)
@@ -37,7 +37,7 @@ def main():
            '-Os', '-fobjc-arc', '-fblocks', '-Wall', '-Wextra', '-Wno-unused-parameter',
            '-dynamiclib', '-framework', 'Foundation', '-install_name', '/usr/lib/libx9-torch.dylib',
            str(HERE / 'media_bridge.m'), '-o', str(library)]
-    print('building iOS 16 arm64 X9 torch bridge', flush=True)
+    print('building iOS 16 arm64 PLJ110 torch bridge', flush=True)
     subprocess.run(cmd, check=True)
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none', str(library)], check=True)
     utility = a.out / 'torchctl'
@@ -49,12 +49,12 @@ def main():
     if not data or len(data) > 256 * 1024:
         raise ValueError('torch bridge outside the 256 KiB embedding budget')
     digest = hashlib.sha256(data).digest()
-    path = f'/private/var/x9/torch/libx9-torch-{digest.hex()[:16]}.dylib'
-    header = X9 / 'kernel/generated/x9_torch_bridge.inc'
+    path = f'/private/var/plj110/torch/libx9-torch-{digest.hex()[:16]}.dylib'
+    header = PLJ110 / 'kernel/generated/plj110_torch_bridge.inc'
     lines = ['/* Generated own-code bridge. Do not commit. */',
-             f'#define X9_TORCH_BRIDGE_PATH "{path}"',
-             'static const uint8_t x9_torch_bridge_sha[32] = {' + ','.join(f'0x{b:02x}' for b in digest) + '};',
-             'static const uint8_t x9_torch_bridge_data[] = {']
+             f'#define PLJ110_TORCH_BRIDGE_PATH "{path}"',
+             'static const uint8_t plj110_torch_bridge_sha[32] = {' + ','.join(f'0x{b:02x}' for b in digest) + '};',
+             'static const uint8_t plj110_torch_bridge_data[] = {']
     lines += [','.join(f'0x{b:02x}' for b in data[i:i+16]) + ',' for i in range(0, len(data), 16)]
     text = '\n'.join(lines) + '\n};\n'
     if not header.exists() or header.read_text() != text:
@@ -64,7 +64,7 @@ def main():
         'bytes': len(data), 'sha256': digest.hex(), 'ios_path': path,
         'profile': 'iOS 16.7.16 / 20H392 / CMCapture 45d37488-2cc7-3028-8a4d-936bce7a220b',
         'hardware_tested': False}, indent=2) + '\n')
-    print(f'torch bridge: {len(data)} bytes; boot-time install only with x9_torch=3', flush=True)
+    print(f'torch bridge: {len(data)} bytes; boot-time install only with plj110_torch=3', flush=True)
 
 
 if __name__ == '__main__':

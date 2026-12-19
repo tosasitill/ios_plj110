@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read X9 logs over EP0/libusb. Read-only; never resets the device.
+"""Read PLJ110 logs over EP0/libusb. Read-only; never resets the device.
 
 New receivers support4096-byte batches (request0x47). Old receivers keep
 working through64-byte frames (request0x46). Filtering affects stdout only;
@@ -208,7 +208,7 @@ def main():
     a.add_argument('--no-batch', action='store_true',
         help='force the legacy64-byte protocol for compatibility')
     a.add_argument('--apple-mux', action='store_true',
-        help='follow the shim into the x9_usb=3 device profile (05ac:12a8)')
+        help='follow the shim into the plj110_usb=3 device profile (05ac:12a8)')
     opt = a.parse_args()
     if not .02 <= opt.interval <= 10:
         a.error('--interval must be0.02..10 seconds')

@@ -2,7 +2,7 @@
 """Read-only Android PS/SCP evidence. Never enables a sensor or writes a node.
 
 Run after opening Android's existing sensor test and manually covering/uncovering
-its front receiver. X9_SERIAL must select the device; output is private x9/out.
+its front receiver. PLJ110_SERIAL must select the device; output is private x9/out.
 Missing near/far log lines are NOT proof of a missing proximity sensor.
 """
 import argparse
@@ -23,9 +23,9 @@ def main():
            ('android-proximity-' + datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))).resolve()
     if not out.is_relative_to((ROOT / 'x9/out').resolve()) or out.exists():
         parser.error('use a NEW private directory under this checkout x9/out/')
-    serial, adb = os.environ.get('X9_SERIAL'), shutil.which('adb')
+    serial, adb = os.environ.get('PLJ110_SERIAL'), shutil.which('adb')
     if not serial or not adb:
-        parser.error('set X9_SERIAL and install adb; no arbitrary device selection')
+        parser.error('set PLJ110_SERIAL and install adb; no arbitrary device selection')
     base = [adb, '-s', serial]
     try:
         state = subprocess.run(base + ['get-state'], capture_output=True, timeout=10)

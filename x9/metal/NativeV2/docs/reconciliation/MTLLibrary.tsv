@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 _newCachedSpecializedFunctionForKey:	nativemetal	real	P3	no	unverified	
 _storeCachedSpecializedFunction:forKey:	nativemetal	real	P3	no	unverified	
 device	nativemetal	real	P3	yes	unverified	
@@ -27,9 +27,9 @@ newFunctionWithDescriptor:destinationArchive:error:	nativemetal	real	P3	no	unver
 serializeToURL:error:	nativemetal	real	P3	no	unverified	
 newIntersectionFunctionWithDescriptor:error:	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 newIntersectionFunctionWithDescriptor:completionHandler:	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-x9nmv2_function:constants:error:	x9-only	real	P3	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P3	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P3	yes	unverified	
-forwardInvocation:	x9-only	real	P3	yes	unverified	
-label	x9-only	real	P3	yes	unverified	
-setLabel:	x9-only	real	P3	yes	unverified	
+plj110nmv2_function:constants:error:	plj110-only	real	P3	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P3	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P3	yes	unverified	
+forwardInvocation:	plj110-only	real	P3	yes	unverified	
+label	plj110-only	real	P3	yes	unverified	
+setLabel:	plj110-only	real	P3	yes	unverified	

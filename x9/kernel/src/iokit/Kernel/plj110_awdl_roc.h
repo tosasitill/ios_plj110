@@ -185,7 +185,7 @@ static inline bool plj110_awdl_roc_plan_next(const struct plj110_awdl_roc_cfg *c
     return false;
 }
 
-/* --- CNM payloads: byte layout identical to x9_radio_ch_privilege() in
+/* --- CNM payloads: byte layout identical to plj110_radio_ch_privilege() in
  * PLJ110WifiNet.inc (join path, device-proven), with reqType=ROC and the ROC
  * interval. 4-byte unicmd pad, then tag/len TLV. --- */
 #define PLJ110_AWDL_ROC_REQ_LEN   28u   /* 4 pad + 24 tag */

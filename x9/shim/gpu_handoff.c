@@ -71,7 +71,7 @@ static int node(struct walk *w,unsigned depth) {
   size_t padded=((size_t)n+3)&~(size_t)3;
   if(padded>w->size-w->at)return -1;
   if(eq(key,32,"name"))chosen=depth==1&&eq(w->p+w->at,n,"chosen");
-  if(eq(key,32,"x9-gpu-handoff")&&chosen) {
+  if(eq(key,32,"plj110-gpu-handoff")&&chosen) {
    if(n!=64)return -1;
    w->found=w->at;w->matches++;
   }
@@ -86,12 +86,12 @@ int fdt_gpu_patch_adt(uintptr_t dt,void *adt,size_t size) {
  uint8_t *p=w.p+w.found;
  for(unsigned i=0;i<64;i++)p[i]=0;
  if(!live_contract(dt)) {
-  plog_str("X9 GPU FDT: contract mismatch, GPU power probe disabled\n");return 0;
+  plog_str("PLJ110 GPU FDT: contract mismatch, GPU power probe disabled\n");return 0;
  }
  put32(p,3);put32(p+4,1);
  put64(p+8,0xf1080000);put64(p+16,0x180000);
  put32(p+24,0x4000);put32(p+28,4);put32(p+32,55);put32(p+36,8);
  put64(p+40,0x4b09fd80);put64(p+48,0x4b170000);put64(p+56,0x4b09fc80);
- plog_str("X9 GPU FDT: GPUEB carveout/mailbox/MT6993 + MFG SMMU registers verified at this boot\n");
+ plog_str("PLJ110 GPU FDT: GPUEB carveout/mailbox/MT6993 + MFG SMMU registers verified at this boot\n");
  return 0;
 }

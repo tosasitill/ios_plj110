@@ -10,38 +10,38 @@ DEV = ROOT / 'x9/kernel/src/bsd/dev'
 
 HARNESS = r"""
 #include <stdio.h>
-#include "x9_touch_wake.h"
-#include "x9_touch_poll.h"
+#include "plj110_touch_wake.h"
+#include "plj110_touch_poll.h"
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "FAIL %d %s\n", __LINE__, #c); return 1; } } while (0)
 int main(void) {
-    x9_tap_wake_t s = {0, 0};
+    plj110_tap_wake_t s = {0, 0};
     /* Finger already down when the screen goes dark: no wake. */
-    CHECK(x9_tap_wake_step(&s, 1, 1) == 0);
-    CHECK(x9_tap_wake_step(&s, 1, 1) == 0);
+    CHECK(plj110_tap_wake_step(&s, 1, 1) == 0);
+    CHECK(plj110_tap_wake_step(&s, 1, 1) == 0);
     /* Release while dark arms; next tap fires exactly once. */
-    CHECK(x9_tap_wake_step(&s, 1, 0) == 0);
-    CHECK(x9_tap_wake_step(&s, 1, 2) == 1);
-    CHECK(x9_tap_wake_step(&s, 1, 2) == 0);
+    CHECK(plj110_tap_wake_step(&s, 1, 0) == 0);
+    CHECK(plj110_tap_wake_step(&s, 1, 2) == 1);
+    CHECK(plj110_tap_wake_step(&s, 1, 2) == 0);
     /* Wake finger stays consumed after the panel lights. */
-    CHECK(x9_tap_wake_consumed(&s, 2));
-    CHECK(x9_tap_wake_step(&s, 0, 2) == 0);
-    CHECK(x9_tap_wake_consumed(&s, 2));
+    CHECK(plj110_tap_wake_consumed(&s, 2));
+    CHECK(plj110_tap_wake_step(&s, 0, 2) == 0);
+    CHECK(plj110_tap_wake_consumed(&s, 2));
     /* Release clears consumption; lit touches never fire. */
-    CHECK(x9_tap_wake_step(&s, 0, 0) == 0);
-    CHECK(!x9_tap_wake_consumed(&s, 1));
-    CHECK(x9_tap_wake_step(&s, 0, 1) == 0);
+    CHECK(plj110_tap_wake_step(&s, 0, 0) == 0);
+    CHECK(!plj110_tap_wake_consumed(&s, 1));
+    CHECK(plj110_tap_wake_step(&s, 0, 1) == 0);
     /* A later dark tap fires again. */
-    CHECK(x9_tap_wake_step(&s, 1, 0) == 0);
-    CHECK(x9_tap_wake_step(&s, 1, 1) == 1);
+    CHECK(plj110_tap_wake_step(&s, 1, 0) == 0);
+    CHECK(plj110_tap_wake_step(&s, 1, 1) == 1);
 
     unsigned quiet = 0;
     for (int i = 0; i < 32; i++)
-        CHECK(x9_touch_poll_ms(&quiet, 1, 0, 0, 0, 0) == 4);
-    CHECK(x9_touch_poll_ms(&quiet, 1, 0, 0, 0, 0) == 32);
-    CHECK(x9_touch_poll_ms(&quiet, 0, 0, 0, 0, 0) == 4);
+        CHECK(plj110_touch_poll_ms(&quiet, 1, 0, 0, 0, 0) == 4);
+    CHECK(plj110_touch_poll_ms(&quiet, 1, 0, 0, 0, 0) == 32);
+    CHECK(plj110_touch_poll_ms(&quiet, 0, 0, 0, 0, 0) == 4);
     CHECK(quiet == 0);
-    CHECK(x9_touch_poll_ms(&quiet, 1, 0x11, 1, 1, 0) == 2);
-    CHECK(x9_touch_poll_ms(&quiet, 1, 0x11, 1, 0, 0) == 4);
+    CHECK(plj110_touch_poll_ms(&quiet, 1, 0x11, 1, 1, 0) == 2);
+    CHECK(plj110_touch_poll_ms(&quiet, 1, 0x11, 1, 0, 0) == 4);
     puts("PASS tap_wake");
     return 0;
 }
@@ -50,7 +50,7 @@ int main(void) {
 
 class TapWakeTests(unittest.TestCase):
     def test_state_and_poll(self):
-        with tempfile.TemporaryDirectory(prefix='x9-tap-wake-') as td:
+        with tempfile.TemporaryDirectory(prefix='plj110-tap-wake-') as td:
             src = Path(td) / 'harness.c'
             src.write_text(HARNESS)
             exe = Path(td) / 'harness'
@@ -65,9 +65,9 @@ class TapWakeTests(unittest.TestCase):
             self.assertIn('PASS tap_wake', run.stdout)
 
     def test_driver_wiring(self):
-        text = (DEV / 'sweet_x9_touch.c').read_text()
-        self.assertIn('#include "x9_touch_wake.h"', text)
-        self.assertIn('sweet_hid_key(0,1);delay(40000);sweet_hid_key(0,0);', text)
+        text = (DEV / 'plj110_touch.c').read_text()
+        self.assertIn('#include "plj110_touch_wake.h"', text)
+        self.assertIn('plj110_hid_key(0,1);delay(40000);plj110_hid_key(0,0);', text)
         # Native-feel stack wired in: 6.5MHz SPI, ATTN early wake, restart.
         self.assertIn('clock=6500000Hz', text)
         self.assertIn('wr(0x28,0x00010001)', text)

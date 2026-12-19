@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 ROOT=Path(__file__).resolve().parents[2]
-CAPTURE=ROOT/'work/x9-ufs/f2fs-capture-20261026-195833'
+CAPTURE=ROOT/'work/plj110-ufs/f2fs-capture-20261026-195833'
 
 def put(b,offset,fmt,*values):struct.pack_into('<'+fmt,b,offset,*values)
 def crc(data,c=0xf2f52010):
@@ -30,11 +30,11 @@ class Info(C.Structure):
 class F2FSTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp=tempfile.TemporaryDirectory(prefix='x9-f2fs-')
+        cls.tmp=tempfile.TemporaryDirectory(prefix='plj110-f2fs-')
         p=Path(cls.tmp.name)/'f2fs.dylib'
         subprocess.run(['clang','-O2','-shared','-fPIC','-Wall','-Wextra','-Werror',str(ROOT/'x9/shim/ufs/f2fs_ro.c'),'-o',str(p)],check=True)
-        cls.lib=C.CDLL(str(p));cls.lib.x9f_super.argtypes=[C.POINTER(Reader),C.POINTER(Info)]
-        cls.lib.x9f_check_pin.argtypes=[C.POINTER(Reader),C.POINTER(Info),C.c_uint32,C.c_uint64,C.c_uint32]
+        cls.lib=C.CDLL(str(p));cls.lib.plj110f_super.argtypes=[C.POINTER(Reader),C.POINTER(Info)]
+        cls.lib.plj110f_check_pin.argtypes=[C.POINTER(Reader),C.POINTER(Info),C.c_uint32,C.c_uint64,C.c_uint32]
     @classmethod
     def tearDownClass(cls):cls.tmp.cleanup()
     def setUp(self):
@@ -63,7 +63,7 @@ class F2FSTests(unittest.TestCase):
             if n not in self.disk:return -1
             C.memmove(out,bytes(self.disk[n]),4096);return 0
         callback=READ(read);reader=Reader(None,callback,blocks);info=Info()
-        result=self.lib.x9f_check_pin(C.byref(reader),C.byref(info),10,8388608,first) if check else self.lib.x9f_super(C.byref(reader),C.byref(info))
+        result=self.lib.plj110f_check_pin(C.byref(reader),C.byref(info),10,8388608,first) if check else self.lib.plj110f_super(C.byref(reader),C.byref(info))
         self.assertTrue(all(n<blocks for n in reads));return result,info,reads
     def test_full_8MiB_inode_and_two_direct_nodes_are_verified(self):
         result,info,_=self.parse();self.assertEqual(result,0);self.assertEqual(info.checked_blocks,2048);self.assertEqual(info.pinned,1)

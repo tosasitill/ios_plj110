@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""IOUSBDeviceController ABI fixture for X9 (iOS 16 20H392, iOS kext C++ ABI).
+"""IOUSBDeviceController ABI fixture for PLJ110 (iOS 16 20H392, iOS kext C++ ABI).
 
     python3 -I x9/usb/xdc/gen_usbdc_abi.py            # writes x9/usb/xdc/usbdc-20H392-abi.json
 

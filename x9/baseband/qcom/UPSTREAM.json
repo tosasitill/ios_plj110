@@ -192,7 +192,7 @@
       "description": "Use the public mbuf KPI header for the C++ PDP interface."
     }
   ],
-  "x9_vendored_scope": {
+  "plj110_vendored_scope": {
     "directories": [
       "baseband"
     ],
@@ -204,12 +204,12 @@
     ],
     "note": "The files list above is the upstream source manifest, not a claim that ipa/platform/tests were copied or linked on MT6993."
   },
-  "x9_reference_comparison": {
+  "plj110_reference_comparison": {
     "repository": "https://github.com/UniXNU/QcomBaseband",
     "revision": "dd0199cf3300764ed52b23f4a47761f91fab21a2",
     "portable_functional_gaps": [],
     "local_bridge_changes": [
-      "x9_bb opt-in",
+      "plj110_bb opt-in",
       "bounded iOS16 handshake diagnostics",
       "pre-launchd PDP helper publication and reusable traffic-gate lock",
       "public mbuf KPI header",
@@ -219,7 +219,7 @@
       "source": "platform/coachz/patches/coachz-prelink-baseband.patch",
       "adapted_as": [
         "x9/tools/baseband_firmware.py",
-        "x9/kernel/src/bsd/kern/x9_baseband_firmware.inc",
+        "x9/kernel/src/bsd/kern/plj110_baseband_firmware.inc",
         "x9/kernel/src/bsd/miscfs/bindfs/bind_vfsops.c"
       ],
       "constraints": [

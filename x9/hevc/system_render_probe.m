@@ -5,12 +5,12 @@
 
 static uint64_t ticks(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-@implementation X9RenderProbe {
+@implementation PLJ110RenderProbe {
     id<MTLDevice> _device;
     id<MTLTexture> _texture;
-    X9SystemRenderer *_renderer;
+    PLJ110SystemRenderer *_renderer;
     BOOL _reuse, _active, _failed;
-    X9RenderedTexture _last;
+    PLJ110RenderedTexture _last;
     unsigned _completed, _withdrawn, _timed;
     uint64_t _warm;
     double _kernel;
@@ -27,7 +27,7 @@ static uint64_t ticks(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
     return self;
 }
 
-- (void)observe:(const X9RenderedTexture *)receipt
+- (void)observe:(const PLJ110RenderedTexture *)receipt
 {
     if (!receipt) {
         if (!_active) _failed = YES;
@@ -50,8 +50,8 @@ static uint64_t ticks(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
     size_t w = pixel ? CVPixelBufferGetWidth(pixel) : CGImageGetWidth(image);
     size_t h = pixel ? CVPixelBufferGetHeight(pixel) : CGImageGetHeight(image);
     if (!_renderer) {
-        __weak X9RenderProbe *observer = self;
-        _renderer = [[X9SystemRenderer alloc] initWithDevice:_device publisher:^(const X9RenderedTexture *r) {
+        __weak PLJ110RenderProbe *observer = self;
+        _renderer = [[PLJ110SystemRenderer alloc] initWithDevice:_device publisher:^(const PLJ110RenderedTexture *r) {
             [observer observe:r];
         }];
     }

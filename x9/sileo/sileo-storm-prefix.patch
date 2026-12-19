@@ -29,9 +29,9 @@ index 5fe54e4..f92b654 100644
          
      static let procursus_rootless = URL(fileURLWithPath: "/var/jb/.procursus_strapped").exists
      static let procursus_rootful = URL(fileURLWithPath: "/.procursus_strapped").exists
-+    // X9 storm prefix: the marker ships in the storm payload tree, so it
++    // PLJ110 storm prefix: the marker ships in the storm payload tree, so it
 +    // exists exactly when the /var/storm symlink target is populated.
-+    static let x9_storm = URL(fileURLWithPath: "/var/storm/.x9_storm_strapped").exists
++    static let plj110_storm = URL(fileURLWithPath: "/var/storm/.plj110_storm_strapped").exists
      
      case procursus = "Procursus"
      case elucubratus = "Bingner/Elucubratus"
@@ -44,7 +44,7 @@ index 2fb6af6..1cca757 100644
          return "/opt/procursus"
          #else
 -        if Bootstrap.procursus_rootless {
-+        if Bootstrap.x9_storm {
++        if Bootstrap.plj110_storm {
 +            return "/var/storm"
 +        } else if Bootstrap.procursus_rootless {
              return "/var/jb"
@@ -55,7 +55,7 @@ index 2fb6af6..1cca757 100644
      // swiftlint:disable identifier_name
      static var mv: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/mv"
          }
  
@@ -64,7 +64,7 @@ index 2fb6af6..1cca757 100644
  
      static var chmod: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/chmod"
          }
  
@@ -73,7 +73,7 @@ index 2fb6af6..1cca757 100644
      // swiftlint:disable identifier_name
      static var ln: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/ln"
          }
  
@@ -82,7 +82,7 @@ index 2fb6af6..1cca757 100644
      // swiftlint:disable identifier_name
      static var rm: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/rm"
          }
  
@@ -91,7 +91,7 @@ index 2fb6af6..1cca757 100644
  
      static var mkdir: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/mkdir"
          }
  
@@ -100,7 +100,7 @@ index 2fb6af6..1cca757 100644
      // swiftlint:disable identifier_name
      static var cp: String = {
 -        if Jailbreak.bootstrap == .procursus {
-+        if Bootstrap.x9_storm || Jailbreak.bootstrap == .procursus {
++        if Bootstrap.plj110_storm || Jailbreak.bootstrap == .procursus {
              return "\(prefix)/usr/bin/cp"
          }
  
@@ -109,7 +109,7 @@ index 2fb6af6..1cca757 100644
      // swiftlint:disable identifier_name
      static var sh: String = {
 -        "\(prefix)/bin/sh"
-+        if Bootstrap.x9_storm {
++        if Bootstrap.plj110_storm {
 +            return "\(prefix)/usr/bin/sh"
 +        }
 +        return "\(prefix)/bin/sh"

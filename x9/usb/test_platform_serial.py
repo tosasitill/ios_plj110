@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for x9_platform_serial (SweetX9USB.cpp).
+"""Host tests for plj110_platform_serial (PLJ110USB.cpp).
 
 The getter is IOKit C++ and cannot be compiled on the host, so this test
 combines (a) source assertions that pin the production text of the two
@@ -10,7 +10,7 @@ pinned by (a): if the production expressions change, the assertions fail
 and the mirror must be updated with them.
 
 On-device failure being pinned (2026-11-28): mode 3 enumerated with the
-synthetic serial "X9USBLOG1" because both getter paths missed:
+synthetic serial "PLJ110USBLOG1" because both getter paths missed:
   * IOPlatformSerialNumber is published by XNU on the platform expert's
     provider (the DT root nub), not on the platform expert object;
   * the DT serial-number property is the ASCII serial NUL-padded to
@@ -26,7 +26,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SRC = (HERE.parent / "kernel" / "src" / "iokit" / "Kernel" / "arm" /
-       "SweetX9USB.cpp").read_text()
+       "PLJ110USB.cpp").read_text()
 
 HARNESS = r"""
 #include <stdint.h>
@@ -34,7 +34,7 @@ HARNESS = r"""
 #include <string.h>
 
 /* Mirror of the device-tree branch + validation tail of
- * x9_platform_serial (SweetX9USB.cpp), with OSData replaced by a raw
+ * plj110_platform_serial (PLJ110USB.cpp), with OSData replaced by a raw
  * buffer. Return 0 and the string on success, nonzero on rejection. */
 static int parse_dt_serial(const uint8_t *bytes, unsigned length,
                            char *out, unsigned capacity)

@@ -38,10 +38,10 @@ std::map<std::pair<task_t, mach_port_name_t>, OSObject *> IOUserClient::rights;
 bool IOUserClient::failExport;
 
 static IOLock surfaceLock;
-static IOLock *sweet_surface_lock = &surfaceLock;
+static IOLock *plj110_surface_lock = &surfaceLock;
 using io_user_reference_t = uint64_t;
 static constexpr uintptr_t MACH_PORT_NULL = 0;
-struct SweetEventListener : OSObject {
+struct PLJ110EventListener : OSObject {
 	IOLock *sendLock = IOLockAlloc();
 	bool canceled = false;
 	void free() override { IOLockFree(sendLock); }
@@ -55,49 +55,49 @@ struct IOExternalMethodArguments {
 	uintptr_t asyncWakePort = 0;
 };
 // The pending worker has its own fixture; here only capture wired calls.
-struct SweetSharedEventPending : OSObject {
-	SweetSharedEventCounter *event;
+struct PLJ110SharedEventPending : OSObject {
+	PLJ110SharedEventCounter *event;
 	unsigned queued = 0;
-	static SweetSharedEventPending *make(SweetSharedEventCounter *event) {
-		auto *q = new SweetSharedEventPending; q->event = event; return q;
+	static PLJ110SharedEventPending *make(PLJ110SharedEventCounter *event) {
+		auto *q = new PLJ110SharedEventPending; q->event = event; return q;
 	}
 	void close() { queued = 0; }
-	unsigned cancelListener(SweetEventListener *) { unsigned n = queued; queued = 0; return n; }
+	unsigned cancelListener(PLJ110EventListener *) { unsigned n = queued; queued = 0; return n; }
 	bool advance(uint64_t value) { return event->advance(value); }
-	IOReturn subscribe(SweetEventListener *, uint64_t block, uint64_t context, uint64_t threshold) {
+	IOReturn subscribe(PLJ110EventListener *, uint64_t block, uint64_t context, uint64_t threshold) {
 		assert(block == 7 && context == 6 && threshold == 12);
 		++queued;
 		return kIOReturnSuccess;
 	}
 };
-#include "../../kernel/src/iokit/Kernel/arm/SweetSurfaceEventViews.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SurfaceEventViews.inc"
 
 struct IOSurfaceRootUserClient {
 	task_t fTask;
 	IOLock *fLock;
-	SweetEventViewOwner *fEventViews = SweetEventViewOwner::make();
+	PLJ110EventViewOwner *fEventViews = PLJ110EventViewOwner::make();
 	~IOSurfaceRootUserClient() { eventMapsClose(); fEventViews->release(); }
 	IOReturn eventCapabilityCreate(uint64_t *);
-	SweetSharedEventCounter *eventCapabilityCopy(uint64_t);
+	PLJ110SharedEventCounter *eventCapabilityCopy(uint64_t);
 	IOReturn eventCapabilityImport(uint64_t, uint64_t *);
 	void eventMapsClose();
 	IOReturn eventExternalMethod(uint32_t, IOExternalMethodArguments *);
-	SweetEventListener *listener = nullptr;
+	PLJ110EventListener *listener = nullptr;
 	IOReturn eventListenerAdd(IOExternalMethodArguments *) { return kIOReturnUnsupported; }
 	IOReturn eventListenerRemove(io_user_reference_t key) {
 		if (key != 99 || listener == nullptr) return kIOReturnBadArgument;
-		sweet_event_cancel_listener(listener);
+		plj110_event_cancel_listener(listener);
 		listener->release();
 		listener = nullptr;
 		return kIOReturnSuccess;
 	}
-	SweetEventListener *eventListenerCopy(io_user_reference_t key) {
+	PLJ110EventListener *eventListenerCopy(io_user_reference_t key) {
 		if (key != 99 || listener == nullptr) return nullptr;
 		listener->retain(); return listener;
 	}
 };
 
-#include "../../kernel/src/iokit/Kernel/arm/SweetSurfaceEventCapability.inc"
+#include "../../kernel/src/iokit/Kernel/arm/PLJ110SurfaceEventCapability.inc"
 
 int main()
 {
@@ -108,7 +108,7 @@ int main()
 	caller = &taskA;
 	IOUserClient::failExport = true;
 	assert(a.eventCapabilityCreate(out) == kIOReturnIPCError);
-	assert(!out[0] && !out[1] && !sweet_event_map_count && !sweet_event_counter_objects);
+	assert(!out[0] && !out[1] && !plj110_event_map_count && !plj110_event_counter_objects);
 	IOUserClient::failExport = false;
 	IOExternalMethodArguments create{};
 	create.scalarOutputCount = 1;
@@ -123,7 +123,7 @@ int main()
 	signal.scalarInputCount = 3;
 	assert(a.eventExternalMethod(42, &signal) == kIOReturnBadArgument);
 	const uint64_t name = out[0], va = out[1];
-	assert(name == 42 && va && sweet_event_map_count == 1);
+	assert(name == 42 && va && plj110_event_map_count == 1);
 	auto *event = a.eventCapabilityCopy(name);
 	assert(event);
 	uint64_t input[5] = {name, 7};
@@ -133,14 +133,14 @@ int main()
 	call.scalarInputCount = 3;
 	input[1] = 8;
 	assert(a.eventExternalMethod(45, &call) == kIOReturnTimeout);
-	a.listener = new SweetEventListener;
+	a.listener = new PLJ110EventListener;
 	input[1] = 99; input[2] = 6; input[3] = 7; input[4] = 12;
 	call.scalarInputCount = 5;
-	assert(a.eventExternalMethod(39, &call) == kIOReturnSuccess && sweet_event_queues[0]->queued == 1);
+	assert(a.eventExternalMethod(39, &call) == kIOReturnSuccess && plj110_event_queues[0]->queued == 1);
 	input[0] = 99; call.scalarInputCount = 1;
-	assert(a.eventExternalMethod(41, &call) == kIOReturnSuccess && sweet_event_queues[0]->queued == 0);
+	assert(a.eventExternalMethod(41, &call) == kIOReturnSuccess && plj110_event_queues[0]->queued == 0);
 	assert(a.eventCapabilityImport(name, out) == kIOReturnSuccess);
-	assert(out[0] == 7 && out[1] == va && out[2] && sweet_event_map_count == 1);
+	assert(out[0] == 7 && out[1] == va && out[2] && plj110_event_map_count == 1);
 	assert(!b.eventCapabilityCopy(name)); // Cannot use a connection owned by another task.
 	assert(!a.eventCapabilityCopy(UINT64_C(0x10000002a)));
 
@@ -154,44 +154,44 @@ int main()
 	sharedRight->retain();
 	IOUserClient::rights[{&taskB, 44}] = sharedRight;
 	assert(b.eventCapabilityImport(44, out) == kIOReturnSuccess);
-	assert(sweet_event_map_count == 2 && out[0] == 7 && out[2] == event->traceID());
+	assert(plj110_event_map_count == 2 && out[0] == 7 && out[2] == event->traceID());
 	IOUserClient::rights.erase({&taskA, 42});
 	sharedRight->release();
-	assert(sweet_event_map_count == 2); // One authorized foreign right still exists.
+	assert(plj110_event_map_count == 2); // One authorized foreign right still exists.
 	a.eventMapsClose();
-	assert(sweet_event_map_count == 1);
+	assert(plj110_event_map_count == 1);
 	// A live event can outlast more sequential clients than its concurrent cap.
-	auto *lifetime = static_cast<SweetEventRight *>(sharedRight);
+	auto *lifetime = static_cast<PLJ110EventRight *>(sharedRight);
 	for (unsigned i = 0; i < 96; ++i) {
-		auto *transient = SweetEventViewOwner::make();
+		auto *transient = PLJ110EventViewOwner::make();
 		uint64_t address = 0;
 		assert(lifetime->attach(transient, &taskB, &address) == kIOReturnSuccess && address);
-		assert(sweet_event_map_count == 2);
+		assert(plj110_event_map_count == 2);
 		transient->close();
-		assert(sweet_event_map_count == 1);
+		assert(plj110_event_map_count == 1);
 		transient->release();
 	}
 	// The concurrent cap remains enforced; closed and live owners differ.
-	SweetEventViewOwner *held[kSweetEventViewsPerObject - 1];
+	PLJ110EventViewOwner *held[kSweetEventViewsPerObject - 1];
 	for (auto &owner : held) {
-		owner = SweetEventViewOwner::make();
+		owner = PLJ110EventViewOwner::make();
 		uint64_t address = 0;
 		assert(lifetime->attach(owner, &taskB, &address) == kIOReturnSuccess && address);
 	}
 	uint64_t address = 0;
-	auto *overCap = SweetEventViewOwner::make();
+	auto *overCap = PLJ110EventViewOwner::make();
 	assert(lifetime->attach(overCap, &taskB, &address) == kIOReturnNoResources && !address);
 	overCap->release();
 	for (auto *owner : held) { owner->close(); owner->release(); }
-	assert(sweet_event_map_count == 1);
+	assert(plj110_event_map_count == 1);
 	IOUserClient::rights.erase({&taskB, 44});
 	sharedRight->release();
-	assert(!sweet_event_map_count); // Last right detached B's view while B is still open.
+	assert(!plj110_event_map_count); // Last right detached B's view while B is still open.
 	assert(b.eventCapabilityCreate(out) == kIOReturnSuccess);
 	b.eventMapsClose();
-	assert(!sweet_event_map_count && b.eventCapabilityImport(42, out) == kIOReturnNotOpen);
+	assert(!plj110_event_map_count && b.eventCapabilityImport(42, out) == kIOReturnNotOpen);
 	for (const auto &item : IOUserClient::rights) item.second->release();
 	IOUserClient::rights.clear();
 	event->release();
-	assert(!sweet_event_counter_objects);
+	assert(!plj110_event_counter_objects);
 }

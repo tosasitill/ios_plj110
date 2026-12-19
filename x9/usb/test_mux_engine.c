@@ -1,10 +1,10 @@
-/* Host harness for x9_usb_mux.h: mocks the usbmuxd host and the local
+/* Host harness for plj110_usb_mux.h: mocks the usbmuxd host and the local
  * loopback services, then scripts full conversations and asserts the
  * wire behaviour the real daemon requires. Built/run by
  * test_mux_engine.py. */
 #include <stdio.h>
 #include <stdlib.h>
-#include "x9_usb_mux.h"
+#include "plj110_usb_mux.h"
 
 static int failures;
 #define CHECK(cond) do { if (!(cond)) { \
@@ -82,8 +82,8 @@ static void mock_close(void *ctx, int handle)
         local_closed[handle] = 1;
 }
 
-static struct x9_mux_engine eng;
-static struct x9_mux_ops ops = { mock_tx, mock_open, mock_send, mock_close };
+static struct plj110_mux_engine eng;
+static struct plj110_mux_ops ops = { mock_tx, mock_open, mock_send, mock_close };
 
 static void reset_all(void)
 {
@@ -95,7 +95,7 @@ static void reset_all(void)
     tx_pkt_count = 0;
     tx_busy = 0;
     local_consume_cap = 0;
-    x9_mux_init(&eng, &ops, NULL, 0x1000);
+    plj110_mux_init(&eng, &ops, NULL, 0x1000);
 }
 
 /* ---- host packet builders ---------------------------------------------- */
@@ -104,12 +104,12 @@ static uint32_t build_mux(uint32_t proto, const uint8_t *payload, uint32_t n,
     int v2, uint16_t tx_seq)
 {
     uint32_t hdr = v2 ? 16 : 8;
-    x9_mux_wr32(host_pkt + 0, proto);
-    x9_mux_wr32(host_pkt + 4, hdr + n);
+    plj110_mux_wr32(host_pkt + 0, proto);
+    plj110_mux_wr32(host_pkt + 4, hdr + n);
     if (v2) {
-        x9_mux_wr32(host_pkt + 8, 0xfeedfaceu);
-        x9_mux_wr16(host_pkt + 12, tx_seq);
-        x9_mux_wr16(host_pkt + 14, 0xffff);
+        plj110_mux_wr32(host_pkt + 8, 0xfeedfaceu);
+        plj110_mux_wr16(host_pkt + 12, tx_seq);
+        plj110_mux_wr16(host_pkt + 14, 0xffff);
     }
     memcpy(host_pkt + hdr, payload, n);
     return hdr + n;
@@ -120,15 +120,15 @@ static uint32_t build_tcp(uint16_t sport, uint16_t dport, uint32_t seq,
     const uint8_t *payload, uint32_t n)
 {
     uint8_t tcp[20 + 8192];
-    x9_mux_wr16(tcp + 0, sport);
-    x9_mux_wr16(tcp + 2, dport);
-    x9_mux_wr32(tcp + 4, seq);
-    x9_mux_wr32(tcp + 8, ack);
+    plj110_mux_wr16(tcp + 0, sport);
+    plj110_mux_wr16(tcp + 2, dport);
+    plj110_mux_wr32(tcp + 4, seq);
+    plj110_mux_wr32(tcp + 8, ack);
     tcp[12] = 5 << 4;
     tcp[13] = flags;
-    x9_mux_wr16(tcp + 14, win_wire);
-    x9_mux_wr16(tcp + 16, 0);
-    x9_mux_wr16(tcp + 18, 0);
+    plj110_mux_wr16(tcp + 14, win_wire);
+    plj110_mux_wr16(tcp + 16, 0);
+    plj110_mux_wr16(tcp + 18, 0);
     if (n)
         memcpy(tcp + 20, payload, n);
     return build_mux(6, tcp, 20 + n, eng.version == 2, 7);
@@ -137,14 +137,14 @@ static uint32_t build_tcp(uint16_t sport, uint16_t dport, uint32_t seq,
 static void feed_handshake_v2(void)
 {
     uint8_t ver[12];
-    x9_mux_wr32(ver + 0, 2);
-    x9_mux_wr32(ver + 4, 0);
-    x9_mux_wr32(ver + 8, 0);
+    plj110_mux_wr32(ver + 0, 2);
+    plj110_mux_wr32(ver + 4, 0);
+    plj110_mux_wr32(ver + 8, 0);
     uint32_t n = build_mux(0, ver, 12, 0, 0);
-    x9_mux_feed(&eng, host_pkt, n);
+    plj110_mux_feed(&eng, host_pkt, n);
     uint8_t setup = 0x07;
     n = build_mux(2, &setup, 1, 1, 0);
-    x9_mux_feed(&eng, host_pkt, n);
+    plj110_mux_feed(&eng, host_pkt, n);
     tx_len = 0; /* drop the version reply from capture */
     tx_pkt_count = 0;
 }
@@ -157,14 +157,14 @@ static void parse_pkt(unsigned idx, struct parsed *out)
     uint32_t n;
     const uint8_t *p = pkt_at(idx, &n);
     uint32_t hdr = eng.version == 2 ? 16 : 8;
-    out->proto = x9_mux_rd32(p + 0);
+    out->proto = plj110_mux_rd32(p + 0);
     const uint8_t *t = p + hdr;
-    out->sport = x9_mux_rd16(t + 0);
-    out->dport = x9_mux_rd16(t + 2);
-    out->seq = x9_mux_rd32(t + 4);
-    out->ack = x9_mux_rd32(t + 8);
+    out->sport = plj110_mux_rd16(t + 0);
+    out->dport = plj110_mux_rd16(t + 2);
+    out->seq = plj110_mux_rd32(t + 4);
+    out->ack = plj110_mux_rd32(t + 8);
     out->flags = t[13];
-    out->win = x9_mux_rd16(t + 14);
+    out->win = plj110_mux_rd16(t + 14);
     out->payload = t + 20;
     out->plen = n - hdr - 20;
 }
@@ -179,11 +179,11 @@ int main(void)
     reset_all();
     {
         uint8_t ver[12];
-        x9_mux_wr32(ver + 0, 2);
-        x9_mux_wr32(ver + 4, 0);
-        x9_mux_wr32(ver + 8, 0);
+        plj110_mux_wr32(ver + 0, 2);
+        plj110_mux_wr32(ver + 4, 0);
+        plj110_mux_wr32(ver + 8, 0);
         uint32_t n = build_mux(0, ver, 12, 0, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(tx_pkt_count == 1);
         uint32_t pn;
         const uint8_t *p = pkt_at(0, &pn);
@@ -193,7 +193,7 @@ int main(void)
         CHECK(eng.state == 1);
         uint8_t setup = 0x07;
         n = build_mux(2, &setup, 1, 1, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(eng.state == 2);
         CHECK(tx_pkt_count == 1); /* SETUP gets no reply */
     }
@@ -202,79 +202,79 @@ int main(void)
     reset_all();
     feed_handshake_v2();
     {
-        uint32_t n = build_tcp(0xBEEF, 62078, 0, 0, X9_MUX_TH_SYN, 512, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        uint32_t n = build_tcp(0xBEEF, 62078, 0, 0, PLJ110_MUX_TH_SYN, 512, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(tx_pkt_count == 1);
         parse_pkt(0, &P);
         CHECK(P.proto == 6 && P.sport == 62078 && P.dport == 0xBEEF);
-        CHECK(P.flags == (X9_MUX_TH_SYN | X9_MUX_TH_ACK));
+        CHECK(P.flags == (PLJ110_MUX_TH_SYN | PLJ110_MUX_TH_ACK));
         CHECK(P.seq == 0x1000 && P.ack == 1);
-        CHECK(P.win == (X9_MUX_RX_WINDOW >> 8));
-        CHECK(x9_mux_active_conns(&eng) == 1);
+        CHECK(P.win == (PLJ110_MUX_RX_WINDOW >> 8));
+        CHECK(plj110_mux_active_conns(&eng) == 1);
     }
 
     /* 3. ACK establishes; host data delivered; cumulative ACK. */
     {
-        uint32_t n = build_tcp(0xBEEF, 62078, 1, 0x1001, X9_MUX_TH_ACK, 512, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
-        n = build_tcp(0xBEEF, 62078, 1, 0x1001, X9_MUX_TH_ACK, 512,
+        uint32_t n = build_tcp(0xBEEF, 62078, 1, 0x1001, PLJ110_MUX_TH_ACK, 512, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
+        n = build_tcp(0xBEEF, 62078, 1, 0x1001, PLJ110_MUX_TH_ACK, 512,
             (const uint8_t *)"hello", 5);
-        x9_mux_feed(&eng, host_pkt, n);
+        plj110_mux_feed(&eng, host_pkt, n);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 1000);
+        plj110_mux_pump(&eng, 1000);
         CHECK(local_rx_len[0] == 5 && memcmp(local_rx[0], "hello", 5) == 0);
         CHECK(tx_pkt_count == 1);
         parse_pkt(0, &P);
-        CHECK(P.flags == X9_MUX_TH_ACK && P.ack == 6 && P.plen == 0);
+        CHECK(P.flags == PLJ110_MUX_TH_ACK && P.ack == 6 && P.plen == 0);
     }
 
     /* 4. Duplicate data is not delivered twice. */
     {
-        uint32_t n = build_tcp(0xBEEF, 62078, 1, 0x1001, X9_MUX_TH_ACK, 512,
+        uint32_t n = build_tcp(0xBEEF, 62078, 1, 0x1001, PLJ110_MUX_TH_ACK, 512,
             (const uint8_t *)"hello", 5);
-        x9_mux_feed(&eng, host_pkt, n);
-        x9_mux_pump(&eng, 1001);
+        plj110_mux_feed(&eng, host_pkt, n);
+        plj110_mux_pump(&eng, 1001);
         CHECK(local_rx_len[0] == 5);
     }
 
     /* 5. Device->host data: ACK flag only, seq continues from ISN+1. */
     {
-        CHECK(x9_mux_local_data(&eng, 0, (const uint8_t *)"world!", 6) == 6);
+        CHECK(plj110_mux_local_data(&eng, 0, (const uint8_t *)"world!", 6) == 6);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 1002);
+        plj110_mux_pump(&eng, 1002);
         CHECK(tx_pkt_count == 1);
         parse_pkt(0, &P);
-        CHECK(P.flags == X9_MUX_TH_ACK);
+        CHECK(P.flags == PLJ110_MUX_TH_ACK);
         CHECK(P.seq == 0x1001 && P.plen == 6);
         CHECK(memcmp(P.payload, "world!", 6) == 0);
     }
 
     /* 6. Local EOF after drain closes with RST and closes the socket. */
     {
-        uint32_t n = build_tcp(0xBEEF, 62078, 6, 0x1007, X9_MUX_TH_ACK, 512, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n); /* host ACKs our 6 bytes */
-        x9_mux_local_eof(&eng, 0);
+        uint32_t n = build_tcp(0xBEEF, 62078, 6, 0x1007, PLJ110_MUX_TH_ACK, 512, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n); /* host ACKs our 6 bytes */
+        plj110_mux_local_eof(&eng, 0);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 1003);
+        plj110_mux_pump(&eng, 1003);
         CHECK(tx_pkt_count == 1);
         parse_pkt(0, &P);
-        CHECK(P.flags & X9_MUX_TH_RST);
+        CHECK(P.flags & PLJ110_MUX_TH_RST);
         CHECK(local_closed[0] == 1);
-        CHECK(x9_mux_active_conns(&eng) == 0);
+        CHECK(plj110_mux_active_conns(&eng) == 0);
     }
 
     /* 7. SYN to a refused port -> RST with ack = host_isn+1. */
     reset_all();
     feed_handshake_v2();
     {
-        uint32_t n = build_tcp(0x1234, 9999, 0, 0, X9_MUX_TH_SYN, 512, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        uint32_t n = build_tcp(0x1234, 9999, 0, 0, PLJ110_MUX_TH_SYN, 512, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(tx_pkt_count == 1);
         parse_pkt(0, &P);
         CHECK(P.sport == 9999 && P.dport == 0x1234);
-        CHECK(P.flags & X9_MUX_TH_RST);
+        CHECK(P.flags & PLJ110_MUX_TH_RST);
         CHECK(P.ack == 1);
-        CHECK(x9_mux_active_conns(&eng) == 0);
+        CHECK(plj110_mux_active_conns(&eng) == 0);
         CHECK(eng.stat_refused == 1);
     }
 
@@ -282,39 +282,39 @@ int main(void)
     reset_all();
     feed_handshake_v2();
     {
-        uint32_t n = build_tcp(0x2222, 1234, 0, 0, X9_MUX_TH_SYN, 4, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n); /* win = 4<<8 = 1024 */
+        uint32_t n = build_tcp(0x2222, 1234, 0, 0, PLJ110_MUX_TH_SYN, 4, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n); /* win = 4<<8 = 1024 */
         parse_pkt(0, &P);
         uint32_t isn = P.seq;
-        n = build_tcp(0x2222, 1234, 1, isn + 1, X9_MUX_TH_ACK, 4, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        n = build_tcp(0x2222, 1234, 1, isn + 1, PLJ110_MUX_TH_ACK, 4, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         static uint8_t big[3000];
         memset(big, 0xAB, sizeof(big));
         int h = eng.conns[0].handle;
-        CHECK(x9_mux_local_data(&eng, h, big, 3000) == 3000);
+        CHECK(plj110_mux_local_data(&eng, h, big, 3000) == 3000);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 2000);
+        plj110_mux_pump(&eng, 2000);
         uint32_t sent1 = 0;
         for (unsigned i = 0; i < tx_pkt_count; i++) {
             parse_pkt(i, &P);
-            CHECK(P.flags == X9_MUX_TH_ACK);
+            CHECK(P.flags == PLJ110_MUX_TH_ACK);
             sent1 += P.plen;
         }
         CHECK(sent1 == 1024); /* SYN already ACKed: full window for data */
-        n = build_tcp(0x2222, 1234, 1, isn + 1 + 1024, X9_MUX_TH_ACK, 4, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        n = build_tcp(0x2222, 1234, 1, isn + 1 + 1024, PLJ110_MUX_TH_ACK, 4, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 2001);
+        plj110_mux_pump(&eng, 2001);
         uint32_t sent2 = 0;
         for (unsigned i = 0; i < tx_pkt_count; i++) {
             parse_pkt(i, &P);
             sent2 += P.plen;
         }
         CHECK(sent2 == 1024);
-        n = build_tcp(0x2222, 1234, 1, isn + 1 + 2048, X9_MUX_TH_ACK, 4, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        n = build_tcp(0x2222, 1234, 1, isn + 1 + 2048, PLJ110_MUX_TH_ACK, 4, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         tx_pkt_count = 0; tx_len = 0;
-        x9_mux_pump(&eng, 2002);
+        plj110_mux_pump(&eng, 2002);
         uint32_t sent3 = 0;
         for (unsigned i = 0; i < tx_pkt_count; i++) {
             parse_pkt(i, &P);
@@ -325,10 +325,10 @@ int main(void)
 
     /* 9. Host RST tears the connection down locally. */
     {
-        uint32_t n = build_tcp(0x2222, 1234, 1, 0, X9_MUX_TH_RST, 4, NULL, 0);
+        uint32_t n = build_tcp(0x2222, 1234, 1, 0, PLJ110_MUX_TH_RST, 4, NULL, 0);
         int h = eng.conns[0].handle;
-        x9_mux_feed(&eng, host_pkt, n);
-        CHECK(x9_mux_active_conns(&eng) == 0);
+        plj110_mux_feed(&eng, host_pkt, n);
+        CHECK(plj110_mux_active_conns(&eng) == 0);
         CHECK(local_closed[h] == 1);
     }
 
@@ -336,48 +336,48 @@ int main(void)
     reset_all();
     {
         uint8_t ver[12];
-        x9_mux_wr32(ver + 0, 2);
-        x9_mux_wr32(ver + 4, 0);
-        x9_mux_wr32(ver + 8, 0);
+        plj110_mux_wr32(ver + 0, 2);
+        plj110_mux_wr32(ver + 4, 0);
+        plj110_mux_wr32(ver + 8, 0);
         uint32_t n = build_mux(0, ver, 12, 0, 0);
         uint8_t saved[64];
         memcpy(saved, host_pkt, n);
         for (uint32_t i = 0; i < n; i++)
-            x9_mux_feed(&eng, saved + i, 1);
+            plj110_mux_feed(&eng, saved + i, 1);
         CHECK(eng.state == 1 && tx_pkt_count == 1);
         uint8_t setup = 0x07;
         n = build_mux(2, &setup, 1, 1, 0);
         /* coalesce SETUP + SYN in one feed */
         uint8_t both[256];
         memcpy(both, host_pkt, n);
-        uint32_t m = build_tcp(0x3333, 62078, 0, 0, X9_MUX_TH_SYN, 512, NULL, 0);
+        uint32_t m = build_tcp(0x3333, 62078, 0, 0, PLJ110_MUX_TH_SYN, 512, NULL, 0);
         memcpy(both + n, host_pkt, m);
-        x9_mux_feed(&eng, both, n + m);
+        plj110_mux_feed(&eng, both, n + m);
         CHECK(eng.state == 2);
-        CHECK(x9_mux_active_conns(&eng) == 1);
+        CHECK(plj110_mux_active_conns(&eng) == 1);
     }
 
     /* 11. Version 1 handshake: 8-byte headers throughout. */
     reset_all();
     {
         uint8_t ver[12];
-        x9_mux_wr32(ver + 0, 1);
-        x9_mux_wr32(ver + 4, 0);
-        x9_mux_wr32(ver + 8, 0);
+        plj110_mux_wr32(ver + 0, 1);
+        plj110_mux_wr32(ver + 4, 0);
+        plj110_mux_wr32(ver + 8, 0);
         uint32_t n = build_mux(0, ver, 12, 0, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(eng.state == 2 && eng.version == 1);
         uint32_t pn;
         const uint8_t *p = pkt_at(0, &pn);
-        CHECK(pn == 20 && x9_mux_rd32(p + 8) == 1);
+        CHECK(pn == 20 && plj110_mux_rd32(p + 8) == 1);
         tx_pkt_count = 0; tx_len = 0;
-        n = build_tcp(0x4444, 62078, 0, 0, X9_MUX_TH_SYN, 512, NULL, 0);
-        x9_mux_feed(&eng, host_pkt, n);
+        n = build_tcp(0x4444, 62078, 0, 0, PLJ110_MUX_TH_SYN, 512, NULL, 0);
+        plj110_mux_feed(&eng, host_pkt, n);
         CHECK(tx_pkt_count == 1);
         p = pkt_at(0, &pn);
         CHECK(pn == 28); /* 8-byte mux header + 20-byte TCP */
         parse_pkt(0, &P);
-        CHECK(P.flags == (X9_MUX_TH_SYN | X9_MUX_TH_ACK) && P.ack == 1);
+        CHECK(P.flags == (PLJ110_MUX_TH_SYN | PLJ110_MUX_TH_ACK) && P.ack == 1);
     }
 
     if (failures) {

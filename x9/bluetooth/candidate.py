@@ -130,7 +130,7 @@ def verify_isolated_source(dxb, abi, out, log):
                                      text=True).strip()
     if actual != XNU_COMMIT:
         raise ValueError('isolated XNU does not contain the pinned original source commit')
-    patches = [PLJ110 / 'xnu/ios16/0001-x9-sweet-xnu-8796.141.3.patch']
+    patches = [PLJ110 / 'xnu/ios16/0001-plj110-xnu-8796.141.3.patch']
     if abi == 'ios':
         patches += [PLJ110 / 'xnu' / name for name in (
             '0002-plj110-ios-kext-cxx-abi.patch', '0003-plj110-sparse-prelink-kext-memory.patch',
@@ -223,7 +223,7 @@ def build(a):
     cache_candidate, _, _ = derive(cache_bytes, JOBS)
     cache_contract = validate_pair(cache_bytes, cache_candidate, JOBS)
     commit = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
-    if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'x9']).returncode:
+    if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'plj110']).returncode:
         raise ValueError('commit completed plj110 source changes before building the final candidate')
     out.mkdir(parents=True, exist_ok=False)
     complete = False
@@ -268,18 +268,18 @@ def build(a):
                  '--name', a.name + '/kernel', '--jobs', str(a.jobs)], log)
             stage = 'single-boot-image'
             run([sys.executable, '-I', PLJ110 / 'build/build.py', 'boot', *common,
-                 '--kernel', out / 'kernel/kernel.development.sweet', '--name', a.name + '/boot'], log)
+                 '--kernel', out / 'kernel/kernel.development.plj110', '--name', a.name + '/boot'], log)
             if embed_root:
                 stage = 'rollback-boot-image'
                 rollback = rollback_boot_options(opts)
                 rollback_snapshot = inputs / 'boot-rollback.json'
                 write_json(rollback_snapshot, rollback)
                 run([sys.executable, '-I', PLJ110 / 'build/build.py', 'boot', '--config', config_snapshot,
-                     '--boot-config', rollback_snapshot, '--kernel', out / 'kernel/kernel.development.sweet',
+                     '--boot-config', rollback_snapshot, '--kernel', out / 'kernel/kernel.development.plj110',
                      '--name', a.name + '/boot-rollback'], log)
             if subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip() != commit:
                 raise ValueError('source commit changed during the build; candidate is not published')
-            if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'x9']).returncode:
+            if subprocess.run(['git', '-C', str(ROOT), 'diff', '--quiet', 'HEAD', '--', 'plj110']).returncode:
                 raise ValueError('tracked plj110 source changed during the build; candidate is not published')
             stage = 'completion-publication'
             # Delay ALL ready markers until boot exits zero. Even termination
@@ -298,7 +298,7 @@ def build(a):
                 'root_requires_user_confirmation': True, 'device_operation_performed': False,
                 'power_interface': 'kern.plj110_bt_power', 'power_lifecycle': 'closed-transport-only',
                 'launchd_cache': cache_contract,
-                'paths': {'kernel': 'kernel/kernel.development.sweet', 'runtime': 'runtime',
+                'paths': {'kernel': 'kernel/kernel.development.plj110', 'runtime': 'runtime',
                           'root_payload': 'root-payload/root-payload.json', 'boot_image': 'boot/boot.img',
                           'rollback_boot_image': 'boot-rollback/boot.img' if embed_root else None,
                           'config': 'inputs/local.json', 'boot_config': 'inputs/boot.json',

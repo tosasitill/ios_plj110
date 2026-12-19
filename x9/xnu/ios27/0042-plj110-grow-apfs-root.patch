@@ -1,0 +1,133 @@
+--- a/bsd/dev/plj110_ufs_ext.c	2026-12-12 23:30:35
++++ b/bsd/dev/plj110_ufs_ext.c	2026-12-12 23:30:35
+@@ -437,13 +437,15 @@
+  if(!memcmp(header_data+32,"NXSB",4)) {
+   /* 2026-12-12: iOS 27 24A446 root is the stock APFS container (one System
+    * volume) in its own pinned file. Identity = first half of the container
+-   * UUID (nx_superblock+0x48); the container size is fixed and must equal
+-   * the window exactly. Mounted via rd=plj110apfs + boot-uuid on window 0. */
++   * UUID (nx_superblock+0x48). Mounted via rd=plj110apfs + boot-uuid on window 0.
++   * A mutable root may carry an appended extension file, so the container can
++   * be smaller than the window until plj110_apfs_grow_root runs. */
+   uint32_t nx_block;uint64_t nx_blocks;
+   memcpy(&nx_block,header_data+36,4);memcpy(&nx_blocks,header_data+40,8);
+-  if(memcmp(header_data+0x48,xu.volume_uuid,8)||!nx_block||(uint64_t)nx_block*nx_blocks!=xu.bytes)return EINVAL;
++  if(memcmp(header_data+0x48,xu.volume_uuid,8)||!nx_block||nx_blocks>xu.bytes/nx_block||
++     (!xu.mutable&&(uint64_t)nx_block*nx_blocks!=xu.bytes))return EINVAL;
+   xu.apfs=true;
+-  printf("PLJ110 UFS NATIVE ROOT: APFS container %llu MiB (block %u)\n",xu.bytes>>20,nx_block);
++  printf("PLJ110 UFS NATIVE ROOT: APFS container %llu MiB on a %llu MiB device (block %u)\n",((uint64_t)nx_block*nx_blocks)>>20,xu.bytes>>20,nx_block);
+  } else {
+  if(memcmp(header_data+1128,xu.volume_uuid,8))return EINVAL;
+  uint32_t block=(uint32_t)header_data[1064]<<24|(uint32_t)header_data[1065]<<16|(uint32_t)header_data[1066]<<8|header_data[1067];
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8055,6 +8055,7 @@
+  * disables. */
+ static bool plj110_apfs_root_rw, plj110_apfs_data_mounted;
+ static char plj110_apfs_root_dev[MNAMELEN], plj110_apfs_data_dev[MNAMELEN];
++#include "plj110_storage_capacity.inc"
+ /* APFS mount(2) args as built by stock 20H392 mount_apfs (disassembly of
+  * its main: zeroed 0x150-byte block at sp+0x1700): +0 fspec (NULL for
+  * MNT_UPDATE), +8 mount flags, +0x10 u16 mode (1 = plain volume mount; not
+@@ -10835,7 +10836,19 @@
+ 	  if(!update_error)external_error=plj110_render_external_ready(); }
+ 	 if(external_error)printf("PLJ110 RENDER EXTERNAL: not armed errno=%d\n",external_error);
+ 	}
+-	if(plj110_arg("plj110_rootgrow",1)==1){
++	if(plj110_arg("plj110_rootgrow",1)==1&&plj110_apfs_root()){
++	 extern int plj110_apfs_grow_root(uint64_t *,uint32_t *);
++	 extern int plj110_root_rw_state[3];
++	 uint64_t device_bytes=0;uint32_t status=0;vnode_t root=vfs_rootvnode();
++	 if(root!=NULLVP&&!plj110_root_rw_state[1]){
++	  plj110_storage_snapshot(root, "pre");
++	  int grow_error=plj110_apfs_grow_root(&device_bytes,&status);
++	  plj110_storage_snapshot(root, "post");
++	  printf("PLJ110 ROOTGROW: APFS device %llu MiB errno=%d status=0x%x\n",
++	      device_bytes>>20,grow_error,status);
++	 }else printf("PLJ110 ROOTGROW: APFS root not writable; container not grown\n");
++	 if(root!=NULLVP)vnode_put(root);
++	}else if(plj110_arg("plj110_rootgrow",1)==1){
+ 	 /* 2026-11-10: grow the root HFS into the manifest's extension file. Default
+ 	  * on (boot-args are capped at 607 B): no-op unless the device is larger than
+ 	  * the HFS; plj110_rootgrow=0 disables. hfs_extendfs = HFSIOC_RESIZE_VOLUME path. */
+--- a/iokit/Kernel/arm/PLJ110Storage.cpp	2026-12-12 23:30:35
++++ b/iokit/Kernel/arm/PLJ110Storage.cpp	2026-12-12 23:30:35
+@@ -128,6 +128,7 @@
+ };
+ #include <IOKit/IOLib.h>
+ #include <libkern/c++/OSKext.h>
++#include <IOKit/IOUserClient.h>
+ #include <sys/errno.h>
+ 
+ extern "C" {
+@@ -771,4 +772,69 @@
+ 	}
+ 	media->release();
+ 	return error;
++}
++
++/* 2026-12-12: grow the root APFS container to its device with the original
++ * 24A446 driver. AppleAPFSUserClient method 2 (containerResize) takes a byte
++ * count and returns {u32 error; u64 minimum}; nx_resize returns 0 at once when
++ * the block count is unchanged, rolls back on failure, and checks no
++ * entitlement. Only the container above window 0 is touched. */
++extern "C" int plj110_apfs_grow_root(uint64_t *bytes, uint32_t *status);
++extern "C" int
++plj110_apfs_grow_root(uint64_t *bytes, uint32_t *status)
++{
++	int writable = 0;
++	*bytes = 0;
++	*status = 0;
++	if (plj110_media_info(0, bytes, &writable) != 0 || !writable || !plj110_storage_devices[0]) {
++		return EROFS;
++	}
++	OSDictionary *matching = IOService::serviceMatching("AppleAPFSContainer");
++	if (!matching) {
++		return ENOMEM;
++	}
++	OSIterator *iter = IOService::getMatchingServices(matching);
++	matching->release();
++	if (!iter) {
++		return ENOENT;
++	}
++	IOService *container = NULL;
++	while (OSObject *object = iter->getNextObject()) {
++		IOService *service = OSDynamicCast(IOService, object);
++		for (IOService *p = service; p; p = p->getProvider()) {
++			if (p == (IOService *)plj110_storage_devices[0]) {
++				container = service;
++				break;
++			}
++		}
++		if (container) {
++			container->retain();
++			break;
++		}
++	}
++	iter->release();
++	if (!container) {
++		return ENOENT;
++	}
++	IOUserClient *client = NULL;
++	IOReturn result = container->newUserClient(kernel_task, kernel_task, 0, NULL, &client);
++	if (result == kIOReturnSuccess && client) {
++		uint64_t size = *bytes;
++		struct { uint32_t error, pad; uint64_t minimum; } reply = {};
++		IOExternalMethodArguments args = {};
++		args.version = kIOExternalMethodArgumentsCurrentVersion;
++		args.selector = 2;
++		args.structureInput = &size;
++		args.structureInputSize = sizeof(size);
++		args.structureOutput = &reply;
++		args.structureOutputSize = sizeof(reply);
++		result = client->externalMethod(2, &args);
++		*status = result == kIOReturnSuccess ? reply.error : (uint32_t)result;
++		client->clientClose();
++		client->release();
++	} else {
++		*status = (uint32_t)result;
++	}
++	container->release();
++	return *status ? EIO : 0;
+ }

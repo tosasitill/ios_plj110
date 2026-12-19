@@ -1,0 +1,175 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10639,6 +10639,65 @@
+  return error;
+ }
+ 
++/* One-time opt-in for the D93 factory link. Never replace a user's zone or
++ * an existing backup. RENAME_SWAP leaves the original symlink at backup. */
++static int
++plj110_zone_is(proc_t p, user_addr_t path, user_addr_t buf, const char *expected)
++{
++	char value[80];
++	int32_t count = 0;
++	struct readlink_args read_zone = { .path = path, .buf = buf, .count = sizeof(value) };
++	int e = readlink(p, &read_zone, &count);
++	if (e) return e;
++	if (count != (int32_t)strlen(expected) || count >= (int32_t)sizeof(value)) return EEXIST;
++	e = copyin(buf, value, (size_t)count);
++	if (e) return e;
++	return memcmp(value, expected, (size_t)count) ? EEXIST : 0;
++}
++
++static int
++plj110_seed_shanghai(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	static const char local[] = "/private/var/db/timezone/localtime";
++	static const char backup[] = "/private/var/db/timezone/localtime.plj110-before-shanghai";
++	static const char zone[] = "/var/db/timezone/zoneinfo/Asia/Shanghai";
++	static const char factory[] = "/var/db/timezone/zoneinfo/US/Pacific";
++	if (!plj110_ufs_root_writable()) return EROFS;
++	if (scratch > end || sizeof(local) + sizeof(backup) + 80 > end - scratch) return E2BIG;
++	user_addr_t saved = scratch + sizeof(local), buf = saved + sizeof(backup);
++	int e = copyout(local, scratch, sizeof(local));
++	if (e) return e;
++	e = plj110_zone_is(p, scratch, buf, zone);
++	if (e != 0 && e != EEXIST) return e;
++	bool done = e == 0;
++	if (!done && (e = plj110_zone_is(p, scratch, buf, factory))) return e;
++	vnode_t vp = NULLVP;
++	e = vnode_lookup(zone, 0, &vp, vfs_context_kernel());
++	if (e) return e;
++	bool regular = vnode_vtype(vp) == VREG;
++	vnode_put(vp);
++	if (!regular) return EINVAL;
++	if (done) return 0;
++	if ((e = copyout(backup, saved, sizeof(backup))) ||
++	    (e = copyout(zone, buf, sizeof(zone)))) return e;
++	int32_t rv = 0;
++	struct symlink_args link_zone = { .path = buf, .link = saved };
++	e = symlink(p, &link_zone, &rv);
++	if (e) return e;
++	struct renameatx_np_args swap = {
++		.fromfd = AT_FDCWD, .from = saved, .tofd = AT_FDCWD, .to = scratch,
++		.flags = RENAME_SWAP
++	};
++	e = renameatx_np(p, &swap, &rv);
++	if (e) {
++		struct unlink_args drop = { .path = saved };
++		(void)unlink(p, &drop, &rv);
++		return e;
++	}
++	e = plj110_zone_is(p, scratch, buf, zone);
++	return e ? e : plj110_zone_is(p, saved, buf, factory);
++}
++
+ /* 24A446 on PLJ110 keeps /private/var on the writable root. Apply the four
+  * mobile preferences before the read-only SystemOS union, once per build.
+  * Preserve the first originals via the seed helpers' hard links. */
+@@ -10831,14 +10890,21 @@
+ 		int seed_error = plj110_seed_24a446(p,
+ 		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 		printf("PLJ110 Setup: 24A446 preferences before SystemOS errno=%d\n", seed_error);
++		if (proc_getpid(p) == 1 && plj110_arg("plj110_shanghai", 0) == 1) {
++			int tz = plj110_seed_shanghai(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++			printf("PLJ110 TZ: Asia/Shanghai link and zone check errno=%d\n", tz);
++		}
++		printf("PLJ110 D93: preserve native carrier and HAL files; skip D22 installers and carrier cache edits\n");
+ 	 }
+ 	 if (!plj110_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		plj110_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 }
+ 	 extern void plj110_audio_handoff_report(void);
+ 	 plj110_audio_handoff_report();
+-	 int cbn_error=plj110_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(cbn_error)printf("PLJ110 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
++	 if (!plj110_apfs_root()) {
++		 int cbn_error=plj110_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(cbn_error)printf("PLJ110 CBN: carrier bundle unavailable errno=%d; continuing boot\n",cbn_error);
++	 }
+ 	 int torch_error=plj110_torch_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(torch_error)printf("PLJ110 TORCH: bridge unavailable errno=%d; continuing boot\n",torch_error);
+ 	 int motion_error=plj110_motion_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10847,22 +10913,26 @@
+ 	 if(camera_error)printf("PLJ110 CAMERA: bridge unavailable errno=%d; continuing boot\n",camera_error);
+ 	 int hevc_error=plj110_hevc_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(hevc_error)printf("PLJ110 HEVC: bridge unavailable errno=%d; continuing stock route\n",hevc_error);
+-	 int mic_error=plj110_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(mic_error)printf("PLJ110 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
+-	 int haptic_error=plj110_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(haptic_error)printf("PLJ110 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
+-	 int speaker_error=plj110_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(speaker_error)printf("PLJ110 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
++	 if (!plj110_apfs_root()) {
++		 int mic_error=plj110_microphone_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(mic_error)printf("PLJ110 MIC HAL: unavailable errno=%d; continuing boot without synthetic input\n",mic_error);
++		 int haptic_error=plj110_haptic_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(haptic_error)printf("PLJ110 HAPTIC HAL: unavailable errno=%d; continuing boot without synthetic actuator\n",haptic_error);
++		 int speaker_error=plj110_speaker_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(speaker_error)printf("PLJ110 SPEAKER HAL: unavailable errno=%d; continuing boot without output publication\n",speaker_error);
++	 }
+ 	 int bt_vendor27_error=plj110_bt_vendor27_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 int safari_asset_error=plj110_safari_asset_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(safari_asset_error)printf("PLJ110 SAFARI ASSET: bridge unavailable errno=%d; continuing boot\n",safari_asset_error);
+ 	 if(bt_vendor27_error)printf("PLJ110 BT VENDOR27: bridge unavailable errno=%d; continuing boot\n",bt_vendor27_error);
+ 	 int bt_root_error=plj110_bluetooth_root(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(bt_root_error)printf("PLJ110 BT ROOT: not applied errno=%d; continuing boot\n",bt_root_error);
+-	 int ui_error=plj110_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(ui_error)printf("PLJ110 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
++	 { /* UI bridge has a content-addressed arm64e install on APFS too. */
++		 int ui_error=plj110_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(ui_error)printf("PLJ110 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
++	 }
+ 	 int apple_auth_error=plj110_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(apple_auth_error)printf("PLJ110 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);
+ 	}
+ 	plj110_init_stage="objc-trampolines";
+ 	error=plj110_prepare_objc_trampolines(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10927,19 +10997,21 @@
+ 	 if(dictation_error)printf("PLJ110 DICTATION: preference not installed errno=%d; continuing boot\n",dictation_error);
+ 	 int kbd_dictation_error=plj110_seed_kbd_dictation(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(kbd_dictation_error)printf("PLJ110 KBD DICT: preference not installed errno=%d; continuing boot\n",kbd_dictation_error);
+-	 int activation_ui_error=plj110_carrier_activation_alert();
+-	 if(activation_ui_error)printf("PLJ110 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
+-	 int ccgate_error=plj110_ccgate();
+-	 if(ccgate_error)printf("PLJ110 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
+-	 if(!ccgate_error){
+-	  int ccplan_error=plj110_ccplan_gate();
+-	  if(ccplan_error)printf("PLJ110 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
+-	  int ccbundle_error=plj110_ccbundle_scan();
+-	  if(ccbundle_error)printf("PLJ110 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
+-	  int ccinternet_error=plj110_ccinternet_gate();
+-	  if(ccinternet_error)printf("PLJ110 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
+-	  int ccpsbars_error=plj110_ccpsbars_gate();
+-	  if(ccpsbars_error)printf("PLJ110 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
++	 if (!plj110_apfs_root()) {
++		 int activation_ui_error=plj110_carrier_activation_alert();
++		 if(activation_ui_error)printf("PLJ110 init: carrier activation popup workaround errno=%d; original error/state retained\n",activation_ui_error);
++		 int ccgate_error=plj110_ccgate();
++		 if(ccgate_error)printf("PLJ110 CCGATE: CommCenter gates not changed errno=%d; continuing boot\n",ccgate_error);
++		 if(!ccgate_error){
++		  int ccplan_error=plj110_ccplan_gate();
++		  if(ccplan_error)printf("PLJ110 CCPLAN: factory not changed errno=%d; continuing boot\n",ccplan_error);
++		  int ccbundle_error=plj110_ccbundle_scan();
++		  if(ccbundle_error)printf("PLJ110 CCBUNDLE: native scan not changed errno=%d; continuing boot\n",ccbundle_error);
++		  int ccinternet_error=plj110_ccinternet_gate();
++		  if(ccinternet_error)printf("PLJ110 CCINTERNET: ticket branch not changed errno=%d; continuing boot without fake activation\n",ccinternet_error);
++		  int ccpsbars_error=plj110_ccpsbars_gate();
++		  if(ccpsbars_error)printf("PLJ110 CCPSBARS: PS-only bars branch not changed errno=%d; native signal state retained\n",ccpsbars_error);
++		 }
+ 	 }
+ 	 int siri_error=plj110_siri_off(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(siri_error)printf("PLJ110 SIRI: launchd.plist not changed errno=%d; continuing boot\n",siri_error);
+@@ -10947,8 +11019,10 @@
+ 	 if(jobs_error)printf("PLJ110 JOBS: disabled.plist not written errno=%d; continuing boot\n",jobs_error);
+ 	}
+ 	{
+-	 int baseband_error=plj110_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+-	 if(baseband_error)printf("PLJ110 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
++	 if (!plj110_apfs_root()) {
++		 int baseband_error=plj110_prepare_baseband_firmware(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(baseband_error)printf("PLJ110 BBFW: firmware integration errno=%d; continuing boot without declaring ABM ready\n",baseband_error);
++	 }
+ 	}
+ 	plj110_init_stage="frontboard";
+ 	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):

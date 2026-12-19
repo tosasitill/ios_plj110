@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-X9 = HERE.parent
+PLJ110 = HERE.parent
 
 
 def main():
@@ -30,13 +30,13 @@ def main():
     if not data or len(data) > 256 * 1024:
         raise ValueError('orientation bridge exceeds 256 KiB embedding budget')
     digest = hashlib.sha256(data).digest()
-    path = f'/private/var/x9/motion/libx9-orientation-{digest.hex()[:16]}.dylib'
-    header = X9 / 'kernel/generated/x9_motion_bridge.inc'
+    path = f'/private/var/plj110/motion/libx9-orientation-{digest.hex()[:16]}.dylib'
+    header = PLJ110 / 'kernel/generated/plj110_motion_bridge.inc'
     lines = ['/* Generated own-code adapter; do not commit. */',
-             f'#define X9_MOTION_BRIDGE_PATH "{path}"',
-             'static const uint8_t x9_motion_bridge_sha[32] = {' +
+             f'#define PLJ110_MOTION_BRIDGE_PATH "{path}"',
+             'static const uint8_t plj110_motion_bridge_sha[32] = {' +
              ','.join(f'0x{b:02x}' for b in digest) + '};',
-             'static const uint8_t x9_motion_bridge_data[] = {']
+             'static const uint8_t plj110_motion_bridge_data[] = {']
     lines += [','.join(f'0x{b:02x}' for b in data[i:i+16]) + ','
               for i in range(0, len(data), 16)]
     text = '\n'.join(lines) + '\n};\n'
@@ -47,7 +47,7 @@ def main():
         'bytes': len(data), 'sha256': digest.hex(), 'ios_path': path,
         'profile': 'iOS 16.7.16 / 20H392 / CMDeviceOrientationManager',
         'hardware_tested': False}, indent=2) + '\n')
-    print(f'orientation bridge: {len(data)} bytes; opt-in x9_motion=3', flush=True)
+    print(f'orientation bridge: {len(data)} bytes; opt-in plj110_motion=3', flush=True)
 
 
 if __name__ == '__main__':

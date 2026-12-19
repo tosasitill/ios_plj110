@@ -1,7 +1,7 @@
 #pragma once
 #include <stdint.h>
 
-/* MT6993 addresses from the X9 captures; never use the MT6789 register map. */
+/* MT6993 addresses from the PLJ110 captures; never use the MT6789 register map. */
 #define TOPRGU_BASE	0x1c010000UL
 #define WDT_RESTART	(TOPRGU_BASE + 0x08)
 #define WDT_RESTART_KEY	0x1971U

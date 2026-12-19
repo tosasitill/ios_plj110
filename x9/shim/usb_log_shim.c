@@ -1,7 +1,7 @@
 /* Experimental MT6993 USB2 EP0 PIO receiver.
- * MMIO addresses: captured X9 iomem/FDT; register semantics: Linux v6.1
+ * MMIO addresses: captured PLJ110 iomem/FDT; register semantics: Linux v6.1
  * drivers/usb/mtu3/{mtu3_hw_regs.h,mtu3_core.c,mtu3_gadget_ep0.c}.
- * Restore the X9 vendor XS-PHY core power-on state; preserve inherited clocks.
+ * Restore the PLJ110 vendor XS-PHY core power-on state; preserve inherited clocks.
  * No Qualcomm DWC3 or MT6789 power sequence.
  * This first transport uses control transfers, not an unverified QMU DMA ring.
  */
@@ -28,7 +28,7 @@
 #define SENTSTALL BIT(22)
 #define W1C (RX|SETUP|SENTSTALL)
 
-static uint8_t control[X9LOG_BATCH_FRAME];
+static uint8_t control[PLJ110LOG_BATCH_FRAME];
 static unsigned transferred,wanted,in_length,configured;
 static enum { IDLE, SEND, SEND_END } phase;
 static uint32_t rr(unsigned o) { return rd32(MAC+o); }
@@ -90,10 +90,10 @@ static void transmit(void)
 static uint64_t usb_log_pos(void *ctx){(void)ctx;return plog_position();}
 static uint32_t usb_log_copy(void *ctx,uint64_t *cursor,char *out,uint32_t max)
 {(void)ctx;return plog_copy(cursor,out,max);}
-static const struct x9log_reader usb_log_reader={0,usb_log_pos,usb_log_copy};
+static const struct plj110log_reader usb_log_reader={0,usb_log_pos,usb_log_copy};
 static unsigned string_descriptor(unsigned index)
 {
-    static const char strings[][24]={"","HelioDarwin","X9 shim log","X9SHIMLOG1"};
+    static const char strings[][24]={"","HelioDarwin","PLJ110 shim log","PLJ110SHIMLOG1"};
     if (!index) { control[0]=4;control[1]=3;control[2]=9;control[3]=4;return 4; }
     if (index>=4) return 0;
     unsigned n=2;
@@ -131,12 +131,12 @@ static void setup(void)
         control[0]=0;count=1;
     } else if (type==1 && request==11 && !length && !value && !index) {
         /* One interface, alternate setting zero. */
-    } else if (type==0xc0 && request==X9LOG_BATCH_REQ && configured && length==X9LOG_BATCH_FRAME) {
-        int n=x9log_read_capacity(&usb_log_reader,(uint32_t)value|((uint32_t)index<<16),control,sizeof(control),1);
+    } else if (type==0xc0 && request==PLJ110LOG_BATCH_REQ && configured && length==PLJ110LOG_BATCH_FRAME) {
+        int n=plj110log_read_capacity(&usb_log_reader,(uint32_t)value|((uint32_t)index<<16),control,sizeof(control),1);
         if(n<0){stall(0);return;}
         count=(unsigned)n;
-    } else if (type==0xc0 && request==X9LOG_REQ && configured && length==64) {
-        int n=x9log_read(&usb_log_reader,(uint32_t)value|((uint32_t)index<<16),control,1);
+    } else if (type==0xc0 && request==PLJ110LOG_REQ && configured && length==64) {
+        int n=plj110log_read(&usb_log_reader,(uint32_t)value|((uint32_t)index<<16),control,1);
         if(n<0){stall(0);return;}
         count=(unsigned)n;
     } else { stall(length?0:SETUP);return; }
@@ -169,7 +169,7 @@ static void poll_ep0(void)
 }
 
 static int ready;static uint64_t last_poll;
-void x9_shim_usb_poll(void)
+void plj110_shim_usb_poll(void)
 {
  if(!ready)return;uint64_t now=rsr("cntpct_el0");uint64_t interval=counter_frequency()/5000;
  if(now-last_poll<interval)return;last_poll=now;
@@ -177,20 +177,20 @@ void x9_shim_usb_poll(void)
  if(common&(BIT(2)|BIT(5))){phase=IDLE;configured=0;transferred=0;wr(CONFIG,rr(CONFIG)&~(0x7fU<<24));wr(EP0,64);}
  poll_ep0();
 }
-void x9_shim_usb_start(void)
+void plj110_shim_usb_start(void)
 {
  wr32(IPPC+8,rd32(IPPC+8)&~BIT(0));
  wr32(IPPC+0x50,(rd32(IPPC+0x50)&~(BIT(0)|BIT(1)|BIT(2)|BIT(9)))|BIT(7)|BIT(11)|BIT(12));
  wr32(IPPC+0x50,rd32(IPPC+0x50)&~BIT(7));__asm__ volatile("dsb sy":::"memory");
  spin_ms(1);
  if((rd32(IPPC+0x10)&(BIT(0)|BIT(8)))!=(BIT(0)|BIT(8))||!(rd32(IPPC+0x14)&BIT(0))){plog_str("USB shim clock unavailable\n");return;}
- x9_usb_phy_power_on(0,phy_read,phy_write,phy_delay);x9_usb_device_reset(0,phy_read,phy_write,phy_delay);
+ plj110_usb_phy_power_on(0,phy_read,phy_write,phy_delay);plj110_usb_device_reset(0,phy_read,phy_write,phy_delay);
  uint32_t info=rr(0xc10);if(!(info&31)||!((info>>8)&31)){plog_str("USB shim MAC unavailable\n");return;}
  wr(POWER,rr(POWER)&~BIT(6));spin_ms(30);wr(0x141c,rr(0x141c)&~BIT(0));wr(0xc,0xffffffff);wr(0x8c,0xffffffff);wr(CONFIG,rr(CONFIG)&~(0x7fU<<24));wr(EP0,64);wr(EPISR,0x10001);wr(COMMON,0xffffffff);wr(0x88,0x10001);wr(0x2418,BIT(2)|BIT(5));wr(POWER,rr(POWER)|BIT(6)|BIT(5)|BIT(0));phase=IDLE;configured=0;ready=1;plog_str("USB shim log ready\n");
 }
 
 /* End shim ownership before XNU can touch the controller. No external reset. */
-void x9_shim_usb_stop(void)
+void plj110_shim_usb_stop(void)
 {
  if(!ready)return;
  ready=0; /* wdt_kick must not enter poll while teardown is in progress */

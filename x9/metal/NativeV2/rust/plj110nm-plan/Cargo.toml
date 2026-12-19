@@ -1,0 +1,10 @@
+[package]
+name = "plj110nm-plan"
+description = "Platform-agnostic CommandPlan arena, batch validation, fence timelines, VA allocation and CSF stream encoding for the PLJ110 native Metal line."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+plj110nm-schema = { path = "../plj110nm-schema" }

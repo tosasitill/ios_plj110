@@ -17,7 +17,7 @@ def body(name):
 
 
 def run_fixture(text):
-    with tempfile.TemporaryDirectory(prefix='x9-final-source-test-') as work:
+    with tempfile.TemporaryDirectory(prefix='plj110-final-source-test-') as work:
         c, exe = Path(work) / 'fixture.c', Path(work) / 'fixture'
         c.write_text(text)
         subprocess.run([shutil.which('clang'), '-std=c11', '-Wall', '-Wextra', '-Werror',

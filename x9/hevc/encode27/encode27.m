@@ -3,7 +3,7 @@
 #import <ImageIO/ImageIO.h>
 #import "encode27.h"
 
-struct X9Encoder27 {
+struct PLJ110Encoder27 {
     VTCompressionSessionRef vt;
     int width, height;
     CMTime last;
@@ -19,21 +19,21 @@ static CVPixelBufferRef pixels(CMSampleBufferRef sample)
     return pixel;
 }
 
-OSStatus X9HEVC27Create(int width, int height, int fps, int bps,
-                         VTCompressionOutputCallback callback, void *context, X9Encoder27 **out)
+OSStatus PLJ110HEVC27Create(int width, int height, int fps, int bps,
+                         VTCompressionOutputCallback callback, void *context, PLJ110Encoder27 **out)
 {
     if (!out) return kVTParameterErr;
     *out = NULL;
     if (width <= 0 || height <= 0 || ((width | height) & 1) || fps <= 0 || bps <= 0 || !callback)
         return kVTParameterErr;
-    X9Encoder27 *e = calloc(1, sizeof(*e));
+    PLJ110Encoder27 *e = calloc(1, sizeof(*e));
     if (!e) return kVTAllocationFailedErr;
     e->width = width;
     e->height = height;
     e->last = kCMTimeInvalid;
     NSDictionary *spec = nil;
 #if TARGET_OS_OSX
-#if defined(X9_BENCH_NO_HW)
+#if defined(PLJ110_BENCH_NO_HW)
     NSNumber *enabled = @NO;
 #else
     NSNumber *enabled = @YES;
@@ -71,7 +71,7 @@ OSStatus X9HEVC27Create(int width, int height, int fps, int bps,
     return noErr;
 }
 
-OSStatus X9HEVC27Encode(X9Encoder27 *e, CMSampleBufferRef sample, void *frameContext)
+OSStatus PLJ110HEVC27Encode(PLJ110Encoder27 *e, CMSampleBufferRef sample, void *frameContext)
 {
     CVPixelBufferRef pixel = pixels(sample);
     if (!e || !pixel || CVPixelBufferGetWidth(pixel) != (size_t)e->width ||
@@ -86,7 +86,7 @@ OSStatus X9HEVC27Encode(X9Encoder27 *e, CMSampleBufferRef sample, void *frameCon
     return status;
 }
 
-int X9HEVC27Hardware(X9Encoder27 *e)
+int PLJ110HEVC27Hardware(PLJ110Encoder27 *e)
 {
 #if TARGET_OS_OSX
     CFTypeRef value = NULL;
@@ -102,10 +102,10 @@ int X9HEVC27Hardware(X9Encoder27 *e)
     return -1;
 }
 
-OSStatus X9HEVC27Finish(X9Encoder27 **ptr)
+OSStatus PLJ110HEVC27Finish(PLJ110Encoder27 **ptr)
 {
     if (!ptr || !*ptr) return kVTParameterErr;
-    X9Encoder27 *e = *ptr;
+    PLJ110Encoder27 *e = *ptr;
     OSStatus status = VTCompressionSessionCompleteFrames(e->vt, kCMTimeInvalid);
     VTCompressionSessionInvalidate(e->vt);
     CFRelease(e->vt);
@@ -135,7 +135,7 @@ static CIContext *photo_context(void)
     }
 }
 
-void X9HEIC27Prepare(void)
+void PLJ110HEIC27Prepare(void)
 {
     // Optional, only for an explicitly opened photo session. No sample,
     // capture state, file or caller-owned storage is retained by this work.
@@ -147,7 +147,7 @@ void X9HEIC27Prepare(void)
     });
 }
 
-CFDataRef X9HEIC27CopyData(CMSampleBufferRef sample, float quality)
+CFDataRef PLJ110HEIC27CopyData(CMSampleBufferRef sample, float quality)
 {
     CVPixelBufferRef pixel = pixels(sample);
     if (!pixel || !(quality >= 0 && quality <= 1)) return NULL;

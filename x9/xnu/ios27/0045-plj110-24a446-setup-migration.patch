@@ -1,0 +1,105 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8662,5 +8662,5 @@
+  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.migration.plist";
+- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-before-seed.plist";
+- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-seed.tmp";
+- static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>LastSystemVersion</key><string>20H392</string><key>DMLastMigrationResults</key><dict><key>success</key><true/><key>buildVersion</key><string>20H392</string></dict></dict></plist>\n";
++ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-before-24A446.plist";
++ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.migration.plj110-24A446.tmp";
++ static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>LastSystemVersion</key><string>24A446</string><key>DMUserDataDisposition</key><dict><key>SyntheticDidUpgrade</key><false/><key>buildVersion</key><string>24A446</string></dict></dict></plist>\n";
+  int enabled=0,error,fd; int32_t rv=0; user_ssize_t written=0; vnode_t vp=NULLVP;
+@@ -8684,3 +8684,3 @@
+  if(error){struct unlink_args u={.path=tmp};(void)unlink(p,&u,&rv);}
+- printf("PLJ110 migration seed: 20H392 errno=%d; existing preference backed up if present\n",error);
++ printf("PLJ110 migration seed: 24A446 errno=%d; existing preference backed up if present\n",error);
+  return error;
+@@ -10371,4 +10371,4 @@
+  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plist";
+- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-before-seed.plist";
+- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-seed.tmp";
++ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-before-24A446.plist";
++ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.plj110-24A446.tmp";
+  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>SetupDone</key>\n\t<true/>\n\t<key>SetupFinishedAllSteps</key>\n\t<true/>\n\t<key>SetupVersion</key>\n\t<integer>11</integer>\n\t<key>daemonizeNeedsToRun</key>\n\t<false/>\n</dict>\n</plist>\n";
+@@ -10585,4 +10585,4 @@
+  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plist";
+- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-before-seed.plist";
+- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-seed.tmp";
++ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-before-24A446.plist";
++ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.purplebuddy.notbackedup.plj110-24A446.tmp";
+  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>ShouldRunDiagnosticsMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunHSA2MiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunKeychainSyncMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunMesaMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunPaymentMiniBuddy</key>\n\t<false/>\n\t<key>ShouldRunStandardMiniBuddy</key>\n\t<false/>\n\t<key>SilentICDPUpgrade</key>\n\t<false/>\n</dict>\n</plist>\n";
+@@ -10615,4 +10615,4 @@
+  static const char target[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plist";
+- static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-before-seed.plist";
+- static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-seed.tmp";
++ static const char backup[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-before-24A446.plist";
++ static const char temp[]="/private/var/mobile/Library/Preferences/com.apple.managedconfiguration.notbackedup.plj110-24A446.tmp";
+  static const char body[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>LockdownActivationIndicatesCloudConfigurationAvailable</key>\n\t<false/>\n</dict>\n</plist>\n";
+@@ -10638,7 +10638,39 @@
+  printf("PLJ110 Setup seed: managedconfiguration.notbackedup errno=%d; existing preference backed up if present\n",error);
+  return error;
+ }
+ 
++/* 24A446 on PLJ110 keeps /private/var on the writable root. Apply the four
++ * mobile preferences before the read-only SystemOS union, once per build.
++ * Preserve the first originals via the seed helpers' hard links. */
++static int
++plj110_seed_24a446(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++	static const char marker[] = "/private/var/db/.plj110-setup-migration-24A446";
++	vnode_t vp = NULLVP;
++	int32_t rv = 0;
++	if (!plj110_ufs_root_writable()) return EROFS;
++	if (scratch > end || sizeof(marker) > end - scratch) return E2BIG;
++	int error = vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel());
++	if (!error) {
++		bool done = vnode_isdir(vp);
++		vnode_put(vp);
++		return done ? 0 : EINVAL;
++	}
++	if (error != ENOENT) return error;
++	if (plj110_arg("plj110_skip_setup", 1) != 1 ||
++	    plj110_arg("plj110_migration_seed", 1) != 1) return ECANCELED;
++	error = plj110_seed_purplebuddy(p, scratch, end);
++	if (!error) error = plj110_seed_purplebuddy_notbackedup(p, scratch, end);
++	if (!error) error = plj110_seed_managedconfiguration_notbackedup(p, scratch, end);
++	if (!error) error = plj110_seed_migration(p, scratch, end);
++	if (error) return error;
++	error = copyout(marker, scratch, sizeof(marker));
++	if (error) return error;
++	struct mkdir_args mark = { .path = scratch, .mode = 0700 };
++	return mkdir(p, &mark, &rv);
++}
++
++
+ static int
+ plj110_init_cache_env(proc_t p, user_addr_t cursor, user_addr_t end,
+     user_addr_t *envp)
+@@ -10796,2 +10828,7 @@
+ 		}
++	 }
++	 if (plj110_apfs_root() && plj110_early_is()) {
++		int seed_error = plj110_seed_24a446(p,
++		    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		printf("PLJ110 Setup: 24A446 preferences before SystemOS errno=%d\n", seed_error);
+ 	 }
+@@ -10835,3 +10872,3 @@
+ 	plj110_init_stage="migration";
+-	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
++	error=plj110_apfs_root()?0:
+ 	    plj110_seed_migration(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10920,3 +10957,3 @@
+ 	plj110_init_stage="purplebuddy";
+-	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
++	error=plj110_apfs_root()?0:
+ 	    plj110_seed_purplebuddy(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10924,3 +10961,3 @@
+ 	plj110_init_stage="purplebuddy-notbackedup";
+-	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
++	error=plj110_apfs_root()?0:
+ 	    plj110_seed_purplebuddy_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+@@ -10928,3 +10965,3 @@
+ 	plj110_init_stage="managedconfiguration";
+-	error=(plj110_apfs_root()&&!plj110_apfs_data_mounted)?plj110_apfs_skip(plj110_init_stage):
++	error=plj110_apfs_root()?0:
+ 	    plj110_seed_managedconfiguration_notbackedup(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);

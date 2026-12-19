@@ -1,6 +1,6 @@
 #pragma once
 #include <stdint.h>
-/* X9 display keep-alive and pipeline discovery (wiki/MT6993-Display.md). */
+/* PLJ110 display keep-alive and pipeline discovery (wiki/MT6993-Display.md). */
 
 void display_early_diag(void);
 void display_power_diag(void);

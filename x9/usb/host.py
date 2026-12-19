@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect X9 composite USB or verify an explicitly running iOS raw echo client.
+"""Inspect PLJ110 composite USB or verify an explicitly running iOS raw echo client.
 
 Requires pyusb + libusb. Never detaches ECM, resets the device, selects a new
 configuration, or retries a possibly transmitted write. No serials printed.
@@ -35,7 +35,7 @@ def main():
     if not 1 <= len(data) <= 4096:
         ap.error('echo must be 1..4096 UTF-8 bytes')
     if private is None or private.bInterfaceNumber != 2:
-        ap.error('private interface absent: requires x9_usb=2, not just the EP0 logger')
+        ap.error('private interface absent: requires plj110_usb=2, not just the EP0 logger')
     if dev.is_kernel_driver_active(2):
         ap.error('private interface is owned; will not detach any driver')
     usb.util.claim_interface(dev, 2)

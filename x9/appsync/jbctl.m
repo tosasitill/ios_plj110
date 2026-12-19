@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// x9-jbctl: environment status and LaunchServices registration of X9's own
+// plj110-jbctl: environment status and LaunchServices registration of PLJ110's own
 // system apps (uicache). No root password, SSH daemon or fabricated trust.
 // The registration dictionary follows TrollStore's uicache (MIT,
 // opa334/TrollStore RootHelper/uicache.m): an ad-hoc signed, non-containerized
@@ -15,17 +15,17 @@
 #import <errno.h>
 extern int __mac_syscall(const char *, int, void *);
 
-@interface NSObject (X9FileProviderManager)
+@interface NSObject (PLJ110FileProviderManager)
 + (id)defaultManager;
 - (void)getDomainsWithCompletionHandler:(void (^)(NSArray *domains, NSError *error))handler;
 @end
 
-@interface NSObject (X9FileProviderDomain)
+@interface NSObject (PLJ110FileProviderDomain)
 - (NSString *)identifier;
 - (BOOL)userEnabled;
 @end
 
-@interface NSObject (X9LaunchServices)
+@interface NSObject (PLJ110LaunchServices)
 + (id)defaultWorkspace;
 - (BOOL)registerApplicationDictionary:(NSDictionary *)dict;
 - (BOOL)unregisterApplication:(NSURL *)url;
@@ -37,7 +37,7 @@ extern int __mac_syscall(const char *, int, void *);
 @end
 
 #ifndef AS_PREFIX
-#define AS_PREFIX "/private/var/x9/jailbreak/20H392"
+#define AS_PREFIX "/private/var/plj110/jailbreak/20H392"
 #endif
 static const char *const kPrefix = AS_PREFIX;
 
@@ -49,11 +49,11 @@ static int status(void) {
     const char *paths[] = {
         AS_PREFIX "/lib/UniXNUAppSync.dylib",
         AS_PREFIX "/lib/libunixnu-ldid.dylib",
-        AS_PREFIX "/bin/x9-appinst",
-        "/Applications/X9Installer.app/X9Installer",
+        AS_PREFIX "/bin/plj110-appinst",
+        "/Applications/PLJ110Installer.app/PLJ110Installer",
         "/bin/sh", "/usr/sbin/sshd",
-        "/private/var/x9/storm/prep.sh",
-        "/private/var/mobile/Library/X9Storm/current",
+        "/private/var/plj110/storm/prep.sh",
+        "/private/var/mobile/Library/PLJ110Storm/current",
         "/var/storm/usr/bin/sh", "/var/storm/usr/bin/dpkg",
         "/var/storm/usr/bin/apt-get", "/var/storm/usr/bin/uicache",
         "/var/storm/Library/dpkg/status"
@@ -64,8 +64,8 @@ static int status(void) {
     char linkbuf[1024];
     ssize_t n = readlink("/private/var/storm", linkbuf, sizeof(linkbuf) - 1);
     if (n >= 0) { linkbuf[n] = 0; printf("/private/var/storm -> %s\n", linkbuf); }
-    n = readlink("/private/var/mobile/Library/X9Storm/current", linkbuf, sizeof(linkbuf) - 1);
-    if (n >= 0) { linkbuf[n] = 0; printf("X9Storm/current -> %s\n", linkbuf); }
+    n = readlink("/private/var/mobile/Library/PLJ110Storm/current", linkbuf, sizeof(linkbuf) - 1);
+    if (n >= 0) { linkbuf[n] = 0; printf("PLJ110Storm/current -> %s\n", linkbuf); }
     return result ? 1 : 0;
 }
 
@@ -73,13 +73,13 @@ static int status(void) {
 // payload's own prep.sh with the payload's own shell (the stock root has no
 // /bin/sh). jbctl already runs as root in this environment.
 static int stormPrep(void) {
-    NSString *root = @"/private/var/x9/storm/payload";
+    NSString *root = @"/private/var/plj110/storm/payload";
     NSArray *versions = [NSFileManager.defaultManager contentsOfDirectoryAtPath:root error:nil];
     NSString *version = versions.count ? versions.firstObject : nil;
     NSString *sh = version ? [NSString stringWithFormat:@"%@/%@/usr/bin/sh", root, version] : nil;
-    NSString *prep = @"/private/var/x9/storm/prep.sh";
+    NSString *prep = @"/private/var/plj110/storm/prep.sh";
     if (!version || access(sh.UTF8String, X_OK) || access(prep.UTF8String, R_OK)) {
-        fprintf(stderr, "x9-jbctl: storm payload incomplete under %s\n", root.UTF8String);
+        fprintf(stderr, "plj110-jbctl: storm payload incomplete under %s\n", root.UTF8String);
         return 2;
     }
     char *const args[] = { (char *)sh.UTF8String, (char *)prep.UTF8String,
@@ -87,7 +87,7 @@ static int stormPrep(void) {
     pid_t pid;
     extern char **environ;
     if (posix_spawn(&pid, sh.UTF8String, NULL, NULL, args, environ)) {
-        fprintf(stderr, "x9-jbctl: posix_spawn storm prep failed\n");
+        fprintf(stderr, "plj110-jbctl: posix_spawn storm prep failed\n");
         return 1;
     }
     int st = 0;
@@ -101,19 +101,19 @@ static id workspace(void) {
     return [cls respondsToSelector:@selector(defaultWorkspace)] ? [cls defaultWorkspace] : nil;
 }
 
-// Only X9's own apps: /Applications/<Name>.app with entitlements recorded at
+// Only PLJ110's own apps: /Applications/<Name>.app with entitlements recorded at
 // build time under the runtime prefix (share/<Name>.entitlements).
 static int registerApp(NSString *path) {
     path = path.stringByStandardizingPath;
     if (![path hasPrefix:@"/Applications/"] || ![path.pathExtension isEqual:@"app"] ||
         path.pathComponents.count != 3) {
-        fprintf(stderr, "x9-jbctl: refusing %s (only /Applications/<Name>.app)\n", path.UTF8String);
+        fprintf(stderr, "plj110-jbctl: refusing %s (only /Applications/<Name>.app)\n", path.UTF8String);
         return 2;
     }
     NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
     NSString *bundleID = info[@"CFBundleIdentifier"];
-    if (![bundleID isKindOfClass:NSString.class] || ![bundleID hasPrefix:@"org.x9."]) {
-        fprintf(stderr, "x9-jbctl: %s has no org.x9.* CFBundleIdentifier\n", path.UTF8String);
+    if (![bundleID isKindOfClass:NSString.class] || ![bundleID hasPrefix:@"org.plj110."]) {
+        fprintf(stderr, "plj110-jbctl: %s has no org.plj110.* CFBundleIdentifier\n", path.UTF8String);
         return 2;
     }
     NSString *name = path.lastPathComponent.stringByDeletingPathExtension;
@@ -121,7 +121,7 @@ static int registerApp(NSString *path) {
     NSDictionary *entitlements = [NSDictionary dictionaryWithContentsOfFile:entPath] ?: @{};
     id ws = workspace();
     if (![ws respondsToSelector:@selector(registerApplicationDictionary:)]) {
-        fprintf(stderr, "x9-jbctl: LSApplicationWorkspace registration API unavailable\n");
+        fprintf(stderr, "plj110-jbctl: LSApplicationWorkspace registration API unavailable\n");
         return 3;
     }
     NSMutableDictionary *dict = [NSMutableDictionary dictionary];
@@ -160,20 +160,20 @@ static int registerApp(NSString *path) {
             __block BOOL rebuilt = NO;
             ((void (*)(id, SEL, BOOL, BOOL, BOOL, id))objc_msgSend)(target, sel, YES, NO, YES, ^(BOOL success, NSError *error) {
                 rebuilt = success;
-                NSLog(@"[X9 JBCTL] rebuild databases -> %d error=%@", success, error);
+                NSLog(@"[PLJ110 JBCTL] rebuild databases -> %d error=%@", success, error);
                 dispatch_semaphore_signal(sem);
             });
             dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC));
             ok = rebuilt;
         } else {
-            NSLog(@"[X9 JBCTL] no rebuild-databases selector on workspace %@", ws);
+            NSLog(@"[PLJ110 JBCTL] no rebuild-databases selector on workspace %@", ws);
         }
     }
     BOOL installed = [ws respondsToSelector:@selector(applicationIsInstalled:)] && [ws applicationIsInstalled:bundleID];
     if (installed) ok = YES;
-    printf("x9-jbctl: register %s (%s) -> %s, installed=%d\n", path.UTF8String, bundleID.UTF8String,
+    printf("plj110-jbctl: register %s (%s) -> %s, installed=%d\n", path.UTF8String, bundleID.UTF8String,
            ok ? "ok" : "failed", installed);
-    NSLog(@"[X9 JBCTL] register %@ (%@) -> %d installed=%d", path, bundleID, ok, installed);
+    NSLog(@"[PLJ110 JBCTL] register %@ (%@) -> %d installed=%d", path, bundleID, ok, installed);
     return ok ? 0 : 1;
 }
 
@@ -184,33 +184,33 @@ static int registerApp(NSString *path) {
 // for the container. Does nothing when the record already has one.
 static int repairContainer(NSString *bundleID) {
     if (![bundleID hasPrefix:@"com.apple."]) {
-        fprintf(stderr, "x9-jbctl: refusing %s (only com.apple.* apps)\n", bundleID.UTF8String);
+        fprintf(stderr, "plj110-jbctl: refusing %s (only com.apple.* apps)\n", bundleID.UTF8String);
         return 2;
     }
     id ws = workspace();
     Class proxyClass = objc_getClass("LSApplicationProxy");
     if (![proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)] ||
         ![ws respondsToSelector:@selector(registerApplication:)]) {
-        fprintf(stderr, "x9-jbctl: LaunchServices proxy/registration API unavailable\n");
+        fprintf(stderr, "plj110-jbctl: LaunchServices proxy/registration API unavailable\n");
         return 3;
     }
     id proxy = [proxyClass applicationProxyForIdentifier:bundleID];
     NSURL *container = [proxy respondsToSelector:@selector(dataContainerURL)] ? [proxy dataContainerURL] : nil;
     NSURL *bundle = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
-    printf("x9-jbctl: %s bundle=%s container=%s\n", bundleID.UTF8String,
+    printf("plj110-jbctl: %s bundle=%s container=%s\n", bundleID.UTF8String,
            bundle.path.UTF8String ?: "(none)", container.path.UTF8String ?: "(none)");
     if (container) return 0;
     NSString *path = bundle.path.stringByStandardizingPath;
     if (![path hasPrefix:@"/Applications/"] || path.pathComponents.count != 3) {
-        fprintf(stderr, "x9-jbctl: %s is not /Applications/<Name>.app; not re-registered\n", path.UTF8String ?: "(none)");
+        fprintf(stderr, "plj110-jbctl: %s is not /Applications/<Name>.app; not re-registered\n", path.UTF8String ?: "(none)");
         return 2;
     }
     BOOL ok = [ws registerApplication:[NSURL fileURLWithPath:path]];
     id after = [proxyClass applicationProxyForIdentifier:bundleID];
     NSURL *now = [after respondsToSelector:@selector(dataContainerURL)] ? [after dataContainerURL] : nil;
-    printf("x9-jbctl: re-register %s -> %s, container=%s\n", path.UTF8String, ok ? "ok" : "failed",
+    printf("plj110-jbctl: re-register %s -> %s, container=%s\n", path.UTF8String, ok ? "ok" : "failed",
            now.path.UTF8String ?: "(none)");
-    NSLog(@"[X9 JBCTL] repair-container %@ register=%d container=%@", bundleID, ok, now.path);
+    NSLog(@"[PLJ110 JBCTL] repair-container %@ register=%d container=%@", bundleID, ok, now.path);
     return now ? 0 : 1;
 }
 
@@ -223,8 +223,8 @@ static void reportFileProviderDomain(void) {
     Class mgrClass = objc_getClass("FPFileProviderManager");
     id manager = [mgrClass respondsToSelector:@selector(defaultManager)] ? [mgrClass defaultManager] : nil;
     if (![manager respondsToSelector:@selector(getDomainsWithCompletionHandler:)]) {
-        printf("x9-jbctl: fp domains unavailable (manager API missing)\n");
-        NSLog(@"[X9 JBCTL] fp domains unavailable (manager API missing)");
+        printf("plj110-jbctl: fp domains unavailable (manager API missing)\n");
+        NSLog(@"[PLJ110 JBCTL] fp domains unavailable (manager API missing)");
         return;
     }
     __block NSArray *domains = nil;
@@ -236,8 +236,8 @@ static void reportFileProviderDomain(void) {
         dispatch_semaphore_signal(done);
     }];
     if (dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC))) {
-        printf("x9-jbctl: fp domains query timed out\n");
-        NSLog(@"[X9 JBCTL] fp domains query timed out");
+        printf("plj110-jbctl: fp domains query timed out\n");
+        NSLog(@"[PLJ110 JBCTL] fp domains query timed out");
         return;
     }
     int localStorage = 0, localEnabled = 0;
@@ -248,10 +248,10 @@ static void reportFileProviderDomain(void) {
             localEnabled = [domain respondsToSelector:@selector(userEnabled)] && [domain userEnabled];
         }
     }
-    printf("x9-jbctl: fp domains count=%lu localStorage=%d userEnabled=%d error=%s\n",
+    printf("plj110-jbctl: fp domains count=%lu localStorage=%d userEnabled=%d error=%s\n",
            (unsigned long)(domains ? domains.count : 0), localStorage, localEnabled,
            queryError.localizedDescription.UTF8String ?: "(none)");
-    NSLog(@"[X9 JBCTL] fp domains count=%lu localStorage=%d userEnabled=%d error=%@",
+    NSLog(@"[PLJ110 JBCTL] fp domains count=%lu localStorage=%d userEnabled=%d error=%@",
           (unsigned long)(domains ? domains.count : 0), localStorage, localEnabled, queryError);
 }
 
@@ -272,11 +272,11 @@ static int ensureLocalStorage(void) {
         if ([meta[@"MCMMetadataIdentifier"] isEqual:@"group.com.apple.FileProvider.LocalStorage"]) { found = dir; break; }
     }
     if (!found) {
-        fprintf(stderr, "x9-jbctl: group.com.apple.FileProvider.LocalStorage container not found\n");
+        fprintf(stderr, "plj110-jbctl: group.com.apple.FileProvider.LocalStorage container not found\n");
         return 1;
     }
     if (getuid() != 501) {
-        fprintf(stderr, "x9-jbctl: local storage must be created as mobile (uid %u)\n", getuid());
+        fprintf(stderr, "plj110-jbctl: local storage must be created as mobile (uid %u)\n", getuid());
         return 2;
     }
     int created = 0, failed = 0;
@@ -284,17 +284,17 @@ static int ensureLocalStorage(void) {
         NSString *path = [found stringByAppendingPathComponent:sub];
         BOOL isDir = NO;
         if ([fm fileExistsAtPath:path isDirectory:&isDir]) {
-            if (!isDir) { fprintf(stderr, "x9-jbctl: %s exists and is not a folder\n", path.UTF8String); failed++; }
+            if (!isDir) { fprintf(stderr, "plj110-jbctl: %s exists and is not a folder\n", path.UTF8String); failed++; }
             continue;
         }
         NSError *error = nil;
         if ([fm createDirectoryAtPath:path withIntermediateDirectories:NO
                            attributes:@{NSFilePosixPermissions: @0755} error:&error]) created++;
-        else { fprintf(stderr, "x9-jbctl: mkdir %s: %s\n", path.UTF8String, error.localizedDescription.UTF8String); failed++; }
+        else { fprintf(stderr, "plj110-jbctl: mkdir %s: %s\n", path.UTF8String, error.localizedDescription.UTF8String); failed++; }
     }
 
-    printf("x9-jbctl: local storage %s created=%d failed=%d\n", found.UTF8String, created, failed);
-    NSLog(@"[X9 JBCTL] local storage %@ created=%d failed=%d", found, created, failed);
+    printf("plj110-jbctl: local storage %s created=%d failed=%d\n", found.UTF8String, created, failed);
+    NSLog(@"[PLJ110 JBCTL] local storage %@ created=%d failed=%d", found, created, failed);
     reportFileProviderDomain();
     return failed ? 1 : 0;
 }
@@ -306,7 +306,7 @@ int main(int argc, const char **argv) {
         if (argc == 3 && !strcmp(argv[1], "--repair-container")) return repairContainer(@(argv[2]));
         if (argc == 2 && !strcmp(argv[1], "--ensure-local-storage")) return ensureLocalStorage();
         if (argc == 2 && !strcmp(argv[1], "--storm-prep")) return stormPrep();
-        fprintf(stderr, "usage: x9-jbctl --status | --register /Applications/<Name>.app | --repair-container com.apple.<id> | --ensure-local-storage | --storm-prep\n");
+        fprintf(stderr, "usage: plj110-jbctl --status | --register /Applications/<Name>.app | --repair-container com.apple.<id> | --ensure-local-storage | --storm-prep\n");
         return 2;
     }
 }

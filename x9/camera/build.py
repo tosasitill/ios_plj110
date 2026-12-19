@@ -212,18 +212,18 @@ def sensor_tables(root, out, *, high_speed=False, custom8=False):
                         manifest[sensor][mode] = info
                     label = {'hs_video': 'HS', 'normal_video': 'VIDEO', 'custom8': 'CUSTOM8'}[mode]
                     for key,val in zip(('WIDTH','HEIGHT','LINE','FRAME','PCLK','MIPI'), profile):
-                        geometry.append(f'#define X9_{sensor.upper()}_{label}_{key} {val}u')
+                        geometry.append(f'#define PLJ110_{sensor.upper()}_{label}_{key} {val}u')
                 manifest[sensor][mode + '_pairs'] = len(values) // 2
-            lines.append(f'#define X9_{name.upper()}_COUNT {len(values)}u')
-            lines.append(f'static const uint16_t x9_{name}[] = {{')
+            lines.append(f'#define PLJ110_{name.upper()}_COUNT {len(values)}u')
+            lines.append(f'static const uint16_t plj110_{name}[] = {{')
             for i in range(0, len(values), 16):
                 lines.append(','.join(f'0x{v:04x}' for v in values[i:i+16]) + ',')
             if not values:
                 lines.append('0 /* unavailable */')
             lines.append('};')
-    target = out / 'x9_camera_hs.inc' if high_speed else GENERATED / 'x9_camera_sensor_tables.inc'
+    target = out / 'plj110_camera_hs.inc' if high_speed else GENERATED / 'plj110_camera_sensor_tables.inc'
     if high_speed:
-        write_changed(out / 'x9_camera_hs_profiles.h','\n'.join(geometry) + '\n')
+        write_changed(out / 'plj110_camera_hs_profiles.h','\n'.join(geometry) + '\n')
     write_changed(target, '\n'.join(lines) + '\n')
     (out / 'sensor-tables.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
@@ -245,7 +245,7 @@ def main():
     mode.add_argument('--preview-only', action='store_true',
                     help='Build only the standalone arm64e reader, preserving generated bridge and sensor inputs')
     ap.add_argument('--embed-entry27', action='store_true',
-                    help='With --entry27, write x9/kernel/generated/x9_isp_mediacapture.inc')
+                    help='With --entry27, write x9/kernel/generated/plj110_isp_mediacapture.inc')
     a = ap.parse_args()
     if a.custom8 and not a.hs_tables:
         ap.error('--custom8 requires --hs-tables')
@@ -271,7 +271,7 @@ def main():
             raise FileExistsError(library)
         subprocess.run(common + ['-O3', '-dynamiclib', '-install_name',
                                  '@rpath/ISP.mediacapture',
-                                 '-DX9_ENTRY27=1', '-fvisibility=hidden',
+                                 '-DPLJ110_ENTRY27=1', '-fvisibility=hidden',
                                  '-Wl,-exported_symbol,_ISPCaptureDeviceCreate',
                                  '-framework', 'Foundation', '-framework', 'CoreMedia',
                                  '-framework', 'CoreVideo', '-framework', 'IOSurface',
@@ -285,13 +285,13 @@ def main():
             data = library.read_bytes()
             sha = hashlib.sha256(data).digest()
             lines = ['/* Generated own/MIT-code 24A446 MediaCapture factory. Not for git. */',
-                     '#define X9_ISP_MEDIACAPTURE_PRESENT 1',
-                     'static const uint8_t x9_isp_mediacapture_sha[32] = {' + ','.join(str(b) for b in sha) + '};',
-                     'static const uint8_t x9_isp_mediacapture_data[] = {']
+                     '#define PLJ110_ISP_MEDIACAPTURE_PRESENT 1',
+                     'static const uint8_t plj110_isp_mediacapture_sha[32] = {' + ','.join(str(b) for b in sha) + '};',
+                     'static const uint8_t plj110_isp_mediacapture_data[] = {']
             lines += [','.join(str(b) for b in data[i:i+24]) + ',' for i in range(0, len(data), 24)]
             lines.append('};')
-            write_changed(GENERATED / 'x9_isp_mediacapture.inc', '\n'.join(lines) + '\n')
-        print(f"X9 camera27 local ABI: {receipt['bytes']} bytes sha256={receipt['sha256'][:16]}; not registered",
+            write_changed(GENERATED / 'plj110_isp_mediacapture.inc', '\n'.join(lines) + '\n')
+        print(f"PLJ110 camera27 local ABI: {receipt['bytes']} bytes sha256={receipt['sha256'][:16]}; not registered",
               flush=True)
         return
     if a.capture27:
@@ -321,14 +321,14 @@ def main():
     if not data or len(data) > 512 * 1024:
         raise ValueError('camera library outside 512 KiB size budget')
     sha = hashlib.sha256(data).digest()
-    path = f'/private/var/x9/camera/libx9-camera-{sha.hex()[:16]}.dylib'
+    path = f'/private/var/plj110/camera/libx9-camera-{sha.hex()[:16]}.dylib'
     lines = ['/* Generated own/MIT-code bridge. Not for git. */',
-             f'#define X9_CAMERA_BRIDGE_PATH "{path}"',
-             'static const uint8_t x9_camera_bridge_sha[32] = {' + ','.join(str(b) for b in sha) + '};',
-             'static const uint8_t x9_camera_bridge_data[] = {']
+             f'#define PLJ110_CAMERA_BRIDGE_PATH "{path}"',
+             'static const uint8_t plj110_camera_bridge_sha[32] = {' + ','.join(str(b) for b in sha) + '};',
+             'static const uint8_t plj110_camera_bridge_data[] = {']
     lines += [','.join(str(b) for b in data[i:i+24]) + ',' for i in range(0, len(data), 24)]
     lines.append('};')
-    write_changed(GENERATED / 'x9_camera_bridge.inc', '\n'.join(lines) + '\n')
+    write_changed(GENERATED / 'plj110_camera_bridge.inc', '\n'.join(lines) + '\n')
     (a.out / 'camera-bridge.json').write_text(json.dumps({
         'bytes': len(data), 'sha256': sha.hex(), 'ios_path': path,
         'profile': '20H392 / CMCapture 45d37488-2cc7-3028-8a4d-936bce7a220b',
@@ -339,7 +339,7 @@ def main():
         'front_fab_backend': 'fixed page7f read-port, bounded exit, conditional B4 init patch',
         'sensor_factory_calibration': False,
         'hardware_tested': False}, indent=2) + '\n')
-    print(f'X9 camera: {len(data)} bytes; native bridge + bounded cold sensor tables; hardware_tested=false; install only with x9_camera=2', flush=True)
+    print(f'PLJ110 camera: {len(data)} bytes; native bridge + bounded cold sensor tables; hardware_tested=false; install only with plj110_camera=2', flush=True)
 
 
 if __name__ == '__main__':

@@ -1,5 +1,5 @@
 /* Native iOS Actuator HAL. Property/COM convention: HakiOS audio_plugin.c
- * and X9Microphone (MIT; LICENSE.hakios). No Apple file patching or UIKit
+ * and PLJ110Microphone (MIT; LICENSE.hakios). No Apple file patching or UIKit
  * swizzling: The single actuator takes one
  * 48 kHz Float32 stream. AUHapticSynth's SamplerBase rejects integer PCM
  * and interleaved multichannel output. Quantize only at the kernel queue.
@@ -19,22 +19,22 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 #include <os/log.h>
-#include "../kernel/src/bsd/dev/x9_haptic.h"
+#include "../kernel/src/bsd/dev/plj110_haptic.h"
 #include "../audio/hal_frames.h"
 /* D93 requests 256 frames. Never advertise more than one kernel packet. */
 static UInt32 actuator_frames=192;
-_Static_assert(X9_HAPTIC_MAX_FRAMES >= 256, "D93 Actuator buffer must fit");
+_Static_assert(PLJ110_HAPTIC_MAX_FRAMES >= 256, "D93 Actuator buffer must fit");
 /* The HAL software clock is not the IO buffer size or a physical FIFO
  * cursor. The SDK requires at least 10923 frames per zero timestamp.
  * 12288 is three whole 4096-frame rings, or exactly 256 ms at 48 kHz. */
 enum {PLUGIN=1,ACTUATOR=2,OUTPUT=3,MAX_CLIENTS=64,QUEUE=16,PERIOD=12288};
 #define PERIOD_NS 256000000ULL
-_Static_assert(PERIOD >= 10923 && PERIOD % X9_HAPTIC_RING == 0, "invalid clock period");
-_Static_assert(PERIOD * 1000000000ULL == PERIOD_NS * X9_HAPTIC_INPUT_RATE, "invalid clock rate");
+_Static_assert(PERIOD >= 10923 && PERIOD % PLJ110_HAPTIC_RING == 0, "invalid clock period");
+_Static_assert(PERIOD * 1000000000ULL == PERIOD_NS * PLJ110_HAPTIC_INPUT_RATE, "invalid clock rate");
 #define LEAD_NS 20000000ULL
 struct client {UInt32 id;bool used,running;};
 static struct client clients[MAX_CLIENTS];
-static struct x9_haptic_packet queue[QUEUE];
+static struct plj110_haptic_packet queue[QUEUE];
 static uint64_t due_at[QUEUE];
 static unsigned first,count,running;
 static int fd=-1;
@@ -47,18 +47,18 @@ static uint64_t generation,sequence,anchor,seed=1,last_due;
  * later StartIO failed and AQMEIO timed out (CMSession hang, mediaserverd
  * killed when Camera re-routed audio). Faults now end with a clean STOP. */
 static unsigned late_drops,fault_logs,restarts,full_rejects,expired_at_start;
-#define HLOG(...) os_log(OS_LOG_DEFAULT,"X9 HAPTIC HAL: " __VA_ARGS__)
+#define HLOG(...) os_log(OS_LOG_DEFAULT,"PLJ110 HAPTIC HAL: " __VA_ARGS__)
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static AudioServerPlugInHostRef host;
 static dispatch_source_t timer;
 static atomic_uint refs=1;
 static uint64_t now_ns(void)
 {mach_timebase_info_data_t t;mach_timebase_info(&t);return (uint64_t)((__uint128_t)mach_absolute_time()*t.numer/t.denom);}
-static bool qualified(const struct x9_haptic_status *s)
+static bool qualified(const struct plj110_haptic_status *s)
 {
     return s->version==1 && (s->mode==2 || s->mode==3) && s->input_rate==48000 && s->rtp_rate==12000 &&
         (s->chip_id==0x9371 || s->chip_id==0x9381) &&
-        (s->flags&(X9_HAPTIC_READY|X9_HAPTIC_FAULT|X9_HAPTIC_OFF_FAILED))==X9_HAPTIC_READY;
+        (s->flags&(PLJ110_HAPTIC_READY|PLJ110_HAPTIC_FAULT|PLJ110_HAPTIC_OFF_FAILED))==PLJ110_HAPTIC_READY;
 }
 static bool discover(bool passive)
 {
@@ -66,13 +66,13 @@ static bool discover(bool passive)
      * unified-log evidence distinguishes open, ioctl and unqualified status. */
     static unsigned probes;
     static bool previous_busy;
-    int f=open("/dev/x9-haptic-status",O_RDONLY|O_CLOEXEC);
-    struct x9_haptic_status s={0};
+    int f=open("/dev/plj110-haptic-status",O_RDONLY|O_CLOEXEC);
+    struct plj110_haptic_status s={0};
     int open_error=f<0?errno:0;
     /* Do not hold the HAL property mutex waiting for the driver's write
      * and device locks on every idle poll. An explicit StartIO still needs
      * its own fresh status; it never inherits a cached READY. */
-    unsigned long cmd=passive?X9_HAPTIC_GET_STATUS_NOWAIT:X9_HAPTIC_GET_STATUS;
+    unsigned long cmd=passive?PLJ110_HAPTIC_GET_STATUS_NOWAIT:PLJ110_HAPTIC_GET_STATUS;
     int result=f>=0?ioctl(f,cmd,&s):-1;
     int status_error=f>=0 && result<0?errno:0;
     bool ok=result==0 && qualified(&s);
@@ -105,12 +105,12 @@ static void fault_io(const char *why)
 static OSStatus stop_device(void)
 {
     if(fd<0)return stop_failed?'nope':0;
-    struct x9_haptic_status a={0},b={0};
-    bool before=ioctl(fd,X9_HAPTIC_GET_STATUS,&a)==0 && a.version==1;
-    bool stopped=ioctl(fd,X9_HAPTIC_STOP)==0;
-    bool after=ioctl(fd,X9_HAPTIC_GET_STATUS,&b)==0 && b.version==1;
+    struct plj110_haptic_status a={0},b={0};
+    bool before=ioctl(fd,PLJ110_HAPTIC_GET_STATUS,&a)==0 && a.version==1;
+    bool stopped=ioctl(fd,PLJ110_HAPTIC_STOP)==0;
+    bool after=ioctl(fd,PLJ110_HAPTIC_GET_STATUS,&b)==0 && b.version==1;
     if(!before || !stopped || !after || b.generation!=a.generation+1 || b.queued_frames ||
-        (b.flags&(X9_HAPTIC_RUNNING|X9_HAPTIC_OFF_FAILED)) || b.hw_state) {
+        (b.flags&(PLJ110_HAPTIC_RUNNING|PLJ110_HAPTIC_OFF_FAILED)) || b.hw_state) {
         stop_failed=true;fault_io("STOP not confirmed");return 'nope'; /* retain fd for STOP retry */
     }
     HLOG("stop gen=%llu writes=%llu pending=%u expired=%u full=%u",
@@ -158,15 +158,15 @@ static void notify(unsigned changed)
 static OSStatus start_device(void)
 {
     ready=discover(false);if(!ready){HLOG("start: status device not qualified");return 'nope';}
-    fd=open("/dev/x9-haptic",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
-    struct x9_haptic_start s={.version=1,.conversion=X9_HAPTIC_RETUNE,.intensity=1000,.sharpness=650};
-    if(fd<0 || ioctl(fd,X9_HAPTIC_START,&s)<0) {
+    fd=open("/dev/plj110-haptic",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
+    struct plj110_haptic_start s={.version=1,.conversion=PLJ110_HAPTIC_RETUNE,.intensity=1000,.sharpness=650};
+    if(fd<0 || ioctl(fd,PLJ110_HAPTIC_START,&s)<0) {
         int err=errno;HLOG("start: open/START failed fd=%d errno=%d",fd,err);
         if(fd>=0)(void)stop_device();return 'nope';
     }
-    struct x9_haptic_status state;
-    if(ioctl(fd,X9_HAPTIC_GET_STATUS,&state)<0 || !qualified(&state) ||
-       !(state.flags&X9_HAPTIC_RUNNING) || state.generation!=s.generation) {
+    struct plj110_haptic_status state;
+    if(ioctl(fd,PLJ110_HAPTIC_GET_STATUS,&state)<0 || !qualified(&state) ||
+       !(state.flags&PLJ110_HAPTIC_RUNNING) || state.generation!=s.generation) {
         fault_io("start status");(void)stop_device();return 'nope';
     }
     expired_at_start=late_drops;full_rejects=0;
@@ -198,7 +198,7 @@ static void service(__unused void *context)
              * of starting it there (log 329/330 "delayed"). */
             if(now_ns()+LEAD_NS<due_at[first])break;
             if(discard_expired_head(now_ns()))continue;
-            struct x9_haptic_packet *p=&queue[first];
+            struct plj110_haptic_packet *p=&queue[first];
             size_t bytes=24+(size_t)p->frames*2;
             /* The driver increments its counter only when it commits the
              * whole packet. Expired local entries consume no wire sequence. */
@@ -228,10 +228,10 @@ static void service(__unused void *context)
             OSStatus r=start_device();restarts++;HLOG("restart after fault: %d",(int)r);dirty=true;
         }
         if(running && fd>=0 && !fault) {
-            struct x9_haptic_status s;
-            int result=ioctl(fd,X9_HAPTIC_GET_STATUS_NOWAIT,&s);
+            struct plj110_haptic_status s;
+            int result=ioctl(fd,PLJ110_HAPTIC_GET_STATUS_NOWAIT,&s);
             if(result<0 && (errno==EAGAIN || errno==EINTR)){}
-            else if(result<0 || !qualified(&s) || !(s.flags&X9_HAPTIC_RUNNING) || s.generation!=generation)fault_io("status check");
+            else if(result<0 || !qualified(&s) || !(s.flags&PLJ110_HAPTIC_RUNNING) || s.generation!=generation)fault_io("status check");
         }
     }
     bool changed=dirty || was!=ready;dirty=false;
@@ -262,7 +262,7 @@ static OSStatus initialize(__unused AudioServerPlugInDriverRef d,AudioServerPlug
     if(host){OSStatus e=host==h?0:'nope';pthread_mutex_unlock(&lock);return e;}
     mach_timebase_info_data_t t;if(mach_timebase_info(&t)!=KERN_SUCCESS || !t.numer || !t.denom)
         {pthread_mutex_unlock(&lock);return 'nope';}
-    dispatch_queue_t q=dispatch_queue_create("com.x9.haptic.actuator",NULL);
+    dispatch_queue_t q=dispatch_queue_create("com.plj110.haptic.actuator",NULL);
     timer=q?dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER,0,0,q):NULL;
     if(!timer){if(q)dispatch_release(q);pthread_mutex_unlock(&lock);return 'nope';}
     clock_base=t;host=h;ready=discover(true);
@@ -297,13 +297,13 @@ static OSStatus remove_client(__unused AudioServerPlugInDriverRef d,AudioObjectI
 }
 static OSStatus config(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused UInt64 a,__unused void *i)
 {return o==ACTUATOR?0:'!obj';}
-enum { X9StreamConfiguration = 0x736c6179 }; /* slay; AudioHardware.h is macOS-only */
+enum { PLJ110StreamConfiguration = 0x736c6179 }; /* slay; AudioHardware.h is macOS-only */
 /* Single-actuator 48 kHz mono Float32 matching d42_actuator_general.dspg
  * (busChannelCounts [[1,1]]) and AUHapticSynth SamplerBase. */
-enum { X9ActuatorChannels = 2 };
+enum { PLJ110ActuatorChannels = 2 };
 static AudioStreamBasicDescription format(void)
 {return (AudioStreamBasicDescription){48000,kAudioFormatLinearPCM,kAudioFormatFlagIsFloat|kAudioFormatFlagIsPacked,
-    4*X9ActuatorChannels,1,4*X9ActuatorChannels,X9ActuatorChannels,32,0};}
+    4*PLJ110ActuatorChannels,1,4*PLJ110ActuatorChannels,PLJ110ActuatorChannels,32,0};}
 struct value {UInt32 size;bool exists,string;union {UInt32 words[2];Float64 number;CFStringRef str;
     AudioValueRange range;AudioStreamBasicDescription pcm;AudioStreamRangedDescription ranged;
     AudioBufferList buffers;AudioChannelLayout layout;} data;};
@@ -333,7 +333,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
     if(s==kAudioObjectPropertyBaseClass){WORD(kAudioObjectClassID);return v;}
     if(s==kAudioObjectPropertyClass){WORD(o==PLUGIN?kAudioPlugInClassID:o==ACTUATOR?kAudioDeviceClassID:kAudioStreamClassID);return v;}
     if(s==kAudioObjectPropertyOwner){WORD(o==PLUGIN?0:o==ACTUATOR?PLUGIN:ACTUATOR);return v;}
-    if(s==kAudioObjectPropertyManufacturer){STR("X9");return v;}
+    if(s==kAudioObjectPropertyManufacturer){STR("PLJ110");return v;}
     if(s==kAudioObjectPropertyName){STR("Actuator");return v;}
     if(o==PLUGIN)switch(s) {
         case kAudioObjectPropertyOwnedObjects:case kAudioPlugInPropertyDeviceList:
@@ -356,10 +356,10 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         /* HAL/VirtualAudio count channels from the stream configuration,
          * not the stream format (speaker/mic lost their routes that way,
          * 2026-12-17). Actuator is mono out, no input. */
-        case X9StreamConfiguration: /* kAudioDevicePropertyStreamConfiguration */
+        case PLJ110StreamConfiguration: /* kAudioDevicePropertyStreamConfiguration */
             v.exists=true;v.size=sizeof(AudioBufferList);
             v.data.buffers.mNumberBuffers=output?1:0;
-            if(output){v.data.buffers.mBuffers[0].mNumberChannels=X9ActuatorChannels;
+            if(output){v.data.buffers.mBuffers[0].mNumberChannels=PLJ110ActuatorChannels;
                 v.data.buffers.mBuffers[0].mDataByteSize=0;
                 v.data.buffers.mBuffers[0].mData=NULL;}
             break;
@@ -373,13 +373,13 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
         case kAudioDevicePropertyTransportType:WORD(kAudioDeviceTransportTypeBuiltIn);break;
         case kAudioDevicePropertyRelatedDevices:WORD(ACTUATOR);break;
         case kAudioDevicePropertyClockDomain:WORD(1);break;
-        case X9FrameSize:
-            if(x9_frame_address(a))WORD(__atomic_load_n(&actuator_frames,__ATOMIC_ACQUIRE));
+        case PLJ110FrameSize:
+            if(plj110_frame_address(a))WORD(__atomic_load_n(&actuator_frames,__ATOMIC_ACQUIRE));
             break;
-        case X9FrameRange:
-            if(x9_frame_address(a)){
+        case PLJ110FrameRange:
+            if(plj110_frame_address(a)){
                 v.exists=true;v.size=sizeof(AudioValueRange);
-                v.data.range=(AudioValueRange){X9MinFrames,X9_HAPTIC_MAX_FRAMES};
+                v.data.range=(AudioValueRange){PLJ110MinFrames,PLJ110_HAPTIC_MAX_FRAMES};
             }
             break;
         case kAudioDevicePropertyDeviceIsAlive:WORD(ready);break;
@@ -413,7 +413,7 @@ static struct value property(AudioObjectID o,const AudioObjectPropertyAddress *a
 static Boolean has(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a)
 {pthread_mutex_lock(&lock);bool yes=property(o,a,0,NULL).exists;pthread_mutex_unlock(&lock);return yes;}
 static bool settable(AudioObjectID o,const AudioObjectPropertyAddress *a)
-{return a && !a->mElement && ((o==ACTUATOR && a->mSelector==X9FrameSize && x9_frame_address(a)) ||
+{return a && !a->mElement && ((o==ACTUATOR && a->mSelector==PLJ110FrameSize && plj110_frame_address(a)) ||
     (o==ACTUATOR && a->mSelector==kAudioDevicePropertyNominalSampleRate) ||
     (o==OUTPUT && (a->mSelector==kAudioStreamPropertyVirtualFormat || a->mSelector==kAudioStreamPropertyPhysicalFormat)));}
 static OSStatus is_settable(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a,Boolean *out)
@@ -427,8 +427,8 @@ static OSStatus get_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,_
 static OSStatus set_data(__unused AudioServerPlugInDriverRef d,AudioObjectID o,__unused pid_t p,const AudioObjectPropertyAddress *a,__unused UInt32 qs,__unused const void *q,UInt32 size,const void *data)
 {
     if(!settable(o,a))return 'who?';if(!data)return '!siz';
-    if(o==ACTUATOR && a->mSelector==X9FrameSize)
-        return x9_set_frames_bounded(&actuator_frames,size,data,X9_HAPTIC_MAX_FRAMES);
+    if(o==ACTUATOR && a->mSelector==PLJ110FrameSize)
+        return plj110_set_frames_bounded(&actuator_frames,size,data,PLJ110_HAPTIC_MAX_FRAMES);
     if(o==ACTUATOR)return size==8 && *(const Float64 *)data==48000?0:'!dat';
     if(size!=sizeof(AudioStreamBasicDescription))return '!siz';
     const AudioStreamBasicDescription *f=data,expected=format();
@@ -496,7 +496,7 @@ static int16_t actuator_sample(float x)
 static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,AudioObjectID stream,UInt32 id,UInt32 operation,UInt32 frames,const AudioServerPlugInIOCycleInfo *cycle,void *buffer,__unused void *secondary)
 {
     if(o!=ACTUATOR || stream!=OUTPUT || operation!=kAudioServerPlugInIOOperationWriteMix)return '!obj';
-    if(frames>X9_HAPTIC_MAX_FRAMES || (!buffer && frames))return '!siz';if(!frames)return 0;
+    if(frames>PLJ110_HAPTIC_MAX_FRAMES || (!buffer && frames))return '!siz';if(!frames)return 0;
     if(!cycle || !(cycle->mOutputTime.mFlags&kAudioTimeStampSampleTimeValid) ||
        !isfinite(cycle->mOutputTime.mSampleTime) || cycle->mOutputTime.mSampleTime<0 ||
        cycle->mOutputTime.mSampleTime>9007199254740991.0 ||
@@ -506,7 +506,7 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(!c || !c->running || !live_io_locked())e='nope';
     Float64 sample=cycle->mOutputTime.mSampleTime;
     uint32_t hash=2166136261u;const uint8_t *bytes=buffer;
-    for(unsigned i=0;i<frames*(4*X9ActuatorChannels);i++)hash=(hash^bytes[i])*16777619u;
+    for(unsigned i=0;i<frames*(4*PLJ110ActuatorChannels);i++)hash=(hash^bytes[i])*16777619u;
     bool duplicate=cycle_valid && sample==last_sample && frames==last_frames && hash==last_hash;
     if(!e && !duplicate) {
         if(cycle_valid && sample<last_sample+last_frames)e='!dat';
@@ -526,12 +526,12 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
             if(cycle_valid && sample>last_sample+last_frames && count && !timed)e='!dat';
             if(cycle_valid && timed && due<last_due)e='!dat';
             if(e){pthread_mutex_unlock(&lock);return e;}
-            unsigned n=(first+count)%QUEUE;struct x9_haptic_packet *p=&queue[n];
+            unsigned n=(first+count)%QUEUE;struct plj110_haptic_packet *p=&queue[n];
             p->version=1;p->frames=frames;p->generation=generation;
             const Float32 *in=buffer;
             for(unsigned i=0;i<frames;i++) {
-                float s=in[i*X9ActuatorChannels];
-                if(X9ActuatorChannels>1)s+=in[i*X9ActuatorChannels+1];
+                float s=in[i*PLJ110ActuatorChannels];
+                if(PLJ110ActuatorChannels>1)s+=in[i*PLJ110ActuatorChannels+1];
                 p->samples[i]=actuator_sample(s);
             }
             due_at[n]=due;++count;
@@ -544,7 +544,7 @@ static AudioServerPlugInDriverInterface interface={NULL,query,retain_driver,rele
     create,destroy,add_client,remove_client,config,config,has,is_settable,get_size,get_data,set_data,
     start_io,stop_io,timestamp,will,begin_end,do_io,begin_end};
 static AudioServerPlugInDriverInterface *driver=&interface;
-void *X9Haptic_Create(__unused CFAllocatorRef allocator,CFUUIDRef type)
+void *PLJ110Haptic_Create(__unused CFAllocatorRef allocator,CFUUIDRef type)
 {
     if(!type || !CFEqual(type,kAudioServerPlugInTypeUUID))return NULL;
     retain_driver(&driver);

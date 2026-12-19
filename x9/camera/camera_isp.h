@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT
- * HakiOS 63fc2b4 userland import, X9 adaptation 2026. See LICENSE.hakios.
+ * HakiOS 63fc2b4 userland import, PLJ110 adaptation 2026. See LICENSE.hakios.
  */
 /*
  * What the phone's ISP would do with the cameras' RAW10 frames, done by the processor instead

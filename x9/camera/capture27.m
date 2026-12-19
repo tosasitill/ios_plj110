@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// X9 service-side provider. No legacy CMCapture IMPs or injected constructors.
+// PLJ110 service-side provider. No legacy CMCapture IMPs or injected constructors.
 #import <Foundation/Foundation.h>
 #import <CoreVideo/CoreVideo.h>
 #import <AVFoundation/AVFoundation.h>
@@ -19,10 +19,10 @@
 #include "camera_status.h"
 enum { PoolLimit = 3 };
 
-struct X9Capture27 {
+struct PLJ110Capture27 {
     int fd;
     uint32_t sensor, width, height, mask, remaining;
-    X9Capture27Publisher publish;
+    PLJ110Capture27Publisher publish;
     void *context;
     float zoom;
     bool failed;
@@ -36,7 +36,7 @@ struct X9Capture27 {
     CMVideoFormatDescriptionRef format;
 };
 
-static void reset_isp(X9Capture27 *s)
+static void reset_isp(PLJ110Capture27 *s)
 {
     // The initial gamma curve is independent of the sensor. Build once,
     // then give each open/switch its own clean AWB, zoom and gain state.
@@ -46,7 +46,7 @@ static void reset_isp(X9Capture27 *s)
     s->isp = defaults;
 }
 
-static void release_frames(X9Capture27 *s)
+static void release_frames(PLJ110Capture27 *s)
 {
     if (s->format) CFRelease(s->format);
     if (s->pool) CVPixelBufferPoolRelease(s->pool);
@@ -59,41 +59,41 @@ static void release_frames(X9Capture27 *s)
     s->bytes = 0;
 }
 
-static void dispose(X9Capture27 *s)
+static void dispose(PLJ110Capture27 *s)
 {
     release_frames(s);
     free(s);
 }
 
-int X9Capture27Stop(X9Capture27 **session)
+int PLJ110Capture27Stop(PLJ110Capture27 **session)
 {
     if (!session) return EINVAL;
-    X9Capture27 *s = *session;
+    PLJ110Capture27 *s = *session;
     if (!s) return 0;
     *session = NULL;
     if (s->publish) s->publish(s->context, NULL);
-    struct x9_camera_stop receipt;
-    int error = x9_camera_stop_once(s->fd, &receipt);
+    struct plj110_camera_stop receipt;
+    int error = plj110_camera_stop_once(s->fd, &receipt);
     if (close(s->fd) && !error) error = errno;
     dispose(s);
     return error;
 }
 
-int X9Capture27Start(uint32_t sensor, X9Capture27 **session)
+int PLJ110Capture27Start(uint32_t sensor, PLJ110Capture27 **session)
 {
-    return X9Capture27StartFormat(sensor, Width, Height, 0, session);
+    return PLJ110Capture27StartFormat(sensor, Width, Height, 0, session);
 }
 
 static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int observer,
-                         uint32_t options, X9Capture27 **session)
+                         uint32_t options, PLJ110Capture27 **session)
 {
-    X9Capture27 *s = calloc(1, sizeof(*s));
+    PLJ110Capture27 *s = calloc(1, sizeof(*s));
     if (!s) return ENOMEM;
     s->sensor = sensor;
     s->width = width; s->height = height;
-    s->zoom = x9_zoom27_base(sensor);
-    int e = observer < 0 ? x9_camera_query_mask(&s->mask)
-                         : x9_camera_query_mask_fd(observer, &s->mask);
+    s->zoom = plj110_zoom27_base(sensor);
+    int e = observer < 0 ? plj110_camera_query_mask(&s->mask)
+                         : plj110_camera_query_mask_fd(observer, &s->mask);
     if (e || !(s->mask & (1u << sensor))) { dispose(s); return e ? e : ENODEV; }
     // Only the output allocation changes. The CPU ISP writes both pools
     // through the same locked NV12 planes and their individual row strides.
@@ -101,7 +101,7 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
         (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange),
         (id)kCVPixelBufferWidthKey: @(width), (id)kCVPixelBufferHeightKey: @(height)
     } mutableCopy];
-    if (!(options & X9Capture27CPUISPOutput)) {
+    if (!(options & PLJ110Capture27CPUISPOutput)) {
         attrs[(id)kCVPixelBufferIOSurfacePropertiesKey] = @{};
         attrs[(id)kCVPixelBufferMetalCompatibilityKey] = @YES;
     }
@@ -110,13 +110,13 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
         dispose(s); return ENOMEM;
     }
     reset_isp(s);
-    s->fd = open(X9_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
+    s->fd = open(PLJ110_CAMERA_DEVICE, O_RDWR | O_CLOEXEC);
     if (s->fd < 0) { e = errno; dispose(s); return e; }
-    struct x9_camera_status st = {0};
-    e = ioctl(s->fd, X9_CAMERA_GET_STATUS, &st) ? errno : 0;
-    if (!e && (st.version != 1 || st.mode != 2 || !(st.flags & X9_CAMERA_READY) ||
+    struct plj110_camera_status st = {0};
+    e = ioctl(s->fd, PLJ110_CAMERA_GET_STATUS, &st) ? errno : 0;
+    if (!e && (st.version != 1 || st.mode != 2 || !(st.flags & PLJ110_CAMERA_READY) ||
                !(st.supported_mask & (1u << sensor)) || st.cold_retained ||
-               (st.flags & (X9_CAMERA_FAULT | X9_CAMERA_STREAMING | X9_CAMERA_RETAINED)))) e = ENODEV;
+               (st.flags & (PLJ110_CAMERA_FAULT | PLJ110_CAMERA_STREAMING | PLJ110_CAMERA_RETAINED)))) e = ENODEV;
     if (e) { close(s->fd); dispose(s); return e; }
     struct hakios_camera_command cmd = {.command=HAKIOS_CAMERA_SENSOR,.a=sensor,.b=~0u};
     ssize_t n = write(s->fd, &cmd, sizeof(cmd));
@@ -125,7 +125,7 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
         close(s->fd); dispose(s); return e;
     }
     struct hakios_camera_frame first;
-    e = x9_camera_first_header_generation(s->fd, sensor, &first, &s->generation);
+    e = plj110_camera_first_header_generation(s->fd, sensor, &first, &s->generation);
     if (!e) {
         s->bytes = sizeof(first) + (size_t)first.stride * first.height;
         s->packet = malloc(s->bytes);
@@ -137,69 +137,69 @@ static int start_checked(uint32_t sensor, uint32_t width, uint32_t height, int o
     // switch budget cannot be used by this session; leave it at zero and
     // don't make preview depend on the optional capacity query. Inventory
     // and first-header generation checks above are still mandatory.
-    if (!e && sensor != X9_CAMERA_FRONT && s->mask != X9_CAMERA_DUAL_MASK &&
-        x9_camera_switch_remaining_fd(observer, &s->remaining)) e = EIO;
-    if (e) { int stop = X9Capture27Stop(&s); return stop ? stop : e; }
+    if (!e && sensor != PLJ110_CAMERA_FRONT && s->mask != PLJ110_CAMERA_DUAL_MASK &&
+        plj110_camera_switch_remaining_fd(observer, &s->remaining)) e = EIO;
+    if (e) { int stop = PLJ110Capture27Stop(&s); return stop ? stop : e; }
     *session = s;
     return 0;
 }
 
-int X9Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
-                           uint32_t fps, X9Capture27 **session)
+int PLJ110Capture27StartFormat(uint32_t sensor, uint32_t width, uint32_t height,
+                           uint32_t fps, PLJ110Capture27 **session)
 {
-    return X9Capture27StartFormatWithOptions(sensor, width, height, fps, 0, session);
+    return PLJ110Capture27StartFormatWithOptions(sensor, width, height, fps, 0, session);
 }
 
-int X9Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
-                                      uint32_t fps, uint32_t options, X9Capture27 **session)
+int PLJ110Capture27StartFormatWithOptions(uint32_t sensor, uint32_t width, uint32_t height,
+                                      uint32_t fps, uint32_t options, PLJ110Capture27 **session)
 {
-    if (options & ~(uint32_t)X9Capture27CPUISPOutput) return EINVAL;
-    if (!session || *session || !x9_camera_sensor_valid(sensor)) return EINVAL;
+    if (options & ~(uint32_t)PLJ110Capture27CPUISPOutput) return EINVAL;
+    if (!session || *session || !plj110_camera_sensor_valid(sensor)) return EINVAL;
     if ((fps && fps != 30) ||
         !((width == Width && height == Height) || (width == 1920 && height == 1080) ||
-          (width == X9UHDWidth && height == X9UHDHeight && sensor != X9_CAMERA_FRONT)))
+          (width == PLJ110UHDWidth && height == PLJ110UHDHeight && sensor != PLJ110_CAMERA_FRONT)))
         return ENOTSUP;
     // Rear capture reuses the admission descriptor if it needs a switch
     // budget after the first peek. Front has no second query.
     int observer = -1;
-    if (sensor != X9_CAMERA_FRONT) {
-        observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
+    if (sensor != PLJ110_CAMERA_FRONT) {
+        observer = open(PLJ110_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
         if (observer < 0) return errno;
     }
     int error = start_checked(sensor, width, height, observer, options, session);
     if (observer >= 0 && close(observer) && !error) {
         int failure = errno;
-        int stop = X9Capture27Stop(session);
+        int stop = PLJ110Capture27Stop(session);
         return stop ? stop : failure;
     }
     return error;
 }
 
-int X9Capture27CapabilitiesForSession(X9Capture27 *s, X9Capture27Capabilities *out)
+int PLJ110Capture27CapabilitiesForSession(PLJ110Capture27 *s, PLJ110Capture27Capabilities *out)
 {
     if (!out) return EINVAL;
-    *out = (X9Capture27Capabilities){0};
+    *out = (PLJ110Capture27Capabilities){0};
     if (!s) return EINVAL;
     if (s->failed) return EIO;
-    uint32_t mask = s->remaining ? s->mask & ~(1u << X9_CAMERA_FRONT) : 1u << s->sensor;
-    float minimum = s->remaining ? ((mask & (1u << X9_CAMERA_ULTRAWIDE)) ? 0.6f : 1.f)
-                                 : x9_zoom27_base(s->sensor);
-    *out = (X9Capture27Capabilities){1,mask,s->sensor,s->width,s->height,s->remaining,
+    uint32_t mask = s->remaining ? s->mask & ~(1u << PLJ110_CAMERA_FRONT) : 1u << s->sensor;
+    float minimum = s->remaining ? ((mask & (1u << PLJ110_CAMERA_ULTRAWIDE)) ? 0.6f : 1.f)
+                                 : plj110_zoom27_base(s->sensor);
+    *out = (PLJ110Capture27Capabilities){1,mask,s->sensor,s->width,s->height,s->remaining,
         minimum, !s->remaining && minimum < 1.f ? minimum * 16.f : 16.f,s->zoom,30};
     return 0;
 }
 
-static void notify(X9Capture27 *s)
+static void notify(PLJ110Capture27 *s)
 {
     if (!s->publish) return;
-    X9Capture27Capabilities snapshot;
-    if (X9Capture27CapabilitiesForSession(s, &snapshot)) {
+    PLJ110Capture27Capabilities snapshot;
+    if (PLJ110Capture27CapabilitiesForSession(s, &snapshot)) {
         s->publish(s->context, NULL);
         s->publish = NULL;
     } else s->publish(s->context, &snapshot);
 }
 
-int X9Capture27Publish(X9Capture27 *s, X9Capture27Publisher publish, void *context)
+int PLJ110Capture27Publish(PLJ110Capture27 *s, PLJ110Capture27Publisher publish, void *context)
 {
     if (!s || !publish) return EINVAL;
     if (s->failed) return EIO;
@@ -210,7 +210,7 @@ int X9Capture27Publish(X9Capture27 *s, X9Capture27Publisher publish, void *conte
     return 0;
 }
 
-static int invalidate(X9Capture27 *s, int error)
+static int invalidate(PLJ110Capture27 *s, int error)
 {
     s->failed = true;
     // No further frame can be produced. Return the RAW allocation and our
@@ -221,13 +221,13 @@ static int invalidate(X9Capture27 *s, int error)
     return error;
 }
 
-static int switch_checked(X9Capture27 *s, uint32_t target, int observer)
+static int switch_checked(PLJ110Capture27 *s, uint32_t target, int observer)
 {
     uint32_t mask;
-    int e = x9_camera_query_mask_fd(observer, &mask);
+    int e = plj110_camera_query_mask_fd(observer, &mask);
     if (e || mask != s->mask) return e ? e : ENODEV;
     uint32_t remaining;
-    if (x9_camera_switch_remaining_fd(observer, &remaining) || remaining != s->remaining)
+    if (plj110_camera_switch_remaining_fd(observer, &remaining) || remaining != s->remaining)
         return EIO;
     // SENSOR performs serialized stop/start on the same exclusive fd.
     // Explicit STOP would retire the fd permanently. A change can fail
@@ -236,11 +236,11 @@ static int switch_checked(X9Capture27 *s, uint32_t target, int observer)
     ssize_t n = write(s->fd, &cmd, sizeof(cmd));
     if (n != sizeof(cmd)) return n < 0 ? errno : EIO;
     struct hakios_camera_frame first;
-    e = x9_camera_first_header_generation(s->fd, target, &first, &s->generation);
+    e = plj110_camera_first_header_generation(s->fd, target, &first, &s->generation);
     if (e) return e;
     if (sizeof(first) + (size_t)first.stride * first.height != s->bytes ||
         hakios_camera_sof_time(&first) <= s->sof || first.time <= s->done) return EPROTO;
-    if (x9_camera_switch_remaining_fd(observer, &s->remaining) || s->remaining != remaining - 1)
+    if (plj110_camera_switch_remaining_fd(observer, &s->remaining) || s->remaining != remaining - 1)
         return EIO;
     s->peek = first;
     s->seq = 0;
@@ -249,16 +249,16 @@ static int switch_checked(X9Capture27 *s, uint32_t target, int observer)
     return 0;
 }
 
-int X9Capture27SetZoom(X9Capture27 *s, float factor)
+int PLJ110Capture27SetZoom(PLJ110Capture27 *s, float factor)
 {
     if (!s) return EINVAL;
     if (s->failed) return EIO;
     if (factor == s->zoom) return 0;
-    struct x9_zoom27 plan;
-    int e = x9_zoom27_session(s->mask, s->sensor, s->remaining, factor, &plan);
+    struct plj110_zoom27 plan;
+    int e = plj110_zoom27_session(s->mask, s->sensor, s->remaining, factor, &plan);
     if (e) return e;
     if (plan.sensor != s->sensor) {
-        int observer = open(X9_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
+        int observer = open(PLJ110_CAMERA_STATUS_DEVICE, O_RDONLY | O_CLOEXEC);
         if (observer < 0) return invalidate(s, errno);
         e = switch_checked(s, plan.sensor, observer);
         if (close(observer) && !e) e = errno;
@@ -270,7 +270,7 @@ int X9Capture27SetZoom(X9Capture27 *s, float factor)
     return 0;
 }
 
-static int render(X9Capture27 *s, CVPixelBufferRef image)
+static int render(PLJ110Capture27 *s, CVPixelBufferRef image)
 {
     const struct hakios_camera_frame *f = s->packet;
     const uint8_t *raw = (const uint8_t *)(f + 1);
@@ -287,7 +287,7 @@ static int render(X9Capture27 *s, CVPixelBufferRef image)
         CVPixelBufferGetHeightOfPlane(image, 0) >= s->height &&
         CVPixelBufferGetHeightOfPlane(image, 1) >= s->height / 2;
     if (ok) {
-        ok = x9_render27_size(&s->isp, f, raw, y, ys, uv, uvs, s->width, s->height);
+        ok = plj110_render27_size(&s->isp, f, raw, y, ys, uv, uvs, s->width, s->height);
     }
     if (CVPixelBufferUnlockBaseAddress(image, 0)) return EIO;
     return ok ? 0 : EPROTO;
@@ -304,7 +304,7 @@ static int preview_demand(AVSampleBufferVideoRenderer *renderer)
     return ready ? 0 : EAGAIN;
 }
 
-static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBufferVideoRenderer *preview)
+static int copy_sample(PLJ110Capture27 *s, CMSampleBufferRef *sample, AVSampleBufferVideoRenderer *preview)
 {
     if (!sample) return EINVAL;
     *sample = NULL;
@@ -321,12 +321,12 @@ static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBuffer
         // Revalidate this lens's peeked generation only on interrupted or
         // timed-out RAW I/O, not pool/renderer pressure or successful reads.
         CVPixelBufferRelease(image);
-        int status = x9_camera_live_generation(s->fd, s->sensor, &s->generation);
+        int status = plj110_camera_live_generation(s->fd, s->sensor, &s->generation);
         if (!status) return error;
         // EAGAIN is reserved for live backpressure, not an unverified stream.
         return invalidate(s, status == EAGAIN ? EIO : status);
     }
-    if (!error && !x9_camera_valid_packet(f, &s->peek, s->sensor, s->bytes,
+    if (!error && !plj110_camera_valid_packet(f, &s->peek, s->sensor, s->bytes,
         s->seq, s->sof, s->done))
         error = EPROTO;
     if (!error) {
@@ -370,20 +370,20 @@ static int copy_sample(X9Capture27 *s, CMSampleBufferRef *sample, AVSampleBuffer
     return error ? invalidate(s, error) : 0;
 }
 
-int X9Capture27CopySample(X9Capture27 *s, CMSampleBufferRef *sample)
+int PLJ110Capture27CopySample(PLJ110Capture27 *s, CMSampleBufferRef *sample)
 {
     return copy_sample(s, sample, nil);
 }
 
-int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out)
+int PLJ110Torch27GetDeviceStatus(AVCaptureDevice *device, PLJ110Torch27DeviceState *out)
 {
     if (!out) return EINVAL;
-    *out = (X9Torch27DeviceState){0};
+    *out = (PLJ110Torch27DeviceState){0};
     if (!device) return ENODEV;
     if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeVideo] != AVAuthorizationStatusAuthorized)
         return EACCES;
     if (!device.isConnected) return ENODEV;
-    X9Torch27DeviceState state = { .hasTorch = device.hasTorch };
+    PLJ110Torch27DeviceState state = { .hasTorch = device.hasTorch };
     if (state.hasTorch) {
         state.available = device.isTorchAvailable;
         state.active = device.isTorchActive;
@@ -395,41 +395,41 @@ int X9Torch27GetDeviceStatus(AVCaptureDevice *device, X9Torch27DeviceState *out)
     return 0;
 }
 
-int X9Torch27GetStatus(X9Torch27 *session, struct x9_torch_status *out)
+int PLJ110Torch27GetStatus(PLJ110Torch27 *session, struct plj110_torch_status *out)
 {
-    return x9_torch_status_read(session, out);
+    return plj110_torch_status_read(session, out);
 }
 
-int X9Torch27Stop(X9Torch27 **session)
+int PLJ110Torch27Stop(PLJ110Torch27 **session)
 {
     if (!session) return EINVAL;
-    X9Torch27 *s = *session;
+    PLJ110Torch27 *s = *session;
     if (!s) return 0;
     *session = NULL;
-    int e = x9_torch_write_checked(s, 0, NULL);
+    int e = plj110_torch_write_checked(s, 0, NULL);
     if (close(s->fd) && !e) e = errno;
     free(s);
     return e;
 }
 
-int X9Torch27Set(X9Torch27 **session, float level)
+int PLJ110Torch27Set(PLJ110Torch27 **session, float level)
 {
     if (!session || !isfinite(level) || level < 0 || level > 1) return EINVAL;
     uint32_t value = (uint32_t)lroundf(level * 1000);
-    if (!value) return X9Torch27Stop(session);
+    if (!value) return PLJ110Torch27Stop(session);
     if (!*session) {
-        X9Torch27 *s = calloc(1, sizeof(*s));
+        PLJ110Torch27 *s = calloc(1, sizeof(*s));
         if (!s) return ENOMEM;
-        s->fd = open(X9_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
+        s->fd = open(PLJ110_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
         if (s->fd < 0) { int e = errno; free(s); return e; }
         *session = s;
     }
-    int e = x9_torch_write_checked(*session, value, NULL);
-    if (e) { int stop = X9Torch27Stop(session); return stop ? stop : e; }
+    int e = plj110_torch_write_checked(*session, value, NULL);
+    if (e) { int stop = PLJ110Torch27Stop(session); return stop ? stop : e; }
     return 0;
 }
 
-int X9Capture27Enqueue(X9Capture27 *s, AVSampleBufferVideoRenderer *renderer)
+int PLJ110Capture27Enqueue(PLJ110Capture27 *s, AVSampleBufferVideoRenderer *renderer)
 {
     if (!s || !renderer) return EINVAL;
     if (s->failed) return EIO;

@@ -8,13 +8,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-BACKEND = ROOT / 'x9/kernel/src/bsd/dev/sweet_x9_proximity.c'
+BACKEND = ROOT / 'x9/kernel/src/bsd/dev/plj110_proximity.c'
 
 STUBS = {
     'sys/systm.h': '#include <stdio.h>\n#include <string.h>\n#include <stdint.h>\n',
     'sys/errno.h': r'''
-#ifndef X9_HOST_ERRNO_STUB
-#define X9_HOST_ERRNO_STUB
+#ifndef PLJ110_HOST_ERRNO_STUB
+#define PLJ110_HOST_ERRNO_STUB
 enum { EPERM = 1, ENOENT = 2, ENXIO = 6, EBUSY = 16, EINVAL = 22,
        ERANGE = 34, EAGAIN = 35, EALREADY = 37, ENOTSUP = 45,
        ETIMEDOUT = 60, EPROTO = 71, EBADMSG = 94 };
@@ -59,7 +59,7 @@ static inline void lck_mtx_unlock(lck_mtx_t *lock) { (void)lock; }
 #include <string.h>
 extern int test_prox_pol; /* -1: boot arg absent */
 static inline int PE_parse_boot_argn(const char *name, void *arg, unsigned size) {
-    if (strcmp(name, "x9_prox_pol") || test_prox_pol < 0) return 0;
+    if (strcmp(name, "plj110_prox_pol") || test_prox_pol < 0) return 0;
     if (size != sizeof(int)) return 0;
     memcpy(arg, &test_prox_pol, sizeof(int));
     return 1;
@@ -74,20 +74,20 @@ HARNESS = r'''
 #include <stdint.h>
 uint64_t test_host_time = 1000;
 int test_prox_pol = -1;
-#include "sweet_x9_proximity.c"
+#include "plj110_proximity.c"
 
 static int req_calls, req_enabled, req_interval, req_error;
 static int request(uint32_t enabled, uint32_t interval) {
     req_calls++; req_enabled = (int)enabled; req_interval = (int)interval;
     return req_error;
 }
-static const struct x9_prox_transport test_transport = { request };
-static void info(uint8_t out[X9_PROX_INFO_BYTES]) {
-    memset(out, 0, X9_PROX_INFO_BYTES); out[0] = X9_PROX_MTK_TYPE; out[4] = 1;
+static const struct plj110_prox_transport test_transport = { request };
+static void info(uint8_t out[PLJ110_PROX_INFO_BYTES]) {
+    memset(out, 0, PLJ110_PROX_INFO_BYTES); out[0] = PLJ110_PROX_MTK_TYPE; out[4] = 1;
 }
-static void data(uint8_t out[X9_PROX_DATA_BYTES], uint64_t t, int32_t oneshot) {
-    memset(out, 0, X9_PROX_DATA_BYTES);
-    out[0] = X9_PROX_MTK_TYPE; out[2] = 3;
+static void data(uint8_t out[PLJ110_PROX_DATA_BYTES], uint64_t t, int32_t oneshot) {
+    memset(out, 0, PLJ110_PROX_DATA_BYTES);
+    out[0] = PLJ110_PROX_MTK_TYPE; out[2] = 3;
     for (unsigned i = 0; i < 8; i++) out[4+i] = (uint8_t)(t >> (8*i));
     for (unsigned i = 0; i < 4; i++) out[12+i] = (uint8_t)((uint32_t)oneshot >> (8*i));
 }
@@ -95,130 +95,130 @@ static void data(uint8_t out[X9_PROX_DATA_BYTES], uint64_t t, int32_t oneshot) {
     fprintf(stderr, "FAIL %s:%d %s\n", __func__, __LINE__, #cond); return 1; } } while (0)
 
 static int native_ready(void) {
-    uint8_t i[X9_PROX_INFO_BYTES]; info(i);
-    CHECK(x9_prox_init(3) == 0);
-    CHECK(x9_prox_bind_transport(&test_transport) == 0);
-    CHECK(x9_prox_native_configure(i, sizeof(i)) == 0);
+    uint8_t i[PLJ110_PROX_INFO_BYTES]; info(i);
+    CHECK(plj110_prox_init(3) == 0);
+    CHECK(plj110_prox_bind_transport(&test_transport) == 0);
+    CHECK(plj110_prox_native_configure(i, sizeof(i)) == 0);
     return 0;
 }
 static int enable_ack(void) {
-    CHECK(x9_prox_set_enabled(1, 200000) == 0);
+    CHECK(plj110_prox_set_enabled(1, 200000) == 0);
     CHECK(req_calls == 1 && req_enabled == 1);
-    x9_prox_native_control(1, 0);
-    struct x9_prox_status st; x9_prox_copy_status(&st);
+    plj110_prox_native_control(1, 0);
+    struct plj110_prox_status st; plj110_prox_copy_status(&st);
     CHECK(st.enabled == 1 && st.pending == 0 && st.error == 0);
     return 0;
 }
 
 static int enable_ack_data(void) {
     CHECK(native_ready() == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == EAGAIN);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == EAGAIN);
     CHECK(enable_ack() == 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 0 && s.oneshot == 0 && s.diagnostic == 0);
     puts("PASS enable_ack_data"); return 0;
 }
 static int on_change_no_expiry(void) {
     CHECK(native_ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 1);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 1);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
     test_host_time += 60ULL * 1000000000ULL;
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == 0);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 1);
     puts("PASS on_change_no_expiry"); return 0;
 }
 static int cadence_pending_enable(void) {
     CHECK(native_ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    CHECK(x9_prox_set_enabled(1, 400000) == 0);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    CHECK(plj110_prox_set_enabled(1, 400000) == 0);
     CHECK(req_calls == 2 && req_interval == 400000);
     data(r, 200, 1);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 1 && s.oneshot == 1);
-    x9_prox_native_control(1, 0);
-    struct x9_prox_status st; x9_prox_copy_status(&st);
+    plj110_prox_native_control(1, 0);
+    struct plj110_prox_status st; plj110_prox_copy_status(&st);
     CHECK(st.enabled == 1 && st.pending == 0 && st.interval_us == 400000);
     puts("PASS cadence_pending_enable"); return 0;
 }
 static int pending_disable_rejects(void) {
     CHECK(native_ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    CHECK(x9_prox_set_enabled(0, 200000) == 0);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    CHECK(plj110_prox_set_enabled(0, 200000) == 0);
     data(r, 200, 1);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == EAGAIN);
-    x9_prox_native_control(0, 0);
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == ENOENT);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == EAGAIN);
+    plj110_prox_native_control(0, 0);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == ENOENT);
     puts("PASS pending_disable_rejects"); return 0;
 }
 static int mismatch_ack_fail_closed(void) {
     CHECK(native_ready() == 0);
-    CHECK(x9_prox_set_enabled(1, 200000) == 0);
-    x9_prox_native_control(0, 0);
-    struct x9_prox_status st; x9_prox_copy_status(&st);
+    CHECK(plj110_prox_set_enabled(1, 200000) == 0);
+    plj110_prox_native_control(0, 0);
+    struct plj110_prox_status st; plj110_prox_copy_status(&st);
     CHECK(st.error == EPROTO && st.pending == 0 && st.enabled == 0);
-    CHECK(x9_prox_set_enabled(1, 200000) == EPROTO);
+    CHECK(plj110_prox_set_enabled(1, 200000) == EPROTO);
     puts("PASS mismatch_ack_fail_closed"); return 0;
 }
 static int timeout_fail_closed(void) {
     CHECK(native_ready() == 0);
-    CHECK(x9_prox_set_enabled(1, 200000) == 0);
+    CHECK(plj110_prox_set_enabled(1, 200000) == 0);
     test_host_time += 2ULL * 1000000000ULL;
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == ETIMEDOUT);
-    struct x9_prox_status st; x9_prox_copy_status(&st);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == ETIMEDOUT);
+    struct plj110_prox_status st; plj110_prox_copy_status(&st);
     CHECK(st.error == ETIMEDOUT && st.pending == 0 && st.enabled == 0);
-    x9_prox_native_control(1, 0);
-    x9_prox_copy_status(&st);
+    plj110_prox_native_control(1, 0);
+    plj110_prox_copy_status(&st);
     CHECK(st.error == ETIMEDOUT && st.enabled == 0);
     puts("PASS timeout_fail_closed"); return 0;
 }
 static int external_mode_gate(void) {
-    CHECK(x9_prox_init(1) == 0);
-    uint8_t i[X9_PROX_INFO_BYTES]; info(i);
-    CHECK(x9_prox_native_configure(i, sizeof(i)) == EBUSY);
-    CHECK(x9_prox_configure_mtk(i, sizeof(i)) == 0);
-    CHECK(x9_prox_set_enabled(1, 200000) == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_receive_mtk(r, sizeof(r)) == 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == EBUSY);
+    CHECK(plj110_prox_init(1) == 0);
+    uint8_t i[PLJ110_PROX_INFO_BYTES]; info(i);
+    CHECK(plj110_prox_native_configure(i, sizeof(i)) == EBUSY);
+    CHECK(plj110_prox_configure_mtk(i, sizeof(i)) == 0);
+    CHECK(plj110_prox_set_enabled(1, 200000) == 0);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_receive_mtk(r, sizeof(r)) == 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == EBUSY);
     puts("PASS external_mode_gate"); return 0;
 }
 static int diagnostic_polarity(void) {
-    CHECK(x9_prox_init(2) == 0);
-    CHECK(x9_prox_set_enabled(1, 200000) == 0);
-    struct x9_prox_sample s;
-    CHECK(x9_prox_copy_sample(&s) == ENOENT);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_receive_mtk(r, sizeof(r)) == EBUSY);
+    CHECK(plj110_prox_init(2) == 0);
+    CHECK(plj110_prox_set_enabled(1, 200000) == 0);
+    struct plj110_prox_sample s;
+    CHECK(plj110_prox_copy_sample(&s) == ENOENT);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_receive_mtk(r, sizeof(r)) == EBUSY);
     /* The diagnostic sysctl synthesizes the wire byte under the active
      * (resolved) polarity: value 1 (near) -> oneshot 1, value 0 -> oneshot 0,
      * and the decoder must interpret its own synthesis back to the request. */
     int value = 1;
     struct sysctl_req req = { NULL, 0, &value, sizeof(value) };
     CHECK(sysctl_prox_test(NULL, NULL, 0, &req) == 0);
-    CHECK(x9_prox_copy_sample(&s) == 0);
+    CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 1 && s.diagnostic == 1);
     value = 0; req.newptr = &value;
     CHECK(sysctl_prox_test(NULL, NULL, 0, &req) == 0);
-    CHECK(x9_prox_copy_sample(&s) == 0);
+    CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 0 && s.diagnostic == 1);
     puts("PASS diagnostic_polarity"); return 0;
 }
 
 static int legacy_polarity_ab(void) {
-    test_prox_pol = 0; /* x9_prox_pol=0 restores the legacy 0=near mapping */
+    test_prox_pol = 0; /* plj110_prox_pol=0 restores the legacy 0=near mapping */
     CHECK(native_ready() == 0); CHECK(enable_ack() == 0);
-    uint8_t r[X9_PROX_DATA_BYTES]; data(r, 100, 0);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    struct x9_prox_sample s; CHECK(x9_prox_copy_sample(&s) == 0);
+    uint8_t r[PLJ110_PROX_DATA_BYTES]; data(r, 100, 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    struct plj110_prox_sample s; CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 1 && s.oneshot == 0);
     data(r, 200, 1);
-    CHECK(x9_prox_native_data(r, sizeof(r)) == 0);
-    CHECK(x9_prox_copy_sample(&s) == 0);
+    CHECK(plj110_prox_native_data(r, sizeof(r)) == 0);
+    CHECK(plj110_prox_copy_sample(&s) == 0);
     CHECK(s.near == 0 && s.oneshot == 1);
     puts("PASS legacy_polarity_ab"); return 0;
 }
@@ -246,7 +246,7 @@ int main(int argc, char **argv) {
 class ProximityBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory(prefix='x9-prox-host-')
+        cls.tmp = tempfile.TemporaryDirectory(prefix='plj110-prox-host-')
         cls.dir = Path(cls.tmp.name)
         for rel, text in STUBS.items():
             path = cls.dir / rel

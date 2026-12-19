@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Exercise the production stack + synchronous handoff, without MTLCompiler or a device.
-#include "X9NMV2CompilerWorker.h"
+#include "PLJ110NMV2CompilerWorker.h"
 #include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <thread>
 #include <vector>
 
-static void check_calls(X9NMV2CompilerWorker *worker) {
+static void check_calls(PLJ110NMV2CompilerWorker *worker) {
     assert(!worker->run(nil));
     const pthread_t caller = pthread_self();
     __block pthread_t first = nullptr;
@@ -60,9 +60,9 @@ static void check_calls(X9NMV2CompilerWorker *worker) {
 
 int main() {
     @autoreleasepool {
-        X9NMV2CompilerWorker unused;
+        PLJ110NMV2CompilerWorker unused;
         for (unsigned i = 0; i != 3; ++i) {
-            X9NMV2CompilerWorker worker;
+            PLJ110NMV2CompilerWorker worker;
             check_calls(&worker);
         }
     }

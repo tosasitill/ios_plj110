@@ -295,7 +295,7 @@ static inline uint32_t cbd_activation_state(uint8_t *tlvs, uint32_t room, const 
     return w;
 }
 
-/* X9 dual-slot activation envelope. 20H392 QMIMav13 activation indication:
+/* PLJ110 dual-slot activation envelope. 20H392 QMIMav13 activation indication:
  * 0x53 DsdsAllowed/u8 -> ActivationInfo +0x210/value,+0x211/valid;
  * 0x46/0x47 are the second physical card's real ICCID/IMSI, not copies of
  * slot one. The caller only allows DSDS after a paired distinct-ICCID read.

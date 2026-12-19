@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 /* NativeMetal V2 meta compute shaders (blit / fill / copy / mipmap) built directly with
- * nir_builder; no AIR involved.  ABI: include/x9nm_compiler.h "meta shaders" and
+ * nir_builder; no AIR involved.  ABI: include/plj110nm_compiler.h "meta shaders" and
  * docs/p4-p6-contract.md section 4.  Compiled through the same Mali backend as AIR shaders
  * (compile_nir_mali), so FAU / resource-table conventions are identical. */
 #include "mali_meta.h"
@@ -554,7 +554,7 @@ build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_op
       }
    }
    nir_builder b;
-   nir_shader *s = begin_fs(&b, opts, "x9nm_meta_preload_color_mrt");
+   nir_shader *s = begin_fs(&b, opts, "plj110nm_meta_preload_color_mrt");
    nir_def *coord = frag_texel_coord(&b);
    unsigned tex = 0;
    for (unsigned i = 0; i < NM_META_MAX_RT; i++) {
@@ -572,7 +572,7 @@ build_preload_mrt(const struct nm_meta_request *rq, const nir_shader_compiler_op
    }
    out->rt_mask = rq->rt_mask;
    out->fragment = true;
-   nir_validate_shader(s, "x9nm meta preload mrt");
+   nir_validate_shader(s, "plj110nm meta preload mrt");
    return s;
 }
 
@@ -597,7 +597,7 @@ build_resolve_color(const struct nm_meta_request *rq, const nir_shader_compiler_
                           : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
                                                         : nir_type_float32;
    nir_builder b;
-   nir_shader *s = begin_fs(&b, opts, "x9nm_meta_resolve_color");
+   nir_shader *s = begin_fs(&b, opts, "plj110nm_meta_resolve_color");
    nir_def *coord = frag_texel_coord(&b);
    nir_def *value;
    if (integer) {
@@ -612,7 +612,7 @@ build_resolve_color(const struct nm_meta_request *rq, const nir_shader_compiler_
    out->src_texture = true;
    out->bytes_per_texel = fmt.bytes_per_texel;
    out->fragment = true;
-   nir_validate_shader(s, "x9nm meta resolve");
+   nir_validate_shader(s, "plj110nm meta resolve");
    return s;
 }
 
@@ -639,7 +639,7 @@ build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_option
       const nir_alu_type t = fmt.cls == NM_META_CLS_SINT   ? nir_type_int32
                              : fmt.cls == NM_META_CLS_UINT ? nir_type_uint32
                                                            : nir_type_float32;
-      s = begin_fs(&b, opts, "x9nm_meta_preload_color");
+      s = begin_fs(&b, opts, "plj110nm_meta_preload_color");
       nir_def *texel = src_texel(&b, 0, frag_texel_coord(&b), samples, t);
       frag_store(&b, texel, 0, FRAG_RESULT_DATA0, 0xf, t);
       out->src_texture = true;
@@ -650,7 +650,7 @@ build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_option
          set_err(err, err_len, "preload depth/stencil flags 0x%x (need depth and/or stencil)", rq->flags);
          return NULL;
       }
-      s = begin_fs(&b, opts, "x9nm_meta_preload_zs");
+      s = begin_fs(&b, opts, "plj110nm_meta_preload_zs");
       nir_def *c = frag_texel_coord(&b);
       unsigned base = 0;
       if (rq->flags & NM_META_PRELOAD_DEPTH) {
@@ -668,7 +668,7 @@ build_preload(const struct nm_meta_request *rq, const nir_shader_compiler_option
       }
    }
    out->fragment = true;
-   nir_validate_shader(s, "x9nm meta preload");
+   nir_validate_shader(s, "plj110nm meta preload");
    return s;
 }
 
@@ -850,7 +850,7 @@ nm_blend_build(const struct nm_blend_request *rq, const nir_shader_compiler_opti
    const unsigned bits = nir_alu_type_get_type_size(dst_type);
    const gl_frag_result loc = (gl_frag_result)(FRAG_RESULT_DATA0 + rq->rt);
 
-   nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, opts, "x9nm_blend_rt%u", rq->rt);
+   nir_builder builder = nir_builder_init_simple_shader(MESA_SHADER_FRAGMENT, opts, "plj110nm_blend_rt%u", rq->rt);
    nir_builder *b = &builder;
    nir_shader *s = b->shader;
    s->info.internal = true;
@@ -894,7 +894,7 @@ nm_blend_build(const struct nm_blend_request *rq, const nir_shader_compiler_opti
    nir_shader_instructions_pass(s, lower_blend_const, nir_metadata_control_flow, NULL);
    out->fragment = true;
    out->bytes_per_texel = fmt.bytes_per_texel;
-   nir_validate_shader(s, "x9nm blend");
+   nir_validate_shader(s, "plj110nm blend");
    return s;
 }
 
@@ -942,9 +942,9 @@ nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_option
    }
 
    nir_builder b;
-   static const char *names[] = {"", "x9nm_meta_fill_buffer", "x9nm_meta_copy_buffer",
-                                 "x9nm_meta_copy_buffer_to_image", "x9nm_meta_copy_image_to_buffer",
-                                 "x9nm_meta_copy_image", "x9nm_meta_downsample_image"};
+   static const char *names[] = {"", "plj110nm_meta_fill_buffer", "plj110nm_meta_copy_buffer",
+                                 "plj110nm_meta_copy_buffer_to_image", "plj110nm_meta_copy_image_to_buffer",
+                                 "plj110nm_meta_copy_image", "plj110nm_meta_downsample_image"};
    const unsigned wx = buffer_kind ? 64 : 8, wy = buffer_kind ? 1 : 8;
    nir_shader *s = begin_cs(&b, opts, names[rq->kind], wx, wy);
    out->local_size[0] = wx;
@@ -984,6 +984,6 @@ nm_meta_build(const struct nm_meta_request *rq, const nir_shader_compiler_option
    }
    default: break;
    }
-   nir_validate_shader(s, "x9nm meta");
+   nir_validate_shader(s, "plj110nm meta");
    return s;
 }

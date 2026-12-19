@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build an X9 SWEET XNU tree. iOS 16: xnu-8796.141.3 + x9/xnu/ios16 patches.
+# Build an PLJ110 PLJ110 XNU tree. iOS 16: xnu-8796.141.3 + x9/xnu/ios16 patches.
 # iOS 27: "build-xnu.sh ios27 ..." hands off to x9/xnu/ios27/build.sh.
 #
 #   x9/xnu/build-xnu.sh [macos|ios] [--setup | --isolated x9/out/<name> |
@@ -23,8 +23,8 @@
 # instead (APFS clone, no extra space) and only the 0002 patch is added.
 #
 # Without --setup the existing tree's xnu source must equal tag+patches
-# (checked) and only `make install` for DEVELOPMENT ARM64 SWEET runs; output:
-# <tree>/build/xnu.obj/DEVELOPMENT_ARM64_SWEET, which x9/build/build.py links.
+# (checked) and only `make install` for DEVELOPMENT ARM64 PLJ110 runs; output:
+# <tree>/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110, which x9/build/build.py links.
 # Only compile tools live outside the repository: Xcode 15 (DEVELOPER_DIR),
 # KDK_13.5_22G74, Homebrew python3.
 set -euo pipefail
@@ -46,7 +46,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$ISOLATED" ] || [ $SETUP = 0 ] || { echo 'error: --setup and --isolated are exclusive' >&2; exit 2; }
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-P=$ROOT/x9/xnu/ios16
+P=$ROOT/plj110/xnu/ios16
 DEV=${DEVELOPER_DIR:-/Users/tosasitill/Downloads/Xcode.app/Contents/Developer}
 KDK=${KDKROOT:-/Library/Developer/KDKs/KDK_13.5_22G74.kdk}
 DXB_REPO=https://github.com/blacktop/darwin-xnu-build
@@ -55,8 +55,8 @@ XNU_REPO=https://github.com/apple-oss-distributions/xnu.git
 XNU_TAG=xnu-8796.141.3
 PYTHON3=$(command -v python3)
 case $ABI in
-  macos) D=$ROOT/.local/dxb; PATCHES="$P/0001-x9-sweet-xnu-8796.141.3.patch $P/0006-x9-bt-uart-irq.patch" ;;
-  ios)   D=$ROOT/.local/dxb-iosabi; PATCHES="$P/0001-x9-sweet-xnu-8796.141.3.patch $P/0002-x9-ios-kext-cxx-abi.patch $P/0003-x9-sparse-prelink-kext-memory.patch $P/0004-x9-diag-unaligned-static-mfree.patch $P/0005-x9-diag-prelinked-kext-load.patch $P/0006-x9-bt-uart-irq.patch" ;;
+  macos) D=$ROOT/.local/dxb; PATCHES="$P/0001-plj110-xnu-8796.141.3.patch $P/0006-plj110-bt-uart-irq.patch" ;;
+  ios)   D=$ROOT/.local/dxb-iosabi; PATCHES="$P/0001-plj110-xnu-8796.141.3.patch $P/0002-plj110-ios-kext-cxx-abi.patch $P/0003-plj110-sparse-prelink-kext-memory.patch $P/0004-plj110-diag-unaligned-static-mfree.patch $P/0005-plj110-diag-prelinked-kext-load.patch $P/0006-plj110-bt-uart-irq.patch" ;;
   *) echo "usage: $0 [macos|ios] [--setup | --isolated x9/out/<name>]" >&2; exit 2 ;;
 esac
 
@@ -143,7 +143,7 @@ wrappers() {
 }
 
 verify_source() {
-  local t; t=$(mktemp -d /tmp/x9xnu.XXXX)
+  local t; t=$(mktemp -d /tmp/plj110xnu.XXXX)
   git -C "$D/xnu" archive "$XNU_TAG" | tar -x -C "$t"
   (cd "$t" && git init -q && git apply --whitespace=nowarn $PATCHES && rm -rf .git)
   if ! diff -rq -x .git "$t" "$D/xnu" >/dev/null; then
@@ -166,11 +166,11 @@ if [ $SETUP = 1 ]; then
              libfirehose_kernel.sym libsyscall.obj libsyscall.sym xnu-hdrs.obj; do
       [ -e "$ROOT/.local/dxb/build/$b" ] && cp -c -R "$ROOT/.local/dxb/build/$b" "$D/build/$b"
     done
-    git -C "$D/xnu" apply "$P/0002-x9-ios-kext-cxx-abi.patch" "$P/0003-x9-sparse-prelink-kext-memory.patch" "$P/0004-x9-diag-unaligned-static-mfree.patch" \
-      "$P/0005-x9-diag-prelinked-kext-load.patch"
+    git -C "$D/xnu" apply "$P/0002-plj110-ios-kext-cxx-abi.patch" "$P/0003-plj110-sparse-prelink-kext-memory.patch" "$P/0004-plj110-diag-unaligned-static-mfree.patch" \
+      "$P/0005-plj110-diag-prelinked-kext-load.patch"
     # macOS may already carry 0006; an older fixed tree may not.
-    if ! grep -q x9_bluetooth_irq_filter "$D/xnu/osfmk/arm64/sleh.c"; then
-      git -C "$D/xnu" apply "$P/0006-x9-bt-uart-irq.patch"
+    if ! grep -q plj110_bluetooth_irq_filter "$D/xnu/osfmk/arm64/sleh.c"; then
+      git -C "$D/xnu" apply "$P/0006-plj110-bt-uart-irq.patch"
     fi
   else
     git clone "$DXB_REPO" "$D"
@@ -182,7 +182,7 @@ if [ $SETUP = 1 ]; then
     # The harness sed edits are already part of 0001 (no-ops here); its own
     # patches/ directory stays empty because 0001 is the complete source delta.
     (cd "$D" && CCACHE_WRAP="$D/cc" DEVELOPER_DIR="$DEV" KERNEL_CONFIG=DEVELOPMENT \
-       MACHINE_CONFIG=SWEET MACOS_VERSION=13.5 KDKROOT="$KDK" ./build.sh)
+       MACHINE_CONFIG=PLJ110 MACOS_VERSION=13.5 KDKROOT="$KDK" ./build.sh)
     exit 0
   fi
 fi
@@ -200,21 +200,21 @@ cd "$D/xnu"
 # Require real make/tee success AND a fresh kernel link; no dSYM or other
 # nonzero status is swallowed. A moved tree has stale paths in its .d files:
 # rewrite them first (perl -pi -e 's#<old>/#<new>/#g' on build/ text files).
-K=$D/build/xnu.obj/DEVELOPMENT_ARM64_SWEET/kernel.development.sweet
+K=$D/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110/kernel.development.plj110
 if [ $EXISTING = 1 ]; then
   # Preserve the previous completed link outputs, then force just the normal
   # final link/strip/install dependency chain, not another entire tree copy.
-  PREVIOUS=$(mktemp -d "$D/build/x9-previous-link.XXXX")
+  PREVIOUS=$(mktemp -d "$D/build/plj110-previous-link.XXXX")
   for f in "$K" "$K.unstripped"; do
     [ ! -f "$f" ] || mv "$f" "$PREVIOUS/$(basename "$f")"
   done
 fi
-STAMP=$(mktemp /tmp/x9xnu-stamp.XXXX)
-LOG=$(mktemp /tmp/x9xnu-make.XXXX)
+STAMP=$(mktemp /tmp/plj110xnu-stamp.XXXX)
+LOG=$(mktemp /tmp/plj110xnu-make.XXXX)
 set +e
 make install -j8 VERBOSE=YES \
   CTFCONVERT=$D/fakeroot/usr/local/bin/ctfconvert CTFMERGE=$D/fakeroot/usr/local/bin/ctfmerge CTFDUMP=$D/fakeroot/usr/local/bin/ctfdump \
-  SDKROOT=macosx TARGET_CONFIGS="DEVELOPMENT ARM64 SWEET" CONCISE=0 LOGCOLORS=n BUILD_WERROR=0 BUILD_LTO=0 \
+  SDKROOT=macosx TARGET_CONFIGS="DEVELOPMENT ARM64 PLJ110" CONCISE=0 LOGCOLORS=n BUILD_WERROR=0 BUILD_LTO=0 \
   SRCROOT="$D/xnu" OBJROOT="$D/build/xnu.obj" SYMROOT="$D/build/xnu.sym" DSTROOT="$D/fakeroot" FAKEROOT_DIR="$D/fakeroot" \
   KDKROOT="$KDK" TIGHTBEAMC=tightbeamc-not-supported RC_DARWIN_KERNEL_VERSION=22.6.0 \
   MEMORY_SIZE=$(sysctl -n hw.memsize) SYSCTL_HW_PHYSICALCPU=$(sysctl -n hw.physicalcpu) \
@@ -223,9 +223,9 @@ RESULT=("${PIPESTATUS[@]}")
 set -e
 if [ "${RESULT[0]}" != 0 ] || [ "${RESULT[1]}" != 0 ] ||
    grep -q -E "No rule to make target|error:" "$LOG" || [ ! "$K" -nt "$STAMP" ] ||
-   ! grep -q -E '^[[:space:]]*LD kernel\.development\.sweet\.unstripped$' "$LOG"; then
+   ! grep -q -E '^[[:space:]]*LD kernel\.development\.plj110\.unstripped$' "$LOG"; then
   echo "error: XNU build failed (make=${RESULT[0]} tee=${RESULT[1]}, fresh kernel link required); see $LOG" >&2
   rm -f "$STAMP"; exit 1
 fi
 rm -f "$STAMP" "$LOG"
-echo "XNU object tree ready: $D/build/xnu.obj/DEVELOPMENT_ARM64_SWEET"
+echo "XNU object tree ready: $D/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110"

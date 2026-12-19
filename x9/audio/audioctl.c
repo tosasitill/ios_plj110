@@ -7,25 +7,25 @@
 #include <string.h>
 #include <unistd.h>
 #include <signal.h>
-#include "../kernel/src/bsd/dev/x9_audio.h"
-#include "../kernel/src/bsd/dev/x9_tfa98xx.h"
-#include "../kernel/src/bsd/dev/x9_tfa_multimsg.h"
-#include "../kernel/src/bsd/dev/x9_tfa_re25.h"
-#include "../kernel/src/bsd/dev/x9_speaker_afe.h"
-#include "../kernel/src/bsd/dev/x9_tfa_plj110.h"
-#include "../kernel/src/bsd/dev/x9_i2c6.h"
-#include "../kernel/src/bsd/dev/x9_pa_vdd_left.h"
-#include "../kernel/src/bsd/dev/x9_audio_resources.h"
-#include "../kernel/src/bsd/dev/x9_speaker_mt6993.h"
-#include "../kernel/src/bsd/dev/x9_speaker_pll.h"
-#include "../kernel/src/bsd/dev/x9_speaker_path.h"
+#include "../kernel/src/bsd/dev/plj110_audio.h"
+#include "../kernel/src/bsd/dev/plj110_tfa98xx.h"
+#include "../kernel/src/bsd/dev/plj110_tfa_multimsg.h"
+#include "../kernel/src/bsd/dev/plj110_tfa_re25.h"
+#include "../kernel/src/bsd/dev/plj110_speaker_afe.h"
+#include "../kernel/src/bsd/dev/plj110_tfa.h"
+#include "../kernel/src/bsd/dev/plj110_i2c6.h"
+#include "../kernel/src/bsd/dev/plj110_pa_vdd_left.h"
+#include "../kernel/src/bsd/dev/plj110_audio_resources.h"
+#include "../kernel/src/bsd/dev/plj110_speaker_mt6993.h"
+#include "../kernel/src/bsd/dev/plj110_speaker_pll.h"
+#include "../kernel/src/bsd/dev/plj110_speaker_path.h"
 static volatile sig_atomic_t interrupted;
-_Static_assert(sizeof(X9AudioI2C6Status)==128,"native I2C6 status ABI");
-_Static_assert(sizeof(X9AudioLeftVDDStatus)==64,"LEFT VDD status ABI");
+_Static_assert(sizeof(PLJ110AudioI2C6Status)==128,"native I2C6 status ABI");
+_Static_assert(sizeof(PLJ110AudioLeftVDDStatus)==64,"LEFT VDD status ABI");
 static int left_vdd_status(io_connect_t c) {
-    X9AudioLeftVDDStatus s={0};size_t n=sizeof(s);
-    kern_return_t r=IOConnectCallStructMethod(c,X9AudioLeftVDDStatusSelector,NULL,0,&s,&n);
-    if(r||n!=sizeof(s)||s.version!=X9_PA_LEFT_VDD_STATUS_VERSION) {
+    PLJ110AudioLeftVDDStatus s={0};size_t n=sizeof(s);
+    kern_return_t r=IOConnectCallStructMethod(c,PLJ110AudioLeftVDDStatusSelector,NULL,0,&s,&n);
+    if(r||n!=sizeof(s)||s.version!=PLJ110_PA_LEFT_VDD_STATUS_VERSION) {
         fprintf(stderr,"LEFT VDD status/ABI failed: 0x%x\n",r);return 1;
     }
     printf("LEFT VDD cached: generation=%u flags=0x%x error=%u restore-error=%u dirty=0x%x uncertain=0x%x pending=%u\n",
@@ -36,9 +36,9 @@ static int left_vdd_status(io_connect_t c) {
     return 0;
 }
 static int i2c6_status(io_connect_t c) {
-    X9AudioI2C6Status s={0};size_t n=sizeof(s);
-    kern_return_t r=IOConnectCallStructMethod(c,X9AudioI2C6StatusSelector,NULL,0,&s,&n);
-    if(r||n!=sizeof(s)||s.version!=X9_I2C6_STATUS_VERSION) {
+    PLJ110AudioI2C6Status s={0};size_t n=sizeof(s);
+    kern_return_t r=IOConnectCallStructMethod(c,PLJ110AudioI2C6StatusSelector,NULL,0,&s,&n);
+    if(r||n!=sizeof(s)||s.version!=PLJ110_I2C6_STATUS_VERSION) {
         fprintf(stderr,"native I2C6 status/ABI failed: 0x%x\n",r);return 1;
     }
     printf("I2C6 cached: generation=%u flags=0x%x error=%u dirty=0x%x uncertain=0x%x pending=%u terminal=0x%x\n",
@@ -52,10 +52,10 @@ static int i2c6_status(io_connect_t c) {
     return 0;
 }
 static void on_signal(int n) { (void)n; interrupted = 1; }
-static int status(io_connect_t c, X9AudioControl *s) {
+static int status(io_connect_t c, PLJ110AudioControl *s) {
     size_t n = sizeof(*s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioStatus, NULL, 0, s, &n);
-    if (r || n != sizeof(*s) || s->magic != X9_AUDIO_MAGIC || s->version != X9_AUDIO_VERSION) {
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioStatus, NULL, 0, s, &n);
+    if (r || n != sizeof(*s) || s->magic != PLJ110_AUDIO_MAGIC || s->version != PLJ110_AUDIO_VERSION) {
         fprintf(stderr, "status/ABI failed: 0x%x\n", r); return -1;
     }
     return 0;
@@ -63,14 +63,14 @@ static int status(io_connect_t c, X9AudioControl *s) {
 static kern_return_t call(io_connect_t c, unsigned sel)
 { return IOConnectCallScalarMethod(c, sel, NULL, 0, NULL, NULL); }
 static int dsp_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioDSPStatus) == 128, "DSP status v2 size");
+    _Static_assert(sizeof(PLJ110AudioDSPStatus) == 128, "DSP status v2 size");
     const char *states[] = { "unconfigured", "offline", "booting", "online", "quarantined" };
     const char *guards[] = { "none", "boot", "poll", "send", "wait", "cleanup", "stop" };
     for (uint64_t core = 0; core < 2; core++) {
-        X9AudioDSPStatus s = {0}; size_t n = sizeof(s);
-        kern_return_t r = IOConnectCallMethod(c, X9AudioDSPStatusSelector, &core, 1,
+        PLJ110AudioDSPStatus s = {0}; size_t n = sizeof(s);
+        kern_return_t r = IOConnectCallMethod(c, PLJ110AudioDSPStatusSelector, &core, 1,
             NULL, 0, NULL, NULL, &s, &n);
-        if (r || n != sizeof(s) || s.version != X9_AUDIO_DSP_STATUS_VERSION || s.core != core || s.state > X9DSPQuarantined) {
+        if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_DSP_STATUS_VERSION || s.core != core || s.state > PLJ110DSPQuarantined) {
             fprintf(stderr, "DSP status/ABI failed: 0x%x\n", r); return 1;
         }
         printf("ADSP%llu %s errno=%u reset-generation=%u pending=%u last-ipi=%u last-message=%u\n"
@@ -86,20 +86,20 @@ static int dsp_status(io_connect_t c) {
                s.guard_stage < sizeof(guards)/sizeof(guards[0]) ? guards[s.guard_stage] : "unknown",
                s.guard_stage,(unsigned long long)s.lease_checks);
     }
-    puts("DSP online is not speaker-ready; board boot/stop require root and x9_audio=2.");
+    puts("DSP online is not speaker-ready; board boot/stop require root and plj110_audio=2.");
     return 0;
 }
 static int board_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioBoardStatus) == 160, "board status v3 size");
+    _Static_assert(sizeof(PLJ110AudioBoardStatus) == 160, "board status v3 size");
     const char *spaces[] = { "lease", "HWV", "CFG" };
-    X9AudioBoardStatus s = {0}; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioBoardStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_BOARD_STATUS_VERSION) { fprintf(stderr,"board status/ABI failed: 0x%x\n",r); return 1; }
+    PLJ110AudioBoardStatus s = {0}; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioBoardStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_BOARD_STATUS_VERSION) { fprintf(stderr,"board status/ABI failed: 0x%x\n",r); return 1; }
     printf("ADSP board flags=0x%x errno=%u restore=%u rollback=%u registers-valid=%u owned=0x%x AP=0x%x all=0x%x done=0x%x busy=0x%x\n"
            "  pending=0x%x sleep=0x%x DPSW=%x/%x vlogic=%x sram=%x\n"
            "  SMC op=%u a0=%llx a1=%llx a2=%llx a3=%llx calls=%llu resets=%llu timeouts=%llu\n"
            "  lease=%u guard-space=%s(%u) reg=0x%08x expected=0x%08x actual=0x%08x checks=%llu\n",
-           s.flags,s.error,s.restore_error,s.rollback_error,!!(s.flags&X9BoardRegistersValid),
+           s.flags,s.error,s.restore_error,s.rollback_error,!!(s.flags&PLJ110BoardRegistersValid),
            s.owned_vote,s.ap_vote,s.all_vote,s.pd_done,s.pd_busy,
            s.pending,s.sleep,s.dpsw_req,s.dpsw_ack,s.vlogic_ack,s.sram_ack,s.smc_op,
            (unsigned long long)s.smc_result[0],(unsigned long long)s.smc_result[1],
@@ -111,11 +111,11 @@ static int board_status(io_connect_t c) {
     return 0;
 }
 static int afe_status(io_connect_t c) {
-    _Static_assert(sizeof(struct x9_speaker_afe_status) == 192, "AFE status v6 size");
+    _Static_assert(sizeof(struct plj110_speaker_afe_status) == 192, "AFE status v6 size");
     const char *stages[] = { "none", "prepare", "start", "copy", "poll", "disable", "restore" };
-    struct x9_speaker_afe_status s = {0}; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioAFEStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_SPEAKER_AFE_STATUS_VERSION) {
+    struct plj110_speaker_afe_status s = {0}; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioAFEStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_SPEAKER_AFE_STATUS_VERSION) {
         fprintf(stderr,"AFE status/ABI failed: 0x%x\n",r); return 1;
     }
     printf("AFE registered=%u leased=%u prepared=%u running=%u poisoned=%u errno=%u restore=%u producer=%u generation=%u\n"
@@ -141,10 +141,10 @@ static int afe_status(io_connect_t c) {
     return 0;
 }
 static int stream_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioStreamStatus) == 48, "stream status v2 size");
-    X9AudioStreamStatus s = {0}; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioStreamStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_STREAM_STATUS_VERSION) { fprintf(stderr,"stream status/ABI failed: 0x%x\n",r); return 1; }
+    _Static_assert(sizeof(PLJ110AudioStreamStatus) == 48, "stream status v2 size");
+    PLJ110AudioStreamStatus s = {0}; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioStreamStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_STREAM_STATUS_VERSION) { fprintf(stderr,"stream status/ABI failed: 0x%x\n",r); return 1; }
     printf("Physical backend lease=%u last-stop-errno=%u (Running=0 alone does not prove DMA/PA stopped)\n",
            s.backend_held,s.stop_error);
     printf("  physical prefill=%u committed=%u played=%llu queued=%llu anchor=%llu cursor-retries=%u\n",
@@ -154,11 +154,11 @@ static int stream_status(io_connect_t c) {
     return 0;
 }
 static int resource_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioResourceStatus) == 64, "resource status v1 size");
-    X9AudioResourceStatus s = {0}; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioResourceStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_RESOURCE_STATUS_VERSION ||
-        s.owner > X9AudioResourceSpeaker || s.last_owner > X9AudioResourceSpeaker) {
+    _Static_assert(sizeof(PLJ110AudioResourceStatus) == 64, "resource status v1 size");
+    PLJ110AudioResourceStatus s = {0}; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioResourceStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_RESOURCE_STATUS_VERSION ||
+        s.owner > PLJ110AudioResourceSpeaker || s.last_owner > PLJ110AudioResourceSpeaker) {
         fprintf(stderr,"resource status/ABI failed: 0x%x\n",r); return 1;
     }
     const char *owners[] = { "none", "ADSP", "microphone", "speaker AFE" };
@@ -170,9 +170,9 @@ static int resource_status(io_connect_t c) {
     return 0;
 }
 static int amp_status(io_connect_t c) {
-    X9AudioAmpStatus s = {0}; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioAmpStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_TFA_BOARD_STATUS_VERSION) {
+    PLJ110AudioAmpStatus s = {0}; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioAmpStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_TFA_BOARD_STATUS_VERSION) {
         fprintf(stderr,"PA status/ABI failed: 0x%x\n",r); return 1;
     }
     printf("PA cached flags=0x%x stage=%u errno=%u restore=%u dirty=0x%x\n"
@@ -199,17 +199,17 @@ static int inspect_container(const char *path,const char *profile) {
     FILE *f=fopen(path,"rb");if(!f){perror(path);return 1;}
     if(fseek(f,0,SEEK_END)){fclose(f);return 1;}
     long length=ftell(f);
-    if(length<54 || length>X9_TFA_CONTAINER_MAX || fseek(f,0,SEEK_SET)){fclose(f);return 1;}
+    if(length<54 || length>PLJ110_TFA_CONTAINER_MAX || fseek(f,0,SEEK_SET)){fclose(f);return 1;}
     void *data=malloc((size_t)length);if(!data){fclose(f);return 1;}
     size_t n=fread(data,1,(size_t)length,f);int read_error=ferror(f);fclose(f);
-    struct x9_tfa_profile p;int e=n==(size_t)length && !read_error?
-        x9_tfa_select_profile(data,(uint32_t)length,profile,&p):1;
+    struct plj110_tfa_profile p;int e=n==(size_t)length && !read_error?
+        plj110_tfa_select_profile(data,(uint32_t)length,profile,&p):1;
     if(e)fprintf(stderr,"container rejected: errno=%d (requires exact dual-I2C-kind/bus0 profile, size, CRC)\n",e);
     else {
         for(unsigned i=0;i<2;i++)printf("PA6-%02x %s profile=%s CRC=%08x register-prefix=%u opaque=%u\n",
             0x34+i,p.device_name[i],p.profile_name[i],p.crc,p.prefix_items[i],p.opaque_items[i]);
-        struct x9_tfa_prefix_check guard;
-        e=x9_tfa_check_register_prefix(data,(uint32_t)length,profile,&guard);
+        struct plj110_tfa_prefix_check guard;
+        e=plj110_tfa_check_register_prefix(data,(uint32_t)length,profile,&guard);
         printf("Prefix exclusions checked left=%u right=%u errno=%u\n",
             guard.checked[0],guard.checked[1],guard.error);
         if(e && guard.device!=UINT32_MAX)
@@ -223,28 +223,28 @@ static int inspect_container(const char *path,const char *profile) {
     return e?1:0;
 }
 static int inspect_multimsg(const char *path,const char *format) {
-    uint32_t packing=!strcmp(format,"be24")?X9TFABE24:
-                     !strcmp(format,"le32")?X9TFALE32:0;
+    uint32_t packing=!strcmp(format,"be24")?PLJ110TFABE24:
+                     !strcmp(format,"le32")?PLJ110TFALE32:0;
     if(!packing){fprintf(stderr,"packing must be be24 or le32\n");return 2;}
     FILE *f=fopen(path,"rb");if(!f){perror(path);return 1;}
     if(fseek(f,0,SEEK_END)){fclose(f);return 1;}
     long length=ftell(f);
-    uint32_t max=packing==X9TFABE24?X9_TFA_MULTIMSG_BE24_MAX:X9_TFA_MULTIMSG_LE32_MAX;
+    uint32_t max=packing==PLJ110TFABE24?PLJ110_TFA_MULTIMSG_BE24_MAX:PLJ110_TFA_MULTIMSG_LE32_MAX;
     if(length<=0 || length>(long)max || fseek(f,0,SEEK_SET)) {
         fprintf(stderr,"multimessage length rejected\n");fclose(f);return 1;
     }
     void *data=malloc((size_t)length);if(!data){fclose(f);return 1;}
     size_t n=fread(data,1,(size_t)length,f);int read_error=ferror(f);fclose(f);
-    struct x9_tfa_multimsg_info info;
+    struct plj110_tfa_multimsg_info info;
     int e=n==(size_t)length && !read_error?
-        x9_tfa_multimsg_scan(data,(uint32_t)length,packing,&info):1;
+        plj110_tfa_multimsg_scan(data,(uint32_t)length,packing,&info):1;
     if(!e) {
         printf("TFA %s multimessage bytes=%u messages=%u payload-words=%u max-message-words=%u be24-bytes=%u le32-bytes=%u\n",
             format,info.bytes,info.messages,info.payload_words,info.max_message_words,
             info.be24_bytes,info.le32_bytes);
         for(uint32_t i=0;i<info.messages;i++) {
-            struct x9_tfa_multimsg_message m;
-            e=x9_tfa_multimsg_get(data,(uint32_t)length,packing,i,&m);if(e)break;
+            struct plj110_tfa_multimsg_message m;
+            e=plj110_tfa_multimsg_get(data,(uint32_t)length,packing,i,&m);if(e)break;
             printf("  message=%u offset=%u bytes=%u words=%u opaque-command=%06x\n",
                 i,m.offset,m.bytes,m.words,m.command);
         }
@@ -267,9 +267,9 @@ static int re25_bound(const char *text,uint32_t *out) {
     *out=value;return 0;
 }
 static int inspect_re25(const char *path,const char *format,char **bounds) {
-    uint32_t packing=!strcmp(format,"be24")?X9TFABE24:
-                     !strcmp(format,"le32")?X9TFALE32:0;
-    struct x9_tfa_re25_limits limits={0};
+    uint32_t packing=!strcmp(format,"be24")?PLJ110TFABE24:
+                     !strcmp(format,"le32")?PLJ110TFALE32:0;
+    struct plj110_tfa_re25_limits limits={0};
     if(!packing || re25_bound(bounds[0],&limits.minimum_mohm[0]) ||
        re25_bound(bounds[1],&limits.maximum_mohm[0]) ||
        re25_bound(bounds[2],&limits.minimum_mohm[1]) ||
@@ -282,20 +282,20 @@ static int inspect_re25(const char *path,const char *format,char **bounds) {
     uint8_t data[9]={0}; /* Read one extra byte to reject extended replies. */
     size_t n=fread(data,1,sizeof(data),f);int read_error=ferror(f);
     int close_error=fclose(f);
-    uint32_t expected=packing==X9TFABE24?6u:8u;
+    uint32_t expected=packing==PLJ110TFABE24?6u:8u;
     if(read_error || close_error || n!=expected) {
         fprintf(stderr,"Re25 requires exactly %u raw reply bytes\n",expected);return 1;
     }
-    struct x9_tfa_re25_pair pair;
-    int e=x9_tfa_re25_decode(data,(uint32_t)n,packing,&limits,&pair);
+    struct plj110_tfa_re25_pair pair;
+    int e=plj110_tfa_re25_decode(data,(uint32_t)n,packing,&limits,&pair);
     if(e)fprintf(stderr,"Re25 rejected: errno=%d\n",e);
     else for(unsigned i=0;i<2;i++)printf("reply-word%u Q16=0x%06x floor-mOhm=%u local-bounds=%u..%u\n",
         i,pair.q16[i],pair.mohm[i],limits.minimum_mohm[i],limits.maximum_mohm[i]);
     puts("Offline numbers and untrusted local bounds only. Quantized Q16 bounds may print one mOhm below the source; word order is not LEFT/RIGHT proof. No response identity, calibration-done, profile, SetRe25, service connection or hardware/Ready authority.");
     return e?1:0;
 }
-static void print_status(const X9AudioControl *s) {
-    printf("X9 audio ABI=%u state=0x%x blockers=0x%x errno=%u rate=%u channels=%u\n"
+static void print_status(const PLJ110AudioControl *s) {
+    printf("PLJ110 audio ABI=%u state=0x%x blockers=0x%x errno=%u rate=%u channels=%u\n"
            "PCM played=%llu queued=%llu underruns=%llu bad_producer=%llu generation=%u\n",
            s->version, s->state, s->blockers, s->error, s->rate, s->channels,
            (unsigned long long)s->out_frames, (unsigned long long)s->out_queued,
@@ -306,24 +306,24 @@ static void print_status(const X9AudioControl *s) {
 }
 static int play(io_connect_t c, FILE *f) {
     mach_vm_address_t maps[3] = {0}; mach_vm_size_t sizes[3] = {0};
-    const uint64_t min[] = { sizeof(X9AudioControl), sizeof(X9AudioProducer), X9_AUDIO_RING_BYTES };
+    const uint64_t min[] = { sizeof(PLJ110AudioControl), sizeof(PLJ110AudioProducer), PLJ110_AUDIO_RING_BYTES };
     int rc = 1, started = 0;
     for (unsigned i = 0; i < 3; i++) {
         kern_return_t r = IOConnectMapMemory64(c, i, mach_task_self(), &maps[i], &sizes[i],
                                               kIOMapAnywhere | (i == 0 ? kIOMapReadOnly : 0));
         if (r || sizes[i] < min[i]) { fprintf(stderr, "map %u failed: 0x%x\n", i, r); goto done; }
     }
-    kern_return_t r = call(c, X9AudioStart);
+    kern_return_t r = call(c, PLJ110AudioStart);
     if (r) { fprintf(stderr, "physical playback not started: 0x%x\n", r); goto done; }
     started = 1;
-    X9AudioProducer *p = (void *)(uintptr_t)maps[1]; int16_t *ring = (void *)(uintptr_t)maps[2];
-    uint64_t end = 0, content_end = 0, tail_left = X9_AUDIO_PREFILL_MIN;
+    PLJ110AudioProducer *p = (void *)(uintptr_t)maps[1]; int16_t *ring = (void *)(uintptr_t)maps[2];
+    uint64_t end = 0, content_end = 0, tail_left = PLJ110_AUDIO_PREFILL_MIN;
     uint64_t last_played = 0, last_progress = mach_absolute_time();
     mach_timebase_info_data_t tb; mach_timebase_info(&tb);
     int eof = 0;
     while (!interrupted) {
-        X9AudioControl s;
-        if (status(c, &s) || !(s.state & X9AudioRunning)) goto done;
+        PLJ110AudioControl s;
+        if (status(c, &s) || !(s.state & PLJ110AudioRunning)) goto done;
         if (s.out_frames != last_played) { last_played = s.out_frames; last_progress = mach_absolute_time(); }
         if ((mach_absolute_time() - last_progress) * tb.numer / tb.denom > 5000000000ULL) {
             fprintf(stderr, "no hardware cursor progress for 5s; stop\n"); goto done;
@@ -332,46 +332,46 @@ static int play(io_connect_t c, FILE *f) {
          * queue: AFE must mute at its 480-frame low-water margin. Keep two
          * zero periods behind EOF so the last data is not cut off early. */
         if (eof && s.out_frames >= content_end) { print_status(&s); rc = 0; break; }
-        if ((!eof || tail_left) && end >= s.out_queued && end - s.out_queued <= X9_AUDIO_RING - X9_AUDIO_PERIOD) {
-            int16_t pcm[X9_AUDIO_PERIOD * X9_AUDIO_CHANNELS] = {0};
+        if ((!eof || tail_left) && end >= s.out_queued && end - s.out_queued <= PLJ110_AUDIO_RING - PLJ110_AUDIO_PERIOD) {
+            int16_t pcm[PLJ110_AUDIO_PERIOD * PLJ110_AUDIO_CHANNELS] = {0};
             if (!eof) {
                 size_t n = fread(pcm, 1, sizeof(pcm), f);
                 if (ferror(f) || n % 4) { fprintf(stderr, "read error or partial stereo frame\n"); goto done; }
                 if (!n) { eof = 1; continue; }
-                if (end > UINT64_MAX - X9_AUDIO_PERIOD) { fprintf(stderr, "PCM timeline overflow\n"); goto done; }
+                if (end > UINT64_MAX - PLJ110_AUDIO_PERIOD) { fprintf(stderr, "PCM timeline overflow\n"); goto done; }
                 content_end = end + n / 4;
                 if (n < sizeof(pcm)) eof = 1;
-            } else tail_left -= X9_AUDIO_PERIOD;
-            if (end > UINT64_MAX - X9_AUDIO_PREFILL_MAX - X9_AUDIO_PERIOD) {
+            } else tail_left -= PLJ110_AUDIO_PERIOD;
+            if (end > UINT64_MAX - PLJ110_AUDIO_PREFILL_MAX - PLJ110_AUDIO_PERIOD) {
                 fprintf(stderr, "physical timeline overflow\n"); goto done;
             }
-            for (unsigned i = 0; i < X9_AUDIO_PERIOD; i++) {
-                unsigned slot = (unsigned)((end + i) % X9_AUDIO_RING) * 2;
+            for (unsigned i = 0; i < PLJ110_AUDIO_PERIOD; i++) {
+                unsigned slot = (unsigned)((end + i) % PLJ110_AUDIO_RING) * 2;
                 ring[slot] = pcm[i * 2]; ring[slot + 1] = pcm[i * 2 + 1];
             }
-            end += X9_AUDIO_PERIOD; __atomic_store_n(&p->written, end, __ATOMIC_RELEASE);
+            end += PLJ110_AUDIO_PERIOD; __atomic_store_n(&p->written, end, __ATOMIC_RELEASE);
         } else usleep(2000);
     }
 done:
     if (started) {
-        kern_return_t stopped = call(c, X9AudioStop);
+        kern_return_t stopped = call(c, PLJ110AudioStop);
         if (stopped) { fprintf(stderr, "stop failed: 0x%x\n", stopped); rc = 1; }
     }
     for (unsigned i = 0; i < 3; i++) if (maps[i]) IOConnectUnmapMemory64(c, i, mach_task_self(), maps[i]);
     return rc;
 }
 static int clock_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioClockStatus) == 216, "clock status v1 size");
-    X9AudioClockStatus s; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioClockStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_CLOCK_STATUS_VERSION) {
+    _Static_assert(sizeof(PLJ110AudioClockStatus) == 216, "clock status v1 size");
+    PLJ110AudioClockStatus s; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioClockStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_CLOCK_STATUS_VERSION) {
         fprintf(stderr,"clock status/ABI failed: 0x%x\n",r); return 1;
     }
     printf("cold register-clock flags=%x stage=%u errno=%u restore-errno=%u held=%u ticket=%llu\n"
            "  votes owned/borrowed/parked=%x/%x/%x dirty/uncertain=%x/%x last=%x:%x\n"
            "  AP before/after=%x/%x aggregate=%x/%x ack=%x/%x done=%x foreign=%x/%x\n"
            "  VLP before/after=%x/%x FENC=%x/%x TOP before/configured/after=%x/%x/%x\n",
-           s.flags,s.stage,s.error,s.restore_error,(s.flags&X9ClockHeld)!=0,(unsigned long long)s.ticket,
+           s.flags,s.stage,s.error,s.restore_error,(s.flags&PLJ110ClockHeld)!=0,(unsigned long long)s.ticket,
            s.owned_vote,s.borrowed_vote,s.parked_vote,s.dirty_mask,s.uncertain_mask,s.last_register,s.last_value,
            s.ap_before,s.ap_after,s.all_before,s.all_after,s.ack_before,s.ack_after,s.done,
            s.foreign_before,s.foreign_after,s.vlp_before,s.vlp_after,s.fenc_before,s.fenc_after,
@@ -385,15 +385,15 @@ static int clock_status(io_connect_t c) {
     return 0;
 }
 static int pll_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioPLLStatus) == 264, "PLL status v1 size");
-    X9AudioPLLStatus s; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioPLLStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_PLL_STATUS_VERSION) {
+    _Static_assert(sizeof(PLJ110AudioPLLStatus) == 264, "PLL status v1 size");
+    PLJ110AudioPLLStatus s; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioPLLStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_PLL_STATUS_VERSION) {
         fprintf(stderr,"PLL status/ABI failed: 0x%x\n",r); return 1;
     }
     printf("APLL2 reference-relative cycle flags=%x stage=%u errno=%u restore-errno=%u held=%u ticket=%llu\n"
            "  dirty/uncertain=%x/%x mux-owned=%x last=%x:%x meter-HW=%x\n",
-           s.flags,s.stage,s.error,s.restore_error,(s.flags&X9PLLHeld)!=0,(unsigned long long)s.ticket,
+           s.flags,s.stage,s.error,s.restore_error,(s.flags&PLJ110PLLHeld)!=0,(unsigned long long)s.ticket,
            s.dirty_mask,s.uncertain_mask,s.mux_owned,s.last_register,s.last_value,s.meter_hw);
     const char *regs[]={"CON0","CON1","CON3","FENC","TUNER","PCW0","PCW1"};
     for(unsigned i=0;i<7;i++)printf("  APLL2 %s before/measured/after=%x/%x/%x\n",regs[i],
@@ -409,15 +409,15 @@ static int pll_status(io_connect_t c) {
     return 0;
 }
 static int path_status(io_connect_t c) {
-    _Static_assert(sizeof(X9AudioPathStatus) == 272, "path status v1 size");
-    X9AudioPathStatus s; size_t n = sizeof(s);
-    kern_return_t r = IOConnectCallStructMethod(c, X9AudioPathStatusSelector, NULL, 0, &s, &n);
-    if (r || n != sizeof(s) || s.version != X9_AUDIO_PATH_STATUS_VERSION) {
+    _Static_assert(sizeof(PLJ110AudioPathStatus) == 272, "path status v1 size");
+    PLJ110AudioPathStatus s; size_t n = sizeof(s);
+    kern_return_t r = IOConnectCallStructMethod(c, PLJ110AudioPathStatusSelector, NULL, 0, &s, &n);
+    if (r || n != sizeof(s) || s.version != PLJ110_AUDIO_PATH_STATUS_VERSION) {
         fprintf(stderr,"path status/ABI failed: 0x%x\n",r); return 1;
     }
     printf("disabled DL24->OUT4 flags=%x stage=%u errno=%u restore-errno=%u held=%u ticket=%llu\n"
            "  dirty/uncertain=%x/%x last=%x:%x\n",
-           s.flags,s.stage,s.error,s.restore_error,(s.flags&X9PathHeld)!=0,(unsigned long long)s.ticket,
+           s.flags,s.stage,s.error,s.restore_error,(s.flags&PLJ110PathHeld)!=0,(unsigned long long)s.ticket,
            s.dirty_mask,s.uncertain_mask,s.last_register,s.last_value);
     const char *names[]={"OUT4 cowork","DL24 CON0","CONN116_2","CONN117_2"};
     for(unsigned i=0;i<4;i++)printf("  %s before/configured/after=%x/%x/%x\n",
@@ -460,19 +460,19 @@ int main(int argc, char **argv) {
     }
     FILE *f = playing ? fopen(argv[2], "rb") : NULL;
     if (playing && !f) { perror(argv[2]); return 1; }
-    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(X9_AUDIO_CLASS));
-    if (!service) { fprintf(stderr, "X9Audio absent (requires x9_audio=1 or 2)\n"); if (f) fclose(f); return 1; }
+    io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(PLJ110_AUDIO_CLASS));
+    if (!service) { fprintf(stderr, "PLJ110Audio absent (requires plj110_audio=1 or 2)\n"); if (f) fclose(f); return 1; }
     io_connect_t c = 0; kern_return_t r = IOServiceOpen(service, mach_task_self(), (probing || clock_probe || pll_probe || path_probe || booting || stopping || stream_stop) ? 2 : playing ? 1 : 0, &c);
     IOObjectRelease(service);
     if (r) { fprintf(stderr, "open failed: 0x%x\n", r); if (f) fclose(f); return 1; }
-    X9AudioControl s; int rc = status(c, &s);
+    PLJ110AudioControl s; int rc = status(c, &s);
     if (!rc) {
         print_status(&s);
         if (i2c6) rc = i2c6_status(c);
         if (left_vdd) rc = left_vdd_status(c);
         if (amp) rc = amp_status(c);
         if (probing) {
-            kern_return_t op = call(c, X9AudioAmpProbeSelector);
+            kern_return_t op = call(c, PLJ110AudioAmpProbeSelector);
             if (op) fprintf(stderr,"PA read-only probe failed: 0x%x; once per boot, no retry/reset loop\n",op);
             int ar = amp_status(c); rc = op || ar;
         }
@@ -482,30 +482,30 @@ int main(int argc, char **argv) {
         if (resources) rc = resource_status(c);
         if (clocks) rc = clock_status(c);
         if (clock_probe) {
-            kern_return_t op = call(c, X9AudioClockProbeSelector);
+            kern_return_t op = call(c, PLJ110AudioClockProbeSelector);
             if (op) fprintf(stderr,"cold register-clock cycle failed: 0x%x; no retry/reset loop\n",op);
             int cr = clock_status(c); rc = op || cr;
         }
         if (pll) rc = pll_status(c);
         if (pll_probe) {
-            kern_return_t op = call(c, X9AudioPLLProbeSelector);
+            kern_return_t op = call(c, PLJ110AudioPLLProbeSelector);
             if (op) fprintf(stderr,"APLL2/meter cycle failed: 0x%x; shared clock-probe attempt, no retry/reset loop\n",op);
             int pr = pll_status(c), cr = clock_status(c); rc = op || pr || cr;
         }
         if (path) rc = path_status(c);
         if (path_probe) {
-            kern_return_t op = call(c, X9AudioPathProbeSelector);
+            kern_return_t op = call(c, PLJ110AudioPathProbeSelector);
             if (op) fprintf(stderr,"disabled DL24/OUT4 cycle failed: 0x%x; shared clock/pll attempt, no retry/reset loop\n",op);
             int ar = path_status(c), pr = pll_status(c), cr = clock_status(c); rc = op || ar || pr || cr;
         }
         if (stream) rc = stream_status(c);
         if (stream_stop) {
-            kern_return_t op = call(c, X9AudioStop);
+            kern_return_t op = call(c, PLJ110AudioStop);
             if (op) fprintf(stderr,"physical stop still failed: 0x%x; resources retained\n",op);
             int sr = stream_status(c); rc = op || sr;
         }
         if (booting || stopping) {
-            kern_return_t op=call(c,booting?X9AudioDSPBootSelector:X9AudioDSPStopSelector);
+            kern_return_t op=call(c,booting?PLJ110AudioDSPBootSelector:PLJ110AudioDSPStopSelector);
             if(op)fprintf(stderr,"board operation failed: 0x%x; no retry/reset loop\n",op);
             int br=board_status(c), dr=dsp_status(c);rc=op || br || dr;
         }

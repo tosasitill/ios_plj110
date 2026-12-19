@@ -119,7 +119,7 @@ static int serial_open(uint32_t mode,const char *configuration)
  * jumps to 0. The guard below replaces ONLY the BL at 0x1000f3b4c inside
  * that one teardown function; the thunk's other caller (0x1003ca25c) and
  * the table itself are untouched (no slot filling). It replicates the
- * thunk's exact register contract (clobbers x8/x9 only, x30 preserved):
+ * thunk's exact register contract (clobbers x8/plj110 only, x30 preserved):
  * table NULL, type 0, or a NULL +0x60 slot returns instead of jumping;
  * any real slot tail-jumps to the unmodified thunk. The next teardown
  * step calls the +0x20 thunk, whose H4 slot is non-NULL (0x1000685c0). */
@@ -134,8 +134,8 @@ __attribute__((naked)) static void teardown_guard(void)
         "cbz  x8, 1f\n\t"
         "ldr  w9, [x8]\n\t"
         "cbz  w9, 1f\n\t"
-        "ldr  plj110, [x8, #0x60]\n\t"
-        "cbz  plj110, 1f\n\t"
+        "ldr  x9, [x8, #0x60]\n\t"
+        "cbz  x9, 1f\n\t"
         "adrp x8, _td_thunk@PAGE\n\t"
         "ldr  x8, [x8, _td_thunk@PAGEOFF]\n\t"
         "br   x8\n\t"

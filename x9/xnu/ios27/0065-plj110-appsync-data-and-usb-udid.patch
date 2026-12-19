@@ -1,0 +1,109 @@
+--- a/bsd/kern/plj110_update_install.inc
++++ b/bsd/kern/plj110_update_install.inc
+@@ -103,21 +103,36 @@
+  struct unlink_args unlink_request={.path=scratch};e=unlink(p,&unlink_request,&rv);if(e)return e;
+  return 0; /* The caller verifies every published file before discovery. */
+ }
+-static int plj110_update_install(proc_t p,user_addr_t scratch,user_addr_t end) {
++enum { PLJ110_UPDATE_ALL = 0, PLJ110_UPDATE_ROOT_ONLY = 1, PLJ110_UPDATE_DATA_ONLY = 2 };
++static bool plj110_update_is_data_path(const char *path) {
++ return !strcmp(path,"/private/var")||!strncmp(path,"/private/var/",13);
++}
++static bool plj110_update_in_scope(const char *path,int scope) {
++ if(scope==PLJ110_UPDATE_ALL)return true;
++ bool data=plj110_update_is_data_path(path);
++ return scope==PLJ110_UPDATE_DATA_ONLY?data:!data;
++}
++static int plj110_update_install_scoped(proc_t p,user_addr_t scratch,user_addr_t end,int scope) {
+  if(!plj110_ufs_root_writable()||!proc_is64bit(p))return EINVAL;
+  uint8_t header[40];int e=plj110_update_read(0,header,sizeof(header));if(e)return e;
+  if(memcmp(header,"PLJ110UPD001",8)||memcmp(header+8,plj110_update_identity,32))return ENOENT;
+  /* Verify the complete input before mutating the filesystem. */
+  for(unsigned i=0;i<sizeof(plj110_external_files)/sizeof(plj110_external_files[0]);i++) {
+   e=plj110_update_hash(&plj110_external_files[i]);if(e){printf("PLJ110 UPDATE: payload hash mismatch file=%u errno=%d\n",i,e);return e;}
+  }
+  for(unsigned i=0;i<sizeof(plj110_update_dirs)/sizeof(plj110_update_dirs[0]);i++) {
++  if(!plj110_update_in_scope(plj110_update_dirs[i],scope))continue;
++  if(scope==PLJ110_UPDATE_DATA_ONLY&&!strcmp(plj110_update_dirs[i],"/private/var"))continue;
+   e=plj110_update_directory(p,scratch,end,plj110_update_dirs[i]);if(e)return e;
+  }
+  for(unsigned i=0;i<sizeof(plj110_external_files)/sizeof(plj110_external_files[0]);i++) {
+   const struct PLJ110ExternalFile *file=&plj110_external_files[i];
++  if(!plj110_update_in_scope(file->path,scope))continue;
+   e=plj110_update_file(p,scratch,end,file);
+   if(e){printf("PLJ110 UPDATE: install error file=%u errno=%d\n",i,e);return e;}
+  }
+- printf("PLJ110 UPDATE: payload installed and verified from reserved mailbox\n");return 0;
++ printf("PLJ110 UPDATE: payload installed and verified from reserved mailbox (scope=%d)\n",scope);return 0;
++}
++static int plj110_update_install(proc_t p,user_addr_t scratch,user_addr_t end) {
++ return plj110_update_install_scoped(p,scratch,end,PLJ110_UPDATE_ALL);
+ }
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -11116,9 +11116,10 @@
+ 	  * lower root first. Only arm discovery after checking the final view. */
+ 	 if (plj110_apfs_root() && plj110_early_is() && plj110_arg("plj110_metal_render", 1) == 1) {
+ 		for (unsigned i = 0; i < sizeof(plj110_external_files) / sizeof(plj110_external_files[0]); i++) {
+-			if (plj110_render_external_check(&plj110_external_files[i])) {
+-				int update_error = plj110_update_install(p,
+-				    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++			if (!plj110_update_is_data_path(plj110_external_files[i].path) &&
++			    plj110_render_external_check(&plj110_external_files[i])) {
++				int update_error = plj110_update_install_scoped(p,
++				    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end, PLJ110_UPDATE_ROOT_ONLY);
+ 				printf("PLJ110 UPDATE: before SystemOS install result errno=%d\n", update_error);
+ 				break;
+ 			}
+@@ -11131,6 +11132,17 @@
+ 		plj110_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+ 	 } else {
+ 		plj110_data_after_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++		if (plj110_apfs_root() && plj110_early_is() && plj110_arg("plj110_metal_render", 1) == 1 && plj110_apfs_data_mounted) {
++			for (unsigned i = 0; i < sizeof(plj110_external_files) / sizeof(plj110_external_files[0]); i++) {
++				if (plj110_update_is_data_path(plj110_external_files[i].path) &&
++				    plj110_render_external_check(&plj110_external_files[i])) {
++					int update_error = plj110_update_install_scoped(p,
++					    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end, PLJ110_UPDATE_DATA_ONLY);
++					printf("PLJ110 UPDATE: after Data mount install result errno=%d\n", update_error);
++					break;
++				}
++			}
++		}
+ 	 }
+ 	 extern void plj110_audio_handoff_report(void);
+ 	 plj110_audio_handoff_report();
+--- a/iokit/Kernel/arm/PLJ110USB.cpp
++++ b/iokit/Kernel/arm/PLJ110USB.cpp
+@@ -52,23 +52,26 @@
+  * descriptor is separate from IOPlatformSerialNumber. */
+ extern "C" int plj110_usb_lockdown_udid(char *out, unsigned capacity)
+ {
+-    constexpr unsigned length = 40;
+-    if (!out || capacity <= length) return EINVAL;
++    if (!out || capacity <= 40) return EINVAL;
+     auto *entry = IORegistryEntry::fromPath("IODeviceTree:/chosen");
+     if (!entry) return ENOENT;
+     auto *data = OSDynamicCast(OSData, entry->getProperty("plj110-usb-lockdown-udid"));
+     int error = ENOENT;
+-    if (data && data->getLength() == length + 1) {
++    if (data && (data->getLength() == 41 || data->getLength() == 26)) {
++        const unsigned length = data->getLength() - 1;
+         const char *value = static_cast<const char *>(data->getBytesNoCopy());
+         error = value[length] ? EINVAL : 0;
+         for (unsigned i = 0; !error && i < length; i++) {
+             char ch = value[i];
+-            if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+-                  (ch >= 'A' && ch <= 'F')))
++            if (length == 25 && i == 8) {
++                if (ch != '-') error = EINVAL;
++            } else if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
++                         (ch >= 'A' && ch <= 'F'))) {
+                 error = EINVAL;
++            }
+         }
+         if (!error) memcpy(out, value, length + 1);
+     }
+     entry->release();
+     return error;
+ }

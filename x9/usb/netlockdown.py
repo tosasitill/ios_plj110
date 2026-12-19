@@ -5,7 +5,7 @@ The 20H392 com.apple.mobile.lockdown launchd job owns IPv4/IPv6 sockets on
 port 62078 (System/Library/LaunchDaemons/com.apple.mobile.lockdown.plist), so
 the legacy network lockdown protocol needs neither usbmuxd nor an Apple USB
 device mux. This tool is the host half of the candidate ECM path
-(x9_usb=1/2 -> ue0 -> 192.168.7.0/24); neither that link nor the device-side
+(plj110_usb=1/2 -> ue0 -> 192.168.7.0/24); neither that link nor the device-side
 lockdown service map has been hardware-verified. It never replays Pair or
 Install, never pairs automatically and prints no identifiers, keys or
 peer-supplied text.
@@ -31,7 +31,7 @@ from install import AFC, PlistService, inspect_ipa, verify_application
 
 DEFAULT_HOST = '192.168.7.2'
 DEFAULT_PORT = 62078
-LABEL = 'X9NetLockdown'
+LABEL = 'PLJ110NetLockdown'
 INSTALL_SERVICES = ('com.apple.afc', 'com.apple.mobile.installation_proxy')
 KNOWN_ERRORS = {'PairingDialogResponsePending', 'UserDeniedPairing', 'PasswordProtected',
                 'InvalidHostID', 'InvalidPairRecord', 'MissingPairRecord',
@@ -262,7 +262,7 @@ def install(host, port, record_path, ipa, receipt_path, replace_existing):
             before = proxy.lookup(expected['bundle'])
             if before is not None and not replace_existing:
                 raise ProtocolError('this app is already installed; explicit --replace-existing required')
-            remote = 'PublicStaging/x9-' + secrets.token_hex(16) + '/install.ipa'
+            remote = 'PublicStaging/plj110-' + secrets.token_hex(16) + '/install.ipa'
             state = dict(IPA=expected, Transport='tcp', DeviceHost=host,
                          DeviceIdentitySHA256=identity, RemotePath=remote,
                          State='upload-in-flight')

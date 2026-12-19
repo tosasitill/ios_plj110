@@ -2,7 +2,7 @@
  *
  * Root cause this exists: MT6653 firmware has no native AWDL, and our
  * driver only ever looked for mgmt frames addressed to us
- * (x9_find_mgmt requires DA == our MAC). AWDL PSF/MIF action frames are
+ * (plj110_find_mgmt requires DA == our MAC). AWDL PSF/MIF action frames are
  * sent to the broadcast DA ff:ff:ff:ff:ff:ff with A3 = the fixed AWDL
  * BSSID 00:25:00:ff:94:73, category 0x7f, OUI 00:17:f2 -- so even if
  * firmware delivered them, we silently dropped them in software.
@@ -114,7 +114,7 @@ static const uint8_t plj110_awdl_bssid[6] = { 0x00, 0x25, 0x00, 0xff, 0x94, 0x73
 static const uint8_t plj110_awdl_oui[3] = { 0x00, 0x17, 0xf2 };
 
 /* Scan an RX4/RX7 packet for an action frame. Offset search mirrors
- * x9_scan_take/x9_find_mgmt (RXD group headers vary, 802.11 header sits
+ * plj110_scan_take/plj110_find_mgmt (RXD group headers vary, 802.11 header sits
  * at an even offset in [16,196]). Returns true if an action frame was
  * found; hit->awdl distinguishes AWDL from other action traffic.
  * our_mac may be NULL (then unicast-to-us is never reported). */

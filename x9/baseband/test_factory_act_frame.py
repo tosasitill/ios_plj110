@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Factory IMS ACT (0201) byte-exactness: drive the real x9m_factory_poll
-(X9Messages.inc) with the real x9w_frame (X9WDS.inc) and captured
+"""Factory IMS ACT (0201) byte-exactness: drive the real plj110m_factory_poll
+(PLJ110Messages.inc) with the real plj110w_frame (PLJ110WDS.inc) and captured
 transport stubs, and compare the submitted stage-4 frame byte for byte
 against the factory DATA_ACT_CALL_REQ for APN ims (radio-baseline.txt
 2026-11-15 18:38:15.635, TXID 034c). The baseline logcat dump truncates
@@ -15,8 +15,8 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-MESSAGES = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc'
-WDS = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9WDS.inc'
+MESSAGES = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc'
+WDS = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110WDS.inc'
 FACTORY_B_HEX = '8419542400000000010001024C03C0020F0104000000000002010400020000000A010100030000000D01A00200030000696D730000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000FF00000000000000000000000000000000000000'
 
 
@@ -34,52 +34,52 @@ class FactoryActFrame(unittest.TestCase):
 
     def test_act_frame_byte_exact(self):
         wds = WDS.read_text()
-        w0 = wds.index('struct x9w_frame {')
+        w0 = wds.index('struct plj110w_frame {')
         w1 = wds.index('/* P-CSCF lists decoded', w0)
         msg = MESSAGES.read_text()
-        m0 = msg.index('static void x9m_factory_ims_bytes(')
-        m1 = msg.index('static bool x9m_diag_storage_busy(', m0)
+        m0 = msg.index('static void plj110m_factory_ims_bytes(')
+        m1 = msg.index('static bool plj110m_diag_storage_busy(', m0)
         code = r'''
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <strings.h>
-static unsigned x9q_u16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
-static uint32_t x9q_u32(const uint8_t *p){return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24);}
-static const unsigned X9_MIPC_FRAME_MAX=4096;
-struct x9q_view { const uint8_t *p; unsigned n; };
-uint64_t x9_md_mipc_submit(const uint8_t *p,uint32_t n);
+static unsigned plj110q_u16(const uint8_t *p){return p[0]|((unsigned)p[1]<<8);}
+static uint32_t plj110q_u32(const uint8_t *p){return p[0]|((unsigned)p[1]<<8)|((unsigned)p[2]<<16)|((unsigned)p[3]<<24);}
+static const unsigned PLJ110_MIPC_FRAME_MAX=4096;
+struct plj110q_view { const uint8_t *p; unsigned n; };
+uint64_t plj110_md_mipc_submit(const uint8_t *p,uint32_t n);
 ''' + wds[w0:w1] + r'''
-struct x9m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
-x9m_sim x9m_sims[2];
-struct x9w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
-x9w_pcscf_list x9w_pcscf_lists[2];
-void x9w_pcscf_publish(unsigned, const uint8_t*, unsigned){}
-bool x9w_control_ready=true;
-bool x9m_factory_enabled(){return true;}
-bool x9m_factory_cfg211(){return true;}
-bool x9m_factory_act_barrier(){return false;}
+struct plj110m_sim { unsigned ims_stage=0, fx_stage=0; uint64_t fx_token=0, fx_deadline=0; bool ims_hold=false, fx_hold=false, fx_pre=false, fx_cfg=false, fx_dds=false, fx_data=false; bool fx_act_open=false, fx_barrier_noted=false; uint64_t fx_local_since=0; bool fx_local_noted=false; uint64_t fx_act_next=0, fx_wait_since=0; unsigned fx_act_tries=0; bool fx_wait_noted=false, fx_camp_noted=false, fx_wait_over=false; };
+plj110m_sim plj110m_sims[2];
+struct plj110w_pcscf_list { uint8_t v4_count=0, v6_count=0; uint8_t v4[4][4]={}; uint8_t v6[4][16]={}; };
+plj110w_pcscf_list plj110w_pcscf_lists[2];
+void plj110w_pcscf_publish(unsigned, const uint8_t*, unsigned){}
+bool plj110w_control_ready=true;
+bool plj110m_factory_enabled(){return true;}
+bool plj110m_factory_cfg211(){return true;}
+bool plj110m_factory_act_barrier(){return false;}
 bool act_wait_on=false; bool camped=true;
-bool x9m_factory_act_wait(){return act_wait_on;}
-bool x9c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
-bool x9m_factory_dds_cfg(){return false;}
-bool x9m_factory_data_act_first(){return false;}
-bool x9m_fx_dds_pending(const x9m_sim&,unsigned){return false;}
-static char x9w_last_dnn[2][101];
-bool x9w_apn(const uint8_t*,unsigned){return true;}
-unsigned x9_md_sim_count(){return 2;}
-bool x9_md_mipc_online(){return true;}
-uint64_t x9q_ms(){return 1000;}
+bool plj110m_factory_act_wait(){return act_wait_on;}
+bool plj110c_sim_camped(unsigned,unsigned *r){if(camped)*r=4096;return camped;}
+bool plj110m_factory_dds_cfg(){return false;}
+bool plj110m_factory_data_act_first(){return false;}
+bool plj110m_fx_dds_pending(const plj110m_sim&,unsigned){return false;}
+static char plj110w_last_dnn[2][101];
+bool plj110w_apn(const uint8_t*,unsigned){return true;}
+unsigned plj110_md_sim_count(){return 2;}
+bool plj110_md_mipc_online(){return true;}
+uint64_t plj110q_ms(){return 1000;}
 static uint64_t next_tok=100;
 static unsigned sub_id[256], sub_mask[256];
 static uint8_t act_frame[3][1024]; static unsigned act_n[3];
 static uint8_t pre_frame[3][64]; static unsigned pre_n[3];
 static uint8_t cfg_frame[3][64]; static unsigned cfg_n[3];
 static unsigned ord_id[128], ord_mask[128], ord_count;
-uint64_t x9_md_mipc_submit(const uint8_t *p,uint32_t n){
+uint64_t plj110_md_mipc_submit(const uint8_t *p,uint32_t n){
  uint64_t t=next_tok++;
- unsigned id=x9q_u16(p+10);
+ unsigned id=plj110q_u16(p+10);
  sub_id[t]=id; sub_mask[t]=p[8];
  if(id==0x201){memcpy(act_frame[p[8]],p,n);act_n[p[8]]=n;}
  if(id==0x21b){memcpy(pre_frame[p[8]],p,n);pre_n[p[8]]=n;}
@@ -87,7 +87,7 @@ uint64_t x9_md_mipc_submit(const uint8_t *p,uint32_t n){
  ord_id[ord_count]=id;ord_mask[ord_count]=p[8];ord_count++;
  return t;
 }
-int x9_md_mipc_take(uint64_t token, uint8_t *p, unsigned room, unsigned *n){
+int plj110_md_mipc_take(uint64_t token, uint8_t *p, unsigned room, unsigned *n){
  unsigned id=sub_id[token], mask=sub_mask[token], cnf=id+1;
  uint8_t b[64]; memset(b,0,sizeof(b));
  b[0]=0x84;b[1]=0x19;b[2]=0x54;b[3]=0x24;b[8]=(uint8_t)mask;
@@ -107,15 +107,15 @@ int main(){
  for(unsigned i=0;i<478;i++)want[i]=(uint8_t)(hexval(hex[2*i])*16+hexval(hex[2*i+1]));
  want[12]=0; want[13]=0;
  static uint8_t p[2048];
- unsigned unused_v=0; (void)x9w_byte(p,0,0,unused_v);
- x9m_sims[0].ims_stage=4; x9m_sims[1].ims_stage=4;
- for(int i=0;i<24;i++)x9m_factory_poll(p,sizeof(p));
- assert(x9m_sims[0].fx_stage==6&&x9m_sims[1].fx_stage==6);
- assert(!x9m_sims[0].fx_hold&&!x9m_sims[1].fx_hold);
+ unsigned unused_v=0; (void)plj110w_byte(p,0,0,unused_v);
+ plj110m_sims[0].ims_stage=4; plj110m_sims[1].ims_stage=4;
+ for(int i=0;i<24;i++)plj110m_factory_poll(p,sizeof(p));
+ assert(plj110m_sims[0].fx_stage==6&&plj110m_sims[1].fx_stage==6);
+ assert(!plj110m_sims[0].fx_hold&&!plj110m_sims[1].fx_hold);
  for(unsigned mask=1;mask<=2;mask++){
   assert(act_n[mask]==720);
   const uint8_t *f=act_frame[mask];
-  assert(f[8]==mask&&x9q_u16(f+10)==0x201);
+  assert(f[8]==mask&&plj110q_u16(f+10)==0x201);
   assert((f[14]|(f[15]<<8))==704);
   want[8]=(uint8_t)mask;
   assert(!memcmp(f,want,478));
@@ -127,10 +127,10 @@ int main(){
    * (n == 24+((k+11)&~7) for APN len k=4, zero padding). */
   assert(pre_n[mask]==32&&pre_n[mask]==24+((4+11)&~7u));
   const uint8_t *f=pre_frame[mask];
-  assert(f[0]==0x84&&f[1]==0x19&&f[2]==0x54&&f[3]==0x24&&f[8]==mask&&x9q_u16(f+10)==0x21b);
+  assert(f[0]==0x84&&f[1]==0x19&&f[2]==0x54&&f[3]==0x24&&f[8]==mask&&plj110q_u16(f+10)==0x21b);
   assert((f[14]|(f[15]<<8))==16);
-  assert(x9q_u16(f+16)==0x100&&x9q_u16(f+18)==1&&f[20]==1&&!f[21]&&!f[22]&&!f[23]);
-  assert(x9q_u16(f+24)==0x101&&x9q_u16(f+26)==4&&!memcmp(f+28,"ims",4));
+  assert(plj110q_u16(f+16)==0x100&&plj110q_u16(f+18)==1&&f[20]==1&&!f[21]&&!f[22]&&!f[23]);
+  assert(plj110q_u16(f+24)==0x101&&plj110q_u16(f+26)==4&&!memcmp(f+28,"ims",4));
  }
  for(unsigned mask=1;mask<=2;mask++){
   /* 0211 DATA_SET_CONFIG: the real frame must match the WDS CONFIG
@@ -139,11 +139,11 @@ int main(){
    * in that order, zero padding). */
   assert(cfg_n[mask]==40);
   const uint8_t *f=cfg_frame[mask];
-  assert(f[0]==0x84&&f[1]==0x19&&f[2]==0x54&&f[3]==0x24&&f[8]==mask&&x9q_u16(f+10)==0x211);
+  assert(f[0]==0x84&&f[1]==0x19&&f[2]==0x54&&f[3]==0x24&&f[8]==mask&&plj110q_u16(f+10)==0x211);
   assert((f[14]|(f[15]<<8))==24);
-  assert(x9q_u16(f+16)==0x100&&x9q_u16(f+18)==1&&f[20]==1&&!f[21]&&!f[22]&&!f[23]);
-  assert(x9q_u16(f+24)==0x101&&x9q_u16(f+26)==1&&f[28]==1&&!f[29]&&!f[30]&&!f[31]);
-  assert(x9q_u16(f+32)==0x103&&x9q_u16(f+34)==1&&!f[36]&&!f[37]&&!f[38]&&!f[39]);
+  assert(plj110q_u16(f+16)==0x100&&plj110q_u16(f+18)==1&&f[20]==1&&!f[21]&&!f[22]&&!f[23]);
+  assert(plj110q_u16(f+24)==0x101&&plj110q_u16(f+26)==1&&f[28]==1&&!f[29]&&!f[30]&&!f[31]);
+  assert(plj110q_u16(f+32)==0x103&&plj110q_u16(f+34)==1&&!f[36]&&!f[37]&&!f[38]&&!f[39]);
  }
  /* Per-SIM submit order: 0211 -> 021b -> 0201, each immediately
   * preceding the next. */
@@ -161,12 +161,12 @@ int main(){
         code = code.replace('FACTORY_B_HEX_PLACEHOLDER', '"' + FACTORY_B_HEX + '"')
         out = self.compile_run(code)
         self.assertIn('factory-act-frame ok', out)
-        self.assertIn('X9 FACTORY: SIM1 IMS data call accepted by modem', out)
-        self.assertIn('X9 FACTORY: SIM1 DATA_RETRY_TIMER ims accepted; ACT follows', out)
-        self.assertIn('X9 FACTORY: SIM2 DATA_RETRY_TIMER ims accepted; ACT follows', out)
-        self.assertIn('X9 FACTORY: SIM2 IMS data call accepted by modem', out)
-        self.assertIn('X9 FACTORY: SIM1 DATA_SET_CONFIG accepted; RETRY_TIMER follows', out)
-        self.assertIn('X9 FACTORY: SIM2 DATA_SET_CONFIG accepted; RETRY_TIMER follows', out)
+        self.assertIn('PLJ110 FACTORY: SIM1 IMS data call accepted by modem', out)
+        self.assertIn('PLJ110 FACTORY: SIM1 DATA_RETRY_TIMER ims accepted; ACT follows', out)
+        self.assertIn('PLJ110 FACTORY: SIM2 DATA_RETRY_TIMER ims accepted; ACT follows', out)
+        self.assertIn('PLJ110 FACTORY: SIM2 IMS data call accepted by modem', out)
+        self.assertIn('PLJ110 FACTORY: SIM1 DATA_SET_CONFIG accepted; RETRY_TIMER follows', out)
+        self.assertIn('PLJ110 FACTORY: SIM2 DATA_SET_CONFIG accepted; RETRY_TIMER follows', out)
 
 
 if __name__ == '__main__':

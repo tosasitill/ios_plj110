@@ -1,22 +1,22 @@
 // SPDX-License-Identifier: MIT
-// Uses a public Metal descriptor and x9nm-ffi's real Mali layout planner. No GPU/device required.
-#import "X9NMV2HeapLayout.h"
+// Uses a public Metal descriptor and plj110nm-ffi's real Mali layout planner. No GPU/device required.
+#import "PLJ110NMV2HeapLayout.h"
 #include <cassert>
 
 static void check(MTLTextureDescriptor *desc, uint64_t capacity, bool compact) {
-    uint32_t layout = X9NM_IMAGE_LAYOUT_U_INTERLEAVED_16X16;
-    X9nmTextureDesc td = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height, 1, 1,
+    uint32_t layout = PLJ110NM_IMAGE_LAYOUT_U_INTERLEAVED_16X16;
+    PLJ110NmTextureDesc td = {(uint32_t)desc.pixelFormat, (uint32_t)desc.width, (uint32_t)desc.height, 1, 1,
                            (uint32_t)desc.mipmapLevelCount, (uint32_t)desc.sampleCount, layout, 0};
-    X9nmTextureLayout tl;
-    assert(x9nm_texture_layout(&td, &tl) == X9NM_OK);
+    PLJ110NmTextureLayout tl;
+    assert(plj110nm_texture_layout(&td, &tl) == PLJ110NM_OK);
     const uint64_t advertised = tl.size;
-    x9nmv2_fit_heap_target(desc, capacity, layout, tl);
+    plj110nmv2_fit_heap_target(desc, capacity, layout, tl);
     if (compact) {
         assert(advertised == 73728 && tl.size == 61440 && tl.align == 4096);
-        assert(layout == X9NM_IMAGE_LAYOUT_LINEAR && tl.level_row_stride[0] == 704);
+        assert(layout == PLJ110NM_IMAGE_LAYOUT_LINEAR && tl.level_row_stride[0] == 704);
         assert(tl.level_surface_stride[0] == 704 * desc.height);
     } else {
-        assert(tl.size == advertised && layout == X9NM_IMAGE_LAYOUT_U_INTERLEAVED_16X16);
+        assert(tl.size == advertised && layout == PLJ110NM_IMAGE_LAYOUT_U_INTERLEAVED_16X16);
     }
 }
 
@@ -25,14 +25,14 @@ int main() {
         constexpr auto hdr = MTLPixelFormatRGBA16Float;
         constexpr MTLTextureUsage target = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
         constexpr MTLTextureUsage hinted = target | 0x10000UL;
-        assert(x9nmv2_planner_usage(MTLPixelFormatBGRA8Unorm, MTLTextureType2D, hinted) == target);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, hinted) == target);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, target) == target);
-        assert(x9nmv2_planner_usage(MTLPixelFormatRGBA8Unorm, MTLTextureType2D, hinted) == hinted);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2DArray, hinted) == hinted);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x10001UL) == 0x10001UL);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x10007UL) == 0x10007UL);
-        assert(x9nmv2_planner_usage(hdr, MTLTextureType2D, 0x30005UL) == 0x30005UL);
+        assert(plj110nmv2_planner_usage(MTLPixelFormatBGRA8Unorm, MTLTextureType2D, hinted) == target);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2D, hinted) == target);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2D, target) == target);
+        assert(plj110nmv2_planner_usage(MTLPixelFormatRGBA8Unorm, MTLTextureType2D, hinted) == hinted);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2DArray, hinted) == hinted);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2D, 0x10001UL) == 0x10001UL);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2D, 0x10007UL) == 0x10007UL);
+        assert(plj110nmv2_planner_usage(hdr, MTLTextureType2D, 0x30005UL) == 0x30005UL);
         auto *d = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float
                                                                     width:86 height:86 mipmapped:NO];
         d.storageMode = MTLStorageModePrivate;

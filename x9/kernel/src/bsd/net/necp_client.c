@@ -4388,7 +4388,7 @@ necp_calculate_client_result(proc_t proc,
 	                                                                                        NECP_PARSED_PARAMETERS_FIELD_REQUIRED_AGENT_TYPE)
 
 /*
- * X9 (240): Safari/Weather fail with "_NSURLErrorNWPathKey=unsatisfied (No
+ * PLJ110 (240): Safari/Weather fail with "_NSURLErrorNWPathKey=unsatisfied (No
  * network route)" while the kernel unscoped default route points at
  * pdp_ip0. libnetwork reports that text when this function leaves
  * routed_interface_index at 0 without a reason. Log every distinct
@@ -4396,13 +4396,13 @@ necp_calculate_client_result(proc_t proc,
  * processes) with the inputs that decide it, plus our own route lookups.
  * Out of line, small stack, deduplicated, capped.
  */
-#define X9_NECP_SLOTS 256
-#define X9_NECP_CAP   600
-static uint32_t x9_necp_seen[X9_NECP_SLOTS];
-static volatile SInt32 x9_necp_lines;
+#define PLJ110_NECP_SLOTS 256
+#define PLJ110_NECP_CAP   600
+static uint32_t plj110_necp_seen[PLJ110_NECP_SLOTS];
+static volatile SInt32 plj110_necp_lines;
 
 static bool
-x9_necp_interesting(const char *name)
+plj110_necp_interesting(const char *name)
 {
 	return name != NULL &&
 	       (strnstr(name, "Safari", 64) != NULL || strnstr(name, "WebKit", 64) != NULL ||
@@ -4410,7 +4410,7 @@ x9_necp_interesting(const char *name)
 }
 
 static const char *
-x9_necp_rt_name(struct sockaddr *dst, u_int scope, char *buf, size_t len)
+plj110_necp_rt_name(struct sockaddr *dst, u_int scope, char *buf, size_t len)
 {
 	struct rtentry *rt = rtalloc1_scoped(dst, 0, 0, scope);
 	if (rt == NULL) {
@@ -4426,7 +4426,7 @@ x9_necp_rt_name(struct sockaddr *dst, u_int scope, char *buf, size_t len)
 }
 
 static void __attribute__((noinline))
-x9_necp_trace(proc_t proc, struct necp_client_parsed_parameters *pp,
+plj110_necp_trace(proc_t proc, struct necp_client_parsed_parameters *pp,
     struct necp_aggregate_result *res, u_int32_t flags, u_int32_t reason)
 {
 	char ename[24] = "";
@@ -4441,10 +4441,10 @@ x9_necp_trace(proc_t proc, struct necp_client_parsed_parameters *pp,
 	if (epid > 0 && epid != proc_pid(proc)) {
 		proc_name(epid, ename, sizeof(ename));
 	}
-	if (sat && !drop && !x9_necp_interesting(pname) && !x9_necp_interesting(ename)) {
+	if (sat && !drop && !plj110_necp_interesting(pname) && !plj110_necp_interesting(ename)) {
 		return;
 	}
-	if (x9_necp_lines >= X9_NECP_CAP) {
+	if (plj110_necp_lines >= PLJ110_NECP_CAP) {
 		return;
 	}
 	uint32_t key = 2166136261u;
@@ -4461,18 +4461,18 @@ x9_necp_trace(proc_t proc, struct necp_client_parsed_parameters *pp,
 	if (key == 0) {
 		key = 1;
 	}
-	uint32_t slot = key % X9_NECP_SLOTS;
+	uint32_t slot = key % PLJ110_NECP_SLOTS;
 	for (uint32_t probe = 0; probe < 8; probe++) {
-		uint32_t s2 = (slot + probe) % X9_NECP_SLOTS;
-		if (x9_necp_seen[s2] == key) {
+		uint32_t s2 = (slot + probe) % PLJ110_NECP_SLOTS;
+		if (plj110_necp_seen[s2] == key) {
 			return;
 		}
-		if (x9_necp_seen[s2] == 0) {
-			x9_necp_seen[s2] = key;
+		if (plj110_necp_seen[s2] == 0) {
+			plj110_necp_seen[s2] = key;
 			break;
 		}
 	}
-	if (OSIncrementAtomic(&x9_necp_lines) >= X9_NECP_CAP) {
+	if (OSIncrementAtomic(&plj110_necp_lines) >= PLJ110_NECP_CAP) {
 		return;
 	}
 
@@ -4492,10 +4492,10 @@ x9_necp_trace(proc_t proc, struct necp_client_parsed_parameters *pp,
 			inet_ntop(AF_INET, &dst.sin.sin_addr, ip, sizeof(ip));
 		}
 	}
-	const char *scoped = x9_necp_rt_name(&dst.sa, pp->required_interface_index, r1, sizeof(r1));
-	const char *unscoped = x9_necp_rt_name(&dst.sa, IFSCOPE_NONE, r2, sizeof(r2));
+	const char *scoped = plj110_necp_rt_name(&dst.sa, pp->required_interface_index, r1, sizeof(r1));
+	const char *unscoped = plj110_necp_rt_name(&dst.sa, IFSCOPE_NONE, r2, sizeof(r2));
 
-	printf("X9 NECP: %s pid %d %s epid %d %s sat %d result %d routed %u reason %u policy %u "
+	printf("PLJ110 NECP: %s pid %d %s epid %d %s sat %d result %d routed %u reason %u policy %u "
 	    "req-if %u req-type %u proh-type %u,%u cflags 0x%x valid 0x%x remote af %d %s local af %d "
 	    "tc %u rt-scoped %s rt-unscoped %s\n",
 	    drop ? "DROP" : (sat ? "ok" : "UNSAT"), proc_pid(proc), pname ? pname : "?", epid, ename,
@@ -4599,7 +4599,7 @@ necp_update_client_result(proc_t proc,
 		flags |= NECP_CLIENT_RESULT_FLAG_SATISFIED;
 	}
 
-	x9_necp_trace(proc, parsed_parameters, &result, flags, reason);
+	plj110_necp_trace(proc, parsed_parameters, &result, flags, reason);
 
 	bool updated = FALSE;
 	u_int8_t *cursor = client->result;

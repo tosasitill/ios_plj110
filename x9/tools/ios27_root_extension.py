@@ -5,7 +5,7 @@ User approval 2026-12-12: grow the 9.5 GiB 24A446 container to 32 GiB in
 place. This only allocates the file (pinfile O_EXCL create + chattr +i),
 captures its live extents and writes a NEW private manifest with
 extension_policy. No raw writes: the blocks keep their old contents until the
-kernel asks APFS to grow (patch 0042, x9_rootgrow=1). Existing files are only
+kernel asks APFS to grow (patch 0042, plj110_rootgrow=1). Existing files are only
 read and must be identical before and after.
 
   ios27_root_extension.py --manifest OLD --out NEW --size-mib N [--serial S] --yes

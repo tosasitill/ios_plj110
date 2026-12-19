@@ -20,7 +20,7 @@ if [[ ${1:-} == --app ]]; then
 import plistlib,sys
 with open('CameraCheck/Info.plist','rb') as f:
     info=plistlib.load(f)
-info.update(CFBundleExecutable='CameraCheck', CFBundleIdentifier='org.x9.CameraCheck',
+info.update(CFBundleExecutable='CameraCheck', CFBundleIdentifier='org.plj110.CameraCheck',
             MinimumOSVersion='17.0', UIDeviceFamily=[1], CFBundleSupportedPlatforms=['iPhoneOS'])
 with open(sys.argv[1],'wb') as f:
     plistlib.dump(info,f)

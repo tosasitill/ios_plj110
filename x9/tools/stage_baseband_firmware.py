@@ -98,7 +98,7 @@ def main():
         meta.get('storage') != 'external' or meta.get('complete') is not True or
         meta.get('excluded') or meta.get('allocation_bytes') != ALLOCATION or
         meta.get('pack_bytes') != len(pack) or meta.get('pack_sha256') != digest(pack) or
-        pack[:8] != b'X9BBF001' or {f['name'] for f in meta['files']} != MEMBERS or
+        pack[:8] != b'PLJ110BBF001' or {f['name'] for f in meta['files']} != MEMBERS or
         len(meta['files']) != len(MEMBERS)):
         raise ValueError('requires the exact complete external 20H392 Mav17 package within the approved 34 MiB allocation')
     if not 16 <= len(pack) <= ALLOCATION:

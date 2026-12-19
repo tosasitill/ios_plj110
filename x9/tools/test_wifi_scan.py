@@ -1,4 +1,4 @@
-"""Host regression for the X9 Apple80211 discovery requests, no radio required.
+"""Host regression for the PLJ110 Apple80211 discovery requests, no radio required.
 
 Use the current macOS CLT, not the historical XNU compiler's sanitizer runtime:
 DEVELOPER_DIR=/Library/Developer/CommandLineTools python3 x9/tools/test_wifi_scan.py

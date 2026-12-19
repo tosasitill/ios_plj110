@@ -16,7 +16,7 @@ static OSStatus parse_error(int e)
     return kVTVideoDecoderBadDataErr;
 }
 static int format_catalog(CMVideoFormatDescriptionRef format, const uint8_t *hvcc,
-    const struct x9_hevc_config *original)
+    const struct plj110_hevc_config *original)
 {
     CFTypeRef atoms = CMFormatDescriptionGetExtension(format,
         kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms);
@@ -24,8 +24,8 @@ static int format_catalog(CMVideoFormatDescriptionRef format, const uint8_t *hvc
     CFTypeRef value = CFDictionaryGetValue(atoms,CFSTR("hvcC"));
     if (!value || CFGetTypeID(value) != CFDataGetTypeID() || CFDataGetLength(value) <= 0) return EBADMSG;
     const uint8_t *data = CFDataGetBytePtr(value);
-    struct x9_hevc_config generated;
-    int e = x9_hevc_config_parse(data,(size_t)CFDataGetLength(value),&generated);
+    struct plj110_hevc_config generated;
+    int e = plj110_hevc_config_parse(data,(size_t)CFDataGetLength(value),&generated);
     if (e) return e;
     if (generated.length_size != original->length_size ||
         generated.parameter_set_count != original->parameter_set_count) return EBADMSG;
@@ -33,7 +33,7 @@ static int format_catalog(CMVideoFormatDescriptionRef format, const uint8_t *hvc
      * sets or change sample framing. Verify identity by type/ID and raw NAL,
      * not hvcC header bytes that CoreMedia is allowed to regenerate. */
     for (unsigned n = 0; n < original->parameter_set_count; n++) {
-        const struct x9_hevc_parameter_set *s = &original->parameter_sets[n];
+        const struct plj110_hevc_parameter_set *s = &original->parameter_sets[n];
         unsigned k = 0;
         while (k < generated.parameter_set_count &&
             (generated.parameter_sets[k].type != s->type || generated.parameter_sets[k].id != s->id)) k++;
@@ -58,7 +58,7 @@ static int format_hdr(CMVideoFormatDescriptionRef format, CFDictionaryRef reques
             !CFEqual(expected,actual)) return EBADMSG;
     }
     CFStringRef preferred_keys[] = { kCMFormatDescriptionExtension_AlternativeTransferCharacteristics,
-        CFSTR("X9PreferredTransferCodePoint") };
+        CFSTR("PLJ110PreferredTransferCodePoint") };
     for (unsigned n = 0; n < 2; n++) {
         CFTypeRef expected = CFDictionaryGetValue(requested,preferred_keys[n]);
         CFTypeRef actual = CMFormatDescriptionGetExtension(format,preferred_keys[n]);
@@ -73,17 +73,17 @@ static int format_aspect(CMVideoFormatDescriptionRef format, CFDictionaryRef req
     CFTypeRef aspect = CFDictionaryGetValue(requested,kCMFormatDescriptionExtension_PixelAspectRatio);
     if (!aspect) return 0; /* Do not invent container provenance for CM/SPS defaults. */
     uint64_t eh, ev, ah, av;
-    int e = x9_hevc_read_pixel_aspect(aspect,&eh,&ev);
-    if (!e) e = x9_hevc_read_pixel_aspect(CMFormatDescriptionGetExtension(format,
+    int e = plj110_hevc_read_pixel_aspect(aspect,&eh,&ev);
+    if (!e) e = plj110_hevc_read_pixel_aspect(CMFormatDescriptionGetExtension(format,
         kCMFormatDescriptionExtension_PixelAspectRatio),&ah,&av);
     if (!e && (!ah || (__uint128_t)eh*av != (__uint128_t)ah*ev)) e = EBADMSG;
     return e;
 }
-static int request_source_aspect(const struct x9_heif_image *image, const struct x9_hevc_vui *vui,
-    CFMutableDictionaryRef extensions, enum x9_heif_aspect_origin *origin)
+static int request_source_aspect(const struct plj110_heif_image *image, const struct plj110_hevc_vui *vui,
+    CFMutableDictionaryRef extensions, enum plj110_heif_aspect_origin *origin)
 {
-    *origin = X9_HEIF_ASPECT_ABSENT;
-    if (image->pixel_aspect_h) { *origin = X9_HEIF_ASPECT_PASP; return 0; }
+    *origin = PLJ110_HEIF_ASPECT_ABSENT;
+    if (image->pixel_aspect_h) { *origin = PLJ110_HEIF_ASPECT_PASP; return 0; }
     if (!vui->present || !vui->aspect_ratio_present || !vui->aspect_ratio_idc) return 0;
     /* The already fully parsed picture VUI carries the actual selected SPS,
      * not a representative catalog entry. Unknown/reserved and zero extended
@@ -91,23 +91,23 @@ static int request_source_aspect(const struct x9_heif_image *image, const struct
     if ((vui->aspect_ratio_idc > 16 && vui->aspect_ratio_idc != 255) ||
         !vui->sar_width || !vui->sar_height) return ENOTSUP;
     CFDictionaryRef aspect = NULL;
-    int e = x9_hevc_copy_pixel_aspect(vui->sar_width,vui->sar_height,&aspect);
+    int e = plj110_hevc_copy_pixel_aspect(vui->sar_width,vui->sar_height,&aspect);
     if (!e) {
         CFDictionarySetValue(extensions,kCMFormatDescriptionExtension_PixelAspectRatio,aspect);
-        *origin = X9_HEIF_ASPECT_SELECTED_SPS;
+        *origin = PLJ110_HEIF_ASPECT_SELECTED_SPS;
     }
     if (aspect) CFRelease(aspect);
     return e;
 }
 static int record_source_aspect(CMVideoFormatDescriptionRef format, CFDictionaryRef *info,
-    struct x9_heif_sample_aspect *aspect)
+    struct plj110_heif_sample_aspect *aspect)
 {
     CFTypeRef value = CMFormatDescriptionGetExtension(format,kCMFormatDescriptionExtension_PixelAspectRatio);
-    int e = x9_hevc_read_pixel_aspect(value,&aspect->horizontal,&aspect->vertical);
+    int e = plj110_hevc_read_pixel_aspect(value,&aspect->horizontal,&aspect->vertical);
     if (e) return e;
-    if (aspect->origin != X9_HEIF_ASPECT_ABSENT && !aspect->horizontal) return EBADMSG;
-    if (aspect->origin == X9_HEIF_ASPECT_ABSENT && aspect->horizontal)
-        aspect->origin = X9_HEIF_ASPECT_COREMEDIA;
+    if (aspect->origin != PLJ110_HEIF_ASPECT_ABSENT && !aspect->horizontal) return EBADMSG;
+    if (aspect->origin == PLJ110_HEIF_ASPECT_ABSENT && aspect->horizontal)
+        aspect->origin = PLJ110_HEIF_ASPECT_COREMEDIA;
     CFMutableDictionaryRef d = CFDictionaryCreateMutableCopy(NULL,0,*info);
     int64_t origin = aspect->origin;
     CFNumberRef number = CFNumberCreate(NULL,kCFNumberSInt64Type,&origin);
@@ -124,9 +124,9 @@ static int record_source_aspect(CMVideoFormatDescriptionRef format, CFDictionary
     if (number) CFRelease(number);
     return e;
 }
-OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t id,
-    CMSampleBufferRef *out, CFDictionaryRef *info_out, struct x9_hevc_vui *vui_out,
-    struct x9_hevc_hdr *hdr_out, struct x9_heif_sample_aspect *aspect_out)
+OSStatus plj110_heif_copy_item_sample(CFDataRef file, uint32_t id,
+    CMSampleBufferRef *out, CFDictionaryRef *info_out, struct plj110_hevc_vui *vui_out,
+    struct plj110_hevc_hdr *hdr_out, struct plj110_heif_sample_aspect *aspect_out)
 {
     if (!out || !info_out || (void *)out == (void *)info_out) return kVTParameterErr;
     *out = NULL; *info_out = NULL;
@@ -135,8 +135,8 @@ OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t id,
     if (aspect_out) memset(aspect_out,0,sizeof(*aspect_out));
     if (!file || CFGetTypeID(file) != CFDataGetTypeID() || CFDataGetLength(file) <= 0) return kVTParameterErr;
     const uint8_t *data = CFDataGetBytePtr(file);
-    struct x9_heif_document *document = NULL;
-    struct x9_heif_image *image = calloc(1,sizeof(*image));
+    struct plj110_heif_document *document = NULL;
+    struct plj110_heif_image *image = calloc(1,sizeof(*image));
     CFDictionaryRef info = NULL;
     CFMutableDictionaryRef extensions = CFDictionaryCreateMutable(NULL,0,
         &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
@@ -144,21 +144,21 @@ OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t id,
     CMBlockBufferRef block = NULL;
     CMSampleBufferRef sample = NULL;
     uint8_t *au = NULL;
-    struct x9_hevc_config config;
-    struct x9_hevc_vui vui;
-    struct x9_hevc_hdr hdr;
-    struct x9_hevc_irap_picture picture;
-    struct x9_heif_sample_aspect aspect = {0};
+    struct plj110_hevc_config config;
+    struct plj110_hevc_vui vui;
+    struct plj110_hevc_hdr hdr;
+    struct plj110_hevc_irap_picture picture;
+    struct plj110_heif_sample_aspect aspect = {0};
     size_t bytes = 0, needed = 0;
-    int e = !image || !extensions ? ENOMEM : x9_heif_open(data,(size_t)CFDataGetLength(file),&document);
-    if (!e && !id) e = x9_heif_primary(document,&id);
-    if (!e) e = x9_heif_get_image(document,id,image);
-    if (!e && image->type != X9_HEIF_HVC1) e = ENOTSUP;
+    int e = !image || !extensions ? ENOMEM : plj110_heif_open(data,(size_t)CFDataGetLength(file),&document);
+    if (!e && !id) e = plj110_heif_primary(document,&id);
+    if (!e) e = plj110_heif_get_image(document,id,image);
+    if (!e && image->type != PLJ110_HEIF_HVC1) e = ENOTSUP;
     /* Inspect this item's OWN coded syntax before the hardware admission.
      * A monochrome alpha source is one channel, not three fake YUV channels;
      * neither auxl nor pitm supplies its coded depth. Inspection does not
      * grant a grayscale output format or an HEVC associated PRIMARY layer. */
-    if (!e) e = x9_hevc_config_inspect(data+image->hvcc.offset,(size_t)image->hvcc.bytes,&config);
+    if (!e) e = plj110_hevc_config_inspect(data+image->hvcc.offset,(size_t)image->hvcc.bytes,&config);
     if (!e && (image->width != config.width || image->height != config.height)) e = EBADMSG;
     if (!e && image->channels) {
         if (image->channels != (config.chroma_format_idc ? 3u : 1u)) e = EBADMSG;
@@ -169,20 +169,20 @@ OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t id,
     /* Ordinary Main/Main10 native admission remains authoritative. Valid
      * monochrome/RExt inspection MUST NOT become a synthetic hardware sample.
      * Selecting a tagged aux item directly also cannot bypass alpha gates. */
-    if (!e) e = x9_hevc_config_parse(data+image->hvcc.offset,(size_t)image->hvcc.bytes,&config);
+    if (!e) e = plj110_hevc_config_parse(data+image->hvcc.offset,(size_t)image->hvcc.bytes,&config);
     if (!e && image->auxiliary.present) e = ENOTSUP;
-    if (!e) e = x9_heif_read_item(document,id,NULL,0,&bytes);
+    if (!e) e = plj110_heif_read_item(document,id,NULL,0,&bytes);
     if (!e) { au = malloc(bytes); if (!au) e = ENOMEM; }
-    if (!e) e = x9_heif_read_item(document,id,au,bytes,&bytes);
-    if (!e) e = x9_hevc_irap_annexb(&config,data+image->hvcc.offset,au,bytes,NULL,0,&needed,&picture);
-    if (!e) e = x9_hevc_sample_vui(&config,data+image->hvcc.offset,(size_t)image->hvcc.bytes,au,bytes,&vui);
-    if (!e) e = x9_hevc_sample_hdr(&config,data+image->hvcc.offset,(size_t)image->hvcc.bytes,au,bytes,&hdr);
-    if (!e) e = x9_heif_copy_item_info(document,image,&info,extensions);
+    if (!e) e = plj110_heif_read_item(document,id,au,bytes,&bytes);
+    if (!e) e = plj110_hevc_irap_annexb(&config,data+image->hvcc.offset,au,bytes,NULL,0,&needed,&picture);
+    if (!e) e = plj110_hevc_sample_vui(&config,data+image->hvcc.offset,(size_t)image->hvcc.bytes,au,bytes,&vui);
+    if (!e) e = plj110_hevc_sample_hdr(&config,data+image->hvcc.offset,(size_t)image->hvcc.bytes,au,bytes,&hdr);
+    if (!e) e = plj110_heif_copy_item_info(document,image,&info,extensions);
     if (!e) e = request_source_aspect(image,&vui,extensions,&aspect.origin);
-    if (!e) e = x9_heif_resolve_hdr_extensions(extensions,&hdr);
+    if (!e) e = plj110_heif_resolve_hdr_extensions(extensions,&hdr);
     CFDictionaryRef resolved = NULL, vui_info = NULL;
-    if (!e) e = x9_heif_resolve_color_extensions(extensions,&vui,&hdr,&resolved);
-    if (!e) e = x9_heif_copy_vui_info(&vui,&vui_info);
+    if (!e) e = plj110_heif_resolve_color_extensions(extensions,&vui,&hdr,&resolved);
+    if (!e) e = plj110_heif_copy_vui_info(&vui,&vui_info);
     if (!e) {
         CFMutableDictionaryRef record = CFDictionaryCreateMutableCopy(NULL,0,info);
         CFMutableDictionaryRef new_extensions = CFDictionaryCreateMutableCopy(NULL,0,resolved);
@@ -238,8 +238,8 @@ OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t id,
     if (vui_info) CFRelease(vui_info);
     OSStatus result = parse_error(e);
     if (e) goto done;
-    const uint8_t *ps[X9_HEVC_MAX_PARAMETER_SETS];
-    size_t sizes[X9_HEVC_MAX_PARAMETER_SETS];
+    const uint8_t *ps[PLJ110_HEVC_MAX_PARAMETER_SETS];
+    size_t sizes[PLJ110_HEVC_MAX_PARAMETER_SETS];
     for (unsigned n = 0; n < config.parameter_set_count; n++) {
         ps[n] = data+image->hvcc.offset+config.parameter_sets[n].offset;
         sizes[n] = config.parameter_sets[n].bytes;
@@ -274,9 +274,9 @@ done:
     if (format) CFRelease(format);
     if (extensions) CFRelease(extensions);
     if (info) CFRelease(info);
-    x9_heif_close(&document); free(au); free(image);
+    plj110_heif_close(&document); free(au); free(image);
     return result;
 }
-OSStatus X9HEIFCopyItemSample(CFDataRef file, uint32_t id,
+OSStatus PLJ110HEIFCopyItemSample(CFDataRef file, uint32_t id,
     CMSampleBufferRef *out, CFDictionaryRef *info_out)
-{ return x9_heif_copy_item_sample(file,id,out,info_out,NULL,NULL,NULL); }
+{ return plj110_heif_copy_item_sample(file,id,out,info_out,NULL,NULL,NULL); }

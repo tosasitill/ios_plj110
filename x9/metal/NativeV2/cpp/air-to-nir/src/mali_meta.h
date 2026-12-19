@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: MIT */
-/* NIR builders for the NativeMetal V2 meta compute shaders (see x9nm_compiler.h). */
+/* NIR builders for the NativeMetal V2 meta compute shaders (see plj110nm_compiler.h). */
 #ifndef NM_MALI_META_H
 #define NM_MALI_META_H
 
@@ -13,7 +13,7 @@
 extern "C" {
 #endif
 
-#define NM_META_FAU_BASE      576u /* == X9NMC_META_FAU_BASE */
+#define NM_META_FAU_BASE      576u /* == PLJ110NMC_META_FAU_BASE */
 #define NM_META_PARAM_BYTES   64u
 #define NM_META_TEXTURE_TABLE 1u   /* == mali::kTextureTable */
 #define NM_META_SAMPLER_TABLE 2u   /* == mali::kSamplerTable */
@@ -31,12 +31,12 @@ enum nm_meta_kind {
    NM_META_RESOLVE_COLOR = 10,    /* fragment: colour 0 <- average (sample 0 for integers) of TEXTURE 0's samples */
 };
 
-#define NM_META_MAX_RT 8 /* == X9NMC_META_MAX_RT */
+#define NM_META_MAX_RT 8 /* == PLJ110NMC_META_MAX_RT */
 
-#define NM_META_PRELOAD_DEPTH 1u   /* == X9NMC_META_FLAG_PRELOAD_DEPTH */
-#define NM_META_PRELOAD_STENCIL 2u /* == X9NMC_META_FLAG_PRELOAD_STENCIL */
-#define NM_META_FLAG_SAMPLES_2 4u  /* == X9NMC_META_FLAG_SAMPLES_2 */
-#define NM_META_FLAG_SAMPLES_4 8u  /* == X9NMC_META_FLAG_SAMPLES_4 */
+#define NM_META_PRELOAD_DEPTH 1u   /* == PLJ110NMC_META_FLAG_PRELOAD_DEPTH */
+#define NM_META_PRELOAD_STENCIL 2u /* == PLJ110NMC_META_FLAG_PRELOAD_STENCIL */
+#define NM_META_FLAG_SAMPLES_2 4u  /* == PLJ110NMC_META_FLAG_SAMPLES_2 */
+#define NM_META_FLAG_SAMPLES_4 8u  /* == PLJ110NMC_META_FLAG_SAMPLES_4 */
 #define NM_META_FLAG_SAMPLES_MASK 12u
 
 enum nm_meta_cls {
@@ -75,7 +75,7 @@ struct nm_meta_layout {
 
 bool nm_meta_pixel_format_info(uint32_t mtl_pixel_format, struct nm_meta_format *out);
 
-/* Blend shader request (x9nm_compile_blend): the Metal blend state of one colour target. */
+/* Blend shader request (plj110nm_compile_blend): the Metal blend state of one colour target. */
 struct nm_blend_request {
    uint32_t rt, pixel_format, src0_type, src1_type, blend_enable;
    uint32_t rgb_op, rgb_src, rgb_dst, alpha_op, alpha_src, alpha_dst;

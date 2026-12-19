@@ -40,21 +40,21 @@ public:
     }
 };
 IOWorkLoop *IOCommandGate::loop;
-class X9BatteryChargePort : public X9ChargePortLease {
-public: X9BatteryChargePort() : X9ChargePortLease(report) {}
+class PLJ110BatteryChargePort : public PLJ110ChargePortLease {
+public: PLJ110BatteryChargePort() : PLJ110ChargePortLease(report) {}
 };
-class X9MT6993NativeEINT {
+class PLJ110MT6993NativeEINT {
 public:
     using Parent = NativeEINT;
     static Fixture *f;
-    static X9MT6993GICLease *hook;
+    static PLJ110MT6993GICLease *hook;
     Parent &parent() { return p_; }
     bool bind(Parent::Owner o, uint32_t gen, uint64_t aff) {
         Fixture &b = *f;
         assert(!hook);
         NativeEINT::Resources r = {0x6800000,0x40000,b.gic,aff,{}};
         b.gic[0] = 0x12; b.gic[1] = 14;
-        for (unsigned i=0;i<X9_EINT_BANKS;++i) {
+        for (unsigned i=0;i<PLJ110_EINT_BANKS;++i) {
             r.banks[i] = b.banks[i];
             for (unsigned j=0;j<3;++j) b.regs[i][0x80/4+j]=~0u;
         }
@@ -63,22 +63,22 @@ public:
         return ok;
     }
 private:
-    X9MT6993GICLease hook_;
+    PLJ110MT6993GICLease hook_;
     Parent p_;
 };
-Fixture *X9MT6993NativeEINT::f;
-X9MT6993GICLease *X9MT6993NativeEINT::hook;
-#include "X9PPSNativeBinding.inc"
+Fixture *PLJ110MT6993NativeEINT::f;
+PLJ110MT6993GICLease *PLJ110MT6993NativeEINT::hook;
+#include "PLJ110PPSNativeBinding.inc"
 
 static void nativeBinding() {
-    using B = X9PPSNativeBinding;
+    using B = PLJ110PPSNativeBinding;
     for (unsigned problem=0;problem<=6;++problem) {
         Fixture f;
         IOWorkLoop loop;
         B p;
         IOService provider, stranger;
-        X9PPSPowerInterest interest;
-        X9MT6993NativeEINT::f=&f;
+        PLJ110PPSPowerInterest interest;
+        PLJ110MT6993NativeEINT::f=&f;
         IOCommandGate::loop=&loop;
         struct State {
             Fixture &f;
@@ -91,11 +91,11 @@ static void nativeBinding() {
               [](void *,uint32_t gen) { return gen==17; },
               [](void *,uint32_t gen) { return gen==17; },
               [](void *,uint32_t) {},
-              [](void *v,const X9MT6993EINT::Event &) { ++static_cast<State *>(v)->siblings; return true; },
+              [](void *v,const PLJ110MT6993EINT::Event &) { ++static_cast<State *>(v)->siblings; return true; },
               [](void *,unsigned gpio,unsigned bank,unsigned local) {
                   return gpio==61 && bank==2 && local==28;
               },
-              [](void *v,const X9MT6993EINT::Command &c) {
+              [](void *v,const PLJ110MT6993EINT::Command &c) {
                   return c.event.gpio==61 && !static_cast<State *>(v)->parked;
               },
               [](void *v,uint32_t) {
@@ -115,7 +115,7 @@ static void nativeBinding() {
                 s.parked=false; s.f.regs[2][0x80/4] &= ~(1u<<28);
                 return true;
             },
-            [](void *v,const X9MT6993EINT::Shot &shot,B::Key k,uint64_t &a,uint64_t &e) {
+            [](void *v,const PLJ110MT6993EINT::Shot &shot,B::Key k,uint64_t &a,uint64_t &e) {
                 auto &s = *static_cast<State *>(v);
                 assert(shot.event().gpio==61 && k.ticket==s.f.session.ticket && !bus.lock);
                 a=bus.now; e=a+6; return s.latch;
@@ -127,7 +127,7 @@ static void nativeBinding() {
         assert(p.bind(b,17,0)==B::Bound::Absent); // no caller-supplied synthetic domain
         if (problem==1) {
             s.ready=false;
-            assert(p.bind(native,17,0)==B::Bound::Absent && !X9MT6993NativeEINT::hook);
+            assert(p.bind(native,17,0)==B::Bound::Absent && !PLJ110MT6993NativeEINT::hook);
             continue;
         }
         assert(p.bind(native,17,0)==B::Bound::Parked && loop.n==2);
@@ -157,7 +157,7 @@ static void nativeBinding() {
             f.gic[0x100/4+13]=f.gic[0x300/4+13]=1u<<30;
             f.regs[2][0]=1u<<28;
             s.latch=problem!=4;
-            assert(X9MT6993NativeEINT::hook->handle(446));
+            assert(PLJ110MT6993NativeEINT::hook->handle(446));
             f.gic[0x300/4+13]=0;
             assert(!bus.triggers);
             auto *irq = IOEventSource::current;
@@ -183,7 +183,7 @@ static void nativeBinding() {
         assert(interest.unlisten() && !provider.interested && provider.refs==1 && loop.n==2);
         loop.gated=true;
         assert(p.unbind() && !loop.n && loop.refs==1);
-        assert(!X9MT6993NativeEINT::hook->handle(446));
-        X9MT6993NativeEINT::hook=nullptr;
+        assert(!PLJ110MT6993NativeEINT::hook->handle(446));
+        PLJ110MT6993NativeEINT::hook=nullptr;
     }
 }

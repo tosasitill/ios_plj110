@@ -62,23 +62,23 @@ struct IOWorkLoop {
     void release() { --refs; }
 };
 // The real SC8547D leaf has an independent full transport and IRQ suite.
-class X9SC8547DOwner {
+class PLJ110SC8547DOwner {
 public:
-    struct Key { X9ChargePortMode mode; };
+    struct Key { PLJ110ChargePortMode mode; };
     struct Notice {};
     struct Edge {};
-    Key key() { return {X9ChargePortMode::UFCS}; }
-    bool capture(const void *, Key, const X9MT6993EINT::Shot &, const Edge &, Notice &) { return false; }
+    Key key() { return {PLJ110ChargePortMode::UFCS}; }
+    bool capture(const void *, Key, const PLJ110MT6993EINT::Shot &, const Edge &, Notice &) { return false; }
     bool service(const Notice &, uint64_t) { return false; }
     void service(uint64_t) {}
     void cancel(Key, uint64_t) {}
     uint64_t nextDeadlineMS() const { return 0; }
 };
-#include "X9ChargeWorker.inc"
+#include "PLJ110ChargeWorker.inc"
 
 static void slot() {
     struct Edge { unsigned ticket; };
-    X9ChargeIRQSlot<Edge> q;
+    PLJ110ChargeIRQSlot<Edge> q;
     Edge out = {};
     assert(!q.queue([](Edge &) { assert(false); return true; }) && !q.failed());
     assert(q.open());
@@ -97,21 +97,21 @@ static void worker() {
     for (unsigned fault = 0; fault < 5; ++fault) {
         const bool native = fault == 0 || fault == 2;
         Fixture f(false,native);
-        X9SC8547DOwner v;
-        X9ChargeWorker w;
+        PLJ110SC8547DOwner v;
+        PLJ110ChargeWorker w;
         IOWorkLoop l;
         struct Gate { Fixture &f; bool ready = true, park = true; unsigned visits = 0; };
         Gate g{f};
-        X9ChargeWorker::Board b = {&g,
+        PLJ110ChargeWorker::Board b = {&g,
             [](void *p) {
                 auto &s = *static_cast<Gate *>(p);
                 if (s.park && s.f.nativePath) s.f.nativePark();
                 return s.park;
             },
             [](void *p) { return static_cast<Gate *>(p)->ready; },
-            [](void *p, const X9MT6993EINT::Shot &s, X9ChargePortMode m) {
+            [](void *p, const PLJ110MT6993EINT::Shot &s, PLJ110ChargePortMode m) {
                 auto &g = *static_cast<Gate *>(p);
-                assert(m == X9ChargePortMode::PD);
+                assert(m == PLJ110ChargePortMode::PD);
                 ++g.visits;
                 return g.f.nativePath ? g.f.nativeBoard.rearm(s) : g.f.softDomain.rearm(&g.f,s);
             }};
@@ -126,7 +126,7 @@ static void worker() {
         auto *timer = IOTimerEventSource::current;
         f.worker = &w;
         f.delegate = [](Fixture &f) {
-            return static_cast<X9ChargeWorker *>(f.worker)->queuePD(&f,f.session,f.active,
+            return static_cast<PLJ110ChargeWorker *>(f.worker)->queuePD(&f,f.session,f.active,
                                                                    bus.now,bus.now+5);
         };
         assert(f.start() == R::Pending);
@@ -157,7 +157,7 @@ static void worker() {
                 assert(f.nativeIRQ()); irq->fire();
             }
             assert(g.visits == 3 && NativeIRQRegisters::writes == 9);
-            assert(published.mode == X9ChargePortMode::PPS && published.valid(bus.now));
+            assert(published.mode == PLJ110ChargePortMode::PPS && published.valid(bus.now));
             assert(published.microwatts() == 1767900 && bus.triggers == 1);
         }
         if (fault == 4) {

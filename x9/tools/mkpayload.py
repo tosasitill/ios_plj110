@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack arm64 SWEET XNU or an X9 arm64e fileset using the existing SWEETXNU v1 format."""
+"""Pack arm64 PLJ110 XNU or an PLJ110 arm64e fileset using the existing SWEETXNU v1 format."""
 import argparse
 import hashlib
 import struct
@@ -11,8 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from shared import payload
 
 
-KERNEL_TAG = b'HelioDarwin-X9-0186\n'
-STUB_TAG = b'X9 STUB: direct kernel entry\n'
+KERNEL_TAG = b'HelioDarwin-PLJ110-0186\n'
+STUB_TAG = b'PLJ110 STUB: direct kernel entry\n'
 
 
 def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdisk=False):
@@ -21,17 +21,17 @@ def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdi
     data = Path(kernel).read_bytes()
     tag = STUB_TAG if loader_stub else KERNEL_TAG
     if tag not in data:
-        raise ValueError('not an X9 loader stub' if loader_stub else
-                         'kernel lacks X9 board isolation: rebuild SWEET with patch 0186')
+        raise ValueError('not an PLJ110 loader stub' if loader_stub else
+                         'kernel lacks PLJ110 board isolation: rebuild PLJ110 with patch 0186')
     macho = payload.parse_macho(data)
     fileset = struct.unpack_from('<I', data, 12)[0] == 12
     if fileset:
         if loader_stub or ramdisk or sparse_ramdisk:
-            raise ValueError('X9 filesets require native storage')
-        from x9_fileset import validate_collection
+            raise ValueError('PLJ110 filesets require native storage')
+        from plj110_fileset import validate_collection
         validate_collection(Path(kernel), data, macho)
     elif macho['cputype'] != 0x100000c or macho['cpusub'] != 0:
-        raise ValueError('use a plain arm64 SWEET kernel, not arm64e/PAC')
+        raise ValueError('use a plain arm64 PLJ110 kernel, not arm64e/PAC')
     if macho['entry'] is None:
         raise ValueError('kernel has no LC_UNIXTHREAD entry')
     if sparse_ramdisk and not ramdisk:
@@ -44,11 +44,11 @@ def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdi
         blob, rd_info = append_ramdisk(blob, Path(ramdisk).read_bytes(), payload.add_ramdisk_to_adt)
         info.update(rd_info)
     info['kernel_sha256'] = hashlib.sha256(data).hexdigest()
-    info['kernel_kind'] = 'loader-test-stub' if loader_stub else 'SWEET-XNU-candidate'
+    info['kernel_kind'] = 'loader-test-stub' if loader_stub else 'PLJ110-XNU-candidate'
     if fileset:
-        info.update(kernel_kind='X9-arm64e-fileset-experimental', fixup_owner='XNU',
+        info.update(kernel_kind='PLJ110-arm64e-fileset-experimental', fixup_owner='XNU',
                     runtime_qualified=False)
-    info['x9_board_isolation_tag'] = not loader_stub
+    info['plj110_board_isolation_tag'] = not loader_stub
     info['payload_sha256'] = hashlib.sha256(blob).hexdigest()
     return blob, info
 

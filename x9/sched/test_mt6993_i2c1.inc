@@ -1,7 +1,7 @@
 // In-memory FIFO, not a mock of controller transfer logic. Drive the same
 // SC8547D owner constructor, CPA, status sample and drain as a board binding.
 struct Fifo {
-    using Bus = X9MT6993I2C1;
+    using Bus = PLJ110MT6993I2C1;
     Fixture b;
     uint32_t csr[64] = {};
     uint64_t ns = 0;

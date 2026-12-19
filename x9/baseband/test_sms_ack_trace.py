@@ -2,9 +2,9 @@
 """Pin the SMS host-ACK discrimination traces (2026-11-28 A-round follow-up).
 
 The A round proved an MT 8601 reaches the bridge, is admitted to the host
-queue, and is never ACKed: no WMS37 ever reaches x9m_request, and no
+queue, and is never ACKed: no WMS37 ever reaches plj110m_request, and no
 service-5 request is rejected either (boot-1 reject budget was 125/256).
-The break sits between queue admission in bb_x9_sms_event and CommCenter's
+The break sits between queue admission in bb_plj110_sms_event and CommCenter's
 sendAck, inside host consumption the bridge could not observe. These
 tests pin the three bounded trace points that split the remaining
 possibilities on the next device round; they assert structure only (log
@@ -15,7 +15,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 COACHZ = ROOT / 'x9/baseband/qcom/baseband/coachz_baseband.cpp'
-MESSAGES = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc'
+MESSAGES = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc'
 
 
 def body(source, start_marker, end_marker):
@@ -31,8 +31,8 @@ class SmsAckTrace(unittest.TestCase):
         cls.messages = MESSAGES.read_text()
 
     def test_enqueue_trace_coordinates_and_bound(self):
-        fn = body(self.coachz, 'static bool bb_x9_sms_event(',
-                  'static int bb_x9_sms_event_depth(')
+        fn = body(self.coachz, 'static bool bb_plj110_sms_event(',
+                  'static int bb_plj110_sms_event_depth(')
         self.assertIn('MT indication queued slot %u cid %u channel %u depth %u '
                       'reads-waiting %u len %u', fn)
         self.assertIn('sms_event_traced < 4', fn)
@@ -41,14 +41,14 @@ class SmsAckTrace(unittest.TestCase):
                         fn.index('MT indication queued'))
 
     def test_enqueue_trace_logs_no_payload(self):
-        fn = body(self.coachz, 'static bool bb_x9_sms_event(',
-                  'static int bb_x9_sms_event_depth(')
+        fn = body(self.coachz, 'static bool bb_plj110_sms_event(',
+                  'static int bb_plj110_sms_event_depth(')
         # The only printf in the publish path is the header-coordinate trace.
         self.assertEqual(fn.count('printf('), 1)
         self.assertNotIn('%02x', fn)
 
     def test_depth_accessor_scoped_to_wms_client(self):
-        fn = body(self.coachz, 'static int bb_x9_sms_event_depth(', '#endif')
+        fn = body(self.coachz, 'static int bb_plj110_sms_event_depth(', '#endif')
         self.assertIn('c.service == 5 && c.channel < 2', fn)
         self.assertIn('return -1', fn)
 
@@ -68,7 +68,7 @@ class SmsAckTrace(unittest.TestCase):
         at = self.messages.index('host ACK still absent after 30s')
         window = self.messages[at:at + 400]
         self.assertIn('host queue depth %d', window)
-        self.assertIn('bb_x9_sms_event_depth(CBQ_PORT_BASE+in.slot)', window)
+        self.assertIn('bb_plj110_sms_event_depth(CBQ_PORT_BASE+in.slot)', window)
 
 
 if __name__ == '__main__':

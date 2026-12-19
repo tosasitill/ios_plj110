@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Host tests for the stock-mode (x9_haptic=3) event engine.
+"""Host tests for the stock-mode (plj110_haptic=3) event engine.
 
-Compiles the production header x9_haptic_stock.h (plus the shipped stock
+Compiles the production header plj110_haptic_stock.h (plus the shipped stock
 waves) into a small harness and drives synthetic PCM through it. Run with
 the repo's host-test toolchain; on this Mac that means the c++ SDK shim
 first on PATH (see AGENTS.md)."""

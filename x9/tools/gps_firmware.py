@@ -38,7 +38,7 @@ def payload(blob):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split('\n')[0])
     ap.add_argument('--src', type=Path, default=ROOT / '.local/x9/gps-fw/connsys_gnss.bin')
-    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/x9_gps_firmware.inc')
+    ap.add_argument('--out', type=Path, default=ROOT / 'x9/kernel/generated/plj110_gps_firmware.inc')
     ap.add_argument('--metadata', type=Path)
     ap.add_argument('--required', action='store_true')
     a = ap.parse_args()
@@ -55,9 +55,9 @@ def main():
             data, container_hash = payload(blob), hashlib.sha256(blob).hexdigest()
         digest = hashlib.sha256(data).digest() if data else bytes(32)
         text = ('/* Generated GNSS build-input identity; not authentication or a power/boot lease. */\n'
-                f'#define X9_GPS_FW_PRESENT {int(bool(data))}\n'
-                f'#define X9_GPS_FW_BYTES {len(data)}u\n'
-                'static const unsigned char x9_gps_fw_sha256[32] = {' +
+                f'#define PLJ110_GPS_FW_PRESENT {int(bool(data))}\n'
+                f'#define PLJ110_GPS_FW_BYTES {len(data)}u\n'
+                'static const unsigned char plj110_gps_fw_sha256[32] = {' +
                 ','.join(f'0x{v:02x}' for v in digest) + '};\n')
         if not a.out.is_file() or a.out.read_text() != text:
             a.out.parent.mkdir(parents=True, exist_ok=True)

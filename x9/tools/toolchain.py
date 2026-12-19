@@ -16,7 +16,7 @@ CFLAGS = [
 
 def command(tool):
     native = {'cc': 'clang', 'ld.lld': 'ld.lld', 'objcopy': 'llvm-objcopy', 'nm': 'llvm-nm'}
-    override = os.environ.get('X9_' + {'cc': 'CC', 'ld.lld': 'LD', 'objcopy': 'OBJCOPY', 'nm': 'NM'}[tool])
+    override = os.environ.get('PLJ110_' + {'cc': 'CC', 'ld.lld': 'LD', 'objcopy': 'OBJCOPY', 'nm': 'NM'}[tool])
     executable = override or shutil.which(native[tool])
     if executable:
         return [executable]

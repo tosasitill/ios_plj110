@@ -37,7 +37,7 @@ static NSData *readInfoPlist(struct archive *zip, struct archive_entry *entry) {
     return archive_read_data(zip, &extra, 1) == 0 ? data : nil;
 }
 
-NSString *X9IPABundleIdentifier(NSString *path, NSError **error) {
+NSString *PLJ110IPABundleIdentifier(NSString *path, NSError **error) {
     struct archive *zip = archive_read_new();
     NSString *message = @"无法读取 IPA 压缩包。";
     NSString *identifier = nil;
@@ -80,7 +80,7 @@ NSString *X9IPABundleIdentifier(NSString *path, NSError **error) {
         if (zip) archive_read_free(zip);
     }
     if (!identifier && error)
-        *error = [NSError errorWithDomain:@"X9Installer.IPA" code:1
+        *error = [NSError errorWithDomain:@"PLJ110Installer.IPA" code:1
             userInfo:@{NSLocalizedDescriptionKey: message}];
     return identifier;
 }

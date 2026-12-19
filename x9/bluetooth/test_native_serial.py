@@ -10,7 +10,7 @@ DEV = HERE.parent / "kernel/src/bsd/dev"
 
 
 def run():
-    source = (DEV / "x9_bt_serial.c").read_text()
+    source = (DEV / "plj110_bt_serial.c").read_text()
     # Keep the FIFO, wire claim/finish and cdev callbacks; mock only XNU
     # primitives. No device registration, interrupts, MMIO or system services.
     callbacks = source[source.index("#define BT_SERIAL_FIFO"):source.index("static const struct cdevsw serial_cdev")]
@@ -39,7 +39,7 @@ def run():
         section("/* connac3 FE01:", "if(n && native_tx[0]==1 && n>=3)"),
         "} while(0); return error; }",
         "static bool handoff(void) { bool have_rx=true;",
-        section("if(have_rx && x9_bt_serial_rx(", "error=x9_bt_serial_tx_claim("),
+        section("if(have_rx && plj110_bt_serial_rx(", "error=plj110_bt_serial_tx_claim("),
         "return !have_rx; }",
     )
     # Compile the production UART.SK control, queue, notification, and teardown
@@ -50,8 +50,8 @@ def run():
                     sk[sk.index("static int sk_owner_locked("):sk.index("int plj110_bt_uart_sk_register(")])
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp)
-        (out / "serial.inc").write_text("static void x9_sk_notify(bool tx);\n"
-                                      "static void x9_bt_rx_evidence(const uint8_t *,uint32_t,uint32_t);\n" + callbacks)
+        (out / "serial.inc").write_text("static void plj110_sk_notify(bool tx);\n"
+                                      "static void plj110_bt_rx_evidence(const uint8_t *,uint32_t,uint32_t);\n" + callbacks)
         (out / "sk.inc").write_text(sk_callbacks)
         (out / "parser.inc").write_text("\n".join(parser))
         exe = out / "native_serial"

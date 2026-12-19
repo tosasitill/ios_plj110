@@ -8,20 +8,20 @@ import sys
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'x9/tools'))
 from shared import payload
-from x9_boot_defaults import board_defaults  # PLJ110-RENAME: module rename is B10 (boot defaults)
+from plj110_boot_defaults import board_defaults  # PLJ110-RENAME: module rename is B10 (boot defaults)
 
 BT_STOCK = {'plj110_bt': '1', 'plj110_bt_init': '1', 'plj110_bt_fc': '1'}
 SCOPED_KEYS = {'plj110_bt_root', 'plj110_bt_settings_diag', 'plj110_bt_audio_diag'}
-# Each key below is consumed solely through sweet_x9_arg() and the token's
+# Each key below is consumed solely through plj110_arg() and the token's
 # explicit value equals its pe_serial.c board default, so dropping the token
-# changes nothing: x9pl/x9sl by the render engine, x9_wifi_power by the Wi-Fi
+# changes nothing: plj110pl/plj110sl by the render engine, plj110_wifi_power by the Wi-Fi
 # bring-up stage reader (PLJ110WifiNet.inc). Do not drop other defaults: some are
 # read directly from the raw boot command line.
-# plj110_bt* names are 4 bytes longer than x9_bt* each; the derived line
-# needs the extra default-equal drops below (all sweet_x9_arg-only readers,
+# plj110_bt* names are 4 bytes longer than plj110_bt* each; the derived line
+# needs the extra default-equal drops below (all plj110_arg-only readers,
 # verified 2026-12-19) to stay under BOOT_LINE_LENGTH.
-COMPACT = ('x9pl', 'x9sl', 'x9_wifi_power', 'x9_wifi_real', 'x9_dual_sim',
-           'x9_modem', 'x9_torch', 'x9_als', 'x9_prox', 'x9_bb')
+COMPACT = ('plj110pl', 'plj110sl', 'plj110_wifi_power', 'plj110_wifi_real', 'plj110_dual_sim',
+           'plj110_modem', 'plj110_torch', 'plj110_als', 'plj110_prox', 'plj110_bb')
 
 
 def derive(base):

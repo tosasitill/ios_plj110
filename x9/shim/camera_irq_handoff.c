@@ -1,8 +1,8 @@
 /* Read-only this-boot topology. No GIC/SMMU/IRQ/reset/MMIO operations. */
 #include "camera_fdt.h"
 #include "plog.h"
-#include "../kernel/src/bsd/dev/x9_camera_irq_layout.h"
-_Static_assert(sizeof(struct x9_camera_irq_layout)==X9_CAM_IRQ_LAYOUT_BYTES,"camera IRQ layout");
+#include "../kernel/src/bsd/dev/plj110_camera_irq_layout.h"
+_Static_assert(sizeof(struct plj110_camera_irq_layout)==PLJ110_CAM_IRQ_LAYOUT_BYTES,"camera IRQ layout");
 static uint32_t be(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static int eq(const uint8_t *p,size_t n,const char *s)
@@ -15,7 +15,7 @@ static int str(const struct camera_fdt *c,unsigned node,const char *k,const char
 {const uint8_t *p;size_t n;return get(c,node,k,&p,&n)&&eq(p,n,s);}
 static int enabled(const struct camera_fdt *c,unsigned node)
 {const uint8_t *p;size_t n;int r=fdt_collect_get(&c->c,node,"status",&p,&n);return r==FDT_PROPERTY_ABSENT||(r==FDT_PROPERTY_PRESENT&&(eq(p,n,"ok")||eq(p,n,"okay")));}
-int camera_irq_qualify(struct camera_fdt *a,struct x9_camera_irq_layout *q)
+int camera_irq_qualify(struct camera_fdt *a,struct plj110_camera_irq_layout *q)
 {
     const uint8_t *p;size_t n;uint32_t ph;
     const uint32_t required=(1u<<CN_ROOT)|(1u<<CN_SOC)|(1u<<CN_SV)|(1u<<CN_GIC);
@@ -46,12 +46,12 @@ int camera_irq_qualify(struct camera_fdt *a,struct x9_camera_irq_layout *q)
         be(p+16*i+4)!=0x3a600000+(i<5?i:i+3)*0x1000)return 0;
     if(!get(a,CN_SV,"interrupts",&p,&n)||n!=48)return 0;
     const uint32_t spi[3]={0x26d,0x273,0x279};
-    *q=(struct x9_camera_irq_layout){.version=1,.flags=X9_CAM_IRQ_LK_TOPOLOGY,
+    *q=(struct plj110_camera_irq_layout){.version=1,.flags=PLJ110_CAM_IRQ_LK_TOPOLOGY,
         .gicd_base=0x06800000,.gicd_bytes=0x40000,.outer_base=0x3a600000,
         .inner_base=0x3a608000,.bank_bytes=0x1000,.irq_cells=4};
     for(unsigned i=0;i<3;i++) {
         if(be(p+16*i)||be(p+16*i+4)!=spi[i]||be(p+16*i+8)!=4||be(p+16*i+12))return 0;
         q->intid[i]=spi[i]+32;q->trigger[i]=4;
     }
-    return x9_camera_irq_layout_valid(q)&&camera_fdt_need(a,ph,CN_GIC,CF_IRQ);
+    return plj110_camera_irq_layout_valid(q)&&camera_fdt_need(a,ph,CN_GIC,CF_IRQ);
 }

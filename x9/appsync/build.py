@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build an offline X9 AppSync runtime; never mount, stage or modify a device.
+"""Build an offline PLJ110 AppSync runtime; never mount, stage or modify a device.
 
 Produces new files only, plus a kernel hash manifest. No Apple binary changes,
 LC_LOAD_DYLIB rewriting, PAC/4KiB board patches or global vtable changes.
@@ -15,7 +15,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-PREFIX = '/private/var/x9/jailbreak/20H392'
+PREFIX = '/private/var/plj110/jailbreak/20H392'
 sys.path.insert(0, str(HERE / 'vendor'))
 import signer
 
@@ -24,7 +24,7 @@ def build(out, developer, arch='arm64', build_id='20H392'):
     out = out.resolve()
     if not any(out.is_relative_to(p.resolve()) for p in (ROOT / '.local', ROOT / 'x9/out')):
         raise ValueError('output must be in .local or x9/out')
-    prefix = f'/private/var/x9/jailbreak/{build_id}'
+    prefix = f'/private/var/plj110/jailbreak/{build_id}'
     target = f'{arch}-apple-ios16.0'
     signer_install_name = f'{prefix}/lib/{signer.LIBRARY}'
     # Never reuse a successful output, even for a failed partial build.
@@ -32,7 +32,7 @@ def build(out, developer, arch='arm64', build_id='20H392'):
     sdk = developer / 'Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
     clang = developer / 'Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'
     env = dict(os.environ, DEVELOPER_DIR=str(developer),
-               X9_APPSYNC_CACHE=str(ROOT / '.local/x9/appsync-signer'))
+               PLJ110_APPSYNC_CACHE=str(ROOT / '.local/x9/appsync-signer'))
     root = out / 'root'
     install = root / prefix.lstrip('/')
     lib, bin_dir = install / 'lib', install / 'bin'
@@ -48,19 +48,19 @@ def build(out, developer, arch='arm64', build_id='20H392'):
     dylib = lib / 'UniXNUAppSync.dylib'
     run(flags + ['-dynamiclib', HERE / 'vendor/AppSync.m', HERE / 'vendor/Signing.m',
                  '-DAS_SIGNER_PATH="' + signer_install_name + '"',
-                 '-DAS_JBCTL_PATH="' + prefix + '/bin/x9-jbctl"',
+                 '-DAS_JBCTL_PATH="' + prefix + '/bin/plj110-jbctl"',
                  '-install_name', prefix + '/lib/UniXNUAppSync.dylib', '-o', dylib])
     # Full in-process recursive signer; installd need not fork or execute ldid.
     run([sys.executable, '-I', HERE / 'vendor/signer.py', '--output', lib / signer.LIBRARY,
          '--target', target, '--install-name', signer_install_name,
          '--metadata', out / 'signer.json'])
-    appinst = bin_dir / 'x9-appinst'
+    appinst = bin_dir / 'plj110-appinst'
     run(flags + [HERE / 'vendor/appinst.m', '-o', appinst])
-    ctl = bin_dir / 'x9-jbctl'
+    ctl = bin_dir / 'plj110-jbctl'
     run(flags + ['-DAS_PREFIX="' + prefix + '"', HERE / 'jbctl.m', '-o', ctl])
     entitlements = out / 'appinst-entitlements.plist'
     entitlements.write_bytes(plistlib.dumps({
-        'application-identifier': 'org.x9.appinst', 'platform-application': True,
+        'application-identifier': 'org.plj110.appinst', 'platform-application': True,
         'com.apple.private.mobileinstall.allowedSPI': ['Install', 'InstallForLaunchServices'],
         'com.apple.security.exception.mach-lookup.global-name': ['com.apple.mobile.installd'],
     }))
@@ -105,7 +105,7 @@ def build(out, developer, arch='arm64', build_id='20H392'):
 
 
 def png(size):
-    """A plain app icon: rounded-free dark square with a green "X9" bar mark."""
+    """A plain app icon: rounded-free dark square with a green "PLJ110" bar mark."""
     import struct
     import zlib
     rows = []
@@ -127,17 +127,17 @@ def png(size):
 
 
 def build_installer(root, install, flags, run):
-    """/Applications/X9Installer.app: a non-containerized system app registered
-    by SpringBoard through x9-jbctl --register (see installer/main.m)."""
-    app = root / 'Applications/X9Installer.app'
+    """/Applications/PLJ110Installer.app: a non-containerized system app registered
+    by SpringBoard through plj110-jbctl --register (see installer/main.m)."""
+    app = root / 'Applications/PLJ110Installer.app'
     app.mkdir(parents=True)
     run(flags + ['-framework', 'UIKit', '-framework', 'UniformTypeIdentifiers', '-larchive',
-                 HERE / 'installer/main.m', HERE / 'installer/IPAInfo.m', '-o', app / 'X9Installer'])
+                 HERE / 'installer/main.m', HERE / 'installer/IPAInfo.m', '-o', app / 'PLJ110Installer'])
     for scale in (2, 3):
         (app / f'AppIcon60x60@{scale}x.png').write_bytes(png(60 * scale))
     info = {
-        'CFBundleIdentifier': 'org.x9.installer', 'CFBundleExecutable': 'X9Installer',
-        'CFBundleName': 'X9Installer', 'CFBundleDisplayName': 'X9 安装器',
+        'CFBundleIdentifier': 'org.plj110.installer', 'CFBundleExecutable': 'PLJ110Installer',
+        'CFBundleName': 'PLJ110Installer', 'CFBundleDisplayName': 'PLJ110 安装器',
         'CFBundlePackageType': 'APPL', 'CFBundleVersion': '2', 'CFBundleShortVersionString': '1.1',
         'CFBundleInfoDictionaryVersion': '6.0', 'CFBundleDevelopmentRegion': 'zh_CN',
         'CFBundleSupportedPlatforms': ['iPhoneOS'], 'MinimumOSVersion': '16.0', 'DTPlatformName': 'iphoneos',
@@ -155,7 +155,7 @@ def build_installer(root, install, flags, run):
     (app / 'Info.plist').write_bytes(plistlib.dumps(info, fmt=plistlib.FMT_BINARY))
     (app / 'PkgInfo').write_bytes(b'APPL????')
     ents = {
-        'application-identifier': 'org.x9.installer', 'platform-application': True,
+        'application-identifier': 'org.plj110.installer', 'platform-application': True,
         'com.apple.private.mobileinstall.allowedSPI': ['Install', 'InstallForLaunchServices',
                                                        'InstallForInstallCoordination'],
         'com.apple.security.exception.mach-lookup.global-name': ['com.apple.mobile.installd'],
@@ -164,10 +164,10 @@ def build_installer(root, install, flags, run):
     }
     share = install / 'share'
     share.mkdir(exist_ok=True)
-    (share / 'X9Installer.entitlements').write_bytes(plistlib.dumps(ents))
+    (share / 'PLJ110Installer.entitlements').write_bytes(plistlib.dumps(ents))
     run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
-         '--entitlements', share / 'X9Installer.entitlements', app])
-    (app / 'X9Installer').chmod(0o755)
+         '--entitlements', share / 'PLJ110Installer.entitlements', app])
+    (app / 'PLJ110Installer').chmod(0o755)
 
 
 def main():

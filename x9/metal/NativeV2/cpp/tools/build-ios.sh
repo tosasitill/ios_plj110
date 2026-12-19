@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 # Cross build of the NativeMetal V2 AIR -> NIR -> Mali v14 compiler library for iOS arm64.
 #
-# Produces $BUILD_DIR/libx9nm_compiler.a (device, arm64, iOS >= $IOS_MIN) for the frontend
+# Produces $BUILD_DIR/libplj110nm_compiler.a (device, arm64, iOS >= $IOS_MIN) for the frontend
 # (x9/metal/NativeV2/objc).  The host tests and tools are not built: they link on Linux only.
 #
 # This script cannot run on the Linux build server.  It is meant for the Mac (xcrun, iPhoneOS SDK).
@@ -94,7 +94,7 @@ case " $archs " in
 esac
 
 driver="xcrun --sdk iphoneos clang"
-if [ "${PLJ_CCACHE:-0}" = 1 ] && command -v ccache >/dev/null; then
+if [ "${PLJ110_CCACHE:-0}" = 1 ] && command -v ccache >/dev/null; then
     driver="ccache $(xcrun --sdk iphoneos --find clang)"
     export SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
 fi
@@ -114,7 +114,7 @@ ios_inc="-isystem $MESA_SRC/include -isystem $MESA_SRC/src -isystem $MESA_BUILD_
  -isystem $MESA_BUILD_IOS/src/panfrost/compiler/bifrost -isystem $MESA_SRC/src/panfrost/compiler/bifrost/valhall \
  -isystem $MESA_BUILD_IOS/src/panfrost/compiler/bifrost/valhall -isystem $MESA_SRC/src/panfrost/model"
 
-echo "build-ios.sh: building $BUILD_DIR/libx9nm_compiler.a for iOS $ARCH (min $IOS_MIN)"
+echo "build-ios.sh: building $BUILD_DIR/libplj110nm_compiler.a for iOS $ARCH (min $IOS_MIN)"
 # Only the static library: the tests and tools (Makefile 'all') link with GNU ld flags.
 # Command-line make variables override the Makefile's Linux defaults.
 "$MAKE" -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" \
@@ -126,9 +126,9 @@ echo "build-ios.sh: building $BUILD_DIR/libx9nm_compiler.a for iOS $ARCH (min $I
     OPT="$OPT" \
     MESA_DEFS="$ios_defs" \
     MESA_INC="$ios_inc" \
-    "$BUILD_DIR/libx9nm_compiler.a"
+    "$BUILD_DIR/libplj110nm_compiler.a"
 
-lib="$BUILD_DIR/libx9nm_compiler.a"
+lib="$BUILD_DIR/libplj110nm_compiler.a"
 [ -s "$lib" ] || { echo "build-ios.sh: $lib was not produced" >&2; exit 1; }
 echo "build-ios.sh: lipo -archs $lib: $(xcrun --sdk iphoneos lipo -archs "$lib" 2>/dev/null || echo unknown)"
 echo "build-ios.sh: ok $lib ($(wc -c < "$lib") bytes)"

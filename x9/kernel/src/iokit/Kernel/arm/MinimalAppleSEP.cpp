@@ -4,8 +4,8 @@
  * IOKit driver for UniXNU platforms (0.2.0-hardened).
  *
  * SAFETY & HARDENING:
- *   - X9 SWEET adaptation (from TongHuaQWQ/MinimalAppleSEP 0.2.0-hardened):
- *     default mode 3 on X9, boot-arg `sep=0|1|2|3` overrides.
+ *   - PLJ110 PLJ110 adaptation (from TongHuaQWQ/MinimalAppleSEP 0.2.0-hardened):
+ *     default mode 3 on PLJ110, boot-arg `sep=0|1|2|3` overrides.
  *   - Does NOT register a conflicting `AppleKeyStore` IOService; integrates
  *     with UniXNU's existing `AppleKeyStore` (`aks=1`, NativeKeyStoreEvents.cpp)
  *     via in-kernel C hooks (`minimal_sep_verify_passcode_kernel` /
@@ -17,7 +17,7 @@
  */
 #include <pexpert/arm64/board_config.h>
 
-#if defined(SWEET)
+#if defined(PLJ110)
 #include <IOKit/IOLib.h>
 #include <IOKit/IOLocks.h>
 #include <IOKit/IOPlatformExpert.h>
@@ -678,13 +678,13 @@ extern "C" void minimal_applesep_start(unsigned mode) {
     }
 }
 
-extern "C" int sweet_early_is_x9(void);
+extern "C" int plj110_early_is(void);
 
 extern "C" void minimal_applesep_probe(void) {
     if (minimal_applesep_stats[0] != 0) {
         return;
     }
-    unsigned mode = sweet_early_is_x9() ? 3u : 0u;
+    unsigned mode = plj110_early_is() ? 3u : 0u;
     (void)PE_parse_boot_argn("sep", &mode, sizeof(mode));
     minimal_applesep_stats[1] = static_cast<int32_t>(mode);
     if (mode == 0u) {
@@ -693,4 +693,4 @@ extern "C" void minimal_applesep_probe(void) {
     minimal_applesep_start(mode);
 }
 
-#endif /* defined(SWEET) */
+#endif /* defined(PLJ110) */

@@ -40,8 +40,8 @@ uint32_t fixture_pmsg_start(void) { return pmsg[1]; }
 '''
         (cls.directory / 'mock-journal.c').write_text(mock)
         subprocess.run([shutil.which('clang'), '-std=gnu11', '-O2', '-shared', '-fPIC',
-                        '-Wall', '-Wextra', '-Werror', '-DSWEET_X9_DIAG_PMSG=1',
-                        '-I', str(cls.include), str(cls.directory / 'sweet_early_host.c'),
+                        '-Wall', '-Wextra', '-Werror', '-DPLJ110_DIAG_PMSG=1',
+                        '-I', str(cls.include), str(cls.directory / 'plj110_early_host.c'),
                         str(cls.directory / 'mock-journal.c'), '-o', str(cls.library)],
                        check=True, cwd=ROOT)
 
@@ -62,20 +62,20 @@ uint32_t fixture_pmsg_start(void) { return pmsg[1]; }
         lib.fixture_pmsg(32, 0)
         lib.fixture_start()
         self.assertEqual(self.read(lib)[:32], b'S' * 31 + b'\n')
-        lib.sweet_early_disable()
-        lib.sweet_bootstrap_mark(b'bsd_init')
+        lib.plj110_early_disable()
+        lib.plj110_bootstrap_mark(b'bsd_init')
         result = analyze([('fixture', self.read(lib))])
         self.assertFalse(result['rejected'])
         stages = [s['stage'] for s in result['samples']]
         self.assertEqual(stages, [21] * 5 + [80] * 5)
         late = result['samples'][-1]
-        self.assertTrue(late['early_disabled'] and late['console_mapped'] and late['board_x9'])
+        self.assertTrue(late['early_disabled'] and late['console_mapped'] and late['board_plj110'])
 
     def test_invalid_header_is_not_erased_or_adopted(self):
         lib = self.journal_fixture()
         lib.fixture_pmsg(32, 1)
         lib.fixture_start()
-        lib.sweet_bootstrap_mark(b'bsd_init')
+        lib.plj110_bootstrap_mark(b'bsd_init')
         self.assertEqual(lib.fixture_pmsg_size(), 32)
         self.assertEqual(self.read(lib), b'S' * 31 + b'\n')
 
@@ -85,7 +85,7 @@ uint32_t fixture_pmsg_start(void) { return pmsg[1]; }
         lib.fixture_pmsg(size, 0)
         lib.fixture_start()
         self.assertEqual(lib.fixture_pmsg_size(), size)
-        lib.sweet_bootstrap_mark(b'bsd_init')
+        lib.plj110_bootstrap_mark(b'bsd_init')
         self.assertEqual(lib.fixture_pmsg_size(), size)
 
     def test_budget_exhaustion_does_not_wrap_the_larger_pmsg_ring(self):
@@ -98,7 +98,7 @@ uint32_t fixture_pmsg_start(void) { return pmsg[1]; }
         records = analyze([('tail', self.read(lib)[-75:])])['samples']
         self.assertEqual([r['stage'] for r in records], [21, 21, 21])
 
-    def test_non_x9_never_maps_or_writes_the_pmsg_zone(self):
+    def test_non_plj110_never_maps_or_writes_the_pmsg_zone(self):
         lib = self.journal_fixture(compatible=b'other,board\0')
         lib.fixture_pmsg(32, 0)
         lib.fixture_start()
@@ -114,7 +114,7 @@ uint32_t fixture_pmsg_start(void) { return pmsg[1]; }
         self.assertEqual(self.read(lib), b'S' * 31 + b'\n')
 
     def test_crc_rejects_every_single_bit_change_to_a_complete_record(self):
-        prefix = b'x9m:80:00000007'
+        prefix = b'plj110m:80:00000007'
         line = prefix + b':' + f'{binascii.crc32(prefix):08x}'.encode()
         self.assertEqual(len(analyze([('clean', line)])['samples']), 1)
         for index in range(len(line)):

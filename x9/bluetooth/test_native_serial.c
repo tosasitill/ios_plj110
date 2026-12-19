@@ -8,7 +8,7 @@
 #include <sys/param.h>
 #include <sys/ttycom.h>
 #include <termios.h>
-#include "x9_bt_serial.h"
+#include "plj110_bt_serial.h"
 #ifdef NDEBUG
 #error Assertions required
 #endif
@@ -69,9 +69,9 @@ static int raw_write(void *,const uint8_t *,size_t,size_t *);
 // Treat the timeout diagnostics as counters. Never map or touch a UART.
 static unsigned stall_probes,observations;
 #define rd(base,off) 0u
-#define x9_bt_hardware_snapshot(tag) ((void)0)
-#define x9_bt_hardware_host_awake_set(on) (*(on)=true,0)
-#define x9_bt_hardware_bt_awake() 1
+#define plj110_bt_hardware_snapshot(tag) ((void)0)
+#define plj110_bt_hardware_host_awake_set(on) (*(on)=true,0)
+#define plj110_bt_hardware_bt_awake() 1
 #define drain(ctx,ms) 0
 static int exchange(void *ctx,const uint8_t *p,size_t n,uint8_t *reply,size_t *len,uint32_t ms)
 {
@@ -86,17 +86,17 @@ static void stall_collect(const char *what,const uint8_t *p,size_t n,uint32_t ms
 }
 // Inject only the WMT executor's result; run the production FE01 handler
 // and subsequent serial handoff/claim against the in-memory native FIFO.
-#include "x9_bt_download.h"
-static struct { struct x9_bt_download_ops io; } ops;
+#include "plj110_bt_download.h"
+static struct { struct plj110_bt_download_ops io; } ops;
 static bool stall_outstanding,stall_probed;
 static int dynamic_error;
 static unsigned dynamic_calls;
-int x9_bt_download_dynamic(const struct x9_bt_download_ops *io,unsigned bin,
-                           struct x9_bt_download_result *r)
+int plj110_bt_download_dynamic(const struct plj110_bt_download_ops *io,unsigned bin,
+                           struct plj110_bt_download_result *r)
 {
     assert(io==&ops.io && bin==2);
     ++dynamic_calls;
-    *r=(struct x9_bt_download_result){.selected=1,.bytes=1978};
+    *r=(struct plj110_bt_download_result){.selected=1,.bytes=1978};
     if(!dynamic_error) r->downloaded=1;
     return dynamic_error;
 }
@@ -108,9 +108,9 @@ static uint8_t cmd[]={1,3,12,0}, evt[]={4,14,4,1,3,12,0};
 static int ctrl(u_long op,void *data) { return serial_ioctl(0,op,data,0,&client); }
 static void open_ready(void)
 {
-    x9_bt_serial_result(0,24000000);
+    plj110_bt_serial_result(0,24000000);
     assert(!serial_open(0,0,0,&client));
-    assert(x9_bt_serial_active());
+    assert(plj110_bt_serial_active());
 }
 static void close_session(void) { assert(!serial_close(0,0,0,&client)); }
 static int fault_after=-1;
@@ -200,7 +200,7 @@ static void read_event(void)
 static uint32_t claim_cmd(void)
 {
     uint8_t out[16]; uint32_t n,gen;
-    assert(!x9_bt_serial_tx_claim(out,sizeof(out),&n,&gen));
+    assert(!plj110_bt_serial_tx_claim(out,sizeof(out),&n,&gen));
     assert(n==sizeof(cmd) && !memcmp(out,cmd,sizeof(cmd)));
     return gen;
 }
@@ -217,8 +217,8 @@ static int wait_io(void *chan,bool *m,const char *why)
     lck_mtx_unlock(m);
     switch(action) {
     case RX_TRAFFIC: deliver_event(); break;
-    case FINISH: x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0); break;
-    case FAIL: x9_bt_serial_result(EIO,0); break;
+    case FINISH: plj110_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0); break;
+    case FAIL: plj110_bt_serial_result(EIO,0); break;
     case REPLACE: close_session(); open_ready(); break;
     case INTERRUPT: assert(!ctrl(_IO('X',1),NULL)); break;
     }
@@ -233,8 +233,8 @@ static int wait_on(void *chan,bool *m,const char *why,uint64_t deadline)
     lck_mtx_unlock(m);
     switch(action) {
     case RX_TRAFFIC: deliver_event(); break; // Unrelated RX also wakes TX.
-    case FINISH: x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0); break;
-    case FAIL: x9_bt_serial_tx_finish(0,claim_cmd(),EIO); break;
+    case FINISH: plj110_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0); break;
+    case FAIL: plj110_bt_serial_tx_finish(0,claim_cmd(),EIO); break;
     case REPLACE:
         // Exercise the driver's generation invariant, not an ordinary BSD close.
         close_session(); open_ready(); break;
@@ -301,7 +301,7 @@ static void revoke_during_copy(bool read)
     assert(!read);
     close_session();
     assert(serial_open(0,0,0,&client)==EBUSY);
-    assert(x9_bt_serial_power_begin(true)==EBUSY);
+    assert(plj110_bt_serial_power_begin(true)==EBUSY);
 }
 static bool check_copy_lifetime(void)
 {
@@ -330,15 +330,15 @@ static bool check_copy_lifetime(void)
     assert(!serial_write(0,&w,IO_NDELAY) && w.len==2 && serial.tlen==2);
     uint8_t tx[1024]={2,1,0,0xfb,3}; // H4 header + 1019-byte ACL body
     uint8_t packet[sizeof(tx)]; uint32_t n,gen;
-    assert(!x9_bt_serial_tx_claim(packet,sizeof(packet),&n,&gen) && !n);
+    assert(!plj110_bt_serial_tx_claim(packet,sizeof(packet),&n,&gen) && !n);
     assert(!serial_write(0,&w,IO_NDELAY) && !w.len);
-    x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
+    plj110_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
     w=(struct uio){tx,sizeof(tx),false}; fault_after=512;
     assert(!serial_write(0,&w,IO_NDELAY) && w.len==512 && serial.tlen==512);
     assert(!serial_write(0,&w,IO_NDELAY) && !w.len);
-    assert(!x9_bt_serial_tx_claim(packet,sizeof(packet),&n,&gen));
+    assert(!plj110_bt_serial_tx_claim(packet,sizeof(packet),&n,&gen));
     assert(n==sizeof(tx) && !memcmp(packet,tx,n));
-    x9_bt_serial_tx_finish(n,gen,0);
+    plj110_bt_serial_tx_finish(n,gen,0);
     copy_hook=revoke_during_copy;
     w=(struct uio){cmd,sizeof(cmd),false};
     assert(serial_write(0,&w,IO_NDELAY)==ENXIO && !serial.tlen);
@@ -378,7 +378,7 @@ static void check_waiting_read(void)
     assert(serial_select(0,FREAD,NULL,&client));
     deliver_event(); assert(!serial.rlen);
     enqueue(sizeof(cmd)); // Read cancellation must not cancel TX.
-    x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
+    plj110_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
     close_session(); open_ready();
     plan(FAIL);
     assert(serial_read(0,&r,0)==EIO && r.len==sizeof(out));
@@ -392,7 +392,7 @@ static void check_prelude(enum response kind,unsigned step,int expected)
     struct uio w={query,sizeof(query),false};
     assert(!serial_write(0,&w,0));
     uint32_t n,gen;
-    assert(!x9_bt_serial_tx_claim(data,sizeof(data),&n,&gen) && n==sizeof(query));
+    assert(!plj110_bt_serial_tx_claim(data,sizeof(data),&n,&gen) && n==sizeof(query));
     bool held=true;
     receive_event();
     response=kind; at_step=step; exchanges=0;
@@ -410,7 +410,7 @@ static void check_prelude(enum response kind,unsigned step,int expected)
         assert(!serial.tx_claimed && !serial.tlen && ctrl(TIOCDRAIN,NULL)==expected);
     } else {
         assert(serial.tx_claimed && serial.tlen==sizeof(query));
-        x9_bt_serial_tx_finish(n,gen,0);
+        plj110_bt_serial_tx_finish(n,gen,0);
         assert(!ctrl(TIOCDRAIN,NULL));
     }
     assert(!rx.len); pending_count=0; close_session();
@@ -432,11 +432,11 @@ static void check_dynamic_fw(void)
         if(error) {
             // No new native TX may be claimed after an incomplete WMT transfer.
             assert(!serial.tx_claimed && serial.tlen==sizeof(cmd));
-            x9_bt_serial_result(error,24000000);
+            plj110_bt_serial_result(error,24000000);
             assert(!serial.tlen && ctrl(TIOCDRAIN,NULL)==error);
         } else {
             assert(!stall_outstanding && !stall_probed && serial.tx_claimed);
-            x9_bt_serial_tx_finish(sizeof(cmd),serial.generation,0);
+            plj110_bt_serial_tx_finish(sizeof(cmd),serial.generation,0);
             assert(!serial.tlen);
         }
         close_session();
@@ -451,10 +451,10 @@ static void check_diagnostics(void)
     stall_generation=claim_cmd(); stall_opcode=0x0c03;
     deliver_event();
     assert(!first_tx && !first_rx);
-    x9_bt_serial_tx_finish(sizeof(cmd),stall_generation,0);
+    plj110_bt_serial_tx_finish(sizeof(cmd),stall_generation,0);
     read_event(); assert(first_tx==1 && first_rx==1);
     enqueue(sizeof(cmd));
-    x9_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
+    plj110_bt_serial_tx_finish(sizeof(cmd),claim_cmd(),0);
     deliver_event(); read_event();
     assert(first_tx==1 && first_rx==1);
     unsigned writes=exchanges;
@@ -463,7 +463,7 @@ static void check_diagnostics(void)
     assert(!ctrl(_IO('X',1),NULL));
     stall_probe(); close_session(); open_ready(); stall_probe();
     assert(stall_probes==1 && observations==3 && exchanges==writes);
-    enqueue(sizeof(cmd)); x9_bt_serial_tx_finish(0,claim_cmd(),EIO);
+    enqueue(sizeof(cmd)); plj110_bt_serial_tx_finish(0,claim_cmd(),EIO);
     assert(first_tx==1 && first_rx==1);
     close_session();
 
@@ -497,7 +497,7 @@ int main(void)
     plan(INTERRUPT);
     assert(ctrl(TIOCDRAIN,NULL)==EINTR && waits==1);
     plan(REPLACE);
-    assert(ctrl(TIOCDRAIN,NULL)==ENXIO && waits==1 && x9_bt_serial_active());
+    assert(ctrl(TIOCDRAIN,NULL)==ENXIO && waits==1 && plj110_bt_serial_active());
     enqueue(sizeof(cmd));
     deliver_event();
     int both=FREAD|FWRITE;
@@ -516,7 +516,7 @@ int main(void)
     assert(!ctrl(TIOCSETA,&line) && serial.tlen==sizeof(cmd) && serial.line.cc[16]==9);
     plan(FAIL);
     assert(ctrl(TIOCDRAIN,NULL)==EIO && waits==1 && !serial.tlen);
-    assert(ctrl(TIOCDRAIN,NULL)==EIO && !x9_bt_serial_active());
+    assert(ctrl(TIOCDRAIN,NULL)==EIO && !plj110_bt_serial_active());
     close_session();
     if(!check_rx_lifetime()) return 1;
     if(!check_copy_lifetime()) return 1;

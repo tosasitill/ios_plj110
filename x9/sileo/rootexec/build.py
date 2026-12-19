@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Build x9-rootexec + giveMeRoot for <arch>-apple-ios16.0
+"""Build plj110-rootexec + giveMeRoot for <arch>-apple-ios16.0
 (default arm64; iOS 27 built-in: --arch arm64e).
 
-x9-rootexec's caller table comes from callers.json (the Sileo app; its
+plj110-rootexec's caller table comes from callers.json (the Sileo app; its
 hash stays unpinned/null until the Sileo packaging step supplies the real
 one -- fail closed until then). giveMeRoot is an unprivileged translator.
 Also compiles and runs the host policy unit tests. Never touches a device.
@@ -50,23 +50,23 @@ def main():
             '{ "%s", %s }' % (e['path'],
                               '"%s"' % e['sha256'] if e['sha256'] else 'NULL')
             for e in entries)
-        return f'static const x9_caller_entry {name}[] = {{\n    {rows}\n}};\n'
+        return f'static const plj110_caller_entry {name}[] = {{\n    {rows}\n}};\n'
 
     gen = out / 'rootexec_callers.h'
-    gen.write_text(table('X9_ROOTEXEC_CALLERS', callers['rootexec_callers']))
+    gen.write_text(table('PLJ110_ROOTEXEC_CALLERS', callers['rootexec_callers']))
     run(cross + [HERE / 'giveMeRoot.c', '-o', out / 'giveMeRoot'])
     run(['codesign', '-s', '-', '-f', out / 'giveMeRoot'])
-    run(cross + [HERE / 'x9-rootexec.c', '-I', out, '-o', out / 'x9-rootexec'])
-    run(['codesign', '-s', '-', '-f', out / 'x9-rootexec'])
+    run(cross + [HERE / 'plj110-rootexec.c', '-I', out, '-o', out / 'plj110-rootexec'])
+    run(['codesign', '-s', '-', '-f', out / 'plj110-rootexec'])
 
     files = {}
-    for name, mode in (('giveMeRoot', '0755'), ('x9-rootexec', '4755')):
+    for name, mode in (('giveMeRoot', '0755'), ('plj110-rootexec', '4755')):
         data = (out / name).read_bytes()
         files[('/var/storm/Applications/Sileo.app/' + name) if name == 'giveMeRoot' else ('/usr/bin/' + name)] = {
             'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
             'mode': mode}
     manifest = {'target': TARGET, 'files': files,
-                'notes': ['x9-rootexec must be installed mode 4755 root:wheel; '
+                'notes': ['plj110-rootexec must be installed mode 4755 root:wheel; '
                           'whether the setuid bit is effective on the root '
                           'volume is on-device discriminator 3 (README).',
                           'Sileo app caller is unpinned until the Sileo '

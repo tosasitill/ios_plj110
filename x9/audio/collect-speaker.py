@@ -26,7 +26,7 @@ def su_line(command):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('--serial', default=os.environ.get('X9_SERIAL'))
+    ap.add_argument('--serial', default=os.environ.get('PLJ110_SERIAL'))
     ap.add_argument('--card', type=int, default=0, choices=range(8))
     ap.add_argument('--out', type=Path, required=True,
                     help='new directory inside repository .local; raw data must not enter git')

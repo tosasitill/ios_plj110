@@ -5,9 +5,9 @@
 /* Owned solely by the serial status timer. This keeps failed notices off
  * the real-time path. Never cache a readiness value: the recipient queries
  * the current property, even if an older edge is still outstanding. */
-typedef struct { unsigned pending, remaining; } X9SpeakerNotices;
+typedef struct { unsigned pending, remaining; } PLJ110SpeakerNotices;
 
-static inline void x9_speaker_notify(X9SpeakerNotices *notices, AudioServerPlugInHostRef host,
+static inline void plj110_speaker_notify(PLJ110SpeakerNotices *notices, AudioServerPlugInHostRef host,
                                      bool changed, AudioObjectID pluginID, AudioObjectID deviceID,
                                      AudioObjectID streamID)
 {

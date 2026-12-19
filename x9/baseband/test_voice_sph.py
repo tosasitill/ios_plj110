@@ -11,7 +11,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-HEADER = ROOT / 'x9/kernel/src/bsd/dev/x9_voice_sph.h'
+HEADER = ROOT / 'x9/kernel/src/bsd/dev/plj110_voice_sph.h'
 
 
 class VoiceSph(unittest.TestCase):
@@ -22,10 +22,10 @@ class VoiceSph(unittest.TestCase):
 #include <cstring>
 #include "@HEADER@"
 int main() {
- uint8_t body[X9_VOICE_SPH_SIZE];
+ uint8_t body[PLJ110_VOICE_SPH_SIZE];
  /* This phone's factory MO call: the pinned fields land at their
   * offsets and every unpinned byte stays zero. */
- x9_voice_sph_build(&X9_VOICE_SPH_PLJ110_MO, body);
+ plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO, body);
  assert(body[0x00] == 0 && body[0x01] == 0 && body[0x02] == 3);
  assert(body[0x03] == 3);            /* enh config from DT via usip */
  assert(body[0x05] == 2);            /* SmartPA branch byte */
@@ -33,30 +33,30 @@ int main() {
  assert(body[0x34] == 3);            /* debug info[0] */
  assert(body[0x54] == 2);            /* smartPA config 1 + dual */
  assert(body[0x55] == 0);            /* hwif from DT via usip */
- for (unsigned i = 0; i < X9_VOICE_SPH_SIZE; i++) {
+ for (unsigned i = 0; i < PLJ110_VOICE_SPH_SIZE; i++) {
   if (i==0x02||i==0x03||i==0x05||i==0x1c||i==0x34||i==0x54) continue;
   assert(body[i] == 0);
  }
  /* MD consumption mirror for this phone (hwif 0 branch):
   * state+54 = (3 << 1) & 2 = 2, state+55 = 0, state+56 = 0. */
- uint8_t st[3]; x9_voice_sph_md_state(body, st);
+ uint8_t st[3]; plj110_voice_sph_md_state(body, st);
  assert(st[0] == 2 && st[1] == 0 && st[2] == 0);
  /* hwif nonzero branch: state+54 = 2, state+56 = ((cfg>>3)&3)+1. */
- struct x9_voice_sph_inputs in = X9_VOICE_SPH_PLJ110_MO;
+ struct plj110_voice_sph_inputs in = PLJ110_VOICE_SPH_PLJ110_MO;
  in.hwif = 1; in.enh_config = 0x1b;   /* (0x1b>>3)&3 = 3 -> +56 = 4 */
- x9_voice_sph_build(&in, body);
+ plj110_voice_sph_build(&in, body);
  assert(body[0x03] == 0x1b && body[0x55] == 1);
- x9_voice_sph_md_state(body, st);
+ plj110_voice_sph_md_state(body, st);
  assert(st[0] == 2 && st[1] == 1 && st[2] == 4);
  /* Gating: ADSP path inactive forces both dynamic fields to 0,
   * exactly as configSpeechInfo skips the getters. */
- in = X9_VOICE_SPH_PLJ110_MO; in.adsp_active = 0;
- x9_voice_sph_build(&in, body);
+ in = PLJ110_VOICE_SPH_PLJ110_MO; in.adsp_active = 0;
+ plj110_voice_sph_build(&in, body);
  assert(body[0x03] == 0 && body[0x55] == 0);
  assert(body[0x02] == 3 && body[0x54] == 2);   /* others unaffected */
  /* Wrapper: pinned fields only. */
- uint8_t wrap[X9_VOICE_SPH_WRAP_SIZE];
- x9_voice_sph_wrap(wrap, body);
+ uint8_t wrap[PLJ110_VOICE_SPH_WRAP_SIZE];
+ plj110_voice_sph_wrap(wrap, body);
  assert(wrap[0] == 1);
  assert(wrap[2] == 0x20 && wrap[3] == 0x2f);          /* 0x2f20 LE */
  assert(wrap[0x0c] == 25 && wrap[0x0d] == 0);         /* type 25 */

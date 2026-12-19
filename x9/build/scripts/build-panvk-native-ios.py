@@ -8,8 +8,8 @@ from pathlib import Path as _Path
 _local = _Path(__file__).resolve().parents[1] / 'local.json'
 _cfg = _json.loads(_local.read_text()) if _local.is_file() else {}
 DEV = _os.environ.get('DEVELOPER_DIR') or _cfg.get('developer_dir') or '/Applications/Xcode.app/Contents/Developer'
-BREW = _os.environ.get('X9_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
-w=Path(__file__).resolve().parents[3] / '.local/x9/work/x9-metal-render'
+BREW = _os.environ.get('PLJ110_HOMEBREW') or _cfg.get('homebrew') or '/opt/homebrew'
+w=Path(__file__).resolve().parents[3] / '.local/x9/work/plj110-metal-render'
 subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('apply-source-patches.py')),
  '--source',str(w/'mesa-render-source'),
  str(Path(__file__).resolve().parents[1]/'third_party/02-panvk-host-linear-images.patch'),
@@ -26,7 +26,7 @@ subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('apply-source-p
  str(Path(__file__).resolve().parents[1]/'third_party/13-panvk-pad-guard.patch'),
  str(Path(__file__).resolve().parents[1]/'third_party/14-panvk-bo-pool-trim.patch')],check=True)
 # PanVK core must not reach XNU, IOKit, display or XNU VM headers directly;
-# only the X9 integration sources may name the native transport.
+# only the PLJ110 integration sources may name the native transport.
 subprocess.run([sys.executable,'-I',str(Path(__file__).with_name('check-native-boundary.py')),'--panvk'],check=True)
 # Native tiler has no dynamic OOM growth: freeze an honest fixed capacity
 # before configuring or compiling Mesa.
@@ -34,7 +34,7 @@ subprocess.run(['python3',str(w/'prepare-panvk-native-budget.py')],check=True)
 sdk=DEV+'/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk'
 toolchain=DEV+'/Toolchains/XcodeDefault.xctoolchain/usr/bin/'
 rustc=subprocess.check_output([BREW+'/bin/rustup','which','--toolchain','1.98.0','rustc'],text=True).strip()
-flags=['-target','arm64-apple-ios16.0','-isysroot',sdk,'-DX9_NATIVE_KMOD=1','-I'+str(w.parents[1]/'MaliMetal/X9/General/panvk')]
+flags=['-target','arm64-apple-ios16.0','-isysroot',sdk,'-DPLJ110_NATIVE_KMOD=1','-I'+str(w.parents[1]/'MaliMetal/PLJ110/General/panvk')]
 # rustc links iOS objects through clang without -isysroot; clang then falls back to
 # whatever default SDK it finds (a newer CommandLineTools macOS SDK breaks Xcode's ld).
 cross=w/'panvk-native-ios.cross'

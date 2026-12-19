@@ -156,12 +156,12 @@ class InventoryTest(unittest.TestCase):
             earlier_progress_then_install_failure=0))
 
     def test_exec_and_marker_do_not_imply_migration_success(self):
-        r = usb_evidence(['[ 1.234] X9 Setup: 24A446 preferences before SystemOS errno=0',
-                          '[ 1.3] X9 Setup: 24A446 preferences before SystemOS errno=10',
-                          '[ 2.2] X9 exec: pid=2 ppid=1 com.apple.datamigrator',
-                          '[ 2.3] X9 exec: pid=3 ppid=1 installcoordinationd',
-                          '[ 2.5] X9 exec: pid=4 ppid=1 installd',
-                          '[ 2.6] X9 exec: pid=5 ppid=1 installd-other'])
+        r = usb_evidence(['[ 1.234] PLJ110 Setup: 24A446 preferences before SystemOS errno=0',
+                          '[ 1.3] PLJ110 Setup: 24A446 preferences before SystemOS errno=10',
+                          '[ 2.2] PLJ110 exec: pid=2 ppid=1 com.apple.datamigrator',
+                          '[ 2.3] PLJ110 exec: pid=3 ppid=1 installcoordinationd',
+                          '[ 2.5] PLJ110 exec: pid=4 ppid=1 installd',
+                          '[ 2.6] PLJ110 exec: pid=5 ppid=1 installd-other'])
         self.assertEqual(r, dict(setup_preferences_returned_zero=1, datamigrator_exec=1,
                                  installcoordinationd_exec=1, installd_exec=1))
 
@@ -172,7 +172,7 @@ class InventoryTest(unittest.TestCase):
                           '[2] ... mount-complete volume Rave24A446.D93SystemCryptex, requested by: test',
                           missing, missing.replace('/App/', '/OS/'),
                           missing.replace('webinspectord', 'other'),
-                          'X9 lookup: lsd errno=2 /var/containers/private-sentinel'])
+                          'PLJ110 lookup: lsd errno=2 /var/containers/private-sentinel'])
         self.assertEqual(r, dict(os_mount_completed=1, system_cryptex_mount_completed=1,
                                  app_cryptex_missing_webinspectord=1))
         self.assertEqual(usb_evidence([]), {})

@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
  * MinimalAppleACM.cpp — Minimal software AppleCredentialManager IOKit driver
- * for X9 SWEET XNU (ARM64 without Apple SEP hardware), adapted from
+ * for PLJ110 PLJ110 XNU (ARM64 without Apple SEP hardware), adapted from
  * TongHuaQWQ/MinimalAppleACM.
  *
  * SAFETY:
@@ -9,14 +9,14 @@
  *       0: disabled (no service attached/registered)
  *       1: isolated node name "MinimalAppleACM"
  *       2: audit-only "AppleCredentialManager" (all commands Fail-Closed)
- *       3: minimal protocol "AppleCredentialManager" (X9 default when omitted)
+ *       3: minimal protocol "AppleCredentialManager" (PLJ110 default when omitted)
  *   - Fail-closed: never blindly approves unverified security commands.
  *   - XNU 8796 descriptor ABI: writes structureOutputDescriptorSize on OOL
  *     output descriptors and propagates prepare/write/complete errors.
  */
 #include <pexpert/arm64/board_config.h>
 
-#if defined(SWEET)
+#if defined(PLJ110)
 
 #include <IOKit/IOKitKeys.h>
 #include <IOKit/IOLib.h>
@@ -36,7 +36,7 @@
 #include "MinimalAppleACMAbi.h"
 #include "MinimalAppleACMRegistry.h"
 
-extern "C" int sweet_early_is_x9(void);
+extern "C" int plj110_early_is(void);
 
 extern "C" {
 volatile int32_t minimal_appleacm_stats[8] = {0};
@@ -116,7 +116,7 @@ bool AppleCredentialManager::start(IOService *provider) {
 
     setProperty(kIOUserClientClassKey, "AppleCredentialManagerUserClient");
     setProperty("MinimalACMMode", fMode, 32);
-    setProperty("MinimalACMVersion", "0.9.1-hardened-x9");
+    setProperty("MinimalACMVersion", "0.9.1-hardened-plj110");
     setProperty("MinimalACMAudit", "");
     setProperty("MinimalACMStats", "cmds=0 unique=0 ctx=0 clients=0 dbl=0 loglvl=0");
 
@@ -453,7 +453,7 @@ extern "C" void minimal_appleacm_probe(void) {
     if (minimal_appleacm_stats[0] != 0) {
         return;
     }
-    unsigned mode = sweet_early_is_x9() ? 3u : 0u;
+    unsigned mode = plj110_early_is() ? 3u : 0u;
     (void)PE_parse_boot_argn("acm", &mode, sizeof(mode));
     minimal_appleacm_stats[1] = (int32_t)mode;
     if (mode == 0u) {
@@ -464,4 +464,4 @@ extern "C" void minimal_appleacm_probe(void) {
     minimal_applesep_probe();
 }
 
-#endif /* defined(SWEET) */
+#endif /* defined(PLJ110) */

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Decode buffered X9 ALS LIST mailbox evidence; no device access.
+"""Decode buffered PLJ110 ALS LIST mailbox evidence; no device access.
 
 Usage: python3 x9/tools/decode_scp_list.py ~/N.txt > x9/out/list-N.jsonl
 Raw words are the driver's LE32 rendering of the 28-byte sensor_comm_notify.
@@ -14,7 +14,7 @@ import struct
 
 
 RAW = re.compile(
-    r"X9 ALS LIST: (OUT31|IN32\[\d+\]|IN32 pending).*?raw="
+    r"PLJ110 ALS LIST: (OUT31|IN32\[\d+\]|IN32 pending).*?raw="
     r"((?:[0-9a-fA-F]{8}\s+){6}[0-9a-fA-F]{8})(?:\s|$)"
 )
 

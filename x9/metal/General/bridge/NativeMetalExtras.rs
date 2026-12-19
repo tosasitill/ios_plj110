@@ -322,28 +322,28 @@ pub extern "C" fn nmb_texture_io_rows(p:*const NmbTexture,height:u64)->u64 {
  guard(0,||{let t=get(p)?.obj()?;let block=metal2vulkan::metal::format::block_extent(t.pixel_format()).unwrap_or([1,1]);Ok(height.div_ceil(u64::from(block[1])))})
 }
 
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 pub struct NmbCounter(metal2vulkan_runtime::CounterSampleBuffer);
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_counter_supported(device:*const NmbDevice)->bool {guard(false,||Ok(get(device)?.0.supports_timestamp_counters()))}
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_counter_new(device:*const NmbDevice,count:usize)->*mut NmbCounter {guard(std::ptr::null_mut(),||Ok(boxed(NmbCounter(get(device)?.0.new_counter_sample_buffer(count).map_err(e("counter sample buffer"))?))))}
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_counter_release(p:*mut NmbCounter){release(p)}
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn nmb_counter_resolve(p:*const NmbCounter,start:usize,count:usize,out:*mut u64)->bool {
  guard(false,||{if count>0&&out.is_null(){return Err("null counter result".into())}let values=get(p)?.0.resolve(start,count).map_err(e("resolve counters"))?;if count>0{unsafe{std::slice::from_raw_parts_mut(out,count)}.copy_from_slice(&values)}Ok(true)})
 }
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_counter_sample(encoder:*mut NmbEncoder,p:*const NmbCounter,index:usize,barrier:bool)->bool {
  guard(false,||{let counter=&get(p)?.0;match get_mut(encoder)?{NmbEncoder::Compute(e)=>e.sample_counters_in_buffer(counter,index,barrier),NmbEncoder::Blit(e)=>e.sample_counters_in_buffer(counter,index,barrier),NmbEncoder::Render(e)=>e.sample_counters_in_buffer(counter,index,barrier)}.map_err(e("sample counter"))?;Ok(true)})
 }
-#[cfg(x9_runtime_latest)]
+#[cfg(plj110_runtime_latest)]
 #[unsafe(no_mangle)]
 pub extern "C" fn nmb_counter_gpu_resolve(encoder:*mut NmbEncoder,p:*const NmbCounter,start:usize,count:usize,destination:*const NmbBuffer,offset:u64)->bool {
  guard(false,||{let NmbEncoder::Blit(encoder)=get_mut(encoder)? else{return Err("counter resolve requires blit encoder".into())};encoder.resolve_counters(&get(p)?.0,start,count,&*get(destination)?.obj()?,offset).map_err(e("resolve counters into buffer"))?;Ok(true)})

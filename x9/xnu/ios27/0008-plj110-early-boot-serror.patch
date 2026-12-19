@@ -1,0 +1,90 @@
+--- a/osfmk/kern/startup.c
++++ b/osfmk/kern/startup.c
+@@ -224,2 +224,28 @@
+ 
++#if defined(PLJ110) && defined(__arm64__)
++/* Boot CPU only. Record the interval, never acknowledge or mask an error.
++ * Store code addresses rather than pointers to discardable startup strings. */
++unsigned int plj110_boot_pending, plj110_boot_previous;
++uintptr_t plj110_boot_arg, plj110_boot_prev_arg;
++
++static void
++plj110_boot_sample(unsigned int point, uintptr_t arg)
++{
++	if (plj110_boot_pending) {
++		return;
++	}
++	uint64_t isr;
++	__asm__ volatile("dsb sy\n\tisb\n\tmrs %0, ISR_EL1" : "=r"(isr) :: "memory");
++	if (isr & (1ULL << 8)) {
++		plj110_boot_arg = arg;
++		plj110_boot_pending = point;
++	} else {
++		plj110_boot_prev_arg = arg;
++		plj110_boot_previous = point;
++	}
++}
++#else
++#define plj110_boot_sample(point, arg) ((void)0)
++#endif
++
+ static inline void
+@@ -500,3 +526,9 @@
+ 		kernel_startup_log(cur->subsystem);
++		if (upto == STARTUP_SUB_EARLY_BOOT) {
++			plj110_boot_sample(3, (uintptr_t)cur->func);
++		}
+ 		cur->func(cur->arg);
++		if (upto == STARTUP_SUB_EARLY_BOOT) {
++			plj110_boot_sample(4, (uintptr_t)cur->func);
++		}
+ 		startup_entry_cur = ++cur;
+@@ -560,2 +592,3 @@
+ 
++	plj110_boot_sample(10, 0);
+ 	kernel_bootstrap_log("vm_mem_bootstrap");
+@@ -627,2 +660,3 @@
+ 
++	plj110_boot_sample(11, 0);
+ 	kernel_bootstrap_log("machine_init");
+@@ -735,2 +769,3 @@
+ 
++	plj110_boot_sample(12, 0);
+ 	kernel_bootstrap_thread_log("idle_thread_create");
+@@ -753,2 +788,3 @@
+ 	 */
++	plj110_boot_sample(13, 0);
+ 	kernel_bootstrap_thread_log("thread_daemon_init");
+@@ -772,2 +808,3 @@
+ 	 */
++	plj110_boot_sample(14, 0);
+ 	kernel_bootstrap_thread_log("mapping_adjust");
+@@ -826,3 +863,5 @@
+ 	kernel_bootstrap_log("PE_init_iokit");
++	plj110_boot_sample(1, 0);
+ 	PE_init_iokit();
++	plj110_boot_sample(2, 0);
+ #endif
+@@ -836,2 +875,3 @@
+ 	kernel_startup_initialize_upto(STARTUP_SUB_EARLY_BOOT);
++	plj110_boot_sample(5, 0);
+ 	kernel_bootstrap_thread_log("early_boot_ready");
+@@ -842,2 +882,3 @@
+ #endif
++	plj110_boot_sample(6, 0);
+ 	(void) spllo();         /* Allow interruptions */
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -652,5 +652,10 @@
+ #if defined(PLJ110)
+-	panic_plain("PLJ110 platform error pc=%#llx esr=%#llx\nfar=%#llx lr=%#llx\n",
++	extern unsigned int plj110_boot_pending, plj110_boot_previous;
++	extern uintptr_t plj110_boot_arg, plj110_boot_prev_arg;
++	panic_plain("PLJ110 platform error pc=%#llx esr=%#llx\nfar=%#llx lr=%#llx\n"
++	    "boot prev=%u/%#llx pending=%u/%#llx\n",
+ 	    (unsigned long long)get_saved_state_pc(state), (unsigned long long)esr,
+-	    (unsigned long long)far, (unsigned long long)get_saved_state_lr(state));
++	    (unsigned long long)far, (unsigned long long)get_saved_state_lr(state),
++	    plj110_boot_previous, (unsigned long long)plj110_boot_prev_arg,
++	    plj110_boot_pending, (unsigned long long)plj110_boot_arg);
+ #else

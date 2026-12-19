@@ -2565,44 +2565,44 @@ pmap_virtual_region(
  * need to skip those pages.
  */
 
-#include "x9_ram_ranges.h"
-static bool x9_ram_segmented;
-bool x9_ram_is_segmented(void);
-bool x9_ram_is_segmented(void) { return x9_ram_segmented; }
-static uint64_t x9_ram_live[128][2],x9_ram_live_bytes;
-static unsigned x9_ram_live_count;
-static void x9_ram_import(void) {
+#include "plj110_ram_ranges.h"
+static bool plj110_ram_segmented;
+bool plj110_ram_is_segmented(void);
+bool plj110_ram_is_segmented(void) { return plj110_ram_segmented; }
+static uint64_t plj110_ram_live[128][2],plj110_ram_live_bytes;
+static unsigned plj110_ram_live_count;
+static void plj110_ram_import(void) {
  DTEntry chosen;void const *property;unsigned size;
  if(SecureDTLookupEntry(NULL,"/chosen",&chosen)!=kSuccess ||
-    SecureDTGetProperty(chosen,"x9-ram-map",&property,&size)!=kSuccess || size!=2064)
-  panic("X9 RAM: missing live map");
+    SecureDTGetProperty(chosen,"plj110-ram-map",&property,&size)!=kSuccess || size!=2064)
+  panic("PLJ110 RAM: missing live map");
  const unsigned char *p=property;uint32_t version,count;
- memcpy(&version,p,4);memcpy(&count,p+4,4);memcpy(&x9_ram_live_bytes,p+8,8);
- if(version!=1 || !count || count>128)panic("X9 RAM: invalid live map header");
- uint64_t total=0,last=X9_RAM_LO;
+ memcpy(&version,p,4);memcpy(&count,p+4,4);memcpy(&plj110_ram_live_bytes,p+8,8);
+ if(version!=1 || !count || count>128)panic("PLJ110 RAM: invalid live map header");
+ uint64_t total=0,last=PLJ110_RAM_LO;
  for(unsigned i=0;i<count;i++) {
   uint64_t a,z;memcpy(&a,p+16+i*16,8);memcpy(&z,p+24+i*16,8);
-  if(a>=z || a<last || ((a|z)&PAGE_MASK))panic("X9 RAM: invalid live extent");
+  if(a>=z || a<last || ((a|z)&PAGE_MASK))panic("PLJ110 RAM: invalid live extent");
   bool allowed=false;
-  for(unsigned j=0;j<X9_RAM_NR;j++)if(a>=x9_ram_ranges[j][0]&&z<=x9_ram_ranges[j][1])allowed=true;
-  if(!allowed)panic("X9 RAM: extent outside captured allowlist");
-  x9_ram_live[i][0]=a;x9_ram_live[i][1]=z;total+=z-a;last=z;
+  for(unsigned j=0;j<PLJ110_RAM_NR;j++)if(a>=plj110_ram_ranges[j][0]&&z<=plj110_ram_ranges[j][1])allowed=true;
+  if(!allowed)panic("PLJ110 RAM: extent outside captured allowlist");
+  plj110_ram_live[i][0]=a;plj110_ram_live[i][1]=z;total+=z-a;last=z;
  }
- if(x9_ram_live[0][0]!=X9_RAM_LO || x9_ram_live[0][1]!=x9_ram_ranges[0][1] ||
-    total!=x9_ram_live_bytes || total<(8ULL<<30))
-  panic("X9 RAM: live map capacity invalid");
- x9_ram_live_count=count;
+ if(plj110_ram_live[0][0]!=PLJ110_RAM_LO || plj110_ram_live[0][1]!=plj110_ram_ranges[0][1] ||
+    total!=plj110_ram_live_bytes || total<(8ULL<<30))
+  panic("PLJ110 RAM: live map capacity invalid");
+ plj110_ram_live_count=count;
 }
 
-static bool x9_ram_contains(pmap_paddr_t pa) {
- for(unsigned i=0;i<x9_ram_live_count;i++)
-  if(pa>=x9_ram_live[i][0] && pa<x9_ram_live[i][1])return true;
+static bool plj110_ram_contains(pmap_paddr_t pa) {
+ for(unsigned i=0;i<plj110_ram_live_count;i++)
+  if(pa>=plj110_ram_live[i][0] && pa<plj110_ram_live[i][1])return true;
  return false;
 }
-static void x9_ram_skip_holes(void) {
- for(unsigned i=0;i<x9_ram_live_count;i++) {
-  if(first_avail<x9_ram_live[i][0])first_avail=x9_ram_live[i][0];
-  if(first_avail<x9_ram_live[i][1])return;
+static void plj110_ram_skip_holes(void) {
+ for(unsigned i=0;i<plj110_ram_live_count;i++) {
+  if(first_avail<plj110_ram_live[i][0])first_avail=plj110_ram_live[i][0];
+  if(first_avail<plj110_ram_live[i][1])return;
  }
  first_avail=avail_end;
 }
@@ -2641,23 +2641,23 @@ initialize_ram_ranges(void)
 	assert(end == (end & ~PAGE_MASK));
 	avail_page_count = atop(end - first);
 	/* Default: follow the span the packager built (--ram-window segmented8g);
-	 * x9_ram_8g=0/1 still overrides. */
-	int requested=(gPhysBase==X9_RAM_LO && end==X9_RAM_HI);
-	PE_parse_boot_argn("x9_ram_8g",&requested,sizeof(requested));
-	if(gPhysBase==X9_RAM_LO && end==X9_RAM_HI && !requested)
-	 panic("X9 RAM: segmented span requires x9_ram_8g=1");
+	 * plj110_ram_8g=0/1 still overrides. */
+	int requested=(gPhysBase==PLJ110_RAM_LO && end==PLJ110_RAM_HI);
+	PE_parse_boot_argn("plj110_ram_8g",&requested,sizeof(requested));
+	if(gPhysBase==PLJ110_RAM_LO && end==PLJ110_RAM_HI && !requested)
+	 panic("PLJ110 RAM: segmented span requires plj110_ram_8g=1");
 	if(requested) {
-	 x9_ram_import();
-	 if(gPhysBase!=X9_RAM_LO || end!=X9_RAM_HI || first>=x9_ram_live[0][1])
-	  panic("X9 RAM: unexpected span or bootstrap crossed first range");
-	 x9_ram_segmented=true; avail_page_count=0;
-	 for(unsigned i=0;i<x9_ram_live_count;i++) {
-	  pmap_paddr_t a=MAX(first,x9_ram_live[i][0]);
-	  if(a<x9_ram_live[i][1])avail_page_count+=atop(x9_ram_live[i][1]-a);
+	 plj110_ram_import();
+	 if(gPhysBase!=PLJ110_RAM_LO || end!=PLJ110_RAM_HI || first>=plj110_ram_live[0][1])
+	  panic("PLJ110 RAM: unexpected span or bootstrap crossed first range");
+	 plj110_ram_segmented=true; avail_page_count=0;
+	 for(unsigned i=0;i<plj110_ram_live_count;i++) {
+	  pmap_paddr_t a=MAX(first,plj110_ram_live[i][0]);
+	  if(a<plj110_ram_live[i][1])avail_page_count+=atop(plj110_ram_live[i][1]-a);
 	 }
-	 kprintf("X9 RAM: usable=%llu bytes before bootstrap, free=%u pages, ranges=%u\n",
-	  x9_ram_live_bytes,avail_page_count,(unsigned)x9_ram_live_count);
-	 x9_ram_skip_holes();
+	 kprintf("PLJ110 RAM: usable=%llu bytes before bootstrap, free=%u pages, ranges=%u\n",
+	  plj110_ram_live_bytes,avail_page_count,(unsigned)plj110_ram_live_count);
+	 plj110_ram_skip_holes();
 	}
 
 	need_ram_ranges_init = false;
@@ -2702,7 +2702,7 @@ pmap_next_page(
 	}
 
 
-	if (x9_ram_segmented) x9_ram_skip_holes();
+	if (plj110_ram_segmented) plj110_ram_skip_holes();
 	if (first_avail != avail_end) {
 		*pnum = (ppnum_t)atop(first_avail);
 		first_avail += PAGE_SIZE;
@@ -11262,7 +11262,7 @@ boolean_t
 pmap_valid_page(
 	ppnum_t pn)
 {
-	return pa_valid(ptoa(pn)) && (!x9_ram_segmented || x9_ram_contains(ptoa(pn)));
+	return pa_valid(ptoa(pn)) && (!plj110_ram_segmented || plj110_ram_contains(ptoa(pn)));
 }
 
 boolean_t

@@ -26,12 +26,12 @@ static double peak(void)
 
 static uint64_t processCPU(void) { return clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID); }
 static uint64_t fixtureCPU, retries;
-static X9InputPool27 *gate;
+static PLJ110InputPool27 *gate;
 
 static CMSampleBufferRef fixture(CVPixelBufferPoolRef pool, int i)
 {
     CVPixelBufferRef pixel = NULL;
-#if defined(X9_BENCH_POLL)
+#if defined(PLJ110_BENCH_POLL)
     NSDictionary *limit = @{(id)kCVPixelBufferPoolAllocationThresholdKey: @3};
     uint64_t deadline = now() + 3000000000ull;
     CVReturn r;
@@ -92,12 +92,12 @@ static void receive(void *context, void *source, OSStatus status, VTEncodeInfoFl
 static void checkVideo(Slot *slots, size_t w, size_t h)
 {
     VTDecompressionSessionRef decoder = NULL;
-    OK(X9SystemCreateHEVC(CMSampleBufferGetFormatDescription(slots[0].sample), false, &decoder));
+    OK(PLJ110SystemCreateHEVC(CMSampleBufferGetFormatDescription(slots[0].sample), false, &decoder));
     for (int i = 0; i < Frames; ++i) @autoreleasepool {
         CMSampleBufferRef sample = slots[i].sample;
         REQUIRE(CMTimeCompare(CMSampleBufferGetPresentationTimeStamp(sample), CMTimeMake(i, FPS)) == 0);
         CVPixelBufferRef pixel = NULL;
-        OK(X9SystemCopyHEVCFrame(decoder, sample, &pixel));
+        OK(PLJ110SystemCopyHEVCFrame(decoder, sample, &pixel));
         REQUIRE(CVPixelBufferGetWidth(pixel) == w && CVPixelBufferGetHeight(pixel) == h);
         OSType fmt = CVPixelBufferGetPixelFormatType(pixel);
         REQUIRE(fmt == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange ||
@@ -128,21 +128,21 @@ static int compare(const void *a, const void *b)
 
 static void video(CVPixelBufferPoolRef pool, int w, int h)
 {
-    X9Encoder27 *encoder = NULL;
+    PLJ110Encoder27 *encoder = NULL;
     Slot slots[Frames] = {0};
     uint64_t begin = now();
-    OK(X9HEVC27Create(w, h, FPS, w > 1920 ? 24000000 : 8000000, receive, NULL, &encoder));
+    OK(PLJ110HEVC27Create(w, h, FPS, w > 1920 ? 24000000 : 8000000, receive, NULL, &encoder));
     uint64_t ready = now(), before = processCPU();
-    REQUIRE(X9HEVC27Encode(encoder, NULL, NULL) == kVTParameterErr);
+    REQUIRE(PLJ110HEVC27Encode(encoder, NULL, NULL) == kVTParameterErr);
     for (int i = 0; i < Frames; ++i) @autoreleasepool {
         CMSampleBufferRef sample = fixture(pool, i);
         slots[i].start = now();
-        OK(X9HEVC27Encode(encoder, sample, &slots[i]));
-        if (!i) REQUIRE(X9HEVC27Encode(encoder, sample, NULL) == kVTParameterErr);
+        OK(PLJ110HEVC27Encode(encoder, sample, &slots[i]));
+        if (!i) REQUIRE(PLJ110HEVC27Encode(encoder, sample, NULL) == kVTParameterErr);
         CFRelease(sample);
     }
-    int hardware = X9HEVC27Hardware(encoder);
-    OK(X9HEVC27Finish(&encoder));
+    int hardware = PLJ110HEVC27Hardware(encoder);
+    OK(PLJ110HEVC27Finish(&encoder));
     uint64_t end = now(), lat[Frames];
     uint64_t cpu = processCPU() - before;
     REQUIRE(cpu >= fixtureCPU);
@@ -163,18 +163,18 @@ static void video(CVPixelBufferPoolRef pool, int w, int h)
 static void still(CVPixelBufferPoolRef pool, size_t w, size_t h)
 {
     uint64_t times[Stills], warmCPU = 0;
-    REQUIRE(!X9HEIC27CopyData(NULL, 0.9f));
+    REQUIRE(!PLJ110HEIC27CopyData(NULL, 0.9f));
     double rss = 0;
     for (int i = 0; i < Stills; ++i) @autoreleasepool {
         CMSampleBufferRef sample = fixture(pool, i);
-        if (!i) REQUIRE(!X9HEIC27CopyData(sample, NAN));
+        if (!i) REQUIRE(!PLJ110HEIC27CopyData(sample, NAN));
         uint64_t before = processCPU(), start = now();
-        CFDataRef data = X9HEIC27CopyData(sample, 0.9f);
+        CFDataRef data = PLJ110HEIC27CopyData(sample, 0.9f);
         times[i] = now() - start;
         if (i) warmCPU += processCPU() - before;
         CFRelease(sample);
         REQUIRE(data);
-        CGImageRef image = X9SystemCopyHEIFDataPreview(data, w);
+        CGImageRef image = PLJ110SystemCopyHEIFDataPreview(data, w);
         REQUIRE(image && CGImageGetWidth(image) == w && CGImageGetHeight(image) == h);
         uint8_t rgba[8][128][4] = {0};
         CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
@@ -199,7 +199,7 @@ static void still(CVPixelBufferPoolRef pool, size_t w, size_t h)
 
 static void checkPool(CVPixelBufferPoolRef pool)
 {
-    X9InputPool27 *one = [[X9InputPool27 alloc] initWithPool:pool limit:1];
+    PLJ110InputPool27 *one = [[PLJ110InputPool27 alloc] initWithPool:pool limit:1];
     REQUIRE(one);
     REQUIRE([one acquire:NULL until:DISPATCH_TIME_NOW] == kCVReturnInvalidArgument);
     CVPixelBufferRef held = NULL, other = NULL;
@@ -224,8 +224,8 @@ int main(int argc, char **argv)
         };
         CVPixelBufferPoolRef pool = NULL;
         OK(CVPixelBufferPoolCreate(NULL, NULL, (__bridge CFDictionaryRef)attrs, &pool));
-#if !defined(X9_BENCH_POLL)
-        gate = [[X9InputPool27 alloc] initWithPool:pool limit:3];
+#if !defined(PLJ110_BENCH_POLL)
+        gate = [[PLJ110InputPool27 alloc] initWithPool:pool limit:3];
         REQUIRE(gate);
 #endif
         if (!strcmp(argv[1], "video")) video(pool, w, h); else still(pool, w, h);

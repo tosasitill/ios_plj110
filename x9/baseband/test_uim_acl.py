@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the UIM compact-ACL translator extracted from X9QMIAT.inc.
+"""Exercise the UIM compact-ACL translator extracted from PLJ110QMIAT.inc.
 
 Cases are the worked examples of ETSI TS 102 221 clause 9.2.1 plus the
 boundary rules the implementation documents: absent AM bit = NEVer,
@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9QMIAT.inc'
+SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110QMIAT.inc'
 
 
 class UimAcl(unittest.TestCase):
@@ -26,8 +26,8 @@ class UimAcl(unittest.TestCase):
 
     def test_compact_translation(self):
         source = SOURCE.read_text()
-        start = source.index('static bool x9q_acl_translate(')
-        end = source.index('static bool x9q_fcp(', start)
+        start = source.index('static bool plj110q_acl_translate(')
+        end = source.index('static bool plj110q_fcp(', start)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -36,7 +36,7 @@ class UimAcl(unittest.TestCase):
 ''' + source[start:end] + r'''
 static void run(const uint8_t *v,unsigned n,bool ok,const uint8_t want[5]){
  uint8_t logic[5];uint16_t mask[5];
- bool got=x9q_acl_translate(v,n,logic,mask);
+ bool got=plj110q_acl_translate(v,n,logic,mask);
  assert(got==ok);
  if(ok){assert(!memcmp(logic,want,5));for(int k=0;k<5;k++)assert(!mask[k]);}
 }
@@ -71,14 +71,14 @@ int main(){
     def test_source_wiring(self):
         source = SOURCE.read_text()
         # The 0x24 builder must consult the translator and keep a fallback.
-        self.assertIn('x9q_acl_translate(j.sec_compact,j.sec_compact_len,acl_logic,acl_mask)', source)
+        self.assertIn('plj110q_acl_translate(j.sec_compact,j.sec_compact_len,acl_logic,acl_mask)', source)
         self.assertIn('bridge-permission fallback', source)
         # The FCP walk records all three security forms without inventing data.
         self.assertIn('else if(tag==0x8b)j.sec_form=1;', source)
         self.assertIn('else if(tag==0xab)j.sec_form=3;', source)
         # RegisterEvents still rejects unsupported bits; the log is observe-only.
         self.assertIn('carries unsupported event bits', source)
-        self.assertIn('x9q_u32(m.p)&~0x11u', source)
+        self.assertIn('plj110q_u32(m.p)&~0x11u', source)
 
 
 if __name__ == '__main__':

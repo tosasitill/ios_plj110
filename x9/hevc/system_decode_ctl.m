@@ -7,10 +7,10 @@
 
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
-static int preview(NSURL *url, X9RenderProbe *probe)
+static int preview(NSURL *url, PLJ110RenderProbe *probe)
 {
     uint64_t start = now();
-    CGImageRef image = X9SystemCopyHEIFPreview((__bridge CFURLRef)url,4096);
+    CGImageRef image = PLJ110SystemCopyHEIFPreview((__bridge CFURLRef)url,4096);
     if (!image) { fprintf(stderr,"ImageIO: no HEIF primary preview\n"); return 1; }
     if (probe) {
         BOOL ok = [probe drawImage:image];
@@ -38,7 +38,7 @@ static int preview(NSURL *url, X9RenderProbe *probe)
     return 0;
 }
 
-static int movie(NSURL *url, bool software, X9RenderProbe *probe)
+static int movie(NSURL *url, bool software, PLJ110RenderProbe *probe)
 {
     uint64_t start = now(), first = 0, warm = 0, worst = 0;
     AVURLAsset *asset = [AVURLAsset URLAssetWithURL:url options:nil];
@@ -65,10 +65,10 @@ static int movie(NSURL *url, bool software, X9RenderProbe *probe)
         CMSampleBufferRef sample = [output copyNextSampleBuffer];
         if (!sample) break;
         if (CMSampleBufferGetNumSamples(sample) == 0) { CFRelease(sample); continue; }
-        if (!session) e = X9SystemCreateHEVC(CMSampleBufferGetFormatDescription(sample),software,&session);
+        if (!session) e = PLJ110SystemCreateHEVC(CMSampleBufferGetFormatDescription(sample),software,&session);
         CVPixelBufferRef pixel = NULL;
         uint64_t t = now();
-        if (!e) e = X9SystemCopyHEVCFrame(session,sample,&pixel);
+        if (!e) e = PLJ110SystemCopyHEVCFrame(session,sample,&pixel);
         uint64_t elapsed = now()-t;
         CFRelease(sample);
         if (e) break;
@@ -149,9 +149,9 @@ int main(int argc, char **argv)
         NSString *path = [NSString stringWithUTF8String:argv[2]];
         if (!path.length) return 2;
         NSURL *url = [NSURL fileURLWithPath:path];
-        X9RenderProbe *probe = nil;
+        PLJ110RenderProbe *probe = nil;
         if (render) {
-            probe = [[X9RenderProbe alloc] initWithReuse:!strcmp(argv[3],"--metal")];
+            probe = [[PLJ110RenderProbe alloc] initWithReuse:!strcmp(argv[3],"--metal")];
             if (!probe) { fprintf(stderr,"Metal unavailable\n"); return 1; }
         }
         int status;

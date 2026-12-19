@@ -1,4 +1,4 @@
-/* 8x16 font from this repository's x676c shim, doubled for X9 readability.
+/* 8x16 font from this repository's x676c shim, doubled for PLJ110 readability.
  * Pixel writes only; hardware submission belongs to display_lk.c. */
 #include <stdint.h>
 #include "hw.h"

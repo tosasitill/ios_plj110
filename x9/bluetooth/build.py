@@ -187,9 +187,9 @@ def main():
         builder = module.Builder(cfg, directory, False, 1)
         builder.objdir.mkdir(parents=True, exist_ok=True)
         try:
-            for name in ('plj110_conn_power.o', 'x9_bt_hardware.o', 'x9_bt_download.o',
-                         'plj110_bt_session.o', 'x9_bt_serial.o', 'plj110_bluetooth.o',
-                         'sleh.o', 'SweetX9NetworkStack.cpo', 'SweetX9Bluetooth.o'):
+            for name in ('plj110_conn_power.o', 'plj110_bt_hardware.o', 'plj110_bt_download.o',
+                         'plj110_bt_session.o', 'plj110_bt_serial.o', 'plj110_bluetooth.o',
+                         'sleh.o', 'PLJ110NetworkStack.cpo', 'PLJ110Bluetooth.o'):
                 entry = next(e for e in builder.recipe['objects'] if e['name'] == name)
                 result = builder.compile_one(entry)
                 if isinstance(result, str):

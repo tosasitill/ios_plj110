@@ -1817,29 +1817,29 @@ proc_handle_critical_exit(proc_t p, int rv)
 		prefix_str = prefix_str_buf;
 	}
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	/* Preserve the actual critical-exit reason before coredump/sync or panic
 	 * can stop scheduling. The sidecar is independently extent bounded. */
-	extern void sweet_x9_ufs_log_flush(void);
-	printf("X9 critical exit: %s, status=0x%x\n",prefix_str,rv);
-	sweet_x9_ufs_log_flush();
+	extern void plj110_ufs_log_flush(void);
+	printf("PLJ110 critical exit: %s, status=0x%x\n",prefix_str,rv);
+	plj110_ufs_log_flush();
 #endif
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 	/* dali0123: optional pause, disabled unless explicitly requested. */
-	uint32_t x9_initwait=0;
-	if(p==initproc && PE_parse_boot_argn("x9_initwait",&x9_initwait,sizeof(x9_initwait)) && x9_initwait) {
-		if(x9_initwait>600)x9_initwait=600;
-		printf("X9: %s; waiting %u s before panic\n",prefix_str,x9_initwait);
-		sweet_x9_ufs_log_flush();
-		assert_wait_timeout((event_t)&x9_initwait,THREAD_UNINT,x9_initwait,NSEC_PER_SEC);
+	uint32_t plj110_initwait=0;
+	if(p==initproc && PE_parse_boot_argn("plj110_initwait",&plj110_initwait,sizeof(plj110_initwait)) && plj110_initwait) {
+		if(plj110_initwait>600)plj110_initwait=600;
+		printf("PLJ110: %s; waiting %u s before panic\n",prefix_str,plj110_initwait);
+		plj110_ufs_log_flush();
+		assert_wait_timeout((event_t)&plj110_initwait,THREAD_UNINT,plj110_initwait,NSEC_PER_SEC);
 		thread_block(THREAD_CONTINUE_NULL);
 	}
 #endif
 	proc_crash_coredump(p);
 
 	sync(p, (void *)NULL, (int *)NULL);
-#if defined(ARM64_BOARD_CONFIG_SWEET)
-	sweet_x9_ufs_log_flush();
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
+	plj110_ufs_log_flush();
 #endif
 
 	if (p->p_exit_reason == OS_REASON_NULL) {
@@ -1905,10 +1905,10 @@ proc_prepareexit(proc_t p, int rv, boolean_t perf_notify)
 		subcode = ut->uu_subcode;
 		etype = ut->uu_exception;
 
-#if defined(ARM64_BOARD_CONFIG_SWEET)
+#if defined(ARM64_BOARD_CONFIG_PLJ110)
 		if (p == current_proc()) {
-			extern void sweet_crash_log(const char *, int, int, uint64_t, uint64_t);
-			sweet_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv),
+			extern void plj110_crash_log(const char *, int, int, uint64_t, uint64_t);
+			plj110_crash_log(p->p_comm, proc_getpid(p), WTERMSIG(rv),
 			    ((uint64_t)ut->uu_exception << 32) | (uint32_t)ut->uu_code, ut->uu_subcode);
 			/* abort_with_payload messages (_objc_fatal, os_crash_fmt, ...) */
 			if (PROC_HAS_EXITREASON(p)) {
@@ -2174,17 +2174,17 @@ proc_exit(proc_t p)
 	pid = proc_getpid(p);
 	exitval = p->p_xstat;
 	{
-		/* X9 171.txt: SpringBoard exits ~150 ms after a bottom-edge swipe with no
+		/* PLJ110 171.txt: SpringBoard exits ~150 ms after a bottom-edge swipe with no
 		 * CRASH line (not a mach exception). Log the final status and exit reason
 		 * (namespace/code/flags and the EXIT_REASON_USER_DESC string, sanitized)
 		 * for the UI/cellular daemons only. */
 		/* Log 326: the BT launcher respawns every 10 s with no CRASH line and
 		 * its stderr is /dev/null; p_comm shows whether exec reached bluetoothd
-		 * (p_comm is 16 chars: "X9BluetoothLaunc"). */
-		static const char *const x9_exit_watch[] = {"SpringBoard", "backboardd", "CommCenter",
-		    "bluetoothd", "X9BluetoothLaunc", NULL};
-		for (int i = 0; x9_exit_watch[i]; i++) {
-			if (strncmp(p->p_comm, x9_exit_watch[i], sizeof(p->p_comm)) != 0) {
+		 * (p_comm is 16 chars: "PLJ110BluetoothLaunc"). */
+		static const char *const plj110_exit_watch[] = {"SpringBoard", "backboardd", "CommCenter",
+		    "bluetoothd", "PLJ110BluetoothLaunc", NULL};
+		for (int i = 0; plj110_exit_watch[i]; i++) {
+			if (strncmp(p->p_comm, plj110_exit_watch[i], sizeof(p->p_comm)) != 0) {
 				continue;
 			}
 			os_reason_t r = p->p_exit_reason;
@@ -2201,7 +2201,7 @@ proc_exit(proc_t p)
 					desc[k] = 0;
 				}
 			}
-			printf("X9 EXIT: %s[%d] xstat 0x%x (signal %d status %d) reason ns %u code 0x%llx flags 0x%llx desc \"%s\"\n",
+			printf("PLJ110 EXIT: %s[%d] xstat 0x%x (signal %d status %d) reason ns %u code 0x%llx flags 0x%llx desc \"%s\"\n",
 			    p->p_comm, pid, exitval, exitval & 0x7f, (exitval >> 8) & 0xff,
 			    r ? r->osr_namespace : 0, r ? r->osr_code : 0ULL, r ? r->osr_flags : 0ULL, desc);
 			break;

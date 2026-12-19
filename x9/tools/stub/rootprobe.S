@@ -4,9 +4,9 @@
 .p2align 2
 .global _start
 _start:
- mov x9, sp
- and x9, x9, #-16
- mov sp, x9
+ mov plj110, sp
+ and plj110, plj110, #-16
+ mov sp, plj110
  mov x16, #20
  svc #0x80
  b.cs L_bad_pid
@@ -46,9 +46,9 @@ L_hello:
  svc #0x80
  b.cs L_fail
  cbnz x0, L_fail
- adrp x9, page_size@PAGE
- ldr x9, [x9, page_size@PAGEOFF]
- cmp x9, #0x4000
+ adrp plj110, page_size@PAGE
+ ldr plj110, [plj110, page_size@PAGEOFF]
+ cmp plj110, #0x4000
  b.ne L_fail
  adrp x1, abi_ok@PAGE
  add x1, x1, abi_ok@PAGEOFF
@@ -60,8 +60,8 @@ L_heartbeat:
 L_sleep:
  adrp x4, sleep_time@PAGE
  add x4, x4, sleep_time@PAGEOFF
- mov x9, #1
- stp x9, xzr, [x4]
+ mov plj110, #1
+ stp plj110, xzr, [x4]
  mov x0, #0
  mov x1, #0
  mov x2, #0
@@ -94,13 +94,13 @@ L_failed_idle:
 
 .section __TEXT,__const
 console_path: .asciz "/dev/console"
-hello: .asciz "X9 PID1: EL0 entered; getpid=1\n"
+hello: .asciz "PLJ110 PID1: EL0 entered; getpid=1\n"
 hello_end:
-abi_ok: .asciz "X9 PID1: hw.pagesize=16384; syscall ABI OK\n"
+abi_ok: .asciz "PLJ110 PID1: hw.pagesize=16384; syscall ABI OK\n"
 abi_ok_end:
-heartbeat: .asciz "X9 PID1: heartbeat\n"
+heartbeat: .asciz "PLJ110 PID1: heartbeat\n"
 heartbeat_end:
-failed: .asciz "X9 PID1: probe failed; inspect kernel log\n"
+failed: .asciz "PLJ110 PID1: probe failed; inspect kernel log\n"
 failed_end:
 .p2align 2
 page_mib: .long 6, 7

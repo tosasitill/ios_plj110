@@ -2,8 +2,8 @@
 """Assemble a stageable storm payload from a bootstrap build directory.
 
 Output (a rootfs overlay, same shape as the tree the root image carries):
-  rootfs/private/var/x9/storm/payload/<version>/   bootstrap tree (immutable)
-  rootfs/private/var/storm -> /private/var/mobile/Library/X9Storm/current
+  rootfs/private/var/plj110/storm/payload/<version>/   bootstrap tree (immutable)
+  rootfs/private/var/storm -> /private/var/mobile/Library/PLJ110Storm/current
   payload-manifest.json                            version + per-file SHA256
 
 Nothing here writes to a device or a root image; baking the overlay into an
@@ -16,7 +16,7 @@ import os
 from pathlib import Path
 import shutil
 
-TARGET_DIR = Path('private/var/mobile/Library/X9Storm/current')
+TARGET_DIR = Path('private/var/mobile/Library/PLJ110Storm/current')
 
 
 def main():
@@ -30,11 +30,11 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     src = (a.bootstrap / 'bootstrap').resolve()
     rootfs = out / 'rootfs'
-    payload_dir = rootfs / 'private/var/x9/storm/payload' / a.version
+    payload_dir = rootfs / 'private/var/plj110/storm/payload' / a.version
     shutil.copytree(src, payload_dir, symlinks=True)
     (payload_dir / 'VERSION').write_text(a.version + '\n')
     prep_src = Path(__file__).resolve().parent / 'prep.sh'
-    shutil.copy2(prep_src, rootfs / 'private/var/x9/storm/prep.sh')
+    shutil.copy2(prep_src, rootfs / 'private/var/plj110/storm/prep.sh')
     link = rootfs / 'private/var/storm'
     os.symlink('/' + TARGET_DIR.as_posix(), link)
     files = {}
@@ -47,7 +47,7 @@ def main():
             files[rel] = {'size': len(data),
                           'sha256': hashlib.sha256(data).hexdigest(),
                           'mode': oct(path.stat().st_mode & 0o777)}
-    manifest = {'format': 'x9-storm-payload-1', 'version': a.version,
+    manifest = {'format': 'plj110-storm-payload-1', 'version': a.version,
                 'public_prefix': '/var/storm', 'files': files}
     (out / 'payload-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print(f'payload {a.version}: {len(files)} entries -> {out}')

@@ -2,14 +2,14 @@
 #import "system_render.h"
 #import <CoreImage/CoreImage.h>
 
-@implementation X9SystemRenderer {
+@implementation PLJ110SystemRenderer {
     id<MTLCommandQueue> _queue;
     CIContext *_context;
-    X9RenderPublisher _publish;
+    PLJ110RenderPublisher _publish;
     BOOL _active;
 }
 
-- (instancetype)initWithDevice:(id<MTLDevice>)device publisher:(X9RenderPublisher)publisher
+- (instancetype)initWithDevice:(id<MTLDevice>)device publisher:(PLJ110RenderPublisher)publisher
 {
     self = [super init];
     if (!self || !device) return nil;
@@ -60,7 +60,7 @@
     CIRenderInfo *info = [task waitUntilCompletedAndReturnError:&error];
     if (!info || error) return [self withdraw];
 
-    X9RenderedTexture receipt = {texture.width,texture.height,format,texture.pixelFormat,
+    PLJ110RenderedTexture receipt = {texture.width,texture.height,format,texture.pixelFormat,
                                  info.kernelExecutionTime};
     _active = YES;
     if (_publish) _publish(&receipt);

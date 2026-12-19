@@ -39,7 +39,7 @@ static OSStatus using_hardware(VTDecompressionSessionRef session, CFStringRef ke
     if (value) CFRelease(value);
     return e;
 }
-OSStatus X9HEVCCopyHardwarePicture(CMSampleBufferRef sample, CVPixelBufferRef *out)
+OSStatus PLJ110HEVCCopyHardwarePicture(CMSampleBufferRef sample, CVPixelBufferRef *out)
 {
     if (!out) return kVTParameterErr;
     *out = NULL;
@@ -52,43 +52,43 @@ OSStatus X9HEVCCopyHardwarePicture(CMSampleBufferRef sample, CVPixelBufferRef *o
     CFTypeRef hvcc = atoms && CFGetTypeID(atoms) == CFDictionaryGetTypeID() ?
         CFDictionaryGetValue(atoms,CFSTR("hvcC")) : NULL;
     if (!hvcc || CFGetTypeID(hvcc) != CFDataGetTypeID() || CFDataGetLength(hvcc) <= 0 ||
-        CFDataGetLength(hvcc) > X9_HEVC_MAX_CONFIG) return kVTVideoDecoderBadDataErr;
-    struct x9_hevc_config config;
-    if (x9_hevc_config_parse(CFDataGetBytePtr(hvcc),(size_t)CFDataGetLength(hvcc),&config))
+        CFDataGetLength(hvcc) > PLJ110_HEVC_MAX_CONFIG) return kVTVideoDecoderBadDataErr;
+    struct plj110_hevc_config config;
+    if (plj110_hevc_config_parse(CFDataGetBytePtr(hvcc),(size_t)CFDataGetLength(hvcc),&config))
         return kVTVideoDecoderUnsupportedDataFormatErr;
     CMVideoDimensions dimensions = CMVideoFormatDescriptionGetDimensions(format);
     if (dimensions.width != (int32_t)config.width || dimensions.height != (int32_t)config.height)
         return kVTVideoDecoderBadDataErr;
     CMBlockBufferRef block = CMSampleBufferGetDataBuffer(sample);
     size_t bytes = block ? CMBlockBufferGetDataLength(block) : 0, needed = 0;
-    if (!bytes || bytes > X9_HEVC_MAX_INPUT) return kVTVideoDecoderBadDataErr;
+    if (!bytes || bytes > PLJ110_HEVC_MAX_INPUT) return kVTVideoDecoderBadDataErr;
     uint8_t *au = malloc(bytes);
     if (!au) return kVTAllocationFailedErr;
     OSStatus e = CMBlockBufferCopyDataBytes(block,0,bytes,au);
-    struct x9_hevc_hdr hdr = {0};
-    if (!e && x9_hevc_irap_annexb(&config,CFDataGetBytePtr(hvcc),au,bytes,NULL,0,&needed,NULL))
+    struct plj110_hevc_hdr hdr = {0};
+    if (!e && plj110_hevc_irap_annexb(&config,CFDataGetBytePtr(hvcc),au,bytes,NULL,0,&needed,NULL))
         e = kVTVideoDecoderUnsupportedDataFormatErr;
     if (!e) {
-        int gate = x9_hevc_sample_hdr(&config,CFDataGetBytePtr(hvcc),
+        int gate = plj110_hevc_sample_hdr(&config,CFDataGetBytePtr(hvcc),
             (size_t)CFDataGetLength(hvcc),au,bytes,&hdr);
         if (gate) e = gate == ENOTSUP ? kVTVideoDecoderUnsupportedDataFormatErr : kVTVideoDecoderBadDataErr;
     }
     free(au);
     if (e) return e;
-    e = X9HEVCRegisterDecoder();
+    e = PLJ110HEVCRegisterDecoder();
     if (e) return e; /* no Apple/software/other hardware fallback */
     CFStringRef enable = symbol("kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder");
     CFStringRef require = symbol("kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder");
     CFStringRef decoder = symbol("kVTVideoDecoderSpecification_DecoderID");
     CFStringRef hardware = symbol("kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
     if (!enable || !require || !decoder || !hardware) return kVTPropertyNotSupportedErr;
-    const void *keys[] = { CFSTR("X9NativeHEVC"),enable,require,decoder };
-    const void *values[] = { kCFBooleanTrue,kCFBooleanTrue,kCFBooleanTrue,CFSTR(X9_HEVC_DECODER_ID) };
+    const void *keys[] = { CFSTR("PLJ110NativeHEVC"),enable,require,decoder };
+    const void *values[] = { kCFBooleanTrue,kCFBooleanTrue,kCFBooleanTrue,CFSTR(PLJ110_HEVC_DECODER_ID) };
     CFDictionaryRef spec = CFDictionaryCreate(NULL,keys,values,4,
         &kCFTypeDictionaryKeyCallBacks,&kCFTypeDictionaryValueCallBacks);
     if (!spec) return kVTAllocationFailedErr;
     CMVideoFormatDescriptionRef expected = NULL;
-    e = x9_hevc_copy_hdr_description(format,&hdr,&expected);
+    e = plj110_hevc_copy_hdr_description(format,&hdr,&expected);
     if (e) { CFRelease(spec); return e; }
     struct picture_result r = {0};
     if (pthread_mutex_init(&r.lock,NULL)) {
@@ -132,7 +132,7 @@ OSStatus X9HEVCCopyHardwarePicture(CMSampleBufferRef sample, CVPixelBufferRef *o
     }
     /* Independently derive expected enrichment from the original input AU;
      * never repair a borrowed callback pixel to force the identity check. */
-    if (!e) e = x9_hevc_validate_hdr_metadata(expected,r.pixel);
+    if (!e) e = plj110_hevc_validate_hdr_metadata(expected,r.pixel);
     CFRelease(expected);
     if (!e) { *out = r.pixel; r.pixel = NULL; }
     if (r.pixel) CVPixelBufferRelease(r.pixel);

@@ -5,19 +5,19 @@
 #import <UIKit/UIKit.h>
 #import "../record27.h"
 
-@interface X9PreviewView : UIView
+@interface PLJ110PreviewView : UIView
 @end
-@implementation X9PreviewView
+@implementation PLJ110PreviewView
 + (Class)layerClass { return AVCaptureVideoPreviewLayer.class; }
 @end
 
-@interface X9Check : UIViewController
+@interface PLJ110Check : UIViewController
 @end
 
-@implementation X9Check {
-    X9ForegroundCamera27 *_camera;
-    X9PreviewView *_preview;
-    X9CameraAsset27 *_asset;
+@implementation PLJ110Check {
+    PLJ110ForegroundCamera27 *_camera;
+    PLJ110PreviewView *_preview;
+    PLJ110CameraAsset27 *_asset;
     UILabel *_status;
     UISegmentedControl *_mode, *_lens;
     UISwitch *_mic;
@@ -58,9 +58,9 @@
                         URLByAppendingPathComponent:NSUUID.UUID.UUIDString isDirectory:YES];
     if (directory && [NSFileManager.defaultManager createDirectoryAtURL:directory
                        withIntermediateDirectories:YES attributes:nil error:NULL])
-        _camera = [[X9ForegroundCamera27 alloc] initWithDirectory:directory];
+        _camera = [[PLJ110ForegroundCamera27 alloc] initWithDirectory:directory];
     _camera.presentationRotationDegrees = 90;
-    _preview = [X9PreviewView new];
+    _preview = [PLJ110PreviewView new];
     _preview.backgroundColor = UIColor.blackColor;
     ((AVCaptureVideoPreviewLayer *)_preview.layer).videoGravity = AVLayerVideoGravityResizeAspect;
     [_preview.heightAnchor constraintGreaterThanOrEqualToConstant:128].active = YES;
@@ -102,7 +102,7 @@
     [self refresh];
 }
 
-- (void)replaceAsset:(X9CameraAsset27 *)asset
+- (void)replaceAsset:(PLJ110CameraAsset27 *)asset
 {
     if (_asset && ![_asset.url isEqual:asset.url])
         [NSFileManager.defaultManager removeItemAtURL:_asset.url error:NULL];
@@ -158,7 +158,7 @@
     AVCaptureDevicePosition position = _lens.selectedSegmentIndex ? AVCaptureDevicePositionFront : AVCaptureDevicePositionBack;
     CMVideoDimensions size = _mode.selectedSegmentIndex == 2 ? (CMVideoDimensions){3840,2160} : (CMVideoDimensions){1920,1080};
     int fps = _mode.selectedSegmentIndex == 1 ? 60 : 30;
-    if (!X9CameraModeEligible27(position,size,fps)) { _status.text = @"此镜头不支持所选分辨率。相机保持原档。"; return; }
+    if (!PLJ110CameraModeEligible27(position,size,fps)) { _status.text = @"此镜头不支持所选分辨率。相机保持原档。"; return; }
     [self closeCamera];
     NSUInteger request = _generation;
     _pending = YES;
@@ -208,7 +208,7 @@
     }];
 }
 
-- (void)finished:(X9CameraAsset27 *)asset error:(NSError *)error forRequest:(NSUInteger)generation
+- (void)finished:(PLJ110CameraAsset27 *)asset error:(NSError *)error forRequest:(NSUInteger)generation
 {
     if (generation != _generation) {
         if (asset) [NSFileManager.defaultManager removeItemAtURL:asset.url error:NULL];
@@ -226,7 +226,7 @@
     _pending = YES;
     [self refresh];
     NSUInteger request = _generation;
-    [_camera takePhoto:^(X9CameraAsset27 *asset,NSError *error) { [self finished:asset error:error forRequest:request]; }];
+    [_camera takePhoto:^(PLJ110CameraAsset27 *asset,NSError *error) { [self finished:asset error:error forRequest:request]; }];
 }
 
 - (void)record
@@ -242,7 +242,7 @@
         self->_recording = YES;
         self->_status.text = @"已请求录像。结束后检查是否生成有效文件。";
         [self refresh];
-        [self->_camera beginRecordingWithAudio:mic completion:^(X9CameraAsset27 *asset,NSError *error) {
+        [self->_camera beginRecordingWithAudio:mic completion:^(PLJ110CameraAsset27 *asset,NSError *error) {
             [self finished:asset error:error forRequest:request];
         }];
     };
@@ -288,7 +288,7 @@
 
 - (void)save
 {
-    X9CameraAsset27 *asset = _asset;
+    PLJ110CameraAsset27 *asset = _asset;
     if (!asset || _saved) return;
     [self closeCamera];
     _saving = YES;
@@ -315,15 +315,15 @@
 }
 @end
 
-@interface X9CameraCheckDelegate : UIResponder <UIApplicationDelegate>
+@interface PLJ110CameraCheckDelegate : UIResponder <UIApplicationDelegate>
 @property(nonatomic) UIWindow *window;
 @end
-@implementation X9CameraCheckDelegate
+@implementation PLJ110CameraCheckDelegate
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options
 {
     (void)application; (void)options;
     self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-    self.window.rootViewController = [X9Check new];
+    self.window.rootViewController = [PLJ110Check new];
     [self.window makeKeyAndVisible];
     return YES;
 }
@@ -331,5 +331,5 @@
 
 int main(int argc,char *argv[])
 {
-    @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(X9CameraCheckDelegate.class)); }
+    @autoreleasepool { return UIApplicationMain(argc,argv,nil,NSStringFromClass(PLJ110CameraCheckDelegate.class)); }
 }

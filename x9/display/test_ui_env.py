@@ -14,12 +14,12 @@ KERN = HERE.parent / 'kernel/src/bsd/kern'
 
 class UiEnvTests(unittest.TestCase):
     def test_bridge_targets_and_layout_contract(self):
-        kernel = (KERN / 'x9_ui_install.inc').read_text()
+        kernel = (KERN / 'plj110_ui_install.inc').read_text()
         bridge = (HERE / 'statusbar.m').read_text()
         build = (HERE / 'build.py').read_text()
         self.assertIn('"/Applications/MobilePhone.app/MobilePhone"', kernel)
         self.assertIn('"/System/Library/CoreServices/SpringBoard.app/SpringBoard"', kernel)
-        self.assertIn('x9_ui_env_append_path', kernel)
+        self.assertIn('plj110_ui_env_append_path', kernel)
         self.assertIn('0x57,0x8b,0x55,0x52', bridge)
         self.assertIn('method_setImplementation(method, (IMP)fixed_screen_size)', bridge)
         self.assertIn('return 4;', bridge)
@@ -39,7 +39,7 @@ class UiEnvTests(unittest.TestCase):
 #include <assert.h>
 #include <stddef.h>
 #include <string.h>
-#include "x9_ui_env.h"
+#include "plj110_ui_env.h"
 
 static void reset(char *buf, size_t cap, const char **items, int count,
     char **env, char **end, int *envc, int *strspace, int *argspace)
@@ -68,27 +68,27 @@ int main(void)
         "DYLD_INSERT_LIBRARIES=/usr/lib/appsync.dylib",
         "HOME=/var/mobile",
     };
-    const char *path = "/private/var/x9/display/libx9-statusbar.dylib";
+    const char *path = "/private/var/plj110/display/libx9-statusbar.dylib";
     size_t growth = strlen(path) + 1;
 
     reset(buf, sizeof(buf), items, 3, &env, &end, &envc, &strspace, &argspace);
     char *old_end = end;
     int old_str = strspace, old_arg = argspace;
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == 0);
     assert(envc == 3);
     assert(end == old_end + (ptrdiff_t)growth);
     assert(strspace == old_str - (int)growth);
     assert(argspace == old_arg - (int)growth);
     assert(!strcmp(buf + strlen(items[0]) + 1,
-        "DYLD_INSERT_LIBRARIES=/usr/lib/appsync.dylib:/private/var/x9/display/libx9-statusbar.dylib"));
+        "DYLD_INSERT_LIBRARIES=/usr/lib/appsync.dylib:/private/var/plj110/display/libx9-statusbar.dylib"));
     assert(!strcmp(buf + strlen(items[0]) + 1 + strlen(items[1]) + 1 + strlen(path) + 1,
         "HOME=/var/mobile"));
 
     /* Repeating the merge is a no-op, not a duplicate entry. */
     char *same_end = end;
     int same_envc = envc, same_str = strspace, same_arg = argspace;
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == 1);
     assert(end == same_end && envc == same_envc &&
         strspace == same_str && argspace == same_arg);
@@ -98,26 +98,26 @@ int main(void)
     reset(buf, sizeof(buf), plain, 2, &env, &end, &envc, &strspace, &argspace);
     old_end = end; old_str = strspace; old_arg = argspace;
     size_t entry = strlen("DYLD_INSERT_LIBRARIES=") + strlen(path) + 1;
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == 0);
     assert(envc == 3 && end == old_end + (ptrdiff_t)entry);
     assert(strspace == old_str - (int)entry);
     assert(argspace == old_arg - (int)(entry + sizeof(void *)));
     assert(!strcmp(buf + strlen(plain[0]) + 1 + strlen(plain[1]) + 1,
-        "DYLD_INSERT_LIBRARIES=/private/var/x9/display/libx9-statusbar.dylib"));
+        "DYLD_INSERT_LIBRARIES=/private/var/plj110/display/libx9-statusbar.dylib"));
 
     /* Empty value gets no leading colon. */
     const char *empty[] = {"DYLD_INSERT_LIBRARIES="};
     reset(buf, sizeof(buf), empty, 1, &env, &end, &envc, &strspace, &argspace);
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == 0);
-    assert(!strcmp(buf, "DYLD_INSERT_LIBRARIES=/private/var/x9/display/libx9-statusbar.dylib"));
+    assert(!strcmp(buf, "DYLD_INSERT_LIBRARIES=/private/var/plj110/display/libx9-statusbar.dylib"));
 
     /* Two assignments are ambiguous; refuse without mutation. */
     const char *twice[] = {"DYLD_INSERT_LIBRARIES=/a", "DYLD_INSERT_LIBRARIES=/b"};
     reset(buf, sizeof(buf), twice, 2, &env, &end, &envc, &strspace, &argspace);
     old_end = end; old_str = strspace; old_arg = argspace;
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == -1);
     assert(end == old_end && envc == 2 &&
         strspace == old_str && argspace == old_arg);
@@ -126,14 +126,14 @@ int main(void)
     reset(buf, sizeof(buf), items, 3, &env, &end, &envc, &strspace, &argspace);
     strspace = 2;
     old_end = end; old_arg = argspace;
-    assert(x9_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
+    assert(plj110_ui_env_append_path(env, &end, &envc, &strspace, &argspace,
         sizeof(void *), "DYLD_INSERT_LIBRARIES=", path) == -1);
     assert(end == old_end && envc == 3 && strspace == 2 && argspace == old_arg);
     return 0;
 }
 ''')
             flags = ['-fsanitize=address,undefined', '-fno-omit-frame-pointer'] \
-                if os.environ.get('X9_TEST_SANITIZE') == '1' else []
+                if os.environ.get('PLJ110_TEST_SANITIZE') == '1' else []
             subprocess.run([compiler, '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                             *shlex.split(os.environ.get('CFLAGS', '')), *flags,
                             '-I', str(KERN), str(source), '-o', str(binary)], check=True)

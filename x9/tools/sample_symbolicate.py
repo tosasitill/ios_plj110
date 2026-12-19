@@ -2,8 +2,8 @@ import re,sys,struct,os,subprocess,bisect,collections
 LOG=sys.argv[1];PROC=sys.argv[2];ROOT=sys.argv[3]
 slide=None;mh=None;rows=[];rnd=0
 data = open(LOG, errors="replace").read()
-data = re.sub(r"0x[0-9a-f]+(?=X9 SAMPLE:)", "", data)
-records = re.split(r"(?=X9 SAMPLE:)", data)
+data = re.sub(r"0x[0-9a-f]+(?=PLJ110 SAMPLE:)", "", data)
+records = re.split(r"(?=PLJ110 SAMPLE:)", data)
 current = {}
 for l in records:
     m = re.search(r"SAMPLE: begin (\d+)", l)

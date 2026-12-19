@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9QMIAT.inc'
+SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110QMIAT.inc'
 
 
 class ImsPrefInfo(unittest.TestCase):
@@ -31,48 +31,48 @@ class ImsPrefInfo(unittest.TestCase):
 
     def test_sys_mode_from_real_serving_sample(self):
         source = SOURCE.read_text()
-        b0 = source.index('static uint8_t x9q_ims_sys_mode(')
-        b1 = source.index('static unsigned x9m_ims_service_mask(', b0)
+        b0 = source.index('static uint8_t plj110q_ims_sys_mode(')
+        b1 = source.index('static unsigned plj110m_ims_service_mask(', b0)
         code = r'''
 #include <cassert>
 #include <cstdint>
 #include <cstring>
-struct x9q_data_radio { uint64_t sampled; uint32_t rat; };
-static x9q_data_radio x9q_data_radios[2];
+struct plj110q_data_radio { uint64_t sampled; uint32_t rat; };
+static plj110q_data_radio plj110q_data_radios[2];
 static uint64_t clock_ms=100000;
-uint64_t x9q_ms(){return clock_ms;}
+uint64_t plj110q_ms(){return clock_ms;}
 ''' + source[b0:b1] + r'''
 int main(){
  // No serving sample yet: kNoService, not a guessed capability.
- assert(x9q_ims_sys_mode(0)==0);
- // Fresh LTE sample (libqmi RAT bit 5, as set by x9q_nas for AcT 7/9/13).
- x9q_data_radios[0]={clock_ms,1u<<5};
- assert(x9q_ims_sys_mode(0)==8);
- // Fresh NR sample (bit 10, AcT 11) wins over LTE, mirroring x9q_nas order.
- x9q_data_radios[0]={clock_ms,(1u<<10)|(1u<<5)};
- assert(x9q_ims_sys_mode(0)==12);
+ assert(plj110q_ims_sys_mode(0)==0);
+ // Fresh LTE sample (libqmi RAT bit 5, as set by plj110q_nas for AcT 7/9/13).
+ plj110q_data_radios[0]={clock_ms,1u<<5};
+ assert(plj110q_ims_sys_mode(0)==8);
+ // Fresh NR sample (bit 10, AcT 11) wins over LTE, mirroring plj110q_nas order.
+ plj110q_data_radios[0]={clock_ms,(1u<<10)|(1u<<5)};
+ assert(plj110q_ims_sys_mode(0)==12);
  // Unrelated RAT bits are not an IMS sys mode.
- x9q_data_radios[0]={clock_ms,1u<<2};
- assert(x9q_ims_sys_mode(0)==0);
+ plj110q_data_radios[0]={clock_ms,1u<<2};
+ assert(plj110q_ims_sys_mode(0)==0);
  // Freshness boundary: exactly 30 s old still counts, 30001 ms does not.
- x9q_data_radios[0]={clock_ms-30000,1u<<5};
- assert(x9q_ims_sys_mode(0)==8);
- x9q_data_radios[0]={clock_ms-30001,1u<<5};
- assert(x9q_ims_sys_mode(0)==0);
+ plj110q_data_radios[0]={clock_ms-30000,1u<<5};
+ assert(plj110q_ims_sys_mode(0)==8);
+ plj110q_data_radios[0]={clock_ms-30001,1u<<5};
+ assert(plj110q_ims_sys_mode(0)==0);
  // Per-SIM state is independent.
- x9q_data_radios[0]={clock_ms,1u<<10};
- x9q_data_radios[1]={clock_ms,1u<<5};
- assert(x9q_ims_sys_mode(0)==12);
- assert(x9q_ims_sys_mode(1)==8);
+ plj110q_data_radios[0]={clock_ms,1u<<10};
+ plj110q_data_radios[1]={clock_ms,1u<<5};
+ assert(plj110q_ims_sys_mode(0)==12);
+ assert(plj110q_ims_sys_mode(1)==8);
  // Parked NAS73 decision: a sampled mode answers at once, no sample waits
  // until the deadline, then kNoService is reported honestly.
- assert(!x9q_ims_parks[0].used&&!x9q_ims_parks[1].used);
- assert(x9q_ims_park_decide(1000,61000,12)==1);
- assert(x9q_ims_park_decide(61000,61000,8)==1);
- assert(x9q_ims_park_decide(1000,61000,0)==0);
- assert(x9q_ims_park_decide(60999,61000,0)==0);
- assert(x9q_ims_park_decide(61000,61000,0)==2);
- assert(x9q_ims_park_decide(99999,61000,0)==2);
+ assert(!plj110q_ims_parks[0].used&&!plj110q_ims_parks[1].used);
+ assert(plj110q_ims_park_decide(1000,61000,12)==1);
+ assert(plj110q_ims_park_decide(61000,61000,8)==1);
+ assert(plj110q_ims_park_decide(1000,61000,0)==0);
+ assert(plj110q_ims_park_decide(60999,61000,0)==0);
+ assert(plj110q_ims_park_decide(61000,61000,0)==2);
+ assert(plj110q_ims_park_decide(99999,61000,0)==2);
  return 0;
 }
 '''
@@ -81,38 +81,38 @@ int main(){
     def test_default_behavior_and_gate_boundary(self):
         source = SOURCE.read_text()
         # NAS73 is handled before the regular AT allowlist.
-        s0 = source.index('static bool x9q_supported(')
+        s0 = source.index('static bool plj110q_supported(')
         s1 = source.index('\n}\n', s0)
         self.assertNotIn('0x73', source[s0:s1])
-        # The only 0x73 answer is the default-on handler in x9q_send: fresh
+        # The only 0x73 answer is the default-on handler in plj110q_send: fresh
         # sample answers at once, no sample parks instead of latching 0.
         h0 = source.index('if(service==3&&id==0x73')
         h1 = source.index('/* WDA/DPM', h0)
         block = source[h0:h1]
-        self.assertNotIn('x9_ims_pref_diag', block)
+        self.assertNotIn('plj110_ims_pref_diag', block)
         self.assertIn('len==7', block)
-        self.assertIn('x9q_ims_answer(local,port,req,c.sim_slot,mode', block)
-        self.assertIn('x9q_ims_park &k=x9q_ims_parks[c.sim_slot];', block)
-        self.assertIn('k.deadline=x9q_ms()+60000;', block)
+        self.assertIn('plj110q_ims_answer(local,port,req,c.sim_slot,mode', block)
+        self.assertIn('plj110q_ims_park &k=plj110q_ims_parks[c.sim_slot];', block)
+        self.assertIn('k.deadline=plj110q_ms()+60000;', block)
         # The IpPrefInfo shape lives in the shared answer helper.
-        a0 = source.index('static void x9q_ims_answer(')
-        a1 = source.index('static void x9q_ims_park_flush(', a0)
+        a0 = source.index('static void plj110q_ims_answer(')
+        a1 = source.index('static void plj110q_ims_park_flush(', a0)
         self.assertIn('uint8_t info[9]={};info[0]=mode;', source[a0:a1])
-        self.assertIn('unsigned services=mode?x9i_services(sim):0;', source[a0:a1])
+        self.assertIn('unsigned services=mode?plj110i_services(sim):0;', source[a0:a1])
         self.assertIn('info[1]=(uint8_t)services;', source[a0:a1])
         self.assertIn('info[4]=(uint8_t)(services>>24);', source[a0:a1])
         self.assertIn('p.tlv(0x10,info,9);', source[a0:a1])
         # Poll flushes the parked response once a sample lands and drives the
         # read-only probe cycles, and client teardown drops the park.
-        self.assertIn('x9q_ims_park_flush(sim);', source)
-        self.assertNotIn('x9q_ims_park_flush(j.sim_slot);', source)
+        self.assertIn('plj110q_ims_park_flush(sim);', source)
+        self.assertNotIn('plj110q_ims_park_flush(j.sim_slot);', source)
         self.assertIn('k.next_probe=now+2000;', source)
-        self.assertIn('for(x9q_ims_park &k:x9q_ims_parks)if(k.used&&k.local==local)k.used=false;', source)
+        self.assertIn('for(plj110q_ims_park &k:plj110q_ims_parks)if(k.used&&k.local==local)k.used=false;', source)
 
     def test_service_mask_follows_configured_carrier_policy(self):
-        messages = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Messages.inc').read_text()
-        b0 = messages.index('static void x9m_factory_ims_bytes(')
-        b1 = messages.index('static void x9m_factory_poll(', b0)
+        messages = (ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Messages.inc').read_text()
+        b0 = messages.index('static void plj110m_factory_ims_bytes(')
+        b1 = messages.index('static void plj110m_factory_poll(', b0)
         code = r'''
 #include <cassert>
 #include <cstdint>
@@ -120,7 +120,7 @@ int main(){
 int main(){
  // Current CMCC_cn and CBN_cn policy is Voice+SMS. The value is the
  // sd::ImsServiceType mask consumed by CommCenter, not registration.
- assert(x9m_ims_service_mask()==3u);
+ assert(plj110m_ims_service_mask()==3u);
  return 0;
 }
 '''

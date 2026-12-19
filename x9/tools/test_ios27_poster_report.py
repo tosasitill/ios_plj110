@@ -97,8 +97,8 @@ class PosterReportTest(unittest.TestCase):
         warning = 'mount point (/private/var) does not support Data Protection'
         a, b = read_log(['[ 2.966] ' + warning + '_unsecure_cache=1 private-sentinel',
                          '[ 0.000] Darwin Kernel Version 25.5.0:',
-                         '[ 2.123] STR ' + warning, '[ 3.500] X9 exec: pid=42 ppid=1 PosterBoard',
-                         '[ 4.001] X9 exec: pid=48 ppid=1 fontservicesd'])
+                         '[ 2.123] STR ' + warning, '[ 3.500] PLJ110 exec: pid=42 ppid=1 PosterBoard',
+                         '[ 4.001] PLJ110 exec: pid=48 ppid=1 fontservicesd'])
         self.assertEqual([v['kind'] for v in a['events']], ['var_data_protection_unsupported'])
         self.assertNotIn('private-sentinel', json.dumps(a))
         self.assertFalse(a['crashes'])

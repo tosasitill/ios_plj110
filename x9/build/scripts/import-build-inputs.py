@@ -31,12 +31,12 @@ if OUT.resolve() == D.resolve() or D.resolve() in OUT.resolve().parents:
     sys.exit('output must not be inside the input archive')
 
 SRC_MAP = [
-    (re.escape(WS) + r'/x9/out/[^/]+/kernel-source', '{SRC}'),
-    (re.escape(WS) + r'/x9/out/[^/]+/reconstructed-inputs', '{SRC}'),
-    (re.escape(WS) + r'/work/x9-usb-live/recover-build', '{SRC}'),
-    (re.escape(WS) + r'/MaliMetal/X9/General/kernel', '{SRC}/iokit/Kernel/arm'),
-    (re.escape(WS) + r'/work/x9-battery/source', '{SRC}/iokit/Kernel/arm'),
-    (re.escape(WS) + r'/x9/out/[^/]+/generated', '{GEN}'),
+    (re.escape(WS) + r'/plj110/out/[^/]+/kernel-source', '{SRC}'),
+    (re.escape(WS) + r'/plj110/out/[^/]+/reconstructed-inputs', '{SRC}'),
+    (re.escape(WS) + r'/work/plj110-usb-live/recover-build', '{SRC}'),
+    (re.escape(WS) + r'/MaliMetal/PLJ110/General/kernel', '{SRC}/iokit/Kernel/arm'),
+    (re.escape(WS) + r'/work/plj110-battery/source', '{SRC}/iokit/Kernel/arm'),
+    (re.escape(WS) + r'/plj110/out/[^/]+/generated', '{GEN}'),
     # ccache-bin/clang{,++} only caches the same Xcode compiler.
     (re.escape(DXB) + r'/ccache-bin/clang', '{DEVELOPER_DIR}/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang'),
     (re.escape(DXB), '{DXB}'),
@@ -113,7 +113,7 @@ def normalized_args(o):
             continue
         out.append(norm(x))
         i += 1
-    sub = re.search(r'DEVELOPMENT_ARM64_SWEET/([^/]+)', cwd).group(1)
+    sub = re.search(r'DEVELOPMENT_ARM64_PLJ110/([^/]+)', cwd).group(1)
     return a[0], norm(cwd), sub, out
 
 
@@ -171,14 +171,14 @@ for p in filelist:
     if '/xnu.obj/' in p:
         order.append('xnu:' + p[len(obj_root) + 1:])
     else:
-        order.append('x9:' + Path(p).name)
+        order.append('plj110:' + Path(p).name)
 largs = [norm(x) for x in link['args']]
 fi = largs.index('-filelist'); largs[fi + 1] = '{FILELIST}'
 oi = largs.index('-o'); largs[oi + 1] = '{UNSTRIPPED}'
 recipe = {
     'schema': 1,
     'imported_from': f"{m['candidate']} (collect-build-inputs.py, {m['host']['date'][:10]})",
-    'xnu_object_tree': '{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_SWEET',
+    'xnu_object_tree': '{DXB}/build/xnu.obj/DEVELOPMENT_ARM64_PLJ110',
     'templates': templates,
     'objects': entries,
     'link': {'compiler': largs[0], 'cwd': norm(link['cwd']), 'args': largs[1:]},

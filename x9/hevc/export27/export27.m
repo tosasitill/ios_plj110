@@ -8,14 +8,14 @@ static BOOL isNew(NSURL *url, NSString *ext)
         ![NSFileManager.defaultManager fileExistsAtPath:url.path];
 }
 
-BOOL X9WriteHEIC27(CMSampleBufferRef sample, float quality, NSURL *url)
+BOOL PLJ110WriteHEIC27(CMSampleBufferRef sample, float quality, NSURL *url)
 {
     if (!isNew(url, @"heic")) return NO;
-    NSData *data = CFBridgingRelease(X9HEIC27CopyData(sample, quality));
+    NSData *data = CFBridgingRelease(PLJ110HEIC27CopyData(sample, quality));
     return [data writeToURL:url options:NSDataWritingWithoutOverwriting error:NULL];
 }
 
-@implementation X9Movie27 {
+@implementation PLJ110Movie27 {
     AVAssetWriter *_writer;
     AVAssetWriterInput *_video, *_audio;
     CMTime _start, _last, _tail, _audioEnd;
@@ -186,12 +186,12 @@ BOOL X9WriteHEIC27(CMSampleBufferRef sample, float quality, NSURL *url)
 }
 @end
 
-void X9Movie27Receive(void *context, void *frameContext, OSStatus status,
+void PLJ110Movie27Receive(void *context, void *frameContext, OSStatus status,
                       VTEncodeInfoFlags flags, CMSampleBufferRef sample)
 {
     (void)frameContext;
     @autoreleasepool {
-        X9Movie27 *movie = (__bridge X9Movie27 *)context;
+        PLJ110Movie27 *movie = (__bridge PLJ110Movie27 *)context;
         [movie receive:(status || (flags & kVTEncodeInfo_FrameDropped)) ? NULL : sample];
     }
 }

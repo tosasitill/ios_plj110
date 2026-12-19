@@ -3,7 +3,7 @@
 
 For every class: the pinned method list of NativeMetal V2's implementing class (UniXNU/NativeMetal
 f884d7ea, objc/NativeAdrenoMetalV2/NativeAdrenoMetalV2.mm) plus every selector our objc/*.mm
-implements for the matching X9NMV2 class (categories, declared properties and superclasses
+implements for the matching PLJ110NMV2 class (categories, declared properties and superclasses
 included). Each row gets exactly one target class (real / holder / honest-no), the phase that
 delivers it, and whether the current tree implements it. Output: docs/reconciliation/<Class>.tsv
 and SUMMARY.md.
@@ -30,35 +30,35 @@ REFLECTION = ['TextureReferenceType', 'PointerType', 'ArrayType', 'StructMember'
 
 # (table, NativeMetal classes, our class candidates, protocol fallback, default class, default phase, note)
 CLASSES = [
-    ('MTLDevice', ['NMV2DeviceMethods'], ['X9NMV2DeviceMethods'], None, None, None, ''),
-    ('MTLCommandQueue', ['NMV2CommandQueue'], ['X9NMV2CommandQueue'], 'MTLCommandQueue', 'real', 'P1', ''),
-    ('MTLCommandBuffer', ['NMV2CommandBuffer'], ['X9NMV2CommandBuffer'], 'MTLCommandBuffer', 'real', 'P1', ''),
-    ('MTLRenderCommandEncoder', ['NMV2RenderCommandEncoder'], ['X9NMV2RenderEncoder', 'X9NMV2RenderCommandEncoder'], None, 'real', 'P4', ''),
-    ('MTLDeferredRenderCommandEncoder', ['NMV2DeferredRenderCommandEncoder'], ['X9NMV2DeferredRenderEncoder'], None, 'real', 'P4', 'records into a child recorder; spliced by the parallel encoder'),
-    ('MTLParallelRenderCommandEncoder', ['NMV2ParallelRenderCommandEncoder'], ['X9NMV2ParallelRenderEncoder'], 'MTLParallelRenderCommandEncoder', 'real', 'P4', ''),
-    ('MTLComputeCommandEncoder', ['NMV2ComputeCommandEncoder'], ['X9NMV2ComputeEncoder', 'X9NMV2ComputeCommandEncoder'], 'MTLComputeCommandEncoder', 'real', 'P4', ''),
-    ('MTLBlitCommandEncoder', ['NMV2BlitCommandEncoder'], ['X9NMV2BlitEncoder', 'X9NMV2BlitCommandEncoder'], 'MTLBlitCommandEncoder', 'real', 'P4', ''),
-    ('MTLBuffer', ['NMV2Buffer'], ['X9NMV2Buffer'], 'MTLBuffer', 'real', 'P2', ''),
-    ('MTLTexture', ['NMV2Texture'], ['X9NMV2Texture'], 'MTLTexture', 'real', 'P2', ''),
-    ('MTLHeap', ['NMV2Heap'], ['X9NMV2Heap'], 'MTLHeap', 'real', 'P2', ''),
-    ('MTLResidencySet', ['NMV2ResidencySet'], ['X9NMV2ResidencySet'], None, 'real', 'P2', ''),
-    ('MTLLibrary', ['NMV2Library'], ['X9NMV2Library'], 'MTLLibrary', 'real', 'P3', ''),
-    ('MTLDynamicLibrary', ['NMV2DynamicLibrary'], ['X9NMV2DynamicLibrary'], 'MTLDynamicLibrary', 'holder', 'P6', 'holder; supportsDynamicLibraries=NO'),
-    ('MTLFunction', ['NMV2Function'], ['X9NMV2Function'], 'MTLFunction', 'real', 'P3', ''),
-    ('MTLFunctionHandle', ['NMV2FunctionHandle'], ['X9NMV2FunctionHandle'], 'MTLFunctionHandle', 'holder', 'P6', 'holder'),
-    ('MTLVisibleFunctionTable', ['NMV2VisibleFunctionTable'], ['X9NMV2VisibleFunctionTable'], 'MTLVisibleFunctionTable', 'holder', 'P6', 'holder + real table writes'),
-    ('MTLArgumentEncoder', ['NMV2ArgumentEncoder'], ['X9NMV2ArgumentEncoder'], 'MTLArgumentEncoder', 'real', 'P6', 'Tier-2 layout: GPU VAs and descriptor-heap resource IDs'),
-    ('MTLComputePipelineState', ['NMV2ComputePipelineState'], ['X9NMV2ComputePipelineState', 'X9NMV2ComputePipeline'], 'MTLComputePipelineState', 'real', 'P4', ''),
-    ('MTLRenderPipelineState', ['NMV2RenderPipelineState'], ['X9NMV2RenderPipelineState', 'X9NMV2RenderPipeline'], 'MTLRenderPipelineState', 'real', 'P4', ''),
-    ('MTLSamplerState', ['NMV2SamplerState'], ['X9NMV2SamplerState', 'X9NMV2Sampler'], 'MTLSamplerState', 'holder', 'P4', 'state holder consumed by the encoders'),
-    ('MTLDepthStencilState', ['NMV2DepthStencilState'], ['X9NMV2DepthStencilState'], 'MTLDepthStencilState', 'holder', 'P4', 'state holder consumed by the encoders'),
-    ('MTLEvent', ['NMV2Event'], ['X9NMV2Event'], None, 'real', 'P1', ''),
-    ('MTLSharedEvent', ['NMV2SharedEvent'], ['X9NMV2SharedEvent'], 'MTLSharedEvent', 'real', 'P1', ''),
-    ('MTLFence', ['NMV2Fence'], ['X9NMV2Fence'], 'MTLFence', 'real', 'P4', 'real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)'),
-    ('MTLBinaryArchive', ['NMV2BinaryArchive'], ['X9NMV2BinaryArchive'], 'MTLBinaryArchive', 'real', 'P3', 'real archive (NativeMetal is all stubs; not copied)'),
-    ('Reflection', ['NMV2' + n for n in REFLECTION], ['X9NMV2' + n for n in REFLECTION], None, 'real', 'P3', 'reflection object graph'),
+    ('MTLDevice', ['NMV2DeviceMethods'], ['PLJ110NMV2DeviceMethods'], None, None, None, ''),
+    ('MTLCommandQueue', ['NMV2CommandQueue'], ['PLJ110NMV2CommandQueue'], 'MTLCommandQueue', 'real', 'P1', ''),
+    ('MTLCommandBuffer', ['NMV2CommandBuffer'], ['PLJ110NMV2CommandBuffer'], 'MTLCommandBuffer', 'real', 'P1', ''),
+    ('MTLRenderCommandEncoder', ['NMV2RenderCommandEncoder'], ['PLJ110NMV2RenderEncoder', 'PLJ110NMV2RenderCommandEncoder'], None, 'real', 'P4', ''),
+    ('MTLDeferredRenderCommandEncoder', ['NMV2DeferredRenderCommandEncoder'], ['PLJ110NMV2DeferredRenderEncoder'], None, 'real', 'P4', 'records into a child recorder; spliced by the parallel encoder'),
+    ('MTLParallelRenderCommandEncoder', ['NMV2ParallelRenderCommandEncoder'], ['PLJ110NMV2ParallelRenderEncoder'], 'MTLParallelRenderCommandEncoder', 'real', 'P4', ''),
+    ('MTLComputeCommandEncoder', ['NMV2ComputeCommandEncoder'], ['PLJ110NMV2ComputeEncoder', 'PLJ110NMV2ComputeCommandEncoder'], 'MTLComputeCommandEncoder', 'real', 'P4', ''),
+    ('MTLBlitCommandEncoder', ['NMV2BlitCommandEncoder'], ['PLJ110NMV2BlitEncoder', 'PLJ110NMV2BlitCommandEncoder'], 'MTLBlitCommandEncoder', 'real', 'P4', ''),
+    ('MTLBuffer', ['NMV2Buffer'], ['PLJ110NMV2Buffer'], 'MTLBuffer', 'real', 'P2', ''),
+    ('MTLTexture', ['NMV2Texture'], ['PLJ110NMV2Texture'], 'MTLTexture', 'real', 'P2', ''),
+    ('MTLHeap', ['NMV2Heap'], ['PLJ110NMV2Heap'], 'MTLHeap', 'real', 'P2', ''),
+    ('MTLResidencySet', ['NMV2ResidencySet'], ['PLJ110NMV2ResidencySet'], None, 'real', 'P2', ''),
+    ('MTLLibrary', ['NMV2Library'], ['PLJ110NMV2Library'], 'MTLLibrary', 'real', 'P3', ''),
+    ('MTLDynamicLibrary', ['NMV2DynamicLibrary'], ['PLJ110NMV2DynamicLibrary'], 'MTLDynamicLibrary', 'holder', 'P6', 'holder; supportsDynamicLibraries=NO'),
+    ('MTLFunction', ['NMV2Function'], ['PLJ110NMV2Function'], 'MTLFunction', 'real', 'P3', ''),
+    ('MTLFunctionHandle', ['NMV2FunctionHandle'], ['PLJ110NMV2FunctionHandle'], 'MTLFunctionHandle', 'holder', 'P6', 'holder'),
+    ('MTLVisibleFunctionTable', ['NMV2VisibleFunctionTable'], ['PLJ110NMV2VisibleFunctionTable'], 'MTLVisibleFunctionTable', 'holder', 'P6', 'holder + real table writes'),
+    ('MTLArgumentEncoder', ['NMV2ArgumentEncoder'], ['PLJ110NMV2ArgumentEncoder'], 'MTLArgumentEncoder', 'real', 'P6', 'Tier-2 layout: GPU VAs and descriptor-heap resource IDs'),
+    ('MTLComputePipelineState', ['NMV2ComputePipelineState'], ['PLJ110NMV2ComputePipelineState', 'PLJ110NMV2ComputePipeline'], 'MTLComputePipelineState', 'real', 'P4', ''),
+    ('MTLRenderPipelineState', ['NMV2RenderPipelineState'], ['PLJ110NMV2RenderPipelineState', 'PLJ110NMV2RenderPipeline'], 'MTLRenderPipelineState', 'real', 'P4', ''),
+    ('MTLSamplerState', ['NMV2SamplerState'], ['PLJ110NMV2SamplerState', 'PLJ110NMV2Sampler'], 'MTLSamplerState', 'holder', 'P4', 'state holder consumed by the encoders'),
+    ('MTLDepthStencilState', ['NMV2DepthStencilState'], ['PLJ110NMV2DepthStencilState'], 'MTLDepthStencilState', 'holder', 'P4', 'state holder consumed by the encoders'),
+    ('MTLEvent', ['NMV2Event'], ['PLJ110NMV2Event'], None, 'real', 'P1', ''),
+    ('MTLSharedEvent', ['NMV2SharedEvent'], ['PLJ110NMV2SharedEvent'], 'MTLSharedEvent', 'real', 'P1', ''),
+    ('MTLFence', ['NMV2Fence'], ['PLJ110NMV2Fence'], 'MTLFence', 'real', 'P4', 'real fence with MTLRenderStages (NativeMetal has a 5-line holder; not copied)'),
+    ('MTLBinaryArchive', ['NMV2BinaryArchive'], ['PLJ110NMV2BinaryArchive'], 'MTLBinaryArchive', 'real', 'P3', 'real archive (NativeMetal is all stubs; not copied)'),
+    ('Reflection', ['NMV2' + n for n in REFLECTION], ['PLJ110NMV2' + n for n in REFLECTION], None, 'real', 'P3', 'reflection object graph'),
     # not one of the 27 classes, but one of the 8 missing surfaces of the spec
-    ('MTLDrawable', ['NMV2GLDrawable'], ['X9NMV2Drawable', 'X9NMV2MetalDrawable'], 'MTLDrawable', 'real', 'P5', 'present surface'),
+    ('MTLDrawable', ['NMV2GLDrawable'], ['PLJ110NMV2Drawable', 'PLJ110NMV2MetalDrawable'], 'MTLDrawable', 'real', 'P5', 'present surface'),
 ]
 
 HONEST_NO = re.compile(r'(?i)commandallocator|tiledtexturewithbytesnocopy|raytrac|accelerationstructure|intersectionfunction|tensor|mtl4|counter|functionpointer|rasterorder|barycentric|tessellation|drawpatches|patchcontrol|stageinregion|sparse|texturemapping|motionblur|primitivemotion|logstate|residencyset.*mtl4|archive.*mtl4')
@@ -85,15 +85,15 @@ DEVICE_RULES = [
 # class tables: honest-no first, NativeMetal-internal hooks, then the class default
 CLASS_RULES = [
     (HONEST_NO, 'honest-no', 'unsupported list: refuses (NO / nil / ignored + counted)'),
-    (re.compile(r'^(nmV2|nm_|_nm)'), 'holder', 'NativeMetal-internal hook; the X9 equivalent is a helper function'),
+    (re.compile(r'^(nmV2|nm_|_nm)'), 'holder', 'NativeMetal-internal hook; the PLJ110 equivalent is a helper function'),
 ]
 PHASE_RULES = [
     (re.compile(r'(?i)present|drawable'), 'P5'),
     (re.compile(r'(?i)(render|compute|blit|resourcestate)commandencoder'), 'P4'),
 ]
-REFUSAL = re.compile(r'not implemented|x9nmv2_refuse')
+REFUSAL = re.compile(r'not implemented|plj110nmv2_refuse')
 # classes that implement forwardingTargetForSelector: to an object of another class of ours
-FORWARDS = {'X9NMV2DeferredRenderEncoder': 'X9NMV2RenderEncoder'}
+FORWARDS = {'PLJ110NMV2DeferredRenderEncoder': 'PLJ110NMV2RenderEncoder'}
 
 
 def selector(decl):
@@ -292,12 +292,12 @@ def build_tables():
         name, refs, cands, proto, dcls, dphase, note = entry
         if name == 'MTLDevice':
             ref = pinned_device_list()
-            ours = our_methods('X9NMV2DeviceMethods', tree)
+            ours = our_methods('PLJ110NMV2DeviceMethods', tree)
             rows = []
             for s in ref + [s for s in ours if s not in ref]:
                 c, p, d, n = classify_device(s, ours)
-                rows.append((s, 'nativemetal' if s in ref else 'x9-only', c, p, d, n))
-            tables.append((name, ['X9NMV2DeviceMethods'], rows))
+                rows.append((s, 'nativemetal' if s in ref else 'plj110-only', c, p, d, n))
+            tables.append((name, ['PLJ110NMV2DeviceMethods'], rows))
             continue
         if ref_lists is None:
             ref_lists = pinned_class_lists()
@@ -308,7 +308,7 @@ def build_tables():
                 ref = ref_lists.get(r, [])
                 for s in ref + [s for s in ours if s not in ref]:
                     c, p, d, n = classify_class(s, ours, dcls, dphase, note)
-                    rows.append((f'MTL{r[4:]}.{s}', 'nativemetal' if s in ref else 'x9-only', c, p, d, n))
+                    rows.append((f'MTL{r[4:]}.{s}', 'nativemetal' if s in ref else 'plj110-only', c, p, d, n))
             found = [c for c in cands if c in tree[0]]
         else:
             found = resolve_ours(entry, tree, claimed)
@@ -332,7 +332,7 @@ def build_tables():
                 c, p, d, n = classify_class(s, ours, dcls, dphase, note)
                 if s in fwd:
                     n = f'forwarded to {fwd[s]} (records into the child recorder)'
-                rows.append((s, 'nativemetal' if s in ref else 'x9-only', c, p, d, n))
+                rows.append((s, 'nativemetal' if s in ref else 'plj110-only', c, p, d, n))
         tables.append((name, found, rows))
     return tables
 
@@ -350,7 +350,7 @@ def summary(tables):
            'Every row is classified real / holder / honest-no. ' + q('implemented') + ' reflects the current tree: a body that only '
            'refuses counts as not implemented, except on honest-no rows. ObjC++ is not compiled on the host, so '
            + q('implemented') + ' means present in source, not device-verified.', '',
-           '| table | X9 class(es) | NativeMetal | x9-only | real | holder | honest-no | implemented | open |',
+           '| table | PLJ110 class(es) | NativeMetal | plj110-only | real | holder | honest-no | implemented | open |',
            '|---|---|---:|---:|---:|---:|---:|---:|---:|']
     tot = Counter()
     for name, found, rows in tables:

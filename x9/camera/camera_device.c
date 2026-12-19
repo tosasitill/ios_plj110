@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
- * HakiOS 63fc2b4 userland import, X9 adaptation 2026. See LICENSE.hakios.
+ * HakiOS 63fc2b4 userland import, PLJ110 adaptation 2026. See LICENSE.hakios.
  */
-/* X9_ENTRY27 selects the isolated, explicitly called D93 factory/layout
+/* PLJ110_ENTRY27 selects the isolated, explicitly called D93 factory/layout
  * from the r94 capture experiment. It does not build the 16.x installer.
  * The D22 notes below describe the legacy default only. */
 /*
@@ -35,7 +35,7 @@
  * a lens motor (the wide camera's): by contrast, continuous, and on the window a tap gives (af_frame()).
  *
  * Everything asked of the device and the streams that is not answered here is said in mediaserverd's
- * log ("X9 CAMERA MEDIA: ..."), once per property.
+ * log ("PLJ110 CAMERA MEDIA: ..."), once per property.
  */
 #include <CoreFoundation/CoreFoundation.h>
 #include <Block.h>
@@ -59,24 +59,24 @@
 #include "camera_isp.h"
 #include <stdatomic.h>
 #include <sys/ioctl.h>
-#ifdef X9_ENTRY27
+#ifdef PLJ110_ENTRY27
 #include <ptrauth.h>
-#define X9_D93_GRAPH 1
+#define PLJ110_D93_GRAPH 1
 #if !__has_feature(ptrauth_calls)
 #error 24A446 MediaCapture requires an arm64e build
 #endif
 #endif
-#include "../kernel/src/bsd/dev/x9_camera.h"
+#include "../kernel/src/bsd/dev/plj110_camera.h"
 #include "camera_stop.h"
 #include "camera_status.h"
 #include "camera_first.h"
 #include "camera_profile.h"
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 #include "../torch/driver_io.h"
 #endif
 _Static_assert(sizeof(struct hakios_camera_frame)==120,"RAW10 v2 wire layout");
 _Static_assert(__builtin_offsetof(struct hakios_camera_frame,sof_time_lo)==100,"RAW10 timing offset");
-_Static_assert(sizeof(struct x9_camera_switch_capacity)==32,"read-only switch capacity ABI");
+_Static_assert(sizeof(struct plj110_camera_switch_capacity)==32,"read-only switch capacity ABI");
 
 void hakios_camera_say(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
@@ -85,7 +85,7 @@ hakios_camera_say(const char *format, ...)
 {
 	char line[400];
 	va_list ap;
-	int n = snprintf(line, sizeof(line), "X9 CAMERA MEDIA: ");
+	int n = snprintf(line, sizeof(line), "PLJ110 CAMERA MEDIA: ");
 
 	va_start(ap, format);
 	n += vsnprintf(line + n, sizeof(line) - (size_t)n, format, ap);
@@ -96,7 +96,7 @@ hakios_camera_say(const char *format, ...)
 	line[n++] = '\n';
 	write(2, line, (size_t)n);
 	line[n - 1] = 0;
-	x9_camera_kernel_say(line);
+	plj110_camera_kernel_say(line);
 }
 #define say hakios_camera_say
 
@@ -138,7 +138,7 @@ wd_thread(void *context)
 typedef struct OpaqueCMBaseObject *CMBaseObjectRef;
 typedef const void *CMBaseClassID;
 
-#ifdef X9_ENTRY27
+#ifdef PLJ110_ENTRY27
 struct base_class {
 	uint64_t        version;
 	uint64_t        storage_size;
@@ -448,7 +448,7 @@ static const struct prop stream_props[] = {
 	{ "StreamArray", "Collection", "ReadOnly" }, { "Clock", "Clock", "ReadOnly" }, { "ClientIsActive", "Boolean", "ReadWrite" },
 	{ "SupportedSynchronizedStreamsGroups", "Collection", "ReadOnly" }, { "MemoryPoolID", "Number", "ReadWrite" },
 };
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 static const struct prop back_torch_props[] = {
 	{ "TorchLevel", "Number", "ReadWrite" },
 	{ "TorchActive", "Boolean", "ReadOnly" },
@@ -473,7 +473,7 @@ supported(const struct prop *p, size_t n)
 	return all;
 }
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 static CFDictionaryRef
 supported_stream(bool include_torch)
 {
@@ -545,7 +545,7 @@ output_info(int width, int height)
 	return o;
 }
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 struct format27_spec {
 	int sensor_w, sensor_h;
 	int hq_w, hq_h;
@@ -585,7 +585,7 @@ format27(const struct format27_spec *spec, double fov, int raw_width, int raw_he
 		return NULL;
 	}
 	put(f, "FormatDescription", fd);
-	put(f, "VideoMinFrameRate", number_f(X9_CAMERA_MIN_FRAME_RATE));
+	put(f, "VideoMinFrameRate", number_f(PLJ110_CAMERA_MIN_FRAME_RATE));
 	put(f, "VideoMaxFrameRate", number_f(spec->max_fps));
 	put(f, "VideoIsBinned", CFRetain(spec->binned ? kCFBooleanTrue : kCFBooleanFalse));
 	put(f, "VideoBinningFactorHorizontal", number_i(spec->binned ? 2 : 1));
@@ -643,7 +643,7 @@ format(int sensor_width, int sensor_height, int max_fps, bool binned, double fov
 	if (fd != NULL) {
 		put(f, "FormatDescription", fd);
 	}
-	put(f, "VideoMinFrameRate", number_f(X9_CAMERA_MIN_FRAME_RATE));
+	put(f, "VideoMinFrameRate", number_f(PLJ110_CAMERA_MIN_FRAME_RATE));
 	put(f, "VideoMaxFrameRate", number_f(max_fps));
 	put(f, "VideoIsBinned", CFRetain(binned ? kCFBooleanTrue : kCFBooleanFalse));
 	put(f, "VideoBinningFactorHorizontal", number_i(binned ? 2 : 1));
@@ -691,7 +691,7 @@ struct output {
 	CFDictionaryRef config;                 /* from VideoOutputConfigurations */
 	bool            enabled;
 	bool            enabled_known;          /* an explicit false must not be overridden by the preview default */
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	bool            bt709;                  /* real transfer function, covered by revision */
 #endif
 	void *          handler;                /* a block: ^(CVPixelBufferRef, CMTime) */
@@ -726,18 +726,18 @@ static const struct camera {
 	int             formats[2][3];  /* sensor width, height, frames a second of "Photo" and of a video format */
 } cameras[4] = {
 	{ 1, "Back Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:0", false, 4.0, 1.8, 1.22, 65.0,
-	  { { 4032, 3024, 30 }, { 4096, 3072, 30 } } },        /* "Photo", "X9-Video-30" */
+	  { { 4032, 3024, 30 }, { 4096, 3072, 30 } } },        /* "Photo", "PLJ110-Video-30" */
 	{ 2, "Front Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:1", true, 2.87, 2.2, 1.0, 70.0,
 	  { { 3088, 2320, 30 }, { 3264, 2448, 30 } } },        /* same real preview mode, cropped output */
     /* Exact D22 standalone telephoto ID:2/port, not virtual dual ID:3.
-     * Optical fields remain a D22-compatible descriptor, not X9 calibration. */
-    { X9_CAMERA_TELEPHOTO, "Back Telephoto Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:2",
+     * Optical fields remain a D22-compatible descriptor, not PLJ110 calibration. */
+    { PLJ110_CAMERA_TELEPHOTO, "Back Telephoto Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:2",
       false, 6.0, 2.6, 1.0, 28.0, { {4032,3024,30}, {4096,3072,30} } },
-    { X9_CAMERA_ULTRAWIDE, "Back Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:5",
+    { PLJ110_CAMERA_ULTRAWIDE, "Back Ultra Wide Camera", "com.apple.avfoundation.avcapturedevice.built-in_video:5",
       false, 1.54, 2.0, 1.0, 115.0, { {4032,3024,30}, {4096,3072,30} } },
 };
 
-/* X9 rear zoom policy, relative to the wide camera: 0.6 / 1 / 3 anchors.
+/* PLJ110 rear zoom policy, relative to the wide camera: 0.6 / 1 / 3 anchors.
  * These are UI routing anchors, NOT measured focal/FOV calibration or an
  * Apple synchronized/fusion device. Only positively ready physical lenses
  * are eligible; a missing tele keeps wide digital zoom, never a fake tele. */
@@ -745,11 +745,11 @@ struct lens_choice { uint32_t sensor; float base_zoom, requested_zoom; };
 static struct lens_choice rear_lens(uint32_t sensor,uint32_t mask,float zoom)
 {
     struct lens_choice c={sensor,1,zoom};
-    if(sensor!=X9_CAMERA_BACK)return c;
-    if(zoom<1 && (mask&(1u<<X9_CAMERA_ULTRAWIDE))) {
-        c.sensor=X9_CAMERA_ULTRAWIDE;c.base_zoom=0.6f;
-    } else if(zoom>=3 && (mask&(1u<<X9_CAMERA_TELEPHOTO))) {
-        c.sensor=X9_CAMERA_TELEPHOTO;c.base_zoom=3;
+    if(sensor!=PLJ110_CAMERA_BACK)return c;
+    if(zoom<1 && (mask&(1u<<PLJ110_CAMERA_ULTRAWIDE))) {
+        c.sensor=PLJ110_CAMERA_ULTRAWIDE;c.base_zoom=0.6f;
+    } else if(zoom>=3 && (mask&(1u<<PLJ110_CAMERA_TELEPHOTO))) {
+        c.sensor=PLJ110_CAMERA_TELEPHOTO;c.base_zoom=3;
     }
     return c;
 }
@@ -874,7 +874,7 @@ still_options_copy(CFTypeRef value, CFDictionaryRef *result)
 struct stream {
 	CFArrayRef      formats;
 	CFDictionaryRef supported;
-#ifndef X9_D93_GRAPH
+#ifndef PLJ110_D93_GRAPH
 	CFDictionaryRef colour_info;    /* legacy VideoOutputsColorInfo round-trip */
 #endif
 	unsigned        stills_wanted;  /* photographs asked for by StillImageCaptureNow, not yet given */
@@ -905,8 +905,8 @@ struct stream {
 	bool            worker_started;
 	bool            shadow;  /* begun while another stream streams: no hardware, no frames (protected by capture_control) */
 	bool            prewarm_only; /* sensor started at device create, graph not started yet (protected by capture_control) */
-#ifdef X9_D93_GRAPH
-	struct X9Torch27 torch_writer;
+#ifdef PLJ110_D93_GRAPH
+	struct PLJ110Torch27 torch_writer;
 #else
 	int             torch;
 #endif
@@ -953,8 +953,8 @@ stills_release(struct still_request *request)
 static int
 close_camera_once(struct stream *s, int fd)
 {
-	struct x9_camera_stop receipt;
-	int stop_error = x9_camera_stop_once(fd, &receipt);
+	struct plj110_camera_stop receipt;
+	int stop_error = plj110_camera_stop_once(fd, &receipt);
 
 	/* A failed close may already have consumed the descriptor. Never retry it or touch that fd again. */
 	int error = close(fd) == 0 ? 0 : errno;
@@ -994,7 +994,7 @@ output_key(unsigned i)
 	}
 }
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 /* 24A446's 15588 error checks the StillImage output's nested colour
  * dictionary even before the first frame. Its ordinary 601/709 still
  * format uses the BT.709 transfer, not the sRGB transfer of our preview.
@@ -1203,7 +1203,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		 * D22 ids: PortTypeBack 0x0343, PortTypeFront 0x0354.
 		 */
 		CFMutableDictionaryRef info = (CFMutableDictionaryRef)new_dict();
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 		bool front = CFEqual(s->port, CFSTR("PortTypeFront"));
 		bool tele = CFEqual(s->port, CFSTR("PortTypeBackTelephoto"));
 		bool uw = CFEqual(s->port, CFSTR("PortTypeBackSuperWide"));
@@ -1263,32 +1263,32 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	} else if (key_is(key, "ExposureBias")) {
 		value = number_f(0);
 	} else if (key_is(key, "TorchLevel")) {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
-		struct x9_torch_status torch_status;
+		struct plj110_torch_status torch_status;
 		pthread_mutex_lock(&s->lock);
-		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		int torch_err = plj110_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
 		pthread_mutex_unlock(&s->lock);
 		value = number_f(torch_err ? 0.0 : (double)torch_status.level / 1000.0);
 #else
 		value = number_f(0);
 #endif
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	} else if (key_is(key, "TorchActive")) {
 		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
-		struct x9_torch_status torch_status;
+		struct plj110_torch_status torch_status;
 		pthread_mutex_lock(&s->lock);
-		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		int torch_err = plj110_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
 		pthread_mutex_unlock(&s->lock);
-		bool active = !torch_err && (torch_status.flags & X9_TORCH_READY) && torch_status.level > 0;
+		bool active = !torch_err && (torch_status.flags & PLJ110_TORCH_READY) && torch_status.level > 0;
 		value = CFRetain(active ? kCFBooleanTrue : kCFBooleanFalse);
 	} else if (key_is(key, "TorchOverheated")) {
 		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
-		struct x9_torch_status torch_status;
+		struct plj110_torch_status torch_status;
 		pthread_mutex_lock(&s->lock);
-		int torch_err = x9_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
+		int torch_err = plj110_torch_status_read(s->torch_writer.fd >= 0 ? &s->torch_writer : NULL, &torch_status);
 		pthread_mutex_unlock(&s->lock);
-		bool overheated = !torch_err && (torch_status.flags & X9_TORCH_LATCHED) != 0;
+		bool overheated = !torch_err && (torch_status.flags & PLJ110_TORCH_LATCHED) != 0;
 		value = CFRetain(overheated ? kCFBooleanTrue : kCFBooleanFalse);
 	} else if (key_is(key, "LowCurrentTorchEnabled")) {
 		if (!CFEqual(s->port, port_back)) return ERR_NOT_AVAILABLE;
@@ -1320,7 +1320,7 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		pthread_mutex_unlock(&s->lock);
 		value = d;
 	} else if (key_is(key, "VideoOutputsColorInfo")) {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 		value = output_color_info_copy(s);
 		if (!value) return ERR_NOT_AVAILABLE;
 #else
@@ -1449,15 +1449,15 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 			CFNumberGetValue(value, kCFNumberDoubleType, &zoom);
 		}
 		if (!isfinite(zoom)) return ERR_PARAM;
-        double minimum=s->camera->sensor==X9_CAMERA_BACK &&
-            (s->ready_mask&(1u<<X9_CAMERA_ULTRAWIDE))?0.6:1;
+        double minimum=s->camera->sensor==PLJ110_CAMERA_BACK &&
+            (s->ready_mask&(1u<<PLJ110_CAMERA_ULTRAWIDE))?0.6:1;
         zoom = zoom < minimum ? minimum : zoom > MAX_ZOOM ? MAX_ZOOM : zoom;
 		pthread_mutex_lock(&s->lock);
 		bool switches = s->running && rear_lens(s->camera->sensor, s->ready_mask, (float)zoom).sensor != s->physical_sensor;
 		pthread_mutex_unlock(&s->lock);
 		if (switches) {
 			uint32_t remaining = 0;
-			if (x9_camera_switch_remaining(&remaining)) return ERR_NOT_AVAILABLE;
+			if (plj110_camera_switch_remaining(&remaining)) return ERR_NOT_AVAILABLE;
 			if (!remaining) return ERR_UNSUPPORTED; /* preserve old zoom/stream/recording */
 		}
 		pthread_mutex_lock(&s->lock);
@@ -1475,9 +1475,9 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID() ||
 		    !CFNumberGetValue(value, kCFNumberDoubleType, &fps) || !isfinite(fps)) return ERR_PARAM;
 		bool minimum = key_is(key, "MinimumFrameRate"), allowed = key_is(key, "MaximumAllowedFrameRate");
-		const double property_max_fps = (double)X9_CAMERA_MAX_FRAME_RATE;
+		const double property_max_fps = (double)PLJ110_CAMERA_MAX_FRAME_RATE;
 		if (allowed && fps == 0) fps = property_max_fps;
-		if (fps < X9_CAMERA_MIN_FRAME_RATE || fps > property_max_fps) return ERR_UNSUPPORTED;
+		if (fps < PLJ110_CAMERA_MIN_FRAME_RATE || fps > property_max_fps) return ERR_UNSUPPORTED;
 		pthread_mutex_lock(&s->lock);
 		/* These scalars do not replace/retire graph storage. Reconfiguration
 		 * after Stop (before the next Begin) and callback reentry are safe. */
@@ -1547,7 +1547,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		return 0; /* Explicit OFF only. No physical shutter-flash capability is advertised. */
 	}
 	if (key_is(key, "VideoOutputsColorInfo")) {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 		return output_color_info_set(s, value);
 #else
 		pthread_mutex_lock(&s->lock);
@@ -1592,15 +1592,15 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 	return 0;
 }
 
-/* the flashlight: TorchLevel (0 to 1) as thousandths to the kernel's /dev/x9-torch (torch=3) */
-#ifdef X9_D93_GRAPH
+/* the flashlight: TorchLevel (0 to 1) as thousandths to the kernel's /dev/plj110-torch (torch=3) */
+#ifdef PLJ110_D93_GRAPH
 static int
 torch_close_locked(struct stream *s)
 {
 	if (s->torch_writer.fd < 0) return 0;
-	int error = x9_torch_write_checked(&s->torch_writer, 0, NULL);
+	int error = plj110_torch_write_checked(&s->torch_writer, 0, NULL);
 	if (close(s->torch_writer.fd) && !error) error = errno;
-	s->torch_writer = (struct X9Torch27){ .fd = -1 };
+	s->torch_writer = (struct PLJ110Torch27){ .fd = -1 };
 	return error;
 }
 #endif
@@ -1608,7 +1608,7 @@ torch_close_locked(struct stream *s)
 static OSStatus
 torch_set(struct stream *s, CFTypeRef value)
 {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	if (!CFEqual(s->port, port_back)) return ERR_UNSUPPORTED;
 	if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID()) return ERR_PARAM;
 	double requested = 0.0;
@@ -1618,17 +1618,17 @@ torch_set(struct stream *s, CFTypeRef value)
 	if (requested > 0.0 && level == 0) level = 1;
 	pthread_mutex_lock(&s->lock);
 	int error = 0;
-	struct x9_torch_status torch_status = { 0 };
+	struct plj110_torch_status torch_status = { 0 };
 	if (level == 0) {
 		error = torch_close_locked(s);
 	} else {
 		if (s->torch_writer.fd < 0) {
-			int fd = open(X9_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
+			int fd = open(PLJ110_TORCH_DEVICE, O_WRONLY | O_CLOEXEC);
 			if (fd < 0) error = errno;
-			else s->torch_writer = (struct X9Torch27){ .fd = fd };
+			else s->torch_writer = (struct PLJ110Torch27){ .fd = fd };
 		}
 		if (!error) {
-			error = x9_torch_write_checked(&s->torch_writer, level, &torch_status);
+			error = plj110_torch_write_checked(&s->torch_writer, level, &torch_status);
 			if (error) {
 				int stop_error = torch_close_locked(s);
 				if (stop_error) error = stop_error;
@@ -1641,7 +1641,7 @@ torch_set(struct stream *s, CFTypeRef value)
 	return error ? ERR_NOT_AVAILABLE : 0;
 #else
     (void)s; (void)value;
-    /* Keep the separately gated X9 flashlight bridge; no simulated success. */
+    /* Keep the separately gated PLJ110 flashlight bridge; no simulated success. */
     return ERR_UNSUPPORTED;
 #endif
 }
@@ -1692,7 +1692,7 @@ struct output_snapshot {
 	uint64_t revision, run_epoch, still_ticket;
 	unsigned slot;
 	bool still;
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	bool bt709;
 #endif
 };
@@ -1728,7 +1728,7 @@ snapshot_take(struct stream *s, unsigned slot, uint64_t sof_time, struct output_
 	    .still_options = still ? CFRetain(s->stills_head->options) : NULL,
 	    .handler_identity = out->handler, .name = out->name, .revision = out->revision, .run_epoch = s->run_epoch,
 	    .still_ticket = still ? s->stills_head->ticket : 0, .slot = slot, .still = still };
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	snapshot->bt709 = out->bt709;
 #endif
 	pthread_mutex_unlock(&s->lock);
@@ -1982,7 +1982,7 @@ report_delivery_fault(unsigned *reported, const struct output_snapshot *snapshot
 	return false;
 }
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 static uint8_t bt709_gamma[sizeof(((struct isp *)0)->gamma)];
 static pthread_once_t bt709_gamma_once = PTHREAD_ONCE_INIT;
 
@@ -2022,7 +2022,7 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 		CVPixelBufferRelease(pb);
 		return false;
 	}
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	if (job.width > f->width || job.height > f->height) {
 		snapshot_bad_shape(s, snapshot, "output exceeds the active RAW dimensions");
 		(void)CVPixelBufferUnlockBaseAddress(pb, 0);
@@ -2034,7 +2034,7 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 #endif
 	uint64_t began = mach_absolute_time();
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	struct isp bt709_isp;
 	if (snapshot->bt709) {
 		pthread_once(&bt709_gamma_once, prepare_bt709_gamma);
@@ -2067,7 +2067,7 @@ deliver(struct stream *s, const struct output_snapshot *snapshot, const struct i
 	}
 	CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
 	CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	CFStringRef transfer = output_transfer(snapshot->bt709);
 #else
 	CFStringRef transfer = kCVImageBufferTransferFunction_sRGB;
@@ -2271,7 +2271,7 @@ af_frame(int device, struct af *af, const struct hakios_camera_frame *f, const u
 	float level, sharpness;
 	unsigned needed = f->gain >= 16 * f->gain_unity ? 2 : 1;      /* (in the dark, two frames to a measurement) */
 
-	if (f->focus == HAKIOS_CAMERA_NO_FOCUS && f->sensor != X9_CAMERA_TELEPHOTO) {
+	if (f->focus == HAKIOS_CAMERA_NO_FOCUS && f->sensor != PLJ110_CAMERA_TELEPHOTO) {
 		return;         /* front/ultrawide have no lens motor */
 	}
 	if (af->at == 0 && af->target == 0) {
@@ -2425,7 +2425,7 @@ load_tuning(struct isp *isp, uint32_t sensor)
     });
     isp_fill_tuned_transfer(isp->gamma, false);
     isp->lsc.on = false;
-    say("X9 RAW10: linear sRGB CCM (rich) + contrast curve enabled, no LSC");
+    say("PLJ110 RAW10: linear sRGB CCM (rich) + contrast curve enabled, no LSC");
 }
 
 static void *
@@ -2446,7 +2446,7 @@ worker(void *context)
 	struct af af = { 0 };
 	int device = s->camera_fd, error = 0;
     uint64_t last_sequence=0,last_time=0,last_sof=0;
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
     uint64_t raw_generation = 0;
 #endif
     uint32_t candidate_sensor = 0;
@@ -2530,7 +2530,7 @@ worker(void *context)
             pthread_mutex_unlock(&s->lock);
             if (switch_now) {
                 uint32_t remaining = 0;
-                int query = x9_camera_switch_remaining(&remaining);
+                int query = plj110_camera_switch_remaining(&remaining);
                 if (query || !remaining) {
                     pthread_mutex_lock(&s->lock);
                     s->lens_switching=false;
@@ -2580,8 +2580,8 @@ worker(void *context)
 
 		if (buffer == NULL) {
 			wd_mark("read-header");
-#ifdef X9_D93_GRAPH
-			error = x9_camera_first_header_generation(device, s->physical_sensor, &head, &raw_generation);
+#ifdef PLJ110_D93_GRAPH
+			error = plj110_camera_first_header_generation(device, s->physical_sensor, &head, &raw_generation);
 			if (!s->running) { error = 0; break; }
 			if (error) {
 				say("first RAW header rejected: sensor=%u errno=%d hdr_sensor=%u fmt=%u bayer=%u %ux%u stride=%u focus=%u seq=%llu",
@@ -2601,7 +2601,7 @@ worker(void *context)
 				break;
 			}
 			/* Start already selected this sensor synchronously. A mismatched record is not permission to reissue SENSOR. */
-			if (!x9_camera_valid_frame(&head, s->physical_sensor)) {
+			if (!plj110_camera_valid_frame(&head, s->physical_sensor)) {
                 say("invalid RAW10 header: sensor=%u expected=%u format=%u bayer=%u size=%ux%u stride=%u header=%u; stopping",
                     head.sensor, s->physical_sensor, head.format, head.bayer, head.width, head.height,
                     head.stride, head.header_bytes); error=EPROTO; break;
@@ -2624,8 +2624,8 @@ worker(void *context)
 		if (!s->running) { say("worker: stream no longer running after RAW read n=%zd errno=%d", n, read_error); break; }
 		if (n != (ssize_t)bytes) {
 			if (n < 0 && (read_error == EAGAIN || read_error == EINTR)) {
-#ifdef X9_D93_GRAPH
-				error = x9_camera_live_generation(device, s->physical_sensor, &raw_generation);
+#ifdef PLJ110_D93_GRAPH
+				error = plj110_camera_live_generation(device, s->physical_sensor, &raw_generation);
 				if (error) break;
 #endif
 				continue;
@@ -2635,7 +2635,7 @@ worker(void *context)
 		}
 
 		const struct hakios_camera_frame *f = (const void *)buffer;
-		if (!x9_camera_valid_packet(f, &head, s->physical_sensor, bytes,
+		if (!plj110_camera_valid_packet(f, &head, s->physical_sensor, bytes,
                 last_sequence, last_sof, last_time)) {
             say("invalid/stale frame: sensor=%u expected=%u seq=%llu prior=%llu SOF=%llu prior=%llu "
                 "DONE=%llu prior=%llu size=%ux%u stride=%u bytes=%zu; not delivering",
@@ -2976,7 +2976,7 @@ stream_begin_prewarm(CMBaseObjectRef o, bool graph, bool prewarm)
 			result = stream_stop_locked(active_stream, &release, "stream-begin:preempt-prewarm");
 			if (result) goto done;
 		} else if (active->running && active->worker_started) {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 			/* No concurrent sensor and no success for a stream with zero
 			 * frames. Wait for a real Stop/retirement before flipping. */
 			say("concurrent graph rejected: camera=%u active=%u", s->camera->sensor, active->camera->sensor);
@@ -3217,7 +3217,7 @@ stream_add_attachments(CMBaseObjectRef o, CMSampleBufferRef sbuf, CFDictionaryRe
 static OSStatus
 stream_invalidate(CMBaseObjectRef o)
 {
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	struct stream *s = stream_of(o);
 	pthread_mutex_lock(&s->lock);
 	(void)torch_close_locked(s);
@@ -3248,12 +3248,12 @@ stream_finalize(CMBaseObjectRef o)
 	if (s->supported) {
 		CFRelease(s->supported);
 	}
-#ifndef X9_D93_GRAPH
+#ifndef PLJ110_D93_GRAPH
 	if (s->colour_info) {
 		CFRelease(s->colour_info);
 	}
 #endif
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	pthread_mutex_lock(&s->lock);
 	(void)torch_close_locked(s);
 	pthread_mutex_unlock(&s->lock);
@@ -3264,16 +3264,16 @@ stream_finalize(CMBaseObjectRef o)
 #endif
 }
 
-#ifndef X9_ENTRY27
+#ifndef PLJ110_ENTRY27
 static CFStringRef
 stream_description(CMBaseObjectRef o)
 {
 	(void)o;
-	return CFRetain(CFSTR("<X9CaptureStream: physical camera>"));
+	return CFRetain(CFSTR("<PLJ110CaptureStream: physical camera>"));
 }
 #endif
 
-#ifdef X9_ENTRY27
+#ifdef PLJ110_ENTRY27
 static const struct base_class stream_base = {
 	1, sizeof(struct stream), NULL, stream_invalidate, stream_finalize, NULL, stream_copy_property, stream_set_property,
 	NULL, NULL, NULL, NULL
@@ -3317,19 +3317,19 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	atomic_init(&s->stop_errno, 0);
 	atomic_init(&s->close_errno, 0);
 	atomic_init(&s->format_index, 0);
-	atomic_init(&s->min_fps, X9_CAMERA_MIN_FRAME_RATE);
+	atomic_init(&s->min_fps, PLJ110_CAMERA_MIN_FRAME_RATE);
 	atomic_init(&s->max_fps, 30);
-	atomic_init(&s->allowed_fps, X9_CAMERA_MAX_FRAME_RATE);
+	atomic_init(&s->allowed_fps, PLJ110_CAMERA_MAX_FRAME_RATE);
 	atomic_init(&s->recording, false);
 	atomic_init(&s->zoom, 1);
 	pthread_mutex_init(&s->lock, NULL);
-#ifdef X9_D93_GRAPH
-	s->torch_writer = (struct X9Torch27){ .fd = -1 };
+#ifdef PLJ110_D93_GRAPH
+	s->torch_writer = (struct PLJ110Torch27){ .fd = -1 };
 #else
 	s->torch = -1;
 #endif
     s->camera_fd = -1;
-	s->min_fps = X9_CAMERA_MIN_FRAME_RATE;
+	s->min_fps = PLJ110_CAMERA_MIN_FRAME_RATE;
 	s->zoom = 1;
 	s->af_window[0] = s->af_window[1] = 0.3f;
 	s->af_window[2] = s->af_window[3] = 0.7f;
@@ -3342,7 +3342,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		s->out[i].revision = 1;
 	}
 
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	s->out[2].bt709 = true; /* ordinary still output, not the recording/preview default */
 	/* Keep only D93 match rows within the MT6993 30 Hz ceiling. The
 	 * descriptor sizes identify graph presets, not Bayer readout sizes. */
@@ -3433,16 +3433,16 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	s->formats = format_array;
 	bool has_torch = false;
 	if (CFEqual(port, port_back)) {
-		struct x9_torch_status torch_status;
-		has_torch = x9_torch_status_read(NULL, &torch_status) == 0 &&
-		    torch_status.mode == 3 && (torch_status.flags & X9_TORCH_READY) != 0;
+		struct plj110_torch_status torch_status;
+		has_torch = plj110_torch_status_read(NULL, &torch_status) == 0 &&
+		    torch_status.mode == 3 && (torch_status.flags & PLJ110_TORCH_READY) != 0;
 	}
 	s->supported = supported_stream(has_torch);
 #else
 	CFDictionaryRef f[2] = { format(camera->formats[0][0], camera->formats[0][1], camera->formats[0][2], false, camera->fov),
 		format(camera->formats[1][0], camera->formats[1][1], camera->formats[1][2], false, camera->fov) };
 
-	s->formats = CFArrayCreate(NULL, (const void **)f, x9_camera_video_profile_ready() ? 2 : 1,
+	s->formats = CFArrayCreate(NULL, (const void **)f, plj110_camera_video_profile_ready() ? 2 : 1,
 	    &kCFTypeArrayCallBacks); /* video requires qualified software HEVC registration */
 	s->supported = supported(stream_props, sizeof(stream_props) / sizeof(stream_props[0]));
 	CFRelease(f[0]);
@@ -3562,7 +3562,7 @@ device_invalidate(CMBaseObjectRef o)
 
 	for (CFIndex i = 0; d->streams != NULL && i < CFArrayGetCount(d->streams); i++) {
 		CMBaseObjectRef item = (CMBaseObjectRef)CFArrayGetValueAtIndex(d->streams, i);
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 		struct stream *stream_obj = stream_of(item);
 		pthread_mutex_lock(&stream_obj->lock);
 		(void)torch_close_locked(stream_obj);
@@ -3589,16 +3589,16 @@ device_finalize(CMBaseObjectRef o)
 	}
 }
 
-#ifndef X9_ENTRY27
+#ifndef PLJ110_ENTRY27
 static CFStringRef
 device_description(CMBaseObjectRef o)
 {
 	(void)o;
-	return CFRetain(CFSTR("<X9CaptureDevice: physical back and front cameras>"));
+	return CFRetain(CFSTR("<PLJ110CaptureDevice: physical back and front cameras>"));
 }
 #endif
 
-#ifdef X9_ENTRY27
+#ifdef PLJ110_ENTRY27
 static const struct base_class device_base = {
 	1, sizeof(struct device), NULL, device_invalidate, device_finalize, NULL, device_copy_property, device_set_property,
 	NULL, NULL, NULL, NULL
@@ -3615,10 +3615,10 @@ static const struct vtable device_vtable = { NULL, &device_base, &device_derived
 #endif
 
 /* The vendor's device create function (as H10ISPCaptureDeviceCreate is called). */
-OSStatus x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out);
+OSStatus plj110_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out);
 
 OSStatus
-x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out)
+plj110_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBaseObjectRef *out)
 {
 	CMBaseObjectRef device = NULL, stream[4]={0};
     uint32_t ready_mask=0;
@@ -3627,7 +3627,7 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 	(void)options;
     if (out) *out = NULL;
     if (atomic_load(&capture_retire_errno)) return ERR_NOT_AVAILABLE;
-    int error=x9_camera_query_mask(&ready_mask);
+    int error=plj110_camera_query_mask(&ready_mask);
     if (error || !ready_mask) {
         say("camera discovery rejected: status_errno=%d", error);
         return ERR_NOT_AVAILABLE;
@@ -3636,9 +3636,9 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 	if (!media_functions_usable || out == NULL) {
 		return ERR_UNSUPPORTED;
 	}
-    bool have_tele = (ready_mask & (1u << X9_CAMERA_TELEPHOTO)) != 0 &&
+    bool have_tele = (ready_mask & (1u << PLJ110_CAMERA_TELEPHOTO)) != 0 &&
         port_telephoto && CFGetTypeID(port_telephoto) == CFStringGetTypeID();
-    bool have_uw = (ready_mask & (1u << X9_CAMERA_ULTRAWIDE)) != 0 &&
+    bool have_uw = (ready_mask & (1u << PLJ110_CAMERA_ULTRAWIDE)) != 0 &&
         port_ultrawide && CFGetTypeID(port_ultrawide) == CFStringGetTypeID();
     const struct camera *cams[4] = { &cameras[0], &cameras[1], NULL, NULL };
     CFStringRef ports[4] = { port_back, port_front, NULL, NULL };
@@ -3667,12 +3667,12 @@ x9_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, CMBas
 	}
 	d->supported = supported(device_props, sizeof(device_props) / sizeof(device_props[0]));
     for(unsigned i=0;i<count;i++)CFRelease(stream[i]);
-	if (atomic_load(&capture_retire_errno) || x9_camera_backend_mask() != ready_mask) {
+	if (atomic_load(&capture_retire_errno) || plj110_camera_backend_mask() != ready_mask) {
 		CFRelease(device);
 		return ERR_NOT_AVAILABLE;
 	}
 	*out = device;
-#ifdef X9_D93_GRAPH
+#ifdef PLJ110_D93_GRAPH
 	/* Prewarm disabled 2026-12-17: first device_create is boot enumeration,
 	 * not Camera launch; relinquish arrives mid cold-start and a failed
 	 * speculative start latches first_errno + kernel FAULT, burning the

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the lockup detector decision header (x9_lockup_policy.h).
+"""Host tests for the lockup detector decision header (plj110_lockup_policy.h).
 
 Compiles the production header into a small C harness and asserts the hard,
 soft, USB-stall, pacing and frame-walk decisions on synthetic timelines."""

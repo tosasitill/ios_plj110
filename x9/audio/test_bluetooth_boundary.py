@@ -15,7 +15,7 @@ AUDIO = ROOT / "x9/audio"
 BLUETOOTH = ROOT / "x9/bluetooth"
 
 HARNESS = r'''
-#include "X9AudioPlugIn.c"
+#include "PLJ110AudioPlugIn.c"
 #include <assert.h>
 #include <stdio.h>
 

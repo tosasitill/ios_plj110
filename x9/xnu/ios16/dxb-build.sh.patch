@@ -28,7 +28,7 @@ index fb34415..73d2ce5 100755
      patches
 +    if [ -n "${XNU_POST_PATCH_HOOK:-}" ]; then
 +        # Local diagnostic builds: adjust the applied tree after patching (e.g.
-+        # flip the X9 checkpoint stage) and hard-verify that numbered patches
++        # flip the PLJ110 checkpoint stage) and hard-verify that numbered patches
 +        # actually applied -- build.sh only warns when a patch is skipped.
 +        bash "${XNU_POST_PATCH_HOOK}"
 +    fi

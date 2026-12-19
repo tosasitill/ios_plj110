@@ -159,7 +159,7 @@ def prelink_kernel(prelink, native, reference, name, storage_only, secondary=Non
     shutil.copytree(prelink, emitter, ignore=shutil.ignore_patterns(".git", "__pycache__"))
     reviewed = Path(__file__).with_name("fileset-D93AP-24A446-symbols.json")
     shutil.copyfile(reviewed, emitter / "fixtures" / reviewed.name)
-    for patch in ("xnuprelink-stock-post.patch", "xnuprelink-sweet.patch"):
+    for patch in ("xnuprelink-stock-post.patch", "xnuprelink-plj110.patch"):
         subprocess.run(["patch", "-f", "-F", "0", "-p1", "-i", str(Path(__file__).with_name(patch))],
                        cwd=emitter, check=True)
     shutil.copyfile(Path(__file__).with_name("compact_fileset.py"), emitter / "compact_fileset.py")

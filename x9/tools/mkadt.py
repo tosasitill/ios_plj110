@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""X9 Apple Device Tree for the SWEET xnu-8796 kernel; no UEFI sidecar.
+"""PLJ110 Apple Device Tree for the PLJ110 xnu-8796 kernel; no UEFI sidecar.
 
 Experimental eight-CPU topology. UFS, DSC/DSI, GPU and input are deliberately
 not described as supported drivers: their MT6789 sequences do not apply here.
@@ -21,7 +21,7 @@ from product_identity import (product_properties, serial_property, model_propert
 
 PHYS_BASE = 0x140000000
 MEM_SIZE = 0x20000000
-# Both ranges appear in the supplied and live X9 iomem/FDT captures.
+# Both ranges appear in the supplied and live PLJ110 iomem/FDT captures.
 # large4g is experimental: the active hardware baseline remains legacy512.
 RAM_WINDOWS = {"legacy512": (PHYS_BASE, MEM_SIZE),
                "large4g": (0x200000000, 0x100000000),
@@ -37,8 +37,8 @@ FB_W, FB_H, FB_STRIDE = 1256, 2760, 5120
 # vertical output is 1:1, and the two remaining columns are edge-clamped. The
 # 20H392 PHUIConfiguration switch has no 2760 arm (it falls through with the
 # product-type constant in x8), so the UI bridge forces its D22 style 4.
-# The pixel-centre layout uses the same native canvas. x9_fill=0 restores the
-# D22 canvas. Keep these equal to X9DisplayGeometry.h and its host regression.
+# The pixel-centre layout uses the same native canvas. plj110_fill=0 restores the
+# D22 canvas. Keep these equal to PLJ110DisplayGeometry.h and its host regression.
 CANVAS_W, CANVAS_H = 1254, 2760
 D22_CANVAS_W, D22_CANVAS_H = 1125, 2436
 D93_CANVAS = (1206, 2622)  # iOS 27 24A446 D93 (iPhone 16 Pro) canvas; selected by d93
@@ -51,11 +51,11 @@ def d93_display(kernel):
     Returns (is_d93, native_canvas). Older kernels have no D93 marker.
     Refuse conflicting sizes instead of letting HID and disp0 disagree.
     """
-    stock = b'X9 DISPLAY FILL: D93 1206x2622' in kernel
-    native = b'X9 DISPLAY FILL: D93 1254x2760' in kernel
+    stock = b'PLJ110 DISPLAY FILL: D93 1206x2622' in kernel
+    native = b'PLJ110 DISPLAY FILL: D93 1254x2760' in kernel
     if stock and native:
         raise ValueError('conflicting D93 canvas markers')
-    if not (stock or native) and b'X9 DISPLAY FILL: D93 ' in kernel:
+    if not (stock or native) and b'PLJ110 DISPLAY FILL: D93 ' in kernel:
         raise ValueError('unrecognized D93 canvas size')
     return stock or native, native
 
@@ -83,9 +83,9 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
           baseband=False, torch=False, haptic=False, bluetooth=False, als=False, camera=False, island=False, fill=True,
           d93=False, d93_native=False):
     if d93_native and not (d93 and fill):
-        raise ValueError('D93 native canvas requires D93 and x9_fill=1')
+        raise ValueError('D93 native canvas requires D93 and plj110_fill=1')
     if ram_window not in RAM_WINDOWS:
-        raise ValueError("unknown captured X9 RAM window")
+        raise ValueError("unknown captured PLJ110 RAM window")
     phys_base, mem_size = RAM_WINDOWS[ram_window]
     if not 0 < timebase <= 0xffffffff:
         raise ValueError('timebase must fit an ADT u32')
@@ -103,34 +103,34 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
     handles = iter(range(1, 100))
     ph = lambda: ('AAPL,phandle', u32(next(handles)))
     board_props = [
-        ('x9-gicd', u64(GICD)), ('x9-gicr', u64(GICR)),
-        ('x9-wdt-restart', u64(0x1c010008)),
+        ('plj110-gicd', u64(GICD)), ('plj110-gicr', u64(GICR)),
+        ('plj110-wdt-restart', u64(0x1c010008)),
     ]
     if console_base:
-        board_props += [('x9-console-base', u64(console_base)),
-                        ('x9-console-size', u32(console_size))]
+        board_props += [('plj110-console-base', u64(console_base)),
+                        ('plj110-console-size', u32(console_size))]
     chosen = node('chosen', [ph(),
         ('dram-base', u64(phys_base)), ('dram-size', u64(mem_size)),
-        ('x9-ram-map', bytes(2064)),
-        ('x9-gpu-handoff', bytes(64)),  # populated only after live LK FDT verification
-        ('x9-mt6993-eint', bytes(464)),  # LK EINT matrix; no mask/ACK or ownership
-        ('x9-mt6379-route', bytes(48)),  # LK IRQ topology only; no EINT or PMIC ownership
-        ('x9-sc8547d-route', bytes(32)),  # LK main/slave topology; no bus, PHY or pump ownership
-        ('x9-vcp-handoff', bytes(128)),  # topology/layout, never firmware READY/ownership
-        ('x9-scp-handoff', bytes(512)),  # v2 layout only; never firmware READY
-        ('x9-gps-handoff', bytes(64)),  # consys/HIF layout only, not MCU ownership/READY
-        ('x9-mic-dma-handoff', bytes(64)),  # ABI retained, zero: audio loader removed
-        ('x9-camera-calibration', bytes(32)),  # only this boot's CSI0/3 LK devinfo words
-        ('x9-camera-irq-layout', bytes(64)),  # live GIC4 topology only, never IRQ/DMA ownership
-        ('x9-camera-smmu-policy', bytes(32)),  # live MM/SID80 TCU policy, no hardware grant
-        ('x9-camera-smmu-irq', bytes(32)),  # live MM SMMU combined IRQ topology only
-        ('x9-adsp-audio-irq', bytes(32)),  # ABI retained, zero: no audio IRQ topology grant
-        ('x9-adsp-handoff', bytes(256)),  # ABI retained, zero: no DSP shared-memory grant
-        ('x9-lk-wifi-dt', bytes(16384)),  # shim fdt_wifi_dump.c: read-only Wi-Fi DT facts as text
+        ('plj110-ram-map', bytes(2064)),
+        ('plj110-gpu-handoff', bytes(64)),  # populated only after live LK FDT verification
+        ('plj110-mt6993-eint', bytes(464)),  # LK EINT matrix; no mask/ACK or ownership
+        ('plj110-mt6379-route', bytes(48)),  # LK IRQ topology only; no EINT or PMIC ownership
+        ('plj110-sc8547d-route', bytes(32)),  # LK main/slave topology; no bus, PHY or pump ownership
+        ('plj110-vcp-handoff', bytes(128)),  # topology/layout, never firmware READY/ownership
+        ('plj110-scp-handoff', bytes(512)),  # v2 layout only; never firmware READY
+        ('plj110-gps-handoff', bytes(64)),  # consys/HIF layout only, not MCU ownership/READY
+        ('plj110-mic-dma-handoff', bytes(64)),  # ABI retained, zero: audio loader removed
+        ('plj110-camera-calibration', bytes(32)),  # only this boot's CSI0/3 LK devinfo words
+        ('plj110-camera-irq-layout', bytes(64)),  # live GIC4 topology only, never IRQ/DMA ownership
+        ('plj110-camera-smmu-policy', bytes(32)),  # live MM/SID80 TCU policy, no hardware grant
+        ('plj110-camera-smmu-irq', bytes(32)),  # live MM SMMU combined IRQ topology only
+        ('plj110-adsp-audio-irq', bytes(32)),  # ABI retained, zero: no audio IRQ topology grant
+        ('plj110-adsp-handoff', bytes(256)),  # ABI retained, zero: no DSP shared-memory grant
+        ('plj110-lk-wifi-dt', bytes(16384)),  # shim fdt_wifi_dump.c: read-only Wi-Fi DT facts as text
         ('random-seed', seed), ('debug-enabled', u32(1)),
-        ('firmware-version', cstr('x9-direct-shim')),
-        ('system-firmware-version', cstr('x9-direct-shim')),
-        ('boot-manifest-hash', hashlib.sha384(b'x9 direct shim manifest').digest()),
+        ('firmware-version', cstr('plj110-direct-shim')),
+        ('system-firmware-version', cstr('plj110-direct-shim')),
+        ('boot-manifest-hash', hashlib.sha384(b'plj110 direct shim manifest').digest()),
         ('crypto-hash-method', cstr('sha2-384')),
         ('display-scale', u32(3)),
         ('unique-chip-id', u64(0x5839000000000001)),  # synthetic, not a hardware ECID
@@ -149,14 +149,14 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
     ] + board_props + nvram_chosen_properties(), [node('memory-map', [ph()]),
                      node('asmb', [ph(), ('lp-sip0', u64(0x6f)), ('lp-sip1', u32(1))]),
                      node('manifest-properties', [ph(), ('BNCH', bytes(48))])])
-    # Flatten hardware clusters into SWEET's one scheduler cluster. Physical
+    # Flatten hardware clusters into PLJ110's one scheduler cluster. Physical
     # MPIDRs come from the captured running device FDT, not the node names.
     # XNU is built with MAX_CPU_CLUSTERS=1 (no __AMP__), so cluster-id and
     # cluster-type stay 0. The real Dimensity 9500 split (1+3+4: cpu0-3
     # C1-Pro, cpu4-6 C1-Premium, cpu7 C1-Ultra = cpufreq-hw domains 0/1/2)
-    # is published as x9-cluster / x9-core and used by the X9 governor.
-    x9_cluster = (0, 0, 0, 0, 1, 1, 1, 2)
-    x9_core = ('C1-Pro', 'C1-Premium', 'C1-Ultra')
+    # is published as plj110-cluster / plj110-core and used by the PLJ110 governor.
+    plj110_cluster = (0, 0, 0, 0, 1, 1, 1, 2)
+    plj110_core = ('C1-Pro', 'C1-Premium', 'C1-Ultra')
     cpu_nodes = []
     for i, mpidr in enumerate((0x000,0x100,0x200,0x300,0x400,0x500,0x600,0x700)):
         cpu_nodes.append(node(f'cpu{i}', [ph(), ('device_type', cstr('cpu')),
@@ -167,7 +167,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
             ('state', cstr('running' if i == 0 else 'stopped')),
             ('timebase-frequency', u32(timebase)), ('peripheral-frequency', u32(timebase)),
             ('fixed-frequency', u32(timebase)),
-            ('x9-cluster', u32(x9_cluster[i])), ('x9-core', cstr(x9_core[x9_cluster[i]])),
+            ('plj110-cluster', u32(plj110_cluster[i])), ('plj110-core', cstr(plj110_core[plj110_cluster[i]])),
         ]))
     cpus = node('cpus', [ph(), ('#address-cells', u32(1)), ('#size-cells', u32(0))], cpu_nodes)
     gic = node('gic', [ph(), ('compatible', cstr('arm,gic-v3')),
@@ -180,20 +180,20 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         canvas_w, canvas_h = CANVAS_W, CANVAS_H
     else:
         canvas_w, canvas_h = D22_CANVAS_W, D22_CANVAS_H
-    io = node('arm-io', [ph(), ('device_type', cstr('sweet-io')),
-        ('compatible', cstr('sweet-io') + cstr('arm-io')),
+    io = node('arm-io', [ph(), ('device_type', cstr('plj110-io')),
+        ('compatible', cstr('plj110-io') + cstr('arm-io')),
         ('#address-cells', u32(2)), ('#size-cells', u32(2)),
         ('ranges', u64(0, SOC_BASE, 0x40000000 - SOC_BASE))], [gic,
         node('wdt', [ph(), ('no-pmu', u32(1))]),
         node('disp0', [ph(), ('device_type', cstr('display-subsystem')),
-            ('compatible', cstr('sweet,display')),
+            ('compatible', cstr('plj110,display')),
             ('canvas-width', u32(canvas_w)), ('canvas-height', u32(canvas_h))])] + ([
         # launchd loads wifid only if io_device_tree_entry_exists_with_name("wlan")
         # (com.apple.wifid.plist _LimitLoadToDeviceTree = [wlan, marconi-wifi]).
         # Shape of the iPhone X /arm-io/uart4/wlan node; MAC = the fake radio's.
         node('wlan', [ph(), ('device_type', cstr('wlan')),
             ('compatible', cstr('wlan-pcie,mt6653') + cstr('wlan-pcie')),
-            ('module-instance', cstr('x9')),
+            ('module-instance', cstr('plj110')),
             ('local-mac-address', bytes([0x02, 0x58, 0x39, 0x57, 0x46, 0x01]))])] if wlan else []) + ([
         # 20H392 bluetoothd: IOServiceNameMatching("bluetooth") then a
         # recursive IODeviceTree search for local-mac-address (main
@@ -209,7 +209,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # libMobileGestalt looks up IODeviceTree:/arm-io/aop/iop-aop-nub/als
         # (the D22 ALS sits behind AOP). Without it MG answers
         # ambient-light-sensor=false and CoreBrightness logs "ALS is not
-        # supported on this device", ignoring X9AmbientLight's lux (log
+        # supported on this device", ignoring PLJ110AmbientLight's lux (log
         # 328). Path only: no als-colorCfg (no color ALS claimed), no
         # compatible, no AOP MMIO.
         node('aop', [ph()], [node('iop-aop-nub', [ph()], [
@@ -223,7 +223,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # by the kernel's actual ID probes and the bridge's status checks.
         io.children.append(node('isp', [ph(), ('camera-rear', u32(1)),
             ('camera-front', u32(1))]))
-    fb = node('sweet-fbcon', [ph(), ('reg', u64(FB, FB_SIZE)),
+    fb = node('plj110-fbcon', [ph(), ('reg', u64(FB, FB_SIZE)),
         ('width', u32(FB_W)), ('height', u32(FB_H)), ('stride', u32(FB_STRIDE))])
     product = node('product', [ph()] + product_properties(island=island, d93=d93))
     if d93:
@@ -254,10 +254,10 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         (COMPATIBILITY_BOARD, COMPATIBILITY_PRODUCT, 'D22')
     root = node('device-tree', [ph(),
         ('compatible', cstr(board) + cstr(product_type) +
-         cstr('mediatek,MT6993') + cstr('oppo,x9') + cstr('xiaomi,sweet') + cstr('AppleARM')),
+         cstr('mediatek,MT6993') + cstr('oppo,plj110') + cstr('xiaomi,plj110') + cstr('AppleARM')),
         ('model', cstr(product_type)), ('target-type', cstr(target)),
         ('target-sub-type', cstr(board)), ('manufacturer', cstr('OPPO')),
-        ('x9-hardware-model', cstr('OPPO Find X9')), ('x9-hardware-board', cstr('PLJ110')),
+        ('plj110-hardware-model', cstr('OPPO Find X9')), ('plj110-hardware-board', cstr('PLJ110')),
         ('serial-number', serial_property()),
         ('#address-cells', u32(2)), ('#size-cells', u32(2))] + model_properties(),
         [chosen, node('defaults', [ph(), ('no-effaceable-storage', u32(1)),
@@ -269,7 +269,7 @@ def build(seed=None, timebase=TIMEBASE, console_base=0, console_size=0, ram_wind
         # Cellular discovery metadata from the original 20H392 D22AP tree.
         # MobileGestalt reads /baseband/class; the Coachz reference supplies
         # the same node but its J121AP/mav16/eUICC profile is not ours.
-        # No Apple GPIO, SPMI, interrupt or MMIO descriptions: the X9 bridge
+        # No Apple GPIO, SPMI, interrupt or MMIO descriptions: the PLJ110 bridge
         # publishes its own services, and the physical MD still boots via CCCI.
         root.children.append(node('baseband', [ph(), ('class', u32(3)),
             ('compatible', cstr('baseband,n41')), ('device_type', cstr('baseband'))]))
@@ -285,7 +285,7 @@ def main():
     ap.add_argument('--console-size', type=lambda s: int(s, 0), default=0)
     ap.add_argument('--ram-window', choices=RAM_WINDOWS, default='legacy512')
     ap.add_argument('--baseband', action='store_true', help='include D22AP cellular discovery metadata (no hardware driver)')
-    ap.add_argument('--torch', action='store_true', help='advertise flash capability for x9_torch=3 integration')
+    ap.add_argument('--torch', action='store_true', help='advertise flash capability for plj110_torch=3 integration')
     ap.add_argument('--camera', action='store_true', help='native dual-camera discovery metadata (no Apple ISP driver)')
     ap.add_argument('--haptic', action='store_true', help='enable closed-loop/native Actuator discovery')
     ap.add_argument('--bluetooth', action='store_true', help='publish /arm-io/bluetooth for bluetoothd')

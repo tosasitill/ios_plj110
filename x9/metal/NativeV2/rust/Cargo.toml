@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["x9nm-schema", "x9nm-plan", "x9nm-ffi"]
+members = ["plj110nm-schema", "plj110nm-plan", "plj110nm-ffi"]
 
 [workspace.package]
 version = "0.1.0"

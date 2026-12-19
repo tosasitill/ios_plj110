@@ -8,7 +8,7 @@ import mkadt
 
 class NativeManifestTests(unittest.TestCase):
     def manifest(self):
-        return {'schema':'x9-plaintext-root-v1','lun':2,'bytes':16*1024**3,
+        return {'schema':'plj110-plaintext-root-v1','lun':2,'bytes':16*1024**3,
                 'partition_first':5783552,'partition_blocks':119101432,
                 'partition_guid_hex':'63000000c23988449bb000cb43c9ccd4','sha256':'12'*32,
                 'header_bytes':65536,'header_sha256':'34'*32,'volume_uuid_hex':'56'*8,
@@ -16,13 +16,13 @@ class NativeManifestTests(unittest.TestCase):
     def test_full_image_allowed_only_for_native_not_old_ram_path(self):
         m=self.manifest();self.assertEqual(validate(m,True),m)
         with self.assertRaises(ValueError):validate(m)
-        self.assertIn('X9_ROOT_BYTES 17179869184UL',header(m,True))
+        self.assertIn('PLJ110_ROOT_BYTES 17179869184UL',header(m,True))
     def test_native_adt_roundtrip_has_extent_and_identity_without_ramdisk(self):
         m=self.manifest();tree=add_native_adt(mkadt.build(seed=bytes(64)),m)
         obj,_=adt.parse(adt.serialize(tree));chosen=next(n for n in obj.children if n.name=='chosen')
-        self.assertEqual(struct.unpack('<Q',chosen.prop('x9-ufs-root-bytes')),(16*1024**3,))
-        self.assertEqual(chosen.prop('x9-ufs-root-header-sha256'),bytes.fromhex(m['header_sha256']))
-        self.assertEqual(struct.unpack('<3Q',chosen.prop('x9-ufs-root-extents')),(0,1000000,4*1024**2))
+        self.assertEqual(struct.unpack('<Q',chosen.prop('plj110-ufs-root-bytes')),(16*1024**3,))
+        self.assertEqual(chosen.prop('plj110-ufs-root-header-sha256'),bytes.fromhex(m['header_sha256']))
+        self.assertEqual(struct.unpack('<3Q',chosen.prop('plj110-ufs-root-extents')),(0,1000000,4*1024**2))
         mmap=next(n for n in chosen.children if n.name=='memory-map')
         self.assertFalse(any(name=='RAMDisk' for name,_,_ in mmap.props))
     def test_native_root_needs_header_identity_and_bounded_disjoint_extents(self):
@@ -38,8 +38,8 @@ class NativeManifestTests(unittest.TestCase):
         self.assertEqual(validate(m,True),m)
         tree=add_native_adt(mkadt.build(seed=bytes(64)),m)
         obj,_=adt.parse(adt.serialize(tree));chosen=next(n for n in obj.children if n.name=='chosen')
-        self.assertEqual(chosen.prop('x9-ufs-root-write-contract'),struct.pack('<2Q',1,m['bytes']))
-        self.assertEqual(chosen.prop('x9-ufs-protected-extents'),struct.pack('<2Q',100,200))
+        self.assertEqual(chosen.prop('plj110-ufs-root-write-contract'),struct.pack('<2Q',1,m['bytes']))
+        self.assertEqual(chosen.prop('plj110-ufs-protected-extents'),struct.pack('<2Q',100,200))
         for protected in [[],[{'partition_block':1000000,'blocks':1}],[{'partition_block':119101432,'blocks':1}]]:
             bad=copy.deepcopy(m);bad['write_policy']['protected_extents']=protected
             with self.assertRaises(ValueError):validate(bad,True)
@@ -59,9 +59,9 @@ class NativeManifestTests(unittest.TestCase):
         m=self.apfs_manifest();self.assertEqual(validate(m,True),m)
         tree=add_native_adt(mkadt.build(seed=bytes(64)),m)
         obj,_=adt.parse(adt.serialize(tree));chosen=next(n for n in obj.children if n.name=='chosen')
-        self.assertEqual(struct.unpack('<Q',chosen.prop('x9-ufs-apfs-bytes')),(68*1024**2,))
-        self.assertEqual(struct.unpack('<6Q',chosen.prop('x9-ufs-apfs-extents')),(0,9000000,16384,16384,9100000,1024))
-        self.assertEqual(chosen.prop('x9-ufs-protected-extents'),struct.pack('<6Q',100,200,9000000,16384,9100000,1024))
+        self.assertEqual(struct.unpack('<Q',chosen.prop('plj110-ufs-apfs-bytes')),(68*1024**2,))
+        self.assertEqual(struct.unpack('<6Q',chosen.prop('plj110-ufs-apfs-extents')),(0,9000000,16384,16384,9100000,1024))
+        self.assertEqual(chosen.prop('plj110-ufs-protected-extents'),struct.pack('<6Q',100,200,9000000,16384,9100000,1024))
     def test_apfs_window_rejects_overlap_gap_size_and_weak_contract(self):
         cases=[]
         for target,value in [((0,'partition_block'),1000000),((0,'partition_block'),150),((1,'file_block'),16385),

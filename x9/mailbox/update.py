@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Stage a built X9 plugin package into the fixed pinned mailbox from Android.
+"""Stage a built PLJ110 plugin package into the fixed pinned mailbox from Android.
 Never writes HFS metadata or boot; commit header is published last.
 """
 from pathlib import Path
 import argparse,hashlib,json,os,subprocess,sys
-P=Path(__file__).resolve().parent;ROOT=P.parents[1];SERIAL=os.environ.get('X9_SERIAL','');TOOL='/data/local/tmp/x9-ios-pan92-20261027-1215/pinfile';DEV=None;B=4096
+P=Path(__file__).resolve().parent;ROOT=P.parents[1];SERIAL=os.environ.get('PLJ110_SERIAL','');TOOL='/data/local/tmp/plj110-ios-pan92-20261027-1215/pinfile';DEV=None;B=4096
 sys.path.insert(0,str(ROOT/'x9/tools'))
 from userdata_device import resolve_userdata
 
@@ -20,7 +20,7 @@ def main():
  ap.add_argument('--root-check',type=Path,help='custom root verification script instead of x9/tools/check_plaintext_root.py')
  a=ap.parse_args()
  SERIAL=a.serial
- if not SERIAL:raise SystemExit('pass --serial or set X9_SERIAL')
+ if not SERIAL:raise SystemExit('pass --serial or set PLJ110_SERIAL')
  # The root preflight is never skipped: check_plaintext_root.py verifies the
  # device serial, pin+immutable, inode, FIEMAP, userdata geometry, dm route and
  # the live HFS/APFS UUID/geometry against the private root manifest.
@@ -54,7 +54,7 @@ def main():
   actual=json.loads(adb(f'{TOOL} extents {path} --json'))
   if actual!=f['android_extents']:raise ValueError('mailbox extent map changed: '+path)
  if desc['payload_end']>m['logical_blocks']*B or desc['payload_end']%B:raise ValueError('payload size')
- packet=bytearray(desc['payload_end']);packet[:8]=b'X9UPD001';packet[8:40]=bytes.fromhex(desc['identity'])
+ packet=bytearray(desc['payload_end']);packet[:8]=b'PLJ110UPD001';packet[8:40]=bytes.fromhex(desc['identity'])
  for x in desc['files']:
   data=(pkg/x['source']).read_bytes();off=x['offset']
   if len(data)!=x['bytes'] or hashlib.sha256(data).hexdigest()!=x['sha256'] or off<B or off% B or off+len(data)>len(packet):raise ValueError('package input mismatch')

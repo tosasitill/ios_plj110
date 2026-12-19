@@ -8,14 +8,14 @@ import sys
 import tempfile
 import unittest
 
-X9 = Path(__file__).resolve().parents[1]
-SHIM = X9 / "shim"
+PLJ110 = Path(__file__).resolve().parents[1]
+SHIM = PLJ110 / "shim"
 sys.path.insert(0, str(SHIM))
-sys.path.insert(0, str(X9 / "tools"))
+sys.path.insert(0, str(PLJ110 / "tools"))
 from test_vcp_collect_termination import Blob, STUB_HW_H, cells
 from mkadt import adt, build
 
-KEY = b"x9-mt6379-route\0"
+KEY = b"plj110-mt6379-route\0"
 ROUTE = struct.pack("<12I", 1, 0x6800000, 0x1c018000, 14, 414, 4, 2, 0x13080000, 28, 61, 8, 120)
 MAIN = r'''
 #include <assert.h>
@@ -137,10 +137,10 @@ def sample(change=""):
 class TestRoute(unittest.TestCase):
     def test_handoff(self):
         raw = adt.serialize(build(seed=bytes(256)))
-        eint = raw.index(b"x9-mt6993-eint\0") + 36
+        eint = raw.index(b"plj110-mt6993-eint\0") + 36
         at = raw.index(KEY) + 36
         self.assertEqual(raw[at:at+48], bytes(48))
-        vendor = raw.index(b"x9-sc8547d-route\0") + 36
+        vendor = raw.index(b"plj110-sc8547d-route\0") + 36
         self.assertEqual(raw[vendor:vendor+32], bytes(32))
         dirty = raw[:at] + bytes([0xab])*48 + raw[at+48:]
         dirty = dirty[:vendor] + bytes([0xcd])*32 + dirty[vendor+32:]
@@ -151,11 +151,11 @@ class TestRoute(unittest.TestCase):
             shim.mkdir()
             for name in ("mt6379_route.c", "fdt_collect.c", "fdt.h"):
                 shutil.copyfile(SHIM/name, shim/name)
-            header = Path("kernel/src/iokit/Kernel/arm/X9MT6379Route.h")
+            header = Path("kernel/src/iokit/Kernel/arm/PLJ110MT6379Route.h")
             (out/header).parent.mkdir(parents=True)
-            shutil.copyfile(X9/header, out/header)
-            layout = header.with_name("X9MT6993EINTLayout.h")
-            shutil.copyfile(X9/layout, out/layout)
+            shutil.copyfile(PLJ110/header, out/header)
+            layout = header.with_name("PLJ110MT6993EINTLayout.h")
+            shutil.copyfile(PLJ110/layout, out/layout)
             (shim/"hw.h").write_text(STUB_HW_H)
             (shim/"main.c").write_text(MAIN)
             subprocess.run(["clang", "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
@@ -164,7 +164,7 @@ class TestRoute(unittest.TestCase):
             dispatcher = Path(__file__).with_name("test_mt6993_eint.cpp")
             subprocess.run(["clang++", "-std=c++17", "-fno-rtti", "-fno-exceptions",
                             "-O1", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
-                            "-I", str((X9/layout).parent), str(dispatcher), "-o", "eint"],
+                            "-I", str((PLJ110/layout).parent), str(dispatcher), "-o", "eint"],
                            check=True, cwd=shim)
 
             def check(blob, expected, image=dirty, step=1, sc=False):
@@ -200,8 +200,8 @@ class TestRoute(unittest.TestCase):
                            "disabled","pmif","charger","otp","tail","override"):
                 with self.subTest(change=change):
                     check(sample(change), 0)
-            if os.getenv("X9_MT6379_DTB"):
-                check(Path(os.environ["X9_MT6379_DTB"]).read_bytes(), 1, sc=True)
+            if os.getenv("PLJ110_MT6379_DTB"):
+                check(Path(os.environ["PLJ110_MT6379_DTB"]).read_bytes(), 1, sc=True)
 
 
 if __name__ == "__main__":

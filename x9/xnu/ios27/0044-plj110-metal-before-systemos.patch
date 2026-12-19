@@ -1,0 +1,26 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -10784,4 +10784,16 @@
+ #if defined(ARM64_BOARD_CONFIG_PLJ110)
+ 	{
++	 /* SystemOS overlays / with MNT_RDONLY. Install into the writable
++	  * lower root first. Only arm discovery after checking the final view. */
++	 if (plj110_apfs_root() && plj110_early_is() && plj110_arg("plj110_metal_render", 1) == 1) {
++		for (unsigned i = 0; i < sizeof(plj110_external_files) / sizeof(plj110_external_files[0]); i++) {
++			if (plj110_render_external_check(&plj110_external_files[i])) {
++				int update_error = plj110_update_install(p,
++				    scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
++				printf("PLJ110 UPDATE: before SystemOS install result errno=%d\n", update_error);
++				break;
++			}
++		}
++	 }
+ 	 if (!plj110_mount_systemos(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end)) {
+ 		plj110_apfs_window_open(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);
+@@ -10831,5 +10843,5 @@
+ 	{
+ 	 int external_error=plj110_render_external_ready();
+-	 if(external_error) { int update_error=plj110_update_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++	 if(external_error && !plj110_apfs_root()) { int update_error=plj110_update_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	  printf("PLJ110 UPDATE: install result errno=%d\n",update_error);
+ 	  if(!update_error)external_error=plj110_render_external_ready(); }

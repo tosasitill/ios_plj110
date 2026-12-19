@@ -1,5 +1,5 @@
-#ifndef X9_HEIF_COREMEDIA_H
-#define X9_HEIF_COREMEDIA_H
+#ifndef PLJ110_HEIF_COREMEDIA_H
+#define PLJ110_HEIF_COREMEDIA_H
 #include <CoreMedia/CoreMedia.h>
 #include <stdint.h>
 #include "hevc_bitstream.h"
@@ -30,12 +30,12 @@
  * Main-compatible Main Still Picture remains IDR-only. Each coded item must
  * decode in a fresh native session and drain; no leading/inter pictures.
  * monochrome Rext remains an explicit unsupported coded-item path for now. */
-__attribute__((visibility("default"))) OSStatus X9HEIFCopyItemSample(CFDataRef file,
+__attribute__((visibility("default"))) OSStatus PLJ110HEIFCopyItemSample(CFDataRef file,
     uint32_t item_id, CMSampleBufferRef *sample, CFDictionaryRef *info);
 /* Internal adapter also receives the parsed VUI and AU SEI without reconstructing them
  * from possibly synthesized CM extensions. Same owned outputs/gates;
  * optional aspect is the actual CM pair plus explicit source provenance. */
-OSStatus x9_heif_copy_item_sample(CFDataRef file, uint32_t item_id,
-    CMSampleBufferRef *sample, CFDictionaryRef *info, struct x9_hevc_vui *vui,
-    struct x9_hevc_hdr *hdr, struct x9_heif_sample_aspect *aspect);
+OSStatus plj110_heif_copy_item_sample(CFDataRef file, uint32_t item_id,
+    CMSampleBufferRef *sample, CFDictionaryRef *info, struct plj110_hevc_vui *vui,
+    struct plj110_hevc_hdr *hdr, struct plj110_heif_sample_aspect *aspect);
 #endif

@@ -26,7 +26,7 @@
 #include <pexpert/arm/consistent_debug.h>
 #include <pexpert/arm64/board_config.h>
 #include <arm64/proc_reg.h>
-#include <arm64/sweet_early.h>
+#include <arm64/plj110_early.h>
 #include <pexpert/arm/protos.h>
 #include <kern/sched_prim.h>
 #if HIBERNATION
@@ -701,9 +701,9 @@ register_serial_functions(struct pe_serial_functions *fns)
 /*****************************************************************************/
 
 /*
- * sweet: framebuffer "serial" for boards with no usable UART (the Redmi Note
+ * plj110: framebuffer "serial" for boards with no usable UART (the Redmi Note
  * 10 Pro's debug UART engine runs in SPI mode). kprintf output is drawn onto
- * the boot framebuffer described by the ADT node "sweet-fbcon":
+ * the boot framebuffer described by the ADT node "plj110-fbcon":
  *   reg    = <phys size>       absolute physical address, not arm-io relative
  *   width, height              pixels
  *   stride                     bytes per line, 32bpp
@@ -716,11 +716,11 @@ extern unsigned char iso_font[256 * 16];
 #define FBCON_SCALE     2
 #define FBCON_FG        0xffffffffu
 #define FBCON_BG        0xff000000u
-#define FBCON_MAX_PIXELS SWEET_FBCON_MAX_PIXELS
+#define FBCON_MAX_PIXELS PLJ110_FBCON_MAX_PIXELS
 #define FBCON_GRID_MAX_COLS 136
 #define FBCON_GRID_MAX_ROWS 150
 
-extern int sweet_console_muted;
+extern int plj110_console_muted;
 
 static volatile uint32_t *fbcon_base;
 static uint32_t fbcon_width, fbcon_height, fbcon_stride;
@@ -728,81 +728,81 @@ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
 uint32_t fbcon_shadow[FBCON_MAX_PIXELS] __attribute__((aligned(64)));
 static uint8_t fbcon_char_grid[FBCON_GRID_MAX_ROWS][FBCON_GRID_MAX_COLS];
 
-#include "x9_lk_console.h"
+#include "plj110_lk_console.h"
 
 /*
- * X9 feature switches selected as board defaults are on by default:
- * absent -> def on X9 (0 on every other board), "name=N" -> N, so each one
+ * PLJ110 feature switches selected as board defaults are on by default:
+ * absent -> def on PLJ110 (0 on every other board), "name=N" -> N, so each one
  * can still be turned off with name=0. Keeps the 607-byte boot line free.
- * Lives here, not in sweet_early.c: that object is prebuilt (kernel/README).
+ * Lives here, not in plj110_early.c: that object is prebuilt (kernel/README).
  */
-extern int sweet_early_is_x9(void);
-int sweet_x9_arg(const char *name, int def);
+extern int plj110_early_is(void);
+int plj110_arg(const char *name, int def);
 /*
  * Board defaults that beat the call site default. These features used to be
  * opt-in at every call site (def 0) yet every device image switched them on
  * from the boot line; image 307 dropped the audio tokens and booted mute.
  * Absent from boot-args -> the value here; "name=0" still turns one off.
- * x9/tools/x9_boot_defaults.py parses this table between the markers so the
+ * x9/tools/plj110_boot_defaults.py parses this table between the markers so the
  * image packager (ADT nodes, firmware embedding) agrees with the kernel.
  */
 static const struct {
 	const char *name;
 	int value;
-} sweet_x9_board_defaults[] = {
-	/* X9_BOARD_DEFAULTS_BEGIN */
-	{ "x9_audio", 2 },          /* speaker + mic backend (audio47, log 305) */
-	{ "x9_dsp_boot", 10 },      /* one ADSP boot 10 s after X9Audio start */
-	{ "x9_mic_boot", 1000 },    /* mic test 1 s after the speaker */
-	{ "x9_wifi_power", 6 },
-	{ "x9_wifi_real", 1 },
-	{ "x9_modem", 4 },
-	{ "x9_bb", 1 },
-	{ "x9_dual_sim", 1 },
+} plj110_board_defaults[] = {
+	/* PLJ110_BOARD_DEFAULTS_BEGIN */
+	{ "plj110_audio", 2 },          /* speaker + mic backend (audio47, log 305) */
+	{ "plj110_dsp_boot", 10 },      /* one ADSP boot 10 s after PLJ110Audio start */
+	{ "plj110_mic_boot", 1000 },    /* mic test 1 s after the speaker */
+	{ "plj110_wifi_power", 6 },
+	{ "plj110_wifi_real", 1 },
+	{ "plj110_modem", 4 },
+	{ "plj110_bb", 1 },
+	{ "plj110_dual_sim", 1 },
 	{ "plj110_bt", 1 },
 	{ "plj110_bt_init", 1 },
 	{ "plj110_bt_fc", 1 },
-	{ "x9_torch", 3 },
-	{ "x9_camera", 1 },
-	{ "x9pl", 1 },
-	{ "x9sl", 1 },
+	{ "plj110_torch", 3 },
+	{ "plj110_camera", 1 },
+	{ "plj110pl", 1 },
+	{ "plj110sl", 1 },
 	/* User-selected defaults (2026-11-16), not yet hardware-qualified.
 	 * Keep ADT artwork, framebuffer and HID on the same selector path. */
-	{ "x9_fill", 1 },
-	{ "x9_fill_layout", 1 },   /* point-for-point D22 canvas in panel centre */
-	{ "x9_ui", 1 },
+	{ "plj110_fill", 1 },
+	{ "plj110_fill_layout", 1 },   /* point-for-point D22 canvas in panel centre */
+	{ "plj110_ui", 1 },
 	/* User request (2026-11-25): ambient light and proximity start their
-	 * native secure SCP transport by default. x9_als=0 / x9_prox=0 and an
-	 * explicit x9s mask still override. */
-	{ "x9_als", 3 },
-	{ "x9_prox", 3 },
-	/* X9_BOARD_DEFAULTS_END */
+	 * native secure SCP transport by default. plj110_als=0 / plj110_prox=0 and an
+	 * explicit plj110s mask still override. */
+	{ "plj110_als", 3 },
+	{ "plj110_prox", 3 },
+	/* PLJ110_BOARD_DEFAULTS_END */
 };
 
 int
-sweet_x9_arg(const char *name, int def)
+plj110_arg(const char *name, int def)
 {
 	int v = 0;
 	if (PE_parse_boot_argn(name, &v, sizeof(v))) {
 		return v;
 	}
-	if (!sweet_early_is_x9()) {
+	if (!plj110_early_is()) {
 		return 0;
 	}
-	for (unsigned i = 0; i < sizeof(sweet_x9_board_defaults) / sizeof(sweet_x9_board_defaults[0]); i++) {
-		if (!strcmp(name, sweet_x9_board_defaults[i].name)) {
-			return sweet_x9_board_defaults[i].value;
+	for (unsigned i = 0; i < sizeof(plj110_board_defaults) / sizeof(plj110_board_defaults[0]); i++) {
+		if (!strcmp(name, plj110_board_defaults[i].name)) {
+			return plj110_board_defaults[i].value;
 		}
 	}
 	return def;
 }
 
 /*
- * gpu-wait feature mask, one boot token x9g=<mask> (default performance bits on, x9g=0
+ * gpu-wait feature mask, one boot token plj110g=<mask> (default performance bits on, plj110g=0
  * restores the 306 behaviour; each bit can be cleared on its own):
  *   1  render fence poll: re-acquire the fence page on every poll, 100 us
  *      quanta for 20 ms (was: acquire every 1 ms after the first ~1 ms)
- *   2  reserved (diagnostic timestamps remain explicit opt-in via x9gt=1)
+ *   2  reserved (diagnostic timestamps remain explicit opt-in via plj110gt=1)
  *   4  present a GPU-deferred frame as soon as its fence passes
  *   8  touch: sample every 4 ms while a finger is down (was 8 ms)
  *  16  GUI double buffer in LK framebuffer slot 2 (no copy waits for DSI)
@@ -818,161 +818,161 @@ sweet_x9_arg(const char *name, int def)
  *      OPPO's animation-thread-to-big-core binding.
  * 128  bind backboardd's CoreAnimation render-server thread (the thread
  *      ending framebuffer swaps) to the prime core cpu7 during the UI
- *      boost window; Dimensity 9500 map 1+3+4 in sweet_x9_gpu_dependencies.c
+ *      boost window; Dimensity 9500 map 1+3+4 in plj110_gpu_dependencies.c
  * Default 61 at optimization-only integration: timestamps are not enabled;
- * 64 and 128 remain opt-in since log 309 (x9g=253). 309 lost the
+ * 64 and 128 remain opt-in since log 309 (plj110g=253). 309 lost the
  * backboardd GPU context (PanVK private bind EINVAL at 73.77 s) 11 s into
  * the first steered window and steering showed no measurable gain; the
  * correlation is unproven, so they stay available but off.
  */
-#define X9_PERF_DEFAULT 61
-int sweet_x9_perf(unsigned bit);
+#define PLJ110_PERF_DEFAULT 61
+int plj110_perf(unsigned bit);
 int
-sweet_x9_perf(unsigned bit)
+plj110_perf(unsigned bit)
 {
 	static int mask = -1;
 	if (mask < 0) {
-		mask = sweet_x9_arg("x9g", X9_PERF_DEFAULT);
-		printf("X9 PERF: x9g=%d (1 fence poll, 4 present on GPU done, 8 touch 4ms, 16 double buffer, 32 UI boost, 64 big-core steering, 128 prime-core render thread)\n", mask);
+		mask = plj110_arg("plj110g", PLJ110_PERF_DEFAULT);
+		printf("PLJ110 PERF: plj110g=%d (1 fence poll, 4 present on GPU done, 8 touch 4ms, 16 double buffer, 32 UI boost, 64 big-core steering, 128 prime-core render thread)\n", mask);
 	}
 	return (mask & (int)bit) != 0;
 }
 
-/* Used only after X9 GUI composition has published the boot framebuffer. */
-int x9_lk_gui_present(void) { return x9_lk_gui_step(); }
+/* Used only after PLJ110 GUI composition has published the boot framebuffer. */
+int plj110_lk_gui_present(void) { return plj110_lk_gui_step(); }
 /* GUI double buffer: which slot the next GUI start shows (0 canonical, 2 the
  * second buffer). Returns the slot's physical address, 0 when the second slot
  * cannot be used (more than one accepted buffer/engine: nothing would mirror
- * it). Set on the framebuffer workloop before x9_lk_gui_present(). */
-uint64_t x9_lk_gui_target(unsigned slot) {
- if (slot == 2 && !x9_lk_double_ok()) return 0;
- x9_lk_next_pa = slot == 2 ? X9_LK_SLOT2 : X9_LK_FB;
- return x9_lk_next_pa;
+ * it). Set on the framebuffer workloop before plj110_lk_gui_present(). */
+uint64_t plj110_lk_gui_target(unsigned slot) {
+ if (slot == 2 && !plj110_lk_double_ok()) return 0;
+ plj110_lk_next_pa = slot == 2 ? PLJ110_LK_SLOT2 : PLJ110_LK_FB;
+ return plj110_lk_next_pa;
 }
 /* NativeMetal V2 Phase 5: physical address of LK reservation slot 2 or 3 for a native scan-out
  * buffer (0 when the single-engine double-buffer rule does not hold) and the GUI target by
- * address (slot 0, 2 or 3 only). Same workloop / DSI-idle contract as x9_lk_gui_target. */
-uint64_t x9_lk_scanout_slot_pa(unsigned slot) {
- if ((slot != 2 && slot != 3) || !x9_lk_double_ok()) return 0;
- return slot == 2 ? X9_LK_SLOT2 : X9_LK_SLOT3;
+ * address (slot 0, 2 or 3 only). Same workloop / DSI-idle contract as plj110_lk_gui_target. */
+uint64_t plj110_lk_scanout_slot_pa(unsigned slot) {
+ if ((slot != 2 && slot != 3) || !plj110_lk_double_ok()) return 0;
+ return slot == 2 ? PLJ110_LK_SLOT2 : PLJ110_LK_SLOT3;
 }
-uint64_t x9_lk_gui_target_pa(uint64_t pa) {
- if (pa != X9_LK_FB && pa != X9_LK_SLOT2 && pa != X9_LK_SLOT3) return 0;
- if (pa != X9_LK_FB && !x9_lk_double_ok()) return 0;
- x9_lk_next_pa = pa;
+uint64_t plj110_lk_gui_target_pa(uint64_t pa) {
+ if (pa != PLJ110_LK_FB && pa != PLJ110_LK_SLOT2 && pa != PLJ110_LK_SLOT3) return 0;
+ if (pa != PLJ110_LK_FB && !plj110_lk_double_ok()) return 0;
+ plj110_lk_next_pa = pa;
  return pa;
 }
 /* Slot the panel engine fetches now (after the last start). */
-unsigned x9_lk_gui_shown(void) { return x9_lk_scan_pa == X9_LK_SLOT2 ? 2u : 0u; }
-int x9_lk_gui_cancel(void) { return x9_lk_gui_disarm(); }
+unsigned plj110_lk_gui_shown(void) { return plj110_lk_scan_pa == PLJ110_LK_SLOT2 ? 2u : 0u; }
+int plj110_lk_gui_cancel(void) { return plj110_lk_gui_disarm(); }
 /* True once per observed TE_RDY; used only by the runtime display switch. */
-int x9_lk_gui_te_consume(void) { return x9_lk_gui_te_poll(); }
-/* Panel DCS long write between frames (AppleCLCD brightness). See x9_lk_dcs_long. */
-int x9_lk_panel_dcs(const uint8_t *data, unsigned len, int readback, uint32_t rd[4]) {
- return x9_lk_dcs_long(data, len, readback, rd);
+int plj110_lk_gui_te_consume(void) { return plj110_lk_gui_te_poll(); }
+/* Panel DCS long write between frames (AppleCLCD brightness). See plj110_lk_dcs_long. */
+int plj110_lk_panel_dcs(const uint8_t *data, unsigned len, int readback, uint32_t rd[4]) {
+ return plj110_lk_dcs_long(data, len, readback, rd);
 }
-int x9_lk_panel_set_rate(unsigned hz) { return x9_lk_panel_rate(hz); }
-int x9_lk_panel_probe(uint64_t timeout, uint64_t te[5], uint64_t xfer[2]) {
- return x9_lk_panel_measure(timeout, te, xfer);
+int plj110_lk_panel_set_rate(unsigned hz) { return plj110_lk_panel_rate(hz); }
+int plj110_lk_panel_probe(uint64_t timeout, uint64_t te[5], uint64_t xfer[2]) {
+ return plj110_lk_panel_measure(timeout, te, xfer);
 }
-int x9_lk_gui_busy(void) {
- return x9_lk_active ? !!(x9_lk_gui_armed || (X9_LK_READ(x9_lk_dsi,0x0c)&0x80000000u)) : -1;
+int plj110_lk_gui_busy(void) {
+ return plj110_lk_active ? !!(plj110_lk_gui_armed || (PLJ110_LK_READ(plj110_lk_dsi,0x0c)&0x80000000u)) : -1;
 }
-int x9_lk_gui_armed_state(void) { return x9_lk_active ? !!x9_lk_gui_armed : -1; }
-int x9_lk_gui_dsi_busy(void) {
- return x9_lk_active ? !!(X9_LK_READ(x9_lk_dsi,0x0c)&0x80000000u) : -1;
+int plj110_lk_gui_armed_state(void) { return plj110_lk_active ? !!plj110_lk_gui_armed : -1; }
+int plj110_lk_gui_dsi_busy(void) {
+ return plj110_lk_active ? !!(PLJ110_LK_READ(plj110_lk_dsi,0x0c)&0x80000000u) : -1;
 }
 /* Read only: known LK buffers and the already used DSI status register.
  * No guessed addresses and no extra MMIO writes. */
 /* Once: every EXDMA engine LK left configured, accepted or not. LK's
  * orange-state banner stays on screen while we only refresh the accepted
  * full-screen layer; this names the layer that still carries it. Read only. */
-static void x9_lk_engine_dump(void) {
+static void plj110_lk_engine_dump(void) {
  static int done;if(done)return;done=1;
  for(unsigned i=0;i<13;i++) {
-  volatile uint32_t *p=x9_lk_engines[i];if(!p)continue;
-  uint32_t en=X9_LK_READ(p,0x20),layer=X9_LK_READ(p,0x40),size=X9_LK_READ(p,0x48),fmt=X9_LK_READ(p,0x50);
-  uint32_t high=X9_LK_READ(p,0xf4c);uint64_t address=X9_LK_READ(p,0xf40)|((uint64_t)(high&15)<<32);
-  unsigned accepted=0;for(unsigned j=0;j<x9_lk_count;j++)accepted|=x9_lk_addresses[j]==address;
-  printf("X9 LK engine: i=%u pa=%llx en=%08x layer=%08x size=%ux%u fmt=%08x pitch=%u off44=%08x off4c=%08x r2f0=%08x r300=%08x addr=%llx f4c=%08x accepted=%u\n",
-   i,x9_lk_engine_pa[i],en,layer,size&0x3fffu,(size>>16)&0x3fffu,fmt,X9_LK_READ(p,0x2f4)&0xffffu,
-   X9_LK_READ(p,0x44),X9_LK_READ(p,0x4c),X9_LK_READ(p,0x2f0),X9_LK_READ(p,0x300),address,high,accepted);
+  volatile uint32_t *p=plj110_lk_engines[i];if(!p)continue;
+  uint32_t en=PLJ110_LK_READ(p,0x20),layer=PLJ110_LK_READ(p,0x40),size=PLJ110_LK_READ(p,0x48),fmt=PLJ110_LK_READ(p,0x50);
+  uint32_t high=PLJ110_LK_READ(p,0xf4c);uint64_t address=PLJ110_LK_READ(p,0xf40)|((uint64_t)(high&15)<<32);
+  unsigned accepted=0;for(unsigned j=0;j<plj110_lk_count;j++)accepted|=plj110_lk_addresses[j]==address;
+  printf("PLJ110 LK engine: i=%u pa=%llx en=%08x layer=%08x size=%ux%u fmt=%08x pitch=%u off44=%08x off4c=%08x r2f0=%08x r300=%08x addr=%llx f4c=%08x accepted=%u\n",
+   i,plj110_lk_engine_pa[i],en,layer,size&0x3fffu,(size>>16)&0x3fffu,fmt,PLJ110_LK_READ(p,0x2f4)&0xffffu,
+   PLJ110_LK_READ(p,0x44),PLJ110_LK_READ(p,0x4c),PLJ110_LK_READ(p,0x2f0),PLJ110_LK_READ(p,0x300),address,high,accepted);
  }
 }
-/* Boot token x9lo: discover the buffer of every other enabled LK layer whose
+/* Boot token plj110lo: discover the buffer of every other enabled LK layer whose
  * memory lies inside LK's framebuffer reservation: the orange-state banner.
  * Discovery only, no display register and no mapping. The clear itself runs in
- * AppleCLCD (see sweet_x9_clear_lk_overlays): pexpert has no IOMemoryDescriptor
+ * AppleCLCD (see plj110_clear_lk_overlays): pexpert has no IOMemoryDescriptor
  * and ml_io_map_wcomb() would take io_map()'s permanent 8 MiB io_submap, which
  * cannot serve a frame-sized request this late (rev247 lo panicked at 10.28 s,
  * right after the engine dump, with kmem_alloc(14139392) failed with 3
  * = KERN_NO_SPACE @ vm_kern.c:178). */
-static uint64_t x9_lk_overlay_address[4];
-static uint64_t x9_lk_overlay_bytes[4];
-static uint32_t x9_lk_overlay_pitch[4];
-static uint32_t x9_lk_overlay_height[4];
-static unsigned x9_lk_overlay_engine[4];
-static unsigned x9_lk_overlays;
-static int x9_lk_overlay_mode;
-static void x9_lk_scan_overlays(void) {
+static uint64_t plj110_lk_overlay_address[4];
+static uint64_t plj110_lk_overlay_bytes[4];
+static uint32_t plj110_lk_overlay_pitch[4];
+static uint32_t plj110_lk_overlay_height[4];
+static unsigned plj110_lk_overlay_engine[4];
+static unsigned plj110_lk_overlays;
+static int plj110_lk_overlay_mode;
+static void plj110_lk_scan_overlays(void) {
  static int done;if(done)return;done=1;
  int v=0;
  /* Default: blank the LK orange-state layer (device-verified harmless,
-  * 22.txt/24.txt). x9lo=0 keeps it, x9lo=2 or bare x9ob only observes. */
- if(PE_parse_boot_argn("x9lo",&v,sizeof(v)))
-  x9_lk_overlay_mode=v==0?0:(v<0||v==1)?1:2;   /* bare "x9lo" parses as -1 */
- else if(PE_parse_boot_argn("x9ob",&v,sizeof(v)))
-  x9_lk_overlay_mode=2;
+  * 22.txt/24.txt). plj110lo=0 keeps it, plj110lo=2 or bare plj110ob only observes. */
+ if(PE_parse_boot_argn("plj110lo",&v,sizeof(v)))
+  plj110_lk_overlay_mode=v==0?0:(v<0||v==1)?1:2;   /* bare "plj110lo" parses as -1 */
+ else if(PE_parse_boot_argn("plj110ob",&v,sizeof(v)))
+  plj110_lk_overlay_mode=2;
  else
-  x9_lk_overlay_mode=1;
- if(!x9_lk_overlay_mode)return;
- for(unsigned i=0;i<13&&x9_lk_overlays<4;i++) {
-  volatile uint32_t *p=x9_lk_engines[i];if(!p)continue;
-  uint32_t en=X9_LK_READ(p,0x20),layer=X9_LK_READ(p,0x40),size=X9_LK_READ(p,0x48);
-  uint32_t high=X9_LK_READ(p,0xf4c);uint64_t address=X9_LK_READ(p,0xf40)|((uint64_t)(high&15)<<32);
-  uint32_t w=size&0x3fffu,h=(size>>16)&0x3fffu,pitch=X9_LK_READ(p,0x2f4)&0xffffu;
-  unsigned accepted=0;for(unsigned j=0;j<x9_lk_count;j++)accepted|=x9_lk_addresses[j]==address;
+  plj110_lk_overlay_mode=1;
+ if(!plj110_lk_overlay_mode)return;
+ for(unsigned i=0;i<13&&plj110_lk_overlays<4;i++) {
+  volatile uint32_t *p=plj110_lk_engines[i];if(!p)continue;
+  uint32_t en=PLJ110_LK_READ(p,0x20),layer=PLJ110_LK_READ(p,0x40),size=PLJ110_LK_READ(p,0x48);
+  uint32_t high=PLJ110_LK_READ(p,0xf4c);uint64_t address=PLJ110_LK_READ(p,0xf40)|((uint64_t)(high&15)<<32);
+  uint32_t w=size&0x3fffu,h=(size>>16)&0x3fffu,pitch=PLJ110_LK_READ(p,0x2f4)&0xffffu;
+  unsigned accepted=0;for(unsigned j=0;j<plj110_lk_count;j++)accepted|=plj110_lk_addresses[j]==address;
   if(!(en&1)||!(layer&1)||accepted||!w||!h||pitch<w*4||(high&~15u))continue;
   uint64_t bytes=((uint64_t)pitch*h+0x3fff)&~(uint64_t)0x3fff;
-  if(address<X9_LK_FB||address+bytes>X9_LK_FB+X9_LK_RESERVE){
-   printf("X9 LK overlay: i=%u addr=%llx %ux%u outside LK reservation; left alone\n",i,address,w,h);continue;}
-  x9_lk_overlay_address[x9_lk_overlays]=address;
-  x9_lk_overlay_bytes[x9_lk_overlays]=bytes;
-  x9_lk_overlay_pitch[x9_lk_overlays]=pitch;
-  x9_lk_overlay_height[x9_lk_overlays]=h;
-  x9_lk_overlay_engine[x9_lk_overlays]=i;
-  x9_lk_overlays++;
-  printf("X9 LK overlay: i=%u addr=%llx %ux%u pitch=%u %llu B queued (%s)\n",
-   i,address,w,h,pitch,(unsigned long long)bytes,x9_lk_overlay_mode==1?"clear":"observe only");
+  if(address<PLJ110_LK_FB||address+bytes>PLJ110_LK_FB+PLJ110_LK_RESERVE){
+   printf("PLJ110 LK overlay: i=%u addr=%llx %ux%u outside LK reservation; left alone\n",i,address,w,h);continue;}
+  plj110_lk_overlay_address[plj110_lk_overlays]=address;
+  plj110_lk_overlay_bytes[plj110_lk_overlays]=bytes;
+  plj110_lk_overlay_pitch[plj110_lk_overlays]=pitch;
+  plj110_lk_overlay_height[plj110_lk_overlays]=h;
+  plj110_lk_overlay_engine[plj110_lk_overlays]=i;
+  plj110_lk_overlays++;
+  printf("PLJ110 LK overlay: i=%u addr=%llx %ux%u pitch=%u %llu B queued (%s)\n",
+   i,address,w,h,pitch,(unsigned long long)bytes,plj110_lk_overlay_mode==1?"clear":"observe only");
  }
- if(!x9_lk_overlays)printf("X9 LK overlay: none queued\n");
+ if(!plj110_lk_overlays)printf("PLJ110 LK overlay: none queued\n");
 }
-int x9_lk_overlay(unsigned index, uint64_t *address, uint64_t *bytes, unsigned *engine,
+int plj110_lk_overlay(unsigned index, uint64_t *address, uint64_t *bytes, unsigned *engine,
  uint32_t *pitch, uint32_t *height) {
- if(index>=x9_lk_overlays)return 0;
- *address=x9_lk_overlay_address[index];*bytes=x9_lk_overlay_bytes[index];
- *engine=x9_lk_overlay_engine[index];
- *pitch=x9_lk_overlay_pitch[index];*height=x9_lk_overlay_height[index];
+ if(index>=plj110_lk_overlays)return 0;
+ *address=plj110_lk_overlay_address[index];*bytes=plj110_lk_overlay_bytes[index];
+ *engine=plj110_lk_overlay_engine[index];
+ *pitch=plj110_lk_overlay_pitch[index];*height=plj110_lk_overlay_height[index];
  return 1;
 }
 /* 1 = blank the queued layer, >=2 = read it and leave it untouched. */
-int x9_lk_overlay_level(void) {
- return x9_lk_overlay_mode;
+int plj110_lk_overlay_level(void) {
+ return plj110_lk_overlay_mode;
 }
-void x9_lk_gui_probe(void) {
- if(!x9_lk_active)return;
- x9_lk_engine_dump();
- x9_lk_scan_overlays();
- printf("X9 LK status: dsi=%08x buffers=%u mask=%x id=%u te_armed=%u\n",
-     X9_LK_READ(x9_lk_dsi,0x0c),x9_lk_count,x9_lk_mask,x9_lk_id,x9_lk_gui_armed);
- for(unsigned i=0;i<x9_lk_count;i++) {
+void plj110_lk_gui_probe(void) {
+ if(!plj110_lk_active)return;
+ plj110_lk_engine_dump();
+ plj110_lk_scan_overlays();
+ printf("PLJ110 LK status: dsi=%08x buffers=%u mask=%x id=%u te_armed=%u\n",
+     PLJ110_LK_READ(plj110_lk_dsi,0x0c),plj110_lk_count,plj110_lk_mask,plj110_lk_id,plj110_lk_gui_armed);
+ for(unsigned i=0;i<plj110_lk_count;i++) {
   uint32_t hash=0,nonblack=0;
   for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++) {
-   uint32_t pixel=x9_lk_buffers[i][(y*2759/15)*1280+x*1255/15];
+   uint32_t pixel=plj110_lk_buffers[i][(y*2759/15)*1280+x*1255/15];
    hash=(hash<<5)|(hash>>27);hash^=pixel;nonblack+=!!(pixel&0xffffffu);
   }
-  printf("X9 LK buffer: index=%u pa=%llx sample=256 nonblack=%u checksum=%08x\n",
-    i,x9_lk_addresses[i],nonblack,hash);
+  printf("PLJ110 LK buffer: index=%u pa=%llx sample=256 nonblack=%u checksum=%08x\n",
+    i,plj110_lk_addresses[i],nonblack,hash);
  }
 }
 
@@ -980,7 +980,7 @@ void x9_lk_gui_probe(void) {
 static void
 fbcon_clear_row(uint32_t row)
 {
-	if (sweet_console_muted) {
+	if (plj110_console_muted) {
 		return;
 	}
 	if (row < FBCON_GRID_MAX_ROWS) {
@@ -1005,7 +1005,7 @@ fbcon_clear_row(uint32_t row)
 static void
 fbcon_scroll(void)
 {
-	if (sweet_console_muted) {
+	if (plj110_console_muted) {
 		return;
 	}
 	uint32_t cell_h = 16 * FBCON_SCALE;
@@ -1062,7 +1062,7 @@ fbcon_init(void)
 	for (uint32_t r = 0; r < fbcon_rows; r++) {
 		fbcon_clear_row(r);
 	}
-	x9_lk_present();
+	plj110_lk_present();
 }
 
 static unsigned int
@@ -1074,7 +1074,7 @@ fbcon_transmit_ready(void)
 static void
 fbcon_transmit_data(uint8_t c)
 {
-	if (sweet_console_muted) {
+	if (plj110_console_muted) {
 		return;
 	}
 	if (c == '\r') {
@@ -1083,7 +1083,7 @@ fbcon_transmit_data(uint8_t c)
 	}
 	if (c == '\n') {
 		fbcon_newline();
-		x9_lk_present();
+		plj110_lk_present();
 		return;
 	}
 	if (fbcon_col >= fbcon_cols) {
@@ -1113,7 +1113,7 @@ fbcon_transmit_data(uint8_t c)
 	}
 	fbcon_col++;
 	if (fbcon_col == fbcon_cols) {
-		x9_lk_present();
+		plj110_lk_present();
 	}
 }
 
@@ -1129,14 +1129,14 @@ fbcon_receive_data(void)
 	return 0;
 }
 
-SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) sweet_fbcon_serial_functions =
+SECURITY_READ_ONLY_LATE(static struct pe_serial_functions) plj110_fbcon_serial_functions =
 {
 	.init = fbcon_init,
 	.transmit_ready = fbcon_transmit_ready,
 	.transmit_data = fbcon_transmit_data,
 	.receive_ready = fbcon_receive_ready,
 	.receive_data = fbcon_receive_data,
-	.device = SERIAL_SWEET_FBCON
+	.device = SERIAL_PLJ110_FBCON
 };
 
 static void
@@ -1147,7 +1147,7 @@ fbcon_probe(void)
 	uint32_t const *val;
 	unsigned int size;
 
-	if (SecureDTFindEntry("name", "sweet-fbcon", &entry) != kSuccess ||
+	if (SecureDTFindEntry("name", "plj110-fbcon", &entry) != kSuccess ||
 	    SecureDTGetProperty(entry, "reg", (void const **)&reg, &size) != kSuccess || size != 16) {
 		return;
 	}
@@ -1166,16 +1166,16 @@ fbcon_probe(void)
 		return;
 	}
 	fbcon_stride = *val;
-	if (!sweet_fb_layout_valid(reg[0], reg[1], fbcon_width, fbcon_height, fbcon_stride)) {
+	if (!plj110_fb_layout_valid(reg[0], reg[1], fbcon_width, fbcon_height, fbcon_stride)) {
 		return;
 	}
-	if (sweet_early_is_x9() && (reg[0] != 0xfc910000ULL ||
+	if (plj110_early_is() && (reg[0] != 0xfc910000ULL ||
 	    fbcon_width != 1256 || fbcon_height != 2760 || fbcon_stride != 5120 ||
 	    reg[1] > 0x3660000ULL)) {
 		return;
 	}
 	uint64_t frame_bytes = (uint64_t)fbcon_stride * fbcon_height;
-	sweet_early_mark(17, "fbcon config read; mapping");
+	plj110_early_mark(17, "fbcon config read; mapping");
 	/* Map one frame, not the entire multi-buffer display carveout. Align the
 	 * request ourselves: early io_map otherwise under-reserves VA for an
 	 * unaligned physical address that crosses one more kernel page. */
@@ -1183,18 +1183,18 @@ fbcon_probe(void)
 	vm_size_t map_size = (frame_bytes + offset + 0x3fffULL) & ~0x3fffULL;
 	vm_offset_t mapping = ml_io_map_wcomb(reg[0] - offset, map_size);
 	fbcon_base = mapping ? (volatile uint32_t *)(mapping + offset) : NULL;
-	sweet_early_mark(18, "fbcon mapping returned");
+	plj110_early_mark(18, "fbcon mapping returned");
 	if (fbcon_base != NULL) {
-		if (sweet_early_is_x9()) {
-			if (x9_lk_prepare(fbcon_base)) {
-				sweet_pstore_append("x9 native LK console enabled\n",
-				    sizeof("x9 native LK console enabled\n") - 1);
+		if (plj110_early_is()) {
+			if (plj110_lk_prepare(fbcon_base)) {
+				plj110_pstore_append("plj110 native LK console enabled\n",
+				    sizeof("plj110 native LK console enabled\n") - 1);
 			} else {
-				sweet_pstore_append("x9 native LK console validation failed\n",
-				    sizeof("x9 native LK console validation failed\n") - 1);
+				plj110_pstore_append("plj110 native LK console validation failed\n",
+				    sizeof("plj110 native LK console validation failed\n") - 1);
 			}
 		}
-		register_serial_functions(&sweet_fbcon_serial_functions);
+		register_serial_functions(&plj110_fbcon_serial_functions);
 	}
 }
 

@@ -127,11 +127,11 @@ class CellularReportTest(unittest.TestCase):
     def test_separate_usb_intervals_and_no_identifiers(self):
         reports = usb_summary([
             "[ 0.00] Darwin Kernel Version 26.0:",
-            "[ 1.00] X9 WDS: Start msg 0x0020 SIM1 mux 1 family 4 APN length 3 native-ready 1 session-ready 1",
-            "[ 2.00] X9 CELL ROUTE: mux 1 bound 1 retiring 0 TX 1/42B RX 2/77B",
+            "[ 1.00] PLJ110 WDS: Start msg 0x0020 SIM1 mux 1 family 4 APN length 3 native-ready 1 session-ready 1",
+            "[ 2.00] PLJ110 CELL ROUTE: mux 1 bound 1 retiring 0 TX 1/42B RX 2/77B",
             "[ 0.00] Darwin Kernel Version 26.0:",
-            "[ 1.00] X9 IDENTITY: product=PRIVATE board=PRIVATE",
-            "[ 2.00] X9 CELL ROUTE: mux 2 bound 0 retiring 0 TX 0/0B RX 0/0B",
+            "[ 1.00] PLJ110 IDENTITY: product=PRIVATE board=PRIVATE",
+            "[ 2.00] PLJ110 CELL ROUTE: mux 2 bound 0 retiring 0 TX 0/0B RX 0/0B",
         ])
         self.assertEqual([r["wds_start_lines"] for r in reports], [1, 0])
         self.assertEqual(reports[0]["last_routes"][1]["rx_bytes"], 77)

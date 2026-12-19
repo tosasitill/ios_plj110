@@ -88,7 +88,7 @@ def generate(source, output_dir):
     dest = Path(output_dir)
     dest.mkdir(parents=True, exist_ok=True)
     (dest/'firmware-layout.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
-    with (dest/'x9_csf_firmware.inc').open('w') as f:
+    with (dest/'plj110_csf_firmware.inc').open('w') as f:
         f.write('/* Generated from the frozen, unmodified stock firmware build input. */\n')
         f.write('static const char csf_firmware_sha256[] = "'+result['sha256']+'";\n')
         f.write('static const unsigned char csf_firmware_bytes[] = {\n')

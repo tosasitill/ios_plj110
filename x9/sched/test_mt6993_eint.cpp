@@ -2,22 +2,22 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
-#include "X9MT6993EINTLayout.h"
+#include "PLJ110MT6993EINTLayout.h"
 
 using DTEntry = const void *;
 static constexpr int kSuccess = 0;
-static X9EINTLayout dt;
-static bool x9 = true;
-static bool sweet_board_x9() { return x9; }
+static PLJ110EINTLayout dt;
+static bool plj110 = true;
+static bool plj110_board() { return plj110; }
 static int SecureDTLookupEntry(const void *, const char *name, DTEntry *out) {
     assert(!strcmp(name, "/chosen")); *out = &dt; return 0;
 }
 static int SecureDTGetProperty(DTEntry chosen, const char *name, const void **p, unsigned *size) {
-    assert(chosen == &dt && !strcmp(name, "x9-mt6993-eint"));
+    assert(chosen == &dt && !strcmp(name, "plj110-mt6993-eint"));
     *p = &dt; *size = sizeof(dt); return 0;
 }
-#include "X9MT6993EINT.h"
-using E = X9MT6993EINT;
+#include "PLJ110MT6993EINT.h"
+using E = PLJ110MT6993EINT;
 
 struct Fixture {
     E dispatcher;
@@ -155,10 +155,10 @@ static void oneShot() {
 #include "test_mt6993_eint_parent.inc"
 
 int main() {
-    assert(fread(&dt,1,sizeof(dt),stdin)==sizeof(dt) && x9_eint_layout_valid(&dt));
+    assert(fread(&dt,1,sizeof(dt),stdin)==sizeof(dt) && plj110_eint_layout_valid(&dt));
     {
         Fixture f;
-        x9 = false; assert(!f.bind()); x9 = true;
+        plj110 = false; assert(!f.bind()); plj110 = true;
         dt.pin[0] ^= 0x1000; assert(!f.bind()); dt.pin[0] ^= 0x1000;
         f.banks[2].mapping=f.regs[1];assert(!f.bind()); f.banks[2].mapping=f.regs[2];
         f.banks[1].physical ^= 4;assert(!f.bind());f.banks[1].physical ^= 4;

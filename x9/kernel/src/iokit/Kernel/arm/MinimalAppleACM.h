@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: BSD-2-Clause-Patent */
 /*
  * MinimalAppleACM.h — Opt-in software AppleCredentialManager IOKit driver
- * (integrated from TongHuaQWQ/MinimalAppleACM for X9 SWEET XNU).
+ * (integrated from TongHuaQWQ/MinimalAppleACM for PLJ110 PLJ110 XNU).
  *
- * Controlled by boot-arg `acm` (defaults to 3 on X9 when omitted):
+ * Controlled by boot-arg `acm` (defaults to 3 on PLJ110 when omitted):
  *   0           : disabled, zero IORegistry service published
  *   1           : publish with isolated node name "MinimalAppleACM" (local test)
  *   2           : publish as "AppleCredentialManager" in audit-only mode
  *                 (records MinimalACMAudit, all commands Fail-Closed)
- *   3 (X9 def)  : publish as "AppleCredentialManager" with verified minimal
+ *   3 (PLJ110 def)  : publish as "AppleCredentialManager" with verified minimal
  *                 protocol support (context lifecycle, policy, data, env pool)
  */
 #pragma once
@@ -19,7 +19,7 @@
 extern "C" {
 #endif
 
-/* Boot-time probe entry called from SweetPlatformExpert::start(). */
+/* Boot-time probe entry called from PLJ110PlatformExpert::start(). */
 void minimal_appleacm_probe(void);
 
 /*

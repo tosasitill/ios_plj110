@@ -22,11 +22,11 @@ static OSStatus receive(AudioServerPlugInHostRef host, AudioObjectID object, UIn
     accepted[object]=current;
     return 0;
 }
-static X9SpeakerNotices state;
+static PLJ110SpeakerNotices state;
 static void tick(bool changed)
 {
     static const AudioServerPlugInHostInterface h={.PropertiesChanged=receive};
-    x9_speaker_notify(&state,&h,changed,Plugin,Device,Output);
+    plj110_speaker_notify(&state,&h,changed,Plugin,Device,Output);
 }
 int main(void)
 {

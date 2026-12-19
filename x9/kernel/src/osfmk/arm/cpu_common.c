@@ -877,14 +877,14 @@ ml_cpu_can_exit(__unused int cpu_id, processor_reason_t reason)
 	}
 #else
 	/*
-	 * X9 (MT6993, legacy IOCPU): the AppleARMSMP branch above is compiled
+	 * PLJ110 (MT6993, legacy IOCPU): the AppleARMSMP branch above is compiled
 	 * out in this build, which makes processor_exit() fail for every CPU.
-	 * Allow runtime exit of non-boot CPUs when the x9cpuoff facility is
-	 * enabled (boot arg x9cpuoff, bit 0); see x9/cpuoff/README.md. The
+	 * Allow runtime exit of non-boot CPUs when the plj110cpuoff facility is
+	 * enabled (boot arg plj110cpuoff, bit 0); see x9/cpuoff/README.md. The
 	 * boot CPU stays refused, exactly as in the branch above.
 	 */
-	extern int sweet_x9_cpuoff_facility(void);
-	if (sweet_x9_cpuoff_facility() &&
+	extern int plj110_cpuoff_facility(void);
+	if (plj110_cpuoff_facility() &&
 	    CpuDataEntries[cpu_id].cpu_data_vaddr != &BootCpuData) {
 		return true;
 	}

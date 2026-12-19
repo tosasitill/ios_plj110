@@ -8,7 +8,7 @@ import test_ufs_ro as base
 Partition,Extent=base.Partition,base.Extent
 
 class WritableUFSTests(base.UFSTests):
- extra_cflags=['-DX9U_EXTENT_WRITES=1']
+ extra_cflags=['-DPLJ110U_EXTENT_WRITES=1']
  @classmethod
  def setUpClass(cls):
   super().setUpClass()

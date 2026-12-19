@@ -3,7 +3,7 @@
  * are transferred; no device ID, whole table, fixed board values or grant. */
 #include "camera_fdt.h"
 #include "plog.h"
-#include "../kernel/src/bsd/dev/x9_camera_calibration.h"
+#include "../kernel/src/bsd/dev/plj110_camera_calibration.h"
 static uint32_t be32(const uint8_t *p)
 {return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint32_t le32(const uint8_t *p)

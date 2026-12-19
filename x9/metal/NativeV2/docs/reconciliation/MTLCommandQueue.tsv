@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 init	nativemetal	real	P1	no	unverified	
 dealloc	nativemetal	real	P1	yes	unverified	
 _isOnSubmitQueue	nativemetal	real	P1	no	unverified	
@@ -76,14 +76,14 @@ commandBufferWithUnretainedReferences	nativemetal	real	P1	yes	unverified
 commandBufferWithDescriptor:	nativemetal	real	P1	yes	unverified	
 setCommandDataCorruptModeSPI:	nativemetal	real	P1	no	unverified	
 setQosLevel:	nativemetal	real	P1	yes	unverified	
-x9nmv2_newBuffer:	x9-only	real	P1	yes	unverified	
-submissionQueue	x9-only	real	P1	yes	unverified	
-gpuPriority	x9-only	real	P1	yes	unverified	
-backgroundGPUPriority	x9-only	real	P1	yes	unverified	
-getListIndex	x9-only	real	P1	yes	unverified	
-setListIndex:	x9-only	real	P1	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
-forwardInvocation:	x9-only	real	P1	yes	unverified	
-label	x9-only	real	P1	yes	unverified	
-setLabel:	x9-only	real	P1	yes	unverified	
+plj110nmv2_newBuffer:	plj110-only	real	P1	yes	unverified	
+submissionQueue	plj110-only	real	P1	yes	unverified	
+gpuPriority	plj110-only	real	P1	yes	unverified	
+backgroundGPUPriority	plj110-only	real	P1	yes	unverified	
+getListIndex	plj110-only	real	P1	yes	unverified	
+setListIndex:	plj110-only	real	P1	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P1	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P1	yes	unverified	
+forwardInvocation:	plj110-only	real	P1	yes	unverified	
+label	plj110-only	real	P1	yes	unverified	
+setLabel:	plj110-only	real	P1	yes	unverified	

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Decode X9UFSLOG sidecar; optional read-only ADB capture from its pinned file.
+"""Decode PLJ110UFSLOG sidecar; optional read-only ADB capture from its pinned file.
 CRC covers the header/cursors only. Payload is retained without repair.
 """
 import argparse,binascii,json,struct,subprocess
 from pathlib import Path
 
 def decode(data):
- if len(data)<4096 or data[:8]!=b'X9UFSLOG':raise ValueError('no committed X9 disk-log header')
+ if len(data)<4096 or data[:8]!=b'PLJ110UFSLOG':raise ValueError('no committed PLJ110 disk-log header')
  version,hsize,capacity,first,total,seq,crc=struct.unpack_from('<IIQQQQI',data,8)
  if version!=1 or hsize!=4096 or capacity!=len(data)-4096 or total<first or total-first>capacity:
   raise ValueError('invalid disk-log header/range')

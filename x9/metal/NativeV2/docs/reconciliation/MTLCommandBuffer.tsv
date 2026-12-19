@@ -1,5 +1,5 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 device	nativemetal	real	P1	yes	unverified	
 commandQueue	nativemetal	real	P1	yes	unverified	
 status	nativemetal	real	P1	yes	unverified	
@@ -82,8 +82,8 @@ _completeWithWaitCode:fenceRetired:deviceState:tailShadowSyncs:tailReservationsH
 _deliverPresentsAndFinishCompletion:shouldPresent:waitCode:fenceRetired:deviceState:	nativemetal	real	P5	no	unverified	
 _executeCommitOnSubmitQueue	nativemetal	real	P1	no	unverified	
 _runCommitTimeUboCopies	nativemetal	real	P1	no	unverified	
-_nmGpuTsBegin	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
-_nmGpuTsEnd	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the X9 equivalent is a helper function
+_nmGpuTsBegin	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
+_nmGpuTsEnd	nativemetal	holder	P1	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
 commit	nativemetal	real	P1	yes	unverified	
 commitAndHold	nativemetal	real	P1	no	unverified	
 commitWithDeadline:	nativemetal	real	P1	no	unverified	
@@ -110,15 +110,15 @@ sampledParallelRenderCommandEncoderWithDescriptor:programInfoBuffer:capacity:	na
 renderCommandEncoderWithDescriptor:	nativemetal	real	P4	yes	unverified	
 dealloc	nativemetal	real	P1	yes	unverified	
 resourceStateCommandEncoder	nativemetal	real	P4	no	unverified	
-initWithQueue:retained:	x9-only	real	P1	yes	unverified	
-x9nmv2_refuseEncoder:	x9-only	real	P1	yes	unverified	
-accelerationStructureCommandEncoder	x9-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
-x9nmv2_finishWithError:terminal:	x9-only	real	P1	yes	unverified	
-x9nmv2_returnSlot	x9-only	real	P1	yes	unverified	
-setStatEnabled:	x9-only	real	P1	yes	unverified	
-isStatEnabled	x9-only	real	P1	yes	unverified	
-resolveInstanceMethod:	x9-only	real	P1	yes	unverified	
-methodSignatureForSelector:	x9-only	real	P1	yes	unverified	
-forwardInvocation:	x9-only	real	P1	yes	unverified	
-label	x9-only	real	P1	yes	unverified	
-setLabel:	x9-only	real	P1	yes	unverified	
+initWithQueue:retained:	plj110-only	real	P1	yes	unverified	
+plj110nmv2_refuseEncoder:	plj110-only	real	P1	yes	unverified	
+accelerationStructureCommandEncoder	plj110-only	honest-no	P1	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+plj110nmv2_finishWithError:terminal:	plj110-only	real	P1	yes	unverified	
+plj110nmv2_returnSlot	plj110-only	real	P1	yes	unverified	
+setStatEnabled:	plj110-only	real	P1	yes	unverified	
+isStatEnabled	plj110-only	real	P1	yes	unverified	
+resolveInstanceMethod:	plj110-only	real	P1	yes	unverified	
+methodSignatureForSelector:	plj110-only	real	P1	yes	unverified	
+forwardInvocation:	plj110-only	real	P1	yes	unverified	
+label	plj110-only	real	P1	yes	unverified	
+setLabel:	plj110-only	real	P1	yes	unverified	

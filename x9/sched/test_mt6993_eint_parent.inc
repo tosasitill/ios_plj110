@@ -1,6 +1,6 @@
 // Exercise the production GIC lease and EINT register backend with memory
 // standing in for the five EINT mappings and distributor. No MMIO in host.
-#include "X9MT6993EINTParent.h"
+#include "PLJ110MT6993EINTParent.h"
 struct DevicePages {
     static unsigned writes;
     static uint64_t cpu;
@@ -22,10 +22,10 @@ struct DevicePages {
 unsigned DevicePages::writes;
 uint64_t DevicePages::cpu;
 struct MFDHostIRQ {
-    using Parent = X9MT6993EINTParent<DevicePages>;
-    static constexpr unsigned N = X9MT6993GICLease::IntID;
+    using Parent = PLJ110MT6993EINTParent<DevicePages>;
+    static constexpr unsigned N = PLJ110MT6993GICLease::IntID;
     static constexpr unsigned Bit = 1u << (N%32), Word = 4*(N/32);
-    X9MT6993GICLease gicLease;
+    PLJ110MT6993GICLease gicLease;
     Parent irq;
     Parent::Resources r = {};
     uint32_t gic[0x40000/4] __attribute__((aligned(8))) = {};
@@ -142,9 +142,9 @@ static void nativeParent() {
 }
 
 static void irqWithdrawal() {
-    X9MT6993GICLease lease;
-    struct Holder { X9MT6993GICLease *lease; unsigned serviced; } h{&lease,0};
-    const X9MT6993GICLease::Endpoint e{&h,[](void *ctx) {
+    PLJ110MT6993GICLease lease;
+    struct Holder { PLJ110MT6993GICLease *lease; unsigned serviced; } h{&lease,0};
+    const PLJ110MT6993GICLease::Endpoint e{&h,[](void *ctx) {
         auto &s = *static_cast<Holder *>(ctx);
         ++s.serviced;
         // A reader is in flight. Its generation is closed but cannot be

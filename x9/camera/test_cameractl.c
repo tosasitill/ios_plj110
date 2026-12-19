@@ -10,7 +10,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/ioctl.h>
-#include "../kernel/src/bsd/dev/x9_camera.h"
+#include "../kernel/src/bsd/dev/plj110_camera.h"
 
 #include <TargetConditionals.h>
 #if !TARGET_OS_OSX || defined(NDEBUG)
@@ -23,12 +23,12 @@ static int status_error;
 static int fake_open(const char *path, int flags)
 {
     assert(flags == (O_RDONLY | O_CLOEXEC));
-    if (!strcmp(path, X9_CAMERA_DEVICE)) {
+    if (!strcmp(path, PLJ110_CAMERA_DEVICE)) {
         controls++;
         errno = EBUSY;
         return -1;
     }
-    assert(!strcmp(path, X9_CAMERA_STATUS_DEVICE));
+    assert(!strcmp(path, PLJ110_CAMERA_STATUS_DEVICE));
     status_opens++;
     if (status_error) { errno = status_error; return -1; }
     return 73;
@@ -39,19 +39,19 @@ static int fake_ioctl(int fd, unsigned long request, void *data)
     assert(fd == 73);
     queries++;
     switch (request) {
-    case X9_CAMERA_GET_STATUS:
-        *(struct x9_camera_status *)data = (struct x9_camera_status){
+    case PLJ110_CAMERA_GET_STATUS:
+        *(struct plj110_camera_status *)data = (struct plj110_camera_status){
             .version=1, .mode=2, .sensor=1, .generation=4, .frames=27,
-            .flags=X9_CAMERA_READY|X9_CAMERA_STREAMING, .supported_mask=X9_CAMERA_DUAL_MASK,
+            .flags=PLJ110_CAMERA_READY|PLJ110_CAMERA_STREAMING, .supported_mask=PLJ110_CAMERA_DUAL_MASK,
             .chip_id={0x9186,0x0615}};
         return 0;
-    case X9_CAMERA_GET_LENSES:
-        *(struct x9_camera_lenses *)data = (struct x9_camera_lenses){
-            .version=1, .count=X9_CAMERA_SENSOR_COUNT, .supported_mask=X9_CAMERA_DUAL_MASK,
-            .lens={{1,0x9186,X9_CAMERA_READY|X9_CAMERA_PROBED,0},
-                   {2,0x0615,X9_CAMERA_READY|X9_CAMERA_PROBED,0},{3,0,0,0},{4,0,0,0}}};
+    case PLJ110_CAMERA_GET_LENSES:
+        *(struct plj110_camera_lenses *)data = (struct plj110_camera_lenses){
+            .version=1, .count=PLJ110_CAMERA_SENSOR_COUNT, .supported_mask=PLJ110_CAMERA_DUAL_MASK,
+            .lens={{1,0x9186,PLJ110_CAMERA_READY|PLJ110_CAMERA_PROBED,0},
+                   {2,0x0615,PLJ110_CAMERA_READY|PLJ110_CAMERA_PROBED,0},{3,0,0,0},{4,0,0,0}}};
         return 0;
-    case X9_CAMERA_GET_STOP:
+    case PLJ110_CAMERA_GET_STOP:
         errno = ENOTTY; // Old driver: no historical receipt.
         return -1;
     default:

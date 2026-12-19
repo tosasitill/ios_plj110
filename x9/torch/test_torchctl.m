@@ -7,7 +7,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
-#include "../kernel/src/bsd/dev/x9_torch.h"
+#include "../kernel/src/bsd/dev/plj110_torch.h"
 #if !TARGET_OS_OSX || defined(NDEBUG)
 #error A macOS host and enabled assertions are required.
 #endif
@@ -18,21 +18,21 @@ static struct {
     int fd, openError, closeError, failQuery, onError, offError;
     bool shortWrite, noLight, stale, wrongChannel, unknownOff, switched;
     bool changedOnStop, changedOnWait, changedAfterStop;
-    struct x9_torch_status status;
+    struct plj110_torch_status status;
 } device;
 
 static void reset(void)
 {
     assert(!device.fd);
     memset(&device, 0, sizeof(device));
-    device.status = (struct x9_torch_status){
+    device.status = (struct plj110_torch_status){
         .version=1, .mode=3, .channel=0, .device_info=0x75, .enable=0x20,
-        .flags=X9_TORCH_READY, .max_current_ua=100000, .max_seconds=15
+        .flags=PLJ110_TORCH_READY, .max_current_ua=100000, .max_seconds=15
     };
 }
 static int test_open(const char *path, int flags)
 {
-    assert(!device.fd && !strcmp(path, X9_TORCH_DEVICE));
+    assert(!device.fd && !strcmp(path, PLJ110_TORCH_DEVICE));
     assert(flags == (O_RDONLY | O_CLOEXEC) || flags == (O_WRONLY | O_CLOEXEC));
     if (flags & O_WRONLY) ++device.writers; else ++device.readers;
     if (device.openError) { errno = device.openError; return -1; }
@@ -48,7 +48,7 @@ static int test_close(int fd)
 }
 static int test_ioctl(int fd, unsigned long command, void *data)
 {
-    assert(fd && fd == device.fd && command == X9_TORCH_GET_STATUS);
+    assert(fd && fd == device.fd && command == PLJ110_TORCH_GET_STATUS);
     if ((int)++device.queries == device.failQuery) { errno = EIO; return -1; }
     memcpy(data, &device.status, sizeof(device.status));
     return 0;
@@ -74,9 +74,9 @@ static ssize_t test_write(int fd, const void *data, size_t size)
         if (device.offError) { errno = device.offError; return -1; }
         device.status.current_ua = device.status.level = 0;
         device.status.enable = 0x20;
-        device.status.flags &= ~X9_TORCH_NEEDS_ZERO;
+        device.status.flags &= ~PLJ110_TORCH_NEEDS_ZERO;
         if (device.changedOnStop) device.status.channel = 1;
-        if (device.unknownOff) device.status.flags |= X9_TORCH_OFF_FAILED;
+        if (device.unknownOff) device.status.flags |= PLJ110_TORCH_OFF_FAILED;
     }
     return sizeof(n);
 }
@@ -87,13 +87,13 @@ static int test_wait(useconds_t us)
     if (device.changedOnWait) device.status.device_info = 0x76;
     if (device.changedAfterStop) device.status.max_current_ua = 50000;
     if (device.stale) {
-        device.status.flags |= X9_TORCH_NEEDS_ZERO;
+        device.status.flags |= PLJ110_TORCH_NEEDS_ZERO;
         device.status.current_ua = device.status.level = 0;
         device.status.enable = 0x20;
     }
     return 0;
 }
-#define X9_TORCH_STANDALONE
+#define PLJ110_TORCH_STANDALONE
 #define open test_open
 #define close test_close
 #define ioctl test_ioctl
@@ -131,7 +131,7 @@ int main(void)
     assert(RUN("torchctl27") == 1 && device.closes == 1);
     reset(); device.status.version = 2;
     assert(RUN("torchctl27") == 1 && device.closes == 1);
-    reset(); device.status.flags |= X9_TORCH_LEVEL_UNKNOWN;
+    reset(); device.status.flags |= PLJ110_TORCH_LEVEL_UNKNOWN;
     assert(RUN("torchctl27","status") == 0 && !device.ons && !device.offs);
     reset();
     assert(RUN("torchctl27","raw","250","wait","31") == 2);
@@ -147,7 +147,7 @@ int main(void)
     assert(device.waits == 1 && device.closes == 1 && !device.status.current_ua);
     reset(); device.openError = EPERM;
     assert(RUN("torchctl27","raw","250") == 1 && !device.readers && !device.ons && !device.offs);
-    reset(); device.status.flags |= X9_TORCH_LATCHED;
+    reset(); device.status.flags |= PLJ110_TORCH_LATCHED;
     assert(RUN("torchctl27","raw","250") == 1 && !device.ons && device.offs == 1);
     reset(); device.failQuery = 1;
     assert(RUN("torchctl27","raw","250") == 1 && !device.ons && device.offs == 1);

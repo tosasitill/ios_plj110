@@ -1,0 +1,14 @@
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -651,4 +651,10 @@ arm64_implementation_specific_error(arm_saved_state_t *state, uint64_t esr, vm_offset_t far)
+ {
++#if defined(PLJ110)
++	panic_plain("PLJ110 platform error pc=%#llx esr=%#llx\nfar=%#llx lr=%#llx\n",
++	    (unsigned long long)get_saved_state_pc(state), (unsigned long long)esr,
++	    (unsigned long long)far, (unsigned long long)get_saved_state_lr(state));
++#else
+ #pragma unused (state, esr, far)
+ 	panic_plain("Unhandled implementation specific error\n");
++#endif
+ }

@@ -4,8 +4,8 @@ from pathlib import Path
 
 
 def validate(data, native=False):
-    if data.get('schema')!='x9-plaintext-root-v1' or data.get('lun')!=2:
-        raise ValueError('expected X9 plaintext root v1 on captured LUN2')
+    if data.get('schema')!='plj110-plaintext-root-v1' or data.get('lun')!=2:
+        raise ValueError('expected PLJ110 plaintext root v1 on captured LUN2')
     size=data['bytes'];first=data['partition_first'];count=data['partition_blocks']
     limit=64*1024**3 if native else 0x8000000
     if type(size)!=int or not 0<size<=limit or size&0x3fff:
@@ -89,7 +89,7 @@ def validate(data, native=False):
     if extension is not None:
         # 2026-11-10 (user approved +16 GiB): a second dedicated pinned+immutable
         # file appended after the root image. The kernel sees root||extension as
-        # one device; HFS is grown into it by hfs_extendfs (x9_rootgrow=1).
+        # one device; HFS is grown into it by hfs_extendfs (plj110_rootgrow=1).
         if (not native or not policy or extension.get('version')!=1 or
             extension.get('kind')!='dedicated-root-extension' or
             extension.get('pinned') is not True or extension.get('immutable') is not True):
@@ -114,7 +114,7 @@ def validate(data, native=False):
     if apfs is not None:
         # 2026-11-28: dedicated pinned+immutable APFS container file in
         # userdata, published by the kernel as its own block device
-        # (x9_apfs=1). Its extents go into x9-ufs-protected-extents exactly.
+        # (plj110_apfs=1). Its extents go into plj110-ufs-protected-extents exactly.
         if (not native or not policy or apfs.get('version')!=1 or
             apfs.get('kind')!='dedicated-apfs-container' or
             apfs.get('pinned') is not True or apfs.get('immutable') is not True or
@@ -142,7 +142,7 @@ def validate(data, native=False):
 
 
 def adt_protected(data):
-    """x9-ufs-protected-extents: root exclusions plus every dedicated window."""
+    """plj110-ufs-protected-extents: root exclusions plus every dedicated window."""
     return (data['write_policy']['protected_extents']+data.get('log_policy',{}).get('extents',[])+
             data.get('firmware_policy',{}).get('extents',[])+data.get('apfs_policy',{}).get('extents',[]))
 
@@ -165,18 +165,18 @@ def header(manifest, native=False):
     total,runs=device(data)
     lines=['/* Generated frozen root identity; no keys, no storage-write authority. */',
            '#pragma once','#include "ufs_root.h"',
-           '#define X9_ROOT_BYTES %dUL'%total,
-           '#define X9_ROOT_MUTABLE %dU'%bool(data.get('write_policy')),
-           '#define X9_ROOT_LUN %dU'%data['lun'],
-           '#define X9_ROOT_PART_FIRST %dUL'%data['partition_first'],
-           '#define X9_ROOT_PART_BLOCKS %dUL'%data['partition_blocks'],
-           'static const struct x9u_extent x9_root_extents[]={']
+           '#define PLJ110_ROOT_BYTES %dUL'%total,
+           '#define PLJ110_ROOT_MUTABLE %dU'%bool(data.get('write_policy')),
+           '#define PLJ110_ROOT_LUN %dU'%data['lun'],
+           '#define PLJ110_ROOT_PART_FIRST %dUL'%data['partition_first'],
+           '#define PLJ110_ROOT_PART_BLOCKS %dUL'%data['partition_blocks'],
+           'static const struct plj110u_extent plj110_root_extents[]={']
     for e in runs:lines.append(' {%dUL,%dUL,%dUL},'%(e['file_block'],e['partition_block'],e['blocks']))
     lines+=['};']
-    for name,field in [('x9_root_guid','partition_guid_hex'),('x9_root_sha256','sha256')]:
+    for name,field in [('plj110_root_guid','partition_guid_hex'),('plj110_root_sha256','sha256')]:
         raw=bytes.fromhex(data[field]);lines.append('static const uint8_t %s[%d]={%s};'%(name,len(raw),','.join('0x%02x'%b for b in raw)))
     if native:
-        for name,field in [('x9_root_header_sha256','header_sha256'),('x9_root_volume_uuid','volume_uuid_hex')]:
+        for name,field in [('plj110_root_header_sha256','header_sha256'),('plj110_root_volume_uuid','volume_uuid_hex')]:
             raw=bytes.fromhex(data[field]);lines.append('static const uint8_t %s[%d]={%s};'%(name,len(raw),','.join('0x%02x'%b for b in raw)))
     return '\n'.join(lines)+'\n' 
 
@@ -188,38 +188,38 @@ def add_native_adt(tree,manifest):
     data=validate(manifest,True)
     total,runs=device(data)
     chosen=next(n for n in tree.children if n.prop('name')==b'chosen\0')
-    props=[('x9-ufs-native-ready',struct.pack('<6Q',1,0x16810000,0x5000,0x14900000,0x63,1)),
-           ('x9-ufs-root-bytes',struct.pack('<Q',total)),
-           ('x9-ufs-root-partition',struct.pack('<2Q',data['partition_first'],data['partition_blocks'])),
-           ('x9-ufs-root-guid',bytes.fromhex(data['partition_guid_hex'])),
-           ('x9-ufs-root-sha256',bytes.fromhex(data['sha256'])),
-           ('x9-ufs-root-header-sha256',bytes.fromhex(data['header_sha256'])),
-           ('x9-ufs-root-header-bytes',struct.pack('<Q',65536)),
-           ('x9-ufs-root-volume-uuid',bytes.fromhex(data['volume_uuid_hex'])),
-           ('x9-ufs-root-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in runs))]
+    props=[('plj110-ufs-native-ready',struct.pack('<6Q',1,0x16810000,0x5000,0x14900000,0x63,1)),
+           ('plj110-ufs-root-bytes',struct.pack('<Q',total)),
+           ('plj110-ufs-root-partition',struct.pack('<2Q',data['partition_first'],data['partition_blocks'])),
+           ('plj110-ufs-root-guid',bytes.fromhex(data['partition_guid_hex'])),
+           ('plj110-ufs-root-sha256',bytes.fromhex(data['sha256'])),
+           ('plj110-ufs-root-header-sha256',bytes.fromhex(data['header_sha256'])),
+           ('plj110-ufs-root-header-bytes',struct.pack('<Q',65536)),
+           ('plj110-ufs-root-volume-uuid',bytes.fromhex(data['volume_uuid_hex'])),
+           ('plj110-ufs-root-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in runs))]
     if data.get('write_policy'):
-        props += [('x9-ufs-root-write-contract',struct.pack('<2Q',1,total)),
-                  ('x9-ufs-protected-extents',b''.join(struct.pack('<2Q',e['partition_block'],e['blocks']) for e in adt_protected(data)))]
+        props += [('plj110-ufs-root-write-contract',struct.pack('<2Q',1,total)),
+                  ('plj110-ufs-protected-extents',b''.join(struct.pack('<2Q',e['partition_block'],e['blocks']) for e in adt_protected(data)))]
     if data.get('log_policy'):
         log=data['log_policy']
-        props += [('x9-ufs-log-bytes',struct.pack('<Q',log['bytes'])),
-                  ('x9-ufs-log-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in log['extents']))]
+        props += [('plj110-ufs-log-bytes',struct.pack('<Q',log['bytes'])),
+                  ('plj110-ufs-log-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in log['extents']))]
     if data.get('firmware_policy'):
         firmware=data['firmware_policy']
-        props += [('x9-ufs-bbfw-bytes',struct.pack('<Q',firmware['bytes'])),
-                  ('x9-ufs-bbfw-payload-bytes',struct.pack('<Q',firmware['payload_bytes'])),
-                  ('x9-ufs-bbfw-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in firmware['extents']))]
+        props += [('plj110-ufs-bbfw-bytes',struct.pack('<Q',firmware['bytes'])),
+                  ('plj110-ufs-bbfw-payload-bytes',struct.pack('<Q',firmware['payload_bytes'])),
+                  ('plj110-ufs-bbfw-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in firmware['extents']))]
     if data.get('apfs_policy'):
         apfs=data['apfs_policy']
-        props += [('x9-ufs-apfs-bytes',struct.pack('<Q',apfs['bytes'])),
-                  ('x9-ufs-apfs-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in apfs['extents']))]
+        props += [('plj110-ufs-apfs-bytes',struct.pack('<Q',apfs['bytes'])),
+                  ('plj110-ufs-apfs-extents',b''.join(struct.pack('<3Q',e['file_block'],e['partition_block'],e['blocks']) for e in apfs['extents']))]
     apfs=data.get('apfs_policy') or {}
     if apfs.get('readonly'):
-        props.append(('x9-ufs-apfs-readonly',struct.pack('<I',1)))
+        props.append(('plj110-ufs-apfs-readonly',struct.pack('<I',1)))
     if apfs.get('role')=='cryptex-os':
         # 2026-12-12 iOS 27: the kernel mounts this volume before PID 1.
-        props += [('x9-cryptex-os-uuid',apfs['cryptex_volume_uuid'].upper().encode()+b'\0'),
-                  ('x9-cryptex-os-path',apfs['mount_point'].encode()+b'\0')]
+        props += [('plj110-cryptex-os-uuid',apfs['cryptex_volume_uuid'].upper().encode()+b'\0'),
+                  ('plj110-cryptex-os-path',apfs['mount_point'].encode()+b'\0')]
     for name,value in props:chosen.props.append((name,0,value))
     # Publish the Data-volume fstab for the 24A446 APFS root too. The kernel window path does not
     # mount Data on this device (r2099-r2100: no volume named disk1s2 or disk1s1s2), and without

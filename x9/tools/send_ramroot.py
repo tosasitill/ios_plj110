@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Send an HFS+ root to the X9 shim's RAM receiver. Never flash/reboot Android.
+"""Send an HFS+ root to the PLJ110 shim's RAM receiver. Never flash/reboot Android.
 
 Requires pyusb and libusb; lz4 is optional (independent compressed blocks).
 The phone must already be running the receiver boot image, flashed manually.
@@ -13,7 +13,7 @@ import sys
 import time
 import zlib
 
-MAGIC = b'X9RAMRX1'
+MAGIC = b'PLJ110RAMRX1'
 BEGIN, DATA, COMMIT, BOOT, ABORT, STATUS = range(0x40, 0x46)
 BLOCK = 32768
 
@@ -34,7 +34,7 @@ class Status:
             raise ValueError('short receiver status')
         magic, *values = struct.unpack('<8sIIQQQII', blob)
         if magic != MAGIC or values[-1] != BLOCK:
-            raise ValueError('device is not the X9 RAM receiver')
+            raise ValueError('device is not the PLJ110 RAM receiver')
         return cls(*values)
 
 
@@ -129,7 +129,7 @@ def upload(device, path, compress=None, boot=False, output=print):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root', nargs='?', type=Path)
-    parser.add_argument('--serial', default='X9RAMRX1')
+    parser.add_argument('--serial', default='PLJ110RAMRX1')
     parser.add_argument('--status', action='store_true')
     parser.add_argument('--boot', action='store_true', help='boot after this upload is verified')
     parser.add_argument('--boot-ready', action='store_true', help='boot a previously verified resident root')
@@ -151,7 +151,7 @@ def main():
         except (ValueError, usb.core.USBError):
             continue
     if len(matches) != 1:
-        raise RuntimeError(f'expected one X9 receiver, found {len(matches)}; phone must be running receiver boot.img')
+        raise RuntimeError(f'expected one PLJ110 receiver, found {len(matches)}; phone must be running receiver boot.img')
     device = matches[0]
     # SET_CONFIGURATION only changes the USB receiver, never phone partitions.
     device.set_configuration(1)

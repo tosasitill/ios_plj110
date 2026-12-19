@@ -20,6 +20,6 @@ for i in range(count):
         break
 else:
     raise SystemExit('cache mapping missing optimized stub')
-source = (Path(__file__).resolve().parents[3] / 'x9/kernel/src/iokit/Kernel/arm/SweetSurface.cpp').read_text()
+source = (Path(__file__).resolve().parents[3] / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Surface.cpp').read_text()
 assert 'if ((selector >= 36 && selector <= 42) || selector == 45)' in source
 print('PASS: selector 42 enters opt-in gate')

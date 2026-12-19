@@ -5,7 +5,7 @@
 struct mode {
     uint32_t sensor, width, height, bayer, line_ns, min_lines, max_lines, margin, min_exp;
 };
-/* From sweet_x9_camera.c: sensors[] and x9_camera_deliver(). */
+/* From plj110_camera.c: sensors[] and plj110_camera_deliver(). */
 static const struct mode modes[] = {
     {1,4096,3072,3,4415,7546,65532,48,6},
     {2,3264,2448,0,4361,7642,65530,48,16},

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Build the X9 storm bootstrap subset; never mount, stage or modify a device.
+"""Build the PLJ110 storm bootstrap subset; never mount, stage or modify a device.
 
 Downloads the pinned sources in sources.json (SHA256 verified, content-
 addressed cache under .local/x9/sileo-cache), cross-compiles for
 <arch>-apple-ios16.0 (default arm64/20H392; iOS 27 built-in uses
---arch arm64e --build-id 24A446, minos stays 16.0 like x9-jbctl)
+--arch arm64e --build-id 24A446, minos stays 16.0 like plj110-jbctl)
 with the public prefix /var/storm, assembles a
 prefix-relative bootstrap tree and emits a runtime.json-style manifest.
 
@@ -50,7 +50,7 @@ def fetch(key):
     path = slot / name
     if not path.is_file() or sha256(path) != want:
         print(f'+ download {url}')
-        req = urllib.request.Request(url, headers={'User-Agent': 'x9-sileo-build'})
+        req = urllib.request.Request(url, headers={'User-Agent': 'plj110-sileo-build'})
         with urllib.request.urlopen(req, timeout=300) as r, open(path, 'wb') as f:
             shutil.copyfileobj(r, f)
         if sha256(path) != want:
@@ -147,7 +147,7 @@ class Builder:
         text = main_c.read_text()
         needle = '    status = system(hook->command);'
         assert text.count(needle) == 1
-        helper = '''    /* x9: system() is unavailable in the iOS SDK; equivalent via sh. */
+        helper = '''    /* plj110: system() is unavailable in the iOS SDK; equivalent via sh. */
     {
       pid_t pid = fork();
       if (pid == 0)
@@ -227,7 +227,7 @@ exports:
         text = util.read_text()
         needle = '  return system (command);'
         assert text.count(needle) == 1
-        helper = '''  /* x9: system() is unavailable in the iOS SDK; equivalent via sh. */
+        helper = '''  /* plj110: system() is unavailable in the iOS SDK; equivalent via sh. */
   {
     extern char **environ;
     pid_t pid = fork ();
@@ -326,7 +326,7 @@ exports:
         assert text.count(needle) == 1
         rnd.write_text(text.replace(
             needle, needle +
-            '/* x9: declaration missing from the iPhoneOS SDK headers. */\n'
+            '/* plj110: declaration missing from the iPhoneOS SDK headers. */\n'
             'extern int getentropy (void *__buf, size_t __len);\n'))
         # Procursus libgcrypt-setup: Mach-O's assembler rejects the ELF
         # .type/.size directives in the aarch64 asm and the symbol
@@ -552,13 +552,13 @@ exports:
         cdrom = src / 'apt-pkg/contrib/cdromutl.cc'
         text = cdrom.read_text()
         assert text.count('system(') == 2
-        text = text.replace('system(', 'x9_system(')
+        text = text.replace('system(', 'plj110_system(')
         inc_anchor = '#include <apti18n.h>\n'
         assert text.count(inc_anchor) == 1
         helper = inc_anchor + '''
-/* x9: system() is unavailable in the iOS SDK; equivalent via sh. */
+/* plj110: system() is unavailable in the iOS SDK; equivalent via sh. */
 #include <sys/wait.h>
-static int x9_system(const char *command)
+static int plj110_system(const char *command)
 {
    pid_t pid = fork();
    if (pid == 0)
@@ -586,8 +586,8 @@ static int x9_system(const char *command)
             text = tu.read_text()
             assert text.count('system(') >= count
             assert text.count('\t if (system(') + text.count(' if (system(') >= count
-            text = text.replace(' if (system(', ' if (x9_system(')
-            assert 'x9_system(' in text
+            text = text.replace(' if (system(', ' if (plj110_system(')
+            assert 'plj110_system(' in text
             assert text.count(inc_anchor) == 1, rel
             tu.write_text(text.replace(inc_anchor, helper))
         pfx = self._pfx()
@@ -731,9 +731,9 @@ def assemble(out):
     (tree / 'etc/apt/sources.list.d/storm.list').write_text(
         '# storm bootstrap ships no remote source yet; local .deb installs only.\n')
     # Sileo's storm detection marker (see the storm patch in
-    # sileo-storm-prefix.patch): Bootstrap.x9_storm keys on this file
+    # sileo-storm-prefix.patch): Bootstrap.plj110_storm keys on this file
     # at the prefix root, so it must ship in the tree itself.
-    (tree / '.x9_storm_strapped').write_text('x9-storm\n')
+    (tree / '.plj110_storm_strapped').write_text('plj110-storm\n')
     files = {}
     for path in sorted(tree.rglob('*')):
         rel = path.relative_to(tree).as_posix()

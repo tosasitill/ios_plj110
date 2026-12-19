@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Host tests for the usbmux protocol engine (x9_usb_mux.h).
+"""Host tests for the usbmux protocol engine (plj110_usb_mux.h).
 
 Compiles the production header into a scripted harness that plays both
 the usbmuxd host and the local loopback services, asserting the wire

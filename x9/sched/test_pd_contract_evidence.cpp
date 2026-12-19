@@ -1,9 +1,9 @@
 // Synthetic typed events only. No provider, wire packet, MMIO or kernel symbols.
-#include "X9PDContractEvidence.h"
+#include "PLJ110PDContractEvidence.h"
 #include <cassert>
 #include <initializer_list>
 
-using PD = X9PDContractEvidence;
+using PD = PLJ110PDContractEvidence;
 static int port, other;
 static const PD::Capability offers[] = {
     {PD::Fixed, 5000, 5000, 500}, {PD::PPS, 3300, 5500, 500}

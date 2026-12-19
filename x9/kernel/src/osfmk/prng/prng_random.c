@@ -145,97 +145,97 @@ static struct {
 		     .strictFIPS = 0,
 	     }};
 
-#if defined(SWEET)
+#if defined(PLJ110)
 /*
- * The corecrypto kext normally installs the kernel PRNG. SWEET has no such
+ * The corecrypto kext normally installs the kernel PRNG. PLJ110 has no such
  * kext: use the built-in HMAC-SHA256 DRBG, just as early_random does. A
  * single mutex serializes generation and reseeding across all CPUs. This
  * favors a small, auditable bring-up implementation over per-CPU scaling.
  * This registers only the PRNG, not the unrelated g_crypto_funcs table.
  */
 #include <kern/startup.h>
-#include <arm64/sweet_early.h>
+#include <arm64/plj110_early.h>
 
-static LCK_GRP_DECLARE(sweet_prng_group, "sweet-prng");
-static LCK_MTX_DECLARE(sweet_prng_lock, &sweet_prng_group);
-static struct cckprng_ctx sweet_prng_ctx;
-static const struct ccdrbg_nisthmac_custom sweet_prng_custom = {
+static LCK_GRP_DECLARE(plj110_prng_group, "plj110-prng");
+static LCK_MTX_DECLARE(plj110_prng_lock, &plj110_prng_group);
+static struct cckprng_ctx plj110_prng_ctx;
+static const struct ccdrbg_nisthmac_custom plj110_prng_custom = {
 	.di = &ccsha256_ltc_di,
 	.strictFIPS = 0,
 };
-static cckprng_getentropy sweet_getentropy;
-static void *sweet_getentropy_arg;
-static unsigned sweet_max_ngens;
-static bool sweet_generators[MAX_CPUS];
+static cckprng_getentropy plj110_getentropy;
+static void *plj110_getentropy_arg;
+static unsigned plj110_max_ngens;
+static bool plj110_generators[MAX_CPUS];
 
 static struct ccdrbg_state *
-sweet_prng_state(struct cckprng_ctx *ctx)
+plj110_prng_state(struct cckprng_ctx *ctx)
 {
 	return (struct ccdrbg_state *)ctx->drbg_state;
 }
 
 static void
-sweet_prng_check(int status)
+plj110_prng_check(int status)
 {
 	if (status != CCDRBG_STATUS_OK) {
-		panic("SWEET HMAC DRBG error %d", status);
+		panic("PLJ110 HMAC DRBG error %d", status);
 	}
 }
 
 static void
-sweet_prng_init_with_getentropy(struct cckprng_ctx *ctx, unsigned max_ngens,
+plj110_prng_init_with_getentropy(struct cckprng_ctx *ctx, unsigned max_ngens,
     size_t seed_nbytes, const void *seed, size_t nonce_nbytes, const void *nonce,
     cckprng_getentropy getentropy, void *getentropy_arg)
 {
 	assert(max_ngens > 0 && max_ngens <= MAX_CPUS);
-	ccdrbg_factory_nisthmac(&ctx->drbg_info, &sweet_prng_custom);
+	ccdrbg_factory_nisthmac(&ctx->drbg_info, &plj110_prng_custom);
 	assert(ctx->drbg_info.size <= sizeof(ctx->drbg_state));
-	const char ps[] = "xnu sweet kernel random";
-	sweet_prng_check(ccdrbg_init(&ctx->drbg_info, sweet_prng_state(ctx),
+	const char ps[] = "xnu plj110 kernel random";
+	plj110_prng_check(ccdrbg_init(&ctx->drbg_info, plj110_prng_state(ctx),
 	    seed_nbytes, seed, nonce_nbytes, nonce, sizeof(ps) - 1, ps));
-	sweet_getentropy = getentropy;
-	sweet_getentropy_arg = getentropy_arg;
-	sweet_max_ngens = max_ngens;
+	plj110_getentropy = getentropy;
+	plj110_getentropy_arg = getentropy_arg;
+	plj110_max_ngens = max_ngens;
 }
 
 static void
-sweet_prng_init(struct cckprng_ctx *ctx, size_t seed_nbytes, const void *seed,
+plj110_prng_init(struct cckprng_ctx *ctx, size_t seed_nbytes, const void *seed,
     size_t nonce_nbytes, const void *nonce, cckprng_getentropy getentropy,
     void *getentropy_arg)
 {
-	sweet_prng_init_with_getentropy(ctx, MAX_CPUS, seed_nbytes, seed,
+	plj110_prng_init_with_getentropy(ctx, MAX_CPUS, seed_nbytes, seed,
 	    nonce_nbytes, nonce, getentropy, getentropy_arg);
 }
 
 static void
-sweet_prng_initgen(__unused struct cckprng_ctx *ctx, unsigned gen_idx)
+plj110_prng_initgen(__unused struct cckprng_ctx *ctx, unsigned gen_idx)
 {
-	lck_mtx_lock(&sweet_prng_lock);
-	assert(gen_idx < sweet_max_ngens);
-	assert(!sweet_generators[gen_idx]);
-	sweet_generators[gen_idx] = true;
-	lck_mtx_unlock(&sweet_prng_lock);
+	lck_mtx_lock(&plj110_prng_lock);
+	assert(gen_idx < plj110_max_ngens);
+	assert(!plj110_generators[gen_idx]);
+	plj110_generators[gen_idx] = true;
+	lck_mtx_unlock(&plj110_prng_lock);
 }
 
 static void
-sweet_prng_reseed(struct cckprng_ctx *ctx, size_t nbytes, const void *seed)
+plj110_prng_reseed(struct cckprng_ctx *ctx, size_t nbytes, const void *seed)
 {
-	lck_mtx_lock(&sweet_prng_lock);
-	sweet_prng_check(ccdrbg_reseed(&ctx->drbg_info, sweet_prng_state(ctx),
+	lck_mtx_lock(&plj110_prng_lock);
+	plj110_prng_check(ccdrbg_reseed(&ctx->drbg_info, plj110_prng_state(ctx),
 	    nbytes, seed, 0, NULL));
-	lck_mtx_unlock(&sweet_prng_lock);
+	lck_mtx_unlock(&plj110_prng_lock);
 }
 
 static void
-sweet_prng_refresh(struct cckprng_ctx *ctx)
+plj110_prng_refresh(struct cckprng_ctx *ctx)
 {
 	/* The entropy callback also uses try-lock; refresh must not wait. */
-	if (!lck_mtx_try_lock(&sweet_prng_lock)) {
+	if (!lck_mtx_try_lock(&plj110_prng_lock)) {
 		return;
 	}
 	uint8_t entropy[CCKPRNG_ENTROPY_SIZE];
 	size_t nbytes = sizeof(entropy);
-	int32_t nsamples = sweet_getentropy(&nbytes, entropy, sweet_getentropy_arg);
+	int32_t nsamples = plj110_getentropy(&nbytes, entropy, plj110_getentropy_arg);
 	if (nsamples < 0) {
 		/*
 		 * Health-test failure on the interrupt-jitter source (seen under
@@ -243,10 +243,10 @@ sweet_prng_refresh(struct cckprng_ctx *ctx)
 		 * keeps its state and reseeds from the next healthy batch. Logged,
 		 * rate-limited, instead of taking the whole device down.
 		 */
-		static uint32_t sweet_health_failures;
-		if ((sweet_health_failures++ & 63) == 0) {
-			printf("SWEET PRNG entropy health test failed (#%u), batch discarded: RCT failures=%u max=%u "
-			    "APT failures=%u max=%u accepted=%llu rejected=%llu\n", sweet_health_failures,
+		static uint32_t plj110_health_failures;
+		if ((plj110_health_failures++ & 63) == 0) {
+			printf("PLJ110 PRNG entropy health test failed (#%u), batch discarded: RCT failures=%u max=%u "
+			    "APT failures=%u max=%u accepted=%llu rejected=%llu\n", plj110_health_failures,
 		    entropy_health_rct_stats.failure_count,
 		    entropy_health_rct_stats.max_observation_count,
 		    entropy_health_apt_stats.failure_count,
@@ -257,48 +257,48 @@ sweet_prng_refresh(struct cckprng_ctx *ctx)
 	}
 	if (nsamples >= 256) {
 		assert(nbytes >= SEED_SIZE && nbytes <= sizeof(entropy));
-		sweet_prng_check(ccdrbg_reseed(&ctx->drbg_info, sweet_prng_state(ctx),
+		plj110_prng_check(ccdrbg_reseed(&ctx->drbg_info, plj110_prng_state(ctx),
 		    nbytes, entropy, 0, NULL));
 	}
 	cc_clear(sizeof(entropy), entropy);
-	lck_mtx_unlock(&sweet_prng_lock);
+	lck_mtx_unlock(&plj110_prng_lock);
 }
 
 static void
-sweet_prng_generate(struct cckprng_ctx *ctx, unsigned gen_idx,
+plj110_prng_generate(struct cckprng_ctx *ctx, unsigned gen_idx,
     size_t nbytes, void *out)
 {
 	assert(nbytes <= CCKPRNG_GENERATE_MAX_NBYTES);
-	lck_mtx_lock(&sweet_prng_lock);
-	assert(gen_idx < sweet_max_ngens && sweet_generators[gen_idx]);
-	sweet_prng_check(ccdrbg_generate(&ctx->drbg_info, sweet_prng_state(ctx),
+	lck_mtx_lock(&plj110_prng_lock);
+	assert(gen_idx < plj110_max_ngens && plj110_generators[gen_idx]);
+	plj110_prng_check(ccdrbg_generate(&ctx->drbg_info, plj110_prng_state(ctx),
 	    nbytes, out, 0, NULL));
-	lck_mtx_unlock(&sweet_prng_lock);
+	lck_mtx_unlock(&plj110_prng_lock);
 }
 
 __startup_func
 static void
-sweet_prng_startup(void)
+plj110_prng_startup(void)
 {
 	/* Ensure the boot seed exists before registration erases the early DRBG. */
 	(void)early_random();
 	const struct cckprng_funcs funcs = {
-		.init = sweet_prng_init,
-		.initgen = sweet_prng_initgen,
-		.reseed = sweet_prng_reseed,
-		.refresh = sweet_prng_refresh,
-		.generate = sweet_prng_generate,
-		.init_with_getentropy = sweet_prng_init_with_getentropy,
+		.init = plj110_prng_init,
+		.initgen = plj110_prng_initgen,
+		.reseed = plj110_prng_reseed,
+		.refresh = plj110_prng_refresh,
+		.generate = plj110_prng_generate,
+		.init_with_getentropy = plj110_prng_init_with_getentropy,
 	};
-	register_and_init_prng(&sweet_prng_ctx, &funcs);
-	kprintf("SWEET PRNG: HMAC-SHA256 registered\n");
-	if (sweet_early_is_x9()) {
-		kprintf("X9 PRNG: timer/IPI entropy excluded; boot-seeded DRBG, "
+	register_and_init_prng(&plj110_prng_ctx, &funcs);
+	kprintf("PLJ110 PRNG: HMAC-SHA256 registered\n");
+	if (plj110_early_is()) {
+		kprintf("PLJ110 PRNG: timer/IPI entropy excluded; boot-seeded DRBG, "
 		    "external IRQ entropy health tests retained\n");
 	}
 }
-STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, sweet_prng_startup);
-#endif /* SWEET */
+STARTUP(EARLY_BOOT, STARTUP_RANK_FIRST, plj110_prng_startup);
+#endif /* PLJ110 */
 
 static void read_erandom(void * buf, size_t nbytes);
 
@@ -494,7 +494,7 @@ int
 write_random(void * buffer, u_int numbytes)
 {
 	uint8_t seed[SHA256_DIGEST_LENGTH];
-#if defined(SWEET)
+#if defined(PLJ110)
 	/* Hash without depending on the absent corecrypto kext's dispatch table. */
 	const struct ccdigest_info *di = &ccsha256_ltc_di;
 	ccdigest_di_decl(di, ctx);

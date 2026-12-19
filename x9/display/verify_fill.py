@@ -12,7 +12,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from shared import adt, payload
 import mkadt
-import x9_boot_defaults
+import plj110_boot_defaults
 
 
 def require(condition, message):
@@ -53,7 +53,7 @@ def main():
     adt_off, adt_size = struct.unpack_from('<QQ', blob, 0x20)
     require(adt_off + adt_size <= len(blob), 'ADT outside payload')
     tree_bytes = blob[adt_off:adt_off + adt_size]
-    require(tree_bytes == (directory / 'x9.adt').read_bytes(), 'payload/generated ADT mismatch')
+    require(tree_bytes == (directory / 'plj110.adt').read_bytes(), 'payload/generated ADT mismatch')
     tree, end = adt.parse(tree_bytes)
     require(end == len(tree_bytes), 'trailing ADT bytes')
     product = next(n for n in tree.children if n.name == 'product')
@@ -66,9 +66,9 @@ def main():
     require(subtype == (2556 if a.island else 2436), 'wrong artwork subtype')
     args = blob[payload.CMDLINE:payload.CMDLINE + payload.BOOT_LINE_LENGTH].split(b'\0', 1)[0].decode()
     require(len(args.encode()) <= 607, 'boot args exceed bound')
-    require(x9_boot_defaults.value(args.split(), 'x9_fill') == a.fill, 'wrong fill switch')
-    require(x9_boot_defaults.value(args.split(), 'x9_ui') == a.island, 'wrong UI switch')
-    require(b'X9 DISPLAY FILL:' in kernel and b'X9 HID FILL:' in kernel, 'missing compiled candidate paths')
+    require(plj110_boot_defaults.value(args.split(), 'plj110_fill') == a.fill, 'wrong fill switch')
+    require(plj110_boot_defaults.value(args.split(), 'plj110_ui') == a.island, 'wrong UI switch')
+    require(b'PLJ110 DISPLAY FILL:' in kernel and b'PLJ110 HID FILL:' in kernel, 'missing compiled candidate paths')
     require(report['hardware_tested'] is False and report['device_written'] is False, 'unexpected verification scope')
     print(json.dumps(dict(name=directory.name, boot_sha256=sha(boot), boot_bytes=len(boot),
                          kernel_sha256=sha(kernel), payload_sha256=sha(blob), image_bytes=len(image),

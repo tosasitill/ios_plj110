@@ -5,7 +5,7 @@
  * no vendor success faked: chip enum forced to THIRD_PARTY_DONGLE so the
  * stock stack skips Broadcom VSCs the MT6653 must reject. */
 #if __has_include("../../../generated/plj110_bt_vendor27.inc")
-#pragma clang section rodata="__DATA,__x9fw"
+#pragma clang section rodata="__DATA,__plj110fw"
 #include "../../../generated/plj110_bt_vendor27.inc"
 #pragma clang section rodata=""
 #endif
@@ -13,31 +13,31 @@
 #define PLJ110_BT_VENDOR27_READY 0
 #endif
 #if PLJ110_BT_VENDOR27_READY
-static bool x9_bt_vendor27_installed;
-static int x9_bt_vendor27_enabled(void)
+static bool plj110_bt_vendor27_installed;
+static int plj110_bt_vendor27_enabled(void)
 {
-    return sweet_early_is_x9() && sweet_x9_arg("plj110_bt_vendor", 1) != 0;
+    return plj110_early_is() && plj110_arg("plj110_bt_vendor", 1) != 0;
 }
-static int x9_bt_vendor27_install(proc_t p, user_addr_t scratch, user_addr_t end)
+static int plj110_bt_vendor27_install(proc_t p, user_addr_t scratch, user_addr_t end)
 {
-    if (!x9_bt_vendor27_enabled() || proc_getpid(p) != 1) return 0;
-    if (!sweet_x9_ufs_root_active() || !sweet_x9_ufs_root_writable()) return EROFS;
-    int e = x9_bbfw_directory(p, scratch, end, "/private/var/plj110/bluetooth/24A446/lib");
+    if (!plj110_bt_vendor27_enabled() || proc_getpid(p) != 1) return 0;
+    if (!plj110_ufs_root_active() || !plj110_ufs_root_writable()) return EROFS;
+    int e = plj110_bbfw_directory(p, scratch, end, "/private/var/plj110/bluetooth/24A446/lib");
     if (e) return e;
     int created = 0;
-    e = x9_bbfw_write_own(p, scratch, end, PLJ110_BT_VENDOR27_LIBRARY,
+    e = plj110_bbfw_write_own(p, scratch, end, PLJ110_BT_VENDOR27_LIBRARY,
                       plj110_bt_vendor27_data, plj110_bt_vendor27_bytes,
                       plj110_bt_vendor27_sha, &created);
-    if (!e) e = x9_bbfw_equal(PLJ110_BT_VENDOR27_LIBRARY, plj110_bt_vendor27_sha,
+    if (!e) e = plj110_bbfw_equal(PLJ110_BT_VENDOR27_LIBRARY, plj110_bt_vendor27_sha,
                               plj110_bt_vendor27_bytes);
-    if (!e) __atomic_store_n(&x9_bt_vendor27_installed, true, __ATOMIC_RELEASE);
+    if (!e) __atomic_store_n(&plj110_bt_vendor27_installed, true, __ATOMIC_RELEASE);
     printf("PLJ110 BT VENDOR27: bridge install created=%d errno=%d\n", created, e);
     return e;
 }
-static int x9_bt_vendor27_exec_env(struct image_params *imgp, int ptr_size)
+static int plj110_bt_vendor27_exec_env(struct image_params *imgp, int ptr_size)
 {
-    if (!x9_bt_vendor27_enabled() ||
-        !__atomic_load_n(&x9_bt_vendor27_installed, __ATOMIC_ACQUIRE)) return 0;
+    if (!plj110_bt_vendor27_enabled() ||
+        !__atomic_load_n(&plj110_bt_vendor27_installed, __ATOMIC_ACQUIRE)) return 0;
     if (strcmp(imgp->ip_strings + strlen(EXECUTABLE_KEY), "/usr/sbin/bluetoothd"))
         return 0;
     const char *s = imgp->ip_endargv;
@@ -47,7 +47,7 @@ static int x9_bt_vendor27_exec_env(struct image_params *imgp, int ptr_size)
             printf("PLJ110 BT VENDOR27: existing environment kept; bridge skipped\n");
             return 0;
         }
-    if (x9_bbfw_equal(PLJ110_BT_VENDOR27_LIBRARY, plj110_bt_vendor27_sha,
+    if (plj110_bbfw_equal(PLJ110_BT_VENDOR27_LIBRARY, plj110_bt_vendor27_sha,
                       plj110_bt_vendor27_bytes)) {
         printf("PLJ110 BT VENDOR27: installed bridge rejected; bluetoothd unmodified\n");
         return 0;
@@ -63,8 +63,8 @@ static int x9_bt_vendor27_exec_env(struct image_params *imgp, int ptr_size)
     return e;
 }
 #else
-static int x9_bt_vendor27_install(proc_t p, user_addr_t s, user_addr_t e)
+static int plj110_bt_vendor27_install(proc_t p, user_addr_t s, user_addr_t e)
 { (void)p; (void)s; (void)e; return 0; }
-static int x9_bt_vendor27_exec_env(struct image_params *i, int n)
+static int plj110_bt_vendor27_exec_env(struct image_params *i, int n)
 { (void)i; (void)n; return 0; }
 #endif

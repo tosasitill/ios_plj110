@@ -417,7 +417,7 @@ int32_t minimal_acm_registry_perform_command(MinimalACMRegistry *reg,
                 /*
                  * 24A446 LocalAuthenticationCore DeserializeRequirement
                  * (0x2068bd114) / CreateRequirement(type=1):
-                 *   out[0..3]   = 1 (satisfied = true; SWEET/X9 has no passcode)
+                 *   out[0..3]   = 1 (satisfied = true; PLJ110/PLJ110 has no passcode)
                  *   out[4..7]   = 1 (type = kACMRequirementTypePassphrase)
                  *   out[8..11]  = 2 (state = satisfied)
                  *   out[12..15] = 1 (flags = 1)

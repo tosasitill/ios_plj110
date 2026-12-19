@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate the x9nm C headers and Rust #[repr(C)] bindings from schema/*.schema.
+"""Generate the plj110nm C headers and Rust #[repr(C)] bindings from schema/*.schema.
 
 The JSON schemas are the single source of truth. --check regenerates in memory and
 fails on drift; --verify additionally compiles a C offset dump with the host cc and
@@ -86,23 +86,23 @@ def c_value(v):
 
 
 def gen_c(name, d):
-    guard = f'X9NM_{name.upper()}_H'
+    guard = f'PLJ110NM_{name.upper()}_H'
     L = ['/* SPDX-License-Identifier: MIT */', f'/* Generated from schema/{name}.schema by tools/gen_schema.py. Do not edit. */',
          f'#ifndef {guard}', f'#define {guard}', '#include <stdint.h>']
     for inc in INCLUDES.get(name, []):
         L.append(f'#include "{inc}.h"')
     L += ['#ifdef __cplusplus', 'extern "C" {', '#endif', '']
-    pfx = 'X9NM' if name != 'rpc_protocol' else 'X9_RENDER'
+    pfx = 'PLJ110NM' if name != 'rpc_protocol' else 'PLJ110_RENDER'
     L.append(f'#define {pfx}_{name.upper()}_ABI_MAJOR {d["abi_major"]}u')
     L.append(f'#define {pfx}_{name.upper()}_ABI_MINOR {d["abi_minor"]}u')
     for k, v in d.get('constants', {}).items():
         L.append(f'#define {k} {c_value(v)}')
     for k, v in d.get('hardware_constants', {}).items():
-        L.append(f'#define X9NM_HW_{k} {c_value(v)}')
+        L.append(f'#define PLJ110NM_HW_{k} {c_value(v)}')
     L.append('')
     for en, e in d.get('enums', {}).items():
         items = e.get('values') or e.get('bitflags')
-        prefix = re.sub(r'(?<!^)(?=[A-Z])', '_', en).upper()
+        prefix = re.sub(r'(?<!^)(?=[A-Z])', '_', en.replace('PLJ110Nm','Plj110nm').replace('PLJ110','Plj110')).upper()
         L.append(f'/* {en}: {e["repr"]} */')
         L.append('enum {')
         for k, v in items.items():
@@ -118,18 +118,18 @@ def gen_c(name, d):
             L.append(f'    {ct} {f["name"]}{f"[{n}]" if n else ""};')
         L.append(f'}} {sn};')
         L.append('')
-    L.append('#ifndef X9NM_STATIC_ASSERT')
+    L.append('#ifndef PLJ110NM_STATIC_ASSERT')
     L.append('#if defined(__cplusplus)')
-    L.append('#define X9NM_STATIC_ASSERT static_assert')
-    L.append('#define X9NM_ALIGNOF alignof')
+    L.append('#define PLJ110NM_STATIC_ASSERT static_assert')
+    L.append('#define PLJ110NM_ALIGNOF alignof')
     L.append('#else')
-    L.append('#define X9NM_STATIC_ASSERT _Static_assert')
-    L.append('#define X9NM_ALIGNOF _Alignof')
+    L.append('#define PLJ110NM_STATIC_ASSERT _Static_assert')
+    L.append('#define PLJ110NM_ALIGNOF _Alignof')
     L.append('#endif')
     L.append('#endif')
     for sn, s in d.get('structs', {}).items():
-        L.append(f'X9NM_STATIC_ASSERT(sizeof({sn}) == {s["size"]}, "{sn} size");')
-        L.append(f'X9NM_STATIC_ASSERT(X9NM_ALIGNOF({sn}) == {s["align"]}, "{sn} align");')
+        L.append(f'PLJ110NM_STATIC_ASSERT(sizeof({sn}) == {s["size"]}, "{sn} size");')
+        L.append(f'PLJ110NM_STATIC_ASSERT(PLJ110NM_ALIGNOF({sn}) == {s["align"]}, "{sn} align");')
     L += ['', '#ifdef __cplusplus', '}', '#endif', f'#endif /* {guard} */', '']
     return '\n'.join(L)
 
@@ -146,18 +146,18 @@ def gen_rust(name, d):
     for u in uses:
         L.append(f'use crate::{u}::*;')
     L.append('')
-    pfx = 'X9NM' if name != 'rpc_protocol' else 'X9_RENDER'
+    pfx = 'PLJ110NM' if name != 'rpc_protocol' else 'PLJ110_RENDER'
     L.append(f'pub const {pfx}_{name.upper()}_ABI_MAJOR: u32 = {d["abi_major"]};')
     L.append(f'pub const {pfx}_{name.upper()}_ABI_MINOR: u32 = {d["abi_minor"]};')
     for k, v in d.get('constants', {}).items():
         L.append(f'pub const {k}: u64 = {rust_value(v)};')
     for k, v in d.get('hardware_constants', {}).items():
-        L.append(f'pub const X9NM_HW_{k}: u64 = {rust_value(v)};')
+        L.append(f'pub const PLJ110NM_HW_{k}: u64 = {rust_value(v)};')
     L.append('')
     for en, e in d.get('enums', {}).items():
         items = e.get('values') or e.get('bitflags')
         L.append(f'/// {en} ({"bitflags" if "bitflags" in e else "values"}, {e["repr"]}).')
-        L.append(f'pub mod {re.sub(r"(?<!^)(?=[A-Z])", "_", en).lower()} {{')
+        L.append(f'pub mod {re.sub(r"(?<!^)(?=[A-Z])", "_", en.replace('PLJ110Nm','Plj110nm').replace('PLJ110','Plj110')).lower()} {{')
         for k, v in items.items():
             L.append(f'    pub const {k}: {e["repr"]} = {v};')
         L.append('}')
@@ -191,12 +191,12 @@ def gen_rust(name, d):
 def outputs(docs):
     out = {}
     for n, d in docs.items():
-        out[ROOT / 'schema' / 'include' / 'x9nm' / f'{n}.h'] = gen_c(n, d)
-        out[ROOT / 'rust' / 'x9nm-schema' / 'src' / f'{n}.rs'] = gen_rust(n, d)
+        out[ROOT / 'schema' / 'include' / 'plj110nm' / f'{n}.h'] = gen_c(n, d)
+        out[ROOT / 'rust' / 'plj110nm-schema' / 'src' / f'{n}.rs'] = gen_rust(n, d)
     # The kernel builds from its own tree: it gets a generated copy of the v2 RPC records.
     k = gen_c('rpc_protocol', docs['rpc_protocol']).replace(
-        '/* Generated from', '/* Kernel copy of schema/include/x9nm/rpc_protocol.h. Generated from', 1)
-    out[ROOT.parents[1] / 'kernel' / 'src' / 'iokit' / 'Kernel' / 'arm' / 'X9RenderABIv2.h'] = k
+        '/* Generated from', '/* Kernel copy of schema/include/plj110nm/rpc_protocol.h. Generated from', 1)
+    out[ROOT.parents[1] / 'kernel' / 'src' / 'iokit' / 'Kernel' / 'arm' / 'PLJ110RenderABIv2.h'] = k
     return out
 
 
@@ -222,13 +222,13 @@ def verify_c(docs):
         c = Path(t) / 'dump.c'
         c.write_text('\n'.join(src))
         exe = Path(t) / 'dump'
-        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'schema/include/x9nm'), str(c), '-o', str(exe)], check=True)
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-I', str(ROOT / 'schema/include/plj110nm'), str(c), '-o', str(exe)], check=True)
         got = {tuple(l.split('|')) for l in subprocess.run([str(exe)], check=True, capture_output=True, text=True).stdout.split()}
     return {(a, b, int(c)) for a, b, c in got}
 
 
 def verify_rust():
-    r = subprocess.run(['cargo', 'test', '-q', '-p', 'x9nm-schema', '--', '--nocapture', 'layout_dump'], cwd=ROOT / 'rust', check=True, capture_output=True, text=True)
+    r = subprocess.run(['cargo', 'test', '-q', '-p', 'plj110nm-schema', '--', '--nocapture', 'layout_dump'], cwd=ROOT / 'rust', check=True, capture_output=True, text=True)
     rows = set()
     for l in r.stdout.splitlines():
         if l.startswith('LAYOUT|'):

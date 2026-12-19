@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/X9Calls.inc'
+SOURCE = ROOT / 'x9/kernel/src/iokit/Kernel/arm/PLJ110Calls.inc'
 
 
 class CallObservationLabels(unittest.TestCase):
@@ -17,12 +17,12 @@ class CallObservationLabels(unittest.TestCase):
 
     def test_observation_remains_scoped_to_owned_reducer(self):
         source = SOURCE.read_text()
-        start = source.index('static void x9c_mt_observe(')
+        start = source.index('static void plj110c_mt_observe(')
         end = source.index('/* CallTechnology provenance', start)
         observer = source[start:end]
         self.assertIn('if(!in.pending&&!in.seen)return;', observer)
         self.assertIn('in.sim+1,in.native_id,s', observer)
-        self.assertNotIn('x9c_dial_submit(', observer)
+        self.assertNotIn('plj110c_dial_submit(', observer)
 
 
 if __name__ == '__main__':

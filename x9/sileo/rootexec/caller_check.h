@@ -1,4 +1,4 @@
-/* Caller verification shared by x9-rootexec and SileoRootWrapper.
+/* Caller verification shared by plj110-rootexec and SileoRootWrapper.
  *
  * The caller is the parent process. It is authorized iff its executable
  * path matches a table entry AND the file's SHA256 matches the pinned
@@ -7,8 +7,8 @@
  * accepts with its repair-style verifier). An entry with a NULL hash is
  * an unpinned placeholder and NEVER authorizes (fail closed).
  */
-#ifndef X9_CALLER_CHECK_H
-#define X9_CALLER_CHECK_H
+#ifndef PLJ110_CALLER_CHECK_H
+#define PLJ110_CALLER_CHECK_H
 
 #include <stdio.h>
 #include <string.h>
@@ -23,9 +23,9 @@ int proc_pidpath(int pid, void *buffer, unsigned int buffersize);
 typedef struct {
     const char *path;
     const char *sha256_hex; /* NULL = unpinned, never authorizes */
-} x9_caller_entry;
+} plj110_caller_entry;
 
-static int x9_file_sha256_hex(const char *path, char out[65]) {
+static int plj110_file_sha256_hex(const char *path, char out[65]) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
     CC_SHA256_CTX ctx;
@@ -45,7 +45,7 @@ static int x9_file_sha256_hex(const char *path, char out[65]) {
     return 0;
 }
 
-static int x9_caller_authorized(const x9_caller_entry *table, unsigned count,
+static int plj110_caller_authorized(const plj110_caller_entry *table, unsigned count,
                                 char *caller_path_out, unsigned caller_path_size) {
     char path[PROC_PIDPATHINFO_MAXSIZE];
     if (proc_pidpath(getppid(), path, sizeof path) <= 0) return 0;
@@ -54,7 +54,7 @@ static int x9_caller_authorized(const x9_caller_entry *table, unsigned count,
         if (strcmp(path, table[i].path)) continue;
         if (!table[i].sha256_hex) return 0;
         char digest[65];
-        if (x9_file_sha256_hex(path, digest)) return 0;
+        if (plj110_file_sha256_hex(path, digest)) return 0;
         return strcmp(digest, table[i].sha256_hex) == 0;
     }
     return 0;

@@ -20,11 +20,11 @@ def main():
     ap.add_argument('--out', type=Path, default=ROOT / '.local/x9/carrier/cbn.pack')
     ap.add_argument('--metadata', type=Path, required=True)
     a = ap.parse_args()
-    inc = ROOT / 'x9/kernel/generated/x9_carrier_cbn.inc'
+    inc = ROOT / 'x9/kernel/generated/plj110_carrier_cbn.inc'
     if a.src is None:
         if a.expected_sha1:
             sys.exit('carrier_cbn: expected Digest supplied without an IPCC')
-        text = '/* Generated: no CBN IPCC selected. */\n#define X9_CBN_PRESENT 0\n'
+        text = '/* Generated: no CBN IPCC selected. */\n#define PLJ110_CBN_PRESENT 0\n'
         metadata = {'present': False}
     else:
         blob = a.src.read_bytes()
@@ -51,7 +51,7 @@ def main():
                     or carrier.get('SupportedSIMs') != ['46015']):
                 sys.exit('carrier_cbn: source identity/version/SIM selector differs from the qualified package')
         # Preserve the original IPCC too. Extracted DER/plists/signatures remain byte-identical.
-        entries.insert(0, ('/private/var/x9/carrier/CBN_cn-54.1.0.ipcc', blob))
+        entries.insert(0, ('/private/var/plj110/carrier/CBN_cn-54.1.0.ipcc', blob))
         packed = bytearray()
         rows = []
         for path, data in entries:
@@ -69,13 +69,13 @@ def main():
         sha = hashlib.sha256(packed).hexdigest()
         text = ('/* Generated private Apple carrier input; never commit. */\n'
                 f'/* sha256 {sha}: invalidate ccache when input changes. */\n'
-                '#define X9_CBN_PRESENT 1\n'
-                f'#define X9_CBN_PACK_BYTES {len(packed)}u\n'
-                'struct x9_cbn_file { const char *path; uint32_t offset, bytes; uint8_t sha[32]; };\n'
-                'static const struct x9_cbn_file x9_cbn_files[] = {\n' + '\n'.join(rows) + '\n};\n'
-                '__asm__(".section __TEXT,__const\\n.p2align 4\\n.globl _x9_cbn_pack\\n_x9_cbn_pack:\\n.incbin '
-                '\\"' + str(a.out) + '\\"\\n.globl _x9_cbn_pack_end\\n_x9_cbn_pack_end:\\n.text\\n");\n'
-                'extern const uint8_t x9_cbn_pack[], x9_cbn_pack_end[];\n')
+                '#define PLJ110_CBN_PRESENT 1\n'
+                f'#define PLJ110_CBN_PACK_BYTES {len(packed)}u\n'
+                'struct plj110_cbn_file { const char *path; uint32_t offset, bytes; uint8_t sha[32]; };\n'
+                'static const struct plj110_cbn_file plj110_cbn_files[] = {\n' + '\n'.join(rows) + '\n};\n'
+                '__asm__(".section __TEXT,__const\\n.p2align 4\\n.globl _plj110_cbn_pack\\n_plj110_cbn_pack:\\n.incbin '
+                '\\"' + str(a.out) + '\\"\\n.globl _plj110_cbn_pack_end\\n_plj110_cbn_pack_end:\\n.text\\n");\n'
+                'extern const uint8_t plj110_cbn_pack[], plj110_cbn_pack_end[];\n')
         metadata = {'present': True, 'bundle': 'CBN_cn', 'version': '54.1.0', 'mccmnc': '46015',
                     'ipcc_sha1': digest, 'ipcc_bytes': len(blob), 'installed_files': len(entries),
                     'pack_bytes': len(packed), 'pack_sha256': sha, 'modified_apple_files': False}

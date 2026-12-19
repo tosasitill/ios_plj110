@@ -21,9 +21,9 @@
 }
 @end
 
-static X9MICompletion pending;
+static PLJ110MICompletion pending;
 static BOOL unavailable;
-@interface MockInstallerClient : NSObject <X9MIClient>
+@interface MockInstallerClient : NSObject <PLJ110MIClient>
 @end
 @implementation MockInstallerClient
 + (instancetype)installerWithProgressBlock:(id)progress {
@@ -31,7 +31,7 @@ static BOOL unavailable;
     return unavailable ? nil : [self new];
 }
 - (void)installURL:(NSURL *)url identity:(id)identity targetingDomain:(NSUInteger)domain
-       withOptions:(id)options returningResultInfo:(BOOL)info completion:(X9MICompletion)completion {
+       withOptions:(id)options returningResultInfo:(BOOL)info completion:(PLJ110MICompletion)completion {
     assert(url.isFileURL && domain==1 && !info);
     assert([identity isKindOfClass:MockAppIdentity.class] && [options isKindOfClass:MockInstallOptions.class]);
     pending = [completion copy];
@@ -43,11 +43,11 @@ int main(void) {
         NSURL *url = [NSURL fileURLWithPath:@"/mock/demo.ipa"];
         NSError *inner = [NSError errorWithDomain:@"test" code:42 userInfo:nil];
         NSError *error = [NSError errorWithDomain:@"mock" code:7 userInfo:@{NSUnderlyingErrorKey:inner}];
-        assert([X9InstallMessage(NO, error) containsString:@"test 42"]);
+        assert([PLJ110InstallMessage(NO, error) containsString:@"test 42"]);
         for (int i=0; i<4; ++i) {
             __block unsigned replies = 0;
             unavailable = i==3;
-            X9SystemInstall(url, @"org.example.demo", ^(BOOL ok, NSError *err) {
+            PLJ110SystemInstall(url, @"org.example.demo", ^(BOOL ok, NSError *err) {
                 ++replies;
                 assert(ok == (i==0));
                 if (i==1) assert(err==error);
