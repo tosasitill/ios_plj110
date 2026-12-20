@@ -132,8 +132,9 @@ static int plj110_file_arg_ok(const char *verb, const char *arg) {
     if (!strcmp(verb, "chmod")) {           /* octal mode, e.g. 0755 */
         const char *c = arg;
         if (!*c) return 0;
-        while (*c) { if (*c < '0' || *c > '7') return 0; c++; }
-        return strlen(arg) <= 5;
+        unsigned mode = 0;
+        while (*c) { if (*c < '0' || *c > '7') return 0; mode = mode * 8 + (unsigned)(*c - '0'); c++; }
+        return strlen(arg) <= 5 && !(mode & 07000); /* no setuid/setgid/sticky */
     }
     if (!strcmp(verb, "chown"))
         return !strcmp(arg, "root:wheel") || !strcmp(arg, "mobile:mobile") ||

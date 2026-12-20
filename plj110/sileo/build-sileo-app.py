@@ -373,7 +373,7 @@ class Builder:
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
              app / "giveMeRoot"], env=self.env)
         (app / "Sileo").chmod(0o755)
-        (app / "giveMeRoot").chmod(0o4755)
+        (app / "giveMeRoot").chmod(0o755)
 
     def manifest(self, app):
         files = {}

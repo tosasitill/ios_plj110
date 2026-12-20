@@ -25,6 +25,10 @@ def main():
                     help='build.py output dir (contains bootstrap/ + manifest.json)')
     ap.add_argument('--version', required=True)
     ap.add_argument('--out', type=Path, required=True)
+    ap.add_argument('--sileo-app', type=Path, default=None,
+                    help='built Sileo.app dir -> rootfs/Applications/Sileo.app')
+    ap.add_argument('--rootexec', type=Path, default=None,
+                    help='plj110-rootexec binary -> payload usr/bin (4755)')
     a = ap.parse_args()
     out = a.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -35,6 +39,16 @@ def main():
     (payload_dir / 'VERSION').write_text(a.version + '\n')
     prep_src = Path(__file__).resolve().parent / 'prep.sh'
     shutil.copy2(prep_src, rootfs / 'private/var/plj110/storm/prep.sh')
+    if a.sileo_app:
+        app_dst = rootfs / 'Applications/Sileo.app'
+        shutil.copytree(a.sileo_app.resolve(), app_dst, symlinks=True)
+        (app_dst / 'Sileo').chmod(0o755)
+        (app_dst / 'giveMeRoot').chmod(0o755)
+    if a.rootexec:
+        rx = payload_dir / 'usr/bin/plj110-rootexec'
+        rx.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(a.rootexec.resolve(), rx)
+        rx.chmod(0o4755)
     link = rootfs / 'private/var/storm'
     os.symlink('/' + TARGET_DIR.as_posix(), link)
     files = {}
@@ -46,7 +60,7 @@ def main():
             data = path.read_bytes()
             files[rel] = {'size': len(data),
                           'sha256': hashlib.sha256(data).hexdigest(),
-                          'mode': oct(path.stat().st_mode & 0o777)}
+                          'mode': oct(path.stat().st_mode & 0o7777)}
     manifest = {'format': 'plj110-storm-payload-1', 'version': a.version,
                 'public_prefix': '/var/storm', 'files': files}
     (out / 'payload-manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

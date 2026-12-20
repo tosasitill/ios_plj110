@@ -62,14 +62,14 @@ def main():
     files = {}
     for name, mode in (('giveMeRoot', '0755'), ('plj110-rootexec', '4755')):
         data = (out / name).read_bytes()
-        files[('/var/storm/Applications/Sileo.app/' + name) if name == 'giveMeRoot' else ('/usr/bin/' + name)] = {
+        files[('/Applications/Sileo.app/' + name) if name == 'giveMeRoot' else ('/var/storm/usr/bin/' + name)] = {
             'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(),
             'mode': mode}
     manifest = {'target': TARGET, 'files': files,
                 'notes': ['plj110-rootexec must be installed mode 4755 root:wheel; '
                           'whether the setuid bit is effective on the root '
                           'volume is on-device discriminator 3 (README).',
-                          'Sileo app caller is unpinned until the Sileo '
+                          'Sileo caller pinned in callers.json; rebuild rootexec after every Sileo rebuild. Was: unpinned until the Sileo '
                           'packaging step pins its SHA256.']}
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     print('rootexec manifest:', json.dumps(files, indent=1)[:200])

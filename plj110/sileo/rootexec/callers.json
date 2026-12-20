@@ -2,8 +2,8 @@
   "comment": "Pinned callers for plj110-rootexec: the Sileo app binary only. sha256 null = unpinned placeholder: never authorizes until the Sileo packaging step fills in the real hash of the built Sileo binary (and re-pins the as-installed path if it differs).",
   "rootexec_callers": [
     {
-      "path": "/var/storm/Applications/Sileo.app/Sileo",
-      "sha256": null
+      "path": "/Applications/Sileo.app/Sileo",
+      "sha256": "d1819d501d55f0a594a371626c3a5ae525989d6b24aa5b7a6d675f5d67e9a054"
     }
   ]
 }
