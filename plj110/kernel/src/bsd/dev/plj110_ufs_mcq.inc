@@ -16,7 +16,8 @@
  * Sequence follows ufshcd_device_init (first init): MCQ_MODE_SELECT,
  * ufs_mtk_config_mcq (MMIO_OPT_CTRL_0: clear MULTI|CMB, set AH8|MULTI),
  * enable CQ event interrupt, make_queues_operational, config_mac.
- * Default on; plj110_ufs_mcq=0 keeps the legacy single-slot transport.
+ * Default off after r2194 (two of three boots reset silently within 12 s
+ * of MCQ going live); plj110_ufs_mcq=1 opts in.
  * Included from plj110_ufs_high.inc (end of plj110_ufs_ext.c). */
 #include <kern/cpu_number.h>
 #include <kern/sched_prim.h>
@@ -575,7 +576,7 @@ static int mcq_fast_selftest(void)
 }
 void plj110_ufs_mcq_start(void)
 {
- if(plj110_arg("plj110_ufs_mcq",1)!=1){printf("PLJ110 UFS MCQ: off (plj110_ufs_mcq=0); legacy single slot\n");return;}
+ if(plj110_arg("plj110_ufs_mcq",0)!=1){printf("PLJ110 UFS MCQ: off (default; plj110_ufs_mcq=1 opts in); legacy single slot\n");return;}
  int stage=0,error=0;unsigned depth=0;uint32_t ver=0;
  lck_mtx_lock(&plj110ufs_lock);
  stage=1;
