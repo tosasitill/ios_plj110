@@ -134,7 +134,10 @@ static int write_range(struct plj110u_host *h,unsigned lun,uint64_t lba,uint32_t
 #endif
 /* Private CDB allowlist; extent writes are kernel-only and range-gated again
  * immediately before handing the command to DMA. */
-static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],unsigned cdb_len,uint32_t bytes)
+/* direct_dst != NULL requests read-only direct DMA into the caller's buffer;
+ * ineligible requests return PLJ110U_DIRECT_FALLBACK before anything is
+ * submitted, so the caller can retry through bounce. Writes never direct. */
+static int command_io(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],unsigned cdb_len,uint32_t bytes,void *direct_dst)
 {
  if(!h||!h->attached||h->poisoned||lun>=3||!h->data_limit||h->data_limit>PLJ110U_DATA_SIZE||bytes>h->data_limit)return PLJ110U_ARGUMENT;
  if(platform_ok(h))return PLJ110U_NOT_READY;
@@ -149,13 +152,31 @@ static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],uns
 #endif
  if(!extra&&!((cdb[0]==0&&cdb_len==6)||(cdb[0]==3&&cdb_len==6)||(cdb[0]==0x12&&cdb_len==6)||(cdb[0]==0x9e&&cdb[1]==0x10&&cdb_len==16)||
       (cdb[0]==0x28&&cdb_len==10)||(cdb[0]==0x88&&cdb_len==16)))return PLJ110U_UNSUPPORTED;
+ int reading=(cdb[0]==0x28&&cdb_len==10)||(cdb[0]==0x88&&cdb_len==16);
+ unsigned direct_count=0;
+ if(direct_dst) {
+  if(writing||!reading||!bytes||(bytes&63)||((uintptr_t)direct_dst&63)||
+     !h->direct_enabled||!h->io.direct_segments||!h->io.direct_sync)return PLJ110U_DIRECT_FALLBACK;
+  if(h->io.direct_segments(h->io.context,direct_dst,bytes,h->direct_segs,PLJ110U_PRD_MAX,&direct_count)||
+     !direct_count||direct_count>PLJ110U_PRD_MAX)return PLJ110U_DIRECT_FALLBACK;
+  uint64_t sum=0;
+  for(unsigned i=0;i<direct_count;i++) {
+   struct plj110u_segment *seg=&h->direct_segs[i];
+   if(!seg->bytes||seg->bytes>PLJ110U_PRD_SIZE||(seg->bytes&63)||(seg->pa&63)||
+      seg->pa>UINT64_MAX-seg->bytes||
+      (!(h->saved.cap&(1U<<24))&&seg->pa+seg->bytes-1>UINT32_MAX))return PLJ110U_DIRECT_FALLBACK;
+   sum+=seg->bytes;
+  }
+  if(sum!=bytes)return PLJ110U_DIRECT_FALLBACK;
+ }
  uint64_t command_start=h->io.now_us(h->io.context);
  h->last_ocs=15;h->last_is=0;clear(h->last_response,sizeof(h->last_response));
  h->failure_phase=0;h->sense_valid=0;h->sense_from_upiu=0;
  h->sense_key=0;h->sense_asc=0;h->sense_ascq=0;
  if(rd(h,0x58)||rd(h,0x78))return PLJ110U_BUSY;
- uint8_t *tr=h->dma,*cmd=h->dma+0x1000,*response=h->dma+0x1200,*prdt=h->dma+0x1400;
- clear(tr,32);clear(cmd,0x400+16*PLJ110U_PRD_COUNT);
+ uint8_t *tr=h->dma,*cmd=h->dma+0x1000,*response=h->dma+0x1200,*prdt=h->dma+PLJ110U_PRDT_OFFSET;
+ unsigned prds=direct_dst?direct_count:(bytes+PLJ110U_PRD_SIZE-1)/PLJ110U_PRD_SIZE;
+ clear(tr,32);clear(cmd,0x400+16*prds);
  /* Full block READs must return every byte (residual/underflow rejected
   * below), so pre-zeroing their buffer only consumes CPU/DDR bandwidth.
   * Keep zero initialization for management, inquiry and short sense data. */
@@ -166,17 +187,32 @@ static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],uns
  put32(tr,(1U<<28)|(bytes?((writing?1U:2U)<<25):0)|(1U<<24));put32(tr+8,15);
  uint64_t ucd=h->dma_pa+0x1000,data=h->dma_pa+PLJ110U_DATA_OFFSET;
  put32(tr+16,(uint32_t)ucd);put32(tr+20,(uint32_t)(ucd>>32));
- unsigned prds=(bytes+PLJ110U_PRD_SIZE-1)/PLJ110U_PRD_SIZE;
  put32(tr+24,(128U<<16)|128U);put32(tr+28,(256U<<16)|prds);
- for(unsigned i=0,remaining=bytes;i<prds;i++) {
+ if(direct_dst) {
+  for(unsigned i=0;i<prds;i++) {
+   put32(prdt+i*16,(uint32_t)h->direct_segs[i].pa);
+   put32(prdt+i*16+4,(uint32_t)(h->direct_segs[i].pa>>32));
+   put32(prdt+i*16+12,h->direct_segs[i].bytes-1);
+  }
+ }else for(unsigned i=0,remaining=bytes;i<prds;i++) {
   unsigned take=remaining>PLJ110U_PRD_SIZE?PLJ110U_PRD_SIZE:remaining;
   put32(prdt+i*16,(uint32_t)data);put32(prdt+i*16+4,(uint32_t)(data>>32));
   put32(prdt+i*16+12,take-1);data+=take;remaining-=take;
  }
  /* Only these CPU-written ranges are handed to this command. */
  h->io.sync(h->io.context,0,32,0);
- h->io.sync(h->io.context,0x1000,0x400+16*PLJ110U_PRD_COUNT,0);
- if(bytes)h->io.sync(h->io.context,PLJ110U_DATA_OFFSET,bytes,0);
+ h->io.sync(h->io.context,0x1000,0x400+16*prds,0);
+ if(direct_dst) {
+  for(unsigned i=0;i<prds;i++)
+   h->io.direct_sync(h->io.context,h->direct_segs[i].pa,h->direct_segs[i].bytes,0);
+ }else if(bytes&&(writing||!reading)) {
+  /* Bounce pre-clean only where the CPU dirtied the window: writes (copied
+   * in) and management/inquiry/sense (zeroed above). A block READ's bounce
+   * window is never dirty at entry -- the previous command's post flush
+   * (clean+invalidate) or write pre-clean left it clean, and reads do not
+   * store into it -- so cleaning it again before DMA is a wasted pass. */
+  h->io.sync(h->io.context,PLJ110U_DATA_OFFSET,bytes,0);
+ }
  uint64_t device_start=h->io.now_us(h->io.context);
  wr(h,0x58,1);
  if(wait_completion(h,PLJ110U_COMMAND_TIMEOUT_US)) {
@@ -190,7 +226,10 @@ static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],uns
  /* Reclaim OCS, response and the actual transfer; unused DMA tail stays idle. */
  h->io.sync(h->io.context,0,32,1);
  h->io.sync(h->io.context,0x1200,0x200,1);
- if(bytes&&!writing)h->io.sync(h->io.context,PLJ110U_DATA_OFFSET,bytes,1);
+ if(direct_dst) {
+  for(unsigned i=0;i<prds;i++)
+   h->io.direct_sync(h->io.context,h->direct_segs[i].pa,h->direct_segs[i].bytes,1);
+ }else if(bytes&&!writing)h->io.sync(h->io.context,PLJ110U_DATA_OFFSET,bytes,1);
  h->last_is=rd(h,0x20);h->last_ocs=le32(tr+8)&255;copy(h->last_response,response,sizeof(h->last_response));
  /* Acknowledge only UTR completion generated by this request, not other errors. */
  if(h->last_is&1)wr(h,0x20,1);
@@ -227,8 +266,12 @@ static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],uns
  h->io_total_us+=h->io.now_us(h->io.context)-command_start;
  if(device_us>h->io_max_device_us)h->io_max_device_us=device_us;
  if(writing)h->io_write_bytes+=bytes;else h->io_read_bytes+=bytes;
+ if(direct_dst){h->io_direct_commands++;h->io_direct_bytes+=bytes;}
+ else if(reading)h->io_bounce_read_commands++;
  return 0;
 }
+static int command(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],unsigned cdb_len,uint32_t bytes)
+{return command_io(h,lun,cdb,cdb_len,bytes,NULL);}
 /* Only NOP and fDeviceInit SET/READ_FLAG are supported: no arbitrary query,
  * descriptor write, persistent configuration, crypto keyslot or media WRITE. */
 static int management(struct plj110u_host *h,unsigned opcode,unsigned *flag)
@@ -330,8 +373,18 @@ int plj110u_read(struct plj110u_host *h,unsigned lun,uint64_t lba,uint32_t count
  if(lba<=UINT32_MAX && count<=UINT16_MAX && count-1<=UINT32_MAX-lba) {
   cdb[0]=0x28;big32(cdb+2,(uint32_t)lba);cdb[7]=(uint8_t)(count>>8);cdb[8]=(uint8_t)count;length=10;
  } else {cdb[0]=0x88;big64(cdb+2,lba);big32(cdb+10,count);length=16;}
- uint32_t bytes=count*h->block_size[lun];int e=command(h,lun,cdb,length,bytes);
- if(!e && out!=h->dma+PLJ110U_DATA_OFFSET)copy(out,h->dma+PLJ110U_DATA_OFFSET,bytes);
+ uint32_t bytes=count*h->block_size[lun];
+ /* Direct DMA when the destination is a caller buffer outside the DMA
+  * aperture; any ineligibility falls back to bounce+copy unchanged. */
+ int e=PLJ110U_DIRECT_FALLBACK;
+ if(h->direct_enabled&&((uint8_t *)out<h->dma||(uint8_t *)out>=h->dma+PLJ110U_DMA_SIZE)) {
+  e=command_io(h,lun,cdb,length,bytes,out);
+  if(e==PLJ110U_DIRECT_FALLBACK)h->io_direct_fallbacks++;
+ }
+ if(e==PLJ110U_DIRECT_FALLBACK) {
+  e=command(h,lun,cdb,length,bytes);
+  if(!e && out!=h->dma+PLJ110U_DATA_OFFSET)copy(out,h->dma+PLJ110U_DATA_OFFSET,bytes);
+ }
  return e;
 }
 

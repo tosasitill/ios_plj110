@@ -91,6 +91,45 @@ static void sync_dma(void *ctx,unsigned off,size_t bytes,int cpu)
  else clean_dcache64(xu.dma_pa+off,(unsigned)bytes,TRUE);
  __asm__ volatile("dsb sy":::"memory");
 }
+/* Direct-read segments: translate the caller's kernel buffer page by page,
+ * merging physically contiguous runs and capping each PRD at 256 KiB. Any
+ * page the kernel pmap cannot resolve (non-kernel VA) falls back to bounce;
+ * the buffer stays mapped by the caller (buf_map / media descriptor) for the
+ * whole synchronous command under the transport mutex. */
+static int direct_segments(void *ctx,const void *dst,uint32_t bytes,struct plj110u_segment *segs,unsigned max,unsigned *count)
+{
+ (void)ctx;*count=0;
+ uintptr_t va=(uintptr_t)dst;uint32_t remaining=bytes;
+ while(remaining) {
+  unsigned page_off=(unsigned)(va&(PAGE_SIZE-1));
+  uint32_t take=remaining<PAGE_SIZE-page_off?remaining:(uint32_t)(PAGE_SIZE-page_off);
+  ppnum_t ppn=pmap_find_phys(kernel_pmap,(addr64_t)(va&~(uintptr_t)(PAGE_SIZE-1)));
+  if(!ppn)return -1;
+  uint64_t pa=ptoa_64(ppn)+page_off;uint32_t piece=take;
+  while(piece) {
+   if(*count&&segs[*count-1].pa+segs[*count-1].bytes==pa&&segs[*count-1].bytes<PLJ110U_PRD_SIZE) {
+    uint32_t room=PLJ110U_PRD_SIZE-segs[*count-1].bytes;
+    uint32_t add=piece<room?piece:room;
+    segs[*count-1].bytes+=add;pa+=add;piece-=add;
+   }else {
+    if(*count>=max)return -1;
+    uint32_t add=piece<PLJ110U_PRD_SIZE?piece:PLJ110U_PRD_SIZE;
+    segs[*count].pa=pa;segs[*count].bytes=add;(*count)++;pa+=add;piece-=add;
+   }
+  }
+  va+=take;remaining-=take;
+ }
+ return *count?0:-1;
+}
+static void direct_sync(void *ctx,uint64_t pa,size_t bytes,int cpu)
+{
+ (void)ctx;(void)cpu;
+ /* Both directions flush (clean+invalidate): before DMA it drops dirty lines
+  * whose writeback would clobber device data; after DMA it drops any line
+  * refilled while the device owned the buffer. No memcpy remains. */
+ flush_dcache64(pa,(unsigned)bytes,TRUE);
+ __asm__ volatile("dsb sy":::"memory");
+}
 static int prop(DTEntry node,const char *key,void *out,unsigned length)
 {
  const void *p=NULL;unsigned n=0;
@@ -128,6 +167,7 @@ static void strategy(buf_t bp)
   bool ready,classes;
   uint64_t read_bytes,read_calls,read_us,write_bytes,write_calls,write_us;
   uint64_t commands,rd,wr,device_us,command_us,max_us,lock_us,polls,range_steps;
+  uint64_t direct_cmds,direct_bytes,bounce_read_cmds,direct_fallbacks;
   uint64_t class_bytes[4][2];
  } report={0};
  unsigned failed_ocs=0,failed_phase=0;
@@ -157,7 +197,9 @@ static void strategy(buf_t bp)
  else if(!result){xu.write_us+=now_us(NULL)-started;xu.write_calls++;xu.write_bytes+=count;
   if(xu.write_trace_count<32 && xu.write_bytes>=((uint64_t)xu.write_trace_count+1)*(64ULL<<20)){xu.write_trace_count++;trace_write=true;traced_bytes=xu.write_bytes;}
  }
- /* One report after 4MiB, then no more than once per 64MiB. No per-read log. */
+ /* P0 decomposition capture: one report after 4MiB, then once per 16MiB of
+  * reads (was 64MiB; console dropped the lines before they were ever seen).
+  * No per-read log. */
  if(xu.read_bytes>=xu.report_at) {
   report.ready=true;
   report.read_bytes=xu.read_bytes;report.read_calls=xu.read_calls;report.read_us=xu.read_us;
@@ -166,7 +208,9 @@ static void strategy(buf_t bp)
   report.device_us=xu.host.io_device_us;report.command_us=xu.host.io_total_us;
   report.max_us=xu.host.io_max_device_us;report.lock_us=xu.lock_wait_us;
   report.polls=xu.host.io_poll_count;report.range_steps=xu.host.io_write_range_steps;
-  xu.report_at=xu.read_bytes+(64ULL<<20);
+  report.direct_cmds=xu.host.io_direct_commands;report.direct_bytes=xu.host.io_direct_bytes;
+  report.bounce_read_cmds=xu.host.io_bounce_read_commands;report.direct_fallbacks=xu.host.io_direct_fallbacks;
+  xu.report_at=xu.read_bytes+(16ULL<<20);
   uint64_t report_us=now_us(NULL);
   if(report_us-xu.class_report_us>=10000000) {
    xu.class_report_us=report_us;report.classes=true;
@@ -184,11 +228,13 @@ static void strategy(buf_t bp)
   printf("PLJ110 UFS IO: bytes=%llu calls=%llu io_us=%llu KiB/s=%llu (includes DMA/CPU, excludes console)\n",
     report.read_bytes,report.read_calls,report.read_us,
     report.read_us?report.read_bytes*1000000/report.read_us/1024:0);
-  printf("PLJ110 UFS detail: cmds=%llu rd=%llu wr=%llu device_us=%llu command_us=%llu max_device_us=%llu lock_us=%llu\n",
-    report.commands,report.rd,report.wr,report.device_us,report.command_us,report.max_us,report.lock_us);
-  printf("PLJ110 UFS CPU: polls=%llu write_range_steps=%llu write_calls=%llu write_bytes=%llu write_us=%llu avg_cmd_bytes=%llu\n",
+  printf("PLJ110 UFS detail: cmds=%llu rd=%llu wr=%llu device_us=%llu command_us=%llu cpu_us=%llu max_device_us=%llu lock_us=%llu\n",
+    report.commands,report.rd,report.wr,report.device_us,report.command_us,
+    report.command_us>report.device_us?report.command_us-report.device_us:0,report.max_us,report.lock_us);
+  printf("PLJ110 UFS CPU: polls=%llu write_range_steps=%llu write_calls=%llu write_bytes=%llu write_us=%llu avg_cmd_bytes=%llu direct_cmds=%llu direct_bytes=%llu bounce_read_cmds=%llu direct_fallbacks=%llu\n",
     report.polls,report.range_steps,report.write_calls,report.write_bytes,report.write_us,
-    report.commands?(report.rd+report.wr)/report.commands:0);
+    report.commands?(report.rd+report.wr)/report.commands:0,
+    report.direct_cmds,report.direct_bytes,report.bounce_read_cmds,report.direct_fallbacks);
   if(report.classes)printf("PLJ110 IO CLASS bytes: swap=%llu/%llu page=%llu/%llu vnode=%llu/%llu unknown=%llu/%llu (read/write, root only)\n",
     report.class_bytes[0][0],report.class_bytes[0][1],report.class_bytes[1][0],report.class_bytes[1][1],
     report.class_bytes[2][0],report.class_bytes[2][1],report.class_bytes[3][0],report.class_bytes[3][1]);
@@ -402,7 +448,9 @@ static int initialize(void)
  xu.dma_pa=ptoa_64(first);
  for(unsigned off=0;off<PLJ110U_DMA_SIZE;off+=PAGE_SIZE)
   if(ptoa_64(pmap_find_phys(kernel_pmap,(addr64_t)(xu.dma+off)))!=xu.dma_pa+off)return ENOMEM;
- struct plj110u_io io={NULL,read32,write32,sync_dma,now_us,delay_us,high_platform_check};
+ struct plj110u_io io={.context=NULL,.read32=read32,.write32=write32,.sync=sync_dma,
+  .now_us=now_us,.delay_us=delay_us,.direct_segments=direct_segments,.direct_sync=direct_sync,
+  .platform_check=high_platform_check};
  int result=plj110u_open(&xu.host,&io,(void *)xu.dma,xu.dma_pa,1);
  if(result){printf("PLJ110 UFS: native attach failed %d\n",result);return ENXIO;}
  /* Full 2 MiB bounce window (8 PRDs) by default; plj110_ufs_xfer_kb=1024
@@ -410,8 +458,13 @@ static int initialize(void)
  int xfer_kb=plj110_arg("plj110_ufs_xfer_kb",PLJ110U_DEFAULT_DATA_SIZE/1024);
  if(xfer_kb<64||xfer_kb>2048||(xfer_kb&(xfer_kb-1)))return EINVAL;
  xu.host.data_limit=(uint32_t)xfer_kb*1024;
- printf("PLJ110 UFS transport: max_xfer=%u KiB PRD_max=%u KiB slots=1 short_poll=2us bounce retained on timeout\n",
-    xu.host.data_limit/1024,PLJ110U_PRD_SIZE/1024);
+ /* P1 read-only direct DMA default-on; plj110_ufs_direct=0 rolls back to
+  * bounce+memcpy for every read. Writes always bounce. Armed only after
+  * initialize completes (below), so GPT/header verification reads stay on
+  * the proven bounce path and first direct reads are strategy/media. */
+ int direct_wanted=plj110_arg("plj110_ufs_direct",1)!=0;
+ printf("PLJ110 UFS transport: max_xfer=%u KiB PRD_max=%u KiB slots=1 short_poll=2us bounce retained on timeout direct_read=%s\n",
+    xu.host.data_limit/1024,PLJ110U_PRD_SIZE/1024,direct_wanted?"on":"off (plj110_ufs_direct=0)");
  int require_hs=0;
  if((require_hs=plj110_arg("plj110_ufs_hs",1))==1){
   struct plj110u_hs_state hs={0};uint32_t pa[6]={0};
@@ -446,7 +499,8 @@ static int initialize(void)
  int write_error=enable_writes();if(write_error){printf("PLJ110 UFS: write contract rejected errno=%d\n",write_error);return write_error;}
  xu.sector=512;xu.bmajor=bdevsw_add(-1,&bdev);if(xu.bmajor<0)return ENXIO;
  xu.cmajor=cdevsw_add_with_bdev(-1,&cdev,xu.bmajor);if(xu.cmajor<0)return ENXIO;
- xu.device=makedev(xu.bmajor,0);xu.report_at=4ULL<<20;xu.ready=true;
+ xu.device=makedev(xu.bmajor,0);xu.report_at=4ULL<<20;
+ xu.host.direct_enabled=direct_wanted!=0;xu.ready=true;
  int log_error=log_prepare();if(log_error){printf("PLJ110 disk log contract rejected errno=%d\n",log_error);xu.ready=false;return log_error;}
  devfs_make_node(xu.device,DEVFS_BLOCK,UID_ROOT,GID_OPERATOR,xu.writable?0640:0440,"ufsroot0");
  devfs_make_node(makedev(xu.cmajor,0),DEVFS_CHAR,UID_ROOT,GID_OPERATOR,xu.writable?0640:0440,"rufsroot0");

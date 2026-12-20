@@ -121,8 +121,16 @@ int plj110u_image_read_mapped(struct plj110u_host *h,unsigned lun,const struct p
   uint32_t skip=(uint32_t)(offset%4096);uint64_t available=(item->count-delta)*4096-skip;
   size_t take=length;if(take>h->data_limit-skip)take=h->data_limit-skip;if(take>available)take=(size_t)available;
   uint32_t count=(uint32_t)((skip+take+4095)/4096);
-  e=plj110u_read(h,lun,partition->first+item->part+delta,count,h->dma+PLJ110U_DATA_OFFSET);if(e)return e;
-  copy(dst,h->dma+PLJ110U_DATA_OFFSET+skip,take);dst+=take;offset+=take;length-=take;
+  if(!skip&&take==(size_t)count*4096) {
+   /* Whole blocks into the caller's buffer: plj110u_read direct-DMAs when
+    * eligible (no bounce memcpy), else bounce+copy. Partial/unaligned
+    * chunks keep the bounce path so DMA never overwrites past take. */
+   e=plj110u_read(h,lun,partition->first+item->part+delta,count,dst);if(e)return e;
+  }else {
+   e=plj110u_read(h,lun,partition->first+item->part+delta,count,h->dma+PLJ110U_DATA_OFFSET);if(e)return e;
+   copy(dst,h->dma+PLJ110U_DATA_OFFSET+skip,take);
+  }
+  dst+=take;offset+=take;length-=take;
  }
  return 0;
 }

@@ -17,6 +17,17 @@
  * plj110_ufs_xfer_kb=1024 restores the previous 1 MiB cap. */
 #define PLJ110U_DEFAULT_DATA_SIZE PLJ110U_DATA_SIZE
 #define PLJ110U_COMMAND_TIMEOUT_US 1000000U
+/* Read-only direct DMA (P1): PRDT entries may point at the caller's buffer pages
+ * instead of the bounce window, removing the bounce->buf memcpy. The PRDT lives
+ * at dma+0x1400 and the data window starts at 0x4000, so up to 704 entries fit
+ * the existing aperture; 160 covers a scattered 2 MiB buffer at 16 KiB pages
+ * (129 worst case) with margin. More segments than that fall back to bounce.
+ * Writes always stay on bounce. Rollback: plj110_ufs_direct=0. */
+#define PLJ110U_PRDT_OFFSET 0x1400U
+#define PLJ110U_PRD_MAX 160U
+/* command() returns this (positive, no command submitted) when a requested
+ * direct read is ineligible; the caller retries through bounce. */
+#define PLJ110U_DIRECT_FALLBACK 1
 
 enum plj110u_error {
  PLJ110U_OK=0, PLJ110U_ARGUMENT=-1, PLJ110U_NOT_READY=-2, PLJ110U_BUSY=-3,
@@ -26,6 +37,7 @@ enum plj110u_error {
 };
 /* DMA sync must include required barriers/cache maintenance. No storage-write
  * or arbitrary CDB interface is exported. All polling is bounded. */
+struct plj110u_segment { uint64_t pa; uint32_t bytes; };
 struct plj110u_io {
  void *context;
  uint32_t (*read32)(void *,unsigned);
@@ -33,6 +45,14 @@ struct plj110u_io {
  void (*sync)(void *,unsigned,size_t,int); /* int=0 CPU->DMA, 1 DMA->CPU */
  uint64_t (*now_us)(void *);
  void (*delay_us)(void *,unsigned);
+ /* Optional direct-read support (kernel adapter only; NULL = bounce only).
+  * direct_segments translates a caller buffer to physical segments (each
+  * <=PLJ110U_PRD_SIZE, 64-byte aligned, summing to bytes) or returns nonzero
+  * to fall back to bounce. direct_sync does cache maintenance by physical
+  * address: cpu=0 before DMA (drop dirty/stale lines so a writeback cannot
+  * clobber device data), cpu=1 after DMA (drop lines refilled meanwhile). */
+ int (*direct_segments)(void *,const void *,uint32_t,struct plj110u_segment *,unsigned,unsigned *);
+ void (*direct_sync)(void *,uint64_t,size_t,int);
  /* Optional native platform guard, called before and after every command.
   * A failure poisons that view; the adapter must poison all shared views too. */
  int (*platform_check)(void *);
@@ -53,6 +73,9 @@ struct plj110u_host {
  uint32_t last_ocs,last_is;
  uint64_t io_commands,io_read_bytes,io_write_bytes,io_device_us,io_total_us,io_max_device_us;
  uint64_t io_poll_count,io_write_range_steps;
+ uint64_t io_direct_commands,io_direct_bytes,io_bounce_read_commands,io_direct_fallbacks;
+ unsigned direct_enabled;
+ struct plj110u_segment direct_segs[PLJ110U_PRD_MAX];
  uint8_t last_response[64],tur_response[64],tag;
  unsigned attached,poisoned;
 #if defined(PLJ110U_EXTENT_WRITES)
