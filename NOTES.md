@@ -7,6 +7,16 @@ PLJ110（MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D93 身份）。�
 
 ## 1. 当前状态
 
+- **12/20 r2193 统一日志分析（Android 只读提取，`.local/plj110/logs/unified-r2193-1915/decoded.csv`，2.3M 行，UTC 10:47–11:12 共三次启动）**。r2193 run2 USB：`plj110-20261220-190232-9d679ad2-r2193-run2-usb.txt`。
+  - **地图仍使 GPU 停摆**：run2 30.752 `CSF TILER OOM`（插件已是 2193，32 MiB 堆仍不够）→ backboardd 崩溃。需要真正的 tiler 扩堆处理或单组隔离，加大堆不是解。
+  - **Sileo 未安装（已修，9b774fc7，未上机）**：内核嵌入包是 CRC32 XZ，内核从未调用 `xz_crc32_init()` → 全部 `XZ_DATA_ERROR` → `SILEO APP files=115 created=0 errno=22`（Installer/rootexec 同）。`xz_dec_init` 内建表；`test_xz_kernel_crc.py` 去掉修复即失败。候选 `plj110-20261220-192423-a735ed50`（17,002,496 B，built=staged=`91ce589f5cb1`，mailbox 不变），未刷机。
+  - **Apple ID 报错**：akd anisette 预配失败，`ADIProvisioningEnd -43004`、`ADIGetIDMSRouting -45059`、`AKAnisetteError -8025`；另有 gsa 包无网络路由。未修。
+  - **IMS 未注册**：CommCenter `IMS Voice registered: false`、`IMS Feature: OFF`、`tech_mask=[None]`，与旧结论一致（24A446 CommCenter 不开 IMSA 0x21）。
+  - **麦克风/音频**：audiomxd `kVirtualAudioObjectRoutingNotSupportedError`（ActivePortsForRouteConfiguration）×128；`Unable to start IO` / `error starting the io engine`（11:10:36）；graph collection 缺 `*_mic_measurement` 等键（Default 级）；内核侧 ADC 数据全 0。
+  - **状态栏**：SpringBoard 状态栏在 27 上是 SystemStatusUI `STUIStatusBar`，20 px 下移钩子挂在 UIKit `UIStatusBar_Modern`，在 SpringBoard 从未触发（无 shifted 日志）；provider 被强制为 DynamicSplitMedium（屏幕 418x920）。"太高"的具体量需截图确认。
+  - **蓝牙**：bluetoothd 上电、扫描正常，无错误。**AirDrop**：AWDL 有 PSF/MIF 发送与 ROC，`no peer sync yet`；sharingd 无错误。**NFC**：内核初始化并收到包，统一日志无 nfcd，iOS NFC 栈未起。**相机**：内核桥有出帧；cameracaptured 报 `failed to resolve format 'Video-Binned-...'`（超广角）、找不到端口类型对应流、FigMetalContext 错误。
+  - **UFS 慢**：驱动 `slots=1` 单命令串行 + 持锁轮询；峰值约 390 MB/s 读（61 KiB 平均、158 µs/次），写经 2 MiB 回弹约 290 MB/s；链路已 G5。需多槽排队。
+  - 工具：`apfs_pull.py` 改为读顶层根镜像（apfs_policy 自 12/12 是 cryptex），pinfile 用 `provisioned_pinfile`。
 - **12/20 r2193 桌面崩溃修复（4582297d，已真机启动）**。r2192 桌面日志 `.local/plj110/logs/plj110-20261220-184241-02178ec8-r2192-vdecoff-usb.txt` 的根因与处理：
   - **退到 CPU 渲染**：136.655 Maps `CSF TILER OOM ... no grow handler`（NativeV2 每设备持久 tiler 堆只预链 4×2 MiB）→ 提交 uncertain → 内核把整块 GPU 标 `resident->uncertain`（设计上不复位）→ 137.695 backboardd fence `0xe00002ca`，此后一律 `device lost`，backboardd 崩溃。处理：`HEAP_CHUNKS` 4→16（32 MiB，plan 212 项测试通过）。**r2193 未复现地图场景，待验**；真正的 tiler 扩堆处理和单组故障隔离仍缺。
   - **PosterBoard sig6**：`RENDER CLIENT: refuse why=not foreground`（`kIOClientPrivilegeForeground` 即 RunningBoard 的 gpu-denied）→ Metal 设备为 nil → 未捕获 NSException。处理：允许打开，只记 `open while gpu-denied allowed`。r2193 前 100 s PosterBoard 无崩溃。
