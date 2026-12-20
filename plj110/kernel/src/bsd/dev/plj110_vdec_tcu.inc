@@ -15,9 +15,10 @@ enum {
 };
 static struct {
     struct plj110_mm_smmu_owner_adoption a;
+    struct plj110_mm_smmu_owner *owner;
     vm_offset_t io;
-    uint32_t cr1, cr2, gbpa, id0, id1, id5, prod, held;
-    bool used, lost, enabled;
+    uint32_t cr1, cr2, gbpa, id0, id1, id5, prod, held, asid;
+    bool used, lost, enabled, opened;
 } tcu;
 
 static bool tcu_power(void)
@@ -109,7 +110,7 @@ static int tcu_empty(void)
 static int tcu_storage(void)
 {
     struct plj110_mm_smmu_owner_region *r[] = {&tcu.a.strtab, &tcu.a.cmdq, &tcu.a.evtq};
-    static const unsigned widths[] = {32,36,40,42,44,48,48};
+    static const unsigned widths[] = {32,36,40,42,44,48,52,56}; /* IDR5.OAS */
     for (unsigned i = 0; i < 3; i++) {
         vm_offset_t va = 0;
         if (kmem_alloc(kernel_map, &va, OWNER_PAGE, KMA_DATA | KMA_ZERO,
@@ -119,7 +120,10 @@ static int tcu_storage(void)
         r[i]->pa = ptoa_64(pmap_find_phys(kernel_pmap, va));
         int e = owner_region(r[i], OWNER_PAGE);
         if (e) return e;
-        if (r[i]->pa >= (UINT64_C(1) << widths[tcu.id5 & 7])) return ERANGE;
+        unsigned w = widths[tcu.id5 & 7];
+        if (w > 48) w = 48; /* owner_region PA ceiling */
+        if (r[i]->pa >= (UINT64_C(1) << w) ||
+            OWNER_PAGE > (UINT64_C(1) << w) - r[i]->pa) return ERANGE;
         for (unsigned j = 0; j < i; j++) if (r[j]->pa == r[i]->pa) return EFAULT;
     }
     /* Preserve disabled-bank abort vs incoming passthrough for other
@@ -133,6 +137,34 @@ static int tcu_storage(void)
     for (unsigned i = 0; i < 3; i++) flush_dcache64(r[i]->pa, OWNER_PAGE, TRUE);
     __asm__ volatile("dsb sy" ::: "memory");
     return 0;
+}
+static int tcu_evtq_drain(void)
+{
+    if (!tcu.enabled) return 0;
+    uint32_t ep = tcu_read(TCU_EP), ec = tcu_read(TCU_EC);
+    if (tcu.lost || (ep & ~511u) || (ec & ~511u)) return EIO;
+    unsigned n = (ep - ec) & 511u;
+    if (n > 256u) return EIO; /* overflow/corrupt: do not guess */
+    for (unsigned i = 0; i < n; i++) {
+        uint64_t *rec = (uint64_t *)(tcu.a.evtq.va + ((ec + i) & 255u) * 32u);
+        flush_dcache64(tcu.a.evtq.pa + ((ec + i) & 255u) * 32u, 32, TRUE);
+        if (i < 4)
+            printf("PLJ110 SMMU: evt type=%llx sid=%llu w1=%llx\n",
+                (unsigned long long)(rec[0] & 0xffu),
+                (unsigned long long)(rec[0] >> 32),
+                (unsigned long long)rec[1]);
+    }
+    if (n) {
+        int e = tcu_write(TCU_EC, ep, false); /* consume all seen events */
+        if (e) return e;
+        printf("PLJ110 SMMU: evtq drained=%u ep=%u\n", n, ep);
+    }
+    uint32_t ge = tcu_read(TCU_GE), gen = tcu_read(TCU_GEN);
+    if (ge != gen) { /* ack: write GERROR back to GERRORN */
+        printf("PLJ110 SMMU: gerror=%x ack\n", ge);
+        return tcu_write(TCU_GEN, ge, false);
+    }
+    return tcu.lost ? ENXIO : 0;
 }
 static int tcu_identity(void)
 {
@@ -160,14 +192,19 @@ static int tcu_guard(void *cookie, uint32_t op, uint32_t sid, uint32_t asid,
     if (op == PLJ110_MM_OWNER_ADOPT) {
         if (sid || asid || m || owner_namespace) return EACCES;
     } else {
-        if (sid != PLJ110_MM_SMMU_CODEC_SID || asid != 2 || !owner_namespace) return EACCES;
+        if (sid != PLJ110_MM_SMMU_CODEC_SID || asid < 2 || !owner_namespace)
+            return EACCES;
         if (op == PLJ110_MM_OWNER_LEASE) {
             if (m) return EINVAL;
-        } else if ((op != PLJ110_MM_OWNER_INSTALL && op != PLJ110_MM_OWNER_RETIRE) ||
+            if (tcu.asid && tcu.asid != asid) return EACCES;
+            tcu.asid = asid; /* record owner allocation, not hardcoded 2 */
+        } else if (asid != tcu.asid ||
+            (op != PLJ110_MM_OWNER_INSTALL && op != PLJ110_MM_OWNER_RETIRE) ||
             !m || m->query.sid != sid || m->context.request.epoch != epoch ||
             m->context.request.asid != asid) return EACCES;
     }
-    return tcu_identity();
+    int e = tcu_evtq_drain(); /* owner_live requires ep==ec; drain first */
+    return e ? e : tcu_identity();
 }
 static int tcu_enter(void *cookie, uint32_t op, uint32_t sid, uint32_t asid,
     uint64_t epoch, const struct plj110_mm_smmu_private_mapping *m,
@@ -186,4 +223,149 @@ static void tcu_leave(void *cookie, uint32_t op, uint32_t sid, uint32_t asid,
     if (cookie != &tcu || op != tcu.held || epoch != tcu.a.epoch ||
         state == PLJ110_MM_SMMU_QUARANTINED) tcu.lost = true;
     tcu.held = 0;
+}
+
+int plj110_mm_vdec_open(struct plj110_mm_smmu_owner **out,
+    struct plj110_mm_smmu_regs *regs, uint64_t *epoch, uint64_t *parent)
+{
+    uint32_t a0 = 0;
+    int e;
+    if (!out || *out || !regs || !epoch || *epoch || !parent || *parent)
+        return EINVAL;
+    lck_mtx_lock(&mm_owner_lock);
+    bool busy = tcu.used || owner_namespace;
+    lck_mtx_unlock(&mm_owner_lock);
+    if (busy) return EBUSY; /* once per boot, tombstone never revives */
+
+    plj110_mm_vdec_snapshot(); /* probe: VDE power + NS IDR/CR0/GBPA (RO) */
+    uint64_t token = 0;
+    e = plj110_mm_power_acquire(PLJ110_MM_POWER_VDEC, &token, &a0);
+    if (e) { /* camera/VCP holds window or core0 up: skip, no preempt */
+        printf("PLJ110 SMMU: codec window busy errno=%d ready=0\n", e);
+        return e;
+    }
+    e = plj110_mm_vdec_wrapper(token); /* wp cfg + smmu_live */
+    if (!e && !tcu.io) tcu.io = ml_io_map(0x30800000, 0x20000);
+    if (!e && !tcu.io) e = ENOMEM;
+    if (e) goto release; /* no TCU writes yet, window safely released */
+
+    tcu.a.power_token = token;
+    tcu.a.power_client = PLJ110_MM_POWER_VDEC;
+    tcu.a.epoch = token; /* epoch: parent token, boot-unique, never reused */
+    tcu.id0 = tcu_read(0); tcu.id1 = tcu_read(4); tcu.id5 = tcu_read(0x14);
+    tcu.cr1 = tcu_read(TCU_CR1); tcu.cr2 = tcu_read(TCU_CR2);
+    tcu.gbpa = tcu_read(TCU_GBPA);
+    printf("PLJ110 SMMU: probe IDR0=%x IDR1=%x IDR5=%x CR0=%x ACK=%x GBPA=%x "
+           "CR1=%x CR2=%x epoch=%llu\n", tcu.id0, tcu.id1, tcu.id5,
+        tcu_read(TCU_CR0), tcu_read(TCU_ACK), tcu.gbpa, tcu.cr1, tcu.cr2,
+        (unsigned long long)token);
+    if (tcu.lost || !tcu.id0 || tcu.id0 == UINT32_MAX ||
+        !(tcu.id5 & 16u) /* 16K granule, dma_create checks the same */ ||
+        ((tcu.id1 >> 21) & 31u) < TCU_QSHIFT ||
+        ((tcu.id1 >> 16) & 31u) < TCU_QSHIFT) { e = ENOTSUP; goto release; }
+    e = tcu_empty(); /* bank already set up by LK/camera: EBUSY, no takeover */
+    if (e) {
+        printf("PLJ110 SMMU: bank not empty errno=%d CR0=%x ST=%llx CQ=%llx "
+               "EQ=%llx; no takeover ready=0\n", e, tcu_read(TCU_CR0),
+            (unsigned long long)tcu_base(TCU_ST),
+            (unsigned long long)tcu_base(TCU_CQ),
+            (unsigned long long)tcu_base(TCU_EQ));
+        goto release;
+    }
+    /* Storage before the first TCU write (and before used): ENOMEM/ERANGE
+     * still releases the exclusive window instead of quarantining it. */
+    e = tcu_storage();
+    if (e) goto release;
+    /* ---- TCU writes begin: failure quarantines the window, no retry ---- */
+    tcu.used = true;
+    e = tcu_write(TCU_CR1, TCU_SH, false);
+    if (!e) e = tcu_write(TCU_CR2, TCU_PTM_REC, false);
+    if (!e) e = tcu_write(TCU_ST, tcu.a.strtab.pa, true);
+    if (!e) e = tcu_write(TCU_CFG, 8, false); /* linear, LOG2SIZE=8 */
+    if (!e) e = tcu_write(TCU_CQ, tcu.a.cmdq.pa | TCU_QSHIFT, true);
+    if (!e) e = tcu_write(TCU_EQ, tcu.a.evtq.pa | TCU_QSHIFT, true);
+    if (!e) e = tcu_write(TCU_CP, 0, false);
+    if (!e) e = tcu_write(TCU_CC, 0, false);
+    if (!e) e = tcu_write(TCU_EP, 0, false);
+    if (!e) e = tcu_write(TCU_EC, 0, false);
+    if (!e) e = tcu_enable(TCU_CMD);                 /* CMDQ only first */
+    if (!e) e = tcu_sync(0x04, 31);                  /* CFGI_ALL range=31 */
+    if (!e) e = tcu_sync(0x10, 0);                   /* TLBI_NH_ALL */
+    if (!e) e = tcu_enable(TCU_ON);                  /* CMDQ|EVTQ|SMMUEN=13 */
+    if (!e) { tcu.enabled = true; e = tcu_evtq_drain(); }
+    if (!e) e = tcu_identity();
+    if (e) goto quarantine;
+    tcu.a.authority = (struct plj110_mm_smmu_owner_authority){
+        .context = &tcu, .enter = tcu_enter, .guard = tcu_guard,
+        .leave = tcu_leave };
+    cold_reservation = &tcu.a; /* adopt accepts only this window */
+    e = plj110_mm_smmu_owner_adopt(&tcu.a, &tcu.owner);
+    if (e) goto quarantine;
+    *regs = (struct plj110_mm_smmu_regs){
+        .idr0 = tcu.id0, .idr1 = tcu.id1, .idr5 = tcu.id5,
+        .cr0 = TCU_ON, .cr0ack = TCU_ON, .strtab_cfg = 8,
+        .cmdq_prod = tcu.prod, .cmdq_cons = tcu.prod,
+        .gerror = tcu_read(TCU_GE), .gerrorn = tcu_read(TCU_GEN),
+        .strtab_base = tcu.a.strtab.pa,
+        .cmdq_base = tcu.a.cmdq.pa | TCU_QSHIFT };
+    *out = tcu.owner; *epoch = token; *parent = token;
+    tcu.opened = true;
+    printf("PLJ110 SMMU: codec window open SID=176 epoch=%llu CR0/ACK=%x/%x "
+           "GBPA=%x (unchanged) ready=0\n", (unsigned long long)token,
+        tcu_read(TCU_CR0), tcu_read(TCU_ACK), tcu_read(TCU_GBPA));
+    return 0;
+quarantine:
+    tcu.lost = true;
+    printf("PLJ110 SMMU: open failed errno=%d after TCU writes; window "
+           "quarantined this boot ready=0\n", e);
+    return e;
+release:
+    (void)plj110_mm_power_release(&token, PLJ110_MM_POWER_VDEC, &a0);
+    tcu.a.power_token = 0;
+    return e;
+}
+
+int plj110_mm_vdec_close(struct plj110_mm_smmu_owner *o)
+{
+    uint32_t a0 = 0;
+    int e = 0;
+    if (!o || o != tcu.owner || !tcu.opened) return EINVAL;
+    /* Lease must already be retired+released (teardown done). */
+    if (!o->leases[1].released || o->leases[1].mapping) return EBUSY;
+    e = tcu_evtq_drain();
+    if (!e) e = tcu_enable(TCU_CMD | TCU_EVT); /* SMMUEN off */
+    if (!e) e = tcu_evtq_drain();
+    if (!e) e = tcu_enable(TCU_CMD);           /* EVTQEN off */
+    if (!e) e = tcu_enable(0);                 /* CMDQEN off */
+    if (!e) tcu.enabled = false;
+    if (!e) e = tcu_write(TCU_ST, 0, true);
+    if (!e) e = tcu_write(TCU_CFG, 0, false);
+    if (!e) e = tcu_write(TCU_CQ, 0, true);
+    if (!e) e = tcu_write(TCU_EQ, 0, true);
+    if (!e) e = tcu_write(TCU_CP, 0, false);
+    if (!e) e = tcu_write(TCU_CC, 0, false);
+    if (!e) e = tcu_write(TCU_EP, 0, false);
+    if (!e) e = tcu_write(TCU_EC, 0, false);
+    if (!e) e = tcu_write(TCU_CR1, tcu.cr1, false); /* restore probe value */
+    if (!e) e = tcu_write(TCU_CR2, tcu.cr2, false);
+    if (!e) e = tcu_empty(); /* same criterion as before open */
+    if (e) {
+        tcu.lost = true;
+        printf("PLJ110 SMMU: close failed errno=%d; window retained "
+               "ready=0\n", e);
+        return e;
+    }
+    /* Unpin the owner child before releasing the parent (exclusive-window
+     * handover to camera/VCP depends on this step). */
+    lck_mtx_lock(&mm_owner_lock);
+    e = plj110_mm_power_unpin(tcu.a.power_token, &o->power_child,
+                              PLJ110_MM_POWER_VDEC);
+    if (!e) o->fault = ENXIO; /* owner tombstone: later guards all refuse */
+    lck_mtx_unlock(&mm_owner_lock);
+    if (e) return e;
+    e = plj110_mm_power_release(&tcu.a.power_token, PLJ110_MM_POWER_VDEC, &a0);
+    tcu.opened = false;
+    printf("PLJ110 SMMU: codec window closed errno=%d; camera/VCP may "
+           "acquire ready=0\n", e);
+    return e;
 }

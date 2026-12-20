@@ -169,12 +169,17 @@ static int owner_live(struct plj110_mm_smmu_owner *o)
     int e=owner_pin(o);if(e)return e;
     if(o->fault)return (int)o->fault;
     e=owner_storage(o);if(e)return e;
-    for(unsigned n=0;n<sizeof(owner_reg32)/sizeof(owner_reg32[0]);n++)
-        if(owner_rr(o,owner_reg32[n])!=o->reg32[n])return ESTALE;
+    for(unsigned n=0;n<sizeof(owner_reg32)/sizeof(owner_reg32[0]);n++) {
+        unsigned off=owner_reg32[n];
+        /* IRQ/IRQACK/GERROR/GERRORN are event registers: snapshot equality
+         * would latch one fault forever. Checked live below instead. */
+        if(off==0x50 || off==0x54 || off==0x60 || off==0x64)continue;
+        if(owner_rr(o,off)!=o->reg32[n])return ESTALE;
+    }
     for(unsigned n=0;n<sizeof(owner_reg64)/sizeof(owner_reg64[0]);n++)
         if(owner_rr64(o,owner_reg64[n])!=o->reg64[n])return ESTALE;
     if(o->reg32[3]!=o->reg32[4] || o->reg32[3]!=13u ||
-       o->reg32[10]!=o->reg32[11])return EIO;
+       owner_rr(o,0x60)!=owner_rr(o,0x64) || owner_rr(o,0x50))return EIO;
     uint32_t ep=owner_rr(o,0x100a8),ec=owner_rr(o,0x100ac),em=(2u<<o->eshift)-1u;
     if((ep&~em) || (ec&~em) || ep!=ec)return EIO;
     if(o->l1_bytes) {

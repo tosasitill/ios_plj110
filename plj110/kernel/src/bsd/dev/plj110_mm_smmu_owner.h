@@ -46,10 +46,18 @@ struct plj110_mm_smmu_owner_adoption {
     struct plj110_mm_smmu_owner_region strtab, strtab_l2, cmdq, evtq;
     struct plj110_mm_smmu_owner_authority authority;
 };
-/* One use per boot. On ambiguous exposure the exclusive parent and
- * controller storage remain pinned. Close only after retiring all leases. */
+/* Codec-only cold window, once per boot: acquires the exclusive VDEC power
+ * parent (camera/VCP excluded, core0 stays reset), probes IDR/CR0/GBPA,
+ * refuses a non-empty bank (no takeover), programs our own strtab/cmdq/evtq,
+ * CFGI_ALL+TLBI+SYNC, enables CR0=13, adopts the singleton owner.
+ * epoch == power parent token (boot-unique, never reused).
+ * Failure before the first TCU write releases the window (retryable);
+ * failure after quarantines it for this boot. Never sets decoder READY. */
 int plj110_mm_vdec_open(struct plj110_mm_smmu_owner **, struct plj110_mm_smmu_regs *,
     uint64_t *epoch, uint64_t *parent);
+/* After lease retire+release: drains EVTQ, disables CR0 stepwise, zeroes
+ * bases/cfg/cursors, restores CR1/CR2, unpins and releases the exclusive
+ * parent so camera/VCP can acquire. Owner stays a tombstone; no reopen. */
 int plj110_mm_vdec_close(struct plj110_mm_smmu_owner *);
 /* Once per boot; imports only REAL installed storage, independently pmap
  * checks every resident16K page, snapshots all L1 plus SID0..255, pins power.
