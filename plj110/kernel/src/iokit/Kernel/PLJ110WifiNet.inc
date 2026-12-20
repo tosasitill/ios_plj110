@@ -982,6 +982,7 @@ IOService *publish(IOService *service, IOService *provider, const char *name) {
   service->registerService();
   return service;
 }
+IO80211Controller *gController;   // retained for the awdl child attach
 void publish_registry(const char *ifname) {
   IOService *platform = IOService::getPlatform();
   IO80211Controller *controller = OSTypeAlloc(IO80211Controller);
@@ -991,18 +992,23 @@ void publish_registry(const char *ifname) {
   controller->setProperty("IOBuiltin", true);
   controller = static_cast<IO80211Controller *>(publish(controller, platform, "PLJ110WLANController"));
   if (!controller) { wlan->release(); log("the controller did not start"); return; }
+  gController = controller; controller->retain();
   wlan->setProperty("IOInterfaceName", ifname); wlan->setProperty("BSD Name", ifname); wlan->setProperty("IOInterfaceNamePrefix", "en");
+  if (OSData *mac = OSData::withBytes(gMac, 6)) { wlan->setProperty("IOMACAddress", mac); mac->release(); }
   if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wlan->setProperty("IOInterfaceType", n); n->release(); }
   if (OSNumber *n = OSNumber::withNumber(0ULL, 32)) { wlan->setProperty("IOInterfaceUnit", n); n->release(); }
   wlan->setProperty("IOBuiltin", true); wlan->setProperty("IOPrimaryInterface", true); wlan->setProperty("IO80211InterfaceRole", "Infrastructure");
   if (!publish(wlan, controller, "PLJ110WLAN")) log("the interface service did not start"); else wlan->release();
-  controller->release();
 }
 
 void publish_awdl_registry() {
-  IOService *platform = IOService::getPlatform();
+  /* wifid/CoreWiFi enumerate virtual interfaces under the controller;
+   * attaching awdl0 to the platform left it out of the CWFApple80211
+   * cache ("AWDL is not supported", no hardware address, r2175). */
+  IOService *parent = gController ? static_cast<IOService *>(gController)
+                                  : IOService::getPlatform();
   IO80211Interface *wlan = OSTypeAlloc(IO80211Interface);
-  if (!platform || !wlan || !wlan->init()) { OSSafeReleaseNULL(wlan); log("awdl registry object not made"); return; }
+  if (!parent || !wlan || !wlan->init()) { OSSafeReleaseNULL(wlan); log("awdl registry object not made"); return; }
   wlan->setProperty("IOInterfaceName", "awdl0"); wlan->setProperty("BSD Name", "awdl0");
   wlan->setProperty("IOInterfaceNamePrefix", "awdl");
   if (OSNumber *n = OSNumber::withNumber(static_cast<unsigned long long>(IFT_ETHER), 32)) { wlan->setProperty("IOInterfaceType", n); n->release(); }
@@ -1012,7 +1018,8 @@ void publish_awdl_registry() {
   wlan->setProperty("IO80211InterfaceRole", "AirLink");
   wlan->setProperty("IO80211VirtualInterfaceParent", "en0");
   if (OSData *mac = OSData::withBytes(gAwdlMac, 6)) { wlan->setProperty("IOMACAddress", mac); mac->release(); }
-  if (!publish(wlan, platform, "PLJ110AWDL")) log("the awdl interface service did not start"); else wlan->release();
+  if (!publish(wlan, parent, "PLJ110AWDL")) log("the awdl interface service did not start"); else wlan->release();
+  log("awdl registry parent=%s", gController ? "controller" : "platform-fallback");
 }
 void awdl_set_up(bool up) {
   const bool changed = gAwdlUp != up;
