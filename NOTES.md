@@ -7,6 +7,8 @@ PLJ110（MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D93 身份）。�
 
 ## 1. 当前状态
 
+- **12/20 r2192 根盘不挂载根因（主机修复，待实测）**。按段 XZ 的 17,002,496 B 候选（xz1，`plj110-20261220-182705-02638cd8`）已进 XNU，8 核在线，但 USB 控制台 `.local/plj110/logs/r2192-182705-tail1-usb.txt` 在 60 s 仍是 `rootvnode is not set`：无 `IOMEDIA: published`、无 `BSD root`、无 launchd。对照 r2175，UFS `initialize()` 在 `VDEC: mode=2` 之后停住。新的 `plj110_vdec_bringup()`（5302b89a，默认开启）在根盘线程上 0.335 s 拉起 MMUP（stage=4 errno=0），0.336 s 打印 `SMMU: probe ... epoch=1` 后不再返回，于是 VCP probe/MIC/HAPTIC/NFC 和 IOMedia 发布都没跑。修复 `50117f72`（分支 `fix/vdec-proof-root-hang`）：SID176 验证改为 `plj110_vdec_proof=1` 显式开启。候选 `plj110-20261220-184241-02178ec8`（boot.img 17,002,496 B，`./plj110 boot` 成功），built=staged=`20660f0778f4`，与已回读的 `plugins-sil-2192` 配对，无需 mailbox；未刷机。复测看 `VDEC INTEGRATE: SID176 proof off`、`IOMEDIA: published`、`BSD root: disk1s1`、launchd/SpringBoard。
+  - 大小：未压缩大版 20,824,064 B 从头全黑，无启动标记；`--compress-fileset`（shim 按段 XZ，587c8ec2）后 17 MB 可进 XNU。
 - **12/20 r2192 启动排查**。大版 `170816-1e503eb7`（b6aa9d46，20,824,064 B）用户报黑。小版 `162334-44351fcb`（edc020f7，18,993,152 B）在完整 Android 后配对重测，先有 XNU 画面再黑。USB 30 s 零帧，UFS `console.bin` 仍是 r2175。仅此轮 `.local/plj110/logs/r2192-180551-pstore-console.raw` 确认 shim 进入 XNU，0.155 s IOKit 开始匹配，0.196 s 输出截断。pmsg 末尾为 5 份 CRC 通过的 79（machine_lockdown），无 80（bsd_init）。最后一条 Wi-Fi DT 打印无法定位故障线程。
   - **已更新并回读验证** `plugins-sil-2192`（identity 前缀 `20660f0778f4`，49,143,808 B）。修复改名后包头增长 4 B、设备既有 pinfile / mailbox 路径错配。磁盘 console 解码支持当前 8 字节 `PLJ110UF` 和旧格式，pmsg 兼容内核实际写出的 `x9m`。
   - **主机修复，待实测**。MT6993 的 PSCI CPU_ON 与 CPU_SUSPEND 在改名后误选 legacy 入口，现共用 `plj110_secondary_entry_paddr`，保留 0015 的 arm64e 指针处理。增加两条提前写入 pstore 的 CPU 检查点，交接屏幕后仍记录首次 panic。现为 Android PLJ110 _b，下一步用同一包验证修正版启动。
