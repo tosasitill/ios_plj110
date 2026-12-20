@@ -18,6 +18,9 @@ struct cam_sensor_io {
 struct cam_sensor_tables { const uint16_t *init, *preview; uint32_t ni, np; };
 static struct cam_sensor_tables cam_sensor_tables(uint32_t which)
 {
+    if(which==PLJ110_CAMERA_BACK && cam_video_mode==HAKIOS_CAMERA_MODE_VIDEO60)
+        return (struct cam_sensor_tables){plj110_hhmain_init,plj110_hhmain_hs_video,
+            PLJ110_HHMAIN_INIT_COUNT,PLJ110_HHMAIN_HS_VIDEO_COUNT};
     if(which==PLJ110_CAMERA_BACK)return (struct cam_sensor_tables){plj110_hhmain_init,
         plj110_hhmain_preview,PLJ110_HHMAIN_INIT_COUNT,PLJ110_HHMAIN_PREVIEW_COUNT};
     if(which==PLJ110_CAMERA_FRONT)return (struct cam_sensor_tables){plj110_hhfront_init,plj110_hhfront_preview,
@@ -103,7 +106,8 @@ static int cam_sensor_config_preflight(uint32_t which, struct plj110_camera_conf
     CAM_SAMPLE(0x0900,1);CAM_SAMPLE(0x0901,0x22);CAM_SAMPLE(0x0902,(back||tele)?0:8);
     CAM_SAMPLE(0x0301,back?8:5);CAM_SAMPLE(0x0303,2);CAM_SAMPLE(0x0305,(back||tele)?4:3);
     CAM_WORD(0x0306,(back||tele)?0x016e:0x010e);CAM_SAMPLE(0x030b,1);
-    CAM_SAMPLE(0x030d,tele?6:back?4:12);CAM_WORD(0x030e,tele?0x0196:back?0x0226:0x0438);
+    CAM_SAMPLE(0x030d,tele?6:back?4:12);
+    CAM_WORD(0x030e,tele?0x0196:back?(cam_video_mode==HAKIOS_CAMERA_MODE_VIDEO60?0x01d8:0x0226):0x0438);
     if(which==PLJ110_CAMERA_FRONT)CAM_SAMPLE(0x0310,1);
     CAM_WORD(0x0202,(back||tele)?1000:7594);CAM_WORD(0x0204,tele?0x1334:back?0:112);
     if(back){CAM_SAMPLE(0x0110,1);CAM_SAMPLE(0x30a2,3);CAM_SAMPLE(0x30a4,3);CAM_SAMPLE(0x30a6,3);}

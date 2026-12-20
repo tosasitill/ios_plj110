@@ -55,6 +55,9 @@ static inline uint64_t hakios_camera_sof_time(const struct hakios_camera_frame *
 }
 
 #define HAKIOS_CAMERA_NO_FOCUS 0xffffffffu
+/* HAKIOS_CAMERA_SENSOR b: the back camera's vendor hs_video readout,
+ * 4096x2304 RAW10 at 60 fps (frame length 3772). Other sensors: ENOTSUP. */
+#define HAKIOS_CAMERA_MODE_VIDEO60 60u
 
 enum {
 	HAKIOS_CAMERA_EXPOSURE = 1,    /* a: lines, b: gain, c: frame lines (0: the shortest that holds the exposure) */

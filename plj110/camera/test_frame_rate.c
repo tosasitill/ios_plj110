@@ -50,6 +50,13 @@ int main(void)
 
 	/* Front sensor (7642 x 4361 ns = 30.005 fps): native admitted. */
 	isp_init(&isp);
+	/* VIDEO60: vendor hs_video, 3772-line frames at 4415 ns/line. */
+	f = frame(1, 4415, 3772, 65532);
+	expect("main VIDEO60 15-60 accepted", isp_frame_rate(&isp, &f, 15, 60));
+	expect("main VIDEO60 fastest is native 3772", isp.min_frame_lines == 3772);
+	expect("main VIDEO60 max 61 refused", !isp_frame_rate(&isp, &f, 15, 61));
+	f = frame(1, 4415, 7546, 65532);
+	expect("main preview max 60 refused", !isp_frame_rate(&isp, &f, 15, 60));
 	f = frame(2, 4361, 7642, 65535);
 	expect("front 15-30 accepted", isp_frame_rate(&isp, &f, 15, 30));
 	expect("front fastest is native 7642", isp.min_frame_lines == 7642);

@@ -274,8 +274,11 @@ bool
 isp_frame_rate(struct isp *isp, const struct hakios_camera_frame *f, double minimum, double maximum)
 {
 	if (!isfinite(minimum) || !isfinite(maximum) || minimum < PLJ110_CAMERA_MIN_FRAME_RATE ||
-	    maximum > PLJ110_CAMERA_MAX_FRAME_RATE || minimum > maximum ||
+	    maximum > PLJ110_CAMERA_MAX_FRAME_RATE_HS || minimum > maximum ||
 	    !f->line_ns || f->frame_lines_min <= f->margin || f->frame_lines_max < f->frame_lines_min) return false;
+	/* The mode's own native rate bounds a request (main preview 30.03 -> 30,
+	 * VIDEO60 60.05 -> 60): the cap is the readout, not the constant. */
+	if (maximum > round(1e9 / ((double)f->frame_lines_min * f->line_ns))) return false;
 	uint32_t step = isp_exposure_step(f->sensor);
 	uint32_t fastest = (uint32_t)ceil(1e9 / maximum / f->line_ns);
 	uint32_t longest = (uint32_t)floor(1e9 / minimum / f->line_ns);

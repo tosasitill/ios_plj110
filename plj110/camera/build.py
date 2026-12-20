@@ -110,6 +110,10 @@ def sensor_tables(root, out, *, high_speed=False, custom8=False):
         modes = ('pre_long', 'init_long', 'pre_short', 'init_short', 'preview') if word else ('init', 'preview')
         if sensor == 'hhtele':
             modes += ('ob_optimize_30db', 'ob_optimize_36db')
+        if not high_speed and sensor == 'hhmain':
+            # Kernel HAKIOS_CAMERA_MODE_VIDEO60: the back camera's hs_video,
+            # admitted only with the vendor scenario check below.
+            modes += ('hs_video',)
         if high_speed:
             modes = ('normal_video','hs_video') if sensor in ('hhmain','hhfront') else ('hs_video',)
             if custom8 and sensor == 'hhmain':
@@ -162,7 +166,7 @@ def sensor_tables(root, out, *, high_speed=False, custom8=False):
                         raise ValueError(f'{name}: changed cold reset prelude')
                 if word and page != 0x4000:
                     raise ValueError(f'{name}: table does not return to control page')
-                if high_speed:
+                if high_speed or mode == 'hs_video':
                     control = {}
                     bank = None
                     for reg, val in zip(values[::2], values[1::2]):
@@ -211,7 +215,7 @@ def sensor_tables(root, out, *, high_speed=False, custom8=False):
                     else:
                         manifest[sensor][mode] = info
                     label = {'hs_video': 'HS', 'normal_video': 'VIDEO', 'custom8': 'CUSTOM8'}[mode]
-                    for key,val in zip(('WIDTH','HEIGHT','LINE','FRAME','PCLK','MIPI'), profile):
+                    for key,val in zip(('WIDTH','HEIGHT','LINE','FRAME','PCLK','MIPI'), profile if high_speed else ()):
                         geometry.append(f'#define PLJ110_{sensor.upper()}_{label}_{key} {val}u')
                 manifest[sensor][mode + '_pairs'] = len(values) // 2
             lines.append(f'#define PLJ110_{name.upper()}_COUNT {len(values)}u')

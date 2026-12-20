@@ -118,17 +118,20 @@ static void check_d421_formats(bool front)
     assert(o);
     CFArrayRef formats = NULL;
     assert(!stream_copy_property(o, CFSTR("SupportedFormatsArray"), NULL, &formats));
-    assert(CFArrayGetCount(formats) == (front ? 7 : 7)); /* +Photo/Video-60 geometry at real 30 */
+    assert(CFArrayGetCount(formats) == (front ? 7 : 8)); /* +Photo/Video-60 geometry at real 30, +Video-60 VIDEO60 */
     bool photo = false, companion = false, video = false, single = false;
     bool fullsensor30 = false, forbidden_video30 = false;
-    int maximum_width = 0;
+    int maximum_width = 0, hs60 = 0;
     for (CFIndex i = 0; i < CFArrayGetCount(formats); ++i) {
         CFDictionaryRef f = CFArrayGetValueAtIndex(formats, i);
         int w = dict_number(f, "VideoMaxWidth", 0), h = dict_number(f, "VideoMaxHeight", 0);
         assert(w > 0 && h > 0 && w <= camera->formats[1][0] && h <= camera->formats[1][1]);
         if (w > maximum_width) maximum_width = w;
-        assert(dict_number(f, "VideoMaxFrameRate", 0) == 30);
+        int fps = dict_number(f, "VideoMaxFrameRate", 0);
         int sw = dict_number(f, "SensorWidth", 0), sh = dict_number(f, "SensorHeight", 0);
+        /* Only the back Video-60 row runs at 60, on the kernel VIDEO60 readout. */
+        assert(fps == 30 || (fps == 60 && !front && sw == 4224 && sh == 2384 && w == 4096 && h == 2304));
+        hs60 += fps == 60;
         int fw = dict_number(f, "FrontEndScalerOutputWidth", 0);
         int fh = dict_number(f, "FrontEndScalerOutputHeight", 0);
         int cw = dict_number(f, "SensorCropWidth", 0), ch = dict_number(f, "SensorCropHeight", 0);
@@ -154,7 +157,7 @@ static void check_d421_formats(bool front)
         if (front && !fw && !fh && sw == 4032 && sh == 2272 && cw == 4032 && ch == 2268)
             forbidden_video30 = true;
     }
-    assert(maximum_width == (front ? 3264 : 4096));
+    assert(maximum_width == (front ? 3264 : 4096) && hs60 == (front ? 0 : 1));
     assert(photo && companion && video && fullsensor30 && (!front || (single && !forbidden_video30)));
     CFRelease(formats);
     stream_finalize(o);

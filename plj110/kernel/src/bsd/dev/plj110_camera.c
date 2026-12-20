@@ -138,7 +138,9 @@ static const struct plj110_camera_power_step uw_power[] = {
     {PLJ110_CAM_DVDD1,1000000,0},{PLJ110_CAM_AFVDD,2800000,0},
     {PLJ110_CAM_RESET,1,2000},{PLJ110_CAM_DRIVE,4,10000}
 };
-static const struct plj110_camera_sensor sensors[] = {
+/* Mutable only between sessions (start() after stop(), camera_lock held):
+ * cam_apply_mode() swaps the back entry's mode facts. */
+static struct plj110_camera_sensor sensors[] = {
     /* main physical ID 0x9186: vendor maps it to HHMAIN_SENSOR_ID, which is
      * a software ID, NOT the value of the chip ID registers 0x16/0x17. */
     {1,4,0x1a,0x9186,4096,3072,3,4415,7546,65532,2,6,16384,16128,1,3,
@@ -155,6 +157,24 @@ static const struct plj110_camera_sensor sensors[] = {
      tele_power, sizeof(tele_power)/sizeof(tele_power[0]),
      0x16,2,1,0,0,7500,56,0,0,878400000ull,1624000000ull}
 };
+/* Vendor hhmain hs_video scenario (hhmainmipiraw_Sensor.c): same pclk,
+ * line length 9696, CPHY settle 57 and CTLE as preview; 4096x2304 (y0 768),
+ * framelength 3772, max_framerate 600, mipi_pixel_rate 1941940000 ->
+ * CPHY 3-trio symbol rate 1941940000*70/48 (preview: 2262860000 ->
+ * 3300004166, the value above). Table MIPI PLL 0x030e 0x01d8 vs 0x0226. */
+static uint32_t cam_video_mode; /* 0 = preview; HAKIOS_CAMERA_MODE_VIDEO60 */
+static int cam_apply_mode(uint32_t which,uint32_t mode)
+{
+    if(mode==UINT32_MAX)mode=0;
+    if(mode && (mode!=HAKIOS_CAMERA_MODE_VIDEO60 || which!=PLJ110_CAMERA_BACK || !PLJ110_HHMAIN_HS_VIDEO_COUNT))
+        return CAM_FAIL(ENOTSUP);
+    struct plj110_camera_sensor *s=&sensors[PLJ110_CAMERA_BACK-1];
+    bool hs=mode==HAKIOS_CAMERA_MODE_VIDEO60;
+    s->height=hs?2304:3072;s->frame_lines=hs?3772:7546;
+    s->data_rate=hs?2831995833ull:3300004166ull;
+    cam_video_mode=hs?mode:0;
+    return 0;
+}
 static const struct plj110_camera_sensor *cam_sensor_profile(uint32_t which)
 { return plj110_camera_sensor_valid(which)?&sensors[which-1]:NULL; }
 static uint8_t cam_sensor_slave(uint32_t which)
@@ -430,11 +450,16 @@ static int start(uint32_t which, uint32_t mode)
 {
     const char *step="sensor-power";
     if(!plj110_camera_sensor_valid(which))return CAM_FAIL(EINVAL);
-    if(mode && mode!=UINT32_MAX)return CAM_FAIL(ENOTSUP);
+    uint32_t want=mode==UINT32_MAX?0:mode;
+    if(want && (want!=HAKIOS_CAMERA_MODE_VIDEO60 || which!=PLJ110_CAMERA_BACK || !PLJ110_HHMAIN_HS_VIDEO_COUNT))
+        return CAM_FAIL(ENOTSUP);
     if(!(st.supported_mask&(1u<<which)))return CAM_FAIL(ENOTSUP); /* before retiring an active lens */
     if(!(st.flags&PLJ110_CAMERA_READY) || (st.flags&PLJ110_CAMERA_FAULT))return CAM_FAIL(ENXIO);
-    if((st.flags&PLJ110_CAMERA_STREAMING) && which==st.sensor)return 0;
+    if((st.flags&PLJ110_CAMERA_STREAMING) && which==st.sensor &&
+       (which!=PLJ110_CAMERA_BACK || want==cam_video_mode))return 0;
     int e=stop(); if(e)return e;
+    /* The sensor is down: safe to change the mode facts every stage reads. */
+    if(which==PLJ110_CAMERA_BACK){e=cam_apply_mode(which,want);if(e)return e;}
     st.sensor=which; const struct plj110_camera_sensor *s=sensor(); uint32_t id;
     struct plj110_camera_config config={.version=1,.sensor=which};
     e=cam_sensor_config_preflight(which,&config);
@@ -489,7 +514,8 @@ static int start(uint32_t which, uint32_t mode)
     st.flags|=PLJ110_CAMERA_STREAMING;st.width=s->width;st.height=s->height;st.last_errno=0;
     thread_wakeup((event_t)&st.generation); /* actual stream-on ACK published */
     cam_slow_summary("start-end");
-    printf("PLJ110 CAMERA: start sensor=%u generation=%llu (waiting for physical DMA)\n",which,st.generation);
+    printf("PLJ110 CAMERA: start sensor=%u mode=%u %ux%u frame_lines=%u data_rate=%llu generation=%llu (waiting for physical DMA)\n",
+        which,which==PLJ110_CAMERA_BACK?cam_video_mode:0,s->width,s->height,s->frame_lines,s->data_rate,st.generation);
     return 0;
 }
 int plj110_camera_register_platform(const struct plj110_camera_platform *p)

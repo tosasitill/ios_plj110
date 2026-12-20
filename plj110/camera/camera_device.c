@@ -743,6 +743,8 @@ static const struct camera {
  * Apple synchronized/fusion device. Only positively ready physical lenses
  * are eligible; a missing tele keeps wide digital zoom, never a fake tele. */
 struct lens_choice { uint32_t sensor; float base_zoom, requested_zoom; };
+struct stream;
+static double stream_format_max_fps(struct stream *s);
 static struct lens_choice rear_lens(uint32_t sensor,uint32_t mask,float zoom)
 {
     struct lens_choice c={sensor,1,zoom};
@@ -978,6 +980,53 @@ close_camera_once(struct stream *s, int fd)
 	return stop_error ? stop_error : error;
 }
 
+
+/* The selected format's VideoMaxFrameRate (30 unless a VIDEO60-backed row). */
+static double stream_format_max_fps(struct stream *s)
+{
+	double fps = PLJ110_CAMERA_MAX_FRAME_RATE;
+	int i = atomic_load(&s->format_index);
+	if (s->formats && i >= 0 && i < CFArrayGetCount(s->formats)) {
+		CFDictionaryRef f = CFArrayGetValueAtIndex(s->formats, i);
+		CFNumberRef n = f ? CFDictionaryGetValue(f, CFSTR("VideoMaxFrameRate")) : NULL;
+		double v = 0;
+		if (n && CFGetTypeID(n) == CFNumberGetTypeID() && CFNumberGetValue(n, kCFNumberDoubleType, &v) &&
+		    isfinite(v) && v > fps) fps = v > PLJ110_CAMERA_MAX_FRAME_RATE_HS ? PLJ110_CAMERA_MAX_FRAME_RATE_HS : v;
+	}
+	return fps;
+}
+/* A VIDEO60 format stays on the main lens: the other rear sensors read out
+ * at 30 only, below that format's frame contract. Zoom stays digital (>=1). */
+static struct lens_choice stream_lens(struct stream *s, float zoom)
+{
+	bool hs = stream_format_max_fps(s) > PLJ110_CAMERA_MAX_FRAME_RATE;
+	struct lens_choice c = rear_lens(s->camera->sensor,
+	    hs ? (s->ready_mask & (1u << PLJ110_CAMERA_BACK)) : s->ready_mask, zoom);
+	if (hs && c.requested_zoom < 1) c.requested_zoom = 1;
+	return c;
+}
+/* Kernel HAKIOS_CAMERA_SENSOR mode for this physical sensor and format. */
+static uint32_t stream_kernel_mode(struct stream *s, uint32_t sensor)
+{
+	return sensor == PLJ110_CAMERA_BACK && stream_format_max_fps(s) > PLJ110_CAMERA_MAX_FRAME_RATE ?
+	    HAKIOS_CAMERA_MODE_VIDEO60 : ~0u;
+}
+/* Start the physical sensor; a kernel without VIDEO60 tables falls back to
+ * the 30 fps readout (and says so) rather than failing the stream. */
+static ssize_t stream_select_sensor(struct stream *s, int device, uint32_t sensor)
+{
+	struct hakios_camera_command select = { .command = HAKIOS_CAMERA_SENSOR, .a = sensor,
+	    .b = stream_kernel_mode(s, sensor) };
+	ssize_t sent = write(device, &select, sizeof(select));
+	if (sent != sizeof(select) && select.b != ~0u && errno == ENOTSUP) {
+		say("stream: sensor %u VIDEO60 refused (ENOTSUP); 30 fps readout", sensor);
+		select.b = ~0u;
+		sent = write(device, &select, sizeof(select));
+	} else if (sent == sizeof(select) && select.b != ~0u) {
+		say("stream: sensor %u VIDEO60 readout (4096x2304 @60)", sensor);
+	}
+	return sent;
+}
 static struct stream *
 stream_of(CMBaseObjectRef o)
 {
@@ -1454,7 +1503,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
             (s->ready_mask&(1u<<PLJ110_CAMERA_ULTRAWIDE))?0.6:1;
         zoom = zoom < minimum ? minimum : zoom > MAX_ZOOM ? MAX_ZOOM : zoom;
 		pthread_mutex_lock(&s->lock);
-		bool switches = s->running && rear_lens(s->camera->sensor, s->ready_mask, (float)zoom).sensor != s->physical_sensor;
+		bool switches = s->running && stream_lens(s, (float)zoom).sensor != s->physical_sensor;
 		pthread_mutex_unlock(&s->lock);
 		if (switches) {
 			uint32_t remaining = 0;
@@ -1476,7 +1525,7 @@ stream_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
 		if (value == NULL || CFGetTypeID(value) != CFNumberGetTypeID() ||
 		    !CFNumberGetValue(value, kCFNumberDoubleType, &fps) || !isfinite(fps)) return ERR_PARAM;
 		bool minimum = key_is(key, "MinimumFrameRate"), allowed = key_is(key, "MaximumAllowedFrameRate");
-		const double property_max_fps = (double)PLJ110_CAMERA_MAX_FRAME_RATE;
+		const double property_max_fps = stream_format_max_fps(s);
 		if (allowed && fps == 0) fps = property_max_fps;
 		if (fps < PLJ110_CAMERA_MIN_FRAME_RATE || fps > property_max_fps) return ERR_UNSUPPORTED;
 		pthread_mutex_lock(&s->lock);
@@ -2490,10 +2539,8 @@ worker(void *context)
 			return NULL;
 		}
 		s->camera_fd = device;
-		struct hakios_camera_command select = { .command = HAKIOS_CAMERA_SENSOR,
-		    .a = s->physical_sensor, .b = ~0u };
-		ssize_t sent = write(device, &select, sizeof(select));
-		if (sent != sizeof(select)) {
+		ssize_t sent = stream_select_sensor(s, device, s->physical_sensor);
+		if (sent != (ssize_t)sizeof(struct hakios_camera_command)) {
 			int error = sent < 0 ? errno : EMSGSIZE;
 			stream_fault(s, error);
 			(void)close_camera_once(s, device);
@@ -2518,7 +2565,7 @@ worker(void *context)
 		ssize_t n;
 		wd_mark("loop");
 
-        struct lens_choice choice=rear_lens(s->camera->sensor,s->ready_mask,atomic_load(&s->zoom));
+        struct lens_choice choice=stream_lens(s,atomic_load(&s->zoom));
         if(choice.sensor!=s->physical_sensor) {
             uint64_t now = mach_absolute_time();
             if (candidate_sensor != choice.sensor) {
@@ -2571,9 +2618,8 @@ worker(void *context)
                 device=open(HAKIOS_CAMERA_DEVICE,O_RDWR|O_CLOEXEC);
                 if(device<0) {error=errno;break;}
                 s->camera_fd=device;
-                struct hakios_camera_command select={.command=HAKIOS_CAMERA_SENSOR,.a=choice.sensor,.b=~0u};
-                ssize_t sent=write(device,&select,sizeof(select));
-                if(sent!=sizeof(select)) {error=sent<0?errno:EMSGSIZE;break;}
+                ssize_t sent=stream_select_sensor(s,device,choice.sensor);
+                if(sent!=(ssize_t)sizeof(struct hakios_camera_command)) {error=sent<0?errno:EMSGSIZE;break;}
                 switch_open_ms=elapsed_ms(mach_absolute_time(),open_began);
                 pthread_mutex_lock(&s->lock);
                 s->physical_sensor=choice.sensor;s->base_zoom=choice.base_zoom;
@@ -2700,7 +2746,7 @@ worker(void *context)
 		cct = cct < 0 ? colour_temperature(&isp) : cct * 0.97f + colour_temperature(&isp) * 0.03f;
 		isp_tune(&isp, lux, cct);
 		pthread_mutex_lock(&s->lock);
-        choice=rear_lens(s->camera->sensor,s->ready_mask,atomic_load(&s->zoom));
+        choice=stream_lens(s,atomic_load(&s->zoom));
         if(choice.sensor==s->physical_sensor)s->applied_zoom=choice.requested_zoom;
         isp.zoom=s->applied_zoom/s->base_zoom;
 		bool af_now = s->af_now, af_locked = s->af_locked;
@@ -3060,7 +3106,7 @@ stream_begin_prewarm(CMBaseObjectRef o, bool graph, bool prewarm)
 		result = stream_stop_locked(o, &release, "stream-begin:reap-exited");
 		if (result) goto done;
 	}
-    struct lens_choice choice=rear_lens(s->camera->sensor,s->ready_mask,atomic_load(&s->zoom));
+    struct lens_choice choice=stream_lens(s,atomic_load(&s->zoom));
 	/* Open + sensor select happen in worker() (see there): doing the
 	 * cold-start write here blocked graph Start for seconds, and hung
 	 * it entirely when the kernel start stalled. */
@@ -3362,7 +3408,7 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	atomic_init(&s->format_index, 0);
 	atomic_init(&s->min_fps, PLJ110_CAMERA_MIN_FRAME_RATE);
 	atomic_init(&s->max_fps, 30);
-	atomic_init(&s->allowed_fps, PLJ110_CAMERA_MAX_FRAME_RATE);
+	atomic_init(&s->allowed_fps, PLJ110_CAMERA_MAX_FRAME_RATE_HS); /* effective = min(max_fps, allowed) */
 	atomic_init(&s->recording, false);
 	atomic_init(&s->zoom, 1);
 	pthread_mutex_init(&s->lock, NULL);
@@ -3419,8 +3465,12 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		 * key it stays unresolved until the hs_video mode lands. */
 		{ 4224, 3168, 4032, 3024, 0, 0, 4224, 3168, 0, 0, 4032, 3024, 30, false, true, 0 },
 		/* Video-60 geometry at the real 30 (UHD30 rides this format with
-		 * MaxFrameRateOverride=30; UHD60 must wait for hs_video). */
+		 * MaxFrameRateOverride=30). */
 		{ 4224, 2384, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 30, false, true, 0 },
+		/* Video-60 at its real 60: backed by the kernel's VIDEO60 mode
+		 * (vendor hs_video, 4096x2304 RAW10, 3772-line frames); output is
+		 * capped to that readout below. Last row: indices above unchanged. */
+		{ 4224, 2384, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 60, false, true, 0 },
 	};
 	static const struct format27_spec d421_tele_specs[] = {
 		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
@@ -3467,8 +3517,9 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 	CFMutableArrayRef format_array = CFArrayCreateMutable(NULL, (CFIndex)spec_count, &kCFTypeArrayCallBacks);
 	if (!format_array) { CFRelease(o); return NULL; }
 	for (size_t idx = 0; idx < spec_count; idx++) {
+		bool hs = specs[idx].max_fps > PLJ110_CAMERA_MAX_FRAME_RATE;
 		CFDictionaryRef entry = format27(&specs[idx], camera->fov,
-		    camera->formats[1][0], camera->formats[1][1]);
+		    camera->formats[1][0], hs ? 2304 : camera->formats[1][1]);
 		if (!entry) { CFRelease(format_array); CFRelease(o); return NULL; }
 		CFArrayAppendValue(format_array, entry);
 		CFRelease(entry);
