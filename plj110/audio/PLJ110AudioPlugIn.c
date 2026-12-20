@@ -846,6 +846,9 @@ static OSStatus stopClient(unsigned slot) {
     }
     return !gIoUsers ? stopDevice() : 0;
 }
+enum { kOverlapFrames = 2 };
+static uint32_t gRejectLoggedGen;
+static uint64_t gLateFrames;      /* late cycle heads dropped (kernel already sent silence) */
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d;
     if (o == kHawking) {
@@ -908,7 +911,7 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     unsigned slot = findClient(client);
     OSStatus r = slot == PLJ110_AUDIO_HAL_CLIENTS ? kAudioHardwareBadObjectError : stopClient(slot);
     pthread_mutex_unlock(&gLock);
-    halLog("StopIO client %u -> %d", (unsigned)client, (int)r);
+    halLog("StopIO client %u -> %d late_frames=%llu", (unsigned)client, (int)r, (unsigned long long)gLateFrames);
     return r;
 }
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client,
@@ -997,8 +1000,13 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
     if (op != kAudioServerPlugInIOOperationWriteMix) return kAudioHardwareUnsupportedOperationError;
     if (!info || (!main && frames) || frames > PLJ110_AUDIO_RING ||
         !(info->mOutputTime.mFlags & kAudioTimeStampSampleTimeValid)) return kAudioHardwareIllegalOperationError;
+    /* The HAL's IO-cycle sample time is Float64 and fractional while it
+     * tracks the clock (r2193: every WriteMix rejected, kernel written=0 in
+     * all five sessions). floor() keeps consecutive cycles contiguous:
+     * floor(t + frames) == floor(t) + frames for whole frames. */
     double t = info->mOutputTime.mSampleTime;
-    if (!isfinite(t) || t < 0 || t > 9007199254740991.0 || t != floor(t)) return kAudioHardwareIllegalOperationError;
+    if (!isfinite(t) || t < 0 || t > 9007199254740991.0) return kAudioHardwareIllegalOperationError;
+    t = floor(t);
     if (pthread_mutex_trylock(&gLock)) return kAudioHardwareNotRunningError;
     PLJ110AudioControl s;
     OSStatus r = kAudioHardwareNotRunningError;
@@ -1008,7 +1016,20 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
         uint64_t start, written = __atomic_load_n(&gProducer->written, __ATOMIC_ACQUIRE);
         /* Do not overwrite a queued slot or alias a slot in a future ring turn.
          * Explicit zeroing of gaps prevents stale PCM replay after wrap. */
-        if (plj110_speaker_pcm_start((uint64_t)t, s.lead_frames, &start) &&
+        /* Clock-tracking drift can move a cycle back by a frame or two:
+         * skip frames already written (never overwrite them). A larger
+         * overlap is a second context replaying a cycle and is refused. */
+        bool placed = plj110_speaker_pcm_start((uint64_t)t, s.lead_frames, &start);
+        /* A late cycle (head already silence-filled by the kernel) keeps
+         * its tail: ring slot = device frame, nothing is misplaced. */
+        uint64_t lower = written > s.out_queued ? written : s.out_queued;
+        if (placed && start < lower && lower - start < frames &&
+            (written <= s.out_queued || written - start <= kOverlapFrames)) {
+            uint32_t skip = (uint32_t)(lower - start);
+            if (written <= s.out_queued) gLateFrames += skip;
+            main = (Float32 *)main + (size_t)skip * 2; frames -= skip; start = lower;
+        }
+        if (placed &&
             start <= UINT64_MAX - PLJ110_AUDIO_PREFILL_MAX - frames &&
             start >= written && start >= s.out_queued && start - s.out_queued <= PLJ110_AUDIO_RING &&
             frames <= PLJ110_AUDIO_RING - (start - s.out_queued) &&
@@ -1030,7 +1051,16 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
             }
             if (start + frames > written) __atomic_store_n(&gProducer->written, start + frames, __ATOMIC_RELEASE);
             r = 0;
-        } else r = kAudioHardwareIllegalOperationError;
+        } else {
+            r = kAudioHardwareIllegalOperationError;
+            if (gRejectLoggedGen != s.generation) {
+                gRejectLoggedGen = s.generation;
+                halLog("WriteMix refused gen=%u t=%.3f lead=%u written=%llu out_queued=%llu out_frames=%llu frames=%u late=%llu",
+                       s.generation, info->mOutputTime.mSampleTime, s.lead_frames, (unsigned long long)written,
+                       (unsigned long long)s.out_queued, (unsigned long long)s.out_frames, (unsigned)frames,
+                       (unsigned long long)gLateFrames);
+            }
+        }
     }
     pthread_mutex_unlock(&gLock); return r;
 }

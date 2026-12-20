@@ -145,6 +145,28 @@ static void check_speaker_mix(PLJ110AudioControl *page)
     assert(producer.written == 1216 && output[1920] == 16383 && output[1921] == -16383);
     assert(DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
                          256,&cycle,stereo,NULL) == kAudioHardwareIllegalOperationError);
+    /* r2193: fractional IO-cycle sample times are floored, not refused. */
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 1216 + 0.6;
+    assert(!DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                          256,&cycle,stereo,NULL));
+    assert(producer.written == 1472);
+    /* One frame of clock drift backwards: the written frame is kept. */
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 1471;
+    assert(!DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                          256,&cycle,stereo,NULL));
+    assert(producer.written == 1727);
+    /* Late cycle: the kernel already sent silence up to out_queued; keep the tail. */
+    page->out_queued = 2000;
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 1900;
+    assert(!DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                          256,&cycle,stereo,NULL));
+    assert(producer.written == 2156 && gLateFrames == 100);
+    /* Entirely late: refused. */
+    page->out_queued = 4000;
+    cycle.mOutputTime.mSampleTime = page->lead_frames + 3000;
+    assert(DoIOOperation(driver,kDevice,kOutStream,143,kAudioServerPlugInIOOperationWriteMix,
+                         256,&cycle,stereo,NULL) == kAudioHardwareIllegalOperationError);
+    page->out_queued = 0;
     gControl = NULL; gProducer = NULL; gOut = NULL; gIoUsers = 0;
 }
 

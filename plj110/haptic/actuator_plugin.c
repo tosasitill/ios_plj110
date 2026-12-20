@@ -499,17 +499,18 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
     if(frames>PLJ110_HAPTIC_MAX_FRAMES || (!buffer && frames))return '!siz';if(!frames)return 0;
     if(!cycle || !(cycle->mOutputTime.mFlags&kAudioTimeStampSampleTimeValid) ||
        !isfinite(cycle->mOutputTime.mSampleTime) || cycle->mOutputTime.mSampleTime<0 ||
-       cycle->mOutputTime.mSampleTime>9007199254740991.0 ||
-       floor(cycle->mOutputTime.mSampleTime)!=cycle->mOutputTime.mSampleTime)return '!dat';
+       cycle->mOutputTime.mSampleTime>9007199254740991.0)return '!dat';
+    /* Fractional IO-cycle sample times are normal while the HAL tracks the
+     * clock (r2193: 2185 '!dat' refusals); floor keeps cycles contiguous. */
     if(pthread_mutex_trylock(&lock))return 'nope';
     struct client *c=client(id);OSStatus e=0;
     if(!c || !c->running || !live_io_locked())e='nope';
-    Float64 sample=cycle->mOutputTime.mSampleTime;
+    Float64 sample=floor(cycle->mOutputTime.mSampleTime);
     uint32_t hash=2166136261u;const uint8_t *bytes=buffer;
     for(unsigned i=0;i<frames*(4*PLJ110ActuatorChannels);i++)hash=(hash^bytes[i])*16777619u;
     bool duplicate=cycle_valid && sample==last_sample && frames==last_frames && hash==last_hash;
     if(!e && !duplicate) {
-        if(cycle_valid && sample<last_sample+last_frames)e='!dat';
+        if(cycle_valid && sample+2<last_sample+last_frames)e='!dat'; /* <=2 frames: clock drift */
         else if(count==QUEUE && !discard_expired_head(now_ns())){++full_rejects;e='nope';}
         else {
             /* Preserve scheduled inter-event gaps instead of appending the
