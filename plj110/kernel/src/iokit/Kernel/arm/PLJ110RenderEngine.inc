@@ -1530,6 +1530,45 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
    request->group,request->submission_id,request->stream_count);
  return kIOReturnSuccess;
 }
+/* Tiler heap OOM (CS_ACK bit 26 pending) with no heap-grow handler. kbase
+ * (kbase_queue_oom_event -> report_tiler_oom_error) does not acknowledge the
+ * event and terminates only the owning group; the other clients keep running.
+ * r2193: one Maps OOM marked the whole session uncertain and backboardd lost
+ * the device. Any other failure, or a step here that does not complete, keeps
+ * the session-wide path below. */
+static bool render_oom_isolate(RenderJobState *st,bool faulted) {
+ PLJ110RenderContext *c=st->c;RenderKernelGroup *g=st->g;vm_offset_t gpu=st->gpu;
+ if(faulted||!g||!resident||resident->uncertain||strcmp(st->phase,"completion-wait")||
+    !g->control.running||g->control.uncertain||g->control.suspended||!no_faults(gpu))return false;
+ auto &slot=resident->slots[g->slot];const auto &f=slot.access.interface;
+ if((input_word(resident->image,f.global_input)^output_word(resident->image,f.global_output))&(1u<<27))return false;
+ unsigned oom_mask=0;
+ for(unsigned i=0;i<3;i++) {
+  uint32_t req=input_word(resident->image,f.streams[i].input),ack=output_word(resident->image,f.streams[i].output);
+  if((req^ack)&0xc0000000u)return false;
+  if((req^ack)&(1u<<26))oom_mask|=1u<<i;
+ }
+ if(!oom_mask)return false;
+ PLJ110CSFQueueIO io=plj110_csf_queue_access_io(&slot.access);
+ IOReturn halt=plj110_csf_group_halt(&io,&g->control,resident->epoch,false,1000000000ULL);
+ if(halt!=kIOReturnSuccess) {
+  IOLog("PLJ110 RENDER OOM: group=%u slot=%u terminate=%x;session-wide path\n",st->request->group,g->slot,halt);return false;}
+ if(!flush_gpu(gpu)||!remove_as(gpu,resident->policy.saved_attr,resident->policy.saved_cfg,1)) {
+  IOLog("PLJ110 RENDER OOM: group=%u slot=%u AS1 detach failed;session-wide path\n",st->request->group,g->slot);return false;}
+ plj110_render_memory_detached(c);
+ /* The stream is stopped; retire the stale event bit so the slot reads quiet
+  * for release and reprogramming. */
+ for(unsigned i=0;i<3;i++)if(oom_mask&(1u<<i)) {
+  uint32_t req=input_word(resident->image,f.streams[i].input),ack=output_word(resident->image,f.streams[i].output);
+  if(!host_set(resident->image,f.streams[i].input,(req&~(1u<<26))|(ack&(1u<<26)))||
+     !clean_page(resident->image,f.streams[i].input))return false;
+ }
+ if(render_parked.g==g)render_parked={};
+ c->disabled=true;
+ IOLog("PLJ110 RENDER OOM: group=%u slot=%u id=%llu streams=%x terminated,AS1 detached;client context disabled,session kept\n",
+  st->request->group,g->slot,st->request->submission_id,oom_mask);
+ return true;
+}
 static IOReturn render_submit_uncertain(RenderJobState *st) {
  PLJ110RenderContext *c=st->c;RenderKernelGroup *g=st->g;const PLJ110RenderSubmission *request=st->request;
  const char *phase=st->phase;unsigned active=st->active;
@@ -1609,6 +1648,8 @@ static IOReturn render_submit_uncertain(RenderJobState *st) {
    request->group,g->slot,request->submission_id,phase,fault_address,fault_status);
   render_fault_log_mappings(c,fault_address);
  }
+ if(render_oom_isolate(st,faulted)) {
+  st->reply->status=(uint32_t)kIOReturnNoMemory;return kIOReturnNoMemory;}
  c->disabled=true;resident->uncertain=true;
  IOLog("PLJ110 RENDER GPU: submission uncertain;AS/MCU/DMA/power refs retained,no reset or retry\n");
  return kIOReturnIOError;

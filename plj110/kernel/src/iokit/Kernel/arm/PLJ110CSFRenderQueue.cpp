@@ -53,7 +53,10 @@ static void ack_snapshot(const PLJ110CSFQueueIO *io,const PLJ110CSFRenderGroup *
 static IOReturn wait_ack(const PLJ110CSFQueueIO *io,PLJ110CSFRenderGroup *g,unsigned state,bool streams,
  uint32_t global_req,uint32_t group_req,uint64_t epoch,uint64_t end) {
  for(;;) {
-  IOReturn health=plj110_csf_group_health(io,g,epoch);if(health!=kIOReturnSuccess)return health;
+  IOReturn health=plj110_csf_group_health(io,g,epoch);
+  /* STOP/TERMINATE (state 0) of a group with an unacknowledged tiler OOM:
+   * kbase terminates such a group without acknowledging the event. */
+  if(health!=kIOReturnSuccess&&!(health==kIOReturnNoMemory&&state==0))return health;
   uint32_t global_ack,group_ack,ack;
   if(!read(io,g->interface.global_output+8,&global_ack)||!read(io,g->interface.group_output+8,&group_ack)||
      !read(io,g->interface.group_output,&ack))return kIOReturnIOError;
