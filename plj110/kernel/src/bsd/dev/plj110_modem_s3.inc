@@ -13,6 +13,9 @@
 
 #define PLJ110MD_CH_SYS_RX 2
 #define PLJ110MD_CH_SYS_TX 3
+#define PLJ110MD_CH_PCM_RX 4    /* CCCI_PCM_RX, ccci_aud */
+#define PLJ110MD_CH_PCM_TX 5    /* CCCI_PCM_TX, ccci_aud */
+#define PLJ110MD_Q_PCM 0        /* port_cfg.c: txq/rxq 0 */
 #define PLJ110MD_CH_FS_RX 14
 #define PLJ110MD_CH_FS_TX 15
 #define PLJ110MD_CH_RPC_RX 32
@@ -1208,8 +1211,43 @@ static void plj110at_engine(unsigned ms){
  plj110at_reset();plj110at_pending=1;sent_ms=ms;
  if(plj110md_at_send(plj110at_step_command(idx))<0){plj110at_pending=0;radio_failed=1;if(plj110_at_enabled())plj110at_bridge_poison();}
 }
+/* SPC speech channel: MD->AP on ch4. Observation only: count and log
+ * packet heads (af20 is the SpeechOn reply the factory MO capture
+ * shows); never reply, never change call state from here. */
+static void plj110md_spc_rx(const uint8_t *pkt,uint32_t len){
+ uint32_t n=__atomic_fetch_add(&plj110md_spc_rx_pkts,1,__ATOMIC_RELAXED)+1;
+ if(n>32||len<16)return;
+ const uint32_t *h=(const uint32_t *)pkt;
+ printf("PLJ110 SPC: rx #%u len %u d0=%08x d1=%08x rsv=%08x | %08x %08x %08x %08x%s\n",
+  n,len,h[0],h[1],h[3],len>16?h[4]:0,len>20?h[5]:0,len>24?h[6]:0,len>28?h[7]:0,
+  (h[0]==0xaf20u||(len>17&&pkt[16]==0x20&&pkt[17]==0xaf))?" af20-candidate":"");
+}
+/* SpeechOn TX, modem thread only (q0 shared with sysmsg, tx unlocked).
+ * Gated experiment: payload framing is not pinned, variant selects the
+ * candidate shape; the ch4 af20 reply is the acceptance test. */
+static void plj110md_spc_tick(void){
+ uint32_t variant=__atomic_load_n(&plj110md_spc_pending,__ATOMIC_ACQUIRE);
+ if(!variant)return;
+ __atomic_store_n(&plj110md_spc_pending,0,__ATOMIC_RELAXED);
+ uint8_t payload[16+PLJ110_VOICE_SPH_SIZE];uint32_t n;
+ if(variant==1){
+  uint8_t wrap[PLJ110_VOICE_SPH_WRAP_SIZE];
+  plj110_voice_sph_wrap(wrap,NULL);
+  memcpy(payload,wrap,16);              /* pinned fields, no pointer */
+  plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,payload+16);
+  n=16+PLJ110_VOICE_SPH_SIZE;
+ }else{
+  plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,payload);
+  n=PLJ110_VOICE_SPH_SIZE;
+ }
+ int rc=plj110md_tx(PLJ110MD_Q_PCM,PLJ110MD_CH_PCM_TX,
+  PLJ110_VOICE_SPH_MSG_ID,16+n,PLJ110_VOICE_SPH_TYPE,payload,n);
+ printf("PLJ110 SPC: SpeechOn TX variant %u sim%u id%u len %u rc=%d (awaiting ch4 af20)\n",
+  variant,plj110md_spc_pend_sim+1,plj110md_spc_pend_id,n,rc);
+}
 static void plj110md_ready_tick(unsigned ms_since_ready){
  plj110mi_tick();
+ plj110md_spc_tick();
  static unsigned next,ctime_next,init_done,pins_done;
  if(!pins_done){pins_done=1;plj110md_sim_pin_dump();}
  plj110md_poll_tick(ms_since_ready);
@@ -1235,6 +1273,7 @@ static void plj110md_s3_rx(unsigned qi,unsigned chn,const uint8_t *pkt,uint32_t 
  if(chn==PLJ110MD_CH_RPC_RX)plj110md_rpc_handle(pkt,len);
  else if(chn==PLJ110MD_CH_FS_RX)plj110fs_rx(pkt,len);
  else if(chn==PLJ110MD_CH_SYS_RX)plj110md_sys_rx(pkt,len);
+ else if(chn==PLJ110MD_CH_PCM_RX)plj110md_spc_rx(pkt,len);
  else if(chn==PLJ110MD_CH_AT_RX)plj110md_at_rx(pkt,len);
  else if(chn==216){
   if(qi!=5||len<16||len>PLJ110MD_PKT_MAX){printf("PLJ110 MIPC: ch216 packet q%u len %u unexpected, transport quarantined\n",qi,len);plj110mi_online(0);}

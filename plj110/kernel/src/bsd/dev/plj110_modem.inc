@@ -540,6 +540,14 @@ static void plj110md_voice_usip_release(void){
 #include "plj110_call_probe.h"
 #include "plj110_speaker_afe.h"
 static uint32_t plj110md_ch_rx[PLJ110CP_CH];          /* modem thread only writes */
+/* SPC/CCCI speech channel (Android ccci_aud: TX ch5/q0, RX ch4/q0,
+ * eccci port_cfg.c md_ccci_ports). RX counted/logged by the modem
+ * thread in plj110md_spc_rx; SpeechOn TX is requested from the QMI
+ * thread via pending and sent by the modem thread (q0 is shared with
+ * sysmsg and plj110md_tx has no lock). */
+static uint32_t plj110md_spc_rx_pkts;
+static uint32_t plj110md_spc_pending;   /* 0 none, else variant 1|2 */
+static unsigned plj110md_spc_pend_sim,plj110md_spc_pend_id;
 static struct plj110_call_probe plj110md_cp;
 static LCK_GRP_DECLARE(plj110md_cp_grp,"plj110_call_probe");
 static LCK_MTX_DECLARE(plj110md_cp_lock,&plj110md_cp_grp);
@@ -716,9 +724,10 @@ static int plj110md_smem_init(void){
 }
 
 /* Voice data-plane owner state at each published call transition.
- * SpeechOn (MD 0x2f20/type25) has a host-tested sph_info builder but its
- * SPC/CCCI transport is not in this bridge's ownership and the wrapper
- * layout is not fully closed, so nothing is transmitted. AD50 frames are
+ * SpeechOn (MD 0x2f20/type25) rides CCCI ch5/q0 (ccci_aud) with the
+ * host-tested sph_info body; the payload framing is not yet pinned, so
+ * transmission stays behind plj110_speech_on=1|2 (frame variants) and
+ * the ch4 reply (af20) is the discriminator. AD50 frames are
  * constructed only while the USIP owner is qualified (bound+mapped+
  * pinned, e.g. under plj110_call_probe) and are never submitted: there
  * is no voice IPI transport owner. Hostless_Speech has no AFE owner and
@@ -729,8 +738,18 @@ static int plj110md_smem_init(void){
 static struct plj110_voice_bbdev_registry plj110md_bbdev;
 void plj110_md_call_voice_report(unsigned sim,unsigned id,unsigned ios_state,unsigned direction){
  static struct {bool valid;unsigned sim,id,state,direction;} last;
+ static struct {bool sent;unsigned sim,id;} speech;
  if(last.valid&&last.sim==sim&&last.id==id&&last.state==ios_state&&last.direction==direction)return;
  last.valid=true;last.sim=sim;last.id=id;last.state=ios_state;last.direction=direction;
+ int speech_gate=plj110_arg("plj110_speech_on",0);
+ if(ios_state==9){speech.sent=false;
+  __atomic_store_n(&plj110md_spc_pending,0,__ATOMIC_RELAXED);}
+ else if(ios_state==3&&(speech_gate==1||speech_gate==2)&&
+         !(speech.sent&&speech.sim==sim&&speech.id==id)){
+  speech.sent=true;speech.sim=sim;speech.id=id;
+  plj110md_spc_pend_sim=sim;plj110md_spc_pend_id=id;
+  __atomic_store_n(&plj110md_spc_pending,(uint32_t)speech_gate,__ATOMIC_RELEASE);
+ }
  uint8_t body[PLJ110_VOICE_SPH_SIZE];
  plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,body);
  uint32_t sum=0;for(unsigned i=0;i<sizeof(body);i++)sum=sum*33u+body[i];
@@ -741,8 +760,10 @@ void plj110_md_call_voice_report(unsigned sim,unsigned id,unsigned ios_state,uns
    "constructed-not-submitted(no voice IPI transport)":
    "bound-not-qualified(no pin; plj110_call_probe=1 pins per call)";
  }
- printf("PLJ110 CALL: voice data-plane sim%u id%u state%u dir%u | speech_on=not-sent(no SPC/CCCI transport) sph_sum=%08x | ad50=%s | hostless=no-owner | bbdev=%s\n",
-  sim+1,id,ios_state,direction,sum,ad50,
+ printf("PLJ110 CALL: voice data-plane sim%u id%u state%u dir%u | speech_on=%s sph_sum=%08x spc_rx=%u | ad50=%s | hostless=no-owner | bbdev=%s\n",
+  sim+1,id,ios_state,direction,
+  speech_gate==1||speech_gate==2?"queued(gated experiment)":"not-sent(plj110_speech_on gate off)",
+  sum,__atomic_load_n(&plj110md_spc_rx_pkts,__ATOMIC_RELAXED),ad50,
   plj110_voice_bbdev_ingress_open(&plj110md_bbdev)?"provider-registered":"no-provider(no PCM supplier)");
 }
 
