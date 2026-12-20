@@ -7,6 +7,13 @@ PLJ110（MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D93 身份）。�
 
 ## 1. 当前状态
 
+- **12/20 r2194 真机（boot `plj110-20261220-203119-c0472152`，plugins 仍为 2193，未写 mailbox）**。日志 `.local/plj110/logs/plj110-20261220-203119-c0472152-usb.txt`，回 fastboot 停住。
+  - **UFS MCQ 真机成立**（eea3b6b0 + 451018c4）：`stage=12 active=1`，8 队列，`device_qdepth=4`（`qd_max=3`），三项自检通过；约 90 s 共 9 万条命令 `err=0 stray=0`，中断完成（`irq_empty`/`polled` 各约 0.5%）。启动峰值 rd≈279 MB/s（受需求限制，未做顺序带宽测量）。上一镜像 `202317` 卡在 `disk1 I/O error`：块设备是 512 B 块，异步路径对非 4 KiB 对齐请求返回 EINVAL，被 IOKit 报成 IOError；现改为 EAGAIN 走同步路径，并即时打印前 8 次拒绝/失败（tag、LBA、OCS、sense）。
+  - **扬声器**（daa63ad1）：WriteMix 不再全拒，`written=247808`（r2193 为 0）；但 `late_frames=94400`、`silence_periods=517`、`peak=0`。第一周期整段落后被正确拒绝。下一步：确认 `peak=0` 是播放源静音还是 `gStreamActive`/gain 为 0，并查 HAL 周期为何持续落后内核游标（lead 3840）。
+  - **相机 60 fps**（08d0c72a，后置 hs_video 4096x2304 / 3772 行，D421 `Video-60` 行）：本轮未开相机，无 `CAMERA: start ... mode=60` 证据，仍为落码未验。
+  - **GPU tiler OOM 单组隔离**（1138c5d8）：本轮无 `RENDER OOM`（未开地图），未验。
+  - 仍在：gpsd sig6 循环；Sileo 已装出（`files=115`）但 75.9 s sig6 崩溃；NFC `CORE_INIT rsp errno=22`（NCI 2.0 响应 13 B 被拒）。
+  - 注意：`plj110.py test` 前须确认无旧 `usb_log.py` 进程，否则日志会被旧进程抢走（本轮 `202317` 只收到 LK 输出）。
 - **12/20 r2193 统一日志分析（Android 只读提取，`.local/plj110/logs/unified-r2193-1915/decoded.csv`，2.3M 行，UTC 10:47–11:12 共三次启动）**。r2193 run2 USB：`plj110-20261220-190232-9d679ad2-r2193-run2-usb.txt`。
   - **地图仍使 GPU 停摆**：run2 30.752 `CSF TILER OOM`（插件已是 2193，32 MiB 堆仍不够）→ backboardd 崩溃。需要真正的 tiler 扩堆处理或单组隔离，加大堆不是解。
   - **Sileo 未安装（已修，9b774fc7，未上机）**：内核嵌入包是 CRC32 XZ，内核从未调用 `xz_crc32_init()` → 全部 `XZ_DATA_ERROR` → `SILEO APP files=115 created=0 errno=22`（Installer/rootexec 同）。`xz_dec_init` 内建表；`test_xz_kernel_crc.py` 去掉修复即失败。候选 `plj110-20261220-192423-a735ed50`（17,002,496 B，built=staged=`91ce589f5cb1`，mailbox 不变），未刷机。
