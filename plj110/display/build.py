@@ -58,7 +58,7 @@ def main():
         'disable_boot_arg': 'plj110_ui=0',
         'artwork_subtype': 2622 if a.arch == 'arm64e' else 2556, 'offset_native_pixels': 20,
         'native_d93_scenes': native,
-        'uikit_statusbar_provider': '_UIStatusBarVisualProvider_DynamicSplitMedium' if a.arch == 'arm64e' else None,
+        'uikit_statusbar_provider': None,  # apps keep UIKit native choice (r2194)
         'portrait_main_display_only': True,
         'targets': ['SpringBoard', 'MobilePhone'] + (['UIKit applications'] if a.arch == 'arm64e' else []),
         'mobile_phone_uuid': '578B5552-73DB-3937-AF87-6CEB88D2E690',

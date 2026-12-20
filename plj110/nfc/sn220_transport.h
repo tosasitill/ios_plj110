@@ -66,25 +66,28 @@ static inline int sn220_bringup(const struct sn220_io *io, unsigned *stage)
     io->delay_ms(io->ctx, SN220_VEN_WAIT_MS);
     if (io->ven_set(io->ctx, 1)) return SN220_EIO;
     io->delay_ms(io->ctx, SN220_VEN_WAIT_MS);
-    *stage = 2; /* CORE_RESET: RSP gid0 oid0 + NTF gid0 oid2, any order */
+    *stage = 2; /* CORE_RESET: RSP gid0 oid0; NCI 2.0 adds NTF gid0 oid0 */
     len = (unsigned)nci_core_reset(pkt);
     if (io->i2c_write(io->ctx, pkt, len)) return SN220_EIO;
     io->delay_ms(io->ctx, SN220_RESET_RSP_DELAY_MS);
-    int rsp = 0, ntf = 0;
+    int rsp = 0, ntf = 0, nci2 = 0;
     for (int i = 0; i < 2 && !(rsp && ntf); i++) {
         int e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
         if (e) return e;
-        if (nci_is_rsp(pkt, len, 0, 0)) rsp = 1;
-        else if (nci_is_ntf(pkt, len, 0, 2)) ntf = 1;
+        if (nci_is_rsp(pkt, len, 0, 0) && len >= 4) {
+            rsp = 1; nci2 = pkt[2] == 1;
+            if (pkt[3]) return SN220_EIO;
+        } else if (nci_is_ntf(pkt, len, 0, 0)) ntf = 1;
         else return SN220_EPROTO;
     }
-    if (!rsp) return SN220_EPROTO;
+    if (!rsp || (nci2 && !ntf)) return SN220_EPROTO;
     *stage = 3; /* CORE_INIT */
-    len = (unsigned)nci_core_init(pkt);
+    len = (unsigned)(nci2 ? nci2_core_init(pkt) : nci_core_init(pkt));
     if (io->i2c_write(io->ctx, pkt, len)) return SN220_EIO;
     int e = sn220_read_packet(io, pkt, sizeof(pkt), &len);
     if (e) return e;
-    if (!nci_is_rsp(pkt, len, 0, 1)) return SN220_EPROTO;
+    if (!nci_is_rsp(pkt, len, 0, 1) || len < 4) return SN220_EPROTO;
+    if (pkt[3]) return SN220_EIO;
     *stage = 4;
     return SN220_OK;
 }

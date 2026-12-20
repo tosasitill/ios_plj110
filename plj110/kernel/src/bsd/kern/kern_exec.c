@@ -7618,11 +7618,11 @@ plj110_seed_uikit_statusbar(proc_t p, user_addr_t scratch, user_addr_t end)
   * It walks the class hierarchy for _UIStatusBarVisualProvider. STUI
   * belongs to a separate protocol, so use UIKit split (5) for apps.
   * 0 clears the key. Keep 1..3 (STUI) and 4..6 (UIKit) for comparison. */
-#ifdef PLJ110_UI_BRIDGE_ARM64E
- const int provider_default=5;
-#else
+ /* Default 0 (clear the key) on every arch: r2176 forced UIKit split (5)
+  * into every app and the in-app status bar came out too tall on the
+  * 418x920 panel; r2149 (cleared) was accepted on device. SpringBoard keeps
+  * its own STUI selection in the UI bridge. 1..6 stay for comparison. */
  const int provider_default=0;
-#endif
 
  static const char body1[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_LegacyPhone</string>\n</dict>\n</plist>\n";
  static const char body2[]="<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n\t<key>UIStatusBarVisualProviderClassName</key>\n\t<string>STUIStatusBarVisualProvider_DynamicSplitMedium</string>\n</dict>\n</plist>\n";

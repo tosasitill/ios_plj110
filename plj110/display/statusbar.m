@@ -437,7 +437,7 @@ typedef struct {
     Class phone, split;
     unsigned notes;
 } PLJ110PhoneProvider;
-static PLJ110PhoneProvider statusUI, uiKit;
+static PLJ110PhoneProvider statusUI;
 
 static Class phoneProvider(PLJ110PhoneProvider *family, id cls, SEL sel, UIScreen *screen, id info)
 {
@@ -454,10 +454,6 @@ static Class phoneProvider(PLJ110PhoneProvider *family, id cls, SEL sel, UIScree
 static Class statusPhone(id cls, SEL sel, UIScreen *screen, id info)
 {
     return phoneProvider(&statusUI, cls, sel, screen, info);
-}
-static Class kitPhone(id cls, SEL sel, UIScreen *screen, id info)
-{
-    return phoneProvider(&uiKit, cls, sel, screen, info);
 }
 static bool installPhoneFactory(PLJ110PhoneProvider *family, const char *phoneName,
                                 const char *splitName, PhoneFactory replacement)
@@ -500,9 +496,9 @@ static void statusui_image_added(const struct mach_header *mh, intptr_t slide)
 static void installStatusUI(void)
 {
     if (statusui_installed) return;
-    if (!uiKit.original && compatible_image("/UIKitCore.framework/UIKitCore", d93UIKit))
-        installPhoneFactory(&uiKit, "_UIStatusBarVisualProvider_Phone",
-                            "_UIStatusBarVisualProvider_DynamicSplitMedium", kitPhone);
+    /* Only SystemStatusUI (SpringBoard) is steered: r2175 fell back to
+     * STUI Fallback (no clock). Apps keep UIKit's own provider choice; r2176
+     * forcing UIKit DynamicSplitMedium there made the app status bar too tall. */
     static const unsigned char uuid[16]={0xe0,0xf4,0x0c,0xa4,0xaf,0x47,0x3c,0x85,
         0x9a,0x0f,0xc2,0x6f,0x2a,0x6f,0x54,0xe4};
     if (!compatible_image("/SystemStatusUI.framework/SystemStatusUI",uuid)) {

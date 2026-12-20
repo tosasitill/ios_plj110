@@ -187,7 +187,7 @@ static int ven_cycle(unsigned wait_ms){
   return e;
 }
 static int core_reset_init(void){
-  uint8_t pkt[64]; unsigned len=0; int rsp=0,ntf=0;
+  uint8_t pkt[64]; unsigned len=0; int rsp=0,ntf=0,nci2=0;
   const uint8_t reset[4]={0x20,0x00,0x01,0x00};
   int e=xfer(reset,4,NULL,0);
   printf("PLJ110 NFC: CORE_RESET write errno=%d stat=%x\n",e,last_stat_);
@@ -198,21 +198,28 @@ static int core_reset_init(void){
     printf("PLJ110 NFC: CORE_RESET pkt%d errno=%d len=%u %02x %02x %02x\n",
       i,e,len,pkt[0],pkt[1],pkt[2]);
     if(e)return e;
-    if(len>=3&&pkt[0]==0x40&&pkt[1]==0)rsp=1;
-    else if(len>=3&&pkt[0]==0x60&&pkt[1]==2)ntf=1;
+    /* NCI 2.0 (SN220T): RSP 40 00 01 <status>, then CORE_RESET_NTF
+     * 60 00 <len> <trigger> <cfg> <nci_ver> <mfr> ... (r2193 device:
+     * 60 00 0a 02 ...). NCI 1.x RSP carries 3 bytes and no NTF. */
+    if(len>=4&&pkt[0]==0x40&&pkt[1]==0){rsp=1;nci2=pkt[2]==1;if(pkt[3])return EIO;}
+    else if(len>=3&&pkt[0]==0x60&&pkt[1]==0)ntf=1;
     else return EPROTO;
+    if(ntf&&len>=8)printf("PLJ110 NFC: CORE_RESET_NTF trigger=%02x cfg=%02x nci=%02x mfr=%02x\n",
+      pkt[3],pkt[4],pkt[5],pkt[6]);
   }
-  printf("PLJ110 NFC: CORE_RESET rsp=%d ntf=%d\n",rsp,ntf);
-  if(!rsp)return EPROTO;
-  const uint8_t init[3]={0x20,0x01,0x00};
-  e=xfer(init,3,NULL,0);
+  printf("PLJ110 NFC: CORE_RESET rsp=%d ntf=%d nci2=%d\n",rsp,ntf,nci2);
+  if(!rsp||(nci2&&!ntf))return EPROTO;
+  /* NCI 2.0 CORE_INIT_CMD carries two feature bytes (Android libnfc-nci
+   * nci_snd_core_init(NCI_VERSION_2_0): 20 01 02 00 00). */
+  const uint8_t init1[3]={0x20,0x01,0x00}, init2[5]={0x20,0x01,0x02,0x00,0x00};
+  e=nci2?xfer(init2,5,NULL,0):xfer(init1,3,NULL,0);
   printf("PLJ110 NFC: CORE_INIT write errno=%d stat=%x\n",e,last_stat_);
   if(e)return e;
   e=read_pkt(pkt,sizeof(pkt),&len,PLJ110NFC_IRQ_TIMEOUT_MS);
   printf("PLJ110 NFC: CORE_INIT rsp errno=%d len=%u %02x %02x %02x %02x (nfcd bridge next)\n",
     e,len,pkt[0],pkt[1],pkt[2],len>3?pkt[3]:0);
   if(e)return e;
-  return (len>=3&&pkt[0]==0x40&&pkt[1]==1)?0:EPROTO;
+  return (len>=4&&pkt[0]==0x40&&pkt[1]==1)?(pkt[3]?EIO:0):EPROTO;
 }
 static void nfc_thread(void*arg,wait_result_t w){
   (void)arg;(void)w; sleep_ms(2000);
