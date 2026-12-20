@@ -27,7 +27,7 @@ so lsd reseeds WebKit appexes (com.apple.WebKit.WebContent) and PLJ110Installer.
  		} else {
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -8851,11 +8851,60 @@
+@@ -8851,9 +8851,58 @@
   return unlink(p, &u, &rv);
  }
  
@@ -81,11 +81,8 @@ so lsd reseeds WebKit appexes (com.apple.WebKit.WebContent) and PLJ110Installer.
 +}
 +
  static void
- plj110_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
+ plj110_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end, const char *marker)
  {
-  static const char marker[] =
--     "/private/var/mobile/Library/Caches/.plj110-installer-ls-v1";
-+     "/private/var/mobile/Library/Caches/.plj110-installer-ls-v4";
   vnode_t vp = NULLVP;
   if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp,
       vfs_context_kernel())) {

@@ -76,6 +76,7 @@ acp-*.jsonl
 # feature worktrees (git worktree add .worktrees/<topic>)
 .worktrees/
 plj110/kernel/generated/plj110_installer_app.inc
+plj110/kernel/generated/plj110_sileo_app.inc
 
 # plj110-rename baseline exclusions (2026-12-19): build cache, log dump, identity bundles
 .cache/

@@ -4771,7 +4771,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
  		goto bad;
-@@ -7917,178 +8041,2923 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
+@@ -7917,178 +8041,2992 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
  }
  
  #include <sys/reboot.h>
@@ -5259,16 +5259,42 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +/* Old generated inputs remain usable until the installer table is regenerated. */
 +#define PLJ110_INSTALLER_APP_ID "legacy"
 +#endif
++/* Sileo/installer files are embedded XZ-compressed (20 MiB boot
++ * ceiling); raw_bytes == bytes means stored uncompressed. */
++#include "plj110_xz_dec.inc"
 +static int
-+plj110_installer_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
-+    const char *root, bool create, unsigned *created)
++plj110_inflate_file(const struct plj110_installer_file *f, uint8_t **out)
 +{
-+ for (unsigned i = 0; i < sizeof(plj110_installer_files) / sizeof(plj110_installer_files[0]); i++) {
-+  const struct plj110_installer_file *f = &plj110_installer_files[i];
++ *out = NULL;
++ if (f->raw_bytes == f->bytes) return 0;
++ uint8_t *buf = kalloc_data(f->raw_bytes, Z_WAITOK | Z_ZERO);
++ if (!buf) return ENOMEM;
++ struct xz_dec *dec = xz_dec_init(XZ_DYNALLOC, 1 << 21);
++ if (!dec) { kfree_data(buf, f->raw_bytes); return ENOMEM; }
++ struct xz_buf b = {
++  .in = f->data, .in_pos = 0, .in_size = f->bytes,
++  .out = buf, .out_pos = 0, .out_size = f->raw_bytes,
++ };
++ enum xz_ret ret = xz_dec_run(dec, &b);
++ xz_dec_end(dec);
++ if (ret != XZ_STREAM_END || b.out_pos != f->raw_bytes) {
++  kfree_data(buf, f->raw_bytes);
++  return EINVAL;
++ }
++ *out = buf;
++ return 0;
++}
++static int
++plj110_bundle_files_at(proc_t p, user_addr_t scratch, user_addr_t end,
++    const char *root, bool create, unsigned *created,
++    const struct plj110_installer_file *files, unsigned count)
++{
++ for (unsigned i = 0; i < count; i++) {
++  const struct plj110_installer_file *f = &files[i];
 +  char path[256], parent[256];
 +  int n = snprintf(path, sizeof(path), "%s/%s", root, f->name);
 +  if (n < 0 || (size_t)n >= sizeof(path)) return E2BIG;
-+  int error = plj110_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
++  int error = plj110_bbfw_equal_mode(path, f->sha, f->raw_bytes, f->mode);
 +  if (!error) continue;
 +  if (!create || (error != ENOENT && error != EEXIST)) return error;
 +
@@ -5276,8 +5302,13 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +  *strrchr(parent, '/') = 0;
 +  error = plj110_bbfw_directory(p, scratch, end, parent);
 +  if (error) return error;
++  uint8_t *inflated = NULL;
++  error = plj110_inflate_file(f, &inflated);
++  if (error) return error;
 +  int made = 0;
-+  error = plj110_bbfw_write(p, scratch, end, path, f->data, f->bytes, f->sha, &made);
++  error = plj110_bbfw_write(p, scratch, end, path,
++      inflated ? inflated : f->data, f->raw_bytes, f->sha, &made);
++  if (inflated) kfree_data(inflated, f->raw_bytes);
 +  if (error) return error;
 +  if (f->mode != 0644) {
 +   if (scratch > end || (size_t)n + 1 > end - scratch) return E2BIG;
@@ -5288,7 +5319,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +   error = chmod(p, &m, &rv);
 +   if (error) return error;
 +  }
-+  error = plj110_bbfw_equal_mode(path, f->sha, f->bytes, f->mode);
++  error = plj110_bbfw_equal_mode(path, f->sha, f->raw_bytes, f->mode);
 +  if (error) return error;
 +  *created += (unsigned)made;
 + }
@@ -5302,10 +5333,10 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 -	} else {
 -		user32_addr_t argv32bit[3] = {};
 +static int
-+plj110_publish_installer_app(proc_t p, user_addr_t scratch, user_addr_t end, unsigned *created)
++plj110_publish_bundle(proc_t p, user_addr_t scratch, user_addr_t end, unsigned *created,
++    const char *root, const char *stage,
++    const struct plj110_installer_file *files, unsigned count)
 +{
-+ static const char root[] = "/Applications/PLJ110Installer.app";
-+ static const char stage[] = "/Applications/.plj110-installer-" PLJ110_INSTALLER_APP_ID;
 + vnode_t vp = NULLVP;
 + int error = vnode_lookup(root, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel());
 + bool replace = error == 0;
@@ -5313,20 +5344,21 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +  bool directory = vnode_isdir(vp);
 +  vnode_put(vp);
 +  if (!directory) return EEXIST;
-+  error = plj110_installer_files_at(p, scratch, end, root, false, created);
++  error = plj110_bundle_files_at(p, scratch, end, root, false, created, files, count);
 +  if (!error) return 0;
 + }
 + if (error != ENOENT && error != EEXIST) return error;
 +
-+ error = plj110_installer_files_at(p, scratch, end, stage, true, created);
++ error = plj110_bundle_files_at(p, scratch, end, stage, true, created, files, count);
 + if (error) return error;
-+ if (scratch > end || sizeof(stage) + sizeof(root) > end - scratch) return E2BIG;
-+ error = copyout(stage, scratch, sizeof(stage));
-+ if (!error) error = copyout(root, scratch + sizeof(stage), sizeof(root));
++ size_t stage_len = strlen(stage) + 1, root_len = strlen(root) + 1;
++ if (scratch > end || stage_len + root_len > end - scratch) return E2BIG;
++ error = copyout(stage, scratch, stage_len);
++ if (!error) error = copyout(root, scratch + stage_len, root_len);
 + if (error) return error;
 + int32_t rv = 0;
 + struct renameatx_np_args request = {
-+  .fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD, .to = scratch + sizeof(stage),
++  .fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD, .to = scratch + stage_len,
 +  .flags = replace ? RENAME_SWAP : RENAME_EXCL
 + };
 + return renameatx_np(p, &request, &rv);
@@ -5355,10 +5387,8 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +}
 +
 +static void
-+plj110_installer_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end)
++plj110_ls_invalidate(proc_t p, user_addr_t scratch, user_addr_t end, const char *marker)
 +{
-+ static const char marker[] =
-+     "/private/var/mobile/Library/Caches/.plj110-installer-ls-v1";
 + vnode_t vp = NULLVP;
 + if (!vnode_lookup(marker, VNODE_LOOKUP_NOFOLLOW, &vp,
 +     vfs_context_kernel())) {
@@ -5384,7 +5414,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +     "/private/var/mobile/Library/Preferences/com.apple.MobileCoreServices/"
 +     "com.apple.LaunchServices.plist")) removed++;
 + int error = plj110_bbfw_directory(p, scratch, end, marker);
-+ printf("PLJ110 INSTALLER LS: invalidated removed=%u marker errno=%d\n",
++ printf("PLJ110 LS: invalidated removed=%u marker errno=%d\n",
 +     removed, error);
 +}
 +
@@ -5393,13 +5423,51 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +{
 + if (!plj110_apfs_root() || /*root_rw stays false on 27: SystemOS union replaces APFS window; early pre-union call writes like HAL*/ !plj110_arg("plj110_installer_app", 1)) { printf("PLJ110 INSTALLER APP: skipped apfs_root=%d root_rw=%d\n", plj110_apfs_root(), plj110_apfs_root_rw); return; }
 + unsigned created = 0;
-+ int error = plj110_publish_installer_app(p, scratch, end, &created);
++ int error = plj110_publish_bundle(p, scratch, end, &created,
++     "/Applications/PLJ110Installer.app",
++     "/Applications/.plj110-installer-" PLJ110_INSTALLER_APP_ID,
++     plj110_installer_files,
++     (unsigned)(sizeof(plj110_installer_files) / sizeof(plj110_installer_files[0])));
 + printf("PLJ110 INSTALLER APP: /Applications/PLJ110Installer.app files=%u created=%u errno=%d\n",
 +     (unsigned)(sizeof(plj110_installer_files) / sizeof(plj110_installer_files[0])), created, error);
-+ if (!error || error == EEXIST) plj110_installer_ls_invalidate(p, scratch, end);
++ if (!error || error == EEXIST) plj110_ls_invalidate(p, scratch, end,
++     "/private/var/mobile/Library/Caches/.plj110-installer-ls-v4");
 +}
 +#else
 +static void plj110_installer_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
++#endif
++
++/* Sileo + giveMeRoot + plj110-rootexec, same publish pattern as the
++ * installer. Owner authorized baking into the image 2026-12-20.
++ * giveMeRoot (0755, in the bundle) execs /var/storm/usr/bin/plj110-rootexec
++ * (04755, caller pinned to the Sileo binary hash in callers.json). */
++#if __has_include("../../../generated/plj110_sileo_app.inc")
++#pragma clang section rodata="__DATA,__plj110fw"
++#include "../../../generated/plj110_sileo_app.inc"
++#pragma clang section rodata=""
++static void
++plj110_sileo_app(proc_t p, user_addr_t scratch, user_addr_t end)
++{
++ if (!plj110_apfs_root() || !plj110_arg("plj110_sileo_app", 1)) { printf("PLJ110 SILEO APP: skipped apfs_root=%d root_rw=%d\n", plj110_apfs_root(), plj110_apfs_root_rw); return; }
++ unsigned created = 0;
++ int error = plj110_publish_bundle(p, scratch, end, &created,
++     "/Applications/Sileo.app",
++     "/Applications/.plj110-sileo-" PLJ110_SILEO_APP_ID,
++     plj110_sileo_files,
++     (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])));
++ printf("PLJ110 SILEO APP: /Applications/Sileo.app files=%u created=%u errno=%d\n",
++     (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])), created, error);
++ if (!error || error == EEXIST) plj110_ls_invalidate(p, scratch, end,
++     "/private/var/mobile/Library/Caches/.plj110-sileo-ls-v1");
++ unsigned rx_created = 0;
++ int rx_error = plj110_bundle_files_at(p, scratch, end,
++     "/private/var/storm/usr/bin", true, &rx_created, plj110_rootexec_files,
++     (unsigned)(sizeof(plj110_rootexec_files) / sizeof(plj110_rootexec_files[0])));
++ printf("PLJ110 ROOTEXEC: /private/var/storm/usr/bin/plj110-rootexec created=%u errno=%d\n",
++     rx_created, rx_error);
++}
++#else
++static void plj110_sileo_app(proc_t p,user_addr_t scratch,user_addr_t end){(void)p;(void)scratch;(void)end;}
 +#endif
  
 -		error = copyout(argv32bit, scratch_addr, sizeof(argv32bit));
@@ -7752,6 +7820,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +	if(error)return error;
 +	plj110_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +	plj110_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++	plj110_sileo_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +	plj110_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +	{ /* The PLJ110 UFS paths never reach plj110_ufs.c's sampler start; start it here (idempotent). */
 +	 extern void plj110_sample_start_legacy(void); plj110_sample_start_legacy(); }

@@ -282,10 +282,11 @@
  	 extern void plj110_audio_handoff_report(void);
  	 plj110_audio_handoff_report();
  	 int cbn_error=plj110_cbn_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
-@@ -10795,7 +10828,9 @@
+@@ -10795,8 +10828,10 @@
  	if(error)return error;
  	plj110_digital_touch(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
  	plj110_installer_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	plj110_sileo_app(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 -	plj110_apfs_window_close(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
 +	if (plj110_root_rw_state[2] == -1) {
 +		plj110_apfs_window_close(p, scratch_addr + 3 * sizeof(user64_addr_t), scratch_end);

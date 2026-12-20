@@ -191,6 +191,11 @@ def compile_boot(ident):
     verify_appsync_packaged()
     step('installer-app', 'python3.13', '-I', 'plj110/build/scripts/gen-installer-app.py',
          APPSYNC / 'root/Applications/PLJ110Installer.app')
+    step('rootexec', 'python3.13', '-I', 'plj110/sileo/rootexec/build.py',
+         '--developer-dir', cfg['developer_dir'], '--arch', 'arm64e',
+         '--out', work / 'rootexec')
+    step('sileo-app', 'python3.13', '-I', 'plj110/build/scripts/gen-sileo-app.py',
+         OUT / 'sileo-app-24A446-arm64e/Sileo.app', work / 'rootexec')
     mav = HEADER.parent / 'plj110_baseband_mav24.inc'
     require(mav.exists() and 'PLJ110_BBFW24_PRESENT 1' in mav.read_text(), '缺 Mav24（.local/plj110/ios27/generated）')
     name = f'{work.name}-r{revision()}'

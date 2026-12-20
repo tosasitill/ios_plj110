@@ -497,6 +497,7 @@ bsd/dev/plj110_vdec_integrate.inc
 bsd/kern/plj110_bt_vendor27_exec_env.inc
 bsd/kern/plj110_safari_asset_exec_env.inc
 bsd/kern/plj110_apple_auth_install.inc
+bsd/kern/plj110_xz_dec.inc
 bsd/dev/plj110_touch_wake.h
 bsd/dev/plj110_nfc.c
 bsd/dev/plj110_nfc_i2c14.h

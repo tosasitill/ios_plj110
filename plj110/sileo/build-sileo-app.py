@@ -270,7 +270,7 @@ class Builder:
             "-emit-executable", "-o", app / "Sileo",
         ] + swift_sources + objs + self.libs + self.storm_tbds() + [
             "-lsqlite3", "-lz", "-lbz2", "-lc++", "-liconv",
-            "-Xlinker", "-rpath", "-Xlinker", "/var/storm/usr/lib",
+            "-Xlinker", "-dead_strip", "-Xlinker", "-rpath", "-Xlinker", "/var/storm/usr/lib",
         ] + [flag for fw in frameworks for flag in ("-framework", fw)],
             env=self.env)
 
@@ -368,6 +368,10 @@ class Builder:
         ents["application-identifier"] = "org.coolstar.SileoStore"
         ents_path = self.work / "Sileo.entitlements"
         ents_path.write_bytes(plistlib.dumps(ents))
+        # Strip local symbols: boot payload has a 20 MiB ceiling and the
+        # unstripped Swift binary alone pushes the candidate over it.
+        strip = self.args.developer_dir / "Toolchains/XcodeDefault.xctoolchain/usr/bin/strip"
+        run([strip, "-x", app / "Sileo"], env=self.env)
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
              "--entitlements", ents_path, app / "Sileo"], env=self.env)
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
