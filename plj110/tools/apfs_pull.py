@@ -267,9 +267,14 @@ def main():
     p.add_argument('--since', help='only files modified at/after this UTC time (YYYY-MM-DDTHH:MM)')
     a = ap.parse_args()
     m = json.loads(Path(a.manifest).read_text())
-    pol = m['apfs_policy']
+    # The iOS 27 root (System + Data volumes) is the top-level root image; apfs_policy has
+    # held the read-only SystemOS cryptex since 2026-12-12. pinfile lives beside the
+    # pinned firmware (provisioned_pinfile), not beside either image.
+    from ios27_root_manifest import provisioned_pinfile
+    pol = m['apfs_policy'] if a.volume == 'cryptex' else {'device_file': m['device_file'], 'bytes': m['bytes']}
     tmp = Path(a.manifest).with_name('.apfs-pull-manifest.json')
-    tmp.write_text(json.dumps({'device_file': pol['device_file'], 'bytes': pol['bytes']}))
+    tmp.write_text(json.dumps({'device_file': pol['device_file'], 'bytes': pol['bytes'],
+                               'pinfile': provisioned_pinfile(m)}))
     raw = Raw(tmp, a.serial)
     c = Container(raw)
     vol = Volume(c, a.volume)

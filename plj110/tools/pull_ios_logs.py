@@ -25,7 +25,7 @@ class Raw:
     def __init__(self, manifest, serial=None):
         m = json.loads(Path(manifest).read_text())
         self.path, self.size = m['device_file'], m['bytes']
-        self.tool = str(Path(self.path).parent / 'pinfile')
+        self.tool = m.get('pinfile') or str(Path(self.path).parent / 'pinfile')
         # 2026-11-10: the HFS spans root||extension_policy file (32 GiB device).
         self.parts = [(0, m['bytes'], m['device_file'])]
         ext = m.get('extension_policy')
