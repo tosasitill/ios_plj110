@@ -20,6 +20,7 @@
 #include <cxxabi.h>
 #include <exception>
 #include <fcntl.h>
+#include <os/log.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -35,7 +36,10 @@ extern "C" void plj110nmv2_selftest_draw(id<MTLDevice> device);
 
 
 // ---------------------------------------------------------------------------------------------
-// Logging: one console line per event, prefix "PLJ110 NMV2:" (grep target for on-device acceptance).
+// Logging: one line per event, prefix "PLJ110 NMV2:" (grep target for on-device acceptance).
+// Mirror to unified log as well as /dev/console: sandboxed clients (SpringBoard/PosterBoard)
+// cannot open /dev/console, so console-only lines never reached the unified log extraction
+// (r2175: zero newTextureLayout hits while ImageIO was failing on the wallpaper path).
 
 extern "C" void plj110nmv2_log(const char *fmt, ...) {
     char line[512];
@@ -43,11 +47,20 @@ extern "C" void plj110nmv2_log(const char *fmt, ...) {
     va_start(ap, fmt);
     vsnprintf(line, sizeof(line), fmt, ap);
     va_end(ap);
+    os_log(OS_LOG_DEFAULT, "PLJ110 NMV2: %{public}s pid=%d caller=%{public}s", line, getpid(), getprogname());
     int fd = open("/dev/console", O_WRONLY | O_NOCTTY);
     if (fd >= 0) {
         dprintf(fd, "PLJ110 NMV2: %s pid=%d caller=%s\n", line, getpid(), getprogname());
         close(fd);
     }
+}
+
+// Rate-limited capability probe (wallpaper W1): first few asks plus a periodic total, so one
+// boot shows whether ImageIO/PosterBoard consults a capability at all without log spam.
+static void plj110nmv2_capability_probe(std::atomic<uint64_t> &counter, const char *name, const char *answer) {
+    uint64_t n = counter.fetch_add(1) + 1;
+    if (n <= 4 || n % 1024 == 0)
+        plj110nmv2_log("capability %s=%s asked total=%llu", name, answer, (unsigned long long)n);
 }
 
 static std::atomic<uint64_t> g_refused_encoders{0}, g_commits{0}, g_completed{0}, g_failed{0};
@@ -723,15 +736,22 @@ static BOOL plj110nmv2_feature_set(id self, NSUInteger set) {
 - (BOOL)deviceSupportsFeatureSet:(NSUInteger)set { return plj110nmv2_feature_set(self, set); }
 - (BOOL)deviceOrFeatureProfileSupportsFeatureSet:(NSUInteger)set { return plj110nmv2_feature_set(self, set); }
 - (uint64_t)featureProfile {
-    static std::atomic<bool> told{false};
-    if (!told.exchange(true)) plj110nmv2_log("featureProfile asked: neutral 0 (no Apple GPU profile)");
+    static std::atomic<uint64_t> asked{0};
+    plj110nmv2_capability_probe(asked, "featureProfile", "0 (neutral, no Apple GPU profile)");
     return 0;
 }
 - (BOOL)isBuiltIn { return YES; }
 - (BOOL)isSystemDefaultDevice { return YES; }
 - (BOOL)supportsSampleCount:(NSUInteger)count { return count == 1 || count == 2 || count == 4; }
 - (BOOL)isFramebufferReadSupported { return NO; }
-- (BOOL)isASTCPixelFormatsSupported { return YES; }   // ASTC 2D LDR planes (Apple2 implies ASTC)
+// ASTC 2D LDR planes (Apple2 implies ASTC). supportsASTCTextureCompression below must agree:
+// answering YES here and NO there left ImageIO's ATX writer failing at session-write time
+// (r2175 Mercury Composite.atx finalizeDestination failures + snapshot retry storm).
+- (BOOL)isASTCPixelFormatsSupported {
+    static std::atomic<uint64_t> asked{0};
+    plj110nmv2_capability_probe(asked, "isASTCPixelFormatsSupported", "YES");
+    return YES;
+}
 - (BOOL)depth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportsArgumentBuffers { return YES; }
 - (BOOL)supportsResourceHeaps { return YES; }
@@ -850,7 +870,11 @@ static BOOL plj110nmv2_feature_set(id self, NSUInteger set) {
 // (bind SAMPLER_VIEW, no render target), matching the format rows.
 - (BOOL)supportsBCTextureCompression { return YES; }
 - (BOOL)isBCTextureCompressionSupported { return YES; }
-- (BOOL)supportsASTCTextureCompression { return NO; }
+- (BOOL)supportsASTCTextureCompression {
+    static std::atomic<uint64_t> asked{0};
+    plj110nmv2_capability_probe(asked, "supportsASTCTextureCompression", "YES");
+    return YES;   // W2: consistent with isASTCPixelFormatsSupported; ASTC 2D LDR plane is implemented
+}
 - (BOOL)supportsMemorylessRenderTargets { return NO; } // memoryless textures are backed like private ones (r2011)
 - (BOOL)supportsTextureSwizzle { return YES; }
 - (BOOL)supportsSRGBwrites { return YES; }

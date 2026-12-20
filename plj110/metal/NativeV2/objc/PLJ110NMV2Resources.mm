@@ -1356,13 +1356,27 @@ static PLJ110NmTextureLayout plj110nmv2_linear_layout(MTLTextureDescriptor *desc
 }
 // Texture layout object for CG/ImageIO temp-buffer sizing (see PLJ110NMV2TextureLayout above).
 - (id)newTextureLayoutWithDescriptor:(MTLTextureDescriptor *)desc isHeapOrBufferBacked:(BOOL)backed {
+    // W1 probe: success and refusal both logged (rate-limited, with totals) so one boot
+    // distinguishes "layout never asked / fix not in plugin" from "descriptor refused"
+    // on the ImageIO ATX wallpaper path. Acceptance: "newTextureLayout ok format=... size=...".
+    static std::atomic<uint64_t> ok_total{0}, refused_total{0};
     BOOL ok = NO;
     PLJ110NmTextureLayout tl = plj110nmv2_linear_layout(desc, 0, &ok);
     if (!ok) {
-        plj110nmv2_log("newTextureLayout refused: format=%lu %lux%lu levels=%lu", (unsigned long)desc.pixelFormat,
-                   (unsigned long)desc.width, (unsigned long)desc.height, (unsigned long)desc.mipmapLevelCount);
+        uint64_t n = refused_total.fetch_add(1) + 1;
+        if (n <= 8 || n % 64 == 0)
+            plj110nmv2_log("newTextureLayout refused: format=%lu %lux%lu levels=%lu sample=%lu backed=%d total=%llu",
+                       (unsigned long)desc.pixelFormat, (unsigned long)desc.width, (unsigned long)desc.height,
+                       (unsigned long)desc.mipmapLevelCount, (unsigned long)desc.sampleCount, (int)backed,
+                       (unsigned long long)n);
         return nil;
     }
+    uint64_t n = ok_total.fetch_add(1) + 1;
+    if (n <= 8 || n % 256 == 0)
+        plj110nmv2_log("newTextureLayout ok format=%lu %lux%lu levels=%lu sample=%lu backed=%d size=%llu align=%llu total=%llu",
+                   (unsigned long)desc.pixelFormat, (unsigned long)desc.width, (unsigned long)desc.height,
+                   (unsigned long)desc.mipmapLevelCount, (unsigned long)desc.sampleCount, (int)backed,
+                   (unsigned long long)tl.size, (unsigned long long)tl.align, (unsigned long long)n);
     PLJ110NMV2TextureLayout *l = [PLJ110NMV2TextureLayout new];
     l->_tl = tl; l->_width = desc.width; l->_height = desc.height; l->_depth = desc.depth;
     return l;
