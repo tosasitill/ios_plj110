@@ -25,6 +25,18 @@ extern "C" boolean_t plj110_cpu_signal_is_enabled(unsigned int cpu);
 
 extern "C" unsigned int plj110_pac_probe_el1(void);
 
+/*
+ * CPU_ON and CPU_SUSPEND must use the same reset path. MT6993 needs the
+ * PLJ110 EL2 setup in start.s, including the VHE and FGT handling.
+ */
+static vm_offset_t
+plj110_secondary_entry_paddr(void)
+{
+	void (*entry)(void) = plj110_board() ?
+	    &plj110_secondary_entry : &plj110_legacy_secondary_entry;
+	return ml_static_vtop((vm_offset_t)entry);
+}
+
 struct PLJ110PacSample {
 	uint64_t el;
 	uint64_t mpidr;
@@ -261,6 +273,10 @@ PLJ110CPU::start(IOService *provider)
 		panic("PLJ110 CPU: invalid topology cpu=%u mpidr=0x%x count=%u",
 		    cpu->cpu_id, cpu->phys_id, topology->num_cpus);
 	}
+	if (plj110_board() && cpu == topology->boot_cpu) {
+		static const char mark[] = "\nCKPT boot CPU start\n";
+		plj110_pstore_append(mark, sizeof(mark) - 1);
+	}
 	if (!IOCPU::start(provider)) {
 		return false;
 	}
@@ -462,9 +478,13 @@ PLJ110CPU::startCPU(vm_offset_t start_paddr, vm_offset_t arg_paddr)
 		__atomic_store_n(&plj110_cpuoff_state[me], PLJ110_CPUOFF_ONLINING,
 		    __ATOMIC_RELEASE);
 	}
-	vm_offset_t entry = ml_static_vtop((vm_offset_t)(plj110_board() ? &plj110_legacy_secondary_entry : &plj110_secondary_entry));
+	vm_offset_t entry = plj110_secondary_entry_paddr();
 	IOLog("PLJ110 CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
 	    getCPUNumber(), cpu->phys_id, (uint64_t)entry, getCPUNumber());
+	if (plj110_board() && !hot && me == 1) {
+		static const char mark[] = "\nCKPT CPU1 CPU_ON\n";
+		plj110_pstore_append(mark, sizeof(mark) - 1);
+	}
 	__builtin_arm_dsb(DSB_SY);
 	int32_t rc = plj110_psci_cpu_on(cpu->phys_id, entry, getCPUNumber());
 	IOLog("PLJ110 CPU: cpu=%u PSCI CPU_ON rc=%d\n", getCPUNumber(), rc);
@@ -524,8 +544,7 @@ PLJ110CPU::quiesceCPU(void)
 	    suspend ? "suspend" : "off");
 	__asm__ volatile("msr DAIFSet, #0xf" ::: "memory");
 	const ml_topology_cpu_t *tcpu = &ml_get_topology_info()->cpus[cpu];
-	vm_offset_t entry = ml_static_vtop((vm_offset_t)(plj110_board() ?
-	    &plj110_legacy_secondary_entry : &plj110_secondary_entry));
+	vm_offset_t entry = plj110_secondary_entry_paddr();
 	int64_t rc = 0;
 	for (int attempt = 0; attempt < 4; attempt++) {
 		bool use_suspend = suspend && attempt < 2;

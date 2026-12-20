@@ -34,6 +34,8 @@ def main():
     source.add_argument('--kernel', type=Path, help='this repo\'s plain arm64 PLJ110 XNU kernel')
     source.add_argument('--stub', action='store_true', help='build the no-XNU loader test image')
     ap.add_argument('--out', type=Path, default=ROOT / 'plj110/out')
+    ap.add_argument('--compress-fileset', action='store_true',
+                    help='use independently compressed XZ segments with native UFS root')
     ap.add_argument('--ufs-native-manifest',type=Path,help='native XNU ufsroot0: no whole-image RAM copy')
     ap.add_argument('--ufs-root-manifest', type=Path,
                     help='read plaintext pinned-file image from UFS into RAM md0; legacy512 only')
@@ -64,6 +66,8 @@ def main():
     ap.add_argument('--pstore-mirror', action='store_true',
                     help='also mirror the shim log into the PLJ110 ramoops console zone')
     a = ap.parse_args()
+    if a.compress_fileset and not a.ufs_native_manifest:
+        ap.error('--compress-fileset requires --ufs-native-manifest')
     if a.ram_window == 'segmented8g':
         if a.stub or a.ufs_root_manifest or a.ramdisk or a.sparse_ramdisk:
             ap.error('segmented8g requires a real kernel and no RAM root')
@@ -170,7 +174,9 @@ def main():
         subprocess.run(args, check=True, cwd=ROOT)
     else:
         kernel = a.kernel.resolve()
-    blob, info = mkpayload.build(kernel, tree_path, a.boot_args, a.ramdisk, loader_stub=a.stub, sparse_ramdisk=a.sparse_ramdisk)
+    encoder = shim.xz_encoder(out) if a.compress_fileset else None
+    blob, info = mkpayload.build(kernel, tree_path, a.boot_args, a.ramdisk, loader_stub=a.stub,
+                                 sparse_ramdisk=a.sparse_ramdisk, encode_segment=encoder)
     container = out / 'payload.bin'
     container.write_bytes(blob)
     report = shim.build(container, out / 'shim', a.console_base, a.console_size,

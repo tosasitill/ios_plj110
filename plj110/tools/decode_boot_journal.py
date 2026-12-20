@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import re
 
-JOURNAL = re.compile(rb'(?<![A-Za-z0-9])(plj110m:([0-9]{2}):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
+# The kernel's fixed-size record still carries the original three-byte ID.
+JOURNAL = re.compile(rb'(?<![A-Za-z0-9])((?:x9m|plj110m):([0-9]{2}):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
 CASCADE = re.compile(rb'(?<![A-Za-z0-9])(q480([01])(0[0-5]):([0-9a-f]{8})):([0-9a-f]{8})(?![0-9a-f])')
 
 

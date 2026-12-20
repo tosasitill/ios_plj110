@@ -14,7 +14,7 @@
  
  /* SMCCC 1.0: x0 is the signed PSCI result; do not assume x1-x17 survive. */
  static int32_t
-@@ -298,10 +305,26 @@
+@@ -302,10 +309,26 @@
  	info.l3_cache_id = cpu->l3_cache_id;
  	info.l3_cache_size = cpu->l3_cache_size;
  	perfmon_interrupt_handler_func pmi_handler = NULL;
@@ -41,7 +41,7 @@
  	if (pmi_handler != NULL) {
  		panic("PLJ110 CPU: PMI routing is not implemented");
  	}
-@@ -360,11 +383,11 @@
+@@ -364,11 +387,11 @@
  		if (pac_probe) {
  			IOLog("PLJ110 PAC: begin cpu=%u\n", i);
  		}

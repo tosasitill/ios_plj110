@@ -6,7 +6,8 @@ import argparse,binascii,json,struct,subprocess
 from pathlib import Path
 
 def decode(data):
- if len(data)<4096 or data[:8]!=b'PLJ110UFSLOG':raise ValueError('no committed PLJ110 disk-log header')
+ # The kernel copies exactly eight bytes before the version field.
+ if len(data)<=4096 or data[:8] not in (b'PLJ110UF', b'X9UFSLOG'):raise ValueError('no committed PLJ110 disk-log header')
  version,hsize,capacity,first,total,seq,crc=struct.unpack_from('<IIQQQQI',data,8)
  if version!=1 or hsize!=4096 or capacity!=len(data)-4096 or total<first or total-first>capacity:
   raise ValueError('invalid disk-log header/range')

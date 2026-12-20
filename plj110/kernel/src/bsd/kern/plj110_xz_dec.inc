@@ -4,6 +4,7 @@
  * bundles embedded XZ-compressed under the 20 MiB boot ceiling. */
 #ifndef PLJ110_XZ_DEC_INC
 #define PLJ110_XZ_DEC_INC
+#ifndef PLJ110_XZ_FREESTANDING
 struct plj110_xz_hdr { size_t bytes; uint64_t pad; };
 static void *plj110_xz_alloc(size_t n) {
     struct plj110_xz_hdr *h = kalloc_data(sizeof(*h) + n, Z_WAITOK | Z_ZERO);
@@ -20,6 +21,7 @@ static void plj110_xz_free(void *ptr) {
 #define kfree(ptr) plj110_xz_free(ptr)
 #define vmalloc(size) plj110_xz_alloc(size)
 #define vfree(ptr) plj110_xz_free(ptr)
+#endif
 #define memeq(a, b, size) (memcmp(a, b, size) == 0)
 #define memzero(buf, size) memset(buf, 0, size)
 #ifndef min

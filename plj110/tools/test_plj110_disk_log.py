@@ -7,9 +7,8 @@ ROOT=Path(__file__).resolve().parents[2]
 spec=importlib.util.spec_from_file_location('pull_disk_log',ROOT/'plj110/tools/pull_disk_log.py');decoder=importlib.util.module_from_spec(spec);spec.loader.exec_module(decoder)
 class DiskLogTests(unittest.TestCase):
  def test_actual_flush_and_decoder(self):
-  path=ROOT/'work/plj110-disk-log/plj110_log.inc'
-  if not path.exists():self.skipTest('requires frozen logger source')
-  s=path.read_text();s=s[:s.index('void plj110_ufs_log_flush(void)')]
+  s=(ROOT/'plj110/kernel/src/bsd/dev/plj110_ufs_ext.c').read_text()
+  s=s[s.index('#define PLJ110_LOG_EXT_MAX'):s.index('void plj110_ufs_log_flush(void)')]
   prefix=r'''
 #include <stdint.h>
 #include <stdbool.h>

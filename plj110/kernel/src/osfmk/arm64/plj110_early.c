@@ -738,11 +738,17 @@ plj110_early_mark(unsigned int stage, const char *label)
 void
 plj110_early_panic(const char *fmt, va_list *args)
 {
-	if (early_disabled || early_panicking) {
+	/*
+	 * Screen handoff precedes IOKit matching. The normal console can still
+	 * be queued when a driver panics, long before USB or UFS is available.
+	 * plj110_early_putc mirrors to ramoops before checking early_disabled.
+	 */
+	if ((early_disabled && (!board_plj110 ||
+	    __atomic_load_n(&pstore, __ATOMIC_ACQUIRE) == NULL)) ||
+	    __atomic_exchange_n(&early_panicking, 1, __ATOMIC_RELAXED)) {
 		return;
 	}
-	early_panicking = 1;
-	plj110_early_string("\nPLJ110 EARLY PANIC: ");
+	plj110_early_string(early_disabled ? "\nPLJ110 PANIC: " : "\nPLJ110 EARLY PANIC: ");
 	va_list copy;
 	va_copy(copy, *args);
 	_doprnt(fmt, &copy, plj110_early_putc, 16);

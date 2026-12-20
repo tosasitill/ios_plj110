@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pack arm64 PLJ110 XNU or an PLJ110 arm64e fileset using the existing PLJ110XNU v1 format."""
+"""Pack arm64 PLJ110 XNU or an arm64e fileset for the direct shim."""
 import argparse
 import hashlib
 import struct
@@ -15,7 +15,8 @@ KERNEL_TAG = b'HelioDarwin-PLJ110-0186\n'
 STUB_TAG = b'PLJ110 STUB: direct kernel entry\n'
 
 
-def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdisk=False):
+def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdisk=False,
+          encode_segment=None):
     if len(cmdline.encode()) >= payload.BOOT_LINE_LENGTH or '\0' in cmdline:
         raise ValueError('boot arguments must fit 607 bytes and contain no NUL')
     data = Path(kernel).read_bytes()
@@ -38,7 +39,7 @@ def build(kernel, adt, cmdline, ramdisk=None, *, loader_stub=False, sparse_ramdi
         raise ValueError('sparse RAMDisk transport requires a root image')
     blob, info = payload.build(str(kernel), str(adt), cmdline,
                                str(ramdisk) if ramdisk and not sparse_ramdisk else None,
-                               fileset_data=data if fileset else None)
+                               fileset_data=data if fileset else None, encode_segment=encode_segment)
     if sparse_ramdisk:
         from sparse_ramdisk import append_ramdisk
         blob, rd_info = append_ramdisk(blob, Path(ramdisk).read_bytes(), payload.add_ramdisk_to_adt)

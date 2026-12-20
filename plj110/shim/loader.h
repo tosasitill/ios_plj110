@@ -4,9 +4,16 @@
 
 #define BOOT_LINE_LENGTH 608
 #define PAYLOAD_VERSION 1
+#define PAYLOAD_VERSION_XZ 2
+#ifndef PLJ110_PAYLOAD_XZ
+#define PLJ110_PAYLOAD_XZ 0
+#endif
 
 struct payload_seg {
-	uint64_t vmaddr, vmsize, file_off, file_size;
+	uint64_t vmaddr, vmsize, file_off;
+	/* v1 stored a u64 byte count. Its upper half was zero in the LK window.
+	 * v2 uses that half for the XZ byte count (zero means verbatim). */
+	uint32_t file_size, xz_size;
 };
 
 struct payload {
@@ -37,6 +44,8 @@ struct boot_args {
 /* Pure validation: called on host fixtures as well as before any physical copy. */
 const char *payload_validate(const void *data, size_t size, uint64_t *adt_pa,
 			     uint64_t *args_pa);
+int payload_decode_xz(void *dst, size_t wanted, const void *src, size_t bytes,
+                      void (*kick)(void));
 const char *loader_boot(uintptr_t dtb, const void *embedded, size_t embedded_size);
 
 const char *loader_boot_resident(uintptr_t dtb, const void *embedded, size_t size,

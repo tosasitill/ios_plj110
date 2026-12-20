@@ -12,7 +12,7 @@ def append_ramdisk(container, image, add_to_adt):
     if not image:
         raise ValueError('empty resident RAMDisk')
     magic,version,count=struct.unpack_from('<8sII',container)
-    if magic!=b'PLJ110XNU' or version!=1 or not 0<count<128:
+    if magic!=b'PLJ110XN' or version!=1 or not 0<count<128:
         raise ValueError('invalid base payload')
     virt,entry,adt_off,adt_size,end,phys,mem=struct.unpack_from('<7Q',container,0x10)
     rd_size=(len(image)+PAGE-1)&~(PAGE-1)

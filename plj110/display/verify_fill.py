@@ -49,7 +49,7 @@ def main():
     require(decoded == image, 'boot kernel decompresses to a different Image')
     offset = int(report['payload_offset'], 0)
     require(image[offset:offset + len(blob)] == blob, 'payload not exactly embedded in Image')
-    require(blob[:8] == b'PLJ110XNU' and struct.unpack_from('<I', blob, 8)[0] == 1, 'bad payload header')
+    require(blob[:8] == payload.MAGIC and struct.unpack_from('<I', blob, 8)[0] in (1, 2), 'bad payload header')
     adt_off, adt_size = struct.unpack_from('<QQ', blob, 0x20)
     require(adt_off + adt_size <= len(blob), 'ADT outside payload')
     tree_bytes = blob[adt_off:adt_off + adt_size]

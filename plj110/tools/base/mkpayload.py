@@ -9,8 +9,8 @@ kernelcaches itself, so the chains are walked here and every pointer is
 rewritten to its unslid target. The shim then only copies flat segments.
 
 Payload layout (little endian, all offsets from payload start):
-  0x000  char  magic[8] = "PLJ110XNU"
-  0x008  u32   version = 1, nsegs
+  0x000  char  magic[8] = "PLJ110XN"
+  0x008  u32   version = 1 or 2, nsegs
   0x010  u64   virt_base      kernel VA that maps to phys_base
   0x018  u64   entry_va       LC_UNIXTHREAD pc
   0x020  u64   adt_off, adt_size
@@ -19,6 +19,9 @@ Payload layout (little endian, all offsets from payload start):
   0x040  u64   mem_size
   0x048  char  cmdline[608]
   0x2a8  seg[nsegs] { u64 vmaddr, vmsize, file_off(in payload), file_size }
+
+For v2 the last u64 is two u32s: expanded data bytes (before zerofill)
+and stored XZ bytes (zero for a raw segment). The ADT is always verbatim.
 
 --ramdisk appends IMAGE as one more segment right after the kernel and moves
 kernel_end past it, so the shim needs no changes: the image lands below the
@@ -36,6 +39,7 @@ PAGE = 0x4000
 BOOT_LINE_LENGTH = 608
 CMDLINE = 0x48
 SEG_TABLE = CMDLINE + BOOT_LINE_LENGTH	# 0x2a8
+MAGIC = b'PLJ110XN'
 
 
 def parse_macho(buf):
@@ -195,7 +199,10 @@ def n_pages(s):
     return s['filesize'] // PAGE
 
 
-def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=None):
+def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=None,
+          encode_segment=None):
+    if encode_segment and (fileset_data is None or ramdisk_path):
+        raise ValueError('compressed transport requires a native-root fileset')
     buf = bytearray(open(kernel_path, 'rb').read()) if fileset_data is None else fileset_data
     m = parse_macho(buf)
     # XNU arm_slide_rebase_and_sign_image consumes the collection chains itself.
@@ -238,20 +245,23 @@ def build(kernel_path, adt_path, cmdline, ramdisk_path=None, *, fileset_data=Non
     seg_table = []
     for vmaddr, vmsize, data in pieces:
         off = len(out)
-        out += data
+        packed = encode_segment(data) if encode_segment else None
+        if packed is not None and not 0 < len(packed) < len(data):
+            raise ValueError('invalid packed fileset segment')
+        out += packed if packed is not None else data
         out += b'\0' * (-len(out) & 0xf)
-        seg_table.append((vmaddr, vmsize, off, len(data)))
+        seg_table.append((vmaddr, vmsize, off, len(data), len(packed) if packed else 0))
     adt_off = len(out)
     out += adt_blob
     out += b'\0' * (-len(out) & 0xf)
 
-    struct.pack_into('<8sII', out, 0, b'PLJ110XNU', 1, len(pieces))
+    struct.pack_into('<8sII', out, 0, MAGIC, 2 if encode_segment else 1, len(pieces))
     struct.pack_into('<7Q', out, 0x10, virt_base, m['entry'], adt_off, len(adt_blob), kernel_end,
                      PHYS_BASE, MEM_SIZE)
     cl = cmdline.encode()[:BOOT_LINE_LENGTH - 1]
     out[CMDLINE:CMDLINE + len(cl)] = cl
     for i, t in enumerate(seg_table):
-        struct.pack_into('<4Q', out, SEG_TABLE + 32 * i, *t)
+        struct.pack_into('<3QII', out, SEG_TABLE + 32 * i, *t)
     info = dict(cputype=hex(m['cputype']), cpusub=m['cpusub'], fixups=nfix, virt_base=hex(virt_base),
                 entry=hex(m['entry']), kernel_end=hex(kernel_end), ramdisk=ramdisk, size=len(out),
                 segs=[(s['name'], hex(s['vmaddr']), hex(s['vmsize'])) for s in segs])

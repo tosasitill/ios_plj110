@@ -9,7 +9,8 @@
   "0xaec0f000",
   "--console-size",
   "0x200000",
-  "--pstore-mirror"
+  "--pstore-mirror",
+  "--compress-fileset"
  ],
  "boot_args": [
   "plj110_metal_render=1",

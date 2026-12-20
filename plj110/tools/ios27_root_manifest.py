@@ -22,6 +22,7 @@ import datetime
 import hashlib
 import json
 import os
+import re
 import shlex
 import struct
 import subprocess
@@ -42,6 +43,17 @@ OS_FILE = DIR + '/ios27-24a446-os.img'
 CRYPTEX_FILE = DIR + '/ios27-24a446-cryptex-os.img'
 
 
+def provisioned_pinfile(manifest):
+    """Use the helper beside the pinned firmware, even after a host rename."""
+    firmware = manifest.get('firmware_policy', {}).get('device_file')
+    if not firmware:
+        return PINFILE
+    directory = Path(firmware).parent
+    if not re.fullmatch(r'/data/local/tmp/[a-z0-9]+-ios-pan92-20261027-1215', str(directory)):
+        raise ValueError('unexpected Android firmware reservation directory')
+    return str(directory / 'pinfile')
+
+
 def adb(serial, command):
     p = subprocess.run(['adb', '-s', serial, 'exec-out', 'su', '-c', command], capture_output=True, timeout=600)
     if p.returncode:
@@ -49,15 +61,16 @@ def adb(serial, command):
     return p.stdout
 
 
-def capture(serial, path, partition_blocks):
+def capture(serial, path, partition_blocks, *, pinfile=PINFILE):
     q = shlex.quote(path)
-    lines = adb(serial, f'stat -c "%i %s %f" {q} && lsattr {q} && {PINFILE} status {q}').decode().splitlines()
+    tool = shlex.quote(pinfile)
+    lines = adb(serial, f'stat -c "%i %s %f" {q} && lsattr {q} && {tool} status {q}').decode().splitlines()
     inode, size, mode = lines[0].split()
     if (int(mode, 16) & 0o170000) != 0o100000:
         raise ValueError(path + ': not a regular file')
     if 'i' not in lines[1].split()[0] or ': pinned (GC move failures 0)' not in lines[2]:
         raise ValueError(path + ': pin/immutable protection missing or GC move failures')
-    table = json.loads(adb(serial, f'{PINFILE} extents {q} --json'))
+    table = json.loads(adb(serial, f'{tool} extents {q} --json'))
     return {'device_file': path, 'inode': int(inode), 'bytes': int(size), 'android_extents': table,
             'extents': android_to_partition(table, partition_blocks)['extents']}
 

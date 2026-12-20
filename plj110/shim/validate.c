@@ -3,6 +3,7 @@
 #include "plj110_ram_ranges.h"
 
 _Static_assert(offsetof(struct payload, segs) == 0x2a8, "payload layout");
+_Static_assert(sizeof(struct payload_seg) == 32, "payload segment layout");
 _Static_assert(offsetof(struct boot_args, Video) == 40, "boot_args layout");
 _Static_assert(offsetof(struct boot_args, CommandLine) == 108, "boot_args layout");
 _Static_assert(sizeof(struct boot_args) == 736, "boot_args layout");
@@ -23,8 +24,11 @@ const char *payload_validate(const void *data, size_t size, uint64_t *adt_pa,
 	for (unsigned i = 0; i < 8; i++)
 		if (p->magic[i] != magic[i])
 			return "bad payload magic";
-	if (p->version != PAYLOAD_VERSION || !p->nsegs || p->nsegs > 128)
-		return "bad payload version or segment count";
+	if (p->version != PAYLOAD_VERSION &&
+	    !(PLJ110_PAYLOAD_XZ && p->version == PAYLOAD_VERSION_XZ))
+		return "bad payload version";
+	if (!p->nsegs || p->nsegs > 128)
+		return "bad payload segment count";
 	uint64_t table_end = sizeof(*p) + p->nsegs * sizeof(struct payload_seg);
 	if (table_end > size)
 		return "truncated segment table";
@@ -62,8 +66,12 @@ const char *payload_validate(const void *data, size_t size, uint64_t *adt_pa,
 		uint64_t off = s->vmaddr - p->virt_base;
 		if (!within(off, s->vmsize, end))
 			return "segment outside kernel image";
+		if (s->xz_size && (p->version != PAYLOAD_VERSION_XZ ||
+		    s->xz_size >= s->file_size || s->file_size > (128u << 20)))
+			return "bad compressed segment size";
+		uint32_t stored = s->xz_size ? s->xz_size : s->file_size;
 		if ((s->file_off & 7) || s->file_off < table_end ||
-		    !within(s->file_off, s->file_size, p->adt_off))
+		    !within(s->file_off, stored, p->adt_off))
 			return "segment data outside payload";
 		for (uint32_t j = 0; j < i; j++) {
 			const struct payload_seg *t = &p->segs[j];

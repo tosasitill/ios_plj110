@@ -8,44 +8,15 @@
  #include <arm64/proc_reg.h>
  #include <machine/atomic.h>
  #include <kern/clock.h>
-@@ -25,6 +26,21 @@
- 
- extern "C" unsigned int plj110_pac_probe_el1(void);
- 
-+/*
-+ * The PSCI entry is consumed as a physical address. arm64e signs a C function
-+ * pointer before converting it to an integer, so strip the signature before
-+ * ml_static_vtop() applies its VA range check.
-+ */
-+static vm_offset_t
-+plj110_secondary_entry_paddr(void)
-+{
-+	void (*entry)(void) = plj110_board() ?
-+	    &plj110_legacy_secondary_entry : &plj110_secondary_entry;
+@@ -34,7 +35,10 @@
+ {
+ 	void (*entry)(void) = plj110_board() ?
+ 	    &plj110_secondary_entry : &plj110_legacy_secondary_entry;
+-	return ml_static_vtop((vm_offset_t)entry);
++	/* PSCI takes a PA. Strip the arm64e signature before the VA range check. */
 +	vm_offset_t entry_va = (vm_offset_t)ptrauth_strip((void *)entry,
 +	    ptrauth_key_function_pointer);
 +	return ml_static_vtop(entry_va);
-+}
-+
+ }
+ 
  struct PLJ110PacSample {
- 	uint64_t el;
- 	uint64_t mpidr;
-@@ -462,7 +478,7 @@
- 		__atomic_store_n(&plj110_cpuoff_state[me], PLJ110_CPUOFF_ONLINING,
- 		    __ATOMIC_RELEASE);
- 	}
--	vm_offset_t entry = ml_static_vtop((vm_offset_t)(plj110_board() ? &plj110_legacy_secondary_entry : &plj110_secondary_entry));
-+	vm_offset_t entry = plj110_secondary_entry_paddr();
- 	IOLog("PLJ110 CPU: cpu=%u CPU_ON target=0x%x entry_pa=0x%llx context=%u\n",
- 	    getCPUNumber(), cpu->phys_id, (uint64_t)entry, getCPUNumber());
- 	__builtin_arm_dsb(DSB_SY);
-@@ -524,8 +540,7 @@
- 	    suspend ? "suspend" : "off");
- 	__asm__ volatile("msr DAIFSet, #0xf" ::: "memory");
- 	const ml_topology_cpu_t *tcpu = &ml_get_topology_info()->cpus[cpu];
--	vm_offset_t entry = ml_static_vtop((vm_offset_t)(plj110_board() ?
--	    &plj110_legacy_secondary_entry : &plj110_secondary_entry));
-+	vm_offset_t entry = plj110_secondary_entry_paddr();
- 	int64_t rc = 0;
- 	for (int attempt = 0; attempt < 4; attempt++) {
- 		bool use_suspend = suspend && attempt < 2;

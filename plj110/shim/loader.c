@@ -1,4 +1,4 @@
-/* PLJ110XNU v1, shared with x676c/tools/mkpayload.py; no EFI/XNUP container. */
+/* Direct PLJ110XNU v1 (raw) and v2 (optionally XZ-compressed segments). */
 #include "loader.h"
 #include "config.h"
 #include "fdt.h"
@@ -146,7 +146,23 @@ static const char *boot_impl(uintptr_t dtb, const void *embedded, size_t embedde
 	for (uint32_t i = 0; i < p->nsegs; i++) {
 		const struct payload_seg *s = &p->segs[i];
 		uintptr_t dst = p->phys_base + (s->vmaddr - p->virt_base);
-		copy(dst, (uintptr_t)data + s->file_off, s->file_size);
+		uintptr_t src = (uintptr_t)data + s->file_off;
+#if PLJ110_PAYLOAD_XZ
+		if (s->xz_size) {
+			int rc = payload_decode_xz((void *)dst, s->file_size,
+			    (const void *)src, s->xz_size, wdt_kick);
+			if (rc) {
+				plog_hex("XZ segment", i);
+				plog_hex("XZ stored bytes", s->xz_size);
+				plog_hex("XZ expected bytes", s->file_size);
+				plog_hex("XZ error", rc);
+				return "fileset XZ decode failed";
+			}
+		} else
+#endif
+		{
+			copy(dst, src, s->file_size);
+		}
 		zero(dst + s->file_size, s->vmsize - s->file_size);
 	}
 	copy(adt_pa, (uintptr_t)data + p->adt_off, p->adt_size);

@@ -39,8 +39,8 @@ def main():
     path=m['device_file'];tool=str(Path(path).parent/'pinfile');quote=shlex.quote
     ios27 = m.get('root_kind') == 'apfs-container-24A446'
     if ios27:
-        from ios27_root_manifest import PINFILE, capture, apfs_container
-        tool = PINFILE
+        from ios27_root_manifest import provisioned_pinfile, capture, apfs_container
+        tool = provisioned_pinfile(m)
     stat=read('stat -c "%i %s" '+quote(path)).split()
     if [int(x) for x in stat]!=[m['inode'],m['bytes']]:raise ValueError('inode or size changed')
     flags=read('lsattr '+quote(path)).split()[0]
@@ -108,7 +108,7 @@ def main():
                     or identity[:8].hex() != m['volume_uuid_hex']):
                 raise ValueError('APFS container UUID or geometry mismatch')
             cryptex = m['apfs_policy']
-            live = capture(serial, cryptex['device_file'], m['partition_blocks'])
+            live = capture(serial, cryptex['device_file'], m['partition_blocks'], pinfile=tool)
             if any(live[k] != cryptex[k] for k in ('inode', 'bytes', 'android_extents', 'extents')):
                 raise ValueError('SystemOS identity or FIEMAP changed')
             print('APFS root preflight verified: container UUID,', size, 'bytes, SystemOS mapping.')

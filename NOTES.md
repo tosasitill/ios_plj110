@@ -1,4 +1,4 @@
-# ios_plj110 当前交接（2026-12-19）
+# ios_plj110 当前交接（2026-12-20）
 
 > 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
@@ -7,8 +7,12 @@ PLJ110（MT6993，16 KiB 页）上的 iOS 27（24A446，保留 D93 身份）。�
 
 ## 1. 当前状态
 
+- **12/20 r2192 启动排查**。大版 `170816-1e503eb7`（b6aa9d46，20,824,064 B）用户报黑。小版 `162334-44351fcb`（edc020f7，18,993,152 B）在完整 Android 后配对重测，先有 XNU 画面再黑。USB 30 s 零帧，UFS `console.bin` 仍是 r2175。仅此轮 `.local/plj110/logs/r2192-180551-pstore-console.raw` 确认 shim 进入 XNU，0.155 s IOKit 开始匹配，0.196 s 输出截断。pmsg 末尾为 5 份 CRC 通过的 79（machine_lockdown），无 80（bsd_init）。最后一条 Wi-Fi DT 打印无法定位故障线程。
+  - **已更新并回读验证** `plugins-sil-2192`（identity 前缀 `20660f0778f4`，49,143,808 B）。修复改名后包头增长 4 B、设备既有 pinfile / mailbox 路径错配。磁盘 console 解码支持当前 8 字节 `PLJ110UF` 和旧格式，pmsg 兼容内核实际写出的 `x9m`。
+  - **主机修复，待实测**。MT6993 的 PSCI CPU_ON 与 CPU_SUSPEND 在改名后误选 legacy 入口，现共用 `plj110_secondary_entry_paddr`，保留 0015 的 arm64e 指针处理。增加两条提前写入 pstore 的 CPU 检查点，交接屏幕后仍记录首次 panic。现为 Android PLJ110 _b，下一步用同一包验证修正版启动。
+
 - **CoreFP JIT 拒绝映射修复已进主机候选，未刷机**：r2175 尾日志 `[12.724] CODE SIGNING: 57[unixnu-corefp-he] vm_map_enter(3): JIT requires RWX: failing.` 对应 `vm_map_enter()` 对非 macOS 的非 RWX `MAP_JIT` 硬拒。新增 [0085-corefp-jit-rwx.patch](plj110/xnu/ios27/0085-corefp-jit-rwx.patch)，只对进程名前 16 字节精确为 `unixnu-corefp-he` 的 helper 放行原有 non-RWX JIT 兼容路径，其他 iOS 进程仍拒绝；helper 用户态和签名未改。0085 已追加到 `plj110-boot.sh` 的补丁链，patch dry-run 干净，最终编译树含该判断。
-- **最新主机候选** `plj110-20261219-163818-2cdbc1ad` / `plugins-sil-2176`（boot.img `19,333,120 B`）；`./plj110 boot` 成功，未更新 mailbox、未刷机，设备状态未因此改变。`./plj110 boot` 首次暴露并行 IMS 改动引用的 `PLJ110IMS.inc` 缺失；已补最小兼容实现并把 include 接回 `PLJ110QMIAT.inc`，`test_ims_pref_info.py` 3 项通过。该兼容实现不是设备验证过的 VoLTE 方案，信号/IMS 仍需按日志另查。
+- **12/19 主机候选** `plj110-20261219-163818-2cdbc1ad` / `plugins-sil-2176`（boot.img `19,333,120 B`）；`./plj110 boot` 成功，未更新 mailbox、未刷机，设备状态未因此改变。`./plj110 boot` 首次暴露并行 IMS 改动引用的 `PLJ110IMS.inc` 缺失；已补最小兼容实现并把 include 接回 `PLJ110QMIAT.inc`，`test_ims_pref_info.py` 3 项通过。该兼容实现不是设备验证过的 VoLTE 方案，信号/IMS 仍需按日志另查。
 - **r2176 候选已构建**（plugins-sil-2176，boot.img 19,324,928 B） `plj110-20261219-155102-2bfde2d5`，未写 mailbox、未刷机。设备在 Android，只有无线 ADB。上机需配套 r2176 包和有线 USB 日志/fastboot。
 - **r2175 实测证据**：用户授权无线只读提取 Data 统一日志，7 个文件，`.local/plj110/logs/unified-r2175-0416/decoded.tsv`，934912 行，69800 条缺格式。以下优先于旧推断。
   - GPU：q0 的 127 次 r48=4f130000、r50=40000 是索引缓冲区，按 16 位索引算最大结束偏移 0x3fe50，尚余 432 字节。r2176 为恰好 256 KiB 的独立 buffer 映射 272 KiB，逻辑长度不变，新增 FT BO。只缓解潜在越界，未证实是哪次访问。复测看 AS1、GPU 完成与回退。
