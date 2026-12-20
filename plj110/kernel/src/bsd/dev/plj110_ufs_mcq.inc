@@ -84,7 +84,7 @@ static struct {
  uint64_t irqs[MCQ_NQ_MAX],irq_empty,polled_done,stray,bad_tail;
  /* 5 s report, worker-owned except the atomics noted */
  uint64_t rd_reqs,rd_bytes,rd_us,rd_max_us,wr_reqs,wr_bytes,wr_us,wr_max_us,cmds,errors,report_at;
- uint8_t fail_resp[16]; uint32_t fail_ocs; uint64_t fail_lba; unsigned fail_tag,failures;
+ uint8_t fail_resp[16]; uint32_t fail_ocs; uint64_t fail_lba; unsigned fail_tag,failures,refusals;
 } xq;
 static LCK_SPIN_DECLARE(xq_q0,&plj110ufs_grp);
 static LCK_SPIN_DECLARE(xq_q1,&plj110ufs_grp);
@@ -275,8 +275,12 @@ static void mcq_finish_tag(struct mcq_tag *t)
     (resp[1]&0x60)||mcq_be32(resp+12)))e=EIO;
  if(e) {
   boolean_t o=mcq_spin(&xq_lock);
-  if(!xq.failures++){memcpy(xq.fail_resp,resp,16);xq.fail_ocs=t->ocs;xq.fail_lba=t->lba;xq.fail_tag=i;}
+  unsigned nth=xq.failures++;
+  if(!nth){memcpy(xq.fail_resp,resp,16);xq.fail_ocs=t->ocs;xq.fail_lba=t->lba;xq.fail_tag=i;}
   mcq_unspin(&xq_lock,o);
+  if(nth<8)printf("PLJ110 MCQ IO: command failed tag=%u %s lba=%llu bytes=%u ocs=%u resp=%02x %02x %02x %02x %02x %02x %02x %02x key=%x asc=%02x ascq=%02x\n",
+   i,t->writing?"write":"read",t->lba,t->bytes,t->ocs,resp[0],resp[1],resp[2],resp[3],resp[4],resp[5],resp[6],resp[7],
+   resp[36]&0x0fU,resp[46],resp[47]);
  }
  __atomic_fetch_add(&xq.cmds,1,__ATOMIC_RELAXED);
  struct mcq_req *r=t->req;uint32_t bytes=t->bytes;
@@ -407,7 +411,10 @@ int plj110_media_async(unsigned window,uint64_t offset,uint64_t length,int writi
   * wait for a tag only the worker can free. Synchronous path instead. */
  if(current_thread()==xq.worker)return EAGAIN;
  uint64_t size=window?xa.bytes:xu.bytes;
- if(!length||offset>size||length>size-offset||(offset&4095)||(length&4095))return EINVAL;
+ if(!length||offset>size||length>size-offset)return EINVAL;
+ /* The block device is 512-byte: sub-4 KiB requests (superblock probes,
+  * partial blocks) belong to the synchronous path, never an error. */
+ if((offset&4095)||(length&4095))return EAGAIN;
  if(writing&&!(window?xa.writable:xu.writable))return EROFS;
  uint64_t sum=0;
  for(unsigned s=0;s<nseg;s++) {
@@ -450,6 +457,9 @@ int plj110_media_async(unsigned window,uint64_t offset,uint64_t length,int writi
   offset+=got;length-=got;
  }
  if(length&&!r->error)r->error=EIO; /* native I/O failed mid-request */
+ if(r->error&&xq.refusals++<8)
+  printf("PLJ110 MCQ IO: refused window=%u off=%llu len=%llu %s left=%llu error=%d\n",
+   window,offset,r->length,writing?"write":"read",length,r->error);
  if(r->error&&r->pending==1&&!r->bytes&&length==r->length) {
   int e=r->error;kfree_data(r,sizeof(*r));return e==EINVAL||e==EPERM?e:EIO;
  }
