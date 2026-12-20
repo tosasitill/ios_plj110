@@ -51,6 +51,24 @@ static int wait_completion(struct plj110u_host *h,uint32_t timeout)
  }
  return PLJ110U_TIMEOUT;
 }
+/* Ring the transfer: legacy doorbell slot 0, or the MCQ reserved tag once
+ * the adapter switched the host to MCQ (MEM_CFG bit 0). */
+static int submit_wait(struct plj110u_host *h,uint8_t *tr)
+{
+ if(h->io.mcq_submit) {
+  int e=h->io.mcq_submit(h->io.context,tr,PLJ110U_COMMAND_TIMEOUT_US);
+  if(e){h->poisoned=1;h->failure_phase=1;}
+  return e;
+ }
+ wr(h,0x58,1);
+ if(wait_completion(h,PLJ110U_COMMAND_TIMEOUT_US)) {
+  /* UTRLCLR is inverse: zero clears the chosen slot. No new command follows. */
+  wr(h,0x5c,~1U);h->poisoned=1;h->failure_phase=1;
+  if(wait_mask(h,0x58,1,0,10000))return PLJ110U_DMA_PENDING;
+  return PLJ110U_TIMEOUT;
+ }
+ return 0;
+}
 void plj110u_snapshot(const struct plj110u_io *io,struct plj110u_snapshot *s)
 {
 #define R(field,offset) s->field=io->read32(io->context,offset)
@@ -181,7 +199,7 @@ static int command_io(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],
   * below), so pre-zeroing their buffer only consumes CPU/DDR bandwidth.
   * Keep zero initialization for management, inquiry and short sense data. */
  if(!writing&&cdb[0]!=0x28&&cdb[0]!=0x88)clear(h->dma+PLJ110U_DATA_OFFSET,bytes);
- if(!++h->tag)++h->tag;
+ h->tag=(uint8_t)(h->tag%127U+1U); /* 1..127; MCQ fast path uses 128+ */
  cmd[0]=1;cmd[1]=bytes?(writing?0x20:0x40):0;cmd[2]=(uint8_t)lun;cmd[3]=h->tag;
  big32(cmd+12,bytes);copy(cmd+16,cdb,cdb_len);
  put32(tr,(1U<<28)|(bytes?((writing?1U:2U)<<25):0)|(1U<<24));put32(tr+8,15);
@@ -214,13 +232,7 @@ static int command_io(struct plj110u_host *h,unsigned lun,const uint8_t cdb[16],
   h->io.sync(h->io.context,PLJ110U_DATA_OFFSET,bytes,0);
  }
  uint64_t device_start=h->io.now_us(h->io.context);
- wr(h,0x58,1);
- if(wait_completion(h,PLJ110U_COMMAND_TIMEOUT_US)) {
-  /* UTRLCLR is inverse: zero clears the chosen slot. No new command follows. */
-  wr(h,0x5c,~1U);h->poisoned=1;h->failure_phase=1;
-  if(wait_mask(h,0x58,1,0,10000))return PLJ110U_DMA_PENDING;
-  return PLJ110U_TIMEOUT;
- }
+ {int se=submit_wait(h,tr);if(se)return se;}
  uint64_t device_us=h->io.now_us(h->io.context)-device_start;
  if(platform_ok(h))return PLJ110U_NOT_READY;
  /* Reclaim OCS, response and the actual transfer; unused DMA tail stays idle. */
@@ -281,7 +293,7 @@ static int management(struct plj110u_host *h,unsigned opcode,unsigned *flag)
  if(rd(h,0x58)||rd(h,0x78))return PLJ110U_BUSY;
  uint8_t *tr=h->dma,*cmd=tr+0x1000,*response=tr+0x1200;
  clear(tr,32);clear(cmd,0x400+16*PLJ110U_PRD_COUNT);
- if(!++h->tag)++h->tag;
+ h->tag=(uint8_t)(h->tag%127U+1U);
  cmd[0]=opcode?0x16:0;cmd[3]=h->tag;
  if(opcode){cmd[5]=opcode==6?0x81:1;cmd[12]=(uint8_t)opcode;cmd[13]=1;}
  put32(tr,(1U<<28)|(1U<<24));put32(tr+8,15);
@@ -289,12 +301,8 @@ static int management(struct plj110u_host *h,unsigned opcode,unsigned *flag)
  put32(tr+16,(uint32_t)ucd);put32(tr+20,(uint32_t)(ucd>>32));
  put32(tr+24,(128U<<16)|128U);put32(tr+28,256U<<16);
  h->io.sync(h->io.context,0,32,0);
- h->io.sync(h->io.context,0x1000,0x400+16*PLJ110U_PRD_COUNT,0);wr(h,0x58,1);
- if(wait_completion(h,PLJ110U_COMMAND_TIMEOUT_US)) {
-  wr(h,0x5c,~1U);h->poisoned=1;
-  if(wait_mask(h,0x58,1,0,10000))return PLJ110U_DMA_PENDING;
-  return PLJ110U_TIMEOUT;
- }
+ h->io.sync(h->io.context,0x1000,0x400+16*PLJ110U_PRD_COUNT,0);
+ {int se=submit_wait(h,tr);if(se)return se;}
  if(platform_ok(h))return PLJ110U_NOT_READY;
  h->io.sync(h->io.context,0,32,1);
  h->io.sync(h->io.context,0x1200,0x200,1);
@@ -305,6 +313,45 @@ static int management(struct plj110u_host *h,unsigned opcode,unsigned *flag)
  if(opcode&&(response[12]!=opcode||response[13]!=1||response[14]||response[15]))return PLJ110U_RESPONSE;
  if(flag)*flag=be32(response+20)&1;
  return 0;
+}
+/* QUERY REQUEST, STANDARD READ: READ DESCRIPTOR (opcode 1) of IDN 0 (device).
+ * Data comes back in the response UPIU data segment at offset 32. */
+static int read_device_descriptor(struct plj110u_host *h,uint8_t *out,unsigned want)
+{
+ if(!h||!h->attached||h->poisoned||!out||!want||want>0x40)return PLJ110U_ARGUMENT;
+ if(platform_ok(h))return PLJ110U_NOT_READY;
+ if(rd(h,0x58)||rd(h,0x78))return PLJ110U_BUSY;
+ uint8_t *tr=h->dma,*cmd=tr+0x1000,*response=tr+0x1200;
+ clear(tr,32);clear(cmd,0x400+16*PLJ110U_PRD_COUNT);
+ h->tag=(uint8_t)(h->tag%127U+1U);
+ cmd[0]=0x16;cmd[3]=h->tag;cmd[5]=1;cmd[12]=1;cmd[13]=0;cmd[14]=0;cmd[15]=0;
+ cmd[18]=0;cmd[19]=(uint8_t)want;
+ put32(tr,(1U<<28)|(1U<<24));put32(tr+8,15);
+ uint64_t ucd=h->dma_pa+0x1000;
+ put32(tr+16,(uint32_t)ucd);put32(tr+20,(uint32_t)(ucd>>32));
+ put32(tr+24,(128U<<16)|128U);put32(tr+28,256U<<16);
+ h->io.sync(h->io.context,0,32,0);
+ h->io.sync(h->io.context,0x1000,0x400+16*PLJ110U_PRD_COUNT,0);
+ {int se=submit_wait(h,tr);if(se)return se;}
+ if(platform_ok(h))return PLJ110U_NOT_READY;
+ h->io.sync(h->io.context,0,32,1);
+ h->io.sync(h->io.context,0x1200,0x200,1);
+ h->last_is=rd(h,0x20);h->last_ocs=le32(tr+8)&255;copy(h->last_response,response,sizeof(h->last_response));
+ if(h->last_is&1)wr(h,0x20,1);
+ unsigned segment=(unsigned)response[10]<<8|response[11];
+ if(h->last_ocs||response[0]!=0x36||response[3]!=h->tag||response[6]||response[12]!=1||
+    response[13]!=0||segment<2||segment>0x100)return PLJ110U_RESPONSE;
+ unsigned have=segment<want?segment:want;
+ clear(out,want);copy(out,response+32,have);
+ if(out[1]!=0)return PLJ110U_RESPONSE; /* bDescriptorIDN: device */
+ return 0;
+}
+int plj110u_device_queue_depth(struct plj110u_host *h,unsigned *depth)
+{
+ if(!depth)return PLJ110U_ARGUMENT;
+ uint8_t d[0x40];int e=read_device_descriptor(h,d,0x40);if(e)return e;
+ if(d[0]<0x0f)return PLJ110U_RESPONSE; /* bLength must cover bQueueDepth */
+ *depth=d[0x0e];return 0;
 }
 int plj110u_device_init(struct plj110u_host *h,unsigned *stage)
 {
@@ -389,6 +436,8 @@ int plj110u_read(struct plj110u_host *h,unsigned lun,uint64_t lba,uint32_t count
 }
 
 #if defined(PLJ110U_EXTENT_WRITES)
+int plj110u_write_allowed(struct plj110u_host *h,unsigned lun,uint64_t lba,uint32_t count)
+{return write_range(h,lun,lba,count);}
 int plj110u_bind_extent_writes(struct plj110u_host *h,unsigned lun,const struct plj110u_partition *p,
                           const struct plj110u_extent *map,size_t n,uint64_t blocks)
 {

@@ -1117,6 +1117,7 @@ static void gov_thread(void *arg,wait_result_t result) {
   opp_khz[gov_floor],opp_khz[gov_ceiling],opp_khz[gov_slowest]);
  dvfsrc_setup();
  plj110_ufs_late_high(); /* no DVFSRC lock held across the UFS mutex */
+ plj110_ufs_mcq_start(); /* after the gear switch: UIC work is done */
  cpu_boost_setup();
  uint64_t last_busy=__atomic_load_n(&plj110_gpu_busy_ns,__ATOMIC_RELAXED),last=mach_absolute_time();
  uint64_t last_log=last,down_since=0,idle_since=last,busy_acc=0,elapsed_acc=0;

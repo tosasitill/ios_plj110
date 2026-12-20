@@ -424,6 +424,17 @@ PLJ110BlockStorageDevice::setWriteCacheState(bool enabled)
 	return kIOReturnUnsupported;
 }
 
+/* MCQ fast path (plj110_ufs_mcq.inc). The segment layout matches
+ * struct plj110u_segment {uint64_t pa; uint32_t bytes;} (16 bytes). */
+extern "C" {
+struct plj110_media_segment { uint64_t pa; uint32_t bytes; };
+int plj110_media_mcq_active(void);
+int plj110_media_async(unsigned window, uint64_t offset, uint64_t length,
+    int writing, const struct plj110_media_segment *segs, unsigned nseg,
+    void (*done)(void *, int, uint64_t), void *ctx);
+}
+static_assert(sizeof(struct plj110_media_segment) == 16, "segment ABI");
+
 /* The IOStorage completion helper, open-coded: it is a family
  * symbol and its
  * entire body is this forwarder. */
@@ -434,6 +445,100 @@ plj110_storage_complete(IOStorageCompletion *completion, IOReturn status,
 	if (completion && completion->action)
 		completion->action(completion->target, completion->parameter,
 		    status, actualByteCount);
+}
+
+struct plj110_async_io {
+	IOMemoryDescriptor *buffer;
+	IOStorageCompletion completion;
+	struct plj110_media_segment *segs;
+	unsigned cap;
+};
+
+static void
+plj110_async_io_free(struct plj110_async_io *io)
+{
+	io->buffer->complete();
+	io->buffer->release();
+	IOFree(io->segs, io->cap * sizeof(io->segs[0]));
+	IOFree(io, sizeof(*io));
+}
+
+static void
+plj110_async_done(void *context, int error, uint64_t bytes)
+{
+	struct plj110_async_io *io = (struct plj110_async_io *)context;
+	IOStorageCompletion completion = io->completion;
+	plj110_async_io_free(io);
+	plj110_storage_complete(&completion,
+	    error ? kIOReturnIOError : kIOReturnSuccess, bytes);
+}
+
+/* Queue the whole request on the MCQ transport: the descriptor's prepared
+ * physical pages are the DMA targets, completion arrives from the UFS
+ * completion worker. false = nothing queued, take the synchronous path. */
+static bool
+plj110_async_submit(unsigned window, IOMemoryDescriptor *buffer,
+    UInt64 offset, UInt64 total, bool reading, IOStorageCompletion *completion,
+    IOReturn *failed)
+{
+	*failed = kIOReturnSuccess;
+	if (!completion || !plj110_media_mcq_active() || total > (1ULL << 31))
+		return false;
+	struct plj110_async_io *io = (struct plj110_async_io *)IOMalloc(sizeof(*io));
+	if (!io)
+		return false;
+	io->cap = (unsigned)(total / PAGE_SIZE) + 2;
+	io->segs = (struct plj110_media_segment *)IOMalloc(io->cap * sizeof(io->segs[0]));
+	if (!io->segs) {
+		IOFree(io, sizeof(*io));
+		return false;
+	}
+	if (buffer->prepare() != kIOReturnSuccess) {
+		IOFree(io->segs, io->cap * sizeof(io->segs[0]));
+		IOFree(io, sizeof(*io));
+		return false;
+	}
+	buffer->retain();
+	io->buffer = buffer;
+	io->completion = *completion;
+	unsigned n = 0;
+	bool ok = true;
+	for (UInt64 at = 0; at < total && ok;) {
+		IOByteCount len = 0;
+		addr64_t pa = buffer->getPhysicalSegment((IOByteCount)at, &len,
+		    kIOMemoryMapperNone);
+		if (!pa || !len) {
+			ok = false;
+			break;
+		}
+		if (len > total - at)
+			len = (IOByteCount)(total - at);
+		while (len && ok) {
+			UInt64 piece = len > (1ULL << 30) ? (1ULL << 30) : len;
+			if (n && io->segs[n - 1].pa + io->segs[n - 1].bytes == pa &&
+			    io->segs[n - 1].bytes + piece <= (1ULL << 30)) {
+				io->segs[n - 1].bytes += (uint32_t)piece;
+			} else if (n < io->cap) {
+				io->segs[n].pa = pa;
+				io->segs[n].bytes = (uint32_t)piece;
+				n++;
+			} else {
+				ok = false;
+			}
+			pa += piece;
+			len -= (IOByteCount)piece;
+			at += piece;
+		}
+	}
+	int error = ok ? plj110_media_async(window, offset, total, reading ? 0 : 1,
+	    io->segs, n, plj110_async_done, io) : EAGAIN;
+	if (error == 0)
+		return true;
+	plj110_async_io_free(io);
+	if (error == EAGAIN)
+		return false;
+	*failed = kIOReturnIOError;
+	return true;
 }
 
 IOReturn
@@ -454,6 +559,16 @@ PLJ110BlockStorageDevice::doAsyncReadWrite(IOMemoryDescriptor *buffer,
 	bool reading = (buffer->getDirection() == kIODirectionIn);
 	uint8_t *bounce = NULL;
 	bool own_bounce = false;
+
+	if (total > 0) {
+		IOReturn failed;
+		if (plj110_async_submit(window(), buffer, offset, total, reading,
+		    completion, &failed)) {
+			if (failed != kIOReturnSuccess)
+				plj110_storage_complete(completion, failed, 0);
+			return kIOReturnSuccess;
+		}
+	}
 
 	if (total > 0) {
 		if (plj110_media_bounce_lock && plj110_media_bounce) {

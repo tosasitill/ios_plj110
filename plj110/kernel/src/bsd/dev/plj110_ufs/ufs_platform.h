@@ -11,5 +11,7 @@ int plj110_vcore_ufs_ok(void);
 /* Read-only controller snapshot: BASIC, SW_REQ, CUR_TAR_GEAR. No INIT/vote. */
 int plj110_vcore_ufs_check(uint32_t snapshot[3]);
 void plj110_ufs_late_high(void);
+/* After late_high: switch the host to MCQ (plj110_ufs_mcq=0 keeps legacy). */
+void plj110_ufs_mcq_start(void);
 /* Normal pre-panic context only; formats retained state, no hardware access. */
 void plj110_ufs_boot_failure(char *out, unsigned capacity);

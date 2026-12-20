@@ -56,6 +56,12 @@ struct plj110u_io {
  /* Optional native platform guard, called before and after every command.
   * A failure poisons that view; the adapter must poison all shared views too. */
  int (*platform_check)(void *);
+ /* Optional MCQ transport (kernel adapter, set only after MCQ is enabled).
+  * Submits the 32-byte UTRD built at dma+0 (UCD at dma+0x1000) on the
+  * reserved serialized tag, waits for its completion queue entry and
+  * stores the CQE OCS into UTRD dword 2. Returns 0 or PLJ110U_TIMEOUT /
+  * PLJ110U_DMA_PENDING / PLJ110U_NOT_READY. NULL = legacy doorbell 0. */
+ int (*mcq_submit)(void *,uint8_t *,uint32_t);
 };
 struct plj110u_snapshot {
  uint32_t cap,version,is,ie,hcs,hce,list_lo,list_hi,doorbell,run;
@@ -96,6 +102,8 @@ void plj110u_snapshot(const struct plj110u_io *,struct plj110u_snapshot *);
 int plj110u_open(struct plj110u_host *,const struct plj110u_io *,void *,uint64_t,int);
 int plj110u_close(struct plj110u_host *);
 int plj110u_device_init(struct plj110u_host *,unsigned *stage);
+/* QUERY READ DESCRIPTOR (device, idn 0): bQueueDepth (offset 0x0e). */
+int plj110u_device_queue_depth(struct plj110u_host *,unsigned *depth);
 int plj110u_inquiry(struct plj110u_host *,unsigned,void *,size_t);
 int plj110u_lun_ready(struct plj110u_host *,unsigned);
 int plj110u_capacity(struct plj110u_host *,unsigned);
@@ -114,6 +122,10 @@ int plj110u_image_read_mapped(struct plj110u_host *,unsigned,const struct plj110
 #if defined(PLJ110U_EXTENT_WRITES)
 /* The kernel binds only its validated private map after GPT/header checks.
  * No arbitrary media-write entry point is exported; shim never defines this. */
+/* Same range gate write_blocks applies, for transports that build their own
+ * WRITE commands (kernel MCQ fast path). 0 = allowed. Not thread-safe:
+ * callers serialize (the hint is advisory and rechecked). */
+int plj110u_write_allowed(struct plj110u_host *,unsigned,uint64_t,uint32_t);
 int plj110u_bind_extent_writes(struct plj110u_host *,unsigned,const struct plj110u_partition *,
                           const struct plj110u_extent *,size_t,uint64_t);
 int plj110u_image_write(struct plj110u_host *,uint64_t,const void *,size_t);

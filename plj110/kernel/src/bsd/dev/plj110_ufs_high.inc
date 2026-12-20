@@ -263,3 +263,5 @@ void plj110_ufs_boot_failure(char *out,unsigned capacity)
   xg.hs.idle_uic_ack,xg.hs.idle_is_before,xg.hs.idle_is_after);
  lck_mtx_unlock(&plj110ufs_lock);
 }
+/* MCQ transport; needs every adapter symbol above. */
+#include "plj110_ufs_mcq.inc"

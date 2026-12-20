@@ -269,6 +269,7 @@ bsd/dev/plj110_tfa98xx.c
 bsd/dev/plj110_tfa98xx.h
 bsd/dev/plj110_torch.h
 bsd/dev/plj110_ufs_high.inc
+bsd/dev/plj110_ufs_mcq.inc
 bsd/dev/plj110_ufs/sha256.c
 bsd/dev/plj110_ufs/sha256.h
 bsd/dev/plj110_ufs/ufs_hs.c
