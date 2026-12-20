@@ -7,7 +7,7 @@
  * QUERY_CAP + one real completed decode) replaces the proof block below
  * and keeps the window open instead of closing it. Included at the end of
  * plj110_vdec.c (after dma/memory/smmu/shared/control/provider).
- * Default on, no boot argument. Called once from the late-init list after
+ * Opt-in (plj110_vdec_proof=1), off by default. Called once from the late-init list after
  * plj110_vcp_boot_init(); thread context (allocations may wait). */
 #include "plj110_vcp_cold_owner.h"
 
@@ -25,6 +25,15 @@ void plj110_vdec_bringup(void)
     if (vdec_integrate_done) return;
     vdec_integrate_done = true;
     if (!plj110_early_is() || status.mode != 2) return;
+    /* r2192 (2026-12-20): this runs inside the UFS root initialize(), on
+     * the thread that must go on to publish the root IOMedia. The proof
+     * boots MMUP at ~0.3 s and never returned after the SID176 SMMU probe,
+     * so the root was never mounted. Opt-in only until it has a bounded
+     * exit off the root path: plj110_vdec_proof=1. */
+    if (plj110_arg("plj110_vdec_proof", 0) != 1) {
+        printf("PLJ110 VDEC INTEGRATE: SID176 proof off (plj110_vdec_proof=1 opts in); ready=0\n");
+        return;
+    }
 
     /* Codec-only SMMU proof (SID176): cold window -> adopt -> lease ->
      * install arena -> retire -> close. Proves the SMMU-v3 provider
