@@ -194,3 +194,70 @@ int fdt_property_checked(uintptr_t address,const char *path,const char *key,cons
 /* Existing positive-only callers retain their boolean contract. */
 int fdt_property(uintptr_t address,const char *path,const char *key,const uint8_t **value,size_t *length)
 {return fdt_property_lookup(address,path,key,value,length)==FDT_PROPERTY_PRESENT;}
+
+/* LK numbers /reserved-memory children "mblock-<n>-<name>" by allocation
+ * order, and <n> moves between boots (r2175 scp_share=45, r2192 =43). Find
+ * the unique direct child whose name is mblock-<digits>-<suffix> and return
+ * its full path; callers still read it through fdt_property's full-tree
+ * validation. PRESENT: exactly one match, written to out. NODE_MISSING: none.
+ * INVALID: malformed tree, duplicate match or out too small. */
+static int mblock_name(const uint8_t *n,size_t len,const char *suffix)
+{
+ const char head[]="mblock-";size_t i=0;
+ for(;head[i];i++)if(i>=len||n[i]!=(uint8_t)head[i])return 0;
+ size_t digits=i;while(i<len&&n[i]>='0'&&n[i]<='9')i++;
+ if(i==digits||i>=len||n[i]!='-')return 0;
+ i++;
+ size_t k=0;while(suffix[k]&&i<len&&n[i]==(uint8_t)suffix[k]){i++;k++;}
+ return !suffix[k]&&i==len;
+}
+int fdt_reserved_mblock(uintptr_t address,const char *suffix,char *out,size_t cap)
+{
+ const char prefix[]="/reserved-memory/";
+ if(out&&cap)out[0]=0;
+ if(!address||(address&7)||!suffix||!*suffix||!out||cap<sizeof(prefix)+1)return FDT_PROPERTY_INVALID;
+ const uint8_t *b=(const uint8_t *)address;
+ if(be(b)!=0xd00dfeed)return FDT_PROPERTY_INVALID;
+ uint32_t total=be(b+4),start=be(b+8),strings=be(b+12),version=be(b+20),ss=be(b+32),sz=be(b+36);
+ if(total<40||total>0x400000||version!=17||start<40||(start&3)||start>total||sz>total-start||(sz&3)||
+    strings<40||strings>total||ss>total-strings||overlap(start,sz,strings,ss))return FDT_PROPERTY_INVALID;
+ size_t at=start,end=(size_t)start+sz;
+ unsigned depth=0,nodes=0,rmem_nodes=0,in_rmem=0,matches=0;
+ size_t name_at=0,name_len=0;
+ while(end-at>=4) {
+  uint32_t t=be(b+at);at+=4;
+  if(t==1) {
+   if(depth==32||++nodes>8192)return FDT_PROPERTY_INVALID;
+   size_t first=at;while(at<end&&b[at])at++;
+   if(at==end)return FDT_PROPERTY_INVALID;
+   size_t len=at-first;
+   if(depth==1&&len==15) {
+    const char rm[]="reserved-memory";size_t i=0;while(i<15&&b[first+i]==(uint8_t)rm[i])i++;
+    if(i==15){if(++rmem_nodes>1)return FDT_PROPERTY_INVALID;in_rmem=1;}
+   }
+   if(depth==2&&in_rmem&&mblock_name(b+first,len,suffix)) {
+    if(++matches>1)return FDT_PROPERTY_INVALID;
+    name_at=first;name_len=len;
+   }
+   depth++;at=(at+4)&~(size_t)3;
+  } else if(t==2) {
+   if(!depth)return FDT_PROPERTY_INVALID;
+   if(--depth==1)in_rmem=0;
+  } else if(t==3) {
+   if(!depth||end-at<8)return FDT_PROPERTY_INVALID;
+   uint32_t n=be(b+at);at+=8;
+   if(n>end-at)return FDT_PROPERTY_INVALID;
+   at=(at+n+3)&~(size_t)3;
+  } else if(t==4)continue;
+  else if(t==9) {
+   if(depth)return FDT_PROPERTY_INVALID;
+   if(!matches)return FDT_PROPERTY_NODE_MISSING;
+   if(sizeof(prefix)-1+name_len+1>cap)return FDT_PROPERTY_INVALID;
+   size_t o=0;for(size_t i=0;prefix[i];i++)out[o++]=prefix[i];
+   for(size_t i=0;i<name_len;i++)out[o++]=(char)b[name_at+i];
+   out[o]=0;return FDT_PROPERTY_PRESENT;
+  } else return FDT_PROPERTY_INVALID;
+  if(at>end)return FDT_PROPERTY_INVALID;
+ }
+ return FDT_PROPERTY_INVALID;
+}

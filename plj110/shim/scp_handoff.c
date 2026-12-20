@@ -42,13 +42,14 @@ static int reg(uintptr_t dt,const char *path,const char *name,uint32_t *base,uin
 static int memory(uintptr_t dt,struct plj110_scp_handoff *h)
 {
  const char *scp="/soc/scp@1d000000";
- const char *rmem="/reserved-memory/mblock-45-reserve-memory-scp_share";
+ char rmem[FDT_CAPTURE_PATH_BYTES];
  const char *sap="/soc/sap@1d39c000";
  /* Inline strings, not pointer tables: LK relocates the whole shim, so
   * absolute .rodata addresses (R_AARCH64_ABS64) are not permitted. */
  const char fields[][32]={"scp-sram-size","scp-cache-dump-buf-size","scp-reg-dump-buf-size",
      "scp-tbuf-dump-buf-size","scp-dram-size"};
  const uint8_t *p;size_t n;
+ if(fdt_reserved_mblock(dt,"reserve-memory-scp_share",rmem,sizeof(rmem))!=FDT_PROPERTY_PRESENT)return 0;
  if(!str(dt,scp,"scp-mem-key","mediatek,reserve-memory-scp_share")||
     !str(dt,rmem,"compatible","mediatek,reserve-memory-scp_share")||
     !fdt_property(dt,rmem,"no-map",&p,&n)||n||!cells(dt,rmem,"reg",&p,&n,4)||n!=16||
@@ -146,7 +147,9 @@ static int qualify(uintptr_t dt,struct plj110_scp_handoff *h)
  if(!str(dt,vlp,"compatible","mediatek,mt6993-cksys_vlp")||
     !cells(dt,vlp,"reg",&p,&n,4)||n!=16||be(p)||be(p+8)||be(p+4)!=0x1c200000||be(p+12)!=0x1000)return 0;
  h->vlp_base=be(p+4);
- if(!cells(dt,"/reserved-memory/mblock-44-SCP-reserved","reg",&p,&n,4)||n!=16||
+ char fw[FDT_CAPTURE_PATH_BYTES];
+ if(fdt_reserved_mblock(dt,"SCP-reserved",fw,sizeof(fw))!=FDT_PROPERTY_PRESENT||
+    !cells(dt,fw,"reg",&p,&n,4)||n!=16||
     be(p)||be(p+8)||be(p+4)!=0xea000000||(be(p+12)!=0x15a0000&&be(p+12)!=0x15c0000))return 0;
  h->firmware_base=be(p+4);h->firmware_size=be(p+12);
  h->version=2;h->flags=PLJ110_SCP_LAYOUT_VERIFIED|PLJ110_SCP_BOOT_VERIFIED;return 1;

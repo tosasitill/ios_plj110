@@ -13,6 +13,9 @@ int fdt_property_lookup(uintptr_t,const char *,const char *,const uint8_t **,siz
 /* 1 unique property, 0 absent in a valid tree, -1 malformed/duplicate. */
 int fdt_property_checked(uintptr_t,const char *,const char *,const uint8_t **,size_t *);
 int fdt_property(uintptr_t,const char *,const char *,const uint8_t **,size_t *);
+/* Path of the unique /reserved-memory child named mblock-<n>-<suffix> (LK's <n>
+ * moves between boots). PRESENT written to out; NODE_MISSING none; INVALID. */
+int fdt_reserved_mblock(uintptr_t,const char *,char *,size_t);
 /* Strict node schema, using the SAME complete-tree parser. Reject unknown
  * or duplicate properties; count direct children. Keys are inline arrays
  * (no relocatable pointer table). Publish outputs only after a valid END.

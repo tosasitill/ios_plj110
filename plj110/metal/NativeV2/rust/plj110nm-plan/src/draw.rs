@@ -47,7 +47,10 @@ pub const TILER_HEAP_DESC_BYTES: u64 = 64;
 /// 2 MiB: Mesa's chunk size (panvk_physical_device.c), the size the old General line ran on this firmware.
 pub const HEAP_CHUNK_BYTES: u64 = 2 << 20;
 /// Chunks linked per batch heap (the old General line prelinked every chunk; there is no tiler OOM handler).
-pub const HEAP_CHUNKS: u64 = 4;
+/// r2192: 4 chunks (8 MiB) ran out in Maps -> CSF TILER OOM -> the kernel marks the whole GPU uncertain and every
+/// client (backboardd included) gets device lost. 16 chunks = 32 MiB per device's persistent heap, still below
+/// the General line's 64 x 2 MiB. A real grow handler replaces this.
+pub const HEAP_CHUNKS: u64 = 16;
 /// Heap chunk header (panthor_heap.c / PLJ110PanVKTilerHeap.c): 64 bytes, word 0 = next chunk VA | size >> 12.
 pub const HEAP_CHUNK_HEADER: u64 = 64;
 /// The tiler heap context HEAP_SET names: 32 bytes, zero at creation, cache-line aligned.

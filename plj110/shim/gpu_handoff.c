@@ -30,12 +30,13 @@ static int string(uintptr_t dt,const char *path,const char *key,const char *want
 static int live_contract(uintptr_t dt) {
  const char *eb="/soc/gpueb@4b000000";
  const char *gh="/soc/ghpm@4b800000";
- const char *res="/reserved-memory/mblock-57-me_GPUEB_SHARED";
+ char res[FDT_CAPTURE_PATH_BYTES];
  static const uint32_t two[]={2},one[]={1},zero[]={0},four[]={4},count[]={0xa0};
  static const uint32_t address[]={0,0xf1080000},size[]={0,0x180000};
  static const uint32_t reserved[]={0,0xf1080000,0,0x180000};
  static const uint32_t mali_reg[]={0,0x48000000,0,0x480000};
  const uint8_t *p;size_t n;
+ if(fdt_reserved_mblock(dt,"me_GPUEB_SHARED",res,sizeof(res))!=FDT_PROPERTY_PRESENT)return 0;
  if(!cells(dt,"","#address-cells",two,1)||!cells(dt,"","#size-cells",two,1)||
     !cells(dt,"/soc","#address-cells",two,1)||!cells(dt,"/soc","#size-cells",two,1)||
     !cells(dt,"/reserved-memory","#address-cells",two,1)||!cells(dt,"/reserved-memory","#size-cells",two,1))return 0;

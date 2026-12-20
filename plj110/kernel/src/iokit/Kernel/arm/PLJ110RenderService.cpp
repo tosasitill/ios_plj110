@@ -868,12 +868,20 @@ public:
   /* 528: PosterBoard / mediaserverd / AegirPoster opens were refused intermittently with one log line for every
    * cause; name the cause (caller pid is the opening task). */
   if(type>PLJ110_RENDER_SCOPE_CLIENT){IOLog("PLJ110 RENDER CLIENT: refuse pid=%d why=type %u\n",proc_selfpid(),type);return false;}
+  /* kIOClientPrivilegeForeground only reports task_is_gpu_denied(), which
+   * RunningBoard sets on backgrounded processes. Refusing the open makes
+   * MTLCreateSystemDefaultDevice return nil, and system code does not expect
+   * that: r2192 PosterBoard aborted on an uncaught NSException right after
+   * "refuse why=not foreground". Apple's GPU drivers create the device and
+   * apply background policy to work, not to the open, so allow it here. */
   IOReturn privilege=clientHasPrivilege(task,kIOClientPrivilegeForeground);
   if(privilege!=kIOReturnSuccess){
-   char caller[32]={0};proc_selfname(caller,sizeof(caller));
-   IOLog("PLJ110 RENDER CLIENT: refuse pid=%d why=not foreground caller=%s type=%u kr=0x%x\n",
-    proc_selfpid(),caller,type,privilege);
-   return false;
+   static unsigned told;
+   if(++told<=16||told%256==0) {
+    char caller[32]={0};proc_selfname(caller,sizeof(caller));
+    IOLog("PLJ110 RENDER CLIENT: open while gpu-denied allowed pid=%d caller=%s type=%u kr=0x%x\n",
+     proc_selfpid(),caller,type,privilege);
+   }
   }
   if(!IOUserClient::initWithTask(task,security,type,props))return false;
   context=(PLJ110RenderContext *)IOMallocZero(sizeof(PLJ110RenderContext));if(!context)return false;
