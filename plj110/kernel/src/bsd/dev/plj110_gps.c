@@ -23,6 +23,10 @@ static struct plj110_gps_position positions[PLJ110_GPS_POSITION_RING];
 static unsigned position_head, position_count;
 static int active;
 static struct plj110_gps_handoff gps_layout;
+/* Shim qualify verdict for the init log: reason is a PLJ110_GPS_FAIL_*
+ * code when the layout was not accepted, flags the raw handoff flags. */
+static uint32_t gps_shim_fail_reason = PLJ110_GPS_FAIL_PLACEHOLDER;
+static uint32_t gps_handoff_flags;
 static void gps_runtime_start(void);
 static int gps_native_output_inhibited(void);
 static void gps_copy_layout(void)
@@ -33,6 +37,9 @@ static void gps_copy_layout(void)
      SecureDTGetProperty(chosen,"plj110-gps-handoff",&p,&size) != kSuccess ||
      !p || size != sizeof(h)) return;
  memcpy(&h,p,sizeof(h));
+ gps_handoff_flags = h.flags;
+ gps_shim_fail_reason = plj110_gps_fail_reason(h.version, h.flags,
+     h.reserved);
  if (h.version != 1 || !(h.flags & PLJ110_GPS_LAYOUT_VERIFIED) ||
      (h.flags & ~(PLJ110_GPS_LAYOUT_VERIFIED|PLJ110_GPS_POWER_LAYOUT_VERIFIED|
          PLJ110_GPS_POS_LAYOUT_VERIFIED|PLJ110_GPS_RF_LAYOUT_VERIFIED|
@@ -68,8 +75,15 @@ void plj110_gps_init(void)
    st.physical_stage = PLJ110_GPS_PHYSICAL_WAIT_CONNV2;
    st.physical_errno = ENXIO; start = 1;
   }
-  printf("PLJ110 GPS: consys HIF layout %s; physical receiver remains unavailable\n",
-      st.layout_valid ? "qualified" : "pending");
+  if (st.layout_valid)
+   printf("PLJ110 GPS: consys HIF layout qualified flags=%x; waiting for CONNV2 provider, physical receiver remains unavailable\n",
+       gps_handoff_flags);
+  else if (gps_shim_fail_reason != PLJ110_GPS_FAIL_NONE)
+   printf("PLJ110 GPS: shim qualify failed reason=%u flags=%x (see plj110_gps_handoff.h); physical receiver remains unavailable\n",
+       gps_shim_fail_reason, gps_handoff_flags);
+  else
+   printf("PLJ110 GPS: consys HIF layout fields rejected flags=%x; physical receiver remains unavailable\n",
+       gps_handoff_flags);
  }
  lck_mtx_unlock(&gps_lock); lck_mtx_unlock(&gps_control);
  if (start) gps_runtime_start();

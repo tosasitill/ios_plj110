@@ -70,10 +70,40 @@ static uint32_t reboot_mode_value(uint32_t before)
      PLJ110_BOOTLOADER_MAGIC | (3u << 29);
 }
 
+#define PLJ110_WATCHDOG_NONRST1_OFF 0x20u
+/* LK sometimes ignores a correctly written reboot-mode magic and boots
+ * iOS again: in 20 logged rounds every re-entry (9/9) had run camera
+ * sensor calibration before return-fb, and every no-calibration round
+ * (11/11) reached fastboot. The only TOPRGU state coupled to camera
+ * activity is NONRST_REG1 (+0x20), which the camera/haptic breadcrumb
+ * (plj110_haptic.c) leaves at 0xC5......; Android hangdet uses only
+ * REG2 (+0x24), so REG1 may be how LK classifies the reset as abnormal
+ * and skips the reboot-mode check. Clear it before writing the magic
+ * and log the full TOPRGU window so the next failure is attributable
+ * from the USB log alone. plj110_fbtest=1 keeps the old behaviour for
+ * a same-image A/B; delete the switch once causality is proven. */
+static void reboot_clear_nonrst1(void)
+{
+ uint32_t nonrst1 = *(volatile uint32_t *)(reboot_mode_mmio +
+     PLJ110_WATCHDOG_NONRST1_OFF);
+ int keep = plj110_arg("plj110_fbtest", 0) == 1;
+ if (!keep) {
+  *(volatile uint32_t *)(reboot_mode_mmio +
+      PLJ110_WATCHDOG_NONRST1_OFF) = 0;
+  __asm__ volatile("dsb sy" ::: "memory");
+ }
+ printf("PLJ110 BOOTLOADER: TOPRGU +0x00=%08x +0x0c=%08x +0x20=%08x%s +0x24=%08x\n",
+     *(volatile uint32_t *)reboot_mode_mmio,
+     *(volatile uint32_t *)(reboot_mode_mmio + 0x0c),
+     nonrst1, keep ? " (kept, plj110_fbtest=1)" : "->0",
+     reboot_mode_read());
+}
+
 static int reboot_halt_restart(unsigned int type)
 {
  if (type == kPERestartCPU && __atomic_load_n(&reboot_bootloader_armed,
      __ATOMIC_ACQUIRE)) {
+  reboot_clear_nonrst1();
   uint32_t before = reboot_mode_read();
   uint32_t wanted = reboot_mode_value(before);
   reboot_mode_write(wanted);

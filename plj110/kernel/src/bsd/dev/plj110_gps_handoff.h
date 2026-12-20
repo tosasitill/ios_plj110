@@ -25,4 +25,35 @@ struct plj110_gps_handoff {
  uint32_t mcu2ap_offset, region_size, data_offset, data_size;
  uint32_t mcu_bus_base, ccif_base, ccif_size, reserved;
 };
+/* Failure reason carried in `reserved` when the shim could not qualify the
+ * layout (version=1, flags without PLJ110_GPS_LAYOUT_VERIFIED). Shim logs
+ * are truncated before the GPS lines on USB, so this is the only channel
+ * that tells the kernel which qualify step refused. When LAYOUT_VERIFIED
+ * is set, reserved must still be 0; a nonzero value there is an invalid
+ * handoff and the kernel rejects it exactly as before. */
+#define PLJ110_GPS_FAIL_NONE        0u
+#define PLJ110_GPS_FAIL_COLLECT     1u /* fdt_collect not PRESENT */
+#define PLJ110_GPS_FAIL_PLACEHOLDER 2u /* ADT walk / matches!=1 / no record */
+#define PLJ110_GPS_FAIL_CELLS       3u /* #address-cells/#size-cells */
+#define PLJ110_GPS_FAIL_RANGES      4u /* non-empty ranges */
+#define PLJ110_GPS_FAIL_IDENTITY    5u /* node identities and EMI reservations */
+#define PLJ110_GPS_FAIL_REGION      6u /* region index or size */
+#define PLJ110_GPS_FAIL_RESERVE     7u /* reserve length */
+#define PLJ110_GPS_FAIL_OFFSETS     8u /* CONNSYS offsets */
+#define PLJ110_GPS_FAIL_LEGACY      9u /* legacy GPS address */
+#define PLJ110_GPS_FAIL_HIF         10u /* HIF bounds */
+#define PLJ110_GPS_FAIL_CCIF        11u /* CCIF register */
+/* Reason to log when the layout was not accepted. A version!=1 record is
+ * the untouched mkadt placeholder (shim walk failed or never ran), and a
+ * version=1 record with no reason recorded is classified the same way:
+ * in both cases no qualify verdict reached the ADT. */
+static inline uint32_t plj110_gps_fail_reason(uint32_t version,
+    uint32_t flags, uint32_t reserved)
+{
+ if (version != 1)
+  return PLJ110_GPS_FAIL_PLACEHOLDER;
+ if (flags & PLJ110_GPS_LAYOUT_VERIFIED)
+  return reserved;
+ return reserved ? reserved : PLJ110_GPS_FAIL_PLACEHOLDER;
+}
 #endif

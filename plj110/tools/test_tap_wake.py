@@ -65,12 +65,17 @@ class TapWakeTests(unittest.TestCase):
             self.assertIn('PASS tap_wake', run.stdout)
 
     def test_driver_wiring(self):
-        text = (DEV / 'plj110_touch.c').read_text()
+        # The driver lives in plj110_touch_ext.c; plj110_touch.c does not
+        # exist, which is why this test could never pass as written.
+        text = (DEV / 'plj110_touch_ext.c').read_text()
         self.assertIn('#include "plj110_touch_wake.h"', text)
         self.assertIn('plj110_hid_key(0,1);delay(40000);plj110_hid_key(0,0);', text)
-        # Native-feel stack wired in: 6.5MHz SPI, ATTN early wake, restart.
-        self.assertIn('clock=6500000Hz', text)
-        self.assertIn('wr(0x28,0x00010001)', text)
+        # Native-feel stack wired in: ATTN early wake, restart. SPI runs
+        # at 406250Hz on purpose: at 6.5MHz the S3910 startup header
+        # reads back wrong on PLJ110 (see spi_prepare comment).
+        self.assertIn('clock=406250Hz', text)
+        self.assertIn('const uint32_t cfg2=0x001f001f;', text)
+        self.assertIn('wr(0x28,cfg2)', text)
         self.assertIn('clock_interval_to_deadline(250,NSEC_PER_USEC,&slice)', text)
         self.assertIn('worker exited; restarting in %u ms', text)
         self.assertIn('previous=%03x HID dispatched\\n",reports,mask,previous', text)

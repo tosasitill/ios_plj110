@@ -1,6 +1,6 @@
 --- a/bsd/dev/plj110_keys.c
 +++ b/bsd/dev/plj110_keys.c
-@@ -101,13 +101,39 @@
+@@ -131,13 +131,40 @@
   }
  }
  
@@ -22,6 +22,7 @@
 + (void)sync(NULL, NULL, NULL);
 + delay(300 * 1000);
 + (void)sync(NULL, NULL, NULL);
++ reboot_clear_nonrst1();
 + uint32_t before = reboot_mode_read();
 + uint32_t wanted = reboot_mode_value(before);
 + reboot_mode_write(wanted);
@@ -43,7 +44,7 @@
   (void)thread_terminate(current_thread());
  }
  
-@@ -122,8 +148,14 @@
+@@ -152,8 +179,17 @@
   }
   {
    uint32_t now=reboot_mode_read();
@@ -52,7 +53,10 @@
        now, now & 0xfu, (now >> 11) & 1u, now >> 29, reboot_mode_value(now));
 +  /* r54: on 24A446 the orderly shutdown reset without reaching the
 +   * PE_halt_restart hook and LK booted normally. Write the mode now so any
-+   * following reset (orderly, PSCI or watchdog) lands in fastboot. */
++   * following reset (orderly, PSCI or watchdog) lands in fastboot.
++   * Clear the NONRST_REG1 camera breadcrumb first (reboot_clear_nonrst1
++   * in plj110_keys.c); the worker clears again before its own write. */
++  reboot_clear_nonrst1();
 +  reboot_mode_write(reboot_mode_value(now));
 +  printf("PLJ110 BOOTLOADER: early mode write 1c010024 -> %08x (read %08x)\n",
 +      reboot_mode_value(now), reboot_mode_read());

@@ -163,8 +163,10 @@ static int smpu_topology(uintptr_t dt)
   if(be(p+(i*3+j)*4)!=regions[i][j])return 0;
  return 1;
 }
-static int gps_refuse(const char *reason)
+static uint32_t gps_fail_reason;
+static int gps_refuse(const char *reason,uint32_t code)
 {
+ gps_fail_reason=code;
  plog_str("PLJ110 GPS FDT: mismatch: ");plog_str(reason);plog_str("\n");
  return 0;
 }
@@ -175,9 +177,9 @@ static int qualify(uintptr_t dt,struct plj110_gps_handoff *h)
  const uint32_t sizes[]={0xc00000,0x3c0000,0x85000,0x4b000,0x12000,0xe000,
      0x40000,0x140000,0x2fa000,0xd6000,0x100000,0x1900000};
  const uint8_t *p;size_t n;uint32_t wifi_base,wifi_size,at=0,base,size,off,gsize;
- for(unsigned i=0;i<3;i++)if(!value(dt,paths[i],"#address-cells",2)||!value(dt,paths[i],"#size-cells",2))return gps_refuse("cells");
+ for(unsigned i=0;i<3;i++)if(!value(dt,paths[i],"#address-cells",2)||!value(dt,paths[i],"#size-cells",2))return gps_refuse("cells",PLJ110_GPS_FAIL_CELLS);
  if(!gps_property(dt,"/soc","ranges",&p,&n)||n||
-    !gps_property(dt,"/reserved-memory","ranges",&p,&n)||n)return gps_refuse("ranges");
+    !gps_property(dt,"/reserved-memory","ranges",&p,&n)||n)return gps_refuse("ranges",PLJ110_GPS_FAIL_RANGES);
  if(!str(dt,"/soc/gps@40c00000","compatible","mediatek,mt6993-gps")||
     !str(dt,consys,"compatible","mediatek,mt6993-consys")||
     !str(dt,consys,"radio-support","gps")||
@@ -190,13 +192,13 @@ static int qualify(uintptr_t dt,struct plj110_gps_handoff *h)
     (wifi_base&0xffffff)||wifi_size!=sizes[0]||wifi_base+wifi_size!=h->reserve_base||
     !value(dt,cfg,"emi-alignment",0x1000000)||
     !pair(dt,cfg,"emi-region-to-atf",1,7)||!pair(dt,cfg,"gps-emi-to-atf",7,7)||
-    !gps_property(dt,cfg,"emi-layout-region",&p,&n)||n!=sizeof(sizes)*2)return gps_refuse("node identities and EMI reservations");
+    !gps_property(dt,cfg,"emi-layout-region",&p,&n)||n!=sizeof(sizes)*2)return gps_refuse("node identities and EMI reservations",PLJ110_GPS_FAIL_IDENTITY);
  for(unsigned i=0;i<12;i++) {
-  if(be(p+8*i)!=i||be(p+8*i+4)!=sizes[i])return gps_refuse("region index or size");
+  if(be(p+8*i)!=i||be(p+8*i+4)!=sizes[i])return gps_refuse("region index or size",PLJ110_GPS_FAIL_REGION);
   if(i==7)h->legacy_offset=at;
   if(i>0)at+=sizes[i];
   if(i==7)h->layout_size=at;
-  if(i==9 && at!=h->reserve_size)return gps_refuse("reserve length");
+  if(i==9 && at!=h->reserve_size)return gps_refuse("reserve length",PLJ110_GPS_FAIL_RESERVE);
  }
  if(!gps_property(dt,consys,"emi-addr",&p,&n)||n!=8||be(p)||be(p+4)!=h->reserve_base||
     /* LK advertises the whole multi-block allocation (including Wi-Fi).
@@ -205,16 +207,16 @@ static int qualify(uintptr_t dt,struct plj110_gps_handoff *h)
     !word(dt,consys,"gps-emi-offset",&off)||off!=h->legacy_offset||
     !word(dt,consys,"gps-emi-size",&gsize)||gsize!=sizes[7]||
     !word(dt,cfg,"emi-min-addr",&base)||wifi_base<base||
-    !word(dt,cfg,"emi-max-addr",&base)||h->reserve_base+h->reserve_size>base)return gps_refuse("CONNSYS offsets");
+    !word(dt,cfg,"emi-max-addr",&base)||h->reserve_base+h->reserve_size>base)return gps_refuse("CONNSYS offsets",PLJ110_GPS_FAIL_OFFSETS);
  /* Verify the separately served GPS legacy area lies in region7. */
  if(!word(dt,"/soc/gps@40c00000","emi-addr",&base)||base!=h->reserve_base+off||
-    !value(dt,"/soc/gps@40c00000","emi-size",0x100000))return gps_refuse("legacy GPS address");
+    !value(dt,"/soc/gps@40c00000","emi-size",0x100000))return gps_refuse("legacy GPS address",PLJ110_GPS_FAIL_LEGACY);
  h->legacy_size=0x78000;
  h->ap2mcu_offset=off+0x78000+0xc0000;h->mcu2ap_offset=h->ap2mcu_offset+0x4000;
  h->region_size=0x4000;h->data_offset=0x70;h->data_size=0x1000;
- if(h->mcu2ap_offset+h->region_size!=h->layout_size||h->layout_size>h->reserve_size)return gps_refuse("HIF bounds");
+ if(h->mcu2ap_offset+h->region_size!=h->layout_size||h->layout_size>h->reserve_size)return gps_refuse("HIF bounds",PLJ110_GPS_FAIL_HIF);
  /* v062 gps_dl_bus_read resolves the CCIF bus address within conn_gps_base. */
- if(!named_reg(dt,"/soc/gps@40c00000","conn_gps_base",0x40000000,0x100000))return gps_refuse("CCIF register");
+ if(!named_reg(dt,"/soc/gps@40c00000","conn_gps_base",0x40000000,0x100000))return gps_refuse("CCIF register",PLJ110_GPS_FAIL_CCIF);
  h->mcu_bus_base=0x70000000;h->ccif_base=0x4003d000;h->ccif_size=0x100;
  h->version=1;h->flags=PLJ110_GPS_LAYOUT_VERIFIED;
  if(power_topology(dt))h->flags|=PLJ110_GPS_POWER_LAYOUT_VERIFIED;
@@ -248,13 +250,32 @@ static int node(struct walk *w,unsigned depth)
 int fdt_gps_patch_adt(uintptr_t dt,void *adt,size_t size)
 {
  struct walk w={(uint8_t *)adt,size,0,0,0,0};
+ /* Walk failure leaves the mkadt placeholder untouched (version=0); the
+  * kernel classifies that as PLJ110_GPS_FAIL_PLACEHOLDER. There is no
+  * trustworthy place to record a reason when the placeholder itself
+  * could not be located exactly once. */
  if(!node(&w,0)||w.at!=size||w.matches!=1)return -1;
  uint8_t *dst=w.p+w.found;for(unsigned i=0;i<PLJ110_GPS_HANDOFF_BYTES;i++)dst[i]=0;
  struct plj110_gps_handoff h={0};
+ gps_fail_reason=PLJ110_GPS_FAIL_NONE;
  if(fdt_collect(&gps_tree,dt,gps_paths,GPS_PATH_COUNT,0)!=FDT_PROPERTY_PRESENT){
-  plog_str("PLJ110 GPS FDT: collection failed; no hardware grant\n");return 0;
+  gps_fail_reason=PLJ110_GPS_FAIL_COLLECT;
+  plog_str("PLJ110 GPS FDT: collection failed; no hardware grant\n");
  }
- if(!qualify(dt,&h)){plog_str("PLJ110 GPS FDT: consys/HIF contract refused; no GNSS hardware access\n");return 0;}
+ else if(!qualify(dt,&h)){
+  if(!gps_fail_reason)gps_fail_reason=PLJ110_GPS_FAIL_PLACEHOLDER;
+  plog_str("PLJ110 GPS FDT: consys/HIF contract refused; no GNSS hardware access\n");
+ }
+ if(gps_fail_reason){
+  /* Carry the refusal into the ADT: shim USB logs are truncated before
+   * these lines, so the kernel log is where the reason must surface.
+   * flags stays 0 -- this records a failure, never a hardware grant. */
+  struct plj110_gps_handoff fail={0};
+  fail.version=1;fail.reserved=gps_fail_reason;
+  const uint8_t *fsrc=(const uint8_t *)&fail;
+  for(unsigned i=0;i<PLJ110_GPS_HANDOFF_BYTES;i++)dst[i]=fsrc[i];
+  return 0;
+ }
  const uint8_t *src=(const uint8_t *)&h;for(unsigned i=0;i<PLJ110_GPS_HANDOFF_BYTES;i++)dst[i]=src[i];
  plog_str("PLJ110 GPS FDT: soc721a consys EMI / HIF +0x70 qualified; MCU not yet owned/ready\n");
  if(h.flags&PLJ110_GPS_POWER_LAYOUT_VERIFIED)
