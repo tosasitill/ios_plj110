@@ -849,6 +849,10 @@ static OSStatus stopClient(unsigned slot) {
 enum { kOverlapFrames = 2 };
 static uint32_t gRejectLoggedGen;
 static uint64_t gLateFrames;      /* late cycle heads dropped (kernel already sent silence) */
+/* r2194: kernel peak=0 in every session with frames flowing. Separate a
+ * silent HAL mix from our gain: source peak before gain, gain used. */
+static float gSrcPeak, gGainSeen = -1.0f;
+static uint32_t gInactiveCycles, gMixCycles;
 static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client) {
     (void)d;
     if (o == kHawking) {
@@ -911,7 +915,10 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 cli
     unsigned slot = findClient(client);
     OSStatus r = slot == PLJ110_AUDIO_HAL_CLIENTS ? kAudioHardwareBadObjectError : stopClient(slot);
     pthread_mutex_unlock(&gLock);
-    halLog("StopIO client %u -> %d late_frames=%llu", (unsigned)client, (int)r, (unsigned long long)gLateFrames);
+    halLog("StopIO client %u -> %d late_frames=%llu src_peak=%.5f gain=%.4f volume=%.4f active=%u inactive_cycles=%u mix_cycles=%u",
+           (unsigned)client, (int)r, (unsigned long long)gLateFrames, gSrcPeak, gGainSeen, volume(),
+           __atomic_load_n(&gStreamActive, __ATOMIC_ACQUIRE), gInactiveCycles, gMixCycles);
+    gSrcPeak = 0; gGainSeen = -1.0f; gInactiveCycles = gMixCycles = 0;
     return r;
 }
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID o, UInt32 client,
@@ -1040,8 +1047,13 @@ static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID o, Aud
                 gOut[(f % PLJ110_AUDIO_RING) * 2] = 0; gOut[(f % PLJ110_AUDIO_RING) * 2 + 1] = 0;
             }
             const Float32 *src = main;
-            Float32 g = __atomic_load_n(&gStreamActive, __ATOMIC_ACQUIRE) ? gain() : 0;
+            bool active = __atomic_load_n(&gStreamActive, __ATOMIC_ACQUIRE);
+            Float32 g = active ? gain() : 0;
+            gMixCycles++; if (!active) gInactiveCycles++; gGainSeen = g;
             for (UInt32 f = 0; f < frames; f++) {
+                float a = fabsf(src[f * 2]), b = fabsf(src[f * 2 + 1]);
+                if (a > gSrcPeak && isfinite(a)) gSrcPeak = a;
+                if (b > gSrcPeak && isfinite(b)) gSrcPeak = b;
                 uint64_t slot = ((start + f) % PLJ110_AUDIO_RING) * 2;
                 /* Committed frames belong to the kernel until consumed. An
                  * overlapping second IO context is rejected above, not mixed

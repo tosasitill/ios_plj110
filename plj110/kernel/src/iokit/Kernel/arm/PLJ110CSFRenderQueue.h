@@ -30,6 +30,11 @@ IOReturn plj110_csf_group_configure(const PLJ110CSFQueueIO *,PLJ110CSFRenderGrou
  const PLJ110RenderGroup *,const PLJ110CSFStreamBinding [3],uint64_t suspend_va,uint64_t epoch,bool reuse=false);
 IOReturn plj110_csf_group_start(const PLJ110CSFQueueIO *,PLJ110CSFRenderGroup *,uint64_t epoch,uint64_t timeout_ns);
 IOReturn plj110_csf_group_halt(const PLJ110CSFQueueIO *,PLJ110CSFRenderGroup *,uint64_t epoch,bool suspend,uint64_t timeout_ns);
+/* Tiler heap OOM that cannot be grown (kbase kbase_queue_oom_event error
+ * path): acknowledge CS_REQ.TILER_OOM on the streams in oom_mask without a new
+ * chunk, ring their doorbells, then CSG TERMINATE (term_queue_group): no
+ * per-stream STOP, which a stream blocked on the OOM never acknowledges. */
+IOReturn plj110_csf_group_terminate_oom(const PLJ110CSFQueueIO *,PLJ110CSFRenderGroup *,uint64_t epoch,unsigned oom_mask,uint64_t timeout_ns);
 /* A group configured but never started may be released without STOP when all
  * firmware group/stream state bits and fault/OOM bits are already clear. */
 bool plj110_csf_group_quiet(const PLJ110CSFQueueIO *,const PLJ110CSFRenderGroup *,uint64_t epoch);

@@ -176,6 +176,32 @@ IOReturn plj110_csf_group_start(const PLJ110CSFQueueIO *io,PLJ110CSFRenderGroup 
  g->running=true;g->suspended=false;g->started=true;return kIOReturnSuccess;
 failed:g->uncertain=true;return kIOReturnIOError;
 }
+IOReturn plj110_csf_group_terminate_oom(const PLJ110CSFQueueIO *io,PLJ110CSFRenderGroup *g,uint64_t epoch,unsigned oom_mask,uint64_t timeout) {
+ if(!valid(io)||!g||g->firmware_epoch!=epoch||g->uncertain||g->suspended||!oom_mask||oom_mask>7)return kIOReturnBadArgument;
+ if(!g->touched)return kIOReturnSuccess;
+ uint64_t end;if(!deadline(io,timeout,&end))return kIOReturnBadArgument;
+ for(unsigned i=0;i<3;i++)if(oom_mask&(1u<<i)) {
+  uint32_t req,ack;const auto &s=g->interface.streams[i];
+  if(!read(io,s.input,&req)||!read(io,s.output,&ack))goto failed;
+  if(!write(io,s.input,(req&~oom)|(ack&oom))||!clean(io,s.input,0x60))goto failed;
+ }
+ {
+  /* kbase_csf_ring_cs_kernel_doorbell: CSG_DB_REQ for the streams, then the
+   * group bit in GLB_DB_REQ. */
+  uint32_t touched=g->streams_touched;g->streams_touched=touched|oom_mask;
+  uint32_t global=0,group=0;bool rang=notify(io,g,true,&global,&group);
+  g->streams_touched=touched;if(!rang)goto failed;
+ }
+ if(!set_state(io,g->interface.group_input,0)||!clean(io,g->interface.group_input,0x70))goto failed;
+ {
+  uint32_t global=0,group=0;if(!notify(io,g,false,&global,&group))goto failed;
+  IOReturn kr=wait_ack(io,g,0,false,global,group,epoch,end);
+  if(kr!=kIOReturnSuccess){g->uncertain=true;return kr;}
+ }
+ g->running=false;g->suspended=false;g->touched=false;g->streams_touched=0;g->started=false;
+ return kIOReturnSuccess;
+failed:g->uncertain=true;return kIOReturnIOError;
+}
 IOReturn plj110_csf_group_halt(const PLJ110CSFQueueIO *io,PLJ110CSFRenderGroup *g,uint64_t epoch,bool suspend,uint64_t timeout) {
  if(!valid(io)||!g||g->firmware_epoch!=epoch||g->uncertain)return kIOReturnBadArgument;
  if(!g->touched)return kIOReturnSuccess;

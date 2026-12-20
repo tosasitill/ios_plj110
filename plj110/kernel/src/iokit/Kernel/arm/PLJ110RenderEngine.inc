@@ -1531,8 +1531,10 @@ static IOReturn render_submit_reap(RenderJobState *st,const RenderOwner &owner) 
  return kIOReturnSuccess;
 }
 /* Tiler heap OOM (CS_ACK bit 26 pending) with no heap-grow handler. kbase
- * (kbase_queue_oom_event -> report_tiler_oom_error) does not acknowledge the
- * event and terminates only the owning group; the other clients keep running.
+ * (kbase_queue_oom_event error path) acknowledges the event without a chunk,
+ * rings the stream doorbell, then term_queue_group terminates only the owning
+ * group; the other clients keep running. r2194: per-stream STOP first timed
+ * out (stream 0 REQ=1500 ACK=04000001), so the whole session went uncertain.
  * r2193: one Maps OOM marked the whole session uncertain and backboardd lost
  * the device. Any other failure, or a step here that does not complete, keeps
  * the session-wide path below. */
@@ -1550,9 +1552,9 @@ static bool render_oom_isolate(RenderJobState *st,bool faulted) {
  }
  if(!oom_mask)return false;
  PLJ110CSFQueueIO io=plj110_csf_queue_access_io(&slot.access);
- IOReturn halt=plj110_csf_group_halt(&io,&g->control,resident->epoch,false,1000000000ULL);
+ IOReturn halt=plj110_csf_group_terminate_oom(&io,&g->control,resident->epoch,oom_mask,1000000000ULL);
  if(halt!=kIOReturnSuccess) {
-  IOLog("PLJ110 RENDER OOM: group=%u slot=%u terminate=%x;session-wide path\n",st->request->group,g->slot,halt);return false;}
+  IOLog("PLJ110 RENDER OOM: group=%u slot=%u streams=%x ack+terminate=%x;session-wide path\n",st->request->group,g->slot,oom_mask,halt);return false;}
  if(!flush_gpu(gpu)||!remove_as(gpu,resident->policy.saved_attr,resident->policy.saved_cfg,1)) {
   IOLog("PLJ110 RENDER OOM: group=%u slot=%u AS1 detach failed;session-wide path\n",st->request->group,g->slot);return false;}
  plj110_render_memory_detached(c);
