@@ -35,8 +35,12 @@ def main():
     subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--timestamp=none',
                     str(library)], check=True)
     data = library.read_bytes()
-    if not data or len(data) > 128 * 1024:
-        raise ValueError('UI bridge exceeds 128 KiB budget')
+    # 144 KiB: r2194 sat 4 bytes short of a 16 KiB __TEXT page boundary
+    # (129472 B); the island-dump probe crosses it, so the signed dylib
+    # grows by one whole page (146192 B) for ~1 KiB of code. The kernel
+    # embeds it via sizeof with no fixed cap; boot grows by the same page.
+    if not data or len(data) > 144 * 1024:
+        raise ValueError('UI bridge exceeds 144 KiB budget')
     digest = hashlib.sha256(data).digest()
     path = f'/private/var/plj110/display/libx9-ui-bridge-{digest.hex()[:16]}.dylib'
     lines = ['/* Generated own code. Do not commit. */',

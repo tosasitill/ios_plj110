@@ -234,8 +234,9 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
     /// Batch setup: the counters exist before the first pass when the batch has draws or mixes in compute.
     pub(super) fn prepare(&mut self, batch: &BatchView<'_>) -> Result<(), PlanError> {
         let mut draws = 0usize;
-        let mut render = false;
+        let mut total_passes = 0u32;
         let mut compute = false;
+        let mut compute_after_last_pass = false;
         for i in 0..batch.header.command_count {
             let Some(c) = batch.command(i) else { continue };
             match c.opcode {
@@ -243,21 +244,32 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 | plj110nm_opcode::DRAW_INDEXED
                 | plj110nm_opcode::DRAW_INDIRECT
                 | plj110nm_opcode::DRAW_INDEXED_INDIRECT => draws += 1,
-                plj110nm_opcode::BEGIN_RENDER_PASS => render = true,
+                plj110nm_opcode::BEGIN_RENDER_PASS => {
+                    total_passes += 1;
+                    compute_after_last_pass = false;
+                }
                 plj110nm_opcode::DISPATCH
+                | plj110nm_opcode::DISPATCH_TILE
                 | plj110nm_opcode::DISPATCH_INDIRECT
                 | plj110nm_opcode::BLIT_FILL_BUFFER
                 | plj110nm_opcode::BLIT_COPY_BUFFER
                 | plj110nm_opcode::BLIT_COPY_BUFFER_TO_TEXTURE
                 | plj110nm_opcode::BLIT_COPY_TEXTURE_TO_BUFFER
                 | plj110nm_opcode::BLIT_COPY_TEXTURE
-                | plj110nm_opcode::BLIT_GENERATE_MIPMAPS => compute = true,
+                | plj110nm_opcode::BLIT_GENERATE_MIPMAPS => {
+                    compute = true;
+                    if total_passes > 0 {
+                        compute_after_last_pass = true;
+                    }
+                }
                 _ => {}
             }
         }
         self.draw_hint = draws;
         self.has_draws = draws > 0;
-        self.ordered = render && compute;
+        self.total_passes = total_passes;
+        self.has_compute_after_last_pass = compute_after_last_pass;
+        self.ordered = total_passes > 0 && compute;
         if self.has_draws || self.ordered {
             self.counters = Some(self.up.put(&[0u8; SYNC_OBJECTS_BYTES], 16)?);
         }
@@ -422,35 +434,42 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         // tiler reads what the CS wrote through the GPU's own caches. Do the same, words 0..31.
         vt.move48(addr, tiler)?;
         for half in 0..2usize {
-            for r in 0..16usize {
-                vt.move32(zero + r as u32, ctx[half * 16 + r])?;
+            for pair in 0..8usize {
+                let lo = u64::from(ctx[half * 16 + pair * 2]);
+                let hi = u64::from(ctx[half * 16 + pair * 2 + 1]);
+                vt.move64(zero + (pair * 2) as u32, lo | (hi << 32))?;
             }
             vt.store_multiple(zero, 0xffff, addr, (half * 64) as i32)?;
             vt.wait(1 << crate::cs::SB_LS)?;
         }
-        for r in (0..16).step_by(2) {
-            vt.move48(zero + r, 0)?;
-        }
+        let needs_init = !persistent || (tiler_seq == 1 && !self.r.render_heap_ready());
         if fresh_ctx {
+            for r in (0..16).step_by(2) {
+                vt.move48(zero + r, 0)?;
+            }
             // The heap context starts zero (panthor_heap.c / PLJ110PanVKTilerHeap.c), also written from the stream.
             vt.move48(addr, heap_ctx)?;
             vt.store_multiple(zero, 0xffff, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
         }
         // Initialise the persistent heap when the GPU first uses it. Lowering can fail,
-        // retry in a larger window, or hold a command buffer on an event.
-        let init_branch = if persistent && tiler_seq == 1 {
+        // retry in a larger window, or hold a command buffer on an event. Once a prior
+        // submission using this heap has completed on the GPU, omit the init branch.
+        let init_branch = if persistent && needs_init {
             vt.move48(addr, p_desc + 128)?;
             vt.load_multiple(zero, 1, addr, 0)?;
             vt.wait(1 << crate::cs::SB_LS)?;
-            Some(vt.words.len())
+            let at = vt.words.len();
+            vt.nop()?; // Patched to skip initialisation when the marker is nonzero.
+            Some(at)
         } else {
             None
         };
-        if !persistent || init_branch.is_some() {
-            if init_branch.is_some() {
-                vt.nop()?; // Patched to skip initialisation when the marker is nonzero.
-                vt.move48(zero, 0)?;
+        if needs_init {
+            if !fresh_ctx {
+                for r in (0..16).step_by(2) {
+                    vt.move48(zero + r, 0)?;
+                }
             }
             for i in 0..dr::HEAP_CHUNKS {
                 vt.move48(zero, dr::heap_chunk_link(heap, dr::HEAP_CHUNK_BYTES, dr::HEAP_CHUNKS, i))?;
@@ -461,8 +480,10 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         if let Some(branch) = init_branch {
             // The dedicated heap BO starts zeroed, including the heap context and marker.
-            for r in 0..16usize {
-                vt.move32(zero + r as u32, heap_desc_words[r])?;
+            for pair in 0..8usize {
+                let lo = u64::from(heap_desc_words[pair * 2]);
+                let hi = u64::from(heap_desc_words[pair * 2 + 1]);
+                vt.move64(zero + (pair * 2) as u32, lo | (hi << 32))?;
             }
             vt.move48(addr, heap_desc)?;
             vt.store_multiple(zero, 0xffff, addr, 0)?;
@@ -760,12 +781,16 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                             tmpl.vertex_start = vertex_start;
                             tmpl.base_instance = base_instance;
                             let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
+                            let prev_hi = self.last_idvs.as_ref().map(|last| last.vertex.fau >> 32);
                             if let Some(last) = self.last_idvs.as_mut() {
                                 last.vertex.fau = fau_word;
                             }
                             delta[n] = crate::csf::move32(u64::from(idvs_sr::VERTEX_FAU), fau_word & 0xffff_ffff);
-                            delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::VERTEX_FAU + 1), fau_word >> 32);
-                            n += 2;
+                            n += 1;
+                            if prev_hi != Some(fau_word >> 32) {
+                                delta[n] = crate::csf::move32(u64::from(idvs_sr::VERTEX_FAU + 1), fau_word >> 32);
+                                n += 1;
+                            }
                         }
                         if vs_srt_dirty {
                             let pipe = self.rpipe.clone().ok_or(PlanError::Malformed("draw without a render pipeline"))?;
@@ -786,12 +811,16 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                                 bind_fau_into(fau, &self.scratch.rbind[FRAGMENT], &fragment.sh);
                                 tmpl.fs_buf_gen = self.scratch.rbind[FRAGMENT].buf_gen;
                                 let fau_word = fau_va | ((fau_len as u64 / 8) << 56);
+                                let prev_hi = self.last_idvs.as_ref().map(|last| last.fragment.fau >> 32);
                                 if let Some(last) = self.last_idvs.as_mut() {
                                     last.fragment.fau = fau_word;
                                 }
                                 delta[n] = crate::csf::move32(u64::from(idvs_sr::FRAGMENT_FAU), fau_word & 0xffff_ffff);
-                                delta[n + 1] = crate::csf::move32(u64::from(idvs_sr::FRAGMENT_FAU + 1), fau_word >> 32);
-                                n += 2;
+                                n += 1;
+                                if prev_hi != Some(fau_word >> 32) {
+                                    delta[n] = crate::csf::move32(u64::from(idvs_sr::FRAGMENT_FAU + 1), fau_word >> 32);
+                                    n += 1;
+                                }
                             }
                         }
                         if fs_srt_dirty {

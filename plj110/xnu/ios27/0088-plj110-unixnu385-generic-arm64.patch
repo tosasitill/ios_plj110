@@ -1,0 +1,420 @@
+UniXNU PR #385 generic ARM64 XNU fixes, adapted for PLJ110 (ipados-24A446).
+
+Upstream: UniXNU/UniXNU PR #385 (merged 2026-12-18, head 6c8423f5),
+"feat: port ARM64 XNU kernel fixes and Mesa ir3 compiler optimizations".
+Vendored as one PLJ110 extra patch because build.sh pins UniXNU 7b123793,
+which predates #385; the eight inner patches below are verbatim upstream
+patches/xnu-12377/*.patch files, in upstream arch/arm64e series order with
+the ipados-24A446 launch-constraint KPI patch last:
+
+  arm64-user-ssbs-default          EL0 SSBS=1 when FEAT_SSBS present
+                                   (boot-arg user-ssbs=0 disables)
+  arm64-commpage-crypto-from-isar0 ISAR0 crypto probe; NOTE dead branch on
+                                   PLJ110 (PLJ110.h already defines
+                                   __ARM_V8_CRYPTO_EXTENSIONS__=1, crypto
+                                   already advertised statically)
+  necp-signing-id-without-appid    SIGNING_IDENTIFIER NECP rules without
+                                   APP_ID, NULL cond_signing_identifier guard
+  iokit-platform-serial-string     OSDynamicCast(OSData) + ASCII fallback
+                                   for "serial-number"
+  shutdown-initproc-fault-and-proc-rele-guard
+                                   NULL proc_rele guard; PID 1 not torn
+                                   down during system shutdown
+  arm-save-panic-info-null-guard   SavePanicInfo() early return on NULL
+  pe-nested-panic-null-info        drop DEVELOPMENT assert(panic_info)
+  darwin26-launch-constraint-kpi   is_exec / caller_is_platform_binary /
+                                   caller_is_xpc_launcher KPI + exports
+
+Excluded from #385 (do not re-add without a new decision):
+  - patches/mesa/ir3-{dedup-preamble-slots,fuse-subgroup-reduce-clusters,
+    opt-hoist-simplify-imul}.patch + adreno-compiler-inputs.json:
+    Adreno/Mesa ir3 only, PLJ110 is Mali CSF.
+  - macos-bt-h4-prestop-pac-guard.patch: macOS 27.3 profile only, exact
+    macOS bluetoothd instruction match, not iOS 24A446.
+  - arm64-aff2-mpidr-and-16cpus.patch: BCM2837 MAX_CPUS 8->16 and BCM2837
+    start.s MPIDR mask do not apply to the PLJ110 board config (own
+    MAX_CPUS=8, MAX_CPU_CLUSTERS=1); the ml_get_cpu_number() AFF2 mask is
+    a no-op if MT6993 Aff2=0 and breaks DT-reg matching if MPIDR Aff2 is
+    nonzero while DT reg has no Aff2. Revisit only with measured MPIDR/DT
+    reg values.
+  - profiles/*/series registrations: replaced by the plj110-boot.sh
+    extra-patch entry; bump the UniXNU pin instead if syncing wholesale.
+
+PR #373 (Darwin 26 FD_CLOFORK/F_DUPFD_CLOFORK/fchflagsat/fsctlat) is
+already in tree as 0079-plj110-darwin26-clofork-fsctlat.patch; no delta.
+
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 1f672e9..6b42aef 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -93,6 +93,12 @@ extern user32_addr_t commpage_text32_location;
+ #include <arm/arm_features.inc>
+ #undef ARM_FEATURE_FLAG
+ 
++/*
++ * Enable PSTATE.SSBS=1 by default for EL0 threads when the CPU advertises
++ * FEAT_SSBS, while keeping EL1 at SSBS=0. Boot-arg user-ssbs=0 disables it.
++ */
++uint32_t arm64_user_ssbs64 = 0;
++
+ extern int      gUCNormalMem;
+ 
+ void
+@@ -644,6 +650,11 @@ commpage_init_arm_optional_features_pfr1(uint64_t *commpage_bits)
+ 
+ 	if ((pfr1 & ID_AA64PFR1_EL1_SSBS_MASK) >= ID_AA64PFR1_EL1_SSBS_EN) {
+ 		gARM_FEAT_SSBS = 1;
++		uint32_t user_ssbs = 1;
++		(void)PE_parse_boot_argn("user-ssbs", &user_ssbs, sizeof(user_ssbs));
++		arm64_user_ssbs64 = user_ssbs ? PSR64_SSBS_64 : 0;
++		printf("arm64: user SSBS default=%u (user-ssbs=%u)\n",
++		    arm64_user_ssbs64 ? 1u : 0u, user_ssbs);
+ 	}
+ 
+ 	if ((pfr1 & ID_AA64PFR1_EL1_BT_MASK) >= ID_AA64PFR1_EL1_BT_EN) {
+diff --git a/osfmk/arm64/status.c b/osfmk/arm64/status.c
+index c615764..afd524f 100644
+--- a/osfmk/arm64/status.c
++++ b/osfmk/arm64/status.c
+@@ -2063,6 +2063,8 @@ machine_thread_reset_pc(thread_t thread, mach_vm_address_t pc)
+ 	set_user_saved_state_pc(get_user_regs(thread), (register_t)pc);
+ }
+ 
++extern uint32_t arm64_user_ssbs64; /* osfmk/arm/commpage/commpage.c */
++
+ /*
+  * Routine: machine_thread_state_initialize
+  *
+@@ -2087,7 +2089,7 @@ machine_thread_state_initialize(thread_t thread)
+ 		} else {
+ 			context->ns.ns_32.fpcr = FPCR_DEFAULT_32;
+ 		}
+-		context->ss.ss_64.cpsr = PSR64_USER64_DEFAULT;
++		context->ss.ss_64.cpsr = PSR64_USER64_DEFAULT | arm64_user_ssbs64;
+ 	}
+ 
+ 	thread->machine.DebugData = NULL;
+@@ -2736,7 +2738,7 @@ thread_set_wq_state64(thread_t       thread,
+ 	 * like sp.
+ 	 */
+ 	thread_state64_to_saved_state(state, saved_state);
+-	set_user_saved_state_cpsr(saved_state, PSR64_USER64_DEFAULT);
++	set_user_saved_state_cpsr(saved_state, PSR64_USER64_DEFAULT | arm64_user_ssbs64);
+ 
+ 	if (curth != thread) {
+ 		thread_unlock(thread);
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+index 6b42aef..4964f67 100644
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -460,6 +460,33 @@ commpage_init_arm_optional_features_isar0(uint64_t *commpage_bits)
+ 	gARM_FEAT_AES = 1;
+ 	gARM_FEAT_SHA256 = 1;
+ 	bits |= kHasARMv8Crypto;
++#else
++	/*
++	 * Generic ARM64 configs leave __ARM_V8_CRYPTO_EXTENSIONS__ undefined;
++	 * probe EL0-visible crypto extensions dynamically from ID_AA64ISAR0_EL1.
++	 */
++	{
++		uint64_t aes = isar0 & ID_AA64ISAR0_EL1_AES_MASK;
++		bool has_aes = aes >= ID_AA64ISAR0_EL1_AES_EN;
++		bool has_pmull = aes >= ID_AA64ISAR0_EL1_AES_PMULL_EN;
++		bool has_sha1 = (isar0 & ID_AA64ISAR0_EL1_SHA1_MASK) >= ID_AA64ISAR0_EL1_SHA1_EN;
++		bool has_sha256 = (isar0 & ID_AA64ISAR0_EL1_SHA2_MASK) >= ID_AA64ISAR0_EL1_SHA2_EN;
++		if (has_aes) {
++			gARM_FEAT_AES = 1;
++		}
++		if (has_pmull) {
++			gARM_FEAT_PMULL = 1;
++		}
++		if (has_sha1) {
++			gARM_FEAT_SHA1 = 1;
++		}
++		if (has_sha256) {
++			gARM_FEAT_SHA256 = 1;
++		}
++		if (has_aes && has_pmull && has_sha1 && has_sha256) {
++			bits |= kHasARMv8Crypto;
++		}
++	}
+ #endif /* __ARM_V8_CRYPTO_EXTENSIONS__ */
+ 
+ 	*commpage_bits |= bits;
+diff --git a/bsd/net/necp.c b/bsd/net/necp.c
+index 13e9296..c1bc22e 100644
+--- a/bsd/net/necp.c
++++ b/bsd/net/necp.c
+@@ -9203,30 +9203,30 @@ necp_socket_check_policy(struct necp_kernel_socket_policy *kernel_policy,
+ 				return FALSE;
+ 			}
+ 		}
++	}
+ 
+-		// Check signing identifier only after APP ID matched
+-		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
+-		    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-			u_int8_t matched = necp_boolean_state_false;
+-			const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
+-			NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
+-			    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
+-			    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
+-			    signing_id ? signing_id : "<n/a>");
+-			if (signing_id != NULL) {
+-				if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
+-					matched = necp_boolean_state_true;
+-				}
++	// Evaluate SIGNING_IDENTIFIER rules even when APP_ID is not present
++	if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER ||
++	    kernel_policy->condition_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++		u_int8_t matched = necp_boolean_state_false;
++		const char *signing_id __null_terminated = cs_identity_get(proc ? proc : current_proc());
++		NECP_DATA_TRACE_LOG_CONDITION_SOCKET_STR(debug, socket, "SOCKET", kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER,
++		    "NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER",
++		    kernel_policy->cond_signing_identifier ? kernel_policy->cond_signing_identifier : "<n/a>",
++		    signing_id ? signing_id : "<n/a>");
++		if (signing_id != NULL && kernel_policy->cond_signing_identifier != NULL) {
++			if (strcmp(signing_id, kernel_policy->cond_signing_identifier) == 0) {
++				matched = necp_boolean_state_true;
+ 			}
++		}
+ 
+-			if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
+-				if (matched == necp_boolean_state_true) {
+-					return FALSE;
+-				}
+-			} else {
+-				if (matched != necp_boolean_state_true) {
+-					return FALSE;
+-				}
++		if (kernel_policy->condition_negated_mask & NECP_KERNEL_CONDITION_SIGNING_IDENTIFIER) {
++			if (matched == necp_boolean_state_true) {
++				return FALSE;
++			}
++		} else {
++			if (matched != necp_boolean_state_true) {
++				return FALSE;
+ 			}
+ 		}
+ 	}
+diff --git a/iokit/Kernel/IOPlatformExpert.cpp b/iokit/Kernel/IOPlatformExpert.cpp
+index 76555f6..9ba2b97 100644
+--- a/iokit/Kernel/IOPlatformExpert.cpp
++++ b/iokit/Kernel/IOPlatformExpert.cpp
+@@ -1455,9 +1455,20 @@ IOPlatformExpert::publishPlatformUUIDAndSerial( void )
+ 	if (!gIOPlatformUUIDAndSerialDone) {
+ 		// Parse the serial-number data and publish a user-readable string
+ 		if (NULL == getProvider()->getProperty(kIOPlatformSerialNumberKey)) {
+-			OSData* mydata = (OSData*) (getProvider()->getProperty("serial-number"));
++			OSData* mydata = OSDynamicCast(OSData, getProvider()->getProperty("serial-number"));
+ 			if (mydata != NULL) {
+ 				OSString *serNoString = createSystemSerialNumberString(mydata);
++				if (serNoString == NULL && mydata->getLength() > 0) {
++					const char *raw = (const char *)mydata->getBytesNoCopy();
++					unsigned int len = mydata->getLength();
++					char sbuf[64] = {};
++					unsigned int copyLen = len < sizeof(sbuf) - 1 ? len : (unsigned int)(sizeof(sbuf) - 1);
++					memcpy(sbuf, raw, copyLen);
++					sbuf[copyLen] = '\0';
++					if (sbuf[0] != '\0') {
++						serNoString = OSString::withCString(sbuf);
++					}
++				}
+ 				if (serNoString != NULL) {
+ 					getProvider()->setProperty(kIOPlatformSerialNumberKey, serNoString);
+ 					serNoString->release();
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+index b5633e4..352ddb9 100644
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1658,6 +1658,20 @@ exit_with_reason(proc_t p, int rv, int *retval, boolean_t thread_can_terminate,
+ 	}
+ #endif
+ 
++	extern int get_system_inshutdown(void);
++	if (get_system_inshutdown() && p == initproc) {
++		printf("shutdown: preventing pid 1 teardown during system shutdown (rv=0x%x)\n", rv);
++		os_reason_free(exit_reason);
++		if (current_proc() == p) {
++			thread_terminate(self);
++			if (thread_can_terminate) {
++				thread_exception_return();
++				/* NOTREACHED */
++			}
++		}
++		return 0;
++	}
++
+ 	/*
+ 	 * If a thread in this task has already
+ 	 * called exit(), then halt any others
+diff --git a/bsd/kern/kern_shutdown.c b/bsd/kern/kern_shutdown.c
+index 433e88a..4e69064 100644
+--- a/bsd/kern/kern_shutdown.c
++++ b/bsd/kern/kern_shutdown.c
+@@ -609,7 +609,9 @@ proc_shutdown(int only_non_dext)
+ 	if (p && p != self) {
+ 		psignal(p, SIGTERM);
+ 	}
+-	proc_rele(p);
++	if (p) {
++		proc_rele(p);
++	}
+ 
+ 	printf("Killing all processes ");
+ 
+diff --git a/osfmk/arm/model_dep.c b/osfmk/arm/model_dep.c
+index be2252c..0f8e9cb 100644
+--- a/osfmk/arm/model_dep.c
++++ b/osfmk/arm/model_dep.c
+@@ -948,7 +948,10 @@ SavePanicInfo(
+ 	 * and see your PC here, look down a few frames to see your
+ 	 * early-boot panic there.
+ 	 */
+-	while (!panic_info || panic_info->eph_panic_log_offset == 0) {
++	if (!panic_info) {
++		return;
++	}
++	while (panic_info->eph_panic_log_offset == 0) {
+ 		// rdar://87170225 (PanicHardening: audit panic code for naked spinloops)
+ 		// rdar://88094367 (Add test hooks for panic at different stages in XNU)
+ 		;
+diff --git a/pexpert/arm/pe_init.c b/pexpert/arm/pe_init.c
+index 70c5956..0d17e05 100644
+--- a/pexpert/arm/pe_init.c
++++ b/pexpert/arm/pe_init.c
+@@ -727,8 +727,7 @@ PE_update_panicheader_nestedpanic()
+ 	 * if the panic header pointer is bogus (e.g. someone stomped on it) then bail.
+ 	 */
+ 	if (!panic_info) {
+-		/* if this happens in development then blow up bigly */
+-		assert(panic_info);
++		/* Platforms without a panic region keep panic_info NULL; avoid recursive asserts on nested panics. */
+ 		return;
+ 	}
+ 
+diff --git a/bsd/kern/kern_cs.c b/bsd/kern/kern_cs.c
+index c627b1c..ba1beaf 100644
+--- a/bsd/kern/kern_cs.c
++++ b/bsd/kern/kern_cs.c
+@@ -1987,3 +1987,21 @@ launch_constraint_data_get_launch_type(launch_constraint_data_t lcd)
+ {
+ 	return lcd->launch_type;
+ }
++
++bool
++launch_constraint_data_get_is_exec(launch_constraint_data_t lcd)
++{
++	return lcd->is_exec;
++}
++
++bool
++launch_constraint_data_get_caller_is_platform_binary(launch_constraint_data_t lcd)
++{
++	return lcd->caller_is_platform_binary;
++}
++
++bool
++launch_constraint_data_get_caller_is_xpc_launcher(launch_constraint_data_t lcd)
++{
++	return lcd->caller_is_xpc_launcher;
++}
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+index b6df4e0..f8cb56a 100644
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -2998,6 +2998,17 @@ exec_activate_image(struct image_params *imgp)
+ 		p = current_proc();
+ 	}
+ 
++	/*
++	 * Snapshot the initiating image before exec switches tasks. For spawn,
++	 * the vfs context may already refer to the child.
++	 */
++	proc_t caller = current_proc();
++	imgp->ip_caller_is_platform_binary = csproc_get_platform_binary(caller) != 0;
++	const char *caller_id = imgp->ip_caller_is_platform_binary ? csproc_get_identity(caller) : NULL;
++	imgp->ip_caller_is_xpc_launcher = caller_id != NULL &&
++	    (strcmp(caller_id, "com.apple.xpc.proxy") == 0 ||
++	    (proc_getpid(caller) == 1 && strcmp(caller_id, "com.apple.xpc.launchd") == 0));
++
+ 	error = execargs_alloc(imgp);
+ 	if (error) {
+ 		goto bad_notrans;
+diff --git a/bsd/sys/codesign.h b/bsd/sys/codesign.h
+index 4c40502..77a13f7 100644
+--- a/bsd/sys/codesign.h
++++ b/bsd/sys/codesign.h
+@@ -78,6 +78,7 @@ __END_DECLS
+ #include <mach/machine.h>
+ #include <mach/vm_types.h>
+ 
++#include <stdbool.h>
+ #include <sys/cdefs.h>
+ #include <sys/_types/_off_t.h>
+ 
+@@ -104,6 +105,9 @@ int     cs_entitlements_dictionary_copy(struct proc *, void **);
+ int     cs_restricted(struct proc *);
+ uint8_t *__counted_by_or_null(CS_CDHASH_LEN) cs_get_cdhash(struct proc *);
+ cs_launch_type_t launch_constraint_data_get_launch_type(launch_constraint_data_t lcd);
++bool launch_constraint_data_get_is_exec(launch_constraint_data_t lcd);
++bool launch_constraint_data_get_caller_is_platform_binary(launch_constraint_data_t lcd);
++bool launch_constraint_data_get_caller_is_xpc_launcher(launch_constraint_data_t lcd);
+ 
+ struct cs_blob * csproc_get_blob(struct proc *);
+ struct cs_blob * csvnode_get_blob(struct vnode *, off_t);
+diff --git a/bsd/sys/imgact.h b/bsd/sys/imgact.h
+index c5028e4..d3f6049 100644
+--- a/bsd/sys/imgact.h
++++ b/bsd/sys/imgact.h
+@@ -133,6 +133,8 @@ struct image_params {
+ 	uint64_t ip_dyld_fsobjid;
+ 	uint64_t ip_inherited_jop_pid;
+ 	unsigned int    ip_flags2;              /* extended image flags */
++	uint8_t         ip_caller_is_platform_binary;
++	uint8_t         ip_caller_is_xpc_launcher;
+ };
+ 
+ /*
+diff --git a/config/Private.exports b/config/Private.exports
+index 28e7500..ebd80c8 100644
+--- a/config/Private.exports
++++ b/config/Private.exports
+@@ -1463,6 +1463,9 @@ _SecureDTRestartPropertyIteration
+ __ZN9os_detail19GetOSValueObjectKTVEv
+ _gIOTrackingLeakScanCallback
+ _launch_constraint_data_get_launch_type
++_launch_constraint_data_get_is_exec
++_launch_constraint_data_get_caller_is_platform_binary
++_launch_constraint_data_get_caller_is_xpc_launcher
+ 
+ __ZNK8OSNumber10floatValueEv
+ __ZN8OSNumber9withFloatEf
+diff --git a/osfmk/kern/cs_blobs.h b/osfmk/kern/cs_blobs.h
+index 9d36c1a..35b8363 100644
+--- a/osfmk/kern/cs_blobs.h
++++ b/osfmk/kern/cs_blobs.h
+@@ -311,6 +311,9 @@ __enum_decl(cs_launch_type_t, uint8_t, {
+ 
+ struct launch_constraint_data {
+ 	cs_launch_type_t launch_type;
++	uint8_t is_exec;
++	uint8_t caller_is_platform_binary;
++	uint8_t caller_is_xpc_launcher;
+ };
+ typedef struct launch_constraint_data* launch_constraint_data_t;
+ 
+diff --git a/security/mac_process.c b/security/mac_process.c
+index aef8c07..be483ad 100644
+--- a/security/mac_process.c
++++ b/security/mac_process.c
+@@ -954,6 +954,9 @@ mac_proc_check_launch_constraints(proc_t curp, struct image_params *imgp, os_rea
+ 		struct _posix_spawnattr *psa = (struct _posix_spawnattr *) imgp->ip_px_sa;
+ 		struct launch_constraint_data lcd;
+ 		lcd.launch_type = CS_LAUNCH_TYPE_NONE;
++		lcd.is_exec = (imgp->ip_flags & IMGPF_EXEC) != 0;
++		lcd.caller_is_platform_binary = imgp->ip_caller_is_platform_binary;
++		lcd.caller_is_xpc_launcher = imgp->ip_caller_is_xpc_launcher;
+ 
+ 		/* Check to see if psa_launch_type was initalized */
+ 		if (psa != (struct _posix_spawnattr*)NULL) {

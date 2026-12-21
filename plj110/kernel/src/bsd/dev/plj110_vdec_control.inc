@@ -1479,3 +1479,58 @@ int plj110_vdec_control_discard(struct plj110_vdec_control **slot)
     }
     return e;
 }
+
+/* MT6993 capture1 DISPLAY_FB only. poll owns producer exclusion and
+ * c->lock serializes AP consumers. Never decrement FREE_BS here. */
+static int vcontrol_pop_display(volatile uint8_t *p,
+    const struct plj110_vcp_ring_snapshot *r)
+{
+    const uint32_t meta = 0x820 + 64 * 24;
+    if (r->kind != PLJ110_VCP_RING_DISPLAY_FB || !r->entry_present ||
+        !r->buffer_token || !r->timestamp || r->read_index >= 64 ||
+        r->write_index >= 64 || !r->count ||
+        r->count != ((r->write_index - r->read_index) & 63u)) return EPROTO;
+    uint32_t head = 0x820 + 24 * r->read_index;
+    __asm__ volatile("dmb oshld" ::: "memory");
+    if (vcontrol_load32(p,meta) != r->read_index ||
+        vcontrol_load32(p,meta+4) != r->write_index ||
+        vcontrol_load32(p,meta+8) != r->count ||
+        vcontrol_load32(p,head) != (uint32_t)r->buffer_token ||
+        vcontrol_load32(p,head+4) != (uint32_t)(r->buffer_token >> 32) ||
+        vcontrol_load32(p,head+8) != (uint32_t)r->timestamp ||
+        vcontrol_load32(p,head+12) != (uint32_t)(r->timestamp >> 32) ||
+        vcontrol_load32(p,head+16) != (r->field | ((uint32_t)r->frame_type << 16)) ||
+        vcontrol_load32(p,head+20) != r->raw_flags) return ESTALE;
+    __asm__ volatile("dmb osh" ::: "memory");
+    vcontrol_store32(p,meta,(r->read_index+1)&63u);
+    vcontrol_store32(p,meta+8,r->count-1);
+    __asm__ volatile("dsb oshst" ::: "memory");
+    return 0;
+}
+static int vcontrol_consume_display(struct plj110_vdec_control *c,
+    uint64_t buffer, uint64_t timestamp)
+{
+    struct plj110_vdec_shared *s = c->shared;
+    const unsigned kind = PLJ110_VCP_RING_DISPLAY_FB;
+    const struct plj110_vcp_ring_snapshot *r = &c->status.rings[kind];
+    volatile uint8_t *p = NULL;
+    if (c->closing || !c->status.bound || !c->status.slot_initialized ||
+        !(c->status.ring_valid_bitmap & (1u << kind)) ||
+        r->buffer_token != buffer || r->timestamp != timestamp ||
+        c->slot.index >= PLJ110_VCP_INSTANCE_SLOT_COUNT ||
+        c->slot.bytes != PLJ110_VCP_INSTANCE_SLOT_BYTES ||
+        c->slot.offset != PLJ110_VCP_COMMON_PREFIX_BYTES +
+            c->slot.index * PLJ110_VCP_INSTANCE_SLOT_BYTES) return ESTALE;
+    lck_mtx_lock(&s->lock);
+    lck_mtx_lock(&s->arena->lock);
+    int e = s->closing || s->fault_errno || s->epoch != c->status.epoch ||
+        s->epoch != s->arena->request.epoch ||
+        !(s->bound_slots & (1u << c->slot.index)) ? ESTALE :
+        vshared_live_window(s, PLJ110_VCP_GLOBAL_VDEC_OFFSET + c->slot.offset,
+            PLJ110_VCP_INSTANCE_SLOT_BYTES, &p);
+    if (!e) e = vcontrol_pop_display(p,r);
+    if (!e) c->status.ring_valid_bitmap &= ~(1u << kind);
+    lck_mtx_unlock(&s->arena->lock);
+    lck_mtx_unlock(&s->lock);
+    return e;
+}

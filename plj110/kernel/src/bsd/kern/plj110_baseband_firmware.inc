@@ -36,7 +36,7 @@ static int plj110_bbfw_directory(proc_t p,user_addr_t scratch,user_addr_t end,co
  return 0;
 }
 
-static int plj110_bbfw_equal_mode(const char *path,const uint8_t digest[32],uint32_t size,mode_t mode)
+static int plj110_bbfw_equal_mode_uid(const char *path,const uint8_t digest[32],uint32_t size,mode_t mode,uid_t uid,gid_t gid)
 {
  vnode_t vp=NULLVP;vfs_context_t ctx=vfs_context_kernel();
  int error=vnode_lookup(path,VNODE_LOOKUP_NOFOLLOW,&vp,ctx);if(error)return error;
@@ -45,7 +45,7 @@ static int plj110_bbfw_equal_mode(const char *path,const uint8_t digest[32],uint
  VATTR_WANTED(&attributes,va_data_size);VATTR_WANTED(&attributes,va_mode);
  VATTR_WANTED(&attributes,va_uid);VATTR_WANTED(&attributes,va_gid);
  error=vnode_getattr(vp,&attributes,ctx);
- if(!error&&(attributes.va_data_size!=size||(attributes.va_mode&07777)!=mode||attributes.va_uid||attributes.va_gid))error=EEXIST;
+ if(!error&&(attributes.va_data_size!=size||(attributes.va_mode&07777)!=mode||attributes.va_uid!=uid||attributes.va_gid!=gid))error=EEXIST;
  /* Heap, not stack: PID1 -> vn_rdwr -> APFS -> container block I/O overflowed 16 KiB (465). */
  SHA256_CTX hash;uint8_t sum[32];const size_t chunk=4096;uint8_t *buffer=error?NULL:kalloc_data(chunk,Z_WAITOK);
  if(!error&&!buffer)error=ENOMEM;SHA256_Init(&hash);
@@ -59,6 +59,10 @@ static int plj110_bbfw_equal_mode(const char *path,const uint8_t digest[32],uint
  vnode_put(vp);return error;
 }
 
+static int plj110_bbfw_equal_mode(const char *path,const uint8_t digest[32],uint32_t size,mode_t mode)
+{
+ return plj110_bbfw_equal_mode_uid(path,digest,size,mode,0,0);
+}
 static int plj110_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t size)
 {
  return plj110_bbfw_equal_mode(path,digest,size,0644);
@@ -67,10 +71,10 @@ static int plj110_bbfw_equal(const char *path,const uint8_t digest[32],uint32_t 
 /* An existing different file or symlink is a conflict, not permission to
  * truncate it. All sources have already passed their built-in SHA256.
  * A matching leftover temp can be published after an interrupted prior boot. */
-static int plj110_bbfw_write_mode(proc_t p,user_addr_t scratch,user_addr_t end,
- const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
+static int plj110_bbfw_write_mode_uid(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,uid_t uid,gid_t gid,int *created)
 {
- *created=0;int error=plj110_bbfw_equal_mode(path,digest,bytes,mode);
+ *created=0;int error=plj110_bbfw_equal_mode_uid(path,digest,bytes,mode,uid,gid);
  if(!error)return 0;if(error!=ENOENT)return error;
  char temporary[288];int n=snprintf(temporary,sizeof(temporary),"%s.plj110-bbfw-temp",path);
  if(n<0||(size_t)n>=sizeof(temporary))return E2BIG;
@@ -81,12 +85,12 @@ static int plj110_bbfw_write_mode(proc_t p,user_addr_t scratch,user_addr_t end,
  int32_t rv=0;int fd=-1;
  struct open_args request={.path=scratch,.flags=O_WRONLY|O_CREAT|O_EXCL|O_NOFOLLOW,.mode=mode};
  error=open(p,&request,&rv);
- if(error==EEXIST){error=plj110_bbfw_equal_mode(temporary,digest,bytes,mode);if(error)return error;}
+ if(error==EEXIST){error=plj110_bbfw_equal_mode_uid(temporary,digest,bytes,mode,uid,gid);if(error)return error;}
  else if(error)return error;
  else{
   fd=rv;
   struct fchmod_args chmod_request={.fd=fd,.mode=mode};error=fchmod(p,&chmod_request,&rv);
-  struct fchown_args owner={.fd=fd,.uid=0,.gid=0};if(!error)error=fchown(p,&owner,&rv);
+  struct fchown_args owner={.fd=fd,.uid=uid,.gid=gid};if(!error)error=fchown(p,&owner,&rv);
   for(uint32_t off=0;!error&&off<bytes;){
    uint32_t count=bytes-off<4096?bytes-off:4096;
    error=copyout(data+off,buffer,count);user_ssize_t wrote=0;
@@ -98,13 +102,18 @@ static int plj110_bbfw_write_mode(proc_t p,user_addr_t scratch,user_addr_t end,
   if(error){struct unlink_args cleanup={.path=scratch};(void)unlink(p,&cleanup,&rv);return error;}
  }
  struct link_args publish={.path=scratch,.link=target};error=link(p,&publish,&rv);
- if(error==EEXIST)error=plj110_bbfw_equal_mode(path,digest,bytes,mode);
+ if(error==EEXIST)error=plj110_bbfw_equal_mode_uid(path,digest,bytes,mode,uid,gid);
  if(error)return error;
  struct unlink_args cleanup={.path=scratch};error=unlink(p,&cleanup,&rv);
  if(!error)*created=1;
  return error;
 }
 
+static int plj110_bbfw_write_mode(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
+{
+ return plj110_bbfw_write_mode_uid(p,scratch,end,path,data,bytes,digest,mode,0,0,created);
+}
 static int plj110_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
  const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)
 {
@@ -120,10 +129,10 @@ static int plj110_bbfw_write(proc_t p,user_addr_t scratch,user_addr_t end,
  * because no RESTRICT/LV bits were ever set). For our own paths only,
  * unlink the stale file and retry once; the retry still hash-verifies
  * the published bytes. */
-static int plj110_bbfw_write_own_mode(proc_t p,user_addr_t scratch,user_addr_t end,
- const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
+static int plj110_bbfw_write_own_mode_uid(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,uid_t uid,gid_t gid,int *created)
 {
- int error=plj110_bbfw_write_mode(p,scratch,end,path,data,bytes,digest,mode,created);
+ int error=plj110_bbfw_write_mode_uid(p,scratch,end,path,data,bytes,digest,mode,uid,gid,created);
  if(error!=EEXIST)return error;
  size_t pn=strlen(path)+1;
  if(scratch>end||pn>end-scratch)return E2BIG;
@@ -131,7 +140,12 @@ static int plj110_bbfw_write_own_mode(proc_t p,user_addr_t scratch,user_addr_t e
  int32_t rv=0;struct unlink_args stale={.path=scratch};
  error=unlink(p,&stale,&rv);if(error)return error;
  printf("PLJ110 BBFW: replaced stale own file %s\n",path);
- return plj110_bbfw_write_mode(p,scratch,end,path,data,bytes,digest,mode,created);
+ return plj110_bbfw_write_mode_uid(p,scratch,end,path,data,bytes,digest,mode,uid,gid,created);
+}
+static int plj110_bbfw_write_own_mode(proc_t p,user_addr_t scratch,user_addr_t end,
+ const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],mode_t mode,int *created)
+{
+ return plj110_bbfw_write_own_mode_uid(p,scratch,end,path,data,bytes,digest,mode,0,0,created);
 }
 static int plj110_bbfw_write_own(proc_t p,user_addr_t scratch,user_addr_t end,
  const char *path,const uint8_t *data,uint32_t bytes,const uint8_t digest[32],int *created)

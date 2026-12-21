@@ -60,6 +60,7 @@ struct Mock {
     scratch_calls: u32,
     scratch_requests: Vec<(u64, u64)>,
     persistent_heap: Option<u64>,
+    persistent_heap_ready: bool,
     preload_tls: u32,
     preload_sysvals: Vec<SysvalSlot>,
     props: ComputeProps,
@@ -208,6 +209,7 @@ impl Mock {
             scratch_calls: 0,
             scratch_requests: Vec::new(),
             persistent_heap: None,
+            persistent_heap_ready: false,
             preload_tls: 0,
             preload_sysvals: Vec::new(),
             props: ComputeProps::unverified(4),
@@ -289,6 +291,9 @@ impl Resolver for Mock {
     }
     fn render_heap(&mut self, _: u64) -> Result<Option<u64>, PlanError> {
         Ok(self.persistent_heap)
+    }
+    fn render_heap_ready(&self) -> bool {
+        self.persistent_heap_ready
     }
     fn scratch(&mut self, bytes: u64, align: u64) -> Result<u64, PlanError> {
         self.scratch_calls += 1;
@@ -761,7 +766,15 @@ fn second_draw_pass_waits_for_the_first_fragment_job() {
     let frag = e.fragment.as_ref().expect("fragment stream").words();
     assert_eq!(count_op(frag, cs_opcode::RUN_FRAGMENT2), 2);
     assert_eq!(count_op(frag, cs_opcode::SYNC_WAIT64), 2, "each pass waits for its tiler-done counter");
-    assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 2, "each pass signals its fragment-done counter");
+    assert_eq!(count_op(frag, cs_opcode::SYNC_ADD64), 1, "only non-final passes signal fragment-done");
+    let l2_cleans = |words: &[u64]| {
+        words
+            .iter()
+            .filter(|&&w| crate::cs::opcode(w) == cs_opcode::FLUSH_CACHE2 && (w & 0xf) != u64::from(crate::mali_v14::enums::cs_flush_mode::NONE))
+            .count()
+    };
+    assert_eq!(l2_cleans(vt), 1, "VT cleans L2 only in its prologue clean_invalidate_all; VT->FRAG handoffs flush LSC only");
+    assert_eq!(l2_cleans(frag), 1, "fragment cleans L2 to DRAM only on the final pass, not intermediate passes");
     let vt_wait = vt.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
     let vt_draw = vt.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::RUN_IDVS2).unwrap();
     let frag_wait = frag.iter().rposition(|&w| crate::cs::opcode(w) == cs_opcode::SYNC_WAIT64).unwrap();
@@ -811,6 +824,13 @@ fn persistent_heap_init_is_guarded_in_every_batch_and_skips_to_heap_binding() {
         assert_eq!(vt[target], csf::move48(u64::from(crate::cs::SCRATCH + 16), heap_ctx));
         assert_eq!(crate::cs::opcode(vt[target + 1]), cs_opcode::HEAP_SET);
     }
+    resolver.persistent_heap_ready = true;
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let ready = emit_with(&view, &mut resolver, &mut up).unwrap();
+    let vt_ready = ready.stream.words();
+    assert_eq!(count_op(vt_ready, cs_opcode::BRANCH), 0, "ready persistent heap omits init branch");
+    assert_eq!(count_op(vt_ready, cs_opcode::LOAD_MULTIPLE), 0, "ready persistent heap omits marker load");
+    assert_eq!(count_op(vt_ready, cs_opcode::HEAP_SET), 2);
 }
 
 #[test]
@@ -1150,6 +1170,34 @@ fn draws_and_compute_inside_or_around_the_pass_are_refused() {
     let cmds = vec![(plj110nm_opcode::BEGIN_RENDER_PASS, as_bytes(&clear_pass())), (plj110nm_opcode::END_RENDER_PASS, Vec::new()), (plj110nm_opcode::BLIT_FILL_BUFFER, as_bytes(&fill))];
     let e = run(&cmds).expect("a blit after the pass is ordered through the counters");
     assert!(e.compute.is_none() && e.subqueue == csf::SUBQUEUE_COMPUTE, "no draws: one compute-main batch");
+}
+
+
+#[test]
+fn tile_dispatch_splits_the_pass_and_materializes_attachments() {
+    // Clear + tile kernel + end: the first segment stores the clear, the tile
+    // kernel runs as compute, the reopened segment loads and stores again.
+    let mut pass = clear_pass();
+    pass.tile_width = 16;
+    pass.tile_height = 16;
+    pass.color[0].store_action = store::DONT_CARE;
+    let tile = PLJ110NmDispatchTilePayload {
+        pipeline: 3,
+        groups: [64, 48, 1],
+        group_size: [1, 1, 1],
+        ..Default::default()
+    };
+    let cmds = vec![
+        (plj110nm_opcode::BEGIN_RENDER_PASS, as_bytes(&pass)),
+        (plj110nm_opcode::DISPATCH_TILE, as_bytes(&tile)),
+        (plj110nm_opcode::END_RENDER_PASS, Vec::new()),
+    ];
+    let e = run(&cmds).expect("tile dispatch inside a render pass lowers");
+    assert!(e.fragment.is_some(), "fragment stream emitted for the split pass");
+    assert!(e.compute.is_some() || !e.stream.words().is_empty(), "tile kernel work emitted");
+    // Tile dispatch outside a pass is malformed.
+    let cmds = vec![(plj110nm_opcode::DISPATCH_TILE, as_bytes(&tile))];
+    assert!(matches!(run(&cmds), Err(PlanError::Malformed(_))), "tile dispatch outside a pass");
 }
 
 fn tok(id: u64) -> PLJ110NmResourceToken {
@@ -2547,7 +2595,8 @@ fn isolated_load_requires_plain_view_and_valid_pass() {
     assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Malformed(_))));
     bad = p;
     bad.tile_width = 16;
-    assert!(matches!(run_plain(&pass_cmds(&bad)), Err(PlanError::Unsupported(_))));
+    bad.tile_height = 16;
+    assert_eq!(jobs(run_plain(&pass_cmds(&bad)).unwrap()), 0, "explicit tile size is accepted (tile kernel dims)");
 }
 
 fn local_storage_fields(e: &Emitted, va: u64) -> (u32, u64, u32) {
@@ -2713,4 +2762,45 @@ fn preload_rejects_invalid_core_id_slots_before_allocating_the_fau() {
             assert!(matches!(result, Err(PlanError::Malformed("CORE_MAX_ID must occupy one 32-bit word"))));
         }
     }
+}
+
+#[test]
+fn counter_timestamps_land_on_their_stage_streams() {
+    // Stage-boundary samples around a clear-only pass, as the encoder records them:
+    // start-of-vertex before BEGIN (compute stream), start/end-of-fragment inside the pass
+    // (fragment stream, around the fragment job), a draw-boundary sample inside the pass
+    // (vertex/tiler stream), and one after END (compute stream again). The batch has no
+    // draws and no compute work, so this also covers the ordered-counters allocation for
+    // timestamp+pass batches.
+    let ts = |offset: u64| as_bytes(&PLJ110NmTimestampPayload { dst: tok(7), offset });
+    let cmds: Vec<(u16, u16, Vec<u8>)> = vec![
+        (plj110nm_opcode::WRITE_TIMESTAMP, 1, ts(0)),
+        (plj110nm_opcode::BEGIN_RENDER_PASS, 0, as_bytes(&clear_pass())),
+        (plj110nm_opcode::WRITE_TIMESTAMP, 1 | (1 << 1), ts(8)),
+        (plj110nm_opcode::WRITE_TIMESTAMP, 1, ts(16)),
+        (plj110nm_opcode::WRITE_TIMESTAMP, 1 | (2 << 1), ts(24)),
+        (plj110nm_opcode::END_RENDER_PASS, 0, Vec::new()),
+        (plj110nm_opcode::WRITE_TIMESTAMP, 1, ts(32)),
+    ];
+    let mut b = BatchBuilder::new();
+    for (op, flags, payload) in &cmds {
+        b.push_recorded(*op, *flags, 0, payload).unwrap();
+    }
+    let bytes = b.finish(1, 1, 0).unwrap();
+    let view = BatchView::parse(&bytes).unwrap();
+    let mut m = Mock::new();
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    let e = emit_with(&view, &mut m, &mut up).unwrap();
+    let stores = |words: &[u64]| words.iter().filter(|&&w| (w >> 56) as u32 == cs_opcode::STORE_STATE).count();
+    assert_eq!(e.subqueue, csf::SUBQUEUE_VERTEX_TILER, "the in-pass sample starts the vertex stream");
+    assert_eq!(stores(e.stream.words()), 1, "draw-boundary sample on the vertex/tiler stream");
+    let frag = e.fragment.expect("fragment stream");
+    let fw = frag.words();
+    assert_eq!(stores(fw), 2, "fragment start/end samples on the fragment stream");
+    let job = fw.iter().position(|&w| (w >> 56) as u32 == cs_opcode::RUN_FRAGMENT2).unwrap();
+    let first = fw.iter().position(|&w| (w >> 56) as u32 == cs_opcode::STORE_STATE).unwrap();
+    let last = fw.iter().rposition(|&w| (w >> 56) as u32 == cs_opcode::STORE_STATE).unwrap();
+    assert!(first < job && job < last, "fragment samples bracket the fragment job");
+    let comp = e.compute.expect("compute stream carries the before/after samples");
+    assert_eq!(stores(comp.words()), 2, "start-of-vertex and after-pass samples on the compute stream");
 }

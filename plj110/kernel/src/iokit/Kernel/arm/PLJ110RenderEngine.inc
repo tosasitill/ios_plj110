@@ -870,26 +870,27 @@ static IOReturn render_submit_uncertain(RenderJobState *st);
  * sleep quantum. Power: a flat 100us quantum for 20ms meant ~27 wakeups
  * plus ~27 GPU cache ops for an average 2.7ms job (thousands per second at
  * frame rate, each keeping a CPU cluster out of idle). The quantum now
- * grades with elapsed wait: 100us to ~1.5ms (short jobs keep the old notice
- * latency), 250us to ~4.5ms, 500us to ~8.5ms, then 1ms. An average job
- * takes ~23 polls instead of ~31, a 10ms job ~40 instead of ~104; mean
- * notice delay grows by at most half the current quantum (<=125us in the
- * common 1.5-4.5ms band). Completion checks, error/guard checks, deadlines
- * and every cache/AS step are unchanged. */
+ * grades with elapsed wait. The r2194 frame jobs wait 2-7 ms, which the
+ * old grading (100us to ~1.5ms, 250us to ~4.5ms, 500us to ~8.5ms) put in
+ * the 250/500us bands: completion, and the present armed by its hook, was
+ * noticed a mean 125-250us late per job. The schedule now keeps 100us to
+ * ~4.5ms and 250us to ~10ms (mean notice delay 50/125us in the frame
+ * band), grading to 500us/1ms only for long jobs; see
+ * plj110_fence_notice_quantum_us. Cost is more fence-page acquire polls
+ * per job (fence_polls_avg rises). Completion checks, error/guard checks,
+ * deadlines and every cache/AS step are unchanged. */
 static constexpr unsigned render_fence_spin_limit=4;   /* 64us spin, then graded WFI sleep */
 static bool render_fence_poll_fast() {
  static int mode=-1;
- if(mode<0){mode=plj110_perf(1)?1:0;IOLog("PLJ110 RENDER WAIT: fence page acquire every poll, graded 100/250/500us quanta %s (plj110g bit 1)\n",mode?"ON":"off");}
+ if(mode<0){mode=plj110_perf(1)?1:0;IOLog("PLJ110 RENDER WAIT: fence page acquire every poll, graded quanta 100us<4.5ms 250us<10ms 500us<14ms %s (plj110g bit 1)\n",mode?"ON":"off");}
  return mode==1;
 }
 static void render_fence_pause(unsigned *polls) {
  if(*polls<render_fence_spin_limit){poll_pause(polls);return;}
  unsigned n=(*polls)++;
  if(!render_fence_poll_fast()){sleep_ms();return;}
- if(n<render_fence_spin_limit+14){sleep_us(100);return;}
- if(n<render_fence_spin_limit+26){sleep_us(250);return;}
- if(n<render_fence_spin_limit+34){sleep_us(500);return;}
- sleep_ms();
+ uint32_t quantum=plj110_fence_notice_quantum_us(n-render_fence_spin_limit);
+ if(quantum>=1000)sleep_ms();else sleep_us(quantum);
 }
 /* One snapshot buffer serves the whole engine: the worker is the only caller
  * and its phases run sequentially (publish1, publish2, reap1, reap2). */

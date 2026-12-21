@@ -1350,3 +1350,68 @@ isp_tune(struct isp *isp, float lux_index, float cct)
 	}
 	isp->lsc.on = true;
 }
+
+/* ---- multi-frame fusion (MFNR/HDR core) -------------------------------------------------------
+ * Real fusion in the linear RAW10 domain, replacing the missing UB/NRF processor bundle:
+ * N same-geometry frames, each shifted by whole Bayer cells (2px, CFA preserved), merged with
+ * exposure-normalised robust averaging (samples far from the reference frame are rejected as
+ * motion/ghosting). Output is a packed RAW10 frame the ordinary still renderer consumes, so
+ * fusion failure degrades to the single reference frame. No fabricated metadata: the caller
+ * reports the frames actually merged. */
+bool
+isp_fuse_raw10(const struct hakios_camera_frame *f, const uint8_t *const *frames, const float *exposure,
+    const int *shift_cells_x, const int *shift_cells_y, unsigned count, uint8_t *out, unsigned *merged)
+{
+	if (!f || !frames || !out || count < 2 || count > 8 || (f->width & 3) || (f->height & 1))
+		return false;
+	for (unsigned i = 0; i < count; i++)
+		if (!frames[i] || (exposure && !(exposure[i] > 0)))
+			return false;
+	uint32_t cells_w = f->width / 2, cells_h = f->height / 2;
+	unsigned used = 0;
+	for (uint32_t cy = 0; cy < cells_h; cy++) {
+		for (uint32_t cx = 0; cx < cells_w; cx++) {
+			int ref[4];
+			cell(frames[0] + (size_t)cy * 2 * f->stride, f->stride, cx, (int)f->black, ref);
+			double sum[4] = { ref[0], ref[1], ref[2], ref[3] };
+			unsigned n[4] = { 1, 1, 1, 1 };
+			for (unsigned i = 1; i < count; i++) {
+				int sx = (int)cx + (shift_cells_x ? shift_cells_x[i] : 0);
+				int sy = (int)cy + (shift_cells_y ? shift_cells_y[i] : 0);
+				if (sx < 0 || sy < 0 || sx >= (int)cells_w || sy >= (int)cells_h)
+					continue;
+				int v[4];
+				cell(frames[i] + (size_t)sy * 2 * f->stride, f->stride, (uint32_t)sx, (int)f->black, v);
+				float norm = exposure ? exposure[0] / exposure[i] : 1.0f;
+				for (int k = 0; k < 4; k++) {
+					double scaled = v[k] * norm;
+					double tol = 24.0 + ref[k] * 0.35;
+					if (scaled - ref[k] < tol && ref[k] - scaled < tol) {
+						sum[k] += scaled;
+						n[k]++;
+					}
+				}
+				if (cx == cells_w / 2 && cy == cells_h / 2)
+					used++;
+			}
+			int merged_v[4];
+			for (int k = 0; k < 4; k++) {
+				double m = sum[k] / n[k] + (int)f->black;
+				merged_v[k] = m < 0 ? 0 : m > 1023 ? 1023 : (int)(m + 0.5);
+			}
+			/* repack two rows of the cell into RAW10 groups */
+			for (int row = 0; row < 2; row++) {
+				uint8_t *g = out + (size_t)(cy * 2 + row) * f->stride + (size_t)(cx >> 1) * 5;
+				unsigned o = (cx & 1) * 2;
+				for (int k = 0; k < 2; k++) {
+					int val = merged_v[row * 2 + k];
+					g[o + k] = (uint8_t)(val >> 2);
+					g[4] = (uint8_t)((g[4] & ~(3 << ((o + k) * 2))) | ((val & 3) << ((o + k) * 2)));
+				}
+			}
+		}
+	}
+	if (merged)
+		*merged = used + 1;
+	return true;
+}

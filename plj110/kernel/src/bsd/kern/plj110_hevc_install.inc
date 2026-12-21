@@ -1,5 +1,10 @@
-/* Default-on own-code VT bridge (capability-gated injection). Never alter an Apple library or launch plist.
- * Included after BBFW helpers. Publication is distinct from native readiness. */
+/* Default-on own-code VT bridge. Never alter an Apple library or launch plist.
+ * Included after BBFW helpers. Publication is distinct from native readiness.
+ * Injection is NOT gated on hardware readiness: the bridge registers the
+ * hardware HEVC decoder only when the MT6993 provider is ready, and real
+ * software HEVC/H.264 decoders otherwise. Gating injection on readiness
+ * (the previous behaviour) left mediaserverd with no decoder at all while
+ * ready=0, so VT clients such as Douyin could never load video. */
 #include "../../../generated/plj110_hevc_bridge.inc"
 extern int plj110_vdec_autoload_available(void);
 static bool plj110_hevc_bridge_installed;
@@ -70,6 +75,16 @@ plj110_hevc_install(proc_t p, user_addr_t scratch, user_addr_t end)
 static bool
 plj110_hevc_target(const char *path)
 {
+    /* videocodecd hosts VTDecompressionSession for apps (Douyin feed):
+     * r2199/r2200 USB showed only SpringBoard merged, so the software
+     * decoder never registered where decode actually runs and frames
+     * arrived black (Y=16 refresh, Y=0 publish, mask=0 copied=0).
+     * Match its basename; resolved==requested and root-owned checks in
+     * plj110_hevc_exec_env still gate injection. */
+    size_t len = strlen(path);
+    static const char vc[] = "/videocodecd";
+    if (len >= sizeof(vc) - 1 &&
+        !strcmp(path + len - (sizeof(vc) - 1), vc)) return true;
     return !strcmp(path, "/usr/sbin/mediaserverd") ||
         !strcmp(path, "/Applications/MobileSlideShow.app/MobileSlideShow") ||
         !strcmp(path, "/System/Library/CoreServices/SpringBoard.app/SpringBoard");
@@ -98,7 +113,7 @@ plj110_hevc_exec_env(struct image_params *imgp)
     kauth_cred_unref(&cred);
     if (uid && uid != 501) return; /* Matches native device admission, no new grant. */
     const char *requested = imgp->ip_strings + strlen(EXECUTABLE_KEY);
-    if (!plj110_hevc_target(requested) || !plj110_vdec_autoload_available()) return;
+    if (!plj110_hevc_target(requested)) return;
     char *resolved = kalloc_data(MAXPATHLEN, Z_WAITOK);
     if (!resolved) return;
     int length = MAXPATHLEN;
@@ -171,5 +186,6 @@ plj110_hevc_exec_env(struct image_params *imgp)
     /* Each delta is <= its nonnegative int budget above, hence representable. */
     imgp->ip_strspace -= (int)bytes;
     imgp->ip_argspace -= (int)charge;
-    printf("PLJ110 HEVC: verified native-capability bridge environment merged for %s\n", requested);
+    printf("PLJ110 HEVC: bridge environment merged for %s (hw_ready=%d; software fallback registers when 0)\n",
+           requested, plj110_vdec_autoload_available());
 }

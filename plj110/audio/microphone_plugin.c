@@ -661,16 +661,15 @@ static OSStatus do_io(__unused AudioServerPlugInDriverRef d,AudioObjectID o,Audi
      * kernel generation/drops/producer host time after all nonblocking reads
      * and before publishing a new fan-out cache. */
     if(!e)e=stream_status(&after);
-    if(e) {
-        cycle_valid=false;
-        memset(cycle_pcm,0,sizeof(cycle_pcm));memset(buffer,0,out_bytes);
-    }
-    cycle_valid=!e && timed;
+    /* A transient NOWAIT collision after a successful read cannot undo
+     * the dequeue. Retain it privately for a same-cycle retry. Every cache
+     * hit must pass stream_status again before copying to the HAL. */
+    cycle_valid=!io_fault && ready && !stop_failed && n==(ssize_t)frames*2;
     if(cycle_valid) {
         memcpy(cycle_pcm,mono,(size_t)frames*2);
-        mic_expand_channels(buffer,mono,frames);
         cycle_sample=cycle->mInputTime.mSampleTime;
         cycle_seed=seed;cycle_frames=frames;
+        if(!e)mic_expand_channels(buffer,mono,frames);
     }
     pthread_mutex_unlock(&lock);return e;
 }

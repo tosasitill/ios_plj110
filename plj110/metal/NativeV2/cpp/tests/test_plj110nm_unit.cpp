@@ -4734,6 +4734,98 @@ static bool test_v21_tier2_argbuf_global_addr_no_tier1_hijack() {
     return true;
 }
 
+
+// Tier-2 bindless null check: a texture handle loaded from an argument buffer is an
+// MTLResourceID (descriptor-heap slot); air.is_null_texture_2d must test that ID against 0,
+// not fold to false. out[tid] = is_null(argbuf.tex) ? 1 : 0.
+static bool test_tier2_argbuf_texture_is_null() {
+    ModBuilder mb;
+    const uint32_t tv = mb.t_void();
+    const uint32_t ti1 = mb.t_int(1);
+    const uint32_t ti32 = mb.t_int(32);
+    const uint32_t tp_dev = mb.t_ptr(ti32, 1);
+    const uint32_t t_tex_op = mb.t_opaque("metal.texture2d");
+    const uint32_t tp_tex = mb.t_ptr(t_tex_op, 1);
+    const uint32_t t_ab = mb.t_struct({tp_tex, tp_dev}, "Tier2TexBuf");
+    const uint32_t tp_ab = mb.t_ptr(t_ab, 2);
+    const uint32_t tp_ptex = mb.t_ptr(tp_tex, 2);
+    const uint32_t tp_pdev = mb.t_ptr(tp_dev, 2);
+    const uint32_t fn_t = mb.t_fn(tv, {tp_ab, ti32});
+    const uint32_t is_null_fn_t = mb.t_fn(ti1, {tp_tex});
+    const uint32_t fidx = mb.add_func("tier2_argbuf_tex_is_null_cs", fn_t, false);
+    const uint32_t f_is_null = mb.add_func("air.is_null_texture_2d.f32", is_null_fn_t, true);
+    const uint32_t c0 = mb.add_const_int(ti32, 0);
+    const uint32_t c1 = mb.add_const_int(ti32, 1);
+
+    mb.begin_func_body(fidx, 1);
+    const auto &args = mb.mod.functions[fidx].arg_value_ids;
+    AirInst gp0{}; gp0.kind = InstKind::Gep; gp0.type_id = tp_ptex; gp0.aux_type_id = t_ab;
+    gp0.operands = {args[0], c0, c0};
+    const uint32_t tex_addr = mb.emit(fidx, 0, gp0);
+    AirInst ldtex{}; ldtex.kind = InstKind::Load; ldtex.type_id = tp_tex; ldtex.operands = {tex_addr};
+    const uint32_t tex_ptr = mb.emit(fidx, 0, ldtex);
+    AirInst gp1{}; gp1.kind = InstKind::Gep; gp1.type_id = tp_pdev; gp1.aux_type_id = t_ab;
+    gp1.operands = {args[0], c0, c1};
+    const uint32_t out_addr = mb.emit(fidx, 0, gp1);
+    AirInst ldout{}; ldout.kind = InstKind::Load; ldout.type_id = tp_dev; ldout.operands = {out_addr};
+    const uint32_t out_ptr = mb.emit(fidx, 0, ldout);
+
+    AirInst cis{}; cis.kind = InstKind::Call; cis.type_id = ti1;
+    cis.callee_val_id = mb.mod.functions[f_is_null].value_id;
+    cis.operands = {tex_ptr};
+    const uint32_t v_is_null = mb.emit(fidx, 0, cis);
+    AirInst sel{}; sel.kind = InstKind::Select; sel.type_id = ti32;
+    sel.operands = {v_is_null, c1, c0};
+    const uint32_t v_out = mb.emit(fidx, 0, sel);
+    AirInst ged{}; ged.kind = InstKind::Gep; ged.type_id = tp_dev; ged.aux_type_id = ti32;
+    ged.operands = {out_ptr, args[1]};
+    const uint32_t dst_elem = mb.emit(fidx, 0, ged);
+    AirInst st{}; st.kind = InstKind::Store; st.type_id = tv; st.operands = {dst_elem, v_out}; st.alignment = 4;
+    mb.emit(fidx, 0, st, false);
+    AirInst ret{}; ret.kind = InstKind::Ret; ret.type_id = tv;
+    mb.emit(fidx, 0, ret, false);
+
+    AirArgMeta ab{};
+    ab.arg_index = 0;
+    ab.kind = AirArgKind::ArgumentBuffer;
+    ab.location_index = 0;
+    ab.has_location_index = true;
+    ab.address_space = 2;
+    ab.access = NM_AIR_ACCESS_READ;
+    ab.arg_name = "tier2_tex_ab";
+    AirArgBufField f0{}; f0.byte_offset = 0; f0.byte_size = 8; f0.location_index = 0;
+    f0.kind = AirArgKind::Texture; f0.tex_dim = 2; f0.access = NM_AIR_ACCESS_READ; f0.field_name = "tex";
+    AirArgBufField f1{}; f1.byte_offset = 8; f1.byte_size = 8; f1.location_index = 1;
+    f1.kind = AirArgKind::Buffer; f1.address_space = 1;
+    f1.access = NM_AIR_ACCESS_READ | NM_AIR_ACCESS_WRITE; f1.field_name = "out";
+    ab.argbuf_fields = {f0, f1};
+
+    AirEntryPointMeta ep;
+    ep.stage = AirStage::Compute;
+    ep.func_val_id = mb.mod.functions[fidx].value_id;
+    ep.func_name = "tier2_argbuf_tex_is_null_cs";
+    ep.reqd_workgroup_size[0] = 64; ep.reqd_workgroup_size[1] = 1; ep.reqd_workgroup_size[2] = 1;
+    ep.inputs = {ab, make_sys_arg(1, AirArgKind::ThreadPosInGrid)};
+
+    LoweringOptions opts;
+    opts.tier2_argbuf = true;
+    opts.capture_nir = true;
+    LoweringResult res = compile_mali(mb.mod, ep, opts);
+    if (res.status != NM_AIR_OK || res.binary.empty()) {
+        std::fprintf(stderr, "[FAIL] tier2 argbuf tex is_null compile failed: st=%d err=%s\n",
+                     res.status, res.error_detail.c_str());
+        return false;
+    }
+    if (res.nir_text.find("load_global") == std::string::npos ||
+        res.nir_text.find("ieq") == std::string::npos) {
+        std::fprintf(stderr, "[FAIL] tier2 argbuf tex is_null must compare the loaded resource ID to 0:\n%s\n",
+                     res.nir_text.c_str());
+        return false;
+    }
+    std::printf("[PASS] tier2 argbuf texture is_null tests the loaded MTLResourceID against 0\n");
+    return true;
+}
+
 // 528: ptrtoint of a [[buffer(b)]] pointer is its GPU address (FAU base + offset), like a GlobalAddr pointer's.
 // Returning the bare buffer offset let mixed pointer arithmetic add one buffer's address to another's base
 // (GPU read fault at buf[1] + buf[3] in a QuartzCore fragment shader). out[tid] = (ulong)&in[1] must read
@@ -5785,6 +5877,7 @@ int main() {
     }
 
     if (!test_v21_tier2_argbuf_global_addr_no_tier1_hijack()) ++failures;
+    if (!test_tier2_argbuf_texture_is_null()) ++failures;
     if (!test_ptrtoint_buffer_is_gpu_address()) ++failures;
     if (!test_ptrtoint_selected_is_gpu_address()) ++failures;
     if (!test_store_buffer_pointer_value()) ++failures;

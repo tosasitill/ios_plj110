@@ -53,7 +53,7 @@ AirArgMeta imageblock_arg(bool explicit_layout) {
 // Implicit layout: read colour 0 at the thread's tile coordinate, write it
 // back, query the imageblock width into out[0]. Cross-pixel addressing is
 // exercised by using the coordinate operand as-is (not a sysval).
-LoweringResult run_implicit(bool with_dims, bool coverage_query) {
+LoweringResult run_implicit(bool with_dims, bool coverage_query, bool seed_writeback = false) {
     ModBuilder mb;
     const uint32_t tv = mb.t_void();
     const uint32_t ti16 = mb.t_int(16);
@@ -114,6 +114,21 @@ LoweringResult run_implicit(bool with_dims, bool coverage_query) {
         opts.local_size_override[2] = 1;
     }
     MaliCompileParams params;
+    if (seed_writeback) {
+        // Render-pass tile variant: 16x16 tile, 8x8 threads (strided seed),
+        // pass 40x24 (edge tiles), colour 0 RGBA16Float, colour 1 RGBA32Float.
+        opts.local_size_override[0] = 8;
+        opts.local_size_override[1] = 8;
+        opts.imageblock_width = 16;
+        opts.imageblock_height = 16;
+        opts.imageblock_seed_mask = 0x3;
+        opts.imageblock_writeback_mask = 0x3;
+        opts.imageblock_extent[0] = 40;
+        opts.imageblock_extent[1] = 24;
+        params.color_formats[0] = 115; // MTLPixelFormatRGBA16Float
+        params.color_formats[1] = 125; // MTLPixelFormatRGBA32Float
+        params.sample_count = 1;
+    }
     return compile_air_entry_mali(mb.mod, ep, opts, params);
 }
 
@@ -204,8 +219,25 @@ int main() {
           "missing tile dimensions fail closed", r);
 
     r = run_implicit(true, true);
-    check(r.status != NM_AIR_OK && contains(r.error_detail, "coverage"),
-          "coverage query fails honestly", r);
+    check(r.status == NM_AIR_OK, "coverage query compiles (full sample mask)", r);
+
+    r = run_implicit(true, false, true);
+    check(r.status == NM_AIR_OK, "tile seed/writeback variant compiles", r);
+    check(contains(r.nir_text, "tex") && contains(r.nir_text, "bindless_image_store"),
+          "seed txf + writeback bindless_image_store in NIR", r);
+    check(contains(r.nir_text, "barrier"), "seed/writeback barriers in NIR", r);
+    {
+        int attach = 0;
+        for (const auto &b : r.bindings)
+            if (b.kind == PLJ110NMC_BIND_IMAGEBLOCK_ATTACHMENT) ++attach;
+        check(attach == 2, "two imageblock attachment bindings exported", r);
+        check(r.reflection.imageblock_width == 16 && r.reflection.imageblock_stride == 32 &&
+                  r.reflection.imageblock_color_mask == 0x3,
+              "reflection imageblock layout exported", r);
+        check(!(r.reflection.flags & PLJ110NMC_REFL_ALLOW_MERGE_WG),
+              "imageblock kernel does not allow workgroup merge", r);
+    }
+    check(!r.binary.empty(), "tile seed/writeback variant produces a Mali binary", r);
 
     r = run_explicit();
     check(r.status == NM_AIR_OK, "explicit tile kernel compiles", r);

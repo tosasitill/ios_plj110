@@ -85,6 +85,12 @@ void plj110_surface_gpu_cleaned(uint32_t id, uint32_t seed);
 bool plj110_surface_task_mapping(task_t task, uint32_t id, uint64_t *base, uint64_t *length);
 void plj110_surface_gpu_wrote(uint32_t id);
 void plj110_surface_cpu_acquire(PLJ110Surface *s);
+/* Split form for the parallel present copy: claim the pending GPU-write
+ * acquire once, then invalidate disjoint ranges from several threads.
+ * Claim returns false when no acquire is owed (or the mapping is not
+ * usable, leaving the acquire pending exactly as cpu_acquire does). */
+bool plj110_surface_cpu_acquire_claim(PLJ110Surface *s, uintptr_t *va, uint64_t *length);
+void plj110_surface_cpu_invalidate_range(uintptr_t va, uint64_t length);
 void plj110_surface_cpu_wrote(PLJ110Surface *s);
 /* Async submission fences, keyed by the global render_async sequence. */
 void plj110_surface_gpu_queued(uint32_t id, uint64_t seq);

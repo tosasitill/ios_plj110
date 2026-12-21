@@ -68,9 +68,38 @@ static int cam_uw_write(struct cam_sensor_io *io,uint16_t reg,uint16_t v,struct 
     if(!e && mach_absolute_time()>=io->deadline)e=CAM_FAIL(ETIMEDOUT);
     return e;
 }
+/* Page switches and the reset-phase controls are always single gated
+ * writes, on every page (conservative: the single-write path only gates
+ * them on page4000). Everything else may burst. */
+static bool cam_uw_burst_special(uint16_t reg)
+{ return reg==0xfcfc || reg==0 || reg==0x6014 || reg==0x6018; }
 static int cam_uw_load(struct cam_sensor_io *io,const uint16_t *p,uint32_t n,struct plj110_camera_config *r)
 {
-    for(uint32_t i=0;i<n;i+=2) {r->table_index=i/2;int e=cam_uw_write(io,p[i],p[i+1],r);if(e)return e;}
+    /* Burst consecutive word registers (step 2) into one seq message:
+     * 2 address bytes + 2 bytes per word, at most 7 words in the 16-byte
+     * AP FIFO. The init table is 2600 pairs with a 2210-pair consecutive
+     * run; one message per pair measured ~1.1 s per switch (r2194).
+     * attempted/written keep counting pairs. */
+    for(uint32_t i=0;i<n;) {
+        unsigned run=io->write_word_seq?
+            plj110_cam_burst_run(p,n/2,i/2,2,(PLJ110_CAM_BURST_MSG_BYTES-2)/2,
+                cam_uw_burst_special):1;
+        r->table_index=i/2;
+        if(run<=1) {
+            int e=cam_uw_write(io,p[i],p[i+1],r);if(e)return e;
+            i+=2;continue;
+        }
+        uint16_t values[(PLJ110_CAM_BURST_MSG_BYTES-2)/2];
+        for(unsigned k=0;k<run;k++)values[k]=p[i+2*k+1];
+        r->reg=p[i];r->expected=run;r->observed=UINT32_MAX;
+        if(mach_absolute_time()>=io->deadline)return CAM_FAIL(ETIMEDOUT);
+        r->attempted+=run; /* BEFORE possibly ambiguous I2C write */
+        int e=io->write_word_seq(io->context,p[i],values,run);
+        if(!e)r->written+=run;
+        if(!e && mach_absolute_time()>=io->deadline)e=CAM_FAIL(ETIMEDOUT);
+        if(e)return e;
+        i+=2*run;
+    }
     return 0;
 }
 static int cam_uw_configure(struct cam_sensor_io *io,struct plj110_camera_config *r)

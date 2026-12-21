@@ -151,6 +151,24 @@ class DirectTests(unittest.TestCase):
         self.assertEqual(self.lib.test_direct_cmds(), 0)
         self.assertEqual(self.lib.test_bounce_read_cmds(), 2)
 
+    def test_legacy_sector_edges(self):
+        self.opened(direct=0)
+        for offset, length in [(512, 512), (3584, 8192), (512, 199*4096 + 3584)]:
+            self.assertEqual(self.image_read(offset, length), 0)
+            start = 40*4096 + offset
+            self.assertEqual(self.arena(0, length).raw, self.disk[start:start+length])
+        self.assertEqual(self.lib.test_direct_cmds(), 0)
+
+    def test_legacy_timeout_retains_private_dma(self):
+        self.opened(direct=0)
+        self.lib.test_mode(3)
+        before = self.arena(0, 4096).raw
+        self.assertNotEqual(self.image_read(0, 4096), 0)
+        self.assertEqual(self.lib.test_poisoned(), 1)
+        self.assertEqual(self.arena(0, 4096).raw, before)
+        self.lib.test_mode(0)
+        self.assertNotEqual(self.image_read(0, 4096), 0)
+
     def test_direct_disabled_is_pure_bounce(self):
         self.opened(direct=0)
         self.assertEqual(self.image_read(0, 128 * 1024), 0)

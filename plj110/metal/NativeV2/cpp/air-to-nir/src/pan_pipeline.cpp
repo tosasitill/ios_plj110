@@ -390,6 +390,8 @@ LoweringResult compile_air_entry_mali(const AirModule &mod,
 
     LoweringOptions opts = opts_in;
     opts.bindless = true; // textures/samplers/images use pan_res_handle() handles
+    for (uint32_t i = 0; i < PLJ110NMC_MAX_COLOR_TARGETS; ++i)
+        opts.imageblock_color_formats[i] = params.color_formats[i];
 
     NirBuildOutput built = lower_air_to_nir(target, mod, entry, opts);
     if (built.status != NM_AIR_OK || !built.nir) {
@@ -553,7 +555,7 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
     inputs.is_blend = params.is_blend;
 
     bool allow_merge = false;
-    if (entry.stage == AirStage::Compute)
+    if (entry.stage == AirStage::Compute && !res.meta.uses_imageblock_scratch)
         allow_merge = nm_mali_prepare_merge_workgroups(nir, target.arch);
 
     pan_varying_layout vs_layout{};
@@ -730,6 +732,15 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
         r.vertex_buffers_used = vbufs_used;
     }
     r.flags = flags;
+    if (res.meta.uses_imageblock_scratch) {
+        r.imageblock_width = res.meta.imageblock_width;
+        r.imageblock_height = res.meta.imageblock_height;
+        r.imageblock_stride = res.meta.imageblock_stride;
+        r.imageblock_sample_count = res.meta.imageblock_sample_count;
+        r.imageblock_shared_offset = res.meta.imageblock_shared_offset;
+        r.imageblock_color_mask = res.meta.imageblock_color_mask;
+        r.imageblock_explicit_layout = res.meta.imageblock_explicit_layout ? 1u : 0u;
+    }
 
     // Varyings: VS outputs (with memory layout) or FS inputs (formats, layout if linked).
     {
@@ -872,6 +883,16 @@ LoweringResult compile_nir_mali(nir_shader *nir_in, AirStage stage, LoweredRefle
                 xb.location = PLJ110NMC_LOC_TILE_BUFFER;
                 xb.table_index = b.metal_index & 7u;
                 break;
+            case NM_AIR_BIND_IMAGEBLOCK_ATTACHMENT: {
+                const uint32_t h = target_resource_handle(target, ResClass::Texture, s);
+                if (h != UINT32_MAX) {
+                    xb.location = PLJ110NMC_LOC_TEXTURE_TABLE;
+                    xb.table = pan_res_handle_get_table(h);
+                    xb.table_index = pan_res_handle_get_index(h);
+                    tex_count = std::max(tex_count, xb.table_index + 1u);
+                }
+                break;
+            }
             default:
                 break;
         }

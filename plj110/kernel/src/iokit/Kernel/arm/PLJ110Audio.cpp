@@ -164,9 +164,12 @@ static void worker(void *, wait_result_t)
          * frame, so the HAL's late writes are rejected as late, not misplaced). */
         for (unsigned n = 0; !e && !retry && n < 8; n++) {
             bool data = written > s.out_queued && written - s.out_queued >= PLJ110_AUDIO_PERIOD;
-            /* Keep the device queue at the backend lead (HAL frame 0 sits one
-             * lead after the anchor, so out_queued stays at out_frames). */
-            if (!data && physicalQueued - physicalPlayed >= prefillFrames) break;
+            /* START prefill absorbs startup latency. Replenishing silence to
+             * that full lead claims the same frames that WriteMix is about
+             * to produce. Fill only the low watermark and leave the rest of
+             * the lead available for the real PCM. */
+            const uint32_t silenceWatermark = MIN(prefillFrames, 3u * PLJ110_AUDIO_PERIOD);
+            if (!data && physicalQueued - physicalPlayed >= silenceWatermark) break;
             if (s.out_queued > UINT64_MAX - prefillFrames - PLJ110_AUDIO_PERIOD) { e = EOVERFLOW; break; }
             uint64_t start = s.out_queued;
             if (!data) {

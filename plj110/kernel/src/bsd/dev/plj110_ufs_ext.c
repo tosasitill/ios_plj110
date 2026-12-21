@@ -458,13 +458,11 @@ static int initialize(void)
  int xfer_kb=plj110_arg("plj110_ufs_xfer_kb",PLJ110U_DEFAULT_DATA_SIZE/1024);
  if(xfer_kb<64||xfer_kb>2048||(xfer_kb&(xfer_kb-1)))return EINVAL;
  xu.host.data_limit=(uint32_t)xfer_kb*1024;
- /* P1 read-only direct DMA default-on; plj110_ufs_direct=0 rolls back to
-  * bounce+memcpy for every read. Writes always bounce. Armed only after
-  * initialize completes (below), so GPT/header verification reads stay on
-  * the proven bounce path and first direct reads are strategy/media. */
- int direct_wanted=plj110_arg("plj110_ufs_direct",1)!=0;
+ /* A legacy timeout cannot revoke DMA into recycled caller pages.
+  * Keep the private bounce window until transport quiescence is proven. */
+ int direct_wanted=0;
  printf("PLJ110 UFS transport: max_xfer=%u KiB PRD_max=%u KiB slots=1 short_poll=2us bounce retained on timeout direct_read=%s\n",
-    xu.host.data_limit/1024,PLJ110U_PRD_SIZE/1024,direct_wanted?"on":"off (plj110_ufs_direct=0)");
+    xu.host.data_limit/1024,PLJ110U_PRD_SIZE/1024,direct_wanted?"on":"off (timeout containment)");
  int require_hs=0;
  if((require_hs=plj110_arg("plj110_ufs_hs",1))==1){
   struct plj110u_hs_state hs={0};uint32_t pa[6]={0};
@@ -520,8 +518,6 @@ static int initialize(void)
  plj110_vdec_init();
  extern void plj110_vcp_boot_init(void);
  plj110_vcp_boot_init();
- extern void plj110_vdec_bringup(void);
- plj110_vdec_bringup();
  extern void plj110_vcp_probe_init(void);
  plj110_vcp_probe_init();
  extern void plj110_microphone_init(void);

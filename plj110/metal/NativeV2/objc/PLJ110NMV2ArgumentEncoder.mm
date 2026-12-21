@@ -392,10 +392,12 @@ extern "C" id<MTLArgumentEncoder> plj110nmv2_argument_encoder_with_function(PLJ1
     for (NSUInteger i = 0; i < range.length; ++i) [self setComputePipelineState:pipelines ? pipelines[i] : nil atIndex:range.location + i];
 }
 
-// No indirect command buffers on this line (device: supportsGFX/CMPIndirectCommandBuffers answer
-// what newIndirectCommandBufferWithDescriptor: can deliver). Honest refusal, nothing written.
+// CPU-encoded indirect command buffers are real (PLJ110NMV2Indirect.mm, executed via
+// executeCommandsInBuffer:withRange:), but a shader executing an ICB through an argument
+// buffer needs a GPU-interpreted command stream this line does not have. Honest refusal,
+// nothing written.
 - (void)setIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)icb atIndex:(NSUInteger)index {
-    if (icb) plj110nmv2_ox_refuse("argument buffer: indirect command buffers are not supported");
+    if (icb) plj110nmv2_ox_refuse("argument buffer: GPU-executed indirect command buffers are not supported");
     else [self plj110nmv2_write:0 kind:plj110nmv2::ARG_INDIRECT_COMMAND_BUFFER index:index];
 }
 - (void)setIndirectCommandBuffers:(const id<MTLIndirectCommandBuffer> __nullable [])buffers withRange:(NSRange)range {
@@ -424,7 +426,45 @@ extern "C" id<MTLArgumentEncoder> plj110nmv2_argument_encoder_with_function(PLJ1
 // ---------------------------------------------------------------------------------------------
 // Device methods.
 
+@interface PLJ110NMV2IndirectArgumentBufferLayout : PLJ110NMV2Object {
+@public
+    MTLStructType *_structType;
+}
+@end
+@implementation PLJ110NMV2IndirectArgumentBufferLayout
+- (void)setStructType:(MTLStructType *)structType withDevice:(id<MTLDevice>)device {
+    _structType = structType;
+    _device = device;
+}
+- (id<MTLDevice>)device { return _device; }
+- (MTLStructType *)structType { return _structType; }
+- (NSUInteger)encodedLength {
+    id<MTLArgumentEncoder> e = plj110nmv2_argument_encoder_with_struct(_device, _structType, 0, 8);
+    return e ? e.encodedLength : 0;
+}
+- (NSUInteger)alignment { return 8; }
+- (BOOL)bufferLayoutMatchesFrontEndLayout { return YES; }
+@end
+
 @implementation PLJ110NMV2DeviceMethods (ArgumentEncoder)
+- (id)newIndirectArgumentBufferLayoutWithStructType:(MTLStructType *)structType {
+    if (!structType) { plj110nmv2_ox_refuse("newIndirectArgumentBufferLayoutWithStructType: nil struct type"); return nil; }
+    PLJ110NMV2IndirectArgumentBufferLayout *l = [PLJ110NMV2IndirectArgumentBufferLayout new];
+    l->_device = (id<MTLDevice>)self;
+    l->_structType = structType;
+    return l;
+}
+- (id<MTLArgumentEncoder>)newIndirectArgumentEncoderWithLayout:(id)layout {
+    if (![layout isKindOfClass:[PLJ110NMV2IndirectArgumentBufferLayout class]]) {
+        plj110nmv2_ox_refuse("newIndirectArgumentEncoderWithLayout: foreign layout");
+        return nil;
+    }
+    PLJ110NMV2IndirectArgumentBufferLayout *l = layout;
+    return plj110nmv2_argument_encoder_with_struct(self, l->_structType, 0, 8);
+}
+- (id<MTLArgumentEncoder>)newArgumentEncoderWithLayout:(id)layout {
+    return [self newIndirectArgumentEncoderWithLayout:layout];
+}
 - (id<MTLArgumentEncoder>)newArgumentEncoderWithArguments:(NSArray<MTLArgumentDescriptor *> *)arguments {
     return plj110nmv2_argument_encoder_with_arguments(self, arguments);
 }

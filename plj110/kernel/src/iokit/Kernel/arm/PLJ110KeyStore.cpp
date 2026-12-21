@@ -193,16 +193,105 @@ plj110_aks_device_state(IOExternalMethodArguments *args)
 	return plj110_aks_struct_out(args, buf, n);
 }
 
-/* hackios selector31: software no-passcode configuration; no key material. */
+/*
+ * Selector 31 (aks_get_configuration), full form from UniXNU
+ * AppleKeyStoreState 5b99277 (PR #4, bumped by UniXNU #404): DER SET of
+ * SEQUENCE{UTF8String, INTEGER|OCTET STRING} -- etp/epp expiry, mua, cf,
+ * bd, gp=0/cpg=0 grace periods, plus guuid/uuuid derived from the device
+ * identity when it is available (omitted before Data is ready, matching
+ * upstream). Replaces the earlier hackios 3-field (bd/gp/mua) answer.
+ * Upstream's per-user-bag kIOReturnNotFound and -6 systemKeychain
+ * exemption are macOS-only (perUserNotFoundEnabled); on iOS every handle
+ * is answered, so they are not ported. bd stays 0 (no passcode, no
+ * backoff, consistent with selector 17 sb=0) instead of upstream's
+ * macOS default 5. No key material is exposed: the uuids are one-way
+ * SHA-256 derivations, same construction as upstream.
+ */
+static bool plj110_aks_config_uuids(uint8_t guuid[16], uint8_t uuuid[16]);
+
+/* Append SEQUENCE { UTF8String key, INTEGER value } for multi-byte values. */
+static uint32_t
+plj110_aks_der_pair_u32(uint8_t *p, const char *key, uint32_t value)
+{
+	uint8_t enc[5];
+	uint32_t elen = 0;
+	if (value == 0) {
+		enc[elen++] = 0;
+	} else {
+		uint8_t rev[4];
+		uint32_t rlen = 0;
+		while (value != 0) {
+			rev[rlen++] = (uint8_t)value;
+			value >>= 8;
+		}
+		if ((rev[rlen - 1] & 0x80) != 0) {
+			enc[elen++] = 0;
+		}
+		while (rlen != 0) {
+			enc[elen++] = rev[--rlen];
+		}
+	}
+	uint32_t klen = (uint32_t)strlen(key);
+	uint32_t n = 0;
+	p[n++] = 0x30;
+	p[n++] = (uint8_t)(2 + klen + 2 + elen);
+	p[n++] = 0x0c;
+	p[n++] = (uint8_t)klen;
+	memcpy(p + n, key, klen);
+	n += klen;
+	p[n++] = 0x02;
+	p[n++] = (uint8_t)elen;
+	memcpy(p + n, enc, elen);
+	n += elen;
+	return n;
+}
+
+/* Append SEQUENCE { UTF8String key, OCTET STRING value } (short forms). */
+static uint32_t
+plj110_aks_der_pair_octet(uint8_t *p, const char *key, const uint8_t *value,
+    uint32_t vlen)
+{
+	uint32_t klen = (uint32_t)strlen(key);
+	uint32_t n = 0;
+	p[n++] = 0x30;
+	p[n++] = (uint8_t)(2 + klen + 2 + vlen);
+	p[n++] = 0x0c;
+	p[n++] = (uint8_t)klen;
+	memcpy(p + n, key, klen);
+	n += klen;
+	p[n++] = 0x04;
+	p[n++] = (uint8_t)vlen;
+	memcpy(p + n, value, vlen);
+	n += vlen;
+	return n;
+}
+
 static IOReturn
 plj110_aks_configuration(IOExternalMethodArguments *args)
 {
- uint8_t buf[64];uint32_t n=2;
- n+=plj110_aks_der_pair(buf+n,"bd",0);
- n+=plj110_aks_der_pair(buf+n,"gp",0);
- n+=plj110_aks_der_pair(buf+n,"mua",10);
- buf[0]=0x31;buf[1]=(uint8_t)(n-2);
- return plj110_aks_struct_out(args,buf,n);
+	/* Scalar shape is not tightened to upstream's macOS validation
+	 * (<=1 in, 0 out): the iOS libaks caller already works against the
+	 * previous answer, so extra scalars are ignored, not rejected. */
+	uint8_t guuid[16], uuuid[16];
+	bool have_uuids = plj110_aks_config_uuids(guuid, uuuid);
+	uint8_t buf[192];
+	uint32_t n = 2;
+	n += plj110_aks_der_pair_u32(buf + n, "etp", 172800);
+	n += plj110_aks_der_pair_u32(buf + n, "epp", 604800);
+	if (have_uuids) {
+		n += plj110_aks_der_pair_octet(buf + n, "guuid", guuid, 16);
+	}
+	n += plj110_aks_der_pair(buf + n, "mua", 10);
+	n += plj110_aks_der_pair(buf + n, "cf", 1);
+	n += plj110_aks_der_pair(buf + n, "bd", 0);
+	if (have_uuids) {
+		n += plj110_aks_der_pair_octet(buf + n, "uuuid", uuuid, 16);
+	}
+	n += plj110_aks_der_pair(buf + n, "gp", 0);
+	n += plj110_aks_der_pair(buf + n, "cpg", 0);
+	buf[0] = 0x31;
+	buf[1] = (uint8_t)(n - 2);
+	return plj110_aks_struct_out(args, buf, n);
 }
 
 /*
@@ -416,6 +505,32 @@ plj110_aks_ref_device_key(uint8_t key[32])
 		IOLog("PLJ110 AKS: ref-key identity ready\n");
 	}
 	memcpy(key, cached, 32);
+	return true;
+}
+
+/* guuid/uuuid for selector 31: SHA256(deviceKey || 'G'/'U')[0:16],
+ * upstream AppleKeyStoreState construction. False (uuids omitted) when
+ * the identity is not available yet; never a fixed pattern. */
+static bool
+plj110_aks_config_uuids(uint8_t guuid[16], uint8_t uuuid[16])
+{
+	uint8_t key[32];
+	if (!plj110_aks_ref_device_key(key)) {
+		return false;
+	}
+	const uint8_t gl = 'G', ul = 'U';
+	uint8_t digest[32];
+	PLJ110AksSha256 hg, hu;
+	hg.update(key, 32);
+	hg.update(&gl, 1);
+	hg.final(digest);
+	memcpy(guuid, digest, 16);
+	hu.update(key, 32);
+	hu.update(&ul, 1);
+	hu.final(digest);
+	memcpy(uuuid, digest, 16);
+	unixnu::aks_refkey::wipeBytes(key, sizeof key);
+	unixnu::aks_refkey::wipeBytes(digest, sizeof digest);
 	return true;
 }
 

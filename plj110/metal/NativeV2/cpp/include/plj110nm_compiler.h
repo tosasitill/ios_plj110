@@ -16,8 +16,9 @@
 extern "C" {
 #endif
 
-/* ABI 2: PLJ110NMC_/PLJ110Nmc prefix (contract section 0), meta shaders, stats, metallib listing. */
-#define PLJ110NMC_ABI_VERSION        UINT32_C(2)
+/* ABI 3: render-pass tile shading (imageblock seed/writeback masks + extent in the request,
+ * imageblock layout in reflection, PLJ110NMC_BIND_IMAGEBLOCK_ATTACHMENT). */
+#define PLJ110NMC_ABI_VERSION        UINT32_C(3)
 #define PLJ110NMC_GPU_ID_MT6993      UINT64_C(0xe8800010)
 #define PLJ110NMC_MAX_COLOR_TARGETS  8u
 #define PLJ110NMC_MAX_VERTEX_ATTRIBS 31u
@@ -137,7 +138,27 @@ typedef struct PLJ110NmCompileRequest {
      * PLJ110NmCompileResult.varying_layout of the VS); enables LD_VAR_BUF without descriptors. */
     const uint8_t *vs_varying_layout;
     size_t         vs_varying_layout_size;
+
+    /* Render-pass tile kernel ([[imageblock]] with attachment seed/writeback): bit i of
+     * imageblock_seed_mask / imageblock_writeback_mask names colour attachment i (its
+     * MTLPixelFormat in color_formats[i]); the compiler prologue seeds the imageblock
+     * scratch from TEXTURE table entry PLJ110NMC_IMAGEBLOCK_TEXTURE_BASE+i and the
+     * epilogue writes it back there. imageblock_extent is the render-pass size in
+     * pixels (edge tiles are guarded); {0,0} means the dispatch grid is exact.
+     * imageblock_layers > 1 makes the attachment bindings 2D-array (layer = workgroup z).
+     * All zero = plain compute imageblock scratch, no seed/writeback. */
+    uint32_t imageblock_seed_mask;
+    uint32_t imageblock_writeback_mask;
+    uint32_t imageblock_extent[2];
+    uint32_t imageblock_layers;
+    /* Imageblock (tile) dimensions when they differ from local_size_override
+     * (threadsPerTile != tile pixels). Zero = take local_size_override[0..1]. */
+    uint32_t imageblock_width;
+    uint32_t imageblock_height;
 } PLJ110NmCompileRequest;
+/* TEXTURE table entries reserved for tile-kernel colour attachments (seed/writeback).
+ * A tile kernel using [[texture(120..127)]] itself is refused at compile time. */
+#define PLJ110NMC_IMAGEBLOCK_TEXTURE_BASE 120u
 
 /* ---------------------------------------------------------------- reflection ---- */
 
@@ -154,6 +175,9 @@ typedef enum PLJ110NmcBindingKind {
     PLJ110NMC_BIND_VERTEX_BUFFER      = 10, /* buffer read by vertex pulling */
     PLJ110NMC_BIND_DUMMY_SAMPLER      = 11, /* any valid sampler at SAMPLER entry 32: Valhall TEX needs a sampler
                                            even for read()/get_width()/... (metal_index = UINT32_MAX) */
+    PLJ110NMC_BIND_IMAGEBLOCK_ATTACHMENT = 12, /* tile kernel colour attachment i (metal_index = i) at TEXTURE
+                                           PLJ110NMC_IMAGEBLOCK_TEXTURE_BASE+i, read+write per the seed/
+                                           writeback masks; tex_dim 2 or 6 (MSAA), tex_array for layered passes */
 } PLJ110NmcBindingKind;
 
 typedef enum PLJ110NmcLocationKind {
@@ -314,6 +338,14 @@ typedef struct PLJ110NmReflection {
     PLJ110NmVarying       *varyings;       uint32_t varying_count;  /* VS outputs / FS inputs */
     PLJ110NmInlineSampler *inline_samplers;uint32_t inline_sampler_count;
     PLJ110NmFuncConstInfo *func_constants; uint32_t func_constant_count;
+
+    /* Tile kernel [[imageblock]] layout (all zero when the shader has none). */
+    uint32_t imageblock_width, imageblock_height;
+    uint32_t imageblock_stride;       /* bytes per pixel per sample plane */
+    uint32_t imageblock_sample_count;
+    uint32_t imageblock_shared_offset;
+    uint32_t imageblock_color_mask;   /* [[color(i)]] fields present */
+    uint32_t imageblock_explicit_layout;
 } PLJ110NmReflection;
 
 typedef struct PLJ110NmCompileResult {
@@ -383,7 +415,7 @@ void        plj110nm_cache_key_hex(const PLJ110NmCacheKey *key, char out_hex[65]
 
 /* --------------------------------------------------------------- metallib info ---- */
 typedef struct PLJ110NmcFunctionInfo {
-    char     name[256];
+    const char *name;       /* full name, owned by the array (free with plj110nm_free) */
     uint32_t stage;          /* PLJ110NMC_STAGE_* or PLJ110NMC_STAGE_OTHER (visible / kernel helpers / tile ...) */
     uint32_t air_major, air_minor, lang_major, lang_minor;
     uint64_t bitcode_size;

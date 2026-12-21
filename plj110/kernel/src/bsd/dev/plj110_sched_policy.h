@@ -422,6 +422,325 @@ plj110sched_gpu_wanted_khz(int scene, int coord_load, int coord_interact,
 	    plj110sched_gpu_target_pct(scene, coord_load, 0));
 }
 
+/*
+ * GPU governor v2 (plj110sched bit 8): frame-deadline-aware, smoothed
+ * load voting. Replaces the plain band request above in the glue; the
+ * band function stays as the legacy/bit-off path and for its tests.
+ *
+ * Why v1 flapped 390 <-> 858/1014/1170 MHz at util 0-50% and heated
+ * 47 -> 68 C: (1) raw single-window util fed the request directly, so
+ * bursty frame work (a few serialized jobs, then a gap) swung the
+ * request every 50 ms tick; (2) the interact band settled at 40% util,
+ * so any quiet window at <=25% commanded a large down-step and the
+ * next burst commanded it straight back up, with only a 100 ms
+ * down-hold and no step limit either way; (3) any nonzero GPU work in
+ * a lit window pinned the 858 MHz interact floor (624 MHz in LIGHT)
+ * however small the job, and the thermal cap only started converging
+ * at 65 C over a span that barely limited anything at 68 C; (4) there
+ * was no frame signal at all -- 50% util can be six comfortable
+ * 120 Hz frames or two deadline-missing ones, and v1 could not tell
+ * them apart, so it bought headroom everywhere.
+ *
+ * v2: asymmetric EWMA + peak-decayed util (fast rise, slow fall, like
+ * the CPU domains); a util target that depends on the presented-frame
+ * rate (headroom only while frames actually arrive fast); a direct
+ * frame-busy demand (busy time per presented frame vs a 7 ms budget
+ * at >=50 fps, 12 ms below that -- protect 60 fps instead of chasing
+ * 120 Hz at the top voltage rail when the work cannot reach it); an
+ * 8%/10% deadband around the current clock so OPP quantization does
+ * not flap; up-steps limited to +45% per tick (bypassed only after
+ * two consecutive deadline-hot windows or near-saturation), down-steps
+ * to -28% after a 250 ms interact / 150 ms light hold; an active
+ * floor that follows real demand (858 MHz only on touch, >=50 fps or
+ * >=35% effective util; 624 MHz otherwise in interact; 468 MHz for
+ * quiet LIGHT) instead of any-nonzero-work; and a thermal cap that
+ * converges from 60 C to the active floor at 82 C (idle at >=88 C),
+ * applied immediately. Idle fast-drop stays in the glue: no work for
+ * 100 ms still goes straight to the slowest OPP. Touch never selects
+ * GPU max; it only earns the 858 MHz floor for its lease.
+ */
+struct plj110sched_gpu_state {
+	unsigned util_ewma;	/* percent, asymmetric EWMA of raw util */
+	unsigned peak_util;	/* percent, decayed peak of raw util */
+	unsigned fps_ewma;	/* presented frames/s, asymmetric EWMA */
+	unsigned frame_hot_ticks; /* consecutive deadline-hot windows */
+	unsigned frame_busy_ewma_us; /* smoothed busy us/frame */
+	uint64_t down_since_ms;	/* first pending down-step, 0 = none */
+};
+
+struct plj110sched_gpu_input {
+	int scene;
+	int dark;
+	int touch;		/* touch lease active this tick */
+	unsigned util;		/* 0..100, raw busy percent this window */
+	unsigned swaps;		/* presented frames this window */
+	unsigned window_ms;	/* sampling window length */
+	uint32_t base_khz;	/* current GPU clock */
+	uint32_t floor_khz;	/* active floor (624 MHz on device) */
+	uint32_t ceiling_khz;	/* governor ceiling */
+	uint32_t idle_khz;	/* slowest OPP */
+	int temp_c;
+	int temp_valid;
+	uint64_t now_ms;	/* monotonic milliseconds */
+};
+
+struct plj110sched_gpu_decision {
+	uint32_t wanted_khz;
+	uint32_t floor_khz;	/* demand-scaled active floor applied */
+	uint32_t cap_khz;	/* thermal cap applied */
+	unsigned util_eff;	/* smoothed util the decision used */
+	unsigned fps;		/* smoothed presented-frame rate */
+	unsigned frame_busy_us;	/* busy us per presented frame, 0 = n/a */
+	int thermal_capped;
+};
+
+#define PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ 858000u
+#define PLJ110SCHED_GPU_THERMAL_START_C 60
+#define PLJ110SCHED_GPU_THERMAL_FLOOR_C 82
+#define PLJ110SCHED_GPU_THERMAL_IDLE_C 88
+
+static inline uint32_t
+plj110sched_gpu_thermal_cap_khz(int temp_c, int temp_valid,
+    uint32_t ceiling_khz, uint32_t floor_khz, uint32_t idle_khz)
+{
+	if (!temp_valid) {
+		return floor_khz;
+	}
+	if (temp_c <= PLJ110SCHED_GPU_THERMAL_START_C) {
+		return ceiling_khz;
+	}
+	if (temp_c >= PLJ110SCHED_GPU_THERMAL_IDLE_C) {
+		return idle_khz;
+	}
+	if (temp_c >= PLJ110SCHED_GPU_THERMAL_FLOOR_C) {
+		return floor_khz;
+	}
+	if (ceiling_khz <= floor_khz) {
+		return ceiling_khz;
+	}
+	return ceiling_khz - (ceiling_khz - floor_khz) *
+	    (uint32_t)(temp_c - PLJ110SCHED_GPU_THERMAL_START_C) /
+	    (uint32_t)(PLJ110SCHED_GPU_THERMAL_FLOOR_C -
+	    PLJ110SCHED_GPU_THERMAL_START_C);
+}
+
+/* Util target (divisor) by scene and presented-frame rate: lower buys
+ * headroom. Fast presentation earns it; slow or absent frames mean the
+ * content, not the clock, sets the pace, so settle nearer the work. */
+static inline unsigned
+plj110sched_gpu_mid_pct(int scene, unsigned fps, unsigned util_eff)
+{
+	unsigned mid;
+	switch (scene) {
+	case PLJ110SCENE_LOAD:
+	case PLJ110SCENE_CAMERA:
+		mid = 60;
+		break;
+	case PLJ110SCENE_INTERACT:
+		mid = fps >= 50 ? 48 : fps >= 25 ? 55 : 65;
+		break;
+	case PLJ110SCENE_LIGHT:
+		mid = fps >= 50 ? 55 : fps >= 25 ? 65 : 75;
+		break;
+	default:
+		mid = 80;
+		break;
+	}
+	/* Near-saturation is a deadline risk in any presenting scene. */
+	if (util_eff >= 85 && scene != PLJ110SCENE_IDLE &&
+	    scene != PLJ110SCENE_LIGHT && mid > 50) {
+		mid = 50;
+	}
+	return mid;
+}
+
+static inline uint32_t
+plj110sched_gpu_decide(struct plj110sched_gpu_state *st,
+    const struct plj110sched_gpu_input *in,
+    struct plj110sched_gpu_decision *dec)
+{
+	unsigned util = in->util > 100 ? 100 : in->util;
+	unsigned fps_raw = 0, fps_eff, util_eff, mid;
+	uint32_t wanted, floor_khz, cap_khz, frame_wanted = 0;
+	unsigned frame_busy_us = 0, frame_target_us = 0;
+	int emergency = 0, thermal_capped = 0;
+	int active = util > 0 || in->swaps > 0 || in->touch;
+
+	if (in->window_ms) {
+		fps_raw = in->swaps * 1000u / in->window_ms;
+		if (fps_raw > 240) {
+			fps_raw = 240;
+		}
+	}
+	/* Asymmetric smoothing: rise at 1/2, fall at 1/4 (util) so one
+	 * quiet window cannot collapse the request and one spike cannot
+	 * pin the ceiling; the peak decays like the CPU domains. */
+	if (util > st->util_ewma) {
+		st->util_ewma += (util - st->util_ewma + 1) / 2;
+	} else if (util < st->util_ewma) {
+		st->util_ewma -= (st->util_ewma - util + 3) / 4;
+	}
+	if (fps_raw > st->fps_ewma) {
+		st->fps_ewma += (fps_raw - st->fps_ewma + 1) / 2;
+	} else if (fps_raw < st->fps_ewma) {
+		st->fps_ewma -= (st->fps_ewma - fps_raw + 3) / 4;
+	}
+	if (util > st->peak_util) {
+		st->peak_util = util;
+	} else if (st->peak_util > 0) {
+		unsigned div = (in->scene == PLJ110SCENE_IDLE ||
+		    in->scene == PLJ110SCENE_LIGHT) ? 4 : 8;
+		unsigned decay = st->peak_util / div;
+		st->peak_util -= decay ? decay : 1;
+	}
+	util_eff = st->util_ewma;
+	if (st->peak_util * 3 / 4 > util_eff) {
+		util_eff = st->peak_util * 3 / 4;
+	}
+	if (util_eff > 100) {
+		util_eff = 100;
+	}
+
+	/* A window that actually presented at 60/120 fps earns the
+	 * fast-presentation target now, not after the EWMA catches up;
+	 * the EWMA still governs how fast the rate is forgotten. */
+	fps_eff = st->fps_ewma > fps_raw ? st->fps_ewma : fps_raw;
+	mid = plj110sched_gpu_mid_pct(in->scene, fps_eff, util_eff);
+	wanted = (uint32_t)((uint64_t)in->base_khz * util_eff / mid);
+
+	/* Frame-deadline demand: busy time per presented frame. Needs at
+	 * least two swaps (one swap quantizes too coarsely at 50 ms). */
+	if (in->swaps >= 2 && in->window_ms && util > 0 &&
+	    in->scene != PLJ110SCENE_IDLE && !in->dark) {
+		frame_busy_us = util * in->window_ms * 10u / in->swaps;
+		/* Demand follows the smoothed frame cost, not one tick:
+		 * a single expensive frame in an otherwise comfortable
+		 * stream must not pull the clock up (and the down-hold
+		 * then drop it back) every animation phase. The raw
+		 * value still counts deadline-hot windows for the
+		 * emergency bypass below. */
+		if (frame_busy_us > st->frame_busy_ewma_us) {
+			st->frame_busy_ewma_us +=
+			    (frame_busy_us - st->frame_busy_ewma_us + 1) / 2;
+		} else {
+			st->frame_busy_ewma_us -=
+			    (st->frame_busy_ewma_us - frame_busy_us + 3) / 4;
+		}
+		frame_target_us = fps_eff >= 50 ? 7000u : 12000u;
+		/* Hysteresis: inside 85..100% of the frame budget the
+		 * frame demand anchors near the current clock instead
+		 * of vanishing, so settling just under budget does not
+		 * drop a step and immediately re-demand it. */
+		if (st->frame_busy_ewma_us > frame_target_us * 85 / 100) {
+			frame_wanted = (uint32_t)((uint64_t)in->base_khz *
+			    st->frame_busy_ewma_us / frame_target_us);
+			if (frame_wanted > wanted) {
+				wanted = frame_wanted;
+			}
+		}
+		if (frame_busy_us > frame_target_us * 6 / 5) {
+			st->frame_hot_ticks++;
+		} else {
+			st->frame_hot_ticks = 0;
+		}
+	} else {
+		st->frame_hot_ticks = 0;
+		st->frame_busy_ewma_us -= st->frame_busy_ewma_us / 4;
+	}
+	emergency = st->frame_hot_ticks >= 2 || util_eff >= 90;
+
+	/* Demand-scaled active floor (see header comment). */
+	if (in->dark || in->scene == PLJ110SCENE_IDLE) {
+		floor_khz = in->idle_khz;
+	} else if (in->scene == PLJ110SCENE_LOAD ||
+	    in->scene == PLJ110SCENE_CAMERA) {
+		floor_khz = in->floor_khz >
+		    PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ ? in->floor_khz :
+		    PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ;
+	} else if (in->scene == PLJ110SCENE_INTERACT) {
+		floor_khz = (in->touch || fps_eff >= 50 ||
+		    util_eff >= 35) ?
+		    (in->floor_khz > PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ ?
+		    in->floor_khz : PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ) :
+		    in->floor_khz;
+	} else { /* LIGHT */
+		floor_khz = (fps_eff >= 25 || util_eff >= 20) ?
+		    in->floor_khz : in->floor_khz * 3 / 4;
+	}
+	if (active && wanted < floor_khz) {
+		wanted = floor_khz;
+	}
+
+	cap_khz = plj110sched_gpu_thermal_cap_khz(in->temp_c, in->temp_valid,
+	    in->ceiling_khz, in->floor_khz, in->idle_khz);
+	if (wanted > cap_khz) {
+		wanted = cap_khz;
+		thermal_capped = 1;
+	}
+	if (in->base_khz > cap_khz) {
+		thermal_capped = 1;
+	}
+	/* Touch earns its floor in one tick even from the idle OPP;
+	 * the step limit still governs everything above the floor. */
+	if (in->touch && wanted <= PLJ110SCHED_GPU_INTERACT_FLOOR_KHZ) {
+		emergency = 1;
+	}
+
+	if (wanted > in->base_khz) {
+		st->down_since_ms = 0;
+		if (!emergency &&
+		    wanted <= in->base_khz * 108 / 100) {
+			wanted = in->base_khz;	/* deadband: hold */
+		} else if (!emergency &&
+		    wanted > in->base_khz * 145 / 100) {
+			wanted = in->base_khz * 145 / 100;
+		}
+	} else if (wanted < in->base_khz) {
+		if (!thermal_capped && !in->dark &&
+		    wanted >= in->base_khz * 90 / 100) {
+			wanted = in->base_khz;	/* deadband: hold */
+			st->down_since_ms = 0;
+		} else if (!thermal_capped && !in->dark &&
+		    in->scene != PLJ110SCENE_IDLE) {
+			uint64_t hold_ms =
+			    in->scene == PLJ110SCENE_LIGHT ? 150 : 250;
+			if (!st->down_since_ms) {
+				st->down_since_ms = in->now_ms;
+				wanted = in->base_khz;
+			} else if (in->now_ms - st->down_since_ms < hold_ms) {
+				wanted = in->base_khz;
+			} else {
+				/* One geometric step, then re-hold. */
+				if (wanted < in->base_khz * 72 / 100) {
+					wanted = in->base_khz * 72 / 100;
+				}
+				st->down_since_ms = 0;
+			}
+		} else {
+			st->down_since_ms = 0;
+		}
+	} else {
+		st->down_since_ms = 0;
+	}
+
+	if (wanted > in->ceiling_khz) {
+		wanted = in->ceiling_khz;
+	}
+	if (wanted < in->idle_khz) {
+		wanted = in->idle_khz;
+	}
+	if (dec) {
+		dec->wanted_khz = wanted;
+		dec->floor_khz = floor_khz;
+		dec->cap_khz = cap_khz;
+		dec->util_eff = util_eff;
+		dec->fps = fps_eff;
+		dec->frame_busy_us = frame_busy_us;
+		dec->thermal_capped = thermal_capped;
+	}
+	return wanted;
+}
+
 /* ---- DDR/EMI DVFSRC level (load-based, like Android dvfsrc voting) ----
  * MT6993 DT: 10 DRAM OPPs, SW_REQ level 0..9, higher = faster. Android
  * does not lock the top OPP: mtk_gpu_qos/dvfsrc voters raise the level
@@ -438,7 +757,11 @@ plj110sched_ddr_level(int scene, int dark, unsigned gpu_util,
 	else if (scene == PLJ110SCENE_LOAD || scene == PLJ110SCENE_CAMERA)
 		level = 9;
 	else if (scene == PLJ110SCENE_INTERACT)
-		level = 7;
+		/* Interact alone no longer pins the high DRAM gear: a
+		 * touch lease or a slow animation at <20% GPU util is
+		 * fed by the LIGHT level (scanout-proven); real work
+		 * raises it via the util/cpu rules below. */
+		level = gpu_util >= 20 ? 7 : 5;
 	else
 		level = 5; /* LIGHT: lit scanout + composition headroom */
 	if (gpu_util >= 70 || cpu_peak >= 90)
@@ -460,7 +783,7 @@ plj110sched_gov_period_ms(int scene, int dark, unsigned gpu_util,
 {
 	if (dark && gpu_idle && cpu_peak < 5)
 		return 1000;
-	if (scene == PLJ110SCENE_LIGHT && gpu_util < 10 && cpu_peak < 20)
+	if (scene == PLJ110SCENE_LIGHT && gpu_util < 15 && cpu_peak < 25)
 		return 200;
 	return 50;
 }

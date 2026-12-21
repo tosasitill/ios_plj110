@@ -26,12 +26,17 @@ pub mod draw;
 pub mod emit;
 pub mod fence;
 pub mod formats;
+pub mod hazard;
 mod formats_v14;
 pub mod mali_v14;
+pub mod mesh;
 pub mod pipeline;
 pub mod resource;
+pub mod rate;
+pub mod ray;
 pub mod render;
 pub mod ring;
+pub mod tessellation;
 pub mod upload;
 pub mod va;
 

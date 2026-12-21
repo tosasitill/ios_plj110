@@ -24,6 +24,7 @@ static struct plj110_vdec_session_ops session_ops;
 #include "plj110_vdec_smmu.inc"
 #include "plj110_vdec_shared.inc"
 #include "plj110_vdec_control.inc"
+static bool vdec_proving;
 #include "plj110_vdec_provider.inc"
 #include "plj110_vdec_integrate.inc"
 
@@ -40,7 +41,7 @@ int plj110_vdec_register_platform(const struct plj110_vdec_platform *p)
         !p->sessions->create || !p->sessions->submit || !p->sessions->receive ||
         !p->sessions->drain || !p->sessions->destroy)) return EINVAL;
     lck_mtx_lock(&vdec_lock);
-    int e = status.mode != 2 ? EPERM : platform.version ? EBUSY : 0;
+    int e = status.mode != 2 ? EPERM : (vdec_proving || platform.version) ? EBUSY : 0;
     if (!e) {
         platform = *p;
         if (p->sessions) { session_ops = *p->sessions; platform.sessions = &session_ops; }
@@ -188,6 +189,23 @@ static int vdec_close(dev_t d, __unused int f, __unused int t, __unused struct p
 }
 static int vdec_ioctl(dev_t d, u_long cmd, caddr_t data, int flags, __unused struct proc *p)
 {
+    if (cmd == PLJ110_VDEC_PROVE_CODEC) {
+        if (!(flags & FWRITE) || kauth_cred_getuid(kauth_cred_get()) ||
+            plj110_arg("plj110_vdec_proof", 0) != 1) return EPERM;
+        lck_mtx_lock(&vdec_lock);
+        if (status.mode != 2 || platform.version || vprovider_attached || vdec_integrate_done) {
+            lck_mtx_unlock(&vdec_lock);
+            return EBUSY;
+        }
+        vdec_integrate_done = vdec_proving = true;
+        lck_mtx_unlock(&vdec_lock);
+        int result = vdec_codec_proof();
+        lck_mtx_lock(&vdec_lock);
+        vdec_proving = false;
+        status.last_errno = result;
+        lck_mtx_unlock(&vdec_lock);
+        return result;
+    }
     if (cmd != PLJ110_VDEC_GET_STATUS && cmd != PLJ110_VDEC_GET_CAPABILITIES &&
         cmd != PLJ110_VDEC_DECODE_IDR && cmd != PLJ110_VDEC_SESSION_CREATE &&
         cmd != PLJ110_VDEC_SESSION_SUBMIT && cmd != PLJ110_VDEC_SESSION_RECEIVE &&
@@ -239,4 +257,79 @@ void plj110_vdec_init(void)
         (void)cdevsw_remove(major, &vdec_cdev); status.last_errno = ENOMEM;
     }
     printf("PLJ110 VDEC: mode=%d ready=0; bringup integrator gates hardware writes\n", mode);
+    if (mode == 2) vdec_integrate_start(); /* late thread, never blocks root */
+}
+
+/* Single-shot diagnostic. Never return a live arena or promote ready. */
+static void vprobe_sync(struct plj110_vdec_smmu *s)
+{
+    /* No writers after the platform fence. WB slices have had no CPU
+     * access since publish. Leave shared NC firmware storage untouched. */
+    struct plj110_vdec_dma *d = s->arena[1];
+    __asm__ volatile("dsb sy" ::: "memory");
+    lck_mtx_lock(&d->lock);
+    for (unsigned i = 0; i < PLJ110_VDEC_DMA_MAX_SLICES; i++) {
+        struct vdma_slice_record *r = &d->slices[i];
+        if (r->handle.token && !r->uncached && r->state == PLJ110_VDEC_DMA_DEVICE)
+            vdma_slice_flush(d, r);
+    }
+    lck_mtx_unlock(&d->lock);
+}
+
+/* VPROBE transaction */
+static struct plj110_vdec_smmu *vprobe_hold;
+static uint64_t vprobe_epoch, vprobe_pending;
+static unsigned vprobe_claimed, vprobe_ignored;
+static void vprobe_irq(uint64_t epoch, uint64_t tag)
+{
+    if (!tag || epoch != __atomic_load_n(&vprobe_epoch, __ATOMIC_ACQUIRE) ||
+        !__atomic_compare_exchange_n(&vprobe_pending, &tag, 0, false,
+            __ATOMIC_ACQ_REL, __ATOMIC_RELAXED))
+        __atomic_fetch_add(&vprobe_ignored, 1, __ATOMIC_RELAXED);
+}
+
+int plj110_vdec_probe_once(const struct plj110_vdec_probe_ops *p, uint64_t tag,
+    uint32_t hfrp, uint32_t codec)
+{
+    struct plj110_mm_smmu_owner_adoption a = {0};
+    struct plj110_mm_smmu_regs regs = {0};
+    uint32_t h = UINT32_MAX, c = UINT32_MAX;
+    uint64_t end;
+    int off = 0;
+    if (!p || !tag || !hfrp || !codec || !p->grant || !p->subscribe ||
+        !p->unsubscribe || !p->submit || !p->fence) return EINVAL;
+    if (__atomic_exchange_n(&vprobe_claimed, 1, __ATOMIC_ACQ_REL)) return EBUSY;
+    int e = p->grant(p->ctx, PLJ110_MM_SMMU_HFRP_SID, PLJ110_MM_SMMU_CODEC_SID, &a, &regs);
+    if (!e && (!a.epoch || !a.power_token || !a.authority.enter ||
+        !a.authority.guard || !a.authority.leave)) e = EPERM;
+    if (!e) e = plj110_vdec_smmu_start(&a, &regs, hfrp, codec, &vprobe_hold);
+    if (e) goto done;
+    __atomic_store_n(&vprobe_epoch, a.epoch, __ATOMIC_RELEASE);
+    e = p->subscribe(p->ctx, vprobe_irq);
+    if (e) goto done;
+    clock_interval_to_deadline(1000, 1000000, &end);
+    __atomic_store_n(&vprobe_pending, tag, __ATOMIC_RELEASE);
+    e = p->submit(p->ctx, vprobe_hold, a.epoch, tag);
+    while (!e && __atomic_load_n(&vprobe_pending, __ATOMIC_ACQUIRE)) {
+        if (mach_absolute_time() >= end) { e = ETIMEDOUT; break; }
+        delay(50);
+    }
+    if (!e && mach_absolute_time() >= end) e = ETIMEDOUT;
+    __atomic_store_n(&vprobe_epoch, 0, __ATOMIC_RELEASE);
+    off = p->unsubscribe(p->ctx);
+    if (!e) e = off;
+    if (e) goto done;
+    clock_interval_to_deadline(1000, 1000000, &end);
+    for (;;) {
+        h = c = UINT32_MAX;
+        e = p->fence(p->ctx, a.epoch, tag, &h, &c);
+        if (mach_absolute_time() >= end) { e = ETIMEDOUT; break; }
+        if (e && e != EAGAIN) break;
+        if (!e && !h && !c) { vprobe_sync(vprobe_hold); break; }
+        delay(50);
+    }
+done:
+    printf("PLJ110 VDEC probe errno=%d off=%d ignored=%u outstanding=%u/%u retained=%d ready=0\n",
+        e, off, __atomic_load_n(&vprobe_ignored, __ATOMIC_RELAXED), h, c, !!vprobe_hold);
+    return e;
 }

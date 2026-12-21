@@ -33,8 +33,11 @@ private:
 OSDefineMetaClassAndStructors(PLJ110Accelerometer,IOHIDEventService);
 bool PLJ110Accelerometer::start(IOService *p)
 {
- int sensors=0,mode=0;PE_parse_boot_argn("plj110s",&sensors,sizeof(sensors));
- mode=(sensors&16)?3:0;PE_parse_boot_argn("plj110_motion",&mode,sizeof(mode));
+ int sensors=0,mode=0,has_sensors;
+ has_sensors=PE_parse_boot_argn("plj110s",&sensors,sizeof(sensors))?1:0;
+ mode=(sensors&16)?3:0;
+ if (!PE_parse_boot_argn("plj110_motion",&mode,sizeof(mode)) && !has_sensors)
+  mode=plj110_arg("plj110_motion",0); /* board default 3; =0 opts out */
  if (!plj110_early_is() || mode!=3) return false;
  fTimer=NULL;fIntervalUs=20000;fSequence=0;fActive=fValid=false;fError=0;
  if (!IOHIDEventService::start(p) || plj110_motion_init()) return false;

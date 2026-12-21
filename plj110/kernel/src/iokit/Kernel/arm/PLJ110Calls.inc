@@ -646,11 +646,19 @@ static uint16_t plj110c_reg_begin(unsigned slot,const uint8_t *req,unsigned len)
  * after ECPI132/6 (CONVERSATION). Ending an still-INCOMING MT call is a
  * different, unobserved Android action and is not admitted here. */
 static uint16_t plj110c_end_begin(unsigned slot,const uint8_t *req,unsigned len){
- unsigned op=plj110cw_u16(req+3),id=0;
+ unsigned op=plj110cw_u16(req+3),id=0;bool specific=false;
  if(op==0x21){if(!plj110cw_qmi_action(req,len,&op,&id)||!id)return PLJ110Q_ARG;}
  else if(op==0x31){
-  if(len!=11||req[0]||plj110cw_u16(req+5)!=4||req[7]!=1||plj110cw_u16(req+8)!=1)return PLJ110Q_ARG;
-  if(req[10]!=8)return PLJ110Q_UNSUPPORTED;
+  /* VOICE ManageCalls: sups 8 = End All Calls (len 11); sups 9 =
+   * Release Specific Call with TLV 0x10 call id (len 15). 24A446
+   * CommCenter hangs up with 9 (r2200: 51.259/56.602 s, call stayed up). */
+  if(len<11||req[0]||plj110cw_u16(req+5)+7u!=len||req[7]!=1||plj110cw_u16(req+8)!=1)return PLJ110Q_ARG;
+  if(req[10]==8){if(len!=11)return PLJ110Q_ARG;}
+  else if(req[10]==9){
+   plj110q_view cid=plj110q_tlv(req,len,0x10);
+   if(len!=15||!cid.p||cid.n!=1||!cid.p[0])return PLJ110Q_ARG;
+   id=cid.p[0];specific=true;
+  }else return PLJ110Q_UNSUPPORTED;
  }else return PLJ110Q_ARG;
  const struct plj110c_client &c=plj110c_clients[slot];
  if(!c.bound||c.generation!=plj110q_clients[slot].generation)return PLJ110Q_NOT_READY;
@@ -664,7 +672,12 @@ static uint16_t plj110c_end_begin(unsigned slot,const uint8_t *req,unsigned len)
  bool inbound=plj110cw_inbound_id(&in,&inbound_id)&&in.ios_state==3&&in.mode==20;
  if(op==0x31){
   if(outbound==inbound||state.blocked||in.blocked||in.pending)return PLJ110Q_NOT_READY;
-  id=outbound?outbound_id:inbound_id;
+  const unsigned only=outbound?outbound_id:inbound_id;
+  if(specific&&id!=only){
+   printf("PLJ110 CALL: VOICE31 release-specific id %u does not match the one live call %u; not ended\n",id,only);
+   return PLJ110Q_NOT_READY;
+  }
+  id=only;
  }
  if(outbound&&outbound_id==id){native_id=outbound_id;direction=0;epoch=state.epoch;}
  else if(inbound&&inbound_id==id){native_id=inbound_id;direction=1;epoch=in.epoch;}
@@ -694,7 +707,8 @@ static uint16_t plj110c_end_begin(unsigned slot,const uint8_t *req,unsigned len)
  /* Apple createEndThisCallReq19a00d4: explicit25000ms request guard. */
  j.deadline=deadline;j.transaction=(uint16_t)plj110cw_u16(req+1);
  j.operation=(uint16_t)op;memcpy(j.req,req,sizeof(j.req));
- if(op==0x31){j.req[3]=0x21;j.req[4]=0;j.req[10]=(uint8_t)native_id;}
+ if(op==0x31){j.req[3]=0x21;j.req[4]=0;j.req[5]=4;j.req[6]=0;j.req[7]=1;j.req[8]=1;j.req[9]=0;j.req[10]=(uint8_t)native_id;}
+ if(op==0x31)printf("PLJ110 CALL: VOICE31 %s admitted -> END id %u sim%u\n",specific?"release-specific":"end-all",native_id,c.sim+1);
  return 0;
 }
 static void plj110c_end_poll(uint8_t *frame){

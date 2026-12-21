@@ -16,8 +16,8 @@
  * Sequence follows ufshcd_device_init (first init): MCQ_MODE_SELECT,
  * ufs_mtk_config_mcq (MMIO_OPT_CTRL_0: clear MULTI|CMB, set AH8|MULTI),
  * enable CQ event interrupt, make_queues_operational, config_mac.
- * Default off after r2194 (two of three boots reset silently within 12 s
- * of MCQ going live); plj110_ufs_mcq=1 opts in.
+ * Default ON (2026-12-21 user full-speed test; races fixed overnight,
+ * host 105/105); plj110_ufs_mcq=0 opts out to legacy single slot.
  * Included from plj110_ufs_high.inc (end of plj110_ufs_ext.c). */
 #include <kern/cpu_number.h>
 #include <kern/sched_prim.h>
@@ -63,7 +63,7 @@ struct mcq_req {
  void (*done)(void *,int,uint64_t);
  void *ctx;
  uint32_t pending;
- int error;
+ int error,completion_error; /* submitter and worker own separate fields */
  uint64_t bytes,length,start_us;
  uint8_t writing;
 };
@@ -118,6 +118,13 @@ static struct mcq_tag *mcq_tag_for(uint64_t ucd)
  if(ucd<base+MCQ_UCD_BYTES||ucd>=base+(uint64_t)MCQ_TAGS*MCQ_UCD_BYTES||((ucd-base)&(MCQ_UCD_BYTES-1)))return NULL;
  return &xq.tag[(ucd-base)/MCQ_UCD_BYTES];
 }
+/* A stale CQE for another queue must not retire a reused tag. */
+static bool mcq_owned(struct mcq_tag *t,unsigned q)
+{
+ return t && __atomic_load_n(&t->busy,__ATOMIC_ACQUIRE) &&
+     __atomic_load_n(&t->queue,__ATOMIC_RELAXED)==q &&
+     !__atomic_load_n(&t->done,__ATOMIC_ACQUIRE);
+}
 /* Caller holds xq_qlock[q] with interrupts off. Returns entries consumed. */
 static unsigned mcq_drain_locked(unsigned q,bool *wake_worker)
 {
@@ -130,7 +137,7 @@ static unsigned mcq_drain_locked(unsigned q,bool *wake_worker)
   mcq_flush(cq_pa+32U*h,32);
   const uint8_t *e=cq+32U*h;
   struct mcq_tag *t=mcq_tag_for(mcq_le64(e)&~0x7fULL);
-  if(t&&t->busy&&!t->done) {
+  if(mcq_owned(t,q)) {
    t->ocs=mcq_le32(e+16)&0x0fU;
    __atomic_store_n(&t->done,1,__ATOMIC_RELEASE);
    if(t==&xq.tag[0])thread_wakeup((event_t)t);
@@ -196,8 +203,12 @@ static int mcq_legacy_submit(void *ctx,uint8_t *tr,uint32_t timeout_us)
  (void)ctx;struct mcq_tag *t=&xq.tag[0];
  if(!xq.legacy||t->busy||xu.failed)return PLJ110U_NOT_READY;
  unsigned q=mcq_queue();
- t->done=0;t->busy=1;t->queue=(uint8_t)q;t->submit_us=now_us(NULL);
- boolean_t o=mcq_spin(xq_qlock[q]);mcq_submit_locked(q,tr);mcq_unspin(xq_qlock[q],o);
+ __atomic_store_n(&t->done,0,__ATOMIC_RELAXED);
+ __atomic_store_n(&t->queue,(uint8_t)q,__ATOMIC_RELAXED);
+ t->submit_us=now_us(NULL);
+ boolean_t o=mcq_spin(xq_qlock[q]);
+ __atomic_store_n(&t->busy,1,__ATOMIC_RELEASE);
+ mcq_submit_locked(q,tr);mcq_unspin(xq_qlock[q],o);
  bool sleep=mcq_can_sleep();
  for(;;) {
   if(__atomic_load_n(&t->done,__ATOMIC_ACQUIRE))break;
@@ -221,7 +232,7 @@ static int mcq_legacy_submit(void *ctx,uint8_t *tr,uint32_t timeout_us)
    return PLJ110U_DMA_PENDING;
   }
  }
- mcq_put32(tr+8,t->ocs);t->busy=0;
+ mcq_put32(tr+8,t->ocs);__atomic_store_n(&t->busy,0,__ATOMIC_RELEASE);
  return 0;
 }
 
@@ -233,8 +244,7 @@ static struct mcq_tag *mcq_tag_get(void)
    unsigned t=(unsigned)__builtin_ctz(xq.free_mask);xq.free_mask&=~(1U<<t);
    if(++xq.outstanding>xq.max_outstanding)xq.max_outstanding=xq.outstanding;
    mcq_unspin(&xq_lock,o);
-   struct mcq_tag *tag=&xq.tag[t];tag->done=0;tag->busy=1;
-   tag->submit_us=now_us(NULL);tag->timeout_us=MCQ_IO_TIMEOUT_US;return tag;
+   struct mcq_tag *tag=&xq.tag[t];__atomic_store_n(&tag->done,0,__ATOMIC_RELAXED);return tag;
   }
   xq.tag_waiters++;
   assert_wait((event_t)&xq.free_mask,THREAD_UNINT);
@@ -245,7 +255,7 @@ static struct mcq_tag *mcq_tag_get(void)
 static void mcq_tag_put(struct mcq_tag *t)
 {
  unsigned i=(unsigned)(t-xq.tag);bool wake;
- t->req=NULL;t->busy=0;
+ t->req=NULL;__atomic_store_n(&t->busy,0,__ATOMIC_RELEASE);
  boolean_t o=mcq_spin(&xq_lock);
  xq.free_mask|=1U<<i;xq.outstanding--;wake=xq.tag_waiters!=0;xq.tag_waiters=0;
  mcq_unspin(&xq_lock,o);
@@ -253,7 +263,7 @@ static void mcq_tag_put(struct mcq_tag *t)
 }
 static void mcq_req_finish(struct mcq_req *r)
 {
- uint64_t dt=now_us(NULL)-r->start_us;int error=r->error?EIO:0;
+ uint64_t dt=now_us(NULL)-r->start_us;int error=(r->error||r->completion_error)?EIO:0;
  boolean_t o=mcq_spin(&xq_lock);
  if(r->writing){xq.wr_reqs++;xq.wr_bytes+=r->bytes;xq.wr_us+=dt;if(dt>xq.wr_max_us)xq.wr_max_us=dt;}
  else{xq.rd_reqs++;xq.rd_bytes+=r->bytes;xq.rd_us+=dt;if(dt>xq.rd_max_us)xq.rd_max_us=dt;}
@@ -286,7 +296,7 @@ static void mcq_finish_tag(struct mcq_tag *t)
  __atomic_fetch_add(&xq.cmds,1,__ATOMIC_RELAXED);
  struct mcq_req *r=t->req;uint32_t bytes=t->bytes;
  mcq_tag_put(t);
- if(e)r->error=e;else __atomic_fetch_add(&r->bytes,bytes,__ATOMIC_RELAXED);
+ if(e)__atomic_store_n(&r->completion_error,e,__ATOMIC_RELEASE);else __atomic_fetch_add(&r->bytes,bytes,__ATOMIC_RELAXED);
  mcq_req_drop(r);
 }
 static void mcq_report(uint64_t now)
@@ -306,11 +316,17 @@ static void mcq_report(uint64_t now)
   xq.fail_tag,xq.fail_lba,xq.fail_ocs,xq.fail_resp[0],xq.fail_resp[1],xq.fail_resp[2],xq.fail_resp[3],
   xq.fail_resp[4],xq.fail_resp[5],xq.fail_resp[6],xq.fail_resp[7],xq.failures);
 }
+/* The worker samples now before scanning concurrently published tags. */
+static int mcq_expired(uint64_t now,uint64_t start,uint64_t limit)
+{
+ return now>=start && now-start>=limit;
+}
 static void mcq_timeouts(uint64_t now)
 {
  for(unsigned i=1;i<MCQ_TAGS;i++) {
   struct mcq_tag *t=&xq.tag[i];
-  if(!t->busy||t->done||now-t->submit_us<t->timeout_us)continue;
+  if(!__atomic_load_n(&t->busy,__ATOMIC_ACQUIRE)||__atomic_load_n(&t->done,__ATOMIC_ACQUIRE)||
+     !mcq_expired(now,t->submit_us,t->timeout_us))continue;
   mcq_poll_all();
   if(__atomic_load_n(&t->done,__ATOMIC_ACQUIRE))continue;
   unsigned q=t->queue;
@@ -394,9 +410,11 @@ static void mcq_issue(struct mcq_tag *t,uint64_t lba,uint32_t count)
  uint64_t pa=mcq_ucd_pa(i);
  mcq_put32(utrd+16,(uint32_t)pa);mcq_put32(utrd+20,(uint32_t)(pa>>32));
  mcq_put32(utrd+24,(128U<<16)|128U);mcq_put32(utrd+28,(256U<<16)|t->nseg);
- unsigned q=mcq_queue();t->queue=(uint8_t)q;t->lba=lba;
+ unsigned q=mcq_queue();__atomic_store_n(&t->queue,(uint8_t)q,__ATOMIC_RELAXED);t->lba=lba;
+ boolean_t o=mcq_spin(xq_qlock[q]);
  t->timeout_us=MCQ_IO_TIMEOUT_US;t->submit_us=now_us(NULL);
- boolean_t o=mcq_spin(xq_qlock[q]);mcq_submit_locked(q,utrd);mcq_unspin(xq_qlock[q],o);
+ __atomic_store_n(&t->busy,1,__ATOMIC_RELEASE);
+ mcq_submit_locked(q,utrd);mcq_unspin(xq_qlock[q],o);
 }
 
 int plj110_media_mcq_active(void){return xq.active&&!xu.failed;}
@@ -431,7 +449,7 @@ int plj110_media_async(unsigned window,uint64_t offset,uint64_t length,int writi
  if(!r)return ENOMEM;
  r->done=done;r->ctx=ctx;r->pending=1;r->writing=writing?1:0;r->length=length;r->start_us=now_us(NULL);
  struct mcq_cursor c={segs,nseg,0,0};
- while(length&&!r->error&&!xu.failed) {
+ while(length&&!__atomic_load_n(&r->completion_error,__ATOMIC_ACQUIRE)&&!xu.failed) {
   uint64_t logical=offset/4096;size_t lo=0,hi=n;
   while(lo<hi){size_t mid=lo+(hi-lo)/2;if(map[mid].file<=logical)lo=mid+1;else hi=mid;}
   const struct plj110u_extent *item=lo?&map[lo-1]:NULL;
@@ -461,7 +479,7 @@ int plj110_media_async(unsigned window,uint64_t offset,uint64_t length,int writi
  if(r->error&&xq.refusals++<8)
   printf("PLJ110 MCQ IO: refused window=%u off=%llu len=%llu %s left=%llu error=%d\n",
    window,offset,r->length,writing?"write":"read",length,r->error);
- if(r->error&&r->pending==1&&!r->bytes&&length==r->length) {
+ if(r->error&&length==r->length) {
   int e=r->error;kfree_data(r,sizeof(*r));return e==EINVAL||e==EPERM?e:EIO;
  }
  mcq_req_drop(r);
@@ -576,7 +594,7 @@ static int mcq_fast_selftest(void)
 }
 void plj110_ufs_mcq_start(void)
 {
- if(plj110_arg("plj110_ufs_mcq",0)!=1){printf("PLJ110 UFS MCQ: off (default; plj110_ufs_mcq=1 opts in); legacy single slot\n");return;}
+ if(plj110_arg("plj110_ufs_mcq",1)==0){printf("PLJ110 UFS MCQ: off (plj110_ufs_mcq=0); legacy single slot\n");return;}
  int stage=0,error=0;unsigned depth=0;uint32_t ver=0;
  lck_mtx_lock(&plj110ufs_lock);
  stage=1;

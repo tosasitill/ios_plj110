@@ -19,6 +19,7 @@
 #include "PLJ110RenderMemory.h"
 #include "PLJ110Surface.h"
 #include "PLJ110DisplayMode.h"
+#include "PLJ110DisplayCadence.h"	/* fence notice quantum schedule (render engine) */
 extern "C" int plj110_early_is(void);
 extern "C" int plj110_arg(const char *name, int def);
 extern "C" void plj110_csf_prepare(void);

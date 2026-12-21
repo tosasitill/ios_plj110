@@ -6,12 +6,18 @@
  * preview, just as set_sensor_cali does. No AF/OIS access here.
  * Read-port exit is attempted once before reset/power restore, even on timeout. */
 _Static_assert(sizeof(struct plj110_camera_config)==720,"camera config ABI");
+#include "plj110_camera_burst.h"
 struct cam_sensor_io {
     void *context;
     int (*read)(void *, uint16_t, uint8_t *);
     int (*write)(void *, uint16_t, uint8_t);
     int (*read_word)(void *, uint16_t, uint16_t *);
     int (*write_word)(void *, uint16_t, uint16_t);
+    /* Optional seq/burst writes (vendor wr_seq_p8/p16 shape): one message,
+     * start register + consecutive payload, count capped by the caller to
+     * the AP FIFO. NULL keeps the one-register-per-message path. */
+    int (*write_seq)(void *, uint16_t, const uint8_t *, unsigned);
+    int (*write_word_seq)(void *, uint16_t, const uint16_t *, unsigned);
     int (*calibrate)(struct cam_sensor_io *, uint32_t, struct plj110_camera_config *);
     uint64_t deadline;
 };
@@ -199,9 +205,32 @@ static int cam_sensor_front_fab(struct cam_sensor_io *io, struct plj110_camera_c
 static int cam_sensor_load_table(struct cam_sensor_io *io, const uint16_t *p,
                                  uint32_t n, struct plj110_camera_config *r)
 {
-    for(uint32_t i=0;i<n;i+=2) {
+    /* Burst consecutive registers into one seq message (2 address bytes +
+     * up to 14 payload bytes = the 16-byte AP FIFO), as the vendor table
+     * load does; forbidden controls stay single gated writes. attempted/
+     * written keep counting pairs, so receipts are unchanged. On a burst
+     * error the journal names the run start: the bus status does not say
+     * which payload byte NACKed, and no retry is attempted either way. */
+    for(uint32_t i=0;i<n;) {
+        unsigned run=io->write_seq?
+            plj110_cam_burst_run(p,n/2,i/2,1,PLJ110_CAM_BURST_MSG_BYTES-2,
+                cam_sensor_forbidden):1;
         r->table_index=i/2;
-        int e=cam_sensor_config_write(io,p[i],(uint8_t)p[i+1],r,false);if(e)return e;
+        if(run<=1) {
+            int e=cam_sensor_config_write(io,p[i],(uint8_t)p[i+1],r,false);
+            if(e)return e;
+            i+=2;continue;
+        }
+        uint8_t values[PLJ110_CAM_BURST_MSG_BYTES-2];
+        for(unsigned k=0;k<run;k++)values[k]=(uint8_t)p[i+2*k+1];
+        r->reg=p[i];r->expected=run;r->observed=UINT32_MAX;
+        if(mach_absolute_time()>=io->deadline)return CAM_FAIL(ETIMEDOUT);
+        r->attempted+=run; /* BEFORE possibly ambiguous I2C write */
+        int e=io->write_seq(io->context,p[i],values,run);
+        if(!e)r->written+=run;
+        if(!e && mach_absolute_time()>=io->deadline)e=CAM_FAIL(ETIMEDOUT);
+        if(e)return e;
+        i+=2*run;
     }
     return 0;
 }

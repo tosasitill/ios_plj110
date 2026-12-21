@@ -351,6 +351,40 @@ static void cam_repeat_stop_locked(uint64_t epoch)
     if(cam_repeat.enabled && cam_repeat.epoch==epoch)cam_repeat.admission=false;
     cam_irq_spin_drop(old);
 }
+
+/* STOP has closed requeue admission. Let any posted credit reach genuine
+ * DONE while the sensor can still supply a frame. An unposted READY slot
+ * uses the existing cancellation proof after sensor OFF. */
+static int cam_repeat_wait_before_source_off_locked(uint64_t epoch)
+{
+    uint64_t span;
+    nanoseconds_to_absolutetime(CAM_GUARD_BUDGET_NS,&span);
+    uint64_t end=mach_absolute_time()+span;
+
+    for(;;) {
+        boolean_t old=cam_irq_spin_take();
+        unsigned phase=cam_repeat.phase, queued=cam_irq.count;
+        bool busy=cam_irq.busy;
+        bool quiet=(phase==CAM_REPEAT_PARKED || phase==CAM_REPEAT_READY) &&
+            !cam_irq.accepting && !busy && !queued;
+        int e=cam_repeat.error?cam_repeat.error:cam_irq.error;
+        bool enabled=cam_repeat.enabled;
+        if(enabled && !e && (cam_repeat.epoch!=epoch || cam_repeat.admission ||
+            cam_irq_fbc.source_phase!=CAM_STREAM_RUNNING))e=CAM_FAIL(ESTALE);
+        if(enabled && !e && !quiet && mach_absolute_time()>=end)e=CAM_FAIL(ETIMEDOUT);
+        if(!enabled || e || quiet) {
+            cam_irq_spin_drop(old);
+            if(enabled)printf("PLJ110 CAMERA PRE-OFF: epoch=%llu phase=%u queued=%u busy=%u errno=%d\n",
+                epoch,phase,queued,busy,e);
+            return enabled?e:0;
+        }
+        assert_wait_deadline((event_t)&cam_repeat.completed,THREAD_UNINT,end);
+        cam_irq_spin_drop(old);
+        lck_mtx_unlock(&camera_irq_lock);
+        thread_block(THREAD_CONTINUE_NULL);
+        lck_mtx_lock(&camera_irq_lock);
+    }
+}
 static int cam_repeat_enable_locked(uint64_t epoch)
 {
     int e;

@@ -319,6 +319,18 @@ impl Device {
         }
     }
 
+    /// Heap ranges {texture_va, texture_bytes, sampler_va, sampler_bytes} for the emitter's SRT
+    /// (Tier-2 argument buffers index the heaps by MTLResourceID), device lock already held.
+    /// The heaps are device-lifetime BOs; descriptor writes are dirty-marked by objects_put and
+    /// cleaned at commit, so binding the ranges needs no per-batch lifetime tracking.
+    pub(super) fn argbuf_heaps_locked(&self, g: &mut Inner) -> Result<[u64; 4]> {
+        self.objects_ensure(g)?;
+        match (g.objects.texture_heap, g.objects.sampler_heap) {
+            (Some(t), Some(s)) => Ok([t.va, t.bytes, s.va, s.bytes]),
+            _ => Err(Error::new(ERR_BACKEND, "descriptor heap not created")),
+        }
+    }
+
     /// Packed DEPTH_STENCIL bytes of a state handle (the emitter lowers SET_DEPTH_STENCIL_STATE from them).
     #[cfg(test)]
     pub(crate) fn depth_stencil_descriptor(&self, h: u64) -> Result<[u8; DESC_BYTES]> {

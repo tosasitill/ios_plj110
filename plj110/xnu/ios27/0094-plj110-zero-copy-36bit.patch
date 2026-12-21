@@ -1,0 +1,21 @@
+diff --git a/pexpert/arm/pe_serial.c b/pexpert/arm/pe_serial.c
+--- a/pexpert/arm/pe_serial.c
++++ b/pexpert/arm/pe_serial.c
+@@ -912,7 +912,7 @@
+  * on success, 0 when the single-engine rule or the address check fails
+  * (caller falls back to the copy present). */
+ uint64_t plj110_lk_gui_target_surface(uint64_t pa) {
+- if (!pa || (pa & 15u) || pa + 5120ULL * 2760ULL > 0x100000000ULL) return 0;
++ if (!pa || (pa & 15u) || pa + 5120ULL * 2760ULL > (1ULL << 36)) return 0; /* EXDMA 36-bit (0xf4c[3:0]), as PLJ110Surface allocates */
+  if (!plj110_lk_double_ok()) return 0;
+  plj110_lk_next_surface_pa = pa; plj110_lk_next_hw_pa = 0;
+  plj110_lk_next_surface_centered = 1;
+@@ -922,7 +922,7 @@
+ /* HWCOMPOSE: layer0+layer1 validated fullscreen BGRA contiguous surfaces. */
+ uint64_t plj110_lk_gui_target_surfaces(uint64_t pa0, uint64_t pa1) {
+  if (!pa0 || !pa1 || pa0 == pa1 || (pa0 & 15u) || (pa1 & 15u)) return 0;
+- if (pa0 + 5120ULL*2760ULL > 0x100000000ULL || pa1 + 5120ULL*2760ULL > 0x100000000ULL) return 0;
++ if (pa0 + 5120ULL*2760ULL > (1ULL << 36) || pa1 + 5120ULL*2760ULL > (1ULL << 36)) return 0;
+  if (!plj110_lk_double_ok() || !plj110_lk_hwcompose_engine || !plj110_lk_hw_banner_pa) return 0;
+  plj110_lk_next_surface_pa = pa0; plj110_lk_next_hw_pa = pa1;
+  plj110_lk_next_surface_centered = 1; plj110_lk_next_pa = pa0;

@@ -246,6 +246,7 @@ static int cam_repeat_cancel_complete_locked(uint64_t);
 static int cam_repeat_cancelled_check_locked(uint64_t,const struct plj110_camera_camsv_request *,void *);
 #include "plj110_camera_irq_fbc.inc"
 static void cam_repeat_stop_locked(uint64_t);
+static int cam_repeat_wait_before_source_off_locked(uint64_t);
 
 /* Android mtk_irq_camsv_hybrid/sof: ERR_STATUS and SW_ENQ_ERR are only logged
  * (camsv_handle_err, FRAME_DROP); CQ is an error only for ERR_ST_MASK_CQ_ERR

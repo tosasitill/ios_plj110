@@ -75,6 +75,15 @@ int main(void)
     alarm=0x1e; CHECK(pa_guard(1)==EIO);
     alarm=0x0e; read_error=EAGAIN; CHECK(pa_guard(1)==EIO);
     read_error=0;
+    int16_t filtered[PLJ110_AUDIO_PERIOD*2];
+    int16_t quiet[PLJ110_AUDIO_PERIOD*2]={600,-300};
+    struct ap_filter filter={0};
+    ap_filter_period(&filter,quiet,filtered);
+    CHECK(filtered[0]==600 && filtered[1]==-300);
+    int16_t loud[PLJ110_AUDIO_PERIOD*2]={8192,-4096};
+    filter=(struct ap_filter){0};
+    ap_filter_period(&filter,loud,filtered);
+    CHECK(filtered[0]==2048 && filtered[1]==-1024);
     int16_t input[PLJ110_AUDIO_PERIOD*2];
     for(unsigned i=0;i<PLJ110_AUDIO_PERIOD*2;i++)input[i]=i%2?INT16_MIN:INT16_MAX;
     submit_error=EAGAIN;

@@ -184,6 +184,50 @@ static int cam_sensor_ap_write_word(void *context,uint16_t reg,uint16_t v)
     if(!e && reg==0xfcfc) {j->sensor_page=v;j->page_known=true;j->page_pending=false;}
     return e;
 }
+_Static_assert(PLJ110_CAM_BURST_MSG_BYTES==CAM_I2C_FIFO_BYTES,
+    "burst message cap must match the AP FIFO");
+/* Seq/burst counterparts of the single writes above, same guards and
+ * gates, checked for every register the payload will flow into. One
+ * guard and one AP FIFO transaction per run instead of per register. */
+static int cam_sensor_ap_write_seq(void *context, uint16_t reg,
+                                   const uint8_t *values, unsigned count)
+{
+    struct cam_sensor_ap *ap=context;
+    uint8_t tx[CAM_I2C_FIFO_BYTES];
+    if(!values || !count || count>CAM_I2C_FIFO_BYTES-2)return CAM_FAIL(EINVAL);
+    for(unsigned k=0;k<count;k++)
+        if(cam_sensor_forbidden((uint16_t)(reg+k)))return CAM_FAIL(EPERM);
+    int e=cam_sensor_ap_guard(ap);
+    if(!e && sensors[cam_sensor_live.probe.sensor-1].table_word &&
+       (!cam_journal.page_known || cam_journal.page_pending || cam_journal.sensor_page!=0x4000))e=CAM_FAIL(ESTALE);
+    if(e)return e;
+    tx[0]=(uint8_t)(reg>>8);tx[1]=(uint8_t)reg;
+    memcpy(tx+2,values,count);
+    return cam_bus_transfer_n(ap->bus,ap->slave,tx,2+count,NULL,0);
+}
+static int cam_sensor_ap_write_word_seq(void *context, uint16_t reg,
+                                        const uint16_t *values, unsigned count)
+{
+    struct cam_sensor_ap *ap=context;struct cam_probe_journal *j=&cam_journal;
+    uint8_t tx[CAM_I2C_FIFO_BYTES];
+    if(!values || !count || count>(CAM_I2C_FIFO_BYTES-2)/2)return CAM_FAIL(EINVAL);
+    if(cam_sensor_live.probe.sensor!=PLJ110_CAMERA_ULTRAWIDE ||
+       cam_sensor_live.phase!=CAM_SENSOR_CONFIGURING || j->page_pending)return CAM_FAIL(EPERM);
+    if(!j->page_known)return CAM_FAIL(ESTALE);
+    for(unsigned k=0;k<count;k++) {
+        uint16_t r=(uint16_t)(reg+2*k);
+        if(r==0xfcfc)return CAM_FAIL(EPERM); /* page switch: single write */
+        if(j->sensor_page==0x4000 && (r==0x100 || r==0x101 || r==0x103 ||
+           r==0x104 || r==0x16 || r==0x17 || r==0 || r==0x6014 || r==0x6018))
+            return CAM_FAIL(EPERM);
+    }
+    int e=cam_sensor_ap_guard(ap);if(e)return e;
+    tx[0]=(uint8_t)(reg>>8);tx[1]=(uint8_t)reg;
+    for(unsigned k=0;k<count;k++) {
+        tx[2+2*k]=(uint8_t)(values[k]>>8);tx[3+2*k]=(uint8_t)values[k];
+    }
+    return cam_bus_transfer_n(ap->bus,ap->slave,tx,2+2*count,NULL,0);
+}
 #include "plj110_camera_sensor_open.inc"
 #include "plj110_camera_vcm.inc"
 #include "plj110_camera_sensor_calibration.inc"
@@ -267,7 +311,8 @@ static int cam_sensor_session_configure_locked(uint64_t epoch,struct plj110_came
     cam_sensor_live.probe.stage=PLJ110_CAM_STAGE_CONFIG;
     ap=(struct cam_sensor_ap){&cam_journal.sensor,cam_sensor_slave(which)};
     io=(struct cam_sensor_io){.context=&ap,.read=cam_sensor_ap_read,.write=cam_sensor_ap_write,
-        .read_word=cam_sensor_ap_read_word,.write_word=cam_sensor_ap_write_word};
+        .read_word=cam_sensor_ap_read_word,.write_word=cam_sensor_ap_write_word,
+        .write_seq=cam_sensor_ap_write_seq,.write_word_seq=cam_sensor_ap_write_word_seq};
     e=cam_sensor_open_prepare(which,r);
     if(!e) {
         r->stage=PLJ110_CAM_CFG_EEPROM;

@@ -17,6 +17,7 @@
 // UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
 #import "PLJ110NMV2Internal.h"
 #include "PLJ110NMV2CompilerWorker.h"
+#include "PLJ110NMV2StitchedCore.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
@@ -31,7 +32,8 @@
 #endif
 
 static std::atomic<uint64_t> g_cc_compiled{0}, g_cc_hit_user{0}, g_cc_hit_system{0}, g_cc_hit_seed{0}, g_cc_hit_archive{0},
-    g_cc_reused{0}, g_cc_failed{0}, g_cc_meta_built{0}, g_cc_meta_failed{0}, g_cc_msl{0}, g_cc_msl_cached{0}, g_cc_msl_failed{0};
+    g_cc_reused{0}, g_cc_failed{0}, g_cc_meta_built{0}, g_cc_meta_failed{0}, g_cc_msl{0}, g_cc_msl_cached{0}, g_cc_msl_failed{0},
+    g_cc_stitch{0}, g_cc_stitch_failed{0};
 
 extern "C" NSError *plj110nmv2_error(NSString *domain, NSInteger code, NSString *what) {
     return [NSError errorWithDomain:domain ?: @"PLJ110NativeMetalV2" code:code
@@ -78,12 +80,13 @@ extern "C" size_t plj110nmv2_compiler_status(char *out, size_t size) {
     { std::lock_guard<std::mutex> g(g_fail_lock); failedNames = g_failures.count; }
     return (size_t)snprintf(out, size,
         "shaders compiled=%llu hit_user=%llu hit_system=%llu hit_seed=%llu hit_archive=%llu reused=%llu failed=%llu failed_names=%zu "
-        "meta=%llu meta_failed=%llu msl=%llu msl_cached=%llu msl_failed=%llu rev=%s",
+        "meta=%llu meta_failed=%llu msl=%llu msl_cached=%llu msl_failed=%llu stitch=%llu stitch_failed=%llu rev=%s",
         (unsigned long long)g_cc_compiled.load(), (unsigned long long)g_cc_hit_user.load(), (unsigned long long)g_cc_hit_system.load(),
         (unsigned long long)g_cc_hit_seed.load(), (unsigned long long)g_cc_hit_archive.load(), (unsigned long long)g_cc_reused.load(),
         (unsigned long long)g_cc_failed.load(), failedNames, (unsigned long long)g_cc_meta_built.load(),
         (unsigned long long)g_cc_meta_failed.load(), (unsigned long long)g_cc_msl.load(), (unsigned long long)g_cc_msl_cached.load(),
-        (unsigned long long)g_cc_msl_failed.load(), plj110nm_compiler_revision());
+        (unsigned long long)g_cc_msl_failed.load(), (unsigned long long)g_cc_stitch.load(),
+        (unsigned long long)g_cc_stitch_failed.load(), plj110nm_compiler_revision());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -222,6 +225,12 @@ static NSData *plj110nmv2_fast_shader_key(PLJ110NMV2Function *fn, const PLJ110Nm
     [buf appendBytes:&req->stencil_format length:sizeof req->stencil_format];
     [buf appendBytes:&req->sample_count length:sizeof req->sample_count];
     [buf appendBytes:req->local_size_override length:sizeof req->local_size_override];
+    [buf appendBytes:&req->imageblock_seed_mask length:sizeof req->imageblock_seed_mask];
+    [buf appendBytes:&req->imageblock_writeback_mask length:sizeof req->imageblock_writeback_mask];
+    [buf appendBytes:req->imageblock_extent length:sizeof req->imageblock_extent];
+    [buf appendBytes:&req->imageblock_layers length:sizeof req->imageblock_layers];
+    [buf appendBytes:&req->imageblock_width length:sizeof req->imageblock_width];
+    [buf appendBytes:&req->imageblock_height length:sizeof req->imageblock_height];
     [buf appendBytes:&req->flags length:sizeof req->flags];
     const uint32_t fcCount = req->function_constant_count;
     [buf appendBytes:&fcCount length:sizeof fcCount];
@@ -282,14 +291,32 @@ extern "C" PLJ110NMV2Shader *plj110nmv2_compile_stage(id device, const PLJ110NMV
     req.stencil_format = sr->stencil_format;
     req.sample_count = sr->sample_count ?: 1;
     for (int i = 0; i < 3; ++i) req.local_size_override[i] = sr->local_size[i];
+    req.imageblock_seed_mask = sr->imageblock_seed_mask;
+    req.imageblock_writeback_mask = sr->imageblock_writeback_mask;
+    req.imageblock_extent[0] = sr->imageblock_extent[0];
+    req.imageblock_extent[1] = sr->imageblock_extent[1];
+    req.imageblock_layers = sr->imageblock_layers;
+    req.imageblock_width = sr->imageblock_width;
+    req.imageblock_height = sr->imageblock_height;
     req.vs_varying_layout = sr->vs_varying_layout;
     req.vs_varying_layout_size = sr->vs_varying_layout_size;
     if ([device respondsToSelector:@selector(argumentBuffersSupport)] &&
         [(id<MTLDevice>)device argumentBuffersSupport] == MTLArgumentBuffersTier2)
         req.flags |= PLJ110NMC_FLAG_TIER2_ARGBUF;
     req.flags |= sr->compile_flags;
+    // Dynamic libraries: preloaded + recorded dependencies expand into linked functions, so
+    // their bodies are compiled into this stage and hashed into the shader cache key.
+    NSMutableArray *linkedFunctions = [NSMutableArray arrayWithArray:sr->linked ?: @[]];
+    {
+        NSString *why = nil;
+        if (!plj110nmv2_dynamic_expand(device, fn->_library, sr->preloaded, linkedFunctions, &why)) {
+            if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure,
+                                                 why ?: @"dynamic library resolution failed");
+            return nil;
+        }
+    }
     std::vector<PLJ110NmLinkedFunction> linked;
-    for (id f in sr->linked) {
+    for (id f in linkedFunctions) {
         if (![f isKindOfClass:[PLJ110NMV2Function class]]) {
             if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorFunctionNotFound, @"foreign linked function");
             return nil;
@@ -813,10 +840,15 @@ extern "C" NSData *plj110nmv2_compile_msl(id device, NSString *source, MTLCompil
     if (warnings) *warnings = nil;
     if (error) *error = nil;
     ++g_cc_msl;
-    if (options.libraryType == MTLLibraryTypeDynamic) {
-        ++g_cc_msl_failed;
-        if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorUnsupported, @"dynamic libraries are not supported (supportsDynamicLibraries = NO)");
-        return nil;
+    {
+        // Dynamic libraries compile to ordinary AIR metallibs here; type/installName/libraries
+        // are recorded on the MTLLibrary and linked at pipeline creation. Validate up front so
+        // a missing install name or foreign dependency fails before the compiler runs.
+        if (NSString *why = plj110nmv2_library_attach_options(nil, options)) {
+            ++g_cc_msl_failed;
+            if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, why);
+            return nil;
+        }
     }
     NSData *text = [source dataUsingEncoding:NSUTF8StringEncoding];
     NSString *arguments = plj110nmv2_compile_arguments(options);
@@ -838,6 +870,41 @@ extern "C" NSData *plj110nmv2_compile_msl(id device, NSString *source, MTLCompil
     if (!metallib) {
         ++g_cc_msl_failed;
         if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure, failure);
+    }
+    return metallib;
+}
+
+// Function stitching request (type 14): the stock compiler stitches the graphs
+// (DAG text from _MTLDevice's newDagStringWithGraphs:, one wrapped bitcode per
+// descriptor function) into a real metallib, exactly as it compiles MSL above.
+// The result is an ordinary metallib: library, reflection and pipeline creation
+// downstream need no stitching awareness. Request layout and bitcode extraction
+// are the host-tested core in PLJ110NMV2StitchedCore.h.
+extern "C" NSData *plj110nmv2_stitch_metallib(NSString *dag, NSArray<NSData *> *bitcodes,
+                                              NSString **warnings, NSError **error) {
+    if (warnings) *warnings = nil;
+    if (error) *error = nil;
+    ++g_cc_stitch;
+    std::vector<std::pair<const uint8_t *, size_t>> parts;
+    parts.reserve(bitcodes.count);
+    for (NSData *b in bitcodes) parts.emplace_back((const uint8_t *)b.bytes, (size_t)b.length);
+    std::vector<uint8_t> request;
+    const char *why = nullptr;
+    if (!plj110nmv2_stitch::build_stitch_request(dag.UTF8String, parts, &request, &why)) {
+        ++g_cc_stitch_failed;
+        if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure,
+                                             [NSString stringWithFormat:@"stitched library request: %s", why ?: "invalid"]);
+        return nil;
+    }
+    NSString *warned = nil, *failure = nil;
+    NSData *metallib = plj110nmv2_codegen_request(14, request, &warned, &failure);
+    if (warnings) *warnings = warned;
+    if (!metallib) {
+        ++g_cc_stitch_failed;
+        plj110nmv2_log("PLJ110 NMV2 STITCH refused: compiler stitch failed: %s",
+                       failure.UTF8String ?: "unknown");
+        if (error) *error = plj110nmv2_error(MTLLibraryErrorDomain, MTLLibraryErrorCompileFailure,
+                                             [NSString stringWithFormat:@"stitched library: %@", failure ?: @"the Metal compiler failed"]);
     }
     return metallib;
 }

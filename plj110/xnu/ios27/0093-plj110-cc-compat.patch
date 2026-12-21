@@ -1,0 +1,37 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -423,6 +423,7 @@
+ static void plj110_mg_wipe_late(void);
+ #endif
+ static int plj110_ui_exec_env(struct image_params *, int);
++static int plj110_cc_compat_exec_env(struct image_params *, int);
+ static int plj110_bt_settings_exec_env(struct image_params *, int);
+ static int plj110_bt_audio_exec_env(struct image_params *, int);
+ static int plj110_bt_vendor27_exec_env(struct image_params *, int);
+@@ -7227,6 +7228,8 @@
+ 	error = plj110_appsync_exec_env(imgp, new_ptr_size);
+ 	if (error) goto bad;
+ 	error = plj110_ui_exec_env(imgp, new_ptr_size);
++	if (error) goto bad;
++	error = plj110_cc_compat_exec_env(imgp, new_ptr_size);
+ 	if (error) goto bad;
+ 	error = plj110_bt_settings_exec_env(imgp, new_ptr_size);
+ 	if (error) goto bad;
+@@ -8796,6 +8799,7 @@
+ #include "plj110_hevc_install.inc"
+ #include "plj110_appsync_env.inc"
+ #include "plj110_ui_install.inc"
++#include "plj110_cc_compat.inc"
+ /* rd=plj110apfs HAL publication (2026-11-28, 471: no speaker/mic/haptics). The
+  * bindfs union sources live under /private/var/plj110, which during the PID1
+  * install window is the temporary Data mount; closing the window unmounts it
+@@ -12347,6 +12351,8 @@
+ 	 { /* UI bridge has a content-addressed arm64e install on APFS too. */
+ 		 int ui_error=plj110_ui_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 		 if(ui_error)printf("PLJ110 UI: bridge unavailable errno=%d; continuing boot\n",ui_error);
++		 int cc_compat_error=plj110_cc_compat_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
++		 if(cc_compat_error)printf("PLJ110 CC COMPAT: adapter unavailable errno=%d; CommCenter keeps stock call policy\n",cc_compat_error);
+ 	 }
+ 	 int apple_auth_error=plj110_apple_auth_install(p,scratch_addr+3*sizeof(user64_addr_t),scratch_end);
+ 	 if(apple_auth_error)printf("PLJ110 APPLE AUTH: staging unavailable errno=%d; continuing boot\n",apple_auth_error);

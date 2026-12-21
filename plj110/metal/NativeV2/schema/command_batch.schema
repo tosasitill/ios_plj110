@@ -62,7 +62,8 @@
         "SET_DEPTH_BIAS": 54,
         "SET_VISIBILITY_RESULT": 55,
         "SET_SAMPLE_MASK": 56,
-        "PRESENT_DRAWABLE": 60
+        "PRESENT_DRAWABLE": 60,
+        "DISPATCH_TILE": 13
       }
     },
     "PLJ110NmBatchFlags": {
@@ -397,6 +398,37 @@
         },
         {
           "name": "reserved",
+          "type": "u32",
+          "offset": 36
+        }
+      ]
+    },
+    "PLJ110NmDispatchTilePayload": {
+      "size": 40,
+      "align": 8,
+      "fields": [
+        {
+          "name": "pipeline",
+          "type": "u64",
+          "offset": 0
+        },
+        {
+          "name": "groups",
+          "type": "u32[3]",
+          "offset": 8
+        },
+        {
+          "name": "group_size",
+          "type": "u32[3]",
+          "offset": 20
+        },
+        {
+          "name": "reserved",
+          "type": "u32",
+          "offset": 32
+        },
+        {
+          "name": "reserved2",
           "type": "u32",
           "offset": 36
         }

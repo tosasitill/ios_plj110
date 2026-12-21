@@ -174,8 +174,8 @@ int plj110_mic_mt6681_analog_l(struct plj110_mic_mt6681 *c)
      * PGA L Select = AIN2 (mt_pga_l_event: DEVICE_MIC2, MIC_TYPE_2), and
      * CON1[3:0] RG_AUDPREAMPLGAIN=0xe written by OPPO mt6681_adc_init on
      * every codec power-up (before any capture route). */
-    ANALOG(MT6681_AUDENC_PMU_CON1,RG_AUDPREAMPLGAIN,0xe);
-    ANALOG(MT6681_AUDENC_PMU_CON0,RG_AUDPREAMPLINPUTSEL,2);
+    /* r2201: audio33 (log 294, recorded) used AIN0 with the reset gain. */
+    ANALOG(MT6681_AUDENC_PMU_CON0,RG_AUDPREAMPLINPUTSEL,0);
     ANALOG(MT6681_AUDENC_PMU_CON1,RG_AUDADCLINPUTSEL,2);
     /* mt_pga_l_event PRE_PMU, HiFi: SC res swap on, SPAREPGA1=0xc. */
     ANALOG(MT6681_AUDENC_PMU_CON17,RG_AUDRADCFLASHIDDTEST,1);

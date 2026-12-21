@@ -31,6 +31,12 @@ inline constexpr uint32_t kArch = 14u;
 // driver; 61/62 are used internally by Panfrost (varyings / table-of-tables).
 inline constexpr uint32_t kTextureTable = 1u;
 inline constexpr uint32_t kSamplerTable = 2u;
+// Tier-2 argument buffers: a texture/sampler loaded from argument-buffer memory carries its
+// MTLResourceID (descriptor-heap slot) as the table index, so it must address the device-global
+// descriptor heaps, not the per-draw tables above (128/33 entries, direct bindings only). The
+// emitter binds the heaps at these table numbers in every SRT (emit.rs ARGBUF_*_HEAP_TABLE).
+inline constexpr uint32_t kArgbufTextureHeapTable = 3u;
+inline constexpr uint32_t kArgbufSamplerHeapTable = 4u;
 // FAU (push uniform) byte layout.
 inline constexpr uint32_t kFauBufferAddrBase = 0u;     // u64 GPU address of [[buffer(b)]] at 8*b
 inline constexpr uint32_t kFauBufferLenBase = 256u;    // u32 byte length of [[buffer(b)]] at 256+4*b

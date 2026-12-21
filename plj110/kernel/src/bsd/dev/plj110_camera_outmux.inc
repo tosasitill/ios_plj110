@@ -269,10 +269,17 @@ static int cam_out_commit(void)
     e=cam_out_irq_precommit();if(e)return e;
     cam_out.commit_pending=true; /* BEFORE the possibly posted trigger */
     cam_rw(cam_out.out[0],0x1c,1);
-    if(!session.stream) {
+    if(!session.stream || session.stopping) {
         /* The latch retires on the reference VSYNC, which exists only while
          * the sensor streams (0100=1); session.stream is set immediately
-         * before that write and cleared by the stop path. Every start-path
+         * before that write and cleared only after power-off completes, so
+         * it is still true throughout close even though stop() already
+         * wrote 0100=0 and no VSYNC can ever arrive. r2194: the 1 s poll
+         * below expired in full twice per lens-switch close (source
+         * quiesce and outmux close, 1004/1006 ms gaps) before deferring
+         * to the same settle this branch does immediately. session.stopping
+         * is set before the 0100=0 write, so it is the truthful gate.
+         * Every start-path
          * commit therefore runs with no VSYNC in existence and the 1 s poll
          * below could never succeed: log 421-diag46 shows it expiring in
          * full twice per cold start (~2 s of black screen), and log 395

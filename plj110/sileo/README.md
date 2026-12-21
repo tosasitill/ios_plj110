@@ -2,7 +2,23 @@
 
 > 命名迁移（2026-12-19，B1）：本文已按 [NAMING.md](../../NAMING.md) 使用 PLJ110 目标命名；代码/目录迁移按 B2–B13 分批进行，迁移完成前树内路径与符号可能仍为旧名，以 NAMING.md §2 对照表反查。功能状态口径为 2026-12-18 r2156 三级分级（真机成立 / 落码未验 / 未通），改名不升级状态结论。
 
-> **状态更新 · 2026-12-18 r2156：** 内置 Sileo 本体未产出（构建工具链崩溃），iOS 27 无 Sileo 验收。下文为 iOS 16 旧线规格。
+## iOS 27 本体打包（主机验证，未验收启动）
+
+本地源码和发布资源都使用 Sileo 2.5.1。精简 X9 缺 ibtool 时，使用
+[同版本官方 release](https://github.com/Sileo/Sileo/releases/tag/2.5.1)
+的 `org.coolstar.sileo_2.5.1_iphoneos-arm.deb`，本轮下载 SHA-256 为
+`85f4d93ce78d2a84b776abf91adcbdac41746e751aa3506daaceddabfbf38599`。
+将包解到私有输出目录，给 `build-sileo-app.py` 传入
+`--compiled-ui plj110/out/ui251/Applications/Sileo.app --out <新目录>`。
+只复用编译好的 storyboard、NIB、Assets.car、PNG 和许可证。本体从本地适配源码编译，
+本地化从 Sileo/Sileo 合并。保留旧产物后将新目录放到
+`plj110/out/sileo-app-24A446-arm64e`，用签名后的 SILEO_SHA256 更新
+`rootexec/callers.json` 中唯一的应用记录。每次重签都须同步核对。
+
+打包入口检查整包签名、入口 NIB、三库 install name、架构和签名，以及 fresh
+giveMeRoot 与已签包内文件一致。PID1 按内容标识发布应用并刷新 LaunchServices。
+只有已知的旧 r2193 helper 且属主、模式、大小和摘要全匹配时才原子替换；
+其他冲突保留并报告。设备验收需分别检查三库、应用、helper 的安装结果和实际 UI。
 
 > **iOS 16.7.16（20H392）旧线（2026-12-15 标注）：** 本页的约束、前缀布局与主机构建都针对 iOS 16
 > （`arm64-apple-ios16.0`、`/private/var/plj110/jailbreak/20H392/`、HFSX 根）。当前目标 iOS 27（24A446）

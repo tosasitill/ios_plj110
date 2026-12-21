@@ -70,6 +70,7 @@ typedef enum NmAirBindingKind {
     NM_AIR_BIND_FRAMEBUFFER_FETCH  = 7,
     NM_AIR_BIND_ARGUMENT_BUFFER    = 8, /* Metal [[buffer(B)]] argument buffer (POD UBO at slot B; resource fields at 256+B*32+id) */
     NM_AIR_BIND_VISIBLE_FN_TABLE   = 9, /* Metal visible_function_table at [[buffer(N)]] */
+    NM_AIR_BIND_IMAGEBLOCK_ATTACHMENT = 12, /* tile kernel colour attachment (see PLJ110NMC_BIND_IMAGEBLOCK_ATTACHMENT) */
 } NmAirBindingKind;
 
 typedef enum NmAirAccessFlags {
@@ -180,6 +181,14 @@ typedef struct NmAirCompileRequest {
      * Supports linked stitched callees (direct or VFT) and standalone stitched entry functions. */
     const NmAirStitchGraph          *stitched_functions;
     uint32_t                         stitched_function_count;
+
+    /* Render-pass tile kernel seed/writeback (see PLJ110NmCompileRequest). */
+    uint32_t imageblock_seed_mask;
+    uint32_t imageblock_writeback_mask;
+    uint32_t imageblock_extent[2];
+    uint32_t imageblock_layers;
+    uint32_t imageblock_width;
+    uint32_t imageblock_height;
 } NmAirCompileRequest;
 
 /* Frontend descriptor slot map (internal; mapped to Mali locations by pan_pipeline, see
@@ -248,7 +257,7 @@ typedef struct NmAirFuncConstInfo {
 } NmAirFuncConstInfo;
 
 typedef struct NmAirFunctionDesc {
-    char     name[256];
+    const char *name;       /* full NUL-terminated name, owned by the array (nm_air_metallib_free_functions) */
     uint32_t stage;         /* NmAirShaderStage */
     uint32_t air_major;
     uint32_t air_minor;

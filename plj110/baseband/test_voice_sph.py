@@ -64,6 +64,17 @@ int main() {
  uint64_t ptr = 0;
  for (unsigned i = 0; i < 8; i++) ptr |= (uint64_t)wrap[0x10+i] << (8*i);
  assert(ptr == (uint64_t)(uintptr_t)body);
+ /* ccci_aud wire form (speechMessageToCcciMessage 0x1b7290). */
+ uint8_t wire[PLJ110_VOICE_SPH_CCCI_N];
+ assert(plj110_voice_sph_ccci_payload(wire, body) == 134);
+ assert(wire[0] == 0xa2 && wire[1] == 0xa2);
+ assert(wire[2] == 25 && wire[3] == 0 && wire[4] == 128 && wire[5] == 0);
+ assert(memcmp(wire + 6, body, 128) == 0);
+ assert(plj110_voice_sph_on_reserved() == 0x2f200086u);
+ uint32_t mb[4] = {0xffffffffu, 0xaf200000u, 4, 0};
+ assert(plj110_voice_sph_mailbox_id(mb, 16) == 0xaf20);
+ assert(plj110_voice_sph_mailbox_id(mb, 20) == 0);
+ mb[0] = 0; assert(plj110_voice_sph_mailbox_id(mb, 16) == 0);
  printf("voice sph ok\n");
 }
 '''.replace('@HEADER@', str(HEADER))

@@ -22,7 +22,7 @@
  * at dma+0x1400 and the data window starts at 0x4000, so up to 704 entries fit
  * the existing aperture; 160 covers a scattered 2 MiB buffer at 16 KiB pages
  * (129 worst case) with margin. More segments than that fall back to bounce.
- * Writes always stay on bounce. Rollback: plj110_ufs_direct=0. */
+ * Writes always stay on bounce. XNU keeps legacy direct DMA disabled until timeout quiescence is proven. */
 #define PLJ110U_PRDT_OFFSET 0x1400U
 #define PLJ110U_PRD_MAX 160U
 /* command() returns this (positive, no command submitted) when a requested

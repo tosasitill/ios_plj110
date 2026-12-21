@@ -246,6 +246,9 @@ void put_reflection(W &w, const PLJ110NmReflection &r) {
         const PLJ110NmFuncConstInfo &f = r.func_constants[i];
         w.u32(f.index); w.u32(f.type); w.u32(f.required); w.u32(f.specialized); w.fixed(f.name, sizeof(f.name));
     }
+    w.u32(r.imageblock_width); w.u32(r.imageblock_height); w.u32(r.imageblock_stride);
+    w.u32(r.imageblock_sample_count); w.u32(r.imageblock_shared_offset);
+    w.u32(r.imageblock_color_mask); w.u32(r.imageblock_explicit_layout);
 }
 
 bool get_reflection(R &rd, PLJ110NmReflection &r) {
@@ -302,6 +305,9 @@ bool get_reflection(R &rd, PLJ110NmReflection &r) {
     for (PLJ110NmFuncConstInfo &f : fcs) {
         f.index = rd.u32(); f.type = rd.u32(); f.required = rd.u32(); f.specialized = rd.u32(); rd.fixed(f.name, sizeof(f.name));
     }
+    r.imageblock_width = rd.u32(); r.imageblock_height = rd.u32(); r.imageblock_stride = rd.u32();
+    r.imageblock_sample_count = rd.u32(); r.imageblock_shared_offset = rd.u32();
+    r.imageblock_color_mask = rd.u32(); r.imageblock_explicit_layout = rd.u32();
     if (!rd.ok) return false;
     if (!dup_array(consts, &r.fau_consts) || !dup_array(binds, &r.bindings) || !dup_array(svs, &r.sysvals) ||
         !dup_array(vars, &r.varyings) || !dup_array(ism, &r.inline_samplers) || !dup_array(fcs, &r.func_constants))
@@ -741,6 +747,9 @@ PLJ110NmcStatus plj110nm_cache_key(const PLJ110NmCompileRequest *req, PLJ110NmCa
     const uint32_t semantic = req->flags & (PLJ110NMC_FLAG_NO_FP16 | PLJ110NMC_FLAG_TIER2_ARGBUF | PLJ110NMC_FLAG_NO_IDVS | PLJ110NMC_FLAG_BLEND_DESCRIPTORS);
     w.u32(semantic);
     for (int i = 0; i < 3; ++i) w.u32(req->local_size_override[i]);
+    w.u32(req->imageblock_seed_mask); w.u32(req->imageblock_writeback_mask);
+    w.u32(req->imageblock_extent[0]); w.u32(req->imageblock_extent[1]); w.u32(req->imageblock_layers);
+    w.u32(req->imageblock_width); w.u32(req->imageblock_height);
     w.cstr(req->function_name);
     std::vector<std::string> shadowed; // names an explicit linked function takes over
     for (uint32_t i = 0; i < req->linked_function_count; ++i) {

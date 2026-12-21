@@ -65,6 +65,7 @@ struct Mock {
     meta_log: Vec<(u32, u32, u32, u32)>,
     scratch_next: u64,
     compute_props: Option<ComputeProps>,
+    heaps: Option<(GpuRange, GpuRange)>,
 }
 
 impl Mock {
@@ -109,6 +110,9 @@ impl Resolver for Mock {
         s.spd_va = 0x2_0000 + u64::from(kind) * 0x100;
         Ok(s)
     }
+    fn argbuf_heaps(&mut self) -> Result<Option<(GpuRange, GpuRange)>, PlanError> {
+        Ok(self.heaps)
+    }
     fn props(&self) -> ComputeProps {
         self.compute_props.unwrap_or_else(|| ComputeProps::unverified(4))
     }
@@ -125,6 +129,17 @@ fn build(cmds: &[(u16, Vec<u8>)]) -> Vec<u8> {
         b.push_recorded(*op, 0, 0, payload).unwrap();
     }
     b.finish(1, 1, 0).unwrap()
+}
+
+fn run_flags(cmds: &[(u16, u16, Vec<u8>)], m: &mut Mock) -> Result<Emitted, PlanError> {
+    let mut b = BatchBuilder::new();
+    for (op, flags, payload) in cmds {
+        b.push_recorded(*op, *flags, 0, payload).unwrap();
+    }
+    let bytes = b.finish(1, 1, 0).unwrap();
+    let view = BatchView::parse(&bytes)?;
+    let mut up = Upload::new(UP_BASE, UP_CAP);
+    emit_with(&view, m, &mut up)
 }
 
 fn run(cmds: &[(u16, Vec<u8>)], m: &mut Mock) -> Result<Emitted, PlanError> {
@@ -212,6 +227,41 @@ fn dispatch_programs_the_compute_registers() {
     assert_eq!([u32_at(fb, 512), u32_at(fb, 516), u32_at(fb, 520)], [4, 2, 1]);
     assert_eq!([u32_at(fb, 528), u32_at(fb, 532), u32_at(fb, 536)], [8, 8, 1]);
     assert!(r.reg64(compute_sr::TSD_0) >= UP_BASE, "LOCAL_STORAGE descriptor is in the upload window");
+}
+
+#[test]
+fn dispatch_binds_argbuf_descriptor_heaps() {
+    // Tier-2 argument buffers: an argument-buffer-only shader (no direct textures/samplers)
+    // still gets the device descriptor heaps bound as SRT tables 3/4, indexed by MTLResourceID.
+    let mut m = Mock::new();
+    let tex_heap = GpuRange { va: 0x6000_0000, bytes: 4096 * 32 };
+    let smp_heap = GpuRange { va: 0x6100_0000, bytes: 2048 * 32 };
+    m.heaps = Some((tex_heap, smp_heap));
+    let sh = m.pipelines.get_mut(&1).unwrap();
+    sh.texture_table = 1;
+    sh.sampler_table = 2;
+    assert_eq!((sh.texture_count, sh.sampler_count), (0, 0));
+    let e = run(
+        &[
+            (plj110nm_opcode::BIND_COMPUTE_PIPELINE, as_bytes(&PLJ110NmBindPipelinePayload { pipeline: 1 })),
+            (plj110nm_opcode::DISPATCH, dispatch_payload([1, 1, 1])),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let srt = Regs::of(e.stream.words()).reg64(compute_sr::SRT_0);
+    assert_eq!(srt & 0xf, 5, "SRT carries tables 0..4 (heaps at 3/4)");
+    let srt_va = srt & !0xf;
+    for (table, heap) in [(ARGBUF_TEXTURE_HEAP_TABLE, tex_heap), (ARGBUF_SAMPLER_HEAP_TABLE, smp_heap)] {
+        let mut want = [0u32; 4];
+        crate::mali_v14::Resource { address: heap.va, size: heap.bytes, contains_descriptors: true }
+            .pack_into(&mut want)
+            .unwrap();
+        let got = up_bytes(&e, srt_va + u64::from(table) * 16, 16);
+        for (i, word) in want.iter().enumerate() {
+            assert_eq!(u32_at(got, 4 * i), *word, "SRT table {table} word {i}");
+        }
+    }
 }
 
 #[test]
@@ -353,7 +403,7 @@ fn barrier_after_compute_flushes_the_caches() {
         .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
         .map(|word| word & 0xfff)
         .collect();
-    assert_eq!(modes, [0x230, 0x233], "prologue invalidate, barrier clean+invalidate (also covers final clean)");
+    assert_eq!(modes, [0x230, 0x230, 0x011], "prologue invalidate, intra-GPU LSC+other barrier (L2 hot), single final L2+LSC clean");
 }
 
 #[test]
@@ -446,9 +496,55 @@ fn mipmaps_run_one_dispatch_per_level_with_barriers() {
     assert_eq!(m.meta_log.iter().filter(|x| x.0 == META_DOWNSAMPLE_IMAGE).count(), 1);
     let runs: Vec<_> = w.iter().enumerate().filter_map(|(i, &word)| (crate::cs::opcode(word) == cs_opcode::RUN_COMPUTE).then_some(i)).collect();
     assert_eq!(runs.len(), 2);
-    let between = w[runs[0]..runs[1]].iter().any(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2 && (word & 0xfff) == 0x233);
-    assert!(between, "clean+invalidate cache flush between the levels");
-    assert_eq!(count_op(w, cs_opcode::FLUSH_CACHE2), 3, "prologue, inter-level clean+invalidate, final clean");
+    let between = w[runs[0]..runs[1]].iter().any(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2 && (word & 0xfff) == 0x230);
+    assert!(between, "intra-GPU LSC+other invalidate between the levels (L2 stays hot)");
+    assert_eq!(count_op(w, cs_opcode::FLUSH_CACHE2), 3, "prologue, inter-level LSC+other, single final L2+LSC clean");
+}
+
+#[test]
+fn hazard_tracker_elides_disjoint_blit_barriers_and_keeps_overlapping_raw() {
+    let mut m = Mock::new();
+    let buf1 = tok(7);
+    // Disjoint buffer fills across two blit passes: no inter-blit flush needed.
+    let f1 = PLJ110NmFillBufferPayload { dst: buf1, offset: 0, bytes: 64, value: 0x11, reserved: 0 };
+    let f2 = PLJ110NmFillBufferPayload { dst: buf1, offset: 128, bytes: 64, value: 0x22, reserved: 0 };
+    let disjoint = run(
+        &[
+            (plj110nm_opcode::BEGIN_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BLIT_FILL_BUFFER, as_bytes(&f1)),
+            (plj110nm_opcode::END_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BEGIN_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BLIT_FILL_BUFFER, as_bytes(&f2)),
+            (plj110nm_opcode::END_BLIT_PASS, Vec::new()),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let modes_disjoint: Vec<_> = disjoint.stream.words().iter().copied()
+        .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
+        .map(|word| word & 0xfff)
+        .collect();
+    assert_eq!(modes_disjoint, [0x230, 0x011], "disjoint blits emit only prologue + single final L2 clean");
+
+    // Overlapping RAW (fill [0..64], then copy [0..64] -> [128..192]): emits 0x230 barrier between them.
+    let cp = PLJ110NmCopyBufferPayload { src: buf1, dst: buf1, src_offset: 0, dst_offset: 128, bytes: 64 };
+    let raw = run(
+        &[
+            (plj110nm_opcode::BEGIN_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BLIT_FILL_BUFFER, as_bytes(&f1)),
+            (plj110nm_opcode::END_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BEGIN_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BLIT_COPY_BUFFER, as_bytes(&cp)),
+            (plj110nm_opcode::END_BLIT_PASS, Vec::new()),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let modes_raw: Vec<_> = raw.stream.words().iter().copied()
+        .filter(|&word| crate::cs::opcode(word) == cs_opcode::FLUSH_CACHE2)
+        .map(|word| word & 0xfff)
+        .collect();
+    assert_eq!(modes_raw, [0x230, 0x230, 0x011], "overlapping RAW inserts intra-GPU 0x230 barrier without L2 DRAM flush");
 }
 
 #[test]
@@ -488,4 +584,66 @@ fn resolve_copy_into_scanout_targets_the_scanout_address() {
     assert_eq!(m.meta_log.last().unwrap().0, META_COPY_IMAGE);
     assert_eq!(count_op(e.stream.words(), cs_opcode::RUN_COMPUTE), 1);
     assert!(e.upload.windows(8).any(|w| w == SCANOUT_VA.to_le_bytes()), "the destination descriptor addresses the scan-out");
+}
+
+#[test]
+fn write_timestamp_lowers_to_store_state_on_the_compute_stream() {
+    let mut m = Mock::new();
+    let p = PLJ110NmTimestampPayload { dst: tok(7), offset: 16 };
+    // Flags bit 0: barrier sample (waits every iterator job of the stream first).
+    let e = run_flags(
+        &[
+            (plj110nm_opcode::BEGIN_BLIT_PASS, 0, Vec::new()),
+            (plj110nm_opcode::WRITE_TIMESTAMP, 1, as_bytes(&p)),
+            (plj110nm_opcode::END_BLIT_PASS, 0, Vec::new()),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let words = e.stream.words();
+    let at = words.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::STORE_STATE).expect("STORE_STATE emitted");
+    let w = words[at];
+    assert_eq!((w >> 16) & 0xffff, u64::from(crate::cs::SB_MASK_ALL_ITERS), "barrier waits all iterators");
+    assert_eq!((w >> 32) & 0xff, 0, "state TIMESTAMP");
+    assert_eq!((w >> 40) & 0xff, u64::from(crate::cs::SCRATCH + 16), "address register");
+    // The address register was loaded with the sample destination (buffer 7 VA + 16).
+    assert_eq!(words[at - 1], crate::csf::move48(u64::from(crate::cs::SCRATCH + 16), 0x2000_0010));
+    // Completion is waited (SB_LS) and the batch ends with a cache flush for CPU visibility.
+    assert!(words[at + 1..].iter().any(|&x| crate::cs::opcode(x) == cs_opcode::WAIT));
+    assert!(words.iter().any(|&x| crate::cs::opcode(x) == cs_opcode::FLUSH_CACHE2));
+    assert!(needs_gpu_work(&BatchView::parse(&build(&[(plj110nm_opcode::WRITE_TIMESTAMP, as_bytes(&p))])).unwrap()));
+
+    // Non-barrier: no iterator wait. Out-of-range and unaligned samples are refused.
+    let e = run(&[(plj110nm_opcode::WRITE_TIMESTAMP, as_bytes(&p))], &mut m).unwrap();
+    let w = *e.stream.words().iter().find(|&&w| crate::cs::opcode(w) == cs_opcode::STORE_STATE).unwrap();
+    assert_eq!((w >> 16) & 0xffff, 0, "non-barrier waits nothing");
+    for offset in [4096u64, 4] {
+        let bad = PLJ110NmTimestampPayload { dst: tok(7), offset };
+        assert!(run(&[(plj110nm_opcode::WRITE_TIMESTAMP, as_bytes(&bad))], &mut m).is_err(), "offset {offset} refused");
+    }
+    // Fragment-stream select outside a render pass is malformed.
+    assert!(run_flags(&[(plj110nm_opcode::WRITE_TIMESTAMP, 1 | (2 << 1), as_bytes(&p))], &mut m).is_err());
+}
+
+#[test]
+fn timestamp_then_resolve_copy_in_one_batch_orders_store_before_copy() {
+    let mut m = Mock::new();
+    let ts = PLJ110NmTimestampPayload { dst: tok(7), offset: 0 };
+    let cp = PLJ110NmCopyBufferPayload { src: tok(7), dst: tok(8), src_offset: 0, dst_offset: 0, bytes: 16 };
+    let e = run(
+        &[
+            (plj110nm_opcode::WRITE_TIMESTAMP, as_bytes(&ts)),
+            (plj110nm_opcode::BEGIN_BLIT_PASS, Vec::new()),
+            (plj110nm_opcode::BLIT_COPY_BUFFER, as_bytes(&cp)),
+            (plj110nm_opcode::END_BLIT_PASS, Vec::new()),
+        ],
+        &mut m,
+    )
+    .unwrap();
+    let words = e.stream.words();
+    let store = words.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::STORE_STATE).unwrap();
+    let run_at = words.iter().position(|&w| crate::cs::opcode(w) == cs_opcode::RUN_COMPUTE).unwrap();
+    assert!(store < run_at, "the sample is stored before the resolve copy reads it");
+    // The hazard tracker inserts a cache barrier between the store and the copy dispatch.
+    assert!(words[store..run_at].iter().any(|&w| crate::cs::opcode(w) == cs_opcode::FLUSH_CACHE2));
 }

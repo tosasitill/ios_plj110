@@ -54,7 +54,7 @@ class FillTests(unittest.TestCase):
         self.assertIn('debug.plj110_fill_layout', framebuffer)
         self.assertIn('sysctl_plj110_fill_fused', framebuffer)
         self.assertIn('plj110_center_present(panel, fRowBytes, canvas, fRowBytes, center_fused)', framebuffer)
-        self.assertIn('plj110_fill_expand(panel, fRowBytes, canvas, fRowBytes', framebuffer)
+        self.assertIn('plj110_fill_expand_runs(panel, fRowBytes, canvas, fRowBytes', framebuffer)
         self.assertIn('plj110_center_normalized(x, PLJ110_FILL_CENTER_X, PLJ110_CANVAS_W)', hid)
         self.assertIn('plj110_fill_layout_get() == PLJ110_FILL_LAYOUT_CENTER', hid)
 

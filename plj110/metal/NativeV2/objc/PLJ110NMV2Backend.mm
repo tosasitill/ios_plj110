@@ -3,10 +3,29 @@
 // (type 0) and exposes it to plj110nm as an ops table. Nothing else in plj110/metal/NativeV2 calls IOKit.
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
+#include <atomic>
+#include <mutex>
 #include <stdio.h>
 #include "plj110nm.h"
 
 #define PLJ110NMV2_SERVICE "PLJ110Render"
+#define PLJ110NMV2_RENDER_ABI 1u
+#define PLJ110NMV2_RENDER_SCOPE_CLIENT 1u
+#define PLJ110NMV2_RENDER_SCOPE_OP 14u
+
+struct PLJ110NMV2ScopeRequest {
+    uint32_t abi;
+    uint32_t operation;
+    uint64_t address;
+    uint64_t bytes;
+};
+static_assert(sizeof(PLJ110NMV2ScopeRequest) == 24, "PLJ110RenderScopeRequest ABI");
+
+static std::mutex g_scope_lock;
+static io_connect_t g_scope_port = IO_OBJECT_NULL;
+static int g_scope_state = 0; // 0 untried, 1 open, -1 unavailable
+static std::atomic<bool> g_scope_off{false};
+static std::atomic<uint64_t> g_scope_ops{0}, g_scope_reg{0}, g_scope_acq{0}, g_scope_hold{0}, g_scope_fail{0};
 
 struct PLJ110NMV2Connection { io_connect_t port; };
 
@@ -51,4 +70,45 @@ extern "C" bool plj110nmv2_backend_open(PLJ110NmBackendOps *ops, uint64_t *regis
 extern "C" void plj110nmv2_backend_discard(PLJ110NmBackendOps *ops) {
     if (ops && ops->ctx) plj110nmv2_close(ops->ctx);
     if (ops) ops->ctx = NULL;
+}
+
+// Frontend cache scope (PLJ110RenderScope on a type-1 connection, ABI v1 op 14):
+// tells the kernel which host-imported BOs belong to this frontend and which are
+// actively referenced by pending command buffers, enabling per-job cache skip.
+extern "C" bool plj110nmv2_cache_scope(uint32_t operation, uint64_t address, uint64_t bytes) {
+    if (g_scope_off.load(std::memory_order_relaxed)) return false;
+    std::lock_guard<std::mutex> g(g_scope_lock);
+    if (g_scope_state == 0) {
+        io_service_t service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(PLJ110NMV2_SERVICE));
+        kern_return_t kr = service ? IOServiceOpen(service, mach_task_self(), PLJ110NMV2_RENDER_SCOPE_CLIENT, &g_scope_port) : KERN_FAILURE;
+        if (service) IOObjectRelease(service);
+        g_scope_state = (kr == KERN_SUCCESS) ? 1 : -1;
+        if (g_scope_state < 0) g_scope_off.store(true, std::memory_order_relaxed);
+    }
+    if (g_scope_state != 1) return false;
+    PLJ110NMV2ScopeRequest req = {PLJ110NMV2_RENDER_ABI, operation, address, bytes};
+    kern_return_t kr = IOConnectCallStructMethod(g_scope_port, PLJ110NMV2_RENDER_SCOPE_OP, &req, sizeof req, NULL, NULL);
+    g_scope_ops.fetch_add(1, std::memory_order_relaxed);
+    if (kr == KERN_SUCCESS) {
+        if (operation == 1u) g_scope_reg.fetch_add(1, std::memory_order_relaxed);
+        else if (operation == 3u) g_scope_acq.fetch_add(1, std::memory_order_relaxed);
+        else if (operation == 5u) g_scope_hold.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    g_scope_fail.fetch_add(1, std::memory_order_relaxed);
+    if (kr == kIOReturnUnsupported) {
+        g_scope_state = -1;
+        g_scope_off.store(true, std::memory_order_relaxed);
+    }
+    return false;
+}
+
+extern "C" size_t plj110nmv2_cache_scope_status(char *out, size_t size) {
+    return (size_t)snprintf(out, size, " scope: state=%d ops=%llu reg=%llu acq=%llu hold=%llu fail=%llu",
+                            g_scope_state,
+                            (unsigned long long)g_scope_ops.load(std::memory_order_relaxed),
+                            (unsigned long long)g_scope_reg.load(std::memory_order_relaxed),
+                            (unsigned long long)g_scope_acq.load(std::memory_order_relaxed),
+                            (unsigned long long)g_scope_hold.load(std::memory_order_relaxed),
+                            (unsigned long long)g_scope_fail.load(std::memory_order_relaxed));
 }

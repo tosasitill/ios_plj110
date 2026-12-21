@@ -33,6 +33,8 @@ MTLStructMember.sub	plj110-only	real	P3	yes	unverified	reflection object graph
 MTLStructType.dataType	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructType.members	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLStructType.memberByName:	nativemetal	real	P3	yes	unverified	reflection object graph
+MTLStructType.isIndirectArgumentBuffer	plj110-only	real	P3	yes	unverified	reflection object graph
+MTLStructType.setIsIndirectArgumentBuffer:	plj110-only	real	P3	yes	unverified	reflection object graph
 MTLArgument.name	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLArgument.type	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLArgument.access	nativemetal	real	P3	yes	unverified	reflection object graph
@@ -59,7 +61,7 @@ MTLRenderPipelineReflection.vertexBindings	nativemetal	real	P3	yes	unverified	re
 MTLRenderPipelineReflection.fragmentBindings	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLRenderPipelineReflection.tileBindings	nativemetal	real	P3	yes	unverified	reflection object graph
 MTLRenderPipelineReflection.objectBindings	nativemetal	real	P3	yes	unverified	reflection object graph
-MTLRenderPipelineReflection.meshBindings	nativemetal	real	P3	yes	unverified	reflection object graph
+MTLRenderPipelineReflection.meshBindings	nativemetal	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 MTLRenderPipelineReflection.performanceStatistics	nativemetal	real	P3	no	unverified	reflection object graph
 MTLRenderPipelineReflection.fragmentPluginReturnData	nativemetal	real	P3	no	unverified	reflection object graph
 MTLRenderPipelineReflection.vertexPluginReturnData	nativemetal	real	P3	no	unverified	reflection object graph

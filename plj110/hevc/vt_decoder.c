@@ -1,6 +1,10 @@
-/* Own-code VideoToolbox decoder for native HEVC codec sessions.
+/* Own-code VideoToolbox decoders for HEVC/H.264 codec sessions.
  * 20H392 ABI: VCPHEVC base v1, decoder v2 (no native tile slots).
- * Synchronous own-code constructor and explicit registration are hardware-gated.
+ * Hardware HEVC registration is gated on real MT6993 provider readiness.
+ * When the provider is not ready, real software decoders (libde265 HEVC,
+ * OpenH264 H.264, vt_soft_sessions.inc) register instead, reporting
+ * IsHardwareAccelerated=false: without them there is no decoder at all
+ * on this device and every VT client (Douyin included) spins forever.
  * Apple VCPHEVC, CMPhoto/ImageIO container handling and alpha are untouched.
  */
 #include <CoreFoundation/CoreFoundation.h>
@@ -316,6 +320,7 @@ static OSStatus pixel_buffer(const struct plj110_vdec_picture *r, const uint8_t 
     return e;
 }
 #include "vt_video_sessions.inc"
+#include "vt_soft_sessions.inc"
 static const struct base_class base = {
     .version = 1, .storage_size = sizeof(struct state), .invalidate = invalidate,
     .finalize = finalize, .debug = debug_description,
@@ -352,6 +357,57 @@ static OSStatus factory(void *identifier, CFAllocatorRef allocator, Base *out)
     s->lock_initialized = true;
     return noErr;
 }
+static Boolean soft_hevc_registered, soft_h264_registered;
+static int resolve_vt_symbols(void)
+{
+    if (create_object && storage && class_id && emit && attributes &&
+        register_decoder && hardware_key && using_hardware_key) return 0;
+    create_object = dlsym(RTLD_DEFAULT, "CMDerivedObjectCreate");
+    storage = dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
+    class_id = dlsym(RTLD_DEFAULT, "VTVideoDecoderGetClassID");
+    emit = dlsym(RTLD_DEFAULT, "VTDecoderSessionEmitDecodedFrame");
+    attributes = dlsym(RTLD_DEFAULT, "VTDecoderSessionSetPixelBufferAttributes");
+    register_decoder = dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");
+    hardware_key = symbol_key("kVTVideoDecoder_IsHardwareAccelerated");
+    /* Present in the observed 20H392 image, although newer SDKs annotate
+     * the public iOS declaration as 17+. Resolve the actual runtime symbol. */
+    using_hardware_key = symbol_key("kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
+    return !(create_object && storage && class_id && emit && attributes &&
+             register_decoder && hardware_key && using_hardware_key);
+}
+/* Software fallback registration, split per codec. Hardware HEVC mode
+ * still registers software H.264 (no hardware H.264 provider) and skips
+ * only software HEVC, so VT never chooses between our hardware and
+ * software HEVC in one process. Douyin negotiates bytevc1 vs H.264 from
+ * local capability; either stream must be playable. */
+static OSStatus register_soft_decoder(CMVideoCodecType codec, Boolean *done_flag)
+{
+    if (*done_flag) return noErr;
+    if (resolve_vt_symbols()) return kVTVideoDecoderUnsupportedDataFormatErr;
+    const void *keys[] = { hardware_key, CFSTR("CMClassImplementationID") };
+    const void *values[] = { kCFBooleanFalse, CFSTR(PLJ110_SOFT_IMPLEMENTATION) };
+    CFDictionaryRef info = CFDictionaryCreate(NULL, keys, values, 2,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!info) return kVTAllocationFailedErr;
+    OSStatus e = register_decoder(codec, info, (void *)soft_factory);
+    CFRelease(info);
+    if (!e) *done_flag = true;
+    return e;
+}
+static OSStatus register_soft_decoders(Boolean hevc)
+{
+    pthread_mutex_lock(&registration_lock);
+    OSStatus e = noErr;
+    if (hevc) e = register_soft_decoder(kCMVideoCodecType_HEVC,
+                                        &soft_hevc_registered);
+    if (!e) e = register_soft_decoder(kCMVideoCodecType_H264,
+                                      &soft_h264_registered);
+    if (!e) fprintf(stderr, "PLJ110 SOFTDEC: VT software decoders registered "
+            "hvc1=%s avc1=openh264 UsingHardware=false\n",
+            hevc ? "libde265" : "hardware");
+    pthread_mutex_unlock(&registration_lock);
+    return e;
+}
 /* Registration affects only this process. Ordinary VT selection is permitted
  * only after the actual native status and PEEK/ACK session capability checks.
  * An absent/transient provider is not cached as a permanent registration. */
@@ -364,18 +420,7 @@ __attribute__((visibility("default"))) OSStatus PLJ110HEVCRegisterDecoder(void)
     struct plj110_vdec_capabilities caps;
     if (fd < 0 || !hardware_status(fd, &status) || !hardware_sessions(fd, &status, &caps)) goto done;
     if (registered) { e = noErr; goto done; }
-    create_object = dlsym(RTLD_DEFAULT, "CMDerivedObjectCreate");
-    storage = dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
-    class_id = dlsym(RTLD_DEFAULT, "VTVideoDecoderGetClassID");
-    emit = dlsym(RTLD_DEFAULT, "VTDecoderSessionEmitDecodedFrame");
-    attributes = dlsym(RTLD_DEFAULT, "VTDecoderSessionSetPixelBufferAttributes");
-    register_decoder = dlsym(RTLD_DEFAULT, "VTRegisterVideoDecoderWithInfo");
-    hardware_key = symbol_key("kVTVideoDecoder_IsHardwareAccelerated");
-    /* Present in the observed 20H392 image, although newer SDKs annotate
-     * the public iOS declaration as 17+. Resolve the actual runtime symbol. */
-    using_hardware_key = symbol_key("kVTDecompressionPropertyKey_UsingHardwareAcceleratedVideoDecoder");
-    if (!create_object || !storage || !class_id || !emit || !attributes ||
-        !register_decoder || !hardware_key || !using_hardware_key) {
+    if (resolve_vt_symbols()) {
         e = kVTVideoDecoderUnsupportedDataFormatErr; goto done;
     }
     const void *keys[] = { hardware_key, CFSTR("CMClassImplementationID") };
@@ -399,6 +444,14 @@ done:
 __attribute__((constructor)) static void plj110_hevc_load(void)
 {
     OSStatus e = PLJ110HEVCRegisterDecoder();
-    fprintf(stderr, "PLJ110 HEVC: local VT registration status=%d (native capabilities required)\n",
-            (int)e);
+    fprintf(stderr, "PLJ110 HEVC: local VT registration status=%d hw_ready=%d "
+            "(native capabilities required)\n", (int)e, !e);
+    /* Hardware HEVC: still register software H.264, skip software HEVC.
+     * No hardware: register both; registering nothing leaves VT clients
+     * with no decoder at all. Constructor runs at exec only, so the
+     * kernel provider must be ready before videocodecd first exec, or
+     * videocodecd must restart after hw_ready=1. */
+    OSStatus soft = register_soft_decoders(e != noErr);
+    fprintf(stderr, "PLJ110 SOFTDEC: fallback registration status=%d\n",
+            (int)soft);
 }

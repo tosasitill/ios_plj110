@@ -8,13 +8,18 @@
 //  - Function constants: MTLFunctionConstantValues read through its own accessors
 //    (newIndexedConstantArray / newNamedConstantArray, ABI checked before use, as the legacy line does).
 //  - functionConstantsDictionary and reflection come from the AIR metadata (nm_air_* inspection).
-//  - Honest refusals: stitched / CI-filter libraries, dynamic libraries, intersection functions.
+//  - Stitched libraries: the stock MTLCompiler stitches the function graphs into a real metallib
+//    (plj110nmv2_stitch_metallib, PLJ110NMV2StitchedCore.h); see docs/stitched-libraries.md.
+//  - Dynamic libraries: libraryType/installName/libraries recorded on the library object
+//    (PLJ110NMV2FunctionTables.mm); linking happens at pipeline creation.
+//  - Honest refusals: CI-filter libraries, intersection functions.
 //    vertexAttributes / stageInputAttributes answer nil: the compiler C ABI has no stage-input
 //    listing yet (requested from CC, see the OE report).
 //
 // UNCOMPILED: written against the iOS 16 SDK without one on the Linux host.
 #import "PLJ110NMV2Internal.h"
 #include "../cpp/air-to-nir/include/air_to_nir/air_to_nir_cabi.h"
+#include "PLJ110NMV2StitchedCore.h"
 #include <algorithm>
 
 static std::atomic<uint64_t> g_lib_made{0}, g_lib_refused{0}, g_fn_made{0}, g_fn_refused{0};
@@ -28,6 +33,7 @@ static MTLFunctionType plj110nmv2_function_type(uint32_t stage, bool *known) {
     case NM_AIR_STAGE_FRAGMENT: return MTLFunctionTypeFragment;
     case NM_AIR_STAGE_COMPUTE: return MTLFunctionTypeKernel;
     case NM_AIR_STAGE_VISIBLE: return MTLFunctionTypeVisible;
+    case 3: return MTLFunctionTypeVisible;  // serialized MTLDynamicLibrary record (unqualified/visible)
     default: *known = false; return MTLFunctionTypeKernel;
     }
 }
@@ -52,7 +58,8 @@ extern "C" PLJ110NMV2Library *plj110nmv2_library_with_metallib(id device, NSData
     NSMutableArray<NSString *> *externNames = [NSMutableArray array];
     uint32_t unknown = 0;
     for (uint32_t i = 0; i < count; ++i) {
-        NSString *name = [[NSString alloc] initWithBytes:funcs[i].name length:strnlen(funcs[i].name, sizeof funcs[i].name) encoding:NSUTF8StringEncoding];
+        if (!funcs[i].name || !funcs[i].name[0]) continue;   // >255B names arrive whole (80ef94b)
+        NSString *name = [NSString stringWithUTF8String:funcs[i].name];
         if (!name.length) continue;
         // MTLB TYPE 5 declares an external symbol, not a callable entry point.
         if (funcs[i].stage == 5) { [externNames addObject:name]; continue; }
@@ -282,7 +289,7 @@ static bool plj110nmv2_specialize(PLJ110NMV2Library *lib, NSString *name, MTLFun
 
 @implementation PLJ110NMV2Library
 - (NSArray<NSString *> *)functionNames { return _names; }
-- (MTLLibraryType)type { return MTLLibraryTypeExecutable; }
+- (MTLLibraryType)type { return plj110nmv2_library_type(self); }
 - (NSString *)installName { return _installName; }
 - (NSArray<NSString *> *)externFunctionNames { return _externNames ?: @[]; }
 - (PLJ110NMV2Function *)plj110nmv2_function:(NSString *)name constants:(MTLFunctionConstantValues *)values error:(NSError **)error {
@@ -334,9 +341,10 @@ static bool plj110nmv2_specialize(PLJ110NMV2Library *lib, NSString *name, MTLFun
 - (id<MTLFunction>)newFunctionWithDescriptor:(MTLFunctionDescriptor *)d error:(NSError **)error {
     if (!d.name) { if (error) *error = plj110nmv2_lib_error(MTLLibraryErrorFunctionNotFound, @"a function name is required"); return nil; }
     if (d.binaryArchives.count || (d.options & MTLFunctionOptionCompileToBinary)) {
-        // Binary functions exist for function pointers (supportsFunctionPointers = NO).
+        // Binary-archive specialization is not done here; function pointers themselves
+        // are real via function-id dispatch (PLJ110NMV2FunctionTables.mm).
         static std::atomic<bool> told{false};
-        if (!told.exchange(true)) plj110nmv2_log("MTLFunctionDescriptor binary options ignored: function pointers are not supported");
+        if (!told.exchange(true)) plj110nmv2_log("MTLFunctionDescriptor binary options ignored: binary-archive specialization is not supported");
     }
     PLJ110NMV2Function *f = [self plj110nmv2_function:d.name constants:d.constantValues error:error];
     if (f) {
@@ -376,6 +384,19 @@ static id<MTLLibrary> plj110nmv2_refuse_library(NSError **error, NSInteger code,
     return nil;
 }
 
+@protocol PLJ110NMV2StitchingDAG
+- (NSString *)newDagStringWithGraphs:(NSArray<MTLFunctionStitchingGraph *> *)graphs;
+@end
+
+extern "C" NSData *plj110nmv2_stitch_metallib(NSString *dag, NSArray<NSData *> *bitcodes,
+                                              NSString **warnings, NSError **error);
+
+static id<MTLLibrary> plj110nmv2_stitch_refuse(NSError **error, NSString *what) {
+    plj110nmv2_log("PLJ110 NMV2 STITCH refused: %s", what.UTF8String);
+    return plj110nmv2_refuse_library(error, MTLLibraryErrorCompileFailure,
+                                     [NSString stringWithFormat:@"stitched library: %@", what]);
+}
+
 @implementation PLJ110NMV2DeviceMethods (OELibrary)
 - (id<MTLLibrary>)newLibraryWithData:(dispatch_data_t)data error:(NSError **)error {
     if (!data) return plj110nmv2_refuse_library(error, MTLLibraryErrorFileNotFound, @"nil library data");
@@ -384,13 +405,15 @@ static id<MTLLibrary> plj110nmv2_refuse_library(NSError **error, NSInteger code,
         [bytes appendBytes:buffer length:size];
         return true;
     });
-    return plj110nmv2_library_with_metallib(self, bytes, error);
+    PLJ110NMV2Library *lib = plj110nmv2_library_with_metallib(self, bytes, error);
+    if (lib) plj110nmv2_library_note_file(lib, nil);  // recover serialize trailer / dynamic file_type
+    return lib;
 }
 - (id<MTLLibrary>)newLibraryWithFile:(NSString *)path error:(NSError **)error {
     NSData *data = path ? [NSData dataWithContentsOfFile:path options:NSDataReadingMappedIfSafe error:error] : nil;
     if (!data) return plj110nmv2_refuse_library(error, MTLLibraryErrorFileNotFound, [NSString stringWithFormat:@"metallib %@ not readable", path]);
     PLJ110NMV2Library *lib = plj110nmv2_library_with_metallib(self, data, error);
-    if (lib) lib->_installName = path;
+    if (lib) plj110nmv2_library_note_file(lib, path);
     return lib;
 }
 - (id<MTLLibrary>)newLibraryWithURL:(NSURL *)url error:(NSError **)error {
@@ -411,6 +434,12 @@ static id<MTLLibrary> plj110nmv2_refuse_library(NSError **error, NSInteger code,
     if (!metallib) { if (error) *error = e; return nil; }
     PLJ110NMV2Library *lib = plj110nmv2_library_with_metallib(self, metallib, error);
     if (lib && options.installName) lib->_installName = options.installName;
+    if (lib) {
+        if (NSString *why = plj110nmv2_library_attach_options(lib, options)) {
+            if (error) *error = plj110nmv2_lib_error(MTLLibraryErrorCompileFailure, why);
+            return nil;
+        }
+    }
     // Metal reports warnings through *error with a non-nil library.
     if (lib && warnings.length && error) *error = plj110nmv2_lib_error(MTLLibraryErrorCompileWarning, warnings);
     return lib;
@@ -422,13 +451,182 @@ static id<MTLLibrary> plj110nmv2_refuse_library(NSError **error, NSInteger code,
         if (handler) handler(lib, error);
     });
 }
+// ---------------------------------------------------------------------------------------------
+// Stitched libraries (MTLStitchedLibraryDescriptor / MTLFunctionStitchingGraph).
+//
+// The graphs are stitched by the stock MTLCompiler.framework into a real metallib
+// (codegen request 14, the legacy line's Core Image path), and that metallib is
+// wrapped by plj110nmv2_library_with_metallib like any other. Stitching is
+// compile-time inlining of [[stitchable]] functions: no GPU feature is claimed,
+// stitching itself claims no function-pointer capability, nothing emulated on compute.
+//
+// Quantified refusals (each logged once per call, counted in libraries_refused):
+//  - a descriptor function that is not one of ours (foreign MTLFunction: no bitcode here);
+//  - a descriptor function carrying function-constant values or a specialized-name
+//    alias (the stitch request carries plain bitcode; baking constants is not done,
+//    and silently dropping them would miscompile);
+//  - a graph node naming neither a descriptor function nor another graph, an
+//    output/argument/control node that is not in its graph's node list;
+//  - MTLStitchedLibraryOptionFailOnBinaryArchiveMiss (archives are not searched
+//    for stitched libraries yet; without the option they are a cache hint and
+//    compiling fresh is the documented fallback);
+//  - _MTLDevice's DAG serializer (newDagStringWithGraphs:) missing or a different ABI.
+// Binary archives passed for lookup, and a destination archive, are not populated:
+// storing a stitched library into an archive is MTLBinaryArchive
+// addLibraryWithDescriptor: (PLJ110NMV2Pipelines.mm), still refusing there.
+
 - (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
-    return plj110nmv2_refuse_library(error, MTLLibraryErrorUnsupported, @"stitched libraries are not supported on the new line yet (compiler request has no stitch graph)");
+    if (error) *error = nil;
+    NSArray<MTLFunctionStitchingGraph *> *graphs = d.functionGraphs;
+    NSArray<id<MTLFunction>> *functions = d.functions;
+    if (!graphs.count || !functions.count)
+        return plj110nmv2_stitch_refuse(error, @"a stitched library needs function graphs and functions");
+    if (graphs.count > 4096 || functions.count > 65536)
+        return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"%lu graphs / %lu functions exceeds budget",
+                                                (unsigned long)graphs.count, (unsigned long)functions.count]);
+    // iOS 18 descriptor additions, read only when the object actually has them.
+    if ([d respondsToSelector:@selector(options)] &&
+        ((NSUInteger (*)(id, SEL))objc_msgSend)(d, sel_registerName("options")) & 1u /* FailOnBinaryArchiveMiss */)
+        return plj110nmv2_stitch_refuse(error, @"MTLStitchedLibraryOptionFailOnBinaryArchiveMiss: binary archives are not searched for stitched libraries yet");
+
+    // Descriptor functions by name, with their wrapped bitcode. Duplicates of the
+    // same function collapse; the same name with different bitcode is ambiguous.
+    NSMutableDictionary<NSString *, NSData *> *bitcodeByName = [NSMutableDictionary dictionary];
+    NSMutableArray<NSData *> *bitcodes = [NSMutableArray array];
+    for (id f in functions) {
+        if (![f isKindOfClass:[PLJ110NMV2Function class]])
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"function %@ is not a NativeMetal V2 function (no bitcode here)", [f name]]);
+        PLJ110NMV2Function *fn = (PLJ110NMV2Function *)f;
+        if (!fn->_constants.empty())
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"function %@ carries %zu function-constant values; baking constants into a stitch is not supported yet",
+                                                    fn->_name, fn->_constants.size()]);
+        if (fn->_specializedName.length && ![fn->_specializedName isEqualToString:fn->_name])
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"function %@ has specialized name %@; stitching an alias is not supported yet",
+                                                    fn->_name, fn->_specializedName]);
+        NSData *metallib = fn->_library->_metallib;
+        plj110nmv2_stitch::Slice slice;
+        const char *why = nullptr;
+        if (!plj110nmv2_stitch::extract_wrapped_bitcode((const uint8_t *)metallib.bytes, metallib.length,
+                                                        fn->_name.UTF8String, &slice, &why))
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"function %@: %s", fn->_name, why ?: "no bitcode"]);
+        NSData *bitcode = [metallib subdataWithRange:NSMakeRange(slice.offset, slice.size)];
+        NSData *kept = bitcodeByName[fn->_name];
+        if (kept) {
+            if (![kept isEqualToData:bitcode])
+                return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"function %@ appears with two different bodies", fn->_name]);
+            continue;
+        }
+        bitcodeByName[fn->_name] = bitcode;
+        [bitcodes addObject:bitcode];
+    }
+
+    // Graph validation: every node names a descriptor function or another graph in
+    // this descriptor; output, argument and control nodes are members of the
+    // graph's node list (by identity, as Metal builds them).
+    NSMutableSet<NSString *> *graphNames = [NSMutableSet set];
+    for (MTLFunctionStitchingGraph *g in graphs) {
+        if (!g.functionName.length)
+            return plj110nmv2_stitch_refuse(error, @"a stitching graph has no function name");
+        if ([graphNames containsObject:g.functionName])
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"duplicate stitching graph %@", g.functionName]);
+        [graphNames addObject:g.functionName];
+    }
+    for (MTLFunctionStitchingGraph *g in graphs) {
+        NSArray<MTLFunctionStitchingFunctionNode *> *nodes = g.nodes;
+        if (!nodes.count)
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ has no nodes", g.functionName]);
+        NSHashTable *members = [NSHashTable hashTableWithOptions:NSPointerFunctionsObjectPointerPersonality];
+        for (MTLFunctionStitchingFunctionNode *n in nodes) [members addObject:n];
+        if (!g.outputNode || ![members containsObject:g.outputNode])
+            return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ output node is not in its node list", g.functionName]);
+        for (MTLFunctionStitchingFunctionNode *n in nodes) {
+            if (!n.name.length)
+                return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ has a node with no name", g.functionName]);
+            if (!bitcodeByName[n.name] && ![graphNames containsObject:n.name])
+                return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ node %@ is neither a descriptor function nor a graph",
+                                                        g.functionName, n.name]);
+            for (id arg in n.arguments) {
+                if ([arg isKindOfClass:[MTLFunctionStitchingInputNode class]]) continue;
+                if ([arg isKindOfClass:[MTLFunctionStitchingFunctionNode class]] && [members containsObject:arg]) continue;
+                return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ node %@ has an argument that is not an input node or a member function node",
+                                                        g.functionName, n.name]);
+            }
+            for (MTLFunctionStitchingFunctionNode *dep in n.controlDependencies)
+                if (![members containsObject:dep])
+                    return plj110nmv2_stitch_refuse(error, [NSString stringWithFormat:@"graph %@ node %@ has a control dependency outside its node list",
+                                                            g.functionName, n.name]);
+        }
+    }
+
+    if (!plj110nmv2_method_abi(self, sel_registerName("newDagStringWithGraphs:"), "@24@0:8@16"))
+        return plj110nmv2_stitch_refuse(error, @"the original Metal DAG serializer (newDagStringWithGraphs:) is unavailable");
+    NSString *dag = [(id<PLJ110NMV2StitchingDAG>)self newDagStringWithGraphs:graphs];
+    if (!dag.length)
+        return plj110nmv2_stitch_refuse(error, @"the stitching graphs have no DAG text");
+
+    NSString *warnings = nil;
+    NSError *stitchError = nil;
+    NSData *metallib = plj110nmv2_stitch_metallib(dag, bitcodes, &warnings, &stitchError);
+    if (!metallib) {
+        ++g_lib_refused;
+        if (error) *error = stitchError;
+        return nil;
+    }
+    PLJ110NMV2Library *lib = plj110nmv2_library_with_metallib(self, metallib, error);
+    if (!lib) {
+        plj110nmv2_log("PLJ110 NMV2 STITCH refused: stitched metallib (%lu B) did not parse as a library",
+                       (unsigned long)metallib.length);
+        return nil;
+    }
+    // The stitcher must actually have produced every graph's entry point.
+    for (MTLFunctionStitchingGraph *g in graphs) {
+        if (!lib->_stages[g.functionName]) {
+            plj110nmv2_log("PLJ110 NMV2 STITCH refused: stitched metallib has no entry %s (has: %s)",
+                           g.functionName.UTF8String, [lib->_names componentsJoinedByString:@","].UTF8String ?: "-");
+            ++g_lib_refused;
+            if (error) *error = plj110nmv2_lib_error(MTLLibraryErrorFunctionNotFound,
+                                                     [NSString stringWithFormat:@"stitched library has no function %@", g.functionName]);
+            return nil;
+        }
+    }
+    NSMutableArray<NSString *> *made = [NSMutableArray array];
+    for (MTLFunctionStitchingGraph *g in graphs)
+        [made addObject:[NSString stringWithFormat:@"%@:%lu", g.functionName,
+                         (unsigned long)lib->_stages[g.functionName].unsignedIntegerValue]];
+    plj110nmv2_log("PLJ110 NMV2 STITCH: graphs=%lu functions=%lu bitcodes=%lu dag=%luB metallib=%luB entries=%s",
+                   (unsigned long)graphs.count, (unsigned long)functions.count, (unsigned long)bitcodes.count,
+                   (unsigned long)dag.length, (unsigned long)metallib.length,
+                   [made componentsJoinedByString:@","].UTF8String);
+    if (warnings.length && error) *error = plj110nmv2_lib_error(MTLLibraryErrorCompileWarning, warnings);
+    return lib;
+}
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d
+                          destinationBinaryArchive:(id<MTLBinaryArchive>)archive error:(NSError **)error {
+    if (archive) {
+        static std::atomic<bool> told{false};
+        if (!told.exchange(true))
+            plj110nmv2_log("PLJ110 NMV2 STITCH: destination binary archive not populated (addLibraryWithDescriptor: is not implemented yet)");
+    }
+    return [self newLibraryWithStitchedDescriptor:d error:error];
+}
+- (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d
+                destinationBinaryArchive:(id<MTLBinaryArchive>)archive
+                       completionHandler:(MTLNewLibraryCompletionHandler)handler {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        id<MTLLibrary> lib = [self newLibraryWithStitchedDescriptor:d destinationBinaryArchive:archive error:&error];
+        if (handler) handler(lib, error);
+    });
+}
+- (id<MTLLibrary>)newLibraryWithStitchedDescriptorSPI:(MTLStitchedLibraryDescriptor *)d error:(NSError **)error {
+    return [self newLibraryWithStitchedDescriptor:d error:error];
 }
 - (void)newLibraryWithStitchedDescriptor:(MTLStitchedLibraryDescriptor *)d completionHandler:(MTLNewLibraryCompletionHandler)handler {
-    NSError *error = nil;
-    id<MTLLibrary> lib = [self newLibraryWithStitchedDescriptor:d error:&error];
-    if (handler) handler(lib, error);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        id<MTLLibrary> lib = [self newLibraryWithStitchedDescriptor:d error:&error];
+        if (handler) handler(lib, error);
+    });
 }
 @end
 

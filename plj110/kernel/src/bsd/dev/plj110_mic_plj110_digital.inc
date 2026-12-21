@@ -228,7 +228,7 @@ static int digital_afe_enable(struct afe_journal *a)
      * capture never powers it, so the bit stays 1. Android recording dump:
      * AFE_ADDA_UL0_SRC_CON1 = 0x7fff0412 (ours was 0x7fff0402 because this
      * line cleared it, logs 298-300). Keep OPPO's AMIC state. */
-    RX(RX_FIFO,1u<<4,1u<<4);
+    RX(RX_FIFO,1u<<4,0); /* r2201: audio33 value (log 294 recorded) */
     s->stage=PLJ110_MIC_DIGITAL_AFE_ENABLE;
     RX(RX_ENGEN,2,2); /* ADDA 3.25M, independent of existing 26M bit0 */
     RX(RX_CLK,0x1ff3,0x0851); /* MTKAIFv4/PAD_CLK 48k; DL SRC stays off */

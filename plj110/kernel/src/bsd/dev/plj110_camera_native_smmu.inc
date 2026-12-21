@@ -239,7 +239,8 @@ static int cam_native_full_table(struct plj110_camera_smmu *m,unsigned shift,boo
     bzero(ste,bytes);
     for(unsigned sid=0;sid<(1u<<shift);sid++) {
         ste[sid*8]=1;
-        if(bypass && sid!=CAM_SMMU_SID) {
+        /* Codec/HFRP/protected abort, never bypass; display 0x90 bypass. */
+        if(bypass && sid!=CAM_SMMU_SID && sid!=160 && sid!=176 && sid!=177) {
             ste[sid*8]=1ull|(4ull<<1);
             if(m->idr1&(1u<<27))ste[sid*8+1]=1ull<<44;
         }
@@ -413,6 +414,45 @@ static int cam_native_smmu_start_impl(uint64_t token,uint64_t iova,uint32_t byte
     unsigned sidbits=entry.word[CAM_N_IDR1]&63u;
     if(!cam_smmu_capable(entry.word[CAM_N_IDR0],entry.word[CAM_N_IDR1],
          entry.word[CAM_N_IDR5]) || sidbits<8 || sidbits>16)return CAM_FAIL(ENOTSUP);
+    /* Unified cold owner (route 1): if the dual-domain owner adopted the
+     * bank, camera80 attaches through owner_camera_host instead of a
+     * private device_reset. STE160/176/177 stay abort/S1, display bypass. */
+    {
+        extern int plj110_mm_smmu_owner_camera_host_current(
+            struct plj110_camera_smmu_host *, uint64_t *);
+        struct plj110_camera_smmu_host host; uint64_t owner_epoch = 0;
+        int he = plj110_mm_smmu_owner_camera_host_current(&host, &owner_epoch);
+        if (!he) {
+            cam_progress("smmu:shared-attach");
+            e = cam_smmu_prepare_replacement(entry.word[CAM_N_IDR0],
+                entry.word[CAM_N_IDR1], entry.word[CAM_N_IDR5], iova, bytes,
+                previous, false, &m);
+            if (!e) {
+                lck_mtx_lock(&camera_smmu_lock);
+                m->native_power = token; m->native_gbpa = entry.word[CAM_N_GBPA];
+                m->native_wp = cam_native_wp_mmio; m->native_policy = policy;
+                memcpy(m->native_prior_word, entry.word, sizeof(entry.word));
+                memcpy(m->native_prior_wp, entry.wp, sizeof(entry.wp));
+                memcpy(m->native_prior_base, entry.base, sizeof(entry.base));
+                lck_mtx_unlock(&camera_smmu_lock);
+                e = plj110_camera_smmu_export(m, view);
+                if (m->exported) *out = m;
+            }
+            if (!e) e = plj110_camera_smmu_attach(m, &host);
+            if (!e) {
+                lck_mtx_lock(&camera_smmu_lock);
+                m->native_setup_issued = true; m->native_started = true;
+                m->native_live = true; m->native_cr0 = CAM_SMMU_CR0;
+                lck_mtx_unlock(&camera_smmu_lock);
+            }
+            printf("PLJ110 CAMERA SHARED ATTACH: epoch=%llu errno=%d "
+                   "cr0=%x (owner bank, no device_reset)\n",
+                (unsigned long long)owner_epoch, e, entry.word[CAM_N_CR0]);
+            return e;
+        }
+        if (he != ENXIO)
+            printf("PLJ110 CAMERA SHARED ATTACH: host errno=%d, cold path\n", he);
+    }
     /* diag34: the bank programmed by this boot's first session is still
      * enabled; attach the new session to it instead of a second device_reset. */
     if(previous && previous->native_live)
@@ -540,6 +580,8 @@ int plj110_camera_native_smmu_start(uint64_t token,uint64_t iova,uint32_t bytes,
 
 int plj110_camera_native_smmu_check(struct plj110_camera_smmu *m)
 {
+    if(m && m->shared_attempted && !m->native_retire_attempted)
+        return plj110_camera_smmu_attached_check(m);
     if(!m || !m->native || !m->native_started || m->native_retire_attempted)return CAM_FAIL(ENXIO);
     return plj110_camera_smmu_check(m);
 }
@@ -551,6 +593,16 @@ static int cam_native_smmu_retire_locked(uint64_t epoch,struct plj110_camera_smm
     struct cam_native_snapshot prior,now;
     int e;
     {cam_native_match_step="retire:entry";cam_drain_mark(cam_native_match_step);}
+    if(m && m->shared_attempted) {
+        /* Unified owner: producer guard already ran in retire admission;
+         * detach restores STE80 abort, bank/queues stay with the owner. */
+        e=cam_native_producer_guard_locked(epoch,m);
+        if(!e)e=plj110_camera_smmu_detach(m);
+        if(!e){m->native=true;m->native_retire_attempted=true;m->native_retire_epoch=epoch;
+               m->native_restored=true;m->native_epoch_recycled=true;m->native_started=false;}
+        printf("PLJ110 CAMERA SHARED RETIRE: epoch=%llu errno=%d\n",epoch,e);
+        return e;
+    }
     lck_mtx_lock(&camera_smmu_lock);
     e=cam_smmu_identity(m);
     if(!e && (!m->native || !m->native_started || m->native_retire_attempted ||

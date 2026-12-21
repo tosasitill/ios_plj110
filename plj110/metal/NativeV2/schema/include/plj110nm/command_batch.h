@@ -58,6 +58,7 @@ enum {
     PLJ110NM_OPCODE_SET_VISIBILITY_RESULT = 55u,
     PLJ110NM_OPCODE_SET_SAMPLE_MASK = 56u,
     PLJ110NM_OPCODE_PRESENT_DRAWABLE = 60u,
+    PLJ110NM_OPCODE_DISPATCH_TILE = 13u,
 };
 
 /* PLJ110NmBatchFlags: u32 */
@@ -171,6 +172,14 @@ typedef struct PLJ110NmDispatchPayload {
     uint32_t grid[3];
     uint32_t reserved;
 } PLJ110NmDispatchPayload;
+
+typedef struct PLJ110NmDispatchTilePayload {
+    uint64_t pipeline;
+    uint32_t groups[3];
+    uint32_t group_size[3];
+    uint32_t reserved;
+    uint32_t reserved2;
+} PLJ110NmDispatchTilePayload;
 
 typedef struct PLJ110NmDispatchIndirectPayload {
     PLJ110NmResourceToken buffer;
@@ -377,6 +386,8 @@ PLJ110NM_STATIC_ASSERT(sizeof(PLJ110NmBindPipelinePayload) == 8, "PLJ110NmBindPi
 PLJ110NM_STATIC_ASSERT(PLJ110NM_ALIGNOF(PLJ110NmBindPipelinePayload) == 8, "PLJ110NmBindPipelinePayload align");
 PLJ110NM_STATIC_ASSERT(sizeof(PLJ110NmDispatchPayload) == 40, "PLJ110NmDispatchPayload size");
 PLJ110NM_STATIC_ASSERT(PLJ110NM_ALIGNOF(PLJ110NmDispatchPayload) == 4, "PLJ110NmDispatchPayload align");
+PLJ110NM_STATIC_ASSERT(sizeof(PLJ110NmDispatchTilePayload) == 40, "PLJ110NmDispatchTilePayload size");
+PLJ110NM_STATIC_ASSERT(PLJ110NM_ALIGNOF(PLJ110NmDispatchTilePayload) == 8, "PLJ110NmDispatchTilePayload align");
 PLJ110NM_STATIC_ASSERT(sizeof(PLJ110NmDispatchIndirectPayload) == 40, "PLJ110NmDispatchIndirectPayload size");
 PLJ110NM_STATIC_ASSERT(PLJ110NM_ALIGNOF(PLJ110NmDispatchIndirectPayload) == 8, "PLJ110NmDispatchIndirectPayload align");
 PLJ110NM_STATIC_ASSERT(sizeof(PLJ110NmCopyBufferTexturePayload) == 88, "PLJ110NmCopyBufferTexturePayload size");

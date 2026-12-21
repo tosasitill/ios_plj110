@@ -1,6 +1,8 @@
 /* Offline macOS HAL contract test. Only a synthetic, nonblocking status
  * supplier; no Initialize, StartIO, device open, capture or PCM transfer. */
 #include <assert.h>
+#include <unistd.h>
+#include <errno.h>
 #include <stdarg.h>
 #include <mach/mach_time.h>
 #include <sys/ioctl.h>
@@ -9,6 +11,15 @@
 #include "../kernel/src/bsd/dev/plj110_microphone.h"
 
 static struct plj110_mic_status page;
+static int collide, reads;
+static ssize_t fake_read(int fd, void *dst, size_t bytes)
+{
+    assert(fd==47 && bytes==2 && page.queued_frames==1);
+    *(int16_t *)dst=-735;
+    page.read_frames++; page.queued_frames--; reads++;
+    collide=1;
+    return 2;
+}
 static uint64_t now_ticks;
 static uint64_t fake_time(void) { return now_ticks; }
 static int fake_status(int fd, unsigned long request, ...)
@@ -18,13 +29,16 @@ static int fake_status(int fd, unsigned long request, ...)
     struct plj110_mic_status *out=va_arg(args, struct plj110_mic_status *);
     va_end(args);
     assert(out);
+    if(collide){collide=0;errno=EAGAIN;return -1;}
     *out = page;
     return 0;
 }
 
 #define mach_absolute_time fake_time
+#define read fake_read
 #define ioctl fake_status
 #include "microphone_plugin.c"
+#undef read
 #undef ioctl
 #undef mach_absolute_time
 
@@ -71,6 +85,14 @@ int main(void)
         assert(time==origin+(UInt64)sample*500 && time<=now_ticks && tag==1 && !io_fault);
     }
     assert(changes==4 && (*d)->GetZeroTimeStamp(d,CODEC,8,&sample,&time,&tag)!=0);
+    AudioServerPlugInIOCycleInfo cycle={0};
+    cycle.mInputTime.mFlags=kAudioTimeStampSampleTimeValid;
+    int16_t buf[4]={1,2,3,4};
+    for(int i=0;i<3;i++){
+        OSStatus e=do_io(d,CODEC,INPUT,7,kAudioServerPlugInIOOperationReadInput,1,&cycle,buf,NULL);
+        assert(e==(i?0:unavailable) && reads==1 && !io_fault);
+        for(int ch=0;ch<4;ch++)assert(buf[ch]==(i?-735:0));
+    }
     now_ticks+=500*(PLJ110_MIC_RATE/4);
     assert((*d)->GetZeroTimeStamp(d,CODEC,7,&sample,&time,&tag)!=0 && io_fault && !clock_valid);
     mic=-1;

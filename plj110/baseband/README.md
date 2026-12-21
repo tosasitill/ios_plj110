@@ -4,6 +4,8 @@
 
 > **状态更新 · 2026-12-18 r2156：** 短信（park WMS ready 查询）与 IMS（park NAS 0x0073 至 serving sample）修复已落码，但短信收发、IMS 注册（qualified=1）、通话语音数据面均未真机验收；语音音频数据面尚未构建。下文 12-15 记录为历史。
 >
+> **状态更新 · 2026-12-21 空心信号（落码未验，进 r2196）：** r2194 真机 NAS73 park 已成功（双卡 sysmode 12、services 0x3）、factory IMS config 已接受、IMS ACT 41/46 s 成功，但信号仍空心。根因是 `plj110i_voice` 只发 TLV `0x14`（LTE service-status，SysInfo 内已重复存在），从未发 libqmi voice-support `0x21/0x29`，且值被 MIPC 注册快照 validity/epoch 门控。已改为双 tag 同发、仅以 CGATT+LTE/NR 注册+已证 carrier Voice service 为门，转换时打印 `PLJ110 IMS: SysInfo SIMx ... voice-support TLV 0x21=1 0x29=1` 探针；主机测试 `test_ims_voice_tlv.py` 通过。真机验收仍待 r2196：信号实心 + qualified=1，未验前不宣称修好。
+>
 > **状态更新 · 2026-12-20 夜班（落码未验）：** NAS 0x0073 park 改为 sysmode 与 services 双条件才答（此前 serving 样本一到就答，factory IMS config 未接受时 services=0 会把 bb_mask=[None]/qualified=0 锁死整机；指示消息号未闭合、无后续更新可修），deadline 只答已证状态；DSD 加 5G-A 输入探针（modem 无 NR-Advanced 上报，不伪造制式）。通话发布时默认打印 `PLJ110 CALL: voice data-plane` 分层状态（SpeechOn 未发：无 SPC/CCCI transport；AD50 仅 qualified pin 下构造不提交：无 voice IPI transport；Hostless 无 owner；Baseband Voice 无 PCM provider），USIP 描述子默认 bind（不映射）。qualified=1 与双向音频仍未真机验收。
 
 ## iOS 27 · 24A446（2026-12-15）
@@ -152,7 +154,7 @@ AT 正文、SIM 标识、APN、APDU 和 ch10 包正文不写 USB/pstore；仅记
 | UIM ReadTransparent `0x20` / ReadRecord `0x21` | 校验 session/path/file/范围 → FCP → 实际读取 → 原 SW1/SW2 与数据 | 不支持写/PIN/PUK、任意 AID/APDU、未知路径、加密/indication-token、多记录扩展 |
 | UIM RegisterEvents `0x2e` | 仅 card/slot mask bit0/4，后台真实快照；含其他 bit 的 mask 只记录所求 bit 后整笔拒绝 | refresh/应用/PIN/eSIM事件未实现；不能 ACK 它们 |
 | NAS ServingSystem `0x24` | CREG/CEREG/C5GREG、CGATT、COPS | 注册/attach 不是 WDS 会话或 iOS 路由 |
-| NAS SystemInfo `0x4d` | 仅有实际查询结果的 LTE/NR service-status TLV | 不伪造小区/TA/RSRP/SNR/IMS voice-support |
+| NAS SystemInfo `0x4d/0x4e` | 实际查询结果的 LTE/NR service-status/system-info TLV；CGATT=1 且 LTE/NR SA 注册、factory IMS config 已接受（services 含 Voice）时发 voice-support TLV `0x21=1`/`0x29=1`，否则 0 | 不伪造小区/TA/RSRP/SNR；voice-support 是 VoPS 支持而非 IMS 注册（CIREG 不作门控） |
 | NAS SignalStrength `0x20` | 注册/制式查询 + CSQ → RSSI | 仅默认或零 mask；未知 99 / 额外指标请求失败 |
 | NAS RegisterIndications `0x03` | 仅 serving/system 的后台快照 | SignalInfo、网络选择、band/reject/time 等未支持 |
 | DMS `0x21/22/23/25/2d/3c/43` | CGMI/CGMM/CGMR/CGSN/CFUN/CRSM ICCID/CIMI | 无伪造 IMEI/IMSI；CFUN0/4 映射 LOW_POWER，不是 RESET |
@@ -597,3 +599,10 @@ rg -n 'PLJ110 BBFW|qdsp6|sahara|PLJ110 QMI AT:|PLJ110 DPMAIF:|PLJ110 MIPC:|PLJ11
 
 失败先回到最早不确定分支：AT offline/timeout、final、CRSM/FCP/session、QMI TLV、CommCenter 消费，
 MIPC OPEN/订阅、ACT/GET/EIF 与 DPMAIF ready/bind 也要按顺序核对；不要反复重stage已成功的固件、绕过断言或将所有 unsupported 改为 success。
+
+## CommCenter 呼叫域适配（iOS 27，2026-12-21）
+
+- 背景：MTK 基带自己跑 IMS（MIPC 0a05 注册快照），QMI VOICE 拨号进 MIPC 0901 后由基带选 IMS 或 CS。24A446 CommCenter 假定 IMS 在 AP，`IMS Reg` 恒 false，每通都按 CS 处理；运营商包 `IMSConfig.Voice.BlockCallsOverCS=true`（CBN 46015）时直接 `CallDeny`，请求不到 QMI。
+- 实现：`cc_compat.c` → `build_cc_compat.py` → `plj110/kernel/generated/plj110_cc_compat.inc`；内核 `bsd/kern/plj110_cc_compat.inc` 在 PID1 安装到 `/private/var/plj110/telephony/PLJ110CCCompat-<sha16>.dylib`，exec 时只给 `/System/Library/Frameworks/CoreTelephony.framework/Support/CommCenter` 合并 `DYLD_INSERT_LIBRARIES`。`plj110_cc_compat=0` 关闭。
+- 契约：只把 `sd::IMSSubscriberConfig::carrierBlocksCallsOverCS(bool)` 的虚表项改为返回 false（按原签名值反推 PAC 判别子）。不报 IMS 注册、不改格数/服务掩码/运营商包和签名。任何一步对不上就不写，并经 `kern.plj110_cc_note` 打 `PLJ110 CC USER:`。
+- 状态：落码未验。

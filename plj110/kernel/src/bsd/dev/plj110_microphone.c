@@ -191,7 +191,7 @@ static int mic_ioctl(dev_t d,u_long cmd,caddr_t data,__unused int f,struct proc 
         else if(st.mode!=2 || !(st.flags&PLJ110_MIC_READY) || (st.flags&PLJ110_MIC_FAULT))e=ENXIO;
         else if(st.flags&PLJ110_MIC_RUNNING)e=EBUSY;
         else {
-            head=count=0;++st.generation;st.last_host_time=0;
+            head=count=0;++st.generation;st.last_host_time=0;deliver_peak=0;deliver_logged_at=0;
             st.captured_frames=st.read_frames=st.dropped_frames=0;st.last_errno=0;
             uint64_t generation=st.generation;
             hardware_active=true;
@@ -237,12 +237,14 @@ static int mic_read(dev_t d,struct uio *uio,int flags)
     }
     if(!nonblock)lck_mtx_lock(&mic_lock);
     int e=0;uint64_t generation=st.generation;
-    if(!(st.flags&PLJ110_MIC_RUNNING))e=ENXIO;
+    if(st.flags&PLJ110_MIC_FAULT)e=st.last_errno?st.last_errno:EIO;
+    else if(!(st.flags&PLJ110_MIC_RUNNING))e=ENXIO;
     else if(!count && !nonblock) {
         struct timespec timeout={0,100000000};
         e=msleep(&count,&mic_lock,PCATCH,"plj110-mic",&timeout);
         if(e==EWOULDBLOCK)e=EAGAIN;
     }
+    if((!e || e==EAGAIN) && (st.flags&PLJ110_MIC_FAULT))e=st.last_errno?st.last_errno:EIO;
     if(!e && (generation!=st.generation || !(st.flags&PLJ110_MIC_RUNNING)))e=ECANCELED;
     uint32_t wanted=(uint32_t)MIN((uint64_t)uio_resid(uio)/2,
         nonblock?PLJ110_MIC_MAX_READ_FRAMES:512u);
@@ -311,7 +313,7 @@ int plj110_mic_kernel_capture(uint32_t ms,struct plj110_mic_capture_result *r)
         (st.flags&PLJ110_MIC_RUNNING)?EBUSY:0;
     if(e){r->start_errno=e;lck_mtx_unlock(&mic_lock);lck_mtx_unlock(&mic_control_lock);return e;}
     opened=true; /* userspace cannot open/steal the stream meanwhile */
-    head=count=0;++st.generation;st.last_host_time=0;
+    head=count=0;++st.generation;st.last_host_time=0;deliver_peak=0;deliver_logged_at=0;
     st.captured_frames=st.read_frames=st.dropped_frames=0;st.last_errno=0;
     uint64_t generation=st.generation;
     hardware_active=true;
@@ -334,7 +336,10 @@ int plj110_mic_kernel_capture(uint32_t ms,struct plj110_mic_capture_result *r)
             (void)msleep(&count,&mic_lock,0,"plj110-mic-boot",&t);
             now=mach_absolute_time();
         }
-        if(generation==st.generation)capture_account(r);
+        if(generation==st.generation && (st.flags&PLJ110_MIC_RUNNING)) {
+            capture_account(r);
+            if(!r->frames)r->run_errno=ETIMEDOUT;
+        } else if(!r->run_errno)r->run_errno=st.last_errno?st.last_errno:EIO;
     }
     r->captured=st.captured_frames;r->dropped=st.dropped_frames;r->last_errno=st.last_errno;
     if(e){st.flags|=PLJ110_MIC_FAULT;st.flags&=~PLJ110_MIC_READY;st.last_errno=e;}

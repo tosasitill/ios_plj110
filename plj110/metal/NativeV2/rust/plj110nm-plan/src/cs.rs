@@ -35,9 +35,17 @@ fn w2(r: Result<[u32; 2], PackError>) -> Result<u64, PlanError> {
 }
 
 /// Growable CSF stream for one subqueue.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct Cs {
     pub words: Vec<u64>,
+    /// Conservative bitmask of scoreboard slots that may have pending work since the last WAIT.
+    pending_sb: u32,
+}
+
+impl Default for Cs {
+    fn default() -> Self {
+        Self { words: Vec::new(), pending_sb: 0xff }
+    }
 }
 
 impl Cs {
@@ -49,10 +57,10 @@ impl Cs {
         if words.capacity() < min_cap {
             words.reserve(min_cap);
         }
-        Self { words }
+        Self { words, pending_sb: 0xff }
     }
     pub fn with_capacity(words: usize) -> Self {
-        Self { words: Vec::with_capacity(words) }
+        Self { words: Vec::with_capacity(words), pending_sb: 0xff }
     }
     pub fn len_bytes(&self) -> usize {
         self.words.len() * 8
@@ -87,6 +95,8 @@ impl Cs {
             value: Self::reg(reg)?,
             ..Default::default()
         }.pack())?;
+        // Conservative at control-flow join: either branch could leave slots pending.
+        self.pending_sb = 0xff;
         Ok(())
     }
     pub fn move48(&mut self, reg: u32, v: u64) -> Result<(), PlanError> {
@@ -114,10 +124,20 @@ impl Cs {
         }
     }
     pub fn wait(&mut self, mask: u32) -> Result<(), PlanError> {
-        self.push(w2(CSWAIT { wait_mask: mask, ..Default::default() }.pack()))
+        let needed = mask & self.pending_sb;
+        if needed == 0 {
+            return Ok(());
+        }
+        self.pending_sb &= !mask;
+        self.push(w2(CSWAIT { wait_mask: needed, ..Default::default() }.pack()))
     }
     pub fn req_resource(&mut self, compute: bool, fragment: bool, tiler: bool, idvs: bool) -> Result<(), PlanError> {
         self.push(w2(CSREQRESOURCE { compute, fragment, tiler, idvs, ..Default::default() }.pack()))
+    }
+    /// REQ_RESOURCE with the RTU reserved (CS RT Resources bit): ray-query /
+    /// intersection dispatches on Mali-G1 Ultra. See crate::ray / docs/ray-tracing-rtu.md.
+    pub fn req_resource_rt(&mut self, compute: bool, fragment: bool) -> Result<(), PlanError> {
+        self.push(w2(CSREQRESOURCE { compute, fragment, rt: true, ..Default::default() }.pack()))
     }
     pub fn set_state_imm32(&mut self, state: u32, value: u32) -> Result<(), PlanError> {
         self.push(w2(CSSETSTATEIMM32 { state, value, ..Default::default() }.pack()))
@@ -134,15 +154,22 @@ impl Cs {
         self.push(w2(CSHEAPSET { address: Self::reg(addr_reg)?, ..Default::default() }.pack()))
     }
     pub fn heap_operation(&mut self, operation: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.pending_sb &= !wait_mask;
+        if signal_slot < 8 {
+            self.pending_sb |= 1 << signal_slot;
+        }
         self.push(w2(CSHEAPOPERATION { operation, wait_mask, signal_slot, ..Default::default() }.pack()))
     }
     pub fn run_compute(&mut self, task_increment: u32, task_axis: u32) -> Result<(), PlanError> {
+        self.pending_sb |= SB_MASK_ITER0;
         self.push(w2(CSRUNCOMPUTE { task_increment, task_axis, ..Default::default() }.pack()))
     }
     pub fn run_compute_indirect(&mut self, workgroups_per_task: u32) -> Result<(), PlanError> {
+        self.pending_sb |= SB_MASK_ITER0;
         self.push(w2(CSRUNCOMPUTEINDIRECT { workgroups_per_task, ..Default::default() }.pack()))
     }
     pub fn run_idvs2(&mut self, flags_override: u32) -> Result<(), PlanError> {
+        self.pending_sb |= SB_MASK_ITER0;
         self.push(w2(CSRUNIDVS2 {
             flags_override,
             malloc_enable: cs_memory_allocation_enable::MALLOC,
@@ -152,12 +179,18 @@ impl Cs {
         .pack()))
     }
     pub fn run_fragment2(&mut self, tile_order: u32) -> Result<(), PlanError> {
+        self.pending_sb |= SB_MASK_ITER0;
         self.push(w2(CSRUNFRAGMENT2 { enable_tem: false, tile_order, ..Default::default() }.pack()))
     }
     pub fn finish_tiling(&mut self) -> Result<(), PlanError> {
+        self.pending_sb |= SB_MASK_ITER0;
         self.push(w2(CSFINISHTILING::default().pack()))
     }
     pub fn finish_fragment(&mut self, last_heap_chunk: u32, first_heap_chunk: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.pending_sb &= !wait_mask;
+        if signal_slot < 8 {
+            self.pending_sb |= 1 << signal_slot;
+        }
         self.push(w2(CSFINISHFRAGMENT {
             increment_fragment_completed: true,
             wait_mask,
@@ -169,6 +202,10 @@ impl Cs {
         .pack()))
     }
     pub fn flush_cache2(&mut self, l2: u32, lsc: u32, other: u32, flush_id_reg: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.pending_sb &= !wait_mask;
+        if signal_slot < 8 {
+            self.pending_sb |= 1 << signal_slot;
+        }
         self.push(w2(CSFLUSHCACHE2 {
             l2_flush_mode: l2,
             lsc_flush_mode: lsc,
@@ -181,6 +218,10 @@ impl Cs {
         .pack()))
     }
     pub fn sync_add64(&mut self, addr_reg: u32, data_reg: u32, wait_mask: u32, signal_slot: u32) -> Result<(), PlanError> {
+        self.pending_sb &= !wait_mask;
+        if signal_slot < 8 {
+            self.pending_sb |= 1 << signal_slot;
+        }
         self.push(w2(CSSYNCADD64 {
             error_propagate: true,
             scope: cs_sync_scope::CSG,
@@ -195,10 +236,42 @@ impl Cs {
     pub fn sync_wait64(&mut self, condition: u32, addr_reg: u32, data_reg: u32) -> Result<(), PlanError> {
         self.push(w2(CSSYNCWAIT64 { error_reject: false, condition, data: Self::reg(data_reg)?, address: Self::reg(addr_reg)?, ..Default::default() }.pack()))
     }
+    /// STORE_STATE TIMESTAMP: the Mali system timestamp (arch-timer ticks at the caps
+    /// timestamp_frequency) written as one u64 to the address in `addr_reg`. `wait_mask` is the
+    /// scoreboard mask the store waits for first (all iterators for a barrier sample, 0 for a
+    /// pipelined one); completion signals SB_LS like LOAD/STORE_MULTIPLE, so a following
+    /// WAIT(SB_LS) makes the value visible to later stream work. PanVK's cmd_write_timestamp
+    /// emits the same instruction (cs_store_state MALI_CS_STATE_TIMESTAMP).
+    pub fn store_state_timestamp(&mut self, addr_reg: u32, wait_mask: u32) -> Result<(), PlanError> {
+        self.pending_sb &= !wait_mask;
+        self.pending_sb |= 1 << SB_LS;
+        self.push(w2(CSSTORESTATE {
+            offset: 0,
+            wait_mask,
+            state: cs_state::TIMESTAMP,
+            address: Self::reg(addr_reg)?,
+            signal_slot: SB_LS,
+            defer_mode: 0,
+            ..Default::default()
+        }
+        .pack()))
+    }
+    /// One counter timestamp sample at `va`: STORE_STATE TIMESTAMP plus a wait on its SB_LS
+    /// completion, so the stored value is visible to later work on this stream (and, after the
+    /// caller's cache flush, to the CPU). A barrier sample first waits every iterator job of
+    /// this stream; a non-barrier sample is taken when the command stream reaches it.
+    pub fn timestamp_at(&mut self, va: u64, barrier: bool) -> Result<(), PlanError> {
+        let addr = SCRATCH + 16;
+        self.move48(addr, va)?;
+        self.store_state_timestamp(addr, if barrier { SB_MASK_ALL_ITERS } else { 0 })?;
+        self.wait(1 << SB_LS)
+    }
     pub fn load_multiple(&mut self, base_reg: u32, mask: u32, addr_reg: u32, offset: i32) -> Result<(), PlanError> {
+        self.pending_sb |= 1 << SB_LS;
         self.push(w2(CSLOADMULTIPLE { offset, mask, address: Self::reg(addr_reg)?, base_register: Self::reg(base_reg)?, ..Default::default() }.pack()))
     }
     pub fn store_multiple(&mut self, base_reg: u32, mask: u32, addr_reg: u32, offset: i32) -> Result<(), PlanError> {
+        self.pending_sb |= 1 << SB_LS;
         self.push(w2(CSSTOREMULTIPLE { offset, mask, address: Self::reg(addr_reg)?, base_register: Self::reg(base_reg)?, ..Default::default() }.pack()))
     }
 
@@ -207,9 +280,28 @@ impl Cs {
     /// cs_flush_caches(L2 clean, LSC clean, other none) + wait, as PanVK does before a
     /// cross-subqueue signal so the other stream sees every write.
     pub fn flush_all(&mut self) -> Result<(), PlanError> {
+        self.flush_all_wait(0)
+    }
+    /// Like [`Self::flush_all`], waiting on `wait_mask` in `FLUSH_CACHE2` directly to avoid a
+    /// preceding standalone `WAIT`.
+    pub fn flush_all_wait(&mut self, wait_mask: u32) -> Result<(), PlanError> {
         let flush_id = SCRATCH + 20;
         self.move32(flush_id, 0)?;
-        self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN, cs_other_flush_mode::NONE, flush_id, 0, SB_IMM_FLUSH)?;
+        self.flush_cache2(cs_flush_mode::CLEAN, cs_flush_mode::CLEAN, cs_other_flush_mode::NONE, flush_id, wait_mask, SB_IMM_FLUSH)?;
+        self.wait(1 << SB_IMM_FLUSH)
+    }
+    /// Clean only LSC into the GPU-coherent L2 cache (L2 none, LSC clean, other none) + wait.
+    /// Used for intra-submission producer->consumer handoffs (VT->FRAG, Compute->Render, intermediate
+    /// render passes) where the consumer runs on the same GPU and reads through L2, avoiding full L2
+    /// writebacks to DRAM until the final submission flush.
+    pub fn flush_lsc(&mut self) -> Result<(), PlanError> {
+        self.flush_lsc_wait(0)
+    }
+    /// Like [`Self::flush_lsc`], waiting on `wait_mask` in `FLUSH_CACHE2` directly.
+    pub fn flush_lsc_wait(&mut self, wait_mask: u32) -> Result<(), PlanError> {
+        let flush_id = SCRATCH + 20;
+        self.move32(flush_id, 0)?;
+        self.flush_cache2(cs_flush_mode::NONE, cs_flush_mode::CLEAN, cs_other_flush_mode::NONE, flush_id, wait_mask, SB_IMM_FLUSH)?;
         self.wait(1 << SB_IMM_FLUSH)
     }
     /// Clean and invalidate L2, LSC and the other caches: the FLUSH_CACHE2 panthor's queue_run_job puts in front
@@ -291,6 +383,22 @@ mod tests {
     }
 
     #[test]
+    fn store_state_timestamp_word() {
+        let mut c = Cs::new();
+        c.store_state_timestamp(SCRATCH + 16, SB_MASK_ALL_ITERS).unwrap();
+        let w = c.words[0];
+        assert_eq!(opcode(w), cs_opcode::STORE_STATE);
+        assert_eq!(w & 0xffff, 0, "offset");
+        assert_eq!((w >> 16) & 0xffff, u64::from(SB_MASK_ALL_ITERS), "wait mask");
+        assert_eq!((w >> 32) & 0xff, u64::from(cs_state::TIMESTAMP), "state");
+        assert_eq!((w >> 40) & 0xff, u64::from(SCRATCH + 16), "address register");
+        assert_eq!((w >> 48) & 0xf, u64::from(SB_LS), "signal slot");
+        // The store is pending on SB_LS until waited.
+        c.wait(1 << SB_LS).unwrap();
+        assert_eq!(opcode(c.words[1]), cs_opcode::WAIT);
+    }
+
+    #[test]
     fn golden_words_hand_checked() {
         let mut c = Cs::new();
         c.run_compute(4, task_axis::Y).unwrap();
@@ -337,6 +445,19 @@ mod tests {
         f.flush_all().unwrap();
         let flush = f.words.iter().copied().find(|&w| opcode(w) == cs_opcode::FLUSH_CACHE2).unwrap();
         assert_eq!(flush & 0xfff, 0x011, "producer flush still cleans L2 and LSC");
+        let mut lsc = Cs::new();
+        lsc.flush_lsc().unwrap();
+        let flush = lsc.words.iter().copied().find(|&w| opcode(w) == cs_opcode::FLUSH_CACHE2).unwrap();
+        assert_eq!(flush & 0xfff, 0x010, "intra-GPU flush cleans LSC to L2 without flushing L2 to DRAM");
+
+        let mut w = Cs::new();
+        w.wait(1 << SB_LS).unwrap();
+        let n1 = w.words.len();
+        w.wait(1 << SB_LS).unwrap();
+        assert_eq!(w.words.len(), n1, "duplicate WAIT on clean scoreboard slot is elided");
+        w.store_multiple(0, 1, 2, 0).unwrap();
+        w.wait(1 << SB_LS).unwrap();
+        assert_eq!(w.words.len(), n1 + 2, "WAIT emitted again after store_multiple dirties SB_LS");
     }
 
     #[test]

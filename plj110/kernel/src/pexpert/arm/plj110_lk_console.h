@@ -45,6 +45,19 @@ static uint64_t plj110_lk_engine_pa[13];
 static volatile uint32_t *plj110_lk_scan_engine;
 static unsigned plj110_lk_scan_engines;
 static uint64_t plj110_lk_scan_pa = PLJ110_LK_FB, plj110_lk_next_pa = PLJ110_LK_FB;
+/* Zero-copy present: the one client-surface PA the framebuffer validated
+ * (contiguous, pitch 5120, BGRA, held) for the next GUI start. Retarget
+ * accepts exactly this PA in addition to the LK slots; any slot target
+ * clears it. Same single-engine + DSI-idle contract as slot retarget. */
+static uint64_t plj110_lk_next_surface_pa;
+static int plj110_lk_next_surface_centered;
+static int plj110_lk_surface_centered;      /* geometry regs currently programmed */
+static volatile uint32_t *plj110_lk_blender1; /* EXDMA3 bound blender, LK chain */
+/* HWCOMPOSE two-layer: EXDMA4/BLENDER2 already live fetching LK banner
+ * (cleared transparent). Layer1 retargets it to a validated CA surface;
+ * any non-hwcompose target restores banner PA/geometry. */
+static volatile uint32_t *plj110_lk_hwcompose_engine, *plj110_lk_hw_blender;
+static uint64_t plj110_lk_hw_banner_pa, plj110_lk_next_hw_pa, plj110_lk_hw_pa;
 
 static int
 plj110_lk_layer(volatile uint32_t *p, uint64_t *address, unsigned *swap)
@@ -80,6 +93,8 @@ plj110_lk_prepare(volatile uint32_t *canonical)
  plj110_lk_scan_pa = plj110_lk_next_pa = PLJ110_LK_FB;
  plj110_lk_canonical = canonical;
  if (!canonical) return 0;
+ plj110_lk_blender1 = PLJ110_LK_MAP_IO(0x329c0000);
+ plj110_lk_hw_blender = PLJ110_LK_MAP_IO(0x329d0000);
  plj110_lk_dsi = PLJ110_LK_MAP_IO(0x3e730000);
  if (!plj110_lk_dsi || (PLJ110_LK_READ(plj110_lk_dsi, 0x34) & 3)) return 0;
  for (unsigned i = 0; i < 4; i++) {
@@ -109,6 +124,12 @@ plj110_lk_prepare(volatile uint32_t *canonical)
   unsigned swap;
   if (!p) return 0;
   plj110_lk_engines[i] = p; plj110_lk_engine_pa[i] = engine[i];
+  if (engine[i] == 0x32970000ULL && (PLJ110_LK_READ(p,0x20)&1) && (PLJ110_LK_READ(p,0x40)&1)) {
+   uint64_t ba = PLJ110_LK_READ(p,0xf40) | ((uint64_t)(PLJ110_LK_READ(p,0xf4c)&15)<<32);
+   if (ba >= PLJ110_LK_FB && ba < PLJ110_LK_FB + PLJ110_LK_RESERVE) {
+    plj110_lk_hwcompose_engine = p; plj110_lk_hw_banner_pa = ba; plj110_lk_hw_pa = ba;
+   }
+  }
   if (!plj110_lk_layer(p, &address, &swap)) continue;
   if (format_seen && first_swap != swap) return 0;
   format_seen = 1; first_swap = swap;
@@ -147,14 +168,66 @@ static void plj110_lk_mirror(void) {
 static int plj110_lk_double_ok(void) {
  return plj110_lk_active && plj110_lk_scan_engine && plj110_lk_scan_engines == 1 && plj110_lk_count == 1;
 }
+/* Centred zero-copy geometry (vendor mtk_disp_ovl_exdma.c semantics):
+ * OFFSET is the destination offset, SRC_SIZE the layer size, ROI stays
+ * panel-sized. EXDMA3 L0 1254x2760 at dst_x=1, bound BLENDER1 mirrors
+ * SRC_SIZE/OFFSET/CLIP at the same offsets (its pitch at 0x208 is
+ * unchanged). Written with the address flip, DSI idle, before start;
+ * slot targets restore 1256x2760 at dst_x=0. Only when the accepted
+ * scan engine really is EXDMA3 (0x32960000, LK chain). */
+static void plj110_lk_surface_geometry(int centered) {
+ if (!plj110_lk_scan_engine || !plj110_lk_blender1) return;
+ unsigned i;
+ for (i = 0; i < 13; i++) if (plj110_lk_engines[i] == plj110_lk_scan_engine) break;
+ if (i == 13 || plj110_lk_engine_pa[i] != 0x32960000ULL) return;
+ if (centered == plj110_lk_surface_centered) return;
+ uint32_t size = centered ? (2760u << 16) | 1254u : (2760u << 16) | 1256u;
+ uint32_t offset = centered ? 1u : 0u;
+ PLJ110_LK_WRITE(plj110_lk_scan_engine, 0x48, size);
+ PLJ110_LK_WRITE(plj110_lk_scan_engine, 0x44, offset);
+ PLJ110_LK_WRITE(plj110_lk_scan_engine, 0x4c, 0);
+ PLJ110_LK_WRITE(plj110_lk_blender1, 0x48, size);
+ PLJ110_LK_WRITE(plj110_lk_blender1, 0x44, offset);
+ PLJ110_LK_WRITE(plj110_lk_blender1, 0x4c, 0);
+ PLJ110_LK_FENCE();
+ plj110_lk_surface_centered = centered;
+}
 static void plj110_lk_retarget(uint64_t pa) {
- if (pa != PLJ110_LK_FB && pa != PLJ110_LK_SLOT2 && pa != PLJ110_LK_SLOT3) pa = PLJ110_LK_FB;
- if (pa == plj110_lk_scan_pa || !plj110_lk_scan_engine) return;
+ int surface = pa != 0 && pa == plj110_lk_next_surface_pa;
+ if (!surface && pa != PLJ110_LK_FB && pa != PLJ110_LK_SLOT2 && pa != PLJ110_LK_SLOT3) pa = PLJ110_LK_FB;
+ if (!plj110_lk_scan_engine) { if (surface) plj110_lk_next_surface_pa = 0; return; }
  if (pa != PLJ110_LK_FB && !plj110_lk_double_ok()) return;
+ if (plj110_lk_hwcompose_engine && plj110_lk_hw_blender && plj110_lk_hw_banner_pa) {
+  uint64_t opa = (surface && plj110_lk_next_hw_pa) ? plj110_lk_next_hw_pa : plj110_lk_hw_banner_pa;
+  int hw = opa != plj110_lk_hw_banner_pa;
+  uint32_t osize = hw ? (2760u<<16)|1254u : (2760u<<16)|1256u;
+  uint32_t ooff = hw ? 1u : 0u;
+  uint32_t opitch = hw ? 5120u : 5024u;
+  if (opa != plj110_lk_hw_pa || hw) {
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0x48,osize);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0x44,ooff);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0x4c,0);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0x2f4,(PLJ110_LK_READ(plj110_lk_hwcompose_engine,0x2f4)&~0x1000ffffu)|opitch);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0x300,0x1ffu);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0xf40,(uint32_t)opa);
+   PLJ110_LK_WRITE(plj110_lk_hwcompose_engine,0xf4c,(PLJ110_LK_READ(plj110_lk_hwcompose_engine,0xf4c)&~15u)|(uint32_t)((opa>>32)&15u));
+   PLJ110_LK_WRITE(plj110_lk_hw_blender,0x48,osize);
+   PLJ110_LK_WRITE(plj110_lk_hw_blender,0x44,ooff);
+   PLJ110_LK_WRITE(plj110_lk_hw_blender,0x4c,0);
+   PLJ110_LK_WRITE(plj110_lk_hw_blender,0x208,(PLJ110_LK_READ(plj110_lk_hw_blender,0x208)&~0x0100ffffu)|opitch);
+   PLJ110_LK_WRITE(plj110_lk_hw_blender,0x200,0x10ffu);
+   PLJ110_LK_FENCE();
+   plj110_lk_hw_pa = opa;
+  }
+ }
+ plj110_lk_next_hw_pa = 0;
+ plj110_lk_surface_geometry(surface && plj110_lk_next_surface_centered);
+ if (pa == plj110_lk_scan_pa) { if (surface) plj110_lk_next_surface_pa = 0; return; }
  PLJ110_LK_WRITE(plj110_lk_scan_engine, 0xf40, (uint32_t)pa);
  PLJ110_LK_WRITE(plj110_lk_scan_engine, 0xf4c, (PLJ110_LK_READ(plj110_lk_scan_engine, 0xf4c) & ~15u) | (uint32_t)((pa >> 32) & 15u));
  PLJ110_LK_FENCE();
  plj110_lk_scan_pa = pa;
+ if (surface) plj110_lk_next_surface_pa = 0;
 }
 static void plj110_lk_start(void) {
  for (unsigned b = 0; b < 4; b++)
@@ -180,6 +253,17 @@ out:
  return result;
 }
 
+#ifndef PLJ110_LK_NOW
+#define PLJ110_LK_NOW() mach_absolute_time()
+#endif
+#ifndef PLJ110_LK_TE_BUDGET
+static uint64_t plj110_lk_te_budget(void) {
+ uint64_t ticks;
+ nanoseconds_to_absolutetime(480000ULL, &ticks);
+ return ticks;
+}
+#define PLJ110_LK_TE_BUDGET() plj110_lk_te_budget()
+#endif
 /* GUI-only two-phase trigger. Stock MT6993 mtk_drm_crtc.c clears EVENT_TE
  * then waits for a new TE before enabling mutex/DSI. DSI_INTSTA bit2 is
  * TE_RDY; mtk_dsi.c IRQ handler acknowledges W0C status with ~status.
@@ -190,17 +274,29 @@ static int plj110_lk_gui_step(void) {
  if (!plj110_lk_active) return -1;
  if (__atomic_exchange_n(&plj110_lk_submit_lock, 1u, __ATOMIC_ACQUIRE)) return 0;
  int result=0;
+ static uint64_t last_clear;
+ uint64_t before_read=PLJ110_LK_NOW();
  uint32_t status=PLJ110_LK_READ(plj110_lk_dsi,0x0c);
  if(status==0xffffffffu){result=-1;goto out;}
  if(status&0x80000000u)goto out;
  if(!plj110_lk_gui_armed) {
   plj110_lk_mirror();
+  last_clear=PLJ110_LK_NOW();
   PLJ110_LK_WRITE(plj110_lk_dsi,0x0c,~(1u<<2));
   PLJ110_LK_FENCE();
   plj110_lk_gui_armed=1;
   goto out;
  }
- if(!(status&(1u<<2)))goto out;
+ /* TE_RDY is sticky. Bound its age from the last actual clear sample,
+  * including missed lock/busy polls. r2194: 8298 us period - 7813 us push.
+  * Keep the same frame armed and the original workloop timeout on a miss. */
+ if(!(status&(1u<<2))){last_clear=before_read;goto out;}
+ if(PLJ110_LK_NOW()-last_clear > PLJ110_LK_TE_BUDGET()) {
+  last_clear=before_read;
+  PLJ110_LK_WRITE(plj110_lk_dsi,0x0c,~(1u<<2));
+  PLJ110_LK_FENCE();
+  goto out;
+ }
  plj110_lk_retarget(plj110_lk_next_pa);
  plj110_lk_start();
  plj110_lk_gui_armed=0;
@@ -321,9 +417,6 @@ out:
  * DCS sequence (FF 5A A5 00 long, then short 60 xx and 7D xx), sent LP like
  * the verified brightness path, between frames, CMDQ/CON/RX restored after.
  */
-#ifndef PLJ110_LK_NOW
-#define PLJ110_LK_NOW() mach_absolute_time()
-#endif
 static int plj110_lk_send_raw(uint32_t header, const uint8_t *payload, unsigned len) {
  unsigned words = (len + 3) / 4;
  PLJ110_LK_WRITE(plj110_lk_dsi, 0x400, 0);

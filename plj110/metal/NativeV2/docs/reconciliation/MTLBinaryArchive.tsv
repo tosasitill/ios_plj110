@@ -9,7 +9,7 @@ serializeToURL:error:	nativemetal	real	P3	yes	unverified	real archive (NativeMet
 dealloc	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 fail:code:what:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 addTileRenderPipelineFunctionsWithDescriptor:error:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
-addMeshRenderPipelineFunctionsWithDescriptor:error:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
+addMeshRenderPipelineFunctionsWithDescriptor:error:	plj110-only	honest-no	P3	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 addLibraryWithDescriptor:error:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 resolveInstanceMethod:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)
 methodSignatureForSelector:	plj110-only	real	P3	yes	unverified	real archive (NativeMetal is all stubs; not copied)

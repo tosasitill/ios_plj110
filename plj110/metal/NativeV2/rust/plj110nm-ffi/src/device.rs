@@ -1132,7 +1132,7 @@ impl Device {
         }
         // r65: a requested full dump (plj110nm_debug_dump_next), for the icon RGBA16F IOSurface submissions.
         if drew && DEBUG_DUMP_NEXT.load(Relaxed) > 0
-            && DEBUG_DUMP_NEXT.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+            && DEBUG_DUMP_NEXT.try_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
             let keep = std::mem::take(&mut *self.dump.lock().unwrap());
             let was = g.dumped;
             g.dumped = false;

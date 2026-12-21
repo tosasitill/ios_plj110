@@ -53,7 +53,28 @@ static NSString *plj110nmv2_cstr(const char *s, size_t cap) {
     return [[NSString alloc] initWithBytes:s length:strnlen(s, cap) encoding:NSUTF8StringEncoding] ?: @"";
 }
 
-@interface PLJ110NMV2StructType : MTLStructType { @public PLJ110NMV2ReflGraph *_g; uint32_t _idx; NSArray *_list; } @end
+@interface PLJ110NMV2StructType : MTLStructType { @public PLJ110NMV2ReflGraph *_g; uint32_t _idx; NSArray *_list; BOOL _isIndirectArgumentBuffer; } @end
+static BOOL plj110nmv2_struct_has_indirect_resource(MTLStructType *st, uint32_t depth) {
+    if (!st || depth >= 16u) return NO;
+    for (MTLStructMember *m in st.members) {
+        switch ((NSUInteger)m.dataType) {
+        case MTLDataTypePointer: case MTLDataTypeTexture: case MTLDataTypeSampler:
+        case 78: case 79: case 80: case 115: case 116: case 117: case 118: case 132:
+            return YES;   // pipeline / ICB / function-table / AS / depth-stencil handles
+        case MTLDataTypeStruct:
+            if (plj110nmv2_struct_has_indirect_resource(m.structType, depth + 1u)) return YES;
+            break;
+        case MTLDataTypeArray: {
+            MTLArrayType *at = m.arrayType;
+            if (at && at.elementType == MTLDataTypeStruct &&
+                plj110nmv2_struct_has_indirect_resource(at.elementStructType, depth + 1u)) return YES;
+            break;
+        }
+        default: break;
+        }
+    }
+    return NO;
+}
 @interface PLJ110NMV2ArrayType : MTLArrayType { @public PLJ110NMV2ReflGraph *_g; uint32_t _idx; } @end
 @interface PLJ110NMV2PointerType : MTLPointerType { @public PLJ110NMV2ReflGraph *_g; uint32_t _idx; } @end
 @interface PLJ110NMV2TextureReferenceType : MTLTextureReferenceType { @public PLJ110NMV2ReflGraph *_g; uint32_t _idx; } @end
@@ -135,6 +156,10 @@ static NSString *plj110nmv2_cstr(const char *s, size_t cap) {
     for (MTLStructMember *m in self.members) if ([m.name isEqualToString:name]) return m;
     return nil;
 }
+- (BOOL)isIndirectArgumentBuffer {
+    return _isIndirectArgumentBuffer || plj110nmv2_struct_has_indirect_resource(self, 0u);
+}
+- (void)setIsIndirectArgumentBuffer:(BOOL)flag { _isIndirectArgumentBuffer = flag; }
 @end
 
 @implementation PLJ110NMV2ReflGraph
@@ -221,14 +246,14 @@ extern "C" NSArray *plj110nmv2_function_arguments(PLJ110NMV2Function *fn, NSErro
     return args;
 }
 
-@interface PLJ110NMV2RenderPipelineReflection : MTLRenderPipelineReflection { @public NSArray *_vertex, *_fragment; } @end
+@interface PLJ110NMV2RenderPipelineReflection : MTLRenderPipelineReflection { @public NSArray *_vertex, *_fragment, *_tile; } @end
 @implementation PLJ110NMV2RenderPipelineReflection
 - (NSArray *)vertexArguments { return _vertex; }
 - (NSArray *)fragmentArguments { return _fragment; }
-- (NSArray *)tileArguments { return @[]; }
+- (NSArray *)tileArguments { return _tile ?: @[]; }
 - (NSArray *)vertexBindings { return _vertex; }
 - (NSArray *)fragmentBindings { return _fragment; }
-- (NSArray *)tileBindings { return @[]; }
+- (NSArray *)tileBindings { return _tile ?: @[]; }
 - (NSArray *)objectBindings { return @[]; }
 - (NSArray *)meshBindings { return @[]; }
 @end
@@ -244,13 +269,33 @@ static bool plj110nmv2_wants_reflection(MTLPipelineOption o) { return o & (MTLPi
 // ---------------------------------------------------------------------------------------------
 // Pipeline state objects.
 
+static PLJ110NMV2RenderPipelineState *plj110nmv2_new_render_pipeline(id device, MTLRenderPipelineDescriptor *d,
+                                                                     MTLPipelineOption options,
+                                                                     MTLRenderPipelineReflection **reflection,
+                                                                     NSError **error);
+static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device, MTLComputePipelineDescriptor *d,
+                                                                       MTLPipelineOption options,
+                                                                       MTLComputePipelineReflection **reflection,
+                                                                       NSError **error);
+
+// Binary functions are inlined into the dispatch chain like any linked visible
+// function, so adding more after creation is a recompile with a wider universe.
+static MTLLinkedFunctions *plj110nmv2_linked_adding(MTLLinkedFunctions *lf, NSArray<id<MTLFunction>> *extra) {
+    MTLLinkedFunctions *out = lf ? [lf copy] : [MTLLinkedFunctions linkedFunctions];
+    NSMutableArray *bin = [NSMutableArray arrayWithArray:out.binaryFunctions ?: @[]];
+    for (id f in extra)
+        if (![bin containsObject:f]) [bin addObject:f];
+    out.binaryFunctions = bin;
+    return out;
+}
+
 @implementation PLJ110NMV2RenderPipelineState
 - (void)dealloc {
     PLJ110NMV2State *st = plj110nmv2_state(_device);
     if (st && st->_dev && _pipeline) plj110nm_pipeline_destroy(st->_dev, _pipeline);
 }
-- (NSUInteger)maxTotalThreadsPerThreadgroup { return 0; }   // tile shading is not supported
-- (BOOL)threadgroupSizeMatchesTileSize { return NO; }
+- (NSUInteger)maxTotalThreadsPerThreadgroup { return _isTile ? _tileMaxThreads : 0; }
+- (BOOL)threadgroupSizeMatchesTileSize { return _isTile && _tileThreadgroupMatches; }
 - (NSUInteger)imageblockSampleLength { return _imageblockSampleLength; }
 - (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return _imageblockSampleLength * d.width * d.height * d.depth * (_sampleCount ?: 1); }
 - (BOOL)supportIndirectCommandBuffers { return _supportICB; }
@@ -260,12 +305,27 @@ static bool plj110nmv2_wants_reflection(MTLPipelineOption o) { return o & (MTLPi
 - (NSUInteger)meshThreadExecutionWidth { return 0; }
 - (NSUInteger)maxTotalThreadgroupsPerMeshGrid { return 0; }
 - (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _pipeline; return r; }
-- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f stage:(MTLRenderStages)s { return nil; }   // function pointers: NO
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d stage:(MTLRenderStages)s { return nil; }
-- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d stage:(MTLRenderStages)s { return nil; }
-- (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)d error:(NSError **)error {
-    if (error) *error = plj110nmv2_pso_error(@"binary functions need function pointers in render (not supported)");
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f stage:(MTLRenderStages)s {
+    (void)s; // tile handles are the same function-id handles as compute
+    return plj110nmv2_function_handle(_device, f, 0);
+}
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d stage:(MTLRenderStages)s {
+    (void)s;
+    return plj110nmv2_visible_function_table(_device, d);
+}
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d stage:(MTLRenderStages)s {
+    plj110nmv2_ox_refuse("intersection function tables are not supported (no ray tracing)");
     return nil;
+}
+- (id<MTLRenderPipelineState>)newRenderPipelineStateWithAdditionalBinaryFunctions:(MTLRenderPipelineFunctionsDescriptor *)d error:(NSError **)error {
+    if (!_descriptor) {
+        if (error) *error = plj110nmv2_pso_error(@"pipeline state has no retained descriptor for additional binary functions");
+        return nil;
+    }
+    MTLRenderPipelineDescriptor *copy = [_descriptor copy];
+    copy.vertexLinkedFunctions = plj110nmv2_linked_adding(copy.vertexLinkedFunctions, d.vertexAdditionalBinaryFunctions);
+    copy.fragmentLinkedFunctions = plj110nmv2_linked_adding(copy.fragmentLinkedFunctions, d.fragmentAdditionalBinaryFunctions);
+    return plj110nmv2_new_render_pipeline(_device, copy, MTLPipelineOptionNone, NULL, error);
 }
 @end
 
@@ -277,16 +337,31 @@ static bool plj110nmv2_wants_reflection(MTLPipelineOption o) { return o & (MTLPi
 - (NSUInteger)maxTotalThreadsPerThreadgroup { return _maxThreads; }
 - (NSUInteger)threadExecutionWidth { return _executionWidth; }
 - (NSUInteger)staticThreadgroupMemoryLength { return _staticThreadgroupMemory; }
-- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d { return 0; }   // imageblocks are not supported
+- (NSUInteger)imageblockMemoryLengthForDimensions:(MTLSize)d {
+    // Deferred imageblock pipeline: stride is known only after a variant compiles.
+    return _imageblockStride * d.width * d.height * d.depth;
+}
 - (BOOL)supportIndirectCommandBuffers { return _supportICB; }
 - (MTLResourceID)gpuResourceID { MTLResourceID r; r._impl = _pipeline; return r; }
-- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f { return nil; }   // function pointers: NO
+- (id<MTLFunctionHandle>)functionHandleWithFunction:(id<MTLFunction>)f {
+    return plj110nmv2_function_handle(_device, f, 0);
+}
 - (id<MTLComputePipelineState>)newComputePipelineStateWithAdditionalBinaryFunctions:(NSArray<id<MTLFunction>> *)f error:(NSError **)error {
-    if (error) *error = plj110nmv2_pso_error(@"binary functions need function pointers (not supported)");
+    if (!_descriptor) {
+        if (error) *error = plj110nmv2_pso_error(@"pipeline state has no retained descriptor for additional binary functions");
+        return nil;
+    }
+    MTLComputePipelineDescriptor *copy = [_descriptor copy];
+    copy.linkedFunctions = plj110nmv2_linked_adding(copy.linkedFunctions, f);
+    return plj110nmv2_new_compute_pipeline(_device, copy, MTLPipelineOptionNone, NULL, error);
+}
+- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d {
+    return plj110nmv2_visible_function_table(_device, d);
+}
+- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d {
+    plj110nmv2_ox_refuse("intersection function tables are not supported (no ray tracing)");
     return nil;
 }
-- (id<MTLVisibleFunctionTable>)newVisibleFunctionTableWithDescriptor:(MTLVisibleFunctionTableDescriptor *)d { return nil; }
-- (id<MTLIntersectionFunctionTable>)newIntersectionFunctionTableWithDescriptor:(MTLIntersectionFunctionTableDescriptor *)d { return nil; }
 @end
 
 // ---------------------------------------------------------------------------------------------
@@ -324,10 +399,18 @@ static bool plj110nmv2_vertex_descriptor(MTLVertexDescriptor *vd, PLJ110NmVertex
 }
 
 static bool plj110nmv2_linked(MTLLinkedFunctions *lf, NSMutableArray *out, NSString **why) {
+    (void)why;
     if (!lf) return true;
-    if (lf.binaryFunctions.count || lf.groups.count) { *why = @"binary linked functions need function pointers (not supported)"; return false; }
-    for (id f in lf.functions) [out addObject:f];
-    for (id f in lf.privateFunctions) [out addObject:f];
+    // Every declared visible function joins the dispatch universe: direct linked,
+    // private, binary (inlined like the rest) and callsite groups (flattened; the
+    // runtime id match makes a superset universe exact, never approximate).
+    NSMutableArray *all = [NSMutableArray array];
+    [all addObjectsFromArray:lf.functions ?: @[]];
+    [all addObjectsFromArray:lf.privateFunctions ?: @[]];
+    [all addObjectsFromArray:lf.binaryFunctions ?: @[]];
+    for (NSString *key in lf.groups) [all addObjectsFromArray:lf.groups[key] ?: @[]];
+    for (id f in all)
+        if (![out containsObject:f]) [out addObject:f];
     return true;
 }
 
@@ -389,6 +472,7 @@ static bool plj110nmv2_render_stages(id device, MTLRenderPipelineDescriptor *d, 
     vr.vertex_descriptor = d.vertexDescriptor ? &vd : NULL;
     vr.sample_count = samples;
     vr.linked = vlinked;
+    vr.preloaded = d.vertexPreloadedLibraries;
     vr.archives = d.binaryArchives;
     vr.fail_on_archive_miss = (options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0;
     vr.store_archive = storeArchive;
@@ -406,6 +490,7 @@ static bool plj110nmv2_render_stages(id device, MTLRenderPipelineDescriptor *d, 
         fr.vs_varying_layout = vs->_result.varying_layout;
         fr.vs_varying_layout_size = vs->_result.varying_layout_size;
         fr.linked = flinked;
+        fr.preloaded = d.fragmentPreloadedLibraries;
         fr.archives = d.binaryArchives;
         fr.fail_on_archive_miss = vr.fail_on_archive_miss;
         fr.store_archive = storeArchive;
@@ -450,6 +535,7 @@ static PLJ110NMV2RenderPipelineState *plj110nmv2_new_render_pipeline(id device, 
     p->_device = device;
     p->_vs = vs;
     p->_fs = fs;
+    p->_descriptor = [d copy];
     p->_supportICB = d.supportIndirectCommandBuffers;
     p->_depthFormat = pd.depth_format;
     p->_stencilFormat = pd.stencil_format;
@@ -474,7 +560,7 @@ static bool plj110nmv2_stage_input_empty(MTLStageInputOutputDescriptor *s) {
     return true;
 }
 
-static PLJ110NMV2Shader *plj110nmv2_compute_stage(id device, MTLComputePipelineDescriptor *d, MTLPipelineOption options, id storeArchive, NSError **error) {
+static PLJ110NMV2Shader *plj110nmv2_compute_stage(id device, MTLComputePipelineDescriptor *d, MTLPipelineOption options, id storeArchive, NSError **error, uint32_t ib_w = 0, uint32_t ib_h = 0, uint32_t tg_x = 0, uint32_t tg_y = 0) {
     id<MTLFunction> f = d.computeFunction;
     if (![(id)f isKindOfClass:[PLJ110NMV2Function class]] || f.functionType != MTLFunctionTypeKernel) {
         if (error) *error = plj110nmv2_pso_error(@"compute pipeline needs a kernel function of this device");
@@ -486,13 +572,47 @@ static PLJ110NMV2Shader *plj110nmv2_compute_stage(id device, MTLComputePipelineD
     if (!plj110nmv2_linked(d.linkedFunctions, linked, &why)) { if (error) *error = plj110nmv2_pso_error(why); return nil; }
     PLJ110NMV2StageRequest cr = {};
     cr.function = (PLJ110NMV2Function *)f;
+    cr.local_size[0] = tg_x ?: ib_w; cr.local_size[1] = tg_y ?: ib_h; cr.local_size[2] = ib_w ? 1 : 0;
+    cr.imageblock_width = ib_w; cr.imageblock_height = ib_h;
     cr.linked = linked;
+    cr.preloaded = d.preloadedLibraries;
     cr.archives = d.binaryArchives;
     cr.fail_on_archive_miss = (options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0;
     cr.store_archive = storeArchive;
     PLJ110NMV2Shader *cs = plj110nmv2_compile_stage(device, &cr, error);
     if (!cs) ++g_pso_failed;
     return cs;
+}
+
+extern "C" uint64_t plj110nmv2_imageblock_variant(id device, id pipelineObj, NSUInteger w, NSUInteger h, NSUInteger tx, NSUInteger ty, NSString **why) {
+    PLJ110NMV2ComputePipelineState *p = (PLJ110NMV2ComputePipelineState *)pipelineObj;
+    NSString *key = [NSString stringWithFormat:@"%lux%lu/%lux%lu", (unsigned long)w, (unsigned long)h, (unsigned long)tx, (unsigned long)ty];
+    @synchronized (p) {
+        NSArray *hit = p->_imageblockVariants[key];
+        if (hit) return [hit[0] unsignedLongLongValue];
+        NSError *error = nil;
+        PLJ110NMV2Shader *cs = plj110nmv2_compute_stage(device, p->_imageblockDescriptor,
+                                                        MTLPipelineOptionNone, nil, &error,
+                                                        (uint32_t)w, (uint32_t)h, (uint32_t)tx, (uint32_t)ty);
+        if (!cs) { if (why) *why = error.localizedDescription; return 0; }
+        PLJ110NMV2State *st = plj110nmv2_state(device);
+        PLJ110NmComputePipelineDesc pd; memset(&pd, 0, sizeof pd);
+        pd.shader = cs->_handle;
+        pd.max_threads_per_group = (uint32_t)MIN(kPLJ110MaxThreadsPerGroup, tx * ty);
+        uint64_t handle = 0;
+        int32_t r = plj110nm_compute_pipeline_create(st->_dev, &pd, &handle);
+        if (r != PLJ110NM_OK) { if (why) *why = plj110nmv2_last_error(st); return 0; }
+        if (!p->_imageblockVariants) p->_imageblockVariants = [NSMutableDictionary dictionary];
+        p->_imageblockVariants[key] = @[@(handle), cs];
+        p->_cs = cs;
+        p->_staticThreadgroupMemory = cs->_result.reflection.wls_size;
+        if (cs->_result.reflection.imageblock_stride) p->_imageblockStride = cs->_result.reflection.imageblock_stride;
+        else if (w && h) p->_imageblockStride = cs->_result.reflection.wls_size / (w * h);
+        plj110nmv2_log("PLJ110 NMV2 TILE: imageblock variant compiled %lux%lu wls=%u stride~%lu",
+                       (unsigned long)w, (unsigned long)h, cs->_result.reflection.wls_size,
+                       (unsigned long)p->_imageblockStride);
+        return handle;
+    }
 }
 
 static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device, MTLComputePipelineDescriptor *d, MTLPipelineOption options,
@@ -502,7 +622,30 @@ static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device
     PLJ110NMV2State *st = plj110nmv2_state(device);
     if (!st || !d) { if (error) *error = plj110nmv2_pso_error(@"no device or descriptor"); return nil; }
     PLJ110NMV2Shader *cs = plj110nmv2_compute_stage(device, d, options, nil, error);
-    if (!cs) return nil;
+    if (!cs) {
+        // Tile-kernel [[imageblock]]: dimensions arrive at encode time, so defer
+        // compilation to first dispatch instead of failing creation (the caller
+        // has no fallback; supportsTileShaders/supportsImageBlocks answer NO).
+        NSString *desc = error && *error ? (*error).localizedDescription : @"";
+        if ([desc containsString:@"tile dimensions unknown"]) {
+            PLJ110NMV2ComputePipelineState *p = [PLJ110NMV2ComputePipelineState new];
+            p->_device = device;
+            p->_imageblockDeferred = YES;
+            p->_imageblockDescriptor = [d copy];
+            p->_maxThreads = d.maxTotalThreadsPerThreadgroup
+                ? MIN(kPLJ110MaxThreadsPerGroup, d.maxTotalThreadsPerThreadgroup)
+                : kPLJ110MaxThreadsPerGroup;
+            p->_executionWidth = kPLJ110WarpWidth;
+            p->_supportICB = d.supportIndirectCommandBuffers;
+            p.label = d.label;
+            if (error) *error = nil;
+            plj110nmv2_log("PLJ110 NMV2 TILE: imageblock pipeline deferred function=%s",
+                           ((PLJ110NMV2Function *)d.computeFunction)->_name.UTF8String ?: "?");
+            ++g_pso_compute;
+            return p;
+        }
+        return nil;
+    }
     const PLJ110NmReflection &rf = cs->_result.reflection;
     NSUInteger regs = rf.work_reg_count <= 32 ? 32 : 64;
     NSUInteger maxThreads = MIN(kPLJ110MaxThreadsPerGroup, kPLJ110RegistersPerCore / regs);
@@ -521,6 +664,7 @@ static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device
     }
     p->_device = device;
     p->_cs = cs;
+    p->_descriptor = [d copy];
     p->_maxThreads = maxThreads;
     p->_executionWidth = rf.subgroup_size ? rf.subgroup_size : kPLJ110WarpWidth;
     p->_staticThreadgroupMemory = rf.wls_size;
@@ -533,6 +677,150 @@ static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device
         *reflection = refl;
     }
     ++g_pso_compute;
+    return p;
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Tile pipelines. Compilation defers to first dispatch: tile dimensions, pass
+// extent and threadsPerTile are encode-time values. The variant is a compute
+// pipeline whose prologue/epilogue seed/writeback the colour attachments
+// (compiler imageblock masks); the encoder binds attachments at TEXTURE 120+i.
+
+static PLJ110NMV2Shader *plj110nmv2_tile_stage(id device, MTLTileRenderPipelineDescriptor *d,
+                                               NSUInteger w, NSUInteger h, NSUInteger tx, NSUInteger ty,
+                                               NSUInteger pw, NSUInteger ph, NSUInteger layers,
+                                               MTLPipelineOption options, id storeArchive, NSError **error) {
+    id<MTLFunction> f = d.tileFunction;
+    if (![(id)f isKindOfClass:[PLJ110NMV2Function class]] || f.functionType != MTLFunctionTypeKernel) {
+        if (error) *error = plj110nmv2_pso_error(@"tile pipeline needs a kernel function of this device");
+        return nil;
+    }
+    NSString *why = nil;
+    NSMutableArray *linked = [NSMutableArray array];
+    if (!plj110nmv2_linked(d.linkedFunctions, linked, &why)) {
+        if (error) *error = plj110nmv2_pso_error(why);
+        return nil;
+    }
+    PLJ110NMV2StageRequest tr = {};
+    tr.function = (PLJ110NMV2Function *)f;
+    for (int i = 0; i < 8; ++i) tr.color_formats[i] = (uint32_t)d.colorAttachments[i].pixelFormat;
+    tr.sample_count = (uint32_t)(d.rasterSampleCount ?: 1);
+    tr.local_size[0] = (uint32_t)tx; tr.local_size[1] = (uint32_t)ty; tr.local_size[2] = 1;
+    tr.linked = linked;
+    tr.archives = d.binaryArchives;
+    tr.fail_on_archive_miss = (options & MTLPipelineOptionFailOnBinaryArchiveMiss) != 0;
+    tr.store_archive = storeArchive;
+    // Seed + writeback every declared colour attachment; the compiler fails
+    // precisely if the kernel has no [[color(i)]] field for one of them.
+    uint32_t mask = 0;
+    for (int i = 0; i < 8; ++i) if (tr.color_formats[i]) mask |= 1u << i;
+    tr.imageblock_seed_mask = mask;
+    tr.imageblock_writeback_mask = mask;
+    tr.imageblock_extent[0] = (uint32_t)pw;
+    tr.imageblock_extent[1] = (uint32_t)ph;
+    tr.imageblock_layers = (uint32_t)layers;
+    tr.imageblock_width = (uint32_t)w;
+    tr.imageblock_height = (uint32_t)h;
+    PLJ110NMV2Shader *cs = plj110nmv2_compile_stage(device, &tr, error);
+    if (!cs) ++g_pso_failed;
+    return cs;
+}
+
+extern "C" uint64_t plj110nmv2_tile_variant(id device, id pipelineObj, NSUInteger w, NSUInteger h,
+                                            NSUInteger tx, NSUInteger ty, NSUInteger pw, NSUInteger ph,
+                                            NSUInteger layers, PLJ110NMV2Shader **shaderOut, NSString **why) {
+    PLJ110NMV2RenderPipelineState *p = (PLJ110NMV2RenderPipelineState *)pipelineObj;
+    NSString *key = [NSString stringWithFormat:@"%lux%lu/%lux%lu/%lux%lu/%lu",
+                     (unsigned long)w, (unsigned long)h, (unsigned long)tx, (unsigned long)ty,
+                     (unsigned long)pw, (unsigned long)ph, (unsigned long)layers];
+    @synchronized (p) {
+        NSArray *hit = p->_tileVariants[key];
+        if (hit) {
+            if (shaderOut) *shaderOut = hit[1];
+            return [hit[0] unsignedLongLongValue];
+        }
+        NSError *error = nil;
+        PLJ110NMV2Shader *cs = plj110nmv2_tile_stage(device, p->_tileDescriptor, w, h, tx, ty, pw, ph,
+                                                     layers, MTLPipelineOptionNone, nil, &error);
+        if (!cs) { if (why) *why = error.localizedDescription; return 0; }
+        PLJ110NMV2State *st = plj110nmv2_state(device);
+        PLJ110NmComputePipelineDesc pd; memset(&pd, 0, sizeof pd);
+        pd.shader = cs->_handle;
+        pd.max_threads_per_group = (uint32_t)MIN(kPLJ110MaxThreadsPerGroup, tx * ty);
+        uint64_t handle = 0;
+        int32_t r = plj110nm_compute_pipeline_create(st->_dev, &pd, &handle);
+        if (r != PLJ110NM_OK) { if (why) *why = plj110nmv2_last_error(st); return 0; }
+        if (!p->_tileVariants) p->_tileVariants = [NSMutableDictionary dictionary];
+        p->_tileVariants[key] = @[@(handle), cs];
+        p->_tileStaticThreadgroupMemory = cs->_result.reflection.wls_size;
+        if (cs->_result.reflection.imageblock_stride)
+            p->_imageblockSampleLength = cs->_result.reflection.imageblock_stride;
+        if (shaderOut) *shaderOut = cs;
+        plj110nmv2_log("PLJ110 NMV2 TILE: tile variant compiled tile=%lux%lu threads=%lux%lu pass=%lux%lu layers=%lu wls=%u stride=%u samples=%u color_mask=%x",
+                       (unsigned long)w, (unsigned long)h, (unsigned long)tx, (unsigned long)ty,
+                       (unsigned long)pw, (unsigned long)ph, (unsigned long)layers,
+                       cs->_result.reflection.wls_size, cs->_result.reflection.imageblock_stride,
+                       cs->_result.reflection.imageblock_sample_count,
+                       cs->_result.reflection.imageblock_color_mask);
+        return handle;
+    }
+}
+
+static PLJ110NMV2RenderPipelineState *plj110nmv2_new_tile_pipeline(id device, MTLTileRenderPipelineDescriptor *d,
+                                                                    MTLPipelineOption options,
+                                                                    MTLRenderPipelineReflection **reflection,
+                                                                    NSError **error) {
+    if (reflection) *reflection = nil;
+    if (error) *error = nil;
+    if (!d || !d.tileFunction) {
+        if (error) *error = plj110nmv2_pso_error(@"tile pipeline needs a tile function");
+        return nil;
+    }
+    if (![(id)d.tileFunction isKindOfClass:[PLJ110NMV2Function class]] ||
+        d.tileFunction.functionType != MTLFunctionTypeKernel) {
+        if (error) *error = plj110nmv2_pso_error(@"tile function is foreign or not a kernel function");
+        return nil;
+    }
+    PLJ110NMV2RenderPipelineState *p = [PLJ110NMV2RenderPipelineState new];
+    p->_device = device;
+    p->_isTile = YES;
+    p->_tileDescriptor = [d copy];
+    p->_supportICB = [d respondsToSelector:@selector(supportIndirectCommandBuffers)]
+        ? ((BOOL (*)(id, SEL))objc_msgSend)(d, @selector(supportIndirectCommandBuffers)) : NO;
+    p->_sampleCount = (uint32_t)(d.rasterSampleCount ?: 1);
+    for (int i = 0; i < 8; ++i) p->_colorFormats[i] = (uint32_t)d.colorAttachments[i].pixelFormat;
+    p->_tileThreadgroupMatches = d.threadgroupSizeMatchesTileSize;
+    p->_tileMaxThreads = d.maxTotalThreadsPerThreadgroup
+        ? MIN(kPLJ110MaxThreadsPerGroup, d.maxTotalThreadsPerThreadgroup)
+        : kPLJ110MaxThreadsPerGroup;
+    // imageblockSampleLength estimate until a variant compiles (stride known then).
+    uint32_t bytes = 0;
+    for (int i = 0; i < 8; ++i) {
+        uint32_t f = p->_colorFormats[i];
+        if (!f) continue;
+        bytes += (f == MTLPixelFormatRGBA16Float || f == MTLPixelFormatRGBA16Unorm ||
+                  f == MTLPixelFormatRGBA16Sint || f == MTLPixelFormatRGBA16Uint ||
+                  f == MTLPixelFormatRG32Float || f == MTLPixelFormatRG32Sint ||
+                  f == MTLPixelFormatRG32Uint) ? 8
+               : (f == MTLPixelFormatRGBA32Float || f == MTLPixelFormatRGBA32Sint ||
+                  f == MTLPixelFormatRGBA32Uint) ? 16 : 4;
+    }
+    p->_imageblockSampleLength = bytes;
+    p.label = d.label;
+    if (reflection && plj110nmv2_wants_reflection(options)) {
+        PLJ110NMV2RenderPipelineReflection *refl = [PLJ110NMV2RenderPipelineReflection new];
+        refl->_vertex = @[];
+        refl->_fragment = @[];
+        refl->_tile = plj110nmv2_function_arguments((PLJ110NMV2Function *)d.tileFunction, error);
+        if (!refl->_tile) return nil;
+        *reflection = refl;
+    }
+    plj110nmv2_log("PLJ110 NMV2 TILE: tile pipeline created function=%s samples=%u colors=%u,%u,%u,%u",
+                   ((PLJ110NMV2Function *)d.tileFunction)->_name.UTF8String ?: "?",
+                   p->_sampleCount, p->_colorFormats[0], p->_colorFormats[1],
+                   p->_colorFormats[2], p->_colorFormats[3]);
+    ++g_pso_render;
     return p;
 }
 
@@ -565,7 +853,14 @@ static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device
     return YES;
 }
 - (BOOL)addTileRenderPipelineFunctionsWithDescriptor:(MTLTileRenderPipelineDescriptor *)d error:(NSError **)error {
-    return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:@"tile shading is not supported"];
+    // No tile dimensions at archive time: compile the canonical 16x16 tile /
+    // 16x16 threads / exact-grid variant into the archive. Other dimensions
+    // compile on demand at dispatch (archive miss is not a failure there).
+    if (error) *error = nil;
+    NSError *e = nil;
+    if (!plj110nmv2_tile_stage(_device, d, 16, 16, 16, 16, 0, 0, 1, MTLPipelineOptionNone, self, &e))
+        return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:e.localizedDescription];
+    return YES;
 }
 - (BOOL)addMeshRenderPipelineFunctionsWithDescriptor:(MTLMeshRenderPipelineDescriptor *)d error:(NSError **)error {
     return [self fail:error code:MTLBinaryArchiveErrorCompilationFailure what:@"mesh shaders are not supported"];
@@ -638,13 +933,20 @@ static PLJ110NMV2ComputePipelineState *plj110nmv2_new_compute_pipeline(id device
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {
-    if (reflection) *reflection = nil;
-    if (error) *error = plj110nmv2_pso_error(@"tile shading is not supported");
-    return nil;
+    MTLRenderPipelineReflection *refl = nil;
+    id<MTLRenderPipelineState> p = plj110nmv2_new_tile_pipeline(self, d, o, reflection ? &refl : NULL, error);
+    if (reflection) *reflection = refl;
+    return p;
 }
 - (void)newRenderPipelineStateWithTileDescriptor:(MTLTileRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
                                completionHandler:(MTLNewRenderPipelineStateWithReflectionCompletionHandler)handler {
-    if (handler) handler(nil, nil, plj110nmv2_pso_error(@"tile shading is not supported"));
+    MTLTileRenderPipelineDescriptor *copy = [d copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSError *error = nil;
+        MTLRenderPipelineReflection *refl = nil;
+        id<MTLRenderPipelineState> p = plj110nmv2_new_tile_pipeline(self, copy, o, &refl, &error);
+        if (handler) handler(p, refl, error);
+    });
 }
 - (id<MTLRenderPipelineState>)newRenderPipelineStateWithMeshDescriptor:(MTLMeshRenderPipelineDescriptor *)d options:(MTLPipelineOption)o
                                                             reflection:(MTLAutoreleasedRenderPipelineReflection *)reflection error:(NSError **)error {

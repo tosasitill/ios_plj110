@@ -2,10 +2,11 @@
 """Voice data-plane report wiring (PLJ110 CALL: voice data-plane).
 
 SpeechOn rides CCCI ch5/q0 (ccci_aud) with a host-tested sph_info
-body, but the payload framing is not pinned, so transmission stays
-behind plj110_speech_on=1|2 and the ch4 af20 reply is the
-discriminator; ch4 RX observation (count + packet heads) is default
-on. AD50 is constructed only under a qualified USIP pin and never
+body in the pinned Android wire form (2f20 payload message, A2A2 header),
+default on per connected call, with SpeechOff (2f21 mailbox) at call
+end; plj110_speech_on=0 disables. The ch4 af20/af21 mailbox replies are
+the acceptance test; ch4 RX observation (count + packet heads) is
+default on. AD50 is constructed only under a qualified USIP pin and never
 submitted (no voice IPI transport); Hostless_Speech has no AFE owner
 and the Baseband Voice registry has no PCM provider. The report must
 state each layer per published call transition, default-on. The QMI
@@ -32,8 +33,10 @@ class CallVoiceReport(unittest.TestCase):
         self.assertIn('#include "plj110_voice_bbdev.h"', modem)
         self.assertIn('void plj110_md_call_voice_report(unsigned sim,unsigned id,unsigned ios_state,unsigned direction){', modem)
         self.assertIn('PLJ110 CALL: voice data-plane', modem)
-        self.assertIn('not-sent(plj110_speech_on gate off)', modem)
-        self.assertIn('queued(gated experiment)', modem)
+        self.assertIn('not-sent(plj110_speech_on=0)', modem)
+        self.assertIn('SpeechOn-queued(2f20)', modem)
+        self.assertIn('SpeechOff-queued(2f21)', modem)
+        self.assertIn('plj110_arg("plj110_speech_on",1)', modem)
         self.assertIn('spc_rx=%u', modem)
         self.assertIn('constructed-not-submitted(no voice IPI transport)', modem)
         self.assertIn('hostless=no-owner', modem)

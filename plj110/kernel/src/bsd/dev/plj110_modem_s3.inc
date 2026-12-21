@@ -1220,30 +1220,32 @@ static void plj110md_spc_rx(const uint8_t *pkt,uint32_t len){
  const uint32_t *h=(const uint32_t *)pkt;
  printf("PLJ110 SPC: rx #%u len %u d0=%08x d1=%08x rsv=%08x | %08x %08x %08x %08x%s\n",
   n,len,h[0],h[1],h[3],len>16?h[4]:0,len>20?h[5]:0,len>24?h[6]:0,len>28?h[7]:0,
-  (h[0]==0xaf20u||(len>17&&pkt[16]==0x20&&pkt[17]==0xaf))?" af20-candidate":"");
+  plj110_voice_sph_mailbox_id(h,len)==PLJ110_VOICE_SPH_ON_ACK_ID?" SpeechOn-ACK(af20)":
+  plj110_voice_sph_mailbox_id(h,len)==PLJ110_VOICE_SPH_OFF_ACK_ID?" SpeechOff-ACK(af21)":"");
+ unsigned mb=plj110_voice_sph_mailbox_id(h,len);
+ if(mb)printf("PLJ110 SPC: mailbox %04x param16 %04x param32 %08x\n",mb,h[1]&0xffffu,h[3]);
 }
-/* SpeechOn TX, modem thread only (q0 shared with sysmsg, tx unlocked).
- * Gated experiment: payload framing is not pinned, variant selects the
- * candidate shape; the ch4 af20 reply is the acceptance test. */
+/* SpeechOn/SpeechOff TX, modem thread only (q0 shared with sysmsg, tx
+ * unlocked). Wire form as Android's ccci_aud write after the eccci user-
+ * header rewrite (plj110_voice_sph.h): SpeechOn = 2f20 payload message
+ * carrying the 128-byte sph_info inline; SpeechOff = 2f21 mailbox. The
+ * MD answers on ch4 with the af20/af21 mailbox. */
 static void plj110md_spc_tick(void){
- uint32_t variant=__atomic_load_n(&plj110md_spc_pending,__ATOMIC_ACQUIRE);
- if(!variant)return;
- __atomic_store_n(&plj110md_spc_pending,0,__ATOMIC_RELAXED);
- uint8_t payload[16+PLJ110_VOICE_SPH_SIZE];uint32_t n;
- if(variant==1){
-  uint8_t wrap[PLJ110_VOICE_SPH_WRAP_SIZE];
-  plj110_voice_sph_wrap(wrap,NULL);
-  memcpy(payload,wrap,16);              /* pinned fields, no pointer */
-  plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,payload+16);
-  n=16+PLJ110_VOICE_SPH_SIZE;
- }else{
-  plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,payload);
-  n=PLJ110_VOICE_SPH_SIZE;
+ uint32_t op=__atomic_exchange_n(&plj110md_spc_pending,0,__ATOMIC_ACQ_REL);
+ if(!op)return;
+ if(op==PLJ110MD_SPC_OFF){
+  int rc=plj110md_tx(PLJ110MD_Q_PCM,PLJ110MD_CH_PCM_TX,0xffffffffu,
+   PLJ110_VOICE_SPH_OFF_MSG_ID<<16,0,NULL,0);
+  printf("PLJ110 SPC: SpeechOff TX 2f21 mailbox rc=%d (awaiting ch4 af21)\n",rc);
+  return;
  }
- int rc=plj110md_tx(PLJ110MD_Q_PCM,PLJ110MD_CH_PCM_TX,
-  PLJ110_VOICE_SPH_MSG_ID,16+n,PLJ110_VOICE_SPH_TYPE,payload,n);
- printf("PLJ110 SPC: SpeechOn TX variant %u sim%u id%u len %u rc=%d (awaiting ch4 af20)\n",
-  variant,plj110md_spc_pend_sim+1,plj110md_spc_pend_id,n,rc);
+ uint8_t body[PLJ110_VOICE_SPH_SIZE],payload[PLJ110_VOICE_SPH_CCCI_N];
+ plj110_voice_sph_build(&PLJ110_VOICE_SPH_PLJ110_MO,body);
+ uint32_t n=plj110_voice_sph_ccci_payload(payload,body);
+ int rc=plj110md_tx(PLJ110MD_Q_PCM,PLJ110MD_CH_PCM_TX,0,16+n,
+  plj110_voice_sph_on_reserved(),payload,n);
+ printf("PLJ110 SPC: SpeechOn TX 2f20 type%u sph_info %u B (wire %u) sim%u id%u rc=%d (awaiting ch4 af20)\n",
+  PLJ110_VOICE_SPH_TYPE,PLJ110_VOICE_SPH_SIZE,16+n,plj110md_spc_pend_sim+1,plj110md_spc_pend_id,rc);
 }
 static void plj110md_ready_tick(unsigned ms_since_ready){
  plj110mi_tick();

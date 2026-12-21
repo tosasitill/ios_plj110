@@ -43,6 +43,8 @@ xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined test_entry27_
 "$d/test-layout"
 xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined test_switch27.c -o "$d/test-switch27"
 "$d/test-switch27"
+xcrun clang -O2 -Wall -Wextra -Werror -fsanitize=address,undefined test_burst27.c -o "$d/test-burst27"
+"$d/test-burst27"
 python3 -I build.py --hs-tables --developer-dir "$DEVELOPER_DIR" --out "$d" \
     --vendor-root "${1:-../../.local/vendor/oppo-camera-imgsensor-common}"
 xcrun clang "${flags[@]}" -Wno-deprecated-declarations -fsanitize=address,undefined -I"$d" \

@@ -36,7 +36,12 @@ def main():
     ap.add_argument('--developer-dir', type=Path)
     ap.add_argument('--out', type=Path)
     ap.parse_args()
-    if not all(p.is_file() for _, p, _ in FILES):
+    # Rebuild when suite sources are newer than outputs: missing-only
+    # checks silently embedded a stale compat dylib after source edits.
+    sources = [HERE / 'ios_auth_compat.m', HERE / 'build.py'] +         sorted((HERE / 'anisetted').glob('*'))
+    newest_src = max((p.stat().st_mtime for p in sources if p.is_file()), default=0)
+    stale = not all(p.is_file() for _, p, _ in FILES) or         any(p.stat().st_mtime < newest_src for _, p, _ in FILES)
+    if stale:
         subprocess.run([sys.executable, str(HERE / 'build.py'),
                         str(OUT), 'ios27', '--pagesize', '16384'], check=True)
     files = list(FILES)

@@ -1,0 +1,171 @@
+/* UniXNU #385/#366/#354 + hakios island probe line, PLJ110 adaptation.
+ * 1. commpage crypto: PLJ110.h already defines
+ *    __ARM_V8_CRYPTO_EXTENSIONS__=1, so commpage.c sets
+ *    gARM_FEAT_{PMULL,SHA1,AES,SHA256} + kHasARMv8Crypto unconditionally
+ *    and the #385 ISAR0-probe patch (an #else branch) is a no-op here.
+ *    Probe only: print ISAR0 crypto fields vs the advertised bits once,
+ *    so a future board without crypto cannot silently inherit the claim.
+ * 2. wifip2pd: no deny-exec list exists on PLJ110 (the #354 exemption is
+ *    macOS-only); it execs and respawns ~every 10 s. The container-path
+ *    ESRCH->ENOENT fix is already in (plj110_sbcont=1). Probe: log every
+ *    sandbox op from wifip2pd (bypassing the shared log budgets) and its
+ *    exit status, to name the next fatal check.
+ * 3. locationd: UniXNU #366 injects OS_ACTIVITY_MODE=off to break the
+ *    os_state AB-BA deadlock. Same injection for iOS locationd, default
+ *    on, plj110_locd_activity=0 disables; existing env kept. gpsd sig6
+ *    is a different process and is not claimed fixed by this.
+ * No DEVELOPMENT strip: see #393 (precise user/kernel time must stay).
+ */
+diff --git a/osfmk/arm/commpage/commpage.c b/osfmk/arm/commpage/commpage.c
+--- a/osfmk/arm/commpage/commpage.c
++++ b/osfmk/arm/commpage/commpage.c
+@@ -455,4 +455,19 @@
+ 	gARM_FEAT_AES = 1;
+ 	gARM_FEAT_SHA256 = 1;
+ 	bits |= kHasARMv8Crypto;
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++	{
++		extern int printf(const char *, ...);
++		printf("PLJ110 COMMPAGE: isar0=0x%llx aes=%llu sha1=%llu "
++		    "sha2=%llu advertised AES/PMULL/SHA1/SHA256+kHasARMv8Crypto "
++		    "(board-config unconditional, UniXNU #385 probe is a no-op)\n",
++		    (unsigned long long)isar0,
++		    (unsigned long long)((isar0 & ID_AA64ISAR0_EL1_AES_MASK) >>
++		        ID_AA64ISAR0_EL1_AES_OFFSET),
++		    (unsigned long long)((isar0 & ID_AA64ISAR0_EL1_SHA1_MASK) >>
++		        ID_AA64ISAR0_EL1_SHA1_OFFSET),
++		    (unsigned long long)((isar0 & ID_AA64ISAR0_EL1_SHA2_MASK) >>
++		        ID_AA64ISAR0_EL1_SHA2_OFFSET));
++	}
++#endif
+ #else
+diff --git a/bsd/kern/plj110_amfi.c b/bsd/kern/plj110_amfi.c
+--- a/bsd/kern/plj110_amfi.c
++++ b/bsd/kern/plj110_amfi.c
+@@ -643,6 +643,17 @@
+ plj110_sandbox_syscall(struct proc *p, int call, user_addr_t arg)
+ {
+ 	int ret;
++	/* wifip2pd respawn probe: name every sandbox op it makes (cap 64)
++	 * instead of letting the shared first-seen budgets hide it. */
++	char probe_name[32];
++	proc_name(proc_pid(p), probe_name, sizeof(probe_name));
++	bool probe_wifip2pd = strcmp(probe_name, "wifip2pd") == 0;
++	static int probe_logged;
++	if (probe_wifip2pd && probe_logged < 64) {
++		probe_logged++;
++		printf("PLJ110 WIFIP2PD: sandbox op %d pid=%d\n", call,
++		    proc_pid(p));
++	}
+ 
+ 	if (call >= 0 && call < 64 && !(plj110_sandbox_seen & (1ULL << call))) {
+ 		plj110_sandbox_seen |= 1ULL << call;
+@@ -650,6 +664,12 @@
+ 	plj110_sandbox_container_len = 0;
+ 	if (call == PLJ110_SANDBOX_CONTAINER_PATH) {
+ 		ret = plj110_sandbox_container_query(arg, p, NULL);
++		if (probe_wifip2pd && probe_logged < 64) {
++			probe_logged++;
++			printf("PLJ110 WIFIP2PD: container path ret=%d "
++			    "len=%lu\n", ret,
++			    (unsigned long)plj110_sandbox_container_len);
++		}
+ 		plj110_sandbox_op_log(p, call, ret);
+ 		return ret;
+ 	}
+diff --git a/bsd/kern/kern_exit.c b/bsd/kern/kern_exit.c
+--- a/bsd/kern/kern_exit.c
++++ b/bsd/kern/kern_exit.c
+@@ -1450,6 +1450,20 @@
+ int
+ exit1(proc_t p, int rv, int *retval)
+ {
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++	/* Respawn-loop probe: exit status distinguishes exit(1) fatal
++	 * checks (wifip2pd) from signal deaths (gpsd sig6). Cap 32. */
++	if (strcmp(p->p_comm, "wifip2pd") == 0 ||
++	    strcmp(p->p_comm, "gpsd") == 0 ||
++	    strcmp(p->p_comm, "locationd") == 0) {
++		static int plj110_exit_logged;
++		if (plj110_exit_logged < 32) {
++			plj110_exit_logged++;
++			printf("PLJ110 EXIT: %s pid=%d rv=0x%x\n", p->p_comm,
++			    proc_getpid(p), rv);
++		}
++	}
++#endif
+ 	return exit1_internal(p, rv, retval, FALSE, TRUE, 0);
+ }
+ 
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -5646,8 +5646,56 @@
+ bad:
+ 	return error;
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_PLJ110)
++/* UniXNU #366 (macOS locationd os_state AB-BA deadlock): libsystem_trace
++ * returns early from _os_state_request_for_self when OS_ACTIVITY_MODE
++ * carries the off/disable bits, while os_state_add_handler still returns
++ * valid handles. Inject OS_ACTIVITY_MODE=off into locationd only,
++ * default on; plj110_locd_activity=0 disables, an existing
++ * OS_ACTIVITY_MODE= in envv is kept. Does not claim to fix gpsd sig6. */
++static int
++plj110_locationd_exec_env(struct image_params *imgp, int ptr_size)
++{
++	extern int plj110_arg(const char *name, int def);
++	static const char env[] = "OS_ACTIVITY_MODE=off";
++	const char *exe = imgp->ip_strings + strlen(EXECUTABLE_KEY);
++	const char *s;
++	int error;
++	static int logged;
++
++	if (plj110_arg("plj110_locd_activity", 1) == 0 ||
++	    strcmp(exe, "/usr/libexec/locationd") != 0) {
++		return 0;
++	}
++	s = imgp->ip_endargv;
++	for (int i = 0; i < imgp->ip_envc; i++, s += strlen(s) + 1) {
++		if (strncmp(s, "OS_ACTIVITY_MODE=", 17) == 0) {
++			if (logged < 4) {
++				logged++;
++				printf("PLJ110 LOCD: existing %s kept\n", s);
++			}
++			return 0;
++		}
++	}
++	error = exec_add_user_string(imgp, CAST_USER_ADDR_T(env),
++	    UIO_SYSSPACE, TRUE);
++	if (error != 0) {
++		return error;
++	}
++	if (imgp->ip_argspace < ptr_size) {
++		return E2BIG;
++	}
++	imgp->ip_argspace -= ptr_size;
++	imgp->ip_envc++;
++	if (logged < 4) {
++		logged++;
++		printf("PLJ110 LOCD: OS_ACTIVITY_MODE=off injected\n");
++	}
++	return 0;
++}
++#endif /* ARM64_BOARD_CONFIG_PLJ110 */
+ 
+ /*
+  * exec_extract_strings
+  *
+@@ -5864,7 +5912,10 @@
+ 	error = plj110_bt_vendor27_exec_env(imgp, new_ptr_size);
+ 	if (error) goto bad;
+ 	error = plj110_safari_asset_exec_env(imgp, new_ptr_size);
+ 	if (error) goto bad;
++	/* UniXNU #366: OS_ACTIVITY_MODE=off for locationd (see below). */
++	error = plj110_locationd_exec_env(imgp, new_ptr_size);
++	if (error) goto bad;
+ #endif
+ 	if (imgp->ip_argspace < new_ptr_size) {
+ 		error = E2BIG;
+

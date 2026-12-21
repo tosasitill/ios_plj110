@@ -7472,6 +7472,14 @@ static void
 plj110_sileo_app(proc_t p, user_addr_t scratch, user_addr_t end)
 {
  if (!plj110_apfs_root() || !plj110_arg("plj110_sileo_app", 1)) { printf("PLJ110 SILEO APP: skipped apfs_root=%d root_rw=%d\n", plj110_apfs_root(), plj110_apfs_root_rw); return; }
+#ifdef PLJ110_SILEO_LIBS
+ unsigned libs_created = 0;
+ int libs_error = plj110_bundle_files_at(p, scratch, end,
+     "/private/var/storm/usr/lib", true, &libs_created, plj110_sileo_libs,
+     (unsigned)(sizeof(plj110_sileo_libs) / sizeof(plj110_sileo_libs[0])));
+ printf("PLJ110 SILEO LIBS: created=%u errno=%d\n", libs_created, libs_error);
+ if (libs_error) return;
+#endif
  unsigned created = 0;
  int error = plj110_publish_bundle(p, scratch, end, &created,
      "/Applications/Sileo.app",
@@ -7480,12 +7488,39 @@ plj110_sileo_app(proc_t p, user_addr_t scratch, user_addr_t end)
      (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])));
  printf("PLJ110 SILEO APP: /Applications/Sileo.app files=%u created=%u errno=%d\n",
      (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])), created, error);
- if (!error || error == EEXIST) plj110_ls_invalidate(p, scratch, end,
-     "/private/var/mobile/Library/Caches/.plj110-sileo-ls-v1");
+ if (error) return;
+ plj110_ls_invalidate(p, scratch, end,
+     "/private/var/mobile/Library/Caches/.plj110-sileo-ls-" PLJ110_SILEO_APP_ID);
  unsigned rx_created = 0;
  int rx_error = plj110_bundle_files_at(p, scratch, end,
      "/private/var/storm/usr/bin", true, &rx_created, plj110_rootexec_files,
      (unsigned)(sizeof(plj110_rootexec_files) / sizeof(plj110_rootexec_files[0])));
+ /* The generic publisher deliberately refuses replacements. Only migrate
+  * the known previous, root-owned r2193 helper. Leave other conflicts alone. */
+ if (rx_error == EEXIST) {
+  static const uint8_t previous[32] = {
+   0xf5,0xe7,0x95,0xe4,0x33,0x8e,0xe1,0x5c,
+   0x46,0x5f,0xac,0x46,0xcc,0x81,0x54,0x82,
+   0x35,0x45,0x45,0xf0,0x1f,0x6d,0xe1,0x91,
+   0x97,0x0a,0xe7,0x46,0x6d,0x72,0xfc,0x79
+  };
+  const char target[] = "/private/var/storm/usr/bin/plj110-rootexec";
+  const char temp[] = "/private/var/storm/usr/bin/.rx-" PLJ110_SILEO_APP_ID;
+  struct plj110_installer_file next = plj110_rootexec_files[0];
+  next.name = ".rx-" PLJ110_SILEO_APP_ID;
+  rx_error = plj110_bbfw_equal_mode(target, previous, 51216, 04755);
+  if (!rx_error) rx_error = plj110_bundle_files_at(p, scratch, end,
+      "/private/var/storm/usr/bin", true, &rx_created, &next, 1);
+  if (!rx_error && (scratch > end || sizeof(temp)+sizeof(target) > end-scratch)) rx_error = E2BIG;
+  if (!rx_error) rx_error = copyout(temp, scratch, sizeof(temp));
+  if (!rx_error) rx_error = copyout(target, scratch+sizeof(temp), sizeof(target));
+  if (!rx_error) {
+   int32_t rv = 0;
+   struct rename_args mv = { .from = scratch, .to = scratch+sizeof(temp) };
+   rx_error = rename(p, &mv, &rv);
+  }
+  if (!rx_error) rx_error = plj110_bbfw_equal_mode(target, next.sha, next.raw_bytes, next.mode);
+ }
  printf("PLJ110 ROOTEXEC: /private/var/storm/usr/bin/plj110-rootexec created=%u errno=%d\n",
      rx_created, rx_error);
 }
@@ -8860,22 +8895,31 @@ plj110_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 	 * stay registered, so AirFair/lockdownd callers wait forever (Settings >
 	 * Storage watchdog). Disabled by default; plj110_fairplay=1 keeps it. */
 	static const char fairplay[] = "com.apple.fairplayd.H2";
+	/* gpsd drives the Apple GNSS ASIC over SPI: CommSpi::createIoPlugin
+	 * asserts (GnssHalCommSpi.cpp:128, "#spi,fail,IOServiceGetMatchingService")
+	 * when no IOKit service named "gnss" exists, and launchd KeepAlive
+	 * respawns it into a sig6 crash loop (r2194: 13 in ~136 s). PLJ110 has
+	 * no such ASIC; its receiver is the MT6993 CONNSYS part behind
+	 * locationd QMI PDS, which does not involve gpsd. Disable by default;
+	 * plj110_gpsd=1 keeps it for when a real "gnss" service exists. */
+	static const char gpsd[] = "com.apple.gpsd";
 	static char base[4096], body[10240], list[512], jobs[512];
 	char label[128], tag[160];
 	extern boolean_t plj110_ufs_root_writable(void);
-	int lite_flag, fp_flag, error = 0, added = 0, kept = 0, have_target = 0;
+	int lite_flag, fp_flag, gpsd_flag, error = 0, added = 0, kept = 0, have_target = 0;
 	size_t base_len = 0, bn, kn = 0, keyoff;
 	int32_t rv = 0;
 	user_addr_t t, b, tp, mk, d, data;
 
 	lite_flag = plj110_arg("plj110_lite", 0) == 1;
 	fp_flag = plj110_arg("plj110_fairplay", 0) != 1;
+	gpsd_flag = plj110_arg("plj110_gpsd", 0) != 1;
 	jobs[0] = '\0';
 	if (PE_parse_boot_argn("plj110_disable_jobs", jobs, sizeof(jobs)) == FALSE) {
 		jobs[0] = '\0';
 	}
 	jobs[sizeof(jobs) - 1] = '\0';
-	if (jobs[0] == 0 && !lite_flag && !fp_flag) {
+	if (jobs[0] == 0 && !lite_flag && !fp_flag && !gpsd_flag) {
 		return 0;
 	}
 	if (!plj110_ufs_root_writable()) {
@@ -8901,9 +8945,10 @@ plj110_seed_disabled_domain(proc_t p, user_addr_t scratch, user_addr_t end,
 		return error;
 	}
 	list[0] = '\0';
-	for (int s = 0; s < 3; s++) {
+	for (int s = 0; s < 4; s++) {
 		const char *c = s == 0 ? (lite_flag ? lite : NULL) :
-		    s == 1 ? (fp_flag ? fairplay : NULL) : jobs;
+		    s == 1 ? (fp_flag ? fairplay : NULL) :
+		    s == 2 ? (gpsd_flag ? gpsd : NULL) : jobs;
 
 		if (c == NULL) {
 			continue;

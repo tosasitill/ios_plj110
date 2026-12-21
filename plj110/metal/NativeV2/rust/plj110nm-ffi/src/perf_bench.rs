@@ -216,6 +216,7 @@ struct StreamMetrics {
     frag_words: usize,
     compute_words: usize,
     flush_ops: usize,
+    l2_flush_ops: usize,
     wait_ops: usize,
     run_idvs: usize,
     bbox_pixels: u64,
@@ -238,6 +239,9 @@ fn analyze_streams(streams: &[Vec<u64>], indices: &[u32]) -> StreamMetrics {
             let op = (w >> 56) as u32;
             if op == cs_opcode::FLUSH_CACHE2 {
                 m.flush_ops += 1;
+                if (w & 0xf) != 0 {
+                    m.l2_flush_ops += 1;
+                }
             } else if op == cs_opcode::WAIT {
                 m.wait_ops += 1;
             } else if op == cs_opcode::RUN_IDVS2 {
@@ -333,7 +337,7 @@ where
     let stutter_2x = samples_us.iter().filter(|&&x| x > p50 * 2.0).count();
     let total_words = metrics.vt_words + metrics.frag_words + metrics.compute_words;
     println!(
-        "[BENCH] {:24} | cpu_us mean={:7.1} p50={:7.1} p95={:7.1} p99={:7.1} max={:7.1} stutter2x={:2} | csf_w={:5} (vt={:5} fg={:3} cp={:3}) | idvs={:3} frag={:2} flush={:2} wait={:2} | bbox_tiles={:6} ({:8} px)",
+        "[BENCH] {:24} | cpu_us mean={:7.1} p50={:7.1} p95={:7.1} p99={:7.1} max={:7.1} stutter2x={:2} | csf_w={:5} (vt={:5} fg={:3} cp={:3}) | idvs={:3} frag={:2} flush={:2}(l2={:2}) wait={:2} | bbox_tiles={:6} ({:8} px)",
         name,
         mean,
         p50,
@@ -348,6 +352,7 @@ where
         metrics.run_idvs,
         metrics.fragment_bounds.len(),
         metrics.flush_ops,
+        metrics.l2_flush_ops,
         metrics.wait_ops,
         metrics.bbox_tiles,
         metrics.bbox_pixels
@@ -891,7 +896,7 @@ fn empty_recorded_reload_keeps_submission_and_never_swallows_present_or_signal()
     let (f1, idle) = submit(&r, hints);
     assert!(f1 > 0 && idle.frag_words > 0 && idle.compute_words > 0);
     assert_eq!((idle.run_idvs, idle.fragment_bounds.len(), idle.bbox_pixels), (0, 0, 0));
-    assert_eq!((idle.flush_ops, idle.wait_ops), (2, 2));
+    assert_eq!((idle.flush_ops, idle.wait_ops), (0, 0));
     let (f2, present) = submit(&r, hints | plj110nm_batch_flags::HAS_PRESENT);
     assert!(f2 > f1);
     assert_eq!(present.fragment_bounds, [[0, 0, 1253, 2759]]);

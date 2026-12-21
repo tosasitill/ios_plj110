@@ -55,6 +55,7 @@ setIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverif
 setIntersectionFunctionTables:withBufferRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setAccelerationStructure:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 ready	plj110-only	real	P4	yes	unverified	
+ensureImageblockVariant:	plj110-only	real	P4	yes	unverified	
 checkGroup:	plj110-only	real	P4	yes	unverified	
 executeCommandsInBuffer:withRange:	plj110-only	real	P4	yes	unverified	
 executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:	plj110-only	real	P4	yes	unverified	
@@ -71,9 +72,13 @@ bindBytes:length:index:stage:	plj110-only	real	P4	yes	unverified
 bindTexture:index:stage:access:	plj110-only	real	P4	yes	unverified	
 bindSampler:index:stage:lodMin:lodMax:	plj110-only	real	P4	yes	unverified	
 barrierBefore:after:	plj110-only	real	P4	yes	unverified	
+restoreBuffersAfterICB:	plj110-only	real	P4	yes	unverified	
 useResourceObject:usage:stages:	plj110-only	real	P4	yes	unverified	
 fence:update:stages:	plj110-only	real	P4	yes	unverified	
-sampleCountersInBuffer:atSampleIndex:withBarrier:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+sampleCounter:index:flags:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+recordCounterEnd:index:flags:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+emitCounterEnds	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+sampleCountersInBuffer:atSampleIndex:withBarrier:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
 resolveInstanceMethod:	plj110-only	real	P4	yes	unverified	
 methodSignatureForSelector:	plj110-only	real	P4	yes	unverified	
 forwardInvocation:	plj110-only	real	P4	yes	unverified	

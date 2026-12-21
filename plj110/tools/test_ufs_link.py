@@ -102,7 +102,10 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(self.lib.link_resets(),0);self.assertEqual(self.events(),[])
 
     def test_current_plj110_fdt_reset_bank_validates_and_modified_flag_is_rejected(self):
-        path=Path('/Users/tosasitill/Downloads/01-Android/内测/plj110内测/final/plj110/logs/fdt.dtb')
+        base = Path.home() / 'Downloads/01-Android/内测'
+        path = base / 'plj110内测/final/plj110/logs/fdt.dtb'
+        if not path.exists():  # original capture predates the PLJ110 rename
+            path = base / 'x9内测/final/x9/logs/fdt.dtb'
         if not path.exists():self.skipTest('requires captured PLJ110 FDT')
         data=path.read_bytes();self.assertEqual(self.lib.plj110u_plj110_reset_route(C.create_string_buffer(data)),1)
         needle=bytes.fromhex('00000148000000000000014c0000000000000000000000000000001c')

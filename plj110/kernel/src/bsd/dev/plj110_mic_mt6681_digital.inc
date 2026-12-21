@@ -219,21 +219,12 @@ int plj110_mic_mt6681_digital_l(struct plj110_mic_mt6681 *c,struct plj110_mic_di
      * MISO0 stays GPIO (Android recording MODE3=0x10, ours was 0x11). */
     DIGITAL_BYTE(MT6681_GPIO_MODE3,0x77,0x10);
     DIGITAL_BYTE(MT6681_GPIO_MODE4,0x70,0x20);
-    /* MISO slot muxes (OPPO mt_ul_gpio_event; values MISO_MUX_UL1_CH1=0,
-     * UL1_CH2=1, UL2_CH1=2, UL2_CH2=3).  With audio_r_miso1_enable=1 the
-     * MISO0 pad stays GPIO, so codec ADDA TX (2ch, MUX_CFG) never leaves the
-     * chip; the MISO1 pad carries ADDA6 TX 4ch (mt6681_mtkaif_tx_enable),
-     * whose slots are MUX_CFG_M ch1/ch2 then MUX_CFG_H ch1/ch2, and the AP
-     * takes UL ch1/ch2 from ADDA6_MTKAIFV4_RX (FOUR_CH=1, EN_SEL=1).
-     * MUX_CFG_M resets to 0x5a = UL2_CH1/UL2_CH2, i.e. ADDA6 UL SRC + PGA3/4,
-     * which we leave off: log 298 showed MUX=00/5a/80, MISO1 high 4/64,
-     * AP UL raw constant and PCM rms 1 while ULMON moved.  Android only got
-     * data there because it records 4 mics (348c/348e on, ADDA6 UL on).
-     * Route our ADC_L (UL1_CH1) into both AP-visible slots instead.  EN_SEL
-     * bits [7:6] are left as they are (00/01/10, same as Android). */
-    DIGITAL_BYTE(MT6681_AFE_MTKAIF_MUX_CFG,RG_ADDA_CH1_SEL_MASK_SFT|RG_ADDA_CH2_SEL_MASK_SFT,0x08);
-    DIGITAL_BYTE(MT6681_AFE_MTKAIF_MUX_CFG_M,RG_ADDA6_CH1_SEL_MASK_SFT|RG_ADDA6_CH2_SEL_MASK_SFT,0);
-    DIGITAL_BYTE(MT6681_AFE_MTKAIF_MUX_CFG_H,RG_ADDA7_CH1_SEL_MASK_SFT|RG_ADDA7_CH2_SEL_MASK_SFT,0x08);
+    /* r2201: back to the audio33 routing of log 294, the only boot that
+     * recorded real PCM (min -135 max 108 rms 18, ULMON live). audio40-43
+     * re-routed MISO slots/ADDA6 UL SRC and capture never moved again
+     * (r2200: sdata_in_high=0/1, UL raw constant). */
+    DIGITAL_BYTE(MT6681_AFE_MTKAIF_MUX_CFG,RG_ADDA_CH1_SEL_MASK_SFT|RG_ADDA_CH2_SEL_MASK_SFT,0);
+    DIGITAL_BYTE(MT6681_AFE_MTKAIF_MUX_CFG_H,RG_ADDA7_CH1_SEL_MASK_SFT|RG_ADDA7_CH2_SEL_MASK_SFT,0);
     s->stage=PLJ110_MIC_DIGITAL_CODEC_SRC;
     DIGITAL_BYTE(MT6681_AFE_ADDA_UL_SRC_CON0_3,ADDA_ULCF_CFG_EN_CTL_MASK_SFT,0);
     DIGITAL_BYTE(MT6681_AFE_ADDA_UL_SRC_CON0_2,0x1f,3); /* AMIC / voice48k */
@@ -242,19 +233,6 @@ int plj110_mic_mt6681_digital_l(struct plj110_mic_mt6681 *c,struct plj110_mic_di
     DIGITAL_BYTE(MT6681_AFE_ADDA_UL_SRC_CON0_0,7,0); /* AMIC, no loopback */
     DIGITAL_BYTE(MT6681_AFE_TOP_DEBUG1,0xff,0x11);
     DIGITAL_BYTE(MT6681_AFE_ADDA_UL_SRC_CON0_0,1,1);
-    /* Log 299: MUX_CFG_M=UL1 took effect (MUX=08/40/88) but the ADDA6 TX
-     * data-out monitor (0x2ca3/4, "AIF6") stayed 00 while ULMON moved: TX2
-     * shifted nothing out. In OPPO's DAPM the MISO2/3 muxes (MUX_CFG_M) sit
-     * on UL2_SRC_MUX -> "UL_SRC_34", so an r_miso1 recording always runs
-     * mt6681_set_ul34_src: ADDA6 UL SRC = the TX2 partner. Android capture:
-     * 0x2588..a = 23/08/01; ours 20/00/00. Same order as set_ul34_src:
-     * voice 48k (mode 3P25M 0), DMIC LP 0, IIRMODE 0, IIR_ON 1, HWGAIN4
-     * bypass (TOP_DEBUG1 0x11 above), then ul_src_on. Its own ADC3/4 stay
-     * off; the slots still carry UL1_CH1 data. */
-    DIGITAL_BYTE(MT6681_AFE_ADDA6_UL_SRC_CON0_2,0x1f,3);
-    DIGITAL_BYTE(MT6681_AFE_ADDA6_UL_SRC_CON0_1,0x6f,0x08);
-    DIGITAL_BYTE(MT6681_AFE_ADDA6_UL_SRC_CON0_0,7,0);
-    DIGITAL_BYTE(MT6681_AFE_ADDA6_UL_SRC_CON0_0,1,1);
     s->stage=PLJ110_MIC_DIGITAL_CODEC_TX;
     DIGITAL_BYTE(MT6681_AFE_AUD_PAD_TOP,0xff,0x39);
     DIGITAL_BYTE(MT6681_AFE_ADDA_MTKAIFV4_TX_CFG0,0xff,0x29);

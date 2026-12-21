@@ -57,10 +57,22 @@ struct plj110_vcp_boot_status {
  * Issues no SMC, no reset, no register write. Safe to call once from the
  * late-init list; later calls are no-ops. */
 void plj110_vcp_boot_init(void);
+/* Late entry: same acquire+classify, run from the integrator kernel thread
+ * after root publication (early acquire wedges MM_2 via HWCCF). Idempotent. */
+void plj110_vcp_boot_init_late(void);
+/* Assert RESET_SET on both cores and re-classify; grant/bringup require
+ * HALTED. acquire(VCP) itself boots both cores, so this must run after
+ * boot_create and before the dual-domain SMMU grant. */
+int plj110_vcp_boot_halt(void);
 /* Reserve the singleton bus + epoch. Requires classified state. The
  * integrator then installs SMMU arenas and the shared/logger extents
  * against plj110_vcp_boot_epoch() / plj110_vcp_boot_power_token(). */
 int plj110_vcp_boot_create(void);
+/* Reserve halted HFRP once, before any SID installation. Commit only the
+ * two extents returned by shared_publish. A failed transaction cannot boot. */
+int plj110_vcp_hfrp_begin(uint64_t epoch, uint64_t power_token);
+int plj110_vcp_hfrp_commit(uint64_t epoch, const struct plj110_vcp_shm_region *shared,
+    const struct plj110_vcp_shm_region *logger);
 /* Assert RESET_SET on both cores (Android driver-init order: VCP op2,
  * then MMUP op5), verify cfg+70 halted, bind the published shared/logger
  * extents, then bus_start (GPR publish + MMUP op6/READY + VCP op3/READY).
@@ -74,6 +86,7 @@ uint64_t plj110_vcp_boot_epoch(void);
 uint64_t plj110_vcp_boot_power_token(void);
 void plj110_vcp_boot_get_status(struct plj110_vcp_boot_status *);
 /* Integrator: every epoch-dependent extent retired after bus stop. */
+int plj110_vcp_boot_begin_retire(uint64_t epoch);
 int plj110_vcp_boot_resources_retired(void);
 #endif
 #endif

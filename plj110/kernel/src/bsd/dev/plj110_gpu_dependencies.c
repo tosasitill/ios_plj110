@@ -655,11 +655,11 @@ static unsigned cpu_govern(int touch,int temp,int dark) {
  *          window also covers the camera scene;
  *   bit 4: CPU/GPU coordination: in load/camera scenes the GPU governor
  *          targets 70% instead of 80% util.
- *   bit 8: interact GPU band: in the interact scene the GPU governor
- *          holds while util is within 25..55% and otherwise requests the
- *          clock for 40% (plj110sched_gpu_wanted_khz, GED-style hysteresis;
- *          boot 493's plain 40% target oscillated), so the clock leaves the
- *          858 MHz floor while the UI animates without flapping.
+ *   bit 8: GPU governor v2 (plj110sched_gpu_decide): EWMA/peak-smoothed
+ *          util, presented-frame-rate util targets, frame-busy deadline
+ *          demand, deadband + step limits, 250/150 ms down-hold,
+ *          demand-scaled active floor and 60..82 C thermal convergence.
+ *          Bit 8 off keeps the v1 band request exactly.
  * Layered on the plj110g bit-32 governor: with bit 32 off (or the cpufreq
  * hardware not MCUPM-enabled) everything here is inert, exactly like v1.
  * Observable via the periodic PLJ110 SCHED line and per-domain counters.
@@ -671,6 +671,9 @@ static uint32_t sched_scene_residency[PLJ110SCENE_COUNT];
 static int sched_scene = PLJ110SCENE_LIGHT;
 static unsigned sched_last_peak;
 static uint64_t sched_last_swap_count, sched_last_swap_abs;
+static unsigned sched_swap_delta;	/* presented frames last window */
+static struct plj110sched_gpu_state sched_gpu_state;
+static struct plj110sched_gpu_decision sched_gpu_decision;
 static volatile int sched_camera_hint;
 static int sched_govern2_dark;
 
@@ -724,6 +727,8 @@ static int sched_update_scene(int dark, int touch, unsigned gpu_util,
     uint64_t now_abs) {
  struct plj110sched_signals s;
  uint64_t swaps = __atomic_load_n(&plj110_ui_swaps, __ATOMIC_RELAXED);
+ sched_swap_delta = swaps >= sched_last_swap_count ?
+     (unsigned)(swaps - sched_last_swap_count) : 0;
  if (swaps != sched_last_swap_count) {
   sched_last_swap_count = swaps;
   sched_last_swap_abs = now_abs;
@@ -1113,8 +1118,10 @@ static int gpu_opp_at_least(uint32_t khz) {
 static void gov_thread(void *arg,wait_result_t result) {
  (void)arg;(void)result;
  uint64_t commits=0,restores=0,ui_ticks=0,boost_ticks=0;
- printf("PLJ110 GPU GOV: active-floor=%u ceiling=%u idle=%u kHz period=50ms target=80%% down-hold=100ms;touch never selects GPU max\n",
-  opp_khz[gov_floor],opp_khz[gov_ceiling],opp_khz[gov_slowest]);
+ printf("PLJ110 GPU GOV: active-floor=%u ceiling=%u idle=%u kHz period=50ms %s;touch never selects GPU max\n",
+  opp_khz[gov_floor],opp_khz[gov_ceiling],opp_khz[gov_slowest],
+  sched_bit(8)?"v2 ewma+frame-deadline deadband=8/10% step=+45/-28% down-hold=250/150ms floor=demand thermal=60..82C":
+  "v1 target=80% down-hold=100ms");
  dvfsrc_setup();
  plj110_ufs_late_high(); /* no DVFSRC lock held across the UFS mutex */
  plj110_ufs_mcq_start(); /* after the gear switch: UIC work is done */
@@ -1152,16 +1159,56 @@ static void gov_thread(void *arg,wait_result_t result) {
   __atomic_store_n(&ui_boost_now,steer,__ATOMIC_RELAXED);
   int idle=0;
   if(__atomic_load_n(&render_active_refs,__ATOMIC_ACQUIRE)>=0&&!channel_uncertain&&!gpu_fault) {
+   uint32_t base=st.cur_fgpu;
+   if(st.cur_fstack>base)base=st.cur_fstack;
+   if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
+   uint32_t wanted;
+   if(sched_bit(8)) {
+    /* Governor v2: smoothed, frame-deadline-aware load voting with
+     * deadband/step/down-hold/floor/thermal inside the pure policy. */
+    uint64_t now_ns=0;absolutetime_to_nanoseconds(now,&now_ns);
+    struct plj110sched_gpu_input gin;
+    gin.scene=scene;gin.dark=dark;gin.touch=touch;gin.util=util;
+    gin.swaps=sched_swap_delta;
+    gin.window_ms=elapsed?(unsigned)(elapsed/1000000ull):50;
+    if(!gin.window_ms)gin.window_ms=1;
+    if(gin.window_ms>1000)gin.window_ms=1000;
+    gin.base_khz=base;gin.floor_khz=opp_khz[gov_floor];
+    gin.ceiling_khz=opp_khz[gov_ceiling];gin.idle_khz=opp_khz[gov_slowest];
+    gin.temp_c=temp;gin.temp_valid=known;gin.now_ms=now_ns/1000000ull;
+    wanted=plj110sched_gpu_decide(&sched_gpu_state,&gin,&sched_gpu_decision);
+    if(delta&&(scene==PLJ110SCENE_IDLE||dark)&&wanted>450000u)wanted=450000u;
+   } else {
+    wanted=plj110sched_gpu_wanted_khz(sched_scene,sched_bit(4),0,base,util);
+    if(delta) {
+     /* IDLE implies dark, so the old delta&&!dark gate made the 450MHz
+      * dark cap unreachable and background GPU work inherited the lit
+      * active floor. Cap dark requests at 450MHz; lit scenes keep the
+      * active floor (858MHz while interacting). */
+     if(scene==PLJ110SCENE_IDLE||dark) {
+      if(wanted>450000u)wanted=450000u;
+     } else {
+      uint32_t active_floor=opp_khz[gov_floor];
+      if(scene==PLJ110SCENE_INTERACT&&active_floor<858000u)active_floor=858000u;
+      if(wanted<active_floor)wanted=active_floor;
+     }
+    }
+   }
    int fastest=gov_ceiling;
    if(!known)fastest=gov_floor;
-   else if(temp>=65&&gov_floor>gov_ceiling)fastest=gov_ceiling+(gov_floor-gov_ceiling)*(temp>=82?17:temp-65)/17;
+   /* Thermal convergence from 60C (was 65C, which barely limited
+    * anything at the observed 68C) to the active floor at 82C. */
+   else if(temp>=60&&gov_floor>gov_ceiling)fastest=gov_ceiling+(gov_floor-gov_ceiling)*(temp>=82?22:temp-60)/22;
    if(known&&temp>=88)fastest=gov_slowest;
    if(plj110_arg("plj110_power_cap",1)!=0&&scene!=PLJ110SCENE_LOAD) {
     /* INTERACT blur/scroll at util>=40 must reach the governor ceiling:
      * the 1.05GHz UI cap clamped wanted (~1.18GHz at util 55) and pinned
-     * glass blur near half speed. LIGHT keeps the power cap. */
-    uint32_t gpu_ui_cap=scene==PLJ110SCENE_LIGHT&&util<40?858000u:
-     (scene==PLJ110SCENE_INTERACT&&util>=40?opp_khz[gov_ceiling]:1050000u);
+     * glass blur near half speed. LIGHT keeps the power cap. v2 also
+     * lifts the cap when frame-busy time says the deadline needs it
+     * even at moderate util (few, expensive frames). */
+    unsigned eff_util=sched_bit(8)?sched_gpu_decision.util_eff:util;
+    uint32_t gpu_ui_cap=scene==PLJ110SCENE_LIGHT&&eff_util<40?858000u:
+     (scene==PLJ110SCENE_INTERACT&&(eff_util>=40||(sched_bit(8)&&sched_gpu_decision.frame_busy_us>12000u))?opp_khz[gov_ceiling]:1050000u);
     int ui_fastest=gov_slowest;
     for(int i=0;i<opp_count;i++)
      if(opp_khz[i]<=gpu_ui_cap&&opp_khz[i]>opp_khz[ui_fastest])ui_fastest=i;
@@ -1173,28 +1220,13 @@ static void gov_thread(void *arg,wait_result_t result) {
    int slowest=gov_slowest;
    if(st.cur_floor<(unsigned)opp_count&&(int)st.cur_floor<slowest)slowest=(int)st.cur_floor;
    if(slowest<fastest)slowest=fastest; /* ceiling wins a conflicting floor */
-   uint32_t base=st.cur_fgpu;
-   if(st.cur_fstack>base)base=st.cur_fstack;
-   if(!base||base>opp_khz[gov_ceiling])base=opp_khz[gov_floor];
-   uint32_t wanted=plj110sched_gpu_wanted_khz(sched_scene,sched_bit(4),sched_bit(8),base,util);
-   if(delta) {
-    /* IDLE implies dark, so the old delta&&!dark gate made the 450MHz
-     * dark cap unreachable and background GPU work inherited the lit
-     * active floor. Cap dark requests at 450MHz; lit scenes keep the
-     * active floor (858MHz while interacting). */
-    if(scene==PLJ110SCENE_IDLE||dark) {
-     if(wanted>450000u)wanted=450000u;
-    } else {
-     uint32_t active_floor=opp_khz[gov_floor];
-     if(scene==PLJ110SCENE_INTERACT&&active_floor<858000u)active_floor=858000u;
-     if(wanted<active_floor)wanted=active_floor;
-    }
-   }
    int target=gpu_opp_at_least(wanted);
    if(!delta&&(dark||idle_ns>=100000000ull))target=slowest;
    if(target<fastest)target=fastest;if(target>slowest)target=slowest;
-   /* Active lit downshifts wait 100ms; idle, display-off and thermal caps apply now. */
-   if(delta&&gov_index>=0&&target>gov_index&&!dark&&gov_index>=fastest) {
+   /* v1 active lit downshifts wait 100ms; v2 holds inside the policy
+    * (250/150ms), so do not stack a second hold. Idle, display-off
+    * and thermal caps apply now in both. */
+   if(!sched_bit(8)&&delta&&gov_index>=0&&target>gov_index&&!dark&&gov_index>=fastest) {
     uint64_t ns=0;if(!down_since)down_since=now;
     absolutetime_to_nanoseconds(now-down_since,&ns);
     if(ns<100000000ull)target=gov_index;
@@ -1216,8 +1248,11 @@ static void gov_thread(void *arg,wait_result_t result) {
   }
   uint64_t log_ns=0;absolutetime_to_nanoseconds(now-last_log,&log_ns);
   if(log_ns>=(dark?30000000000ull:2000000000ull)) {
-   printf("PLJ110 GPU GOV: util_avg=%llu%% temp=%d idx=%d actual=%u/%u kHz limits=%u/%u commits=%llu restores=%llu dark=%d period=%u\n",
-    elapsed_acc?(busy_acc>=elapsed_acc?100:busy_acc*100/elapsed_acc):0,temp,gov_index,st.cur_fgpu,st.cur_fstack,
+   printf("PLJ110 GPU GOV: util_avg=%llu%% eff=%u fps=%u frame_us=%u want=%u floor=%u cap=%u temp=%d idx=%d actual=%u/%u kHz limits=%u/%u commits=%llu restores=%llu dark=%d period=%u\n",
+    elapsed_acc?(busy_acc>=elapsed_acc?100:busy_acc*100/elapsed_acc):0,
+    sched_gpu_decision.util_eff,sched_gpu_decision.fps,sched_gpu_decision.frame_busy_us,
+    sched_gpu_decision.wanted_khz,sched_gpu_decision.floor_khz,sched_gpu_decision.cap_khz,
+    temp,gov_index,st.cur_fgpu,st.cur_fstack,
     st.cur_ceiling,st.cur_floor,commits,restores,dark,period);
    if(cpu_boost_ready)printf("PLJ110 CPUFREQ: load=%u/%u/%u%% request=%u/%u/%uMHz touch_floor=%llu/%llu ticks mode=%s dark=%d\n",
     cpud[0].util,cpud[1].util,cpud[2].util,cpud[0].mhz[cpud[0].cur],cpud[1].mhz[cpud[1].cur],cpud[2].mhz[cpud[2].cur],

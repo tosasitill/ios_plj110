@@ -4908,19 +4908,44 @@ open1(vfs_context_t ctx, struct nameidata *ndp, int uflags,
 {
 #if defined(ARM64_BOARD_CONFIG_PLJ110)
 	static unsigned observations, cc_observations;
-	char path[256] = "";
+	static unsigned wallpaper_fail_observations;
+	char path[384] = "";
 	int cc_observe = 0;
 	int carrier_observe = 0;
 	proc_t p = vfs_context_proc(ctx);
 	int observe = 0;
 	extern int plj110_early_is(void);
-	if (plj110_early_is() && observations < 48 &&
-	    (!strcmp(p->p_comm, "PosterBoard") || !strcmp(p->p_comm, "CollectionsPoste")) &&
-	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg)) {
+	/*
+	 * Wallpaper line (r2194): the old observer only matched PosterBoard /
+	 * CollectionsPoster opening a *Wallpaper*.plist, capped at 48 lines.
+	 * r2194 used 45 of them enumerating Stripe/Bokeh plists at 15.8-16.4 s
+	 * (all errno=0) and then went blind exactly where the visual stall is:
+	 * MercuryPosterExtension (the renderer that actually draws/snapshots),
+	 * AmbientPhotoFramePosterProvider, the PRBPosterExtensionDataStore
+	 * sqlite/GalleryCache/snapshot files, and relative openat() names that
+	 * carry no "Wallpaper" substring. Match the poster family by p_comm
+	 * prefix (p_comm is truncated) and any poster-store / wallpaper /
+	 * snapshot-cache path; failures get their own budget so a plist
+	 * enumeration can never starve the errno!=0 evidence again.
+	 */
+	if (plj110_early_is() && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) &&
+	    (!strncmp(p->p_comm, "PosterBoard", 11) ||
+	     !strncmp(p->p_comm, "CollectionsPost", 15) ||
+	     !strncmp(p->p_comm, "MercuryPoster", 13) ||
+	     !strncmp(p->p_comm, "AmbientPhoto", 12))) {
 		size_t copied = 0;
 		if (!copyinstr(ndp->ni_dirp, path, sizeof(path), &copied) &&
-		    plj110_text_contains(path, "Wallpaper") && plj110_text_contains(path, ".plist")) {
-			observe = __sync_fetch_and_add(&observations, 1) < 48;
+		    (plj110_text_contains(path, "Wallpaper") ||
+		     plj110_text_contains(path, "PRBPosterExtensionDataStore") ||
+		     plj110_text_contains(path, "GalleryCache") ||
+		     plj110_text_contains(path, "PFTemporaryDirectory") ||
+		     plj110_text_contains(path, "Poster") ||
+		     plj110_text_contains(path, ".sqlite") ||
+		     plj110_text_contains(path, ".atx") ||
+		     plj110_text_contains(path, ".png") ||
+		     plj110_text_contains(path, ".jpg") ||
+		     plj110_text_contains(path, ".heic"))) {
+			observe = 1; /* budget decided after the call, by errno */
 		}
 	}
 #endif
@@ -4947,8 +4972,11 @@ open1(vfs_context_t ctx, struct nameidata *ndp, int uflags,
 	    (plj110_cc_path_interesting(path) && __sync_fetch_and_add(&cc_observations, 1) < 200))) {
 		printf("PLJ110 CC OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
 	}
-	if (observe) printf("PLJ110 WALLPAPER OPEN: caller=%s path=%s flags=%x errno=%d fd=%d\n",
-	    p->p_comm, path, uflags, error, error ? -1 : *retval);
+	if (observe && (error ?
+	    __sync_fetch_and_add(&wallpaper_fail_observations, 1) < 64 :
+	    __sync_fetch_and_add(&observations, 1) < 128))
+		printf("PLJ110 WALLPAPER OPEN: caller=%s pid=%d path=%s flags=%x errno=%d fd=%d\n",
+		    p->p_comm, p->p_pid, path, uflags, error, error ? -1 : *retval);
 #endif
 	return error;
 }

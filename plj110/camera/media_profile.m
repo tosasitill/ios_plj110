@@ -189,6 +189,55 @@ static void profile_reject(unsigned bit, const char *why, uint32_t mask)
     plj110_dprintf2( "PLJ110 CAMERA PROFILE: keeping original plist (%s, backend mask=%x)\n", why, mask);
 }
 
+/* D421 is the profile this board actually resolves (ModuleInfo sensorID
+ * 0x0503 in the r2194 log), and its stock plist is retained unchanged by
+ * design: format27 supplies the matching stream formats. But the stock
+ * presets may name avc1, and this pipeline has no AVC encoder at all --
+ * the only encoder that exists is the registered Apple software HEVC
+ * factory above. A recording preset naming avc1 therefore fails before
+ * any encoder session, audio mux or file write exists (r2194: repeated
+ * format reservations, never a graph Start, no factory/audio lines).
+ * Rewrite only codec selection keys to the encoder that really exists,
+ * and only after its registration succeeded; every format, geometry and
+ * device entry stays exactly as stock. */
+static id rewrite_codec_selection(id node, unsigned depth, unsigned *changed, bool hevc_ready)
+{
+    if (depth > 16) return node;
+    if ([node isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *copy = [NSMutableDictionary dictionaryWithCapacity:[node count]];
+        for (id key in node) {
+            id value = node[key];
+            if (hevc_ready && [key isEqual:@"VideoCodec"] && [value isEqual:@"avc1"]) {
+                copy[key] = @"hvc1";
+                (*changed)++;
+            } else if ([key isEqual:@"stillImageNoiseReductionAndFusionScheme"] &&
+                       [value isKindOfClass:[NSNumber class]] && [value intValue] != 0) {
+                /* r2200: D421 scheme 4 selects BWUB/NRF still processing, but
+                 * VideoProcessors/NRFV1.bundle has no executable in this image,
+                 * so _setupProcessorCoordinator fails and every still fails.
+                 * Report the honest capability: no UB/NRF fusion on this
+                 * backend, single-frame ISP stills only (scheme 0). */
+                copy[key] = @0;
+                (*changed)++;
+            } else if (hevc_ready && [key isEqual:@"HEVCPreferred"] &&
+                       [value isKindOfClass:[NSNumber class]] && ![value boolValue]) {
+                copy[key] = @YES;
+                (*changed)++;
+            } else {
+                copy[key] = rewrite_codec_selection(value, depth + 1, changed, hevc_ready);
+            }
+        }
+        return copy;
+    }
+    if ([node isKindOfClass:[NSArray class]]) {
+        NSMutableArray *copy = [NSMutableArray arrayWithCapacity:[node count]];
+        for (id value in node)
+            [copy addObject:rewrite_codec_selection(value, depth + 1, changed, hevc_ready)];
+        return copy;
+    }
+    return node;
+}
+
 static id capture_plist(id self, SEL selector, NSURL *url)
 {
     id original = ((id (*)(id, SEL, id))original_plist)(self, selector, url);
@@ -207,6 +256,27 @@ static id capture_plist(id self, SEL selector, NSURL *url)
      * CMCapture requests depends on the board identity the image resolves
      * at runtime -- accepting only D22 silently never matched if the
      * loader asked for D221. */
+    if ([url isKindOfClass:[NSURL class]] && url.isFileURL &&
+        [url.path hasSuffix:@"/CMCapture.framework/D421/AVCaptureSession.plist"]) {
+        /* Stock D421 formats/devices stay; only codec selection is pointed
+         * at the real software HEVC encoder. Registration is the gate: if
+         * it failed, return the plist untouched rather than declare a
+         * codec with no factory behind it. */
+        static bool d421_logged;
+        if (![original isKindOfClass:[NSDictionary class]]) return original;
+        /* Still scheme rewrite is not gated on the HEVC encoder: photo
+         * processing must not depend on recording registration. Codec
+         * keys inside rewrite_codec_selection only matter when the
+         * software HEVC factory registered; log both facts. */
+        unsigned changed = 0;
+        id rewritten = rewrite_codec_selection(original, 0, &changed, plj110_camera_software_hevc_ready());
+        if (!d421_logged) {
+            d421_logged = true;
+            plj110_dprintf2( "PLJ110 CAMERA PROFILE: D421 still scheme->0 single-frame (no UB/NRF bundle), %u selection(s) rewritten, software HEVC %s\n",
+                    changed, plj110_camera_software_hevc_ready() ? "registered" : "not registered");
+        }
+        return changed ? rewritten : original;
+    }
     if (![url isKindOfClass:[NSURL class]] || !url.isFileURL ||
         !([url.path hasSuffix:@"/CMCapture.framework/D22/AVCaptureSession.plist"] ||
           [url.path hasSuffix:@"/CMCapture.framework/D221/AVCaptureSession.plist"]) ||
@@ -268,6 +338,20 @@ static id capture_plist(id self, SEL selector, NSURL *url)
     return result;
 }
 
+/* Registration used to be lazy, reached only from the D22/D221 plist
+ * branch or the non-D421 format gate. On this board CMCapture resolves
+ * D421, so neither ran and mediaserverd never registered any encoder:
+ * recording died at preset/codec resolution. Register eagerly from a
+ * detached thread (install runs inside a dyld image-add callback, where
+ * dlopen is not safe), still in mediaserverd, still gated on the exact
+ * VCPHEVC/VideoToolbox UUIDs in register_hevc. */
+static void *register_hevc_thread(void *unused)
+{
+    (void)unused;
+    (void)plj110_camera_software_hevc_ready();
+    return NULL;
+}
+
 void plj110_camera_install_profile(uintptr_t slide)
 {
     Method method = class_getClassMethod(objc_getClass("FigCaptureFlatPlist"),
@@ -279,5 +363,8 @@ void plj110_camera_install_profile(uintptr_t slide)
     }
     /* Caller has already qualified the CMCapture image UUID. */
     original_plist = method_setImplementation(method, (IMP)capture_plist);
-    plj110_dprintf2( "PLJ110 CAMERA PROFILE: exact D22/D221 URL-loader hook; requires physical backend\n");
+    pthread_t thread;
+    if (!pthread_create(&thread, NULL, register_hevc_thread, NULL))
+        pthread_detach(thread);
+    plj110_dprintf2( "PLJ110 CAMERA PROFILE: exact D22/D221/D421 URL-loader hook; software HEVC registration started\n");
 }

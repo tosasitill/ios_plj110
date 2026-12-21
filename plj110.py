@@ -165,6 +165,7 @@ def compile_boot(ident):
     # Otherwise a thin arm64 microphone snapshot is silently embedded on a fresh worktree.
     for unit, script, flags in [
         ('display', 'display/build.py', ['--arch', 'arm64e']),
+        ('cccompat', 'baseband/build_cc_compat.py', []),
         ('audio', 'audio/build.py', ['--arch', 'arm64e', '--embed']),
         ('microphone', 'audio/build-microphone.py', ['--arch', 'arm64e']),
         ('haptic', 'haptic/build.py', ['--arch', 'arm64e']),

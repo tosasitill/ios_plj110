@@ -50,7 +50,7 @@ pod!(PLJ110NmResourceToken, PLJ110NmGpuAddress, PLJ110NmVisibility, PLJ110NmReso
      PLJ110NmFenceToken, PLJ110NmFenceDependency, PLJ110NmRetireRecord, PLJ110NmTimelinePoint,
      PLJ110NmBatchHeader, PLJ110NmCommand, PLJ110NmBarrierPayload, PLJ110NmFencePayload, PLJ110NmUseResourcePayload,
      PLJ110NmFillBufferPayload, PLJ110NmCopyBufferPayload, PLJ110NmTimestampPayload,
-     PLJ110NmBindPipelinePayload, PLJ110NmDispatchPayload, PLJ110NmDispatchIndirectPayload, PLJ110NmCopyBufferTexturePayload,
+     PLJ110NmBindPipelinePayload, PLJ110NmDispatchPayload, PLJ110NmDispatchTilePayload, PLJ110NmDispatchIndirectPayload, PLJ110NmCopyBufferTexturePayload,
      PLJ110NmCopyTexturePayload, PLJ110NmMipmapPayload, PLJ110NmDrawPayload, PLJ110NmDrawIndexedPayload, PLJ110NmDrawIndirectPayload,
      PLJ110NmDrawIndexedIndirectPayload, PLJ110NmViewportScissorPayload, PLJ110NmDepthStencilPayload, PLJ110NmBlendColorPayload, PLJ110NmSampleMaskPayload,
      PLJ110NmBindPayload, PLJ110NmRasterPayload, PLJ110NmDepthBiasPayload, PLJ110NmVisibilityPayload, PLJ110NmThreadgroupMemoryPayload,

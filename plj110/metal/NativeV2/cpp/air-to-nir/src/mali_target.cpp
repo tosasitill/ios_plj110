@@ -42,7 +42,9 @@ nir_def *target_build_resource_handle(const BackendTarget &t, nir_builder *b, Re
 
 nir_def *target_build_dynamic_resource_handle(const BackendTarget &t, nir_builder *b, ResClass cls, nir_def *index32) {
     (void)t;
-    const uint32_t table = (cls == ResClass::Texture) ? mali::kTextureTable : mali::kSamplerTable;
+    // The index is a descriptor-heap slot (MTLResourceID low bits, up to the heap capacity), so
+    // the handle names the heap table the emitter binds, never the per-draw direct table.
+    const uint32_t table = (cls == ResClass::Texture) ? mali::kArgbufTextureHeapTable : mali::kArgbufSamplerHeapTable;
     nir_def *idx = nir_iand_imm(b, index32, 0x00ffffff);
     return nir_ior_imm(b, idx, pan_res_handle(table, 0));
 }

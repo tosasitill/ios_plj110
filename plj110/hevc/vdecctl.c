@@ -307,6 +307,15 @@ done:
 }
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "prove-codec")) {
+        int fd = open(PLJ110_VDEC_DEVICE, O_RDWR | O_CLOEXEC);
+        if (fd < 0) { perror(PLJ110_VDEC_DEVICE); return 1; }
+        int e = ioctl(fd, PLJ110_VDEC_PROVE_CODEC, 0);
+        if (e) perror("SID176 proof");
+        else puts("SID176 install/retire/close completed; no decode attempted");
+        close(fd);
+        return e ? 1 : 0;
+    }
     if (argc == 5 && !strcmp(argv[1], "decode-vt")) return decode_vt(argv[2], argv[3], argv[4],NULL,0);
     if ((argc == 3 || argc == 4) && !strcmp(argv[1],"heif-info")) {
         enum plj110_heif_clap_policy policy = PLJ110_HEIF_CLAP_EXACT_SAMPLES;
@@ -363,7 +372,7 @@ int main(int argc, char **argv)
             intermediate_path,argv[argc-2],argv[argc-1]);
     }
     if (argc != 2 || strcmp(argv[1], "status")) {
-        fprintf(stderr, "usage: %s status | decode-vt hvcC.bin access-unit.bin NEW.yuv | "
+        fprintf(stderr, "usage: %s status | prove-codec | decode-vt hvcC.bin access-unit.bin NEW.yuv | "
             "heif-info file.heic [exact|linear-ceil] | decode-heif-item file.heic item-id-or-0 NEW.yuv | "
             "decode-heif file.heic item-id-or-0 working-rgb.icc icc|nclx [exact|linear-ceil [raster-MiB]] "
             "[--linear-intermediate matrix-rgb.icc] [--per-item-colors] NEW.rgba16f NEW.info.plist\n"

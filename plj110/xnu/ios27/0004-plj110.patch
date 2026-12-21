@@ -4771,7 +4771,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
  	if (imgp->ip_argspace < new_ptr_size) {
  		error = E2BIG;
  		goto bad;
-@@ -7917,178 +8041,2992 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
+@@ -7917,178 +8041,3037 @@ create_unix_stack(vm_map_t map, load_result_t* load_result,
  }
  
  #include <sys/reboot.h>
@@ -5449,6 +5449,14 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +plj110_sileo_app(proc_t p, user_addr_t scratch, user_addr_t end)
 +{
 + if (!plj110_apfs_root() || !plj110_arg("plj110_sileo_app", 1)) { printf("PLJ110 SILEO APP: skipped apfs_root=%d root_rw=%d\n", plj110_apfs_root(), plj110_apfs_root_rw); return; }
++#ifdef PLJ110_SILEO_LIBS
++ unsigned libs_created = 0;
++ int libs_error = plj110_bundle_files_at(p, scratch, end,
++     "/private/var/storm/usr/lib", true, &libs_created, plj110_sileo_libs,
++     (unsigned)(sizeof(plj110_sileo_libs) / sizeof(plj110_sileo_libs[0])));
++ printf("PLJ110 SILEO LIBS: created=%u errno=%d\n", libs_created, libs_error);
++ if (libs_error) return;
++#endif
 + unsigned created = 0;
 + int error = plj110_publish_bundle(p, scratch, end, &created,
 +     "/Applications/Sileo.app",
@@ -5457,12 +5465,39 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +     (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])));
 + printf("PLJ110 SILEO APP: /Applications/Sileo.app files=%u created=%u errno=%d\n",
 +     (unsigned)(sizeof(plj110_sileo_files) / sizeof(plj110_sileo_files[0])), created, error);
-+ if (!error || error == EEXIST) plj110_ls_invalidate(p, scratch, end,
-+     "/private/var/mobile/Library/Caches/.plj110-sileo-ls-v1");
++ if (error) return;
++ plj110_ls_invalidate(p, scratch, end,
++     "/private/var/mobile/Library/Caches/.plj110-sileo-ls-" PLJ110_SILEO_APP_ID);
 + unsigned rx_created = 0;
 + int rx_error = plj110_bundle_files_at(p, scratch, end,
 +     "/private/var/storm/usr/bin", true, &rx_created, plj110_rootexec_files,
 +     (unsigned)(sizeof(plj110_rootexec_files) / sizeof(plj110_rootexec_files[0])));
++ /* The generic publisher deliberately refuses replacements. Only migrate
++  * the known previous, root-owned r2193 helper. Leave other conflicts alone. */
++ if (rx_error == EEXIST) {
++  static const uint8_t previous[32] = {
++   0xf5,0xe7,0x95,0xe4,0x33,0x8e,0xe1,0x5c,
++   0x46,0x5f,0xac,0x46,0xcc,0x81,0x54,0x82,
++   0x35,0x45,0x45,0xf0,0x1f,0x6d,0xe1,0x91,
++   0x97,0x0a,0xe7,0x46,0x6d,0x72,0xfc,0x79
++  };
++  const char target[] = "/private/var/storm/usr/bin/plj110-rootexec";
++  const char temp[] = "/private/var/storm/usr/bin/.rx-" PLJ110_SILEO_APP_ID;
++  struct plj110_installer_file next = plj110_rootexec_files[0];
++  next.name = ".rx-" PLJ110_SILEO_APP_ID;
++  rx_error = plj110_bbfw_equal_mode(target, previous, 51216, 04755);
++  if (!rx_error) rx_error = plj110_bundle_files_at(p, scratch, end,
++      "/private/var/storm/usr/bin", true, &rx_created, &next, 1);
++  if (!rx_error && (scratch > end || sizeof(temp)+sizeof(target) > end-scratch)) rx_error = E2BIG;
++  if (!rx_error) rx_error = copyout(temp, scratch, sizeof(temp));
++  if (!rx_error) rx_error = copyout(target, scratch+sizeof(temp), sizeof(target));
++  if (!rx_error) {
++   int32_t rv = 0;
++   struct rename_args mv = { .from = scratch, .to = scratch+sizeof(temp) };
++   rx_error = rename(p, &mv, &rv);
++  }
++  if (!rx_error) rx_error = plj110_bbfw_equal_mode(target, next.sha, next.raw_bytes, next.mode);
++ }
 + printf("PLJ110 ROOTEXEC: /private/var/storm/usr/bin/plj110-rootexec created=%u errno=%d\n",
 +     rx_created, rx_error);
 +}
@@ -6913,22 +6948,31 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +	 * stay registered, so AirFair/lockdownd callers wait forever (Settings >
 +	 * Storage watchdog). Disabled by default; plj110_fairplay=1 keeps it. */
 +	static const char fairplay[] = "com.apple.fairplayd.H2";
++	/* gpsd drives the Apple GNSS ASIC over SPI: CommSpi::createIoPlugin
++	 * asserts (GnssHalCommSpi.cpp:128, "#spi,fail,IOServiceGetMatchingService")
++	 * when no IOKit service named "gnss" exists, and launchd KeepAlive
++	 * respawns it into a sig6 crash loop (r2194: 13 in ~136 s). PLJ110 has
++	 * no such ASIC; its receiver is the MT6993 CONNSYS part behind
++	 * locationd QMI PDS, which does not involve gpsd. Disable by default;
++	 * plj110_gpsd=1 keeps it for when a real "gnss" service exists. */
++	static const char gpsd[] = "com.apple.gpsd";
 +	static char base[4096], body[10240], list[512], jobs[512];
 +	char label[128], tag[160];
 +	extern boolean_t plj110_ufs_root_writable(void);
-+	int lite_flag, fp_flag, error = 0, added = 0, kept = 0, have_target = 0;
++	int lite_flag, fp_flag, gpsd_flag, error = 0, added = 0, kept = 0, have_target = 0;
 +	size_t base_len = 0, bn, kn = 0, keyoff;
 +	int32_t rv = 0;
 +	user_addr_t t, b, tp, mk, d, data;
 +
 +	lite_flag = plj110_arg("plj110_lite", 0) == 1;
 +	fp_flag = plj110_arg("plj110_fairplay", 0) != 1;
++	gpsd_flag = plj110_arg("plj110_gpsd", 0) != 1;
 +	jobs[0] = '\0';
 +	if (PE_parse_boot_argn("plj110_disable_jobs", jobs, sizeof(jobs)) == FALSE) {
 +		jobs[0] = '\0';
 +	}
 +	jobs[sizeof(jobs) - 1] = '\0';
-+	if (jobs[0] == 0 && !lite_flag && !fp_flag) {
++	if (jobs[0] == 0 && !lite_flag && !fp_flag && !gpsd_flag) {
 +		return 0;
 +	}
 +	if (!plj110_ufs_root_writable()) {
@@ -6954,9 +6998,10 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
 +		return error;
 +	}
 +	list[0] = '\0';
-+	for (int s = 0; s < 3; s++) {
++	for (int s = 0; s < 4; s++) {
 +		const char *c = s == 0 ? (lite_flag ? lite : NULL) :
-+		    s == 1 ? (fp_flag ? fairplay : NULL) : jobs;
++		    s == 1 ? (fp_flag ? fairplay : NULL) :
++		    s == 2 ? (gpsd_flag ? gpsd : NULL) : jobs;
 +
 +		if (c == NULL) {
 +			continue;
@@ -7910,7 +7955,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
  		char launchd_path[128];
  		boolean_t is_release_suffix = ((launchd_suffix[0] == 0) ||
  		    (strcmp(launchd_suffix, "release") == 0));
-@@ -8100,7 +10911,11 @@ load_init_program(proc_t p)
+@@ -8100,7 +10956,11 @@ load_init_program(proc_t p)
  				return;
  			}
  
@@ -7922,7 +7967,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
  		} else {
  			strlcpy(launchd_path, "/usr/appleinternal/sbin/launchd.", sizeof(launchd_path));
  			strlcat(launchd_path, launchd_suffix, sizeof(launchd_path));
-@@ -8127,7 +10942,11 @@ load_init_program(proc_t p)
+@@ -8127,7 +10987,11 @@ load_init_program(proc_t p)
  		}
  	}
  
@@ -7934,7 +7979,7 @@ index 6cbeaadf9e9ebbed33659323db478025f6fca37b..729b209cd5d922ffb2211f59199ebfd3
  }
  
  /*
-@@ -8658,9 +11477,21 @@ process_signature(proc_t p, struct image_params *imgp)
+@@ -8658,9 +11522,21 @@ process_signature(proc_t p, struct image_params *imgp)
  				error = EACCES;
  				goto done;
  			}
@@ -8442,9 +8487,14 @@ diff --git a/bsd/kern/plj110_hevc_install.inc b/bsd/kern/plj110_hevc_install.inc
 index 37018e8eaf602b4127374a250dcef1bdc0d0a0ec..b3bb45b79e05a43511953bf2b8e205923505e9ad 100644
 --- a/bsd/kern/plj110_hevc_install.inc
 +++ b/bsd/kern/plj110_hevc_install.inc
-@@ -1,6 +1,8 @@
- /* Default-on own-code VT bridge (capability-gated injection). Never alter an Apple library or launch plist.
-  * Included after BBFW helpers. Publication is distinct from native readiness. */
+@@ -1,10 +1,12 @@
+ /* Default-on own-code VT bridge. Never alter an Apple library or launch plist.
+  * Included after BBFW helpers. Publication is distinct from native readiness.
+  * Injection is NOT gated on hardware readiness: the bridge registers the
+  * hardware HEVC decoder only when the MT6993 provider is ready, and real
+  * software HEVC/H.264 decoders otherwise. Gating injection on readiness
+  * (the previous behaviour) left mediaserverd with no decoder at all while
+  * ready=0, so VT clients such as Douyin could never load video. */
 +#pragma clang section rodata="__DATA,__plj110fw" /* PLJ110: firmware outside the fileset __TEXT hole */
  #include "../../../generated/plj110_hevc_bridge.inc"
 +#pragma clang section rodata=""
@@ -8469,7 +8519,7 @@ diff --git a/bsd/kern/plj110_motion_install.inc b/bsd/kern/plj110_motion_install
 index 75c2bcb5b5b535576bec7eeb4041e3b10dd727e8..f582a6f5ec08416586a6b7d4efcaee6cb972e49b 100644
 --- a/bsd/kern/plj110_motion_install.inc
 +++ b/bsd/kern/plj110_motion_install.inc
-@@ -1,6 +1,8 @@
+@@ -1,13 +1,15 @@
  /* Hash-addressed own code, opt-in only. No Apple executable/cache/plist
   * replacement. Preserve caller-supplied DYLD chains; no duplicate env key. */
 +#pragma clang section rodata="__DATA,__plj110fw" /* PLJ110: firmware outside the fileset __TEXT hole */
@@ -8477,7 +8527,14 @@ index 75c2bcb5b5b535576bec7eeb4041e3b10dd727e8..f582a6f5ec08416586a6b7d4efcaee6c
 +#pragma clang section rodata=""
  static bool plj110_motion_bridge_installed;
  static int plj110_motion_mode(void)
- { return plj110_arg("plj110_motion",(plj110_arg("plj110s",0)&16)?3:0); }
+ {
+  /* Sensors default on via board defaults, but this bridge is an iOS 16
+   * backboardd DYLD adapter: only an explicit boot token may inject it.
+   * Default-on motion on iOS 27 must not load an iOS 16 dylib. */
+  int mode=0;
+  if (PE_parse_boot_argn("plj110_motion",&mode,sizeof(mode))) return mode;
+  return (plj110_arg("plj110s",0)&16)?3:0;
+ }
 diff --git a/bsd/kern/plj110_native_hal_view.inc b/bsd/kern/plj110_native_hal_view.inc
 index c50735342785f3a2dc893f09bcfb254d832129ab..7dc22955590319204d32b43968469c361429b825 100644
 --- a/bsd/kern/plj110_native_hal_view.inc
@@ -98099,7 +98156,7 @@ index efb3d69604b11dffee4c9692533d3a2ef5cb1144..cf16845bb0bf747f93a94452c52218a0
      struct vnode_attr *vap, fp_initfn_t fp_init, void *initarg, int32_t *retval, int authfd)
  {
  	proc_t p = vfs_context_proc(ctx);
-@@ -5207,6 +5224,119 @@ bad:
+@@ -5207,6 +5224,147 @@ bad:
  	return error;
  }
  
@@ -98171,19 +98228,44 @@ index efb3d69604b11dffee4c9692533d3a2ef5cb1144..cf16845bb0bf747f93a94452c52218a0
 +{
 +#if defined(ARM64_BOARD_CONFIG_PLJ110)
 +	static unsigned observations, cc_observations;
-+	char path[256] = "";
++	static unsigned wallpaper_fail_observations;
++	char path[384] = "";
 +	int cc_observe = 0;
 +	int carrier_observe = 0;
 +	proc_t p = vfs_context_proc(ctx);
 +	int observe = 0;
 +	extern int plj110_early_is(void);
-+	if (plj110_early_is() && observations < 48 &&
-+	    (!strcmp(p->p_comm, "PosterBoard") || !strcmp(p->p_comm, "CollectionsPoste")) &&
-+	    UIO_SEG_IS_USER_SPACE(ndp->ni_segflg)) {
++	/*
++	 * Wallpaper line (r2194): the old observer only matched PosterBoard /
++	 * CollectionsPoster opening a *Wallpaper*.plist, capped at 48 lines.
++	 * r2194 used 45 of them enumerating Stripe/Bokeh plists at 15.8-16.4 s
++	 * (all errno=0) and then went blind exactly where the visual stall is:
++	 * MercuryPosterExtension (the renderer that actually draws/snapshots),
++	 * AmbientPhotoFramePosterProvider, the PRBPosterExtensionDataStore
++	 * sqlite/GalleryCache/snapshot files, and relative openat() names that
++	 * carry no "Wallpaper" substring. Match the poster family by p_comm
++	 * prefix (p_comm is truncated) and any poster-store / wallpaper /
++	 * snapshot-cache path; failures get their own budget so a plist
++	 * enumeration can never starve the errno!=0 evidence again.
++	 */
++	if (plj110_early_is() && UIO_SEG_IS_USER_SPACE(ndp->ni_segflg) &&
++	    (!strncmp(p->p_comm, "PosterBoard", 11) ||
++	     !strncmp(p->p_comm, "CollectionsPost", 15) ||
++	     !strncmp(p->p_comm, "MercuryPoster", 13) ||
++	     !strncmp(p->p_comm, "AmbientPhoto", 12))) {
 +		size_t copied = 0;
 +		if (!copyinstr(ndp->ni_dirp, path, sizeof(path), &copied) &&
-+		    plj110_text_contains(path, "Wallpaper") && plj110_text_contains(path, ".plist")) {
-+			observe = __sync_fetch_and_add(&observations, 1) < 48;
++		    (plj110_text_contains(path, "Wallpaper") ||
++		     plj110_text_contains(path, "PRBPosterExtensionDataStore") ||
++		     plj110_text_contains(path, "GalleryCache") ||
++		     plj110_text_contains(path, "PFTemporaryDirectory") ||
++		     plj110_text_contains(path, "Poster") ||
++		     plj110_text_contains(path, ".sqlite") ||
++		     plj110_text_contains(path, ".atx") ||
++		     plj110_text_contains(path, ".png") ||
++		     plj110_text_contains(path, ".jpg") ||
++		     plj110_text_contains(path, ".heic"))) {
++			observe = 1; /* budget decided after the call, by errno */
 +		}
 +	}
 +#endif
@@ -98210,8 +98292,11 @@ index efb3d69604b11dffee4c9692533d3a2ef5cb1144..cf16845bb0bf747f93a94452c52218a0
 +	    (plj110_cc_path_interesting(path) && __sync_fetch_and_add(&cc_observations, 1) < 200))) {
 +		printf("PLJ110 CC OPEN: path=%s flags=%x errno=%d\n", path, uflags, error);
 +	}
-+	if (observe) printf("PLJ110 WALLPAPER OPEN: caller=%s path=%s flags=%x errno=%d fd=%d\n",
-+	    p->p_comm, path, uflags, error, error ? -1 : *retval);
++	if (observe && (error ?
++	    __sync_fetch_and_add(&wallpaper_fail_observations, 1) < 64 :
++	    __sync_fetch_and_add(&observations, 1) < 128))
++		printf("PLJ110 WALLPAPER OPEN: caller=%s pid=%d path=%s flags=%x errno=%d fd=%d\n",
++		    p->p_comm, p->p_pid, path, uflags, error, error ? -1 : *retval);
 +#endif
 +	return error;
 +}
@@ -149841,7 +149926,7 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
  #include <pexpert/arm/protos.h>
  #include <kern/sched_prim.h>
  #ifdef PL011_UART
-@@ -751,6 +752,506 @@ static void uart_puts_force_poll_device(
+@@ -751,6 +752,535 @@ static void uart_puts_force_poll_device(
  	const char *str,
  	struct pe_serial_functions *fns);
  
@@ -149993,8 +150078,33 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
 + * it). Set on the framebuffer workloop before plj110_lk_gui_present(). */
 +uint64_t plj110_lk_gui_target(unsigned slot) {
 + if (slot == 2 && !plj110_lk_double_ok()) return 0;
++ plj110_lk_next_surface_pa = 0; plj110_lk_next_hw_pa = 0;
 + plj110_lk_next_pa = slot == 2 ? PLJ110_LK_SLOT2 : PLJ110_LK_FB;
 + return plj110_lk_next_pa;
++}
++/* Zero-copy present: program the next GUI start to fetch a validated
++ * client surface (1254x2760 BGRA, pitch 5120, contiguous below 4 GiB,
++ * held by the framebuffer) instead of an LK slot. The EXDMA layer keeps
++ * its 1256x2760/pitch-5120 configuration; columns 1254-1255 read the
++ * surface row padding, which the framebuffer blackens once. Returns pa
++ * on success, 0 when the single-engine rule or the address check fails
++ * (caller falls back to the copy present). */
++uint64_t plj110_lk_gui_target_surface(uint64_t pa) {
++ if (!pa || (pa & 15u) || pa + 5120ULL * 2760ULL > 0x100000000ULL) return 0;
++ if (!plj110_lk_double_ok()) return 0;
++ plj110_lk_next_surface_pa = pa; plj110_lk_next_hw_pa = 0;
++ plj110_lk_next_surface_centered = 1;
++ plj110_lk_next_pa = pa;
++ return pa;
++}
++/* HWCOMPOSE: layer0+layer1 validated fullscreen BGRA contiguous surfaces. */
++uint64_t plj110_lk_gui_target_surfaces(uint64_t pa0, uint64_t pa1) {
++ if (!pa0 || !pa1 || pa0 == pa1 || (pa0 & 15u) || (pa1 & 15u)) return 0;
++ if (pa0 + 5120ULL*2760ULL > 0x100000000ULL || pa1 + 5120ULL*2760ULL > 0x100000000ULL) return 0;
++ if (!plj110_lk_double_ok() || !plj110_lk_hwcompose_engine || !plj110_lk_hw_banner_pa) return 0;
++ plj110_lk_next_surface_pa = pa0; plj110_lk_next_hw_pa = pa1;
++ plj110_lk_next_surface_centered = 1; plj110_lk_next_pa = pa0;
++ return pa0;
 +}
 +/* NativeMetal V2 Phase 5: physical address of LK reservation slot 2 or 3 for a native scan-out
 + * buffer (0 when the single-engine double-buffer rule does not hold) and the GUI target by
@@ -150006,11 +150116,15 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
 +uint64_t plj110_lk_gui_target_pa(uint64_t pa) {
 + if (pa != PLJ110_LK_FB && pa != PLJ110_LK_SLOT2 && pa != PLJ110_LK_SLOT3) return 0;
 + if (pa != PLJ110_LK_FB && !plj110_lk_double_ok()) return 0;
++ plj110_lk_next_surface_pa = 0;
 + plj110_lk_next_pa = pa;
 + return pa;
 +}
 +/* Slot the panel engine fetches now (after the last start). */
-+unsigned plj110_lk_gui_shown(void) { return plj110_lk_scan_pa == PLJ110_LK_SLOT2 ? 2u : 0u; }
++unsigned plj110_lk_gui_shown(void) {
++ if (plj110_lk_scan_pa == PLJ110_LK_SLOT2) return 2u;
++ return plj110_lk_scan_pa == PLJ110_LK_FB ? 0u : 3u;   /* 3: zero-copy client surface */
++}
 +int plj110_lk_gui_cancel(void) { return plj110_lk_gui_disarm(); }
 +/* True once per observed TE_RDY; used only by the runtime display switch. */
 +int plj110_lk_gui_te_consume(void) { return plj110_lk_gui_te_poll(); }
@@ -150058,7 +150172,7 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
 +static uint64_t plj110_lk_overlay_bytes[4];
 +static uint32_t plj110_lk_overlay_pitch[4];
 +static uint32_t plj110_lk_overlay_height[4];
-+static unsigned plj110_lk_overlay_engine[4];
++static unsigned plj110_lk_hw_engine[4];
 +static unsigned plj110_lk_overlays;
 +static int plj110_lk_overlay_mode;
 +static void plj110_lk_scan_overlays(void) {
@@ -150087,7 +150201,7 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
 +  plj110_lk_overlay_bytes[plj110_lk_overlays]=bytes;
 +  plj110_lk_overlay_pitch[plj110_lk_overlays]=pitch;
 +  plj110_lk_overlay_height[plj110_lk_overlays]=h;
-+  plj110_lk_overlay_engine[plj110_lk_overlays]=i;
++  plj110_lk_hw_engine[plj110_lk_overlays]=i;
 +  plj110_lk_overlays++;
 +  printf("PLJ110 LK overlay: i=%u addr=%llx %ux%u pitch=%u %llu B queued (%s)\n",
 +   i,address,w,h,pitch,(unsigned long long)bytes,plj110_lk_overlay_mode==1?"clear":"observe only");
@@ -150098,7 +150212,7 @@ index 032d9e00b8fa36dda012a96179b06ca17b48b076..5922fc38de512d07ded84273fc4f83fc
 + uint32_t *pitch, uint32_t *height) {
 + if(index>=plj110_lk_overlays)return 0;
 + *address=plj110_lk_overlay_address[index];*bytes=plj110_lk_overlay_bytes[index];
-+ *engine=plj110_lk_overlay_engine[index];
++ *engine=plj110_lk_hw_engine[index];
 + *pitch=plj110_lk_overlay_pitch[index];*height=plj110_lk_overlay_height[index];
 + return 1;
 +}

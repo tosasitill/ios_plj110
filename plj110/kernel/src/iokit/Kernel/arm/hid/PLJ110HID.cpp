@@ -650,3 +650,4 @@ plj110_hid_touch(int finger, int down, int x, int y)
 
 #include "PLJ110Proximity.inc"
 #include "PLJ110Accelerometer.inc"
+#include "PLJ110GyroCompass.inc"

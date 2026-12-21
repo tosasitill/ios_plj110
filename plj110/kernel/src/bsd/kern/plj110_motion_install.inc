@@ -3,7 +3,14 @@
 #include "../../../generated/plj110_motion_bridge.inc"
 static bool plj110_motion_bridge_installed;
 static int plj110_motion_mode(void)
-{ return plj110_arg("plj110_motion",(plj110_arg("plj110s",0)&16)?3:0); }
+{
+ /* Sensors default on via board defaults, but this bridge is an iOS 16
+  * backboardd DYLD adapter: only an explicit boot token may inject it.
+  * Default-on motion on iOS 27 must not load an iOS 16 dylib. */
+ int mode=0;
+ if (PE_parse_boot_argn("plj110_motion",&mode,sizeof(mode))) return mode;
+ return (plj110_arg("plj110s",0)&16)?3:0;
+}
 static int plj110_motion_install(proc_t p,user_addr_t scratch,user_addr_t end)
 {
  if (!plj110_early_is() || plj110_motion_mode()!=3 || proc_getpid(p)!=1) return 0;

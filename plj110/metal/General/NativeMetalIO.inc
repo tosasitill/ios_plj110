@@ -156,8 +156,11 @@ static BOOL nbIOUpload(NBIOQueue *queue,id<MTLBuffer> staging,id<MTLBuffer> dest
   if(!staging||!nbIOUpload(_queue,staging,target[0],[target[1] unsignedIntegerValue],sizeof(status),&copyError)){error=copyError?:nbIOError(@"I/O status upload failed",MTLIOErrorInternal);finalStatus=MTLIOStatusError;break;}}
  NSArray *handlers;@synchronized(self){_error=error;_status=finalStatus;handlers=[_handlers copy];[_handlers removeAllObjects];[_statusTargets removeAllObjects];}
  void *previous=gActiveIOCommand;gActiveIOCommand=(__bridge void *)self;
- @try {for(MTLIOCommandBufferHandler handler in handlers)handler(self);}
- @finally {gActiveIOCommand=previous;dispatch_group_leave(_done);dispatch_semaphore_signal(_queue.capacity);}
+ // RAII guard, not @try/@finally: safe under -fno-objc-exceptions (upstream NativeMetal 24d1597).
+ struct NBIOExecuteGuard { void *previous; dispatch_group_t done; dispatch_semaphore_t capacity;
+  ~NBIOExecuteGuard(){gActiveIOCommand=previous;dispatch_group_leave(done);dispatch_semaphore_signal(capacity);} };
+ NBIOExecuteGuard guard{previous,_done,_queue.capacity};
+ for(MTLIOCommandBufferHandler handler in handlers)handler(self);
 }
 @end
 @implementation NBIOQueue

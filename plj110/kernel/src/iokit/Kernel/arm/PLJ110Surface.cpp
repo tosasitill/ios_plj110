@@ -33,6 +33,8 @@
 #include "PLJ110Surface.h"
 
 #if defined(PLJ110)
+#include "PLJ110Board.h"
+#include "PLJ110DisplayGeometry.h"
 #include <IOKit/IOService.h>
 #include <kern/thread_call.h>
 #include <IOKit/IOUserClient.h>
@@ -395,21 +397,32 @@ plj110_surface_gpu_failed_seq(uint32_t id)
 	s->release();
 	return seq;
 }
-void
-plj110_surface_cpu_acquire(PLJ110Surface *s)
+bool
+plj110_surface_cpu_acquire_claim(PLJ110Surface *s, uintptr_t *va, uint64_t *length)
 {
 	if (s == NULL || !__atomic_load_n(&s->gpuDirty, __ATOMIC_ACQUIRE)) {
-		return;
+		return false;
 	}
-	const uintptr_t va = s->kernelAddress();
-	const uint64_t length = s->memory != NULL ? s->memory->getLength() : 0;
-	if (va == 0 || length == 0) {
-		return;
+	const uintptr_t addr = s->kernelAddress();
+	const uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
+	if (addr == 0 || len == 0) {
+		return false;
 	}
 	/* Failed mapping must leave the acquire pending. An exchange consumes
 	 * only the observed write; a subsequent producer can set it again. The
 	 * caller still owes the IOSurface CPU/GPU ownership protocol. */
 	if (!__atomic_exchange_n(&s->gpuDirty, false, __ATOMIC_ACQ_REL)) {
+		return false;
+	}
+	*va = addr;
+	*length = len;
+	return true;
+}
+
+void
+plj110_surface_cpu_invalidate_range(uintptr_t va, uint64_t length)
+{
+	if (va == 0 || length == 0) {
 		return;
 	}
 	/* Clean+invalidate (PIPT: every alias): drops the CPU's stale copies of
@@ -422,6 +435,16 @@ plj110_surface_cpu_acquire(PLJ110Surface *s)
 		__asm__ volatile ("dc civac, %0" :: "r"(a) : "memory");
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
+}
+
+void
+plj110_surface_cpu_acquire(PLJ110Surface *s)
+{
+	uintptr_t va = 0;
+	uint64_t length = 0;
+	if (plj110_surface_cpu_acquire_claim(s, &va, &length)) {
+		plj110_surface_cpu_invalidate_range(va, length);
+	}
 }
 
 /*
@@ -1306,15 +1329,17 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 		int slot = plj110_scanout_alloc_slot();
 		if (slot >= 0) {
 			/*
-			 * Real RAM, physically contiguous and below 4 GiB (the display SMMU is
-			 * bypassed). A raw physical window outside the kernel's RAM maps as
-			 * Device memory, where bzero/memcpy take alignment faults.
+			 * Use real contiguous RAM in the controller's physical address
+			 * range. EXDMA uses the address MSB register on PLJ110.
 			 */
+			const bool exdma = plj110_board();
+			const uint64_t limit = exdma ? PLJ110_EXDMA_PHYS_LIMIT : (1ULL << 32);
 			IOBufferMemoryDescriptor *cmem = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(kernel_task,
-			    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous,
-			    s->allocSize, 0x00000000fffff000ull);
-			uint64_t pa = cmem != NULL ? cmem->getPhysicalSegment(0, NULL, kIOMemoryMapperNone) : 0;
-			if (cmem != NULL && (pa == 0 || pa + s->allocSize > 0x100000000ull)) {
+			    kIODirectionInOut | kIOMemoryKernelUserShared | kIOMemoryPhysicallyContiguous | kIOMemoryMapperNone,
+			    s->allocSize, limit - PAGE_SIZE);
+			IOByteCount segmentLength = 0;
+			uint64_t pa = cmem != NULL ? cmem->getPhysicalSegment(0, &segmentLength, kIOMemoryMapperNone) : 0;
+			if (cmem != NULL && (!pa || pa >= limit || segmentLength < s->allocSize || s->allocSize > limit - pa)) {
 				cmem->release();
 				cmem = NULL;
 			}
@@ -1335,6 +1360,12 @@ IOSurfaceRootUserClient::create(IOExternalMethodArguments *args)
 				}
 			} else {
 				plj110_scanout_free_slot(slot);
+			}
+			static uint32_t scanout_told;
+			if (scanout_told++ < 8) {
+				IOLog("PLJ110 SURF: scanout-eligible %ux%u alloc %u -> pa %llx slot %d;zero-copy present %s\n",
+				    s->width, s->height, s->allocSize, s->scanoutPhys, s->scanoutSlot,
+				    s->scanoutPhys ? "possible" : "unavailable, copy fallback");
 			}
 		}
 	}

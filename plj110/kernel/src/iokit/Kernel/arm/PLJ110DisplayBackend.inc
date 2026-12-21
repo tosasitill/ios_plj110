@@ -140,6 +140,16 @@ rows(uint8_t *dst, uint32_t dst_stride, const uint8_t *src, uint32_t src_stride,
     uint32_t width, uint32_t height, Format format, bool blend)
 {
 	for (uint32_t y = 0; y < height; y++) {
+		/* The source was just CIVAC-invalidated by the CPU acquire, so
+		 * every row is a DRAM stream; pull rows ahead of the copy so
+		 * the load latency overlaps the current row instead of
+		 * serialising after the synchronous cache sweep. Prefetch is
+		 * a hint only: no pixel, bound or ordering changes. */
+		if (y + 4 < height) {
+			const uint8_t *ahead = src + (uint64_t)(y + 4) * src_stride;
+			__builtin_prefetch(ahead, 0, 0);
+			__builtin_prefetch(ahead + (uint64_t)width * 2, 0, 0);
+		}
 		row(dst + (uint64_t)y * dst_stride, src + (uint64_t)y * src_stride, width, format, blend);
 	}
 }
@@ -155,6 +165,15 @@ copy_rows_to_canvas_and_panel(uint8_t *canvas, uint8_t *panel, uint32_t stride,
 {
 	const size_t row_bytes = (size_t)width * 4;
 	for (uint32_t y = 0; y < height; y++) {
+		/* Steady-state lone-fullscreen present: source rows come from
+		 * DRAM (just invalidated), panel rows go to a WC/cached slot.
+		 * Prefetch both streams a few rows out; hint only. */
+		if (y + 4 < height) {
+			const uint8_t *ahead = src + (uint64_t)(y + 4) * src_stride;
+			__builtin_prefetch(ahead, 0, 0);
+			__builtin_prefetch(ahead + row_bytes / 2, 0, 0);
+			__builtin_prefetch(panel + (uint64_t)(y + 4) * stride, 1, 0);
+		}
 		uint8_t *canvas_row = canvas ? canvas + (uint64_t)y * stride : nullptr;
 		uint8_t *panel_row = panel + (uint64_t)y * stride;
 		const uint8_t *src_row = src + (uint64_t)y * src_stride;

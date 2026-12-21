@@ -109,6 +109,7 @@ bsd/dev/plj110_camera_sensor_session.h
 bsd/dev/plj110_camera_sensor_session.inc
 bsd/dev/plj110_camera_sensor_word.inc
 bsd/dev/plj110_camera_sensor.inc
+bsd/dev/plj110_camera_burst.h
 bsd/dev/plj110_camera_smi_a0.inc
 bsd/dev/plj110_camera_smi_clocks.h
 bsd/dev/plj110_camera_smi_clocks.inc
@@ -335,10 +336,12 @@ bsd/kern/plj110_storage_capacity.inc
 bsd/kern/plj110_torch_install.inc
 bsd/kern/plj110_ui_env.h
 bsd/kern/plj110_ui_install.inc
+bsd/kern/plj110_cc_compat.inc
 bsd/kern/plj110_update_install.inc
 bsd/plj110_hfs/core/hfs_readwrite.c
 iokit/Kernel/arm/hid/PLJ110HID.cpp
 iokit/Kernel/arm/hid/PLJ110Accelerometer.inc
+iokit/Kernel/arm/hid/PLJ110GyroCompass.inc
 iokit/Kernel/arm/hid/PLJ110AmbientLight.inc
 iokit/Kernel/arm/hid/PLJ110Barometer.inc
 iokit/Kernel/arm/hid/PLJ110Proximity.inc
@@ -425,6 +428,7 @@ iokit/Kernel/arm/PLJ110Messages.inc
 iokit/Kernel/arm/PLJ110MetalABI.h
 iokit/Kernel/arm/PLJ110MetalPolicy.h
 iokit/Kernel/arm/PLJ110Motion.h
+iokit/Kernel/arm/PLJ110Heading.h
 iokit/Kernel/arm/PLJ110MT6379ADC.h
 iokit/Kernel/arm/PLJ110MT6379MFD.h
 iokit/Kernel/arm/PLJ110MT6379PDSink.h

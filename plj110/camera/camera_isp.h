@@ -152,5 +152,9 @@ bool isp_load_tuning(struct isp *isp, const char *path);
 void isp_tune(struct isp *isp, float lux_index, float cct);
 /* the colour temperature the white balance is at, by the tuning's reference lights (0: there are none) */
 float isp_cct(const struct isp *isp);
-
+/* Multi-frame RAW10 fusion (MFNR same-exposure / HDR exposure-normalised): robust linear-domain
+ * merge of count frames shifted by whole Bayer cells into out (packed RAW10, f geometry).
+ * False leaves out untouched in contract; caller falls back to frames[0]. */
+bool isp_fuse_raw10(const struct hakios_camera_frame *f, const uint8_t *const *frames, const float *exposure,
+    const int *shift_cells_x, const int *shift_cells_y, unsigned count, uint8_t *out, unsigned *merged);
 #endif

@@ -16,7 +16,7 @@ gpuAddress	nativemetal	real	P4	no	unverified
 gpuResourceID	nativemetal	real	P4	yes	unverified	
 resourceIndex	nativemetal	real	P4	no	unverified	
 reflection	nativemetal	real	P4	no	unverified	
-usesMeshShaderEmulation	nativemetal	real	P4	no	unverified	
+usesMeshShaderEmulation	nativemetal	honest-no	P4	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 vertexDebugInstrumentationData	nativemetal	real	P4	no	unverified	
 fragmentDebugInstrumentationData	nativemetal	real	P4	no	unverified	
 vertexFunctionHandleWithFunction:	nativemetal	real	P4	no	unverified	
@@ -28,16 +28,16 @@ newVisibleFunctionTableWithDescriptor:stage:	nativemetal	real	P4	yes	unverified
 dealloc	nativemetal	real	P4	yes	unverified	
 requiredThreadsPerTileThreadgroup	nativemetal	real	P4	no	unverified	
 requiredThreadsPerObjectThreadgroup	nativemetal	real	P4	no	unverified	
-requiredThreadsPerMeshThreadgroup	nativemetal	real	P4	no	unverified	
+requiredThreadsPerMeshThreadgroup	nativemetal	honest-no	P4	no	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 newRenderPipelineDescriptorForSpecialization	nativemetal	real	P4	no	unverified	
 newIntersectionFunctionTableWithDescriptor:stage:	nativemetal	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 newRenderPipelineStateWithAdditionalBinaryFunctions:error:	nativemetal	real	P4	yes	unverified	
 newRenderPipelineStateWithBinaryFunctions:error:	nativemetal	real	P4	no	unverified	
 maxTotalThreadsPerObjectThreadgroup	plj110-only	real	P4	yes	unverified	
-maxTotalThreadsPerMeshThreadgroup	plj110-only	real	P4	yes	unverified	
+maxTotalThreadsPerMeshThreadgroup	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 objectThreadExecutionWidth	plj110-only	real	P4	yes	unverified	
-meshThreadExecutionWidth	plj110-only	real	P4	yes	unverified	
-maxTotalThreadgroupsPerMeshGrid	plj110-only	real	P4	yes	unverified	
+meshThreadExecutionWidth	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+maxTotalThreadgroupsPerMeshGrid	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 resolveInstanceMethod:	plj110-only	real	P4	yes	unverified	
 methodSignatureForSelector:	plj110-only	real	P4	yes	unverified	
 forwardInvocation:	plj110-only	real	P4	yes	unverified	

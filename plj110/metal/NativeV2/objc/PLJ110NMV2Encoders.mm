@@ -6,9 +6,11 @@
 //
 // Rules kept here:
 //  - Encoders are never nil. Something this line cannot do (tessellation, mesh/object, tile shading,
-//    imageblocks, ray tracing, function pointers, counters, indirect command buffers, vertex
-//    amplification > 1) is an honest refusal: the command buffer completes with an error naming it
-//    (counted, logged), it is never dropped silently.
+//    imageblocks, ray tracing, function pointers, GPU-encoded indirect command buffers,
+//    vertex amplification > 1) is an honest refusal: the command buffer completes with an error
+//    naming it (counted, logged), it is never dropped silently. CPU-encoded indirect command
+//    buffers are real (PLJ110NMV2Indirect.mm): execute splices pre-recorded fragments into the
+//    pass, then the encoder restores the bindings the splice overwrote.
 //  - Events and MTLFence updates/waits live in the same command stream as the passes, so Metal
 //    ordering (signal after the work before it, wait before the work after it) is the stream order.
 //  - IOSurface-backed textures get their seed sync before commit and their write-back after a
@@ -22,6 +24,8 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <unistd.h>
 
 // Implemented by the OX visible-function-table object: the buffer the table's entries live in.
 @protocol PLJ110NMV2FunctionTableBacking
@@ -142,8 +146,50 @@ extern "C" bool plj110nmv2_cb_event(PLJ110NMV2CommandBuffer *cb, uint32_t event,
 extern "C" void plj110nmv2_cb_will_commit(PLJ110NMV2CommandBuffer *cb) {
     PLJ110NMV2Recording *r = cb->_recording;
     if (!r) return;
+    // Upstream f00ab65: a commit racing another thread's still-open encoder waits (bounded)
+    // for its endEncoding instead of refusing the whole buffer; the owner thread itself
+    // committing with its encoder open is a client bug and refuses at once, as before.
+    if (r->openEncoder && !(r->openEncoderOwnerValid && pthread_equal(r->openEncoderOwner, pthread_self()))) {
+        const uint64_t deadline = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) + 250ull * 1000 * 1000;
+        while (r->openEncoder && clock_gettime_nsec_np(CLOCK_UPTIME_RAW) < deadline) usleep(100);
+        if (!r->openEncoder) plj110nmv2_log("commit waited for cross-thread encoder endEncoding");
+    }
     if (r->openEncoder) plj110nmv2_cb_refuse(cb, @"commit while an encoder is still open (missing endEncoding)");
     for (PLJ110NMV2SurfaceRoot *root in r->roots) [root prepareForGPU];
+}
+
+// Acquire PLJ110RenderScope entries for all host-imported BOs (IOSurface roots and no-copy buffers)
+// referenced by this command buffer before submission; released at confirmed completion.
+static void plj110nmv2_scope_acquire(PLJ110NMV2Recording *r) {
+    if (!r || !plj110nmv2_cache_scope) return;
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    bool holdAll = false;
+    for (PLJ110NMV2SurfaceRoot *root in r->roots) {
+        if (root->_scopeBytes) ranges.emplace_back(root->_scopeBase, root->_scopeBytes);
+        else holdAll = true;
+    }
+    // ICB execute nests its keep-alive objects as one NSArray entry (unioning them
+    // per execute would cost more than the splice saves); flatten one level here.
+    for (id obj in r->keep) {
+        NSArray *nested = [obj isKindOfClass:[NSArray class]] ? obj : nil;
+        for (id inner in nested ?: @[obj]) {
+            if ([inner isKindOfClass:[PLJ110NMV2Resource class]]) {
+                PLJ110NMV2Resource *res = (PLJ110NMV2Resource *)inner;
+                if (res->_scopeBytes) ranges.emplace_back(res->_scopeBase, res->_scopeBytes);
+                else if (res->_scopeImported) holdAll = true;
+            }
+        }
+    }
+    if (!ranges.empty()) {
+        std::sort(ranges.begin(), ranges.end());
+        ranges.erase(std::unique(ranges.begin(), ranges.end()), ranges.end());
+        r->scopeRanges.reserve(ranges.size());
+        for (const auto &v : ranges) {
+            if (plj110nmv2_cache_scope(kPLJ110ScopeAcquire, v.first, v.second)) r->scopeRanges.push_back(v);
+            else holdAll = true;
+        }
+    }
+    if (holdAll) r->scopeHoldAll = plj110nmv2_cache_scope(kPLJ110ScopeHoldAll, 0, 0);
 }
 
 extern "C" int32_t plj110nmv2_cb_commit(PLJ110NMV2CommandBuffer *cb, PLJ110NmBatch *batch, PLJ110NmFenceToken *out_fence) {
@@ -165,13 +211,17 @@ extern "C" int32_t plj110nmv2_cb_commit(PLJ110NMV2CommandBuffer *cb, PLJ110NmBat
     }
     PLJ110NMV2State *st = plj110nmv2_state(cb->_device);
     ++g_oe_recorded_commits;
-    return plj110nm_batch_commit_recorded(st->_dev, cb->_queue->_queue, &r->rec, NULL, 0, r->flags, out_fence);
+    plj110nmv2_scope_acquire(r);
+    int32_t rc = plj110nm_batch_commit_recorded(st->_dev, cb->_queue->_queue, &r->rec, NULL, 0, r->flags, out_fence);
+    if (rc != PLJ110NM_OK) plj110nmv2_scope_release(r);
+    return rc;
 }
 
 extern "C" void plj110nmv2_cb_dealloc(PLJ110NMV2CommandBuffer *cb) {
     PLJ110NMV2Recording *rec = cb->_recording;
     cb->_recording = NULL;
     if (!rec) return;
+    plj110nmv2_scope_release(rec);
     if (rec->rec.payload_cap <= (256u << 10) && rec->rec.cmd_cap <= 4096u) {
         plj110nm_rec_reset(&rec->rec);
         rec->flags = 0;
@@ -245,12 +295,19 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
     const void *_boundBuf[3][31];
     uint64_t _boundBufOff[3][31];
     uint32_t _boundBufValid[3];
+    NSData *_boundBytes[3][31];  // retained setBytes: copies, re-bound after an ICB execute overwrites the slot
     const void *_boundTex[3][32];
     uint32_t _boundTexValid[3];
     const void *_boundSmp[3][16];
     uint32_t _boundSmpLodMin[3][16];
     uint32_t _boundSmpLodMax[3][16];
     uint16_t _boundSmpValid[3];
+    // Stage-boundary counter samples taken at endEncoding (pass descriptor attachments):
+    // up to 4 attachments x (end of vertex + end of fragment).
+    id _counterEndBuffer[8];
+    NSUInteger _counterEndIndex[8];
+    uint16_t _counterEndFlags[8];
+    int _counterEndCount;
 }
 @end
 
@@ -345,7 +402,7 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
     if (_ended) return;
     [self endPass];
     _ended = YES;
-    if (_r->openEncoder == self) _r->openEncoder = nil;
+    if (_r->openEncoder == self) { _r->openEncoder = nil; _r->openEncoderOwnerValid = false; }
 }
 - (void)endPass {}
 - (void)insertDebugSignpost:(NSString *)string {}   // no capture tooling on this device: nothing consumes markers
@@ -361,6 +418,7 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
     uint32_t bit = 1u << index;
     if ((_boundBufValid[sl] & bit) && _boundBuf[sl][index] == bptr && _boundBufOff[sl][index] == offset) return;
     _boundBufValid[sl] |= bit;
+    _boundBytes[sl][index] = nil;
     _boundBuf[sl][index] = bptr;
     _boundBufOff[sl][index] = offset;
     PLJ110NmBindPayload p;
@@ -412,6 +470,7 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
     if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
     int sl = [self slot:stage];
     _boundBufValid[sl] &= ~(1u << index);
+    _boundBytes[sl][index] = length ? [NSData dataWithBytes:bytes length:length] : [NSData data];
     PLJ110NmBindPayload p;
     memset(&p, 0, sizeof p);
     p.stage = stage;
@@ -480,6 +539,29 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
     PLJ110NmBarrierPayload p = {before, after};
     [self push:PLJ110NM_OPCODE_BARRIER payload:&p bytes:sizeof p];
 }
+// After an ICB execute spliced its own buffer bindings into the stream, re-bind the
+// encoder's (Metal: execute does not change encoder state). Slots the encoder never
+// bound are unbound again; setBytes: slots re-bind their retained copy. Textures and
+// samplers need no restore: indirect commands cannot bind them.
+- (void)restoreBuffersAfterICB:(const PLJ110NMV2ICBDisturbance *)d {
+    const uint32_t masks[3] = {d->vertex_mask, d->fragment_mask, d->kernel_mask};
+    const uint32_t stages[3] = {kPLJ110StageVertex, kPLJ110StageFragment, kPLJ110StageCompute};
+    for (int sl = 0; sl < 3; ++sl) {
+        if (!masks[sl]) continue;
+        for (uint32_t i = 0; i < 31; ++i) {
+            if (!(masks[sl] & (1u << i))) continue;
+            if (_boundBytes[sl][i]) {
+                NSData *bytes = _boundBytes[sl][i];
+                [self bindBytes:bytes.bytes length:bytes.length index:i stage:stages[sl]];
+            } else {
+                const void *ptr = (_boundBufValid[sl] & (1u << i)) ? _boundBuf[sl][i] : NULL;
+                uint64_t off = ptr ? _boundBufOff[sl][i] : 0;
+                _boundBufValid[sl] &= ~(1u << i);
+                [self bindBuffer:(__bridge id<MTLBuffer>)ptr offset:(NSUInteger)off index:i stage:stages[sl]];
+            }
+        }
+    }
+}
 - (void)useResourceObject:(id)resource usage:(MTLResourceUsage)usage stages:(uint32_t)stages {
     PLJ110NmResourceToken t = [self use:resource access:plj110nmv2_usage_access(usage)];
     if (!t.id) return;
@@ -500,8 +582,41 @@ extern "C" __attribute__((visibility("default"))) bool plj110nmv2_cb_adopt_child
 }
 - (void)updateFence:(id<MTLFence>)fence { [self fence:fence update:true stages:_fenceStages]; }
 - (void)waitForFence:(id<MTLFence>)fence { [self fence:fence update:false stages:_fenceStages]; }
+// Counter timestamp sample (PLJ110NMV2Counters.mm): WRITE_TIMESTAMP into the sample buffer's
+// backing buffer. Flags: bit 0 barrier, bits 1..2 stream (0 auto, 1 fragment start,
+// 2 fragment end) -- the planner's Lower::write_timestamp contract.
+- (void)sampleCounter:(id<MTLCounterSampleBuffer>)b index:(NSUInteger)i flags:(uint16_t)flags {
+    NSUInteger sampleCount = 0;
+    id<MTLBuffer> backing = plj110nmv2_counter_backing(b, &sampleCount);
+    if (!backing || i >= sampleCount) { [self refuse:@"invalid counter sample target"]; return; }
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    [self keep:b];
+    PLJ110NmTimestampPayload p;
+    memset(&p, 0, sizeof p);
+    p.dst = [self use:backing access:PLJ110NM_ACCESS_WRITE];
+    p.offset = i * sizeof(uint64_t);
+    if (!p.dst.id) { [self refuse:@"counter sample buffer has no GPU backing"]; return; }
+    if (![self push:PLJ110NM_OPCODE_WRITE_TIMESTAMP payload:&p bytes:sizeof p]) {
+        [self refuse:@"counter sample record failed"];
+        return;
+    }
+    _r->rec.cmds[_r->rec.cmd_count - 1].flags = flags;
+}
+- (void)recordCounterEnd:(id<MTLCounterSampleBuffer>)b index:(NSUInteger)i flags:(uint16_t)flags {
+    if (!b || i == MTLCounterDontSample) return;
+    if (_counterEndCount >= 8) { [self refuse:@"too many counter sample attachments"]; return; }
+    _counterEndBuffer[_counterEndCount] = b;
+    _counterEndIndex[_counterEndCount] = i;
+    _counterEndFlags[_counterEndCount] = flags;
+    ++_counterEndCount;
+}
+- (void)emitCounterEnds {
+    for (int k = 0; k < _counterEndCount; ++k)
+        [self sampleCounter:_counterEndBuffer[k] index:_counterEndIndex[k] flags:_counterEndFlags[k]];
+    _counterEndCount = 0;
+}
 - (void)sampleCountersInBuffer:(id<MTLCounterSampleBuffer>)b atSampleIndex:(NSUInteger)i withBarrier:(BOOL)barrier {
-    [self refuse:@"counter sampling is not supported"];
+    [self sampleCounter:b index:i flags:barrier ? 1 : 0];
 }
 @end
 
@@ -510,6 +625,8 @@ static bool plj110nmv2_begin_encoder(PLJ110NMV2CommandBuffer *cb, PLJ110NMV2Enco
     if (cb->_status.load() >= MTLCommandBufferStatusCommitted) { plj110nmv2_cb_refuse(cb, @"encoder on a committed command buffer"); return false; }
     if (r->openEncoder) plj110nmv2_cb_refuse(cb, @"new encoder while another encoder is open");
     r->openEncoder = e;
+    r->openEncoderOwner = pthread_self();
+    r->openEncoderOwnerValid = true;
     r->rec.pass_id = ++g_oe_pass_ids;
     return true;
 }
@@ -532,10 +649,19 @@ static bool plj110nmv2_begin_encoder(PLJ110NMV2CommandBuffer *cb, PLJ110NMV2Enco
     uint32_t _frontRef, _backRef;
     PLJ110NmRasterPayload _raster;
     BOOL _vpValid, _scValid, _rasterPushed, _dssPushed, _blendValid;
+    BOOL _depthBiasValid, _sampleMaskValid;
     float _lastVP[6];
     uint32_t _lastSc[4];
     float _lastBlend[4];
+    float _lastDepthBias[3];
+    uint32_t _lastSampleMask;
     NSUInteger _tileWidth, _tileHeight;
+    // Tile shading state: attachments captured for seed/writeback binding.
+    id<MTLTexture> _colorTex[8];
+    NSUInteger _colorLevel[8], _colorSlice[8];
+    PLJ110NMV2RenderPipelineState *_tilePipeline;
+    NSUInteger _passWidth, _passHeight, _passLayers, _passSamples;
+    NSUInteger _imageblockSampleLength;
     // 529 black-screen diagnostics (first passes of each process): what the pass targets and draws.
     int _dbg;                    // -1: not sampled
     uint32_t _dbgDraws, _dbgPrim, _dbgVerts, _dbgLoad, _dbgStore, _dbgW, _dbgH;
@@ -715,6 +841,9 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
         MTLRenderPassColorAttachmentDescriptor *a = d.colorAttachments[i];
         if (!a.texture) continue;
         plj110nmv2_attachment(e, a, MTLPixelFormatInvalid, i, &p.color[i]);
+        e->_colorTex[i] = a.texture;
+        e->_colorLevel[i] = a.level;
+        e->_colorSlice[i] = a.slice;
         MTLClearColor c = a.clearColor;
         p.color[i].clear[0] = c.red; p.color[i].clear[1] = c.green; p.color[i].clear[2] = c.blue; p.color[i].clear[3] = c.alpha;
         p.color_count = i + 1;
@@ -749,15 +878,34 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
     p.tile_height = (uint32_t)d.tileHeight;
     e->_tileWidth = d.tileWidth;
     e->_tileHeight = d.tileHeight;
+    e->_passWidth = p.width;
+    e->_passHeight = p.height;
+    e->_passLayers = p.layers ? p.layers : 1;
+    e->_passSamples = p.sample_count;
+    e->_imageblockSampleLength = d.imageblockSampleLength;
     if (d.imageblockSampleLength > 32768) [e refuse:@"imageblock sample length exceeds tile memory"];
     if (d.rasterizationRateMap) [e refuse:@"rasterization rate maps are not supported"];
-    for (NSUInteger i = 0; i < 4; ++i)
-        if (d.sampleBufferAttachments[i].sampleBuffer) [e refuse:@"counter sample buffers are not supported"];
+    // Stage-boundary counter samples: start of vertex is taken on the compute stream before
+    // the pass begins (the sync counters order the pass after it); the rest are recorded
+    // after BEGIN_RENDER_PASS below.
+    for (NSUInteger i = 0; i < 4; ++i) {
+        MTLRenderPassSampleBufferAttachmentDescriptor *att = d.sampleBufferAttachments[i];
+        if (att.sampleBuffer && att.startOfVertexSampleIndex != MTLCounterDontSample)
+            [e sampleCounter:att.sampleBuffer index:att.startOfVertexSampleIndex flags:1];
+    }
     if (!p.width || !p.height) [e refuse:@"render pass without attachments needs renderTargetWidth/Height"];
     void *copied = plj110nm_rec_push(&e->_r->rec, PLJ110NM_OPCODE_BEGIN_RENDER_PASS, &p, sizeof p);
     if (copied) {
         e->_passOffset = (uint32_t)((uint8_t *)copied - e->_r->rec.payload);
         e->_passValid = YES;
+    }
+    for (NSUInteger i = 0; i < 4; ++i) {
+        MTLRenderPassSampleBufferAttachmentDescriptor *att = d.sampleBufferAttachments[i];
+        if (!att.sampleBuffer) continue;
+        if (att.startOfFragmentSampleIndex != MTLCounterDontSample)
+            [e sampleCounter:att.sampleBuffer index:att.startOfFragmentSampleIndex flags:1 | (1 << 1)];
+        [e recordCounterEnd:att.sampleBuffer index:att.endOfVertexSampleIndex flags:1];
+        [e recordCounterEnd:att.sampleBuffer index:att.endOfFragmentSampleIndex flags:1 | (2 << 1)];
     }
     e->_r->flags |= PLJ110NM_BATCH_FLAGS_NEEDS_TILER | PLJ110NM_BATCH_FLAGS_NEEDS_FRAGMENT;
     // r48/r49: this icon pass leaves fragment scoreboard 3 pending until
@@ -840,6 +988,7 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
                 [self useResourceObject:_resolveSurface[i] usage:MTLResourceUsageWrite stages:PLJ110NM_STAGE_MASK_FRAGMENT];
         }
     }
+    [self emitCounterEnds];
     [self push:PLJ110NM_OPCODE_END_RENDER_PASS payload:NULL bytes:0];
     if (_dbg < 0) return;
     id<MTLTexture> tex = _dbgTex;
@@ -927,16 +1076,32 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
     [self push:PLJ110NM_OPCODE_SET_DEPTH_STENCIL_STATE payload:&p bytes:sizeof p];
 }
 - (bool)ready {
-    if (!_pipeline) { [self refuse:@"draw without a render pipeline state"]; return false; }
+    if (!_pipeline || _pipeline->_isTile) { [self refuse:@"draw without a render pipeline state"]; return false; }
     return true;
 }
 
 // Pipeline and fixed-function state.
 - (void)setRenderPipelineState:(id<MTLRenderPipelineState>)state {
     if (![(id)state isKindOfClass:[PLJ110NMV2RenderPipelineState class]]) { [self refuse:@"foreign or nil render pipeline state"]; return; }
-    if (_pipeline == (PLJ110NMV2RenderPipelineState *)state) return;
-    _pipeline = (PLJ110NMV2RenderPipelineState *)state;
+    PLJ110NMV2RenderPipelineState *ps = (PLJ110NMV2RenderPipelineState *)state;
     [self keep:state];
+    if (ps->_isTile) {
+        // Tile PSO: no BIND_RENDER_PIPELINE; dispatchThreadsPerTile compiles a
+        // seed/writeback variant and records DISPATCH_TILE.
+        _tilePipeline = ps;
+        for (int i = 0; i < 8; ++i) {
+            if (ps->_colorFormats[i] && _colorTex[i] &&
+                ps->_colorFormats[i] != (uint32_t)_colorTex[i].pixelFormat)
+                [self refuse:[NSString stringWithFormat:@"tile pipeline colour %d format %u != attachment format %lu",
+                              i, ps->_colorFormats[i], (unsigned long)_colorTex[i].pixelFormat]];
+        }
+        if (ps->_sampleCount && _passSamples && ps->_sampleCount != _passSamples)
+            [self refuse:[NSString stringWithFormat:@"tile pipeline rasterSampleCount %u != pass sample count %lu",
+                          ps->_sampleCount, (unsigned long)_passSamples]];
+        return;
+    }
+    if (_pipeline == ps) return;
+    _pipeline = ps;
     PLJ110NmBindPipelinePayload p = {_pipeline->_pipeline};
     [self push:PLJ110NM_OPCODE_BIND_RENDER_PIPELINE payload:&p bytes:sizeof p];
 }
@@ -987,9 +1152,11 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
     _raster.depth_clip_mode = (uint32_t)m; _rasterPushed = YES; [self pushRaster];
 }
 - (void)setDepthBias:(float)bias slopeScale:(float)slope clamp:(float)clamp {
-    PLJ110NmDepthBiasPayload p;
-    memset(&p, 0, sizeof p);
-    p.bias = bias; p.slope = slope; p.clamp = clamp;
+    float cur[3] = {bias, slope, clamp};
+    if (_depthBiasValid && memcmp(_lastDepthBias, cur, sizeof cur) == 0) return;
+    memcpy(_lastDepthBias, cur, sizeof cur);
+    _depthBiasValid = YES;
+    PLJ110NmDepthBiasPayload p = {bias, slope, clamp, 0};
     [self push:PLJ110NM_OPCODE_SET_DEPTH_BIAS payload:&p bytes:sizeof p];
 }
 - (void)setDepthStencilState:(id<MTLDepthStencilState>)state {
@@ -1017,7 +1184,11 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
 }
 // sampleMask: the DCD sample mask of the draws that follow (the planner keeps 16 bits; 0xffff is all samples).
 - (void)setSampleMask:(NSUInteger)mask {
-    PLJ110NmSampleMaskPayload p = {(uint32_t)mask};
+    uint32_t m = (uint32_t)mask;
+    if (_sampleMaskValid && _lastSampleMask == m) return;
+    _lastSampleMask = m;
+    _sampleMaskValid = YES;
+    PLJ110NmSampleMaskPayload p = {m};
     [self push:PLJ110NM_OPCODE_SET_SAMPLE_MASK payload:&p bytes:sizeof p];
 }
 - (void)setVisibilityResultMode:(MTLVisibilityResultMode)mode offset:(NSUInteger)offset {
@@ -1178,7 +1349,8 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
 - (void)updateFence:(id<MTLFence>)f afterStages:(MTLRenderStages)s { [self fence:f update:true stages:plj110nmv2_render_stages(s)]; }
 - (void)waitForFence:(id<MTLFence>)f beforeStages:(MTLRenderStages)s { [self fence:f update:false stages:plj110nmv2_render_stages(s)]; }
 
-// Honest refusals: tessellation, tile shading, mesh/object, function pointers / ray tracing in render, ICBs.
+// Honest refusals: tessellation, mesh/object, ray tracing in render. Tile shading is implemented below.
+// (Indirect command buffers are implemented below; only the GPU-encoded range form refuses.)
 - (void)setTessellationFactorBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o instanceStride:(NSUInteger)s { [self refuse:@"tessellation is not supported"]; }
 - (void)setTessellationFactorScale:(float)scale { [self refuse:@"tessellation is not supported"]; }
 - (void)drawPatches:(NSUInteger)n patchStart:(NSUInteger)s patchCount:(NSUInteger)c patchIndexBuffer:(id<MTLBuffer>)pib patchIndexBufferOffset:(NSUInteger)po
@@ -1191,23 +1363,126 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
 - (void)drawIndexedPatches:(NSUInteger)n patchIndexBuffer:(id<MTLBuffer>)pib patchIndexBufferOffset:(NSUInteger)po
     controlPointIndexBuffer:(id<MTLBuffer>)cib controlPointIndexBufferOffset:(NSUInteger)co indirectBuffer:(id<MTLBuffer>)b
     indirectBufferOffset:(NSUInteger)o { [self refuse:@"tessellation is not supported"]; }
-- (void)setTileBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileBuffers:(const id<MTLBuffer> __unsafe_unretained *)b offsets:(const NSUInteger *)o withRange:(NSRange)r { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileTextures:(const id<MTLTexture> __unsafe_unretained *)t withRange:(NSRange)r { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s withRange:(NSRange)r { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r {
-    [self refuse:@"tile shading is not supported"];
+// Tile shading: bindings ride the compute stage (the planner only consumes
+// them at DISPATCH_TILE, which splits the pass around the kernel).
+- (void)setTileBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { [self bindBytes:b length:l index:i stage:kPLJ110StageCompute]; }
+- (void)setTileBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { [self bindBuffer:b offset:o index:i stage:kPLJ110StageCompute]; }
+- (void)setTileBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { [self bindBufferOffset:o index:i stage:kPLJ110StageCompute]; }
+- (void)setTileBuffers:(const id<MTLBuffer> __unsafe_unretained *)b offsets:(const NSUInteger *)o withRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self bindBuffer:b[k] offset:o ? o[k] : 0 index:r.location + k stage:kPLJ110StageCompute];
 }
-- (void)setTileVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileIntersectionFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)setTileAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
-- (void)dispatchThreadsPerTile:(MTLSize)s { [self refuse:@"tile shading is not supported"]; }
-- (void)setThreadgroupMemoryLength:(NSUInteger)l offset:(NSUInteger)o atIndex:(NSUInteger)i { [self refuse:@"tile shading is not supported"]; }
+- (void)setTileTexture:(id<MTLTexture>)t atIndex:(NSUInteger)i {
+    if (i >= 120) { [self refuse:@"tile texture index >= 120 (reserved for imageblock attachments)"]; return; }
+    [self bindTexture:t index:i stage:kPLJ110StageCompute access:PLJ110NM_ACCESS_READ | PLJ110NM_ACCESS_WRITE];
+}
+- (void)setTileTextures:(const id<MTLTexture> __unsafe_unretained *)t withRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self setTileTexture:t[k] atIndex:r.location + k];
+}
+- (void)setTileSamplerState:(id<MTLSamplerState>)s atIndex:(NSUInteger)i { [self bindSampler:s index:i stage:kPLJ110StageCompute lodMin:NAN lodMax:NAN]; }
+- (void)setTileSamplerState:(id<MTLSamplerState>)s lodMinClamp:(float)a lodMaxClamp:(float)b atIndex:(NSUInteger)i {
+    [self bindSampler:s index:i stage:kPLJ110StageCompute lodMin:a lodMax:b];
+}
+- (void)setTileSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s withRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self bindSampler:s[k] index:r.location + k stage:kPLJ110StageCompute lodMin:NAN lodMax:NAN];
+}
+- (void)setTileSamplerStates:(const id<MTLSamplerState> __unsafe_unretained *)s lodMinClamps:(const float *)a lodMaxClamps:(const float *)b withRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self bindSampler:s[k] index:r.location + k stage:kPLJ110StageCompute lodMin:a[k] lodMax:b[k]];
+}
+- (void)setTileVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self bindVisibleFunctionTable:t atBufferIndex:i stage:kPLJ110StageCompute]; }
+- (void)setTileIntersectionFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
+- (void)setTileAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
+- (void)setThreadgroupMemoryLength:(NSUInteger)l offset:(NSUInteger)o atIndex:(NSUInteger)i {
+    if (o) { [self refuse:@"tile threadgroup memory with a non-zero offset is not lowered"]; return; }
+    if (i >= 31) { [self refuse:@"threadgroup memory index >= 31"]; return; }
+    PLJ110NmThreadgroupMemoryPayload p = {(uint32_t)i, (uint32_t)((l + 15) & ~(NSUInteger)15)};
+    [self push:PLJ110NM_OPCODE_SET_THREADGROUP_MEMORY payload:&p bytes:sizeof p];
+}
+- (void)dispatchThreadsPerTile:(MTLSize)threads {
+    if (_ended) { [self refuse:@"tile dispatch after endEncoding"]; return; }
+    if (!_tilePipeline) { [self refuse:@"dispatchThreadsPerTile without a tile pipeline state"]; return; }
+    if (!threads.width || !threads.height || threads.depth != 1 ||
+        threads.width * threads.height > _tilePipeline->_tileMaxThreads) {
+        [self refuse:[NSString stringWithFormat:@"threadsPerTile %lux%lux%lu exceeds maxTotalThreadsPerThreadgroup %lu",
+                      (unsigned long)threads.width, (unsigned long)threads.height,
+                      (unsigned long)threads.depth, (unsigned long)_tilePipeline->_tileMaxThreads]];
+        return;
+    }
+    NSUInteger tw = _tileWidth, th = _tileHeight;
+    if (!tw || !th) {
+        if (_tilePipeline->_tileThreadgroupMatches) { tw = threads.width; th = threads.height; }
+        else { tw = 16; th = 16; }
+    }
+    if (_tilePipeline->_tileThreadgroupMatches && (threads.width != tw || threads.height != th)) {
+        [self refuse:@"threadgroupSizeMatchesTileSize pipeline dispatched with threadsPerTile != tile size"];
+        return;
+    }
+    if (!_passWidth || !_passHeight) { [self refuse:@"tile dispatch in a pass without dimensions"]; return; }
+    // Bind colour attachments at the reserved TEXTURE entries, raw (non-sRGB)
+    // views so seed/writeback move tile-memory values unconverted.
+    for (int i = 0; i < 8; ++i) {
+        if (!_tilePipeline->_colorFormats[i]) continue;
+        id<MTLTexture> tex = _colorTex[i];
+        if (!tex) { [self refuse:[NSString stringWithFormat:@"tile pipeline colour %d has no attachment in this pass", i]]; return; }
+        if (tex.storageMode == MTLStorageModeMemoryless) {
+            [self refuse:@"tile seed/writeback of a memoryless attachment is not lowered (no backing store)"];
+            return;
+        }
+        MTLPixelFormat raw = tex.pixelFormat;
+        switch (raw) {
+            case MTLPixelFormatRGBA8Unorm_sRGB: raw = MTLPixelFormatRGBA8Unorm; break;
+            case MTLPixelFormatBGRA8Unorm_sRGB: raw = MTLPixelFormatBGRA8Unorm; break;
+            default: break;
+        }
+        MTLTextureType type = tex.textureType;
+        if (_passLayers > 1 && type == MTLTextureType2D) type = MTLTextureType2DArray;
+        id<MTLTexture> view = tex;
+        if (raw != tex.pixelFormat || _colorLevel[i] || _colorSlice[i] || type != tex.textureType ||
+            tex.mipmapLevelCount > 1 || tex.arrayLength > _passLayers) {
+            view = [tex newTextureViewWithPixelFormat:raw textureType:type
+                                               levels:NSMakeRange(_colorLevel[i], 1)
+                                               slices:NSMakeRange(_colorSlice[i], _passLayers)];
+            if (!view) { [self refuse:@"tile attachment view could not be created"]; return; }
+        }
+        [self keep:view];
+        [self bindTexture:view index:120 + i stage:kPLJ110StageCompute
+                   access:PLJ110NM_ACCESS_READ | PLJ110NM_ACCESS_WRITE];
+        [self useResourceObject:tex usage:MTLResourceUsageRead | MTLResourceUsageWrite
+                         stages:PLJ110NM_STAGE_MASK_TILE];
+    }
+    PLJ110NMV2Shader *shader = nil;
+    NSString *why = nil;
+    uint64_t handle = plj110nmv2_tile_variant(_device, _tilePipeline, tw, th,
+                                              threads.width, threads.height,
+                                              _passWidth, _passHeight, _passLayers,
+                                              &shader, &why);
+    if (!handle) {
+        [self refuse:[NSString stringWithFormat:@"tile variant %lux%lu threads %lux%lu failed: %@",
+                      (unsigned long)tw, (unsigned long)th, (unsigned long)threads.width,
+                      (unsigned long)threads.height, why]];
+        return;
+    }
+    if (_imageblockSampleLength && shader &&
+        shader->_result.reflection.imageblock_stride > _imageblockSampleLength)
+        plj110nmv2_log("PLJ110 NMV2 TILE: imageblock stride %u exceeds pass imageblockSampleLength %lu",
+                       shader->_result.reflection.imageblock_stride,
+                       (unsigned long)_imageblockSampleLength);
+    _r->flags |= PLJ110NM_BATCH_FLAGS_NEEDS_COMPUTE;
+    PLJ110NmDispatchTilePayload p;
+    memset(&p, 0, sizeof p);
+    p.pipeline = handle;
+    p.groups[0] = (uint32_t)((_passWidth + tw - 1) / tw);
+    p.groups[1] = (uint32_t)((_passHeight + th - 1) / th);
+    p.groups[2] = (uint32_t)_passLayers;
+    p.group_size[0] = (uint32_t)threads.width;
+    p.group_size[1] = (uint32_t)threads.height;
+    p.group_size[2] = 1;
+    [self push:PLJ110NM_OPCODE_DISPATCH_TILE payload:&p bytes:sizeof p];
+    plj110nmv2_log("PLJ110 NMV2 TILE: dispatch tile=%lux%lu threads=%lux%lu groups=%ux%ux%u pass=%lux%lu samples=%lu",
+                   (unsigned long)tw, (unsigned long)th, (unsigned long)threads.width,
+                   (unsigned long)threads.height, p.groups[0], p.groups[1], p.groups[2],
+                   (unsigned long)_passWidth, (unsigned long)_passHeight,
+                   (unsigned long)_passSamples);
+}
 - (void)setObjectBytes:(const void *)b length:(NSUInteger)l atIndex:(NSUInteger)i { [self refuse:@"mesh/object shaders are not supported"]; }
 - (void)setObjectBuffer:(id<MTLBuffer>)b offset:(NSUInteger)o atIndex:(NSUInteger)i { [self refuse:@"mesh/object shaders are not supported"]; }
 - (void)setObjectBufferOffset:(NSUInteger)o atIndex:(NSUInteger)i { [self refuse:@"mesh/object shaders are not supported"]; }
@@ -1237,19 +1512,45 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
 - (void)drawMeshThreads:(MTLSize)t threadsPerObjectThreadgroup:(MTLSize)o threadsPerMeshThreadgroup:(MTLSize)m { [self refuse:@"mesh/object shaders are not supported"]; }
 - (void)drawMeshThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)off threadsPerObjectThreadgroup:(MTLSize)o
     threadsPerMeshThreadgroup:(MTLSize)m { [self refuse:@"mesh/object shaders are not supported"]; }
-- (void)setVertexVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"function pointers in render are not supported"]; }
-- (void)setVertexVisibleFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r { [self refuse:@"function pointers in render are not supported"]; }
-- (void)setFragmentVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"function pointers in render are not supported"]; }
-- (void)setFragmentVisibleFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r { [self refuse:@"function pointers in render are not supported"]; }
+// A visible function table bound as a buffer, as in compute: the table object exposes
+// its backing entry buffer and the shader loads the function id out of it.
+- (void)bindVisibleFunctionTable:(id)table atBufferIndex:(NSUInteger)i stage:(uint32_t)stage {
+    if (!table) { [self bindBuffer:nil offset:0 index:i stage:stage]; return; }
+    if (![table respondsToSelector:@selector(plj110nmv2_tableBuffer)]) { [self refuse:@"foreign visible function table"]; return; }
+    [self keep:table];
+    id<MTLBuffer> backing = ((id (*)(id, SEL))objc_msgSend)(table, @selector(plj110nmv2_tableBuffer));
+    [self bindBuffer:backing offset:0 index:i stage:stage];
+}
+- (void)setVertexVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self bindVisibleFunctionTable:t atBufferIndex:i stage:kPLJ110StageVertex]; }
+- (void)setVertexVisibleFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self setVertexVisibleFunctionTable:t[k] atBufferIndex:r.location + k];
+}
+- (void)setFragmentVisibleFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self bindVisibleFunctionTable:t atBufferIndex:i stage:kPLJ110StageFragment]; }
+- (void)setFragmentVisibleFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r {
+    for (NSUInteger k = 0; k < r.length; ++k) [self setFragmentVisibleFunctionTable:t[k] atBufferIndex:r.location + k];
+}
 - (void)setVertexIntersectionFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
 - (void)setVertexIntersectionFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r { [self refuse:@"ray tracing is not supported"]; }
 - (void)setFragmentIntersectionFunctionTable:(id)t atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
 - (void)setFragmentIntersectionFunctionTables:(const id __unsafe_unretained *)t withBufferRange:(NSRange)r { [self refuse:@"ray tracing is not supported"]; }
 - (void)setVertexAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
 - (void)setFragmentAccelerationStructure:(id)a atBufferIndex:(NSUInteger)i { [self refuse:@"ray tracing is not supported"]; }
-- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r { [self refuse:@"indirect command buffers are not supported on the new line"]; }
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r {
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    PLJ110NMV2ICBDisturbance d;
+    NSString *why = nil;
+    if (!plj110nmv2_icb_execute(_cb, _r, icb, r, false, &d, &why)) {
+        [self refuse:why ?: @"indirect command buffer execute failed"];
+        return;
+    }
+    if (d.pipeline && _pipeline) {
+        PLJ110NmBindPipelinePayload p = {_pipeline->_pipeline};
+        [self push:PLJ110NM_OPCODE_BIND_RENDER_PIPELINE payload:&p bytes:sizeof p];
+    }
+    [self restoreBuffersAfterICB:&d];
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb indirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o {
-    [self refuse:@"indirect command buffers are not supported on the new line"];
+    [self refuse:@"GPU-encoded indirect command buffer execution range is not supported (use executeCommandsInBuffer:withRange:)"];
 }
 @end
 
@@ -1261,6 +1562,10 @@ extern "C" id plj110nmv2_cb_render_encoder(PLJ110NMV2CommandBuffer *cb, MTLRende
     MTLDispatchType _dispatchType;
     PLJ110NMV2ComputePipelineState *_pipeline;
     BOOL _dispatched;
+    NSUInteger _imageblockWidth, _imageblockHeight;
+    uint64_t _imageblockVariantHandle;  // last deferred variant bound (ICB execute restore)
+    uint32_t _tgMemLength[31];
+    uint32_t _tgMemValid;
 }
 @end
 
@@ -1270,20 +1575,26 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
     e->_fenceStages = PLJ110NM_STAGE_MASK_COMPUTE;
     e->_dispatchType = d ? d.dispatchType : type;
     if (!plj110nmv2_begin_encoder(cb, e)) { e->_ended = YES; return e; }
-    if (d) for (NSUInteger i = 0; i < 4; ++i)
-        if (d.sampleBufferAttachments[i].sampleBuffer) [e refuse:@"counter sample buffers are not supported"];
     [e push:PLJ110NM_OPCODE_BEGIN_COMPUTE_PASS payload:NULL bytes:0];
+    if (d) for (NSUInteger i = 0; i < 4; ++i) {
+        MTLComputePassSampleBufferAttachmentDescriptor *att = d.sampleBufferAttachments[i];
+        if (!att.sampleBuffer) continue;
+        if (att.startOfEncoderSampleIndex != MTLCounterDontSample)
+            [e sampleCounter:att.sampleBuffer index:att.startOfEncoderSampleIndex flags:1];
+        [e recordCounterEnd:att.sampleBuffer index:att.endOfEncoderSampleIndex flags:1];
+    }
     e->_r->flags |= PLJ110NM_BATCH_FLAGS_NEEDS_COMPUTE;
     return e;
 }
 
 @implementation PLJ110NMV2ComputeEncoder
-- (void)endPass { [self push:PLJ110NM_OPCODE_END_COMPUTE_PASS payload:NULL bytes:0]; }
+- (void)endPass { [self emitCounterEnds]; [self push:PLJ110NM_OPCODE_END_COMPUTE_PASS payload:NULL bytes:0]; }
 - (MTLDispatchType)dispatchType { return _dispatchType; }
 - (void)setComputePipelineState:(id<MTLComputePipelineState>)state {
     if (![(id)state isKindOfClass:[PLJ110NMV2ComputePipelineState class]]) { [self refuse:@"foreign or nil compute pipeline state"]; return; }
     _pipeline = (PLJ110NMV2ComputePipelineState *)state;
     [self keep:state];
+    if (_pipeline->_imageblockDeferred) return; // variant bound at dispatch, once dimensions are known
     PLJ110NmBindPipelinePayload p = {_pipeline->_pipeline};
     [self push:PLJ110NM_OPCODE_BIND_COMPUTE_PIPELINE payload:&p bytes:sizeof p];
 }
@@ -1314,9 +1625,14 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
 - (void)setThreadgroupMemoryLength:(NSUInteger)length atIndex:(NSUInteger)index {
     if (index >= 31) { [self refuse:@"threadgroup memory index >= 31"]; return; }
     PLJ110NmThreadgroupMemoryPayload p = {(uint32_t)index, (uint32_t)((length + 15) & ~(NSUInteger)15)};   // Metal: multiple of 16
+    _tgMemLength[index] = p.bytes;
+    _tgMemValid |= 1u << index;
     [self push:PLJ110NM_OPCODE_SET_THREADGROUP_MEMORY payload:&p bytes:sizeof p];
 }
-- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h { if (w > 1024 || h > 1024 || ((w==0) != (h==0))) [self refuse:@"invalid imageblock dimensions"]; }
+- (void)setImageblockWidth:(NSUInteger)w height:(NSUInteger)h {
+    if (w > 1024 || h > 1024 || ((w==0) != (h==0))) { [self refuse:@"invalid imageblock dimensions"]; return; }
+    _imageblockWidth = w; _imageblockHeight = h;
+}
 - (void)setStageInRegion:(MTLRegion)region { [self refuse:@"compute stage-in is not supported"]; }
 - (void)setStageInRegionWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o { [self refuse:@"compute stage-in is not supported"]; }
 // A visible function table bound as a buffer: the OX function-table object exposes its backing buffer.
@@ -1339,6 +1655,18 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
     _dispatched = YES;
     return true;
 }
+- (bool)ensureImageblockVariant:(MTLSize)tg {
+    if (!_pipeline->_imageblockDeferred) return true;
+    NSUInteger w = _imageblockWidth ?: tg.width, h = _imageblockHeight ?: tg.height;
+    if (!w || !h) { [self refuse:@"imageblock dispatch without setImageblockWidth:height:"]; return false; }
+    NSString *why = nil;
+    uint64_t handle = plj110nmv2_imageblock_variant(_pipeline->_device, _pipeline, w, h, tg.width, tg.height, &why);
+    if (!handle) { [self refuse:[NSString stringWithFormat:@"imageblock variant %lux%lu failed: %@", (unsigned long)w, (unsigned long)h, why]]; return false; }
+    _imageblockVariantHandle = handle;
+    PLJ110NmBindPipelinePayload p = {handle};
+    [self push:PLJ110NM_OPCODE_BIND_COMPUTE_PIPELINE payload:&p bytes:sizeof p];
+    return true;
+}
 - (bool)checkGroup:(MTLSize)tg {
     NSUInteger n = tg.width * tg.height * tg.depth;
     if (!n || n > _pipeline->_maxThreads) {
@@ -1349,7 +1677,7 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
     return true;
 }
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)tg {
-    if (![self ready] || ![self checkGroup:tg]) return;
+    if (![self ready] || ![self checkGroup:tg] || ![self ensureImageblockVariant:tg]) return;
     if (!groups.width || !groups.height || !groups.depth) return;
     PLJ110NmDispatchPayload p;
     memset(&p, 0, sizeof p);
@@ -1358,7 +1686,7 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
     [self push:PLJ110NM_OPCODE_DISPATCH payload:&p bytes:sizeof p];
 }
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)tg {
-    if (![self ready] || ![self checkGroup:tg]) return;
+    if (![self ready] || ![self checkGroup:tg] || ![self ensureImageblockVariant:tg]) return;
     if (!threads.width || !threads.height || !threads.depth) return;
     PLJ110NmDispatchPayload p;
     memset(&p, 0, sizeof p);
@@ -1368,7 +1696,7 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
     [self push:PLJ110NM_OPCODE_DISPATCH payload:&p bytes:sizeof p];
 }
 - (void)dispatchThreadgroupsWithIndirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o threadsPerThreadgroup:(MTLSize)tg {
-    if (![self ready] || ![self checkGroup:tg]) return;
+    if (![self ready] || ![self checkGroup:tg] || ![self ensureImageblockVariant:tg]) return;
     if (!b) { [self refuse:@"indirect dispatch without a buffer"]; return; }
     PLJ110NmDispatchIndirectPayload p;
     memset(&p, 0, sizeof p);
@@ -1388,9 +1716,31 @@ extern "C" id plj110nmv2_cb_compute_encoder(PLJ110NMV2CommandBuffer *cb, MTLDisp
 }
 - (void)useHeap:(id<MTLHeap>)h { [self useResourceObject:h usage:MTLResourceUsageRead stages:PLJ110NM_STAGE_MASK_COMPUTE]; }
 - (void)useHeaps:(const id<MTLHeap> __unsafe_unretained *)h count:(NSUInteger)n { for (NSUInteger i = 0; i < n; ++i) [self useHeap:h[i]]; }
-- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r { [self refuse:@"indirect command buffers are not supported on the new line"]; }
+- (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb withRange:(NSRange)r {
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    PLJ110NMV2ICBDisturbance d;
+    NSString *why = nil;
+    if (!plj110nmv2_icb_execute(_cb, _r, icb, r, true, &d, &why)) {
+        [self refuse:why ?: @"indirect command buffer execute failed"];
+        return;
+    }
+    if (d.pipeline && _pipeline) {
+        uint64_t handle = _pipeline->_imageblockDeferred ? _imageblockVariantHandle : _pipeline->_pipeline;
+        if (handle) {
+            PLJ110NmBindPipelinePayload p = {handle};
+            [self push:PLJ110NM_OPCODE_BIND_COMPUTE_PIPELINE payload:&p bytes:sizeof p];
+        }
+    }
+    [self restoreBuffersAfterICB:&d];
+    for (uint32_t i = 0; i < 31; ++i) {
+        if (!(d.tgmem_mask & (1u << i))) continue;
+        PLJ110NmThreadgroupMemoryPayload p = {i, (_tgMemValid & (1u << i)) ? _tgMemLength[i] : 0};
+        [self push:PLJ110NM_OPCODE_SET_THREADGROUP_MEMORY payload:&p bytes:sizeof p];
+    }
+    _dispatched = YES;  // serial dispatchers barrier after ICB work as after a dispatch
+}
 - (void)executeCommandsInBuffer:(id<MTLIndirectCommandBuffer>)icb indirectBuffer:(id<MTLBuffer>)b indirectBufferOffset:(NSUInteger)o {
-    [self refuse:@"indirect command buffers are not supported on the new line"];
+    [self refuse:@"GPU-encoded indirect command buffer execution range is not supported (use executeCommandsInBuffer:withRange:)"];
 }
 @end
 
@@ -1406,15 +1756,20 @@ extern "C" id plj110nmv2_cb_blit_encoder(PLJ110NMV2CommandBuffer *cb, MTLBlitPas
     if (!e) return nil;
     e->_fenceStages = kPLJ110StageBlit;
     if (!plj110nmv2_begin_encoder(cb, e)) { e->_ended = YES; return e; }
-    if (d) for (NSUInteger i = 0; i < 4; ++i)
-        if (d.sampleBufferAttachments[i].sampleBuffer) [e refuse:@"counter sample buffers are not supported"];
     [e push:PLJ110NM_OPCODE_BEGIN_BLIT_PASS payload:NULL bytes:0];
+    if (d) for (NSUInteger i = 0; i < 4; ++i) {
+        MTLBlitPassSampleBufferAttachmentDescriptor *att = d.sampleBufferAttachments[i];
+        if (!att.sampleBuffer) continue;
+        if (att.startOfEncoderSampleIndex != MTLCounterDontSample)
+            [e sampleCounter:att.sampleBuffer index:att.startOfEncoderSampleIndex flags:1];
+        [e recordCounterEnd:att.sampleBuffer index:att.endOfEncoderSampleIndex flags:1];
+    }
     e->_r->flags |= PLJ110NM_BATCH_FLAGS_NEEDS_COMPUTE;
     return e;
 }
 
 @implementation PLJ110NMV2BlitEncoder
-- (void)endPass { [self push:PLJ110NM_OPCODE_END_BLIT_PASS payload:NULL bytes:0]; }
+- (void)endPass { [self emitCounterEnds]; [self push:PLJ110NM_OPCODE_END_BLIT_PASS payload:NULL bytes:0]; }
 - (void)copyFromBuffer:(id<MTLBuffer>)src sourceOffset:(NSUInteger)so toBuffer:(id<MTLBuffer>)dst destinationOffset:(NSUInteger)dof size:(NSUInteger)size {
     if (!size) return;
     if (!src || !dst || so + size > src.length || dof + size > dst.length) { [self refuse:@"copyFromBuffer out of range"]; return; }
@@ -1524,16 +1879,56 @@ destinationBytesPerImage:(NSUInteger)bpi {
 - (void)optimizeContentsForGPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {}
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture {}
 - (void)optimizeContentsForCPUAccess:(id<MTLTexture>)texture slice:(NSUInteger)slice level:(NSUInteger)level {}
-- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)b withRange:(NSRange)r { [self refuse:@"indirect command buffers are not supported on the new line"]; }
-- (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)s sourceRange:(NSRange)r destination:(id<MTLIndirectCommandBuffer>)d destinationIndex:(NSUInteger)i {
-    [self refuse:@"indirect command buffers are not supported on the new line"];
+// ICB reset/copy/optimize apply at encode time (fragments are CPU-resident; see
+// PLJ110NMV2Indirect.mm). The ICB is kept alive by this command buffer.
+- (void)resetCommandsInBuffer:(id<MTLIndirectCommandBuffer>)b withRange:(NSRange)r {
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    NSString *why = nil;
+    if (!plj110nmv2_icb_reset(b, r, &why)) [self refuse:why ?: @"resetCommandsInBuffer: failed"];
+    else [self keep:b];
 }
-- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)b withRange:(NSRange)r { [self refuse:@"indirect command buffers are not supported on the new line"]; }
+- (void)copyIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)s sourceRange:(NSRange)r destination:(id<MTLIndirectCommandBuffer>)d destinationIndex:(NSUInteger)i {
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    NSString *why = nil;
+    if (!plj110nmv2_icb_copy(s, r, d, i, &why)) [self refuse:why ?: @"copyIndirectCommandBuffer: failed"];
+    else { [self keep:s]; [self keep:d]; }
+}
+- (void)optimizeIndirectCommandBuffer:(id<MTLIndirectCommandBuffer>)b withRange:(NSRange)r {
+    if (_ended) { [self refuse:@"command recorded after endEncoding"]; return; }
+    NSString *why = nil;
+    if (!plj110nmv2_icb_optimize(b, r, &why)) [self refuse:why ?: @"optimizeIndirectCommandBuffer: failed"];
+    else [self keep:b];
+}
 - (void)getTextureAccessCounters:(id<MTLTexture>)t region:(MTLRegion)r mipLevel:(NSUInteger)l slice:(NSUInteger)s resetCounters:(BOOL)reset
                   countersBuffer:(id<MTLBuffer>)b countersBufferOffset:(NSUInteger)o { [self refuse:@"sparse textures are not supported"]; }
 - (void)resetTextureAccessCounters:(id<MTLTexture>)t region:(MTLRegion)r mipLevel:(NSUInteger)l slice:(NSUInteger)s { [self refuse:@"sparse textures are not supported"]; }
 - (void)resolveCounters:(id<MTLCounterSampleBuffer>)b inRange:(NSRange)r destinationBuffer:(id<MTLBuffer>)d destinationOffset:(NSUInteger)o {
-    [self refuse:@"counter sampling is not supported"];
+    NSUInteger sampleCount = 0;
+    id<MTLBuffer> backing = plj110nmv2_counter_backing(b, &sampleCount);
+    if (!backing || !d || r.location > sampleCount || r.length > sampleCount - r.location ||
+        o > d.length || r.length * sizeof(uint64_t) > d.length - o) {
+        [self refuse:@"invalid counter resolve range or destination"];
+        return;
+    }
+    if (!r.length) return;
+    [self keep:b];
+    // GPU copy of the raw tick slots (the planner barriers it against a same-batch sample
+    // store). Ticks become Metal nanoseconds on the CPU at completion when the destination
+    // is CPU-visible; a private destination keeps raw ticks (logged, see Counters.mm).
+    [self copyFromBuffer:backing sourceOffset:r.location * sizeof(uint64_t)
+                toBuffer:d destinationOffset:o size:r.length * sizeof(uint64_t)];
+    if (d.storageMode == MTLStorageModeShared) {
+        id<MTLDevice> device = _device;
+        NSUInteger count = r.length;
+        [_cb addCompletedHandler:^(id<MTLCommandBuffer> cb) {
+            if (cb.status != MTLCommandBufferStatusCompleted) return;
+            plj110nmv2_counter_convert_in_place(device, (uint64_t *)((uint8_t *)d.contents + o), count);
+        }];
+    } else {
+        static std::atomic<uint64_t> warned{0};
+        if (warned.fetch_add(1) < 4)
+            plj110nmv2_log("resolveCounters into a private buffer: raw Mali timestamp ticks, no ns conversion");
+    }
 }
 @end
 

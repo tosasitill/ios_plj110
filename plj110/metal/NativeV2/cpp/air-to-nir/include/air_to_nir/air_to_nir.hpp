@@ -25,6 +25,10 @@ struct LinkedFunctionTarget {
     std::unordered_map<uint32_t, FuncConstBinding> func_constants;
     std::string stitched_symbol; // Non-empty when referencing a StitchGraphDef in LoweringOptions::stitched_functions
     bool is_empty_slot = false;  // True for sparse nil VFT slots
+    // plj110nm_function_id of this target (0 = unknown: auto-resolved siblings and
+    // stitched graphs). Runtime visible-function-table dispatch matches the id loaded
+    // from the table buffer against these; id 0 targets are not dispatchable that way.
+    uint64_t function_id = 0;
 };
 
 struct StitchArgDef {
@@ -60,6 +64,16 @@ struct LoweringOptions {
     std::unordered_map<std::string, StitchGraphDef> stitched_functions;
     std::string standalone_stitch_symbol;
     uint32_t mtlb_function_count = 0; // Functions in the caller's MTLB (diagnostics only)
+    // Render-pass tile kernel: colour attachment seed/writeback around the kernel body.
+    // Masks name colour attachments; formats come from MaliCompileParams::color_formats
+    // (injected by compile_air_entry_mali). Extent {0,0} = exact grid, no edge guard.
+    uint32_t imageblock_seed_mask = 0;
+    uint32_t imageblock_writeback_mask = 0;
+    uint32_t imageblock_extent[2] = {0, 0};
+    uint32_t imageblock_layers = 0;
+    uint32_t imageblock_width = 0;  // 0 = local_size_override[0]
+    uint32_t imageblock_height = 0; // 0 = local_size_override[1]
+    uint32_t imageblock_color_formats[PLJ110NMC_MAX_COLOR_TARGETS] = {};
 };
 
 // Extracts the unmangled identifier from an Itanium C++ mangled symbol name:
@@ -120,12 +134,10 @@ struct LoweredReflectionMeta {
     bool uses_subgroups = false;
     bool uses_shared_mem = false;
     // Tile-kernel [[imageblock]] lowered to a workgroup-shared scratch area
-    // (Mali has no cross-pixel tile addressing). This is a contract, not a
-    // native tile path: the runtime must only dispatch it as a tile kernel
-    // whose imageblock width/height/sample count match these dimensions and
-    // must seed the scratch from / write it back to the render targets in
-    // imageblock_color_mask (implicit layout). Until that wiring exists the
-    // tile PSO must keep refusing dispatch.
+    // (Mali has no cross-pixel tile addressing). With seed/writeback masks in
+    // LoweringOptions the compiler prologue/epilogue move the colour
+    // attachments (TEXTURE 120+i) through the scratch; without them the
+    // scratch starts undefined (plain compute imageblock semantics).
     bool uses_imageblock_scratch = false;
     bool imageblock_explicit_layout = false;
     uint32_t imageblock_width = 0;

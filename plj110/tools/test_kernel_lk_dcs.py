@@ -31,6 +31,9 @@ static void mwr(volatile uint32_t *p, unsigned off, uint32_t v) {
  if(off==0x00&&v==1)busy_polls=busy_after_start;
  p[off/4]=v;
 }
+static uint64_t now;
+#define PLJ110_LK_NOW() (now++)
+#define PLJ110_LK_TE_BUDGET() 480u
 #define PLJ110_LK_MAP_IO(pa) mapio(pa)
 #define PLJ110_LK_MAP_FB(pa) mapfb(pa)
 #define PLJ110_LK_READ(p,o) mrd(p,o)
@@ -81,6 +84,18 @@ int main(void) {
  assert(dsi[0xa0/4]==0&&dsi[0x400/4]==0x002c3909&&dsi[0x44/4]==0x00008001);
  assert((r[0]&0xff)==0x22);
  assert(dsi[0x0c/4]&4u);
+ /* A busy poll must not freshen a latched TE. Preserve unrelated IRQs. */
+ busy_polls=0;dsi[3]=5;
+ assert(plj110_lk_gui_step()==0 && dsi[3]==1);
+ now=400;busy_polls=1;dsi[3]=5;
+ assert(plj110_lk_gui_step()==0);
+ now=600;nlog=0;
+ assert(plj110_lk_gui_step()==0 && plj110_lk_gui_armed);
+ assert(nlog==1 && log_off[0]==12 && dsi[3]==1);
+ now=8400;assert(plj110_lk_gui_step()==0);
+ now=8500;dsi[3]|=4;
+ assert(plj110_lk_gui_step()==1 && !plj110_lk_gui_armed);
+ assert(dsi[0]==1);
  return 0;
 }
 '''

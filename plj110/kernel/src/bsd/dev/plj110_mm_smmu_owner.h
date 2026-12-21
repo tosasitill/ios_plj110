@@ -59,6 +59,20 @@ int plj110_mm_vdec_open(struct plj110_mm_smmu_owner **, struct plj110_mm_smmu_re
  * bases/cfg/cursors, restores CR1/CR2, unpins and releases the exclusive
  * parent so camera/VCP can acquire. Owner stays a tombstone; no reopen. */
 int plj110_mm_vdec_close(struct plj110_mm_smmu_owner *);
+/* Unified cold-owner grant (route 1): same TCU programming as the codec
+ * window but under the VCP parent ticket + bus epoch, template STE
+ * 160/176/177 abort (display 0x90 and other masters keep bypass), cfg=8.
+ * Caller must have halted both cores (plj110_vcp_boot_halt) and reserved
+ * the bus (boot_create) so epoch/token match plj110_vdec_smmu_start.
+ * Fills the adoption for smmu_start/probe grant; does NOT adopt itself.
+ * Once per boot, mutually exclusive with the codec-only proof window;
+ * failure after TCU writes quarantines the bank, no retry, ready stays 0. */
+int plj110_mm_vdec_dual_grant(uint64_t epoch, uint64_t power_token,
+    struct plj110_mm_smmu_owner_adoption *, struct plj110_mm_smmu_regs *);
+/* Camera80 host from the adopted unified owner, for
+ * plj110_camera_smmu_attach. ENXIO when no owner is adopted yet. */
+int plj110_mm_smmu_owner_camera_host_current(struct plj110_camera_smmu_host *,
+    uint64_t *epoch);
 /* Once per boot; imports only REAL installed storage, independently pmap
  * checks every resident16K page, snapshots all L1 plus SID0..255, pins power.
  * No global register writes, new queues, table replacement or takeover.

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 #include "air_to_nir/mtlb_parser.hpp"
 
+#include <algorithm>
+#include <vector>
 #include <cstring>
 #include <tuple>
 
@@ -10,6 +12,7 @@ namespace {
 
 constexpr uint32_t kMtlbMagic = 0x424c544du;     // "MTLB" little-endian
 constexpr uint32_t kFatMagicBe = 0xcafebabeu;    // Mach-O FAT32 magic big-endian
+constexpr uint32_t kMetalArchiveMagicBe = 0xcbfebabeu;  // serialized MTLDynamicLibrary container (same FAT32 layout)
 constexpr uint32_t kBcWrapperMagic = 0x0b17c0deu;
 constexpr uint32_t kBcRawMagic = 0xdec04342u;    // 'B','C',0xc0,0xde little-endian
 constexpr size_t kMaxMtlbBytes = 512u * 1024u * 1024u;
@@ -168,7 +171,7 @@ bool parse_mtlb(const uint8_t *data, size_t size, bool verify_sha256,
     size_t slice_off = 0;
     size_t slice_size = size;
 
-    if (be32(data) == kFatMagicBe) {
+    if (be32(data) == kFatMagicBe || be32(data) == kMetalArchiveMagicBe) {
         const uint32_t nfat = be32(data + 4);
         if (nfat == 0 || nfat > 64 || !inside(8, static_cast<size_t>(nfat) * 20u, size)) {
             err = "invalid FAT32 metallib header";
@@ -259,6 +262,56 @@ bool parse_mtlb(const uint8_t *data, size_t size, bool verify_sha256,
     size_t last_verified_len = 0;
     uint8_t last_verified_sha[32] = {};
 
+    // Attach one function's module (wrapper) slice: bounds, optional
+    // SHA-256 over the whole module, then unwrap to raw AIR bitcode.
+    auto attach_module = [&](MtlbFunctionEntry &fn, uint64_t mod_rel_off, uint64_t mod_size,
+                             bool has_hash) -> bool {
+        if (mod_rel_off > bc_sec_len || mod_size > bc_sec_len - mod_rel_off) {
+            err = "MTLB function bitcode offset/size out of bounds";
+            return false;
+        }
+        const uint8_t *wrapper = s + bc_sec_off + static_cast<size_t>(mod_rel_off);
+        const size_t wlen = static_cast<size_t>(mod_size);
+
+        if (verify_sha256 && has_hash) {
+            if (wrapper == last_verified_ptr && wlen == last_verified_len) {
+                if (std::memcmp(last_verified_sha, fn.sha256, 32) != 0) {
+                    err = "MTLB module SHA-256 mismatch on shared wrapper";
+                    return false;
+                }
+            } else {
+                uint8_t digest[32];
+                sha256_bytes(wrapper, wlen, digest);
+                if (std::memcmp(digest, fn.sha256, 32) != 0) {
+                    err = "MTLB module SHA-256 verification failed for " + fn.name;
+                    return false;
+                }
+                last_verified_ptr = wrapper;
+                last_verified_len = wlen;
+                std::memcpy(last_verified_sha, digest, 32);
+            }
+        }
+
+        const uint8_t *bc_ptr = nullptr;
+        size_t bc_len = 0;
+        if (!unwrap_bitcode(wrapper, wlen, bc_ptr, bc_len, err)) {
+            return false;
+        }
+        fn.has_bitcode = true;
+        fn.wrapper_ptr = wrapper;
+        fn.wrapper_size = wlen;
+        fn.bitcode_ptr = bc_ptr;
+        fn.bitcode_size = bc_len;
+        return true;
+    };
+    // Older MTLB (e.g. 2.0.1 container, function VERS 1.0.6, as shipped by
+    // Douyin's processor/ttplayer libraries) has OFFT but no MDSZ. There each
+    // module runs to the next distinct module offset, the last one to the end
+    // of the bitcode section; HASH covers exactly that span.
+    std::vector<uint64_t> module_offsets;
+    std::vector<std::pair<size_t, uint64_t>> sized_later;  // (function index, module offset)
+    std::vector<bool> sized_later_hash;
+
     for (uint32_t i = 0; i < fn_count; ++i) {
         if (!inside(cur, 4, list_end)) {
             err = "truncated MTLB function record header";
@@ -337,47 +390,32 @@ bool parse_mtlb(const uint8_t *data, size_t size, bool verify_sha256,
             return false;
         }
 
+        if (has_offt) module_offsets.push_back(mod_rel_off);
         if (has_offt && has_mdsz && mod_size > 0) {
-            if (mod_rel_off > bc_sec_len || mod_size > bc_sec_len - mod_rel_off) {
-                err = "MTLB function bitcode offset/size out of bounds";
-                return false;
-            }
-            const uint8_t *wrapper = s + bc_sec_off + static_cast<size_t>(mod_rel_off);
-            const size_t wlen = static_cast<size_t>(mod_size);
-
-            if (verify_sha256 && has_hash) {
-                if (wrapper == last_verified_ptr && wlen == last_verified_len) {
-                    if (std::memcmp(last_verified_sha, fn.sha256, 32) != 0) {
-                        err = "MTLB module SHA-256 mismatch on shared wrapper";
-                        return false;
-                    }
-                } else {
-                    uint8_t digest[32];
-                    sha256_bytes(wrapper, wlen, digest);
-                    if (std::memcmp(digest, fn.sha256, 32) != 0) {
-                        err = "MTLB module SHA-256 verification failed for " + fn.name;
-                        return false;
-                    }
-                    last_verified_ptr = wrapper;
-                    last_verified_len = wlen;
-                    std::memcpy(last_verified_sha, digest, 32);
-                }
-            }
-
-            const uint8_t *bc_ptr = nullptr;
-            size_t bc_len = 0;
-            if (!unwrap_bitcode(wrapper, wlen, bc_ptr, bc_len, err)) {
-                return false;
-            }
-            fn.has_bitcode = true;
-            fn.wrapper_ptr = wrapper;
-            fn.wrapper_size = wlen;
-            fn.bitcode_ptr = bc_ptr;
-            fn.bitcode_size = bc_len;
+            if (!attach_module(fn, mod_rel_off, mod_size, has_hash)) return false;
+        } else if (has_offt && !has_mdsz) {
+            sized_later.emplace_back(out.functions.size(), mod_rel_off);
+            sized_later_hash.push_back(has_hash);
         }
 
         out.functions.push_back(std::move(fn));
         cur = rec_end;
+    }
+
+    if (!sized_later.empty()) {
+        std::sort(module_offsets.begin(), module_offsets.end());
+        module_offsets.erase(std::unique(module_offsets.begin(), module_offsets.end()), module_offsets.end());
+        for (size_t k = 0; k < sized_later.size(); ++k) {
+            const uint64_t off = sized_later[k].second;
+            auto next = std::upper_bound(module_offsets.begin(), module_offsets.end(), off);
+            const uint64_t stop = next != module_offsets.end() ? *next : static_cast<uint64_t>(bc_sec_len);
+            if (stop <= off) {
+                err = "MTLB function module offset out of bounds";
+                return false;
+            }
+            if (!attach_module(out.functions[sized_later[k].first], off, stop - off, sized_later_hash[k]))
+                return false;
+        }
     }
 
     return true;

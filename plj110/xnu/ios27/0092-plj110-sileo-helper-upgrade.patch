@@ -1,0 +1,34 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9118,8 +9118,8 @@
+  int rx_error = plj110_bundle_files_at(p, scratch, end,
+      "/private/var/storm/usr/bin", true, &rx_created, plj110_rootexec_files,
+      (unsigned)(sizeof(plj110_rootexec_files) / sizeof(plj110_rootexec_files[0])));
+- /* The generic publisher deliberately refuses replacements. Only migrate
+-  * the known previous, root-owned r2193 helper. Leave other conflicts alone. */
++ /* Migrate only the known root-owned helpers from the preceding packages.
++  * The exact signed Sileo caller changes when the app is relinked. */
+  if (rx_error == EEXIST) {
+   static const uint8_t previous[32] = {
+    0xf5,0xe7,0x95,0xe4,0x33,0x8e,0xe1,0x5c,
+@@ -9127,11 +9127,19 @@
+    0x35,0x45,0x45,0xf0,0x1f,0x6d,0xe1,0x91,
+    0x97,0x0a,0xe7,0x46,0x6d,0x72,0xfc,0x79
+   };
++  static const uint8_t previous_r2198[32] = {
++   0xdd,0x9e,0xa8,0x31,0x16,0x62,0x61,0xf3,
++   0x72,0xd8,0x6b,0x46,0xc3,0xad,0x39,0x92,
++   0x4f,0xce,0xad,0x05,0x4e,0xa3,0xca,0x04,
++   0x03,0x45,0x1e,0x02,0xe1,0xa3,0x95,0x41
++  };
+   const char target[] = "/private/var/storm/usr/bin/plj110-rootexec";
+   const char temp[] = "/private/var/storm/usr/bin/.rx-" PLJ110_SILEO_APP_ID;
+   struct plj110_installer_file next = plj110_rootexec_files[0];
+   next.name = ".rx-" PLJ110_SILEO_APP_ID;
+   rx_error = plj110_bbfw_equal_mode(target, previous, 51216, 04755);
++  if (rx_error == EEXIST)
++   rx_error = plj110_bbfw_equal_mode(target, previous_r2198, 51216, 04755);
+   if (!rx_error) rx_error = plj110_bundle_files_at(p, scratch, end,
+       "/private/var/storm/usr/bin", true, &rx_created, &next, 1);
+   if (!rx_error && (scratch > end || sizeof(temp)+sizeof(target) > end-scratch)) rx_error = E2BIG;

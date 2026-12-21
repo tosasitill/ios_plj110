@@ -12,6 +12,32 @@
 #include "plj110_mm_smmu_owner.h"
 
 struct plj110_vdec_smmu;
+/* Single cold diagnostic, kernel thread only. Platform owns resident context
+ * through reboot. All callbacks bounded. Registration clears stale events,
+ * unwinds on failure and delivers only acknowledged HW tags. Unregister masks
+ * and synchronizes handlers. Submit publishes every slice via dma_slice_publish
+ * before ringing. Fence blocks new producers, joins workers and samples BOTH
+ * AXI paths after the tagged final write. No frame or release permission. */
+struct plj110_vdec_probe_ops {
+    void *ctx;
+    int (*grant)(void *, uint32_t, uint32_t, struct plj110_mm_smmu_owner_adoption *,
+        struct plj110_mm_smmu_regs *);
+    int (*subscribe)(void *, void (*)(uint64_t, uint64_t));
+    int (*unsubscribe)(void *);
+    int (*submit)(void *, struct plj110_vdec_smmu *, uint64_t, uint64_t);
+    int (*fence)(void *, uint64_t, uint64_t, uint32_t *, uint32_t *);
+};
+int plj110_vdec_probe_once(const struct plj110_vdec_probe_ops *, uint64_t tag,
+    uint32_t hfrp, uint32_t codec);
+/* Requires reserved VCP bus and platform-owned inherited controller. */
+int plj110_vdec_smmu_start(const struct plj110_mm_smmu_owner_adoption *,
+    const struct plj110_mm_smmu_regs *, uint32_t, uint32_t, struct plj110_vdec_smmu **);
+struct plj110_vdec_shared;
+struct plj110_vcp_shm_region;
+/* Borrow the actual published bootstrap allocation and boot_start extents.
+ * Caller serializes with teardown and stops/drains both cores first. */
+struct plj110_vdec_shared *plj110_vdec_smmu_shared(struct plj110_vdec_smmu *,
+    struct plj110_vcp_shm_region *global, struct plj110_vcp_shm_region *logger);
 /* Arena IOVA bases, inside the captured PLJ110 apertures enforced by
  * plj110_mm_smmu aperture(): HFRP a0 [0x140000000,0x1c0000000), codec b0 low
  * aperture end 0xfc910000. Sizes are caller-chosen, each <=512MiB. */

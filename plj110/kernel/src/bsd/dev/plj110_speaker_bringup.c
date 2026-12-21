@@ -466,9 +466,8 @@ static int bringup_oneshot(void)
  * this is held (it returns EBUSY before any MMIO). */
 enum { PaIdle, PaPower0, PaPower1, PaClocks, PaOn };
 static struct { unsigned state; uint64_t t0; } pa;
-/* audio40: 80 ms lead (PREFILL_MAX). The service keeps the device queue at
- * this depth with silence while the HAL is behind, so it is also the
- * scheduling-hiccup tolerance (log 298: 40 ms + 10 ms caps faulted). */
+/* 80 ms START prefill (PREFILL_MAX). Steady-state silence uses the lower
+ * service watermark so late HAL cycles can still contribute PCM. */
 #define BE_LEAD_FRAMES (PLJ110_AUDIO_PERIOD*8u)
 /* The AP drives DL24 directly. Keep the protection in the producer so
  * every client, including a non-HAL writer, traverses it. Per OPPO TFA986x
@@ -485,24 +484,29 @@ static int pa_guard(unsigned i)
     return e==EAGAIN?EIO:e; /* position EAGAIN would defer shutdown */
 }
 
-/* DC rejection, fixed headroom and a stereo-linked peak ceiling per
+/* DC rejection and a stereo-linked peak ceiling per
  * 10 ms block. State advances only when the AFE accepts the whole block.
  * The board route has no ADSP excursion model or speaker feedback. */
+#define AP_PCM_PEAK_LIMIT 2048u
 struct ap_filter { int32_t dc[2]; };
 static struct ap_filter ap_filter_state;
 static void ap_filter_period(struct ap_filter *state,const int16_t *in,int16_t *out)
 {
+    /* be_submit is serialized by the audio service. Keep the wide
+     * intermediate off the kernel stack and narrow after limiting. */
+    static int32_t filtered[PLJ110_AUDIO_PERIOD*PLJ110_AUDIO_CHANNELS];
     unsigned peak=0;
-    for(unsigned n=0;n<PLJ110_AUDIO_PERIOD*2;n++) {
+    for(unsigned n=0;n<PLJ110_AUDIO_PERIOD*PLJ110_AUDIO_CHANNELS;n++) {
         int32_t delta=(int32_t)in[n]*16384-state->dc[n&1];
         state->dc[n&1]+=delta/64;
-        int32_t v=delta/(16384*8);
+        int32_t v=delta/16384;
         unsigned mag=(unsigned)(v<0?-v:v);
         if(mag>peak)peak=mag;
-        out[n]=(int16_t)v;
+        filtered[n]=v;
     }
-    if(peak>2048)for(unsigned n=0;n<PLJ110_AUDIO_PERIOD*2;n++)
-        out[n]=(int16_t)((int32_t)out[n]*2048/(int32_t)peak);
+    for(unsigned n=0;n<PLJ110_AUDIO_PERIOD*PLJ110_AUDIO_CHANNELS;n++)
+        out[n]=(int16_t)(peak>AP_PCM_PEAK_LIMIT?
+            filtered[n]*(int32_t)AP_PCM_PEAK_LIMIT/(int32_t)peak:filtered[n]);
 }
 static uint64_t guard_frame;
 static unsigned guard_channel;

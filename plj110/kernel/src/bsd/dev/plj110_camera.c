@@ -258,14 +258,16 @@ static void cam_progress(const char *step)
     if(cam_drain_enabled() &&
        (!strncmp(step,"prepare:",8) || !strncmp(step,"smmu:",5) || !strncmp(step,"ft:",3)))delay(20000);
 }
-/* Stop-path step mark: the USB console loses ~1 KiB at a SoC reset, so wait
- * 20 ms after each mark for the host to drain it; the last visible mark is
- * then the step that hung (diag8/diag9 resets in close). */
+/* Stop-path step mark. The 20 ms post-mark drain was a diag8/diag9 aid for
+ * resets in close; r2194 shows 43 marks per lens-switch close, i.e. ~860 ms
+ * of pure delay in every switch, and close now completes routinely. Keep
+ * the mark and crumb, pay the drain only with plj110_cam_drain=1, exactly
+ * like the start-path progress drain above. */
 static void cam_drain_mark(const char *step)
 {
     plj110_crumb_cam_step(step);
     printf("PLJ110 CAMERA STOP MARK: %s\n",step);
-    delay(20000);
+    if(cam_drain_enabled())delay(20000);
 }
 static void __attribute__((noreturn)) cam_watchdog(void *arg,wait_result_t result)
 {
@@ -353,6 +355,12 @@ static int stop(void)
         return CAM_FAIL(EOVERFLOW); /* cannot invalidate in-flight generation by wrapping */
     }
     session.stopping=true; /* before invalidating delivery, not a drained claim */
+    /* Name the close for the stall watchdog and, below, clear it on exit.
+     * Without this the last transient lease check (st:ste-compare) stayed
+     * published after a completed close and the watchdog reported it as a
+     * stall growing forever (r2194: 24 reports, age to 48 s, after the
+     * sensor had already retired cleanly). */
+    cam_progress("stop:close");
     st.generation++; st.flags&=~PLJ110_CAMERA_STREAMING; frame_bytes=0; consumed=st.frames;
     /* Close next-request admission even if the following source-off fails
      * before core can invoke capture(off). This hook never claims drain. */
@@ -400,6 +408,7 @@ static int stop(void)
     }
     if(e||a||b){st.flags|=PLJ110_CAMERA_FAULT;st.last_errno=e?e:a?a:b;}
     else session.stopping=false;
+    cam_progress_step=NULL; /* close finished; no step is running */
     return e?e:a?a:b;
 }
 /* Both control/frame mutexes held. No MMIO on cached receipt reads or close

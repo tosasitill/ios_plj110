@@ -52,6 +52,9 @@ pub(super) struct ComputeState {
     scratch: Option<ScratchWindow>,
     large_scratch: Option<Window>,
     render_heap: Option<Window>,
+    /// First submitted id that emitted the persistent `render_heap` init branch.
+    /// Once `timeline.completed() >= id`, subsequent batches omit the init branch.
+    render_heap_init_sub: Option<u64>,
 }
 
 impl ComputeState {
@@ -76,6 +79,7 @@ pub(super) struct Staged {
     /// GPU address of the compute subqueue stream of a mixed batch, in the batch's upload window.
     pub(super) compute_va: Option<u64>,
     scratch: Vec<(u64, u64)>,
+    used_render_heap: bool,
 }
 
 fn plan_err(e: &Error) -> PlanError {
@@ -93,6 +97,7 @@ pub(super) struct DeviceResolver<'a> {
     pub(super) seq: u64,
     pub(super) scratch: &'a mut Vec<(u64, u64)>,
     pub(super) last_err: Option<Error>,
+    pub(super) used_render_heap: bool,
 }
 
 impl DeviceResolver<'_> {
@@ -229,14 +234,31 @@ impl Resolver for DeviceResolver<'_> {
             let bytes = bytes.next_multiple_of(v1::HOST_PAGE);
             let win = self.dev.window_alloc(self.g, bytes, v1::GPU_READ | v1::GPU_WRITE, false).map_err(|e| self.map_err(e))?;
             self.g.compute.render_heap = Some(win);
+            self.g.compute.render_heap_init_sub = None;
         }
+        self.used_render_heap = true;
         Ok(self.g.compute.render_heap.as_ref().map(|win| win.va))
+    }
+
+    fn render_heap_ready(&self) -> bool {
+        self.g
+            .compute
+            .render_heap_init_sub
+            .is_some_and(|id| self.g.timeline.completed() >= id)
+    }
+
+    fn argbuf_heaps(&mut self) -> std::result::Result<Option<(GpuRange, GpuRange)>, PlanError> {
+        let h = self.dev.argbuf_heaps_locked(self.g).map_err(|e| self.map_err(e))?;
+        Ok(Some((GpuRange { va: h[0], bytes: h[1] }, GpuRange { va: h[2], bytes: h[3] })))
     }
 }
 
 /// Keeps the placeholder-owned chunk and scratch blocks of a batch that is now submitted (id).
 pub(super) fn bind(g: &mut Inner, staged: Option<Staged>, id: u64) {
     if let Some(s) = staged {
+        if s.used_render_heap && g.compute.render_heap_init_sub.is_none() {
+            g.compute.render_heap_init_sub = Some(id);
+        }
         if let Some(u) = g.compute.upload.as_mut() {
             u.ring.rebind(s.owner, id);
         }
@@ -352,6 +374,7 @@ impl Device {
         if let Some(heap) = g.compute.render_heap.take() {
             self.window_release(g, heap);
         }
+        g.compute.render_heap_init_sub = None;
     }
 
     /// Reserves `bytes` of the upload window for one batch, waiting for the oldest submission if needed.
@@ -442,19 +465,19 @@ impl Device {
         let mut scratch = Vec::new();
         let mut emit_scratch = g.emit_scratch.take().unwrap_or_else(|| Box::new(emit::EmitScratch::new()));
         // SAFETY: [off, off + win) lies inside the upload window reserved above; no GPU job owns it.
-        let (res, upload_bytes, last_err) = {
+        let (res, upload_bytes, last_err, used_render_heap) = {
             let mut up = unsafe { Upload::from_raw_parts(base, cpu.add(off as usize), win) };
-            let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch, last_err: None };
+            let mut r = DeviceResolver { dev: self, g: &mut *g, seq, scratch: &mut scratch, last_err: None, used_render_heap: false };
             let res = emit::emit_with_scratch(view, &mut r, &mut up, &mut emit_scratch);
             let used = up.used();
-            (res, used, r.last_err)
+            (res, used, r.last_err, r.used_render_heap)
         };
         g.emit_scratch = Some(emit_scratch);
         let fail = |g: &mut Inner, scratch: Vec<(u64, u64)>, e: PlanError| -> Error {
             if let Some(u) = g.compute.upload.as_mut() {
                 u.ring.cancel();
             }
-            discard(g, Some(Staged { owner: 0, stream_va: None, frag_va: None, compute_va: None, scratch }));
+            discard(g, Some(Staged { owner: 0, stream_va: None, frag_va: None, compute_va: None, scratch, used_render_heap: false }));
             Error::from(e)
         };
         let mut emitted = match res {
@@ -533,6 +556,7 @@ impl Device {
             frag_va: frag_off.map(|at| base + at),
             compute_va: compute_off.map(|at| base + at),
             scratch,
+            used_render_heap,
         };
         (g, Ok((emitted, Some(staged))))
     }

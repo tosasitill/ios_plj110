@@ -44,6 +44,7 @@ struct plj110_vdec_picture {
     uint32_t width, height, format, flags;
     uint64_t completion;
 };
+#define PLJ110_VDEC_PROVE_CODEC _IO('V', 0x7a)
 #define PLJ110_VDEC_GET_STATUS _IOR('V', 0x70, struct plj110_vdec_status)
 #define PLJ110_VDEC_DECODE_IDR _IOWR('V', 0x71, struct plj110_vdec_picture)
 _Static_assert(sizeof(struct plj110_vdec_status) == 64, "vdec status ABI");

@@ -375,6 +375,49 @@ static void plj110_island_draw_black(void)
     ui_note("PLJ110 ISLAND: drawn black by substitute views, not gain maps");
 }
 
+/* hakios inject_island place()/dump() counterpart, read-only: PLJ110 has
+ * D93 island identity and forces no geometry (no sensorRegionSize /
+ * _minimumScreenEdgeInset replacement, unlike hakios punch-hole phones).
+ * Log what SpringBoard actually made of it so Fallback/geometry claims
+ * rest on numbers: aperture availability, artwork subtype, sensor pill,
+ * edge inset, compact/minimal sizes. Contract-checked, fails closed. */
+static void plj110_island_dump(void)
+{
+    BOOL (*available)(void) = (BOOL (*)(void))dlsym(RTLD_DEFAULT,
+        "SBSIsSystemApertureAvailable");
+    long (*subtype)(void) = (long (*)(void))dlsym(RTLD_DEFAULT,
+        "SBFEffectiveArtworkSubtype");
+    Class metrics = objc_getClass("SBUISystemApertureLayoutMetrics");
+    SEL shared = sel_registerName("sharedInstanceForEmbeddedDisplay");
+    id m = metrics && class_getClassMethod(metrics, shared) ?
+        ((id (*)(id, SEL))objc_msgSend)(metrics, shared) : nil;
+    ui_note("PLJ110 ISLAND DUMP: available=%d subtype=%ld metrics=%s",
+        available ? (int)available() : -1,
+        subtype ? subtype() : -1L, m ? "yes" : "no");
+    if (!m) return;
+    SEL size = sel_registerName("sensorRegionSize");
+    SEL inset = sel_registerName("_minimumScreenEdgeInset");
+    SEL compact = sel_registerName("maximumCompactSize");
+    SEL minimal = sel_registerName("minimumMinimalSize");
+    if (!plj110_typed(class_getInstanceMethod(metrics, size),
+            "{CGSize=dd}@:") ||
+        !plj110_typed(class_getInstanceMethod(metrics, inset), "d@:") ||
+        !plj110_typed(class_getInstanceMethod(metrics, compact),
+            "{CGSize=dd}@:") ||
+        !plj110_typed(class_getInstanceMethod(metrics, minimal),
+            "{CGSize=dd}@:")) {
+        ui_note("PLJ110 ISLAND DUMP: metrics contract mismatch");
+        return;
+    }
+    CGSize s = ((CGSize (*)(id, SEL))objc_msgSend)(m, size);
+    double e = ((double (*)(id, SEL))objc_msgSend)(m, inset);
+    CGSize c = ((CGSize (*)(id, SEL))objc_msgSend)(m, compact);
+    CGSize mn = ((CGSize (*)(id, SEL))objc_msgSend)(m, minimal);
+    ui_note("PLJ110 ISLAND DUMP: sensor=%.2fx%.2f inset=%.2f "
+        "compact=%.2fx%.2f minimal=%.2fx%.2f",
+        s.width, s.height, e, c.width, c.height, mn.width, mn.height);
+}
+
 /* SBApplication uses this getter both for the launching size and when it
  * prepares the display context returned to an application. Fix that decision
  * before the scene, hit regions and snapshots diverge. No resizing of layers.
@@ -528,6 +571,9 @@ static void install_springboard(void)
     plj110_island_mg();
     plj110_island_draw_black();
     installStatusUI();
+    /* After SpringBoard settles; metrics need a running aperture. */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 30 * NSEC_PER_SEC),
+        dispatch_get_main_queue(), ^{ plj110_island_dump(); });
     /* Aperture metrics require a running SpringBoard. Do not create them during dyld startup. */
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 25 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         int plist=access("/Applications/PLJ110Installer.app/Info.plist",R_OK)?errno:0;

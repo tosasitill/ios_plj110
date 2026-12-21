@@ -86,7 +86,7 @@ int main(void)
     check_stream_config(audio, 6, kAudioObjectPropertyScopeOutput, 0, 0);
     AudioServerPlugInDriverRef mic = PLJ110Microphone_Create(NULL, kAudioServerPlugInTypeUUID);
     check(mic, 2, 512, 4096);
-    check_stream_config(mic, 2, kAudioObjectPropertyScopeInput, 1, 1);
+    check_stream_config(mic, 2, kAudioObjectPropertyScopeInput, 1, 4);
     check_stream_config(mic, 2, kAudioObjectPropertyScopeOutput, 0, 0);
     check(PLJ110Haptic_Create(NULL, kAudioServerPlugInTypeUUID), 2, 192, PLJ110_HAPTIC_MAX_FRAMES);
     return 0;

@@ -17,8 +17,8 @@ static struct {
     struct plj110_mm_smmu_owner_adoption a;
     struct plj110_mm_smmu_owner *owner;
     vm_offset_t io;
-    uint32_t cr1, cr2, gbpa, id0, id1, id5, prod, held, asid;
-    bool used, lost, enabled, opened;
+    uint32_t cr1, cr2, gbpa, id0, id1, id5, prod, held, asid_sid[2];
+    bool used, lost, enabled, opened, dual;
 } tcu;
 
 static bool tcu_power(void)
@@ -41,9 +41,18 @@ static uint64_t tcu_base(unsigned off)
     __asm__ volatile("dsb sy" ::: "memory");
     return v;
 }
+static int tcu_endpoint_ok(void)
+{
+    /* Codec window: exclusive VDEC parent, core0 held. Dual window: VCP
+     * parent ticket; cores were halted by the cold owner before grant and
+     * stay halted until boot_start, camera attach runs with cores up. */
+    return tcu.dual ? plj110_mm_power_validate(tcu.a.power_token,
+                          PLJ110_MM_POWER_VCP)
+                    : plj110_mm_vdec_stopped(tcu.a.power_token);
+}
 static int tcu_write(unsigned off, uint64_t value, bool wide)
 {
-    int e = plj110_mm_vdec_stopped(tcu.a.power_token);
+    int e = tcu_endpoint_ok();
     if (e || !tcu_power()) return e ? e : ENXIO;
     if (wide) *(volatile uint64_t *)(tcu.io + off) = value;
     else *(volatile uint32_t *)(tcu.io + off) = (uint32_t)value;
@@ -130,7 +139,10 @@ static int tcu_storage(void)
      * masters. Never create a bypass or translated STE for protected b1. */
     uint64_t *ste = (uint64_t *)tcu.a.strtab.va;
     for (unsigned sid = 0; sid < 256; sid++) {
-        bool abort = (tcu.gbpa & (1u << 20)) || sid == PLJ110_MM_SMMU_CODEC_SID || sid == 177;
+        /* 160 HFRP / 176 codec / 177 protected abort until lease install;
+         * display 0x90 and other masters keep incoming bypass. */
+        bool abort = (tcu.gbpa & (1u << 20)) || sid == PLJ110_MM_SMMU_HFRP_SID ||
+            sid == PLJ110_MM_SMMU_CODEC_SID || sid == 177;
         ste[8 * sid] = abort ? 1 : 9;
         if (!abort && (tcu.id1 & (1u << 27))) ste[8 * sid + 1] = UINT64_C(1) << 44;
     }
@@ -168,7 +180,7 @@ static int tcu_evtq_drain(void)
 }
 static int tcu_identity(void)
 {
-    int e = plj110_mm_vdec_stopped(tcu.a.power_token);
+    int e = tcu_endpoint_ok();
     if (e) return e;
     if (!tcu.enabled || tcu_read(TCU_CR0) != TCU_ON || tcu_read(TCU_ACK) != TCU_ON ||
         tcu_read(TCU_CFG) != 8 || tcu_read(TCU_CR1) != TCU_SH ||
@@ -188,17 +200,27 @@ static int tcu_guard(void *cookie, uint32_t op, uint32_t sid, uint32_t asid,
     const struct plj110_camera_smmu_export *cam)
 {
     if (cookie != &tcu || cold_reservation != &tcu.a || !op || op != tcu.held ||
-        epoch != tcu.a.epoch || cam) return ESTALE;
+        epoch != tcu.a.epoch) return ESTALE;
     if (op == PLJ110_MM_OWNER_ADOPT) {
-        if (sid || asid || m || owner_namespace) return EACCES;
+        if (sid || asid || m || cam || owner_namespace) return EACCES;
+    } else if (op >= PLJ110_MM_OWNER_CAMERA_INSTALL &&
+               op <= PLJ110_MM_OWNER_CAMERA_RETIRE) {
+        /* Camera80/ASID1 through the same singleton; only the dual window
+         * may host it. Endpoint drain is the camera lane's proof. */
+        if (!tcu.dual || sid != 0x80 || asid != 1 || m || !cam ||
+            !owner_namespace) return EACCES;
     } else {
-        if (sid != PLJ110_MM_SMMU_CODEC_SID || asid < 2 || !owner_namespace)
+        unsigned idx = sid == PLJ110_MM_SMMU_HFRP_SID ? 0u : 1u;
+        if (cam || asid < 2 || !owner_namespace ||
+            (sid != PLJ110_MM_SMMU_HFRP_SID &&
+             sid != PLJ110_MM_SMMU_CODEC_SID) ||
+            (sid == PLJ110_MM_SMMU_HFRP_SID && !tcu.dual))
             return EACCES;
         if (op == PLJ110_MM_OWNER_LEASE) {
             if (m) return EINVAL;
-            if (tcu.asid && tcu.asid != asid) return EACCES;
-            tcu.asid = asid; /* record owner allocation, not hardcoded 2 */
-        } else if (asid != tcu.asid ||
+            if (tcu.asid_sid[idx] && tcu.asid_sid[idx] != asid) return EACCES;
+            tcu.asid_sid[idx] = asid; /* record owner allocation */
+        } else if (asid != tcu.asid_sid[idx] ||
             (op != PLJ110_MM_OWNER_INSTALL && op != PLJ110_MM_OWNER_RETIRE) ||
             !m || m->query.sid != sid || m->context.request.epoch != epoch ||
             m->context.request.asid != asid) return EACCES;
@@ -260,7 +282,7 @@ int plj110_mm_vdec_open(struct plj110_mm_smmu_owner **out,
         tcu_read(TCU_CR0), tcu_read(TCU_ACK), tcu.gbpa, tcu.cr1, tcu.cr2,
         (unsigned long long)token);
     if (tcu.lost || !tcu.id0 || tcu.id0 == UINT32_MAX ||
-        !(tcu.id5 & 16u) /* 16K granule, dma_create checks the same */ ||
+        !(tcu.id5 & 16u) /* 4K SMMU granule inside 16K XNU pages */ ||
         ((tcu.id1 >> 21) & 31u) < TCU_QSHIFT ||
         ((tcu.id1 >> 16) & 31u) < TCU_QSHIFT) { e = ENOTSUP; goto release; }
     e = tcu_empty(); /* bank already set up by LK/camera: EBUSY, no takeover */
@@ -325,13 +347,105 @@ release:
     return e;
 }
 
+
+/* Unified cold-owner grant: identical TCU programming to the codec window,
+ * under the VCP parent ticket and the reserved bus epoch. Cores are halted
+ * by the caller; this neither adopts nor boots nor sets ready. */
+int plj110_mm_vdec_dual_grant(uint64_t epoch, uint64_t token,
+    struct plj110_mm_smmu_owner_adoption *out, struct plj110_mm_smmu_regs *regs)
+{
+    int e;
+    if (!epoch || !token || !out || !regs) return EINVAL;
+    lck_mtx_lock(&mm_owner_lock);
+    bool busy = tcu.used || owner_namespace;
+    lck_mtx_unlock(&mm_owner_lock);
+    if (busy) return EBUSY; /* once per boot; proof and dual are exclusive */
+    e = plj110_mm_power_validate(token, PLJ110_MM_POWER_VCP);
+    if (e) return e;
+    if (!plj110_mm_power_smmu_live()) return ENXIO;
+    if (!tcu.io) tcu.io = ml_io_map(0x30800000, 0x20000);
+    if (!tcu.io) return ENOMEM;
+    tcu.dual = true;
+    tcu.a.power_token = token;
+    tcu.a.power_client = PLJ110_MM_POWER_VCP;
+    tcu.a.epoch = epoch; /* reserved bus epoch, retained across grant */
+    tcu.id0 = tcu_read(0); tcu.id1 = tcu_read(4); tcu.id5 = tcu_read(0x14);
+    tcu.cr1 = tcu_read(TCU_CR1); tcu.cr2 = tcu_read(TCU_CR2);
+    tcu.gbpa = tcu_read(TCU_GBPA);
+    printf("PLJ110 SMMU DUAL GRANT: probe IDR0=%x IDR1=%x IDR5=%x CR0=%x ACK=%x "
+           "GBPA=%x CR1=%x CR2=%x epoch=%llu\n", tcu.id0, tcu.id1, tcu.id5,
+        tcu_read(TCU_CR0), tcu_read(TCU_ACK), tcu.gbpa, tcu.cr1, tcu.cr2,
+        (unsigned long long)epoch);
+    if (tcu.lost || !tcu.id0 || tcu.id0 == UINT32_MAX ||
+        !(tcu.id5 & 16u) ||
+        ((tcu.id1 >> 21) & 31u) < TCU_QSHIFT ||
+        ((tcu.id1 >> 16) & 31u) < TCU_QSHIFT) { e = ENOTSUP; goto release; }
+    e = tcu_empty(); /* camera/other owner got here first: no takeover */
+    if (e) {
+        printf("PLJ110 SMMU DUAL GRANT: bank not empty errno=%d CR0=%x ST=%llx "
+               "CQ=%llx EQ=%llx; no takeover ready=0\n", e, tcu_read(TCU_CR0),
+            (unsigned long long)tcu_base(TCU_ST),
+            (unsigned long long)tcu_base(TCU_CQ),
+            (unsigned long long)tcu_base(TCU_EQ));
+        goto release;
+    }
+    e = tcu_storage(); /* template STE 160/176/177 abort, cfg=8 below */
+    if (e) goto release;
+    tcu.used = true; /* TCU writes begin: failure quarantines, no retry */
+    e = tcu_write(TCU_CR1, TCU_SH, false);
+    if (!e) e = tcu_write(TCU_CR2, TCU_PTM_REC, false);
+    if (!e) e = tcu_write(TCU_ST, tcu.a.strtab.pa, true);
+    if (!e) e = tcu_write(TCU_CFG, 8, false);
+    if (!e) e = tcu_write(TCU_CQ, tcu.a.cmdq.pa | TCU_QSHIFT, true);
+    if (!e) e = tcu_write(TCU_EQ, tcu.a.evtq.pa | TCU_QSHIFT, true);
+    if (!e) e = tcu_write(TCU_CP, 0, false);
+    if (!e) e = tcu_write(TCU_CC, 0, false);
+    if (!e) e = tcu_write(TCU_EP, 0, false);
+    if (!e) e = tcu_write(TCU_EC, 0, false);
+    if (!e) e = tcu_enable(TCU_CMD);
+    if (!e) e = tcu_sync(0x04, 31);   /* CFGI_ALL */
+    if (!e) e = tcu_sync(0x10, 0);    /* TLBI_NH_ALL */
+    if (!e) e = tcu_enable(TCU_ON);   /* CMDQ|EVTQ|SMMUEN */
+    if (!e) { tcu.enabled = true; e = tcu_evtq_drain(); }
+    if (!e) e = tcu_identity();
+    if (e) goto quarantine;
+    tcu.a.authority = (struct plj110_mm_smmu_owner_authority){
+        .context = &tcu, .enter = tcu_enter, .guard = tcu_guard,
+        .leave = tcu_leave };
+    cold_reservation = &tcu.a;
+    *out = tcu.a;
+    *regs = (struct plj110_mm_smmu_regs){
+        .idr0 = tcu.id0, .idr1 = tcu.id1, .idr5 = tcu.id5,
+        .cr0 = TCU_ON, .cr0ack = TCU_ON, .strtab_cfg = 8,
+        .cmdq_prod = tcu.prod, .cmdq_cons = tcu.prod,
+        .gerror = tcu_read(TCU_GE), .gerrorn = tcu_read(TCU_GEN),
+        .strtab_base = tcu.a.strtab.pa,
+        .cmdq_base = tcu.a.cmdq.pa | TCU_QSHIFT };
+    tcu.opened = true;
+    printf("PLJ110 SMMU DUAL GRANT: a0/b0 template abort cfg=8 epoch=%llu "
+           "CR0/ACK=%x/%x GBPA=%x ready=0\n", (unsigned long long)epoch,
+        tcu_read(TCU_CR0), tcu_read(TCU_ACK), tcu_read(TCU_GBPA));
+    return 0;
+quarantine:
+    tcu.lost = true;
+    printf("PLJ110 SMMU DUAL GRANT: failed errno=%d after TCU writes; "
+           "quarantined this boot ready=0\n", e);
+    return e;
+release:
+    tcu.dual = false; tcu.a.power_token = 0; tcu.a.epoch = 0;
+    return e;
+}
+
 int plj110_mm_vdec_close(struct plj110_mm_smmu_owner *o)
 {
     uint32_t a0 = 0;
     int e = 0;
-    if (!o || o != tcu.owner || !tcu.opened) return EINVAL;
-    /* Lease must already be retired+released (teardown done). */
-    if (!o->leases[1].released || o->leases[1].mapping) return EBUSY;
+    if (!o || o != tcu.owner || !tcu.opened || tcu.dual) return EINVAL;
+    if (tcu.lost || o->fault) return EIO;
+    /* No lease, or fully retired and released. */
+    for (unsigned i = 0; i < 2; i++)
+        if (o->leases[i].mapping || (o->leases[i].token && !o->leases[i].released))
+            return EBUSY;
     e = tcu_evtq_drain();
     if (!e) e = tcu_enable(TCU_CMD | TCU_EVT); /* SMMUEN off */
     if (!e) e = tcu_evtq_drain();

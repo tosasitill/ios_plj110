@@ -53,6 +53,7 @@ pub mod plj110nm_opcode {
     pub const SET_VISIBILITY_RESULT: u16 = 55;
     pub const SET_SAMPLE_MASK: u16 = 56;
     pub const PRESENT_DRAWABLE: u16 = 60;
+    pub const DISPATCH_TILE: u16 = 13;
 }
 
 /// PLJ110NmBatchFlags (bitflags, u32).
@@ -253,6 +254,23 @@ const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchPayload, groups) == 
 const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchPayload, group_size) == 12);
 const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchPayload, grid) == 24);
 const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchPayload, reserved) == 36);
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PLJ110NmDispatchTilePayload {
+    pub pipeline: u64,
+    pub groups: [u32; 3],
+    pub group_size: [u32; 3],
+    pub reserved: u32,
+    pub reserved2: u32,
+}
+const _: () = assert!(core::mem::size_of::<PLJ110NmDispatchTilePayload>() == 40);
+const _: () = assert!(core::mem::align_of::<PLJ110NmDispatchTilePayload>() == 8);
+const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchTilePayload, pipeline) == 0);
+const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchTilePayload, groups) == 8);
+const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchTilePayload, group_size) == 20);
+const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchTilePayload, reserved) == 32);
+const _: () = assert!(core::mem::offset_of!(PLJ110NmDispatchTilePayload, reserved2) == 36);
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -685,6 +703,12 @@ pub const COMMAND_BATCH_LAYOUT: &[(&str, &str, usize)] = &[
     ("PLJ110NmDispatchPayload", "group_size", core::mem::offset_of!(PLJ110NmDispatchPayload, group_size)),
     ("PLJ110NmDispatchPayload", "grid", core::mem::offset_of!(PLJ110NmDispatchPayload, grid)),
     ("PLJ110NmDispatchPayload", "reserved", core::mem::offset_of!(PLJ110NmDispatchPayload, reserved)),
+    ("PLJ110NmDispatchTilePayload", "", core::mem::size_of::<PLJ110NmDispatchTilePayload>()),
+    ("PLJ110NmDispatchTilePayload", "pipeline", core::mem::offset_of!(PLJ110NmDispatchTilePayload, pipeline)),
+    ("PLJ110NmDispatchTilePayload", "groups", core::mem::offset_of!(PLJ110NmDispatchTilePayload, groups)),
+    ("PLJ110NmDispatchTilePayload", "group_size", core::mem::offset_of!(PLJ110NmDispatchTilePayload, group_size)),
+    ("PLJ110NmDispatchTilePayload", "reserved", core::mem::offset_of!(PLJ110NmDispatchTilePayload, reserved)),
+    ("PLJ110NmDispatchTilePayload", "reserved2", core::mem::offset_of!(PLJ110NmDispatchTilePayload, reserved2)),
     ("PLJ110NmDispatchIndirectPayload", "", core::mem::size_of::<PLJ110NmDispatchIndirectPayload>()),
     ("PLJ110NmDispatchIndirectPayload", "buffer", core::mem::offset_of!(PLJ110NmDispatchIndirectPayload, buffer)),
     ("PLJ110NmDispatchIndirectPayload", "offset", core::mem::offset_of!(PLJ110NmDispatchIndirectPayload, offset)),

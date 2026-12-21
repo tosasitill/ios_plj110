@@ -64,7 +64,7 @@ LIB_C_SRCS := air-to-nir/src/mali_nir_passes.c air-to-nir/src/mali_meta.c
 LIB_OBJS := $(patsubst %.cpp,$(BUILD)/%.o,$(LIB_SRCS)) $(patsubst %.c,$(BUILD)/%.o,$(LIB_C_SRCS))
 LIB      := $(BUILD)/libplj110nm_compiler.a
 
-TESTS := $(BUILD)/test_plj110nm_unit $(BUILD)/test_plj110nm_cache $(BUILD)/test_plj110nm_capi $(BUILD)/test_imageblock_scratch
+TESTS := $(BUILD)/test_plj110nm_unit $(BUILD)/test_plj110nm_cache $(BUILD)/test_plj110nm_capi $(BUILD)/test_imageblock_scratch $(BUILD)/test_visible_function_table
 TOOLS := $(BUILD)/plj110nm_compile $(BUILD)/plj110nm_seedpack
 
 all: $(LIB) $(TESTS) $(TOOLS)
@@ -90,6 +90,8 @@ $(BUILD)/test_plj110nm_cache: $(BUILD)/tests/test_plj110nm_cache.o $(LIB)
 $(BUILD)/test_plj110nm_capi: $(BUILD)/tests/test_plj110nm_capi.o $(LIB)
 	$(LINK)
 $(BUILD)/test_imageblock_scratch: $(BUILD)/tests/test_imageblock_scratch.o $(LIB)
+	$(LINK)
+$(BUILD)/test_visible_function_table: $(BUILD)/tests/test_visible_function_table.o $(LIB)
 	$(LINK)
 $(BUILD)/plj110nm_seedpack: $(BUILD)/tools/plj110nm_seedpack.o $(LIB)
 	$(LINK)

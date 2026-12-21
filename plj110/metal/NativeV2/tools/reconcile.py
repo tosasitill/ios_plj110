@@ -43,7 +43,7 @@ CLASSES = [
     ('MTLHeap', ['NMV2Heap'], ['PLJ110NMV2Heap'], 'MTLHeap', 'real', 'P2', ''),
     ('MTLResidencySet', ['NMV2ResidencySet'], ['PLJ110NMV2ResidencySet'], None, 'real', 'P2', ''),
     ('MTLLibrary', ['NMV2Library'], ['PLJ110NMV2Library'], 'MTLLibrary', 'real', 'P3', ''),
-    ('MTLDynamicLibrary', ['NMV2DynamicLibrary'], ['PLJ110NMV2DynamicLibrary'], 'MTLDynamicLibrary', 'holder', 'P6', 'holder; supportsDynamicLibraries=NO'),
+    ('MTLDynamicLibrary', ['NMV2DynamicLibrary'], ['PLJ110NMV2DynamicLibrary'], 'MTLDynamicLibrary', 'real', 'P3', 'real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload'),
     ('MTLFunction', ['NMV2Function'], ['PLJ110NMV2Function'], 'MTLFunction', 'real', 'P3', ''),
     ('MTLFunctionHandle', ['NMV2FunctionHandle'], ['PLJ110NMV2FunctionHandle'], 'MTLFunctionHandle', 'holder', 'P6', 'holder'),
     ('MTLVisibleFunctionTable', ['NMV2VisibleFunctionTable'], ['PLJ110NMV2VisibleFunctionTable'], 'MTLVisibleFunctionTable', 'holder', 'P6', 'holder + real table writes'),
@@ -61,16 +61,21 @@ CLASSES = [
     ('MTLDrawable', ['NMV2GLDrawable'], ['PLJ110NMV2Drawable', 'PLJ110NMV2MetalDrawable'], 'MTLDrawable', 'real', 'P5', 'present surface'),
 ]
 
-HONEST_NO = re.compile(r'(?i)commandallocator|tiledtexturewithbytesnocopy|raytrac|accelerationstructure|intersectionfunction|tensor|mtl4|counter|functionpointer|rasterorder|barycentric|tessellation|drawpatches|patchcontrol|stageinregion|sparse|texturemapping|motionblur|primitivemotion|logstate|residencyset.*mtl4|archive.*mtl4')
+HONEST_NO = re.compile(r'(?i)commandallocator|tiledtexturewithbytesnocopy|raytrac|accelerationstructure|intersectionfunction|tensor|mtl4|counter|rasterorder|barycentric|tessellation|drawpatches|patchcontrol|stageinregion|sparse|texturemapping|motionblur|primitivemotion|logstate|residencyset.*mtl4|archive.*mtl4|mesh|rasterizationrate')
+# Timestamp counters are real (PLJ110NMV2Counters.mm: CSF STORE_STATE TIMESTAMP);
+# only these selectors escape the counter honest-no bucket. MTL4/texture-access
+# counters and queue-internal counter SPI stay honest-no.
+COUNTER_REAL = re.compile(r'^(supportsCounterSampling:|counterSets|newCounterSampleBufferWithDescriptor:error:|sampleCountersInBuffer:atSampleIndex:withBarrier:|sampleCounter:index:flags:|recordCounterEnd:index:flags:|emitCounterEnds|resolveCounters:inRange:destinationBuffer:destinationOffset:)$')
 DEVICE_RULES = [
     # (regex on selector, class, phase, note); first match wins
+    (COUNTER_REAL, 'real', 'P1', 'timestamp counter set: CSF STORE_STATE TIMESTAMP (PLJ110NMV2Counters.mm)'),
     (HONEST_NO, 'honest-no', '-', 'unsupported list: reports NO / nil + NSError'),
-    (re.compile(r'^supports(Render)?DynamicLibraries$'), 'honest-no', 'P1', 'render-side dynamic libraries: NO (library objects are P6 holders)'),
+    (re.compile(r'^supports(Render)?DynamicLibraries$'), 'real', 'P3', 'dynamic libraries link at pipeline creation (compute + render stages)'),
     (re.compile(r'(?i)sharedeventwithhandle|sharedeventhandle'), 'real', 'P2', 'cross-process: bind to the existing kernel SharedEvent objects (docs/graphics/shared-event-contract-20261126.md)'),
     (re.compile(r'(?i)^new(commandqueue|event|sharedevent|fence)'), 'real', 'P1', ''),
     (re.compile(r'^(max|min|supports|is|has|are|recommended|current|location|peer|registry|name|vendor|product|family|feature|readWriteTextureSupport|argumentBuffersSupport|sparseTile)'), 'real', 'P1', 'capability answer'),
-    (re.compile(r'(?i)dynamiclibrar'), 'holder', 'P6', 'library object holder; supportsDynamicLibraries=NO'),
-    (re.compile(r'(?i)visiblefunctiontable|functionhandle'), 'holder', 'P6', 'holder + real table writes'),
+    (re.compile(r'(?i)dynamiclibrar'), 'real', 'P3', 'newDynamicLibrary:/WithURL: real; dependencies recorded via MTLCompileOptions.libraries'),
+    (re.compile(r'(?i)visiblefunctiontable|functionhandle'), 'real', 'P6', 'runtime function-id dispatch (docs/visible-function-tables.md)'),
     (re.compile(r'(?i)argumentencoder|argumentdescriptor|argumentbuffer'), 'real', 'P6', ''),
     (re.compile(r'(?i)binaryarchive'), 'real', 'P3', 'keep existing real BinaryArchive'),
     (re.compile(r'(?i)drawable|present|surface|framebuffer|scanout|displaybuffer'), 'real', 'P5', ''),
@@ -84,6 +89,7 @@ DEVICE_RULES = [
 ]
 # class tables: honest-no first, NativeMetal-internal hooks, then the class default
 CLASS_RULES = [
+    (COUNTER_REAL, 'real', 'timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)'),
     (HONEST_NO, 'honest-no', 'unsupported list: refuses (NO / nil / ignored + counted)'),
     (re.compile(r'^(nmV2|nm_|_nm)'), 'holder', 'NativeMetal-internal hook; the PLJ110 equivalent is a helper function'),
 ]
@@ -249,7 +255,7 @@ def resolve_ours(entry, tree, claimed):
 def classify_device(sel, ours):
     if sel in ours:
         impl = ours[sel]
-        if re.search(r'return (NO|nil|@\[\]|0);', impl) and HONEST_NO.search(sel):
+        if re.search(r'return (NO|nil|@\[\]|0);', impl) and HONEST_NO.search(sel) and not COUNTER_REAL.search(sel):
             return 'honest-no', 'P1', 'yes', 'implemented: reports NO'
     for rx, cls, phase, note in DEVICE_RULES:
         if rx.search(sel):

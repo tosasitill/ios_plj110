@@ -23,6 +23,10 @@ static int als_prox_present, als_list_complete;
 static uint32_t als_prox_pending, als_prox_enabled, als_prox_interval;
 static uint8_t als_motion_info[PLJ110_MOTION_INFO_BYTES];
 static int als_motion_present;
+/* Compass channels sharing this worker: gyro MTK4 + mag MTK2. */
+static uint8_t als_vector_info[2][PLJ110_MOTION_INFO_BYTES];
+static int als_vector_present[2];
+static const uint32_t als_vector_types[2] = { PLJ110_MAG_MTK_TYPE, PLJ110_GYRO_MTK_TYPE };
 
 /* HID requests only enqueue. The one worker owns OUT29 and correlates ACKs;
  * no second mailbox user, clock reparent, coprocessor release or awake vote. */
@@ -421,6 +425,7 @@ static int als_list(void)
  const uint8_t *p = als_snapshot, *h = p+8, *n = als_reply+8;
  uint32_t length = le32(h+8), capacity = le32(p+20), gain = 0;
  const uint8_t *prox_info = NULL, *motion_info = NULL;
+ const uint8_t *vector_info[2] = { NULL, NULL };
  /* The LIST writer 0x87bea -> 0x88ce6 writes only result records after
   * the copied header; finalizer 0x87c72 -> 0x88bb4 replaces rx_len/CRC,
   * leaving memory.sequence intact. Correlate this CRC-covered RX header
@@ -438,6 +443,11 @@ static int als_list(void)
   if (info[0] == PLJ110_MOTION_MTK_TYPE) {
    if (motion_info || !le32(info+4)) return EBADMSG;
    motion_info = info; continue;
+  }
+  if (info[0] == PLJ110_MAG_MTK_TYPE || info[0] == PLJ110_GYRO_MTK_TYPE) {
+   unsigned vi = info[0] == PLJ110_GYRO_MTK_TYPE;
+   if (vector_info[vi] || !le32(info+4)) return EBADMSG;
+   vector_info[vi] = info; continue;
   }
   if (info[0] == PLJ110_PROX_MTK_TYPE) {
    if (prox_info || !le32(info+4)) return EBADMSG;
@@ -460,6 +470,10 @@ static int als_list(void)
  if (motion_info) {
   memcpy(als_motion_info,motion_info,sizeof(als_motion_info)); als_motion_present=1;
  }
+ for (unsigned vi=0;vi<2;vi++) if (vector_info[vi]) {
+  memcpy(als_vector_info[vi],vector_info[vi],sizeof(als_vector_info[vi]));
+  als_vector_present[vi]=1;
+ }
  lck_mtx_lock(&plj110_als_lock);
  mtk_gain = status.gain = gain; last_scp_time = 0; valid = 0;
  lck_mtx_unlock(&plj110_als_lock); return 0;
@@ -476,6 +490,31 @@ static int als_enable(uint32_t interval_us)
   lck_mtx_unlock(&plj110_als_lock); als_stage(PLJ110_ALS_STREAM);
  }
  return error;
+}
+/* Factory proximity calibration (r2201). Android's sensors.mt6993.so
+ * (OplusSensorConfig ctor) reads /mnt/vendor/nvcfg/sensor/oplus_ps_cali.json
+ * (6 x int32) and sends it unchanged as HfManager::configCalibration(8, d, 24)
+ * -> transceiver_config -> ctrl type 8 / SENS_COMM_CTRL_CONFIG_CMD (4).
+ * Without it the tcs3720 firmware never reported near on iOS (every session
+ * oneshot==0, r2200 call 28-56 s no edge). Device data comes from the private
+ * generated header (plj110/tools/prox_cali.py); absent -> nothing is sent. */
+#if __has_include("../../../generated/plj110_prox_cali.inc")
+#include "../../../generated/plj110_prox_cali.inc"
+#endif
+static int als_prox_cali_sent;
+static void als_prox_send_cali(void)
+{
+ if (als_prox_cali_sent) return;
+ als_prox_cali_sent = 1;
+#ifdef PLJ110_PROX_CALI_PRESENT
+ uint8_t d[24];
+ for (unsigned i = 0; i < 6; i++) { uint32_t v = (uint32_t)plj110_prox_cali[i];
+  d[i*4] = v; d[i*4+1] = v >> 8; d[i*4+2] = v >> 16; d[i*4+3] = v >> 24; }
+ int error = als_control(PLJ110_PROX_MTK_TYPE, 4, d, sizeof(d));
+ printf("PLJ110 PROX: factory calibration CONFIG (6 x int32, as Android) -> %d\n", error);
+#else
+ printf("PLJ110 PROX: no factory calibration header (plj110/tools/prox_cali.py); CONFIG not sent\n");
+#endif
 }
 static int als_prox_service(void)
 {
@@ -497,6 +536,7 @@ static int als_prox_service(void)
   * sensor. Never send a queued control after its owner was quarantined. */
  plj110_prox_copy_status(&prox);
  if (prox.mode != 3 || prox.error || !prox.pending) return 0;
+ if (enabled) als_prox_send_cali(); /* Android: before any enable */
  uint8_t batch[16] = {0}; als_put64(batch,(uint64_t)interval*1000);
  int error = als_control(PLJ110_PROX_MTK_TYPE,enabled ? 1 : 0,
      enabled ? batch : NULL,enabled ? sizeof(batch) : 0);
@@ -511,6 +551,9 @@ static int als_drain(volatile uint32_t *base, uint32_t wp, uint32_t bytes, unsig
   uint8_t record[76]; als_from_io(record,base,16+rp,item_size);
   if (record[0] == PLJ110_MOTION_MTK_TYPE && record[1] == 0)
    (void)plj110_motion_native_data(record,PLJ110_MOTION_DATA_BYTES);
+  if ((record[0] == PLJ110_MAG_MTK_TYPE || record[0] == PLJ110_GYRO_MTK_TYPE) &&
+      record[1] == 0)
+   (void)plj110_vector_native_data(record,PLJ110_MOTION_DATA_BYTES);
   if (record[0] == PLJ110_ALS_MTK_TYPE && record[1] == 0) {
    /* Super records share the header/value[0] prefix, but only the first
     * complete normal 36-byte record is passed to the existing decoder. */
@@ -547,12 +590,39 @@ static int als_motion_service(void)
   printf("PLJ110 MOTION SCP: LIST name=%.*s gain=%u\n",16,als_motion_info+8,le32(als_motion_info+4));
   plj110_motion_copy_status(&st);
  }
- if (!st.configured || !st.pending) return 0;
- uint8_t batch[16]={0};als_put64(batch,(uint64_t)st.requested_us*1000);
- int e=als_control(PLJ110_MOTION_MTK_TYPE,st.desired?1:0,
-     st.desired?batch:NULL,st.desired?sizeof(batch):0);
- plj110_motion_native_control(st.desired,st.requested_us,e);
- return e;
+ if (st.configured && st.pending) {
+  uint8_t batch[16]={0};als_put64(batch,(uint64_t)st.requested_us*1000);
+  int e=als_control(PLJ110_MOTION_MTK_TYPE,st.desired?1:0,
+      st.desired?batch:NULL,st.desired?sizeof(batch):0);
+  plj110_motion_native_control(st.desired,st.requested_us,e);
+  if (e) return e;
+ }
+ /* Gyro/mag follow the accel desired state. A vector control fault is
+  * quarantined to that channel: compass must not kill ALS/prox/accel. */
+ for (unsigned vi=0;vi<2;vi++) {
+  struct plj110_vector_status vst;
+  plj110_vector_copy_status(als_vector_types[vi],&vst);
+  if (vst.error || !st.active) continue;
+  if (als_list_complete && !vst.configured) {
+   if (!als_vector_present[vi]) {
+    plj110_vector_native_control(als_vector_types[vi],0,0,ENODEV); continue;
+   }
+   int e=plj110_vector_native_configure(als_vector_types[vi],
+       als_vector_info[vi],sizeof(als_vector_info[vi]));
+   if (e) { printf("PLJ110 VECTOR type=%u configure errno=%d\n",
+       als_vector_types[vi],e); continue; }
+   printf("PLJ110 VECTOR SCP: LIST type=%u name=%.*s gain=%u\n",
+       als_vector_types[vi],16,als_vector_info[vi]+8,le32(als_vector_info[vi]+4));
+   plj110_vector_copy_status(als_vector_types[vi],&vst);
+  }
+  if (!vst.configured || !vst.pending) continue;
+  uint8_t batch[16]={0};als_put64(batch,(uint64_t)vst.requested_us*1000);
+  int e=als_control(als_vector_types[vi],vst.desired?1:0,
+      vst.desired?batch:NULL,vst.desired?sizeof(batch):0);
+  plj110_vector_native_control(als_vector_types[vi],vst.desired,
+      vst.requested_us,e);
+ }
+ return 0;
 }
 static void als_worker(void *arg __unused, wait_result_t result __unused)
 {
@@ -597,6 +667,8 @@ static void als_worker(void *arg __unused, wait_result_t result __unused)
   error = als_control(PLJ110_ALS_MTK_TYPE,0,NULL,0);
   if (!error && als_prox_present) error = als_control(PLJ110_PROX_MTK_TYPE,0,NULL,0);
   if (!error && als_motion_present) error = als_control(PLJ110_MOTION_MTK_TYPE,0,NULL,0);
+  for (unsigned vi=0;!error && vi<2;vi++)
+   if (als_vector_present[vi]) error = als_control(als_vector_types[vi],0,NULL,0);
   if (!error) plj110_motion_native_disconnect(ECANCELED);
   if (!error) plj110_prox_native_disconnect(ECANCELED);
   if (error) als_fault(error);

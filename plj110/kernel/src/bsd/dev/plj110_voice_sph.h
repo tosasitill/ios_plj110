@@ -60,6 +60,12 @@
 #define PLJ110_VOICE_SPH_MSG_ID      0x2f20u
 #define PLJ110_VOICE_SPH_TYPE        25u
 #define PLJ110_VOICE_SPH_WRAP_SIZE   32u
+#define PLJ110_VOICE_SPH_OFF_MSG_ID  0x2f21u   /* SpeechOffByApplication mailbox */
+#define PLJ110_VOICE_SPH_ON_ACK_ID   0xaf20u
+#define PLJ110_VOICE_SPH_OFF_ACK_ID  0xaf21u
+#define PLJ110_VOICE_SPH_SYNC        0xa2a2u
+#define PLJ110_VOICE_SPH_PAYLOAD_HDR 6u
+#define PLJ110_VOICE_SPH_CCCI_N      (PLJ110_VOICE_SPH_PAYLOAD_HDR + PLJ110_VOICE_SPH_SIZE)
 
 struct plj110_voice_sph_inputs {
  uint8_t app;         /* +0x00 */
@@ -117,6 +123,37 @@ static inline void plj110_voice_sph_wrap(uint8_t wrap[PLJ110_VOICE_SPH_WRAP_SIZE
  wrap[0x0f] = (uint8_t)(PLJ110_VOICE_SPH_SIZE >> 8);
  uint64_t ptr = (uint64_t)(uintptr_t)body;
  for (unsigned i = 0; i < 8; i++) wrap[0x10 + i] = (uint8_t)(ptr >> (8 * i));
+}
+
+/* The ccci_aud wire form, pinned from audio.primary.mt6993.so
+ * SpeechMessengerNormal::speechMessageToCcciMessage (0x1b7290) and the
+ * 6.12 eccci port_proxy.c user-header write path:
+ *  payload message (sph_msg byte0 == 1): user header {0, len+6, 5,
+ *   u16 len+6 | u16 msg<<16}, then u16 0xA2A2, u16 type, u16 len, data
+ *   (inline, len < 0xd6b); write() length = 16+6+len. The kernel keeps
+ *   data[0] and reserved, sets data[1] = write length and the channel.
+ *  mailbox (byte0 == 0): 16 bytes {-1, u16 param16 | u16 msg<<16, 5,
+ *   param32}; the kernel sets data[0] = CCCI_MAGIC_NUM.
+ * The MD's mailbox replies come back the same way (ccciMessageToSpeech
+ * Message 0x1b7410): msg id = data[1] >> 16. */
+static inline uint32_t plj110_voice_sph_ccci_payload(uint8_t out[PLJ110_VOICE_SPH_CCCI_N],
+                                                 const uint8_t body[PLJ110_VOICE_SPH_SIZE]){
+ out[0] = (uint8_t)(PLJ110_VOICE_SPH_SYNC & 0xff);
+ out[1] = (uint8_t)(PLJ110_VOICE_SPH_SYNC >> 8);
+ out[2] = (uint8_t)(PLJ110_VOICE_SPH_TYPE & 0xff);
+ out[3] = (uint8_t)(PLJ110_VOICE_SPH_TYPE >> 8);
+ out[4] = (uint8_t)(PLJ110_VOICE_SPH_SIZE & 0xff);
+ out[5] = (uint8_t)(PLJ110_VOICE_SPH_SIZE >> 8);
+ memcpy(out + PLJ110_VOICE_SPH_PAYLOAD_HDR, body, PLJ110_VOICE_SPH_SIZE);
+ return PLJ110_VOICE_SPH_CCCI_N;
+}
+/* ccci_header.reserved of the SpeechOn payload message. */
+static inline uint32_t plj110_voice_sph_on_reserved(void){
+ return (PLJ110_VOICE_SPH_MSG_ID << 16) | PLJ110_VOICE_SPH_CCCI_N;
+}
+/* Mailbox reply id (0 when the packet is not a mailbox). */
+static inline unsigned plj110_voice_sph_mailbox_id(const uint32_t hdr[4], uint32_t len){
+ return (len == 16 && hdr[0] == 0xffffffffu) ? (unsigned)(hdr[1] >> 16) : 0;
 }
 
 /* Mirror of the MD SPC handler's consumption of the two dynamic

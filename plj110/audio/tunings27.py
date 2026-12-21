@@ -103,14 +103,35 @@ wireGraphParam vugd (AUVolume 1601402742 0 0)
 
 
 def _mic_passthrough_dspg(name: str) -> bytes:
-    """Clean 4->1 passthrough mic graph without AUFIRFilter (firi calibration
-    is absent on PLJ110 and fails AudioUnitInitialize with -10875)."""
+    """The stock D421 *_mic_general graph at our 48 kHz codec rate, minus FIR.
+
+    The stock chain's AUFIRFilter takes its coefficients from the device's VP
+    mic calibration through the plist 'firi' property ({ConfigName
+    aufx-firf-appl, VPMicIndex N}). This phone has none ("vpBaseAspen:
+    Hardware unknown! default config!"), and with the FIR kept route
+    activation fails in AudioUnitInitialize -10875 'AUFIRFilter' -> "Routing
+    is not supported" (r2200 unified log). Removing only the box while the
+    plist still set 'firi' failed with "graph property 'firp' does not
+    exist" (r2199), so augment_graph_plist drops the 'firi' entries of every
+    configuration that uses these graphs and the FIR stage and its three
+    graph properties go together. Every other box and the austrip/propstrip
+    names stay stock.
+    """
     return f"""graphName {name}
 
 ; I/O
 
 in in
 out out
+
+; Boxes
+
+box AUChannelSelector (aufx clsl appl) 1 1
+box AUToneMeister (aufx tmst appl) 1 1
+box AULoudnessNormalizer (aufx ldnm appl) 1 1
+box AUAGCV2 (aufx agc2 appl) 1 1
+box AUMeisterStueck (aufx mstk appl) 1 1
+box AUControlFreak (aufx cfrk appl) 1 1
 
 ; Formats
 
@@ -119,7 +140,13 @@ format outputFormat (48000 1)
 
 ; Wires
 
-wire (in 0) (out 0) outputFormat
+wire (in 0) (AUChannelSelector 0) inputFormat
+wire (AUChannelSelector 0) (AUToneMeister 0) outputFormat
+wire (AUToneMeister 0) (AULoudnessNormalizer 0) outputFormat
+wire (AULoudnessNormalizer 0) (AUAGCV2 0) outputFormat
+wire (AUAGCV2 0) (AUMeisterStueck 0) outputFormat
+wire (AUMeisterStueck 0) (AUControlFreak 0) outputFormat
+wire (AUControlFreak 0) (out 0) outputFormat
 """.encode("ascii")
 
 
@@ -143,6 +170,14 @@ def augment_graph_plist(data):
         'chainType': 'dflt',
         'graph': 'actuator_general',
     })
+    mic_graphs = {name[len('d42_'):] for _, name in MIC_DSPG_GRAPHS}
+    for cfg in cfgs.values():
+        if isinstance(cfg, dict) and cfg.get('graph') in mic_graphs and 'properties' in cfg:
+            kept = [p for p in cfg['properties'] if not (isinstance(p, dict) and p.get('ID') == 'firi')]
+            if kept:
+                cfg['properties'] = kept
+            else:
+                del cfg['properties']
     for key, austrip in SPEAKER_GRAPHS.items():
         cfgs.setdefault(key, {
             'austrip': austrip,

@@ -270,13 +270,17 @@ class Builder:
             "-emit-executable", "-o", app / "Sileo",
         ] + swift_sources + objs + self.libs + self.storm_tbds() + [
             "-lsqlite3", "-lz", "-lbz2", "-lc++", "-liconv",
-            "-Xlinker", "-dead_strip", "-Xlinker", "-rpath", "-Xlinker", "/var/storm/usr/lib",
+            # Swift references category selectors without referencing an archive
+            # symbol. Load Objective-C category members before dead stripping.
+            "-Xlinker", "-ObjC", "-Xlinker", "-dead_strip",
+            "-Xlinker", "-rpath", "-Xlinker", "/var/storm/usr/lib",
         ] + [flag for fw in frameworks for flag in ("-framework", fw)],
             env=self.env)
 
         # giveMeRoot: PLJ110 rootexec shim, not upstream's setuid binary.
         rootexec = Path(__file__).resolve().parent / "rootexec/giveMeRoot.c"
-        run(self.clang_flags() + [rootexec, "-o", app / "giveMeRoot"], env=self.env)
+        run([self.clang, "-target", self.target, "-isysroot", self.sdk, "-O2",
+             "-Wall", "-Wextra", rootexec, "-o", app / "giveMeRoot"], env=self.env)
 
         self.assemble_resources(app)
         self.sign(app)
@@ -311,22 +315,54 @@ class Builder:
         for item in sorted((self.src / "Sileo").iterdir()):
             if item.suffix in (".lproj", ".bundle"):
                 shutil.copytree(item, app / item.name)
+        for locale in (self.src / "Sileo/Sileo").glob("*.lproj"):
+            shutil.copytree(locale, app / locale.name, dirs_exist_ok=True)
+        # UIKit resolves UIMainStoryboardFile before AppDelegate launch.
+        donor = self.args.compiled_ui
+        if donor:
+            metadata = plistlib.loads((donor / "Info.plist").read_bytes())
+            if metadata["CFBundleShortVersionString"] != "2.5.1":
+                raise ValueError("expected 2.5.1 UI resources")
+            for pattern in ("*.nib", "*.png", "Assets.car", "Licenses.plist"):
+                for resource in donor.glob(pattern):
+                    (shutil.copytree if resource.is_dir() else shutil.copyfile)(resource, app / resource.name)
+        def compile_ui(source, compiled):
+            if donor:
+                origin = donor / compiled.relative_to(app)
+                if compiled.suffix == ".storyboardc":
+                    shutil.copytree(origin, compiled)
+                elif not compiled.exists():
+                    raise FileNotFoundError(origin)
+            else:
+                run([self.args.developer_dir / "usr/bin/ibtool", "--compile", compiled,
+                     "--module", "Sileo", "--minimum-deployment-target", self.args.minos,
+                     "--target-device", "iphone", "--target-device", "ipad", source],
+                    env=self.env)
+        for source in sorted(app.glob("*.lproj/*.storyboard")):
+            compile_ui(source, source.with_suffix(".storyboardc"))
+            source.unlink()
+        for source in sorted((self.src / "Sileo").rglob("*.xib")):
+            compile_ui(source, app / (source.stem + ".nib"))
         for bundle in (self.deps / "Down/Sources/Down/Resources").glob("*.bundle"):
             if "macOS" not in bundle.name:
                 shutil.copytree(bundle, app / "Down_Down.bundle")
         # Asset catalog (app icon + images) via actool if it runs standalone.
         partial = self.work / "asset-info.plist"
-        try:
-            run([self.actool, self.src / "Sileo/Assets.xcassets",
-                 "--compile", app, "--platform", "iphoneos",
-                 "--minimum-deployment-target", self.args.minos,
-                 "--app-icon", "AppIcon",
-                 "--output-partial-info-plist", partial], env=self.env)
-            print("actool: Assets.car compiled")
-        except (subprocess.CalledProcessError, OSError):
-            print("actool failed; falling back to loose icon PNGs")
-            for png in (self.src / "Sileo/Icons").rglob("*.png"):
-                shutil.copyfile(png, app / png.name)
+        if donor:
+            partial.write_bytes(plistlib.dumps({k: v for k, v in metadata.items()
+                                               if k.startswith("CFBundleIcon")}))
+        else:
+            try:
+                run([self.actool, self.src / "Sileo/Assets.xcassets",
+                     "--compile", app, "--platform", "iphoneos",
+                     "--minimum-deployment-target", self.args.minos,
+                     "--app-icon", "AppIcon",
+                     "--output-partial-info-plist", partial], env=self.env)
+                print("actool: Assets.car compiled")
+            except (subprocess.CalledProcessError, OSError):
+                print("actool failed; falling back to loose icon PNGs")
+                for png in (self.src / "Sileo/Icons").rglob("*.png"):
+                    shutil.copyfile(png, app / png.name)
 
         info = plistlib.loads((self.src / "Sileo/Info.plist").read_bytes())
         subs = {"$(EXECUTABLE_NAME)": "Sileo", "$(PRODUCT_NAME)": "Sileo",
@@ -373,9 +409,10 @@ class Builder:
         strip = self.args.developer_dir / "Toolchains/XcodeDefault.xctoolchain/usr/bin/strip"
         run([strip, "-x", app / "Sileo"], env=self.env)
         run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
-             "--entitlements", ents_path, app / "Sileo"], env=self.env)
-        run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
              app / "giveMeRoot"], env=self.env)
+        run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+             "--entitlements", ents_path, app], env=self.env)
+        run(["/usr/bin/codesign", "--verify", app], env=self.env)
         (app / "Sileo").chmod(0o755)
         (app / "giveMeRoot").chmod(0o755)
 
@@ -404,6 +441,7 @@ def main():
     ap.add_argument("--src", type=Path, default=root / ".local/plj110/sileo-src")
     ap.add_argument("--deps", type=Path, default=root / ".local/plj110/sileo-deps")
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--compiled-ui", type=Path, help="Sileo 2.5.1 release Sileo.app (resources only)")
     ap.add_argument("--arch", default="arm64e")
     ap.add_argument("--minos", default="16.0")
     ap.add_argument("--developer-dir", type=Path,

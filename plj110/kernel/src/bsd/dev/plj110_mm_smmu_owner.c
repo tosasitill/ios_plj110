@@ -250,7 +250,24 @@ int plj110_mm_smmu_owner_adopt(const struct plj110_mm_smmu_owner_adoption *a,
     if(!a || !out || *out || !a->epoch || !a->power_token || a->reserved ||
        !a->authority.enter || !a->authority.guard || !a->authority.leave)return EINVAL;
     lck_mtx_lock(&mm_owner_lock);
-    if(owner_namespace || (cold_reservation && a!=cold_reservation)){lck_mtx_unlock(&mm_owner_lock);return EBUSY;}
+    if(owner_namespace){lck_mtx_unlock(&mm_owner_lock);return EBUSY;}
+    if(cold_reservation && a!=cold_reservation) {
+        /* Grant callbacks deliver a copy; accept only a field-equal copy of
+         * the reserved window (same epoch/token/regions/authority). */
+        const struct plj110_mm_smmu_owner_adoption *r=cold_reservation;
+        if(a->epoch!=r->epoch || a->power_token!=r->power_token ||
+           a->power_client!=r->power_client ||
+           memcmp(&a->strtab,&r->strtab,sizeof(a->strtab)) ||
+           memcmp(&a->strtab_l2,&r->strtab_l2,sizeof(a->strtab_l2)) ||
+           memcmp(&a->cmdq,&r->cmdq,sizeof(a->cmdq)) ||
+           memcmp(&a->evtq,&r->evtq,sizeof(a->evtq)) ||
+           a->authority.context!=r->authority.context ||
+           a->authority.enter!=r->authority.enter ||
+           a->authority.guard!=r->authority.guard ||
+           a->authority.leave!=r->authority.leave) {
+            lck_mtx_unlock(&mm_owner_lock);return EBUSY;
+        }
+    }
     o=kalloc_type(struct plj110_mm_smmu_owner,Z_WAITOK|Z_ZERO);
     if(!o){lck_mtx_unlock(&mm_owner_lock);return ENOMEM;}
     o->magic=OWNER_MAGIC;o->adoption=*a;o->op=PLJ110_MM_OWNER_ADOPT;
@@ -548,6 +565,7 @@ static void owner_camera_leave(void *cookie,uint64_t token,unsigned op)
      * last accepted record; leave releases only acquired serialization. */
     owner_auth_leave(o,e?PLJ110_MM_SMMU_QUARANTINED:PLJ110_MM_SMMU_INSTALLED);
     o->camera=NULL;o->active=false;o->active_sid=0;o->camera_queue_live=false;
+    if(!e && op==PLJ110_CAM_SMMU_RETIRE){o->camera_token=0;o->camera_epoch=0;}
     lck_mtx_unlock(&mm_owner_lock);
 }
 static void owner_camera_complete(void *cookie,uint64_t token,unsigned op,int result)
@@ -576,6 +594,19 @@ int plj110_mm_smmu_owner_camera_host(struct plj110_mm_smmu_owner *o,uint64_t epo
         }
     }
     lck_mtx_unlock(&mm_owner_lock);return e;
+}
+int plj110_mm_smmu_owner_camera_host_current(struct plj110_camera_smmu_host *out,
+    uint64_t *epoch)
+{
+    if(!out || !epoch) return EINVAL;
+    lck_mtx_lock(&mm_owner_lock);
+    struct plj110_mm_smmu_owner *o=owner_namespace;
+    uint64_t e=o?o->adoption.epoch:0;
+    lck_mtx_unlock(&mm_owner_lock);
+    if(!o || !e) return ENXIO;
+    int r=plj110_mm_smmu_owner_camera_host(o,e,out);
+    if(!r) *epoch=e;
+    return r;
 }
 int plj110_mm_smmu_owner_stream_guard(void *cookie,uint64_t token,uint32_t sid,
     const uint64_t words[8])

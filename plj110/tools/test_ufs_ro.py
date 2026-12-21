@@ -14,7 +14,10 @@ import time
 
 HERE=Path(__file__).resolve().parent
 ROOT=HERE.parents[1]
-CAPTURE=Path('/Users/tosasitill/Downloads/01-Android/内测/plj110内测/final/plj110/gpt/sdc-head.img')
+base = Path.home() / 'Downloads/01-Android/内测'
+CAPTURE = base / 'plj110内测/final/plj110/gpt/sdc-head.img'
+if not CAPTURE.exists():  # original capture predates the PLJ110 rename
+    CAPTURE = base / 'x9内测/final/x9/gpt/sdc-head.img'
 
 class Partition(C.Structure):
     _fields_=[('first',C.c_uint64),('count',C.c_uint64),('guid',C.c_uint8*16)]

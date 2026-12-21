@@ -106,6 +106,11 @@ static void plj110nmv2_adopt(PLJ110NMV2Resource *r, id device, const PLJ110NmRes
 // This backend has no per-task attribution channel.
 - (void)setResponsibleProcess:(pid_t)pid { (void)pid; }
 - (void)dealloc {
+    if (_scopeBytes) {
+        plj110nmv2_cache_scope(kPLJ110ScopeUnregister, _scopeBase, _scopeBytes);
+        _scopeBase = 0;
+        _scopeBytes = 0;
+    }
     PLJ110NmDevice *d = plj110nmv2_dev(_device);
     uint64_t id_ = _id;
     if (d && _id) plj110nm_resource_release(d, _id);
@@ -175,6 +180,11 @@ static void plj110nmv2_adopt(PLJ110NMV2Resource *r, id device, const PLJ110NmRes
 
 @implementation PLJ110NMV2SurfaceRoot
 - (void)dealloc {
+    if (_scopeBytes) {
+        plj110nmv2_cache_scope(kPLJ110ScopeUnregister, _scopeBase, _scopeBytes);
+        _scopeBase = 0;
+        _scopeBytes = 0;
+    }
     PLJ110NmDevice *d = plj110nmv2_dev(_device);
     if (d && _import.root.id) plj110nm_resource_release(d, _import.root.id);
     if (_surface) CFRelease(_surface);
@@ -275,6 +285,15 @@ static PLJ110NMV2SurfaceRoot *plj110nmv2_surface_root(id device, IOSurfaceRef su
     }
     CFRetain(surface);
     root->_surface = surface;
+    const uint64_t pageMask = 16384ull - 1ull;
+    uint64_t rawBase = (uint64_t)(uintptr_t)base;
+    uint64_t allocSize = (uint64_t)IOSurfaceGetAllocSize(surface);
+    uint64_t scopeBase = rawBase & ~pageMask;
+    uint64_t scopeEnd = (rawBase + allocSize + pageMask) & ~pageMask;
+    if (scopeBase && scopeEnd > scopeBase && plj110nmv2_cache_scope(kPLJ110ScopeRegister, scopeBase, scopeEnd - scopeBase)) {
+        root->_scopeBase = scopeBase;
+        root->_scopeBytes = scopeEnd - scopeBase;
+    }
     [st->_surfaceRoots setObject:root forKey:key];
     return root;
 }
@@ -1081,6 +1100,16 @@ static uint64_t plj110nmv2_allocation_id(id a) {
     b->_length = length;
     b->_deallocator = [deallocator copy];
     b->_noCopyPointer = pointer;
+    b->_scopeImported = YES;
+    const uint64_t pageMask = 16384ull - 1ull;
+    uint64_t rawBase = (uint64_t)(uintptr_t)pointer;
+    uint64_t scopeBase = rawBase & ~pageMask;
+    uint64_t scopeEnd = (rawBase + (uint64_t)length + pageMask) & ~pageMask;
+    if (length && scopeBase && scopeEnd > scopeBase &&
+        plj110nmv2_cache_scope(kPLJ110ScopeRegister, scopeBase, scopeEnd - scopeBase)) {
+        b->_scopeBase = scopeBase;
+        b->_scopeBytes = scopeEnd - scopeBase;
+    }
     if (i.offset) {
         static std::atomic<unsigned> imports{0};
         if (imports.fetch_add(1, std::memory_order_relaxed) < 6)

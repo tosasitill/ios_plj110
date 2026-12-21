@@ -9,7 +9,7 @@ Writes plj110/kernel/generated/plj110_sileo_app.inc (do not commit).
 kern_exec.c publishes /Applications/Sileo.app and
 /private/var/storm/usr/bin/plj110-rootexec (04755) in the PID1 window.
 """
-import hashlib, json, lzma, sys
+import hashlib, json, lzma, plistlib, subprocess, sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -33,14 +33,57 @@ def emit(lines, table, prefix, i, rel, data, mode, identity):
     table.append(f'{{"{rel}",{len(packed)},{len(data)},{prefix}_data_{i},{{{sha}}},{mode}}},')
 
 
+def storm_libraries(binary):
+    # Resolve exactly the linked SONAMEs, never host library search paths.
+    prefix = "/var/storm/usr/lib/"
+    root = REPO / "plj110/out/storm-bootstrap-24A446-arm64e/bootstrap/usr/lib"
+    def loads(path):
+        output = subprocess.check_output(["otool", "-L", path], text=True)
+        return [line.strip().split(" (compatibility")[0]
+                for line in output.splitlines()[1:] if line.startswith("\t")]
+    allowed = {"liblz4.1.dylib", "libzstd.1.dylib", "liblzma.5.dylib"}
+    for name in sorted(set(loads(binary))):
+        if name.startswith(("/System/Library/", "/usr/lib/")):
+            continue
+        soname = Path(name).name
+        if soname not in allowed or name != prefix + soname:
+            sys.exit(f"unresolved Sileo dependency: {name}")
+        path = (root / soname).resolve(strict=True)
+        if path.parent != root.resolve() or loads(path) != [name, "/usr/lib/libSystem.B.dylib"]:
+            sys.exit(f"unexpected storm library identity or dependency: {path}")
+        subprocess.run(["lipo", path, "-verify_arch", "arm64e"], check=True)
+        subprocess.run(["codesign", "--verify", path], check=True)
+        yield soname, path.read_bytes()
+
+
 def main():
     app, rxdir = Path(sys.argv[1]), Path(sys.argv[2])
     if app.name != 'Sileo.app' or not (app / 'Sileo').is_file():
         sys.exit('expected Sileo.app with its executable')
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    if (info.get("CFBundleExecutable"), info.get("CFBundleIdentifier")) != (
+            "Sileo", "org.coolstar.SileoStore"):
+        sys.exit("Sileo registration identity mismatch")
+    for key in ("UIMainStoryboardFile", "UILaunchStoryboardName"):
+        name = info[key]
+        folder = app / "Base.lproj" / (name + ".storyboardc")
+        board = plistlib.loads((folder / "Info.plist").read_bytes())
+        names = board["UIViewControllerIdentifiersToNibNames"]
+        if board["UIStoryboardDesignatedEntryPointIdentifier"] not in names:
+            sys.exit(f"missing initial controller: {folder}")
+        for nib in names.values():
+            if not (folder / (nib + ".nib")).exists():
+                sys.exit(f"missing controller nib: {nib}")
+    for nib in ("PackageListViewController", "PackageViewController"):
+        if not (app / (nib + ".nib")).exists():
+            sys.exit(f"missing Sileo nib: {nib}")
     givemeroot = rxdir / 'giveMeRoot'
     rootexec = rxdir / 'plj110-rootexec'
     if not givemeroot.is_file() or not rootexec.is_file():
         sys.exit('expected fresh giveMeRoot + plj110-rootexec build dir')
+    subprocess.run(["codesign", "--verify", app], check=True)
+    if givemeroot.read_bytes() != (app / "giveMeRoot").read_bytes():
+        sys.exit("giveMeRoot mismatch would break Sileo bundle signature")
     # Caller pin must match the exact Sileo binary being embedded.
     callers = json.loads((REPO / 'plj110/sileo/rootexec/callers.json').read_text())
     want = callers['rootexec_callers'][0]
@@ -64,6 +107,17 @@ def main():
     lines.append('static const struct plj110_installer_file plj110_sileo_files[] = {')
     lines += table
     lines.append('};')
+    libs = []
+    for i, (name, data) in enumerate(storm_libraries(app / "Sileo")):
+        emit(lines, libs, "plj110_sileo_lib", i, name, data, "0755", identity)
+        total += len(data)
+    if len(libs) != 3:
+        sys.exit("expected all three storm dependencies")
+    if libs:
+        lines.append("#define PLJ110_SILEO_LIBS 1")
+        lines.append("static const struct plj110_installer_file plj110_sileo_libs[] = {")
+        lines.extend(libs)
+        lines.append("};")
     rxtable = []
     data = rootexec.read_bytes(); total += len(data)
     emit(lines, rxtable, 'plj110_rootexec', 0, 'plj110-rootexec', data, '04755', identity)

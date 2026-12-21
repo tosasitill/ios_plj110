@@ -18,6 +18,18 @@
 extern "C" bool plj110nmv2_diagnostics(void);
 extern "C" void plj110nmv2_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+// PLJ110RenderScope operations (match PLJ110RenderScopeOperation in PLJ110RenderABI.h).
+enum PLJ110NMV2ScopeOp : uint32_t {
+    kPLJ110ScopeRegister = 1u,
+    kPLJ110ScopeUnregister = 2u,
+    kPLJ110ScopeAcquire = 3u,
+    kPLJ110ScopeRelease = 4u,
+    kPLJ110ScopeHoldAll = 5u,
+    kPLJ110ScopeReleaseAll = 6u,
+};
+extern "C" bool plj110nmv2_cache_scope(uint32_t operation, uint64_t address, uint64_t bytes);
+extern "C" size_t plj110nmv2_cache_scope_status(char *out, size_t size);
+
 @class PLJ110NMV2SharedEvent;
 
 @interface PLJ110NMV2State : NSObject {
@@ -77,6 +89,7 @@ extern "C" bool plj110nmv2_surface_events_enabled(void);
     uint32_t _queue;
     NSUInteger _maxCommandBufferCount;
     dispatch_semaphore_t _inflight;
+    dispatch_queue_t _submitter;          // serial: async commit offload in strict per-queue FIFO order
     dispatch_queue_t _waiter;             // serial: completion waits in commit order (Metal: handlers in queue order)
     NSMutableArray *_residencySets;
     // _MTLCommandQueue SPI state (QuartzCore / mediaserverd set these right after creation; 499).
@@ -122,6 +135,9 @@ extern "C" bool plj110nmv2_surface_events_enabled(void);
     uint64_t _gpuVA;            // base GPU address of this object's bytes
     uint8_t *_cpu;              // CPU address (NULL: private, memoryless or discarded)
     uint64_t _length;
+    uint64_t _scopeBase;        // host-imported page-aligned address registered in PLJ110RenderScope (0: none)
+    uint64_t _scopeBytes;       // host-imported page-aligned length registered in PLJ110RenderScope
+    BOOL _scopeImported;        // YES for host no-copy imports (even if Register refused -> forces HoldAll)
 }
 - (uint64_t)plj110nmv2_resourceID;  // the id a batch must name (owner's id for views)
 @end
@@ -174,6 +190,8 @@ extern "C" bool plj110nmv2_surface_events_enabled(void);
     PLJ110NmSurfaceImport _import;
     std::atomic<uint32_t> _lastSeed;
     std::atomic<bool> _seedValid;
+    uint64_t _scopeBase;        // page-aligned IOSurface base registered in PLJ110RenderScope
+    uint64_t _scopeBytes;       // page-aligned IOSurface extent registered in PLJ110RenderScope
 }
 - (void)prepareForGPU;          // IOSurfaceGetSeed -> plj110nm_iosurface_sync
 - (void)didCompleteGPUWrite;    // plj110nm_iosurface_writeback after the writing command buffer completed
@@ -215,6 +233,24 @@ extern "C" PLJ110NmResourceToken plj110nmv2_token(id resource);            // id
 extern "C" void plj110nmv2_cb_keep(PLJ110NMV2CommandBuffer *cb, id object); // held through confirmed completion and its handlers
 extern "C" void plj110nmv2_cb_refuse(PLJ110NMV2CommandBuffer *cb, NSString *why); // first refusal wins, counted
 
+// ---- counter sample buffers (PLJ110NMV2Counters.mm): MTLCommonCounterSetTimestamp only,
+// sampled by the Mali CSF STORE_STATE TIMESTAMP instruction into a backing MTLBuffer
+// (raw arch-timer ticks; converted to nanoseconds on resolve).
+@interface PLJ110NMV2CounterSampleBuffer : PLJ110NMV2Object <MTLCounterSampleBuffer> {
+@public
+    id<MTLBuffer> _backing;     // sampleCount u64 slots, prefilled MTLCounterErrorValue
+    NSUInteger _sampleCount;
+    MTLStorageMode _storageMode;
+}
+@end
+// The backing buffer + sample count of one of ours; nil for a foreign sample buffer.
+extern "C" id<MTLBuffer> plj110nmv2_counter_backing(id sampleBuffer, NSUInteger *sampleCount);
+// Raw Mali timestamp ticks -> Metal nanoseconds at the device caps frequency
+// (MTLCounterErrorValue passes through; saturates below the error sentinel).
+extern "C" uint64_t plj110nmv2_counter_ticks_to_ns(id device, uint64_t ticks);
+// In-place ticks -> ns for a resolved range in a CPU-visible destination buffer.
+extern "C" void plj110nmv2_counter_convert_in_place(id device, uint64_t *values, NSUInteger count);
+
 @interface PLJ110NMV2Fence : PLJ110NMV2Object <MTLFence> {
 @public
     uint32_t _fence;            // fence id in PLJ110NmFenceDependency.token.queue_id (FENCE_UPDATE / FENCE_WAIT)
@@ -240,13 +276,25 @@ typedef struct PLJ110NMV2StageRequest {
     uint32_t local_size[3];
     const uint8_t *vs_varying_layout; size_t vs_varying_layout_size;
     NSArray *linked;            // id<MTLFunction> (MTLLinkedFunctions functions + privateFunctions)
+    NSArray *preloaded;         // id<MTLDynamicLibrary> (descriptor preloadedLibraries for this stage)
     NSArray *archives;          // id<MTLBinaryArchive>
     BOOL fail_on_archive_miss;
     uint32_t compile_flags;     // PLJ110NMC_FLAG_* added to the compile (fragment: PLJ110NMC_FLAG_BLEND_DESCRIPTORS when a blend shader is needed)
+    // Render-pass tile kernel seed/writeback (see PLJ110NmCompileRequest).
+    uint32_t imageblock_seed_mask, imageblock_writeback_mask;
+    uint32_t imageblock_extent[2], imageblock_layers;
+    uint32_t imageblock_width, imageblock_height;
     id store_archive;           // PLJ110NMV2BinaryArchive: addXPipelineFunctionsWithDescriptor: stores the result there
 } PLJ110NMV2StageRequest;
 // nil + *error on failure (counted per shader name, see plj110nmv2_compiler_failures).
 extern "C" PLJ110NMV2Shader *plj110nmv2_compile_stage(id device, const PLJ110NMV2StageRequest *req, NSError **error);
+// Deferred compute-imageblock variant: compile+create for imageblock w x h, 0 on failure.
+extern "C" uint64_t plj110nmv2_imageblock_variant(id device, id pipeline, NSUInteger w, NSUInteger h, NSUInteger tx, NSUInteger ty, NSString **why);
+// Tile PSO variant for tile w x h, threadsPerTile tx x ty, pass extent pw x ph, layers.
+// Returns compute pipeline handle; shaderOut (optional) receives the variant shader.
+extern "C" uint64_t plj110nmv2_tile_variant(id device, id pipeline, NSUInteger w, NSUInteger h,
+                                            NSUInteger tx, NSUInteger ty, NSUInteger pw, NSUInteger ph,
+                                            NSUInteger layers, PLJ110NMV2Shader **shaderOut, NSString **why);
 extern "C" NSData *plj110nmv2_compile_msl(id device, NSString *source, MTLCompileOptions *options, NSString **warnings, NSError **error);
 extern "C" PLJ110NmCompiler *plj110nmv2_compiler(id device);
 extern "C" PLJ110NmCache *plj110nmv2_compiler_cache(id device);
@@ -279,6 +327,13 @@ extern "C" NSError *plj110nmv2_error(NSString *domain, NSInteger code, NSString 
 }
 @end
 extern "C" PLJ110NMV2Library *plj110nmv2_library_with_metallib(id device, NSData *metallib, NSError **error);
+// ---- dynamic libraries (PLJ110NMV2FunctionTables.mm)
+extern "C" MTLLibraryType plj110nmv2_library_type(id library);
+extern "C" NSString *plj110nmv2_library_attach_options(id library, MTLCompileOptions *options);  // nil library: validate only
+extern "C" void plj110nmv2_library_note_file(id library, NSString *path);  // nil path: trailer/file_type only
+extern "C" bool plj110nmv2_dynamic_expand(id device, PLJ110NMV2Library *consumer, NSArray *preloaded,
+                                          NSMutableArray *linked, NSString **why);
+extern "C" size_t plj110nmv2_dynamic_status(char *out, size_t size);
 // Reflection object graph (MTLArgument / MTLStructType / ... subclasses) of one function, from the AIR metadata.
 extern "C" NSArray *plj110nmv2_function_arguments(PLJ110NMV2Function *fn, NSError **error);
 
@@ -287,8 +342,17 @@ extern "C" NSArray *plj110nmv2_function_arguments(PLJ110NMV2Function *fn, NSErro
 @public
     uint64_t _pipeline;
     PLJ110NMV2Shader *_vs, *_fs;
+    MTLRenderPipelineDescriptor *_descriptor; // copy, for additional binary functions
     BOOL _supportICB;
     uint32_t _colorFormats[8], _depthFormat, _stencilFormat, _sampleCount, _imageblockSampleLength;
+    // Tile PSO (MTLTileRenderPipelineDescriptor): compilation defers to first
+    // dispatch, when tile dimensions / pass extent are known.
+    BOOL _isTile;
+    MTLTileRenderPipelineDescriptor *_tileDescriptor;
+    NSMutableDictionary *_tileVariants; // key -> @[handle, shader]
+    NSUInteger _tileMaxThreads;
+    BOOL _tileThreadgroupMatches;
+    NSUInteger _tileStaticThreadgroupMemory;
 }
 @end
 
@@ -296,8 +360,17 @@ extern "C" NSArray *plj110nmv2_function_arguments(PLJ110NMV2Function *fn, NSErro
 @public
     uint64_t _pipeline;
     PLJ110NMV2Shader *_cs;
+    MTLComputePipelineDescriptor *_descriptor; // copy, for additional binary functions
     NSUInteger _maxThreads, _executionWidth, _staticThreadgroupMemory;
     BOOL _supportICB;
+    // Compute [[imageblock]] kernels: the scratch lowering needs the imageblock
+    // width/height at compile time, but Metal only supplies them at encode time
+    // (setImageblockWidth:height:). Creation therefore defers compilation and
+    // the encoder compiles/binds a per-dimensions variant at first dispatch.
+    BOOL _imageblockDeferred;
+    MTLComputePipelineDescriptor *_imageblockDescriptor;
+    NSMutableDictionary *_imageblockVariants; // "WxH" -> @[pipeline handle, shader]
+    NSUInteger _imageblockStride;
 }
 @end
 
@@ -345,9 +418,10 @@ extern "C" id<MTLArgumentEncoder> plj110nmv2_argument_encoder_with_function(PLJ1
 
 // Function handles and visible function tables (pipeline states call these from
 // functionHandleWithFunction:(stage:) / newVisibleFunctionTableWithDescriptor:(stage:)).
-// shader: the plj110nm shader handle of the function when known (0: a unique id is assigned). Table
-// entries are the handles' gpuResourceID values; supportsFunctionPointers stays NO, so no shader
-// calls through a table. The table object implements PLJ110NMV2FunctionTableBacking (its buffer).
+// shader: an explicit id when known (0: plj110nm_function_id of the function). Table entries
+// are the handles' gpuResourceID values; the compiled dispatch loads the id from the table
+// buffer and matches it against the MTLLinkedFunctions universe. The table object
+// implements PLJ110NMV2FunctionTableBacking (its buffer).
 extern "C" id<MTLFunctionHandle> plj110nmv2_function_handle(id device, id<MTLFunction> function, uint64_t shader);
 extern "C" id<MTLVisibleFunctionTable> plj110nmv2_visible_function_table(id device, MTLVisibleFunctionTableDescriptor *descriptor);
 
@@ -376,3 +450,21 @@ extern "C" size_t plj110nmv2_present_status(char *out, size_t size);
 // Records the drawable -> scan-out copy into the buffer (before commit). False: source not expressible; the buffer is not refused here.
 extern "C" bool plj110nmv2_cb_resolve_to_scanout(PLJ110NMV2CommandBuffer *cb, id<MTLTexture> src, uint64_t scanout, uint32_t width, uint32_t height);
 /* ---- end KP: present ---- */
+
+/* ---- ICB: indirect command buffers (objc/PLJ110NMV2Indirect.mm, core PLJ110NMV2IndirectCore.h) ---- */
+// CPU-encoded ICBs: each indirect command is materialized once into a command_batch
+// fragment; execute splices the range's fragments into the executing pass. The
+// disturbance masks name the encoder state the splice overwrote, so the encoder can
+// restore its own pipeline/buffer/threadgroup-memory bindings afterwards (Metal:
+// executeCommandsInBuffer: does not change encoder state). GPU-encoded ICBs
+// (argument-buffer execution, GPU execution ranges) refuse honestly.
+struct PLJ110NMV2ICBDisturbance {
+    uint32_t vertex_mask, fragment_mask, kernel_mask, tgmem_mask;
+    BOOL pipeline;
+};
+extern "C" bool plj110nmv2_icb_execute(PLJ110NMV2CommandBuffer *cb, PLJ110NMV2Recording *r, id icb,
+                                       NSRange range, bool compute, PLJ110NMV2ICBDisturbance *disturb, NSString **why);
+extern "C" bool plj110nmv2_icb_reset(id icb, NSRange range, NSString **why);
+extern "C" bool plj110nmv2_icb_copy(id src, NSRange range, id dst, NSUInteger dstIndex, NSString **why);
+extern "C" bool plj110nmv2_icb_optimize(id icb, NSRange range, NSString **why);
+extern "C" size_t plj110nmv2_icb_status(char *out, size_t size);

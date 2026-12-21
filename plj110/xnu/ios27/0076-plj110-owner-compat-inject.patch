@@ -34,7 +34,7 @@ nx789j-hakios-ios26 Apple ID / iCloud / APNs daemon rules.
 diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
-@@ -7000,5 +7000,137 @@ exec_extract_strings(struct image_params *imgp)
+@@ -7000,5 +7000,139 @@ exec_extract_strings(struct image_params *imgp)
  		imgp->ip_argspace -= new_ptr_size; /* to hold envv[] entry */
  		imgp->ip_envc++;
  	}
@@ -114,6 +114,8 @@ diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
 +			"AppStore",
 +			"itunesstored",
 +			"nsurlsessiond",
++			"amsaccountsd",
++			"mediaserverd",
 +			"ckdiscretionaryd",
 +			"rapportd",
 +		};

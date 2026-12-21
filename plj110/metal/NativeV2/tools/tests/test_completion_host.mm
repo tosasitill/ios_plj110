@@ -3,6 +3,14 @@
 #import "PLJ110NMV2Completion.h"
 #include <cassert>
 #include <cstdio>
+#include <vector>
+
+struct ScopeCall { uint32_t op; uint64_t addr, bytes; };
+static std::vector<ScopeCall> g_scope_calls;
+extern "C" bool plj110nmv2_cache_scope(uint32_t operation, uint64_t address, uint64_t bytes) {
+    g_scope_calls.push_back({operation, address, bytes});
+    return true;
+}
 
 // Keep the command object alive independently of the texture and its root.
 @interface HostCommand : NSObject {
@@ -183,6 +191,25 @@ static void check_waiters() {
     assert(dispatch_group_wait(readers, dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC)) == 0);
 }
 
+static void check_scope_release() {
+    g_scope_calls.clear();
+    HostCommand *cb = [HostCommand new];
+    cb->recording.scopeRanges.push_back({0x10000, 0x4000});
+    cb->recording.scopeRanges.push_back({0x20000, 0x8000});
+    cb->recording.scopeHoldAll = true;
+    // Non-terminal finish (e.g. timeout) must keep scope held while GPU may still read/write.
+    [cb finish:NO];
+    assert(g_scope_calls.empty());
+    assert(cb->recording.scopeRanges.size() == 2 && cb->recording.scopeHoldAll);
+    // Terminal finish releases every acquired range and HoldAll once.
+    [cb finish:YES];
+    assert(g_scope_calls.size() == 3);
+    assert(g_scope_calls[0].op == 4u && g_scope_calls[0].addr == 0x10000 && g_scope_calls[0].bytes == 0x4000);
+    assert(g_scope_calls[1].op == 4u && g_scope_calls[1].addr == 0x20000 && g_scope_calls[1].bytes == 0x8000);
+    assert(g_scope_calls[2].op == 6u && g_scope_calls[2].addr == 0 && g_scope_calls[2].bytes == 0);
+    assert(cb->recording.scopeRanges.empty() && !cb->recording.scopeHoldAll);
+}
+
 int main(int argc, char **) {
     @autoreleasepool {
         if (argc == 1) {
@@ -191,6 +218,7 @@ int main(int argc, char **) {
             check_owners();
             check_faults();
             check_repeated_retained_commands();
+            check_scope_release();
         }
         check_waiters();
     }

@@ -158,19 +158,20 @@ setObjectSamplerState:lodMinClamp:lodMaxClamp:atIndex:	plj110-only	real	P4	yes	u
 setObjectSamplerStates:withRange:	plj110-only	real	P4	yes	unverified	
 setObjectSamplerStates:lodMinClamps:lodMaxClamps:withRange:	plj110-only	real	P4	yes	unverified	
 setObjectThreadgroupMemoryLength:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshBytes:length:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshBuffer:offset:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshBufferOffset:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshBuffers:offsets:withRange:	plj110-only	real	P4	yes	unverified	
-setMeshTexture:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshTextures:withRange:	plj110-only	real	P4	yes	unverified	
-setMeshSamplerState:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshSamplerState:lodMinClamp:lodMaxClamp:atIndex:	plj110-only	real	P4	yes	unverified	
-setMeshSamplerStates:withRange:	plj110-only	real	P4	yes	unverified	
-setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:	plj110-only	real	P4	yes	unverified	
-drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
-drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
-drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	real	P4	yes	unverified	
+setMeshBytes:length:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshBuffer:offset:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshBufferOffset:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshBuffers:offsets:withRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshTexture:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshTextures:withRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshSamplerState:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshSamplerState:lodMinClamp:lodMaxClamp:atIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshSamplerStates:withRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+setMeshSamplerStates:lodMinClamps:lodMaxClamps:withRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+drawMeshThreadgroups:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+drawMeshThreads:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+drawMeshThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerObjectThreadgroup:threadsPerMeshThreadgroup:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+bindVisibleFunctionTable:atBufferIndex:stage:	plj110-only	real	P4	yes	unverified	
 setVertexIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setVertexIntersectionFunctionTables:withBufferRange:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
 setFragmentIntersectionFunctionTable:atBufferIndex:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
@@ -192,11 +193,15 @@ bindBytes:length:index:stage:	plj110-only	real	P4	yes	unverified
 bindTexture:index:stage:access:	plj110-only	real	P4	yes	unverified	
 bindSampler:index:stage:lodMin:lodMax:	plj110-only	real	P4	yes	unverified	
 barrierBefore:after:	plj110-only	real	P4	yes	unverified	
+restoreBuffersAfterICB:	plj110-only	real	P4	yes	unverified	
 useResourceObject:usage:stages:	plj110-only	real	P4	yes	unverified	
 fence:update:stages:	plj110-only	real	P4	yes	unverified	
 updateFence:	plj110-only	real	P4	yes	unverified	
 waitForFence:	plj110-only	real	P4	yes	unverified	
-sampleCountersInBuffer:atSampleIndex:withBarrier:	plj110-only	honest-no	P4	yes	unverified	unsupported list: refuses (NO / nil / ignored + counted)
+sampleCounter:index:flags:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+recordCounterEnd:index:flags:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+emitCounterEnds	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
+sampleCountersInBuffer:atSampleIndex:withBarrier:	plj110-only	real	P4	yes	unverified	timestamp counter sampling/resolve (PLJ110NMV2Counters.mm)
 resolveInstanceMethod:	plj110-only	real	P4	yes	unverified	
 methodSignatureForSelector:	plj110-only	real	P4	yes	unverified	
 forwardInvocation:	plj110-only	real	P4	yes	unverified	

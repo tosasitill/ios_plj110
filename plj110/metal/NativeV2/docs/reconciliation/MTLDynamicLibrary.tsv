@@ -1,10 +1,11 @@
 selector	source	class	phase	implemented	ios16	note
-nmV2ReferenceIOGPUClassName	nativemetal	holder	P6	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
-device	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-installName	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-serializeToURL:error:	nativemetal	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-resolveInstanceMethod:	plj110-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-methodSignatureForSelector:	plj110-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-forwardInvocation:	plj110-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-label	plj110-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
-setLabel:	plj110-only	holder	P6	yes	unverified	holder; supportsDynamicLibraries=NO
+nmV2ReferenceIOGPUClassName	nativemetal	holder	P3	n/a	unverified	NativeMetal-internal hook; the PLJ110 equivalent is a helper function
+device	nativemetal	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+installName	nativemetal	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+serializeToURL:error:	nativemetal	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+library	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+resolveInstanceMethod:	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+methodSignatureForSelector:	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+forwardInvocation:	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+label	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload
+setLabel:	plj110-only	real	P3	yes	unverified	real: recorded dependencies/preloaded libraries link visible functions at pipeline creation; serialize trailer + file stamp reload

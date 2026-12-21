@@ -76,6 +76,8 @@ plj110_diag_logging(void)
 extern "C" int plj110_lk_gui_present(void);
 extern "C" uint64_t plj110_lk_gui_target(unsigned slot);   /* gpu-wait double buffer, pe_serial.c */
 extern "C" unsigned plj110_lk_gui_shown(void);
+extern "C" uint64_t plj110_lk_gui_target_surface(uint64_t pa); /* zero-copy present, pe_serial.c */
+extern "C" uint64_t plj110_lk_gui_target_surfaces(uint64_t pa0, uint64_t pa1); /* HWCOMPOSE */
 extern "C" int plj110_perf(unsigned bit);             /* plj110g feature mask, pe_serial.c */
 extern "C" void plj110_ui_swap(void);                 /* UI boost activity, plj110_gpu_dependencies.c */
 extern "C" void plj110_set_display_dark(int dark);    /* governor: screen-off clocks, plj110_gpu_dependencies.c */
@@ -197,6 +199,8 @@ mtk_dsi_push_hw(void)
 #include <IOKit/system.h>
 #include <pexpert/pexpert.h>
 #include <kern/clock.h>
+#include <kern/thread.h>
+#include <kern/sched_prim.h>
 #include <sys/proc.h>
 
 /* Measure the panel's real TE period and one frame's DSI transfer time (see
@@ -226,6 +230,184 @@ plj110_panel_probe_log(const char *when, unsigned *xfer_us_out)
 	    when, p[0], p[1], p[2], p[3], median, median ? 1000000 / median : 0, median ? (10000000 / median) % 10 : 0, xus,
 	    median && xus < median ? "fits one refresh" : "LONGER than one refresh: tearing risk");
 	return median;
+}
+
+/*
+ * Parallel fused present copy (present/backboardd pipeline, r2194 log):
+ * the steady-state present is a 13.8 MB CPU copy plus a whole-surface
+ * dc civac acquire, measured copy_avg 1.3-1.6 ms, all on the display
+ * workloop -- the same thread that posts the 120 Hz vsync notify to
+ * backboardd and polls TE every 100 us (late_max 2-3 ms, TE poll gaps
+ * to 1.9 ms, ~7% of submits starting >480 us after TE). The copy is
+ * split into row bands: the workloop copies band 0, three dedicated
+ * helper threads copy bands 1-3, each invalidating its own source band
+ * first and writing its edge columns from the source (no WC readback).
+ * The workloop then waits on the barrier; the LK submit still happens
+ * only after every band's WC stores are drained (helper dsb before
+ * signalling done, presentFill dsb before plj110QueuePresent), so slot
+ * ownership, double-buffer and TE rules are unchanged. Any setup or
+ * contention failure falls back to the serial draw_canvas path.
+ * Counters are workloop-only and logged per cadence window.
+ */
+extern "C" kern_return_t kernel_thread_start_priority(thread_continue_t, void *, integer_t, thread_t *);
+static constexpr unsigned plj110_copy_bands = 4;
+struct PLJ110CopyJob {
+	uint8_t *panel;			/* panel slot base */
+	uint32_t panel_stride;
+	const uint8_t *src;		/* logical surface pixels */
+	uint32_t src_stride;
+	uint32_t width, height;
+	bool acquire;			/* claimed gpuDirty acquire to discharge */
+	uintptr_t acquire_va;
+	uint64_t acquire_length;
+	uint64_t acquire_src_offset;	/* src - acquire_va */
+};
+static IOLock *plj110_copy_lock;
+static PLJ110CopyJob plj110_copy_job;
+static uint64_t plj110_copy_generation;
+static unsigned plj110_copy_helpers_ready;
+static unsigned plj110_copy_done;
+static bool plj110_copy_busy;
+static uint64_t plj110_copy_frames, plj110_copy_fallbacks;
+static uint64_t plj110_copy_wait_ns, plj110_copy_wait_max_ns;
+
+static void
+plj110_copy_band_work(const PLJ110CopyJob &job, unsigned band)
+{
+	uint32_t y0 = 0, y1 = 0;
+	plj110_present_copy_band(job.height, plj110_copy_bands, band, &y0, &y1);
+	if (job.acquire) {
+		uint64_t begin = job.acquire_src_offset + (uint64_t)y0 * job.src_stride;
+		uint64_t end = job.acquire_src_offset + (uint64_t)y1 * job.src_stride;
+		if (end > job.acquire_length) end = job.acquire_length;
+		if (begin < end)
+			plj110_surface_cpu_invalidate_range(job.acquire_va + begin, end - begin);
+		if (band == 0) {
+			/* Head/tail outside the pixel rows (plane offset, padding
+			 * past the last row) still belongs to the claimed acquire. */
+			if (job.acquire_src_offset != 0)
+				plj110_surface_cpu_invalidate_range(job.acquire_va,
+				    job.acquire_src_offset < job.acquire_length ?
+				    job.acquire_src_offset : job.acquire_length);
+			uint64_t tail = job.acquire_src_offset + (uint64_t)job.height * job.src_stride;
+			if (tail < job.acquire_length)
+				plj110_surface_cpu_invalidate_range(job.acquire_va + tail,
+				    job.acquire_length - tail);
+		}
+	}
+	uint8_t *content = job.panel + PLJ110_FILL_CENTER_X * 4;
+	for (uint32_t y = y0; y < y1; y++)
+		memcpy(content + (uint64_t)y * job.panel_stride,
+		    job.src + (uint64_t)y * job.src_stride, (size_t)job.width * 4);
+	plj110_center_edges_from_source(job.panel, job.panel_stride,
+	    job.src, job.src_stride, y0, y1);
+}
+
+static void
+plj110_copy_helper(void *arg, wait_result_t)
+{
+	const unsigned band = (unsigned)(uintptr_t)arg;
+	uint64_t seen = 0;
+	for (;;) {
+		PLJ110CopyJob job;
+		IOLockLock(plj110_copy_lock);
+		while (plj110_copy_generation == seen)
+			IOLockSleep(plj110_copy_lock, &plj110_copy_generation, THREAD_UNINT);
+		seen = plj110_copy_generation;
+		job = plj110_copy_job;
+		IOLockUnlock(plj110_copy_lock);
+		plj110_copy_band_work(job, band);
+		/* Drain this band's WC stores before signalling done: the
+		 * workloop's dsb cannot drain another CPU's write-combine
+		 * buffers, and the LK submit must not fetch a half-written
+		 * band. */
+		__asm__ volatile ("dsb sy" ::: "memory");
+		IOLockLock(plj110_copy_lock);
+		if (++plj110_copy_done == plj110_copy_bands - 1)
+			IOLockWakeup(plj110_copy_lock, &plj110_copy_done, false);
+		IOLockUnlock(plj110_copy_lock);
+	}
+}
+
+static bool
+plj110_copy_helpers_start(void)
+{
+	if (plj110_copy_helpers_ready == plj110_copy_bands - 1)
+		return true;
+	if (plj110_copy_lock == NULL) {
+		plj110_copy_lock = IOLockAlloc();
+		if (plj110_copy_lock == NULL)
+			return false;
+	}
+	while (plj110_copy_helpers_ready < plj110_copy_bands - 1) {
+		thread_t thread = THREAD_NULL;
+		/* Same priority as the render async worker: a band is ~0.4 ms
+		 * of copy and the present barrier waits on it. */
+		if (kernel_thread_start_priority(plj110_copy_helper,
+		    (void *)(uintptr_t)(plj110_copy_helpers_ready + 1), 92,
+		    &thread) != KERN_SUCCESS)
+			break;
+		thread_deallocate(thread);
+		plj110_copy_helpers_ready++;
+	}
+	static bool logged;
+	if (!logged) {
+		logged = true;
+		IOLog("PLJ110 DISPLAY copy-par: %u helper threads, %u bands %s\n",
+		    plj110_copy_helpers_ready, plj110_copy_bands,
+		    plj110_copy_helpers_ready == plj110_copy_bands - 1 ?
+		    "ON" : "unavailable;serial present copy");
+	}
+	return plj110_copy_helpers_ready == plj110_copy_bands - 1;
+}
+
+/* Copy the fused lone-fullscreen frame (interior + edges) in parallel.
+ * Returns false without touching the panel when helpers are unavailable
+ * or a copy is already in flight; the caller then discharges any claimed
+ * acquire itself and takes the serial path. */
+static bool
+plj110_present_copy_parallel(uint8_t *panel, uint32_t panel_stride,
+    const uint8_t *src, uint32_t src_stride, uint32_t width, uint32_t height,
+    bool acquire, uintptr_t acquire_va, uint64_t acquire_length)
+{
+	if (height < 512 || !plj110_copy_helpers_start())
+		return false;
+	PLJ110CopyJob job = {};
+	job.panel = panel;
+	job.panel_stride = panel_stride;
+	job.src = src;
+	job.src_stride = src_stride;
+	job.width = width;
+	job.height = height;
+	job.acquire = acquire;
+	job.acquire_va = acquire_va;
+	job.acquire_length = acquire_length;
+	job.acquire_src_offset = acquire ? (uint64_t)((uintptr_t)src - acquire_va) : 0;
+	IOLockLock(plj110_copy_lock);
+	if (plj110_copy_busy) {
+		IOLockUnlock(plj110_copy_lock);
+		return false;
+	}
+	plj110_copy_busy = true;
+	plj110_copy_job = job;
+	plj110_copy_done = 0;
+	plj110_copy_generation++;
+	IOLockWakeup(plj110_copy_lock, &plj110_copy_generation, false);
+	IOLockUnlock(plj110_copy_lock);
+	plj110_copy_band_work(job, 0);
+	const uint64_t wait_began = mach_absolute_time();
+	IOLockLock(plj110_copy_lock);
+	while (plj110_copy_done < plj110_copy_bands - 1)
+		IOLockSleep(plj110_copy_lock, &plj110_copy_done, THREAD_UNINT);
+	plj110_copy_busy = false;
+	IOLockUnlock(plj110_copy_lock);
+	uint64_t wait_ns = 0;
+	absolutetime_to_nanoseconds(mach_absolute_time() - wait_began, &wait_ns);
+	plj110_copy_frames++;
+	plj110_copy_wait_ns += wait_ns;
+	if (wait_ns > plj110_copy_wait_max_ns)
+		plj110_copy_wait_max_ns = wait_ns;
+	return true;
 }
 
 enum {
@@ -311,6 +493,10 @@ class AppleCLCD : public IOMobileFramebuffer {
 	static void plj110PresentFired(OSObject *owner, IOTimerEventSource *sender);
 	static void plj110ModeFired(OSObject *owner, IOTimerEventSource *sender);
 	void plj110QueuePresent(unsigned slot = 0, bool force = false);
+	bool plj110QueuePresentSurface(uint64_t pa);
+	bool plj110QueuePresentSurfaces(uint64_t pa0, uint64_t pa1);
+	bool plj110TryZeroCopyPresent(const uint8_t *rec, uint32_t layout);
+	void plj110CommitScanoutHold(unsigned slot);
 	void plj110ModeTick(void);
 	bool plj110FrameFencePendingLocked(void);
 	uint64_t plj110FrameFenceWaitSeqLocked(const uint8_t *rec,
@@ -353,6 +539,14 @@ public:
 	uint64_t      fCadenceDroppedFence;
 	uint64_t      fCadenceFenceLayers, fCadenceFenceTagged, fCadenceFenceGlobal;
 	uint64_t      fCadenceCenterFused;
+	/* Zero-copy present: frames fetched by EXDMA straight from the CA
+	 * surface, frames that fell back to the copy, and cache-clean time. */
+	uint64_t      fCadenceZeroCopy, fCadenceZeroFallback, fCadenceZeroNs;
+	uint64_t      fCadenceHwCompose, fCadenceHwFallback;
+	bool          fPLJ110ZeroFrame;        /* this present did not copy */
+	PLJ110Surface *fPLJ110ZeroSurf;        /* retained last zero-copy surface (canvas reseed) */
+	PLJ110Surface *fPLJ110ZeroSurf1;       /* retained HWCOMPOSE layer1 */
+	PLJ110Surface *fPLJ110ScanoutHold[2]; /* backing of the last EXDMA START */
 	/* gpu-wait double buffer (plj110g bit 16): LK slot 2 as the second GUI buffer.
 	 * Frames compose in the cached shadow and copy into the slot the panel is
 	 * NOT fetching, so a copy no longer waits for the 7.8 ms DSI push. */
@@ -1682,6 +1876,10 @@ AppleCLCD::start(IOService *provider)
 		fTickDeadline = fCadenceStart + fTickPeriod;
 		fVsync->wakeAtTime(fTickDeadline);
 		IOLog("PLJ110 DISPLAY cadence: target=%u Hz absolute deadlines;panel mode inherited from LK,not reprogrammed\n", fTickHz);
+		/* Register scanout geometry on MTK too: this call only existed in
+		 * the Qualcomm VIG0 branch, so CA primary surfaces never got
+		 * contiguous scanoutPhys memory and present always copied. */
+		plj110_scanout_set_geometry(PLJ110_PANEL_W, PLJ110_PANEL_H, PLJ110_CANVAS_W, PLJ110_CANVAS_H);
 		plj110_scanout_init(fTickHz, fRowBytes);
 		IOLog("PLJ110 DISPLAY MODE: active=%u supported=0..1 producer_fence=%s debug.plj110_display_mode root-only\n",
 		    fPLJ110Mode.active,
@@ -1769,14 +1967,16 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 	}
 	absolutetime_to_nanoseconds(now - fCadenceStart, &elapsedNs);
 	if (elapsedNs >= 2000000000ULL) {
-		IOLog("PLJ110 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu fence_down=%llu fence_layers=%llu tagged=%llu global_fallback=%llu center_fused=%llu;software counters,not panel fps\n",
+		IOLog("PLJ110 DISPLAY cadence: target=%u elapsed_ms=%llu ticks=%llu copies=%llu submits=%llu missed=%llu gpu_defer=%llu lk_defer=%llu ready_shown=%llu copy_avg_us=%llu copy_max_us=%llu late_max_us=%llu fence_down=%llu fence_layers=%llu tagged=%llu global_fallback=%llu center_fused=%llu zero_copy=%llu zero_fallback=%llu zero_clean_avg_us=%llu hwcompose=%llu hwcompose_fallback=%llu;software counters,not panel fps\n",
 		 fTickHz,elapsedNs/1000000,fCadenceTicks,fCadenceCopies,fCadenceSubmits,fCadenceMissed,
 		 fCadenceGpuBusy,fCadenceDisplayBusy,fCadenceReady,fCadenceCopies?fCadenceCopyNs/fCadenceCopies/1000:0,
 		 fCadenceMaxCopyNs/1000,fCadenceMaxLateNs/1000,fCadenceDroppedFence,
-		 fCadenceFenceLayers,fCadenceFenceTagged,fCadenceFenceGlobal,fCadenceCenterFused);
+		 fCadenceFenceLayers,fCadenceFenceTagged,fCadenceFenceGlobal,fCadenceCenterFused,
+		 fCadenceZeroCopy,fCadenceZeroFallback,fCadenceZeroCopy?fCadenceZeroNs/fCadenceZeroCopy/1000:0,fCadenceHwCompose,fCadenceHwFallback);
 		fCadenceReady=fCadenceDroppedFence=0;
 		fCadenceFenceLayers=fCadenceFenceTagged=fCadenceFenceGlobal=0;
 		fCadenceCenterFused=0;
+		fCadenceZeroCopy=fCadenceZeroFallback=fCadenceZeroNs=0; fCadenceHwCompose=fCadenceHwFallback=0;
 		{
 			/* rev252bo metrics: logging only, counted per 2 s window. */
 			uint64_t wms = elapsedNs/1000000ULL ? elapsedNs/1000000ULL : 1;
@@ -1805,6 +2005,12 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 			IOLog("PLJ110 DISPLAY gpu-wait: gpu_done_presents=%llu gpu_done_stale=%llu swap_armed=%llu double_frames=%llu canonical_refresh=%llu double=%u shown_slot=%u;plj110g\n",
 			 fCadenceGpuDone,fCadenceGpuDoneLate,fCadenceSwapArm,fCadenceDouble,fCadenceDoubleRefresh,fPLJ110Double?1:0,plj110_lk_gui_shown());
 		fCadenceGpuDone=fCadenceGpuDoneLate=fCadenceSwapArm=fCadenceDouble=fCadenceDoubleRefresh=0;
+		if (plj110_copy_frames != 0 || plj110_copy_fallbacks != 0)
+			IOLog("PLJ110 DISPLAY copy-par: frames=%llu fallbacks=%llu helper_wait_avg_us=%llu helper_wait_max_us=%llu;barrier wait after workloop band\n",
+			 plj110_copy_frames,plj110_copy_fallbacks,
+			 plj110_copy_frames?plj110_copy_wait_ns/plj110_copy_frames/1000:0,
+			 plj110_copy_wait_max_ns/1000);
+		plj110_copy_frames=plj110_copy_fallbacks=plj110_copy_wait_ns=plj110_copy_wait_max_ns=0;
 		fCadenceStart=now; fCadenceTicks=fCadenceCopies=fCadenceSubmits=fCadenceMissed=0;
 		fCadenceGpuBusy=fCadenceDisplayBusy=fCadenceCopyNs=fCadenceMaxCopyNs=fCadenceMaxLateNs=0;
 	}
@@ -1815,6 +2021,20 @@ AppleCLCD::scheduleVsync(IOTimerEventSource *sender)
 
 // Same serialized workloop as vsync, but not quantized to the16.7ms
 // notification tick. No GPU owner is held while waiting for panel TE.
+void AppleCLCD::plj110CommitScanoutHold(unsigned slot) {
+	PLJ110Surface *next[] = {
+		slot == 3 ? fPLJ110ZeroSurf : nullptr,
+		slot == 3 ? fPLJ110ZeroSurf1 : nullptr,
+	};
+	/* LK waits for the preceding transfer to go idle before programming
+	 * this START. An armed or canceled frame cannot retire the old backing. */
+	for (unsigned i = 0; i < 2; i++) {
+		if (next[i]) next[i]->retain();
+		if (fPLJ110ScanoutHold[i]) fPLJ110ScanoutHold[i]->release();
+		fPLJ110ScanoutHold[i] = next[i];
+	}
+}
+
 void AppleCLCD::plj110QueuePresent(unsigned slot, bool force) {
 	if (!force && !plj110_display_switch_accepting(&fPLJ110Mode)) return;
 	if(fPLJ110SubmitPending)return;   /* a queued, unstarted submit shows the newest pixels of its slot */
@@ -1824,8 +2044,41 @@ void AppleCLCD::plj110QueuePresent(unsigned slot, bool force) {
 	int result=plj110_lk_gui_present();
 	fPLJ110SubmitPending=result==0;
 	if(result==0)fPLJ110PresentTimer->setTimeoutUS(100);
-	else if(result==1){fCadenceSubmits++;fPLJ110ObservePending=true;fPLJ110BusyTicks=0;}
+	else if(result==1){plj110CommitScanoutHold(fPLJ110PendSlot);fCadenceSubmits++;fPLJ110ObservePending=true;fPLJ110BusyTicks=0;}
 	else IOLog("PLJ110 DISPLAY TE: submit unavailable=%d;no blind START\n",result);
+}
+/* Zero-copy present queue: same TE gating as plj110QueuePresent, but the
+ * next GUI start fetches the validated client surface at pa. False when a
+ * submit is already queued or the LK target refuses; caller copies. */
+/* Why the last zero-copy queue attempt failed (refused-log d field):
+ * 1 display switch not accepting, 2 submit pending, 3 LK target refused
+ * (EXDMA range / double-buffer rule), 0x100|n lk_gui_present returned n. */
+static int plj110_queue_why;
+bool AppleCLCD::plj110QueuePresentSurface(uint64_t pa) {
+	if (!plj110_display_switch_accepting(&fPLJ110Mode)) { plj110_queue_why = 1; return false; }
+	if (fPLJ110SubmitPending) { plj110_queue_why = 2; return false; }
+	if (!plj110_lk_gui_target_surface(pa)) { plj110_queue_why = 3; return false; }
+	fPLJ110PresentBegan=fPLJ110LastPoll=mach_absolute_time();
+	fPLJ110PendSlot=3;
+	int result=plj110_lk_gui_present();
+	fPLJ110SubmitPending=result==0;
+	if (result==0) fPLJ110PresentTimer->setTimeoutUS(100);
+	else if (result==1) { fCadenceSubmits++; fPLJ110ObservePending=true; fPLJ110BusyTicks=0; }
+	else { plj110_queue_why = 0x100 | (result & 0xff); (void)plj110_lk_gui_target(0); return false; }
+	return true;
+}
+bool AppleCLCD::plj110QueuePresentSurfaces(uint64_t pa0, uint64_t pa1) {
+	if (!plj110_display_switch_accepting(&fPLJ110Mode)) { plj110_queue_why = 1; return false; }
+	if (fPLJ110SubmitPending) { plj110_queue_why = 2; return false; }
+	if (!plj110_lk_gui_target_surfaces(pa0, pa1)) { plj110_queue_why = 3; return false; }
+	fPLJ110PresentBegan=fPLJ110LastPoll=mach_absolute_time();
+	fPLJ110PendSlot=3;
+	int result=plj110_lk_gui_present();
+	fPLJ110SubmitPending=result==0;
+	if (result==0) fPLJ110PresentTimer->setTimeoutUS(100);
+	else if (result==1) { fCadenceSubmits++; fPLJ110ObservePending=true; fPLJ110BusyTicks=0; }
+	else { plj110_queue_why = 0x100 | (result & 0xff); (void)plj110_lk_gui_target(0); return false; }
+	return true;
 }
 void AppleCLCD::plj110PresentFired(OSObject *owner,IOTimerEventSource *sender) {
 	auto *fb=(AppleCLCD *)owner;
@@ -1845,6 +2098,7 @@ void AppleCLCD::plj110PresentFired(OSObject *owner,IOTimerEventSource *sender) {
 	if(result==0){sender->setTimeoutUS(100);return;}
 	fb->fPLJ110SubmitPending=false;
 	if(result==1) {
+		fb->plj110CommitScanoutHold(fb->fPLJ110PendSlot);
 		fb->fCadenceTEFrames++;fb->fCadenceTEWaitNs+=elapsed;fb->fCadenceSubmits++;
 		if(gap>480000ULL)fb->fDiagTELate++;   /* TE may have been seen up to `gap` late */
 		fb->fPLJ110ObservePending=true;fb->fPLJ110BusyTicks=0;
@@ -2319,11 +2573,12 @@ AppleCLCD::plj110TryPresentLocked(bool tick, uint64_t count)
 		}
 		fb->fPLJ110OwnerHeld=false;
 		if(displayOwner>0) {plj110_render_owner_leave();displayOwner=0;}
-		if(plj110_board()) {
+		if(plj110_board() && !fb->fPLJ110ZeroFrame) {
 			uint64_t ns=0;absolutetime_to_nanoseconds(mach_absolute_time()-began,&ns);
 			fb->fCadenceCopies++;fb->fCadenceCopyNs+=ns;
 			if(ns>fb->fCadenceMaxCopyNs)fb->fCadenceMaxCopyNs=ns;
 		}
+		fb->fPLJ110ZeroFrame=false;
 		IOFreeData(rec, PLJ110_FB_SWAP_REC_SIZE);
 		IOLockLock(fb->fLock);
 		memcpy(fb->fRetireHold, fb->fShowHold, sizeof(taken));
@@ -3612,6 +3867,170 @@ plj110_layer_scaled(uint8_t *dst, uint32_t dstStride, uint32_t panelW, uint32_t 
 /* Only plj110_fill=1 enters this path. The rest of the presenter stays byte-for-
  * byte on its old policy. Holds, GPU completion fences and the shown/pending
  * slot exclusion have already been applied by plj110TryPresentLocked(). */
+/* Zero-copy present (default on, plj110_zero_copy=0 opts out): a lone
+ * fullscreen CA primary whose surface got contiguous scanoutPhys memory
+ * (geometry registered in start) is fetched by EXDMA directly, centred:
+ * SRC_SIZE 1254x2760 at dst_x=1 with the bound blender mirrored, ROI
+ * stays 1256x2760 (vendor semantics; row padding blackened once per
+ * surface as belt-and-braces), still 1:1. Lifetime is the existing swap hold: the surface counts in use
+ * from SwapEnd until one vsync after replacement, so CA does not render
+ * into it while the panel pushes it; we additionally refuse while a
+ * newer GPU writer is still in flight on it. Any refusal falls back to
+ * the unchanged copy present. Cache clean to PoC replaces the copy and
+ * the whole-surface civac acquire. */
+/* One line per refusal kind for the first 4, then every 2048th:
+ * the copy fallback is silent otherwise (r2199: zero_copy=0 for a whole
+ * boot with no indication which check refused). */
+static void
+plj110_zero_refused(const char *why, uint32_t id0, uint32_t id1, uint64_t a, uint64_t b, uint64_t c, uint64_t d)
+{
+	static uint32_t told;
+	uint32_t n = __atomic_add_fetch(&told, 1, __ATOMIC_RELAXED);
+	if (n <= 24 || (n & 2047) == 0)
+		IOLog("PLJ110 ZERO-COPY refused #%u: %s id0=%u id1=%u a=%llx b=%llx c=%llx d=%llx\n",
+		    n, why, id0, id1, a, b, c, d);
+}
+
+bool
+AppleCLCD::plj110TryZeroCopyPresent(const uint8_t *rec, uint32_t layout)
+{
+	if (layout != PLJ110_FILL_LAYOUT_CENTER || fPLJ110SubmitPending || fPowerOff ||
+	    plj110_arg("plj110_zero_copy", 1) != 1) {
+		plj110_zero_refused("state", get32(rec, 0x54), get32(rec, 0x58), layout,
+		    fPLJ110SubmitPending, fPowerOff, 0);
+		return false;
+	}
+	uint32_t id0 = get32(rec, 0x54), id1 = get32(rec, 0x58);
+	if (!id0 || get32(rec, 0x5c) || get32(rec, 0x60)) {
+		plj110_zero_refused("layers", id0, id1, get32(rec, 0x5c), get32(rec, 0x60), get32(rec, 0x104), 0);
+		if (id1) fCadenceHwFallback++;
+		return false;
+	}
+	/* HWCOMPOSE: layer0 EXDMA3 + layer1 EXDMA4/BLENDER2, both fullscreen
+	 * 1:1 BGRA contiguous; anything else whole-frame CPU fallback. */
+	const unsigned nlayers = id1 ? 2 : 1;
+	for (unsigned li = 0; li < nlayers; li++) {
+		const uint8_t *a = rec + 0x64 + 0x18 * li, *b = rec + 0xc4 + 0x18 * li;
+		if ((int32_t)get32(a, 0) || (int32_t)get32(a, 4) || (int32_t)get32(b, 0) || (int32_t)get32(b, 4) ||
+		    (int32_t)get32(a, 8) != (int32_t)fLogicalW || (int32_t)get32(a, 12) != (int32_t)fLogicalH ||
+		    (int32_t)get32(b, 8) != (int32_t)fLogicalW || (int32_t)get32(b, 12) != (int32_t)fLogicalH) {
+			plj110_zero_refused("rect", id0, id1, li,
+			    ((uint64_t)get32(a, 0) << 32) | get32(a, 4), ((uint64_t)get32(a, 8) << 32) | get32(a, 12),
+			    ((uint64_t)get32(b, 8) << 32) | get32(b, 12));
+			if (id1) fCadenceHwFallback++;
+			return false;
+		}
+	}
+	PLJ110Surface *surf[2] = { plj110_surface_copy(id0), id1 ? plj110_surface_copy(id1) : NULL };
+	if (surf[0] == NULL || (id1 && surf[1] == NULL)) {
+		plj110_zero_refused("lookup", id0, id1, surf[0] != NULL, surf[1] != NULL, 0, 0);
+		if (surf[0]) surf[0]->release();
+		if (surf[1]) surf[1]->release();
+		if (id1) fCadenceHwFallback++;
+		return false;
+	}
+	bool ok = false;
+	uint64_t pas[2] = {0, 0};
+	bool valid = true;
+	for (unsigned li = 0; li < nlayers && valid; li++) {
+		PLJ110Surface *s = surf[li];
+		uint32_t id = li ? id1 : id0;
+		const plj110_surface_plane &plane = s->planes[0];
+		valid = s->scanoutPhys && !s->wrapped && s->width == fLogicalW && s->height == fLogicalH &&
+		    s->bytesPerElement == 4 && s->planeCount == 1 &&
+		    (s->pixelFormat == 0x26424741 || plj110_display::format(s->pixelFormat) == plj110_display::FormatBGRA) &&
+		    plane.width == s->width && plane.height == s->height && plane.bytesPerRow == 5120 &&
+		    plane.bytesPerElement == 4 && plane.elementWidth == 1 && plane.elementHeight == 1 &&
+		    s->memory != NULL && s->kernelAddress() != 0 &&
+		    (uint64_t)plane.offset + 5120ULL * PLJ110_CANVAS_H <= s->memory->getLength() &&
+		    (!plj110_render_async_on() ||
+		     plj110_surface_gpu_queued_seq(id) <= plj110_render_async_completed());
+		pas[li] = s->scanoutPhys + plane.offset;
+		valid = valid && (pas[li] & 15u) == 0;
+		if (!valid) {
+			const uint64_t len = s->memory != NULL ? s->memory->getLength() : 0;
+			const uint64_t queued = plj110_surface_gpu_queued_seq(id);
+			const uint64_t done = plj110_render_async_completed();
+			plj110_zero_refused("surface", id0, id1,
+			    s->scanoutPhys,
+			    ((uint64_t)li << 60) | ((uint64_t)s->wrapped << 56) | ((uint64_t)s->planeCount << 48) |
+			        ((uint64_t)s->bytesPerElement << 40) | ((uint64_t)s->width << 20) | s->height,
+			    ((uint64_t)s->pixelFormat << 32) | ((uint64_t)plane.bytesPerRow << 16) |
+			        ((uint64_t)plane.width & 0xffff),
+			    ((uint64_t)plane.offset << 40) | (len & 0xffffffffffull) |
+			        (plj110_render_async_on() && queued > done ? (1ull << 63) : 0));
+		}
+	}
+	if (valid && nlayers == 2 && pas[0] == pas[1]) {
+		plj110_zero_refused("alias", id0, id1, pas[0], pas[1], 0, 0);
+		valid = false;
+	}
+	if (valid) {
+		uint64_t began = mach_absolute_time();
+		for (unsigned li = 0; li < nlayers; li++) {
+			PLJ110Surface *s = surf[li];
+			uintptr_t va = s->kernelAddress();
+			const plj110_surface_plane &plane = s->planes[0];
+			if (li == 0) {
+				static uint64_t blackened[4];
+				bool seen = false;
+				for (unsigned i = 0; i < 4; i++) seen |= blackened[i] == pas[0];
+				if (!seen) {
+					for (uint32_t y = 0; y < PLJ110_CANVAS_H; y++) {
+						uint32_t *pad = (uint32_t *)(va + plane.offset + (uint64_t)y * 5120 + PLJ110_CANVAS_W * 4);
+						pad[0] = pad[1] = 0xff000000u;
+					}
+					memmove(&blackened[1], &blackened[0], sizeof(blackened) - sizeof(blackened[0]));
+					blackened[0] = pas[0];
+				}
+			}
+			uintptr_t acquire_va = 0;
+			uint64_t acquire_len = 0;
+			(void)plj110_surface_cpu_acquire_claim(s, &acquire_va, &acquire_len);
+			plj110_dcache_clean((vm_offset_t)(va + plane.offset), 5120u * PLJ110_CANVAS_H);
+		}
+		__asm__ volatile("dsb sy" ::: "memory");
+		bool queued = nlayers == 2 ? plj110QueuePresentSurfaces(pas[0], pas[1])
+		                           : plj110QueuePresentSurface(pas[0]);
+		if (queued) {
+			uint64_t ns = 0;
+			absolutetime_to_nanoseconds(mach_absolute_time() - began, &ns);
+			fCadenceZeroNs += ns;
+			fCadenceZeroCopy++;
+			if (nlayers == 2) fCadenceHwCompose++;
+			fPLJ110ZeroFrame = true;
+			fPLJ110FillCanvasStale = true;
+			fPLJ110FillCanvasSeedable = false;
+			if (fPLJ110ZeroSurf != surf[0]) {
+				surf[0]->retain();
+				if (fPLJ110ZeroSurf != NULL) fPLJ110ZeroSurf->release();
+				fPLJ110ZeroSurf = surf[0];
+			}
+			PLJ110Surface *ns1 = nlayers == 2 ? surf[1] : NULL;
+			if (fPLJ110ZeroSurf1 != ns1) {
+				if (ns1) ns1->retain();
+				if (fPLJ110ZeroSurf1 != NULL) fPLJ110ZeroSurf1->release();
+				fPLJ110ZeroSurf1 = ns1;
+			}
+			if (!fPLJ110SubmitPending) plj110CommitScanoutHold(fPLJ110PendSlot);
+			static uint64_t told;
+			if (++told <= 8 || (told & 1023) == 0) {
+				IOLog("PLJ110 %s: present #%llu layers=%u id0=%u id1=%u pa0=%llx pa1=%llx clean_us=%llu;EXDMA fetches CA surface, no CPU copy\n",
+				    nlayers == 2 ? "HWCOMPOSE" : "ZERO-COPY", told, nlayers, id0, id1, pas[0], pas[1], ns / 1000);
+			}
+			ok = true;
+		} else {
+			plj110_zero_refused("queue", id0, id1, pas[0], pas[1], nlayers, (uint64_t)plj110_queue_why);
+			if (id1) fCadenceHwFallback++;
+		}
+	} else if (id1) {
+		fCadenceHwFallback++;
+	}
+	surf[0]->release();
+	if (surf[1]) surf[1]->release();
+	return ok;
+}
+
 void
 AppleCLCD::presentFill(const uint8_t *rec)
 {
@@ -3634,9 +4053,16 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	const bool fuse_stretch = layout == PLJ110_FILL_LAYOUT_STRETCH && fuse_enabled;
 	bool center_fused = false;
 	bool stretch_fused = false;
+	bool center_edges_done = false;	/* copy bands wrote the edge columns */
+	const uint8_t *fused_src = nullptr;	/* serial fused source, for edges */
+	uint32_t fused_src_stride = 0;
 	const bool sample_next = (plj110_fb_present_seq + 1 <= 12) || ((plj110_fb_present_seq + 1) % (fTickHz * 2) == 0);
 	struct plj110_fb_sample fused_sample = {};
 	bool has_fused_sample = false;
+	if (plj110TryZeroCopyPresent(rec, layout)) {
+		return;
+	}
+	fCadenceZeroFallback++;
 	/* Exactly the legacy removal rule; mask is a changed-layer mask, not an
 	 * enable mask. Other retained layers are still drawn from the swap record. */
 	if ((mask & 1u) && get32(rec, 0x54) == 0) {
@@ -3653,7 +4079,6 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		PLJ110Surface *s = plj110_surface_copy(id);
 		if (s == NULL) { refused++; continue; }
 		uintptr_t src = s->kernelAddress();
-		plj110_surface_cpu_acquire(s);
 		const uint8_t *a = rec + 0x64 + 16 * layer, *b = rec + 0xc4 + 16 * layer;
 		int32_t dw = (int32_t)get32(b, 8), dh = (int32_t)get32(b, 12);
 		if (dw <= 0 || dh <= 0) { dw = (int32_t)s->width; dh = (int32_t)s->height; }
@@ -3699,6 +4124,24 @@ AppleCLCD::presentFill(const uint8_t *rec)
 		if (fuse_center && lone_fullscreen_bgra) {
 			panel_content = panel + (uint64_t)PLJ110_FILL_CENTER_Y * fRowBytes + PLJ110_FILL_CENTER_X * 4;
 		}
+		/* Parallel copy only for the steady-state fused frame, and not on
+		 * sample frames (the sampler reads the source on this thread).
+		 * Claim the CPU acquire for per-band discharge; all other layers
+		 * acquire serially here, before the sample/draw reads below. */
+		const bool want_parallel = PLJ110_CENTER_NATIVE && panel_content != nullptr && !sample_next &&
+		    src != 0 && surface.bytes_per_element == 4 &&
+		    surface.element_width == 1 && surface.element_height == 1 &&
+		    surface.bytes_per_row >= fLogicalW * 4 &&
+		    surface.offset <= surface.memory_length &&
+		    (uint64_t)(fLogicalH - 1) * surface.bytes_per_row + (uint64_t)fLogicalW * 4 <=
+		        surface.memory_length - surface.offset;
+		uintptr_t acquire_va = 0;
+		uint64_t acquire_length = 0;
+		bool acquire_claimed = false;
+		if (want_parallel)
+			acquire_claimed = plj110_surface_cpu_acquire_claim(s, &acquire_va, &acquire_length);
+		else
+			plj110_surface_cpu_acquire(s);
 		/* Sample the same mapping and row pitch that draw_canvas consumes. */
 		if ((plj110_fb_present_seq + 1 <= 12 || (plj110_fb_present_seq + 1) % (fTickHz * 2) == 0) && src != 0 &&
 		    s->bytesPerElement == 4 && surface.bytes_per_row >= s->width * 4 &&
@@ -3732,7 +4175,15 @@ AppleCLCD::presentFill(const uint8_t *rec)
 				/* A clipped/blended swap reads the retained canvas. Reseed
 				 * it once from the shown slot (the last fused frame)
 				 * instead of writing it on every fused present. */
-				if (fPLJ110FillCanvasSeedable) {
+				if (fPLJ110ZeroSurf != NULL && fPLJ110ZeroSurf->kernelAddress() != 0) {
+					/* Last shown frame was zero-copy: reseed the retained
+					 * canvas from that surface instead of a panel slot. */
+					const uint8_t *zsrc = (const uint8_t *)(fPLJ110ZeroSurf->kernelAddress() +
+					    fPLJ110ZeroSurf->planes[0].offset);
+					for (uint32_t y = 0; y < fLogicalH; y++)
+						memcpy(canvas + (uint64_t)y * fRowBytes,
+						    zsrc + (uint64_t)y * 5120, (size_t)fLogicalW * 4);
+				} else if (fPLJ110FillCanvasSeedable) {
 					const uint8_t *shown = plj110_lk_gui_shown() == 2 && fPLJ110Slot2 != NULL
 					    ? fPLJ110Slot2 : (const uint8_t *)fPixels;
 					for (uint32_t y = 0; y < fLogicalH; y++)
@@ -3745,11 +4196,36 @@ AppleCLCD::presentFill(const uint8_t *rec)
 				fPLJ110FillCanvasStale = false;
 				fPLJ110FillCanvasSeedable = false;
 			}
-			/* Lone fullscreen fused: panel slot only, canvas goes stale. */
+			/* Lone fullscreen fused: panel slot only, canvas goes stale.
+			 * Steady state copies in parallel bands (interior + edges);
+			 * any refusal discharges the claimed acquire serially and
+			 * falls through to the unchanged draw_canvas copy. */
+			bool parallel_done = false;
+			if (want_parallel) {
+				parallel_done = plj110_present_copy_parallel(panel, fRowBytes,
+				    (const uint8_t *)(src + surface.offset), surface.bytes_per_row,
+				    fLogicalW, fLogicalH, acquire_claimed, acquire_va, acquire_length);
+				if (parallel_done) {
+					ok = true;
+					center_fused = true;
+					center_edges_done = true;
+					fPLJ110FillCanvasStale = true;
+					fPLJ110FillCanvasSeedable = true;
+				} else {
+					plj110_copy_fallbacks++;
+					if (acquire_claimed)
+						plj110_surface_cpu_invalidate_range(acquire_va, acquire_length);
+				}
+			}
+			if (!parallel_done)
 			ok = plj110_display::draw_canvas(panel_content ? nullptr : canvas,
 			    fRowBytes, fLogicalW, fLogicalH, surface,
 			    sx, sy, sw, sh, dx, dy, dw, dh, fmt, !first && blend_enabled, panel_content);
 			center_fused |= ok && panel_content;
+			if (ok && panel_content && !parallel_done) {
+				fused_src = (const uint8_t *)(src + surface.offset);
+				fused_src_stride = surface.bytes_per_row;
+			}
 			if (ok && panel_content) {
 				fPLJ110FillCanvasStale = true;
 				fPLJ110FillCanvasSeedable = true;
@@ -3771,6 +4247,16 @@ AppleCLCD::presentFill(const uint8_t *rec)
 	}
 	if (layout == PLJ110_FILL_LAYOUT_CENTER) {
 		if (center_fused) fCadenceCenterFused++;
+#if PLJ110_CENTER_NATIVE
+		if (center_edges_done) {
+			/* Copy bands already wrote interior and both edge columns. */
+		} else if (center_fused && fused_src != nullptr) {
+			/* Serial fused: edges from the source surface, not read
+			 * back from the write-combined panel slot. */
+			plj110_center_edges_from_source(panel, fRowBytes,
+			    fused_src, fused_src_stride, 0, fLogicalH);
+		} else
+#endif
 		plj110_center_present(panel, fRowBytes, canvas, fRowBytes, center_fused);
 	} else if (stretch_fused) {
 		fCadenceCenterFused++;

@@ -135,28 +135,36 @@ static int plj110_apple_auth_install(proc_t p, user_addr_t scratch, user_addr_t 
         "/private/var/plj110/apple-auth/libexec",
         "/private/var/plj110/apple-auth/daemons",
         "/private/var/db/unixnu-auth",
+        "/private/var/mobile/Library/ApplePushService",
     };
     for (size_t i = 0; i < sizeof(dirs) / sizeof(dirs[0]); i++) {
         int e = plj110_bbfw_directory(p, scratch, end, dirs[i]);
         if (e) return e;
     }
-    struct { const char *path; const uint8_t *data; uint32_t bytes; const uint8_t *sha; mode_t mode; } files[] = {
+    struct { const char *path; const uint8_t *data; uint32_t bytes; const uint8_t *sha; mode_t mode; uid_t uid; } files[] = {
         { PLJ110_APPLE_AUTH_DYLIB_PATH, plj110_apple_auth_dylib_data,
-          plj110_apple_auth_dylib_bytes, plj110_apple_auth_dylib_sha, 0644 },
+          plj110_apple_auth_dylib_bytes, plj110_apple_auth_dylib_sha, 0644, 0 },
         { PLJ110_APPLE_AUTH_ANISETTED_PATH, plj110_apple_auth_anisetted_data,
-          plj110_apple_auth_anisetted_bytes, plj110_apple_auth_anisetted_sha, 0755 },
+          plj110_apple_auth_anisetted_bytes, plj110_apple_auth_anisetted_sha, 0755, 0 },
         { PLJ110_APPLE_AUTH_PLIST_PATH, plj110_apple_auth_plist_data,
-          plj110_apple_auth_plist_bytes, plj110_apple_auth_plist_sha, 0644 },
+          plj110_apple_auth_plist_bytes, plj110_apple_auth_plist_sha, 0644, 0 },
 #if PLJ110_APPLE_AUTH_P12_PRESENT
+        /* apsd runs as mobile (501): a 0600 root-owned p12 is unreadable
+         * to it, so stage owner 501 at both loader paths. */
         { PLJ110_APPLE_AUTH_P12_PATH, plj110_apple_auth_p12_data,
-          plj110_apple_auth_p12_bytes, plj110_apple_auth_p12_sha, 0600 },
+          plj110_apple_auth_p12_bytes, plj110_apple_auth_p12_sha, 0600, 501 },
+        { "/private/var/mobile/Library/ApplePushService/apns_identity.p12",
+          plj110_apple_auth_p12_data, plj110_apple_auth_p12_bytes,
+          plj110_apple_auth_p12_sha, 0600, 501 },
 #endif
     };
     for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
         int created = 0;
-        int e = plj110_bbfw_write_own_mode(p, scratch, end, files[i].path, files[i].data,
-                                  files[i].bytes, files[i].sha, files[i].mode, &created);
-        if (!e) e = plj110_bbfw_equal_mode(files[i].path, files[i].sha, files[i].bytes, files[i].mode);
+        int e = plj110_bbfw_write_own_mode_uid(p, scratch, end, files[i].path, files[i].data,
+                                  files[i].bytes, files[i].sha, files[i].mode,
+                                  files[i].uid, files[i].uid, &created);
+        if (!e) e = plj110_bbfw_equal_mode_uid(files[i].path, files[i].sha, files[i].bytes,
+                                               files[i].mode, files[i].uid, files[i].uid);
         printf("PLJ110 APPLE AUTH: stage %s created=%d errno=%d\n",
                files[i].path, created, e);
         if (e) return e;

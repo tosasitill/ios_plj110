@@ -43,7 +43,7 @@ commitSynchronously	nativemetal	real	P1	no	unverified
 commitsWithQoS	nativemetal	real	P1	no	unverified	
 disableCrossQueueHazardTracking	nativemetal	real	P1	yes	unverified	
 qosLevel	nativemetal	real	P1	yes	unverified	
-supportsBackgroundAppRole	nativemetal	real	P1	no	unverified	
+supportsBackgroundAppRole	nativemetal	real	P1	yes	unverified	
 setCompletionQueue:	nativemetal	real	P1	yes	unverified	
 completionQueue	nativemetal	real	P1	yes	unverified	
 setSubmissionQueue:	nativemetal	real	P1	yes	unverified	

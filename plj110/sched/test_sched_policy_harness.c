@@ -353,6 +353,201 @@ static void test_gpu_band(void)
 	CHECK(band_f > 858000, "band still leaves the floor (%u kHz)", band_f);
 }
 
+
+/* ---- GPU governor v2 ---- */
+static struct plj110sched_gpu_input
+gpu_in(int scene, unsigned util, unsigned swaps, uint32_t base,
+    int temp, uint64_t now_ms)
+{
+	struct plj110sched_gpu_input in;
+	memset(&in, 0, sizeof(in));
+	in.scene = scene; in.util = util; in.swaps = swaps;
+	in.window_ms = 50; in.base_khz = base;
+	in.floor_khz = 624000; in.ceiling_khz = 1716000;
+	in.idle_khz = 390000; in.temp_c = temp; in.temp_valid = 1;
+	in.now_ms = now_ms;
+	return in;
+}
+
+/* 78 MHz-step OPP table through every observed device clock
+ * (390/624/858/1014/1170/1716 are all multiples of 78 MHz). */
+static uint32_t pick_opp78(uint32_t khz)
+{
+	uint32_t f = 390000;
+	while (f < khz && f < 1716000)
+		f += 78000;
+	return f;
+}
+
+static void test_gpu_v2(void)
+{
+	struct plj110sched_gpu_state st;
+	struct plj110sched_gpu_decision dec;
+	struct plj110sched_gpu_input in;
+	uint32_t w;
+	int t;
+
+	/* Thermal convergence: 60C full, 68C caps near 1.32 GHz (the
+	 * observed hot point; v1 barely limited there), 82C floor,
+	 * 88C idle, unknown temperature fails safe to the floor. */
+	CHECK(plj110sched_gpu_thermal_cap_khz(60,1,1716000,624000,390000)==1716000,"cap60");
+	w = plj110sched_gpu_thermal_cap_khz(68,1,1716000,624000,390000);
+	CHECK(w > 1170000 && w < 1404000, "cap68 %u", w);
+	CHECK(plj110sched_gpu_thermal_cap_khz(82,1,1716000,624000,390000)==624000,"cap82");
+	CHECK(plj110sched_gpu_thermal_cap_khz(88,1,1716000,624000,390000)==390000,"cap88");
+	CHECK(plj110sched_gpu_thermal_cap_khz(40,0,1716000,624000,390000)==624000,"cap unknown");
+
+	/* Single spike must not upclock: EWMA/peak smoothing. */
+	memset(&st,0,sizeof(st));
+	in = gpu_in(PLJ110SCENE_INTERACT, 50, 0, 858000, 50, 1000);
+	w = plj110sched_gpu_decide(&st,&in,&dec);
+	CHECK(w <= 858000, "single spike holds (%u eff=%u)", w, dec.util_eff);
+	CHECK(dec.util_eff <= 40, "spike smoothed eff=%u", dec.util_eff);
+
+	/* Quiet interact (util 20, slow frames) drops the 858 pin to the
+	 * 624 floor after the 250 ms hold, one geometric step. */
+	memset(&st,0,sizeof(st)); st.util_ewma=20; st.peak_util=20; st.fps_ewma=30;
+	w = 858000;
+	for (t=0;t<8;t++) {
+		in = gpu_in(PLJ110SCENE_INTERACT, 20, 1, pick_opp78(w), 50, 1000+t*50);
+		w = plj110sched_gpu_decide(&st,&in,&dec);
+		if (t<5) CHECK(w==858000,"down-hold t=%d w=%u",t,w);
+	}
+	CHECK(w==624000,"quiet interact -> 624 (%u floor=%u)",w,dec.floor_khz);
+
+	/* Quiet LIGHT allows 468 MHz instead of pinning 624. */
+	memset(&st,0,sizeof(st)); st.util_ewma=10; st.peak_util=10;
+	w = 624000;
+	for (t=0;t<6;t++) {
+		in = gpu_in(PLJ110SCENE_LIGHT, 10, 0, pick_opp78(w), 50, 2000+t*50);
+		w = plj110sched_gpu_decide(&st,&in,&dec);
+	}
+	CHECK(w==468000,"quiet light -> 468 (%u)",w);
+
+	/* Touch earns the 858 floor in one tick from idle, never max. */
+	memset(&st,0,sizeof(st));
+	in = gpu_in(PLJ110SCENE_INTERACT, 5, 0, 390000, 50, 3000);
+	in.touch = 1;
+	w = plj110sched_gpu_decide(&st,&in,&dec);
+	CHECK(w==858000,"touch floor one tick (%u)",w);
+
+	/* Frame-deadline demand: 60 fps, busy 13.3 ms/frame at 858.
+	 * First tick step-limited (+45%), second hot tick emergency. */
+	memset(&st,0,sizeof(st)); st.frame_busy_ewma_us=13000;
+	in = gpu_in(PLJ110SCENE_INTERACT, 80, 3, 858000, 50, 4000);
+	w = plj110sched_gpu_decide(&st,&in,&dec);
+	CHECK(dec.frame_busy_us==13333,"frame busy %u",dec.frame_busy_us);
+	CHECK(w==858000u*145/100,"step-limited up (%u)",w);
+	in = gpu_in(PLJ110SCENE_INTERACT, 80, 3, 1248000, 50, 4050);
+	w = plj110sched_gpu_decide(&st,&in,&dec);
+	CHECK(w>1248000,"emergency up (%u)",w);
+
+	/* Comfortable 120 Hz frames (util 50, 6 swaps, 4.2 ms/frame)
+	 * settle at/below 858 instead of v1's 1014/1170 excursions. */
+	memset(&st,0,sizeof(st)); st.util_ewma=50; st.peak_util=50; st.fps_ewma=120;
+	in = gpu_in(PLJ110SCENE_INTERACT, 50, 6, 858000, 50, 5000);
+	w = plj110sched_gpu_decide(&st,&in,&dec);
+	CHECK(w<=858000,"120Hz comfortable holds (%u frame=%u)",w,dec.frame_busy_us);
+
+	/* DDR: quiet interact no longer pins level 7. */
+	CHECK(plj110sched_ddr_level(PLJ110SCENE_INTERACT,0,10,10,50,1)==5,"ddr quiet interact");
+	CHECK(plj110sched_ddr_level(PLJ110SCENE_INTERACT,0,30,10,50,1)==7,"ddr busy interact");
+	CHECK(plj110sched_ddr_level(PLJ110SCENE_LOAD,0,10,10,50,1)==9,"ddr load");
+	/* Period: quiet LIGHT polls at 200 ms over a wider quiet band. */
+	CHECK(plj110sched_gov_period_ms(PLJ110SCENE_LIGHT,0,14,24,0)==200,"light quiet 200");
+	CHECK(plj110sched_gov_period_ms(PLJ110SCENE_LIGHT,0,15,24,0)==50,"light busy 50");
+}
+
+/* Same synthetic workload through v1 (band+858 floor+100 ms hold) and
+ * v2: demand is busy-equivalent MHz; util at clock f is demand/f.
+ * Trace = baseline-like interact: util@858 swings 0..55%, ~60 fps
+ * presentation with gaps. Metrics: commits, mean clock (power proxy
+ * also as mean f^2), mean busy ms per presented frame. */
+static void test_gpu_v2_sim(void)
+{
+	static const unsigned dem858[8] = {50,20,45,5,55,30,0,40};
+	static const unsigned swaps_t[8] = {3,2,3,0,3,2,0,3};
+	uint32_t f_old=858000, f_new=858000;
+	unsigned ch_old=0, ch_new=0, frames=0;
+	uint64_t sum_old=0, sum_new=0;
+	double pwr_old=0, pwr_new=0, fb_old=0, fb_new=0;
+	int down_old=0, idle_old=0, idle_new=0;
+	struct plj110sched_gpu_state st;
+	memset(&st,0,sizeof(st));
+	for (int t=0;t<240;t++) {
+		unsigned sw = swaps_t[t%8];
+		/* util at clock f for demand that reads dem858% at 858 MHz */
+		unsigned u_old = dem858[t%8]*858000u/f_old;
+		unsigned u_new = dem858[t%8]*858000u/f_new;
+		if (u_old>100)u_old=100;
+		if (u_new>100)u_new=100;
+		/* v1 */
+		uint32_t want_old = plj110sched_gpu_wanted_khz(
+		    PLJ110SCENE_INTERACT,1,1,f_old,u_old);
+		if (u_old && want_old<858000) want_old=858000;
+		uint32_t n_old = pick_opp78(want_old);
+		idle_old = u_old?0:idle_old+1;
+		if (!u_old && idle_old>=2) n_old=390000;
+		if (n_old<f_old && u_old) { /* 100 ms down-hold */
+			if (++down_old<2) n_old=f_old; else down_old=0;
+		} else down_old=0;
+		/* v2 */
+		struct plj110sched_gpu_input in =
+		    gpu_in(PLJ110SCENE_INTERACT,u_new,sw,f_new,55,10000+t*50);
+		uint32_t want_new = plj110sched_gpu_decide(&st,&in,NULL);
+		uint32_t n_new = pick_opp78(want_new);
+		idle_new = u_new?0:idle_new+1;
+		if (!u_new && idle_new>=2) n_new=390000;
+		ch_old += n_old!=f_old; ch_new += n_new!=f_new;
+		f_old=n_old; f_new=n_new;
+		if (t>=40) { /* skip warm-up */
+			sum_old+=f_old; sum_new+=f_new;
+			pwr_old+=(double)f_old*f_old; pwr_new+=(double)f_new*f_new;
+			if (sw) {
+				frames+=sw;
+				/* total busy ms this tick; /frames below */
+				fb_old += (double)dem858[t%8]*858000.0/f_old*0.5;
+				fb_new += (double)dem858[t%8]*858000.0/f_new*0.5;
+			}
+		}
+	}
+	unsigned mean_old=(unsigned)(sum_old/200), mean_new=(unsigned)(sum_new/200);
+	printf("gpu sim interact: commits old=%u new=%u mean_khz old=%u new=%u "
+	    "pwr_proxy_ratio=%.3f frame_busy_ms old=%.2f new=%.2f\n",
+	    ch_old,ch_new,mean_old,mean_new,pwr_new/pwr_old,
+	    fb_old/frames, fb_new/frames);
+	CHECK(ch_new*2<=ch_old,"v2 commits %u vs v1 %u",ch_new,ch_old);
+	CHECK(mean_new<mean_old,"v2 mean clock %u vs v1 %u",mean_new,mean_old);
+	CHECK(pwr_new<pwr_old*0.9,"v2 power proxy %.3f",pwr_new/pwr_old);
+	/* Frame busy per presented frame stays inside the 8.33 ms
+	 * 120 Hz budget (v1 bought extra margin at +90 commits and a
+	 * higher mean clock; v2 spends that margin, bounded). */
+	CHECK(fb_new/frames<=8.33,"frame busy new %.2f ms",fb_new/frames);
+	CHECK(fb_new<=fb_old*1.25,"frame busy new %.1f old %.1f",fb_new,fb_old);
+
+	/* Sustained blur-like load (util 55% at 858, 40 fps, ~13.8 ms
+	 * busy/frame): v2 must still leave the floor and cut frame
+	 * time, settling instead of flapping. */
+	{
+		struct plj110sched_gpu_state bs; uint32_t bf=858000;
+		unsigned bch=0;
+		memset(&bs,0,sizeof(bs));
+		for (int t=0;t<60;t++) {
+			unsigned bu=55*858000u/bf; if (bu>100)bu=100;
+			struct plj110sched_gpu_input in=
+			    gpu_in(PLJ110SCENE_INTERACT,bu,2,bf,55,20000+t*50);
+			uint32_t nf=pick_opp78(plj110sched_gpu_decide(&bs,&in,NULL));
+			bch+=nf!=bf; bf=nf;
+		}
+		printf("gpu sim blur: settle=%u kHz commits=%u frame_busy=%.2f ms\n",
+		    bf,bch,55*858000.0/bf*0.5/2);
+		CHECK(bf>=1014000,"blur leaves floor (%u)",bf);
+		CHECK(bch<=6,"blur settles (%u commits)",bch);
+		CHECK(55*858000.0/bf*0.5/2<12.0,"blur frame busy %.2f",
+		    55*858000.0/bf*0.5/2);
+	}
+}
+
 static void test_touch_poll(void)
 {
 	unsigned quiet = 0;
@@ -408,6 +603,8 @@ int main(void)
 	test_domain_peak_decay();
 	test_gpu_target();
 	test_gpu_band();
+	test_gpu_v2();
+	test_gpu_v2_sim();
 	test_touch_poll();
 	printf("sched policy harness: %d checks, %d failures\n", checks, failures);
 	printf("RESULT %s\n", failures ? "FAIL" : "PASS");

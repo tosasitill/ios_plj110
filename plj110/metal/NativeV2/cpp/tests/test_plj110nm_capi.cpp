@@ -136,6 +136,19 @@ bool test_compile_paths() {
     }
     ok = expect(saw_fragment, "capi: fragment_main listed as a fragment entry") && ok;
     plj110nm_free(infos);
+    // >255-byte MTLB names (CoreImage fused HDR kernels, upstream 80ef94b) list whole.
+    {
+        const std::string long_name = "ci_" + std::string(360, (char)97) + "_hdr";
+        const std::vector<uint8_t> lm = build_synthetic_mtlb({
+            {long_name.c_str(), 1, kBcCallerVisRef, sizeof(kBcCallerVisRef), true},
+        });
+        PLJ110NmcFunctionInfo *li = nullptr;
+        uint32_t ln = 0;
+        ok = expect(plj110nm_metallib_list_functions(lm.data(), lm.size(), &li, &ln) == PLJ110NMC_OK && ln == 1 &&
+                    li && std::strcmp(li[0].name, long_name.c_str()) == 0,
+                    "capi: >255-byte function name listed whole") && ok;
+        plj110nm_free(li);
+    }
     PLJ110NmFuncConstInfo *fcs = nullptr;
     uint32_t nfc = 99;
     ok = expect(plj110nm_metallib_list_function_constants(m.data(), m.size(), "fragment_main", &fcs, &nfc) == PLJ110NMC_OK &&

@@ -39,7 +39,7 @@ static struct {
     struct plj110_vcp_handoff layout;
     int have_layout;
     struct plj110_vcp_shm_region shared, logger;
-    int bound;
+    int retiring, bound, hfrp_reserved, hfrp_published;
     /* Resources the integrator installed against our epoch. The ledger is
      * deliberately explicit: resources_retired only returns 0 when the
      * integrator has reported every installed extent retired through
@@ -200,8 +200,18 @@ void plj110_vcp_boot_init(void)
     if (!plj110_early_is()) return;
     /* Defer early-boot VCP MM power acquire by default: booting MMUP/VCP0 at
      * ~0.3 s (inside UFS init) hits HWCCF IRQ vote timeout (err 19) and
-     * asserts MMUP, wedging MM_2 bit 3 for Camera. Opt in with plj110_vcp_boot_early=1. */
-    if (plj110_arg("plj110_vcp_boot_early", 0) != 1) return;
+     * asserts MMUP, wedging MM_2 bit 3 for Camera. The integrator thread
+     * calls plj110_vcp_boot_init_late() after root publication instead.
+     * Opt in to the old early path with plj110_vcp_boot_early=1. */
+    if (plj110_arg("plj110_vcp_boot_early", 0) != 1) {
+        printf("PLJ110 VCP BOOT: deferred to late integrator (early acquire wedges MM_2)\n");
+        return;
+    }
+    plj110_vcp_boot_init_late();
+}
+void plj110_vcp_boot_init_late(void)
+{
+    if (!plj110_early_is()) return;
     lck_mtx_lock(&vcp_boot_lock);
     if (boot.state != PLJ110_VCP_BOOT_UNINIT) { lck_mtx_unlock(&vcp_boot_lock); return; }
     uint32_t smc_a0 = 0;
@@ -222,6 +232,24 @@ void plj110_vcp_boot_init(void)
         boot.gpr[1][0], boot.gpr[1][1], boot.gpr[1][2],
         boot.mbox_ready, boot.have_layout);
     lck_mtx_unlock(&vcp_boot_lock);
+}
+int plj110_vcp_boot_halt(void)
+{
+    lck_mtx_lock(&vcp_boot_lock);
+    if (boot.state != PLJ110_VCP_BOOT_CLASSIFIED &&
+        boot.state != PLJ110_VCP_BOOT_RESERVED) {
+        lck_mtx_unlock(&vcp_boot_lock);
+        return ENXIO;
+    }
+    int e = assert_reset();
+    if (!e) {
+        classify();
+        if (boot.residency != PLJ110_VCP_RESIDENCY_HALTED) e = EBUSY;
+    }
+    printf("PLJ110 VCP BOOT: halt errno=%d residency=%u halt=%x/%x\n",
+        e, boot.residency, boot.halt_sample[0], boot.halt_sample[1]);
+    lck_mtx_unlock(&vcp_boot_lock);
+    return e;
 }
 int plj110_vcp_boot_create(void)
 {
@@ -258,6 +286,46 @@ int plj110_vcp_boot_create(void)
     lck_mtx_unlock(&vcp_boot_lock);
     return e;
 }
+/* No takeover of a running MMUP. Serialize reservation against boot_start.
+ * The SMMU authority must separately guard every mapping transaction. */
+int plj110_vcp_hfrp_begin(uint64_t epoch, uint64_t power_token)
+{
+    lck_mtx_lock(&vcp_boot_lock);
+    int e = !epoch || !power_token || epoch != boot.epoch ||
+        power_token != boot.power_token ? ESTALE :
+        boot.state != PLJ110_VCP_BOOT_RESERVED || !boot.bus ||
+        boot.bound || boot.hfrp_reserved ? EBUSY :
+        plj110_mm_power_validate(power_token, PLJ110_MM_POWER_VCP);
+    if (!e) {
+        classify();
+        if (boot.residency != PLJ110_VCP_RESIDENCY_HALTED) e = EBUSY;
+    }
+    if (!e) {
+        boot.hfrp_reserved = 1;
+        boot.resources_installed = 1;
+        boot.resources_retired = 0;
+    }
+    lck_mtx_unlock(&vcp_boot_lock);
+    return e;
+}
+int plj110_vcp_hfrp_commit(uint64_t epoch, const struct plj110_vcp_shm_region *shared,
+    const struct plj110_vcp_shm_region *logger)
+{
+    if (!shared || !logger || !shared->bytes || !logger->bytes) return EINVAL;
+    lck_mtx_lock(&vcp_boot_lock);
+    int e = epoch != boot.epoch ? ESTALE :
+        boot.state != PLJ110_VCP_BOOT_RESERVED || !boot.hfrp_reserved ||
+        boot.hfrp_published || boot.resources_retired ? EBUSY :
+        plj110_mm_power_validate(boot.power_token, PLJ110_MM_POWER_VCP);
+    if (!e) {
+        boot.shared = *shared;
+        boot.logger = *logger;
+        boot.hfrp_published = 1;
+    }
+    lck_mtx_unlock(&vcp_boot_lock);
+    return e;
+}
+
 int plj110_vcp_boot_start(const struct plj110_vcp_shm_region *shared,
                       const struct plj110_vcp_shm_region *logger,
                       uint32_t timeout_ms)
@@ -268,27 +336,33 @@ int plj110_vcp_boot_start(const struct plj110_vcp_shm_region *shared,
         lck_mtx_unlock(&vcp_boot_lock);
         return ENXIO;
     }
-    boot.shared = *shared; boot.logger = *logger;
-    boot.resources_installed = 1; boot.resources_retired = 0;
+    if (boot.retiring || !boot.hfrp_published || boot.resources_retired || boot.bound ||
+        shared->iova != boot.shared.iova || shared->bytes != boot.shared.bytes ||
+        logger->iova != boot.logger.iova || logger->bytes != boot.logger.bytes) {
+        lck_mtx_unlock(&vcp_boot_lock);
+        return ESTALE;
+    }
     /* Cold sequence: assert reset first (Android init), so release below
      * is a genuine cold start whether LK left the cores running or
      * halted. Firmware was loaded by LK/secure side or not at all; the
      * READY handshake in bus_start is the presence proof. */
     int e = assert_reset();
-    if (!e) e = plj110_vcp_bus_bind(boot.bus, boot.epoch, shared, logger);
+    if (!e) e = plj110_vcp_bus_bind(boot.bus, boot.epoch, &boot.shared, &boot.logger);
     if (!e) boot.bound = 1;
     if (!e) e = plj110_vcp_bus_start(boot.bus, timeout_ms ? timeout_ms : 3000);
     if (e) {
-        boot.state = PLJ110_VCP_BOOT_UNAVAILABLE; boot.last_errno = (uint32_t)e;
-        struct plj110_vcp_bus_status st;
-        if (plj110_vcp_bus_get_status(boot.bus, &st) == 0)
-            printf("PLJ110 VCP BOOT: start failed errno=%d phase=%u released=%x "
-                   "ready=%x smc_a0=%llx/%llx; latched unavailable, no retry\n",
-                e, st.phase, st.released_bitmap, st.ready_bitmap,
-                (unsigned long long)st.reset_smc_a0[0],
-                (unsigned long long)st.reset_smc_a0[1]);
-        else
-            printf("PLJ110 VCP BOOT: start failed errno=%d; latched unavailable\n", e);
+        /* Stop while the power guard is still valid. Never infer a DMA
+         * fence from reset or from an absent READY. No session exists yet. */
+        struct plj110_vcp_bus_status st = {0};
+        int status = plj110_vcp_bus_get_status(boot.bus, &st);
+        int stop = (status || st.released_bitmap) ? plj110_vcp_bus_stop(boot.bus) : 0;
+        boot.state = PLJ110_VCP_BOOT_UNAVAILABLE;
+        boot.last_errno = (uint32_t)e;
+        printf("PLJ110 VCP BOOT: start errno=%d status=%d phase=%u released=%x "
+               "ready=%x smc_a0=%llx/%llx stop=%d bound=%d ready_codec=0\n",
+               e, status, st.phase, st.released_bitmap, st.ready_bitmap,
+               (unsigned long long)st.reset_smc_a0[0],
+               (unsigned long long)st.reset_smc_a0[1], stop, boot.bound);
     } else {
         boot.state = PLJ110_VCP_BOOT_RUNNING;
         printf("PLJ110 VCP BOOT: both cores READY, transport RUNNING epoch=%llu "
@@ -300,9 +374,30 @@ int plj110_vcp_boot_start(const struct plj110_vcp_shm_region *shared,
 }
 /* Integrator reports every epoch-dependent extent retired (after bus
  * stop/drain). Only then may resources_retired return 0. */
+/* Serialize rollback against bind/start. Bound resources stay pinned
+ * until there is a physical codec drain authority in addition to VCP halt. */
+int plj110_vcp_boot_begin_retire(uint64_t epoch)
+{
+    lck_mtx_lock(&vcp_boot_lock);
+    int e = !epoch || epoch != boot.epoch ? ESTALE :
+        !boot.hfrp_reserved || boot.bound || boot.retiring || boot.resources_retired ||
+        boot.state == PLJ110_VCP_BOOT_RUNNING ? EBUSY :
+        plj110_mm_power_validate(boot.power_token, PLJ110_MM_POWER_VCP);
+    if (!e) {
+        classify();
+        if (boot.residency != PLJ110_VCP_RESIDENCY_HALTED) e = EBUSY;
+        else boot.retiring = 1;
+    }
+    lck_mtx_unlock(&vcp_boot_lock);
+    return e;
+}
 int plj110_vcp_boot_resources_retired(void)
 {
     lck_mtx_lock(&vcp_boot_lock);
+    if (!boot.retiring || boot.bound || boot.resources_retired) {
+        lck_mtx_unlock(&vcp_boot_lock);
+        return EBUSY;
+    }
     boot.resources_retired = 1;
     lck_mtx_unlock(&vcp_boot_lock);
     return 0;

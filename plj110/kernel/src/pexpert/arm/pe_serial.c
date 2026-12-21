@@ -728,6 +728,7 @@ static uint32_t fbcon_cols, fbcon_rows, fbcon_col, fbcon_row;
 uint32_t fbcon_shadow[FBCON_MAX_PIXELS] __attribute__((aligned(64)));
 static uint8_t fbcon_char_grid[FBCON_GRID_MAX_ROWS][FBCON_GRID_MAX_COLS];
 
+#include "../../iokit/Kernel/arm/PLJ110DisplayGeometry.h"
 #include "plj110_lk_console.h"
 
 /*
@@ -776,6 +777,12 @@ static const struct {
 	 * explicit plj110s mask still override. */
 	{ "plj110_als", 3 },
 	{ "plj110_prox", 3 },
+	/* Compass line (2026-12-21): accel/gyro/mag share the SCP worker;
+	 * r2194 booted without plj110_motion so no motion HID ever started
+	 * and heading had no sensor source. plj110_motion=0 still opts out;
+	 * the iOS 16 orientation bridge stays explicit-token only (see
+	 * plj110_motion_install.inc), default-on here is sensors only. */
+	{ "plj110_motion", 3 },
 	/* PLJ110_BOARD_DEFAULTS_END */
 };
 
@@ -846,8 +853,24 @@ int plj110_lk_gui_present(void) { return plj110_lk_gui_step(); }
  * it). Set on the framebuffer workloop before plj110_lk_gui_present(). */
 uint64_t plj110_lk_gui_target(unsigned slot) {
  if (slot == 2 && !plj110_lk_double_ok()) return 0;
+ plj110_lk_next_surface_pa = 0; plj110_lk_next_hw_pa = 0;
  plj110_lk_next_pa = slot == 2 ? PLJ110_LK_SLOT2 : PLJ110_LK_FB;
  return plj110_lk_next_pa;
+}
+/* Zero-copy present: program the next GUI start to fetch a validated
+ * client surface (1254x2760 BGRA, pitch 5120, contiguous in EXDMA reach,
+ * held by the framebuffer) instead of an LK slot. The EXDMA layer keeps
+ * its 1256x2760/pitch-5120 configuration; columns 1254-1255 read the
+ * surface row padding, which the framebuffer blackens once. Returns pa
+ * on success, 0 when the single-engine rule or the address check fails
+ * (caller falls back to the copy present). */
+uint64_t plj110_lk_gui_target_surface(uint64_t pa) {
+ if (!plj110_exdma_phys_range(pa, PLJ110_LK_BYTES)) return 0;
+ if (!plj110_lk_double_ok()) return 0;
+ plj110_lk_next_surface_pa = pa; plj110_lk_next_hw_pa = 0;
+ plj110_lk_next_surface_centered = 1;
+ plj110_lk_next_pa = pa;
+ return pa;
 }
 /* NativeMetal V2 Phase 5: physical address of LK reservation slot 2 or 3 for a native scan-out
  * buffer (0 when the single-engine double-buffer rule does not hold) and the GUI target by
@@ -859,11 +882,15 @@ uint64_t plj110_lk_scanout_slot_pa(unsigned slot) {
 uint64_t plj110_lk_gui_target_pa(uint64_t pa) {
  if (pa != PLJ110_LK_FB && pa != PLJ110_LK_SLOT2 && pa != PLJ110_LK_SLOT3) return 0;
  if (pa != PLJ110_LK_FB && !plj110_lk_double_ok()) return 0;
+ plj110_lk_next_surface_pa = 0;
  plj110_lk_next_pa = pa;
  return pa;
 }
 /* Slot the panel engine fetches now (after the last start). */
-unsigned plj110_lk_gui_shown(void) { return plj110_lk_scan_pa == PLJ110_LK_SLOT2 ? 2u : 0u; }
+unsigned plj110_lk_gui_shown(void) {
+ if (plj110_lk_scan_pa == PLJ110_LK_SLOT2) return 2u;
+ return plj110_lk_scan_pa == PLJ110_LK_FB ? 0u : 3u;   /* 3: zero-copy client surface */
+}
 int plj110_lk_gui_cancel(void) { return plj110_lk_gui_disarm(); }
 /* True once per observed TE_RDY; used only by the runtime display switch. */
 int plj110_lk_gui_te_consume(void) { return plj110_lk_gui_te_poll(); }
@@ -911,7 +938,7 @@ static uint64_t plj110_lk_overlay_address[4];
 static uint64_t plj110_lk_overlay_bytes[4];
 static uint32_t plj110_lk_overlay_pitch[4];
 static uint32_t plj110_lk_overlay_height[4];
-static unsigned plj110_lk_overlay_engine[4];
+static unsigned plj110_lk_hw_engine[4];
 static unsigned plj110_lk_overlays;
 static int plj110_lk_overlay_mode;
 static void plj110_lk_scan_overlays(void) {
@@ -940,7 +967,7 @@ static void plj110_lk_scan_overlays(void) {
   plj110_lk_overlay_bytes[plj110_lk_overlays]=bytes;
   plj110_lk_overlay_pitch[plj110_lk_overlays]=pitch;
   plj110_lk_overlay_height[plj110_lk_overlays]=h;
-  plj110_lk_overlay_engine[plj110_lk_overlays]=i;
+  plj110_lk_hw_engine[plj110_lk_overlays]=i;
   plj110_lk_overlays++;
   printf("PLJ110 LK overlay: i=%u addr=%llx %ux%u pitch=%u %llu B queued (%s)\n",
    i,address,w,h,pitch,(unsigned long long)bytes,plj110_lk_overlay_mode==1?"clear":"observe only");
@@ -951,7 +978,7 @@ int plj110_lk_overlay(unsigned index, uint64_t *address, uint64_t *bytes, unsign
  uint32_t *pitch, uint32_t *height) {
  if(index>=plj110_lk_overlays)return 0;
  *address=plj110_lk_overlay_address[index];*bytes=plj110_lk_overlay_bytes[index];
- *engine=plj110_lk_overlay_engine[index];
+ *engine=plj110_lk_hw_engine[index];
  *pitch=plj110_lk_overlay_pitch[index];*height=plj110_lk_overlay_height[index];
  return 1;
 }
@@ -1689,4 +1716,14 @@ serial_go_to_sleep(void)
 		apple_uart_drain_fifo();
 	}
 #endif /* APPLE_UART */
+}
+
+/* HWCOMPOSE: layer0+layer1 validated fullscreen BGRA contiguous surfaces. */
+uint64_t plj110_lk_gui_target_surfaces(uint64_t pa0, uint64_t pa1) {
+ if (pa0 == pa1 || !plj110_exdma_phys_range(pa0, PLJ110_LK_BYTES) ||
+     !plj110_exdma_phys_range(pa1, PLJ110_LK_BYTES)) return 0;
+ if (!plj110_lk_double_ok() || !plj110_lk_hwcompose_engine || !plj110_lk_hw_banner_pa) return 0;
+ plj110_lk_next_surface_pa = pa0; plj110_lk_next_hw_pa = pa1;
+ plj110_lk_next_surface_centered = 1; plj110_lk_next_pa = pa0;
+ return pa0;
 }

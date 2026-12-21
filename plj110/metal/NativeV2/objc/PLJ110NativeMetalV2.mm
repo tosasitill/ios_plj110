@@ -64,6 +64,12 @@ static void plj110nmv2_capability_probe(std::atomic<uint64_t> &counter, const ch
 }
 
 static std::atomic<uint64_t> g_refused_encoders{0}, g_commits{0}, g_completed{0}, g_failed{0};
+static std::atomic<uint64_t> g_commit_caller_ns{0}, g_commit_caller_max_ns{0}, g_commit_offload_count{0};
+static void plj110nmv2_commit_probe_add(uint64_t ns) {
+    g_commit_caller_ns.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t cur = g_commit_caller_max_ns.load(std::memory_order_relaxed);
+    while (ns > cur && !g_commit_caller_max_ns.compare_exchange_weak(cur, ns, std::memory_order_relaxed)) {}
+}
 
 // ---------------------------------------------------------------------------------------------
 // Boot gate: "plj110_metal_native=1" selects this line; anything else keeps the legacy line.
@@ -497,6 +503,7 @@ static NSError *plj110nmv2_cb_error(MTLCommandBufferError code, NSString *what) 
 }
 
 - (void)commit {
+    const uint64_t commit_t0 = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
     MTLCommandBufferStatus s = _status.load();
     if (s != MTLCommandBufferStatusNotEnqueued && s != MTLCommandBufferStatusEnqueued) {
         plj110nmv2_log("commit on a committed command buffer refused");
@@ -507,77 +514,85 @@ static NSError *plj110nmv2_cb_error(MTLCommandBufferError code, NSString *what) 
     PLJ110NmBatch *batch = _batch;
     _batch = NULL;
     ++g_commits;
-    plj110nmv2_cb_will_commit(self); // OE: open-encoder check, IOSurface seed sync
+    plj110nmv2_cb_will_commit(self); // OE: open-encoder check (must see caller thread), IOSurface seed sync
     if (_refusal) {
         plj110nm_batch_destroy(batch);
         ++g_failed;
         NSError *err = plj110nmv2_cb_error(MTLCommandBufferErrorNotPermitted, _refusal);
         // Batch destroyed without submission.
         dispatch_async(st->_completion, ^{ [self plj110nmv2_finishWithError:err terminal:YES]; });
+        plj110nmv2_commit_probe_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - commit_t0);
         return;
     }
-    int32_t r = plj110nmv2_cb_commit(self, batch, &_fence); // OE: recorded work -> plj110nm_batch_commit_recorded
-    if (r != PLJ110NM_OK) {
-        ++g_failed;
-        NSError *err = plj110nmv2_cb_error(r == PLJ110NM_ERR_LOST ? PLJ110NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal, plj110nmv2_last_error(st));
-        plj110nmv2_log("commit failed r=%d %s", r, err.localizedDescription.UTF8String);
-        // A commit error can follow submission (e.g. failure releasing another held batch).
-        dispatch_async(st->_completion, ^{ [self plj110nmv2_finishWithError:err terminal:NO]; });
-        return;
-    }
-    plj110nmv2_present_committed(self, _fence); // KP: queue this buffer's presents (PLJ110NMV2Present.mm)
-    // Scheduled: the batch is in the planner/kernel FIFO (or held behind an event wait, which
-    // Metal also reports as scheduled once committed).
-    NSArray<MTLCommandBufferHandler> *scheduled;
-    {
-        std::lock_guard<std::mutex> g(_lock);
-        _status = MTLCommandBufferStatusScheduled;
-        scheduled = _scheduled;
-        _scheduled = nil;
-    }
-    dispatch_semaphore_signal(_scheduledSem);
-    PLJ110NmFenceToken fence = _fence;
-    if (scheduled) dispatch_async(st->_completion, ^{
-        for (MTLCommandBufferHandler h in scheduled) h(self);
-    });
-    // Completion: wait off the caller's thread on the queue's serial waiter, so completion handlers run in
-    // commit order (Metal's guarantee for one queue; upstream NativeMetal 6a24ac4 fixed the same FIFO break).
-    // One concurrent global-queue wait per buffer let a later buffer's waiter return first and parked one
-    // GCD thread per buffer in flight.
-    dispatch_queue_t waitq = (_queue && _queue->_waiter) ? _queue->_waiter
-                                                         : dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
-    dispatch_async(waitq, ^{
-        int32_t w = plj110nm_fence_wait(st->_dev, fence, 0);
-        NSError *err = nil;
-        if (w != PLJ110NM_OK) {
+    dispatch_block_t submitWork = ^{
+        int32_t r = plj110nmv2_cb_commit(self, batch, &_fence); // OE: recorded work -> plj110nm_batch_commit_recorded
+        if (r != PLJ110NM_OK) {
             ++g_failed;
-            MTLCommandBufferError code = w == PLJ110NM_ERR_TIMEOUT ? MTLCommandBufferErrorTimeout
-                : w == PLJ110NM_ERR_FAULT ? MTLCommandBufferErrorPageFault
-                : w == PLJ110NM_ERR_LOST ? PLJ110NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal;
-            err = plj110nmv2_cb_error(code, plj110nmv2_last_error(st));
-            plj110nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
-            char line[256];
-            // 526: an unpaced burst of thousands of console lines lost most of the dump. Pace it (failure path only).
-            for (unsigned n = 1; plj110nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
-                plj110nmv2_log("FT %s", line);
-                if (n % 32 == 0) usleep(4000);
-            }
-        } else {
-            ++g_completed;
-            // 530 diagnostics: post-completion tiler/heap readbacks ("DG" lines, first 16 render submissions).
-            char line[256];
-            for (unsigned n = 1; n <= 4096 && plj110nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
-                plj110nmv2_log("FT %s", line);
-                if (n % 32 == 0) usleep(4000);
-            }
+            NSError *err = plj110nmv2_cb_error(r == PLJ110NM_ERR_LOST ? PLJ110NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal, plj110nmv2_last_error(st));
+            plj110nmv2_log("commit failed r=%d %s", r, err.localizedDescription.UTF8String);
+            // A commit error can follow submission (e.g. failure releasing another held batch).
+            dispatch_async(st->_completion, ^{ [self plj110nmv2_finishWithError:err terminal:NO]; });
+            return;
         }
-        uint32_t status = w == PLJ110NM_ERR_FAULT ? plj110nm_fence_status(st->_dev, fence) : PLJ110NM_FENCE_STATUS_PENDING;
-        bool terminal = plj110nmv2_terminal_wait(w, status);
-        dispatch_async(st->_completion, ^{
-            [self plj110nmv2_finishWithError:err terminal:terminal];
-            plj110nmv2_poll_listeners(st);
+        plj110nmv2_present_committed(self, _fence); // KP: queue this buffer's presents (PLJ110NMV2Present.mm)
+        // Scheduled: the batch is in the planner/kernel FIFO (or held behind an event wait, which
+        // Metal also reports as scheduled once committed).
+        NSArray<MTLCommandBufferHandler> *scheduled;
+        {
+            std::lock_guard<std::mutex> g(_lock);
+            _status = MTLCommandBufferStatusScheduled;
+            scheduled = _scheduled;
+            _scheduled = nil;
+        }
+        dispatch_semaphore_signal(_scheduledSem);
+        PLJ110NmFenceToken fence = _fence;
+        if (scheduled) dispatch_async(st->_completion, ^{
+            for (MTLCommandBufferHandler h in scheduled) h(self);
         });
-    });
+        // Completion: wait off the caller's thread on the queue's serial waiter, so completion handlers run in
+        // commit order (Metal's guarantee for one queue; upstream NativeMetal 6a24ac4 fixed the same FIFO break).
+        dispatch_queue_t waitq = (_queue && _queue->_waiter) ? _queue->_waiter
+                                                             : dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0);
+        dispatch_async(waitq, ^{
+            int32_t w = plj110nm_fence_wait(st->_dev, fence, 0);
+            NSError *err = nil;
+            if (w != PLJ110NM_OK) {
+                ++g_failed;
+                MTLCommandBufferError code = w == PLJ110NM_ERR_TIMEOUT ? MTLCommandBufferErrorTimeout
+                    : w == PLJ110NM_ERR_FAULT ? MTLCommandBufferErrorPageFault
+                    : w == PLJ110NM_ERR_LOST ? PLJ110NMV2_CB_ERR_DEVICE_REMOVED : MTLCommandBufferErrorInternal;
+                err = plj110nmv2_cb_error(code, plj110nmv2_last_error(st));
+                plj110nmv2_log("completion failed r=%d %s", w, err.localizedDescription.UTF8String);
+                char line[256];
+                // 526: an unpaced burst of thousands of console lines lost most of the dump. Pace it (failure path only).
+                for (unsigned n = 1; plj110nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
+                    plj110nmv2_log("FT %s", line);
+                    if (n % 32 == 0) usleep(4000);
+                }
+            } else {
+                ++g_completed;
+                // 530 diagnostics: post-completion tiler/heap readbacks ("DG" lines, first 16 render submissions).
+                char line[256];
+                for (unsigned n = 1; n <= 4096 && plj110nm_device_take_dump_line(st->_dev, line, sizeof(line)); ++n) {
+                    plj110nmv2_log("FT %s", line);
+                    if (n % 32 == 0) usleep(4000);
+                }
+            }
+            uint32_t status = w == PLJ110NM_ERR_FAULT ? plj110nm_fence_status(st->_dev, fence) : PLJ110NM_FENCE_STATUS_PENDING;
+            bool terminal = plj110nmv2_terminal_wait(w, status);
+            dispatch_async(st->_completion, ^{
+                [self plj110nmv2_finishWithError:err terminal:terminal];
+                plj110nmv2_poll_listeners(st);
+            });
+        });
+    };
+    if (_queue && _queue->_submitter) {
+        g_commit_offload_count.fetch_add(1, std::memory_order_relaxed);
+        dispatch_async(_queue->_submitter, submitWork);
+    } else {
+        submitWork();
+    }
+    plj110nmv2_commit_probe_add(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - commit_t0);
 }
 
 - (void)waitUntilScheduled {
@@ -668,6 +683,7 @@ static char kPLJ110NMV2ProtKey;
 - (NSUInteger)getListIndex { return _listIndex; }
 - (void)setListIndex:(NSUInteger)i { _listIndex = i; }
 - (BOOL)isOpenGLQueue { return NO; }
+- (BOOL)supportsBackgroundAppRole { return YES; } // see device answer above
 - (NSUInteger)maxCommandBufferCount { return _maxCommandBufferCount; }
 - (void)disableCrossQueueHazardTracking {}
 - (NSDictionary *)availableCounters { return @{}; }
@@ -691,6 +707,12 @@ static char kPLJ110NMV2ProtKey;
 - (uint64_t)registryID { PLJ110NMV2State *st = plj110nmv2_state(self); return st ? st->_registryID : 0; }
 - (BOOL)isLowPower { return NO; }
 - (BOOL)isHeadless { return NO; }
+// PosterKit asks this on every MercuryPosterExtension snapshot worker (24x in r2194, all
+// unimplemented -> forwarding failure read as NO). The render service already lets poster
+// extensions open while gpu-denied/background (PLJ110RenderService), so the honest answer
+// for this backend is YES; answering NO invites PosterKit to serialize/defer background
+// snapshot rendering. Queue SPI below answers the same.
+- (BOOL)supportsBackgroundAppRole { return YES; }
 - (BOOL)isRemovable { return NO; }
 - (BOOL)hasUnifiedMemory { return YES; }
 - (NSUInteger)location { return 0; } // MTLDeviceLocationBuiltIn (type is macOS-only in the iOS SDK)
@@ -704,26 +726,26 @@ static char kPLJ110NMV2ProtKey;
 - (BOOL)isDepth24Stencil8PixelFormatSupported { return NO; }
 - (MTLReadWriteTextureTier)readWriteTextureSupport { return MTLReadWriteTextureTierNone; }
 - (MTLArgumentBuffersTier)argumentBuffersSupport { return MTLArgumentBuffersTier2; } // OX: GPU-address layout + descriptor-heap resource IDs (PLJ110NMV2ArgumentEncoder.mm)
-// Honest NO for the whole unsupported list (ray tracing, function pointers, raster order groups,
-// barycentrics, tessellation, sparse, counters, dynamic libraries in render).
+// Honest NO for the unsupported list (ray tracing, raster order groups, barycentrics,
+// tessellation, sparse, mesh, rasterization rate). Function pointers are
+// real: visible function tables and direct function pointers dispatch on the function id
+// loaded from table/buffer memory against the MTLLinkedFunctions universe, in compute
+// and in vertex/fragment stages (tile stages still refuse).
 - (BOOL)supportsRaytracing { return NO; }
 - (BOOL)supportsRaytracingFromRender { return NO; }
 - (BOOL)supportsPrimitiveMotionBlur { return NO; }
-- (BOOL)supportsFunctionPointers { return NO; }
-- (BOOL)supportsFunctionPointersFromRender { return NO; }
+- (BOOL)supportsFunctionPointers { return YES; }
+- (BOOL)supportsFunctionPointersFromRender { return YES; }
 - (BOOL)areRasterOrderGroupsSupported { return NO; }
 - (BOOL)supportsShaderBarycentricCoordinates { return NO; }
 - (BOOL)areBarycentricCoordsSupported { return NO; }
-- (BOOL)supportsDynamicLibraries { return NO; }
-- (BOOL)supportsRenderDynamicLibraries { return NO; }
+- (BOOL)supportsDynamicLibraries { return YES; }
+- (BOOL)supportsRenderDynamicLibraries { return YES; }
 - (BOOL)supportsVertexAmplificationCount:(NSUInteger)count { return count == 1; }
 - (NSUInteger)sparseTileSizeInBytes { return 0; }
-- (NSArray<id<MTLCounterSet>> *)counterSets { return @[]; }
-- (BOOL)supportsCounterSampling:(MTLCounterSamplingPoint)p { return NO; }
-- (id<MTLCounterSampleBuffer>)newCounterSampleBufferWithDescriptor:(MTLCounterSampleBufferDescriptor *)d error:(NSError **)error {
-    if (error) *error = [NSError errorWithDomain:MTLCounterErrorDomain code:MTLCounterSampleBufferErrorInvalid userInfo:@{NSLocalizedDescriptionKey: @"counter sampling is not supported"}];
-    return nil;
-}
+// counterSets / supportsCounterSampling: / newCounterSampleBufferWithDescriptor:error: /
+// sampleTimestamps:gpuTimestamp: are real in PLJ110NMV2Counters.mm (timestamp counter set,
+// sampled by CSF STORE_STATE TIMESTAMP).
 // _MTLDevice's own feature-set chain ends in -featureProfile, which only a concrete (AGX) device
 // class has; QuartzCore asks supportsFeatureSet: when backboardd starts (498 crash). Answer from
 // supportsFamily: as the legacy frontend does; featureProfile itself is a neutral 0.
@@ -754,6 +776,9 @@ static BOOL plj110nmv2_feature_set(id self, NSUInteger set) {
 }
 - (BOOL)depth24Stencil8PixelFormatSupported { return NO; }
 - (BOOL)supportsArgumentBuffers { return YES; }
+// Tier 2 is real: argument-buffer textures/samplers are descriptor-heap slots the shader loads
+// from memory and indexes into the device heaps bound as SRT tables 3/4 (docs/binding-model.md).
+- (BOOL)supportsArgumentBuffersTier2 { return YES; }
 - (BOOL)supportsResourceHeaps { return YES; }
 - (NSUInteger)commandQueueLimit { return 64; }
 - (NSUInteger)gpuCoreCount { PLJ110NMV2State *st = plj110nmv2_state(self); return st ? st->_info.shader_cores : 0; }
@@ -800,6 +825,8 @@ static BOOL plj110nmv2_feature_set(id self, NSUInteger set) {
     queue->_queue = q;
     queue->_maxCommandBufferCount = count ?: 64;
     queue->_inflight = dispatch_semaphore_create((long)queue->_maxCommandBufferCount);
+    queue->_submitter = dispatch_queue_create("plj110.nmv2.queue-submit",
+        dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     queue->_waiter = dispatch_queue_create("plj110.nmv2.queue-wait",
         dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
     return queue;
@@ -855,13 +882,27 @@ static BOOL plj110nmv2_feature_set(id self, NSUInteger set) {
 - (BOOL)supportsImageBlocks { return NO; }
 - (BOOL)supportsRasterOrderGroups { return NO; }
 - (BOOL)supportsProgrammableBlending { return NO; }
-- (BOOL)supportsSIMDGroup { return NO; }
-- (BOOL)supportsSIMDShufflesAndBroadcast { return NO; }
-- (BOOL)supportsSIMDReduction { return NO; }
-- (BOOL)supportsQuadGroup { return NO; }
-- (BOOL)supportsQuadShufflesAndBroadcast { return NO; }
-- (BOOL)supportsQuadReduction { return NO; }
+// SIMD/quad are real AIR lowerings (air_to_nir.cpp subgroup ops: simd/quad
+// sum/product/min/max/and/or/xor, prefix scans, shuffle{,_down,_up,_xor,
+// _rotate_*}, shuffle_and_fill_down, broadcast{,_first}, ballot/all/any,
+// quad shuffle/broadcast/swap; simdgroup_matrix 8x8 via MMUL, see
+// docs/simdgroup-matrix.md). Mali subgroup is 16 lanes, so
+// threads_per_simdgroup reports 16, not Apple's 32. Family stays Apple2:
+// these single-item answers do not imply the rest of any Apple generation.
+- (BOOL)supportsSIMDGroup { return YES; }
+- (BOOL)supportsSIMDShufflesAndBroadcast { return YES; }
+- (BOOL)supportsSIMDReduction { return YES; }
+- (BOOL)supportsQuadGroup { return YES; }
+- (BOOL)supportsQuadShufflesAndBroadcast { return YES; }
+- (BOOL)supportsQuadReduction { return YES; }
 - (BOOL)supportsMeshShaders { return NO; }
+// Mesh/ray/tessellation/rasterization-rate gates are not all met (planner
+// pieces exist in rust mesh.rs/ray.rs/tessellation.rs/rate.rs, but compiler
+// lowering + encoder + device proof are incomplete): keep honest NO.
+- (BOOL)supportsTessellation { return NO; }
+- (BOOL)supportsIndirectTessellation { return NO; }
+- (NSUInteger)maxTessellationFactor { return 0; }
+- (BOOL)supportsRasterizationRateMapWithLayerCount:(NSUInteger)layerCount { (void)layerCount; return NO; }
 - (BOOL)supportsYCBCRFormats { return NO; }
 - (BOOL)supportsYCBCRFormats12 { return NO; }
 - (BOOL)supportsYCBCRPackedFormats12 { return NO; }
@@ -1050,10 +1091,17 @@ extern "C" id plj110nmv2_open_device(id shell, uint32_t accelerator_port) {
 
 // One status line for the plugin's periodic report.
 extern "C" size_t plj110nmv2_status(char *out, size_t size) {
-    size_t n = (size_t)snprintf(out, size, "commits=%llu completed=%llu failed=%llu refused_encoders=%llu",
+    const uint64_t commits = g_commits.load() ?: 1;
+    size_t n = (size_t)snprintf(out, size, "commits=%llu completed=%llu failed=%llu refused_encoders=%llu offload=%llu commit_us_avg=%llu commit_us_max=%llu",
                                 (unsigned long long)g_commits.load(), (unsigned long long)g_completed.load(),
-                                (unsigned long long)g_failed.load(), (unsigned long long)g_refused_encoders.load());
-    return n < size ? n + plj110nmv2_present_status(out + n, size - n) : n;
+                                (unsigned long long)g_failed.load(), (unsigned long long)g_refused_encoders.load(),
+                                (unsigned long long)g_commit_offload_count.load(),
+                                (unsigned long long)(g_commit_caller_ns.load() / commits / 1000),
+                                (unsigned long long)(g_commit_caller_max_ns.load() / 1000));
+    if (n < size) n += plj110nmv2_present_status(out + n, size - n);
+    if (n < size) n += plj110nmv2_icb_status(out + n, size - n);
+    if (n < size) n += plj110nmv2_cache_scope_status(out + n, size - n);
+    return n;
 }
 
 // Self-test run once after publish (on-device acceptance for Phase 1): an empty command

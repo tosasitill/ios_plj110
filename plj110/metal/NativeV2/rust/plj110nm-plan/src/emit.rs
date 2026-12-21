@@ -143,6 +143,14 @@ pub struct ComputeShader {
 /// compiler's texture and sampler tables are 1 and 2 (backend_target.hpp), so entry 0 is free.
 pub const ATTRIBUTE_TABLE: u32 = 0;
 
+/// SRT table numbers of the device-global descriptor heaps that Tier-2 argument buffers index
+/// into: a texture/sampler loaded from argument-buffer memory carries its MTLResourceID
+/// (descriptor-heap slot, up to the heap capacity) as the table index, so the heaps are bound
+/// as their own tables beside the per-draw direct tables (1/2, 128/33 entries). Mirrors
+/// mali::kArgbufTextureHeapTable / kArgbufSamplerHeapTable in backend_target.hpp.
+pub const ARGBUF_TEXTURE_HEAP_TABLE: u32 = 3;
+pub const ARGBUF_SAMPLER_HEAP_TABLE: u32 = 4;
+
 /// One generic input of the linked fragment shader.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VaryingAttr {
@@ -255,6 +263,18 @@ pub trait Resolver {
     fn render_heap(&mut self, _bytes: u64) -> Result<Option<u64>, PlanError> {
         Ok(None)
     }
+    /// True once a prior submission on this device has completed initializing the persistent
+    /// `render_heap`, allowing subsequent draw passes to omit the chunk-link init branch.
+    fn render_heap_ready(&self) -> bool {
+        false
+    }
+    /// The device-global TEXTURE / SAMPLER descriptor heaps (Tier-2 argument buffers), bound as
+    /// SRT tables ARGBUF_TEXTURE_HEAP_TABLE / ARGBUF_SAMPLER_HEAP_TABLE in every resource table
+    /// set so a shader can index them by the MTLResourceID it loads from argument-buffer memory.
+    /// None: no heaps (mocks, meta-only batches); argument-buffer textures then have no table.
+    fn argbuf_heaps(&mut self) -> Result<Option<(GpuRange, GpuRange)>, PlanError> {
+        Ok(None)
+    }
 }
 
 /// Refuses every query. [`emit`] uses it: a batch that needs a resolver is refused.
@@ -334,7 +354,11 @@ fn plain_color_reload(p: &PLJ110NmRenderPassPayload, v: &TextureViewDesc) -> boo
 
 /// True when a command needs the compute/blit lowering (and therefore an upload window).
 pub fn needs_gpu_work(batch: &BatchView<'_>) -> bool {
-    (0..batch.header.command_count).any(|i| batch.command(i).is_some_and(|c| compute_opcode(c.opcode) || c.opcode == plj110nm_opcode::BEGIN_RENDER_PASS))
+    (0..batch.header.command_count).any(|i| {
+        batch.command(i).is_some_and(|c| {
+            compute_opcode(c.opcode) || c.opcode == plj110nm_opcode::BEGIN_RENDER_PASS || c.opcode == plj110nm_opcode::WRITE_TIMESTAMP
+        })
+    })
 }
 
 /// Opcodes of the compute and blit lowering (they use the compute subqueue).
@@ -343,6 +367,7 @@ fn compute_opcode(op: u16) -> bool {
         op,
         plj110nm_opcode::BIND_COMPUTE_PIPELINE
             | plj110nm_opcode::DISPATCH
+            | plj110nm_opcode::DISPATCH_TILE
             | plj110nm_opcode::DISPATCH_INDIRECT
             | plj110nm_opcode::SET_BINDINGS
             | plj110nm_opcode::SET_THREADGROUP_MEMORY
@@ -399,6 +424,42 @@ pub fn emit_with_scratch<R: Resolver>(
     let mut l = Lower::new(r, up, scratch);
     let res: Result<(), PlanError> = (|| {
         l.prepare(batch)?;
+        // Counter timestamps order against render passes through the same sync counters as
+        // compute work (a start-of-vertex sample must land before the pass, an end-of-fragment
+        // sample after it), but prepare() only counts compute/blit opcodes. A batch mixing
+        // WRITE_TIMESTAMP with render passes is therefore ordered here, allocating the sync
+        // counters prepare() skipped when the batch has no draws and no compute work.
+        {
+            let (mut has_ts, mut has_pass, mut depth, mut ts_after_pass) = (false, false, 0i32, false);
+            for i in 0..batch.header.command_count {
+                let Some(c) = batch.command(i) else { continue };
+                match c.opcode {
+                    plj110nm_opcode::BEGIN_RENDER_PASS => {
+                        has_pass = true;
+                        depth += 1;
+                    }
+                    plj110nm_opcode::END_RENDER_PASS => depth -= 1,
+                    plj110nm_opcode::WRITE_TIMESTAMP => {
+                        has_ts = true;
+                        if depth == 0 && has_pass {
+                            ts_after_pass = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if has_ts && has_pass {
+                l.ordered = true;
+                if ts_after_pass {
+                    // The fragment stream must signal its counter for the compute stream's
+                    // timestamp to wait on (compute_enter), so the last pass is not final.
+                    l.has_compute_after_last_pass = true;
+                }
+                if l.counters.is_none() {
+                    l.counters = Some(l.up.put(&[0u8; SYNC_OBJECTS_BYTES], 16)?);
+                }
+            }
+        }
         for i in 0..batch.header.command_count {
         let c = batch.command(i).ok_or(PlanError::Malformed("command"))?;
         if l.pass.is_some() {
@@ -407,7 +468,12 @@ pub fn emit_with_scratch<R: Resolver>(
                 plj110nm_opcode::BEGIN_RENDER_PASS | plj110nm_opcode::BEGIN_COMPUTE_PASS | plj110nm_opcode::BEGIN_BLIT_PASS => {
                     return Err(PlanError::Malformed("pass begins inside a render pass"));
                 }
-                op if compute_opcode(op) && op != plj110nm_opcode::SET_BINDINGS => return Err(PlanError::Malformed("compute or blit command inside a render pass")),
+                op if compute_opcode(op) && op != plj110nm_opcode::SET_BINDINGS
+                    && op != plj110nm_opcode::SET_THREADGROUP_MEMORY
+                    && op != plj110nm_opcode::DISPATCH_TILE =>
+                {
+                    return Err(PlanError::Malformed("compute or blit command inside a render pass"))
+                }
                 _ => {}
             }
         }
@@ -427,7 +493,7 @@ pub fn emit_with_scratch<R: Resolver>(
                 l.end_pass(standalone)?;
             }
             plj110nm_opcode::NOP | plj110nm_opcode::BEGIN_COMPUTE_PASS | plj110nm_opcode::BEGIN_BLIT_PASS => {}
-            plj110nm_opcode::END_COMPUTE_PASS | plj110nm_opcode::END_BLIT_PASS => l.flush_if_gpu()?,
+            plj110nm_opcode::END_COMPUTE_PASS | plj110nm_opcode::END_BLIT_PASS => {}
             plj110nm_opcode::BARRIER => {
                 let _: PLJ110NmBarrierPayload = batch.payload(&c)?;
                 l.flush_if_gpu()?;
@@ -435,6 +501,12 @@ pub fn emit_with_scratch<R: Resolver>(
             plj110nm_opcode::USE_RESOURCE => {
                 let p: PLJ110NmUseResourcePayload = batch.payload(&c)?;
                 out.resource_uses.push((p.resource.id, p.access & plj110nm_access::WRITE != 0));
+            }
+            plj110nm_opcode::WRITE_TIMESTAMP => {
+                // Command flags (set by the encoder): bit 0 = barrier sample, bits 1..2 =
+                // stream (0 auto, 1 fragment start, 2 fragment end). See Lower::write_timestamp.
+                let p: PLJ110NmTimestampPayload = batch.payload(&c)?;
+                l.write_timestamp(&p, c.flags)?;
             }
             plj110nm_opcode::WAIT_FENCE | plj110nm_opcode::SIGNAL_FENCE => {
                 let p: PLJ110NmFencePayload = batch.payload(&c)?;
@@ -463,6 +535,10 @@ pub fn emit_with_scratch<R: Resolver>(
             plj110nm_opcode::DISPATCH => {
                 let p: PLJ110NmDispatchPayload = batch.payload(&c)?;
                 l.dispatch(&p)?;
+            }
+            plj110nm_opcode::DISPATCH_TILE => {
+                let p: PLJ110NmDispatchTilePayload = batch.payload(&c)?;
+                l.dispatch_tile(&p)?;
             }
             plj110nm_opcode::DISPATCH_INDIRECT => {
                 let p: PLJ110NmDispatchIndirectPayload = batch.payload(&c)?;
@@ -681,7 +757,7 @@ struct BindCache {
     epoch: u64,
     bufs: [(u64, u64, GpuRange); 16],
     tex_descs: [(u64, u64, [u8; DESC_BYTES]); 32],
-    single_tex_srt: [(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64); 16],
+    single_tex_srt: [(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64, u64, u64); 16],
 }
 
 impl BindCache {
@@ -690,7 +766,7 @@ impl BindCache {
             epoch: 1,
             bufs: [(0, 0, GpuRange { va: 0, bytes: 0 }); 16],
             tex_descs: [(0, 0, [0u8; DESC_BYTES]); 32],
-            single_tex_srt: [(0, 0, 0, 0, 0, None, 0); 16],
+            single_tex_srt: [(0, 0, 0, 0, 0, None, 0, 0, 0); 16],
         }
     }
 
@@ -812,7 +888,7 @@ struct Bindings {
     smp_gen: u64,
     cached_tex_va: Option<(u64, u32, u64)>,
     cached_smp_va: Option<(u64, u64, u64)>,
-    cached_srt: Option<(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64)>,
+    cached_srt: Option<(u64, u64, u64, u32, u32, Option<(u64, u64)>, u64, u64, u64)>,
     cached_fau: Option<(u64, u64, draw_emit::DrawVals, Option<([u32; 4], [u64; 8])>, u64)>,
 }
 
@@ -952,6 +1028,12 @@ struct Lower<'a, 's, R: Resolver> {
     gpu: bool,
     /// Compute work was emitted since the last cache flush on the compute stream.
     cs_dirty_flush: bool,
+    /// Compute work cleaned LSC to L2 (for an intra-batch render pass) but has not yet cleaned L2 to DRAM.
+    l2_dirty_from_compute: bool,
+    /// Intra-batch GPU VA hazard tracker (with O(1) HeapBBox fast-reject) and per-epoch RO cache.
+    hazards: crate::hazard::HazardTracker,
+    ro_cache: crate::hazard::RoResourceCache,
+    hazard_epoch: u64,
     tg: [u32; THREADGROUP_SLOTS as usize],
     pipe: Option<ComputeShader>,
     /// The bound render pipeline and the encoder state of the render path.
@@ -972,11 +1054,20 @@ struct Lower<'a, 's, R: Resolver> {
     vis_offset: u64,
     /// The open pass's visibility buffer (its resource token), when the pass names one.
     pass_vis: Option<PLJ110NmResourceToken>,
+    /// Fragment-stage counter timestamps of the open pass: (destination VA, end-of-fragment).
+    /// Emitted on the fragment stream in end_pass, before / after the fragment job.
+    pending_frag_ts: Vec<(u64, bool)>,
     /// Vertex/tiler subqueue stream (exists once the batch has a draw).
     vt: Option<Cs>,
     pass_draw: Option<PassDraw>,
     /// Render passes whose fragment work was emitted so far.
     passes_done: u32,
+    /// Total BEGIN_RENDER_PASS commands scanned in `prepare()`.
+    total_passes: u32,
+    /// Completed BEGIN_RENDER_PASS / END_RENDER_PASS pairs so far.
+    render_passes_done: u32,
+    /// True when any compute or blit command appears after the last BEGIN_RENDER_PASS.
+    has_compute_after_last_pass: bool,
     /// Draw passes so far.
     draw_passes: u32,
     /// Tiler-done counter at +0 and fragment-done counter at +8 (upload window), when the batch has draws.
@@ -1283,6 +1374,10 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             started: false,
             gpu: false,
             cs_dirty_flush: false,
+            l2_dirty_from_compute: false,
+            hazards: crate::hazard::HazardTracker::new(),
+            ro_cache: crate::hazard::RoResourceCache::default(),
+            hazard_epoch: 0,
             tg: [0; THREADGROUP_SLOTS as usize],
             pipe: None,
             rpipe: None,
@@ -1300,9 +1395,13 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             vis_mode: 0,
             vis_offset: 0,
             pass_vis: None,
+            pending_frag_ts: Vec::new(),
             vt: None,
             pass_draw: None,
             passes_done: 0,
+            total_passes: 0,
+            render_passes_done: 0,
+            has_compute_after_last_pass: false,
             draw_passes: 0,
             counters: None,
             has_draws: false,
@@ -1368,9 +1467,8 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         if p.color_count > 8 {
             return Err(PlanError::Malformed("colour attachment count"));
         }
-        if p.tile_width != 0 || p.tile_height != 0 {
-            return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
-        }
+        // Explicit tile size is the tile kernel's imageblock dimensions; the
+        // fragment job itself keeps the hardware tile size.
         let mut color = Vec::with_capacity(p.color_count as usize);
         let mut first_plane: Option<Plane> = None;
         for a in &p.color[..p.color_count as usize] {
@@ -1419,8 +1517,12 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         let c = self.counters.ok_or(PlanError::Malformed("sync counters"))?;
         if self.cs_dirty_flush {
-            self.cs.flush_all()?;
+            self.cs.flush_lsc()?;
             self.cs_dirty_flush = false;
+            self.l2_dirty_from_compute = true;
+            self.hazards.clear();
+            self.ro_cache.clear();
+            self.hazard_epoch = self.hazard_epoch.wrapping_add(1);
         }
         self.cs.signal_counter(c + SYNC_COMPUTE)?;
         self.comp_segments += 1;
@@ -1435,6 +1537,9 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             self.cs.wait_counter(c + SYNC_FRAGMENT, u64::from(self.passes_done))?;
             self.cs.invalidate_all()?;
             self.frag_wait = false;
+            self.hazards.clear();
+            self.ro_cache.clear();
+            self.hazard_epoch = self.hazard_epoch.wrapping_add(1);
         }
         Ok(())
     }
@@ -1566,10 +1671,8 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         self.direct_tmpl = None;
         self.last_idvs = None;
         let p = self.pass.take().ok_or(PlanError::Malformed("END_RENDER_PASS without BEGIN_RENDER_PASS"))?;
-        if p.tile_width != 0 || p.tile_height != 0 {
-            return Err(PlanError::Unsupported("explicit render pass tile size is not lowered"));
-        }
         let draw = self.pass_draw.take();
+        let frag_ts = std::mem::take(&mut self.pending_frag_ts);
         let counters = self.counters;
         if draw.is_some() {
             let vt = self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?;
@@ -1580,8 +1683,7 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 crate::cs::SB_MASK_ALL_ITERS,
                 crate::cs::SB_DEFERRED_SYNC,
             )?;
-            vt.wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
-            vt.flush_all()?;
+            vt.flush_lsc_wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
             vt.signal_counter(counters.ok_or(PlanError::Malformed("sync counters"))? + SYNC_VERTEX_TILER)?;
         }
         // Visibility results count draw fragments; a pass without draws does not touch its buffer.
@@ -1632,18 +1734,44 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 frag.heap_set(addr)?;
             }
         }
+        // Start-of-fragment counter samples: on the fragment stream after its waits for the
+        // tiler and prior compute, before the fragment job itself.
+        for &(va, end) in &frag_ts {
+            if !end {
+                frag.timestamp_at(va, true)?;
+            }
+        }
+        let is_last_pass = self.render_passes_done + 1 >= self.total_passes;
+        let is_final_frag = is_last_pass && !self.has_compute_after_last_pass && resolve_dst.is_none();
         if standalone && identity_reload && draw.is_none() && resolve_dst.is_none() {
             // Validation (including preload, framebuffer and upload limits) has run.
-            // A zero-draw identity pass has no tiler heap or iterator to finish. Keep
-            // the fragment queue and its cache boundaries; omit only the pixel job.
-            frag.invalidate_all()?;
-            frag.flush_all()?;
+            // A zero-draw identity pass emits no GPU reads or writes; keep the fragment
+            // subqueue valid (start_fragment already emitted) without redundant cache flushes.
         } else {
-            render::emit_fragment(frag, &regs)?;
+            render::emit_fragment_pass(frag, &regs, is_final_frag)?;
+            if is_final_frag {
+                self.l2_dirty_from_compute = false;
+            }
         }
-        if let Some(c) = counters {
-            frag.signal_counter(c + SYNC_FRAGMENT)?;
+        // End-of-fragment counter samples: after the fragment job (barrier waits its iterator),
+        // then a full flush so the values reach DRAM before the fragment counter signals any
+        // waiting compute stream (a blit resolve in this batch) or the CPU reads them.
+        let mut frag_ts_end = false;
+        for &(va, end) in &frag_ts {
+            if end {
+                frag.timestamp_at(va, true)?;
+                frag_ts_end = true;
+            }
         }
+        if frag_ts_end {
+            frag.flush_all()?;
+        }
+        if !is_final_frag {
+            if let Some(c) = counters {
+                frag.signal_counter(c + SYNC_FRAGMENT)?;
+            }
+        }
+        self.render_passes_done += 1;
         self.passes_done += 1;
         if ordered {
             self.frag_wait = true;
@@ -1714,8 +1842,11 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         let (ordered, counters) = (self.ordered, self.counters);
         let frag = self.frag.as_mut().ok_or(PlanError::Malformed("fragment stream"))?;
-        render::emit_fragment(frag, &regs)?;
-        if let Some(c) = counters {
+        let is_final_frag = self.render_passes_done >= self.total_passes && !self.has_compute_after_last_pass;
+        render::emit_fragment_pass(frag, &regs, is_final_frag)?;
+        if is_final_frag {
+            self.l2_dirty_from_compute = false;
+        } else if let Some(c) = counters {
             frag.signal_counter(c + SYNC_FRAGMENT)?;
         }
         self.passes_done += 1;
@@ -1796,19 +1927,120 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         Ok(())
     }
 
+    /// WRITE_TIMESTAMP: one MTLCounterSampleBuffer timestamp sample (STORE_STATE TIMESTAMP,
+    /// raw arch-timer ticks; the frontend converts to nanoseconds on resolve). Flags: bit 0
+    /// barrier, bits 1..2 stream select (0 auto, 1 fragment start, 2 fragment end).
+    /// Auto outside a render pass runs on the compute stream (dispatch/blit boundaries and
+    /// compute/blit stage boundaries; ordered against render passes by the sync counters).
+    /// Auto inside a render pass runs on the vertex/tiler stream at its current position
+    /// (draw boundary / end of vertex: prior draws' IDVS work is waited only for a barrier
+    /// sample, fragment work of the pass is not). Fragment start/end samples are queued and
+    /// emitted on the fragment stream around the pass's fragment job in end_pass.
+    fn write_timestamp(&mut self, p: &PLJ110NmTimestampPayload, flags: u16) -> Result<(), PlanError> {
+        let barrier = flags & 1 != 0;
+        let stream = (flags >> 1) & 3;
+        let dst = self.r.buffer(p.dst)?;
+        if p.offset % 8 != 0 || p.offset.checked_add(8).is_none_or(|e| e > dst.bytes) {
+            return Err(PlanError::Malformed("timestamp sample outside its buffer"));
+        }
+        let va = dst.va + p.offset;
+        match stream {
+            1 | 2 => {
+                if self.pass.is_none() {
+                    return Err(PlanError::Malformed("fragment timestamp outside a render pass"));
+                }
+                self.pending_frag_ts.push((va, stream == 2));
+                Ok(())
+            }
+            0 if self.pass.is_some() => {
+                if self.vt.is_none() {
+                    // Same start as emit_draw's vt_start, for a sample before the first draw
+                    // (or a drawless pass): pass_draw_state finds the stream already started.
+                    let mut c = Cs::from_vec(self.scratch.take_vt(), 96);
+                    c.req_resource(false, false, true, true)?;
+                    c.init_scoreboards()?;
+                    c.clean_invalidate_all()?;
+                    self.vt = Some(c);
+                }
+                self.vt.as_mut().ok_or(PlanError::Malformed("vertex stream"))?.timestamp_at(va, barrier)
+            }
+            0 => {
+                self.start()?;
+                self.compute_enter()?;
+                self.cs.timestamp_at(va, barrier)?;
+                // A later blit resolve of this sample in the same batch must barrier first.
+                let w = crate::hazard::HazardRange { start: va, end: va + 8 };
+                self.ro_cache.evict(va);
+                self.hazards.record_write(0, self.hazard_epoch, w);
+                self.gpu = true;
+                self.cs_dirty_flush = true;
+                self.comp_dirty = true;
+                Ok(())
+            }
+            _ => Err(PlanError::Malformed("timestamp stream select")),
+        }
+    }
+
     fn flush_if_gpu(&mut self) -> Result<(), PlanError> {
         if self.cs_dirty_flush {
-            self.cs.clean_invalidate_all()?;
+            self.cs.invalidate_all()?;
             self.cs_dirty_flush = false;
+            self.l2_dirty_from_compute = true;
+            self.hazards.clear();
+            self.ro_cache.clear();
+            self.hazard_epoch = self.hazard_epoch.wrapping_add(1);
         }
         Ok(())
     }
 
+    /// Checks `reads` and `writes` against prior compute/blit writes in the current barrier epoch.
+    /// Emits an intra-GPU LSC+other barrier (`invalidate_all`, L2=NONE) only on a real VA overlap.
+    fn hazard_prepare(&mut self, reads: &[crate::hazard::HazardRange], writes: &[crate::hazard::HazardRange]) -> Result<(), PlanError> {
+        let mut needs_barrier = false;
+        if self.hazards.has_any_writes() {
+            for &r in reads {
+                if !self.ro_cache.contains(r.start) && self.hazards.overlaps(0, self.hazard_epoch, r) {
+                    needs_barrier = true;
+                    break;
+                }
+            }
+            if !needs_barrier {
+                for &w in writes {
+                    if self.hazards.overlaps(0, self.hazard_epoch, w) {
+                        needs_barrier = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if needs_barrier {
+            self.start()?;
+            self.flush_if_gpu()?;
+        }
+        for &r in reads {
+            if !writes.iter().any(|w| w.start < r.end && r.start < w.end) {
+                self.ro_cache.mark_ro(r.start);
+            }
+        }
+        for &w in writes {
+            self.ro_cache.evict(w.start);
+            self.hazards.record_write(0, self.hazard_epoch, w);
+        }
+        Ok(())
+    }
+
+    fn image_va_range(img: &ImageView) -> crate::hazard::HazardRange {
+        let start = img.resource_va.saturating_add(img.desc.byte_offset);
+        let size = crate::resource::texture_layout(&img.desc.texture).map(|l| l.size.max(1)).unwrap_or(1 << 30);
+        crate::hazard::HazardRange { start, end: start.saturating_add(size) }
+    }
+
     fn finish(&mut self) -> Result<(), PlanError> {
         self.finish_render_tls()?;
-        if self.cs_dirty_flush {
+        if self.cs_dirty_flush || self.l2_dirty_from_compute {
             self.cs.flush_all()?;
             self.cs_dirty_flush = false;
+            self.l2_dirty_from_compute = false;
         }
         Ok(())
     }
@@ -1868,9 +2100,8 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             return Err(PlanError::Malformed("binding stage"));
         }
         if p.stage & plj110nm_bind_stage::COMPUTE != 0 {
-            if self.pass.is_some() {
-                return Err(PlanError::Malformed("compute binding inside a render pass"));
-            }
+            // Tile-kernel bindings arrive as compute bindings inside the render
+            // pass; they only take effect at DISPATCH_TILE.
             bind_into(&mut self.scratch.cbind, &mut *self.r, &mut *self.up, Some(&mut self.scratch.bind_cache), p, tail)?;
         }
         // The fast draw path copies its original FAU image, then patches only live
@@ -1930,6 +2161,81 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         self.user_dispatch(&sh, Groups::Direct(groups))
     }
 
+    /// Render-pass tile dispatch: the tile kernel runs as a compute dispatch
+    /// whose prologue/epilogue seed/writeback the colour attachments (compiler
+    /// contract). The open pass is split around it: the first segment stores
+    /// every attachment (materialising load/clear + draws so far), the kernel
+    /// runs ordered after the fragment job, then the pass reopens with LOAD
+    /// and the original store actions, draw state restored.
+    fn dispatch_tile(&mut self, p: &PLJ110NmDispatchTilePayload) -> Result<(), PlanError> {
+        let orig = self.pass.ok_or(PlanError::Malformed("DISPATCH_TILE outside a render pass"))?;
+        if p.groups.contains(&0) {
+            return Ok(());
+        }
+        // Save draw state end_pass/begin_pass reset.
+        let saved_rpipe = self.rpipe.clone();
+        let saved_rpipe_handle = self.rpipe_handle;
+        let saved_raster = self.raster;
+        let saved_viewport = self.viewport;
+        let saved_scissor = self.scissor;
+        let saved_ds = self.ds;
+        let saved_ds_refs = self.ds_refs;
+        let saved_bias = self.bias;
+        let saved_blend = self.blend_color;
+        let saved_sample_mask = self.sample_mask;
+        let saved_vis = (self.vis_mode, self.vis_offset);
+        let saved_rbind = [self.scratch.rbind[VERTEX].clone(), self.scratch.rbind[FRAGMENT].clone()];
+        // First segment must materialise attachments for the kernel seed.
+        if let Some(pass) = self.pass.as_mut() {
+            for a in pass.color.iter_mut() {
+                if a.view != 0 && a.store_action != render::store::STORE_AND_MULTISAMPLE_RESOLVE {
+                    a.store_action = render::store::STORE;
+                }
+            }
+            if pass.depth.view != 0 {
+                pass.depth.store_action = render::store::STORE;
+            }
+            if pass.stencil.view != 0 {
+                pass.stencil.store_action = render::store::STORE;
+            }
+        }
+        self.end_pass(false)?;
+        self.bind_pipeline(p.pipeline)?;
+        let sh = self.pipeline_for_dispatch(p.group_size)?;
+        self.user_dispatch(&sh, Groups::Direct(p.groups))?;
+        // Reopen with LOAD; original store actions apply at the real end.
+        let mut reopen = orig;
+        for a in reopen.color.iter_mut() {
+            if a.view != 0 {
+                a.load_action = render::load::LOAD;
+            }
+        }
+        if reopen.depth.view != 0 {
+            reopen.depth.load_action = render::load::LOAD;
+        }
+        if reopen.stencil.view != 0 {
+            reopen.stencil.load_action = render::load::LOAD;
+        }
+        self.begin_pass(reopen)?;
+        self.rpipe = saved_rpipe;
+        self.rpipe_handle = saved_rpipe_handle;
+        self.raster = saved_raster;
+        self.viewport = saved_viewport;
+        self.scissor = saved_scissor;
+        self.ds = saved_ds;
+        self.ds_refs = saved_ds_refs;
+        self.bias = saved_bias;
+        self.blend_color = saved_blend;
+        self.sample_mask = saved_sample_mask;
+        self.vis_mode = saved_vis.0;
+        self.vis_offset = saved_vis.1;
+        self.scratch.rbind[VERTEX] = saved_rbind[0].clone();
+        self.scratch.rbind[FRAGMENT] = saved_rbind[1].clone();
+        self.state_gen = self.state_gen.wrapping_add(1);
+        self.scissor_gen = self.scissor_gen.wrapping_add(1);
+        Ok(())
+    }
+
     fn dispatch_indirect(&mut self, p: &PLJ110NmDispatchIndirectPayload) -> Result<(), PlanError> {
         let sh = self.pipeline_for_dispatch(p.group_size)?;
         let b = self.r.buffer(p.buffer)?;
@@ -1942,6 +2248,29 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
 
     /// Binds the current buffers and textures and runs a dispatch of the pipeline's shader.
     fn user_dispatch(&mut self, sh: &ComputeShader, groups: Groups) -> Result<(), PlanError> {
+        let mut ranges = Vec::new();
+        let mut bmask = self.scratch.cbind.buf_mask;
+        while bmask != 0 {
+            let i = bmask.trailing_zeros() as usize;
+            bmask &= bmask - 1;
+            if let Some(b) = self.scratch.cbind.buf[i] {
+                let start = b.va.saturating_add(b.offset);
+                let end = start.saturating_add(b.len.max(1));
+                ranges.push(crate::hazard::HazardRange { start, end });
+            }
+        }
+        let mut tmask = self.scratch.cbind.tex_mask;
+        while tmask != 0 {
+            let i = tmask.trailing_zeros() as usize;
+            tmask &= tmask - 1;
+            if let Some(view) = self.scratch.cbind.tex.get(i).and_then(|s| s.as_ref()).and_then(|s| s.view.as_ref()) {
+                ranges.push(Self::image_va_range(view));
+            }
+        }
+        if let Groups::Indirect { buffer_va, .. } = groups {
+            ranges.push(crate::hazard::HazardRange { start: buffer_va, end: buffer_va.saturating_add(12) });
+        }
+        self.hazard_prepare(&ranges, &ranges)?;
         let fau = bind_fau(&self.scratch.cbind, sh);
         let (tex, smp) = encode_bound(&mut *self.up, &self.scratch.cbind, sh)?;
         let dyn_tg: u32 = self.tg.iter().sum();
@@ -1978,6 +2307,10 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
     /// Builds (or reuses cached) TEXTURE / SAMPLER / RESOURCE tables for render stage `stage` (0=VS, 1=FS)
     /// directly into the upload buffer without temporary heap allocations.
     pub(super) fn bound_resource_tables(&mut self, stage: usize, sh: &ComputeShader, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
+        // Tier-2 argument-buffer heaps ride in every SRT (even when the shader has no direct
+        // textures/samplers: an argument-buffer-only shader still indexes the heaps).
+        let heaps = self.r.argbuf_heaps()?;
+        let heap_key = heaps.map_or((0, 0), |(t, s)| (t.va, s.va));
         let smp_va = if sh.sampler_count > 0 {
             let sgen = self.scratch.rbind[stage].smp_gen;
             let pkey = self.rpipe_handle;
@@ -2020,8 +2353,10 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
                 && entry.3 == sh.texture_table
                 && entry.4 == sh.sampler_table
                 && entry.5 == attr
+                && entry.6 == heap_key.0
+                && entry.7 == heap_key.1
             {
-                return Ok(entry.6);
+                return Ok(entry.8);
             }
         }
 
@@ -2064,14 +2399,14 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             (0, 0)
         };
 
-        let key = (tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr);
-        if let Some((tv, tb, sv, tt, st, at, srt)) = self.scratch.rbind[stage].cached_srt {
-            if (tv, tb, sv, tt, st, at) == key {
+        let key = (tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, heap_key.0, heap_key.1);
+        if let Some((tv, tb, sv, tt, st, at, ht, hs, srt)) = self.scratch.rbind[stage].cached_srt {
+            if (tv, tb, sv, tt, st, at, ht, hs) == key {
                 return Ok(srt);
             }
         }
 
-        let mut tables = [(0u32, 0u64, 0u64); 3];
+        let mut tables = [(0u32, 0u64, 0u64); 5];
         let mut ntables = 0usize;
         if let Some((va, bytes)) = attr {
             tables[ntables] = (ATTRIBUTE_TABLE, va, bytes);
@@ -2083,6 +2418,12 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         if sh.sampler_count > 0 {
             tables[ntables] = (sh.sampler_table, smp_va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64);
+            ntables += 1;
+        }
+        if let Some((tex_heap, smp_heap)) = heaps {
+            tables[ntables] = (ARGBUF_TEXTURE_HEAP_TABLE, tex_heap.va, tex_heap.bytes);
+            ntables += 1;
+            tables[ntables] = (ARGBUF_SAMPLER_HEAP_TABLE, smp_heap.va, smp_heap.bytes);
             ntables += 1;
         }
         let slice = &tables[..ntables];
@@ -2110,18 +2451,19 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             va
         };
         let srt = srt_va | u64::from(count);
-        self.scratch.rbind[stage].cached_srt = Some((tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, srt));
+        self.scratch.rbind[stage].cached_srt =
+            Some((tex_va, tex_bytes, smp_va, sh.texture_table, sh.sampler_table, attr, heap_key.0, heap_key.1, srt));
         if single_tex_handle != 0 {
             let bc = &mut self.scratch.bind_cache;
             bc.single_tex_srt[(single_tex_handle as usize) & 15] =
-                (bc.epoch, single_tex_handle, smp_va, sh.texture_table, sh.sampler_table, attr, srt);
+                (bc.epoch, single_tex_handle, smp_va, sh.texture_table, sh.sampler_table, attr, heap_key.0, heap_key.1, srt);
         }
         Ok(srt)
     }
 
     fn resource_tables_with(&mut self, sh: &ComputeShader, tex: Vec<(u32, [u8; DESC_BYTES])>, smp: Vec<(u32, [u8; DESC_BYTES])>, attr: Option<(u64, u64)>) -> Result<u64, PlanError> {
         // Resource tables (RESOURCE entries pointing at descriptor arrays).
-        let mut tables = [(0u32, 0u64, 0u64); 3];
+        let mut tables = [(0u32, 0u64, 0u64); 5];
         let mut ntables = 0usize;
         if let Some((va, bytes)) = attr {
             tables[ntables] = (ATTRIBUTE_TABLE, va, bytes);
@@ -2149,6 +2491,13 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             fill_entries(s, &sh.inline_samplers, "inline sampler entry")?;
             s[DUMMY_SAMPLER_ENTRY as usize * DESC_BYTES..][..DESC_BYTES].copy_from_slice(&dummy);
             tables[ntables] = (sh.sampler_table, va, u64::from(SAMPLER_TABLE_ENTRIES) * DESC_BYTES as u64);
+            ntables += 1;
+        }
+        // Tier-2 argument-buffer heaps, as in bound_resource_tables.
+        if let Some((tex_heap, smp_heap)) = self.r.argbuf_heaps()? {
+            tables[ntables] = (ARGBUF_TEXTURE_HEAP_TABLE, tex_heap.va, tex_heap.bytes);
+            ntables += 1;
+            tables[ntables] = (ARGBUF_SAMPLER_HEAP_TABLE, smp_heap.va, smp_heap.bytes);
             ntables += 1;
         }
         let slice = &tables[..ntables];
@@ -2268,6 +2617,8 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         if end > dst.bytes {
             return Err(PlanError::Malformed("fill outside the buffer"));
         }
+        let w = crate::hazard::HazardRange { start: dst.va + p.offset, end: dst.va + end };
+        self.hazard_prepare(&[], &[w])?;
         let sh = self.r.meta_shader(META_FILL_BUFFER, 0, 1, 0)?;
         let mut prm = [0u8; 64];
         put_u64(&mut prm, 0, dst.va + p.offset);
@@ -2287,6 +2638,9 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         if p.src_offset.checked_add(p.bytes).is_none_or(|e| e > src.bytes) || p.dst_offset.checked_add(p.bytes).is_none_or(|e| e > dst.bytes) {
             return Err(PlanError::Malformed("copy outside a buffer"));
         }
+        let r = crate::hazard::HazardRange { start: src.va + p.src_offset, end: src.va + p.src_offset + p.bytes };
+        let w = crate::hazard::HazardRange { start: dst.va + p.dst_offset, end: dst.va + p.dst_offset + p.bytes };
+        self.hazard_prepare(&[r], &[w])?;
         let sh = self.r.meta_shader(META_COPY_BUFFER, 0, 1, 0)?;
         let mut prm = [0u8; 64];
         put_u64(&mut prm, 0, src.va + p.src_offset);
@@ -2320,11 +2674,15 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             put_u32(&mut prm, 28 + 4 * i, p.size[i]);
         }
         let texel = encode_image_raw(self.up, &img, Some((p.level, p.slice)))?;
+        let buf_r = crate::hazard::HazardRange { start: buf.va + p.buffer_offset, end: buf.va + buf.bytes };
+        let img_r = Self::image_va_range(&img);
         if to_image {
+            self.hazard_prepare(&[buf_r], &[img_r])?;
             let sh = self.r.meta_shader(META_COPY_BUFFER_TO_IMAGE, pf, dim, 0)?;
             let g = div_ceil3(p.size, sh.local_size);
             self.meta_dispatch(&sh, &prm, vec![(sh.image_write_entry, texel)], Vec::new(), g)
         } else {
+            self.hazard_prepare(&[img_r], &[buf_r])?;
             let sh = self.r.meta_shader(META_COPY_IMAGE_TO_BUFFER, pf, dim, 0)?;
             let g = div_ceil3(p.size, sh.local_size);
             self.meta_dispatch(&sh, &prm, vec![(0, texel)], Vec::new(), g)
@@ -2340,6 +2698,9 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
         }
         let src = self.r.image(p.src)?;
         let dst = self.r.image(p.dst)?;
+        let src_r = Self::image_va_range(&src);
+        let dst_r = Self::image_va_range(&dst);
+        self.hazard_prepare(&[src_r], &[dst_r])?;
         let dim = image_dim(&dst.desc)?;
         let sh = self.r.meta_shader(META_COPY_IMAGE, dst.desc.pixel_format, dim, 0)?;
         let s_desc = encode_image_raw(self.up, &src, Some((p.src_level, p.src_slice)))?;
@@ -2385,8 +2746,13 @@ impl<'a, 's, R: Resolver> Lower<'a, 's, R> {
             let g = div_ceil3(dst_size, sh.local_size);
             self.meta_dispatch(&sh, &prm, vec![(0, src_desc), (sh.image_write_entry, dst_desc)], vec![(0, lin)], g)?;
             // One dispatch per level: the next level reads what this one wrote.
-            self.flush_if_gpu()?;
+            if lvl + 1 < base + levels {
+                self.flush_if_gpu()?;
+            }
         }
+        let img_r = Self::image_va_range(&img);
+        self.ro_cache.evict(img_r.start);
+        self.hazards.record_write(0, self.hazard_epoch, img_r);
         Ok(())
     }
 }

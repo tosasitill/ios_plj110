@@ -4,6 +4,7 @@
 #include "air_to_nir/bitcode_reader.hpp"
 #include "air_to_nir/mtlb_parser.hpp"
 #include "air_to_nir_internal.hpp"
+#include "plj110nm_function_id.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -238,13 +239,26 @@ NmAirStatus nm_air_metallib_list_functions(const uint8_t *metallib_bytes,
 
     if (arc.functions.empty()) return NM_AIR_OK;
 
-    auto *arr = static_cast<NmAirFunctionDesc *>(
-        std::calloc(arc.functions.size(), sizeof(NmAirFunctionDesc)));
-    if (!arr) return NM_AIR_ERR_OUT_OF_MEMORY;
-
+    // Descriptors + full names in one allocation: CoreImage fused HDR kernels exceed
+    // 255 bytes and must not truncate (upstream NativeMetal 80ef94b); free stays one free().
+    if (arc.functions.size() > SIZE_MAX / sizeof(NmAirFunctionDesc)) return NM_AIR_ERR_OUT_OF_MEMORY;
+    const size_t arr_bytes = arc.functions.size() * sizeof(NmAirFunctionDesc);
+    size_t str_bytes = 0;
+    for (const auto &f : arc.functions) {
+        if (f.name.size() >= SIZE_MAX - str_bytes) return NM_AIR_ERR_OUT_OF_MEMORY;
+        str_bytes += f.name.size() + 1u;
+    }
+    if (str_bytes > SIZE_MAX - arr_bytes) return NM_AIR_ERR_OUT_OF_MEMORY;
+    auto *raw = static_cast<uint8_t *>(std::calloc(1u, arr_bytes + str_bytes));
+    if (!raw) return NM_AIR_ERR_OUT_OF_MEMORY;
+    auto *arr = reinterpret_cast<NmAirFunctionDesc *>(raw);
+    char *str_dst = reinterpret_cast<char *>(raw + arr_bytes);
     for (size_t i = 0; i < arc.functions.size(); ++i) {
         const auto &f = arc.functions[i];
-        std::snprintf(arr[i].name, sizeof(arr[i].name), "%s", f.name.c_str());
+        std::memcpy(str_dst, f.name.data(), f.name.size());
+        str_dst[f.name.size()] = '\0';
+        arr[i].name = str_dst;
+        str_dst += f.name.size() + 1u;
         arr[i].stage = f.type;
         arr[i].air_major = f.air_major;
         arr[i].air_minor = f.air_minor;
@@ -1543,6 +1557,13 @@ NmAirStatus compile_request_impl(NmAirCompiler *compiler,
                : ((req->flags & NM_AIR_FLAG_RASTER_SAMPLES_2) ? 2u : 1u));
     if (params.sample_count) lopts.raster_sample_count = params.sample_count;
     for (int i = 0; i < 3; ++i) lopts.local_size_override[i] = req->local_size_override[i];
+    lopts.imageblock_seed_mask = req->imageblock_seed_mask;
+    lopts.imageblock_writeback_mask = req->imageblock_writeback_mask;
+    lopts.imageblock_extent[0] = req->imageblock_extent[0];
+    lopts.imageblock_extent[1] = req->imageblock_extent[1];
+    lopts.imageblock_layers = req->imageblock_layers;
+    lopts.imageblock_width = req->imageblock_width;
+    lopts.imageblock_height = req->imageblock_height;
     if (req->func_constants && req->func_constant_count > 0) {
         for (uint32_t i = 0; i < req->func_constant_count; ++i) {
             nm::air::FuncConstBinding fb;
@@ -1581,6 +1602,19 @@ NmAirStatus compile_request_impl(NmAirCompiler *compiler,
         out_t.func_constants.clear();
         out_t.is_empty_slot = false;
         out_t.stitched_symbol.clear();
+        // Stamp the runtime dispatch id from the request fields verbatim (before any
+        // entry-name rewriting below), so it equals the MTLFunctionHandle id the ObjC
+        // runtime computes from the same function. Empty slots keep id 0.
+        static_assert(sizeof(Plj110NmFuncIdConst) == sizeof(NmAirFuncConstValue),
+                      "function-id constant layout must match NmAirFuncConstValue");
+        out_t.function_id = (sym.empty() && entry_n.empty() && !lf.metallib_bytes && !lf.bitcode_bytes)
+                                ? 0
+                                : plj110nm_function_id(
+                                      lf.symbol_name, lf.entry_name,
+                                      lf.metallib_bytes ? lf.metallib_bytes : lf.bitcode_bytes,
+                                      lf.metallib_bytes ? lf.metallib_size : lf.bitcode_size,
+                                      reinterpret_cast<const Plj110NmFuncIdConst *>(lf.func_constants),
+                                      lf.func_constant_count);
         if (allow_empty_slot && sym.empty() && entry_n.empty() &&
             !lf.metallib_bytes && !lf.bitcode_bytes && lf.func_constant_count == 0) {
             out_t.module.reset();

@@ -182,6 +182,14 @@ struct stream_vtable {
 	const struct base_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0xb911) base;
 	const struct stream_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0x49c6) derived;
 };
+struct sync_group_class {
+	uint64_t version; /* v1: stream-owned lifecycle, no group Stop */
+};
+struct sync_group_vtable {
+	const void *reserved;
+	const struct base_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0xb911) base;
+	const struct sync_group_class * __ptrauth(ptrauth_key_process_independent_data, 1, 0x06b0) derived;
+};
 #else
 struct base_class {
 	uint64_t        version;
@@ -224,6 +232,9 @@ static OSStatus (*derived_create)(CFAllocatorRef, const void *, CMBaseClassID, C
 static void *(*derived_storage)(CMBaseObjectRef);
 static CMBaseClassID (*device_class_id)(void);
 static CMBaseClassID (*stream_class_id)(void);
+#ifdef PLJ110_ENTRY27
+static CMBaseClassID (*sync_group_class_id)(void);
+#endif
 static CFStringRef port_back;           /* kFigCapturePortType_BackFacingCamera */
 static CFStringRef port_telephoto;
 static CFStringRef port_ultrawide;
@@ -273,6 +284,9 @@ find_functions(void)
 	derived_storage = dlsym(RTLD_DEFAULT, "CMBaseObjectGetDerivedStorage");
 	device_class_id = dlsym(RTLD_DEFAULT, "FigCaptureDeviceGetClassID");
 	stream_class_id = dlsym(RTLD_DEFAULT, "FigCaptureStreamGetClassID");
+#ifdef PLJ110_ENTRY27
+	sync_group_class_id = dlsym(RTLD_DEFAULT, "FigCaptureSynchronizedStreamsGroupGetClassID");
+#endif
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_BackFacingCamera");
 	port_back = port != NULL ? *port : NULL;
 	port = dlsym(RTLD_DEFAULT, "kFigCapturePortType_FrontFacingCamera");
@@ -425,6 +439,17 @@ static const struct prop stream_props[] = {
 	{ "LensFNumber", "Number", "ReadOnly" }, { "PixelSize", "Number", "ReadOnly" },
 	{ "MaxZoomFactor", "Number", "ReadOnly" }, { "SupportedColorSpaces", "Collection", "ReadOnly" },
 	{ "HasAutoFocusPositionSensor", "Boolean", "ReadOnly" }, { "Clock", "Clock", "ReadOnly" },
+	/* r2201: BWFigVideoCaptureDevice init compares the stream's APS mode with
+	 * D421 AVCaptureSession.plist autoFocusPositionSensorMode (BackWide 8) and
+	 * fails the whole video configuration on mismatch (r2200 unified log
+	 * 07:42:24.698 "apsMode does not match between HW/FW = 0 & plist value = 8").
+	 * TimeMachinePTSRange is read on the photo path (07:42:19.99, -12787). */
+	{ "AutoFocusPositionSensorMode", "Number", "ReadOnly" },
+	{ "TimeMachinePTSRange", "Collection", "ReadOnly" },
+	/* 24A446 BWFigVideoCaptureSynchronizedStreamsGroup init: when every stream
+	 * declares CameraViewMatrix it skips the group Extrinsics read (which
+	 * otherwise fails -12787 on our singleton groups). 48-byte row-major 3x4. */
+	{ "CameraViewMatrix", "Data", "ReadOnly" },
 	{ "FormatIndex", "Number", "ReadWrite" }, { "MinimumFrameRate", "Number", "ReadWrite" }, { "MaximumFrameRate", "Number", "ReadWrite" },
 	{ "MaximumAllowedFrameRate", "Number", "ReadWrite" }, { "VideoOutputConfigurations", "Collection", "ReadWrite" },
 	{ "VideoOutputsEnabled", "Collection", "ReadWrite" }, { "VideoOutputHandlers", "Collection", "WriteOnly" },
@@ -843,6 +868,15 @@ still_options_copy(CFTypeRef value, CFDictionaryRef *result)
 				canonical = CFRetain(CFSTR("FlashMode"));
 				leaf = flash_off;
 			}
+		} else if (key_is(keys[i], "UnifiedBracketedCaptureParams")) {
+			/* 24A446 attaches this to every shutter press (r2200 101.325 s: rejecting it
+			 * left photographs=0). The bridge delivers one ordinary still for the ticket;
+			 * keep the caller's value for downstream and log it once to check the count. */
+			if (leaf == NULL) status = ERR_PARAM;
+			else {
+				canonical = CFRetain(CFSTR("UnifiedBracketedCaptureParams"));
+				say_once("stream: still option kept, single frame delivered", keys[i], leaf);
+			}
 		} else {
 			for (size_t j = 0; j < sizeof(still_disabled_options) / sizeof(still_disabled_options[0]); j++) {
 				if (!key_is(keys[i], still_disabled_options[j])) continue;
@@ -1227,6 +1261,13 @@ done:
 	return result;
 }
 
+/* The D421 profile's BackWide device (plist autoFocusPositionSensorMode 8). */
+static bool
+stream_is_back_wide(const struct stream *s)
+{
+	return s->camera != NULL && s->camera->sensor == PLJ110_CAMERA_BACK;
+}
+
 static OSStatus
 stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocator, void *out)
 {
@@ -1236,6 +1277,12 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	(void)allocator;
 	if (key_is(key, "PortType")) {
 		value = CFRetain(s->port);
+	} else if (key_is(key, "CameraViewMatrix")) {
+		/* Identity extrinsics: each physical camera is its own world origin
+		 * (exclusive switching, no fusion). BWInvertRowMajorViewMatrixData
+		 * copies exactly [data length] bytes into a 3x4 float buffer. */
+		static const float view[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
+		value = CFDataCreate(NULL, (const UInt8 *)view, sizeof(view));
 	} else if (key_is(key, "UniqueID") || key_is(key, "ModelID")) {
 		value = CFStringCreateWithCString(NULL, s->camera->unique_id, kCFStringEncodingUTF8);
 	} else if (key_is(key, "NonLocalizedName") || key_is(key, "LocalizedName")) {
@@ -1406,7 +1453,22 @@ stream_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 		value = CFRetain(flash_off);
 	} else if (key_is(key, "ColorSpace") || key_is(key, "DeviceOrientation")) {
 		value = number_i(0);
-	} else if (key_is(key, "HasAutoFocusPositionSensor") || key_is(key, "HighCurrentTorchEnabled") ||
+	} else if (key_is(key, "AutoFocusPositionSensorMode")) {
+		value = number_i(stream_is_back_wide(s) ? 8 : 0);
+	} else if (key_is(key, "HasAutoFocusPositionSensor")) {
+		value = CFRetain(stream_is_back_wide(s) ? kCFBooleanTrue : kCFBooleanFalse);
+	} else if (key_is(key, "TimeMachinePTSRange")) {
+		/* No frame ring is kept: the range covers the newest delivered frame. */
+		uint64_t last = 0;
+		pthread_mutex_lock(&s->lock);
+		for (int i = 0; i < OUTPUTS; i++) if (s->out[i].last_pts_units > last) last = s->out[i].last_pts_units;
+		pthread_mutex_unlock(&s->lock);
+		CMTimeRange range = last ? CMTimeRangeMake(CMClockMakeHostTimeFromSystemUnits(last), CMTimeMake(1, 30))
+		    : kCMTimeRangeInvalid;
+		value = CMTimeRangeCopyAsDictionary(range, NULL);
+		if (value == NULL) return ERR_NOT_AVAILABLE;
+		say_once("stream: answered", key, value);
+	} else if (key_is(key, "HighCurrentTorchEnabled") ||
 	    key_is(key, "DeferAdditionOfAttachments")) {
 		value = CFRetain(kCFBooleanFalse);
 	} else {
@@ -3471,6 +3533,10 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 		 * (vendor hs_video, 4096x2304 RAW10, 3772-line frames); output is
 		 * capped to that readout below. Last row: indices above unchanged. */
 		{ 4224, 2384, 0, 0, 0, 0, 4224, 2376, 0, 0, 4224, 2376, 60, false, true, 0 },
+		/* Video-FES-60: same VIDEO60 readout, FES scaler descriptor.
+		 * D421 derives 1080p60/720p60/540p60 from this row; without it
+		 * CMCapture drops those device formats at enumeration (r2200). */
+		{ 4224, 2384, 0, 0, 2304, 1296, 4224, 2376, 0, 0, 2304, 1296, 60, false, true, 0 },
 	};
 	static const struct format27_spec d421_tele_specs[] = {
 		{ 4224, 3024, 4032, 3024, 2464, 1764, 4224, 3024, 0, 0, 4032, 3024, 30, false, true, 0 },
@@ -3547,9 +3613,106 @@ stream_create(CFAllocatorRef allocator, const struct camera *camera, CFStringRef
 
 /* ---- the device ------------------------------------------------------------------------------------- */
 
+#ifdef PLJ110_ENTRY27
+/* 24A446 looks up a Fig synchronization group even for a one-camera movie
+ * graph. Each group describes exactly one actual stream. Starting and
+ * stopping still go through that stream's existing exclusive lifecycle. */
+struct sync_group {
+	CFArrayRef streams;
+	CFDictionaryRef supported;
+	_Atomic bool active;
+};
+
+static const struct prop sync_group_props[] = {
+	{ "SupportedStreams", "Collection", "ReadOnly" },
+	{ "ActiveStreams", "Collection", "ReadWrite" },
+	{ "SynchronizationPrimaryStream", "Stream", "ReadOnly" },
+};
+
+static OSStatus
+sync_group_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocator, void *out)
+{
+	struct sync_group *g = derived_storage(o);
+	CFTypeRef value;
+	if (key_is(key, "SupportedPropertiesDictionary")) {
+		value = CFRetain(g->supported);
+	} else if (key_is(key, "SupportedStreams")) {
+		value = CFRetain(g->streams);
+	} else if (key_is(key, "ActiveStreams")) {
+		value = atomic_load(&g->active) ? CFRetain(g->streams)
+		    : CFArrayCreate(allocator, NULL, 0, &kCFTypeArrayCallBacks);
+	} else if (key_is(key, "SynchronizationPrimaryStream")) {
+		value = CFRetain(CFArrayGetValueAtIndex(g->streams, 0));
+	} else {
+		say_once("sync group: no answer for", key, NULL);
+		return ERR_NOT_AVAILABLE;
+	}
+	*(CFTypeRef *)out = value;
+	return value ? 0 : ERR_NOT_AVAILABLE;
+}
+
+static OSStatus
+sync_group_set_property(CMBaseObjectRef o, CFStringRef key, CFTypeRef value)
+{
+	struct sync_group *g = derived_storage(o);
+	if (!key_is(key, "ActiveStreams")) {
+		say_once("sync group: set (not used)", key, value);
+		return ERR_UNSUPPORTED;
+	}
+	if (!value || CFGetTypeID(value) != CFArrayGetTypeID()) return ERR_PARAM;
+	CFIndex count = CFArrayGetCount(value);
+	if (count && (count != 1 || CFArrayGetValueAtIndex(value, 0) != CFArrayGetValueAtIndex(g->streams, 0)))
+		return ERR_PARAM;
+	atomic_store(&g->active, count == 1);
+	return 0;
+}
+
+static void
+sync_group_finalize(CMBaseObjectRef o)
+{
+	struct sync_group *g = derived_storage(o);
+	if (g->streams) CFRelease(g->streams);
+	if (g->supported) CFRelease(g->supported);
+}
+
+static const struct base_class sync_group_base = {
+	1, sizeof(struct sync_group), NULL, NULL, sync_group_finalize, NULL,
+	sync_group_copy_property, sync_group_set_property, NULL, NULL, NULL, NULL
+};
+static const struct sync_group_class sync_group_derived = { 1 };
+static const struct sync_group_vtable sync_group_vtable = { NULL, &sync_group_base, &sync_group_derived };
+
+static CFArrayRef
+sync_groups_create(CFAllocatorRef allocator, CFArrayRef streams)
+{
+	if (!sync_group_class_id) return NULL;
+	CFMutableArrayRef groups = CFArrayCreateMutable(allocator, 0, &kCFTypeArrayCallBacks);
+	if (!groups) return NULL;
+	for (CFIndex i = 0; i < CFArrayGetCount(streams); i++) {
+		CMBaseObjectRef obj = NULL;
+		if (derived_create(allocator, &sync_group_vtable, sync_group_class_id(), &obj) || !obj) break;
+		struct sync_group *g = derived_storage(obj);
+		const void *member = CFArrayGetValueAtIndex(streams, i);
+		g->streams = CFArrayCreate(allocator, &member, 1, &kCFTypeArrayCallBacks);
+		g->supported = supported(sync_group_props, sizeof(sync_group_props) / sizeof(sync_group_props[0]));
+		atomic_init(&g->active, false);
+		bool complete = g->streams && g->supported;
+		if (complete) CFArrayAppendValue(groups, obj);
+		CFRelease(obj);
+		if (!complete) break;
+	}
+	if (CFArrayGetCount(groups) == CFArrayGetCount(streams)) return groups;
+	CFRelease(groups);
+	return NULL;
+}
+#endif
+
 struct device {
 	CFArrayRef      streams;
 	CFDictionaryRef supported;
+#ifdef PLJ110_ENTRY27
+	CFArrayRef      sync_groups;
+#endif
 };
 
 static OSStatus
@@ -3566,7 +3729,12 @@ device_copy_property(CMBaseObjectRef o, CFStringRef key, CFAllocatorRef allocato
 	} else if (key_is(key, "SupportedPropertiesDictionary")) {
 		value = CFRetain(d->supported);
 	} else if (key_is(key, "SupportedSynchronizedStreamsGroups")) {
+#ifdef PLJ110_ENTRY27
+		if (!d->sync_groups) return ERR_NOT_AVAILABLE;
+		value = CFRetain(d->sync_groups);
+#else
 		value = CFArrayCreate(NULL, NULL, 0, &kCFTypeArrayCallBacks);
+#endif
 	} else {
 		say_once("device: no answer for", key, NULL);
 		return ERR_NOT_AVAILABLE;
@@ -3681,6 +3849,9 @@ device_finalize(CMBaseObjectRef o)
 	if (d->supported) {
 		CFRelease(d->supported);
 	}
+#ifdef PLJ110_ENTRY27
+	if (d->sync_groups) CFRelease(d->sync_groups);
+#endif
 }
 
 #ifndef PLJ110_ENTRY27
@@ -3761,6 +3932,10 @@ plj110_camera_device_create(CFAllocatorRef allocator, CFDictionaryRef options, C
 	}
 	d->supported = supported(device_props, sizeof(device_props) / sizeof(device_props[0]));
     for(unsigned i=0;i<count;i++)CFRelease(stream[i]);
+#ifdef PLJ110_ENTRY27
+	d->sync_groups = sync_groups_create(allocator, d->streams);
+	if (!d->sync_groups) say("device: singleton synchronization groups unavailable");
+#endif
 	if (atomic_load(&capture_retire_errno) || plj110_camera_backend_mask() != ready_mask) {
 		CFRelease(device);
 		return ERR_NOT_AVAILABLE;

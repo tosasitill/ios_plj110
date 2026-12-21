@@ -1,0 +1,82 @@
+diff --git a/bsd/kern/kern_exec.c b/bsd/kern/kern_exec.c
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -9806,6 +9806,40 @@
+ #endif
+ }
+ 
++/* Preserve the pre-rename bundle outside HAL discovery only if its
++ * Info.plist is from our previous package. The replacement must already
++ * have been installed and verified before moving the old bundle. */
++static int
++plj110_hal_retire_legacy(proc_t p, user_addr_t scratch, user_addr_t end,
++    const char *bundle, const char *aside, const uint8_t digest[32], uint32_t size)
++{
++	char info[256];
++	int n = snprintf(info, sizeof(info), "%s/Info.plist", bundle);
++	if (n < 0 || (size_t)n >= sizeof(info)) return E2BIG;
++	vnode_t vp = NULLVP;
++	int e = vnode_lookup(bundle, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel());
++	if (e) return e == ENOENT ? 0 : e;
++	bool directory = vnode_isdir(vp);
++	vnode_put(vp);
++	if (!directory) return EFTYPE;
++	e = plj110_bbfw_equal(info, digest, size);
++	if (e) return e;
++
++	size_t from_size = strlen(bundle) + 1, to_size = strlen(aside) + 1;
++	if (scratch > end || from_size + to_size > end - scratch) return E2BIG;
++	e = copyout(bundle, scratch, from_size);
++	if (!e) e = copyout(aside, scratch + from_size, to_size);
++	if (e) return e;
++	struct renameatx_np_args args = {
++		.fromfd = AT_FDCWD, .from = scratch, .tofd = AT_FDCWD,
++		.to = scratch + from_size, .flags = RENAME_EXCL
++	};
++	int32_t retval = 0;
++	e = renameatx_np(p, &args, &retval);
++	printf("PLJ110 HAL: legacy %s moved outside discovery errno=%d\n", bundle, e);
++	return e;
++}
++
+ static void
+ plj110_hal_refresh_d93(proc_t p, user_addr_t scratch, user_addr_t end)
+ {
+@@ -9818,6 +9852,18 @@
+ 		if (!e) e = plj110_hal_refresh_files(p, scratch, end, "PLJ110Microphone.driver",
+ 		    plj110_mic_hal_files, sizeof(plj110_mic_hal_files) / sizeof(plj110_mic_hal_files[0]), &refreshed);
+ 		if (!e) e = plj110_microphone_install(p, scratch, end);
++		if (!e) {
++			static const uint8_t legacy_info[32] = {
++				0x02, 0x5a, 0xbd, 0xfa, 0x09, 0x30, 0xb1, 0x42,
++				0x07, 0x03, 0xa4, 0x6b, 0x87, 0x39, 0x74, 0x51,
++				0x18, 0xf6, 0x28, 0xa6, 0x69, 0xe6, 0x61, 0x4f,
++				0x63, 0x4f, 0xe1, 0x50, 0xbf, 0x8b, 0x71, 0xf3,
++			};
++			e = plj110_hal_retire_legacy(p, scratch, end,
++			    PLJ110_HAL_ASIDE_DIR "/HAL/X9Microphone.driver",
++			    PLJ110_HAL_ASIDE_DIR "/.plj110-legacy-X9Microphone.driver",
++			    legacy_info, 881);
++		}
+ 		printf("PLJ110 MIC HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
+ 	}
+ 	if (plj110_haptic_mode() >= 2) {
+@@ -9834,6 +9880,18 @@
+ 		if (!e) e = plj110_hal_refresh_files(p, scratch, end, "PLJ110Audio.driver",
+ 		    plj110_speaker_hal_files, PLJ110_SPEAKER_HAL_FILES, &refreshed);
+ 		if (!e) e = plj110_speaker_install(p, scratch, end);
++		if (!e) {
++			static const uint8_t legacy_info[32] = {
++				0xfc, 0x56, 0xb0, 0x17, 0x3a, 0x21, 0xc3, 0xb6,
++				0x39, 0xb0, 0x0f, 0xca, 0xc5, 0x14, 0x30, 0x30,
++				0xce, 0x2f, 0x92, 0x71, 0x29, 0xb0, 0xf4, 0x96,
++				0x6e, 0xae, 0xcf, 0xe1, 0xc6, 0x32, 0xd0, 0x1d,
++			};
++			e = plj110_hal_retire_legacy(p, scratch, end,
++			    PLJ110_HAL_ASIDE_DIR "/HAL/X9Audio.driver",
++			    PLJ110_HAL_ASIDE_DIR "/.plj110-legacy-X9Audio.driver",
++			    legacy_info, 972);
++		}
+ 		printf("PLJ110 SPEAKER HAL: D93 arm64e before SystemOS moved=%d updated=%u errno=%d\n", moved, refreshed, e);
+ 	}
+ }

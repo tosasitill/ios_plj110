@@ -19,6 +19,14 @@ static std::mutex g_kp_lock;                                     // scan-outs (p
 static std::map<const void *, PLJ110NmScanoutInfo> g_kp_scanouts;    // the layer's scan-out, keyed by device
 static std::atomic<uint64_t> g_kp_drawables{0}, g_kp_refused{0}, g_kp_queued{0}, g_kp_deferred{0},
     g_kp_cpu{0}, g_kp_dropped{0}, g_kp_ids{0};
+// Present-offload probe: CPU ns split of drawable classify/record vs commit-time queue+pump.
+static std::atomic<uint64_t> g_kp_probe_drawable_ns{0}, g_kp_probe_drawable_max_ns{0},
+    g_kp_probe_queue_ns{0}, g_kp_probe_queue_max_ns{0}, g_kp_probe_commits{0};
+static void kp_probe_add(std::atomic<uint64_t> &total, std::atomic<uint64_t> &mx, uint64_t ns) {
+    total.fetch_add(ns, std::memory_order_relaxed);
+    uint64_t cur = mx.load(std::memory_order_relaxed);
+    while (ns > cur && !mx.compare_exchange_weak(cur, ns, std::memory_order_relaxed)) {}
+}
 
 // One drawable presented by one command buffer, path chosen at presentDrawable time.
 @interface PLJ110NMV2PendingPresent : NSObject {
@@ -92,6 +100,8 @@ static void kp_refuse(PLJ110NmDevice *dev, PLJ110NMV2CommandBuffer *cb, NSString
 }
 
 extern "C" void plj110nmv2_present_drawable(PLJ110NMV2CommandBuffer *cb, id<MTLDrawable> drawable, uint32_t mode, CFTimeInterval when) {
+    const uint64_t probe_t0 = kp_mach_now_ns();
+    struct KpProbe { uint64_t t0; ~KpProbe() { kp_probe_add(g_kp_probe_drawable_ns, g_kp_probe_drawable_max_ns, kp_mach_now_ns() - t0); } } probe{probe_t0};
     ++g_kp_drawables;
     PLJ110NMV2State *st = plj110nmv2_state(cb->_device);
     if (!st || !st->_dev) { kp_refuse(NULL, cb, @"presentDrawable: no native device"); return; }
@@ -146,6 +156,9 @@ static void kp_show_on_completion(PLJ110NMV2CommandBuffer *cb, PLJ110NMV2Pending
 }
 
 extern "C" void plj110nmv2_present_committed(PLJ110NMV2CommandBuffer *cb, PLJ110NmFenceToken fence) {
+    const uint64_t probe_t0 = kp_mach_now_ns();
+    struct KpProbe { uint64_t t0; ~KpProbe() { kp_probe_add(g_kp_probe_queue_ns, g_kp_probe_queue_max_ns, kp_mach_now_ns() - t0); } } probe{probe_t0};
+    ++g_kp_probe_commits;
     NSMutableArray<PLJ110NMV2PendingPresent *> *list = objc_getAssociatedObject(cb, &kPLJ110NMV2PendingKey);
     if (list.count == 0) return;
     objc_setAssociatedObject(cb, &kPLJ110NMV2PendingKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
@@ -177,8 +190,14 @@ extern "C" void plj110nmv2_present_committed(PLJ110NMV2CommandBuffer *cb, PLJ110
 }
 
 extern "C" size_t plj110nmv2_present_status(char *out, size_t size) {
-    return (size_t)snprintf(out, size, " present: drawables=%llu queued=%llu deferred=%llu cpu_copy=%llu dropped=%llu refused=%llu",
+    const uint64_t commits = g_kp_probe_commits.load() ?: 1;
+    const uint64_t drawables = g_kp_drawables.load() ?: 1;
+    return (size_t)snprintf(out, size, " present: drawables=%llu queued=%llu deferred=%llu cpu_copy=%llu dropped=%llu refused=%llu probe_drawable_us_avg=%llu probe_drawable_us_max=%llu probe_queue_us_avg=%llu probe_queue_us_max=%llu",
                             (unsigned long long)g_kp_drawables.load(), (unsigned long long)g_kp_queued.load(),
                             (unsigned long long)g_kp_deferred.load(), (unsigned long long)g_kp_cpu.load(),
-                            (unsigned long long)g_kp_dropped.load(), (unsigned long long)g_kp_refused.load());
+                            (unsigned long long)g_kp_dropped.load(), (unsigned long long)g_kp_refused.load(),
+                            (unsigned long long)(g_kp_probe_drawable_ns.load() / drawables / 1000),
+                            (unsigned long long)(g_kp_probe_drawable_max_ns.load() / 1000),
+                            (unsigned long long)(g_kp_probe_queue_ns.load() / commits / 1000),
+                            (unsigned long long)(g_kp_probe_queue_max_ns.load() / 1000));
 }

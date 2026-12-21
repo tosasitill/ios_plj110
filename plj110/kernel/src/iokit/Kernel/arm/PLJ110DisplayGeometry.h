@@ -15,6 +15,16 @@
 #define PLJ110_D22_CANVAS_W 1125u
 #define PLJ110_D22_CANVAS_H 2436u
 
+/* EXDMA L0_ADDR_MSB supplies four address bits above L0_ADDR. */
+#define PLJ110_EXDMA_PHYS_LIMIT (1ULL << 36)
+
+static inline int
+plj110_exdma_phys_range(uint64_t base, uint64_t bytes)
+{
+	return base && !(base & 15u) && bytes &&
+	    base < PLJ110_EXDMA_PHYS_LIMIT && bytes <= PLJ110_EXDMA_PHYS_LIMIT - base;
+}
+
 enum {
 	PLJ110_FILL_LAYOUT_STRETCH = 0,
 	PLJ110_FILL_LAYOUT_CENTER = 1,
@@ -114,6 +124,13 @@ plj110_center_present(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 	for (uint32_t y = 0; y < PLJ110_CANVAS_H; y++) {
 		const uint8_t *s = src + (uint64_t)y * src_stride;
 		uint8_t *d = dst + (uint64_t)y * dst_stride;
+		if (!content_copied && y + 4 < PLJ110_CANVAS_H) {
+			/* Non-fused path re-reads the whole canvas; stream it in
+			 * ahead of the copy. Hint only, edges unchanged. */
+			__builtin_prefetch(src + (uint64_t)(y + 4) * src_stride, 0, 0);
+			__builtin_prefetch(src + (uint64_t)(y + 4) * src_stride +
+			    PLJ110_CANVAS_W * 2, 0, 0);
+		}
 		if (!content_copied) {
 			memcpy(d + PLJ110_FILL_CENTER_X * 4, s, PLJ110_CANVAS_W * 4);
 			memcpy(d, s, 4);
@@ -144,6 +161,28 @@ plj110_center_present(uint8_t *dst, uint32_t dst_stride, const uint8_t *src,
 		for (uint32_t x = PLJ110_FILL_CENTER_X + PLJ110_CANVAS_W; x < PLJ110_PANEL_W; x++)
 			row[x] = PLJ110_FILL_BORDER_PIXEL;
 	}
+#endif
+}
+
+/* Native centre layout, rows [y0, y1): write the two edge-clamped columns
+ * from the source surface instead of reading them back from the
+ * write-combined panel slot (plj110_center_present's fused branch reads
+ * WC memory twice per row). The caller has already written the interior
+ * columns; each present-copy band finishes its own edges this way. */
+static inline void
+plj110_center_edges_from_source(uint8_t *dst, uint32_t dst_stride,
+    const uint8_t *src, uint32_t src_stride, uint32_t y0, uint32_t y1)
+{
+#if PLJ110_CENTER_NATIVE
+	for (uint32_t y = y0; y < y1; y++) {
+		uint8_t *d = dst + (uint64_t)y * dst_stride;
+		const uint8_t *s = src + (uint64_t)y * src_stride;
+		memcpy(d, s, 4);
+		memcpy(d + (PLJ110_PANEL_W - 1) * 4, s + (PLJ110_CANVAS_W - 1) * 4, 4);
+	}
+#else
+	(void)dst; (void)dst_stride; (void)src; (void)src_stride;
+	(void)y0; (void)y1;
 #endif
 }
 

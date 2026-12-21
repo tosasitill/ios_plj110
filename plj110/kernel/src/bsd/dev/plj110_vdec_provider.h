@@ -23,18 +23,22 @@ struct plj110_vdec_dma;
 
 /* Completion evidence supplied by the owner once the display/free ring
  * protocol is proven on device. poll() returns one display-order output:
- * 0 with a CPU-owned frame + original token (result_flags may carry
+ * 0 with a CPU-owned frame + START timestamp (result_flags may carry
  * PLJ110_VDEC_OUTPUT_DROPPED for a no-pixels retirement, still requiring a
  * genuine completion/cookie), EAGAIN when nothing is ready yet, ENODATA
  * after a completed drain with nothing left. drain() must make every
  * accepted token pollable before ENODATA. release_frame() frees only
- * CPU-owned completed frames previously returned by poll(). These must
+ * CPU-owned completed frames previously returned by poll(). For pixels
+ * buffer_token is the registered a005 token, distinct from the host token. These must
  * never fabricate pixels, completions or retirement. */
 struct plj110_vdec_provider_completion {
     void *cookie;
     int (*poll)(void *cookie, struct plj110_vdec_control *control,
                 uint32_t deadline_ms, struct plj110_vdec_frame *frame,
-                uint64_t *token, uint32_t *result_flags);
+                uint64_t *timestamp, uint32_t *result_flags, uint64_t *buffer_token);
+    /* Successful poll holds FW display producer exclusion until this
+     * paired callback. Never hold an IRQ spinlock across this interval. */
+    void (*finish_poll)(void *, struct plj110_vdec_control *);
     int (*drain)(void *cookie, struct plj110_vdec_control *control,
                  uint32_t deadline_ms);
     void (*release_frame)(void *cookie, struct plj110_vdec_frame *frame);
@@ -69,5 +73,9 @@ int plj110_vdec_provider_attach(const struct plj110_vdec_provider_context *);
  * plj110_vdec_register_platform(). Requires a prior successful attach and
  * owner-proven prerequisites == PLJ110_VDEC_REQUIRED. */
 int plj110_vdec_provider_register(void);
+/* Before registration qualify each advertised profile with a real IDR
+ * and its exact packed visible NV12/P010 reference (kernel memory only). */
+int plj110_vdec_provider_qualify(const uint8_t *cfg, uint32_t cfg_bytes,
+    const uint8_t *input, uint32_t bytes, const uint8_t *reference, uint32_t size);
 #endif
 #endif

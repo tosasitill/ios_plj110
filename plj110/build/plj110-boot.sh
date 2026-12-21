@@ -89,7 +89,14 @@ $W/0083-plj110-storm-daemons-off.patch:\
 $W/0084-plj110-sample-sched.patch:\
 $W/0085-plj110-corefp-jit-rwx.patch:\
 $W/0086-plj110-bg-app-inactive-floor.patch:\
-$W/0087-plj110-ufs-mcq-irq.patch"
+$W/0087-plj110-ufs-mcq-irq.patch:\
+$W/0088-plj110-unixnu385-generic-arm64.patch:\
+$W/0089-plj110-upstream-probes.patch:\
+$W/0090-plj110-stackshot-workqueue.patch:\
+$W/0091-plj110-handoff-legacy-hal.patch:\
+$W/0092-plj110-sileo-helper-upgrade.patch:\
+$W/0093-plj110-cc-compat.patch:\
+$W/0094-plj110-zero-copy-36bit.patch"
 if command -v ccache >/dev/null && [[ ${PLJ110_CCACHE:-1} == 1 ]]; then
     export PLJ110_PLJ110_EXTRA_PATCH="$PLJ110_PLJ110_EXTRA_PATCH:$W/plj110-ccache.patch"
     export CCACHE="$(command -v ccache)"

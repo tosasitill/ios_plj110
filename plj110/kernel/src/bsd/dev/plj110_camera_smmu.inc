@@ -256,7 +256,8 @@ static int cam_smmu_storage(struct plj110_camera_smmu *m)
     for(unsigned sid=0;sid<(1u<<m->ste_shift);sid++) {
         for(unsigned w=0;w<CAM_SMMU_STE_WORDS;w++) {
             uint64_t expected=w==0?1ull:0;
-            if((m->native && m->native_bypass && sid!=CAM_SMMU_SID) ||
+            if((m->native && m->native_bypass && sid!=CAM_SMMU_SID &&
+                sid!=160 && sid!=176 && sid!=177) ||
                (!m->native && sid==CAM_SMMU_DISPLAY)) {
                 if(w==0)expected=1ull|(4ull<<1);
                 if(w==1 && (m->idr1&(1u<<27)))expected=1ull<<44;

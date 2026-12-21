@@ -61,21 +61,65 @@ static void plj110i_poll(){
   }else if(now>=w.until){w.done=true;w.error=PLJ110Q_NOT_READY;}
  }
 }
+/* NAS GetSysInfo (0x004d) / SysInfo indication (0x004e) voice support.
+ * libqmi tags: 0x21 = LTE voice support, 0x29 = IMS voice support (u8,
+ * 1 = supported); NOTES r2172/r2175 recorded both at 1 on NR SA. The
+ * previous stub emitted a single TLV 0x14, which is LTE *service status*
+ * and is already present (3 bytes) earlier in the same SysInfo packet, so
+ * CommCenter never saw an IMS voice-support TLV, kept Ims Voice Support
+ * kNotSupported / qualifiedToBringupPDN[0], and zeroed the bars
+ * (Data-only attached) despite NAS73 sysmode 12 services 0x3 and a real
+ * NR sample (r2194). Emit both tags in response and indication alike;
+ * a parser that only reads one of them ignores the other.
+ * Value semantics: serving-network VoPS *support*, not IMS registration.
+ * AT+CIREG? read 2,0,0 at 16 s in r2194 (before the factory IMS ACT was
+ * accepted at 41/46 s) and is diagnostic only -- gating support on IMS
+ * already being registered would be circular, since qualifiedToBringupPDN
+ * is what lets CommCenter bring the IMS PDN up. Support is therefore
+ * claimed only from proven inputs: caller has CGATT=1 and LTE or NR SA
+ * registration, and plj110i_services() proves the carrier voice service
+ * from the accepted factory IMS config (fx_stage>=4). It must not depend
+ * on the MIPC registration snapshot validity/epoch: an unclassified
+ * snapshot (reg_valid=false) says nothing about network VoPS and must
+ * not withdraw support for the boot. */
 static void plj110i_voice(plj110q_packet &p,unsigned sim,bool ind,bool lte,bool nr){
- const plj110i_sample &s=plj110i_samples[sim];
- uint8_t voice=(s.valid&&s.epoch==plj110ds_epoch&&(lte||nr))?1:0;
- (void)ind;
- p.tlv(0x14,&voice,1); /* TLV 0x14: IMS voice support, 1=present */
+ unsigned services=plj110i_services(sim);
+ uint8_t voice=((lte||nr)&&(services&1u))?1:0;
+ p.tlv(0x21,&voice,1);
+ p.tlv(0x29,&voice,1);
+ static int last[2]={-1,-1};
+ if(sim<2&&last[sim]!=(int)voice){last[sim]=(int)voice;
+  printf("PLJ110 IMS: SysInfo SIM%u %s voice-support TLV 0x21=%u 0x29=%u (%s, services 0x%x; support, not IMS registration)\n",
+   sim+1,ind?"indication":"response",voice,voice,lte&&nr?"LTE+NR":nr?"NR SA":lte?"LTE":"no serving RAT",services);}
 }
 
-/* 24A446 never opens QMI IMSA(0x21) from CommCenter: NAS33/NAS010b are
- * carrier policy reads/writes with no writable service on this target.
- * Report unsupported natively; no modem setting is synthesized. */
+/* NAS 0x0033 SetSystemSelectionPreference, TLV 0x33 = IMS preference
+ * (2 = WithVoLTE; docs/network/cellular-data.md section 6).
+ * CommCenter sends it once per SIM at NAS bind (r2194: 19.0 s, both
+ * SIMs) and the previous dead stub rejected it UNSUPPORTED(94) every
+ * boot, so the preference was never confirmed. The modem already
+ * carries the same policy from the factory replay: 0a00 six bytes
+ * with byte0 = VoLTE|VoNR, accepted by the modem (fx_stage>=4) at
+ * 16.1 s, before CommCenter asks, and the MIPC snapshot later reads
+ * registered. ACK therefore only the exact observed shape (single
+ * TLV 0x33/1=2, len 11) and only while that accepted factory config
+ * proves the voice service; no modem write is issued, and an
+ * unproven state falls through to the native UNSUPPORTED reject
+ * instead of an ACK on spec. Every other NAS33 variant (TLV
+ * 0x01/0x18/0x2e/0x31/0x32/0x34/0xa4-0xa8) and NAS010b VoNR
+ * (TLV 0x01/4, value semantics unclosed) likewise keep the reject
+ * so their shapes stay visible in the boot log. 24A446 never opens
+ * QMI IMSA(0x21); this is not IMS registration. */
 static bool plj110i_request(unsigned slot,const uint8_t *req,unsigned len){
- (void)slot;
- if(!req||len<7)return false;
- unsigned service=req[4]-(unsigned)PLJ110BB_PORT_BASE;
- uint16_t id=plj110q_u16(req+3);
- if(service!=0x21||!(id==0x33||id==0x10b||id==0xa04||id==0xa05||id==0x4a01))return false;
- return false;
+ if(!req||len!=11||plj110q_u16(req+3)!=0x33)return false;
+ plj110q_view v=plj110q_tlv(req,len,0x33);
+ if(!v.p||v.n!=1||v.p[0]!=2)return false;
+ unsigned sim=plj110q_clients[slot].sim_slot;
+ if(sim>=2||!plj110m_factory_enabled()||plj110m_sims[sim].fx_stage<4||
+    !(plj110i_services(sim)&1u))return false;
+ plj110q_packet p(req);
+ p.send(CBQ_PORT_BASE+slot,PLJ110BB_PORT_BASE+3);
+ static unsigned logged;
+ if(logged<8){logged++;printf("PLJ110 IMS: NAS33 WithVoLTE SIM%u acknowledged (factory IMS config accepted; no modem write, not registration)\n",sim+1);}
+ return true;
 }

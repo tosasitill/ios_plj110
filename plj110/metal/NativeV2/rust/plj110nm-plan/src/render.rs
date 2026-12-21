@@ -1087,6 +1087,13 @@ pub fn start_fragment(cs: &mut Cs) -> Result<(), PlanError> {
 /// iterator scoreboard so the next pass (or the end of the stream) sees its tile writes.
 /// Register numbers are the FRAGMENT sr registers of the generated v14 layout (fragment_sr).
 pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
+    emit_fragment_pass(cs, f, true)
+}
+
+/// Same as [`emit_fragment`], with `flush_l2` selecting whether to clean L2 to DRAM (`true`, for
+/// the final pass of a submission) or only LSC to L2 (`false`, for intermediate passes consumed on
+/// the same GPU).
+pub fn emit_fragment_pass(cs: &mut Cs, f: &FragmentRegs, flush_l2: bool) -> Result<(), PlanError> {
     use crate::mali_v14::enums::fragment_sr as sr;
     // Dependencies have completed and cleaned their writes. Drop cached reads before
     // sampling the results, including when a frame shader preloads or resolves an attachment.
@@ -1115,9 +1122,13 @@ pub fn emit_fragment(cs: &mut Cs, f: &FragmentRegs) -> Result<(), PlanError> {
         cs.load_multiple(top, 0xf, addr, 40)?;
         cs.wait(1 << crate::cs::SB_LS)?;
         cs.finish_fragment(top + 2, top, 0, crate::cs::SB_DEFERRED_SYNC)?;
-        cs.wait(1 << crate::cs::SB_DEFERRED_SYNC)?;
+        return if flush_l2 {
+            cs.flush_all_wait(1 << crate::cs::SB_DEFERRED_SYNC)
+        } else {
+            cs.flush_lsc_wait(1 << crate::cs::SB_DEFERRED_SYNC)
+        };
     }
-    cs.flush_all()
+    if flush_l2 { cs.flush_all() } else { cs.flush_lsc() }
 }
 
 #[cfg(test)]

@@ -118,7 +118,7 @@ static void check_d421_formats(bool front)
     assert(o);
     CFArrayRef formats = NULL;
     assert(!stream_copy_property(o, CFSTR("SupportedFormatsArray"), NULL, &formats));
-    assert(CFArrayGetCount(formats) == (front ? 7 : 8)); /* +Photo/Video-60 geometry at real 30, +Video-60 VIDEO60 */
+    assert(CFArrayGetCount(formats) == (front ? 7 : 9)); /* +Photo/Video-60 geometry at real 30, +Video-60 VIDEO60, +Video-FES-60 */
     bool photo = false, companion = false, video = false, single = false;
     bool fullsensor30 = false, forbidden_video30 = false;
     int maximum_width = 0, hs60 = 0;
@@ -130,7 +130,7 @@ static void check_d421_formats(bool front)
         int fps = dict_number(f, "VideoMaxFrameRate", 0);
         int sw = dict_number(f, "SensorWidth", 0), sh = dict_number(f, "SensorHeight", 0);
         /* Only the back Video-60 row runs at 60, on the kernel VIDEO60 readout. */
-        assert(fps == 30 || (fps == 60 && !front && sw == 4224 && sh == 2384 && w == 4096 && h == 2304));
+        assert(fps == 30 || (fps == 60 && !front && sw == 4224 && sh == 2384 && ((w == 4096 && h == 2304) || (w == 2304 && h == 1296))));
         hs60 += fps == 60;
         int fw = dict_number(f, "FrontEndScalerOutputWidth", 0);
         int fh = dict_number(f, "FrontEndScalerOutputHeight", 0);
@@ -157,7 +157,7 @@ static void check_d421_formats(bool front)
         if (front && !fw && !fh && sw == 4032 && sh == 2272 && cw == 4032 && ch == 2268)
             forbidden_video30 = true;
     }
-    assert(maximum_width == (front ? 3264 : 4096) && hs60 == (front ? 0 : 1));
+    assert(maximum_width == (front ? 3264 : 4096) && hs60 == (front ? 0 : 2));
     assert(photo && companion && video && fullsensor30 && (!front || (single && !forbidden_video30)));
     CFRelease(formats);
     stream_finalize(o);

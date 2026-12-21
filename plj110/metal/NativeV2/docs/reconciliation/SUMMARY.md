@@ -5,35 +5,35 @@ Every row is classified real / holder / honest-no. `implemented` reflects the cu
 
 | table | PLJ110 class(es) | NativeMetal | plj110-only | real | holder | honest-no | implemented | open |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| [MTLDevice](MTLDevice.tsv) | `PLJ110NMV2DeviceMethods` | 356 | 14 | 282 | 41 | 47 | 199 | 171 |
-| [MTLCommandQueue](MTLCommandQueue.tsv) | `PLJ110NMV2CommandQueue` | 77 | 11 | 74 | 2 | 12 | 55 | 33 |
+| [MTLDevice](MTLDevice.tsv) | `PLJ110NMV2DeviceMethods` | 356 | 16 | 289 | 38 | 45 | 217 | 155 |
+| [MTLCommandQueue](MTLCommandQueue.tsv) | `PLJ110NMV2CommandQueue` | 77 | 11 | 74 | 2 | 12 | 56 | 32 |
 | [MTLCommandBuffer](MTLCommandBuffer.tsv) | `PLJ110NMV2CommandBuffer` | 111 | 12 | 118 | 4 | 1 | 52 | 71 |
-| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `PLJ110NMV2RenderEncoder` | 138 | 65 | 189 | 1 | 13 | 160 | 43 |
+| [MTLRenderCommandEncoder](MTLRenderCommandEncoder.tsv) | `PLJ110NMV2RenderEncoder` | 138 | 70 | 182 | 1 | 25 | 165 | 43 |
 | [MTLDeferredRenderCommandEncoder](MTLDeferredRenderCommandEncoder.tsv) | `PLJ110NMV2DeferredRenderEncoder` | 113 | 7 | 119 | 1 | 0 | 84 | 36 |
 | [MTLParallelRenderCommandEncoder](MTLParallelRenderCommandEncoder.tsv) | `PLJ110NMV2ParallelRenderEncoder` | 14 | 2 | 15 | 1 | 0 | 16 | 0 |
-| [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `PLJ110NMV2ComputeEncoder` | 50 | 30 | 73 | 1 | 6 | 65 | 15 |
-| [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `PLJ110NMV2BlitEncoder` | 33 | 29 | 57 | 1 | 4 | 53 | 9 |
+| [MTLComputeCommandEncoder](MTLComputeCommandEncoder.tsv) | `PLJ110NMV2ComputeEncoder` | 50 | 35 | 79 | 1 | 5 | 70 | 15 |
+| [MTLBlitCommandEncoder](MTLBlitCommandEncoder.tsv) | `PLJ110NMV2BlitEncoder` | 33 | 33 | 63 | 1 | 2 | 57 | 9 |
 | [MTLBuffer](MTLBuffer.tsv) | `PLJ110NMV2Buffer` | 50 | 10 | 56 | 2 | 2 | 35 | 25 |
 | [MTLTexture](MTLTexture.tsv) | `PLJ110NMV2Texture` | 91 | 14 | 100 | 2 | 3 | 66 | 39 |
 | [MTLHeap](MTLHeap.tsv) | `PLJ110NMV2Heap` | 34 | 8 | 37 | 1 | 4 | 29 | 13 |
 | [MTLResidencySet](MTLResidencySet.tsv) | `PLJ110NMV2ResidencySet` | 17 | 7 | 23 | 1 | 0 | 22 | 2 |
 | [MTLLibrary](MTLLibrary.tsv) | `PLJ110NMV2Library` | 28 | 6 | 31 | 1 | 2 | 21 | 13 |
-| [MTLDynamicLibrary](MTLDynamicLibrary.tsv) | `PLJ110NMV2DynamicLibrary` | 4 | 5 | 0 | 9 | 0 | 9 | 0 |
+| [MTLDynamicLibrary](MTLDynamicLibrary.tsv) | `PLJ110NMV2DynamicLibrary` | 4 | 6 | 9 | 1 | 0 | 10 | 0 |
 | [MTLFunction](MTLFunction.tsv) | `PLJ110NMV2Function` | 39 | 6 | 43 | 1 | 1 | 18 | 27 |
 | [MTLFunctionHandle](MTLFunctionHandle.tsv) | `PLJ110NMV2FunctionHandle` | 5 | 5 | 0 | 10 | 0 | 10 | 0 |
 | [MTLVisibleFunctionTable](MTLVisibleFunctionTable.tsv) | `PLJ110NMV2VisibleFunctionTable` | 13 | 15 | 0 | 28 | 0 | 26 | 2 |
 | [MTLArgumentEncoder](MTLArgumentEncoder.tsv) | `PLJ110NMV2ArgumentEncoder` | 32 | 7 | 33 | 1 | 5 | 36 | 3 |
 | [MTLComputePipelineState](MTLComputePipelineState.tsv) | `PLJ110NMV2ComputePipelineState` | 28 | 6 | 32 | 1 | 1 | 18 | 16 |
-| [MTLRenderPipelineState](MTLRenderPipelineState.tsv) | `PLJ110NMV2RenderPipelineState` | 34 | 10 | 42 | 1 | 1 | 23 | 21 |
+| [MTLRenderPipelineState](MTLRenderPipelineState.tsv) | `PLJ110NMV2RenderPipelineState` | 34 | 10 | 37 | 1 | 6 | 23 | 21 |
 | [MTLSamplerState](MTLSamplerState.tsv) | `PLJ110NMV2SamplerState` | 9 | 6 | 0 | 15 | 0 | 10 | 5 |
 | [MTLDepthStencilState](MTLDepthStencilState.tsv) | `PLJ110NMV2DepthStencilState` | 9 | 7 | 0 | 16 | 0 | 9 | 7 |
 | [MTLEvent](MTLEvent.tsv) | `PLJ110NMV2Event` | 9 | 5 | 13 | 1 | 0 | 8 | 6 |
 | [MTLSharedEvent](MTLSharedEvent.tsv) | `PLJ110NMV2SharedEvent` | 14 | 11 | 24 | 1 | 0 | 18 | 7 |
 | [MTLFence](MTLFence.tsv) | `PLJ110NMV2Fence` | 2 | 5 | 6 | 1 | 0 | 7 | 0 |
-| [MTLBinaryArchive](MTLBinaryArchive.tsv) | `PLJ110NMV2BinaryArchive` | 7 | 10 | 16 | 1 | 0 | 17 | 0 |
-| [Reflection](Reflection.tsv) | `PLJ110NMV2TextureReferenceType`, `PLJ110NMV2PointerType`, `PLJ110NMV2ArrayType`, `PLJ110NMV2StructMember`, `PLJ110NMV2StructType`, `PLJ110NMV2Argument`, `PLJ110NMV2RenderPipelineReflection`, `PLJ110NMV2ComputePipelineReflection`, `PLJ110NMV2FunctionConstant` | 78 | 1 | 79 | 0 | 0 | 67 | 12 |
+| [MTLBinaryArchive](MTLBinaryArchive.tsv) | `PLJ110NMV2BinaryArchive` | 7 | 10 | 15 | 1 | 1 | 17 | 0 |
+| [Reflection](Reflection.tsv) | `PLJ110NMV2TextureReferenceType`, `PLJ110NMV2PointerType`, `PLJ110NMV2ArrayType`, `PLJ110NMV2StructMember`, `PLJ110NMV2StructType`, `PLJ110NMV2Argument`, `PLJ110NMV2RenderPipelineReflection`, `PLJ110NMV2ComputePipelineReflection`, `PLJ110NMV2FunctionConstant` | 78 | 3 | 80 | 0 | 1 | 69 | 12 |
 | [MTLDrawable](MTLDrawable.tsv) | (missing) | 14 | 0 | 14 | 0 | 0 | 0 | 14 |
-| **total** | | 1409 | 314 | 1476 | 145 | 102 | 1133 | 590 |
+| **total** | | 1409 | 333 | 1492 | 134 | 116 | 1169 | 573 |
 
 100% of rows are classified (`--check` fails otherwise). `n/a`: NativeMetal-internal hooks (`nmV2*`) with no Metal-visible meaning.
 MTLDrawable is not one of the 27 classes; it is listed because it is one of the 8 surfaces the spec requires.

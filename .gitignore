@@ -82,3 +82,8 @@ plj110/kernel/generated/plj110_sileo_app.inc
 .cache/
 issues.jsonl
 *.p12
+plj110/kernel/generated/plj110_prox_cali.inc
+
+plj110/kernel/generated/plj110_cc_compat.inc
+plj110/metal/NativeV2/cpp/build-host-arm64e/
+plj110/metal/NativeV2/cpp/build-host-test/

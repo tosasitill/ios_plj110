@@ -141,6 +141,13 @@ PLJ110NmcStatus plj110nmc::compile_uncounted(PLJ110NmCompiler *c, const PLJ110Nm
     // Raster sample count is passed exactly through MaliCompileParams::sample_count.
     // (NM_AIR_FLAG_SINGLE_SAMPLE is NativeMetal's "lower MS textures to 2D" hack: never set here.)
     for (int i = 0; i < 3; ++i) nreq.local_size_override[i] = req->local_size_override[i];
+    nreq.imageblock_seed_mask = req->imageblock_seed_mask;
+    nreq.imageblock_writeback_mask = req->imageblock_writeback_mask;
+    nreq.imageblock_extent[0] = req->imageblock_extent[0];
+    nreq.imageblock_extent[1] = req->imageblock_extent[1];
+    nreq.imageblock_layers = req->imageblock_layers;
+    nreq.imageblock_width = req->imageblock_width;
+    nreq.imageblock_height = req->imageblock_height;
 
     static_assert(sizeof(PLJ110NmFunctionConstant) == sizeof(NmAirFuncConstValue), "FC layout");
     nreq.func_constants = reinterpret_cast<const NmAirFuncConstValue *>(req->function_constants);
@@ -306,14 +313,21 @@ PLJ110NmcStatus plj110nm_metallib_list_functions(const uint8_t *bytes, size_t si
     const NmAirStatus st = nm_air_metallib_list_functions(bytes, size, 0, &descs, &n);
     if (st != NM_AIR_OK) return static_cast<PLJ110NmcStatus>(st);
     if (n) {
-        auto *arr = static_cast<PLJ110NmcFunctionInfo *>(std::calloc(n, sizeof(PLJ110NmcFunctionInfo)));
-        if (!arr) {
+        size_t str_bytes = 0;
+        for (uint32_t i = 0; i < n; ++i) str_bytes += std::strlen(descs[i].name ? descs[i].name : "") + 1u;
+        auto *raw = static_cast<uint8_t *>(std::calloc(1u, (size_t)n * sizeof(PLJ110NmcFunctionInfo) + str_bytes));
+        if (!raw) {
             nm_air_metallib_free_functions(descs);
             return PLJ110NMC_ERR_OUT_OF_MEMORY;
         }
+        auto *arr = reinterpret_cast<PLJ110NmcFunctionInfo *>(raw);
+        char *str_dst = reinterpret_cast<char *>(raw + (size_t)n * sizeof(PLJ110NmcFunctionInfo));
         for (uint32_t i = 0; i < n; ++i) {
-            std::memcpy(arr[i].name, descs[i].name, sizeof(arr[i].name));
-            arr[i].name[sizeof(arr[i].name) - 1] = 0;
+            const char *nm = descs[i].name ? descs[i].name : "";
+            const size_t nl = std::strlen(nm);
+            std::memcpy(str_dst, nm, nl + 1u);
+            arr[i].name = str_dst;
+            str_dst += nl + 1u;
             arr[i].stage = descs[i].stage <= NM_AIR_STAGE_COMPUTE ? descs[i].stage : PLJ110NMC_STAGE_OTHER;
             arr[i].air_major = descs[i].air_major;
             arr[i].air_minor = descs[i].air_minor;

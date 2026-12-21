@@ -1,0 +1,46 @@
+diff --git a/osfmk/kern/kern_stackshot.c b/osfmk/kern/kern_stackshot.c
+--- a/osfmk/kern/kern_stackshot.c
++++ b/osfmk/kern/kern_stackshot.c
+@@ -1407,7 +1407,8 @@
+ 
+ 	/* note: this relies on give_up not performing the write, just bailing out immediately */
+ 	os_atomic_rmw_loop(&queue->sswq_cur_item, old_count, new_count, acq_rel, {
+-		if (old_count >= os_atomic_load(&queue->sswq_num_items, relaxed)) {
++		/* Pair with the producer publishing the initialized item. */
++		if (old_count >= os_atomic_load(&queue->sswq_num_items, acquire)) {
+ 		        os_atomic_rmw_loop_give_up(return NULL);
+ 		}
+ 		new_count = old_count + 1;
+@@ -5979,7 +5980,9 @@
+ 				.sswq_populated = false
+ 			};
+ 			if (error != KERN_SUCCESS) {
+-				break;
++				stackshot_set_error(error);
++				kdp_snapshot--;
++				return error;
+ 			}
+ 		}
+ 	}
+@@ -6165,13 +6168,19 @@
+ static kern_return_t
+ stackshot_cpu_work_on_queue(struct stackshot_workqueue *queue)
+ {
+-	struct stackshot_workitem     *cur_workitemp;
+ 	kern_return_t                  error = KERN_SUCCESS;
+ 
+-	while (((cur_workitemp = stackshot_get_workitem(queue)) != NULL || !os_atomic_load(&queue->sswq_populated, acquire))) {
++	for (;;) {
+ 		/* Check to make sure someone hasn't errored out or panicked. */
+ 		if (__improbable(stackshot_status_check() != KERN_SUCCESS)) {
+ 			return KERN_ABORTED;
++		}
++
++		/* Observe the producer completing before checking for an empty queue. */
++		bool populated = os_atomic_load(&queue->sswq_populated, acquire);
++		struct stackshot_workitem *cur_workitemp = stackshot_get_workitem(queue);
++		if (!cur_workitemp && populated) {
++			break;
+ 		}
+ 
+ 		if (cur_workitemp) {

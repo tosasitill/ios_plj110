@@ -67,7 +67,7 @@ class D93Tests(unittest.TestCase):
     def test_reject_mismatch(self):
         self.assertEqual(mkadt.d93_display(b''), (False, False))
         with self.assertRaises(ValueError):
-            mkadt.d93_display(b'PLJ110 DISPLAY FILL: D93 1206x2622\0X9 DISPLAY FILL: D93 1254x2760')
+            mkadt.d93_display(b'PLJ110 DISPLAY FILL: D93 1206x2622\0PLJ110 DISPLAY FILL: D93 1254x2760')
         with self.assertRaises(ValueError):
             mkadt.d93_display(b'PLJ110 DISPLAY FILL: D93 1256x2760')
         with self.assertRaises(ValueError):
