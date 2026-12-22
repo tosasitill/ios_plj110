@@ -11,28 +11,11 @@ agent 的长期规则；当前状态和下一步在 [NOTES.md](NOTES.md)。用�
 | 要做什么 | 看哪里 |
 | --- | --- |
 | 当前状态、候选、下一步 | [NOTES.md](NOTES.md) |
-| 构建并测试一轮 | `./plj110`，说明见 [plj110/build/PLJ110.md](plj110/build/PLJ110.md) |
+| 构建并测试一轮 | `./plj110.py`，说明见 [plj110/build/PLJ110.md](plj110/build/PLJ110.md) |
 | 构建契约、iOS 16 旧流程 | [plj110/BUILD.md](plj110/BUILD.md) |
 | XNU 补丁（iOS 16 / iOS 27） | [plj110/xnu/README.md](plj110/xnu/README.md) |
 | 子系统契约 | 各 `plj110/<子系统>/README.md` |
 | 研究报告 | [docs/README.md](docs/README.md) |
-
-## 2. 仓库布局
-
-```text
-plj110                 iOS 27 构建/测试入口（Mac）
-plj110/build/           build.py、plj110-boot.sh、boot-*.json、prepare-local.py
-plj110/xnu/ios27/       iOS 27 XNU 补丁序列与 fileset/prelink 工具（当前）
-plj110/xnu/ios16/       iOS 16 / xnu-8796 补丁（旧流程，仍可构建）
-plj110/kernel/          XNU overlay 源码、recipe、生成头
-plj110/shim/            裸机入口、FDT、UFS、显示/USB 日志
-plj110/tools/           ADT、payload、boot.img、日志与主机测试；tools/base/ 为共享底层库
-plj110/metal/           NativeMetal V2（当前）与 General 插件壳
-plj110/<子系统>/        audio、baseband、bluetooth、camera、haptic、hevc、torch、usb、sched …
-docs/               按主题归档的研究与设计
-.local/             私有输入（gitignored，固定布局见 NOTES §2.3）
-plj110/out/             构建产物（gitignored）
-```
 
 ## 3. 构建
 
@@ -40,9 +23,9 @@ plj110/out/             构建产物（gitignored）
   追加 `/opt/homebrew/bin`（adb/fastboot），不要放在最前，它的 python3 缺 lz4。构建用
   `/Library/Frameworks/Python.framework/Versions/3.13/bin/python3`（`python3.13`）。Mac 登录
   shell 是 zsh，复杂命令包进 `bash -c`；长脚本用 base64 传过去再执行。
-- iOS 27 一轮：`./plj110 build`（只编译）、`./plj110 cycle`（Android 下编译、更新 mailbox、刷写并测试）。
-  `./plj110 status` 查看配对状态。每次产物进新的 `plj110/out/plj110-*` 目录。
-- `./plj110` 依赖这些**固定输入**，清理 `plj110/out` 时不能删：
+- iOS 27 一轮：`./plj110.py build`（只编译）、`./plj110.py cycle`（Android 下编译、更新 mailbox、刷写并测试）。
+  `./plj110.py status` 查看配对状态。每次产物进新的 `plj110/out/plj110-*` 目录。
+- `./plj110.py` 依赖这些**固定输入**，清理 `plj110/out` 时不能删：
   - `plj110/out/ios27-xnu-ram-r1`、`plj110/out/ios27-xnu-kext-r1`（UniXNU、iig、XnuPrelink、donor 参考）
   - `plj110/out/plugins-sil-<当前 revision>`、`plj110/out/sil-root`、`plj110/out/plj110.json`
   - `.local/plj110/ios27/baseband/`（Mav17 外置包）、`.local/plj110/ios27/generated/`（私有生成头快照）
@@ -65,7 +48,7 @@ plj110/out/             构建产物（gitignored）
 - 默认在主树（本 checkout）直接修改，不新建 worktree、不新建分支（用户 2026-12-17 明确）。
   只有用户明确要求并行隔离时才建工作树：`git worktree add .worktrees/<topic> -b <branch>`，
   再 `ln -s ../../.local .local`；在工作树里构建 iOS 27 还需要复制 `plj110/build/local.json`，
-  并把第 3 节的固定 `plj110/out` 输入用软链接接到工作树的 `plj110/out/`，私有生成头由 `./plj110`
+  并把第 3 节的固定 `plj110/out` 输入用软链接接到工作树的 `plj110/out/`，私有生成头由 `./plj110.py`
   从 `.local/plj110/ios27/generated` 自动补齐。
 - 完成的工作按用户要求提交/合入；若建过工作树，只删除本任务建的工作树和分支。用户要求时才 push。
 - 不覆盖、提交或删除其他窗口未提交的工作、`issues.jsonl`、旧候选、私有清单或备份。
@@ -81,7 +64,7 @@ plj110/out/             构建产物（gitignored）
 - 拿到需要的日志后立即 `python3 -u plj110/tools/ios-reboot-bootloader-usb` 回 fastboot 停住，不让候选
   自己循环重启。成功的标准是 `fastboot devices` 真的出现设备，工具打印 PASS 不算。新启动的 uptime
   至少 10 s 才能发请求，更早会 panic。失败不自动重试，不运行 `set_active`。
-- 回 Android：`./plj110 android`（刷 `/Users/tosasitill/boot.img` 到 boot_b 并重启，核验 PLJ110、
+- 回 Android：`./plj110.py android`（刷 `/Users/tosasitill/boot.img` 到 boot_b 并重启，核验 PLJ110、
   `_b`、`sys.boot_completed=1`）。从 Android 回 bootloader：`adb reboot bootloader`。
 - 等待设备只用 Mac 上的一个脚本，检查间隔 5 s 以上，不要每秒从这边轮询。检查点到了没进展
   （刷 Android 后 60–90 s 没有 adb，30 s 没有 fastboot），马上告诉用户去看手机，不要等脚本超时。
@@ -99,34 +82,15 @@ plj110/out/             构建产物（gitignored）
 ## 6. 日志
 
 - 用户说「看 NNN」指 Mac 上的 `~/NNN.txt`。开始分析前先把它复制到 `.local/plj110/logs/`，用户会删旧日志。
-  `./plj110 test` 的日志直接写在 `.local/plj110/logs/<plj110 目录名>-usb.txt`。
+  `./plj110.py test` 的日志直接写在 `.local/plj110/logs/<plj110 目录名>-usb.txt`。
 - 不要从 Mac scp 日志到 Linux 服务器；用户会把日志传到服务器 `/home/ubuntu`，否则在 Mac 上 ssh + grep。
 - 先读这次的确切日志再下结论。没有日志不等于没启动；看到桌面不等于 GPU 出帧；进程存活不等于蓝牙或音频成功。
 - PLJ110 上的 panic 看起来像无声卡死：USB/UFS 日志线程在 panic 后不再运行。遇到「卡死」先查 panic 类原因
   （例如 `io_submap` 耗尽，看 `PLJ110 IOMAP` 余量行），把最后一行日志对到下一段要执行的代码。
   整机复位会丢掉最后约 1 KiB USB 输出。
 - 串口长行会在折行处丢字节；十六进制行只在长度对得上时可信，优先用设备上算好的聚合值（fnv、均值、计数）。
-- 串口说不清或 USB 日志提前中断时，在 Android 下只读提取 iOS 27 硬盘日志（详见 [NOTES.md](NOTES.md) §3.1）：
-  1. **UFS 内核盘日志（`PLJ110UFSLOG` / `console.bin`）**：
-     `python3.13 plj110/tools/pull_disk_log.py --manifest .local/plj110/stage-new32g/root-manifest.json --serial <serial> --out <prefix>`
-     只读核验并解出 `<prefix>.log`。
-  2. **APFS Data 卷统一日志（`db/diagnostics`，按需加 `mobile/Library/Logs/CrashReporter`）**：
-     用 `plj110/tools/apfs_pull.py`（配合 `pull_ios_logs.Raw`）。**注意两点**：
-     ① 32 GiB APFS 容器在 `.local/plj110/stage-new32g/root-manifest.json` 顶层的 `device_file`/`bytes`
-     （`ios27-24a446-new32g.img`），**不要**读 `apfs_policy`（那是只读 `cryptex-os.img`）；
-     ② 设备侧 `pinfile` 路径需显式设为 `/data/local/tmp/plj110-bootlog-20261027-012658/pinfile`。
-     先非递归列出时间戳，再只拉目标启动窗口的精确文件。现成封装（2026-12-17）：
-     `.local/plj110/tools/extract_unified_logs.py --list` 列时间戳，`--since <UTC>` 拉取并自动解码
-     （手机须切 Android 且 adb 已授权；`--crashreporter` 附带拉 CrashReporter）。
-  3. **离线解码（持久位于 `.local/`，不依赖 `/tmp`）**：macOS 自带 `/usr/bin/log show` 对这类局部
-     `.logarchive` 会报 metadata 缺失并空输出。统一用持久化工具与 24A446 格式串基座：
-     - 工具：`.local/plj110/tools/unifiedlog/decode_dir.py`（调用同目录 release 编译的 `unifiedlog-decode`，
-       基于 `macos-unifiedlogs = 0.8.0`，源码在 `crate/`）；格式串基座：`.local/plj110/ios27/logarchive-base/`
-       （`Info.plist`、`dsc/`、`uuidtext/`）。
-     - 命令：`python3.13 .local/plj110/tools/unifiedlog/decode_dir.py <pull_dir> --out <pull_dir>/decoded.tsv`
-       （默认过滤 `rapportd` 的 `"After pruning 0 records, 0 records remain cached"` 刷屏行，加 `--keep-rapportd-prune` 保留）。
-     - 若需补缺格式串，用 `.local/plj110/tools/unifiedlog/formats.py <mach-o...>` 从本地 24A446 Mach-O 抽取写入 `.local/plj110/ios27/logarchive-base/uuidtext/` 后重跑。
-  4. 旧 HFSX（iOS 16）根盘仍用 `plj110/tools/pull_ios_logs.py`。
+- 串口说不清或 USB 日志提前中断时，在 Android 下只读提取 iOS 27 硬盘日志；动手前必须先读
+  [docs/ios27/disk-logs.md](docs/ios27/disk-logs.md)（容器与 pinfile 路径、提取和离线解码步骤）。
 
 ## 7. 调试方法
 
